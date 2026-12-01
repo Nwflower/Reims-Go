@@ -14,6 +14,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver/reims"
 	"github.com/Nwflower/reims-go/internal/networkbridge"
 	"github.com/Nwflower/reims-go/internal/packetbridge"
+	"github.com/Nwflower/reims-go/internal/vmstart"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
@@ -216,7 +217,7 @@ func (a *App) GetVMNetworkSettings(name string) (VMNetworkSettings, error) {
 	for _, adapter := range report.Adapters {
 		adapters = append(adapters, NetworkAdapter(adapter))
 	}
-	return VMNetworkSettings{Adapters: adapters, BridgeGUID: report.BridgeGUID, BridgeName: report.BridgeName, UplinkGUID: report.UplinkGUID, TapName: report.TapName, Ready: report.Ready, LiveBackend: report.LiveBackend, Problem: report.Problem, Managed: report.Managed, RecoveryPending: report.RecoveryPending, Notes: report.Notes, Mode: d.NetworkMode, Running: pid > 0 || d.State == "running", Backend: record.Backend}, nil
+	return VMNetworkSettings{Adapters: adapters, BridgeGUID: report.BridgeGUID, BridgeName: report.BridgeName, UplinkGUID: report.UplinkGUID, TapName: report.TapName, Ready: report.Ready, LiveBackend: report.LiveBackend, Problem: report.Problem, Managed: report.Managed, RecoveryPending: report.RecoveryPending, Notes: report.Notes, Mode: d.NetworkMode, Running: pid > 0 || d.State == "running" || a.isVMSuspended(d), Backend: record.Backend}, nil
 }
 
 func (a *App) ApplyVMNetwork(name, mode, uplink string) (VMNetworkSettings, error) {
@@ -238,10 +239,11 @@ func (a *App) ApplyVMNetworkBackend(name, mode, uplink, backend string) (VMNetwo
 	if err := a.recoverNetworkMigration(ctx, c); err != nil {
 		return VMNetworkSettings{}, err
 	}
-	d, err := c.Show(ctx, name)
+	d, release, err := vmstart.LockMutableVM(ctx, c, name)
 	if err != nil {
 		return VMNetworkSettings{}, err
 	}
+	defer release()
 	if d.Directory == "" {
 		return VMNetworkSettings{}, fmt.Errorf("缺少虚拟机目录")
 	}
@@ -269,7 +271,7 @@ func (a *App) ApplyVMNetworkBackend(name, mode, uplink, backend string) (VMNetwo
 		return VMNetworkSettings{}, err
 	}
 	if plan.MigrationRequired {
-		return a.migrateBridgeNetworks(ctx, c, states, global, name, mode, uplink, plan.Backend)
+		return a.migrateBridgeNetworks(ctx, c, states, global, name, mode, uplink, plan.Backend, d.Directory)
 	}
 	for _, vm := range states {
 		if vm.Detail.Name == name && vm.Running {
@@ -532,7 +534,7 @@ func bridgeCheckIsNoop(detail reims.VMDetail, mode, uplink string, report networ
 func (a *App) prepareVMNetwork(c *reims.Client, d reims.VMDetail) error {
 	ctx, cancel := context.WithTimeout(a.baseCtx(), 5*time.Minute)
 	defer cancel()
-	if err := a.recoverNetworkMigration(ctx, c); err != nil {
+	if err := a.recoverNetworkMigration(ctx, c, d.Directory); err != nil {
 		return err
 	}
 	record, err := readNetworkRecord(d.Directory)
@@ -561,7 +563,7 @@ func (a *App) prepareVMNetwork(c *reims.Client, d reims.VMDetail) error {
 		return err
 	}
 	if plan.MigrationRequired {
-		if _, err := a.migratePacketNetworks(ctx, c, states, global, d.Name, d.NetworkMode, uplink); err != nil {
+		if _, err := a.migrateBridgeNetworks(ctx, c, states, global, d.Name, d.NetworkMode, uplink, "packet", d.Directory); err != nil {
 			return err
 		}
 		d, err = c.Show(ctx, d.Name)

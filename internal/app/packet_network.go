@@ -160,7 +160,7 @@ func (a *App) applyIndependentNetwork(ctx context.Context, c *reims.Client, d re
 		record.UplinkGUID = oldUplink
 	}
 	if mode == "bridge" && targetPacket {
-		if err := a.ensureNpcap(ctx, c); err != nil {
+		if err := a.ensureNpcap(ctx, c, d.Directory); err != nil {
 			return VMNetworkSettings{}, err
 		}
 		record.Backend = "packet"

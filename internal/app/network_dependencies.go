@@ -12,10 +12,15 @@ import (
 	"github.com/Nwflower/reims-go/internal/packetbridge"
 )
 
-func (a *App) ensureNpcap(ctx context.Context, c networkControlClient) error {
+func (a *App) ensureNpcap(ctx context.Context, c networkControlClient, heldDirs ...string) error {
 	if packetbridge.Available() == nil {
 		return nil
 	}
+	release, _, err := lockNetworkVMs(ctx, c, heldDirs...)
+	if err != nil {
+		return err
+	}
+	defer release()
 	states, err := a.networkStates(ctx, c, networkbridge.Report{})
 	if err != nil {
 		return err
@@ -51,7 +56,7 @@ func (a *App) restoreVMNetworkChannels(c *reims.Client, d reims.VMDetail) error 
 			return fmt.Errorf("挂起虚拟机的原生网桥尚未就绪，恢复连接后重试；或丢弃挂起状态再修复网络")
 		}
 	}
-	if cfg, ok := guesttools.ReadVMConfig(d.Directory); ok && cfg.ManagementOutPort > 0 && cfg.ManagementInPort > 0 {
+	if cfg, ok := guesttools.ReadVMConfig(d.Directory); ok && cfg.ManagementOutPort > 0 && cfg.ManagementInPort > 0 && a.guestToolsEnabled() {
 		srv, _, err := a.ensureGuestToolsBridge()
 		if err != nil {
 			return err

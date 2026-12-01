@@ -302,7 +302,7 @@ func (a *App) restoreMigrationRecords(journal *networkMigration) error {
 }
 
 // 全局日志存在期间不允许启动任一虚拟机；恢复也必须先确认全部已关机。
-func (a *App) recoverNetworkMigration(ctx context.Context, c networkControlClient) error {
+func (a *App) recoverNetworkMigration(ctx context.Context, c networkControlClient, heldDirs ...string) error {
 	journal, err := a.readNetworkMigration()
 	if err != nil || journal == nil {
 		return err
@@ -311,6 +311,11 @@ func (a *App) recoverNetworkMigration(ctx context.Context, c networkControlClien
 		_ = a.removeNetworkMigration()
 		return nil
 	}
+	release, _, err := lockNetworkVMs(ctx, c, heldDirs...)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if err := a.migrationStatesStopped(ctx, c, journal); err != nil {
 		return err
 	}
@@ -446,11 +451,19 @@ func (a *App) prepareMigrationConfig(ctx context.Context, c networkControlClient
 	return err
 }
 
-func (a *App) migratePacketNetworks(ctx context.Context, c networkControlClient, states []networkVMState, report networkbridge.Report, name, mode, uplink string) (VMNetworkSettings, error) {
-	return a.migrateBridgeNetworks(ctx, c, states, report, name, mode, uplink, "packet")
-}
-
-func (a *App) migrateBridgeNetworks(ctx context.Context, c networkControlClient, states []networkVMState, report networkbridge.Report, name, mode, uplink, backend string) (VMNetworkSettings, error) {
+func (a *App) migrateBridgeNetworks(ctx context.Context, c networkControlClient, states []networkVMState, report networkbridge.Report, name, mode, uplink, backend string, heldDirs ...string) (VMNetworkSettings, error) {
+	if err := requireNetworkMigrationStopped(states); err != nil {
+		return VMNetworkSettings{}, err
+	}
+	release, lockedDirs, err := lockNetworkVMs(ctx, c, heldDirs...)
+	if err != nil {
+		return VMNetworkSettings{}, err
+	}
+	defer release()
+	states, err = a.networkStates(ctx, c, report)
+	if err != nil {
+		return VMNetworkSettings{}, err
+	}
 	if err := requireNetworkMigrationStopped(states); err != nil {
 		return VMNetworkSettings{}, err
 	}
@@ -460,7 +473,7 @@ func (a *App) migrateBridgeNetworks(ctx context.Context, c networkControlClient,
 		return VMNetworkSettings{}, err
 	}
 	if backend == "packet" || slices.ContainsFunc(states, usesPacketNetwork) {
-		if err := a.ensureNpcap(ctx, c); err != nil {
+		if err := a.ensureNpcap(ctx, c, lockedDirs...); err != nil {
 			return VMNetworkSettings{}, err
 		}
 	}
@@ -483,7 +496,7 @@ func (a *App) migrateBridgeNetworks(ctx context.Context, c networkControlClient,
 	fail := func(cause error) (VMNetworkSettings, error) {
 		recoveryCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
-		if recoveryErr := a.recoverNetworkMigration(recoveryCtx, c); recoveryErr != nil {
+		if recoveryErr := a.recoverNetworkMigration(recoveryCtx, c, lockedDirs...); recoveryErr != nil {
 			return VMNetworkSettings{}, errors.Join(cause, recoveryErr)
 		}
 		return VMNetworkSettings{}, fmt.Errorf("整组网络迁移失败，已恢复原配置和宿主网络：%w", cause)

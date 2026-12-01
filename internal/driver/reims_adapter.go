@@ -45,7 +45,9 @@ func (d *ReimsMacOSDriver) DisplayName() plugin.LocalizedText {
 
 func (d *ReimsMacOSDriver) RuntimeKind() string     { return rt.DefaultKind }
 func (d *ReimsMacOSDriver) RuntimeAPIRange() string { return "^1.0.0" }
-func (d *ReimsMacOSDriver) Capabilities() []string  { return append([]string(nil), ReimsMacOSCapabilities...) }
+func (d *ReimsMacOSDriver) Capabilities() []string {
+	return append([]string(nil), ReimsMacOSCapabilities...)
+}
 
 func (d *ReimsMacOSDriver) CreateSchema() *plugin.SettingsSchema {
 	return nil // Uses the native macOS CreateWizard UI
@@ -152,7 +154,7 @@ func (d *ReimsMacOSDriver) Create(ctx context.Context, req CreateRequest, stdout
 	if opts.Dir == "" {
 		opts.Dir = req.Dir
 	}
-	return c.Create(ctx, opts, stdout, stderr)
+	return c.CreateWithCustomOpenCore(ctx, opts, stdout, stderr)
 }
 
 func (d *ReimsMacOSDriver) ValidateSet(ctx context.Context, req SetRequest) []ValidationIssue {
@@ -187,6 +189,15 @@ func (d *ReimsMacOSDriver) Set(ctx context.Context, req SetRequest, stdout, stde
 		return err
 	}
 	opts.Name = req.Name
+	if opts.Graphics != "" {
+		detail, err := c.Show(ctx, req.Name)
+		if err != nil {
+			return err
+		}
+		if err := reims.ValidateLockedOpenCoreGraphics(opts, detail); err != nil {
+			return err
+		}
+	}
 	return c.Set(ctx, opts, stdout, stderr)
 }
 

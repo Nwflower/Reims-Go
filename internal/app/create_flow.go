@@ -79,7 +79,7 @@ func (a *App) createVMFlow(opts reims.CreateOpts) error {
 
 	// Pre-fetch OcBinaryData with an idle-read timeout so slow GitHub links do
 	// not trigger reims-util's 180s HTTP-200 truncate-and-restart loop.
-	if installer.ShouldPrefetchOcBinaryData(active.Manifest.UtilCommit, active.Manifest.UtilVersion) {
+	if opts.OpenCore == "" && installer.ShouldPrefetchOcBinaryData(active.Manifest.UtilCommit, active.Manifest.UtilVersion) {
 		loggedPrefetch := false
 		perr := installer.EnsureCachedAsset(ctx, cfgCopy.XDGCacheDir(), installer.OcBinaryDataAsset, nil, func(u installer.Update) {
 			if !loggedPrefetch && u.Kind == installer.KindStep {
@@ -121,7 +121,7 @@ func (a *App) createVMFlow(opts reims.CreateOpts) error {
 		opts.DiskMode = "copy"
 	}
 
-	err = c.Create(ctx, opts, w, w)
+	err = c.CreateWithCustomOpenCore(ctx, opts, w, w)
 	if err != nil {
 		if ctx.Err() != nil {
 			err = context.Canceled
@@ -178,7 +178,9 @@ func (a *App) createVMFlow(opts reims.CreateOpts) error {
 	}
 	finishTask(nil)
 	a.emitLog(opts.Name, "VM "+opts.Name+" ready.")
-	wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
+	if a.ctx != nil {
+		wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
+	}
 	if startAfterCreate {
 		return a.StartVM(opts.Name)
 	}

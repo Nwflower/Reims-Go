@@ -4,13 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/host"
@@ -87,7 +90,7 @@ type VMDetail struct {
 	GuestToolsSleepActive  bool   `json:"guest_tools_sleep_active"`
 	GuestToolsAgentVersion int    `json:"guest_tools_agent_version,omitempty"`
 	// GuestToolsDisabled is set when the Guest Tools plugin is switched off.
-	GuestToolsDisabled bool   `json:"guest_tools_disabled,omitempty"`
+	GuestToolsDisabled bool         `json:"guest_tools_disabled,omitempty"`
 	SharedDir          string       `json:"shared_dir,omitempty"`
 	GuestLang          string       `json:"guest_lang,omitempty"`
 	SuspendInfo        *SuspendInfo `json:"suspend_info,omitempty"`
@@ -114,6 +117,7 @@ type CreateOpts struct {
 	Memory         string `json:"memory,omitempty"`
 	DiskSize       string `json:"disk_size,omitempty"`
 	Disk           string `json:"disk,omitempty"`
+	OpenCore       string `json:"opencore,omitempty"`
 	DiskMode       string `json:"disk_mode,omitempty"`
 	DiskController string `json:"disk_controller,omitempty"`
 	Graphics       string `json:"graphics,omitempty"`
@@ -218,6 +222,24 @@ func ValidateCreateLocalized(o CreateOpts, rep host.Report, loc i18n.Locale) []V
 			issues = append(issues, ValidationIssue{Field: "disk", Code: "disk_not_found", Message: i18n.T(loc, "validate.disk_not_found")})
 		}
 	}
+	if o.OpenCore != "" {
+		dir := filepath.Dir(o.OpenCore)
+		for index, path := range []string{o.OpenCore, filepath.Join(dir, "OVMF_CODE.fd"), filepath.Join(dir, "OVMF_VARS.fd")} {
+			info, err := os.Stat(path)
+			if err == nil && info.Mode().IsRegular() {
+				continue
+			}
+			code := "opencore_ovmf_missing"
+			if index == 0 {
+				code = "opencore_missing"
+			}
+			message := fmt.Sprintf("Custom OpenCore requires a regular file at %q", path)
+			if strings.HasPrefix(strings.ToLower(string(loc)), "zh") {
+				message = fmt.Sprintf("自定义 OpenCore 需要文件 %q", path)
+			}
+			issues = append(issues, ValidationIssue{Field: "opencore", Code: code, Params: map[string]any{"path": path}, Message: message})
+		}
+	}
 	if dc := strings.ToLower(strings.TrimSpace(o.DiskController)); dc != "" && dc != "nvme" && dc != "ahci" && dc != "virtio" {
 		issues = append(issues, ValidationIssue{Field: "disk_controller", Code: "invalid_disk_controller", Message: i18n.T(loc, "validate.invalid_disk_controller")})
 	}
@@ -276,7 +298,9 @@ func ValidateSetLocalized(o SetOpts, current VMDetail, rep host.Report, loc i18n
 			issues = append(issues, ValidationIssue{Field: "memory", Code: "memory_exceeds_commit", Message: i18n.T(loc, "validate.memory_exceeds_commit", memGB, rep.CommitLimitGB, host.RecommendedMemoryGB(rep))})
 		}
 	}
-	if o.Graphics != "" && current.Graphics != "" && o.Graphics != current.Graphics && current.State == "running" {
+	if err := ValidateLockedOpenCoreGraphics(o, current); err != nil {
+		issues = append(issues, ValidationIssue{Field: "graphics", Code: "locked_opencore", Message: err.Error()})
+	} else if o.Graphics != "" && current.Graphics != "" && o.Graphics != current.Graphics && current.State == "running" {
 		issues = append(issues, ValidationIssue{Field: "graphics", Code: "graphics_requires_stop", Message: i18n.T(loc, "validate.graphics_requires_stop")})
 	}
 	if o.DiskController != "" && current.HasInstaller {
@@ -312,6 +336,14 @@ func ValidateSetLocalized(o SetOpts, current VMDetail, rep host.Report, loc i18n
 	return issues
 }
 
+func ValidateLockedOpenCoreGraphics(o SetOpts, current VMDetail) error {
+	graphics := strings.TrimSpace(o.Graphics)
+	if graphics != "" && graphics != current.Graphics && HasLockedOpenCore(current.Directory) {
+		return fmt.Errorf("cannot change the graphics backend of a VM with a locked custom OpenCore image")
+	}
+	return nil
+}
+
 // BuildCreateArgs converts CreateOpts into deterministic reims-ctl CLI arguments.
 func BuildCreateArgs(o CreateOpts) ([]string, error) {
 	if strings.TrimSpace(o.Name) == "" {
@@ -344,6 +376,9 @@ func BuildCreateArgs(o CreateOpts) ([]string, error) {
 		if o.DiskMode != "" {
 			args = append(args, "--disk-mode", o.DiskMode)
 		}
+	}
+	if o.OpenCore != "" {
+		args = append(args, "--opencore", o.OpenCore)
 	}
 	if o.Graphics != "" {
 		args = append(args, "--graphics", o.Graphics)
@@ -742,6 +777,37 @@ func (c *Client) Create(ctx context.Context, o CreateOpts, stdout, stderr io.Wri
 		return err
 	}
 	return c.run(ctx, stdout, stderr, args...)
+}
+
+// CreateWithCustomOpenCore records the lock before starting a custom OpenCore VM.
+func (c *Client) CreateWithCustomOpenCore(ctx context.Context, o CreateOpts, stdout, stderr io.Writer) error {
+	if o.OpenCore == "" {
+		return c.Create(ctx, o, stdout, stderr)
+	}
+	start := o.Start
+	o.Start = false
+	if err := c.Create(ctx, o, stdout, stderr); err != nil {
+		return err
+	}
+	detail, err := c.Show(ctx, o.Name)
+	if err == nil {
+		err = WriteCustomOpenCoreMeta(detail.Directory, CustomOpenCoreMeta{
+			Schema: 1, Kind: "custom-opencore", LockedOpenCore: true, CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		})
+	}
+	if err != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer cancel()
+		rollbackErr := c.Delete(cleanupCtx, o.Name, false, stdout, stderr)
+		if rollbackErr != nil {
+			rollbackErr = fmt.Errorf("delete VM %q after custom OpenCore metadata failure: %w", o.Name, rollbackErr)
+		}
+		return errors.Join(fmt.Errorf("record custom OpenCore metadata for VM %q: %w", o.Name, err), rollbackErr)
+	}
+	if start {
+		return c.Start(ctx, o.Name, stdout, stderr)
+	}
+	return nil
 }
 
 func (c *Client) Set(ctx context.Context, o SetOpts, stdout, stderr io.Writer) error {

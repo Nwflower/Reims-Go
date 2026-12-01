@@ -1,4 +1,4 @@
-import { Check, ChevronRight, CircleAlert, CircleCheck, CloudDownload, Copy, Disc3, HardDrive, LucideIcon, Package } from 'lucide-react'
+import { Check, ChevronRight, CircleAlert, CircleCheck, CloudDownload, Copy, Disc3, FlaskConical, HardDrive, LucideIcon, Package } from 'lucide-react'
 import React, { Suspense, lazy, useEffect, useState } from 'react'
 import '../i18n/domains/wizard.gen'
 import '../i18n/domains/settings.gen'
@@ -36,6 +36,7 @@ import { Button, IconButton } from '../ui/controls'
 import { NumberField, PopupSelect, RangeField, Segmented, SetGroup, SetRow, Switch } from '../ui/settings'
 import { Modal } from '../ui/dialog'
 import { api } from '../wails'
+import { GoldenGateBuildDialog } from './GoldenGateBuildDialog'
 
 const SchemaForm = lazy(() => import('./SchemaForm').then((m) => ({ default: m.SchemaForm })))
 const BUILTIN_MACOS_DRIVER = 'builtin.driver.reims-macos'
@@ -60,7 +61,7 @@ const REVIEW_STEP = 5
 
 // Which wizard step owns each ValidationIssue.field (internal/driver/reims/reims.go ValidateCreate).
 const STEP_OF_FIELD: Record<string, number> = {
-  installer: 1, disk: 1, macos: 1, guest_lang: 1,
+  installer: 1, disk: 1, opencore: 1, macos: 1, guest_lang: 1,
   cpus: 2, memory: 2,
   disk_size: 3, disk_controller: 3,
   graphics: 4, gpu: 4, resolution: 4, displays: 4, ssh_port: 4,
@@ -88,6 +89,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, tasks = [], draft,
   const [driverID, setDriverID] = useState(BUILTIN_MACOS_DRIVER)
   const [driverOpts, setDriverOpts] = useState<Record<string, unknown>>({})
   const [driverCreating, setDriverCreating] = useState(false)
+  const [showGoldenGate, setShowGoldenGate] = useState(false)
 
   useEffect(() => {
     let live = true
@@ -110,6 +112,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, tasks = [], draft,
     memory: `${recommendedMemoryGB(host)}G`,
     disk_size: '128G',
     disk: '',
+    opencore: '',
     disk_mode: 'copy',
     disk_controller: 'nvme',
     graphics: host.recommended_gpu ? 'reims-vgpu' : 'vmware-svga',
@@ -134,12 +137,15 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, tasks = [], draft,
     if (p.source_mode === 'offline') {
       p.installer = ''
       p.disk = ''
+      p.opencore = ''
     } else if (p.source_mode === 'apple') {
       p.installer = ''
       p.disk = ''
+      p.opencore = ''
     } else if (p.source_mode === 'installer') {
       p.macos = ''
       p.disk = ''
+      p.opencore = ''
     } else {
       p.macos = ''
       p.installer = ''
@@ -201,8 +207,13 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, tasks = [], draft,
     if (dir) set({ dir })
   }
 
-  const pickFile = async (field: 'installer' | 'disk', pattern: string) => {
-    const f = await api.PickFile(tr(field === 'installer' ? 'sourceInstaller' : 'sourceDisk'), pattern)
+  const pickFile = async (field: 'installer' | 'disk' | 'opencore', pattern: string) => {
+    const titleKey: I18nKey = field === 'installer'
+      ? 'sourceInstaller'
+      : field === 'disk'
+        ? 'sourceDisk'
+        : 'wizCustomOpenCore'
+    const f = await api.PickFile(tr(titleKey), pattern)
     if (f) set({ [field]: f })
   }
 
@@ -220,6 +231,20 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, tasks = [], draft,
   const memGB = Math.round(parseMemoryGB(opts.memory) ?? memRec)
   const steps: I18nKey[] = ['step1', 'step2', 'step3', 'step4', 'step5']
 
+  if (showGoldenGate) {
+    return (
+      <GoldenGateBuildDialog
+        locale={locale}
+        host={host}
+        tasks={tasks}
+        onClose={() => setShowGoldenGate(false)}
+        onCompleted={() => {
+          setShowGoldenGate(false)
+          onClose()
+        }}
+      />
+    )
+  }
 
   return (
     <Modal className="wizard-dialog" title={tr('wizardTitle')} closeLabel={tr('close')} onClose={onClose}>
@@ -374,6 +399,26 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, tasks = [], draft,
                   />
                 )
               })()}
+              {opts.source_mode === 'disk' && (
+                <SetRow
+                  title={tr('wizCustomOpenCore')}
+                  desc={opts.opencore
+                    ? <span className="mono path-text" title={opts.opencore}>{opts.opencore}</span>
+                    : tr('wizCustomOpenCoreHint')}
+                  control={
+                    <div className="hstack">
+                      {opts.opencore && (
+                        <Button variant="ghost" onClick={() => set({ opencore: '' })}>
+                          {tr('useDefault')}
+                        </Button>
+                      )}
+                      <Button onClick={() => void pickFile('opencore', '*.qcow2;*.img;*.raw')}>
+                        {tr('wizChooseFile')}
+                      </Button>
+                    </div>
+                  }
+                />
+              )}
               <SetRow
                 title={tr('guestLangShort')}
                 desc={tr('guestLangHint')}
@@ -385,6 +430,22 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, tasks = [], draft,
                     onChange={(guest_lang) => set({ guest_lang })}
                     options={guestLangOptions(locale)}
                   />
+                }
+              />
+            </SetGroup>
+            <SetGroup>
+              <SetRow
+                title={tr('ggEntryTitle')}
+                desc={
+                  <span className="hstack" style={{ flexWrap: 'wrap' }}>
+                    <span className="badge badge-warn">{tr('ggExperimentalBadge')}</span>
+                    <span>{tr('ggEntryDesc')}</span>
+                  </span>
+                }
+                control={
+                  <Button icon={<FlaskConical size={14} />} onClick={() => setShowGoldenGate(true)}>
+                    {tr('ggEntryAction')}
+                  </Button>
                 }
               />
             </SetGroup>
@@ -750,6 +811,9 @@ const Review: React.FC<ReviewProps> = ({ locale, host, opts, issues, checking, c
       title: 'step1',
       rows: [
         { label: tr('summarySource'), value: source },
+        ...(opts.source_mode === 'disk' && opts.opencore
+          ? [{ label: tr('summaryCustomOpenCore'), value: fileName(opts.opencore), mono: true }]
+          : []),
         { label: tr('guestLangShort'), value: guestLangLabel(locale, opts.guest_lang) },
       ],
     },

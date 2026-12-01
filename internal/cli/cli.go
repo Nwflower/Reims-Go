@@ -373,7 +373,11 @@ func cmdRuntime(cfg *config.Config, loc i18n.Locale, args []string) error {
 
 func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: reims-go vm <list|create|set|start|stop|suspend|resume|discard-suspend|eject|type>")
+		return fmt.Errorf("usage: reims-go vm <list|create|set|start|stop|suspend|resume|discard-suspend|eject|type|goldengate-status|inspect-goldengate-ipsw|import-goldengate|build-goldengate>")
+	}
+	switch args[0] {
+	case "goldengate-status", "inspect-goldengate-ipsw", "import-goldengate", "build-goldengate":
+		return cmdGoldenGate(cfg, args, viaWindow)
 	}
 	prep, err := vmstart.New(*cfg, func(line string) { fmt.Fprintln(os.Stderr, line) })
 	if err != nil {
@@ -403,44 +407,30 @@ func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) e
 		enc.SetIndent("", "  ")
 		return enc.Encode(vms)
 	case "create":
-		fs := flag.NewFlagSet("vm create", flag.ContinueOnError)
-		driverID := fs.String("driver", driver.BuiltinReimsMacOSDriverID, "Guest VM driver ID (default: builtin.driver.reims-macos)")
-		dir := fs.String("dir", "", "Custom VM directory")
-		macos := fs.String("macos", "tahoe", "macOS version (e.g. tahoe)")
-		cpus := fs.Int("cpus", 8, "vCPU count")
-		mem := fs.String("memory", "16G", "RAM size (e.g. 8G, 16G)")
-		diskSize := fs.String("disk-size", "128G", "New disk size (e.g. 128G)")
-		gpu := fs.String("gpu", "auto", "GPU selector or Vulkan ICD JSON path")
-		capture := fs.Bool("capture", false, "Capture keyboard and mouse on window click")
-		logs := fs.Bool("logs", true, "Keep graphics and serial logs")
-		guestLang := fs.String("guest-lang", opencore.DefaultGuestLang(loc), "macOS boot/recovery language prev-lang:kbd (e.g. zh-Hans:0, en-US:0)")
-		start := fs.Bool("start", false, "Start VM immediately after creation")
-		if err := fs.Parse(args[1:]); err != nil {
+		opts, driverID, err := parseVMCreate(loc, args[1:])
+		if err != nil {
 			return err
 		}
-		if fs.NArg() < 1 {
-			return fmt.Errorf("usage: reims-go vm create [flags] <name>")
-		}
-		name := fs.Arg(0)
+		name := opts.Name
 		// Route non-reims guest drivers through the plugin Driver Router (§5.3, §10).
-		if strings.TrimSpace(*driverID) != "" && *driverID != driver.BuiltinReimsMacOSDriverID {
+		if strings.TrimSpace(driverID) != "" && driverID != driver.BuiltinReimsMacOSDriverID {
 			mgr, router, err := openCLIPluginManager(cfg, false)
 			if err != nil {
 				return err
 			}
 			defer mgr.Close()
-			drv, err := router.DriverByID(*driverID)
+			drv, err := router.DriverByID(driverID)
 			if err != nil {
 				return err
 			}
 			req := driver.CreateRequest{
 				DriverID: drv.ID(),
 				Name:     name,
-				Dir:      *dir,
+				Dir:      opts.Dir,
 				Options: map[string]any{
-					"cpus":      *cpus,
-					"memory":    *mem,
-					"disk_size": *diskSize,
+					"cpus":      opts.CPUs,
+					"memory":    opts.Memory,
+					"disk_size": opts.DiskSize,
 				},
 			}
 			if issues := drv.ValidateCreate(ctx, req); len(issues) > 0 {
@@ -449,35 +439,23 @@ func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) e
 			if err := drv.Create(ctx, req, os.Stdout, os.Stderr); err != nil {
 				return err
 			}
-			if *start {
+			if opts.Start {
 				return drv.Start(ctx, name, os.Stdout, os.Stderr)
 			}
 			return nil
 		}
-		startAfterCreate := *start
-		opts := reims.CreateOpts{
-			Name:      name,
-			Dir:       *dir,
-			MacOS:     *macos,
-			CPUs:      *cpus,
-			Memory:    *mem,
-			DiskSize:  *diskSize,
-			GPU:       *gpu,
-			Capture:   capture,
-			Logs:      logs,
-			GuestLang: strings.TrimSpace(*guestLang),
-			Start:     false,
-		}
+		startAfterCreate := opts.Start
+		opts.Start = false
 		existingVMs, _ := client.List(ctx)
 		if removed, rerr := reims.CleanAbortedCreateDir(cfg.XDGDataDir(), opts, existingVMs); rerr == nil && removed != "" {
 			fmt.Fprintf(os.Stderr, "Removed unfinished directory from earlier interrupted create: %s\n", removed)
 		}
-		if installer.ShouldPrefetchOcBinaryData(active.Manifest.UtilCommit, active.Manifest.UtilVersion) {
+		if opts.OpenCore == "" && installer.ShouldPrefetchOcBinaryData(active.Manifest.UtilCommit, active.Manifest.UtilVersion) {
 			if err := installer.EnsureCachedAsset(ctx, cfg.XDGCacheDir(), installer.OcBinaryDataAsset, nil, nil); err != nil {
 				fmt.Fprintf(os.Stderr, "OpenCore resource pre-fetch skipped (reims-ctl will retry): %v\n", err)
 			}
 		}
-		if err := client.Create(ctx, opts, os.Stdout, os.Stderr); err != nil {
+		if err := client.CreateWithCustomOpenCore(ctx, opts, os.Stdout, os.Stderr); err != nil {
 			return err
 		}
 		if postSet, ok := reims.PostCreateSetOpts(opts); ok {
@@ -667,6 +645,44 @@ func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) e
 	default:
 		return fmt.Errorf("unknown vm subcommand %q", strings.Join(args, " "))
 	}
+}
+
+func parseVMCreate(loc i18n.Locale, args []string) (reims.CreateOpts, string, error) {
+	fs := flag.NewFlagSet("vm create", flag.ContinueOnError)
+	driverID := fs.String("driver", driver.BuiltinReimsMacOSDriverID, "Guest VM driver ID (default: builtin.driver.reims-macos)")
+	var opts reims.CreateOpts
+	fs.StringVar(&opts.Dir, "dir", "", "Custom VM directory")
+	fs.StringVar(&opts.MacOS, "macos", "", "macOS version (default tahoe for a new disk)")
+	fs.StringVar(&opts.Disk, "disk", "", "Existing system disk image")
+	fs.StringVar(&opts.DiskMode, "disk-mode", "", "Existing disk mode")
+	fs.StringVar(&opts.OpenCore, "opencore", "", "Custom OpenCore image with OVMF beside it")
+	fs.IntVar(&opts.CPUs, "cpus", 8, "vCPU count")
+	fs.StringVar(&opts.Memory, "memory", "16G", "RAM size (e.g. 8G, 16G)")
+	fs.StringVar(&opts.DiskSize, "disk-size", "128G", "New disk size (e.g. 128G)")
+	fs.StringVar(&opts.GPU, "gpu", "auto", "GPU selector or Vulkan ICD JSON path")
+	opts.Capture = fs.Bool("capture", false, "Capture keyboard and mouse on window click")
+	opts.Logs = fs.Bool("logs", true, "Keep graphics and serial logs")
+	fs.StringVar(&opts.GuestLang, "guest-lang", opencore.DefaultGuestLang(loc), "macOS boot/recovery language prev-lang:kbd (e.g. zh-Hans:0, en-US:0)")
+	fs.BoolVar(&opts.Start, "start", false, "Start VM immediately after creation")
+	if err := fs.Parse(args); err != nil {
+		return opts, "", err
+	}
+	if fs.NArg() < 1 {
+		return opts, "", fmt.Errorf("usage: reims-go vm create [flags] <name>")
+	}
+	opts.Name = fs.Arg(0)
+	opts.GuestLang = strings.TrimSpace(opts.GuestLang)
+	if opts.Disk != "" {
+		opts.SourceMode = "disk"
+	} else if opts.MacOS == "" {
+		opts.MacOS = "tahoe"
+	}
+	if *driverID == driver.BuiltinReimsMacOSDriverID || strings.TrimSpace(*driverID) == "" {
+		if issues := reims.ValidateCreateLocalized(opts, host.Report{}, loc); len(issues) != 0 {
+			return opts, "", errors.New(issues[0].Message)
+		}
+	}
+	return opts, *driverID, nil
 }
 
 func resolveCLIDiskPath(d reims.VMDetail) string {

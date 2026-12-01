@@ -85,5 +85,8 @@
   "wizardBasics": "Basics",
   "offlineListFailedDetail": "Couldn’t read Apple’s release list: {err}",
   "setupLangPackOffer": "Also install “{name}”",
-  "setupLangPackFailed": "Could not install the language pack; you can retry from the Plugins page"
+  "setupLangPackFailed": "Could not install the language pack; you can retry from the Plugins page",
+  "wizCustomOpenCore": "Custom OpenCore image (optional)",
+  "wizCustomOpenCoreHint": "Leave empty for default OpenCore; sibling OVMF_CODE.fd and OVMF_VARS.fd are required",
+  "summaryCustomOpenCore": "Custom OpenCore"
 }

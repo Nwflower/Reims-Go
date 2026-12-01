@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver/reims"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/opencore"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
@@ -16,8 +18,7 @@ import (
 
 // CloneVMCoW derives a new VM instantaneously from a stopped source VM using a
 // qcow2 copy-on-write overlay (`qemu-img create -f qcow2 -b <src> -F qcow2`)
-// so the source golden disk is never mutated while the clone gets its own fresh
-// OpenCore identity (SMBIOS/serial/MAC) via `reims-ctl create --disk --disk-mode in-place`.
+// so the source disk stays intact. A locked source keeps its custom OpenCore.
 func (a *App) CloneVMCoW(sourceName, cloneName string) error {
 	loc := a.locale()
 	cloneName = strings.TrimSpace(cloneName)
@@ -54,15 +55,20 @@ func (a *App) CloneVMCoW(sourceName, cloneName string) error {
 	if src.HasInstaller {
 		return i18n.NewCodedError(loc, "E_VM_CLONE_RECOVERY", "err.clone.in_recovery", i18n.Vars{"name": sourceName}, nil)
 	}
-	srcDisk := src.Disk
-	if srcDisk != "" && !filepath.IsAbs(srcDisk) && src.Directory != "" {
-		srcDisk = filepath.Join(src.Directory, srcDisk)
-	}
-	if srcDisk == "" {
+	if src.Disk == "" {
 		return i18n.NewCodedError(loc, "E_VM_CLONE_NO_DISK", "err.clone.no_disk", i18n.Vars{"name": sourceName}, nil)
 	}
+	srcDisk := resolveVMDiskPath(src)
 	if _, err := os.Stat(srcDisk); err != nil {
 		return i18n.NewCodedError(loc, "E_VM_CLONE_DISK_MISSING", "err.clone.disk_missing", i18n.Vars{"path": srcDisk}, err)
+	}
+	var customOpenCore string
+	locked := reims.HasLockedOpenCore(src.Directory)
+	if locked {
+		customOpenCore = opencore.ResolveOpenCorePath(src.Directory)
+		if customOpenCore == "" {
+			return fmt.Errorf("locked custom OpenCore image is missing from %s", src.Directory)
+		}
 	}
 
 	// Validate clone name and check for name collisions.
@@ -101,6 +107,7 @@ func (a *App) CloneVMCoW(sourceName, cloneName string) error {
 		Name:           cloneName,
 		SourceMode:     "disk",
 		Disk:           overlayPath,
+		OpenCore:       customOpenCore,
 		DiskMode:       "in-place",
 		DiskController: src.DiskController,
 		CPUs:           src.CPUs,
@@ -119,12 +126,35 @@ func (a *App) CloneVMCoW(sourceName, cloneName string) error {
 		_ = os.Remove(overlayPath)
 		return err
 	}
+	releaseName := readVMMacOS(src.Directory)
+	if locked {
+		cloned, err := c.Show(ctx, cloneName)
+		if err == nil && cloned.Directory == "" {
+			err = fmt.Errorf("missing directory for clone %q", cloneName)
+		}
+		if err == nil {
+			var meta []byte
+			meta, err = os.ReadFile(filepath.Join(src.Directory, reims.CustomOpenCoreMetaFileName))
+			if err == nil {
+				err = os.WriteFile(filepath.Join(cloned.Directory, reims.CustomOpenCoreMetaFileName), meta, 0o644)
+			}
+		}
+		if err == nil {
+			err = writeVMMacOS(cloned.Directory, releaseName)
+		}
+		if err != nil {
+			if deleteErr := c.Delete(ctx, cloneName, false, w, w); deleteErr != nil {
+				return errors.Join(err, deleteErr)
+			}
+			return errors.Join(err, os.Remove(overlayPath))
+		}
+	}
 	if postSet, ok := reims.PostCreateSetOpts(createOpts); ok {
 		if serr := c.Set(ctx, postSet, w, w); serr != nil {
 			a.emitLog(cloneName, fmt.Sprintf("Warning: could not apply clone settings: %v", serr))
 		}
 	}
-	if src.GuestLang != "" || vmstart.HasSavedVMAffinity(src.Directory) {
+	if src.GuestLang != "" || vmstart.HasSavedVMAffinity(src.Directory) || (!locked && releaseName != "") {
 		if cloned, serr := c.Show(ctx, cloneName); serr == nil && cloned.Directory != "" {
 			if src.GuestLang != "" {
 				prep, lerr := a.prep(cloneName)
@@ -135,8 +165,10 @@ func (a *App) CloneVMCoW(sourceName, cloneName string) error {
 					a.emitLog(cloneName, fmt.Sprintf("Warning: could not apply clone language (%s): %v", src.GuestLang, lerr))
 				}
 			}
-			if werr := writeVMMacOS(cloned.Directory, readVMMacOS(src.Directory)); werr != nil {
-				a.emitLog(cloneName, fmt.Sprintf("Warning: could not copy macOS release: %v", werr))
+			if !locked {
+				if werr := writeVMMacOS(cloned.Directory, releaseName); werr != nil {
+					a.emitLog(cloneName, fmt.Sprintf("Warning: could not copy macOS release: %v", werr))
+				}
 			}
 			if vmstart.HasSavedVMAffinity(src.Directory) {
 				if _, aerr := vmstart.SaveVMAffinity(cloned.Directory, vmstart.ReadVMAffinity(src.Directory), rep.LogicalCPUs); aerr != nil {

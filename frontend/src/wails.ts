@@ -16,6 +16,7 @@ import {
 } from '../wailsjs/runtime/runtime'
 import type {
   ActiveThemePayload, AppState, CachedInstaller, DataRootChoice, DriverSummary,
+  GoldenGateBuildOptions, GoldenGateBuildResult, GoldenGateImportOptions, GoldenGateIPSWInfo, GoldenGateStatus,
   LogEntry, MarketBrowseResult, PluginInfo, PluginUIContributions, RemoteRuntime,
   RuntimeKindSpec, ScanReport, Task, VMAffinityStatus, VMAffinityUpdate,
 } from './types'
@@ -162,6 +163,14 @@ export const api = {
   GetActiveTheme: boundGo.GetActiveTheme as () => Promise<ActiveThemePayload>,
   ListDrivers: boundGo.ListDrivers as () => Promise<DriverSummary[] | null>,
   ListRuntimeKinds: boundGo.ListRuntimeKinds as () => Promise<RuntimeKindSpec[] | null>,
+  GoldenGateStatus: boundGo.GoldenGateStatus as () => Promise<GoldenGateStatus>,
+  InspectGoldenGateIPSW: boundGo.InspectGoldenGateIPSW as (path: string) => Promise<GoldenGateIPSWInfo>,
+  ImportGoldenGateVM: boundGo.ImportGoldenGateVM as (opts: GoldenGateImportOptions) => Promise<GoldenGateBuildResult>,
+  BuildGoldenGateVM: boundGo.BuildGoldenGateVM as (opts: GoldenGateBuildOptions) => Promise<GoldenGateBuildResult>,
+  goldenGateStatus: boundGo.GoldenGateStatus as () => Promise<GoldenGateStatus>,
+  inspectGoldenGateIPSW: boundGo.InspectGoldenGateIPSW as (path: string) => Promise<GoldenGateIPSWInfo>,
+  importGoldenGateVM: boundGo.ImportGoldenGateVM as (opts: GoldenGateImportOptions) => Promise<GoldenGateBuildResult>,
+  buildGoldenGateVM: boundGo.BuildGoldenGateVM as (opts: GoldenGateBuildOptions) => Promise<GoldenGateBuildResult>,
 }
 
 export interface MarketInstallProgress {

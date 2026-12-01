@@ -7,6 +7,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 
@@ -85,6 +86,9 @@ func (a *App) EnterRecovery(name string) error {
 		return err
 	}
 	defer release()
+	if reims.HasLockedOpenCore(d.Directory) {
+		return fmt.Errorf("cannot enter recovery for %q with a locked custom OpenCore image", name)
+	}
 	w := vmstart.LineWriter(func(line string) { a.emitLog(name, line) })
 	ctx := context.Background()
 
@@ -132,6 +136,9 @@ func (a *App) AttachInstaller(name, installerPath string) (string, error) {
 		return "", err
 	}
 	defer release()
+	if reims.HasLockedOpenCore(d.Directory) {
+		return "", fmt.Errorf("cannot attach an installer to %q with a locked custom OpenCore image", name)
+	}
 	path := strings.TrimSpace(installerPath)
 	if path == "" {
 		path, err = a.pickCachedRecoveryInstaller()
@@ -173,8 +180,12 @@ func (a *App) DownloadAndAttachOnlineRecovery(name, version string) (string, err
 	if err != nil {
 		return "", err
 	}
-	if _, err := a.GetVMDetail(name); err != nil {
+	d, err := a.GetVMDetail(name)
+	if err != nil {
 		return "", err
+	}
+	if reims.HasLockedOpenCore(d.Directory) {
+		return "", fmt.Errorf("cannot attach online recovery to %q with a locked custom OpenCore image", name)
 	}
 	for _, t := range tasks.list() {
 		if t.Kind == "recovery-download" && t.Status == TaskRunning && t.Subject == name {
@@ -230,6 +241,10 @@ func (a *App) DownloadAndAttachOnlineRecovery(name, version string) (string, err
 // REIMSHELP, enables the network if off, and restores OpenCore direct boot
 // (--boot-selection=false) if recovery mode enabled the boot picker.
 func (a *App) FinishInstall(name string) error {
+	return a.ExitRecovery(name)
+}
+
+func (a *App) ExitRecovery(name string) error {
 	c, err := a.client()
 	if err != nil {
 		return err
@@ -239,6 +254,9 @@ func (a *App) FinishInstall(name string) error {
 		return err
 	}
 	defer release()
+	if reims.HasLockedOpenCore(d.Directory) {
+		return fmt.Errorf("cannot exit recovery for %q with a locked custom OpenCore image", name)
+	}
 	w := vmstart.LineWriter(func(line string) { a.emitLog(name, line) })
 	ctx := context.Background()
 

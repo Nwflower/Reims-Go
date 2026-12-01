@@ -6,8 +6,32 @@ import (
 	"testing"
 
 	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/driver/reims"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/internal/vmstart"
 )
+
+func TestStepRecoveryBootSkipsLockedOpenCore(t *testing.T) {
+	dir := t.TempDir()
+	if err := reims.WriteCustomOpenCoreMeta(dir, reims.CustomOpenCoreMeta{LockedOpenCore: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, marker := range []string{"want", "restore"} {
+		vmstart.WriteRecoveryMarker(dir, marker)
+		var logged bool
+		callbacks := HostCallbacks{
+			GetConfig: func() config.Config {
+				t.Fatal("tried to resolve the runtime for a locked OpenCore")
+				return config.Config{}
+			},
+			Log: func(string, string) { logged = true },
+		}
+		stepRecoveryBoot(t.Context(), callbacks, plugin.BeforeStartPayload{VMDir: dir, VMName: "locked"}, &plugin.StartIntent{})
+		if !logged || vmstart.ReadRecoveryMarker(dir) != marker {
+			t.Fatalf("locked OpenCore recovery marker %q was not skipped", marker)
+		}
+	}
+}
 
 func coreTestCallbacks(t *testing.T, settings map[string]any) HostCallbacks {
 	t.Helper()

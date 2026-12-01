@@ -284,6 +284,12 @@ func stepRecoveryBoot(ctx context.Context, cb HostCallbacks, p plugin.BeforeStar
 	if marker != "want" && marker != "restore" {
 		return
 	}
+	if reims.HasLockedOpenCore(p.VMDir) {
+		if cb.Log != nil {
+			cb.Log(p.VMName, "Skipping recovery boot picker update for locked custom OpenCore")
+		}
+		return
+	}
 	cfg := cb.GetConfig()
 	active, err := rt.ResolveActive(&cfg)
 	if err != nil || active == nil {

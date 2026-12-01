@@ -196,17 +196,21 @@ func (p *Prep) syncOfflineHelper(ctx context.Context, name string, cur *reims.VM
 // running: update-opencore needs a stopped VM (upstream 3731afd
 // opencore.rs:400-402), so the switch is recorded in a marker file and done here.
 func (p *Prep) syncRecoveryBootPicker(ctx context.Context, name string, cur *reims.VMDetail) {
-	var show bool
-	var done string
-	switch ReadRecoveryMarker(cur.Directory) {
-	case "want":
-		p.log("Enabling OpenCore boot picker for recovery mode...")
-		show, done = true, "on"
-	case "restore":
-		p.log("Restoring OpenCore direct boot after exiting recovery mode...")
-		show, done = false, ""
-	default:
+	marker := ReadRecoveryMarker(cur.Directory)
+	if marker != "want" && marker != "restore" {
 		return
+	}
+	if reims.HasLockedOpenCore(cur.Directory) {
+		p.log("Skipping recovery boot picker update because custom OpenCore is locked.")
+		return
+	}
+	show := marker == "want"
+	done := ""
+	if show {
+		p.log("Enabling OpenCore boot picker for recovery mode...")
+		done = "on"
+	} else {
+		p.log("Restoring OpenCore direct boot after exiting recovery mode...")
 	}
 	w := LineWriter(p.log)
 	if err := p.Client.UpdateOpenCore(ctx, name, show, w, w); err != nil {

@@ -8,6 +8,7 @@ import {driver} from '../models';
 import {runtime} from '../models';
 import {installer} from '../models';
 import {http} from '../models';
+import {goldengate} from '../models';
 
 export function ApplyVMSettings(arg1:reims.SetOpts):Promise<void>;
 
@@ -16,6 +17,8 @@ export function AttachGuestTools(arg1:string):Promise<void>;
 export function AttachInstaller(arg1:string,arg2:string):Promise<string>;
 
 export function BrowsePluginMarket(arg1:string,arg2:string,arg3:boolean,arg4:boolean):Promise<plugin.MarketBrowseResult>;
+
+export function BuildGoldenGateVM(arg1:goldengate.BuildOptions):Promise<goldengate.BuildResult>;
 
 export function CanOpenQQGroup():Promise<boolean>;
 
@@ -112,6 +115,12 @@ export function GetVMSSHUser(arg1:string):Promise<string>;
 export function GetVMStats(arg1:string):Promise<app.VMStats>;
 
 export function GetVMThumbnail(arg1:string):Promise<app.VMThumbnail>;
+
+export function GoldenGateStatus():Promise<app.GoldenGateStatus>;
+
+export function ImportGoldenGateVM(arg1:goldengate.ImportOptions):Promise<goldengate.BuildResult>;
+
+export function InspectGoldenGateIPSW(arg1:string):Promise<goldengate.IPSWInfo>;
 
 export function InspectPluginArchive(arg1:string):Promise<plugin.ScanReport>;
 

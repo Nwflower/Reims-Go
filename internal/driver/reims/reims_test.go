@@ -1,10 +1,13 @@
 package reims
 
 import (
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/Nwflower/reims-go/internal/host"
 )
 
 func TestBuildCreateArgs(t *testing.T) {
@@ -34,6 +37,57 @@ func TestBuildCreateArgs(t *testing.T) {
 	}
 	if !reflect.DeepEqual(args, want) {
 		t.Fatalf("args mismatch:\n got: %v\nwant: %v", args, want)
+	}
+}
+
+func TestBuildCreateArgsWithOpenCore(t *testing.T) {
+	const path = `D:\VM Assets\Custom OpenCore.qcow2`
+	args, err := BuildCreateArgs(CreateOpts{
+		Name: "goldengate", Disk: `D:\VM Assets\Target Disk.qcow2`, OpenCore: path,
+	})
+	want := []string{"create", "goldengate", "--disk", `D:\VM Assets\Target Disk.qcow2`, "--opencore", path}
+	if err != nil || !reflect.DeepEqual(args, want) {
+		t.Fatalf("BuildCreateArgs = %q, %v, want %q", args, err, want)
+	}
+}
+
+func TestValidateCreateWithOpenCore(t *testing.T) {
+	dir := t.TempDir()
+	files := []string{"Custom OpenCore.qcow2", "OVMF_CODE.fd", "OVMF_VARS.fd"}
+	opts := CreateOpts{Name: "goldengate", CPUs: 4, OpenCore: filepath.Join(dir, files[0])}
+	issues := ValidateCreate(opts, host.Report{})
+	if len(issues) != len(files) {
+		t.Fatalf("validation issues = %+v, want one for each file", issues)
+	}
+	for i, file := range files {
+		code := "opencore_ovmf_missing"
+		if i == 0 {
+			code = "opencore_missing"
+		}
+		if issues[i].Field != "opencore" || issues[i].Code != code ||
+			issues[i].Params["path"] != filepath.Join(dir, file) || !strings.Contains(issues[i].Message, file) {
+			t.Errorf("issue for %s = %+v", file, issues[i])
+		}
+		if err := os.WriteFile(filepath.Join(dir, file), []byte("fixture"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if issues := ValidateCreate(opts, host.Report{}); len(issues) != 0 {
+		t.Fatalf("validation with all three files = %+v", issues)
+	}
+	vars := filepath.Join(dir, files[2])
+	if err := os.Remove(vars); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(vars, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if issues := ValidateCreate(opts, host.Report{}); len(issues) != 1 || !strings.Contains(issues[0].Message, files[2]) {
+		t.Errorf("validation with firmware directory = %+v", issues)
+	}
+	opts.OpenCore = ""
+	if issues := ValidateCreate(opts, host.Report{}); len(issues) != 0 {
+		t.Errorf("validation without custom OpenCore = %+v", issues)
 	}
 }
 

@@ -95,6 +95,7 @@ type App struct {
 	uiHealth       uiHealthState
 	themeMode      installguide.Theme
 	vmClosePrompts sync.Map
+	goldenGate     goldenGateHooks
 }
 
 // Lifecycle exposes Wails lifecycle callbacks without exporting them as
@@ -1110,6 +1111,9 @@ func (a *App) ApplyVMSettings(opts reims.SetOpts) error {
 		return err
 	}
 	defer release()
+	if opts.Graphics != "" && opts.Graphics != cur.Graphics && reims.HasLockedOpenCore(cur.Directory) {
+		return fmt.Errorf("cannot switch graphics backend for %q with a locked custom OpenCore image", opts.Name)
+	}
 	a.populateVMDetail(&cur)
 	a.mu.Lock()
 	root := a.cfg.DataRoot
@@ -1185,7 +1189,9 @@ func (a *App) ApplyVMSettings(opts reims.SetOpts) error {
 		}
 	}
 	a.emitLog(opts.Name, "Updated VM settings for "+opts.Name)
-	wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
+	if a.ctx != nil {
+		wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
+	}
 	return nil
 }
 

@@ -85,5 +85,8 @@
   "wizardBasics": "基本信息",
   "offlineListFailedDetail": "无法读取 Apple 的版本列表：{err}",
   "setupLangPackOffer": "同时安装「{name}」",
-  "setupLangPackFailed": "语言包安装失败，可稍后在插件页重试"
+  "setupLangPackFailed": "语言包安装失败，可稍后在插件页重试",
+  "wizCustomOpenCore": "自定义 OpenCore 镜像（可选）",
+  "wizCustomOpenCoreHint": "留空使用默认 OpenCore；同目录需包含 OVMF_CODE.fd 与 OVMF_VARS.fd",
+  "summaryCustomOpenCore": "自定义 OpenCore"
 }

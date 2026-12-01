@@ -10,6 +10,7 @@ import React, { useId } from 'react'
 type Palette = [string, string, string, string]
 
 const PALETTES: Record<number, Palette> = {
+  27: ['#ffe9d6', '#f2a472', '#c85a48', '#4a2b5e'], // golden gate: warm gold → vermilion → twilight plum
   26: ['#f6e8cf', '#ebc8b4', '#a597d8', '#5450b4'], // sand → rose → lavender
   15: ['#ddf2e8', '#86ccb8', '#3f8ea3', '#22446e'], // mint → teal
   14: ['#ffe5d2', '#f5a48d', '#d6688f', '#6a3f8e'], // peach → coral → plum

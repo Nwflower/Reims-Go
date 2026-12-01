@@ -2,15 +2,77 @@ package vmstart
 
 import (
 	"context"
+	"fmt"
+	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/driver/reims"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 )
+
+func TestMain(m *testing.M) {
+	if os.Getenv("REIMS_VMSTART_TEST_CTL") == "1" {
+		fmt.Println(strings.Join(os.Args[1:], " "))
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+func TestPrepareRecoveryBootPicker(t *testing.T) {
+	ctl, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name      string
+		marker    string
+		locked    bool
+		wantState string
+		wantCall  string
+	}{
+		{"locked enable", "want", true, "want", ""},
+		{"locked restore", "restore", true, "restore", ""},
+		{"Tahoe enable", "want", false, "on", "update-opencore test-vm --boot-selection=true"},
+		{"Tahoe restore", "restore", false, "", "update-opencore test-vm --boot-selection=false"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			WriteRecoveryMarker(dir, tc.marker)
+			if tc.locked {
+				meta := reims.CustomOpenCoreMeta{Schema: 1, LockedOpenCore: true}
+				if err := reims.WriteCustomOpenCoreMeta(dir, meta); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var logs []string
+			p := &Prep{
+				Client: &reims.Client{
+					Binary: ctl,
+					Env:    append(os.Environ(), "REIMS_VMSTART_TEST_CTL=1"),
+				},
+				SkipWHPXFallback: true,
+				log:              func(line string) { logs = append(logs, line) },
+			}
+			p.Prepare(t.Context(), "test-vm", host.Report{}, &reims.VMDetail{Directory: dir})
+			if got := ReadRecoveryMarker(dir); got != tc.wantState {
+				t.Errorf("recovery marker = %q, want %q", got, tc.wantState)
+			}
+			if tc.locked {
+				if len(logs) != 1 || !strings.Contains(logs[0], "custom OpenCore is locked") {
+					t.Errorf("locked VM logs = %q, want only the skip message", logs)
+				}
+			} else if !slices.Contains(logs, tc.wantCall) {
+				t.Errorf("Tahoe logs = %q, want %q", logs, tc.wantCall)
+			}
+		})
+	}
+}
 
 func TestCheckWHPX(t *testing.T) {
 	pZh := &Prep{cfg: config.Config{Locale: i18n.ZhCN}}

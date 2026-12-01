@@ -3,6 +3,10 @@
 // VMs without one are guessed from their name or display name.
 
 const CODENAMES: [string, number][] = [
+  ['goldengate', 27],
+  ['golden gate', 27],
+  ['golden-gate', 27],
+  ['26b131', 27],
   ['tahoe', 26],
   ['sequoia', 15],
   ['sonoma', 14],

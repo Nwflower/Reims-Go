@@ -18,6 +18,10 @@ export function BrowsePluginMarket(arg1, arg2, arg3, arg4) {
   return window['go']['app']['App']['BrowsePluginMarket'](arg1, arg2, arg3, arg4);
 }
 
+export function BuildGoldenGateVM(arg1) {
+  return window['go']['app']['App']['BuildGoldenGateVM'](arg1);
+}
+
 export function CanOpenQQGroup() {
   return window['go']['app']['App']['CanOpenQQGroup']();
 }
@@ -208,6 +212,18 @@ export function GetVMStats(arg1) {
 
 export function GetVMThumbnail(arg1) {
   return window['go']['app']['App']['GetVMThumbnail'](arg1);
+}
+
+export function GoldenGateStatus() {
+  return window['go']['app']['App']['GoldenGateStatus']();
+}
+
+export function ImportGoldenGateVM(arg1) {
+  return window['go']['app']['App']['ImportGoldenGateVM'](arg1);
+}
+
+export function InspectGoldenGateIPSW(arg1) {
+  return window['go']['app']['App']['InspectGoldenGateIPSW'](arg1);
 }
 
 export function InspectPluginArchive(arg1) {

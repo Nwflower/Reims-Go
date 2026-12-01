@@ -53,6 +53,7 @@ import { DiskSnapshot, HostReport, Locale, PendingChange, PluginUIContributions,
 import { api } from '../wails'
 import { Button, IconButton, StatusShape, Tip, statusKind } from '../ui/controls'
 import { Switch } from '../ui/settings'
+import { HostIcon } from '../ui/themeVisuals'
 import { VersionArt } from '../macos/VersionArt'
 
 export type VMAction =
@@ -146,10 +147,10 @@ function ShutdownButton({ locale, busyAction, onAction }: Pick<Props, 'locale' |
           </Button>
         </Menu.Trigger>
         <Menu.Portal>
-          <Menu.Content className="menu" align="end" sideOffset={4} collisionPadding={8}>
+          <Menu.Content className="menu rg-p-menu" align="end" sideOffset={4} collisionPadding={8}>
             <Menu.RadioGroup value={mode} onValueChange={(v) => setMode(v === 'forceStop' ? 'forceStop' : 'stop')}>
               {(['stop', 'forceStop'] as const).map((action) => (
-                <Menu.RadioItem key={action} value={action} className={`menu-item menu-item-check${action === 'forceStop' ? ' danger' : ''}`}>
+                <Menu.RadioItem key={action} value={action} className={`menu-item rg-p-menu-item menu-item-check${action === 'forceStop' ? ' danger' : ''}`}>
                   <Menu.ItemIndicator className="menu-check"><Check size={13} /></Menu.ItemIndicator>
                   {t(locale, action)}
                 </Menu.RadioItem>
@@ -197,7 +198,9 @@ export const VMPage: React.FC<Props> = ({
     let live = true
     const pull = () => {
       if (document.hidden) return
-      api.GetVMThumbnailWithDriver(driverID, name).then((t) => { if (live && t?.data_url) setThumb(t) }).catch(() => {})
+      api.GetVMThumbnailWithDriver(driverID, name)
+        .then((t) => { if (live && t?.data_url) setThumb(t) })
+        .catch((e) => console.warn('[vm] GetVMThumbnailWithDriver failed:', e))
     }
     pull()
     const timer = running ? window.setInterval(pull, 15000) : undefined
@@ -286,7 +289,7 @@ export const VMPage: React.FC<Props> = ({
   const toggleGuideStep = (step: number) => {
     setDoneSteps((prev) => {
       const next = prev.includes(step) ? prev.filter((x) => x !== step) : [...prev, step]
-      try { localStorage.setItem(guideKey, JSON.stringify(next)) } catch {}
+      try { localStorage.setItem(guideKey, JSON.stringify(next)) } catch (e) { console.warn('[vm] persist guide progress failed:', e) }
       return next
     })
   }
@@ -435,7 +438,7 @@ export const VMPage: React.FC<Props> = ({
         <Menu.Trigger asChild>
           <button
             type="button"
-            className="icon-btn"
+            className="icon-btn rg-p-icon-button"
             aria-label={tr('more')}
             onPointerDown={() => { moreOpenedByPointer.current = true }}
             onKeyDown={(e) => {
@@ -450,7 +453,7 @@ export const VMPage: React.FC<Props> = ({
       </Tip>
       <Menu.Portal>
         <Menu.Content
-          className="menu"
+          className="menu rg-p-menu"
           align="end"
           sideOffset={4}
           collisionPadding={8}
@@ -480,23 +483,23 @@ export const VMPage: React.FC<Props> = ({
           {running && (
             <>
               {detail?.graphics !== 'vmware-svga' && (
-                <Menu.Item className="menu-item" disabled={busy} onSelect={() => onAction('fullscreen')}>
+                <Menu.Item className="menu-item rg-p-menu-item" disabled={busy} onSelect={() => onAction('fullscreen')}>
                   {stats?.window_fullscreen
                     ? <><Minimize2 size={14} /> {tr('exitFullscreen')}</>
                     : <><Maximize2 size={14} /> {tr('enterFullscreen')}</>}
                 </Menu.Item>
               )}
-              <Menu.Item className="menu-item" disabled={busy} onSelect={() => onAction('restart')}>
-                <RotateCw size={14} /> {tr('restart')}
+              <Menu.Item className="menu-item rg-p-menu-item" disabled={busy} onSelect={() => onAction('restart')}>
+                <HostIcon name="restart"><RotateCw size={14} /></HostIcon> {tr('restart')}
               </Menu.Item>
-              <Menu.Item className="menu-item" disabled={busy} onSelect={() => onAction('sendText')}>
+              <Menu.Item className="menu-item rg-p-menu-item" disabled={busy} onSelect={() => onAction('sendText')}>
                 <Keyboard size={14} /> {tr('sendText')}
               </Menu.Item>
-              <Menu.Item className="menu-item" disabled={busy} onSelect={() => onAction('type')}>
+              <Menu.Item className="menu-item rg-p-menu-item" disabled={busy} onSelect={() => onAction('type')}>
                 <Keyboard size={14} /> {tr('typeClipboard')}
               </Menu.Item>
-              <Menu.Item className="menu-item" disabled={busy} onSelect={() => onAction('screenshot')}>
-                <Camera size={14} /> {tr('copyScreenshot')}
+              <Menu.Item className="menu-item rg-p-menu-item" disabled={busy} onSelect={() => onAction('screenshot')}>
+                <HostIcon name="screenshot"><Camera size={14} /></HostIcon> {tr('copyScreenshot')}
               </Menu.Item>
               <Menu.Separator className="menu-sep" />
             </>
@@ -504,35 +507,35 @@ export const VMPage: React.FC<Props> = ({
           {detail && (
             <>
               {installing ? (
-                <Menu.Item className="menu-item" disabled={busy || suspended || transitioning} onSelect={() => onAction('finishInstall')}>
+                <Menu.Item className="menu-item rg-p-menu-item" disabled={busy || suspended || transitioning} onSelect={() => onAction('finishInstall')}>
                   <LifeBuoy size={14} /> {tr('finishInstall')}
                 </Menu.Item>
               ) : (
                 <>
-                  <Menu.Item className="menu-item" disabled={busy || suspended || transitioning} onSelect={() => onAction('enterRecovery')}>
+                  <Menu.Item className="menu-item rg-p-menu-item" disabled={busy || suspended || transitioning} onSelect={() => onAction('enterRecovery')}>
                     <LifeBuoy size={14} /> {tr('enterRecovery')}
                   </Menu.Item>
-                  <Menu.Item className="menu-item" disabled={running || suspended || transitioning || busy} onSelect={() => onAction('cloneVM')}>
-                    <CopyPlus size={14} /> {tr('cloneVM')}
+                  <Menu.Item className="menu-item rg-p-menu-item" disabled={running || suspended || transitioning || busy} onSelect={() => onAction('cloneVM')}>
+                    <HostIcon name="clone"><CopyPlus size={14} /></HostIcon> {tr('cloneVM')}
                   </Menu.Item>
                 </>
               )}
-              <Menu.Item className="menu-item" onSelect={onOpenAffinity}>
+              <Menu.Item className="menu-item rg-p-menu-item" onSelect={onOpenAffinity}>
                 <Cpu size={14} /> {tr('affinityMenu')}
               </Menu.Item>
-              <Menu.Item className="menu-item" onSelect={() => { renameFromMenu.current = true; startRename() }}>
+              <Menu.Item className="menu-item rg-p-menu-item" onSelect={() => { renameFromMenu.current = true; startRename() }}>
                 <Pencil size={14} /> {tr('displayNameEditEllipsis')}
               </Menu.Item>
               <Menu.Separator className="menu-sep" />
             </>
           )}
-          <Menu.Item className="menu-item" onSelect={() => onAction('openFolder')}>
-            <FolderOpen size={14} /> {tr('openFolder')}
+          <Menu.Item className="menu-item rg-p-menu-item" onSelect={() => onAction('openFolder')}>
+            <HostIcon name="folder"><FolderOpen size={14} /></HostIcon> {tr('openFolder')}
           </Menu.Item>
-          <Menu.Item className="menu-item" onSelect={onViewLogs}>
-            <Terminal size={14} /> {tr('viewLogs')}
+          <Menu.Item className="menu-item rg-p-menu-item" onSelect={onViewLogs}>
+            <HostIcon name="logs"><Terminal size={14} /></HostIcon> {tr('viewLogs')}
           </Menu.Item>
-          <Menu.Item className="menu-item" disabled={busy} onSelect={() => onAction('exportDiagnostics')}>
+          <Menu.Item className="menu-item rg-p-menu-item" disabled={busy} onSelect={() => onAction('exportDiagnostics')}>
             <Archive size={14} /> {tr('exportDiagnostics')}
           </Menu.Item>
           {(pluginUI?.menus ?? [])
@@ -540,7 +543,7 @@ export const VMPage: React.FC<Props> = ({
             .map((m) => (
             <Menu.Item
               key={`${m.pluginId}:${m.id}`}
-              className="menu-item"
+              className="menu-item rg-p-menu-item"
               onSelect={() => {
                 void api.InvokePluginCommand(m.pluginId ?? '', m.command, { vm: name })
                   .then(() => onToast(locText(m.title, locale, m.id)))
@@ -552,17 +555,17 @@ export const VMPage: React.FC<Props> = ({
           ))}
           <Menu.Separator className="menu-sep" />
           {suspended && (
-            <Menu.Item className="menu-item danger" disabled={busy} onSelect={() => onAction('discardSuspend')}>
+            <Menu.Item className="menu-item rg-p-menu-item danger" disabled={busy} onSelect={() => onAction('discardSuspend')}>
               <Power size={14} /> {tr('discardSuspend')}
             </Menu.Item>
           )}
           {(running || transitioning) && (
-            <Menu.Item className="menu-item danger" disabled={busyAction === 'forceStop'} onSelect={() => onAction('forceStop')}>
-              <Power size={14} /> {tr('forceStop')}
+            <Menu.Item className="menu-item rg-p-menu-item danger" disabled={busyAction === 'forceStop'} onSelect={() => onAction('forceStop')}>
+              <HostIcon name="force-stop"><Power size={14} /></HostIcon> {tr('forceStop')}
             </Menu.Item>
           )}
-          <Menu.Item className="menu-item danger" disabled={running || suspended || transitioning || busy} onSelect={onDelete}>
-            <Trash size={14} /> {tr('delete')}
+          <Menu.Item className="menu-item rg-p-menu-item danger" disabled={running || suspended || transitioning || busy} onSelect={onDelete}>
+            <HostIcon name="delete"><Trash size={14} /></HostIcon> {tr('delete')}
           </Menu.Item>
         </Menu.Content>
       </Menu.Portal>
@@ -659,7 +662,7 @@ export const VMPage: React.FC<Props> = ({
   }
 
   return (
-    <div className="page vm-page vm-page-drop rg-p-vm-page" style={dropStyle}>
+    <div className="page vm-page vm-page-drop rg-p-vm-page" data-vm-state={state} data-driver={driverID} style={dropStyle}>
       {dropping && (
         <div className="drop-banner" role="status" aria-live="polite">
           <Upload size={16} aria-hidden="true" />
@@ -718,7 +721,8 @@ export const VMPage: React.FC<Props> = ({
           <span>{tr(`state_${state}` as I18nKey)}</span>
           {running && stats && stats.uptime_seconds > 0 && <span className="vm-hero-uptime">· {formatUptime(stats.uptime_seconds, locale)}</span>}
         </div>
-        <div className="vm-hero-actions">
+        <span className="rg-slot-anchor" data-rg-slot="vm.header.trailing" />
+        <div className="vm-hero-actions rg-p-vm-actions">
           {primary}
           {secondary}
           <Tip label={suspended ? tr('suspendedSettingsHint') : tr('settings')} shortcut={suspended ? undefined : 'Ctrl+,'}>
@@ -727,6 +731,7 @@ export const VMPage: React.FC<Props> = ({
             </span>
           </Tip>
           {menu}
+          <span className="rg-slot-anchor" data-rg-slot="vm.toolbar" />
         </div>
       </section>
 
@@ -852,10 +857,10 @@ export const VMPage: React.FC<Props> = ({
             : 'guideKindOnline'
         if (installGuideEnabled) {
           return (
-            <section className="card" aria-labelledby="guide-title">
+            <section className="card rg-p-card" aria-labelledby="guide-title">
               <h2 className="card-title" id="guide-title">
                 {tr('guideTitle')}{' '}
-                <span className="badge">{tr(badgeKey)}</span>
+                <span className="badge rg-p-badge">{tr(badgeKey)}</span>
               </h2>
               <p className="card-desc">{tr('guideStartHint')}</p>
               <div className="card-foot">
@@ -904,10 +909,10 @@ export const VMPage: React.FC<Props> = ({
           )
         }
         return (
-          <section className="card" aria-labelledby="guide-title">
+          <section className="card rg-p-card" aria-labelledby="guide-title">
             <h2 className="card-title" id="guide-title">
               {tr('guideTitle')}{' '}
-              <span className={`badge ${isOffline ? 'badge-ok' : ''}`}>{tr(badgeKey)}</span>
+              <span className={`badge rg-p-badge ${isOffline ? 'badge-ok' : ''}`}>{tr(badgeKey)}</span>
             </h2>
             {!hasInstaller ? (
               <>
@@ -1027,7 +1032,7 @@ export const VMPage: React.FC<Props> = ({
                         <Menu.Trigger asChild>
                           <button
                             type="button"
-                            className="icon-btn sm"
+                            className="icon-btn rg-p-icon-button sm"
                             aria-label={tr('sshMore')}
                             onPointerDown={() => { sshOpenedByPointer.current = true }}
                             onKeyDown={(e) => {
@@ -1042,7 +1047,7 @@ export const VMPage: React.FC<Props> = ({
                       </Tip>
                       <Menu.Portal>
                         <Menu.Content
-                          className="menu"
+                          className="menu rg-p-menu"
                           align="end"
                           sideOffset={4}
                           collisionPadding={8}
@@ -1063,14 +1068,14 @@ export const VMPage: React.FC<Props> = ({
                             }
                           }}
                         >
-                          <Menu.Item className="menu-item" onSelect={writeSSHConfig}>
+                          <Menu.Item className="menu-item rg-p-menu-item" onSelect={writeSSHConfig}>
                             <FileCode2 size={14} /> {tr('sshWriteConfig')}
                           </Menu.Item>
-                          <Menu.Item className="menu-item" onSelect={openVSCodeSSH}>
+                          <Menu.Item className="menu-item rg-p-menu-item" onSelect={openVSCodeSSH}>
                             <Code2 size={14} /> {tr('sshOpenVSCode')}
                           </Menu.Item>
                           <Menu.Separator className="menu-sep" />
-                          <Menu.Item className="menu-item" onSelect={() => { setSshUserDraft(sshUser); setSshUserDialog(true) }}>
+                          <Menu.Item className="menu-item rg-p-menu-item" onSelect={() => { setSshUserDraft(sshUser); setSshUserDialog(true) }}>
                             <UserRound size={14} /> {tr('sshSetUser')}
                           </Menu.Item>
                         </Menu.Content>
@@ -1159,7 +1164,7 @@ export const VMPage: React.FC<Props> = ({
         <section className="section">
           <div className="section-title">
             <span className="hstack">
-              <History size={14} aria-hidden="true" />
+              <HostIcon name="snapshot"><History size={14} aria-hidden="true" /></HostIcon>
               <span>{tr('snapshotsTitle')}</span>
               <span className="snap-meta-hint">· {tr('snapshotHint')}</span>
             </span>
@@ -1180,7 +1185,7 @@ export const VMPage: React.FC<Props> = ({
             {creatingSnap && (
               <div className="snap-create-bar">
                 <input
-                  className="input"
+                  className="input rg-p-input"
                   value={snapDraft}
                   maxLength={64}
                   spellCheck={false}
@@ -1275,13 +1280,13 @@ export const VMPage: React.FC<Props> = ({
         <Alert.Root open onOpenChange={(open) => { if (!open) setSshUserDialog(false) }}>
           <Alert.Portal>
             <Alert.Overlay className="overlay" />
-            <Alert.Content className="dialog sm">
+            <Alert.Content className="dialog rg-p-dialog sm" data-tone="neutral">
               <div className="dialog-body">
                 <Alert.Title className="dialog-title">{tr('sshUserTitle')}</Alert.Title>
                 <Alert.Description className="dialog-desc">{tr('sshUserDesc')}</Alert.Description>
                 <div className="field field-spaced">
                   <input
-                    className="input mono"
+                    className="input rg-p-input mono"
                     value={sshUserDraft}
                     spellCheck={false}
                     autoComplete="off"
@@ -1293,9 +1298,9 @@ export const VMPage: React.FC<Props> = ({
                 </div>
               </div>
               <div className="dialog-foot">
-                <Alert.Cancel asChild><button type="button" className="btn">{tr('cancel')}</button></Alert.Cancel>
+                <Alert.Cancel asChild><button type="button" className="btn rg-p-button">{tr('cancel')}</button></Alert.Cancel>
                 <Alert.Action asChild>
-                  <button type="button" className="btn btn-primary" onClick={() => void saveSSHUser()}>{tr('save')}</button>
+                  <button type="button" className="btn rg-p-button btn-primary" onClick={() => void saveSSHUser()}>{tr('save')}</button>
                 </Alert.Action>
               </div>
             </Alert.Content>
@@ -1307,15 +1312,15 @@ export const VMPage: React.FC<Props> = ({
         <Alert.Root open onOpenChange={(open) => { if (!open) setRestoreTarget(null) }}>
           <Alert.Portal>
             <Alert.Overlay className="overlay" />
-            <Alert.Content className="dialog sm">
+            <Alert.Content className="dialog rg-p-dialog sm" data-tone="danger">
               <div className="dialog-body">
                 <Alert.Title className="dialog-title">{tr('snapshotRestoreTitle', { name: restoreTarget })}</Alert.Title>
                 <Alert.Description className="dialog-desc">{tr('snapshotRestoreDesc')}</Alert.Description>
               </div>
               <div className="dialog-foot">
-                <Alert.Cancel asChild><button type="button" className="btn">{tr('cancel')}</button></Alert.Cancel>
+                <Alert.Cancel asChild><button type="button" className="btn rg-p-button">{tr('cancel')}</button></Alert.Cancel>
                 <Alert.Action asChild>
-                  <button type="button" className="btn btn-danger" onClick={() => void handleRestoreSnapshot(restoreTarget)}>
+                  <button type="button" className="btn rg-p-button btn-danger" onClick={() => void handleRestoreSnapshot(restoreTarget)}>
                     {tr('snapshotRestore')}
                   </button>
                 </Alert.Action>

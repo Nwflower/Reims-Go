@@ -18,7 +18,7 @@ export const CloneDialog: React.FC<Props> = ({ locale, sourceName, defaultCloneN
     <Alert.Root open onOpenChange={(open) => { if (!open) onCancel() }}>
       <Alert.Portal>
         <Alert.Overlay className="overlay" />
-        <Alert.Content className="dialog sm">
+        <Alert.Content className="dialog rg-p-dialog sm" data-tone="neutral">
           <div className="dialog-body">
             <Alert.Title className="dialog-title">{t(locale, 'cloneTitle', { name: sourceName })}</Alert.Title>
             <Alert.Description className="dialog-desc">
@@ -28,7 +28,7 @@ export const CloneDialog: React.FC<Props> = ({ locale, sourceName, defaultCloneN
               <label className="field-label" htmlFor="clone-name">{t(locale, 'cloneNameLabel')}</label>
               <input
                 id="clone-name"
-                className="input mono"
+                className="input rg-p-input mono"
                 value={cloneName}
                 spellCheck={false}
                 autoComplete="off"
@@ -40,10 +40,10 @@ export const CloneDialog: React.FC<Props> = ({ locale, sourceName, defaultCloneN
           </div>
           <div className="dialog-foot">
             <Alert.Cancel asChild>
-              <button type="button" className="btn">{t(locale, 'cancel')}</button>
+              <button type="button" className="btn rg-p-button">{t(locale, 'cancel')}</button>
             </Alert.Cancel>
             <Alert.Action asChild>
-              <button type="button" className="btn btn-primary" disabled={!trimmed} onClick={() => onConfirm(trimmed)}>
+              <button type="button" className="btn rg-p-button btn-primary" disabled={!trimmed} onClick={() => onConfirm(trimmed)}>
                 {t(locale, 'cloneConfirm')}
               </button>
             </Alert.Action>

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -11,14 +12,27 @@ import (
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/macos/guest"
 	"github.com/Nwflower/reims-go/internal/macos/installer"
 	"github.com/Nwflower/reims-go/internal/macos/opencore"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
+	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/qmp"
 )
 
 func defaultMacOSGuestLang(loc i18n.Locale) string { return opencore.DefaultGuestLang(loc) }
+
+func requireCLIMacOSEnabled(cfg *config.Config, loc i18n.Locale) error {
+	st, err := plugin.NewStateStore(plugin.NewPluginsLayout(cfg.DataRoot).Root).Load()
+	if err != nil {
+		return err
+	}
+	if entry := st.Plugins[guest.ID]; entry != nil && !entry.Enabled {
+		return errors.New(i18n.T(loc, "err.macos.disabled"))
+	}
+	return nil
+}
 
 // macOSCreateOptions is the CLI-neutral input to the native macOS create flow.
 type macOSCreateOptions struct {
@@ -28,6 +42,9 @@ type macOSCreateOptions struct {
 }
 
 func createMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, in macOSCreateOptions, startAfterCreate, viaWindow bool) error {
+	if err := requireCLIMacOSEnabled(cfg, loc); err != nil {
+		return err
+	}
 	prep, err := startprep.New(*cfg, func(line string) { fmt.Fprintln(os.Stderr, line) })
 	if err != nil {
 		return err
@@ -73,7 +90,7 @@ func createMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, in 
 		}
 	}
 	if startAfterCreate {
-		if err := startVM(ctx, cfg, in.Name, viaWindow); err != nil {
+		if err := startVMWithDriver(ctx, cfg, driver.BuiltinReimsMacOSDriverID, in.Name, viaWindow); err != nil {
 			return err
 		}
 	}
@@ -87,6 +104,9 @@ func createMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, in 
 func typeMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, args []string) error {
 	if len(args) < 2 {
 		return fmt.Errorf("usage: reims-go vm type <name> [text]  (no text: read stdin)")
+	}
+	if err := requireCLIMacOSEnabled(cfg, loc); err != nil {
+		return err
 	}
 	prep, err := startprep.New(*cfg, func(line string) { fmt.Fprintln(os.Stderr, line) })
 	if err != nil {

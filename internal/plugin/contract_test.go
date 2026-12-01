@@ -89,8 +89,8 @@ func TestContractCatalogsMatchFrontend(t *testing.T) {
 			layout = append(layout, opt+"="+v)
 		}
 	}
-	assertSameSet(t, "layout options", layout, tsArray(t, ui, "UI_CONTRACT_LAYOUT_OPTIONS_EXPERIMENTAL"))
-	assertSameSet(t, "icon names", ThemeIconNames, tsArray(t, ui, "UI_CONTRACT_ICONS_EXPERIMENTAL"))
+	assertSameSet(t, "layout options", layout, tsArray(t, ui, "UI_CONTRACT_LAYOUT_OPTIONS"))
+	assertSameSet(t, "icon names", ThemeIconNames, tsArray(t, ui, "UI_CONTRACT_ICONS"))
 
 	var locations []string
 	for loc, spec := range ViewLocationCatalog {
@@ -151,12 +151,12 @@ func TestHostFeaturesAreStableOnly(t *testing.T) {
 	for _, f := range features {
 		has[f] = true
 	}
-	for _, want := range []string{"bridge.hello", "bridge.vm.list", "event.theme.changed", "slot.sidebar.footer", "slot.settings.plugin.panel", "slot.vm.toolbar.menu", "contrib.themes"} {
+	for _, want := range []string{"bridge.hello", "bridge.vm.list", "event.theme.changed", "slot.sidebar.footer", "slot.settings.plugin.panel", "slot.vm.toolbar.menu", "contrib.themes", "contrib.imageSources", "slot.vm.toolbar", "slot.nav.item.trailing", "layer.overlay", "layer.background", "theme.icons", "theme.layout", "theme.brandMark"} {
 		if !has[want] {
 			t.Errorf("missing stable feature %s", want)
 		}
 	}
-	for _, unwanted := range []string{"bridge.file.pick", "contrib.views", "view.sidebar", "layer.overlay", "slot.vm.toolbar", "slot.sidebar.footer.panel", "theme.icons"} {
+	for _, unwanted := range []string{"bridge.file.pick", "contrib.views", "view.sidebar", "slot.sidebar.footer.panel", "slot.vm.card.vmCard", "contrib.statusItems"} {
 		if has[unwanted] {
 			t.Errorf("experimental entry %s advertised as a feature", unwanted)
 		}
@@ -222,6 +222,27 @@ func TestValidateUIContract(t *testing.T) {
 			m.Contributes.Themes = []ThemeContribution{{ID: "t", Name: LocalizedText{EnUS: "t"}, Icons: map[string]string{"rocket": "r.svg"}}}
 		}, "unknown icon"},
 		{"bridgeApi range", func(m *Manifest) { m.Engines.BridgeAPI = "^2.0.0" }, "incompatible bridgeApi"},
+		{"decoration in layer", func(m *Manifest) {
+			m.Contributes.Themes = []ThemeContribution{{ID: "t", Name: LocalizedText{EnUS: "t"},
+				Decorations: []ThemeDecoration{{ID: "sky", Slot: "layer.background"}, {ID: "pet", Slot: "nav.item.trailing"}}}}
+		}, ""},
+		{"decoration in unknown slot", func(m *Manifest) {
+			m.Contributes.Themes = []ThemeContribution{{ID: "t", Name: LocalizedText{EnUS: "t"},
+				Decorations: []ThemeDecoration{{ID: "x", Slot: "sidebar.middle"}}}}
+		}, "unknown slot or layer"},
+		{"valid image source", func(m *Manifest) {
+			m.Contributes.ImageSources = []ImageSourceContribution{{ID: "linux", Title: LocalizedText{EnUS: "Linux"}, Entry: "images.html"}}
+		}, ""},
+		{"image source without panelDir", func(m *Manifest) {
+			m.Entry.PanelDir = ""
+			m.Contributes.ImageSources = []ImageSourceContribution{{ID: "linux", Title: LocalizedText{EnUS: "Linux"}, Entry: "images.html"}}
+		}, "requires entry.panelDir"},
+		{"image source missing title", func(m *Manifest) {
+			m.Contributes.ImageSources = []ImageSourceContribution{{ID: "linux", Entry: "images.html"}}
+		}, "missing a localized title"},
+		{"image source escaping entry", func(m *Manifest) {
+			m.Contributes.ImageSources = []ImageSourceContribution{{ID: "linux", Title: LocalizedText{EnUS: "Linux"}, Entry: "../escape.html"}}
+		}, "invalid image source"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -253,7 +274,7 @@ func TestContractFindings(t *testing.T) {
 		checks[f.Check] = append(checks[f.Check], f.Target)
 	}
 	exp := strings.Join(checks["contract-experimental"], " ")
-	for _, want := range []string{"contributes.views", "panel:card", "theme:t"} {
+	for _, want := range []string{"contributes.views", "panel:card"} {
 		if !strings.Contains(exp, want) {
 			t.Errorf("experimental findings %q miss %s", exp, want)
 		}

@@ -25,7 +25,8 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ title, description
       <Alert.Portal>
         <Alert.Overlay className="overlay" />
         <Alert.Content
-          className="dialog sm"
+          className="dialog rg-p-dialog sm"
+          data-tone="danger"
           onCloseAutoFocus={(e) => {
             e.preventDefault()
             const prev = prevFocusRef.current
@@ -56,11 +57,13 @@ interface Props {
   onClose: () => void
   /** Extra class on the dialog box, e.g. a wider variant. */
   className?: string
+  /** Exposed as data-tone for themes (ui-contract). */
+  tone?: 'neutral' | 'danger' | 'warn'
   children: React.ReactNode
 }
 
 /** Modal frame: head with title and ✕; children supply body/steps/foot sections. */
-export const Modal: React.FC<Props> = ({ title, subtitle, closeLabel, dismissable = true, onClose, className, children }) => {
+export const Modal: React.FC<Props> = ({ title, subtitle, closeLabel, dismissable = true, onClose, className, tone = 'neutral', children }) => {
   const prevFocusRef = React.useRef<HTMLElement | null>(
     typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
       ? document.activeElement
@@ -71,7 +74,8 @@ export const Modal: React.FC<Props> = ({ title, subtitle, closeLabel, dismissabl
       <RDialog.Portal>
         <RDialog.Overlay className="overlay" />
         <RDialog.Content
-          className={className ? `dialog ${className}` : 'dialog'}
+          className={className ? `dialog rg-p-dialog ${className}` : 'dialog rg-p-dialog'}
+          data-tone={tone}
           onInteractOutside={(e) => e.preventDefault()}
           // Focus the first enabled form field, or the dialog container itself when there is
           // none, so the top-right ✕ close button's tooltip never pops on open.

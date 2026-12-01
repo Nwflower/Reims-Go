@@ -5,6 +5,8 @@ package downloader
 
 import (
 	"context"
+	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 )
@@ -20,19 +22,33 @@ const (
 
 // Request describes a single file or file-region download handed to a Provider.
 type Request struct {
-	URL            string                                         `json:"url"`
-	DestPath       string                                         `json:"dest_path"`
-	DestOffset     int64                                          `json:"dest_offset,omitempty"`
-	ExpectedSize   int64                                          `json:"expected_size,omitempty"`
-	IntegrityURL   string                                         `json:"integrity_url,omitempty"`
-	IntegrityBytes []byte                                         `json:"integrity_bytes,omitempty"`
-	ExpectedSHA256 string                                         `json:"expected_sha256,omitempty"`
-	Headers        map[string]string                              `json:"headers,omitempty"`
-	Resume         bool                                           `json:"resume"`
-	DirectHint     bool                                           `json:"direct_hint,omitempty"`
+	URL                 string            `json:"url"`
+	DestPath            string            `json:"dest_path"`
+	DestOffset          int64             `json:"dest_offset,omitempty"`
+	ExpectedSize        int64             `json:"expected_size,omitempty"`
+	IntegrityURL        string            `json:"integrity_url,omitempty"`
+	IntegrityBytes      []byte            `json:"integrity_bytes,omitempty"`
+	ExpectedSHA256      string            `json:"expected_sha256,omitempty"`
+	Headers             map[string]string `json:"headers,omitempty"`
+	Resume              bool              `json:"resume"`
+	DirectHint          bool              `json:"direct_hint,omitempty"`
+	SameOriginRedirects bool              `json:"same_origin_redirects,omitempty"`
 	// RefreshHeaders optionally fetches fresh auth headers (such as a new Apple
 	// osrecovery AssetToken cookie) when a range request returns HTTP 401/403.
 	RefreshHeaders func(ctx context.Context) (map[string]string, error) `json:"-"`
+}
+
+// CheckSameOriginRedirect limits redirects for downloads carrying origin-bound
+// credentials and preserves net/http's default redirect limit.
+func CheckSameOriginRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return fmt.Errorf("stopped after %d redirects", len(via))
+	}
+	origin := via[0].URL
+	if req.URL.Scheme != origin.Scheme || !strings.EqualFold(req.URL.Host, origin.Host) || req.URL.User != nil {
+		return fmt.Errorf("download redirected outside its origin")
+	}
+	return nil
 }
 
 // Progress reports live download state back to the host UI/CLI.

@@ -3,6 +3,7 @@ package macosdriver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -33,6 +34,7 @@ var ReimsMacOSCapabilities = []string{
 // as the compiled-in `builtin.driver.reims-macos` extension (§3.2, §5.3).
 type Options struct {
 	OwnerID                string
+	ManagedByDesktop       bool
 	WHPXFallbackEnabled    func() bool
 	ColdRebootEnabled      func() bool
 	MigrateLedger          func(*plugin.ArgLedger)
@@ -95,6 +97,13 @@ func (d *ReimsMacOSDriver) startClient() (*reims.Client, rt.Installed, error) {
 func (d *ReimsMacOSDriver) List(ctx context.Context) ([]driver.VMInfo, error) {
 	c, active, err := d.startClient()
 	if err != nil {
+		if errors.Is(err, rt.ErrNoActiveRuntime) {
+			registered, registryErr := reims.ListRegisteredVMs(d.getConfig().DataRoot)
+			if registryErr == nil && len(registered) == 0 {
+				return nil, nil
+			}
+			return nil, errors.Join(err, registryErr)
+		}
 		return nil, err
 	}
 	items, err := c.List(ctx)

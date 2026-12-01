@@ -63,6 +63,7 @@ test('Static Guard (CRITICAL-1): lazy i18n domain keys are always backed by doma
     'Setup.tsx',
     'RuntimeOnline.tsx',
     'HostView.tsx',
+    'ImagesPage.tsx',
     'InstallersPage.tsx',
     'PluginsPage.tsx',
     'PluginMarket.tsx',

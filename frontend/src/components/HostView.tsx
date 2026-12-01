@@ -33,7 +33,7 @@ export const HostView: React.FC<Props> = ({ state, locale, onRefresh, onNewVM, o
 
   useEffect(() => {
     let live = true
-    api.GetStorageBreakdown().then((s) => { if (live) setStorage(s) }).catch(() => {})
+    api.GetStorageBreakdown().then((s) => { if (live) setStorage(s) }).catch((e) => console.warn('[host] GetStorageBreakdown failed:', e))
     return () => { live = false }
   }, [state.config.data_root, state.vms?.length, state.runtimes?.length])
 
@@ -157,7 +157,7 @@ export const HostView: React.FC<Props> = ({ state, locale, onRefresh, onNewVM, o
         const instPct = (storage.installers_bytes / tot) * 100
         const rtPct = (storage.runtimes_bytes / tot) * 100
         return (
-          <section className="card">
+          <section className="card rg-p-card">
             <div className="card-title">
               <span>{tr('storageBreakdownTitle')}</span>
               <span className="spacer" />
@@ -253,10 +253,10 @@ export const HostView: React.FC<Props> = ({ state, locale, onRefresh, onNewVM, o
                   <div className="row-main">
                     <div className="row-title" title={g.vulkan_icd}>
                       {g.name}
-                      <span className={`badge ${g.kind === 'discrete' ? 'badge-accent' : ''}`}>{gpuKind(g.kind)}</span>
-                      {g.compat === 'unsupported' && <span className="badge badge-warn">{tr('gpuCompatUnsupported')}</span>}
-                      {g.compat === 'warn' && <span className="badge badge-warn">{tr('gpuCompatWarn')}</span>}
-                      {isRec && g.compat !== 'warn' && g.compat !== 'unsupported' && <span className="badge badge-ok">{tr('gpuRecommended')}</span>}
+                      <span className={`badge rg-p-badge ${g.kind === 'discrete' ? 'badge-accent' : ''}`}>{gpuKind(g.kind)}</span>
+                      {g.compat === 'unsupported' && <span className="badge rg-p-badge badge-warn">{tr('gpuCompatUnsupported')}</span>}
+                      {g.compat === 'warn' && <span className="badge rg-p-badge badge-warn">{tr('gpuCompatWarn')}</span>}
+                      {isRec && g.compat !== 'warn' && g.compat !== 'unsupported' && <span className="badge rg-p-badge badge-ok">{tr('gpuRecommended')}</span>}
                     </div>
                     {meta && <div className="row-sub">{meta}</div>}
                     {hint && <div className="row-sub warn-text">{hint}</div>}
@@ -277,8 +277,8 @@ export const HostView: React.FC<Props> = ({ state, locale, onRefresh, onNewVM, o
                   <div className="row-title">
                     {d.width} × {d.height}
                     {d.refresh_hz ? ` @ ${d.refresh_hz}Hz` : ''}
-                    <span className="badge">{d.scale_pct || 100}%</span>
-                    {d.primary && <span className="badge badge-ok">{tr('hostDisplayPrimary')}</span>}
+                    <span className="badge rg-p-badge">{d.scale_pct || 100}%</span>
+                    {d.primary && <span className="badge rg-p-badge badge-ok">{tr('hostDisplayPrimary')}</span>}
                   </div>
                 </div>
               </div>

@@ -292,7 +292,7 @@ func (m Manifest) InferTier(isBuiltin bool) Tier {
 	if strings.TrimSpace(m.Entry.Script) != "" {
 		return TierL2
 	}
-	if strings.TrimSpace(m.Entry.PanelDir) != "" || len(m.Contributes.Panels) > 0 {
+	if strings.TrimSpace(m.Entry.PanelDir) != "" || len(m.Contributes.Panels) > 0 || len(m.Contributes.ImageSources) > 0 {
 		return TierL4
 	}
 	if len(m.Contributes.Runtimes) > 0 {
@@ -321,6 +321,7 @@ type Contributes struct {
 	SettingsPages  []SettingsPageContribution  `json:"settingsPages,omitempty"`
 	StatusItems    []StatusItemContribution    `json:"statusItems,omitempty"`
 	Panels         []PanelContribution         `json:"panels,omitempty"`
+	ImageSources   []ImageSourceContribution   `json:"imageSources,omitempty"`
 	Views          []ViewContribution          `json:"views,omitempty"`
 	Diagnostics    []DiagnosticsContribution   `json:"diagnostics,omitempty"`
 }
@@ -599,6 +600,20 @@ type PanelContribution struct {
 	Entry    string        `json:"entry"` // relative HTML file under entry.panelDir
 	Height   int           `json:"height,omitempty"`
 	PluginID string        `json:"pluginId,omitempty"`
+}
+
+// ImageSourceContribution registers a tab entry in the top-level Images page
+// segmented control. External plugins provide a sandboxed L4 iframe Entry under
+// entry.panelDir; compiled-in builtins may set Native to mount a host view.
+type ImageSourceContribution struct {
+	ID          string        `json:"id"`
+	Title       LocalizedText `json:"title"`
+	Description LocalizedText `json:"description,omitempty"`
+	Order       int           `json:"order,omitempty"`
+	Entry       string        `json:"entry,omitempty"`
+	Height      int           `json:"height,omitempty"`
+	Native      string        `json:"native,omitempty"`
+	PluginID    string        `json:"pluginId,omitempty"`
 }
 
 // ViewContribution declares a sandboxed iframe view with its own page, tab or

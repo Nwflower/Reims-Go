@@ -377,8 +377,8 @@ try {
     }
 } finally {
     Write-Host "[io-bench] Cleaning up guest temp files and clearing QMP histogram..."
-    try { [void](Invoke-Ssh -RemoteCmd "rm -rf $remoteWorkDir $remoteBin" -AllowFailure) } catch {}
-    try { [void](& $qmpBin histogram -vm-dir $VmDir -device $Device -clear) } catch {}
+    try { [void](Invoke-Ssh -RemoteCmd "rm -rf $remoteWorkDir $remoteBin" -AllowFailure) } catch { Write-Warning "[io-bench] Failed to clean guest temp files: $_" }
+    try { [void](& $qmpBin histogram -vm-dir $VmDir -device $Device -clear) } catch { Write-Warning "[io-bench] Failed to clear QMP histogram: $_" }
 }
 
 # 5. Aggregate per workload

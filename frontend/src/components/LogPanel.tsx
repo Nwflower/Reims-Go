@@ -5,6 +5,7 @@ import { LogLine } from '../lib/logs'
 import { taskDetail, taskInstallerPhase, taskStopAction, taskTitle } from '../lib/tasks'
 import { HostReport, Locale, Task } from '../types'
 import { Button, IconButton, Tip } from '../ui/controls'
+import { HostIcon } from '../ui/themeVisuals'
 
 export type LogTab = 'app' | 'serial' | 'qemu'
 
@@ -127,9 +128,18 @@ export const LogPanel: React.FC<Props> = ({
     try {
       const saved = Number(localStorage.getItem(LOG_HEIGHT_KEY))
       if (Number.isFinite(saved) && saved >= MIN_LOG_HEIGHT && saved <= MAX_LOG_HEIGHT) return saved
-    } catch {}
+    } catch (e) {
+      console.warn('[logPanel] read persisted height failed:', e)
+    }
     return DEFAULT_LOG_HEIGHT
   })
+  const persistHeight = (value: number) => {
+    try {
+      localStorage.setItem(LOG_HEIGHT_KEY, String(value))
+    } catch (e) {
+      console.warn('[logPanel] persist height failed:', e)
+    }
+  }
   const [dragging, setDragging] = useState(false)
   const dragRef = useRef<{ startY: number; startH: number } | null>(null)
 
@@ -149,7 +159,7 @@ export const LogPanel: React.FC<Props> = ({
     dragRef.current = null
     setDragging(false)
     if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId)
-    try { localStorage.setItem(LOG_HEIGHT_KEY, String(height)) } catch {}
+    persistHeight(height)
   }
 
   return (
@@ -175,17 +185,18 @@ export const LogPanel: React.FC<Props> = ({
             const delta = e.key === 'ArrowUp' ? 24 : -24
             const next = Math.min(MAX_LOG_HEIGHT, Math.max(MIN_LOG_HEIGHT, height + delta))
             setHeight(next)
-            try { localStorage.setItem(LOG_HEIGHT_KEY, String(next)) } catch {}
+            persistHeight(next)
           }}
           onDoubleClick={() => {
             setHeight(DEFAULT_LOG_HEIGHT)
-            try { localStorage.setItem(LOG_HEIGHT_KEY, String(DEFAULT_LOG_HEIGHT)) } catch {}
+            persistHeight(DEFAULT_LOG_HEIGHT)
           }}
         >
           <span className="log-resize-pill" aria-hidden="true" />
         </div>
       )}
       <div className="logbar rg-p-statusbar">
+        <span className="rg-slot-inline" data-rg-slot="statusbar.left" />
         {task ? (
           <>
             <Tip
@@ -202,7 +213,7 @@ export const LogPanel: React.FC<Props> = ({
                 </span>
                 {task.percent >= 0 && (
                   <>
-                    <span className="progress" aria-hidden="true">
+                    <span className="progress rg-p-progress" aria-hidden="true">
                       <span className="progress-fill" style={{ transform: `scaleX(${Math.max(0, Math.min(1, task.percent / 100))})` }} />
                     </span>
                     <span className="task-pct">{Math.floor(task.percent)}%</span>
@@ -231,7 +242,7 @@ export const LogPanel: React.FC<Props> = ({
             {!hostReady && onOpenHost && (
               <Tip side="top" label={tr('footerHostIssueTip')}>
                 <button type="button" className="status-metric status-issue" onClick={onOpenHost}>
-                  <AlertTriangle size={12} aria-hidden="true" />
+                  <HostIcon name="warning"><AlertTriangle size={12} aria-hidden="true" /></HostIcon>
                   <span>{tr('footerHostIssue')}</span>
                 </button>
               </Tip>
@@ -293,7 +304,7 @@ export const LogPanel: React.FC<Props> = ({
               </button>
             )}
             <div
-              className="tabs"
+              className="tabs rg-p-tabs"
               role="tablist"
               onKeyDown={(e) => {
                 if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return
@@ -308,15 +319,15 @@ export const LogPanel: React.FC<Props> = ({
                 btns[order.indexOf(next)]?.focus()
               }}
             >
-              <button type="button" role="tab" className="tab" tabIndex={tab === 'app' ? 0 : -1} aria-selected={tab === 'app'} onClick={() => onTab('app')}>
+              <button type="button" role="tab" className="tab rg-p-tab" tabIndex={tab === 'app' ? 0 : -1} aria-selected={tab === 'app'} onClick={() => onTab('app')}>
                 {tr('logActivity')}
               </button>
               {showSerial && (
                 <>
-                  <button type="button" role="tab" className="tab" tabIndex={tab === 'serial' ? 0 : -1} aria-selected={tab === 'serial'} onClick={() => onTab('serial')}>
+                  <button type="button" role="tab" className="tab rg-p-tab" tabIndex={tab === 'serial' ? 0 : -1} aria-selected={tab === 'serial'} onClick={() => onTab('serial')}>
                     {tr('logSerial')}
                   </button>
-                  <button type="button" role="tab" className="tab" tabIndex={tab === 'qemu' ? 0 : -1} aria-selected={tab === 'qemu'} onClick={() => onTab('qemu')}>
+                  <button type="button" role="tab" className="tab rg-p-tab" tabIndex={tab === 'qemu' ? 0 : -1} aria-selected={tab === 'qemu'} onClick={() => onTab('qemu')}>
                     {tr('logQemu')}
                   </button>
                 </>
@@ -337,7 +348,7 @@ export const LogPanel: React.FC<Props> = ({
           <IconButton small tipSide="top" label={tr('refresh')} icon={<RefreshCw size={14} />} onClick={onRefreshQemu} />
         )}
         <span className="rg-slot-inline" data-rg-slot="statusbar.right" />
-        {!open && unseenErrors > 0 && <span className="badge badge-error" aria-hidden="true">{unseenErrors}</span>}
+        {!open && unseenErrors > 0 && <span className="badge rg-p-badge badge-error" aria-hidden="true">{unseenErrors}</span>}
         <Tip label={open ? tr('collapseLogs') : tr('expandLogs')} shortcut="Ctrl+L" side="top">
           <button
             type="button"

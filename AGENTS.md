@@ -55,6 +55,7 @@
 6. **默认用户只拿 `stable` 通道**：CI 产物先入 `alpha`，经真实宿主冒烟并人工确认后才升为 `stable`（见 [`docs/portable-runtime-spec.md`](docs/portable-runtime-spec.md)）。
 7. **配置写入只走 `reims-ctl set`**：不直接改写 `vm.toml`，保证上游校验与 OpenCore 重建生效（见 [`docs/design-guidelines.md`](docs/design-guidelines.md)）。
 8. **文档维护纪律**：`docs/` 只存放当前生效的长期文档，使用单一事实来源；不写私人本机路径、日期补丁式叙事、易过时的伪代码/ASCII 草图；一次性排查、审视与排期记录留在 Issue 或 PR 中。
+9. **禁止空 `catch` 吞错**：严禁编写带有空代码块（含仅注释或空语句）的 `catch` 语句或空回调（如 `catch {}`、`catch (e) {}`、`.catch(() => {})`、`.then(..., () => {})`）把失败静默包装成成功；捕获异常后必须执行明确的错误处理（上报/展示错误、记录诊断告警、分类过滤预期错误并重抛其余异常，或显式回退状态）。该约束由 [`frontend/scripts/test-no-empty-catch.mjs`](frontend/scripts/test-no-empty-catch.mjs) 在 `pnpm --dir frontend test` 中强制校验。
 
 ## 开源合规边界
 

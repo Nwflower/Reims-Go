@@ -78,7 +78,7 @@ export const AppSettingsPage: React.FC<Props> = ({
             <div className="row-main">
               <div className="row-title">
                 {tr('autoPinPCores')}
-                <span className={`badge ${optBadgeClass(pcoreOpt?.status)}`}>
+                <span className={`badge rg-p-badge ${optBadgeClass(pcoreOpt?.status)}`}>
                   {optStatusLabel(locale, pcoreOpt?.status)}
                 </span>
               </div>

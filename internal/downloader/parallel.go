@@ -187,6 +187,9 @@ func (p *ParallelDownloader) Download(ctx context.Context, req Request, onProgre
 	}
 	opts := p.options()
 	client := buildHTTPClient(opts, req.URL, req.DirectHint)
+	if req.SameOriginRedirects {
+		client.CheckRedirect = CheckSameOriginRedirect
+	}
 	defer client.CloseIdleConnections()
 
 	if err := os.MkdirAll(filepath.Dir(req.DestPath), 0o755); err != nil {

@@ -712,11 +712,18 @@ h1, h2, h3, p { margin: 0; }
 }
 .empty-panel > svg { opacity: 0.6; }
 
-/* Installers: one major-version card per system, older point releases folded away. */
+/* Images: segmented plugin sources, macOS SLA notice, one major-version card per system. */
 .installers-page { max-width: 780px; }
 .installers-page .page-head { align-items: flex-start; }
 .installers-page-title { flex-direction: column; align-items: flex-start; gap: 1px; }
 .installers-page-title > span { color: var(--text-3); font-size: var(--fs-12); line-height: 1.45; }
+.images-switch { display: flex; }
+.macos-images-view { display: flex; flex-direction: column; gap: 16px; }
+.macos-sla-notice { align-items: center; }
+.installers-loader { padding: 48px 0 40px; }
+.images-empty { gap: 8px; padding: 36px 24px; text-align: center; }
+.images-empty-title { font-size: var(--fs-14); font-weight: var(--fw-medium); color: var(--text); }
+.images-empty-desc { max-width: 420px; font-size: var(--fs-12); color: var(--text-3); line-height: 1.5; margin-bottom: 6px; }
 
 /* About: brand header, then the update row and community links. */
 .about-page { max-width: 680px; }
@@ -1670,6 +1677,65 @@ button.status-issue + .status-metric { margin-left: 6px; }
 .rg-slot-inline { display: inline-flex; align-items: center; gap: 6px; }
 .rg-slot-inline:empty { display: none; }
 .rg-preview-anchor { position: absolute; z-index: 2; pointer-events: none; }
+.titlebar-center {
+  position: absolute; left: 50%; top: 0; height: 100%; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 6px; --wails-draggable: no-drag;
+}
+.nav-item-trailing { display: inline-flex; align-items: center; flex-shrink: 0; }
+
+/* uiApi 2.0 full-window layers (ui-contract.ts): fixed to the window, never
+   take pointer input or focus, and freeze animations under reduced motion.
+   The shell is its own stacking context: the background layer (z -1) paints
+   over the shell's own background and under all of its content (themes make
+   the shell surfaces translucent to reveal it); the overlay layer (z 30) sits
+   above the titlebar and status bar (z 10). Dialogs, menus and tooltips are
+   portaled to body and the toaster sits outside the shell, so they stay on top. */
+.app-shell { position: relative; isolation: isolate; }
+.rg-layer { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
+.rg-layer:empty { display: none; }
+.rg-layer-background { z-index: -1; }
+.rg-layer-overlay { z-index: 30; }
+[data-motion="reduced"] .rg-layer *,
+[data-motion="reduced"] .rg-layer *::before,
+[data-motion="reduced"] .rg-layer *::after { animation-play-state: paused !important; transition: none !important; }
+
+/* Theme decorations (ui-contract): images placed into slot anchors and layers. */
+.rg-decoration { display: block; max-width: 100%; object-fit: contain; pointer-events: none; user-select: none; }
+.rg-layer > .rg-decoration { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+
+/* Theme icon override: a packaged monochrome SVG tinted with currentColor. */
+.rg-icon {
+  display: inline-block; flex-shrink: 0; background-color: currentColor;
+  -webkit-mask: var(--rg-icon) center / contain no-repeat; mask: var(--rg-icon) center / contain no-repeat;
+}
+
+/* Theme layout options (ui-contract; set from the active theme's `layout` as
+   data-layout-* on <html>). They move and size regions only. */
+:root[data-layout-titlebar="compact"] { --titlebar-h: 34px; }
+:root[data-layout-density="compact"] {
+  --sp-1: 3px; --sp-2: 6px; --sp-3: 9px; --sp-4: 12px; --sp-5: 16px; --sp-6: 20px; --sp-8: 26px;
+}
+:root[data-layout-density="compact"] .nav-item { height: 30px; }
+:root[data-layout-density="comfortable"] {
+  --sp-1: 5px; --sp-2: 10px; --sp-3: 14px; --sp-4: 20px; --sp-5: 24px; --sp-6: 30px; --sp-8: 40px;
+}
+:root[data-layout-density="comfortable"] .nav-item { height: 42px; }
+:root[data-layout-sidebar="right"] .workspace { flex-direction: row-reverse; }
+:root[data-layout-sidebar="right"] .sidebar-wrap { border-inline-end: 0; border-inline-start: 1px solid var(--border); }
+:root[data-layout-sidebar-mode="floating"] .sidebar-wrap { background: transparent; border-color: transparent; }
+:root[data-layout-sidebar-mode="floating"] .sidebar { box-shadow: var(--shadow-overlay); }
+/* Rail: icons only. Labels stay as accessible names and tooltips. */
+:root[data-layout-sidebar-mode="rail"] { --sidebar-w: 76px; }
+:root[data-layout-sidebar-mode="rail"] .sidebar-brand-name,
+:root[data-layout-sidebar-mode="rail"] .sidebar-head > span,
+:root[data-layout-sidebar-mode="rail"] .nav-label,
+:root[data-layout-sidebar-mode="rail"] .update-capsule-title,
+:root[data-layout-sidebar-mode="rail"] .update-capsule-btn { display: none; }
+:root[data-layout-sidebar-mode="rail"] .sidebar-brand,
+:root[data-layout-sidebar-mode="rail"] .sidebar-head { justify-content: center; padding-inline: 0; }
+:root[data-layout-sidebar-mode="rail"] .nav-item { justify-content: center; padding: 0; position: relative; }
+:root[data-layout-sidebar-mode="rail"] .nav-item .status { position: absolute; top: 4px; inset-inline-end: 6px; }
+:root[data-layout-sidebar-mode="rail"] .nav-item .nav-dot { position: absolute; top: 4px; inset-inline-start: 6px; }
 .rg-preview-anchor:empty { display: none; }
 .rg-preview-anchor.tl { top: 6px; left: 6px; }
 .rg-preview-anchor.tr { top: 6px; right: 6px; }
@@ -1680,6 +1746,7 @@ button.status-issue + .status-metric { margin-left: 6px; }
   border: 1px solid var(--border); border-radius: var(--r-lg);
   overflow: hidden; background: var(--surface-1); margin-bottom: var(--sp-3);
 }
+.plugin-panel-wrap.is-headless { margin-bottom: 0; }
 .plugin-panel-head {
   padding: 8px 12px; font-size: var(--fs-12); font-weight: var(--fw-medium);
   color: var(--text-2); border-bottom: 1px solid var(--border);
@@ -1993,4 +2060,6 @@ button.status-issue + .status-metric { margin-left: 6px; }
   .rg-p-titlebar { --wails-draggable: drag !important; }
   :focus-visible:not(.dialog):not(.menu) { box-shadow: var(--focus-ring) !important; }
   .icon-btn, .win-btn { min-width: 28px !important; min-height: 28px !important; }
+  /* Layers and decorations never take input, whatever a theme says. */
+  .rg-layer, .rg-layer *, .rg-decoration { pointer-events: none !important; }
 }

@@ -1,6 +1,8 @@
 import * as RTooltip from '@radix-ui/react-tooltip'
 import { LoaderCircle } from 'lucide-react'
 import React from 'react'
+import type { UIContractIcon } from '../styles/ui-contract'
+import { HostIcon } from './themeVisuals'
 
 export const TooltipProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <RTooltip.Provider delayDuration={400} skipDelayDuration={200}>{children}</RTooltip.Provider>
@@ -24,7 +26,7 @@ export const Tip: React.FC<TipProps> = ({ label, shortcut, side = 'bottom', disa
     <RTooltip.Root open={disabled ? false : open} onOpenChange={(next) => setOpen(disabled ? false : next)}>
       <RTooltip.Trigger asChild>{children}</RTooltip.Trigger>
       <RTooltip.Portal>
-        <RTooltip.Content className="tooltip" side={side} sideOffset={6} collisionPadding={8}>
+        <RTooltip.Content className="tooltip rg-p-tooltip" side={side} sideOffset={6} collisionPadding={8}>
           {label}
           {shortcut && <kbd>{shortcut}</kbd>}
         </RTooltip.Content>
@@ -46,7 +48,9 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
     <button
       ref={ref}
       type="button"
-      className={`btn${variant === 'secondary' ? '' : ` btn-${variant}`}${className ? ` ${className}` : ''}`}
+      className={`btn rg-p-button${variant === 'secondary' ? '' : ` btn-${variant}`}${className ? ` ${className}` : ''}`}
+      data-variant={variant}
+      data-busy={busy ? 'true' : undefined}
       disabled={disabled || busy}
       aria-busy={busy || undefined}
       {...rest}
@@ -75,7 +79,8 @@ export const IconButton = React.forwardRef<HTMLButtonElement, IconButtonProps>(
         ref={ref}
         type="button"
         aria-label={label}
-        className={`icon-btn${small ? ' sm' : ''}${className ? ` ${className}` : ''}`}
+        className={`icon-btn rg-p-icon-button${small ? ' sm' : ''}${className ? ` ${className}` : ''}`}
+        data-busy={busy ? 'true' : undefined}
         disabled={disabled || busy}
         aria-busy={busy || undefined}
         {...rest}
@@ -98,7 +103,18 @@ export function statusKind(state: string): StatusKind {
   return 'stopped'
 }
 
-/** Status shape: differs by shape as well as colour. */
+const STATUS_ICON: Record<StatusKind, UIContractIcon> = {
+  running: 'vm.state.running',
+  stopped: 'vm.state.stopped',
+  suspended: 'vm.state.suspended',
+  busy: 'vm.state.busy',
+  broken: 'vm.state.error',
+  warn: 'vm.state.error',
+}
+
+/** Status shape: differs by shape as well as colour; themes may replace it by icon name. */
 export const StatusShape: React.FC<{ kind: StatusKind }> = ({ kind }) => (
-  <span className={`status status-${kind}`} aria-hidden="true" />
+  <HostIcon name={STATUS_ICON[kind]} size={10}>
+    <span className={`status status-${kind}`} aria-hidden="true" />
+  </HostIcon>
 )

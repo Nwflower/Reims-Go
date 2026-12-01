@@ -2,12 +2,15 @@ package macosdriver
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/internal/plugin/builtin"
+	"github.com/Nwflower/reims-go/internal/qmp"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 )
 
@@ -19,9 +22,35 @@ func argKeys(in plugin.StartIntent) []string {
 	return keys
 }
 
+func TestDirectStartKeepsGuestToolsAndClearsDesktopReboot(t *testing.T) {
+	const owner = "builtin.guest.macos"
+	cfg := config.Config{DataRoot: t.TempDir()}
+	rep := host.Report{NeedsColdRebootWorkaround: true}
+	root := cfg.DataRoot
+	tools := reims.MergeGuestToolsArgs("-cpu host", "tools.img")
+	attached := qmp.MergeWin10RebootUnixArgs(tools, qmp.RebootSocketPath(root, cfg.TempDir(), "mac"))
+	d := &ReimsMacOSDriver{opts: Options{OwnerID: owner}}
+	intent := plugin.StartIntent{PluginID: owner}
+	if err := d.prepareColdReboot(cfg, "mac", root, rep, &intent); err != nil {
+		t.Fatal(err)
+	}
+	if len(intent.PostStart) != 0 || !slices.Contains(intent.ClearKeys, keyWin10ColdReboot) {
+		t.Fatalf("direct start cold-reboot intent = %+v", intent)
+	}
+	for _, enabled := range []bool{true, false} {
+		active := map[string]bool{owner: true, builtin.IDGuestTools: enabled}
+		base := startBaseArgs(attached, false, active)
+		out := plugin.ReconcileStartIntentsForDriver(base, &plugin.ArgLedger{}, active, owner, []plugin.StartIntent{intent})
+		if strings.Contains(out.ExtraArgs, "-no-reboot") || !strings.Contains(out.ExtraArgs, "-cpu host") ||
+			reims.HasGuestToolsArgs(out.ExtraArgs) != enabled {
+			t.Fatalf("Guest Tools enabled=%v: unexpected launch args %q", enabled, out.ExtraArgs)
+		}
+	}
+}
+
 func TestPrepareWorkaroundsHonourSettingsAndRuntime(t *testing.T) {
 	whpx, cold := true, true
-	d := &ReimsMacOSDriver{opts: Options{OwnerID: "test.macos",
+	d := &ReimsMacOSDriver{opts: Options{OwnerID: "test.macos", ManagedByDesktop: true,
 		WHPXFallbackEnabled: func() bool { return whpx }, ColdRebootEnabled: func() bool { return cold }}}
 	rep := host.Report{WHPXCaps: host.WHPXCapabilities{KernelIrqchipAvailable: true, NestedVirtProperty: false}}
 	var in plugin.StartIntent

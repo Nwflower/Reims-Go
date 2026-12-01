@@ -14,7 +14,7 @@ export const OnlineRecoveryDialog: React.FC<Props> = ({ locale, name, onCancel, 
   <Alert.Root open onOpenChange={(open) => { if (!open) onCancel() }}>
     <Alert.Portal>
       <Alert.Overlay className="overlay" />
-      <Alert.Content className="dialog sm">
+      <Alert.Content className="dialog rg-p-dialog sm" data-tone="neutral">
         <div className="dialog-body">
           <Alert.Title className="dialog-title">{t(locale, 'onlineRecoveryTitle')}</Alert.Title>
           <Alert.Description className="dialog-desc">
@@ -23,10 +23,10 @@ export const OnlineRecoveryDialog: React.FC<Props> = ({ locale, name, onCancel, 
         </div>
         <div className="dialog-foot">
           <Alert.Cancel asChild>
-            <button type="button" className="btn">{t(locale, 'cancel')}</button>
+            <button type="button" className="btn rg-p-button">{t(locale, 'cancel')}</button>
           </Alert.Cancel>
           <Alert.Action asChild>
-            <button type="button" className="btn btn-primary" onClick={onConfirm}>
+            <button type="button" className="btn rg-p-button btn-primary" onClick={onConfirm}>
               {t(locale, 'onlineRecoveryConfirm')}
             </button>
           </Alert.Action>

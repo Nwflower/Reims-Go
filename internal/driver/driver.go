@@ -244,6 +244,13 @@ type Router struct {
 	reg          *plugin.Registry
 	dataRootDir  func() string // DataRoot for statically declared guest VM roots
 	legacyVMRoot func() string // compatibility root for tests and older embedders
+	inventories  []VMInventory
+}
+
+// VMInventory exposes persisted registrations without invoking a guest driver.
+type VMInventory struct {
+	DriverID string
+	List     func(dataRoot string) ([]VMInfo, error)
 }
 
 // NewRouter creates a driver Router backed by reg.
@@ -251,9 +258,10 @@ func NewRouter(reg *plugin.Registry, vmRootDir func() string) *Router {
 	return &Router{reg: reg, legacyVMRoot: vmRootDir}
 }
 
-// NewRouterWithDataRoot scans only VM roots declared by registered drivers.
-func NewRouterWithDataRoot(reg *plugin.Registry, dataRootDir func() string) *Router {
-	return &Router{reg: reg, dataRootDir: dataRootDir}
+// NewRouterWithDataRoot discovers unavailable VMs through driver inventories
+// or through ownership markers in declared roots.
+func NewRouterWithDataRoot(reg *plugin.Registry, dataRootDir func() string, inventories ...VMInventory) *Router {
+	return &Router{reg: reg, dataRootDir: dataRootDir, inventories: inventories}
 }
 
 func (rt *Router) vmRoots() []string {
@@ -352,10 +360,11 @@ func (rt *Router) DriverByID(id string) (Driver, error) {
 func (rt *Router) ListAllVMs(ctx context.Context) ([]VMInfo, error) {
 	seen := make(map[string]bool)
 	var out []VMInfo
+	var errs []error
 	for _, d := range rt.Drivers() {
 		vms, err := d.List(ctx)
 		if err != nil {
-			continue
+			errs = append(errs, fmt.Errorf("list VMs for driver %q: %w", d.ID(), err))
 		}
 		for _, vm := range vms {
 			vm.DriverID = d.ID()
@@ -371,7 +380,51 @@ func (rt *Router) ListAllVMs(ctx context.Context) ([]VMInfo, error) {
 		}
 	}
 
-	// Declared roots retain VMs whose driver is disabled or missing.
+	unavailable, err := rt.listUnavailableVMs("")
+	out = append(out, unavailable...)
+	errs = append(errs, err)
+
+	sort.Slice(out, func(i, j int) bool {
+		ni, nj := strings.ToLower(out[i].Name), strings.ToLower(out[j].Name)
+		if ni != nj {
+			return ni < nj
+		}
+		return out[i].DriverID < out[j].DriverID
+	})
+	return out, errors.Join(errs...)
+}
+
+func (rt *Router) listUnavailableVMs(driverID string) ([]VMInfo, error) {
+	var out []VMInfo
+	var errs []error
+	inventoried := make(map[string]bool)
+	seen := make(map[string]bool)
+	add := func(vm VMInfo) {
+		key := foldedRefKey(vm.DriverID, vm.Name)
+		if !seen[key] {
+			vm.State, vm.DriverUnavailable = "driver_unavailable", true
+			out = append(out, vm)
+			seen[key] = true
+		}
+	}
+	if rt.dataRootDir != nil {
+		for _, inventory := range rt.inventories {
+			id := CanonicalDriverID(inventory.DriverID)
+			if _, active := rt.reg.GuestDriver(id); active || (driverID != "" && driverID != id) {
+				continue
+			}
+			vms, err := inventory.List(rt.dataRootDir())
+			if err != nil {
+				errs = append(errs, fmt.Errorf("read VM registrations for driver %q: %w", id, err))
+				continue
+			}
+			inventoried[id] = true
+			for _, vm := range vms {
+				vm.DriverID = id
+				add(vm)
+			}
+		}
+	}
 	for _, root := range rt.vmRoots() {
 		entries, err := os.ReadDir(root)
 		if err != nil {
@@ -386,92 +439,44 @@ func (rt *Router) ListAllVMs(ctx context.Context) ([]VMInfo, error) {
 				continue
 			}
 			owner := ReadOwnerDriver(vmDir)
-			key := foldedRefKey(owner, e.Name())
-			if seen[key] {
+			if _, active := rt.reg.GuestDriver(owner); active || inventoried[owner] || (driverID != "" && owner != driverID) {
 				continue
 			}
-			if _, ok := rt.reg.GuestDriver(owner); ok {
-				continue
-			}
-			seen[key] = true
-			out = append(out, VMInfo{
-				Name: e.Name(), DriverID: owner, State: "driver_unavailable",
-				Directory: vmDir, DriverUnavailable: true,
-			})
+			add(VMInfo{Name: e.Name(), DriverID: owner, Directory: vmDir})
 		}
 	}
-
-	sort.Slice(out, func(i, j int) bool {
-		ni, nj := strings.ToLower(out[i].Name), strings.ToLower(out[j].Name)
-		if ni != nj {
-			return ni < nj
-		}
-		return out[i].DriverID < out[j].DriverID
-	})
-	return out, nil
+	return out, errors.Join(errs...)
 }
 
 // ResolveVM resolves a bare name only when exactly one driver owns it.
 func (rt *Router) ResolveVM(ctx context.Context, vmName string) (Driver, VMInfo, error) {
-	type match struct {
-		d  Driver
-		vm VMInfo
+	vms, err := rt.ListAllVMs(ctx)
+	if err != nil {
+		return nil, VMInfo{}, err
 	}
-	byRef := map[string]match{}
-	for _, d := range rt.Drivers() {
-		vms, err := d.List(ctx)
-		if err != nil {
-			continue
-		}
-		for _, vm := range vms {
-			if !strings.EqualFold(vm.Name, vmName) {
-				continue
-			}
-			vm.DriverID = d.ID()
-			byRef[foldedRefKey(vm.DriverID, vm.Name)] = match{d: d, vm: vm}
+	var matches []VMInfo
+	for _, vm := range vms {
+		if strings.EqualFold(vm.Name, vmName) {
+			matches = append(matches, vm)
 		}
 	}
-	for _, root := range rt.vmRoots() {
-		entries, err := os.ReadDir(root)
-		if err != nil {
-			continue
-		}
-		for _, e := range entries {
-			if !e.IsDir() || !strings.EqualFold(e.Name(), vmName) {
-				continue
-			}
-			vmDir := filepath.Join(root, e.Name())
-			if _, err := os.Stat(filepath.Join(vmDir, OwnerMarkerFile)); err != nil {
-				continue
-			}
-			owner := ReadOwnerDriver(vmDir)
-			if _, active := rt.reg.GuestDriver(owner); active {
-				continue
-			}
-			byRef[foldedRefKey(owner, e.Name())] = match{vm: VMInfo{
-				Name: e.Name(), DriverID: owner, State: "driver_unavailable",
-				Directory: vmDir, DriverUnavailable: true,
-			}}
-		}
-	}
-	if len(byRef) == 0 {
+	if len(matches) == 0 {
 		return nil, VMInfo{}, fmt.Errorf("VM %q not found in any active driver", vmName)
 	}
-	if len(byRef) > 1 {
-		ids := make([]string, 0, len(byRef))
-		for _, m := range byRef {
-			ids = append(ids, m.vm.DriverID)
+	if len(matches) > 1 {
+		ids := make([]string, 0, len(matches))
+		for _, vm := range matches {
+			ids = append(ids, vm.DriverID)
 		}
 		sort.Strings(ids)
 		return nil, VMInfo{}, &AmbiguousVMError{Name: vmName, DriverIDs: ids}
 	}
-	for _, m := range byRef {
-		if m.d == nil {
-			return nil, m.vm, fmt.Errorf("VM %q requires driver %q which is currently unavailable", vmName, m.vm.DriverID)
-		}
-		return m.d, m.vm, nil
+	vm := matches[0]
+	if vm.DriverUnavailable {
+		return nil, vm, fmt.Errorf("VM %q requires driver %q which is currently unavailable", vmName, vm.DriverID)
 	}
-	panic("unreachable")
+	d, err := rt.DriverByID(vm.DriverID)
+	return d, vm, err
 }
 
 // ResolveRef resolves a VM within an explicit owning driver.
@@ -486,16 +491,13 @@ func (rt *Router) ResolveRef(ctx context.Context, ref VMRef) (Driver, VMInfo, er
 		vm.DriverID = d.ID()
 		return d, vm, nil
 	}
-	for _, root := range rt.vmRoots() {
-		vmDir := filepath.Join(root, ref.Name)
-		if _, statErr := os.Stat(filepath.Join(vmDir, OwnerMarkerFile)); statErr != nil {
-			continue
-		}
-		if ReadOwnerDriver(vmDir) == ref.DriverID {
-			return nil, VMInfo{Name: ref.Name, DriverID: ref.DriverID, State: "driver_unavailable", Directory: vmDir, DriverUnavailable: true}, err
+	unavailable, inventoryErr := rt.listUnavailableVMs(ref.DriverID)
+	for _, vm := range unavailable {
+		if strings.EqualFold(vm.Name, ref.Name) {
+			return nil, vm, err
 		}
 	}
-	return nil, VMInfo{}, err
+	return nil, VMInfo{}, errors.Join(err, inventoryErr)
 }
 
 // PluginInUseChecker reports a plugin as in use while a guest driver it

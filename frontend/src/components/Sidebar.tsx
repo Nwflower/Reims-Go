@@ -6,6 +6,7 @@ import { Locale, VMListItem } from '../types'
 import { vmRefKey } from '../lib/vmRef'
 import { IconButton, StatusShape, Tip, statusKind } from '../ui/controls'
 import { VersionArt } from '../macos/VersionArt'
+import { BrandMark, HostIcon } from '../ui/themeVisuals'
 import { VMAction } from './VMPage'
 
 export const HOST_ID = '__host__'
@@ -78,13 +79,18 @@ export const Sidebar: React.FC<Props> = ({
     kind: ReturnType<typeof statusKind> | null,
     onDoubleClick?: () => void,
     dot?: boolean,
+    vm?: { state: string; driver: string; busy: boolean },
   ) => (
     <button
       key={id}
       type="button"
       role="option"
       data-id={id}
-      className="nav-item"
+      className="nav-item rg-p-nav-item"
+      data-selected={selected === id ? 'true' : 'false'}
+      data-vm-state={vm?.state}
+      data-driver={vm?.driver}
+      data-busy={vm ? (vm.busy ? 'true' : 'false') : undefined}
       aria-selected={selected === id}
       aria-label={stateLabel ? t(locale, 'sidebarItemAria', { label, state: stateLabel }) : label}
       tabIndex={selected === id || (!hasSelectedInList && id === ids[0]) ? 0 : -1}
@@ -99,6 +105,7 @@ export const Sidebar: React.FC<Props> = ({
           <span className="hstack"><StatusShape kind={kind} /></span>
         </Tip>
       )}
+      {vm && <span className="rg-slot-anchor nav-item-trailing" data-rg-slot="nav.item.trailing" data-rg-key={id} aria-hidden="true" />}
     </button>
   )
 
@@ -106,16 +113,17 @@ export const Sidebar: React.FC<Props> = ({
     <div className="sidebar-wrap">
       <aside className="sidebar rg-p-sidebar">
         <div className="sidebar-brand">
-          <img className="sidebar-brand-mark" src="/logo.svg" alt="" aria-hidden="true" />
+          <BrandMark className="sidebar-brand-mark" />
           <span className="sidebar-brand-name">Reims-Go</span>
         </div>
+        <div className="rg-slot-anchor" data-rg-slot="sidebar.header" />
         {updateCard}
         <div className="sidebar-head rg-p-sidebar-head">
           <span>{tr('sidebarVMs')}</span>
-          <IconButton small label={tr('newVM')} shortcut="Ctrl+N" icon={<Plus size={15} />} onClick={onNew} tipSide="right" />
+          <IconButton small label={tr('newVM')} shortcut="Ctrl+N" icon={<HostIcon name="new-vm"><Plus size={15} /></HostIcon>} onClick={onNew} tipSide="right" />
         </div>
         <div className="nav rg-p-nav" role="listbox" aria-label={tr('sidebarVMs')} ref={listRef} onKeyDown={onKeyDown}>
-          <div className="nav-group nav-vms" role="group" aria-label={tr('sidebarVMs')}>
+          <div className="nav-group rg-p-nav-group nav-vms" role="group" aria-label={tr('sidebarVMs')}>
           {vms.length === 0 && <div className="nav-empty rg-p-empty" data-rg-slot="empty.state">{tr('emptyVMs')}</div>}
           {vms.map((vm) => {
             const st = transitions[vmRefKey(vm)] ?? vm.state
@@ -134,6 +142,8 @@ export const Sidebar: React.FC<Props> = ({
               t(locale, `state_${st}` as I18nKey),
               statusKind(st),
               onActivate ? () => onActivate(vmRefKey(vm)) : undefined,
+              undefined,
+              { state: st, driver: vm.driver_id ?? '', busy: vmBusy || transitioning },
             )
             if (!onVMContextAction) return trigger
             return (
@@ -148,7 +158,7 @@ export const Sidebar: React.FC<Props> = ({
                 </Ctx.Trigger>
                 <Ctx.Portal>
                   <Ctx.Content
-                    className="menu"
+                    className="menu rg-p-menu"
                     onCloseAutoFocus={(e) => {
                       if (
                         ctxOpenedByPointerRef.current
@@ -159,68 +169,68 @@ export const Sidebar: React.FC<Props> = ({
                     }}
                   >
                     {stopped && (
-                      <Ctx.Item className="menu-item" disabled={vmBusy} onSelect={() => onVMContextAction(vmRefKey(vm), 'start')}>
-                        <Play size={14} /> {tr('start')}
+                      <Ctx.Item className="menu-item rg-p-menu-item" disabled={vmBusy} onSelect={() => onVMContextAction(vmRefKey(vm), 'start')}>
+                        <HostIcon name="start"><Play size={14} /></HostIcon> {tr('start')}
                       </Ctx.Item>
                     )}
                     {suspended && (
                       <>
-                        <Ctx.Item className="menu-item" disabled={vmBusy || !canSuspend} onSelect={() => onVMContextAction(vmRefKey(vm), 'resume')}>
-                          <Play size={14} /> {tr('resume')}
+                        <Ctx.Item className="menu-item rg-p-menu-item" disabled={vmBusy || !canSuspend} onSelect={() => onVMContextAction(vmRefKey(vm), 'resume')}>
+                          <HostIcon name="resume"><Play size={14} /></HostIcon> {tr('resume')}
                         </Ctx.Item>
                         {!canSuspend && <Ctx.Label className="menu-group-label">{tr('resumeUnavailable')}</Ctx.Label>}
-                        <Ctx.Item className="menu-item danger" disabled={vmBusy} onSelect={() => onVMContextAction(vmRefKey(vm), 'discardSuspend')}>
+                        <Ctx.Item className="menu-item rg-p-menu-item danger" disabled={vmBusy} onSelect={() => onVMContextAction(vmRefKey(vm), 'discardSuspend')}>
                           <Power size={14} /> {tr('discardSuspend')}
                         </Ctx.Item>
                       </>
                     )}
                     {running && (
                       <>
-                        <Ctx.Item className="menu-item" disabled={vmBusy} onSelect={() => onVMContextAction(vmRefKey(vm), 'focus')}>
-                          <AppWindow size={14} /> {tr('showWindow')}
+                        <Ctx.Item className="menu-item rg-p-menu-item" disabled={vmBusy} onSelect={() => onVMContextAction(vmRefKey(vm), 'focus')}>
+                          <HostIcon name="window"><AppWindow size={14} /></HostIcon> {tr('showWindow')}
                         </Ctx.Item>
-                        <Ctx.Item className="menu-item" disabled={vmBusy} onSelect={() => onVMContextAction(vmRefKey(vm), 'fullscreen')}>
-                          <Maximize2 size={14} /> {tr('toggleFullscreen')}
+                        <Ctx.Item className="menu-item rg-p-menu-item" disabled={vmBusy} onSelect={() => onVMContextAction(vmRefKey(vm), 'fullscreen')}>
+                          <HostIcon name="fullscreen"><Maximize2 size={14} /></HostIcon> {tr('toggleFullscreen')}
                         </Ctx.Item>
-                        <Ctx.Item className="menu-item" disabled={vmBusy} onSelect={() => onVMContextAction(vmRefKey(vm), 'screenshot')}>
-                          <Camera size={14} /> {tr('copyScreenshot')}
+                        <Ctx.Item className="menu-item rg-p-menu-item" disabled={vmBusy} onSelect={() => onVMContextAction(vmRefKey(vm), 'screenshot')}>
+                          <HostIcon name="screenshot"><Camera size={14} /></HostIcon> {tr('copyScreenshot')}
                         </Ctx.Item>
                         {canSuspend && (
-                          <Ctx.Item className="menu-item" disabled={vmBusy} onSelect={() => onVMContextAction(vmRefKey(vm), 'suspend')}>
-                            <Pause size={14} /> {tr('suspend')}
+                          <Ctx.Item className="menu-item rg-p-menu-item" disabled={vmBusy} onSelect={() => onVMContextAction(vmRefKey(vm), 'suspend')}>
+                            <HostIcon name="suspend"><Pause size={14} /></HostIcon> {tr('suspend')}
                           </Ctx.Item>
                         )}
-                        <Ctx.Item className="menu-item" disabled={vmBusy} onSelect={() => onVMContextAction(vmRefKey(vm), 'stop')}>
-                          <Square size={14} /> {tr('stop')}
+                        <Ctx.Item className="menu-item rg-p-menu-item" disabled={vmBusy} onSelect={() => onVMContextAction(vmRefKey(vm), 'stop')}>
+                          <HostIcon name="stop"><Square size={14} /></HostIcon> {tr('stop')}
                         </Ctx.Item>
-                        <Ctx.Item className="menu-item" disabled={vmBusy} onSelect={() => onVMContextAction(vmRefKey(vm), 'restart')}>
-                          <RotateCw size={14} /> {tr('restart')}
+                        <Ctx.Item className="menu-item rg-p-menu-item" disabled={vmBusy} onSelect={() => onVMContextAction(vmRefKey(vm), 'restart')}>
+                          <HostIcon name="restart"><RotateCw size={14} /></HostIcon> {tr('restart')}
                         </Ctx.Item>
                       </>
                     )}
                     {(running || transitioning) && (
-                      <Ctx.Item className="menu-item danger" disabled={busyAction === 'forceStop'} onSelect={() => onVMContextAction(vmRefKey(vm), 'forceStop')}>
-                        <Power size={14} /> {tr('forceStop')}
+                      <Ctx.Item className="menu-item rg-p-menu-item danger" disabled={busyAction === 'forceStop'} onSelect={() => onVMContextAction(vmRefKey(vm), 'forceStop')}>
+                        <HostIcon name="force-stop"><Power size={14} /></HostIcon> {tr('forceStop')}
                       </Ctx.Item>
                     )}
                     <Ctx.Separator className="menu-sep" />
-                    <Ctx.Item className="menu-item" disabled={suspended || transitioning} onSelect={() => onVMContextAction(vmRefKey(vm), 'settings')}>
-                      <Settings size={14} /> {tr('settingsEllipsis')}
+                    <Ctx.Item className="menu-item rg-p-menu-item" disabled={suspended || transitioning} onSelect={() => onVMContextAction(vmRefKey(vm), 'settings')}>
+                      <HostIcon name="settings"><Settings size={14} /></HostIcon> {tr('settingsEllipsis')}
                     </Ctx.Item>
-                    <Ctx.Item className="menu-item" onSelect={() => onVMContextAction(vmRefKey(vm), 'openSharedFolder')}>
-                      <FolderOpen size={14} /> {tr('openSharedFolder')}
+                    <Ctx.Item className="menu-item rg-p-menu-item" onSelect={() => onVMContextAction(vmRefKey(vm), 'openSharedFolder')}>
+                      <HostIcon name="folder"><FolderOpen size={14} /></HostIcon> {tr('openSharedFolder')}
                     </Ctx.Item>
                     {stopped && (
-                      <Ctx.Item className="menu-item" disabled={vmBusy} onSelect={() => onVMContextAction(vmRefKey(vm), 'cloneVM')}>
-                        <CopyPlus size={14} /> {tr('cloneVM')}
+                      <Ctx.Item className="menu-item rg-p-menu-item" disabled={vmBusy} onSelect={() => onVMContextAction(vmRefKey(vm), 'cloneVM')}>
+                        <HostIcon name="clone"><CopyPlus size={14} /></HostIcon> {tr('cloneVM')}
                       </Ctx.Item>
                     )}
-                    <Ctx.Item className="menu-item" onSelect={() => onVMContextAction(vmRefKey(vm), 'openFolder')}>
-                      <FolderOpen size={14} /> {tr('openFolder')}
+                    <Ctx.Item className="menu-item rg-p-menu-item" onSelect={() => onVMContextAction(vmRefKey(vm), 'openFolder')}>
+                      <HostIcon name="folder"><FolderOpen size={14} /></HostIcon> {tr('openFolder')}
                     </Ctx.Item>
                     <Ctx.Separator className="menu-sep" />
-                    <Ctx.Item className="menu-item danger" disabled={vmBusy || running || suspended || transitioning} onSelect={() => onVMContextAction(vmRefKey(vm), 'delete')}>
-                      <Trash size={14} /> {tr('delete')}
+                    <Ctx.Item className="menu-item rg-p-menu-item danger" disabled={vmBusy || running || suspended || transitioning} onSelect={() => onVMContextAction(vmRefKey(vm), 'delete')}>
+                      <HostIcon name="delete"><Trash size={14} /></HostIcon> {tr('delete')}
                     </Ctx.Item>
                   </Ctx.Content>
                 </Ctx.Portal>
@@ -228,7 +238,7 @@ export const Sidebar: React.FC<Props> = ({
             )
           })}
           </div>
-          <div className="nav-group nav-system" role="group" aria-label={tr('sidebarSystem')}>
+          <div className="nav-group rg-p-nav-group nav-system" role="group" aria-label={tr('sidebarSystem')}>
           {navBtn(
             INSTALLERS_ID,
             tr('sidebarInstallers'),
@@ -240,7 +250,7 @@ export const Sidebar: React.FC<Props> = ({
           {navBtn(
             PLUGINS_ID,
             tr('sidebarPlugins'),
-            <Puzzle size={13} />,
+            <HostIcon name="plugin"><Puzzle size={13} /></HostIcon>,
             'nav-icon-plugins',
             safeMode ? tr('pluginSafeModeShort') : '',
             safeMode ? 'warn' : null,
@@ -256,7 +266,7 @@ export const Sidebar: React.FC<Props> = ({
           {navBtn(
             SETTINGS_ID,
             tr('sidebarSettings'),
-            <Settings size={13} />,
+            <HostIcon name="settings"><Settings size={13} /></HostIcon>,
             'nav-icon-settings',
             '',
             null,
@@ -264,7 +274,7 @@ export const Sidebar: React.FC<Props> = ({
           {navBtn(
             ABOUT_ID,
             tr('settingsAbout'),
-            <Info size={13} />,
+            <HostIcon name="info"><Info size={13} /></HostIcon>,
             'nav-icon-about',
             '',
             null,

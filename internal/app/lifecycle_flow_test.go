@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"testing"
@@ -16,6 +17,7 @@ import (
 type appSecondDriver struct {
 	id                           string
 	vms                          []driver.VMInfo
+	listErr                      error
 	starts, stops, deletes, sets int
 	actions                      []string
 	actionResults                map[string]any
@@ -28,7 +30,7 @@ func (d *appSecondDriver) RuntimeAPIRange() string                       { retur
 func (d *appSecondDriver) Capabilities() []string                        { return nil }
 func (d *appSecondDriver) CreateSchema() *plugin.SettingsSchema          { return nil }
 func (d *appSecondDriver) SettingsSchema() *plugin.SettingsSchema        { return nil }
-func (d *appSecondDriver) List(context.Context) ([]driver.VMInfo, error) { return d.vms, nil }
+func (d *appSecondDriver) List(context.Context) ([]driver.VMInfo, error) { return d.vms, d.listErr }
 func (d *appSecondDriver) Show(_ context.Context, name string) (driver.VMInfo, error) {
 	for _, vm := range d.vms {
 		if vm.Name == name {
@@ -110,6 +112,31 @@ func TestAppSecondDriverUserEntry(t *testing.T) {
 	}
 	if drv.starts != 3 || drv.stops != 2 || drv.deletes != 1 || drv.sets != 1 {
 		t.Fatalf("starts=%d stops=%d deletes=%d", drv.starts, drv.stops, drv.deletes)
+	}
+}
+
+func TestForceQuitWithUnreachableVMDriver(t *testing.T) {
+	const driverID = "test.driver.unreachable"
+	listErr := errors.New("runtime unavailable")
+	drv := &appSecondDriver{id: driverID, listErr: listErr}
+	reg := plugin.NewRegistry(nil)
+	if err := reg.Register(plugin.PluginDef{
+		Manifest: plugin.Manifest{ID: "test.unreachable", Version: "1.0.0"},
+		Source:   plugin.SourceBuiltin, Desired: true,
+		Activate: func(_ context.Context, sc *plugin.Scope) error {
+			reg.RegisterGuestDriver(sc, driverID, drv)
+			return nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reg.Reconcile(t.Context())
+	a := &App{
+		cfg:          &config.Config{DataRoot: t.TempDir()},
+		lifecycleSvc: vmlifecycle.New(reg, driver.NewRouter(reg, nil), nil),
+	}
+	if err := a.ForceQuitApp(); !errors.Is(err, listErr) || a.allowQuit {
+		t.Fatalf("force quit: err=%v, allowQuit=%v", err, a.allowQuit)
 	}
 }
 

@@ -74,13 +74,13 @@ export const TitleMenus: React.FC<Props> = ({
       : tr('enterFullscreen')
 
   const item = (label: string, onSelect: () => void, opts: { shortcut?: string; disabled?: boolean; danger?: boolean } = {}) => (
-    <Menu.Item className={`menu-item${opts.danger ? ' danger' : ''}`} disabled={opts.disabled} onSelect={onSelect}>
+    <Menu.Item className={`menu-item rg-p-menu-item${opts.danger ? ' danger' : ''}`} disabled={opts.disabled} onSelect={onSelect}>
       <span className="menu-label">{label}</span>
       {opts.shortcut && <kbd className="menu-shortcut">{opts.shortcut}</kbd>}
     </Menu.Item>
   )
   const check = (label: string, checked: boolean, onSelect: () => void, shortcut?: string) => (
-    <Menu.CheckboxItem className="menu-item menu-item-check" checked={checked} onSelect={onSelect}>
+    <Menu.CheckboxItem className="menu-item rg-p-menu-item menu-item-check" checked={checked} onSelect={onSelect}>
       <Menu.ItemIndicator className="menu-check"><Check size={13} /></Menu.ItemIndicator>
       <span className="menu-label">{label}</span>
       {shortcut && <kbd className="menu-shortcut">{shortcut}</kbd>}
@@ -146,7 +146,7 @@ export const TitleMenus: React.FC<Props> = ({
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Content
-          className={`menu titlebar-menu-content${indented ? ' menu-indented' : ''}`}
+          className={`menu rg-p-menu titlebar-menu-content${indented ? ' menu-indented' : ''}`}
           data-menubar-switch={menuState.switched ? 'true' : undefined}
           align="start"
           sideOffset={4}
@@ -250,7 +250,7 @@ export const TitleMenus: React.FC<Props> = ({
               {(['light', 'dark', 'system'] as const).map((m) => (
                 <Menu.RadioItem
                   key={m}
-                  className="menu-item menu-item-check"
+                  className="menu-item rg-p-menu-item menu-item-check"
                   value={m}
                   disabled={(m === 'light' && !canLight) || (m === 'dark' && !canDark) || (m === 'system' && (!canLight || !canDark))}
                 >

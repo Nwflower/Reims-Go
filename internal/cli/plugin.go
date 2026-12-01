@@ -45,8 +45,12 @@ func openCLIPluginManager(cfg *config.Config, safeMode bool) (*plugin.Manager, *
 		Log: func(source, line string) {
 			fmt.Fprintf(os.Stderr, "[%s] %s\n", source, line)
 		},
+		GetSetting: func(pluginID, vmName, key string) (any, bool) {
+			value, ok := mgr.GetSettings(pluginID, vmName, false)[key]
+			return value, ok
+		},
 	}
-	router := driver.NewRouterWithDataRoot(mgr.Registry(), func() string { return cfg.DataRoot })
+	router := driver.NewRouterWithDataRoot(mgr.Registry(), func() string { return cfg.DataRoot }, guest.VMInventory())
 	mgr.Registry().SetInUseChecker(router.PluginInUseChecker())
 	mgr.Registry().SetBusyChecker(router.PluginBusyChecker())
 	if err := builtin.RegisterAll(mgr.Registry(), cb, mgr.DesiredFor); err != nil {

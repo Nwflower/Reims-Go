@@ -19,7 +19,7 @@ export const SendTextDialog: React.FC<Props> = ({ locale, vmName, guestToolsConn
     <Alert.Root open onOpenChange={(open) => { if (!open) onCancel() }}>
       <Alert.Portal>
         <Alert.Overlay className="overlay" />
-        <Alert.Content className="dialog sm">
+        <Alert.Content className="dialog rg-p-dialog sm" data-tone="neutral">
           <div className="dialog-body">
             <Alert.Title className="dialog-title">{t(locale, 'sendTextTitle', { name: vmName })}</Alert.Title>
             <Alert.Description className="dialog-desc">
@@ -27,7 +27,7 @@ export const SendTextDialog: React.FC<Props> = ({ locale, vmName, guestToolsConn
             </Alert.Description>
             <div className="field field-spaced">
               <textarea
-                className="input textarea"
+                className="input rg-p-input textarea"
                 rows={4}
                 placeholder={t(locale, 'sendTextPlaceholder')}
                 value={text}
@@ -44,10 +44,10 @@ export const SendTextDialog: React.FC<Props> = ({ locale, vmName, guestToolsConn
           </div>
           <div className="dialog-foot">
             <Alert.Cancel asChild>
-              <button type="button" className="btn">{t(locale, 'cancel')}</button>
+              <button type="button" className="btn rg-p-button">{t(locale, 'cancel')}</button>
             </Alert.Cancel>
             <Alert.Action asChild>
-              <button type="button" className="btn btn-primary" disabled={!canSend} onClick={() => onConfirm(text)}>
+              <button type="button" className="btn rg-p-button btn-primary" disabled={!canSend} onClick={() => onConfirm(text)}>
                 {t(locale, 'sendTextConfirm')}
               </button>
             </Alert.Action>

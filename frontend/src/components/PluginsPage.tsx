@@ -64,7 +64,7 @@ function resolvePluginVisual(p: PluginInfo): PluginVisual {
   if (id.includes('guide')) {
     return { tone: 'teal', icon: <Compass size={19} aria-hidden="true" /> }
   }
-  if (id.includes('offline') || id.includes('installer') || id.includes('helper')) {
+  if (id.includes('offline') || id.includes('installer') || id.includes('helper') || id.includes('image')) {
     return { tone: 'teal', icon: <Disc3 size={19} aria-hidden="true" /> }
   }
   if (p.tier === 'L3') {
@@ -182,7 +182,7 @@ export const PluginsPage: React.FC<Props> = ({
       setApproveChecked(false)
       setApproveReport(null)
       setApproveTarget(p)
-      void api.ScanInstalledPlugin(p.id).then(setApproveReport).catch(() => {})
+      void api.ScanInstalledPlugin(p.id).then(setApproveReport).catch((e) => console.warn('[plugins] ScanInstalledPlugin failed:', p.id, e))
       return
     }
     setBusyID(p.id)
@@ -403,9 +403,9 @@ export const PluginsPage: React.FC<Props> = ({
 
   // The switch already says on/off, so only surface states that need attention.
   const stateBadge = (p: PluginInfo) => {
-    if (p.state === 'degraded') return <span className="badge badge-warn">{tr('pluginStateDegraded')}</span>
-    if (p.state === 'failed') return <span className="badge badge-warn">{tr('pluginStateFailed')}</span>
-    if (p.state === 'pending' && p.enabled) return <span className="badge">{tr('pluginStatePending')}</span>
+    if (p.state === 'degraded') return <span className="badge rg-p-badge badge-warn">{tr('pluginStateDegraded')}</span>
+    if (p.state === 'failed') return <span className="badge rg-p-badge badge-warn">{tr('pluginStateFailed')}</span>
+    if (p.state === 'pending' && p.enabled) return <span className="badge rg-p-badge">{tr('pluginStatePending')}</span>
     return null
   }
 
@@ -520,7 +520,7 @@ export const PluginsPage: React.FC<Props> = ({
                 <div className="row" key={`${f.check}-${idx}`}>
                   <div className="row-main">
                     <div className="row-title">
-                      <span className="badge badge-danger">{f.check}</span>
+                      <span className="badge rg-p-badge badge-danger">{f.check}</span>
                       {f.target && <span className="mono">{f.target}</span>}
                     </div>
                     <div className="row-sub">{locText(f.localized, locale, f.message)}</div>
@@ -539,7 +539,7 @@ export const PluginsPage: React.FC<Props> = ({
                 <div className="row" key={c.id}>
                   <div className="row-main">
                     <div className="row-title">
-                      <span className={`badge${c.level === 'high' ? ' badge-warn' : ''}`}>{c.level.toUpperCase()}</span>
+                      <span className={`badge rg-p-badge${c.level === 'high' ? ' badge-warn' : ''}`}>{c.level.toUpperCase()}</span>
                       <span>{locText(c.title, locale, c.id)}</span>
                       <span className="mono muted" style={{ fontSize: 'var(--fs-11)' }}>{c.id}</span>
                     </div>
@@ -567,7 +567,7 @@ export const PluginsPage: React.FC<Props> = ({
                 <div className="row" key={`pend-${f.check}-${idx}`}>
                   <div className="row-main">
                     <div className="row-title">
-                      <span className="badge">{f.check}</span>
+                      <span className="badge rg-p-badge">{f.check}</span>
                       {f.target && <span className="mono">{f.target}</span>}
                     </div>
                     <div className="row-sub">{locText(f.localized, locale, f.message)}</div>
@@ -578,7 +578,7 @@ export const PluginsPage: React.FC<Props> = ({
                 <div className="row" key={ex.path}>
                   <div className="row-main">
                     <div className="row-title">
-                      <span className={`badge${ex.declared ? '' : ' badge-danger'}`}>{ex.declared ? 'EXE' : 'UNLISTED'}</span>
+                      <span className={`badge rg-p-badge${ex.declared ? '' : ' badge-danger'}`}>{ex.declared ? 'EXE' : 'UNLISTED'}</span>
                       <span className="mono">{ex.path}</span>
                     </div>
                     <div className="row-sub mono selectable">SHA-256: {ex.sha256}</div>
@@ -612,7 +612,7 @@ export const PluginsPage: React.FC<Props> = ({
               <Search size={13} className="plugins-search-icon" aria-hidden="true" />
               <input
                 type="search"
-                className="input plugins-search"
+                className="input rg-p-input plugins-search"
                 aria-label={tr('pluginSearchPlaceholder')}
                 placeholder={tr('pluginSearchPlaceholder')}
                 value={query}
@@ -875,7 +875,7 @@ export const PluginsPage: React.FC<Props> = ({
                     <div className="row" key={c.id}>
                       <div className="row-main">
                         <div className="row-title">
-                          <span className={`badge${c.level === 'high' ? ' badge-warn' : ''}`}>{c.level.toUpperCase()}</span>
+                          <span className={`badge rg-p-badge${c.level === 'high' ? ' badge-warn' : ''}`}>{c.level.toUpperCase()}</span>
                           <span>{locText(c.title, locale, c.id)}</span>
                         </div>
                         <div className="row-sub">{locText(c.summary, locale, '')}</div>
@@ -1030,7 +1030,7 @@ export const PluginsPage: React.FC<Props> = ({
           <div className="stack-3" style={{ padding: 'var(--sp-4)' }}>
             <label className="stack-1">
               <span>{tr('pluginSchemeName')}</span>
-              <input className="input" value={schemeName} onChange={(e) => setSchemeName(e.target.value)} placeholder={tr('pluginSchemePlaceholder')} />
+              <input className="input rg-p-input" value={schemeName} onChange={(e) => setSchemeName(e.target.value)} placeholder={tr('pluginSchemePlaceholder')} />
             </label>
             <label className="hstack">
               <span>{tr('pluginAccentSeed')}</span>
@@ -1039,7 +1039,7 @@ export const PluginsPage: React.FC<Props> = ({
             </label>
             <label className="stack-1">
               <span>{tr('pluginSurfaceSeed')}</span>
-              <input className="input mono" value={seedSurface} onChange={(e) => setSeedSurface(e.target.value)} placeholder="#1d1e23" />
+              <input className="input rg-p-input mono" value={seedSurface} onChange={(e) => setSeedSurface(e.target.value)} placeholder="#1d1e23" />
             </label>
           </div>
           <div className="dialog-foot">

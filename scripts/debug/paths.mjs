@@ -27,11 +27,12 @@ export function resolveStorageRoot(root = REPO_ROOT) {
       ['rev-parse', '--path-format=absolute', '--git-common-dir'],
       { cwd: resolved, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
     ).trim()
-    if (common !== '') return path.dirname(path.resolve(resolved, common))
-  } catch {
+    return common !== '' ? path.dirname(path.resolve(resolved, common)) : resolved
+  } catch (error) {
     // Non-git directories (e.g. synthetic test sandboxes) use the directory directly.
+    if (error?.code === 'ENOENT' || error?.status === 128) return resolved
+    throw error
   }
-  return resolved
 }
 
 export const debugPath = (root, ...parts) => path.join(root, '.debug', ...parts)

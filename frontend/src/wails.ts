@@ -57,8 +57,9 @@ export function hideWailsGlobals(): void {
       configurable: false,
       enumerable: false,
     })
-  } catch {
+  } catch (e) {
     // non-configurable in some test environments
+    console.warn('[wails] hide window.go failed:', e)
   }
   try {
     const minimalRuntime = typeof capturedRuntime.ResolveFilePaths === 'function'
@@ -71,8 +72,9 @@ export function hideWailsGlobals(): void {
       configurable: false,
       enumerable: false,
     })
-  } catch {
+  } catch (e) {
     // ignore if non-configurable
+    console.warn('[wails] hide window.runtime failed:', e)
   }
 }
 
@@ -125,8 +127,8 @@ function eventsOn<T>(eventName: string, cb: (data: T) => void): () => void {
   return () => {
     try {
       off()
-    } catch {
-      // ignore
+    } catch (e) {
+      console.warn('[wails] unsubscribe event failed:', eventName, e)
     }
   }
 }
@@ -138,8 +140,9 @@ function eventsEmit(eventName: string, ...args: unknown[]): void {
       return
     }
     ;(RawEventsEmit as (name: string, ...data: unknown[]) => void)(eventName, ...args)
-  } catch {
-    // ignore if Wails runtime is unavailable (e.g. standalone preview)
+  } catch (e) {
+    // Wails runtime may be unavailable (e.g. standalone preview)
+    console.warn('[wails] emit event failed:', eventName, e)
   }
 }
 

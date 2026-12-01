@@ -1571,6 +1571,32 @@ func (m *Manager) LocalizePanels(items []PanelContribution) []PanelContribution 
 	return out
 }
 
+// LocalizeImageSources applies active Language Pack manifest overrides onto ImageSourceContribution labels.
+func (m *Manager) LocalizeImageSources(items []ImageSourceContribution) []ImageSourceContribution {
+	ovs := m.activeManifestOverrides()
+	if len(ovs) == 0 || len(items) == 0 {
+		return items
+	}
+	out := make([]ImageSourceContribution, len(items))
+	for i, it := range items {
+		cp := it
+		if list := ovs[it.PluginID]; len(list) > 0 {
+			cp.Title = cloneLocalizedText(it.Title)
+			cp.Description = cloneLocalizedText(it.Description)
+			for _, r := range list {
+				if v := firstNonEmptyField(r.ov.Fields, "imageSource."+it.ID+".title"); v != "" {
+					applyLocalizedOverride(&cp.Title, r.locale, v, r.privileged)
+				}
+				if v := firstNonEmptyField(r.ov.Fields, "imageSource."+it.ID+".description"); v != "" {
+					applyLocalizedOverride(&cp.Description, r.locale, v, r.privileged)
+				}
+			}
+		}
+		out[i] = cp
+	}
+	return out
+}
+
 // LocalizeVMCards applies active Language Pack manifest overrides onto VMCardContribution labels.
 func (m *Manager) LocalizeVMCards(items []VMCardContribution) []VMCardContribution {
 	ovs := m.activeManifestOverrides()

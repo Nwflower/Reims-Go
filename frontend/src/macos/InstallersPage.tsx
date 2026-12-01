@@ -1,7 +1,8 @@
-import { AlertTriangle, Check, ChevronDown, Clock, Download, LoaderCircle, Pause, Plus, RefreshCw, Trash, X } from 'lucide-react'
-import React, { useEffect, useState } from 'react'
+import { AlertTriangle, Check, ChevronDown, Clock, Download, ExternalLink, Info, LoaderCircle, Pause, Plus, Trash, X } from 'lucide-react'
+import React, { useEffect, useRef, useState } from 'react'
 import '../i18n/domains/settings.gen'
 import '../i18n/domains/wizard.gen'
+import { WordmarkLoader } from '../components/WordmarkLoader'
 import { I18nKey, t } from '../i18n'
 import { macOSMajor } from './macosRelease'
 import {
@@ -23,10 +24,14 @@ import { Button, IconButton } from '../ui/controls'
 import { api } from '../wails'
 import { VersionArt } from './VersionArt'
 
+const APPLE_SLA_URL = 'https://www.apple.com/legal/sla'
+
 interface Props {
   locale: Locale
   host: HostReport
   tasks: Task[]
+  refreshSignal?: number
+  onBusyChange?: (busy: boolean) => void
   onCreateWithInstaller: (item: CachedInstaller) => void
   onError: (title: string, e: unknown) => void
   onToast: (title: string) => void
@@ -71,13 +76,18 @@ function formatOnlineTitle(version: string): string {
   return `macOS ${words.join(' ')}`
 }
 
-/** Offline installers (roadmap M2.2): what is downloaded, and Apple's releases to download. */
-export const InstallersPage: React.FC<Props> = ({ locale, host, tasks, onCreateWithInstaller, onError, onToast }) => {
+/** macOS image source view provided by the built-in `builtin.images.macos` plugin. */
+export const InstallersPage: React.FC<Props> = ({
+  locale, host, tasks, refreshSignal = 0, onBusyChange, onCreateWithInstaller, onError, onToast,
+}) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const [cached, setCached] = useState<CachedInstaller[] | null>(null)
   const [releases, setReleases] = useState<Release[] | null>(null)
   const [releasesErr, setReleasesErr] = useState('')
   const [confirmDelete, setConfirmDelete] = useState('')
+  const lastRefreshRef = useRef(refreshSignal)
+  const onBusyChangeRef = useRef(onBusyChange)
+  onBusyChangeRef.current = onBusyChange
 
   const installerTasks = tasks.filter(isInstallerTask)
   const activeInstallerTasks = installerTasks.filter(isActiveInstallerTask)
@@ -95,11 +105,27 @@ export const InstallersPage: React.FC<Props> = ({ locale, host, tasks, onCreateW
       .catch((e) => setReleasesErr(String(e).replace(/^Error:\s*/, '')))
   }
   useEffect(() => { loadReleases() }, [])
+  useEffect(() => {
+    if (refreshSignal !== lastRefreshRef.current) {
+      lastRefreshRef.current = refreshSignal
+      loadCached()
+      loadReleases()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refreshSignal])
+  useEffect(() => {
+    onBusyChangeRef.current?.(releases === null && !releasesErr)
+  }, [releases, releasesErr])
+  useEffect(() => () => { onBusyChangeRef.current?.(false) }, [])
   // Refresh the downloaded list whenever an installer download starts, shifts phase, or ends.
   useEffect(() => {
     setConfirmDelete('')
     loadCached()
   }, [installerTasksSig])
+
+  const openSLA = () => {
+    api.OpenURL(APPLE_SLA_URL).catch((e) => onError(tr('failGeneric'), e))
+  }
 
   const downloaded = (version: string) => (cached ?? []).find((c) => c.kind === 'offline' && !c.partial && c.version === version)
   const partial = (version: string) => (cached ?? []).some((c) => c.kind === 'offline' && c.partial && c.version === version)
@@ -138,7 +164,7 @@ export const InstallersPage: React.FC<Props> = ({ locale, host, tasks, onCreateW
       <span className="task-inline row-sub">
         <LoaderCircle size={14} className="spin" aria-hidden="true" />
         {task.percent >= 0 && (
-          <span className="progress" aria-hidden="true">
+          <span className="progress rg-p-progress" aria-hidden="true">
             <span className="progress-fill" style={{ transform: `scaleX(${Math.max(0, Math.min(1, task.percent / 100))})` }} />
           </span>
         )}
@@ -146,20 +172,6 @@ export const InstallersPage: React.FC<Props> = ({ locale, host, tasks, onCreateW
       </span>
     )
   }
-
-  const skeleton = (rows: number, label?: string) => (
-    <div className="skeleton-list" role="status" aria-label={label}>
-      {Array.from({ length: rows }).map((_, i) => (
-        <div className="skeleton-row" key={i} aria-hidden="true">
-          <div className="skeleton-stack">
-            <div className="skeleton-bar w-title" />
-            <div className="skeleton-bar w-sub" />
-          </div>
-          <div className="skeleton-bar w-btn" />
-        </div>
-      ))}
-    </div>
-  )
 
   const spaceShort = (r: Release) => !downloaded(r.version) && !activeForRelease(r.version) && host.free_disk_gb > 0 && host.free_disk_gb * 1e9 < needBytes(r)
 
@@ -169,10 +181,10 @@ export const InstallersPage: React.FC<Props> = ({ locale, host, tasks, onCreateW
       const task = active.primary
       const queued = taskInstallerPhase(task) === 'queued'
       if (queued) {
-        return <span className="badge" role="status">{tr('installersQueued')}</span>
+        return <span className="badge rg-p-badge" role="status">{tr('installersQueued')}</span>
       }
       return (
-        <span className="badge badge-accent installer-active-status" role="status">
+        <span className="badge rg-p-badge badge-accent installer-active-status" role="status">
           <LoaderCircle size={12} className="spin" aria-hidden="true" />
           <span>
             {task.percent >= 0
@@ -250,30 +262,27 @@ export const InstallersPage: React.FC<Props> = ({ locale, host, tasks, onCreateW
   const downloadedRows = [...virtualRows, ...cachedRows].sort((a, b) => rowPriority(a) - rowPriority(b))
 
   const groups = groupReleases(releases ?? [])
-  const showDownloaded = cached === null || downloadedRows.length > 0
+  const showDownloaded = downloadedRows.length > 0
 
   return (
-    <div className="page installers-page">
-      <header className="page-head">
-        <div className="page-title installers-page-title">
-          <h1>{tr('installersTitle')}</h1>
-          <span>{tr('installersHint')}</span>
-        </div>
-        <div className="actions">
-          <IconButton label={tr('refresh')} icon={<RefreshCw size={16} />} onClick={() => { loadCached(); loadReleases() }} />
-        </div>
-      </header>
+    <div className="macos-images-view">
+      <div className="notice notice-info macos-sla-notice" role="note">
+        <span className="notice-main">
+          <Info size={15} className="notice-icon" aria-hidden="true" />
+          <span>{tr('macosSlaNotice')}</span>
+        </span>
+        <Button icon={<ExternalLink size={13} aria-hidden="true" />} onClick={openSLA}>
+          {tr('macosSlaButton')}
+        </Button>
+      </div>
 
       {showDownloaded && (
         <section className="section">
           <div className="section-title">
             <span>{tr('installersDownloaded')}</span>
-            {downloadedRows.length > 0 && <span className="section-count">{downloadedRows.length}</span>}
+            <span className="section-count">{downloadedRows.length}</span>
           </div>
-          {cached === null && downloadedRows.length === 0 ? (
-            skeleton(1, tr('installersDownloaded'))
-          ) : (
-            <div className="list installer-list">
+          <div className="list installer-list">
               {downloadedRows.map((row) => {
                 const c = row.cached
                 const active = row.active
@@ -292,23 +301,23 @@ export const InstallersPage: React.FC<Props> = ({ locale, host, tasks, onCreateW
                     <div className="row-main">
                       <div className="row-title">
                         <span>{row.title}{row.version ? ` ${row.version}` : ''}</span>
-                        {!task && c?.kind === 'offline' && !c.partial && <span className="badge badge-ok">{tr('installersKindOffline')}</span>}
+                        {!task && c?.kind === 'offline' && !c.partial && <span className="badge rg-p-badge badge-ok">{tr('installersKindOffline')}</span>}
                         {(!task && c?.kind === 'online' && !c.partial) || (task && row.kind === 'online')
-                          ? <span className="badge">{tr('installersKindOnline')}</span>
+                          ? <span className="badge rg-p-badge">{tr('installersKindOnline')}</span>
                           : null}
-                        {c?.partial && !task && <span className="badge badge-warn">{tr('installersPartial')}</span>}
+                        {c?.partial && !task && <span className="badge rg-p-badge badge-warn">{tr('installersPartial')}</span>}
                         {task && vmName && (
-                          <span className={`badge ${queued ? '' : 'badge-accent'}`}>
+                          <span className={`badge rg-p-badge ${queued ? '' : 'badge-accent'}`}>
                             {tr(queued ? 'installersQueuedForVM' : 'installersDownloadingForVM', { vm: vmName })}
                           </span>
                         )}
                         {task && !vmName && waitingVMs.length > 0 && (
-                          <span className="badge badge-accent">
+                          <span className="badge rg-p-badge badge-accent">
                             {tr('installersWaitingVM', { vm: waitingVMs.join(', ') })}
                           </span>
                         )}
                         {task && !vmName && queued && (
-                          <span className="badge">{tr('installersQueued')}</span>
+                          <span className="badge rg-p-badge">{tr('installersQueued')}</span>
                         )}
                       </div>
                       {task ? progress(task) : c ? (
@@ -344,7 +353,6 @@ export const InstallersPage: React.FC<Props> = ({ locale, host, tasks, onCreateW
                 )
               })}
             </div>
-          )}
         </section>
       )}
 
@@ -359,10 +367,7 @@ export const InstallersPage: React.FC<Props> = ({ locale, host, tasks, onCreateW
             <Button onClick={loadReleases}>{tr('installersRetry')}</Button>
           </div>
         ) : releases === null ? (
-          <>
-            {skeleton(2, tr('offlineLoading'))}
-            <span className="hint">{tr('offlineLoading')}</span>
-          </>
+          <WordmarkLoader className="installers-loader" label={tr('offlineLoading')} />
         ) : (
           <div className="release-list">
             {groups.map((group, groupIndex) => {
@@ -377,7 +382,7 @@ export const InstallersPage: React.FC<Props> = ({ locale, host, tasks, onCreateW
                       <div className="row-title release-title">
                         <span>{latest.title}</span>
                         <strong>{latest.version}</strong>
-                        {groupIndex === 0 && <span className="badge badge-accent">{tr('installersLatest')}</span>}
+                        {groupIndex === 0 && <span className="badge rg-p-badge badge-accent">{tr('installersLatest')}</span>}
                         {downloaded(latest.version) && <Check size={15} className="ok-text" aria-label={tr('offlineCached')} />}
                       </div>
                       {releaseMeta(latest)}
@@ -397,7 +402,7 @@ export const InstallersPage: React.FC<Props> = ({ locale, host, tasks, onCreateW
                               <div className="row-title">
                                 <span>{r.version}</span>
                                 <span className="muted">{r.build}</span>
-                                {downloaded(r.version) && <span className="badge badge-ok">{tr('offlineCached')}</span>}
+                                {downloaded(r.version) && <span className="badge rg-p-badge badge-ok">{tr('offlineCached')}</span>}
                               </div>
                               {releaseMeta(r)}
                             </div>

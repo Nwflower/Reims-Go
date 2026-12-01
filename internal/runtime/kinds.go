@@ -15,6 +15,8 @@ import (
 
 var reRuntimeKind = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 
+var ErrNoActiveRuntime = errors.New("no active runtime installed")
+
 const (
 	// DefaultKind is the built-in macOS vGPU runtime kind.
 	DefaultKind = "reims-vgpu"
@@ -294,5 +296,5 @@ func ResolveForKind(cfg *config.Config, kind string) (*Installed, error) {
 	if len(list) == 1 || (kind != DefaultKind && len(list) > 0) {
 		return &list[0], nil
 	}
-	return nil, fmt.Errorf("no active %s runtime installed", kind)
+	return nil, fmt.Errorf("%s: %w", kind, ErrNoActiveRuntime)
 }

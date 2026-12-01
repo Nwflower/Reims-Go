@@ -388,16 +388,16 @@ func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) e
 		defer mgr.Close()
 		svc := lifecycle.New(mgr.Registry(), router, nil)
 		vms, err := svc.List(ctx)
-		if err != nil {
-			return err
-		}
 		if len(vms) == 0 {
+			if err != nil {
+				return err
+			}
 			fmt.Println(i18n.T(loc, "vm.empty"))
 			return nil
 		}
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
-		return enc.Encode(vms)
+		return errors.Join(enc.Encode(vms), err)
 	case "create":
 		fs := flag.NewFlagSet("vm create", flag.ContinueOnError)
 		driverID := fs.String("driver", driver.BuiltinReimsMacOSDriverID, "Guest VM driver ID (default: builtin.driver.reims-macos)")

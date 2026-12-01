@@ -223,7 +223,7 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
         setVmPlugins(activeWithVM)
         setVmPluginVals((vals ?? {}) as Record<string, Record<string, unknown>>)
       })
-      .catch(() => {})
+      .catch((e) => console.warn('[settings] load VM plugin settings failed:', e))
     return () => { live = false }
   }, [driverID, detail.name])
 
@@ -347,7 +347,7 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
     let active = true
     api.GetVMAffinityWithDriver(driverID, detail.name)
       .then((st) => { if (active) setAffinityStatus(st) })
-      .catch(() => {})
+      .catch((e) => console.warn('[settings] GetVMAffinityWithDriver failed:', e))
     return () => { active = false }
   }, [detail.name, running, affinityVersion])
 
@@ -1072,7 +1072,7 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
               />
               {customRes && (
                 <input
-                  className="input mono res-input"
+                  className="input rg-p-input mono res-input"
                   aria-label={tr('resolution')}
                   placeholder={form.borderless ? '5120x2880' : '2560x1600'}
                   autoFocus
@@ -1248,7 +1248,7 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
               </div>
               <div className="hstack">
                 <input
-                  className="input mono input-compact"
+                  className="input rg-p-input mono input-compact"
                   aria-label={tr('diskResizeTitle')}
                   value={resizeInput}
                   spellCheck={false}
@@ -1623,7 +1623,7 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
               />
               {customLog && (
                 <input
-                  className="input mono"
+                  className="input rg-p-input mono"
                   aria-label={tr('logLevel')}
                   placeholder="info,reims=debug"
                   value={form.log_level ?? ''}
@@ -1645,7 +1645,7 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
           {...rowProps('extra_args')}
           title={tr('extraArgs')}
           desc={tr('extraArgsDesc')}
-          block={<input className="input mono" aria-label={tr('extraArgs')} value={form.extra_args ?? ''} onChange={(e) => set({ extra_args: e.target.value })} />}
+          block={<input className="input rg-p-input mono" aria-label={tr('extraArgs')} value={form.extra_args ?? ''} onChange={(e) => set({ extra_args: e.target.value })} />}
         />
       </SetGroup>
     </>
@@ -1673,7 +1673,7 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
               <button
                 key={c.id}
                 type="button"
-                className="nav-item"
+                className="nav-item rg-p-nav-item"
                 aria-current={cat === c.id ? 'page' : undefined}
                 onClick={() => setCat(c.id)}
               >
@@ -1751,7 +1751,7 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
             <label className="field">
               <span className="field-label">{tr('smbiosSerial')}</span>
               <input
-                className="input mono"
+                className="input rg-p-input mono"
                 spellCheck={false}
                 autoComplete="off"
                 maxLength={12}
@@ -1769,7 +1769,7 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
             <label className="field">
               <span className="field-label">{tr('smbiosMLB')}</span>
               <input
-                className="input mono"
+                className="input rg-p-input mono"
                 spellCheck={false}
                 autoComplete="off"
                 maxLength={17}
@@ -1787,7 +1787,7 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
             <label className="field">
               <span className="field-label">{tr('smbiosUUID')}</span>
               <input
-                className="input mono"
+                className="input rg-p-input mono"
                 spellCheck={false}
                 autoComplete="off"
                 maxLength={36}
@@ -1833,7 +1833,7 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
       <Alert.Root open onOpenChange={(open) => { if (!open) setConfirmRWFolder(null) }}>
         <Alert.Portal>
           <Alert.Overlay className="overlay" />
-          <Alert.Content className="dialog sm">
+          <Alert.Content className="dialog rg-p-dialog sm" data-tone="neutral">
             <div className="dialog-body">
               <Alert.Title className="dialog-title">{tr('folderShareConfirmRWTitle')}</Alert.Title>
               <Alert.Description className="dialog-desc">
@@ -1842,12 +1842,12 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
             </div>
             <div className="dialog-foot">
               <Alert.Cancel asChild>
-                <button type="button" className="btn">{tr('cancel')}</button>
+                <button type="button" className="btn rg-p-button">{tr('cancel')}</button>
               </Alert.Cancel>
               <Alert.Action asChild>
                 <button
                   type="button"
-                  className="btn btn-primary"
+                  className="btn rg-p-button btn-primary"
                   onClick={() => {
                     const target = confirmRWFolder
                     setConfirmRWFolder(null)

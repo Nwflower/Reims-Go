@@ -20,7 +20,7 @@ import (
 // report back. Preparation can rebuild the OpenCore image before QEMU starts.
 const startHandoffTimeout = 5 * time.Minute
 
-// startVM checks the VM can start, then hands it to the desktop window: the
+// startVMWithDriver resolves the VM, then hands it to the desktop window: the
 // one already running, or a new one in the tray (`--background`). The window
 // runs the GUI's StartVM, so a VM started from the command line gets Guest
 // Tools and the Win10 cold-reboot watcher too; both need a process that stays
@@ -28,10 +28,6 @@ const startHandoffTimeout = 5 * time.Minute
 //
 // viaWindow is false when --data-root points elsewhere than the window's
 // data root could; the VM then starts here, without those two.
-func startVM(ctx context.Context, cfg *config.Config, name string, viaWindow bool) error {
-	return startVMWithDriver(ctx, cfg, "", name, viaWindow)
-}
-
 func startVMWithDriver(ctx context.Context, cfg *config.Config, driverID, name string, viaWindow bool) error {
 	mgr, router, err := openCLIPluginManager(cfg, false)
 	if err != nil {

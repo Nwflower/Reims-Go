@@ -212,6 +212,16 @@ func ValidateManifest(m Manifest, hostVersion string, isBuiltinOrBundled bool) e
 		if len(m.Contributes.Runtimes) > 0 && !permSet["runtime:provider"] {
 			return errors.New("plugin declaring runtimes must request permission \"runtime:provider\"")
 		}
+		if len(m.Contributes.ImageSources) > 0 {
+			if !permSet["ui:slot"] {
+				return errors.New("plugin declaring imageSources must request permission \"ui:slot\"")
+			}
+			for _, src := range m.Contributes.ImageSources {
+				if strings.TrimSpace(src.Native) != "" {
+					return fmt.Errorf("external image source %q may not declare native renderer", src.ID)
+				}
+			}
+		}
 	}
 	for _, d := range m.Contributes.GuestDrivers {
 		for _, root := range d.VMRoots {

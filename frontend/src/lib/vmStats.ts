@@ -28,7 +28,7 @@ function sample(key: string, driverID: string, name: string, entryRef: Entry) {
       entryRef.last = s
       entryRef.subs.forEach((f) => f(s))
     })
-    .catch(() => {})
+    .catch((e) => console.warn('[vmStats] GetVMStatsWithDriver failed:', key, e))
 }
 
 function schedule(key: string, driverID: string, name: string, e: Entry) {

@@ -117,6 +117,7 @@ type Registry struct {
 	settingsPages  []SettingsPageContribution
 	statusItems    []StatusItemContribution
 	panels         []PanelContribution
+	imageSources   []ImageSourceContribution
 	diagnostics    []RegisteredDiagnostics
 }
 
@@ -605,6 +606,10 @@ func (r *Registry) registerManifestContributions(sc *Scope, m Manifest) {
 	for _, pnl := range m.Contributes.Panels {
 		pnl.PluginID = pid
 		r.RegisterPanel(sc, pnl)
+	}
+	for _, src := range m.Contributes.ImageSources {
+		src.PluginID = pid
+		r.RegisterImageSource(sc, src)
 	}
 	// Register L1 declarative rule hooks on the hook bus.
 	if len(m.Contributes.RuleHooks) > 0 {
@@ -1369,6 +1374,60 @@ func (r *Registry) Panels(slot string) []PanelContribution {
 			out = append(out, p)
 		}
 	}
+	return out
+}
+
+func (r *Registry) RegisterImageSource(sc *Scope, src ImageSourceContribution) {
+	src.ID = strings.TrimSpace(src.ID)
+	if src.ID == "" {
+		return
+	}
+	src.PluginID = sc.PluginID()
+	r.mu.Lock()
+	replaced := false
+	for i, existing := range r.imageSources {
+		if existing.PluginID == src.PluginID && existing.ID == src.ID {
+			r.imageSources[i] = src
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		r.imageSources = append(r.imageSources, src)
+	}
+	r.mu.Unlock()
+	sc.OnDispose(func() {
+		r.mu.Lock()
+		kept := r.imageSources[:0]
+		for _, item := range r.imageSources {
+			if !(item.PluginID == sc.PluginID() && item.ID == src.ID) {
+				kept = append(kept, item)
+			}
+		}
+		r.imageSources = kept
+		r.mu.Unlock()
+	})
+}
+
+func (r *Registry) ImageSources() []ImageSourceContribution {
+	r.mu.RLock()
+	out := make([]ImageSourceContribution, len(r.imageSources))
+	copy(out, r.imageSources)
+	r.mu.RUnlock()
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Order != out[j].Order {
+			return out[i].Order < out[j].Order
+		}
+		ni := strings.TrimSpace(out[i].Native) != ""
+		nj := strings.TrimSpace(out[j].Native) != ""
+		if ni != nj {
+			return ni
+		}
+		if out[i].PluginID != out[j].PluginID {
+			return out[i].PluginID < out[j].PluginID
+		}
+		return out[i].ID < out[j].ID
+	})
 	return out
 }
 

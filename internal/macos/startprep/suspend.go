@@ -146,7 +146,7 @@ func cleanupSuspendAttempt(tmp string, err error) error {
 // ResumeSnapshot owns the incoming launch and snapshot consumption while
 // the caller holds LockVM. The original configuration must be restored
 // before guest execution can continue.
-func (p *Prep) ResumeSnapshot(ctx context.Context, d reims.VMDetail, rep host.Report, out, stderr io.Writer) error {
+func (p *Prep) ResumeSnapshot(ctx context.Context, d reims.VMDetail, launchArgs string, rep host.Report, out, stderr io.Writer) error {
 	if err := p.checkSuspendRuntime(d); err != nil {
 		return err
 	}
@@ -167,7 +167,7 @@ func (p *Prep) ResumeSnapshot(ctx context.Context, d reims.VMDetail, rep host.Re
 		return err
 	}
 	c := p.Client
-	incoming := reims.MergeIncomingDeferArgs(d.ExtraArgs)
+	incoming := reims.MergeIncomingDeferArgs(launchArgs)
 	if err := c.Set(ctx, reims.SetOpts{Name: d.Name, ExtraArgs: &incoming}, out, stderr); err != nil {
 		return err
 	}

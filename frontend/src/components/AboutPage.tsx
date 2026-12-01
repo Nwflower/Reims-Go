@@ -10,6 +10,7 @@ import { Segmented } from '../ui/settings'
 import { api } from '../wails'
 import { REPO_URL } from './TitleMenus'
 import type { UpdatePhase } from './UpdateCapsule'
+import { BrandMark } from '../ui/themeVisuals'
 
 const DISCORD_INVITE_URL = 'https://discord.gg/Tj682rW5rS'
 const QQ_GROUP_ID = '1136042744'
@@ -152,7 +153,7 @@ export const AboutPage: React.FC<Props> = ({
     updateSub = (
       <>
         <div className="row-sub">{tr('updateDownloadingSub', { v: appUpdate?.latest ?? '' })}{updateTask && taskDetail(updateTask) ? ` · ${taskDetail(updateTask)}` : ''}</div>
-        <span className="progress about-update-progress" aria-hidden="true">
+        <span className="progress rg-p-progress about-update-progress" aria-hidden="true">
           <span className="progress-fill" style={{ transform: `scaleX(${(pct ?? 0) / 100})` }} />
         </span>
       </>
@@ -183,7 +184,7 @@ export const AboutPage: React.FC<Props> = ({
   return (
     <div className="page about-page">
       <header className="about-hero">
-        <img className="about-hero-mark" src="/logo.svg" alt="" aria-hidden="true" />
+        <BrandMark className="about-hero-mark" />
         <div className="about-hero-text">
           <h1>Reims-Go</h1>
           <p>{tr('aboutTagline')}</p>
@@ -197,7 +198,7 @@ export const AboutPage: React.FC<Props> = ({
               <div className="row-title">
                 {tr('appVersionTitle')} <span className="mono">{version}</span>
                 {appUpdate && !appUpdate.has_update && (
-                  <span className="badge badge-ok">{tr('appUpToDate')}</span>
+                  <span className="badge rg-p-badge badge-ok">{tr('appUpToDate')}</span>
                 )}
               </div>
               {updateSub}
@@ -301,7 +302,7 @@ export const AboutPage: React.FC<Props> = ({
               <div className="row-title">
                 {tr('aboutQQGroup')} <span className="mono">{QQ_GROUP_ID}</span>
                 {qqInstalled === false && (
-                  <span className="badge">{tr('aboutQQNotInstalled')}</span>
+                  <span className="badge rg-p-badge">{tr('aboutQQNotInstalled')}</span>
                 )}
               </div>
               {qqInstalled === false ? (

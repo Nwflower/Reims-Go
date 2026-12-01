@@ -53,7 +53,7 @@ export const SchemaForm: React.FC<Props> = ({
     const eff = prop['x-effect']
     if (!eff) return null
     const label = t(locale, eff === 'immediate' ? 'effectImmediate' : 'effectNextStart')
-    return <span className={`badge ${eff === 'immediate' ? 'badge-ok' : ''}`}>{label}</span>
+    return <span className={`badge rg-p-badge ${eff === 'immediate' ? 'badge-ok' : ''}`}>{label}</span>
   }
 
   const renderControl = (k: string, prop: SettingProperty) => {
@@ -114,7 +114,7 @@ export const SchemaForm: React.FC<Props> = ({
       return (
         <input
           type="password"
-          className="input"
+          className="input rg-p-input"
           aria-label={label}
           autoComplete="new-password"
           placeholder={isMasked ? SECRET_MASK : undefined}
@@ -127,7 +127,7 @@ export const SchemaForm: React.FC<Props> = ({
     return (
       <input
         type="text"
-        className="input"
+        className="input rg-p-input"
         aria-label={label}
         value={String(cur ?? '')}
         onChange={(e) => setKey(k, e.target.value)}

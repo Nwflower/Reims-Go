@@ -1,10 +1,84 @@
 package cli
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/i18n"
+	rt "github.com/Nwflower/reims-go/internal/runtime"
 )
+
+func TestMacOSPluginDisableAndVMInventory(t *testing.T) {
+	root := t.TempDir()
+	args := []string{"--data-root", root, "--lang", "en-US"}
+	runCLI := func(command ...string) error {
+		_, err := run(append(args, command...))
+		return err
+	}
+	t.Setenv("REIMS_CTL_CONFIG_DIR", filepath.Join(root, "config", "reims-ctl"))
+	if err := runCLI("plugin", "disable", "builtin.guest.macos"); err != nil {
+		t.Fatalf("disable without a runtime or VMs: %v", err)
+	}
+	for _, cmd := range [][]string{{"vm", "create", "--start", "mac"}, {"vm", "type", "mac", "test"}} {
+		if err := runCLI(cmd...); err == nil || err.Error() != i18n.T(i18n.EnUS, "err.macos.disabled") {
+			t.Fatalf("%v while disabled: %v", cmd, err)
+		}
+	}
+
+	vmDir := filepath.Join(t.TempDir(), "folder-different-from-vm-name")
+	cfg := &config.Config{DataRoot: root}
+	registryDir := filepath.Join(cfg.XDGConfigDir(), "reims-ctl")
+	if err := os.MkdirAll(registryDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	registry := filepath.Join(registryDir, "vms.toml")
+	content := fmt.Sprintf("[[vm]]\nname = %q\ndir = %q\n", "Mac Work", vmDir)
+	if err := os.WriteFile(registry, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mgr, router, err := openCLIPluginManager(cfg, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	vms, err := router.ListAllVMs(t.Context())
+	if err != nil || len(vms) != 1 || vms[0].Name != "Mac Work" || vms[0].Directory != vmDir ||
+		vms[0].DriverID != driver.BuiltinReimsMacOSDriverID || !vms[0].DriverUnavailable {
+		t.Fatalf("disabled list = %+v, %v", vms, err)
+	}
+	if _, vm, err := router.ResolveVM(t.Context(), "mac work"); err == nil || vm.Directory != vmDir || !vm.DriverUnavailable {
+		t.Fatalf("disabled lookup = %+v, %v", vm, err)
+	}
+
+	if err := runCLI("plugin", "enable", "builtin.guest.macos"); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCLI("vm", "list"); !errors.Is(err, rt.ErrNoActiveRuntime) {
+		t.Fatalf("list with registered VMs and no runtime = %v", err)
+	}
+	if err := runCLI("plugin", "disable", "builtin.guest.macos"); !errors.Is(err, rt.ErrNoActiveRuntime) {
+		t.Fatalf("disabling with registered VMs and unknown state = %v", err)
+	}
+
+	// An installed runtime with a missing control executable must also fail its
+	// enumeration rather than show an empty VM list.
+	runtimeDir := filepath.Join(cfg.RuntimesDir(), "test")
+	if err := os.MkdirAll(runtimeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(runtimeDir, "manifest.json"), []byte(`{"commit":"test"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCLI("vm", "list"); err == nil || !strings.Contains(err.Error(), "reims-ctl list") {
+		t.Fatalf("list with an unusable runtime = %v", err)
+	}
+}
 
 func TestCLIPluginListEnableDisableAndDoctor(t *testing.T) {
 	dataRoot := t.TempDir()

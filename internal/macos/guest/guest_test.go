@@ -188,3 +188,33 @@ func TestInstallGuideSettingAndPluginLifecycle(t *testing.T) {
 		t.Fatal("setting off still provided guide")
 	}
 }
+
+func TestBuiltinMacOSImagesPluginLifecycle(t *testing.T) {
+	reg := plugin.NewRegistry(nil)
+	if err := Register(reg, testCallbacks(t, nil), nil); err != nil {
+		t.Fatal(err)
+	}
+	reg.Reconcile(context.Background())
+	if !reg.IsActive(IDImages) {
+		t.Fatal("macOS images plugin should default to active")
+	}
+	sources := reg.ImageSources()
+	if len(sources) != 1 || sources[0].PluginID != IDImages || sources[0].Native != NativeImageSourceMacOS {
+		t.Fatalf("unexpected image sources: %+v", sources)
+	}
+	if err := reg.SetDesired(context.Background(), IDImages, false); err != nil {
+		t.Fatal(err)
+	}
+	if reg.IsActive(IDImages) {
+		t.Fatal("macOS images plugin did not disable")
+	}
+	if got := reg.ImageSources(); len(got) != 0 {
+		t.Fatalf("expected zero image sources after disable, got %+v", got)
+	}
+	if err := reg.SetDesired(context.Background(), IDImages, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := reg.ImageSources(); len(got) != 1 || got[0].ID != NativeImageSourceMacOS {
+		t.Fatalf("expected macOS image source restored after re-enable, got %+v", got)
+	}
+}

@@ -231,14 +231,15 @@ func (c *Client) downloadOfflineAccelerated(ctx context.Context, version string,
 				recStep := fmt.Sprintf("downloading %s recovery (%s)", onRel.Name, prov.ID())
 				onUpdate(Update{Kind: KindStep, Message: recStep, Step: recStep, Percent: -1})
 				rErr := prov.Download(ctx, downloader.Request{
-					URL:            asset.AssetURL,
-					DestPath:       partPath,
-					DestOffset:     rec.dmgOffset,
-					ExpectedSize:   rec.dmgSize,
-					IntegrityBytes: rec.chunklist,
-					Headers:        recoveryHeaders(asset.AssetToken),
-					Resume:         true,
-					DirectHint:     true,
+					URL:                 asset.AssetURL,
+					DestPath:            partPath,
+					DestOffset:          rec.dmgOffset,
+					ExpectedSize:        rec.dmgSize,
+					IntegrityBytes:      rec.chunklist,
+					Headers:             recoveryHeaders(asset.AssetToken),
+					Resume:              true,
+					DirectHint:          true,
+					SameOriginRedirects: true,
 					RefreshHeaders: func(rctx context.Context) (map[string]string, error) {
 						fresh, ferr := fetchRecoveryAsset(rctx, httpClient, osRecoveryBaseURL, onRel.BoardID, osType)
 						if ferr != nil {
@@ -478,7 +479,7 @@ func inspectRecoveryPartition(imagePath string, verifyData bool) (*recoveryParti
 	if !ok {
 		return nil, false
 	}
-	cl, err := downloader.ParseCNKL(chuBytes)
+	cl, err := parseSignedRecoveryChunklist(chuBytes)
 	if err != nil || cl.TotalSize != int64(dmgEnt.size) {
 		return nil, false
 	}

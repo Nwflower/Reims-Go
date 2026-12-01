@@ -100,7 +100,7 @@ func (d *ReimsMacOSDriver) resumeLocked(ctx context.Context, c *reims.Client, ac
 	cfg := d.getConfig()
 	rep := host.Inspect(cfg.DataRoot)
 	var qmpAddr string
-	if cur.State == "stopped" && reims.HasSuspendState(cur.Directory) && rep.NeedsColdRebootWorkaround {
+	if d.opts.ManagedByDesktop && cur.State == "stopped" && reims.HasSuspendState(cur.Directory) && rep.NeedsColdRebootWorkaround {
 		sockPath := qmp.RebootSocketPath(cur.Directory, cfg.TempDir(), cur.Name)
 		if qmp.HasWin10RebootUnixArgs(cur.ExtraArgs, sockPath) {
 			if err := os.Remove(sockPath); err != nil && !os.IsNotExist(err) {
@@ -116,7 +116,7 @@ func (d *ReimsMacOSDriver) resumeLocked(ctx context.Context, c *reims.Client, ac
 		vmstart.UsesFixedGuestMode(cur.Directory, rep.Displays, cur.Borderless, cur.Resolution) {
 		c.Env = append(c.Env, "REIMS_VGPU_WINDOW_FIXED_MODE=1")
 	}
-	if active.Manifest.HasCapability("client-window-close") {
+	if d.opts.ManagedByDesktop && active.Manifest.HasCapability("client-window-close") {
 		c.Env = append(c.Env, vmstart.CloseRequestEnv(cur.Name)...)
 	}
 	prep, err := startprep.New(cfg, func(line string) { startLog(stdout, line) })
@@ -124,7 +124,11 @@ func (d *ReimsMacOSDriver) resumeLocked(ctx context.Context, c *reims.Client, ac
 		return driver.StartResult{}, err
 	}
 	prep.Client, prep.Runtime = c, active
-	if err := prep.ResumeSnapshot(ctx, cur, rep, stdout, stderr); err != nil {
+	launchArgs := cur.ExtraArgs
+	if !d.opts.ManagedByDesktop {
+		launchArgs = qmp.StripLegacyWin10RebootArgs(launchArgs)
+	}
+	if err := prep.ResumeSnapshot(ctx, cur, launchArgs, rep, stdout, stderr); err != nil {
 		return driver.StartResult{}, err
 	}
 	var res driver.StartResult

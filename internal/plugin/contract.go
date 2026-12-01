@@ -49,6 +49,7 @@ var ContributionCatalog = map[string]ContractStatus{
 	"settingsPages":  ContractExperimental,
 	"statusItems":    ContractExperimental,
 	"panels":         ContractStable,
+	"imageSources":   ContractStable,
 	"views":          ContractExperimental,
 	"diagnostics":    ContractExperimental,
 }
@@ -56,9 +57,9 @@ var ContributionCatalog = map[string]ContractStatus{
 // ThemeFieldCatalog lists theme fields whose host support is still pending.
 // Fields not listed here are stable.
 var ThemeFieldCatalog = map[string]ContractStatus{
-	"icons":     ContractExperimental,
-	"brandMark": ContractExperimental,
-	"layout":    ContractExperimental,
+	"icons":     ContractStable,
+	"brandMark": ContractStable,
+	"layout":    ContractStable,
 }
 
 // Slot content kinds.
@@ -100,13 +101,13 @@ var UISlotCatalog = map[string]SlotSpec{
 	"vm.preview.br":   anchorSlot(ContractStable, 2, nil),
 	"empty.state":     anchorSlot(ContractStable, 2, nil),
 
-	"titlebar.center":    anchorSlot(ContractExperimental, 1, nil),
-	"sidebar.header":     anchorSlot(ContractExperimental, 2, nil),
-	"nav.item.trailing":  anchorSlot(ContractExperimental, 2, nil),
-	"vm.header.trailing": anchorSlot(ContractExperimental, 4, map[string]ContractStatus{SlotMenu: ContractExperimental}),
-	"vm.toolbar":         anchorSlot(ContractExperimental, 8, map[string]ContractStatus{SlotMenu: ContractStable}),
-	"statusbar.left":     anchorSlot(ContractExperimental, 4, map[string]ContractStatus{SlotStatusItem: ContractExperimental}),
-	"create.source":      anchorSlot(ContractExperimental, 4, map[string]ContractStatus{SlotPanel: ContractExperimental}),
+	"titlebar.center":    anchorSlot(ContractStable, 1, nil),
+	"sidebar.header":     anchorSlot(ContractStable, 2, nil),
+	"nav.item.trailing":  anchorSlot(ContractStable, 2, nil),
+	"vm.header.trailing": anchorSlot(ContractStable, 4, map[string]ContractStatus{SlotMenu: ContractExperimental}),
+	"vm.toolbar":         anchorSlot(ContractStable, 8, map[string]ContractStatus{SlotMenu: ContractStable}),
+	"statusbar.left":     anchorSlot(ContractStable, 4, map[string]ContractStatus{SlotStatusItem: ContractExperimental}),
+	"create.source":      anchorSlot(ContractStable, 4, map[string]ContractStatus{SlotPanel: ContractExperimental}),
 }
 
 // ViewLocationSpec describes one place a plugin view can appear.
@@ -125,8 +126,8 @@ var ViewLocationCatalog = map[string]ViewLocationSpec{
 
 // UILayerCatalog lists full-window layers.
 var UILayerCatalog = map[string]ContractStatus{
-	"layer.background": ContractExperimental,
-	"layer.overlay":    ContractExperimental,
+	"layer.background": ContractStable,
+	"layer.overlay":    ContractStable,
 }
 
 // ThemeLayoutCatalog lists theme `layout` options and their allowed values.
@@ -287,6 +288,31 @@ func validateUIContract(m Manifest) error {
 			return err
 		}
 	}
+	seenImageSources := map[string]bool{}
+	for _, src := range m.Contributes.ImageSources {
+		if !reContributionID.MatchString(src.ID) {
+			return fmt.Errorf("invalid image source id %q", src.ID)
+		}
+		if seenImageSources[src.ID] {
+			return fmt.Errorf("duplicate image source id %q", src.ID)
+		}
+		seenImageSources[src.ID] = true
+		if !src.Title.HasAny() {
+			return fmt.Errorf("image source %q is missing a localized title", src.ID)
+		}
+		if strings.TrimSpace(src.Native) == "" {
+			if strings.TrimSpace(m.Entry.PanelDir) == "" {
+				return fmt.Errorf("image source %q requires entry.panelDir", src.ID)
+			}
+			entry := strings.TrimSpace(src.Entry)
+			if entry == "" {
+				entry = "index.html"
+			}
+			if err := validateSafeManifestAsset(entry, ""); err != nil {
+				return fmt.Errorf("invalid image source %q entry %q: %w", src.ID, src.Entry, err)
+			}
+		}
+	}
 	perLocation := map[string]int{}
 	seenViews := map[string]bool{}
 	for _, v := range m.Contributes.Views {
@@ -325,6 +351,13 @@ func validateUIContract(m Manifest) error {
 		icons[n] = true
 	}
 	for _, th := range m.Contributes.Themes {
+		for _, d := range th.Decorations {
+			_, slot := UISlotCatalog[d.Slot]
+			_, layer := UILayerCatalog[d.Slot]
+			if !slot && !layer {
+				return fmt.Errorf("theme %q decoration %q targets unknown slot or layer %q", th.ID, d.ID, d.Slot)
+			}
+		}
 		for name := range th.Icons {
 			if !icons[name] {
 				return fmt.Errorf("theme %q overrides unknown icon %q", th.ID, name)
@@ -412,13 +445,20 @@ func ContractFindings(m Manifest, raw []byte) []ScanFinding {
 		}
 	}
 
-	usesUI := len(m.Contributes.Themes) > 0 || len(m.Contributes.Panels) > 0 || len(m.Contributes.Views) > 0
+	hasIframeImageSource := false
+	for _, src := range m.Contributes.ImageSources {
+		if strings.TrimSpace(src.Native) == "" {
+			hasIframeImageSource = true
+			break
+		}
+	}
+	usesUI := len(m.Contributes.Themes) > 0 || len(m.Contributes.Panels) > 0 || hasIframeImageSource || len(m.Contributes.Views) > 0
 	if usesUI && strings.TrimSpace(m.Engines.UIAPI) == "" {
 		add("contract-engines", "engines.uiApi", "declare engines.uiApi so incompatible hosts refuse the plugin up front",
 			"建议声明 engines.uiApi，让不兼容的宿主在安装前就拒绝",
 			"Declare engines.uiApi so incompatible hosts refuse the plugin up front")
 	}
-	if (len(m.Contributes.Panels) > 0 || len(m.Contributes.Views) > 0) && strings.TrimSpace(m.Engines.BridgeAPI) == "" {
+	if (len(m.Contributes.Panels) > 0 || hasIframeImageSource || len(m.Contributes.Views) > 0) && strings.TrimSpace(m.Engines.BridgeAPI) == "" {
 		add("contract-engines", "engines.bridgeApi", "declare engines.bridgeApi for panels and views",
 			"面板与视图建议声明 engines.bridgeApi",
 			"Declare engines.bridgeApi for panels and views")

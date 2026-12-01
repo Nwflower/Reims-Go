@@ -6,7 +6,7 @@
 //   declarative state-driven slot decorations.
 // - Tier 3 (Interactive theme): lazy-loads `./uiSdk` only when a trusted `ui_script_url` is active.
 
-import { UI_CONTRACT_TOKENS } from '../styles/ui-contract'
+import { UI_CONTRACT_LAYOUT_OPTIONS, UI_CONTRACT_TOKENS, type UIContractSDKEvent } from '../styles/ui-contract'
 import type { ActiveThemePayload, ThemeDecoration, ThemeDecorationState, TokenDeriveRule } from '../types'
 
 const LEGACY_CACHE_KEY = 'reims-go-theme-tokens-v1'
@@ -55,6 +55,16 @@ export interface ThemeSDKHostActions {
 let activeUIScriptCleanup: (() => void) | null = null
 let activeUIScriptNotifier: ((snap: UIStateSnapshot) => void) | null = null
 let activeUIScriptURL = ''
+let activeUIScriptEventSink: ((event: string, data: unknown) => void) | null = null
+
+/**
+ * Forwards a host event to the interactive theme's `sdk.on` handlers. A no-op
+ * unless an interactive theme is loaded; payloads carry no paths or secrets.
+ */
+export function emitThemeEvent(event: UIContractSDKEvent, data: unknown): void {
+  if (!activeUIScriptEventSink) return
+  try { activeUIScriptEventSink(event, data) } catch (e) { console.warn('[theme] UI script event handler failed:', event, e) }
+}
 let applyGeneration = 0
 
 function decodeCSSEscapes(s: string): string {
@@ -107,6 +117,34 @@ function sanitizeRelativeAssetPath(rel: string): string | null {
     if (seg === '..') return null
   }
   return cleaned
+}
+
+/** Resolves a theme package asset to its served URL, or null when unsafe. */
+export function themeAssetURL(payload: ActiveThemePayload | null, rel: string | undefined): string | null {
+  if (!payload || !rel) return null
+  const rawBaseURL = payload.asset_base_url ?? ''
+  if (!RE_ASSET_BASE_URL.test(rawBaseURL) || rawBaseURL.includes('..')) return null
+  const safe = sanitizeRelativeAssetPath(rel)
+  return safe ? rawBaseURL + safe : null
+}
+
+// Theme `layout` option → <html> attribute (ui-contract UI_CONTRACT_LAYOUT_OPTIONS).
+const LAYOUT_ATTRS: Record<string, string> = {
+  sidebarPosition: 'data-layout-sidebar',
+  sidebarMode: 'data-layout-sidebar-mode',
+  density: 'data-layout-density',
+  titlebar: 'data-layout-titlebar',
+}
+const ALLOWED_LAYOUT = new Set<string>(UI_CONTRACT_LAYOUT_OPTIONS)
+
+/** Writes the active theme's layout options as data-layout-* attributes; null clears them. */
+export function applyThemeLayout(layout: Record<string, unknown> | null | undefined): void {
+  const el = document.documentElement
+  for (const [option, attr] of Object.entries(LAYOUT_ATTRS)) {
+    const value = layout?.[option]
+    if (typeof value === 'string' && ALLOWED_LAYOUT.has(`${option}=${value}`)) el.setAttribute(attr, value)
+    else el.removeAttribute(attr)
+  }
 }
 
 /** Verifies stylesheet has balanced braces and no unclosed strings/comments so it cannot escape `@layer theme` (B5). */
@@ -162,8 +200,8 @@ function resolveInitialAppearance(): 'light' | 'dark' {
   try {
     const saved = localStorage.getItem('reims-go-theme')
     if (saved === 'dark' || saved === 'light') return saved
-  } catch {
-    // ignore storage errors
+  } catch (e) {
+    console.warn('[theme] read theme preference failed:', e)
   }
   return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
 }
@@ -180,8 +218,8 @@ function clearLegacyInlineCache(): void {
       }
       localStorage.removeItem(LEGACY_CACHE_KEY)
     }
-  } catch {
-    // ignore
+  } catch (e) {
+    console.warn('[theme] clear legacy inline cache failed:', e)
   }
 }
 
@@ -217,8 +255,8 @@ export function applyCachedThemeTokensSync(): void {
       document.head.appendChild(el)
     }
     el.textContent = `@layer theme {\n:root {\n${varLines}\n}\n}`
-  } catch {
-    // ignore corrupt cache
+  } catch (e) {
+    console.warn('[theme] apply cached theme tokens failed:', e)
   }
 }
 
@@ -229,8 +267,8 @@ function clearDynamicThemeStyles(): void {
   clearLegacyInlineCache()
   try {
     localStorage.removeItem(THEME_CACHE_KEY)
-  } catch {
-    // ignore
+  } catch (e) {
+    console.warn('[theme] clear theme token cache failed:', e)
   }
 }
 
@@ -436,7 +474,7 @@ export async function applyActiveTheme(
   // Always tear down previous interactive theme script if URL changed or disabled.
   const nextScriptURL = payload?.ui_script_url ?? ''
   if (activeUIScriptCleanup && activeUIScriptURL !== nextScriptURL) {
-    try { activeUIScriptCleanup() } catch {}
+    try { activeUIScriptCleanup() } catch (e) { console.warn('[theme] UI script cleanup failed:', e) }
     activeUIScriptCleanup = null
     activeUIScriptURL = ''
   }
@@ -444,10 +482,12 @@ export async function applyActiveTheme(
   // Builtin default theme (or safe mode) -> zero extra CSS injected (§8.1).
   if (!payload || !payload.theme || payload.theme_id === 'builtin.theme.default') {
     clearDynamicThemeStyles()
+    applyThemeLayout(null)
     return
   }
 
   const th = payload.theme
+  applyThemeLayout(th.layout as Record<string, unknown> | undefined)
   const rawBaseURL = payload.asset_base_url ?? ''
   const baseURL = RE_ASSET_BASE_URL.test(rawBaseURL) && !rawBaseURL.includes('..') ? rawBaseURL : ''
 
@@ -532,25 +572,27 @@ export async function applyActiveTheme(
     }
     nextCache[appearance] = sanitizedTokens
     localStorage.setItem(THEME_CACHE_KEY, JSON.stringify(nextCache))
-  } catch {
-    // ignore storage quota
+  } catch (e) {
+    console.warn('[theme] persist theme token cache failed:', e)
   }
 
   // 5. Tier 3: lazy-load UI SDK ONLY when an approved interactive theme script is present (§8.1).
   if (nextScriptURL && nextScriptURL !== activeUIScriptURL) {
     try {
-      const { mountInteractiveThemeScript, notifyThemeSDKState } = await import('./uiSdk')
+      const { mountInteractiveThemeScript, notifyThemeSDKState, emitThemeSDKEvent } = await import('./uiSdk')
       if (gen !== applyGeneration) return
       const cleanup = await mountInteractiveThemeScript(nextScriptURL, getState, actions)
       if (gen !== applyGeneration) {
-        try { cleanup() } catch {}
+        try { cleanup() } catch (e) { console.warn('[theme] stale UI script cleanup failed:', e) }
         return
       }
       activeUIScriptCleanup = () => {
         activeUIScriptNotifier = null
+        activeUIScriptEventSink = null
         cleanup()
       }
       activeUIScriptNotifier = notifyThemeSDKState
+      activeUIScriptEventSink = emitThemeSDKEvent
       activeUIScriptURL = nextScriptURL
     } catch {
       if (gen === applyGeneration) {
@@ -610,7 +652,7 @@ export function applyActiveLocaleFonts(
 /** Tears down injected theme/locale style nodes and active UI scripts on unmount. */
 export function disposeActiveThemeAndLocaleFonts(): void {
   if (activeUIScriptCleanup) {
-    try { activeUIScriptCleanup() } catch {}
+    try { activeUIScriptCleanup() } catch (e) { console.warn('[theme] dispose UI script cleanup failed:', e) }
     activeUIScriptCleanup = null
     activeUIScriptNotifier = null
     activeUIScriptURL = ''
@@ -632,8 +674,8 @@ export function playThemeSound(payload: ActiveThemePayload | null, eventName: st
   try {
     const audio = new Audio(payload.asset_base_url + safe)
     audio.volume = 0.35
-    void audio.play().catch(() => {})
-  } catch {
-    // ignore audio decode/autoplay errors
+    void audio.play().catch((e) => console.warn('[theme] sound playback failed:', eventName, e))
+  } catch (e) {
+    console.warn('[theme] sound init failed:', eventName, e)
   }
 }

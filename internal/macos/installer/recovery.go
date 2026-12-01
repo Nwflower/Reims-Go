@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,7 +21,7 @@ import (
 )
 
 const (
-	osRecoveryBaseURL   = "http://osrecovery.apple.com"
+	osRecoveryBaseURL   = "https://osrecovery.apple.com"
 	osRecoveryUserAgent = "InternetRecovery/1.0"
 )
 
@@ -119,7 +120,21 @@ func randUpperHex(nBytes int) string {
 func newDirectRecoveryHTTPClient() *http.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = nil // Direct connection to osrecovery.apple.com / oscdn.apple.com.
-	return &http.Client{Transport: tr, Timeout: 25 * time.Second}
+	return &http.Client{Transport: tr, Timeout: 25 * time.Second, CheckRedirect: downloader.CheckSameOriginRedirect}
+}
+
+func appleRecoveryAssetURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || u.Port() != "" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	// Apple Internet Recovery still issues HTTP URLs on this CDN. Recovery
+	// bytes are authenticated separately by Apple's signed chunklist.
+	if host == "oscdn.apple.com" {
+		return u.Scheme == "http" || u.Scheme == "https"
+	}
+	return u.Scheme == "https" && strings.HasSuffix(host, ".cdn-apple.com")
 }
 
 // fetchRecoveryAsset performs Apple's 2-step osrecovery handshake to obtain
@@ -221,6 +236,9 @@ func fetchRecoveryAssetOnce(ctx context.Context, client *http.Client, baseURL, b
 	}
 	if kv["AU"] == "" {
 		return nil, errors.New("osrecovery response missing asset URL (AU)")
+	}
+	if baseURL == osRecoveryBaseURL && (!appleRecoveryAssetURL(kv["AU"]) || !appleRecoveryAssetURL(kv["CU"])) {
+		return nil, errors.New("osrecovery returned an untrusted recovery asset or chunklist URL")
 	}
 	return &recoveryAsset{
 		AssetURL:     kv["AU"],
@@ -352,9 +370,9 @@ func (c *Client) downloadOnlineAccelerated(ctx context.Context, version string, 
 		}
 		return nil, false, nil
 	}
-	cl, err := downloader.ParseCNKL(clBytes)
+	cl, err := parseSignedRecoveryChunklist(clBytes)
 	if err != nil {
-		return nil, false, nil
+		return nil, true, err
 	}
 
 	partPath := finalPath + ".part"
@@ -362,13 +380,14 @@ func (c *Client) downloadOnlineAccelerated(ctx context.Context, version string, 
 	onUpdate(Update{Kind: KindStep, Message: dlStep, Step: dlStep, Percent: -1})
 
 	dlErr := prov.Download(ctx, downloader.Request{
-		URL:            asset.AssetURL,
-		DestPath:       partPath,
-		ExpectedSize:   cl.TotalSize,
-		IntegrityBytes: clBytes,
-		Headers:        recoveryHeaders(asset.AssetToken),
-		Resume:         true,
-		DirectHint:     true,
+		URL:                 asset.AssetURL,
+		DestPath:            partPath,
+		ExpectedSize:        cl.TotalSize,
+		IntegrityBytes:      clBytes,
+		Headers:             recoveryHeaders(asset.AssetToken),
+		Resume:              true,
+		DirectHint:          true,
+		SameOriginRedirects: true,
 		RefreshHeaders: func(rctx context.Context) (map[string]string, error) {
 			fresh, rerr := fetchRecoveryAsset(rctx, httpClient, osRecoveryBaseURL, rel.BoardID, osType)
 			if rerr != nil {
@@ -393,6 +412,9 @@ func (c *Client) downloadOnlineAccelerated(ctx context.Context, version string, 
 		return nil, false, nil
 	}
 
+	if err := verifyRecoveryImage(ctx, partPath, cl); err != nil {
+		return nil, true, err
+	}
 	if err := os.Rename(partPath, finalPath); err != nil {
 		return nil, true, err
 	}

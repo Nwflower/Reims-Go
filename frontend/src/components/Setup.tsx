@@ -1,4 +1,4 @@
-import { FolderOpen, Globe, HardDrive } from 'lucide-react'
+import { FolderOpen, HardDrive } from 'lucide-react'
 import React, { useEffect, useState } from 'react'
 import '../i18n/domains/wizard.gen'
 import '../i18n/domains/settings.gen'
@@ -8,6 +8,7 @@ import { Button } from '../ui/controls'
 import { PopupSelect } from '../ui/settings'
 import { gpuCompatHint, recommendedMemoryGB, shortGPUName } from '../lib/format'
 import { api } from '../wails'
+import { PluginAppIcon } from './PluginAppIcon'
 import { RuntimeOnline } from './RuntimeOnline'
 
 interface Props {
@@ -62,13 +63,18 @@ const FolderStep: React.FC<StepProps> = ({ locale, locales, state, tr, onLocale,
       const rec = l.find((c) => c.recommended) ?? l[0]
       if (rec) setSelected(rec.path)
     }).catch((e) => onError(tr('failGeneric'), e))
-    api.SuggestLanguagePack().then((p) => { if (p?.entry) setLangPack(p) }).catch(() => {})
+    api.SuggestLanguagePack().then((p) => { if (p?.entry) setLangPack(p) }).catch((e) => console.warn('[setup] SuggestLanguagePack failed:', e))
   }, [])
 
   useEffect(() => {
     if (!selected) { setCheck(null); return }
     let live = true
-    api.CheckDataRoot(selected).then((c) => { if (live) setCheck(c) }).catch(() => {})
+    api.CheckDataRoot(selected)
+      .then((c) => { if (live) setCheck(c) })
+      .catch((e) => {
+        if (live) setCheck(null)
+        console.warn('[setup] CheckDataRoot failed:', e)
+      })
     return () => { live = false }
   }, [selected])
 
@@ -133,15 +139,15 @@ const FolderStep: React.FC<StepProps> = ({ locale, locales, state, tr, onLocale,
         {choices.map((c) => option(c.path, (
           <>
             {tr('setupFree', { n: c.free_gb.toFixed(0) })}
-            {c.recommended && <span className="badge badge-accent">{tr('setupRecommended')}</span>}
-            {c.system && <span className="badge">{tr('setupSystem')}</span>}
-            {c.external && <span className="badge badge-warn">{tr('setupExternal')}</span>}
+            {c.recommended && <span className="badge rg-p-badge badge-accent">{tr('setupRecommended')}</span>}
+            {c.system && <span className="badge rg-p-badge">{tr('setupSystem')}</span>}
+            {c.external && <span className="badge rg-p-badge badge-warn">{tr('setupExternal')}</span>}
           </>
         )))}
         {customMode ? (
           <div className="input-group">
             <input
-              className="input mono"
+              className="input rg-p-input mono"
               aria-label={tr('setupOther')}
               value={custom}
               placeholder="D:\VMs\reims-go"
@@ -167,7 +173,7 @@ const FolderStep: React.FC<StepProps> = ({ locale, locales, state, tr, onLocale,
       {langPack && (
         <label className="setup-langpack">
           <input type="checkbox" checked={langPackOn} disabled={busy} onChange={(e) => setLangPackOn(e.target.checked)} />
-          <span className="setup-langpack-icon"><Globe size={16} aria-hidden="true" /></span>
+          <PluginAppIcon kind="locale" size="sm" />
           <span className="setup-langpack-main">
             {/* The pack's name and blurb in the OS language: that is who it is for. */}
             <span className="setup-langpack-title">
@@ -227,7 +233,7 @@ const RuntimeStep: React.FC<StepProps> = ({ locale, tr, state, runtimeTask, onCh
               {host.whpx === 'missing' ? (
                 <Button variant="primary" busy={enabling} onClick={enableWHPX}>{tr('enableWHPX')}</Button>
               ) : (
-                <span className={`badge ${whpxOK ? 'badge-ok' : 'badge-warn'}`}>
+                <span className={`badge rg-p-badge ${whpxOK ? 'badge-ok' : 'badge-warn'}`}>
                   {tr(whpxOK ? 'whpxReady' : host.whpx === 'no_hypervisor' ? 'whpxNoHvShort' : 'whpxUnsupportedShort')}
                 </span>
               )}
@@ -243,7 +249,7 @@ const RuntimeStep: React.FC<StepProps> = ({ locale, tr, state, runtimeTask, onCh
               {gpuHint && <div className="row-sub warn-text">{gpuHint}</div>}
             </div>
             <div className="row-right">
-              <span className={`badge ${gpuOK ? 'badge-ok' : 'badge-warn'}`}>
+              <span className={`badge rg-p-badge ${gpuOK ? 'badge-ok' : 'badge-warn'}`}>
                 {tr(
                   gpuOK
                     ? 'whpxReady'
@@ -266,7 +272,7 @@ const RuntimeStep: React.FC<StepProps> = ({ locale, tr, state, runtimeTask, onCh
               </div>
             </div>
             <div className="row-right">
-              <span className={`badge ${recMem >= 8 ? 'badge-ok' : 'badge-warn'}`}>{tr('setupRecMem', { n: recMem })}</span>
+              <span className={`badge rg-p-badge ${recMem >= 8 ? 'badge-ok' : 'badge-warn'}`}>{tr('setupRecMem', { n: recMem })}</span>
             </div>
           </div>
         </div>

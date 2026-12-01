@@ -6,7 +6,7 @@
   "sidebarSettings": "设置",
   "quitInProgress": "正在退出…",
   "quitFailed": "已取消退出",
-  "sidebarInstallers": "安装包",
+  "sidebarInstallers": "镜像",
   "installersRetry": "重试",
   "emptyVMs": "还没有虚拟机",
   "hostReady": "就绪",

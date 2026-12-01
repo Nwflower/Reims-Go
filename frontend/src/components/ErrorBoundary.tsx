@@ -44,7 +44,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
           <div className="error-boundary-actions">
             <button
               type="button"
-              className="btn btn-primary"
+              className="btn rg-p-button btn-primary"
               onClick={() => window.location.reload()}
             >
               {t(loc, 'errorBoundaryReload')}

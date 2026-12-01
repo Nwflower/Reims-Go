@@ -145,8 +145,9 @@ export const PluginMarket: React.FC<Props> = ({
         }
         return res
       })
-    } catch {
+    } catch (e) {
       // the network load reports errors
+      console.warn('[market] PeekPluginMarket failed:', e)
     }
   }, [])
 
@@ -265,7 +266,7 @@ export const PluginMarket: React.FC<Props> = ({
       const text = p.phase === 'install' ? tr('pluginMarketInstalling') : pct === null ? tr('pluginMarketDownloading') : `${pct}%`
       return (
         <div
-          className={`market-progress${pct === null ? ' is-indeterminate' : ''}`}
+          className={`market-progress rg-p-progress${pct === null ? ' is-indeterminate' : ''}`}
           role="progressbar"
           aria-label={tr('pluginMarketDownloading')}
           aria-valuemin={0}
@@ -318,7 +319,7 @@ export const PluginMarket: React.FC<Props> = ({
           <Search size={13} className="plugins-search-icon" aria-hidden="true" />
           <input
             type="search"
-            className="input market-search"
+            className="input rg-p-input market-search"
             aria-label={tr('pluginMarketSearchPlaceholder')}
             placeholder={tr('pluginMarketSearchPlaceholder')}
             value={query}
@@ -379,7 +380,7 @@ export const PluginMarket: React.FC<Props> = ({
               const muted = !!item.withdrawn || !item.compatible
               return (
                 <article
-                  className={`market-card${muted ? ' is-muted' : ''}`}
+                  className={`market-card rg-p-card${muted ? ' is-muted' : ''}`}
                   key={e.id}
                   style={{ '--i': i % PAGE_SIZE } as React.CSSProperties}
                 >

@@ -61,7 +61,7 @@
 | 类型 | 名称 | 值 |
 | :--- | :--- | :--- |
 | Secret | `PR_REVIEW_LLM_KEY` | 模型 API Key。使用默认端点时填写 GLM Coding Plan 的 Key。 |
-| Variable（可选） | `PR_REVIEW_LLM_BASE_URL` | OpenAI Chat Completions 兼容 Base URL，默认 `https://open.bigmodel.cn/api/coding/paas/v4`。 |
+| Variable（可选） | `PR_REVIEW_LLM_BASE_URL` | Anthropic Messages 兼容 Base URL，默认 `https://open.bigmodel.cn/api/anthropic`，请求路径为 `/api/anthropic/v1/messages`。 |
 | Variable（可选） | `PR_REVIEW_LLM_MODEL` | 模型 ID，默认 `glm-5.4`。 |
 
 如果公开仓库的 Actions 事件策略阻止 `pull_request_target`，由仓库管理员在 **Settings → Actions → Policies** 为 `.github/workflows/pr-review.yml` 配置允许该事件的策略。工作流从默认分支加载审核脚本，将 GitHub API 返回的差异作为文本交给 [OpenCode](https://docs.bigmodel.cn/cn/coding-plan/tool/opencode)，模型工具全部禁用。GitHub 写入权限仅用于提交审核意见。[GitHub 事件策略文档](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution)

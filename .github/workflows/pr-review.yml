@@ -38,6 +38,6 @@ jobs:
           PR_REVIEW_OPENCODE: ${{ runner.temp }}/pr-review-tools/node_modules/opencode-linux-x64/bin/opencode
           GITHUB_TOKEN: ${{ github.token }}
           PR_REVIEW_LLM_KEY: ${{ secrets.PR_REVIEW_LLM_KEY }}
-          PR_REVIEW_LLM_BASE_URL: ${{ vars.PR_REVIEW_LLM_BASE_URL || 'https://open.bigmodel.cn/api/coding/paas/v4' }}
+          PR_REVIEW_LLM_BASE_URL: ${{ vars.PR_REVIEW_LLM_BASE_URL || 'https://open.bigmodel.cn/api/anthropic' }}
           PR_REVIEW_LLM_MODEL: ${{ vars.PR_REVIEW_LLM_MODEL || 'glm-5.4' }}
         run: node .github/scripts/pr-review.mjs

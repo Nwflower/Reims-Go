@@ -108,15 +108,18 @@ async function reviewDiffs(pull, diffs) {
   if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) {
     throw new Error("PR_REVIEW_LLM_BASE_URL must be an HTTPS API base URL");
   }
+  // The Anthropic SDK appends /messages to the versioned base URL.
+  base.pathname = base.pathname.replace(/\/+$/, "");
+  if (!base.pathname.endsWith("/v1")) base.pathname += "/v1";
   const guidelines = (await readFile("docs/pr-review-guidelines.md", "utf8")).split("\n## 4. 自动审核")[0];
   const model = required("PR_REVIEW_LLM_MODEL");
   const config = {
     enabled_providers: ["review-api"],
     provider: {
       "review-api": {
-        npm: "@ai-sdk/openai-compatible",
+        npm: "@ai-sdk/anthropic",
         env: ["PR_REVIEW_LLM_KEY"],
-        options: { baseURL: base.href.replace(/\/+$/, "") },
+        options: { baseURL: base.href },
         models: { [model]: { limit: { context: 64_000, output: 8192 } } },
       },
     },

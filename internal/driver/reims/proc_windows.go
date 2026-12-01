@@ -15,3 +15,10 @@ func configureCmd(cmd *exec.Cmd) {
 		CreationFlags: createNoWindow,
 	}
 }
+
+func configureDetachedGUICmd(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    false,
+		CreationFlags: createNoWindow | 0x00000200, // CREATE_NEW_PROCESS_GROUP
+	}
+}

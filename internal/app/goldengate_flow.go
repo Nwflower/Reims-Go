@@ -155,11 +155,14 @@ func isGoldenGateDonorDirectory(dir string) bool {
 }
 
 func isGoldenGateDonorKind(kind string) bool {
-	switch strings.ToLower(kind) {
-	case "", "q35", "q35-x86_64", "x86_64":
+	normalized := strings.ToLower(strings.TrimSpace(kind))
+	if normalized == "" {
 		return true
 	}
-	return false
+	if strings.Contains(normalized, "arm64") || strings.Contains(normalized, "aarch64") || strings.Contains(normalized, "vmapple") {
+		return false
+	}
+	return strings.Contains(normalized, "x86-64") || strings.Contains(normalized, "x86_64") || strings.Contains(normalized, "q35")
 }
 
 func checkGoldenGateRuntime(ctx context.Context, c *reims.Client, active *rt.Installed) error {
@@ -457,6 +460,9 @@ func (j *goldenGateJob) register(ctx context.Context, opts goldengate.ImportOpti
 					return nil, err
 				}
 			}
+			if err := goldengate.EnsureAPFSConfigInEFI(efi); err != nil {
+				return nil, err
+			}
 			openCore, err = j.makeOpenCore(ctx, stage, efi, openCore)
 			if err != nil {
 				return nil, err
@@ -697,17 +703,17 @@ func (a *App) assembleGoldenGate(ctx context.Context, j *goldenGateJob, opts gol
 		}
 		return nil
 	})
-	exe, args, overrides, err := reims.BuildDonorSessionCommand(string(command), reims.DonorSessionOpts{
+	exe, args, overrides, unsetEnv, err := reims.BuildDonorSessionCommand(string(command), reims.DonorSessionOpts{
 		SessionDir: sessionDir, QMPSocketPath: socket, TempOVMFVarsPath: vars, TargetDiskPath: target, SSHHostPort: port,
 	})
 	if err != nil {
 		return out, err
 	}
 	// Both QEMU's snapshot overlays and its explicit output paths live in the session.
-	env := append(slices.Clone(j.client.Env), "TMPDIR="+sessionDir, "TEMP="+sessionDir, "TMP="+sessionDir)
-	for key, value := range overrides {
-		env = append(env, key+"="+value)
-	}
+	env := reims.ApplyEnvChanges(
+		append(slices.Clone(j.client.Env), "TMPDIR="+sessionDir, "TEMP="+sessionDir, "TMP="+sessionDir),
+		overrides, unsetEnv,
+	)
 	archive := filepath.Join(sessionDir, "EFI.tar.gz")
 	restoreBySHA256 := make(map[string]string)
 	for _, asset := range manifest.SystemAssets {

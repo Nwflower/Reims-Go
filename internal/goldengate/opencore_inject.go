@@ -2,12 +2,14 @@ package goldengate
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -19,6 +21,7 @@ type plistElement struct {
 	children []*plistElement
 	start    int64
 	endTag   int64
+	end      int64
 }
 
 func readPlist(r io.Reader) (map[string]*plistElement, error) {
@@ -42,6 +45,7 @@ func readPlist(r io.Reader) (map[string]*plistElement, error) {
 			stack = append(stack, element)
 		case xml.EndElement:
 			current.endTag = offset
+			current.end = decoder.InputOffset()
 			if len(current.children) > 0 && strings.TrimSpace(current.text) != "" {
 				return nil, fmt.Errorf("unexpected text in plist <%s>", current.name)
 			}
@@ -160,6 +164,121 @@ func InjectReimsKextsIntoConfigPlist(plistBytes []byte, minKernel, maxKernel str
 	return result.Bytes(), true, nil
 }
 
+func EnsureAPFSConfigInPlist(plistBytes []byte, hasAPFSDriver bool) ([]byte, bool, error) {
+	if !hasAPFSDriver {
+		return plistBytes, false, nil
+	}
+	config, err := readPlist(bytes.NewReader(plistBytes))
+	if err != nil {
+		return nil, false, err
+	}
+	uefi, err := config["UEFI"].dict()
+	if err != nil {
+		return nil, false, fmt.Errorf("OpenCore UEFI: %w", err)
+	}
+	apfs, err := uefi["APFS"].dict()
+	if err != nil {
+		return nil, false, fmt.Errorf("OpenCore UEFI.APFS: %w", err)
+	}
+	drivers := uefi["Drivers"]
+	if drivers == nil || drivers.name != "array" {
+		return nil, false, errors.New("OpenCore UEFI.Drivers must be an array")
+	}
+
+	type edit struct {
+		start, end int64
+		value      string
+	}
+	var edits []edit
+	insert := func(element *plistElement, value string) {
+		if element.endTag == element.end {
+			edits = append(edits, edit{element.endTag - 2, element.end, ">" + value + "</" + element.name + ">"})
+			return
+		}
+		edits = append(edits, edit{element.endTag, element.endTag, value})
+	}
+	switch global := apfs["GlobalConnect"]; {
+	case global == nil:
+		insert(uefi["APFS"], "<key>GlobalConnect</key><true/>\n")
+	case global.name == "false":
+		edits = append(edits, edit{global.start, global.end, "<true/>"})
+	case global.name != "true":
+		return nil, false, errors.New("OpenCore UEFI.APFS.GlobalConnect must be a boolean")
+	}
+
+	found := false
+	for _, element := range drivers.children {
+		entry, err := element.dict()
+		if err != nil {
+			return nil, false, fmt.Errorf("OpenCore UEFI.Drivers: %w", err)
+		}
+		if path := entry["Path"]; path == nil || path.name != "string" || !strings.EqualFold(path.text, "apfs.efi") {
+			continue
+		}
+		found = true
+		switch enabled := entry["Enabled"]; {
+		case enabled == nil:
+			insert(element, "<key>Enabled</key><true/>\n")
+		case enabled.name == "false":
+			edits = append(edits, edit{enabled.start, enabled.end, "<true/>"})
+		case enabled.name != "true":
+			return nil, false, errors.New("OpenCore apfs.efi Enabled must be a boolean")
+		}
+		break
+	}
+	if !found {
+		insert(drivers, `<dict>
+	<key>Arguments</key><string></string>
+	<key>Comment</key><string>APFS driver</string>
+	<key>Enabled</key><true/>
+	<key>LoadEarly</key><false/>
+	<key>Path</key><string>apfs.efi</string>
+</dict>
+`)
+	}
+	if len(edits) == 0 {
+		return plistBytes, false, nil
+	}
+	slices.SortFunc(edits, func(a, b edit) int { return cmp.Compare(a.start, b.start) })
+	var result bytes.Buffer
+	var last int64
+	for _, edit := range edits {
+		result.Write(plistBytes[last:edit.start])
+		result.WriteString(edit.value)
+		last = edit.end
+	}
+	result.Write(plistBytes[last:])
+	return result.Bytes(), true, nil
+}
+
+// EnsureAPFSConfigInEFI enables APFS support when the EFI tree provides apfs.efi.
+func EnsureAPFSConfigInEFI(efiRoot string) error {
+	oc := filepath.Join(efiRoot, "EFI", "OC")
+	driver, err := os.Stat(filepath.Join(oc, "Drivers", "apfs.efi"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !driver.Mode().IsRegular() {
+		return nil
+	}
+	config := filepath.Join(oc, "config.plist")
+	original, err := os.ReadFile(config)
+	if err != nil {
+		return err
+	}
+	updated, changed, err := EnsureAPFSConfigInPlist(original, true)
+	if err != nil || !changed {
+		return err
+	}
+	return writeAtomic(config, func(w io.Writer) error {
+		_, err := w.Write(updated)
+		return err
+	})
+}
+
 func StageReimsKextsToEFI(efiRoot, prebuiltKextsDir string) (err error) {
 	for _, name := range reimsKexts {
 		if _, err := requirePath(filepath.Join(prebuiltKextsDir, name), true); err != nil {
@@ -173,6 +292,14 @@ func StageReimsKextsToEFI(efiRoot, prebuiltKextsDir string) (err error) {
 		return err
 	}
 	updated, changed, err := InjectReimsKextsIntoConfigPlist(original, "27.0.0", "27.99.99")
+	if err != nil {
+		return err
+	}
+	apfs, err := os.Stat(filepath.Join(oc, "Drivers", "apfs.efi"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	updated, apfsChanged, err := EnsureAPFSConfigInPlist(updated, apfs != nil && apfs.Mode().IsRegular())
 	if err != nil {
 		return err
 	}
@@ -216,7 +343,7 @@ func StageReimsKextsToEFI(efiRoot, prebuiltKextsDir string) (err error) {
 		}
 		rollback.Push(func() error { return os.RemoveAll(dst) })
 	}
-	if !changed {
+	if !changed && !apfsChanged {
 		return nil
 	}
 	return writeAtomic(config, func(w io.Writer) error {

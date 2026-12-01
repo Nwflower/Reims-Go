@@ -32,6 +32,28 @@ import (
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 )
 
+func TestIsGoldenGateDonorKind(t *testing.T) {
+	for _, tc := range []struct {
+		kind string
+		want bool
+	}{
+		{"", true},
+		{"q35", true},
+		{"q35-x86_64", true},
+		{"x86_64", true},
+		{"x86-64 macOS guest (q35 and OpenCore, WHPX)", true},
+		{"arm64", false},
+		{"aarch64", false},
+		{"vmapple", false},
+		{"ARM64 macOS guest (vmapple)", false},
+		{"unknown", false},
+	} {
+		if got := isGoldenGateDonorKind(tc.kind); got != tc.want {
+			t.Errorf("isGoldenGateDonorKind(%q) = %t, want %t", tc.kind, got, tc.want)
+		}
+	}
+}
+
 func TestMain(m *testing.M) {
 	bin := strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe")
 	switch bin {
@@ -219,7 +241,7 @@ func goldenGateTestProcess(bin string, args []string) error {
 		return os.RemoveAll(filepath.Join(root, args[len(args)-1]))
 	case "command":
 		dir := filepath.Join(root, args[1])
-		fmt.Printf("exec 'qemu-system-x86_64' -drive 'file=%s,if=pflash,format=raw' -drive 'id=disk,if=none,file=%s' -drive 'id=opencore,if=none,file=%s' -netdev 'user,id=net0'\n",
+		fmt.Printf("unset VK_DRIVER_FILES\nexec 'qemu-system-x86_64' -drive 'file=%s,if=pflash,format=raw' -drive 'id=disk,if=none,file=%s' -drive 'id=opencore,if=none,file=%s' -netdev 'user,id=net0'\n",
 			filepath.Join(dir, "OVMF_VARS.fd"), filepath.Join(dir, "disk.qcow2"), filepath.Join(dir, "opencore.qcow2"))
 		return nil
 	}
@@ -550,10 +572,37 @@ func TestGoldenGateImport(t *testing.T) {
 			t.Fatalf("input %s = %q, %v", path, data, err)
 		}
 	}
+
+	t.Run("EFI with APFS and no GPU injection", func(t *testing.T) {
+		efiOnly := opts
+		efiOnly.Name = "efi-only"
+		efiOnly.OpenCorePath = ""
+		efiOnly.Start = false
+		const original = `<plist><dict><key>UEFI</key><dict>
+<key>APFS</key><dict><key>GlobalConnect</key><false/></dict>
+<key>Drivers</key><array><dict><key>Path</key><string>APFS.efi</string><key>Enabled</key><false/></dict></array>
+</dict></dict></plist>`
+		configPath := filepath.Join(opts.EFIDir, "EFI", "OC", "config.plist")
+		goldenGateTestWrite(t, configPath, original)
+		goldenGateTestWrite(t, filepath.Join(opts.EFIDir, "EFI", "OC", "Drivers", "apfs.efi"), "APFS")
+		result, err := a.ImportGoldenGateVM(efiOnly)
+		if err != nil {
+			t.Fatal(err)
+		}
+		config, err := os.ReadFile(filepath.Join(result.EFIPath, "EFI", "OC", "config.plist"))
+		want := strings.ReplaceAll(original, "<false/>", "<true/>")
+		if err != nil || string(config) != want {
+			t.Fatalf("imported APFS configuration = %s, %v", config, err)
+		}
+		if config, err := os.ReadFile(configPath); err != nil || string(config) != original {
+			t.Fatalf("source APFS configuration = %s, %v", config, err)
+		}
+	})
 }
 
 func TestGoldenGateBuildAndRollback(t *testing.T) {
 	a, donor := goldenGateTestApp(t)
+	t.Setenv("VK_DRIVER_FILES", "inherited-icd.json")
 	goldenGateTestWrite(t, filepath.Join(donor, sshUserFileName), "saved-user")
 	prebuilt := filepath.Join(a.cfg.XDGDataDir(), "reims-ctl", "prebuilt", "kexts-fixture")
 	for _, name := range []string{"Graft.kext", "RgfxGate.kext", "ReimsGraphics.kext"} {
@@ -622,6 +671,11 @@ func TestGoldenGateBuildAndRollback(t *testing.T) {
 			var sessionDir string
 			a.goldenGate.assemble = func(ctx context.Context, session goldenGateSession) error {
 				sessionDir = session.dir
+				for _, entry := range session.env {
+					if key, _, _ := strings.Cut(entry, "="); strings.EqualFold(key, "VK_DRIVER_FILES") {
+						t.Errorf("donor session inherited %q after unset", entry)
+					}
+				}
 				join := strings.Join(session.args, "\n")
 				if session.sshUser != "explicit-user" || strings.Count(join, "snapshot=on") != 2 || !strings.Contains(join, "snapshot=off") ||
 					!strings.Contains(join, filepath.Join(session.dir, "OVMF_VARS.fd")) ||

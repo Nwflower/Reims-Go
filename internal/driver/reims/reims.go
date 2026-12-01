@@ -819,6 +819,15 @@ func (c *Client) Set(ctx context.Context, o SetOpts, stdout, stderr io.Writer) e
 }
 
 func (c *Client) Start(ctx context.Context, name string, stdout, stderr io.Writer) error {
+	if detail, err := c.Show(ctx, name); err == nil && detail.Directory != "" {
+		meta, metaErr := ReadCustomOpenCoreMeta(detail.Directory)
+		if metaErr == nil && meta.LockedOpenCore {
+			return c.startLockedOpenCore(ctx, detail, stdout, stderr)
+		}
+		if metaErr != nil && !errors.Is(metaErr, os.ErrNotExist) {
+			return metaErr
+		}
+	}
 	return c.run(ctx, stdout, stderr, "start", name)
 }
 

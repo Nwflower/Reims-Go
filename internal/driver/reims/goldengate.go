@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -76,6 +77,7 @@ type DonorSessionOpts struct {
 	SessionDir       string
 	QMPSocketPath    string
 	TempOVMFVarsPath string
+	TempOpenCorePath string
 	TargetDiskPath   string
 	TargetDiskFormat string
 	SSHHostPort      int
@@ -135,25 +137,28 @@ func PrepareDonorTempOVMFVars(donorVMDir, sessionDir string) (string, error) {
 
 // BuildDonorSessionCommand adapts reims-ctl's x86-64 QEMU invocation for a
 // temporary donor session with a persistent target disk.
-func BuildDonorSessionCommand(ctlCommandScript string, opts DonorSessionOpts) (qemuExe string, args []string, envOverrides map[string]string, err error) {
+func BuildDonorSessionCommand(ctlCommandScript string, opts DonorSessionOpts) (qemuExe string, args []string, envOverrides map[string]string, unsetEnv []string, err error) {
 	if opts.SessionDir == "" || opts.TempOVMFVarsPath == "" || opts.TargetDiskPath == "" {
-		return "", nil, nil, fmt.Errorf("session directory, temporary OVMF_VARS path and target disk path are required")
+		return "", nil, nil, nil, fmt.Errorf("session directory, temporary OVMF_VARS path and target disk path are required")
 	}
 	if opts.SSHHostPort < 0 || opts.SSHHostPort > 65535 {
-		return "", nil, nil, fmt.Errorf("invalid SSH host port %d", opts.SSHHostPort)
+		return "", nil, nil, nil, fmt.Errorf("invalid SSH host port %d", opts.SSHHostPort)
 	}
 	if sameDonorPath(opts.TargetDiskPath, opts.TempOVMFVarsPath) {
-		return "", nil, nil, fmt.Errorf("target disk and temporary OVMF_VARS paths must differ")
+		return "", nil, nil, nil, fmt.Errorf("target disk and temporary OVMF_VARS paths must differ")
 	}
-	command, env, err := parseDonorCommand(ctlCommandScript)
+	if opts.TempOpenCorePath != "" && (sameDonorPath(opts.TempOpenCorePath, opts.TargetDiskPath) || sameDonorPath(opts.TempOpenCorePath, opts.TempOVMFVarsPath)) {
+		return "", nil, nil, nil, fmt.Errorf("temporary OpenCore path must differ from the target disk and temporary OVMF_VARS paths")
+	}
+	command, env, unsetEnv, err := ParseCommandScript(ctlCommandScript)
 	if err != nil {
-		return "", nil, nil, err
+		return "", nil, nil, nil, err
 	}
 	socket := opts.QMPSocketPath
 	if socket == "" || len(socket) > 100 {
 		socket, err = DonorQMPSocketPath(opts.SessionDir)
 		if err != nil {
-			return "", nil, nil, err
+			return "", nil, nil, nil, err
 		}
 	}
 	var occupied [6]bool // ich9-ahci provides six SATA ports.
@@ -168,14 +173,14 @@ func BuildDonorSessionCommand(ctlCommandScript string, opts DonorSessionOpts) (q
 		option, _, _ := strings.Cut(flag, "=")
 		switch option {
 		case "-hda", "-hdb", "-hdc", "-hdd", "-blockdev":
-			return "", nil, nil, fmt.Errorf("donor disk option %s cannot be isolated with a snapshot", option)
+			return "", nil, nil, nil, fmt.Errorf("donor disk option %s cannot be isolated with a snapshot", option)
 		}
 		switch flag {
 		case "-snapshot":
-			return "", nil, nil, fmt.Errorf("global -snapshot would prevent persistent target disk writes")
+			return "", nil, nil, nil, fmt.Errorf("global -snapshot would prevent persistent target disk writes")
 		case "-pidfile", "-qmp", "-serial", "-drive", "-device", "-netdev":
 			if i+1 == len(command) || command[i+1] == "" || strings.HasPrefix(command[i+1], "-") {
-				return "", nil, nil, fmt.Errorf("missing value for %s in donor command", arg)
+				return "", nil, nil, nil, fmt.Errorf("missing value for %s in donor command", arg)
 			}
 		default:
 			result = append(result, arg)
@@ -189,20 +194,23 @@ func BuildDonorSessionCommand(ctlCommandScript string, opts DonorSessionOpts) (q
 		case "-drive":
 			options := splitDonorOptions(value)
 			id, _ := donorOption(options, "id")
+			file, fileIndex := donorOption(options, "file")
+			file = strings.ReplaceAll(file, ",,", ",")
+			if opts.TempOpenCorePath != "" && file != "" && sameDonorPath(opts.TempOpenCorePath, file) {
+				return "", nil, nil, nil, fmt.Errorf("temporary OpenCore path must differ from donor drive %q", file)
+			}
 			if id == "reimstools" || id == "reimshelp" {
 				continue
 			}
 			if id == "installer" {
-				return "", nil, nil, fmt.Errorf("donor command has an attached installer")
+				return "", nil, nil, nil, fmt.Errorf("donor command has an attached installer")
 			}
 			if id == "ggtarget" {
-				return "", nil, nil, fmt.Errorf("donor command already uses drive id ggtarget")
+				return "", nil, nil, nil, fmt.Errorf("donor command already uses drive id ggtarget")
 			}
-			file, fileIndex := donorOption(options, "file")
 			if file != "" {
-				file = strings.ReplaceAll(file, ",,", ",")
 				if sameDonorPath(opts.TargetDiskPath, file) || sameDonorPath(opts.TempOVMFVarsPath, file) {
-					return "", nil, nil, fmt.Errorf("session paths must differ from donor drive %q", file)
+					return "", nil, nil, nil, fmt.Errorf("session paths must differ from donor drive %q", file)
 				}
 			}
 			bus, _ := donorOption(options, "if")
@@ -213,6 +221,12 @@ func BuildDonorSessionCommand(ctlCommandScript string, opts DonorSessionOpts) (q
 			}
 			hasDisk = hasDisk || id == "disk"
 			hasOpenCore = hasOpenCore || id == "opencore"
+			if id == "opencore" && opts.TempOpenCorePath != "" {
+				if file == "" {
+					return "", nil, nil, nil, fmt.Errorf("donor OpenCore drive must specify a file")
+				}
+				options[fileIndex] = "file=" + escapeDonorOption(opts.TempOpenCorePath)
+			}
 			readonly, _ := donorOption(options, "readonly")
 			if readonly != "on" && !tempVars {
 				options = slices.DeleteFunc(options, func(option string) bool {
@@ -225,7 +239,7 @@ func BuildDonorSessionCommand(ctlCommandScript string, opts DonorSessionOpts) (q
 			options := splitDonorOptions(value)
 			id, _ := donorOption(options, "id")
 			if id == "installer" {
-				return "", nil, nil, fmt.Errorf("donor command has an attached installer")
+				return "", nil, nil, nil, fmt.Errorf("donor command has an attached installer")
 			}
 			if id == "reimstools-dev" || id == "reimshelp-dev" {
 				continue
@@ -253,10 +267,10 @@ func BuildDonorSessionCommand(ctlCommandScript string, opts DonorSessionOpts) (q
 		result = append(result, arg, value)
 	}
 	if !hasDisk || !hasOpenCore || !hasVars {
-		return "", nil, nil, fmt.Errorf("donor command must contain disk, opencore and OVMF_VARS.fd drives")
+		return "", nil, nil, nil, fmt.Errorf("donor command must contain disk, opencore and OVMF_VARS.fd drives")
 	}
 	if opts.SSHHostPort > 0 && !hasSSH {
-		return "", nil, nil, fmt.Errorf("donor command has no user-mode net0 for SSH forwarding")
+		return "", nil, nil, nil, fmt.Errorf("donor command has no user-mode net0 for SSH forwarding")
 	}
 	port := slices.Index(occupied[3:], false)
 	if port >= 0 {
@@ -264,7 +278,7 @@ func BuildDonorSessionCommand(ctlCommandScript string, opts DonorSessionOpts) (q
 	} else {
 		port = slices.Index(occupied[:3], false)
 		if port < 0 {
-			return "", nil, nil, fmt.Errorf("donor command has no unused SATA port")
+			return "", nil, nil, nil, fmt.Errorf("donor command has no unused SATA port")
 		}
 	}
 	format := opts.TargetDiskFormat
@@ -279,9 +293,12 @@ func BuildDonorSessionCommand(ctlCommandScript string, opts DonorSessionOpts) (q
 		"-device", fmt.Sprintf("ide-hd,bus=sata.%d,drive=ggtarget", port),
 	)
 	if opts.Headless {
-		env["REIMS_VGPU_WINDOW"] = "0"
+		const window = "REIMS_VGPU_WINDOW"
+		maps.DeleteFunc(env, func(name, _ string) bool { return sameEnvName(name, window) })
+		unsetEnv = slices.DeleteFunc(unsetEnv, func(name string) bool { return sameEnvName(name, window) })
+		env[window] = "0"
 	}
-	return command[0], result, env, nil
+	return command[0], result, env, unsetEnv, nil
 }
 
 func sameDonorPath(a, b string) bool {
@@ -319,12 +336,13 @@ func splitDonorOptions(value string) []string {
 	return append(options, value[start:])
 }
 
-func parseDonorCommand(script string) ([]string, map[string]string, error) {
-	env := make(map[string]string)
+// ParseCommandScript reads the environment changes and literal argv emitted by reims-ctl command.
+func ParseCommandScript(script string) (argv []string, setEnv map[string]string, unsetEnv []string, err error) {
+	setEnv = make(map[string]string)
 	for rest := strings.ReplaceAll(script, "\r\n", "\n"); rest != ""; {
 		words, next, err := splitDonorShellLine(rest)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		rest = next
 		if len(words) == 0 {
@@ -333,21 +351,78 @@ func parseDonorCommand(script string) ([]string, map[string]string, error) {
 		switch words[0] {
 		case "export":
 			if len(words) != 2 {
-				return nil, nil, fmt.Errorf("invalid export in donor command script")
+				return nil, nil, nil, fmt.Errorf("invalid export in command script")
 			}
 			key, value, ok := strings.Cut(words[1], "=")
-			if !ok || key == "" {
-				return nil, nil, fmt.Errorf("invalid export in donor command script")
+			if !ok || !validEnvName(key) {
+				return nil, nil, nil, fmt.Errorf("invalid export in command script")
 			}
-			env[key] = value
+			for name := range setEnv {
+				if sameEnvName(name, key) {
+					delete(setEnv, name)
+				}
+			}
+			unsetEnv = slices.DeleteFunc(unsetEnv, func(name string) bool { return sameEnvName(name, key) })
+			setEnv[key] = value
+		case "unset":
+			if len(words) == 1 {
+				return nil, nil, nil, fmt.Errorf("missing variable name after unset in command script")
+			}
+			for _, key := range words[1:] {
+				if !validEnvName(key) {
+					return nil, nil, nil, fmt.Errorf("invalid unset in command script")
+				}
+				for name := range setEnv {
+					if sameEnvName(name, key) {
+						delete(setEnv, name)
+					}
+				}
+				if !slices.ContainsFunc(unsetEnv, func(name string) bool { return sameEnvName(name, key) }) {
+					unsetEnv = append(unsetEnv, key)
+				}
+			}
 		case "exec":
 			if len(words) < 2 || words[1] == "" {
-				return nil, nil, fmt.Errorf("missing executable after exec in donor command script")
+				return nil, nil, nil, fmt.Errorf("missing executable after exec in command script")
 			}
-			return words[1:], env, nil
+			return words[1:], setEnv, unsetEnv, nil
 		}
 	}
-	return nil, nil, fmt.Errorf("missing exec in donor command script")
+	return nil, nil, nil, fmt.Errorf("missing exec in command script")
+}
+
+// ApplyEnvChanges returns a child environment with the given variables set or removed.
+func ApplyEnvChanges(base []string, setEnv map[string]string, unsetEnv []string) []string {
+	env := make([]string, 0, len(base)+len(setEnv))
+nextEntry:
+	for _, entry := range base {
+		// Windows drive working-directory entries begin with '=' and have no override.
+		key, _, _ := strings.Cut(entry, "=")
+		if slices.ContainsFunc(unsetEnv, func(name string) bool { return sameEnvName(name, key) }) {
+			continue
+		}
+		for name := range setEnv {
+			if sameEnvName(name, key) {
+				continue nextEntry
+			}
+		}
+		env = append(env, entry)
+	}
+	for key, value := range setEnv {
+		env = append(env, key+"="+value)
+	}
+	return env
+}
+
+func sameEnvName(a, b string) bool {
+	return a == b || runtime.GOOS == "windows" && strings.EqualFold(a, b)
+}
+
+func validEnvName(name string) bool {
+	return name != "" && strings.IndexFunc(name[:1], func(c rune) bool { return c >= '0' && c <= '9' }) == -1 &&
+		strings.IndexFunc(name, func(c rune) bool {
+			return c != '_' && !(c >= 'A' && c <= 'Z') && !(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9')
+		}) == -1
 }
 
 // splitDonorShellLine reads the literal shell words emitted by reims-ctl,

@@ -460,6 +460,78 @@ func TestInjectReimsKextsIntoConfigPlist(t *testing.T) {
 	}
 }
 
+func TestEnsureAPFSConfigInPlist(t *testing.T) {
+	const otherDriver = `<dict><key>Path</key><string>OpenRuntime.efi</string><key>Enabled</key><true/></dict>`
+	const apfsDriver = `<dict><key>Arguments</key><string>keep</string><key>Path</key><string>APFS.efi</string><key>Enabled</key>`
+	for _, tc := range []struct {
+		name, apfs, drivers    string
+		hasDriver, wantChanged bool
+	}{
+		{"add missing driver", "<dict><key>GlobalConnect</key><false/></dict>", "<array/>", true, true},
+		{"insert GlobalConnect and enable driver", "<dict />", "<array>" + otherDriver + apfsDriver + "<false></false></dict></array>", true, true},
+		{"enable GlobalConnect", "<dict><key>GlobalConnect</key><false /></dict>", "<array>" + otherDriver + apfsDriver + "<true/></dict></array>", true, true},
+		{"already configured", "<dict><key>GlobalConnect</key><true/></dict>", "<array>" + apfsDriver + "<true/></dict></array>", true, false},
+		{"no driver file", "<dict><key>GlobalConnect</key><false/></dict>", "<array/>", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Drivers precedes APFS so offsets must be applied in source order.
+			const prefix = plistHeader + `<plist version="1.0"><dict><key>UEFI</key><dict><key>Drivers</key>`
+			original := []byte(prefix + tc.drivers + "<key>APFS</key>" + tc.apfs + "</dict></dict></plist>")
+			updated, changed, err := EnsureAPFSConfigInPlist(original, tc.hasDriver)
+			if err != nil || changed != tc.wantChanged {
+				t.Fatalf("changed = %t, error = %v, want changed = %t", changed, err, tc.wantChanged)
+			}
+			if !changed && !bytes.Equal(updated, original) {
+				t.Fatal("no-op changed the plist bytes")
+			}
+			if !tc.hasDriver {
+				return
+			}
+			config, err := readPlist(bytes.NewReader(updated))
+			if err != nil {
+				t.Fatal(err)
+			}
+			uefi, err := config["UEFI"].dict()
+			if err != nil {
+				t.Fatal(err)
+			}
+			apfs, err := uefi["APFS"].dict()
+			if err != nil || apfs["GlobalConnect"] == nil || apfs["GlobalConnect"].name != "true" {
+				t.Fatalf("GlobalConnect is not true: %s (%v)", updated, err)
+			}
+			var count int
+			for _, element := range uefi["Drivers"].children {
+				driver, err := element.dict()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.EqualFold(driver["Path"].text, "apfs.efi") {
+					continue
+				}
+				count++
+				if driver["Enabled"] == nil || driver["Enabled"].name != "true" {
+					t.Errorf("apfs.efi is disabled: %s", updated)
+				}
+				if tc.name == "add missing driver" {
+					if !bytes.Contains(updated, []byte("<key>Arguments</key><string></string>")) ||
+						driver["Comment"].text != "APFS driver" || driver["LoadEarly"].name != "false" {
+						t.Errorf("wrong driver defaults: %s", updated)
+					}
+				} else if driver["Arguments"].text != "keep" {
+					t.Errorf("existing driver arguments changed: %s", updated)
+				}
+			}
+			if count != 1 || strings.Contains(tc.drivers, otherDriver) && !bytes.Contains(updated, []byte(otherDriver)) {
+				t.Errorf("driver list changed unexpectedly: %s", updated)
+			}
+			repeated, changed, err := EnsureAPFSConfigInPlist(updated, true)
+			if err != nil || changed || !bytes.Equal(repeated, updated) {
+				t.Fatalf("enforcing APFS configuration twice: changed = %t, error = %v", changed, err)
+			}
+		})
+	}
+}
+
 func TestStageAndValidateEFI(t *testing.T) {
 	efiRoot, prebuilt := t.TempDir(), t.TempDir()
 	for _, rel := range []string{"EFI/BOOT/BOOTx64.efi", "EFI/OC/OpenCore.efi"} {
@@ -508,6 +580,36 @@ func TestStageAndValidateEFI(t *testing.T) {
 	}
 	if err := ValidateEFITree(efiRoot); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestStageReimsKextsToEFIWithAPFS(t *testing.T) {
+	efiRoot, prebuilt := t.TempDir(), t.TempDir()
+	oc := filepath.Join(efiRoot, "EFI", "OC")
+	config := filepath.Join(oc, "config.plist")
+	const uefi = "<key>UEFI</key><dict><key>APFS</key><dict><key>GlobalConnect</key><false/></dict><key>Drivers</key><array/></dict>"
+	original := configPrefix + "<array/></dict>" + uefi + "</dict></plist>"
+	putTestFile(t, config, original)
+	putTestFile(t, filepath.Join(oc, "Drivers", "apfs.efi"), "APFS")
+	for _, name := range reimsKexts {
+		putTestFile(t, filepath.Join(prebuilt, name, "Contents", "Info.plist"), name)
+	}
+	if err := StageReimsKextsToEFI(efiRoot, prebuilt); err != nil {
+		t.Fatal(err)
+	}
+	updated := readTestFile(t, config)
+	for _, fragment := range []string{"<key>GlobalConnect</key><true/>", "<key>Path</key><string>apfs.efi</string>", "<string>Graft.kext</string>"} {
+		if !strings.Contains(updated, fragment) {
+			t.Errorf("staged plist missing %q: %s", fragment, updated)
+		}
+	}
+	// Stage again with the kexts already configured and only APFS needing an update.
+	putTestFile(t, config, strings.Replace(updated, "<key>GlobalConnect</key><true/>", "<key>GlobalConnect</key><false/>", 1))
+	if err := StageReimsKextsToEFI(efiRoot, prebuilt); err != nil {
+		t.Fatal(err)
+	}
+	if got := readTestFile(t, config); got != updated {
+		t.Errorf("APFS-only staging did not restore the configuration: %s", got)
 	}
 }
 
@@ -635,6 +737,7 @@ func TestCleanupStack(t *testing.T) {
 func TestBuildGuestAssemblyScript(t *testing.T) {
 	script := BuildGuestAssemblyScript("http://10.0.2.2:5000/", "abc'def", BuildOptions{DiskSize: "95G"})
 	steps := []string{
+		"set -euo pipefail\nexport PYTHONDONTWRITEBYTECODE=1\n",
 		`bridge='http://10.0.2.2:5000'`, `auth='Authorization: Bearer abc'"'"'def'`, "target_gib=95",
 		"df -Pk", `$bridge/progress`, "fetch_checked hao-patcher",
 		"fetch_checked hao-runtime", "fetch_checked ipsw", "fetch_checked kdk", "fetch_checked opencore",
@@ -642,7 +745,14 @@ func TestBuildGuestAssemblyScript(t *testing.T) {
 		"fetch_checked tahoe-installer", `fetch psp_2.0.5 "$work/Universal-Binaries.dmg"`, "fetch_checked restore-ipsw",
 		`os.link(work / "Universal-Binaries.dmg", psp)`, `check("psp_2.0.5")`, "generic-26B131",
 		"pipeline/make-on-mac", "-mmacosx-version-min=26.0",
-		"--stage-kit --link-on-target", `--disk "$target" --confirm-disk "$target"`, "$bridge/upload-efi", "progress complete 100",
+		"codesign -s - -f", `"$fl" || fl_status=$?`, `[[ $fl_status == 137 ]]`,
+		"csr-active-config=03080000", "amfi_get_out_of_my_way=1", `[[ $fl_status == 2 ]]`,
+		"--stage-kit --link-on-target", `--disk "$target" --confirm-disk "$target"`,
+		`cp /usr/standalone/i386/apfs.efi "$oc/Drivers/apfs.efi"`,
+		"\nfi\nif sudo -n test -f \"$oc/Drivers/apfs.efi\"; then\n",
+		`"$python" -I -B - "$oc/config.plist"`, `driver.get("Path", "").lower() == "apfs.efi"`,
+		`dict(Path="apfs.efi", Enabled=True`,
+		`uefi["APFS"]["GlobalConnect"] = True`, "sudo -n tar", "$bridge/upload-efi", "progress complete 100",
 	}
 	for _, step := range steps {
 		_, rest, found := strings.Cut(script, step)

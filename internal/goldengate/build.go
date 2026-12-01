@@ -279,7 +279,7 @@ func BuildGuestAssemblyScript(guestBridgeURL, token string, opts BuildOptions, r
 		}
 	}
 	var script strings.Builder
-	script.WriteString("#!/bin/bash\nset -euo pipefail\n")
+	script.WriteString("#!/bin/bash\nset -euo pipefail\nexport PYTHONDONTWRITEBYTECODE=1\n")
 	fmt.Fprintf(&script, "bridge=%s\nauth=%s\ndonor_build=%s\npatcher_commit=%s\ntarget_gib=%d\n",
 		quote(strings.TrimRight(guestBridgeURL, "/")), quote("Authorization: Bearer "+token),
 		quote(DefaultDonorBuild), quote(haoPatcherCommit), diskSizeGiB(opts.DiskSize))
@@ -410,6 +410,12 @@ if [[ $fl_status != 2 ]]; then
     mkdir -p "$(dirname "$fl")"
     cc -O2 -arch x86_64 -mmacosx-version-min=26.0 -o "$fl" "$fl_source/fl.c"
     codesign -s - -f --entitlements "$fl_source/ent.plist" "$fl"
+    fl_status=0
+    "$fl" || fl_status=$?
+    if [[ $fl_status == 137 ]]; then
+        die "fl was killed by AMFI. The donor VM requires SIP filesystem protection disabled (csr-active-config=03080000) and amfi_get_out_of_my_way=1."
+    fi
+    [[ $fl_status == 2 ]] || die "the newly signed fl returned $fl_status (expected 2)"
     shasum -a 256 "$fl" > "$fl_row"
 fi
 "$python" -I -B pipeline/golden-run pipeline/assemblies/generic-26B131.json \
@@ -418,10 +424,36 @@ fi
 progress assemble 55 'Assembling the attached target disk'
 kit="$work/stage/share"
 local_disk_work="$work/assembly"
-sudo -n /bin/sh "$kit/assembly-source/golden-assemble.sh" "$kit" "$local_disk_work" \
+sudo -n /usr/bin/env PYTHONDONTWRITEBYTECODE=1 /bin/sh "$kit/assembly-source/golden-assemble.sh" "$kit" "$local_disk_work" \
     --disk "$target" --confirm-disk "$target" --no-cryptex-cache
 
 progress upload 90 'Uploading the boot EFI'
+oc="$local_disk_work/work/boot-efi/payload/EFI/OC"
+if [[ -f /usr/standalone/i386/apfs.efi ]] && sudo -n test ! -f "$oc/Drivers/apfs.efi"; then
+    sudo -n mkdir -p "$oc/Drivers"
+    sudo -n cp /usr/standalone/i386/apfs.efi "$oc/Drivers/apfs.efi"
+fi
+if sudo -n test -f "$oc/Drivers/apfs.efi"; then
+    sudo -n "$python" -I -B - "$oc/config.plist" <<'PY'
+import plistlib
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+config = plistlib.loads(path.read_bytes())
+uefi = config["UEFI"]
+drivers = uefi["Drivers"]
+for driver in drivers:
+    if driver.get("Path", "").lower() == "apfs.efi":
+        driver["Enabled"] = True
+        break
+else:
+    drivers.append(dict(Path="apfs.efi", Enabled=True, LoadEarly=False,
+                        Arguments="", Comment="APFS driver"))
+uefi["APFS"]["GlobalConnect"] = True
+path.write_bytes(plistlib.dumps(config, sort_keys=False))
+PY
+fi
 sudo -n tar -czf - -C "$local_disk_work/work/boot-efi/payload" EFI > "$work/EFI.tar.gz"
 curl -fsS -H "$auth" -H 'Content-Type: application/gzip' \
     --data-binary @"$work/EFI.tar.gz" "$bridge/upload-efi"

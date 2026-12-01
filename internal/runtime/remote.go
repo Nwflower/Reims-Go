@@ -1,16 +1,9 @@
 package runtime
 
-// Online install reads runtime packages from the Reims vGPU fork's GitHub
-// Releases. A runtime release is tagged
-// "runtime-<commit>" and carries:
-//
-//	reims-runtime-win-x64-<commit>.tar.zst
-//	reims-runtime-src-<commit>.tar.zst   (matching sources, spec §7)
-//	SHA256SUMS.txt
-//
-// A GitHub prerelease is the alpha channel (built automatically from upstream
-// by CI); a full release is stable (promoted by a person after a real-host
-// smoke test, spec §6). The client lists stable only unless alpha is asked for.
+// Online install reads runtime packages tagged "runtime-<commit>" from the
+// Reims vGPU fork's GitHub Releases (archive, matching source archive, and
+// SHA256SUMS.txt). GitHub prereleases map to the alpha channel; full releases
+// map to the stable channel.
 
 import (
 	"context"
@@ -46,14 +39,12 @@ var errRateLimited = errors.New("GitHub API rate limit reached")
 const (
 	ChannelStable = "stable"
 	ChannelAlpha  = "alpha"
-	// channelLegacyCandidate is what the alpha channel was called before
-	// 2026-11-28; configs and manifests written then still say it.
+	// channelLegacyCandidate is the legacy alias for alpha stored in older configs and manifests.
 	channelLegacyCandidate = "candidate"
 )
 
 // NormalizeChannel maps a stored or user-given channel name to ChannelStable
-// or ChannelAlpha. The pre-2026-11-28 name "candidate" means alpha; anything
-// else (including "") means stable.
+// or ChannelAlpha ("candidate" maps to alpha; empty or unknown maps to stable).
 func NormalizeChannel(s string) string {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case ChannelAlpha, channelLegacyCandidate:
@@ -313,13 +304,11 @@ func (s Source) listRemoteWeb(ctx context.Context, includeAlpha bool) ([]Remote,
 		}
 		commit := strings.TrimPrefix(tag, runtimeTagPrefix)
 		tagURL := fmt.Sprintf("%s/%s/releases/tag/%s", web, s.Repo, tag)
-		channel := ChannelStable
+		channel := ChannelAlpha
 		if tagHTML, err := s.fetchText(ctx, tagURL, "text/html"); err == nil {
-			if isAlphaRelease(rePrereleaseBadge.MatchString(tagHTML), e.Title) {
-				channel = ChannelAlpha
+			if !isAlphaRelease(rePrereleaseBadge.MatchString(tagHTML), e.Title) {
+				channel = ChannelStable
 			}
-		} else if isAlphaRelease(false, e.Title) {
-			channel = ChannelAlpha
 		}
 		if channel == ChannelAlpha && !includeAlpha {
 			continue
@@ -354,7 +343,7 @@ func (s Source) listRemoteWeb(ctx context.Context, includeAlpha bool) ([]Remote,
 		}
 		out = append(out, rem)
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].PublishedAt > out[j].PublishedAt })
+	sortRemotesNewestFirst(out)
 	return out, nil
 }
 

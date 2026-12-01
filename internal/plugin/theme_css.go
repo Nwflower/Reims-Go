@@ -23,7 +23,7 @@ var (
 
 // ValidateThemeCSSSafety rejects unbalanced braces, unclosed strings/comments,
 // CSS-escaped url()/image-set()/expression() bypasses, remote @import, and
-// external or unsafe data: URLs (§5.1, B5).
+// external or unsafe data: URLs.
 func ValidateThemeCSSSafety(css string) error {
 	return ValidateThemeCSSSafetyInDir(css, "")
 }
@@ -386,7 +386,7 @@ func validateCSSResourceURL(rawURL, rootDir string, isImport bool) error {
 }
 
 // ValidateCSSTokenValue checks a single CSS custom property or seed value to
-// ensure it cannot break out of a declaration, close @layer, or load external URLs (B5).
+// ensure it cannot break out of a declaration, close @layer, or load external URLs.
 func ValidateCSSTokenValue(val string) error {
 	if strings.ContainsAny(val, "\r\n\x00{};") || strings.HasSuffix(strings.TrimSpace(val), `\`) {
 		return fmt.Errorf("CSS token value %q contains forbidden characters", val)
@@ -404,7 +404,7 @@ func ValidateCSSTokenValue(val string) error {
 }
 
 // ValidateThemeContribution validates all theme manifest fields (tokens, seeds,
-// fonts, background, and stylesheet) so untrusted strings cannot inject CSS (B5).
+// fonts, background, and stylesheet) so untrusted strings cannot inject CSS.
 func ValidateThemeContribution(th ThemeContribution, rootDir string) error {
 	for k, v := range th.Tokens {
 		if !reTokenKey.MatchString(k) {

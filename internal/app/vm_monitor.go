@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/driver/reims"
+	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/vmstart"
@@ -49,7 +49,7 @@ func stopAllVMMonitors() {
 	vmMonitors.mu.Unlock()
 }
 
-func (a *App) startVMMonitor(name string, detail reims.VMDetail, startAt time.Time) {
+func (a *App) startVMMonitor(name string, detail driver.VMInfo, startAt time.Time) {
 	if detail.Directory == "" {
 		stopVMMonitor(name)
 		return
@@ -66,6 +66,18 @@ func (a *App) startVMMonitor(name string, detail reims.VMDetail, startAt time.Ti
 		cancel context.CancelFunc
 	}{id: myID, cancel: cancel}
 	vmMonitors.mu.Unlock()
+
+	if vmstart.ReadVMDisplay(detail.Directory).TargetDisplay != "" {
+		go func() {
+			positionCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			ticker := time.NewTicker(250 * time.Millisecond)
+			defer ticker.Stop()
+			a.positionVMDisplayOnStart(positionCtx, detail, ticker.C, func(ctx context.Context) (int, error) {
+				return a.displayVMPID(ctx, detail.Ref())
+			})
+		}()
+	}
 
 	go func() {
 		defer func() {
@@ -108,7 +120,7 @@ func (a *App) startVMMonitor(name string, detail reims.VMDetail, startAt time.Ti
 					a.emitPluginLogLine(name, "serial", line)
 					if key, msg := parseSerialMilestone(loc, line); msg != "" && !seenEvents[key] {
 						seenEvents[key] = true
-						a.emitLog(name, msg)
+						a.emitVMLog(name, msg)
 					}
 				}
 				for _, line := range qemu.read(qemuPath) {
@@ -120,14 +132,14 @@ func (a *App) startVMMonitor(name string, detail reims.VMDetail, startAt time.Ti
 						if key != "" {
 							seenEvents[key] = true
 						}
-						a.emitLog(name, msg)
+						a.emitVMLog(name, msg)
 					}
 				}
 			case <-hbTicker.C:
 				loc := a.locale()
 				pid, running := a.currentVMPID(ctx, name)
 				if !running {
-					a.emitLog(name, i18n.T(loc, "monitor.exited"))
+					a.emitVMLog(name, i18n.T(loc, "monitor.exited"))
 					return
 				}
 				now := time.Now()
@@ -154,7 +166,7 @@ func (a *App) startVMMonitor(name string, detail reims.VMDetail, startAt time.Ti
 				}
 
 				elapsed := time.Since(startAt)
-				inEarlyOrInstall := detail.HasInstaller || elapsed < 15*time.Minute
+				inEarlyOrInstall := vmInfoBool(detail, "has_installer") || elapsed < 15*time.Minute
 				if !inEarlyOrInstall {
 					continue
 				}
@@ -167,11 +179,11 @@ func (a *App) startVMMonitor(name string, detail reims.VMDetail, startAt time.Ti
 				}
 
 				if msg := formatBootHeartbeat(loc, elapsed, diskNow, diskDelta, cpuPct); msg != "" {
-					a.emitLog(name, msg)
+					a.emitVMLog(name, msg)
 				}
 				if idleStreak >= 3 && !stallWarned {
 					stallWarned = true
-					a.emitLog(name, i18n.T(loc, "monitor.stall_warn"))
+					a.emitVMLog(name, i18n.T(loc, "monitor.stall_warn"))
 				}
 			}
 		}
@@ -337,7 +349,7 @@ func fileSizeBytes(path string) int64 {
 	return info.Size()
 }
 
-func (a *App) emitStartSummary(name string, detail reims.VMDetail, rep host.Report, qmpAddr string) {
+func (a *App) emitStartSummary(name string, detail driver.VMInfo, rep host.Report, qmpAddr string) {
 	a.mu.Lock()
 	rawLoc := a.cfg.Locale
 	rtCommit := a.cfg.ActiveRuntime
@@ -348,7 +360,7 @@ func (a *App) emitStartSummary(name string, detail reims.VMDetail, rep host.Repo
 		rtCommit = "auto"
 	}
 	irqMode := "default"
-	lowExtra := strings.ToLower(detail.ExtraArgs)
+	lowExtra := strings.ToLower(vmInfoString(detail, "extra_args"))
 	switch {
 	case strings.Contains(lowExtra, "kernel-irqchip=off"):
 		irqMode = "off"
@@ -360,13 +372,13 @@ func (a *App) emitStartSummary(name string, detail reims.VMDetail, rep host.Repo
 	if qmpAddr != "" {
 		coldStr = i18n.T(loc, "monitor.start.on")
 	}
-	a.emitLog(name, i18n.M(loc, "monitor.start.summary", i18n.Vars{
+	a.emitVMLog(name, i18n.M(loc, "monitor.start.summary", i18n.Vars{
 		"rt":    rtCommit,
 		"cpus":  detail.CPUs,
 		"mem":   detail.Memory,
 		"avail": rep.CommitAvailGB,
-		"gfx":   detail.Graphics,
-		"disk":  strings.ToUpper(detail.DiskController),
+		"gfx":   vmInfoString(detail, "graphics"),
+		"disk":  strings.ToUpper(vmInfoString(detail, "disk_controller")),
 		"irq":   irqMode,
 		"pin":   pinStr,
 		"cold":  coldStr,

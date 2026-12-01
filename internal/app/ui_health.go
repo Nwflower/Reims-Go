@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/driver/reims"
+	"github.com/Nwflower/reims-go/internal/host"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
@@ -82,7 +82,7 @@ func (a *App) startUIHealthWatchdog(ctx context.Context) {
 		if len(parts) == 0 {
 			return
 		}
-		msg := reims.RedactText(strings.Join(parts, " | "))
+		msg := host.RedactText(strings.Join(parts, " | "))
 		a.emitLog("ui", "Frontend error: "+msg)
 		a.appendUICrashLog(msg)
 	})
@@ -177,6 +177,11 @@ func (a *App) probeUIHealth(ctx context.Context, reason string) {
 }
 
 func (a *App) appendUICrashLog(msg string) {
+	// The message already went to the log panel; the file copy waits until a
+	// data folder is chosen and writable (internal/dataroot).
+	if !a.dataRootUsable() {
+		return
+	}
 	a.mu.Lock()
 	root := ""
 	if a.cfg != nil {

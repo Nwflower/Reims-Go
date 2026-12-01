@@ -8,6 +8,9 @@ import (
 )
 
 func TestSSHHostAlias(t *testing.T) {
+	if sshHostAliasForDriver("test.driver.linux", "dev") == sshHostAliasForDriver("", "dev") {
+		t.Fatal("same-name drivers share an SSH alias")
+	}
 	if got := sshHostAlias("macos-tahoe"); got != "reims-macos-tahoe" {
 		t.Fatalf("alias = %q", got)
 	}

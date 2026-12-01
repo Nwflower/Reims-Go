@@ -7,9 +7,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
-	"github.com/Nwflower/reims-go/internal/installer"
+	"github.com/Nwflower/reims-go/internal/macos/installer"
 )
+
+func shellSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
 
 const (
 	ToolsVolumeName = "REIMSTOOLS"
@@ -19,16 +24,15 @@ const (
 //go:embed file_sync.sh
 var guestFileSync string
 
-// BuildToolsDiskImage creates a small read-only HFS+ disk image ("REIMSTOOLS")
-// containing the per-VM Bearer token config, Guest Tools POSIX agent script
-// (text + PNG image clipboard with long-poll, WebDAV live mount with fallback
-// sync, and caffeinate prevent-sleep daemon), plus install/uninstall/pmset scripts.
+// BuildToolsDiskImage creates a read-only HFS+ disk image ("REIMSTOOLS")
+// containing the per-VM Bearer token config, the POSIX guest agent script, and
+// install/uninstall/pmset helper scripts.
 func BuildToolsDiskImage(outPath string, cfg VMConfig) error {
 	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
 		return err
 	}
-	confBytes := []byte(fmt.Sprintf("REIMS_HOST_URL=\"http://10.0.2.2:%d\"\nREIMS_HOST_PORT=\"%d\"\nREIMS_TOKEN=\"%s\"\nREIMS_VM=\"%s\"\n",
-		cfg.Port, cfg.Port, cfg.Token, cfg.VMName))
+	confBytes := []byte(fmt.Sprintf("REIMS_HOST_URL='http://10.0.2.2:%d'\nREIMS_HOST_PORT='%d'\nREIMS_TOKEN=%s\nREIMS_VM=%s\n",
+		cfg.Port, cfg.Port, shellSingleQuote(cfg.Token), shellSingleQuote(cfg.VMName)))
 	agentBytes := GuestAgentScript()
 	installBytes := GuestInstallScript()
 	uninstallBytes := GuestUninstallScript()
@@ -37,7 +41,7 @@ func BuildToolsDiskImage(outPath string, cfg VMConfig) error {
 	files := []installer.HFSFile{
 		{
 			Name: "config",
-			Mode: 0o100644,
+			Mode: 0o100600,
 			Size: int64(len(confBytes)),
 			Open: func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(confBytes)), nil },
 		},
@@ -69,15 +73,12 @@ func BuildToolsDiskImage(outPath string, cfg VMConfig) error {
 	return installer.BuildHFSPlusDiskImage(outPath, ToolsVolumeName, files)
 }
 
-// GuestAgentScript returns the Guest Tools stock-macOS POSIX shell daemon
-// (no Xcode or Python required):
-//   - Two-way UTF-8 text + PNG screenshot clipboard with server long-polling
-//   - Zero-duplication WebDAV shared folder mount (~/Desktop/ReimsShare) with automatic sync fallback
-//   - Host-controlled read-only Windows fixed-drive mounts with automatic unmount
-//   - Live host-controlled prevent-sleep guard via `caffeinate -dims` (no sudo required)
+// GuestAgentScript returns the stock-macOS POSIX shell daemon handling
+// clipboard sync, WebDAV and fallback folder shares, read-only host drive
+// mounts, and caffeinate prevent-sleep.
 func GuestAgentScript() []byte {
 	return []byte(`#!/bin/sh
-# Reims Guest Tools: clipboard, WebDAV share, read-only Windows drives, prevent-sleep.
+# Reims Guest Tools agent: clipboard, WebDAV shares, read-only Windows drives, prevent-sleep.
 set -u
 
 # Force UTF-8 for macOS pbpaste/pbcopy under launchd (otherwise Simplified
@@ -92,6 +93,9 @@ CONF="$APP_DIR/config"
 SHARE_SYNC="$HOME/ReimsShare"
 SHARE_MOUNT="$HOME/ReimsShareMount"
 DRIVE_MOUNT_ROOT="$HOME/ReimsWindowsDrives"
+FOLDER_MOUNT_ROOT="$HOME/ReimsSharedFolders"
+FOLDER_MODE_DIR="$APP_DIR/folder_modes"
+FOLDER_DESKTOP_LINK="$HOME/Desktop/ReimsSharedFolders"
 DESKTOP_LINK="$HOME/Desktop/ReimsShare"
 TMP_DIR="$APP_DIR/tmp"
 INJECT_LOCK="$TMP_DIR/injecting"
@@ -100,8 +104,15 @@ rm -f "$INJECT_LOCK" 2>/dev/null || true
 
 CAFFEINATE_PID=""
 TEXT_INPUT_PID=""
+keymap_active="false"
+keymap_applied="false"
+` + guestKeymapCarrier + `
 
 cleanup() {
+    if [ "$keymap_applied" = "true" ]; then
+        apply_hidutil_carrier disable
+        report_status 1
+    fi
     if [ -n "$CAFFEINATE_PID" ]; then
         kill "$CAFFEINATE_PID" 2>/dev/null || true
     fi
@@ -110,10 +121,14 @@ cleanup() {
     fi
     rm -f "$INJECT_LOCK" 2>/dev/null || true
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 0' INT TERM
+
+` + guestIdentityHelpers + `
 
 load_conf() {
-    if [ -f "/Volumes/REIMSTOOLS/config" ]; then
+    if [ -f "/Volumes/REIMSTOOLS/config" ] &&
+        { [ ! -f "$CONF" ] || same_guest_identity "$CONF" "/Volumes/REIMSTOOLS/config"; }; then
         cp "/Volumes/REIMSTOOLS/config" "$CONF" 2>/dev/null || true
         chmod 600 "$CONF" 2>/dev/null || true
     fi
@@ -129,19 +144,7 @@ REIMS_TOKEN=""
 REIMS_VM=""
 load_conf
 
-urlencode() {
-    LC_ALL=C awk 'BEGIN {
-        for (i = 0; i < 256; i++) ord[sprintf("%c", i)] = i
-        s = ARGV[1]
-        out = ""
-        for (i = 1; i <= length(s); i++) {
-            c = substr(s, i, 1)
-            if (c ~ /[A-Za-z0-9._~\/-]/) out = out c
-            else out = out sprintf("%%%02X", ord[c])
-        }
-        printf "%s", out
-    }' "$1"
-}
+` + guestURLencode + `
 
 hash_file() {
     shasum -a 256 "$1" 2>/dev/null | awk '{print $1}'
@@ -164,20 +167,16 @@ update_desktop_link() {
     ln -s "$target" "$DESKTOP_LINK" 2>/dev/null || true
 }
 
-is_webdav_mounted() {
-    mount 2>/dev/null | grep -F "on $SHARE_MOUNT (" >/dev/null 2>&1
-}
-
 mount_mode="sync"
 
 ensure_webdav_mount() {
     [ -n "$REIMS_HOST_URL" ] && [ -n "$REIMS_TOKEN" ] && [ -n "$REIMS_VM" ] || return 0
-    if is_webdav_mounted; then
+    if is_reims_dav_mounted "$SHARE_MOUNT" "/dav/$(urlencode "$REIMS_VM")/"; then
         mount_mode="webdav"
         update_desktop_link "$SHARE_MOUNT"
         return 0
     fi
-    if ! command -v mount_webdav >/dev/null 2>&1; then
+    if is_drive_mounted "$SHARE_MOUNT" || ! command -v mount_webdav >/dev/null 2>&1; then
         mount_mode="sync"
         update_desktop_link "$SHARE_SYNC"
         return 0
@@ -185,7 +184,7 @@ ensure_webdav_mount() {
     host_addr=${REIMS_HOST_URL#http://}
     host_addr=${host_addr#https://}
     host_addr=${host_addr%/}
-    dav_url="http://reims:${REIMS_TOKEN}@${host_addr}/dav/${REIMS_VM}/"
+    dav_url="http://reims:${REIMS_TOKEN}@${host_addr}/dav/$(urlencode "$REIMS_VM")/"
     mkdir -p "$SHARE_MOUNT"
     if mount_webdav -v "ReimsShare" "$dav_url" "$SHARE_MOUNT" >/dev/null 2>&1 || \
        mount_webdav "$dav_url" "$SHARE_MOUNT" >/dev/null 2>&1; then
@@ -201,43 +200,62 @@ sleep_active="false"
 drive_mount_failures=""
 previous_desired_drives=""
 
-` + guestDriveCleanup + `
+` + folderMountHelpers + `
+
+mount_authenticated_webdav() (
+    token_length=$(LC_ALL=C printf '%s' "$REIMS_TOKEN" | wc -c | tr -d '[:space:]')
+    if [ "$token_length" -eq 0 ] || [ "$token_length" -gt 255 ]; then
+        printf 'Invalid WebDAV credential length\n' >&2
+        return 1
+    fi
+    # Use the credential descriptor accepted by Apple's WebDAV NetFS helper.
+    # Each field has a 32-bit big-endian length: user, password, proxy
+    # user, proxy password, then TLS properties. The descriptor must be seekable;
+    # opening fd 3 read-only and writing via fd 4 keeps fd 3 positioned at offset 0.
+    auth_file=$(mktemp "$TMP_DIR/webdav-auth.XXXXXX") || return 1
+    trap 'rm -f "$auth_file"' EXIT
+    {
+        rm -f "$auth_file" || return 1
+        printf '\000\000\000\005reims' >&4 || return 1
+        printf '\000\000\000%b%s' "\\0$(printf '%03o' "$token_length")" "$REIMS_TOKEN" >&4 || return 1
+        printf '\000\000\000\000\000\000\000\000\000\000\000\000' >&4 || return 1
+        exec 4>&-
+        exec mount_webdav -a 3 -S "$@"
+    } 3<"$auth_file" 4>"$auth_file"
+)
 
 mount_drive_readonly() (
     drive="$1"
     target="$2"
+    if [ -z "$REIMS_VM" ]; then
+        printf 'Missing VM name for WebDAV drive mount\n' >&2
+        return 1
+    fi
+    if [ -L "$DRIVE_MOUNT_ROOT" ]; then
+        printf 'Drive mount root is a symbolic link: %s\n' "$DRIVE_MOUNT_ROOT" >&2
+        return 1
+    fi
     if [ -L "$target" ]; then
         printf 'Mount point is a symbolic link: %s\n' "$target" >&2
         return 1
     fi
     mkdir -p "$target" || return 1
-    token_length=${#REIMS_TOKEN}
-    if [ "$token_length" -eq 0 ] || [ "$token_length" -gt 255 ]; then
-        printf 'Invalid WebDAV credential length\n' >&2
-        return 1
-    fi
     dav_url="${REIMS_HOST_URL%/}/dav/$(urlencode "$REIMS_VM")/drives/$drive/"
-
-    # Use the credential descriptor accepted by Apple's WebDAV NetFS helper.
-    # Each field has a 32-bit big-endian length: user, password, proxy
-    # user, proxy password, then TLS properties. The descriptor must be seekable.
-    auth_file=$(mktemp "$TMP_DIR/drive-auth.XXXXXX") || return 1
-    trap 'rm -f "$auth_file"' EXIT
-    {
-        rm -f "$auth_file" || return 1
-        printf '\000\000\000\005reims' >&3 || return 1
-        printf '\000\000\000%b%s' "\\0$(printf '%03o' "$token_length")" "$REIMS_TOKEN" >&3 || return 1
-        printf '\000\000\000\000\000\000\000\000\000\000\000\000' >&3 || return 1
-        exec mount_webdav -a 3 -S -o rdonly -v "Windows $drive" "$dav_url" "$target"
-    } 3<>"$auth_file"
+    mount_authenticated_webdav -o rdonly -v "Windows $drive" "$dav_url" "$target"
 )
 
 mount_drive() {
     letter="$1"
     mount_point="$DRIVE_MOUNT_ROOT/$letter"
     case "$(drive_mount_type "$mount_point")" in
-        webdav) ;;
+        webdav)
+            is_reims_dav_mounted "$mount_point" "/dav/$(urlencode "$REIMS_VM")/drives/$letter/" || return 0
+            ;;
         "")
+            if [ -d "$mount_point" ] && [ ! -L "$mount_point" ]; then
+                drive_contents=$(ls -A "$mount_point") || return 0
+                [ -z "$drive_contents" ] || return 0
+            fi
             mount_output=$(mount_drive_readonly "$letter" "$mount_point" 2>&1) || {
                 mount_status=$?
                 case "$drive_mount_failures" in
@@ -277,11 +295,118 @@ sync_drive_mounts() {
     done
 }
 
+mount_shared_folder() {
+    folder_point="$FOLDER_MOUNT_ROOT/$1"
+    folder_state="$FOLDER_MODE_DIR/$1"
+    [ ! -L "$FOLDER_MOUNT_ROOT" ] && [ ! -L "$folder_point" ] || return 0
+    folder_mode=$(cat "$folder_state" 2>/dev/null || true)
+    folder_keep=""
+    case "$folder_mode" in *'|keep') folder_keep='|keep' ;; esac
+    folder_route="/dav-folders/$(urlencode "$REIMS_VM")/$1/"
+    if is_drive_mounted "$folder_point"; then
+        is_reims_dav_mounted "$folder_point" "$folder_route" || return 0
+        [ "$folder_mode" = "$2|$3$folder_keep" ] && return 0
+        unmount_shared_folder "$folder_point" || return 0
+    elif [ -d "$folder_point" ] && [ ! -f "$folder_state" ]; then
+        folder_keep='|keep'
+    fi
+    if [ -d "$folder_point" ]; then
+        folder_contents=$(ls -A "$folder_point") || return 0
+        [ -z "$folder_contents" ] || return 0
+    fi
+    command -v mount_webdav >/dev/null 2>&1 || return 0
+    folder_url="${REIMS_HOST_URL%/}$folder_route"
+    mkdir -p "$FOLDER_MODE_DIR" || return 0
+    if [ ! -d "$FOLDER_MOUNT_ROOT" ]; then
+        mkdir "$FOLDER_MOUNT_ROOT" || return 0
+        : > "$FOLDER_MODE_DIR/.mount_root" || return 0
+    fi
+    folder_created=0
+    if [ ! -d "$folder_point" ]; then
+        mkdir "$folder_point" || return 0
+        folder_created=1
+    fi
+    if {
+        if [ "$2" = ro ]; then
+            mount_authenticated_webdav -o rdonly -v "$4" "$folder_url" "$folder_point"
+        else
+            mount_authenticated_webdav -v "$4" "$folder_url" "$folder_point"
+        fi
+    } >/dev/null 2>&1; then
+        printf '%s|%s%s\n' "$2" "$3" "$folder_keep" > "$folder_state"
+    elif [ "$folder_created" = 1 ]; then
+        rmdir "$folder_point" 2>/dev/null || true
+    fi
+}
+
+sync_folder_mounts() {
+    [ ! -L "$FOLDER_MOUNT_ROOT" ] || return 0
+    if [ "$1" = 0 ] && ! has_folder_mounts && ! owns_folder_link; then
+        for folder_state in "$FOLDER_MODE_DIR"/*; do
+            [ ! -f "$folder_state" ] || break
+        done
+        [ -f "$folder_state" ] || return 0
+    fi
+    folders_response=$(curl -sS --max-time 8 -H "Authorization: Bearer $REIMS_TOKEN" \
+        -w '\n%{http_code}' "$REIMS_HOST_URL/v1/folders") || return 0
+    folders_newline='
+'
+    [ "${folders_response##*"$folders_newline"}" = 200 ] || return 0
+    folders_desired=""
+    while IFS='|' read -r id mode gen name; do
+        case "$id" in
+            ""|[!a-z0-9]*|*[!a-z0-9_-]*) continue ;;
+        esac
+        case "$mode" in
+            ro|rw) ;;
+            *) continue ;;
+        esac
+        folders_desired="$folders_desired $id"
+        mount_shared_folder "$id" "$mode" "$gen" "$name"
+    done <<EOF
+${folders_response%"$folders_newline"*}
+EOF
+    for folder_point in "$FOLDER_MOUNT_ROOT"/*; do
+        [ -d "$folder_point" ] && [ ! -L "$folder_point" ] || continue
+        folder_id=${folder_point##*/}
+        case " $folders_desired " in
+            *" $folder_id "*) ;;
+            *)
+                if owns_folder_mount_point "$folder_point" && unmount_folder_point "$folder_point"; then
+                    rm -f "$FOLDER_MODE_DIR/$folder_id"
+                fi
+                ;;
+        esac
+    done
+    for folder_state in "$FOLDER_MODE_DIR"/*; do
+        [ -f "$folder_state" ] || continue
+        folder_id=${folder_state##*/}
+        case " $folders_desired " in
+            *" $folder_id "*) ;;
+            *)
+                if ! is_drive_mounted "$FOLDER_MOUNT_ROOT/$folder_id"; then
+                    rm -f "$folder_state"
+                fi
+                ;;
+        esac
+    done
+    if has_folder_mounts; then
+        if [ ! -e "$FOLDER_DESKTOP_LINK" ] && [ ! -L "$FOLDER_DESKTOP_LINK" ]; then
+            ln -s "$FOLDER_MOUNT_ROOT" "$FOLDER_DESKTOP_LINK" 2>/dev/null || true
+        fi
+    elif owns_folder_link; then
+        rm -f "$FOLDER_DESKTOP_LINK"
+    fi
+}
+
 apply_host_config() {
     [ -n "$REIMS_HOST_URL" ] && [ -n "$REIMS_TOKEN" ] || return 0
     cfg_json=$(curl -fsS -m 3 -H "Authorization: Bearer $REIMS_TOKEN" "$REIMS_HOST_URL/v1/config" 2>/dev/null || true)
     [ -n "$cfg_json" ] || return 0
     sync_drive_mounts "$cfg_json"
+    folders_count=$(printf '%s\n' "$cfg_json" | sed -n 's/.*"shared_folders_count"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p')
+    sync_folder_mounts "${folders_count:-0}"
+    sync_keymap_carrier "$cfg_json"
     if printf '%s' "$cfg_json" | grep -q '"clipboard_enabled"[[:space:]]*:[[:space:]]*false'; then
         clip_enabled="0"
     else
@@ -310,10 +435,10 @@ apply_host_config() {
 
 report_status() {
     [ -n "$REIMS_HOST_URL" ] && [ -n "$REIMS_TOKEN" ] || return 0
-    curl -fsS -m 3 -X POST \
+    curl -fsS -m "${1:-3}" -X POST \
         -H "Authorization: Bearer $REIMS_TOKEN" \
         -H "Content-Type: application/json" \
-        -d "{\"mount_mode\":\"$mount_mode\",\"sleep_active\":$sleep_active,\"agent_version\":7}" \
+        -d "{\"mount_mode\":\"$mount_mode\",\"sleep_active\":$sleep_active,\"agent_version\":10,\"keymap_active\":$keymap_active}" \
         "$REIMS_HOST_URL/v1/status" >/dev/null 2>&1 || true
 }
 
@@ -479,7 +604,7 @@ sync_clipboard() {
             fi
             ;;
         503)
-            # Feature disabled on host: back off instead of busy-looping osascript + curl (M11).
+            # Feature disabled on host: back off instead of busy-looping osascript + curl.
             sleep 5
             ;;
         000)
@@ -562,10 +687,33 @@ APP_DIR="$HOME/Library/Application Support/ReimsGuestTools"
 PLIST="$HOME/Library/LaunchAgents/com.reimsgo.guest-tools.plist"
 SHARE_SYNC="$HOME/ReimsShare"
 SHARE_MOUNT="$HOME/ReimsShareMount"
+DRIVE_MOUNT_ROOT="$HOME/ReimsWindowsDrives"
+FOLDER_MOUNT_ROOT="$HOME/ReimsSharedFolders"
+FOLDER_MODE_DIR="$APP_DIR/folder_modes"
+FOLDER_DESKTOP_LINK="$HOME/Desktop/ReimsSharedFolders"
+DESKTOP_LINK="$HOME/Desktop/ReimsShare"
+` + guestIdentityHelpers + guestURLencode + folderMountHelpers + shareUnmountScript + `
 
 if [ ! -f "$SRC/config" ] || [ ! -f "$SRC/guest-tools.sh" ]; then
     echo "REIMSTOOLS volume not found at $SRC" >&2
     exit 1
+fi
+
+uid=$(id -u)
+if [ -f "$APP_DIR/config" ] && ! same_guest_identity "$APP_DIR/config" "$SRC/config"; then
+    . "$APP_DIR/config"
+    launchctl bootout "gui/$uid" "$PLIST" 2>/dev/null || launchctl unload "$PLIST" 2>/dev/null || true
+    if ! unmount_reims_shares; then
+        echo "Reims Guest Tools shares are busy. Close Finder windows or apps using the shares and retry installing." >&2
+        exit 1
+    fi
+    if owns_folder_link; then
+        rm -f "$FOLDER_DESKTOP_LINK"
+    fi
+    if [ -L "$DESKTOP_LINK" ] && [ "$(readlink "$DESKTOP_LINK")" = "$SHARE_MOUNT" ]; then
+        rm -f "$DESKTOP_LINK"
+    fi
+    rm -f "$FOLDER_MODE_DIR"/* "$FOLDER_MODE_DIR/.mount_root"
 fi
 
 mkdir -p "$APP_DIR" "$HOME/Library/LaunchAgents" "$SHARE_SYNC" "$SHARE_MOUNT"
@@ -575,7 +723,6 @@ chmod 600 "$APP_DIR/config"
 chmod 755 "$APP_DIR/guest-tools.sh"
 [ -e "$HOME/Desktop/ReimsShare" ] || ln -s "$SHARE_SYNC" "$HOME/Desktop/ReimsShare" 2>/dev/null || true
 
-uid=$(id -u)
 cf_enc="0x$(printf '%X' "$uid"):0x08000100:0x08000100"
 
 cat >"$PLIST" <<EOF
@@ -632,24 +779,190 @@ func GuestUninstallScript() []byte {
 	return []byte(`#!/bin/sh
 set -e
 APP_DIR="$HOME/Library/Application Support/ReimsGuestTools"
+CONF="$APP_DIR/config"
 PLIST="$HOME/Library/LaunchAgents/com.reimsgo.guest-tools.plist"
 SHARE_MOUNT="$HOME/ReimsShareMount"
 DRIVE_MOUNT_ROOT="$HOME/ReimsWindowsDrives"
+FOLDER_MOUNT_ROOT="$HOME/ReimsSharedFolders"
+FOLDER_MODE_DIR="$APP_DIR/folder_modes"
+FOLDER_DESKTOP_LINK="$HOME/Desktop/ReimsSharedFolders"
+[ ! -f "$CONF" ] || . "$CONF"
+` + guestURLencode + folderMountHelpers + shareUnmountScript + `
 uid=$(id -u)
 launchctl bootout "gui/$uid" "$PLIST" 2>/dev/null || launchctl unload "$PLIST" 2>/dev/null || true
-umount "$SHARE_MOUNT" 2>/dev/null || true
-` + guestDriveCleanup + `
-unmount_unused_drives ""
+` + guestKeymapCarrier + `
+apply_hidutil_carrier disable
+if ! unmount_reims_shares; then
+    echo "Reims Guest Tools shares are busy. Close files using the shares and retry uninstalling." >&2
+    exit 1
+fi
+if owns_folder_link; then
+    rm -f "$FOLDER_DESKTOP_LINK"
+fi
 rm -f "$PLIST"
 rm -rf "$APP_DIR"
 echo "Reims Guest Tools uninstalled. Your ~/ReimsShare files were kept."
 `)
 }
 
-const guestDriveCleanup = `
+const guestIdentityHelpers = `
+same_guest_identity() (
+    unset REIMS_VM REIMS_TOKEN
+    . "$1"
+    old_vm=${REIMS_VM:-}
+    old_token=${REIMS_TOKEN:-}
+    unset REIMS_VM REIMS_TOKEN
+    . "$2"
+    [ "$old_vm" = "${REIMS_VM:-}" ] && [ "$old_token" = "${REIMS_TOKEN:-}" ]
+)
+`
+
+const shareUnmountScript = `
+unmount_reims_shares() (
+    unmount_failed=0
+    vm_route="/dav/$(urlencode "${REIMS_VM:-}")"
+    if is_reims_dav_mounted "$SHARE_MOUNT" "$vm_route/"; then
+        unmount_shared_folder "$SHARE_MOUNT" || unmount_failed=1
+    fi
+    for mount_point in "$DRIVE_MOUNT_ROOT"/*; do
+        [ -d "$mount_point" ] && [ ! -L "$mount_point" ] || continue
+        letter=${mount_point##*/}
+        if is_reims_dav_mounted "$mount_point" "$vm_route/drives/$letter/"; then
+            if ! unmount_shared_folder "$mount_point"; then
+                unmount_failed=1
+                continue
+            fi
+        fi
+        link="$HOME/Desktop/Windows $letter"
+        if [ -L "$link" ] && [ "$(readlink "$link")" = "$mount_point" ]; then
+            rm -f "$link"
+        fi
+        if ! is_drive_mounted "$mount_point"; then
+            rmdir "$mount_point" 2>/dev/null || true
+        fi
+    done
+    if [ ! -L "$FOLDER_MOUNT_ROOT" ]; then
+        for folder_point in "$FOLDER_MOUNT_ROOT"/*; do
+            [ -d "$folder_point" ] && [ ! -L "$folder_point" ] || continue
+            owns_folder_mount_point "$folder_point" || continue
+            unmount_folder_point "$folder_point" || unmount_failed=1
+        done
+        if [ -f "$FOLDER_MODE_DIR/.mount_root" ]; then
+            rmdir "$FOLDER_MOUNT_ROOT" 2>/dev/null || true
+        fi
+    fi
+    [ "$unmount_failed" = 0 ]
+)
+`
+
+const guestURLencode = `
+urlencode() {
+    LC_ALL=C awk 'BEGIN {
+        for (i = 0; i < 256; i++) ord[sprintf("%c", i)] = i
+        s = ARGV[1]
+        out = ""
+        for (i = 1; i <= length(s); i++) {
+            c = substr(s, i, 1)
+            if (c ~ /[A-Za-z0-9._~\/-]/) out = out c
+            else out = out sprintf("%%%02X", ord[c])
+        }
+        printf "%s", out
+    }' "$1"
+}
+`
+
+const guestKeymapCarrier = `
+apply_hidutil_carrier() {
+    keymap_active="false"
+    mappings=$(/usr/bin/hidutil property --get UserKeyMapping 2>/dev/null) || return 0
+    [ -n "$mappings" ] || return 0
+    plan=$(printf '%s\n' "$mappings" | LC_ALL=C awk -v mode="$1" '
+        function number(value,    i, n, digit) {
+            if (value ~ /^[0-9]+$/) return value + 0
+            if (value !~ /^0[xX][0-9a-fA-F]+$/) { invalid = 1; return 0 }
+            for (i = 3; i <= length(value); i++) {
+                digit = index("0123456789abcdef", tolower(substr(value, i, 1))) - 1
+                n = 16 * n + digit
+            }
+            return n
+        }
+        function append(src, dst) {
+            if (entries != "") entries = entries ","
+            entries = entries sprintf("{\"HIDKeyboardModifierMappingSrc\":%.0f,\"HIDKeyboardModifierMappingDst\":%.0f}", src, dst)
+        }
+        BEGIN {
+            carrier["30064771183"] = 30064771298
+            carrier["30064771184"] = 30064771299
+            carrier["30064771185"] = 30064771303
+            carrier["30064771187"] = 30064771302
+            RS = "}"
+        }
+        {
+            n = split($0, fields, /[[:space:]=;{}(),]+/)
+            have_src = have_dst = 0
+            for (i = 1; i <= n; i++) {
+                if (fields[i] == "HIDKeyboardModifierMappingSrc") {
+                    src = number(fields[++i])
+                    have_src++
+                } else if (fields[i] == "HIDKeyboardModifierMappingDst") {
+                    dst = number(fields[++i])
+                    have_dst++
+                } else if (fields[i] != "" && fields[i] != "null" && fields[i] != "UserKeyMapping") {
+                    invalid = 1
+                }
+            }
+            if (!have_src && !have_dst) next
+            if (have_src != 1 || have_dst != 1) { invalid = 1; next }
+            id = sprintf("%.0f", src)
+            if (id in carrier) {
+                found++
+                if (!seen[id]++ && dst == carrier[id]) correct++
+            } else {
+                append(src, dst)
+            }
+        }
+        END {
+            if (invalid) exit 1
+            if ((mode == "disable" && !found) || (mode == "enable" && found == 4 && correct == 4)) {
+                print "unchanged"
+                exit
+            }
+            if (mode == "enable") {
+                for (src in carrier) append(src, carrier[src])
+            }
+            printf "{\"UserKeyMapping\":[%s]}\n", entries
+        }
+    ') || return 0
+    if [ "$plan" != "unchanged" ]; then
+        /usr/bin/hidutil property --set "$plan" >/dev/null 2>&1 || return 0
+    fi
+    if [ "$1" = "enable" ]; then
+        keymap_active="true"
+    else
+        keymap_carrier_clean="1"
+    fi
+    keymap_applied="$keymap_active"
+}
+
+sync_keymap_carrier() {
+    if printf '%s' "$1" | grep -q '"keymap_carrier_enabled"[[:space:]]*:[[:space:]]*true'; then
+        keymap_carrier_clean="0"
+        apply_hidutil_carrier enable
+    elif [ "${keymap_carrier_clean:-0}" != "1" ]; then
+        apply_hidutil_carrier disable
+    fi
+}
+`
+
+const folderMountHelpers = `
+is_drive_mounted() {
+    mount 2>/dev/null | grep -F "on $1 (" >/dev/null 2>&1
+}
+
 drive_mount_type() {
     [ ! -L "$1" ] || return 0
-    mount 2>/dev/null | awk -v target=" on $1 (" '
+    mount 2>/dev/null | REIMS_MOUNT_TARGET=" on $1 (" awk '
+        BEGIN { target = ENVIRON["REIMS_MOUNT_TARGET"] }
         pos = index($0, target) {
             split(substr($0, pos + length(target)), options, /[,)]/)
             print options[1]
@@ -665,7 +978,10 @@ unmount_unused_drives() {
         case "$drive_letter" in [A-Z]) ;; *) continue ;; esac
         case " $1 " in *" $drive_letter "*) continue ;; esac
         case "$(drive_mount_type "$drive_path")" in
-            webdav) umount "$drive_path" >/dev/null 2>&1 || continue ;;
+            webdav)
+                is_reims_dav_mounted "$drive_path" "/dav/$(urlencode "$REIMS_VM")/drives/$drive_letter/" || continue
+                unmount_shared_folder "$drive_path" || continue
+                ;;
             "") ;;
             *) continue ;;
         esac
@@ -675,6 +991,62 @@ unmount_unused_drives() {
         fi
         rmdir "$drive_path" 2>/dev/null || true
     done
+}
+
+is_reims_dav_mounted() {
+    [ -n "${REIMS_VM:-}" ] && [ -n "${REIMS_HOST_URL:-}" ] || return 1
+    mount_host=${REIMS_HOST_URL#http://}
+    mount_host=${mount_host#https://}
+    mount 2>/dev/null | awk -v target=" on $1 (" -v expected="${mount_host%/}${2%/}" '
+        match($0, /^https?:\/\//) && (pos = index($0, target)) {
+            split(substr($0, pos + length(target)), options, /[,)]/)
+            if (options[1] != "webdav") next
+            source = substr($0, RLENGTH + 1, pos - RLENGTH - 1)
+            slash = index(source, "/")
+            if (!slash) next
+            host = substr(source, 1, slash - 1)
+            sub(/^.*@/, "", host)
+            route = substr(source, slash)
+            sub(/\/$/, "", route)
+            if (host route == expected) found = 1
+        }
+        END { exit !found }
+    '
+}
+
+owns_folder_mount_point() {
+    if is_drive_mounted "$1"; then
+        is_reims_dav_mounted "$1" "/dav-folders/$(urlencode "${REIMS_VM:-}")/${1##*/}/"
+    else
+        [ -f "$FOLDER_MODE_DIR/${1##*/}" ]
+    fi
+}
+
+unmount_shared_folder() {
+    if is_drive_mounted "$1"; then
+        umount "$1" >/dev/null 2>&1 || true
+    fi
+    ! is_drive_mounted "$1"
+}
+
+unmount_folder_point() {
+    unmount_shared_folder "$1" || return 1
+    case "$(cat "$FOLDER_MODE_DIR/${1##*/}" 2>/dev/null || true)" in
+        *'|keep') ;;
+        *) rmdir "$1" 2>/dev/null || true ;;
+    esac
+}
+
+has_folder_mounts() {
+    for mounted_folder in "$FOLDER_MOUNT_ROOT"/*; do
+        [ -d "$mounted_folder" ] && [ ! -L "$mounted_folder" ] || continue
+        is_reims_dav_mounted "$mounted_folder" "/dav-folders/$(urlencode "${REIMS_VM:-}")/${mounted_folder##*/}/" && return 0
+    done
+    return 1
+}
+
+owns_folder_link() {
+    [ -L "$FOLDER_DESKTOP_LINK" ] && [ "$(readlink "$FOLDER_DESKTOP_LINK")" = "$FOLDER_MOUNT_ROOT" ]
 }
 `
 

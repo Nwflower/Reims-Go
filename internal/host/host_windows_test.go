@@ -3,9 +3,26 @@
 package host
 
 import (
+	"maps"
 	"os"
 	"testing"
 )
+
+func TestMissingDriverPackages(t *testing.T) {
+	candidates := []adapterManifest{
+		{"10de:28e0", "nvidia.json"},
+		{"10de:28e0", "nvidia.json"},
+		{"8086:1234", "intel.json"},
+		{"1002:5678", "amd-a.json"},
+		{"1002:5678", "amd-b.json"},
+		{"1002:5678", "amd-a.json"},
+	}
+	visible := []VulkanDeviceProbe{{VendorID: 0x8086, DeviceID: 0x1234}}
+	got := missingDriverPackages(candidates, visible)
+	if !maps.Equal(got, map[string]string{"10de:28e0": "nvidia.json"}) {
+		t.Fatalf("expected only the missing unambiguous device, got %v", got)
+	}
+}
 
 func TestWindowsProcessAffinityAndTopology(t *testing.T) {
 	pid := uint32(os.Getpid())

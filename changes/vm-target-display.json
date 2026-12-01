@@ -1,0 +1,7 @@
+{
+  "group": "new",
+  "order": 0,
+  "authors": ["reiasu2", "yxc0915"],
+  "zh": "可为每台虚拟机指定目标显示器。目标显示器断开时，窗口回退到主显示器（[#63](https://github.com/Nwflower/Reims-Go/pull/63)）。",
+  "en": "Choose a target monitor per VM. The window falls back to the primary monitor if the target is disconnected ([#63](https://github.com/Nwflower/Reims-Go/pull/63))."
+}

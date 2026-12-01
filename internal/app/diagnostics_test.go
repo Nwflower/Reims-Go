@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Nwflower/reims-go/internal/driver/reims"
 	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/macos/reims"
 )
 
 func TestWriteDiagnosticsZipRedactsSensitiveData(t *testing.T) {

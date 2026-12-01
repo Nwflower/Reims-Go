@@ -1,4 +1,5 @@
 {
+  "vulkanProbeFailed": "Vulkan probe failed ({detail}). Run vulkaninfo --summary to check the driver.",
   "setupTitle": "Choose a data folder",
   "setupDesc": "VMs, installers and runtimes all live here",
   "setupOther": "Other location…",

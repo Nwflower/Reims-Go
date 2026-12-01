@@ -16,11 +16,11 @@ const (
 	wmMouseWheel  = 0x020A
 	wmMouseHWheel = 0x020E
 
-	inputMouse         = 0
-	mouseEventfWheel   = 0x0800
-	mouseEventfHWheel  = 0x01000
-	llmhfInjected      = 0x00000001
-	gaRoot             = 2
+	inputMouse        = 0
+	mouseEventfWheel  = 0x0800
+	mouseEventfHWheel = 0x01000
+	llmhfInjected     = 0x00000001
+	gaRoot            = 2
 	// reimsInjectedInputMagic tags re-emitted wheel events so the hook ignores
 	// its own inverted events and never loops (§5.4).
 	reimsInjectedInputMagic uintptr = 0x5245494D // "REIM"
@@ -52,13 +52,12 @@ type msLLHookStruct struct {
 // winMouseInput mirrors Win32 INPUT for INPUT_MOUSE on amd64 (40 bytes total).
 type winMouseInput struct {
 	inputType   uint32
-	_pad        uint32
+	_           [0]uintptr // Align the INPUT union on both 32-bit and 64-bit.
 	dx          int32
 	dy          int32
 	mouseData   uint32
 	dwFlags     uint32
 	time        uint32
-	_pad2       uint32
 	dwExtraInfo uintptr
 }
 

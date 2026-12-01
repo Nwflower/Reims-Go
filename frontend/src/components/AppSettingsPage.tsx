@@ -1,4 +1,5 @@
 import React from 'react'
+import { PowerOff } from 'lucide-react'
 import '../i18n/domains/settings.gen'
 import { getLocaleOptions, I18nKey, t } from '../i18n'
 import { findOptimization, optBadgeClass, optStatusLabel } from '../lib/optimizations'
@@ -27,9 +28,13 @@ export const AppSettingsPage: React.FC<Props> = ({
 }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const { host, config, optimizations } = state
+  const quitMode = state.quit_mode
 
   const pcoreOpt = findOptimization(optimizations, 'pcore_pin')
   const missingFontScript = state.missing_font_hint || ''
+  const memSpecLabel = host.memory_spec?.speed_mhz
+    ? `${host.memory_spec.speed_mhz} MHz${host.memory_spec.type_name ? ` ${host.memory_spec.type_name}` : ''}`
+    : ''
 
   const guard = (fn: () => Promise<unknown>) => async () => {
     try {
@@ -44,6 +49,14 @@ export const AppSettingsPage: React.FC<Props> = ({
     const dir = await api.PickDirectory(tr('hostDataRoot'))
     if (dir) await api.SetDataRoot(dir)
   })
+
+  const forceQuit = async () => {
+    try {
+      await api.ForceQuitApp()
+    } catch (e) {
+      onError(tr('quitFailed'), e)
+    }
+  }
 
   return (
     <div className="page rg-p-settings">
@@ -65,7 +78,7 @@ export const AppSettingsPage: React.FC<Props> = ({
             <div className="row-main">
               <div className="row-title">
                 {tr('autoPinPCores')}
-                <span className={`badge ${optBadgeClass(pcoreOpt?.status)}`}>
+                <span className={`badge rg-p-badge ${optBadgeClass(pcoreOpt?.status)}`}>
                   {optStatusLabel(locale, pcoreOpt?.status)}
                 </span>
               </div>
@@ -86,6 +99,24 @@ export const AppSettingsPage: React.FC<Props> = ({
           </div>
           <div className="row">
             <div className="row-main">
+              <div className="row-title">{tr('syncHostMemorySMBIOS')}</div>
+              <div className="row-sub">
+                {memSpecLabel
+                  ? tr('syncHostMemorySMBIOSSub', { spec: memSpecLabel })
+                  : tr('syncHostMemorySMBIOSUnavailable')}
+              </div>
+            </div>
+            <div className="row-right">
+              <Switch
+                label={tr('syncHostMemorySMBIOS')}
+                disabled={!memSpecLabel}
+                checked={!!memSpecLabel && !!config.sync_host_memory_smbios}
+                onChange={(checked) => guard(() => api.SetSyncHostMemorySMBIOS(checked))()}
+              />
+            </div>
+          </div>
+          <div className="row">
+            <div className="row-main">
               <div className="row-title">{tr('minimizeToTray')}</div>
               <div className="row-sub">{tr('minimizeToTraySub')}</div>
             </div>
@@ -95,6 +126,17 @@ export const AppSettingsPage: React.FC<Props> = ({
                 checked={config.minimize_to_tray !== false}
                 onChange={(checked) => guard(() => api.SetMinimizeToTray(checked))()}
               />
+            </div>
+          </div>
+          <div className="row">
+            <div className="row-main">
+              <div className="row-title">{tr('forceQuitAppTitle')}</div>
+              <div className="row-sub">{tr('forceQuitAppSub')}</div>
+            </div>
+            <div className="row-right">
+              <Button variant="danger" onClick={forceQuit} busy={quitMode === 'force'} icon={<PowerOff size={14} aria-hidden="true" />}>
+                {tr(quitMode === 'force' ? 'forceQuitInProgress' : 'forceQuitAppButton')}
+              </Button>
             </div>
           </div>
         </div>

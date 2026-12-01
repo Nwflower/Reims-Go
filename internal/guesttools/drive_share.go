@@ -1,19 +1,13 @@
 package guesttools
 
 import (
-	"context"
 	"net/http"
-	"os"
-	"path"
-	"path/filepath"
 	"sort"
 	"strings"
-
-	"golang.org/x/net/webdav"
 )
 
 // DriveShareAgentVersion is the minimum agent version recommended for drive sharing.
-const DriveShareAgentVersion = 7
+const DriveShareAgentVersion = 8
 
 // NormalizeDriveLetter accepts C, C:, or C:\ and returns the canonical letter C.
 func NormalizeDriveLetter(raw string) (string, bool) {
@@ -34,7 +28,7 @@ func configuredDriveRoots(cfg VMConfig) map[string]string {
 			continue
 		}
 		root := cfg.DriveRoots[drive]
-		if root == "" {
+		if root == "" || (cfg.VerifyDriveRoot != nil && cfg.DriveVolumes[drive] == "") {
 			continue
 		}
 		roots[drive] = root
@@ -65,96 +59,35 @@ func enabledDriveLetters(vm *registeredVM) []string {
 	return out
 }
 
-// readOnlyDriveFS exposes an existing fixed-drive root without ever creating it.
-// Every read resolves junctions/symlinks and verifies that the final target stays
-// inside the authorized root. All mutating filesystem operations are denied.
-type readOnlyDriveFS struct {
-	rootAbs string
-	inner   webdav.Dir
-}
-
-func newReadOnlyDriveFS(root string) (*readOnlyDriveFS, error) {
-	abs, err := filepath.Abs(root)
-	if err != nil {
-		return nil, err
+func allowPROPFINDDepth(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != "PROPFIND" {
+		return true
 	}
-	info, err := os.Stat(abs)
-	if err != nil {
-		return nil, err
+	depth := strings.TrimSpace(r.Header.Get("Depth"))
+	if depth == "" {
+		depth = "1"
 	}
-	if !info.IsDir() {
-		return nil, os.ErrInvalid
-	}
-	resolved, err := filepath.EvalSymlinks(abs)
-	if err != nil {
-		return nil, err
-	}
-	return &readOnlyDriveFS{rootAbs: resolved, inner: webdav.Dir(resolved)}, nil
-}
-
-func pathWithinRoot(root, target string) bool {
-	rel, err := filepath.Rel(root, target)
-	if err != nil {
+	if depth != "0" && depth != "1" {
+		http.Error(w, "PROPFIND requires Depth: 0 or 1", http.StatusBadRequest)
 		return false
 	}
-	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) && !filepath.IsAbs(rel))
-}
-
-func (f *readOnlyDriveFS) validate(name string) error {
-	if strings.ContainsRune(name, 0) || strings.Contains(name, `\`) {
-		return os.ErrInvalid
-	}
-	clean := path.Clean("/" + name)
-	full := filepath.Join(f.rootAbs, filepath.FromSlash(strings.TrimPrefix(clean, "/")))
-	if !pathWithinRoot(f.rootAbs, full) {
-		return os.ErrPermission
-	}
-	resolved, err := filepath.EvalSymlinks(full)
-	if err != nil {
-		return err
-	}
-	if !pathWithinRoot(f.rootAbs, resolved) {
-		return os.ErrPermission
-	}
-	return nil
-}
-
-func (f *readOnlyDriveFS) Mkdir(context.Context, string, os.FileMode) error {
-	return os.ErrPermission
-}
-
-func (f *readOnlyDriveFS) OpenFile(ctx context.Context, name string, flag int, perm os.FileMode) (webdav.File, error) {
-	const writeFlags = os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREATE | os.O_EXCL | os.O_TRUNC
-	if flag&writeFlags != 0 {
-		return nil, os.ErrPermission
-	}
-	if err := f.validate(name); err != nil {
-		return nil, err
-	}
-	return f.inner.OpenFile(ctx, name, os.O_RDONLY, perm)
-}
-
-func (f *readOnlyDriveFS) RemoveAll(context.Context, string) error {
-	return os.ErrPermission
-}
-
-func (f *readOnlyDriveFS) Rename(context.Context, string, string) error {
-	return os.ErrPermission
-}
-
-func (f *readOnlyDriveFS) Stat(ctx context.Context, name string) (os.FileInfo, error) {
-	if err := f.validate(name); err != nil {
-		return nil, err
-	}
-	return f.inner.Stat(ctx, name)
+	r.Header.Set("Depth", depth)
+	return true
 }
 
 func allowReadOnlyDAV(w http.ResponseWriter, r *http.Request) bool {
+	const allow = "OPTIONS, GET, HEAD, PROPFIND"
 	switch r.Method {
-	case http.MethodGet, http.MethodHead, http.MethodOptions, "PROPFIND":
+	case http.MethodGet, http.MethodHead, "PROPFIND":
 		return true
+	case http.MethodOptions:
+		w.Header().Set("Allow", allow)
+		w.Header().Set("DAV", "1")
+		w.Header().Set("MS-Author-Via", "DAV")
+		w.WriteHeader(http.StatusOK)
+		return false
 	default:
-		w.Header().Set("Allow", "OPTIONS, GET, HEAD, PROPFIND")
+		w.Header().Set("Allow", allow)
 		http.Error(w, "read-only drive share", http.StatusMethodNotAllowed)
 		return false
 	}

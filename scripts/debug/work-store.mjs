@@ -72,7 +72,7 @@ function overlaps(left, right) {
 }
 
 export function collectDurableDocs(storage) {
-  const docs = ['README.md', 'README.en.md', 'CHANGELOG.md', 'AGENTS.md']
+  const docs = ['README.md', 'README.zh-CN.md', 'CHANGELOG.md', 'AGENTS.md']
   const docsDir = path.join(storage, 'docs')
   if (fs.existsSync(docsDir)) {
     const walk = (dir, prefix) => {
@@ -306,8 +306,9 @@ export function createWorkStore(storageRoot = resolveStorageRoot()) {
         if (error.code !== 'EEXIST') throw error
         try {
           if (Date.now() - fs.statSync(LOCK).mtimeMs > 10_000) fs.rmSync(LOCK, { force: true })
-        } catch {
+        } catch (statError) {
           // Holder released the lock between open and stat.
+          if (statError?.code !== 'ENOENT') throw statError
         }
         if (Date.now() - started > 5_000) throw new Error('work: index lock is busy')
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)

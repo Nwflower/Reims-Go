@@ -164,14 +164,36 @@ func TestRegistryPanicRollbackAndInUseFailClosed(t *testing.T) {
 		Desired:  true,
 	})
 	reg.Reconcile(context.Background())
-	reg.SetInUseChecker(func(id string) (bool, string, error) {
+	reg.SetBusyChecker(func(id string) (bool, string, error) {
 		if id == "drv.test" {
 			return false, "", errors.New("probe error")
 		}
 		return false, "", nil
 	})
 	if err := reg.SetDesired(context.Background(), "drv.test", false); err == nil {
-		t.Fatal("expected fail-closed error when InUseChecker fails")
+		t.Fatal("expected fail-closed error when BusyChecker fails")
+	}
+	reg.SetBusyChecker(func(string) (bool, string, error) { return true, "VM a is running", nil })
+	if err := reg.SetDesired(context.Background(), "drv.test", false); err == nil {
+		t.Fatal("expected disabling to be refused while a VM runs")
+	}
+
+	// Owning stopped VMs blocks removal, not disabling: the VMs stay on disk
+	// as driver_unavailable until the plugin is enabled again.
+	reg.SetBusyChecker(func(string) (bool, string, error) { return false, "", nil })
+	reg.SetInUseChecker(func(id string) (bool, string, error) { return id == "drv.test", "VM a owned by drv.test", nil })
+	if err := reg.SetDesired(context.Background(), "drv.test", false); err != nil {
+		t.Fatalf("disabling a plugin with stopped VMs: %v", err)
+	}
+	if reg.StateOf("drv.test") == StateActive {
+		t.Fatal("drv.test still active after disabling")
+	}
+	if err := reg.Unregister(context.Background(), "drv.test"); err == nil {
+		t.Fatal("expected removal to be refused while the plugin owns VMs")
+	}
+	reg.SetInUseChecker(func(string) (bool, string, error) { return false, "", errors.New("probe error") })
+	if err := reg.Unregister(context.Background(), "drv.test"); err == nil {
+		t.Fatal("expected fail-closed removal when InUseChecker fails")
 	}
 }
 

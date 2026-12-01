@@ -85,11 +85,27 @@ type DoctorFinding struct {
 // UIContract describes the exported frontend UI contract (`ui-contract.json`)
 // used by `plugin doctor` to validate theme CSS selectors (§5.1).
 type UIContract struct {
-	UIAPI      string   `json:"uiApi"`
-	Tokens     []string `json:"tokens"`
-	Parts      []string `json:"parts"`
-	StateAttrs []string `json:"stateAttrs"`
-	Slots      []string `json:"slots"`
+	UIAPI        string                 `json:"uiApi"`
+	Tokens       []string               `json:"tokens"`
+	Parts        []string               `json:"parts"`
+	StateAttrs   []string               `json:"stateAttrs"`
+	Slots        []string               `json:"slots"`
+	Layers       []string               `json:"layers,omitempty"`
+	Experimental UIContractExperimental `json:"experimental,omitempty"`
+}
+
+// UIContractExperimental lists published but not yet emitted contract entries
+// (frontend/ui-contract.json "experimental").
+type UIContractExperimental struct {
+	Parts         []string `json:"parts,omitempty"`
+	StateAttrs    []string `json:"stateAttrs,omitempty"`
+	ItemStates    []string `json:"itemStates,omitempty"`
+	Slots         []string `json:"slots,omitempty"`
+	Layers        []string `json:"layers,omitempty"`
+	LayoutOptions []string `json:"layoutOptions,omitempty"`
+	Icons         []string `json:"icons,omitempty"`
+	ViewLocations []string `json:"viewLocations,omitempty"`
+	SDKEvents     []string `json:"sdkEvents,omitempty"`
 }
 
 // PluginsLayout returns the standard directories under `<DataRoot>/plugins/` (§6.1).
@@ -101,8 +117,8 @@ func NewPluginsLayout(dataRoot string) PluginsLayout {
 	return PluginsLayout{Root: filepath.Join(dataRoot, "plugins")}
 }
 
-func (l PluginsLayout) StatePath() string      { return filepath.Join(l.Root, StateFileName) }
-func (l PluginsLayout) PkgsDir() string        { return filepath.Join(l.Root, "pkgs") }
+func (l PluginsLayout) StatePath() string { return filepath.Join(l.Root, StateFileName) }
+func (l PluginsLayout) PkgsDir() string   { return filepath.Join(l.Root, "pkgs") }
 func (l PluginsLayout) PkgDir(id, ver string) string {
 	return filepath.Join(l.Root, "pkgs", id, ver)
 }
@@ -196,6 +212,25 @@ func ValidateManifest(m Manifest, hostVersion string, isBuiltinOrBundled bool) e
 		if len(m.Contributes.Runtimes) > 0 && !permSet["runtime:provider"] {
 			return errors.New("plugin declaring runtimes must request permission \"runtime:provider\"")
 		}
+		if len(m.Contributes.ImageSources) > 0 {
+			if !permSet["ui:slot"] {
+				return errors.New("plugin declaring imageSources must request permission \"ui:slot\"")
+			}
+			for _, src := range m.Contributes.ImageSources {
+				if strings.TrimSpace(src.Native) != "" {
+					return fmt.Errorf("external image source %q may not declare native renderer", src.ID)
+				}
+			}
+		}
+	}
+	for _, d := range m.Contributes.GuestDrivers {
+		for _, root := range d.VMRoots {
+			root = strings.TrimSpace(root)
+			clean := path.Clean(root)
+			if root == "" || strings.Contains(root, `\`) || path.IsAbs(root) || filepath.IsAbs(root) || filepath.VolumeName(root) != "" || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+				return fmt.Errorf("guest driver %q has invalid VM root %q: must be a relative path inside DataRoot", d.ID, root)
+			}
+		}
 	}
 	for _, panel := range m.Contributes.Panels {
 		entry := strings.TrimSpace(panel.Entry)
@@ -210,6 +245,9 @@ func ValidateManifest(m Manifest, hostVersion string, isBuiltinOrBundled bool) e
 		if err := ValidateThemeContribution(th, ""); err != nil {
 			return err
 		}
+	}
+	if err := validateUIContract(m); err != nil {
+		return err
 	}
 	if strings.TrimSpace(m.L10n) != "" {
 		if err := validatePluginL10nDir(m.L10n, ""); err != nil {
@@ -510,13 +548,9 @@ func currentPlatformTag() string {
 	return runtime.GOOS + "-" + arch
 }
 
-// InstallArchive transactionally verifies and installs a plugin .zip package (§9):
-// 1. Extract into plugins/tmp/<stage> (rejecting zip-slip and market redline files)
-// 2. Parse & validate plugin.json (engines, platforms, permissions, id/version anti-swap)
-// 3. Verify SHA256SUMS covers every extracted file with matching hashes
-// 4. Verify optional ed25519 signature over SHA256SUMS to derive TrustLevel
-// 5. Atomically rename stage dir into plugins/pkgs/<id>/<version>
-// Any error removes stage dir and leaves existing pkgs/ and state.json untouched.
+// InstallArchive transactionally validates, verifies checksums/signatures, and
+// atomically installs a plugin .zip archive into plugins/pkgs/<id>/<version>.
+// Any failure removes the staging directory without altering existing state.
 func InstallArchive(layout PluginsLayout, archivePath string, opts PackageInstallOptions) (*InstalledPackage, error) {
 	if err := os.MkdirAll(layout.TmpDir(), 0o755); err != nil {
 		return nil, err
@@ -535,7 +569,6 @@ func InstallArchive(layout PluginsLayout, archivePath string, opts PackageInstal
 	if err := extractPluginZip(archivePath, stageDir); err != nil {
 		return nil, err
 	}
-	// Enforce market redlines on extracted content.
 	if err := checkMarketRedlines(stageDir); err != nil {
 		return nil, err
 	}
@@ -559,7 +592,6 @@ func InstallArchive(layout PluginsLayout, archivePath string, opts PackageInstal
 		return nil, err
 	}
 
-	// Verify SHA256SUMS.
 	sumsPath := filepath.Join(stageDir, "SHA256SUMS")
 	sumsRaw, err := os.ReadFile(sumsPath)
 	if err != nil {
@@ -569,7 +601,6 @@ func InstallArchive(layout PluginsLayout, archivePath string, opts PackageInstal
 		return nil, err
 	}
 
-	// Verify optional ed25519 signature over SHA256SUMS.
 	trust := TrustCommunity
 	sigPath := filepath.Join(stageDir, "SHA256SUMS.sig")
 	if sigRaw, sigErr := os.ReadFile(sigPath); sigErr == nil {
@@ -634,7 +665,7 @@ func InstallArchive(layout PluginsLayout, archivePath string, opts PackageInstal
 		return nil, fmt.Errorf("plugin package blocked by static security gate: %s", strings.Join(reasons, "; "))
 	}
 
-	// Atomic activation into pkgs/<id>/<version> with path-traversal guard (B3).
+	// Atomically activate into pkgs/<id>/<version> after path-traversal validation.
 	finalDir, err := safeJoin(layout.PkgsDir(), m.ID+"/"+m.Version)
 	if err != nil {
 		return nil, fmt.Errorf("invalid plugin install target: %w", err)
@@ -696,6 +727,10 @@ func CheckCSSAgainstContract(css string, contract UIContract) []string {
 	for _, p := range contract.Parts {
 		partSet[p] = true
 	}
+	experimentalParts := make(map[string]bool, len(contract.Experimental.Parts))
+	for _, p := range contract.Experimental.Parts {
+		experimentalParts[p] = true
+	}
 	tokenSet := make(map[string]bool, len(contract.Tokens))
 	for _, tk := range contract.Tokens {
 		tokenSet[tk] = true
@@ -706,7 +741,11 @@ func CheckCSSAgainstContract(css string, contract UIContract) []string {
 		cls := m[1]
 		if !partSet[cls] && !seen["cls:"+cls] {
 			seen["cls:"+cls] = true
-			issues = append(issues, fmt.Sprintf("selector class .%s is not in ui-contract parts", cls))
+			if experimentalParts[cls] {
+				issues = append(issues, fmt.Sprintf("selector class .%s is an experimental ui-contract part the host does not emit yet", cls))
+			} else {
+				issues = append(issues, fmt.Sprintf("selector class .%s is not in ui-contract parts", cls))
+			}
 		}
 	}
 	for _, m := range reCSSVar.FindAllStringSubmatch(css, -1) {

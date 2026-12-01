@@ -167,7 +167,7 @@ function Read-ChangelogSection {
 
     $seenSubheading = $false
     foreach ($l in $sectionLines) {
-        if (-not $seenSubheading -and $l -match '^###\s+') {
+        if (-not $seenSubheading -and $l -match '^(?:###\s+|<h3\s+id="cn-[^"]+">)') {
             $seenSubheading = $true
         }
         if ($seenSubheading) {

@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/Nwflower/reims-go/internal/driver/reims"
+	"github.com/Nwflower/reims-go/internal/macos/reims"
 )
 
 func TestParseDiskSnapshotsJSON(t *testing.T) {

@@ -265,8 +265,8 @@ func (b *HookBus) DispatchBeforeCreate(ctx context.Context, payload BeforeCreate
 
 // DispatchBeforeStart runs vm.beforeStart (intercept). Builtin prep hooks run
 // synchronously on parent ctx without external timeouts so disk/OpenCore I/O
-// always completes before QEMU starts (B2). External plugin hooks share a 10s
-// chain budget with 2s per plugin (§4.3).
+// always completes before QEMU starts. External plugin hooks share a 10s
+// chain budget with 2s per plugin.
 func (b *HookBus) DispatchBeforeStart(ctx context.Context, payload BeforeStartPayload) ([]StartIntent, error) {
 	subs := b.snapshot(EventVMBeforeStart)
 	if len(subs) == 0 {
@@ -303,7 +303,7 @@ func (b *HookBus) DispatchBeforeStart(ctx context.Context, payload BeforeStartPa
 				break
 			}
 			// Never leak raw host paths, raw ExtraArgs (may contain MACs), or
-			// sensitive HostFacts to external plugins (§1.2, M3).
+			// sensitive HostFacts to external plugins.
 			if !extPayloadInit {
 				extPayload = redactBeforeStartPayload(payload)
 				extPayloadInit = true
@@ -327,7 +327,7 @@ func (b *HookBus) DispatchBeforeStart(ctx context.Context, payload BeforeStartPa
 			continue
 		}
 		intent.PluginID = hr.PluginID
-		// Enforce vm:intent permission for external plugins producing start intents (§7.1, M2).
+		// Enforce vm:intent permission for external plugins producing start intents.
 		if !hr.Builtin && b.reg != nil && (len(intent.Args) > 0 || len(intent.Env) > 0 || len(intent.PostStart) > 0 || intent.BlockReason != "") {
 			if !b.reg.PluginHasPermission(hr.PluginID, "vm:intent") {
 				continue
@@ -360,7 +360,7 @@ func (b *HookBus) DispatchObserve(event string, payload VMEventPayload) {
 }
 
 // EmitLogLine queues a log line for batched log.onLine delivery. When no
-// subscribers exist, this is a single atomic load (zero allocation, §8.1).
+// subscribers exist, this is a single atomic load without allocation.
 // Under backpressure, lines are dropped silently so logging is never blocked.
 func (b *HookBus) EmitLogLine(vmName, source, line string) {
 	if b.logSubCount.Load() <= 0 {
@@ -375,7 +375,7 @@ func (b *HookBus) EmitLogLine(vmName, source, line string) {
 	select {
 	case ch <- LogLineEvent{VMName: vmName, Source: source, Line: line}:
 	default:
-		// Backpressure: drop without blocking VM log pipeline (§4.3).
+		// Backpressure: drop without blocking VM log pipeline.
 	}
 }
 
@@ -424,7 +424,7 @@ func (b *HookBus) runLogBatcher(ch <-chan LogLineEvent) {
 }
 
 // redactBeforeStartPayload removes host paths, raw ExtraArgs, and sensitive
-// keys before handing a BeforeStartPayload to any external plugin (§1.2, M3).
+// keys before handing a BeforeStartPayload to any external plugin.
 func redactBeforeStartPayload(p BeforeStartPayload) BeforeStartPayload {
 	return BeforeStartPayload{
 		VMName:       p.VMName,

@@ -1,12 +1,7 @@
-// Three-tier Theme Engine (docs/plugin-architecture.md §5.1):
-// - Builtin theme: zero extra CSS injected, zero UI SDK loaded (§8.1).
-// - Tier 1 (Token theme): seed colors + declarative lightness/chroma/alpha derivation,
-//   bundled fonts, brand mark, background, and event sounds.
-// - Tier 2 (Style theme): sanitized stylesheet wrapped in `@layer theme` +
-//   declarative state-driven slot decorations.
-// - Tier 3 (Interactive theme): lazy-loads `./uiSdk` only when a trusted `ui_script_url` is active.
+// Theme engine applying token, stylesheet, and interactive theme packs (see docs/plugin-architecture.md).
+// Builtin default theme injects zero extra CSS and never loads the interactive UI SDK.
 
-import { UI_CONTRACT_TOKENS } from '../styles/ui-contract'
+import { UI_CONTRACT_LAYOUT_OPTIONS, UI_CONTRACT_TOKENS, type UIContractSDKEvent } from '../styles/ui-contract'
 import type { ActiveThemePayload, ThemeDecoration, ThemeDecorationState, TokenDeriveRule } from '../types'
 
 const LEGACY_CACHE_KEY = 'reims-go-theme-tokens-v1'
@@ -55,6 +50,16 @@ export interface ThemeSDKHostActions {
 let activeUIScriptCleanup: (() => void) | null = null
 let activeUIScriptNotifier: ((snap: UIStateSnapshot) => void) | null = null
 let activeUIScriptURL = ''
+let activeUIScriptEventSink: ((event: string, data: unknown) => void) | null = null
+
+/**
+ * Forwards a host event to the interactive theme's `sdk.on` handlers. A no-op
+ * unless an interactive theme is loaded; payloads carry no paths or secrets.
+ */
+export function emitThemeEvent(event: UIContractSDKEvent, data: unknown): void {
+  if (!activeUIScriptEventSink) return
+  try { activeUIScriptEventSink(event, data) } catch (e) { console.warn('[theme] UI script event handler failed:', event, e) }
+}
 let applyGeneration = 0
 
 function decodeCSSEscapes(s: string): string {
@@ -80,7 +85,7 @@ function decodeCSSEscapes(s: string): string {
   return out
 }
 
-/** Validates a token key+value against the UI Contract whitelist and CSS injection rules (B5). */
+/** Validates a token key+value against the UI Contract whitelist and CSS injection rules. */
 export function sanitizeTokenValue(key: string, value: string): string | null {
   if (!ALLOWED_CONTRACT_TOKENS.has(key)) return null
   if (typeof value !== 'string') return null
@@ -109,7 +114,35 @@ function sanitizeRelativeAssetPath(rel: string): string | null {
   return cleaned
 }
 
-/** Verifies stylesheet has balanced braces and no unclosed strings/comments so it cannot escape `@layer theme` (B5). */
+/** Resolves a theme package asset to its served URL, or null when unsafe. */
+export function themeAssetURL(payload: ActiveThemePayload | null, rel: string | undefined): string | null {
+  if (!payload || !rel) return null
+  const rawBaseURL = payload.asset_base_url ?? ''
+  if (!RE_ASSET_BASE_URL.test(rawBaseURL) || rawBaseURL.includes('..')) return null
+  const safe = sanitizeRelativeAssetPath(rel)
+  return safe ? rawBaseURL + safe : null
+}
+
+// Theme `layout` option → <html> attribute (ui-contract UI_CONTRACT_LAYOUT_OPTIONS).
+const LAYOUT_ATTRS: Record<string, string> = {
+  sidebarPosition: 'data-layout-sidebar',
+  sidebarMode: 'data-layout-sidebar-mode',
+  density: 'data-layout-density',
+  titlebar: 'data-layout-titlebar',
+}
+const ALLOWED_LAYOUT = new Set<string>(UI_CONTRACT_LAYOUT_OPTIONS)
+
+/** Writes the active theme's layout options as data-layout-* attributes; null clears them. */
+export function applyThemeLayout(layout: Record<string, unknown> | null | undefined): void {
+  const el = document.documentElement
+  for (const [option, attr] of Object.entries(LAYOUT_ATTRS)) {
+    const value = layout?.[option]
+    if (typeof value === 'string' && ALLOWED_LAYOUT.has(`${option}=${value}`)) el.setAttribute(attr, value)
+    else el.removeAttribute(attr)
+  }
+}
+
+/** Verifies stylesheet has balanced braces and no unclosed strings/comments so it cannot escape `@layer theme`. */
 export function isBalancedThemeCSS(css: string): boolean {
   if (css.toLowerCase().includes('</style')) return false
   let depth = 0
@@ -162,8 +195,8 @@ function resolveInitialAppearance(): 'light' | 'dark' {
   try {
     const saved = localStorage.getItem('reims-go-theme')
     if (saved === 'dark' || saved === 'light') return saved
-  } catch {
-    // ignore storage errors
+  } catch (e) {
+    console.warn('[theme] read theme preference failed:', e)
   }
   return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
 }
@@ -180,8 +213,8 @@ function clearLegacyInlineCache(): void {
       }
       localStorage.removeItem(LEGACY_CACHE_KEY)
     }
-  } catch {
-    // ignore
+  } catch (e) {
+    console.warn('[theme] clear legacy inline cache failed:', e)
   }
 }
 
@@ -196,7 +229,7 @@ function buildTokenVarLines(tokens: Record<string, string>): string {
 
 /**
  * Applies cached theme tokens via a `@layer theme` `<style>` element (never
- * inline `element.style`, B8) keyed by appearance to avoid FOUC (§5.1).
+ * inline `element.style`) keyed by appearance to avoid FOUC.
  */
 export function applyCachedThemeTokensSync(): void {
   clearLegacyInlineCache()
@@ -217,8 +250,8 @@ export function applyCachedThemeTokensSync(): void {
       document.head.appendChild(el)
     }
     el.textContent = `@layer theme {\n:root {\n${varLines}\n}\n}`
-  } catch {
-    // ignore corrupt cache
+  } catch (e) {
+    console.warn('[theme] apply cached theme tokens failed:', e)
   }
 }
 
@@ -229,8 +262,8 @@ function clearDynamicThemeStyles(): void {
   clearLegacyInlineCache()
   try {
     localStorage.removeItem(THEME_CACHE_KEY)
-  } catch {
-    // ignore
+  } catch (e) {
+    console.warn('[theme] clear theme token cache failed:', e)
   }
 }
 
@@ -348,7 +381,7 @@ function pickHighContrastAccentText(hex: string): string {
   return darkContrast > whiteContrast ? '#1d1d1f' : '#ffffff'
 }
 
-/** Derives CSS variable values from seed colors using declarative rules (§5.1). */
+/** Derives CSS variable values from seed colors using declarative rules. */
 export function deriveTokensFromSeeds(
   seeds: Record<string, string>,
   rules: TokenDeriveRule[] | undefined,
@@ -429,29 +462,29 @@ export async function applyActiveTheme(
 ): Promise<void> {
   const gen = ++applyGeneration
 
-  // Always drop prepaint & legacy inline tokens so live theme/builtin always wins (B8).
+  // Drop prepaint and legacy inline tokens so the live or builtin theme always wins.
   document.getElementById(PREPAINT_EL_ID)?.remove()
   clearLegacyInlineCache()
 
   // Always tear down previous interactive theme script if URL changed or disabled.
   const nextScriptURL = payload?.ui_script_url ?? ''
   if (activeUIScriptCleanup && activeUIScriptURL !== nextScriptURL) {
-    try { activeUIScriptCleanup() } catch {}
+    try { activeUIScriptCleanup() } catch (e) { console.warn('[theme] UI script cleanup failed:', e) }
     activeUIScriptCleanup = null
     activeUIScriptURL = ''
   }
 
-  // Builtin default theme (or safe mode) -> zero extra CSS injected (§8.1).
   if (!payload || !payload.theme || payload.theme_id === 'builtin.theme.default') {
     clearDynamicThemeStyles()
+    applyThemeLayout(null)
     return
   }
 
   const th = payload.theme
+  applyThemeLayout(th.layout as Record<string, unknown> | undefined)
   const rawBaseURL = payload.asset_base_url ?? ''
   const baseURL = RE_ASSET_BASE_URL.test(rawBaseURL) && !rawBaseURL.includes('..') ? rawBaseURL : ''
 
-  // 1. Resolve active seed colors (custom scheme -> built-in scheme -> theme default seeds).
   let seeds: Record<string, string> = { ...(th.seeds ?? {}) }
   if (payload.active_scheme) {
     const custom = (payload.custom_schemes ?? []).find((s) => s.id === payload.active_scheme && s.theme_id === payload.theme_id)
@@ -460,7 +493,6 @@ export async function applyActiveTheme(
     else if (preset?.seeds) seeds = { ...seeds, ...preset.seeds }
   }
 
-  // 2. Compute derived + explicit tokens and filter strictly through UI Contract whitelist (B5).
   const rawTokens: Record<string, string> = {
     ...deriveTokensFromSeeds(seeds, th.deriveRules, appearance),
     ...(th.tokens ?? {}),
@@ -472,7 +504,6 @@ export async function applyActiveTheme(
     if (safe) sanitizedTokens[k] = safe
   }
 
-  // 3. Inject validated bundled @font-face declarations (B5).
   let fontCSS = ''
   for (const f of th.fonts ?? []) {
     const family = typeof f.family === 'string' ? f.family.trim() : ''
@@ -497,7 +528,6 @@ export async function applyActiveTheme(
     document.getElementById(FONT_EL_ID)?.remove()
   }
 
-  // 4. Write validated token CSS + Tier-2 stylesheet wrapped inside `@layer theme` (§5.1, B5/B7).
   const varLines = buildTokenVarLines(sanitizedTokens)
   let bgCSS = ''
   if (th.background && baseURL) {
@@ -517,7 +547,7 @@ export async function applyActiveTheme(
   }
   styleEl.textContent = fullCSS
 
-  // Persist appearance-keyed cache for prepaint (B8).
+  // Persist appearance-keyed cache for prepaint.
   try {
     let nextCache: ThemeTokenCache = {
       themeId: payload.theme_id,
@@ -532,29 +562,31 @@ export async function applyActiveTheme(
     }
     nextCache[appearance] = sanitizedTokens
     localStorage.setItem(THEME_CACHE_KEY, JSON.stringify(nextCache))
-  } catch {
-    // ignore storage quota
+  } catch (e) {
+    console.warn('[theme] persist theme token cache failed:', e)
   }
 
-  // 5. Tier 3: lazy-load UI SDK ONLY when an approved interactive theme script is present (§8.1).
+  // Lazy-load UI SDK only when an approved interactive theme script is present.
   if (nextScriptURL && nextScriptURL !== activeUIScriptURL) {
     try {
-      const { mountInteractiveThemeScript, notifyThemeSDKState } = await import('./uiSdk')
+      const { mountInteractiveThemeScript, notifyThemeSDKState, emitThemeSDKEvent } = await import('./uiSdk')
       if (gen !== applyGeneration) return
       const cleanup = await mountInteractiveThemeScript(nextScriptURL, getState, actions)
       if (gen !== applyGeneration) {
-        try { cleanup() } catch {}
+        try { cleanup() } catch (e) { console.warn('[theme] stale UI script cleanup failed:', e) }
         return
       }
       activeUIScriptCleanup = () => {
         activeUIScriptNotifier = null
+        activeUIScriptEventSink = null
         cleanup()
       }
       activeUIScriptNotifier = notifyThemeSDKState
+      activeUIScriptEventSink = emitThemeSDKEvent
       activeUIScriptURL = nextScriptURL
     } catch {
       if (gen === applyGeneration) {
-        // Fallback gracefully to the scriptless style/token theme (§4.2).
+        // Fall back to the scriptless style/token theme.
         activeUIScriptCleanup = null
         activeUIScriptURL = ''
       }
@@ -610,7 +642,7 @@ export function applyActiveLocaleFonts(
 /** Tears down injected theme/locale style nodes and active UI scripts on unmount. */
 export function disposeActiveThemeAndLocaleFonts(): void {
   if (activeUIScriptCleanup) {
-    try { activeUIScriptCleanup() } catch {}
+    try { activeUIScriptCleanup() } catch (e) { console.warn('[theme] dispose UI script cleanup failed:', e) }
     activeUIScriptCleanup = null
     activeUIScriptNotifier = null
     activeUIScriptURL = ''
@@ -632,8 +664,8 @@ export function playThemeSound(payload: ActiveThemePayload | null, eventName: st
   try {
     const audio = new Audio(payload.asset_base_url + safe)
     audio.volume = 0.35
-    void audio.play().catch(() => {})
-  } catch {
-    // ignore audio decode/autoplay errors
+    void audio.play().catch((e) => console.warn('[theme] sound playback failed:', eventName, e))
+  } catch (e) {
+    console.warn('[theme] sound init failed:', eventName, e)
   }
 }

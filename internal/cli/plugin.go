@@ -6,24 +6,27 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
-	"github.com/Nwflower/reims-go/internal/driver/reims"
+	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/macos/guest"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	"github.com/Nwflower/reims-go/internal/version"
 )
 
 func openCLIPluginManager(cfg *config.Config, safeMode bool) (*plugin.Manager, *driver.Router, error) {
+	if err := guest.MigrateFiles(cfg.DataRoot); err != nil {
+		return nil, nil, err
+	}
 	mgr, err := plugin.NewManager(plugin.ManagerOptions{
 		DataRoot:    cfg.DataRoot,
 		HostVersion: version.Version,
 		SafeMode:    safeMode,
-		RedactFn:    reims.RedactText,
+		RedactFn:    host.RedactText,
 		LocaleFn: func() i18n.Locale {
 			return i18n.EffectiveLocale(cfg.Locale)
 		},
@@ -42,30 +45,21 @@ func openCLIPluginManager(cfg *config.Config, safeMode bool) (*plugin.Manager, *
 		Log: func(source, line string) {
 			fmt.Fprintf(os.Stderr, "[%s] %s\n", source, line)
 		},
+		GetSetting: func(pluginID, vmName, key string) (any, bool) {
+			value, ok := mgr.GetSettings(pluginID, vmName, false)[key]
+			return value, ok
+		},
 	}
-	router := driver.NewRouter(mgr.Registry(), func() string {
-		return filepath.Join(cfg.XDGDataDir(), "reims-ctl", "vms")
-	})
-	mgr.Registry().SetInUseChecker(func(pluginID string) (bool, string, error) {
-		seen := map[string]bool{}
-		candidates := append([]string{pluginID}, mgr.Registry().DeclaredDriverIDs(pluginID)...)
-		for _, did := range candidates {
-			if did == "" || seen[did] {
-				continue
-			}
-			seen[did] = true
-			if inUse, reason, err := router.CheckDriverInUse(context.Background(), did); err != nil || inUse {
-				return inUse, reason, err
-			}
-		}
-		return false, "", nil
-	})
+	router := driver.NewRouterWithDataRoot(mgr.Registry(), func() string { return cfg.DataRoot }, guest.VMInventory())
+	mgr.Registry().SetInUseChecker(router.PluginInUseChecker())
+	mgr.Registry().SetBusyChecker(router.PluginBusyChecker())
 	if err := builtin.RegisterAll(mgr.Registry(), cb, mgr.DesiredFor); err != nil {
 		mgr.Close()
 		return nil, nil, err
 	}
-	if err := builtin.MigrateRetired(mgr); err != nil {
-		fmt.Fprintf(os.Stderr, "[plugin] could not migrate merged core plugin state: %v\n", err)
+	if err := guest.Register(mgr.Registry(), cb, mgr.DesiredFor); err != nil {
+		mgr.Close()
+		return nil, nil, err
 	}
 	_ = mgr.LoadExternal()
 	mgr.Registry().Reconcile(context.Background())
@@ -163,7 +157,7 @@ func cmdPlugin(cfg *config.Config, loc i18n.Locale, args []string) error {
 			return err
 		}
 		defer mgr.Close()
-		list := mgr.LocalizePluginInfos(mgr.Registry().List())
+		list := mgr.LocalizePluginInfos(mgr.Registry().ListVisible())
 		if *asJSON {
 			enc := json.NewEncoder(os.Stdout)
 			enc.SetIndent("", "  ")
@@ -372,7 +366,7 @@ func cmdPlugin(cfg *config.Config, loc i18n.Locale, args []string) error {
 		if len(args) < 2 {
 			return fmt.Errorf("usage: reims-go plugin disable <id>")
 		}
-		// Load in safeMode so a broken external plugin never prevents disabling it (M9).
+		// Load in safeMode so a broken external plugin never prevents disabling it.
 		mgr, _, err := openCLIPluginManager(cfg, true)
 		if err != nil {
 			return err
@@ -507,7 +501,7 @@ func cmdPlugin(cfg *config.Config, loc i18n.Locale, args []string) error {
 				fmt.Println("[]")
 				return nil
 			}
-			for _, info := range mgr.Registry().List() {
+			for _, info := range mgr.Registry().ListVisible() {
 				fmt.Printf("[ok] %s@%s (%s, state=%s)\n", info.ID, info.Version, info.Source, info.State)
 			}
 			return nil

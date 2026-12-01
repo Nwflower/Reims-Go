@@ -1,0 +1,282 @@
+package macosdriver
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/macos/installer"
+	"github.com/Nwflower/reims-go/internal/macos/opencore"
+	"github.com/Nwflower/reims-go/internal/macos/reims"
+	"github.com/Nwflower/reims-go/internal/macos/startprep"
+	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/internal/plugin/builtin"
+	"github.com/Nwflower/reims-go/internal/qmp"
+	rt "github.com/Nwflower/reims-go/internal/runtime"
+	"github.com/Nwflower/reims-go/internal/vmstart"
+)
+
+const (
+	keyOfflineHelper    = "reimshelp"
+	keyKernelIrqchip    = "kernel-irqchip"
+	keyWin10ColdReboot  = "win10-cold-reboot"
+	keyHostMemorySMBIOS = "host-memory-smbios"
+)
+
+func optionEnabled(fn func() bool) bool { return fn == nil || fn() }
+
+func startLog(w io.Writer, line string) {
+	if w != nil && strings.TrimSpace(line) != "" {
+		_, _ = fmt.Fprintln(w, line)
+	}
+}
+
+func (d *ReimsMacOSDriver) Start(ctx context.Context, req driver.StartRequest) (driver.StartResult, error) {
+	ref := driver.NewVMRef(req.Ref.DriverID, req.Ref.Name)
+	if ref.DriverID != d.ID() || ref.Name == "" || d.opts.OwnerID == "" {
+		return driver.StartResult{}, fmt.Errorf("invalid macOS start request for %s:%s", ref.DriverID, ref.Name)
+	}
+	stdout, stderr := req.Stdout, req.Stderr
+	if stdout == nil {
+		stdout = io.Discard
+	}
+	if stderr == nil {
+		stderr = io.Discard
+	}
+	c, active, err := d.startClient()
+	if err != nil {
+		return driver.StartResult{}, err
+	}
+	cur, release, err := startprep.LockVM(ctx, c, ref.Name)
+	if err != nil {
+		return driver.StartResult{}, err
+	}
+	defer release()
+	if cur.State == "stopped" && reims.HasSuspendState(cur.Directory) {
+		var intentEnv []string
+		for _, in := range req.Intents {
+			for k, v := range in.Env {
+				intentEnv = append(intentEnv, k+"="+v)
+			}
+		}
+		return d.resumeLocked(ctx, c, active, cur, intentEnv, stdout, stderr)
+	}
+	cfg := d.getConfig()
+	if cur.State == "running" {
+		return driver.StartResult{}, errors.New(i18n.T(cfg.Locale, "vm.already_running", ref.Name))
+	}
+	rep := host.Inspect(cfg.DataRoot)
+	prep, err := startprep.New(cfg, func(line string) { startLog(stdout, line) })
+	if err != nil {
+		return driver.StartResult{}, err
+	}
+	prep.Client, prep.Runtime = c, active
+	if err := prep.CheckWHPX(rep); err != nil {
+		return driver.StartResult{}, err
+	}
+	if err := prep.CheckMemory(cur.Memory, rep); err != nil {
+		return driver.StartResult{}, err
+	}
+
+	ledger, err := plugin.LoadArgLedger(cur.Directory)
+	if err != nil {
+		return driver.StartResult{}, fmt.Errorf("read start argument ledger: %w", err)
+	}
+	if d.opts.MigrateLedger != nil {
+		d.opts.MigrateLedger(ledger)
+	}
+	baseArgs := startBaseArgs(cur.ExtraArgs, d.opts.ManagedByDesktop, req.ActivePlugins)
+	userExtraArgs := plugin.UserExtraArgs(baseArgs, ledger)
+	ownerIntent, err := d.prepareStart(ctx, cfg, c, active, ref.Name, cur, rep, userExtraArgs, stdout)
+	if err != nil {
+		return driver.StartResult{}, err
+	}
+	intents := append(append([]plugin.StartIntent(nil), req.Intents...), ownerIntent)
+	reconciled := plugin.ReconcileStartIntentsForDriver(baseArgs, ledger, req.ActivePlugins, d.opts.OwnerID, intents)
+	reconciled.Changed = strings.TrimSpace(cur.ExtraArgs) != reconciled.ExtraArgs
+	for _, warning := range reconciled.Warnings {
+		startLog(stderr, "[plugin] "+warning)
+	}
+	c.Env = append(c.Env, reconciled.Env...)
+	if active.Manifest.HasCapability("display-fixed-mode") &&
+		vmstart.UsesFixedGuestMode(cur.Directory, rep.Displays, cur.Borderless, cur.Resolution) {
+		c.Env = append(c.Env, "REIMS_VGPU_WINDOW_FIXED_MODE=1")
+	}
+	if d.opts.ManagedByDesktop && active.Manifest.HasCapability("client-window-close") {
+		c.Env = append(c.Env, vmstart.CloseRequestEnv(ref.Name)...)
+	}
+	if reconciled.Changed {
+		if err := c.Set(ctx, reims.SetOpts{Name: ref.Name, ExtraArgs: &reconciled.ExtraArgs}, io.Discard, io.Discard); err != nil {
+			return driver.StartResult{}, fmt.Errorf("apply reconciled start arguments: %w", err)
+		}
+	}
+	if err := plugin.SaveArgLedger(cur.Directory, ledger); err != nil {
+		return driver.StartResult{}, fmt.Errorf("save start argument ledger: %w", err)
+	}
+	if err := c.StartWithCompat(ctx, ref.Name, stdout, stderr, func(msg string) { startLog(stderr, msg) }); err != nil {
+		return driver.StartResult{}, err
+	}
+	return driver.StartResult{PostStart: reconciled.PostStart}, nil
+}
+
+func (d *ReimsMacOSDriver) prepareStart(ctx context.Context, cfg config.Config, c *reims.Client, active rt.Installed, name string, cur reims.VMDetail, rep host.Report, userExtraArgs string, log io.Writer) (plugin.StartIntent, error) {
+	in := plugin.StartIntent{PluginID: d.opts.OwnerID}
+	if err := d.prepareOfflineHelper(cfg, cur, &in); err != nil {
+		return in, err
+	}
+	if err := d.prepareRecoveryBoot(ctx, c, name, cur.Directory, log); err != nil {
+		return in, err
+	}
+	if err := d.prepareGuestLang(ctx, cfg, active, cur.Directory); err != nil {
+		return in, err
+	}
+	if reims.HasGuestToolsArgs(cur.ExtraArgs) && d.opts.PrepareGuestToolsImage != nil {
+		if err := d.opts.PrepareGuestToolsImage(name, cur.Directory); err != nil {
+			return in, fmt.Errorf("build Guest Tools disk image: %w", err)
+		}
+	}
+	d.prepareWHPXFallback(cfg, active, cur, rep, &in)
+	if err := d.prepareColdReboot(cfg, name, cur.Directory, rep, &in); err != nil {
+		return in, err
+	}
+	d.prepareHostMemorySMBIOS(cfg, rep, userExtraArgs, func() bool {
+		return reims.ProbeQEMUSupportsSMBIOSMemoryType(active.QemuPath(), c.Env)
+	}, &in)
+	return in, nil
+}
+
+func (d *ReimsMacOSDriver) prepareOfflineHelper(cfg config.Config, cur reims.VMDetail, in *plugin.StartIntent) error {
+	if !cur.HasInstaller || !reims.IsOfflineInstallerPath(cur.InstallerPath) {
+		in.ClearKeys = append(in.ClearKeys, keyOfflineHelper)
+		return nil
+	}
+	helperPath, err := installer.EnsureOfflineHelperImage(cfg.XDGCacheDir(), cur.InstallerPath)
+	if err != nil {
+		return fmt.Errorf("prepare offline install helper disk: %w", err)
+	}
+	in.Args = append(in.Args, plugin.ArgFragment{PluginID: d.opts.OwnerID, Key: keyOfflineHelper,
+		Tokens: plugin.SplitShellTokens(reims.MergeOfflineHelperArgs("", helperPath)), Builtin: true, Priority: 85})
+	return nil
+}
+
+func (d *ReimsMacOSDriver) prepareRecoveryBoot(ctx context.Context, c *reims.Client, name, vmDir string, log io.Writer) error {
+	marker := startprep.ReadRecoveryMarker(vmDir)
+	if marker != "want" && marker != "restore" {
+		return nil
+	}
+	if reims.HasLockedOpenCore(vmDir) {
+		startLog(log, "Skipping recovery boot picker update for locked custom OpenCore")
+		return nil
+	}
+	show, next := marker == "want", ""
+	if show {
+		next = "on"
+	}
+	w := vmstart.LineWriter(func(line string) { startLog(log, line) })
+	if err := c.UpdateOpenCore(ctx, name, show, w, w); err != nil {
+		return fmt.Errorf("prepare OpenCore recovery boot picker: %w", err)
+	}
+	startprep.WriteRecoveryMarker(vmDir, next)
+	return nil
+}
+
+func (d *ReimsMacOSDriver) prepareGuestLang(ctx context.Context, cfg config.Config, active rt.Installed, vmDir string) error {
+	saved := opencore.ReadSavedGuestLang(vmDir)
+	if saved == "" {
+		return nil
+	}
+	ocPath := opencore.ResolveOpenCorePath(vmDir)
+	if ocPath == "" {
+		return nil
+	}
+	env := rt.BuildChildEnv(&cfg, active)
+	if _, err := opencore.PatchImagePrevLang(ctx, ocPath, saved, active.QemuImgPath(), env); err != nil {
+		return fmt.Errorf("apply macOS language %s to OpenCore: %w", saved, err)
+	}
+	return nil
+}
+
+func (d *ReimsMacOSDriver) prepareWHPXFallback(cfg config.Config, active rt.Installed, cur reims.VMDetail, rep host.Report, in *plugin.StartIntent) {
+	needed := !rep.NeedsColdRebootWorkaround && rep.WHPXCaps.KernelIrqchipAvailable && !rep.WHPXCaps.NestedVirtProperty
+	if !optionEnabled(d.opts.WHPXFallbackEnabled) || !needed || active.Manifest.HasCapability("nested-virt-nonfatal") {
+		in.ClearKeys = append(in.ClearKeys, keyKernelIrqchip)
+		return
+	}
+	if reims.HasKernelIrqchipArg(cur.ExtraArgs) {
+		return
+	}
+	in.Args = append(in.Args, plugin.ArgFragment{PluginID: d.opts.OwnerID, Key: keyKernelIrqchip,
+		Tokens: []string{"-machine", "kernel-irqchip=off"}, Builtin: true, Priority: 90})
+	code := rep.WHPXCaps.NestedVirtProbeError
+	if code == "" {
+		code = "unsupported"
+	}
+	in.Warnings = append(in.Warnings, i18n.M(cfg.Locale, "vmstart.compat.nested_virt", i18n.Vars{"code": code}))
+}
+
+func (d *ReimsMacOSDriver) prepareColdReboot(cfg config.Config, name, vmDir string, rep host.Report, in *plugin.StartIntent) error {
+	if !d.opts.ManagedByDesktop || !rep.NeedsColdRebootWorkaround || !optionEnabled(d.opts.ColdRebootEnabled) {
+		in.ClearKeys = append(in.ClearKeys, keyWin10ColdReboot)
+		return nil
+	}
+	sockPath := qmp.RebootSocketPath(vmDir, cfg.TempDir(), name)
+	if err := os.MkdirAll(filepath.Dir(sockPath), 0o755); err != nil {
+		return fmt.Errorf("prepare cold-reboot socket: %w", err)
+	}
+	if err := os.Remove(sockPath); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("replace cold-reboot socket: %w", err)
+	}
+	in.Args = append(in.Args, plugin.ArgFragment{PluginID: d.opts.OwnerID, Key: keyWin10ColdReboot,
+		Tokens: plugin.SplitShellTokens(qmp.MergeWin10RebootUnixArgs("", sockPath)), Builtin: true, Priority: 95})
+	in.PostStart = append(in.PostStart, plugin.PostStartAction{PluginID: d.opts.OwnerID,
+		Kind: "qmp.watch_cold_reboot", Params: map[string]any{"qmp_addr": "unix:" + sockPath}})
+	return nil
+}
+
+// prepareHostMemorySMBIOS appends `-smbios type=17,speed=...,memory_type=...`
+// when SyncHostMemorySMBIOS is enabled in app config, overriding reims-ctl's
+// hardcoded 2666 MHz DDR4 default with the host's probed RAM spec.
+func (d *ReimsMacOSDriver) prepareHostMemorySMBIOS(cfg config.Config, rep host.Report, userExtraArgs string, supportsMemType func() bool, in *plugin.StartIntent) {
+	if !cfg.SyncHostMemorySMBIOS || rep.MemorySpec == nil || rep.MemorySpec.SpeedMHz <= 0 {
+		in.ClearKeys = append(in.ClearKeys, keyHostMemorySMBIOS)
+		return
+	}
+	if reims.HasSMBIOSType17Arg(userExtraArgs) {
+		in.ClearKeys = append(in.ClearKeys, keyHostMemorySMBIOS)
+		return
+	}
+	incType := supportsMemType != nil && supportsMemType()
+	val := reims.BuildSMBIOSType17Value(rep.MemorySpec.SpeedMHz, rep.MemorySpec.MemoryType, incType)
+	if val == "" {
+		in.ClearKeys = append(in.ClearKeys, keyHostMemorySMBIOS)
+		return
+	}
+	in.Args = append(in.Args, plugin.ArgFragment{
+		PluginID: d.opts.OwnerID,
+		Key:      keyHostMemorySMBIOS,
+		Tokens:   []string{"-smbios", val},
+		Builtin:  true,
+		Priority: 75,
+	})
+}
+
+func startBaseArgs(extraArgs string, managedByDesktop bool, active map[string]bool) string {
+	s := extraArgs
+	// The CLI has no bridge callback to replace the disk it sees in the VM
+	// configuration. Keep it attached if Guest Tools is still enabled.
+	if managedByDesktop || (active != nil && !active[builtin.IDGuestTools]) {
+		s = reims.StripGuestToolsArgs(s)
+	}
+	s = reims.StripOfflineHelperArgs(s)
+	s = qmp.StripLegacyWin10RebootArgs(s)
+	s = reims.StripIncomingDeferArgs(s)
+	return strings.TrimSpace(s)
+}

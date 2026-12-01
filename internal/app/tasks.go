@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/installer"
+	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -86,7 +86,7 @@ func (m *taskManager) startWithInstaller(kind, subject, vm, installerKind, insta
 	now := time.Now().UnixMilli()
 	step := ""
 	if installerPhase == TaskPhaseQueued {
-		step = installer.WaitingNote
+		step = host.WaitingNote
 	}
 	e := &taskEntry{
 		task: Task{
@@ -117,7 +117,7 @@ func (m *taskManager) setInstaller(id, kind, version, phase string) {
 	e.task.InstallerVersion = version
 	e.task.InstallerPhase = phase
 	if phase == TaskPhaseQueued {
-		e.task.Step = installer.WaitingNote
+		e.task.Step = host.WaitingNote
 		e.task.Done, e.task.Total, e.task.Percent, e.task.Rate = 0, 0, -1, 0
 		e.rate = rateMeter{}
 	}
@@ -150,7 +150,7 @@ func (m *taskManager) clearInstallerPhase(id string) {
 }
 
 // update applies an upstream progress report to the task.
-func (m *taskManager) update(id string, u installer.Update) {
+func (m *taskManager) update(id string, u host.Update) {
 	m.mu.Lock()
 	e, ok := m.tasks[id]
 	if !ok || e.task.Status != TaskRunning {
@@ -159,8 +159,8 @@ func (m *taskManager) update(id string, u installer.Update) {
 	}
 	force := false
 	switch u.Kind {
-	case installer.KindNote:
-		if u.Message != installer.WaitingNote || e.task.InstallerKind == "" {
+	case host.KindNote:
+		if u.Message != host.WaitingNote || e.task.InstallerKind == "" {
 			m.mu.Unlock()
 			return
 		}
@@ -173,7 +173,7 @@ func (m *taskManager) update(id string, u installer.Update) {
 		e.task.Done, e.task.Total, e.task.Percent, e.task.Rate = 0, 0, -1, 0
 		e.rate = rateMeter{}
 		force = true
-	case installer.KindStep:
+	case host.KindStep:
 		if e.task.InstallerPhase == TaskPhaseQueued {
 			e.task.InstallerPhase = TaskPhaseDownloading
 			force = true
@@ -182,7 +182,7 @@ func (m *taskManager) update(id string, u installer.Update) {
 		e.task.Step = u.Message
 		e.task.Done, e.task.Total, e.task.Percent, e.task.Rate = 0, 0, -1, 0
 		e.rate = rateMeter{}
-	case installer.KindProgress:
+	case host.KindProgress:
 		if e.task.InstallerPhase == TaskPhaseQueued {
 			e.task.InstallerPhase = TaskPhaseDownloading
 			force = true
@@ -358,7 +358,7 @@ func (a *App) ensureTaskEmitter() {
 
 // ctlTaskWriter returns a writer for reims-ctl output that routes progress
 // lines into a task and everything else to the log. reims-ctl prints its
-// progress as "<step>: N% of <size>" (installer.ParseCtlLine), sometimes behind
+// progress as "<step>: N% of <size>" (host.ParseCtlLine), sometimes behind
 // a "<vm>: " prefix, which is dropped from the step. Each new step is logged
 // once, so the log keeps the milestones without one line per percent.
 // finish closes the task with the command's error.
@@ -374,11 +374,11 @@ func (a *App) ctlTaskWriterWithCancel(kind, vm string, cancel context.CancelFunc
 	lastLogAt := time.Now()
 	trim := func(s string) string { return strings.TrimPrefix(s, vm+": ") }
 	w = vmstart.LineWriter(func(line string) {
-		u, ok := installer.ParseCtlLine(line)
+		u, ok := host.ParseCtlLine(line)
 		if !ok {
 			return
 		}
-		if u.Kind == installer.KindProgress {
+		if u.Kind == host.KindProgress {
 			u.Step = trim(u.Step)
 			if u.Step != lastStep {
 				lastStep = u.Step
@@ -399,7 +399,7 @@ func (a *App) ctlTaskWriterWithCancel(kind, vm string, cancel context.CancelFunc
 		step := trim(u.Message)
 		lastStep = step
 		lastLogAt = time.Now()
-		tasks.update(id, installer.Update{Kind: installer.KindStep, Message: step, Percent: -1})
+		tasks.update(id, host.Update{Kind: host.KindStep, Message: step, Percent: -1})
 	})
 	return id, w, func(err error) { tasks.finish(id, "", err) }
 }

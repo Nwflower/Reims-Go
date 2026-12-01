@@ -1,7 +1,4 @@
-import {
-  Activity, AlertTriangle, BadgeCheck, Binary, Check, Clipboard, Code2, Download, Files, Globe,
-  Keyboard, Monitor, PanelsTopLeft, Palette, Puzzle, Search, ShieldAlert, ShieldCheck, Users,
-} from 'lucide-react'
+import { AlertTriangle, Check, Download, ShieldAlert } from 'lucide-react'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import '../i18n/domains/plugins.gen'
 import { I18nKey, t } from '../i18n'
@@ -9,6 +6,7 @@ import { Locale, MarketBrowseResult, MarketCatalogItem, PluginInfo } from '../ty
 import { Button, Tip } from '../ui/controls'
 import { Modal } from '../ui/dialog'
 import { api, events, MarketInstallProgress } from '../wails'
+import { PluginAppIcon, PluginSearchInput, PluginTrustBadge, RiskList } from './PluginParts'
 import { locText } from './SchemaForm'
 import { WordmarkLoader } from './WordmarkLoader'
 
@@ -26,43 +24,6 @@ const KIND_LABELS: Record<string, I18nKey> = {
   tool: 'pluginMarketKindTool',
   template: 'pluginMarketKindTemplate',
   runtime: 'pluginMarketKindRuntime',
-}
-
-const RISKS: Record<string, { key: I18nKey; icon: React.ReactNode; high: boolean }> = {
-  native: { key: 'pluginRiskNative', icon: <Binary size={15} aria-hidden="true" />, high: true },
-  background: { key: 'pluginRiskBackground', icon: <Activity size={15} aria-hidden="true" />, high: true },
-  network: { key: 'pluginRiskNetwork', icon: <Globe size={15} aria-hidden="true" />, high: true },
-  files: { key: 'pluginRiskFiles', icon: <Files size={15} aria-hidden="true" />, high: true },
-  vm: { key: 'pluginRiskVm', icon: <Monitor size={15} aria-hidden="true" />, high: true },
-  clipboard: { key: 'pluginRiskClipboard', icon: <Clipboard size={15} aria-hidden="true" />, high: true },
-  input: { key: 'pluginRiskInput', icon: <Keyboard size={15} aria-hidden="true" />, high: false },
-  ui: { key: 'pluginRiskUi', icon: <PanelsTopLeft size={15} aria-hidden="true" />, high: false },
-}
-
-/** Plain-language list of what a plugin can do (backend risk categories). */
-export const RiskList: React.FC<{ locale: Locale; risks?: string[] }> = ({ locale, risks }) => {
-  const known = (risks ?? []).filter((r) => RISKS[r])
-  if (known.length === 0) return null
-  return (
-    <ul className="plugin-risk-list">
-      {known.map((r) => (
-        <li key={r} className={`plugin-risk${RISKS[r].high ? ' is-high' : ''}`}>
-          <span className="plugin-risk-icon">{RISKS[r].icon}</span>
-          <span>{t(locale, RISKS[r].key)}</span>
-        </li>
-      ))}
-    </ul>
-  )
-}
-
-function kindVisual(kind?: string): { tone: string; icon: React.ReactNode } {
-  switch (kind) {
-    case 'theme': return { tone: 'purple', icon: <Palette size={20} aria-hidden="true" /> }
-    case 'locale': return { tone: 'sky', icon: <Globe size={20} aria-hidden="true" /> }
-    case 'driver':
-    case 'runtime': return { tone: 'indigo', icon: <Monitor size={20} aria-hidden="true" /> }
-    default: return { tone: 'teal', icon: <Puzzle size={20} aria-hidden="true" /> }
-  }
 }
 
 interface Props {
@@ -145,8 +106,9 @@ export const PluginMarket: React.FC<Props> = ({
         }
         return res
       })
-    } catch {
+    } catch (e) {
       // the network load reports errors
+      console.warn('[market] PeekPluginMarket failed:', e)
     }
   }, [])
 
@@ -239,24 +201,6 @@ export const PluginMarket: React.FC<Props> = ({
   }, [result, kind])
   const kindLabel = (k: string) => KIND_LABELS[k] ? tr(KIND_LABELS[k]) : k.charAt(0).toUpperCase() + k.slice(1)
 
-  const publisherMark = (trust: string, publisher: string) => {
-    const meta = trust === 'official'
-      ? { cls: 'is-official', icon: <BadgeCheck size={13} aria-hidden="true" />, label: tr('pluginTrustOfficial') }
-      : trust === 'verified'
-        ? { cls: 'is-verified', icon: <ShieldCheck size={13} aria-hidden="true" />, label: tr('pluginTrustVerified') }
-        : trust === 'dev'
-          ? { cls: 'is-dev', icon: <Code2 size={13} aria-hidden="true" />, label: tr('pluginTrustDev') }
-          : { cls: 'is-community', icon: <Users size={13} aria-hidden="true" />, label: tr('pluginTrustCommunity') }
-    return (
-      <Tip label={meta.label}>
-        <span className={`market-publisher ${meta.cls}`} tabIndex={0}>
-          {meta.icon}
-          <span className="market-publisher-name">{publisher || meta.label}</span>
-        </span>
-      </Tip>
-    )
-  }
-
   const action = (item: MarketCatalogItem) => {
     const e = item.entry
     const p = progress[e.id]
@@ -265,14 +209,14 @@ export const PluginMarket: React.FC<Props> = ({
       const text = p.phase === 'install' ? tr('pluginMarketInstalling') : pct === null ? tr('pluginMarketDownloading') : `${pct}%`
       return (
         <div
-          className={`market-progress${pct === null ? ' is-indeterminate' : ''}`}
+          className={`market-progress rg-p-progress${pct === null ? ' is-indeterminate' : ''}`}
           role="progressbar"
           aria-label={tr('pluginMarketDownloading')}
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={pct ?? undefined}
         >
-          <span className="market-progress-fill" style={pct === null ? undefined : { width: `${pct}%` }} />
+          <span className="market-progress-fill" style={pct === null ? undefined : { transform: `scaleX(${pct / 100})` }} />
           <span className="market-progress-text">{text}</span>
         </div>
       )
@@ -314,17 +258,12 @@ export const PluginMarket: React.FC<Props> = ({
   return (
     <section className="section plugin-market">
       <div className="market-toolbar">
-        <div className="plugins-search-wrap market-search-wrap">
-          <Search size={13} className="plugins-search-icon" aria-hidden="true" />
-          <input
-            type="search"
-            className="input market-search"
-            aria-label={tr('pluginMarketSearchPlaceholder')}
-            placeholder={tr('pluginMarketSearchPlaceholder')}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        </div>
+        <PluginSearchInput
+          value={query}
+          onChange={setQuery}
+          placeholder={tr('pluginMarketSearchPlaceholder')}
+          wide
+        />
         {facets.length > 1 && (
           <div className="market-kinds" role="radiogroup" aria-label={tr('pluginMarketKindAll')}>
             {[{ kind: '', count: 0 }, ...facets].map((f) => (
@@ -333,11 +272,11 @@ export const PluginMarket: React.FC<Props> = ({
                 type="button"
                 role="radio"
                 aria-checked={kind === f.kind}
-                className={`market-kind${kind === f.kind ? ' is-active' : ''}`}
+                className={`plugin-pill${kind === f.kind ? ' is-active' : ''}`}
                 onClick={() => setKind(f.kind)}
               >
                 {f.kind ? kindLabel(f.kind) : tr('pluginMarketKindAll')}
-                {f.kind && f.count > 0 && <span className="market-kind-count">{f.count}</span>}
+                {f.kind && f.count > 0 && <span className="plugin-pill-count">{f.count}</span>}
               </button>
             ))}
           </div>
@@ -374,21 +313,20 @@ export const PluginMarket: React.FC<Props> = ({
           <div className="market-grid">
             {shown.map((item, i) => {
               const e = item.entry
-              const vis = kindVisual(e.kind)
               const desc = locText(e.description, locale, '')
               const muted = !!item.withdrawn || !item.compatible
               return (
                 <article
-                  className={`market-card${muted ? ' is-muted' : ''}`}
+                  className={`market-card rg-p-card${muted ? ' is-muted' : ''}`}
                   key={e.id}
                   style={{ '--i': i % PAGE_SIZE } as React.CSSProperties}
                 >
                   <div className="market-card-head">
-                    <div className={`plugin-app-icon tone-${vis.tone}`}>{vis.icon}</div>
+                    <PluginAppIcon plugin={e} size="lg" />
                     <div className="market-card-titles">
                       <h3 className="market-card-name" title={locText(e.name, locale, e.id)}>{locText(e.name, locale, e.id)}</h3>
                       <div className="market-card-byline">
-                        {publisherMark(e.trust, e.publisher)}
+                        <PluginTrustBadge locale={locale} trust={e.trust} publisher={e.publisher} />
                         <span className="market-card-dot" aria-hidden="true">·</span>
                         <span className="market-card-version">v{e.version}</span>
                       </div>
@@ -413,7 +351,7 @@ export const PluginMarket: React.FC<Props> = ({
           closeLabel={tr('close')}
           onClose={() => { if (!enabling) setPrompt(null) }}
         >
-          <div className="stack-3 plugin-enable-body">
+          <div className="dialog-body">
             {(prompt.risks?.length ?? 0) > 0 ? (
               <>
                 <p className="plugin-enable-lead">{tr('pluginEnablePromptBody')}</p>
@@ -423,7 +361,7 @@ export const PluginMarket: React.FC<Props> = ({
               <p className="plugin-enable-lead">{tr('pluginEnablePromptNoRisk')}</p>
             )}
             {prompt.needs_approval && (
-              <label className="hstack plugin-enable-ack">
+              <label className="choice">
                 <input type="checkbox" checked={promptChecked} onChange={(e) => setPromptChecked(e.target.checked)} />
                 <span>{tr('pluginApproveCheckbox')}</span>
               </label>

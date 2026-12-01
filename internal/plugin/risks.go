@@ -48,7 +48,7 @@ func ManifestRisks(m Manifest, tier Tier) []string {
 	if len(c.GuestDrivers) > 0 || len(c.RuntimeKinds) > 0 {
 		set[RiskVM] = true
 	}
-	if len(c.RuntimeSources) > 0 {
+	if len(c.RuntimeSources) > 0 || len(c.Downloaders) > 0 {
 		set[RiskNetwork] = true
 	}
 	return orderedRisks(set)

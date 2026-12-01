@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/Nwflower/reims-go/internal/driver/reims"
+	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
@@ -21,7 +21,7 @@ func TestBuildVMAffinityStatus(t *testing.T) {
 	}
 
 	rep := host.Report{LogicalCPUs: 16}
-	st := buildVMAffinityStatus(reims.VMDetail{
+	st := buildVMAffinityStatus(driver.VMInfo{
 		Name:      "test-vm",
 		Directory: dir,
 		CPUs:      6,

@@ -13,6 +13,9 @@ on:
 permissions:
   contents: write
 
+env:
+  GOCACHE: ${{ github.workspace }}/.debug/cache/go-build
+
 jobs:
   release:
     runs-on: windows-latest
@@ -76,7 +79,8 @@ jobs:
           } catch {
             Write-Warning "Could not query latest stable runtime release: $_"
           }
-          $notesFile = Join-Path $env:RUNNER_TEMP "release-notes-$tag.md"
+          New-Item -ItemType Directory -Force -Path .debug/runs/release | Out-Null
+          $notesFile = Join-Path $PWD ".debug/runs/release/release-notes-$tag.md"
           & ./scripts/build-release-notes.ps1 `
             -Tag $tag `
             -Channel $channel `
@@ -88,17 +92,17 @@ jobs:
           "RELEASE_NOTES_FILE=$notesFile" | Out-File -FilePath $env:GITHUB_ENV -Append
           Write-Host "Generated $channel release notes ($((Get-Item -LiteralPath $notesFile).Length) bytes) for $tag"
 
-      - name: Build frontend
+      - name: Install frontend dependencies
         shell: pwsh
-        run: |
-          pnpm --dir frontend install --frozen-lockfile
-          pnpm --dir frontend build
+        run: pnpm --dir frontend install --frozen-lockfile
 
-      - name: Go test & vet
+      - name: Release tests
         shell: pwsh
-        run: |
-          go test ./...
-          go vet ./...
+        run: node scripts/test.mjs release
+
+      - name: Bundle frontend
+        shell: pwsh
+        run: pnpm --dir frontend bundle
 
       - name: Install Wails CLI
         shell: pwsh
@@ -125,6 +129,14 @@ jobs:
           })
           [IO.File]::WriteAllText((Join-Path $dist 'SHA256SUMS.txt'), ($lines -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
           Get-Content (Join-Path $dist 'SHA256SUMS.txt')
+
+      - name: Verify release artifacts
+        shell: pwsh
+        run: ./scripts/check-release-artifact.ps1 -Executable "dist-release/reims-go-$env:RELEASE_TAG-windows-amd64.exe" -Version $env:RELEASE_TAG -Package
+
+      - name: WebView2 first-launch smoke
+        timeout-minutes: 3
+        run: node scripts/test.mjs webview2 "dist-release/reims-go-$env:RELEASE_TAG-windows-amd64.exe"
 
       - name: Publish GitHub Release
         env:

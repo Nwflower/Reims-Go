@@ -9,8 +9,8 @@ import (
 	"os/signal"
 
 	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
-	"github.com/Nwflower/reims-go/internal/installer"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 )
 
@@ -73,7 +73,7 @@ func cmdRuntimeFetch(cfg *config.Config, loc i18n.Locale, args []string) error {
 			if total > 0 {
 				p = float64(done) * 100 / float64(total)
 			}
-			bar.update(installer.Update{Kind: installer.KindProgress, Done: done, Total: total, Percent: p})
+			bar.update(host.Update{Kind: host.KindProgress, Done: done, Total: total, Percent: p})
 		})
 		bar.finish()
 		if errors.Is(err, context.Canceled) {

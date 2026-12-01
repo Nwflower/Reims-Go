@@ -7,13 +7,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
-	"github.com/Nwflower/reims-go/internal/installer"
+	"github.com/Nwflower/reims-go/internal/host"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	"github.com/Nwflower/reims-go/internal/version"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
@@ -80,7 +81,7 @@ func (a *App) SetRuntimeChannel(channel string) error {
 	defer a.mu.Unlock()
 	a.cfg.RuntimeChannel = channel
 	forgetRemoteRuntimes()
-	return config.Save("", a.cfg)
+	return a.saveConfigLocked()
 }
 
 // InstallRuntimeOnline downloads, verifies and installs a published runtime
@@ -132,7 +133,7 @@ func (a *App) installRuntime(ctx context.Context, cfg *config.Config, commit, ta
 	src := rt.DefaultSource()
 	step := func(msg string) {
 		a.emitLog("runtime", msg)
-		tasks.update(taskID, installer.Update{Kind: installer.KindStep, Message: msg, Percent: -1})
+		tasks.update(taskID, host.Update{Kind: host.KindStep, Message: msg, Percent: -1})
 	}
 	step("Looking up runtime releases")
 	// An explicit commit may be an alpha even on the stable channel: the
@@ -149,8 +150,8 @@ func (a *App) installRuntime(ctx context.Context, cfg *config.Config, commit, ta
 	if !rt.IsInstalled(cfg, r.Commit) {
 		step("Downloading runtime " + r.Commit)
 		path, err := src.Download(ctx, *r, rt.DownloadsDir(cfg), func(done, total int64) {
-			tasks.update(taskID, installer.Update{
-				Kind: installer.KindProgress, Step: "downloading runtime " + r.Commit,
+			tasks.update(taskID, host.Update{
+				Kind: host.KindProgress, Step: "downloading runtime " + r.Commit,
 				Done: done, Total: total, Percent: percent(done, total),
 			})
 		})
@@ -168,7 +169,7 @@ func (a *App) installRuntime(ctx context.Context, cfg *config.Config, commit, ta
 
 	a.mu.Lock()
 	a.cfg.ActiveRuntime = r.Commit
-	err = config.Save("", a.cfg)
+	err = a.saveConfigLocked()
 	a.mu.Unlock()
 	if err != nil {
 		return "", err
@@ -203,7 +204,7 @@ func (a *App) SetAppUpdateChannel(channel string) error {
 	}
 	a.mu.Lock()
 	a.cfg.AppUpdateChannel = channel
-	err := config.Save("", a.cfg)
+	err := a.saveConfigLocked()
 	a.mu.Unlock()
 	if err != nil {
 		return err
@@ -244,15 +245,32 @@ func (a *App) CheckAppUpdate(force bool) (version.UpdateInfo, error) {
 	return info, nil
 }
 
+func validateExternalHTTPSURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsAny(trimmed, " \t\r\n\"'<>\\") {
+		return "", fmt.Errorf("refusing to open invalid URL")
+	}
+	for _, r := range trimmed {
+		if r < 0x20 || r == 0x7f {
+			return "", fmt.Errorf("refusing to open invalid URL")
+		}
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" || u.User != nil {
+		return "", fmt.Errorf("refusing to open non-HTTPS URL")
+	}
+	return u.String(), nil
+}
+
 // OpenURL opens an HTTPS link in the host's default browser.
 func (a *App) OpenURL(raw string) error {
-	trimmed := strings.TrimSpace(raw)
-	if !strings.HasPrefix(trimmed, "https://") {
-		return fmt.Errorf("refusing to open non-HTTPS URL")
+	clean, err := validateExternalHTTPSURL(raw)
+	if err != nil {
+		return err
 	}
 	if a.ctx == nil {
 		return errors.New("window context not ready")
 	}
-	wailsRuntime.BrowserOpenURL(a.ctx, trimmed)
+	wailsRuntime.BrowserOpenURL(a.ctx, clean)
 	return nil
 }

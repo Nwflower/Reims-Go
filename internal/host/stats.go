@@ -2,6 +2,8 @@ package host
 
 import (
 	"encoding/binary"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -40,6 +42,8 @@ type DiskUsage struct {
 	Format        string `json:"format,omitempty"`
 	BackingDepth  int    `json:"backing_depth,omitempty"`
 	BackingBroken bool   `json:"backing_broken,omitempty"`
+	ExtendedL2    bool   `json:"extended_l2,omitempty"`
+	SnapshotCount uint32 `json:"snapshot_count,omitempty"`
 }
 
 // ComputeCPUPercent computes host CPU utilization percentage between two samples.
@@ -83,8 +87,10 @@ func InspectDiskUsage(path string) (DiskUsage, error) {
 		VirtualBytes: uint64(info.Size()),
 		Format:       "raw",
 	}
-	if vSize, ok := readQCOW2VirtualSize(path); ok {
+	if vSize, extendedL2, snapshotCount, ok := readQCOW2HeaderMeta(path); ok {
 		usage.VirtualBytes = vSize
+		usage.ExtendedL2 = extendedL2
+		usage.SnapshotCount = snapshotCount
 		usage.Format = "qcow2"
 		usage.BackingDepth, usage.BackingBroken = InspectQCOW2BackingDepth(path)
 	}
@@ -226,21 +232,36 @@ func resolveDiskPathFromVMToml(vmDir string) string {
 // readQCOW2VirtualSize reads the 8-byte big-endian virtual size from a QCOW2
 // header (magic "QFI\xfb", version 2 or 3, size at byte offset 24).
 func readQCOW2VirtualSize(path string) (uint64, bool) {
+	size, _, _, ok := readQCOW2HeaderMeta(path)
+	return size, ok
+}
+
+func readQCOW2HeaderMeta(path string) (virtualSize uint64, extendedL2 bool, snapshotCount uint32, ok bool) {
 	f, err := os.Open(path)
 	if err != nil {
-		return 0, false
+		return 0, false, 0, false
 	}
 	defer f.Close()
-	var hdr [32]byte
-	if _, err := f.ReadAt(hdr[:], 0); err != nil {
-		return 0, false
+	var hdr [104]byte
+	n, err := f.ReadAt(hdr[:], 0)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return 0, false, 0, false
 	}
-	if hdr[0] != 'Q' || hdr[1] != 'F' || hdr[2] != 'I' || hdr[3] != 0xfb {
-		return 0, false
+	if n < 72 || string(hdr[:4]) != "QFI\xfb" {
+		return 0, false, 0, false
 	}
 	ver := binary.BigEndian.Uint32(hdr[4:8])
-	if ver < 2 || ver > 3 {
-		return 0, false
+	switch ver {
+	case 2:
+		// qcow2 v2 header is 72 bytes.
+	case 3:
+		if n < 104 {
+			return 0, false, 0, false
+		}
+		extendedL2 = binary.BigEndian.Uint64(hdr[72:80])&0x10 != 0
+	default:
+		return 0, false, 0, false
 	}
-	return binary.BigEndian.Uint64(hdr[24:32]), true
+	snapshotCount = binary.BigEndian.Uint32(hdr[60:64])
+	return binary.BigEndian.Uint64(hdr[24:32]), extendedL2, snapshotCount, true
 }

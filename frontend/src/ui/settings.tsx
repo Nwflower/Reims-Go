@@ -3,10 +3,7 @@ import { Check, ChevronsUpDown, CircleAlert, Lock, RotateCcw } from 'lucide-reac
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { IconButton } from './controls'
 
-// Settings page primitives (docs/design-guidelines.md §2–3):
-// one row shell — title and description on the left, the control on the
-// right — plus the switch, segmented control, range field and option cards
-// every category builds its rows from, so the whole panel reads as one set.
+// Settings page row shell and shared form controls (see docs/design-guidelines.md).
 
 /** A labelled block of rows, like a grouped list in macOS System Settings. */
 export const SetGroup: React.FC<{ title?: string; note?: React.ReactNode; children: React.ReactNode }> = ({ title, note, children }) => (
@@ -86,7 +83,7 @@ export const SetValue: React.FC<{ title: string; value: React.ReactNode; mono?: 
 )
 
 export const Switch: React.FC<{ checked: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }> = ({ checked, onChange, label, disabled }) => (
-  <label className="switch">
+  <label className="switch rg-p-switch">
     <input type="checkbox" role="switch" aria-label={label} checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
     <span className="slider" />
   </label>
@@ -122,7 +119,10 @@ export function Segmented<V extends string | number>({ options, value, onChange,
       return next
     })
   }
-  useLayoutEffect(measure, [value, options])
+  const optionsSig = options.map((o) => `${String(o.value)}\x1f${o.label}`).join('\x1e')
+  const docDir = typeof document !== 'undefined' ? document.documentElement.dir : ''
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useLayoutEffect(measure, [value, optionsSig, wide, docDir])
   useEffect(() => {
     if (!box.current || typeof ResizeObserver === 'undefined') return
     let raf = 0
@@ -142,12 +142,13 @@ export function Segmented<V extends string | number>({ options, value, onChange,
   }, [])
 
   const onKey = (e: React.KeyboardEvent) => {
-    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return
+    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft' && e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
     e.preventDefault()
     const enabled = options.filter((o) => !o.disabled)
     const i = enabled.findIndex((o) => o.value === value)
     const isRTL = box.current ? getComputedStyle(box.current).direction === 'rtl' : false
-    const delta = (e.key === 'ArrowRight') !== isRTL ? 1 : -1
+    const forward = e.key === 'ArrowDown' || (e.key === 'ArrowRight' && !isRTL) || (e.key === 'ArrowLeft' && isRTL)
+    const delta = forward ? 1 : -1
     const next = enabled[(i + delta + enabled.length) % enabled.length]
     if (next) {
       onChange(next.value)
@@ -155,19 +156,20 @@ export function Segmented<V extends string | number>({ options, value, onChange,
     }
   }
 
-  const hasActive = options.some((o) => o.value === value)
+  const firstEnabled = options.findIndex((o) => !o.disabled)
+  const hasActive = options.some((o) => !o.disabled && o.value === value)
   return (
     <div ref={box} className={`seg${wide ? ' seg-wide' : ''}`} role="radiogroup" aria-label={label} onKeyDown={onKey}>
       {thumb && <span className="seg-thumb" style={{ transform: `translateX(${thumb.x}px)`, width: thumb.w }} aria-hidden="true" />}
       {options.map((o, i) => {
-        const on = o.value === value
+        const on = !o.disabled && o.value === value
         return (
           <button
             key={String(o.value)}
             type="button"
             role="radio"
             aria-checked={on}
-            tabIndex={on || (!hasActive && i === 0) ? 0 : -1}
+            tabIndex={on || (!hasActive && i === firstEnabled) ? 0 : -1}
             disabled={o.disabled}
             onClick={() => onChange(o.value)}
           >
@@ -352,7 +354,7 @@ export function OptionCards<V extends string>({ options, value, onChange, label,
           <span className="opt-card-title" title={o.title}>{o.title}</span>
           {o.sub && <span className="opt-card-sub">{o.sub}</span>}
           {o.badges && o.badges.length > 0 && (
-            <span className="opt-card-badges">{o.badges.map((b) => <span key={b} className="badge badge-accent">{b}</span>)}</span>
+            <span className="opt-card-badges">{o.badges.map((b) => <span key={b} className="badge rg-p-badge badge-accent">{b}</span>)}</span>
           )}
         </label>
       ))}
@@ -384,8 +386,9 @@ export function PopupSelect<V extends string>({ value, options, onChange, label,
   id?: string
 }) {
   const cur = options.find((o) => o.value === value)
+  const dir: 'ltr' | 'rtl' = typeof document !== 'undefined' && document.documentElement.dir === 'rtl' ? 'rtl' : 'ltr'
   return (
-    <Menu.Root modal={false}>
+    <Menu.Root dir={dir} modal={false}>
       <Menu.Trigger asChild>
         <button type="button" id={id} className={`popup-btn${wide ? ' popup-wide' : ''}`} aria-label={label}>
           <span className="popup-value">
@@ -396,10 +399,10 @@ export function PopupSelect<V extends string>({ value, options, onChange, label,
         </button>
       </Menu.Trigger>
       <Menu.Portal>
-        <Menu.Content className="menu popup-menu" align="start" sideOffset={4} collisionPadding={8}>
+        <Menu.Content className="menu rg-p-menu popup-menu" align="start" sideOffset={4} collisionPadding={8}>
           <Menu.RadioGroup value={value ?? ''} onValueChange={(v) => onChange(v as V)}>
             {options.map((o) => (
-              <Menu.RadioItem key={o.value} value={o.value} disabled={o.disabled} className="menu-item popup-item">
+              <Menu.RadioItem key={o.value} value={o.value} disabled={o.disabled} className="menu-item rg-p-menu-item popup-item">
                 <Menu.ItemIndicator className="popup-check"><Check size={13} /></Menu.ItemIndicator>
                 <span className="popup-item-label">{o.label}</span>
                 {o.detail && <span className="popup-detail">{o.detail}</span>}

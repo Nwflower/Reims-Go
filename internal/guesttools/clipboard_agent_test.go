@@ -23,7 +23,7 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 	if start < 0 || end <= start {
 		t.Fatal("missing generated clipboard code")
 	}
-	if !regexp.MustCompile(`agent_version\\":([6-9]|[1-9][0-9]+)\}`).MatchString(agent) {
+	if !regexp.MustCompile(`agent_version\\":([6-9]|[1-9][0-9]+)[,\}]`).MatchString(agent) {
 		t.Fatal("clipboard sync requires agent version 6 or newer")
 	}
 	if !strings.Contains(agent[start:end], `-H "Content-Type: $ct" ${1+"$@"}`) {
@@ -36,6 +36,8 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 		"guest_only_after_switch", "cold_guest_only", "cold_304", "empty_text_and_png_fallback",
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			lockShellFixture(t)
 			tmp := t.TempDir()
 			script := filepath.Join(tmp, "clipboard-test.sh")
 			code := "set -eu\n" + agent[start:end] + clipboardShellFixture

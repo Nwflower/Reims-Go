@@ -7,7 +7,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/Nwflower/reims-go/internal/installer"
+	"github.com/Nwflower/reims-go/internal/macos/installer"
 )
 
 type installerDownloadFunc func(ctx context.Context, onUpdate func(installer.Update)) (*installer.Result, error)

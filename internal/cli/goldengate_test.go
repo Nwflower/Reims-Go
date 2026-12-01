@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Nwflower/reims-go/internal/driver/reims"
 	"github.com/Nwflower/reims-go/internal/goldengate"
+	"github.com/Nwflower/reims-go/internal/macos/reims"
 )
 
 func TestVMCreateOpenCoreFlag(t *testing.T) {

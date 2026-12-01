@@ -1,16 +1,7 @@
 name: Dev Release (Rolling)
 
 on:
-  push:
-    branches:
-      - main
-    paths-ignore:
-      - "docs/**"
-      - "README.md"
-      - "README.en.md"
-      - "AGENTS.md"
-      - ".github/ISSUE_TEMPLATE/**"
-      - ".github/readme/**"
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -19,6 +10,9 @@ permissions:
 concurrency:
   group: dev-release-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  GOCACHE: ${{ github.workspace }}/.debug/cache/go-build
 
 jobs:
   dev-release:
@@ -127,7 +121,8 @@ jobs:
           } catch {
             Write-Warning "Could not query latest stable runtime release: $_"
           }
-          $notesFile = Join-Path $env:RUNNER_TEMP "release-notes-dev.md"
+          New-Item -ItemType Directory -Force -Path .debug/runs/dev-release | Out-Null
+          $notesFile = Join-Path $PWD '.debug/runs/dev-release/release-notes-dev.md'
           & ./scripts/build-release-notes.ps1 `
             -Tag $devVersion `
             -Channel dev `
@@ -140,17 +135,18 @@ jobs:
           "RELEASE_NOTES_FILE=$notesFile" | Out-File -FilePath $env:GITHUB_ENV -Append
           Write-Host "Generated dev release notes ($((Get-Item -LiteralPath $notesFile).Length) bytes) for $devVersion"
 
-      - name: Build frontend
+      - name: Install frontend dependencies
         shell: pwsh
-        run: |
-          pnpm --dir frontend install --frozen-lockfile
-          pnpm --dir frontend build
+        run: pnpm --dir frontend install --frozen-lockfile
 
-      - name: Go test & vet
+      - name: CI tests for manual builds
+        if: github.event_name == 'workflow_dispatch'
         shell: pwsh
-        run: |
-          go test ./...
-          go vet ./...
+        run: node scripts/test.mjs ci
+
+      - name: Bundle frontend
+        shell: pwsh
+        run: pnpm --dir frontend bundle
 
       - name: Install Wails CLI
         shell: pwsh
@@ -176,6 +172,15 @@ jobs:
           })
           [IO.File]::WriteAllText((Join-Path $dist 'SHA256SUMS.txt'), ($lines -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
           Get-Content (Join-Path $dist 'SHA256SUMS.txt')
+
+      - name: Verify release artifacts
+        shell: pwsh
+        run: ./scripts/check-release-artifact.ps1 -Executable "dist-release/reims-go-$env:DEV_VERSION-windows-amd64.exe" -Version $env:DEV_VERSION -Package
+
+      - name: WebView2 first-launch smoke for manual builds
+        if: github.event_name == 'workflow_dispatch'
+        timeout-minutes: 3
+        run: node scripts/test.mjs webview2 "dist-release/reims-go-$env:DEV_VERSION-windows-amd64.exe"
 
       - name: Update rolling dev GitHub Release
         env:

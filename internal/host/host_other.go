@@ -29,6 +29,8 @@ func Inspect(dataRoot string) Report {
 	}
 }
 
+func ConfigureVulkanDrivers() {}
+
 // ProbeVulkanGPUs returns no adapters on hosts without Windows Vulkan probing.
 func ProbeVulkanGPUs() []GPUInfo {
 	return nil

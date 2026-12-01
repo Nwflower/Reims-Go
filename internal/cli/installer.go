@@ -11,7 +11,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/i18n"
-	"github.com/Nwflower/reims-go/internal/installer"
+	"github.com/Nwflower/reims-go/internal/macos/installer"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 )
 

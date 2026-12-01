@@ -12,18 +12,14 @@ import (
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/config"
-	"github.com/Nwflower/reims-go/internal/datamigrate"
+	"github.com/Nwflower/reims-go/internal/dataroot"
 	"github.com/Nwflower/reims-go/internal/driver"
-	"github.com/Nwflower/reims-go/internal/driver/reims"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
-	"github.com/Nwflower/reims-go/internal/installer"
-	"github.com/Nwflower/reims-go/internal/opencore"
+	"github.com/Nwflower/reims-go/internal/lifecycle"
 	"github.com/Nwflower/reims-go/internal/plugin"
-	"github.com/Nwflower/reims-go/internal/qmp"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	"github.com/Nwflower/reims-go/internal/version"
-	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
 // Package cli is reims-go's command-line mode. The single reims-go.exe opens
@@ -32,7 +28,7 @@ import (
 
 // Main runs one command and returns the process exit code.
 func Main(args []string) int {
-	i18n.SetDetailRedactor(reims.RedactText)
+	i18n.SetDetailRedactor(host.RedactText)
 	loc, err := run(args)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %s\n", i18n.FormatCLIError(loc, err))
@@ -70,10 +66,8 @@ func run(args []string) (i18n.Locale, error) {
 	if *dataRootFlag != "" {
 		cfg.DataRoot = *dataRootFlag
 	}
-	// Same data-folder upgrade the GUI runs on startup.
-	if _, err := datamigrate.Run(cfg.DataRoot, version.Version); err != nil {
-		fmt.Fprintln(os.Stderr, "warning:", err)
-	}
+	// Same check and upgrade the GUI runs on startup (internal/dataroot).
+	root := dataroot.Open(cfg.DataRoot, version.Version)
 	// Load enabled static language packs from <DataRoot>/plugins before resolving
 	// effective locale so "auto" and custom --lang tags (e.g. ja-JP, zh-TW) work in CLI.
 	plugin.LoadStaticLocalePacks(cfg.DataRoot)
@@ -88,6 +82,11 @@ func run(args []string) (i18n.Locale, error) {
 	if len(rest) == 0 || *helpFlag || *hFlag {
 		printUsage(loc)
 		return loc, nil
+	}
+	// A folder open read-only (written by a newer release, damaged version
+	// record, failed upgrade) only serves commands that never write to it.
+	if root.ReadOnly && !readOnlySafeCommand(rest[0]) {
+		return loc, dataroot.Error(loc, root)
 	}
 
 	switch rest[0] {
@@ -194,9 +193,12 @@ func cmdDoctor(cfg *config.Config, loc i18n.Locale, args []string) error {
 	}
 	fmt.Printf("%-36s: %s\n", i18n.T(loc, "doctor.whpx"), i18n.T(loc, whpxKey))
 
-	if len(rep.GPUs) == 0 {
+	if rep.VulkanProbeError != "" {
+		fmt.Printf("%-36s: %s\n", i18n.T(loc, "doctor.gpu"), i18n.M(loc, "doctor.gpu.probe_failed", i18n.Vars{"detail": rep.VulkanProbeError}))
+	}
+	if len(rep.GPUs) == 0 && rep.VulkanProbeError == "" {
 		fmt.Printf("%-36s: %s\n", i18n.T(loc, "doctor.gpu"), i18n.T(loc, "doctor.gpu.none"))
-	} else {
+	} else if len(rep.GPUs) > 0 {
 		fmt.Printf("%s:\n", i18n.T(loc, "doctor.gpu"))
 		for _, g := range rep.GPUs {
 			tags := []string{}
@@ -373,39 +375,31 @@ func cmdRuntime(cfg *config.Config, loc i18n.Locale, args []string) error {
 
 func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: reims-go vm <list|create|set|start|stop|suspend|resume|discard-suspend|eject|type|goldengate-status|inspect-goldengate-ipsw|import-goldengate|build-goldengate>")
+		return fmt.Errorf("usage: reims-go vm <list|create|set|start|stop|suspend|resume|discard-suspend|eject|type|goldengate-status|inspect-goldengate|import-goldengate|build-goldengate>")
 	}
-	switch args[0] {
-	case "goldengate-status", "inspect-goldengate-ipsw", "import-goldengate", "build-goldengate":
-		return cmdGoldenGate(cfg, args, viaWindow)
-	}
-	prep, err := vmstart.New(*cfg, func(line string) { fmt.Fprintln(os.Stderr, line) })
-	if err != nil {
-		return err
-	}
-	client, active := prep.Client, &prep.Runtime
 	ctx := context.Background()
 
 	switch args[0] {
+	case "goldengate-status", "inspect-goldengate", "inspect-goldengate-ipsw", "import-goldengate", "build-goldengate":
+		return cmdGoldenGate(cfg, args, viaWindow)
 	case "list":
-		vms, err := client.ListRaw(ctx)
+		mgr, router, err := openCLIPluginManager(cfg, false)
 		if err != nil {
 			return err
 		}
+		defer mgr.Close()
+		svc := lifecycle.New(mgr.Registry(), router, nil)
+		vms, err := svc.List(ctx)
 		if len(vms) == 0 {
+			if err != nil {
+				return err
+			}
 			fmt.Println(i18n.T(loc, "vm.empty"))
 			return nil
 		}
-		for i := range vms {
-			if st, _ := vms[i]["state"].(string); st == "stopped" {
-				if dir, _ := vms[i]["dir"].(string); reims.HasSuspendState(dir) {
-					vms[i]["state"] = "suspended"
-				}
-			}
-		}
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
-		return enc.Encode(vms)
+		return errors.Join(enc.Encode(vms), err)
 	case "create":
 		opts, driverID, err := parseVMCreate(loc, args[1:])
 		if err != nil {
@@ -440,266 +434,162 @@ func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) e
 				return err
 			}
 			if opts.Start {
-				return drv.Start(ctx, name, os.Stdout, os.Stderr)
+				svc := lifecycle.New(mgr.Registry(), router, nil)
+				_, err := svc.Start(ctx, driver.NewVMRef(drv.ID(), name), os.Stdout, os.Stderr)
+				return err
 			}
 			return nil
 		}
-		startAfterCreate := opts.Start
-		opts.Start = false
-		existingVMs, _ := client.List(ctx)
-		if removed, rerr := reims.CleanAbortedCreateDir(cfg.XDGDataDir(), opts, existingVMs); rerr == nil && removed != "" {
-			fmt.Fprintf(os.Stderr, "Removed unfinished directory from earlier interrupted create: %s\n", removed)
-		}
-		if opts.OpenCore == "" && installer.ShouldPrefetchOcBinaryData(active.Manifest.UtilCommit, active.Manifest.UtilVersion) {
-			if err := installer.EnsureCachedAsset(ctx, cfg.XDGCacheDir(), installer.OcBinaryDataAsset, nil, nil); err != nil {
-				fmt.Fprintf(os.Stderr, "OpenCore resource pre-fetch skipped (reims-ctl will retry): %v\n", err)
-			}
-		}
-		if err := client.CreateWithCustomOpenCore(ctx, opts, os.Stdout, os.Stderr); err != nil {
-			return err
-		}
-		if postSet, ok := reims.PostCreateSetOpts(opts); ok {
-			if serr := client.Set(ctx, postSet, os.Stdout, os.Stderr); serr != nil {
-				fmt.Fprintf(os.Stderr, "Warning: could not apply post-create defaults: %v\n", serr)
-			}
-		}
-		if opts.GuestLang != "" {
-			vmDir := opts.Dir
-			if d, serr := client.Show(ctx, name); serr == nil && d.Directory != "" {
-				vmDir = d.Directory
-			} else if vmDir == "" {
-				vmDir = filepath.Join(cfg.XDGDataDir(), "reims-ctl", "vms", name)
-			}
-			if lerr := prep.ApplyGuestLang(ctx, vmDir, opts.GuestLang, false); lerr != nil {
-				fmt.Fprintf(os.Stderr, "Warning: could not apply macOS language (%s): %v\n", opts.GuestLang, lerr)
-			}
-		}
-		if startAfterCreate {
-			if err := startVM(ctx, cfg, prep, name, viaWindow); err != nil {
-				return err
-			}
-		}
-		fmt.Println("\n" + i18n.T(loc, "vm.install_guide.title"))
-		fmt.Println(i18n.T(loc, "vm.install_guide.step1"))
-		fmt.Println(i18n.T(loc, "vm.install_guide.step2"))
-		fmt.Println(i18n.T(loc, "vm.install_guide.step3", name))
-		return nil
+		return createMacOSVM(ctx, cfg, loc, opts, viaWindow)
 	case "set":
 		fs := flag.NewFlagSet("vm set", flag.ContinueOnError)
+		driverID := fs.String("driver", "", "Owning driver ID when VM names are ambiguous")
 		cpus := fs.Int("cpus", 0, "vCPU count")
 		mem := fs.String("memory", "", "RAM size")
 		gpu := fs.String("gpu", "", "GPU selector or Vulkan ICD JSON")
 		res := fs.String("resolution", "", "Window resolution WIDTHxHEIGHT")
 		audioBackend := fs.String("audio-backend", "", "Audio backend (auto, dsound, none, wav)")
-		guestLang := fs.String("guest-lang", "", "macOS boot/recovery language prev-lang:kbd (e.g. zh-Hans:0, en-US:0)")
+		guestLang := fs.String("guest-lang", "", "macOS boot/recovery language prev-lang:kbd")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
 		if fs.NArg() < 1 {
-			return fmt.Errorf("usage: reims-go vm set [flags] <name>")
+			return fmt.Errorf("usage: reims-go vm set [--driver <id>] [flags] <name>")
 		}
-		setOpts := reims.SetOpts{
-			Name:         fs.Arg(0),
-			CPUs:         *cpus,
-			Memory:       *mem,
-			GPU:          *gpu,
-			Resolution:   *res,
-			AudioBackend: strings.TrimSpace(*audioBackend),
-			GuestLang:    strings.TrimSpace(*guestLang),
+		changes := map[string]any{}
+		if *cpus != 0 {
+			changes["cpus"] = *cpus
 		}
-		d, release, err := vmstart.LockVM(ctx, client, setOpts.Name)
-		if err != nil {
-			return err
+		if *mem != "" {
+			changes["memory"] = *mem
 		}
-		defer release()
-		if d.State == "stopped" && reims.HasSuspendState(d.Directory) {
-			return i18n.NewCodedError(loc, "E_SET_VM_SUSPENDED", "err.suspend.action_blocked", i18n.Vars{"name": setOpts.Name}, nil)
+		if *gpu != "" {
+			changes["gpu"] = *gpu
 		}
-		if reims.HasCtlSetChanges(setOpts) {
-			if err := client.Set(ctx, setOpts, os.Stdout, os.Stderr); err != nil {
-				return err
-			}
+		if *res != "" {
+			changes["resolution"] = *res
 		}
-		if setOpts.GuestLang != "" {
-			d, err := client.Show(ctx, setOpts.Name)
-			if err != nil {
-				return err
-			}
-			if err := prep.ApplyGuestLang(ctx, d.Directory, setOpts.GuestLang, d.State == "running"); err != nil {
-				return err
-			}
+		if *audioBackend != "" {
+			changes["audio_backend"] = *audioBackend
 		}
-		return nil
+		if *guestLang != "" {
+			changes["guest_lang"] = *guestLang
+		}
+		return setVM(ctx, cfg, *driverID, fs.Arg(0), changes)
 	case "start":
-		if len(args) < 2 {
-			return fmt.Errorf("usage: reims-go vm start <name>")
+		fs := flag.NewFlagSet("vm start", flag.ContinueOnError)
+		driverID := fs.String("driver", "", "Owning driver ID when VM names are ambiguous")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
 		}
-		return startVM(ctx, cfg, prep, args[1], viaWindow)
+		if fs.NArg() < 1 {
+			return fmt.Errorf("usage: reims-go vm start [--driver <id>] <name>")
+		}
+		return startVMWithDriver(ctx, cfg, *driverID, fs.Arg(0), viaWindow)
 	case "stop":
-		if len(args) < 2 {
-			return fmt.Errorf("usage: reims-go vm stop <name>")
-		}
-		release, err := vmstart.LockVMForStop(ctx, client, args[1], false)
-		if err != nil {
+		fs := flag.NewFlagSet("vm stop", flag.ContinueOnError)
+		driverID := fs.String("driver", "", "Owning driver ID when VM names are ambiguous")
+		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
-		defer release()
-		return client.Stop(ctx, args[1], os.Stdout, os.Stderr)
+		if fs.NArg() < 1 {
+			return fmt.Errorf("usage: reims-go vm stop [--driver <id>] <name>")
+		}
+		return stopVM(ctx, cfg, *driverID, fs.Arg(0), false)
 	case "suspend":
-		if len(args) < 2 {
-			return fmt.Errorf("usage: reims-go vm suspend <name>")
+		fs := flag.NewFlagSet("vm suspend", flag.ContinueOnError)
+		driverID := fs.String("driver", "", "Owning driver ID when VM names are ambiguous")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
 		}
-		return suspendVM(ctx, cfg, prep, args[1])
+		if fs.NArg() < 1 {
+			return fmt.Errorf("usage: reims-go vm suspend [--driver <id>] <name>")
+		}
+		return suspendVM(ctx, cfg, *driverID, fs.Arg(0))
 	case "resume":
-		if len(args) < 2 {
-			return fmt.Errorf("usage: reims-go vm resume <name>")
+		fs := flag.NewFlagSet("vm resume", flag.ContinueOnError)
+		driverID := fs.String("driver", "", "Owning driver ID when VM names are ambiguous")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
 		}
-		return resumeVM(ctx, cfg, prep, args[1])
+		if fs.NArg() < 1 {
+			return fmt.Errorf("usage: reims-go vm resume [--driver <id>] <name>")
+		}
+		return resumeVM(ctx, cfg, *driverID, fs.Arg(0))
 	case "discard-suspend":
-		if len(args) < 2 {
-			return fmt.Errorf("usage: reims-go vm discard-suspend <name>")
+		fs := flag.NewFlagSet("vm discard-suspend", flag.ContinueOnError)
+		driverID := fs.String("driver", "", "Owning driver ID when VM names are ambiguous")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
 		}
-		return discardSuspendVM(ctx, cfg, prep, args[1])
+		if fs.NArg() < 1 {
+			return fmt.Errorf("usage: reims-go vm discard-suspend [--driver <id>] <name>")
+		}
+		return discardSuspendVM(ctx, cfg, *driverID, fs.Arg(0))
+	case "delete":
+		fs := flag.NewFlagSet("vm delete", flag.ContinueOnError)
+		driverID := fs.String("driver", "", "Owning driver ID when VM names are ambiguous")
+		keepFiles := fs.Bool("keep-files", false, "Delete registration but keep VM files")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() < 1 {
+			return fmt.Errorf("usage: reims-go vm delete [--driver <id>] [--keep-files] <name>")
+		}
+		return deleteVM(ctx, cfg, *driverID, fs.Arg(0), *keepFiles)
 	case "eject":
-		if len(args) < 2 {
-			return fmt.Errorf("usage: reims-go vm eject <name>")
-		}
-		d, release, err := vmstart.LockVM(ctx, client, args[1])
-		if err != nil {
+		fs := flag.NewFlagSet("vm eject", flag.ContinueOnError)
+		driverID := fs.String("driver", "", "Owning driver ID when VM names are ambiguous")
+		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
-		defer release()
-		if d.State == "stopped" && reims.HasSuspendState(d.Directory) {
-			return i18n.NewCodedError(loc, "E_VM_EJECT_SUSPENDED", "err.suspend.action_blocked", i18n.Vars{"name": args[1]}, nil)
+		if fs.NArg() < 1 {
+			return fmt.Errorf("usage: reims-go vm eject [--driver <id>] <name>")
 		}
-		return client.Eject(ctx, args[1], os.Stdout, os.Stderr)
+		return actionVM(ctx, cfg, *driverID, fs.Arg(0), "eject", nil)
 	case "type":
-		// Paste as keystrokes: the text argument, else stdin.
-		if len(args) < 2 {
-			return fmt.Errorf("usage: reims-go vm type <name> [text]  (no text: read stdin)")
-		}
-		text := strings.Join(args[2:], " ")
-		if len(args) < 3 {
-			b, err := io.ReadAll(os.Stdin)
-			if err != nil {
-				return err
-			}
-			text = strings.TrimRight(string(b), "\r\n")
-		}
-		d, err := client.Show(ctx, args[1])
-		if err != nil {
-			return err
-		}
-		n, err := qmp.TypeIntoVM(ctx, d.Directory, text, nil)
-		if err != nil {
-			return err
-		}
-		fmt.Println(i18n.T(loc, "vm.typed", n))
-		return nil
+		return typeMacOSVM(ctx, cfg, loc, args)
 	case "resize":
-		if len(args) < 3 {
-			return fmt.Errorf("usage: reims-go vm resize <name> <size>  (e.g. 256G or +64G)")
+		fs := flag.NewFlagSet("vm resize", flag.ContinueOnError)
+		driverID := fs.String("driver", "", "Owning driver ID when VM names are ambiguous")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
 		}
-		d, release, err := vmstart.LockVM(ctx, client, args[1])
+		if fs.NArg() < 2 {
+			return fmt.Errorf("usage: reims-go vm resize [--driver <id>] <name> <size>  (e.g. 256G or +64G)")
+		}
+		res, err := resizeVM(ctx, cfg, *driverID, fs.Arg(0), fs.Arg(1))
 		if err != nil {
 			return err
 		}
-		defer release()
-		if d.State == "running" {
-			return fmt.Errorf("%s", i18n.T(loc, "vm.resize.stop_first", args[1]))
-		}
-		if reims.HasSuspendState(d.Directory) {
-			return i18n.NewCodedError(loc, "E_RESIZE_VM_SUSPENDED", "err.suspend.action_blocked", i18n.Vars{"name": args[1]}, nil)
-		}
-		diskPath := resolveCLIDiskPath(d)
-		res, err := reims.ResizeDisk(ctx, active.QemuImgPath(), client.Env, diskPath, args[2], os.Stdout, os.Stderr)
-		if err != nil {
-			return err
-		}
-		fmt.Println(i18n.T(loc, "vm.resize.done",
-			args[1], float64(res.OldVirtualBytes)/float64(1<<30), float64(res.NewVirtualBytes)/float64(1<<30), res.GuestExpandCmd))
+		fmt.Println(i18n.T(loc, "vm.resize.done", fs.Arg(0), float64(res.OldVirtualBytes)/float64(1<<30), float64(res.NewVirtualBytes)/float64(1<<30), res.GuestExpandCmd))
 		return nil
 	case "compact":
-		if len(args) < 2 {
-			return fmt.Errorf("usage: reims-go vm compact <name>")
+		fs := flag.NewFlagSet("vm compact", flag.ContinueOnError)
+		driverID := fs.String("driver", "", "Owning driver ID when VM names are ambiguous")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
 		}
-		d, release, err := vmstart.LockVM(ctx, client, args[1])
+		if fs.NArg() < 1 {
+			return fmt.Errorf("usage: reims-go vm compact [--driver <id>] <name>")
+		}
+		res, err := compactVM(ctx, cfg, *driverID, fs.Arg(0))
 		if err != nil {
 			return err
 		}
-		defer release()
-		if d.State == "running" {
-			return fmt.Errorf("%s", i18n.T(loc, "vm.compact.stop_first", args[1]))
-		}
-		if reims.HasSuspendState(d.Directory) {
-			return i18n.NewCodedError(loc, "E_COMPACT_VM_SUSPENDED", "err.suspend.action_blocked", i18n.Vars{"name": args[1]}, nil)
-		}
-		diskPath := resolveCLIDiskPath(d)
-		res, err := reims.CompactDisk(ctx, active.QemuImgPath(), client.Env, diskPath, os.Stdout, os.Stderr)
-		if err != nil {
-			return err
-		}
-		fmt.Println(i18n.T(loc, "vm.compact.done",
-			args[1], float64(res.BeforeBytes)/float64(1<<30), float64(res.AfterBytes)/float64(1<<30), float64(res.ReclaimedBytes)/float64(1<<30)))
+		fmt.Println(i18n.T(loc, "vm.compact.done", fs.Arg(0), float64(res.BeforeBytes)/float64(1<<30), float64(res.AfterBytes)/float64(1<<30), float64(res.ReclaimedBytes)/float64(1<<30)))
 		return nil
 	default:
 		return fmt.Errorf("unknown vm subcommand %q", strings.Join(args, " "))
 	}
 }
 
-func parseVMCreate(loc i18n.Locale, args []string) (reims.CreateOpts, string, error) {
-	fs := flag.NewFlagSet("vm create", flag.ContinueOnError)
-	driverID := fs.String("driver", driver.BuiltinReimsMacOSDriverID, "Guest VM driver ID (default: builtin.driver.reims-macos)")
-	var opts reims.CreateOpts
-	fs.StringVar(&opts.Dir, "dir", "", "Custom VM directory")
-	fs.StringVar(&opts.MacOS, "macos", "", "macOS version (default tahoe for a new disk)")
-	fs.StringVar(&opts.Disk, "disk", "", "Existing system disk image")
-	fs.StringVar(&opts.DiskMode, "disk-mode", "", "Existing disk mode")
-	fs.StringVar(&opts.OpenCore, "opencore", "", "Custom OpenCore image with OVMF beside it")
-	fs.IntVar(&opts.CPUs, "cpus", 8, "vCPU count")
-	fs.StringVar(&opts.Memory, "memory", "16G", "RAM size (e.g. 8G, 16G)")
-	fs.StringVar(&opts.DiskSize, "disk-size", "128G", "New disk size (e.g. 128G)")
-	fs.StringVar(&opts.GPU, "gpu", "auto", "GPU selector or Vulkan ICD JSON path")
-	opts.Capture = fs.Bool("capture", false, "Capture keyboard and mouse on window click")
-	opts.Logs = fs.Bool("logs", true, "Keep graphics and serial logs")
-	fs.StringVar(&opts.GuestLang, "guest-lang", opencore.DefaultGuestLang(loc), "macOS boot/recovery language prev-lang:kbd (e.g. zh-Hans:0, en-US:0)")
-	fs.BoolVar(&opts.Start, "start", false, "Start VM immediately after creation")
-	if err := fs.Parse(args); err != nil {
-		return opts, "", err
+// readOnlySafeCommand reports whether cmd runs without writing to the data
+// folder, so it may run while the folder is open read-only.
+func readOnlySafeCommand(cmd string) bool {
+	switch cmd {
+	case "version", "-v", "--version", "help", "-h", "--help", "doctor":
+		return true
 	}
-	if fs.NArg() < 1 {
-		return opts, "", fmt.Errorf("usage: reims-go vm create [flags] <name>")
-	}
-	opts.Name = fs.Arg(0)
-	opts.GuestLang = strings.TrimSpace(opts.GuestLang)
-	if opts.Disk != "" {
-		opts.SourceMode = "disk"
-	} else if opts.MacOS == "" {
-		opts.MacOS = "tahoe"
-	}
-	if *driverID == driver.BuiltinReimsMacOSDriverID || strings.TrimSpace(*driverID) == "" {
-		if issues := reims.ValidateCreateLocalized(opts, host.Report{}, loc); len(issues) != 0 {
-			return opts, "", errors.New(issues[0].Message)
-		}
-	}
-	return opts, *driverID, nil
-}
-
-func resolveCLIDiskPath(d reims.VMDetail) string {
-	raw := strings.TrimSpace(d.Disk)
-	if idx := strings.Index(raw, " ("); idx > 0 {
-		raw = strings.TrimSpace(raw[:idx])
-	}
-	if raw != "" {
-		if filepath.IsAbs(raw) {
-			return raw
-		}
-		if d.Directory != "" {
-			return filepath.Join(d.Directory, raw)
-		}
-	}
-	if d.Directory != "" {
-		return filepath.Join(d.Directory, "disk.qcow2")
-	}
-	return ""
+	return false
 }

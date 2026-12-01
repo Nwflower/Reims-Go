@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"embed"
+	"fmt"
 	"os"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/app"
 	"github.com/Nwflower/reims-go/internal/cli"
+	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/host"
 
 	"github.com/wailsapp/wails/v2"
@@ -49,22 +51,30 @@ func main() {
 		cancel()
 	}
 
+	if err := config.CheckFirstRunIsolation(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 	app.RegisterLicenseTexts(licenseText, noticeText)
 	desktopApp, hooks := app.New(trayIconPNG, launch)
+	// A simulated first launch must open its own window even when an installed
+	// instance is already running. The test mode requires a separate location file.
+	instanceLock := &options.SingleInstanceLock{
+		UniqueId:               cli.InstanceID,
+		OnSecondInstanceLaunch: hooks.OnSecondInstanceLaunch,
+	}
+	if os.Getenv("REIMS_GO_FIRST_RUN") == "1" {
+		instanceLock = nil
+	}
 	err := wails.Run(&options.App{
-		Title:       "Reims-Go",
-		StartHidden: launch.Background,
-		// One window per user. A second launch — double-click, or `reims-go vm
-		// start` handing a VM over — goes to the running one instead.
-		SingleInstanceLock: &options.SingleInstanceLock{
-			UniqueId:               cli.InstanceID,
-			OnSecondInstanceLaunch: hooks.OnSecondInstanceLaunch,
-		},
-		Width:     1120,
-		Height:    740,
-		MinWidth:  920,
-		MinHeight: 600,
-		Frameless: true,
+		Title:              "Reims-Go",
+		StartHidden:        launch.Background,
+		SingleInstanceLock: instanceLock,
+		Width:              1120,
+		Height:             740,
+		MinWidth:           920,
+		MinHeight:          600,
+		Frameless:          true,
 		DragAndDrop: &options.DragAndDrop{
 			EnableFileDrop:     true,
 			DisableWebViewDrop: true,

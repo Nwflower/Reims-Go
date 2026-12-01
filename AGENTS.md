@@ -1,75 +1,59 @@
-# AGENTS.md（Reims-Go）
+# AGENTS.md
 
-> 面向在本仓库工作的 AI Agent 与协作者。
+面向在本仓库工作的 AI Agent 与协作者。
 
 ## 仓库定位
 
-**`reims-go`** 是面向 Windows x86-64 的免编译 `reims-vgpu` macOS 虚拟机桌面启动器与工作台（Go + Wails，GUI 与 CLI 共用核心）。
+Reims-Go 是面向 Windows x86-64 的免编译 macOS 虚拟机桌面启动器与工作台，桌面窗口与命令行共用同一份 Go 核心。
 
-与上游 [`steelbrain/reims-vgpu`](https://github.com/steelbrain/reims-vgpu) 的分工：
-- **`reims-vgpu`**：底层引擎（QEMU 分支、`reims-graphics-pci`、`metal2vulkan`、`reims-ctl`、`reims-util`）。
-- **`reims-go`（本仓库）**：桌面应用、命令行包装与运行时下载管理，提供开箱即用的环境体检、离线装机、硬件调优、Guest Tools、恢复点与 CoW 派生能力。
+上游 [`steelbrain/reims-vgpu`](https://github.com/steelbrain/reims-vgpu) 提供虚拟显卡引擎、Metal 转 Vulkan 运行库与底层命令行工具。本仓库负责客户端界面、命令行外壳、硬件体检、宿客协作、恢复点与插件托管。便携运行时的编译、依赖补丁、打包与预览发布由 [Reims vGPU fork 的构建流水线](https://github.com/yxc0915/reims-vgpu/blob/master/.github/workflows/runtime-preview.yml) 独立负责。
 
-## 存储与产物边界
+## 存储与调试目录纪律
 
-1. **大体积文件严禁入库**：便携运行时包、macOS 安装包、`.qcow2` 磁盘与快照一律保存在用户或开发者本地指定的 `<DataRoot>`（推荐非系统盘），不得提交到仓库，也不放入 `.debug/`。
-2. **禁止使用系统临时目录存放任务中间产物**：开发与排查产生的临时脚本、截图、日志、构建/测试缓存与隔离运行产物一律写入仓库根目录的 `.debug/`（已加入 `.gitignore`，严禁提交），不读写系统临时目录（`%TEMP%` / `/tmp`）。
-3. **临时文件及时退役**：任务完成后清理草稿与会话目录；值得长期保留的探针沉淀为正式单元测试（`*_test.go`）或 `scripts/` 下的工具脚本，不留在 `.debug/`。
-
-## 调试目录与临时产物纪律（`.debug/`）
-
-1. **顶层目录白名单**：`.debug/` 顶层只允许 [`scripts/debug/paths.mjs`](scripts/debug/paths.mjs) 声明的 5 个子目录，任何工具与脚本必须写入其中之一，`node scripts/debug/check.mjs` 会拒绝顶层出现其他杂项：
-   - `.debug/tmp/` — 一次性会话临时产物，由 `scripts/debug/tmp.mjs` 创建、记录属主 PID 并回收。
-   - `.debug/work/` — 跨会话工单与交接材料（含 `refs/`、`shots/`、`tmp/` 与 `work.md`），由 `scripts/debug/work.mjs` 管理。
-   - `.debug/cache/` — 可由源码树重建的本地工具缓存。
-   - `.debug/runs/` — 本地运行输出（日志、抓包、报告、追踪与隔离运行目录）。
-   - `.debug/worktrees/` — 临时 Git 工作树，由 `scripts/debug/worktree.mjs` 管理（移除前先解除 Windows Junction / 符号链接，避免误删主树 `frontend/node_modules`）。
-2. **脚本与命令行红线**：
-   - **禁止在命令行内联长多行脚本**：需要多行脚本时，先写入 `.debug/tmp/`（或所属工单的 `tmp/`）再执行。
-   - **作者修改走编辑工具**：新逻辑、文案与规则变更直接通过编辑工具修改；跨文件机械改造（重命名、批量改路径、语法迁移）可将脚本放在 `.debug/tmp/` 运行，执行后通读完整 `git diff` 并通过全部校验，脚本不得编写新逻辑。
-3. **一次性临时目录与工单分工**：
-   - 范围明确、当前会话可完成的小修改、只读检查和一次性试验直接进行，不建工单；无中间产物时不创建临时目录。
-   - 用户显式要求工单，或任务需要跨会话恢复、多人/多 Agent 交接、持续积累验收证据时，再通过 `work.mjs` 建立或复用工单。
-   - 一次性产物用 `node scripts/debug/tmp.mjs new <label>` 或 `run <label> -- <command>`（向子进程注入 `REIMS_TMP_DIR`）：正常结束（退出码 0）自动删除目录，失败保留证据供排查；超期（24 小时）且属主进程已退出的残留由 `gc --yes` 回收，存活进程与符号链接/Junction 受保护。
-   - 工单按 `draft → active → review → close` 流转；`close` 校验通过后删除整个工单目录。
-   - **持久文档零引用**：`README.md`、`README.en.md`、`CHANGELOG.md`、`AGENTS.md` 与 `docs/` 严禁引用具体工单 ID 或 `.debug/tmp/` 会话实例路径。
+1. 便携运行时、系统镜像、虚拟磁盘与快照只保存在用户本地指定的数据目录，不提交到仓库，也不放入 `.debug/`。
+2. 开发与排查产生的临时脚本、截图、日志、构建缓存与隔离运行产物一律写入仓库根目录的 `.debug/`，不读写系统临时目录。
+3. `.debug/` 顶层只允许 [`scripts/debug/paths.mjs`](scripts/debug/paths.mjs) 声明的五个子目录（`tmp`、`work`、`cache`、`runs`、`worktrees`），`node scripts/debug/check.mjs` 会拒绝顶层出现其他条目。
+4. 禁止在命令行内联多行脚本；确需多行脚本时先写入 `.debug/tmp/` 或所属工单的 `tmp/` 再执行。新逻辑、文案与规则直接用编辑工具修改，机械批量改动跑完脚本后须通读完整 `git diff` 并通过校验。
+5. 当前会话可完成的小修改、只读检查与一次性试验直接进行，不建工单；仅在需要跨会话恢复、多方交接或持续积累验收证据时使用工单。任务完成后及时清理临时草稿，值得长期保留的探针沉淀为正式单元测试或 `scripts/` 工具脚本。
+6. 根目录文档与 `docs/` 严禁引用具体工单编号或 `.debug/tmp/` 会话实例路径。
 
 | 命令 | 用途 |
 | :--- | :--- |
-| `node scripts/debug/tmp.mjs new <label>` | 在 `.debug/tmp/` 创建带属主记录的会话目录并打印路径 |
-| `node scripts/debug/tmp.mjs run <label> -- <cmd>` | 注入 `REIMS_TMP_DIR` 执行命令；成功自动删除，失败保留证据 |
+| `node scripts/debug/tmp.mjs new <label>` | 创建带属主记录的临时会话目录并打印路径 |
+| `node scripts/debug/tmp.mjs run <label> -- <cmd>` | 注入 `REIMS_TMP_DIR` 执行命令，成功自动清理，失败保留现场 |
 | `node scripts/debug/tmp.mjs list \| close <id> \| gc [--yes]` | 查看、关闭或回收已退出且超期的临时会话目录 |
-| `node scripts/debug/work.mjs new <slug> --title "…"` | 在 `.debug/work/` 创建工单及 `refs/`、`shots/`、`tmp/` |
-| `node scripts/debug/work.mjs start \| verify \| review \| close <id>` | 推进工单状态；`close` 校验后删除工单目录 |
-| `node scripts/debug/work.mjs path <id> [tmp\|refs\|shots]` | 打印工单材料目录绝对路径；`paths <id>` 打印工单声明的文件列表 |
-| `node scripts/debug/worktree.mjs add\|remove <path> [ref]` | 在 `.debug/worktrees/` 安全创建或移除临时工作树 |
-| `node scripts/debug/check.mjs` | 校验 `.debug/` 顶层白名单、临时会话、工单与持久文档引用 |
+| `node scripts/debug/work.mjs new <slug> --title "…"` | 创建跨会话工单目录与材料子目录 |
+| `node scripts/debug/work.mjs start \| verify \| review \| close <id>` | 推进工单状态，`close` 校验通过后删除工单目录 |
+| `node scripts/debug/worktree.mjs add\|remove <path> [ref]` | 安全创建或移除临时工作树（移除前自动解除目录联接） |
+| `node scripts/debug/check.mjs` | 校验 `.debug/` 目录白名单、会话记录、工单与持久文档卫生 |
 
 ## 事实核验与安全规则
 
-1. **上游行为以一手源码为准**：引用 `reims-ctl` / `reims-vgpu` 行为时核对对应上游 commit 与 `文件:行号`；未实测项显式标注「待验证」。
-2. **人工确认红线**：UAC 提权启用 WHPX、重启 Windows、macOS 图形安装向导、向上游提交 PR、将运行时升级为 `stable` 正式发布，均须由人确认触发。自动化例外：Reims vGPU fork 的 Preview 工作流每天构建，通过 `alpha` 准入检查后在运行时仓库发布 GitHub 预发布。
-3. **敏感与专有内容零入库**：严禁提交 SMC OSK、SMBIOS 真实序列号、MAC 地址、任何 Apple IPSW / BaseSystem / 解密固件或闭源二进制。
-4. **构建职责**：本仓库构建并发布客户端。便携运行时的编译、打包、依赖补丁和 Preview 发布由 [Reims vGPU fork 的 CI](https://github.com/yxc0915/reims-vgpu/blob/master/.github/workflows/runtime-preview.yml) 负责。
-5. **运行时包如实声明来源**：`manifest.json` 必须写清上游各仓库 commit 与实际应用的全部补丁；带补丁的包不得宣称为纯上游构建。
-6. **默认用户只拿 `stable` 通道**：CI 产物先入 `alpha`，经真实宿主冒烟并人工确认后才升为 `stable`（见 [`docs/portable-runtime-spec.md`](docs/portable-runtime-spec.md)）。
-7. **配置写入只走 `reims-ctl set`**：不直接改写 `vm.toml`，保证上游校验与 OpenCore 重建生效（见 [`docs/design-guidelines.md`](docs/design-guidelines.md)）。
-8. **文档维护纪律**：`docs/` 只存放当前生效的长期文档，使用单一事实来源；不写私人本机路径、日期补丁式叙事、易过时的伪代码/ASCII 草图；一次性排查、审视与排期记录留在 Issue 或 PR 中。
+1. 引用上游工具行为时以一手源码提交和位置为准，未经真机实测的结论必须显式标明「待验证」。
+2. 提权开启系统虚拟化、重启 Windows、执行客体图形安装向导、向上游提交 PR、将运行时晋升为 `stable` 正式版，均须由人确认触发。
+3. 严禁向仓库提交 SMC OSK、真实硬件序列号、MAC 地址、任何 Apple 系统镜像、解密固件或闭源二进制。
+4. 运行时清单 `manifest.json` 必须如实记录上游源码提交与实际应用的全部补丁，带补丁的构建不得宣称为纯上游产物。
+5. 客户端默认只向用户提供通过真机冒烟并经人工确认的 `stable` 通道运行时。
+6. 凡属上游管理的虚拟机配置一律通过 `reims-ctl set` 写入，不直接改写 `vm.toml`。
+7. 捕获异常后必须执行上报错误、记录诊断告警或回退状态等明确处理，前端测试会自动拦截空异常捕获块。
+8. `docs/` 只存放当前生效且删掉会影响编码的文档，采用主谓清晰的简单句说明现状，不写本机路径、排期历史、内部变量函数名或「粗体标题加冒号」的口号句式。
 
-## 开源合规边界
+## 版本变更与开源合规
 
-- `reims-go` 自身代码（Go 后端与前端外壳）采用 [Apache-2.0](LICENSE) 协议。
-- 运行时组件（QEMU、`reims-ctl` / `reims-vgpu` / `metal2vulkan` 及 MSYS2 CLANG64 / libva 动态库）以独立子进程和独立压缩包形式集成。公开仓库通过 GitHub Release 分发运行时时，每个运行时 Release **必须**同处附带对应源码包（含本地补丁与 MSYS2 copyleft 源码）及完整许可证文本（[`NOTICE.md`](NOTICE.md) / `licenses/`），详见 [`docs/portable-runtime-spec.md`](docs/portable-runtime-spec.md)。
-- 不打包、不托管任何 Apple 系统文件；macOS 安装包与恢复镜像均由用户端直连 Apple 服务器获取或本地导入。
+面向用户或集成方的变化随改动写入 `changes/<slug>.json`，准备正式版时编入 [`CHANGELOG.md`](CHANGELOG.md)，格式与命令见 [`docs/changelog.md`](docs/changelog.md)。
+
+Reims-Go 自身代码采用 [Apache-2.0](LICENSE) 协议。便携运行时以独立子进程和独立压缩包形式集成，公开运行时发布必须同处附带对应源码包、本地补丁与完整许可证文本（见 [`NOTICE.md`](NOTICE.md)）。应用不打包也不托管任何 Apple 系统文件。
 
 ## 文档导航
 
-- [`README.md`](README.md) / [`README.en.md`](README.en.md) — 项目总览、核心特性与快速开始（中英双语）
-- [`CHANGELOG.md`](CHANGELOG.md) — 应用版本更新日志
-- [`docs/roadmap.md`](docs/roadmap.md) — 公开路线图与近期重点
-- [`docs/architecture.md`](docs/architecture.md) — 系统架构、模块职责与安全边界
-- [`docs/design-guidelines.md`](docs/design-guidelines.md) — 产品与界面设计规范（配置原语、状态模型、视觉与文案）
-- [`docs/pr-review-guidelines.md`](docs/pr-review-guidelines.md) — PR 变更归属、跨仓交付与客户端独立性审查
-- [`docs/portable-runtime-spec.md`](docs/portable-runtime-spec.md) — 便携运行时打包、发布通道与合规规范
-- [`docs/plugin-architecture.md`](docs/plugin-architecture.md) — 插件系统架构与扩展接口规范
-- [运行时补丁与上游跟踪](https://github.com/yxc0915/reims-vgpu/blob/master/packaging/windows-runtime/patches/README.md) — 运行时源码入口与依赖补丁
+| 文档 | 说明 |
+| :--- | :--- |
+| [English](README.md) / [简体中文](README.zh-CN.md) | 项目总览、核心特性与快速开始，默认英文 |
+| [`CHANGELOG.md`](CHANGELOG.md) | 客户端版本更新日志 |
+| [`docs/architecture.md`](docs/architecture.md) | 系统边界、进程通信、安全隔离与便携运行时契约 |
+| [`docs/design-guidelines.md`](docs/design-guidelines.md) | 状态模型、界面层级与文案规范 |
+| [`docs/plugin-architecture.md`](docs/plugin-architecture.md) | 插件隔离模型、包清单与公开契约规则 |
+| [`docs/testing.md`](docs/testing.md) | 分级测试命令与并发隔离规则 |
+| [`docs/pr-review-guidelines.md`](docs/pr-review-guidelines.md) | PR 跨仓归属审查与自动审核规范 |
+| [`docs/changelog.md`](docs/changelog.md) | 双语变更片段格式与版本编入流程 |
+| [运行时补丁与上游跟踪](https://github.com/yxc0915/reims-vgpu/blob/master/packaging/windows-runtime/patches/README.md) | 外部运行时仓库源码入口与依赖补丁 |

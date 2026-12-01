@@ -65,7 +65,7 @@ func sanitizeRawDetail(s string) string {
 // CodedError represents a user-facing error with a stable supportable error code
 // (e.g. "E_VM_CLONE_RUNNING"), a localized message key + named params, and an
 // optional redacted raw technical detail string for collapsible display and GitHub
-// Issue diagnostics (docs/design-guidelines.md §7.1, AGENTS.md Rule 3).
+// Issue diagnostics (see docs/design-guidelines.md and AGENTS.md).
 type CodedError struct {
 	Locale    Locale
 	Code      string

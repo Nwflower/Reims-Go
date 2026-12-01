@@ -18,8 +18,8 @@ func TestParseWindowArgs(t *testing.T) {
 	}{
 		{nil, WindowArgs{}, true},
 		{[]string{"--background"}, WindowArgs{Background: true}, true},
-		{[]string{"--background", "--start-vm=m0", `--start-result=D:\tmp\cli-start-1.json`},
-			WindowArgs{Background: true, StartVM: "m0", StartResult: `D:\tmp\cli-start-1.json`}, true},
+		{[]string{"--background", "--start-vm=m0", "--start-driver=test.driver.linux", `--start-result=D:\tmp\cli-start-1.json`},
+			WindowArgs{Background: true, StartVM: "m0", StartDriver: "test.driver.linux", StartResult: `D:\tmp\cli-start-1.json`}, true},
 		{[]string{"vm", "start", "m0"}, WindowArgs{}, false},
 		{[]string{"--background", "vm", "list"}, WindowArgs{}, false},
 		{[]string{"--help"}, WindowArgs{}, false},
@@ -50,7 +50,7 @@ func TestCloseWindowArgsRoundTrip(t *testing.T) {
 }
 
 func TestWindowArgsRoundTrip(t *testing.T) {
-	w := WindowArgs{Background: true, StartVM: "mac os", StartResult: `D:\Data\tmp\cli-start-9.json`, WaitPID: 31337}
+	w := WindowArgs{Background: true, StartVM: "mac os", StartDriver: "test.driver.linux", StartResult: `D:\Data\tmp\cli-start-9.json`, WaitPID: 31337}
 	got, ok := ParseWindowArgs(w.Args())
 	if !ok || got != w {
 		t.Fatalf("round trip = %+v, %v", got, ok)

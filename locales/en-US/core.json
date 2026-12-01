@@ -4,7 +4,9 @@
   "sidebarHost": "Engine",
   "sidebarPlugins": "Plugins",
   "sidebarSettings": "Settings",
-  "sidebarInstallers": "Installers",
+  "quitInProgress": "Quitting…",
+  "quitFailed": "Quit canceled",
+  "sidebarInstallers": "Images",
   "installersRetry": "Retry",
   "emptyVMs": "No virtual machines",
   "hostReady": "Ready",
@@ -87,6 +89,7 @@
   },
   "restart": "Restart",
   "forceStop": "Force shut down",
+  "shutdownMode": "Shutdown mode",
   "eject": "Eject installer",
   "settings": "Settings",
   "more": {
@@ -248,5 +251,12 @@
   "fontMissingFoDHint": {
     "message": "Windows optional {script} fonts are not installed; native overlay text may use fallback glyphs. Install them under Windows Settings › Apps › Optional features.",
     "$comment": "纯净英文版 Windows 缺少东亚按需字体包（FoD）时的非阻断提示"
-  }
+  },
+  "dataRootReadOnlyTitle": "This data folder can’t be used right now",
+  "dataRootReadOnlyFolder": "Data folder",
+  "dataRootReadOnlyDetail": "Details",
+  "dataRootRepair": "Repair version record",
+  "dataRootRetry": "Try again",
+  "dataRootChooseOther": "Choose another data folder",
+  "dataRootChooseTitle": "Choose data folder"
 }

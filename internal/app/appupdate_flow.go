@@ -17,14 +17,14 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/cli"
 	"github.com/Nwflower/reims-go/internal/fetch"
+	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
-	"github.com/Nwflower/reims-go/internal/installer"
 	"github.com/Nwflower/reims-go/internal/netproxy"
 	"github.com/Nwflower/reims-go/internal/selfupdate"
 	"github.com/Nwflower/reims-go/internal/version"
 )
 
-// appUpdateTaskKind is the task kind the frontend watches for update progress.
+// appUpdateTaskKind is the task kind the frontend watches for update host.
 const appUpdateTaskKind = "app-update"
 
 // appUpdateReady is the verified download InstallAppUpdate swaps in.
@@ -60,19 +60,18 @@ func appUpdateDir(dataRoot string) string {
 	return filepath.Join(dataRoot, "downloads", "app")
 }
 
-// DownloadAppUpdate downloads the newest stable release in the background and
-// returns the task ID ("app-update", subject = the release tag). Canceling it
-// keeps the partial file, and the next download continues from there. A
-// download that already finished and still verifies completes at once.
+// DownloadAppUpdate downloads the newest eligible release on the selected
+// update channel in the background and returns the task ID ("app-update",
+// subject = the release tag). Canceling keeps the partial file so the next
+// download resumes from there.
 func (a *App) DownloadAppUpdate() (string, error) {
 	if err := a.updateSupported(); err != nil {
 		return "", err
 	}
-	a.mu.Lock()
-	if a.needsSetup {
-		a.mu.Unlock()
-		return "", errors.New("choose a data folder first")
+	if err := a.requireWritableDataRoot(); err != nil {
+		return "", err
 	}
+	a.mu.Lock()
 	dataRoot := a.cfg.DataRoot
 	a.mu.Unlock()
 
@@ -100,8 +99,8 @@ func (a *App) DownloadAppUpdate() (string, error) {
 	go func() {
 		defer cancel()
 		path, sum, err := downloadAppUpdate(ctx, info, appUpdateDir(dataRoot), func(done, total int64) {
-			tasks.update(id, installer.Update{
-				Kind: installer.KindProgress, Step: "downloading " + info.AssetName,
+			tasks.update(id, host.Update{
+				Kind: host.KindProgress, Step: "downloading " + info.AssetName,
 				Done: done, Total: total, Percent: percent(done, total),
 			})
 		})
@@ -228,7 +227,7 @@ func (a *App) finishAppUpdateWithExe(exe string) {
 	if a.launch.WaitPID == 0 {
 		return
 	}
-	if !keepOld && dataRoot != "" {
+	if !keepOld && dataRoot != "" && a.dataRootUsable() {
 		_ = os.RemoveAll(appUpdateDir(dataRoot))
 	}
 	if keepOld {

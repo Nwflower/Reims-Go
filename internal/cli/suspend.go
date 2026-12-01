@@ -7,63 +7,76 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
-	"github.com/Nwflower/reims-go/internal/driver/reims"
+	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/lifecycle"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
-func suspendVM(ctx context.Context, _ *config.Config, prep *vmstart.Prep, name string) error {
-	d, release, err := vmstart.LockVM(ctx, prep.Client, name)
+func suspendVM(ctx context.Context, cfg *config.Config, driverID, name string) error {
+	mgr, router, err := openCLIPluginManager(cfg, false)
 	if err != nil {
 		return err
 	}
-	defer release()
-
-	fmt.Fprintf(os.Stderr, "Suspending %s to %s...\n", name, reims.SuspendStateFileName)
-	info, err := prep.SuspendSnapshot(ctx, d, nil)
+	defer mgr.Close()
+	svc := lifecycle.New(mgr.Registry(), router, nil)
+	_, vm, err := svc.Resolve(ctx, driverID, name)
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Suspended %s (%.2f GiB saved)\n", name, float64(info.VMStateSize)/float64(1<<30))
+	fmt.Fprintf(os.Stderr, "Suspending %s...\n", vm.Name)
+	res, err := svc.Suspend(ctx, vm.Ref(), nil, os.Stdout, os.Stderr)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Suspended %s (%.2f GiB saved)\n", vm.Name, float64(res.VMStateSize)/float64(1<<30))
 	return nil
 }
 
-func resumeVM(ctx context.Context, cfg *config.Config, prep *vmstart.Prep, name string) error {
-	d, release, err := vmstart.LockVM(ctx, prep.Client, name)
+func resumeVM(ctx context.Context, cfg *config.Config, driverID, name string) error {
+	mgr, router, err := openCLIPluginManager(cfg, false)
 	if err != nil {
 		return err
 	}
-	defer release()
-	return resumeLocked(ctx, cfg, prep, d, host.Inspect(cfg.DataRoot))
-}
-
-func resumeLocked(ctx context.Context, cfg *config.Config, prep *vmstart.Prep, d reims.VMDetail, rep host.Report) error {
-	fmt.Fprintf(os.Stderr, "Resuming %s from %s...\n", d.Name, reims.SuspendStateFileName)
-	startAt := time.Now()
-	if err := prep.ResumeSnapshot(ctx, d, rep, os.Stdout, os.Stderr); err != nil {
+	defer mgr.Close()
+	svc := lifecycle.New(mgr.Registry(), router, nil)
+	_, vm, err := svc.Resolve(ctx, driverID, name)
+	if err != nil {
 		return err
 	}
-	if vms, err := prep.Client.List(ctx); err == nil {
-		for _, vm := range vms {
-			if vm.Name != d.Name || vm.State != "running" || vm.PID == nil || *vm.PID <= 0 {
+	ref := vm.Ref()
+	fmt.Fprintf(os.Stderr, "Resuming %s...\n", ref.Name)
+	startAt := time.Now()
+	if _, err := svc.Resume(ctx, ref, nil, os.Stdout, os.Stderr); err != nil {
+		return err
+	}
+	rep := host.Inspect(cfg.DataRoot)
+	if list, err := svc.List(ctx); err == nil {
+		for _, item := range list {
+			if item.Ref() != ref || item.State != "running" || item.PID == nil || *item.PID <= 0 {
 				continue
 			}
-			if line, _ := vmstart.ApplyVMAffinity(cfg.Locale, rep, d.Directory, cfg.AutoPinPCores, *vm.PID, d.CPUs, false); line != "" {
+			vmDir := item.Directory
+			if vmDir == "" {
+				vmDir = vm.Directory
+			}
+			if line, _ := vmstart.ApplyVMAffinity(cfg.Locale, rep, vmDir, cfg.AutoPinPCores, *item.PID, vm.CPUs, false); line != "" {
 				fmt.Fprintln(os.Stderr, line)
 			}
 		}
 	}
-	fmt.Printf("Resumed %s in %.1fs\n", d.Name, time.Since(startAt).Seconds())
+	fmt.Printf("Resumed %s in %.1fs\n", ref.Name, time.Since(startAt).Seconds())
 	return nil
 }
 
-func discardSuspendVM(ctx context.Context, cfg *config.Config, prep *vmstart.Prep, name string) error {
-	d, release, err := vmstart.LockVM(ctx, prep.Client, name)
+func discardSuspendVM(ctx context.Context, cfg *config.Config, driverID, name string) error {
+	mgr, router, err := openCLIPluginManager(cfg, false)
 	if err != nil {
 		return err
 	}
-	defer release()
-	if err := vmstart.DiscardSnapshot(cfg.Locale, d); err != nil {
+	defer mgr.Close()
+	svc := lifecycle.New(mgr.Registry(), router, nil)
+	if err := svc.DiscardSuspend(ctx, driver.VMRef{DriverID: driverID, Name: name}); err != nil {
 		return err
 	}
 	fmt.Printf("Discarded suspend state for %s\n", name)

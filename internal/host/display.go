@@ -3,16 +3,18 @@ package host
 import (
 	"fmt"
 	"math"
+	"strings"
 )
 
 // DisplayInfo describes a connected physical monitor on the host.
 type DisplayInfo struct {
-	Name      string `json:"name,omitempty"`
-	Width     int    `json:"width"`
-	Height    int    `json:"height"`
-	ScalePct  int    `json:"scale_pct"` // Windows DPI scaling percentage, e.g. 100, 125, 150, 200
-	RefreshHz int    `json:"refresh_hz,omitempty"`
-	Primary   bool   `json:"primary"`
+	Name         string `json:"name,omitempty"`
+	FriendlyName string `json:"friendly_name,omitempty"`
+	Width        int    `json:"width"`
+	Height       int    `json:"height"`
+	ScalePct     int    `json:"scale_pct"` // Windows DPI scaling percentage, e.g. 100, 125, 150, 200
+	RefreshHz    int    `json:"refresh_hz,omitempty"`
+	Primary      bool   `json:"primary"`
 	// WorkWidth and WorkHeight are the work area (the screen less the taskbar) in
 	// pixels; 0 where unknown.
 	WorkWidth  int `json:"work_width,omitempty"`
@@ -41,6 +43,22 @@ func PrimaryDisplayOf(displays []DisplayInfo) *DisplayInfo {
 		return &cp
 	}
 	return nil
+}
+
+// ConnectedDisplays enumerates the current host monitors.
+func ConnectedDisplays() []DisplayInfo { return probeDisplays() }
+
+// FindDisplayByName matches a monitor device name or selects the primary display.
+func FindDisplayByName(displays []DisplayInfo, name string) (*DisplayInfo, bool) {
+	if name == "" || strings.EqualFold(name, "auto") || strings.EqualFold(name, "primary") {
+		return PrimaryDisplayOf(displays), true
+	}
+	for _, display := range displays {
+		if strings.EqualFold(display.Name, name) {
+			return &display, true
+		}
+	}
+	return nil, false
 }
 
 // When an x86-64 macOS guest on reims-vgpu starts its desktop HiDPI. Upstream
@@ -214,33 +232,33 @@ func ParseResolution(raw string) (w, h int, ok bool) {
 // (REIMS_VGPU_WINDOW_FIXED_MODE=1).
 //
 //   - In borderless fullscreen: enabled whenever the configured resolution
-//     differs from the primary monitor's native pixels (e.g. 5120x2880 HiDPI
+//     differs from the target monitor's native pixels (e.g. 5120x2880 HiDPI
 //     1.5x supersampled onto a 3840x2160 monitor, or 2560x1440 1x upscaled).
 //     Matching the native monitor stays on the zero-copy 1:1 path.
 //   - In windowed mode: enabled when the configured resolution exceeds the
 //     monitor's usable work area (e.g. 5120x2880 supersampled in a window).
-func ShouldUseFixedGuestMode(borderless bool, resolution string, primary *DisplayInfo) bool {
+func ShouldUseFixedGuestMode(borderless bool, resolution string, target *DisplayInfo) bool {
 	w, h, ok := ParseResolution(resolution)
 	if !ok {
 		return false
 	}
 	if borderless {
-		if primary == nil || primary.Width <= 0 || primary.Height <= 0 {
+		if target == nil || target.Width <= 0 || target.Height <= 0 {
 			return true
 		}
-		return w != primary.Width || h != primary.Height
+		return w != target.Width || h != target.Height
 	}
-	if primary == nil || primary.Width <= 0 || primary.Height <= 0 {
+	if target == nil || target.Width <= 0 || target.Height <= 0 {
 		return false
 	}
-	scale := primary.ScalePct
+	scale := target.ScalePct
 	if scale <= 0 {
 		scale = 100
 	}
-	usableW, usableH := primary.WorkWidth, primary.WorkHeight
+	usableW, usableH := target.WorkWidth, target.WorkHeight
 	if usableW <= 0 || usableH <= 0 {
-		usableW = primary.Width
-		usableH = primary.Height - defaultTaskbarPoints*scale/100
+		usableW = target.Width
+		usableH = target.Height - defaultTaskbarPoints*scale/100
 	}
 	usableH -= windowTitleBarPoints * scale / 100
 	return w > usableW || h > usableH

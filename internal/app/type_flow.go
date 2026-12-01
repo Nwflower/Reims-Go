@@ -82,16 +82,17 @@ func (a *App) injectTextIntoVM(name, knownDir, text string, fromRemoteIME bool) 
 		return 0, errors.New("nothing to type")
 	}
 
+	key := vmKey(name)
 	typing.mu.Lock()
-	if typing.busy[name] {
+	if typing.busy[key] {
 		typing.mu.Unlock()
 		return 0, fmt.Errorf("%s is already being typed into", name)
 	}
-	typing.busy[name] = true
+	typing.busy[key] = true
 	typing.mu.Unlock()
 	defer func() {
 		typing.mu.Lock()
-		delete(typing.busy, name)
+		delete(typing.busy, key)
 		typing.mu.Unlock()
 	}()
 
@@ -132,12 +133,12 @@ func (a *App) injectTextIntoVM(name, knownDir, text string, fromRemoteIME bool) 
 			if err == nil {
 				n := utf8.RuneCountInString(text)
 				if !fromRemoteIME {
-					a.emitLog(name, fmt.Sprintf("Injected %d character(s) into %s via Guest Tools (%s) + Cmd+V.", n, name, mode))
+					a.emitVMLog(name, fmt.Sprintf("Injected %d character(s) into %s via Guest Tools (%s) + Cmd+V.", n, name, mode))
 				}
 				return n, nil
 			}
 			if !errors.Is(err, guesttools.ErrGuestToolsNotConnected) {
-				a.emitLog(name, fmt.Sprintf("Guest Tools text injection (%s) failed: %v", mode, err))
+				a.emitVMLog(name, fmt.Sprintf("Guest Tools text injection (%s) failed: %v", mode, err))
 			}
 		}
 	}
@@ -148,26 +149,26 @@ func (a *App) injectTextIntoVM(name, knownDir, text string, fromRemoteIME bool) 
 	if errors.As(err, &ue) {
 		if fromRemoteIME {
 			typing.mu.Lock()
-			last := typing.lastHintAt[name]
+			last := typing.lastHintAt[key]
 			shouldLog := time.Since(last) > 15*time.Second
 			if shouldLog {
-				typing.lastHintAt[name] = time.Now()
+				typing.lastHintAt[key] = time.Now()
 			}
 			typing.mu.Unlock()
 			if shouldLog {
-				a.emitLog(name, "Remote IME Unicode text received, but Guest Tools is not connected in macOS yet (install Guest Tools to enable Chinese/Unicode remote input).")
+				a.emitVMLog(name, "Remote IME Unicode text received, but Guest Tools is not connected in macOS yet (install Guest Tools to enable Chinese/Unicode remote input).")
 			}
 		} else {
-			a.emitLog(name, "Paste as keystrokes refused: "+ue.Error())
+			a.emitVMLog(name, "Paste as keystrokes refused: "+ue.Error())
 		}
 		return 0, fmt.Errorf("%w: %s", ErrNotTypeable, ue.Error())
 	}
 	if err != nil {
-		a.emitLog(name, fmt.Sprintf("Paste as keystrokes stopped after %d keys: %v", n, err))
+		a.emitVMLog(name, fmt.Sprintf("Paste as keystrokes stopped after %d keys: %v", n, err))
 		return n, err
 	}
 	if !fromRemoteIME {
-		a.emitLog(name, fmt.Sprintf("Typed %d keys into %s.", n, name))
+		a.emitVMLog(name, fmt.Sprintf("Typed %d keys into %s.", n, name))
 	}
 	return n, nil
 }
@@ -176,17 +177,21 @@ func (a *App) injectTextIntoVM(name, knownDir, text string, fromRemoteIME bool) 
 // or the reims-vgpu-window WM_CHAR bridge (/v1/host-text) onto a per-VM FIFO
 // worker so rapid IME bursts are delivered strictly in order without drops.
 func (a *App) injectRemoteText(vmName, vmDir, text string) {
+	a.injectRemoteTextRef(vmKey(vmName), vmName, vmDir, text)
+}
+
+func (a *App) injectRemoteTextRef(key, vmName, vmDir, text string) {
 	if vmName == "" || text == "" {
 		return
 	}
 	typing.mu.Lock()
-	ch, ok := typing.remoteQueues[vmName]
+	ch, ok := typing.remoteQueues[key]
 	if !ok {
 		ch = make(chan remoteTextItem, 32)
-		typing.remoteQueues[vmName] = ch
-		go a.runRemoteTextQueue(vmName, ch)
+		typing.remoteQueues[key] = ch
+		go a.runRemoteTextQueue(key, vmName, ch)
 	}
-	if typing.closing[vmName] {
+	if typing.closing[key] {
 		typing.mu.Unlock()
 		return
 	}
@@ -201,7 +206,7 @@ func (a *App) injectRemoteText(vmName, vmDir, text string) {
 
 func releaseVMTyping(vmName string) {
 	typing.mu.Lock()
-	names := []string{vmName}
+	names := []string{vmKey(vmName)}
 	if vmName == "" {
 		names = make([]string, 0, len(typing.remoteQueues))
 		for name := range typing.remoteQueues {
@@ -220,12 +225,12 @@ func releaseVMTyping(vmName string) {
 	typing.mu.Unlock()
 }
 
-func (a *App) runRemoteTextQueue(vmName string, ch <-chan remoteTextItem) {
+func (a *App) runRemoteTextQueue(key, vmName string, ch <-chan remoteTextItem) {
 	defer func() {
 		typing.mu.Lock()
-		delete(typing.remoteQueues, vmName)
-		delete(typing.lastHintAt, vmName)
-		delete(typing.closing, vmName)
+		delete(typing.remoteQueues, key)
+		delete(typing.lastHintAt, key)
+		delete(typing.closing, key)
 		typing.mu.Unlock()
 	}()
 	for item := range ch {

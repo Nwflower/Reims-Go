@@ -25,7 +25,7 @@ type Drive struct {
 	Root       string  `json:"root"`                  // `D:\`
 	FreeGB     float64 `json:"free_gb"`               // bytes available to this user
 	System     bool    `json:"system"`                // holds Windows
-	External   bool    `json:"external"`              // on a USB bus (Windows still calls USB disks "fixed")
+	External   bool    `json:"external"`              // storage device is not confirmed internal and non-removable
 	VolumeGUID string  `json:"volume_guid,omitempty"` // stable volume identity; letters can be reassigned
 }
 
@@ -54,12 +54,14 @@ func ListDrives() []Drive {
 		if !ok {
 			continue
 		}
+		guid := volumeGUID(root)
+		internal, known := volumeInternalFixed(strings.TrimSuffix(guid, `\`))
 		out = append(out, Drive{
 			Root:       root,
 			FreeGB:     free,
 			System:     strings.EqualFold(root[:2], sys),
-			External:   isUSB(root[:2]),
-			VolumeGUID: volumeGUID(root),
+			External:   !known || !internal,
+			VolumeGUID: guid,
 		})
 	}
 	return out
@@ -80,34 +82,45 @@ func volumeGUID(root string) string {
 	return syscall.UTF16ToString(buf)
 }
 
-// isUSB asks the volume's storage device for its bus type
+// volumeInternalFixed asks the volume's storage device for its bus type and removable flag
 // (IOCTL_STORAGE_QUERY_PROPERTY, StorageDeviceProperty). Opening with no
 // access rights needs no elevation.
-func isUSB(drive string) bool {
-	path, err := windows.UTF16PtrFromString(`\\.\` + drive)
+func volumeInternalFixed(devicePath string) (internal, known bool) {
+	if devicePath == "" {
+		return false, false
+	}
+	path, err := windows.UTF16PtrFromString(devicePath)
 	if err != nil {
-		return false
+		return false, false
 	}
 	h, err := windows.CreateFile(path, 0, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, 0, 0)
 	if err != nil {
-		return false
+		return false, false
 	}
 	defer windows.CloseHandle(h)
 
 	const ioctlStorageQueryProperty = 0x002D1400
-	const busTypeUSB = 7
 	// STORAGE_PROPERTY_QUERY{PropertyId: StorageDeviceProperty(0), QueryType: PropertyStandardQuery(0)}
 	query := make([]byte, 12)
 	out := make([]byte, 1024)
 	var n uint32
 	if err := windows.DeviceIoControl(h, ioctlStorageQueryProperty, &query[0], uint32(len(query)), &out[0], uint32(len(out)), &n, nil); err != nil {
-		return false
+		return false, false
 	}
-	// STORAGE_DEVICE_DESCRIPTOR.BusType is the DWORD at offset 28.
-	if n < 32 {
-		return false
+	return internalStorageDevice(out[:n])
+}
+
+func internalStorageDevice(descriptor []byte) (internal, known bool) {
+	// STORAGE_DEVICE_DESCRIPTOR.RemovableMedia is at offset 10 and BusType at 28.
+	if len(descriptor) < 32 {
+		return false, false
 	}
-	return binary.LittleEndian.Uint32(out[28:32]) == busTypeUSB
+	switch binary.LittleEndian.Uint32(descriptor[28:32]) {
+	case 1, 2, 3, 8, 10, 11, 16, 17, 18, 19:
+		return descriptor[10] == 0, true
+	default:
+		return false, true
+	}
 }
 
 // FreeGB is the free space on the volume holding path.

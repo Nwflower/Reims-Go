@@ -30,6 +30,7 @@ import { api } from '../wails'
 type Mode = 'build' | 'import'
 
 interface Props {
+  driverID: string
   locale: Locale
   host: HostReport
   tasks?: Task[]
@@ -60,7 +61,7 @@ function isCanceledAppError(err: unknown, taskCanceled: boolean): boolean {
   return /\bcontext canceled\b/i.test(combined)
 }
 
-export const GoldenGateBuildDialog: React.FC<Props> = ({ locale, host, tasks = [], onClose, onCompleted }) => {
+export const GoldenGateBuildDialog: React.FC<Props> = ({ driverID, locale, host, tasks = [], onClose, onCompleted }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const mountedRef = useRef(true)
   useEffect(() => {
@@ -300,7 +301,7 @@ export const GoldenGateBuildDialog: React.FC<Props> = ({ locale, host, tasks = [
     if (!result || startingVM) return
     setStartingVM(true)
     try {
-      await api.StartVM(result.name)
+      await api.StartVMWithDriver(driverID, result.name)
       if (!mountedRef.current) return
       setStartRetryError(null)
       setStartedVM(true)

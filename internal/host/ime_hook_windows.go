@@ -12,17 +12,17 @@ import (
 )
 
 var (
-	procSetWindowsHookExW         = user32.NewProc("SetWindowsHookExW")
-	procUnhookWindowsHookEx       = user32.NewProc("UnhookWindowsHookEx")
-	procCallNextHookEx            = user32.NewProc("CallNextHookEx")
-	procGetMessageW               = user32.NewProc("GetMessageW")
-	procPeekMessageW              = user32.NewProc("PeekMessageW")
-	procPostThreadMessageW        = user32.NewProc("PostThreadMessageW")
-	procGetForegroundWindow       = user32.NewProc("GetForegroundWindow")
-	procGetWindowThreadProcessId  = user32.NewProc("GetWindowThreadProcessId")
-	imeKernel32                   = syscall.NewLazyDLL("kernel32.dll")
-	procGetModuleHandleW          = imeKernel32.NewProc("GetModuleHandleW")
-	procGetCurrentThreadId        = imeKernel32.NewProc("GetCurrentThreadId")
+	procSetWindowsHookExW        = user32.NewProc("SetWindowsHookExW")
+	procUnhookWindowsHookEx      = user32.NewProc("UnhookWindowsHookEx")
+	procCallNextHookEx           = user32.NewProc("CallNextHookEx")
+	procGetMessageW              = user32.NewProc("GetMessageW")
+	procPeekMessageW             = user32.NewProc("PeekMessageW")
+	procPostThreadMessageW       = user32.NewProc("PostThreadMessageW")
+	procGetForegroundWindow      = user32.NewProc("GetForegroundWindow")
+	procGetWindowThreadProcessId = user32.NewProc("GetWindowThreadProcessId")
+	imeKernel32                  = syscall.NewLazyDLL("kernel32.dll")
+	procGetModuleHandleW         = imeKernel32.NewProc("GetModuleHandleW")
+	procGetCurrentThreadId       = imeKernel32.NewProc("GetCurrentThreadId")
 )
 
 const (
@@ -53,6 +53,7 @@ type winMsg struct {
 	time    uint32
 	ptX     int32
 	ptY     int32
+	private uint32
 }
 
 var (

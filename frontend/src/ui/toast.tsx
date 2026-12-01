@@ -1,5 +1,7 @@
 import * as RToast from '@radix-ui/react-toast'
 import { Check, CircleCheck, CircleX, X } from 'lucide-react'
+import { HostIcon } from './themeVisuals'
+import { emitThemeEvent } from '../lib/themeEngine'
 import React, { useCallback, useState } from 'react'
 import { IconButton } from './controls'
 
@@ -24,6 +26,7 @@ export function useToasts() {
   const [items, setItems] = useState<ToastItem[]>([])
   const push = useCallback((input: ToastInput) => {
     setItems((prev) => [...prev.slice(-3), { ...input, id: seq++ }])
+    emitThemeEvent('toast.shown', { kind: input.kind, title: input.title })
   }, [])
   const remove = useCallback((id: number) => setItems((prev) => prev.filter((i) => i.id !== id)), [])
   return { items, push, remove }
@@ -53,12 +56,13 @@ const ToastCard: React.FC<ToastCardProps> = ({ item, onRemove, closeLabel }) => 
         setCopied(true)
         window.setTimeout(() => setCopied(false), 1500)
       })
-      .catch(() => {})
+      .catch((e) => console.warn('[toast] clipboard write failed:', e))
   }
 
   return (
     <RToast.Root
-      className={`toast ${item.kind}${item.rawDetail || item.action ? ' has-extra' : ''}`}
+      className={`toast rg-p-toast ${item.kind}${item.rawDetail || item.action ? ' has-extra' : ''}`}
+      data-tone={item.kind}
       duration={expanded ? 600_000 : item.kind === 'error' ? 10_000 : item.action ? 8000 : 3000}
       onOpenChange={(open) => {
         if (!open) onRemove(item.id)
@@ -68,7 +72,7 @@ const ToastCard: React.FC<ToastCardProps> = ({ item, onRemove, closeLabel }) => 
         {item.kind === 'ok' ? (
           <CircleCheck size={16} aria-hidden="true" />
         ) : (
-          <CircleX size={16} aria-hidden="true" />
+          <HostIcon name="error"><CircleX size={16} aria-hidden="true" /></HostIcon>
         )}
         <div className="toast-text">
           <div className="toast-title-row">
@@ -81,7 +85,7 @@ const ToastCard: React.FC<ToastCardProps> = ({ item, onRemove, closeLabel }) => 
         </div>
         {item.action && !item.rawDetail && (
           <RToast.Action asChild altText={item.action.label}>
-            <button type="button" className="btn" onClick={item.action.onClick}>
+            <button type="button" className="btn rg-p-button" onClick={item.action.onClick}>
               {item.action.label}
             </button>
           </RToast.Action>
@@ -110,7 +114,7 @@ const ToastCard: React.FC<ToastCardProps> = ({ item, onRemove, closeLabel }) => 
           )}
           {item.action && (
             <RToast.Action asChild altText={item.action.label}>
-              <button type="button" className="btn toast-action-btn" onClick={item.action.onClick}>
+              <button type="button" className="btn rg-p-button toast-action-btn" onClick={item.action.onClick}>
                 {item.action.label}
               </button>
             </RToast.Action>

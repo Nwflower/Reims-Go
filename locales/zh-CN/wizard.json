@@ -1,4 +1,5 @@
 {
+  "vulkanProbeFailed": "Vulkan 探测失败（{detail}）。请运行 vulkaninfo --summary 检查驱动。",
   "setupTitle": "选择数据目录",
   "setupDesc": "虚拟机、安装包和运行时都放在这里",
   "setupOther": "其他位置…",

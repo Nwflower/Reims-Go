@@ -12,7 +12,7 @@ func TestRemoteTextWorkerExitsWithPendingTextOnClosedQueue(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		new(App).runRemoteTextQueue("removed-test-vm", queue)
+		new(App).runRemoteTextQueue(vmKey("removed-test-vm"), "removed-test-vm", queue)
 	}()
 	select {
 	case <-done:

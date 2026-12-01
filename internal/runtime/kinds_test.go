@@ -25,100 +25,23 @@ func TestKindRegistryAndCapabilities(t *testing.T) {
 		t.Fatal("expected qemu-ovmf to be unregistered")
 	}
 
-	// Legacy manifest infers capabilities from patches.
-	m := Manifest{
-		Commit: "abc1234",
-		Patches: []Patch{
-			{Name: "qemu-whpx-nested-virt-nonfatal.patch"},
-			{Name: "qemu-whpx-win10-startup-ipis.patch"},
-		},
-	}
+	m := Manifest{Commit: "abc1234", Patches: []Patch{{Name: "qemu-whpx-nested-virt-nonfatal.patch"}}}
 	if m.EffectiveKind() != DefaultKind {
 		t.Fatalf("EffectiveKind = %q", m.EffectiveKind())
 	}
-	if !m.HasCapability("nested-virt-nonfatal") || !m.HasCapability("win10-startup-ipis") {
-		t.Fatalf("expected inferred capabilities, got %v", m.EffectiveCapabilities())
+	if len(m.EffectiveCapabilities()) != 0 {
+		t.Fatalf("patch names must not infer capabilities: %v", m.EffectiveCapabilities())
 	}
-	fixedModeM := Manifest{Patches: []Patch{{Name: "reims-vgpu-display-fixed-mode.patch"}}}
-	if !fixedModeM.HasCapability("display-fixed-mode") {
-		t.Fatalf("expected display-fixed-mode capability, got %v", fixedModeM.EffectiveCapabilities())
+	declared := Manifest{Capabilities: []string{"nested-virt-nonfatal", "win32-unicode-input", "nested-virt-nonfatal"}}
+	if !declared.HasCapability("nested-virt-nonfatal") || !declared.HasCapability("win32-unicode-input") {
+		t.Fatalf("declared capabilities = %v", declared.EffectiveCapabilities())
 	}
-
-	// Buggy p2/p3 win32-unicode-input patch hash (issue #14) and empty hash must
-	// not advertise the win32-unicode-input capability; fixed patch hashes and
-	// explicit capability declarations must advertise it.
-	for _, tc := range []struct {
-		name string
-		m    Manifest
-		want bool
-	}{
-		{
-			name: "buggy-p3-hash",
-			m: Manifest{Patches: []Patch{{
-				Name:   "reims-vgpu-win32-unicode-input.patch",
-				SHA256: buggyWin32UnicodeInputPatchSHA256,
-			}}},
-			want: false,
-		},
-		{
-			name: "missing-hash",
-			m: Manifest{Patches: []Patch{{
-				Name: "reims-vgpu-win32-unicode-input.patch",
-			}}},
-			want: false,
-		},
-		{
-			name: "fixed-patch-hash",
-			m: Manifest{Patches: []Patch{{
-				Name:   "reims-vgpu-win32-unicode-input.patch",
-				SHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-			}}},
-			want: true,
-		},
-		{
-			name: "explicit-capability",
-			m:    Manifest{Capabilities: []string{"win32-unicode-input"}},
-			want: true,
-		},
-	} {
-		if got := tc.m.HasCapability("win32-unicode-input"); got != tc.want {
-			t.Fatalf("%s: HasCapability(win32-unicode-input) = %v, want %v", tc.name, got, tc.want)
-		}
+	if got := len(declared.EffectiveCapabilities()); got != 2 {
+		t.Fatalf("capability dedup = %d", got)
 	}
 
-	// vm-suspend requires all three runtime pieces (Win32 mapped-ram I/O, Intel WHPX suspend,
-	// and vGPU snapshot replay) unless explicitly declared in Capabilities.
-	for _, tc := range []struct {
-		name string
-		m    Manifest
-		want bool
-	}{
-		{
-			name: "partial-suspend-patches",
-			m: Manifest{Patches: []Patch{
-				{Name: "qemu-win32-mapped-ram-io.patch"},
-				{Name: "qemu-intel-whpx-suspend.patch"},
-			}},
-			want: false,
-		},
-		{
-			name: "all-suspend-patches",
-			m: Manifest{Patches: []Patch{
-				{Name: "qemu-win32-mapped-ram-io.patch"},
-				{Name: "qemu-intel-whpx-suspend.patch"},
-				{Name: "reims-vgpu-snapshot-replay.patch"},
-			}},
-			want: true,
-		},
-		{
-			name: "explicit-vm-suspend-capability",
-			m:    Manifest{Capabilities: []string{"vm-suspend"}},
-			want: true,
-		},
-	} {
-		if got := tc.m.HasCapability("vm-suspend"); got != tc.want {
-			t.Fatalf("%s: HasCapability(vm-suspend) = %v, want %v", tc.name, got, tc.want)
-		}
+	if !(Manifest{Capabilities: []string{"vm-suspend"}}).HasCapability("vm-suspend") {
+		t.Fatal("explicit vm-suspend capability should be reported")
 	}
 }
 

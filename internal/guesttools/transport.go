@@ -136,6 +136,7 @@ func (s *Server) SetGlobalClipboardPolicy(p ClipboardPolicy) {
 
 // SetVMClipboardPolicy sets or clears a per-VM clipboard policy override immediately.
 func (s *Server) SetVMClipboardPolicy(vmName string, p *ClipboardPolicy) {
+	vmName = normalizeVMRegistryKey(vmName)
 	s.mu.Lock()
 	if s.vmClipPolicies == nil {
 		s.vmClipPolicies = make(map[string]ClipboardPolicy)
@@ -151,6 +152,7 @@ func (s *Server) SetVMClipboardPolicy(vmName string, p *ClipboardPolicy) {
 
 // EffectiveClipboardPolicy returns the resolved policy for vmName.
 func (s *Server) EffectiveClipboardPolicy(vmName string) ClipboardPolicy {
+	vmName = normalizeVMRegistryKey(vmName)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if !s.clipboardActive {

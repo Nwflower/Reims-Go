@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -13,6 +14,8 @@ import (
 )
 
 var reRuntimeKind = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
+
+var ErrNoActiveRuntime = errors.New("no active runtime installed")
 
 const (
 	// DefaultKind is the built-in macOS vGPU runtime kind.
@@ -29,6 +32,9 @@ type KindSpec struct {
 	NameEn            string               `json:"name_en"`
 	RequiredFiles     []string             `json:"required_files,omitempty"`
 	DefaultAPIVersion string               `json:"default_api_version,omitempty"`
+	ControlExecutable string               `json:"control_executable,omitempty"`
+	UtilityExecutable string               `json:"utility_executable,omitempty"`
+	ControlQemuEnv    string               `json:"control_qemu_env,omitempty"`
 	Builtin           bool                 `json:"builtin,omitempty"`
 	PluginID          string               `json:"plugin_id,omitempty"`
 }
@@ -51,6 +57,9 @@ func NewKindRegistry() *KindRegistry {
 		NameEn:            "Reims vGPU Runtime",
 		RequiredFiles:     []string{"bin/reims-ctl.exe", "qemu/bin/qemu-system-x86_64.exe"},
 		DefaultAPIVersion: DefaultRuntimeAPI,
+		ControlExecutable: "reims-ctl",
+		UtilityExecutable: "reims-util",
+		ControlQemuEnv:    "REIMS_CTL_QEMU",
 		Builtin:           true,
 		PluginID:          "builtin.runtime.reims-vgpu",
 	}
@@ -130,17 +139,10 @@ func (m Manifest) EffectiveRuntimeAPI() string {
 	return DefaultRuntimeAPI
 }
 
-// buggyWin32UnicodeInputPatchSHA256 is the SHA-256 of the initial
-// reims-vgpu-win32-unicode-input.patch shipped in runtime-3731afd-p2/p3,
-// which compared WM_CHAR.time against WM_KEYDOWN.time and duplicated
-// physical keystrokes (issue #14). Runtimes built with this patch hash must
-// NOT advertise the "win32-unicode-input" capability.
-const buggyWin32UnicodeInputPatchSHA256 = "0b34f7c0ebdf3ca537c7f4523af97967a06924aedba7058dbc978870f561b366"
-
-// EffectiveCapabilities returns declared capabilities plus inferred legacy
-// capabilities derived from Patches so callers no longer match raw patch filenames (§5.2).
+// EffectiveCapabilities returns only capabilities declared by manifest.json.
+// Runtime packages declare patch-derived capabilities at build time.
 func (m Manifest) EffectiveCapabilities() []string {
-	seen := make(map[string]bool, len(m.Capabilities)+len(m.Patches))
+	seen := make(map[string]bool, len(m.Capabilities))
 	var out []string
 	add := func(c string) {
 		c = strings.TrimSpace(c)
@@ -152,24 +154,43 @@ func (m Manifest) EffectiveCapabilities() []string {
 	for _, c := range m.Capabilities {
 		add(c)
 	}
+	return out
+}
+
+// buggyWin32UnicodeInputPatchSHA256 is the SHA-256 of the initial
+// reims-vgpu-win32-unicode-input.patch shipped in runtime-3731afd-p2/p3, which
+// duplicated physical keystrokes (issue #14). Packages built with it must not
+// get the "win32-unicode-input" capability.
+const buggyWin32UnicodeInputPatchSHA256 = "0b34f7c0ebdf3ca537c7f4523af97967a06924aedba7058dbc978870f561b366"
+
+// legacyCapabilities declares capabilities for built-in packages whose
+// manifest.json predates the "capabilities" field. It runs once when the
+// manifest is read, so callers only ever see declared capabilities. Other kinds
+// must declare their own.
+func legacyCapabilities(m Manifest) []string {
+	if m.EffectiveKind() != DefaultKind {
+		return nil
+	}
+	var out []string
 	var hasWin32MappedRAM, hasIntelWHPXSuspend, hasVGPUSnapshotReplay bool
 	for _, p := range m.Patches {
 		low := strings.ToLower(p.Name)
+		var c string
 		switch {
 		case strings.Contains(low, "nested-virt-nonfatal"):
-			add("nested-virt-nonfatal")
+			c = "nested-virt-nonfatal"
 		case strings.Contains(low, "startup-ipis"):
-			add("win10-startup-ipis")
+			c = "win10-startup-ipis"
 		case strings.Contains(low, "win10-compat"):
-			add("win10-compat")
+			c = "win10-compat"
 		case strings.Contains(low, "coroutine-fiber"):
-			add("win32-coroutine-fiber")
+			c = "win32-coroutine-fiber"
 		case strings.Contains(low, "win32-unicode-input"):
 			if sha := strings.TrimSpace(p.SHA256); sha != "" && !strings.EqualFold(sha, buggyWin32UnicodeInputPatchSHA256) {
-				add("win32-unicode-input")
+				c = "win32-unicode-input"
 			}
 		case strings.Contains(low, "display-fixed-mode"):
-			add("display-fixed-mode")
+			c = "display-fixed-mode"
 		case strings.Contains(low, "win32-mapped-ram-io"):
 			hasWin32MappedRAM = true
 		case strings.Contains(low, "intel-whpx-suspend"):
@@ -177,14 +198,17 @@ func (m Manifest) EffectiveCapabilities() []string {
 		case strings.Contains(low, "reims-vgpu-snapshot-replay"):
 			hasVGPUSnapshotReplay = true
 		}
+		if c != "" && !slices.Contains(out, c) {
+			out = append(out, c)
+		}
 	}
-	if hasWin32MappedRAM && hasIntelWHPXSuspend && hasVGPUSnapshotReplay {
-		add("vm-suspend")
+	if hasWin32MappedRAM && hasIntelWHPXSuspend && hasVGPUSnapshotReplay && !slices.Contains(out, "vm-suspend") {
+		out = append(out, "vm-suspend")
 	}
 	return out
 }
 
-// HasCapability reports whether the runtime declares or infers capability capName.
+// HasCapability reports whether manifest.json declares capability capName.
 func (m Manifest) HasCapability(capName string) bool {
 	for _, c := range m.EffectiveCapabilities() {
 		if strings.EqualFold(c, capName) {
@@ -272,5 +296,5 @@ func ResolveForKind(cfg *config.Config, kind string) (*Installed, error) {
 	if len(list) == 1 || (kind != DefaultKind && len(list) > 0) {
 		return &list[0], nil
 	}
-	return nil, fmt.Errorf("no active %s runtime installed", kind)
+	return nil, fmt.Errorf("%s: %w", kind, ErrNoActiveRuntime)
 }

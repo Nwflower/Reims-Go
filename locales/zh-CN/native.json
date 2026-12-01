@@ -3,6 +3,7 @@
   "window.close.description": "关机将请求系统关闭。挂起会保存当前会话。",
   "window.close.description_no_suspend": "当前运行时不支持挂起。关机将请求系统关闭。",
   "window.close.suspend": "挂起",
+  "doctor.gpu.probe_failed": "Vulkan 探测失败（{detail}）。请运行 vulkaninfo --summary 检查驱动。",
   "doctor.title": "Reims-Go 宿主机环境体检",
   "doctor.os": "操作系统",
   "doctor.cpu": "处理器与核心拓扑",
@@ -202,6 +203,7 @@
     ]
   },
   "err.runtime_not_installed": "未找到已激活的便携运行时，请先执行 `reims-go runtime install <归档路径>`",
+  "err.macos.disabled": "「macOS 虚拟机支持」插件已停用，请先在插件页启用",
   "err.vm_not_running": "虚拟机 {name} 未运行",
   "err.fullscreen_vmware_svga": "在 {name} 的 QEMU 窗口中按 Ctrl+Alt+F 切换全屏",
   "err.vm_window_not_found": "找不到 {name} 的显示窗口",
@@ -221,9 +223,10 @@
   },
   "err.update_relaunch": "新版本已安装，但没能自动重新打开，请手动启动 Reims-Go",
   "err.commit_memory": {
-    "message": "内存不够启动：这台虚拟机要 {need, number, .0} GB，Windows 现在只能再分配 {avail, number, .1} GB。关掉一些程序再试，或在设置里把内存改为 {rec, number, .0} GB",
+    "message": "内存不够启动：这台虚拟机需要 {need, number, .0} GB（客体内存 {mem, number, .0} GB 加运行开销），Windows 现在最多还能分配 {avail, number, .1} GB（已算上页面文件可自动扩展的部分）。关掉一些程序再试，或在设置里把内存改为 {rec, number, .0} GB",
     "$params": [
       "need",
+      "mem",
       "avail",
       "rec"
     ]
@@ -367,7 +370,7 @@
     ]
   },
   "validate.memory_exceeds_commit": {
-    "message": "分配内存 {mem, number, .0}G 超出 Windows 提交上限（含页面文件共 {limit, number, .1} GB）；请设为 {rec, number, .0}G 或更低",
+    "message": "分配内存 {mem, number, .0}G 超出 Windows 提交上限（含页面文件可扩展到的大小，共 {limit, number, .1} GB）；请设为 {rec, number, .0}G 或更低",
     "$params": [
       "mem",
       "limit",
@@ -1032,9 +1035,16 @@
     ]
   },
   "err.dataroot.busy_vms": "仍有虚拟机正在运行，请先全部关机后再切换数据目录",
+  "err.quit.stop_failed": "无法关闭虚拟机「{name}」，已取消退出。",
+  "err.quit.timeout": "虚拟机「{name}」关机超时，已取消退出。",
   "err.dataroot.busy_tasks": "仍有后台下载或创建任务进行中，请等待任务结束或取消后再切换数据目录",
   "font.script.zh_hant": "繁体中文（繁體中文）",
   "font.script.zh_hans": "简体中文",
   "font.script.ja": "日语（日本語）",
-  "font.script.ko": "韩语（한국어）"
+  "font.script.ko": "韩语（한국어）",
+  "err.dataroot.newer": "数据目录 {dir} 由更新版本的 Reims-Go 写入（数据版本 v{version}，本程序支持到 v{known}），已以只读方式打开，没有做任何修改。请安装更新的版本，或选择其他数据目录",
+  "err.dataroot.damaged": "数据目录 {dir} 的数据版本记录已损坏，已以只读方式打开，没有做任何修改。确认目录来自当前或更早的版本后，可在界面中修复版本记录",
+  "err.dataroot.locked": "数据目录 {dir} 正被另一个 Reims-Go 进程升级，请等它完成后重试",
+  "err.dataroot.migration_failed": "升级数据目录 {dir} 时出错，已停止写入。可以重试，或选择其他数据目录",
+  "err.dataroot.needs_setup": "请先在首次设置中选择数据目录"
 }

@@ -4,7 +4,9 @@
   "sidebarHost": "内核",
   "sidebarPlugins": "插件",
   "sidebarSettings": "设置",
-  "sidebarInstallers": "安装包",
+  "quitInProgress": "正在退出…",
+  "quitFailed": "已取消退出",
+  "sidebarInstallers": "镜像",
   "installersRetry": "重试",
   "emptyVMs": "还没有虚拟机",
   "hostReady": "就绪",
@@ -86,7 +88,8 @@
     "$maxLength": 16
   },
   "restart": "重启",
-  "forceStop": "强制关机",
+  "forceStop": "硬关机",
+  "shutdownMode": "关机方式",
   "eject": "弹出安装盘",
   "settings": "设置",
   "more": {
@@ -248,5 +251,12 @@
   "fontMissingFoDHint": {
     "message": "当前 Windows 缺少 {script} 可选字体包，部分原生弹窗字形可能回退；可在「Windows 设置 › 应用 › 可选功能」添加对应补充字体。",
     "$comment": "纯净英文版 Windows 缺少东亚按需字体包（FoD）时的非阻断提示"
-  }
+  },
+  "dataRootReadOnlyTitle": "数据目录暂时无法使用",
+  "dataRootReadOnlyFolder": "数据目录",
+  "dataRootReadOnlyDetail": "详细信息",
+  "dataRootRepair": "修复版本记录",
+  "dataRootRetry": "重试",
+  "dataRootChooseOther": "选择其他数据目录",
+  "dataRootChooseTitle": "选择数据目录"
 }

@@ -1,7 +1,6 @@
-// Package pluginsdk provides a lightweight, zero-dependency Go SDK for writing
-// external L3 Sidecar plugins (and guest VM drivers such as Linux) for Reims-Go.
-// Communication uses Content-Length framed JSON-RPC 2.0 over stdin/stdout while
-// diagnostics/logs write to stderr (docs/plugin-architecture.md §8, §12 Phase 3).
+// Package pluginsdk provides a zero-dependency Go SDK for external L3 Sidecar
+// plugins communicating via Content-Length framed JSON-RPC 2.0 over stdin/stdout
+// while writing diagnostics and logs to stderr.
 package pluginsdk
 
 import (
@@ -26,12 +25,27 @@ type Handler func(ctx context.Context, params json.RawMessage) (any, error)
 
 // InitInfo contains initialization data received from the host during handshake.
 type InitInfo struct {
-	PluginID      string            `json:"pluginId"`
-	PluginAPI     string            `json:"pluginApi"`
+	PluginID  string `json:"pluginId"`
+	PluginAPI string `json:"pluginApi"`
+	UIAPI     string `json:"uiApi,omitempty"`
+	BridgeAPI string `json:"bridgeApi,omitempty"`
+	// Features lists stable host features (e.g. "bridge.vm.list",
+	// "slot.settings.plugin.panel"); check HasFeature instead of comparing versions.
+	Features      []string          `json:"features,omitempty"`
 	DataDir       string            `json:"dataDir"`
 	Locale        string            `json:"locale,omitempty"`
 	FallbackChain []string          `json:"fallbackChain,omitempty"`
 	L10nBundle    map[string]string `json:"l10nBundle,omitempty"`
+}
+
+// HasFeature reports whether the host advertised feature in the handshake.
+func (i InitInfo) HasFeature(feature string) bool {
+	for _, f := range i.Features {
+		if f == feature {
+			return true
+		}
+	}
+	return false
 }
 
 // LocaleChangedEvent is delivered via the `plugin/localeChanged` notification

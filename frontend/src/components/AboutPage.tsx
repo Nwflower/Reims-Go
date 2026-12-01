@@ -1,5 +1,5 @@
 import { Copy, Download, ExternalLink, RotateCw, Scale } from 'lucide-react'
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import '../i18n/domains/settings.gen'
 import { I18nKey, t } from '../i18n'
 import { taskDetail } from '../lib/tasks'
@@ -10,7 +10,9 @@ import { Segmented } from '../ui/settings'
 import { api } from '../wails'
 import { REPO_URL } from './TitleMenus'
 import type { UpdatePhase } from './UpdateCapsule'
+import { BrandMark } from '../ui/themeVisuals'
 
+const DISCORD_INVITE_URL = 'https://discord.gg/Tj682rW5rS'
 const QQ_GROUP_ID = '1136042744'
 
 export type AppUpdateChannel = 'stable' | 'alpha' | 'dev'
@@ -34,7 +36,7 @@ interface Props {
   onError: (title: string, e: unknown) => void
 }
 
-/** About page: version and updates, project links and the community group. */
+/** About page: version and updates, project links and community channels. */
 export const AboutPage: React.FC<Props> = ({
   locale, appVersion, appUpdateChannel, onAppUpdateChannel, appUpdate, onAppUpdate, updatePhase, updateTask, installing,
   onDownloadUpdate, onCancelUpdate, onInstallUpdate, onCopy, onError,
@@ -49,14 +51,34 @@ export const AboutPage: React.FC<Props> = ({
   const [licenseOpen, setLicenseOpen] = useState(false)
   const [licenseTab, setLicenseTab] = useState<'notice' | 'license'>('notice')
   const [licenses, setLicenses] = useState<{ license: string; notice: string } | null>(null)
+  const mountedRef = useRef(true)
+  const loadingLicensesRef = useRef(false)
+  const licensePreRef = useRef<HTMLPreElement>(null)
 
-  const openLicenses = () => {
-    setLicenseOpen(true)
-    if (!licenses) {
-      api.GetLicenseTexts()
-        .then((res) => setLicenses({ license: res?.license ?? '', notice: res?.notice ?? '' }))
-        .catch((e) => onError(tr('failGeneric'), e))
+  const openLicenses = async () => {
+    if (licenses) {
+      setLicenseOpen(true)
+      return
     }
+    if (loadingLicensesRef.current) return
+    loadingLicensesRef.current = true
+    try {
+      // Load embedded license text before mounting the modal so the dialog opens
+      // with its final content on frame 1 instead of reflowing mid-animation.
+      const res = await api.GetLicenseTexts()
+      if (!mountedRef.current) return
+      setLicenses({ license: res?.license ?? '', notice: res?.notice ?? '' })
+      setLicenseOpen(true)
+    } catch (e) {
+      if (mountedRef.current) onError(tr('failGeneric'), e)
+    } finally {
+      loadingLicensesRef.current = false
+    }
+  }
+
+  const handleLicenseTabChange = (next: 'notice' | 'license') => {
+    setLicenseTab(next)
+    if (licensePreRef.current) licensePreRef.current.scrollTop = 0
   }
 
   const runUpdateCheck = async (force: boolean) => {
@@ -72,12 +94,16 @@ export const AboutPage: React.FC<Props> = ({
   }
 
   useEffect(() => {
+    mountedRef.current = true
     if (!appUpdate) void runUpdateCheck(false)
     let cancelled = false
     api.CanOpenQQGroup()
       .then((ok) => { if (!cancelled) setQQInstalled(!!ok) })
       .catch(() => { if (!cancelled) setQQInstalled(false) })
-    return () => { cancelled = true }
+    return () => {
+      mountedRef.current = false
+      cancelled = true
+    }
   }, [])
 
   const openURL = (url: string) => {
@@ -127,7 +153,7 @@ export const AboutPage: React.FC<Props> = ({
     updateSub = (
       <>
         <div className="row-sub">{tr('updateDownloadingSub', { v: appUpdate?.latest ?? '' })}{updateTask && taskDetail(updateTask) ? ` · ${taskDetail(updateTask)}` : ''}</div>
-        <span className="progress about-update-progress" aria-hidden="true">
+        <span className="progress rg-p-progress about-update-progress" aria-hidden="true">
           <span className="progress-fill" style={{ transform: `scaleX(${(pct ?? 0) / 100})` }} />
         </span>
       </>
@@ -158,7 +184,7 @@ export const AboutPage: React.FC<Props> = ({
   return (
     <div className="page about-page">
       <header className="about-hero">
-        <img className="about-hero-mark" src="/logo.svg" alt="" aria-hidden="true" />
+        <BrandMark className="about-hero-mark" />
         <div className="about-hero-text">
           <h1>Reims-Go</h1>
           <p>{tr('aboutTagline')}</p>
@@ -172,7 +198,7 @@ export const AboutPage: React.FC<Props> = ({
               <div className="row-title">
                 {tr('appVersionTitle')} <span className="mono">{version}</span>
                 {appUpdate && !appUpdate.has_update && (
-                  <span className="badge badge-ok">{tr('appUpToDate')}</span>
+                  <span className="badge rg-p-badge badge-ok">{tr('appUpToDate')}</span>
                 )}
               </div>
               {updateSub}
@@ -244,7 +270,7 @@ export const AboutPage: React.FC<Props> = ({
               <div className="row-sub">{tr('aboutLicensesSub')}</div>
             </div>
             <div className="row-right">
-              <Button icon={<Scale size={14} aria-hidden="true" />} onClick={openLicenses}>
+              <Button icon={<Scale size={14} aria-hidden="true" />} onClick={() => void openLicenses()}>
                 {tr('aboutLicensesView')}
               </Button>
               <Button variant="ghost" icon={<ExternalLink size={14} aria-hidden="true" />} onClick={() => openURL(`${REPO_URL}/blob/main/NOTICE.md`)}>
@@ -254,10 +280,29 @@ export const AboutPage: React.FC<Props> = ({
           </div>
           <div className="row">
             <div className="row-main">
+              <div className="row-title">{tr('aboutDiscord')}</div>
+              <div className="row-sub">{tr('aboutDiscordSub')}</div>
+            </div>
+            <div className="row-right">
+              {onCopy && (
+                <IconButton
+                  small
+                  label={tr('aboutCopyDiscord')}
+                  icon={<Copy size={14} aria-hidden="true" />}
+                  onClick={() => onCopy(DISCORD_INVITE_URL)}
+                />
+              )}
+              <Button icon={<ExternalLink size={14} aria-hidden="true" />} onClick={() => openURL(DISCORD_INVITE_URL)}>
+                {tr('aboutJoinDiscord')}
+              </Button>
+            </div>
+          </div>
+          <div className="row">
+            <div className="row-main">
               <div className="row-title">
                 {tr('aboutQQGroup')} <span className="mono">{QQ_GROUP_ID}</span>
                 {qqInstalled === false && (
-                  <span className="badge">{tr('aboutQQNotInstalled')}</span>
+                  <span className="badge rg-p-badge">{tr('aboutQQNotInstalled')}</span>
                 )}
               </div>
               {qqInstalled === false ? (
@@ -303,16 +348,23 @@ export const AboutPage: React.FC<Props> = ({
             <Segmented
               label={tr('aboutLicensesTitle')}
               value={licenseTab}
-              onChange={setLicenseTab}
+              onChange={handleLicenseTabChange}
               options={[
                 { value: 'notice', label: tr('aboutLicensesTabNotice') },
                 { value: 'license', label: tr('aboutLicensesTabLicense') },
               ]}
             />
-            <pre className="license-pre">
+            <pre
+              ref={licensePreRef}
+              className="license-pre"
+              dir="ltr"
+              tabIndex={0}
+              role="region"
+              aria-label={licenseTab === 'notice' ? tr('aboutLicensesTabNotice') : tr('aboutLicensesTabLicense')}
+            >
               {licenses
                 ? (licenseTab === 'notice' ? licenses.notice : licenses.license)
-                : '…'}
+                : ''}
             </pre>
           </div>
           <div className="dialog-foot">

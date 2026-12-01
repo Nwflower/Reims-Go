@@ -8,7 +8,6 @@ import (
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/host"
-	"github.com/Nwflower/reims-go/internal/installguide"
 	"github.com/Nwflower/reims-go/internal/plugin"
 )
 
@@ -86,60 +85,6 @@ func TestInputServiceTypeCheck(t *testing.T) {
 	_ = host.NewInputService(nil)
 }
 
-func TestBuiltinInstallGuideLifecycleZeroResidue(t *testing.T) {
-	reg := plugin.NewRegistry(nil)
-	syncCount := 0
-	cb := HostCallbacks{
-		GetConfig:         func() config.Config { return config.Config{DataRoot: t.TempDir()} },
-		SyncInstallGuides: func() { syncCount++ },
-	}
-	if err := RegisterAll(reg, cb, nil); err != nil {
-		t.Fatalf("RegisterAll: %v", err)
-	}
-	reg.Reconcile(context.Background())
-
-	if !reg.IsActive(IDInstallGuide) {
-		t.Fatal("expected builtin.install-guide active by default")
-	}
-	if syncCount != 1 {
-		t.Fatalf("SyncInstallGuides called %d times, want 1", syncCount)
-	}
-	raw, ok := reg.LookupService(ServiceInstallGuide)
-	if !ok {
-		t.Fatal("expected ui.install-guide service provided")
-	}
-	mgr, ok := raw.(*installguide.Manager)
-	if !ok || mgr == nil {
-		t.Fatalf("unexpected service type %T", raw)
-	}
-
-	// Disable live -> service removed and manager closed (rejects new starts).
-	if err := reg.SetDesired(context.Background(), IDInstallGuide, false); err != nil {
-		t.Fatal(err)
-	}
-	if reg.IsActive(IDInstallGuide) {
-		t.Fatal("expected builtin.install-guide inactive after disable")
-	}
-	if _, ok := reg.LookupService(ServiceInstallGuide); ok {
-		t.Fatal("expected ui.install-guide service removed after disable")
-	}
-	if mgr.Start(context.Background(), installguide.Guide{Name: "mac", PID: 101}) {
-		t.Fatal("closed guide manager accepted a new Start after plugin disable")
-	}
-
-	// Re-enable live -> fresh manager provided and SyncInstallGuides triggered.
-	if err := reg.SetDesired(context.Background(), IDInstallGuide, true); err != nil {
-		t.Fatal(err)
-	}
-	if !reg.IsActive(IDInstallGuide) || syncCount != 2 {
-		t.Fatalf("re-enable: active=%v syncCount=%d", reg.IsActive(IDInstallGuide), syncCount)
-	}
-	raw2, ok := reg.LookupService(ServiceInstallGuide)
-	if !ok || raw2 == mgr {
-		t.Fatal("expected a fresh ui.install-guide service instance after re-enable")
-	}
-}
-
 func TestGuestToolsInputBridgeEnvGating(t *testing.T) {
 	reg := plugin.NewRegistry(nil)
 	gtSrv := guesttools.NewTransportServer(nil)
@@ -152,6 +97,13 @@ func TestGuestToolsInputBridgeEnvGating(t *testing.T) {
 		GetConfig: func() config.Config { return config.Config{DataRoot: t.TempDir()} },
 		EnsureGuestTools: func() (*guesttools.Server, int, error) {
 			return gtSrv, gtSrv.Port(), nil
+		},
+		LoadAndRegisterGuestTools: func(srv *guesttools.Server, port int, dir, name string) (guesttools.VMConfig, error) {
+			cfg, err := guesttools.LoadOrCreateVMConfig(dir, name, "", port)
+			if err == nil {
+				srv.RegisterVM(cfg)
+			}
+			return cfg, err
 		},
 	}
 	if err := RegisterAll(reg, cb, nil); err != nil {
@@ -196,5 +148,33 @@ func TestGuestToolsInputBridgeEnvGating(t *testing.T) {
 	}
 	if env := dispatch([]string{"win32-unicode-input"}); env["REIMS_GO_INPUT_URL"] != "" || env["REIMS_GO_INPUT_TOKEN"] != "" {
 		t.Fatalf("with input plugin disabled: unexpected input bridge env %v", env)
+	}
+}
+
+// The core plugin is the host itself: user-facing lists leave it out, while
+// lookups by ID and the full registry listing still see it.
+func TestCorePluginHiddenFromVisibleList(t *testing.T) {
+	reg := plugin.NewRegistry(nil)
+	if err := RegisterAll(reg, HostCallbacks{}, nil); err != nil {
+		t.Fatalf("RegisterAll: %v", err)
+	}
+	reg.Reconcile(context.Background())
+	has := func(list []plugin.PluginInfo, id string) bool {
+		for _, p := range list {
+			if p.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+	visible := reg.ListVisible()
+	if has(visible, IDCore) {
+		t.Fatal("ListVisible must not include the core plugin")
+	}
+	if !has(visible, IDGuestTools) || len(visible) != len(reg.List())-1 {
+		t.Fatalf("ListVisible = %d plugins, List = %d", len(visible), len(reg.List()))
+	}
+	if info, ok := reg.Info(IDCore); !ok || !info.System {
+		t.Fatalf("Info(core) = %+v, %v", info, ok)
 	}
 }

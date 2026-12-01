@@ -1,7 +1,17 @@
-// Single source of truth for UI Contract v1 (docs/plugin-architecture.md §5.1).
-// Renaming or removing any part, state attribute, or token here is a uiApi major bump.
+// Single source of truth for UI Contract v2 (see docs/plugin-architecture.md).
+// Renaming or removing any stable entry here is a uiApi major bump.
+//
+// Every entry is either stable or experimental. Stable entries must be emitted
+// by the host (scripts/check-ui-contract.mjs fails the build otherwise) and are
+// covered by the compatibility promise. Experimental entries are part of the
+// published shape so plugins can be written against it, but the host does not
+// render them yet: `plugin doctor` warns, and they carry no compatibility
+// promise until promoted. Promote an entry by moving it into the stable list
+// in the same change that renders it. The Go side mirrors slots, layout
+// options, icon names and view locations in internal/plugin/contract.go, and a
+// Go test keeps both in step.
 
-export const UI_API_VERSION = '1.0.0' as const
+export const UI_API_VERSION = '2.0.0' as const
 
 export const UI_CONTRACT_PARTS = [
   'rg-p-shell',
@@ -20,9 +30,30 @@ export const UI_CONTRACT_PARTS = [
   'rg-p-logpanel',
   'rg-p-settings',
   'rg-p-empty',
+  // Control-level parts.
+  'rg-p-nav-group',
+  'rg-p-nav-item',
+  'rg-p-button',
+  'rg-p-icon-button',
+  'rg-p-card',
+  'rg-p-badge',
+  'rg-p-tabs',
+  'rg-p-tab',
+  'rg-p-menu',
+  'rg-p-menu-item',
+  'rg-p-dialog',
+  'rg-p-toast',
+  'rg-p-tooltip',
+  'rg-p-input',
+  'rg-p-switch',
+  'rg-p-progress',
+  'rg-p-vm-actions',
+  'rg-p-plugin-view',
 ] as const
 
 export type UIContractPart = (typeof UI_CONTRACT_PARTS)[number]
+
+export const UI_CONTRACT_PARTS_EXPERIMENTAL = [] as const
 
 export const UI_CONTRACT_STATE_ATTRS = [
   'data-theme',
@@ -34,22 +65,146 @@ export const UI_CONTRACT_STATE_ATTRS = [
   'data-has-error',
   'data-sidebar-collapsed',
   'data-safe-mode',
+  // Set from the active theme layout options; absent with the built-in theme.
+  'data-layout-sidebar',
+  'data-layout-sidebar-mode',
+  'data-layout-density',
+  'data-layout-titlebar',
 ] as const
 
+export const UI_CONTRACT_STATE_ATTRS_EXPERIMENTAL = [] as const
+
+// Per-item state attributes, written as `<part>:<attribute>`.
+export const UI_CONTRACT_ITEM_STATES = [
+  'rg-p-nav-item:data-vm-state',
+  'rg-p-nav-item:data-driver',
+  'rg-p-nav-item:data-selected',
+  'rg-p-nav-item:data-busy',
+  'rg-p-vm-page:data-vm-state',
+  'rg-p-vm-page:data-driver',
+  'rg-p-button:data-variant',
+  'rg-p-button:data-busy',
+  'rg-p-icon-button:data-busy',
+  'rg-p-dialog:data-tone',
+  'rg-p-toast:data-tone',
+] as const
+
+export const UI_CONTRACT_ITEM_STATES_EXPERIMENTAL = [] as const
+
+// Slot anchors (`data-rg-slot`) that decorations and UI SDK mounts can target.
+// `nav.item.trailing` repeats once per VM entry, keyed by `data-rg-key`
+// (the VM reference). Which plugin contributions a slot accepts is declared
+// on the Go side.
 export const UI_CONTRACT_SLOTS = [
+  'titlebar.center',
+  'sidebar.header',
   'sidebar.footer',
-  'statusbar.right',
+  'nav.item.trailing',
+  'vm.header.trailing',
   'vm.toolbar',
   'vm.card',
-  'settings.plugin',
   'vm.preview.tl',
   'vm.preview.tr',
   'vm.preview.bl',
   'vm.preview.br',
+  'statusbar.left',
+  'statusbar.right',
   'empty.state',
+  'create.source',
+  'settings.plugin',
 ] as const
 
 export type UIContractSlot = (typeof UI_CONTRACT_SLOTS)[number]
+
+export const UI_CONTRACT_SLOTS_EXPERIMENTAL = [] as const
+
+// Full-window layers (`data-rg-layer`): never take pointer input or focus;
+// animations freeze under reduced motion. Decorations and UI SDK mounts can
+// target them like slots.
+export const UI_CONTRACT_LAYERS = [
+  'layer.background',
+  'layer.overlay',
+] as const
+
+export type UIContractLayer = (typeof UI_CONTRACT_LAYERS)[number]
+
+export const UI_CONTRACT_LAYERS_EXPERIMENTAL = [] as const
+
+// Theme `layout` options, written as `<option>=<value>`; each becomes a
+// data-layout-* attribute on <html>. They move and size regions only;
+// operation entries always stay reachable.
+export const UI_CONTRACT_LAYOUT_OPTIONS = [
+  'sidebarPosition=left',
+  'sidebarPosition=right',
+  'sidebarMode=full',
+  'sidebarMode=rail',
+  'sidebarMode=floating',
+  'density=compact',
+  'density=regular',
+  'density=comfortable',
+  'titlebar=standard',
+  'titlebar=compact',
+] as const
+
+export const UI_CONTRACT_LAYOUT_OPTIONS_EXPERIMENTAL = [] as const
+
+// Icon names a theme can map to a packaged monochrome SVG via `icons`.
+// Every name is rendered through <HostIcon> somewhere in the host.
+export const UI_CONTRACT_ICONS = [
+  'start',
+  'stop',
+  'force-stop',
+  'restart',
+  'suspend',
+  'resume',
+  'new-vm',
+  'settings',
+  'plugin',
+  'folder',
+  'logs',
+  'screenshot',
+  'fullscreen',
+  'window',
+  'snapshot',
+  'clone',
+  'delete',
+  'info',
+  'warning',
+  'error',
+  'vm.state.running',
+  'vm.state.stopped',
+  'vm.state.suspended',
+  'vm.state.busy',
+  'vm.state.error',
+] as const
+
+export type UIContractIcon = (typeof UI_CONTRACT_ICONS)[number]
+
+export const UI_CONTRACT_ICONS_EXPERIMENTAL = [] as const
+
+// Where plugin `views` can appear.
+export const UI_CONTRACT_VIEW_LOCATIONS = [] as const
+
+export const UI_CONTRACT_VIEW_LOCATIONS_EXPERIMENTAL = [
+  'sidebar',
+  'vm.tab',
+  'settings',
+  'dialog',
+] as const
+
+// UI SDK event stream for interactive themes (`sdk.on(event, cb)`).
+export const UI_CONTRACT_SDK_EVENTS = [
+  'vm.stateChanged',
+  'task.started',
+  'task.progress',
+  'task.finished',
+  'toast.shown',
+  'view.changed',
+] as const
+
+export type UIContractSDKEvent = (typeof UI_CONTRACT_SDK_EVENTS)[number]
+
+export const UI_CONTRACT_SDK_EVENTS_EXPERIMENTAL = [] as const
 
 export const UI_CONTRACT_TOKENS = [
   '--font-sans', '--font-cjk', '--font-mono',
@@ -80,6 +235,34 @@ export const UI_CONTRACT = {
   uiApi: UI_API_VERSION,
   parts: [...UI_CONTRACT_PARTS],
   stateAttrs: [...UI_CONTRACT_STATE_ATTRS],
+  itemStates: [...UI_CONTRACT_ITEM_STATES],
   slots: [...UI_CONTRACT_SLOTS],
+  layers: [...UI_CONTRACT_LAYERS],
+  layoutOptions: [...UI_CONTRACT_LAYOUT_OPTIONS],
+  icons: [...UI_CONTRACT_ICONS],
+  viewLocations: [...UI_CONTRACT_VIEW_LOCATIONS],
+  sdkEvents: [...UI_CONTRACT_SDK_EVENTS],
   tokens: [...UI_CONTRACT_TOKENS],
+  experimental: {
+    parts: [...UI_CONTRACT_PARTS_EXPERIMENTAL],
+    stateAttrs: [...UI_CONTRACT_STATE_ATTRS_EXPERIMENTAL],
+    itemStates: [...UI_CONTRACT_ITEM_STATES_EXPERIMENTAL],
+    slots: [...UI_CONTRACT_SLOTS_EXPERIMENTAL],
+    layers: [...UI_CONTRACT_LAYERS_EXPERIMENTAL],
+    layoutOptions: [...UI_CONTRACT_LAYOUT_OPTIONS_EXPERIMENTAL],
+    icons: [...UI_CONTRACT_ICONS_EXPERIMENTAL],
+    viewLocations: [...UI_CONTRACT_VIEW_LOCATIONS_EXPERIMENTAL],
+    sdkEvents: [...UI_CONTRACT_SDK_EVENTS_EXPERIMENTAL],
+  },
 }
+
+// Stable host features advertised to themes through the UI SDK.
+export const UI_CONTRACT_FEATURES: readonly string[] = [
+  ...UI_CONTRACT_SLOTS.map((s) => `slot.${s}`),
+  ...UI_CONTRACT_LAYERS,
+  'theme.layout',
+  'theme.icons',
+  'theme.brandMark',
+  'theme.decorations',
+  ...UI_CONTRACT_SDK_EVENTS.map((e) => `sdk.event.${e}`),
+]

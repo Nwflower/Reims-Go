@@ -1,0 +1,7 @@
+{
+  "group": "new",
+  "order": 0,
+  "authors": ["reiasu2"],
+  "zh": "新增实验性的 macOS 27 Golden Gate（26B131）构建和导入功能，并在启动及克隆时保留自定义 OpenCore。",
+  "en": "Add experimental build and import for macOS 27 Golden Gate (26B131), and preserve custom OpenCore when starting or cloning a VM."
+}

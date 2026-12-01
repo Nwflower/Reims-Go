@@ -64,6 +64,7 @@ type savedWindowState struct {
 	style, exStyle uintptr
 	placement      windowPlacement
 	fullscreenRect WindowRect
+	wasFullscreen  bool
 }
 
 func minimizedWindowRect(normal WindowRect, exStyle uintptr, monitor, work WindowRect, saved savedWindowState) WindowRect {

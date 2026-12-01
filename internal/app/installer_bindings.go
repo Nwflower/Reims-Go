@@ -1,7 +1,6 @@
 package app
 
-// Wails bindings for offline installers (roadmap M1.3). The download manager
-// page (M2.2) builds on these; downloads report through tasks (tasks.go).
+// Wails bindings for querying, downloading, and deleting cached macOS offline installers.
 
 import (
 	"context"
@@ -9,7 +8,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/Nwflower/reims-go/internal/installer"
+	"github.com/Nwflower/reims-go/internal/macos/installer"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 )
 
@@ -21,7 +20,9 @@ func (a *App) installerClient() (*installer.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return installer.NewClient(&cfg, *active), nil
+	c := installer.NewClient(&cfg, *active)
+	c.Downloader = a.activeDownloader
+	return c, nil
 }
 
 // ListOfflineReleases lists the offline installers Apple offers, newest first.

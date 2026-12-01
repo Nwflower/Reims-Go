@@ -7,13 +7,14 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 )
 
 const ArgLedgerFileName = ".reims-go-arg-ledger.json"
 
 // AllowedQEMUOptionFamilies lists the QEMU argument families external plugins
-// are allowed to contribute via StartIntent (§4.4, M1). File/socket/host-memory
+// are allowed to contribute via StartIntent. File/socket/host-memory
 // options (-drive, -chardev, -qmp, -fw_cfg, -object, -global) are restricted to
 // compiled-in builtins via BuiltinOnlyQEMUOptionFamilies.
 var AllowedQEMUOptionFamilies = map[string]bool{
@@ -29,7 +30,7 @@ var AllowedQEMUOptionFamilies = map[string]bool{
 }
 
 // BuiltinOnlyQEMUOptionFamilies lists QEMU option families permitted ONLY for
-// compiled-in builtins (M1).
+// compiled-in builtins.
 var BuiltinOnlyQEMUOptionFamilies = map[string]bool{
 	"-drive":   true,
 	"-chardev": true,
@@ -40,7 +41,7 @@ var BuiltinOnlyQEMUOptionFamilies = map[string]bool{
 }
 
 // AllowedHostEnvVars lists non-namespaced environment variables permitted in
-// builtin/plugin StartIntents (§4.4).
+// builtin/plugin StartIntents.
 var AllowedHostEnvVars = map[string]bool{
 	"REIMS_GO_INPUT_URL":           true,
 	"REIMS_GO_INPUT_TOKEN":         true,
@@ -66,16 +67,16 @@ type PostStartAction struct {
 	Params   map[string]any `json:"params,omitempty"`
 }
 
-// StartIntent is the structured output of a vm.beforeStart hook (§4.4).
+// StartIntent is the structured output of a vm.beforeStart hook.
 // Plugins never call `reims-ctl` directly; they return intents merged by host.
 type StartIntent struct {
-	PluginID        string            `json:"plugin_id"`
-	Args            []ArgFragment     `json:"args,omitempty"`
-	ClearKeys       []string          `json:"clear_keys,omitempty"` // explicitly clear owned fragments
-	Env             map[string]string `json:"env,omitempty"`
-	Warnings        []string          `json:"warnings,omitempty"`
-	BlockReason     string            `json:"block_reason,omitempty"`
-	PostStart       []PostStartAction `json:"post_start,omitempty"`
+	PluginID    string            `json:"plugin_id"`
+	Args        []ArgFragment     `json:"args,omitempty"`
+	ClearKeys   []string          `json:"clear_keys,omitempty"` // explicitly clear owned fragments
+	Env         map[string]string `json:"env,omitempty"`
+	Warnings    []string          `json:"warnings,omitempty"`
+	BlockReason string            `json:"block_reason,omitempty"`
+	PostStart   []PostStartAction `json:"post_start,omitempty"`
 }
 
 // MergeOwners moves the fragments recorded for each ID in from over to owner
@@ -109,11 +110,51 @@ func (l *ArgLedger) MergeOwners(from []string, to string) bool {
 	return moved
 }
 
+// MoveOwnerKeys moves only the named fragments from one owner to another.
+// Unlike MergeOwners it leaves unrelated fragments with their original owner.
+func (l *ArgLedger) MoveOwnerKeys(from, to string, keys []string) bool {
+	if l == nil || l.Owners == nil || from == to {
+		return false
+	}
+	wanted := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		wanted[key] = true
+	}
+	var remain, move []ArgFragment
+	for _, f := range l.Owners[from] {
+		if wanted[f.Key] {
+			move = append(move, f)
+		} else {
+			remain = append(remain, f)
+		}
+	}
+	if len(move) == 0 {
+		return false
+	}
+	have := map[string]bool{}
+	for _, f := range l.Owners[to] {
+		have[f.Key] = true
+	}
+	for _, f := range move {
+		if have[f.Key] {
+			continue
+		}
+		f.PluginID = to
+		l.Owners[to] = append(l.Owners[to], f)
+	}
+	if len(remain) == 0 {
+		delete(l.Owners, from)
+	} else {
+		l.Owners[from] = remain
+	}
+	return true
+}
+
 // ArgLedger persists plugin-owned QEMU arg fragments in a VM directory so that
 // disabling/uninstalling a plugin strips its exact fragments while NEVER
-// touching unowned user `--extra-args` (§4.4).
+// touching unowned user `--extra-args`.
 type ArgLedger struct {
-	Version int                    `json:"version"`
+	Version int                      `json:"version"`
 	Owners  map[string][]ArgFragment `json:"owners"` // pluginID -> fragments
 }
 
@@ -193,7 +234,7 @@ type ReconcileResult struct {
 }
 
 // validateSingleShellToken ensures a fragment token cannot split into multiple
-// QEMU arguments when joined with spaces (blocking whitespace/quote injection, B4).
+// QEMU arguments when joined with spaces (blocking whitespace/quote injection).
 func validateSingleShellToken(tok string) error {
 	if tok == "" {
 		return errors.New("empty QEMU argument token")
@@ -243,7 +284,7 @@ func validateSingleShellToken(tok string) error {
 }
 
 // ValidateArgFragment checks that every token is a single shell-safe token and
-// every flag belongs to the host allowlist (B4, §4.4).
+// every flag belongs to the host allowlist.
 func ValidateArgFragment(frag ArgFragment) error {
 	if len(frag.Tokens) == 0 {
 		return nil
@@ -259,15 +300,36 @@ func ValidateArgFragment(frag ArgFragment) error {
 			return fmt.Errorf("unexpected positional QEMU argument %q", tok)
 		}
 		flagName := tok
+		hasEq := false
+		var inlineVal string
 		if eq := strings.IndexByte(flagName, '='); eq > 0 {
+			inlineVal = flagName[eq+1:]
 			flagName = flagName[:eq]
+			hasEq = true
+		}
+		if flagName == "-smbios" {
+			if !frag.Builtin {
+				return fmt.Errorf("QEMU option %q is not in plugin allowlist", flagName)
+			}
+			val := inlineVal
+			if !hasEq {
+				if i+1 >= len(frag.Tokens) || strings.HasPrefix(frag.Tokens[i+1], "-") {
+					return fmt.Errorf("QEMU option %q requires a value token", flagName)
+				}
+				val = frag.Tokens[i+1]
+				i++
+			}
+			if err := validateBuiltinSMBIOSType17(val); err != nil {
+				return err
+			}
+			continue
 		}
 		allowed, exists := AllowedQEMUOptionFamilies[flagName]
 		if (!exists || !allowed) && !(frag.Builtin && BuiltinOnlyQEMUOptionFamilies[flagName]) {
 			return fmt.Errorf("QEMU option %q is not in plugin allowlist", flagName)
 		}
 		// Value-taking flags without '=' must carry their argument value in this fragment.
-		if flagName != "-no-reboot" && flagName != "-usb" && !strings.Contains(tok, "=") {
+		if flagName != "-no-reboot" && flagName != "-usb" && !hasEq {
 			if i+1 >= len(frag.Tokens) || strings.HasPrefix(frag.Tokens[i+1], "-") {
 				return fmt.Errorf("QEMU option %q requires a value token", flagName)
 			}
@@ -277,7 +339,49 @@ func ValidateArgFragment(frag ArgFragment) error {
 	return nil
 }
 
-// ValidateEnvKey checks whether pluginID is allowed to set envKey (§4.4).
+// validateBuiltinSMBIOSType17 enforces that compiled-in builtins may only pass
+// `-smbios type=17,speed=<1..65535>[,memory_type=<1..255>]` — never Type 1/2/3
+// or sensitive identity fields such as serial/uuid/manufacturer.
+func validateBuiltinSMBIOSType17(val string) error {
+	if val == "" || strings.ContainsAny(val, " \t\"'\r\n\x00") {
+		return fmt.Errorf("disallowed -smbios value %q", val)
+	}
+	var sawType17, sawSpeed bool
+	seen := map[string]bool{}
+	for _, part := range strings.Split(val, ",") {
+		k, v, ok := strings.Cut(part, "=")
+		if !ok || k == "" || v == "" || seen[k] {
+			return fmt.Errorf("invalid -smbios type=17 option %q", part)
+		}
+		seen[k] = true
+		switch k {
+		case "type":
+			if v != "17" {
+				return fmt.Errorf("builtin -smbios only allows type=17, got %q", part)
+			}
+			sawType17 = true
+		case "speed":
+			n, err := strconv.Atoi(v)
+			if err != nil || n <= 0 || n > 65535 {
+				return fmt.Errorf("invalid -smbios speed %q", v)
+			}
+			sawSpeed = true
+		case "memory_type":
+			n, err := strconv.Atoi(v)
+			if err != nil || n <= 0 || n > 255 {
+				return fmt.Errorf("invalid -smbios memory_type %q", v)
+			}
+		default:
+			return fmt.Errorf("disallowed -smbios field %q", k)
+		}
+	}
+	if !sawType17 || !sawSpeed {
+		return fmt.Errorf("builtin -smbios requires type=17 and speed, got %q", val)
+	}
+	return nil
+}
+
+// ValidateEnvKey checks whether pluginID is allowed to set envKey.
 // Shared host env vars (e.g. VK_ICD_FILENAMES, REIMS_GO_INPUT_*) are restricted
 // to built-in plugins; external plugins may only set their own REIMS_PLUGIN_<ID>_* namespace.
 func ValidateEnvKey(pluginID, envKey string) bool {
@@ -303,11 +407,27 @@ func sanitizeEnvPrefix(pluginID string) string {
 	return b.String()
 }
 
+// UserExtraArgs returns the portion of currentExtraArgs that is NOT owned by
+// any fragment currently recorded in ledger.
+func UserExtraArgs(currentExtraArgs string, ledger *ArgLedger) string {
+	return strings.Join(stripOwnedTokens(SplitShellTokens(currentExtraArgs), ledger), " ")
+}
+
 // ReconcileStartIntents strips previously owned fragments from currentExtraArgs
 // (preserving ALL unowned user args), arbitrates conflicts across new intents,
 // validates option allowlists & env prefixes, updates the ledger, and returns
 // the single merged extra-args string ready for one `reims-ctl set` call (§4.4).
 func ReconcileStartIntents(currentExtraArgs string, ledger *ArgLedger, activePlugins map[string]bool, intents []StartIntent) ReconcileResult {
+	return reconcileStartIntents(currentExtraArgs, ledger, activePlugins, "", intents)
+}
+
+// ReconcileStartIntentsForDriver additionally grants the owning driver control
+// of its own VM, without trusting other external plugins by ID prefix.
+func ReconcileStartIntentsForDriver(currentExtraArgs string, ledger *ArgLedger, activePlugins map[string]bool, driverOwner string, intents []StartIntent) ReconcileResult {
+	return reconcileStartIntents(currentExtraArgs, ledger, activePlugins, driverOwner, intents)
+}
+
+func reconcileStartIntents(currentExtraArgs string, ledger *ArgLedger, activePlugins map[string]bool, driverOwner string, intents []StartIntent) ReconcileResult {
 	if ledger == nil {
 		ledger = &ArgLedger{Version: 1, Owners: map[string][]ArgFragment{}}
 	}
@@ -315,11 +435,8 @@ func ReconcileStartIntents(currentExtraArgs string, ledger *ArgLedger, activePlu
 		ledger.Owners = map[string][]ArgFragment{}
 	}
 
-	// 1. Extract user-owned (unmanaged) tokens by stripping all previously
-	// recorded ledger fragments from currentExtraArgs.
 	userTokens := stripOwnedTokens(SplitShellTokens(currentExtraArgs), ledger)
 
-	// 2. Drop ledger entries for plugins that are no longer active.
 	if activePlugins != nil {
 		for pid := range ledger.Owners {
 			if !activePlugins[pid] {
@@ -346,7 +463,8 @@ func ReconcileStartIntents(currentExtraArgs string, ledger *ArgLedger, activePlu
 
 	for _, intent := range intents {
 		pid := intent.PluginID
-		isBuiltin := strings.HasPrefix(pid, "builtin.")
+		isOwner := driverOwner != "" && pid == driverOwner
+		isBuiltin := isOwner || strings.HasPrefix(pid, "builtin.")
 		res.Warnings = append(res.Warnings, intent.Warnings...)
 		for _, ps := range intent.PostStart {
 			if !isBuiltin && (ps.Kind == "qmp.watch_cold_reboot" || ps.Kind == "guesttools.sync") {
@@ -381,7 +499,9 @@ func ReconcileStartIntents(currentExtraArgs string, ledger *ArgLedger, activePlu
 			var valid []ArgFragment
 			for _, frag := range intent.Args {
 				frag.PluginID = pid
-				if !isBuiltin {
+				if isOwner {
+					frag.Builtin = true
+				} else if !isBuiltin {
 					frag.Builtin = false
 				}
 				if err := ValidateArgFragment(frag); err != nil {
@@ -404,7 +524,7 @@ func ReconcileStartIntents(currentExtraArgs string, ledger *ArgLedger, activePlu
 		}
 
 		for k, v := range intent.Env {
-			if !ValidateEnvKey(pid, k) {
+			if !ValidateEnvKey(pid, k) && !(isOwner && AllowedHostEnvVars[k]) {
 				res.Warnings = append(res.Warnings, fmt.Sprintf("plugin %s env %q rejected (outside namespace/allowlist)", pid, k))
 				continue
 			}
@@ -412,7 +532,7 @@ func ReconcileStartIntents(currentExtraArgs string, ledger *ArgLedger, activePlu
 		}
 	}
 
-	// 3. Arbitrate conflicts across plugins for the same logical key (builtin or higher priority wins).
+	// Arbitrate conflicts across plugins for the same logical key (builtin or higher priority wins).
 	pluginIDs := make([]string, 0, len(newOwners))
 	for pid := range newOwners {
 		pluginIDs = append(pluginIDs, pid)
@@ -431,7 +551,6 @@ func ReconcileStartIntents(currentExtraArgs string, ledger *ArgLedger, activePlu
 				byKey[frag.Key] = winner{frag: frag}
 				continue
 			}
-			// Conflict!
 			if fragWins(frag, prev.frag) {
 				res.Warnings = append(res.Warnings, fmt.Sprintf("QEMU option conflict on %q: %s overrode %s", frag.Key, frag.PluginID, prev.frag.PluginID))
 				byKey[frag.Key] = winner{frag: frag}
@@ -441,7 +560,6 @@ func ReconcileStartIntents(currentExtraArgs string, ledger *ArgLedger, activePlu
 		}
 	}
 
-	// Rebuild ledger.Owners with winning fragments only.
 	ledger.Owners = make(map[string][]ArgFragment)
 	keys := make([]string, 0, len(byKey))
 	for k := range byKey {
@@ -460,7 +578,6 @@ func ReconcileStartIntents(currentExtraArgs string, ledger *ArgLedger, activePlu
 		finalTokens = append(finalTokens, f.Tokens...)
 	}
 
-	// Format env slice deterministically.
 	if len(envMap) > 0 {
 		envKeys := make([]string, 0, len(envMap))
 		for k := range envMap {
@@ -517,8 +634,8 @@ func stripOwnedTokens(tokens []string, ledger *ArgLedger) []string {
 		return tokens
 	}
 	// Match longest sequences first so composite fragments don't partially match.
-	// Remove AT MOST ONE occurrence per recorded fragment so a user's hand-written
-	// duplicate flag (e.g. `-no-reboot`) is preserved (M13).
+	// Remove at most one occurrence per recorded fragment so a user's hand-written
+	// duplicate flag (e.g. `-no-reboot`) is preserved.
 	sort.Slice(seqs, func(i, j int) bool {
 		return len(seqs[i]) > len(seqs[j])
 	})

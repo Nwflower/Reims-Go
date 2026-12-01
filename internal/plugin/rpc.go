@@ -211,7 +211,7 @@ func (c *RPCConn) readLoop() {
 		}
 		if env.Method != "" {
 			// Bounded inbound concurrency so a misbehaving sidecar cannot spawn
-			// unbounded goroutines in the host (M10).
+			// unbounded goroutines in the host.
 			select {
 			case c.inboundSem <- struct{}{}:
 				go func(e rpcEnvelope) {

@@ -1,13 +1,6 @@
-// Package selfupdate swaps a downloaded Reims-Go executable in for the one
-// that is running, without a separate updater process.
-//
-// Windows won't overwrite a running .exe but will rename it, so Swap moves the
-// running file aside to "<exe>.old" and puts the new one at the target path
-// (Target: the original path, or the new release's file name when the running
-// file still has a release name); the running process keeps its mapped image.
-// The caller then launches the new file with --wait-pid, which waits for this
-// process to exit before the window takes the single-instance lock, and quits.
-// The next start removes the ".old" file (Cleanup).
+// Package selfupdate replaces the running Windows executable by renaming it to
+// "<exe>.old", moving the verified update into place, and relaunching with
+// --wait-pid so the new process waits before acquiring the single-instance lock.
 package selfupdate
 
 import (

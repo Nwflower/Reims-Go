@@ -1,13 +1,13 @@
 import { I18nKey, t } from '../i18n'
 import { formatLocaleNumber } from '../i18n/icu'
-import { DisplayPreset, GPUInfo, HostReport, Locale, VMDetail } from '../types'
+import { DisplayInfo, DisplayPreset, GPUInfo, HostReport, Locale, VMDetail } from '../types'
 
 function currentDocLocale(): string {
   if (typeof document === 'undefined') return 'en-US'
   return document.documentElement.dataset.locale || document.documentElement.lang || 'en-US'
 }
 
-// Human-readable values for the main view (docs/design-guidelines.md §7.1).
+// Human-readable values for the main view (see docs/design-guidelines.md).
 // Raw values stay available under "Technical details".
 
 const MEMORY_CHOICES = [4, 6, 8, 12, 16, 24, 32, 48, 64]
@@ -213,12 +213,68 @@ const DEFAULT_DISPLAY_PRESETS: DisplayPreset[] = [
   { resolution: '2880x1800', label: '2880 × 1800', hidpi: false },
 ]
 
+/** Extract 1-based monitor index from Windows device names like `\\.\DISPLAY2`. */
+function displayNumber(name: string | undefined, fallbackIndex = 1): number {
+  const m = /display(\d+)$/i.exec((name ?? '').trim())
+  return m ? Number(m[1]) : fallbackIndex
+}
+
+const GENERIC_MONITOR_RE = /^(?:generic\s+(?:non-)?pnp\s+monitor|generic\s+monitor|通用(?:非)?即插即用监视器)$/i
+
+function cleanDisplayModel(friendlyName: string | undefined): string {
+  const s = (friendlyName ?? '').trim()
+  if (!s || /^\\\\\.\\/i.test(s) || GENERIC_MONITOR_RE.test(s)) return ''
+  return s
+}
+
+/** Human-readable display title such as "Display 1 · DELL U2723QE" or "Display 2". */
+export function humanDisplayTitle(
+  d: Pick<DisplayInfo, 'name' | 'friendly_name'>,
+  fallbackIndex: number,
+  numberedLabel: (n: number) => string,
+): string {
+  const base = numberedLabel(displayNumber(d.name, fallbackIndex))
+  const model = cleanDisplayModel(d.friendly_name)
+  return model ? `${base} · ${model}` : base
+}
+
+/** Human-readable fallback title for a disconnected saved target display string. */
+export function humanDisplayFallbackName(rawName: string, numberedLabel: (n: number) => string): string {
+  return numberedLabel(displayNumber(rawName))
+}
+
+/** Concise specs for a physical display option: "2560 × 1440 · 144 Hz · 150% · Primary". */
+export function humanDisplayMeta(d: DisplayInfo, primaryLabel?: string): string {
+  const parts: string[] = []
+  if (d.width > 0 && d.height > 0) parts.push(`${d.width} × ${d.height}`)
+  if (d.refresh_hz && d.refresh_hz > 0) parts.push(`${d.refresh_hz} Hz`)
+  parts.push(`${d.scale_pct || 100}%`)
+  if (d.primary && primaryLabel) parts.push(primaryLabel)
+  return parts.join(' · ')
+}
+
+/** Sort physical monitors by display number so Display 1, Display 2… appear in order. */
+export function sortDisplaysForPicker(displays: DisplayInfo[]): DisplayInfo[] {
+  return displays
+    .map((d, idx) => ({ d, idx, num: displayNumber(d.name, idx + 1) }))
+    .sort((a, b) => a.num - b.num || Number(b.d.primary) - Number(a.d.primary) || a.idx - b.idx)
+    .map((x) => x.d)
+}
+
 type Tr = (k: I18nKey, v?: Record<string, string | number>) => string
 
-// The resolution row's description: the main display and its scaling.
-export function hostDisplayDesc(host: HostReport, tr: Tr): string | undefined {
-  const d = host.primary_display
-  if (!d) return undefined
+// The resolution row's description: the target display (or main display) and its scaling.
+export function hostDisplayDesc(
+  host: HostReport,
+  tr: Tr,
+  targetDisplay?: DisplayInfo,
+  formatNonPrimary?: (d: DisplayInfo) => string,
+): string | undefined {
+  const d = targetDisplay ?? host.primary_display
+  if (!d || d.width <= 0 || d.height <= 0) return undefined
+  if (targetDisplay && !targetDisplay.primary && formatNonPrimary) {
+    return formatNonPrimary(d)
+  }
   return tr('hostDisplayHint', { w: d.width, h: d.height, scale: d.scale_pct || 100 })
 }
 
@@ -230,7 +286,8 @@ export function hostDisplayAdvice(host: HostReport, tr: Tr): string | undefined 
     scale: 'hidpiTipScale',
     unavailable: 'hidpiTipUnavailable',
   }
-  const key = host.hidpi_advice ? tip[host.hidpi_advice] : undefined
+  const adviceCode = host.hidpi_advice
+  const key = adviceCode ? tip[adviceCode] : undefined
   return key ? tr(key) : undefined
 }
 

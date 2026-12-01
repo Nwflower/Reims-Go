@@ -1,126 +1,92 @@
-# 系统架构（Architecture）
+# 系统架构
 
-> 技术栈：**Go + Wails（React / TypeScript）**，面向 Windows x86-64，桌面界面与命令行共用同一份 Go 核心。
+桌面窗口与命令行共用同一份 Go 核心，面向 64 位 Windows 10 与 Windows 11。客户端只负责环境体检、资产下载、配置校验、生命周期编排与宿客协作，底层虚拟化与图形转换以受控子进程方式调用便携运行时完成。
 
----
-
-## 1. 设计原则
-
-1. **免编译开箱**：用户仅需单个 `reims-go.exe`，由应用内完成宿主机体检、便携运行时下载、离线安装包获取与虚拟机管理。
-2. **包装而非重写引擎**：通过受控子进程调用上游 `reims-ctl`、`reims-util` 与 `qemu-img`，不手写易随上游演进失效的 QEMU 启动参数拼接逻辑。
-3. **GUI 与 CLI 单文件同源**：所有业务逻辑下沉在 `internal/`。无参数启动 Wails 桌面窗口，带子命令（`reims-go <subcommand>`）进入命令行模式，供终端、脚本与自动化工具调用。
-4. **数据目录隔离**：运行时、下载缓存、虚拟机磁盘、快照与临时文件全部落在用户选定的 `<DataRoot>` 下，不污染系统盘。
-5. **同构多语言与语言包扩展**：单一事实源分域 JSON 词表（`locales/`）在编译期同时生成 Go 与 TypeScript 类型安全字典，前后端共用轻量 ICU 消息语法与多跳区域回退链；主程序内置 `zh-CN` 与 `en-US`（默认 `auto` 跟随系统并支持热切换），其他语种通过 L1 声明式语言包插件按需扩展并覆盖桌面界面、Win32 原生浮层、系统托盘与命令行。
-6. **跨平台开发友好**：所有 Windows 原生 API（WHPX、注册表、处理器拓扑、进程亲和性、系统代理、托盘）严格隔离在 `*_windows.go`，提供 `*_other.go` 桩实现，确保非 Windows 环境也能执行 `go build` 与 `go test ./...`。
-
----
-
-## 2. 总体分层
+## 总体分层
 
 ```mermaid
 flowchart TB
-    subgraph UI["交互层"]
-        GUI["Wails 桌面界面\n(frontend/src, React + Vite)"]
-        CLI["命令行模式\n(internal/cli, 与 GUI 同 exe)"]
+    subgraph Entry["交互入口（单一可执行文件）"]
+        GUI["桌面窗口界面"]
+        CLI["终端命令行模式"]
     end
 
-    subgraph Core["Go 核心服务层 (internal/)"]
-        Orchestration["app/ & vmstart/\n编排、任务、监控、启动准备"]
-        Host["host/ & netproxy/\nWHPX/内存/GPU/大小核体检、代理"]
-        Assets["runtime/ & installer/\n便携运行时与离线安装包管理"]
-        Engine["driver/reims/ & opencore/\nreims-ctl/qemu-img 包装与引导预设"]
-        Bridge["qmp/ guesttools/ thumb/ tray/\n键入/截屏/冷重启、剪贴板/WebDAV、托盘"]
+    subgraph Core["客户端核心服务"]
+        Lifecycle["生命周期路由与任务编排"]
+        Plugin["插件内核与参数归属账本"]
+        Host["宿主机体检、内存预检、显卡探测与绑核"]
+        Data["数据目录锁、版本迁移、下载校验与自更新"]
+        Bridge["本地鉴权桥接、剪贴板、共享目录与控制连接"]
+        MacOS["内置 macOS 客体插件与驱动适配"]
     end
 
-    subgraph External["独立子进程运行时 (<DataRoot>/runtimes/)"]
-        ReimsCtl["reims-ctl.exe + reims-util.exe"]
-        QEMU["qemu-system-x86_64.exe + qemu-img.exe"]
+    subgraph Runtime["独立子进程便携运行时（位于数据目录）"]
+        Ctl["reims-ctl.exe · reims-util.exe"]
+        QEMU["qemu-system-x86_64.exe · qemu-img.exe"]
     end
 
-    GUI --> Orchestration
-    CLI --> Orchestration & Host & Assets & Engine
-    Orchestration --> Host & Assets & Engine & Bridge
-    Assets --> ReimsCtl
-    Engine --> ReimsCtl & QEMU
+    GUI & CLI --> Lifecycle & Data
+    Lifecycle --> Plugin & Host & Bridge
+    Plugin --> MacOS
+    MacOS --> Ctl & QEMU
     Bridge --> QEMU
-    ReimsCtl --> QEMU
+    Ctl --> QEMU
 ```
 
----
+非 Windows 平台通过构建标签隔离系统原生调用并提供桩实现，保证全平台均可编译和运行单元测试。多语言词表在编译期同时生成前后端字典，默认跟随系统语言并支持通过声明式语言包扩展。
 
-## 3. 模块与目录职责
+## 核心机制与安全边界
 
-| 路径 | 职责 |
-| :--- | :--- |
-| `main.go`、`console_*.go` | 统一入口：无参数启动 Wails GUI，带子命令进入 `internal/cli`；处理 GUI 子系统下的父控制台句柄接管 |
-| `internal/app` | Wails 绑定与桌面编排（启停、安装、快照、CoW 派生、磁盘扩容/回收、SSH、脱敏排障包、任务状态、运行监视） |
-| `internal/vmstart` | GUI 与 CLI 共用的启动前准备：提交内存预检、离线辅助盘、恢复模式引导、客体语言重放、WHPX 兼容处理、启动后 CPU 绑核 |
-| `internal/cli` | 命令行子命令实现、单实例参数解析与向界面进程交接 `vm start` |
-| `internal/host` | 宿主机体检与硬件调优：WHPX 检测与 UAC 启用、提交内存预检、Vulkan ICD 扫描、三层大小核拓扑与实时绑核、显示器 HiDPI 推荐、音频与磁盘总线探测、窗口置前、IME 文本钩子 |
-| `internal/runtime` | 便携运行时拉取（GitHub Releases）、原子解压、多版本切换与子进程环境变量构造 |
-| `internal/fetch` | 发布附件下载：HTTP `Range` 续传与按发布页 `SHA256SUMS.txt` 强制校验，运行时安装与应用内更新共用 |
-| `internal/selfupdate` | 应用内更新：把已校验的新版 `reims-go.exe` 换入运行中程序的位置、重新拉起与残留清理 |
-| `internal/installer` | 包装 `reims-util --json` 实现 macOS 离线安装包查询、宿主机直连下载、断点续传、互斥锁保护与缓存清理 |
-| `internal/driver/reims` | `reims-ctl` 与 `qemu-img` 受控子进程包装、输出解析、快照/派生/导入操作、日志与配置脱敏 |
-| `internal/qmp` | QMP 客户端：键盘键入、截屏与 Win10 冷重启监视 |
-| `internal/guesttools` | 本地回环鉴权 HTTP/WebDAV 服务：图文双向剪贴板、共享目录、Windows 盘符只读共享、防休眠开关与 `REIMSTOOLS` 辅助盘生成 |
-| `internal/opencore` | 改写 OpenCore 镜像中的 `prev-lang:kbd`，实现系统外预设 macOS 语言 |
-| `internal/netproxy` | 统一 HTTP Transport：优先环境变量代理，回退读取 Windows 系统代理配置 |
-| `locales/`、`cmd/i18ngen` | 单一事实源分域 JSON 词表（含译者上下文 `$comment` 与 Apple macOS 官方多语种词汇表）及编译期前后端字典代码生成器 |
-| `internal/config`、`internal/i18n` | 应用配置持久化（`reims-go.json`）、轻量 ICU 格式化引擎、多跳语言回退链与带稳定排障码的结构化错误（`CodedError`） |
-| `internal/thumb`、`internal/tray`、`internal/version` | 4K 截屏行级缩放预览、Windows 系统托盘常驻、版本信息与新版本检查 |
-| `frontend/src` | 桌面界面：`components/`（页面与对话框）、`ui/`（Radix 基件封装）、`lib/`（格式化、日志与任务）、`styles/`（设计令牌） |
-| `scripts/` | 便携运行时打包、二进制裁剪与符号分离、MSYS2 源码归档、`alpha` 准入与冒烟脚本，以及 `scripts/debug/` 本地调试目录管理与卫生校验脚本 |
+### 启动编排与单实例交接
 
----
+虚拟机列表、详情、设置、启停、介质挂载、磁盘操作与日志读取统一按「驱动标识加实例名」路由。启动前先收集已启用插件的启动意图，任一阻塞守卫拒绝时立即中止且不改动磁盘；校验通过后由所属驱动完成启动准备并拉起虚拟机。
 
-## 4. 关键机制与安全边界
+命令行执行 `vm start` 时默认交由桌面进程托管，以便维持剪贴板、共享目录与冷重启监视等常驻能力。桌面窗口已在运行时通过本机单实例消息无感交接；未运行时拉起隐藏在系统托盘的后台界面进程，并经数据目录内的临时状态文件回传启动结果与退出码。仅当命令行显式传入 `--data-root` 时才由当前命令进程直接启动，此时不附带常驻桥接服务。
 
-### 4.1 启动编排与单实例交接
-- `internal/vmstart` 承载 GUI 与 CLI 共用的启动步骤；只有常驻进程才能维持的能力（Guest Tools 桥接、Win10 冷重启监视）由界面进程托管。
-- CLI 执行 `vm start` 时，默认交由桌面进程启动：界面已在运行时通过 Wails 单实例锁（`WM_COPYDATA`）发消息不弹窗拉起；未运行时以 `--background` 启动隐藏到托盘的后台界面进程，结果经 `<DataRoot>\tmp\cli-start-*.json` 回传并带退出码返回。
-- 仅在 CLI 显式指定 `--data-root` 时由命令进程直接启动，此时不包含 Guest Tools 桥接与 Win10 冷重启监视。
-- `reims-go.exe` 编译为 Windows GUI 子系统程序，命令行模式下保留调用方管道/文件句柄，缺失时通过 `AttachConsole` 挂载父控制台；在交互式 PowerShell/cmd 中加 `| Out-Host` 可等待命令执行完毕。
+客户端编译为 Windows 图形子系统程序。命令行模式下保留调用方传入的管道或文件句柄，缺失时自动挂载父终端控制台；在交互式终端中追加 `| Out-Host` 可等待命令执行完毕。
 
-### 4.2 两条隔离的 QMP 通道
-- **短连接控制通道**：上游 `reims-ctl` 为每台 VM 创建 Winsock `AF_UNIX` 套接字 `qmp.sock`。由于 QEMU 单个 `-qmp` 同一时间只服务一个客户端，键入（`qmp.TypeIntoVM`）与截屏（`qmp.Screendump`）按 VM 串行复用短连接，键入期间暂停截屏。
-- **Win10 冷重启监视通道**：Windows 10 19045 缺少 `WHvResetPartition`，客体热重启会导致 WHPX 退出异常。在 Win10 宿主上，启动时附加 `-no-reboot` 并另开一条独立的 `AF_UNIX` QMP 通道监听重启退出事件，干净退出后自动重新拉起。使用 `AF_UNIX` 而非 TCP，避免客体经 SLIRP 的 `10.0.2.2` 访问宿主机监控接口。
+### 双通道本地控制套接字
 
-### 4.3 Guest Tools 与宿客安全边界
-- Guest Tools 服务仅监听 `127.0.0.1`，每台虚拟机分配独立的 256-bit 随机 Token（Bearer / Basic 鉴权）。
-- WebDAV 共享目录（`/dav/<vm>/`）严格校验路径防目录穿越；Windows 盘符只读共享（`/dav/<vm>/drives/<盘符>/`）默认全部关闭，服务端同时限制 HTTP 写方法与只读打开标志、校验持久化 Volume GUID 防盘符漂移、限制 `PROPFIND Depth` 并校验 Junction/符号链接解析目标仍在授权盘符内。
+便携运行时为每台运行中的虚拟机创建本地 Unix 域控制套接字。由于单个控制端点同一时刻只服务一个连接，客户端对自动键入、屏幕截图与状态迁移按虚拟机串行复用短连接，键入期间自动暂停后台截图。
 
-### 4.4 宿主机体检与硬件调优
-- **免提权 WHPX 检测**：通过 `WinHvPlatform.dll`（`WHvGetCapability`）与系统功能查询判断状态，仅在缺失且用户确认时通过 `ShellExecuteW(..., "runas", ...)` 触发 UAC 启用。
-- **提交内存预检**：通过 `GlobalMemoryStatusEx` 检查可用提交内存（`AvailPageFile`），因为 QEMU 在 Windows 上会一次性提交整块客体内存；建机时推荐安全档位，启动前余量不足时提前拦截。
-- **GPU 与大小核**：扫描注册表 Vulkan ICD 并过滤虚拟显示适配器；解析 `GetLogicalProcessorInformationEx` 识别 P / E / LP-E 三层混合核心，支持按 VM 实时调整进程亲和性，避免超售卡顿。
+Windows 10 缺少虚拟化分区热重置能力，客体内部重启会导致虚拟化后端异常退出。在 Windows 10 宿主机上，客户端为虚拟机附加不自动重启标志，并额外挂载一条独立的本地 Unix 域控制套接字监听重启退出事件，进程干净退出后自动重新拉起。两条通道均不使用 TCP 端口，防止虚拟机经用户态网络反向访问宿主机控制面。
 
-### 4.5 应用内更新
-- 界面启动后检查一次新版本，之后每 6 小时检查一次（后端缓存 10 分钟），只看 `vX.Y.Z` 正式版，忽略草稿与预发布。有新版本时侧栏顶部显示更新胶囊卡片，关于页提供同样的操作。
-- 下载作为 `app-update` 任务进行，落在 `<DataRoot>\downloads\app\`，支持取消后续传。发布页没有 `SHA256SUMS.txt`、或文件与其中记录不符时拒绝安装；安装前再次校验，防止下载后被改动。
-- 安装不依赖独立的更新程序：Windows 不允许覆盖运行中的 exe，但允许重命名，因此把运行中的程序改名为 `<exe>.old`，把新文件放到原路径（失败即回滚），再以 `--wait-pid=<旧进程 PID>` 拉起新程序后退出。新进程先等旧进程退出再占用单实例锁，启动后清理 `.old` 与下载文件。程序文件名若仍是发布时的带版本号名称（`reims-go-vX.Y.Z-windows-amd64.exe`），更新后改为新版本的名称；其他名称（如 `reims-go.exe`）保持不变，指向它的快捷方式继续有效。
-- 虚拟机是独立进程，更新期间继续运行；Guest Tools 桥接与输入法桥接在新界面启动后自动恢复。Win10 冷重启监视不会接回已在运行的虚拟机，这些虚拟机下次客体重启后需要手动启动，确认对话框会提示。
-- 开发构建（`wails dev`，`dev` 标签）与非 Windows 平台不支持应用内更新；程序所在目录不可写（如未提权的 `Program Files`）时提示改为手动更新。
+### 宿客协作与目录隔离
 
-### 4.6 资源回收与内存约束
-- 按 VM 生命周期分配的状态（缩略图锁、Guest Tools 注册与 WebDAV handler、进程采样、绑核记录、文本队列与 worker）在删除 VM 或轮询发现外部删除时立即回收。
-- 日志监视器对单行无换行输出设 **64 KiB** 内存上限（原始日志文件完整保留）；已结束任务在 10 分钟后从前后端状态中清理。
-- 4K 屏幕预览采用按行流式缩放降低单帧分配；手动复制截图仍保留全分辨率。不在热路径中人为调用 `debug.FreeOSMemory`。
+宿客协作服务仅监听本机回环地址 `127.0.0.1`，为每台虚拟机分配独立的 256 位随机访问令牌，所有连接状态、剪贴板策略与文件路由均按驱动和实例隔离。
 
-### 4.7 数据目录版本与迁移
-- `<DataRoot>\.reims-go-data.json` 记录数据布局版本 `data_version`，以及最后一次提升它的应用版本 `written_by`。它不放进 `reims-go.json`，因为配置每次保存都会按结构体整体重写，旧版本会丢掉不认识的字段。
-- 每个版本都带着从旧布局升到自身布局的全部迁移步骤（`internal/datamigrate`），GUI 与 CLI 启动时、读取数据之前按版本号依次执行。步骤必须可重复执行；某步失败时，版本号停在最后一个成功的步骤，下次启动从那里继续。用户可以从任意旧版本直接升到新版本。
-- 数据目录的版本高于本程序所知时（降级运行），不做任何改动，只记一条日志。
-- 只有删除很老的迁移步骤之后，才需要「最低迁移版本」：新版本根据 `data_version` 判断，并提示先安装某个中间版本。这个判断看的是数据本身，所以直接下载新版本运行也会生效。
-- 现有步骤：v1 为 reims-ctl 管理的每台 VM（目录含 `vm.toml`）补写驱动归属标记，见 [plugin-architecture.md](plugin-architecture.md) 的「VM 归属」。
+共享文件夹服务对每次读写强制约束在授权根目录之内，拦截目录穿越与越界符号链接。Windows 盘符只读共享默认全部关闭；启用后同时限制只读打开标志与写请求方法、核对持久化卷标识防止盘符漂移、限制目录遍历深度，并验证目录联接与符号链接目标仍位于已授权盘符内。
 
----
+### 宿主机体检与资源约束
 
-## 5. 与上游 `reims-vgpu` 的边界
+系统虚拟化状态通过免提权接口探测，仅在组件缺失且用户明确确认后才请求管理员授权开启。显卡探测扫描系统显示驱动中的 Vulkan 描述文件，自动剔除失效路径与虚拟显示适配器。处理器拓扑探测区分性能核、能效核与低功耗核，支持在虚拟机运行中实时调整进程亲和性。
 
-| 层次 | 归属 | 职责 |
-| :--- | :--- | :--- |
-| **虚拟化引擎与内核** | 上游 [`steelbrain/reims-vgpu`](https://github.com/steelbrain/reims-vgpu) | vGPU 设备、`metal2vulkan`、Guest Kexts、OpenCore 引导、QEMU WHPX 补丁、`reims-ctl` / `reims-util` 核心 CLI。底层缺陷以临时补丁记录并优先向上游提交 PR。 |
-| **桌面产品与便携分发** | 本仓库 `reims-go` | Windows 免编译便携运行时打包与 `alpha`→`stable` 通道筛选、数据目录隔离、硬件体检与自动调优、离线安装包管理器、桌面界面与命令行外壳、Guest Tools、恢复点与 CoW 工程工作流。 |
+由于 QEMU 在 Windows 上启动虚拟机时会一次性提交整块客体内存，启动前预检评估的是系统当前剩余可提交内存与页面文件可扩展空间之和（后者受所在磁盘剩余空间约束，固定大小或禁用页面文件时扩展量为零），在内存余量不足时提前拦截。
 
-> 关于面向第三方扩展的插件系统演进构想，另见草案 [`docs/plugin-architecture.md`](plugin-architecture.md)。
+按虚拟机分配的内存状态在删除实例时立即释放。日志监视器将无换行单行内存缓冲限制在 64 KiB 以内（磁盘原始日志完整保留），已完成任务在 10 分钟后清理，高分辨率屏幕预览采用按行流式缩放以控制内存峰值。
+
+### 数据目录锁与版本迁移
+
+数据目录根部的 `.reims-go-data.json` 单独记录当前数据布局版本号（当前为第 3 版）及最后写入它的客户端版本，避免旧版保存 `reims-go.json` 时丢失未知字段。首次启动在用户确认数据目录之前不向默认候选路径写入任何文件。
+
+桌面端与命令行统一先无锁读取版本戳，需要升级布局时再获取 `.reims-go.lock` 排他锁并重读版本戳，确保多进程并发启动时升级步骤只执行一次。每步迁移均可重复执行，中途失败时停留在最后一步成功的版本。若数据目录由更高版本客户端写入、版本戳损坏、迁移失败或锁长时间被占用，客户端自动进入只读诊断模式，不创建或修改任何文件，命令行仅放行 `version`、`help` 与 `doctor`。
+
+### 应用内更新
+
+桌面端启动后及每 6 小时检查一次更新，支持在 `stable`（正式版）、`alpha`（测试版）与 `dev`（滚动开发版）三个通道间切换。安装包下载支持断点续传，且必须在下载完成与执行替换前两次通过发布页 `SHA256SUMS.txt` 校验。
+
+安装更新时将当前运行中的可执行文件改名为 `.old` 备份，写入新文件并传入等待旧进程退出的启动参数拉起新窗口；正式版通道在新窗口启动后清理备份，测试版与开发版保留上一版文件以便手动回滚。更新期间独立运行的虚拟机进程不受影响，宿客协作与输入法桥接在新窗口就绪后自动重连。
+
+### macOS 代码隔离边界
+
+macOS 专属逻辑集中在 `internal/macos/` 与 `frontend/src/macos/`，宿主核心通过通用驱动路由与扩展接口调用。代码库通过双向架构边界测试锁死跨界依赖白名单，任何新增跨界引用或白名单条目失效都会令测试失败，确保耦合范围只减不增。
+
+## 便携运行时与跨仓边界
+
+便携运行时由独立的 [Reims vGPU fork 流水线](https://github.com/yxc0915/reims-vgpu) 每日自动构建并发布，压缩包内包含同一上游提交产出的 `reims-ctl.exe`、`reims-util.exe`、QEMU 可执行文件、自包含运行库、`manifest.json` 溯源清单、应用的全部补丁原文及许可证全文，调试符号单独打包分发。
+
+客户端下载运行时经 `SHA256SUMS.txt` 强校验后原子解压到数据目录的 `runtimes/` 下，并在调用子进程时统一将 `XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME` 与 `REIMS_CTL_QEMU` 重定向到数据目录内，不污染用户主目录或系统盘。自动构建产物先作为 GitHub 预发布进入 `alpha` 通道；只有在真实 Windows 宿主机跑通环境检查、启动进入桌面、截屏与正常关机冒烟并经人工确认后，才晋升为默认提供的 `stable` 正式版。
+
+客户端代码采用 [Apache-2.0](../LICENSE) 协议，与 GPL / LGPL 许可的运行时组件仅通过独立子进程和命令行/套接字协议交互。每个公开运行时发布必须同处提供对应的上游源码包、MSYS2 动态库源码包与 [`NOTICE.md`](../NOTICE.md) 许可证声明，且严禁包含任何 Apple 系统文件或密钥。
+
+提交改动前须按实际产生行为的组件划分仓库归属。界面、命令行、宿主体检、宿主侧桥接与生命周期编排归属本仓库；虚拟显卡、Metal 转 Vulkan、QEMU 虚拟化层与运行时打包补丁归属各自上游或运行时仓库，跨仓变更须分拆提交并说明旧版运行时的兼容降级表现。

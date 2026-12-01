@@ -29,7 +29,7 @@ func (f *fakeDriver) ValidateCreate(context.Context, CreateRequest) []Validation
 func (f *fakeDriver) Create(context.Context, CreateRequest, io.Writer, io.Writer) error     { return nil }
 func (f *fakeDriver) ValidateSet(context.Context, SetRequest) []ValidationIssue             { return nil }
 func (f *fakeDriver) Set(context.Context, SetRequest, io.Writer, io.Writer) error           { return nil }
-func (f *fakeDriver) Start(context.Context, string, io.Writer, io.Writer) error             { return nil }
+func (f *fakeDriver) Start(context.Context, StartRequest) (StartResult, error)               { return StartResult{}, nil }
 func (f *fakeDriver) Stop(context.Context, string, bool, io.Writer, io.Writer) error        { return nil }
 func (f *fakeDriver) Delete(context.Context, string, bool, io.Writer, io.Writer) error      { return nil }
 
@@ -119,5 +119,43 @@ func TestRenamedDriverKeepsMarkedVMsVisible(t *testing.T) {
 	}
 	if _, err := router.DriverByID(BuiltinReimsMacOSDriverID); err == nil || !strings.Contains(err.Error(), newID) {
 		t.Fatalf("DriverByID(old ID) should look up %s, got %v", newID, err)
+	}
+}
+
+// A plugin whose driver owns only stopped VMs may be disabled (busy=false)
+// but not removed (inUse=true); a VM in any other state makes it busy.
+func TestPluginBusyAndInUseCheckers(t *testing.T) {
+	const pluginID, driverID = "test.guest", "test.driver"
+	drv := &fakeDriver{id: driverID, vms: []VMInfo{{Name: "a", State: "stopped"}, {Name: "b", State: "broken"}, {Name: "c", State: "suspended"}}}
+	reg := plugin.NewRegistry(nil)
+	if err := reg.Register(plugin.PluginDef{
+		Manifest: plugin.Manifest{ID: pluginID, Version: "1.0.0",
+			Contributes: plugin.Contributes{GuestDrivers: []plugin.GuestDriverContribution{{ID: driverID}}}},
+		Source: plugin.SourceBuiltin, Desired: true,
+		Activate: func(_ context.Context, sc *plugin.Scope) error {
+			reg.RegisterGuestDriver(sc, driverID, drv)
+			return nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reg.Reconcile(context.Background())
+	router := NewRouter(reg, nil)
+	busy, inUse := router.PluginBusyChecker(), router.PluginInUseChecker()
+
+	if hit, _, err := busy(pluginID); err != nil || hit {
+		t.Fatalf("stopped/broken/suspended VMs: busy=%v err=%v", hit, err)
+	}
+	if hit, _, err := inUse(pluginID); err != nil || !hit {
+		t.Fatalf("owned VMs: inUse=%v err=%v", hit, err)
+	}
+	for _, state := range []string{"running", "starting", "stopping", "paused", ""} {
+		drv.vms[0].State = state
+		if hit, reason, err := busy(pluginID); err != nil || !hit || !strings.Contains(reason, "a") {
+			t.Fatalf("state %q: busy=%v reason=%q err=%v", state, hit, reason, err)
+		}
+	}
+	if hit, _, _ := busy("other.plugin"); hit {
+		t.Fatal("a plugin without drivers must never be busy")
 	}
 }

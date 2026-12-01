@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
 import { checkDebugHygiene } from './check.mjs'
-import { DEBUG_HOMES, resolveStorageRoot } from './paths.mjs'
+import { DEBUG_HOMES, REPO_ROOT, resolveStorageRoot } from './paths.mjs'
 import { TEMPORARY_RETENTION_MS, createTemporaryFiles } from './temporary-files.mjs'
 import { createWorkStore } from './work-store.mjs'
 import { createWorkCli } from './work.mjs'
@@ -139,11 +139,18 @@ test('checkDebugHygiene: rejects stray .debug entries and concrete debug citatio
     fs.writeFileSync(path.join(sandbox, 'README.md'), 'See .debug/work/20261129-sample-task for details.\n')
     const docRes = checkDebugHygiene(sandbox)
     assert.ok(docRes.problems.some((p) => p.includes('durable documents never reference concrete .debug/ instances')))
+
+    // Broken local relative link and "- **Title**: description" slogan bullet must fail.
+    fs.writeFileSync(path.join(sandbox, 'README.md'), '# Title\n\n- **Slogan**: prose after colon.\n\nSee [missing](./docs/nope.md) and [bad anchor](#missing).\n')
+    const rotRes = checkDebugHygiene(sandbox)
+    assert.ok(rotRes.problems.some((p) => p.includes('plain declarative sentence')))
+    assert.ok(rotRes.problems.some((p) => p.includes('broken relative link "./docs/nope.md"')))
+    assert.ok(rotRes.problems.some((p) => p.includes('broken heading anchor "#missing"')))
   })
 })
 
 test('tmp.mjs run CLI: cleans up on success and preserves evidence on failure', () => {
-  const tmpCli = path.join(STORAGE, 'scripts', 'debug', 'tmp.mjs')
+  const tmpCli = path.join(REPO_ROOT, 'scripts', 'debug', 'tmp.mjs')
 
   const ok = spawnSync(process.execPath, [tmpCli, 'run', 'cli-ok', '--', process.execPath, '-e', 'process.exit(0)'], {
     encoding: 'utf8',

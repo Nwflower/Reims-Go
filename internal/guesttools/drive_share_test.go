@@ -3,14 +3,62 @@ package guesttools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestDriveShareRechecksOpenedVolumeBeforeAccess(t *testing.T) {
+	srv := NewTransportServer(nil)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "file"), []byte("drive data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	activeVolume := "original"
+	cfg := VMConfig{
+		VMName: "mac", Token: "token", DriveSharingEnabled: true,
+		SharedDrives: []string{"C"}, DriveRoots: map[string]string{"C": dir},
+		DriveVolumes: map[string]string{"C": "original"},
+		VerifyDriveRoot: func(root *os.Root, path, expected string) error {
+			if path != dir {
+				t.Errorf("unexpected drive path: %s", path)
+			}
+			if _, err := root.Stat("file"); err != nil {
+				return err
+			}
+			if expected != activeVolume {
+				return os.ErrPermission
+			}
+			return nil
+		},
+	}
+	srv.RegisterVM(cfg)
+	get := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/dav/mac/drives/C/file", nil)
+		req.SetBasicAuth("reims", cfg.Token)
+		w := httptest.NewRecorder()
+		srv.handleWebDAV(w, req)
+		return w
+	}
+	if w := get(); w.Code != http.StatusOK || w.Body.String() != "drive data" {
+		t.Fatalf("authorized volume: %d %q", w.Code, w.Body.String())
+	}
+	activeVolume = "replacement"
+	if w := get(); w.Code < 400 || strings.Contains(w.Body.String(), "drive data") {
+		t.Fatalf("replacement volume served by cached handler: %d %q", w.Code, w.Body.String())
+	}
+	cfg.DriveVolumes["C"] = activeVolume
+	srv.RegisterVM(cfg)
+	if w := get(); w.Code != http.StatusOK || w.Body.String() != "drive data" {
+		t.Fatalf("new authorization: %d %q", w.Code, w.Body.String())
+	}
+}
 
 func TestNormalizeDriveLetter(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{{"c", "C"}, {"C:", "C"}, {"d:\\", "D"}, {" e: ", "E"}} {
@@ -87,6 +135,10 @@ func TestReadOnlyDriveSharesEnforceSelectionAndIsolation(t *testing.T) {
 		return resp.StatusCode, string(b), resp.Header
 	}
 	readC := "/dav/mac/drives/C/hello.txt"
+	if code, _, headers := do(http.MethodOptions, "/dav/mac/drives/C/", cfg.Token, nil); code != http.StatusOK ||
+		headers.Get("Allow") != "OPTIONS, GET, HEAD, PROPFIND" || headers.Get("DAV") != "1" {
+		t.Fatalf("OPTIONS shared C: code=%d headers=%v", code, headers)
+	}
 	if code, body, _ := do(http.MethodGet, readC, cfg.Token, nil); code != http.StatusOK || body != "from-c" {
 		t.Fatalf("read shared C: code=%d body=%q", code, body)
 	}
@@ -184,6 +236,9 @@ func TestReadOnlyDriveSharesEnforceSelectionAndIsolation(t *testing.T) {
 
 func TestDriveShareConfigPersistsLettersButNotRuntimeRoots(t *testing.T) {
 	vmDir := filepath.Join(t.TempDir(), "vm")
+	if err := os.Mkdir(vmDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	cfg := VMConfig{VMName: "mac", Token: strings.Repeat("ab", 32), DriveSharingEnabled: true, SharedDrives: []string{"C"}, DriveVolumes: map[string]string{"C": "vol-c"}, DriveRoots: map[string]string{"C": `C:\secret-root`}}
 	if err := SaveVMConfig(vmDir, cfg); err != nil {
 		t.Fatal(err)
@@ -215,30 +270,28 @@ func TestReadOnlyDriveFSRejectsWritesAndEscapingSymlink(t *testing.T) {
 	if err := os.WriteFile(victim, []byte("safe"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	fsys, err := newReadOnlyDriveFS(root)
+	fsys, err := newRootWebDAVFS(sharedRoot{path: root}, true, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, flag := range []int{os.O_WRONLY, os.O_RDWR, os.O_APPEND, os.O_CREATE, os.O_EXCL, os.O_TRUNC} {
-		if _, err := fsys.OpenFile(context.Background(), "victim.txt", flag, 0); err == nil {
-			t.Fatalf("write OpenFile flag %d unexpectedly succeeded", flag)
+		if _, err := fsys.OpenFile(context.Background(), "victim.txt", flag, 0); !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("write OpenFile flag %d: %v, want permission error", flag, err)
 		}
 	}
-	if err := fsys.Mkdir(context.Background(), "new-dir", 0o755); err == nil {
-		t.Fatal("Mkdir unexpectedly succeeded")
+	if err := fsys.Mkdir(context.Background(), "new-dir", 0o755); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("Mkdir: %v, want permission error", err)
 	}
-	if err := fsys.RemoveAll(context.Background(), "victim.txt"); err == nil {
-		t.Fatal("RemoveAll unexpectedly succeeded")
+	if err := fsys.RemoveAll(context.Background(), "victim.txt"); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("RemoveAll: %v, want permission error", err)
 	}
-	if err := fsys.Rename(context.Background(), "victim.txt", "renamed.txt"); err == nil {
-		t.Fatal("Rename unexpectedly succeeded")
+	if err := fsys.Rename(context.Background(), "victim.txt", "renamed.txt"); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("Rename: %v, want permission error", err)
 	}
 	if body, err := os.ReadFile(victim); err != nil || string(body) != "safe" {
 		t.Fatalf("write attempt changed file: %q, %v", body, err)
 	}
-	if err := os.Symlink(outside, filepath.Join(root, "escape")); err != nil {
-		t.Skipf("symlink creation unavailable on this host: %v", err)
-	}
+	makeSharedTestLink(t, outside, filepath.Join(root, "escape"))
 	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("secret"), 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -59,7 +59,7 @@ interface Props {
 
 const REVIEW_STEP = 5
 
-// Which wizard step owns each ValidationIssue.field (internal/driver/reims/reims.go ValidateCreate).
+// Which wizard step owns each ValidationIssue.field (internal/macos/reims/reims.go ValidateCreate).
 const STEP_OF_FIELD: Record<string, number> = {
   installer: 1, disk: 1, opencore: 1, macos: 1, guest_lang: 1,
   cpus: 2, memory: 2,
@@ -93,7 +93,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, tasks = [], draft,
 
   useEffect(() => {
     let live = true
-    api.ListDrivers().then((list) => { if (live) setDrivers(list ?? []) }).catch(() => {})
+    api.ListDrivers().then((list) => { if (live) setDrivers(list ?? []) }).catch((e) => console.warn('[wizard] ListDrivers failed:', e))
     return () => { live = false }
   }, [])
   const activeDriver = drivers.find((d) => d.id === driverID)
@@ -102,8 +102,8 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, tasks = [], draft,
   const [opts, setOpts] = useState<CreateOpts>(draft?.opts ?? {
     name: 'macos-tahoe',
     dir: '',
-    // Offline by default: one exact release that installs with no network
-    // (roadmap M2.3; `reims-ctl create --help`, upstream 3731afd).
+    // Offline by default: installs an exact release without guest network access
+    // (`reims-ctl create --help`, upstream 3731afd).
     source_mode: 'offline',
     macos: '',
     offline: true,
@@ -165,7 +165,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, tasks = [], draft,
   useEffect(() => {
     if (opts.source_mode !== 'offline' || releases) return
     let live = true
-    api.ListInstallers().then((l) => { if (live) setCached(l ?? []) }).catch(() => {})
+    api.ListInstallers().then((l) => { if (live) setCached(l ?? []) }).catch((e) => console.warn('[wizard] ListInstallers failed:', e))
     api.ListOfflineReleases()
       .then((list) => {
         if (!live) return
@@ -234,6 +234,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, tasks = [], draft,
   if (showGoldenGate) {
     return (
       <GoldenGateBuildDialog
+        driverID={BUILTIN_MACOS_DRIVER}
         locale={locale}
         host={host}
         tasks={tasks}
@@ -297,7 +298,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, tasks = [], draft,
                 <SetGroup title={tr('wizardBasics')}>
                   <SetRow
                     title={tr('vmName')}
-                    control={<input className="input" value={opts.name} onChange={(e) => set({ name: e.target.value })} />}
+                    control={<input className="input rg-p-input" value={opts.name} onChange={(e) => set({ name: e.target.value })} />}
                   />
                 </SetGroup>
                 {activeDriver.create_schema && (
@@ -333,13 +334,14 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, tasks = [], draft,
                     <span className={`source-icon source-icon-${s.mode}`} aria-hidden="true"><Icon size={20} /></span>
                     <span className="source-title">
                       {tr(s.title)}
-                      {s.mode === 'offline' && <span className="badge badge-accent">{tr('recommendedBadge')}</span>}
+                      {s.mode === 'offline' && <span className="badge rg-p-badge badge-accent">{tr('recommendedBadge')}</span>}
                     </span>
                     <span className="source-sub">{tr(s.sub)}</span>
                   </label>
                 )
               })}
             </div>
+            <div className="rg-slot-anchor" data-rg-slot="create.source" />
 
             <SetGroup>
               {opts.source_mode === 'apple' && (
@@ -857,7 +859,10 @@ const Review: React.FC<ReviewProps> = ({ locale, host, opts, issues, checking, c
       await navigator.clipboard.writeText(command)
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
-    } catch { /* clipboard unavailable; the text stays selectable */ }
+    } catch (e) {
+      // clipboard unavailable; the text stays selectable
+      console.warn('[wizard] clipboard write failed:', e)
+    }
   }
 
   return (
@@ -866,7 +871,7 @@ const Review: React.FC<ReviewProps> = ({ locale, host, opts, issues, checking, c
         <SetRow
           title={tr('vmName')}
           error={nameIssue}
-          control={<input className="input name-input" aria-label={tr('vmName')} value={opts.name} onChange={(e) => onName(e.target.value)} spellCheck={false} />}
+          control={<input className="input rg-p-input name-input" aria-label={tr('vmName')} value={opts.name} onChange={(e) => onName(e.target.value)} spellCheck={false} />}
         />
         <SetRow
           title={tr('vmDir')}

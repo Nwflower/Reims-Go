@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/downloader"
 	"github.com/Nwflower/reims-go/internal/i18n"
 )
 
@@ -78,20 +79,27 @@ type RegisteredDiagnostics struct {
 	Collector    DiagnosticsCollector
 }
 
-// Registry is the single unified extension-point and lifecycle kernel for both
-// compiled-in builtins and external/bundled plugins (§3.1, §4.1, §4.2).
+// RegisteredDownloader binds a downloader contribution to its provider.
+type RegisteredDownloader struct {
+	Contribution DownloaderContribution
+	Provider     downloader.Provider
+}
+
+// Registry is the unified extension-point and lifecycle kernel for both
+// compiled-in builtins and external/bundled plugins.
 type Registry struct {
-	reconcileMu sync.Mutex // serializes Reconcile passes (M7)
+	reconcileMu sync.Mutex // serializes Reconcile passes
 	mu          sync.RWMutex
 
 	entries      map[string]*pluginEntry
 	services     map[string]serviceRecord // serviceName -> record
 	inUseChecker InUseChecker
+	busyChecker  InUseChecker
 	onChange     []func()
 	logger       func(source, line string)
 	localeFn     func() i18n.Locale
 
-	// Extension point tables (§4.2).
+	// Extension point tables.
 	themes         map[string]ThemeContribution
 	activeThemeID  string
 	uiScripts      map[string]UIScriptContribution
@@ -101,6 +109,7 @@ type Registry struct {
 	runtimeSources []RuntimeSourceContribution
 	runtimeKinds   map[string]RuntimeKindContribution
 	guestDrivers   map[string]any // holds driver.Driver without circular imports
+	downloaders    map[string]RegisteredDownloader
 	hooks          *HookBus
 	commands       map[string]RegisteredCommand
 	menus          []MenuContribution
@@ -108,6 +117,7 @@ type Registry struct {
 	settingsPages  []SettingsPageContribution
 	statusItems    []StatusItemContribution
 	panels         []PanelContribution
+	imageSources   []ImageSourceContribution
 	diagnostics    []RegisteredDiagnostics
 }
 
@@ -122,6 +132,7 @@ func NewRegistry(logger func(source, line string)) *Registry {
 		locales:      make(map[string][]LocaleContribution),
 		runtimeKinds: make(map[string]RuntimeKindContribution),
 		guestDrivers: make(map[string]any),
+		downloaders:  make(map[string]RegisteredDownloader),
 		commands:     make(map[string]RegisteredCommand),
 	}
 	r.hooks = NewHookBus(r)
@@ -133,10 +144,20 @@ func (r *Registry) Hooks() *HookBus {
 	return r.hooks
 }
 
-// SetInUseChecker installs the guard that prevents disabling/removing plugins in use.
+// SetInUseChecker installs the guard that prevents removing plugins whose
+// drivers still own VMs. Disabling is guarded by SetBusyChecker instead:
+// a disabled plugin keeps its VMs on disk, shown as driver_unavailable.
 func (r *Registry) SetInUseChecker(fn InUseChecker) {
 	r.mu.Lock()
 	r.inUseChecker = fn
+	r.mu.Unlock()
+}
+
+// SetBusyChecker installs the guard that prevents disabling a plugin while
+// work it owns is live (for guest drivers: a VM that is not stopped).
+func (r *Registry) SetBusyChecker(fn InUseChecker) {
+	r.mu.Lock()
+	r.busyChecker = fn
 	r.mu.Unlock()
 }
 
@@ -206,8 +227,8 @@ func (r *Registry) Register(def PluginDef) error {
 	var oldScope *Scope
 	r.mu.Lock()
 	if existing, ok := r.entries[def.Manifest.ID]; ok {
-		// If upgrading an already-active plugin, mark for reload by tearing down
-		// the old scope so Reconcile activates the new definition cleanly (M7).
+		// If upgrading an already-active plugin, tear down the old scope so
+		// Reconcile activates the new definition cleanly.
 		if existing.scope != nil && (existing.def.Manifest.Version != def.Manifest.Version || existing.def.InstallDir != def.InstallDir || existing.def.EntryHash != def.EntryHash) {
 			oldScope = existing.scope
 			existing.scope = nil
@@ -262,7 +283,7 @@ func (r *Registry) SetDesired(ctx context.Context, id string, enabled bool) erro
 		if system {
 			return fmt.Errorf("plugin %q is part of Reims-Go core and cannot be disabled", id)
 		}
-		if err := r.checkNotInUse(id); err != nil {
+		if err := r.checkNotBusy(id); err != nil {
 			return err
 		}
 	}
@@ -278,7 +299,7 @@ func (r *Registry) SetDesired(ctx context.Context, id string, enabled bool) erro
 	}
 	e.def.Desired = enabled
 	if enabled {
-		// Allow retrying a previously failed plugin on explicit re-enable (M7).
+		// Allow retrying a previously failed plugin on explicit re-enable.
 		if e.state == StateFailed {
 			e.state = StateOff
 		}
@@ -301,20 +322,41 @@ func (r *Registry) checkNotInUse(id string) error {
 	}
 	inUse, reason, err := checker(id)
 	if err != nil {
-		// Fail-closed per §4.1: query failure treated as in-use.
+		// Fail-closed: query failure is treated as in-use.
 		return fmt.Errorf("cannot verify whether plugin %q is in use (treated as in use): %w", id, err)
 	}
 	if inUse {
 		if reason == "" {
 			reason = "referenced by existing VMs"
 		}
-		return fmt.Errorf("plugin %q is in use and cannot be disabled or removed: %s", id, reason)
+		return fmt.Errorf("plugin %q is in use and cannot be removed: %s", id, reason)
+	}
+	return nil
+}
+
+func (r *Registry) checkNotBusy(id string) error {
+	r.mu.RLock()
+	checker := r.busyChecker
+	r.mu.RUnlock()
+	if checker == nil {
+		return nil
+	}
+	busy, reason, err := checker(id)
+	if err != nil {
+		// Fail-closed like checkNotInUse: an unknown VM state blocks disabling.
+		return fmt.Errorf("cannot verify whether plugin %q has running VMs (treated as running): %w", id, err)
+	}
+	if busy {
+		if reason == "" {
+			reason = "a VM is running"
+		}
+		return fmt.Errorf("plugin %q cannot be disabled while its VMs run; stop them first: %s", id, reason)
 	}
 	return nil
 }
 
 // Reconcile brings active plugins into convergence with desired state and
-// service dependency graph using close-then-open fixed-point iteration (§4.1).
+// service dependency graph using close-then-open fixed-point iteration.
 func (r *Registry) Reconcile(ctx context.Context) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -322,9 +364,8 @@ func (r *Registry) Reconcile(ctx context.Context) {
 	r.reconcileMu.Lock()
 	defer r.reconcileMu.Unlock()
 
-	// Phase 1: Close-first fixed point.
 	// Dispose leaves first (plugins that no other active plugin depends on) so
-	// dependent consumers always unload BEFORE their service providers (M7, §4.1).
+	// dependent consumers always unload before their service providers.
 	for {
 		var toDispose []*pluginEntry
 		r.mu.RLock()
@@ -368,7 +409,6 @@ func (r *Registry) Reconcile(ctx context.Context) {
 		}
 	}
 
-	// Phase 2: Open-next fixed point.
 	// Activate desired plugins whose pluginApi and required services are satisfied.
 	for {
 		var candidates []*pluginEntry
@@ -565,12 +605,16 @@ func (r *Registry) registerManifestContributions(sc *Scope, m Manifest) {
 		pnl.PluginID = pid
 		r.RegisterPanel(sc, pnl)
 	}
+	for _, src := range m.Contributes.ImageSources {
+		src.PluginID = pid
+		r.RegisterImageSource(sc, src)
+	}
 	// Register L1 declarative rule hooks on the hook bus.
 	if len(m.Contributes.RuleHooks) > 0 {
 		rules := append([]RuleHook(nil), m.Contributes.RuleHooks...)
 		r.registerRuleHooks(sc, pid, rules)
 	}
-	// Register declarative services declared in external Manifest.Provides (M7).
+	// Register declarative services declared in external Manifest.Provides.
 	for _, pr := range m.Provides {
 		if pr.Service == "" {
 			continue
@@ -585,7 +629,7 @@ func (r *Registry) registerManifestContributions(sc *Scope, m Manifest) {
 	}
 }
 
-// PluginHasPermission reports whether pluginID declares perm (M2).
+// PluginHasPermission reports whether pluginID declares perm.
 func (r *Registry) PluginHasPermission(pluginID, perm string) bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -601,7 +645,7 @@ func (r *Registry) PluginHasPermission(pluginID, perm string) bool {
 	return false
 }
 
-// MarkDegraded marks an active plugin as degraded with a reason (§4.3).
+// MarkDegraded marks an active plugin as degraded with a reason.
 func (r *Registry) MarkDegraded(pluginID, reason string) {
 	r.mu.Lock()
 	if e, ok := r.entries[pluginID]; ok && (e.state == StateActive || e.state == StateDegraded) {
@@ -1006,6 +1050,63 @@ func (r *Registry) GuestDrivers() map[string]any {
 	return out
 }
 
+// RegisterDownloader registers a pluggable file/region downloader scoped to sc.
+func (r *Registry) RegisterDownloader(sc *Scope, contrib DownloaderContribution, provider downloader.Provider) {
+	if contrib.ID == "" || provider == nil {
+		return
+	}
+	contrib.PluginID = sc.PluginID()
+	key := sc.PluginID() + ":" + contrib.ID
+	r.mu.Lock()
+	r.downloaders[key] = RegisteredDownloader{Contribution: contrib, Provider: provider}
+	r.mu.Unlock()
+	sc.OnDispose(func() {
+		r.mu.Lock()
+		delete(r.downloaders, key)
+		r.mu.Unlock()
+	})
+}
+
+// Downloaders returns all currently active downloader contributions ordered by
+// descending priority.
+func (r *Registry) Downloaders() []DownloaderContribution {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]DownloaderContribution, 0, len(r.downloaders))
+	for _, d := range r.downloaders {
+		out = append(out, d.Contribution)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Priority != out[j].Priority {
+			return out[i].Priority > out[j].Priority
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+// ActiveDownloader returns the highest-priority active downloader provider.
+func (r *Registry) ActiveDownloader() (DownloaderContribution, downloader.Provider, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var (
+		best  RegisteredDownloader
+		found bool
+	)
+	for _, d := range r.downloaders {
+		if !found ||
+			d.Contribution.Priority > best.Contribution.Priority ||
+			(d.Contribution.Priority == best.Contribution.Priority && d.Contribution.ID < best.Contribution.ID) {
+			best = d
+			found = true
+		}
+	}
+	if !found {
+		return DownloaderContribution{}, nil, false
+	}
+	return best.Contribution, best.Provider, true
+}
+
 // DeclaredDriverIDs returns all guest driver IDs declared in pluginID's manifest
 // without invoking inUseChecker (safe to call from SetInUseChecker).
 func (r *Registry) DeclaredDriverIDs(pluginID string) []string {
@@ -1019,6 +1120,29 @@ func (r *Registry) DeclaredDriverIDs(pluginID string) []string {
 	for _, gd := range e.def.Manifest.Contributes.GuestDrivers {
 		if gd.ID != "" {
 			out = append(out, gd.ID)
+		}
+	}
+	return out
+}
+
+// DeclaredVMRoots returns VM root declarations from every registered plugin,
+// including disabled ones, so their VMs remain visible as driver_unavailable.
+func (r *Registry) DeclaredVMRoots() map[string][]string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := map[string][]string{}
+	seen := map[string]bool{}
+	for _, e := range r.entries {
+		for _, gd := range e.def.Manifest.Contributes.GuestDrivers {
+			for _, root := range gd.VMRoots {
+				root = strings.TrimSpace(root)
+				key := gd.ID + "\x00" + root
+				if gd.ID == "" || root == "" || seen[key] {
+					continue
+				}
+				seen[key] = true
+				out[gd.ID] = append(out[gd.ID], root)
+			}
 		}
 	}
 	return out
@@ -1251,6 +1375,60 @@ func (r *Registry) Panels(slot string) []PanelContribution {
 	return out
 }
 
+func (r *Registry) RegisterImageSource(sc *Scope, src ImageSourceContribution) {
+	src.ID = strings.TrimSpace(src.ID)
+	if src.ID == "" {
+		return
+	}
+	src.PluginID = sc.PluginID()
+	r.mu.Lock()
+	replaced := false
+	for i, existing := range r.imageSources {
+		if existing.PluginID == src.PluginID && existing.ID == src.ID {
+			r.imageSources[i] = src
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		r.imageSources = append(r.imageSources, src)
+	}
+	r.mu.Unlock()
+	sc.OnDispose(func() {
+		r.mu.Lock()
+		kept := r.imageSources[:0]
+		for _, item := range r.imageSources {
+			if !(item.PluginID == sc.PluginID() && item.ID == src.ID) {
+				kept = append(kept, item)
+			}
+		}
+		r.imageSources = kept
+		r.mu.Unlock()
+	})
+}
+
+func (r *Registry) ImageSources() []ImageSourceContribution {
+	r.mu.RLock()
+	out := make([]ImageSourceContribution, len(r.imageSources))
+	copy(out, r.imageSources)
+	r.mu.RUnlock()
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Order != out[j].Order {
+			return out[i].Order < out[j].Order
+		}
+		ni := strings.TrimSpace(out[i].Native) != ""
+		nj := strings.TrimSpace(out[j].Native) != ""
+		if ni != nj {
+			return ni
+		}
+		if out[i].PluginID != out[j].PluginID {
+			return out[i].PluginID < out[j].PluginID
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
 func (r *Registry) RegisterDiagnostics(sc *Scope, contrib DiagnosticsContribution, collector DiagnosticsCollector) {
 	if collector == nil {
 		return
@@ -1405,6 +1583,20 @@ func (r *Registry) List() []PluginInfo {
 		}
 		return out[i].ID < out[j].ID
 	})
+	return out
+}
+
+// ListVisible is List without system plugins. A system plugin is part of the
+// host itself (always on, nothing to configure), so plugin lists shown to
+// users leave it out; Info still returns it by ID.
+func (r *Registry) ListVisible() []PluginInfo {
+	all := r.List()
+	out := all[:0]
+	for _, p := range all {
+		if !p.System {
+			out = append(out, p)
+		}
+	}
 	return out
 }
 

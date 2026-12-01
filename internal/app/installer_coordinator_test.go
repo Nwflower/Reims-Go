@@ -5,10 +5,11 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/driver/reims"
-	"github.com/Nwflower/reims-go/internal/installer"
+	"github.com/Nwflower/reims-go/internal/macos/installer"
+	"github.com/Nwflower/reims-go/internal/macos/reims"
 )
 
 func newTestCoordinator(t *testing.T) {
@@ -87,6 +88,10 @@ func TestInstallerCoordinatorForwardDedupAndQueueing(t *testing.T) {
 }
 
 func TestInstallerCoordinatorReverseJoinAndIndependentVMCancel(t *testing.T) {
+	synctest.Test(t, testInstallerCoordinatorJoinAndCancel)
+}
+
+func testInstallerCoordinatorJoinAndCancel(t *testing.T) {
 	sent := newTestTasks(t)
 	newTestCoordinator(t)
 	a := &App{}
@@ -115,19 +120,13 @@ func TestInstallerCoordinatorReverseJoinAndIndependentVMCancel(t *testing.T) {
 	}()
 
 	// Wait until vm-create mirrors progress.
-	deadline := time.Now().Add(2 * time.Second)
+	synctest.Wait()
 	mirrored := false
-	for time.Now().Before(deadline) {
-		for _, task := range tasks.list() {
-			if task.ID == vmID && task.InstallerVersion == "26.7.3" && task.Percent == 40 {
-				mirrored = true
-				break
-			}
-		}
-		if mirrored {
+	for _, task := range tasks.list() {
+		if task.ID == vmID && task.InstallerVersion == "26.7.3" && task.Percent == 40 {
+			mirrored = true
 			break
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
 	if !mirrored {
 		t.Fatalf("vm-create did not mirror in-progress download: %+v", *sent)
@@ -163,7 +162,7 @@ func TestInstallerCoordinatorReverseJoinAndIndependentVMCancel(t *testing.T) {
 		}
 		done2 <- err
 	}()
-	time.Sleep(30 * time.Millisecond)
+	synctest.Wait()
 	installerDownloads.complete(dlRun, &installer.Result{Version: "26.7.3", Image: "C:/ok.img"}, nil)
 	select {
 	case err := <-done2:
@@ -181,6 +180,10 @@ func TestInstallerCoordinatorReverseJoinAndIndependentVMCancel(t *testing.T) {
 }
 
 func TestInstallerCoordinatorPauseStandaloneCancelsWaitingVMAndTakeoverOnVMCancel(t *testing.T) {
+	synctest.Test(t, testInstallerCoordinatorPauseAndTakeover)
+}
+
+func testInstallerCoordinatorPauseAndTakeover(t *testing.T) {
 	newTestTasks(t)
 	newTestCoordinator(t)
 	a := &App{}
@@ -196,7 +199,7 @@ func TestInstallerCoordinatorPauseStandaloneCancelsWaitingVMAndTakeoverOnVMCance
 		})
 		done1 <- err
 	}()
-	time.Sleep(30 * time.Millisecond)
+	synctest.Wait()
 	installerDownloads.complete(dlRun, nil, context.Canceled)
 	if err := <-done1; !errors.Is(err, context.Canceled) {
 		t.Fatalf("waiting vm err = %v, want context.Canceled", err)
@@ -219,7 +222,7 @@ func TestInstallerCoordinatorPauseStandaloneCancelsWaitingVMAndTakeoverOnVMCance
 		}
 		doneB <- err
 	}()
-	time.Sleep(30 * time.Millisecond)
+	synctest.Wait()
 	installerDownloads.complete(vmARun, nil, context.Canceled)
 	select {
 	case err := <-doneB:

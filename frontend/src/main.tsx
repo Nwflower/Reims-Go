@@ -6,7 +6,7 @@ import { applyCachedThemeTokensSync } from './lib/themeEngine'
 import './styles/app.css'
 import { events } from './wails'
 
-// Inline cached theme tokens before first paint to prevent FOUC (§5.1).
+// Inline cached theme tokens before first paint to prevent FOUC.
 applyCachedThemeTokensSync()
 
 let lastReportedErr = ''

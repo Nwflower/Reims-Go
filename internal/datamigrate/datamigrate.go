@@ -1,14 +1,7 @@
-// Package datamigrate versions the data folder and upgrades it in place.
-//
-// The data folder records the data layout version it is at in StampFile.
-// Every release carries the steps from older layouts to its own and runs
-// them on startup, so users can jump straight from an old release to a new
-// one. A release that has dropped the steps for very old layouts can tell
-// from the stamp that an intermediate release is needed.
-//
-// The stamp lives in its own file, not in reims-go.json, because
-// config.Save rewrites that file from its struct and an older release
-// would drop a field it does not know.
+// Package datamigrate versions the data folder via StampFile and applies
+// idempotent in-place upgrades on startup. StampFile is separate from
+// reims-go.json so older releases rewriting Config from their struct do not
+// strip unknown version fields.
 package datamigrate
 
 import (
@@ -25,7 +18,7 @@ const StampFile = ".reims-go-data.json"
 
 // CurrentVersion is the data layout this build writes. Bump it together
 // with a new Step.
-const CurrentVersion = 1
+const CurrentVersion = 3
 
 // Stamp is the content of StampFile.
 type Stamp struct {
@@ -45,6 +38,7 @@ type Step struct {
 // steps lists every upgrade in ascending To order.
 var steps = []Step{
 	{To: 1, Name: "vm-owner-markers", Run: backfillOwnerMarkers},
+	{To: 3, Name: "guest-vmref-metadata", Run: migrateGuestAndVMRef},
 }
 
 // Result reports what Run did.
@@ -60,10 +54,22 @@ type Result struct {
 // Run brings the data folder at dataRoot up to CurrentVersion. A missing or
 // empty dataRoot is not an error: there is nothing to migrate yet.
 func Run(dataRoot, appVersion string) (Result, error) {
-	return run(dataRoot, appVersion, steps, CurrentVersion, time.Now)
+	return run(dataRoot, appVersion, steps, CurrentVersion, time.Now, false)
 }
 
-func run(dataRoot, appVersion string, steps []Step, current int, now func() time.Time) (Result, error) {
+// ErrDamagedStamp reports a StampFile that cannot be read. Run then changes
+// nothing: the folder may belong to a newer release whose stamp this build
+// cannot parse. Repair rebuilds it on the user's explicit request.
+var ErrDamagedStamp = errors.New("data version stamp is damaged")
+
+// Repair is Run for a folder whose stamp is damaged: it treats the folder as
+// unstamped and runs every step from version 0. Steps are idempotent, so this
+// is safe on a folder that was already partly or fully migrated.
+func Repair(dataRoot, appVersion string) (Result, error) {
+	return run(dataRoot, appVersion, steps, CurrentVersion, time.Now, true)
+}
+
+func run(dataRoot, appVersion string, steps []Step, current int, now func() time.Time, repair bool) (Result, error) {
 	if dataRoot == "" {
 		return Result{}, nil
 	}
@@ -73,7 +79,9 @@ func run(dataRoot, appVersion string, steps []Step, current int, now func() time
 
 	stamp, readErr := ReadStamp(dataRoot)
 	if readErr != nil {
-		// Steps are idempotent, so a damaged stamp is safe to rebuild from 0.
+		if !repair {
+			return Result{}, fmt.Errorf("%w: %v", ErrDamagedStamp, readErr)
+		}
 		stamp = Stamp{}
 	}
 	res := Result{From: stamp.DataVersion, To: stamp.DataVersion}

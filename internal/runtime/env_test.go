@@ -51,3 +51,28 @@ func TestBuildChildEnvRedirectsTemp(t *testing.T) {
 		}
 	}
 }
+
+func TestKindSpecControlsExecutablesAndEnvironment(t *testing.T) {
+	root := t.TempDir()
+	inst := Installed{Dir: root, Kind: DefaultKind}
+	if got := inst.ControlPath(); !strings.Contains(strings.ToLower(got), "reims-ctl") {
+		t.Fatalf("ControlPath = %q", got)
+	}
+	if got := inst.UtilityPath(); !strings.Contains(strings.ToLower(got), "reims-util") {
+		t.Fatalf("UtilityPath = %q", got)
+	}
+	custom := Installed{Dir: root, Spec: KindSpec{Kind: "custom", ControlExecutable: "custom-ctl", UtilityExecutable: "custom-util", ControlQemuEnv: "CUSTOM_QEMU"}}
+	if got := custom.ControlPath(); !strings.Contains(got, "custom-ctl") {
+		t.Fatalf("custom ControlPath = %q", got)
+	}
+	env := BuildChildEnv(&config.Config{DataRoot: t.TempDir()}, custom)
+	found := false
+	for _, item := range env {
+		if strings.HasPrefix(item, "CUSTOM_QEMU=") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("custom QEMU environment declaration was not applied")
+	}
+}

@@ -28,11 +28,13 @@ func NewSidecarDriver(contrib plugin.GuestDriverContribution, sup *plugin.Sideca
 	}
 }
 
-func (d *SidecarDriver) ID() string                          { return d.contrib.ID }
-func (d *SidecarDriver) DisplayName() plugin.LocalizedText   { return d.contrib.Name }
-func (d *SidecarDriver) RuntimeKind() string                 { return d.contrib.RuntimeKind }
-func (d *SidecarDriver) RuntimeAPIRange() string             { return d.contrib.RuntimeAPIRange }
-func (d *SidecarDriver) Capabilities() []string              { return append([]string(nil), d.contrib.Capabilities...) }
+func (d *SidecarDriver) ID() string                        { return d.contrib.ID }
+func (d *SidecarDriver) DisplayName() plugin.LocalizedText { return d.contrib.Name }
+func (d *SidecarDriver) RuntimeKind() string               { return d.contrib.RuntimeKind }
+func (d *SidecarDriver) RuntimeAPIRange() string           { return d.contrib.RuntimeAPIRange }
+func (d *SidecarDriver) Capabilities() []string {
+	return append([]string(nil), d.contrib.Capabilities...)
+}
 func (d *SidecarDriver) CreateSchema() *plugin.SettingsSchema   { return d.contrib.CreateSchema }
 func (d *SidecarDriver) SettingsSchema() *plugin.SettingsSchema { return d.contrib.SettingsSchema }
 
@@ -137,19 +139,21 @@ func (d *SidecarDriver) Set(ctx context.Context, req SetRequest, stdout, _ io.Wr
 	return nil
 }
 
-func (d *SidecarDriver) Start(ctx context.Context, name string, stdout, _ io.Writer) error {
+func (d *SidecarDriver) Start(ctx context.Context, req StartRequest) (StartResult, error) {
 	var resp struct {
-		Logs []string `json:"logs"`
+		Logs      []string                 `json:"logs"`
+		PostStart []plugin.PostStartAction `json:"post_start"`
 	}
-	if err := d.sup.Call(ctx, "driver/start", map[string]any{"name": name}, &resp); err != nil {
-		return err
+	payload := map[string]any{"name": req.Ref.Name, "ref": req.Ref, "intents": req.Intents}
+	if err := d.sup.Call(ctx, "driver/start", payload, &resp); err != nil {
+		return StartResult{}, err
 	}
 	for _, l := range resp.Logs {
-		if stdout != nil {
-			_, _ = fmt.Fprintln(stdout, l)
+		if req.Stdout != nil {
+			_, _ = fmt.Fprintln(req.Stdout, l)
 		}
 	}
-	return nil
+	return StartResult{PostStart: resp.PostStart}, nil
 }
 
 func (d *SidecarDriver) Stop(ctx context.Context, name string, force bool, stdout, _ io.Writer) error {

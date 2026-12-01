@@ -6,11 +6,37 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  GOCACHE: ${{ github.workspace }}/.debug/cache/go-build
+
 jobs:
   verify:
     runs-on: windows-latest
+    outputs:
+      rolling: ${{ steps.rolling.outputs.publish }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Check whether this push affects the rolling release
+        id: rolling
+        if: github.event_name == 'push'
+        env:
+          PREVIOUS_SHA: ${{ github.event.before }}
+        shell: pwsh
+        run: |
+          $publish = $true
+          if ($env:PREVIOUS_SHA -notmatch '^0+$') {
+            git fetch --depth=1 origin $env:PREVIOUS_SHA
+            if ($LASTEXITCODE -ne 0) { throw 'Could not fetch the previous main commit' }
+            $changed = git diff --name-only $env:PREVIOUS_SHA HEAD -- . ':(exclude)docs/**' ':(exclude)README.md' ':(exclude,glob)README.*.md' ':(exclude)AGENTS.md' ':(exclude).github/ISSUE_TEMPLATE/**' ':(exclude).github/PULL_REQUEST_TEMPLATE.md' ':(exclude).github/readme/**'
+            if ($LASTEXITCODE -ne 0) { throw 'Could not compare the pushed commits' }
+            $publish = [bool]$changed
+          }
+          "publish=$($publish.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
 
       - uses: actions/setup-go@v5
         with:
@@ -30,39 +56,53 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          node scripts/changelog.mjs check
+          if ($LASTEXITCODE -ne 0) { throw 'Changelog validation failed' }
           $verFile = Get-Content -Raw -LiteralPath 'internal/version/version.go'
           if ($verFile -notmatch 'var\s+Version\s*=\s*"(v[^"]+)"') {
             throw 'Could not parse Version from internal/version/version.go'
           }
           $ver = $Matches[1]
-          $tmp = Join-Path $env:RUNNER_TEMP "release-notes-$ver.md"
+          New-Item -ItemType Directory -Force -Path .debug/runs/ci | Out-Null
+          $tmp = Join-Path $PWD ".debug/runs/ci/release-notes-$ver.md"
           & ./scripts/build-release-notes.ps1 -Tag $ver -OutFile $tmp
+          "REIMS_APP_VERSION=$ver" >> $env:GITHUB_ENV
           Write-Host "PASS  CHANGELOG.md contains valid release notes for $ver ($((Get-Item -LiteralPath $tmp).Length) bytes)"
 
-      - name: Frontend test & build
+      - name: Workspace hygiene
         shell: pwsh
-        run: |
-          pnpm --dir frontend install --frozen-lockfile
-          pnpm --dir frontend test
-          pnpm --dir frontend build
+        run: node scripts/debug/check.mjs
 
-      - name: Debug workspace hygiene check & self-test
+      - name: Install frontend dependencies
         shell: pwsh
-        run: |
-          node scripts/debug/check.mjs
-          node --test scripts/debug/debug.test.mjs
+        run: pnpm --dir frontend install --frozen-lockfile
 
-      - name: Go test & vet
+      - name: CI tests
         shell: pwsh
-        run: |
-          go test ./...
-          go vet ./...
+        run: node scripts/test.mjs ci
+
+      - name: Bundle frontend
+        shell: pwsh
+        run: pnpm --dir frontend bundle
 
       - name: Build reims-go.exe (window + command-line mode)
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path build/bin | Out-Null
-          go build -trimpath -tags desktop,production -ldflags "-H windowsgui" -o build/bin/reims-go.exe .
-          # Command-line mode must still answer through a pipe from the GUI-subsystem build.
-          $out = & build/bin/reims-go.exe version | Out-String
-          if ($LASTEXITCODE -ne 0 -or $out -notmatch '^reims-go ') { throw "reims-go.exe version failed: $out" }
+          $env:GOTMPDIR = (Resolve-Path .debug/runs/ci).Path
+          $exe = '.debug/runs/ci/reims-go.exe'
+          go vet -tags desktop,production .
+          if ($LASTEXITCODE -ne 0) { throw 'Go desktop vet failed' }
+          go build -trimpath -tags desktop,production -ldflags "-H windowsgui" -o $exe .
+          if ($LASTEXITCODE -ne 0) { throw 'Go desktop build failed' }
+          ./scripts/check-release-artifact.ps1 -Executable $exe -Version $env:REIMS_APP_VERSION
+
+      - name: WebView2 first-launch smoke
+        timeout-minutes: 3
+        run: node scripts/test.mjs webview2 .debug/runs/ci/reims-go.exe
+
+  rolling-release:
+    needs: verify
+    if: needs.verify.outputs.rolling == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/dev-release.yml

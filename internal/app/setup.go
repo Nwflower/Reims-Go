@@ -12,8 +12,10 @@ import (
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/dataroot"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/version"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
@@ -107,6 +109,11 @@ func (a *App) CompleteSetup(dir string) error {
 	if err := validateDataRoot(dir, locale); err != nil {
 		return err
 	}
+	// Check the folder before writing anything into it: one written by a
+	// newer release, or with a damaged version record, is refused untouched.
+	if st := dataroot.Open(dir, version.Version); st.ReadOnly {
+		return dataroot.Error(i18n.EffectiveLocale(locale), st)
+	}
 
 	cfgPath := filepath.Join(dir, "reims-go.json")
 	cfg, err := config.Load(cfgPath)
@@ -129,18 +136,18 @@ func (a *App) CompleteSetup(dir string) error {
 	if err := config.SaveLocation(dir); err != nil {
 		return err
 	}
+	// A folder created just now gets its version stamp here.
+	st := dataroot.Open(dir, version.Version)
 	a.mu.Lock()
-	prevRoot := ""
-	if a.cfg != nil {
-		prevRoot = a.cfg.DataRoot
-	}
 	a.cfg = cfg
 	a.needsSetup = false
+	a.root = st
 	a.mu.Unlock()
-	if filepath.Clean(prevRoot) != filepath.Clean(dir) {
-		a.resetDataRootCaches()
-		a.reloadPlugins()
-	}
+	a.logDataRoot(st)
+	// Nothing touching the data folder ran before setup (startup), so plugins
+	// start now whichever folder was chosen.
+	a.resetDataRootCaches()
+	a.reloadPlugins()
 	a.wakePoll()
 	if a.ctx != nil {
 		wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)

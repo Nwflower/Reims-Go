@@ -11,6 +11,7 @@ import { api } from '../wails'
 interface Props {
   locale: Locale
   vmName: string
+  driverID: string
   vcpus: number
   host: HostReport
   globalAutoPin: boolean
@@ -79,7 +80,7 @@ export function formatAffinitySummary(locale: Locale, status: VMAffinityStatus |
 }
 
 export const AffinityDialog: React.FC<Props> = ({
-  locale, vmName, vcpus, host, globalAutoPin, onClose, onApplied,
+  locale, vmName, driverID, vcpus, host, globalAutoPin, onClose, onApplied,
 }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const topology = useMemo(() => buildTopology(host), [host])
@@ -99,7 +100,7 @@ export const AffinityDialog: React.FC<Props> = ({
     let live = true
     setLoading(true)
     setErr('')
-    api.GetVMAffinity(vmName)
+    api.GetVMAffinityWithDriver(driverID, vmName)
       .then((st) => {
         if (!live) return
         setStatus(st)
@@ -205,7 +206,7 @@ export const AffinityDialog: React.FC<Props> = ({
     setSaving(true)
     setErr('')
     try {
-      const updated = await api.SetVMAffinity(vmName, {
+      const updated = await api.SetVMAffinityWithDriver(driverID, vmName, {
         mode,
         cpus: mode === 'custom' ? selected : [],
         disable_eco_qos: disableEcoQoS,

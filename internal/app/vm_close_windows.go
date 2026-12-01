@@ -1,10 +1,14 @@
+//go:build windows
+
 package app
 
 import (
+	"slices"
 	"strings"
 
+	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
-	"github.com/Nwflower/reims-go/internal/installguide"
+	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/tray"
 )
 
@@ -24,32 +28,40 @@ func (a *App) confirmVMWindowClose(name string) {
 		a.emitLog(name, "Could not locate the VM display window for close confirmation")
 		return
 	}
-	loc, theme := a.guidePreferences()
-	label := strings.TrimSpace(a.GetVMNote(name))
-	if label == "" {
-		label = name
+	a.mu.Lock()
+	loc := i18n.EffectiveLocale(a.cfg.Locale)
+	theme := a.themeMode
+	a.mu.Unlock()
+
+	ref := driver.NewVMRef("", name)
+	canSuspend := false
+	if vm, err := a.resolveVMInfo("", name); err == nil {
+		ref = vm.Ref()
+		canSuspend = slices.Contains(vm.Capabilities, driver.CapSuspend)
 	}
-	prep, err := a.prep(name)
-	canSuspend := err == nil && prep.Runtime.Manifest.HasCapability("vm-suspend")
-	choice, err := installguide.ConfirmVMClose(ctx, owner, label, loc, theme, canSuspend)
+	label := strings.TrimSpace(a.GetVMNote(ref.Name))
+	if label == "" {
+		label = ref.Name
+	}
+	choice, err := host.ConfirmVMClose(ctx, owner, label, loc, theme, canSuspend)
 	if err != nil {
-		a.emitLog(name, err.Error())
+		a.emitVMLogForDriver(ref.DriverID, ref.Name, err.Error())
 		return
 	}
-	if choice == installguide.VMCloseCancel {
+	if choice == host.VMCloseCancel {
 		return
 	}
 	vms, err := a.listVMsInternal(ctx)
 	if err != nil {
-		a.emitLog(name, err.Error())
+		a.emitVMLogForDriver(ref.DriverID, ref.Name, err.Error())
 		return
 	}
-	if current, running := findRunningVMPID(vms, name); !running || current != uint32(pid) {
+	if current, running := findRunningVMPID(vms, ref.Name); !running || current != uint32(pid) {
 		return
 	}
-	if choice == installguide.VMCloseSuspend {
-		a.trayVMAction(name, tray.ActSuspend)
+	if choice == host.VMCloseSuspend {
+		a.trayVMAction(ref.DriverID, ref.Name, tray.ActSuspend)
 	} else {
-		a.trayVMAction(name, tray.ActStop)
+		a.trayVMAction(ref.DriverID, ref.Name, tray.ActStop)
 	}
 }

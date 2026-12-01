@@ -1,197 +1,184 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"fmt"
-	"os"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/driver/reims"
-	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
-	"github.com/Nwflower/reims-go/internal/plugin"
-	"github.com/Nwflower/reims-go/internal/plugin/builtin"
-	"github.com/Nwflower/reims-go/internal/qmp"
+	rt "github.com/Nwflower/reims-go/internal/runtime"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-func enrichVMListStates(vms []reims.VMListItem) {
-	for i := range vms {
-		if vms[i].State == "stopped" && reims.HasSuspendState(vms[i].Dir) {
-			vms[i].State = "suspended"
-		}
-	}
-}
-
-func (a *App) populateSuspendDetail(d *reims.VMDetail) {
-	if d != nil && d.State == "stopped" && reims.HasSuspendState(d.Directory) {
-		d.State = "suspended"
-		if info, err := reims.ReadSuspendInfo(d.Directory); err == nil {
-			d.SuspendInfo = info
-		}
-	}
-}
-
-func (a *App) isVMSuspended(d reims.VMDetail) bool {
-	return d.State == "suspended" || (d.State == "stopped" && reims.HasSuspendState(d.Directory))
-}
-
 // SuspendVM saves a VM's running state and closes its QEMU process.
 func (a *App) SuspendVM(name string) error {
-	prep, err := a.prep(name)
-	if err != nil {
+	return a.SuspendVMWithDriver("", name)
+}
+
+func (a *App) SuspendVMWithDriver(driverID, name string) error {
+	if err := a.requireWritableDataRoot(); err != nil {
 		return err
+	}
+	a.mu.Lock()
+	svc, gt := a.lifecycleSvc, a.guestTools
+	a.mu.Unlock()
+	if svc == nil {
+		return errors.New("driver lifecycle is not initialized")
 	}
 	ctx := a.baseCtx()
-	d, release, err := vmstart.LockVM(ctx, prep.Client, name)
+	_, vm, err := svc.Resolve(ctx, driverID, name)
 	if err != nil {
 		return err
 	}
-	defer release()
-	end, err := a.beginSuspendTransition(name, "suspending")
+	ref := vm.Ref()
+	key := ref.Key()
+	end, err := a.beginSuspendTransition(key, ref.Name, "suspending")
 	if err != nil {
 		return err
 	}
 	defer end()
 
-	a.mu.Lock()
-	mgr, gt := a.pluginMgr, a.guestTools
-	a.mu.Unlock()
-	event := plugin.VMEventPayload{VMName: name, VMDir: d.Directory, DriverID: builtin.IDDriverReimsMacOS}
-	if mgr != nil {
-		mgr.Registry().Hooks().DispatchObserve(plugin.EventVMBeforeStop, event)
-	}
 	lastPct := -1
-	info, err := prep.SuspendSnapshot(ctx, d, func(p qmp.MigrateProgress) {
+	w := vmstart.LineWriter(func(line string) { a.emitVMLogForDriver(ref.DriverID, ref.Name, line) })
+	res, err := svc.Suspend(ctx, ref, func(p driver.SuspendProgress) {
 		if pct, ok := suspendProgressPercent(p); ok {
 			if pct >= lastPct+25 || p.Status == "completed" {
 				lastPct = pct
-				a.emitLog(name, fmt.Sprintf("Suspend progress: %s (%d%%)", p.Status, pct))
+				a.emitVMLogForDriver(ref.DriverID, ref.Name, fmt.Sprintf("Suspend progress: %s (%d%%)", p.Status, pct))
 			}
 		}
-	})
+	}, w, w)
 	if err != nil {
-		a.emitLog(name, "Suspend error: "+err.Error())
+		a.emitVMLogForDriver(ref.DriverID, ref.Name, "Suspend error: "+err.Error())
 		return err
 	}
-	a.cancelRebootWatcher(name)
-	stopVMMonitor(name)
+	if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
+		a.cancelRebootWatcherKey(key)
+		stopVMMonitor(ref.Name)
+	}
 	if gt != nil {
-		gt.UnregisterVM(name)
+		gt.UnregisterVM(key)
 	}
-	if mgr != nil {
-		mgr.Registry().Hooks().DispatchObserve(plugin.EventVMAfterStop, event)
-	}
-	a.emitLog(name, fmt.Sprintf("Suspended %s (%.2f GiB saved)", name, float64(info.VMStateSize)/float64(1<<30)))
+	a.emitVMLogForDriver(ref.DriverID, ref.Name, fmt.Sprintf("Suspended %s (%.2f GiB saved)", ref.Name, float64(res.VMStateSize)/float64(1<<30)))
 	return nil
 }
 
 // ResumeVM restores a suspended VM with its original media and devices.
 func (a *App) ResumeVM(name string) error {
-	prep, err := a.prep(name)
-	if err != nil {
-		return err
-	}
-	d, release, err := vmstart.LockVM(a.baseCtx(), prep.Client, name)
-	if err != nil {
-		return err
-	}
-	defer release()
-	return a.resumeLocked(prep, d)
+	return a.ResumeVMWithDriver("", name)
 }
 
-func (a *App) resumeLocked(prep *vmstart.Prep, d reims.VMDetail) error {
-	name := d.Name
-	end, err := a.beginSuspendTransition(name, "resuming")
+func (a *App) ResumeVMWithDriver(driverID, name string) error {
+	if err := a.beginVMStart(); err != nil {
+		return err
+	}
+	defer a.vmStarts.Done()
+	if err := a.requireWritableDataRoot(); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	svc := a.lifecycleSvc
+	cfgCopy := *a.cfg
+	a.mu.Unlock()
+	if svc == nil {
+		return errors.New("driver lifecycle is not initialized")
+	}
+	ctx := a.baseCtx()
+	_, vm, err := svc.Resolve(ctx, driverID, name)
+	if err != nil {
+		return err
+	}
+	ref := vm.Ref()
+	key := ref.Key()
+	end, err := a.beginSuspendTransition(key, ref.Name, "resuming")
 	if err != nil {
 		return err
 	}
 	defer end()
 
-	a.mu.Lock()
-	root, tmpDir, mgr := a.cfg.DataRoot, a.cfg.TempDir(), a.pluginMgr
-	a.mu.Unlock()
-	rep := host.Inspect(root)
-	var qmpAddr string
-	if d.State == "stopped" && reims.HasSuspendState(d.Directory) && rep.NeedsColdRebootWorkaround {
-		sockPath := qmp.RebootSocketPath(d.Directory, tmpDir, name)
-		if qmp.HasWin10RebootUnixArgs(d.ExtraArgs, sockPath) {
-			a.cancelRebootWatcher(name)
-			if err := os.Remove(sockPath); err != nil && !os.IsNotExist(err) {
-				return fmt.Errorf("remove stale reboot socket: %w", err)
-			}
-			qmpAddr = "unix:" + sockPath
+	var extraEnv []string
+	if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
+		a.cancelRebootWatcherKey(key)
+		if active, rerr := rt.ResolveActive(&cfgCopy); rerr == nil && active != nil && active.Manifest.HasCapability("win32-unicode-input") {
+			extraEnv = append(extraEnv, a.inputBridgeEnv(ref.Name, vm.Directory, a.vmDeleteEpoch(ref.Name))...)
 		}
-	}
-	if prep.Runtime.Manifest.HasCapability("win32-unicode-input") {
-		prep.Client.Env = append(prep.Client.Env, a.inputBridgeEnv(name, d.Directory)...)
-	}
-	if prep.Runtime.Manifest.HasCapability("display-fixed-mode") &&
-		host.ShouldUseFixedGuestMode(d.Borderless, d.Resolution, rep.PrimaryDisplay) {
-		prep.Client.Env = append(prep.Client.Env, "REIMS_VGPU_WINDOW_FIXED_MODE=1")
-	}
-	if prep.Runtime.Manifest.HasCapability("client-window-close") {
-		prep.Client.Env = append(prep.Client.Env, vmCloseRequestEnv(name)...)
 	}
 
 	startAt := time.Now()
-	out := vmstart.LineWriter(func(line string) { a.emitLog(name, line) })
-	if err := prep.ResumeSnapshot(a.baseCtx(), d, rep, out, out); err != nil {
-		a.emitLog(name, "Resume error: "+err.Error())
+	w := vmstart.LineWriter(func(line string) { a.emitVMLogForDriver(ref.DriverID, ref.Name, line) })
+	result, err := svc.Resume(ctx, ref, extraEnv, w, w)
+	if err != nil {
+		a.emitVMLogForDriver(ref.DriverID, ref.Name, "Resume error: "+err.Error())
 		return err
 	}
-	if mgr != nil {
-		mgr.Registry().Hooks().DispatchObserve(plugin.EventVMAfterStart, plugin.VMEventPayload{
-			VMName: name, VMDir: d.Directory, DriverID: builtin.IDDriverReimsMacOS, QMPAddr: qmpAddr,
-		})
-	} else if qmpAddr != "" {
-		a.watchWin10ColdReboot(name, qmpAddr)
+	if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
+		for _, action := range result.PostStart {
+			if action.Kind != "qmp.watch_cold_reboot" {
+				continue
+			}
+			if addr, _ := action.Params["qmp_addr"].(string); addr != "" {
+				a.watchWin10ColdReboot(ref.Name, addr)
+			}
+		}
+		a.startVMMonitor(ref.Name, vm, startAt)
 	}
-	a.startVMMonitor(name, d, startAt)
-	a.emitLog(name, fmt.Sprintf("Resumed %s in %.1fs", name, time.Since(startAt).Seconds()))
+	a.emitVMLogForDriver(ref.DriverID, ref.Name, fmt.Sprintf("Resumed %s in %.1fs", ref.Name, time.Since(startAt).Seconds()))
 	return nil
 }
 
 // DiscardSuspend deletes a stopped VM's saved execution state.
 func (a *App) DiscardSuspend(name string) error {
-	c, err := a.client()
+	return a.DiscardSuspendWithDriver("", name)
+}
+
+func (a *App) DiscardSuspendWithDriver(driverID, name string) error {
+	if err := a.requireWritableDataRoot(); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	svc := a.lifecycleSvc
+	a.mu.Unlock()
+	if svc == nil {
+		return errors.New("driver lifecycle is not initialized")
+	}
+	ctx := a.baseCtx()
+	_, vm, err := svc.Resolve(ctx, driverID, name)
 	if err != nil {
 		return err
 	}
-	d, release, err := vmstart.LockVM(a.baseCtx(), c, name)
-	if err != nil {
+	ref := vm.Ref()
+	if err := svc.DiscardSuspend(ctx, ref); err != nil {
 		return err
 	}
-	defer release()
-	if err := vmstart.DiscardSnapshot(a.locale(), d); err != nil {
-		return err
-	}
-	a.emitLog(name, "Discarded suspend state for "+name)
+	a.emitVMLogForDriver(ref.DriverID, ref.Name, "Discarded suspend state for "+ref.Name)
 	a.wakePoll()
 	a.emitStateChanged()
 	return nil
 }
 
-func (a *App) beginSuspendTransition(name, state string) (func(), error) {
+func (a *App) beginSuspendTransition(key, displayName, state string) (func(), error) {
 	a.mu.Lock()
 	loc := a.cfg.Locale
-	if a.transitions[name] != "" {
+	if a.transitions[key] != "" {
 		a.mu.Unlock()
-		return nil, i18n.NewCodedError(loc, "E_SUSPEND_BUSY", "err.suspend.busy", i18n.Vars{"name": name}, nil)
+		return nil, i18n.NewCodedError(loc, "E_SUSPEND_BUSY", "err.suspend.busy", i18n.Vars{"name": displayName}, nil)
 	}
-	a.transitions[name] = state
+	a.transitions[key] = state
 	a.mu.Unlock()
 	a.emitStateChanged()
 	return func() {
 		a.mu.Lock()
-		delete(a.transitions, name)
+		delete(a.transitions, key)
 		a.mu.Unlock()
 		a.wakePoll()
 		a.emitStateChanged()
 	}, nil
 }
 
-func suspendProgressPercent(p qmp.MigrateProgress) (int, bool) {
+func suspendProgressPercent(p driver.SuspendProgress) (int, bool) {
 	if p.Status == "completed" {
 		return 100, true
 	}
@@ -219,3 +206,6 @@ func (a *App) emitStateChanged() {
 		wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
 	}
 }
+
+// Keep context import used cleanly for future cancellation hooks.
+var _ context.Context

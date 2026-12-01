@@ -60,7 +60,7 @@ export const RuntimeOnline: React.FC<Props> = ({ locale, channel, installed, tas
       <div className="row-sub task-inline">
         <LoaderCircle size={14} className="spin" aria-hidden="true" />
         {task.percent >= 0 && (
-          <span className="progress" aria-hidden="true">
+          <span className="progress rg-p-progress" aria-hidden="true">
             <span className="progress-fill" style={{ transform: `scaleX(${Math.max(0, Math.min(1, task.percent / 100))})` }} />
           </span>
         )}
@@ -108,7 +108,7 @@ export const RuntimeOnline: React.FC<Props> = ({ locale, channel, installed, tas
               {tr(active ? 'runtimeUpdate' : 'runtimeInstall')}
             </Button>
           ) : !running && active && remote ? (
-            <span className="badge badge-ok">{tr('runtimeUpToDate')}</span>
+            <span className="badge rg-p-badge badge-ok">{tr('runtimeUpToDate')}</span>
           ) : null}
         </div>
       </div>

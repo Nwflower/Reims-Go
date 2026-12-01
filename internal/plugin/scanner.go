@@ -227,6 +227,7 @@ func ScanDirectory(dir, hostVersion string, opts ScanOptions) ScanReport {
 			"清单校验未通过："+err.Error(),
 			"Manifest validation failed: "+err.Error())
 	}
+	rep.PendingFindings = append(rep.PendingFindings, ContractFindings(m, raw)...)
 
 	// Build normalized sets of declared entries & runtime directories.
 	declaredSidecar := normalizeRel(m.Entry.Sidecar)
@@ -336,7 +337,6 @@ func ScanDirectory(dir, hostVersion string, opts ScanOptions) ScanReport {
 		lowName := strings.ToLower(info.Name())
 		ext := strings.ToLower(filepath.Ext(lowName))
 
-		// 1. Market redlines (Apple proprietary files & SMC OSK literals).
 		for _, pat := range ForbiddenMarketPatterns {
 			if strings.Contains(lowName, pat) {
 				addHard("redline", rel, fmt.Sprintf("forbidden proprietary file detected (%s)", rel),
@@ -354,7 +354,6 @@ func ScanDirectory(dir, hostVersion string, opts ScanOptions) ScanReport {
 			}
 		}
 
-		// 2. Executable / script extension inventory & hard-ban.
 		if ForbiddenBinaryExtensions[ext] {
 			sum, _ := fileSHA256Hex(full)
 			declared := false
@@ -392,7 +391,6 @@ func ScanDirectory(dir, hostVersion string, opts ScanOptions) ScanReport {
 			}
 		}
 
-		// 3. SVG active-content scan across the entire package.
 		if ext == ".svg" && info.Size() <= maxScanTextBytes {
 			if b, rErr := os.ReadFile(full); rErr == nil {
 				if reason := scanSVGActiveContent(string(b)); reason != "" {
@@ -403,7 +401,6 @@ func ScanDirectory(dir, hostVersion string, opts ScanOptions) ScanReport {
 			}
 		}
 
-		// 4. Extra CSS files outside declared theme stylesheets & sandboxed panelDir.
 		if ext == ".css" && !declaredThemeCSS[rel] && !inRelDir(rel, declaredPanelDir) && info.Size() <= maxScanTextBytes {
 			if b, rErr := os.ReadFile(full); rErr == nil {
 				if err := ValidateThemeCSSSafetyInDir(string(b), filepath.Dir(full)); err != nil {
@@ -414,7 +411,6 @@ func ScanDirectory(dir, hostVersion string, opts ScanOptions) ScanReport {
 			}
 		}
 
-		// 5. JS / MJS / HTML script static scan.
 		if (ext == ".js" || ext == ".mjs" || ext == ".cjs") && info.Size() <= maxScanTextBytes {
 			if b, rErr := os.ReadFile(full); rErr == nil {
 				hits, hasNet := scanScriptContent(string(b), false)
@@ -447,7 +443,6 @@ func ScanDirectory(dir, hostVersion string, opts ScanOptions) ScanReport {
 		}
 	}
 
-	// 6. Checksums & optional ed25519 signature.
 	sumsPath := filepath.Join(dir, "SHA256SUMS")
 	if sumsRaw, sErr := os.ReadFile(sumsPath); sErr == nil {
 		if err := verifyDirSHA256Sums(dir, sumsRaw); err != nil {

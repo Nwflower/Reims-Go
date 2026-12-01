@@ -4,7 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Nwflower/reims-go/internal/driver/reims"
+	"github.com/Nwflower/reims-go/internal/macos/guest"
+	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	"github.com/Nwflower/reims-go/internal/qmp"
@@ -21,7 +22,7 @@ func TestLegacyExtraArgsAdoptedWithoutDuplication(t *testing.T) {
 	ledger := &plugin.ArgLedger{Version: 1, Owners: map[string][]plugin.ArgFragment{}}
 	active := map[string]bool{
 		builtin.IDGuestTools: true,
-		builtin.IDCore:       true,
+		guest.ID:             true,
 	}
 	intents := []plugin.StartIntent{
 		{
@@ -32,12 +33,12 @@ func TestLegacyExtraArgsAdoptedWithoutDuplication(t *testing.T) {
 			}},
 		},
 		{
-			PluginID: builtin.IDCore,
+			PluginID: guest.ID,
 			Args: []plugin.ArgFragment{{
-				PluginID: builtin.IDCore, Key: "reimshelp", Builtin: true, Priority: 85,
+				PluginID: guest.ID, Key: "reimshelp", Builtin: true, Priority: 85,
 				Tokens: plugin.SplitShellTokens(reims.MergeOfflineHelperArgs("", `D:\Data\cache\reimshelp.img`)),
 			}, {
-				PluginID: builtin.IDCore, Key: "win10-cold-reboot", Builtin: true, Priority: 95,
+				PluginID: guest.ID, Key: "win10-cold-reboot", Builtin: true, Priority: 95,
 				Tokens: plugin.SplitShellTokens(qmp.MergeWin10RebootUnixArgs("", `D:\Data\vms\mac\reims-go-reboot.sock`)),
 			}},
 		},
@@ -58,7 +59,7 @@ func TestLegacyExtraArgsAdoptedWithoutDuplication(t *testing.T) {
 	// Simulate detaching Guest Tools & ejecting offline installer on next start.
 	nextIntents := []plugin.StartIntent{
 		{PluginID: builtin.IDGuestTools, ClearKeys: []string{"reimstools"}},
-		{PluginID: builtin.IDCore, ClearKeys: []string{"reimshelp", "win10-cold-reboot"}},
+		{PluginID: guest.ID, ClearKeys: []string{"reimshelp", "win10-cold-reboot"}},
 	}
 	base2 := stripLegacyManagedExtraArgs(res.ExtraArgs)
 	res2 := plugin.ReconcileStartIntents(base2, ledger, active, nextIntents)
@@ -81,15 +82,15 @@ func TestStripLegacyPreservesUserNoReboot(t *testing.T) {
 // stripped as belonging to a gone plugin and the next start could crash.
 func TestPreMergeLedgerFragmentsCarriedIntoCore(t *testing.T) {
 	irq := plugin.ArgFragment{
-		PluginID: "builtin.compat.whpx-fallback", Key: "kernel-irqchip", Builtin: true, Priority: 90,
+		PluginID: builtin.IDCore, Key: "kernel-irqchip", Builtin: true, Priority: 90,
 		Tokens: []string{"-machine", "kernel-irqchip=off"},
 	}
 	extra := "-cpu host -machine kernel-irqchip=off"
-	active := map[string]bool{builtin.IDCore: true}
-	intents := []plugin.StartIntent{{PluginID: builtin.IDCore}}
+	active := map[string]bool{guest.ID: true}
+	intents := []plugin.StartIntent{{PluginID: guest.ID}}
 	newLedger := func() *plugin.ArgLedger {
 		return &plugin.ArgLedger{Version: 1, Owners: map[string][]plugin.ArgFragment{
-			"builtin.compat.whpx-fallback": {irq},
+			builtin.IDCore: {irq},
 		}}
 	}
 
@@ -99,7 +100,7 @@ func TestPreMergeLedgerFragmentsCarriedIntoCore(t *testing.T) {
 	}
 
 	ledger := newLedger()
-	if !builtin.MigrateLedger(ledger) {
+	if !guest.MigrateLedger(ledger) {
 		t.Fatal("MigrateLedger reported no change for a retired owner")
 	}
 	res := plugin.ReconcileStartIntents(extra, ledger, active, intents)
@@ -109,7 +110,7 @@ func TestPreMergeLedgerFragmentsCarriedIntoCore(t *testing.T) {
 	if !strings.Contains(res.ExtraArgs, "-cpu host") {
 		t.Fatalf("user arg lost: %q", res.ExtraArgs)
 	}
-	if builtin.MigrateLedger(ledger) {
+	if guest.MigrateLedger(ledger) {
 		t.Fatal("MigrateLedger should be a no-op once migrated")
 	}
 }

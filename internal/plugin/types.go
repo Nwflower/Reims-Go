@@ -16,8 +16,12 @@ import (
 const (
 	// PluginAPIVersion is the host plugin API contract version (SemVer).
 	PluginAPIVersion = "1.0.0"
-	// UIAPIVersion is the frontend UI contract version (SemVer).
-	UIAPIVersion = "1.0.0"
+	// UIAPIVersion is the frontend UI contract version (SemVer); the contract
+	// itself lives in frontend/src/styles/ui-contract.ts (§5.1, §6.3).
+	UIAPIVersion = "2.0.0"
+	// BridgeAPIVersion is the plugin view/panel bridge protocol version (§5.6);
+	// methods are listed in BridgeMethodCatalog.
+	BridgeAPIVersion = "1.0.0"
 	// ManifestSchemaVersion is the current plugin.json schema version.
 	ManifestSchemaVersion = 1
 )
@@ -220,6 +224,7 @@ type Engines struct {
 	ReimsGo   string `json:"reims-go,omitempty"`
 	PluginAPI string `json:"pluginApi,omitempty"`
 	UIAPI     string `json:"uiApi,omitempty"`
+	BridgeAPI string `json:"bridgeApi,omitempty"`
 }
 
 // Entry declares executable/script/panel entrypoints. Tier is inferred from this (§6.2).
@@ -287,7 +292,7 @@ func (m Manifest) InferTier(isBuiltin bool) Tier {
 	if strings.TrimSpace(m.Entry.Script) != "" {
 		return TierL2
 	}
-	if strings.TrimSpace(m.Entry.PanelDir) != "" || len(m.Contributes.Panels) > 0 {
+	if strings.TrimSpace(m.Entry.PanelDir) != "" || len(m.Contributes.Panels) > 0 || len(m.Contributes.ImageSources) > 0 {
 		return TierL4
 	}
 	if len(m.Contributes.Runtimes) > 0 {
@@ -307,6 +312,7 @@ type Contributes struct {
 	RuntimeKinds   []RuntimeKindContribution   `json:"runtimeKinds,omitempty"`
 	Runtimes       []RuntimePackContribution   `json:"runtimes,omitempty"`
 	GuestDrivers   []GuestDriverContribution   `json:"guestDrivers,omitempty"`
+	Downloaders    []DownloaderContribution    `json:"downloaders,omitempty"`
 	Hooks          []HookContribution          `json:"hooks,omitempty"`
 	RuleHooks      []RuleHook                  `json:"ruleHooks,omitempty"`
 	Commands       []CommandContribution       `json:"commands,omitempty"`
@@ -315,7 +321,17 @@ type Contributes struct {
 	SettingsPages  []SettingsPageContribution  `json:"settingsPages,omitempty"`
 	StatusItems    []StatusItemContribution    `json:"statusItems,omitempty"`
 	Panels         []PanelContribution         `json:"panels,omitempty"`
+	ImageSources   []ImageSourceContribution   `json:"imageSources,omitempty"`
+	Views          []ViewContribution          `json:"views,omitempty"`
 	Diagnostics    []DiagnosticsContribution   `json:"diagnostics,omitempty"`
+}
+
+// DownloaderContribution registers a pluggable file/region downloader (Builtin or L3 Sidecar).
+type DownloaderContribution struct {
+	ID       string        `json:"id"`
+	Name     LocalizedText `json:"name"`
+	Priority int           `json:"priority,omitempty"`
+	PluginID string        `json:"pluginId,omitempty"`
 }
 
 // ThemeContribution describes a L1 token/style theme or tier-3 interactive theme (§5.1).
@@ -337,6 +353,7 @@ type ThemeContribution struct {
 	Stylesheet   string                 `json:"stylesheet,omitempty"` // relative path inside package
 	Decorations  []ThemeDecoration      `json:"decorations,omitempty"`
 	UIScript     string                 `json:"uiScript,omitempty"` // requires ui:script
+	Layout       *ThemeLayout           `json:"layout,omitempty"`
 	PluginID     string                 `json:"pluginId,omitempty"`
 }
 
@@ -514,6 +531,7 @@ type GuestDriverContribution struct {
 	RuntimeKind     string          `json:"runtimeKind"`
 	RuntimeAPIRange string          `json:"runtimeApiRange,omitempty"`
 	Capabilities    []string        `json:"capabilities,omitempty"`
+	VMRoots         []string        `json:"vmRoots,omitempty"` // slash-separated paths relative to DataRoot
 	CreateSchema    *SettingsSchema `json:"createSchema,omitempty"`
 	SettingsSchema  *SettingsSchema `json:"settingsSchema,omitempty"`
 	PluginID        string          `json:"pluginId,omitempty"`
@@ -584,6 +602,44 @@ type PanelContribution struct {
 	PluginID string        `json:"pluginId,omitempty"`
 }
 
+// ImageSourceContribution registers a tab entry in the top-level Images page
+// segmented control. External plugins provide a sandboxed L4 iframe Entry under
+// entry.panelDir; compiled-in builtins may set Native to mount a host view.
+type ImageSourceContribution struct {
+	ID          string        `json:"id"`
+	Title       LocalizedText `json:"title"`
+	Description LocalizedText `json:"description,omitempty"`
+	Order       int           `json:"order,omitempty"`
+	Entry       string        `json:"entry,omitempty"`
+	Height      int           `json:"height,omitempty"`
+	Native      string        `json:"native,omitempty"`
+	PluginID    string        `json:"pluginId,omitempty"`
+}
+
+// ViewContribution declares a sandboxed iframe view with its own page, tab or
+// dialog (§5.6). Entry is relative to entry.panelDir; Location is one of
+// ViewLocationCatalog.
+type ViewContribution struct {
+	ID       string        `json:"id"`
+	Title    LocalizedText `json:"title"`
+	Icon     string        `json:"icon,omitempty"` // packaged monochrome SVG, tinted by the host
+	Location string        `json:"location"`       // "sidebar" | "vm.tab" | "settings" | "dialog"
+	Entry    string        `json:"entry"`
+	Order    int           `json:"order,omitempty"`
+	When     string        `json:"when,omitempty"`
+	MinWidth int           `json:"minWidth,omitempty"`
+	PluginID string        `json:"pluginId,omitempty"`
+}
+
+// ThemeLayout declares layout options of a theme (§5.1). Values come from
+// ThemeLayoutCatalog; they move and size regions but never hide operation entries.
+type ThemeLayout struct {
+	SidebarPosition string `json:"sidebarPosition,omitempty"`
+	SidebarMode     string `json:"sidebarMode,omitempty"`
+	Density         string `json:"density,omitempty"`
+	Titlebar        string `json:"titlebar,omitempty"`
+}
+
 // DiagnosticsContribution declares a diagnostics collector.
 type DiagnosticsContribution struct {
 	ID       string        `json:"id"`
@@ -639,7 +695,7 @@ func ClassifyPermission(perm string) PermissionLevel {
 	switch p {
 	case "vm:read", "ui:notify", "task:progress", "fs:plugin_data", "log:read":
 		return PermLow
-	case "vm:intent", "runtime:source", "ui:slot", "input:filter":
+	case "vm:intent", "runtime:source", "ui:slot", "input:filter", "fs:pick":
 		return PermMedium
 	case "driver:vm", "runtime:provider", "process:spawn", "vm:control",
 		"qmp:write", "fs:vm_dir", "fs:shared", "host:clipboard", "ui:script":
@@ -673,24 +729,19 @@ func ForbiddenPermissions(perms []string) []string {
 	return out
 }
 
-// DeclaredUISlots lists the host-declared UI slots and their max item caps (§4.2).
-var DeclaredUISlots = map[string]int{
-	"vm.toolbar":      8,
-	"vm.card":         6,
-	"settings.plugin": 16,
-	"sidebar.footer":  2,
-	"statusbar.right": 4,
-	"create.source":   4,
-	"vm.preview.tl":   2,
-	"vm.preview.tr":   2,
-	"vm.preview.bl":   2,
-	"vm.preview.br":   2,
-	"empty.state":     2,
-}
+// DeclaredUISlots lists the host-declared UI slots and their max item caps
+// (§4.2), derived from UISlotCatalog.
+var DeclaredUISlots = func() map[string]int {
+	out := make(map[string]int, len(UISlotCatalog))
+	for id, spec := range UISlotCatalog {
+		out[id] = spec.Max
+	}
+	return out
+}()
 
 // IsDeclaredSlot checks whether slot is a host-recognized UI slot.
 func IsDeclaredSlot(slot string) bool {
-	_, ok := DeclaredUISlots[slot]
+	_, ok := UISlotCatalog[slot]
 	return ok
 }
 

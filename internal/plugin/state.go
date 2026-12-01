@@ -20,20 +20,20 @@ const (
 // PluginRecord persists enablement, pinned version, approved permissions, and
 // settings for one plugin in `<DataRoot>/plugins/state.json` (§6.1).
 type PluginRecord struct {
-	ID                  string                       `json:"id"`
-	Version             string                       `json:"version,omitempty"`
-	Source              SourceKind                   `json:"source,omitempty"`
-	Trust               TrustLevel                   `json:"trust,omitempty"`
-	Enabled             bool                         `json:"enabled"`
-	Pinned              bool                         `json:"pinned,omitempty"`
-	DevPath             string                       `json:"dev_path,omitempty"`
-	ApprovedPermissions []string                     `json:"approved_permissions,omitempty"`
-	ApprovedEntryHash   string                       `json:"approved_entry_hash,omitempty"`
-	BlockingGuardOK     bool                         `json:"blocking_guard_ok,omitempty"`
-	AppSettings         map[string]any               `json:"app_settings,omitempty"`
-	VMSettings          map[string]map[string]any    `json:"vm_settings,omitempty"` // vmName -> key -> val
-	InstalledVersions   []string                     `json:"installed_versions,omitempty"`
-	UpdatedAt           time.Time                    `json:"updated_at,omitempty"`
+	ID                  string                    `json:"id"`
+	Version             string                    `json:"version,omitempty"`
+	Source              SourceKind                `json:"source,omitempty"`
+	Trust               TrustLevel                `json:"trust,omitempty"`
+	Enabled             bool                      `json:"enabled"`
+	Pinned              bool                      `json:"pinned,omitempty"`
+	DevPath             string                    `json:"dev_path,omitempty"`
+	ApprovedPermissions []string                  `json:"approved_permissions,omitempty"`
+	ApprovedEntryHash   string                    `json:"approved_entry_hash,omitempty"`
+	BlockingGuardOK     bool                      `json:"blocking_guard_ok,omitempty"`
+	AppSettings         map[string]any            `json:"app_settings,omitempty"`
+	VMSettings          map[string]map[string]any `json:"vm_settings,omitempty"` // driver.VMRef.Key() -> key -> val
+	InstalledVersions   []string                  `json:"installed_versions,omitempty"`
+	UpdatedAt           time.Time                 `json:"updated_at,omitempty"`
 }
 
 // CustomThemeScheme stores a user-created or edited theme color scheme (§5.1).
@@ -125,9 +125,16 @@ func (s *StateStore) Save(st *StateFile) error {
 	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
 		return err
 	}
-	// Preserve previous valid file as .bak before atomic swap.
+	// Preserve previous valid file as .bak before atomic swap. A failed backup
+	// aborts the migration/save instead of silently destroying the only fallback.
 	if prev, err := os.ReadFile(target); err == nil {
-		_ = os.WriteFile(target+".bak", prev, 0o644)
+		if err := os.WriteFile(target+".bak", prev, 0o644); err != nil {
+			_ = os.Remove(tmp)
+			return fmt.Errorf("backup plugin state: %w", err)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("read plugin state before backup: %w", err)
 	}
 	if err := os.Rename(tmp, target); err != nil {
 		_ = os.Remove(tmp)

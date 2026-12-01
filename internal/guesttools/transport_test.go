@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,6 +14,9 @@ import (
 func TestTransportClipboardToggleZeroResidueAndPolicy(t *testing.T) {
 	tmp := t.TempDir()
 	vmDir := filepath.Join(tmp, "vm")
+	if err := os.Mkdir(vmDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	sharedDir := filepath.Join(tmp, "shared")
 	clip := &memClipboard{kind: ClipText, data: []byte("initial")}
 

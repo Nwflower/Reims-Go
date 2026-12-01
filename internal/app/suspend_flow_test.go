@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/Nwflower/reims-go/internal/driver/reims"
-	"github.com/Nwflower/reims-go/internal/qmp"
+	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/macos/reims"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 )
 
@@ -31,12 +31,12 @@ func TestEnrichVMListStatesAndPopulateSuspendDetail(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	vms := []reims.VMListItem{
+	vms := []driver.VMListItem{
 		{Name: "mac-a", Dir: suspendedDir, State: "stopped"},
 		{Name: "mac-b", Dir: stoppedDir, State: "stopped"},
 		{Name: "mac-c", Dir: suspendedDir, State: "running"},
 	}
-	enrichVMListStates(vms)
+	enrichMacOSVMListStates(vms)
 	if vms[0].State != "suspended" {
 		t.Fatalf("mac-a state = %q, want suspended", vms[0].State)
 	}
@@ -47,14 +47,10 @@ func TestEnrichVMListStatesAndPopulateSuspendDetail(t *testing.T) {
 		t.Fatalf("running VM must stay running, got %q", vms[2].State)
 	}
 
-	a := &App{}
 	det := reims.VMDetail{Name: "mac-a", Directory: suspendedDir, State: "stopped"}
-	a.populateSuspendDetail(&det)
+	populateSuspendDetail(&det)
 	if det.State != "suspended" || det.SuspendInfo == nil || det.SuspendInfo.VMStateSize != 10 {
 		t.Fatalf("populateSuspendDetail failed: %+v", det)
-	}
-	if !a.isVMSuspended(det) {
-		t.Fatal("expected isVMSuspended=true")
 	}
 }
 
@@ -68,14 +64,14 @@ func TestStripLegacyManagedExtraArgsStripsIncomingDefer(t *testing.T) {
 func TestSuspendProgressPercentTracksRemainingAcrossSparseRAM(t *testing.T) {
 	cases := []struct {
 		name string
-		prog qmp.MigrateProgress
+		prog driver.SuspendProgress
 		pct  int
 		ok   bool
 	}{
-		{"setup", qmp.MigrateProgress{Status: "setup"}, 0, false},
-		{"active sparse", qmp.MigrateProgress{Status: "active", Transferred: 400, Remaining: 1000, Total: 2000}, 50, true},
-		{"device stage caps below 100", qmp.MigrateProgress{Status: "device", Transferred: 1080, Remaining: 0, Total: 2000}, 99, true},
-		{"completed always 100", qmp.MigrateProgress{Status: "completed", Transferred: 1080, Remaining: 0, Total: 2000}, 100, true},
+		{"setup", driver.SuspendProgress{Status: "setup"}, 0, false},
+		{"active sparse", driver.SuspendProgress{Status: "active", Transferred: 400, Remaining: 1000, Total: 2000}, 50, true},
+		{"device stage caps below 100", driver.SuspendProgress{Status: "device", Transferred: 1080, Remaining: 0, Total: 2000}, 99, true},
+		{"completed always 100", driver.SuspendProgress{Status: "completed", Transferred: 1080, Remaining: 0, Total: 2000}, 100, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

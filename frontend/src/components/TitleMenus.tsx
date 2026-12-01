@@ -1,7 +1,7 @@
 import * as Menu from '@radix-ui/react-dropdown-menu'
 import { Check, PanelLeft } from 'lucide-react'
 import React, { useRef, useState } from 'react'
-import { I18nKey, t } from '../i18n'
+import { I18nKey, localeDir, t } from '../i18n'
 import { useVMStats } from '../lib/vmStats'
 import { Locale } from '../types'
 import { Tip } from '../ui/controls'
@@ -27,7 +27,7 @@ interface Props {
   canDark?: boolean
   onThemeMode: (mode: ThemeMode) => void
   /** The selected VM and its current state, or null on the system pages. */
-  vm: { name: string; state: string; busy: boolean; graphics?: string; canSuspend: boolean } | null
+  vm: { name: string; driver_id?: string; state: string; busy: boolean; graphics?: string; canSuspend: boolean } | null
   onNewVM: () => void
   onVMAction: (action: VMAction) => void
   onVMSettings: () => void
@@ -66,7 +66,7 @@ export const TitleMenus: React.FC<Props> = ({
   const transitioning = vm?.state === 'starting' || vm?.state === 'stopping' || vm?.state === 'suspending' || vm?.state === 'resuming'
   const vmBusy = !vm || vm.busy
   const canFullscreen = running && vm?.graphics !== 'vmware-svga'
-  const stats = useVMStats(canFullscreen && vm ? vm.name : null, running)
+  const stats = useVMStats(vm?.driver_id ?? '', canFullscreen && vm ? vm.name : null, running)
   const fullscreenLabel = !canFullscreen || !stats?.running
     ? tr('toggleFullscreen')
     : stats.window_fullscreen
@@ -74,13 +74,13 @@ export const TitleMenus: React.FC<Props> = ({
       : tr('enterFullscreen')
 
   const item = (label: string, onSelect: () => void, opts: { shortcut?: string; disabled?: boolean; danger?: boolean } = {}) => (
-    <Menu.Item className={`menu-item${opts.danger ? ' danger' : ''}`} disabled={opts.disabled} onSelect={onSelect}>
+    <Menu.Item className={`menu-item rg-p-menu-item${opts.danger ? ' danger' : ''}`} disabled={opts.disabled} onSelect={onSelect}>
       <span className="menu-label">{label}</span>
       {opts.shortcut && <kbd className="menu-shortcut">{opts.shortcut}</kbd>}
     </Menu.Item>
   )
   const check = (label: string, checked: boolean, onSelect: () => void, shortcut?: string) => (
-    <Menu.CheckboxItem className="menu-item menu-item-check" checked={checked} onSelect={onSelect}>
+    <Menu.CheckboxItem className="menu-item rg-p-menu-item menu-item-check" checked={checked} onSelect={onSelect}>
       <Menu.ItemIndicator className="menu-check"><Check size={13} /></Menu.ItemIndicator>
       <span className="menu-label">{label}</span>
       {shortcut && <kbd className="menu-shortcut">{shortcut}</kbd>}
@@ -90,6 +90,7 @@ export const TitleMenus: React.FC<Props> = ({
   // `indented`: the menu has check marks, so every row shares their indent.
   const menu = (id: MenuId, label: string, content: React.ReactNode, indented = false) => (
     <Menu.Root
+      dir={localeDir(locale)}
       modal={false}
       open={menuState.id === id}
       onOpenChange={(o) => {
@@ -145,8 +146,8 @@ export const TitleMenus: React.FC<Props> = ({
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Content
-          className={`menu titlebar-menu-content${indented ? ' menu-indented' : ''}`}
-          data-menubar-switch={menuState.id === id && menuState.switched ? 'true' : undefined}
+          className={`menu rg-p-menu titlebar-menu-content${indented ? ' menu-indented' : ''}`}
+          data-menubar-switch={menuState.switched ? 'true' : undefined}
           align="start"
           sideOffset={4}
           collisionPadding={8}
@@ -159,8 +160,10 @@ export const TitleMenus: React.FC<Props> = ({
             pointerClosedRef.current = false
           }}
           onPointerDownOutside={(e) => {
-            const target = e.target as Node | null
-            if (target && navRef.current?.contains(target)) {
+            const orig = e.detail.originalEvent
+            const target = e.target instanceof Element ? e.target : (e.target as Node | null)?.parentElement ?? null
+            const trigger = target?.closest('button.titlebar-menu') ?? null
+            if (orig.button === 0 && !orig.ctrlKey && trigger && navRef.current?.contains(trigger)) {
               e.preventDefault()
               return
             }
@@ -247,7 +250,7 @@ export const TitleMenus: React.FC<Props> = ({
               {(['light', 'dark', 'system'] as const).map((m) => (
                 <Menu.RadioItem
                   key={m}
-                  className="menu-item menu-item-check"
+                  className="menu-item rg-p-menu-item menu-item-check"
                   value={m}
                   disabled={(m === 'light' && !canLight) || (m === 'dark' && !canDark) || (m === 'system' && (!canLight || !canDark))}
                 >

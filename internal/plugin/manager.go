@@ -332,13 +332,24 @@ func computeNeedsApproval(m Manifest, trust TrustLevel, approvedPerms []string, 
 func (m *Manager) buildSidecarActivator(man Manifest, exePath string, blockingAllowed bool) Activator {
 	return func(ctx context.Context, sc *Scope) error {
 		pid := man.ID
+		var (
+			extraHandlers map[string]RPCRequestHandler
+			dlHub         *downloaderProgressHub
+		)
+		if len(man.Contributes.Downloaders) > 0 {
+			dlHub = newDownloaderProgressHub()
+			extraHandlers = map[string]RPCRequestHandler{
+				"host/downloader.progress": dlHub.handleRPC,
+			}
+		}
 		sup := NewSidecarSupervisor(SidecarOptions{
-			PluginID:    pid,
-			ExePath:     exePath,
-			DataDir:     m.layout.DataDir(pid),
-			Broker:      m.broker,
-			Registry:    m.registry,
-			IdleTimeout: 5 * time.Minute,
+			PluginID:      pid,
+			ExePath:       exePath,
+			DataDir:       m.layout.DataDir(pid),
+			Broker:        m.broker,
+			Registry:      m.registry,
+			IdleTimeout:   5 * time.Minute,
+			ExtraHandlers: extraHandlers,
 			LocaleProvider: func() (string, []string, map[string]string) {
 				loc := m.CurrentLocale()
 				chain := i18n.FallbackChain(loc)
@@ -434,6 +445,19 @@ func (m *Manager) buildSidecarActivator(man Manifest, exePath string, blockingAl
 				if drv != nil {
 					m.registry.RegisterGuestDriver(sc, gd.ID, drv)
 				}
+			}
+		}
+
+		// Wire Sidecar downloaders.
+		if dlHub != nil {
+			for _, dl := range man.Contributes.Downloaders {
+				d := dl
+				if d.Priority == 0 {
+					d.Priority = 100 // external L3 downloaders override builtin (50) by default
+				}
+				m.registry.RegisterDownloader(sc, d, newSidecarDownloader(d, sup, dlHub, func() map[string]any {
+					return m.GetSettings(pid, "", false)
+				}))
 			}
 		}
 
@@ -669,14 +693,14 @@ func (m *Manager) Disable(ctx context.Context, id string) error {
 	return err
 }
 
-// MarkBootComplete clears the plugin startup crash sentinel AFTER Reconcile
-// has activated plugins cleanly (M8, §9).
+// MarkBootComplete clears the plugin startup crash sentinel after Reconcile
+// has activated plugins cleanly.
 func (m *Manager) MarkBootComplete() {
 	EndStartupInit(m.layout.Root)
 }
 
 // Remove uninstalls a removable external plugin (refusing builtins/bundled or in-use plugins).
-// Also allows removing orphaned/failed records present only in state.json (M8).
+// Also allows removing orphaned/failed records present only in state.json.
 func (m *Manager) Remove(ctx context.Context, id string, purgeData bool) error {
 	if info, ok := m.registry.Info(id); ok {
 		if !info.Removable {
@@ -718,9 +742,17 @@ func (m *Manager) Remove(ctx context.Context, id string, purgeData bool) error {
 // records so the caller can carry their choices over. Nothing is saved when
 // none of the IDs has a record.
 func (m *Manager) RetireRecords(ids []string) (map[string]*PluginRecord, error) {
+	return m.RetireRecordsInto(ids, "", nil)
+}
+
+// RetireRecordsInto drops the state.json records of ids and, in the same save,
+// merges the app settings carry derives from them into target's record. One
+// write means a crash cannot drop an old record without the setting that
+// replaced it. carry may be nil.
+func (m *Manager) RetireRecordsInto(ids []string, target string, carry func(removed map[string]*PluginRecord) map[string]any) (map[string]*PluginRecord, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.state == nil {
+		m.mu.Unlock()
 		return nil, m.stateNotLoadedErr()
 	}
 	removed := map[string]*PluginRecord{}
@@ -731,9 +763,34 @@ func (m *Manager) RetireRecords(ids []string) (map[string]*PluginRecord, error) 
 		}
 	}
 	if len(removed) == 0 {
+		m.mu.Unlock()
 		return removed, nil
 	}
-	return removed, m.store.Save(m.state)
+	var carried map[string]any
+	if carry != nil && target != "" {
+		carried = carry(removed)
+	}
+	if len(carried) > 0 {
+		rec := m.state.Plugins[target]
+		if rec == nil {
+			rec = &PluginRecord{ID: target}
+			m.state.Plugins[target] = rec
+		}
+		if rec.AppSettings == nil {
+			rec.AppSettings = map[string]any{}
+		}
+		for k, v := range carried {
+			rec.AppSettings[k] = v
+		}
+		rec.UpdatedAt = time.Now()
+	}
+	err := m.store.Save(m.state)
+	cb := m.opts.OnSettingsChanged
+	m.mu.Unlock()
+	if err == nil && len(carried) > 0 && cb != nil {
+		cb(target, "")
+	}
+	return removed, err
 }
 
 func (m *Manager) stateNotLoadedErr() error {
@@ -1506,6 +1563,32 @@ func (m *Manager) LocalizePanels(items []PanelContribution) []PanelContribution 
 			for _, r := range list {
 				if v := firstNonEmptyField(r.ov.Fields, "panel."+it.ID+".title"); v != "" {
 					applyLocalizedOverride(&cp.Title, r.locale, v, r.privileged)
+				}
+			}
+		}
+		out[i] = cp
+	}
+	return out
+}
+
+// LocalizeImageSources applies active Language Pack manifest overrides onto ImageSourceContribution labels.
+func (m *Manager) LocalizeImageSources(items []ImageSourceContribution) []ImageSourceContribution {
+	ovs := m.activeManifestOverrides()
+	if len(ovs) == 0 || len(items) == 0 {
+		return items
+	}
+	out := make([]ImageSourceContribution, len(items))
+	for i, it := range items {
+		cp := it
+		if list := ovs[it.PluginID]; len(list) > 0 {
+			cp.Title = cloneLocalizedText(it.Title)
+			cp.Description = cloneLocalizedText(it.Description)
+			for _, r := range list {
+				if v := firstNonEmptyField(r.ov.Fields, "imageSource."+it.ID+".title"); v != "" {
+					applyLocalizedOverride(&cp.Title, r.locale, v, r.privileged)
+				}
+				if v := firstNonEmptyField(r.ov.Fields, "imageSource."+it.ID+".description"); v != "" {
+					applyLocalizedOverride(&cp.Description, r.locale, v, r.privileged)
 				}
 			}
 		}

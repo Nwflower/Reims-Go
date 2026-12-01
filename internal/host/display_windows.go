@@ -13,6 +13,7 @@ var (
 	procEnumDisplayMonitors = user32.NewProc("EnumDisplayMonitors")
 	procGetMonitorInfoW     = user32.NewProc("GetMonitorInfoW")
 	procEnumDisplaySettings = user32.NewProc("EnumDisplaySettingsW")
+	procEnumDisplayDevices  = user32.NewProc("EnumDisplayDevicesW")
 	procGetDC               = user32.NewProc("GetDC")
 	procReleaseDC           = user32.NewProc("ReleaseDC")
 
@@ -42,6 +43,15 @@ type monitorInfoExW struct {
 	Device  [32]uint16
 }
 
+type displayDeviceW struct {
+	Size         uint32
+	DeviceName   [32]uint16
+	DeviceString [128]uint16
+	StateFlags   uint32
+	DeviceID     [128]uint16
+	DeviceKey    [128]uint16
+}
+
 type devModeW struct {
 	DeviceName         [32]uint16
 	SpecVersion        uint16
@@ -68,25 +78,54 @@ type devModeW struct {
 	Extra              [8]uint32
 }
 
+type displayMonitor struct {
+	handle uintptr
+	info   monitorInfoExW
+}
+
 var (
-	displayEnumMu     sync.Mutex
-	displayEnumOnce   sync.Once
-	displayEnumCB     uintptr
-	displayEnumResult *[]DisplayInfo
+	displayEnumMu   sync.Mutex
+	displayEnumCB   = sync.OnceValue(func() uintptr { return syscall.NewCallback(enumDisplayMonitorProc) })
+	displayMonitors []displayMonitor
 )
 
 func enumDisplayMonitorProc(hMon uintptr, _ uintptr, _ uintptr, _ uintptr) uintptr {
-	out := displayEnumResult
-	if out == nil {
-		return 0
-	}
 	var mi monitorInfoExW
 	mi.Size = uint32(unsafe.Sizeof(mi))
 	r, _, _ := procGetMonitorInfoW.Call(hMon, uintptr(unsafe.Pointer(&mi)))
-	if r == 0 {
-		return 1
+	if r != 0 {
+		displayMonitors = append(displayMonitors, displayMonitor{handle: hMon, info: mi})
 	}
-	name := syscall.UTF16ToString(mi.Device[:])
+	return 1
+}
+
+// Reuse one callback slot because Go's Windows callback table never frees slots.
+func enumerateDisplayMonitors() ([]displayMonitor, error) {
+	displayEnumMu.Lock()
+	defer displayEnumMu.Unlock()
+	ok, _, err := procEnumDisplayMonitors.Call(0, 0, displayEnumCB(), 0)
+	monitors := displayMonitors
+	displayMonitors = nil
+	if ok == 0 {
+		return monitors, err
+	}
+	return monitors, nil
+}
+
+func probeDisplays() []DisplayInfo {
+	monitors, _ := enumerateDisplayMonitors()
+	var displays []DisplayInfo
+	for _, monitor := range monitors {
+		display := readDisplayInfo(monitor)
+		if display.Width > 0 && display.Height > 0 {
+			displays = append(displays, display)
+		}
+	}
+	return displays
+}
+
+func readDisplayInfo(monitor displayMonitor) DisplayInfo {
+	mi := monitor.info
 	w := int(mi.Monitor.Right - mi.Monitor.Left)
 	h := int(mi.Monitor.Bottom - mi.Monitor.Top)
 	refresh := 0
@@ -109,7 +148,7 @@ func enumDisplayMonitorProc(hMon uintptr, _ uintptr, _ uintptr, _ uintptr) uintp
 	if procGetDpiForMonitor.Find() == nil {
 		var dpiX, dpiY uint32
 		hr, _, _ := procGetDpiForMonitor.Call(
-			hMon,
+			monitor.handle,
 			uintptr(mdtEffectiveDPI),
 			uintptr(unsafe.Pointer(&dpiX)),
 			uintptr(unsafe.Pointer(&dpiY)),
@@ -125,40 +164,27 @@ func enumDisplayMonitorProc(hMon uintptr, _ uintptr, _ uintptr, _ uintptr) uintp
 		}
 	}
 
-	if w > 0 && h > 0 {
-		// The work area in the same units as the monitor rectangle (pixels for a
-		// DPI-aware process, scaled points otherwise), carried over to w x h.
-		var workW, workH int
-		if monW, monH := int(mi.Monitor.Right-mi.Monitor.Left), int(mi.Monitor.Bottom-mi.Monitor.Top); monW > 0 && monH > 0 {
-			workW = int(mi.Work.Right-mi.Work.Left) * w / monW
-			workH = int(mi.Work.Bottom-mi.Work.Top) * h / monH
-		}
-		*out = append(*out, DisplayInfo{
-			Name:       name,
-			Width:      w,
-			Height:     h,
-			ScalePct:   scalePct,
-			RefreshHz:  refresh,
-			Primary:    mi.Flags&monitorInfoPrimary != 0,
-			WorkWidth:  workW,
-			WorkHeight: workH,
-		})
+	// Scale the work area dimensions to the physical display mode.
+	var workW, workH int
+	if monW, monH := int(mi.Monitor.Right-mi.Monitor.Left), int(mi.Monitor.Bottom-mi.Monitor.Top); monW > 0 && monH > 0 {
+		workW = int(mi.Work.Right-mi.Work.Left) * w / monW
+		workH = int(mi.Work.Bottom-mi.Work.Top) * h / monH
 	}
-	return 1
-}
-
-// probeDisplays enumerates connected monitors reusing a single syscall.NewCallback
-// slot for the lifetime of the process (Go's Windows callback table has a fixed
-// 2000-slot limit and never frees allocated callbacks).
-func probeDisplays() []DisplayInfo {
-	displayEnumOnce.Do(func() {
-		displayEnumCB = syscall.NewCallback(enumDisplayMonitorProc)
-	})
-	displayEnumMu.Lock()
-	defer displayEnumMu.Unlock()
-	var displays []DisplayInfo
-	displayEnumResult = &displays
-	defer func() { displayEnumResult = nil }()
-	_, _, _ = procEnumDisplayMonitors.Call(0, 0, displayEnumCB, 0)
-	return displays
+	var device displayDeviceW
+	device.Size = uint32(unsafe.Sizeof(device))
+	friendlyName := ""
+	if ok, _, _ := procEnumDisplayDevices.Call(uintptr(unsafe.Pointer(&mi.Device[0])), 0, uintptr(unsafe.Pointer(&device)), 0); ok != 0 {
+		friendlyName = syscall.UTF16ToString(device.DeviceString[:])
+	}
+	return DisplayInfo{
+		Name:         syscall.UTF16ToString(mi.Device[:]),
+		FriendlyName: friendlyName,
+		Width:        w,
+		Height:       h,
+		ScalePct:     scalePct,
+		RefreshHz:    refresh,
+		Primary:      mi.Flags&monitorInfoPrimary != 0,
+		WorkWidth:    workW,
+		WorkHeight:   workH,
+	}
 }

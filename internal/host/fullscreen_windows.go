@@ -225,7 +225,7 @@ func ToggleProcessWindowFullscreen(pid uint32) (bool, error) {
 	}
 	current := savedWindowState{pid: pid, style: style, exStyle: exStyle, placement: placement}
 	if wasFullscreen {
-		if hasSaved {
+		if hasSaved && !saved.wasFullscreen {
 			err = restoreWindowState(hwnd, saved)
 		} else {
 			err = resizeWindowFrame(hwnd, windowFrameStyles|wsVisible, exStyle, computeFallbackWindowRect(WindowRect(monitor.Work)))

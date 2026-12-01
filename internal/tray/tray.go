@@ -11,9 +11,10 @@ import (
 
 // VMItem is a lightweight summary shown inside the system tray menu.
 type VMItem struct {
-	Name  string // identifier passed back to callbacks
-	Label string // display name (the VM's note); empty shows Name
-	State string // running | stopped | starting | stopping | broken
+	DriverID string // owning guest driver, passed back to callbacks with Name
+	Name     string // VM name within DriverID, passed back to callbacks
+	Label    string // display name (the VM's note); empty shows Name
+	State    string // running | stopped | starting | stopping | broken
 }
 
 func (v VMItem) title() string {
@@ -54,7 +55,7 @@ const (
 type Callbacks struct {
 	OnShow      func()
 	OnNewVM     func()
-	OnVMAction  func(name string, act Action)
+	OnVMAction  func(driverID, name string, act Action)
 	OnQuit      func()
 	GetSnapshot func() Snapshot
 }

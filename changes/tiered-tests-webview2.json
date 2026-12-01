@@ -1,0 +1,7 @@
+{
+  "group": "chores",
+  "order": 0,
+  "authors": ["Nwflower"],
+  "zh": "新增本地定向、CI 与发布三档测试，并用真实 WebView2 首启冒烟验证客户端数据目录设置。",
+  "en": "Add focused, CI, and release test profiles, including a first-launch WebView2 smoke test that checks client data-folder setup."
+}

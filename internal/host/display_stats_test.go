@@ -194,6 +194,50 @@ func TestInspectDiskUsageQCOW2(t *testing.T) {
 	}
 }
 
+func TestInspectDiskUsageHeaderMeta(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		version      uint32
+		length       int
+		snapshots    uint32
+		incompatible uint64
+		wantFormat   string
+		extended     bool
+		wantSnaps    uint32
+	}{
+		{"v2", 2, 72, 0, 0, "qcow2", false, 0},
+		{"v2 truncated", 2, 64, 1, 0, "raw", false, 0},
+		{"v3 snapshots", 3, 104, 2, 0, "qcow2", false, 2},
+		{"v3 truncated", 3, 80, 2, 0x10, "raw", false, 0},
+		{"v3 extended L2", 3, 104, 0, 0x10, "qcow2", true, 0},
+		{"raw", 0, 104, 0, 0, "raw", false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "disk.img")
+			hdr := make([]byte, 104)
+			size := uint64(tc.length)
+			if tc.version != 0 {
+				copy(hdr, "QFI\xfb")
+				binary.BigEndian.PutUint32(hdr[4:8], tc.version)
+				binary.BigEndian.PutUint64(hdr[24:32], 128<<30)
+				binary.BigEndian.PutUint32(hdr[60:64], tc.snapshots)
+				binary.BigEndian.PutUint64(hdr[72:80], tc.incompatible)
+				if tc.wantFormat == "qcow2" {
+					size = 128 << 30
+				}
+			}
+			hdr = hdr[:tc.length]
+			if err := os.WriteFile(path, hdr, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			got, err := InspectDiskUsage(path)
+			if err != nil || got.Format != tc.wantFormat || got.VirtualBytes != size || got.ExtendedL2 != tc.extended || got.SnapshotCount != tc.wantSnaps {
+				t.Fatalf("InspectDiskUsage = %+v, %v (want format=%s size=%d ext=%v snaps=%d)", got, err, tc.wantFormat, size, tc.extended, tc.wantSnaps)
+			}
+		})
+	}
+}
+
 func writeTestQCOW2(t *testing.T, path, backing string) {
 	t.Helper()
 	hdr := make([]byte, 512)

@@ -48,7 +48,7 @@ func TestRunStampsAndMarksLegacyVMs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if res.From != 0 || res.To != CurrentVersion || !reflect.DeepEqual(res.Applied, []string{"vm-owner-markers"}) {
+	if res.From != 0 || res.To != CurrentVersion || !reflect.DeepEqual(res.Applied, []string{"vm-owner-markers", "guest-vmref-metadata"}) {
 		t.Fatalf("result = %+v", res)
 	}
 	if got := marker(t, legacy); got != driver.BuiltinReimsMacOSDriverID {
@@ -95,16 +95,25 @@ func TestRunLeavesNewerLayoutAlone(t *testing.T) {
 	}
 }
 
-func TestRunRebuildsDamagedStamp(t *testing.T) {
+// A damaged stamp may come from a newer release, so Run leaves the folder
+// alone; Repair, on the user's request, rebuilds it from version 0.
+func TestDamagedStampNeedsExplicitRepair(t *testing.T) {
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, StampFile), []byte("{not json"), 0o644); err != nil {
+	stampPath := filepath.Join(root, StampFile)
+	if err := os.WriteFile(stampPath, []byte("{not json"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Run(root, "0.2.12"); err != nil {
-		t.Fatalf("Run: %v", err)
+	if _, err := Run(root, "0.2.12"); !errors.Is(err, ErrDamagedStamp) {
+		t.Fatalf("Run on a damaged stamp: err = %v, want ErrDamagedStamp", err)
+	}
+	if raw, _ := os.ReadFile(stampPath); string(raw) != "{not json" {
+		t.Fatalf("Run rewrote a damaged stamp: %q", raw)
+	}
+	if _, err := Repair(root, "0.2.12"); err != nil {
+		t.Fatalf("Repair: %v", err)
 	}
 	if st, err := ReadStamp(root); err != nil || st.DataVersion != CurrentVersion {
-		t.Fatalf("stamp after rebuild = %+v, %v", st, err)
+		t.Fatalf("stamp after repair = %+v, %v", st, err)
 	}
 }
 
@@ -120,7 +129,7 @@ func TestRunStopsAtFailedStep(t *testing.T) {
 		{To: 3, Name: "three", Run: ok("three")},
 	}
 	now := func() time.Time { return time.Unix(0, 0) }
-	res, err := run(root, "1.0.0", steps, 3, now)
+	res, err := run(root, "1.0.0", steps, 3, now, false)
 	if err == nil || !strings.Contains(err.Error(), `"two"`) {
 		t.Fatalf("expected failure in step two, got %v", err)
 	}
@@ -134,7 +143,7 @@ func TestRunStopsAtFailedStep(t *testing.T) {
 	// Next start resumes from layout 1 once the problem is gone.
 	steps[1].Run = ok("two")
 	ran = nil
-	res, err = run(root, "1.0.0", steps, 3, now)
+	res, err = run(root, "1.0.0", steps, 3, now, false)
 	if err != nil || res.From != 1 || res.To != 3 || !reflect.DeepEqual(ran, []string{"two", "three"}) {
 		t.Fatalf("resume = %+v, ran %v, err %v", res, ran, err)
 	}

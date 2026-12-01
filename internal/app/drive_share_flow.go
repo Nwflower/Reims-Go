@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/guesttools"
@@ -67,12 +68,6 @@ func normalizeDriveSelection(available []host.Drive, selected []string) ([]strin
 	return out, nil
 }
 
-// validatedDriveConfig derives runtime roots only from currently present fixed volumes
-// whose stable GUID matches the user's persisted selection. It never saves filtered state.
-func validatedDriveConfig(cfg guesttools.VMConfig) guesttools.VMConfig {
-	return validatedDriveConfigForVolumes(cfg, shareableFixedDrives())
-}
-
 func validatedDriveConfigForVolumes(cfg guesttools.VMConfig, available []host.Drive) guesttools.VMConfig {
 	selected := make(map[string]bool, len(cfg.SharedDrives))
 	for _, raw := range cfg.SharedDrives {
@@ -82,6 +77,7 @@ func validatedDriveConfigForVolumes(cfg guesttools.VMConfig, available []host.Dr
 	}
 	cfg.SharedDrives = []string{}
 	cfg.DriveRoots = make(map[string]string)
+	cfg.VerifyDriveRoot = verifyDriveRoot
 	for _, drive := range available {
 		if drive.External || drive.VolumeGUID == "" {
 			continue
@@ -95,6 +91,22 @@ func validatedDriveConfigForVolumes(cfg guesttools.VMConfig, available []host.Dr
 		cfg.DriveRoots[letter] = drive.Root
 	}
 	return cfg
+}
+
+func verifyDriveRoot(root *os.Root, path, guid string) error {
+	opened, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	defer opened.Close()
+	vol, err := host.ResolveOpenDirectoryVolume(path, opened)
+	if err != nil {
+		return err
+	}
+	if !vol.FixedInternal || !vol.IsVolumeRoot || !strings.EqualFold(vol.VolumeGUID, guid) {
+		return os.ErrPermission
+	}
+	return nil
 }
 
 func selectedVolumeIdentities(available []host.Drive, selected []string) map[string]string {
@@ -146,13 +158,19 @@ func (a *App) GetVMDriveShareSettings(name string) (DriveShareSettings, error) {
 	if err != nil {
 		return DriveShareSettings{}, err
 	}
-	cfg, _ := guesttools.ReadVMConfig(detail.Directory)
+	unlock := a.lockGuestToolsVM(name)
+	defer unlock()
+	cfg, _, err := guesttools.ReadVMConfigStrict(detail.Directory)
+	if err != nil {
+		return DriveShareSettings{}, err
+	}
 	return makeDriveShareSettings(cfg, shareableFixedDrives()), nil
 }
 
 // SetVMDriveShareSettings persists selected drive letters and applies access control immediately.
 func (a *App) SetVMDriveShareSettings(name string, enabled bool, drives []string) (DriveShareSettings, error) {
-	detail, err := a.GetVMDetail(name)
+	epoch := a.vmDeleteEpoch(name)
+	detail, err := a.getVMDetail(name, epoch)
 	if err != nil {
 		return DriveShareSettings{}, err
 	}
@@ -168,6 +186,14 @@ func (a *App) SetVMDriveShareSettings(name string, enabled bool, drives []string
 	if err != nil {
 		return DriveShareSettings{}, err
 	}
+	unlock := a.lockGuestToolsVM(name)
+	defer unlock()
+	if a.vmDeleteEpoch(name) != epoch {
+		return DriveShareSettings{}, os.ErrNotExist
+	}
+	if err := requireGuestToolsVM(detail.Directory); err != nil {
+		return DriveShareSettings{}, err
+	}
 	cfg, err := guesttools.LoadOrCreateVMConfig(detail.Directory, name, a.vmSharedDir(name), port)
 	if err != nil {
 		return DriveShareSettings{}, err
@@ -178,8 +204,10 @@ func (a *App) SetVMDriveShareSettings(name string, enabled bool, drives []string
 	if err := guesttools.SaveVMConfig(detail.Directory, cfg); err != nil {
 		return DriveShareSettings{}, err
 	}
-	srv.RegisterVM(validatedDriveConfig(cfg))
-	a.emitLog(name, fmt.Sprintf("Read-only Windows drive sharing enabled=%v drives=%v", enabled, normalized))
+	if err := a.registerGuestToolsConfig(srv, detail.Directory, cfg); err != nil {
+		return DriveShareSettings{}, err
+	}
+	a.emitVMLog(name, fmt.Sprintf("Read-only Windows drive sharing enabled=%v drives=%v", enabled, normalized))
 	if a.ctx != nil {
 		wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
 	}

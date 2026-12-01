@@ -3,16 +3,17 @@ package app
 import (
 	"context"
 
-	"github.com/Nwflower/reims-go/internal/driver/reims"
+	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
-	"github.com/Nwflower/reims-go/internal/installguide"
-	"github.com/Nwflower/reims-go/internal/plugin/builtin"
-	"github.com/Nwflower/reims-go/internal/vmstart"
+	"github.com/Nwflower/reims-go/internal/macos/guest"
+	"github.com/Nwflower/reims-go/internal/macos/installguide"
+	"github.com/Nwflower/reims-go/internal/macos/reims"
+	"github.com/Nwflower/reims-go/internal/macos/startprep"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-// getInstallGuideManager returns the active builtin.install-guide manager when
-// the plugin is enabled, or nil when disabled or unavailable.
+// getInstallGuideManager returns the active VM-window install guide manager
+// provided by builtin.guest.macos, or nil when disabled.
 func (a *App) getInstallGuideManager() *installguide.Manager {
 	a.mu.Lock()
 	mgr := a.pluginMgr
@@ -20,7 +21,7 @@ func (a *App) getInstallGuideManager() *installguide.Manager {
 	if mgr == nil {
 		return nil
 	}
-	raw, ok := mgr.Registry().LookupService(builtin.ServiceInstallGuide)
+	raw, ok := mgr.Registry().LookupService(guest.ServiceInstallGuide)
 	if !ok {
 		return nil
 	}
@@ -28,8 +29,7 @@ func (a *App) getInstallGuideManager() *installguide.Manager {
 	return gm
 }
 
-// installGuideEnabled reports whether the VM-window installation guide builtin
-// plugin is currently active.
+// installGuideEnabled reports whether the VM-window installation guide service is active.
 func (a *App) installGuideEnabled() bool {
 	return a.getInstallGuideManager() != nil
 }
@@ -39,7 +39,7 @@ func (a *App) guidePreferences() (i18n.Locale, installguide.Theme) {
 	rawLoc := a.cfg.Locale
 	th := a.themeMode
 	a.mu.Unlock()
-	return i18n.EffectiveLocale(rawLoc), th
+	return i18n.EffectiveLocale(rawLoc), installguide.Theme(th)
 }
 
 func (a *App) bindGuideEvents(ctx context.Context) {
@@ -51,7 +51,7 @@ func (a *App) bindGuideEvents(ctx context.Context) {
 		theme := installguide.Theme(raw)
 		if theme == installguide.ThemeLight || theme == installguide.ThemeDark {
 			a.mu.Lock()
-			a.themeMode = theme
+			a.themeMode = string(theme)
 			a.mu.Unlock()
 		}
 	})
@@ -72,11 +72,15 @@ func installGuideKind(d reims.VMDetail) (installguide.Kind, bool) {
 		}
 		return installguide.Online, true
 	}
-	return installguide.BuiltIn, vmstart.ReadRecoveryMarker(d.Directory) == "on"
+	return installguide.BuiltIn, startprep.ReadRecoveryMarker(d.Directory) == "on"
 }
 
-func (a *App) maybeStartInstallGuide(ctx context.Context, gm *installguide.Manager, name string, pid int, d reims.VMDetail, loc i18n.Locale) bool {
+func (a *App) maybeStartInstallGuide(ctx context.Context, gm *installguide.Manager, name string, pid int, vm driver.VMInfo, loc i18n.Locale) bool {
 	if gm == nil || pid <= 0 || gm.HasActive(name, pid) {
+		return false
+	}
+	d, err := macOSDetailFromVMInfo(vm)
+	if err != nil {
 		return false
 	}
 	kind, recovery := installGuideKind(d)
@@ -137,7 +141,7 @@ func (a *App) buildInstallGuide(ctx context.Context, g installguide.Guide, d rei
 		_, err := a.AttachInstaller(name, path)
 		return err
 	}
-	g.LogError = func(err error) { a.emitLog(name, "Installation guide: "+err.Error()) }
+	g.LogError = func(err error) { a.emitVMLog(name, "Installation guide: "+err.Error()) }
 	g.AttachTools = func() error {
 		if err := checkBoot(); err != nil {
 			return err
@@ -148,12 +152,12 @@ func (a *App) buildInstallGuide(ctx context.Context, g installguide.Guide, d rei
 		if err := checkBoot(); err != nil {
 			return err
 		}
-		stopped, err := a.restartVM(name)
+		stopped, err := a.restartMacOSVM(name)
 		if stopped && err != nil {
 			// The guest window has closed, so report start failures via the tray.
 			loc, _ := a.guidePreferences()
 			title := i18n.M(loc, "guide.err.restart_failed", i18n.Vars{"name": name})
-			a.emitLog(name, title+": "+err.Error())
+			a.emitVMLog(name, title+": "+err.Error())
 			a.mu.Lock()
 			tm := a.trayMgr
 			a.mu.Unlock()

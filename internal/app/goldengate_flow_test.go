@@ -27,8 +27,9 @@ import (
 	"github.com/Nwflower/reims-go/internal/cli"
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
-	"github.com/Nwflower/reims-go/internal/driver/reims"
 	"github.com/Nwflower/reims-go/internal/goldengate"
+	"github.com/Nwflower/reims-go/internal/macos/macosdriver"
+	"github.com/Nwflower/reims-go/internal/macos/reims"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 )
 
@@ -316,7 +317,7 @@ func TestCreateVMRecordsCustomOpenCore(t *testing.T) {
 	if err != nil || !meta.LockedOpenCore || meta.Kind != "custom-opencore" {
 		t.Fatalf("CLI create metadata = %+v, %v", meta, err)
 	}
-	adapter := driver.NewReimsMacOSDriver(func() config.Config { return *a.cfg })
+	adapter := macosdriver.NewReimsMacOSDriver(func() config.Config { return *a.cfg })
 	request := driver.CreateRequest{Name: "custom-driver", Options: map[string]any{
 		"disk": opts.Disk, "disk_mode": "copy", "opencore": opts.OpenCore,
 	}}
@@ -349,7 +350,7 @@ func TestCreateVMRollsBackFailedCustomOpenCoreMarker(t *testing.T) {
 		"--disk-mode", "copy", "--opencore", opts.OpenCore, "--guest-lang=", "custom-cli"}); code != 1 {
 		t.Fatalf("CLI create exited %d, want 1", code)
 	}
-	adapter := driver.NewReimsMacOSDriver(func() config.Config { return *a.cfg })
+	adapter := macosdriver.NewReimsMacOSDriver(func() config.Config { return *a.cfg })
 	request := driver.CreateRequest{Name: "custom-driver", Options: map[string]any{
 		"disk": opts.Disk, "disk_mode": "copy", "opencore": opts.OpenCore,
 	}}
@@ -475,6 +476,8 @@ func TestGoldenGateStatus(t *testing.T) {
 
 func TestGoldenGateLockedOpenCore(t *testing.T) {
 	a, donor := goldenGateTestApp(t)
+	a.initPlugins()
+	t.Cleanup(func() { a.pluginMgr.Close() })
 	meta := reims.CustomOpenCoreMeta{Schema: 1, Kind: "goldengate-26B131", LockedOpenCore: true}
 	if err := reims.WriteCustomOpenCoreMeta(donor, meta); err != nil {
 		t.Fatal(err)
@@ -484,7 +487,11 @@ func TestGoldenGateLockedOpenCore(t *testing.T) {
 	}
 	_, attachErr := a.AttachInstaller("donor", "recovery.img")
 	_, downloadErr := a.DownloadAndAttachOnlineRecovery("donor", "latest")
-	adapter := driver.NewReimsMacOSDriver(func() config.Config { return *a.cfg })
+	adapter := macosdriver.NewReimsMacOSDriver(func() config.Config { return *a.cfg })
+	client, err := a.client()
+	if err != nil {
+		t.Fatal(err)
+	}
 	req := driver.SetRequest{Name: "donor", Changes: map[string]any{"graphics": "vmware-svga"}}
 	if issues := adapter.ValidateSet(t.Context(), req); len(issues) != 1 || issues[0].Field != "graphics" {
 		t.Fatalf("adapter accepted a graphics change: %+v", issues)
@@ -497,6 +504,7 @@ func TestGoldenGateLockedOpenCore(t *testing.T) {
 		a.EnterRecovery("donor"), a.ExitRecovery("donor"), a.FinishInstall("donor"),
 		a.ApplyVMSettings(reims.SetOpts{Name: "donor", Graphics: "vmware-svga"}),
 		attachErr, downloadErr, adapter.Set(t.Context(), req, io.Discard, io.Discard),
+		client.UpdateOpenCore(t.Context(), "donor", true, io.Discard, io.Discard),
 	} {
 		if err == nil || !strings.Contains(err.Error(), "locked custom OpenCore") {
 			t.Fatalf("expected locked OpenCore error, got %v", err)

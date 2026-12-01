@@ -17,9 +17,7 @@ type Config struct {
 	ActiveRuntime string      `json:"active_runtime,omitempty"`
 	AutoPinPCores bool        `json:"auto_pin_pcores"`
 	DefaultGPU    string      `json:"default_gpu,omitempty"`
-	// RuntimeChannel is "stable" (default, also when empty) or "alpha":
-	// whether online install offers alpha runtimes (portable-runtime-spec.md §6).
-	// "candidate", the name used before 2026-11-28, is read as "alpha".
+	// RuntimeChannel is "stable" (default, also when empty) or "alpha" (legacy alias "candidate").
 	RuntimeChannel string `json:"runtime_channel,omitempty"`
 	// AppUpdateChannel is "stable" (default, also when empty), "alpha", or "dev":
 	// controls which Reims-Go client releases CheckAppUpdate offers, and whether
@@ -28,6 +26,10 @@ type Config struct {
 	// MinimizeToTray keeps Reims-Go running in the Windows system tray when the
 	// main window is closed so Guest Tools bridges stay alive. Defaults to true.
 	MinimizeToTray *bool `json:"minimize_to_tray,omitempty"`
+	// SyncHostMemorySMBIOS overrides QEMU's default SMBIOS Type 17 memory spec
+	// (2666 MHz DDR4) with the host's physical memory speed and generation so
+	// macOS About This Mac reports the host's real RAM frequency. Defaults to false.
+	SyncHostMemorySMBIOS bool `json:"sync_host_memory_smbios,omitempty"`
 }
 
 // ShouldMinimizeToTray returns true when closing the main window should hide to tray.
@@ -146,6 +148,20 @@ func SaveLocation(dataRoot string) error {
 // config; a variable so tests can point it elsewhere.
 var legacyDataRoot = DefaultDataRoot
 
+// ErrFirstRunNotIsolated refuses REIMS_GO_FIRST_RUN without its own
+// REIMS_GO_LOCATION_FILE: finishing the simulated setup would otherwise
+// repoint the user's real data folder record.
+var ErrFirstRunNotIsolated = errors.New("REIMS_GO_FIRST_RUN=1 also needs REIMS_GO_LOCATION_FILE pointing at a test location file")
+
+// CheckFirstRunIsolation reports ErrFirstRunNotIsolated when the first-run
+// test mode is on without a test location file.
+func CheckFirstRunIsolation() error {
+	if os.Getenv("REIMS_GO_FIRST_RUN") == "1" && os.Getenv("REIMS_GO_LOCATION_FILE") == "" {
+		return ErrFirstRunNotIsolated
+	}
+	return nil
+}
+
 func Resolve() (cfg *Config, needsSetup bool, err error) {
 	if os.Getenv("REIMS_GO_FIRST_RUN") == "1" {
 		// Simulate a fresh machine (testing the first-launch screen).
@@ -222,7 +238,13 @@ func Save(path string, cfg *Config) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, append(data, '\n'), 0o644)
+	// Temp file + rename: a crash mid-write leaves the old file, not a
+	// truncated one.
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, append(data, '\n'), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 func (c *Config) RuntimesDir() string  { return filepath.Join(c.DataRoot, "runtimes") }

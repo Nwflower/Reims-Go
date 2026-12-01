@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/driver/reims"
+	"github.com/Nwflower/reims-go/internal/macos/reims"
 )
 
 func TestPolledVMsReusesFreshPoll(t *testing.T) {
@@ -82,11 +82,11 @@ func TestReleaseVMTypingDrainsAndRemovesQueue(t *testing.T) {
 	a := &App{}
 	typing.mu.Lock()
 	ch := make(chan remoteTextItem)
-	typing.remoteQueues[name] = ch
-	typing.lastHintAt[name] = time.Now()
+	typing.remoteQueues[vmKey(name)] = ch
+	typing.lastHintAt[vmKey(name)] = time.Now()
 	typing.mu.Unlock()
 	go func() {
-		a.runRemoteTextQueue(name, ch)
+		a.runRemoteTextQueue(vmKey(name), name, ch)
 		close(done)
 	}()
 	releaseVMTyping(name)

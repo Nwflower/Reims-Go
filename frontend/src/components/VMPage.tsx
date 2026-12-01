@@ -7,6 +7,7 @@ import {
   Archive,
   Camera,
   Check,
+  ChevronDown,
   ChevronRight,
   Code2,
   Copy,
@@ -42,7 +43,7 @@ import {
   UserRound,
 } from 'lucide-react'
 import React, { useEffect, useId, useRef, useState } from 'react'
-import { I18nKey, locText, t } from '../i18n'
+import { I18nKey, localeDir, locText, t } from '../i18n'
 import {
   controllerLabel, formatBytes, formatDiskUsage, formatMemory, formatUptime, graphicsLabel,
   parseMemoryGB, pendingChangeText, resolveGuestLang, sshCommand,
@@ -52,7 +53,8 @@ import { DiskSnapshot, HostReport, Locale, PendingChange, PluginUIContributions,
 import { api } from '../wails'
 import { Button, IconButton, StatusShape, Tip, statusKind } from '../ui/controls'
 import { Switch } from '../ui/settings'
-import { VersionArt } from './VersionArt'
+import { HostIcon } from '../ui/themeVisuals'
+import { VersionArt } from '../macos/VersionArt'
 
 export type VMAction =
   | 'start'
@@ -90,6 +92,7 @@ interface Props {
   locale: Locale
   /** The VM's identifier (folder, CLI, reims-ctl). */
   name: string
+  driverID: string
   /** What the user calls it (its note); empty shows `name`. */
   displayName: string
   onDisplayNameSaved: (displayName: string) => void
@@ -100,7 +103,7 @@ interface Props {
   canSuspend: boolean
   /** Whether the native VM-window installation guide is currently active for this boot. */
   guideActive: boolean
-  /** Whether the builtin.install-guide plugin is enabled. */
+  /** Whether the VM-window install guide setting on builtin.guest.macos is enabled. */
   installGuideEnabled: boolean
   detail: VMDetail | null
   host: HostReport
@@ -126,6 +129,40 @@ type Tone = '' | ' warn' | ' high'
 const meterTone = (pct: number, warn = 75, high = 90): Tone => (pct >= high ? ' high' : pct >= warn ? ' warn' : '')
 const clampPct = (v: number) => Math.min(100, Math.max(0, v))
 
+function ShutdownButton({ locale, busyAction, onAction }: Pick<Props, 'locale' | 'busyAction' | 'onAction'>) {
+  const [mode, setMode] = useState<'stop' | 'forceStop'>('stop')
+  const forced = mode === 'forceStop'
+  const variant = forced ? 'danger' : 'secondary'
+  const label = t(locale, 'shutdownMode')
+  const Icon = forced ? Power : Square
+
+  return (
+    <div className="shutdown-button" role="group" aria-label={label}>
+      <Button variant={variant} icon={<Icon size={13} aria-hidden="true" />} busy={busyAction === mode}
+        disabled={!!busyAction} onClick={() => onAction(mode)}>{t(locale, mode)}</Button>
+      <Menu.Root dir={localeDir(locale)}>
+        <Menu.Trigger asChild>
+          <Button variant={variant} disabled={!!busyAction} aria-label={label} title={label}>
+            <ChevronDown size={13} aria-hidden="true" />
+          </Button>
+        </Menu.Trigger>
+        <Menu.Portal>
+          <Menu.Content className="menu rg-p-menu" align="end" sideOffset={4} collisionPadding={8}>
+            <Menu.RadioGroup value={mode} onValueChange={(v) => setMode(v === 'forceStop' ? 'forceStop' : 'stop')}>
+              {(['stop', 'forceStop'] as const).map((action) => (
+                <Menu.RadioItem key={action} value={action} className={`menu-item rg-p-menu-item menu-item-check${action === 'forceStop' ? ' danger' : ''}`}>
+                  <Menu.ItemIndicator className="menu-check"><Check size={13} /></Menu.ItemIndicator>
+                  {t(locale, action)}
+                </Menu.RadioItem>
+              ))}
+            </Menu.RadioGroup>
+          </Menu.Content>
+        </Menu.Portal>
+      </Menu.Root>
+    </div>
+  )
+}
+
 interface Spec {
   key: string
   /** Shown only in the wide, single-column layout. */
@@ -138,7 +175,7 @@ interface Spec {
 }
 
 export const VMPage: React.FC<Props> = ({
-  locale, name, displayName, onDisplayNameSaved, macosMajor, state, canSuspend, guideActive, installGuideEnabled, detail, host, pending, busyAction, onAction, onSettings, onOpenAffinity, onDelete, onViewLogs, onCopy, onTypeText, onTogglePreventSleep, onDeliverFile, onToast, onError, dropping, pluginUI,
+  locale, name, driverID, displayName, onDisplayNameSaved, macosMajor, state, canSuspend, guideActive, installGuideEnabled, detail, host, pending, busyAction, onAction, onSettings, onOpenAffinity, onDelete, onViewLogs, onCopy, onTypeText, onTogglePreventSleep, onDeliverFile, onToast, onError, dropping, pluginUI,
 }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const busy = busyAction !== undefined
@@ -150,23 +187,25 @@ export const VMPage: React.FC<Props> = ({
   const installing = !!detail && (detail.has_installer || detail.recovery_mode)
   const transitioning = state === 'starting' || state === 'stopping' || state === 'suspending' || state === 'resuming'
   // Polled here rather than in App so each tick re-renders only this page.
-  const stats = useVMStats(name, running)
+  const stats = useVMStats(driverID, name, running)
 
   // Screen thumbnail (thumbnail_flow.go): a fresh frame every 15 s while the VM
   // runs, otherwise the last frame saved. Skipped while this window is hidden;
   // the backend also skips it while the VM's own window is in front.
   const [thumb, setThumb] = useState<VMThumbnail | null>(null)
-  useEffect(() => { setThumb(null) }, [name])
+  useEffect(() => { setThumb(null) }, [driverID, name])
   useEffect(() => {
     let live = true
     const pull = () => {
       if (document.hidden) return
-      api.GetVMThumbnail(name).then((t) => { if (live && t?.data_url) setThumb(t) }).catch(() => {})
+      api.GetVMThumbnailWithDriver(driverID, name)
+        .then((t) => { if (live && t?.data_url) setThumb(t) })
+        .catch((e) => console.warn('[vm] GetVMThumbnailWithDriver failed:', e))
     }
     pull()
     const timer = running ? window.setInterval(pull, 15000) : undefined
     return () => { live = false; if (timer) window.clearInterval(timer) }
-  }, [name, running])
+  }, [driverID, name, running])
 
   // Display name, stored as the VM's note (.reims-go-note). Clicking the title
   // edits it in place; clearing it (or typing the name) falls back to the name.
@@ -206,29 +245,29 @@ export const VMPage: React.FC<Props> = ({
     setMoreMenuOpen(false)
     setSshMenuOpen(false)
     setSshUserDialog(false)
-  }, [name])
+  }, [driverID, name])
   useEffect(() => {
     let live = true
-    api.GetVMSSHUser(name).then((u) => { if (live) setSshUser(u ?? '') }).catch(() => { if (live) setSshUser('') })
+    api.GetVMSSHUserWithDriver(driverID, name).then((u) => { if (live) setSshUser(u ?? '') }).catch(() => { if (live) setSshUser('') })
     return () => { live = false }
-  }, [name])
+  }, [driverID, name])
 
   const openSSHTerminal = () => {
-    api.OpenSSHTerminal(name, sshUser).catch((e) => onError(tr('failSSH'), e))
+    api.OpenSSHTerminalWithDriver(driverID, name, sshUser).catch((e) => onError(tr('failSSH'), e))
   }
   const writeSSHConfig = () => {
-    api.WriteSSHConfig(name, sshUser)
+    api.WriteSSHConfigWithDriver(driverID, name, sshUser)
       .then((alias) => onToast(tr('toastSSHConfigWritten', { alias })))
       .catch((e) => onError(tr('failSSH'), e))
   }
   const openVSCodeSSH = () => {
-    api.OpenVSCodeSSH(name, sshUser).catch((e) => onError(tr('failSSH'), e))
+    api.OpenVSCodeSSHWithDriver(driverID, name, sshUser).catch((e) => onError(tr('failSSH'), e))
   }
   const saveSSHUser = async () => {
     const next = sshUserDraft.trim()
     setSshUserDialog(false)
     try {
-      await api.SetVMSSHUser(name, next)
+      await api.SetVMSSHUserWithDriver(driverID, name, next)
       setSshUser(next)
       onToast(tr('toastSSHUserSaved'))
     } catch (e) {
@@ -250,7 +289,7 @@ export const VMPage: React.FC<Props> = ({
   const toggleGuideStep = (step: number) => {
     setDoneSteps((prev) => {
       const next = prev.includes(step) ? prev.filter((x) => x !== step) : [...prev, step]
-      try { localStorage.setItem(guideKey, JSON.stringify(next)) } catch {}
+      try { localStorage.setItem(guideKey, JSON.stringify(next)) } catch (e) { console.warn('[vm] persist guide progress failed:', e) }
       return next
     })
   }
@@ -266,7 +305,7 @@ export const VMPage: React.FC<Props> = ({
 
   const loadSnapshots = () => {
     if (!showSnapshots) { setSnapshots([]); return }
-    api.ListSnapshots(name).then((list) => setSnapshots(list ?? [])).catch(() => setSnapshots([]))
+    api.ListSnapshotsWithDriver(driverID, name).then((list) => setSnapshots(list ?? [])).catch(() => setSnapshots([]))
   }
   useEffect(() => {
     setCreatingSnap(false)
@@ -274,14 +313,14 @@ export const VMPage: React.FC<Props> = ({
     setRestoreTarget(null)
     loadSnapshots()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [name, showSnapshots, state])
+  }, [driverID, name, showSnapshots, state])
 
   const handleCreateSnapshot = async () => {
     const label = snapDraft.trim()
     if (!label) return
     setSnapBusy('create')
     try {
-      await api.CreateSnapshot(name, label)
+      await api.CreateSnapshotWithDriver(driverID, name, label)
       setSnapDraft('')
       setCreatingSnap(false)
       onToast(tr('toastSnapshotCreated', { name: label }))
@@ -296,7 +335,7 @@ export const VMPage: React.FC<Props> = ({
     setRestoreTarget(null)
     setSnapBusy(`restore:${snapName}`)
     try {
-      await api.RestoreSnapshot(name, snapName)
+      await api.RestoreSnapshotWithDriver(driverID, name, snapName)
       onToast(tr('toastSnapshotRestored', { name: snapName }))
       loadSnapshots()
     } catch (e) {
@@ -308,7 +347,7 @@ export const VMPage: React.FC<Props> = ({
   const handleDeleteSnapshot = async (snapName: string) => {
     setSnapBusy(`delete:${snapName}`)
     try {
-      await api.DeleteSnapshot(name, snapName)
+      await api.DeleteSnapshotWithDriver(driverID, name, snapName)
       onToast(tr('toastSnapshotDeleted', { name: snapName }))
       loadSnapshots()
     } catch (e) {
@@ -327,7 +366,7 @@ export const VMPage: React.FC<Props> = ({
     }
   }
 
-  // One primary action per state (docs/design-guidelines.md §4): Start while
+  // One primary action per state (see docs/design-guidelines.md): Start while
   // stopped, Resume while suspended, Show Window while running. Ctrl+Enter triggers it (App.tsx).
   let primary: React.ReactNode = null
   let secondary: React.ReactNode = null
@@ -378,16 +417,17 @@ export const VMPage: React.FC<Props> = ({
             {tr('suspend')}
           </Button>
         )}
-        <Button icon={<Square size={12} aria-hidden="true" />} busy={busyAction === 'stop'} disabled={busy} onClick={() => onAction('stop')}>{tr('stop')}</Button>
+        <ShutdownButton key={name} locale={locale} busyAction={busyAction} onAction={onAction} />
       </>
     )
   } else if (state === 'broken') {
     primary = <Button variant="primary" icon={<Terminal size={14} aria-hidden="true" />} onClick={onViewLogs}>{tr('viewLogs')}</Button>
   }
 
-  // "More" menu, grouped by purpose; destructive items last (docs/design-guidelines.md §5.2).
+  // "More" menu, grouped by purpose with destructive items last (see docs/design-guidelines.md).
   const menu = (
     <Menu.Root
+      dir={localeDir(locale)}
       open={moreMenuOpen}
       onOpenChange={(o) => {
         if (o) morePointerClosed.current = false
@@ -398,7 +438,7 @@ export const VMPage: React.FC<Props> = ({
         <Menu.Trigger asChild>
           <button
             type="button"
-            className="icon-btn"
+            className="icon-btn rg-p-icon-button"
             aria-label={tr('more')}
             onPointerDown={() => { moreOpenedByPointer.current = true }}
             onKeyDown={(e) => {
@@ -413,7 +453,7 @@ export const VMPage: React.FC<Props> = ({
       </Tip>
       <Menu.Portal>
         <Menu.Content
-          className="menu"
+          className="menu rg-p-menu"
           align="end"
           sideOffset={4}
           collisionPadding={8}
@@ -443,23 +483,23 @@ export const VMPage: React.FC<Props> = ({
           {running && (
             <>
               {detail?.graphics !== 'vmware-svga' && (
-                <Menu.Item className="menu-item" disabled={busy} onSelect={() => onAction('fullscreen')}>
+                <Menu.Item className="menu-item rg-p-menu-item" disabled={busy} onSelect={() => onAction('fullscreen')}>
                   {stats?.window_fullscreen
                     ? <><Minimize2 size={14} /> {tr('exitFullscreen')}</>
                     : <><Maximize2 size={14} /> {tr('enterFullscreen')}</>}
                 </Menu.Item>
               )}
-              <Menu.Item className="menu-item" disabled={busy} onSelect={() => onAction('restart')}>
-                <RotateCw size={14} /> {tr('restart')}
+              <Menu.Item className="menu-item rg-p-menu-item" disabled={busy} onSelect={() => onAction('restart')}>
+                <HostIcon name="restart"><RotateCw size={14} /></HostIcon> {tr('restart')}
               </Menu.Item>
-              <Menu.Item className="menu-item" disabled={busy} onSelect={() => onAction('sendText')}>
+              <Menu.Item className="menu-item rg-p-menu-item" disabled={busy} onSelect={() => onAction('sendText')}>
                 <Keyboard size={14} /> {tr('sendText')}
               </Menu.Item>
-              <Menu.Item className="menu-item" disabled={busy} onSelect={() => onAction('type')}>
+              <Menu.Item className="menu-item rg-p-menu-item" disabled={busy} onSelect={() => onAction('type')}>
                 <Keyboard size={14} /> {tr('typeClipboard')}
               </Menu.Item>
-              <Menu.Item className="menu-item" disabled={busy} onSelect={() => onAction('screenshot')}>
-                <Camera size={14} /> {tr('copyScreenshot')}
+              <Menu.Item className="menu-item rg-p-menu-item" disabled={busy} onSelect={() => onAction('screenshot')}>
+                <HostIcon name="screenshot"><Camera size={14} /></HostIcon> {tr('copyScreenshot')}
               </Menu.Item>
               <Menu.Separator className="menu-sep" />
             </>
@@ -467,35 +507,35 @@ export const VMPage: React.FC<Props> = ({
           {detail && (
             <>
               {installing ? (
-                <Menu.Item className="menu-item" disabled={busy || suspended || transitioning} onSelect={() => onAction('finishInstall')}>
+                <Menu.Item className="menu-item rg-p-menu-item" disabled={busy || suspended || transitioning} onSelect={() => onAction('finishInstall')}>
                   <LifeBuoy size={14} /> {tr('finishInstall')}
                 </Menu.Item>
               ) : (
                 <>
-                  <Menu.Item className="menu-item" disabled={busy || suspended || transitioning} onSelect={() => onAction('enterRecovery')}>
+                  <Menu.Item className="menu-item rg-p-menu-item" disabled={busy || suspended || transitioning} onSelect={() => onAction('enterRecovery')}>
                     <LifeBuoy size={14} /> {tr('enterRecovery')}
                   </Menu.Item>
-                  <Menu.Item className="menu-item" disabled={running || suspended || transitioning || busy} onSelect={() => onAction('cloneVM')}>
-                    <CopyPlus size={14} /> {tr('cloneVM')}
+                  <Menu.Item className="menu-item rg-p-menu-item" disabled={running || suspended || transitioning || busy} onSelect={() => onAction('cloneVM')}>
+                    <HostIcon name="clone"><CopyPlus size={14} /></HostIcon> {tr('cloneVM')}
                   </Menu.Item>
                 </>
               )}
-              <Menu.Item className="menu-item" onSelect={onOpenAffinity}>
+              <Menu.Item className="menu-item rg-p-menu-item" onSelect={onOpenAffinity}>
                 <Cpu size={14} /> {tr('affinityMenu')}
               </Menu.Item>
-              <Menu.Item className="menu-item" onSelect={() => { renameFromMenu.current = true; startRename() }}>
+              <Menu.Item className="menu-item rg-p-menu-item" onSelect={() => { renameFromMenu.current = true; startRename() }}>
                 <Pencil size={14} /> {tr('displayNameEditEllipsis')}
               </Menu.Item>
               <Menu.Separator className="menu-sep" />
             </>
           )}
-          <Menu.Item className="menu-item" onSelect={() => onAction('openFolder')}>
-            <FolderOpen size={14} /> {tr('openFolder')}
+          <Menu.Item className="menu-item rg-p-menu-item" onSelect={() => onAction('openFolder')}>
+            <HostIcon name="folder"><FolderOpen size={14} /></HostIcon> {tr('openFolder')}
           </Menu.Item>
-          <Menu.Item className="menu-item" onSelect={onViewLogs}>
-            <Terminal size={14} /> {tr('viewLogs')}
+          <Menu.Item className="menu-item rg-p-menu-item" onSelect={onViewLogs}>
+            <HostIcon name="logs"><Terminal size={14} /></HostIcon> {tr('viewLogs')}
           </Menu.Item>
-          <Menu.Item className="menu-item" disabled={busy} onSelect={() => onAction('exportDiagnostics')}>
+          <Menu.Item className="menu-item rg-p-menu-item" disabled={busy} onSelect={() => onAction('exportDiagnostics')}>
             <Archive size={14} /> {tr('exportDiagnostics')}
           </Menu.Item>
           {(pluginUI?.menus ?? [])
@@ -503,7 +543,7 @@ export const VMPage: React.FC<Props> = ({
             .map((m) => (
             <Menu.Item
               key={`${m.pluginId}:${m.id}`}
-              className="menu-item"
+              className="menu-item rg-p-menu-item"
               onSelect={() => {
                 void api.InvokePluginCommand(m.pluginId ?? '', m.command, { vm: name })
                   .then(() => onToast(locText(m.title, locale, m.id)))
@@ -515,25 +555,24 @@ export const VMPage: React.FC<Props> = ({
           ))}
           <Menu.Separator className="menu-sep" />
           {suspended && (
-            <Menu.Item className="menu-item danger" disabled={busy} onSelect={() => onAction('discardSuspend')}>
+            <Menu.Item className="menu-item rg-p-menu-item danger" disabled={busy} onSelect={() => onAction('discardSuspend')}>
               <Power size={14} /> {tr('discardSuspend')}
             </Menu.Item>
           )}
           {(running || transitioning) && (
-            <Menu.Item className="menu-item danger" disabled={busyAction === 'forceStop'} onSelect={() => onAction('forceStop')}>
-              <Power size={14} /> {tr('forceStop')}
+            <Menu.Item className="menu-item rg-p-menu-item danger" disabled={busyAction === 'forceStop'} onSelect={() => onAction('forceStop')}>
+              <HostIcon name="force-stop"><Power size={14} /></HostIcon> {tr('forceStop')}
             </Menu.Item>
           )}
-          <Menu.Item className="menu-item danger" disabled={running || suspended || transitioning || busy} onSelect={onDelete}>
-            <Trash size={14} /> {tr('delete')}
+          <Menu.Item className="menu-item rg-p-menu-item danger" disabled={running || suspended || transitioning || busy} onSelect={onDelete}>
+            <HostIcon name="delete"><Trash size={14} /></HostIcon> {tr('delete')}
           </Menu.Item>
         </Menu.Content>
       </Menu.Portal>
     </Menu.Root>
   )
 
-  // Summary: each fact once, in the user's words (docs/design-guidelines.md §5.2).
-  // Row 1 carries live usage bars; raw upstream values stay in "Technical details".
+  // Summary presents each fact once in user-facing words; raw upstream values stay in "Technical details".
   const specs: Spec[] = []
   if (detail) {
     const live = running && !!stats
@@ -622,7 +661,7 @@ export const VMPage: React.FC<Props> = ({
   }
 
   return (
-    <div className="page vm-page vm-page-drop rg-p-vm-page" style={dropStyle}>
+    <div className="page vm-page vm-page-drop rg-p-vm-page" data-vm-state={state} data-driver={driverID} style={dropStyle}>
       {dropping && (
         <div className="drop-banner" role="status" aria-live="polite">
           <Upload size={16} aria-hidden="true" />
@@ -681,7 +720,8 @@ export const VMPage: React.FC<Props> = ({
           <span>{tr(`state_${state}` as I18nKey)}</span>
           {running && stats && stats.uptime_seconds > 0 && <span className="vm-hero-uptime">· {formatUptime(stats.uptime_seconds, locale)}</span>}
         </div>
-        <div className="vm-hero-actions">
+        <span className="rg-slot-anchor" data-rg-slot="vm.header.trailing" />
+        <div className="vm-hero-actions rg-p-vm-actions">
           {primary}
           {secondary}
           <Tip label={suspended ? tr('suspendedSettingsHint') : tr('settings')} shortcut={suspended ? undefined : 'Ctrl+,'}>
@@ -690,6 +730,7 @@ export const VMPage: React.FC<Props> = ({
             </span>
           </Tip>
           {menu}
+          <span className="rg-slot-anchor" data-rg-slot="vm.toolbar" />
         </div>
       </section>
 
@@ -815,10 +856,10 @@ export const VMPage: React.FC<Props> = ({
             : 'guideKindOnline'
         if (installGuideEnabled) {
           return (
-            <section className="card" aria-labelledby="guide-title">
+            <section className="card rg-p-card" aria-labelledby="guide-title">
               <h2 className="card-title" id="guide-title">
                 {tr('guideTitle')}{' '}
-                <span className="badge">{tr(badgeKey)}</span>
+                <span className="badge rg-p-badge">{tr(badgeKey)}</span>
               </h2>
               <p className="card-desc">{tr('guideStartHint')}</p>
               <div className="card-foot">
@@ -867,10 +908,10 @@ export const VMPage: React.FC<Props> = ({
           )
         }
         return (
-          <section className="card" aria-labelledby="guide-title">
+          <section className="card rg-p-card" aria-labelledby="guide-title">
             <h2 className="card-title" id="guide-title">
               {tr('guideTitle')}{' '}
-              <span className={`badge ${isOffline ? 'badge-ok' : ''}`}>{tr(badgeKey)}</span>
+              <span className={`badge rg-p-badge ${isOffline ? 'badge-ok' : ''}`}>{tr(badgeKey)}</span>
             </h2>
             {!hasInstaller ? (
               <>
@@ -932,8 +973,8 @@ export const VMPage: React.FC<Props> = ({
         const gtMountMode = stats?.guest_tools_mount_mode || detail.guest_tools_mount_mode || ''
         const gtSleepActive = stats?.guest_tools_sleep_guard ?? detail.guest_tools_sleep_active ?? false
         const gtAgentVersion = stats?.guest_tools_agent_version ?? detail.guest_tools_agent_version ?? 0
-        const minimumAgentVersion = gtMountMode === 'sync' ? 7 : 3
-        const needsUpgrade = gtConnected && gtAgentVersion > 0 && gtAgentVersion < minimumAgentVersion
+        const needsUpgrade = gtConnected && gtAgentVersion > 0 && gtAgentVersion < 10
+        const gtAttachPending = running && pending.some((p) => p.field === 'guest_tools' && p.to === 'attached')
         // Plugin switched off: show the state and hide controls that would only fail.
         const gtOff = !!detail.guest_tools_disabled
         const gtAttached = detail.guest_tools_attached
@@ -958,7 +999,7 @@ export const VMPage: React.FC<Props> = ({
         } else {
           gtStatus = tr('gtStatusNone'); gtTip = tr('gtNotInstalledDesc')
         }
-        const showInstallCmd = !gtOff && detail.guest_tools_attached && (!gtConnected || needsUpgrade)
+        const showInstallCmd = !gtOff && detail.guest_tools_attached && !gtAttachPending && (!gtConnected || needsUpgrade)
         const sshText = sshUser ? `ssh -p ${detail.ssh_port} ${sshUser}@127.0.0.1` : sshCommand(detail.ssh_port)
 
         return (
@@ -979,6 +1020,7 @@ export const VMPage: React.FC<Props> = ({
                       {tr('sshOpenTerminal')}
                     </Button>
                     <Menu.Root
+                      dir={localeDir(locale)}
                       open={sshMenuOpen}
                       onOpenChange={(o) => {
                         if (o) sshPointerClosed.current = false
@@ -989,7 +1031,7 @@ export const VMPage: React.FC<Props> = ({
                         <Menu.Trigger asChild>
                           <button
                             type="button"
-                            className="icon-btn sm"
+                            className="icon-btn rg-p-icon-button sm"
                             aria-label={tr('sshMore')}
                             onPointerDown={() => { sshOpenedByPointer.current = true }}
                             onKeyDown={(e) => {
@@ -1004,7 +1046,7 @@ export const VMPage: React.FC<Props> = ({
                       </Tip>
                       <Menu.Portal>
                         <Menu.Content
-                          className="menu"
+                          className="menu rg-p-menu"
                           align="end"
                           sideOffset={4}
                           collisionPadding={8}
@@ -1025,14 +1067,14 @@ export const VMPage: React.FC<Props> = ({
                             }
                           }}
                         >
-                          <Menu.Item className="menu-item" onSelect={writeSSHConfig}>
+                          <Menu.Item className="menu-item rg-p-menu-item" onSelect={writeSSHConfig}>
                             <FileCode2 size={14} /> {tr('sshWriteConfig')}
                           </Menu.Item>
-                          <Menu.Item className="menu-item" onSelect={openVSCodeSSH}>
+                          <Menu.Item className="menu-item rg-p-menu-item" onSelect={openVSCodeSSH}>
                             <Code2 size={14} /> {tr('sshOpenVSCode')}
                           </Menu.Item>
                           <Menu.Separator className="menu-sep" />
-                          <Menu.Item className="menu-item" onSelect={() => { setSshUserDraft(sshUser); setSshUserDialog(true) }}>
+                          <Menu.Item className="menu-item rg-p-menu-item" onSelect={() => { setSshUserDraft(sshUser); setSshUserDialog(true) }}>
                             <UserRound size={14} /> {tr('sshSetUser')}
                           </Menu.Item>
                         </Menu.Content>
@@ -1121,7 +1163,7 @@ export const VMPage: React.FC<Props> = ({
         <section className="section">
           <div className="section-title">
             <span className="hstack">
-              <History size={14} aria-hidden="true" />
+              <HostIcon name="snapshot"><History size={14} aria-hidden="true" /></HostIcon>
               <span>{tr('snapshotsTitle')}</span>
               <span className="snap-meta-hint">· {tr('snapshotHint')}</span>
             </span>
@@ -1142,7 +1184,7 @@ export const VMPage: React.FC<Props> = ({
             {creatingSnap && (
               <div className="snap-create-bar">
                 <input
-                  className="input"
+                  className="input rg-p-input"
                   value={snapDraft}
                   maxLength={64}
                   spellCheck={false}
@@ -1237,13 +1279,13 @@ export const VMPage: React.FC<Props> = ({
         <Alert.Root open onOpenChange={(open) => { if (!open) setSshUserDialog(false) }}>
           <Alert.Portal>
             <Alert.Overlay className="overlay" />
-            <Alert.Content className="dialog sm">
+            <Alert.Content className="dialog rg-p-dialog sm" data-tone="neutral">
               <div className="dialog-body">
                 <Alert.Title className="dialog-title">{tr('sshUserTitle')}</Alert.Title>
                 <Alert.Description className="dialog-desc">{tr('sshUserDesc')}</Alert.Description>
                 <div className="field field-spaced">
                   <input
-                    className="input mono"
+                    className="input rg-p-input mono"
                     value={sshUserDraft}
                     spellCheck={false}
                     autoComplete="off"
@@ -1255,9 +1297,9 @@ export const VMPage: React.FC<Props> = ({
                 </div>
               </div>
               <div className="dialog-foot">
-                <Alert.Cancel asChild><button type="button" className="btn">{tr('cancel')}</button></Alert.Cancel>
+                <Alert.Cancel asChild><button type="button" className="btn rg-p-button">{tr('cancel')}</button></Alert.Cancel>
                 <Alert.Action asChild>
-                  <button type="button" className="btn btn-primary" onClick={() => void saveSSHUser()}>{tr('save')}</button>
+                  <button type="button" className="btn rg-p-button btn-primary" onClick={() => void saveSSHUser()}>{tr('save')}</button>
                 </Alert.Action>
               </div>
             </Alert.Content>
@@ -1269,15 +1311,15 @@ export const VMPage: React.FC<Props> = ({
         <Alert.Root open onOpenChange={(open) => { if (!open) setRestoreTarget(null) }}>
           <Alert.Portal>
             <Alert.Overlay className="overlay" />
-            <Alert.Content className="dialog sm">
+            <Alert.Content className="dialog rg-p-dialog sm" data-tone="danger">
               <div className="dialog-body">
                 <Alert.Title className="dialog-title">{tr('snapshotRestoreTitle', { name: restoreTarget })}</Alert.Title>
                 <Alert.Description className="dialog-desc">{tr('snapshotRestoreDesc')}</Alert.Description>
               </div>
               <div className="dialog-foot">
-                <Alert.Cancel asChild><button type="button" className="btn">{tr('cancel')}</button></Alert.Cancel>
+                <Alert.Cancel asChild><button type="button" className="btn rg-p-button">{tr('cancel')}</button></Alert.Cancel>
                 <Alert.Action asChild>
-                  <button type="button" className="btn btn-danger" onClick={() => void handleRestoreSnapshot(restoreTarget)}>
+                  <button type="button" className="btn rg-p-button btn-danger" onClick={() => void handleRestoreSnapshot(restoreTarget)}>
                     {tr('snapshotRestore')}
                   </button>
                 </Alert.Action>

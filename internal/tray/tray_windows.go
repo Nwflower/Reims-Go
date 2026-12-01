@@ -565,7 +565,7 @@ func (m *Manager) dispatchCommand(cmd int) {
 		}
 		m.mu.Unlock()
 		if valid && m.cb.OnVMAction != nil {
-			go m.cb.OnVMAction(item.Name, act)
+			go m.cb.OnVMAction(item.DriverID, item.Name, act)
 		}
 	}
 }

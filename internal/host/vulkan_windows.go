@@ -5,6 +5,7 @@ package host
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"syscall"
 	"unsafe"
 )
@@ -50,21 +51,21 @@ type vkExtensionProperties struct {
 
 // probeVulkanDevices loads vulkan-1.dll and enumerates all visible Vulkan
 // physical devices along with their API version, PCI IDs, device type, and
-// advertised device extensions. Returns nil cleanly if the Vulkan loader is
-// absent or refuses instance creation.
-func probeVulkanDevices() []VulkanDeviceProbe {
+// advertised device extensions. An empty list with no error means enumeration succeeded.
+func probeVulkanDevices() ([]VulkanDeviceProbe, error) {
 	dll := syscall.NewLazyDLL("vulkan-1.dll")
 	if err := dll.Load(); err != nil {
-		return nil
+		return nil, err
 	}
 	pCreateInst := dll.NewProc("vkCreateInstance")
 	pDestroyInst := dll.NewProc("vkDestroyInstance")
 	pEnumPhys := dll.NewProc("vkEnumeratePhysicalDevices")
 	pGetProps := dll.NewProc("vkGetPhysicalDeviceProperties")
 	pEnumExts := dll.NewProc("vkEnumerateDeviceExtensionProperties")
-	if pCreateInst.Find() != nil || pDestroyInst.Find() != nil ||
-		pEnumPhys.Find() != nil || pGetProps.Find() != nil || pEnumExts.Find() != nil {
-		return nil
+	for _, proc := range []*syscall.LazyProc{pCreateInst, pDestroyInst, pEnumPhys, pGetProps, pEnumExts} {
+		if err := proc.Find(); err != nil {
+			return nil, err
+		}
 	}
 
 	appName := append([]byte("reims-go"), 0)
@@ -92,15 +93,21 @@ func probeVulkanDevices() []VulkanDeviceProbe {
 			uintptr(unsafe.Pointer(&instance)),
 		)
 	}
-	if int32(res) != vkSuccess || instance == 0 {
-		return nil
+	if int32(res) != vkSuccess {
+		return nil, vulkanResultError("vkCreateInstance", int32(res))
+	}
+	if instance == 0 {
+		return nil, fmt.Errorf("vkCreateInstance: VK_NULL_HANDLE")
 	}
 	defer pDestroyInst.Call(instance, 0)
 
 	var count uint32
 	res, _, _ = pEnumPhys.Call(instance, uintptr(unsafe.Pointer(&count)), 0)
-	if (int32(res) != vkSuccess && int32(res) != vkIncomplete) || count == 0 {
-		return nil
+	if int32(res) != vkSuccess && int32(res) != vkIncomplete {
+		return nil, vulkanResultError("vkEnumeratePhysicalDevices", int32(res))
+	}
+	if count == 0 {
+		return nil, nil
 	}
 	if count > 32 {
 		count = 32
@@ -112,7 +119,7 @@ func probeVulkanDevices() []VulkanDeviceProbe {
 		uintptr(unsafe.Pointer(&devices[0])),
 	)
 	if int32(res) != vkSuccess && int32(res) != vkIncomplete {
-		return nil
+		return nil, vulkanResultError("vkEnumeratePhysicalDevices", int32(res))
 	}
 
 	out := make([]VulkanDeviceProbe, 0, count)
@@ -136,7 +143,14 @@ func probeVulkanDevices() []VulkanDeviceProbe {
 		}
 		out = append(out, probe)
 	}
-	return out
+	return out, nil
+}
+
+func vulkanResultError(call string, result int32) error {
+	if result == vkErrorIncompatibleDriver {
+		return fmt.Errorf("%s: VK_ERROR_INCOMPATIBLE_DRIVER (%d)", call, result)
+	}
+	return fmt.Errorf("%s: VkResult %d", call, result)
 }
 
 func probeVulkanDeviceExtensions(pEnumExts *syscall.LazyProc, pd uintptr) map[string]bool {

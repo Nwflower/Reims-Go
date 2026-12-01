@@ -9,17 +9,20 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
-	"github.com/Nwflower/reims-go/internal/datamigrate"
+	"github.com/Nwflower/reims-go/internal/downloader"
 	"github.com/Nwflower/reims-go/internal/driver"
-	"github.com/Nwflower/reims-go/internal/driver/reims"
+	"github.com/Nwflower/reims-go/internal/fetch"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
+	"github.com/Nwflower/reims-go/internal/macos/guest"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
@@ -31,42 +34,46 @@ import (
 // PluginUIContributions aggregates all active declarative plugin UI contributions
 // for the frontend in a single round-trip (§4.2, §10).
 type PluginUIContributions struct {
-	SafeMode       bool                             `json:"safe_mode"`
-	CrashDetected  bool                             `json:"crash_detected"`
-	Menus          []plugin.MenuContribution        `json:"menus,omitempty"`
-	VMCards        []plugin.VMCardContribution      `json:"vm_cards,omitempty"`
-	SettingsPages  []plugin.SettingsPageContribution `json:"settings_pages,omitempty"`
-	StatusItems    []plugin.StatusItemContribution  `json:"status_items,omitempty"`
-	Panels         []plugin.PanelContribution       `json:"panels,omitempty"`
+	SafeMode       bool                               `json:"safe_mode"`
+	CrashDetected  bool                               `json:"crash_detected"`
+	Menus          []plugin.MenuContribution          `json:"menus,omitempty"`
+	VMCards        []plugin.VMCardContribution        `json:"vm_cards,omitempty"`
+	SettingsPages  []plugin.SettingsPageContribution  `json:"settings_pages,omitempty"`
+	StatusItems    []plugin.StatusItemContribution    `json:"status_items,omitempty"`
+	Panels         []plugin.PanelContribution         `json:"panels,omitempty"`
+	ImageSources   []plugin.ImageSourceContribution   `json:"image_sources,omitempty"`
 	VMTemplates    []plugin.VMTemplateContribution    `json:"vm_templates,omitempty"`
 	Themes         []plugin.ThemeContribution         `json:"themes,omitempty"`
 	Locales        []plugin.ResolvedLocalePack        `json:"locales,omitempty"`
 	RuntimeSources []plugin.RuntimeSourceContribution `json:"runtime_sources,omitempty"`
-	RuntimeKinds   []rt.KindSpec                    `json:"runtime_kinds,omitempty"`
-	Drivers        []driver.DriverSummary           `json:"drivers,omitempty"`
-	AssetToken     string                           `json:"asset_token,omitempty"`
+	RuntimeKinds   []rt.KindSpec                      `json:"runtime_kinds,omitempty"`
+	Drivers        []driver.DriverSummary             `json:"drivers,omitempty"`
+	AssetToken     string                             `json:"asset_token,omitempty"`
 }
 
 func (a *App) initPlugins() {
+	// Plugins keep their state in the data folder. Before setup there is no
+	// chosen folder, and a read-only folder must not be written; the app runs
+	// without a plugin manager then (see startup).
+	if !a.dataRootUsable() {
+		return
+	}
 	a.mu.Lock()
 	dataRoot := a.cfg.DataRoot
 	safeMode := a.launch.SafeMode
 	a.mu.Unlock()
 
-	// Bring the data folder to this build's layout before anything reads it.
-	if res, err := datamigrate.Run(dataRoot, version.Version); err != nil {
-		a.emitLog("app", "Data migration failed: "+err.Error())
-	} else if res.Newer {
-		a.emitLog("app", fmt.Sprintf("Data folder uses layout v%d from a newer Reims-Go (this build knows v%d); leaving it unchanged", res.From, datamigrate.CurrentVersion))
-	} else if len(res.Applied) > 0 {
-		a.emitLog("app", fmt.Sprintf("Data folder upgraded from layout v%d to v%d (%s)", res.From, res.To, strings.Join(res.Applied, ", ")))
+	// Idempotent fallback for tests or embedders that construct a Manager directly;
+	// normal startup already ran this as data layout v3 in dataroot.Open.
+	if err := guest.MigrateFiles(dataRoot); err != nil {
+		a.emitLog("plugin", "Could not migrate macOS guest state: "+err.Error())
+		return
 	}
-
 	mgr, err := plugin.NewManager(plugin.ManagerOptions{
 		DataRoot:    dataRoot,
 		HostVersion: version.Version,
 		SafeMode:    safeMode,
-		RedactFn:    reims.RedactText,
+		RedactFn:    host.RedactText,
 		LocaleFn:    a.locale,
 		Logger: func(source, line string) {
 			a.emitLog(source, line)
@@ -86,30 +93,14 @@ func (a *App) initPlugins() {
 	}
 
 	kindReg := rt.NewKindRegistry()
-	drvRouter := driver.NewRouter(mgr.Registry(), func() string {
+	drvRouter := driver.NewRouterWithDataRoot(mgr.Registry(), func() string {
 		a.mu.Lock()
-		dir := filepath.Join(a.cfg.XDGDataDir(), "reims-ctl", "vms")
-		a.mu.Unlock()
-		return dir
-	})
+		defer a.mu.Unlock()
+		return a.cfg.DataRoot
+	}, guest.VMInventory())
 
-	mgr.Registry().SetInUseChecker(func(pluginID string) (bool, string, error) {
-		// Must not call Registry.Info/List here: both invoke this checker,
-		// which recursed until the goroutine stack overflowed at startup.
-		// Check all guest driver IDs declared by this plugin (even when disabled) plus pluginID itself.
-		seen := map[string]bool{}
-		candidates := append([]string{pluginID}, mgr.Registry().DeclaredDriverIDs(pluginID)...)
-		for _, did := range candidates {
-			if did == "" || seen[did] {
-				continue
-			}
-			seen[did] = true
-			if inUse, reason, err := drvRouter.CheckDriverInUse(context.Background(), did); err != nil || inUse {
-				return inUse, reason, err
-			}
-		}
-		return false, "", nil
-	})
+	mgr.Registry().SetInUseChecker(drvRouter.PluginInUseChecker())
+	mgr.Registry().SetBusyChecker(drvRouter.PluginBusyChecker())
 
 	mgr.Broker().SetNotifier(func(pluginID, title, body string) {
 		a.emitLog("plugin:"+pluginID, title+": "+body)
@@ -145,7 +136,22 @@ func (a *App) initPlugins() {
 				cancel()
 			}
 		},
-		ValidateDriveConfig: validatedDriveConfig,
+		LoadAndRegisterGuestTools: func(srv *guesttools.Server, port int, dir, name string) (guesttools.VMConfig, error) {
+			epoch := a.vmDeleteEpoch(name)
+			// The start hook can receive a directory read before the VM was deleted.
+			if epoch != 0 {
+				vms, err := a.listVMsInternal(context.Background())
+				if err != nil {
+					return guesttools.VMConfig{}, err
+				}
+				if !slices.ContainsFunc(vms, func(vm driver.VMListItem) bool {
+					return strings.EqualFold(vm.Name, name) && filepath.Clean(vm.Dir) == filepath.Clean(dir)
+				}) {
+					return guesttools.VMConfig{}, os.ErrNotExist
+				}
+			}
+			return a.loadAndRegisterGuestTools(srv, port, dir, name, epoch)
+		},
 		OnIMEText: func(target host.IMETarget, text string) {
 			go a.injectRemoteText(target.VMName, target.VMDir, text)
 		},
@@ -155,12 +161,10 @@ func (a *App) initPlugins() {
 		CancelColdReboot: func(vmName string) {
 			a.cancelRebootWatcher(vmName)
 		},
-		VMSharedDir: func(vmName string) string {
-			return a.vmSharedDir(vmName)
-		},
 		GuestToolsImg: func(vmName string) string {
 			return a.guestToolsImagePath(vmName)
 		},
+		BuildGuestToolsImage: a.buildGuestToolsImage,
 		OnInstallGuidesChanged: func() {
 			if a.ctx != nil {
 				wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
@@ -178,8 +182,8 @@ func (a *App) initPlugins() {
 	if err := builtin.RegisterAll(mgr.Registry(), cb, mgr.DesiredFor); err != nil {
 		a.emitLog("plugin", "Builtin extension register error: "+err.Error())
 	}
-	if err := builtin.MigrateRetired(mgr); err != nil {
-		a.emitLog("plugin", "Could not migrate merged core plugin state: "+err.Error())
+	if err := guest.Register(mgr.Registry(), cb, mgr.DesiredFor); err != nil {
+		a.emitLog("plugin", "macOS guest plugin register error: "+err.Error())
 	}
 	if err := mgr.LoadExternal(); err != nil {
 		a.emitLog("plugin", "External plugin load warning: "+err.Error())
@@ -189,31 +193,63 @@ func (a *App) initPlugins() {
 	mgr.Registry().OnChange(func() {
 		a.syncRuntimeKinds(kindReg, mgr.Registry())
 		a.syncInputFilters()
+		a.syncKeymapRules()
 		a.syncClipboardPolicies()
 		a.syncLocales()
+		a.wakePoll()
 		if a.ctx != nil {
 			wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
 		}
 	})
 
+	a.keymapMu.Lock()
 	a.mu.Lock()
+	fallback := a.fallbackInputSvc
+	a.fallbackInputSvc = nil
 	a.pluginMgr = mgr
 	a.driverRouter = drvRouter
+	a.lifecycleSvc = vmlifecycle.New(mgr.Registry(), drvRouter, a.startHookPayload)
 	a.runtimeKinds = kindReg
 	a.mu.Unlock()
+	if fallback != nil {
+		fallback.Close()
+	}
+	a.keymapMu.Unlock()
+
+	fetch.SetDefaultDownloader(a.activeDownloader)
 
 	mgr.Registry().Reconcile(context.Background())
 	mgr.MarkBootComplete()
 	a.syncInputFilters()
+	a.syncKeymapRules()
 	a.syncClipboardPolicies()
 	a.syncLocales()
 }
 
+// activeDownloader returns the highest-priority active downloader plugin provider,
+// or nil when all downloader plugins are disabled.
+func (a *App) activeDownloader() downloader.Provider {
+	a.mu.Lock()
+	mgr := a.pluginMgr
+	a.mu.Unlock()
+	if mgr == nil {
+		return nil
+	}
+	_, prov, ok := mgr.Registry().ActiveDownloader()
+	if !ok {
+		return nil
+	}
+	return prov
+}
+
 func (a *App) shutdownPlugins() {
+	fetch.SetDefaultDownloader(nil)
 	a.mu.Lock()
 	mgr := a.pluginMgr
 	a.pluginMgr = nil
 	a.pluginMarket = nil
+	a.lifecycleSvc = nil
+	a.driverRouter = nil
 	a.mu.Unlock()
 	i18n.SetPluginCatalogs(nil)
 	if mgr != nil {
@@ -327,23 +363,26 @@ func (a *App) syncRuntimeKinds(kr *rt.KindRegistry, reg *plugin.Registry) {
 
 func (a *App) getInputService() *host.InputService {
 	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
-	if mgr == nil {
+	if a.inputShuttingDown {
+		a.mu.Unlock()
 		return nil
 	}
+	mgr := a.pluginMgr
+	if mgr == nil {
+		if a.fallbackInputSvc == nil {
+			a.fallbackInputSvc = host.NewInputService(nil)
+		}
+		svc := a.fallbackInputSvc
+		a.mu.Unlock()
+		return svc
+	}
+	a.mu.Unlock()
 	raw, ok := mgr.Registry().LookupService(builtin.ServiceHostInput)
 	if !ok {
 		return nil
 	}
 	svc, _ := raw.(*host.InputService)
 	return svc
-}
-
-func (a *App) syncInputTargets(targets []host.IMETarget) {
-	if svc := a.getInputService(); svc != nil {
-		svc.SetTargets(targets)
-	}
 }
 
 func (a *App) syncInputFilters() {
@@ -371,8 +410,13 @@ func (a *App) syncInputFilters() {
 		if len(vmNames) == 0 {
 			continue
 		}
-		for _, vmName := range vmNames {
-			vals := mgr.GetSettings(flt.PluginID, vmName, false)
+		for _, vmKey := range vmNames {
+			ref, ok := driver.ParseVMRef(vmKey)
+			if !ok {
+				ref = driver.NewVMRef("", vmKey)
+			}
+			vmName := ref.Name
+			vals := mgr.GetSettings(flt.PluginID, vmKey, false)
 			vert := true
 			if flt.VertKey != "" {
 				if v, ok := vals[flt.VertKey].(bool); ok {
@@ -394,7 +438,7 @@ func (a *App) syncInputFilters() {
 				axis = ""
 			}
 			rules = append(rules, host.InputFilterRule{
-				ID:         flt.ID + ":" + vmName,
+				ID:         flt.ID + ":" + ref.Key(),
 				PluginID:   flt.PluginID,
 				Event:      flt.Event,
 				Axis:       axis,
@@ -422,9 +466,13 @@ func (a *App) syncClipboardPolicies() {
 	}
 	globalVals := mgr.GetSettings(builtin.IDClipboard, "", false)
 	gt.SetGlobalClipboardPolicy(clipboardPolicyFromMap(globalVals))
-	for vmName, vmVals := range mgr.SavedVMSettingsForPlugin(builtin.IDClipboard) {
+	for vmKey, vmVals := range mgr.SavedVMSettingsForPlugin(builtin.IDClipboard) {
+		ref, ok := driver.ParseVMRef(vmKey)
+		if !ok {
+			ref = driver.NewVMRef("", vmKey)
+		}
 		pol := clipboardPolicyFromMap(vmVals)
-		gt.SetVMClipboardPolicy(vmName, &pol)
+		gt.SetVMClipboardPolicy(ref.Key(), &pol)
 	}
 }
 
@@ -441,7 +489,22 @@ func (a *App) onPluginSettingsChanged(pluginID, vmName string) {
 			if vmName == "" {
 				gt.SetGlobalClipboardPolicy(pol)
 			} else {
-				gt.SetVMClipboardPolicy(vmName, &pol)
+				ref, ok := driver.ParseVMRef(vmName)
+				if !ok {
+					ref = driver.NewVMRef("", vmName)
+				}
+				gt.SetVMClipboardPolicy(ref.Key(), &pol)
+			}
+		}
+	}
+	if pluginID == guest.ID && vmName == "" {
+		a.mu.Lock()
+		mgr := a.pluginMgr
+		a.mu.Unlock()
+		if mgr != nil {
+			wantGuide := guest.SettingOn(mgr.GetSettings(guest.ID, "", false), guest.SettingInstallGuide)
+			if wantGuide != a.installGuideEnabled() {
+				a.reloadPlugins()
 			}
 		}
 	}
@@ -519,7 +582,7 @@ func (a *App) collectPluginDiagnostics(ctx context.Context, vmName string) []plu
 	if mgr == nil {
 		return nil
 	}
-	return mgr.Registry().CollectDiagnostics(ctx, vmName, reims.RedactText)
+	return mgr.Registry().CollectDiagnostics(ctx, vmName, host.RedactText)
 }
 
 func buildHostFacts(rep host.Report, rtCaps []string) map[string]any {
@@ -527,7 +590,7 @@ func buildHostFacts(rep host.Report, rtCaps []string) map[string]any {
 	if rep.RecommendedGPU != nil {
 		gpuKind = string(rep.RecommendedGPU.Kind)
 	}
-	return map[string]any{
+	facts := map[string]any{
 		"host.os":                rep.OS,
 		"host.arch":              rep.Arch,
 		"host.whpx":              string(rep.WHPX),
@@ -537,6 +600,13 @@ func buildHostFacts(rep host.Report, rtCaps []string) map[string]any {
 		"host.gpu_kind":          gpuKind,
 		"runtime.capabilities":   rtCaps,
 	}
+	if rep.MemorySpec != nil && rep.MemorySpec.SpeedMHz > 0 {
+		facts["host.memory_speed_mhz"] = rep.MemorySpec.SpeedMHz
+		if rep.MemorySpec.MemoryType > 0 {
+			facts["host.memory_type"] = rep.MemorySpec.MemoryType
+		}
+	}
+	return facts
 }
 
 // --- Wails-bound Plugin & Driver APIs (§10) ---
@@ -548,7 +618,7 @@ func (a *App) ListPlugins() []plugin.PluginInfo {
 	if mgr == nil {
 		return nil
 	}
-	return mgr.LocalizePluginInfos(mgr.Registry().List())
+	return mgr.LocalizePluginInfos(mgr.Registry().ListVisible())
 }
 
 func (a *App) InstallPluginArchive(archivePath string) (*plugin.PluginInfo, error) {
@@ -609,34 +679,34 @@ func (a *App) RemovePlugin(id string, purgeData bool) error {
 	return mgr.Remove(context.Background(), id, purgeData)
 }
 
-func (a *App) GetPluginSettings(pluginID, vmName string) map[string]any {
+func (a *App) GetPluginSettings(pluginID, vmKey string) map[string]any {
 	a.mu.Lock()
 	mgr := a.pluginMgr
 	a.mu.Unlock()
 	if mgr == nil {
 		return map[string]any{}
 	}
-	return mgr.GetSettings(pluginID, vmName, true)
+	return mgr.GetSettings(pluginID, vmKey, true)
 }
 
-func (a *App) SetPluginSettings(pluginID, vmName string, values map[string]any) error {
+func (a *App) SetPluginSettings(pluginID, vmKey string, values map[string]any) error {
 	a.mu.Lock()
 	mgr := a.pluginMgr
 	a.mu.Unlock()
 	if mgr == nil {
 		return errors.New("plugin manager not initialized")
 	}
-	return mgr.SetSettings(pluginID, vmName, values)
+	return mgr.SetSettings(pluginID, vmKey, values)
 }
 
-func (a *App) GetVMPluginSettings(vmName string) map[string]map[string]any {
+func (a *App) GetVMPluginSettings(vmKey string) map[string]map[string]any {
 	a.mu.Lock()
 	mgr := a.pluginMgr
 	a.mu.Unlock()
 	if mgr == nil {
 		return map[string]map[string]any{}
 	}
-	return mgr.GetAllVMSettings(vmName)
+	return mgr.GetAllVMSettings(vmKey)
 }
 
 func (a *App) GetPluginUIContributions() PluginUIContributions {
@@ -658,6 +728,7 @@ func (a *App) GetPluginUIContributions() PluginUIContributions {
 		SettingsPages:  mgr.LocalizeSettingsPages(reg.SettingsPages()),
 		StatusItems:    mgr.LocalizeStatusItems(reg.StatusItems()),
 		Panels:         mgr.LocalizePanels(reg.Panels("")),
+		ImageSources:   mgr.LocalizeImageSources(reg.ImageSources()),
 		VMTemplates:    reg.VMTemplates(),
 		Themes:         reg.Themes(),
 		Locales:        uiLocales,
@@ -748,6 +819,9 @@ func (a *App) ListRuntimeKinds() []rt.KindSpec {
 }
 
 func (a *App) CreateVMWithDriver(req driver.CreateRequest) error {
+	if err := a.requireWritableDataRoot(); err != nil {
+		return err
+	}
 	a.mu.Lock()
 	dr := a.driverRouter
 	mgr := a.pluginMgr
@@ -834,7 +908,7 @@ func (a *App) ReadPluginLog(pluginID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return reims.RedactText(string(raw)), nil
+	return host.RedactText(string(raw)), nil
 }
 
 func (a *App) DoctorPlugin(pluginID string) []plugin.DoctorFinding {
@@ -1063,7 +1137,26 @@ func (a *App) PanelBridgeCall(pluginID, method string, params map[string]any) (a
 	if !hasPanel {
 		return nil, fmt.Errorf("plugin %q has no active panel", pluginID)
 	}
+	method, spec, known := plugin.ResolveBridgeMethod(method)
+	if !known {
+		return nil, fmt.Errorf("panel bridge method %q is not allowed", method)
+	}
+	if spec.Status != plugin.ContractStable {
+		return nil, fmt.Errorf("panel bridge method %q is experimental and not available in bridgeApi %s", method, plugin.BridgeAPIVersion)
+	}
 	switch method {
+	case "hello":
+		if err := mgr.Broker().AllowRate(pluginID); err != nil {
+			return nil, err
+		}
+		eff := mgr.CurrentLocale()
+		return map[string]any{
+			"bridgeApi": plugin.BridgeAPIVersion,
+			"uiApi":     plugin.UIAPIVersion,
+			"features":  plugin.HostFeatures(),
+			"locale":    string(eff),
+			"dir":       i18n.DirOf(eff),
+		}, nil
 	case "i18n.getBundle":
 		if err := mgr.Broker().AllowRate(pluginID); err != nil {
 			return nil, err
@@ -1094,7 +1187,7 @@ func (a *App) PanelBridgeCall(pluginID, method string, params map[string]any) (a
 			})
 		}
 		return out, nil
-	case "notify":
+	case "ui.notify":
 		title, _ := params["title"].(string)
 		body, _ := params["body"].(string)
 		if err := mgr.Broker().Notify(pluginID, title, body); err != nil {

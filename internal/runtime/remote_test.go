@@ -307,3 +307,70 @@ func TestListRemoteFallsBackToWebOnRateLimit(t *testing.T) {
 		t.Fatalf("all fallback = %+v", all)
 	}
 }
+
+func TestListRemoteWebFailsClosedAndSortsTimezones(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/repos/o/r/releases", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "API rate limit exceeded", http.StatusForbidden)
+	})
+	mux.HandleFunc("/o/r/releases.atom", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <title>Runtime unverified1</title>
+    <updated>2026-11-30T10:00:00Z</updated>
+    <link rel="alternate" href="https://github.com/o/r/releases/tag/runtime-unverif"/>
+  </entry>
+  <entry>
+    <title>Runtime older-tz</title>
+    <updated>2026-11-29T12:00:00+08:00</updated>
+    <link rel="alternate" href="https://github.com/o/r/releases/tag/runtime-oldertz"/>
+  </entry>
+  <entry>
+    <title>Runtime newer-utc</title>
+    <updated>2026-11-29T08:00:00Z</updated>
+    <link rel="alternate" href="https://github.com/o/r/releases/tag/runtime-newerut"/>
+  </entry>
+</feed>`)
+	})
+	// Tag page for runtime-unverif fails: must fail closed (never exposed as stable).
+	mux.HandleFunc("/o/r/releases/tag/runtime-unverif", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "temporary error", http.StatusBadGateway)
+	})
+	mux.HandleFunc("/o/r/releases/tag/runtime-oldertz", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `<span class="Label Label--success">Latest</span>`)
+	})
+	mux.HandleFunc("/o/r/releases/tag/runtime-newerut", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `<span class="Label Label--success">Latest</span>`)
+	})
+	for _, commit := range []string{"unverif", "oldertz", "newerut"} {
+		c := commit
+		mux.HandleFunc("/o/r/releases/expanded_assets/runtime-"+c, func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprintf(w, `<a href="/o/r/releases/download/runtime-%s/reims-runtime-win-x64-%s.tar.zst">a</a>
+<a href="/o/r/releases/download/runtime-%s/reims-runtime-src-%s.tar.zst">b</a>
+<a href="/o/r/releases/download/runtime-%s/SHA256SUMS.txt">c</a>`, c, c, c, c, c)
+		})
+	}
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	src := Source{APIBase: srv.URL, WebBase: srv.URL, Repo: "o/r", Client: srv.Client()}
+	stable, err := src.ListRemote(context.Background(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stable) != 2 {
+		t.Fatalf("stable count = %d, want 2 (unverified tag must fail closed): %+v", len(stable), stable)
+	}
+	// 2026-11-29T08:00:00Z (08:00 UTC) is newer than 2026-11-29T12:00:00+08:00 (04:00 UTC).
+	if stable[0].Commit != "newerut" || stable[1].Commit != "oldertz" {
+		t.Fatalf("timezone sort order = [%s, %s], want [newerut, oldertz]", stable[0].Commit, stable[1].Commit)
+	}
+	all, err := src.ListRemote(context.Background(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 3 || all[0].Commit != "unverif" || all[0].Channel != ChannelAlpha {
+		t.Fatalf("alpha fallback = %+v", all)
+	}
+}

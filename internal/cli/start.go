@@ -11,19 +11,16 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
-	"github.com/Nwflower/reims-go/internal/driver/reims"
-	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
-	"github.com/Nwflower/reims-go/internal/plugin"
-	"github.com/Nwflower/reims-go/internal/plugin/builtin"
-	"github.com/Nwflower/reims-go/internal/vmstart"
+	"github.com/Nwflower/reims-go/internal/lifecycle"
 )
 
 // startHandoffTimeout bounds how long `vm start` waits for the window to
 // report back. Preparation can rebuild the OpenCore image before QEMU starts.
 const startHandoffTimeout = 5 * time.Minute
 
-// startVM checks the VM can start, then hands it to the desktop window: the
+// startVMWithDriver resolves the VM, then hands it to the desktop window: the
 // one already running, or a new one in the tray (`--background`). The window
 // runs the GUI's StartVM, so a VM started from the command line gets Guest
 // Tools and the Win10 cold-reboot watcher too; both need a process that stays
@@ -31,70 +28,87 @@ const startHandoffTimeout = 5 * time.Minute
 //
 // viaWindow is false when --data-root points elsewhere than the window's
 // data root could; the VM then starts here, without those two.
-func startVM(ctx context.Context, cfg *config.Config, prep *vmstart.Prep, name string, viaWindow bool) error {
-	rep := host.Inspect(cfg.DataRoot)
-	d, err := prep.Client.Show(ctx, name)
+func startVMWithDriver(ctx context.Context, cfg *config.Config, driverID, name string, viaWindow bool) error {
+	mgr, router, err := openCLIPluginManager(cfg, false)
 	if err != nil {
 		return err
 	}
-	if d.State == "running" {
-		// Preparation rewrites extra-args and the OpenCore image; never under a live VM.
-		return fmt.Errorf("%s", i18n.T(cfg.Locale, "vm.already_running", name))
-	}
-	if err := prep.CheckWHPX(rep); err != nil {
-		return err
-	}
-	if err := prep.CheckMemory(d.Memory, rep); err != nil {
+	defer mgr.Close()
+	svc := lifecycle.New(mgr.Registry(), router, nil)
+	_, vm, err := svc.Resolve(ctx, driverID, name)
+	if err != nil {
 		return err
 	}
 	if viaWindow && windowHandoffWorks {
-		return startInWindow(ctx, cfg, name)
+		return startInWindow(ctx, cfg, vm.DriverID, vm.Name)
 	}
-	d, release, err := vmstart.LockVM(ctx, prep.Client, name)
-	if err != nil {
-		return err
-	}
-	defer release()
-	if d.State == "running" {
-		return fmt.Errorf("%s", i18n.T(cfg.Locale, "vm.already_running", name))
-	}
-	if d.State == "stopped" && reims.HasSuspendState(d.Directory) {
-		return resumeLocked(ctx, cfg, prep, d, rep)
-	}
-
-	// Honour the core plugin's WHPX setting, as the window does.
-	st := plugin.ReadState(cfg.DataRoot)
-	prep.SkipWHPXFallback = !builtin.CoreSettingOnInState(st, builtin.SettingWHPXFallback)
-	prep.Prepare(ctx, name, rep, &d)
-	if err := prep.Client.StartWithCompat(ctx, name, os.Stdout, os.Stderr, func(msg string) {
-		fmt.Fprintln(os.Stderr, msg)
-	}); err != nil {
-		return err
-	}
-	vms, err := prep.Client.List(ctx)
-	if err != nil {
-		return nil
-	}
-	for _, vm := range vms {
-		if vm.Name == name && vm.State == "running" && vm.PID != nil && *vm.PID > 0 {
-			vmDir := vm.Dir
-			if vmDir == "" {
-				vmDir = d.Directory
-			}
-			if line, _ := vmstart.ApplyVMAffinity(cfg.Locale, rep, vmDir, cfg.AutoPinPCores, *vm.PID, d.CPUs, false); line != "" {
-				fmt.Fprintln(os.Stderr, line)
-			}
-		}
-	}
-	return nil
+	_, err = svc.Start(ctx, vm.Ref(), os.Stdout, os.Stderr)
+	return err
 }
 
-func startInWindow(ctx context.Context, cfg *config.Config, name string) error {
+func actionVM(ctx context.Context, cfg *config.Config, driverID, name, action string, params map[string]any) error {
+	mgr, router, err := openCLIPluginManager(cfg, false)
+	if err != nil {
+		return err
+	}
+	defer mgr.Close()
+	svc := lifecycle.New(mgr.Registry(), router, nil)
+	_, err = svc.InvokeAction(ctx, driver.VMRef{DriverID: driverID, Name: name}, action, params)
+	return err
+}
+
+func setVM(ctx context.Context, cfg *config.Config, driverID, name string, changes map[string]any) error {
+	mgr, router, err := openCLIPluginManager(cfg, false)
+	if err != nil {
+		return err
+	}
+	defer mgr.Close()
+	svc := lifecycle.New(mgr.Registry(), router, nil)
+	return svc.Set(ctx, driver.VMRef{DriverID: driverID, Name: name}, changes, os.Stdout, os.Stderr)
+}
+
+func deleteVM(ctx context.Context, cfg *config.Config, driverID, name string, keepFiles bool) error {
+	mgr, router, err := openCLIPluginManager(cfg, false)
+	if err != nil {
+		return err
+	}
+	defer mgr.Close()
+	svc := lifecycle.New(mgr.Registry(), router, nil)
+	return svc.Delete(ctx, driver.VMRef{DriverID: driverID, Name: name}, keepFiles, os.Stdout, os.Stderr)
+}
+
+func resizeVM(ctx context.Context, cfg *config.Config, driverID, name, newSize string) (driver.DiskResizeResult, error) {
+	mgr, router, err := openCLIPluginManager(cfg, false)
+	if err != nil { return driver.DiskResizeResult{}, err }
+	defer mgr.Close()
+	svc := lifecycle.New(mgr.Registry(), router, nil)
+	return svc.ResizeDisk(ctx, driver.VMRef{DriverID: driverID, Name: name}, newSize, os.Stdout, os.Stderr)
+}
+
+func compactVM(ctx context.Context, cfg *config.Config, driverID, name string) (driver.DiskCompactResult, error) {
+	mgr, router, err := openCLIPluginManager(cfg, false)
+	if err != nil { return driver.DiskCompactResult{}, err }
+	defer mgr.Close()
+	svc := lifecycle.New(mgr.Registry(), router, nil)
+	return svc.CompactDisk(ctx, driver.VMRef{DriverID: driverID, Name: name}, os.Stdout, os.Stderr)
+}
+
+func stopVM(ctx context.Context, cfg *config.Config, driverID, name string, force bool) error {
+	mgr, router, err := openCLIPluginManager(cfg, false)
+	if err != nil {
+		return err
+	}
+	defer mgr.Close()
+	svc := lifecycle.New(mgr.Registry(), router, nil)
+	return svc.Stop(ctx, driver.VMRef{DriverID: driverID, Name: name}, force, os.Stdout, os.Stderr)
+}
+
+func startInWindow(ctx context.Context, cfg *config.Config, driverID, name string) error {
 	if err := os.MkdirAll(cfg.TempDir(), 0o755); err != nil {
 		return err
 	}
 	result := filepath.Join(cfg.TempDir(), fmt.Sprintf("cli-start-%d.json", time.Now().UnixNano()))
-	w := WindowArgs{StartVM: name, StartResult: result}
+	w := WindowArgs{StartVM: name, StartDriver: driverID, StartResult: result}
 	if hwnd := findWindow(); hwnd != 0 {
 		fmt.Fprintln(os.Stderr, i18n.M(cfg.Locale, "cli.start.handing_to_window", i18n.Vars{"name": name}))
 		if err := sendToWindow(hwnd, w.Args(), 0); err != nil {

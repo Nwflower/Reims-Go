@@ -10,8 +10,8 @@ import (
 	"os/signal"
 
 	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/goldengate"
-	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
 type GoldenGateBackend struct {
@@ -30,15 +30,16 @@ func RegisterGoldenGateBackend(factory func(*config.Config, context.Context, fun
 }
 
 func cmdGoldenGate(cfg *config.Config, args []string, viaWindow bool) error {
+	if args[0] != "inspect-goldengate" && args[0] != "inspect-goldengate-ipsw" {
+		if err := requireCLIMacOSEnabled(cfg, cfg.Locale); err != nil {
+			return err
+		}
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	log := func(line string) { fmt.Fprintln(os.Stderr, line) }
 	backend := newGoldenGateBackend(cfg, ctx, log, func(name string) error {
-		prep, err := vmstart.New(*cfg, log)
-		if err != nil {
-			return err
-		}
-		return startVM(ctx, cfg, prep, name, viaWindow)
+		return startVMWithDriver(ctx, cfg, driver.BuiltinReimsMacOSDriverID, name, viaWindow)
 	})
 	return runGoldenGate(backend, args, os.Stdout)
 }
@@ -65,9 +66,9 @@ func runGoldenGate(backend GoldenGateBackend, args []string, stdout io.Writer) e
 		}
 		_, err = fmt.Fprintln(stdout, status)
 		return err
-	case "inspect-goldengate-ipsw":
+	case "inspect-goldengate", "inspect-goldengate-ipsw":
 		if len(args) != 2 || args[1] == "" {
-			return fmt.Errorf("usage: reims-go vm inspect-goldengate-ipsw <path>")
+			return fmt.Errorf("usage: reims-go vm %s <path>", args[0])
 		}
 		info, err := backend.Inspect(args[1])
 		if err != nil {

@@ -68,7 +68,7 @@ func TestRebootSocketPathFallback(t *testing.T) {
 
 func runMockQMPUnix(t *testing.T, eventJSON string) (bool, error) {
 	t.Helper()
-	sockPath := filepath.Join(t.TempDir(), "reims-go-reboot.sock")
+	const sockPath = "reims-go-reboot.sock"
 	ln, err := net.Listen("unix", sockPath)
 	if err != nil {
 		t.Fatal(err)
@@ -95,6 +95,9 @@ func runMockQMPUnix(t *testing.T, eventJSON string) (bool, error) {
 }
 
 func TestWatchForGuestReset(t *testing.T) {
+	// Unix socket addresses have a small byte limit. The isolated working
+	// directory lets the mock and watcher use the same short relative address.
+	t.Chdir(t.TempDir())
 	reset, err := runMockQMPUnix(t, `{"event":"SHUTDOWN","data":{"guest":true,"reason":"guest-reset"}}`)
 	if err != nil || !reset {
 		t.Fatalf("guest-reset: got reset=%v err=%v, want true nil", reset, err)

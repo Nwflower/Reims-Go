@@ -9,7 +9,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Nwflower/reims-go/internal/installer"
+	"github.com/Nwflower/reims-go/internal/macos/installer"
 )
 
 const vmNoteFileName = ".reims-go-note"

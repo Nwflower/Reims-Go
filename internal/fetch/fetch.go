@@ -15,8 +15,34 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/Nwflower/reims-go/internal/downloader"
 )
+
+var (
+	defaultDownloaderMu sync.RWMutex
+	defaultDownloaderFn func() downloader.Provider
+)
+
+// SetDefaultDownloader installs a provider lookup used by Resume to accelerate
+// release asset downloads via the active downloader plugin. Passing nil clears it.
+func SetDefaultDownloader(fn func() downloader.Provider) {
+	defaultDownloaderMu.Lock()
+	defaultDownloaderFn = fn
+	defaultDownloaderMu.Unlock()
+}
+
+func activeDownloader() downloader.Provider {
+	defaultDownloaderMu.RLock()
+	fn := defaultDownloaderFn
+	defaultDownloaderMu.RUnlock()
+	if fn == nil {
+		return nil
+	}
+	return fn()
+}
 
 // SumsAsset is the checksum file every Reims-Go release carries.
 const SumsAsset = "SHA256SUMS.txt"
@@ -92,6 +118,33 @@ func Resume(ctx context.Context, client *http.Client, url, final string, size in
 		return final, nil
 	}
 	part := final + ".part"
+
+	// Try the active downloader plugin first (fail-open to single-stream below).
+	if prov := activeDownloader(); prov != nil {
+		err := prov.Download(ctx, downloader.Request{
+			URL:            url,
+			DestPath:       part,
+			ExpectedSize:   size,
+			ExpectedSHA256: want,
+			Resume:         true,
+		}, func(p downloader.Progress) {
+			onProgress(p.Done, p.Total)
+		})
+		if err == nil {
+			if got, herr := FileSHA256(part); herr == nil && strings.EqualFold(got, want) {
+				if rerr := os.Rename(part, final); rerr != nil {
+					return "", rerr
+				}
+				return final, nil
+			}
+		}
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		// Clean up any partial multi-range file before single-stream fallback so
+		// sequential append doesn't concatenate onto sparse holes.
+		_ = os.Remove(part)
+	}
 
 	for attempt := 0; ; attempt++ {
 		var have int64

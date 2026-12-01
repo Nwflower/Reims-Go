@@ -114,7 +114,7 @@ func (s *SidecarSupervisor) EnsureStarted(ctx context.Context) error {
 	inst, caps, err := s.spawnInstance(ctx)
 	if err != nil {
 		// Count start/handshake failures toward circuit breaker so broken sidecars
-		// don't spin infinitely on every hook call (M10).
+		// don't spin infinitely on every hook call.
 		s.mu.Lock()
 		if !s.stopped {
 			s.crashCount++
@@ -208,7 +208,7 @@ func (s *SidecarSupervisor) spawnInstance(ctx context.Context) (*sidecarInstance
 	}
 
 	// Collect stderr into rotated plugin audit log using bufio.Reader so lines
-	// >64 KiB are truncated and drained instead of wedging the pipe (M10, §8).
+	// >64 KiB are truncated and drained instead of wedging the pipe.
 	go func() {
 		const maxLineBytes = 8 * 1024
 		br := bufio.NewReaderSize(stderr, 16*1024)
@@ -265,6 +265,9 @@ func (s *SidecarSupervisor) spawnInstance(ctx context.Context) (*sidecarInstance
 	initParams := map[string]any{
 		"pluginId":  s.opts.PluginID,
 		"pluginApi": PluginAPIVersion,
+		"uiApi":     UIAPIVersion,
+		"bridgeApi": BridgeAPIVersion,
+		"features":  HostFeatures(),
 		"dataDir":   s.opts.DataDir,
 	}
 	if s.opts.LocaleProvider != nil {

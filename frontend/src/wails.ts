@@ -4,7 +4,7 @@
 //
 // At module boot we privately capture `window.go.app.App` and `window.runtime`
 // so `hideWailsGlobals()` can remove them from `window` before running any
-// Tier-3 interactive theme script without breaking the app's own calls (§5.1, B6).
+// Tier-3 interactive theme script without breaking the app's own calls.
 import * as Go from '../wailsjs/go/app/App'
 import {
   EventsEmit as RawEventsEmit,
@@ -18,7 +18,7 @@ import type {
   ActiveThemePayload, AppState, CachedInstaller, DataRootChoice, DriverSummary,
   GoldenGateBuildOptions, GoldenGateBuildResult, GoldenGateImportOptions, GoldenGateIPSWInfo, GoldenGateStatus,
   LogEntry, MarketBrowseResult, PluginInfo, PluginUIContributions, RemoteRuntime,
-  RuntimeKindSpec, ScanReport, Task, VMAffinityStatus, VMAffinityUpdate,
+  RuntimeKindSpec, ScanReport, Task, VMAffinityStatus, VMAffinityUpdate, VMKeymapStatus, VMKeymapUpdate,
 } from './types'
 
 type AnyFn = (...args: never[]) => unknown
@@ -43,7 +43,7 @@ for (const key of Object.keys(Go) as Array<keyof typeof Go>) {
 
 /**
  * Hides Wails binding globals (`window.go` and unsafe `window.runtime` methods)
- * before mounting an interactive theme script (§5.1, B6). Only `ResolveFilePaths`
+ * before mounting an interactive theme script. Only `ResolveFilePaths`
  * (required internally by Wails's native drag-and-drop bridge) is retained on a
  * frozen runtime stub.
  */
@@ -58,8 +58,9 @@ export function hideWailsGlobals(): void {
       configurable: false,
       enumerable: false,
     })
-  } catch {
+  } catch (e) {
     // non-configurable in some test environments
+    console.warn('[wails] hide window.go failed:', e)
   }
   try {
     const minimalRuntime = typeof capturedRuntime.ResolveFilePaths === 'function'
@@ -72,8 +73,9 @@ export function hideWailsGlobals(): void {
       configurable: false,
       enumerable: false,
     })
-  } catch {
+  } catch (e) {
     // ignore if non-configurable
+    console.warn('[wails] hide window.runtime failed:', e)
   }
 }
 
@@ -126,8 +128,8 @@ function eventsOn<T>(eventName: string, cb: (data: T) => void): () => void {
   return () => {
     try {
       off()
-    } catch {
-      // ignore
+    } catch (e) {
+      console.warn('[wails] unsubscribe event failed:', eventName, e)
     }
   }
 }
@@ -139,8 +141,9 @@ function eventsEmit(eventName: string, ...args: unknown[]): void {
       return
     }
     ;(RawEventsEmit as (name: string, ...data: unknown[]) => void)(eventName, ...args)
-  } catch {
-    // ignore if Wails runtime is unavailable (e.g. standalone preview)
+  } catch (e) {
+    // Wails runtime may be unavailable (e.g. standalone preview)
+    console.warn('[wails] emit event failed:', eventName, e)
   }
 }
 
@@ -150,6 +153,10 @@ export const api = {
   GetTasks: boundGo.GetTasks as () => Promise<Task[]>,
   GetVMAffinity: boundGo.GetVMAffinity as (name: string) => Promise<VMAffinityStatus>,
   SetVMAffinity: boundGo.SetVMAffinity as (name: string, req: VMAffinityUpdate) => Promise<VMAffinityStatus>,
+  GetVMAffinityWithDriver: boundGo.GetVMAffinityWithDriver as (driverID: string, name: string) => Promise<VMAffinityStatus>,
+  SetVMAffinityWithDriver: boundGo.SetVMAffinityWithDriver as (driverID: string, name: string, req: VMAffinityUpdate) => Promise<VMAffinityStatus>,
+  GetVMKeymap: boundGo.GetVMKeymap as (name: string) => Promise<VMKeymapStatus>,
+  SetVMKeymap: boundGo.SetVMKeymap as (name: string, req: VMKeymapUpdate) => Promise<VMKeymapStatus>,
   ListInstallers: boundGo.ListInstallers as () => Promise<CachedInstaller[] | null>,
   ListRemoteRuntimes: boundGo.ListRemoteRuntimes as () => Promise<RemoteRuntime[] | null>,
   SuggestDataRoots: boundGo.SuggestDataRoots as () => Promise<DataRootChoice[] | null>,

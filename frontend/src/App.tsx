@@ -1265,6 +1265,7 @@ export const App: React.FC = () => {
                   onCancelUpdate={() => { if (updateTask) cancelTask(updateTask.id) }}
                   onInstallUpdate={installUpdate}
                   onCopy={copy}
+                  onToast={(title) => toasts.push({ kind: 'ok', title })}
                   onError={fail}
                 />
               ) : (

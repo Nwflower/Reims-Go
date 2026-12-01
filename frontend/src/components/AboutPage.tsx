@@ -33,13 +33,14 @@ interface Props {
   onCancelUpdate: () => void
   onInstallUpdate: () => void
   onCopy?: (text: string) => void
+  onToast: (title: string) => void
   onError: (title: string, e: unknown) => void
 }
 
 /** About page: version and updates, project links and community channels. */
 export const AboutPage: React.FC<Props> = ({
   locale, appVersion, appUpdateChannel, onAppUpdateChannel, appUpdate, onAppUpdate, updatePhase, updateTask, installing,
-  onDownloadUpdate, onCancelUpdate, onInstallUpdate, onCopy, onError,
+  onDownloadUpdate, onCancelUpdate, onInstallUpdate, onCopy, onToast, onError,
 }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
@@ -85,7 +86,9 @@ export const AboutPage: React.FC<Props> = ({
     setCheckingUpdate(true)
     setUpdateErr('')
     try {
-      onAppUpdate(await api.CheckAppUpdate(force))
+      const info = await api.CheckAppUpdate(force)
+      onAppUpdate(info)
+      if (force && !info.has_update) onToast(tr('appUpToDate'))
     } catch (e) {
       setUpdateErr(String(e).replace(/^Error:\s*/, ''))
     } finally {
@@ -197,7 +200,7 @@ export const AboutPage: React.FC<Props> = ({
             <div className="row-main">
               <div className="row-title">
                 {tr('appVersionTitle')} <span className="mono">{version}</span>
-                {appUpdate && !appUpdate.has_update && (
+                {appUpdate && !appUpdate.has_update && !checkingUpdate && !updateErr && (
                   <span className="badge rg-p-badge badge-ok">{tr('appUpToDate')}</span>
                 )}
               </div>

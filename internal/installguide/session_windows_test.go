@@ -2,6 +2,7 @@ package installguide
 
 import (
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -146,5 +147,19 @@ func TestGuideKeepsMediaAndVMProgressSeparate(t *testing.T) {
 	g.Resume(dir, "recovery.img", true)
 	if g.initial != boot {
 		t.Fatal("clone inherited source disk preparation")
+	}
+}
+
+func TestGuideResumesWithExpandedInstallerPath(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("USERPROFILE", home)
+	dir := t.TempDir()
+	g := Guide{Name: "macos-15", Kind: Offline, PID: 33}
+	g.Resume(dir, `~\macOS-15-offline-installer.img`, true)
+	if err := g.save(command, 0); err != nil {
+		t.Fatal(err)
+	}
+	if !g.Resume(dir, filepath.Join(home, "macOS-15-offline-installer.img"), true) || g.initial != command {
+		t.Fatalf("guide resumed at %s, want %s", g.initial, command)
 	}
 }

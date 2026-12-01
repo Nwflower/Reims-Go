@@ -2,6 +2,7 @@ package guesttools
 
 import (
 	"bytes"
+	_ "embed"
 	"fmt"
 	"io"
 	"os"
@@ -15,8 +16,11 @@ const (
 	InstallCommand  = "sh /Volumes/REIMSTOOLS/Install-Reims-Tools.command"
 )
 
+//go:embed file_sync.sh
+var guestFileSync string
+
 // BuildToolsDiskImage creates a small read-only HFS+ disk image ("REIMSTOOLS")
-// containing the per-VM Bearer token config, Guest Tools 4 POSIX agent script
+// containing the per-VM Bearer token config, Guest Tools POSIX agent script
 // (text + PNG image clipboard with long-poll, WebDAV live mount with fallback
 // sync, and caffeinate prevent-sleep daemon), plus install/uninstall/pmset scripts.
 func BuildToolsDiskImage(outPath string, cfg VMConfig) error {
@@ -65,7 +69,7 @@ func BuildToolsDiskImage(outPath string, cfg VMConfig) error {
 	return installer.BuildHFSPlusDiskImage(outPath, ToolsVolumeName, files)
 }
 
-// GuestAgentScript returns the Guest Tools 4 stock-macOS POSIX shell daemon
+// GuestAgentScript returns the Guest Tools stock-macOS POSIX shell daemon
 // (no Xcode or Python required):
 //   - Two-way UTF-8 text + PNG screenshot clipboard with server long-polling
 //   - Zero-duplication WebDAV shared folder mount (~/Desktop/ReimsShare) with automatic sync fallback
@@ -73,7 +77,7 @@ func BuildToolsDiskImage(outPath string, cfg VMConfig) error {
 //   - Live host-controlled prevent-sleep guard via `caffeinate -dims` (no sudo required)
 func GuestAgentScript() []byte {
 	return []byte(`#!/bin/sh
-# Reims Guest Tools 4: clipboard, WebDAV share, read-only Windows drives, prevent-sleep.
+# Reims Guest Tools: clipboard, WebDAV share, read-only Windows drives, prevent-sleep.
 set -u
 
 # Force UTF-8 for macOS pbpaste/pbcopy under launchd (otherwise Simplified
@@ -194,64 +198,67 @@ ensure_webdav_mount() {
 }
 
 sleep_active="false"
+drive_mount_failures=""
+previous_desired_drives=""
 
-is_drive_mounted() {
-    mount 2>/dev/null | grep -F "on $1 (" >/dev/null 2>&1
-}
+` + guestDriveCleanup + `
 
-update_drive_link() {
-    letter="$1"
-    mount_point="$DRIVE_MOUNT_ROOT/$letter"
-    link="$HOME/Desktop/Windows $letter"
-    if [ -L "$link" ]; then
-        [ "$(readlink "$link" 2>/dev/null || true)" = "$mount_point" ] && return 0
-        rm -f "$link" 2>/dev/null || true
-    elif [ -e "$link" ]; then
-        return 0
+mount_drive_readonly() (
+    drive="$1"
+    target="$2"
+    if [ -L "$target" ]; then
+        printf 'Mount point is a symbolic link: %s\n' "$target" >&2
+        return 1
     fi
-    ln -s "$mount_point" "$link" 2>/dev/null || true
-}
+    mkdir -p "$target" || return 1
+    token_length=${#REIMS_TOKEN}
+    if [ "$token_length" -eq 0 ] || [ "$token_length" -gt 255 ]; then
+        printf 'Invalid WebDAV credential length\n' >&2
+        return 1
+    fi
+    dav_url="${REIMS_HOST_URL%/}/dav/$(urlencode "$REIMS_VM")/drives/$drive/"
 
-remove_drive_link() {
-    letter="$1"
-    mount_point="$DRIVE_MOUNT_ROOT/$letter"
-    link="$HOME/Desktop/Windows $letter"
-    if [ -L "$link" ] && [ "$(readlink "$link" 2>/dev/null || true)" = "$mount_point" ]; then
-        rm -f "$link" 2>/dev/null || true
-    fi
-}
-
-unmount_drive() {
-    letter="$1"
-    mount_point="$DRIVE_MOUNT_ROOT/$letter"
-    if is_drive_mounted "$mount_point"; then
-        umount "$mount_point" >/dev/null 2>&1 || true
-    fi
-    remove_drive_link "$letter"
-    if ! is_drive_mounted "$mount_point"; then
-        rmdir "$mount_point" 2>/dev/null || true
-    fi
-}
+    # Use the credential descriptor accepted by Apple's WebDAV NetFS helper.
+    # Each field has a 32-bit big-endian length: user, password, proxy
+    # user, proxy password, then TLS properties. The descriptor must be seekable.
+    auth_file=$(mktemp "$TMP_DIR/drive-auth.XXXXXX") || return 1
+    trap 'rm -f "$auth_file"' EXIT
+    {
+        rm -f "$auth_file" || return 1
+        printf '\000\000\000\005reims' >&3 || return 1
+        printf '\000\000\000%b%s' "\\0$(printf '%03o' "$token_length")" "$REIMS_TOKEN" >&3 || return 1
+        printf '\000\000\000\000\000\000\000\000\000\000\000\000' >&3 || return 1
+        exec mount_webdav -a 3 -S -o rdonly -v "Windows $drive" "$dav_url" "$target"
+    } 3<>"$auth_file"
+)
 
 mount_drive() {
     letter="$1"
     mount_point="$DRIVE_MOUNT_ROOT/$letter"
-    if is_drive_mounted "$mount_point"; then
-        update_drive_link "$letter"
-        return 0
-    fi
-    command -v mount_webdav >/dev/null 2>&1 || return 0
-    host_addr=${REIMS_HOST_URL#http://}
-    host_addr=${host_addr#https://}
-    host_addr=${host_addr%/}
-    dav_url="http://reims:${REIMS_TOKEN}@${host_addr}/dav/${REIMS_VM}/drives/${letter}/"
-    mkdir -p "$mount_point"
-    # Prefer a client read-only mount where supported; the host remains the authority.
-    if mount_webdav -o ro -v "Windows $letter" "$dav_url" "$mount_point" >/dev/null 2>&1 || \
-       mount_webdav -o ro "$dav_url" "$mount_point" >/dev/null 2>&1 || \
-       mount_webdav -v "Windows $letter" "$dav_url" "$mount_point" >/dev/null 2>&1 || \
-       mount_webdav "$dav_url" "$mount_point" >/dev/null 2>&1; then
-        update_drive_link "$letter"
+    case "$(drive_mount_type "$mount_point")" in
+        webdav) ;;
+        "")
+            mount_output=$(mount_drive_readonly "$letter" "$mount_point" 2>&1) || {
+                mount_status=$?
+                case "$drive_mount_failures" in
+                    *"$letter"*) ;;
+                    *)
+                        printf 'Windows drive %s: mount failed (exit %s)\n' "$letter" "$mount_status" >&2
+                        [ -z "$mount_output" ] || printf '%s\n' "$mount_output" >&2
+                        drive_mount_failures="$drive_mount_failures$letter"
+                        ;;
+                esac
+                return 0
+            }
+            ;;
+        *) return 0 ;;
+    esac
+    case "$drive_mount_failures" in
+        *"$letter"*) drive_mount_failures=$(printf '%s' "$drive_mount_failures" | tr -d "$letter") ;;
+    esac
+    link="$HOME/Desktop/Windows $letter"
+    if [ ! -L "$link" ] && [ ! -e "$link" ]; then
+        ln -s "$mount_point" "$link" 2>/dev/null || true
     fi
 }
 
@@ -260,14 +267,11 @@ sync_drive_mounts() {
     desired=$(printf '%s\n' "$cfg_json" | \
         sed -n 's/.*"shared_drives"[[:space:]]*:[[:space:]]*\[\([^]]*\)\].*/\1/p' | \
         tr ',' '\n' | sed -n 's/^[[:space:]]*"\([A-Z]\)"[[:space:]]*$/\1/p' | tr '\n' ' ')
-    for mount_point in "$DRIVE_MOUNT_ROOT"/*; do
-        [ -d "$mount_point" ] || continue
-        letter=${mount_point##*/}
-        case " $desired " in
-            *" $letter "*) ;;
-            *) unmount_drive "$letter" ;;
-        esac
-    done
+    if [ "$desired" != "$previous_desired_drives" ]; then
+        previous_desired_drives="$desired"
+        drive_mount_failures=""
+    fi
+    unmount_unused_drives "$desired"
     for letter in $desired; do
         mount_drive "$letter"
     done
@@ -309,57 +313,79 @@ report_status() {
     curl -fsS -m 3 -X POST \
         -H "Authorization: Bearer $REIMS_TOKEN" \
         -H "Content-Type: application/json" \
-        -d "{\"mount_mode\":\"$mount_mode\",\"sleep_active\":$sleep_active,\"agent_version\":5}" \
+        -d "{\"mount_mode\":\"$mount_mode\",\"sleep_active\":$sleep_active,\"agent_version\":7}" \
         "$REIMS_HOST_URL/v1/status" >/dev/null 2>&1 || true
 }
 
 read_local_clipboard() {
     out_file="$1"
-    # Fast path: inspect macOS clipboard types via osascript to detect screenshots/images.
     cinfo=$(osascript -e 'clipboard info' 2>/dev/null || true)
-    has_text=0
     case "$cinfo" in
-        *utf8*|*"Unicode text"*|*string*) has_text=1 ;;
+        *utf8*|*"Unicode text"*|*string*)
+            if pbpaste >"$out_file" 2>/dev/null && [ -s "$out_file" ]; then
+                echo "text"
+                return 0
+            fi
+            ;;
     esac
-    if [ "$has_text" -eq 0 ]; then
-        case "$cinfo" in
-            *PNGf*)
-                rm -f "$out_file"
-                if osascript -e "set fp to open for access POSIX file \"$out_file\" with write permission" \
-                             -e "set eof fp to 0" \
-                             -e "write (the clipboard as «class PNGf») to fp" \
-                             -e "close access fp" >/dev/null 2>&1 && [ -s "$out_file" ]; then
-                    echo "png"
-                    return 0
-                fi
-                ;;
-            *TIFF*)
-                tiff_tmp="$TMP_DIR/clip_in.tiff"
-                rm -f "$tiff_tmp" "$out_file"
-                if osascript -e "set fp to open for access POSIX file \"$tiff_tmp\" with write permission" \
-                             -e "set eof fp to 0" \
-                             -e "write (the clipboard as TIFF picture) to fp" \
-                             -e "close access fp" >/dev/null 2>&1 && [ -s "$tiff_tmp" ]; then
-                    if sips -s format png "$tiff_tmp" --out "$out_file" >/dev/null 2>&1 && [ -s "$out_file" ]; then
-                        rm -f "$tiff_tmp"
-                        echo "png"
-                        return 0
-                    fi
-                fi
+    case "$cinfo" in
+        *PNGf*)
+            rm -f "$out_file"
+            if osascript -e "set fp to open for access POSIX file \"$out_file\" with write permission" \
+                         -e "set eof fp to 0" \
+                         -e "write (the clipboard as «class PNGf») to fp" \
+                         -e "close access fp" >/dev/null 2>&1 && [ -s "$out_file" ]; then
+                echo "png"
+                return 0
+            fi
+            ;;
+    esac
+    case "$cinfo" in
+        *TIFF*)
+            tiff_tmp="$TMP_DIR/clip_in.tiff"
+            rm -f "$tiff_tmp" "$out_file"
+            if osascript -e "set fp to open for access POSIX file \"$tiff_tmp\" with write permission" \
+                         -e "set eof fp to 0" \
+                         -e "write (the clipboard as TIFF picture) to fp" \
+                         -e "close access fp" >/dev/null 2>&1 && [ -s "$tiff_tmp" ] &&
+               sips -s format png "$tiff_tmp" --out "$out_file" >/dev/null 2>&1 && [ -s "$out_file" ]; then
                 rm -f "$tiff_tmp"
-                ;;
-        esac
-    fi
-    pbpaste >"$out_file" 2>/dev/null || : >"$out_file"
-    echo "text"
+                echo "png"
+                return 0
+            fi
+            rm -f "$tiff_tmp"
+            ;;
+    esac
+    case "$cinfo" in
+        *PNGf*|*TIFF*)
+            echo "empty"
+            ;;
+        *)
+            pbpaste >"$out_file" 2>/dev/null || : >"$out_file"
+            echo "text"
+            ;;
+    esac
 }
 
 write_local_png() {
-    in_file="$1"
-    osascript -e "set the clipboard to (read (POSIX file \"$in_file\") as «class PNGf»)" >/dev/null 2>&1 || true
+    osascript -e "set the clipboard to (read (POSIX file \"$1\") as «class PNGf»)" >/dev/null 2>&1
 }
 
-last_clip_hash=""
+local_clip_hash() {
+    case "$1" in
+        png) hash_png_file "$2" ;;
+        text) hash_file "$2" ;;
+        empty) echo "empty" ;;
+    esac
+}
+
+clip_header() {
+    awk -v name="$1:" 'tolower($1)==name {gsub(/\r/,"",$2); print $2; exit}' "$hdr_out"
+}
+
+last_local_hash=""
+last_server_hash=""
+last_server_seq=""
 clip_enabled="1"
 tick=0
 TAB=$(printf '\t')
@@ -375,108 +401,94 @@ sync_clipboard() {
     hdr_out="$TMP_DIR/clip_hdr"
 
     local_kind=$(read_local_clipboard "$clip_in")
-    if [ "$local_kind" = "png" ]; then
-        cur_hash=$(hash_png_file "$clip_in")
-    else
-        cur_hash=$(hash_file "$clip_in")
-    fi
+    cur_hash=$(local_clip_hash "$local_kind" "$clip_in")
+    post_conflict=0
 
-    if [ -n "$last_clip_hash" ] && [ "$cur_hash" != "$last_clip_hash" ]; then
+    if [ "$local_kind" != "empty" ] && [ -n "$last_local_hash" ] && [ "$cur_hash" != "$last_local_hash" ]; then
         ct="text/plain; charset=utf-8"
         [ "$local_kind" = "png" ] && ct="image/png"
-        if curl -fsS -m 5 -X POST \
-            -H "Authorization: Bearer $REIMS_TOKEN" \
-            -H "Content-Type: $ct" \
-            --data-binary "@$clip_in" \
-            "$REIMS_HOST_URL/v1/clipboard" >/dev/null 2>&1; then
-            last_clip_hash="$cur_hash"
+        set --
+        if [ -n "$last_server_seq" ]; then
+            set -- -H "X-Clip-Base-Seq: $last_server_seq"
         fi
-        return 0
+        code=$(curl -sS -m 5 -X POST -D "$hdr_out" -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer $REIMS_TOKEN" \
+            -H "Content-Type: $ct" ${1+"$@"} \
+            --data-binary "@$clip_in" \
+            "$REIMS_HOST_URL/v1/clipboard" 2>/dev/null) || code=000
+        case "$code" in
+            200)
+                last_local_hash="$cur_hash"
+                last_server_hash=$(clip_header x-clip-hash)
+                last_server_seq=$(clip_header x-clip-seq)
+                return 0
+                ;;
+            204|413)
+                last_local_hash="$cur_hash"
+                ;;
+            409)
+                post_conflict=1
+                ;;
+        esac
     fi
 
     # Long-poll up to 2s: host changes return immediately (~150ms), idle stays quiet.
     code=$(curl -sS -m 5 -D "$hdr_out" -o "$clip_out" -w '%{http_code}' \
         -H "Authorization: Bearer $REIMS_TOKEN" \
-        "$REIMS_HOST_URL/v1/clipboard?since=$last_clip_hash&wait=2&accept=image" 2>/dev/null || echo "000")
-    if [ "$code" = "200" ]; then
-        new_hash=$(awk 'tolower($1)=="x-clip-hash:" {gsub(/\r/,"",$2); print $2; exit}' "$hdr_out")
-        new_kind=$(awk 'tolower($1)=="x-clip-kind:" {gsub(/\r/,"",$2); print tolower($2); exit}' "$hdr_out")
-        if [ -n "$new_hash" ] && [ "$new_hash" != "$cur_hash" ]; then
-            if [ "$new_kind" = "png" ]; then
-                write_local_png "$clip_out"
-            else
-                pbcopy <"$clip_out" 2>/dev/null || true
+        "$REIMS_HOST_URL/v1/clipboard?since=$last_server_hash&wait=2&accept=image" 2>/dev/null) || code=000
+    case "$code" in
+        200)
+            new_hash=$(clip_header x-clip-hash)
+            [ -n "$new_hash" ] || return 0
+            new_kind=$(clip_header x-clip-kind)
+            new_seq=$(clip_header x-clip-seq)
+            post_get_kind=$(read_local_clipboard "$clip_in")
+            post_get_hash=$(local_clip_hash "$post_get_kind" "$clip_in")
+            if [ "$post_get_hash" != "$cur_hash" ]; then
+                last_server_seq="$new_seq"
+                return 0
             fi
-            last_clip_hash="$new_hash"
-        elif [ -n "$new_hash" ]; then
-            last_clip_hash="$new_hash"
-        fi
-    elif [ "$code" = "503" ]; then
-        # Feature disabled on host: back off instead of busy-looping osascript + curl (M11).
-        sleep 5
-    elif [ "$code" = "304" ] && [ -z "$last_clip_hash" ]; then
-        last_clip_hash="$cur_hash"
-    elif [ "$code" = "000" ]; then
-        sleep 2
-    fi
+            if [ "$new_hash" != "$cur_hash" ]; then
+                if [ "$new_kind" = "png" ]; then
+                    write_local_png "$clip_out" || return 0
+                else
+                    pbcopy <"$clip_out" 2>/dev/null || return 0
+                fi
+                post_get_kind=$(read_local_clipboard "$clip_in")
+                post_get_hash=$(local_clip_hash "$post_get_kind" "$clip_in")
+            fi
+            last_local_hash="$post_get_hash"
+            last_server_hash="$new_hash"
+            last_server_seq="$new_seq"
+            ;;
+        204|304)
+            if [ -z "$last_local_hash" ]; then
+                last_local_hash="$cur_hash"
+            fi
+            if [ "$code" = 204 ]; then
+                last_server_seq=""
+            else
+                new_seq=$(clip_header x-clip-seq)
+                if [ -n "$new_seq" ]; then
+                    last_server_seq="$new_seq"
+                fi
+                new_hash=$(clip_header x-clip-hash)
+                if [ "$post_conflict" = 1 ] && [ -z "$new_hash" ]; then
+                    last_local_hash="$cur_hash"
+                fi
+            fi
+            ;;
+        503)
+            # Feature disabled on host: back off instead of busy-looping osascript + curl (M11).
+            sleep 5
+            ;;
+        000)
+            sleep 2
+            ;;
+    esac
 }
 
-sync_files() {
-    [ "$mount_mode" = "webdav" ] && return 0
-    [ -n "$REIMS_HOST_URL" ] && [ -n "$REIMS_TOKEN" ] || return 0
-    remote_list="$TMP_DIR/remote_files.tsv"
-    if ! curl -fsS -m 5 \
-        -H "Authorization: Bearer $REIMS_TOKEN" \
-        "$REIMS_HOST_URL/v1/files" -o "$remote_list" 2>/dev/null; then
-        return 0
-    fi
-
-    # 1. Host -> Guest (download new or strictly newer files)
-    while IFS="$TAB" read -r rmtime rsize rrel; do
-        [ -n "$rrel" ] || continue
-        local_path="$SHARE_SYNC/$rrel"
-        need_dl=0
-        if [ ! -f "$local_path" ]; then
-            need_dl=1
-        else
-            lmtime=$(stat -f '%m' "$local_path" 2>/dev/null || echo 0)
-            if [ "$rmtime" -gt $((lmtime + 2)) ]; then
-                need_dl=1
-            fi
-        fi
-        if [ "$need_dl" -eq 1 ]; then
-            mkdir -p "$(dirname "$local_path")"
-            enc=$(urlencode "$rrel")
-            dl_tmp="$TMP_DIR/dl.part"
-            if curl -fsS -m 60 \
-                -H "Authorization: Bearer $REIMS_TOKEN" \
-                "$REIMS_HOST_URL/v1/file?path=$enc" -o "$dl_tmp" 2>/dev/null; then
-                mv -f "$dl_tmp" "$local_path"
-                touch -d "@$rmtime" "$local_path" 2>/dev/null || true
-            else
-                rm -f "$dl_tmp"
-            fi
-        fi
-    done <"$remote_list"
-
-    # 2. Guest -> Host (upload new or strictly newer files)
-    find "$SHARE_SYNC" -type f ! -name '.*' ! -path '*/.*' 2>/dev/null | while IFS= read -r fpath; do
-        rel=${fpath#"$SHARE_SYNC/"}
-        [ -n "$rel" ] || continue
-        lmtime=$(stat -f '%m' "$fpath" 2>/dev/null || echo 0)
-        lsize=$(stat -f '%z' "$fpath" 2>/dev/null || echo 0)
-        [ "$lsize" -le 268435456 ] || continue
-        rmtime=$(awk -F '\t' -v p="$rel" '$3==p {print $1; exit}' "$remote_list")
-        [ -n "$rmtime" ] || rmtime=0
-        if [ "$lmtime" -gt $((rmtime + 2)) ]; then
-            enc=$(urlencode "$rel")
-            curl -fsS -m 60 -X PUT \
-                -H "Authorization: Bearer $REIMS_TOKEN" \
-                --data-binary "@$fpath" \
-                "$REIMS_HOST_URL/v1/file?path=$enc&mtime=$lmtime" >/dev/null 2>&1 || true
-        fi
-    done
-}
+` + guestFileSync + `
 
 text_input_loop() {
     hdr="$TMP_DIR/txt_hdr"
@@ -605,12 +617,12 @@ launchctl bootstrap "gui/$uid" "$PLIST" 2>/dev/null || launchctl load -w "$PLIST
 # Verify host bridge connectivity immediately.
 . "$APP_DIR/config"
 if curl -fsS -m 5 -H "Authorization: Bearer $REIMS_TOKEN" "$REIMS_HOST_URL/v1/ping" >/dev/null 2>&1; then
-    echo "Reims Guest Tools 4 installed and connected!"
+    echo "Reims Guest Tools installed and connected!"
     echo "Clipboard: UTF-8 text + PNG screenshots (two-way)"
     echo "Shared folder: ~/Desktop/ReimsShare (WebDAV live mount, auto-fallback to sync)"
     echo "Prevent-sleep: controlled live from Reims-Go host UI"
 else
-    echo "Reims Guest Tools 4 installed (waiting for Windows host bridge at $REIMS_HOST_URL)..."
+    echo "Reims Guest Tools installed (waiting for Windows host bridge at $REIMS_HOST_URL)..."
 fi
 `)
 }
@@ -626,18 +638,45 @@ DRIVE_MOUNT_ROOT="$HOME/ReimsWindowsDrives"
 uid=$(id -u)
 launchctl bootout "gui/$uid" "$PLIST" 2>/dev/null || launchctl unload "$PLIST" 2>/dev/null || true
 umount "$SHARE_MOUNT" 2>/dev/null || true
-for mount_point in "$DRIVE_MOUNT_ROOT"/*; do
-    [ -d "$mount_point" ] || continue
-    letter=${mount_point##*/}
-    umount "$mount_point" 2>/dev/null || true
-    link="$HOME/Desktop/Windows $letter"
-    [ -L "$link" ] && rm -f "$link" 2>/dev/null || true
-done
+` + guestDriveCleanup + `
+unmount_unused_drives ""
 rm -f "$PLIST"
 rm -rf "$APP_DIR"
 echo "Reims Guest Tools uninstalled. Your ~/ReimsShare files were kept."
 `)
 }
+
+const guestDriveCleanup = `
+drive_mount_type() {
+    [ ! -L "$1" ] || return 0
+    mount 2>/dev/null | awk -v target=" on $1 (" '
+        pos = index($0, target) {
+            split(substr($0, pos + length(target)), options, /[,)]/)
+            print options[1]
+            exit
+        }
+    '
+}
+
+unmount_unused_drives() {
+    for drive_path in "$DRIVE_MOUNT_ROOT"/*; do
+        [ -d "$drive_path" ] && [ ! -L "$drive_path" ] || continue
+        drive_letter=${drive_path##*/}
+        case "$drive_letter" in [A-Z]) ;; *) continue ;; esac
+        case " $1 " in *" $drive_letter "*) continue ;; esac
+        case "$(drive_mount_type "$drive_path")" in
+            webdav) umount "$drive_path" >/dev/null 2>&1 || continue ;;
+            "") ;;
+            *) continue ;;
+        esac
+        drive_link="$HOME/Desktop/Windows $drive_letter"
+        if [ -L "$drive_link" ] && [ "$(readlink "$drive_link")" = "$drive_path" ]; then
+            rm -f "$drive_link" 2>/dev/null || true
+        fi
+        rmdir "$drive_path" 2>/dev/null || true
+    done
+}
+`
 
 // GuestPmsetScript offers an optional system-wide pmset configuration command
 // for users who want persistent no-sleep settings even before login.

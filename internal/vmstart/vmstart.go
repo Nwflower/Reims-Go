@@ -147,6 +147,11 @@ func waitForCommitMemory(
 // language preset and the WHPX nested-virtualization fallback. cur is updated
 // to match what was written through `reims-ctl set`.
 func (p *Prep) Prepare(ctx context.Context, name string, rep host.Report, cur *reims.VMDetail) {
+	if stripped := reims.StripIncomingDeferArgs(cur.ExtraArgs); stripped != cur.ExtraArgs {
+		if err := p.setExtraArgs(ctx, name, stripped); err == nil {
+			cur.ExtraArgs = stripped
+		}
+	}
 	p.syncOfflineHelper(ctx, name, cur)
 	p.syncRecoveryBootPicker(ctx, name, cur)
 	p.ReplayGuestLang(ctx, cur.Directory)

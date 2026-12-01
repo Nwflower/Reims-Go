@@ -409,6 +409,10 @@
   "tray.menu.new_vm": "新建虚拟机(&N)…",
   "tray.menu.quit": "退出 Reims-Go(&Q)",
   "tray.menu.start": "启动(&S)",
+  "tray.menu.suspend": "挂起(&P)",
+  "tray.menu.resume": "恢复(&U)",
+  "tray.menu.resume_unavailable": "恢复（当前内核不支持挂起）",
+  "tray.menu.discard_suspend": "放弃挂起状态…(&X)",
   "tray.menu.stop": "关机(&D)",
   "tray.menu.force_stop": "强制关机(&F)",
   "tray.menu.restart": "重启(&R)",
@@ -419,12 +423,33 @@
   "tray.menu.open_in_app": "在 Reims-Go 中查看(&V)",
   "tray.state.running": "运行中",
   "tray.state.stopped": "已停止",
+  "tray.state.suspended": "已挂起",
   "tray.state.starting": "启动中…",
   "tray.state.stopping": "正在关机…",
+  "tray.state.suspending": "正在挂起…",
+  "tray.state.resuming": "正在恢复…",
   "tray.state.broken": "配置损坏",
   "tray.state.unknown": "未知",
   "tray.notify.start_fail": {
     "message": "无法启动 {name}",
+    "$params": [
+      "name"
+    ]
+  },
+  "tray.notify.suspend_fail": {
+    "message": "无法挂起 {name}",
+    "$params": [
+      "name"
+    ]
+  },
+  "tray.notify.resume_fail": {
+    "message": "无法恢复 {name}",
+    "$params": [
+      "name"
+    ]
+  },
+  "tray.notify.discard_suspend_fail": {
+    "message": "无法放弃 {name} 的挂起状态",
     "$params": [
       "name"
     ]
@@ -822,6 +847,9 @@
   "cli.usage.cmd_vm_compact": "  vm compact <name>          停机回收 .qcow2 磁盘未用空间",
   "cli.usage.cmd_vm_start": "  vm start <name>            启动虚拟机：交给界面进程（未运行则在托盘拉起），带剪贴板与共享目录；指定 --data-root 时在本进程内启动",
   "cli.usage.cmd_vm_stop": "  vm stop|eject <name>       停止 / 弹出安装盘",
+  "cli.usage.cmd_vm_suspend": "  vm suspend <name>          挂起运行中的虚拟机至磁盘（退出后或重启宿主可秒级恢复）",
+  "cli.usage.cmd_vm_resume": "  vm resume <name>           从磁盘挂起状态恢复虚拟机",
+  "cli.usage.cmd_vm_discard_suspend": "  vm discard-suspend <name>  放弃已保存的挂起状态并回到关机状态",
   "cli.usage.cmd_vm_type": "  vm type <name> [文本]      把文本按美式键盘敲进运行中的虚拟机（不给文本则读标准输入）",
   "cli.usage.cmd_inst_list": "  installer list             列出 Apple 提供的离线安装包版本（需联网）",
   "cli.usage.cmd_inst_dl": "  installer download <版本>  下载离线安装包（如 26.7.1、tahoe、latest；Ctrl+C 暂停，再次运行续传）",
@@ -956,6 +984,51 @@
   },
   "core.start.warn.whpx_irqchip_applied": "宿主拒绝了嵌套虚拟化属性，已自动启用 kernel-irqchip=off 兼容参数",
   "validate.invalid_guest_lang": "客户机系统语言标识格式无效（如 zh-Hans:0、en-US:0）",
+  "validate.vm_suspended": "虚拟机当前处于挂起状态，请先恢复或放弃挂起状态后再修改配置",
+  "err.suspend.unsupported_runtime": "当前激活的便携运行时尚未包含虚拟机挂起/恢复支持，请更新至包含挂起补丁的运行时版本",
+  "err.suspend.busy": {
+    "message": "虚拟机「{name}」正在执行状态切换，请稍后再试",
+    "$params": [
+      "name"
+    ]
+  },
+  "err.suspend.not_running": {
+    "message": "虚拟机「{name}」未在运行，无法挂起",
+    "$params": [
+      "name"
+    ]
+  },
+  "err.suspend.disk_space": {
+    "message": "磁盘可用空间不足以保存挂起文件（需要约 {need} GB，当前可用 {avail} GB）",
+    "$params": [
+      "need",
+      "avail"
+    ]
+  },
+  "err.suspend.not_found": {
+    "message": "未找到「{name}」的完整挂起状态文件",
+    "$params": [
+      "name"
+    ]
+  },
+  "err.suspend.incompatible": {
+    "message": "虚拟机硬件或运行时版本与挂起时不一致（{diffs}）。请恢复原配置/运行时，或放弃挂起状态后重新启动",
+    "$params": [
+      "diffs"
+    ]
+  },
+  "err.suspend.discard_running": {
+    "message": "虚拟机「{name}」正在运行，无法放弃挂起状态",
+    "$params": [
+      "name"
+    ]
+  },
+  "err.suspend.action_blocked": {
+    "message": "虚拟机「{name}」当前处于挂起状态，请先恢复并关机，或放弃挂起状态后再执行此操作",
+    "$params": [
+      "name"
+    ]
+  },
   "err.dataroot.busy_vms": "仍有虚拟机正在运行，请先全部关机后再切换数据目录",
   "err.dataroot.busy_tasks": "仍有后台下载或创建任务进行中，请等待任务结束或取消后再切换数据目录",
   "font.script.zh_hant": "繁体中文（繁體中文）",

@@ -1,7 +1,37 @@
+import * as Alert from '@radix-ui/react-alert-dialog'
 import * as RDialog from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
 import React from 'react'
-import { IconButton } from './controls'
+import { Button, IconButton } from './controls'
+
+interface ConfirmDialogProps {
+  title: string
+  description: string
+  cancelLabel: string
+  confirmLabel: string
+  onCancel: () => void
+  onConfirm: () => void
+  children?: React.ReactNode
+}
+
+export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ title, description, cancelLabel, confirmLabel, onCancel, onConfirm, children }) => (
+  <Alert.Root open onOpenChange={(open) => { if (!open) onCancel() }}>
+    <Alert.Portal>
+      <Alert.Overlay className="overlay" />
+      <Alert.Content className="dialog sm">
+        <div className="dialog-body">
+          <Alert.Title className="dialog-title">{title}</Alert.Title>
+          <Alert.Description className="dialog-desc">{description}</Alert.Description>
+          {children}
+        </div>
+        <div className="dialog-foot">
+          <Alert.Cancel asChild><Button>{cancelLabel}</Button></Alert.Cancel>
+          <Alert.Action asChild><Button variant="danger" onClick={onConfirm}>{confirmLabel}</Button></Alert.Action>
+        </div>
+      </Alert.Content>
+    </Alert.Portal>
+  </Alert.Root>
+)
 
 interface Props {
   title: string

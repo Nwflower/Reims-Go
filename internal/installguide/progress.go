@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/Nwflower/reims-go/internal/config"
 )
 
 const progressFile = ".reims-go-install-guide.json"
@@ -55,7 +57,9 @@ func (g *Guide) Resume(dir, media string, recovery bool) bool {
 		return recovery
 	}
 	if recovery {
-		if cp.Kind == g.Kind && strings.EqualFold(cp.Media, media) && cp.Step.recoveryStep(g.Kind) {
+		// Older checkpoints may contain the abbreviated installer path from show.
+		sameMedia := strings.EqualFold(config.ExpandHomePath(cp.Media), media)
+		if cp.Kind == g.Kind && sameMedia && cp.Step.recoveryStep(g.Kind) {
 			g.initial = cp.Step
 		}
 		return true

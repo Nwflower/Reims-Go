@@ -1,7 +1,7 @@
 package runtime
 
-// Online install: runtime packages are GitHub Release assets of the reims-go
-// repository (decided 2026-11-28, AGENTS.md). A runtime release is tagged
+// Online install reads runtime packages from the Reims vGPU fork's GitHub
+// Releases. A runtime release is tagged
 // "runtime-<commit>" and carries:
 //
 //	reims-runtime-win-x64-<commit>.tar.zst
@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	DefaultReleasesRepo = "Nwflower/reims-go"
+	DefaultReleasesRepo = "yxc0915/reims-vgpu"
 	DefaultAPIBase      = "https://api.github.com"
 	DefaultWebBase      = "https://github.com"
 	runtimeTagPrefix    = "runtime-"

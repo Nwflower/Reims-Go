@@ -1,0 +1,89 @@
+package reims
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	rt "github.com/Nwflower/reims-go/internal/runtime"
+)
+
+func TestVMOperationLockExcludesAnotherHandle(t *testing.T) {
+	dir := t.TempDir()
+	release, err := LockVMOperation(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = LockVMOperation(dir); !errors.Is(err, ErrVMOperationBusy) {
+		t.Fatalf("second lock = %v, want busy", err)
+	}
+	release()
+	release, err = LockVMOperation(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+}
+
+func TestSuspendTransactionRejectsChangedBackingFile(t *testing.T) {
+	dir := t.TempDir()
+	top := filepath.Join(dir, "disk.qcow2")
+	base := filepath.Join(dir, "base.qcow2")
+	for _, path := range []string{top, base, filepath.Join(dir, "vm.toml"), SuspendStatePath(dir) + ".tmp"} {
+		if err := os.WriteFile(path, []byte("test data"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := VMDetail{Name: "test", Directory: dir, CPUs: 2, Memory: "4G"}
+	runtime := rt.Installed{Commit: "test"}
+	if _, err := SealSuspend(d, runtime, []string{top, base}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ValidateSuspendFiles(d, runtime); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(base, base+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(base, []byte("test data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(base, st.ModTime(), st.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ValidateSuspendFiles(d, runtime); err == nil || !strings.Contains(err.Error(), "base.qcow2") {
+		t.Fatalf("replaced backing file not detected: %v", err)
+	}
+}
+
+func TestSuspendTransactionKeepsSealedFilesWhenPublicationFails(t *testing.T) {
+	dir := t.TempDir()
+	media := filepath.Join(dir, "OVMF_VARS.fd")
+	stagedState := SuspendStatePath(dir) + ".tmp"
+	for _, path := range []string{media, filepath.Join(dir, "vm.toml"), stagedState} {
+		if err := os.WriteFile(path, []byte("test state"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(SuspendMetaPath(dir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	d := VMDetail{Name: "test", Directory: dir}
+	runtime := rt.Installed{Commit: "test"}
+	if _, err := SealSuspend(d, runtime, []string{media}); err == nil {
+		t.Fatal("expected publication to fail")
+	}
+	if !HasSuspendState(dir) {
+		t.Fatal("published state and staged metadata should be recoverable")
+	}
+	state, paths, err := ValidateSuspendFiles(d, runtime)
+	if err != nil || state != SuspendStatePath(dir) || len(paths) != 1 || paths[0] != media {
+		t.Fatalf("recoverable snapshot = %q, %v, %v", state, paths, err)
+	}
+}

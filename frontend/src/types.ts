@@ -48,7 +48,7 @@ export type RemoteRuntime = Model<runtime.Remote> & {
 }
 
 export type VMListItem = Model<reims.VMListItem> & {
-  state: 'running' | 'stopped' | 'broken'
+  state: 'running' | 'stopped' | 'suspended' | 'broken'
 }
 
 export type PendingChange = app.PendingChange
@@ -63,6 +63,7 @@ export type AppState = Omit<Model<app.AppState>, 'config' | 'host' | 'optimizati
 }
 
 export type AppUpdateInfo = version.UpdateInfo
+export type SuspendInfo = reims.SuspendInfo
 export type VMDetail = reims.VMDetail
 export type VMStats = app.VMStats
 export type VMNetworkSettings = Model<app.VMNetworkSettings>

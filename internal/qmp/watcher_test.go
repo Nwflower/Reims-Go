@@ -10,6 +10,23 @@ import (
 	"time"
 )
 
+func TestHasWin10RebootUnixArgs(t *testing.T) {
+	sock := "D:\\VM data\\group,1\\reims-go-reboot.sock"
+	args := MergeWin10RebootUnixArgs("-machine q35", sock)
+	if !HasWin10RebootUnixArgs(args, sock) {
+		t.Fatal("saved socket with escaped comma and quoted path was not recognized")
+	}
+	if HasWin10RebootUnixArgs(strings.ReplaceAll(args, "-no-reboot", ""), sock) {
+		t.Fatal("recognized a monitor without the cold-reboot flag")
+	}
+	if HasWin10RebootUnixArgs(args, "D:/other/reims-go-reboot.sock") {
+		t.Fatal("recognized a different monitor")
+	}
+	if HasWin10RebootUnixArgs("-no-reboot -qmp tcp:127.0.0.1:45555,server=on,wait=off", sock) {
+		t.Fatal("recognized a legacy TCP monitor")
+	}
+}
+
 func TestMergeWin10RebootUnixArgs(t *testing.T) {
 	got := MergeWin10RebootUnixArgs("", `D:\Data\reims-go\vms\m0\reims-go-reboot.sock`)
 	want := "-no-reboot -qmp unix:D:/Data/reims-go/vms/m0/reims-go-reboot.sock,server=on,wait=off"

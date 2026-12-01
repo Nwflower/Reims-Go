@@ -1,6 +1,7 @@
 package reims
 
 import (
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -60,6 +61,26 @@ func TestParseShowRedactsMACAndDetectsInstaller(t *testing.T) {
 	}
 	if d.NetworkSummary == "" || d.NetworkSummary == "user, mac 52:54:00:12:34:56" {
 		t.Fatalf("expected MAC to be redacted, got %q", d.NetworkSummary)
+	}
+}
+
+func TestParseShowExpandsHomeRelativePaths(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	vm := filepath.Join("Documents", "MacEmu", "data", "reims-ctl", "vms", "macos-15")
+	image := filepath.Join("Documents", "MacEmu", "data", "reims-ctl", "installers", "macOS-Sequoia-15.7-offline-installer.img")
+	tilde := "~" + string(filepath.Separator)
+	d := ParseShow("macos-15", "  directory  "+tilde+vm+"\n  installer  "+tilde+image+"\n")
+	if want := filepath.Join(home, vm); d.Directory != want {
+		t.Errorf("VM directory = %q, want %q", d.Directory, want)
+	}
+	if want := filepath.Join(home, image); !d.HasInstaller || d.InstallerPath != want {
+		t.Errorf("installer attached = %t, path = %q, want attached at %q", d.HasInstaller, d.InstallerPath, want)
+	}
+	d = ParseShow("macos-15", "  directory  ~\n  installer  none\n")
+	if d.Directory != home || d.HasInstaller {
+		t.Errorf("VM directory = %q, want %q, installer attached = %t, want false", d.Directory, home, d.HasInstaller)
 	}
 }
 

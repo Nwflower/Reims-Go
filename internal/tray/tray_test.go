@@ -18,10 +18,11 @@ func findEntry(entries []menuEntry, label string) *menuEntry {
 }
 
 func TestBuildMenuPerState(t *testing.T) {
-	menu := buildMenu(Snapshot{LocaleZh: true, VMs: []VMItem{
+	menu := buildMenu(Snapshot{LocaleZh: true, CanSuspend: true, VMs: []VMItem{
 		{Name: "macos-tahoe", Label: "日常", State: "running"},
 		{Name: "macos-dev", State: "stopped"},
 		{Name: "macos-busy", State: "starting"},
+		{Name: "macos-sleep", State: "suspended"},
 	}})
 	if !menu[0].Default || menu[0].ID != cmdShow {
 		t.Fatalf("first item should be the default Show, got %+v", menu[0])
@@ -40,6 +41,15 @@ func TestBuildMenuPerState(t *testing.T) {
 	if len(run.Sub) < 2 || run.Sub[1].ID != vmCmd(0, ActToggleFullscreen) || run.Sub[1].Label != "切换全屏" || run.Sub[1].Default {
 		t.Fatalf("running VM should offer Toggle Fullscreen after Show Window: %+v", run.Sub)
 	}
+	var hasSuspend bool
+	for _, e := range run.Sub {
+		if e.ID == vmCmd(0, ActSuspend) {
+			hasSuspend = true
+		}
+	}
+	if !hasSuspend {
+		t.Fatalf("running VM with CanSuspend should offer Suspend: %+v", run.Sub)
+	}
 
 	stop := findEntry(menu, "macos-dev\t已停止")
 	if stop == nil || stop.Dot != dotStopped || stop.Sub[0].ID != vmCmd(1, ActStart) || !stop.Sub[0].Default {
@@ -55,18 +65,38 @@ func TestBuildMenuPerState(t *testing.T) {
 	if busy == nil || busy.Dot != dotBusy || busy.Sub[0].ID != vmCmd(2, ActForceStop) {
 		t.Fatalf("starting VM should only offer force stop first: %+v", busy)
 	}
+
+	susp := findEntry(menu, "macos-sleep\t已挂起")
+	if susp == nil || susp.Dot != dotSuspended || susp.Sub[0].ID != vmCmd(3, ActResume) || !susp.Sub[0].Default {
+		t.Fatalf("suspended VM should default to Resume: %+v", susp)
+	}
+}
+
+func TestSuspendedVMWithoutCompatibleRuntime(t *testing.T) {
+	menu := buildMenu(Snapshot{LocaleZh: true, VMs: []VMItem{{Name: "macos-sleep", State: "suspended"}}})
+	vm := findEntry(menu, "macos-sleep\t已挂起")
+	if vm == nil {
+		t.Fatal("suspended VM is missing from the tray menu")
+	}
+	resume := vm.Sub[0]
+	if resume.ID != vmCmd(0, ActResume) || !resume.Disabled || resume.Default || resume.Label != "恢复（当前内核不支持挂起）" {
+		t.Fatalf("resume should be disabled and explain why: %+v", resume)
+	}
+	if discard := vm.Sub[1]; discard.ID != vmCmd(0, ActDiscardSuspend) || discard.Disabled {
+		t.Fatalf("discard should remain available: %+v", discard)
+	}
 }
 
 func TestDecodeVMCmdRoundTrip(t *testing.T) {
 	for i := 0; i < maxTrayVMs; i++ {
-		for act := ActStart; act <= ActToggleFullscreen; act++ {
+		for act := ActStart; act <= ActDiscardSuspend; act++ {
 			gi, ga, ok := decodeVMCmd(vmCmd(i, act))
 			if !ok || gi != i || ga != act {
 				t.Fatalf("vmCmd(%d,%d) decoded to (%d,%d,%v)", i, act, gi, ga, ok)
 			}
 		}
 	}
-	for _, id := range []int{cmdShow, cmdQuit, cmdNewVM, cmdVMBase, vmCmd(0, ActToggleFullscreen+1), cmdVMBase + maxTrayVMs*vmSlot} {
+	for _, id := range []int{cmdShow, cmdQuit, cmdNewVM, cmdVMBase, vmCmd(0, ActDiscardSuspend+1), cmdVMBase + maxTrayVMs*vmSlot} {
 		if _, _, ok := decodeVMCmd(id); ok {
 			t.Fatalf("id %d should not decode as a VM command", id)
 		}
@@ -84,9 +114,15 @@ func TestDotPixels(t *testing.T) {
 	if alpha(ring, size/2, size/2) != 0 {
 		t.Fatal("stopped dot should be a ring with a clear centre")
 	}
-	for i := 0; i < len(run); i += 4 {
-		if run[i] > run[i+3] || run[i+1] > run[i+3] || run[i+2] > run[i+3] {
-			t.Fatal("pixels must be premultiplied (colour ≤ alpha)")
+	paused := dotPixels(size, dotSuspended)
+	if alpha(paused, 0, 0) != 0 || alpha(paused, size/2-2, size/2) == 0 || alpha(paused, size/2+2, size/2) == 0 {
+		t.Fatal("suspended mark should draw two visible vertical pause bars")
+	}
+	for _, buf := range [][]byte{run, paused} {
+		for i := 0; i < len(buf); i += 4 {
+			if buf[i] > buf[i+3] || buf[i+1] > buf[i+3] || buf[i+2] > buf[i+3] {
+				t.Fatal("pixels must be premultiplied (colour ≤ alpha)")
+			}
 		}
 	}
 }

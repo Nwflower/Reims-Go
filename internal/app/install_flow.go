@@ -80,10 +80,11 @@ func (a *App) EnterRecovery(name string) error {
 	if err != nil {
 		return err
 	}
-	d, err := a.GetVMDetail(name)
+	d, release, err := vmstart.LockMutableVM(a.baseCtx(), c, name)
 	if err != nil {
 		return err
 	}
+	defer release()
 	w := vmstart.LineWriter(func(line string) { a.emitLog(name, line) })
 	ctx := context.Background()
 
@@ -126,10 +127,11 @@ func (a *App) AttachInstaller(name, installerPath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	d, err := a.GetVMDetail(name)
+	d, release, err := vmstart.LockMutableVM(a.baseCtx(), c, name)
 	if err != nil {
 		return "", err
 	}
+	defer release()
 	path := strings.TrimSpace(installerPath)
 	if path == "" {
 		path, err = a.pickCachedRecoveryInstaller()
@@ -232,10 +234,11 @@ func (a *App) FinishInstall(name string) error {
 	if err != nil {
 		return err
 	}
-	d, err := a.GetVMDetail(name)
+	d, release, err := vmstart.LockMutableVM(a.baseCtx(), c, name)
 	if err != nil {
 		return err
 	}
+	defer release()
 	w := vmstart.LineWriter(func(line string) { a.emitLog(name, line) })
 	ctx := context.Background()
 
@@ -325,10 +328,11 @@ func (a *App) UpgradeDiskToNVMe(name string) error {
 	if err != nil {
 		return err
 	}
-	d, err := a.GetVMDetail(name)
+	d, release, err := vmstart.LockMutableVM(a.baseCtx(), c, name)
 	if err != nil {
 		return err
 	}
+	defer release()
 	if d.HasInstaller {
 		return errors.New("exit recovery mode (eject installer) before switching disk controller")
 	}

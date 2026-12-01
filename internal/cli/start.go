@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/driver/reims"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/plugin"
@@ -48,6 +49,17 @@ func startVM(ctx context.Context, cfg *config.Config, prep *vmstart.Prep, name s
 	}
 	if viaWindow && windowHandoffWorks {
 		return startInWindow(ctx, cfg, name)
+	}
+	d, release, err := vmstart.LockVM(ctx, prep.Client, name)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if d.State == "running" {
+		return fmt.Errorf("%s", i18n.T(cfg.Locale, "vm.already_running", name))
+	}
+	if d.State == "stopped" && reims.HasSuspendState(d.Directory) {
+		return resumeLocked(ctx, cfg, prep, d, rep)
 	}
 
 	// Honour the core plugin's WHPX setting, as the window does.

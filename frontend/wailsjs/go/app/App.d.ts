@@ -59,6 +59,8 @@ export function DetachGuestTools(arg1:string):Promise<void>;
 
 export function DisablePlugin(arg1:string):Promise<void>;
 
+export function DiscardSuspend(arg1:string):Promise<void>;
+
 export function DismissTask(arg1:string):Promise<void>;
 
 export function DoctorPlugin(arg1:string):Promise<Array<plugin.DoctorFinding>>;
@@ -199,6 +201,8 @@ export function RestartVM(arg1:string):Promise<void>;
 
 export function RestoreSnapshot(arg1:string,arg2:string):Promise<void>;
 
+export function ResumeVM(arg1:string):Promise<void>;
+
 export function SaveCustomThemeScheme(arg1:plugin.CustomThemeScheme):Promise<void>;
 
 export function ScanInstalledPlugin(arg1:string):Promise<plugin.ScanReport>;
@@ -238,6 +242,8 @@ export function StopVM(arg1:string,arg2:boolean):Promise<void>;
 export function SuggestDataRoots():Promise<Array<app.DataRootChoice>>;
 
 export function SuggestLanguagePack():Promise<plugin.MarketCatalogItem>;
+
+export function SuspendVM(arg1:string):Promise<void>;
 
 export function ToggleBorderless(arg1:string,arg2:boolean):Promise<void>;
 

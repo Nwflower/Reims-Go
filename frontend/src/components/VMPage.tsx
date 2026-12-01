@@ -27,6 +27,7 @@ import {
   Minimize2,
   Monitor,
   Network,
+  Pause,
   Pencil,
   Play,
   Plus,
@@ -40,7 +41,7 @@ import {
   Upload,
   UserRound,
 } from 'lucide-react'
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useId, useRef, useState } from 'react'
 import { I18nKey, locText, t } from '../i18n'
 import {
   controllerLabel, formatBytes, formatDiskUsage, formatMemory, formatUptime, graphicsLabel,
@@ -55,6 +56,9 @@ import { VersionArt } from './VersionArt'
 
 export type VMAction =
   | 'start'
+  | 'suspend'
+  | 'resume'
+  | 'discardSuspend'
   | 'stop'
   | 'forceStop'
   | 'restart'
@@ -92,6 +96,8 @@ interface Props {
   /** macOS major version (26, 15, …) for the artwork shown before a first frame; null if unknown. */
   macosMajor: number | null
   state: string
+  /** Whether the active runtime supports VM suspend/resume. */
+  canSuspend: boolean
   /** Whether the native VM-window installation guide is currently active for this boot. */
   guideActive: boolean
   /** Whether the builtin.install-guide plugin is enabled. */
@@ -132,13 +138,17 @@ interface Spec {
 }
 
 export const VMPage: React.FC<Props> = ({
-  locale, name, displayName, onDisplayNameSaved, macosMajor, state, guideActive, installGuideEnabled, detail, host, pending, busyAction, onAction, onSettings, onOpenAffinity, onDelete, onViewLogs, onCopy, onTypeText, onTogglePreventSleep, onDeliverFile, onToast, onError, dropping, pluginUI,
+  locale, name, displayName, onDisplayNameSaved, macosMajor, state, canSuspend, guideActive, installGuideEnabled, detail, host, pending, busyAction, onAction, onSettings, onOpenAffinity, onDelete, onViewLogs, onCopy, onTypeText, onTogglePreventSleep, onDeliverFile, onToast, onError, dropping, pluginUI,
 }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const busy = busyAction !== undefined
   const running = state === 'running'
+  const suspended = state === 'suspended'
+  const guestToolsLocked = suspended || state === 'suspending' || state === 'resuming'
+  const resumeHintId = useId()
+  const guestToolsHintId = useId()
   const installing = !!detail && (detail.has_installer || detail.recovery_mode)
-  const transitioning = state === 'starting' || state === 'stopping'
+  const transitioning = state === 'starting' || state === 'stopping' || state === 'suspending' || state === 'resuming'
   // Polled here rather than in App so each tick re-renders only this page.
   const stats = useVMStats(name, running)
 
@@ -318,7 +328,7 @@ export const VMPage: React.FC<Props> = ({
   }
 
   // One primary action per state (docs/design-guidelines.md §4): Start while
-  // stopped, Show Window while running. Ctrl+Enter triggers it (App.tsx).
+  // stopped, Resume while suspended, Show Window while running. Ctrl+Enter triggers it (App.tsx).
   let primary: React.ReactNode = null
   let secondary: React.ReactNode = null
   if (state === 'stopped') {
@@ -329,10 +339,29 @@ export const VMPage: React.FC<Props> = ({
         </Button>
       </Tip>
     )
+  } else if (suspended) {
+    primary = (
+      <Tip label={tr('resume')} shortcut={PRIMARY_SHORTCUT} disabled={!canSuspend}>
+        <Button
+          variant={canSuspend ? 'primary' : 'secondary'}
+          icon={<Play size={14} aria-hidden="true" />}
+          busy={busyAction === 'resume'}
+          disabled={busy || !canSuspend}
+          aria-describedby={!canSuspend ? resumeHintId : undefined}
+          onClick={() => onAction('resume')}
+        >
+          {tr('resume')}
+        </Button>
+      </Tip>
+    )
   } else if (state === 'starting') {
     primary = <Button variant="primary" busy>{tr('state_starting')}</Button>
   } else if (state === 'stopping') {
     primary = <Button busy>{tr('state_stopping')}</Button>
+  } else if (state === 'suspending') {
+    primary = <Button busy>{tr('state_suspending')}</Button>
+  } else if (state === 'resuming') {
+    primary = <Button variant="primary" busy>{tr('state_resuming')}</Button>
   } else if (running) {
     const showLabel = tr(guideActive ? 'showInstallGuide' : 'showWindow')
     primary = (
@@ -343,7 +372,14 @@ export const VMPage: React.FC<Props> = ({
       </Tip>
     )
     secondary = (
-      <Button icon={<Square size={12} aria-hidden="true" />} busy={busyAction === 'stop'} disabled={busy} onClick={() => onAction('stop')}>{tr('stop')}</Button>
+      <>
+        {canSuspend && (
+          <Button icon={<Pause size={13} aria-hidden="true" />} busy={busyAction === 'suspend'} disabled={busy} onClick={() => onAction('suspend')}>
+            {tr('suspend')}
+          </Button>
+        )}
+        <Button icon={<Square size={12} aria-hidden="true" />} busy={busyAction === 'stop'} disabled={busy} onClick={() => onAction('stop')}>{tr('stop')}</Button>
+      </>
     )
   } else if (state === 'broken') {
     primary = <Button variant="primary" icon={<Terminal size={14} aria-hidden="true" />} onClick={onViewLogs}>{tr('viewLogs')}</Button>
@@ -431,15 +467,15 @@ export const VMPage: React.FC<Props> = ({
           {detail && (
             <>
               {installing ? (
-                <Menu.Item className="menu-item" disabled={busy || transitioning} onSelect={() => onAction('finishInstall')}>
+                <Menu.Item className="menu-item" disabled={busy || suspended || transitioning} onSelect={() => onAction('finishInstall')}>
                   <LifeBuoy size={14} /> {tr('finishInstall')}
                 </Menu.Item>
               ) : (
                 <>
-                  <Menu.Item className="menu-item" disabled={busy || transitioning} onSelect={() => onAction('enterRecovery')}>
+                  <Menu.Item className="menu-item" disabled={busy || suspended || transitioning} onSelect={() => onAction('enterRecovery')}>
                     <LifeBuoy size={14} /> {tr('enterRecovery')}
                   </Menu.Item>
-                  <Menu.Item className="menu-item" disabled={running || transitioning || busy} onSelect={() => onAction('cloneVM')}>
+                  <Menu.Item className="menu-item" disabled={running || suspended || transitioning || busy} onSelect={() => onAction('cloneVM')}>
                     <CopyPlus size={14} /> {tr('cloneVM')}
                   </Menu.Item>
                 </>
@@ -478,12 +514,17 @@ export const VMPage: React.FC<Props> = ({
             </Menu.Item>
           ))}
           <Menu.Separator className="menu-sep" />
+          {suspended && (
+            <Menu.Item className="menu-item danger" disabled={busy} onSelect={() => onAction('discardSuspend')}>
+              <Power size={14} /> {tr('discardSuspend')}
+            </Menu.Item>
+          )}
           {(running || transitioning) && (
             <Menu.Item className="menu-item danger" disabled={busyAction === 'forceStop'} onSelect={() => onAction('forceStop')}>
               <Power size={14} /> {tr('forceStop')}
             </Menu.Item>
           )}
-          <Menu.Item className="menu-item danger" disabled={running || transitioning || busy} onSelect={onDelete}>
+          <Menu.Item className="menu-item danger" disabled={running || suspended || transitioning || busy} onSelect={onDelete}>
             <Trash size={14} /> {tr('delete')}
           </Menu.Item>
         </Menu.Content>
@@ -563,10 +604,22 @@ export const VMPage: React.FC<Props> = ({
     onCopy(rows.join('\n'))
   }
 
-  const pillClass = running ? ' is-running' : state === 'broken' ? ' is-broken' : transitioning ? ' is-busy' : ''
+  const pillClass = running ? ' is-running' : suspended ? ' is-suspended' : state === 'broken' ? ' is-broken' : transitioning ? ' is-busy' : ''
   const dropStyle = detail && !installing
     ? ({ '--wails-drop-target': 'drop' } as React.CSSProperties)
     : undefined
+
+  const formatSuspendTime = (iso?: string) => {
+    if (!iso) return ''
+    const ms = Date.parse(iso)
+    if (!Number.isFinite(ms)) return ''
+    try {
+      const loc = locale === 'en-XA' ? 'en-US' : locale
+      return new Intl.DateTimeFormat(loc, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(ms))
+    } catch {
+      return ''
+    }
+  }
 
   return (
     <div className="page vm-page vm-page-drop rg-p-vm-page" style={dropStyle}>
@@ -588,10 +641,10 @@ export const VMPage: React.FC<Props> = ({
           thumb={thumb}
           art={<VersionArt shape="screen" className="vm-screen-art" major={macosMajor} name={shownName} />}
           running={running}
-          startLabel={tr('start')}
+          startLabel={suspended ? tr('resume') : tr('start')}
           showLabel={tr('showWindow')}
           shotLabel={tr('copyScreenshot')}
-          onStart={state === 'stopped' && !busy ? () => onAction('start') : undefined}
+          onStart={!busy && (state === 'stopped' || (suspended && canSuspend)) ? () => onAction(suspended ? 'resume' : 'start') : undefined}
           onShow={running && !busy ? () => onAction('focus') : undefined}
           onScreenshot={running && !busy ? () => onAction('screenshot') : undefined}
         />
@@ -631,8 +684,10 @@ export const VMPage: React.FC<Props> = ({
         <div className="vm-hero-actions">
           {primary}
           {secondary}
-          <Tip label={tr('settings')} shortcut="Ctrl+,">
-            <Button icon={<Settings size={14} aria-hidden="true" />} disabled={!detail} onClick={onSettings}>{tr('settingsEllipsis')}</Button>
+          <Tip label={suspended ? tr('suspendedSettingsHint') : tr('settings')} shortcut={suspended ? undefined : 'Ctrl+,'}>
+            <span>
+              <Button icon={<Settings size={14} aria-hidden="true" />} disabled={!detail || suspended || transitioning} onClick={onSettings}>{tr('settingsEllipsis')}</Button>
+            </span>
           </Tip>
           {menu}
         </div>
@@ -666,6 +721,29 @@ export const VMPage: React.FC<Props> = ({
           </span>
         </div>
       )}
+
+      {suspended && (() => {
+        const suspTime = formatSuspendTime(detail?.suspend_info?.created_at)
+        const suspSize = detail?.suspend_info?.vmstate_size
+          ? formatBytes(detail.suspend_info.vmstate_size, locale)
+          : (detail?.memory ? formatMemory(detail.memory, locale) : '—')
+        return (
+          <div className="notice notice-info">
+            <span className="notice-main">
+              <Pause size={15} className="notice-icon" aria-hidden="true" />
+              <span className="notice-text">
+                <span className="notice-title">{tr('suspendedNoticeTitle')}</span>
+                <span className="notice-sub">
+                  {suspTime
+                    ? tr('suspendedNoticeDescWithTime', { time: suspTime, size: suspSize })
+                    : tr('suspendedNoticeDesc', { size: suspSize })}
+                </span>
+                {!canSuspend && <span id={resumeHintId} className="notice-sub">{tr('resumeUnavailable')}</span>}
+              </span>
+            </span>
+          </div>
+        )
+      })()}
 
       {pending.length > 0 && (
         <div className="notice notice-info">
@@ -853,9 +931,15 @@ export const VMPage: React.FC<Props> = ({
         const gtConnected = stats?.guest_tools_connected ?? detail.guest_tools_connected ?? false
         const gtMountMode = stats?.guest_tools_mount_mode || detail.guest_tools_mount_mode || ''
         const gtSleepActive = stats?.guest_tools_sleep_guard ?? detail.guest_tools_sleep_active ?? false
-        const needsUpgrade = gtConnected && (detail.guest_tools_agent_version ?? 0) > 0 && (detail.guest_tools_agent_version ?? 0) < 3
+        const gtAgentVersion = stats?.guest_tools_agent_version ?? detail.guest_tools_agent_version ?? 0
+        const minimumAgentVersion = gtMountMode === 'sync' ? 7 : 3
+        const needsUpgrade = gtConnected && gtAgentVersion > 0 && gtAgentVersion < minimumAgentVersion
         // Plugin switched off: show the state and hide controls that would only fail.
         const gtOff = !!detail.guest_tools_disabled
+        const gtAttached = detail.guest_tools_attached
+        const showToolsAction = !gtOff && (gtAttached || !gtConnected || needsUpgrade)
+        const toolsAction = gtAttached ? 'detachGuestTools' : 'attachGuestTools'
+        const toolsActionLabel = gtAttached ? 'detachGuestTools' : needsUpgrade ? 'gtUpdate' : 'gtInstall'
 
         // One status word per state; how files are shared goes in the tooltip.
         let gtTone: 'ok' | 'warn' | 'idle' = 'idle'
@@ -968,20 +1052,20 @@ export const VMPage: React.FC<Props> = ({
                       </span>
                     </Tip>
                   </div>
+                  {suspended && showToolsAction && (
+                    <span id={guestToolsHintId} className="hint">{tr('suspendedGuestToolsHint')}</span>
+                  )}
                   <div className="conn-ctrl">
-                    {gtOff ? null : detail.guest_tools_attached ? (
-                      <Button busy={busyAction === 'detachGuestTools'} disabled={busy} onClick={() => onAction('detachGuestTools')}>
-                        {tr('detachGuestTools')}
-                      </Button>
-                    ) : (!gtConnected || needsUpgrade) && (
+                    {showToolsAction && (
                       <Button
-                        variant={detail.guest_tools_configured ? 'secondary' : 'primary'}
-                        icon={<Disc size={13} aria-hidden="true" />}
-                        busy={busyAction === 'attachGuestTools'}
-                        disabled={busy}
-                        onClick={() => onAction('attachGuestTools')}
+                        variant={gtAttached || detail.guest_tools_configured || guestToolsLocked ? 'secondary' : 'primary'}
+                        icon={gtAttached ? undefined : <Disc size={13} aria-hidden="true" />}
+                        busy={busyAction === toolsAction}
+                        disabled={busy || guestToolsLocked}
+                        aria-describedby={suspended ? guestToolsHintId : undefined}
+                        onClick={() => onAction(toolsAction)}
                       >
-                        {needsUpgrade ? tr('gtUpdate') : tr('gtInstall')}
+                        {tr(toolsActionLabel)}
                       </Button>
                     )}
                   </div>
@@ -1041,12 +1125,12 @@ export const VMPage: React.FC<Props> = ({
               <span>{tr('snapshotsTitle')}</span>
               <span className="snap-meta-hint">· {tr('snapshotHint')}</span>
             </span>
-            <Tip label={running || transitioning ? tr('snapshotStopFirst') : tr('snapshotCreate')}>
+            <Tip label={running || suspended || transitioning ? tr('snapshotStopFirst') : tr('snapshotCreate')}>
               <span>
                 <Button
                   variant="ghost"
                   icon={<Plus size={13} aria-hidden="true" />}
-                  disabled={running || transitioning || !!snapBusy}
+                  disabled={running || suspended || transitioning || !!snapBusy}
                   onClick={() => setCreatingSnap((v) => !v)}
                 >
                   {tr('snapshotCreate')}
@@ -1092,7 +1176,7 @@ export const VMPage: React.FC<Props> = ({
                     <Button
                       icon={<RotateCcw size={13} aria-hidden="true" />}
                       busy={snapBusy === `restore:${s.name}`}
-                      disabled={running || transitioning || !!snapBusy}
+                      disabled={running || suspended || transitioning || !!snapBusy}
                       onClick={() => setRestoreTarget(s.name)}
                     >
                       {tr('snapshotRestore')}
@@ -1102,7 +1186,7 @@ export const VMPage: React.FC<Props> = ({
                       label={tr('snapshotDelete')}
                       icon={<Trash size={14} />}
                       busy={snapBusy === `delete:${s.name}`}
-                      disabled={running || transitioning || !!snapBusy}
+                      disabled={running || suspended || transitioning || !!snapBusy}
                       onClick={() => void handleDeleteSnapshot(s.name)}
                     />
                   </div>

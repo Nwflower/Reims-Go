@@ -85,6 +85,41 @@ func TestKindRegistryAndCapabilities(t *testing.T) {
 			t.Fatalf("%s: HasCapability(win32-unicode-input) = %v, want %v", tc.name, got, tc.want)
 		}
 	}
+
+	// vm-suspend requires all three runtime pieces (Win32 mapped-ram I/O, Intel WHPX suspend,
+	// and vGPU snapshot replay) unless explicitly declared in Capabilities.
+	for _, tc := range []struct {
+		name string
+		m    Manifest
+		want bool
+	}{
+		{
+			name: "partial-suspend-patches",
+			m: Manifest{Patches: []Patch{
+				{Name: "qemu-win32-mapped-ram-io.patch"},
+				{Name: "qemu-intel-whpx-suspend.patch"},
+			}},
+			want: false,
+		},
+		{
+			name: "all-suspend-patches",
+			m: Manifest{Patches: []Patch{
+				{Name: "qemu-win32-mapped-ram-io.patch"},
+				{Name: "qemu-intel-whpx-suspend.patch"},
+				{Name: "reims-vgpu-snapshot-replay.patch"},
+			}},
+			want: true,
+		},
+		{
+			name: "explicit-vm-suspend-capability",
+			m:    Manifest{Capabilities: []string{"vm-suspend"}},
+			want: true,
+		},
+	} {
+		if got := tc.m.HasCapability("vm-suspend"); got != tc.want {
+			t.Fatalf("%s: HasCapability(vm-suspend) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
 }
 
 func TestMultiKindCoexistenceAndCompatibility(t *testing.T) {

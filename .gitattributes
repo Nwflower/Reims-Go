@@ -1,2 +1,3 @@
 *.patch -text
 *.diff -text
+internal/guesttools/file_sync.sh text eol=lf

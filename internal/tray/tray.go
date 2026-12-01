@@ -25,9 +25,10 @@ func (v VMItem) title() string {
 
 // Snapshot holds the live state read each time the user opens the tray menu.
 type Snapshot struct {
-	Locale   i18n.Locale
-	LocaleZh bool // legacy fallback when Locale is empty
-	VMs      []VMItem
+	Locale     i18n.Locale
+	LocaleZh   bool // legacy fallback when Locale is empty
+	CanSuspend bool
+	VMs        []VMItem
 }
 
 // Action is a per-VM command picked from the tray menu.
@@ -43,6 +44,9 @@ const (
 	ActSharedFolder
 	ActOpenInApp
 	ActToggleFullscreen
+	ActSuspend
+	ActResume
+	ActDiscardSuspend
 )
 
 // Callbacks wires tray actions back into the Wails application. Each runs
@@ -72,6 +76,7 @@ const (
 	dotNone dotKind = iota
 	dotRunning
 	dotStopped
+	dotSuspended
 	dotBusy
 	dotBroken
 )
@@ -89,12 +94,17 @@ type menuEntry struct {
 }
 
 type texts struct {
-	show, newVM, quit                                     string
-	start, stop, forceStop, restart, showWindow, shot     string
-	shared, openInApp                                     string
-	running, stopped, starting, stopping, broken, unknown string
+	show, newVM, quit                                 string
+	start, stop, forceStop, restart, showWindow, shot string
+	suspend, resume, discardSuspend                   string
+	shared, openInApp                                 string
+	running, stopped, suspended                       string
+	starting, stopping, suspending, resuming          string
+	broken, unknown                                   string
 
 	toggleFullscreen string
+
+	resumeUnavailable string
 }
 
 func menuTexts(snap Snapshot) texts {
@@ -107,25 +117,33 @@ func menuTexts(snap Snapshot) texts {
 		}
 	}
 	return texts{
-		show:       i18n.T(loc, "tray.menu.show"),
-		newVM:      i18n.T(loc, "tray.menu.new_vm"),
-		quit:       i18n.T(loc, "tray.menu.quit"),
-		start:      i18n.T(loc, "tray.menu.start"),
-		stop:       i18n.T(loc, "tray.menu.stop"),
-		forceStop:  i18n.T(loc, "tray.menu.force_stop"),
-		restart:    i18n.T(loc, "tray.menu.restart"),
-		showWindow: i18n.T(loc, "tray.menu.show_window"),
-		shot:       i18n.T(loc, "tray.menu.screenshot"),
-		shared:     i18n.T(loc, "tray.menu.shared_folder"),
-		openInApp:  i18n.T(loc, "tray.menu.open_in_app"),
-		running:    i18n.T(loc, "tray.state.running"),
-		stopped:    i18n.T(loc, "tray.state.stopped"),
-		starting:   i18n.T(loc, "tray.state.starting"),
-		stopping:   i18n.T(loc, "tray.state.stopping"),
-		broken:     i18n.T(loc, "tray.state.broken"),
-		unknown:    i18n.T(loc, "tray.state.unknown"),
+		show:           i18n.T(loc, "tray.menu.show"),
+		newVM:          i18n.T(loc, "tray.menu.new_vm"),
+		quit:           i18n.T(loc, "tray.menu.quit"),
+		start:          i18n.T(loc, "tray.menu.start"),
+		stop:           i18n.T(loc, "tray.menu.stop"),
+		forceStop:      i18n.T(loc, "tray.menu.force_stop"),
+		restart:        i18n.T(loc, "tray.menu.restart"),
+		suspend:        i18n.T(loc, "tray.menu.suspend"),
+		resume:         i18n.T(loc, "tray.menu.resume"),
+		discardSuspend: i18n.T(loc, "tray.menu.discard_suspend"),
+		showWindow:     i18n.T(loc, "tray.menu.show_window"),
+		shot:           i18n.T(loc, "tray.menu.screenshot"),
+		shared:         i18n.T(loc, "tray.menu.shared_folder"),
+		openInApp:      i18n.T(loc, "tray.menu.open_in_app"),
+		running:        i18n.T(loc, "tray.state.running"),
+		stopped:        i18n.T(loc, "tray.state.stopped"),
+		suspended:      i18n.T(loc, "tray.state.suspended"),
+		starting:       i18n.T(loc, "tray.state.starting"),
+		stopping:       i18n.T(loc, "tray.state.stopping"),
+		suspending:     i18n.T(loc, "tray.state.suspending"),
+		resuming:       i18n.T(loc, "tray.state.resuming"),
+		broken:         i18n.T(loc, "tray.state.broken"),
+		unknown:        i18n.T(loc, "tray.state.unknown"),
 
 		toggleFullscreen: i18n.T(loc, "tray.menu.toggle_fullscreen"),
+
+		resumeUnavailable: i18n.T(loc, "tray.menu.resume_unavailable"),
 	}
 }
 
@@ -138,7 +156,7 @@ func decodeVMCmd(id int) (int, Action, bool) {
 	}
 	off := id - cmdVMBase
 	act := Action(off % vmSlot)
-	if act < ActStart || act > ActToggleFullscreen {
+	if act < ActStart || act > ActDiscardSuspend {
 		return 0, 0, false
 	}
 	return off / vmSlot, act, true
@@ -174,13 +192,38 @@ func buildMenu(snap Snapshot) []menuEntry {
 			sub = []menuEntry{
 				show, cmd(ActToggleFullscreen, t.toggleFullscreen),
 				cmd(ActScreenshot, t.shot), cmd(ActSharedFolder, t.shared), sep,
+			}
+			if snap.CanSuspend {
+				sub = append(sub, cmd(ActSuspend, t.suspend))
+			}
+			sub = append(sub,
 				cmd(ActRestart, t.restart), cmd(ActStop, t.stop), cmd(ActForceStop, t.forceStop), sep,
 				cmd(ActOpenInApp, t.openInApp),
+			)
+		case "suspended":
+			dot, state = dotSuspended, t.suspended
+			resume := cmd(ActResume, t.resume)
+			resume.Default = snap.CanSuspend
+			if !snap.CanSuspend {
+				resume.Label = t.resumeUnavailable
+				resume.Disabled = true
 			}
-		case "starting", "stopping":
-			dot, state = dotBusy, t.starting
-			if vm.State == "stopping" {
+			sub = []menuEntry{
+				resume, cmd(ActDiscardSuspend, t.discardSuspend), sep,
+				cmd(ActSharedFolder, t.shared), sep,
+				cmd(ActOpenInApp, t.openInApp),
+			}
+		case "starting", "stopping", "suspending", "resuming":
+			dot = dotBusy
+			switch vm.State {
+			case "stopping":
 				state = t.stopping
+			case "suspending":
+				state = t.suspending
+			case "resuming":
+				state = t.resuming
+			default:
+				state = t.starting
 			}
 			sub = []menuEntry{cmd(ActForceStop, t.forceStop), sep, cmd(ActOpenInApp, t.openInApp)}
 		case "broken":
@@ -209,6 +252,8 @@ func dotPixels(size int, kind dotKind) []byte {
 	switch kind {
 	case dotRunning:
 		r, g, b = 0x30, 0xD1, 0x58
+	case dotSuspended:
+		r, g, b = 0xFF, 0x9F, 0x0A
 	case dotBusy:
 		r, g, b = 0xFF, 0x9F, 0x0A
 	case dotBroken:
@@ -219,12 +264,49 @@ func dotPixels(size int, kind dotKind) []byte {
 		return px
 	}
 	c := float64(size) / 2
+	const ss = 4 // 4×4 supersampling for smooth edges
+	if kind == dotSuspended {
+		halfH := float64(size) * 0.28
+		barW := maxf(1.8, float64(size)*0.15)
+		gap := maxf(1.2, float64(size)*0.12)
+		for y := 0; y < size; y++ {
+			for x := 0; x < size; x++ {
+				hits := 0
+				for sy := 0; sy < ss; sy++ {
+					for sx := 0; sx < ss; sx++ {
+						dx := float64(x) + (float64(sx)+0.5)/ss - c
+						dy := float64(y) + (float64(sy)+0.5)/ss - c
+						adx := dx
+						if adx < 0 {
+							adx = -adx
+						}
+						ady := dy
+						if ady < 0 {
+							ady = -ady
+						}
+						if ady <= halfH && adx >= gap/2 && adx <= gap/2+barW {
+							hits++
+						}
+					}
+				}
+				if hits == 0 {
+					continue
+				}
+				a := hits * 255 / (ss * ss)
+				off := (y*size + x) * 4
+				px[off+0] = uint8(int(b) * a / 255)
+				px[off+1] = uint8(int(g) * a / 255)
+				px[off+2] = uint8(int(r) * a / 255)
+				px[off+3] = uint8(a)
+			}
+		}
+		return px
+	}
 	outer := float64(size) * 0.28 // dot diameter ≈ 56% of the check-mark cell
 	inner := 0.0
 	if kind == dotStopped {
 		inner = outer - maxf(1.4, float64(size)*0.09)
 	}
-	const ss = 4 // 4×4 supersampling for smooth edges
 	for y := 0; y < size; y++ {
 		for x := 0; x < size; x++ {
 			hits := 0

@@ -7,6 +7,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/driver/reims"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
+	"github.com/Nwflower/reims-go/internal/vmstart"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
@@ -24,12 +25,16 @@ func (a *App) ResizeVMDisk(name, newSize string) (reims.DiskResizeResult, error)
 	c := reims.NewClient(&cfgCopy, *active)
 	ctx := a.baseCtx()
 
-	d, err := a.GetVMDetail(name)
+	d, release, err := vmstart.LockVM(ctx, c, name)
 	if err != nil {
 		return reims.DiskResizeResult{}, err
 	}
+	defer release()
 	if a.isVMRunning(ctx, c, name, d) {
 		return reims.DiskResizeResult{}, fmt.Errorf("stop %s before resizing its disk", name)
+	}
+	if a.isVMSuspended(d) {
+		return reims.DiskResizeResult{}, fmt.Errorf("resume or discard suspend state for %s before resizing its disk", name)
 	}
 	diskPath := resolveVMDiskPath(d)
 	if diskPath == "" {
@@ -70,12 +75,16 @@ func (a *App) CompactVMDisk(name string) (reims.DiskCompactResult, error) {
 	c := reims.NewClient(&cfgCopy, *active)
 	ctx := a.baseCtx()
 
-	d, err := a.GetVMDetail(name)
+	d, release, err := vmstart.LockVM(ctx, c, name)
 	if err != nil {
 		return reims.DiskCompactResult{}, err
 	}
+	defer release()
 	if a.isVMRunning(ctx, c, name, d) {
 		return reims.DiskCompactResult{}, fmt.Errorf("stop %s before reclaiming disk space", name)
+	}
+	if a.isVMSuspended(d) {
+		return reims.DiskCompactResult{}, fmt.Errorf("resume or discard suspend state for %s before reclaiming disk space", name)
 	}
 	diskPath := resolveVMDiskPath(d)
 	if diskPath == "" {

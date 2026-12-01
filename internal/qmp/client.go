@@ -45,15 +45,26 @@ func (c *Conn) Close() error { return c.nc.Close() }
 
 type qmpReply struct {
 	Return json.RawMessage `json:"return"`
-	Error  *struct {
-		Class string `json:"class"`
-		Desc  string `json:"desc"`
-	} `json:"error"`
-	Event string `json:"event"`
+	Error  *commandError   `json:"error"`
+	Event  string          `json:"event"`
 }
 
-// Query runs one command and waits for its JSON return value, skipping async events.
+type commandError struct {
+	Class string `json:"class"`
+	Desc  string `json:"desc"`
+}
+
+func (e *commandError) Error() string { return e.Class + ": " + e.Desc }
+
+// Query runs one command with the default 5-second timeout and waits for its
+// JSON return value, skipping async events.
 func (c *Conn) Query(command string, args any) (json.RawMessage, error) {
+	return c.QueryWithTimeout(command, args, 5*time.Second)
+}
+
+// QueryWithTimeout runs one command and waits up to timeout for its JSON return
+// value, skipping async events.
+func (c *Conn) QueryWithTimeout(command string, args any, timeout time.Duration) (json.RawMessage, error) {
 	req := map[string]any{"execute": command}
 	if args != nil {
 		req["arguments"] = args
@@ -62,7 +73,10 @@ func (c *Conn) Query(command string, args any) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	_ = c.nc.SetDeadline(time.Now().Add(5 * time.Second))
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	_ = c.nc.SetDeadline(time.Now().Add(timeout))
 	if _, err := c.nc.Write(append(b, '\n')); err != nil {
 		return nil, fmt.Errorf("QMP %s: %w", command, err)
 	}
@@ -72,7 +86,7 @@ func (c *Conn) Query(command string, args any) (json.RawMessage, error) {
 			continue
 		}
 		if r.Error != nil {
-			return nil, fmt.Errorf("QMP %s: %s: %s", command, r.Error.Class, r.Error.Desc)
+			return nil, fmt.Errorf("QMP %s: %w", command, r.Error)
 		}
 		if r.Return != nil {
 			return append(json.RawMessage(nil), r.Return...), nil
@@ -84,8 +98,16 @@ func (c *Conn) Query(command string, args any) (json.RawMessage, error) {
 	return nil, fmt.Errorf("QMP %s: connection closed", command)
 }
 
-// Execute runs one command and waits for its reply, skipping async events.
+// Execute runs one command with the default timeout and waits for its reply,
+// skipping async events.
 func (c *Conn) Execute(command string, args any) error {
 	_, err := c.Query(command, args)
+	return err
+}
+
+// ExecuteWithTimeout runs one command and waits up to timeout for its reply,
+// skipping async events.
+func (c *Conn) ExecuteWithTimeout(command string, args any, timeout time.Duration) error {
+	_, err := c.QueryWithTimeout(command, args, timeout)
 	return err
 }

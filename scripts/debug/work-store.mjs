@@ -72,7 +72,7 @@ function overlaps(left, right) {
 }
 
 export function collectDurableDocs(storage) {
-  const docs = ['README.md', 'README.en.md', 'CHANGELOG.md', 'AGENTS.md', 'patches/README.md']
+  const docs = ['README.md', 'README.en.md', 'CHANGELOG.md', 'AGENTS.md']
   const docsDir = path.join(storage, 'docs')
   if (fs.existsSync(docsDir)) {
     const walk = (dir, prefix) => {

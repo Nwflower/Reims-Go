@@ -152,6 +152,7 @@ func (m Manifest) EffectiveCapabilities() []string {
 	for _, c := range m.Capabilities {
 		add(c)
 	}
+	var hasWin32MappedRAM, hasIntelWHPXSuspend, hasVGPUSnapshotReplay bool
 	for _, p := range m.Patches {
 		low := strings.ToLower(p.Name)
 		switch {
@@ -169,7 +170,16 @@ func (m Manifest) EffectiveCapabilities() []string {
 			}
 		case strings.Contains(low, "display-fixed-mode"):
 			add("display-fixed-mode")
+		case strings.Contains(low, "win32-mapped-ram-io"):
+			hasWin32MappedRAM = true
+		case strings.Contains(low, "intel-whpx-suspend"):
+			hasIntelWHPXSuspend = true
+		case strings.Contains(low, "reims-vgpu-snapshot-replay"):
+			hasVGPUSnapshotReplay = true
 		}
+	}
+	if hasWin32MappedRAM && hasIntelWHPXSuspend && hasVGPUSnapshotReplay {
+		add("vm-suspend")
 	}
 	return out
 }

@@ -71,7 +71,6 @@ flowchart TB
 | `internal/config`、`internal/i18n` | 应用配置持久化（`reims-go.json`）、轻量 ICU 格式化引擎、多跳语言回退链与带稳定排障码的结构化错误（`CodedError`） |
 | `internal/thumb`、`internal/tray`、`internal/version` | 4K 截屏行级缩放预览、Windows 系统托盘常驻、版本信息与新版本检查 |
 | `frontend/src` | 桌面界面：`components/`（页面与对话框）、`ui/`（Radix 基件封装）、`lib/`（格式化、日志与任务）、`styles/`（设计令牌） |
-| `patches/` | 上游临时补丁队列与 PR 跟踪，见 [`patches/README.md`](../patches/README.md) |
 | `scripts/` | 便携运行时打包、二进制裁剪与符号分离、MSYS2 源码归档、`alpha` 准入与冒烟脚本，以及 `scripts/debug/` 本地调试目录管理与卫生校验脚本 |
 
 ---

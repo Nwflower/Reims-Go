@@ -12,8 +12,8 @@ import (
 	"golang.org/x/net/webdav"
 )
 
-// DriveShareAgentVersion is the first macOS agent that applies dynamic drive mounts.
-const DriveShareAgentVersion = 4
+// DriveShareAgentVersion is the minimum agent version recommended for drive sharing.
+const DriveShareAgentVersion = 7
 
 // NormalizeDriveLetter accepts C, C:, or C:\ and returns the canonical letter C.
 func NormalizeDriveLetter(raw string) (string, bool) {

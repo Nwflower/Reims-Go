@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/Nwflower/reims-go/internal/i18n"
 )
@@ -51,6 +52,21 @@ func DefaultDataRoot() string {
 		return "reims-go-data"
 	}
 	return filepath.Join(home, "reims-go-data")
+}
+
+// ExpandHomePath resolves a leading ~ for the current user.
+func ExpandHomePath(path string) string {
+	if path != "~" && !strings.HasPrefix(path, "~/") && !strings.HasPrefix(path, `~\`) {
+		return path
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return path
+	}
+	if path == "~" {
+		return home
+	}
+	return filepath.Join(home, path[2:])
 }
 
 // CurrentDataRoot is the data folder in effect: REIMS_GO_DATA_ROOT, else the

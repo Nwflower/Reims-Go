@@ -188,14 +188,14 @@ func requireNetworkMigrationStopped(states []networkVMState) error {
 		return nil
 	}
 	sort.Strings(running)
-	return fmt.Errorf("统一迁移网络前，先将所有运行中或正在启停的虚拟机正常关机：%s", strings.Join(running, "、"))
+	return fmt.Errorf("网络迁移或驱动安装前，先关闭运行中或正在启停的虚拟机；已挂起的请先恢复并关机或丢弃挂起状态：%s", strings.Join(running, "、"))
 }
 
 func networkVMRunning(item reims.VMListItem, detail reims.VMDetail, transition string) bool {
 	active := func(state string) bool {
-		return slices.Contains([]string{"running", "starting", "stopping", "paused"}, state)
+		return slices.Contains([]string{"running", "starting", "stopping", "paused", "suspended", "suspending", "resuming"}, state)
 	}
-	return transition != "" || active(item.State) || active(detail.State) || (item.PID != nil && *item.PID > 0)
+	return transition != "" || active(item.State) || active(detail.State) || (item.PID != nil && *item.PID > 0) || (detail.Directory != "" && reims.HasSuspendState(detail.Directory))
 }
 
 func (a *App) networkStates(ctx context.Context, c networkControlClient, report networkbridge.Report) ([]networkVMState, error) {

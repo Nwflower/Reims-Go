@@ -27,9 +27,11 @@ type VMStats struct {
 	DiskBackingBroken    bool    `json:"disk_backing_broken,omitempty"`
 	DiskBackingDepthWarn bool    `json:"disk_backing_depth_warn,omitempty"`
 	UptimeSeconds        int64   `json:"uptime_seconds"`
-	GuestToolsConnected  bool    `json:"guest_tools_connected"`
-	GuestToolsMountMode  string  `json:"guest_tools_mount_mode,omitempty"`
-	GuestToolsSleepGuard bool    `json:"guest_tools_sleep_guard"`
+
+	GuestToolsConnected    bool   `json:"guest_tools_connected"`
+	GuestToolsMountMode    string `json:"guest_tools_mount_mode,omitempty"`
+	GuestToolsAgentVersion int    `json:"guest_tools_agent_version,omitempty"`
+	GuestToolsSleepGuard   bool   `json:"guest_tools_sleep_guard"`
 }
 
 func resolveVMDiskPath(d reims.VMDetail) string {
@@ -53,7 +55,7 @@ func resolveVMDiskPath(d reims.VMDetail) string {
 }
 
 // GetVMStats samples QEMU CPU/memory usage (when running), disk actual vs
-// virtual capacity, and live Guest Tools 2.0 connection state.
+// virtual capacity, and live Guest Tools status.
 func (a *App) GetVMStats(name string) (VMStats, error) {
 	stats := VMStats{Name: name}
 	c, err := a.client()
@@ -114,6 +116,7 @@ func (a *App) GetVMStats(name string) (VMStats, error) {
 		st := srv.Status(name, 15*time.Second)
 		stats.GuestToolsConnected = st.Connected
 		stats.GuestToolsMountMode = st.MountMode
+		stats.GuestToolsAgentVersion = st.AgentVersion
 		stats.GuestToolsSleepGuard = st.SleepActive
 	}
 	return stats, nil

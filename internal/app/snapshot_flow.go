@@ -9,6 +9,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver/reims"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
+	"github.com/Nwflower/reims-go/internal/vmstart"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
@@ -78,12 +79,16 @@ func (a *App) runSnapshotOp(name, flag, snapName, verb string) error {
 	c := reims.NewClient(&cfgCopy, *active)
 	ctx := a.baseCtx()
 
-	d, err := a.GetVMDetail(name)
+	d, release, err := vmstart.LockVM(ctx, c, name)
 	if err != nil {
 		return err
 	}
+	defer release()
 	if a.isVMRunning(ctx, c, name, d) {
 		return i18n.NewCodedError(loc, "E_SNAPSHOT_VM_RUNNING", "err.snapshot.vm_running", i18n.Vars{"name": name}, nil)
+	}
+	if a.isVMSuspended(d) {
+		return i18n.NewCodedError(loc, "E_SNAPSHOT_VM_SUSPENDED", "err.suspend.action_blocked", i18n.Vars{"name": name}, nil)
 	}
 	diskPath := resolveVMDiskPath(d)
 	if diskPath == "" {

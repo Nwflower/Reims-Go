@@ -1,7 +1,7 @@
 # 插件系统架构（Plugin Architecture）
 
 > 状态：**核心内核、内置扩展、主题引擎、Sidecar 托管与 CLI/GUI 管理已落地**；市场远端索引与 L2 脚本层按需迭代。
-> 关联文档：[`architecture.md`](architecture.md) · [`design-guidelines.md`](design-guidelines.md) · [`portable-runtime-spec.md`](portable-runtime-spec.md) · [`patches/README.md`](../patches/README.md)
+> 关联文档：[`architecture.md`](architecture.md) · [`design-guidelines.md`](design-guidelines.md) · [`portable-runtime-spec.md`](portable-runtime-spec.md)
 
 ---
 
@@ -276,7 +276,7 @@ UI 槽位采用「声明即占有」：宿主预定义 `vm.toolbar`、`vm.card`�
 
 | 类别 | 归属 | 原则 |
 | :--- | :--- | :--- |
-| 引擎内部崩溃与 Hypervisor 层修复（WHPX 兼容、协程、构建锁文件等） | [`patches/`](../patches/)（编译期） | 外部插件无法等价替代；坚持上游 PR，合入即退役 |
+| 引擎内部崩溃与 Hypervisor 层修复（WHPX 兼容、协程、构建锁文件等） | [运行时源码与补丁](https://github.com/yxc0915/reims-vgpu/blob/master/packaging/windows-runtime/patches/README.md)（编译期） | 外部插件无法等价替代，修复交由运行时仓库维护 |
 | 窗口内部消息循环拦截（如 SDL 窗口内字符消息） | `patches/`，宿主侧做部分补偿 | 跨进程拦截需 DLL 注入，杀软误报风险高，不做成插件 |
 | 宿主侧绕过、兜底补偿与宿客桥接 | 内置扩展（§5.4） | 运行时缺少对应补丁时平滑降级；依据运行时 `capabilities` 判断 |
 

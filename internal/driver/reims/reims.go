@@ -90,8 +90,9 @@ type VMDetail struct {
 	GuestToolsAgentVersion int    `json:"guest_tools_agent_version,omitempty"`
 	// GuestToolsDisabled is set when the Guest Tools plugin is switched off.
 	GuestToolsDisabled bool   `json:"guest_tools_disabled,omitempty"`
-	SharedDir          string `json:"shared_dir,omitempty"`
-	GuestLang          string `json:"guest_lang,omitempty"`
+	SharedDir          string       `json:"shared_dir,omitempty"`
+	GuestLang          string       `json:"guest_lang,omitempty"`
+	SuspendInfo        *SuspendInfo `json:"suspend_info,omitempty"`
 }
 
 type ValidationIssue struct {
@@ -267,6 +268,10 @@ func ValidateSetLocalized(o SetOpts, current VMDetail, rep host.Report, loc i18n
 	var issues []ValidationIssue
 	if strings.TrimSpace(o.Name) == "" {
 		issues = append(issues, ValidationIssue{Field: "name", Code: "missing_name", Message: i18n.T(loc, "validate.missing_name")})
+	}
+	if current.State == "suspended" {
+		issues = append(issues, ValidationIssue{Field: "state", Code: "vm_suspended", Message: i18n.T(loc, "validate.vm_suspended")})
+		return issues
 	}
 	if o.CPUs != 0 && (o.CPUs < 1 || (rep.LogicalCPUs > 0 && o.CPUs > rep.LogicalCPUs)) {
 		issues = append(issues, ValidationIssue{Field: "cpus", Code: "invalid_cpus", Message: i18n.T(loc, "validate.invalid_cpus", max(rep.LogicalCPUs, 1))})
@@ -558,6 +563,7 @@ func parseDisplayCount(v string) int {
 }
 
 // ParseShow parses the text output of `reims-ctl show <name>` while redacting MAC addresses.
+// Paths under the user's home are abbreviated upstream (3731afd, cli.rs:1117,1189-1192).
 func ParseShow(name, text string) VMDetail {
 	d := VMDetail{
 		Name:           name,
@@ -587,7 +593,7 @@ func ParseShow(name, text string) VMDetail {
 		case "kind":
 			d.Kind = v
 		case "directory":
-			d.Directory = v
+			d.Directory = config.ExpandHomePath(v)
 		case "cpus":
 			d.CPUs, _ = strconv.Atoi(v)
 		case "memory":
@@ -632,7 +638,7 @@ func ParseShow(name, text string) VMDetail {
 			d.HasOpenCore = v != ""
 		case "installer":
 			d.HasInstaller = v != "" && !strings.EqualFold(v, "none")
-			d.InstallerPath = v
+			d.InstallerPath = config.ExpandHomePath(v)
 		case "cpu model":
 			d.CPUModel = v
 		case "audio":

@@ -409,6 +409,10 @@
   "tray.menu.new_vm": "&New Virtual Machine…",
   "tray.menu.quit": "&Quit Reims-Go",
   "tray.menu.start": "&Start",
+  "tray.menu.suspend": "Sus&pend",
+  "tray.menu.resume": "Res&ume",
+  "tray.menu.resume_unavailable": "Resume (runtime lacks suspend support)",
+  "tray.menu.discard_suspend": "Discard Saved Stat&e…",
   "tray.menu.stop": "Shut &Down",
   "tray.menu.force_stop": "&Force Shut Down",
   "tray.menu.restart": "&Restart",
@@ -419,12 +423,33 @@
   "tray.menu.open_in_app": "Show in &Reims-Go",
   "tray.state.running": "Running",
   "tray.state.stopped": "Stopped",
+  "tray.state.suspended": "Suspended",
   "tray.state.starting": "Starting…",
   "tray.state.stopping": "Shutting down…",
+  "tray.state.suspending": "Suspending…",
+  "tray.state.resuming": "Resuming…",
   "tray.state.broken": "Broken",
   "tray.state.unknown": "Unknown",
   "tray.notify.start_fail": {
     "message": "Couldn't start {name}",
+    "$params": [
+      "name"
+    ]
+  },
+  "tray.notify.suspend_fail": {
+    "message": "Couldn't suspend {name}",
+    "$params": [
+      "name"
+    ]
+  },
+  "tray.notify.resume_fail": {
+    "message": "Couldn't resume {name}",
+    "$params": [
+      "name"
+    ]
+  },
+  "tray.notify.discard_suspend_fail": {
+    "message": "Couldn't discard saved state for {name}",
     "$params": [
       "name"
     ]
@@ -822,6 +847,9 @@
   "cli.usage.cmd_vm_compact": "  vm compact <name>          Compact stopped .qcow2 disk to reclaim unused space",
   "cli.usage.cmd_vm_start": "  vm start <name>            Start a VM in the Reims-Go window process (launched in the tray if needed),\n                             with clipboard and shared folders; with --data-root it starts in this process",
   "cli.usage.cmd_vm_stop": "  vm stop|eject <name>       Stop / eject installer",
+  "cli.usage.cmd_vm_suspend": "  vm suspend <name>          Suspend a running VM to disk for fast resume across restarts",
+  "cli.usage.cmd_vm_resume": "  vm resume <name>           Resume a suspended VM from disk",
+  "cli.usage.cmd_vm_discard_suspend": "  vm discard-suspend <name>  Discard a saved suspend state and return the VM to powered off",
   "cli.usage.cmd_vm_type": "  vm type <name> [text]      Type text into a running VM as US-keyboard keys (stdin if no text)",
   "cli.usage.cmd_inst_list": "  installer list             List offline macOS installers Apple offers (needs network)",
   "cli.usage.cmd_inst_dl": "  installer download <ver>   Download an offline installer (26.7.1, tahoe, latest; Ctrl+C pauses, rerun resumes)",
@@ -956,6 +984,51 @@
   },
   "core.start.warn.whpx_irqchip_applied": "Host rejects nested-virtualization property; enabled kernel-irqchip=off automatically",
   "validate.invalid_guest_lang": "Invalid guest language code (expected format like zh-Hans:0 or en-US:0)",
+  "validate.vm_suspended": "Resume or discard the VM's suspended state before changing its settings",
+  "err.suspend.unsupported_runtime": "The active portable runtime does not support VM suspend/resume; update to a runtime built with suspend support",
+  "err.suspend.busy": {
+    "message": "VM “{name}” is busy transitioning; try again in a moment",
+    "$params": [
+      "name"
+    ]
+  },
+  "err.suspend.not_running": {
+    "message": "VM “{name}” is not running and cannot be suspended",
+    "$params": [
+      "name"
+    ]
+  },
+  "err.suspend.disk_space": {
+    "message": "Not enough free disk space to save the suspend file (need about {need} GB, {avail} GB available)",
+    "$params": [
+      "need",
+      "avail"
+    ]
+  },
+  "err.suspend.not_found": {
+    "message": "No complete suspend state found for “{name}”",
+    "$params": [
+      "name"
+    ]
+  },
+  "err.suspend.incompatible": {
+    "message": "VM hardware or runtime differs from when it was suspended ({diffs}). Restore the previous configuration/runtime or discard the saved state",
+    "$params": [
+      "diffs"
+    ]
+  },
+  "err.suspend.discard_running": {
+    "message": "VM “{name}” is currently running; suspend state cannot be discarded",
+    "$params": [
+      "name"
+    ]
+  },
+  "err.suspend.action_blocked": {
+    "message": "VM “{name}” is suspended; resume and shut it down or discard its saved state before doing this",
+    "$params": [
+      "name"
+    ]
+  },
   "err.dataroot.busy_vms": "Stop all running virtual machines before switching the data folder",
   "err.dataroot.busy_tasks": "Wait for active download or creation tasks to finish before switching the data folder",
   "font.script.zh_hant": "Traditional Chinese (繁體中文)",

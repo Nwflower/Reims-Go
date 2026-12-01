@@ -1,0 +1,380 @@
+package qmp
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"net"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestSuspendToFileRequiresSeal(t *testing.T) {
+	if err := SuspendToFile(context.Background(), t.TempDir(), "state", nil, nil); err == nil ||
+		!strings.Contains(err.Error(), "seal callback") {
+		t.Fatalf("suspend without a seal callback: %v", err)
+	}
+}
+
+func TestSuspendMigrationFailedBeforeSeal(t *testing.T) {
+	addr, _ := startMockQMP(t, func(req mockQMPReq) (map[string]any, bool) {
+		reply := map[string]any{}
+		switch req.Execute {
+		case "query-status":
+			reply["status"] = "paused"
+			reply["running"] = false
+		case "query-migrate":
+			reply["status"] = "failed"
+			reply["error-desc"] = "write failed"
+		case "quit":
+			t.Error("QEMU would exit after an incomplete save")
+		}
+		return map[string]any{"return": reply}, false
+	})
+	ctx := context.Background()
+	c, err := Dial(ctx, "tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	err = suspendToFileConn(ctx, c, "state.tmp", nil, func(*Conn) error {
+		t.Error("an incomplete save reached seal")
+		return nil
+	})
+	if !errors.Is(err, ErrIncompleteSuspend) || !strings.Contains(err.Error(), "write failed") {
+		t.Fatalf("incomplete save = %v", err)
+	}
+}
+
+func TestCancelIncompleteSuspendRechecksTerminalStatus(t *testing.T) {
+	for _, terminal := range []string{"cancelled", "completed"} {
+		t.Run(terminal, func(t *testing.T) {
+			cancelled := false
+			addr, recorded := startMockQMP(t, func(req mockQMPReq) (map[string]any, bool) {
+				switch req.Execute {
+				case "query-migrate":
+					status := "active"
+					if cancelled {
+						status = terminal
+					}
+					return map[string]any{"return": map[string]any{"status": status}}, false
+				case "migrate_cancel":
+					cancelled = true
+				case "query-status":
+					return map[string]any{"return": map[string]any{"running": false, "status": "paused"}}, false
+				}
+				return map[string]any{"return": map[string]any{}}, false
+			})
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			c, err := Dial(ctx, "tcp", addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			want := terminal == "cancelled"
+			if got := cancelIncompleteSuspend(ctx, c); got != want {
+				t.Fatalf("safe discard = %t, want %t", got, want)
+			}
+			cmds := recorded()
+			if sawCont := len(cmds) > 0 && cmds[len(cmds)-1].Execute == "cont"; sawCont != want {
+				t.Fatalf("unexpected rollback commands: %v", cmds)
+			}
+		})
+	}
+}
+
+func TestAttachedFiles(t *testing.T) {
+	vmDir := t.TempDir()
+	disk := filepath.Join(vmDir, "disk.qcow2")
+	parent := filepath.Join(vmDir, "base.qcow2")
+	addr, _ := startMockQMP(t, func(req mockQMPReq) (map[string]any, bool) {
+		if req.Execute != "query-block" {
+			t.Errorf("unexpected command: %s", req.Execute)
+		}
+		return map[string]any{"return": []map[string]any{
+			{"device": "disk", "inserted": map[string]any{"image": map[string]any{
+				"filename": disk, "backing-image": map[string]any{"filename": parent},
+			}}},
+			{"device": "empty", "inserted": nil},
+		}}, false
+	})
+	c, err := Dial(context.Background(), "tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	got, err := c.AttachedFiles(vmDir)
+	if err != nil || !slices.Equal(got, []string{parent, disk}) {
+		t.Fatalf("attached files = %v, %v", got, err)
+	}
+}
+
+func TestAttachedFilesRejectsTemporaryOverlay(t *testing.T) {
+	addr, _ := startMockQMP(t, func(req mockQMPReq) (map[string]any, bool) {
+		return map[string]any{"return": []map[string]any{
+			{"device": "installer", "inserted": map[string]any{"image": map[string]any{
+				"filename": "json:temporary disk descriptor",
+			}}},
+		}}, false
+	})
+	c, err := Dial(context.Background(), "tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := c.AttachedFiles(t.TempDir()); err == nil || !strings.Contains(err.Error(), "installer uses a non-persistent") {
+		t.Fatalf("temporary installer overlay = %v", err)
+	}
+}
+
+func TestSuspendSealFailureDoesNotQuitSource(t *testing.T) {
+	addr, recorded := startMockQMP(t, func(req mockQMPReq) (map[string]any, bool) {
+		switch req.Execute {
+		case "query-status":
+			return map[string]any{"return": map[string]any{"running": false, "status": "paused"}}, false
+		case "query-migrate":
+			return map[string]any{"return": map[string]any{"status": "completed"}}, false
+		case "quit":
+			t.Error("QEMU would exit with an unsealed snapshot")
+		}
+		return map[string]any{"return": map[string]any{}}, false
+	})
+	ctx := context.Background()
+	c, err := Dial(ctx, "tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	sealErr := errors.New("unable to publish state")
+	if err := suspendToFileConn(ctx, c, "test.vmstate", nil, func(*Conn) error { return sealErr }); !errors.Is(err, sealErr) || errors.Is(err, ErrIncompleteSuspend) {
+		t.Fatalf("suspend error = %v", err)
+	}
+	cmds := recorded()
+	if len(cmds) == 0 || cmds[len(cmds)-1].Execute != "query-migrate" {
+		t.Fatalf("unexpected commands: %+v", cmds)
+	}
+}
+
+type mockQMPReq struct {
+	Execute   string          `json:"execute"`
+	Arguments json.RawMessage `json:"arguments"`
+}
+
+func startMockQMP(t *testing.T, handle func(req mockQMPReq) (reply map[string]any, closeAfter bool)) (string, func() []mockQMPReq) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen mock QMP: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	var mu sync.Mutex
+	var recorded []mockQMPReq
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(nc net.Conn) {
+				defer nc.Close()
+				_, _ = nc.Write([]byte(`{"QMP":{"version":{"qemu":{"major":9,"minor":2,"micro":0}},"capabilities":[]}}` + "\n"))
+				sc := bufio.NewScanner(nc)
+				for sc.Scan() {
+					var req mockQMPReq
+					if err := json.Unmarshal(sc.Bytes(), &req); err != nil {
+						return
+					}
+					if req.Execute == "qmp_capabilities" {
+						_, _ = nc.Write([]byte(`{"return":{}}` + "\n"))
+						continue
+					}
+					mu.Lock()
+					recorded = append(recorded, req)
+					mu.Unlock()
+					reply, closeAfter := handle(req)
+					if reply != nil {
+						b, _ := json.Marshal(reply)
+						_, _ = nc.Write(append(b, '\n'))
+					}
+					if closeAfter {
+						return
+					}
+				}
+			}(conn)
+		}
+	}()
+	return ln.Addr().String(), func() []mockQMPReq {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]mockQMPReq(nil), recorded...)
+	}
+}
+
+func TestSuspendToFileHappyPath(t *testing.T) {
+	polls := 0
+	addr, cmds := startMockQMP(t, func(req mockQMPReq) (map[string]any, bool) {
+		switch req.Execute {
+		case "stop", "migrate-set-capabilities", "migrate-set-parameters", "migrate":
+			return map[string]any{"return": map[string]any{}}, false
+		case "query-status":
+			return map[string]any{"return": map[string]any{"running": false, "status": "paused"}}, false
+		case "query-migrate":
+			polls++
+			if polls == 1 {
+				return map[string]any{"return": map[string]any{
+					"status": "active",
+					"ram":    map[string]any{"transferred": 1024, "remaining": 1024, "total": 2048},
+				}}, false
+			}
+			return map[string]any{"return": map[string]any{
+				"status":     "completed",
+				"total-time": 4500,
+				"ram":        map[string]any{"transferred": 2048, "remaining": 0, "total": 2048},
+			}}, false
+		case "quit":
+			return map[string]any{"return": map[string]any{}}, true
+		default:
+			t.Errorf("unexpected QMP command: %s", req.Execute)
+			return map[string]any{"return": map[string]any{}}, false
+		}
+	})
+
+	c, err := Dial(context.Background(), "tcp", addr)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer c.Close()
+
+	var progress []MigrateProgress
+	if err := suspendToFileConn(context.Background(), c, `C:\VMs\mac\suspend.vmstate`, func(p MigrateProgress) {
+		progress = append(progress, p)
+	}, nil); err != nil {
+		t.Fatalf("suspendToFileConn: %v", err)
+	}
+	if len(progress) != 2 || progress[1].Status != "completed" {
+		t.Fatalf("unexpected progress: %+v", progress)
+	}
+	got := cmds()
+	var names []string
+	for _, r := range got {
+		names = append(names, r.Execute)
+	}
+	want := "stop,query-status,migrate-set-capabilities,migrate-set-parameters,migrate,query-migrate,query-migrate,quit"
+	if strings.Join(names, ",") != want {
+		t.Fatalf("commands = %q, want %q", strings.Join(names, ","), want)
+	}
+}
+
+func TestSuspendToFileFailureResumesPausedVM(t *testing.T) {
+	addr, cmds := startMockQMP(t, func(req mockQMPReq) (map[string]any, bool) {
+		switch req.Execute {
+		case "stop", "migrate-set-capabilities", "migrate-set-parameters", "cont":
+			return map[string]any{"return": map[string]any{}}, false
+		case "query-status":
+			return map[string]any{"return": map[string]any{"running": false, "status": "paused"}}, false
+		case "migrate":
+			return map[string]any{"error": map[string]any{"class": "GenericError", "desc": "disk full"}}, false
+		default:
+			return map[string]any{"return": map[string]any{}}, false
+		}
+	})
+
+	c, err := Dial(context.Background(), "tcp", addr)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer c.Close()
+
+	err = suspendToFileConn(context.Background(), c, `C:\VMs\mac\suspend.vmstate`, nil, nil)
+	if !errors.Is(err, ErrIncompleteSuspend) || !strings.Contains(err.Error(), "disk full") {
+		t.Fatalf("expected disk full error, got %v", err)
+	}
+	var sawCont bool
+	for _, r := range cmds() {
+		if r.Execute == "cont" {
+			sawCont = true
+		}
+		if r.Execute == "quit" {
+			t.Fatal("must not quit QEMU when migrate fails")
+		}
+	}
+	if !sawCont {
+		t.Fatal("expected cont rollback when migrate fails while paused")
+	}
+}
+
+func TestResumeFromFileHappyPath(t *testing.T) {
+	addr, cmds := startMockQMP(t, func(req mockQMPReq) (map[string]any, bool) {
+		switch req.Execute {
+		case "migrate-set-capabilities", "migrate-set-parameters", "migrate-incoming", "cont":
+			return map[string]any{"return": map[string]any{}}, false
+		case "query-migrate":
+			return map[string]any{"return": map[string]any{"status": "completed", "total-time": 1900}}, false
+		default:
+			t.Errorf("unexpected QMP command: %s", req.Execute)
+			return map[string]any{"return": map[string]any{}}, false
+		}
+	})
+
+	c, err := Dial(context.Background(), "tcp", addr)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer c.Close()
+
+	if err := resumeFromFileConn(context.Background(), c, `C:\VMs\mac\suspend.vmstate`, nil); err != nil {
+		t.Fatalf("resumeFromFileConn: %v", err)
+	}
+	got := cmds()
+	var names []string
+	var sawExitOnErrorFalse bool
+	for _, r := range got {
+		names = append(names, r.Execute)
+		if r.Execute == "migrate-incoming" && strings.Contains(string(r.Arguments), `"exit-on-error":false`) {
+			sawExitOnErrorFalse = true
+		}
+	}
+	want := "migrate-set-capabilities,migrate-set-parameters,migrate-incoming,query-migrate,cont"
+	if strings.Join(names, ",") != want {
+		t.Fatalf("commands = %q, want %q", strings.Join(names, ","), want)
+	}
+	if !sawExitOnErrorFalse {
+		t.Fatal("expected migrate-incoming to pass exit-on-error:false")
+	}
+}
+
+func TestResumeFromFileFailedDoesNotCont(t *testing.T) {
+	addr, cmds := startMockQMP(t, func(req mockQMPReq) (map[string]any, bool) {
+		switch req.Execute {
+		case "migrate-set-capabilities", "migrate-set-parameters", "migrate-incoming":
+			return map[string]any{"return": map[string]any{}}, false
+		case "query-migrate":
+			return map[string]any{"return": map[string]any{"status": "failed", "error-desc": "corrupt RVGSNAP1 snapshot"}}, false
+		default:
+			return map[string]any{"return": map[string]any{}}, false
+		}
+	})
+
+	c, err := Dial(context.Background(), "tcp", addr)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer c.Close()
+
+	err = resumeFromFileConn(context.Background(), c, `C:\VMs\mac\suspend.vmstate`, nil)
+	if err == nil || !strings.Contains(err.Error(), "corrupt RVGSNAP1 snapshot") {
+		t.Fatalf("expected corrupt snapshot error, got %v", err)
+	}
+	for _, r := range cmds() {
+		if r.Execute == "cont" {
+			t.Fatal("must not issue cont when restore failed")
+		}
+	}
+}

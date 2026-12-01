@@ -89,14 +89,35 @@ func MergeWin10RebootUnixArgs(existing, sockPath string) string {
 		}
 		cleaned = append(cleaned, tok)
 	}
-	escaped := strings.ReplaceAll(sockPath, ",", ",,")
-	escaped = strings.ReplaceAll(escaped, `\`, `/`)
-	qmpVal := fmt.Sprintf("unix:%s,server=on,wait=off", escaped)
+	qmpVal := win10RebootUnixTarget(sockPath)
 	if strings.ContainsAny(qmpVal, " \t") {
 		qmpVal = `"` + strings.ReplaceAll(qmpVal, `"`, `\"`) + `"`
 	}
 	cleaned = append(cleaned, "-no-reboot", "-qmp", qmpVal)
 	return strings.Join(cleaned, " ")
+}
+
+func win10RebootUnixTarget(sockPath string) string {
+	escaped := strings.ReplaceAll(sockPath, ",", ",,")
+	escaped = strings.ReplaceAll(escaped, "\\", "/")
+	return "unix:" + escaped + ",server=on,wait=off"
+}
+
+// HasWin10RebootUnixArgs checks for the private socket Reims-Go configured,
+// without accepting other monitors declared in extra-args.
+func HasWin10RebootUnixArgs(extraArgs, sockPath string) bool {
+	tokens := splitShellTokens(extraArgs)
+	want := win10RebootUnixTarget(sockPath)
+	var noReboot, socket bool
+	for i, token := range tokens {
+		if token == "-no-reboot" {
+			noReboot = true
+		}
+		if token == "-qmp" && i+1 < len(tokens) && strings.Trim(tokens[i+1], "'\"") == want {
+			socket = true
+		}
+	}
+	return noReboot && socket
 }
 
 func isManagedQMPTarget(arg string) bool {

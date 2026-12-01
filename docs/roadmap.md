@@ -33,12 +33,12 @@
 优先打磨和验证已有能力，在 P0 任务稳定前不堆砌新子系统。
 
 ### 1. 首次装机与发版闭环
-- 在 GitHub Actions 上实跑 `build-runtime.yml` 每日构建与 `alpha` 准入流程，验证公开资产的 `manifest.json`、补丁队列与源码包一致性。
+- 在运行时仓库的 [Preview CI](https://github.com/yxc0915/reims-vgpu/actions/workflows/runtime-preview.yml) 验证公开资产的 `manifest.json`、补丁队列与源码包一致性。
 - 在多种受支持的 Windows 10 / 11、GPU 与 macOS 组合上跑通完整开箱流程（干净目录 → 体检 → 安装运行时 → 下载离线包 → 装机 → 退出恢复模式）。
 - 完善中断与异常场景的故障恢复（断网续传、磁盘不足、取消 UAC、运行时损坏），确保失败后可安全重试且不残留半配置虚拟机。
 
 ### 2. 日常主力体验与上游性能跟进
-- 持续跟进上游 [`steelbrain/reims-vgpu`](https://github.com/steelbrain/reims-vgpu) 的 Windows 图形与窗口改进（热切全屏、无黑边窗口缩放、原生 Windows Vulkan 后端、首帧延迟优化、自由指针 `Win → Command` 映射），合入后经 `alpha` 冒烟升级至 `stable`（跟踪明细见 [patches/README.md](../patches/README.md)）。
+- 持续跟进上游 [`steelbrain/reims-vgpu`](https://github.com/steelbrain/reims-vgpu) 的 Windows 图形与窗口改进（热切全屏、无黑边窗口缩放、原生 Windows Vulkan 后端、首帧延迟优化、自由指针 `Win → Command` 映射），合入后经 `alpha` 冒烟升级至 `stable`。跟踪明细见[运行时补丁文档](https://github.com/yxc0915/reims-vgpu/blob/master/packaging/windows-runtime/patches/README.md)。
 - 推动当前本地兼容性补丁上游化，并逐步清零 `patches/` 队列。
 - 在真实宿主完成长时间开发负载验证（编译、浏览器、多任务、图文剪贴板、WebDAV 挂载、Windows 盘符只读共享、音频/麦克风与休眠唤醒恢复）。
 - 修复 WebDAV 共享目录可经 Junction 逃逸的路径校验缺陷，并把共享目录与只读盘统一到基于 `os.Root` 的路径安全层；随后按测量结果推进小文件 I/O 优化。

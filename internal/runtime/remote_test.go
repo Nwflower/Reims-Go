@@ -66,6 +66,17 @@ func (g *fakeGitHub) source() Source {
 	return Source{APIBase: g.srv.URL, Repo: "o/r", Client: g.srv.Client()}
 }
 
+func TestDefaultSourceUsesRuntimeFork(t *testing.T) {
+	t.Setenv("REIMS_GO_RELEASES_REPO", "")
+	if got := DefaultSource().Repo; got != "yxc0915/reims-vgpu" {
+		t.Fatalf("default runtime repository = %q", got)
+	}
+	t.Setenv("REIMS_GO_RELEASES_REPO", "example/runtime")
+	if got := DefaultSource().Repo; got != "example/runtime" {
+		t.Fatalf("overridden runtime repository = %q", got)
+	}
+}
+
 func TestListRemoteFiltersChannelsAndIncompleteReleases(t *testing.T) {
 	g := newFakeGitHub(t)
 	stable, err := g.source().ListRemote(context.Background(), false)

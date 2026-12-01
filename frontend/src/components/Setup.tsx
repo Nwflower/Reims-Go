@@ -1,4 +1,4 @@
-import { FolderOpen, Globe, HardDrive } from 'lucide-react'
+import { FolderOpen, HardDrive } from 'lucide-react'
 import React, { useEffect, useState } from 'react'
 import '../i18n/domains/wizard.gen'
 import '../i18n/domains/settings.gen'
@@ -8,6 +8,7 @@ import { Button } from '../ui/controls'
 import { PopupSelect } from '../ui/settings'
 import { gpuCompatHint, recommendedMemoryGB, shortGPUName } from '../lib/format'
 import { api } from '../wails'
+import { PluginAppIcon } from './PluginAppIcon'
 import { RuntimeOnline } from './RuntimeOnline'
 
 interface Props {
@@ -172,7 +173,7 @@ const FolderStep: React.FC<StepProps> = ({ locale, locales, state, tr, onLocale,
       {langPack && (
         <label className="setup-langpack">
           <input type="checkbox" checked={langPackOn} disabled={busy} onChange={(e) => setLangPackOn(e.target.checked)} />
-          <span className="setup-langpack-icon"><Globe size={16} aria-hidden="true" /></span>
+          <PluginAppIcon kind="locale" size="sm" />
           <span className="setup-langpack-main">
             {/* The pack's name and blurb in the OS language: that is who it is for. */}
             <span className="setup-langpack-title">

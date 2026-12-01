@@ -147,16 +147,12 @@ func (a *App) displayVMPID(ctx context.Context, ref driver.VMRef) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return runningDisplayPID(vms, ref, ""), nil
+	return runningDisplayPID(vms, ref), nil
 }
 
-func runningDisplayPID(vms []driver.VMListItem, ref driver.VMRef, listedDriver string) int {
+func runningDisplayPID(vms []driver.VMListItem, ref driver.VMRef) int {
 	for _, vm := range vms {
-		id := vm.DriverID
-		if listedDriver != "" {
-			id = listedDriver
-		}
-		if driver.NewVMRef(id, vm.Name) == ref && vm.State == "running" && vm.PID != nil {
+		if driver.NewVMRef(vm.DriverID, vm.Name) == ref && vm.State == "running" && vm.PID != nil {
 			return *vm.PID
 		}
 	}
@@ -169,7 +165,7 @@ func (a *App) liveDisplayVMPID(ctx context.Context, ref driver.VMRef) (int, erro
 	a.mu.Unlock()
 	if router == nil {
 		vms, err := a.listVMsInternal(ctx)
-		return runningDisplayPID(vms, ref, ""), err
+		return runningDisplayPID(vms, ref), err
 	}
 	d, err := router.DriverByID(ref.DriverID)
 	if err != nil {
@@ -179,7 +175,12 @@ func (a *App) liveDisplayVMPID(ctx context.Context, ref driver.VMRef) (int, erro
 	if err != nil {
 		return 0, err
 	}
-	return runningDisplayPID(vms, ref, ref.DriverID), nil
+	for _, vm := range vms {
+		if driver.NewVMRef(ref.DriverID, vm.Name) == ref && vm.State == "running" && vm.PID != nil {
+			return *vm.PID, nil
+		}
+	}
+	return 0, nil
 }
 
 func (a *App) positionVMDisplayOnStart(ctx context.Context, vm driver.VMInfo, ticks <-chan time.Time, probePID func(context.Context) (int, error)) {

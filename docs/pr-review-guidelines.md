@@ -51,3 +51,19 @@
 - [ ] 客户端能独立通过其 CI。行为变更已按影响验证 GUI、CLI 或两者的正常入口。
 - [ ] 底层或打包改动有负责仓库的验证证据。涉及运行时发布时，核对 `manifest.json` 中的来源提交、补丁与能力声明，以及相应的 [`alpha` 准入与 `stable` 冒烟要求](portable-runtime-spec.md#5-发布通道alpha--stable)。
 - [ ] 上游行为已定位到对应提交和源码行号。真机或兼容性覆盖不足的场景标明「待验证」，合并前明确其对客户端发布和能力开放的影响。
+
+## 4. 自动审核
+
+[PR Review](../.github/workflows/pr-review.yml) 在 PR 新建、重新打开或推送新提交时运行，覆盖来自 Fork 的 PR。`github-actions[bot]` 提交 `Comment` 类型的 Review，能定位到改动行的问题会随附行内评论。审核建议供维护者参考，合并仍按本仓库的人工审查流程执行。
+
+在目标仓库的 **Settings → Secrets and variables → Actions** 配置以下项目。
+
+| 类型 | 名称 | 值 |
+| :--- | :--- | :--- |
+| Secret | `PR_REVIEW_LLM_KEY` | 模型 API Key。使用默认端点时填写 GLM Coding Plan 的 Key。 |
+| Variable（可选） | `PR_REVIEW_LLM_BASE_URL` | OpenAI Chat Completions 兼容 Base URL，默认 `https://open.bigmodel.cn/api/coding/paas/v4`。 |
+| Variable（可选） | `PR_REVIEW_LLM_MODEL` | 模型 ID，默认 `glm-5.4`。 |
+
+如果公开仓库的 Actions 事件策略阻止 `pull_request_target`，由仓库管理员在 **Settings → Actions → Policies** 为 `.github/workflows/pr-review.yml` 配置允许该事件的策略。工作流从默认分支加载审核脚本，将 GitHub API 返回的差异作为文本交给 [OpenCode](https://docs.bigmodel.cn/cn/coding-plan/tool/opencode)，模型工具全部禁用。GitHub 写入权限仅用于提交审核意见。[GitHub 事件策略文档](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution)
+
+工作流合入默认分支并配置密钥后，可在 **Actions → PR Review → Run workflow** 输入一个开放 PR 的编号，检查审核发布账号、摘要和行内评论。单次读取最多 50 个变更文件，审核中会显示覆盖范围。相同 PR 版本已有自动审核时会跳过。缺少密钥时跳过，模型请求或发布失败时在 Actions 中显示失败。

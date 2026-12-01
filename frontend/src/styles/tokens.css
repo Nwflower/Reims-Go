@@ -139,6 +139,12 @@
 
   --seg-thumb: #ffffff;
 
+  /* A powered-off VM screen stays dark in both themes. */
+  --vm-screen-off-background:
+    linear-gradient(118deg, transparent 16%, rgba(235, 239, 244, 0.07) 36%, transparent 49%),
+    radial-gradient(ellipse 112% 108% at 4% -24%, #515357, #2d2f32 40%, #141517 70%, #090a0b);
+  --vm-screen-off-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+
   /* Motion curves and durations */
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);

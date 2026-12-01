@@ -54,7 +54,6 @@ import { api } from '../wails'
 import { Button, IconButton, StatusShape, Tip, statusKind } from '../ui/controls'
 import { Switch } from '../ui/settings'
 import { HostIcon } from '../ui/themeVisuals'
-import { VersionArt } from '../macos/VersionArt'
 
 export type VMAction =
   | 'start'
@@ -99,8 +98,7 @@ interface Props {
   /** What the user calls it (its note); empty shows `name`. */
   displayName: string
   onDisplayNameSaved: (displayName: string) => void
-  /** macOS major version (26, 15, …) for the artwork shown before a first frame; null if unknown. */
-  macosMajor: number | null
+  pid?: number
   state: string
   /** Whether the active runtime supports VM suspend/resume. */
   canSuspend: boolean
@@ -178,7 +176,7 @@ interface Spec {
 }
 
 export const VMPage: React.FC<Props> = ({
-  locale, name, driverID, displayName, onDisplayNameSaved, macosMajor, state, canSuspend, guideActive, installGuideEnabled, detail, host, pending, busyAction, onAction, onSettings, onOpenAffinity, onDelete, onViewLogs, onCopy, onTypeText, onTogglePreventSleep, onDeliverFile, onToast, onError, dropping, pluginUI,
+  locale, name, driverID, displayName, onDisplayNameSaved, pid, state, canSuspend, guideActive, installGuideEnabled, detail, host, pending, busyAction, onAction, onSettings, onOpenAffinity, onDelete, onViewLogs, onCopy, onTypeText, onTogglePreventSleep, onDeliverFile, onToast, onError, dropping, pluginUI,
 }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const busy = busyAction !== undefined
@@ -278,23 +276,11 @@ export const VMPage: React.FC<Props> = ({
     }
   }
 
-  // Screen thumbnail (thumbnail_flow.go): a fresh frame every 15 s while the VM
-  // runs, otherwise the last frame saved. Skipped while this window is hidden;
-  // the backend also skips it while the VM's own window is in front.
-  const [thumb, setThumb] = useState<VMThumbnail | null>(null)
-  useEffect(() => { setThumb(null) }, [driverID, name])
-  useEffect(() => {
-    let live = true
-    const pull = () => {
-      if (document.hidden) return
-      api.GetVMThumbnailWithDriver(driverID, name)
-        .then((t) => { if (live && t?.data_url) setThumb(t) })
-        .catch((e) => console.warn('[vm] GetVMThumbnailWithDriver failed:', e))
-    }
-    pull()
-    const timer = running ? window.setInterval(pull, 15000) : undefined
-    return () => { live = false; if (timer) window.clearInterval(timer) }
-  }, [driverID, name, running])
+  // A stop request still belongs to the current boot, even if its PID drops out of the list.
+  const stopping = state === 'stopping'
+  const screenState = stopping ? 'running' : state
+  const [screenPID, setScreenPID] = useState(pid)
+  if (pid !== screenPID && (!stopping || pid != null)) setScreenPID(pid)
 
   // Display name, stored as the VM's note (.reims-go-note). Clicking the title
   // edits it in place; clearing it (or typing the name) falls back to the name.
@@ -766,9 +752,10 @@ export const VMPage: React.FC<Props> = ({
           <span data-rg-slot="vm.preview.bl" className="rg-preview-anchor bl" />
           <span data-rg-slot="vm.preview.br" className="rg-preview-anchor br" />
         <VMScreen
-          thumb={thumb}
-          art={<VersionArt shape="screen" className="vm-screen-art" major={macosMajor} name={shownName} />}
-          running={running}
+          key={`${driverID}:${name}:${screenState}:${screenPID ?? ''}`}
+          driverID={driverID}
+          name={name}
+          state={screenState}
           startLabel={suspended ? tr('resume') : tr('start')}
           showLabel={tr('showWindow')}
           shotLabel={tr('copyScreenshot')}
@@ -1530,21 +1517,50 @@ export const VMPage: React.FC<Props> = ({
 /**
  * The VM's own screen as its picture (as UTM and Parallels do): live while it
  * runs (click to bring its window forward; a camera button copies a
- * screenshot), the last frame dimmed while it is stopped (hover shows a start
- * button), and its macOS version artwork until a frame exists. Each new frame
- * fades in over the previous one.
+ * screenshot), black while stopped (hover to start), and dimmed while suspended.
+ * Each boot starts with a dark screen until its first successful capture.
  */
 const VMScreen: React.FC<{
-  thumb: VMThumbnail | null
-  art: React.ReactNode
-  running: boolean
+  driverID: string
+  name: string
+  state: string
   startLabel: string
   showLabel: string
   shotLabel: string
   onStart?: () => void
   onShow?: () => void
   onScreenshot?: () => void
-}> = ({ thumb, art, running, startLabel, showLabel, shotLabel, onStart, onShow, onScreenshot }) => {
+}> = ({ driverID, name, state, startLabel, showLabel, shotLabel, onStart, onShow, onScreenshot }) => {
+  const running = state === 'running'
+  const [thumb, setThumb] = useState<VMThumbnail | null>(null)
+  useEffect(() => {
+    if (!running && state !== 'suspended') return
+    let live = true
+    let pending = false
+    const pull = async () => {
+      if (document.hidden || pending) return
+      pending = true
+      try {
+        const t = await api.GetVMThumbnailWithDriver(driverID, name)
+        if (live && t?.data_url && (t.live || !running)) setThumb(t)
+      } catch (e) {
+        console.warn('[vm] GetVMThumbnailWithDriver failed:', e)
+      } finally {
+        pending = false
+      }
+    }
+    void pull()
+    const timer = running ? window.setInterval(pull, 15000) : undefined
+    document.addEventListener('visibilitychange', pull)
+    return () => {
+      live = false
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', pull)
+    }
+    // The parent key remounts VMScreen when the driver, name, state, or PID changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   const prev = useRef<string>('')
   const shown = thumb?.data_url ?? ''
   const under = prev.current !== shown ? prev.current : ''
@@ -1568,8 +1584,8 @@ const VMScreen: React.FC<{
         className={`vm-screen${running ? ' is-live' : ' is-idle'}`}
         style={shown && under ? { backgroundImage: `url(${under})` } : undefined}
       >
-        {shown ? <img key={thumb?.captured_at} className="vm-screen-img" src={shown} alt="" draggable={false} /> : art}
-        {running && <span className="vm-screen-live" aria-hidden="true" />}
+        {shown ? <img key={thumb?.captured_at} className="vm-screen-img" src={shown} alt="" draggable={false} /> : <span className="vm-screen-off" />}
+        {running && shown && <span className="vm-screen-live" aria-hidden="true" />}
         {running && shown && onScreenshot && (
           <Tip label={shotLabel} side="left">
             <button

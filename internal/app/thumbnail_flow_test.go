@@ -2,14 +2,111 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 )
+
+func TestThumbnailAfterColdBoot(t *testing.T) {
+	const name = "cold-boot"
+	const driverID = driver.BuiltinReimsMacOSDriverID
+	t.Chdir(t.TempDir())
+	vm := driver.VMInfo{Name: name, DriverID: driverID, Directory: ".", State: "stopped"}
+	d := &appSecondDriver{id: driverID, vms: []driver.VMInfo{vm}}
+	a := newDisplayTestApp(t, d)
+	a.cfg.DataRoot = t.TempDir()
+	a.lastVMs = []driver.VMListItem{{Name: name, DriverID: driverID, Dir: ".", State: "running"}}
+	a.lastVMsAt = time.Now()
+	t.Cleanup(func() { releaseVMThumbnail(name) })
+	path := a.thumbPath(name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("previous boot"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	frame := func() VMThumbnail {
+		t.Helper()
+		got, err := a.GetVMThumbnailWithDriver(driverID, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	for _, state := range []string{"stopped", "starting", "running"} {
+		d.vms[0].State = state
+		if got := frame(); got != (VMThumbnail{}) {
+			t.Fatalf("%s returned a frame before capture", state)
+		}
+	}
+	mu := vmThumbLock(name)
+	mu.Lock()
+	busy := frame()
+	mu.Unlock()
+	if busy != (VMThumbnail{}) {
+		t.Fatal("busy capture returned a frame")
+	}
+
+	ln, err := net.Listen("unix", "qmp.sock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	serveFrame := func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		enc, dec := json.NewEncoder(conn), json.NewDecoder(conn)
+		if err := enc.Encode(map[string]any{"QMP": struct{}{}}); err != nil {
+			return
+		}
+		for {
+			var req struct {
+				Execute   string
+				Arguments struct{ Filename string }
+			}
+			if err := dec.Decode(&req); err != nil {
+				return
+			}
+			if req.Execute == "screendump" {
+				if err := os.WriteFile(req.Arguments.Filename, []byte("P6\n1 1\n255\n\x00\x00\x00"), 0o600); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+			if err := enc.Encode(map[string]any{"return": struct{}{}}); err != nil {
+				return
+			}
+		}
+	}
+	var fresh VMThumbnail
+	for _, state := range []string{"running", "stopping"} {
+		d.vms[0].State = state
+		a.lastVMs[0].State = state
+		go serveFrame()
+		fresh = frame()
+		if !fresh.Live || !strings.HasPrefix(fresh.DataURL, "data:image/jpeg;base64,/9j/") {
+			t.Fatalf("%s: successful black screendump did not return a live JPEG", state)
+		}
+	}
+	d.vms[0].State = "suspended"
+	if got := frame(); got.Live || got.DataURL != fresh.DataURL {
+		t.Fatal("suspended VM lost its saved frame")
+	}
+}
 
 func TestReleaseVMThumbnailRemovesLock(t *testing.T) {
 	const name = "thumbnail-release-test"

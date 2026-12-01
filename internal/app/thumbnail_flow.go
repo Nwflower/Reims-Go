@@ -2,7 +2,7 @@ package app
 
 // VM screen thumbnails for the VM page: while a VM runs,
 // grab one frame over its QMP socket (`screendump`), shrink it to a small
-// JPEG and keep it under <data root>\cache\thumbs, so a stopped VM can still
+// JPEG and keep it under <data root>\cache\thumbs, so a suspended VM can still
 // show its last screen. Nothing here touches vm.toml or the guest.
 
 import (
@@ -86,21 +86,30 @@ func releaseVMThumbnail(name string) {
 	mu.Unlock()
 }
 
-// GetVMThumbnail returns the VM's screen: a fresh frame while it runs, else
-// the last one saved. An empty DataURL means there is no frame to show.
+// GetVMThumbnail returns a fresh frame while running or the saved frame while
+// suspended. An empty DataURL means there is no frame to show.
 func (a *App) GetVMThumbnail(name string) (VMThumbnail, error) {
 	return a.GetVMThumbnailWithDriver("", name)
 }
 func (a *App) GetVMThumbnailWithDriver(driverID, name string) (VMThumbnail, error) {
-	path := a.thumbPathForDriver(driverID, name)
-	mu := vmThumbLockForDriver(driverID, name)
-	if mu.TryLock() {
-		defer mu.Unlock()
-		if t, ok := a.captureThumbWithDriver(driverID, name, path); ok {
-			return t, nil
-		}
+	info, err := a.resolveVMInfo(driverID, name)
+	if err != nil {
+		return VMThumbnail{}, nil
 	}
-	return readThumb(path, false), nil
+	path := a.thumbPathForDriver(info.DriverID, name)
+	mu := vmThumbLockForDriver(info.DriverID, name)
+	if !mu.TryLock() {
+		return VMThumbnail{}, nil
+	}
+	defer mu.Unlock()
+	switch info.State {
+	case "suspended":
+		return readThumb(path, false), nil
+	case "running", "stopping":
+		return a.captureThumbWithDriver(info.DriverID, name, path), nil
+	default:
+		return VMThumbnail{}, nil
+	}
 }
 
 // FocusVMWindow brings a running VM's QEMU display window to the foreground,
@@ -204,35 +213,22 @@ func (a *App) CopyVMScreenshotWithDriver(driverID, name string) error {
 	return nil
 }
 
-func (a *App) captureThumb(name, path string) (VMThumbnail, bool) {
-	return a.captureThumbWithDriver("", name, path)
-}
-func (a *App) captureThumbWithDriver(driverID, name, path string) (VMThumbnail, bool) {
+func (a *App) captureThumbWithDriver(driverID, name, path string) VMThumbnail {
 	typing.mu.Lock()
 	busy := typing.busy[vmKeyForDriver(driverID, name)]
 	typing.mu.Unlock()
 	if busy {
-		return VMThumbnail{}, false
+		return VMThumbnail{}
 	}
-	info, err := a.resolveVMInfo(driverID, name)
-	if err != nil {
-		return VMThumbnail{}, false
-	}
-	vm, ok := a.polledVMForDriver(info.DriverID, name)
-	if !ok || vm.State != "running" || vm.Dir == "" {
-		return VMThumbnail{}, false
-	}
-	// The user is looking at the VM window itself, not this page: skip the
-	// screendump, which runs on QEMU's main loop and writes a full-size frame
-	// (about 25 MB at 4K) to disk.
-	if vm.PID != nil && *vm.PID > 0 && host.ForegroundPID() == uint32(*vm.PID) {
-		return VMThumbnail{}, false
+	vm, ok := a.polledVMForDriver(driverID, name)
+	if !ok || (vm.State != "running" && vm.State != "stopping") || vm.Dir == "" {
+		return VMThumbnail{}
 	}
 	a.mu.Lock()
 	tmp := a.cfg.TempDir()
 	a.mu.Unlock()
 	if err := os.MkdirAll(tmp, 0o755); err != nil {
-		return VMThumbnail{}, false
+		return VMThumbnail{}
 	}
 	raw := filepath.Join(tmp, "screendump-"+strings.TrimSuffix(filepath.Base(path), ".jpg"))
 	defer os.Remove(raw)
@@ -241,15 +237,15 @@ func (a *App) captureThumbWithDriver(driverID, name, path string) (VMThumbnail, 
 	defer cancel()
 	format, err := qmp.ScreendumpVM(ctx, vm.Dir, raw)
 	if err != nil {
-		return VMThumbnail{}, false
+		return VMThumbnail{}
 	}
 	img, err := thumb.LoadPreview(raw, format, thumbWidth)
-	if err != nil || img == nil {
-		return VMThumbnail{}, false
+	if err != nil {
+		return VMThumbnail{}
 	}
 	jpg, err := thumb.JPEG(img, 80)
 	if err != nil {
-		return VMThumbnail{}, false
+		return VMThumbnail{}
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err == nil {
 		part := path + ".part"
@@ -261,7 +257,7 @@ func (a *App) captureThumbWithDriver(driverID, name, path string) (VMThumbnail, 
 		DataURL:    "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpg),
 		CapturedAt: time.Now().UnixMilli(),
 		Live:       true,
-	}, true
+	}
 }
 
 func readThumb(path string, live bool) VMThumbnail {

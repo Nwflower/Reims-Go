@@ -161,45 +161,6 @@ func scaleRGBA(dst, src *image.RGBA, sw, sh, dw, dh int) {
 	}
 }
 
-// Blank reports whether a frame is (almost) one flat colour — a powered-off
-// or not-yet-drawn console — so the UI can keep its placeholder instead.
-func Blank(img image.Image) bool {
-	b := img.Bounds()
-	step := max(1, b.Dx()/64)
-	var samples blankSamples
-	for y := b.Min.Y; y < b.Max.Y; y += step {
-		for x := b.Min.X; x < b.Max.X; x += step {
-			r, g, bl, _ := img.At(x, y).RGBA()
-			samples.add(uint8(r>>8), uint8(g>>8), uint8(bl>>8))
-		}
-	}
-	return samples.blank()
-}
-
-type blankSamples struct {
-	first       color.RGBA
-	total, diff int
-}
-
-func (s *blankSamples) add(r, g, b byte) {
-	if s.total == 0 {
-		s.first = color.RGBA{r, g, b, 255}
-	}
-	s.total++
-	if absDiff(r, s.first.R)+absDiff(g, s.first.G)+absDiff(b, s.first.B) > 24 {
-		s.diff++
-	}
-}
-
-func (s blankSamples) blank() bool { return s.total == 0 || s.diff*100 < s.total }
-
-func absDiff(a, b uint8) int {
-	if a > b {
-		return int(a - b)
-	}
-	return int(b - a)
-}
-
 // JPEG encodes img at the given quality.
 func JPEG(img image.Image, quality int) ([]byte, error) {
 	var buf bytes.Buffer

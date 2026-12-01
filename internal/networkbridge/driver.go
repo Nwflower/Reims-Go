@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+
+	"github.com/Nwflower/reims-go/internal/networkmsg"
 )
 
 const tapDriverURL = "https://github.com/OpenVPN/tap-windows6/releases/download/9.27.0/dist.win10.zip"
@@ -40,11 +42,11 @@ func PrepareDriver(ctx context.Context, cacheDir string) (string, error) {
 		}
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
-			return "", fmt.Errorf("无法下载 OpenVPN TAP 驱动：%w", err)
+			return "", networkmsg.Error("tap_download", err)
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
-			return "", fmt.Errorf("TAP 驱动下载返回 HTTP %d", resp.StatusCode)
+			return "", networkmsg.Error("tap_http", nil, "status", resp.StatusCode)
 		}
 		f, err := os.CreateTemp(dir, "tap-download-")
 		if err != nil {
@@ -55,7 +57,7 @@ func PrepareDriver(ctx context.Context, cacheDir string) (string, error) {
 		n, copyErr := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, (32<<20)+1))
 		closeErr := f.Close()
 		if copyErr != nil || closeErr != nil || n > 32<<20 || fmt.Sprintf("%x", h.Sum(nil)) != tapDriverSHA256 {
-			return "", fmt.Errorf("TAP 驱动包校验失败，未执行安装")
+			return "", networkmsg.Error("tap_hash", nil)
 		}
 		if err := os.Rename(f.Name(), archive); err != nil {
 			return "", err
@@ -79,7 +81,7 @@ func PrepareDriver(ctx context.Context, cacheDir string) (string, error) {
 			}
 		}
 		if found == nil || found.UncompressedSize64 > 16<<20 {
-			return "", fmt.Errorf("TAP 驱动包布局不兼容")
+			return "", networkmsg.Error("tap_layout", nil)
 		}
 		r, err := found.Open()
 		if err != nil {

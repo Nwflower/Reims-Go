@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/Nwflower/reims-go/internal/networkmsg"
 )
 
 // ShellArgs 按上游 shlex 规则拆分参数，也支持 command 输出的注释与续行。
@@ -69,13 +71,13 @@ func ShellArgs(s string) ([]string, error) {
 			continue
 		}
 		if c == '\\' && i == len(s)-1 {
-			return nil, fmt.Errorf("网络参数以未完成的转义结尾")
+			return nil, networkmsg.Error("args_escape", nil)
 		}
 		word.WriteByte(c)
 		started = true
 	}
 	if quote != 0 {
-		return nil, fmt.Errorf("网络参数引号不完整")
+		return nil, networkmsg.Error("args_quote", nil)
 	}
 	flush()
 	return args, nil
@@ -139,21 +141,21 @@ func findMainNetwork(args []string) (mainNetwork, error) {
 		}
 		for _, option := range []string{"-nic", "-net", "-readconfig"} {
 			if arg == option || strings.HasPrefix(arg, option+"=") {
-				return n, fmt.Errorf("存在其他网络配置入口，需先整理自定义网络参数")
+				return n, networkmsg.Error("args_entry", nil)
 			}
 		}
 		if strings.HasPrefix(arg, "-netdev=") || strings.HasPrefix(arg, "-device=") {
-			return n, fmt.Errorf("网络选项需使用独立的选项和值")
+			return n, networkmsg.Error("args_separate", nil)
 		}
 		if arg != "-netdev" && arg != "-device" {
 			continue
 		}
 		if i+1 >= len(args) {
-			return n, fmt.Errorf("网络参数缺少值")
+			return n, networkmsg.Error("args_value", nil)
 		}
 		value := args[i+1]
 		if qemuField(value, "id") == "\x00duplicate" || qemuField(value, "netdev") == "\x00duplicate" {
-			return n, fmt.Errorf("网络参数包含重复字段")
+			return n, networkmsg.Error("args_duplicate_field", nil)
 		}
 		if arg == "-netdev" && isMainNetworkID(qemuField(value, "id")) {
 			n.backend = value
@@ -165,7 +167,7 @@ func findMainNetwork(args []string) (mainNetwork, error) {
 		}
 	}
 	if n.backends > 1 || n.devices > 1 {
-		return n, fmt.Errorf("主网络 net0 重复，已停止修改")
+		return n, networkmsg.Error("args_duplicate_main", nil)
 	}
 	return n, nil
 }
@@ -212,12 +214,12 @@ func BuildNetworkExtra(extra, generated, mode, tap string) (string, error) {
 		return "", err
 	}
 	if mode != "bridge" && mode != "nat" && mode != "off" {
-		return "", fmt.Errorf("不支持的网络模式")
+		return "", networkmsg.Error("mode_invalid", nil)
 	}
 	device := n.device
 	if mode == "bridge" {
 		if tap == "" || strings.ContainsAny(tap, ",\r\n\x00") {
-			return "", fmt.Errorf("TAP 名称无效")
+			return "", networkmsg.Error("tap_name_invalid", nil)
 		}
 		all, err := ShellArgs(generated)
 		if err != nil {
@@ -228,7 +230,7 @@ func BuildNetworkExtra(extra, generated, mode, tap string) (string, error) {
 			return "", err
 		}
 		if actual.backends != 1 || actual.devices != 1 {
-			return "", fmt.Errorf("无法唯一识别虚拟机主网卡；先开启 NAT 并保存，再切换桥接")
+			return "", networkmsg.Error("args_main_unknown", nil)
 		}
 		device = setQEMUField(actual.device, "netdev", "net0")
 	}
@@ -243,7 +245,7 @@ func BuildNetworkExtra(extra, generated, mode, tap string) (string, error) {
 			}
 			if arg == "-set" && strings.HasPrefix(value, "netdev.net0.") {
 				if value != "netdev.net0.ipv6=on" && value != "netdev.net0.ipv6=off" {
-					return "", fmt.Errorf("存在自定义主网络属性覆盖，已停止修改")
+					return "", networkmsg.Error("args_custom_override", nil)
 				}
 				i++
 				continue
@@ -261,7 +263,7 @@ func BuildNetworkExtra(extra, generated, mode, tap string) (string, error) {
 func (c *Client) CommandText(ctx context.Context, name string) (string, error) {
 	var out, stderr bytes.Buffer
 	if err := c.run(ctx, &out, &stderr, "command", name); err != nil {
-		return "", fmt.Errorf("无法读取虚拟机生成的网络参数")
+		return "", networkmsg.Error("args_generated_read", nil)
 	}
 	return out.String(), nil
 }
@@ -289,7 +291,7 @@ func VerifyNetworkCommand(command, mode, tap string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("生成的主网络参数与所选模式不符")
+	return networkmsg.Error("args_generated_mismatch", nil)
 }
 
 func packetBackendPort(backend string) int {
@@ -326,14 +328,14 @@ func MainNetworkMAC(command string) (string, error) {
 	}
 	value := qemuField(main.device, "mac")
 	if value == "" || value == "\x00duplicate" {
-		return "", fmt.Errorf("未识别到主网卡身份")
+		return "", networkmsg.Error("args_mac_missing", nil)
 	}
 	return value, nil
 }
 
 func BuildPacketBridgeExtra(extra, generated string, port int) (string, error) {
 	if port < 1 || port > 65535 {
-		return "", fmt.Errorf("独立出口通道端口无效")
+		return "", networkmsg.Error("packet_port", nil)
 	}
 	base, err := BuildNetworkExtra(extra, generated, "bridge", "Reims-placeholder")
 	if err != nil {

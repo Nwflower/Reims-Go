@@ -7,6 +7,8 @@ import (
 	"net"
 	"sync"
 	"time"
+
+	"github.com/Nwflower/reims-go/internal/networkmsg"
 )
 
 // managementRelay 只过滤独立管理网卡的 DHCP 响应，桥接主网卡不经过此通道。
@@ -196,7 +198,7 @@ func (s *Server) EnsureManagementNetwork(cfg VMConfig) (VMConfig, error) {
 	}
 	relay, err := newManagementRelay(cfg.ManagementOutPort, cfg.ManagementInPort)
 	if err != nil {
-		return cfg, fmt.Errorf("Guest Tools 管理通道：%w", err)
+		return cfg, networkmsg.Error("management_channel", err)
 	}
 	if s.management == nil {
 		s.management = map[string]*managementRelay{}

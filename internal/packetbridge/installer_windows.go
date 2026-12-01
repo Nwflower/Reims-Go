@@ -4,9 +4,9 @@ package packetbridge
 
 import (
 	"context"
-	"fmt"
 	"unsafe"
 
+	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"golang.org/x/sys/windows"
 )
 
@@ -48,7 +48,7 @@ func runInstaller(ctx context.Context, path string) error {
 		info.Size = uint32(unsafe.Sizeof(info))
 		ok, _, err := windows.NewLazySystemDLL("shell32.dll").NewProc("ShellExecuteExW").Call(uintptr(unsafe.Pointer(&info)))
 		if ok == 0 {
-			return fmt.Errorf("未打开 Npcap 安装向导或 UAC 已取消：%w", err)
+			return networkmsg.Error("npcap_installer_open", err)
 		}
 		installerProcess = info.Process
 	}
@@ -61,7 +61,7 @@ func runInstaller(ctx context.Context, path string) error {
 			break
 		}
 		if ctx.Err() != nil {
-			return fmt.Errorf("Npcap 安装仍未完成，请完成向导后重新应用网络")
+			return networkmsg.Error("npcap_install_pending", nil)
 		}
 	}
 	var code uint32
@@ -75,12 +75,12 @@ func runInstaller(ctx context.Context, path string) error {
 	case 0:
 		return nil
 	case 3010:
-		return fmt.Errorf("Npcap 已安装，需要你重启 Windows 后重新应用网络")
+		return networkmsg.Error("npcap_reboot_required", nil)
 	case 350:
-		return fmt.Errorf("Npcap 安装程序要求重启 Windows 后重试")
+		return networkmsg.Error("npcap_reboot_retry", nil)
 	case 1:
-		return fmt.Errorf("Npcap 安装已取消，原网络配置保持不变")
+		return networkmsg.Error("npcap_cancelled", nil)
 	default:
-		return fmt.Errorf("Npcap 安装未完成（退出码 %d），原网络配置保持不变", code)
+		return networkmsg.Error("npcap_install_failed", nil, "status", code)
 	}
 }

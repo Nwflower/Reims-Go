@@ -14,6 +14,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
@@ -144,7 +145,7 @@ func (a *App) registerVMsWithBridge(ctx context.Context, srv *guesttools.Server,
 		if cfg, ok := guesttools.ReadVMConfig(det.Directory); ok {
 			if det.NetworkMode == "bridge" && cfg.ManagementOutPort > 0 && cfg.ManagementInPort > 0 {
 				if _, err := srv.EnsureManagementNetwork(cfg); err != nil {
-					a.emitLog(vm.Name, "Guest Tools 管理通道恢复失败："+err.Error())
+					a.emitLog(vm.Name, networkmsg.Text(a.locale(), "log.management_restore_failed")+" "+networkmsg.Localize(err, a.locale()).Error())
 				}
 			} else {
 				srv.StopManagementNetwork(vm.Name)
@@ -214,12 +215,12 @@ func (a *App) syncGuestTools(c *reims.Client, name string, cur *reims.VMDetail) 
 			err = guesttools.SaveVMConfig(cur.Directory, cfg)
 		}
 		if err != nil {
-			a.emitLog(name, "Guest Tools 管理通道准备失败："+err.Error())
+			a.emitLog(name, networkmsg.Text(a.locale(), "log.management_prepare_failed")+" "+networkmsg.Localize(err, a.locale()).Error())
 			return
 		}
 		tokens, argsErr := reims.GuestToolsNetworkArgs(cur.Directory, cfg.ManagementOutPort, cfg.ManagementInPort)
 		if argsErr != nil {
-			a.emitLog(name, argsErr.Error())
+			a.emitLog(name, networkmsg.Localize(argsErr, a.locale()).Error())
 			return
 		}
 		merged = strings.TrimSpace(merged + " " + reims.JoinShellArgs(tokens))

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Nwflower/reims-go/internal/networkmsg"
 	ole "github.com/go-ole/go-ole"
 	"github.com/go-ole/go-ole/oleutil"
 )
@@ -110,7 +111,7 @@ func (w *wmiClient) query(class, where string, fields ...string) ([]wmiRow, erro
 	}
 	v, err := oleutil.CallMethod(w.services, "ExecQuery", query)
 	if err != nil {
-		return nil, fmt.Errorf("读取 Windows %s：%w", class, err)
+		return nil, networkmsg.Error("wmi_query", err, "name", class)
 	}
 	defer v.Clear()
 	var rows []wmiRow
@@ -121,7 +122,7 @@ func (w *wmiClient) query(class, where string, fields ...string) ([]wmiRow, erro
 			if field == "__PATH" {
 				path, err := oleutil.GetProperty(item.ToIDispatch(), "Path_")
 				if err != nil {
-					return fmt.Errorf("读取 %s.Path_：%w", class, err)
+					return networkmsg.Error("wmi_path", err, "name", class)
 				}
 				value, err := oleutil.GetProperty(path.ToIDispatch(), "Path")
 				path.Clear()
@@ -134,7 +135,7 @@ func (w *wmiClient) query(class, where string, fields ...string) ([]wmiRow, erro
 			}
 			value, err := oleutil.GetProperty(item.ToIDispatch(), field)
 			if err != nil {
-				return fmt.Errorf("读取 %s.%s：%w", class, field, err)
+				return networkmsg.Error("wmi_field", err, "name", class, "field", field)
 			}
 			row[field] = variantValue(value)
 			value.Clear()
@@ -199,7 +200,7 @@ func (w *wmiClient) method(row wmiRow, name string, props map[string]any) error 
 	}
 	defer code.Clear()
 	if number(code.Value()) != 0 {
-		return fmt.Errorf("Windows %s 返回 %d", name, number(code.Value()))
+		return networkmsg.Error("wmi_status", nil, "name", name, "status", number(code.Value()))
 	}
 	return nil
 }

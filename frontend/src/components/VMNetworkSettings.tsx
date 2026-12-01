@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from 'react'
 import '../i18n/domains/settings.gen'
 import { parseAppError, t } from '../i18n'
-import type { I18nKey } from '../i18n'
+import type { I18nKey, ParsedAppError } from '../i18n'
 import type { Locale, VMNetworkSettings as NetworkState } from '../types'
 import { useNetworkPlan } from '../lib/useNetworkPlan'
 import { NetworkMigrationNotice } from './NetworkMigrationNotice'
 import { NetworkBackendChoice } from './NetworkBackendChoice'
 import { NpcapDependency } from './NpcapDependency'
+import { NetworkErrorNotice } from './NetworkErrorNotice'
 import { Button } from '../ui/controls'
 import { Segmented, SetGroup, SetRow, SetValue } from '../ui/settings'
 import { api } from '../wails'
@@ -28,31 +29,31 @@ export function VMNetworkSettings({ name, locale, running, disabled, stagedDirty
   const [uplink, setUplink] = useState('')
   const [backend, setBackend] = useState('')
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+  const [error, setError] = useState<ParsedAppError | null>(null)
   const [dependencyRefresh, setDependencyRefresh] = useState(0)
-  const { plan, planning, planError, migrationBlocked } = useNetworkPlan(name, mode, uplink, !!state, dependencyRefresh, backend)
+  const { plan, planning, planError, migrationBlocked } = useNetworkPlan(name, mode, uplink, !!state, `${dependencyRefresh}:${locale}`, backend)
 
   useEffect(() => {
     let active = true
     setState(null)
     setBackend('')
-    setError('')
+    setError(null)
     api.GetVMNetworkSettings(name).then((next) => {
       if (!active) return
       setState(next)
       setDependencyRefresh((value) => value + 1)
       if (next.mode !== 'custom') setMode(next.mode as Mode)
       setUplink(next.uplink_guid)
-    }).catch((err) => { if (active) setError(parseAppError(err).summary) })
+    }).catch((err) => { if (active) setError(parseAppError(err)) })
     return () => { active = false }
-  }, [name, running])
+  }, [name, running, locale])
 
 
   const apply = async () => {
     if (!state || busy || running || disabled || stagedDirty || planning || planError || migrationBlocked) return
     setBusy(true)
     onBusy(true)
-    setError('')
+    setError(null)
     try {
       const next = await api.ApplyVMNetworkBackend(name, mode, uplink, mode === 'bridge' && plan?.native_available ? backend : '')
       setState(next)
@@ -61,7 +62,7 @@ export function VMNetworkSettings({ name, locale, running, disabled, stagedDirty
       setUplink(next.uplink_guid)
       onSaved()
     } catch (err) {
-      setError(parseAppError(err).summary)
+      setError(parseAppError(err))
       // 失败后读取实际状态；回滚未完成时保留修复入口。
       try { setState(await api.GetVMNetworkSettings(name)) } catch { /* 保留首个错误 */ }
     } finally {
@@ -139,9 +140,9 @@ export function VMNetworkSettings({ name, locale, running, disabled, stagedDirty
       {state?.recovery_pending && <div className="notice notice-warn" role="status">{tr('bridgeRecoveryPending')}</div>}
       <NetworkMigrationNotice plan={plan} locale={locale} />
       {planning && <div className="srow-desc" role="status">{tr('bridgePlanPending')}</div>}
-      {planError && <div className="notice notice-error" role="alert">{planError}</div>}
+      <NetworkErrorNotice error={planError} locale={locale} />
       {state?.notes?.map((note) => <div key={note} className="srow-desc">{note}</div>)}
-      {error && <div className="notice notice-error" role="alert">{error}</div>}
+      <NetworkErrorNotice error={error} locale={locale} />
       <SetRow
         title={tr('bridgeApplyTitle')}
         desc={independentExit ? tr('bridgeIndependentHint') : tr('bridgeHostChange')}

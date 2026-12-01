@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"slices"
 	"sort"
@@ -10,6 +9,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/driver/reims"
 	"github.com/Nwflower/reims-go/internal/networkbridge"
+	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/packetbridge"
 )
 
@@ -69,7 +69,7 @@ func planVMNetwork(states []networkVMState, report networkbridge.Report, name, m
 		backend = selection[0]
 	}
 	if backend != "" && backend != "native" && backend != "packet" {
-		return plan, fmt.Errorf("不支持的桥接后端")
+		return plan, networkmsg.Error("backend_invalid", nil)
 	}
 	if mode != "bridge" {
 		backend = ""
@@ -110,7 +110,7 @@ func planVMNetwork(states []networkVMState, report networkbridge.Report, name, m
 		}
 		adapter := networkAdapter(report.Adapters, nextUplink)
 		if !adapter.Physical {
-			return plan, fmt.Errorf("无法确定虚拟机 %s 的物理出口，先检查网络设置", vm.Detail.Name)
+			return plan, networkmsg.Error("vm_uplink_unknown", nil, "name", vm.Detail.Name)
 		}
 		active[adapterGUIDKey(adapter.GUID)] = true
 		wireless = wireless || adapter.Wireless
@@ -120,7 +120,7 @@ func planVMNetwork(states []networkVMState, report networkbridge.Report, name, m
 		plan.MigrationVMs = append(plan.MigrationVMs, vm.Detail.Name)
 	}
 	if !found {
-		return plan, fmt.Errorf("找不到待配置的虚拟机")
+		return plan, networkmsg.Error("vm_not_found", nil)
 	}
 	if len(active) > 1 {
 		plan.Backend = "packet"
@@ -138,17 +138,17 @@ func planVMNetwork(states []networkVMState, report networkbridge.Report, name, m
 	}
 	switch {
 	case len(active) != 1:
-		plan.NativeReason = "只有所有桥接虚拟机使用同一张有线网卡时，才能迁移到 Windows 网桥"
+		plan.NativeReason = "native_single_uplink"
 	case wireless:
-		plan.NativeReason = "WLAN 使用 Npcap 转发，不提供原生网桥迁移"
+		plan.NativeReason = "native_wireless"
 	case foreignBridge:
-		plan.NativeReason = "其他出口已有原生网桥，无法迁移到所选出口"
+		plan.NativeReason = "native_foreign_bridge"
 	default:
 		plan.NativeAvailable = true
 	}
 	if backend == "native" {
 		if !plan.NativeAvailable {
-			return plan, fmt.Errorf("%s", plan.NativeReason)
+			return plan, networkmsg.Error(plan.NativeReason, nil)
 		}
 		plan.Backend = "native"
 	} else if backend == "packet" {
@@ -188,7 +188,7 @@ func requireNetworkMigrationStopped(states []networkVMState) error {
 		return nil
 	}
 	sort.Strings(running)
-	return fmt.Errorf("网络迁移或驱动安装前，先关闭运行中或正在启停的虚拟机；已挂起的请先恢复并关机或丢弃挂起状态：%s", strings.Join(running, "、"))
+	return networkmsg.Error("all_stop_first", nil, "names", strings.Join(running, ", "))
 }
 
 func networkVMRunning(item reims.VMListItem, detail reims.VMDetail, transition string) bool {
@@ -201,7 +201,7 @@ func networkVMRunning(item reims.VMListItem, detail reims.VMDetail, transition s
 func (a *App) networkStates(ctx context.Context, c networkControlClient, report networkbridge.Report) ([]networkVMState, error) {
 	list, err := c.List(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("无法核对全部虚拟机状态，已停止网络迁移：%w", err)
+		return nil, networkmsg.Error("vm_list_check", err)
 	}
 	a.mu.Lock()
 	transitions := make(map[string]string, len(a.transitions))
@@ -213,7 +213,7 @@ func (a *App) networkStates(ctx context.Context, c networkControlClient, report 
 	for _, item := range list {
 		detail, err := c.Show(ctx, item.Name)
 		if err != nil {
-			return nil, fmt.Errorf("无法核对虚拟机 %s 的网络，已停止迁移", item.Name)
+			return nil, networkmsg.Error("vm_network_check", err, "name", item.Name)
 		}
 		record, err := readNetworkRecord(detail.Directory)
 		if err != nil {
@@ -235,7 +235,7 @@ func (a *App) networkStates(ctx context.Context, c networkControlClient, report 
 				for _, adapter := range report.Adapters {
 					if bridgeGUID != "" && adapter.Physical && adapter.Bridged && adapter.Status == "Up" && adapterGUIDKey(adapter.BridgeGUID) == adapterGUIDKey(bridgeGUID) {
 						if vm.UplinkGUID != "" {
-							return nil, fmt.Errorf("虚拟机 %s 所在网桥有多个活跃出口，先检查成员关系", detail.Name)
+							return nil, networkmsg.Error("vm_multiple_uplinks", nil, "name", detail.Name)
 						}
 						vm.UplinkGUID = adapter.GUID
 					}
@@ -253,9 +253,10 @@ func (a *App) GetVMNetworkPlan(name, mode, uplink string) (VMNetworkPlan, error)
 	return a.GetVMNetworkPlanForBackend(name, mode, uplink, "")
 }
 
-func (a *App) GetVMNetworkPlanForBackend(name, mode, uplink, backend string) (VMNetworkPlan, error) {
+func (a *App) GetVMNetworkPlanForBackend(name, mode, uplink, backend string) (result VMNetworkPlan, err error) {
+	defer a.localizeNetworkError(&err)
 	if mode != "bridge" && mode != "nat" && mode != "off" {
-		return VMNetworkPlan{}, fmt.Errorf("不支持的网络模式")
+		return VMNetworkPlan{}, networkmsg.Error("mode_invalid", nil)
 	}
 	c, err := a.client()
 	if err != nil {
@@ -270,7 +271,7 @@ func (a *App) GetVMNetworkPlanForBackend(name, mode, uplink, backend string) (VM
 		return VMNetworkPlan{}, err
 	}
 	if name == "" {
-		return VMNetworkPlan{}, fmt.Errorf("先填写虚拟机名称")
+		return VMNetworkPlan{}, networkmsg.Error("vm_name_missing", nil)
 	}
 	if !slices.ContainsFunc(states, func(vm networkVMState) bool { return vm.Detail.Name == name }) {
 		states = append(states, networkVMState{Detail: reims.VMDetail{Name: name, NetworkMode: "nat", State: "stopped"}})
@@ -297,6 +298,9 @@ func (a *App) GetVMNetworkPlanForBackend(name, mode, uplink, backend string) (VM
 				plan.MigrationVMs = append(plan.MigrationVMs, vm.Name)
 			}
 		}
+	}
+	if plan.NativeReason != "" {
+		plan.NativeReason = networkmsg.Text(a.locale(), "err."+plan.NativeReason)
 	}
 	return plan, err
 }

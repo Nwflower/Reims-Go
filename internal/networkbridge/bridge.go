@@ -5,8 +5,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"strings"
+
+	"github.com/Nwflower/reims-go/internal/networkmsg"
 )
 
 type Adapter struct {
@@ -53,8 +54,9 @@ type Request struct {
 }
 
 type Result struct {
-	Report Report `json:"report"`
-	Error  string `json:"error"`
+	Report  Report              `json:"report"`
+	Error   string              `json:"error"`
+	Failure *networkmsg.Failure `json:"failure,omitempty"`
 }
 
 func OwnerID(vmDir string) string {
@@ -70,10 +72,10 @@ func Inspect(ctx context.Context, tap string, pid int) (Report, error) {
 
 func Apply(ctx context.Context, req Request) (Report, error) {
 	if req.Action != "ensure" && req.Action != "release" {
-		return Report{}, fmt.Errorf("无效的网桥操作")
+		return Report{}, networkmsg.Error("bridge_action_invalid", nil)
 	}
 	if len(req.Owner) != 24 {
-		return Report{}, fmt.Errorf("无效的虚拟机网桥标识")
+		return Report{}, networkmsg.Error("bridge_owner_invalid", nil)
 	}
 	return run(ctx, req, true)
 }

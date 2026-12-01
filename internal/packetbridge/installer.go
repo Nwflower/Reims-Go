@@ -2,7 +2,6 @@ package packetbridge
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -10,6 +9,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/fetch"
 	"github.com/Nwflower/reims-go/internal/netproxy"
+	"github.com/Nwflower/reims-go/internal/networkmsg"
 )
 
 const installerURL = "https://npcap.com/dist/npcap-1.90.exe"
@@ -34,21 +34,21 @@ func EnsureInstalled(ctx context.Context, cacheDir string, report func(string)) 
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	report("正在从 Npcap 官网下载并校验安装程序")
+	report("network.log.npcap_download")
 	path, err := fetch.Resume(ctx, netproxy.NewClient(), installerURL, filepath.Join(dir, "npcap-1.90.exe"), 0, installerSHA256, nil)
 	if err != nil {
-		return fmt.Errorf("Npcap 下载失败，原网络配置保持不变：%w", err)
+		return networkmsg.Error("npcap_download", err)
 	}
 	if err := verifyInstaller(path); err != nil {
-		return fmt.Errorf("Npcap 数字签名校验失败，未运行安装程序：%w", err)
+		return networkmsg.Error("npcap_signature", err)
 	}
-	report("请完成 Npcap 官方安装向导及 UAC 授权；安装完成前保持虚拟机关机")
+	report("network.log.npcap_wizard")
 	if err := runInstaller(ctx, path); err != nil {
 		return err
 	}
 	if err := Available(); err != nil {
-		return fmt.Errorf("Npcap 尚未就绪，完成安装或按安装程序提示重启后重试；原网络配置保持不变")
+		return networkmsg.Error("npcap_unready", nil)
 	}
-	report("Npcap 已安装，可以使用所选出口")
+	report("network.log.npcap_ready")
 	return nil
 }

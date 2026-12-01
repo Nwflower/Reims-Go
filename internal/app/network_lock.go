@@ -2,12 +2,12 @@ package app
 
 import (
 	"context"
-	"fmt"
 	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/driver/reims"
+	"github.com/Nwflower/reims-go/internal/networkmsg"
 )
 
 // 整组网络操作与 GUI、CLI 共用虚拟机锁；调用方已持有的锁由调用方释放。
@@ -33,7 +33,7 @@ func lockNetworkVMs(ctx context.Context, c networkControlClient, heldDirs ...str
 	for _, item := range list {
 		d, err := c.Show(ctx, item.Name)
 		if err == nil && strings.TrimSpace(d.Directory) == "" {
-			err = fmt.Errorf("缺少虚拟机目录")
+			err = networkmsg.Error("directory_missing", nil)
 		}
 		if err == nil && !held[key(d.Directory)] {
 			var unlock func()
@@ -46,14 +46,14 @@ func lockNetworkVMs(ctx context.Context, c networkControlClient, heldDirs ...str
 		}
 		if err != nil {
 			release()
-			return nil, nil, fmt.Errorf("无法锁定虚拟机 %s，等待其他操作完成后重试：%w", item.Name, err)
+			return nil, nil, networkmsg.Error("vm_lock", err, "name", item.Name)
 		}
 		dirs[item.Name] = key(d.Directory)
 	}
 	// 加锁后重新核对身份，避免外部操作在初次读取与取得锁之间移动虚拟机。
 	current, err := c.List(ctx)
 	if err == nil && len(current) != len(list) {
-		err = fmt.Errorf("虚拟机列表已变化，请重新应用网络")
+		err = networkmsg.Error("vm_list_changed", nil)
 	}
 	if err == nil {
 		for _, item := range current {
@@ -63,7 +63,7 @@ func lockNetworkVMs(ctx context.Context, c networkControlClient, heldDirs ...str
 				break
 			}
 			if dirs[item.Name] != key(d.Directory) {
-				err = fmt.Errorf("虚拟机 %s 的目录已变化，请重新应用网络", item.Name)
+				err = networkmsg.Error("vm_directory_changed", nil, "name", item.Name)
 				break
 			}
 		}

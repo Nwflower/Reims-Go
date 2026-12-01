@@ -4,10 +4,11 @@ package networkbridge
 
 import (
 	"context"
-	"fmt"
+
+	"github.com/Nwflower/reims-go/internal/networkmsg"
 )
 
 func run(context.Context, Request, bool) (Report, error) {
-	return Report{}, fmt.Errorf("原生桥接仅支持 Windows")
+	return Report{}, networkmsg.Error("native_windows_only", nil)
 }
 func HandleHelper([]string) bool { return false }

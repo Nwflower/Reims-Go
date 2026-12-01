@@ -3,9 +3,9 @@
 package networkbridge
 
 import (
-	"fmt"
 	"unsafe"
 
+	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"golang.org/x/sys/windows"
 )
 
@@ -16,11 +16,11 @@ func readInterfaceStack() ([]interfaceStackRow, error) {
 	}
 	code, _, _ := windows.NewLazySystemDLL("iphlpapi.dll").NewProc("GetIfStackTable").Call(uintptr(unsafe.Pointer(&table)))
 	if code != 0 {
-		return nil, fmt.Errorf("读取 Windows 接口堆栈：%w", windows.Errno(code))
+		return nil, networkmsg.Error("interface_stack_read", windows.Errno(code))
 	}
 	defer windows.FreeMibTable(unsafe.Pointer(table))
 	if table.Count > 1<<20 {
-		return nil, fmt.Errorf("Windows 接口堆栈数量异常")
+		return nil, networkmsg.Error("interface_stack_count", nil)
 	}
 	return append([]interfaceStackRow(nil), unsafe.Slice(&table.Rows[0], int(table.Count))...), nil
 }

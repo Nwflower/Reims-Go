@@ -11,14 +11,22 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/driver/reims"
+	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/installer"
 	"github.com/Nwflower/reims-go/internal/networkbridge"
+	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/opencore"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-func (a *App) createVMFlow(opts reims.CreateOpts) error {
+func (a *App) createVMFlow(opts reims.CreateOpts) (err error) {
+	defer func() {
+		var coded *i18n.CodedError
+		if errors.As(err, &coded) && strings.HasPrefix(coded.Code, "E_NETWORK_") {
+			err = networkmsg.Localize(err, a.locale())
+		}
+	}()
 	if issues := a.ValidateCreate(opts); len(issues) > 0 {
 		return fmt.Errorf("%s", issues[0].Message)
 	}
@@ -222,7 +230,7 @@ func (a *App) createVMFlow(opts reims.CreateOpts) error {
 	if opts.NetworkMode == "bridge" {
 		if _, networkErr := a.ApplyVMNetwork(opts.Name, "bridge", opts.UplinkGUID); networkErr != nil {
 			finishTask(networkErr)
-			a.emitLog(opts.Name, "虚拟机已创建；桥接未应用，保持原网络配置："+networkErr.Error())
+			a.emitLog(opts.Name, networkmsg.Text(a.locale(), "log.create_bridge_failed")+" "+networkmsg.Localize(networkErr, a.locale()).Error())
 			if a.ctx != nil {
 				wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
 			}

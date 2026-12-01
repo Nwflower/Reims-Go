@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"strings"
+
+	"github.com/Nwflower/reims-go/internal/networkmsg"
 )
 
 var guestNetworkIDs = map[string]bool{"reimstools-net": true, "reimstools-nic": true, "reimstools-out": true, "reimstools-in": true, "reimstools-filter": true}
@@ -28,7 +30,7 @@ func StripGuestToolsNetworkArgs(extra string) string {
 // GuestToolsNetworkArgs 为桥接客体建立独立管理网卡；DHCP 由界面进程移除路由和 DNS。
 func GuestToolsNetworkArgs(vmDir string, outPort, inPort int) ([]string, error) {
 	if vmDir == "" || outPort <= 0 || outPort > 65535 || inPort <= 0 || inPort > 65535 || outPort == inPort {
-		return nil, fmt.Errorf("Guest Tools 管理通道端口无效")
+		return nil, networkmsg.Error("management_ports", nil)
 	}
 	hash := sha256.Sum256([]byte(strings.ToLower(strings.ReplaceAll(vmDir, "/", `\`))))
 	mac := fmt.Sprintf("02:%02x:%02x:%02x:%02x:%02x", hash[0], hash[1], hash[2], hash[3], hash[4])

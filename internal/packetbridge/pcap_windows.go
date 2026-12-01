@@ -3,12 +3,12 @@
 package packetbridge
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
 	"unsafe"
 
+	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"golang.org/x/sys/windows"
 )
 
@@ -30,7 +30,7 @@ func loadCaptureLibrary() (*windows.DLL, error) {
 		path := filepath.Join(os.Getenv("SystemRoot"), "System32", "Npcap", "wpcap.dll")
 		handle, err := windows.LoadLibraryEx(path, 0, windows.LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|windows.LOAD_LIBRARY_SEARCH_SYSTEM32)
 		if err != nil {
-			return nil, fmt.Errorf("独立出口需要安装 Npcap（当前未能加载其官方驱动库）")
+			return nil, networkmsg.Error("npcap_missing", nil)
 		}
 		pcapLibrary.dll = &windows.DLL{Name: path, Handle: handle}
 	}
@@ -55,7 +55,7 @@ func captureCall(name string, args ...uintptr) (uintptr, error) {
 
 func openCapture(guid, hostMAC string) (*capture, error) {
 	if _, err := windows.GUIDFromString(guid); err != nil {
-		return nil, fmt.Errorf("出口网卡标识无效")
+		return nil, networkmsg.Error("adapter_guid_invalid", nil)
 	}
 	var message [256]byte
 	device := append([]byte(`\Device\NPF_`+guid), 0)
@@ -64,7 +64,7 @@ func openCapture(guid, hostMAC string) (*capture, error) {
 		return nil, err
 	}
 	if handle == 0 {
-		return nil, fmt.Errorf("无法打开所选出口的 Npcap 接口")
+		return nil, networkmsg.Error("pcap_open", nil)
 	}
 	c := &capture{handle: handle, guid: guid, hostMAC: hostMAC}
 	success := false
@@ -79,16 +79,16 @@ func openCapture(guid, hostMAC string) (*capture, error) {
 	}{{"pcap_set_snaplen", 65536}, {"pcap_set_promisc", 0}, {"pcap_set_immediate_mode", 1}, {"pcap_set_timeout", 50}} {
 		status, err := captureCall(setting.name, handle, setting.value)
 		if err != nil || int32(status) < 0 {
-			return nil, fmt.Errorf("设置独立出口抓发参数失败")
+			return nil, networkmsg.Error("pcap_settings", nil)
 		}
 	}
 	status, err := captureCall("pcap_activate", handle)
 	if err != nil || int32(status) < 0 {
-		return nil, fmt.Errorf("激活所选出口失败；请确认 Npcap 已启用且网卡已连接")
+		return nil, networkmsg.Error("pcap_activate", nil)
 	}
 	link, _ := captureCall("pcap_datalink", handle)
 	if link != 1 {
-		return nil, fmt.Errorf("所选出口不是 Npcap 以太网兼容模式")
+		return nil, networkmsg.Error("pcap_link_type", nil)
 	}
 	var program struct {
 		Length       uint32
@@ -98,16 +98,16 @@ func openCapture(guid, hostMAC string) (*capture, error) {
 	filter := append([]byte("not ether src "+hostMAC+" and (arp or ip or ip6)"), 0)
 	status, err = captureCall("pcap_compile", handle, uintptr(unsafe.Pointer(&program)), uintptr(unsafe.Pointer(&filter[0])), 1, 0xffffffff)
 	if err != nil || int32(status) < 0 {
-		return nil, fmt.Errorf("编译出口收包过滤条件失败")
+		return nil, networkmsg.Error("pcap_filter_compile", nil)
 	}
 	defer captureCall("pcap_freecode", uintptr(unsafe.Pointer(&program)))
 	status, err = captureCall("pcap_setfilter", handle, uintptr(unsafe.Pointer(&program)))
 	if err != nil || int32(status) < 0 {
-		return nil, fmt.Errorf("配置出口收包过滤条件失败")
+		return nil, networkmsg.Error("pcap_filter_apply", nil)
 	}
 	status, err = captureCall("pcap_setnonblock", handle, 1, uintptr(unsafe.Pointer(&message[0])))
 	if err != nil || int32(status) < 0 {
-		return nil, fmt.Errorf("启用出口非阻塞收包失败")
+		return nil, networkmsg.Error("pcap_nonblock", nil)
 	}
 	success = true
 	return c, nil
@@ -128,7 +128,7 @@ func (c *capture) read() ([]byte, error) {
 		return nil, err
 	}
 	if int32(status) < 0 {
-		return nil, fmt.Errorf("出口收包接口已断开")
+		return nil, networkmsg.Error("pcap_disconnected", nil)
 	}
 	if status == 0 {
 		return nil, nil
@@ -143,11 +143,11 @@ func (c *capture) write(frame []byte) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if len(frame) < 14 || len(frame) > 65536 {
-		return fmt.Errorf("以太网帧长度无效")
+		return networkmsg.Error("frame_length", nil)
 	}
 	status, err := captureCall("pcap_sendpacket", c.handle, uintptr(unsafe.Pointer(&frame[0])), uintptr(len(frame)))
 	if err != nil || int32(status) < 0 {
-		return fmt.Errorf("所选出口发送失败")
+		return networkmsg.Error("pcap_send", nil)
 	}
 	return nil
 }

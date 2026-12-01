@@ -2,7 +2,8 @@ package app
 
 import (
 	"errors"
-	"fmt"
+
+	"github.com/Nwflower/reims-go/internal/networkmsg"
 )
 
 type networkTransaction struct {
@@ -16,9 +17,9 @@ type networkTransaction struct {
 func runNetworkTransaction(change networkTransaction) (restored bool, err error) {
 	if err := change.prepareHost(); err != nil {
 		if restoreErr := change.rollbackHost(); restoreErr != nil {
-			return false, errors.Join(err, fmt.Errorf("宿主回滚未完成：%w", restoreErr))
+			return false, networkmsg.Error("host_rollback", errors.Join(err, restoreErr))
 		}
-		return true, fmt.Errorf("网络切换失败，虚拟机配置保持原值：%w", err)
+		return true, networkmsg.Error("switch_unchanged", err)
 	}
 	if err := change.commitConfig(); err != nil {
 		configErr := change.rollbackConfig()
@@ -26,7 +27,7 @@ func runNetworkTransaction(change networkTransaction) (restored bool, err error)
 		if configErr != nil || hostErr != nil {
 			return false, errors.Join(err, configErr, hostErr)
 		}
-		return true, fmt.Errorf("网络切换失败，已恢复原配置和宿主网络：%w", err)
+		return true, networkmsg.Error("switch_rolled_back", err)
 	}
 	return false, nil
 }

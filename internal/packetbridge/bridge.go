@@ -12,6 +12,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/Nwflower/reims-go/internal/networkmsg"
 )
 
 type Config struct {
@@ -43,14 +45,14 @@ var peers = struct {
 func Open(cfg Config) (*Bridge, error) {
 	guest, err := net.ParseMAC(cfg.GuestMAC)
 	if err != nil || len(guest) != 6 || guest[0]&1 != 0 {
-		return nil, fmt.Errorf("虚拟机网卡身份无效")
+		return nil, networkmsg.Error("mac_invalid", nil)
 	}
 	iface, err := net.InterfaceByIndex(cfg.AdapterIndex)
 	if err != nil || len(iface.HardwareAddr) != 6 {
-		return nil, fmt.Errorf("出口网卡已消失或没有以太网地址")
+		return nil, networkmsg.Error("adapter_missing", nil)
 	}
 	if iface.Flags&net.FlagUp == 0 {
-		return nil, fmt.Errorf("所选出口网卡未连接")
+		return nil, networkmsg.Error("uplink_down", nil)
 	}
 	capture, err := openCapture(cfg.AdapterGUID, iface.HardwareAddr.String())
 	if err != nil {
@@ -59,7 +61,7 @@ func Open(cfg Config) (*Bridge, error) {
 	listener, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", cfg.Port))
 	if err != nil {
 		capture.close()
-		return nil, fmt.Errorf("独立桥接回环通道：%w", err)
+		return nil, networkmsg.Error("packet_loopback", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cfg.Port = listener.Addr().(*net.TCPAddr).Port

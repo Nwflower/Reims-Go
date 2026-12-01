@@ -3,6 +3,8 @@ import React, { Suspense, lazy, useEffect, useState } from 'react'
 import { useNetworkPlan } from '../lib/useNetworkPlan'
 import { NetworkMigrationNotice } from './NetworkMigrationNotice'
 import { NpcapDependency } from './NpcapDependency'
+import { NetworkErrorNotice } from './NetworkErrorNotice'
+import type { ParsedAppError } from '../i18n'
 import '../i18n/domains/wizard.gen'
 import '../i18n/domains/settings.gen'
 import { I18nKey, locText, parseAppError, t } from '../i18n'
@@ -136,20 +138,20 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, tasks = [], draft,
   const set = (patch: Partial<CreateOpts>) => setOpts((o) => ({ ...o, ...patch }))
 	const networkMode = opts.network_mode ?? (opts.network ? 'nat' : 'off')
 	const [networkAdapters, setNetworkAdapters] = useState<VMNetworkSettings['adapters'] | null>(null)
-	const [networkError, setNetworkError] = useState('')
-  const { plan: networkPlan, planning: networkPlanning, planError: networkPlanError, migrationBlocked } = useNetworkPlan(opts.name.trim(), networkMode, opts.uplink_guid ?? '', step >= 4 && networkMode === 'bridge', dependencyRefresh)
+	const [networkError, setNetworkError] = useState<ParsedAppError | null>(null)
+  const { plan: networkPlan, planning: networkPlanning, planError: networkPlanError, migrationBlocked } = useNetworkPlan(opts.name.trim(), networkMode, opts.uplink_guid ?? '', step >= 4 && networkMode === 'bridge', `${dependencyRefresh}:${locale}`)
 	useEffect(() => {
 		if (step !== 4 || networkMode !== 'bridge') return
 		let active = true
-		setNetworkError('')
+		setNetworkError(null)
 		api.ListNetworkAdapters().then((list) => {
 			if (!active) return
 			setNetworkAdapters(list ?? [])
 			const connected = (list ?? []).filter((adapter) => adapter.status === 'Up')
 			if (connected.length === 1) setOpts((current) => current.uplink_guid ? current : { ...current, uplink_guid: connected[0].guid })
-		}).catch((error) => { if (active) setNetworkError(parseAppError(error).summary) })
+		}).catch((error) => { if (active) setNetworkError(parseAppError(error)) })
 		return () => { active = false }
-	}, [step, networkMode])
+	}, [step, networkMode, locale])
 
   const buildPayload = (): CreateOpts => {
     const p: CreateOpts = { ...opts, offline: opts.source_mode === 'offline' }
@@ -620,7 +622,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, tasks = [], draft,
                 control={<Segmented label={tr('networkTitle')} value={networkMode} onChange={(mode) => set({ network_mode: mode, network: mode !== 'off', ssh_port: mode === 'nat' ? opts.ssh_port : 0 })} options={[{ value: 'off', label: tr('off') }, { value: 'nat', label: tr('networkNAT') }, { value: 'bridge', label: tr('networkBridge') }]} />}
               />
 				{networkMode === 'bridge' && <SetRow title={tr('bridgeUplink')} desc={tr('bridgeUplinkHint')} block={<div className="bridge-adapters" role="radiogroup" aria-label={tr('bridgeUplink')}>
-					{networkError && <div className="notice notice-error" role="alert">{networkError}</div>}
+					<NetworkErrorNotice error={networkError} locale={locale} />
 					{networkAdapters === null && !networkError && <span className="muted">{tr('bridgeLoading')}</span>}
 					{networkAdapters?.map((adapter) => <label key={adapter.guid} className="bridge-adapter"><input type="radio" name="create-bridge-uplink" checked={opts.uplink_guid === adapter.guid} disabled={adapter.status !== 'Up'} onChange={() => set({ uplink_guid: adapter.guid })} /><span><strong>{adapter.name}</strong><span className="srow-desc">{adapter.description}</span><span className="srow-desc">{tr(adapter.status === 'Up' ? 'bridgeConnected' : 'bridgeDisconnected')} · {adapter.speed}</span></span></label>)}
 					{networkAdapters?.length === 0 && <span className="muted">{tr('bridgeNoAdapters')}</span>}
@@ -629,7 +631,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, tasks = [], draft,
                 <NpcapDependency plan={networkPlan} locale={locale} disabled={checking || driverCreating} onBusy={setDependencyBusy} onInstalled={() => setDependencyRefresh((value) => value + 1)} />
                 <NetworkMigrationNotice plan={networkPlan} locale={locale} />
                 {networkPlanning && <div className="srow-desc" role="status">{tr('bridgePlanPending')}</div>}
-                {networkPlanError && <div className="notice notice-error" role="alert">{networkPlanError}</div>}
+                <NetworkErrorNotice error={networkPlanError} locale={locale} />
               </>}
               <SetRow
                 title={tr('sshForward')}

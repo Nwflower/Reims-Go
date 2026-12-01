@@ -2,12 +2,13 @@ package networkbridge
 
 import (
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/Nwflower/reims-go/internal/networkmsg"
 )
 
-var errBridgePortsUnlinked = errors.New("Windows 网桥内部端口未接通")
+var errBridgePortsUnlinked = networkmsg.Error("bridge_ports_unlinked", nil)
 
 type ipFamily struct {
 	Family          int      `json:"family"`
@@ -85,7 +86,7 @@ func (s *scopedNetwork) adapters() ([]Adapter, error) {
 }
 func (s *scopedNetwork) bridgeCommand(args ...string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("缺少网桥操作")
+		return networkmsg.Error("bridge_ops_missing", nil)
 	}
 	var before []Adapter
 	if args[0] == "create" {
@@ -110,7 +111,7 @@ func (s *scopedNetwork) bridgeCommand(args ...string) error {
 			}
 		}
 		if len(added) != 1 {
-			return fmt.Errorf("未唯一识别新建网桥，恢复记录已保留")
+			return networkmsg.Error("bridge_not_unique", nil)
 		}
 		s.guid = added[0].GUID
 	}
@@ -202,7 +203,7 @@ func (m *bridgeManager) remember(a Adapter) error {
 func (m *bridgeManager) adopt(adapters []Adapter, req Request) error {
 	bridges := bridgeAdapters(adapters)
 	if len(bridges) > 1 {
-		return fmt.Errorf("存在多个 Windows 网桥，无法安全确定成员")
+		return networkmsg.Error("bridge_multiple", nil)
 	}
 	if len(bridges) == 0 {
 		return nil
@@ -210,7 +211,7 @@ func (m *bridgeManager) adopt(adapters []Adapter, req Request) error {
 	bridge := bridges[0]
 	if m.state.BridgeGUID != "" {
 		if !sameGUID(m.state.BridgeGUID, bridge.GUID) {
-			return fmt.Errorf("管理的网桥已被其他网桥替换，已停止修改")
+			return networkmsg.Error("bridge_replaced", nil)
 		}
 		return nil
 	}
@@ -234,7 +235,7 @@ func (m *bridgeManager) adopt(adapters []Adapter, req Request) error {
 	for _, a := range physical {
 		if a.Status == "Up" {
 			if active != "" && owned {
-				return fmt.Errorf("旧桥有多个活跃出口，先断开多余上联后重试")
+				return networkmsg.Error("legacy_multiple_uplinks", nil)
 			}
 			active = a.GUID
 		}
@@ -243,7 +244,7 @@ func (m *bridgeManager) adopt(adapters []Adapter, req Request) error {
 		active = req.UplinkGUID
 	}
 	if active == "" && owned {
-		return fmt.Errorf("旧网桥没有活跃出口，恢复网线连接后重试")
+		return networkmsg.Error("legacy_no_uplink", nil)
 	}
 	bridgeIP, err := m.host.snapshot(bridge)
 	if err != nil {
@@ -270,7 +271,7 @@ func (m *bridgeManager) adopt(adapters []Adapter, req Request) error {
 	m.state.Owned = owned
 	m.state.Adopted = true
 	m.state.Uplinks = backups
-	m.notes = append(m.notes, "已识别旧桥接；退出桥接时活跃出口继承当前网桥的 IP/DNS，其他原成员恢复自动获取")
+	m.notes = append(m.notes, "network.note.legacy_bridge")
 	return m.save()
 }
 
@@ -292,10 +293,10 @@ func (m *bridgeManager) ensureOnce(req Request, allowRebuild bool) error {
 	req.BusyTaps = busy
 	uplink := findAdapter(adapters, req.UplinkGUID)
 	if !uplink.Physical || uplink.Status != "Up" {
-		return fmt.Errorf("所选出口网卡未连接，连接网线或选择其他出口后重试")
+		return networkmsg.Error("wired_uplink_down", nil)
 	}
 	if slices.Contains(req.BusyTaps, req.TapName) {
-		return fmt.Errorf("该 TAP 正被运行中的虚拟机使用，先正常关机")
+		return networkmsg.Error("tap_running", nil)
 	}
 	if err := m.adopt(adapters, req); err != nil {
 		return err
@@ -320,7 +321,7 @@ func (m *bridgeManager) ensureOnce(req Request, allowRebuild bool) error {
 			}
 		}
 		if others {
-			return fmt.Errorf("其他虚拟机或设备仍使用此桥，停用它们的桥接后再切换出口")
+			return networkmsg.Error("bridge_shared_busy", nil)
 		}
 	}
 	if err := m.remember(uplink); err != nil {
@@ -333,14 +334,14 @@ func (m *bridgeManager) ensureOnce(req Request, allowRebuild bool) error {
 	tap := findTap(adapters, req.TapName)
 	for _, entry := range m.state.Entries {
 		if entry.Name == req.TapName && entry.Owner != req.Owner {
-			return fmt.Errorf("TAP 已分配给另一虚拟机，必须使用独立 TAP")
+			return networkmsg.Error("tap_other_owner", nil)
 		}
 	}
 	created := false
 	if tap.GUID == "" {
 		for _, a := range adapters {
 			if a.Name == req.TapName {
-				return fmt.Errorf("TAP 名称与其他网卡冲突")
+				return networkmsg.Error("tap_name_conflict", nil)
 			}
 		}
 		tap, err = m.host.createTap(req.TapName, req.DriverDir)
@@ -361,7 +362,7 @@ func (m *bridgeManager) ensureOnce(req Request, allowRebuild bool) error {
 		}
 	}
 	if existing != nil && !sameGUID(existing.GUID, tap.GUID) {
-		return fmt.Errorf("原 TAP 被替换，先切回 NAT 恢复旧分配后重试")
+		return networkmsg.Error("tap_replaced", nil)
 	}
 	if existing == nil {
 		media, err := m.host.media(tap)
@@ -392,7 +393,7 @@ func (m *bridgeManager) ensureOnce(req Request, allowRebuild bool) error {
 		}
 		bridges := bridgeAdapters(updated)
 		if len(bridges) != 1 {
-			return fmt.Errorf("创建后未识别到唯一网桥，恢复记录已保留")
+			return networkmsg.Error("bridge_created_not_unique", nil)
 		}
 		bridge = bridges[0]
 		m.state.BridgeGUID = bridge.GUID
@@ -464,7 +465,7 @@ func (m *bridgeManager) ensureOnce(req Request, allowRebuild bool) error {
 				if rebuildErr := m.ensureOnce(req, false); rebuildErr != nil {
 					return rebuildErr
 				}
-				m.notes = append(m.notes, "已按 TAP 优先顺序重建故障网桥，内部端口已接通，无需重启 Windows")
+				m.notes = append(m.notes, "network.note.bridge_rebuilt")
 				return nil
 			}
 		}
@@ -497,14 +498,14 @@ func (m *bridgeManager) canRebuild(req Request, adapters []Adapter) bool {
 
 func (m *bridgeManager) release(req Request) error {
 	if req.RemoveTap && (req.KeepTap || !strings.HasPrefix(req.TapName, "Reims-") || !slices.Contains(req.KnownTaps, req.TapName)) {
-		return fmt.Errorf("仅允许清理已知虚拟机对应的旧 TAP")
+		return networkmsg.Error("tap_cleanup_scope", nil)
 	}
 	adapters, err := m.host.adapters()
 	if err != nil {
 		return err
 	}
 	if slices.Contains(req.BusyTaps, req.TapName) {
-		return fmt.Errorf("该 TAP 正被虚拟机使用，先正常关机")
+		return networkmsg.Error("tap_running", nil)
 	}
 	if tap := findTap(adapters, req.TapName); tap.Bridged && m.state.BridgeGUID == "" {
 		if err := m.adopt(adapters, req); err != nil {
@@ -516,7 +517,7 @@ func (m *bridgeManager) release(req Request) error {
 			if entry.Owner == req.Owner {
 				tap := findAdapter(adapters, entry.GUID)
 				if tap.GUID != "" && (!tap.Tap || !strings.HasPrefix(tap.Name, "Reims-") || !slices.Contains(req.KnownTaps, tap.Name)) {
-					return fmt.Errorf("旧 TAP 身份与迁移范围不符，已停止删除")
+					return networkmsg.Error("tap_identity_mismatch", nil)
 				}
 			}
 		}
@@ -548,7 +549,7 @@ func (m *bridgeManager) release(req Request) error {
 				}
 			}
 			if req.RemoveTap && (!strings.HasPrefix(tap.Name, "Reims-") || !slices.Contains(req.KnownTaps, tap.Name)) {
-				return fmt.Errorf("旧 TAP 身份与迁移范围不符，已停止删除")
+				return networkmsg.Error("tap_identity_mismatch", nil)
 			}
 			if (entry.Created && !req.KeepTap) || req.RemoveTap {
 				if err := m.host.removeTap(tap); err != nil {
@@ -574,14 +575,14 @@ func (m *bridgeManager) release(req Request) error {
 		}
 		for _, saved := range m.state.Uplinks {
 			if err := m.host.restore(saved, findAdapter(adapters, saved.GUID)); err != nil {
-				return fmt.Errorf("恢复物理网卡未完成，点修复重试：%w", err)
+				return networkmsg.Error("physical_restore", err)
 			}
 		}
 		m.state.BridgeGUID = ""
 		m.state.Owned = false
 		m.state.Uplinks = nil
 	} else if virtualMember {
-		m.notes = append(m.notes, "其他虚拟机或设备仍在使用网桥，已保留共享网桥")
+		m.notes = append(m.notes, "network.note.bridge_retained")
 	}
 	m.state.Phase = ""
 	return m.save()

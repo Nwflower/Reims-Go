@@ -12,6 +12,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"golang.org/x/sys/windows"
 )
 
@@ -39,6 +40,7 @@ func HandleHelper(args []string) bool {
 	result := Result{Report: report}
 	if err != nil {
 		result.Error = err.Error()
+		result.Failure = networkmsg.Capture(err)
 	}
 	encoded, _ := json.Marshal(result)
 	// 文件由未提权进程在随机目录预先创建，不接受脚本路径或任意可执行命令。
@@ -98,7 +100,7 @@ func runElevated(ctx context.Context, req Request, path string) (Report, error) 
 	proc := windows.NewLazySystemDLL("shell32.dll").NewProc("ShellExecuteExW")
 	ok, _, callErr := proc.Call(uintptr(unsafe.Pointer(&info)))
 	if ok == 0 {
-		return Report{}, fmt.Errorf("网桥操作未获得管理员授权：%w", callErr)
+		return Report{}, networkmsg.Error("uac_denied", callErr)
 	}
 	defer windows.CloseHandle(info.Process)
 	for {
@@ -112,7 +114,7 @@ func runElevated(ctx context.Context, req Request, path string) (Report, error) 
 		if ctx.Err() != nil {
 			// 等待 helper 自身完成或回滚，避免后台仍在修改网络时用户再次操作。
 			_, _ = windows.WaitForSingleObject(info.Process, 250000)
-			return Report{}, fmt.Errorf("网桥操作等待超时；保留的恢复记录可用于重试")
+			return Report{}, networkmsg.Error("helper_timeout", nil)
 		}
 	}
 	raw, err := os.ReadFile(req.ResultPath)
@@ -121,7 +123,10 @@ func runElevated(ctx context.Context, req Request, path string) (Report, error) 
 	}
 	var result Result
 	if json.Unmarshal(raw, &result) != nil {
-		return Report{}, fmt.Errorf("提权进程未返回网桥结果，重新检查后重试")
+		return Report{}, networkmsg.Error("helper_result", nil)
+	}
+	if result.Failure != nil {
+		return result.Report, result.Failure.Restore()
 	}
 	if result.Error != "" {
 		return result.Report, fmt.Errorf("%s", result.Error)

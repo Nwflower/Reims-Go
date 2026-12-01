@@ -1,6 +1,8 @@
 import React, { useState } from 'react'
 import '../i18n/domains/settings.gen'
 import { parseAppError, t } from '../i18n'
+import type { ParsedAppError } from '../i18n'
+import { NetworkErrorNotice } from './NetworkErrorNotice'
 import type { Locale, VMNetworkPlan } from '../types'
 import { api } from '../wails'
 import { Button } from '../ui/controls'
@@ -14,14 +16,14 @@ export function NpcapDependency({ plan, locale, disabled, onBusy, onInstalled }:
   onInstalled: () => void
 }) {
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+  const [error, setError] = useState<ParsedAppError | null>(null)
   if (!plan || plan.backend !== 'packet') return null
   const install = async () => {
     setBusy(true)
     onBusy(true)
-    setError('')
+    setError(null)
     try { await api.InstallNpcap(); onInstalled() }
-    catch (err) { setError(parseAppError(err).summary) }
+    catch (err) { setError(parseAppError(err)) }
     finally { setBusy(false); onBusy(false) }
   }
   return <>
@@ -32,6 +34,6 @@ export function NpcapDependency({ plan, locale, disabled, onBusy, onInstalled }:
       reason={plan.running_vms.length > 0 ? t(locale, 'npcapStopFirst') : undefined}
       control={!plan.npcap_installed && <Button busy={busy} onClick={install}>{t(locale, 'npcapInstall')}</Button>}
     />
-    {error && <div className="notice notice-error" role="alert">{error}</div>}
+    <NetworkErrorNotice error={error} locale={locale} />
   </>
 }

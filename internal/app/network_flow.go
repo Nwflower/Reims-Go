@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/driver/reims"
 	"github.com/Nwflower/reims-go/internal/networkbridge"
+	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/packetbridge"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
@@ -37,7 +37,8 @@ type VMNetworkSettings struct {
 
 type NetworkAdapter networkbridge.Adapter
 
-func (a *App) ListNetworkAdapters() ([]NetworkAdapter, error) {
+func (a *App) ListNetworkAdapters() (result []NetworkAdapter, err error) {
+	defer a.localizeNetworkError(&err)
 	ctx, cancel := context.WithTimeout(a.baseCtx(), 20*time.Second)
 	defer cancel()
 	report, err := networkbridge.Inspect(ctx, "", 0)
@@ -79,7 +80,7 @@ func readNetworkRecord(dir string) (networkRecord, error) {
 		return record, err
 	}
 	if json.Unmarshal(raw, &record) != nil || record.Version != 1 {
-		return record, fmt.Errorf("虚拟机网络恢复记录损坏，已停止修改")
+		return record, networkmsg.Error("record_invalid", nil)
 	}
 	return record, nil
 }
@@ -89,7 +90,7 @@ func saveNetworkRecord(dir string, record networkRecord) error {
 
 func writeNetworkJSON(dir, name string, value any) error {
 	if strings.TrimSpace(dir) == "" {
-		return fmt.Errorf("缺少虚拟机目录")
+		return networkmsg.Error("directory_missing", nil)
 	}
 	raw, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
@@ -133,7 +134,7 @@ func (a *App) networkRequest(ctx context.Context, c *reims.Client, detail reims.
 		if vm.Name != detail.Name {
 			d, err = c.Show(ctx, vm.Name)
 			if err != nil {
-				return request, 0, fmt.Errorf("无法核对其他虚拟机网络，已停止修改")
+				return request, 0, networkmsg.Error("other_vm_unknown", nil)
 			}
 		}
 		if d.NetworkMode == "bridge" {
@@ -146,7 +147,8 @@ func (a *App) networkRequest(ctx context.Context, c *reims.Client, detail reims.
 	return request, pid, nil
 }
 
-func (a *App) GetVMNetworkSettings(name string) (VMNetworkSettings, error) {
+func (a *App) GetVMNetworkSettings(name string) (result VMNetworkSettings, err error) {
+	defer a.localizeNetworkError(&err)
 	c, err := a.client()
 	if err != nil {
 		return VMNetworkSettings{}, err
@@ -190,7 +192,7 @@ func (a *App) GetVMNetworkSettings(name string) (VMNetworkSettings, error) {
 			report.Problem = "uplink_unavailable"
 		} else if err := packetbridge.Available(); err != nil {
 			report.Problem = "packet_backend_missing"
-			report.Notes = append(report.Notes, err.Error())
+			report.Notes = append(report.Notes, networkmsg.Summary(err, a.locale()))
 		}
 		report.Ready = report.Problem == "" && !record.Pending
 	}
@@ -217,18 +219,19 @@ func (a *App) GetVMNetworkSettings(name string) (VMNetworkSettings, error) {
 	for _, adapter := range report.Adapters {
 		adapters = append(adapters, NetworkAdapter(adapter))
 	}
-	return VMNetworkSettings{Adapters: adapters, BridgeGUID: report.BridgeGUID, BridgeName: report.BridgeName, UplinkGUID: report.UplinkGUID, TapName: report.TapName, Ready: report.Ready, LiveBackend: report.LiveBackend, Problem: report.Problem, Managed: report.Managed, RecoveryPending: report.RecoveryPending, Notes: report.Notes, Mode: d.NetworkMode, Running: pid > 0 || d.State == "running" || a.isVMSuspended(d), Backend: record.Backend}, nil
+	return VMNetworkSettings{Adapters: adapters, BridgeGUID: report.BridgeGUID, BridgeName: report.BridgeName, UplinkGUID: report.UplinkGUID, TapName: report.TapName, Ready: report.Ready, LiveBackend: report.LiveBackend, Problem: report.Problem, Managed: report.Managed, RecoveryPending: report.RecoveryPending, Notes: networkmsg.Notes(a.locale(), report.Notes), Mode: d.NetworkMode, Running: pid > 0 || d.State == "running" || a.isVMSuspended(d), Backend: record.Backend}, nil
 }
 
 func (a *App) ApplyVMNetwork(name, mode, uplink string) (VMNetworkSettings, error) {
 	return a.ApplyVMNetworkBackend(name, mode, uplink, "")
 }
 
-func (a *App) ApplyVMNetworkBackend(name, mode, uplink, backend string) (VMNetworkSettings, error) {
+func (a *App) ApplyVMNetworkBackend(name, mode, uplink, backend string) (result VMNetworkSettings, err error) {
+	defer a.localizeNetworkError(&err)
 	a.networkMu.Lock()
 	defer a.networkMu.Unlock()
 	if mode != "bridge" && mode != "nat" && mode != "off" {
-		return VMNetworkSettings{}, fmt.Errorf("不支持的网络模式")
+		return VMNetworkSettings{}, networkmsg.Error("mode_invalid", nil)
 	}
 	c, err := a.client()
 	if err != nil {
@@ -245,10 +248,10 @@ func (a *App) ApplyVMNetworkBackend(name, mode, uplink, backend string) (VMNetwo
 	}
 	defer release()
 	if d.Directory == "" {
-		return VMNetworkSettings{}, fmt.Errorf("缺少虚拟机目录")
+		return VMNetworkSettings{}, networkmsg.Error("directory_missing", nil)
 	}
 	if d.NetworkMode == "custom" {
-		return VMNetworkSettings{}, fmt.Errorf("存在自定义网络拓扑，先整理主网络 net0 后再使用模式切换")
+		return VMNetworkSettings{}, networkmsg.Error("custom_topology", nil)
 	}
 	request, _, err := a.networkRequest(ctx, c, d)
 	if err != nil {
@@ -275,7 +278,7 @@ func (a *App) ApplyVMNetworkBackend(name, mode, uplink, backend string) (VMNetwo
 	}
 	for _, vm := range states {
 		if vm.Detail.Name == name && vm.Running {
-			return VMNetworkSettings{}, fmt.Errorf("先正常关闭虚拟机，再切换或修复网络")
+			return VMNetworkSettings{}, networkmsg.Error("stop_first", nil)
 		}
 	}
 	tap := d.BridgeTap
@@ -309,7 +312,7 @@ func (a *App) ApplyVMNetworkBackend(name, mode, uplink, backend string) (VMNetwo
 		recovery.Action = "release"
 		recovery.KeepTap = true
 		if _, err := networkbridge.Apply(ctx, recovery); err != nil {
-			return VMNetworkSettings{}, fmt.Errorf("原网络恢复未完成，虚拟机配置保持原值：%w", err)
+			return VMNetworkSettings{}, networkmsg.Error("previous_restore", err)
 		}
 		record.Pending = false
 		record.HostActive = false
@@ -358,7 +361,7 @@ func (a *App) ApplyVMNetworkBackend(name, mode, uplink, backend string) (VMNetwo
 		restore := request
 		if d.NetworkMode == "bridge" {
 			if previousUplink == "" {
-				return fmt.Errorf("无法确定原桥接出口，恢复记录已保留")
+				return networkmsg.Error("previous_uplink_unknown", nil)
 			}
 			restore.Action = "ensure"
 			restore.UplinkGUID = previousUplink
@@ -371,7 +374,7 @@ func (a *App) ApplyVMNetworkBackend(name, mode, uplink, backend string) (VMNetwo
 	}
 	if mode == "bridge" {
 		if uplink == "" {
-			return VMNetworkSettings{}, fmt.Errorf("选择一张已连接的出口网卡")
+			return VMNetworkSettings{}, networkmsg.Error("uplink_select", nil)
 		}
 		if d.NetworkMode == "off" {
 			if _, err := reims.BuildNetworkExtra(d.ExtraArgs, "", "off", ""); err != nil {
@@ -385,14 +388,14 @@ func (a *App) ApplyVMNetworkBackend(name, mode, uplink, backend string) (VMNetwo
 			if err := c.Set(ctx, reims.SetOpts{Name: name, Network: &on}, io.Discard, io.Discard); err != nil {
 				if restoreErr := rollbackConfig(); restoreErr != nil {
 					mutationStarted = true
-					return VMNetworkSettings{}, fmt.Errorf("生成网络参数失败且恢复未完成，保持停机并点修复")
+					return VMNetworkSettings{}, networkmsg.Error("generate_restore_failed", nil)
 				}
 				return VMNetworkSettings{}, err
 			}
 			command, err = c.CommandText(ctx, name)
 			if restoreErr := rollbackConfig(); restoreErr != nil {
 				mutationStarted = true
-				return VMNetworkSettings{}, fmt.Errorf("生成网络参数后恢复未完成，点修复重试")
+				return VMNetworkSettings{}, networkmsg.Error("generate_restore_pending", nil)
 			}
 			if err != nil {
 				return VMNetworkSettings{}, err
@@ -449,7 +452,7 @@ func (a *App) ApplyVMNetworkBackend(name, mode, uplink, backend string) (VMNetwo
 			a.mu.Lock()
 			cache := filepath.Join(a.cfg.DataRoot, "cache")
 			a.mu.Unlock()
-			a.emitLog(name, "正在下载并校验 OpenVPN TAP 驱动")
+			a.emitLog(name, networkmsg.Text(a.locale(), "log.tap_download"))
 			request.DriverDir, err = networkbridge.PrepareDriver(ctx, cache)
 			if err != nil {
 				return VMNetworkSettings{}, err
@@ -478,7 +481,7 @@ func (a *App) ApplyVMNetworkBackend(name, mode, uplink, backend string) (VMNetwo
 		},
 		commitConfig: func() error {
 			if err := c.Set(ctx, reims.SetOpts{Name: name, Network: &network, ExtraArgs: &extra}, io.Discard, io.Discard); err != nil {
-				return fmt.Errorf("保存网络配置失败：%s", reims.RedactText(err.Error()))
+				return networkmsg.Error("config_save", err)
 			}
 			generated, err := c.CommandText(ctx, name)
 			if err != nil {
@@ -505,7 +508,7 @@ func (a *App) ApplyVMNetworkBackend(name, mode, uplink, backend string) (VMNetwo
 		}
 		return VMNetworkSettings{}, err
 	}
-	a.emitLog(name, "虚拟机网络已切换为 "+mode)
+	a.emitLog(name, networkmsg.Text(a.locale(), "log.mode_applied", "mode", networkmsg.Text(a.locale(), "mode."+mode)))
 	if mode != "bridge" {
 		a.mu.Lock()
 		srv := a.guestTools
@@ -519,7 +522,7 @@ func (a *App) ApplyVMNetworkBackend(name, mode, uplink, backend string) (VMNetwo
 	}
 	settings, refreshErr := a.GetVMNetworkSettings(name)
 	if refreshErr != nil {
-		a.emitLog(name, "网络已切换，网络信息刷新失败")
+		a.emitLog(name, networkmsg.Text(a.locale(), "log.refresh_failed"))
 		return VMNetworkSettings{Mode: mode, TapName: tap, Ready: mode != "bridge" || preparedReport.Ready}, nil
 	}
 	return settings, nil
@@ -531,7 +534,8 @@ func bridgeCheckIsNoop(detail reims.VMDetail, mode, uplink string, report networ
 }
 
 // prepareVMNetwork 启动前检查实际配置与宿主成员关系；正常桥接不重复提权。
-func (a *App) prepareVMNetwork(c *reims.Client, d reims.VMDetail) error {
+func (a *App) prepareVMNetwork(c *reims.Client, d reims.VMDetail) (err error) {
+	defer a.localizeNetworkError(&err)
 	ctx, cancel := context.WithTimeout(a.baseCtx(), 5*time.Minute)
 	defer cancel()
 	if err := a.recoverNetworkMigration(ctx, c, d.Directory); err != nil {
@@ -637,7 +641,7 @@ func (a *App) prepareVMNetwork(c *reims.Client, d reims.VMDetail) error {
 		}
 	}
 	if request.UplinkGUID == "" {
-		return fmt.Errorf("桥接出口不可用，打开网络设置选择出口并修复")
+		return networkmsg.Error("bridge_uplink_unavailable", nil)
 	}
 	if _, err := networkbridge.Apply(ctx, request); err != nil {
 		return err

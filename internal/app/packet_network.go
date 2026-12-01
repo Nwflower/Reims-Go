@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"os"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/driver/reims"
 	"github.com/Nwflower/reims-go/internal/networkbridge"
+	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/packetbridge"
 )
 
@@ -25,7 +25,7 @@ func selectPacketUplink(report networkbridge.Report, guid string, prefer bool) (
 		hasBridge = hasBridge || adapter.Bridge
 	}
 	if !selected.Physical || selected.Status != "Up" {
-		return selected, false, fmt.Errorf("选择一张已连接的物理出口网卡")
+		return selected, false, networkmsg.Error("physical_uplink_select", nil)
 	}
 	return selected, prefer || selected.Wireless || (!selected.Bridged && hasBridge), nil
 }
@@ -73,7 +73,7 @@ func (a *App) closePacketBridges() {
 
 func (a *App) preparePacketNetwork(ctx context.Context, c *reims.Client, d reims.VMDetail, record networkRecord) error {
 	if record.Pending || record.Backend != "packet" || record.PacketPort != reims.PacketBridgePort(d.ExtraArgs) {
-		return fmt.Errorf("独立出口配置尚未完成，关机后应用网络或检查并修复")
+		return networkmsg.Error("packet_pending", nil)
 	}
 	report, err := networkbridge.Inspect(ctx, "", 0)
 	if err != nil {
@@ -84,7 +84,7 @@ func (a *App) preparePacketNetwork(ctx context.Context, c *reims.Client, d reims
 		return err
 	}
 	if adapter.Bridged {
-		return fmt.Errorf("出口仍被原生网桥占用，所有虚拟机关机后应用网络完成统一迁移")
+		return networkmsg.Error("packet_native_busy", nil)
 	}
 	command, err := c.CommandText(ctx, d.Name)
 	if err != nil {
@@ -120,7 +120,7 @@ func (a *App) registerExistingPacketBridges(ctx context.Context) {
 			err = a.preparePacketNetwork(ctx, c, detail, record)
 		}
 		if err != nil {
-			a.emitLog(vm.Name, "独立出口恢复失败："+err.Error())
+			a.emitLog(vm.Name, networkmsg.Text(a.locale(), "log.packet_restore_failed")+" "+networkmsg.Localize(err, a.locale()).Error())
 		}
 	}
 }
@@ -328,10 +328,10 @@ func (a *App) applyIndependentNetwork(ctx context.Context, c *reims.Client, d re
 			srv.StopManagementNetwork(d.Name)
 		}
 	}
-	a.emitLog(d.Name, "网络模式已应用："+mode)
+	a.emitLog(d.Name, networkmsg.Text(a.locale(), "log.mode_applied", "mode", networkmsg.Text(a.locale(), "mode."+mode)))
 	settings, refreshErr := a.GetVMNetworkSettings(d.Name)
 	if refreshErr != nil {
-		a.emitLog(d.Name, "网络已应用，状态刷新暂时失败")
+		a.emitLog(d.Name, networkmsg.Text(a.locale(), "log.refresh_failed"))
 		return VMNetworkSettings{Mode: mode, UplinkGUID: record.UplinkGUID, Backend: record.Backend, Ready: true}, nil
 	}
 	return settings, nil

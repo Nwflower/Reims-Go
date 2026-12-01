@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 	"unsafe"
 
+	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 	"golang.org/x/text/encoding/simplifiedchinese"
@@ -42,7 +43,7 @@ func systemCommand(ctx context.Context, name string, args ...string) error {
 		if len(detail) > 600 {
 			detail = detail[:600]
 		}
-		return fmt.Errorf("Windows %s 操作失败：%w（%s）", name, err, detail)
+		return networkmsg.Error("system_command", fmt.Errorf("%w (%s)", err, detail), "name", name)
 	}
 	return nil
 }
@@ -96,7 +97,7 @@ func (h *nativeHost) adapters() ([]Adapter, error) {
 			adapters[i].BridgeGUID = bridges[0].GUID
 		}
 		if adapters[i].BridgeGUID == "" {
-			return nil, fmt.Errorf("无法确定网卡所属网桥，已停止跨网桥操作")
+			return nil, networkmsg.Error("adapter_bridge_unknown", nil)
 		}
 	}
 	return adapters, nil
@@ -108,11 +109,11 @@ func (h *nativeHost) bridgeCommand(args ...string) error {
 			return err
 		}
 		if len(bridgeAdapters(adapters)) > 0 {
-			return fmt.Errorf("Windows 已有原生网桥，不能安全创建独立网桥；选择已有出口，或让原网桥的其他虚拟机退出桥接")
+			return networkmsg.Error("native_bridge_exists", nil)
 		}
 	}
 	if err := systemCommand(h.ctx, "netsh.exe", append([]string{"bridge"}, args...)...); err != nil {
-		return fmt.Errorf("Windows 网桥命令失败：%w", err)
+		return networkmsg.Error("bridge_command", err)
 	}
 	// NDIS 设备枚举与绑定更新异步完成。
 	return waitContext(h.ctx, 1500*time.Millisecond)
@@ -206,7 +207,7 @@ func (h *nativeHost) restore(saved adapterSnapshot, a Adapter) error {
 	}
 	a = findAdapter(latest, a.GUID)
 	if a.GUID == "" {
-		return fmt.Errorf("原物理网卡暂不可用，恢复记录已保留")
+		return networkmsg.Error("physical_unavailable", nil)
 	}
 	bindings, err := h.bindingRows(a)
 	if err != nil {
@@ -250,7 +251,7 @@ func (h *nativeHost) restore(saved adapterSnapshot, a Adapter) error {
 			}
 		}
 		if !found {
-			return fmt.Errorf("IP 协议绑定尚未恢复，稍后点修复重试")
+			return networkmsg.Error("ip_binding_pending", nil)
 		}
 		proto := "ipv4"
 		if family.Family == 23 {
@@ -274,14 +275,14 @@ func (h *nativeHost) restore(saved adapterSnapshot, a Adapter) error {
 					}
 				}
 				if first == nil {
-					return fmt.Errorf("静态 IPv4 备份没有地址，保留恢复记录以免覆盖现有设置")
+					return networkmsg.Error("static_ipv4_missing", nil)
 				}
 				args = []string{"interface", "ipv4", "set", "address", "name=" + strconv.Itoa(a.Index), "source=static", "address=" + first.Address, "mask=" + net.IP(net.CIDRMask(first.Prefix, 32)).String(), "gateway=none"}
 				needsAddressChange = needsAddressChange || !slices.Contains(currentBefore.Addresses, *first)
 			}
 			if needsAddressChange {
 				if err := systemCommand(h.ctx, "netsh.exe", args...); err != nil {
-					return fmt.Errorf("恢复 IPv4 地址：%w", err)
+					return networkmsg.Error("restore_ipv4", err)
 				}
 			}
 		}
@@ -303,14 +304,14 @@ func (h *nativeHost) restore(saved adapterSnapshot, a Adapter) error {
 			args = append(args, "routerdiscovery="+discovery)
 		}
 		if err := systemCommand(h.ctx, "netsh.exe", args...); err != nil {
-			return fmt.Errorf("恢复 IP 接口参数：%w", err)
+			return networkmsg.Error("restore_ip_interface", err)
 		}
 		params := []string{"interface", proto, "set", "dnsservers", "name=" + strconv.Itoa(a.Index), "source=dhcp"}
 		if len(family.DNS) > 0 {
 			params = []string{"interface", proto, "set", "dnsservers", "name=" + strconv.Itoa(a.Index), "source=static", "address=" + family.DNS[0], "validate=no"}
 		}
 		if err := systemCommand(h.ctx, "netsh.exe", params...); err != nil {
-			return fmt.Errorf("恢复 DNS：%w", err)
+			return networkmsg.Error("restore_dns", err)
 		}
 		for i, dns := range family.DNS {
 			if i == 0 {
@@ -398,11 +399,11 @@ func verifySignature(path string) error {
 
 func (h *nativeHost) createTap(name, dir string) (Adapter, error) {
 	if dir == "" {
-		return Adapter{}, fmt.Errorf("缺少已验证的 TAP 驱动包")
+		return Adapter{}, networkmsg.Error("tap_package_missing", nil)
 	}
 	for _, file := range []string{"tap0901.sys", "tap0901.cat"} {
 		if err := verifySignature(filepath.Join(dir, file)); err != nil {
-			return Adapter{}, fmt.Errorf("TAP 文件数字签名校验失败：%w", err)
+			return Adapter{}, networkmsg.Error("tap_signature", err)
 		}
 	}
 	before, err := h.adapters()
@@ -428,7 +429,7 @@ func (h *nativeHost) createTap(name, dir string) (Adapter, error) {
 		}
 	}
 	if len(added) != 1 {
-		return Adapter{}, fmt.Errorf("未唯一识别到新增 TAP，已停止重复安装")
+		return Adapter{}, networkmsg.Error("tap_new_not_unique", nil)
 	}
 	tap := added[0]
 	rows, err := h.w.query("MSFT_NetAdapter", "InterfaceGuid="+wql(tap.GUID), "Name")
@@ -436,7 +437,7 @@ func (h *nativeHost) createTap(name, dir string) (Adapter, error) {
 		return tap, err
 	}
 	if len(rows) != 1 {
-		return tap, fmt.Errorf("无法定位新增 TAP")
+		return tap, networkmsg.Error("tap_new_missing", nil)
 	}
 	if err := h.w.method(rows[0], "Rename", map[string]any{"NewName": name}); err != nil {
 		return tap, err
@@ -453,7 +454,7 @@ func (h *nativeHost) removeTap(a Adapter) error {
 		return err
 	}
 	if len(rows) != 1 || !a.Tap {
-		return fmt.Errorf("无法安全定位要移除的 TAP")
+		return networkmsg.Error("tap_remove_unknown", nil)
 	}
 	return systemCommand(h.ctx, "pnputil.exe", "/remove-device", stringValue(rows[0]["PNPDeviceID"]))
 }
@@ -477,7 +478,7 @@ func (h *nativeHost) restart(a Adapter) error {
 		return err
 	}
 	if len(rows) != 1 {
-		return fmt.Errorf("网卡已消失")
+		return networkmsg.Error("adapter_gone", nil)
 	}
 	if err := systemCommand(h.ctx, "pnputil.exe", "/restart-device", stringValue(rows[0]["PNPDeviceID"])); err != nil {
 		return err
@@ -500,7 +501,7 @@ func (h *nativeHost) restoreExistingBindings(before []Adapter) error {
 		now := findAdapter(after, original.GUID)
 		if now.GUID != "" && !now.Bridged && findAdapter(after, original.BridgeGUID).GUID != "" {
 			if err := h.bridgeCommand("add", original.GUID, "to", original.BridgeGUID); err != nil {
-				return fmt.Errorf("驱动重载后恢复原桥成员失败：%w", err)
+				return networkmsg.Error("bridge_rebind", err)
 			}
 		}
 	}
@@ -531,17 +532,17 @@ func setAdvancedProperty(a Adapter, keyword string, values []string) error {
 		_, kind, err := key.GetStringValue(keyword)
 		if err != nil {
 			key.Close()
-			return fmt.Errorf("无法读取网卡高级属性 %s", keyword)
+			return networkmsg.Error("adapter_property_read", nil, "name", keyword)
 		}
 		if kind != registry.SZ || len(values) != 1 {
 			key.Close()
-			return fmt.Errorf("不支持的网卡高级属性类型")
+			return networkmsg.Error("adapter_property_type", nil)
 		}
 		err = key.SetStringValue(keyword, values[0])
 		key.Close()
 		return err
 	}
-	return fmt.Errorf("无法确定网卡驱动配置位置")
+	return networkmsg.Error("adapter_driver_unknown", nil)
 }
 func (h *nativeHost) setMedia(a Adapter, values []string) error {
 	rows, err := h.w.query("MSFT_NetAdapterAdvancedPropertySettingData", "InterfaceDescription="+wql(a.Description)+" AND RegistryKeyword='MediaStatus'", "RegistryValue")
@@ -579,7 +580,7 @@ func (h *nativeHost) repair(bridge Adapter, req Request) ([]string, error) {
 			return notes, nil
 		}
 		if time.Now().After(deadline) {
-			return notes, fmt.Errorf("%w（TAP=%v，出口=%v），虚拟机配置尚未提交", errBridgePortsUnlinked, tapLinked, uplinkLinked)
+			return notes, networkmsg.Error("bridge_ports_pending", errBridgePortsUnlinked, "tap", tapLinked, "uplink", uplinkLinked)
 		}
 		if err := waitContext(h.ctx, 500*time.Millisecond); err != nil {
 			return notes, err
@@ -595,14 +596,14 @@ func (h *nativeHost) repairConfiguration(bridge Adapter, req Request) ([]string,
 	// 新建设备和 IP 绑定更新可能让成员暂时脱离，只修复本次指定的两个成员。
 	for _, member := range []Adapter{findTap(adapters, req.TapName), findAdapter(adapters, req.UplinkGUID)} {
 		if member.GUID == "" {
-			return nil, fmt.Errorf("桥接成员已消失，恢复记录已保留")
+			return nil, networkmsg.Error("bridge_member_gone", nil)
 		}
 		if member.Bridged && !sameGUID(member.BridgeGUID, bridge.GUID) {
-			return nil, fmt.Errorf("桥接成员属于其他网桥，已停止自动修改")
+			return nil, networkmsg.Error("bridge_member_foreign", nil)
 		}
 		if !member.Bridged {
 			if err := h.bridgeCommand("add", member.GUID, "to", bridge.GUID); err != nil {
-				return nil, fmt.Errorf("恢复桥接成员 %s：%w", member.Name, err)
+				return nil, networkmsg.Error("bridge_member_restore", err, "name", member.Name)
 			}
 		}
 	}
@@ -612,7 +613,7 @@ func (h *nativeHost) repairConfiguration(bridge Adapter, req Request) ([]string,
 	}
 	tap, uplink := findTap(adapters, req.TapName), findAdapter(adapters, req.UplinkGUID)
 	if !tap.Bridged || !uplink.Bridged {
-		return nil, fmt.Errorf("NDIS 桥绑定未完成（TAP=%v，出口=%v），恢复记录已保留", tap.Bridged, uplink.Bridged)
+		return nil, networkmsg.Error("ndis_binding_pending", nil, "tap", tap.Bridged, "uplink", uplink.Bridged)
 	}
 	addresses, err := h.w.query("MSFT_NetIPAddress", fmt.Sprintf("InterfaceIndex=%d AND AddressFamily=2", bridge.Index), "IPAddress")
 	if err != nil {
@@ -647,7 +648,7 @@ func (h *nativeHost) repairConfiguration(bridge Adapter, req Request) ([]string,
 		return nil, nil
 	}
 	if len(req.BusyTaps) > 0 {
-		return nil, fmt.Errorf("网桥尚无 IPv4；其他虚拟机仍在使用，全部停机后点修复以应用兼容设置")
+		return nil, networkmsg.Error("bridge_ipv4_busy", nil)
 	}
 	keywords := []string{"*IPChecksumOffloadIPv4", "*TCPChecksumOffloadIPv4", "*TCPChecksumOffloadIPv6", "*UDPChecksumOffloadIPv4", "*UDPChecksumOffloadIPv6", "*LsoV2IPv4", "*LsoV2IPv6", "*RSS", "*VMQ", "*VMQLookaheadSplit", "*VMQVlanFiltering", "*RscIPv4", "*RscIPv6"}
 	props, err := h.w.query("MSFT_NetAdapterAdvancedPropertySettingData", "InterfaceDescription="+wql(bridge.Description), "RegistryKeyword", "RegistryValue")
@@ -678,7 +679,7 @@ func (h *nativeHost) repairConfiguration(bridge Adapter, req Request) ([]string,
 	if err := h.restart(bridge); err != nil {
 		return nil, err
 	}
-	return []string{"已对网桥应用 DHCP 卸载兼容设置，物理网卡卸载保持原值；局域网是否提供 DHCP 仍需实际确认"}, nil
+	return []string{"network.note.dhcp_compatibility"}, nil
 }
 
 func stateDirectory() string {
@@ -699,7 +700,7 @@ func nativeExecute(ctx context.Context, req Request) (Report, error) {
 			return Report{}, err
 		}
 		if wait != windows.WAIT_OBJECT_0 && wait != windows.WAIT_ABANDONED {
-			return Report{}, fmt.Errorf("其他网桥操作正在进行，稍后重试")
+			return Report{}, networkmsg.Error("bridge_busy", nil)
 		}
 		defer windows.ReleaseMutex(lock)
 		if err := os.MkdirAll(stateDirectory(), 0o700); err != nil {
@@ -728,7 +729,7 @@ func nativeExecute(ctx context.Context, req Request) (Report, error) {
 	raw, err := os.ReadFile(statePath)
 	if err == nil {
 		if json.Unmarshal(raw, database) != nil || database.Version != 2 {
-			return Report{}, fmt.Errorf("网桥恢复记录无法读取，已停止修改")
+			return Report{}, networkmsg.Error("host_record_invalid", nil)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return Report{}, err
@@ -783,17 +784,17 @@ func nativeExecute(ctx context.Context, req Request) (Report, error) {
 		case "ensure":
 			uplink := findAdapter(adapters, req.UplinkGUID)
 			if !uplink.Physical || uplink.Status != "Up" {
-				return Report{}, fmt.Errorf("选择一张已连接的物理出口网卡")
+				return Report{}, networkmsg.Error("physical_uplink_select", nil)
 			}
 			targetGUID := uplink.BridgeGUID
 			if targetGUID == "" {
 				for _, existing := range bridgeAdapters(adapters) {
 					if currentGUID == "" || !sameGUID(existing.GUID, currentGUID) {
-						return Report{}, fmt.Errorf("此 Windows 已有原生网桥，不能为其他出口另建独立桥；选择已有出口后重试")
+						return Report{}, networkmsg.Error("native_other_uplink", nil)
 					}
 					for _, member := range adapters {
 						if member.Bridged && !member.Physical && !member.Bridge && sameGUID(member.BridgeGUID, currentGUID) && member.Name != req.TapName {
-							return Report{}, fmt.Errorf("其他设备仍使用当前网桥，先让其他虚拟机退出桥接，再切换出口")
+							return Report{}, networkmsg.Error("native_other_users", nil)
 						}
 					}
 				}
@@ -849,7 +850,7 @@ func nativeExecute(ctx context.Context, req Request) (Report, error) {
 				notes = append(notes, manager.notes...)
 			}
 		default:
-			return Report{}, fmt.Errorf("不支持的网桥操作")
+			return Report{}, networkmsg.Error("bridge_action_invalid", nil)
 		}
 		adapters, err = host.adapters()
 		if err != nil {
@@ -892,7 +893,7 @@ func nativeExecute(ctx context.Context, req Request) (Report, error) {
 			}
 			if !tapLinked || !uplinkLinked {
 				report.Problem = "bridge_internal_binding_failed"
-				report.Notes = append(report.Notes, "网桥成员配置已存在，但 Windows 内部端口未接通；停机后检查并修复")
+				report.Notes = append(report.Notes, "network.note.ports_unlinked")
 			}
 		}
 		report.Ready = report.Problem == "" && !report.RecoveryPending
@@ -943,7 +944,7 @@ func repairNetshRegistration() error {
 		return nil
 	}
 	if err := verifySignature(filepath.Join(dir, "ebpfnetsh_preview.dll")); err != nil {
-		return fmt.Errorf("Netsh 替代 helper 数字签名无效：%w", err)
+		return networkmsg.Error("netsh_signature", err)
 	}
 	backup := filepath.Join(stateDirectory(), "netsh-helper-before.json")
 	if _, err := os.Stat(backup); errors.Is(err, os.ErrNotExist) {

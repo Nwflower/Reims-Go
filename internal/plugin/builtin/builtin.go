@@ -15,6 +15,8 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver/reims"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/version"
 )
@@ -160,16 +162,20 @@ func defGuestTools(ver string, cb HostCallbacks, desiredFn func(string, bool) bo
 					if err == nil && gtCfg.Token != "" {
 						mode, _ := reims.NetworkMode(false, p.ExtraArgs)
 						if mode == "bridge" {
+							loc := i18n.Auto
+							if cb.GetConfig != nil {
+								loc = cb.GetConfig().Locale
+							}
 							gtCfg, err = s.EnsureManagementNetwork(gtCfg)
 							if err != nil {
-								return nil, err
+								return nil, networkmsg.Localize(err, loc)
 							}
 							if err = guesttools.SaveVMConfig(p.VMDir, gtCfg); err != nil {
 								return nil, err
 							}
 							tokens, argsErr := reims.GuestToolsNetworkArgs(p.VMDir, gtCfg.ManagementOutPort, gtCfg.ManagementInPort)
 							if argsErr != nil {
-								return nil, argsErr
+								return nil, networkmsg.Localize(argsErr, loc)
 							}
 							intent.Args = append(intent.Args, plugin.ArgFragment{PluginID: IDGuestTools, Key: "guest-tools-network", Tokens: tokens, Builtin: true, Priority: 79})
 						} else {

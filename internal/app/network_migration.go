@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"os"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/driver/reims"
 	"github.com/Nwflower/reims-go/internal/networkbridge"
+	"github.com/Nwflower/reims-go/internal/networkmsg"
 )
 
 const networkMigrationFile = ".reims-go-network-migration.json"
@@ -78,12 +78,12 @@ func (a *App) readNetworkMigration() (*networkMigration, error) {
 	if len(raw) > 16<<20 || json.Unmarshal(raw, &journal) != nil || journal.Version != 1 || len(journal.VMs) == 0 ||
 		(journal.Backend != "" && journal.Backend != "native" && journal.Backend != "packet") ||
 		!slices.Contains([]string{"preparing", "prepared", "applying", "recovering", "committed"}, journal.Phase) {
-		return nil, fmt.Errorf("整组网络迁移记录损坏，已停止修改")
+		return nil, networkmsg.Error("migration_record_invalid", nil)
 	}
 	names := map[string]bool{}
 	for _, vm := range journal.VMs {
 		if vm.Name == "" || vm.Directory == "" || names[vm.Name] {
-			return nil, fmt.Errorf("整组网络迁移记录的虚拟机身份无效")
+			return nil, networkmsg.Error("migration_identity_invalid", nil)
 		}
 		names[vm.Name] = true
 	}
@@ -103,13 +103,14 @@ func (a *App) removeNetworkMigration() error {
 }
 
 // 未完成整组恢复时保留快照所引用的配置和虚拟机身份。
-func (a *App) requireNetworkMigrationComplete() error {
+func (a *App) requireNetworkMigrationComplete() (err error) {
+	defer a.localizeNetworkError(&err)
 	journal, err := a.readNetworkMigration()
 	if err != nil {
 		return err
 	}
 	if journal != nil && journal.Phase != "committed" {
-		return fmt.Errorf("整组网络迁移尚未恢复，先保持全部虚拟机关机并点「检查并修复」，再编辑或删除虚拟机")
+		return networkmsg.Error("migration_pending", nil)
 	}
 	return nil
 }
@@ -140,7 +141,7 @@ func validateMigrationAdapters(journal *networkMigration, adapters []networkbrid
 		}
 		selected := networkAdapter(adapters, vm.DesiredUplink)
 		if !selected.Physical || selected.Status != "Up" {
-			return fmt.Errorf("虚拟机 %s 的出口未连接，先恢复连接再统一迁移", vm.Name)
+			return networkmsg.Error("vm_uplink_down", nil, "name", vm.Name)
 		}
 		if !selected.Bridged {
 			continue
@@ -151,12 +152,12 @@ func validateMigrationAdapters(journal *networkMigration, adapters []networkbrid
 				continue
 			}
 			if !member.Tap || !strings.HasPrefix(member.Name, "Reims-") || !slices.Contains(known, member.Name) {
-				return fmt.Errorf("出口 %s 的原生网桥仍有其他应用的成员，已停止迁移", selected.Name)
+				return networkmsg.Error("uplink_foreign_members", nil, "name", selected.Name)
 			}
 			hasOwnedTap = true
 		}
 		if !hasOwnedTap {
-			return fmt.Errorf("出口 %s 被其他原生网桥占用，无法自动迁移", selected.Name)
+			return networkmsg.Error("uplink_foreign_bridge", nil, "name", selected.Name)
 		}
 	}
 	return nil
@@ -198,7 +199,7 @@ func (a *App) migrationStatesStopped(ctx context.Context, c networkControlClient
 			}
 		}
 		if !found {
-			return fmt.Errorf("虚拟机 %s 在迁移期间被外部修改，恢复记录已保留", saved.Name)
+			return networkmsg.Error("vm_changed", nil, "name", saved.Name)
 		}
 	}
 	return nil
@@ -215,7 +216,7 @@ func (a *App) restoreMigrationConfigs(ctx context.Context, c networkControlClien
 			err = c.Set(ctx, reims.SetOpts{Name: vm.Name, Network: &vm.Network, ExtraArgs: &vm.Extra}, io.Discard, io.Discard)
 		}
 		if err != nil {
-			failures = append(failures, fmt.Errorf("恢复虚拟机 %s 配置：%w", vm.Name, err))
+			failures = append(failures, networkmsg.Error("restore_vm_config", err, "name", vm.Name))
 		}
 	}
 	return errors.Join(failures...)
@@ -242,7 +243,7 @@ func (a *App) restoreMigrationHost(ctx context.Context, c networkControlClient, 
 			req.Action, req.UplinkGUID = "release", vm.DesiredUplink
 			req.KeepTap, req.RemoveTap = vm.DesiredTapExisted, !vm.DesiredTapExisted
 			if _, err := ops.apply(ctx, req); err != nil {
-				failures = append(failures, fmt.Errorf("释放迁移中的网桥端口 %s：%w", vm.Name, err))
+				failures = append(failures, networkmsg.Error("release_vm_port", err, "name", vm.Name))
 			}
 		}
 		if err := errors.Join(failures...); err != nil {
@@ -256,7 +257,7 @@ func (a *App) restoreMigrationHost(ctx context.Context, c networkControlClient, 
 		req := migrationRequest(journal, vm, vm.NativeTap)
 		req.Action = "ensure"
 		if _, err := ops.apply(ctx, req); err != nil {
-			failures = append(failures, fmt.Errorf("恢复虚拟机 %s 原桥：%w", vm.Name, err))
+			failures = append(failures, networkmsg.Error("restore_vm_bridge", err, "name", vm.Name))
 		}
 	}
 	for _, vm := range journal.VMs {
@@ -275,7 +276,7 @@ func (a *App) restoreMigrationHost(ctx context.Context, c networkControlClient, 
 			}
 		}
 		if err != nil {
-			failures = append(failures, fmt.Errorf("恢复虚拟机 %s 原转发通道：%w", vm.Name, err))
+			failures = append(failures, networkmsg.Error("restore_vm_channel", err, "name", vm.Name))
 		}
 	}
 	return errors.Join(failures...)
@@ -326,7 +327,7 @@ func (a *App) recoverNetworkMigration(ctx context.Context, c networkControlClien
 	configErr := a.restoreMigrationConfigs(ctx, c, journal)
 	hostErr := a.restoreMigrationHost(ctx, c, journal)
 	if err := errors.Join(configErr, hostErr); err != nil {
-		return fmt.Errorf("整组网络恢复未完成，保持所有虚拟机关机后重试：%w", err)
+		return networkmsg.Error("migration_restore", err)
 	}
 	if err := a.restoreMigrationRecords(journal); err != nil {
 		return err
@@ -365,10 +366,10 @@ func (a *App) buildNetworkMigration(states []networkVMState, adapters []networkb
 					vm.DesiredTap = networkbridge.TapName(d.Directory)
 				}
 				if !strings.HasPrefix(vm.DesiredTap, "Reims-") {
-					return nil, fmt.Errorf("无法迁移非托管 TAP：%s", d.Name)
+					return nil, networkmsg.Error("tap_unmanaged", nil, "name", d.Name)
 				}
 				if owner := usedTaps[vm.DesiredTap]; owner != "" && owner != d.Name {
-					return nil, fmt.Errorf("迁移目标 TAP 被多台虚拟机复用")
+					return nil, networkmsg.Error("tap_shared_target", nil)
 				}
 				usedTaps[vm.DesiredTap] = d.Name
 				selected := networkAdapter(adapters, vm.DesiredUplink)
@@ -377,7 +378,7 @@ func (a *App) buildNetworkMigration(states []networkVMState, adapters []networkb
 						continue
 					}
 					if !adapter.Tap || (adapter.Bridged && adapterGUIDKey(adapter.BridgeGUID) != adapterGUIDKey(selected.BridgeGUID)) {
-						return nil, fmt.Errorf("虚拟机 %s 的目标 TAP 已被其他网络占用", d.Name)
+						return nil, networkmsg.Error("tap_target_busy", nil, "name", d.Name)
 					}
 					vm.DesiredTapExisted = true
 				}
@@ -391,10 +392,10 @@ func (a *App) buildNetworkMigration(states []networkVMState, adapters []networkb
 					continue
 				}
 				if !strings.HasPrefix(tap, "Reims-") {
-					return nil, fmt.Errorf("虚拟机 %s 使用外部 TAP，无法自动删除并迁移", d.Name)
+					return nil, networkmsg.Error("tap_external", nil, "name", d.Name)
 				}
 				if owner := usedTaps[tap]; owner != "" && owner != d.Name {
-					return nil, fmt.Errorf("多台虚拟机复用了 TAP %s，先整理成员关系", tap)
+					return nil, networkmsg.Error("tap_shared", nil, "name", tap)
 				}
 				usedTaps[tap] = d.Name
 				vm.CleanupTaps = append(vm.CleanupTaps, tap)
@@ -499,7 +500,7 @@ func (a *App) migrateBridgeNetworks(ctx context.Context, c networkControlClient,
 		if recoveryErr := a.recoverNetworkMigration(recoveryCtx, c, lockedDirs...); recoveryErr != nil {
 			return VMNetworkSettings{}, errors.Join(cause, recoveryErr)
 		}
-		return VMNetworkSettings{}, fmt.Errorf("整组网络迁移失败，已恢复原配置和宿主网络：%w", cause)
+		return VMNetworkSettings{}, networkmsg.Error("migration_rolled_back", cause)
 	}
 	for i := range journal.VMs {
 		if err := a.prepareMigrationConfig(ctx, c, &journal.VMs[i]); err != nil {
@@ -566,7 +567,7 @@ func (a *App) migrateBridgeNetworks(ctx context.Context, c networkControlClient,
 			}
 			adapter := networkAdapter(global.Adapters, vm.DesiredUplink)
 			if !adapter.Physical || adapter.Status != "Up" || adapter.Bridged {
-				return fail(fmt.Errorf("出口 %s 的原生网桥尚未完整释放", adapter.Name))
+				return fail(networkmsg.Error("uplink_not_released", nil, "name", adapter.Name))
 			}
 			mac, err := reims.MainNetworkMAC(vm.DesiredExtra)
 			if err != nil {
@@ -613,10 +614,10 @@ func (a *App) migrateBridgeNetworks(ctx context.Context, c networkControlClient,
 		return fail(err)
 	}
 	_ = a.removeNetworkMigration()
-	a.emitLog(name, "已统一迁移桥接网络至 "+backend)
+	a.emitLog(name, networkmsg.Text(a.locale(), "log.migrated", "backend", networkmsg.Text(a.locale(), "backend."+backend)))
 	settings, refreshErr := a.GetVMNetworkSettings(name)
 	if refreshErr != nil {
-		a.emitLog(name, "网络已迁移，状态刷新暂时失败")
+		a.emitLog(name, networkmsg.Text(a.locale(), "log.refresh_failed"))
 		return VMNetworkSettings{Mode: mode, Backend: backend, UplinkGUID: uplink, Ready: true}, nil
 	}
 	return settings, nil

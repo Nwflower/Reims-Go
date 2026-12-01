@@ -3,9 +3,9 @@
 package networkbridge
 
 import (
-	"fmt"
 	"unsafe"
 
+	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"golang.org/x/sys/windows"
 )
 
@@ -14,12 +14,12 @@ func installTapDevice() (err error) {
 	class := windows.GUID{Data1: 0x4d36e972, Data2: 0xe325, Data3: 0x11ce, Data4: [8]byte{0xbf, 0xc1, 0x08, 0, 0x2b, 0xe1, 3, 0x18}}
 	set, err := windows.SetupDiCreateDeviceInfoListEx(&class, 0, "")
 	if err != nil {
-		return fmt.Errorf("创建 TAP 设备列表：%w", err)
+		return networkmsg.Error("tap_device_list", err)
 	}
 	defer windows.SetupDiDestroyDeviceInfoList(set)
 	device, err := windows.SetupDiCreateDeviceInfo(set, "Net", &class, "Reims TAP", 0, windows.DICD_GENERATE_ID)
 	if err != nil {
-		return fmt.Errorf("创建 TAP 设备节点：%w", err)
+		return networkmsg.Error("tap_device_node", err)
 	}
 	hardware := append(windows.StringToUTF16("tap0901"), 0)
 	if err = windows.SetupDiSetDeviceRegistryProperty(set, device, windows.SPDRP_HARDWAREID, unsafe.Slice((*byte)(unsafe.Pointer(&hardware[0])), len(hardware)*2)); err != nil {
@@ -37,10 +37,10 @@ func installTapDevice() (err error) {
 	var reboot uint32
 	ok, _, callErr := windows.NewLazySystemDLL("newdev.dll").NewProc("DiInstallDevice").Call(0, uintptr(set), uintptr(unsafe.Pointer(device)), 0, 0, uintptr(unsafe.Pointer(&reboot)))
 	if ok == 0 {
-		return fmt.Errorf("安装独立 TAP 设备：%w", callErr)
+		return networkmsg.Error("tap_device_install", callErr)
 	}
 	if reboot != 0 {
-		return fmt.Errorf("新增 TAP 设备需要 Windows 重启，已撤销本次新增设备")
+		return networkmsg.Error("tap_device_reboot", nil)
 	}
 	return nil
 }

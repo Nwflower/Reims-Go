@@ -455,14 +455,14 @@ func (a *App) migrateBridgeNetworks(ctx context.Context, c networkControlClient,
 		return VMNetworkSettings{}, err
 	}
 	ops := a.migrationOps()
+	journal, err := a.buildNetworkMigration(states, report.Adapters, name, mode, uplink, backend)
+	if err != nil {
+		return VMNetworkSettings{}, err
+	}
 	if backend == "packet" || slices.ContainsFunc(states, usesPacketNetwork) {
 		if err := a.ensureNpcap(ctx, c); err != nil {
 			return VMNetworkSettings{}, err
 		}
-	}
-	journal, err := a.buildNetworkMigration(states, report.Adapters, name, mode, uplink, backend)
-	if err != nil {
-		return VMNetworkSettings{}, err
 	}
 	// 删除旧 TAP 前备好经过签名校验的驱动，失败时才能按原名称重建。
 	for _, vm := range journal.VMs {

@@ -112,7 +112,8 @@ func (d *ReimsMacOSDriver) resumeLocked(ctx context.Context, c *reims.Client, ac
 	if len(extraEnv) > 0 {
 		c.Env = append(c.Env, extraEnv...)
 	}
-	if active.Manifest.HasCapability("display-fixed-mode") && host.ShouldUseFixedGuestMode(cur.Borderless, cur.Resolution, rep.PrimaryDisplay) {
+	targetDisplay, _ := vmstart.ResolveTargetDisplay(vmstart.ReadVMDisplay(cur.Directory), rep.Displays)
+	if active.Manifest.HasCapability("display-fixed-mode") && host.ShouldUseFixedGuestMode(cur.Borderless, cur.Resolution, targetDisplay) {
 		c.Env = append(c.Env, "REIMS_VGPU_WINDOW_FIXED_MODE=1")
 	}
 	if active.Manifest.HasCapability("client-window-close") {

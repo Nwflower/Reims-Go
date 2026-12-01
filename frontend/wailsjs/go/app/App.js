@@ -262,6 +262,14 @@ export function GetVMDetail(arg1) {
   return window['go']['app']['App']['GetVMDetail'](arg1);
 }
 
+export function GetVMDisplay(arg1) {
+  return window['go']['app']['App']['GetVMDisplay'](arg1);
+}
+
+export function GetVMDisplayWithDriver(arg1, arg2) {
+  return window['go']['app']['App']['GetVMDisplayWithDriver'](arg1, arg2);
+}
+
 export function GetVMDriveShareSettings(arg1) {
   return window['go']['app']['App']['GetVMDriveShareSettings'](arg1);
 }
@@ -560,6 +568,14 @@ export function SetVMAffinity(arg1, arg2) {
 
 export function SetVMAffinityWithDriver(arg1, arg2, arg3) {
   return window['go']['app']['App']['SetVMAffinityWithDriver'](arg1, arg2, arg3);
+}
+
+export function SetVMDisplay(arg1, arg2) {
+  return window['go']['app']['App']['SetVMDisplay'](arg1, arg2);
+}
+
+export function SetVMDisplayWithDriver(arg1, arg2, arg3) {
+  return window['go']['app']['App']['SetVMDisplayWithDriver'](arg1, arg2, arg3);
 }
 
 export function SetVMKeymap(arg1, arg2) {

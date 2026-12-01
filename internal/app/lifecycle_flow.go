@@ -74,6 +74,9 @@ func (a *App) resolveVMInfo(driverID, name string) (driver.VMInfo, error) {
 		_, vm, err := svc.Resolve(context.Background(), driverID, name)
 		return vm, err
 	}
+	if driverID != "" && driver.CanonicalDriverID(driverID) != driver.BuiltinReimsMacOSDriverID {
+		return driver.VMInfo{}, fmt.Errorf("driver %q is unavailable without the plugin manager", driverID)
+	}
 	detail, err := a.GetVMDetail(name)
 	if err != nil {
 		return driver.VMInfo{}, err

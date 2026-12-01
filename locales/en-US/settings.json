@@ -424,5 +424,19 @@
   "smbiosLoadFailed": "Could not read OpenCore SMBIOS",
   "syncHostMemorySMBIOS": "Sync host memory specs",
   "syncHostMemorySMBIOSSub": "Show the host's actual memory speed and generation ({spec}) in macOS About This Mac; applies on next start",
-  "syncHostMemorySMBIOSUnavailable": "Could not read host SMBIOS memory speed; VMs keep the default 2666 MHz DDR4"
+  "syncHostMemorySMBIOSUnavailable": "Could not read host SMBIOS memory speed; VMs keep the default 2666 MHz DDR4",
+  "targetDisplayTitle": "Launch display",
+  "targetDisplayPrimaryDefault": "Primary display (default)",
+  "targetDisplayPrimaryShort": "primary display",
+  "targetDisplayNumbered": "Display {n}",
+  "targetDisplayRunningHint": "Switching while running moves the VM window right away and applies on next start",
+  "targetDisplayStoppedHint": "Choose which physical display opens the VM window; applies on next start",
+  "targetDisplaySingleHint": "Only 1 display detected; connect another display to choose a launch screen",
+  "targetDisplayNoneHint": "No physical displays detected; uses the default window position",
+  "targetDisplayDisconnectedOption": "Disconnected · using primary",
+  "targetDisplayFallbackHint": "Saved {name} is disconnected; falling back to the primary display",
+  "targetDisplayHint": "Target display: {name} ({w}×{h} at {scale}%)",
+  "targetDisplayToastMoved": "Switched to {display}",
+  "targetDisplayToastSaved": "Launch display set to {display}; applies on next start",
+  "targetDisplaySaveFailed": "Could not update launch display"
 }

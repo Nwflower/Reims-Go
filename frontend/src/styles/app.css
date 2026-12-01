@@ -1270,6 +1270,7 @@ button.status-issue + .status-metric { margin-left: 6px; }
 .popup-check { position: absolute; inset-inline-start: 9px; top: 50%; transform: translateY(-50%); display: grid; place-items: center; }
 .popup-item-label { white-space: nowrap; }
 .popup-item[data-highlighted] .popup-detail { color: rgba(255, 255, 255, 0.78); }
+.display-select-wrap { max-width: 340px; min-width: 0; }
 
 .code { padding: 10px 12px; border-radius: var(--r-md); background: var(--surface-1); border: 1px solid var(--border); font-family: var(--font-mono); font-size: var(--fs-12); color: var(--text-code); overflow-wrap: anywhere; user-select: text; }
 .fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }

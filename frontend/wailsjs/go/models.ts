@@ -489,6 +489,32 @@ export namespace app {
 	        this.live_read_error = source["live_read_error"];
 	    }
 	}
+	export class VMDisplayStatus {
+	    target_display: string;
+	    effective_display: string;
+	    fallback_to_primary: boolean;
+	    connected: boolean;
+	    displays: host.DisplayInfo[];
+	    running: boolean;
+	    applied_live: boolean;
+	    move_error?: string;
+
+	    static createFrom(source: Partial<VMDisplayStatus> | string = {}) {
+	        return new VMDisplayStatus(source);
+	    }
+
+	    constructor(source: Partial<VMDisplayStatus> | string = {}) {
+	        const status: Partial<VMDisplayStatus> = (typeof source === "string" ? JSON.parse(source) : source) || {};
+	        this.target_display = status.target_display ?? "";
+	        this.effective_display = status.effective_display ?? "";
+	        this.fallback_to_primary = status.fallback_to_primary ?? false;
+	        this.connected = status.connected ?? false;
+	        this.displays = (status.displays || []).map(display => new host.DisplayInfo(display));
+	        this.running = status.running ?? false;
+	        this.applied_live = status.applied_live ?? false;
+	        this.move_error = status.move_error;
+	    }
+	}
 	export class VMAffinityUpdate {
 	    mode: string;
 	    cpus?: number[];
@@ -862,6 +888,9 @@ export namespace host {
 	}
 	export class DisplayInfo {
 	    name?: string;
+	    friendly_name?: string;
+	    x: number;
+	    y: number;
 	    width: number;
 	    height: number;
 	    scale_pct: number;
@@ -869,6 +898,8 @@ export namespace host {
 	    primary: boolean;
 	    work_width?: number;
 	    work_height?: number;
+	    work_x?: number;
+	    work_y?: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new DisplayInfo(source);
@@ -877,6 +908,9 @@ export namespace host {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
+	        this.friendly_name = source["friendly_name"];
+	        this.x = source["x"];
+	        this.y = source["y"];
 	        this.width = source["width"];
 	        this.height = source["height"];
 	        this.scale_pct = source["scale_pct"];
@@ -884,6 +918,8 @@ export namespace host {
 	        this.primary = source["primary"];
 	        this.work_width = source["work_width"];
 	        this.work_height = source["work_height"];
+	        this.work_x = source["work_x"];
+	        this.work_y = source["work_y"];
 	    }
 	}
 	export class DisplayPreset {

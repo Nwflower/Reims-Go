@@ -424,5 +424,19 @@
   "smbiosLoadFailed": "无法读取 OpenCore 设备码",
   "syncHostMemorySMBIOS": "同步宿主机内存规格",
   "syncHostMemorySMBIOSSub": "在 macOS「关于本机」中显示宿主机真实内存频率与代数（当前：{spec}），下次启动生效",
-  "syncHostMemorySMBIOSUnavailable": "未能从宿主机 SMBIOS 读取物理内存频率，虚拟机将保持默认的 2666 MHz DDR4"
+  "syncHostMemorySMBIOSUnavailable": "未能从宿主机 SMBIOS 读取物理内存频率，虚拟机将保持默认的 2666 MHz DDR4",
+  "targetDisplayTitle": "启动显示器",
+  "targetDisplayPrimaryDefault": "主显示器（默认）",
+  "targetDisplayPrimaryShort": "主显示器",
+  "targetDisplayNumbered": "显示器 {n}",
+  "targetDisplayRunningHint": "运行中切换会立即移动虚拟机窗口，并用于下次启动",
+  "targetDisplayStoppedHint": "选择虚拟机窗口打开的物理显示器，下次启动生效",
+  "targetDisplaySingleHint": "当前仅检测到 1 块显示器；接入更多显示器后可指定启动屏幕",
+  "targetDisplayNoneHint": "未检测到物理显示器，将使用默认窗口位置",
+  "targetDisplayDisconnectedOption": "已断开 · 回退至主显示器",
+  "targetDisplayFallbackHint": "已保存的「{name}」当前未连接，将回退至主显示器",
+  "targetDisplayHint": "目标显示器：{name}（{w}×{h}，{scale}% 缩放）",
+  "targetDisplayToastMoved": "已切换至「{display}」",
+  "targetDisplayToastSaved": "启动显示器已设为「{display}」，下次启动生效",
+  "targetDisplaySaveFailed": "无法更新启动显示器"
 }

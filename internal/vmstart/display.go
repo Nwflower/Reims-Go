@@ -75,3 +75,9 @@ func ResolveTargetDisplay(cfg VMDisplayConfig, displays []host.DisplayInfo) (tar
 	}
 	return host.PrimaryDisplayOf(displays), true
 }
+
+// UsesFixedGuestMode keeps start and resume on the same display geometry.
+func UsesFixedGuestMode(vmDir string, displays []host.DisplayInfo, borderless bool, resolution string) bool {
+	target, _ := ResolveTargetDisplay(ReadVMDisplay(vmDir), displays)
+	return host.ShouldUseFixedGuestMode(borderless, resolution, target)
+}

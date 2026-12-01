@@ -10,8 +10,6 @@ import (
 type DisplayInfo struct {
 	Name         string `json:"name,omitempty"`
 	FriendlyName string `json:"friendly_name,omitempty"`
-	X            int    `json:"x"`
-	Y            int    `json:"y"`
 	Width        int    `json:"width"`
 	Height       int    `json:"height"`
 	ScalePct     int    `json:"scale_pct"` // Windows DPI scaling percentage, e.g. 100, 125, 150, 200
@@ -21,8 +19,6 @@ type DisplayInfo struct {
 	// pixels; 0 where unknown.
 	WorkWidth  int `json:"work_width,omitempty"`
 	WorkHeight int `json:"work_height,omitempty"`
-	WorkX      int `json:"work_x,omitempty"`
-	WorkY      int `json:"work_y,omitempty"`
 }
 
 // DisplayPreset is a suggested macOS VM resolution option tailored to the host monitor.

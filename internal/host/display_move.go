@@ -13,9 +13,3 @@ func computeWindowedTargetRect(winRect, targetWork WindowRect) WindowRect {
 	top := targetWork.Top + (workHeight-height)/2
 	return WindowRect{Left: left, Top: top, Right: left + width, Bottom: top + height}
 }
-
-func isWindowOnMonitor(winRect, monRect WindowRect) bool {
-	x := winRect.Left + (winRect.Right-winRect.Left)/2
-	y := winRect.Top + (winRect.Bottom-winRect.Top)/2
-	return x >= monRect.Left && x < monRect.Right && y >= monRect.Top && y < monRect.Bottom
-}

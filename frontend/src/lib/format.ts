@@ -213,102 +213,8 @@ const DEFAULT_DISPLAY_PRESETS: DisplayPreset[] = [
   { resolution: '2880x1800', label: '2880 × 1800', hidpi: false },
 ]
 
-// Mirror of internal/host/display.go so presets and HiDPI advice stay exact
-// when targeting a secondary monitor or a freshly probed display snapshot.
-const GUEST_POINTS_PER_INCH = 110
-const GUEST_HIDPI_MIN_PPI = 160
-const GUEST_HIDPI_MIN_WIDTH = 2048
-const GUEST_HIDPI_MIN_HEIGHT = 1536
-const GUEST_HIDPI_ANY_WIDTH = 3840
-const GUEST_HIDPI_ANY_HEIGHT = 2160
-const WINDOW_TITLE_BAR_POINTS = 32
-const DEFAULT_TASKBAR_POINTS = 48
-const MAX_DISPLAY_PRESET_COUNT = 4
-
-const PRESET_SIZES_16X9: ReadonlyArray<readonly [number, number]> = [
-  [1280, 720],
-  [1600, 900],
-  [1920, 1080],
-  [2560, 1440],
-  [2880, 1620],
-  [3200, 1800],
-  [3840, 2160],
-]
-const PRESET_SIZES_16X10: ReadonlyArray<readonly [number, number]> = [
-  [1280, 800],
-  [1680, 1050],
-  [1920, 1200],
-  [2560, 1600],
-  [2880, 1800],
-  [3840, 2400],
-]
-
-function guestPixelsPerInch(scalePct: number): number {
-  if (scalePct <= 0) return GUEST_POINTS_PER_INCH
-  const scale120ths = Math.floor((scalePct * 120 + 50) / 100)
-  return Math.floor((GUEST_POINTS_PER_INCH * scale120ths + 60) / 120)
-}
-
-function guestStartsHiDPI(w: number, h: number, scalePct: number): boolean {
-  if (w >= GUEST_HIDPI_ANY_WIDTH && h >= GUEST_HIDPI_ANY_HEIGHT) return true
-  return guestPixelsPerInch(scalePct) > GUEST_HIDPI_MIN_PPI && w >= GUEST_HIDPI_MIN_WIDTH && h >= GUEST_HIDPI_MIN_HEIGHT
-}
-
-function fullscreenStartsHiDPI(d?: DisplayInfo): boolean {
-  if (!d || d.width <= 0 || d.height <= 0) return false
-  return guestStartsHiDPI(d.width, d.height, d.scale_pct)
-}
-
-function sameDisplayGeometry(a?: DisplayInfo, b?: DisplayInfo): boolean {
-  if (!a || !b) return false
-  if (a.name && b.name && a.name.toLowerCase() !== b.name.toLowerCase()) return false
-  return (
-    a.width === b.width &&
-    a.height === b.height &&
-    (a.scale_pct || 100) === (b.scale_pct || 100) &&
-    (a.work_width ?? 0) === (b.work_width ?? 0) &&
-    (a.work_height ?? 0) === (b.work_height ?? 0)
-  )
-}
-
-function computeDisplayPresets(d: DisplayInfo): DisplayPreset[] {
-  if (d.width <= 0 || d.height <= 0) return DEFAULT_DISPLAY_PRESETS
-  const scale = d.scale_pct > 0 ? d.scale_pct : 100
-  let usableW = d.work_width ?? 0
-  let usableH = d.work_height ?? 0
-  if (usableW <= 0 || usableH <= 0) {
-    usableW = d.width
-    usableH = d.height - Math.trunc((DEFAULT_TASKBAR_POINTS * scale) / 100)
-  }
-  usableH -= Math.trunc((WINDOW_TITLE_BAR_POINTS * scale) / 100)
-
-  const sizes = Math.abs(d.width / d.height - 1.6) < 0.08 ? PRESET_SIZES_16X10 : PRESET_SIZES_16X9
-  const fit: Array<readonly [number, number]> = []
-  for (let i = sizes.length - 1; i >= 0; i--) {
-    if (sizes[i][0] <= usableW && sizes[i][1] <= usableH) fit.push(sizes[i])
-  }
-  const picked = (fit.length > 0 ? fit : [sizes[0]]).slice(0, MAX_DISPLAY_PRESET_COUNT)
-  let rec = -1
-  const out: DisplayPreset[] = picked.map(([w, h], i) => {
-    const hidpi = guestStartsHiDPI(w, h, scale)
-    if (hidpi && rec < 0) rec = i
-    return { resolution: `${w}x${h}`, label: `${w} × ${h}`, hidpi }
-  })
-  if (rec < 0) rec = 0
-  out[rec] = { ...out[rec], recommended: true }
-  return out
-}
-
-function computeHiDPIAdvice(d: DisplayInfo, presets: DisplayPreset[]): string {
-  if (d.width <= 0 || d.height <= 0) return ''
-  if (presets.some((p) => p.hidpi)) return ''
-  if (fullscreenStartsHiDPI(d)) return 'fullscreen'
-  if (d.scale_pct < 150 && guestStartsHiDPI(d.width, d.height, 150)) return 'scale'
-  return 'unavailable'
-}
-
 /** Extract 1-based monitor index from Windows device names like `\\.\DISPLAY2`. */
-export function displayNumber(name: string | undefined, fallbackIndex = 1): number {
+function displayNumber(name: string | undefined, fallbackIndex = 1): number {
   const m = /display(\d+)$/i.exec((name ?? '').trim())
   return m ? Number(m[1]) : fallbackIndex
 }
@@ -327,23 +233,14 @@ export function humanDisplayTitle(
   fallbackIndex: number,
   numberedLabel: (n: number) => string,
 ): string {
-  const raw = (d.name ?? '').trim()
-  const base = /display(\d+)$/i.test(raw)
-    ? numberedLabel(displayNumber(raw, fallbackIndex))
-    : raw && !/^\\\\\.\\/i.test(raw)
-      ? raw
-      : numberedLabel(fallbackIndex)
+  const base = numberedLabel(displayNumber(d.name, fallbackIndex))
   const model = cleanDisplayModel(d.friendly_name)
   return model ? `${base} · ${model}` : base
 }
 
 /** Human-readable fallback title for a disconnected saved target display string. */
 export function humanDisplayFallbackName(rawName: string, numberedLabel: (n: number) => string): string {
-  const trimmed = rawName.trim()
-  const m = /display(\d+)$/i.exec(trimmed)
-  if (m) return numberedLabel(Number(m[1]))
-  if (trimmed && !/^\\\\\.\\/i.test(trimmed)) return trimmed
-  return numberedLabel(1)
+  return numberedLabel(displayNumber(rawName))
 }
 
 /** Concise specs for a physical display option: "2560 × 1440 · 144 Hz · 150% · Primary". */
@@ -353,14 +250,6 @@ export function humanDisplayMeta(d: DisplayInfo, primaryLabel?: string): string 
   if (d.refresh_hz && d.refresh_hz > 0) parts.push(`${d.refresh_hz} Hz`)
   parts.push(`${d.scale_pct || 100}%`)
   if (d.primary && primaryLabel) parts.push(primaryLabel)
-  return parts.join(' · ')
-}
-
-/** Brief specs for the default primary option: "2560 × 1440 · 150%". */
-export function humanDisplayBriefMeta(d: DisplayInfo): string {
-  const parts: string[] = []
-  if (d.width > 0 && d.height > 0) parts.push(`${d.width} × ${d.height}`)
-  parts.push(`${d.scale_pct || 100}%`)
   return parts.join(' · ')
 }
 
@@ -391,15 +280,13 @@ export function hostDisplayDesc(
 
 // How to get a HiDPI (sharp-text) macOS desktop when no window size gives
 // one on this screen; undefined when one does.
-export function hostDisplayAdvice(host: HostReport, tr: Tr, targetDisplay?: DisplayInfo): string | undefined {
+export function hostDisplayAdvice(host: HostReport, tr: Tr): string | undefined {
   const tip: Record<string, I18nKey> = {
     fullscreen: 'hidpiTipFullscreen',
     scale: 'hidpiTipScale',
     unavailable: 'hidpiTipUnavailable',
   }
-  const adviceCode = targetDisplay && !sameDisplayGeometry(targetDisplay, host.primary_display)
-    ? computeHiDPIAdvice(targetDisplay, recommendedDisplayPresets(host, targetDisplay))
-    : host.hidpi_advice
+  const adviceCode = host.hidpi_advice
   const key = adviceCode ? tip[adviceCode] : undefined
   return key ? tr(key) : undefined
 }
@@ -410,15 +297,9 @@ export function hidpiLooksLike(resolution: string, tr: Tr): string | undefined {
   return m ? tr('resLooksLike', { w: Math.round(Number(m[1]) / 2), h: Math.round(Number(m[2]) / 2) }) : undefined
 }
 
-export function recommendedDisplayPresets(host: HostReport, targetDisplay?: DisplayInfo): DisplayPreset[] {
-  if (targetDisplay && !sameDisplayGeometry(targetDisplay, host.primary_display)) {
-    return computeDisplayPresets(targetDisplay)
-  }
+export function recommendedDisplayPresets(host: HostReport): DisplayPreset[] {
   if (host.display_presets && host.display_presets.length > 0) {
     return host.display_presets
-  }
-  if (targetDisplay && targetDisplay.width > 0 && targetDisplay.height > 0) {
-    return computeDisplayPresets(targetDisplay)
   }
   return DEFAULT_DISPLAY_PRESETS
 }
@@ -434,8 +315,8 @@ export interface FullscreenDisplayPreset extends DisplayPreset {
  * for non-native sizes). On a 4K screen, 5120x2880 renders 2x HiDPI and
  * downscales to 3840x2160 for a crisp 1.5x ("looks like 2560x1440") desktop.
  */
-export function fullscreenDisplayPresets(host: HostReport, targetDisplay?: DisplayInfo): FullscreenDisplayPreset[] {
-  const d = targetDisplay ?? host.primary_display
+export function fullscreenDisplayPresets(host: HostReport): FullscreenDisplayPreset[] {
+  const d = host.primary_display
   if (!d || d.width <= 0 || d.height <= 0) {
     return [
       { resolution: '5120x2880', label: '5120 × 2880', hidpi: true, scaleBadge: '1.5×' },
@@ -446,9 +327,6 @@ export function fullscreenDisplayPresets(host: HostReport, targetDisplay?: Displ
   const w = d.width
   const h = d.height
   const scalePct = d.scale_pct || 100
-  const nativeHiDPI = targetDisplay && !sameDisplayGeometry(targetDisplay, host.primary_display)
-    ? fullscreenStartsHiDPI(d)
-    : !!host.fullscreen_hidpi
   const align16 = (n: number) => Math.max(16, Math.floor(n / 16) * 16)
   const align2 = (n: number) => Math.max(2, Math.floor(n / 2) * 2)
   const out: FullscreenDisplayPreset[] = []
@@ -494,7 +372,7 @@ export function fullscreenDisplayPresets(host: HostReport, targetDisplay?: Displ
   push({
     resolution: `${w}x${h}`,
     label: `${w} × ${h}`,
-    hidpi: nativeHiDPI,
+    hidpi: !!host.fullscreen_hidpi,
     native: true,
     recommended: nativeRecommended,
   })
@@ -515,11 +393,9 @@ export function fullscreenDisplayPresets(host: HostReport, targetDisplay?: Displ
   return out
 }
 
-export function recommendedResolution(host: HostReport, targetDisplay?: DisplayInfo): string {
-  if (!targetDisplay || sameDisplayGeometry(targetDisplay, host.primary_display)) {
-    if (host.recommended_resolution) return host.recommended_resolution
-  }
-  const rec = recommendedDisplayPresets(host, targetDisplay).find((p) => p.recommended)
+export function recommendedResolution(host: HostReport): string {
+  if (host.recommended_resolution) return host.recommended_resolution
+  const rec = recommendedDisplayPresets(host).find((p) => p.recommended)
   return rec?.resolution ?? '1920x1080'
 }
 

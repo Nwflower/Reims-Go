@@ -910,7 +910,6 @@ export type I18nKey =
   | "targetDisplayNoneHint"
   | "targetDisplayNumbered"
   | "targetDisplayPrimaryDefault"
-  | "targetDisplayPrimaryShort"
   | "targetDisplayRunningHint"
   | "targetDisplaySaveFailed"
   | "targetDisplaySingleHint"

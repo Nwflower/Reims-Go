@@ -41,20 +41,3 @@ func TestComputeWindowedTargetRect(t *testing.T) {
 		})
 	}
 }
-
-func TestIsWindowOnMonitor(t *testing.T) {
-	monitor := WindowRect{-1920, -1080, 0, 0}
-	for _, tc := range []struct {
-		window WindowRect
-		want   bool
-	}{
-		{WindowRect{-800, -600, 100, -200}, true},
-		{WindowRect{-200, -600, 200, -200}, false},
-		{WindowRect{-1940, -1100, -1900, -1060}, true},
-		{WindowRect{-800, -200, -400, 200}, false},
-	} {
-		if got := isWindowOnMonitor(tc.window, monitor); got != tc.want {
-			t.Errorf("isWindowOnMonitor(%+v, %+v) = %t, want %t", tc.window, monitor, got, tc.want)
-		}
-	}
-}

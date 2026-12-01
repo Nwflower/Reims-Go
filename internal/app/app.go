@@ -131,9 +131,7 @@ type App struct {
 	vmClosePrompts sync.Map
 	displayHost    vmDisplayHost
 
-	displayLocksMu   sync.Mutex
-	displayLocks     map[string]*sync.Mutex
-	displayMoveEpoch map[string]uint64
+	displayPlacements sync.Map
 
 	keymapMu          sync.Mutex
 	keymapPIDs        map[string]int

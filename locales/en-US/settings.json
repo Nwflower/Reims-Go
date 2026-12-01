@@ -427,7 +427,6 @@
   "syncHostMemorySMBIOSUnavailable": "Could not read host SMBIOS memory speed; VMs keep the default 2666 MHz DDR4",
   "targetDisplayTitle": "Launch display",
   "targetDisplayPrimaryDefault": "Primary display (default)",
-  "targetDisplayPrimaryShort": "primary display",
   "targetDisplayNumbered": "Display {n}",
   "targetDisplayRunningHint": "Switching while running moves the VM window right away and applies on next start",
   "targetDisplayStoppedHint": "Choose which physical display opens the VM window; applies on next start",

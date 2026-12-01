@@ -179,8 +179,6 @@ func readDisplayInfo(monitor displayMonitor) DisplayInfo {
 	return DisplayInfo{
 		Name:         syscall.UTF16ToString(mi.Device[:]),
 		FriendlyName: friendlyName,
-		X:            int(mi.Monitor.Left),
-		Y:            int(mi.Monitor.Top),
 		Width:        w,
 		Height:       h,
 		ScalePct:     scalePct,
@@ -188,7 +186,5 @@ func readDisplayInfo(monitor displayMonitor) DisplayInfo {
 		Primary:      mi.Flags&monitorInfoPrimary != 0,
 		WorkWidth:    workW,
 		WorkHeight:   workH,
-		WorkX:        int(mi.Work.Left),
-		WorkY:        int(mi.Work.Top),
 	}
 }

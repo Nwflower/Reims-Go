@@ -105,8 +105,8 @@ func (d *ReimsMacOSDriver) Start(ctx context.Context, req driver.StartRequest) (
 		startLog(stderr, "[plugin] "+warning)
 	}
 	c.Env = append(c.Env, reconciled.Env...)
-	targetDisplay, _ := vmstart.ResolveTargetDisplay(vmstart.ReadVMDisplay(cur.Directory), rep.Displays)
-	if active.Manifest.HasCapability("display-fixed-mode") && host.ShouldUseFixedGuestMode(cur.Borderless, cur.Resolution, targetDisplay) {
+	if active.Manifest.HasCapability("display-fixed-mode") &&
+		vmstart.UsesFixedGuestMode(cur.Directory, rep.Displays, cur.Borderless, cur.Resolution) {
 		c.Env = append(c.Env, "REIMS_VGPU_WINDOW_FIXED_MODE=1")
 	}
 	if active.Manifest.HasCapability("client-window-close") {

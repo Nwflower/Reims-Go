@@ -2,7 +2,7 @@ import * as Alert from '@radix-ui/react-alert-dialog'
 import { CircleAlert, Copy, Cpu, Eye, EyeOff, FolderPlus, HardDrive, Info, Keyboard, LucideIcon, Monitor, Shuffle, Trash2, Wrench } from 'lucide-react'
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
 import '../i18n/domains/settings.gen'
-import { I18nKey, localeDir, parseAppError, t } from '../i18n'
+import { I18nKey, parseAppError, t } from '../i18n'
 import {
   GUEST_LANG_PRESETS,
   guestLangOptions,
@@ -11,7 +11,6 @@ import {
   formatBytes,
   gpuCompatHint,
   gpuOptionValue,
-  humanDisplayBriefMeta,
   humanDisplayFallbackName,
   humanDisplayMeta,
   humanDisplayTitle,
@@ -36,7 +35,7 @@ import { DiskCompactResult, DiskResizeResult, DisplayInfo, DriveShareSettings, H
 import { Button, IconButton } from '../ui/controls'
 import { Modal } from '../ui/dialog'
 import { NumberField, OptionCards, PopupSelect, RangeField, ScreenArt, Segmented, SetGroup, SetRow, SetValue, Switch } from '../ui/settings'
-import { Toaster, useToasts } from '../ui/toast'
+import type { ToastInput } from '../ui/toast'
 import { api } from '../wails'
 import type { app as WailsApp } from '../../wailsjs/go/models'
 import { formatAffinitySummary } from './AffinityDialog'
@@ -153,11 +152,12 @@ interface Props {
   affinityVersion?: number
   /** Re-probe the host, e.g. after Windows' processor scheduling may have changed. */
   onHostChanged?: () => void
+  onToast: (toast: ToastInput) => void
   onClose: () => void
   onSaved: () => void
 }
 
-export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats, host, optimizations, running, onCopy, onDiskChanged, onOpenAffinity, affinityVersion = 0, onHostChanged, onClose, onSaved }) => {
+export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats, host, optimizations, running, onCopy, onDiskChanged, onOpenAffinity, affinityVersion = 0, onHostChanged, onToast, onClose, onSaved }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const irqOpt = findOptimization(optimizations, 'kernel_irqchip')
   const base = useMemo(() => baseline(detail, host), [detail, host])
@@ -193,7 +193,6 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
   const [displayErr, setDisplayErr] = useState('')
   const displayBusyRef = useRef(false)
   const displayReqSeqRef = useRef(0)
-  const displayToasts = useToasts()
   const [keymap, setKeymap] = useState<VMKeymapStatus | null>(null)
   const [keymapErr, setKeymapErr] = useState('')
   const [keymapBusy, setKeymapBusy] = useState(false)
@@ -254,38 +253,26 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
   }
 
   const connectedDisplays = useMemo<DisplayInfo[]>(
-    () => sortDisplaysForPicker(displayStatus ? (displayStatus.displays ?? []) : (host.displays ?? [])),
+    () => sortDisplaysForPicker(displayStatus?.displays ?? host.displays ?? []),
     [displayStatus, host.displays],
   )
-  const primaryDisplay = useMemo<DisplayInfo | undefined>(
-    () => connectedDisplays.find((d) => d.primary) ?? connectedDisplays[0] ?? host.primary_display,
-    [connectedDisplays, host.primary_display],
-  )
-  const activeTargetDisplay = useMemo<DisplayInfo | undefined>(() => {
-    const eff = displayStatus?.effective_display?.trim()
-    if (eff) {
-      const hit = connectedDisplays.find((d) => d.name && d.name.toLowerCase() === eff.toLowerCase())
-      if (hit) return hit
-    }
-    const target = displayStatus?.target_display?.trim()
-    if (target && !displayStatus?.fallback_to_primary) {
-      const hit = connectedDisplays.find((d) => d.name && d.name.toLowerCase() === target.toLowerCase())
-      if (hit) return hit
-    }
-    return primaryDisplay
-  }, [connectedDisplays, displayStatus?.effective_display, displayStatus?.fallback_to_primary, displayStatus?.target_display, primaryDisplay])
-
-  const presets = useMemo(
-    () => recommendedDisplayPresets(host, activeTargetDisplay),
-    [host, activeTargetDisplay],
-  )
-  const fsPresets = useMemo(
-    () => fullscreenDisplayPresets(host, activeTargetDisplay),
-    [host, activeTargetDisplay],
-  )
+  const activeTargetDisplay = displayStatus
+    ? connectedDisplays.find((d) => d.name === displayStatus.effective_display)
+    : host.primary_display
+  const displayProfile = useMemo(() => displayStatus ? {
+    ...host,
+    primary_display: activeTargetDisplay,
+    display_presets: displayStatus.display_presets,
+    fullscreen_hidpi: displayStatus.fullscreen_hidpi,
+    hidpi_advice: displayStatus.hidpi_advice,
+    recommended_resolution: undefined,
+  } : host, [host, displayStatus, activeTargetDisplay])
+  const presets = recommendedDisplayPresets(displayProfile)
+  const fsPresets = fullscreenDisplayPresets(displayProfile)
   const activePresets: FullscreenDisplayPreset[] = form.borderless ? fsPresets : presets
   const presetHit = activePresets.some((p) => same('resolution', p.resolution, form.resolution))
-  const [customRes, setCustomRes] = useState(!presetHit)
+  const [forceCustomRes, setCustomRes] = useState(false)
+  const customRes = forceCustomRes || !presetHit
   const [customLog, setCustomLog] = useState(!!form.log_level && !(LOG_LEVELS as readonly string[]).includes(form.log_level))
 
   // The detail the panel opened with can be a stale one (reopened right after
@@ -295,21 +282,9 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
   useEffect(() => {
     if (edited.current) return
     setForm(base)
-    const list = base.borderless ? fsPresets : presets
-    setCustomRes(!list.some((p) => same('resolution', p.resolution, base.resolution)))
+    setCustomRes(false)
     setCustomLog(!!base.log_level && !(LOG_LEVELS as readonly string[]).includes(base.log_level))
-  }, [base]) // presets come from host, which base already follows
-
-  const activeTargetDisplayKey = activeTargetDisplay
-    ? `${activeTargetDisplay.name ?? ''}|${activeTargetDisplay.width}x${activeTargetDisplay.height}@${activeTargetDisplay.scale_pct || 100}|${activeTargetDisplay.work_width ?? 0}x${activeTargetDisplay.work_height ?? 0}`
-    : ''
-  const lastTargetDisplayKey = useRef<string>(activeTargetDisplayKey)
-  useEffect(() => {
-    if (activeTargetDisplayKey === lastTargetDisplayKey.current) return
-    lastTargetDisplayKey.current = activeTargetDisplayKey
-    const list = form.borderless ? fsPresets : presets
-    setCustomRes(!list.some((p) => same('resolution', p.resolution, form.resolution)))
-  }, [activeTargetDisplayKey, form.borderless, form.resolution, fsPresets, presets])
+  }, [base])
 
   const set = (patch: Partial<SetOpts>) => {
     edited.current = true
@@ -320,12 +295,7 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
   const dirty = (f: Field) => !same(f, form[f], base[f])
   const reset = (f: Field) => () => {
     set({ [f]: base[f] } as Partial<SetOpts>)
-    if (f === 'resolution' || f === 'borderless') {
-      const nextBorderless = f === 'borderless' ? base.borderless : form.borderless
-      const nextRes = f === 'resolution' ? base.resolution : form.resolution
-      const list = nextBorderless ? fsPresets : presets
-      setCustomRes(!list.some((p) => same('resolution', p.resolution, nextRes)))
-    }
+    if (f === 'resolution' || f === 'borderless') setCustomRes(false)
     if (f === 'log_level') setCustomLog(!!base.log_level && !(LOG_LEVELS as readonly string[]).includes(base.log_level))
   }
   const changed = FIELDS.filter(dirty)
@@ -601,8 +571,21 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
 
   const numberedDisplay = (n: number) => tr('targetDisplayNumbered', { n })
 
+  const displayErrorToast = (title: string, error: unknown) => {
+    const parsed = parseAppError(error)
+    onToast({
+      kind: 'error',
+      title,
+      description: parsed.summary,
+      errorCode: parsed.code,
+      rawDetail: parsed.rawDetail,
+      detailsLabel: tr('errRawDetailsToggle'),
+      copyDetailsLabel: tr('errCopyDetails'),
+    })
+  }
+
   const handleTargetDisplayChange = async (nextValue: string) => {
-    if (displayBusyRef.current || displayStatus === null) return
+    if (busy || displayBusyRef.current || displayStatus === null) return
     const nextTarget = nextValue === PRIMARY_DISPLAY_OPT ? '' : nextValue
     const currentTarget = displayStatus.target_display ?? ''
     if (nextTarget.toLowerCase() === currentTarget.toLowerCase()) return
@@ -616,29 +599,12 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
       const next = await api.SetVMDisplayWithDriver(driverID, vmName, nextTarget)
       if (activeVMNameRef.current !== vmName || displayReqSeqRef.current !== opSeq) return
       setDisplayStatus(next)
-      const sortedNext = sortDisplaysForPicker(next.displays ?? [])
-      const hitIdx = next.target_display
-        ? sortedNext.findIndex((d) => d.name && d.name.toLowerCase() === next.target_display.toLowerCase())
-        : -1
-      const chosenLabel = !next.target_display
-        ? tr('targetDisplayPrimaryShort')
-        : hitIdx >= 0
-          ? humanDisplayTitle(sortedNext[hitIdx], hitIdx + 1, numberedDisplay)
-          : humanDisplayFallbackName(next.target_display, numberedDisplay)
+      const chosenLabel = displayOptions.find((o) => o.value === nextValue)?.label
+        ?? humanDisplayFallbackName(next.target_display, numberedDisplay)
       if (next.move_error) {
-        const parsed = parseAppError(next.move_error)
-        setDisplayErr(parsed.summary)
-        displayToasts.push({
-          kind: 'error',
-          title: tr('targetDisplayToastSaved', { display: chosenLabel }),
-          description: parsed.summary,
-          errorCode: parsed.code,
-          rawDetail: parsed.rawDetail,
-          detailsLabel: tr('errRawDetailsToggle'),
-          copyDetailsLabel: tr('errCopyDetails'),
-        })
+        displayErrorToast(tr('targetDisplayToastSaved', { display: chosenLabel }), next.move_error)
       } else {
-        displayToasts.push({
+        onToast({
           kind: 'ok',
           title: next.applied_live
             ? tr('targetDisplayToastMoved', { display: chosenLabel })
@@ -647,24 +613,7 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
       }
     } catch (e) {
       if (activeVMNameRef.current !== vmName || displayReqSeqRef.current !== opSeq) return
-      const parsed = parseAppError(e)
-      setDisplayErr(parsed.summary)
-      displayToasts.push({
-        kind: 'error',
-        title: tr('targetDisplaySaveFailed'),
-        description: parsed.summary,
-        errorCode: parsed.code,
-        rawDetail: parsed.rawDetail,
-        detailsLabel: tr('errRawDetailsToggle'),
-        copyDetailsLabel: tr('errCopyDetails'),
-      })
-      api.GetVMDisplayWithDriver(driverID, vmName)
-        .then((fresh) => {
-          if (activeVMNameRef.current === vmName && displayReqSeqRef.current === opSeq) {
-            setDisplayStatus(fresh)
-          }
-        })
-        .catch(() => {})
+      displayErrorToast(tr('targetDisplaySaveFailed'), e)
     } finally {
       if (displayReqSeqRef.current === opSeq) {
         displayBusyRef.current = false
@@ -689,7 +638,7 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
   }
 
   const handleSave = async () => {
-    if (busy || changed.length === 0 || localBlock) return
+    if (busy || displayBusyRef.current || changed.length === 0 || localBlock) return
     setErr('')
     setIssues([])
     setBusy(true)
@@ -716,8 +665,7 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
     edited.current = false
     setForm(base)
     setIssues([])
-    const list = base.borderless ? fsPresets : presets
-    setCustomRes(!list.some((p) => same('resolution', p.resolution, base.resolution)))
+    setCustomRes(false)
     setCustomLog(!!base.log_level && !(LOG_LEVELS as readonly string[]).includes(base.log_level))
   }
 
@@ -944,8 +892,8 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
   const selectedGPU = findGPU(host, form.gpu)
   const selectedGPUHint = gpuCompatHint(locale, selectedGPU)
   const vgpu = form.graphics !== 'vmware-svga'
-  const targetDisp = activeTargetDisplay ?? host.primary_display
-  const hidpiAdvice = hostDisplayAdvice(host, tr, activeTargetDisplay)
+  const targetDisp = activeTargetDisplay
+  const hidpiAdvice = hostDisplayAdvice(displayProfile, tr)
   const resValue = customRes ? CUSTOM : activePresets.find((p) => same('resolution', p.resolution, form.resolution))?.resolution
   const toggleBorderless = (borderless: boolean) => {
     const targetPresets = borderless ? fsPresets : presets
@@ -954,7 +902,7 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
         ? (targetDisp && targetDisp.width > 0 && targetDisp.height > 0
           ? `${targetDisp.width}x${targetDisp.height}`
           : targetPresets[0]?.resolution ?? form.resolution)
-        : recommendedResolution(host, activeTargetDisplay)
+        : recommendedResolution(displayProfile)
       set({ borderless, resolution: nextRes })
       return
     }
@@ -965,9 +913,6 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
       {
         value: PRIMARY_DISPLAY_OPT,
         label: tr('targetDisplayPrimaryDefault'),
-        detail: primaryDisplay && primaryDisplay.width > 0 && primaryDisplay.height > 0
-          ? humanDisplayBriefMeta(primaryDisplay)
-          : undefined,
       },
       ...connectedDisplays
         .filter((d): d is DisplayInfo & { name: string } => Boolean(d.name?.trim()))
@@ -988,7 +933,7 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
       }
     }
     return opts
-  }, [connectedDisplays, displayStatus?.fallback_to_primary, displayStatus?.target_display, locale, primaryDisplay])
+  }, [connectedDisplays, displayStatus?.fallback_to_primary, displayStatus?.target_display, locale])
   const selectedDisplayValue = useMemo(() => {
     const saved = displayStatus?.target_display?.trim()
     if (!saved) return PRIMARY_DISPLAY_OPT
@@ -1071,16 +1016,14 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
           title={tr('targetDisplayTitle')}
           desc={targetDisplayDesc}
           error={displayErr || undefined}
-          disabled={displayBusy || displayStatus === null || (connectedDisplays.length === 0 && !displayStatus.target_display)}
+          disabled={busy || displayBusy || displayStatus === null || (connectedDisplays.length === 0 && !displayStatus.target_display)}
           control={
-            <div className="display-select-wrap">
-              <PopupSelect
-                label={tr('targetDisplayTitle')}
-                value={selectedDisplayValue}
-                onChange={(v) => void handleTargetDisplayChange(v)}
-                options={displayOptions}
-              />
-            </div>
+            <PopupSelect
+              label={tr('targetDisplayTitle')}
+              value={selectedDisplayValue}
+              onChange={(v) => void handleTargetDisplayChange(v)}
+              options={displayOptions}
+            />
           }
         />
         <SetRow
@@ -1767,7 +1710,7 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
         </span>
         <span className="hstack">
           <Button variant="ghost" disabled={busy || displayBusy} onClick={onClose}>{tr('cancel')}</Button>
-          <Button variant="primary" busy={busy} disabled={changed.length === 0 || localBlock} onClick={handleSave} title="Ctrl+S">
+          <Button variant="primary" busy={busy} disabled={displayBusy || changed.length === 0 || localBlock} onClick={handleSave} title="Ctrl+S">
             {tr('save')}
           </Button>
         </span>
@@ -1919,7 +1862,6 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
         </Alert.Portal>
       </Alert.Root>
     )}
-    <Toaster items={displayToasts.items} onRemove={displayToasts.remove} closeLabel={tr('close')} dir={localeDir(locale)} />
     </>
   )
 }

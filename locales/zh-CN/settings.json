@@ -427,7 +427,6 @@
   "syncHostMemorySMBIOSUnavailable": "未能从宿主机 SMBIOS 读取物理内存频率，虚拟机将保持默认的 2666 MHz DDR4",
   "targetDisplayTitle": "启动显示器",
   "targetDisplayPrimaryDefault": "主显示器（默认）",
-  "targetDisplayPrimaryShort": "主显示器",
   "targetDisplayNumbered": "显示器 {n}",
   "targetDisplayRunningHint": "运行中切换会立即移动虚拟机窗口，并用于下次启动",
   "targetDisplayStoppedHint": "选择虚拟机窗口打开的物理显示器，下次启动生效",

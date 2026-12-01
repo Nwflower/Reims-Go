@@ -14,14 +14,17 @@ import (
 )
 
 type VMDisplayStatus struct {
-	TargetDisplay     string             `json:"target_display"`
-	EffectiveDisplay  string             `json:"effective_display"`
-	FallbackToPrimary bool               `json:"fallback_to_primary"`
-	Connected         bool               `json:"connected"`
-	Displays          []host.DisplayInfo `json:"displays"`
-	Running           bool               `json:"running"`
-	AppliedLive       bool               `json:"applied_live"`
-	MoveError         string             `json:"move_error,omitempty"`
+	TargetDisplay     string               `json:"target_display"`
+	EffectiveDisplay  string               `json:"effective_display"`
+	FallbackToPrimary bool                 `json:"fallback_to_primary"`
+	Connected         bool                 `json:"connected"`
+	Displays          []host.DisplayInfo   `json:"displays"`
+	DisplayPresets    []host.DisplayPreset `json:"display_presets"`
+	FullscreenHiDPI   bool                 `json:"fullscreen_hidpi"`
+	HiDPIAdvice       string               `json:"hidpi_advice"`
+	Running           bool                 `json:"running"`
+	AppliedLive       bool                 `json:"applied_live"`
+	MoveError         string               `json:"move_error,omitempty"`
 }
 
 type vmDisplayHost struct {
@@ -29,19 +32,14 @@ type vmDisplayHost struct {
 	move     func(pid uint32, displayName string, borderless bool) (bool, error)
 }
 
-func (a *App) vmDisplayLock(key string) (*sync.Mutex, uint64) {
-	a.displayLocksMu.Lock()
-	defer a.displayLocksMu.Unlock()
-	if a.displayLocks == nil {
-		a.displayLocks = make(map[string]*sync.Mutex)
-		a.displayMoveEpoch = make(map[string]uint64)
-	}
-	lock := a.displayLocks[key]
-	if lock == nil {
-		lock = &sync.Mutex{}
-		a.displayLocks[key] = lock
-	}
-	return lock, a.displayMoveEpoch[key]
+type vmDisplayPlacement struct {
+	sync.Mutex
+	moveEpoch uint64
+}
+
+func (a *App) vmDisplayPlacement(ref driver.VMRef) *vmDisplayPlacement {
+	placement, _ := a.displayPlacements.LoadOrStore(ref.Key(), &vmDisplayPlacement{})
+	return placement.(*vmDisplayPlacement)
 }
 
 func buildVMDisplayStatus(vm driver.VMInfo, cfg vmstart.VMDisplayConfig, displays []host.DisplayInfo) VMDisplayStatus {
@@ -49,21 +47,21 @@ func buildVMDisplayStatus(vm driver.VMInfo, cfg vmstart.VMDisplayConfig, display
 	if displays == nil {
 		displays = []host.DisplayInfo{}
 	}
+	presets, _ := host.RecommendDisplayPresets(target)
 	status := VMDisplayStatus{
 		TargetDisplay:     cfg.TargetDisplay,
 		FallbackToPrimary: fallback,
 		Connected:         target != nil && !fallback,
 		Displays:          displays,
+		DisplayPresets:    presets,
+		FullscreenHiDPI:   host.FullscreenStartsHiDPI(target),
+		HiDPIAdvice:       host.HiDPIAdvice(target, presets),
 		Running:           vm.State == "running",
 	}
 	if target != nil {
 		status.EffectiveDisplay = target.Name
 	}
 	return status
-}
-
-func (a *App) GetVMDisplay(name string) (VMDisplayStatus, error) {
-	return a.GetVMDisplayWithDriver("", name)
 }
 
 func (a *App) GetVMDisplayWithDriver(driverID, name string) (VMDisplayStatus, error) {
@@ -74,10 +72,6 @@ func (a *App) GetVMDisplayWithDriver(driverID, name string) (VMDisplayStatus, er
 	return buildVMDisplayStatus(vm, vmstart.ReadVMDisplay(vm.Directory), a.displayHost.displays()), nil
 }
 
-func (a *App) SetVMDisplay(name, targetDisplay string) (VMDisplayStatus, error) {
-	return a.SetVMDisplayWithDriver("", name, targetDisplay)
-}
-
 func (a *App) SetVMDisplayWithDriver(driverID, name, targetDisplay string) (VMDisplayStatus, error) {
 	if err := a.requireWritableDataRoot(); err != nil {
 		return VMDisplayStatus{}, err
@@ -86,10 +80,9 @@ func (a *App) SetVMDisplayWithDriver(driverID, name, targetDisplay string) (VMDi
 	if err != nil {
 		return VMDisplayStatus{}, err
 	}
-	key := vm.Ref().Key()
-	lock, _ := a.vmDisplayLock(key)
-	lock.Lock()
-	defer lock.Unlock()
+	placement := a.vmDisplayPlacement(vm.Ref())
+	placement.Lock()
+	defer placement.Unlock()
 
 	displays := a.displayHost.displays()
 	cfg := vmstart.VMDisplayConfig{TargetDisplay: vmstart.NormalizeTargetDisplay(targetDisplay)}
@@ -111,7 +104,8 @@ func (a *App) SetVMDisplayWithDriver(driverID, name, targetDisplay string) (VMDi
 	pid := 0
 	if vm.PID != nil {
 		pid = *vm.PID
-	} else {
+	}
+	if pid <= 0 {
 		ctx := a.baseCtx()
 		pid, err = a.displayVMPID(ctx, vm.Ref())
 		if err == nil && pid <= 0 {
@@ -138,9 +132,7 @@ func (a *App) SetVMDisplayWithDriver(driverID, name, targetDisplay string) (VMDi
 		a.emitVMLogForDriver(vm.DriverID, vm.Name, status.MoveError)
 	case moved:
 		status.AppliedLive = true
-		a.displayLocksMu.Lock()
-		a.displayMoveEpoch[key]++
-		a.displayLocksMu.Unlock()
+		placement.moveEpoch++
 		a.emitVMLogForDriver(vm.DriverID, vm.Name, fmt.Sprintf("Moved VM window to display %q.", status.EffectiveDisplay))
 	}
 	return status, nil
@@ -155,12 +147,16 @@ func (a *App) displayVMPID(ctx context.Context, ref driver.VMRef) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return runningDisplayPID(vms, ref), nil
+	return runningDisplayPID(vms, ref, ""), nil
 }
 
-func runningDisplayPID(vms []driver.VMListItem, ref driver.VMRef) int {
+func runningDisplayPID(vms []driver.VMListItem, ref driver.VMRef, listedDriver string) int {
 	for _, vm := range vms {
-		if driver.NewVMRef(vm.DriverID, vm.Name) == ref && vm.State == "running" && vm.PID != nil {
+		id := vm.DriverID
+		if listedDriver != "" {
+			id = listedDriver
+		}
+		if driver.NewVMRef(id, vm.Name) == ref && vm.State == "running" && vm.PID != nil {
 			return *vm.PID
 		}
 	}
@@ -173,7 +169,7 @@ func (a *App) liveDisplayVMPID(ctx context.Context, ref driver.VMRef) (int, erro
 	a.mu.Unlock()
 	if router == nil {
 		vms, err := a.listVMsInternal(ctx)
-		return runningDisplayPID(vms, ref), err
+		return runningDisplayPID(vms, ref, ""), err
 	}
 	d, err := router.DriverByID(ref.DriverID)
 	if err != nil {
@@ -183,24 +179,17 @@ func (a *App) liveDisplayVMPID(ctx context.Context, ref driver.VMRef) (int, erro
 	if err != nil {
 		return 0, err
 	}
-	for _, vm := range vms {
-		if driver.NewVMRef(ref.DriverID, vm.Name) == ref && vm.State == "running" && vm.PID != nil {
-			return *vm.PID, nil
-		}
-	}
-	return 0, nil
+	return runningDisplayPID(vms, ref, ref.DriverID), nil
 }
 
 func (a *App) positionVMDisplayOnStart(ctx context.Context, vm driver.VMInfo, ticks <-chan time.Time, probePID func(context.Context) (int, error)) {
-	key := vm.Ref().Key()
-	lock, epoch := a.vmDisplayLock(key)
+	placement := a.vmDisplayPlacement(vm.Ref())
+	placement.Lock()
+	epoch := placement.moveEpoch
+	placement.Unlock()
 	log := func(line string) { a.emitVMLogForDriver(vm.DriverID, vm.Name, line) }
 	cfg := vmstart.ReadVMDisplay(vm.Directory)
 	if cfg.TargetDisplay == "" {
-		return
-	}
-	if _, ok := host.FindDisplayByName(a.displayHost.displays(), cfg.TargetDisplay); !ok {
-		log(displayFallbackLog(cfg.TargetDisplay))
 		return
 	}
 	borderless := vmInfoBool(vm, "borderless")
@@ -227,30 +216,34 @@ func (a *App) positionVMDisplayOnStart(ctx context.Context, vm driver.VMInfo, ti
 		}
 
 		// A settings change may have saved and applied a new target while we waited.
-		lock.Lock()
-		a.displayLocksMu.Lock()
-		superseded := a.displayMoveEpoch[key] != epoch
-		a.displayLocksMu.Unlock()
-		if superseded || ctx.Err() != nil {
-			lock.Unlock()
+		placement.Lock()
+		if placement.moveEpoch != epoch || ctx.Err() != nil {
+			placement.Unlock()
 			return
 		}
 		cfg := vmstart.ReadVMDisplay(vm.Directory)
 		if cfg.TargetDisplay == "" {
-			lock.Unlock()
+			placement.Unlock()
 			return
 		}
-		moved, err := a.displayHost.move(uint32(pid), cfg.TargetDisplay, borderless)
-		lock.Unlock()
+		target, fallback := vmstart.ResolveTargetDisplay(cfg, a.displayHost.displays())
+		if target == nil {
+			placement.Unlock()
+			return
+		}
+		moved, err := a.displayHost.move(uint32(pid), target.Name, borderless)
+		placement.Unlock()
 		switch {
-		case errors.Is(err, host.ErrDisplayWindowNotFound):
+		case errors.Is(err, host.ErrDisplayWindowNotFound), errors.Is(err, host.ErrDisplayNotFound):
+			// The window or monitor may have changed since enumeration.
 			continue
-		case errors.Is(err, host.ErrDisplayNotFound):
-			log(displayFallbackLog(cfg.TargetDisplay))
 		case err != nil:
 			log("Could not move VM display: " + err.Error())
 		case moved:
-			log(fmt.Sprintf("Moved VM window to display %q.", cfg.TargetDisplay))
+			if fallback {
+				log(displayFallbackLog(cfg.TargetDisplay))
+			}
+			log(fmt.Sprintf("Moved VM window to display %q.", target.Name))
 		}
 		return
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -51,7 +52,10 @@ func TestGetAndSetVMDisplay(t *testing.T) {
 	vm := driver.VMInfo{Name: name, DriverID: driverID, Directory: t.TempDir(), State: "stopped"}
 	d := &appSecondDriver{id: driverID, vms: []driver.VMInfo{vm}}
 	a := newDisplayTestApp(t, d)
-	displays := []host.DisplayInfo{{Name: "DISPLAY1", Primary: true}, {Name: "DISPLAY2"}}
+	displays := []host.DisplayInfo{
+		{Name: "DISPLAY1", Primary: true, Width: 1920, Height: 1080},
+		{Name: "DISPLAY2", Width: 3840, Height: 2160, WorkWidth: 3840, WorkHeight: 2120},
+	}
 	moveCalls := 0
 	var moveErr error
 	a.displayHost = vmDisplayHost{
@@ -68,17 +72,21 @@ func TestGetAndSetVMDisplay(t *testing.T) {
 		},
 	}
 
-	status, err := a.GetVMDisplay(name)
+	status, err := a.GetVMDisplayWithDriver(driverID, name)
 	if err != nil || status.TargetDisplay != "" || status.EffectiveDisplay != "DISPLAY1" ||
 		!status.Connected || status.FallbackToPrimary || status.Running || len(status.Displays) != 2 {
 		t.Fatalf("get default = %+v, %v", status, err)
 	}
-	if _, err := a.SetVMDisplay(name, "DISCONNECTED"); !errors.Is(err, host.ErrDisplayNotFound) {
+	if _, err := a.SetVMDisplayWithDriver(driverID, name, "DISCONNECTED"); !errors.Is(err, host.ErrDisplayNotFound) {
 		t.Fatalf("new offline display error = %v", err)
 	}
-	status, err = a.SetVMDisplay(name, " DISPLAY2 ")
+	status, err = a.SetVMDisplayWithDriver(driverID, name, " DISPLAY2 ")
 	if err != nil || status.TargetDisplay != "DISPLAY2" || status.EffectiveDisplay != "DISPLAY2" || moveCalls != 0 {
 		t.Fatalf("set while stopped = %+v, %v, %d moves", status, err, moveCalls)
+	}
+	wantPresets, _ := host.RecommendDisplayPresets(&displays[1])
+	if !slices.Equal(status.DisplayPresets, wantPresets) || !status.FullscreenHiDPI || status.HiDPIAdvice != host.HiDPIAdvice(&displays[1], wantPresets) {
+		t.Fatalf("display recommendations = %+v", status)
 	}
 	displays = displays[:1]
 	status, err = a.GetVMDisplayWithDriver(driverID, name)
@@ -88,7 +96,7 @@ func TestGetAndSetVMDisplay(t *testing.T) {
 	if status, err := a.SetVMDisplayWithDriver(driverID, name, "display2"); err != nil || !status.FallbackToPrimary {
 		t.Fatalf("keep offline display = %+v, %v", status, err)
 	}
-	if status, err := a.SetVMDisplay(name, " PRIMARY "); err != nil || status.TargetDisplay != "" ||
+	if status, err := a.SetVMDisplayWithDriver(driverID, name, " PRIMARY "); err != nil || status.TargetDisplay != "" ||
 		status.FallbackToPrimary || vmstart.ReadVMDisplay(vm.Directory).TargetDisplay != "" {
 		t.Fatalf("clear offline display = %+v, %v", status, err)
 	}
@@ -104,7 +112,7 @@ func TestGetAndSetVMDisplay(t *testing.T) {
 		t.Fatalf("set while running = %+v, %v, %d moves", status, err, moveCalls)
 	}
 	moveErr = host.ErrDisplayWindowNotFound
-	if status, err := a.SetVMDisplay(name, "display2"); err != nil || status.AppliedLive || status.MoveError != "" || moveCalls != 2 {
+	if status, err := a.SetVMDisplayWithDriver(driverID, name, "display2"); err != nil || status.AppliedLive || status.MoveError != "" || moveCalls != 2 {
 		t.Fatalf("set before window creation = %+v, %v, %d moves", status, err, moveCalls)
 	}
 	if logs := strings.Join(a.recentLogs, "\n"); !strings.Contains(logs, "Moved VM window") || !strings.Contains(logs, "Display window not ready") {
@@ -114,7 +122,7 @@ func TestGetAndSetVMDisplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	moveErr = errors.New("move failed")
-	status, err = a.SetVMDisplay(name, "display2")
+	status, err = a.SetVMDisplayWithDriver(driverID, name, "display2")
 	if err != nil || status.AppliedLive || !strings.Contains(status.MoveError, moveErr.Error()) || moveCalls != 3 {
 		t.Fatalf("set with move failure = %+v, %v, %d moves", status, err, moveCalls)
 	}
@@ -323,7 +331,8 @@ func TestPositionVMDisplayOnStart(t *testing.T) {
 		displays: func() []host.DisplayInfo { return displays },
 		move: func(pid uint32, target string, borderless bool) (bool, error) {
 			moves++
-			if pid != 123 || target != "DISPLAY2" || !borderless {
+			want := displays[len(displays)-1].Name
+			if pid != 123 || target != want || !borderless {
 				t.Fatalf("start move(%d, %q, %t)", pid, target, borderless)
 			}
 			if moves == 1 {
@@ -359,10 +368,13 @@ func TestPositionVMDisplayOnStart(t *testing.T) {
 		return 0, nil
 	})
 	displays = displays[:1]
+	ticks <- time.Time{}
 	a.positionVMDisplayOnStart(context.Background(), vm, ticks, func(context.Context) (int, error) {
-		t.Fatal("probed for a disconnected display")
-		return 0, nil
+		return 123, nil
 	})
+	if moves != 3 || vmstart.ReadVMDisplay(vm.Directory).TargetDisplay != "DISPLAY2" {
+		t.Fatalf("expected a primary-display move with the saved target retained, got %d moves", moves)
+	}
 	if logs := strings.Join(a.recentLogs, "\n"); !strings.Contains(logs, "Using the primary display") {
 		t.Fatalf("fallback log missing: %s", logs)
 	}

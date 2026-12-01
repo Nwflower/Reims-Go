@@ -5,7 +5,7 @@ import (
 	"bytes"
 	"fmt"
 	"image"
-	"image/color"
+	"image/png"
 	"os"
 	"path/filepath"
 	"testing"
@@ -136,33 +136,46 @@ func TestPreviewMatchesFullFrame(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, err := LoadPreview(path, "ppm", tc.width)
-			if err != nil || (got == nil) != Blank(full) {
-				t.Fatalf("preview %v: blank or decode mismatch: %v", tc, err)
+			if err != nil || got == nil {
+				t.Fatalf("missing preview %v: %v", tc, err)
 			}
-			if got != nil {
-				want := Scale(full, tc.width).(*image.RGBA)
-				if got.Bounds() != want.Bounds() || !bytes.Equal(got.(*image.RGBA).Pix, want.Pix) {
-					t.Fatalf("preview pixels differ for %v", tc)
-				}
+			want := Scale(full, tc.width).(*image.RGBA)
+			if got.Bounds() != want.Bounds() || !bytes.Equal(got.(*image.RGBA).Pix, want.Pix) {
+				t.Fatalf("preview pixels differ for %v", tc)
 			}
 		}
 	}
 }
 
-func TestBlank(t *testing.T) {
-	flat := image.NewRGBA(image.Rect(0, 0, 200, 100))
-	if !Blank(flat) {
-		t.Fatal("all-black frame should be blank")
-	}
-	busy := image.NewRGBA(image.Rect(0, 0, 200, 100))
-	for y := 0; y < 100; y++ {
-		for x := 0; x < 200; x++ {
-			if (x/20+y/20)%2 == 0 {
-				busy.Set(x, y, color.White)
-			}
+func TestPreviewKeepsBootProgressBar(t *testing.T) {
+	// A two-pixel progress bar between the old sampling grid's rows.
+	data := ppm(640, 360, func(x, y int) [3]byte {
+		if x >= 260 && x < 380 && y >= 321 && y < 323 {
+			return [3]byte{220, 220, 220}
 		}
+		return [3]byte{}
+	})
+	full, err := decodePPM(bufio.NewReader(bytes.NewReader(data)))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if Blank(busy) {
-		t.Fatal("checkerboard frame should not be blank")
+	var encoded bytes.Buffer
+	if err := png.Encode(&encoded, full); err != nil {
+		t.Fatal(err)
+	}
+	for format, raw := range map[string][]byte{"ppm": data, "png": encoded.Bytes()} {
+		t.Run(format, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "boot."+format)
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			img, err := LoadPreview(path, format, 320)
+			if err != nil || img == nil {
+				t.Fatalf("boot frame missing: %v", err)
+			}
+			if r, _, _, _ := img.At(160, 160).RGBA(); r == 0 {
+				t.Fatal("progress bar missing from preview")
+			}
+		})
 	}
 }

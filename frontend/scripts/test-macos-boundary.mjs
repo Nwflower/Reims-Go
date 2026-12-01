@@ -15,7 +15,6 @@ const macosDir = path.join(srcDir, 'macos')
 const MACOS_IMPORTERS = {
   'App.tsx': 'mounts the installers page and online-recovery dialog; macOS release names in the VM list',
   'components/Sidebar.tsx': 'macOS version art next to each VM',
-  'components/VMPage.tsx': 'macOS version art in the VM header',
 }
 
 function walk(dir) {

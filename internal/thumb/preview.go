@@ -9,7 +9,7 @@ import (
 	"os"
 )
 
-// LoadPreview box-filters a screendump and returns nil for a blank frame.
+// LoadPreview box-filters a screendump to at most maxWidth pixels wide.
 // PPM is the live capture format. Read one scanline at a time so a preview
 // never needs a full-resolution frame in the Go heap.
 func LoadPreview(path, format string, maxWidth int) (image.Image, error) {
@@ -18,7 +18,7 @@ func LoadPreview(path, format string, maxWidth int) (image.Image, error) {
 	}
 	if format == "png" {
 		img, err := Load(path, format)
-		if err != nil || Blank(img) {
+		if err != nil {
 			return nil, err
 		}
 		return Scale(img, maxWidth), nil
@@ -39,19 +39,12 @@ func LoadPreview(path, format string, maxWidth int) (image.Image, error) {
 	img := image.NewRGBA(image.Rect(0, 0, dw, dh))
 	row := make([]byte, w*3)
 	sums := make([][3]uint64, dw)
-	step := max(1, w/64)
-	var samples blankSamples
 	for y := 0; y < dh; y++ {
 		y0, y1 := y*h/dh, (y+1)*h/dh
 		clear(sums)
 		for sy := y0; sy < y1; sy++ {
 			if _, err := io.ReadFull(r, row); err != nil {
 				return nil, fmt.Errorf("ppm: %w", err)
-			}
-			if sy%step == 0 {
-				for x := 0; x < w; x += step {
-					samples.add(row[3*x], row[3*x+1], row[3*x+2])
-				}
 			}
 			for x := range sums {
 				block := row[3*(x*w/dw) : 3*((x+1)*w/dw)]
@@ -70,9 +63,6 @@ func LoadPreview(path, format string, maxWidth int) (image.Image, error) {
 			pixels := uint64(((x+1)*w/dw - x*w/dw) * (y1 - y0))
 			img.SetRGBA(x, y, color.RGBA{uint8(sum[0] / pixels), uint8(sum[1] / pixels), uint8(sum[2] / pixels), 255})
 		}
-	}
-	if samples.blank() {
-		return nil, nil
 	}
 	return img, nil
 }

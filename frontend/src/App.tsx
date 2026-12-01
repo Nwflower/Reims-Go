@@ -1193,7 +1193,7 @@ export const App: React.FC = () => {
                   driverID={selectedVM.driver_id ?? ''}
                   displayName={displayNames[selectedVM.name] ?? ''}
                   onDisplayNameSaved={(n) => setDisplayNames((m) => ({ ...m, [selectedVM.name]: n }))}
-                  macosMajor={macosMajors[selectedVM.name] ?? null}
+                  pid={selectedVM.pid}
                   state={effectiveState}
                   canSuspend={canSuspend}
                   guideActive={state.active_guides?.includes(selectedVM.name) ?? false}

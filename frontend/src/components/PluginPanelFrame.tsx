@@ -1,3 +1,4 @@
+import { AlertTriangle } from 'lucide-react'
 import React, { useEffect, useRef, useState } from 'react'
 import { getPluginMessageBundle, localeDir, parseAppError, t } from '../i18n'
 import { Locale, PanelContribution } from '../types'
@@ -128,8 +129,11 @@ export const PluginPanelFrame: React.FC<Props> = ({
 
   if (failed || !src) {
     return (
-      <div className="plugin-panel-error">
-        <span>{t(locale, 'panelLoadFailed')}</span>
+      <div className="notice notice-error" role="alert">
+        <span className="notice-main">
+          <AlertTriangle size={15} className="notice-icon" aria-hidden="true" />
+          <span>{t(locale, 'panelLoadFailed')}</span>
+        </span>
         {src && (
           <Button onClick={() => { setFailed(false); setNonce((n) => n + 1) }}>
             {t(locale, 'installersRetry')}

@@ -1,7 +1,6 @@
 import {
-  AlertTriangle, BadgeCheck, Boxes, CheckCircle2, Clipboard, Code2, Compass, Cpu, Disc3,
-  FolderOpen, Keyboard, Layers, Monitor, PackagePlus, Palette, Puzzle, RefreshCw, RotateCcw,
-  Search, Settings2, Shield, ShieldAlert, ShieldCheck, Sparkles, Terminal, Trash2,
+  AlertTriangle, CheckCircle2, FolderOpen, PackagePlus, Palette,
+  RefreshCw, Settings2, Shield, ShieldAlert, Sparkles, Terminal, Trash2,
 } from 'lucide-react'
 import React, { useEffect, useMemo, useState } from 'react'
 import '../i18n/domains/plugins.gen'
@@ -11,11 +10,12 @@ import {
   ActiveThemePayload, CustomThemeScheme, Locale, PluginInfo, PluginUIContributions, ScanReport,
 } from '../types'
 import { Button, IconButton, Tip } from '../ui/controls'
-import { Modal } from '../ui/dialog'
+import { ConfirmDialog, Modal } from '../ui/dialog'
 import { PopupSelect, Segmented, Switch } from '../ui/settings'
 import { api } from '../wails'
-import { PluginMarket, RiskList } from './PluginMarket'
+import { PluginMarket } from './PluginMarket'
 import { PluginPanelFrame } from './PluginPanelFrame'
+import { PluginAppIcon, PluginSearchInput, PluginTrustBadge, RiskList } from './PluginParts'
 import { SchemaForm, locText } from './SchemaForm'
 
 // Search only earns its space once the list is long enough to scan.
@@ -32,45 +32,6 @@ interface Props {
   onThemeChanged?: () => void
   /** Switches the app language (used after enabling a language pack). */
   onLocaleSwitch?: (l: Locale) => void
-}
-
-interface PluginVisual {
-  tone: string
-  icon: React.ReactNode
-}
-
-function resolvePluginVisual(p: PluginInfo): PluginVisual {
-  if (p.system) return { tone: 'indigo', icon: <Boxes size={19} aria-hidden="true" /> }
-  const id = p.id.toLowerCase()
-  const perms = new Set((p.permissions ?? []).map((x) => x.name))
-  if (id.includes('theme') || perms.has('ui:script')) {
-    return { tone: 'purple', icon: <Palette size={19} aria-hidden="true" /> }
-  }
-  if (id.includes('driver') || perms.has('driver:vm') || perms.has('runtime:provider')) {
-    return { tone: 'indigo', icon: <Monitor size={19} aria-hidden="true" /> }
-  }
-  if (id.includes('clipboard') || perms.has('host:clipboard')) {
-    return { tone: 'sky', icon: <Clipboard size={19} aria-hidden="true" /> }
-  }
-  if (id.includes('ime') || id.includes('input') || id.includes('wheel') || perms.has('input:filter')) {
-    return { tone: 'rose', icon: <Keyboard size={19} aria-hidden="true" /> }
-  }
-  if (id.includes('reboot')) {
-    return { tone: 'amber', icon: <RotateCcw size={19} aria-hidden="true" /> }
-  }
-  if (id.includes('whpx') || id.includes('irq')) {
-    return { tone: 'emerald', icon: <Cpu size={19} aria-hidden="true" /> }
-  }
-  if (id.includes('guide')) {
-    return { tone: 'teal', icon: <Compass size={19} aria-hidden="true" /> }
-  }
-  if (id.includes('offline') || id.includes('installer') || id.includes('helper') || id.includes('image')) {
-    return { tone: 'teal', icon: <Disc3 size={19} aria-hidden="true" /> }
-  }
-  if (p.tier === 'L3') {
-    return { tone: 'slate', icon: <Layers size={19} aria-hidden="true" /> }
-  }
-  return { tone: 'purple', icon: <Puzzle size={19} aria-hidden="true" /> }
 }
 
 // The plugin settings dialog shows app-scope fields only; per-VM fields live in
@@ -394,13 +355,6 @@ export const PluginsPage: React.FC<Props> = ({
     return base
   }, [activeTheme, customSchemes, presetSchemes])
 
-  const trustMeta = (trLevel: string) => {
-    if (trLevel === 'official') return { label: tr('pluginTrustOfficial'), cls: 'is-official', icon: <BadgeCheck size={12} aria-hidden="true" /> }
-    if (trLevel === 'verified') return { label: tr('pluginTrustVerified'), cls: 'is-verified', icon: <ShieldCheck size={12} aria-hidden="true" /> }
-    if (trLevel === 'dev') return { label: tr('pluginTrustDev'), cls: 'is-dev', icon: <Code2 size={12} aria-hidden="true" /> }
-    return { label: tr('pluginTrustCommunity'), cls: 'is-community', icon: <Shield size={12} aria-hidden="true" /> }
-  }
-
   // The switch already says on/off, so only surface states that need attention.
   const stateBadge = (p: PluginInfo) => {
     if (p.state === 'degraded') return <span className="badge rg-p-badge badge-warn">{tr('pluginStateDegraded')}</span>
@@ -410,9 +364,7 @@ export const PluginsPage: React.FC<Props> = ({
   }
 
   const renderRow = (p: PluginInfo) => {
-    const visual = resolvePluginVisual(p)
     const isBuiltin = p.source === 'builtin'
-    const trust = trustMeta(p.trust)
     const perms = p.permissions ?? []
     const highPerms = perms.filter((x) => x.level === 'high')
     const desc = locText(p.description, locale, '')
@@ -421,7 +373,7 @@ export const PluginsPage: React.FC<Props> = ({
 
     return (
       <div className={`row plugin-row${p.enabled ? ' is-enabled' : ''}`} key={p.id}>
-        <div className={`plugin-app-icon tone-${visual.tone}`}>{visual.icon}</div>
+        <PluginAppIcon plugin={p} size="md" />
         <div className="row-main">
           <div className="row-title">
             <span className="plugin-row-name">{locText(p.name, locale, p.id)}</span>
@@ -430,7 +382,7 @@ export const PluginsPage: React.FC<Props> = ({
           {desc && <div className="row-sub plugin-row-desc" title={desc}>{desc}</div>}
           {!isBuiltin && (
             <div className="row-sub plugin-row-meta">
-              <span className={`plugin-trust ${trust.cls}`}>{trust.icon}{p.publisher || trust.label}</span>
+              <PluginTrustBadge locale={locale} trust={p.trust} publisher={p.publisher} />
               <span className="mono">v{p.version}</span>
               {perms.length > 0 && (
                 <Tip label={tr('pluginPermissionsLabel', { list: perms.map((x) => x.name).join(', ') })}>
@@ -608,17 +560,11 @@ export const PluginsPage: React.FC<Props> = ({
         </div>
         <div className="actions">
           {activeTab === 'installed' && showSearch && (
-            <div className="plugins-search-wrap">
-              <Search size={13} className="plugins-search-icon" aria-hidden="true" />
-              <input
-                type="search"
-                className="input rg-p-input plugins-search"
-                aria-label={tr('pluginSearchPlaceholder')}
-                placeholder={tr('pluginSearchPlaceholder')}
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-              />
-            </div>
+            <PluginSearchInput
+              value={query}
+              onChange={setQuery}
+              placeholder={tr('pluginSearchPlaceholder')}
+            />
           )}
           <IconButton
             label={activeTab === 'market' ? tr('pluginMarketRefresh') : tr('refresh')}
@@ -719,10 +665,12 @@ export const PluginsPage: React.FC<Props> = ({
               {activeTheme && activeTheme.theme_id !== 'builtin.theme.default' ? (
                 <div className="theme-scheme-strip">
                   <span className="muted" style={{ fontSize: 'var(--fs-12)' }}>{tr('pluginColorSchemes')}</span>
-                  <div className="theme-scheme-chips">
+                  <div className="theme-scheme-chips" role="radiogroup" aria-label={tr('pluginColorSchemes')}>
                     <button
                       type="button"
-                      className={`plugin-cat-pill${!activeTheme.active_scheme ? ' is-active' : ''}`}
+                      role="radio"
+                      aria-checked={!activeTheme.active_scheme}
+                      className={`plugin-pill${!activeTheme.active_scheme ? ' is-active' : ''}`}
                       onClick={() => void selectTheme(activeTheme.theme_id, '')}
                     >
                       {tr('pluginSchemeDefault')}
@@ -731,7 +679,9 @@ export const PluginsPage: React.FC<Props> = ({
                       <button
                         key={s.id}
                         type="button"
-                        className={`plugin-cat-pill${activeTheme.active_scheme === s.id ? ' is-active' : ''}`}
+                        role="radio"
+                        aria-checked={activeTheme.active_scheme === s.id}
+                        className={`plugin-pill${activeTheme.active_scheme === s.id ? ' is-active' : ''}`}
                         onClick={() => void selectTheme(activeTheme.theme_id, s.id)}
                       >
                         {s.seeds?.accent && <span className="plugins-scheme-dot" style={{ background: s.seeds.accent }} aria-hidden="true" />}
@@ -742,7 +692,9 @@ export const PluginsPage: React.FC<Props> = ({
                       <span className="hstack" style={{ gap: 2 }} key={s.id}>
                         <button
                           type="button"
-                          className={`plugin-cat-pill${activeTheme.active_scheme === s.id ? ' is-active' : ''}`}
+                          role="radio"
+                          aria-checked={activeTheme.active_scheme === s.id}
+                          className={`plugin-pill${activeTheme.active_scheme === s.id ? ' is-active' : ''}`}
                           onClick={() => void selectTheme(activeTheme.theme_id, s.id)}
                         >
                           {s.seeds?.accent && <span className="plugins-scheme-dot" style={{ background: s.seeds.accent }} aria-hidden="true" />}
@@ -780,7 +732,17 @@ export const PluginsPage: React.FC<Props> = ({
             {!loading && <span className="section-count">{filteredBuiltins.length}</span>}
           </div>
           {loading ? (
-            <div className="list"><div className="row plugin-row"><span className="muted">…</span></div></div>
+            <div className="skeleton-list" role="status" aria-label={tr('sidebarPlugins')}>
+              {[0, 1, 2].map((i) => (
+                <div className="skeleton-row" key={i} aria-hidden="true">
+                  <div className="skeleton-stack">
+                    <div className="skeleton-bar w-title" />
+                    <div className="skeleton-bar w-sub" />
+                  </div>
+                  <div className="skeleton-bar w-btn" />
+                </div>
+              ))}
+            </div>
           ) : (
             <div className="list">{filteredBuiltins.map(renderRow)}</div>
           )}
@@ -813,7 +775,7 @@ export const PluginsPage: React.FC<Props> = ({
           closeLabel={tr('close')}
           onClose={() => { if (!scanBusy) setScanModal(null) }}
         >
-          <div style={{ padding: 'var(--sp-4)', maxHeight: 440, overflow: 'auto' }}>
+          <div className="dialog-body">
             {renderScanReportBody(scanModal.report)}
           </div>
           <div className="dialog-foot">
@@ -847,7 +809,7 @@ export const PluginsPage: React.FC<Props> = ({
           closeLabel={tr('close')}
           onClose={() => { setApproveTarget(null); setApproveReport(null) }}
         >
-          <div className="stack-3" style={{ padding: 'var(--sp-4)', maxHeight: 440, overflow: 'auto' }}>
+          <div className="dialog-body">
             {(approveTarget.tier === 'L3' || (approveTarget.permissions ?? []).some((p) => p.name === 'ui:script')) && (
               <div className="notice notice-warn">
                 <span className="notice-main">
@@ -885,7 +847,7 @@ export const PluginsPage: React.FC<Props> = ({
                 </div>
               </div>
             )}
-            <label className="hstack" style={{ cursor: 'pointer' }}>
+            <label className="choice">
               <input type="checkbox" checked={approveChecked} onChange={(e) => setApproveChecked(e.target.checked)} />
               <span>{tr('pluginApproveCheckbox')}</span>
             </label>
@@ -909,7 +871,7 @@ export const PluginsPage: React.FC<Props> = ({
           closeLabel={tr('close')}
           onClose={() => setSettingsTarget(null)}
         >
-          <div style={{ padding: 'var(--sp-4)' }}>
+          <div className="dialog-body">
             <SchemaForm
               locale={locale}
               schema={settingsTarget.settings}
@@ -926,87 +888,52 @@ export const PluginsPage: React.FC<Props> = ({
       )}
 
       {disableTarget && (
-        <Modal
+        <ConfirmDialog
           title={tr('pluginDisableInUseTitle')}
-          subtitle={locText(disableTarget.name, locale, disableTarget.id)}
-          closeLabel={tr('close')}
-          onClose={() => setDisableTarget(null)}
+          description={tr('pluginDisableInUseBody')}
+          cancelLabel={tr('cancel')}
+          confirmLabel={tr('pluginDisable')}
+          onCancel={() => setDisableTarget(null)}
+          onConfirm={() => {
+            const target = disableTarget
+            setDisableTarget(null)
+            void togglePlugin(target, false, true)
+          }}
         >
-          <div style={{ padding: 'var(--sp-4)', fontSize: 'var(--fs-13)', color: 'var(--text-2)' }}>
-            {tr('pluginDisableInUseBody')}
-          </div>
-          <div className="dialog-foot">
-            <span />
-            <span className="hstack">
-              <Button variant="ghost" onClick={() => setDisableTarget(null)}>{tr('cancel')}</Button>
-              <Button
-                variant="danger"
-                onClick={() => {
-                  const target = disableTarget
-                  setDisableTarget(null)
-                  void togglePlugin(target, false, true)
-                }}
-              >
-                {tr('pluginDisable')}
-              </Button>
-            </span>
-          </div>
-        </Modal>
+          <div className="row-sub">{locText(disableTarget.name, locale, disableTarget.id)}</div>
+        </ConfirmDialog>
       )}
 
       {removeTarget && (
-        <Modal
+        <ConfirmDialog
           title={tr('pluginRemove')}
-          subtitle={locText(removeTarget.name, locale, removeTarget.id)}
-          closeLabel={tr('close')}
-          onClose={() => setRemoveTarget(null)}
+          description={locText(removeTarget.name, locale, removeTarget.id)}
+          cancelLabel={tr('cancel')}
+          confirmLabel={tr('pluginRemove')}
+          onCancel={() => setRemoveTarget(null)}
+          onConfirm={() => {
+            const target = removeTarget
+            setRemoveTarget(null)
+            void removePlugin(target)
+          }}
         >
-          <div style={{ padding: 'var(--sp-4)', fontSize: 'var(--fs-13)', color: 'var(--text-2)' }}>
-            <span className="mono">{removeTarget.id}@{removeTarget.version}</span>
-          </div>
-          <div className="dialog-foot">
-            <span />
-            <span className="hstack">
-              <Button variant="ghost" onClick={() => setRemoveTarget(null)}>{tr('cancel')}</Button>
-              <Button
-                variant="danger"
-                onClick={() => {
-                  const target = removeTarget
-                  setRemoveTarget(null)
-                  void removePlugin(target)
-                }}
-              >
-                {tr('pluginRemove')}
-              </Button>
-            </span>
-          </div>
-        </Modal>
+          <div className="row-sub mono">{removeTarget.id}@{removeTarget.version}</div>
+        </ConfirmDialog>
       )}
 
       {deleteSchemeTarget && (
-        <Modal
+        <ConfirmDialog
           title={tr('pluginDeleteScheme')}
-          subtitle={deleteSchemeTarget.name}
-          closeLabel={tr('close')}
-          onClose={() => setDeleteSchemeTarget(null)}
-        >
-          <div className="dialog-foot">
-            <span />
-            <span className="hstack">
-              <Button variant="ghost" onClick={() => setDeleteSchemeTarget(null)}>{tr('cancel')}</Button>
-              <Button
-                variant="danger"
-                onClick={() => {
-                  const target = deleteSchemeTarget
-                  setDeleteSchemeTarget(null)
-                  void deleteScheme(target.id)
-                }}
-              >
-                {tr('pluginDeleteScheme')}
-              </Button>
-            </span>
-          </div>
-        </Modal>
+          description={deleteSchemeTarget.name}
+          cancelLabel={tr('cancel')}
+          confirmLabel={tr('pluginDeleteScheme')}
+          onCancel={() => setDeleteSchemeTarget(null)}
+          onConfirm={() => {
+            const target = deleteSchemeTarget
+            setDeleteSchemeTarget(null)
+            void deleteScheme(target.id)
+          }}
+        />
       )}
 
       {logTarget && (
@@ -1015,9 +942,9 @@ export const PluginsPage: React.FC<Props> = ({
           closeLabel={tr('close')}
           onClose={() => setLogTarget(null)}
         >
-          <pre className="mono selectable" style={{ padding: 'var(--sp-4)', maxHeight: 360, overflow: 'auto', margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
-            {logTarget.text}
-          </pre>
+          <div className="dialog-body">
+            <pre className="plugin-log-pre mono selectable">{logTarget.text}</pre>
+          </div>
         </Modal>
       )}
 
@@ -1027,18 +954,18 @@ export const PluginsPage: React.FC<Props> = ({
           closeLabel={tr('close')}
           onClose={() => setSchemeEditorOpen(false)}
         >
-          <div className="stack-3" style={{ padding: 'var(--sp-4)' }}>
-            <label className="stack-1">
-              <span>{tr('pluginSchemeName')}</span>
+          <div className="dialog-body">
+            <label className="field">
+              <span className="field-label">{tr('pluginSchemeName')}</span>
               <input className="input rg-p-input" value={schemeName} onChange={(e) => setSchemeName(e.target.value)} placeholder={tr('pluginSchemePlaceholder')} />
             </label>
             <label className="hstack">
-              <span>{tr('pluginAccentSeed')}</span>
+              <span className="field-label">{tr('pluginAccentSeed')}</span>
               <input type="color" value={seedAccent} onChange={(e) => setSeedAccent(e.target.value)} />
               <span className="mono">{seedAccent}</span>
             </label>
-            <label className="stack-1">
-              <span>{tr('pluginSurfaceSeed')}</span>
+            <label className="field">
+              <span className="field-label">{tr('pluginSurfaceSeed')}</span>
               <input className="input rg-p-input mono" value={seedSurface} onChange={(e) => setSeedSurface(e.target.value)} placeholder="#1d1e23" />
             </label>
           </div>

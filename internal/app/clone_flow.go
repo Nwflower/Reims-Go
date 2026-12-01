@@ -89,7 +89,7 @@ func (a *App) CloneVMCoW(sourceName, cloneName string) error {
 	}
 
 	audio := src.Audio
-	network := src.Network
+	network := src.Network || src.NetworkMode == "bridge"
 	logs := src.Logs
 	capture := src.Capture
 	createOpts := reims.CreateOpts{

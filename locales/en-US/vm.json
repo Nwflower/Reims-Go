@@ -1,4 +1,8 @@
 {
+  "bridgeCreateCommandHint": "This command creates the base configuration; the manager applies bridging afterward. Running this command alone does not configure the host uplink.",
+  "netBridge": "Bridged network",
+  "netCustom": "Custom network",
+  "specNetBridgeTip": "Joins the LAN through a native Windows bridge; the LAN supplies its address",
   "showWindow": "Show window",
   "enterFullscreen": "Enter full screen",
   "exitFullscreen": "Exit full screen",

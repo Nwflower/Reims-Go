@@ -530,8 +530,8 @@ export const VMPage: React.FC<Props> = ({
       },
       {
         key: 'net', label: tr('fieldNetwork'), icon: <Network size={15} aria-hidden="true" />,
-        value: detail.network ? tr('netShared') : tr('netOff'),
-        tip: !detail.network ? tr('specNetOffTip') : detail.ssh_port > 0 ? tr('specNetSSHTip', { port: detail.ssh_port }) : tr('specNetTip'),
+        value: detail.network_mode === 'bridge' ? tr('netBridge') : detail.network_mode === 'custom' ? tr('netCustom') : detail.network ? tr('netShared') : tr('netOff'),
+        tip: detail.network_mode === 'bridge' ? tr('specNetBridgeTip') : !detail.network ? tr('specNetOffTip') : detail.ssh_port > 0 ? tr('specNetSSHTip', { port: detail.ssh_port }) : tr('specNetTip'),
       },
     )
     if (detail.guest_lang) {

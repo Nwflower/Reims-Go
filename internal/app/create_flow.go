@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/driver/reims"
 	"github.com/Nwflower/reims-go/internal/installer"
+	"github.com/Nwflower/reims-go/internal/networkbridge"
 	"github.com/Nwflower/reims-go/internal/opencore"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
@@ -19,6 +21,13 @@ import (
 func (a *App) createVMFlow(opts reims.CreateOpts) error {
 	if issues := a.ValidateCreate(opts); len(issues) > 0 {
 		return fmt.Errorf("%s", issues[0].Message)
+	}
+	if opts.NetworkMode != "" {
+		enabled := opts.NetworkMode != "off"
+		opts.Network = &enabled
+	}
+	if opts.NetworkMode == "bridge" {
+		opts.SSHPort = 0
 	}
 	a.mu.Lock()
 	cfgCopy := *a.cfg
@@ -36,6 +45,40 @@ func (a *App) createVMFlow(opts reims.CreateOpts) error {
 
 	ctx, cancel := context.WithCancel(a.baseCtx())
 	defer cancel()
+	if opts.NetworkMode == "bridge" {
+		report, err := networkbridge.Inspect(ctx, "", 0)
+		if err != nil {
+			return err
+		}
+		if _, _, err := selectPacketUplink(report, opts.UplinkGUID, false); err != nil {
+			return err
+		}
+		states, err := a.networkStates(ctx, c, report)
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(states, func(vm networkVMState) bool { return vm.Detail.Name == opts.Name }) {
+			states = append(states, networkVMState{Detail: reims.VMDetail{Name: opts.Name, NetworkMode: "nat", State: "stopped"}})
+		}
+		plan, err := planVMNetwork(states, report, opts.Name, "bridge", opts.UplinkGUID)
+		if err != nil {
+			return err
+		}
+		journal, err := a.readNetworkMigration()
+		if err != nil {
+			return err
+		}
+		if plan.MigrationRequired || (journal != nil && journal.Phase != "committed") {
+			if err := requireNetworkMigrationStopped(states); err != nil {
+				return err
+			}
+		}
+		if plan.Backend == "packet" {
+			if err := a.ensureNpcap(ctx, c); err != nil {
+				return err
+			}
+		}
+	}
 	taskID, w, finishTask := a.ctlTaskWriterWithCancel("vm-create", opts.Name, cancel)
 	a.emitLog(opts.Name, "Creating VM "+opts.Name+"...")
 
@@ -176,9 +219,21 @@ func (a *App) createVMFlow(opts reims.CreateOpts) error {
 			a.emitLog(opts.Name, fmt.Sprintf("Warning: could not apply macOS language (%s): %v", guestLang, lerr))
 		}
 	}
+	if opts.NetworkMode == "bridge" {
+		if _, networkErr := a.ApplyVMNetwork(opts.Name, "bridge", opts.UplinkGUID); networkErr != nil {
+			finishTask(networkErr)
+			a.emitLog(opts.Name, "虚拟机已创建；桥接未应用，保持原网络配置："+networkErr.Error())
+			if a.ctx != nil {
+				wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
+			}
+			return networkErr
+		}
+	}
 	finishTask(nil)
 	a.emitLog(opts.Name, "VM "+opts.Name+" ready.")
-	wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
+	if a.ctx != nil {
+		wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
+	}
 	if startAfterCreate {
 		return a.StartVM(opts.Name)
 	}

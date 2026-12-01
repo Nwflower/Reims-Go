@@ -1,4 +1,6 @@
 {
+	"validate.invalid_network_mode": "请选择关闭、NAT 或桥接网络",
+	"validate.bridge_uplink_required": "请选择桥接使用的出口网卡",
   "doctor.title": "Reims-Go 宿主机环境体检",
   "doctor.os": "操作系统",
   "doctor.cpu": "处理器与核心拓扑",

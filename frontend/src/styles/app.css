@@ -1948,3 +1948,9 @@ button.status-issue + .status-metric { margin-left: 6px; }
   :focus-visible:not(.dialog):not(.menu) { box-shadow: var(--focus-ring) !important; }
   .icon-btn, .win-btn { min-width: 28px !important; min-height: 28px !important; }
 }
+
+.bridge-adapters { display: grid; gap: var(--space-3, 12px); }
+.bridge-adapter { display: flex; align-items: flex-start; gap: var(--space-2, 8px); padding-block: var(--space-2, 8px); cursor: pointer; }
+.bridge-adapter > span { display: grid; gap: var(--space-1, 4px); min-width: 0; overflow-wrap: anywhere; }
+.bridge-adapter input { flex: 0 0 auto; margin-block-start: var(--space-1, 4px); accent-color: var(--accent); }
+.bridge-adapter:has(input:disabled) { opacity: .55; cursor: default; }

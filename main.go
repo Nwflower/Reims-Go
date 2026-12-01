@@ -9,6 +9,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/app"
 	"github.com/Nwflower/reims-go/internal/cli"
 	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/networkbridge"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -30,6 +31,9 @@ var noticeText string
 
 func main() {
 	args := os.Args[1:]
+	if networkbridge.HandleHelper(args) {
+		return
+	}
 	if cli.IsCommand(args) {
 		attachConsole()
 		os.Exit(cli.Main(args))

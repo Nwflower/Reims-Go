@@ -1,5 +1,8 @@
 import { Check, ChevronRight, CircleAlert, CircleCheck, CloudDownload, Copy, Disc3, HardDrive, LucideIcon, Package } from 'lucide-react'
 import React, { Suspense, lazy, useEffect, useState } from 'react'
+import { useNetworkPlan } from '../lib/useNetworkPlan'
+import { NetworkMigrationNotice } from './NetworkMigrationNotice'
+import { NpcapDependency } from './NpcapDependency'
 import '../i18n/domains/wizard.gen'
 import '../i18n/domains/settings.gen'
 import { I18nKey, locText, parseAppError, t } from '../i18n'
@@ -30,7 +33,7 @@ import {
   splitLangLabel,
   sshCommand,
 } from '../lib/format'
-import { CachedInstaller, CreateOpts, DriverSummary, HostReport, Locale, Release, Task, ValidationIssue } from '../types'
+import { CachedInstaller, CreateOpts, DriverSummary, HostReport, Locale, Release, Task, ValidationIssue, VMNetworkSettings } from '../types'
 import { findActiveOfflineTask, taskInstallerPhase } from '../lib/tasks'
 import { Button, IconButton } from '../ui/controls'
 import { NumberField, PopupSelect, RangeField, Segmented, SetGroup, SetRow, Switch } from '../ui/settings'
@@ -64,6 +67,7 @@ const STEP_OF_FIELD: Record<string, number> = {
   cpus: 2, memory: 2,
   disk_size: 3, disk_controller: 3,
   graphics: 4, gpu: 4, resolution: 4, displays: 4, ssh_port: 4,
+	 network_mode: 4, uplink_guid: 4,
 }
 const stepOfIssue = (i: ValidationIssue) => STEP_OF_FIELD[i.field] ?? REVIEW_STEP
 
@@ -88,6 +92,8 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, tasks = [], draft,
   const [driverID, setDriverID] = useState(BUILTIN_MACOS_DRIVER)
   const [driverOpts, setDriverOpts] = useState<Record<string, unknown>>({})
   const [driverCreating, setDriverCreating] = useState(false)
+  const [dependencyBusy, setDependencyBusy] = useState(false)
+  const [dependencyRefresh, setDependencyRefresh] = useState(0)
 
   useEffect(() => {
     let live = true
@@ -100,8 +106,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, tasks = [], draft,
   const [opts, setOpts] = useState<CreateOpts>(draft?.opts ?? {
     name: 'macos-tahoe',
     dir: '',
-    // Offline by default: one exact release that installs with no network
-    // (roadmap M2.3; `reims-ctl create --help`, upstream 3731afd).
+    // 安装源与网络模式独立，离线安装也可按需选择 NAT、桥接或关闭网络。
     source_mode: 'offline',
     macos: '',
     offline: true,
@@ -121,13 +126,30 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, tasks = [], draft,
     borderless: false,
     capture: false,
     audio: true,
-    network: false,
+    network: true,
+    network_mode: 'nat',
     ssh_port: 0,
     logs: true,
     guest_lang: defaultGuestLang(locale),
     start: true,
   })
   const set = (patch: Partial<CreateOpts>) => setOpts((o) => ({ ...o, ...patch }))
+	const networkMode = opts.network_mode ?? (opts.network ? 'nat' : 'off')
+	const [networkAdapters, setNetworkAdapters] = useState<VMNetworkSettings['adapters'] | null>(null)
+	const [networkError, setNetworkError] = useState('')
+  const { plan: networkPlan, planning: networkPlanning, planError: networkPlanError, migrationBlocked } = useNetworkPlan(opts.name.trim(), networkMode, opts.uplink_guid ?? '', step >= 4 && networkMode === 'bridge', dependencyRefresh)
+	useEffect(() => {
+		if (step !== 4 || networkMode !== 'bridge') return
+		let active = true
+		setNetworkError('')
+		api.ListNetworkAdapters().then((list) => {
+			if (!active) return
+			setNetworkAdapters(list ?? [])
+			const connected = (list ?? []).filter((adapter) => adapter.status === 'Up')
+			if (connected.length === 1) setOpts((current) => current.uplink_guid ? current : { ...current, uplink_guid: connected[0].guid })
+		}).catch((error) => { if (active) setNetworkError(parseAppError(error).summary) })
+		return () => { active = false }
+	}, [step, networkMode])
 
   const buildPayload = (): CreateOpts => {
     const p: CreateOpts = { ...opts, offline: opts.source_mode === 'offline' }
@@ -206,7 +228,10 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, tasks = [], draft,
     if (f) set({ [field]: f })
   }
 
-  const handleCreate = () => onSubmit(buildPayload(), { opts, step: REVIEW_STEP })
+  const handleCreate = () => {
+    if (dependencyBusy || (networkMode === 'bridge' && (networkPlanning || networkPlanError || migrationBlocked || !opts.uplink_guid))) return
+    onSubmit(buildPayload(), { opts, step: REVIEW_STEP })
+  }
   const issueSteps = new Set(reviewed ? issues.map(stepOfIssue) : [])
 
   const realGPUs = (host.gpus ?? []).filter((g) => g.kind !== 'virtual')
@@ -300,7 +325,6 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, tasks = [], draft,
                       checked={on}
                       onChange={() => set({
                         source_mode: s.mode,
-                        network: s.mode !== 'offline',
                         ...(s.mode === 'apple' ? { macos: 'tahoe' } : {}),
                         ...(s.mode === 'offline' ? { macos: releases?.[0]?.version ?? '' } : {}),
                       })}
@@ -592,14 +616,26 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, tasks = [], draft,
             <SetGroup title={tr('wizOptions')}>
               <SetRow
                 title={tr('networkTitle')}
-                desc={opts.source_mode === 'offline' ? tr('networkOfflineHint') : tr('networkDesc')}
-                control={<Switch label={tr('networkTitle')} checked={!!opts.network} onChange={(network) => set({ network })} />}
+                desc={tr('bridgeModeDesc')}
+                control={<Segmented label={tr('networkTitle')} value={networkMode} onChange={(mode) => set({ network_mode: mode, network: mode !== 'off', ssh_port: mode === 'nat' ? opts.ssh_port : 0 })} options={[{ value: 'off', label: tr('off') }, { value: 'nat', label: tr('networkNAT') }, { value: 'bridge', label: tr('networkBridge') }]} />}
               />
+				{networkMode === 'bridge' && <SetRow title={tr('bridgeUplink')} desc={tr('bridgeUplinkHint')} block={<div className="bridge-adapters" role="radiogroup" aria-label={tr('bridgeUplink')}>
+					{networkError && <div className="notice notice-error" role="alert">{networkError}</div>}
+					{networkAdapters === null && !networkError && <span className="muted">{tr('bridgeLoading')}</span>}
+					{networkAdapters?.map((adapter) => <label key={adapter.guid} className="bridge-adapter"><input type="radio" name="create-bridge-uplink" checked={opts.uplink_guid === adapter.guid} disabled={adapter.status !== 'Up'} onChange={() => set({ uplink_guid: adapter.guid })} /><span><strong>{adapter.name}</strong><span className="srow-desc">{adapter.description}</span><span className="srow-desc">{tr(adapter.status === 'Up' ? 'bridgeConnected' : 'bridgeDisconnected')} · {adapter.speed}</span></span></label>)}
+					{networkAdapters?.length === 0 && <span className="muted">{tr('bridgeNoAdapters')}</span>}
+				</div>} />}
+              {networkMode === 'bridge' && <>
+                <NpcapDependency plan={networkPlan} locale={locale} disabled={checking || driverCreating} onBusy={setDependencyBusy} onInstalled={() => setDependencyRefresh((value) => value + 1)} />
+                <NetworkMigrationNotice plan={networkPlan} locale={locale} />
+                {networkPlanning && <div className="srow-desc" role="status">{tr('bridgePlanPending')}</div>}
+                {networkPlanError && <div className="notice notice-error" role="alert">{networkPlanError}</div>}
+              </>}
               <SetRow
                 title={tr('sshForward')}
                 desc={(opts.ssh_port ?? 0) > 0 ? <code className="inline-code">{sshCommand(opts.ssh_port ?? 0)}</code> : tr('sshOffDesc')}
-                disabled={!opts.network}
-                reason={tr('sshNeedsNetwork')}
+                disabled={networkMode !== 'nat'}
+                reason={tr(networkMode === 'bridge' ? 'sshNeedsNAT' : 'sshNeedsNetwork')}
                 control={
                   <div className="hstack">
                     {(opts.ssh_port ?? 0) > 0 && (
@@ -647,6 +683,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, tasks = [], draft,
             locale={locale}
             host={host}
             opts={opts}
+			 networkUplink={networkAdapters?.find((adapter) => adapter.guid === opts.uplink_guid)?.name}
             issues={issues}
             checking={checking}
             command={cmdPreview}
@@ -688,11 +725,11 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, tasks = [], draft,
             {tr('createNow')}
           </Button>
         ) : step < REVIEW_STEP ? (
-          <Button variant="primary" onClick={() => setStep(step + 1)}>{tr('next')}</Button>
+          <Button variant="primary" disabled={dependencyBusy || (step === 4 && networkMode === 'bridge' && (networkPlanning || !!networkPlanError || migrationBlocked || !opts.uplink_guid))} onClick={() => setStep(step + 1)}>{tr('next')}</Button>
         ) : (
           <Button
             variant="primary"
-            disabled={checking || !!err || issues.length > 0 || !cmdPreview}
+            disabled={dependencyBusy || checking || !!err || issues.length > 0 || !cmdPreview || (networkMode === 'bridge' && (networkPlanning || !!networkPlanError || migrationBlocked || !opts.uplink_guid))}
             title={tr('createStartedHint')}
             onClick={handleCreate}
           >
@@ -705,6 +742,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, tasks = [], draft,
 }
 
 interface ReviewProps {
+	 networkUplink?: string
   locale: Locale
   host: HostReport
   opts: CreateOpts
@@ -723,7 +761,7 @@ type Row = { label: string; value: string; mono?: boolean }
 const fileName = (p?: string) => (p ?? '').split(/[\\/]/).pop() || (p ?? '')
 
 /** Step ⑤: what will be created, grouped by the step that set it, with the CLI equivalent folded away. */
-const Review: React.FC<ReviewProps> = ({ locale, host, opts, issues, checking, command, onEdit, onName, onDir, onPickDir, onStartAfter }) => {
+const Review: React.FC<ReviewProps> = ({ locale, host, opts, issues, checking, command, onEdit, onName, onDir, onPickDir, onStartAfter, networkUplink }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const [copied, setCopied] = useState(false)
   const onOff = (b?: boolean) => tr(b ? 'summaryOn' : 'off')
@@ -777,7 +815,7 @@ const Review: React.FC<ReviewProps> = ({ locale, host, opts, issues, checking, c
       rows: [
         ...graphicsRows,
         { label: tr('fieldAudio'), value: onOff(opts.audio) },
-        { label: tr('fieldNetwork'), value: onOff(opts.network) },
+        { label: tr('fieldNetwork'), value: opts.network_mode === 'bridge' ? `${tr('networkBridge')} · ${networkUplink ?? tr('bridgeUplink')}` : tr((opts.network_mode ?? (opts.network ? 'nat' : 'off')) === 'off' ? 'off' : 'networkNAT') },
         { label: tr('captureInput'), value: onOff(opts.capture) },
         { label: tr('summarySSH'), value: opts.ssh_port ? tr('summarySSHPort', { n: opts.ssh_port }) : tr('off') },
         { label: tr('summaryLogs'), value: onOff(opts.logs) },
@@ -865,6 +903,7 @@ const Review: React.FC<ReviewProps> = ({ locale, host, opts, issues, checking, c
         <summary><ChevronRight size={14} />{tr('commandToggle')}</summary>
         <div className="review-cmd-body">
           <span className="hint">{tr('commandToggleHint')}</span>
+          {opts.network_mode === 'bridge' && <span className="hint">{tr('bridgeCreateCommandHint')}</span>}
           <div className="review-cmd-box">
             <div className="code">{command || '…'}</div>
             <IconButton

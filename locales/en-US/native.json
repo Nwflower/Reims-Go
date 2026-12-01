@@ -1,4 +1,6 @@
 {
+	"validate.invalid_network_mode": "Choose Off, NAT or Bridged networking",
+	"validate.bridge_uplink_required": "Choose an uplink adapter for bridged networking",
   "doctor.title": "Reims-Go Host Environment Check",
   "doctor.os": "Operating System",
   "doctor.cpu": "CPU & Core Topology",

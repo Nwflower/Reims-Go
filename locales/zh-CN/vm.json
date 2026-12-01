@@ -1,4 +1,8 @@
 {
+  "bridgeCreateCommandHint": "此命令创建基础配置；桥接由管理器随后应用，单独运行命令不会配置宿主出口",
+  "netBridge": "桥接网络",
+  "netCustom": "自定义网络",
+  "specNetBridgeTip": "通过 Windows 原生网桥接入局域网，地址由局域网分配",
   "showWindow": "显示窗口",
   "enterFullscreen": "进入全屏",
   "exitFullscreen": "退出全屏",

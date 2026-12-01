@@ -249,7 +249,7 @@ func (a *App) FinishInstall(name string) error {
 	setOpts := reims.SetOpts{Name: name}
 	needSet := false
 	upgradedNVMe := false
-	if !d.Network {
+	if !d.Network && d.NetworkMode != "bridge" && d.NetworkMode != "custom" {
 		on := true
 		setOpts.Network = &on
 		needSet = true
@@ -278,7 +278,7 @@ func (a *App) FinishInstall(name string) error {
 		if d.HasInstaller {
 			diffs = append(diffs, PendingChange{Field: "installer", From: "attached", To: "ejected"})
 		}
-		if !d.Network {
+		if setOpts.Network != nil {
 			diffs = append(diffs, PendingChange{Field: "network", From: "off", To: "on"})
 		}
 		if upgradedNVMe {

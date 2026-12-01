@@ -17,7 +17,7 @@ import {
 import type {
   ActiveThemePayload, AppState, CachedInstaller, DataRootChoice, DriverSummary,
   LogEntry, MarketBrowseResult, PluginInfo, PluginUIContributions, RemoteRuntime,
-  RuntimeKindSpec, ScanReport, Task, VMAffinityStatus, VMAffinityUpdate,
+  RuntimeKindSpec, ScanReport, Task, VMAffinityStatus, VMAffinityUpdate, VMNetworkSettings, VMNetworkPlan,
 } from './types'
 
 type AnyFn = (...args: never[]) => unknown
@@ -145,6 +145,13 @@ function eventsEmit(eventName: string, ...args: unknown[]): void {
 
 export const api = {
   ...boundGo,
+  GetVMNetworkSettings: boundGo.GetVMNetworkSettings as (name: string) => Promise<VMNetworkSettings>,
+  GetVMNetworkPlan: boundGo.GetVMNetworkPlan as (name: string, mode: string, uplink: string) => Promise<VMNetworkPlan>,
+  GetVMNetworkPlanForBackend: boundGo.GetVMNetworkPlanForBackend as (name: string, mode: string, uplink: string, backend: string) => Promise<VMNetworkPlan>,
+	ListNetworkAdapters: boundGo.ListNetworkAdapters as () => Promise<VMNetworkSettings['adapters']>,
+  ApplyVMNetwork: boundGo.ApplyVMNetwork as (name: string, mode: string, uplink: string) => Promise<VMNetworkSettings>,
+  ApplyVMNetworkBackend: boundGo.ApplyVMNetworkBackend as (name: string, mode: string, uplink: string, backend: string) => Promise<VMNetworkSettings>,
+  InstallNpcap: boundGo.InstallNpcap as () => Promise<void>,
   GetState: boundGo.GetState as () => Promise<AppState>,
   GetTasks: boundGo.GetTasks as () => Promise<Task[]>,
   GetVMAffinity: boundGo.GetVMAffinity as (name: string) => Promise<VMAffinityStatus>,

@@ -31,6 +31,7 @@ import { Modal } from '../ui/dialog'
 import { NumberField, OptionCards, PopupSelect, RangeField, ScreenArt, Segmented, SetGroup, SetRow, SetValue, Switch } from '../ui/settings'
 import { api } from '../wails'
 import { formatAffinitySummary } from './AffinityDialog'
+import { VMNetworkSettings } from './VMNetworkSettings'
 
 const SchemaForm = lazy(() => import('./SchemaForm').then((m) => ({ default: m.SchemaForm })))
 
@@ -864,19 +865,14 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, stats, host, op
           <SetValue title={tr('driveShareTitle')} value={tr('driveShareNoDrives')} />
         )}
       </SetGroup>
-      <SetGroup title={tr('catNetwork')}>
-        <SetRow
-          {...rowProps('network')}
-          title={tr('networkTitle')}
-          desc={tr('networkDesc')}
-          control={<Switch label={tr('enableNetwork')} checked={!!form.network} onChange={(network) => set({ network })} />}
-        />
+      <VMNetworkSettings name={detail.name} locale={locale} running={running} disabled={busy} stagedDirty={changed.length > 0} onBusy={setBusy} onSaved={onSaved} />
+      <SetGroup>
         <SetRow
           {...rowProps('ssh_port')}
           title={tr('sshForward')}
           desc={sshOn ? <code className="inline-code">{sshCommand(form.ssh_port ?? 0)}</code> : tr('sshOffDesc')}
           disabled={!form.network}
-          reason={tr('sshNeedsNetwork')}
+          reason={tr(detail.network_mode === 'bridge' ? 'sshNeedsNAT' : 'sshNeedsNetwork')}
           control={
             <div className="hstack">
               {sshOn && (

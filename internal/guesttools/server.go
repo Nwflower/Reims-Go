@@ -78,6 +78,8 @@ type VMConfig struct {
 	DriveSharingEnabled bool              `json:"drive_sharing_enabled"`
 	SharedDrives        []string          `json:"shared_drives,omitempty"`
 	DriveVolumes        map[string]string `json:"drive_volumes,omitempty"`
+	ManagementOutPort   int               `json:"management_out_port,omitempty"`
+	ManagementInPort    int               `json:"management_in_port,omitempty"`
 	// DriveRoots is a runtime-only test/platform override keyed by NormalizeDriveLetter.
 	// Persisted configuration stores drive letters only, never arbitrary host roots.
 	DriveRoots map[string]string `json:"-"`
@@ -198,6 +200,7 @@ type registeredVM struct {
 // (reachable from QEMU SLIRP guests as http://10.0.2.2:<port>).
 type Server struct {
 	mu               sync.RWMutex
+	management       map[string]*managementRelay
 	clip             Clipboard
 	vms              map[string]*registeredVM // keyed by VM name
 	davHandlers      map[string]*webdav.Handler
@@ -373,7 +376,12 @@ func (s *Server) Close(ctx context.Context) error {
 	s.listener = nil
 	s.port = 0
 	s.watchCancel = nil
+	relays := s.management
+	s.management = nil
 	s.mu.Unlock()
+	for _, relay := range relays {
+		relay.close()
+	}
 	if cancel != nil {
 		cancel()
 	}
@@ -420,6 +428,8 @@ func (s *Server) RegisterVM(cfg VMConfig) {
 // requests retain only their own snapshot and fail authentication on retry.
 func (s *Server) UnregisterVM(vmName string) {
 	s.mu.Lock()
+	relay := s.management[vmName]
+	delete(s.management, vmName)
 	delete(s.vms, vmName)
 	delete(s.davHandlers, vmName)
 	delete(s.davRoots, vmName)
@@ -430,6 +440,9 @@ func (s *Server) UnregisterVM(vmName string) {
 		}
 	}
 	s.mu.Unlock()
+	if relay != nil {
+		relay.close()
+	}
 }
 
 // SetHostTextHandler registers a callback invoked when a host-side window hook

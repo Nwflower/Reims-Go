@@ -59,6 +59,12 @@ test('Static Guard (CRITICAL-1): lazy i18n domain keys are always backed by doma
   const lazyEntryBasenames = new Set([
     'CreateWizard.tsx',
     'SettingsModal.tsx',
+    // 网络设置仅随延迟加载的 SettingsModal 进入，使用同一语言域。
+    'VMNetworkSettings.tsx',
+    // 仅由新建向导和网络设置两个延迟入口使用。
+    'NetworkMigrationNotice.tsx',
+    'NetworkBackendChoice.tsx',
+    'NpcapDependency.tsx',
     'AffinityDialog.tsx',
     'Setup.tsx',
     'RuntimeOnline.tsx',

@@ -65,6 +65,8 @@ export type AppState = Omit<Model<app.AppState>, 'config' | 'host' | 'optimizati
 export type AppUpdateInfo = version.UpdateInfo
 export type VMDetail = reims.VMDetail
 export type VMStats = app.VMStats
+export type VMNetworkSettings = Model<app.VMNetworkSettings>
+export type VMNetworkPlan = Model<app.VMNetworkPlan>
 export type DriveShareSettings = Model<app.DriveShareSettings>
 export type VMAffinityMode = 'auto' | 'all' | 'pcores' | 'non_lpe' | 'custom'
 export type VMAffinityUpdate = {
@@ -86,6 +88,8 @@ export type StorageBreakdown = Model<app.StorageBreakdown>
 export type SetOpts = reims.SetOpts
 
 export type CreateOpts = Model<reims.CreateOpts> & {
+	 network_mode?: 'off' | 'nat' | 'bridge'
+	 uplink_guid?: string
   source_mode?: 'offline' | 'apple' | 'installer' | 'disk'
   disk_mode?: 'copy' | 'in-place'
   disk_controller?: 'nvme' | 'ahci' | 'virtio'

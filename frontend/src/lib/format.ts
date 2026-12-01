@@ -10,6 +10,10 @@ function currentDocLocale(): string {
 // Human-readable values for the main view (docs/design-guidelines.md §7.1).
 // Raw values stay available under "Technical details".
 
+export function formatNameList(locale: Locale, names: string[]): string {
+  return new Intl.ListFormat(locale === 'auto' ? currentDocLocale() : locale, { style: 'long', type: 'conjunction' }).format(names)
+}
+
 const MEMORY_CHOICES = [4, 6, 8, 12, 16, 24, 32, 48, 64]
 
 /**

@@ -20,6 +20,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/installguide"
+	"github.com/Nwflower/reims-go/internal/packetbridge"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	"github.com/Nwflower/reims-go/internal/qmp"
@@ -65,6 +66,9 @@ type rebootWatcherEntry struct {
 }
 
 type App struct {
+	packetMu       sync.Mutex
+	packetBridges  map[string]*packetbridge.Bridge
+	networkMu      sync.Mutex
 	ctx            context.Context
 	mu             sync.Mutex
 	cfg            *config.Config
@@ -152,6 +156,7 @@ func (a *App) startup(ctx context.Context) {
 		go a.registerExistingGuestTools(pollCtx)
 	}
 	go a.finishAppUpdate()
+	go a.registerExistingPacketBridges(pollCtx)
 	a.startUIHealthWatchdog(pollCtx)
 	go a.pollVMs(pollCtx)
 	a.afterStartup()
@@ -185,6 +190,7 @@ func (a *App) beforeClose(ctx context.Context) bool {
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	a.closePacketBridges()
 	if a.stopPoll != nil {
 		a.stopPoll()
 	}
@@ -220,7 +226,7 @@ func (a *App) shutdown(ctx context.Context) {
 // stopping and every pollSteady otherwise; each tick runs one `reims-ctl list`.
 // Start, stop and delete call wakePoll so their result shows up at once.
 const (
-	pollBusy   = 2 * time.Second
+	pollBusy = 2 * time.Second
 	// Exits are caught at once by watchExits and GUI actions call wakePoll, so
 	// the steady tick only has to notice VMs started or removed elsewhere (CLI).
 	pollSteady = 10 * time.Second
@@ -361,6 +367,7 @@ func (a *App) pollVMs(ctx context.Context) {
 			guidesChanged = guideMgr.CancelStopped(runningPIDs)
 		}
 		for name := range removedVMs {
+			a.stopPacketBridge(name)
 			a.mu.Lock()
 			delete(a.transitions, name)
 			delete(a.pendingChanges, name)
@@ -1063,9 +1070,25 @@ func (a *App) ValidateSet(opts reims.SetOpts) ([]reims.ValidationIssue, error) {
 }
 
 func (a *App) ApplyVMSettings(opts reims.SetOpts) error {
+	a.networkMu.Lock()
+	defer a.networkMu.Unlock()
+	if err := a.requireNetworkMigrationComplete(); err != nil {
+		return err
+	}
 	cur, err := a.GetVMDetail(opts.Name)
 	if err != nil {
 		return err
+	}
+	if cur.NetworkMode == "bridge" {
+		if opts.Network != nil {
+			return fmt.Errorf("桥接网络需要通过网络模式切换")
+		}
+		if opts.ExtraArgs != nil {
+			mode, tap := reims.NetworkMode(false, *opts.ExtraArgs)
+			if mode != "bridge" || tap != cur.BridgeTap || reims.PacketBridgePort(*opts.ExtraArgs) != reims.PacketBridgePort(cur.ExtraArgs) {
+				return fmt.Errorf("主网络参数由桥接设置管理，通过网络模式切换后再编辑")
+			}
+		}
 	}
 	a.mu.Lock()
 	root := a.cfg.DataRoot
@@ -1311,12 +1334,15 @@ func (a *App) watchWin10ColdReboot(name, qmpAddr string) {
 // produce duplicate QEMU device IDs on upgrade.
 func stripLegacyManagedExtraArgs(extraArgs string) string {
 	s := reims.StripGuestToolsArgs(extraArgs)
+	s = reims.StripGuestToolsNetworkArgs(s)
 	s = reims.StripOfflineHelperArgs(s)
 	s = qmp.StripLegacyWin10RebootArgs(s)
 	return strings.TrimSpace(s)
 }
 
 func (a *App) StartVM(name string) error {
+	a.networkMu.Lock()
+	defer a.networkMu.Unlock()
 	prep, err := a.prep(name)
 	if err != nil {
 		return err
@@ -1332,6 +1358,13 @@ func (a *App) StartVM(name string) error {
 		return err
 	}
 	curDetail, _ := c.Show(context.Background(), name)
+	if err := a.prepareVMNetwork(c, curDetail); err != nil {
+		return err
+	}
+	curDetail, err = c.Show(a.baseCtx(), name)
+	if err != nil {
+		return err
+	}
 	if err := prep.CheckMemory(curDetail.Memory, rep); err != nil {
 		a.emitLog(name, "Start refused: "+err.Error())
 		return err
@@ -1552,6 +1585,22 @@ func (a *App) EjectInstaller(name string) error {
 func (a *App) DeleteVM(name string, keepFiles bool) error {
 	c, err := a.client()
 	if err != nil {
+		return err
+	}
+	if detail, showErr := c.Show(a.baseCtx(), name); showErr == nil {
+		record, recordErr := readNetworkRecord(detail.Directory)
+		if recordErr != nil {
+			return recordErr
+		}
+		if detail.NetworkMode == "bridge" || record.HostActive || record.Pending {
+			if _, err := a.ApplyVMNetwork(name, "off", ""); err != nil {
+				return err
+			}
+		}
+	}
+	a.networkMu.Lock()
+	defer a.networkMu.Unlock()
+	if err := a.requireNetworkMigrationComplete(); err != nil {
 		return err
 	}
 	a.cancelRebootWatcher(name)

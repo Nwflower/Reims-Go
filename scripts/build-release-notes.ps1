@@ -290,6 +290,8 @@ $downloadLines = @(
     "- ``reims-go-$Tag-windows-amd64.exe``：单文件，免安装。双击打开界面，带子命令即在终端运行（如 ``reims-go vm list``）；"
     "- ``reims-go-$Tag-windows-amd64.zip``：较小的下载，解压后得到相同的 EXE。"
     '- `SHA256SUMS.txt` 包含 EXE 和 ZIP 的 SHA256。'
+    ''
+    '首次安装与使用说明见官网的 [快速开始](https://reims.dev/docs/quick-start)。'
 )
 if (-not [string]::IsNullOrWhiteSpace($StableRuntimeTag)) {
     $rtLabel = if (-not [string]::IsNullOrWhiteSpace($StableRuntimeTitle)) { $StableRuntimeTitle } else { $StableRuntimeTag }

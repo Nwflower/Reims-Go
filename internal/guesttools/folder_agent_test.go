@@ -43,8 +43,8 @@ func TestGuestAgentFolderMounts(t *testing.T) {
 		"/Volumes/REIMSTOOLS/Disable-Host-DNS.command", "$PWD/media/Disable-Host-DNS.command",
 	)
 	uninstall = dnsPaths.Replace(uninstall)
-	if CurrentAgentVersion != HostDNSAgentVersion {
-		t.Fatalf("CurrentAgentVersion = %d, want Host DNS version %d", CurrentAgentVersion, HostDNSAgentVersion)
+	if CurrentAgentVersion != WindowDropAgentVersion {
+		t.Fatalf("CurrentAgentVersion = %d, want window drop version %d", CurrentAgentVersion, WindowDropAgentVersion)
 	}
 	versionMarker := `"agent_version\":` + strconv.Itoa(CurrentAgentVersion) + `,`
 	if !strings.Contains(agent, versionMarker) || !strings.Contains(install, "Reims Guest Tools installed") {

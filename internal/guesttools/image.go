@@ -25,6 +25,12 @@ const (
 //go:embed file_sync.sh
 var guestFileSync string
 
+//go:embed drop_resolve.js
+var guestDropResolveJS string
+
+//go:embed drop_agent.sh
+var guestDropAgent string
+
 //go:embed dns-proxy.pl
 var guestDNSProxy []byte
 
@@ -44,6 +50,7 @@ func BuildToolsDiskImage(outPath string, cfg VMConfig) error {
 	confBytes := []byte(fmt.Sprintf("REIMS_HOST_URL='http://10.0.2.2:%d'\nREIMS_HOST_PORT='%d'\nREIMS_TOKEN=%s\nREIMS_VM=%s\n",
 		cfg.Port, cfg.Port, shellSingleQuote(cfg.Token), shellSingleQuote(cfg.VMName)))
 	agentBytes := GuestAgentScript()
+	dropResolveJS := strings.ReplaceAll(guestDropResolveJS, "\r\n", "\n")
 	installBytes := GuestInstallScript()
 	uninstallBytes := GuestUninstallScript()
 	pmsetBytes := GuestPmsetScript()
@@ -54,6 +61,12 @@ func BuildToolsDiskImage(outPath string, cfg VMConfig) error {
 			Mode: 0o100600,
 			Size: int64(len(confBytes)),
 			Open: func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(confBytes)), nil },
+		},
+		{
+			Name: "drop-resolve.js",
+			Mode: 0o100755,
+			Size: int64(len(dropResolveJS)),
+			Open: func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(dropResolveJS)), nil },
 		},
 		{
 			Name: "guest-tools.sh",
@@ -131,6 +144,8 @@ APP_DIR="$HOME/Library/Application Support/ReimsGuestTools"
 CONF="$APP_DIR/config"
 SHARE_SYNC="$HOME/ReimsShare"
 SHARE_MOUNT="$HOME/ReimsShareMount"
+DROP_MOUNT="$HOME/Library/Caches/ReimsDropMount"
+DROP_CACHE="$HOME/Library/Caches/ReimsDropCache"
 DRIVE_MOUNT_ROOT="$HOME/ReimsWindowsDrives"
 FOLDER_MOUNT_ROOT="$HOME/ReimsSharedFolders"
 FOLDER_MODE_DIR="$APP_DIR/folder_modes"
@@ -138,11 +153,13 @@ FOLDER_DESKTOP_LINK="$HOME/Desktop/ReimsSharedFolders"
 DESKTOP_LINK="$HOME/Desktop/ReimsShare"
 TMP_DIR="$APP_DIR/tmp"
 INJECT_LOCK="$TMP_DIR/injecting"
-mkdir -p "$APP_DIR" "$SHARE_SYNC" "$SHARE_MOUNT" "$DRIVE_MOUNT_ROOT" "$TMP_DIR"
-rm -f "$INJECT_LOCK" 2>/dev/null || true
+DROP_INJECT_LOCK="$TMP_DIR/drop-injecting"
+mkdir -p "$APP_DIR" "$SHARE_SYNC" "$SHARE_MOUNT" "$DRIVE_MOUNT_ROOT" "$TMP_DIR" "$DROP_MOUNT"
+rm -f "$INJECT_LOCK" "${DROP_INJECT_LOCK:-}" 2>/dev/null || true
 
 CAFFEINATE_PID=""
 TEXT_INPUT_PID=""
+DROP_EVENTS_PID=""
 keymap_active="false"
 keymap_applied="false"
 ` + guestKeymapCarrier + guestTimezoneAgent + guestTimezoneConfig + `
@@ -155,10 +172,13 @@ cleanup() {
     if [ -n "$CAFFEINATE_PID" ]; then
         kill "$CAFFEINATE_PID" 2>/dev/null || true
     fi
+    if [ -n "${DROP_EVENTS_PID:-}" ]; then
+        kill "$DROP_EVENTS_PID" 2>/dev/null || true
+    fi
     if [ -n "$TEXT_INPUT_PID" ]; then
         kill "$TEXT_INPUT_PID" 2>/dev/null || true
     fi
-    rm -f "$INJECT_LOCK" 2>/dev/null || true
+    rm -f "$INJECT_LOCK" "${DROP_INJECT_LOCK:-}" 2>/dev/null || true
 }
 trap cleanup EXIT
 trap 'exit 0' INT TERM
@@ -225,7 +245,8 @@ ensure_webdav_mount() {
     host_addr=${host_addr%/}
     dav_url="http://reims:${REIMS_TOKEN}@${host_addr}/dav/$(urlencode "$REIMS_VM")/"
     mkdir -p "$SHARE_MOUNT"
-    if mount_webdav -v "ReimsShare" "$dav_url" "$SHARE_MOUNT" >/dev/null 2>&1 || \
+    if mount_authenticated_webdav -v "ReimsShare" "${REIMS_HOST_URL%/}/dav/$(urlencode "$REIMS_VM")/" "$SHARE_MOUNT" >/dev/null 2>&1 || \
+       mount_webdav -v "ReimsShare" "$dav_url" "$SHARE_MOUNT" >/dev/null 2>&1 || \
        mount_webdav "$dav_url" "$SHARE_MOUNT" >/dev/null 2>&1; then
         mount_mode="webdav"
         update_desktop_link "$SHARE_MOUNT"
@@ -262,6 +283,22 @@ mount_authenticated_webdav() (
         exec mount_webdav -a 3 -S "$@"
     } 3<"$auth_file" 4>"$auth_file"
 )
+
+ensure_drop_webdav_mount() {
+    [ -n "$REIMS_HOST_URL" ] && [ -n "$REIMS_TOKEN" ] && [ -n "$REIMS_VM" ] || return 0
+    if is_reims_dav_mounted "$DROP_MOUNT" "/dav-drop/$(urlencode "$REIMS_VM")/"; then
+        mount 2>/dev/null | awk -v mp="$DROP_MOUNT" '
+            index($0, " on " mp " (") && /[(,] *nobrowse *[,)]/ { found=1 }
+            END { exit !found }' || return 0
+        unmount_shared_folder "$DROP_MOUNT" >/dev/null 2>&1 || return 0
+    fi
+    if [ -L "$DROP_MOUNT" ] || is_drive_mounted "$DROP_MOUNT" || ! command -v mount_webdav >/dev/null 2>&1; then
+        return 0
+    fi
+    mkdir -p "$DROP_MOUNT" 2>/dev/null || return 0
+    drop_dav_url="${REIMS_HOST_URL%/}/dav-drop/$(urlencode "$REIMS_VM")/"
+    mount_authenticated_webdav -o rdonly -v "ReimsDrop" "$drop_dav_url" "$DROP_MOUNT" >/dev/null 2>&1 || true
+}
 
 mount_drive_readonly() (
     drive="$1"
@@ -572,7 +609,7 @@ TAB=$(printf '\t')
 
 sync_clipboard() {
     [ -n "$REIMS_HOST_URL" ] && [ -n "$REIMS_TOKEN" ] || return 0
-    if [ -f "$INJECT_LOCK" ]; then
+    if [ -f "$INJECT_LOCK" ] || { [ -n "${DROP_INJECT_LOCK:-}" ] && [ -f "$DROP_INJECT_LOCK" ]; }; then
         sleep 1
         return 0
     fi
@@ -668,7 +705,7 @@ sync_clipboard() {
     esac
 }
 
-` + guestFileSync + `
+` + strings.ReplaceAll(guestFileSync+guestDropAgent, "\r\n", "\n") + `
 
 text_input_loop() {
     hdr="$TMP_DIR/txt_hdr"
@@ -710,11 +747,14 @@ text_input_loop() {
 
 text_input_loop &
 TEXT_INPUT_PID=$!
+drop_events_loop &
+DROP_EVENTS_PID=$!
 
 while :; do
     if [ $((tick % 5)) -eq 0 ]; then
         load_conf
         ensure_webdav_mount
+        ensure_drop_webdav_mount
         apply_host_config
         report_status
     fi
@@ -774,6 +814,10 @@ fi
 mkdir -p "$APP_DIR" "$HOME/Library/LaunchAgents" "$SHARE_SYNC" "$SHARE_MOUNT"
 cp "$SRC/config" "$APP_DIR/config"
 cp "$SRC/guest-tools.sh" "$APP_DIR/guest-tools.sh"
+if [ -f "$SRC/drop-resolve.js" ]; then
+    cp "$SRC/drop-resolve.js" "$APP_DIR/drop-resolve.js"
+    chmod 755 "$APP_DIR/drop-resolve.js"
+fi
 chmod 600 "$APP_DIR/config"
 chmod 755 "$APP_DIR/guest-tools.sh"
 [ -e "$HOME/Desktop/ReimsShare" ] || ln -s "$SHARE_SYNC" "$HOME/Desktop/ReimsShare" 2>/dev/null || true
@@ -856,6 +900,8 @@ APP_DIR="$HOME/Library/Application Support/ReimsGuestTools"
 CONF="$APP_DIR/config"
 PLIST="$HOME/Library/LaunchAgents/com.reimsgo.guest-tools.plist"
 SHARE_MOUNT="$HOME/ReimsShareMount"
+DROP_MOUNT="$HOME/Library/Caches/ReimsDropMount"
+DROP_CACHE="$HOME/Library/Caches/ReimsDropCache"
 DRIVE_MOUNT_ROOT="$HOME/ReimsWindowsDrives"
 FOLDER_MOUNT_ROOT="$HOME/ReimsSharedFolders"
 FOLDER_MODE_DIR="$APP_DIR/folder_modes"
@@ -887,6 +933,8 @@ if owns_folder_link; then
 fi
 rm -f "$PLIST"
 rm -rf "$APP_DIR"
+rm -rf "$DROP_CACHE"
+rmdir "$DROP_MOUNT" 2>/dev/null || true
 ` + guestTimezoneUninstall + `
 echo "Reims Guest Tools uninstalled. Your ~/ReimsShare files were kept."
 `)
@@ -910,6 +958,9 @@ unmount_reims_shares() (
     vm_route="/dav/$(urlencode "${REIMS_VM:-}")"
     if is_reims_dav_mounted "$SHARE_MOUNT" "$vm_route/"; then
         unmount_shared_folder "$SHARE_MOUNT" || unmount_failed=1
+    fi
+    if [ -n "${DROP_MOUNT:-}" ] && is_reims_dav_mounted "$DROP_MOUNT" "/dav-drop/$(urlencode "${REIMS_VM:-}")/"; then
+        unmount_shared_folder "$DROP_MOUNT" || unmount_failed=1
     fi
     for mount_point in "$DRIVE_MOUNT_ROOT"/*; do
         [ -d "$mount_point" ] && [ ! -L "$mount_point" ] || continue

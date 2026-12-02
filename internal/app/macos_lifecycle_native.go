@@ -288,6 +288,9 @@ func (a *App) startVMLegacy(name string) error {
 				c.Env = append(c.Env, env...)
 			}
 		}
+		if prep.Runtime.Manifest.HasCapability("window-file-drop") {
+			c.Env = append(c.Env, a.dropBridgeEnv(name, curDetail.Directory, a.vmDeleteEpoch(name))...)
+		}
 		prep.Prepare(context.Background(), name, rep, &curDetail)
 		if rep.NeedsColdRebootWorkaround {
 			sockPath := qmp.RebootSocketPath(curDetail.Directory, tmpDir, name)

@@ -17,7 +17,8 @@ const SharedFolderAgentVersion = 9
 const KeymapAgentVersion = 10
 const TimezoneAgentVersion = 11
 const HostDNSAgentVersion = 12
-const CurrentAgentVersion = HostDNSAgentVersion
+const WindowDropAgentVersion = 13
+const CurrentAgentVersion = WindowDropAgentVersion
 
 type SharedFolderConfig struct {
 	ID         string `json:"id"`

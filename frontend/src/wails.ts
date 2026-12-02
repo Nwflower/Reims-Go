@@ -179,6 +179,8 @@ export interface MarketInstallProgress {
 }
 
 export const events = {
+  onHostDrop: (cb: (payload: { vm: string; drop_id: string; delivered: string[]; skipped?: string[]; mode: string }) => void) => eventsOn('reims:host-drop', cb),
+  onHostDropAck: (cb: (payload: { vm: string; drop_id: string; status: string; target_kind?: string; target_label?: string; placed_names?: string[]; error?: string }) => void) => eventsOn('reims:host-drop-ack', cb),
   onTask: (cb: (task: Task) => void) => eventsOn('reims:task', cb),
   onStateChanged: (cb: () => void) => eventsOn('reims:state-changed', cb),
   onLog: (cb: (entry: LogEntry) => void) => eventsOn('reims:log', cb),

@@ -193,6 +193,7 @@ export const App: React.FC = () => {
   logsOpenRef.current = logsOpen
   const [taskMap, setTaskMap] = useState<Record<string, Task>>({})
   const onTaskRef = useRef<(task: Task) => void>(() => {})
+  const onHostDropAckRef = useRef<(ack: { status: string; error?: string }) => void>(() => {})
   const notifiedTasks = useRef(new Map<string, number>())
   const [setupStage, setSetupStage] = useState<'folder' | 'runtime' | null>(null)
 
@@ -340,6 +341,15 @@ export const App: React.FC = () => {
 
   useEffect(() => () => { disposeActiveThemeAndLocaleFonts() }, [])
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
+  const pushToast = toasts.push
+  useEffect(() => events.onHostDrop(({ delivered, mode }) => {
+    if (mode !== 'l1_share' || delivered.length === 0) return
+    const title = delivered.length === 1
+      ? t(locale, 'toastFileDelivered', { name: delivered[0] })
+      : t(locale, 'toastFilesDelivered', { n: delivered.length })
+    pushToast({ kind: 'ok', title })
+  }), [locale, pushToast])
+  useEffect(() => events.onHostDropAck((ack) => onHostDropAckRef.current(ack)), [])
   const effectiveState = selectedVM ? (state?.transitions[vmRefKey(selectedVM)] ?? selectedVM.state) : ''
   const pending = selectedVM ? (state?.pending_changes[vmRefKey(selectedVM)] ?? []) : []
   const hostReady = !!state && state.host.whpx === 'ready' && !!state.active_runtime
@@ -603,6 +613,9 @@ export const App: React.FC = () => {
       copyDetailsLabel: tr('errCopyDetails'),
       action: { label: tr('viewLogs'), onClick: () => openLogs('app') },
     })
+  }
+  onHostDropAckRef.current = (ack) => {
+    if (ack.status === 'failed') fail(tr('failDrop'), ack.error || '')
   }
 
   const activeVMBusy = (name: string): VMAction | undefined => {

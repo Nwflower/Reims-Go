@@ -1,0 +1,7 @@
+{
+  "group": "new",
+  "order": 0,
+  "authors": ["YinLiaoCo"],
+  "zh": "支持将 Windows 文件、文件夹、图片及文本或网址直接拖入 macOS 虚拟机窗口，提供宿主机零拷贝 WebDAV 映射、桌面直投、照片原生导入与跨应用隐身模拟粘贴。",
+  "en": "Support dragging Windows files, folders, images, and text or URLs directly into the macOS VM window with zero-copy host WebDAV shares, direct Desktop placement, native Photos import, and stealth cross-app paste."
+}

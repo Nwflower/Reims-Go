@@ -169,6 +169,7 @@
   "failExportDiagnostics": "导出排障日志失败",
   "failCloneVM": "派生 CoW 副本失败",
   "failType": "键入失败",
+  "failDrop": "拖放失败",
   "failDelete": "删除失败",
   "failOpenFolder": "无法打开文件夹",
   "deleteTitle": "删除「{name}」？",

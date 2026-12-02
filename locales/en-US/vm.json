@@ -169,6 +169,7 @@
   "failExportDiagnostics": "Couldn’t export diagnostics",
   "failCloneVM": "Couldn’t create CoW clone",
   "failType": "Couldn’t type into the VM",
+  "failDrop": "Couldn’t drop into the VM",
   "failDelete": "Couldn’t delete",
   "failOpenFolder": "Couldn’t open the folder",
   "deleteTitle": "Delete \"{name}\"?",

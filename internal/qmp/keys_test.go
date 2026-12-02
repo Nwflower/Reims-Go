@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestStrokesMapsUSLayout(t *testing.T) {
@@ -108,6 +111,99 @@ func TestPressComboAndCleanup(t *testing.T) {
 	if got := strings.Join(r2.events, ","); !strings.HasSuffix(got, "v up,meta_l up") {
 		t.Fatalf("keys left down: %s", got)
 	}
+}
+
+func TestClampAbsCoord(t *testing.T) {
+	for _, tc := range []struct {
+		norm float64
+		want int
+	}{
+		{-1, 0}, {0, 0}, {0.5, 16384}, {1, 32767}, {2, 32767},
+		{math.NaN(), 0}, {math.Inf(-1), 0}, {math.Inf(1), 0},
+	} {
+		if got := clampAbsCoord(tc.norm); got != tc.want {
+			t.Errorf("clampAbsCoord(%v) = %d, want %d", tc.norm, got, tc.want)
+		}
+	}
+}
+
+type clickRecorder struct {
+	batches [][]map[string]any
+	times   []time.Time
+	cancel  context.CancelFunc
+}
+
+func (r *clickRecorder) Execute(command string, args any) error {
+	if command != "input-send-event" {
+		return fmt.Errorf("unexpected command %q", command)
+	}
+	events := args.(map[string]any)["events"].([]map[string]any)
+	r.times = append(r.times, time.Now())
+	r.batches = append(r.batches, events)
+	if r.cancel != nil && len(r.batches) == 2 {
+		r.cancel()
+	}
+	return nil
+}
+
+func TestClickAndPaste(t *testing.T) {
+	want := [][]map[string]any{
+		{
+			{"type": "abs", "data": map[string]any{"axis": "x", "value": 16384}},
+			{"type": "abs", "data": map[string]any{"axis": "y", "value": 32767}},
+		},
+		{{"type": "btn", "data": map[string]any{"button": "left", "down": true}}},
+		{{"type": "btn", "data": map[string]any{"button": "left", "down": false}}},
+		{keyEvent("meta_l", true)}, {keyEvent("v", true)},
+		{keyEvent("v", false)}, {keyEvent("meta_l", false)},
+	}
+	t.Run("click then paste", func(t *testing.T) {
+		r := &clickRecorder{}
+		if err := ClickAndPaste(context.Background(), r, 0.5, 1, 0, 0, 0); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(r.batches, want) {
+			t.Fatalf("got %v, want %v", r.batches, want)
+		}
+	})
+	t.Run("alt", func(t *testing.T) {
+		r := &clickRecorder{}
+		if err := ClickAndPasteWithActivate(context.Background(), r, 0.5, 1, false, 0, 0, 0, 0, "alt"); err != nil {
+			t.Fatal(err)
+		}
+		wantAlt := append(want[:3:3], [][]map[string]any{
+			{keyEvent("alt", true)}, {keyEvent("v", true)},
+			{keyEvent("v", false)}, {keyEvent("alt", false)},
+		}...)
+		if !reflect.DeepEqual(r.batches, wantAlt) {
+			t.Fatalf("got %v, want %v", r.batches, wantAlt)
+		}
+	})
+	t.Run("activate then click and paste", func(t *testing.T) {
+		const gap = 20 * time.Millisecond
+		r := &clickRecorder{}
+		if err := ClickAndPasteWithActivate(context.Background(), r, 0.5, 1, true, gap, 0, 0, 0, ""); err != nil {
+			t.Fatal(err)
+		}
+		wantActive := append(want[:3:3], want[1:]...)
+		if !reflect.DeepEqual(r.batches, wantActive) {
+			t.Fatalf("got %v, want %v", r.batches, wantActive)
+		}
+		if elapsed := r.times[3].Sub(r.times[2]); elapsed < gap {
+			t.Fatalf("clicks spaced %v apart, want at least %v", elapsed, gap)
+		}
+	})
+	t.Run("cancel while button held", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		r := &clickRecorder{cancel: cancel}
+		if err := ClickAndPaste(ctx, r, 0.5, 1, time.Second, 0, 0); !errors.Is(err, context.Canceled) {
+			t.Fatalf("got %v, want context.Canceled", err)
+		}
+		if !reflect.DeepEqual(r.batches, want[:3]) {
+			t.Fatalf("got %v, want %v", r.batches, want[:3])
+		}
+	})
 }
 
 func TestDialAndExecuteAgainstMockQMP(t *testing.T) {

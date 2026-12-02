@@ -25,6 +25,10 @@
 </p>
 
 <p align="center">
+  <a href="https://trendshift.io/repositories/385884?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-385884" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/385884/daily?language=Go" alt="Nwflower%2FReims-Go | Trendshift" width="250" height="55"/></a>
+</p>
+
+<p align="center">
   <a href="https://github.com/Nwflower/Reims-Go/releases/latest"><strong>Download</strong></a> ·
   <a href="https://reims.dev/en">Website</a> ·
   <a href="https://reims.dev/en/docs/quick-start">Docs</a> ·

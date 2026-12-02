@@ -1,0 +1,7 @@
+{
+  "group": "chores",
+  "order": 1,
+  "authors": ["Nwflower"],
+  "zh": "每天北京时间 0 点以 `main` 上最新的 `fix` 提交自动发布 Alpha 测试版，该提交已发布时跳过。",
+  "en": "Publish an alpha build every day at midnight Beijing time from the newest `fix` commit on `main`, skipping commits that were already released."
+}

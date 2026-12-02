@@ -28,6 +28,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/goldengate"
+	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/macos/macosdriver"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
@@ -125,6 +126,9 @@ func goldenGateTestProcess(bin string, args []string) error {
 			dest := args[len(args)-1]
 			if args[0] == "create" && len(args) == 5 {
 				dest = args[len(args)-2]
+				if filepath.Base(dest) == "target.qcow2" && args[len(args)-1] != "80G" {
+					return fmt.Errorf("target disk size = %q, want 80G", args[len(args)-1])
+				}
 			}
 			return os.WriteFile(dest, []byte("fixture disk"), 0o644)
 		}
@@ -380,6 +384,35 @@ func TestGoldenGateValidatesHardwareBeforeInputs(t *testing.T) {
 			strings.Contains(importErr.Error(), "invalid VM name") {
 			t.Fatalf("invalid hardware %+v: import %v, build %v", input, importErr, buildErr)
 		}
+	}
+}
+
+func TestBuildGoldenGateVMRequiresOpenSSHBeforeAssembly(t *testing.T) {
+	a, donor := goldenGateTestApp(t)
+	if free, ok := host.FreeGB(a.cfg.DataRoot); !ok || free < goldengate.MinBuildFreeGiB {
+		t.Skipf("build validation requires %d GiB free", goldengate.MinBuildFreeGiB)
+	}
+	a.goldenGate.lookPath = func(name string) (string, error) {
+		if name != "ssh" {
+			t.Fatalf("looked up %q, want ssh", name)
+		}
+		return "", os.ErrNotExist
+	}
+	a.goldenGate.log = func(line string) {
+		if strings.Contains(line, "Creating the independent Golden Gate target disk") {
+			t.Error("target disk creation was reached without ssh")
+		}
+	}
+	a.goldenGate.assemble = func(context.Context, goldenGateSession) error {
+		t.Fatal("donor session was reached without ssh")
+		return nil
+	}
+	_, err := a.BuildGoldenGateVM(goldengate.BuildOptions{
+		Name: "built", DonorVM: "donor", SSHUser: "builder", DownloadIPSW: true,
+		KDKPath: filepath.Join(donor, "vm.toml"),
+	})
+	if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "OpenSSH client (ssh) was not found in PATH") {
+		t.Fatalf("build error = %v, want missing OpenSSH", err)
 	}
 }
 
@@ -652,7 +685,7 @@ func TestGoldenGateBuildAndRollback(t *testing.T) {
 		t.Fatalf("cached IPSW = %+v, %v", info, err)
 	}
 	opts := goldengate.BuildOptions{
-		Name: "built", DonorVM: "donor", KDKPath: kdk, DiskSize: "80G", InjectReimsGPU: true,
+		Name: "built", DonorVM: "donor", KDKPath: kdk, DiskSize: "80 G", InjectReimsGPU: true,
 		SSHUser: "explicit-user", WorkDir: a.cfg.TempDir(),
 	}
 	opts.IPSWPath = ipsw
@@ -679,6 +712,9 @@ func TestGoldenGateBuildAndRollback(t *testing.T) {
 			var sessionDir string
 			a.goldenGate.assemble = func(ctx context.Context, session goldenGateSession) error {
 				sessionDir = session.dir
+				if !strings.Contains(session.script, "target=$(find_target 80)\n") {
+					t.Error("guest script did not use the normalized target size")
+				}
 				for _, entry := range session.env {
 					if key, _, _ := strings.Cut(entry, "="); strings.EqualFold(key, "VK_DRIVER_FILES") {
 						t.Errorf("donor session inherited %q after unset", entry)

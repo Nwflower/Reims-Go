@@ -129,7 +129,7 @@ export const GoldenGateBuildDialog: React.FC<Props> = ({ driverID, locale, host,
     setStatusLoading(true)
     setStatusError('')
     try {
-      const st = await api.goldenGateStatus()
+      const st = await api.GoldenGateStatus()
       if (!mountedRef.current) return
       setStatus(st)
       const donors = st.stoppedDonorVMs ?? []
@@ -252,7 +252,7 @@ export const GoldenGateBuildDialog: React.FC<Props> = ({ driverID, locale, host,
     setIpswError('')
     setIpswInfo(null)
     try {
-      const info = await api.inspectGoldenGateIPSW(targetPath)
+      const info = await api.InspectGoldenGateIPSW(targetPath)
       if (!mountedRef.current || ipswReqSeqRef.current !== reqSeq || ipswPathRef.current.trim() !== targetPath) {
         return
       }
@@ -334,7 +334,7 @@ export const GoldenGateBuildDialog: React.FC<Props> = ({ driverID, locale, host,
       let res: GoldenGateBuildResult
       if (mode === 'build') {
         const useReleaseManifest = Boolean(trimmedReleaseManifest)
-        res = await api.buildGoldenGateVM({
+        res = await api.BuildGoldenGateVM({
           sshUser: trimmedSSHUser || undefined,
           releaseManifestPath: useReleaseManifest ? trimmedReleaseManifest : undefined,
           releaseSignaturePath: useReleaseManifest && !allowUnsignedRelease && trimmedReleaseSignature
@@ -357,7 +357,7 @@ export const GoldenGateBuildDialog: React.FC<Props> = ({ driverID, locale, host,
           start: startAfter,
         })
       } else {
-        res = await api.importGoldenGateVM({
+        res = await api.ImportGoldenGateVM({
           name: submitName,
           dir: targetDir.trim(),
           diskPath: importDiskPath.trim(),

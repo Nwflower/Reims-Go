@@ -57,6 +57,7 @@ type goldenGateHooks struct {
 	log      func(string)
 	start    func(string) error
 	assemble func(context.Context, goldenGateSession) error
+	lookPath func(string) (string, error)
 }
 
 func init() {

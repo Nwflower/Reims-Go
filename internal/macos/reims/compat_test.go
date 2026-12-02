@@ -113,15 +113,15 @@ func TestStartWithCompatStaleGPUICD(t *testing.T) {
 		wantNote  string
 		wantStale bool
 	}{
-		{name: "existing file", gpu: oldPath, wantCalls: []string{show, show, start}, wantStats: []string{oldPath}},
-		{name: "auto", gpu: "automatic: the only GPU", wantCalls: []string{show, show, start}},
-		{name: "GPU name", gpu: "Intel Arc B390", wantCalls: []string{show, show, start}},
-		{name: "SVGA", gpu: oldPath, graphics: "VMware SVGA", wantCalls: []string{show, show, start}},
-		{name: "running", gpu: oldPath, state: "running, pid 1234", wantCalls: []string{show, show, start}},
+		{name: "existing file", gpu: oldPath, wantCalls: []string{show, start}, wantStats: []string{oldPath}},
+		{name: "auto", gpu: "automatic: the only GPU", wantCalls: []string{show, start}},
+		{name: "GPU name", gpu: "Intel Arc B390", wantCalls: []string{show, start}},
+		{name: "SVGA", gpu: oldPath, graphics: "VMware SVGA", wantCalls: []string{show, start}},
+		{name: "running", gpu: oldPath, state: "running, pid 1234", wantCalls: []string{show, start}},
 		{name: "show failure", gpu: oldPath, fail: "show", wantCalls: []string{show, show, start}},
-		{name: "stat permission denied", gpu: oldPath, statErr: os.ErrPermission, wantCalls: []string{show, show, start}, wantStats: []string{oldPath}},
-		{name: "rebind once across two starts", gpu: oldPath, statErr: os.ErrNotExist, gpus: []host.GPUInfo{intel}, twice: true, wantCalls: []string{show, set, show, start, show, show, start}, wantStats: []string{oldPath, newPath}, wantProbe: 1, wantNote: rebound},
-		{name: "rebind note falls back to stderr", gpu: oldPath, statErr: os.ErrNotExist, gpus: []host.GPUInfo{intel}, useStderr: true, wantCalls: []string{show, set, show, start}, wantStats: []string{oldPath}, wantProbe: 1, wantNote: rebound},
+		{name: "stat permission denied", gpu: oldPath, statErr: os.ErrPermission, wantCalls: []string{show, start}, wantStats: []string{oldPath}},
+		{name: "rebind once across two starts", gpu: oldPath, statErr: os.ErrNotExist, gpus: []host.GPUInfo{intel}, twice: true, wantCalls: []string{show, set, start, show, start}, wantStats: []string{oldPath, newPath}, wantProbe: 1, wantNote: rebound},
+		{name: "rebind note falls back to stderr", gpu: oldPath, statErr: os.ErrNotExist, gpus: []host.GPUInfo{intel}, useStderr: true, wantCalls: []string{show, set, start}, wantStats: []string{oldPath}, wantProbe: 1, wantNote: rebound},
 		{name: "ambiguous", gpu: oldPath, statErr: os.ErrNotExist, gpus: []host.GPUInfo{intel, intel}, wantCalls: []string{show}, wantStats: []string{oldPath}, wantProbe: 1, wantNote: stale, wantStale: true},
 		{name: "no match", gpu: oldPath, statErr: os.ErrNotExist, wantCalls: []string{show}, wantStats: []string{oldPath}, wantProbe: 1, wantNote: stale, wantStale: true},
 		{name: "missing custom JSON", gpu: customPath, statErr: os.ErrNotExist, gpus: []host.GPUInfo{intel}, useStderr: true, wantCalls: []string{show}, wantStats: []string{customPath}, wantProbe: 1, wantNote: staleCustom, wantStale: true},

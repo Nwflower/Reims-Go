@@ -174,10 +174,6 @@ export const api = {
   InspectGoldenGateIPSW: boundGo.InspectGoldenGateIPSW as (path: string) => Promise<GoldenGateIPSWInfo>,
   ImportGoldenGateVM: boundGo.ImportGoldenGateVM as (opts: GoldenGateImportOptions) => Promise<GoldenGateBuildResult>,
   BuildGoldenGateVM: boundGo.BuildGoldenGateVM as (opts: GoldenGateBuildOptions) => Promise<GoldenGateBuildResult>,
-  goldenGateStatus: boundGo.GoldenGateStatus as () => Promise<GoldenGateStatus>,
-  inspectGoldenGateIPSW: boundGo.InspectGoldenGateIPSW as (path: string) => Promise<GoldenGateIPSWInfo>,
-  importGoldenGateVM: boundGo.ImportGoldenGateVM as (opts: GoldenGateImportOptions) => Promise<GoldenGateBuildResult>,
-  buildGoldenGateVM: boundGo.BuildGoldenGateVM as (opts: GoldenGateBuildOptions) => Promise<GoldenGateBuildResult>,
 }
 
 export interface MarketInstallProgress {

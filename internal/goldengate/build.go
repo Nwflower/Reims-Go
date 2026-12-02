@@ -169,7 +169,7 @@ func ValidateBuildOptions(opts BuildOptions) error {
 	if !validVMName(opts.DonorVM) || strings.EqualFold(opts.Name, opts.DonorVM) {
 		return fmt.Errorf("invalid donor VM name %q", opts.DonorVM)
 	}
-	if size := diskSizeGiB(opts.DiskSize); size < MinTargetDiskGiB {
+	if size := DiskSizeGiB(opts.DiskSize); size < MinTargetDiskGiB {
 		return fmt.Errorf("target disk size must be at least %dG", MinTargetDiskGiB)
 	}
 	if opts.ReleaseManifestPath != "" && !opts.AllowUnsignedRelease && opts.ReleaseSignaturePath == "" {
@@ -199,7 +199,8 @@ func validVMName(name string) bool {
 	return vmNamePattern.MatchString(name) && filepath.IsLocal(name) && !strings.HasSuffix(name, ".")
 }
 
-func diskSizeGiB(size string) int64 {
+// DiskSizeGiB parses a disk size in GiB and returns zero for invalid sizes.
+func DiskSizeGiB(size string) int64 {
 	match := diskGiBPattern.FindStringSubmatch(strings.TrimSpace(size))
 	if match == nil {
 		return 0
@@ -282,7 +283,7 @@ func BuildGuestAssemblyScript(guestBridgeURL, token string, opts BuildOptions, r
 	script.WriteString("#!/bin/bash\nset -euo pipefail\nexport PYTHONDONTWRITEBYTECODE=1\n")
 	fmt.Fprintf(&script, "bridge=%s\nauth=%s\ndonor_build=%s\npatcher_commit=%s\ntarget_gib=%d\n",
 		quote(strings.TrimRight(guestBridgeURL, "/")), quote("Authorization: Bearer "+token),
-		quote(DefaultDonorBuild), quote(haoPatcherCommit), diskSizeGiB(opts.DiskSize))
+		quote(DefaultDonorBuild), quote(haoPatcherCommit), DiskSizeGiB(opts.DiskSize))
 	fmt.Fprintf(&script, "patcher_hash=%s\nipsw_hash=%s\nruntime_hash=%s\nkdk_hash=%s\nrestore_hash=%s\nmin_free_kib=%d\n",
 		digests["hao-patcher"], digests["ipsw"], digests["hao-runtime"], digests["kdk"], digests["restore-ipsw"], MinBuildFreeGiB<<20)
 	script.WriteString(`

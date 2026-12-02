@@ -233,7 +233,7 @@ func TestStartOpenCore(t *testing.T) {
 	}{
 		{"locked", "show\ncommand\n"},
 		{"early exit", "show\ncommand\n"},
-		{"compat early exit", "show\nshow\ncommand\n"},
+		{"compat early exit", "show\ncommand\n"},
 		{"running", "show\n"},
 		{"unlocked", "show\nstart\n"},
 		{"corrupt metadata", "show\n"},

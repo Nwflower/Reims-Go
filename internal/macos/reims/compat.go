@@ -163,21 +163,24 @@ func ResolveStaleDriverStoreICD(oldPath string, gpus []host.GPUInfo) (newPath st
 	return gpu.VulkanICD, false
 }
 
-func (c *Client) reconcileStaleGPUICD(ctx context.Context, name string, stderr io.Writer, onNote func(string)) error {
+func (c *Client) reconcileStaleGPUICD(ctx context.Context, name string, stderr io.Writer, onNote func(string)) (*VMDetail, error) {
 	detail, err := c.Show(ctx, name)
-	if err != nil || detail.Graphics != "reims-vgpu" || detail.State == "running" {
-		return nil
+	if err != nil {
+		return nil, nil
+	}
+	if detail.Graphics != "reims-vgpu" || detail.State == "running" {
+		return &detail, nil
 	}
 	oldPath := strings.TrimSpace(detail.GPU)
 	if !strings.HasSuffix(strings.ToLower(oldPath), ".json") {
-		return nil
+		return &detail, nil
 	}
 	stat := c.statFile
 	if stat == nil {
 		stat = os.Stat
 	}
 	if _, err := stat(oldPath); !errors.Is(err, os.ErrNotExist) {
-		return nil
+		return &detail, nil
 	}
 
 	probe := c.probeGPUs
@@ -193,19 +196,19 @@ func (c *Client) reconcileStaleGPUICD(ctx context.Context, name string, stderr i
 		if onNote != nil {
 			onNote(msg)
 		}
-		return errors.New(msg)
+		return nil, errors.New(msg)
 	}
 	var setErrBuf bytes.Buffer
 	if err := c.Set(ctx, SetOpts{Name: name, GPU: newPath}, io.Discard, &setErrBuf); err != nil {
 		if detail := strings.TrimSpace(setErrBuf.String()); detail != "" {
-			return fmt.Errorf("reims-ctl set %s --gpu: %w (%s)", name, err, detail)
+			return nil, fmt.Errorf("reims-ctl set %s --gpu: %w (%s)", name, err, detail)
 		}
-		return fmt.Errorf("reims-ctl set %s --gpu: %w", name, err)
+		return nil, fmt.Errorf("reims-ctl set %s --gpu: %w", name, err)
 	}
 	if onNote != nil {
 		onNote(i18n.M(c.Locale, "compat.gpu_icd_rebound", i18n.Vars{"old": oldPath, "new": newPath}))
 	}
-	return nil
+	return &detail, nil
 }
 
 // StartWithCompat checks the configured Vulkan ICD before starting a VM and
@@ -213,12 +216,13 @@ func (c *Client) reconcileStaleGPUICD(ctx context.Context, name string, stderr i
 // property error (hr=80370302) by setting `-machine kernel-irqchip=off` via
 // `reims-ctl set` and retrying start.
 func (c *Client) StartWithCompat(ctx context.Context, name string, stdout, stderr io.Writer, onNote func(string)) error {
-	if err := c.reconcileStaleGPUICD(ctx, name, stderr, onNote); err != nil {
+	detail, err := c.reconcileStaleGPUICD(ctx, name, stderr, onNote)
+	if err != nil {
 		return err
 	}
 	outCap := &captureWriter{dst: stdout}
 	errCap := &captureWriter{dst: stderr}
-	err := c.Start(ctx, name, outCap, errCap)
+	err = c.startWithDetail(ctx, name, detail, outCap, errCap)
 	if err == nil {
 		return nil
 	}
@@ -251,5 +255,5 @@ func (c *Client) StartWithCompat(ctx context.Context, name string, stdout, stder
 	if onNote != nil {
 		onNote("WHPX host rejected nested virtualization property (hr=80370302); applied -machine kernel-irqchip=off and retrying start...")
 	}
-	return c.Start(ctx, name, stdout, stderr)
+	return c.startWithDetail(ctx, name, &cur, stdout, stderr)
 }

@@ -763,6 +763,19 @@ func (a *App) assembleGoldenGate(ctx context.Context, j *goldenGateJob, opts gol
 	if !safeSSHUserRe.MatchString(sshUser) {
 		return out, fmt.Errorf("invalid SSH login user for donor %q", opts.DonorVM)
 	}
+	if a.goldenGate.assemble == nil || a.goldenGate.lookPath != nil {
+		lookPath := a.goldenGate.lookPath
+		if lookPath == nil {
+			lookPath = exec.LookPath
+		}
+		if _, err := lookPath("ssh"); err != nil {
+			return out, fmt.Errorf("OpenSSH client (ssh) was not found in PATH; install OpenSSH Client before building Golden Gate: %w", err)
+		}
+	}
+	sizeGiB := goldengate.DiskSizeGiB(opts.DiskSize)
+	if sizeGiB < goldengate.MinTargetDiskGiB {
+		return out, fmt.Errorf("target disk size must be at least %dG", goldengate.MinTargetDiskGiB)
+	}
 	files, err := j.buildInputs(ctx, opts, cache, manifest)
 	if err != nil {
 		return out, err
@@ -776,7 +789,7 @@ func (a *App) assembleGoldenGate(ctx context.Context, j *goldenGateJob, opts gol
 		return out, err
 	}
 	target := filepath.Join(targetDir, "target.qcow2")
-	size := strings.TrimSpace(strings.TrimSuffix(strings.ToUpper(strings.TrimSpace(opts.DiskSize)), "G"))
+	size := strconv.FormatInt(sizeGiB, 10)
 	j.progress(goldengate.StepPrepare, 25, "Creating the independent Golden Gate target disk")
 	if err := runGoldenGateCommand(ctx, sessionDir, j.client.Env, j.writer, j.active.QemuImgPath(), "create", "-f", "qcow2", target, size+"G"); err != nil {
 		return out, err

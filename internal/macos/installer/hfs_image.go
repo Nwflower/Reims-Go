@@ -28,7 +28,8 @@ const (
 	hfsSector          = 512
 	hfsBlock           = 4096
 	hfsNode            = 4096
-	hfsCatalogNodes    = 128
+	hfsCatalogNode     = 2 * hfsNode
+	hfsCatalogNodes    = 64
 	hfsExtentsNodes    = 128
 	hfsAttributesNodes = 64
 	hfsFirstLBA        = 2048
@@ -54,7 +55,7 @@ func BuildHFSPlusDiskImage(destPath, label string, files []HFSFile) error {
 			fileBlocks += uint64((f.Size + hfsBlock - 1) / hfsBlock)
 		}
 	}
-	metaBlocks := uint64(1 + 4 + hfsExtentsNodes + 2*hfsAttributesNodes + hfsCatalogNodes + 1)
+	metaBlocks := uint64(1 + 4 + hfsExtentsNodes + 2*hfsAttributesNodes + 2*hfsCatalogNodes + 1)
 	// Add 16 MiB headroom and align partition size to 1 MiB.
 	partBytes := (metaBlocks + fileBlocks) * hfsBlock
 	partBytes += 16 << 20
@@ -245,7 +246,7 @@ func writeHFSPlusVolume(out *os.File, partOff int64, totalBlocks uint32, label s
 	if err != nil {
 		return err
 	}
-	catalogFork, err := alloc(uint64(hfsCatalogNodes) * hfsNode)
+	catalogFork, err := alloc(uint64(hfsCatalogNodes) * hfsCatalogNode)
 	if err != nil {
 		return err
 	}
@@ -322,15 +323,15 @@ func writeHFSPlusVolume(out *os.File, partOff int64, totalBlocks uint32, label s
 		recs = append(recs, append(hfsKey(e.id, nil), hfsThreadRecord(4, 2, e.name)...))
 	}
 
-	leaf, err := hfsLeafNode(recs)
+	leaf, err := hfsLeafNode(hfsCatalogNode, recs)
 	if err != nil {
 		return err
 	}
-	catHdr := hfsHeaderNode(hfsNode, hfsCatalogNodes, 516, 2|4, 0xcf, uint32(len(recs)))
+	catHdr := hfsHeaderNode(hfsCatalogNode, hfsCatalogNodes, 516, 2|4, 0xcf, uint32(len(recs)))
 	if _, err := out.WriteAt(catHdr, partOff+int64(catalogFork.first)*hfsBlock); err != nil {
 		return err
 	}
-	if _, err := out.WriteAt(leaf, partOff+int64(catalogFork.first)*hfsBlock+hfsNode); err != nil {
+	if _, err := out.WriteAt(leaf, partOff+int64(catalogFork.first)*hfsBlock+hfsCatalogNode); err != nil {
 		return err
 	}
 
@@ -421,15 +422,15 @@ func hfsHeaderNode(nodeSize int, nodes uint32, maxKey uint16, attrs uint32, comp
 	return n
 }
 
-func hfsLeafNode(recs [][]byte) ([]byte, error) {
-	n := make([]byte, hfsNode)
+func hfsLeafNode(nodeSize int, recs [][]byte) ([]byte, error) {
+	n := make([]byte, nodeSize)
 	n[8] = 0xff // kBTLeafNode
 	n[9] = 1
 	binary.BigEndian.PutUint16(n[10:12], uint16(len(recs)))
 	offsets := make([]uint16, 0, len(recs)+1)
 	at := 14
 	for _, r := range recs {
-		if at+len(r)+2*(len(recs)+1) > hfsNode {
+		if at+len(r)+2*(len(recs)+1) > nodeSize {
 			return nil, fmt.Errorf("HFS+ catalog records exceed one leaf node")
 		}
 		offsets = append(offsets, uint16(at))
@@ -438,7 +439,7 @@ func hfsLeafNode(recs [][]byte) ([]byte, error) {
 	}
 	offsets = append(offsets, uint16(at))
 	for i, off := range offsets {
-		binary.BigEndian.PutUint16(n[hfsNode-2-2*i:hfsNode-2*i], off)
+		binary.BigEndian.PutUint16(n[nodeSize-2-2*i:nodeSize-2*i], off)
 	}
 	return n, nil
 }

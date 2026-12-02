@@ -972,6 +972,7 @@ func (a *App) SetDataRoot(dir string) error {
 	curAppUpdateChannel := a.cfg.AppUpdateChannel
 	curMinToTray := a.cfg.MinimizeToTray
 	curSyncHostMemSMBIOS := a.cfg.SyncHostMemorySMBIOS
+	curHostDNS := a.hostDNSConfigLocked()
 	for _, v := range a.lastVMs {
 		if v.State == "running" || v.State == "starting" || v.State == "stopping" || v.State == "suspending" || v.State == "resuming" {
 			a.mu.Unlock()
@@ -1017,6 +1018,7 @@ func (a *App) SetDataRoot(dir string) error {
 		nextCfg.AppUpdateChannel = curAppUpdateChannel
 		nextCfg.MinimizeToTray = curMinToTray
 		nextCfg.SyncHostMemorySMBIOS = curSyncHostMemSMBIOS
+		nextCfg.HostDNSMode, nextCfg.HostDNSDoHURL = curHostDNS.Mode, curHostDNS.DoHURL
 	}
 	if err := nextCfg.EnsureDirs(); err != nil {
 		return err
@@ -1036,6 +1038,9 @@ func (a *App) SetDataRoot(dir string) error {
 	a.mu.Lock()
 	wasReadOnly := a.root.ReadOnly
 	a.cfg = nextCfg
+	if a.guestTools != nil {
+		a.guestTools.SetHostDNSConfig(a.hostDNSConfigLocked())
+	}
 	a.root = st
 	a.mu.Unlock()
 	a.logDataRoot(st)

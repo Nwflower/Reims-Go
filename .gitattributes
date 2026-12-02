@@ -1,3 +1,5 @@
 *.patch -text
 *.diff -text
 internal/guesttools/file_sync.sh text eol=lf
+internal/guesttools/*-Host-DNS.command text eol=lf
+internal/guesttools/dns-proxy.pl text eol=lf

@@ -234,6 +234,8 @@
   "err.whpx_missing": "未启用 Windows 虚拟机监控程序平台（WHPX）。在「宿主机」页启用 WHPX 并重启 Windows 后再启动虚拟机",
   "err.whpx_no_hypervisor": "Windows Hypervisor 虚拟化引擎未激活（与磁盘空间无关）。确认 BIOS 已开启 Intel VT-x / AMD SVM，在「宿主机」页启用 WHPX，以管理员运行 bcdedit /set hypervisorlaunchtype auto，然后重启 Windows",
   "err.whpx_unsupported": "当前系统不支持 Windows 虚拟机监控程序平台（WHPX），需要 Windows 10 1803 或更高版本",
+  "vmstart.nested_vmx.invalid": "无法读取嵌套虚拟化设置。虚拟机将按默认 CPU 设置启动。",
+  "vmstart.nested_vmx.unavailable": "当前 Windows 宿主机和中断控制器设置无法启用嵌套虚拟化。",
   "installer.paused": {
     "message": "已暂停。再次运行 `reims-go installer download {ver}` 会从中断处继续。",
     "$params": [

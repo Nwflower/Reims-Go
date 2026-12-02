@@ -470,6 +470,7 @@ export function pendingChangeText(locale: Locale, p: { field: string; from: stri
     gpu: { label: 'factGraphics', fmt: (v) => gpuLabel(locale, v, host) },
     displays: { label: 'displays', fmt: (v) => v },
     borderless: { label: 'borderless', fmt: bool },
+    nested_virt: { label: 'nestedVirtLabel', fmt: bool },
     audio: { label: 'fieldAudio', fmt: bool },
     audio_backend: { label: 'fieldAudio', fmt: (v) => v },
     guest_lang: { label: 'specLang', fmt: lang },

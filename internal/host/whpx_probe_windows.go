@@ -13,6 +13,7 @@ const (
 	// WinHvPlatformDefs.h capability & partition property codes.
 	whvCapFeatures                = 0x00000001
 	whvCapProcessorPerfmon        = 0x00001009
+	whvCapVmxBasic                = 0x00002000
 	whvPropNestedVirtualization   = 0x00000004
 	whvPropLocalApicEmulationMode = 0x00001005
 	whvPropProcessorCount         = 0x00001fff
@@ -90,6 +91,9 @@ func probeWHPXCapabilities() WHPXCapabilities {
 	hr, _, _ = setProp.Call(part, uintptr(whvPropNestedVirtualization), uintptr(unsafe.Pointer(&nestedBuf[0])), uintptr(len(nestedBuf)))
 	if int32(hr) >= 0 {
 		caps.NestedVirtProperty = true
+		var vmxBasic uint64
+		hr, _, _ = getCap.Call(whvCapVmxBasic, uintptr(unsafe.Pointer(&vmxBasic)), unsafe.Sizeof(vmxBasic), uintptr(unsafe.Pointer(&written)))
+		caps.NestedVMX = caps.KernelIrqchipAvailable && int32(hr) >= 0 && vmxBasic != 0
 	} else {
 		caps.NestedVirtProbeError = fmt.Sprintf("0x%08x", uint32(hr))
 	}

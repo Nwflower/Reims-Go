@@ -1,7 +1,7 @@
-import React from 'react'
-import { PowerOff } from 'lucide-react'
+import React, { useEffect, useRef, useState } from 'react'
+import { Check, CircleAlert, PowerOff } from 'lucide-react'
 import '../i18n/domains/settings.gen'
-import { getLocaleOptions, I18nKey, t } from '../i18n'
+import { getLocaleOptions, I18nKey, parseAppError, t } from '../i18n'
 import { findOptimization, optBadgeClass, optStatusLabel } from '../lib/optimizations'
 import { AppState, Locale, ResolvedLocalePack } from '../types'
 import { Button } from '../ui/controls'
@@ -9,6 +9,42 @@ import { PopupSelect, Segmented, Switch } from '../ui/settings'
 import { api } from '../wails'
 
 export type ThemeMode = 'light' | 'dark' | 'system'
+
+type HostDNSMode = 'system' | 'doh'
+
+const DEFAULT_DOH_URL = 'https://dns.alidns.com/dns-query'
+const CUSTOM_DOH_VALUE = '__custom__'
+
+const DOH_PRESETS: ReadonlyArray<{ url: string; labelKey: I18nKey; host: string }> = [
+  { url: 'https://dns.alidns.com/dns-query', labelKey: 'hostDNSPresetAliDNS', host: 'dns.alidns.com' },
+  { url: 'https://doh.pub/dns-query', labelKey: 'hostDNSPresetDNSPod', host: 'doh.pub' },
+  { url: 'https://cloudflare-dns.com/dns-query', labelKey: 'hostDNSPresetCloudflare', host: 'cloudflare-dns.com' },
+  { url: 'https://dns.google/dns-query', labelKey: 'hostDNSPresetGoogle', host: 'dns.google' },
+]
+
+function normalizeHostDNSMode(mode?: string): HostDNSMode {
+  return mode === 'doh' ? 'doh' : 'system'
+}
+
+function normalizeDoHURL(url?: string): string {
+  const trimmed = url?.trim() ?? ''
+  return trimmed || DEFAULT_DOH_URL
+}
+
+function isPresetDoHURL(url: string): boolean {
+  return DOH_PRESETS.some((p) => p.url === url)
+}
+
+function isValidDoHURL(raw: string): boolean {
+  const trimmed = raw.trim()
+  if (!trimmed.startsWith('https://')) return false
+  try {
+    const parsed = new URL(trimmed)
+    return parsed.protocol === 'https:' && Boolean(parsed.hostname) && !parsed.username && !parsed.password && !parsed.hash
+  } catch {
+    return false
+  }
+}
 
 interface Props {
   state: AppState
@@ -30,6 +66,49 @@ export const AppSettingsPage: React.FC<Props> = ({
   const { host, config, optimizations } = state
   const quitMode = state.quit_mode
 
+  const [savedDnsMode, setSavedDnsMode] = useState<HostDNSMode>(() => normalizeHostDNSMode(config.host_dns_mode))
+  const [savedDohUrl, setSavedDohUrl] = useState<string>(() => normalizeDoHURL(config.host_dns_doh_url))
+  const [dnsMode, setDnsMode] = useState<HostDNSMode>(() => normalizeHostDNSMode(config.host_dns_mode))
+  const [dohUrl, setDohUrl] = useState<string>(() => normalizeDoHURL(config.host_dns_doh_url))
+  const [dohCustom, setDohCustom] = useState<boolean>(() => !isPresetDoHURL(normalizeDoHURL(config.host_dns_doh_url)))
+  const [dohDraft, setDohDraft] = useState<string>(() => normalizeDoHURL(config.host_dns_doh_url))
+  const [dnsSaving, setDnsSaving] = useState(false)
+  const [dnsSavedHint, setDnsSavedHint] = useState(false)
+  const [dnsValidationErr, setDnsValidationErr] = useState('')
+  const [dnsTesting, setDnsTesting] = useState(false)
+  const [dnsTestResult, setDnsTestResult] = useState<
+    | { ok: true; domain: string; addresses: string[]; elapsedMs: number }
+    | { ok: false; reason: string }
+    | null
+  >(null)
+  const dnsEditSeq = useRef(0)
+  const dnsTestSeq = useRef(0)
+
+  useEffect(() => {
+    let live = true
+    const seq = ++dnsEditSeq.current
+    dnsTestSeq.current += 1
+    setDnsValidationErr('')
+    setDnsSavedHint(false)
+    setDnsTestResult(null)
+    setDnsTesting(false)
+    setDnsSaving(false)
+    api.GetHostDNSConfig()
+      .then((cfg) => {
+        if (!live || !cfg || dnsEditSeq.current !== seq) return
+        const mode = normalizeHostDNSMode(cfg.mode)
+        const url = normalizeDoHURL(cfg.doh_url)
+        setSavedDnsMode(mode)
+        setSavedDohUrl(url)
+        setDnsMode(mode)
+        setDohUrl(url)
+        setDohDraft(url)
+        setDohCustom(!isPresetDoHURL(url))
+      })
+      .catch((e) => console.warn('[settings] GetHostDNSConfig failed:', e))
+    return () => { live = false }
+  }, [config.data_root])
+
   const pcoreOpt = findOptimization(optimizations, 'pcore_pin')
   const missingFontScript = state.missing_font_hint || ''
   const memSpecLabel = host.memory_spec?.speed_mhz
@@ -49,6 +128,116 @@ export const AppSettingsPage: React.FC<Props> = ({
     const dir = await api.PickDirectory(tr('hostDataRoot'))
     if (dir) await api.SetDataRoot(dir)
   })
+
+  const saveHostDNS = async (nextMode: HostDNSMode, nextUrl: string, nextCustom: boolean) => {
+    const seq = ++dnsEditSeq.current
+    resetDNSTest()
+    setDnsSaving(true)
+    setDnsValidationErr('')
+    setDnsSavedHint(false)
+    try {
+      await api.SetHostDNSConfig({ mode: nextMode, doh_url: nextUrl })
+      if (dnsEditSeq.current !== seq) return
+      setSavedDnsMode(nextMode)
+      setSavedDohUrl(nextUrl)
+      setDnsMode(nextMode)
+      setDohUrl(nextUrl)
+      setDohDraft(nextUrl)
+      setDohCustom(nextCustom)
+      setDnsSavedHint(true)
+      onRefresh()
+    } catch (e) {
+      if (dnsEditSeq.current === seq) {
+        onError(tr('failGeneric'), e)
+      }
+    } finally {
+      if (dnsEditSeq.current === seq) {
+        setDnsSaving(false)
+      }
+    }
+  }
+
+  const resetDNSTest = () => {
+    dnsTestSeq.current += 1
+    setDnsTesting(false)
+    setDnsTestResult(null)
+  }
+
+  const handleDNSModeChange = (nextMode: HostDNSMode) => {
+    if (nextMode === dnsMode || dnsSaving) return
+    void saveHostDNS(nextMode, savedDohUrl, dohCustom)
+  }
+
+  const handleDoHPresetChange = (val: string) => {
+    if (dnsSaving) return
+    resetDNSTest()
+    setDnsSavedHint(false)
+    if (val === CUSTOM_DOH_VALUE) {
+      dnsEditSeq.current += 1
+      setDohCustom(true)
+      setDohDraft(dohUrl)
+      setDnsValidationErr('')
+      return
+    }
+    if (val !== savedDohUrl || dnsMode !== savedDnsMode) {
+      void saveHostDNS(dnsMode, val, false)
+    } else {
+      dnsEditSeq.current += 1
+      setDohCustom(false)
+      setDohDraft(val)
+      setDnsValidationErr('')
+    }
+  }
+
+  const commitCustomDoH = (forceSave: boolean) => {
+    if (dnsSaving) return
+    const nextUrl = dohDraft.trim()
+    if (!isValidDoHURL(nextUrl)) {
+      setDnsValidationErr(tr('hostDNSInvalidURL'))
+      setDnsSavedHint(false)
+      return
+    }
+    setDnsValidationErr('')
+    if (!forceSave && nextUrl === savedDohUrl && dnsMode === savedDnsMode) return
+    setDnsTestResult(null)
+    void saveHostDNS(dnsMode, nextUrl, true)
+  }
+
+  const handleTestHostDNS = async () => {
+    if (dnsTesting || dnsSaving) return
+    const targetUrl = dohCustom ? dohDraft.trim() : dohUrl
+    if (!isValidDoHURL(targetUrl)) {
+      setDnsValidationErr(tr('hostDNSInvalidURL'))
+      setDnsTestResult(null)
+      return
+    }
+    const testSeq = ++dnsTestSeq.current
+    setDnsValidationErr('')
+    setDnsSavedHint(false)
+    setDnsTesting(true)
+    setDnsTestResult(null)
+    try {
+      const res = await api.TestHostDNS({ mode: dnsMode, doh_url: targetUrl })
+      if (dnsTestSeq.current !== testSeq) return
+      setDnsTestResult({
+        ok: true,
+        domain: res.domain || 'example.com',
+        addresses: res.addresses ?? [],
+        elapsedMs: res.elapsed_ms ?? 0,
+      })
+    } catch (e) {
+      if (dnsTestSeq.current !== testSeq) return
+      const parsed = parseAppError(e)
+      setDnsTestResult({ ok: false, reason: parsed.summary || String(e) })
+    } finally {
+      if (dnsTestSeq.current === testSeq) {
+        setDnsTesting(false)
+      }
+    }
+  }
+
+  const dohSelectValue = dohCustom ? CUSTOM_DOH_VALUE : (isPresetDoHURL(dohUrl) ? dohUrl : CUSTOM_DOH_VALUE)
+  const showDoHExtra = dohCustom || Boolean(dnsValidationErr) || dnsSavedHint || dnsTestResult !== null
 
   const forceQuit = async () => {
     try {
@@ -127,6 +316,119 @@ export const AppSettingsPage: React.FC<Props> = ({
                 onChange={(checked) => guard(() => api.SetMinimizeToTray(checked))()}
               />
             </div>
+          </div>
+          <div className="row">
+            <div className="row-main">
+              <div className="row-title">{tr('hostDNSModeTitle')}</div>
+              <div className="row-sub">
+                {tr(dnsMode === 'doh' ? 'hostDNSModeDoHSub' : 'hostDNSModeSystemSub')}
+              </div>
+            </div>
+            <div className="row-right">
+              <PopupSelect<HostDNSMode>
+                label={tr('hostDNSModeTitle')}
+                value={dnsMode}
+                onChange={handleDNSModeChange}
+                options={[
+                  { value: 'system', label: tr('hostDNSModeSystem') },
+                  { value: 'doh', label: tr('hostDNSModeDoH') },
+                ]}
+              />
+            </div>
+          </div>
+          <div className="row row-stack">
+            <div className="row-head">
+              <div className="row-main">
+                <div className="row-title">{tr('hostDNSDoHTitle')}</div>
+                <div className="row-sub">{tr('hostDNSDoHSub')}</div>
+              </div>
+              <div className="row-right">
+                <PopupSelect
+                  label={tr('hostDNSDoHTitle')}
+                  value={dohSelectValue}
+                  onChange={handleDoHPresetChange}
+                  options={[
+                    ...DOH_PRESETS.map((p) => ({
+                      value: p.url,
+                      label: tr(p.labelKey),
+                      detail: p.host,
+                    })),
+                    { value: CUSTOM_DOH_VALUE, label: tr('hostDNSPresetCustom') },
+                  ]}
+                />
+                <Button busy={dnsTesting} disabled={dnsSaving} onClick={() => void handleTestHostDNS()}>
+                  {tr(dnsTesting ? 'hostDNSTesting' : 'hostDNSTest')}
+                </Button>
+              </div>
+            </div>
+            {showDoHExtra && (
+              <div className="host-dns-extra">
+                {dohCustom && (
+                  <div className="host-dns-custom">
+                    <input
+                      className="input rg-p-input mono"
+                      type="url"
+                      value={dohDraft}
+                      spellCheck={false}
+                      autoComplete="off"
+                      placeholder={tr('hostDNSCustomPlaceholder')}
+                      aria-label={tr('hostDNSDoHTitle')}
+                      aria-invalid={dnsValidationErr ? true : undefined}
+                      onChange={(e) => {
+                        setDohDraft(e.target.value)
+                        setDnsValidationErr('')
+                        setDnsSavedHint(false)
+                        resetDNSTest()
+                      }}
+                      onBlur={() => commitCustomDoH(false)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault()
+                          commitCustomDoH(true)
+                        }
+                      }}
+                    />
+                    <Button
+                      busy={dnsSaving}
+                      disabled={dnsSaving || !dohDraft.trim()}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => commitCustomDoH(true)}
+                    >
+                      {tr('save')}
+                    </Button>
+                  </div>
+                )}
+                {dnsValidationErr && (
+                  <div className="host-dns-feedback danger-text" role="alert">
+                    <CircleAlert size={13} aria-hidden="true" />
+                    <span>{dnsValidationErr}</span>
+                  </div>
+                )}
+                {!dnsValidationErr && dnsSavedHint && (
+                  <div className="host-dns-feedback ok-text" role="status">
+                    <Check size={13} aria-hidden="true" />
+                    <span>{tr('hostDNSSaved')}</span>
+                  </div>
+                )}
+                {dnsTestResult && (
+                  <div
+                    className={`host-dns-feedback ${dnsTestResult.ok ? 'ok-text' : 'danger-text'}`}
+                    role={dnsTestResult.ok ? 'status' : 'alert'}
+                  >
+                    {dnsTestResult.ok ? <Check size={13} aria-hidden="true" /> : <CircleAlert size={13} aria-hidden="true" />}
+                    <span className={dnsTestResult.ok ? 'mono' : undefined}>
+                      {dnsTestResult.ok
+                        ? tr('hostDNSTestOK', {
+                            domain: dnsTestResult.domain,
+                            ips: dnsTestResult.addresses.slice(0, 2).join(', '),
+                            ms: dnsTestResult.elapsedMs,
+                          })
+                        : tr('hostDNSTestFailed', { reason: dnsTestResult.reason })}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
           <div className="row">
             <div className="row-main">

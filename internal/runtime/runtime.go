@@ -38,6 +38,7 @@ type Manifest struct {
 
 	// Schema 2 provenance fields: upstream commits, applied patches, build channel, and source archive.
 	VendorQemuCommit string  `json:"vendor_qemu_commit,omitempty"`
+	SuspendCompatID  string  `json:"suspend_compat_id,omitempty"`
 	UtilCommit       string  `json:"util_commit,omitempty"`
 	MetalCommit      string  `json:"metal2vulkan_commit,omitempty"`
 	Patches          []Patch `json:"patches,omitempty"`

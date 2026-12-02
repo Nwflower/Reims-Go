@@ -203,6 +203,7 @@ func (a *App) startVMLegacy(name string) error {
 	a.mu.Lock()
 	root := a.cfg.DataRoot
 	tmpDir := a.cfg.TempDir()
+	locale := a.cfg.Locale
 	a.mu.Unlock()
 	rep := host.Inspect(root)
 	if err := prep.CheckWHPX(rep); err != nil {
@@ -253,7 +254,9 @@ func (a *App) startVMLegacy(name string) error {
 		// Strip pre-ledger or out-of-band managed fragments so upgrading existing
 		// VMs never duplicates QEMU device IDs.
 		baseExtraArgs := stripLegacyManagedExtraArgs(curDetail.ExtraArgs)
-		reconciled := plugin.ReconcileStartIntents(baseExtraArgs, ledger, mgr.Registry().ActivePluginIDs(), intents)
+		nested := plugin.StartIntent{PluginID: builtin.IDDriverReimsMacOS}
+		macosdriver.AppendNestedVirtIntent(&nested, locale, curDetail.Directory, plugin.UserExtraArgs(baseExtraArgs, ledger), rep)
+		reconciled := plugin.ReconcileStartIntentsForDriver(baseExtraArgs, ledger, mgr.Registry().ActivePluginIDs(), nested.PluginID, append(intents, nested))
 		reconciled.Changed = strings.TrimSpace(curDetail.ExtraArgs) != reconciled.ExtraArgs
 		for _, warn := range reconciled.Warnings {
 			a.emitVMLog(name, "[plugin] "+warn)
@@ -297,6 +300,25 @@ func (a *App) startVMLegacy(name string) error {
 				qmpAddr = "unix:" + sockPath
 				curDetail.ExtraArgs = merged
 			}
+		}
+		ledger, err := plugin.LoadArgLedger(curDetail.Directory)
+		if err != nil {
+			return err
+		}
+		nested := plugin.StartIntent{PluginID: builtin.IDDriverReimsMacOS}
+		macosdriver.AppendNestedVirtIntent(&nested, locale, curDetail.Directory, plugin.UserExtraArgs(curDetail.ExtraArgs, ledger), rep)
+		reconciled := plugin.ReconcileStartIntentsForDriver(curDetail.ExtraArgs, ledger, nil, nested.PluginID, []plugin.StartIntent{nested})
+		for _, warning := range reconciled.Warnings {
+			a.emitVMLog(name, warning)
+		}
+		if reconciled.Changed {
+			if err := c.Set(context.Background(), reims.SetOpts{Name: name, ExtraArgs: &reconciled.ExtraArgs}, io.Discard, io.Discard); err != nil {
+				return err
+			}
+			if err := plugin.SaveArgLedger(curDetail.Directory, ledger); err != nil {
+				return err
+			}
+			curDetail.ExtraArgs = reconciled.ExtraArgs
 		}
 	}
 

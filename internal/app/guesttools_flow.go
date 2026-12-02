@@ -86,7 +86,9 @@ func (a *App) buildGuestToolsImage(vmName, vmDir string) error {
 	if err != nil {
 		return err
 	}
+	unlock := a.lockGuestToolsVM(vmName)
 	cfg, err := guesttools.LoadOrCreateVMConfig(vmDir, vmName, a.vmSharedDir(vmName), port)
+	unlock()
 	if err != nil {
 		return err
 	}
@@ -116,6 +118,7 @@ func (a *App) startGuestToolsServer() (srv *guesttools.Server, port int, created
 			a.injectRemoteTextRef(vmKey, vmName, "", text)
 		})
 		a.guestTools = srv
+		srv.SetHostDNSConfig(a.hostDNSConfigLocked())
 		srv.SetStatusChangeHandler(func(string) { a.syncKeymapRules() })
 		created = true
 	}

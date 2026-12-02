@@ -450,6 +450,7 @@ func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) e
 		res := fs.String("resolution", "", "Window resolution WIDTHxHEIGHT")
 		audioBackend := fs.String("audio-backend", "", "Audio backend (auto, dsound, none, wav)")
 		guestLang := fs.String("guest-lang", "", "macOS boot/recovery language prev-lang:kbd")
+		nestedVirt := fs.Bool("nested-virt", false, "Enable nested virtualization on the next cold start (macOS only)")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -475,6 +476,11 @@ func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) e
 		if *guestLang != "" {
 			changes["guest_lang"] = *guestLang
 		}
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "nested-virt" {
+				changes["nested_virt"] = *nestedVirt
+			}
+		})
 		return setVM(ctx, cfg, *driverID, fs.Arg(0), changes)
 	case "start":
 		fs := flag.NewFlagSet("vm start", flag.ContinueOnError)

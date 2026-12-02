@@ -1,5 +1,38 @@
 export namespace app {
 
+	export class VMTimezoneStatus {
+		mode: string;
+		timezone: string;
+		host_timezone: string;
+		effective_timezone: string;
+		guest_applied: string;
+		timezone_error: string;
+		helper_ready: boolean;
+		guest_connected: boolean;
+		guest_agent_version: number;
+		required_agent_version: number;
+		running: boolean;
+
+		static createFrom(source: any = {}) {
+			return new VMTimezoneStatus(source);
+		}
+
+		constructor(source: any = {}) {
+			if (typeof source === "string") source = JSON.parse(source);
+			this.mode = source?.mode;
+			this.timezone = source?.timezone;
+			this.host_timezone = source?.host_timezone;
+			this.effective_timezone = source?.effective_timezone;
+			this.guest_applied = source?.guest_applied;
+			this.timezone_error = source?.timezone_error;
+			this.helper_ready = source?.helper_ready;
+			this.guest_connected = source?.guest_connected;
+			this.guest_agent_version = source?.guest_agent_version;
+			this.required_agent_version = source?.required_agent_version;
+			this.running = source?.running;
+		}
+	}
+
 	export class VMKeymapUpdate {
 		preset: string;
 		bindings: Record<string, string>;
@@ -264,6 +297,24 @@ export namespace app {
 		    }
 		    return a;
 		}
+	}
+	export class GuestToolsHostDNSStatus {
+	    host_dns_enabled: boolean;
+	    host_dns_active: boolean;
+	    host_dns_reported: boolean;
+	    host_dns_config_stale: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new GuestToolsHostDNSStatus(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.host_dns_enabled = source["host_dns_enabled"];
+	        this.host_dns_active = source["host_dns_active"];
+	        this.host_dns_reported = source["host_dns_reported"];
+	        this.host_dns_config_stale = source["host_dns_config_stale"];
+	    }
 	}
 	export class LicenseTexts {
 	    license: string;
@@ -673,6 +724,8 @@ export namespace config {
 	    app_update_channel?: string;
 	    minimize_to_tray?: boolean;
 	    sync_host_memory_smbios?: boolean;
+	    host_dns_mode?: string;
+	    host_dns_doh_url?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new Config(source);
@@ -689,6 +742,8 @@ export namespace config {
 	        this.app_update_channel = source["app_update_channel"];
 	        this.minimize_to_tray = source["minimize_to_tray"];
 	        this.sync_host_memory_smbios = source["sync_host_memory_smbios"];
+	        this.host_dns_mode = source["host_dns_mode"];
+	        this.host_dns_doh_url = source["host_dns_doh_url"];
 	    }
 	}
 
@@ -1099,6 +1154,79 @@ export namespace goldengate {
 
 }
 
+export namespace guesttools {
+	export class HostDNSConfig {
+	    mode: string;
+	    doh_url: string;
+
+	    static createFrom(source: any = {}) {
+	        return new HostDNSConfig(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.mode = source["mode"];
+	        this.doh_url = source["doh_url"];
+	    }
+	}
+
+	export class HostDNSTestResult {
+	    domain: string;
+	    addresses: string[];
+	    elapsed_ms: number;
+
+	    static createFrom(source: any = {}) {
+	        return new HostDNSTestResult(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.domain = source["domain"];
+	        this.addresses = source["addresses"];
+	        this.elapsed_ms = source["elapsed_ms"];
+	    }
+	}
+
+	export class GuestStatus {
+		keymap_active: boolean;
+		connected: boolean;
+		mount_mode?: string;
+		prevent_sleep: boolean;
+		sleep_active: boolean;
+		agent_version?: number;
+		last_seen?: string;
+		timezone_applied?: string;
+		timezone_helper_ready?: boolean;
+		timezone_error?: string;
+		host_dns_enabled: boolean;
+		host_dns_active: boolean;
+		host_dns_reported: boolean;
+		host_dns_config_stale: boolean;
+
+		static createFrom(source: any = {}) {
+			return new GuestStatus(source);
+		}
+
+		constructor(source: any = {}) {
+			if (typeof source === "string") source = JSON.parse(source);
+			this.keymap_active = source?.keymap_active;
+			this.connected = source?.connected;
+			this.mount_mode = source?.mount_mode;
+			this.prevent_sleep = source?.prevent_sleep;
+			this.sleep_active = source?.sleep_active;
+			this.agent_version = source?.agent_version;
+			this.last_seen = source?.last_seen;
+			this.timezone_applied = source?.timezone_applied;
+			this.timezone_helper_ready = source?.timezone_helper_ready;
+			this.timezone_error = source?.timezone_error;
+			this.host_dns_enabled = source?.host_dns_enabled;
+			this.host_dns_active = source?.host_dns_active;
+			this.host_dns_reported = source?.host_dns_reported;
+			this.host_dns_config_stale = source?.host_dns_config_stale;
+		}
+	}
+}
+
 export namespace host {
 	
 	export class AudioInfo {
@@ -1274,6 +1402,7 @@ export namespace host {
 	    apic_emulation: boolean;
 	    kernel_irqchip_available: boolean;
 	    nested_virt_property: boolean;
+	    nested_vmx: boolean;
 	    nested_virt_probe_error?: string;
 	
 	    static createFrom(source: any = {}) {
@@ -1286,12 +1415,14 @@ export namespace host {
 	        this.apic_emulation = source["apic_emulation"];
 	        this.kernel_irqchip_available = source["kernel_irqchip_available"];
 	        this.nested_virt_property = source["nested_virt_property"];
+	        this.nested_vmx = source["nested_vmx"];
 	        this.nested_virt_probe_error = source["nested_virt_probe_error"];
 	    }
 	}
 	export class Report {
 	    os: string;
 	    arch: string;
+	    timezone?: string;
 	    logical_cpus: number;
 	    physical_cores: number;
 	    has_hybrid_cores: boolean;
@@ -1341,6 +1472,7 @@ export namespace host {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.os = source["os"];
 	        this.arch = source["arch"];
+	        this.timezone = source["timezone"];
 	        this.logical_cpus = source["logical_cpus"];
 	        this.physical_cores = source["physical_cores"];
 	        this.has_hybrid_cores = source["has_hybrid_cores"];
@@ -2881,6 +3013,7 @@ export namespace reims {
 	    extra_args?: string;
 	    env?: string[];
 	    guest_lang?: string;
+	    nested_virt?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new SetOpts(source);
@@ -2908,6 +3041,7 @@ export namespace reims {
 	        this.extra_args = source["extra_args"];
 	        this.env = source["env"];
 	        this.guest_lang = source["guest_lang"];
+	        this.nested_virt = source["nested_virt"];
 	    }
 	}
 	export class SuspendInfo {
@@ -2927,6 +3061,7 @@ export namespace reims {
 	    extra_args?: string;
 	    runtime_commit: string;
 	    vendor_qemu_commit?: string;
+	    suspend_compat_id?: string;
 	    created_at: string;
 	    vmstate_size: number;
 	
@@ -2952,6 +3087,7 @@ export namespace reims {
 	        this.extra_args = source["extra_args"];
 	        this.runtime_commit = source["runtime_commit"];
 	        this.vendor_qemu_commit = source["vendor_qemu_commit"];
+	        this.suspend_compat_id = source["suspend_compat_id"];
 	        this.created_at = source["created_at"];
 	        this.vmstate_size = source["vmstate_size"];
 	    }
@@ -2997,6 +3133,8 @@ export namespace reims {
 	    guest_tools_disabled?: boolean;
 	    shared_dir?: string;
 	    guest_lang?: string;
+	    nested_virt: boolean;
+	    nested_virt_invalid?: boolean;
 	    suspend_info?: SuspendInfo;
 	
 	    static createFrom(source: any = {}) {
@@ -3045,6 +3183,8 @@ export namespace reims {
 	        this.guest_tools_disabled = source["guest_tools_disabled"];
 	        this.shared_dir = source["shared_dir"];
 	        this.guest_lang = source["guest_lang"];
+	        this.nested_virt = source["nested_virt"];
+	        this.nested_virt_invalid = source["nested_virt_invalid"];
 	        this.suspend_info = this.convertValues(source["suspend_info"], SuspendInfo);
 	    }
 	
@@ -3120,6 +3260,7 @@ export namespace runtime {
 	    raw_bytes: number;
 	    sha256: Record<string, string>;
 	    vendor_qemu_commit?: string;
+	    suspend_compat_id?: string;
 	    util_commit?: string;
 	    metal2vulkan_commit?: string;
 	    patches?: Patch[];
@@ -3152,6 +3293,7 @@ export namespace runtime {
 	        this.raw_bytes = source["raw_bytes"];
 	        this.sha256 = source["sha256"];
 	        this.vendor_qemu_commit = source["vendor_qemu_commit"];
+	        this.suspend_compat_id = source["suspend_compat_id"];
 	        this.util_commit = source["util_commit"];
 	        this.metal2vulkan_commit = source["metal2vulkan_commit"];
 	        this.patches = this.convertValues(source["patches"], Patch);

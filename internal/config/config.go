@@ -29,7 +29,9 @@ type Config struct {
 	// SyncHostMemorySMBIOS overrides QEMU's default SMBIOS Type 17 memory spec
 	// (2666 MHz DDR4) with the host's physical memory speed and generation so
 	// macOS About This Mac reports the host's real RAM frequency. Defaults to false.
-	SyncHostMemorySMBIOS bool `json:"sync_host_memory_smbios,omitempty"`
+	SyncHostMemorySMBIOS bool   `json:"sync_host_memory_smbios,omitempty"`
+	HostDNSMode          string `json:"host_dns_mode,omitempty"`
+	HostDNSDoHURL        string `json:"host_dns_doh_url,omitempty"`
 }
 
 // ShouldMinimizeToTray returns true when closing the main window should hide to tray.

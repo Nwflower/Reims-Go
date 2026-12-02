@@ -83,7 +83,7 @@ macOS 专属逻辑集中在 `internal/macos/` 与 `frontend/src/macos/`，宿主
 
 ## 便携运行时与跨仓边界
 
-便携运行时由独立的 [Reims vGPU fork 流水线](https://github.com/yxc0915/reims-vgpu) 每日自动构建并发布，压缩包内包含同一上游提交产出的 `reims-ctl.exe`、`reims-util.exe`、QEMU 可执行文件、自包含运行库、`manifest.json` 溯源清单、应用的全部补丁原文及许可证全文，调试符号单独打包分发。
+便携运行时基于团队独立维护的 `reims-go/reims-vgpu` 和 `reims-go/qemu-reims-vgpu` 构建。运行时仓库固定 QEMU 子模块的提交，负责构建、依赖补丁、打包与 Alpha 发布。压缩包包含 `reims-ctl.exe`、`reims-util.exe`、QEMU、自包含运行库、实际应用的补丁和许可证全文。`manifest.json` 记录各组件的实际源码提交及补丁，调试符号单独打包分发。 [运行时维护仓库](https://github.com/reims-go/reims-vgpu) · [QEMU 维护仓库](https://github.com/reims-go/qemu-reims-vgpu)
 
 客户端下载运行时经 `SHA256SUMS.txt` 强校验后原子解压到数据目录的 `runtimes/` 下，并在调用子进程时统一将 `XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME` 与 `REIMS_CTL_QEMU` 重定向到数据目录内，不污染用户主目录或系统盘。自动构建产物先作为 GitHub 预发布进入 `alpha` 通道；只有在真实 Windows 宿主机跑通环境检查、启动进入桌面、截屏与正常关机冒烟并经人工确认后，才晋升为默认提供的 `stable` 正式版。
 

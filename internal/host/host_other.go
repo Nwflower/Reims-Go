@@ -18,6 +18,7 @@ func Inspect(dataRoot string) Report {
 		LogicalCPUs:           runtime.NumCPU(),
 		CPUTopology:           DefaultCPUTopology(runtime.NumCPU()),
 		DataRoot:              dataRoot,
+		Timezone:              DetectHostTimezone(),
 		DeepBackingChains:     InspectVMDiskChains(dataRoot),
 		WHPX:                  WHPXUnsupported,
 		Displays:              displays,

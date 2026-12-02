@@ -606,7 +606,7 @@ func TestServerWebDAVAuthAndOperations(t *testing.T) {
 func TestBuildToolsDiskImageAndScriptSyntax(t *testing.T) {
 	tmp := t.TempDir()
 	imgPath := filepath.Join(tmp, "reims-tools.img")
-	cfg := VMConfig{VMName: "macos-tahoe", Token: strings.Repeat("ab", 32), Port: 19847, PreventSleep: true}
+	cfg := VMConfig{VMName: "macos-tahoe", Token: strings.Repeat("ab", 32), Port: 19847, PreventSleep: true, GuestTimezone: "Etc/GMT+8"}
 	if err := BuildToolsDiskImage(imgPath, cfg); err != nil {
 		t.Fatalf("BuildToolsDiskImage: %v", err)
 	}
@@ -615,37 +615,75 @@ func TestBuildToolsDiskImageAndScriptSyntax(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	for _, name := range []string{
-		"config",
-		"guest-tools.sh",
-		"Install-Reims-Tools.command",
-		"Uninstall-Reims-Tools.command",
-		"Apply-Prevent-Sleep-pmset.command",
+	for _, file := range []struct{ name, content string }{
+		{"config", "REIMS_VM='macos-tahoe'\n"},
+		{"guest-tools.sh", fmt.Sprintf(`\"agent_version\":%d,`, CurrentAgentVersion)},
+		{"Install-Reims-Tools.command", "Apply-Timezone.command"},
+		{"Uninstall-Reims-Tools.command", guestTimezoneSudoers},
+		{"Apply-Prevent-Sleep-pmset.command", ""},
+		{"set-timezone.sh", guestTimezoneHelper},
+		{"Apply-Timezone.command", guestApplyTimezone},
 	} {
-		if _, sz, err := installer.FindFileInHFSPlusImage(f, name); err != nil || sz == 0 {
-			t.Fatalf("missing %s in REIMSTOOLS image: err=%v size=%d", name, err, sz)
+		offset, sz, err := installer.FindFileInHFSPlusImage(f, file.name)
+		if err != nil || sz == 0 {
+			t.Fatalf("missing %s in REIMSTOOLS image: err=%v size=%d", file.name, err, sz)
+		}
+		data := make([]byte, sz)
+		if _, err := f.ReadAt(data, offset); err != nil || !strings.Contains(string(data), file.content) {
+			t.Errorf("unexpected %s contents: %v", file.name, err)
+		}
+		if file.name == "config" && strings.Contains(string(data), "REIMS_TIMEZONE=") {
+			t.Error("tools image config contains a build-time timezone")
+		}
+	}
+	for name, script := range map[string][]byte{
+		"dns-proxy.pl":             guestDNSProxy,
+		"Apply-Host-DNS.command":   guestApplyHostDNS,
+		"Disable-Host-DNS.command": guestDisableHostDNS,
+	} {
+		offset, size, err := installer.FindFileInHFSPlusImage(f, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := make([]byte, size)
+		if _, err := f.ReadAt(got, offset); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, bytes.ReplaceAll(script, []byte("\r\n"), []byte("\n"))) {
+			t.Fatalf("unexpected content in %s on REIMSTOOLS", name)
 		}
 	}
 
 	// Syntax check every generated POSIX script if sh is available.
 	shBin, err := exec.LookPath("sh")
+	if runtime.GOOS == "windows" {
+		const gitSH = "C:/Program Files/Git/bin/sh.exe"
+		if _, statErr := os.Stat(gitSH); statErr == nil {
+			shBin, err = gitSH, nil
+		}
+	}
 	if err != nil {
-		for _, cand := range []string{`C:\Program Files\Git\bin\sh.exe`, `D:\DevTools\msys64\usr\bin\sh.exe`} {
-			if _, serr := os.Stat(cand); serr == nil {
-				shBin = cand
-				break
-			}
+		const msysSH = `D:\DevTools\msys64\usr\bin\sh.exe`
+		if _, statErr := os.Stat(msysSH); statErr == nil {
+			shBin = msysSH
 		}
 	}
 	if shBin == "" {
 		return
 	}
 	lockShellFixture(t)
+	_, rootScript, _ := strings.Cut(guestApplyTimezone, "<<'ROOT'\n")
+	rootScript, _, _ = strings.Cut(rootScript, "\nROOT\n")
 	for name, content := range map[string][]byte{
 		"guest-tools.sh":                    GuestAgentScript(),
 		"Install-Reims-Tools.command":       GuestInstallScript(),
 		"Uninstall-Reims-Tools.command":     GuestUninstallScript(),
 		"Apply-Prevent-Sleep-pmset.command": GuestPmsetScript(),
+		"Apply-Host-DNS.command":            guestApplyHostDNS,
+		"Disable-Host-DNS.command":          guestDisableHostDNS,
+		"set-timezone.sh":                   []byte(guestTimezoneHelper),
+		"Apply-Timezone.command":            []byte(guestApplyTimezone),
+		"apply-timezone-root.sh":            []byte(rootScript),
 	} {
 		p := filepath.Join(tmp, name)
 		if err := os.WriteFile(p, content, 0o755); err != nil {
@@ -655,6 +693,37 @@ func TestBuildToolsDiskImageAndScriptSyntax(t *testing.T) {
 			t.Fatalf("sh -n %s failed: %v\n%s", name, err, out)
 		}
 	}
+	for _, tc := range []struct {
+		tz    string
+		valid bool
+	}{
+		{"UTC", true}, {"Asia/Shanghai", true}, {"America/Argentina/Buenos_Aires", true}, {"Etc/GMT+8", true},
+		{"", false}, {"../UTC", false}, {"-UTC", false}, {"/UTC", false}, {"UTC/", false}, {"a/b/c/d", false},
+		{"America/New York", false}, {"UTC\nUTC", false}, {"UTC;date", false}, {strings.Repeat("A", 65), false},
+	} {
+		cmd := exec.Command(shBin, "-s")
+		cmd.Stdin = strings.NewReader(guestTimezoneValidation + "valid_timezone \"$REIMS_TEST_TIMEZONE\"\n")
+		cmd.Env = append(os.Environ(), "REIMS_TEST_TIMEZONE="+tc.tz)
+		if out, err := cmd.CombinedOutput(); (err == nil) != tc.valid {
+			t.Errorf("shell validation for %q = %v, want %v: %s", tc.tz, err == nil, tc.valid, out)
+		}
+	}
+	for _, tc := range []struct {
+		config, want string
+		present      bool
+	}{
+		{`{"timezone":"America/Argentina/Buenos_Aires","vm":"mac"}`, "America/Argentina/Buenos_Aires", true},
+		{`{"timezone":"","vm":"mac"}`, "", true},
+		{`{"vm":"\"timezone\":\"UTC\""}`, "", false},
+	} {
+		cmd := exec.Command(shBin, "-s")
+		cmd.Stdin = strings.NewReader(guestTimezoneConfig + "config_timezone \"$REIMS_TEST_CONFIG\"\n")
+		cmd.Env = append(os.Environ(), "REIMS_TEST_CONFIG="+tc.config)
+		if out, err := cmd.CombinedOutput(); (err == nil) != tc.present || strings.TrimSpace(string(out)) != tc.want {
+			t.Errorf("shell timezone from %s = %q, %v, want %q", tc.config, out, err, tc.want)
+		}
+	}
+	testTimezoneScripts(t, shBin, rootScript)
 }
 
 func TestTextInputV3HandshakeAndV2Fallback(t *testing.T) {

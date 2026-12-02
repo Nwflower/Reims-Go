@@ -37,14 +37,21 @@ func TestGuestAgentFolderMounts(t *testing.T) {
 		}
 	}
 	agent, uninstall, install := string(GuestAgentScript()), string(GuestUninstallScript()), string(GuestInstallScript())
-	if CurrentAgentVersion != KeymapAgentVersion {
-		t.Fatalf("CurrentAgentVersion = %d, want keymap version %d", CurrentAgentVersion, KeymapAgentVersion)
+	dnsPaths := strings.NewReplacer(
+		"/Library/LaunchDaemons/com.reimsgo.dns-proxy.plist", "$PWD/dns-proxy.plist",
+		"/private/etc/reims-host-dns", `"$PWD/system tools"`,
+		"/Volumes/REIMSTOOLS/Disable-Host-DNS.command", "$PWD/media/Disable-Host-DNS.command",
+	)
+	uninstall = dnsPaths.Replace(uninstall)
+	if CurrentAgentVersion != HostDNSAgentVersion {
+		t.Fatalf("CurrentAgentVersion = %d, want Host DNS version %d", CurrentAgentVersion, HostDNSAgentVersion)
 	}
 	versionMarker := `"agent_version\":` + strconv.Itoa(CurrentAgentVersion) + `,`
 	if !strings.Contains(agent, versionMarker) || !strings.Contains(install, "Reims Guest Tools installed") {
 		t.Fatal("Guest Tools scripts do not advertise the current agent version")
 	}
-	mounts := scriptSection(t, agent, "urlencode() {", "\nhash_file() {") +
+	mounts := guestTimezoneAgent + guestTimezoneConfig +
+		scriptSection(t, agent, "urlencode() {", "\nhash_file() {") +
 		scriptSection(t, agent, "\ndrive_mount_failures=", "\nreport_status() {")
 	t.Run("reconcile", func(t *testing.T) {
 		run(t, folderShellFixture+mounts+folderReconcileChecks, "-s")
@@ -58,13 +65,22 @@ func TestGuestAgentFolderMounts(t *testing.T) {
 	for _, name := range []string{"owned", "user_file", "user_link"} {
 		t.Run("uninstall_"+name, func(t *testing.T) {
 			run(t, folderShellFixture+folderUninstallSetup+
-				"\nrun_uninstall() {\n"+uninstall+"\n}\nrun_uninstall\n"+folderUninstallChecks, "-s", "--", name)
+				"\nrun_uninstall() {\n"+uninstall+"\n}\nrun_uninstall --user-only\n"+folderUninstallChecks, "-s", "--", name)
 		})
 	}
 	t.Run("uninstall_busy", func(t *testing.T) {
 		run(t, folderShellFixture+folderUninstallSetup+
 			"\nrun_uninstall() {\n"+uninstall+"\n}\n"+folderUninstallBusyChecks+folderUninstallChecks, "-s", "--", "owned")
 	})
+	disableDNS := dnsPaths.Replace(strings.ReplaceAll(string(guestDisableHostDNS), "\r\n", "\n"))
+	for _, scenario := range []string{"local", "media", "cancelled", "restore_failed", "flush_failed"} {
+		t.Run("uninstall_dns_"+scenario, func(t *testing.T) {
+			run(t, folderShellFixture+folderUninstallSetup+
+				"\nrun_uninstall() {\n"+uninstall+"\n}\n"+
+				"cat > disable-dns <<'DISABLE_DNS'\n"+disableDNS+"DISABLE_DNS\n"+
+				folderUninstallDNSChecks, "-s", "--", "owned", scenario)
+		})
+	}
 	install = strings.Replace(install, `SRC="/Volumes/REIMSTOOLS"`, `SRC="$PWD/tools"`, 1)
 	for _, scenario := range []string{"new_vm", "new_token", "busy", "same_identity"} {
 		t.Run("install_"+scenario, func(t *testing.T) {
@@ -125,7 +141,7 @@ curl() {
         shift
     done
     case "$1" in
-        */v1/config) printf '{"shared_folders_count":%s,"shared_drives":[]}\n' "$count" ;;
+        */v1/config) printf '{"shared_folders_count":%s,"shared_drives":[],"timezone":""}\n' "$count" ;;
         */v1/folders)
             printf 'folders\n' >> calls
             [ "$format" = '\n%{http_code}' ] || return 1
@@ -284,7 +300,7 @@ esac
 
 const folderUninstallBusyChecks = `
 busy=1
-if (run_uninstall) > uninstall_stdout 2> uninstall_stderr; then
+if (run_uninstall --user-only) > uninstall_stdout 2> uninstall_stderr; then
     echo "busy uninstall succeeded" >&2
     exit 1
 fi
@@ -295,7 +311,76 @@ expect "$(grep -c 'uninstalled' uninstall_stdout || true)" 0
 expect "$(readlink "$FOLDER_DESKTOP_LINK")" "$FOLDER_MOUNT_ROOT"
 grep -Fq "on $FOLDER_MOUNT_ROOT/work (" mounts
 busy=0
-run_uninstall
+run_uninstall --user-only
+`
+
+const folderUninstallDNSChecks = `
+export DNS_SCENARIO="$2"
+system_tools="$PWD/system tools"
+mkdir "$system_tools" media
+touch dns-proxy.plist "$system_tools/dns-proxy.pl" "$system_tools/dns-proxy.conf"
+printf 'Ethernet\n192.0.2.53\n\n' > "$system_tools/dns-proxy.previous-dns"
+printf '127.0.0.1\n' > current-dns
+disable_path="$system_tools/Disable-Host-DNS.command"
+case "$DNS_SCENARIO" in
+    media) disable_path="$PWD/media/Disable-Host-DNS.command" ;;
+    local)
+        printf '#!/bin/sh\nexit 9\n' > media/Disable-Host-DNS.command
+        chmod +x media/Disable-Host-DNS.command ;;
+esac
+cp disable-dns "$disable_path"
+chmod +x "$disable_path"
+cat > sudo <<'EOF'
+#!/bin/sh
+if [ "$1" = -v ]; then
+    [ "$DNS_SCENARIO" != cancelled ]
+    exit $?
+fi
+exec "$@"
+EOF
+cat > networksetup <<'EOF'
+#!/bin/sh
+case "$1" in
+    -listallnetworkservices) printf 'Network services:\nEthernet\n' ;;
+    -getdnsservers) cat current-dns ;;
+    -setdnsservers)
+        [ "$DNS_SCENARIO" != restore_failed ] || exit 1
+        printf '%s\n' "$3" > current-dns ;;
+    *) exit 1 ;;
+esac
+EOF
+cat > launchctl <<'EOF'
+#!/bin/sh
+if [ "$1" = bootout ]; then
+    [ "$(cat current-dns)" = 192.0.2.53 ] || exit 1
+    touch dns-stopped
+fi
+EOF
+printf '#!/bin/sh\n[ "$DNS_SCENARIO" != flush_failed ]\n' > dscacheutil
+chmod +x sudo networksetup launchctl dscacheutil
+case "$DNS_SCENARIO" in
+    local|media)
+        run_uninstall
+        expect "$(cat current-dns)" 192.0.2.53
+        [ -f dns-stopped ]
+        [ ! -f dns-proxy.plist ]
+        [ ! -d "$APP_DIR" ]
+        [ ! -f "$system_tools/dns-proxy.previous-dns" ]
+        ;;
+    *)
+        if (run_uninstall) > uninstall_stdout 2> uninstall_stderr; then
+            echo "uninstall succeeded after DNS cleanup failed" >&2
+            exit 1
+        fi
+        grep -Fq 'retry uninstalling' uninstall_stderr
+        [ -f dns-proxy.plist ]
+        [ -f "$APP_DIR/config" ]
+        [ -f "$system_tools/dns-proxy.pl" ]
+        [ -f "$system_tools/dns-proxy.conf" ]
+        [ -f "$system_tools/dns-proxy.previous-dns" ]
+        [ -x "$disable_path" ]
+        ;;
+esac
 `
 
 const folderOwnershipChecks = `

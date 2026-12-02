@@ -1,0 +1,7 @@
+{
+  "group": "new",
+  "order": 35,
+  "authors": ["reiasu2", "yxc0915"],
+  "zh": "在 macOS 虚拟机设置中选择跟随宿主机或固定时区。同步需要更新并授权 Guest Tools。 [#66](https://github.com/Nwflower/Reims-Go/pull/66)",
+  "en": "Set a fixed timezone or follow the host in macOS VM settings. Sync requires updated and authorized Guest Tools. [#66](https://github.com/Nwflower/Reims-Go/pull/66)"
+}

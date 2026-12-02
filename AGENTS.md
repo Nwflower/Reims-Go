@@ -6,7 +6,9 @@
 
 Reims-Go 是面向 Windows x86-64 的免编译 macOS 虚拟机桌面启动器与工作台，桌面窗口与命令行共用同一份 Go 核心。
 
-上游 [`steelbrain/reims-vgpu`](https://github.com/steelbrain/reims-vgpu) 提供虚拟显卡引擎、Metal 转 Vulkan 运行库与底层命令行工具。本仓库负责客户端界面、命令行外壳、硬件体检、宿客协作、恢复点与插件托管。便携运行时的编译、依赖补丁、打包与预览发布由 [Reims vGPU fork 的构建流水线](https://github.com/yxc0915/reims-vgpu/blob/master/.github/workflows/runtime-preview.yml) 独立负责。
+`steelbrain/reims-vgpu` 是虚拟显卡引擎、Metal 转 Vulkan 运行库与底层命令行工具的技术上游。本仓库负责客户端界面、命令行外壳、硬件体检、宿客协作、恢复点与插件托管。 [技术上游](https://github.com/steelbrain/reims-vgpu)
+
+Reims-Go 发布的便携运行时基于团队独立维护的 `reims-go/reims-vgpu` 和 `reims-go/qemu-reims-vgpu` 构建。运行时维护仓库通过 `vendor/qemu` 固定团队 QEMU 仓库的提交，并负责编译、依赖补丁、打包和预览发布。 [运行时维护仓库](https://github.com/reims-go/reims-vgpu) · [QEMU 维护仓库](https://github.com/reims-go/qemu-reims-vgpu) · [运行时构建流程](https://github.com/reims-go/reims-vgpu/blob/master/.github/workflows/runtime-preview.yml)
 
 ## 存储与调试目录纪律
 
@@ -46,14 +48,4 @@ Reims-Go 自身代码采用 [Apache-2.0](LICENSE) 协议。便携运行时以独
 
 ## 文档导航
 
-| 文档 | 说明 |
-| :--- | :--- |
-| [English](README.md) / [简体中文](README.zh-CN.md) | 项目总览、核心特性与快速开始，默认英文 |
-| [`CHANGELOG.md`](CHANGELOG.md) | 客户端版本更新日志 |
-| [`docs/architecture.md`](docs/architecture.md) | 系统边界、进程通信、安全隔离与便携运行时契约 |
-| [`docs/design-guidelines.md`](docs/design-guidelines.md) | 状态模型、界面层级与文案规范 |
-| [`docs/plugin-architecture.md`](docs/plugin-architecture.md) | 插件隔离模型、包清单与公开契约规则 |
-| [`docs/testing.md`](docs/testing.md) | 分级测试命令与并发隔离规则 |
-| [`docs/pr-review-guidelines.md`](docs/pr-review-guidelines.md) | PR 跨仓归属审查与自动审核规范 |
-| [`docs/changelog.md`](docs/changelog.md) | 双语变更片段格式与版本编入流程 |
-| [运行时补丁与上游跟踪](https://github.com/yxc0915/reims-vgpu/blob/master/packaging/windows-runtime/patches/README.md) | 外部运行时仓库源码入口与依赖补丁 |
+开始处理用户任务前，先通过 [AI 文档索引](AI-DOCS.md) 定位修改目标涉及的领域，并阅读对应的规范。跨领域任务须查阅各相关规范。

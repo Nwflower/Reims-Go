@@ -230,6 +230,14 @@ export function GetActiveTheme() {
   return window['go']['app']['App']['GetActiveTheme']();
 }
 
+export function GetGuestToolsHostDNS(arg1) {
+  return window['go']['app']['App']['GetGuestToolsHostDNS'](arg1);
+}
+
+export function GetHostDNSConfig() {
+  return window['go']['app']['App']['GetHostDNSConfig']();
+}
+
 export function GetLicenseTexts() {
   return window['go']['app']['App']['GetLicenseTexts']();
 }
@@ -324,6 +332,14 @@ export function GetVMThumbnail(arg1) {
 
 export function GetVMThumbnailWithDriver(arg1, arg2) {
   return window['go']['app']['App']['GetVMThumbnailWithDriver'](arg1, arg2);
+}
+
+export function GetVMTimezone(arg1) {
+  return window['go']['app']['App']['GetVMTimezone'](arg1);
+}
+
+export function GetVMTimezoneWithDriver(arg1, arg2) {
+  return window['go']['app']['App']['GetVMTimezoneWithDriver'](arg1, arg2);
 }
 
 export function GoldenGateStatus() {
@@ -558,6 +574,14 @@ export function SetGuestPreventSleep(arg1, arg2) {
   return window['go']['app']['App']['SetGuestPreventSleep'](arg1, arg2);
 }
 
+export function SetGuestToolsHostDNS(arg1, arg2) {
+  return window['go']['app']['App']['SetGuestToolsHostDNS'](arg1, arg2);
+}
+
+export function SetHostDNSConfig(arg1) {
+  return window['go']['app']['App']['SetHostDNSConfig'](arg1);
+}
+
 export function SetLocale(arg1) {
   return window['go']['app']['App']['SetLocale'](arg1);
 }
@@ -614,6 +638,14 @@ export function SetVMSharedFolderMode(arg1, arg2, arg3) {
   return window['go']['app']['App']['SetVMSharedFolderMode'](arg1, arg2, arg3);
 }
 
+export function SetVMTimezone(arg1, arg2) {
+  return window['go']['app']['App']['SetVMTimezone'](arg1, arg2);
+}
+
+export function SetVMTimezoneWithDriver(arg1, arg2, arg3) {
+  return window['go']['app']['App']['SetVMTimezoneWithDriver'](arg1, arg2, arg3);
+}
+
 export function ShowMainWindow() {
   return window['go']['app']['App']['ShowMainWindow']();
 }
@@ -648,6 +680,10 @@ export function SuspendVM(arg1) {
 
 export function SuspendVMWithDriver(arg1, arg2) {
   return window['go']['app']['App']['SuspendVMWithDriver'](arg1, arg2);
+}
+
+export function TestHostDNS(arg1) {
+  return window['go']['app']['App']['TestHostDNS'](arg1);
 }
 
 export function ToggleBorderless(arg1, arg2) {

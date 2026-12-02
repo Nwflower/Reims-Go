@@ -15,6 +15,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
+	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
 // ReimsMacOSCapabilities lists all capabilities supported by builtin.driver.reims-macos.
@@ -252,6 +253,11 @@ func (d *ReimsMacOSDriver) Set(ctx context.Context, req driver.SetRequest, stdou
 	}
 	if reims.HasCtlSetChanges(opts) {
 		if err := c.Set(ctx, opts, stdout, stderr); err != nil {
+			return err
+		}
+	}
+	if opts.NestedVirt != nil {
+		if err := vmstart.SaveVMNestedVirt(cur.Directory, vmstart.VMNestedVirtConfig{Enabled: *opts.NestedVirt}); err != nil {
 			return err
 		}
 	}

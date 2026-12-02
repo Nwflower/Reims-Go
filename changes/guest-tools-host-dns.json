@@ -1,0 +1,7 @@
+{
+  "group": "new",
+  "order": 27,
+  "authors": ["reiasu2", "yxc0915"],
+  "zh": "已安装的 macOS 虚拟机可通过 Guest Tools 使用宿主系统 DNS 或 DoH，适用于直连 DNS 受限的网络。 [#65](https://github.com/Nwflower/Reims-Go/pull/65)",
+  "en": "Use the host DNS resolver or DoH through Guest Tools in installed macOS VMs on networks that block direct DNS. [#65](https://github.com/Nwflower/Reims-Go/pull/65)"
+}

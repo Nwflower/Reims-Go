@@ -39,6 +39,7 @@ type SuspendInfo struct {
 	ExtraArgs        string `json:"extra_args,omitempty"`
 	RuntimeCommit    string `json:"runtime_commit"`
 	VendorQemuCommit string `json:"vendor_qemu_commit,omitempty"`
+	SuspendCompatID  string `json:"suspend_compat_id,omitempty"`
 	CreatedAt        string `json:"created_at"`
 	VMStateSize      int64  `json:"vmstate_size"`
 }
@@ -128,6 +129,7 @@ func BuildSuspendInfo(d VMDetail, active rt.Installed, vmstateSize int64) Suspen
 		ExtraArgs:        StripIncomingDeferArgs(d.ExtraArgs),
 		RuntimeCommit:    strings.TrimSpace(active.Commit),
 		VendorQemuCommit: strings.TrimSpace(active.Manifest.VendorQemuCommit),
+		SuspendCompatID:  rt.SuspendCompatibilityID(active.Commit, active.Manifest.SuspendCompatID),
 		CreatedAt:        time.Now().UTC().Format(time.RFC3339),
 		VMStateSize:      vmstateSize,
 	}
@@ -179,11 +181,18 @@ func ValidateSuspendCompatibility(meta SuspendInfo, cur VMDetail, active rt.Inst
 	if meta.Network != cur.Network {
 		diffs = append(diffs, fmt.Sprintf("Network (%v -> %v)", meta.Network, cur.Network))
 	}
-	if meta.VendorQemuCommit != "" && active.Manifest.VendorQemuCommit != "" &&
-		!strings.EqualFold(strings.TrimSpace(meta.VendorQemuCommit), strings.TrimSpace(active.Manifest.VendorQemuCommit)) {
+	savedID := rt.SuspendCompatibilityID(meta.RuntimeCommit, meta.SuspendCompatID)
+	activeID := rt.SuspendCompatibilityID(active.Commit, active.Manifest.SuspendCompatID)
+	switch {
+	case savedID != "" && activeID != "":
+		if savedID != activeID {
+			diffs = append(diffs, fmt.Sprintf("Suspend compatibility (%s -> %s)", savedID, activeID))
+		}
+	case meta.VendorQemuCommit != "" && active.Manifest.VendorQemuCommit != "" &&
+		!strings.EqualFold(strings.TrimSpace(meta.VendorQemuCommit), strings.TrimSpace(active.Manifest.VendorQemuCommit)):
 		diffs = append(diffs, fmt.Sprintf("QEMU commit (%s -> %s)", shortRev(meta.VendorQemuCommit), shortRev(active.Manifest.VendorQemuCommit)))
-	} else if meta.RuntimeCommit != "" && active.Commit != "" &&
-		!strings.EqualFold(strings.TrimSpace(meta.RuntimeCommit), strings.TrimSpace(active.Commit)) {
+	case meta.RuntimeCommit != "" && active.Commit != "" &&
+		!strings.EqualFold(strings.TrimSpace(meta.RuntimeCommit), strings.TrimSpace(active.Commit)):
 		diffs = append(diffs, fmt.Sprintf("Runtime (%s -> %s)", meta.RuntimeCommit, active.Commit))
 	}
 	return diffs

@@ -8,6 +8,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
+	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
 func resolveVMDiskPath(d reims.VMDetail) string {
@@ -63,6 +64,7 @@ func (a *App) getVMDetailLegacy(name string, epoch uint64) (reims.VMDetail, erro
 	a.populateGuestToolsDetail(&d, epoch)
 	a.populateGuestLangDetail(&d)
 	populateSuspendDetail(&d)
+	populateNestedVirtDetail(&d)
 	return d, nil
 }
 
@@ -96,7 +98,16 @@ func (a *App) getVMDetail(name string, epoch uint64) (reims.VMDetail, error) {
 	a.populateGuestToolsDetail(&d, epoch)
 	a.populateGuestLangDetail(&d)
 	populateSuspendDetail(&d)
+	populateNestedVirtDetail(&d)
 	return d, nil
+}
+
+// populateNestedVirtDetail reads the VM's nested-virtualization switch, which Reims-Go keeps
+// in the VM directory rather than in the configuration reims-ctl manages.
+func populateNestedVirtDetail(d *reims.VMDetail) {
+	cfg, err := vmstart.ReadVMNestedVirt(d.Directory)
+	d.NestedVirtInvalid = err != nil
+	d.NestedVirt = cfg.Enabled
 }
 
 func populateSuspendDetail(d *reims.VMDetail) {

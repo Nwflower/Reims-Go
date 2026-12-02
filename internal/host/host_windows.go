@@ -126,11 +126,12 @@ func Inspect(dataRoot string) Report {
 		memSpecCopy = &cp
 	}
 	rep := Report{
-		DefenderRealtimeActive: probeDefenderRealtime(),
+		DefenderRealtimeActive:    probeDefenderRealtime(),
 		OS:                        "windows",
 		Arch:                      runtime.GOARCH,
 		LogicalCPUs:               runtime.NumCPU(),
 		DataRoot:                  dataRoot,
+		Timezone:                  DetectHostTimezone(),
 		WHPX:                      probeWHPX(),
 		NeedsColdRebootWorkaround: st.needsColdReboot,
 		GPUs:                      gpusCopy,

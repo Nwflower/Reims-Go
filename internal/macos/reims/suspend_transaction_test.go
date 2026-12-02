@@ -87,3 +87,47 @@ func TestSuspendTransactionKeepsSealedFilesWhenPublicationFails(t *testing.T) {
 		t.Fatalf("recoverable snapshot = %q, %v, %v", state, paths, err)
 	}
 }
+
+func TestSuspendTransactionChecksRuntimeCompatibilityFamily(t *testing.T) {
+	dir := t.TempDir()
+	media := filepath.Join(dir, "disk.qcow2")
+	for _, path := range []string{media, filepath.Join(dir, "vm.toml"), SuspendStatePath(dir) + ".tmp"} {
+		if err := os.WriteFile(path, []byte("test state"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := VMDetail{Name: "test", Directory: dir, CPUs: 2}
+	saved := rt.Installed{Commit: "a1b2c3d-p1", Manifest: rt.Manifest{
+		SuspendCompatID: "a1b2c3d", VendorQemuCommit: strings.Repeat("a", 40),
+	}}
+	if _, err := SealSuspend(d, saved, []string{media}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := ReadSuspendInfo(dir)
+	if err != nil || info.SuspendCompatID != "a1b2c3d" {
+		t.Fatalf("saved suspend compatibility = %+v, %v", info, err)
+	}
+	candidate := rt.Installed{Commit: "a1b2c3d-p2", Manifest: rt.Manifest{
+		SuspendCompatID: "a1b2c3d", VendorQemuCommit: strings.Repeat("b", 40),
+	}}
+	if _, _, err := ValidateSuspendFiles(d, candidate); err != nil {
+		t.Fatalf("compatible revision rejected: %v", err)
+	}
+
+	otherFamily := candidate
+	otherFamily.Commit = "d4e5f6a"
+	otherFamily.Manifest.SuspendCompatID = "d4e5f6a"
+	if _, _, err := ValidateSuspendFiles(d, otherFamily); err == nil || !strings.Contains(err.Error(), "Suspend compatibility") {
+		t.Fatalf("different family was not rejected: %v", err)
+	}
+	if !HasSuspendState(dir) {
+		t.Fatal("compatibility check removed the saved state")
+	}
+
+	if err := os.WriteFile(media, []byte("changed disk content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ValidateSuspendFiles(d, candidate); err == nil || !strings.Contains(err.Error(), "disk.qcow2") {
+		t.Fatalf("compatible revision bypassed media verification: %v", err)
+	}
+}

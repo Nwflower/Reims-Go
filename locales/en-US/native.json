@@ -234,6 +234,8 @@
   "err.whpx_missing": "Windows Hypervisor Platform (WHPX) is not enabled. Enable WHPX on the Host page and restart Windows before starting the VM",
   "err.whpx_no_hypervisor": "Windows Hypervisor is not active (unrelated to disk space). Ensure Intel VT-x / AMD SVM is enabled in BIOS, enable WHPX on the Host page, run `bcdedit /set hypervisorlaunchtype auto` as Administrator, and restart Windows",
   "err.whpx_unsupported": "Windows Hypervisor Platform (WHPX) is not supported on this OS; Windows 10 1803 or newer is required",
+  "vmstart.nested_vmx.invalid": "The nested virtualization setting could not be read. Starting with the default CPU settings.",
+  "vmstart.nested_vmx.unavailable": "Nested virtualization is unavailable with the current Windows host and interrupt controller settings.",
   "installer.paused": {
     "message": "Paused. Run `reims-go installer download {ver}` again to continue where it stopped.",
     "$params": [

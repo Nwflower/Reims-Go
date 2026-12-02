@@ -1,5 +1,5 @@
 import * as Alert from '@radix-ui/react-alert-dialog'
-import { CircleAlert, Copy, Cpu, Eye, EyeOff, FolderPlus, HardDrive, Info, Keyboard, LucideIcon, Monitor, Shuffle, Trash2, Wrench } from 'lucide-react'
+import { Check, CircleAlert, Copy, Cpu, Eye, EyeOff, FolderPlus, HardDrive, Info, Keyboard, LucideIcon, Monitor, Shuffle, Trash2, Wrench } from 'lucide-react'
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
 import '../i18n/domains/settings.gen'
 import { I18nKey, parseAppError, t } from '../i18n'
@@ -32,6 +32,7 @@ import {
 import { applyKernelIrqchip, findOptimization, kernelIrqchipHint, parseKernelIrqchip } from '../lib/optimizations'
 import { useVMStats } from '../lib/vmStats'
 import { createKeymapRequests, keymapPresetUpdate, type KeymapState } from '../lib/vmKeymap'
+import { createVMSettingRequests, type VMSettingState } from '../lib/vmSettingRequests'
 import { DiskCompactResult, DiskResizeResult, DisplayInfo, DriveShareSettings, HostReport, Locale, Optimization, PluginInfo, SetOpts, SharedFolderInfo, SharedFolderMode, SharedFolderSettings, SMBIOSIdentity, ValidationIssue, VMAffinityStatus, VMDetail, VMStats } from '../types'
 import { Button, IconButton } from '../ui/controls'
 import { Modal } from '../ui/dialog'
@@ -66,6 +67,7 @@ const FIELD_CAT: Record<Field, Cat> = {
   guest_lang: 'general',
   cpus: 'compute',
   memory: 'compute',
+  nested_virt: 'compute',
   graphics: 'display',
   gpu: 'display',
   resolution: 'display',
@@ -88,6 +90,26 @@ const LOG_LEVELS = ['error', 'warn', 'info', 'debug', 'trace'] as const
 const CUSTOM = '__custom'
 const PRIMARY_DISPLAY_OPT = '__primary'
 const RES_RE = /^\s*\d{3,5}\s*[x×]\s*\d{3,5}\s*$/i
+
+type VMTimezoneStatus = Awaited<ReturnType<typeof api.GetVMTimezoneWithDriver>>
+
+const GUEST_TOOLS_INSTALL_CMD = 'sh /Volumes/REIMSTOOLS/Install-Reims-Tools.command'
+const GUEST_TIMEZONE_APPLY_CMD = 'sh /Volumes/REIMSTOOLS/Apply-Timezone.command'
+
+const GUEST_TIMEZONE_PRESETS: ReadonlyArray<{ value: string; labelKey: I18nKey; detail?: string }> = [
+  { value: 'Asia/Shanghai', labelKey: 'guestTimezoneShanghai', detail: 'Asia/Shanghai' },
+  { value: 'Asia/Hong_Kong', labelKey: 'guestTimezoneHongKong', detail: 'Asia/Hong_Kong' },
+  { value: 'Asia/Taipei', labelKey: 'guestTimezoneTaipei', detail: 'Asia/Taipei' },
+  { value: 'Asia/Tokyo', labelKey: 'guestTimezoneTokyo', detail: 'Asia/Tokyo' },
+  { value: 'Asia/Seoul', labelKey: 'guestTimezoneSeoul', detail: 'Asia/Seoul' },
+  { value: 'Asia/Singapore', labelKey: 'guestTimezoneSingapore', detail: 'Asia/Singapore' },
+  { value: 'Europe/London', labelKey: 'guestTimezoneLondon', detail: 'Europe/London' },
+  { value: 'Europe/Berlin', labelKey: 'guestTimezoneBerlin', detail: 'Europe/Berlin' },
+  { value: 'America/Los_Angeles', labelKey: 'guestTimezoneLosAngeles', detail: 'America/Los_Angeles' },
+  { value: 'America/New_York', labelKey: 'guestTimezoneNewYork', detail: 'America/New_York' },
+  { value: 'Australia/Sydney', labelKey: 'guestTimezoneSydney', detail: 'Australia/Sydney' },
+  { value: 'UTC', labelKey: 'guestTimezoneUTC' },
+]
 
 const normPath = (s: string | undefined) => (s ?? '').replace(/\//g, '\\').toLowerCase()
 const normRes = (s: string | undefined) => (s ?? '').replace(/\s/g, '').replace(/×/g, 'x').toLowerCase()
@@ -120,6 +142,7 @@ function baseline(detail: VMDetail, host: HostReport): SetOpts {
     name: detail.name,
     cpus: detail.cpus,
     memory: detail.memory,
+    nested_virt: detail.nested_virt,
     graphics: detail.graphics,
     displays: detail.displays || 1,
     disk_controller: detail.disk_controller,
@@ -200,6 +223,11 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
   const [vmPlugins, setVmPlugins] = useState<PluginInfo[]>([])
   const [vmPluginVals, setVmPluginVals] = useState<Record<string, Record<string, unknown>>>({})
   const vmSettingsKey = `${driverID}:${detail.name}`
+  const activeVMKeyRef = useRef(vmSettingsKey)
+  activeVMKeyRef.current = vmSettingsKey
+  const [{ value: tzStatus, error: tzErr, busy: tzBusy }, setTzState] = useState<VMSettingState<VMTimezoneStatus>>({ value: null, error: '', busy: false })
+  const [tzRequests] = useState(() => createVMSettingRequests<VMTimezoneStatus>(() => activeVMKeyRef.current,
+    (patch) => setTzState((state) => ({ ...state, ...patch }))))
   const [smbios, setSmbios] = useState<SMBIOSIdentity | null>(null)
   const [smbiosErr, setSmbiosErr] = useState('')
   const [smbiosReveal, setSmbiosReveal] = useState(false)
@@ -307,6 +335,7 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
   const resBad = customRes && !RES_RE.test(form.resolution ?? '')
   const sshOn = (form.ssh_port ?? 0) > 0
   const localBlock = resBad
+  const nestedVirtAvailable = host.whpx === 'ready' && host.whpx_caps?.nested_vmx && !host.needs_cold_reboot_workaround
 
   const rowProps = (f: Field) => ({
     field: f,
@@ -380,6 +409,27 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
       })
     return () => { active = false }
   }, [driverID, detail.name, running, hostDisplaysSig, cat === 'display'])
+
+  useEffect(() => {
+    setTzState({ value: null, error: '', busy: tzRequests.isWriting(vmSettingsKey) })
+  }, [vmSettingsKey, tzRequests])
+
+  useEffect(() => {
+    if (cat !== 'general') return
+    const { refresh, stop } = tzRequests.watch(vmSettingsKey, () => api.GetVMTimezoneWithDriver(driverID, detail.name))
+    void refresh()
+    const timer = window.setInterval(refresh, 3000)
+    return () => { stop(); window.clearInterval(timer) }
+  }, [cat, driverID, detail.name, running, vmSettingsKey, tzRequests])
+
+  const updateTimezone = async (nextSetting: string) => {
+    if (busy || displayBusyRef.current || !tzStatus) return
+    const currentSetting = tzStatus.mode === 'off' ? 'off' : tzStatus.mode === 'custom' ? tzStatus.timezone : 'host'
+    if (nextSetting === currentSetting) return
+    if (await tzRequests.write(vmSettingsKey, () => api.SetVMTimezoneWithDriver(driverID, detail.name, nextSetting))) {
+      onToast({ kind: 'ok', title: tr('guestTimezoneSaved') })
+    }
+  }
 
   useEffect(() => {
     let active = true
@@ -549,7 +599,7 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
   }
 
   const handleTargetDisplayChange = async (nextValue: string) => {
-    if (busy || displayBusyRef.current || displayStatus === null) return
+    if (busy || displayBusyRef.current || tzRequests.isWriting(vmSettingsKey) || displayStatus === null) return
     const nextTarget = nextValue === PRIMARY_DISPLAY_OPT ? '' : nextValue
     const currentTarget = displayStatus.target_display ?? ''
     if (nextTarget.toLowerCase() === currentTarget.toLowerCase()) return
@@ -602,7 +652,7 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
   }
 
   const handleSave = async () => {
-    if (busy || displayBusyRef.current || changed.length === 0 || localBlock) return
+    if (busy || displayBusyRef.current || tzRequests.isWriting(vmSettingsKey) || changed.length === 0 || localBlock) return
     setErr('')
     setIssues([])
     setBusy(true)
@@ -650,6 +700,53 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
 
   // ── Pages ────────────────────────────────────────────────
 
+  const detectedHostTZ = tzStatus?.host_timezone || host.timezone || ''
+  const tzSelectedValue = tzStatus?.mode === 'custom' ? tzStatus.timezone : tzStatus?.mode
+  const tzOptions = [
+    { value: 'host', label: tr('guestTimezoneHost'), detail: detectedHostTZ || undefined },
+    ...GUEST_TIMEZONE_PRESETS.map((p) => ({
+      value: p.value,
+      label: tr(p.labelKey),
+      detail: p.detail,
+    })),
+    ...(tzStatus?.mode === 'custom' && tzStatus.timezone && !GUEST_TIMEZONE_PRESETS.some((p) => p.value === tzStatus.timezone)
+      ? [{ value: tzStatus.timezone, label: tzStatus.timezone }]
+      : []),
+    { value: 'off', label: tr('guestTimezoneOff') },
+  ]
+  let tzDesc: React.ReactNode = tr('guestTimezoneDesc')
+  let tzCommand = ''
+  if (tzStatus) {
+    const tzEffective = tzStatus.effective_timezone
+    if (tzStatus.mode === 'off') {
+      tzDesc = tr('guestTimezoneOffDesc')
+    } else if (detail.guest_tools_disabled) {
+      tzDesc = <span className="warn-text">{tr('gtStatusOffTip')}</span>
+    } else if (!tzEffective) {
+      tzDesc = <span className="warn-text">{tr('guestTimezoneHostUnknown')}</span>
+    } else if (tzStatus.running && tzStatus.guest_connected) {
+      const tzFailure = tzStatus.timezone_error
+        ? <span className="warn-text">{tr('guestTimezoneApplyFailed', { tz: tzEffective })}</span>
+        : null
+      if (tzStatus.guest_agent_version < tzStatus.required_agent_version) {
+        tzDesc = <span className="warn-text">{tr(detail.guest_tools_attached ? 'guestTimezoneUpgradeHint' : 'guestTimezoneUpgradeAttachHint', { version: tzStatus.required_agent_version })}</span>
+        if (detail.guest_tools_attached) tzCommand = GUEST_TOOLS_INSTALL_CMD
+      } else if (!tzStatus.helper_ready) {
+        const hint = tr(detail.guest_tools_attached ? 'guestTimezoneApplyHint' : 'guestTimezoneApplyAttachHint')
+        tzDesc = tzFailure ? <div className="stack-1">{tzFailure}<span>{hint}</span></div> : hint
+        if (detail.guest_tools_attached) tzCommand = GUEST_TIMEZONE_APPLY_CMD
+      } else if (tzFailure) {
+        tzDesc = tzFailure
+      } else if (tzStatus.guest_applied === tzEffective) {
+        tzDesc = <span className="ok-text"><Check size={12} aria-hidden="true" />{tr('guestTimezoneSynced', { tz: tzEffective })}</span>
+      } else {
+        tzDesc = tr('guestTimezoneSyncing', { tz: tzEffective })
+      }
+    } else if (detail.guest_tools_attached) {
+      tzCommand = GUEST_TOOLS_INSTALL_CMD
+    }
+  }
+
   const general = (
     <>
       <SetGroup title={tr('groupMacOS')}>
@@ -670,6 +767,29 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
               ]}
             />
           }
+        />
+        <SetRow
+          title={tr('guestTimezoneTitle')}
+          desc={tzDesc}
+          disabled={!tzStatus || tzBusy || displayBusy || busy}
+          error={tzErr || undefined}
+          control={
+            <PopupSelect
+              label={tr('guestTimezoneTitle')}
+              value={tzSelectedValue}
+              placeholder={tr('guestTimezoneLoading')}
+              onChange={updateTimezone}
+              options={tzOptions}
+            />
+          }
+          block={tzCommand ? (
+            <div className="cmd-line">
+              <code>{tzCommand}</code>
+              {onCopy && (
+                <IconButton small label={tr('copy')} icon={<Copy size={14} />} onClick={() => onCopy(tzCommand)} />
+              )}
+            </div>
+          ) : undefined}
         />
       </SetGroup>
       <SetGroup note={!detail.has_opencore ? tr('platformReadonly') : undefined}>
@@ -817,6 +937,13 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
               ]}
             />
           }
+        />
+        <SetRow
+          {...rowProps('nested_virt')}
+          title={tr('nestedVirtLabel')}
+          desc={tr(nestedVirtAvailable ? 'nestedVirtDesc' : 'nestedVirtUnavailable')}
+          error={detail.nested_virt_invalid && !dirty('nested_virt') ? tr('nestedVirtInvalid') : issueOf('nested_virt')}
+          control={<Switch label={tr('nestedVirtLabel')} checked={!!form.nested_virt} disabled={!nestedVirtAvailable && !form.nested_virt} onChange={(nested_virt) => set({ nested_virt })} />}
         />
         <SetRow
           title={tr('optSchedTitle')}
@@ -1624,7 +1751,7 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
         title={tr('settingsTitle', { name: detail.name })}
         subtitle={`${tr(running ? 'state_running' : 'state_stopped')} · ${tr('appliesNextStart')}`}
         closeLabel={tr('close')}
-        dismissable={!busy && !displayBusy && !confirmRWFolder}
+        dismissable={!busy && !displayBusy && !tzBusy && !confirmRWFolder}
         onClose={onClose}
       >
       <div className="settings-split" onKeyDown={onKeyDown}>
@@ -1673,8 +1800,8 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
           )}
         </span>
         <span className="hstack">
-          <Button variant="ghost" disabled={busy || displayBusy} onClick={onClose}>{tr('cancel')}</Button>
-          <Button variant="primary" busy={busy} disabled={displayBusy || changed.length === 0 || localBlock} onClick={handleSave} title="Ctrl+S">
+          <Button variant="ghost" disabled={busy || displayBusy || tzBusy} onClick={onClose}>{tr('cancel')}</Button>
+          <Button variant="primary" busy={busy} disabled={displayBusy || tzBusy || changed.length === 0 || localBlock} onClick={handleSave} title="Ctrl+S">
             {tr('save')}
           </Button>
         </span>

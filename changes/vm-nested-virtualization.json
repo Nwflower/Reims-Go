@@ -1,0 +1,7 @@
+{
+  "group": "new",
+  "order": 68,
+  "authors": ["zhongruan0522", "yxc0915"],
+  "zh": "支持 VMX 的 Windows 宿主机可为单台 macOS 虚拟机启用嵌套虚拟化。默认关闭，冷启动后生效。 [#72](https://github.com/Nwflower/Reims-Go/pull/72)",
+  "en": "Enable nested virtualization per macOS VM on Windows hosts with WHPX VMX support. Off by default, applied on cold start. [#72](https://github.com/Nwflower/Reims-Go/pull/72)"
+}

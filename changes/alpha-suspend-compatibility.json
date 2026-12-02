@@ -1,0 +1,7 @@
+{
+  "group": "improvements",
+  "order": 0,
+  "authors": ["yxc0915"],
+  "zh": "具有相同挂起兼容标识的 Alpha 修订可恢复同一主编号下保存的虚拟机挂起状态。",
+  "en": "Alpha revisions with the same suspend compatibility ID can resume VM state saved under the same base version."
+}

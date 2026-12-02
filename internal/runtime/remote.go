@@ -448,6 +448,20 @@ func splitRuntimeID(id string) (base, rev string) {
 	return id, ""
 }
 
+var suspendReleaseIDPattern = regexp.MustCompile(`^[0-9a-f]{7,40}(-p[1-9][0-9]*)?$`)
+
+// SuspendCompatibilityID accepts a declaration only for its own release family.
+// An absent declaration keeps the legacy exact-runtime checks.
+func SuspendCompatibilityID(releaseID, declared string) string {
+	releaseID = strings.ToLower(strings.TrimSpace(releaseID))
+	declared = strings.ToLower(strings.TrimSpace(declared))
+	base, _ := splitRuntimeID(releaseID)
+	if !suspendReleaseIDPattern.MatchString(releaseID) || declared != base {
+		return ""
+	}
+	return declared
+}
+
 // sameRuntimeID reports whether a and b refer to the same runtime build,
 // allowing short/full commit prefix matching only within the same revision.
 func sameRuntimeID(a, b string) bool {

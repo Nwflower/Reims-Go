@@ -105,6 +105,26 @@ func TestIncomingDeferArgsIdempotent(t *testing.T) {
 	}
 }
 
+func TestSuspendLegacyRuntimeStillRequiresExactVersion(t *testing.T) {
+	qemu := strings.Repeat("a", 40)
+	state := SuspendInfo{RuntimeCommit: "a1b2c3d", VendorQemuCommit: qemu}
+	active := rt.Installed{Commit: "a1b2c3d", Manifest: rt.Manifest{VendorQemuCommit: qemu}}
+	if diffs := ValidateSuspendCompatibility(state, VMDetail{}, active); len(diffs) != 0 {
+		t.Fatalf("legacy exact version rejected: %v", diffs)
+	}
+	active.Commit = "a1b2c3d-p1"
+	active.Manifest.SuspendCompatID = "a1b2c3d"
+	if diffs := ValidateSuspendCompatibility(state, VMDetail{}, active); len(diffs) != 1 || !strings.Contains(diffs[0], "Runtime") {
+		t.Fatalf("legacy state accepted a different revision: %v", diffs)
+	}
+
+	state.SuspendCompatID = "a1b2c3d"
+	active.Manifest.SuspendCompatID = "d4e5f6a"
+	if diffs := ValidateSuspendCompatibility(state, VMDetail{}, active); len(diffs) == 0 {
+		t.Fatal("compatibility declaration for another family was accepted")
+	}
+}
+
 func TestValidateSetRejectsSuspendedVM(t *testing.T) {
 	issues := ValidateSetLocalized(
 		SetOpts{Name: "tahoe", CPUs: 6},

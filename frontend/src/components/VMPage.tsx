@@ -1542,7 +1542,7 @@ const VMScreen: React.FC<{
       pending = true
       try {
         const t = await api.GetVMThumbnailWithDriver(driverID, name)
-        if (live && t?.data_url && (t.live || !running)) setThumb(t)
+        if (live && t?.data_url) setThumb(t)
       } catch (e) {
         console.warn('[vm] GetVMThumbnailWithDriver failed:', e)
       } finally {
@@ -1585,7 +1585,7 @@ const VMScreen: React.FC<{
         style={shown && under ? { backgroundImage: `url(${under})` } : undefined}
       >
         {shown ? <img key={thumb?.captured_at} className="vm-screen-img" src={shown} alt="" draggable={false} /> : <span className="vm-screen-off" />}
-        {running && shown && <span className="vm-screen-live" aria-hidden="true" />}
+        {running && thumb?.live && <span className="vm-screen-live" aria-hidden="true" />}
         {running && shown && onScreenshot && (
           <Tip label={shotLabel} side="left">
             <button

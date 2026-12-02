@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"image/png"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -86,8 +87,8 @@ func releaseVMThumbnail(name string) {
 	mu.Unlock()
 }
 
-// GetVMThumbnail returns a fresh frame while running or the saved frame while
-// suspended. An empty DataURL means there is no frame to show.
+// GetVMThumbnail returns the latest frame from this boot, or the saved frame
+// while suspended. An empty DataURL means there is no frame to show.
 func (a *App) GetVMThumbnail(name string) (VMThumbnail, error) {
 	return a.GetVMThumbnailWithDriver("", name)
 }
@@ -97,19 +98,31 @@ func (a *App) GetVMThumbnailWithDriver(driverID, name string) (VMThumbnail, erro
 		return VMThumbnail{}, nil
 	}
 	path := a.thumbPathForDriver(info.DriverID, name)
-	mu := vmThumbLockForDriver(info.DriverID, name)
-	if !mu.TryLock() {
-		return VMThumbnail{}, nil
-	}
-	defer mu.Unlock()
 	switch info.State {
 	case "suspended":
-		return readThumb(path, false), nil
+		return readThumb(path, time.Time{}), nil
 	case "running", "stopping":
-		return a.captureThumbWithDriver(info.DriverID, name, path), nil
 	default:
 		return VMThumbnail{}, nil
 	}
+	vm, ok := a.polledVMForDriver(info.DriverID, name)
+	if !ok || (vm.State != "running" && vm.State != "stopping") {
+		return VMThumbnail{}, nil
+	}
+	mu := vmThumbLockForDriver(info.DriverID, name)
+	if mu.TryLock() {
+		defer mu.Unlock()
+		if frame := a.captureThumbWithDriver(vm, path); frame.Live {
+			return frame, nil
+		}
+	}
+	// The cache survives cold boots. Only reuse a frame saved during this process.
+	if vm.PID != nil {
+		if sample, err := host.SampleProcessStats(*vm.PID); err == nil && !sample.CreatedAt.IsZero() {
+			return readThumb(path, sample.CreatedAt), nil
+		}
+	}
+	return VMThumbnail{}, nil
 }
 
 // FocusVMWindow brings a running VM's QEMU display window to the foreground,
@@ -213,15 +226,11 @@ func (a *App) CopyVMScreenshotWithDriver(driverID, name string) error {
 	return nil
 }
 
-func (a *App) captureThumbWithDriver(driverID, name, path string) VMThumbnail {
+func (a *App) captureThumbWithDriver(vm driver.VMListItem, path string) VMThumbnail {
 	typing.mu.Lock()
-	busy := typing.busy[vmKeyForDriver(driverID, name)]
+	busy := typing.busy[vmKeyForDriver(vm.DriverID, vm.Name)]
 	typing.mu.Unlock()
-	if busy {
-		return VMThumbnail{}
-	}
-	vm, ok := a.polledVMForDriver(driverID, name)
-	if !ok || (vm.State != "running" && vm.State != "stopping") || vm.Dir == "" {
+	if busy || vm.Dir == "" {
 		return VMThumbnail{}
 	}
 	a.mu.Lock()
@@ -260,18 +269,22 @@ func (a *App) captureThumbWithDriver(driverID, name, path string) VMThumbnail {
 	}
 }
 
-func readThumb(path string, live bool) VMThumbnail {
-	b, err := os.ReadFile(path)
+func readThumb(path string, since time.Time) VMThumbnail {
+	f, err := os.Open(path)
+	if err != nil {
+		return VMThumbnail{}
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || st.ModTime().Before(since) {
+		return VMThumbnail{}
+	}
+	b, err := io.ReadAll(f)
 	if err != nil || len(b) == 0 {
 		return VMThumbnail{}
 	}
-	var at int64
-	if st, err := os.Stat(path); err == nil {
-		at = st.ModTime().UnixMilli()
-	}
 	return VMThumbnail{
 		DataURL:    "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(b),
-		CapturedAt: at,
-		Live:       live,
+		CapturedAt: st.ModTime().UnixMilli(),
 	}
 }

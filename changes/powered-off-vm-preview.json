@@ -2,6 +2,6 @@
   "group": "improvements",
   "order": 0,
   "authors": ["ELDment"],
-  "zh": "为已关机的虚拟机使用默认缩略图。",
-  "en": "Use a default thumbnail for powered-off VMs."
+  "zh": "为已关机的虚拟机显示默认暗屏缩略图。",
+  "en": "Show a default dark-screen thumbnail for powered-off VMs."
 }

@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -26,7 +27,8 @@ func TestThumbnailAfterColdBoot(t *testing.T) {
 	d := &appSecondDriver{id: driverID, vms: []driver.VMInfo{vm}}
 	a := newDisplayTestApp(t, d)
 	a.cfg.DataRoot = t.TempDir()
-	a.lastVMs = []driver.VMListItem{{Name: name, DriverID: driverID, Dir: ".", State: "running"}}
+	pid := os.Getpid()
+	a.lastVMs = []driver.VMListItem{{Name: name, DriverID: driverID, Dir: ".", State: "running", PID: &pid}}
 	a.lastVMsAt = time.Now()
 	t.Cleanup(func() { releaseVMThumbnail(name) })
 	path := a.thumbPath(name)
@@ -34,6 +36,10 @@ func TestThumbnailAfterColdBoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(path, []byte("previous boot"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	previousBoot := time.Unix(1, 0)
+	if err := os.Chtimes(path, previousBoot, previousBoot); err != nil {
 		t.Fatal(err)
 	}
 	frame := func() VMThumbnail {
@@ -106,6 +112,46 @@ func TestThumbnailAfterColdBoot(t *testing.T) {
 	if got := frame(); got.Live || got.DataURL != fresh.DataURL {
 		t.Fatal("suspended VM lost its saved frame")
 	}
+
+	t.Run("reuse current boot frame", func(t *testing.T) {
+		if runtime.GOOS != "windows" {
+			t.Skip("process creation time is available on Windows")
+		}
+		if err := ln.Close(); err != nil {
+			t.Fatal(err)
+		}
+		st, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := VMThumbnail{DataURL: fresh.DataURL, CapturedAt: st.ModTime().UnixMilli()}
+		for _, state := range []string{"running", "stopping"} {
+			d.vms[0].State = state
+			a.lastVMs[0].State = state
+			if got := frame(); got != want {
+				t.Fatalf("%s: QMP failure did not return the saved frame", state)
+			}
+		}
+		d.vms[0].State = "running"
+		a.lastVMs[0].State = "running"
+		mu.Lock()
+		busy := frame()
+		mu.Unlock()
+		if busy != want {
+			t.Fatal("concurrent capture did not return the saved frame")
+		}
+		typing.mu.Lock()
+		typing.busy[vmKey(name)] = true
+		typing.mu.Unlock()
+		t.Cleanup(func() {
+			typing.mu.Lock()
+			delete(typing.busy, vmKey(name))
+			typing.mu.Unlock()
+		})
+		if got := frame(); got != want {
+			t.Fatal("typing did not return the saved frame")
+		}
+	})
 }
 
 func TestReleaseVMThumbnailRemovesLock(t *testing.T) {

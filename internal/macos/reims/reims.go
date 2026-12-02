@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/macos/opencore"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
+	"github.com/pelletier/go-toml/v2"
 )
 
 // Client wraps reims-ctl invocations using an isolated portable runtime.
@@ -718,7 +720,38 @@ func (c *Client) Show(ctx context.Context, name string) (VMDetail, error) {
 	if err := c.run(ctx, &out, &errBuf, "show", name); err != nil {
 		return VMDetail{}, fmt.Errorf("reims-ctl show %s: %w (%s)", name, err, strings.TrimSpace(errBuf.String()))
 	}
-	return ParseShow(name, out.String()), nil
+	d := ParseShow(name, out.String())
+	applyBorderlessResolutionFallback(&d)
+	return d, nil
+}
+
+func applyBorderlessResolutionFallback(d *VMDetail) {
+	if !d.Borderless || d.Directory == "" || reResIn.FindString(d.Display) != "" {
+		return
+	}
+	if res := readVMDisplayResolution(d.Directory); res != "" {
+		d.Resolution = res
+	}
+}
+
+func readVMDisplayResolution(vmDir string) string {
+	data, err := os.ReadFile(filepath.Join(vmDir, "vm.toml"))
+	if err != nil {
+		return ""
+	}
+	var cfg struct {
+		Display struct {
+			Resolution string
+		}
+	}
+	if err := toml.Unmarshal(data, &cfg); err != nil {
+		return ""
+	}
+	res := strings.TrimSpace(cfg.Display.Resolution)
+	if !reRes.MatchString(res) {
+		return ""
+	}
+	return res
 }
 
 func (c *Client) ReadLogs(ctx context.Context, name string, serial bool) (string, error) {

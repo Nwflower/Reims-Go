@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 )
 
-func checkClipboardDrive(string) error { return nil }
-
 func canonicalExistingPath(name string) (string, error) {
 	return filepath.EvalSymlinks(name)
 }

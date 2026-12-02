@@ -1228,7 +1228,6 @@ export const App: React.FC = () => {
                   macosMajor={macosMajors[selectedVM.name] ?? null}
                   state={effectiveState}
                   canSuspend={canSuspend}
-                  currentAgentVersion={state.current_agent_version}
                   guideActive={state.active_guides?.includes(selectedVM.name) ?? false}
                   installGuideEnabled={!!state.install_guide_enabled}
                   detail={detail}

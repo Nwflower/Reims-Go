@@ -26,10 +26,6 @@ type ClipboardPolicy struct {
 	MaxImageBytes int                `json:"max_image_bytes"`
 }
 
-func (p ClipboardPolicy) allowsHostToGuest() bool {
-	return p.Enabled && p.Direction != ClipboardGuestToHost
-}
-
 // DefaultClipboardPolicy returns the default bidirectional text+image policy.
 func DefaultClipboardPolicy() ClipboardPolicy {
 	return ClipboardPolicy{
@@ -106,9 +102,6 @@ func (s *Server) SetClipboardActive(active bool) {
 		return
 	}
 	s.globalClipPolicy.Enabled = false
-	for _, vm := range s.vms {
-		vm.dropShares.revokeClipboard()
-	}
 	delete(s.dynamicRoutes, "/v1/clipboard")
 	cancel := s.watchCancel
 	s.watchCancel = nil
@@ -137,11 +130,6 @@ func (s *Server) SetGlobalClipboardPolicy(p ClipboardPolicy) {
 	p = normalizeClipboardPolicy(p)
 	s.mu.Lock()
 	s.globalClipPolicy = p
-	for key, vm := range s.vms {
-		if !s.effectiveClipboardPolicyLocked(key).allowsHostToGuest() {
-			vm.dropShares.revokeClipboard()
-		}
-	}
 	s.mu.Unlock()
 	s.broadcastClipChange()
 }
@@ -158,9 +146,6 @@ func (s *Server) SetVMClipboardPolicy(vmName string, p *ClipboardPolicy) {
 	} else {
 		s.vmClipPolicies[vmName] = normalizeClipboardPolicy(*p)
 	}
-	if vm := s.vms[vmName]; vm != nil && !s.effectiveClipboardPolicyLocked(vmName).allowsHostToGuest() {
-		vm.dropShares.revokeClipboard()
-	}
 	s.mu.Unlock()
 	s.broadcastClipChange()
 }
@@ -170,10 +155,6 @@ func (s *Server) EffectiveClipboardPolicy(vmName string) ClipboardPolicy {
 	vmName = normalizeVMRegistryKey(vmName)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.effectiveClipboardPolicyLocked(vmName)
-}
-
-func (s *Server) effectiveClipboardPolicyLocked(vmName string) ClipboardPolicy {
 	if !s.clipboardActive {
 		p := s.globalClipPolicy
 		p.Enabled = false

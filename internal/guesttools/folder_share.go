@@ -19,9 +19,7 @@ const TimezoneAgentVersion = 11
 const HostDNSAgentVersion = 12
 const WindowDropAgentVersion = 13
 const ClipboardReliabilityAgentVersion = 14
-const ClipboardFilesAgentVersion = 15
-
-const CurrentAgentVersion = ClipboardFilesAgentVersion
+const CurrentAgentVersion = ClipboardReliabilityAgentVersion
 
 type SharedFolderConfig struct {
 	ID         string `json:"id"`

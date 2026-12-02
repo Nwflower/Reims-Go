@@ -2,17 +2,13 @@
 
 package guesttools
 
-import (
-	"slices"
-	"sync"
-)
+import "sync"
 
 type OSClipboard struct {
-	mu    sync.Mutex
-	kind  ClipKind
-	data  []byte
-	files []string
-	seq   uint32
+	mu   sync.Mutex
+	kind ClipKind
+	data []byte
+	seq  uint32
 }
 
 func (c *OSClipboard) SequenceNumber() uint32 {
@@ -36,21 +32,19 @@ func (c *OSClipboard) WriteText(text string) error {
 }
 
 func (c *OSClipboard) Read() (ClipPayload, error) {
-	payload, _, err := c.readClipboard(true, true)
+	payload, _, err := c.readClipboard(true)
 	return payload, err
 }
 
-func (c *OSClipboard) readClipboard(wantImage, wantFiles bool) (ClipPayload, uint32, error) {
+func (c *OSClipboard) readClipboard(wantImage bool) (ClipPayload, uint32, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	var content ClipPayload
-	if wantImage || c.kind != ClipPNG {
-		content = ClipPayload{Kind: c.kind, Data: slices.Clone(c.data)}
+	if !wantImage && c.kind == ClipPNG {
+		return ClipPayload{Kind: ClipEmpty}, c.seq, nil
 	}
-	if wantFiles {
-		content = withClipboardFiles(slices.Clone(c.files), content)
-	}
-	return content, c.seq, nil
+	cp := make([]byte, len(c.data))
+	copy(cp, c.data)
+	return ClipPayload{Kind: c.kind, Data: cp}, c.seq, nil
 }
 
 func (c *OSClipboard) WritePNG(pngBytes []byte) error {
@@ -64,16 +58,8 @@ func (c *OSClipboard) writeClipboard(payload ClipPayload, baseSeq *uint32) (uint
 	if baseSeq != nil && c.seq != *baseSeq {
 		return c.seq, errClipboardConflict
 	}
-	c.files = slices.Clone(payload.Files)
-	if payload.Kind == ClipFiles {
-		content := ClipPayload{}
-		if payload.companion != nil {
-			content = *payload.companion
-		}
-		payload = content
-	}
 	c.kind = payload.Kind
-	c.data = slices.Clone(payload.Data)
+	c.data = append([]byte(nil), payload.Data...)
 	c.seq++
 	return c.seq, nil
 }

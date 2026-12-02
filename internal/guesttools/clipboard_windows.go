@@ -4,19 +4,15 @@ package guesttools
 
 import (
 	"bytes"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 	"unicode/utf16"
 	"unsafe"
-
-	"golang.org/x/sys/windows"
 )
 
 var (
@@ -57,14 +53,12 @@ var (
 )
 
 const (
-	cfDIB             = 8
-	cfUnicodeText     = 13
-	cfHDrop           = 15
-	maxDropFilesBytes = 1 << 20
-	gmemMoveable      = 0x0002
-	hwndMessage       = ^uintptr(2)
-	wmClipJob         = 0x8000 // WM_APP
-	maxDIBBytes       = 128 << 20
+	cfDIB         = 8
+	cfUnicodeText = 13
+	gmemMoveable  = 0x0002
+	hwndMessage   = ^uintptr(2)
+	wmClipJob     = 0x8000 // WM_APP
+	maxDIBBytes   = 128 << 20
 )
 
 type OSClipboard struct {
@@ -76,10 +70,8 @@ type clipboardCache struct {
 	valid    bool
 	seq      uint32
 	hasImage bool
-	hasFiles bool
 	payload  ClipPayload
 	hash     string
-	files    []string
 }
 
 type clipboardWindowMessage struct {
@@ -193,7 +185,7 @@ func unlockClipboardMem(h uintptr) error {
 	return nil
 }
 
-func readClipboardBytesLocked(format uintptr, maxBytes int) ([]byte, bool, error) {
+func readClipboardImageLocked(format uintptr, maxBytes int) ([]byte, bool, error) {
 	h, _, _ := procGetClipboardData.Call(format)
 	if h == 0 {
 		return nil, true, nil
@@ -261,59 +253,11 @@ func (*OSClipboard) ReadText() (string, error) {
 }
 
 type clipboardSnapshot struct {
-	files           []string
 	text            []uint16
 	png             []byte // Validated before the snapshot is returned to the cache.
 	dib             []byte
 	kind            ClipKind
 	imageReadFailed bool
-	fileReadFailed  bool
-}
-
-func parseDropFilesBytes(raw []byte) []string {
-	if len(raw) < 20 || len(raw) > maxDropFilesBytes {
-		return nil
-	}
-	offset := binary.LittleEndian.Uint32(raw)
-	if offset < 20 || uint64(offset) >= uint64(len(raw)) {
-		return nil
-	}
-	width := 1
-	if binary.LittleEndian.Uint32(raw[16:]) != 0 {
-		width = 2
-	}
-	data := raw[offset:]
-	var files []string
-	start := 0
-	for i := 0; i+width <= len(data); i += width {
-		if data[i] != 0 || (width == 2 && data[i+1] != 0) {
-			continue
-		}
-		if start == i {
-			return files // Empty name after the final NUL-terminated path.
-		}
-		if len(files) == MaxClipboardFiles {
-			return nil
-		}
-		name := data[start:i]
-		words := make([]uint16, len(name)/width)
-		if width == 2 {
-			for j := range words {
-				words[j] = binary.LittleEndian.Uint16(name[2*j:])
-			}
-		} else {
-			const cpACP = 0
-			const mbErrInvalidChars = 0x8
-			n, err := windows.MultiByteToWideChar(cpACP, mbErrInvalidChars, &name[0], int32(len(name)), &words[0], int32(len(words)))
-			if err != nil || n == 0 {
-				return nil
-			}
-			words = words[:n]
-		}
-		files = append(files, string(utf16.Decode(words)))
-		start = i + width
-	}
-	return nil // A partial final path or missing list terminator invalidates the selection.
 }
 
 func (snap clipboardSnapshot) payload() ClipPayload {
@@ -360,52 +304,39 @@ func (snap *clipboardSnapshot) readDIBLocked(wantImage bool, available func(uint
 	return nil
 }
 
-// Read inspects the Windows clipboard and returns file paths, UTF-8 text, or a PNG image.
+// Read inspects the Windows clipboard and returns either UTF-8 text or a PNG image.
 func (c *OSClipboard) Read() (ClipPayload, error) {
-	payload, _, err := c.readClipboard(true, true)
+	payload, _, err := c.readClipboard(true)
 	return payload, err
 }
 
-func (c *OSClipboard) readClipboard(wantImage, wantFiles bool) (ClipPayload, uint32, error) {
-	return c.cache.read(wantImage, wantFiles, c.SequenceNumber, c.readClipboardSnapshot)
+func (c *OSClipboard) readClipboard(wantImage bool) (ClipPayload, uint32, error) {
+	return c.cache.read(wantImage, c.SequenceNumber, c.readClipboardSnapshot)
 }
 
-func (c *OSClipboard) readClipboardForSync(wantImage, wantFiles bool) (ClipPayload, uint32, string, error) {
-	return c.cache.readForSync(wantImage, wantFiles, c.SequenceNumber, c.readClipboardSnapshot, payloadHash)
+func (c *OSClipboard) readClipboardForSync(wantImage bool) (ClipPayload, uint32, string, error) {
+	return c.cache.readForSync(wantImage, c.SequenceNumber, c.readClipboardSnapshot, payloadHash)
 }
 
-func (c *clipboardCache) read(wantImage, wantFiles bool, sequence func() uint32, readSnapshot func(bool, bool) (clipboardSnapshot, uint32, error)) (ClipPayload, uint32, error) {
-	payload, seq, _, err := c.readForSync(wantImage, wantFiles, sequence, readSnapshot, payloadHash)
+func (c *clipboardCache) read(wantImage bool, sequence func() uint32, readSnapshot func(bool) (clipboardSnapshot, uint32, error)) (ClipPayload, uint32, error) {
+	payload, seq, _, err := c.readForSync(wantImage, sequence, readSnapshot, payloadHash)
 	payload.Data = bytes.Clone(payload.Data)
-	payload.Files = slices.Clone(payload.Files)
-	if payload.companion != nil {
-		companion := *payload.companion
-		companion.Data = bytes.Clone(companion.Data)
-		payload.companion = &companion
-	}
 	return payload, seq, err
 }
 
-func (c *clipboardCache) readForSync(wantImage, wantFiles bool, sequence func() uint32, readSnapshot func(bool, bool) (clipboardSnapshot, uint32, error), hashPayload func(ClipPayload) string) (ClipPayload, uint32, string, error) {
+func (c *clipboardCache) readForSync(wantImage bool, sequence func() uint32, readSnapshot func(bool) (clipboardSnapshot, uint32, error), hashPayload func(ClipPayload) string) (ClipPayload, uint32, string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	curSeq := sequence()
-	if curSeq != 0 && c.valid && c.seq == curSeq && (c.hasImage || !wantImage) && (c.hasFiles || !wantFiles) {
-		payload, hash := c.payload, c.hash
-		if !wantImage && payload.Kind == ClipPNG {
-			payload, hash = ClipPayload{}, ""
+	if curSeq != 0 && c.valid && c.seq == curSeq && (c.hasImage || !wantImage) {
+		if !wantImage && c.payload.Kind == ClipPNG {
+			return ClipPayload{Kind: ClipEmpty}, curSeq, "", nil
 		}
-		if wantFiles {
-			payload = withClipboardFiles(c.files, payload)
-		}
-		return payload, curSeq, hash, nil
+		return c.payload, curSeq, c.hash, nil
 	}
 
-	snap, seq, err := readSnapshot(wantImage, wantFiles)
+	snap, seq, err := readSnapshot(wantImage)
 	if err != nil {
-		if len(snap.files) > 0 {
-			return withClipboardFiles(snap.files, ClipPayload{}), seq, "", nil
-		}
 		return ClipPayload{}, seq, "", err
 	}
 	payload := snap.payload()
@@ -413,26 +344,17 @@ func (c *clipboardCache) readForSync(wantImage, wantFiles bool, sequence func() 
 	if payload.Kind != ClipEmpty {
 		hash = hashPayload(payload)
 	}
-	if !(payload.Kind == ClipEmpty && snap.imageReadFailed) && !snap.fileReadFailed && seq != 0 && seq == sequence() {
-		// A guest requesting only files should not evict an already validated
-		// PNG. Keep coverage for both formats within the same generation.
-		sameGeneration := c.valid && c.seq == seq
-		if !sameGeneration || wantImage || !c.hasImage {
-			c.hasImage = wantImage
-			c.payload = payload
-			c.hash = hash
-		}
-		if !sameGeneration || wantFiles {
-			c.hasFiles = wantFiles
-			c.files = snap.files
-		}
+	if !(payload.Kind == ClipEmpty && snap.imageReadFailed) && seq != 0 && seq == sequence() {
 		c.valid = true
 		c.seq = seq
+		c.hasImage = wantImage
+		c.payload = payload
+		c.hash = hash
 	}
-	return withClipboardFiles(snap.files, payload), seq, hash, nil
+	return payload, seq, hash, nil
 }
 
-func (c *OSClipboard) readClipboardSnapshot(wantImage, wantFiles bool) (clipboardSnapshot, uint32, error) {
+func (c *OSClipboard) readClipboardSnapshot(wantImage bool) (clipboardSnapshot, uint32, error) {
 	pngFormat, _ := registerPNGFormat()
 	reader := clipboardSnapshotReader{
 		withClipboard: func(read func() error) error {
@@ -446,9 +368,9 @@ func (c *OSClipboard) readClipboardSnapshot(wantImage, wantFiles bool) (clipboar
 			return available != 0
 		},
 		readText:  readUnicodeTextLocked,
-		readBytes: readClipboardBytesLocked,
+		readImage: readClipboardImageLocked,
 	}
-	return reader.read(wantImage, wantFiles, pngFormat)
+	return reader.read(wantImage, pngFormat)
 }
 
 type clipboardSnapshotReader struct {
@@ -456,22 +378,14 @@ type clipboardSnapshotReader struct {
 	sequence      func() uint32
 	available     func(uintptr) bool
 	readText      func() ([]uint16, error)
-	readBytes     func(uintptr, int) ([]byte, bool, error)
+	readImage     func(uintptr, int) ([]byte, bool, error)
 }
 
-func (r clipboardSnapshotReader) read(wantImage, wantFiles bool, pngFormat uintptr) (clipboardSnapshot, uint32, error) {
+func (r clipboardSnapshotReader) read(wantImage bool, pngFormat uintptr) (clipboardSnapshot, uint32, error) {
 	var snap clipboardSnapshot
 	var seq uint32
 	err := r.withClipboard(func() error {
 		defer func() { seq = r.sequence() }()
-		if wantFiles && r.available(cfHDrop) {
-			raw, failed, err := r.readBytes(cfHDrop, maxDropFilesBytes)
-			if err != nil {
-				return err
-			}
-			snap.files = parseDropFilesBytes(raw)
-			snap.fileReadFailed = failed
-		}
 		if r.available(cfUnicodeText) {
 			var err error
 			snap.text, err = r.readText()
@@ -483,7 +397,7 @@ func (r clipboardSnapshotReader) read(wantImage, wantFiles bool, pngFormat uintp
 				return nil
 			}
 		}
-		return snap.readImagesLocked(wantImage, pngFormat, r.available, r.readBytes)
+		return snap.readImagesLocked(wantImage, pngFormat, r.available, r.readImage)
 	})
 	if err != nil || len(snap.png) == 0 {
 		return snap, seq, err
@@ -506,7 +420,7 @@ func (r clipboardSnapshotReader) read(wantImage, wantFiles bool, pngFormat uintp
 			return nil
 		}
 		defer func() { seq = r.sequence() }()
-		return snap.readDIBLocked(true, r.available, r.readBytes)
+		return snap.readDIBLocked(true, r.available, r.readImage)
 	})
 	return snap, seq, err
 }
@@ -649,7 +563,6 @@ func (c *clipboardCache) updateAfterWrite(payload ClipPayload, seq uint32, err e
 	c.valid = false
 	c.payload = ClipPayload{}
 	c.hash = ""
-	c.files = nil
 	if err != nil || payload.Kind != ClipPNG || seq == 0 || seq != sequence() {
 		return
 	}
@@ -659,7 +572,6 @@ func (c *clipboardCache) updateAfterWrite(payload ClipPayload, seq uint32, err e
 		c.hash = payloadHash(c.payload)
 		c.seq = seq
 		c.hasImage = true
-		c.hasFiles = true
 		c.valid = true
 	}
 }

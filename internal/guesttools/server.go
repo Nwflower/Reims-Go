@@ -21,6 +21,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/Nwflower/reims-go/internal/driver"
@@ -31,7 +32,8 @@ import (
 const (
 	DefaultPort       = 19847
 	MaxPort           = 19860
-	MaxClipboardBytes = 16 << 20  // 16 MiB (supports Retina PNG screenshots)
+	MaxClipboardBytes = 16 << 20 // 16 MiB (supports Retina PNG screenshots)
+	MaxClipboardFiles = 256
 	MaxTextInputBytes = 1 << 20   // 1 MiB per injected text payload
 	MaxUploadBytes    = 256 << 20 // 256 MiB
 	MaxSharedFiles    = 2000
@@ -52,13 +54,28 @@ type ClipKind string
 const (
 	ClipEmpty ClipKind = ""
 	ClipText  ClipKind = "text"
+	ClipFiles ClipKind = "files"
 	ClipPNG   ClipKind = "png"
 )
 
-// ClipPayload holds a single clipboard item (either UTF-8 text or PNG bytes).
+// ClipPayload holds a single clipboard item.
 type ClipPayload struct {
-	Kind ClipKind
-	Data []byte
+	Kind  ClipKind
+	Data  []byte
+	Files []string
+	// A text or image format read alongside Files while the clipboard was locked.
+	companion *ClipPayload
+}
+
+func withClipboardFiles(files []string, content ClipPayload) ClipPayload {
+	if len(files) == 0 {
+		return content
+	}
+	payload := ClipPayload{Kind: ClipFiles, Files: files}
+	if content.Kind != ClipEmpty {
+		payload.companion = &content
+	}
+	return payload
 }
 
 // Clipboard abstracts host OS clipboard reads/writes for testing.
@@ -537,8 +554,11 @@ func (s *Server) RegisterVM(cfg VMConfig) {
 			textNotify:    make(chan struct{}),
 		}
 		cur.dropDAVHandler = &webdav.Handler{
-			Prefix:     "/dav-drop/" + cur.name,
-			FileSystem: &dropWebDAVFS{store: cur.dropShares},
+			Prefix: "/dav-drop/" + cur.name,
+			FileSystem: &dropWebDAVFS{
+				store:          cur.dropShares,
+				allowClipboard: func() bool { return s.EffectiveClipboardPolicy(key).allowsHostToGuest() },
+			},
 			LockSystem: webdav.NewMemLS(),
 		}
 		s.vms[key] = cur
@@ -661,7 +681,7 @@ func (s *Server) SetHostTextHandler(fn func(vmKey, vmName, text string)) {
 // InjectText delivers arbitrary UTF-8 text (including CJK/emoji) into a running
 // macOS VM without Accessibility permissions:
 //   - Guest Tools v3 (preferred): pushes text over /v1/text-input, waits for
-//     the guest to run pbcopy and POST /v1/text-input/ack, invokes pasteFn
+//     the guest to stage the text and POST /v1/text-input/ack, invokes pasteFn
 //     (QMP Command+V), waits briefly for the focused app to consume NSPasteboard,
 //     then unblocks the ack so the guest restores its previous clipboard.
 //   - Guest Tools v2 (fallback): serves a one-shot clipboard override on
@@ -688,7 +708,7 @@ func (s *Server) InjectText(ctx context.Context, vmName, text string, pasteFn fu
 		return "", ErrGuestToolsNotConnected
 	}
 
-	// Serialize per-VM injections so two phrases never overlap pbcopy/Cmd+V.
+	// Serialize per-VM injections so staging one phrase cannot interrupt another paste.
 	vm.injectMu.Lock()
 	defer vm.injectMu.Unlock()
 
@@ -905,7 +925,6 @@ func (s *Server) authenticateToken(tok string) *registeredVM {
 				key:                  vm.key,
 				name:                 vm.name,
 				token:                vm.token,
-				dropShares:           vm.dropShares,
 				dropDAVHandler:       vm.dropDAVHandler,
 				sharedDir:            vm.sharedDir,
 				sharedRoot:           vm.sharedRoot,
@@ -955,6 +974,9 @@ func (s *Server) handlePing(w http.ResponseWriter, r *http.Request) {
 	}
 	caps := []string{"webdav", "prevent-sleep", "text-input", "drive-shares-readonly", "custom-folders", "keymap-carrier", "drop-events", "drop-webdav", "drop-paste"}
 	if policy := s.EffectiveClipboardPolicy(vm.key); policy.Enabled {
+		if policy.allowsHostToGuest() {
+			caps = append(caps, "clipboard-files")
+		}
 		caps = append([]string{"clipboard-text", "clipboard-longpoll"}, caps...)
 		if policy.SyncImages {
 			caps = append([]string{"clipboard-png"}, caps...)
@@ -1062,11 +1084,11 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) readClipboardState(wantImage bool) (ClipPayload, uint32, error) {
+func (s *Server) readClipboardState(wantImage, wantFiles bool) (ClipPayload, uint32, error) {
 	if clip, ok := s.clip.(interface {
-		readClipboard(bool) (ClipPayload, uint32, error)
+		readClipboard(bool, bool) (ClipPayload, uint32, error)
 	}); ok {
-		return clip.readClipboard(wantImage)
+		return clip.readClipboard(wantImage, wantFiles)
 	}
 	// A clipboard without atomic snapshots can return a newer payload with
 	// this sequence, which is safe for a subsequent conditional write.
@@ -1075,14 +1097,15 @@ func (s *Server) readClipboardState(wantImage bool) (ClipPayload, uint32, error)
 	return payload, seq, err
 }
 
-func (s *Server) readClipboardForSync(wantImage bool) (ClipPayload, uint32, string, error) {
+func (s *Server) readClipboardForSync(wantImage, wantFiles bool) (ClipPayload, uint32, string, error) {
 	if clip, ok := s.clip.(interface {
 		// The returned data is immutable and can be passed to io.Writer.
-		readClipboardForSync(bool) (ClipPayload, uint32, string, error)
+		// For files, the cached hash describes the companion, if present.
+		readClipboardForSync(bool, bool) (ClipPayload, uint32, string, error)
 	}); ok {
-		return clip.readClipboardForSync(wantImage)
+		return clip.readClipboardForSync(wantImage, wantFiles)
 	}
-	payload, seq, err := s.readClipboardState(wantImage)
+	payload, seq, err := s.readClipboardState(wantImage, wantFiles)
 	return payload, seq, "", err
 }
 
@@ -1110,14 +1133,102 @@ func (s *Server) handleClipboard(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func acceptsClipFormat(raw, want string) bool {
+	for _, part := range strings.Split(raw, ",") {
+		if strings.EqualFold(strings.TrimSpace(part), want) {
+			return true
+		}
+	}
+	return false
+}
+
+func prepareClipboardFiles(rawPaths []string) []DropShareEntry {
+	if len(rawPaths) > MaxClipboardFiles {
+		return nil
+	}
+	used := make(map[string]bool)
+	var entries []DropShareEntry
+	for _, raw := range rawPaths {
+		if raw == "" || strings.ContainsRune(raw, '\x00') ||
+			strings.HasPrefix(strings.ReplaceAll(raw, "\\", "/"), "//") || !filepath.IsAbs(raw) {
+			continue
+		}
+		clean := filepath.Clean(raw)
+		st, err := statDropPath(clean, true)
+		if err != nil {
+			continue
+		}
+		base := filepath.Base(clean)
+		if !filepath.IsLocal(base) || base == "." || base == ".." ||
+			strings.ContainsAny(base, "/\\\x00:<>|\"?*\r\n") || strings.IndexFunc(base, unicode.IsControl) >= 0 {
+			continue
+		}
+		ext := ""
+		if !st.IsDir() {
+			ext = filepath.Ext(base)
+		}
+		alias := base
+		for i := 1; used[strings.ToLower(alias)]; i++ {
+			alias = fmt.Sprintf("%s (%d)%s", strings.TrimSuffix(base, ext), i, ext)
+		}
+		used[strings.ToLower(alias)] = true
+		entries = append(entries, DropShareEntry{Name: alias, HostPath: clean, IsDir: st.IsDir()})
+	}
+	return entries
+}
+
+func (s *Server) clipboardFileManifest(vmKey string, seq uint32, entries []DropShareEntry) (ClipPayload, string) {
+	// A new copy needs a fresh WebDAV URL even if the guest last synced the
+	// same paths. On-disk edits alone must leave the clipboard untouched.
+	h := sha256.New()
+	fmt.Fprintf(h, "files:%d\x00", seq)
+	items := make([]string, len(entries))
+	for i, entry := range entries {
+		items[i] = entry.Name
+		fmt.Fprintf(h, "%s\x00%s\x00", entry.HostPath, entry.Name)
+	}
+	hash := hex.EncodeToString(h.Sum(nil))
+	dropID := "clip-" + hash[:16]
+	if !s.ensureClipboardShare(vmKey, dropID, entries) {
+		return ClipPayload{}, ""
+	}
+	body, _ := json.Marshal(struct {
+		DropID string   `json:"drop_id"`
+		Items  []string `json:"items"`
+	}{dropID, items})
+	return ClipPayload{Kind: ClipFiles, Data: body}, hash
+}
+
+func (s *Server) clipboardForGuest(vmKey string, payload ClipPayload, seq uint32, hash string, wantFiles, wantImage bool, maxImageBytes int) (ClipPayload, string) {
+	if payload.Kind == ClipFiles {
+		if wantFiles {
+			if entries := prepareClipboardFiles(payload.Files); len(entries) > 0 {
+				return s.clipboardFileManifest(vmKey, seq, entries)
+			}
+		}
+		if payload.companion == nil {
+			return ClipPayload{}, ""
+		}
+		payload = *payload.companion
+	}
+	if payload.Kind == ClipText || (payload.Kind == ClipPNG && wantImage && len(payload.Data) <= maxImageBytes) {
+		if hash == "" {
+			hash = payloadHash(payload)
+		}
+		return payload, hash
+	}
+	return ClipPayload{}, ""
+}
+
 func (s *Server) getClipboard(w http.ResponseWriter, r *http.Request, vmKey string) {
 	waitSec, err := strconv.Atoi(r.URL.Query().Get("wait"))
 	if err != nil {
 		waitSec = 0
 	}
 	deadline := time.Now().Add(time.Duration(max(0, min(waitSec, MaxLongPollSec))) * time.Second)
-	wantsImage := strings.EqualFold(r.URL.Query().Get("accept"), "image") ||
+	wantsImage := acceptsClipFormat(r.URL.Query().Get("accept"), "image") ||
 		strings.Contains(strings.ToLower(r.Header.Get("Accept")), "image/png")
+	wantsFiles := acceptsClipFormat(r.URL.Query().Get("accept"), "files")
 	since := r.URL.Query().Get("since")
 	sinceSeq, seqErr := strconv.ParseUint(r.URL.Query().Get("since_seq"), 10, 32)
 	hasSinceSeq := seqErr == nil
@@ -1129,7 +1240,7 @@ func (s *Server) getClipboard(w http.ResponseWriter, r *http.Request, vmKey stri
 			writeFeatureDisabled(w, "clipboard")
 			return
 		}
-		if policy.Direction != ClipboardGuestToHost {
+		if policy.allowsHostToGuest() {
 			if ov := s.takeClipOverride(vmKey); ov != nil {
 				s.touchLastSeen(vmKey)
 				atomic.AddUint64(&s.clipStatsH2G, 1)
@@ -1143,18 +1254,14 @@ func (s *Server) getClipboard(w http.ResponseWriter, r *http.Request, vmKey stri
 			}
 
 			wantImage := wantsImage && policy.SyncImages
-			payload, seq, h, err := s.readClipboardForSync(wantImage)
+			payload, seq, h, err := s.readClipboardForSync(wantImage, wantsFiles)
 			if err != nil {
 				atomic.AddUint64(&s.clipStatsErr, 1)
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
-			syncable := payload.Kind == ClipText || (payload.Kind == ClipPNG &&
-				wantImage && len(payload.Data) <= policy.MaxImageBytes)
-			if syncable {
-				if h == "" {
-					h = payloadHash(payload)
-				}
+			payload, h = s.clipboardForGuest(vmKey, payload, seq, h, wantsFiles, wantImage, policy.MaxImageBytes)
+			if h != "" {
 				unchanged := since == h && (!hasSinceSeq || seq == uint32(sinceSeq))
 				if !unchanged || time.Until(deadline) <= 0 {
 					setClipboardSeq(w, seq)
@@ -1166,7 +1273,9 @@ func (s *Server) getClipboard(w http.ResponseWriter, r *http.Request, vmKey stri
 						return
 					}
 					atomic.AddUint64(&s.clipStatsH2G, 1)
-					if payload.Kind == ClipPNG {
+					if payload.Kind == ClipFiles {
+						w.Header().Set("Content-Type", "application/json")
+					} else if payload.Kind == ClipPNG {
 						w.Header().Set("Content-Type", "image/png")
 					} else {
 						w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -1279,7 +1388,7 @@ func (s *Server) applyClipboardPost(payload ClipPayload, baseSeq *uint32) (uint3
 	if baseSeq != nil && seq != *baseSeq {
 		return seq, errClipboardConflict
 	}
-	current, seq, err := s.readClipboardState(true)
+	current, seq, err := s.readClipboardState(true, false)
 	if err == nil {
 		if baseSeq != nil && seq != *baseSeq {
 			return seq, errClipboardConflict

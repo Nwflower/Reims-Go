@@ -3,11 +3,16 @@ package guesttools
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"image/color"
 	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -261,7 +266,7 @@ type clipboardReadFailure struct {
 	writeErr  error
 }
 
-func (c *clipboardReadFailure) readClipboard(bool) (ClipPayload, uint32, error) {
+func (c *clipboardReadFailure) readClipboard(bool, bool) (ClipPayload, uint32, error) {
 	return ClipPayload{}, 0, errors.New("OpenClipboard failed")
 }
 
@@ -403,5 +408,225 @@ func TestClipboardPOSTTextLimitAndEmptyOverwrite(t *testing.T) {
 		if resp.Code != http.StatusOK || got.Kind != ClipText || string(got.Data) != value {
 			t.Fatalf("text POST (%d bytes): got status %d and payload %+v", len(value), resp.Code, got)
 		}
+	}
+}
+
+func TestClipboardGETFilesZeroCopyWebDAV(t *testing.T) {
+	first := filepath.Join(t.TempDir(), "a.txt")
+	second := filepath.Join(t.TempDir(), "a.txt")
+	folder := filepath.Join(t.TempDir(), "MyFolder")
+	if err := os.Mkdir(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for path, contents := range map[string]string{
+		first: "first", second: "second", filepath.Join(folder, "sub.txt"): "nested",
+	} {
+		if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	paths := []string{first, second, folder, `\\server\share\x.txt`}
+	link := filepath.Join(t.TempDir(), "link.txt")
+	if err := os.Symlink(first, link); err == nil {
+		paths = append(paths, link)
+	}
+	clip := &memClipboard{}
+	clip.WriteFiles(paths)
+	srv := NewServer(clip)
+	shared := t.TempDir()
+	srv.RegisterVM(VMConfig{VMName: "mac", Token: "guest", SharedDir: shared})
+	get := func(path string, handler http.HandlerFunc) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.SetBasicAuth("mac", "guest")
+		resp := httptest.NewRecorder()
+		handler(resp, req)
+		return resp
+	}
+	checkPing := func(want bool) {
+		t.Helper()
+		resp := get("/v1/ping", srv.handlePing)
+		var ping struct {
+			Capabilities []string `json:"capabilities"`
+		}
+		if err := json.Unmarshal(resp.Body.Bytes(), &ping); err != nil {
+			t.Fatal(err)
+		}
+		if resp.Code != http.StatusOK || slices.Contains(ping.Capabilities, "clipboard-files") != want {
+			t.Fatalf("ping status %d, capabilities %v, want clipboard-files=%t", resp.Code, ping.Capabilities, want)
+		}
+	}
+	policy := DefaultClipboardPolicy()
+	policy.Enabled = true
+	srv.SetGlobalClipboardPolicy(policy)
+	checkPing(true)
+	resp := get("/v1/clipboard?accept=image", srv.handleClipboard)
+	if resp.Code != http.StatusNotModified || resp.Body.Len() != 0 || resp.Header().Get("X-Clip-Kind") == "files" {
+		t.Fatalf("legacy GET: %d %v %q", resp.Code, resp.Header(), resp.Body.String())
+	}
+	const endpoint = "/v1/clipboard?accept=image,files"
+	resp = get(endpoint, srv.handleClipboard)
+	if resp.Code != http.StatusOK || resp.Header().Get("X-Clip-Kind") != "files" || resp.Header().Get("Content-Type") != "application/json" {
+		t.Fatalf("files GET: %d %v", resp.Code, resp.Header())
+	}
+	var manifest struct {
+		DropID string   `json:"drop_id"`
+		Items  []string `json:"items"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	hash := resp.Header().Get("X-Clip-Hash")
+	if len(hash) != 64 || manifest.DropID != "clip-"+hash[:16] || !slices.Equal(manifest.Items, []string{"a.txt", "a (1).txt", "MyFolder"}) {
+		t.Fatalf("unexpected hash %q or manifest %+v", hash, manifest)
+	}
+	for item, want := range map[string]string{"a.txt": "first", "a (1).txt": "second", "MyFolder/sub.txt": "nested"} {
+		path := url.URL{Path: "/dav-drop/mac/" + manifest.DropID + "/" + item}
+		resp := get(path.EscapedPath(), srv.handleDropWebDAV)
+		if resp.Code != http.StatusOK || resp.Body.String() != want {
+			t.Fatalf("GET %s: %d %q, want %q", item, resp.Code, resp.Body.String(), want)
+		}
+	}
+	if files, err := os.ReadDir(shared); err != nil || len(files) != 0 {
+		t.Fatalf("SharedDir contains %v, err=%v", files, err)
+	}
+	vm := srv.vms[vmRegistryKey("", "mac")]
+	before := vm.dropShares.modTime
+	resp = get(endpoint+"&since="+hash, srv.handleClipboard)
+	if resp.Code != http.StatusNotModified || resp.Body.Len() != 0 || resp.Header().Get("X-Clip-Hash") != hash ||
+		resp.Header().Get("X-Clip-Kind") != "files" || !vm.dropShares.modTime.Equal(before) {
+		t.Fatalf("conditional GET: %d %v, modTime %v (was %v)", resp.Code, resp.Header(), vm.dropShares.modTime, before)
+	}
+	policy.Direction = ClipboardGuestToHost
+	srv.SetGlobalClipboardPolicy(policy)
+	checkPing(false)
+	if resp := get(endpoint, srv.handleClipboard); resp.Code != http.StatusNoContent || resp.Body.Len() != 0 {
+		t.Fatalf("guest-to-host GET: %d %q", resp.Code, resp.Body.String())
+	}
+}
+
+func TestClipboardFileCopyEventIdentity(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "a.txt")
+	writeFile := func(contents string) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile("original")
+	clip := &memClipboard{seq: 9}
+	srv := newClipboardTestServer(clip)
+	store := srv.vms[vmRegistryKey("", "clipboard-test")].dropShares
+	poll := func(since string) *httptest.ResponseRecorder {
+		return clipboardRequest(t, srv, http.MethodGet, "?accept=files&since="+since, "", "", nil)
+	}
+	copyAndRead := func(previousHash, wantSeq, wantContents string) (string, string) {
+		t.Helper()
+		clip.WriteFiles([]string{file})
+		resp := poll(previousHash)
+		hash := resp.Header().Get("X-Clip-Hash")
+		if resp.Code != http.StatusOK || hash == "" || hash == previousHash || resp.Header().Get("X-Clip-Seq") != wantSeq {
+			t.Fatalf("new copy: %d %v %s", resp.Code, resp.Header(), resp.Body)
+		}
+		var manifest struct {
+			DropID string   `json:"drop_id"`
+			Items  []string `json:"items"`
+		}
+		if err := json.Unmarshal(resp.Body.Bytes(), &manifest); err != nil || !slices.Equal(manifest.Items, []string{"a.txt"}) {
+			t.Fatalf("manifest %q, err=%v", resp.Body, err)
+		}
+		req := httptest.NewRequest(http.MethodGet, "/dav-drop/clipboard-test/"+manifest.DropID+"/a.txt", nil)
+		req.Header.Set("Authorization", "Bearer clipboard-test-token")
+		dav := httptest.NewRecorder()
+		srv.handleDropWebDAV(dav, req)
+		if dav.Code != http.StatusOK || dav.Body.String() != wantContents {
+			t.Fatalf("GET %s: %d %q, want %q", req.URL, dav.Code, dav.Body, wantContents)
+		}
+		return hash, manifest.DropID
+	}
+
+	hash, id := copyAndRead("", "10", "original")
+	// A Finder copy can replace the guest clipboard without changing the
+	// last host hash that the guest sends in its next conditional poll.
+	nextHash, nextID := copyAndRead(hash, "11", "original")
+	if nextID == id {
+		t.Fatal("copying the unchanged file again reused its WebDAV URL")
+	}
+	modTime := store.modTime
+	writeFile("edited on disk")
+	for range 3 {
+		resp := poll(nextHash)
+		if resp.Code != http.StatusNotModified || resp.Body.Len() != 0 || resp.Header().Get("X-Clip-Hash") != nextHash ||
+			resp.Header().Get("X-Clip-Seq") != "11" || !store.modTime.Equal(modTime) {
+			t.Fatalf("disk edit without copy: %d %v, root modTime %v (was %v)", resp.Code, resp.Header(), store.modTime, modTime)
+		}
+	}
+	_, editedID := copyAndRead(nextHash, "12", "edited on disk")
+	if editedID == nextID || editedID == id {
+		t.Fatal("copying the edited file reused a cached WebDAV URL")
+	}
+}
+
+type fileClipboardSnapshot struct {
+	*memClipboard
+	payload ClipPayload
+	reads   int
+}
+
+func (c *fileClipboardSnapshot) readClipboard(bool, bool) (ClipPayload, uint32, error) {
+	c.reads++
+	return c.payload, 23, nil
+}
+
+func TestClipboardGETFilteredFileCompanion(t *testing.T) {
+	text := ClipPayload{Kind: ClipText, Data: []byte("copied caption")}
+	image := ClipPayload{Kind: ClipPNG, Data: makeSamplePNG(t, 1, 2, 3)}
+	blocked := []string{`\\server\share\file.txt`}
+	local := filepath.Join(t.TempDir(), "local.txt")
+	if err := os.WriteFile(local, []byte("local"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	overflow := slices.Repeat([]string{local}, MaxClipboardFiles+1)
+	for _, tc := range []struct {
+		name      string
+		paths     []string
+		companion ClipPayload
+		accept    string
+		maxImage  int
+		want      ClipKind
+	}{
+		{"filtered with text", blocked, text, "files", 0, ClipText},
+		{"overflow with text", overflow, text, "files", 0, ClipText},
+		{"filtered with PNG", blocked, image, "files,image", len(image.Data), ClipPNG},
+		{"PNG not requested", blocked, image, "files", 0, ClipEmpty},
+		{"PNG over policy limit", blocked, image, "files,image", len(image.Data) - 1, ClipEmpty},
+		{"v13 guest requests only the companion PNG", []string{local}, image, "image", len(image.Data), ClipPNG},
+		{"valid file takes priority", []string{local}, text, "files", 0, ClipFiles},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clip := &fileClipboardSnapshot{memClipboard: &memClipboard{}, payload: withClipboardFiles(tc.paths, tc.companion)}
+			srv := newClipboardTestServer(clip)
+			policy := DefaultClipboardPolicy()
+			policy.MaxImageBytes = tc.maxImage
+			srv.SetVMClipboardPolicy("clipboard-test", &policy)
+			resp := clipboardRequest(t, srv, http.MethodGet, "?accept="+tc.accept, "", "", nil)
+			if clip.reads != 1 || resp.Header().Get("X-Clip-Seq") != "23" {
+				t.Fatalf("clipboard reads=%d, headers %v", clip.reads, resp.Header())
+			}
+			if tc.want == ClipEmpty {
+				if resp.Code != http.StatusNotModified || resp.Body.Len() != 0 {
+					t.Fatalf("unavailable companion: %d %q", resp.Code, resp.Body)
+				}
+			} else if resp.Code != http.StatusOK || resp.Header().Get("X-Clip-Kind") != string(tc.want) {
+				t.Fatalf("GET: %d %v", resp.Code, resp.Header())
+			} else if tc.want != ClipFiles && (!bytes.Equal(resp.Body.Bytes(), tc.companion.Data) || resp.Header().Get("X-Clip-Hash") != payloadHash(tc.companion)) {
+				t.Fatalf("companion: %v %q", resp.Header(), resp.Body)
+			}
+			if tc.want == ClipPNG && resp.Header().Get("Content-Type") != "image/png" {
+				t.Fatalf("PNG response has content type %q", resp.Header().Get("Content-Type"))
+			}
+			if tc.want != ClipFiles && len(srv.vms[vmRegistryKey("", "clipboard-test")].dropShares.records) != 0 {
+				t.Fatal("filtered selection created a file share")
+			}
+		})
 	}
 }

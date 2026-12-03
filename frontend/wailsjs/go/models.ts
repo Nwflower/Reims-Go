@@ -18,6 +18,7 @@ export namespace app {
 	    data_root_status: dataroot.Status;
 	    data_root_message?: string;
 	    app_version: string;
+	    current_agent_version: number;
 	    safe_mode?: boolean;
 	    plugin_crash_detected?: boolean;
 	    detected_locale?: string;
@@ -47,6 +48,7 @@ export namespace app {
 	        this.data_root_status = this.convertValues(source["data_root_status"], dataroot.Status);
 	        this.data_root_message = source["data_root_message"];
 	        this.app_version = source["app_version"];
+	        this.current_agent_version = source["current_agent_version"];
 	        this.safe_mode = source["safe_mode"];
 	        this.plugin_crash_detected = source["plugin_crash_detected"];
 	        this.detected_locale = source["detected_locale"];

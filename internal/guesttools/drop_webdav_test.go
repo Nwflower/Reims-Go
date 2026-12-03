@@ -1,16 +1,150 @@
 package guesttools
 
 import (
+	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"golang.org/x/net/webdav"
 )
+
+func TestClipboardSharePolicyWithdrawal(t *testing.T) {
+	const name = "clipboard-test"
+	enabled := DefaultClipboardPolicy()
+	disabled := enabled
+	disabled.Enabled = false
+	inbound := enabled
+	inbound.Direction = ClipboardGuestToHost
+	for _, tc := range []struct {
+		name        string
+		withdraw    func(*Server)
+		otherActive bool
+	}{
+		{"global disable", func(s *Server) { s.SetGlobalClipboardPolicy(disabled) }, true},
+		{"VM guest to host", func(s *Server) { s.SetVMClipboardPolicy(name, &inbound) }, true},
+		{"clear VM override", func(s *Server) {
+			s.SetVMClipboardPolicy(name, &enabled)
+			s.SetGlobalClipboardPolicy(inbound)
+			s.SetVMClipboardPolicy(name, nil)
+		}, true},
+		{"extension deactivated", func(s *Server) { s.SetClipboardActive(false) }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := filepath.Join(t.TempDir(), "shared.txt")
+			if err := os.WriteFile(host, []byte("content"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			clip := &memClipboard{}
+			clip.WriteFiles([]string{host})
+			srv := newClipboardTestServer(clip)
+			srv.RegisterVM(VMConfig{VMName: "other", Token: "other-token"})
+			srv.SetVMClipboardPolicy("other", &enabled)
+			entries := []DropShareEntry{{Name: "shared.txt", HostPath: host}}
+			if !srv.RegisterDropShare(name, "drag", entries) || !srv.ensureClipboardShare("other", "other-clip", entries) {
+				t.Fatal("registering control shares failed")
+			}
+			resp := clipboardRequest(t, srv, http.MethodGet, "?accept=files", "", "", nil)
+			var manifest struct {
+				DropID string `json:"drop_id"`
+			}
+			if err := json.Unmarshal(resp.Body.Bytes(), &manifest); err != nil || resp.Code != http.StatusOK || manifest.DropID == "" {
+				t.Fatalf("clipboard manifest: %d %q, %v", resp.Code, resp.Body, err)
+			}
+
+			request := func(vm, method, path string, handler http.HandlerFunc) *httptest.ResponseRecorder {
+				r := httptest.NewRequest(method, path, nil)
+				r.SetBasicAuth(vm, vm+"-token")
+				r.Header.Set("Depth", "1")
+				w := httptest.NewRecorder()
+				handler(w, r)
+				return w
+			}
+			checkShare := func(vm, id string, visible bool) {
+				t.Helper()
+				prefix := "/dav-drop/" + vm + "/"
+				list := request(vm, "PROPFIND", prefix, srv.handleDropWebDAV)
+				if list.Code != http.StatusMultiStatus || strings.Contains(list.Body.String(), prefix+id+"/") != visible {
+					t.Fatalf("root listing, want %s visible=%t: %d %s", id, visible, list.Code, list.Body)
+				}
+				for _, op := range []struct {
+					method, path string
+					handler      http.HandlerFunc
+					status       int
+				}{
+					{"PROPFIND", prefix + id + "/", srv.handleDropWebDAV, http.StatusMultiStatus},
+					{"GET", prefix + id + "/shared.txt", srv.handleDropWebDAV, http.StatusOK},
+					{"GET", "/v1/drop-file?drop_id=" + id + "&path=shared.txt", srv.handleDropFile, http.StatusOK},
+				} {
+					w := request(vm, op.method, op.path, op.handler)
+					wantStatus := op.status
+					if !visible {
+						wantStatus = http.StatusNotFound
+					}
+					if w.Code != wantStatus {
+						t.Fatalf("%s %s: %d %s, want %d", op.method, op.path, w.Code, w.Body, wantStatus)
+					}
+					if visible && op.method == "GET" && w.Body.String() != "content" {
+						t.Fatalf("GET %s: unexpected content %q", op.path, w.Body)
+					}
+				}
+			}
+			checkShare(name, manifest.DropID, true)
+			tc.withdraw(srv)
+			checkShare(name, manifest.DropID, false)
+			checkShare(name, "drag", true)
+			checkShare("other", "other-clip", tc.otherActive)
+			store := srv.vms[vmRegistryKey("", name)].dropShares
+			if store.touch(manifest.DropID, true) != nil {
+				t.Fatal("withdrawn share still registered")
+			}
+			if srv.ensureClipboardShare(name, manifest.DropID, entries) {
+				t.Fatal("in-flight clipboard poll recreated a withdrawn share")
+			}
+
+			// Exercise serving policy independently of revocation by injecting a stale record.
+			if !store.ensure("stale", entries) {
+				t.Fatal("creating stale record failed")
+			}
+			checkShare(name, "stale", false)
+		})
+	}
+}
+
+func TestDropShareEnsureConcurrentFirstPoll(t *testing.T) {
+	store := newDropShareStore()
+	start := time.Unix(1700000000, 0)
+	store.modTime = start.Add(-time.Second)
+	now := start
+	store.now = func() time.Time {
+		value := now
+		now = now.Add(time.Nanosecond)
+		return value
+	}
+	entries := []DropShareEntry{{Name: "file", HostPath: filepath.Join(t.TempDir(), "file")}}
+	var wg sync.WaitGroup
+	ready := make(chan struct{})
+	for range 64 {
+		wg.Go(func() {
+			<-ready
+			if !store.ensure("clip", entries) {
+				t.Error("ensure failed")
+			}
+		})
+	}
+	close(ready)
+	wg.Wait()
+	rec := store.records["clip"]
+	if rec == nil || !rec.createdAt.Equal(start) || !store.modTime.Equal(start) {
+		t.Fatalf("first poll should register exactly once: record %+v, root modtime %v", rec, store.modTime)
+	}
+}
 
 func TestDropWebDAV(t *testing.T) {
 	f := &dropWebDAVFS{store: newDropShareStore()}
@@ -73,7 +207,7 @@ func TestDropWebDAV(t *testing.T) {
 	}
 	direct := func(id, rel string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
-		f.serveDropFile(w, httptest.NewRequest("GET", "/", nil), id, rel)
+		serveDropFile(f, w, httptest.NewRequest("GET", "/", nil), id, rel)
 		return w
 	}
 	for name, child := range map[string]string{"/": "/drop", "/drop": "/alias.txt", "/drop/folder": "/host.txt"} {

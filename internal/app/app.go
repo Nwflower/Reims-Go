@@ -70,6 +70,7 @@ type AppState struct {
 	DataRoot            dataroot.Status `json:"data_root_status"`
 	DataRootMessage     string          `json:"data_root_message,omitempty"` // why it is read-only, localized
 	AppVersion          string          `json:"app_version"`
+	CurrentAgentVersion int             `json:"current_agent_version"`
 	SafeMode            bool            `json:"safe_mode,omitempty"`
 	PluginCrashDetected bool            `json:"plugin_crash_detected,omitempty"`
 	DetectedLocale      string          `json:"detected_locale,omitempty"`
@@ -806,6 +807,7 @@ func (a *App) GetState() AppState {
 		DataRoot:            rootStatus,
 		DataRootMessage:     dataRootMessage(i18n.EffectiveLocale(cfgCopy.Locale), rootStatus),
 		AppVersion:          version.Version,
+		CurrentAgentVersion: guesttools.CurrentAgentVersion,
 		SafeMode:            safeMode,
 		PluginCrashDetected: crashDetected,
 		DetectedLocale:      string(i18n.DetectOSLocaleTag()),

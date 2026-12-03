@@ -1,0 +1,7 @@
+{
+  "group": "new",
+  "order": 0,
+  "authors": ["YinLiaoCo"],
+  "zh": "支持在 Windows 中复制或剪切本地文件与文件夹后直接粘贴到 macOS 虚拟机，复用宿主机零拷贝只读 WebDAV 共享并保留 Windows 的剪切状态和原文件。已有虚拟机需将 Guest Tools 更新至 `v15` 以启用剪贴板文件同步。",
+  "en": "Copy or cut local Windows files and folders and paste them directly into a macOS VM through read-only, zero-copy WebDAV shares. The Windows cut state and original files are preserved. Update Guest Tools to `v15` in existing VMs to enable clipboard file sync."
+}

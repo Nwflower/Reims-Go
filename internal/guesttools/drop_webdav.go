@@ -36,6 +36,7 @@ type DropShareEntry struct {
 
 type dropShareRecord struct {
 	id        string
+	clipboard bool
 	entries   map[string]DropShareEntry
 	order     []string
 	createdAt time.Time
@@ -60,11 +61,41 @@ func (s *dropShareStore) touchRootLocked(now time.Time) {
 	s.modTime = now
 }
 
+func sameDropEntries(rec *dropShareRecord, entries []DropShareEntry) bool {
+	if len(rec.order) != len(entries) {
+		return false
+	}
+	for i, entry := range entries {
+		entry.HostPath = filepath.Clean(entry.HostPath)
+		if rec.order[i] != entry.Name || rec.entries[entry.Name] != entry {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *dropShareStore) ensure(id string, entries []DropShareEntry) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	if rec := s.records[id]; rec != nil && rec.clipboard && now.Before(rec.expiresAt) && sameDropEntries(rec, entries) {
+		rec.renew(now)
+		return true
+	}
+	return s.registerLocked(id, entries, true, now)
+}
+
 func (s *dropShareStore) register(id string, entries []DropShareEntry) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.registerLocked(id, entries, false, s.now())
+}
+
+func (s *dropShareStore) registerLocked(id string, entries []DropShareEntry, clipboard bool, now time.Time) bool {
 	if !dropIDPattern.MatchString(id) || len(entries) == 0 {
 		return false
 	}
-	rec := &dropShareRecord{id: id, entries: make(map[string]DropShareEntry, len(entries))}
+	rec := &dropShareRecord{id: id, clipboard: clipboard, entries: make(map[string]DropShareEntry, len(entries))}
 	for _, e := range entries {
 		if e.Name == "" || e.Name == "." || e.Name == ".." || strings.ContainsAny(e.Name, "/\\") ||
 			strings.IndexFunc(e.Name, unicode.IsControl) >= 0 || !filepath.IsAbs(e.HostPath) {
@@ -77,9 +108,6 @@ func (s *dropShareStore) register(id string, entries []DropShareEntry) bool {
 		rec.entries[e.Name] = e
 		rec.order = append(rec.order, e.Name)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := s.now()
 	s.prune(now)
 	delete(s.records, id)
 	for len(s.records) >= MaxDropWebDAVEntries {
@@ -110,12 +138,19 @@ func (s *dropShareStore) prune(now time.Time) {
 	}
 }
 
-func (s *dropShareStore) touch(id string) *dropShareRecord {
+func (rec *dropShareRecord) renew(now time.Time) {
+	rec.expiresAt = now.Add(DropWebDAVTTL)
+	if limit := rec.createdAt.Add(DropWebDAVMaxLifetime); limit.Before(rec.expiresAt) {
+		rec.expiresAt = limit
+	}
+}
+
+func (s *dropShareStore) touch(id string, allowClipboard bool) *dropShareRecord {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
 	rec := s.records[id]
-	if rec == nil {
+	if rec == nil || (rec.clipboard && !allowClipboard) {
 		return nil
 	}
 	if !now.Before(rec.expiresAt) {
@@ -123,20 +158,20 @@ func (s *dropShareStore) touch(id string) *dropShareRecord {
 		s.touchRootLocked(now)
 		return nil
 	}
-	rec.expiresAt = now.Add(DropWebDAVTTL)
-	if limit := rec.createdAt.Add(DropWebDAVMaxLifetime); limit.Before(rec.expiresAt) {
-		rec.expiresAt = limit
-	}
+	rec.renew(now)
 	snapshot := *rec // entries and order are immutable after registration.
 	return &snapshot
 }
 
-func (s *dropShareStore) rootSnapshot() (time.Time, []virtualFileInfo) {
+func (s *dropShareStore) rootSnapshot(allowClipboard bool) (time.Time, []virtualFileInfo) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.prune(s.now())
 	entries := make([]virtualFileInfo, 0, len(s.records))
 	for id, rec := range s.records {
+		if rec.clipboard && !allowClipboard {
+			continue
+		}
 		entries = append(entries, virtualFileInfo{name: id, when: rec.createdAt})
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].name < entries[j].name })
@@ -152,6 +187,20 @@ func (s *dropShareStore) revoke(id string) {
 	}
 }
 
+func (s *dropShareStore) revokeClipboard() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	count := len(s.records)
+	for id, rec := range s.records {
+		if rec.clipboard {
+			delete(s.records, id)
+		}
+	}
+	if len(s.records) != count {
+		s.touchRootLocked(s.now())
+	}
+}
+
 func (s *dropShareStore) clear() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -161,7 +210,10 @@ func (s *dropShareStore) clear() {
 	}
 }
 
-type dropWebDAVFS struct{ store *dropShareStore }
+type dropWebDAVFS struct {
+	store          *dropShareStore
+	allowClipboard func() bool
+}
 
 var _ webdav.FileSystem = (*dropWebDAVFS)(nil)
 
@@ -226,14 +278,65 @@ func IsDropSymlink(st os.FileInfo) bool {
 	return false
 }
 
-func dropEntryInfo(e DropShareEntry) (os.FileInfo, error) {
-	st, err := os.Lstat(e.HostPath)
+// resolveDropPath returns a pinned parent and the checked leaf beneath it.
+// Clipboard paths must be walked from the local volume root: opening the
+// selected directory by its absolute name would follow junctions in its parents.
+func resolveDropPath(hostPath, sub string, clipboard bool) (*os.Root, string, os.FileInfo, error) {
+	dir, rel := filepath.Dir(hostPath), filepath.Base(hostPath)
+	if clipboard {
+		dir = filepath.VolumeName(hostPath) + string(os.PathSeparator)
+		if err := checkClipboardDrive(dir); err != nil {
+			return nil, "", nil, err
+		}
+		rel = strings.TrimPrefix(hostPath, dir)
+	}
+	if dir == hostPath {
+		rel = "."
+	}
+	rel = filepath.ToSlash(rel)
+	if sub != "" {
+		rel += "/" + sub
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	for {
+		part, tail, more := strings.Cut(rel, "/")
+		st, err := root.Lstat(part)
+		if err == nil && (IsDropSymlink(st) || (!st.IsDir() && (more || !st.Mode().IsRegular()))) {
+			err = os.ErrPermission
+		}
+		if err != nil {
+			root.Close()
+			return nil, "", nil, err
+		}
+		if !more {
+			return root, part, st, nil
+		}
+		child, err := root.OpenRoot(part)
+		root.Close()
+		if err != nil {
+			return nil, "", nil, err
+		}
+		actual, err := child.Stat(".")
+		if err == nil && (IsDropSymlink(actual) || !os.SameFile(st, actual)) {
+			err = os.ErrPermission
+		}
+		if err != nil {
+			child.Close()
+			return nil, "", nil, err
+		}
+		root, rel = child, tail
+	}
+}
+
+func statDropPath(hostPath string, clipboard bool) (os.FileInfo, error) {
+	root, _, st, err := resolveDropPath(hostPath, "", clipboard)
 	if err != nil {
 		return nil, err
 	}
-	if IsDropSymlink(st) || st.IsDir() != e.IsDir || (!e.IsDir && !st.Mode().IsRegular()) {
-		return nil, os.ErrPermission
-	}
+	root.Close()
 	return st, nil
 }
 
@@ -249,8 +352,9 @@ func (f *dropWebDAVFS) OpenFile(_ context.Context, name string, flag int, _ os.F
 	if err != nil {
 		return nil, err
 	}
+	allowClipboard := f.allowClipboard != nil && f.allowClipboard()
 	if rel == "." {
-		when, entries := f.store.rootSnapshot()
+		when, entries := f.store.rootSnapshot(allowClipboard)
 		d := &virtualDAVDir{info: virtualFileInfo{name: ".", when: when}}
 		for _, entry := range entries {
 			d.entries = append(d.entries, entry)
@@ -258,14 +362,15 @@ func (f *dropWebDAVFS) OpenFile(_ context.Context, name string, flag int, _ os.F
 		return d, nil
 	}
 	id, rest, hasRest := strings.Cut(rel, "/")
-	rec := f.store.touch(id)
+	rec := f.store.touch(id, allowClipboard)
 	if rec == nil {
 		return nil, os.ErrNotExist
 	}
 	if !hasRest {
 		d := &virtualDAVDir{info: virtualFileInfo{name: id, when: rec.createdAt}}
 		for _, alias := range rec.order {
-			if st, err := dropEntryInfo(rec.entries[alias]); err == nil {
+			e := rec.entries[alias]
+			if st, err := statDropPath(e.HostPath, rec.clipboard); err == nil && st.IsDir() == e.IsDir {
 				d.entries = append(d.entries, dropNamedInfo{st, alias})
 			}
 		}
@@ -276,70 +381,26 @@ func (f *dropWebDAVFS) OpenFile(_ context.Context, name string, flag int, _ os.F
 	if !ok || (hasSub && !e.IsDir) {
 		return nil, os.ErrNotExist
 	}
-	expected, err := dropEntryInfo(e)
+	root, target, expected, err := resolveDropPath(e.HostPath, sub, rec.clipboard)
 	if err != nil {
 		return nil, err
 	}
-	dir, target := filepath.Dir(e.HostPath), filepath.Base(e.HostPath)
-	if e.IsDir {
-		dir, target = e.HostPath, "."
-	}
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return nil, err
-	}
-	// Pin each checked directory before looking up its child.
 	defer func() {
 		if root != nil {
 			root.Close()
 		}
 	}()
-	if e.IsDir {
-		st, err := statDAVEntry(root, ".")
-		if err != nil {
-			return nil, err
-		}
-		if IsDropSymlink(st) || !os.SameFile(expected, st) {
-			return nil, os.ErrPermission
-		}
-	}
 	if hasSub {
 		alias = path.Base(sub)
-		for {
-			part, tail, more := strings.Cut(sub, "/")
-			expected, err = statDAVEntry(root, part)
-			if err != nil {
-				return nil, err
-			}
-			if IsDropSymlink(expected) || (!expected.IsDir() && !expected.Mode().IsRegular()) {
-				return nil, os.ErrPermission
-			}
-			if !more {
-				target = part
-				break
-			}
-			next, err := root.OpenRoot(part)
-			if err != nil {
-				return nil, err
-			}
-			root.Close()
-			root = next
-			st, err := root.Stat(".")
-			if err != nil {
-				return nil, err
-			}
-			if !os.SameFile(expected, st) {
-				return nil, os.ErrPermission
-			}
-			sub = tail
-		}
+	} else if expected.IsDir() != e.IsDir {
+		return nil, os.ErrPermission
 	}
 	file, err := root.Open(target)
 	if err != nil {
 		return nil, err
 	}
 	st, err := file.Stat()
-	if err != nil || !os.SameFile(expected, st) {
+	if err != nil || IsDropSymlink(st) || !os.SameFile(expected, st) {
 		file.Close()
 		if err != nil {
 			return nil, err
@@ -395,7 +456,7 @@ func (f *dropWebDAVFS) Stat(ctx context.Context, name string) (os.FileInfo, erro
 	return file.Stat()
 }
 
-func (f *dropWebDAVFS) serveDropFile(w http.ResponseWriter, r *http.Request, dropID, relPath string) {
+func serveDropFile(f webdav.FileSystem, w http.ResponseWriter, r *http.Request, dropID, relPath string) {
 	rel, err := davRelativePath(relPath)
 	if !dropIDPattern.MatchString(dropID) || err != nil || rel != relPath || rel == "." {
 		http.Error(w, "invalid drop path", http.StatusBadRequest)

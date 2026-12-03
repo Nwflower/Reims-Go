@@ -37,7 +37,7 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 	if !strings.Contains(agent[start:end], `-H "Content-Type: $ct" ${1+"$@"}`) {
 		t.Fatal("POST must guard empty positional arguments under Bash 3.2 set -u")
 	}
-	textInput := scriptSection(t, agent, "text_input_loop() {", "\ntext_input_loop &")
+	textInput := scriptSection(t, agent, "inject_text() {", "\ntext_input_loop &")
 	hashing := scriptSection(t, agent, "hash_file() {", "update_desktop_link() {")
 	_, mainLoop, _ := strings.Cut(agent, "\ntext_input_loop &")
 
@@ -55,7 +55,7 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 			// Git Bash ships sha256sum in place of macOS shasum.
 			code += "shasum() { [ \"$1/$2\" = -a/256 ] || return 1; shift 2; sha256sum ${1+\"$@\"}; }\n"
 		}
-		code += "hash_file payload\nhash_png_file payload\n"
+		code += "hash_file payload\nhash_png_file payload\nhash_files_file payload\n"
 		if err := os.WriteFile(script, []byte(code), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -64,7 +64,8 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 		cmd := exec.CommandContext(ctx, sh, script)
 		cmd.Dir = tmp
 		out, err := cmd.CombinedOutput()
-		want := fmt.Sprintf("%x\n%x\n", sha256.Sum256(data), sha256.Sum256(append([]byte("png:"), data...)))
+		want := fmt.Sprintf("%x\n%x\n%x\n", sha256.Sum256(data),
+			sha256.Sum256(append([]byte("png:"), data...)), sha256.Sum256(append([]byte("files:"), data...)))
 		if err != nil || string(out) != want {
 			t.Fatalf("clipboard hashes: got %q, want %q, error %v", out, want, err)
 		}
@@ -104,6 +105,17 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 		{"input_errors_and_conflicts", []string{
 			"input_failed", "input_preserves_new_copy", "input_exits_with_lock",
 		}},
+		{"file_delivery", []string{"host_files_sync_no_echo", "host_files_reordered_readback", "guest_files_do_not_overwrite_host", "foreign_drop_mount"}},
+		{"file_retry", []string{
+			"host_files_remount_and_fail_no_spin", "host_files_new_event_during_retry",
+			"host_ignores_conditional_file_retry", "host_files_retry_preserves_new_copy",
+		}},
+		{"probe_errors", []string{
+			"probe_failure_after_files", "probe_failure_during_get", "probe_failure_after_write",
+			"probe_recovers_during_get", "failed_pbpaste_formats", "failed_file_probe",
+		}},
+		{"probe_recovery", []string{"failed_png_readback", "new_guest_png_after_failed_readback", "legacy_host_png"}},
+		{"injection_timing", []string{"injection_during_read", "injection_during_get", "injection_finishes_during_read", "injection_finishes_during_get"}},
 	} {
 		t.Run(group.name, func(t *testing.T) {
 			t.Parallel()
@@ -121,6 +133,19 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			var cmdEnv []string
+			if group.name == "file_delivery" {
+				fixture, err := filepath.Abs("testdata/pasteboard.cjs")
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, name := range []string{"host_files_sync_no_echo", "host_files_reordered_readback"} {
+					if err := os.WriteFile(filepath.Join(tmp, name, "drop-resolve.js"), []byte(guestDropResolveJS), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				cmdEnv = append(os.Environ(), "PASTEBOARD_FIXTURE="+filepath.ToSlash(fixture))
+			}
 			if err := os.WriteFile(script, []byte(code), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -128,6 +153,7 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 			defer cancel()
 			cmd := exec.CommandContext(ctx, sh, append([]string{script}, group.cases...)...)
 			cmd.Dir = tmp
+			cmd.Env = cmdEnv
 			if out, err := cmd.CombinedOutput(); err != nil {
 				if ctx.Err() != nil {
 					t.Fatalf("clipboard script: %v\n%s", ctx.Err(), out)
@@ -140,12 +166,16 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 
 const clipboardShellFixture = `
 TMP_DIR=.
+APP_DIR=.
+DROP_MOUNT=./drop_mount
 INJECT_LOCK=./injecting
 DROP_INJECT_LOCK=./drop-injecting
 CLIP_LOCK=./clip.lock
 cur_pid=$$
 REIMS_HOST_URL=http://stub
 REIMS_TOKEN=token
+REIMS_VM="Mac VM"
+printf owned > mount_owner
 printf A > local_value
 : > calls
 : > copies
@@ -184,7 +214,26 @@ hash_file() {
     printf '%s' "$value"
 }
 hash_png_file() { printf 'png:'; hash_file "$1"; }
+hash_files_file() { printf 'files:'; read_file "$1"; }
+urlencode() { [ "$1" = "$REIMS_VM" ] && printf 'Mac%%20VM'; }
+is_reims_dav_mounted() {
+    [ "$1" = "$DROP_MOUNT" ] && [ "$2" = '/dav-drop/Mac%20VM/' ] && [ "$(read_file mount_owner)" = owned ]
+}
+ensure_drop_webdav_mount() {
+    echo ensure >> mounts
+    if [ ! -s mount_owner ]; then printf owned > mount_owner; fi
+}
+unmount_shared_folder() { echo unmount >> mounts; : > mount_owner; }
 pbpaste() {
+    case "$flags" in
+        inject_read) : > "$INJECT_LOCK" ;;
+        inject_finish)
+            : > "$INJECT_LOCK"
+            printf 'temporary IME text'
+            mv -f "$INJECT_LOCK" "$INJECT_LOCK.completed"
+            return
+            ;;
+    esac
     read_file local_value
     [ "$flags" != failed_pbpaste ] && { [ "$failure_kind" != text ] || [ ! -f read_failure ]; }
 }
@@ -198,21 +247,61 @@ pbcopy() {
     rm -f reencoded
     printf 'text\n' >> copies
     bump_clipboard_count
+    if [ "$flags" = probe_after_write ]; then : > probe_failed; fi
 }
 osascript() {
     case "$2" in
         JavaScript)
-            expect "$1/$3/$4" '-l/-e/ObjC.import("AppKit"); $.NSPasteboard.generalPasteboard.changeCount'
-            [ ! -f change_count ] || read_file change_count
-            case "$flags" in
-                count_invalid) printf '1x\n' ;;
-                count_failed) printf '12\n'; return 1 ;;
+            if [ "$3" = -e ]; then
+                expect "$1/$3/$4" '-l/-e/ObjC.import("AppKit"); $.NSPasteboard.generalPasteboard.changeCount'
+                if [ "$flags" = typed_files ] && [ -f test-pasteboard.json ]; then
+                    node -p 'require("./test-pasteboard.json").changeCount'
+                elif [ -f change_count ]; then
+                    read_file change_count
+                fi
+                case "$flags" in
+                    count_invalid) printf '1x\n' ;;
+                    count_failed) printf '12\n'; return 1 ;;
+                esac
+                return
+            fi
+            [ "$1" = -l ] && [ "$3" = "$APP_DIR/drop-resolve.js" ] || return 1
+            case "$4" in
+                read-clip-files)
+                    if [ "$flags" = failed_file_probe ]; then return 1; fi
+                    if [ "$flags" = typed_files ]; then
+                        node "$PASTEBOARD_FIXTURE" "$3" read-clip-files
+                    else
+                        read_file local_value
+                    fi
+                    ;;
+                write-clip-files)
+                    [ "$6" = "$DROP_MOUNT" ] && [ "$(read_file "$5")" = "$get_value" ] || return 1
+                    echo write >> writes
+                    if [ "$flags" = typed_files ]; then
+                        node "$PASTEBOARD_FIXTURE" "$3" write-clip-files "$5" "$6" "$7" || return 1
+                        : > file_clip
+                    elif [ "$flags" = stale ] || { [ "$flags" = heal ] && [ ! -f mounts ]; }; then
+                        echo remount
+                    else
+                        printf 'file:///shared/item' > local_value
+                        : > file_clip
+                        bump_clipboard_count
+                        echo ok
+                    fi
+                    ;;
+                *) return 1 ;;
             esac
             ;;
         'clipboard info')
             printf 'info\n' >> clip_work
             [ "$flags" != unreadable_clipboard ] || return 1
-            if [ -f read_failure ]; then
+            if [ -f probe_failed ]; then
+                printf 'Unicode text\n'
+                return 1
+            elif [ -f file_clip ]; then
+                printf '«class furl», Unicode text\n'
+            elif [ -f read_failure ]; then
                 case "$failure_kind" in
                     png) printf 'PNGf\n' ;;
                     tiff_*) printf 'TIFF\n' ;;
@@ -255,6 +344,7 @@ osascript() {
             : > reencoded
             : > wrote_png
             bump_clipboard_count
+            if [ "$flags" = probe_after_write ]; then : > probe_failed; fi
             ;;
     esac
 }
@@ -267,6 +357,7 @@ sips() {
 curl() {
     method=GET
     headers=""
+    accept=""
     output=""
     base=""
     body=""
@@ -280,6 +371,7 @@ curl() {
             -H)
                 case "$2" in
                     'X-Clip-Base-Seq: '*) base="$2" ;;
+                    'Accept: '*) accept="$2" ;;
                 esac
                 shift
                 ;;
@@ -330,6 +422,16 @@ curl() {
         printf '%s' "$post_code"
     else
         printf '%s %s\n' "$method" "$url" >> calls
+        if [ "$get_kind" = files ] && [ "$get_code" = 200 ] && [ "$flags" != ignore_since ]; then
+            case "$url" in
+                *"since=$get_hash&"*'&since_seq='*)
+                    if [ "${url##*&since_seq=}" = "$get_seq" ]; then get_code=304; fi ;;
+                *"since=$get_hash&"*) get_code=304 ;;
+            esac
+        fi
+        if [ "$flags" = legacy_host ] && [ "$accept" != 'Accept: image/png' ]; then
+            case "$url" in *'&accept=image') ;; *) get_code=304 ;; esac
+        fi
         printf 'X-Clip-Hash: %s\r\nX-Clip-Seq: %s\r\nX-Clip-Kind: %s\r\n' "$get_hash" "$get_seq" "$get_kind" > "$headers"
         printf '%s' "$get_value" > "$output"
         if [ "$fail_during_get" = 1 ]; then
@@ -339,15 +441,20 @@ curl() {
         elif [ "$flags" = guest_change ]; then
             printf C > local_value
             bump_clipboard_count
-        elif [ "$flags" = inject_during_get ]; then
+        elif [ "$flags" = inject_during_get ] || [ "$flags" = inject_get ]; then
             date +%s > "$INJECT_LOCK"
-            printf injected > local_value
+            if [ "$flags" = inject_during_get ]; then printf injected > local_value; fi
         elif [ "$flags" = drop_during_get ]; then
             : > "$DROP_INJECT_LOCK"
             printf injected > local_value
         fi
+        case "$flags" in
+            probe_after_get) : > probe_failed ;;
+            recover_probe) rm -f probe_failed ;;
+            inject_finishes_get) : > "$INJECT_LOCK.completed" ;;
+        esac
         case "$flags:$url" in
-            repeat_after_switch:*'?since=B&wait=2&accept=image') printf 304 ;;
+            repeat_after_switch:*'?since=B&wait=2&accept=image,files') printf 304 ;;
             *) printf '%s' "$get_code" ;;
         esac
     fi
@@ -378,13 +485,225 @@ methods() {
 }
 
 case "$1" in
+    host_files_*|host_ignores_conditional_file_retry|guest_files_do_not_overwrite_host|foreign_drop_mount|probe_failure_after_files|failed_file_probe)
+        if [ ! -f "$APP_DIR/drop-resolve.js" ]; then : > "$APP_DIR/drop-resolve.js"; fi
+        ;;
+esac
+
+case "$1" in
+    host_files_sync_no_echo|host_files_reordered_readback)
+        flags=typed_files
+        get_kind=files
+        get_value='{"drop_id":"host","items":["z file.txt","a#note.txt"]}'
+        mkdir -p "$DROP_MOUNT/host"
+        touch "$DROP_MOUNT/host/z file.txt" "$DROP_MOUNT/host/a#note.txt"
+        if [ "$1" = host_files_reordered_readback ]; then : > test-reverse-file-readback; fi
+        sync_clipboard
+        if [ "$1" = host_files_reordered_readback ]; then
+            expect "$last_server_hash/$last_server_seq/$file_retry_polls" /8/3
+            [ ! -d "$CLIP_LOCK" ]
+            exit 0
+        fi
+        expect "$last_server_hash" B
+        expect "$synced_local_cc/$synced_local_kind" 2/files
+        expect "$(read_local_clipboard readback)" files
+        expect "$(awk 'END {print NR}' readback)" 2
+        expect "$(sed 's|^file://.*/drop_mount/host/||' readback)" 'z%20file.txt
+a%23note.txt'
+        expect "$last_local_hash" "files:$(cat readback)"
+        get_code=304
+        sync_clipboard
+        expect "$(methods)" GET,GET
+        expect_call -Fx 'GET http://stub/v1/clipboard?since=B&wait=2&accept=image,files&since_seq=8'
+        ;;
+    guest_files_do_not_overwrite_host)
+        local_info="«class furl», Unicode text"
+        last_local_hash=old
+        get_code=304
+        printf 11 > change_count
+        expect "$(read_local_clipboard ./clip_in)" files
+        sync_clipboard
+        expect "$(methods)" GET
+        expect "$last_local_hash" files:A
+        expect "$synced_local_cc/$synced_local_kind" 11/files
+        ;;
+    host_files_remount_and_fail_no_spin)
+        get_kind=files
+        flags=heal
+        sync_clipboard
+        expect "$(paste -sd , writes)" write,write
+        expect "$(paste -sd , mounts)" unmount,ensure
+        expect "$last_local_hash" files:file:///shared/item
+        flags=stale
+        get_hash=C
+        get_seq=9
+        sync_clipboard
+        expect "$(paste -sd , mounts)" unmount,ensure,unmount,ensure
+        expect "$last_server_hash/$last_server_seq/$(cat local_value)" B/9/file:///shared/item
+        for i in 1 2 3; do sync_clipboard; done
+        expect "$(grep -Fc 'since=C&' calls)" 3
+        expect "$(wc -l < writes | tr -d ' ')" 4
+        expect "$(paste -sd , mounts)" unmount,ensure,unmount,ensure
+        flags=""
+        sync_clipboard
+        expect "$(paste -sd , writes)" write,write,write,write,write
+        expect "$last_server_hash/$last_server_seq/$last_local_hash" C/9/files:file:///shared/item
+        expect "$(tail -n 1 calls)" 'GET http://stub/v1/clipboard?since=B&wait=2&accept=image,files&since_seq=9'
+        expect "$(methods)" GET,GET,GET,GET,GET,GET
+        ;;
+    host_files_new_event_during_retry)
+        get_kind=files
+        flags=stale
+        sync_clipboard
+        expect "$last_server_hash" ""
+        flags=""
+        get_hash=C
+        sync_clipboard
+        expect "$last_server_hash/$last_local_hash" C/files:file:///shared/item
+        expect "$(methods)" GET,GET
+        ;;
+    host_files_retry_preserves_new_copy)
+        get_kind=files
+        flags=stale
+        sync_clipboard
+        expect "$last_local_hash/$last_server_hash" A/
+        flags=""
+        printf new > local_value
+        sync_clipboard
+        expect "$(methods)" GET,POST
+        expect "$(read_file host_value)/$file_retry_polls" new/0
+        ;;
+    host_ignores_conditional_file_retry)
+        get_kind=files
+        flags=stale
+        sync_clipboard
+        flags=ignore_since
+        sleep() { expect "$1" 2; echo pause >> pauses; }
+        for i in 1 2 3; do sync_clipboard; done
+        expect "$(wc -l < pauses | tr -d ' ')" 3
+        expect "$(paste -sd , writes)" write,write
+        sync_clipboard
+        expect "$last_server_hash/$last_local_hash" B/files:file:///shared/item
+        ;;
+    foreign_drop_mount)
+        printf foreign > mount_owner
+        get_kind=files
+        sync_clipboard
+        expect "$(cat mount_owner)/$(cat mounts)" foreign/ensure
+        [ ! -e writes ]
+        expect "$last_server_hash/$(cat local_value)" /A
+        ;;
+    probe_failure_after_files)
+        get_kind=files
+        printf 1 > change_count
+        sync_clipboard
+        expect "$last_local_hash" files:file:///shared/item
+        bump_clipboard_count
+        : > probe_failed
+        get_code=304
+        sync_clipboard
+        expect "$(methods)" GET,GET
+        expect "$last_local_hash/$last_server_hash" files:file:///shared/item/B
+        expect "$synced_local_cc/$synced_local_kind" 2/files
+        ;;
+    probe_failure_during_get|probe_failure_after_write|probe_recovers_during_get)
+        last_local_hash=A
+        last_server_hash=old
+        case "$1" in
+            probe_failure_during_get) flags=probe_after_get; want=A/A/old ;;
+            probe_failure_after_write) flags=probe_after_write; want=B/A/B ;;
+            probe_recovers_during_get) flags=recover_probe; : > probe_failed; want=B/B/B ;;
+        esac
+        sync_clipboard
+        expect "$(cat local_value)/$last_local_hash/$last_server_hash" "$want"
+        expect "$(methods)" GET
+        ;;
+    failed_png_readback|new_guest_png_after_failed_readback)
+        last_local_hash=A
+        printf 1 > change_count
+        get_kind=png
+        get_hash=png:B
+        flags=probe_after_write
+        sync_clipboard
+        expect "$last_local_hash/$last_server_hash" A/png:B
+        rm -f probe_failed
+        flags=""
+        if [ "$1" = new_guest_png_after_failed_readback ]; then
+            bump_clipboard_count
+            printf C > local_value
+            sync_clipboard
+            expect "$(methods)" GET,POST
+            expect "$(cat host_value)" C
+        else
+            sync_clipboard
+            expect "$(methods)" GET,GET
+            expect "$last_local_hash" png:B-reencoded
+        fi
+        ;;
+    failed_pbpaste_formats)
+        flags=failed_pbpaste
+        last_local_hash=A
+        get_code=304
+        for local_info in 'Unicode text' unknown; do
+            expect "$(read_local_clipboard ./clip_in)" error
+            sync_clipboard
+            expect "$last_local_hash" A
+        done
+        expect "$(methods)" GET,GET
+        ;;
+    failed_file_probe)
+        local_info="«class furl», Unicode text"
+        flags=failed_file_probe
+        last_local_hash=previous
+        get_code=304
+        expect "$(read_local_clipboard ./clip_in)" error
+        sync_clipboard
+        expect "$(methods)" GET
+        expect "$last_local_hash" previous
+        rm "$APP_DIR/drop-resolve.js"
+        expect "$(read_local_clipboard ./clip_in)" empty
+        ;;
+    legacy_host_png)
+        flags=legacy_host
+        get_kind=png
+        get_hash=png:B
+        sync_clipboard
+        expect "$last_local_hash/$last_server_hash" png:B-reencoded/png:B
+        grep -Fx 'GET http://stub/v1/clipboard?since=&wait=2&accept=image,files' calls
+        ;;
+    injection_finishes_during_read)
+        last_local_hash=A
+        flags=inject_finish
+        sync_clipboard
+        expect "$(methods)" ""
+        flags=""
+        get_code=304
+        sync_clipboard
+        expect "$(methods)" GET
+        expect "$last_local_hash" A
+        ;;
+    injection_during_read|injection_during_get|injection_finishes_during_get)
+        if [ "$1" = injection_during_read ]; then
+            last_local_hash=old
+            flags=inject_read
+            sync_clipboard
+            expect "$(methods)" ""
+            expect "$last_local_hash/$(cat local_value)" old/A
+        else
+            flags=inject_get
+            if [ "$1" = injection_finishes_during_get ]; then flags=inject_finishes_get; fi
+            sync_clipboard
+            expect "$(methods)" GET
+            expect "$last_server_hash/$(cat local_value)" /A
+        fi
+        ;;
     read_failure_*)
         failure_kind="${1#read_failure_}"
         get_code=304
         printf '11\n' > change_count
         : > read_failure
         sync_clipboard
-        expect "$synced_local_cc/$last_local_hash" /empty
+        expect "$synced_local_cc/$last_local_hash" /
         expect "$(methods)" GET
         rm read_failure
         case "$failure_kind" in
@@ -434,7 +753,7 @@ case "$1" in
                 ;;
             info_failed_with_count)
                 expect "$(paste -sd ',' clip_work)" info
-                expect "$synced_local_cc/$last_local_hash" /empty
+                expect "$synced_local_cc/$last_local_hash" /
                 ;;
             change_during_read)
                 expect "$(paste -sd ',' clip_work)" info,sha
@@ -668,7 +987,7 @@ case "$1" in
         flags=repeat_after_switch
         sync_clipboard
         expect "$(methods)" GET,GET,POST,GET
-        expect "$(tail -n 1 calls)" 'GET http://stub/v1/clipboard?since=&wait=2&accept=image'
+        expect "$(tail -n 1 calls)" 'GET http://stub/v1/clipboard?since=&wait=2&accept=image,files'
         expect "$last_local_hash/$last_server_hash/$last_server_seq/$(read_file local_value)" B/B/9/B
         ;;
     cold_guest_only|cold_304)
@@ -711,13 +1030,13 @@ case "$1" in
         sync_clipboard
         expect "$(read_file copies)" text
         expect "$last_local_hash/$last_server_hash/$last_server_seq" B/B/9
-        expect_call -Fx 'GET http://stub/v1/clipboard?since=B&wait=2&accept=image&since_seq=8'
+        expect_call -Fx 'GET http://stub/v1/clipboard?since=B&wait=2&accept=image,files&since_seq=8'
         get_seq=10
         printf C > local_value
         post_code=409
         sync_clipboard
         expect "$(methods)" GET,GET,POST,GET
-        expect_call -Fx 'GET http://stub/v1/clipboard?since=B&wait=2&accept=image&since_seq=9'
+        expect_call -Fx 'GET http://stub/v1/clipboard?since=B&wait=2&accept=image,files&since_seq=9'
         expect "$last_local_hash/$last_server_hash/$last_server_seq/$(read_file local_value)" B/B/10/B
         ;;
     stale_lock)
@@ -817,7 +1136,10 @@ case "$1" in
         last_local_hash=previous
         get_code=304
         sync_clipboard
-        expect "$(read_local_clipboard ./clip_in)" empty
+        case "$1" in
+            unreadable_clipboard|failed_pbpaste) expect "$(read_local_clipboard ./clip_in)" error ;;
+            *) expect "$(read_local_clipboard ./clip_in)" empty ;;
+        esac
         expect "$(methods)" GET
         [ ! -f host_value ]
         if [ "$1" = empty_text_clipboard ]; then

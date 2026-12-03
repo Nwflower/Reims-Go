@@ -339,6 +339,14 @@ func (s *Server) RegisterDropShare(vmKey, dropID string, entries []DropShareEntr
 	return vm != nil && vm.dropShares.register(dropID, entries)
 }
 
+func (s *Server) ensureClipboardShare(vmKey, dropID string, entries []DropShareEntry) bool {
+	key := normalizeVMRegistryKey(vmKey)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	vm := s.vms[key]
+	return vm != nil && s.effectiveClipboardPolicyLocked(key).allowsHostToGuest() && vm.dropShares.ensure(dropID, entries)
+}
+
 func (s *Server) RevokeDropShare(vmKey, dropID string) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -384,7 +392,7 @@ func (s *Server) handleDropFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	(&dropWebDAVFS{store: vm.dropShares}).serveDropFile(w, r, q.Get("drop_id"), q.Get("path"))
+	serveDropFile(vm.dropDAVHandler.FileSystem, w, r, q.Get("drop_id"), q.Get("path"))
 }
 
 func (s *Server) handleDropEventsPaste(w http.ResponseWriter, r *http.Request) {

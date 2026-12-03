@@ -156,7 +156,7 @@ INJECT_LOCK="$TMP_DIR/injecting"
 DROP_INJECT_LOCK="$TMP_DIR/drop-injecting"
 CLIP_LOCK="$TMP_DIR/clip.lock"
 mkdir -p "$APP_DIR" "$SHARE_SYNC" "$SHARE_MOUNT" "$DRIVE_MOUNT_ROOT" "$TMP_DIR" "$DROP_MOUNT"
-rm -f "$INJECT_LOCK" "${DROP_INJECT_LOCK:-}" 2>/dev/null || true
+rm -f "$INJECT_LOCK" "$INJECT_LOCK.completed" "${DROP_INJECT_LOCK:-}" 2>/dev/null || true
 rm -rf "$CLIP_LOCK" "$CLIP_LOCK".reaping.* 2>/dev/null || true
 
 CAFFEINATE_PID=""
@@ -184,7 +184,7 @@ cleanup() {
     if [ -n "$CLIPBOARD_PID" ]; then
         kill "$CLIPBOARD_PID" 2>/dev/null || true
     fi
-    rm -f "$INJECT_LOCK" "${DROP_INJECT_LOCK:-}" 2>/dev/null || true
+    rm -f "$INJECT_LOCK" "$INJECT_LOCK.completed" "${DROP_INJECT_LOCK:-}" 2>/dev/null || true
 }
 trap cleanup EXIT
 trap 'exit 0' INT TERM
@@ -221,6 +221,10 @@ hash_file() {
 hash_png_file() {
     # Matches server payloadHash(ClipPNG): sha256("png:" + bytes)
     { printf 'png:'; cat "$1"; } | shasum -a 256 2>/dev/null | awk '{print $1}'
+}
+
+hash_files_file() {
+    { printf 'files:'; cat "$1"; } | shasum -a 256 2>/dev/null | awk '{print $1}'
 }
 
 update_desktop_link() {
@@ -549,18 +553,38 @@ read_local_clipboard() {
     out_file="$1"
     read_failed=0
     if ! cinfo=$(osascript -e 'clipboard info' 2>/dev/null); then
-        echo "empty"
-        if [ "${2:-}" = sync ]; then return 1; fi
+        echo "error"
         return 0
     fi
     case "$cinfo" in
+        *furl*)
+            if [ -z "${APP_DIR:-}" ] || [ ! -f "$APP_DIR/drop-resolve.js" ]; then
+                echo "empty"
+            elif osascript -l JavaScript "$APP_DIR/drop-resolve.js" read-clip-files >"$out_file" 2>/dev/null && [ -s "$out_file" ]; then
+                echo "files"
+            else
+                echo "error"
+            fi
+            return 0
+            ;;
         *utf8*|*"Unicode text"*|*string*)
             if ! pbpaste >"$out_file" 2>/dev/null; then
-                read_failed=1
+                echo "error"
+                return 0
             elif [ -s "$out_file" ]; then
                 echo "text"
                 return 0
             fi
+            ;;
+        *PNGf*|*TIFF*) ;;
+        *)
+            # Without a recognized text flavor, pbpaste can fall back to RTF or EPS.
+            if pbpaste >/dev/null 2>&1; then
+                echo "empty"
+            else
+                echo "error"
+            fi
+            return 0
             ;;
     esac
     case "$cinfo" in
@@ -599,8 +623,11 @@ read_local_clipboard() {
             read_failed=1
             ;;
     esac
-    echo "empty"
-    if [ "${2:-}" = sync ] && [ "$read_failed" = 1 ]; then return 1; fi
+    if [ "$read_failed" = 1 ]; then
+        echo "error"
+    else
+        echo "empty"
+    fi
 }
 
 read_clipboard_change_count() {
@@ -612,8 +639,27 @@ write_local_png() {
     osascript -e "set the clipboard to (read (POSIX file \"$1\") as «class PNGf»)" >/dev/null 2>&1
 }
 
+write_local_files() (
+    [ -n "${DROP_MOUNT:-}" ] && [ -n "${APP_DIR:-}" ] && [ -f "$APP_DIR/drop-resolve.js" ] || return 1
+    [ -n "${REIMS_VM:-}" ] || return 1
+    route="/dav-drop/$(urlencode "$REIMS_VM")/"
+    for attempt in first retry; do
+        if ! is_reims_dav_mounted "$DROP_MOUNT" "$route"; then
+            ensure_drop_webdav_mount && is_reims_dav_mounted "$DROP_MOUNT" "$route" || return 1
+        fi
+        clipboard_poll_interrupted && return 1
+        res=$(osascript -l JavaScript "$APP_DIR/drop-resolve.js" write-clip-files "$1" "$DROP_MOUNT" "$2" 2>/dev/null) || return 1
+        [ "$res" != ok ] || return 0
+        [ "$res" = remount ] && [ "$attempt" = first ] &&
+            is_reims_dav_mounted "$DROP_MOUNT" "$route" &&
+            unmount_shared_folder "$DROP_MOUNT" >/dev/null 2>&1 || return 1
+    done
+    return 1
+)
+
 local_clip_hash() {
     case "$1" in
+        files) hash_files_file "$2" ;;
         png) hash_png_file "$2" ;;
         text) hash_file "$2" ;;
         empty) echo "empty" ;;
@@ -623,9 +669,10 @@ local_clip_hash() {
 read_clipboard_for_sync() {
     read_ok=1
     read_cc=""
-    if ! read_kind=$(read_local_clipboard "$clip_in" sync); then
+    read_kind=$(read_local_clipboard "$clip_in")
+    read_hash=""
+    if [ "$read_kind" = error ]; then
         read_ok=0
-        read_hash=empty
         return 0
     fi
     read_hash=$(local_clip_hash "$read_kind" "$clip_in")
@@ -658,6 +705,11 @@ synced_local_cc=""
 synced_local_kind=""
 last_server_hash=""
 last_server_seq=""
+unreadable_baseline=0
+readback_kind=""
+readback_cc=""
+file_retry_hash=""
+file_retry_polls=0
 tick=0
 TAB=$(printf '\t')
 
@@ -734,6 +786,23 @@ inject_lock_active() {
     return 1
 }
 
+clipboard_poll_interrupted() {
+    [ -f "$INJECT_LOCK.completed" ] || inject_lock_active
+}
+
+remember_pre_get_clipboard() {
+    if [ "$local_kind" != error ] && [ -z "$last_local_hash" ]; then
+        last_local_hash="$cur_hash"
+    fi
+}
+
+defer_file_delivery() {
+    remember_pre_get_clipboard
+    file_retry_hash="$new_hash"
+    file_retry_polls=3
+    last_server_seq="$new_seq"
+}
+
 sync_clipboard() {
     if [ -z "$REIMS_HOST_URL" ] || [ -z "$REIMS_TOKEN" ]; then
         sleep 2
@@ -744,6 +813,12 @@ sync_clipboard() {
         return 0
     fi
     if inject_lock_active; then
+        release_clip_lock
+        sleep 1
+        return 0
+    fi
+    # Clear the previous injection marker while holding the clipboard lock.
+    if [ -f "$INJECT_LOCK.completed" ] && ! rm -f "$INJECT_LOCK.completed"; then
         release_clip_lock
         sleep 1
         return 0
@@ -759,15 +834,39 @@ sync_clipboard() {
         local_kind="$synced_local_kind"
         cur_hash="$last_local_hash"
     else
-        synced_local_cc=""
         read_clipboard_for_sync "$cur_cc"
         local_kind="$read_kind"
         cur_hash="$read_hash"
     fi
+    if clipboard_poll_interrupted; then
+        release_clip_lock
+        return 0
+    fi
+    # Recover the baseline after a successful text or PNG write whose
+    # readback failed. A later copy has a different pasteboard change count.
+    if [ "$local_kind" != error ] && [ -n "$readback_kind" ]; then
+        if [ "$local_kind" = "$readback_kind" ]; then
+            if [ -z "$read_cc" ]; then
+                local_kind=error
+            elif [ -z "$readback_cc" ] || [ "$read_cc" = "$readback_cc" ]; then
+                last_local_hash="$cur_hash"
+            fi
+        fi
+        if [ "$local_kind" != error ]; then readback_kind=""; fi
+    fi
+    if [ "$local_kind" != error ] && [ "$cur_cc" != "$synced_local_cc" ]; then
+        synced_local_cc=""
+    fi
     release_clip_lock
     post_conflict=0
 
-    if [ "$local_kind" != "empty" ] && [ -n "$last_local_hash" ] && [ "$cur_hash" != "$last_local_hash" ]; then
+    if [ "$local_kind" = files ]; then
+        last_local_hash="$cur_hash"
+        synced_local_cc="$read_cc"
+        synced_local_kind="$local_kind"
+    elif { [ "$local_kind" = text ] || [ "$local_kind" = png ]; } &&
+         { [ -n "$last_local_hash" ] || [ "$unreadable_baseline" = 1 ]; } &&
+         [ "$cur_hash" != "$last_local_hash" ]; then
         ct="text/plain; charset=utf-8"
         [ "$local_kind" = "png" ] && ct="image/png"
         set --
@@ -786,6 +885,7 @@ sync_clipboard() {
                 synced_local_kind="$local_kind"
                 last_server_hash=$(clip_header x-clip-hash)
                 last_server_seq=$(clip_header x-clip-seq)
+                file_retry_polls=0
                 return 0
                 ;;
             204|413)
@@ -803,12 +903,20 @@ sync_clipboard() {
     fi
 
     # Long-poll up to 2s: host changes return immediately (~150ms), idle stays quiet.
-    clip_url="$REIMS_HOST_URL/v1/clipboard?since=$last_server_hash&wait=2&accept=image"
+    poll_hash="$last_server_hash"
+    cooling_file=0
+    if [ "$file_retry_polls" -gt 0 ]; then
+        # Poll for a new event during cooldown without acknowledging delivery.
+        cooling_file=1
+        poll_hash="$file_retry_hash"
+        file_retry_polls=$((file_retry_polls - 1))
+    fi
+    clip_url="$REIMS_HOST_URL/v1/clipboard?since=$poll_hash&wait=2&accept=image,files"
     if [ -n "$last_server_seq" ]; then
         clip_url="$clip_url&since_seq=$last_server_seq"
     fi
     code=$(curl -sS -m 5 -D "$hdr_out" -o "$clip_out" -w '%{http_code}' \
-        -H "Authorization: Bearer $REIMS_TOKEN" \
+        -H "Authorization: Bearer $REIMS_TOKEN" -H "Accept: image/png" \
         "$clip_url" 2>/dev/null) || code=000
     case "$code" in
         200)
@@ -816,17 +924,24 @@ sync_clipboard() {
             [ -n "$new_hash" ] || { sleep 2; return 0; }
             new_kind=$(clip_header x-clip-kind)
             new_seq=$(clip_header x-clip-seq)
+            if [ "$cooling_file" = 1 ] && [ "$new_hash" = "$poll_hash" ]; then
+                # A host that ignores conditional polls can return immediately.
+                last_server_seq="$new_seq"
+                sleep 2
+                return 0
+            fi
+            file_retry_polls=0
             acquire_clip_lock || {
-                [ -n "$last_local_hash" ] || last_local_hash="$cur_hash"
+                remember_pre_get_clipboard
                 return 0
             }
-            if inject_lock_active; then
-                [ -n "$last_local_hash" ] || last_local_hash="$cur_hash"
+            if clipboard_poll_interrupted; then
+                remember_pre_get_clipboard
                 release_clip_lock
                 return 0
             fi
             read_clipboard_change_count
-            if [ -n "$read_cc" ] && [ "$clip_cc" = "$read_cc" ]; then
+            if [ "$local_kind" != error ] && [ -n "$read_cc" ] && [ "$clip_cc" = "$read_cc" ]; then
                 read_ok=1
                 read_kind="$local_kind"
                 read_hash="$cur_hash"
@@ -834,33 +949,67 @@ sync_clipboard() {
                 read_clipboard_for_sync "$clip_cc"
             fi
             post_get_hash="$read_hash"
-            if [ "$read_ok" = 0 ] || [ "$post_get_hash" != "$cur_hash" ]; then
-                [ -n "$last_local_hash" ] || last_local_hash="$cur_hash"
-                synced_local_cc=""
-                last_server_seq="$new_seq"
+            if clipboard_poll_interrupted; then
                 release_clip_lock
                 return 0
             fi
-            if [ "$new_hash" != "$cur_hash" ]; then
-                if [ "$new_kind" = "png" ]; then
+            if [ "$read_ok" = 0 ] ||
+                { [ "$local_kind" != error ] && [ "$post_get_hash" != "$cur_hash" ]; } ||
+                { [ "$local_kind" = error ] && [ -n "$cur_cc" ] && [ "$cur_cc" != "$read_cc" ]; }; then
+                remember_pre_get_clipboard
+                if [ "$read_ok" = 1 ]; then synced_local_cc=""; fi
+                last_server_seq="$new_seq"
+                if [ "$read_ok" = 0 ] && [ "$new_kind" = files ]; then defer_file_delivery; fi
+                release_clip_lock
+                return 0
+            fi
+            if [ "$new_hash" != "$post_get_hash" ]; then
+                if [ "$new_kind" = files ]; then
+                    if ! write_local_files "$clip_out" "$read_cc"; then
+                        defer_file_delivery
+                        release_clip_lock
+                        return 0
+                    fi
+                elif [ "$new_kind" = "png" ]; then
                     write_local_png "$clip_out" || { release_clip_lock; sleep 2; return 0; }
                 else
                     pbcopy <"$clip_out" 2>/dev/null || { release_clip_lock; sleep 2; return 0; }
                 fi
                 read_clipboard_change_count
-                read_clipboard_for_sync "$clip_cc"
+                write_cc="$clip_cc"
+                read_clipboard_for_sync "$write_cc"
+                if clipboard_poll_interrupted; then
+                    release_clip_lock
+                    return 0
+                fi
+                if [ "$new_kind" = files ] &&
+                    { [ "$read_kind" != files ] || { [ -n "$write_cc" ] && [ "$read_cc" != "$write_cc" ]; }; }; then
+                    defer_file_delivery
+                    release_clip_lock
+                    return 0
+                fi
                 post_get_hash="$read_hash"
             fi
             release_clip_lock
-            last_local_hash="$post_get_hash"
-            synced_local_cc="$read_cc"
-            synced_local_kind="$read_kind"
+            if [ "$read_ok" = 1 ]; then
+                last_local_hash="$post_get_hash"
+                synced_local_cc="$read_cc"
+                synced_local_kind="$read_kind"
+                readback_kind=""
+            else
+                readback_kind="${new_kind:-text}"
+                readback_cc="$write_cc"
+            fi
             last_server_hash="$new_hash"
             last_server_seq="$new_seq"
             ;;
         204|304)
             if [ -z "$last_local_hash" ]; then
-                last_local_hash="$cur_hash"
+                if [ "$local_kind" = error ]; then
+                    unreadable_baseline=1
+                else
+                    last_local_hash="$cur_hash"
+                fi
             fi
             if [ "$code" = 204 ]; then
                 last_server_seq=""
@@ -874,7 +1023,7 @@ sync_clipboard() {
                     last_local_hash="$cur_hash"
                 fi
             fi
-            if [ "$last_local_hash" = "$cur_hash" ]; then
+            if [ "$local_kind" != error ] && [ "$last_local_hash" = "$cur_hash" ]; then
                 synced_local_cc="$read_cc"
                 synced_local_kind="$local_kind"
             fi
@@ -914,13 +1063,37 @@ clipboard_loop() {
 
 ` + strings.ReplaceAll(guestFileSync+guestDropAgent, "\r\n", "\n") + `
 
+inject_text() {
+    if [ -n "${APP_DIR:-}" ] && [ -f "$APP_DIR/drop-resolve.js" ]; then
+        REIMS_TOKEN="$REIMS_TOKEN" osascript -l JavaScript "$APP_DIR/drop-resolve.js" inject-text \
+            "$1" "$REIMS_HOST_URL/v1/text-input/ack" "$2" >/dev/null
+        return $?
+    fi
+
+    bak="$TMP_DIR/txt_clip_bak"
+    cur_chk="$TMP_DIR/txt_clip_chk"
+    bak_kind=$(read_local_clipboard "$bak" keep_tiff)
+    [ "$bak_kind" != error ] || return 1
+    pbcopy <"$1" 2>/dev/null || return 1
+    inj_hash=$(hash_file "$1")
+    curl -fsS -m 8 -X POST -H "Authorization: Bearer $REIMS_TOKEN" \
+        "$REIMS_HOST_URL/v1/text-input/ack?id=$2" >/dev/null 2>&1 || true
+    cur_kind=$(read_local_clipboard "$cur_chk" keep_tiff)
+    if [ "$cur_kind" = text ] && [ "$(local_clip_hash "$cur_kind" "$cur_chk")" = "$inj_hash" ]; then
+        case "$bak_kind" in
+            text) [ ! -s "$bak" ] || pbcopy <"$bak" 2>/dev/null || true ;;
+            png) [ ! -s "$bak" ] || write_local_png "$bak" || true ;;
+            tiff) osascript -e "set the clipboard to (read (POSIX file \"$bak\") as TIFF picture)" >/dev/null 2>&1 || true ;;
+            empty) pbcopy </dev/null 2>/dev/null || true ;;
+        esac
+    fi
+}
+
 text_input_loop() {
     trap 'exit 0' INT TERM
     cur_pid=$(sh -c 'echo $PPID')
     hdr="$TMP_DIR/txt_hdr"
     body="$TMP_DIR/txt_body"
-    bak="$TMP_DIR/txt_clip_bak"
-    cur_chk="$TMP_DIR/txt_clip_chk"
     while :; do
         load_conf
         if [ -z "$REIMS_HOST_URL" ] || [ -z "$REIMS_TOKEN" ]; then
@@ -932,6 +1105,7 @@ text_input_loop() {
             "$REIMS_HOST_URL/v1/text-input?wait=25" 2>/dev/null || echo "000")
         if [ "$code" = "200" ]; then
             input_id=$(awk 'tolower($1)=="x-input-id:" {gsub(/\r/,"",$2); print $2; exit}' "$hdr")
+            [ -n "$input_id" ] || continue
             attempts=0
             while ! acquire_clip_lock; do
                 attempts=$((attempts + 1))
@@ -941,30 +1115,10 @@ text_input_loop() {
             [ "$attempts" -lt 35 ] || continue
             trap 'rm -f "$INJECT_LOCK" 2>/dev/null || true; release_clip_lock' EXIT
             printf '%s:%s\n' "$cur_pid" "$(date +%s)" > "$INJECT_LOCK"
-            bak_kind=$(read_local_clipboard "$bak" keep_tiff)
-            if ! pbcopy <"$body" 2>/dev/null; then
-                trap - EXIT
-                rm -f "$INJECT_LOCK" 2>/dev/null || true
-                release_clip_lock
-                continue
-            fi
-            inj_hash=$(hash_file "$body")
-            if [ -n "$input_id" ]; then
-                curl -fsS -m 8 -X POST \
-                    -H "Authorization: Bearer $REIMS_TOKEN" \
-                    "$REIMS_HOST_URL/v1/text-input/ack?id=$input_id" >/dev/null 2>&1 || true
-            fi
-            cur_kind=$(read_local_clipboard "$cur_chk" keep_tiff)
-            if [ "$cur_kind" = "text" ] && [ "$(local_clip_hash "$cur_kind" "$cur_chk")" = "$inj_hash" ]; then
-                case "$bak_kind" in
-                    text) [ ! -s "$bak" ] || pbcopy <"$bak" 2>/dev/null || true ;;
-                    png) [ ! -s "$bak" ] || write_local_png "$bak" || true ;;
-                    tiff) osascript -e "set the clipboard to (read (POSIX file \"$bak\") as TIFF picture)" >/dev/null 2>&1 || true ;;
-                    empty) pbcopy </dev/null 2>/dev/null || true ;;
-                esac
-            fi
+            inject_text "$body" "$input_id" || echo "Text injection failed" >&2
+            # A poll that released the lock for its GET still holds an older snapshot.
+            mv -f "$INJECT_LOCK" "$INJECT_LOCK.completed" || rm -f "$INJECT_LOCK"
             trap - EXIT
-            rm -f "$INJECT_LOCK" 2>/dev/null || true
             release_clip_lock
         elif [ "$code" != "204" ]; then
             sleep 1

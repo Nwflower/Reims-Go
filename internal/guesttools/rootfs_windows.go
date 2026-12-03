@@ -8,6 +8,25 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+var clipboardDriveType = windows.GetDriveType
+
+func checkClipboardDrive(root string) error {
+	// Only ordinary drive letters can identify a local clipboard volume.
+	if _, ok := NormalizeDriveLetter(root); !ok {
+		return os.ErrPermission
+	}
+	ptr, err := windows.UTF16PtrFromString(root)
+	if err != nil {
+		return err
+	}
+	switch clipboardDriveType(ptr) {
+	case windows.DRIVE_FIXED, windows.DRIVE_REMOVABLE, windows.DRIVE_RAMDISK, windows.DRIVE_CDROM:
+		return nil
+	default:
+		return os.ErrPermission
+	}
+}
+
 func finalWindowsPath(f *os.File) (string, error) {
 	buf := make([]uint16, windows.MAX_PATH)
 	for {

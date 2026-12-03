@@ -298,6 +298,9 @@ func ValidateSet(o SetOpts, current VMDetail, rep host.Report) []ValidationIssue
 // ValidateSetLocalized validates configuration edits with localized issue messages.
 func ValidateSetLocalized(o SetOpts, current VMDetail, rep host.Report, loc i18n.Locale) []ValidationIssue {
 	var issues []ValidationIssue
+	if o.NestedVirt != nil && *o.NestedVirt && !rep.NestedVirtualizationAvailable() {
+		issues = append(issues, ValidationIssue{Field: "nested_virt", Code: "nested_virt_unavailable", Message: i18n.T(loc, "vmstart.nested_vmx.unavailable")})
+	}
 	if strings.TrimSpace(o.Name) == "" {
 		issues = append(issues, ValidationIssue{Field: "name", Code: "missing_name", Message: i18n.T(loc, "validate.missing_name")})
 	}

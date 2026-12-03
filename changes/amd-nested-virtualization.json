@@ -1,0 +1,7 @@
+{
+  "group": "new",
+  "order": 0,
+  "authors": ["ssdsl0126"],
+  "zh": "AMD 宿主可启用嵌套虚拟化，启用时自动下载最新 AMDHV 与 AMD Vanilla 补丁、配置 OpenCore；后续启动复用已安装版本，关闭后恢复原引导设置。",
+  "en": "Enable nested virtualization on AMD hosts with the latest AMDHV and AMD Vanilla patches downloaded on activation and OpenCore configured automatically. Later boots reuse the installed versions; disabling restores the original boot settings."
+}

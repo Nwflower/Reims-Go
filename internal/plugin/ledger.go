@@ -32,6 +32,7 @@ var AllowedQEMUOptionFamilies = map[string]bool{
 // BuiltinOnlyQEMUOptionFamilies lists QEMU option families permitted ONLY for
 // compiled-in builtins.
 var BuiltinOnlyQEMUOptionFamilies = map[string]bool{
+	"-cpu":     true,
 	"-drive":   true,
 	"-chardev": true,
 	"-qmp":     true,

@@ -251,6 +251,22 @@ func (d *ReimsMacOSDriver) Set(ctx context.Context, req driver.SetRequest, stdou
 		return err
 	}
 	defer release()
+	if opts.NestedVirt != nil && *opts.NestedVirt {
+		previous, err := vmstart.ReadVMNestedVirt(cur.Directory)
+		if err != nil {
+			return err
+		}
+		cfg := d.getConfig()
+		rep := host.Inspect(cfg.DataRoot)
+		if !rep.NestedVirtualizationAvailable() {
+			return fmt.Errorf("nested virtualization is unavailable on this host")
+		}
+		if !previous.Enabled && rep.WHPXCaps.NestedSVM {
+			if _, err := selectLatestAMDAssets(ctx, cfg, cur.Directory, stdout); err != nil {
+				return err
+			}
+		}
+	}
 	if reims.HasCtlSetChanges(opts) {
 		if err := c.Set(ctx, opts, stdout, stderr); err != nil {
 			return err

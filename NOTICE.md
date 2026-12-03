@@ -13,6 +13,50 @@ packages, `klauspost/compress`, and `ulikunitz/xz`) under permissive licenses
 (MIT, BSD, ISC, and SIL OFL 1.1); see `go.mod` and `frontend/package.json` for
 the complete dependency list.
 
+### AMDHV and RyzenHV
+
+AMD nested virtualization optionally downloads [AMDHV](https://github.com/nofendian17/amdhv),
+maintained in `nofendian17/amdhv`. AMDHV is a simplified native-mode rewrite of
+[RyzenHV](https://github.com/OverlordDev/ryzen-hypervisor.framework), originally
+published in `OverlordDev/ryzen-hypervisor.framework`. Both projects identify
+Illia Haidai as the copyright holder. Reims-Go does not claim authorship of
+either hypervisor. It installs the unmodified AMDHV release binary into the
+user's OpenCore image and records the actual release, source commit and archive
+SHA-256. The downloaded license is also copied into the EFI image.
+
+MIT License
+
+Copyright (c) 2026 Illia Haidai
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+### AMD Vanilla
+
+The optional AMD boot configuration downloads kernel patches directly from
+[AMD-OSX/AMD_Vanilla](https://github.com/AMD-OSX/AMD_Vanilla) at the latest commit
+when enabled. The patch data is not bundled with or relicensed as Reims-Go.
+The source commit and downloaded SHA-256 are recorded. OpenCore patch comments
+retain upstream credits; only the virtual core-count replacement bytes are
+adjusted. Upstream credits AlGrey for creating the patches, XLNC for maintenance,
+CaseySJ for Zen 4 patches, Acidanthera for OpenCore, and Sinetek, Andy Vandijck,
+spakk, Bronya, Tora Chi Yo, Shaneee and other AMD/XNU contributors.
+
 ### go-toml v2
 
 The MIT License (MIT)

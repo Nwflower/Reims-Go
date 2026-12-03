@@ -638,6 +638,7 @@ export type I18nKey =
   | "more"
   | "multiDisplayHint"
   | "navHasIssue"
+  | "nestedVirtAMDDesc"
   | "nestedVirtDesc"
   | "nestedVirtInvalid"
   | "nestedVirtLabel"

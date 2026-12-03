@@ -32,6 +32,7 @@ import {
 } from '../lib/format'
 import { applyKernelIrqchip, findOptimization, kernelIrqchipHint, parseKernelIrqchip } from '../lib/optimizations'
 import { useVMStats } from '../lib/vmStats'
+import { nestedVirtAvailable as canUseNestedVirt } from '../lib/nestedVirt'
 import { createKeymapRequests, keymapPresetUpdate, keymapUpdate, type KeymapState } from '../lib/vmKeymap'
 import { createVMSettingRequests, type VMSettingState } from '../lib/vmSettingRequests'
 import { DiskCompactResult, DiskResizeResult, DisplayInfo, DriveShareSettings, HostReport, Locale, Optimization, PluginInfo, SetOpts, SharedFolderInfo, SharedFolderMode, SharedFolderSettings, SMBIOSIdentity, ValidationIssue, VMAffinityStatus, VMDetail, VMStats } from '../types'
@@ -338,7 +339,7 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
   const resBad = customRes && !RES_RE.test(form.resolution ?? '')
   const sshOn = (form.ssh_port ?? 0) > 0
   const localBlock = resBad
-  const nestedVirtAvailable = host.whpx === 'ready' && host.whpx_caps?.nested_vmx && !host.needs_cold_reboot_workaround
+  const nestedVirtAvailable = canUseNestedVirt(host)
 
   const rowProps = (f: Field) => ({
     field: f,
@@ -944,7 +945,7 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
         <SetRow
           {...rowProps('nested_virt')}
           title={tr('nestedVirtLabel')}
-          desc={tr(nestedVirtAvailable ? 'nestedVirtDesc' : 'nestedVirtUnavailable')}
+          desc={tr(nestedVirtAvailable ? (host.whpx_caps?.nested_svm ? 'nestedVirtAMDDesc' : 'nestedVirtDesc') : 'nestedVirtUnavailable')}
           error={detail.nested_virt_invalid && !dirty('nested_virt') ? tr('nestedVirtInvalid') : issueOf('nested_virt')}
           control={<Switch label={tr('nestedVirtLabel')} checked={!!form.nested_virt} disabled={!nestedVirtAvailable && !form.nested_virt} onChange={(nested_virt) => set({ nested_virt })} />}
         />

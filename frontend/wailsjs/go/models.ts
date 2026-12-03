@@ -1226,6 +1226,8 @@ export namespace host {
 	    kernel_irqchip_available: boolean;
 	    nested_virt_property: boolean;
 	    nested_vmx: boolean;
+	    nested_svm: boolean;
+	    nested_npt: boolean;
 	    nested_virt_probe_error?: string;
 
 	    static createFrom(source: any = {}) {
@@ -1239,6 +1241,8 @@ export namespace host {
 	        this.kernel_irqchip_available = source["kernel_irqchip_available"];
 	        this.nested_virt_property = source["nested_virt_property"];
 	        this.nested_vmx = source["nested_vmx"];
+	        this.nested_svm = source["nested_svm"];
+	        this.nested_npt = source["nested_npt"];
 	        this.nested_virt_probe_error = source["nested_virt_probe_error"];
 	    }
 	}

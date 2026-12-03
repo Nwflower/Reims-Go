@@ -24,9 +24,8 @@ const (
 
 var procGetProcessTimes = kernel32.NewProc("GetProcessTimes")
 
-// probeWHPXCapabilities checks WHPX kernel-irqchip and nested-virtualization
-// partition property support on a throwaway WHP partition without starting any
-// vCPU or requiring administrator privileges.
+// probeWHPXCapabilities 在免提权临时分区中检测中断控制器和嵌套特征，
+// 可以创建临时 vCPU 查询 CPUID，但不执行客体指令。
 func probeWHPXCapabilities() WHPXCapabilities {
 	var caps WHPXCapabilities
 	mod := syscall.NewLazyDLL("WinHvPlatform.dll")
@@ -94,10 +93,51 @@ func probeWHPXCapabilities() WHPXCapabilities {
 		var vmxBasic uint64
 		hr, _, _ = getCap.Call(whvCapVmxBasic, uintptr(unsafe.Pointer(&vmxBasic)), unsafe.Sizeof(vmxBasic), uintptr(unsafe.Pointer(&written)))
 		caps.NestedVMX = caps.KernelIrqchipAvailable && int32(hr) >= 0 && vmxBasic != 0
+		probeNestedSVM(mod, part, &caps)
 	} else {
 		caps.NestedVirtProbeError = fmt.Sprintf("0x%08x", uint32(hr))
 	}
 	return caps
+}
+
+// probeNestedSVM 查询已启用嵌套虚拟化的临时分区，不执行客体指令。
+// WHvGetVirtualProcessorCpuidOutput 返回客体实际可见的特征，不能用宿主 CPUID 代替。
+func probeNestedSVM(mod *syscall.LazyDLL, part uintptr, caps *WHPXCapabilities) {
+	setup := mod.NewProc("WHvSetupPartition")
+	createVP := mod.NewProc("WHvCreateVirtualProcessor")
+	deleteVP := mod.NewProc("WHvDeleteVirtualProcessor")
+	cpuid := mod.NewProc("WHvGetVirtualProcessorCpuidOutput")
+	for _, proc := range []*syscall.LazyProc{setup, createVP, deleteVP, cpuid} {
+		if proc.Find() != nil {
+			return
+		}
+	}
+	hr, _, _ := setup.Call(part)
+	if int32(hr) < 0 {
+		caps.NestedVirtProbeError = fmt.Sprintf("setup: 0x%08x", uint32(hr))
+		return
+	}
+	hr, _, _ = createVP.Call(part, 0, 0)
+	if int32(hr) < 0 {
+		caps.NestedVirtProbeError = fmt.Sprintf("create-vp: 0x%08x", uint32(hr))
+		return
+	}
+	defer deleteVP.Call(part, 0)
+	query := func(leaf uint32) ([4]uint32, bool) {
+		var out [4]uint32
+		hr, _, _ := cpuid.Call(part, 0, uintptr(leaf), 0, uintptr(unsafe.Pointer(&out)))
+		if int32(hr) < 0 {
+			caps.NestedVirtProbeError = fmt.Sprintf("cpuid: 0x%08x", uint32(hr))
+		}
+		return out, int32(hr) >= 0
+	}
+	features, ok := query(0x80000001)
+	if !ok || features[2]&(1<<2) == 0 {
+		return
+	}
+	svm, ok := query(0x8000000a)
+	caps.NestedNPT = ok && svm[3]&1 != 0
+	caps.NestedSVM = ok && svm[1] > 0 && caps.NestedNPT && caps.KernelIrqchipAvailable
 }
 
 // ProcessCPUTime returns total kernel + user CPU time consumed by pid.

@@ -51,7 +51,15 @@ type WHPXCapabilities struct {
 	KernelIrqchipAvailable bool   `json:"kernel_irqchip_available"`
 	NestedVirtProperty     bool   `json:"nested_virt_property"`
 	NestedVMX              bool   `json:"nested_vmx"`
+	NestedSVM              bool   `json:"nested_svm"`
+	NestedNPT              bool   `json:"nested_npt"`
 	NestedVirtProbeError   string `json:"nested_virt_probe_error,omitempty"`
+}
+
+// NestedVirtualizationAvailable 要求实际可用的嵌套特征和内核中断控制器。
+func (r Report) NestedVirtualizationAvailable() bool {
+	c := r.WHPXCaps
+	return r.WHPX == "ready" && !r.NeedsColdRebootWorkaround && c.NestedVirtProperty && c.KernelIrqchipAvailable && (c.NestedVMX || (c.NestedSVM && c.NestedNPT))
 }
 
 type LogicalCPUInfo struct {

@@ -157,7 +157,9 @@ func (d *ReimsMacOSDriver) prepareStart(ctx context.Context, cfg config.Config, 
 	if err := d.prepareColdReboot(cfg, name, cur.Directory, rep, &in); err != nil {
 		return in, err
 	}
-	AppendNestedVirtIntent(&in, cfg.Locale, cur.Directory, userExtraArgs, rep)
+	if err := d.prepareNestedVirt(ctx, cfg, active, cur, userExtraArgs, rep, &in, log); err != nil {
+		return in, err
+	}
 	d.prepareHostMemorySMBIOS(cfg, rep, userExtraArgs, func() bool {
 		return reims.ProbeQEMUSupportsSMBIOSMemoryType(active.QemuPath(), c.Env)
 	}, &in)

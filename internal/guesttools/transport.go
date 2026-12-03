@@ -53,11 +53,12 @@ func DefaultClipboardPolicy() ClipboardPolicy {
 
 // ClipboardStats tracks privacy-safe counters (never clipboard content, §5.4).
 type ClipboardStats struct {
-	HostToGuestCount uint64 `json:"host_to_guest_count"`
-	GuestToHostCount uint64 `json:"guest_to_host_count"`
-	ErrorCount       uint64 `json:"error_count"`
-	Active           bool   `json:"active"`
-	WatcherRunning   bool   `json:"watcher_running"`
+	HostToGuestCount             uint64 `json:"host_to_guest_count"`
+	HostToGuestFilesAppliedCount uint64 `json:"host_to_guest_files_applied_count"`
+	GuestToHostCount             uint64 `json:"guest_to_host_count"`
+	ErrorCount                   uint64 `json:"error_count"`
+	Active                       bool   `json:"active"`
+	WatcherRunning               bool   `json:"watcher_running"`
 }
 
 // NewTransportServer constructs a Guest Tools HTTP transport server with
@@ -66,6 +67,7 @@ func NewTransportServer(clip Clipboard) *Server {
 	s := NewServer(clip)
 	s.clipboardActive = false
 	delete(s.dynamicRoutes, "/v1/clipboard")
+	delete(s.dynamicRoutes, fileClipboardAppliedPath)
 	s.globalClipPolicy = DefaultClipboardPolicy()
 	s.globalClipPolicy.Enabled = false
 	return s
@@ -96,8 +98,8 @@ func (s *Server) HasRoute(routePath string) bool {
 }
 
 // SetClipboardActive enables or disables the clipboard extension on this bridge.
-// Enabling registers /v1/clipboard and starts the host clipboard watcher;
-// disabling removes the route and stops the watcher with zero residue (§5.4).
+// Enabling registers the clipboard routes and starts the host clipboard watcher.
+// Disabling removes the routes and stops the watcher (§5.4).
 func (s *Server) SetClipboardActive(active bool) {
 	s.mu.Lock()
 	s.clipboardActive = active
@@ -107,6 +109,7 @@ func (s *Server) SetClipboardActive(active bool) {
 	if active {
 		s.globalClipPolicy.Enabled = true
 		s.dynamicRoutes["/v1/clipboard"] = s.handleClipboard
+		s.dynamicRoutes[fileClipboardAppliedPath] = s.handleFileClipboardApplied
 		if s.listener != nil && s.watchCancel == nil {
 			watchCtx, watchCancel := context.WithCancel(context.Background())
 			s.watchCancel = watchCancel
@@ -119,9 +122,11 @@ func (s *Server) SetClipboardActive(active bool) {
 	s.globalClipPolicy.Enabled = false
 	for _, vm := range s.vms {
 		vm.dropShares.revokeClipboard()
+		vm.fileClipboardReceipt = fileClipboardReceipt{}
 	}
 	s.clearAllClipFilesLocked()
 	delete(s.dynamicRoutes, "/v1/clipboard")
+	delete(s.dynamicRoutes, fileClipboardAppliedPath)
 	cancel := s.watchCancel
 	s.watchCancel = nil
 	s.mu.Unlock()
@@ -154,6 +159,7 @@ func (s *Server) SetGlobalClipboardPolicy(p ClipboardPolicy) {
 		policy := s.effectiveClipboardPolicyLocked(key)
 		if !policy.allowsHostToGuestFiles() {
 			vm.dropShares.revokeClipboard()
+			vm.fileClipboardReceipt = fileClipboardReceipt{}
 		}
 		if !policy.allowsGuestToHostFiles() {
 			s.clearVMClipFilesLocked(key)
@@ -180,6 +186,7 @@ func (s *Server) SetVMClipboardPolicy(vmName string, p *ClipboardPolicy) {
 		policy := s.effectiveClipboardPolicyLocked(vmName)
 		if !policy.allowsHostToGuestFiles() {
 			vm.dropShares.revokeClipboard()
+			vm.fileClipboardReceipt = fileClipboardReceipt{}
 		}
 		if !policy.allowsGuestToHostFiles() {
 			s.clearVMClipFilesLocked(vmName)
@@ -213,11 +220,12 @@ func (s *Server) effectiveClipboardPolicyLocked(vmName string) ClipboardPolicy {
 // ClipboardDiagnostics returns privacy-safe clipboard metrics (counts/errors only, §5.4).
 func (s *Server) ClipboardDiagnostics() ClipboardStats {
 	return ClipboardStats{
-		HostToGuestCount: atomic.LoadUint64(&s.clipStatsH2G),
-		GuestToHostCount: atomic.LoadUint64(&s.clipStatsG2H),
-		ErrorCount:       atomic.LoadUint64(&s.clipStatsErr),
-		Active:           s.IsClipboardActive(),
-		WatcherRunning:   s.IsClipboardWatcherRunning(),
+		HostToGuestCount:             atomic.LoadUint64(&s.clipStatsH2G),
+		HostToGuestFilesAppliedCount: s.clipFilesApplied.Load(),
+		GuestToHostCount:             atomic.LoadUint64(&s.clipStatsG2H),
+		ErrorCount:                   atomic.LoadUint64(&s.clipStatsErr),
+		Active:                       s.IsClipboardActive(),
+		WatcherRunning:               s.IsClipboardWatcherRunning(),
 	}
 }
 

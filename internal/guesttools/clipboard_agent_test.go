@@ -80,6 +80,7 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 			"paste_ack_text", "paste_ack_preapplied", "paste_ack_local_change", "paste_ack_unmarked",
 			"paste_ack_png", "paste_ack_unstable_png", "paste_ack_without_request",
 			"paste_recheck_guest_owned", "paste_recheck_local_change", "paste_recheck_inject", "paste_recheck_drop",
+			"paste_recheck_file_receipt",
 		}},
 		{"download_during_copy", []string{
 			"guest_changes_during_get", "cold_guest_changes_during_get", "cold_lock_during_get", "repeat_host_copy",
@@ -111,6 +112,10 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 			"input_failed", "input_preserves_new_copy", "input_exits_with_lock",
 		}},
 		{"file_delivery", []string{"host_files_sync_no_echo", "host_files_reordered_readback", "host_files_failed_write", "host_files_partial_write", "guest_files_do_not_overwrite_host", "foreign_drop_mount", "host_files_tar_fallback", "host_files_tar_fallback_changed"}},
+		{"file_readiness", []string{
+			"host_files_receipt", "host_files_both_receipts", "host_files_unreadable_fallback", "host_files_unreadable_fallback_conflict",
+			"host_files_unreadable_without_fallback", "host_files_no_ack_failed_write",
+		}},
 		{"file_upload", []string{"guest_files_tar_upload", "guest_files_legacy_no_upload", "guest_files_tar_hosted_no_upload", "guest_files_tar_upload_changed", "guest_files_tar_upload_retry"}},
 		{"file_retry", []string{
 			"host_files_remount_and_fail_no_spin", "host_files_new_event_during_retry",
@@ -140,12 +145,12 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 				}
 			}
 			var cmdEnv []string
-			if group.name == "file_delivery" {
+			if group.name == "file_delivery" || group.name == "file_readiness" {
 				fixture, err := filepath.Abs("testdata/pasteboard.cjs")
 				if err != nil {
 					t.Fatal(err)
 				}
-				for _, name := range []string{"host_files_sync_no_echo", "host_files_reordered_readback", "host_files_failed_write", "host_files_partial_write", "host_files_tar_fallback", "host_files_tar_fallback_changed"} {
+				for _, name := range group.cases {
 					if err := os.WriteFile(filepath.Join(tmp, name, "drop-resolve.js"), []byte(guestDropResolveJS), 0o600); err != nil {
 						t.Fatal(err)
 					}
@@ -232,6 +237,7 @@ get_hash=B
 get_seq=8
 get_kind=text
 get_value=B
+get_receipt=""
 post_code=200
 post_hash=C
 post_seq=9
@@ -424,6 +430,8 @@ curl() {
     acknowledged_hash=""
     acknowledged_generation=""
     acknowledged_request=""
+    receipt_capability=""
+    receipt_request=""
     body=""
     archive_upload=""
     url=""
@@ -442,6 +450,8 @@ curl() {
                     'X-Clip-Hash: '*) acknowledged_hash="${2#*: }" ;;
                     'X-Reims-Clipboard-Generation: '*) acknowledged_generation="${2#*: }" ;;
                     'X-Reims-Clipboard-Request: '*) acknowledged_request="${2#*: }" ;;
+                    'X-Reims-Clipboard-File-Receipt: '*) receipt_capability="$2" ;;
+                    'X-Reims-Clipboard-File-Request: '*) receipt_request="${2#*: }" ;;
                     'Accept: '*) accept="$2" ;;
                 esac
                 shift
@@ -451,6 +461,12 @@ curl() {
         shift
     done
     case "$url" in
+        */v1/clipboard/files/applied)
+            [ ! -d "$CLIP_LOCK" ] || exit 1
+            [ "$method" = POST ] && [ -n "$get_receipt" ] || exit 1
+            expect "$receipt_request/$acknowledged_seq/$acknowledged_hash" "$get_receipt/$get_seq/$get_hash"
+            printf 'FILE-ACK\n' >> calls
+            return ;;
         */v1/clipboard\?format=tar\&drop_id=clip-0123456789abcdef)
             [ ! -d "$CLIP_LOCK" ] || exit 1
             cp guest-fallback.tar "$output" || exit 1
@@ -521,7 +537,7 @@ curl() {
         printf '%s' "$post_code"
     else
         printf '%s %s\n' "$method" "$url" >> calls
-        if [ "$get_kind" = files ] && [ "$get_code" = 200 ] && [ "$flags" != ignore_since ]; then
+        if [ "$get_kind" = files ] && [ "$get_code" = 200 ] && [ "$flags" != ignore_since ] && [ "$offer_recheck" != 1 ]; then
             case "$url" in
                 *"since=$get_hash&"*'&since_seq='*)
                     if [ "${url##*&since_seq=}" = "$get_seq" ]; then get_code=304; fi ;;
@@ -542,6 +558,10 @@ curl() {
                     printf 'X-Reims-Clipboard-Recheck: 1\r\n' >> "$headers"
                 fi
             fi
+        fi
+        if [ -n "$get_receipt" ] && [ "$get_code" = 200 ]; then
+            expect "$receipt_capability" 'X-Reims-Clipboard-File-Receipt: 1'
+            printf 'x-rEiMs-Clipboard-File-Request: %s\r\n' "$get_receipt" >> "$headers"
         fi
         printf '%s' "$get_value" > "$output"
         if [ "$fail_during_get" = 1 ]; then
@@ -636,6 +656,57 @@ a%23note.txt'
         sync_clipboard
         expect "$(methods)" GET,ACK,GET
         expect_call -Fx "GET http://stub/v1/clipboard?since=$get_hash&wait=2&accept=image,files&since_seq=8"
+        ;;
+    host_files_receipt|host_files_both_receipts|host_files_unreadable_fallback|host_files_unreadable_fallback_conflict|host_files_unreadable_without_fallback|host_files_no_ack_failed_write)
+        flags=typed_files
+        get_kind=files
+        get_hash=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+        get_receipt=ABCDEFGHIJKLMNOPQRSTUVWXYZ
+        get_value='{"drop_id":"clip-0123456789abcdef","items":["fallback.txt"]}'
+        mkdir -p "$DROP_MOUNT/clip-0123456789abcdef"
+        printf mounted > "$DROP_MOUNT/clip-0123456789abcdef/fallback.txt"
+        printf '%s\n' '{"changeCount":1,"items":[{"public.utf8-plain-text":"A"}]}' > test-pasteboard.json
+        case "$1" in
+            host_files_unreadable_*)
+                printf '%s\n' '["./drop_mount/clip-0123456789abcdef/fallback.txt"]' > test-hosted-probe-denied.json
+                ;;
+            host_files_no_ack_failed_write) : > test-fail-file-write ;;
+            host_files_both_receipts) offer_ack=1 ;;
+        esac
+        case "$1" in
+            host_files_unreadable_fallback*)
+                printf '0 1048576\n' > clip_file_config
+                printf downloaded > fallback.txt
+                tar -cf guest-fallback.tar fallback.txt
+                ;;
+        esac
+        if [ "$1" = host_files_unreadable_fallback_conflict ]; then : > change_during_archive; fi
+        sync_clipboard
+        [ ! -e mounts ] && [ ! -d "$CLIP_LOCK" ]
+        case "$1" in
+            host_files_receipt|host_files_both_receipts)
+                expected_calls=GET,FILE-ACK
+                if [ "$1" = host_files_both_receipts ]; then expected_calls=GET,ACK,FILE-ACK; fi
+                expect "$(methods)" "$expected_calls"
+                expect "$last_server_hash" "$get_hash"
+                sync_clipboard
+                expect "$(methods)" "$expected_calls,GET"
+                ;;
+            host_files_unreadable_fallback)
+                expect "$(methods)" GET,DOWNLOAD,FILE-ACK
+                expect "$(cat "$CLIP_CACHE/clip-0123456789abcdef/fallback.txt")" downloaded
+                expect "$(read_local_clipboard readback)" files
+                grep -q '/clip_cache/clip-0123456789abcdef/fallback.txt$' readback
+                ;;
+            host_files_unreadable_fallback_conflict)
+                expect "$(methods)" GET,DOWNLOAD
+                expect "$(node -p 'require("./test-pasteboard.json").items[0]["public.utf8-plain-text"]')" 'new guest copy'
+                ;;
+            *)
+                expect "$(methods)" GET
+                expect "$(node -p 'require("./test-pasteboard.json").items[0]["public.utf8-plain-text"]')" A
+                ;;
+        esac
         ;;
     host_files_tar_fallback|host_files_tar_fallback_changed)
         flags=typed_files
@@ -1110,11 +1181,17 @@ a%23note.txt'
             paste_recheck_local_change) flags=guest_change ;;
             paste_recheck_inject) flags=inject_during_get ;;
             paste_recheck_drop) flags=drop_during_get ;;
+            paste_recheck_file_receipt)
+                get_kind=files
+                get_value='{"drop_id":"clip-0123456789abcdef","items":["a.txt"]}'
+                get_receipt=ABCDEFGHIJKLMNOPQRSTUVWXYZ
+                ;;
         esac
         sync_clipboard
         [ ! -s copies ]
         case "$1" in
-            paste_recheck_guest_owned) expect "$(methods)/$(read_file local_value)" GET,ACK/guest-own ;;
+            paste_recheck_guest_owned|paste_recheck_file_receipt)
+                expect "$(methods)/$(read_file local_value)" GET,ACK/guest-own ;;
             paste_recheck_local_change) expect "$(methods)/$(read_file local_value)" GET/C ;;
             *) expect "$(methods)" GET ;;
         esac

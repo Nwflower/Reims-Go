@@ -354,11 +354,12 @@ func defClipboard(ver string, cb HostCallbacks, desiredFn func(string, bool) boo
 					PluginID: IDClipboard,
 					Title:    "Clipboard Sync Counters",
 					Data: map[string]any{
-						"active":              stats.Active,
-						"watcher_running":     stats.WatcherRunning,
-						"host_to_guest_count": stats.HostToGuestCount,
-						"guest_to_host_count": stats.GuestToHostCount,
-						"error_count":         stats.ErrorCount,
+						"active":                            stats.Active,
+						"watcher_running":                   stats.WatcherRunning,
+						"host_to_guest_count":               stats.HostToGuestCount,
+						"host_to_guest_files_applied_count": stats.HostToGuestFilesAppliedCount,
+						"guest_to_host_count":               stats.GuestToHostCount,
+						"error_count":                       stats.ErrorCount,
 					},
 				}, nil
 			})

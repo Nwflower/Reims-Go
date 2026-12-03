@@ -47,9 +47,32 @@ const pasteboard = {
     }
 }
 
-// The host reads the staged clipboard, optionally allowing a user copy before it releases the ACK.
-class CurlTask {
+class FixtureTask {
     get waitUntilExit() {
+        if (this.launchPath === '/usr/bin/perl') {
+            const [, , , ...paths] = this.arguments
+            fs.writeFileSync('test-hosted-probe.json', JSON.stringify(paths))
+            const denied = fs.existsSync('test-hosted-probe-denied.json')
+                ? JSON.parse(fs.readFileSync('test-hosted-probe-denied.json')) : []
+            try {
+                for (const path of paths) {
+                    if (denied.includes(path)) throw Error('Cannot read hosted clipboard source')
+                    const info = fs.statSync(path)
+                    if (info.isDirectory()) {
+                        const dir = fs.opendirSync(path)
+                        try { dir.readSync() } finally { dir.closeSync() }
+                    } else if (info.isFile()) {
+                        const fd = fs.openSync(path, 'r')
+                        try { fs.readSync(fd, Buffer.alloc(1)) } finally { fs.closeSync(fd) }
+                    } else {
+                        throw Error('Cannot read hosted clipboard source')
+                    }
+                }
+                this.terminationStatus = 0
+            } catch (_) { this.terminationStatus = 1 }
+            return
+        }
+        // The host reads the staged clipboard and may allow a new user copy before it releases the ACK.
         fs.writeFileSync('test-ack.json', JSON.stringify({
             path: this.launchPath, args: this.arguments, config: this.standardInput.config, items: state.items
         }))
@@ -92,7 +115,7 @@ const $ = Object.assign(value => typeof value === 'string' ? wrap(value) : value
     NSDate: {dateWithTimeIntervalSinceNow: seconds => seconds},
     NSRunLoop: {currentRunLoop: {runUntilDate: () => fs.writeFileSync('test-pasteboard-flush', String(state.changeCount))}},
     NSProcessInfo: {processInfo: {environment: {objectForKey: key => wrap(process.env[unwrap(key)])}}},
-    NSTask: {alloc: {get init() { return new CurlTask() }}},
+    NSTask: {alloc: {get init() { return new FixtureTask() }}},
     NSPipe: {get pipe() {
         const pipe = {fileHandleForWriting: {writeData(data) { pipe.config = data }}}
         return pipe

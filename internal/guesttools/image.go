@@ -704,6 +704,7 @@ write_local_files() (
         res=$(osascript -l JavaScript "$APP_DIR/drop-resolve.js" write-clip-files "$1" "$DROP_MOUNT" "$2" 2>/dev/null) || return 1
         case "$res" in
             ok) return 0 ;;
+            unreadable) return 2 ;;
             remount) ;;
             *) return 1 ;;
         esac
@@ -873,7 +874,8 @@ clip_header() {
             x-reims-clipboard-ack:[Xx]-[Rr][Ee][Ii][Mm][Ss]-[Cc][Ll][Ii][Pp][Bb][Oo][Aa][Rr][Dd]-[Aa][Cc][Kk]|\
             x-reims-clipboard-generation:[Xx]-[Rr][Ee][Ii][Mm][Ss]-[Cc][Ll][Ii][Pp][Bb][Oo][Aa][Rr][Dd]-[Gg][Ee][Nn][Ee][Rr][Aa][Tt][Ii][Oo][Nn]|\
             x-reims-clipboard-request:[Xx]-[Rr][Ee][Ii][Mm][Ss]-[Cc][Ll][Ii][Pp][Bb][Oo][Aa][Rr][Dd]-[Rr][Ee][Qq][Uu][Ee][Ss][Tt]|\
-            x-reims-clipboard-recheck:[Xx]-[Rr][Ee][Ii][Mm][Ss]-[Cc][Ll][Ii][Pp][Bb][Oo][Aa][Rr][Dd]-[Rr][Ee][Cc][Hh][Ee][Cc][Kk])
+            x-reims-clipboard-recheck:[Xx]-[Rr][Ee][Ii][Mm][Ss]-[Cc][Ll][Ii][Pp][Bb][Oo][Aa][Rr][Dd]-[Rr][Ee][Cc][Hh][Ee][Cc][Kk]|\
+            x-reims-clipboard-file-request:[Xx]-[Rr][Ee][Ii][Mm][Ss]-[Cc][Ll][Ii][Pp][Bb][Oo][Aa][Rr][Dd]-[Ff][Ii][Ll][Ee]-[Rr][Ee][Qq][Uu][Ee][Ss][Tt])
                 hdr_val=${hdr_val#"${hdr_val%%[![:space:]]*}"}
                 hdr_val=${hdr_val%"${hdr_val##*[![:space:]]}"}
                 printf '%s\n' "$hdr_val"
@@ -906,6 +908,17 @@ acknowledge_clipboard() {
         -H "X-Reims-Clipboard-Request: $ack_request" \
         "$REIMS_HOST_URL/v1/clipboard/applied" >/dev/null 2>&1 || true
 }
+
+ack_file_clipboard() (
+    receipt=$(clip_header x-reims-clipboard-file-request)
+    case "$receipt" in ''|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZ234567]*) return 0 ;; esac
+    case "$1" in ''|*[!0-9]*) return 0 ;; esac
+    case "$2" in ''|*[!0123456789abcdef]*) return 0 ;; esac
+    [ "${#receipt}" -eq 26 ] && [ "${#1}" -le 10 ] && [ "${#2}" -eq 64 ] || return 0
+    curl -fsS -m 2 -X POST -H "Authorization: Bearer $REIMS_TOKEN" \
+        -H "X-Reims-Clipboard-File-Request: $receipt" -H "X-Clip-Seq: $1" -H "X-Clip-Hash: $2" \
+        "$REIMS_HOST_URL/v1/clipboard/files/applied" >/dev/null 2>&1 || true
+)
 
 last_local_hash=""
 synced_local_cc=""
@@ -1147,7 +1160,8 @@ sync_clipboard() {
         clip_url="$clip_url&since_seq=$last_server_seq"
     fi
     code=$(curl -sS -m 5 -D "$hdr_out" -o "$clip_out" -w '%{http_code}' \
-        -H "Authorization: Bearer $REIMS_TOKEN" -H "Accept: image/png" -H "X-Reims-Clipboard-Ack: 1" \
+        -H "Authorization: Bearer $REIMS_TOKEN" -H "Accept: image/png" \
+        -H "X-Reims-Clipboard-Ack: 1" -H "X-Reims-Clipboard-File-Receipt: 1" \
         "$clip_url" 2>/dev/null) || code=000
     case "$code" in
         200)
@@ -1155,6 +1169,7 @@ sync_clipboard() {
             [ -n "$new_hash" ] || { sleep 2; return 0; }
             new_kind=$(clip_header x-clip-kind)
             new_seq=$(clip_header x-clip-seq)
+            file_applied=0
             if [ "$cooling_file" = 1 ] && [ "$new_hash" = "$poll_hash" ]; then
                 # A host that ignores conditional polls can return immediately.
                 last_server_seq="$new_seq"
@@ -1247,6 +1262,9 @@ sync_clipboard() {
                     release_clip_lock
                     return 0
                 fi
+                if [ "$new_kind" = files ] && [ -n "$write_cc" ] && [ "$read_cc" = "$write_cc" ]; then
+                    file_applied=1
+                fi
                 post_get_hash="$read_hash"
             fi
             release_clip_lock
@@ -1262,6 +1280,9 @@ sync_clipboard() {
             last_server_hash="$new_hash"
             last_server_seq="$new_seq"
             acknowledge_clipboard 0
+            if [ "$file_applied" = 1 ] && ! clipboard_poll_interrupted; then
+                ack_file_clipboard "$new_seq" "$new_hash"
+            fi
             ;;
         204|304)
             if [ -z "$last_local_hash" ]; then

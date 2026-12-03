@@ -459,6 +459,42 @@ function validateClipArchive(manifestFile, entriesFile) {
     return 'ok'
 }
 
+function mountedClipboardSourcesReadable(paths) {
+    // Metadata can remain visible when WebDAV can no longer serve the item.
+    // Give the entire probe a deadline, without downloading the selection.
+    const check = `
+        alarm 5;
+        for my $path (@ARGV) {
+            if (-d $path) {
+                opendir(my $dir, $path) or exit 1;
+                while (1) {
+                    $! = 0;
+                    my $name = readdir($dir);
+                    exit 1 if !defined($name) && $!;
+                    last if !defined($name) || ($name ne '.' && $name ne '..');
+                }
+                closedir($dir) or exit 1;
+            } elsif (-f $path) {
+                open(my $file, '<:raw', $path) or exit 1;
+                defined(sysread($file, my $byte, 1)) or exit 1;
+                close($file) or exit 1;
+            } else {
+                exit 1;
+            }
+        }
+    `
+    try {
+        const task = $.NSTask.alloc.init
+        task.launchPath = '/usr/bin/perl'
+        task.arguments = $(['-e', check, '--', ...paths])
+        task.standardOutput = $.NSFileHandle.fileHandleWithNullDevice
+        task.standardError = $.NSFileHandle.fileHandleWithNullDevice
+        task.launch
+        task.waitUntilExit
+        return task.terminationStatus === 0
+    } catch (_) { return false }
+}
+
 function writeClipFiles(manifestFile, mount, expectedCount, cached = false) {
     if (!mount) return 'remount'
     const ev = readClipManifest(manifestFile)
@@ -472,6 +508,7 @@ function writeClipFiles(manifestFile, mount, expectedCount, cached = false) {
     }
     const paths = ev.items.map(name => dir + '/' + name)
     if ((!cached && !mountHealthy([mount, dir])) || !paths.every(p => fm.fileExistsAtPath(p))) return 'remount'
+    if (!cached && !mountedClipboardSourcesReadable(paths)) return 'unreadable'
     const urls = paths.map(p => $.NSURL.fileURLWithPath(p).absoluteString)
     const newItems = urls.map(url => {
         const item = $.NSPasteboardItem.alloc.init

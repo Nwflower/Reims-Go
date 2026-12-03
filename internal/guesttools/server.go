@@ -277,6 +277,7 @@ type registeredVM struct {
 	windowReportGen      uint64
 	windowReport         windowReport
 	clipboardDelivery    guestClipboardDelivery
+	fileClipboardReceipt fileClipboardReceipt
 
 	dropShares     *dropShareStore
 	dropDAVHandler *webdav.Handler
@@ -318,6 +319,7 @@ type Server struct {
 	vmClipPolicies   map[string]ClipboardPolicy
 	watcherCount     atomic.Int32
 	clipStatsH2G     uint64
+	clipFilesApplied atomic.Uint64
 	clipStatsG2H     uint64
 	clipStatsErr     uint64
 	port             int
@@ -353,6 +355,7 @@ func NewServer(clip Clipboard) *Server {
 		hostDNS:          defaultHostDNS,
 	}
 	s.dynamicRoutes["/v1/clipboard"] = s.handleClipboard
+	s.dynamicRoutes[fileClipboardAppliedPath] = s.handleFileClipboardApplied
 	return s
 }
 
@@ -402,6 +405,7 @@ func (s *Server) Start(preferredPort int) (int, error) {
 	mux.HandleFunc("/v1/dns-query", s.handleDNSQuery)
 	mux.HandleFunc("/v1/clipboard", s.dispatchDynamicRoute("/v1/clipboard", "clipboard"))
 	mux.HandleFunc(clipboardAppliedPath, s.handleClipboardApplied)
+	mux.HandleFunc(fileClipboardAppliedPath, s.dispatchDynamicRoute(fileClipboardAppliedPath, "clipboard"))
 	mux.HandleFunc("/v1/text-input", s.handleTextInput)
 	mux.HandleFunc("/v1/text-input/ack", s.handleTextInputAck)
 	mux.HandleFunc("/v1/drop-events", s.handleDropEvents)
@@ -512,6 +516,7 @@ func (s *Server) Close(ctx context.Context) error {
 		vm.windowReportGen = 0
 		vm.windowReport = windowReport{}
 		vm.clipboardDelivery = guestClipboardDelivery{}
+		vm.fileClipboardReceipt = fileClipboardReceipt{}
 	}
 	s.mu.Unlock()
 	s.cleanupClipFiles()
@@ -621,6 +626,7 @@ func (s *Server) RegisterVM(cfg VMConfig) {
 	}
 	s.registrationGen++
 	cur.regGen = s.registrationGen
+	cur.fileClipboardReceipt = fileClipboardReceipt{}
 	cur.token = cfg.Token
 	cur.sharedDir = cfg.SharedDir
 	cur.sharedRoot = root
@@ -1345,6 +1351,11 @@ func (s *Server) getClipboard(w http.ResponseWriter, r *http.Request, vm *regist
 					atomic.AddUint64(&s.clipStatsH2G, 1)
 					if payload.Kind == ClipFiles {
 						w.Header().Set("Content-Type", "application/json")
+						if r.Header.Get(fileClipboardReceiptHeader) == "1" && w.Header().Get(clipboardRecheckHeader) == "" {
+							if request := s.offerFileClipboardReceipt(vm, seq, h); request != "" {
+								w.Header().Set(fileClipboardRequestHeader, request)
+							}
+						}
 					} else if payload.Kind == ClipPNG {
 						w.Header().Set("Content-Type", "image/png")
 					} else {

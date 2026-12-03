@@ -52,7 +52,7 @@ test("the comment guides the reporter with fixed text only", async () => {
   assert.equal(result.status, "commented");
   assert.match(result.body, /请补充以下信息\*\*\n\n- Reims-Go、运行时和 macOS 的版本\n\n/);
   assert.match(result.body, /疑似重复[^\n]*\n\n- #3\n/);
-  assert.match(result.body, /路线图中\*\*\n\n- #75\n/);
+  assert.match(result.body, /路线图中\*\*\n\n- #75$/);
   assert.doesNotMatch(result.body, /INJECTED|everyone|#999|steelbrain/);
   assert.deepEqual(writes.map(([method, route]) => method + " " + route), ["POST /issues/10/comments", "POST /issues/10/labels"]);
 });

@@ -40,6 +40,7 @@
   "network.err.packet_pending": "独立出口配置尚未完成，关机后应用网络或检查并修复",
   "network.err.mac_invalid": "虚拟机网卡身份无效",
   "network.err.adapter_missing": "出口网卡已消失或没有以太网地址",
+  "network.err.adapter_ambiguous": "出口关联了多个虚拟网卡，无法确定转发接口",
   "network.err.uplink_down": "所选出口网卡未连接",
   "network.err.packet_loopback": "独立桥接本地通道无法打开",
   "network.err.packet_peer": "转发通道连接未通过虚拟机进程身份校验",

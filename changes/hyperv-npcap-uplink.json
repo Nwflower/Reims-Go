@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 0,
+  "authors": ["ssdsl0126"],
+  "zh": "修复物理网卡绑定 Hyper-V 外部虚拟交换机后无法启用 Npcap 桥接的问题，自动使用关联管理虚拟网卡的地址转发宿客流量。",
+  "en": "Fix Npcap bridging when a physical adapter is bound to a Hyper-V external virtual switch by using its associated management adapter for host and guest traffic."
+}

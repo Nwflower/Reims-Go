@@ -154,14 +154,9 @@ func ListAdapters(ctx context.Context) ([]Adapter, error) {
 
 // adapterIsWireless 通过 GetIfEntry2 单次系统调用判断指定接口是否为 WLAN 无线网卡。
 func adapterIsWireless(index int) (bool, error) {
-	if index <= 0 {
-		return false, networkmsg.Error("adapter_missing", nil)
+	row, err := readInterfaceRow(index)
+	if err != nil {
+		return false, err
 	}
-	var row mibIfRow2
-	row.InterfaceIndex = uint32(index)
-	code, _, _ := getIfEntry2.Call(uintptr(unsafe.Pointer(&row)))
-	if code != 0 {
-		return false, networkmsg.Error("adapter_missing", syscall.Errno(code))
-	}
-	return isWirelessIfRow(&row), nil
+	return isWirelessIfRow(row), nil
 }

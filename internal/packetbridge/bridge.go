@@ -68,10 +68,10 @@ type Bridge struct {
 	sent, received, dropped atomic.Uint64
 }
 
-func resolveAdapter(guid string, index int, wirelessOverride *bool) (*net.Interface, bool, error) {
-	iface, err := net.InterfaceByIndex(index)
-	if err != nil || len(iface.HardwareAddr) != 6 {
-		return nil, false, networkmsg.Error("adapter_missing", nil)
+func resolveAdapter(guid string, index int, wirelessOverride *bool) (*adapterInterface, bool, error) {
+	iface, err := resolveInterface(guid, index)
+	if err != nil {
+		return nil, false, err
 	}
 	if iface.Flags&net.FlagUp == 0 {
 		return nil, false, networkmsg.Error("uplink_down", nil)
@@ -95,7 +95,7 @@ func CheckAdapter(guid string, index int) error {
 	if err != nil {
 		return err
 	}
-	cap, err := openCapture(guid, iface.HardwareAddr.String(), !wireless)
+	cap, err := openCapture(iface.captureGUID, iface.HardwareAddr.String(), !wireless)
 	if err == nil {
 		cap.close()
 	}
@@ -122,7 +122,7 @@ func acquireHub(guid string, index int, wirelessOverride *bool) (*uplinkHub, err
 		return existing, nil
 	}
 
-	cap, err := openCapture(guid, iface.HardwareAddr.String(), !wireless)
+	cap, err := openCapture(iface.captureGUID, iface.HardwareAddr.String(), !wireless)
 	if err != nil {
 		return nil, err
 	}
@@ -133,7 +133,7 @@ func acquireHub(guid string, index int, wirelessOverride *bool) (*uplinkHub, err
 		wireless: wireless,
 		hostMAC:  append(net.HardwareAddr(nil), iface.HardwareAddr...),
 		capture:  cap,
-		host:     newHostLink(iface),
+		host:     newHostLink(iface.Interface),
 		hostSend: make(chan hostPacket, bridgeSendQueueSize),
 		ctx:      ctx,
 		cancel:   cancel,

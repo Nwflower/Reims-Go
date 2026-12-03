@@ -26,7 +26,7 @@ func TestNpcapHostReceiveIntegration(t *testing.T) {
 		if adapter.Status != "Up" {
 			continue
 		}
-		iface, err := net.InterfaceByIndex(adapter.Index)
+		iface, _, err := resolveAdapter(adapter.GUID, adapter.Index, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -49,7 +49,7 @@ func TestNpcapHostReceiveIntegration(t *testing.T) {
 			tested++
 			name := adapter.Name + map[byte]string{4: "/IPv4", 6: "/IPv6"}[version]
 			t.Run(name, func(t *testing.T) {
-				cap, err := openCapture(adapter.GUID, iface.HardwareAddr.String(), !adapter.Wireless)
+				cap, err := openCapture(iface.captureGUID, iface.HardwareAddr.String(), !adapter.Wireless)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -75,7 +75,7 @@ func TestNpcapHostReceiveIntegration(t *testing.T) {
 				binary.BigEndian.PutUint16(frame[14+header+2:14+header+4], uint16(server.LocalAddr().(*net.UDPAddr).Port))
 				frame = normalizeHostFrames(frame, iface.MTU)[0]
 				ctx, cancel := context.WithCancel(context.Background())
-				h := &uplinkHub{host: newHostLink(iface), capture: cap, ctx: ctx, cancel: cancel, hostSend: make(chan hostPacket, 4)}
+				h := &uplinkHub{host: newHostLink(iface.Interface), capture: cap, ctx: ctx, cancel: cancel, hostSend: make(chan hostPacket, 4)}
 				b := &Bridge{ctx: ctx}
 				h.wg.Add(1)
 				go h.writeHost()

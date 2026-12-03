@@ -40,6 +40,7 @@
   "network.err.packet_pending": "Per-VM uplink configuration is incomplete. Shut down the VM and apply its network settings or choose Check and repair",
   "network.err.mac_invalid": "The VM network adapter identity is invalid",
   "network.err.adapter_missing": "The uplink adapter is missing or has no Ethernet address",
+  "network.err.adapter_ambiguous": "Multiple virtual adapters share this uplink; the forwarding interface is unclear",
   "network.err.uplink_down": "The selected uplink adapter is disconnected",
   "network.err.packet_loopback": "The per-VM bridge loopback channel could not be opened",
   "network.err.packet_peer": "The forwarding connection did not pass VM process identity verification",

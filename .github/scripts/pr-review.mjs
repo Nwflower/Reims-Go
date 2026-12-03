@@ -599,19 +599,21 @@ export async function reviewWithOCR({ binary, repo, from, to, rule, background, 
   const result = processRunner(binary, args, { cwd: home, env: { ...baseEnv, ...credentials }, timeout: 1_500_000 });
   if (result.error || result.status !== 0) {
     // OCR exits non-zero when any item hits a provider error or timeout, but still emits the completed items.
-    if (!result.error) {
-      try {
-        const partial = parseOCRJSON(result.stdout ?? "");
-        if (partial.status === "partial") return partial;
-      } catch {
-        console.warn("OCR exited without a usable partial result");
-      }
+    let emitted;
+    try {
+      emitted = JSON.parse(result.stdout ?? "");
+    } catch {
+      emitted = null;
     }
+    if (!result.error && emitted?.status === "partial") return parseOCRJSON(result.stdout);
+    const failedItems = emitted?.manifest?.coverage?.failed;
+    const causes = new Set((Array.isArray(failedItems) ? failedItems : []).map((item) => item?.classification)
+      .filter((cause) => /^[a-z_]{1,30}$/.test(cause)));
     const stderr = result.stderr ?? "";
     const hint = /background (?:file|content)|read background file/i.test(stderr) ? "; background rejected"
       : /resolve (?:OCR|LLM)|LLM endpoint|auth_token_cmd/i.test(stderr) ? "; LLM configuration rejected"
         : /unknown flag|invalid argument/i.test(stderr) ? "; CLI arguments rejected" : "";
-    throw new Error("OCR review failed (" + safeExit(result) + hint + "; " + (result.stdout?.length ?? 0) + " stdout characters)");
+    throw new Error("OCR review failed (" + safeExit(result) + hint + (causes.size ? "; failed items: " + [...causes].join(", ") : "") + "; " + (result.stdout?.length ?? 0) + " stdout characters)");
   }
   return parseOCRJSON(result.stdout ?? "");
 }

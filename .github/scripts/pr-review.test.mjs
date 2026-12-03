@@ -415,6 +415,13 @@ test("a nonzero OCR exit keeps the partial result it emitted", async (t) => {
   assert.equal(result.comments.length, 1);
 });
 
+test("a fully failed OCR review reports why its items failed", async (t) => {
+  const failed = [{ classification: "budget" }, { classification: "budget" }, { classification: "llm-secret 1" }];
+  const fake = await fakeOCR(t, { exitCode: 1, stdout: JSON.stringify({ status: "failed", comments: [], manifest: { coverage: { failed } } }) });
+  await mkdir(join(fake.directory, "home"), { recursive: true });
+  await assert.rejects(reviewWithOCR(ocrOptions(fake)), /exit 1; failed items: budget; /);
+});
+
 test("fake OCR nonzero exits and invalid JSON fail with sanitized diagnostics", async (t) => {
   const failed = await fakeOCR(t, { exitCode: 7 });
   await mkdir(join(failed.directory, "home"), { recursive: true });

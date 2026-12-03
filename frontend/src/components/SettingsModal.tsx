@@ -257,9 +257,9 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
     return () => { live = false }
   }, [driverID, detail.name])
 
-  const updateVMPluginSetting = (pluginID: string, next: Record<string, unknown>) => {
-    setVmPluginVals((prev) => ({ ...prev, [pluginID]: next }))
-    void api.SetPluginSettings(pluginID, vmSettingsKey, next).catch((e) => setErr(parseAppError(e).summary))
+  const updateVMPluginSetting = (pluginID: string, patch: Record<string, unknown>) => {
+    setVmPluginVals((prev) => ({ ...prev, [pluginID]: { ...prev[pluginID], ...patch } }))
+    void api.SetPluginSettings(pluginID, vmSettingsKey, patch).catch((e) => setErr(parseAppError(e).summary))
   }
 
   const renderVMPluginGroup = (group: string) => {
@@ -275,7 +275,7 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
             values={vmPluginVals[p.id] ?? {}}
             scopeFilter="vm"
             groupFilter={group}
-            onChange={(next) => updateVMPluginSetting(p.id, next)}
+            onChange={(_, patch) => updateVMPluginSetting(p.id, patch)}
           />
         ))}
       </Suspense>

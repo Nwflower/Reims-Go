@@ -908,6 +908,20 @@ func (m *Manager) stateNotLoadedErr() error {
 
 // --- Settings store (app-scoped & vm-scoped, hiding x-secret on readback) ---
 
+func inheritsAppSetting(schema *SettingsSchema, key string) bool {
+	if schema == nil {
+		return false
+	}
+	prop, exists := schema.Properties[key]
+	if !exists {
+		return false
+	}
+	if prop.Scope != "" {
+		return prop.Scope == "both"
+	}
+	return schema.Scope == "both"
+}
+
 func (m *Manager) GetSettings(pluginID, vmName string, maskSecrets bool) map[string]any {
 	var schema *SettingsSchema
 	if info, ok := m.registry.Info(pluginID); ok {
@@ -926,12 +940,13 @@ func (m *Manager) GetSettings(pluginID, vmName string, maskSecrets bool) map[str
 	}
 	if m.state != nil {
 		if rec := m.state.Plugins[pluginID]; rec != nil {
-			if vmName == "" {
-				for k, v := range rec.AppSettings {
+			for k, v := range rec.AppSettings {
+				if vmName == "" || inheritsAppSetting(schema, k) {
 					out[k] = v
 				}
-			} else if vmMap := rec.VMSettings[vmName]; vmMap != nil {
-				for k, v := range vmMap {
+			}
+			if vmName != "" {
+				for k, v := range rec.VMSettings[vmName] {
 					out[k] = v
 				}
 			}
@@ -1139,10 +1154,10 @@ func (m *Manager) GetAllVMSettings(vmName string) map[string]map[string]any {
 		if info.Settings == nil {
 			continue
 		}
-		hasVMProp := info.Settings.Scope == "vm"
+		hasVMProp := info.Settings.Scope == "vm" || info.Settings.Scope == "both"
 		if !hasVMProp {
 			for _, p := range info.Settings.Properties {
-				if p.Scope == "vm" {
+				if p.Scope == "vm" || p.Scope == "both" {
 					hasVMProp = true
 					break
 				}

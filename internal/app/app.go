@@ -1092,6 +1092,7 @@ func (a *App) SetDataRoot(dir string) error {
 		a.guestTools.SetHostDNSConfig(a.hostDNSConfigLocked())
 	}
 	a.root = st
+	a.syncClipboardStagingLocked()
 	a.mu.Unlock()
 	a.logDataRoot(st)
 

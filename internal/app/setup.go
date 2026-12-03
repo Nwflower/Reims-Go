@@ -142,6 +142,7 @@ func (a *App) CompleteSetup(dir string) error {
 	a.cfg = cfg
 	a.needsSetup = false
 	a.root = st
+	a.syncClipboardStagingLocked()
 	a.mu.Unlock()
 	a.logDataRoot(st)
 	// Nothing touching the data folder ran before setup (startup), so plugins

@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/png"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +20,26 @@ import (
 
 	"golang.org/x/sys/windows"
 )
+
+func TestWindowsHDropWriteEncodingMatchesReadParser(t *testing.T) {
+	dir := t.TempDir()
+	paths := []string{filepath.Join(dir, "你好 📝.txt"), filepath.Join(dir, "folder")}
+	raw, err := encodeHDropBytes(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := parseDropFilesBytes(raw); !slices.Equal(got, paths) {
+		t.Fatalf("roundtrip paths = %q, want %q", got, paths)
+	}
+	if binary.LittleEndian.Uint32(raw[16:20]) != 1 || !bytes.Equal(raw[len(raw)-4:], make([]byte, 4)) {
+		t.Fatalf("wide format or terminator missing: %x", raw)
+	}
+	for _, paths := range [][]string{nil, {"relative.txt"}, slices.Repeat(paths[:1], MaxClipboardFiles+1)} {
+		if _, err := encodeHDropBytes(paths); err == nil {
+			t.Fatal("invalid file list encoded successfully")
+		}
+	}
+}
 
 func TestClipboardWorkerUsesOneThreadAndWindow(t *testing.T) {
 	type owner struct {

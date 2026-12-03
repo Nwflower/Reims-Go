@@ -57,14 +57,13 @@ var (
 )
 
 const (
-	cfDIB             = 8
-	cfUnicodeText     = 13
-	cfHDrop           = 15
-	maxDropFilesBytes = 1 << 20
-	gmemMoveable      = 0x0002
-	hwndMessage       = ^uintptr(2)
-	wmClipJob         = 0x8000 // WM_APP
-	maxDIBBytes       = 128 << 20
+	cfDIB         = 8
+	cfUnicodeText = 13
+	cfHDrop       = 15
+	gmemMoveable  = 0x0002
+	hwndMessage   = ^uintptr(2)
+	wmClipJob     = 0x8000 // WM_APP
+	maxDIBBytes   = 128 << 20
 )
 
 type OSClipboard struct {
@@ -271,11 +270,11 @@ type clipboardSnapshot struct {
 }
 
 func parseDropFilesBytes(raw []byte) []string {
-	if len(raw) < 20 || len(raw) > maxDropFilesBytes {
+	if len(raw) < dropFilesHeaderSize || len(raw) > maxDropFilesBytes {
 		return nil
 	}
 	offset := binary.LittleEndian.Uint32(raw)
-	if offset < 20 || uint64(offset) >= uint64(len(raw)) {
+	if offset < dropFilesHeaderSize || uint64(offset) >= uint64(len(raw)) {
 		return nil
 	}
 	width := 1
@@ -565,7 +564,8 @@ func (c *OSClipboard) writeClipboard(payload ClipPayload, baseSeq *uint32) (seq 
 	if len(payload.Data) > MaxClipboardBytes {
 		return 0, fmt.Errorf("clipboard payload exceeds %d bytes", MaxClipboardBytes)
 	}
-	if payload.Kind == ClipPNG {
+	switch payload.Kind {
+	case ClipPNG:
 		dib, err := EncodePNGToDIB(payload.Data)
 		if err != nil {
 			return 0, err
@@ -584,7 +584,29 @@ func (c *OSClipboard) writeClipboard(payload ClipPayload, baseSeq *uint32) (seq 
 			return 0, err
 		}
 		mem = append(mem, dibMem)
-	} else {
+	case ClipFiles:
+		raw, err := encodeHDropBytes(payload.Files)
+		if err != nil {
+			return 0, err
+		}
+		formatName := utf16.Encode([]rune("Preferred DropEffect\x00"))
+		preferredEffect, _, err := procRegisterClipboardFormatW.Call(uintptr(unsafe.Pointer(&formatName[0])))
+		if preferredEffect == 0 {
+			return 0, fmt.Errorf("RegisterClipboardFormatW: %w", err)
+		}
+		// These files belong to the staging directory and should stay there when pasted.
+		var dropEffect uint32 = 1 // DROPEFFECT_COPY
+		effectMem, err := prepareClipboardMem(preferredEffect, 4, unsafe.Pointer(&dropEffect))
+		if err != nil {
+			return 0, err
+		}
+		mem = append(mem, effectMem)
+		fileMem, err := prepareClipboardMem(cfHDrop, uintptr(len(raw)), unsafe.Pointer(&raw[0]))
+		if err != nil {
+			return 0, err
+		}
+		mem = append(mem, fileMem)
+	case ClipText:
 		norm := strings.ReplaceAll(strings.ReplaceAll(string(payload.Data), "\r\n", "\n"), "\n", "\r\n")
 		words := append(utf16.Encode([]rune(norm)), 0)
 		textMem, err := prepareClipboardMem(cfUnicodeText, uintptr(len(words)*2), unsafe.Pointer(&words[0]))
@@ -592,6 +614,10 @@ func (c *OSClipboard) writeClipboard(payload ClipPayload, baseSeq *uint32) (seq 
 			return 0, err
 		}
 		mem = append(mem, textMem)
+	case ClipEmpty:
+		// Clear the clipboard without replacing staged files with an empty text item.
+	default:
+		return 0, errors.New("unsupported clipboard format")
 	}
 
 	c.cache.mu.Lock()
@@ -611,6 +637,9 @@ func (c *OSClipboard) writeClipboard(payload ClipPayload, baseSeq *uint32) (seq 
 				item := &mem[i]
 				if ok, _, err := procSetClipboardData.Call(item.format, item.handle); ok == 0 {
 					writeErr = errors.Join(writeErr, fmt.Errorf("SetClipboardData(%d): %w", item.format, err))
+					if payload.Kind == ClipFiles {
+						break
+					}
 				} else {
 					item.handle = 0 // The system now owns the handle.
 				}

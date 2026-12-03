@@ -105,7 +105,8 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 		{"input_errors_and_conflicts", []string{
 			"input_failed", "input_preserves_new_copy", "input_exits_with_lock",
 		}},
-		{"file_delivery", []string{"host_files_sync_no_echo", "host_files_reordered_readback", "guest_files_do_not_overwrite_host", "foreign_drop_mount"}},
+		{"file_delivery", []string{"host_files_sync_no_echo", "host_files_reordered_readback", "host_files_failed_write", "host_files_partial_write", "guest_files_do_not_overwrite_host", "foreign_drop_mount", "host_files_tar_fallback", "host_files_tar_fallback_changed"}},
+		{"file_upload", []string{"guest_files_tar_upload", "guest_files_legacy_no_upload", "guest_files_tar_hosted_no_upload", "guest_files_tar_upload_changed", "guest_files_tar_upload_retry"}},
 		{"file_retry", []string{
 			"host_files_remount_and_fail_no_spin", "host_files_new_event_during_retry",
 			"host_ignores_conditional_file_retry", "host_files_retry_preserves_new_copy",
@@ -139,7 +140,7 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				for _, name := range []string{"host_files_sync_no_echo", "host_files_reordered_readback"} {
+				for _, name := range []string{"host_files_sync_no_echo", "host_files_reordered_readback", "host_files_failed_write", "host_files_partial_write", "host_files_tar_fallback", "host_files_tar_fallback_changed"} {
 					if err := os.WriteFile(filepath.Join(tmp, name, "drop-resolve.js"), []byte(guestDropResolveJS), 0o600); err != nil {
 						t.Fatal(err)
 					}
@@ -164,10 +165,47 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 	}
 }
 
+func TestGuestAgentLocalFileClipboardPaths(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is unavailable")
+	}
+	fixture, err := filepath.Abs("testdata/pasteboard.cjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	urls := strings.Join([]string{
+		"file:///Users/guest/Desktop/local%20file.txt",
+		"file:///Users/guest/Desktop/local%20file.txt",
+		"file:///private/guest/dropmount/shared",
+		"file:///Volumes/DropAlias/shared",
+		"file:///.file/example",
+		"file:///private/guest/cache/clip-batch/fallback",
+		"file:///private/guest/",
+		"file:///private/guest/DropMount-neighbor/local/",
+		"file://server/volume/network",
+	}, "\n")
+	if err := os.WriteFile(filepath.Join(dir, "urls"), []byte(urls), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "resolver.js"), []byte(guestDropResolveJS), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), node, fixture, "resolver.js", "local-clip-paths", "urls",
+		"/private/guest/DropMount", "/private/guest/cache")
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if want := "/Users/guest/Desktop/local file.txt\n/private/guest/DropMount-neighbor/local\n"; err != nil || string(out) != want {
+		t.Fatalf("guest file clipboard paths: got %q, want %q, error %v", out, want, err)
+	}
+}
+
 const clipboardShellFixture = `
 TMP_DIR=.
 APP_DIR=.
 DROP_MOUNT=./drop_mount
+CLIP_CACHE=./clip_cache
 INJECT_LOCK=./injecting
 DROP_INJECT_LOCK=./drop-injecting
 CLIP_LOCK=./clip.lock
@@ -193,6 +231,11 @@ post_code=200
 post_hash=C
 post_seq=9
 check_post_base=0
+
+# MSYS cannot apply RLIMIT_FSIZE. The fixture still verifies the archive and HTTP flow.
+case "$(uname -s)" in
+    MINGW*|MSYS*) ulimit() { [ "$1" = -f ] && [ "$2" -gt 0 ]; } ;;
+esac
 
 date() { [ "$1" = +%s ] && printf '%s\n' "$now"; }
 read_file() {
@@ -276,10 +319,11 @@ osascript() {
                     fi
                     ;;
                 write-clip-files)
-                    [ "$6" = "$DROP_MOUNT" ] && [ "$(read_file "$5")" = "$get_value" ] || return 1
+                    { [ "$6" = "$DROP_MOUNT" ] || [ "$6/${8:-}" = "$CLIP_CACHE/cache" ]; } &&
+                        [ "$(read_file "$5")" = "$get_value" ] || return 1
                     echo write >> writes
                     if [ "$flags" = typed_files ]; then
-                        node "$PASTEBOARD_FIXTURE" "$3" write-clip-files "$5" "$6" "$7" || return 1
+                        node "$PASTEBOARD_FIXTURE" "$3" write-clip-files "$5" "$6" "$7" "${8:-}" || return 1
                         : > file_clip
                     elif [ "$flags" = stale ] || { [ "$flags" = heal ] && [ ! -f mounts ]; }; then
                         echo remount
@@ -290,6 +334,12 @@ osascript() {
                         echo ok
                     fi
                     ;;
+                clip-manifest-id|validate-clip-archive)
+                    node "$PASTEBOARD_FIXTURE" "$3" "$4" "$5" "${6:-}" ;;
+                local-clip-paths)
+                    [ "$flags" != hosted_upload ] || return 0
+                    if [ "$flags" = changed_upload ]; then printf '2\n' > change_count; fi
+                    printf '%s\n' "$PWD/guest files/a.txt" "$PWD/guest tree" ;;
                 *) return 1 ;;
             esac
             ;;
@@ -361,6 +411,7 @@ curl() {
     output=""
     base=""
     body=""
+    archive_upload=""
     url=""
     while [ "$#" -gt 0 ]; do
         case "$1" in
@@ -368,6 +419,7 @@ curl() {
             -D) headers="$2"; shift ;;
             -o) output="$2"; shift ;;
             --data-binary) body="${2#@}"; shift ;;
+            --upload-file) archive_upload="$2"; shift ;;
             -H)
                 case "$2" in
                     'X-Clip-Base-Seq: '*) base="$2" ;;
@@ -380,6 +432,15 @@ curl() {
         shift
     done
     case "$url" in
+        */v1/clipboard\?format=tar\&drop_id=clip-0123456789abcdef)
+            [ ! -d "$CLIP_LOCK" ] || exit 1
+            cp guest-fallback.tar "$output" || exit 1
+            if [ -f change_during_archive ]; then
+                printf '%s\n' '{"changeCount":3,"items":[{"public.utf8-plain-text":"new guest copy"}]}' > test-pasteboard.json
+            fi
+            printf 'DOWNLOAD %s\n' "$url" >> calls
+            printf '200'
+            return ;;
         */v1/config)
             printf 'config\n' >> config_calls
             if [ "$flags" = reenable ] && [ "$(read_file config_calls)" = config ]; then
@@ -407,6 +468,18 @@ curl() {
             ;;
     esac
     [ ! -d "$CLIP_LOCK" ] || exit 1
+    if [ -n "$archive_upload" ]; then
+        [ "$method" = POST ] || exit 1
+        tar -tf "$archive_upload" > upload-contents || exit 1
+        printf 'UPLOAD %s\n' "$base" >> calls
+        if [ "$flags" = retry_archive_upload ] && [ ! -f retry_archive_once ]; then
+            : > retry_archive_once
+            printf '503'
+        else
+            printf '200'
+        fi
+        return
+    fi
     if [ "$method" = POST ]; then
         printf '%s %s\n' "$method" "$base" >> calls
         if [ "$check_post_base" = 1 ] && [ "$get_code" != 204 ] && [ "$base" != "X-Clip-Base-Seq: $get_seq" ]; then
@@ -432,7 +505,11 @@ curl() {
         if [ "$flags" = legacy_host ] && [ "$accept" != 'Accept: image/png' ]; then
             case "$url" in *'&accept=image') ;; *) get_code=304 ;; esac
         fi
-        printf 'X-Clip-Hash: %s\r\nX-Clip-Seq: %s\r\nX-Clip-Kind: %s\r\n' "$get_hash" "$get_seq" "$get_kind" > "$headers"
+        if [ "$get_code" = 204 ] && [ ! -f explicit_disabled_seq ]; then
+            : > "$headers"
+        else
+            printf 'X-Clip-Hash: %s\r\nX-Clip-Seq: %s\r\nX-Clip-Kind: %s\r\n' "$get_hash" "$get_seq" "$get_kind" > "$headers"
+        fi
         printf '%s' "$get_value" > "$output"
         if [ "$fail_during_get" = 1 ]; then
             printf C > local_value
@@ -485,22 +562,30 @@ methods() {
 }
 
 case "$1" in
-    host_files_*|host_ignores_conditional_file_retry|guest_files_do_not_overwrite_host|foreign_drop_mount|probe_failure_after_files|failed_file_probe)
+    host_files_*|host_ignores_conditional_file_retry|guest_files_*|foreign_drop_mount|probe_failure_after_files|failed_file_probe)
         if [ ! -f "$APP_DIR/drop-resolve.js" ]; then : > "$APP_DIR/drop-resolve.js"; fi
         ;;
 esac
 
 case "$1" in
-    host_files_sync_no_echo|host_files_reordered_readback)
+    host_files_sync_no_echo|host_files_reordered_readback|host_files_failed_write|host_files_partial_write)
         flags=typed_files
         get_kind=files
-        get_value='{"drop_id":"host","items":["z file.txt","a#note.txt"]}'
-        mkdir -p "$DROP_MOUNT/host"
-        touch "$DROP_MOUNT/host/z file.txt" "$DROP_MOUNT/host/a#note.txt"
-        if [ "$1" = host_files_reordered_readback ]; then : > test-reverse-file-readback; fi
+        get_value='{"drop_id":"clip-0123456789abcdef","items":["z file.txt","a#note.txt"]}'
+        mkdir -p "$DROP_MOUNT/clip-0123456789abcdef"
+        touch "$DROP_MOUNT/clip-0123456789abcdef/z file.txt" "$DROP_MOUNT/clip-0123456789abcdef/a#note.txt"
+        case "$1" in
+            host_files_reordered_readback) : > test-reverse-file-readback ;;
+            host_files_failed_write) : > test-fail-file-write ;;
+            host_files_partial_write) : > test-partial-file-write ;;
+        esac
+        if [ "$1" != host_files_sync_no_echo ]; then
+            printf '%s\n' '{"changeCount":17,"items":[{"public.utf8-plain-text":"A"}]}' > test-pasteboard.json
+        fi
         sync_clipboard
-        if [ "$1" = host_files_reordered_readback ]; then
+        if [ "$1" != host_files_sync_no_echo ]; then
             expect "$last_server_hash/$last_server_seq/$file_retry_polls" /8/3
+            expect "$(node -p 'require("./test-pasteboard.json").items[0]["public.utf8-plain-text"]')" A
             [ ! -d "$CLIP_LOCK" ]
             exit 0
         fi
@@ -508,13 +593,65 @@ case "$1" in
         expect "$synced_local_cc/$synced_local_kind" 2/files
         expect "$(read_local_clipboard readback)" files
         expect "$(awk 'END {print NR}' readback)" 2
-        expect "$(sed 's|^file://.*/drop_mount/host/||' readback)" 'z%20file.txt
+        expect "$(sed 's|^file://.*/drop_mount/clip-0123456789abcdef/||' readback)" 'z%20file.txt
 a%23note.txt'
         expect "$last_local_hash" "files:$(cat readback)"
         get_code=304
         sync_clipboard
         expect "$(methods)" GET,GET
         expect_call -Fx 'GET http://stub/v1/clipboard?since=B&wait=2&accept=image,files&since_seq=8'
+        ;;
+    host_files_tar_fallback|host_files_tar_fallback_changed)
+        flags=typed_files
+        get_kind=files
+        get_value='{"drop_id":"clip-0123456789abcdef","items":["fallback.txt"]}'
+        printf foreign > mount_owner
+        printf '0 1048576\n' > clip_file_config
+        printf '%s\n' '{"changeCount":1,"items":[{"public.utf8-plain-text":"A"}]}' > test-pasteboard.json
+        printf fallback > fallback.txt
+        tar -cf guest-fallback.tar fallback.txt
+        if [ "$1" = host_files_tar_fallback_changed ]; then : > change_during_archive; fi
+        sync_clipboard
+        expect "$(methods)" GET,DOWNLOAD
+        [ ! -d "$CLIP_LOCK" ]
+        if [ "$1" = host_files_tar_fallback_changed ]; then
+            expect "$last_server_hash/$file_retry_polls" /3
+            expect "$(node -p 'require("./test-pasteboard.json").items[0]["public.utf8-plain-text"]')" 'new guest copy'
+        else
+            expect "$last_server_hash" B
+            expect "$(cat "$CLIP_CACHE/clip-0123456789abcdef/fallback.txt")" fallback
+            expect "$(read_local_clipboard readback)" files
+            grep -q '/clip_cache/clip-0123456789abcdef/fallback.txt$' readback
+        fi
+        ;;
+    guest_files_tar_upload|guest_files_legacy_no_upload|guest_files_tar_hosted_no_upload|guest_files_tar_upload_changed|guest_files_tar_upload_retry)
+        local_info="«class furl», Unicode text"
+        get_code=204
+        : > explicit_disabled_seq
+        last_local_hash=empty
+        printf '%s\n' 'file:///local/guest-files' > local_value
+        printf '1\n' > change_count
+        mkdir -p 'guest files' 'guest tree/nested'
+        printf a > 'guest files/a.txt'
+        printf b > 'guest tree/nested/b.txt'
+        if [ "$1" != guest_files_legacy_no_upload ]; then printf '1 1048576\n' > clip_file_config; fi
+        if [ "$1" = guest_files_tar_hosted_no_upload ]; then flags=hosted_upload; fi
+        if [ "$1" = guest_files_tar_upload_changed ]; then flags=changed_upload; fi
+        if [ "$1" = guest_files_tar_upload_retry ]; then flags=retry_archive_upload; fi
+        sync_clipboard
+        expect "$last_server_seq" 8
+        sync_clipboard
+        if [ -n "$file_upload_pid" ]; then wait "$file_upload_pid" || true; fi
+        if [ "$1" = guest_files_tar_upload ] || [ "$1" = guest_files_tar_upload_retry ]; then
+            if [ "$1" = guest_files_tar_upload_retry ]; then
+                expect "$(grep -xcF 'UPLOAD X-Clip-Base-Seq: 8' calls)" 2
+            fi
+            expect_call -Fx 'UPLOAD X-Clip-Base-Seq: 8'
+            grep -qxF './a.txt' upload-contents
+            grep -qxF './guest tree/nested/b.txt' upload-contents
+        else
+            expect "$(methods)" GET,GET
+        fi
         ;;
     guest_files_do_not_overwrite_host)
         local_info="«class furl», Unicode text"

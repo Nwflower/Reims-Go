@@ -120,7 +120,7 @@ func (s *Server) handleHostDrop(w http.ResponseWriter, r *http.Request) {
 }
 
 const (
-	DropEventTTL        = 60 * time.Second
+	DropEventTTL         = 60 * time.Second
 	MaxPendingDropEvents = 32
 	MaxDropAckBodyBytes  = 64 << 10
 )
@@ -344,7 +344,7 @@ func (s *Server) ensureClipboardShare(vmKey, dropID string, entries []DropShareE
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	vm := s.vms[key]
-	return vm != nil && s.effectiveClipboardPolicyLocked(key).allowsHostToGuest() && vm.dropShares.ensure(dropID, entries)
+	return vm != nil && s.effectiveClipboardPolicyLocked(key).allowsHostToGuestFiles() && vm.dropShares.ensure(dropID, entries)
 }
 
 func (s *Server) RevokeDropShare(vmKey, dropID string) {

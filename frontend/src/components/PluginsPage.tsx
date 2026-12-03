@@ -34,12 +34,14 @@ interface Props {
   onLocaleSwitch?: (l: Locale) => void
 }
 
-// The plugin settings dialog shows app-scope fields only; per-VM fields live in
-// each VM's settings. Same scope rule as SchemaForm.
+// VM-only settings are edited in each VM's settings.
 function hasAppSettings(p: PluginInfo): boolean {
   const schema = p.settings
   if (!schema) return false
-  return Object.values(schema.properties ?? {}).some((prop) => (prop['x-scope'] || schema['x-scope'] || 'app') === 'app')
+  return Object.values(schema.properties ?? {}).some((prop) => {
+    const scope = prop['x-scope'] || schema['x-scope'] || 'app'
+    return scope === 'app' || scope === 'both'
+  })
 }
 
 /** Top-level Plugins & Themes management page. */
@@ -288,11 +290,11 @@ export const PluginsPage: React.FC<Props> = ({
     }
   }
 
-  const savePluginSettings = async (next: Record<string, unknown>) => {
-    setSettingsValues(next)
+  const savePluginSettings = async (patch: Record<string, unknown>) => {
+    setSettingsValues((current) => ({ ...current, ...patch }))
     if (!settingsTarget) return
     try {
-      await api.SetPluginSettings(settingsTarget.id, '', next)
+      await api.SetPluginSettings(settingsTarget.id, '', patch)
       onRefresh()
     } catch (e) {
       onError(tr('pluginFailSaveSettings'), e)
@@ -871,7 +873,7 @@ export const PluginsPage: React.FC<Props> = ({
               schema={settingsTarget.settings}
               values={settingsValues}
               scopeFilter="app"
-              onChange={(next) => void savePluginSettings(next)}
+              onChange={(_, patch) => void savePluginSettings(patch)}
             />
           </div>
           <div className="dialog-foot">

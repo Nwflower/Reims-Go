@@ -172,31 +172,41 @@ function postToHost(url, body) {
     if (task.terminationStatus !== 0) throw Error('Paste request failed')
 }
 
+function savePasteboard(pb, allowMissing, stealthRestore) {
+    const originals = pb.pasteboardItems
+    const saved = []
+    if (!originals || originals.isNil()) return saved
+    for (let i = 0; i < originals.count; i++) {
+        const source = originals.objectAtIndex(i)
+        const copy = $.NSPasteboardItem.alloc.init
+        const types = source.types
+        for (let j = 0; j < types.count; j++) {
+            const type = types.objectAtIndex(j)
+            if (stealthRestore && stealthTypes.includes(type.js)) continue
+            try {
+                const data = source.dataForType(type)
+                if (!data || data.isNil() || !copy.setDataForType(data, type))
+                    throw Error('Cannot save pasteboard flavor ' + type.js)
+            } catch (err) {
+                if (!allowMissing) throw err
+            }
+        }
+        if (copy.types.count) saved.push(stealthRestore ? addStealth(copy) : copy)
+    }
+    return saved
+}
+
+function restorePasteboard(pb, saved) {
+    pb.clearContents
+    if (saved.length && !pb.writeObjects($(saved))) throw Error('Cannot restore clipboard')
+    flushPasteboard(saved.length)
+}
+
 function withStagedPasteboard(items, action, stealthRestore = false) {
     const pb = $.NSPasteboard.generalPasteboard
     const originalCount = pb.changeCount
-    const originals = pb.pasteboardItems
-    const saved = []
-    if (originals && !originals.isNil()) {
-        for (let i = 0; i < originals.count; i++) {
-            const source = originals.objectAtIndex(i)
-            const copy = $.NSPasteboardItem.alloc.init
-            const types = source.types
-            for (let j = 0; j < types.count; j++) {
-                const type = types.objectAtIndex(j)
-                if (stealthRestore && stealthTypes.includes(type.js)) continue
-                try {
-                    const data = source.dataForType(type)
-                    if (!data || data.isNil() || !copy.setDataForType(data, type))
-                        throw Error('Cannot save pasteboard flavor ' + type.js)
-                } catch (err) {
-                    // Drag paste can skip unavailable promised flavors. IME must leave them intact.
-                    if (!stealthRestore) throw err
-                }
-            }
-            if (!stealthRestore || copy.types.count) saved.push(stealthRestore ? addStealth(copy) : copy)
-        }
-    }
+    // A deferred flavor can time out. Preserve all readable flavors and keep input working.
+    const saved = savePasteboard(pb, true, stealthRestore)
     if (pb.changeCount !== originalCount) throw Error('Pasteboard changed during backup')
     let stagedCount = pb.clearContents
     try {
@@ -204,11 +214,7 @@ function withStagedPasteboard(items, action, stealthRestore = false) {
         stagedCount = pb.changeCount
         return action()
     } finally {
-        if (pb.changeCount === stagedCount) {
-            pb.clearContents
-            if (saved.length && !pb.writeObjects($(saved))) throw Error('Cannot restore clipboard')
-            flushPasteboard(saved.length)
-        }
+        if (pb.changeCount === stagedCount) restorePasteboard(pb, saved)
     }
 }
 
@@ -376,18 +382,86 @@ function readClipFiles() {
             }
         }
     }
+    if (!urls.length && typeof $.NSPasteboard.generalPasteboard.propertyListForType === 'function') {
+        const paths = ObjC.deepUnwrap($.NSPasteboard.generalPasteboard.propertyListForType('NSFilenamesPboardType'))
+        if (Array.isArray(paths)) {
+            for (const p of paths) {
+                if (typeof p === 'string' && p.startsWith('/'))
+                    urls.push(ObjC.unwrap($.NSURL.fileURLWithPath(p).absoluteString))
+            }
+        }
+    }
     if (!urls.length) throw Error('No clip files')
     return urls.join('\n')
 }
 
-function writeClipFiles(manifestFile, mount, expectedCount) {
-    if (!mount) return 'remount'
-    const ev = JSON.parse($.NSString.stringWithContentsOfFileEncodingError(manifestFile, $.NSUTF8StringEncoding, null).js)
+function textFile(path) {
+    const value = $.NSString.stringWithContentsOfFileEncodingError(path, $.NSUTF8StringEncoding, null)
+    if (!value || value.isNil()) throw Error('Cannot read clipboard file')
+    return value.js
+}
+
+function localClipPaths(list, roots) {
+    const comparePath = value => value.normalize('NFC').toLowerCase().replace(/\/+$/, '')
+    const hosted = roots.filter(Boolean).flatMap(p => {
+        const path = $(p)
+        return [p, ObjC.unwrap(path.stringByStandardizingPath), ObjC.unwrap(path.stringByResolvingSymlinksInPath)]
+    }).filter(p => typeof p === 'string' && p.startsWith('/')).map(comparePath)
+    const urls = textFile(list).split('\n').filter(Boolean)
+    if (urls.length > 256) throw Error('Too many clipboard files')
+    const paths = new Set()
+    for (const raw of urls) {
+        const url = $.NSURL.URLWithString(raw)
+        if (!url || url.isNil() || !url.isFileURL) continue
+        const host = ObjC.unwrap(url.host)
+        if (host && host !== 'localhost') continue
+        const pathURL = raw.startsWith('file:///.file/') ? url.filePathURL : url
+        if (!pathURL || pathURL.isNil()) continue
+        const path = pathURL.path
+        if (!path || path.isNil()) continue
+        const names = [ObjC.unwrap(path), ObjC.unwrap(path.stringByStandardizingPath), ObjC.unwrap(path.stringByResolvingSymlinksInPath)]
+        // A selected ancestor would recursively include the private fallback cache.
+        if (names.filter(n => typeof n === 'string').map(comparePath)
+            .some(n => hosted.some(root => n === root || n.startsWith(root + '/') || root.startsWith(n + '/')))) continue
+        const file = (names[1] || names[0])?.replace(/\/+$/, '')
+        if (file?.startsWith('/') && !/[\x00-\x1f\x7f]/.test(file)) paths.add(file)
+    }
+    return Array.from(paths).join('\n')
+}
+
+function readClipManifest(manifestFile) {
+    const ev = JSON.parse(textFile(manifestFile))
     const safeName = name => typeof name === 'string' && name.length > 0 && name !== '.' &&
         name !== '..' && !/[/\\\0\r\n\t]/.test(name)
-    if (!ev || typeof ev.drop_id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(ev.drop_id) ||
-        !Array.isArray(ev.items) || !ev.items.length || !ev.items.every(safeName)) throw Error('Invalid clipboard manifest')
+    if (!ev || typeof ev.drop_id !== 'string' || !/^clip-[a-f0-9]{16}$/.test(ev.drop_id) ||
+        !Array.isArray(ev.items) || !ev.items.length || ev.items.length > 256 ||
+        !ev.items.every(safeName) || new Set(ev.items).size !== ev.items.length) throw Error('Invalid clipboard manifest')
+    return ev
+}
 
+function validateClipArchive(manifestFile, entriesFile) {
+    const ev = readClipManifest(manifestFile)
+    const roots = new Set(ev.items)
+    const found = new Set()
+    const seen = new Set()
+    const entries = textFile(entriesFile).split('\n')
+    if (entries.pop() !== '' || entries.length > 2000) throw Error('Invalid clipboard archive size')
+    for (const entry of entries) {
+        const path = entry.replace(/\/$/, '')
+        const parts = path.split('/')
+        if (!roots.has(parts[0]) || parts.length > 32 || seen.has(path) ||
+            parts.some(p => !p || p === '.' || p === '..' || /[\\\x00-\x1f\x7f]/.test(p)))
+            throw Error('Invalid clipboard archive path')
+        seen.add(path)
+        if (parts.length === 1) found.add(parts[0])
+    }
+    if (found.size !== roots.size) throw Error('Clipboard archive does not match its manifest')
+    return 'ok'
+}
+
+function writeClipFiles(manifestFile, mount, expectedCount, cached = false) {
+    if (!mount) return 'remount'
+    const ev = readClipManifest(manifestFile)
     const fm = $.NSFileManager.defaultManager
     const dir = mount + '/' + ev.drop_id
     const isDir = Ref()
@@ -397,7 +471,7 @@ function writeClipFiles(manifestFile, mount, expectedCount) {
         if (!exists()) return 'remount'
     }
     const paths = ev.items.map(name => dir + '/' + name)
-    if (!mountHealthy([mount, dir]) || !paths.every(p => fm.fileExistsAtPath(p))) return 'remount'
+    if ((!cached && !mountHealthy([mount, dir])) || !paths.every(p => fm.fileExistsAtPath(p))) return 'remount'
     const urls = paths.map(p => $.NSURL.fileURLWithPath(p).absoluteString)
     const newItems = urls.map(url => {
         const item = $.NSPasteboardItem.alloc.init
@@ -406,22 +480,33 @@ function writeClipFiles(manifestFile, mount, expectedCount) {
         return item
     })
     const pb = $.NSPasteboard.generalPasteboard
-    if (expectedCount && String(pb.changeCount) !== expectedCount) return 'changed'
-    pb.clearContents
-    if (!pb.writeObjects($(newItems))) throw Error('Clipboard write failed')
-    const writtenCount = pb.changeCount
-    flushPasteboard(newItems.length)
-    const readback = readClipFiles()
-    if (pb.changeCount !== writtenCount || readback !== urls.map(url => ObjC.unwrap(url)).join('\n'))
-        throw Error('Clipboard file readback did not match')
-    return 'ok'
+    const originalCount = pb.changeCount
+    if (expectedCount && String(originalCount) !== expectedCount) return 'changed'
+    const saved = savePasteboard(pb, false, false)
+    if (pb.changeCount !== originalCount) return 'changed'
+    let writtenCount = pb.clearContents
+    try {
+        if (!pb.writeObjects($(newItems))) throw Error('Clipboard write failed')
+        writtenCount = pb.changeCount
+        flushPasteboard(newItems.length)
+        if (pb.changeCount !== writtenCount) return 'changed'
+        if (readClipFiles() !== urls.map(url => ObjC.unwrap(url)).join('\n'))
+            throw Error('Clipboard file readback did not match')
+        return 'ok'
+    } catch (err) {
+        if (pb.changeCount === writtenCount) restorePasteboard(pb, saved)
+        throw err
+    }
 }
 
 function run(argv) {
     const [mode, ...args] = argv
     if (mode === 'inject-text') return injectText(...args)
     if (mode === 'read-clip-files') return readClipFiles()
-    if (mode === 'write-clip-files') return writeClipFiles(...args)
+    if (mode === 'local-clip-paths') return localClipPaths(args[0], args.slice(1))
+    if (mode === 'clip-manifest-id') return readClipManifest(args[0]).drop_id
+    if (mode === 'validate-clip-archive') return validateClipArchive(...args)
+    if (mode === 'write-clip-files') return writeClipFiles(args[0], args[1], args[2], args[3] === 'cache')
     if (mode === 'run-drop') return runDrop(...args)
     if (mode === 'resolve') return resolve(args)
     if (mode === 'check-mount') {

@@ -660,7 +660,7 @@ type DiagnosticsContribution struct {
 type SettingsSchema struct {
 	Title      LocalizedText              `json:"title,omitempty"`
 	Group      string                     `json:"x-group,omitempty"` // e.g. "keyboard", "collaboration"
-	Scope      string                     `json:"x-scope,omitempty"` // "app" | "vm"
+	Scope      string                     `json:"x-scope,omitempty"` // "app" | "vm" | "both"
 	Properties map[string]SettingProperty `json:"properties"`
 	Order      []string                   `json:"x-order,omitempty"`
 }
@@ -677,7 +677,7 @@ type SettingProperty struct {
 	Maximum     *float64        `json:"maximum,omitempty"`
 	Secret      bool            `json:"x-secret,omitempty"`
 	Effect      string          `json:"x-effect,omitempty"` // "immediate" | "next_start"
-	Scope       string          `json:"x-scope,omitempty"`  // "app" | "vm"
+	Scope       string          `json:"x-scope,omitempty"`  // "app" | "vm" | "both"
 	Group       string          `json:"x-group,omitempty"`  // VM settings section id
 	Required    bool            `json:"required,omitempty"`
 }

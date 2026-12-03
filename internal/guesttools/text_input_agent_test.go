@@ -30,7 +30,7 @@ func TestGuestAgentTextInjection(t *testing.T) {
 		{"public.file-url": "file:///share/second", "example.custom": "opaque"},
 	}
 	userCopy := []map[string]string{{"public.utf8-plain-text": phrase}} // Same text, different owner and flavors.
-	for _, scenario := range []string{"files", "failed_ack", "user_copy", "legacy"} {
+	for _, scenario := range []string{"files", "failed_ack", "user_copy", "legacy", "deferred_flavor"} {
 		t.Run(scenario, func(t *testing.T) {
 			lockShellFixture(t)
 			dir := t.TempDir()
@@ -51,6 +51,9 @@ func TestGuestAgentTextInjection(t *testing.T) {
 			items, err := json.Marshal(original)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if scenario == "deferred_flavor" {
+				items = bytes.Replace(items, []byte("{"), []byte(`{"example.deferred":null,`), 1)
 			}
 			write("test-pasteboard.json", []byte(`{"changeCount":17,"items":`+string(items)+"}"))
 			if scenario != "legacy" {

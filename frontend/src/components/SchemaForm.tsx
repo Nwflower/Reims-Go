@@ -13,7 +13,7 @@ interface Props {
   values: Record<string, unknown>
   scopeFilter?: 'app' | 'vm'
   groupFilter?: string
-  onChange: (next: Record<string, unknown>) => void
+  onChange: (next: Record<string, unknown>, patch: Record<string, unknown>) => void
   hideGroupHeader?: boolean
 }
 
@@ -32,7 +32,7 @@ export const SchemaForm: React.FC<Props> = ({
     const prop = propsMap[k]
     const effScope = prop['x-scope'] || schema['x-scope'] || 'app'
     const effGroup = prop['x-group'] || schema['x-group'] || ''
-    if (scopeFilter && effScope !== scopeFilter) return false
+    if (scopeFilter && effScope !== scopeFilter && effScope !== 'both') return false
     if (groupFilter && effGroup !== groupFilter) return false
     return true
   })
@@ -46,7 +46,7 @@ export const SchemaForm: React.FC<Props> = ({
       next[ek] = ev
     }
     next[k] = v
-    onChange(next)
+    onChange(next, { [k]: v })
   }
 
   const effectBadge = (prop: SettingProperty) => {

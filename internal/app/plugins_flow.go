@@ -486,12 +486,12 @@ func (a *App) syncClipboardPolicies() {
 	}
 	globalVals := mgr.GetSettings(builtin.IDClipboard, "", false)
 	gt.SetGlobalClipboardPolicy(clipboardPolicyFromMap(globalVals))
-	for vmKey, vmVals := range mgr.SavedVMSettingsForPlugin(builtin.IDClipboard) {
+	for vmKey := range mgr.SavedVMSettingsForPlugin(builtin.IDClipboard) {
 		ref, ok := driver.ParseVMRef(vmKey)
 		if !ok {
 			ref = driver.NewVMRef("", vmKey)
 		}
-		pol := clipboardPolicyFromMap(vmVals)
+		pol := clipboardPolicyFromMap(mgr.GetSettings(builtin.IDClipboard, vmKey, false))
 		gt.SetVMClipboardPolicy(ref.Key(), &pol)
 	}
 }
@@ -499,23 +499,7 @@ func (a *App) syncClipboardPolicies() {
 func (a *App) onPluginSettingsChanged(pluginID, vmName string) {
 	a.syncInputFilters()
 	if pluginID == builtin.IDClipboard {
-		a.mu.Lock()
-		mgr := a.pluginMgr
-		gt := a.guestTools
-		a.mu.Unlock()
-		if mgr != nil && gt != nil {
-			vals := mgr.GetSettings(builtin.IDClipboard, vmName, false)
-			pol := clipboardPolicyFromMap(vals)
-			if vmName == "" {
-				gt.SetGlobalClipboardPolicy(pol)
-			} else {
-				ref, ok := driver.ParseVMRef(vmName)
-				if !ok {
-					ref = driver.NewVMRef("", vmName)
-				}
-				gt.SetVMClipboardPolicy(ref.Key(), &pol)
-			}
-		}
+		a.syncClipboardPolicies()
 	}
 	if pluginID == guest.ID && vmName == "" {
 		a.mu.Lock()
@@ -563,6 +547,19 @@ func clipboardPolicyFromMap(vals map[string]any) guesttools.ClipboardPolicy {
 			}
 			p.MaxImageBytes = v << 20
 		}
+	}
+	if v, ok := vals["sync_files"].(bool); ok {
+		p.SyncFiles = v
+	}
+	var fileMB float64
+	switch v := vals["max_file_mb"].(type) {
+	case int:
+		fileMB = float64(v)
+	case float64:
+		fileMB = v
+	}
+	if fileMB > 0 && !math.IsInf(fileMB, 0) {
+		p.MaxFileBytes = int(math.Round(min(max(fileMB, guesttools.MinClipboardMaxFileMB), guesttools.MaxClipboardMaxFileMB))) << 20
 	}
 	return p
 }

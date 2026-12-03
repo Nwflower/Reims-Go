@@ -1,6 +1,7 @@
 // Run the installed JXA resolver against a pasteboard shared by shell fixture processes.
 const fs = require('node:fs')
 const vm = require('node:vm')
+const {posix} = require('node:path')
 const {pathToFileURL} = require('node:url')
 
 const [resolver, ...argv] = process.argv.slice(2)
@@ -8,7 +9,11 @@ const stateFile = 'test-pasteboard.json'
 const state = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile)) : {changeCount: 0, items: []}
 const nil = {isNil: () => true}
 const wrap = js => js == null ? nil : {
-    js, isNil: () => false, dataUsingEncoding: () => js
+    js, isNil: () => false, dataUsingEncoding: () => js,
+    get stringByStandardizingPath() { return wrap(posix.normalize(js)) },
+    get stringByResolvingSymlinksInPath() {
+        return wrap(posix.normalize(js).replace(/^\/Volumes\/DropAlias(?=\/|$)/, '/private/guest/DropMount'))
+    }
 }
 const unwrap = value => value?.js ?? value
 const array = values => ({
@@ -33,7 +38,10 @@ const pasteboard = {
     get changeCount() { return state.changeCount },
     get clearContents() { state.items = []; return ++state.changeCount },
     writeObjects(items) {
+        const incomingFiles = items.every(i => i.flavors['public.file-url'])
+        if (incomingFiles && fs.existsSync('test-fail-file-write')) return false
         state.items = items.map(i => i.flavors)
+        if (incomingFiles && fs.existsSync('test-partial-file-write')) state.items.pop()
         state.changeCount++
         return true
     }
@@ -60,9 +68,19 @@ const $ = Object.assign(value => typeof value === 'string' ? wrap(value) : value
     NSPasteboardTypeString: 'public.utf8-plain-text',
     NSData: {data: wrap('')},
     NSString: {stringWithContentsOfFileEncodingError: path => wrap(fs.readFileSync(path, 'utf8'))},
-    NSURL: {fileURLWithPath: path => ({
-        absoluteString: wrap(pathToFileURL(path).href), fileReferenceURL: fs.existsSync(path) ? wrap(path) : nil
-    })},
+    NSURL: {
+        fileURLWithPath: path => ({
+            absoluteString: wrap(pathToFileURL(path).href), fileReferenceURL: fs.existsSync(path) ? wrap(path) : nil
+        }),
+        URLWithString: raw => {
+            const url = new URL(raw)
+            return {
+                isFileURL: url.protocol === 'file:', isNil: () => false,
+                host: wrap(url.host), path: wrap(decodeURIComponent(url.pathname)),
+                filePathURL: {isNil: () => false, path: wrap('/private/guest/DropMount/readback')}
+            }
+        }
+    },
     NSFileManager: {defaultManager: {
         fileExistsAtPathIsDirectory(path, dir) {
             dir[0] = fs.statSync(path, {throwIfNoEntry: false})?.isDirectory() ?? false
@@ -81,7 +99,7 @@ const $ = Object.assign(value => typeof value === 'string' ? wrap(value) : value
     }},
     NSFileHandle: {fileHandleWithNullDevice: null}
 })
-const context = {ObjC: {import() {}, unwrap}, $, argv, Ref: () => []}
+const context = {ObjC: {import() {}, unwrap, deepUnwrap: unwrap}, $, argv, Ref: () => []}
 try {
     console.log(vm.runInNewContext(fs.readFileSync(resolver, 'utf8') + '\nrun(argv)', context))
 } finally {

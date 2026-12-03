@@ -2,11 +2,16 @@ package app
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/plugin"
@@ -72,4 +77,122 @@ func TestGuestToolsBridgeFollowsPluginSwitch(t *testing.T) {
 	if a.guestToolsEnabled() {
 		t.Fatal("plugin switched back off: Guest Tools still reported as available")
 	}
+}
+
+func TestClipboardFileSettingsInheritAndOverrideGlobalDefaults(t *testing.T) {
+	srv := guesttools.NewTransportServer(nil)
+	cfg := config.Default()
+	cfg.DataRoot = t.TempDir()
+	a := &App{cfg: cfg, guestTools: srv}
+	mgr, err := plugin.NewManager(plugin.ManagerOptions{
+		DataRoot:          cfg.DataRoot,
+		HostVersion:       "0.0.0",
+		OnSettingsChanged: a.onPluginSettingsChanged,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	a.pluginMgr = mgr
+
+	err = builtin.RegisterAll(mgr.Registry(), builtin.HostCallbacks{
+		EnsureGuestTools: func() (*guesttools.Server, int, error) { return srv, 1, nil },
+	}, func(id string, _ bool) bool { return id == builtin.IDGuestTools || id == builtin.IDClipboard })
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr.Registry().Reconcile(context.Background())
+	if !mgr.Registry().IsActive(builtin.IDClipboard) {
+		t.Fatal("clipboard plugin did not activate")
+	}
+
+	vm := driver.NewVMRef("", "mac").Key()
+	set := func(vmKey string, vals map[string]any) {
+		t.Helper()
+		if err := a.SetPluginSettings(builtin.IDClipboard, vmKey, vals); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(vm, map[string]any{"sync_images": false, "direction": "host-to-guest"})
+	set("", map[string]any{"sync_files": false, "max_file_mb": 64})
+	policy := srv.EffectiveClipboardPolicy(vm)
+	if !policy.Enabled || policy.SyncFiles || policy.MaxFileBytes != 64<<20 ||
+		policy.SyncImages || policy.Direction != guesttools.ClipboardHostToGuest {
+		t.Fatalf("global file defaults or existing VM policies lost: %+v", policy)
+	}
+	settings := a.GetVMPluginSettings(vm)[builtin.IDClipboard]
+	if settings["sync_files"] != false || settings["max_file_mb"] != 64 {
+		t.Fatalf("VM settings should display inherited values, got %v", settings)
+	}
+
+	set(vm, map[string]any{"max_file_mb": 256})
+	set("", map[string]any{"sync_files": true, "max_file_mb": 32})
+	policy = srv.EffectiveClipboardPolicy(vm)
+	if !policy.SyncFiles || policy.MaxFileBytes != 256<<20 {
+		t.Fatalf("VM must inherit the new toggle and retain its own limit, got %+v", policy)
+	}
+	if peer := srv.EffectiveClipboardPolicy(driver.NewVMRef("", "peer").Key()); !peer.SyncFiles || peer.MaxFileBytes != 32<<20 {
+		t.Fatalf("unconfigured VM should use global defaults, got %+v", peer)
+	}
+}
+
+func TestClipboardStagingFollowsWritableDataRoot(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataRoot = t.TempDir()
+	srv := guesttools.NewServer(&guesttools.OSClipboard{})
+	a := &App{cfg: cfg, needsSetup: true, guestTools: srv}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = srv.Close(ctx)
+	}()
+	_, port, _, err := a.startGuestToolsServer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const token = "clipboard-setup-transition-token"
+	srv.RegisterVM(guesttools.VMConfig{VMName: "mac", Token: token})
+	client := &http.Client{Timeout: time.Second}
+	postInvalidArchive := func(want int) {
+		t.Helper()
+		// Invalid archives reach staging validation without mutating the host clipboard.
+		address := fmt.Sprintf("http://127.0.0.1:%d/v1/clipboard", port)
+		req, err := http.NewRequest(http.MethodPost, address, strings.NewReader("invalid archive"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/x-tar")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("POST clipboard archive returned %d, want %d", resp.StatusCode, want)
+		}
+	}
+	updateRoot := func(dir string, readOnly bool) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.cfg.DataRoot = dir
+		a.needsSetup = false
+		a.root.ReadOnly = readOnly
+		a.syncClipboardStagingLocked()
+	}
+
+	postInvalidArchive(http.StatusServiceUnavailable)
+	if entries := dirEntries(t, cfg.DataRoot); len(entries) != 0 {
+		t.Fatalf("staging used suggested data folder: %v", entries)
+	}
+	for i := 0; i < 2; i++ {
+		dir := t.TempDir()
+		updateRoot(dir, false)
+		postInvalidArchive(http.StatusBadRequest)
+		if info, err := os.Stat(filepath.Join(dir, "tmp", "clip-files")); err != nil || !info.IsDir() {
+			t.Fatalf("writable root %q was not used for staging: %v", dir, err)
+		}
+	}
+	updateRoot(cfg.DataRoot, true)
+	postInvalidArchive(http.StatusServiceUnavailable)
 }

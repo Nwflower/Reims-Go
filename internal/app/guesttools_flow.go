@@ -162,6 +162,7 @@ func (a *App) startGuestToolsServer() (srv *guesttools.Server, port int, created
 		srv.SetStatusChangeHandler(func(string) { a.syncKeymapRules() })
 		created = true
 	}
+	a.syncClipboardStagingLocked()
 	a.mu.Unlock()
 
 	port, err = srv.Start(guesttools.DefaultPort)
@@ -169,6 +170,18 @@ func (a *App) startGuestToolsServer() (srv *guesttools.Server, port int, created
 		return nil, 0, created, err
 	}
 	return srv, port, created, nil
+}
+
+// syncClipboardStagingLocked rebinds the current bridge as the data root changes.
+func (a *App) syncClipboardStagingLocked() {
+	if a.guestTools == nil {
+		return
+	}
+	dir := ""
+	if a.cfg != nil && a.cfg.DataRoot != "" && !a.needsSetup && !a.root.ReadOnly {
+		dir = filepath.Join(a.cfg.TempDir(), "clip-files")
+	}
+	a.guestTools.SetClipStagingDir(dir)
 }
 
 // ensureGuestToolsBridge returns the bridge for features built on Guest Tools.

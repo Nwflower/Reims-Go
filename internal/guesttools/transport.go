@@ -24,19 +24,30 @@ type ClipboardPolicy struct {
 	Direction     ClipboardDirection `json:"direction"`
 	SyncImages    bool               `json:"sync_images"`
 	MaxImageBytes int                `json:"max_image_bytes"`
+	SyncFiles     bool               `json:"sync_files"`
+	MaxFileBytes  int                `json:"max_file_bytes"`
 }
 
 func (p ClipboardPolicy) allowsHostToGuest() bool {
 	return p.Enabled && p.Direction != ClipboardGuestToHost
 }
 
-// DefaultClipboardPolicy returns the default bidirectional text+image policy.
+func (p ClipboardPolicy) allowsHostToGuestFiles() bool {
+	return p.SyncFiles && p.allowsHostToGuest()
+}
+
+func (p ClipboardPolicy) allowsGuestToHostFiles() bool {
+	return p.Enabled && p.SyncFiles && p.Direction != ClipboardHostToGuest
+}
+
 func DefaultClipboardPolicy() ClipboardPolicy {
 	return ClipboardPolicy{
 		Enabled:       true,
 		Direction:     ClipboardBidirectional,
 		SyncImages:    true,
 		MaxImageBytes: MaxClipboardBytes,
+		SyncFiles:     true,
+		MaxFileBytes:  DefaultClipboardMaxFileBytes,
 	}
 }
 
@@ -109,6 +120,7 @@ func (s *Server) SetClipboardActive(active bool) {
 	for _, vm := range s.vms {
 		vm.dropShares.revokeClipboard()
 	}
+	s.clearAllClipFilesLocked()
 	delete(s.dynamicRoutes, "/v1/clipboard")
 	cancel := s.watchCancel
 	s.watchCancel = nil
@@ -117,6 +129,7 @@ func (s *Server) SetClipboardActive(active bool) {
 	if cancel != nil {
 		cancel()
 	}
+	s.cleanupClipFiles()
 	s.broadcastClipChange()
 }
 
@@ -138,11 +151,16 @@ func (s *Server) SetGlobalClipboardPolicy(p ClipboardPolicy) {
 	s.mu.Lock()
 	s.globalClipPolicy = p
 	for key, vm := range s.vms {
-		if !s.effectiveClipboardPolicyLocked(key).allowsHostToGuest() {
+		policy := s.effectiveClipboardPolicyLocked(key)
+		if !policy.allowsHostToGuestFiles() {
 			vm.dropShares.revokeClipboard()
+		}
+		if !policy.allowsGuestToHostFiles() {
+			s.clearVMClipFilesLocked(key)
 		}
 	}
 	s.mu.Unlock()
+	s.cleanupClipFiles()
 	s.broadcastClipChange()
 }
 
@@ -158,10 +176,17 @@ func (s *Server) SetVMClipboardPolicy(vmName string, p *ClipboardPolicy) {
 	} else {
 		s.vmClipPolicies[vmName] = normalizeClipboardPolicy(*p)
 	}
-	if vm := s.vms[vmName]; vm != nil && !s.effectiveClipboardPolicyLocked(vmName).allowsHostToGuest() {
-		vm.dropShares.revokeClipboard()
+	if vm := s.vms[vmName]; vm != nil {
+		policy := s.effectiveClipboardPolicyLocked(vmName)
+		if !policy.allowsHostToGuestFiles() {
+			vm.dropShares.revokeClipboard()
+		}
+		if !policy.allowsGuestToHostFiles() {
+			s.clearVMClipFilesLocked(vmName)
+		}
 	}
 	s.mu.Unlock()
+	s.cleanupClipFiles()
 	s.broadcastClipChange()
 }
 
@@ -205,6 +230,10 @@ func normalizeClipboardPolicy(p ClipboardPolicy) ClipboardPolicy {
 	if p.MaxImageBytes <= 0 || p.MaxImageBytes > MaxClipboardBytes {
 		p.MaxImageBytes = MaxClipboardBytes
 	}
+	if p.MaxFileBytes == 0 {
+		p.MaxFileBytes = DefaultClipboardMaxFileBytes
+	}
+	p.MaxFileBytes = max(MinClipboardMaxFileMB<<20, min(MaxClipboardMaxFileMB<<20, p.MaxFileBytes))
 	return p
 }
 

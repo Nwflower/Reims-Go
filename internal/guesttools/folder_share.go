@@ -20,8 +20,9 @@ const HostDNSAgentVersion = 12
 const WindowDropAgentVersion = 13
 const ClipboardReliabilityAgentVersion = 14
 const ClipboardFilesAgentVersion = 15
+const BidirectionalClipboardFilesAgentVersion = 16
 
-const CurrentAgentVersion = ClipboardFilesAgentVersion
+const CurrentAgentVersion = BidirectionalClipboardFilesAgentVersion
 
 type SharedFolderConfig struct {
 	ID         string `json:"id"`

@@ -146,6 +146,7 @@ SHARE_SYNC="$HOME/ReimsShare"
 SHARE_MOUNT="$HOME/ReimsShareMount"
 DROP_MOUNT="$HOME/Library/Caches/ReimsDropMount"
 DROP_CACHE="$HOME/Library/Caches/ReimsDropCache"
+CLIP_CACHE="$APP_DIR/clipboard-files"
 DRIVE_MOUNT_ROOT="$HOME/ReimsWindowsDrives"
 FOLDER_MOUNT_ROOT="$HOME/ReimsSharedFolders"
 FOLDER_MODE_DIR="$APP_DIR/folder_modes"
@@ -156,7 +157,7 @@ INJECT_LOCK="$TMP_DIR/injecting"
 DROP_INJECT_LOCK="$TMP_DIR/drop-injecting"
 CLIP_LOCK="$TMP_DIR/clip.lock"
 mkdir -p "$APP_DIR" "$SHARE_SYNC" "$SHARE_MOUNT" "$DRIVE_MOUNT_ROOT" "$TMP_DIR" "$DROP_MOUNT"
-rm -f "$INJECT_LOCK" "$INJECT_LOCK.completed" "${DROP_INJECT_LOCK:-}" 2>/dev/null || true
+rm -f "$INJECT_LOCK" "$INJECT_LOCK.completed" "${DROP_INJECT_LOCK:-}" "$TMP_DIR/clip_file_config" 2>/dev/null || true
 rm -rf "$CLIP_LOCK" "$CLIP_LOCK".reaping.* 2>/dev/null || true
 
 CAFFEINATE_PID=""
@@ -499,6 +500,21 @@ apply_host_config() {
     fi
     printf '%s\n' "$clip_enabled" > "$TMP_DIR/clip_enabled.tmp" &&
         mv -f "$TMP_DIR/clip_enabled.tmp" "$TMP_DIR/clip_enabled"
+    archive_bytes=0
+    upload_files=0
+    if [ "$clip_enabled" = 1 ] &&
+        printf '%s' "$cfg_json" | grep -q '"clipboard_sync_files"[[:space:]]*:[[:space:]]*true'; then
+        max_bytes=$(printf '%s\n' "$cfg_json" | sed -n 's/.*"clipboard_max_file_bytes"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p')
+        case "$max_bytes" in
+            ''|*[!0-9]*|0*) ;;
+            *) if [ "${#max_bytes}" -le 9 ] && [ "$max_bytes" -le 536870912 ]; then archive_bytes=$max_bytes; fi ;;
+        esac
+        if printf '%s' "$cfg_json" | grep -q '"clipboard_upload_files"[[:space:]]*:[[:space:]]*true'; then
+            upload_files=1
+        fi
+    fi
+    printf '%s %s\n' "$upload_files" "$archive_bytes" > "$TMP_DIR/clip_file_config.tmp" &&
+        mv -f "$TMP_DIR/clip_file_config.tmp" "$TMP_DIR/clip_file_config"
     sync_drive_mounts "$cfg_json"
     folders_count=$(printf '%s\n' "$cfg_json" | sed -n 's/.*"shared_folders_count"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p')
     sync_folder_mounts "${folders_count:-0}"
@@ -557,7 +573,7 @@ read_local_clipboard() {
         return 0
     fi
     case "$cinfo" in
-        *furl*)
+        *furl*|*NSFilenamesPboardType*)
             if [ -z "${APP_DIR:-}" ] || [ ! -f "$APP_DIR/drop-resolve.js" ]; then
                 echo "empty"
             elif osascript -l JavaScript "$APP_DIR/drop-resolve.js" read-clip-files >"$out_file" 2>/dev/null && [ -s "$out_file" ]; then
@@ -640,21 +656,147 @@ write_local_png() {
 }
 
 write_local_files() (
-    [ -n "${DROP_MOUNT:-}" ] && [ -n "${APP_DIR:-}" ] && [ -f "$APP_DIR/drop-resolve.js" ] || return 1
-    [ -n "${REIMS_VM:-}" ] || return 1
+    [ -n "${DROP_MOUNT:-}" ] && [ -n "${APP_DIR:-}" ] && [ -f "$APP_DIR/drop-resolve.js" ] || return 2
+    [ -n "${REIMS_VM:-}" ] || return 2
     route="/dav-drop/$(urlencode "$REIMS_VM")/"
     for attempt in first retry; do
         if ! is_reims_dav_mounted "$DROP_MOUNT" "$route"; then
-            ensure_drop_webdav_mount && is_reims_dav_mounted "$DROP_MOUNT" "$route" || return 1
+            ensure_drop_webdav_mount && is_reims_dav_mounted "$DROP_MOUNT" "$route" || return 2
         fi
         clipboard_poll_interrupted && return 1
         res=$(osascript -l JavaScript "$APP_DIR/drop-resolve.js" write-clip-files "$1" "$DROP_MOUNT" "$2" 2>/dev/null) || return 1
-        [ "$res" != ok ] || return 0
-        [ "$res" = remount ] && [ "$attempt" = first ] &&
-            is_reims_dav_mounted "$DROP_MOUNT" "$route" &&
-            unmount_shared_folder "$DROP_MOUNT" >/dev/null 2>&1 || return 1
+        case "$res" in
+            ok) return 0 ;;
+            remount) ;;
+            *) return 1 ;;
+        esac
+        [ "$attempt" = first ] && is_reims_dav_mounted "$DROP_MOUNT" "$route" &&
+            unmount_shared_folder "$DROP_MOUNT" >/dev/null 2>&1 || return 2
     done
-    return 1
+    return 2
+)
+
+read_clip_file_config() {
+    upload_files=0
+    archive_bytes=0
+    if [ -f "$TMP_DIR/clip_file_config" ]; then
+        read -r upload_files archive_bytes < "$TMP_DIR/clip_file_config" || archive_bytes=0
+    fi
+    case "$archive_bytes" in ''|*[!0-9]*|0*) archive_bytes=0 ;; esac
+    if [ "${#archive_bytes}" -gt 9 ] || [ "$archive_bytes" -gt 536870912 ]; then archive_bytes=0; fi
+}
+
+prune_clip_cache() {
+    [ -n "${CLIP_CACHE:-}" ] && [ -d "$CLIP_CACHE" ] && [ ! -L "$CLIP_CACHE" ] || return 0
+    ls -1dt "$CLIP_CACHE"/clip-[0-9a-f]* 2>/dev/null |
+        sed -n '4,$p' |
+        while IFS= read -r old_batch; do
+            [ "$old_batch" = "$CLIP_CACHE/$1" ] || rm -rf "$old_batch"
+        done
+}
+
+stage_clip_archive() (
+    [ -n "${CLIP_CACHE:-}" ] && [ -n "${APP_DIR:-}" ] && [ -f "$APP_DIR/drop-resolve.js" ] || return 1
+    umask 077
+    [ ! -L "$CLIP_CACHE" ] && mkdir -p "$CLIP_CACHE" || return 1
+    drop_id=$(osascript -l JavaScript "$APP_DIR/drop-resolve.js" clip-manifest-id "$1" 2>/dev/null) || return 1
+    case "$drop_id" in clip-*) ;; *) return 1 ;; esac
+    case "${drop_id#clip-}" in ''|*[!0-9a-f]*) return 1 ;; esac
+    [ "${#drop_id}" -eq 21 ] || return 1
+    cache_dir="$CLIP_CACHE/$drop_id"
+    [ ! -L "$cache_dir" ] || return 1
+    if [ -d "$cache_dir" ]; then
+        touch "$cache_dir" || return 1
+        printf '%s\n' "$drop_id"
+        return 0
+    fi
+
+    stage=$(mktemp -d "$CLIP_CACHE/stage.XXXXXX") || return 1
+    trap 'rm -rf "$stage"' EXIT
+    trap 'exit 1' INT TERM
+    mkdir "$stage/files" || return 1
+    max_wire=$(($2 + 4194304))
+    code=$(
+        ulimit -f "$((max_wire / 512))" || exit 1
+        curl -sS -m 15 --max-filesize "$max_wire" -o "$stage/archive.tar" -w '%{http_code}' \
+            -H "Authorization: Bearer $REIMS_TOKEN" \
+            "$REIMS_HOST_URL/v1/clipboard?format=tar&drop_id=$drop_id" 2>/dev/null
+    ) || return 1
+    [ "$code" = 200 ] && [ -s "$stage/archive.tar" ] || return 1
+    # The host writes an uncompressed ustar/pax archive. Verify the entry types
+    # and manifest before extracting regular files/directories into a private directory.
+    [ "$(dd if="$stage/archive.tar" bs=1 skip=257 count=5 2>/dev/null)" = ustar ] || return 1
+    (ulimit -f 32768 && tar -tvf "$stage/archive.tar") >"$stage/types" 2>/dev/null || return 1
+    awk -v max="$2" '
+        !/^[-d]/ || NR > 2000 { exit 1 }
+        /^-/ {
+            size = $4 ~ /^[0-9][0-9][0-9][0-9]-/ ? $3 : $5
+            if (size !~ /^[0-9]+$/) exit 1
+            total += size
+            if (total > max) exit 1
+        }
+    ' "$stage/types" || return 1
+    (ulimit -f 32768 && tar -tf "$stage/archive.tar") >"$stage/entries" 2>/dev/null || return 1
+    [ "$(osascript -l JavaScript "$APP_DIR/drop-resolve.js" validate-clip-archive "$1" "$stage/entries" 2>/dev/null)" = ok ] || return 1
+    COPYFILE_DISABLE=1 tar -xkf "$stage/archive.tar" --no-same-owner --no-same-permissions -C "$stage/files" 2>/dev/null || return 1
+    mv "$stage/files" "$cache_dir" || return 1
+    prune_clip_cache "$drop_id"
+    printf '%s\n' "$drop_id"
+)
+
+pack_clip_upload() (
+    list=$1
+    archive=$2
+    max_wire=$3
+    item_count=0
+    set --
+    while IFS= read -r path || [ -n "$path" ]; do
+        case "$path" in /*) ;; *) return 1 ;; esac
+        if [ -L "$path" ] || { [ ! -f "$path" ] && [ ! -d "$path" ]; }; then return 1; fi
+        base=${path##*/}
+        parent=${path%/*}
+        # Limit the preflight traversal before invoking tar. Do not follow links.
+        count=$(find "$path" -xdev \( \( -type d -o -type f \) -print -o -exec printf 'invalid\n' \; -quit \) 2>/dev/null |
+            awk -v remaining="$((2000 - item_count))" '
+                $0 == "invalid" || NR > remaining { invalid = 1; exit }
+                END { if (invalid || NR == 0) exit 1; print NR }
+            ') || return 1
+        item_count=$((item_count + count))
+        set -- ${1+"$@"} -C "${parent:-/}" "./$base"
+    done < "$list"
+    [ "$#" -gt 0 ] || return 1
+    ulimit -f "$((max_wire / 512))" || return 1
+    # Use an uncompressed streaming archive and suppress resource-fork sidecars.
+    COPYFILE_DISABLE=1 tar -cf "$archive" --one-file-system ${1+"$@"} 2>/dev/null
+)
+
+upload_clip_files() (
+    umask 077
+    selection=$1
+    stage=$(mktemp -d "$TMP_DIR/clip_upload.XXXXXX") || { rm -f "$selection"; return 1; }
+    trap 'rm -f "$selection"; rm -rf "$stage"' EXIT
+    trap 'exit 1' INT TERM
+    osascript -l JavaScript "$APP_DIR/drop-resolve.js" local-clip-paths "$selection" \
+        "${DROP_MOUNT:-}" "${DROP_CACHE:-}" "${CLIP_CACHE:-}" "${SHARE_MOUNT:-}" \
+        "${DRIVE_MOUNT_ROOT:-}" "${FOLDER_MOUNT_ROOT:-}" >"$stage/paths" 2>/dev/null || return 1
+    [ -s "$stage/paths" ] && pack_clip_upload "$stage/paths" "$stage/upload.tar" "$(($2 + 4194304))" || return 1
+    for attempt in first retry; do
+        read_clip_file_config
+        [ "$upload_files" = 1 ] && [ "$archive_bytes" = "$2" ] || return 1
+        read_clipboard_change_count
+        [ "$clip_cc" = "$3" ] && ! clipboard_poll_interrupted || return 1
+        # Reuse the original base on retry. If the first response was lost
+        # after committing, the host comparison will reject the duplicate.
+        code=$(curl -sS -m 60 -X POST -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer $REIMS_TOKEN" -H 'Content-Type: application/x-tar' \
+            -H "X-Clip-Base-Seq: $4" --upload-file "$stage/upload.tar" \
+            "$REIMS_HOST_URL/v1/clipboard" 2>/dev/null) || code=000
+        case "$code" in
+            200|204) return 0 ;;
+            000|502|503|504) [ "$attempt" = first ] || return 1; sleep 1 ;;
+            *) return 1 ;;
+        esac
+    done
 )
 
 local_clip_hash() {
@@ -710,6 +852,8 @@ readback_kind=""
 readback_cc=""
 file_retry_hash=""
 file_retry_polls=0
+file_upload_pid=""
+file_upload_cc=""
 tick=0
 TAB=$(printf '\t')
 
@@ -818,10 +962,14 @@ sync_clipboard() {
         return 0
     fi
     # Clear the previous injection marker while holding the clipboard lock.
-    if [ -f "$INJECT_LOCK.completed" ] && ! rm -f "$INJECT_LOCK.completed"; then
-        release_clip_lock
-        sleep 1
-        return 0
+    input_restored=0
+    if [ -f "$INJECT_LOCK.completed" ]; then
+        if ! rm -f "$INJECT_LOCK.completed"; then
+            release_clip_lock
+            sleep 1
+            return 0
+        fi
+        input_restored=1
     fi
     clip_in="$TMP_DIR/clip_in"
     clip_out="$TMP_DIR/clip_out"
@@ -861,6 +1009,24 @@ sync_clipboard() {
     post_conflict=0
 
     if [ "$local_kind" = files ]; then
+        read_clip_file_config
+        if [ "$upload_files" = 1 ] && [ "$archive_bytes" -gt 0 ] &&
+            [ -n "$last_server_seq" ] && [ -n "$read_cc" ] &&
+            [ -n "${APP_DIR:-}" ] && [ -f "$APP_DIR/drop-resolve.js" ] &&
+            { [ "$cur_hash" != "$last_local_hash" ] ||
+                { [ "$read_cc" != "$file_upload_cc" ] && [ "$input_restored" = 0 ]; }; } &&
+            { [ -z "$file_upload_pid" ] || ! kill -0 "$file_upload_pid" 2>/dev/null; }; then
+            # Freeze the URL list before returning to the polling loop.
+            if clip_selection=$(mktemp "$TMP_DIR/clip_selection.XXXXXX") && cp "$clip_in" "$clip_selection"; then
+                upload_clip_files "$clip_selection" "$archive_bytes" "$read_cc" "$last_server_seq" >/dev/null 2>&1 &
+                file_upload_pid=$!
+                file_upload_cc="$read_cc"
+            elif [ -n "${clip_selection:-}" ]; then
+                rm -f "$clip_selection"
+            fi
+        elif [ "$input_restored" = 1 ] && [ "$cur_hash" = "$last_local_hash" ]; then
+            file_upload_cc="$read_cc"
+        fi
         last_local_hash="$cur_hash"
         synced_local_cc="$read_cc"
         synced_local_kind="$local_kind"
@@ -965,7 +1131,28 @@ sync_clipboard() {
             fi
             if [ "$new_hash" != "$post_get_hash" ]; then
                 if [ "$new_kind" = files ]; then
-                    if ! write_local_files "$clip_out" "$read_cc"; then
+                    delivery=0
+                    write_local_files "$clip_out" "$read_cc" || delivery=$?
+                    if [ "$delivery" = 2 ] && [ -n "$read_cc" ]; then
+                        read_clip_file_config
+                        if [ "$archive_bytes" -gt 0 ]; then
+                            # Keep IME responsive during HTTP I/O. Require the original
+                            # change count again before changing the pasteboard.
+                            release_clip_lock
+                            cache_id=$(stage_clip_archive "$clip_out" "$archive_bytes") || cache_id=""
+                            if ! acquire_clip_lock; then
+                                defer_file_delivery
+                                return 0
+                            fi
+                            read_clip_file_config
+                            if [ -n "$cache_id" ] && [ "$archive_bytes" -gt 0 ] && ! clipboard_poll_interrupted &&
+                                [ "$(osascript -l JavaScript "$APP_DIR/drop-resolve.js" write-clip-files \
+                                    "$clip_out" "$CLIP_CACHE" "$read_cc" cache 2>/dev/null)" = ok ]; then
+                                delivery=0
+                            fi
+                        fi
+                    fi
+                    if [ "$delivery" != 0 ]; then
                         defer_file_delivery
                         release_clip_lock
                         return 0
@@ -1012,7 +1199,7 @@ sync_clipboard() {
                 fi
             fi
             if [ "$code" = 204 ]; then
-                last_server_seq=""
+                last_server_seq=$(clip_header x-clip-seq)
             else
                 new_seq=$(clip_header x-clip-seq)
                 if [ -n "$new_seq" ]; then
@@ -1040,6 +1227,8 @@ sync_clipboard() {
 
 clipboard_loop() {
     cur_pid=$(sh -c 'echo $PPID')
+    trap 'jobs -p | while IFS= read -r job; do kill "$job" 2>/dev/null || true; done' EXIT
+    trap 'exit 0' INT TERM
     while :; do
         load_conf
         clip_enabled=1

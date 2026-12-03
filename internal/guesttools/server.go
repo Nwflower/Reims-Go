@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"mime"
 	"net"
 	"net/http"
 	"os"
@@ -299,7 +300,9 @@ type Server struct {
 	management       map[string]*managementRelay
 	fileMu           sync.Mutex
 	clipWriteMu      sync.Mutex
+	clipArchiveMu    sync.Mutex
 	clip             Clipboard
+	clipFileStaging  clipFileStaging
 	vms              map[string]*registeredVM // keyed by driver.VMRef.Key()
 	davCache         map[string]davCacheEntry
 	folderAccessMu   sync.RWMutex
@@ -441,11 +444,15 @@ func (s *Server) watchClipboardLoop(ctx context.Context) {
 	defer s.watcherCount.Add(-1)
 	ticker := time.NewTicker(150 * time.Millisecond)
 	defer ticker.Stop()
+	pruneTicker := time.NewTicker(time.Minute)
+	defer pruneTicker.Stop()
 	lastSeq := s.clip.SequenceNumber()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case now := <-pruneTicker.C:
+			s.pruneExpiredClipStaging(now)
 		case <-ticker.C:
 			seq := s.clip.SequenceNumber()
 			if seq != lastSeq {
@@ -494,7 +501,9 @@ func (s *Server) Close(ctx context.Context) error {
 	s.watchCancel = nil
 	relays := s.management
 	s.management = nil
+	s.clearAllClipFilesLocked()
 	s.mu.Unlock()
+	s.cleanupClipFiles()
 	for _, relay := range relays {
 		relay.close()
 	}
@@ -524,6 +533,7 @@ func (s *Server) RegisterVM(cfg VMConfig) {
 	}
 	driveRoots := configuredDriveRoots(cfg)
 	key := vmRegistryKey(cfg.DriverID, cfg.VMName)
+	defer s.cleanupClipFiles()
 	s.folderAccessMu.Lock()
 	defer s.folderAccessMu.Unlock()
 	s.mu.Lock()
@@ -557,11 +567,14 @@ func (s *Server) RegisterVM(cfg VMConfig) {
 			Prefix: "/dav-drop/" + cur.name,
 			FileSystem: &dropWebDAVFS{
 				store:          cur.dropShares,
-				allowClipboard: func() bool { return s.EffectiveClipboardPolicy(key).allowsHostToGuest() },
+				allowClipboard: func() bool { return s.EffectiveClipboardPolicy(key).allowsHostToGuestFiles() },
 			},
 			LockSystem: webdav.NewMemLS(),
 		}
 		s.vms[key] = cur
+	} else if cur.token != cfg.Token {
+		cur.dropShares.revokeClipboard()
+		s.clearVMClipFilesLocked(key)
 	}
 	folders := make(map[string]ResolvedSharedFolder, len(cfg.ResolvedFolders))
 	for _, folder := range cfg.ResolvedFolders {
@@ -629,6 +642,7 @@ func (s *Server) UnregisterVMIfGen(vmKey string, gen uint64) bool {
 		return false
 	}
 	key := normalizeVMRegistryKey(vmKey)
+	defer s.cleanupClipFiles()
 	s.folderAccessMu.Lock()
 	defer s.folderAccessMu.Unlock()
 	s.mu.Lock()
@@ -645,6 +659,7 @@ func (s *Server) UnregisterVMIfGen(vmKey string, gen uint64) bool {
 // requests retain only their own snapshot and fail authentication on retry.
 func (s *Server) UnregisterVM(vmKey string) {
 	key := normalizeVMRegistryKey(vmKey)
+	defer s.cleanupClipFiles()
 	s.folderAccessMu.Lock()
 	defer s.folderAccessMu.Unlock()
 	s.mu.Lock()
@@ -658,6 +673,7 @@ func (s *Server) UnregisterVM(vmKey string) {
 }
 
 func (s *Server) unregisterVMLocked(key string) {
+	s.clearVMClipFilesLocked(key)
 	if vm := s.vms[key]; vm != nil && vm.dropShares != nil {
 		vm.dropShares.clear()
 	}
@@ -925,6 +941,7 @@ func (s *Server) authenticateToken(tok string) *registeredVM {
 				key:                  vm.key,
 				name:                 vm.name,
 				token:                vm.token,
+				regGen:               vm.regGen,
 				dropDAVHandler:       vm.dropDAVHandler,
 				sharedDir:            vm.sharedDir,
 				sharedRoot:           vm.sharedRoot,
@@ -974,7 +991,7 @@ func (s *Server) handlePing(w http.ResponseWriter, r *http.Request) {
 	}
 	caps := []string{"webdav", "prevent-sleep", "text-input", "drive-shares-readonly", "custom-folders", "keymap-carrier", "drop-events", "drop-webdav", "drop-paste"}
 	if policy := s.EffectiveClipboardPolicy(vm.key); policy.Enabled {
-		if policy.allowsHostToGuest() {
+		if policy.allowsHostToGuestFiles() {
 			caps = append(caps, "clipboard-files")
 		}
 		caps = append([]string{"clipboard-text", "clipboard-longpoll"}, caps...)
@@ -1004,19 +1021,22 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	policy := s.EffectiveClipboardPolicy(vm.key)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"vm":                     vm.name,
-		"keymap_carrier_enabled": vm.keymapCarrierEnabled,
-		"prevent_sleep":          vm.preventSleep,
-		"webdav_drop_path":       "/dav-drop/" + vm.name + "/",
-		"host_dns_enabled":       vm.hostDNSEnabled,
-		"timezone":               effectiveTimezone(vm.guestTimezone),
-		"webdav_path":            "/dav/" + vm.name + "/",
-		"shared_drives":          enabledDriveLetters(vm),
-		"shared_folders_count":   len(vm.resolvedFolders),
-		"clipboard_enabled":      policy.Enabled,
-		"clipboard_direction":    policy.Direction,
-		"clipboard_sync_images":  policy.SyncImages,
-		"clipboard_max_bytes":    policy.MaxImageBytes,
+		"vm":                       vm.name,
+		"keymap_carrier_enabled":   vm.keymapCarrierEnabled,
+		"prevent_sleep":            vm.preventSleep,
+		"webdav_drop_path":         "/dav-drop/" + vm.name + "/",
+		"host_dns_enabled":         vm.hostDNSEnabled,
+		"timezone":                 effectiveTimezone(vm.guestTimezone),
+		"webdav_path":              "/dav/" + vm.name + "/",
+		"shared_drives":            enabledDriveLetters(vm),
+		"shared_folders_count":     len(vm.resolvedFolders),
+		"clipboard_enabled":        policy.Enabled,
+		"clipboard_direction":      policy.Direction,
+		"clipboard_sync_images":    policy.SyncImages,
+		"clipboard_max_bytes":      policy.MaxImageBytes,
+		"clipboard_sync_files":     policy.Enabled && policy.SyncFiles,
+		"clipboard_max_file_bytes": policy.MaxFileBytes,
+		"clipboard_upload_files":   policy.allowsGuestToHostFiles() && s.clipboardFileUploadsAvailable(),
 	})
 }
 
@@ -1121,8 +1141,21 @@ func (s *Server) handleClipboard(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
+		if r.URL.Query().Get("format") == "tar" {
+			s.serveClipboardArchive(w, r, vm)
+			return
+		}
 		s.getClipboard(w, r, vm.key)
 	case http.MethodPost, http.MethodPut:
+		mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if mediaType == "application/x-tar" {
+			if err != nil {
+				http.Error(w, "invalid clipboard content type", http.StatusBadRequest)
+				return
+			}
+			s.postClipboardFiles(w, r, vm, s.EffectiveClipboardPolicy(vm.key))
+			return
+		}
 		s.postClipboard(w, r, vm.key)
 	default:
 		if !s.EffectiveClipboardPolicy(vm.key).Enabled {
@@ -1201,7 +1234,7 @@ func (s *Server) clipboardFileManifest(vmKey string, seq uint32, entries []DropS
 
 func (s *Server) clipboardForGuest(vmKey string, payload ClipPayload, seq uint32, hash string, wantFiles, wantImage bool, maxImageBytes int) (ClipPayload, string) {
 	if payload.Kind == ClipFiles {
-		if wantFiles {
+		if wantFiles && !s.isStagedClipboardFiles(payload.Files) {
 			if entries := prepareClipboardFiles(payload.Files); len(entries) > 0 {
 				return s.clipboardFileManifest(vmKey, seq, entries)
 			}
@@ -1254,13 +1287,14 @@ func (s *Server) getClipboard(w http.ResponseWriter, r *http.Request, vmKey stri
 			}
 
 			wantImage := wantsImage && policy.SyncImages
-			payload, seq, h, err := s.readClipboardForSync(wantImage, wantsFiles)
+			wantFiles := wantsFiles && policy.allowsHostToGuestFiles()
+			payload, seq, h, err := s.readClipboardForSync(wantImage, wantFiles)
 			if err != nil {
 				atomic.AddUint64(&s.clipStatsErr, 1)
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
-			payload, h = s.clipboardForGuest(vmKey, payload, seq, h, wantsFiles, wantImage, policy.MaxImageBytes)
+			payload, h = s.clipboardForGuest(vmKey, payload, seq, h, wantFiles, wantImage, policy.MaxImageBytes)
 			if h != "" {
 				unchanged := since == h && (!hasSinceSeq || seq == uint32(sinceSeq))
 				if !unchanged || time.Until(deadline) <= 0 {
@@ -1291,6 +1325,7 @@ func (s *Server) getClipboard(w http.ResponseWriter, r *http.Request, vmKey stri
 			}
 		} else if time.Until(deadline) <= 0 {
 			// Keep guest-to-host-only agents from busy-looping.
+			setClipboardSeq(w, s.clip.SequenceNumber())
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}

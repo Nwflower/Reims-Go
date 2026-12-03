@@ -21,6 +21,7 @@ func (a *App) openDataRoot() dataroot.Status {
 	st := dataroot.Open(dir, version.Version)
 	a.mu.Lock()
 	a.root = st
+	a.syncClipboardStagingLocked()
 	a.mu.Unlock()
 	a.logDataRoot(st)
 	return st
@@ -97,6 +98,7 @@ func (a *App) ReopenDataRoot(repair bool) (dataroot.Status, error) {
 	}
 	a.mu.Lock()
 	a.root = st
+	a.syncClipboardStagingLocked()
 	a.mu.Unlock()
 	a.logDataRoot(st)
 

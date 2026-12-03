@@ -55,7 +55,7 @@ done
 /usr/bin/iconutil -c icns "$iconset" -o "$resources/ReimsUSBAssistant.icns"
 
 /usr/bin/plutil -lint "$contents/Info.plist" "$resources/zh-Hans.lproj/Localizable.strings"
-/usr/bin/lipo -verify_arch x86_64 arm64 "$bin"
+/usr/bin/lipo "$bin" -verify_arch x86_64 arm64
 /usr/bin/codesign --force --sign - --timestamp=none "$app"
 /usr/bin/codesign --verify --strict "$app"
 mv "$app" "$out"

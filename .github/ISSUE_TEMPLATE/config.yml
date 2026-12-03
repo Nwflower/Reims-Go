@@ -1,7 +1,7 @@
 blank_issues_enabled: true
 contact_links:
   - name: Roadmap / 开发路线图
-    url: https://github.com/Nwflower/Reims-Go/blob/main/docs/roadmap.md
+    url: https://github.com/Nwflower/Reims-Go/issues?q=is%3Aissue+is%3Aopen+label%3Aroadmap
     about: Check current progress and planned features before opening a duplicate / 查看当前进度与已规划功能，避免重复提问
   - name: Documentation / 使用文档
     url: https://reims.dev/en/docs/quick-start

@@ -6,8 +6,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        Both **English** and **Chinese (中文)** are welcome. Feel free to check the [Roadmap](https://github.com/Nwflower/Reims-Go/blob/main/docs/roadmap.md) first.
-        支持使用 **中文** 或 **English** 填写，建议先查阅 [开发路线图](https://github.com/Nwflower/Reims-Go/blob/main/docs/roadmap.md) 确认是否已在规划中。
+        Both **English** and **Chinese (中文)** are welcome. Feel free to check the [Roadmap](https://github.com/Nwflower/Reims-Go/issues?q=is%3Aissue+is%3Aopen+label%3Aroadmap) first.
+        支持使用 **中文** 或 **English** 填写，建议先查阅 [开发路线图](https://github.com/Nwflower/Reims-Go/issues?q=is%3Aissue+is%3Aopen+label%3Aroadmap) 确认是否已在规划中。
 
   - type: textarea
     id: summary

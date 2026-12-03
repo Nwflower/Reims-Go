@@ -52,8 +52,8 @@ jobs:
           cache: pnpm
           cache-dependency-path: frontend/pnpm-lock.yaml
 
-      - name: Test PR model and agent declarations
-        run: node --test .github/scripts/pr-model.test.mjs
+      - name: Test GitHub automation scripts
+        run: node --test ".github/scripts/*.test.mjs"
 
       - name: Verify CHANGELOG.md matches current version
         shell: pwsh

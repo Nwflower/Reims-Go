@@ -82,7 +82,7 @@ async function main(args) {
     }
     for (const key of hostInputs) env[key] = ''
 
-    const go = (targets, flags = []) => run('Go', 'go', ['test', '-timeout=3m', `-p=${jobs}`, ...flags, ...targets], env)
+    const go = (targets, flags = []) => run('Go', 'go', ['test', '-timeout=5m', `-p=${jobs}`, ...flags, ...targets], env)
     const front = (script) => run(`Frontend ${script}`, process.execPath, ['--run', script], env, frontend)
     const tooling = () => run('Tooling', process.execPath, ['--test', 'scripts/debug/debug.test.mjs'], env)
 

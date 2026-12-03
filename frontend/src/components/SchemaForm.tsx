@@ -111,9 +111,11 @@ export const SchemaForm: React.FC<Props> = ({
 
     if (prop['x-secret']) {
       const isMasked = cur === SECRET_MASK
+      const hasSecret = isMasked || String(cur ?? '') !== ''
       return (
         <div className="input-group">
           <input
+            key={`${k}:${hasSecret ? 'present' : 'empty'}`}
             type="password"
             className="input rg-p-input"
             aria-label={label}
@@ -125,7 +127,7 @@ export const SchemaForm: React.FC<Props> = ({
               if (next !== (isMasked ? '' : String(cur ?? ''))) setKey(k, next)
             }}
           />
-          {isMasked && (
+          {hasSecret && (
             <button type="button" className="btn rg-p-button btn-ghost" onClick={() => setKey(k, '')}>
               {t(locale, 'pluginClearSecret')}
             </button>

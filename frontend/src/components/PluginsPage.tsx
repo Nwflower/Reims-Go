@@ -62,6 +62,7 @@ export const PluginsPage: React.FC<Props> = ({
   const approveTargetIDRef = useRef('')
   const [settingsTarget, setSettingsTarget] = useState<PluginInfo | null>(null)
   const [settingsValues, setSettingsValues] = useState<Record<string, unknown>>({})
+  const settingsSaveQueuesRef = useRef(new Map<string, Promise<void>>())
   const [logTarget, setLogTarget] = useState<{ id: string; text: string } | null>(null)
   const [removeTarget, setRemoveTarget] = useState<PluginInfo | null>(null)
   const [disableTarget, setDisableTarget] = useState<PluginInfo | null>(null)
@@ -292,12 +293,22 @@ export const PluginsPage: React.FC<Props> = ({
 
   const savePluginSettings = async (patch: Record<string, unknown>) => {
     setSettingsValues((current) => ({ ...current, ...patch }))
-    if (!settingsTarget) return
+    const target = settingsTarget
+    if (!target) return
+    const previous = settingsSaveQueuesRef.current.get(target.id) ?? Promise.resolve()
+    const save = previous.catch((error) => {
+      console.warn('[plugins] previous settings save failed:', error)
+    }).then(() => api.SetPluginSettings(target.id, '', patch))
+    settingsSaveQueuesRef.current.set(target.id, save)
     try {
-      await api.SetPluginSettings(settingsTarget.id, '', patch)
+      await save
       onRefresh()
     } catch (e) {
       onError(tr('pluginFailSaveSettings'), e)
+    } finally {
+      if (settingsSaveQueuesRef.current.get(target.id) === save) {
+        settingsSaveQueuesRef.current.delete(target.id)
+      }
     }
   }
 

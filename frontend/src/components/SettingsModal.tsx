@@ -225,6 +225,7 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
     (patch) => setKeymapState((state) => ({ ...state, ...patch }))))
   const [vmPlugins, setVmPlugins] = useState<PluginInfo[]>([])
   const [vmPluginVals, setVmPluginVals] = useState<Record<string, Record<string, unknown>>>({})
+  const vmPluginSettingsSaveQueues = useRef(new Map<string, Promise<void>>())
   const vmSettingsKey = `${driverID}:${detail.name}`
   const activeVMKeyRef = useRef(vmSettingsKey)
   activeVMKeyRef.current = vmSettingsKey
@@ -259,7 +260,17 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
 
   const updateVMPluginSetting = (pluginID: string, patch: Record<string, unknown>) => {
     setVmPluginVals((prev) => ({ ...prev, [pluginID]: { ...prev[pluginID], ...patch } }))
-    void api.SetPluginSettings(pluginID, vmSettingsKey, patch).catch((e) => setErr(parseAppError(e).summary))
+    const queueKey = JSON.stringify([pluginID, vmSettingsKey])
+    const previous = vmPluginSettingsSaveQueues.current.get(queueKey) ?? Promise.resolve()
+    const save = previous.catch((error) => {
+      console.warn('[settings] previous plugin save failed:', error)
+    }).then(() => api.SetPluginSettings(pluginID, vmSettingsKey, patch))
+    vmPluginSettingsSaveQueues.current.set(queueKey, save)
+    void save.catch((e) => setErr(parseAppError(e).summary)).finally(() => {
+      if (vmPluginSettingsSaveQueues.current.get(queueKey) === save) {
+        vmPluginSettingsSaveQueues.current.delete(queueKey)
+      }
+    })
   }
 
   const renderVMPluginGroup = (group: string) => {

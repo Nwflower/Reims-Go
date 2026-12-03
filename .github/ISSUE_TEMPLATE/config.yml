@@ -3,6 +3,6 @@ contact_links:
   - name: Roadmap / 开发路线图
     url: https://github.com/Nwflower/Reims-Go/blob/main/docs/roadmap.md
     about: Check current progress and planned features before opening a duplicate / 查看当前进度与已规划功能，避免重复提问
-  - name: Documentation / 使用文档（English · 简体中文）
-    url: https://github.com/Nwflower/Reims-Go/blob/main/README.md
-    about: Quick start, requirements, and troubleshooting guides / 快速开始、环境要求与常见问题排查
+  - name: Documentation / 使用文档
+    url: https://reims.dev/en/docs/quick-start
+    about: Quick start, requirements, and troubleshooting guides on reims.dev / 快速开始、环境要求与常见问题排查（中文版：https://reims.dev/docs/quick-start）

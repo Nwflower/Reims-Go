@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Nwflower/Reims-Go">
+  <a href="https://reims.dev/en">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="./.github/readme/banner-dark.svg" />
       <img src="./.github/readme/banner-light.svg" width="440" alt="Reims-Go" />
@@ -25,7 +25,13 @@
 </p>
 
 <p align="center">
+  <a href="https://trendshift.io/repositories/385884?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-385884" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/385884/daily?language=Go" alt="Nwflower%2FReims-Go | Trendshift" width="250" height="55"/></a>
+</p>
+
+<p align="center">
   <a href="https://github.com/Nwflower/Reims-Go/releases/latest"><strong>Download</strong></a> ·
+  <a href="https://reims.dev/en">Website</a> ·
+  <a href="https://reims.dev/en/docs/quick-start">Docs</a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="#faq">FAQ</a> ·
   <a href="./CHANGELOG.md">Changelog</a> ·
@@ -163,7 +169,7 @@ Quit from the tray, then delete the exe and the data folder you chose.
 
 ## Plugins
 
-Install themes, language packs, VM templates and more from the app's **Plugins** page; if a plugin breaks startup, launch with `reims-go --safe-mode` to skip it. To write plugins, see [`docs/plugin-architecture.md`](./docs/plugin-architecture.md).
+Install themes, language packs, VM templates and more from the app's **Plugins** page, or browse them on the [website](https://reims.dev/en/plugins); if a plugin breaks startup, launch with `reims-go --safe-mode` to skip it. To write plugins, see [`docs/plugin-architecture.md`](./docs/plugin-architecture.md).
 
 ## Community
 

@@ -8,7 +8,7 @@ import { Button, IconButton } from '../ui/controls'
 import { Modal } from '../ui/dialog'
 import { Segmented } from '../ui/settings'
 import { api } from '../wails'
-import { REPO_URL } from './TitleMenus'
+import { REPO_URL, siteURL } from './TitleMenus'
 import type { UpdatePhase } from './UpdateCapsule'
 import { BrandMark } from '../ui/themeVisuals'
 
@@ -242,6 +242,17 @@ export const AboutPage: React.FC<Props> = ({
       <section className="section">
         <div className="section-title">{tr('aboutCommunity')}</div>
         <div className="list">
+          <div className="row">
+            <div className="row-main">
+              <div className="row-title">{tr('helpWebsite')}</div>
+              <div className="row-sub">{tr('aboutWebsiteSub')}</div>
+            </div>
+            <div className="row-right">
+              <Button icon={<ExternalLink size={14} aria-hidden="true" />} onClick={() => openURL(siteURL(locale))}>
+                {tr('openShort')}
+              </Button>
+            </div>
+          </div>
           <div className="row">
             <div className="row-main">
               <div className="row-title">{tr('helpProjectPage')}</div>

@@ -12,6 +12,12 @@ import { VMAction } from './VMPage'
 
 export const REPO_URL = 'https://github.com/Nwflower/Reims-Go'
 
+/** A page on reims.dev in the UI language: Chinese at the root, every other locale under /en. */
+export function siteURL(locale: Locale, path = ''): string {
+  const base = locale.toLowerCase().startsWith('zh') ? 'https://reims.dev' : 'https://reims.dev/en'
+  return path ? `${base}${path}` : `${base}/`
+}
+
 const MENU_IDS = ['vm', 'view', 'help'] as const
 type MenuId = (typeof MENU_IDS)[number]
 
@@ -269,6 +275,8 @@ export const TitleMenus: React.FC<Props> = ({
         ), true)}
         {menu('help', tr('menuHelp'), (
           <>
+            {item(tr('helpWebsite'), () => onOpenURL(siteURL(locale)))}
+            {item(tr('helpDocs'), () => onOpenURL(siteURL(locale, '/docs/quick-start')))}
             {item(tr('helpProjectPage'), () => onOpenURL(REPO_URL))}
             {item(tr('helpReportIssue'), () => onOpenURL(`${REPO_URL}/issues`))}
             {item(tr('helpCheckUpdate'), () => onNavigate(ABOUT_ID))}

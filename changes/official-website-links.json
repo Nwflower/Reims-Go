@@ -1,0 +1,7 @@
+{
+  "group": "new",
+  "order": 0,
+  "authors": ["Nwflower"],
+  "zh": "「帮助」菜单和「关于」页新增官方网站与使用文档入口，按界面语言打开 [reims.dev](https://reims.dev/) 的中文或英文页面。",
+  "en": "Open the official website and documentation from the Help menu and the About page, in Chinese or English to match the app language. See [reims.dev](https://reims.dev/en)."
+}

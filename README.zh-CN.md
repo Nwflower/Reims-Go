@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Nwflower/Reims-Go">
+  <a href="https://reims.dev/">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="./.github/readme/banner-dark.svg" />
       <img src="./.github/readme/banner-light.svg" width="440" alt="Reims-Go" />
@@ -26,6 +26,8 @@
 
 <p align="center">
   <a href="https://github.com/Nwflower/Reims-Go/releases/latest"><strong>下载</strong></a> ·
+  <a href="https://reims.dev/">官网</a> ·
+  <a href="https://reims.dev/docs/quick-start">使用文档</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#常见问题">常见问题</a> ·
   <a href="./CHANGELOG.md">更新日志</a> ·
@@ -163,7 +165,7 @@ macOS 许可协议只允许在 Apple 硬件上虚拟化，请勿用于学习与�
 
 ## 插件
 
-在应用的「插件」页可以安装主题、语言包、虚拟机模板等插件；插件导致启动异常时，用 `reims-go --safe-mode` 启动即可跳过。开发插件见 [`docs/plugin-architecture.md`](./docs/plugin-architecture.md)。
+在应用的「插件」页可以安装主题、语言包、虚拟机模板等插件，也可以在[官网](https://reims.dev/plugins)浏览；插件导致启动异常时，用 `reims-go --safe-mode` 启动即可跳过。开发插件见 [`docs/plugin-architecture.md`](./docs/plugin-architecture.md)。
 
 ## 社区
 

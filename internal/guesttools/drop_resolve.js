@@ -172,7 +172,7 @@ function postToHost(url, body) {
     if (task.terminationStatus !== 0) throw Error('Paste request failed')
 }
 
-function savePasteboard(pb, allowMissing, stealthRestore) {
+function savePasteboard(pb, stealthRestore = false) {
     const originals = pb.pasteboardItems
     const saved = []
     if (!originals || originals.isNil()) return saved
@@ -185,10 +185,10 @@ function savePasteboard(pb, allowMissing, stealthRestore) {
             if (stealthRestore && stealthTypes.includes(type.js)) continue
             try {
                 const data = source.dataForType(type)
-                if (!data || data.isNil() || !copy.setDataForType(data, type))
-                    throw Error('Cannot save pasteboard flavor ' + type.js)
-            } catch (err) {
-                if (!allowMissing) throw err
+                if (!data || data.isNil() || !copy.setDataForType(data, type)) continue
+            } catch (_) {
+                // Skip unreadable deferred flavors.
+                continue
             }
         }
         if (copy.types.count) saved.push(stealthRestore ? addStealth(copy) : copy)
@@ -205,8 +205,7 @@ function restorePasteboard(pb, saved) {
 function withStagedPasteboard(items, action, stealthRestore = false) {
     const pb = $.NSPasteboard.generalPasteboard
     const originalCount = pb.changeCount
-    // A deferred flavor can time out. Preserve all readable flavors and keep input working.
-    const saved = savePasteboard(pb, true, stealthRestore)
+    const saved = savePasteboard(pb, stealthRestore)
     if (pb.changeCount !== originalCount) throw Error('Pasteboard changed during backup')
     let stagedCount = pb.clearContents
     try {
@@ -519,7 +518,7 @@ function writeClipFiles(manifestFile, mount, expectedCount, cached = false) {
     const pb = $.NSPasteboard.generalPasteboard
     const originalCount = pb.changeCount
     if (expectedCount && String(originalCount) !== expectedCount) return 'changed'
-    const saved = savePasteboard(pb, false, false)
+    const saved = savePasteboard(pb)
     if (pb.changeCount !== originalCount) return 'changed'
     let writtenCount = pb.clearContents
     try {

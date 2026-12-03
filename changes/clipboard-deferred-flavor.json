@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 0,
+  "authors": ["YinLiaoCo"],
+  "zh": "修复 macOS 剪贴板含有无法读取的格式时，无法粘贴从 Windows 复制的文件的问题。",
+  "en": "Fix pasting files copied from Windows when the macOS clipboard contains an unreadable format."
+}

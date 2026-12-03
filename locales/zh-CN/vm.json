@@ -309,5 +309,13 @@
   "autoInstallStatusRunning": "正在自动安装",
   "autoInstallStatusPaused": "已暂停等待处理",
   "autoInstallStatusCompleted": "已进入可用桌面",
-  "autoInstallStatusFailed": "自动安装已中止"
+  "autoInstallStatusFailed": "自动安装已中止",
+  "provisionGroupTitle": "首启预配置（跳过设置助理）",
+  "provisionToggle": "预置本地账户并跳过设置助理",
+  "provisionDesc": "离线安装时通过 PBKDF2 哈希创建本地管理员、跳过设置助理与键盘向导，并预装 Guest Tools（明文密码不落盘）",
+  "provisionAutoInstallToggle": "创建后由自动装机插件接管恢复终端、跨重启与登录解锁",
+  "provisionInstallGuestTools": "预装 Reims Guest Tools（启用网络后首次登录自动启动）",
+  "provisionReadyNoticeTitle": "macOS 安装已完成并首次启动就绪",
+  "provisionReadyNoticeDesc": "点击「退出恢复模式」以弹出安装介质、覆零清理预配置卷并启用网络与 Guest Tools",
+  "failProvision": "写入预配置卷失败"
 }

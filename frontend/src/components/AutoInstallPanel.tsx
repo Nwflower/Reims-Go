@@ -8,6 +8,8 @@ import { api } from '../wails'
 
 export interface AutoInstallDraftFields {
   enabled: boolean
+  autoInstall: boolean
+  installGuestTools: boolean
   fullName: string
   accountName: string
   password: string
@@ -18,6 +20,8 @@ export interface AutoInstallDraftFields {
 
 export const defaultAutoInstallDraft = (): AutoInstallDraftFields => ({
   enabled: false,
+  autoInstall: false,
+  installGuestTools: true,
   fullName: 'Reims User',
   accountName: 'reims',
   password: '',
@@ -30,7 +34,7 @@ const ASCII_PRINTABLE = /^[\x20-\x7E]+$/
 const ACCOUNT_NAME_RE = /^[a-z][a-z0-9_-]{0,31}$/
 
 export function validateAutoInstallDraft(d: AutoInstallDraftFields): boolean {
-  if (!d.enabled) return true
+  if (!d.enabled && !d.autoInstall) return true
   if (!d.slaAccepted) return false
   if (!d.fullName.trim() || !ASCII_PRINTABLE.test(d.fullName.trim())) return false
   if (!ACCOUNT_NAME_RE.test(d.accountName.trim().toLowerCase())) return false
@@ -40,7 +44,9 @@ export function validateAutoInstallDraft(d: AutoInstallDraftFields): boolean {
 
 interface FieldsProps {
   locale: Locale
-  provider: AutoInstallerProviderView
+  provider?: AutoInstallerProviderView
+  showPluginFields?: boolean
+  showGuestToolsOption?: boolean
   guestLang: string
   draft: AutoInstallDraftFields
   onChange: (next: AutoInstallDraftFields) => void
@@ -48,13 +54,18 @@ interface FieldsProps {
 }
 
 export const AutoInstallPreflightFields: React.FC<FieldsProps> = ({
-  locale, provider, guestLang, draft, onChange, onError,
+  locale, provider, showPluginFields = true, showGuestToolsOption = false, guestLang, draft, onChange, onError,
 }) => {
   const tr = (k: I18nKey, vars?: Record<string, string | number>) => t(locale, k, vars)
   const [ocrStatus, setOcrStatus] = useState<{ ready: boolean; backend: string } | null>(null)
   const [downloadingOCR, setDownloadingOCR] = useState(false)
+  const pluginActive = !!provider && showPluginFields
 
   useEffect(() => {
+    if (!pluginActive || !provider) {
+      setOcrStatus(null)
+      return
+    }
     let alive = true
     api.PreflightAutoInstall(provider.plugin_id, '', '', guestLang || 'zh-Hans:0')
       .then((res) => {
@@ -69,11 +80,12 @@ export const AutoInstallPreflightFields: React.FC<FieldsProps> = ({
         if (alive) console.warn('[autoinstall] preflight probe failed:', err)
       })
     return () => { alive = false }
-  }, [provider.plugin_id, guestLang])
+  }, [pluginActive, provider?.plugin_id, guestLang])
 
   const set = (patch: Partial<AutoInstallDraftFields>) => onChange({ ...draft, ...patch })
 
   const downloadOCR = async () => {
+    if (!provider) return
     setDownloadingOCR(true)
     try {
       await api.DownloadAutoInstallOCR(provider.plugin_id, '')
@@ -90,7 +102,7 @@ export const AutoInstallPreflightFields: React.FC<FieldsProps> = ({
 
   return (
     <>
-      {ocrStatus && (
+      {pluginActive && ocrStatus && (
         <SetRow
           title={ocrStatus.ready ? tr('autoInstallOCRReady', { backend: ocrStatus.backend }) : tr('autoInstallOCRMissing')}
           control={!ocrStatus.ready ? (
@@ -152,17 +164,31 @@ export const AutoInstallPreflightFields: React.FC<FieldsProps> = ({
           />
         }
       />
-      <SetRow
-        title={tr('autoInstallSaveUnlock')}
-        desc={tr('autoInstallFileVaultNote')}
-        control={
-          <Switch
-            label={tr('autoInstallSaveUnlock')}
-            checked={draft.saveUnlockCredential}
-            onChange={(saveUnlockCredential) => set({ saveUnlockCredential })}
-          />
-        }
-      />
+      {showGuestToolsOption && (
+        <SetRow
+          title={tr('provisionInstallGuestTools')}
+          control={
+            <Switch
+              label={tr('provisionInstallGuestTools')}
+              checked={draft.installGuestTools}
+              onChange={(installGuestTools) => set({ installGuestTools })}
+            />
+          }
+        />
+      )}
+      {pluginActive && (
+        <SetRow
+          title={tr('autoInstallSaveUnlock')}
+          desc={tr('autoInstallFileVaultNote')}
+          control={
+            <Switch
+              label={tr('autoInstallSaveUnlock')}
+              checked={draft.saveUnlockCredential}
+              onChange={(saveUnlockCredential) => set({ saveUnlockCredential })}
+            />
+          }
+        />
+      )}
       <SetRow
         title={tr('autoInstallSLAConfirm')}
         control={

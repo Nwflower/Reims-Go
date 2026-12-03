@@ -794,6 +794,7 @@
   "monitor.stall_warn": "[warn] Almost no CPU or disk activity for 90s; VM may be stalled during boot/reboot. Check the QEMU log tab or hold Win+V on next boot for verbose output",
   "monitor.serial.boot": "[boot] UEFI starting OpenCore bootloader",
   "monitor.serial.xnu": "[boot] OpenCore handed off to macOS kernel (XNU loading)",
+  "monitor.serial.provision_ready": "[provision] macOS finished installing and reached first boot; click Exit recovery mode to eject media and enable network and Guest Tools",
   "monitor.qemu.gpu": {
     "message": "[gpu] vGPU initialized: {device}",
     "$params": [

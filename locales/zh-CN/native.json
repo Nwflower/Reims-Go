@@ -794,6 +794,7 @@
   "monitor.stall_warn": "[警告] 连续 90 秒几乎无 CPU 与磁盘写入，虚拟机可能停在启动或重启阶段；可切到「QEMU」页签排查，或下次引导时按住 Win+V 查看内核输出",
   "monitor.serial.boot": "[引导] UEFI 正在启动 OpenCore 引导程序",
   "monitor.serial.xnu": "[引导] OpenCore 已交接 macOS 内核（XNU 正在加载系统与驱动）",
+  "monitor.serial.provision_ready": "[预配置] macOS 已完成安装并首次启动就绪，点击「退出恢复模式」移除安装介质并启用网络与 Guest Tools",
   "monitor.qemu.gpu": {
     "message": "[图形] vGPU 已初始化：{device}",
     "$params": [

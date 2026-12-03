@@ -12,6 +12,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/macos/guest"
+	"github.com/Nwflower/reims-go/internal/macos/installer"
 	"github.com/Nwflower/reims-go/internal/macos/macosdriver"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/networkmsg"
@@ -190,6 +191,7 @@ func stripLegacyManagedExtraArgs(extraArgs string) string {
 	s = reims.StripPacketBridgeArgs(s)
 	s = reims.StripGuestToolsNetworkArgs(s)
 	s = reims.StripOfflineHelperArgs(s)
+	s = reims.StripProvisionArgs(s)
 	s = qmp.StripLegacyWin10RebootArgs(s)
 	s = reims.StripIncomingDeferArgs(s)
 	return strings.TrimSpace(s)
@@ -593,6 +595,9 @@ func (a *App) deleteVMLegacyLocked(ctx context.Context, detail reims.VMDetail, k
 	}
 	w := vmstart.LineWriter(func(line string) { a.emitVMLog(name, line) })
 	a.emitVMLog(name, fmt.Sprintf("Deleting VM %s (keepFiles=%v)...", name, keepFiles))
+	if detail.Directory != "" {
+		_ = installer.SecureRemoveProvisionImage(detail.Directory)
+	}
 	if err := c.Delete(ctx, name, keepFiles, w, w); err != nil {
 		a.emitVMLog(name, "Delete error: "+err.Error())
 		return err

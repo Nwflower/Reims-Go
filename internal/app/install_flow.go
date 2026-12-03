@@ -357,7 +357,7 @@ func (a *App) finishInstallLegacy(name string) error {
 			return err
 		}
 	}
-	stripped := reims.StripOfflineHelperArgs(d.ExtraArgs)
+	stripped := reims.StripProvisionArgs(reims.StripOfflineHelperArgs(d.ExtraArgs))
 	setOpts := reims.SetOpts{Name: name}
 	needSet := false
 	upgradedNVMe := false
@@ -382,6 +382,7 @@ func (a *App) finishInstallLegacy(name string) error {
 			return err
 		}
 	}
+	_ = installer.SecureRemoveProvisionImage(d.Directory)
 
 	running := a.isVMRunning(ctx, c, name, d)
 	marker := startprep.ReadRecoveryMarker(d.Directory)

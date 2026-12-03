@@ -190,6 +190,21 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 	a.GrantProtectedPhase(provider.PluginID, vmKeyStr, phase, 0, true)
 	a.beginAgentSession(mgr, provider.PluginID, vm, provider.Title, "stage0_preflight", "manual", true)
 
+	// Stage per-VM REIMSPROV (hash-only offline provisioning disk) before cold
+	// start so offline install skips Setup Assistant & Keyboard Setup Assistant.
+	if family == "macos" && vm.Directory != "" && vm.State != "running" &&
+		strings.TrimSpace(req.FullName) != "" && strings.TrimSpace(req.AccountName) != "" {
+		if perr := a.prepareVMProvisionIfMissing(vm.Name, vm.Directory, ProvisionRequest{
+			FullName:    strings.TrimSpace(req.FullName),
+			AccountName: strings.TrimSpace(req.AccountName),
+			Password:    password,
+			Appearance:  strings.TrimSpace(req.Appearance),
+			SLAAccepted: req.SLAAccepted,
+		}); perr != nil {
+			a.emitVMLog(vm.Name, "Warning: REIMSPROV provisioning skipped (continuing with OCR fallback): "+perr.Error())
+		}
+	}
+
 	if req.StartVMIfStopped && vm.State != "running" {
 		if err := a.StartVMWithDriver(vm.DriverID, vm.Name); err != nil {
 			_ = mgr.SetSettings(provider.PluginID, vmKeyStr, map[string]any{secretSetting: ""})
@@ -219,6 +234,7 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 		"save_unlock_credential": req.SaveUnlockCredential,
 		"ocr_backend":            strings.TrimSpace(req.OCRBackend),
 		"custom_ocr_mirror":      strings.TrimSpace(req.CustomOCRMirror),
+		"has_provision_disk":     a.hasVMProvisionDir(vm.Directory),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()

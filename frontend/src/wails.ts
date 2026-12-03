@@ -16,7 +16,7 @@ import {
 } from '../wailsjs/runtime/runtime'
 import type {
   ActiveThemePayload, AgentSessionView, AppState, AutoInstallerProviderView, AutoInstallStartRequest, AutoInstallStatus, CachedInstaller, DataRootChoice, DriverSummary,
-  LogEntry, MarketBrowseResult, PluginInfo, PluginUIContributions, RemoteRuntime,
+  LogEntry, MarketBrowseResult, PluginInfo, PluginUIContributions, ProvisionRequest, RemoteRuntime,
   RuntimeKindSpec, ScanReport, Task, VMAffinityStatus, VMAffinityUpdate, VMInfo, VMNetworkSettings, VMNetworkPlan, VMKeymapStatus, VMKeymapUpdate,
 } from './types'
 
@@ -189,6 +189,9 @@ export const api = {
   GetAutoInstallDiagnosticSummary: boundGo.GetAutoInstallDiagnosticSummary as (pluginID: string, driverID: string, vmName: string) => Promise<Record<string, unknown>>,
   DownloadAutoInstallOCR: boundGo.DownloadAutoInstallOCR as (pluginID: string, customMirror: string) => Promise<Record<string, unknown>>,
   ImportAutoInstallOCRBundle: boundGo.ImportAutoInstallOCRBundle as (pluginID: string, zipPath: string, expectedSHA256: string) => Promise<Record<string, unknown>>,
+  PrepareVMProvision: boundGo.PrepareVMProvision as (name: string, req: ProvisionRequest) => Promise<void>,
+  ClearVMProvision: boundGo.ClearVMProvision as (name: string) => Promise<void>,
+  HasVMProvision: boundGo.HasVMProvision as (name: string) => Promise<boolean>,
 }
 
 export interface ConfirmPrompt {

@@ -90,7 +90,7 @@ Sidecar 可通过宿主接口请求为指定虚拟机拉起进程，宿主以「
 
 插件可通过 `host/download.start` 与 `host/download.cancel` 委托宿主执行受 `net:<origin>` 权限约束的后台下载。宿主只放行已声明来源的 HTTPS 地址（测试用回环地址除外），要求提供并校验 SHA-256，检查重定向安全，禁止 HTTPS 降级为明文 HTTP 以及指向本机或私网地址的重定向，并限制落盘目录位于插件私有数据目录或该驱动声明的虚拟机根目录内。调用方可为下载指定连接超时与卡死无进展超时；请求用户自定义镜像来源时必须提供固定 SHA-256 校验值，并经主窗口弹窗由用户确认来源后才放行。下载进度同步到桌面任务栏与 Sidecar 的 `download/progress` 通知；存在进行中的下载时，关闭主窗口会先弹出确认提示。
 
-插件可通过 `host/vm.finishInstall`、`host/vm.restart` 与 `host/vm.telemetry` 分别完成移除安装介质、带重启计数触发重启以及读取虚拟机磁盘大小、最近日志与运行时状态摘要。宿主在虚拟机阶段变化时向运行中的 Sidecar 推送 `vm/phaseChanged` 通知，插件也可经 `host/ui.confirm` 发起受宿主渲染的确认弹窗。
+插件可通过 `host/vm.finishInstall`、`host/vm.restart` 与 `host/vm.telemetry` 分别完成移除安装介质、带重启计数触发重启以及读取虚拟机磁盘大小、串口启动里程碑（含离线首启预配置就绪信号）、最近日志与运行时状态摘要。宿主在虚拟机阶段变化时向运行中的 Sidecar 推送 `vm/phaseChanged` 通知，插件也可经 `host/ui.confirm` 发起受宿主渲染的确认弹窗。
 
 客体驱动可通过 `host/elevate.request` 请求白名单内的 Windows 系统功能配置，当前仅支持启用 Hyper-V、将当前账户加入 Hyper-V Administrators 组与启用 Windows Sandbox。宿主先唤起主窗口并展示默认聚焦取消按钮的确认对话框，明确告知请求插件来源、操作内容、权限范围以及后续需要手动重启或重新登录，确认后才通过 Windows UAC 直接运行对应的系统工具。提权操作在无桌面窗口时直接拒绝，且绝不自动重启系统。
 

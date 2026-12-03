@@ -225,6 +225,9 @@ func (a *App) startVMMonitor(name string, detail driver.VMInfo, startAt time.Tim
 						if !seenEvents[key] {
 							seenEvents[key] = true
 							a.emitVMLog(name, msg)
+							if key == "serial:provision_ready" {
+								a.emitStateChangedEvent()
+							}
 						}
 					}
 				}
@@ -382,12 +385,29 @@ func (t *logTail) read(path string) []string {
 	return lines
 }
 
+func (a *App) provisionReadyVMKeys() []string {
+	a.telemetryMu.Lock()
+	defer a.telemetryMu.Unlock()
+	var out []string
+	for k, st := range a.vmTelemetry {
+		if st == nil {
+			continue
+		}
+		if _, ok := st.milestones["serial:provision_ready"]; ok {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
 func parseSerialMilestone(loc i18n.Locale, line string) (key, msg string) {
 	switch {
 	case strings.Contains(line, "BdsDxe: starting Boot"):
 		return "serial:boot", i18n.T(loc, "monitor.serial.boot")
 	case strings.Contains(line, "#[EB|LOG:HANDOFF TO XNU]"), strings.Contains(line, "End of efiboot serial output"):
 		return "serial:xnu", i18n.T(loc, "monitor.serial.xnu")
+	case strings.Contains(line, "REIMS_PROVISION_BOOT_OK"):
+		return "serial:provision_ready", i18n.T(loc, "monitor.serial.provision_ready")
 	default:
 		return "", ""
 	}

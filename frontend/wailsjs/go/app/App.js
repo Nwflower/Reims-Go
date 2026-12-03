@@ -833,3 +833,15 @@ export function DownloadAutoInstallOCR(arg1, arg2) {
 export function ImportAutoInstallOCRBundle(arg1, arg2, arg3) {
   return window['go']['app']['App']['ImportAutoInstallOCRBundle'](arg1, arg2, arg3);
 }
+
+export function PrepareVMProvision(arg1, arg2) {
+  return window['go']['app']['App']['PrepareVMProvision'](arg1, arg2);
+}
+
+export function ClearVMProvision(arg1) {
+  return window['go']['app']['App']['ClearVMProvision'](arg1);
+}
+
+export function HasVMProvision(arg1) {
+  return window['go']['app']['App']['HasVMProvision'](arg1);
+}

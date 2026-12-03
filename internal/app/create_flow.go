@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/macos/installer"
 	"github.com/Nwflower/reims-go/internal/macos/opencore"
@@ -279,4 +280,136 @@ func (a *App) prepareCreateNetwork(ctx context.Context, c networkControlClient, 
 		return err
 	}
 	return ctx.Err()
+}
+
+// ProvisionRequest carries user-supplied first-boot macOS provisioning options.
+// Password is only used in memory to derive SALTED-SHA512-PBKDF2 ShadowHashData
+// and is never written to disk, vm.toml, or logs.
+type ProvisionRequest struct {
+	FullName          string `json:"full_name"`
+	AccountName       string `json:"account_name"`
+	Password          string `json:"password"`
+	Appearance        string `json:"appearance,omitempty"`
+	SLAAccepted       bool   `json:"sla_accepted"`
+	InstallGuestTools *bool  `json:"install_guest_tools,omitempty"`
+}
+
+// PrepareVMProvision builds the per-VM read-only REIMSPROV image inside the
+// macOS VM directory so offline installation creates the local admin account
+// (hash-only), skips Setup Assistant & Keyboard Setup Assistant, and optionally
+// stages Guest Tools for first login.
+func (a *App) PrepareVMProvision(name string, req ProvisionRequest) error {
+	password := req.Password
+	req.Password = ""
+	defer func() { password = "" }()
+
+	if err := a.requireMacOSEnabled(); err != nil {
+		return err
+	}
+	c, err := a.client()
+	if err != nil {
+		return err
+	}
+	det, err := c.Show(a.baseCtx(), name)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(det.Directory) == "" {
+		return fmt.Errorf("VM %q directory is unavailable", name)
+	}
+	req.Password = password
+	return a.prepareVMProvisionForDir(det.Name, det.Directory, req)
+}
+
+// ClearVMProvision securely zero-wipes and deletes a VM's REIMSPROV image.
+func (a *App) ClearVMProvision(name string) error {
+	if err := a.requireMacOSEnabled(); err != nil {
+		return err
+	}
+	c, err := a.client()
+	if err != nil {
+		return err
+	}
+	det, err := c.Show(a.baseCtx(), name)
+	if err != nil {
+		return err
+	}
+	if err := installer.SecureRemoveProvisionImage(det.Directory); err != nil {
+		return err
+	}
+	if a.ctx != nil {
+		wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
+	}
+	return nil
+}
+
+// HasVMProvision reports whether the macOS VM currently has a staged REIMSPROV image.
+func (a *App) HasVMProvision(name string) bool {
+	if err := a.requireMacOSEnabled(); err != nil {
+		return false
+	}
+	c, err := a.client()
+	if err != nil {
+		return false
+	}
+	det, err := c.Show(a.baseCtx(), name)
+	if err != nil {
+		return false
+	}
+	return installer.HasProvisionImage(det.Directory)
+}
+
+func (a *App) hasVMProvisionDir(vmDir string) bool {
+	return installer.HasProvisionImage(vmDir)
+}
+
+func (a *App) prepareVMProvisionIfMissing(vmName, vmDir string, req ProvisionRequest) error {
+	if installer.HasProvisionImage(vmDir) {
+		return nil
+	}
+	return a.prepareVMProvisionForDir(vmName, vmDir, req)
+}
+
+func (a *App) prepareVMProvisionForDir(vmName, vmDir string, req ProvisionRequest) error {
+	password := req.Password
+	req.Password = ""
+	defer func() { password = "" }()
+
+	cfg := installer.ProvisionConfig{
+		FullName:    req.FullName,
+		AccountName: req.AccountName,
+		Password:    password,
+		Appearance:  req.Appearance,
+		SLAAccepted: req.SLAAccepted,
+	}
+	if err := installer.ValidateProvisionConfig(&cfg); err != nil {
+		return err
+	}
+
+	installTools := req.InstallGuestTools == nil || *req.InstallGuestTools
+	if installTools {
+		if srv, port, gerr := a.ensureGuestToolsBridge(); gerr == nil && port > 0 {
+			unlock := a.lockGuestToolsVM(vmName)
+			gtCfg, cfgErr := guesttools.LoadOrCreateVMConfig(vmDir, vmName, a.vmSharedDir(vmName), port)
+			if cfgErr == nil && srv != nil {
+				validated, _ := a.validatedShareConfig(gtCfg)
+				srv.RegisterVM(validated)
+			}
+			unlock()
+			if cfgErr == nil {
+				cfg.GuestTools = guesttools.ToolsProvisionFiles(gtCfg)
+			} else {
+				a.emitVMLog(vmName, "Warning: could not stage Guest Tools in REIMSPROV: "+cfgErr.Error())
+			}
+		}
+	}
+
+	if _, err := installer.BuildProvisionDiskImage(vmDir, cfg); err != nil {
+		return err
+	}
+	a.emitVMLog(vmName, "Prepared offline macOS provisioning disk (REIMSPROV) for "+vmName+".")
+	if a.ctx != nil {
+		wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
+	}
+	return nil
 }

@@ -309,5 +309,13 @@
   "autoInstallStatusRunning": "Auto-install running",
   "autoInstallStatusPaused": "Paused for user",
   "autoInstallStatusCompleted": "Desktop ready",
-  "autoInstallStatusFailed": "Auto-install stopped"
+  "autoInstallStatusFailed": "Auto-install stopped",
+  "provisionGroupTitle": "First-boot provisioning (skip Setup Assistant)",
+  "provisionToggle": "Pre-configure local account and skip Setup Assistant",
+  "provisionDesc": "Creates a local admin using a PBKDF2 hash during offline install, skips Setup Assistant and Keyboard Assistant, and stages Guest Tools (no plaintext password on disk)",
+  "provisionAutoInstallToggle": "Automate Recovery terminal, reboots, and desktop unlock with the auto-install plugin",
+  "provisionInstallGuestTools": "Pre-stage Reims Guest Tools (starts on first login once network is enabled)",
+  "provisionReadyNoticeTitle": "macOS installation finished and reached first boot",
+  "provisionReadyNoticeDesc": "Click Exit recovery mode to eject the installer, wipe the provisioning disk, and enable network and Guest Tools",
+  "failProvision": "Failed to prepare provisioning disk"
 }

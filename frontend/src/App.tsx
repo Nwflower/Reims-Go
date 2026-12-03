@@ -30,7 +30,7 @@ import { vmRefKey } from './lib/vmRef'
 import { closePluginDialog, closePluginView, emptyPluginViewState, matchViewCondition, openPluginView, pluginViewKey, prunePluginViews, type PluginViewRoute, type PluginViewState } from './lib/pluginViewRouter'
 import { publishPluginHostEvent } from './lib/pluginViewEvents'
 import { buildSafePluginAssetURL } from './lib/pluginAssets'
-import { ActiveThemePayload, AppState, AppUpdateInfo, AutoInstallerProviderView, AutoInstallStartRequest, CachedInstaller, CreateOpts, Locale, PluginUIContributions, Task, VMDetail, VMInfo, VMListItem, ViewContribution } from './types'
+import { ActiveThemePayload, AppState, AppUpdateInfo, AutoInstallerProviderView, AutoInstallStartRequest, CachedInstaller, CreateOpts, Locale, PluginUIContributions, ProvisionRequest, Task, VMDetail, VMInfo, VMListItem, ViewContribution } from './types'
 import { Button, Tip, TooltipProvider } from './ui/controls'
 import { ConfirmDialog, Modal } from './ui/dialog'
 import { Toaster, useToasts } from './ui/toast'
@@ -1115,19 +1115,38 @@ export const App: React.FC = () => {
 
   // The wizard closes as soon as the create starts; progress lives in the status bar
   // (vm-create task). On failure or cancel the toast offers returning to the wizard.
-  const submitCreate = (payload: CreateOpts, draft: WizardDraft, autoInstall?: AutoInstallStartRequest) => {
+  const submitCreate = (payload: CreateOpts, draft: WizardDraft, autoInstall?: AutoInstallStartRequest, provision?: ProvisionRequest) => {
     setShowWizard(false)
     setWizardDraft(null)
     const name = payload.name
     const hasDownload = payload.source_mode === 'offline' || payload.source_mode === 'apple'
-    api.CreateVM(payload)
-      .then(() => {
+    const startAfterProvision = !!payload.start
+    const createPayload = (provision || autoInstall) ? { ...payload, start: false } : payload
+    api.CreateVM(createPayload)
+      .then(async () => {
         toasts.push({ kind: 'ok', title: tr('toastCreated', { name }) })
         setSelected(name)
+        if (provision) {
+          try {
+            await api.PrepareVMProvision(name, provision)
+          } catch (err) {
+            fail(tr('failProvision'), err)
+          }
+        }
         if (autoInstall) {
-          return api.StartAutoInstall({ ...autoInstall, vm_name: name, start_vm_if_stopped: true })
-            .catch((err) => fail(tr('autoInstallStart'), err))
-            .then(() => refresh())
+          try {
+            await api.StartAutoInstall({ ...autoInstall, vm_name: name, start_vm_if_stopped: true })
+          } catch (err) {
+            fail(tr('autoInstallStart'), err)
+          }
+          return refresh()
+        }
+        if (provision && startAfterProvision) {
+          try {
+            await api.StartVMWithDriver('builtin.driver.reims-macos', name)
+          } catch (err) {
+            fail(tr('failGeneric'), err)
+          }
         }
         return refresh()
       })
@@ -1534,6 +1553,7 @@ export const App: React.FC = () => {
                   dropping={dropping}
                   pluginUI={pluginUI}
                   agentSession={(state.agent_sessions ?? []).find((s) => s.vm_key === vmRefKey(selectedVM) || (!s.driver_id && s.vm_name === selectedVM.name)) ?? null}
+                  provisionReady={selectedIsMacOS && (state.provision_ready_vms?.includes(vmRefKey(selectedVM)) ?? false)}
                   autoInstallers={autoInstallers}
                   onStopAgentSession={() => {
                     api.StopAgentSession(selectedVM.driver_id ?? '', selectedVM.name)

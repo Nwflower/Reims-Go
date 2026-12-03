@@ -165,6 +165,7 @@ interface Props {
   dropping?: boolean
   pluginUI?: PluginUIContributions | null
   agentSession?: AgentSessionView | null
+  provisionReady?: boolean
   autoInstallers?: AutoInstallerProviderView[]
   onStopAgentSession?: () => void
   onResumeAgentSession?: () => void
@@ -220,7 +221,7 @@ interface Spec {
 }
 
 export const VMPage: React.FC<Props> = ({
-  locale, name, driverID, displayName, onDisplayNameSaved, macosMajor, state, canSuspend, currentAgentVersion, guideActive, installGuideEnabled, detail, vmInfo, host, pending, busyAction, onAction, onPluginCommand, onSettings, onOpenAffinity, onDelete, onViewLogs, onCopy, onTypeText, onTogglePreventSleep, onDeliverFile, onToast, onError, dropping, pluginUI, fullscreenHotkey, agentSession, autoInstallers, onStopAgentSession, onResumeAgentSession,
+  locale, name, driverID, displayName, onDisplayNameSaved, macosMajor, state, canSuspend, currentAgentVersion, guideActive, installGuideEnabled, detail, vmInfo, host, pending, busyAction, onAction, onPluginCommand, onSettings, onOpenAffinity, onDelete, onViewLogs, onCopy, onTypeText, onTogglePreventSleep, onDeliverFile, onToast, onError, dropping, pluginUI, fullscreenHotkey, agentSession, provisionReady, autoInstallers, onStopAgentSession, onResumeAgentSession,
 }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const busy = busyAction !== undefined
@@ -1106,6 +1107,21 @@ export const VMPage: React.FC<Props> = ({
           </div>
         )
       })()}
+
+      {provisionReady && installing && !agentSession && (
+        <div className="notice notice-info" role="status" aria-live="polite">
+          <span className="notice-main">
+            <Check size={15} className="notice-icon" aria-hidden="true" />
+            <span className="notice-text">
+              <span className="notice-title">{tr('provisionReadyNoticeTitle')}</span>
+              <span className="notice-sub">{tr('provisionReadyNoticeDesc')}</span>
+            </span>
+          </span>
+          <Button variant="primary" busy={busyAction === 'finishInstall'} disabled={busy} onClick={() => onAction('finishInstall')}>
+            {tr('finishInstall')}
+          </Button>
+        </div>
+      )}
 
       {state === 'broken' && (
         <div className="notice notice-error" role="alert">

@@ -43,6 +43,29 @@ var guestApplyHostDNS []byte
 //go:embed Disable-Host-DNS.command
 var guestDisableHostDNS []byte
 
+// ToolsProvisionFiles returns the per-VM Guest Tools agent payload files so
+// offline macOS provisioning (REIMSPROV) can pre-stage Guest Tools for
+// automatic startup on first login once NAT is enabled.
+func ToolsProvisionFiles(cfg VMConfig) []installer.ProvisionGuestToolFile {
+	confBytes := []byte(fmt.Sprintf("REIMS_HOST_URL='http://10.0.2.2:%d'\nREIMS_HOST_PORT='%d'\nREIMS_TOKEN=%s\nREIMS_VM=%s\n",
+		cfg.Port, cfg.Port, shellSingleQuote(cfg.Token), shellSingleQuote(cfg.VMName)))
+	agentBytes := GuestAgentScript()
+	dropResolveJS := []byte(strings.ReplaceAll(guestDropResolveJS, "\r\n", "\n"))
+	files := []installer.ProvisionGuestToolFile{
+		{Name: "config", Mode: 0o100600, Data: confBytes},
+		{Name: "guest-tools.sh", Mode: 0o100755, Data: agentBytes},
+		{Name: "drop-resolve.js", Mode: 0o100755, Data: dropResolveJS},
+	}
+	if len(guestWindowReporter) > 0 {
+		files = append(files, installer.ProvisionGuestToolFile{
+			Name: "active-window-reporter.js",
+			Mode: 0o100644,
+			Data: bytes.ReplaceAll(guestWindowReporter, []byte("\r\n"), []byte("\n")),
+		})
+	}
+	return files
+}
+
 // BuildToolsDiskImage creates a read-only HFS+ disk image ("REIMSTOOLS")
 // containing the per-VM Bearer token config, the POSIX guest agent script, and
 // installation, pmset, DNS, and timezone scripts.

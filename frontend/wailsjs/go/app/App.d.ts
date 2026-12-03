@@ -309,6 +309,12 @@ export function DownloadAutoInstallOCR(arg1:string,arg2:string):Promise<Record<s
 
 export function ImportAutoInstallOCRBundle(arg1:string,arg2:string,arg3:string):Promise<Record<string,any>>;
 
+export function PrepareVMProvision(arg1:string,arg2:any):Promise<void>;
+
+export function ClearVMProvision(arg1:string):Promise<void>;
+
+export function HasVMProvision(arg1:string):Promise<boolean>;
+
 export function RestartVM(arg1:string):Promise<void>;
 
 export function RestartVMWithDriver(arg1:string,arg2:string):Promise<void>;

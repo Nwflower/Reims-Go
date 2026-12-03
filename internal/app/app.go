@@ -60,8 +60,9 @@ type AppState struct {
 	VMListError    string                     `json:"vm_list_error,omitempty"`
 	Transitions    map[string]string          `json:"transitions"`
 	PendingChanges map[string][]PendingChange `json:"pending_changes"`
-	ActiveGuides   []string                   `json:"active_guides,omitempty"`
-	AgentSessions  []AgentSessionView         `json:"agent_sessions,omitempty"`
+	ActiveGuides      []string           `json:"active_guides,omitempty"`
+	AgentSessions     []AgentSessionView `json:"agent_sessions,omitempty"`
+	ProvisionReadyVMs []string           `json:"provision_ready_vms,omitempty"`
 	// InstallGuideEnabled reports whether the VM-window install guide service is active.
 	InstallGuideEnabled bool `json:"install_guide_enabled,omitempty"`
 	// NeedsSetup is true on first launch, until a data folder is chosen (setup.go).
@@ -901,6 +902,7 @@ func (a *App) GetState() AppState {
 		PendingChanges:      pcCopy,
 		ActiveGuides:        activeGuides,
 		AgentSessions:       a.ActiveAgentSessions(),
+		ProvisionReadyVMs:   a.provisionReadyVMKeys(),
 		InstallGuideEnabled: installGuideEnabled,
 		NeedsSetup:          needsSetup,
 		DataRoot:            rootStatus,

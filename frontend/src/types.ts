@@ -122,6 +122,15 @@ export interface AutoInstallStartRequest {
   start_vm_if_stopped?: boolean
 }
 
+export interface ProvisionRequest {
+  full_name: string
+  account_name: string
+  password: string
+  appearance?: 'auto' | 'light' | 'dark'
+  sla_accepted: boolean
+  install_guest_tools?: boolean
+}
+
 export interface AutoInstallStatus {
   vm: string
   stage?: string
@@ -142,6 +151,7 @@ export type AppState = Omit<Model<app.AppState>, 'config' | 'host' | 'optimizati
   vms: VMListItem[] | null
   vm_list_error?: string
   agent_sessions?: AgentSessionView[]
+  provision_ready_vms?: string[]
 }
 
 export type AppUpdateInfo = version.UpdateInfo

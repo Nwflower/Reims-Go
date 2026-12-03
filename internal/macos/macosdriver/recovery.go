@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/Nwflower/reims-go/internal/macos/installer"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
 )
@@ -53,7 +54,7 @@ func (d *ReimsMacOSDriver) finishInstall(ctx context.Context, name string) (map[
 			return nil, err
 		}
 	}
-	stripped := reims.StripOfflineHelperArgs(det.ExtraArgs)
+	stripped := reims.StripProvisionArgs(reims.StripOfflineHelperArgs(det.ExtraArgs))
 	setOpts := reims.SetOpts{Name: name}
 	needSet, upgradedNVMe := false, false
 	if shouldEnableNetworkAfterInstall(det) {
@@ -74,6 +75,9 @@ func (d *ReimsMacOSDriver) finishInstall(ctx context.Context, name string) (map[
 			return nil, err
 		}
 	}
+	// Best-effort secure wipe now; if VM is still running and holds a Windows
+	// read lock, prepareOfflineHelper finishes the wipe on the next cold start.
+	_ = installer.SecureRemoveProvisionImage(det.Directory)
 	running := det.State == "running"
 	marker := startprep.ReadRecoveryMarker(det.Directory)
 	recoveryPending := running && marker == "on"

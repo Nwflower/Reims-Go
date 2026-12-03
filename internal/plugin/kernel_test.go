@@ -110,6 +110,9 @@ func TestRegistryDependencyReconcileAndCascade(t *testing.T) {
 	if reg.StateOf("builtin.clipboard") != StatePending {
 		t.Fatalf("clipboard state = %s, want pending", reg.StateOf("builtin.clipboard"))
 	}
+	if want := []string{"up:transport", "up:clipboard", "down:clipboard", "down:transport"}; !reflect.DeepEqual(log, want) {
+		t.Fatalf("lifecycle order = %v, want %v", log, want)
+	}
 
 	// Re-enabling provider automatically reactivates pending dependent.
 	if err := reg.SetDesired(context.Background(), "builtin.transport", true); err != nil {
@@ -117,6 +120,72 @@ func TestRegistryDependencyReconcileAndCascade(t *testing.T) {
 	}
 	if !reg.IsActive("builtin.clipboard") {
 		t.Fatalf("clipboard should auto-reactivate, got %s", reg.StateOf("builtin.clipboard"))
+	}
+}
+
+func TestRegistryDisposesTransitiveRequiredConsumersBeforePublishedProvider(t *testing.T) {
+	reg := NewRegistry(nil)
+	ctx := context.Background()
+	const (
+		shadowed = "builtin.legacy-transport"
+		provider = "builtin.transport"
+		bridge   = "builtin.bridge"
+		viewer   = "builtin.viewer"
+		optional = "builtin.optional"
+	)
+	var disposed []string
+	register := func(id, service string, requirements ...ServiceRequirement) {
+		t.Helper()
+		def := PluginDef{
+			Manifest: Manifest{ID: id, Version: "1.0.0", Requires: requirements},
+			Source:   SourceBuiltin,
+			Trust:    TrustOfficial,
+			Desired:  true,
+			Activate: func(_ context.Context, sc *Scope) error {
+				if service != "" {
+					sc.Provide(service, "1.0.0", id)
+				}
+				sc.OnDispose(func() {
+					for _, req := range requirements {
+						if _, ok := sc.Lookup(req.Service); !req.Optional && !ok {
+							t.Errorf("%s lost %s before its disposer ran", id, req.Service)
+						}
+					}
+					disposed = append(disposed, id)
+				})
+				return nil
+			},
+		}
+		if err := reg.Register(def); err != nil {
+			t.Fatal(err)
+		}
+	}
+	register(shadowed, "transport")
+	register(provider, "transport")
+	register(bridge, "bridge", ServiceRequirement{Service: "transport"})
+	register(viewer, "", ServiceRequirement{Service: "bridge"})
+	register(optional, "", ServiceRequirement{Service: "transport", Optional: true})
+	reg.Reconcile(ctx)
+
+	if svc, ok := reg.LookupService("transport"); !ok || svc != provider || !reg.IsActive(viewer) {
+		t.Fatalf("expected active consumer using published provider, service=%v consumer=%s", svc, reg.StateOf(viewer))
+	}
+	if err := reg.SetDesired(ctx, shadowed, false); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(disposed, []string{shadowed}) || !reg.IsActive(viewer) {
+		t.Fatalf("disabling shadowed provider affected consumer, disposed=%v", disposed)
+	}
+	if err := reg.SetDesired(ctx, provider, false); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{shadowed, viewer, bridge, provider}; !reflect.DeepEqual(disposed, want) {
+		t.Fatalf("disposal order = %v, want %v", disposed, want)
+	}
+	if reg.StateOf(viewer) != StatePending || reg.StateOf(bridge) != StatePending ||
+		reg.StateOf(provider) != StateOff || !reg.IsActive(optional) {
+		t.Fatalf("unexpected final states: viewer=%s bridge=%s provider=%s optional=%s",
+			reg.StateOf(viewer), reg.StateOf(bridge), reg.StateOf(provider), reg.StateOf(optional))
 	}
 }
 

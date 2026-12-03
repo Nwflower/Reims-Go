@@ -76,6 +76,11 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 		cases []string
 	}{
 		{"download", []string{"failed_png", "failed_text", "missing_hash", "reencoded_png"}},
+		{"paste_ready", []string{
+			"paste_ack_text", "paste_ack_preapplied", "paste_ack_local_change", "paste_ack_unmarked",
+			"paste_ack_png", "paste_ack_unstable_png", "paste_ack_without_request",
+			"paste_recheck_guest_owned", "paste_recheck_local_change", "paste_recheck_inject", "paste_recheck_drop",
+		}},
 		{"download_during_copy", []string{
 			"guest_changes_during_get", "cold_guest_changes_during_get", "cold_lock_during_get", "repeat_host_copy",
 		}},
@@ -231,6 +236,10 @@ post_code=200
 post_hash=C
 post_seq=9
 check_post_base=0
+offer_ack=0
+offer_recheck=0
+ack_hash=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+ack_nonce=ABCDEFGHIJKLMNOPQRSTUVWXYZ
 
 # MSYS cannot apply RLIMIT_FSIZE. The fixture still verifies the archive and HTTP flow.
 case "$(uname -s)" in
@@ -410,6 +419,11 @@ curl() {
     accept=""
     output=""
     base=""
+    request_ack=""
+    acknowledged_seq=""
+    acknowledged_hash=""
+    acknowledged_generation=""
+    acknowledged_request=""
     body=""
     archive_upload=""
     url=""
@@ -423,6 +437,11 @@ curl() {
             -H)
                 case "$2" in
                     'X-Clip-Base-Seq: '*) base="$2" ;;
+                    'X-Reims-Clipboard-Ack: '*) request_ack="${2#*: }" ;;
+                    'X-Clip-Seq: '*) acknowledged_seq="${2#*: }" ;;
+                    'X-Clip-Hash: '*) acknowledged_hash="${2#*: }" ;;
+                    'X-Reims-Clipboard-Generation: '*) acknowledged_generation="${2#*: }" ;;
+                    'X-Reims-Clipboard-Request: '*) acknowledged_request="${2#*: }" ;;
                     'Accept: '*) accept="$2" ;;
                 esac
                 shift
@@ -464,6 +483,13 @@ curl() {
             if [ "$flags" = input_preserves_new_copy ]; then
                 printf new > local_value
             fi
+            return
+            ;;
+        */v1/clipboard/applied)
+            [ ! -d "$CLIP_LOCK" ] || exit 1
+            expect "$method/$acknowledged_seq/$acknowledged_hash/$acknowledged_generation/$acknowledged_request" \
+                "POST/$get_seq/$get_hash/14/$ack_nonce"
+            printf 'ACK %s\n' "$url" >> calls
             return
             ;;
     esac
@@ -509,6 +535,13 @@ curl() {
             : > "$headers"
         else
             printf 'X-Clip-Hash: %s\r\nX-Clip-Seq: %s\r\nX-Clip-Kind: %s\r\n' "$get_hash" "$get_seq" "$get_kind" > "$headers"
+            if [ "$offer_ack/$get_code" = 1/200 ]; then
+                expect "$request_ack" 1
+                printf 'X-Reims-Clipboard-Ack: 1\r\nX-Reims-Clipboard-Generation: 14\r\nX-Reims-Clipboard-Request: %s\r\n' "$ack_nonce" >> "$headers"
+                if [ "$offer_recheck" = 1 ]; then
+                    printf 'X-Reims-Clipboard-Recheck: 1\r\n' >> "$headers"
+                fi
+            fi
         fi
         printf '%s' "$get_value" > "$output"
         if [ "$fail_during_get" = 1 ]; then
@@ -579,7 +612,10 @@ case "$1" in
             host_files_failed_write) : > test-fail-file-write ;;
             host_files_partial_write) : > test-partial-file-write ;;
         esac
-        if [ "$1" != host_files_sync_no_echo ]; then
+        if [ "$1" = host_files_sync_no_echo ]; then
+            offer_ack=1
+            get_hash="$ack_hash"
+        else
             printf '%s\n' '{"changeCount":17,"items":[{"public.utf8-plain-text":"A"}]}' > test-pasteboard.json
         fi
         sync_clipboard
@@ -589,7 +625,7 @@ case "$1" in
             [ ! -d "$CLIP_LOCK" ]
             exit 0
         fi
-        expect "$last_server_hash" B
+        expect "$last_server_hash" "$get_hash"
         expect "$synced_local_cc/$synced_local_kind" 2/files
         expect "$(read_local_clipboard readback)" files
         expect "$(awk 'END {print NR}' readback)" 2
@@ -598,12 +634,14 @@ a%23note.txt'
         expect "$last_local_hash" "files:$(cat readback)"
         get_code=304
         sync_clipboard
-        expect "$(methods)" GET,GET
-        expect_call -Fx 'GET http://stub/v1/clipboard?since=B&wait=2&accept=image,files&since_seq=8'
+        expect "$(methods)" GET,ACK,GET
+        expect_call -Fx "GET http://stub/v1/clipboard?since=$get_hash&wait=2&accept=image,files&since_seq=8"
         ;;
     host_files_tar_fallback|host_files_tar_fallback_changed)
         flags=typed_files
         get_kind=files
+        offer_ack=1
+        get_hash="$ack_hash"
         get_value='{"drop_id":"clip-0123456789abcdef","items":["fallback.txt"]}'
         printf foreign > mount_owner
         printf '0 1048576\n' > clip_file_config
@@ -612,13 +650,14 @@ a%23note.txt'
         tar -cf guest-fallback.tar fallback.txt
         if [ "$1" = host_files_tar_fallback_changed ]; then : > change_during_archive; fi
         sync_clipboard
-        expect "$(methods)" GET,DOWNLOAD
         [ ! -d "$CLIP_LOCK" ]
         if [ "$1" = host_files_tar_fallback_changed ]; then
+            expect "$(methods)" GET,DOWNLOAD
             expect "$last_server_hash/$file_retry_polls" /3
             expect "$(node -p 'require("./test-pasteboard.json").items[0]["public.utf8-plain-text"]')" 'new guest copy'
         else
-            expect "$last_server_hash" B
+            expect "$(methods)" GET,DOWNLOAD,ACK
+            expect "$last_server_hash" "$get_hash"
             expect "$(cat "$CLIP_CACHE/clip-0123456789abcdef/fallback.txt")" fallback
             expect "$(read_local_clipboard readback)" files
             grep -q '/clip_cache/clip-0123456789abcdef/fallback.txt$' readback
@@ -1032,6 +1071,53 @@ a%23note.txt'
         sync_clipboard
         expect "$(methods)" GET,GET
         expect_call -F 'since=png:B&'
+        ;;
+    paste_ack_*)
+        offer_ack=1
+        get_hash="$ack_hash"
+        get_value="$get_hash"
+        printf '10\n' > change_count
+        case "$1" in
+            paste_ack_preapplied) printf '%s' "$get_value" > local_value ;;
+            paste_ack_local_change) flags=guest_change ;;
+            paste_ack_unmarked) offer_ack=0 ;;
+            paste_ack_png) get_kind=png ;;
+            paste_ack_unstable_png) get_kind=png; flags=change_after_write ;;
+            paste_ack_without_request) ack_nonce="" ;;
+        esac
+        sync_clipboard
+        case "$1" in
+            paste_ack_text|paste_ack_preapplied)
+                expect "$(methods)/$(read_file local_value)" "GET,ACK/$get_value"
+                if [ "$1" = paste_ack_preapplied ]; then [ ! -s copies ]; fi
+                ;;
+            paste_ack_png) expect "$(methods)/$synced_local_kind" GET,ACK/png ;;
+            paste_ack_local_change) expect "$(methods)/$(read_file local_value)" GET/C ;;
+            *) expect "$(methods)" GET ;;
+        esac
+        ;;
+    paste_recheck_*)
+        offer_ack=1
+        offer_recheck=1
+        get_hash="$ack_hash"
+        get_value="$get_hash"
+        last_server_hash="$get_hash"
+        last_server_seq="$get_seq"
+        last_local_hash=guest-own
+        printf '%s' "$last_local_hash" > local_value
+        printf '10\n' > change_count
+        case "$1" in
+            paste_recheck_local_change) flags=guest_change ;;
+            paste_recheck_inject) flags=inject_during_get ;;
+            paste_recheck_drop) flags=drop_during_get ;;
+        esac
+        sync_clipboard
+        [ ! -s copies ]
+        case "$1" in
+            paste_recheck_guest_owned) expect "$(methods)/$(read_file local_value)" GET,ACK/guest-own ;;
+            paste_recheck_local_change) expect "$(methods)/$(read_file local_value)" GET/C ;;
+            *) expect "$(methods)" GET ;;
+        esac
         ;;
     guest_changes_during_get|cold_guest_changes_during_get)
         if [ "$1" = guest_changes_during_get ]; then

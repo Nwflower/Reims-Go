@@ -31,6 +31,9 @@ var guestDropResolveJS string
 //go:embed drop_agent.sh
 var guestDropAgent string
 
+//go:embed active_window_reporter.js
+var guestWindowReporter []byte
+
 //go:embed dns-proxy.pl
 var guestDNSProxy []byte
 
@@ -112,6 +115,7 @@ func BuildToolsDiskImage(outPath string, cfg VMConfig) error {
 		{"dns-proxy.pl", guestDNSProxy},
 		{"Apply-Host-DNS.command", guestApplyHostDNS},
 		{"Disable-Host-DNS.command", guestDisableHostDNS},
+		{"active-window-reporter.js", guestWindowReporter},
 	} {
 		// The Windows checkout may have CRLF line endings.
 		data := bytes.ReplaceAll(script.data, []byte("\r\n"), []byte("\n"))
@@ -164,9 +168,20 @@ CAFFEINATE_PID=""
 TEXT_INPUT_PID=""
 DROP_EVENTS_PID=""
 CLIPBOARD_PID=""
+WINDOW_REPORTER_PID=""
+window_report_generation=""
 keymap_active="false"
 keymap_applied="false"
 ` + guestKeymapCarrier + guestTimezoneAgent + guestTimezoneConfig + `
+
+stop_window_reporter() {
+    if [ -n "${WINDOW_REPORTER_PID:-}" ]; then
+        kill "$WINDOW_REPORTER_PID" 2>/dev/null || true
+        wait "$WINDOW_REPORTER_PID" 2>/dev/null || true
+    fi
+    WINDOW_REPORTER_PID=""
+    window_report_generation=""
+}
 
 cleanup() {
     if [ "$keymap_applied" = "true" ]; then
@@ -185,6 +200,7 @@ cleanup() {
     if [ -n "$CLIPBOARD_PID" ]; then
         kill "$CLIPBOARD_PID" 2>/dev/null || true
     fi
+    stop_window_reporter
     rm -f "$INJECT_LOCK" "$INJECT_LOCK.completed" "${DROP_INJECT_LOCK:-}" 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -489,9 +505,30 @@ EOF
     fi
 }
 
+sync_window_reporter() {
+    requested_generation=$(printf '%s\n' "$1" | sed -n 's/.*"window_report_generation"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p')
+    case "$requested_generation" in
+        ''|0)
+            stop_window_reporter
+            return
+            ;;
+    esac
+    if [ "$requested_generation" = "${window_report_generation:-}" ] &&
+        [ -n "${WINDOW_REPORTER_PID:-}" ] && kill -0 "$WINDOW_REPORTER_PID" 2>/dev/null; then
+        return
+    fi
+    stop_window_reporter
+    [ -f "$APP_DIR/active-window-reporter.js" ] || return 0
+    REIMS_HOST_URL="$REIMS_HOST_URL" REIMS_TOKEN="$REIMS_TOKEN" /usr/bin/osascript -l JavaScript \
+        "$APP_DIR/active-window-reporter.js" "$requested_generation" >/dev/null 2>&1 &
+    WINDOW_REPORTER_PID=$!
+    window_report_generation="$requested_generation"
+}
+
 apply_host_config() {
     [ -n "$REIMS_HOST_URL" ] && [ -n "$REIMS_TOKEN" ] || return 0
     cfg_json=$(curl -fsS -m 3 -H "Authorization: Bearer $REIMS_TOKEN" "$REIMS_HOST_URL/v1/config" 2>/dev/null || true)
+    sync_window_reporter "$cfg_json"
     [ -n "$cfg_json" ] || return 0
     if printf '%s' "$cfg_json" | grep -q '"clipboard_enabled"[[:space:]]*:[[:space:]]*false'; then
         clip_enabled="0"
@@ -832,7 +869,11 @@ clip_header() {
         case "$1:$hdr_key" in
             x-clip-hash:[Xx]-[Cc][Ll][Ii][Pp]-[Hh][Aa][Ss][Hh]|\
             x-clip-kind:[Xx]-[Cc][Ll][Ii][Pp]-[Kk][Ii][Nn][Dd]|\
-            x-clip-seq:[Xx]-[Cc][Ll][Ii][Pp]-[Ss][Ee][Qq])
+            x-clip-seq:[Xx]-[Cc][Ll][Ii][Pp]-[Ss][Ee][Qq]|\
+            x-reims-clipboard-ack:[Xx]-[Rr][Ee][Ii][Mm][Ss]-[Cc][Ll][Ii][Pp][Bb][Oo][Aa][Rr][Dd]-[Aa][Cc][Kk]|\
+            x-reims-clipboard-generation:[Xx]-[Rr][Ee][Ii][Mm][Ss]-[Cc][Ll][Ii][Pp][Bb][Oo][Aa][Rr][Dd]-[Gg][Ee][Nn][Ee][Rr][Aa][Tt][Ii][Oo][Nn]|\
+            x-reims-clipboard-request:[Xx]-[Rr][Ee][Ii][Mm][Ss]-[Cc][Ll][Ii][Pp][Bb][Oo][Aa][Rr][Dd]-[Rr][Ee][Qq][Uu][Ee][Ss][Tt]|\
+            x-reims-clipboard-recheck:[Xx]-[Rr][Ee][Ii][Mm][Ss]-[Cc][Ll][Ii][Pp][Bb][Oo][Aa][Rr][Dd]-[Rr][Ee][Cc][Hh][Ee][Cc][Kk])
                 hdr_val=${hdr_val#"${hdr_val%%[![:space:]]*}"}
                 hdr_val=${hdr_val%"${hdr_val##*[![:space:]]}"}
                 printf '%s\n' "$hdr_val"
@@ -840,6 +881,30 @@ clip_header() {
                 ;;
         esac
     done < "$hdr_out"
+}
+
+acknowledge_clipboard() {
+    [ "$(clip_header x-reims-clipboard-ack)" = 1 ] &&
+        [ "$read_ok" = 1 ] && [ -n "$read_cc" ] && ! clipboard_poll_interrupted || return 0
+    if [ "$1" != 1 ]; then
+        # macOS can re-encode PNGs, and a file offer's hash identifies the
+        # Windows manifest, so only text has the same wire and read-back hash.
+        [ "$read_kind" = "$new_kind" ] || return 0
+        [ "$new_kind" != text ] || [ "$read_hash" = "$new_hash" ] || return 0
+    fi
+    case "$new_seq" in ''|*[!0-9]*) return 0 ;; esac
+    case "$new_hash" in ''|*[!0-9a-f]*) return 0 ;; esac
+    ack_generation=$(clip_header x-reims-clipboard-generation)
+    case "$ack_generation" in ''|0*|*[!0-9]*) return 0 ;; esac
+    ack_request=$(clip_header x-reims-clipboard-request)
+    case "$ack_request" in ''|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZ234567]*) return 0 ;; esac
+    [ "${#new_seq}" -le 10 ] && [ "${#new_hash}" -eq 64 ] &&
+        [ "${#ack_generation}" -le 20 ] && [ "${#ack_request}" -eq 26 ] || return 0
+    curl -fsS -m 1 -X POST -H "Authorization: Bearer $REIMS_TOKEN" \
+        -H "X-Clip-Seq: $new_seq" -H "X-Clip-Hash: $new_hash" \
+        -H "X-Reims-Clipboard-Generation: $ack_generation" \
+        -H "X-Reims-Clipboard-Request: $ack_request" \
+        "$REIMS_HOST_URL/v1/clipboard/applied" >/dev/null 2>&1 || true
 }
 
 last_local_hash=""
@@ -1082,7 +1147,7 @@ sync_clipboard() {
         clip_url="$clip_url&since_seq=$last_server_seq"
     fi
     code=$(curl -sS -m 5 -D "$hdr_out" -o "$clip_out" -w '%{http_code}' \
-        -H "Authorization: Bearer $REIMS_TOKEN" -H "Accept: image/png" \
+        -H "Authorization: Bearer $REIMS_TOKEN" -H "Accept: image/png" -H "X-Reims-Clipboard-Ack: 1" \
         "$clip_url" 2>/dev/null) || code=000
     case "$code" in
         200)
@@ -1127,6 +1192,13 @@ sync_clipboard() {
                 last_server_seq="$new_seq"
                 if [ "$read_ok" = 0 ] && [ "$new_kind" = files ]; then defer_file_delivery; fi
                 release_clip_lock
+                return 0
+            fi
+            if [ "$(clip_header x-reims-clipboard-recheck)" = 1 ]; then
+                # A paste of an unchanged host snapshot uses the current
+                # ordinary macOS clipboard. A newer guest copy keeps ownership.
+                release_clip_lock
+                acknowledge_clipboard 1
                 return 0
             fi
             if [ "$new_hash" != "$post_get_hash" ]; then
@@ -1189,6 +1261,7 @@ sync_clipboard() {
             fi
             last_server_hash="$new_hash"
             last_server_seq="$new_seq"
+            acknowledge_clipboard 0
             ;;
         204|304)
             if [ -z "$last_local_hash" ]; then
@@ -1385,6 +1458,9 @@ cp "$SRC/guest-tools.sh" "$APP_DIR/guest-tools.sh"
 if [ -f "$SRC/drop-resolve.js" ]; then
     cp "$SRC/drop-resolve.js" "$APP_DIR/drop-resolve.js"
     chmod 755 "$APP_DIR/drop-resolve.js"
+fi
+if [ -f "$SRC/active-window-reporter.js" ]; then
+    cp "$SRC/active-window-reporter.js" "$APP_DIR/active-window-reporter.js"
 fi
 chmod 600 "$APP_DIR/config"
 chmod 755 "$APP_DIR/guest-tools.sh"

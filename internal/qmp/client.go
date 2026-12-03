@@ -26,6 +26,8 @@ func Dial(ctx context.Context, network, addr string) (*Conn, error) {
 	c := &Conn{nc: nc, scanner: bufio.NewScanner(nc)}
 	c.scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 
+	stopCancel := context.AfterFunc(ctx, func() { _ = nc.Close() })
+	defer stopCancel()
 	_ = nc.SetDeadline(time.Now().Add(5 * time.Second))
 	if !c.scanner.Scan() { // greeting
 		nc.Close()
@@ -35,6 +37,10 @@ func Dial(ctx context.Context, network, addr string) (*Conn, error) {
 		return nil, fmt.Errorf("QMP greeting: connection closed")
 	}
 	if err := c.Execute("qmp_capabilities", nil); err != nil {
+		nc.Close()
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		nc.Close()
 		return nil, err
 	}

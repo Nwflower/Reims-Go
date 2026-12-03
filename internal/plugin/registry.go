@@ -369,27 +369,41 @@ func (r *Registry) Reconcile(ctx context.Context) {
 	for {
 		var toDispose []*pluginEntry
 		r.mu.RLock()
-		dependedOn := make(map[string]bool)
-		for _, e := range r.entries {
-			if e.scope == nil {
-				continue
-			}
-			for _, req := range e.def.Manifest.Requires {
-				if svc, ok := r.services[req.Service]; ok && svc.pluginID != e.def.Manifest.ID {
-					dependedOn[svc.pluginID] = true
-				}
-			}
-		}
+		requiredBy := make(map[string][]*pluginEntry)
+		scheduled := make(map[string]bool)
 		var allDue []*pluginEntry
-		for _, e := range r.entries {
+		for id, e := range r.entries {
 			if e.scope == nil {
 				continue
 			}
 			if !e.def.Desired || !r.requirementsSatisfiedLocked(e.def.Manifest.Requires) {
 				allDue = append(allDue, e)
-				if !dependedOn[e.def.Manifest.ID] {
-					toDispose = append(toDispose, e)
+				scheduled[id] = true
+			}
+			for _, req := range e.def.Manifest.Requires {
+				if req.Optional {
+					continue
 				}
+				if svc, ok := r.services[req.Service]; ok && svc.pluginID != id {
+					requiredBy[svc.pluginID] = append(requiredBy[svc.pluginID], e)
+				}
+			}
+		}
+		// A provider scheduled to close still publishes its service. Include
+		// its required consumers before selecting leaves, even when their
+		// requirements are currently satisfied.
+		for i := 0; i < len(allDue); i++ {
+			for _, consumer := range requiredBy[allDue[i].def.Manifest.ID] {
+				id := consumer.def.Manifest.ID
+				if !scheduled[id] {
+					scheduled[id] = true
+					allDue = append(allDue, consumer)
+				}
+			}
+		}
+		for _, e := range allDue {
+			if len(requiredBy[e.def.Manifest.ID]) == 0 {
+				toDispose = append(toDispose, e)
 			}
 		}
 		// Break cycles if every due plugin is mutually depended upon.

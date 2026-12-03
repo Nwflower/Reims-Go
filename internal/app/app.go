@@ -111,6 +111,7 @@ type App struct {
 	stopPoll              context.CancelFunc
 	guestTools            *guesttools.Server
 	guestToolsConfigLocks sync.Map
+	appWindowGate         sync.Mutex
 	vmDeleteEpochs        map[string]uint64
 	resolveFolderVolume   func(string) (host.DirectoryVolume, error)
 	imeBridge             *host.IMEBridge

@@ -172,6 +172,7 @@ func (a *App) initPlugins() {
 			return a.guestToolsImagePath(vmName)
 		},
 		BuildGuestToolsImage: a.buildGuestToolsImage,
+		OpenAppWindow:        a.openAppWindow,
 		PrepareVMNetwork:     a.prepareManagedVMNetwork,
 		RestorePacketBridges: func(ctx context.Context) func() {
 			return a.startPacketBridgeRestore(ctx, func(ctx context.Context) {

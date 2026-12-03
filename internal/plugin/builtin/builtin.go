@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/Nwflower/reims-go/internal/appwindow"
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/guesttools"
@@ -57,6 +58,7 @@ type HostCallbacks struct {
 	CancelColdReboot          func(vmName string)
 	GuestToolsImg             func(vmName string) string
 	BuildGuestToolsImage      func(vmName, vmDir string) error
+	OpenAppWindow             func(context.Context, *appwindow.Sessions, *guesttools.Server, ComputerUseService, string) error
 	PrepareVMNetwork          func(context.Context, string, bool) (func(), error)
 	// 返回取消并等待本次恢复任务结束的清理函数，由插件 scope 先于通道释放执行。
 	RestorePacketBridges   func(context.Context) func()
@@ -98,6 +100,7 @@ func RegisterAll(reg *plugin.Registry, cb HostCallbacks, desiredFn func(id strin
 		defInput(ver, cb, desiredFn),
 		defNpcapBridge(ver, cb, desiredFn),
 		defComputerUse(ver, desiredFn),
+		defAppWindow(ver, cb, desiredFn),
 		defDownloaderParallel(ver, cb, desiredFn),
 	}
 	for _, d := range defs {

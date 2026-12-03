@@ -2,6 +2,7 @@ package qmp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -104,6 +105,32 @@ func sendKeys(q Executor, down bool, keys ...string) error {
 	events := make([]map[string]any, 0, len(keys))
 	for _, k := range keys {
 		events = append(events, keyEvent(k, down))
+	}
+	return q.Execute("input-send-event", map[string]any{"events": events})
+}
+
+// SendKey sends one QKeyCode transition. Callers pair a press with a release.
+func SendKey(q Executor, key string, down bool) error {
+	if q == nil {
+		return errors.New("QMP session is unavailable")
+	}
+	return sendKeys(q, down, key)
+}
+
+// ReleaseInputs clears held keys and pointer buttons in one QMP input report.
+func ReleaseInputs(q Executor, keys, buttons []string) error {
+	if q == nil {
+		return errors.New("QMP session is unavailable")
+	}
+	if len(keys)+len(buttons) == 0 {
+		return nil
+	}
+	events := make([]map[string]any, 0, len(keys)+len(buttons))
+	for _, key := range keys {
+		events = append(events, keyEvent(key, false))
+	}
+	for _, button := range buttons {
+		events = append(events, mouseButtonEvent(button, false))
 	}
 	return q.Execute("input-send-event", map[string]any{"events": events})
 }

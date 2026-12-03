@@ -11,7 +11,7 @@ import { TitleMenus } from './components/TitleMenus'
 import { UpdateCapsule, UpdatePhase } from './components/UpdateCapsule'
 import { DataRootReadOnly } from './components/DataRootReadOnly'
 import { ABOUT_ID, HOST_ID, INSTALLERS_ID, PAGE_IDS, PLUGINS_ID, SETTINGS_ID, Sidebar } from './components/Sidebar'
-import { VMAction, VMPage } from './components/VMPage'
+import { VMAction, VMBusyAction, VMPage } from './components/VMPage'
 import { buildFallbackChain, I18nKey, localeDir, parseAppError, resolveActiveLocale, setPluginLocales, t } from './i18n'
 import { defaultGuestLang, recommendedMemoryGB, recommendedResolution } from './lib/format'
 import { LogLine, appendLog } from './lib/logs'
@@ -44,7 +44,7 @@ const AboutPage = lazy(() => import('./components/AboutPage').then((m) => ({ def
 
 const errText = (e: unknown) => parseAppError(e).summary
 
-const failKey: Record<VMAction, I18nKey> = {
+const failKey: Record<VMBusyAction, I18nKey> = {
   start: 'failStart',
   suspend: 'failSuspend',
   resume: 'failResume',
@@ -52,6 +52,7 @@ const failKey: Record<VMAction, I18nKey> = {
   focus: 'failFocus',
   fullscreen: 'failFullscreen',
   screenshot: 'failScreenshot',
+  pluginCommand: 'failGeneric',
   stop: 'failStop',
   forceStop: 'failStop',
   restart: 'failRestart',
@@ -97,8 +98,8 @@ export const App: React.FC = () => {
   const [cloneSource, setCloneSource] = useState<{ name: string; driverID: string } | null>(null)
   const [onlineRecoveryTarget, setOnlineRecoveryTarget] = useState<string | null>(null)
   const [sendTextTarget, setSendTextTarget] = useState<string | null>(null)
-  const [busy, setBusy] = useState<Record<string, VMAction>>({})
-  const busyOpsRef = useRef<Map<string, Map<number, VMAction>>>(new Map())
+  const [busy, setBusy] = useState<Record<string, VMBusyAction>>({})
+  const busyOpsRef = useRef<Map<string, Map<number, VMBusyAction>>>(new Map())
   const nextBusyTokenRef = useRef(0)
   const [dropping, setDropping] = useState(false)
   const [loadError, setLoadError] = useState('')
@@ -217,17 +218,7 @@ export const App: React.FC = () => {
   }, [])
 
   useEffect(() => {
-    Promise.all([
-      api.GetPluginUIContributions().catch(() => null),
-      refresh(),
-    ]).then(([pui]) => {
-      if (pui) {
-        setPluginLocales(pui.locales)
-        setPluginUI(pui)
-      } else {
-        setPluginUI({} as PluginUIContributions)
-      }
-    })
+    void refresh()
     events.emitUIPong()
     const offPing = events.onUIPing(() => { events.emitUIPong() })
     const offState = events.onStateChanged(() => {
@@ -244,7 +235,6 @@ export const App: React.FC = () => {
       }
       setLogLines((prev) => appendLog(prev, entry))
     })
-    api.GetActiveTheme().then(setActiveThemePayload).catch((e) => console.warn('[app] GetActiveTheme failed:', e))
     // Tasks: seed from the backend, then follow events.
     api.GetTasks().then((list) => {
       setTaskMap((prev) => (list ?? []).reduce(upsertTask, prev))
@@ -556,10 +546,19 @@ export const App: React.FC = () => {
     }
   }, [taskMap])
 
-  // Apply active theme pack (zero extra CSS for builtin default theme).
+  // Refresh contributions together with the active theme after registry changes.
   useEffect(() => {
-    api.GetActiveTheme().then(setActiveThemePayload).catch((e) => console.warn('[app] GetActiveTheme failed:', e))
-    api.GetPluginUIContributions().then(setPluginUI).catch((e) => console.warn('[app] GetPluginUIContributions failed:', e))
+    let live = true
+    api.GetActiveTheme().then((theme) => {
+      if (live) setActiveThemePayload(theme)
+    }).catch((e) => console.warn('[app] GetActiveTheme failed:', e))
+    api.GetPluginUIContributions().then((contributions) => {
+      if (live) setPluginUI(contributions)
+    }).catch((e) => {
+      console.warn('[app] GetPluginUIContributions failed:', e)
+      if (live) setPluginUI((previous) => previous ?? {} as PluginUIContributions)
+    })
+    return () => { live = false }
   }, [themeRevision, state?.safe_mode])
 
   useEffect(() => {
@@ -620,25 +619,25 @@ export const App: React.FC = () => {
     if (ack.status === 'failed') fail(tr('failDrop'), ack.error || '')
   }
 
-  const activeVMBusy = (name: string): VMAction | undefined => {
+  const activeVMBusy = (name: string): VMBusyAction | undefined => {
     const ops = busyOpsRef.current.get(name)
     if (!ops || ops.size === 0) return undefined
-    let latest: VMAction | undefined
+    let latest: VMBusyAction | undefined
     for (const act of ops.values()) latest = act
     return latest
   }
 
   const syncBusyState = () => {
-    const next: Record<string, VMAction> = Object.create(null)
+    const next: Record<string, VMBusyAction> = Object.create(null)
     for (const [vmName, ops] of busyOpsRef.current) {
-      let latest: VMAction | undefined
+      let latest: VMBusyAction | undefined
       for (const act of ops.values()) latest = act
       if (latest) next[vmName] = latest
     }
     setBusy(next)
   }
 
-  const beginVMBusy = (name: string, action: VMAction): number | null => {
+  const beginVMBusy = (name: string, action: VMBusyAction): number | null => {
     const ops = busyOpsRef.current.get(name)
     if (ops && ops.size > 0) {
       if (action !== 'forceStop') return null
@@ -647,7 +646,7 @@ export const App: React.FC = () => {
       }
     }
     const token = ++nextBusyTokenRef.current
-    const vmOps = ops ?? new Map<number, VMAction>()
+    const vmOps = ops ?? new Map<number, VMBusyAction>()
     vmOps.set(token, action)
     busyOpsRef.current.set(name, vmOps)
     syncBusyState()
@@ -661,7 +660,7 @@ export const App: React.FC = () => {
     syncBusyState()
   }
 
-  const runVMAction = async (name: string, action: VMAction, fn: () => Promise<void>, okTitle?: string) => {
+  const runVMAction = async (name: string, action: VMBusyAction, fn: () => Promise<void>, okTitle?: string) => {
     const token = beginVMBusy(name, action)
     if (token === null) return
     try {
@@ -1236,6 +1235,12 @@ export const App: React.FC = () => {
                   pending={pending}
                   busyAction={Object.prototype.hasOwnProperty.call(busy, selectedVM.name) ? busy[selectedVM.name] : undefined}
                   onAction={onVMAction}
+                  onPluginCommand={(pluginID, command, title) => {
+                    const name = selectedVM.name
+                    void runVMAction(name, 'pluginCommand', async () => {
+                      await api.InvokePluginCommand(pluginID, command, { vm: name })
+                    }, title)
+                  }}
                   onSettings={() => setShowSettings(true)}
                   onOpenAffinity={() => setAffinityTarget({ name: selectedVM.name, driverID: selectedVM.driver_id ?? '' })}
                   onDelete={() => setDeleteTarget(selectedVM.name)}

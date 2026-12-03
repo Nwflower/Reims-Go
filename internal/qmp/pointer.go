@@ -52,18 +52,43 @@ func MouseMove(q Executor, x, y, width, height int) error {
 	if q == nil {
 		return errors.New("QMP session is unavailable")
 	}
+	events, err := mouseMoveEvents(x, y, width, height)
+	if err != nil {
+		return err
+	}
+	return q.Execute("input-send-event", map[string]any{"events": events})
+}
+
+// MouseButtonAt sends the position and one button transition in the same
+// input report, so a press cannot land at the pointer's previous position.
+func MouseButtonAt(q Executor, x, y, width, height int, button string, down bool) error {
+	if q == nil {
+		return errors.New("QMP session is unavailable")
+	}
+	button = normalizeMouseButton(button)
+	if !validMouseButton(button) {
+		return fmt.Errorf("unsupported mouse button %q", button)
+	}
+	events, err := mouseMoveEvents(x, y, width, height)
+	if err != nil {
+		return err
+	}
+	return q.Execute("input-send-event", map[string]any{"events": append(events, mouseButtonEvent(button, down))})
+}
+
+func mouseMoveEvents(x, y, width, height int) ([]any, error) {
 	ax, err := absoluteAxis(x, width)
 	if err != nil {
-		return fmt.Errorf("mouse x coordinate: %w", err)
+		return nil, fmt.Errorf("mouse x coordinate: %w", err)
 	}
 	ay, err := absoluteAxis(y, height)
 	if err != nil {
-		return fmt.Errorf("mouse y coordinate: %w", err)
+		return nil, fmt.Errorf("mouse y coordinate: %w", err)
 	}
-	return q.Execute("input-send-event", map[string]any{"events": []any{
+	return []any{
 		map[string]any{"type": "abs", "data": map[string]any{"axis": "x", "value": ax}},
 		map[string]any{"type": "abs", "data": map[string]any{"axis": "y", "value": ay}},
-	}})
+	}, nil
 }
 
 // MouseButton sends one supported QEMU mouse button transition.

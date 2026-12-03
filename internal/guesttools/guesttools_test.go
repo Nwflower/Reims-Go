@@ -649,9 +649,10 @@ func TestBuildToolsDiskImageAndScriptSyntax(t *testing.T) {
 		}
 	}
 	for name, script := range map[string][]byte{
-		"dns-proxy.pl":             guestDNSProxy,
-		"Apply-Host-DNS.command":   guestApplyHostDNS,
-		"Disable-Host-DNS.command": guestDisableHostDNS,
+		"dns-proxy.pl":              guestDNSProxy,
+		"Apply-Host-DNS.command":    guestApplyHostDNS,
+		"Disable-Host-DNS.command":  guestDisableHostDNS,
+		"active-window-reporter.js": guestWindowReporter,
 	} {
 		offset, size, err := installer.FindFileInHFSPlusImage(f, name)
 		if err != nil {

@@ -274,6 +274,9 @@ type registeredVM struct {
 	sleepActive          bool
 	agentVersion         int
 	lastSeen             time.Time
+	windowReportGen      uint64
+	windowReport         windowReport
+	clipboardDelivery    guestClipboardDelivery
 
 	dropShares     *dropShareStore
 	dropDAVHandler *webdav.Handler
@@ -308,6 +311,7 @@ type Server struct {
 	folderAccessMu   sync.RWMutex
 	folderGeneration uint64
 	registrationGen  uint64
+	nextWindowGen    uint64
 	dynamicRoutes    map[string]http.HandlerFunc
 	clipboardActive  bool
 	globalClipPolicy ClipboardPolicy
@@ -392,10 +396,12 @@ func (s *Server) Start(preferredPort int) (int, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/ping", s.handlePing)
 	mux.HandleFunc("/v1/config", s.handleConfig)
+	mux.HandleFunc(activeWindowPath, s.handleActiveWindow)
 	mux.HandleFunc("/v1/folders", s.handleFolders)
 	mux.HandleFunc("/v1/status", s.handleStatus)
 	mux.HandleFunc("/v1/dns-query", s.handleDNSQuery)
 	mux.HandleFunc("/v1/clipboard", s.dispatchDynamicRoute("/v1/clipboard", "clipboard"))
+	mux.HandleFunc(clipboardAppliedPath, s.handleClipboardApplied)
 	mux.HandleFunc("/v1/text-input", s.handleTextInput)
 	mux.HandleFunc("/v1/text-input/ack", s.handleTextInputAck)
 	mux.HandleFunc("/v1/drop-events", s.handleDropEvents)
@@ -502,6 +508,11 @@ func (s *Server) Close(ctx context.Context) error {
 	relays := s.management
 	s.management = nil
 	s.clearAllClipFilesLocked()
+	for _, vm := range s.vms {
+		vm.windowReportGen = 0
+		vm.windowReport = windowReport{}
+		vm.clipboardDelivery = guestClipboardDelivery{}
+	}
 	s.mu.Unlock()
 	s.cleanupClipFiles()
 	for _, relay := range relays {
@@ -575,6 +586,9 @@ func (s *Server) RegisterVM(cfg VMConfig) {
 	} else if cur.token != cfg.Token {
 		cur.dropShares.revokeClipboard()
 		s.clearVMClipFilesLocked(key)
+		cur.windowReportGen = 0
+		cur.windowReport = windowReport{}
+		cur.clipboardDelivery = guestClipboardDelivery{}
 	}
 	folders := make(map[string]ResolvedSharedFolder, len(cfg.ResolvedFolders))
 	for _, folder := range cfg.ResolvedFolders {
@@ -957,6 +971,7 @@ func (s *Server) authenticateToken(tok string) *registeredVM {
 				sleepActive:          vm.sleepActive,
 				agentVersion:         vm.agentVersion,
 				lastSeen:             vm.lastSeen,
+				windowReportGen:      vm.windowReportGen,
 			}
 			return &cp
 		}
@@ -1023,6 +1038,7 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"vm":                       vm.name,
 		"keymap_carrier_enabled":   vm.keymapCarrierEnabled,
+		"window_report_generation": vm.windowReportGen,
 		"prevent_sleep":            vm.preventSleep,
 		"webdav_drop_path":         "/dav-drop/" + vm.name + "/",
 		"host_dns_enabled":         vm.hostDNSEnabled,
@@ -1145,7 +1161,7 @@ func (s *Server) handleClipboard(w http.ResponseWriter, r *http.Request) {
 			s.serveClipboardArchive(w, r, vm)
 			return
 		}
-		s.getClipboard(w, r, vm.key)
+		s.getClipboard(w, r, vm)
 	case http.MethodPost, http.MethodPut:
 		mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 		if mediaType == "application/x-tar" {
@@ -1253,12 +1269,15 @@ func (s *Server) clipboardForGuest(vmKey string, payload ClipPayload, seq uint32
 	return ClipPayload{}, ""
 }
 
-func (s *Server) getClipboard(w http.ResponseWriter, r *http.Request, vmKey string) {
+func (s *Server) getClipboard(w http.ResponseWriter, r *http.Request, vm *registeredVM) {
+	vmKey := vm.key
 	waitSec, err := strconv.Atoi(r.URL.Query().Get("wait"))
 	if err != nil {
 		waitSec = 0
 	}
-	deadline := time.Now().Add(time.Duration(max(0, min(waitSec, MaxLongPollSec))) * time.Second)
+	wait := time.Duration(max(0, min(waitSec, MaxLongPollSec))) * time.Second
+	ackCapable := r.Header.Get(clipboardAckHeader) == "1"
+	start := time.Now()
 	wantsImage := acceptsClipFormat(r.URL.Query().Get("accept"), "image") ||
 		strings.Contains(strings.ToLower(r.Header.Get("Accept")), "image/png")
 	wantsFiles := acceptsClipFormat(r.URL.Query().Get("accept"), "files")
@@ -1268,6 +1287,10 @@ func (s *Server) getClipboard(w http.ResponseWriter, r *http.Request, vmKey stri
 
 	for {
 		ch := s.clipNotifyChan()
+		deadline := start.Add(wait)
+		if ackCapable && s.windowClipboardActive(vm) {
+			deadline = start.Add(min(wait, 250*time.Millisecond))
+		}
 		policy := s.EffectiveClipboardPolicy(vmKey)
 		if !policy.Enabled {
 			writeFeatureDisabled(w, "clipboard")
@@ -1297,7 +1320,20 @@ func (s *Server) getClipboard(w http.ResponseWriter, r *http.Request, vmKey stri
 			payload, h = s.clipboardForGuest(vmKey, payload, seq, h, wantFiles, wantImage, policy.MaxImageBytes)
 			if h != "" {
 				unchanged := since == h && (!hasSinceSeq || seq == uint32(sinceSeq))
-				if !unchanged || time.Until(deadline) <= 0 {
+				expired := !time.Now().Before(deadline)
+				if ackCapable {
+					recheck := unchanged && hasSinceSeq
+					if offer := s.offerGuestClipboard(vm, seq, h, recheck, expired); offer.ticket != "" {
+						w.Header().Set(clipboardAckHeader, "1")
+						w.Header().Set(clipboardWindowHeader, strconv.FormatUint(offer.window, 10))
+						w.Header().Set(clipboardRequestHeader, offer.ticket)
+						if recheck {
+							w.Header().Set(clipboardRecheckHeader, "1")
+						}
+						unchanged = false
+					}
+				}
+				if !unchanged || expired {
 					setClipboardSeq(w, seq)
 					w.Header().Set("X-Clip-Hash", h)
 					w.Header().Set("X-Clip-Kind", string(payload.Kind))

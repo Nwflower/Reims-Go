@@ -83,6 +83,17 @@ func (m *Manager) Screendump(ctx context.Context, vmDir, path string) (string, e
 	return format, err
 }
 
+// ScreendumpDisplay selects a specific guest display under the same console lock.
+func (m *Manager) ScreendumpDisplay(ctx context.Context, vmDir, path, device string, head int) (string, error) {
+	var format string
+	err := m.withCancelableConn(ctx, vmDir, func(conn qmpSession) error {
+		var err error
+		format, err = qmp.ScreendumpDisplay(conn, path, device, head)
+		return err
+	})
+	return format, err
+}
+
 // TypeText sends US-layout key strokes as one serialized console job.
 func (m *Manager) TypeText(ctx context.Context, vmDir, text string, progress func(done, total int)) (int, error) {
 	strokes, err := qmp.Strokes(text)
@@ -124,7 +135,7 @@ func (m *Manager) SendPasteShortcut(ctx context.Context, vmDir string) error {
 
 func (m *Manager) PointerAvailable(ctx context.Context, vmDir string) (bool, error) {
 	var available bool
-	err := m.withConn(ctx, vmDir, func(conn qmpSession) error {
+	err := m.withCancelableConn(ctx, vmDir, func(conn qmpSession) error {
 		mice, err := qmp.QueryMice(conn)
 		if err == nil {
 			available = qmp.HasCurrentAbsoluteMouse(mice)
@@ -135,14 +146,32 @@ func (m *Manager) PointerAvailable(ctx context.Context, vmDir string) (bool, err
 }
 
 func (m *Manager) MouseMove(ctx context.Context, vmDir string, x, y, width, height int) error {
-	return m.withConn(ctx, vmDir, func(conn qmpSession) error {
+	return m.withCancelableConn(ctx, vmDir, func(conn qmpSession) error {
 		return qmp.MouseMove(conn, x, y, width, height)
 	})
 }
 
 func (m *Manager) MouseButton(ctx context.Context, vmDir, button string, down bool) error {
-	return m.withConn(ctx, vmDir, func(conn qmpSession) error {
+	return m.withCancelableConn(ctx, vmDir, func(conn qmpSession) error {
 		return qmp.MouseButton(conn, button, down)
+	})
+}
+
+func (m *Manager) MouseButtonAt(ctx context.Context, vmDir string, x, y, width, height int, button string, down bool) error {
+	return m.withCancelableConn(ctx, vmDir, func(conn qmpSession) error {
+		return qmp.MouseButtonAt(conn, x, y, width, height, button, down)
+	})
+}
+
+func (m *Manager) SendKey(ctx context.Context, vmDir, key string, down bool) error {
+	return m.withCancelableConn(ctx, vmDir, func(conn qmpSession) error {
+		return qmp.SendKey(conn, key, down)
+	})
+}
+
+func (m *Manager) ReleaseInputs(ctx context.Context, vmDir string, keys, buttons []string) error {
+	return m.withCancelableConn(ctx, vmDir, func(conn qmpSession) error {
+		return qmp.ReleaseInputs(conn, keys, buttons)
 	})
 }
 
@@ -173,7 +202,7 @@ func (m *Manager) MouseClick(ctx context.Context, vmDir, button string) error {
 }
 
 func (m *Manager) MouseScroll(ctx context.Context, vmDir string, delta int, horizontal bool) error {
-	return m.withConn(ctx, vmDir, func(conn qmpSession) error {
+	return m.withCancelableConn(ctx, vmDir, func(conn qmpSession) error {
 		return qmp.MouseScroll(conn, delta, horizontal)
 	})
 }
@@ -242,6 +271,16 @@ func normalizeModifier(modifier string) (string, error) {
 }
 
 func (m *Manager) withConn(ctx context.Context, vmDir string, operation func(qmpSession) error) error {
+	return m.withConnMode(ctx, vmDir, false, operation)
+}
+
+// Single-command operations can close their connection on cancellation.
+// Multi-command jobs need it to release any held guest keys or buttons.
+func (m *Manager) withCancelableConn(ctx context.Context, vmDir string, operation func(qmpSession) error) error {
+	return m.withConnMode(ctx, vmDir, true, operation)
+}
+
+func (m *Manager) withConnMode(ctx context.Context, vmDir string, cancelIO bool, operation func(qmpSession) error) error {
 	if operation == nil {
 		return errors.New("console operation is unavailable")
 	}
@@ -274,9 +313,12 @@ func (m *Manager) withConn(ctx context.Context, vmDir string, operation func(qmp
 	if err != nil {
 		return err
 	}
-	defer func() {
-		_ = conn.Close()
-	}()
+	closeConn := sync.OnceFunc(func() { _ = conn.Close() })
+	defer closeConn()
+	if cancelIO {
+		stopCancel := context.AfterFunc(ctx, closeConn)
+		defer stopCancel()
+	}
 	return operation(conn)
 }
 

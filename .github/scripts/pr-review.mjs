@@ -191,9 +191,9 @@ export function effectiveDiffStats(numstat, patterns = DEFAULT_EXCLUDES) {
 }
 
 export function reviewProfile({ files, lines }) {
-  if (files <= 5 && lines <= 300) return { tier: "small", effort: "low", concurrency: 4, maxTokensBudget: 80_000 };
-  if (files <= 20 && lines <= 1500) return { tier: "medium", effort: "medium", concurrency: 4, maxTokensBudget: 200_000 };
-  return { tier: "large", effort: "medium", concurrency: 6, maxTokensBudget: 400_000 };
+  if (files <= 5 && lines <= 300) return { tier: "small", effort: "low", concurrency: 4, maxTokensBudget: 400_000 };
+  if (files <= 20 && lines <= 1500) return { tier: "medium", effort: "medium", concurrency: 4, maxTokensBudget: 1_200_000 };
+  return { tier: "large", effort: "medium", concurrency: 6, maxTokensBudget: 3_000_000 };
 }
 
 export function normalizeLLMBaseURL(value, protocol) {
@@ -596,8 +596,17 @@ export async function reviewWithOCR({ binary, repo, from, to, rule, background, 
   const args = ["review", "--repo", repo, "--from", from, "--to", to, "--rule", rule,
     "--background-file", background, "--format", "json", "--audience", "agent", "--effort", profile.effort,
     "--concurrency", String(profile.concurrency), "--timeout", "10", "--max-tokens-budget", String(profile.maxTokensBudget)];
-  const result = processRunner(binary, args, { cwd: home, env: { ...baseEnv, ...credentials }, timeout: 720_000 });
+  const result = processRunner(binary, args, { cwd: home, env: { ...baseEnv, ...credentials }, timeout: 1_500_000 });
   if (result.error || result.status !== 0) {
+    // OCR exits non-zero when any item hits a provider error or timeout, but still emits the completed items.
+    if (!result.error) {
+      try {
+        const partial = parseOCRJSON(result.stdout ?? "");
+        if (partial.status === "partial") return partial;
+      } catch {
+        console.warn("OCR exited without a usable partial result");
+      }
+    }
     const stderr = result.stderr ?? "";
     const hint = /background (?:file|content)|read background file/i.test(stderr) ? "; background rejected"
       : /resolve (?:OCR|LLM)|LLM endpoint|auth_token_cmd/i.test(stderr) ? "; LLM configuration rejected"
@@ -788,6 +797,8 @@ export async function run() {
     const assessment = await reviewWithOCR({
       binary: required("PR_REVIEW_OCR_BIN"), repo, from: range.from, to: range.to, rule, background, home, profile, language,
     });
+    console.log("OpenCodeReview finished: " + assessment.status + ", " + (Number(assessment.summary?.total_tokens) || 0)
+      + " of " + profile.maxTokensBudget + " budgeted tokens");
     const locations = new Map();
     for (const file of files) {
       const anchors = diffAnchors(file.patch);

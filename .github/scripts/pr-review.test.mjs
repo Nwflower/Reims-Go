@@ -110,9 +110,9 @@ test("effective diff statistics exclude generated files and locks before determi
     "-\t-\tassets/logo.png",
   ].join("\0") + "\0");
   assert.deepEqual(stats, { files: 2, lines: 15 });
-  assert.deepEqual(reviewProfile({ files: 5, lines: 300 }), { tier: "small", effort: "low", concurrency: 4, maxTokensBudget: 80_000 });
-  assert.deepEqual(reviewProfile({ files: 20, lines: 1500 }), { tier: "medium", effort: "medium", concurrency: 4, maxTokensBudget: 200_000 });
-  assert.deepEqual(reviewProfile({ files: 21, lines: 1 }), { tier: "large", effort: "medium", concurrency: 6, maxTokensBudget: 400_000 });
+  assert.deepEqual(reviewProfile({ files: 5, lines: 300 }), { tier: "small", effort: "low", concurrency: 4, maxTokensBudget: 400_000 });
+  assert.deepEqual(reviewProfile({ files: 20, lines: 1500 }), { tier: "medium", effort: "medium", concurrency: 4, maxTokensBudget: 1_200_000 });
+  assert.deepEqual(reviewProfile({ files: 21, lines: 1 }), { tier: "large", effort: "medium", concurrency: 6, maxTokensBudget: 3_000_000 });
   assert.equal(reviewProfile({ files: 1, lines: 1501 }).tier, "large");
 });
 
@@ -376,7 +376,7 @@ test("fake OCR executable receives complete arguments and an isolated credential
   assert.deepEqual(reviewCall.args, [
     "review", "--repo", options.repo, "--from", A, "--to", B, "--rule", options.rule,
     "--background-file", options.background, "--format", "json", "--audience", "agent", "--effort", "low",
-    "--concurrency", "4", "--timeout", "10", "--max-tokens-budget", "80000",
+    "--concurrency", "4", "--timeout", "10", "--max-tokens-budget", "400000",
   ]);
   for (const call of calls) {
     assert.equal(call.env.HOME, options.home);
@@ -405,6 +405,14 @@ test("fake OCR executable receives complete arguments and an isolated credential
   if (process.platform !== "win32") {
       for (const key of Object.keys(reviewCall.env)) assert.equal(allowed.has(key.toLowerCase()), true, "unexpected child env " + key);
   }
+});
+
+test("a nonzero OCR exit keeps the partial result it emitted", async (t) => {
+  const fake = await fakeOCR(t, { exitCode: 1, stdout: JSON.stringify({ status: "partial", comments: [{ path: "a.go" }], manifest: {} }) });
+  await mkdir(join(fake.directory, "home"), { recursive: true });
+  const result = await reviewWithOCR(ocrOptions(fake));
+  assert.equal(result.status, "partial");
+  assert.equal(result.comments.length, 1);
 });
 
 test("fake OCR nonzero exits and invalid JSON fail with sanitized diagnostics", async (t) => {

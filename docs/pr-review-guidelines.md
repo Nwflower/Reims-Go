@@ -69,7 +69,7 @@
 
 工作流从 `${{ github.workflow_sha }}` 检出审核脚本、规则和规范文档，不读取 PR 分支上的这些文件。PR 快照只检出到 Runner 临时目录，禁止 hooks、系统和全局 Git 配置，不执行 PR 中的脚本或构建命令。GitHub App token 通过短期 Git HTTP header 环境变量用于浅拉提交，OCR 子进程只获得隔离的 `HOME` / `XDG_*`、运行必需变量和 LLM 凭据。工作流不上传 artifact，也不使用外部持久化服务。
 
-上一轮 bot Review 的 `reims-pr-review` marker 记录已审 `head_sha` 与 `base_sha`。线性推进且基线兼容时只审上次提交到当前提交的增量区间；首次审核、上一轮部分完成、force-push、rebase、无法证明祖先关系及手动重审均回退到 merge-base 起的完整 PR 区间。相同快照自动跳过重复审核。审核范围排除生成文件和锁文件后，按有效文件数与变更行数选择 low/medium effort、4/6 路并发和 80,000/200,000/400,000 tokens 的总预算。
+上一轮 bot Review 的 `reims-pr-review` marker 记录已审 `head_sha` 与 `base_sha`。线性推进且基线兼容时只审上次提交到当前提交的增量区间；首次审核、上一轮部分完成、force-push、rebase、无法证明祖先关系及手动重审均回退到 merge-base 起的完整 PR 区间。相同快照自动跳过重复审核。审核范围排除生成文件和锁文件后，按有效文件数与变更行数选择 low/medium effort、4/6 路并发和 400,000/1,200,000/3,000,000 tokens 的总预算。预算用尽或部分任务出错时，已完成部分仍会发布，并标明覆盖不完整。Actions 日志记录每次审核的实际 token 用量。
 
 OCR 输出中的 `critical`、`high`、`medium` 且非 style/documentation 问题按严重度排序，单轮最多发布六条行内评论。每条先写触发条件和实际后果，再给出可核对的证据和简短修复方向。仅在定位或核对问题时引用代码名称，正文省略代码块。默认省略可一键应用的代码建议。无法锚定到 GitHub 当前 PR diff 的有效问题及超出数量的问题写入摘要，`low` 级发现不发布。GitHub 返回 422 时自动改为纯摘要 Review，保留全部已准备的意见。
 

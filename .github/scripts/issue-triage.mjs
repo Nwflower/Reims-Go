@@ -87,11 +87,11 @@ export function issueLanguage({ title, body }) {
   return /[㐀-鿿]/.test(prose + String(title ?? "")) ? "zh" : "en";
 }
 
-export async function askModel(system, data, { env = process.env, request = fetch } = {}) {
+export async function askModel(system, data, { env = process.env, request = fetch, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) } = {}) {
   const protocol = env.PR_REVIEW_LLM_PROTOCOL?.trim() || "anthropic";
   if (protocol !== "anthropic") throw new Error("Issue automation supports only the anthropic protocol");
   const key = required("PR_REVIEW_LLM_KEY", env);
-  const response = await request(normalizeLLMBaseURL(required("PR_REVIEW_LLM_BASE_URL", env), protocol), {
+  const send = () => request(normalizeLLMBaseURL(required("PR_REVIEW_LLM_BASE_URL", env), protocol), {
     method: "POST",
     headers: { Authorization: "Bearer " + key, "x-api-key": key, "anthropic-version": "2023-06-01", "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -101,6 +101,13 @@ export async function askModel(system, data, { env = process.env, request = fetc
     redirect: "error",
     signal: AbortSignal.timeout(120_000),
   });
+  let response = await send();
+  // The plan's rate limit is shared with PR reviews, so wait for running requests to finish.
+  for (const seconds of [20, 40, 80, 160]) {
+    if (response.status !== 429 && !(response.status >= 500)) break;
+    await wait(seconds * 1000);
+    response = await send();
+  }
   if (!response.ok) throw new Error("The model returned HTTP " + response.status);
   const reply = await response.json();
   const text = (Array.isArray(reply.content) ? reply.content : []).filter((part) => part.type === "text").map((part) => part.text).join("");

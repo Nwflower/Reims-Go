@@ -13,6 +13,12 @@ packages, `klauspost/compress`, and `ulikunitz/xz`) under permissive licenses
 (MIT, BSD, ISC, and SIL OFL 1.1); see `go.mod` and `frontend/package.json` for
 the complete dependency list.
 
+### Reims USB Passthrough Assistant
+
+The macOS USB Assistant adapts the IOUSB inventory parser from mango6i’s
+Reims USB Passthrough Assistant v1.6 under the Apache License, Version 2.0.
+[Source at commit 903dcfed](https://github.com/mango6i/reims-go-usb-passthrough/blob/903dcfedcd8f4f4c63cb96947c40e74fcf586a0e/scripts/build-guest-app-dmg/diagnose.sh)
+
 ### go-toml v2
 
 The MIT License (MIT)

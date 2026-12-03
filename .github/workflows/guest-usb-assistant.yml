@@ -1,0 +1,40 @@
+name: Guest USB Assistant
+
+on:
+  push:
+    paths:
+      - 'scripts/guest-usb-assistant/**'
+      - '.github/workflows/guest-usb-assistant.yml'
+  pull_request:
+    paths:
+      - 'scripts/guest-usb-assistant/**'
+      - '.github/workflows/guest-usb-assistant.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-15-intel
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify USB inventory fixtures
+        run: sh scripts/guest-usb-assistant/test.sh
+
+      - name: Build and verify the macOS app
+        run: |
+          folder=.debug/runs/guest-usb-assistant
+          app="$folder/Reims USB Assistant.app"
+          mkdir -p "$folder"
+          sh scripts/guest-usb-assistant/build.sh "$app"
+          sh "$app/Contents/Resources/usb-devices.sh"
+          ditto -c -k --keepParent "$app" "$folder/Reims-USB-Assistant.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Reims-USB-Assistant
+          path: .debug/runs/guest-usb-assistant/Reims-USB-Assistant.zip
+          include-hidden-files: true
+          if-no-files-found: error

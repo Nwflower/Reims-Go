@@ -1,7 +1,0 @@
-{
-  "group": "fixes",
-  "order": 0,
-  "authors": ["ssdsl0126"],
-  "zh": "修复 Npcap 桥接时宿主与虚拟机无法通过同一物理网卡的局域网地址双向访问的问题，支持有线、WLAN、IPv4 与 IPv6，需要 Npcap 1.83 或更高版本。",
-  "en": "Fix bidirectional LAN access between the host and bridged VMs through the same physical adapter, supporting Ethernet, WLAN, IPv4, and IPv6 with Npcap 1.83 or later."
-}

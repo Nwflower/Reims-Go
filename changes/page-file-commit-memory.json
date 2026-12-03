@@ -1,7 +1,0 @@
-{
-  "group": "fixes",
-  "order": 0,
-  "authors": ["Nwflower"],
-  "zh": "Windows 内存检查计入分页文件可增长的空间，避免明明能启动的虚拟机因当前提交内存上限而被拦截。",
-  "en": "Windows memory checks account for available page-file growth so the current commit limit does not block VMs that can start."
-}

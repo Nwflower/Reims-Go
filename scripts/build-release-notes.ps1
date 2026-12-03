@@ -10,6 +10,7 @@
       git commits since the latest stable tag and marks the release as temporary.
     - dev: generates rolling development release notes with version, commit SHA,
       UTC build time, and git commits since the latest stable tag.
+    - DiscoverStableRuntime: looks up the latest public Stable release in RuntimeRepo.
 #>
 [CmdletBinding()]
 param(
@@ -24,7 +25,9 @@ param(
     [string]$Commit = '',
     [string]$StableRuntimeTag = '',
     [string]$StableRuntimeTitle = '',
-    [string]$Summary = ''
+    [string]$Summary = '',
+    [string]$RuntimeRepo = 'reims-go/reims-vgpu',
+    [switch]$DiscoverStableRuntime
 )
 
 $ErrorActionPreference = 'Stop'
@@ -293,10 +296,23 @@ $downloadLines = @(
     ''
     '首次安装与使用说明见官网的 [快速开始](https://reims.dev/docs/quick-start)。'
 )
+if ($DiscoverStableRuntime -and [string]::IsNullOrWhiteSpace($StableRuntimeTag)) {
+    try {
+        $stableRuntime = Invoke-RestMethod -Uri "https://api.github.com/repos/$RuntimeRepo/releases/latest" `
+            -Headers @{ Accept = 'application/vnd.github+json' } -TimeoutSec 15
+        if ($stableRuntime.tag_name -notlike 'runtime-*' -or $stableRuntime.draft -or $stableRuntime.prerelease) {
+            throw "Latest release in $RuntimeRepo is not a stable runtime."
+        }
+        $StableRuntimeTag = $stableRuntime.tag_name
+        $StableRuntimeTitle = $stableRuntime.name
+    } catch {
+        Write-Warning "Could not query latest stable runtime release in ${RuntimeRepo}: $_"
+    }
+}
 if (-not [string]::IsNullOrWhiteSpace($StableRuntimeTag)) {
     $rtLabel = if (-not [string]::IsNullOrWhiteSpace($StableRuntimeTitle)) { $StableRuntimeTitle } else { $StableRuntimeTag }
     $downloadLines += ''
-    $downloadLines += "当前稳定版运行时为 [$rtLabel](https://github.com/$Repo/releases/tag/$StableRuntimeTag)，已经装过的不用重装。"
+    $downloadLines += "当前稳定版运行时为 [$rtLabel](https://github.com/$RuntimeRepo/releases/tag/$StableRuntimeTag)，已经装过的不用重装。"
 }
 $blocks.Add(($downloadLines -join "`n"))
 

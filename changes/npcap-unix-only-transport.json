@@ -1,7 +1,0 @@
-{
-  "group": "security",
-  "order": 0,
-  "authors": ["ssdsl0126"],
-  "zh": "禁止恢复旧版 TCP 桥接及管理通道，防止客体经 SLIRP 冒用 QEMU 连接；正常关机后重新启动即可迁移到 Unix 通道，旧挂起状态需确认放弃后再冷启动。",
-  "en": "Reject legacy TCP bridge and management channels to prevent guests from impersonating QEMU through SLIRP. A normal shutdown and restart migrates to Unix channels; suspended legacy VMs require confirmation to discard their suspended state before a cold start."
-}

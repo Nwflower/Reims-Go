@@ -1,7 +1,0 @@
-{
-  "group": "fixes",
-  "order": 0,
-  "authors": ["ssdsl0126"],
-  "zh": "修复多台桥接虚拟机同时启停时的偶发断网，以及停用 Npcap 插件后桥接通道被后台任务重新打开的问题。",
-  "en": "Fix intermittent network loss when bridged VMs start and stop concurrently, and prevent background tasks from reopening bridge channels after the Npcap plugin is disabled."
-}

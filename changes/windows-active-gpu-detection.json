@@ -1,7 +1,0 @@
-{
-  "group": "fixes",
-  "order": 0,
-  "authors": ["icaruszezen"],
-  "zh": "Windows 显卡检测仅保留当前在位且正常启动的显示适配器，避免已拔出或已禁用的显卡继续出现在可用显卡列表中。",
-  "en": "Detect only present, started display adapters on Windows so unplugged or disabled GPUs no longer appear in the available GPU list."
-}

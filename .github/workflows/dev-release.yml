@@ -100,27 +100,10 @@ jobs:
           Write-Host "Resolved DEV_VERSION=$devVersion (commit=$shortSha, baseStable=$baseStableTag)"
 
       - name: Generate dev release notes
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $devVersion = $env:DEV_VERSION
-          $runtimeTag = ''
-          $runtimeTitle = ''
-          try {
-            $rels = gh release list -R $env:GITHUB_REPOSITORY --limit 100 --json tagName,name,isPrerelease,isDraft,createdAt | ConvertFrom-Json
-            $stable = $rels |
-              Where-Object { $_.tagName -like 'runtime-*' -and -not $_.isPrerelease -and -not $_.isDraft } |
-              Sort-Object createdAt -Descending |
-              Select-Object -First 1
-            if ($stable) {
-              $runtimeTag = $stable.tagName
-              $runtimeTitle = if ($stable.name) { $stable.name } else { $stable.tagName }
-            }
-          } catch {
-            Write-Warning "Could not query latest stable runtime release: $_"
-          }
           New-Item -ItemType Directory -Force -Path .debug/runs/dev-release | Out-Null
           $notesFile = Join-Path $PWD '.debug/runs/dev-release/release-notes-dev.md'
           & ./scripts/build-release-notes.ps1 `
@@ -129,8 +112,7 @@ jobs:
             -PrevTag $env:BASE_STABLE_TAG `
             -Commit $env:DEV_COMMIT `
             -Repo $env:GITHUB_REPOSITORY `
-            -StableRuntimeTag $runtimeTag `
-            -StableRuntimeTitle $runtimeTitle `
+            -DiscoverStableRuntime `
             -OutFile $notesFile
           "RELEASE_NOTES_FILE=$notesFile" | Out-File -FilePath $env:GITHUB_ENV -Append
           Write-Host "Generated dev release notes ($((Get-Item -LiteralPath $notesFile).Length) bytes) for $devVersion"

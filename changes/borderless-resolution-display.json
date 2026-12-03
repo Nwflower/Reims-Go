@@ -1,7 +1,0 @@
-{
-  "group": "fixes",
-  "order": 0,
-  "authors": ["YinLiaoCo"],
-  "zh": "开启无边框模式时若 `reims-ctl show` 未输出分辨率，改为从 `vm.toml` 回读已配置的 `[display].resolution`，避免界面误显示默认 `1920x1080`。",
-  "en": "Read `[display].resolution` from `vm.toml` when `reims-ctl show` omits the resolution in borderless mode so the UI no longer falls back to `1920x1080`."
-}

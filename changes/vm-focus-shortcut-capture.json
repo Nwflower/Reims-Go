@@ -1,7 +1,0 @@
-{
-  "group": "new",
-  "order": 69,
-  "authors": ["reiasu2"],
-  "zh": "虚拟机修饰键设置新增「聚焦时拦截宿主机快捷键」开关，聚焦虚拟机窗口时拦截 Windows 的 Win 与 Alt 快捷键并自动置顶低级键盘钩子。 [#73](https://github.com/Nwflower/Reims-Go/pull/73)",
-  "en": "Add a per-VM \"Capture Host Shortcuts\" toggle under modifier key settings to block Windows Win/Alt shortcuts and promote the low-level keyboard hook while the VM window is focused. [#73](https://github.com/Nwflower/Reims-Go/pull/73)"
-}

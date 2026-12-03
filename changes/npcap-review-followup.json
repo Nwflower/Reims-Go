@@ -1,7 +1,0 @@
-{
-  "group": "fixes",
-  "order": 0,
-  "authors": ["ssdsl0126"],
-  "zh": "修复网络应用失败回滚后出口选中项与实际配置不一致的问题，补齐备用启动路径的桥接参数归属，并在网络操作结束后回收无使用者的虚拟机网络锁。",
-  "en": "Keep the selected network mode and uplink aligned with the actual configuration after a failed apply, track bridge argument ownership in fallback startup, and reclaim unused per-VM network locks."
-}

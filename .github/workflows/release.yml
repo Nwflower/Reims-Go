@@ -67,28 +67,11 @@ jobs:
           Write-Host "Resolved tag=$tag channel=$channel"
 
       - name: Generate release notes
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = $env:RELEASE_TAG
           $channel = $env:RELEASE_CHANNEL
-          $runtimeTag = ''
-          $runtimeTitle = ''
-          try {
-            $rels = gh release list -R $env:GITHUB_REPOSITORY --limit 100 --json tagName,name,isPrerelease,isDraft,createdAt | ConvertFrom-Json
-            $stable = $rels |
-              Where-Object { $_.tagName -like 'runtime-*' -and -not $_.isPrerelease -and -not $_.isDraft } |
-              Sort-Object createdAt -Descending |
-              Select-Object -First 1
-            if ($stable) {
-              $runtimeTag = $stable.tagName
-              $runtimeTitle = if ($stable.name) { $stable.name } else { $stable.tagName }
-            }
-          } catch {
-            Write-Warning "Could not query latest stable runtime release: $_"
-          }
           New-Item -ItemType Directory -Force -Path .debug/runs/release | Out-Null
           $notesFile = Join-Path $PWD ".debug/runs/release/release-notes-$tag.md"
           & ./scripts/build-release-notes.ps1 `
@@ -96,8 +79,7 @@ jobs:
             -Channel $channel `
             -ChangelogPath 'CHANGELOG.md' `
             -Repo $env:GITHUB_REPOSITORY `
-            -StableRuntimeTag $runtimeTag `
-            -StableRuntimeTitle $runtimeTitle `
+            -DiscoverStableRuntime `
             -OutFile $notesFile
           "RELEASE_NOTES_FILE=$notesFile" | Out-File -FilePath $env:GITHUB_ENV -Append
           Write-Host "Generated $channel release notes ($((Get-Item -LiteralPath $notesFile).Length) bytes) for $tag"

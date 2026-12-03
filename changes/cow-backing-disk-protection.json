@@ -1,7 +1,0 @@
-{
-  "group": "fixes",
-  "order": 0,
-  "authors": ["Admilkk"],
-  "zh": "保护在册 CoW 副本依赖的父磁盘，删除最后一个副本后可恢复启动和磁盘修改，历史残留文件不再阻断操作。",
-  "en": "Protect backing disks used by registered CoW clones, and allow startup and disk changes once the last dependent VM is deleted even if older overlay files remain."
-}

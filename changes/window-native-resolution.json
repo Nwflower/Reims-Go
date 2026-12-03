@@ -1,9 +1,0 @@
-{
-  "group": "fixes",
-  "order": 0,
-  "authors": [
-    "cxykhaos"
-  ],
-  "zh": "在支持固定显示模式的运行时中，创建和设置虚拟机时可在窗口模式选择目标显示器的原生分辨率，并缩放以适应窗口。",
-  "en": "Allow the target display’s native resolution in windowed mode when creating or configuring a VM with a fixed-display-mode runtime, scaling it to fit the window."
-}

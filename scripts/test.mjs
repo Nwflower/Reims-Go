@@ -61,7 +61,7 @@ async function main(args) {
 
   const root = resolveStorageRoot()
   const files = createTemporaryFiles(root)
-  const directory = files.create(`test-${profile}`, process.pid)
+  const directory = files.create('test', process.pid)
   const started = performance.now()
   console.log(`[test] ${profile}${area ? ` ${area}` : ''} in ${directory}`)
   try {

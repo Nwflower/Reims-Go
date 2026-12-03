@@ -8,6 +8,8 @@
     <string>Reims USB Assistant</string>
     <key>CFBundleExecutable</key>
     <string>ReimsUSBAssistant</string>
+    <key>CFBundleIconFile</key>
+    <string>ReimsUSBAssistant.icns</string>
     <key>CFBundleIdentifier</key>
     <string>org.reimsgo.usb-assistant</string>
     <key>CFBundleInfoDictionaryVersion</key>

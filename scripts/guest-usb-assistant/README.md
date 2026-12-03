@@ -6,7 +6,7 @@ Connect and release the physical device from the Windows host. The in-guest inve
 
 ## Build
 
-On macOS with Xcode or the Command Line Tools installed, run these commands from the repository root. The app supports macOS 13 and later on Intel and Apple silicon.
+On macOS with Xcode 15 or later, or matching Command Line Tools, run these commands from the repository root. The app supports macOS 13 and later on Intel and Apple silicon.
 
 ```sh
 mkdir -p .debug/runs/guest-usb-assistant
@@ -17,4 +17,4 @@ Copy the resulting app to **Applications** in the macOS guest. The build uses ad
 
 ## Source
 
-The USB inventory parser is adapted from [mango6i’s v1.6 assistant source, commit `903dcfed`](https://github.com/mango6i/reims-go-usb-passthrough/blob/903dcfedcd8f4f4c63cb96947c40e74fcf586a0e/scripts/build-guest-app-dmg/diagnose.sh), licensed under Apache-2.0. The probe emits device type, product ID, and virtual port, and excludes device serial numbers.
+The USB inventory parser is adapted from [mango6i’s v1.6 assistant source, commit `903dcfed`](https://github.com/mango6i/reims-go-usb-passthrough/blob/903dcfedcd8f4f4c63cb96947c40e74fcf586a0e/scripts/build-guest-app-dmg/diagnose.sh), licensed under Apache-2.0. The probe emits device type, product ID, and USB location, and excludes device serial numbers.

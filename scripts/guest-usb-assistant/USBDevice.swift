@@ -31,7 +31,7 @@ struct USBDevice: Identifiable, Sendable {
     let id: String
     let kind: Kind
     let product: String
-    let port: String?
+    let location: String?
 
     static func parse(_ text: String) throws -> [USBDevice] {
         try text.split(separator: "\n").enumerated().map { offset, line in
@@ -41,9 +41,9 @@ struct USBDevice: Identifiable, Sendable {
                 throw ProbeError.unexpectedOutput
             }
             let product = String(fields[1])
-            let port = fields[2] == "-" ? nil : String(fields[2]).uppercased()
-            return USBDevice(id: "\(product)-\(port ?? "unknown")-\(offset)",
-                             kind: kind, product: product, port: port)
+            let location = fields[2] == "-" ? nil : String(fields[2]).uppercased()
+            return USBDevice(id: "\(product)-\(location ?? "unknown")-\(offset)",
+                             kind: kind, product: product, location: location)
         }
     }
 }

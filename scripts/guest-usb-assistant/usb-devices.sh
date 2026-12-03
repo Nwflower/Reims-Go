@@ -31,7 +31,7 @@ parse_tree() {
             } else if (product == 4647) {
                 kind = "dfu"
             }
-            if (kind != "") printf "%s\t%04X\t%s\n", kind, product, port
+            if (kind != "") printf "%s\t%04X\t%s\n", kind, product, location
         }
 
         /^[[:space:]|+]*-o[[:space:]]/ {
@@ -40,9 +40,9 @@ parse_tree() {
             device = ($0 ~ /<class (IOUSBHostDevice|IOUSBDevice)[,>]/)
             vendor = product = -1
             name = tolower($0)
-            port = "-"
+            location = "-"
             if (match(name, /@[0-9a-f]+[[:space:]]/)) {
-                port = substr(name, RSTART + 1, RLENGTH - 2)
+                location = substr(name, RSTART + 1, RLENGTH - 2)
             }
             next
         }

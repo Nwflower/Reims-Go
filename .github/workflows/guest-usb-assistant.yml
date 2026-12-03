@@ -4,10 +4,12 @@ on:
   push:
     paths:
       - 'scripts/guest-usb-assistant/**'
+      - 'build/appicon.png'
       - '.github/workflows/guest-usb-assistant.yml'
   pull_request:
     paths:
       - 'scripts/guest-usb-assistant/**'
+      - 'build/appicon.png'
       - '.github/workflows/guest-usb-assistant.yml'
 
 permissions:

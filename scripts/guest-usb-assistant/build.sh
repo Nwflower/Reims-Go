@@ -42,6 +42,18 @@ chmod 755 "$bin"
 cp "$src/Info.plist" "$contents/"
 cp "$src/usb-devices.sh" "$repo/LICENSE" "$repo/NOTICE.md" "$resources/"
 cp "$src/zh-Hans.lproj/Localizable.strings" "$resources/zh-Hans.lproj/"
+
+iconset="$stage/ReimsUSBAssistant.iconset"
+mkdir "$iconset"
+for points in 16 32 128 256 512; do
+    retina=$((points * 2))
+    /usr/bin/sips -z "$points" "$points" "$repo/build/appicon.png" \
+        --out "$iconset/icon_${points}x${points}.png" >/dev/null
+    /usr/bin/sips -z "$retina" "$retina" "$repo/build/appicon.png" \
+        --out "$iconset/icon_${points}x${points}@2x.png" >/dev/null
+done
+/usr/bin/iconutil -c icns "$iconset" -o "$resources/ReimsUSBAssistant.icns"
+
 /usr/bin/plutil -lint "$contents/Info.plist" "$resources/zh-Hans.lproj/Localizable.strings"
 /usr/bin/lipo -verify_arch x86_64 arm64 "$bin"
 /usr/bin/codesign --force --sign - --timestamp=none "$app"

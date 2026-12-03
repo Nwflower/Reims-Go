@@ -144,8 +144,8 @@ private struct AssistantWindow: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            if let port = device.port {
-                Text("Port \(port)")
+            if let location = device.location {
+                Text("USB location \(location)")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }

@@ -6,10 +6,10 @@
 "Checking USB devices…" = "正在检查 USB 设备…";
 "USB status unavailable" = "无法读取 USB 状态";
 "Refresh to try again." = "刷新后重试。";
-"No Apple mobile devices connected" = "没有已连接的 Apple 移动设备";
+"No Apple mobile devices connected" = "未连接 Apple 移动设备";
 "Connect a device to this virtual machine from the Windows host." = "在 Windows 宿主机上将设备连接到此虚拟机。";
 "USB ID 05AC:%@" = "USB ID 05AC:%@";
-"Port %@" = "端口 %@";
+"USB location %@" = "USB 位置 %@";
 "Refresh" = "刷新";
 "Refresh device status" = "刷新设备状态";
 "Guest Tools" = "Guest Tools";

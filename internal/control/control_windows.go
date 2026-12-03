@@ -99,37 +99,63 @@ func (s *Server) serveConn(serverCtx context.Context, conn net.Conn) {
 		_ = conn.Close()
 	}()
 
+	connCtx, cancel := context.WithCancel(serverCtx)
+	defer cancel()
+	var handlers sync.WaitGroup
+	var writeMu sync.Mutex
+	writer := bufio.NewWriter(conn)
+	write := func(response Response) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		return writeResponse(writer, response)
+	}
+
 	scanner := bufio.NewScanner(conn)
 	scanner.Buffer(make([]byte, 64*1024), MaxFrameBytes)
-	writer := bufio.NewWriter(conn)
+	inputClosed := false
 	for scanner.Scan() {
 		var req Request
 		if err := json.Unmarshal(scanner.Bytes(), &req); err != nil {
-			if writeErr := writeResponse(writer, Response{Error: "invalid control request"}); writeErr != nil {
-				return
+			if writeErr := write(Response{Error: "invalid control request"}); writeErr != nil {
+				break
 			}
 			continue
+		}
+		if req.CloseInput {
+			if req.PluginID != "" || req.Channel != "" || len(req.Message) != 0 {
+				if err := write(Response{RequestID: req.RequestID, Error: "close-input control request must not include a plugin message"}); err != nil {
+					break
+				}
+				continue
+			}
+			inputClosed = true
+			break
 		}
 		if req.PluginID == "" || req.Channel == "" || len(req.Message) == 0 || !json.Valid(req.Message) {
-			if err := writeResponse(writer, Response{Error: "plugin, channel and valid JSON message are required"}); err != nil {
-				return
+			if err := write(Response{RequestID: req.RequestID, Error: "plugin, channel and valid JSON message are required"}); err != nil {
+				break
 			}
 			continue
 		}
-		result, err := s.handler(serverCtx, req.PluginID, req.Channel, req.Message)
-		response := Response{Message: result}
-		if err != nil {
-			response = Response{Error: err.Error()}
-		}
-		if err := writeResponse(writer, response); err != nil {
-			return
-		}
-		select {
-		case <-serverCtx.Done():
-			return
-		default:
-		}
+		handlers.Add(1)
+		go func(req Request) {
+			defer handlers.Done()
+			result, err := s.handler(connCtx, req.PluginID, req.Channel, req.Message)
+			response := Response{RequestID: req.RequestID, Message: result}
+			if err != nil {
+				response = Response{RequestID: req.RequestID, Error: err.Error()}
+			}
+			if err := write(response); err != nil {
+				cancel()
+			}
+		}(req)
 	}
+	if !inputClosed {
+		// EOF or a read failure without an explicit drain frame means the
+		// client abandoned the session. Cancel its outstanding channel calls.
+		cancel()
+	}
+	handlers.Wait()
 }
 
 func writeResponse(writer *bufio.Writer, response Response) error {

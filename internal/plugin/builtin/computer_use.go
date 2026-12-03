@@ -11,6 +11,7 @@ import (
 // ComputerUseService is the host-owned console surface exposed to in-process
 // features and permission-checked Sidecar Host API handlers.
 type ComputerUseService interface {
+	WithVM(ctx context.Context, vmDir string, operation func(context.Context) error) error
 	Screendump(ctx context.Context, vmDir, path string) (string, error)
 	TypeText(ctx context.Context, vmDir, text string, progress func(done, total int)) (int, error)
 	Forget(ctx context.Context, vmDir string) error

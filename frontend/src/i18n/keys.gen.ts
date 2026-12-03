@@ -688,6 +688,7 @@ export type I18nKey =
   | "pluginApproveTitle"
   | "pluginApproveUIScriptWarn"
   | "pluginBuiltinSection"
+  | "pluginClearSecret"
   | "pluginColorSchemes"
   | "pluginColorSchemesHint"
   | "pluginDeleteScheme"

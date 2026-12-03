@@ -67,10 +67,10 @@ type sidecarDownloader struct {
 	contrib    DownloaderContribution
 	sup        *SidecarSupervisor
 	hub        *downloaderProgressHub
-	settingsFn func() map[string]any
+	settingsFn func() (map[string]any, error)
 }
 
-func newSidecarDownloader(contrib DownloaderContribution, sup *SidecarSupervisor, hub *downloaderProgressHub, settingsFn func() map[string]any) downloader.Provider {
+func newSidecarDownloader(contrib DownloaderContribution, sup *SidecarSupervisor, hub *downloaderProgressHub, settingsFn func() (map[string]any, error)) downloader.Provider {
 	return &sidecarDownloader{contrib: contrib, sup: sup, hub: hub, settingsFn: settingsFn}
 }
 
@@ -84,7 +84,11 @@ func (s *sidecarDownloader) Download(ctx context.Context, req downloader.Request
 
 	var settings map[string]any
 	if s.settingsFn != nil {
-		settings = s.settingsFn()
+		var err error
+		settings, err = s.settingsFn()
+		if err != nil {
+			return fmt.Errorf("load downloader settings: %w", err)
+		}
 	}
 	var resp struct {
 		OK bool `json:"ok"`

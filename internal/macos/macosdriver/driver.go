@@ -142,6 +142,8 @@ func (d *ReimsMacOSDriver) Show(ctx context.Context, name string) (driver.VMInfo
 		return driver.VMInfo{}, err
 	}
 	enrichSuspendDetail(&det)
+	marker := startprep.ReadRecoveryMarker(det.Directory)
+	det.RecoveryMode = marker == "on" || marker == "want"
 	rawBytes, _ := json.Marshal(det)
 	var data map[string]any
 	_ = json.Unmarshal(rawBytes, &data)

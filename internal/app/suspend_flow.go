@@ -44,14 +44,19 @@ func (a *App) SuspendVMWithDriver(driverID, name string) error {
 
 	lastPct := -1
 	w := vmstart.LineWriter(func(line string) { a.emitVMLogForDriver(ref.DriverID, ref.Name, line) })
-	res, err := svc.Suspend(ctx, ref, func(p driver.SuspendProgress) {
-		if pct, ok := suspendProgressPercent(p); ok {
-			if pct >= lastPct+25 || p.Status == "completed" {
-				lastPct = pct
-				a.emitVMLogForDriver(ref.DriverID, ref.Name, fmt.Sprintf("Suspend progress: %s (%d%%)", p.Status, pct))
+	var res driver.SuspendResult
+	err = a.withComputerUseVM(ctx, vm.Directory, func(operationCtx context.Context) error {
+		var suspendErr error
+		res, suspendErr = svc.Suspend(operationCtx, ref, func(p driver.SuspendProgress) {
+			if pct, ok := suspendProgressPercent(p); ok {
+				if pct >= lastPct+25 || p.Status == "completed" {
+					lastPct = pct
+					a.emitVMLogForDriver(ref.DriverID, ref.Name, fmt.Sprintf("Suspend progress: %s (%d%%)", p.Status, pct))
+				}
 			}
-		}
-	}, w, w)
+		}, w, w)
+		return suspendErr
+	})
 	if err != nil {
 		a.emitVMLogForDriver(ref.DriverID, ref.Name, "Suspend error: "+err.Error())
 		return err
@@ -120,7 +125,12 @@ func (a *App) ResumeVMWithDriver(driverID, name string) error {
 
 	startAt := time.Now()
 	w := vmstart.LineWriter(func(line string) { a.emitVMLogForDriver(ref.DriverID, ref.Name, line) })
-	result, err := svc.Resume(ctx, ref, extraEnv, w, w)
+	var result driver.StartResult
+	err = a.withComputerUseVM(ctx, vm.Directory, func(operationCtx context.Context) error {
+		var resumeErr error
+		result, resumeErr = svc.Resume(operationCtx, ref, extraEnv, w, w)
+		return resumeErr
+	})
 	if err != nil {
 		if newRegistration != nil && newRegGen > 0 {
 			unlock := a.lockGuestToolsVM(ref.Name)

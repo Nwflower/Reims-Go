@@ -184,10 +184,7 @@ func (a *App) CopyVMScreenshotWithDriver(driverID, name string) error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	service, err := a.computerUseService()
-	if err != nil {
-		return err
-	}
+	service := a.computerUseInternalService()
 	format, err := service.Screendump(ctx, vm.Dir, raw)
 	if err != nil {
 		return fmt.Errorf("capture screen: %w", err)
@@ -242,10 +239,7 @@ func (a *App) captureThumbWithDriver(driverID, name, path string) (VMThumbnail, 
 
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	service, err := a.computerUseService()
-	if err != nil {
-		return VMThumbnail{}, false
-	}
+	service := a.computerUseInternalService()
 	format, err := service.Screendump(ctx, vm.Dir, raw)
 	if err != nil {
 		return VMThumbnail{}, false

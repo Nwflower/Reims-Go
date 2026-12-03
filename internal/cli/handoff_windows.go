@@ -109,9 +109,16 @@ func sendToWindow(hwnd uintptr, args []string, timeoutMS uint32) error {
 // the caller's console and Ctrl+C, with no handles of the caller's: a pipe an
 // agent reads from must close when this command exits, not when Reims-Go does.
 func spawnWindow(args []string) error {
+	return spawnWindowWithDataRoot(args, "")
+}
+
+func spawnWindowWithDataRoot(args []string, dataRoot string) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
+	}
+	if dataRoot != "" {
+		args = append(args, flagDataRoot+dataRoot)
 	}
 	cmd := exec.Command(exe, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: detachedProcess | syscall.CREATE_NEW_PROCESS_GROUP}

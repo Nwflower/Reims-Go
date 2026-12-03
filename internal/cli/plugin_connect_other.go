@@ -4,6 +4,6 @@ package cli
 
 import "errors"
 
-func pluginConnect([]string) error {
+func pluginConnect([]string, string) error {
 	return errors.New("plugin connect is available on Windows desktop builds")
 }

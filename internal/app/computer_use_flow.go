@@ -1,7 +1,8 @@
 package app
 
 import (
-	"errors"
+	"context"
+	"strings"
 
 	"github.com/Nwflower/reims-go/internal/console"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
@@ -18,11 +19,26 @@ func (a *App) computerUseService() (builtin.ComputerUseService, error) {
 	}
 	raw, ok := mgr.Registry().LookupService(builtin.ServiceComputerUse)
 	if !ok {
-		return nil, errors.New("virtual machine interaction is disabled")
+		return nil, a.computerUseHostError("computer_use_unavailable", "err.computer_use.disabled", nil)
 	}
 	service, ok := raw.(builtin.ComputerUseService)
 	if !ok || service == nil {
-		return nil, errors.New("virtual machine interaction service is unavailable")
+		return nil, a.computerUseHostError("computer_use_unavailable", "err.computer_use.unavailable", nil)
 	}
 	return service, nil
+}
+
+func (a *App) computerUseInternalService() builtin.ComputerUseService {
+	service, err := a.computerUseService()
+	if err == nil {
+		return service
+	}
+	return fallbackComputerUse
+}
+
+func (a *App) withComputerUseVM(ctx context.Context, vmDir string, operation func(context.Context) error) error {
+	if strings.TrimSpace(vmDir) == "" {
+		return operation(ctx)
+	}
+	return a.computerUseInternalService().WithVM(ctx, vmDir, operation)
 }

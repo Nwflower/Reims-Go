@@ -23,7 +23,11 @@ func isRecoveryModeActive(d reims.VMDetail) bool {
 	if d.HasInstaller {
 		return true
 	}
-	m := startprep.ReadRecoveryMarker(d.Directory)
+	return isRecoveryMarkerActive(d.Directory)
+}
+
+func isRecoveryMarkerActive(vmDir string) bool {
+	m := startprep.ReadRecoveryMarker(vmDir)
 	return m == "on" || m == "want"
 }
 
@@ -187,9 +191,14 @@ func (a *App) AttachInstaller(name, installerPath string) (string, error) {
 	base := filepath.Base(path)
 	a.emitVMLog(name, "Attaching installer image to "+name+": "+base)
 	if svc != nil {
-		_, err = svc.InvokeAction(ctx, driver.NewVMRef("", name), "insert", map[string]any{"path": path})
+		err = a.withComputerUseVM(ctx, d.Directory, func(operationCtx context.Context) error {
+			_, err := svc.InvokeAction(operationCtx, driver.NewVMRef("", name), "insert", map[string]any{"path": path})
+			return err
+		})
 	} else {
-		err = c.Insert(ctx, name, path, w, w)
+		err = a.withComputerUseVM(ctx, d.Directory, func(operationCtx context.Context) error {
+			return c.Insert(operationCtx, name, path, w, w)
+		})
 	}
 	if err != nil {
 		return "", err
@@ -279,7 +288,16 @@ func (a *App) FinishInstall(name string) error {
 	if svc == nil {
 		return a.finishInstallLegacy(name)
 	}
-	raw, err := svc.InvokeAction(context.Background(), driver.NewVMRef("", name), "finish_install", nil)
+	vm, err := a.resolveVMInfo("", name)
+	if err != nil {
+		return err
+	}
+	var raw any
+	err = a.withComputerUseVM(context.Background(), vm.Directory, func(ctx context.Context) error {
+		var invokeErr error
+		raw, invokeErr = svc.InvokeAction(ctx, vm.Ref(), "finish_install", nil)
+		return invokeErr
+	})
 	if err != nil {
 		return err
 	}
@@ -333,7 +351,9 @@ func (a *App) finishInstallLegacy(name string) error {
 
 	if d.HasInstaller {
 		a.emitVMLog(name, "Ejecting installer from "+name+"...")
-		if err := c.Eject(ctx, name, w, w); err != nil {
+		if err := a.withComputerUseVM(ctx, d.Directory, func(operationCtx context.Context) error {
+			return c.Eject(operationCtx, name, w, w)
+		}); err != nil {
 			return err
 		}
 	}

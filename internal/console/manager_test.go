@@ -3,10 +3,14 @@ package console
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Nwflower/reims-go/internal/filelock"
 )
 
 type fakeQMPSession struct {
@@ -100,4 +104,58 @@ func TestManagerSerializesSameVMOperations(t *testing.T) {
 	if got := maxActive.Load(); got != 1 {
 		t.Fatalf("expected max 1 concurrent QMP operation per VM, got %d", got)
 	}
+}
+
+func TestManagerQMPOperationHoldsLifecycleFileLock(t *testing.T) {
+	m := NewManager()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	m.dial = func(context.Context, string) (qmpSession, error) {
+		return &fakeQMPSession{onExec: func(string) {
+			close(entered)
+			<-release
+		}}, nil
+	}
+
+	dir := t.TempDir()
+	done := make(chan error, 1)
+	go func() {
+		_, err := m.Screendump(context.Background(), dir, "frame.ppm")
+		done <- err
+	}()
+	<-entered
+
+	lockFile, err := os.OpenFile(filepath.Join(dir, vmLifecycleLockFile), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		close(release)
+		t.Fatal(err)
+	}
+	locked, err := filelock.TryLock(lockFile)
+	if err != nil {
+		close(release)
+		lockFile.Close()
+		t.Fatal(err)
+	}
+	if locked {
+		filelock.Unlock(lockFile)
+		close(release)
+		lockFile.Close()
+		t.Fatal("QMP operation did not hold the VM lifecycle file lock")
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("Screendump: %v", err)
+	}
+	lockFile.Close()
+
+	lockFile, err = os.OpenFile(filepath.Join(dir, vmLifecycleLockFile), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lockFile.Close()
+	locked, err = filelock.TryLock(lockFile)
+	if err != nil || !locked {
+		t.Fatalf("QMP operation did not release the VM lifecycle lock: locked=%v err=%v", locked, err)
+	}
+	filelock.Unlock(lockFile)
 }

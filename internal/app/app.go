@@ -148,8 +148,7 @@ type App struct {
 	keymapPIDs        map[string]int
 	fallbackInputSvc  *host.InputService
 	inputShuttingDown bool
-	// computerUseOwnedVMs records temporary CoW VMs created by an MCP session.
-	// Ownership is process-scoped and disappears when the desktop process exits.
+	// computerUseOwnedVMs caches ownership markers for MCP-created temporary VMs.
 	computerUseOwnedVMs map[string]map[string]bool
 	computerUseCloneMu  sync.Mutex
 }
@@ -168,7 +167,14 @@ type Lifecycle struct {
 func New(trayIcon []byte, launch cli.WindowArgs) (*App, Lifecycle) {
 	i18n.SetDetailRedactor(host.RedactText)
 	cfg, needsSetup, err := config.Resolve()
-	if err != nil {
+	if launch.DataRoot != "" {
+		cfg, err = config.Load(filepath.Join(launch.DataRoot, "reims-go.json"))
+		if err != nil {
+			cfg = config.Default()
+		}
+		cfg.DataRoot = launch.DataRoot
+		needsSetup = false
+	} else if err != nil {
 		cfg = config.Default()
 	}
 	a := &App{

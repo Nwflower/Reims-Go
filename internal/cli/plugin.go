@@ -85,7 +85,7 @@ func cmdPlugin(cfg *config.Config, loc i18n.Locale, args []string) error {
 	ctx := context.Background()
 	switch args[0] {
 	case "connect":
-		return pluginConnect(args[1:])
+		return pluginConnect(args[1:], cfg.DataRoot)
 	case "search":
 		fs := flag.NewFlagSet("plugin search", flag.ContinueOnError)
 		kind := fs.String("kind", "", "Filter by plugin kind (theme, locale, driver, tool, template, runtime)")

@@ -18,11 +18,14 @@ const (
 	flagStartResult = "--start-result="
 	flagCloseVM     = "--close-vm="
 	flagWaitPID     = "--wait-pid="
+	flagDataRoot    = "--data-root="
 )
 
 // WindowArgs is what the desktop window was asked to do at launch, or by a
 // later `reims-go` run handing work to it.
 type WindowArgs struct {
+	// DataRoot selects the data folder for a background desktop launch.
+	DataRoot string
 	// Background keeps the window hidden; Reims-Go lives in the tray.
 	Background bool
 	// SafeMode skips all third-party plugins and reverts to the built-in theme (§9).
@@ -51,6 +54,11 @@ type WindowArgs struct {
 func ParseWindowArgs(args []string) (w WindowArgs, ok bool) {
 	for _, a := range args {
 		switch {
+		case strings.HasPrefix(a, flagDataRoot):
+			w.DataRoot = strings.TrimPrefix(a, flagDataRoot)
+			if w.DataRoot == "" {
+				return WindowArgs{}, false
+			}
 		case a == flagBackground:
 			w.Background = true
 		case a == flagSafeMode:
@@ -87,6 +95,9 @@ func ParseWindowArgs(args []string) (w WindowArgs, ok bool) {
 // Args is the inverse of ParseWindowArgs.
 func (w WindowArgs) Args() []string {
 	var out []string
+	if w.DataRoot != "" {
+		out = append(out, flagDataRoot+w.DataRoot)
+	}
 	if w.Background {
 		out = append(out, flagBackground)
 	}

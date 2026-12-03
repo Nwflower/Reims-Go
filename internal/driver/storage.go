@@ -60,6 +60,12 @@ type CloneDriver interface {
 	CloneCoW(context.Context, string, string, io.Writer, io.Writer) error
 }
 
+// CloneResultDriver returns the VM metadata produced by a clone so callers can
+// persist ownership before reporting success, even when inventories lag.
+type CloneResultDriver interface {
+	CloneCoWWithInfo(context.Context, string, string, io.Writer, io.Writer) (VMInfo, error)
+}
+
 // DiskDriver exposes online-safe orchestration around driver-owned disk images.
 type DiskDriver interface {
 	ResizeDisk(context.Context, string, string, io.Writer, io.Writer) (DiskResizeResult, error)

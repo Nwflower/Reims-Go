@@ -112,10 +112,7 @@ func (a *App) injectTextIntoVMWithLogging(name, knownDir, text string, fromRemot
 		}
 		vmDir = d.Directory
 	}
-	computerUse, err := a.computerUseService()
-	if err != nil {
-		return 0, err
-	}
+	computerUse := a.computerUseInternalService()
 
 	// Prefer Guest Tools Unicode injection for:
 	//  - any non-ASCII (Chinese, CJK punctuation, emoji), OR

@@ -2,11 +2,13 @@ package macosdriver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
@@ -18,6 +20,7 @@ import (
 )
 
 var _ driver.CloneDriver = (*ReimsMacOSDriver)(nil)
+var _ driver.CloneResultDriver = (*ReimsMacOSDriver)(nil)
 
 func readVMMacOS(dir string) string {
 	raw, err := os.ReadFile(filepath.Join(dir, ".reims-go-macos"))
@@ -35,7 +38,28 @@ func writeVMMacOS(dir, release string) error {
 	return os.WriteFile(filepath.Join(dir, ".reims-go-macos"), []byte(release+"\n"), 0o644)
 }
 
-func (d *ReimsMacOSDriver) CloneCoW(ctx context.Context, sourceName, cloneName string, stdout, stderr io.Writer) error {
+func (d *ReimsMacOSDriver) CloneCoWWithInfo(ctx context.Context, sourceName, cloneName string, stdout, stderr io.Writer) (driver.VMInfo, error) {
+	cloneName = strings.TrimSpace(cloneName)
+	if err := d.CloneCoW(ctx, sourceName, cloneName, stdout, stderr); err != nil {
+		return driver.VMInfo{}, err
+	}
+	cloned, err := d.Show(ctx, cloneName)
+	if err != nil {
+		return driver.VMInfo{}, d.cleanupFailedClone(ctx, cloneName, err, stdout, stderr)
+	}
+	return cloned, nil
+}
+
+func (d *ReimsMacOSDriver) cleanupFailedClone(ctx context.Context, cloneName string, cause error, stdout, stderr io.Writer) error {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if cleanupErr := d.Delete(cleanupCtx, cloneName, false, stdout, stderr); cleanupErr != nil {
+		return errors.Join(cause, fmt.Errorf("clean up incomplete clone %q: %w", cloneName, cleanupErr))
+	}
+	return cause
+}
+
+func (d *ReimsMacOSDriver) CloneCoW(ctx context.Context, sourceName, cloneName string, stdout, stderr io.Writer) (resultErr error) {
 	c, active, err := d.startClient()
 	if err != nil {
 		return err
@@ -80,7 +104,13 @@ func (d *ReimsMacOSDriver) CloneCoW(ctx context.Context, sourceName, cloneName s
 	if err != nil {
 		return err
 	}
-	defer releaseDisks()
+	cloneRegistered := false
+	defer func() {
+		releaseDisks()
+		if resultErr != nil && cloneRegistered {
+			resultErr = d.cleanupFailedClone(ctx, cloneName, resultErr, stdout, stderr)
+		}
+	}()
 	if err := c.CheckCoWCloneSource(ctx, sourceName, srcDisk, cloneName); err != nil {
 		return err
 	}
@@ -103,6 +133,7 @@ func (d *ReimsMacOSDriver) CloneCoW(ctx context.Context, sourceName, cloneName s
 	if err := c.RegisterCoWClone(ctx, createOpts, stdout, stderr); err != nil {
 		return err
 	}
+	cloneRegistered = true
 	if postSet, ok := reims.PostCreateSetOpts(createOpts); ok {
 		if err := c.Set(ctx, postSet, stdout, stderr); err != nil {
 			_, _ = fmt.Fprintf(stdout, "Warning: could not apply clone settings: %v\n", err)

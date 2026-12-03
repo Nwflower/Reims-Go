@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/signal"
@@ -18,7 +19,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/control"
 )
 
-func pluginConnect(args []string) error {
+func pluginConnect(args []string, dataRoot string) error {
 	if len(args) != 2 || strings.TrimSpace(args[0]) == "" || strings.TrimSpace(args[1]) == "" {
 		return errors.New("usage: reims-go plugin connect <plugin-id> <channel>")
 	}
@@ -27,7 +28,7 @@ func pluginConnect(args []string) error {
 	defer cancel()
 	conn, err := control.Dial(ctx)
 	if err != nil {
-		if startErr := spawnWindow([]string{"--background"}); startErr != nil {
+		if startErr := spawnWindowWithDataRoot([]string{"--background"}, dataRoot); startErr != nil {
 			return fmt.Errorf("connect to Reims-Go desktop: %w", err)
 		}
 		conn, err = waitForPluginControl(ctx)
@@ -35,31 +36,54 @@ func pluginConnect(args []string) error {
 			return fmt.Errorf("connect to Reims-Go desktop: %w", err)
 		}
 	}
+	return runPluginConnect(ctx, conn, os.Stdin, os.Stdout, os.Stderr, pluginID, channel)
+}
+
+func runPluginConnect(ctx context.Context, conn net.Conn, input io.Reader, output, errorOutput io.Writer, pluginID, channel string) error {
+	finished := make(chan struct{})
+	defer close(finished)
 	defer conn.Close()
 	go func() {
-		<-ctx.Done()
-		_ = conn.Close()
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-finished:
+		}
 	}()
 
 	encoder := json.NewEncoder(conn)
 	stdinDone := make(chan error, 1)
 	go func() {
-		defer conn.Close()
-		scanner := bufio.NewScanner(os.Stdin)
+		scanner := bufio.NewScanner(input)
 		scanner.Buffer(make([]byte, 64*1024), control.MaxFrameBytes)
 		for scanner.Scan() {
 			message := append(json.RawMessage(nil), scanner.Bytes()...)
 			if !json.Valid(message) {
 				stdinDone <- errors.New("MCP input line is not valid JSON")
+				_ = conn.Close()
 				return
 			}
-			if err := encoder.Encode(control.Request{PluginID: pluginID, Channel: channel, Message: message}); err != nil {
+			var rpcRequest struct {
+				ID json.RawMessage `json:"id"`
+			}
+			_ = json.Unmarshal(message, &rpcRequest)
+			if err := encoder.Encode(control.Request{PluginID: pluginID, Channel: channel, Message: message, RequestID: rpcRequest.ID}); err != nil {
 				stdinDone <- err
+				_ = conn.Close()
 				return
 			}
 		}
-		stdinDone <- scanner.Err()
-		_ = conn.Close()
+		if err := scanner.Err(); err != nil {
+			stdinDone <- err
+			_ = conn.Close()
+			return
+		}
+		if err := encoder.Encode(control.Request{CloseInput: true}); err != nil {
+			stdinDone <- err
+			_ = conn.Close()
+			return
+		}
+		stdinDone <- nil
 	}()
 
 	responseScanner := bufio.NewScanner(conn)
@@ -70,40 +94,52 @@ func pluginConnect(args []string) error {
 			return fmt.Errorf("decode host control response: %w", err)
 		}
 		if response.Error != "" {
-			return errors.New(response.Error)
-		}
-		if len(response.Message) > 0 && string(response.Message) != "null" {
-			if _, err := os.Stdout.Write(response.Message); err != nil {
+			if len(response.RequestID) == 0 {
+				if _, err := fmt.Fprintln(errorOutput, "plugin connect: "+response.Error); err != nil {
+					return err
+				}
+				continue
+			}
+			frame, err := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      response.RequestID,
+				"error": map[string]any{
+					"code":    -32000,
+					"message": response.Error,
+				},
+			})
+			if err != nil {
 				return err
 			}
-			if _, err := os.Stdout.Write([]byte{'\n'}); err != nil {
+			if _, err := output.Write(append(frame, '\n')); err != nil {
+				return err
+			}
+			continue
+		}
+		if len(response.Message) > 0 && string(response.Message) != "null" {
+			if _, err := output.Write(response.Message); err != nil {
+				return err
+			}
+			if _, err := output.Write([]byte{'\n'}); err != nil {
 				return err
 			}
 		}
 	}
 	if err := responseScanner.Err(); err != nil {
-		// Closing stdin closes the named pipe from the writer goroutine. The
-		// response reader can observe that close just before stdinDone is
-		// scheduled, so give the writer a short chance to report a clean EOF.
-		stdinTimer := time.NewTimer(250 * time.Millisecond)
-		defer stdinTimer.Stop()
-		select {
-		case stdinErr := <-stdinDone:
-			if stdinErr != nil && !errors.Is(stdinErr, context.Canceled) {
-				if ctx.Err() != nil {
-					return nil
-				}
-				return stdinErr
-			}
-			return nil
-		case <-stdinTimer.C:
-		case <-ctx.Done():
-			return nil
-		}
 		if ctx.Err() != nil {
 			return nil
 		}
 		return err
+	}
+	select {
+	case stdinErr := <-stdinDone:
+		if stdinErr != nil && ctx.Err() == nil {
+			return stdinErr
+		}
+	default:
+	}
+	if ctx.Err() != nil {
+		return nil
 	}
 	return nil
 }

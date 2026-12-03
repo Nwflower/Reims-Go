@@ -30,11 +30,11 @@ flowchart TB
 2. Apache-2.0 客户端本体与外部组件仅通过独立子进程和协议交互，插件包、私有数据、缓存与日志全部隔离在数据目录的 `plugins/` 下。
 3. 插件无权读取硬件序列号、UUID、ROM 或 MAC 地址，无权静默触发管理员提权或系统重启，也无权直接改写 `vm.toml`；插件贡献的排障数据一律经宿主脱敏后才写入排障包。
 
-内置 `builtin.computer-use` 默认启用，通过宿主控制台代理串行处理每台虚拟机的截图、鼠标、键盘和文本输入，现有缩略图与打字入口共用该服务。它不实现 MCP 协议。
+内置虚拟机交互服务默认启用，通过宿主控制台代理串行处理每台虚拟机的 QMP 操作，每次操作后关闭连接，并与虚拟机生命周期操作共用锁。桌面文本输入期间暂停后台缩略图捕获。该服务不实现 MCP 协议。
 
-L3 插件可在清单 `contributes.channels` 中声明 `jsonl` 通道。桌面端的 `plugin connect` 经 Windows 当前用户限定的命名管道转发消息，不开放 TCP 或 HTTP MCP 监听。官方 `reims.agent` 插件实现 MCP 工具、VM 状态与桌面控制，以及通过 SSH/SFTP 的客体命令和文件传输。
+L3 插件可在清单 `contributes.channels` 中声明 `jsonl` 通道。桌面端的 `plugin connect` 经 Windows 当前用户限定的命名管道转发消息，不开放 TCP 或 HTTP MCP 监听。官方 MCP 插件实现工具、虚拟机状态与桌面控制，以及通过 SSH/SFTP 的客体命令和文件传输。
 
-Sidecar 的控制台 Host API 只接受 VM 引用，不接受 QMP 套接字或 VM 目录。读取 VM 状态要求 `vm:read`，截图要求 `vm:screen`，输入要求 `qmp:write`，VM 启停要求 `vm:control`。Host API 审核插件权限并记录方法名，不把输入文本写入审计日志。开机、登录和切换显示时画面可能是纯色，此时截图照常返回该帧并标记 `blank`，插件据此继续等待，而不是当作失败。登录密码由 Windows DPAPI 保护，宿主只提供按设置键名键入的操作，不向插件返回明文。
+Sidecar 的控制台 Host API 只接受 VM 引用，不接受 QMP 套接字或 VM 目录。读取 VM 状态要求 `vm:read`，截图要求 `vm:screen`，输入要求 `qmp:write`，VM 启停要求 `vm:control`。Host API 审核插件权限并记录方法名，不把输入文本写入审计日志。开机、登录和切换显示时画面可能是纯色，此时截图照常返回该帧并标记 `blank`，插件据此继续等待，而不是当作失败。登录密码由 Windows DPAPI 保护，宿主只提供按设置键名键入的操作，不向 MCP 插件返回明文。插件自己的下载器敏感设置仅在下载请求中解密并传给该插件进程。
 
 ## 生命周期、参数账本与资源预算
 

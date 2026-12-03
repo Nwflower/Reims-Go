@@ -506,8 +506,8 @@ func (m *Manager) buildSidecarActivator(man Manifest, exePath string, blockingAl
 				if d.Priority == 0 {
 					d.Priority = 100 // external L3 downloaders override builtin (50) by default
 				}
-				m.registry.RegisterDownloader(sc, d, newSidecarDownloader(d, sup, dlHub, func() map[string]any {
-					return m.GetSettings(pid, "", false)
+				m.registry.RegisterDownloader(sc, d, newSidecarDownloader(d, sup, dlHub, func() (map[string]any, error) {
+					return m.DownloaderSettings(pid)
 				}))
 			}
 		}
@@ -949,6 +949,54 @@ func (m *Manager) GetSettings(pluginID, vmName string, maskSecrets bool) map[str
 	return out
 }
 
+// DownloaderSettings returns a plugin's app settings to its own downloader
+// sidecar, decrypting x-secret values only for that download request.
+func (m *Manager) DownloaderSettings(pluginID string) (map[string]any, error) {
+	info, ok := m.registry.Info(pluginID)
+	if !ok {
+		return nil, fmt.Errorf("plugin %q is unavailable", pluginID)
+	}
+	settings := m.GetSettings(pluginID, "", false)
+	if info.Settings == nil {
+		return settings, nil
+	}
+	for key, property := range info.Settings.Properties {
+		if !property.Secret {
+			continue
+		}
+		text, ok := settings[key].(string)
+		if !ok || !strings.HasPrefix(text, protectedSecretPrefix) {
+			continue
+		}
+		plain, err := unprotectSettingSecret(text)
+		if err != nil {
+			return nil, fmt.Errorf("decrypt downloader setting %q: %w", key, err)
+		}
+		settings[key] = plain
+	}
+	return settings, nil
+}
+
+// SavedBoolSetting reads an explicitly stored boolean without applying schema
+// defaults. Security decisions must not be authorized by plugin metadata.
+func (m *Manager) SavedBoolSetting(pluginID, vmName, key string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.state == nil {
+		return false
+	}
+	record := m.state.Plugins[pluginID]
+	if record == nil {
+		return false
+	}
+	values := record.AppSettings
+	if vmName != "" {
+		values = record.VMSettings[vmName]
+	}
+	enabled, _ := values[key].(bool)
+	return enabled
+}
+
 func (m *Manager) SetSettings(pluginID, vmName string, values map[string]any) error {
 	info, hasInfo := m.registry.Info(pluginID)
 	prepared := make(map[string]any, len(values))
@@ -961,6 +1009,10 @@ func (m *Manager) SetSettings(pluginID, vmName string, values map[string]any) er
 				text, ok := value.(string)
 				if !ok {
 					return fmt.Errorf("secret setting %q must be a string", key)
+				}
+				if text == "" {
+					prepared[key] = ""
+					continue
 				}
 				protected, err := protectSettingSecret(text)
 				if err != nil {
@@ -987,25 +1039,11 @@ func (m *Manager) SetSettings(pluginID, vmName string, values map[string]any) er
 		}
 		m.state.Plugins[pluginID] = rec
 	}
-	isSecretMask := func(k string, v any) bool {
-		if info.Settings == nil {
-			return false
-		}
-		prop, ok := info.Settings.Properties[k]
-		if !ok || !prop.Secret {
-			return false
-		}
-		s, ok := v.(string)
-		return ok && s == "••••••••"
-	}
 	if vmName == "" {
 		if rec.AppSettings == nil {
 			rec.AppSettings = map[string]any{}
 		}
 		for k, v := range prepared {
-			if isSecretMask(k, v) {
-				continue
-			}
 			rec.AppSettings[k] = v
 		}
 	} else {
@@ -1016,9 +1054,6 @@ func (m *Manager) SetSettings(pluginID, vmName string, values map[string]any) er
 			rec.VMSettings[vmName] = map[string]any{}
 		}
 		for k, v := range prepared {
-			if isSecretMask(k, v) {
-				continue
-			}
 			rec.VMSettings[vmName][k] = v
 		}
 	}

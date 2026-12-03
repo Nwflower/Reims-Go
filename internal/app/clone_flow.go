@@ -13,18 +13,24 @@ func (a *App) CloneVMCoW(sourceName, cloneName string) error {
 }
 
 func (a *App) CloneVMCoWWithDriver(driverID, sourceName, cloneName string) error {
+	_, err := a.cloneVMCoWWithDriverInfo(driverID, sourceName, cloneName)
+	return err
+}
+
+func (a *App) cloneVMCoWWithDriverInfo(driverID, sourceName, cloneName string) (driver.VMInfo, error) {
 	a.mu.Lock()
 	svc := a.lifecycleSvc
 	a.mu.Unlock()
 	if svc == nil {
-		return errors.New("driver lifecycle is not initialized")
+		return driver.VMInfo{}, errors.New("driver lifecycle is not initialized")
 	}
 	ref := driver.VMRef{DriverID: driverID, Name: sourceName}
 	w := vmstart.LineWriter(func(line string) { a.emitVMLogForDriver(driverID, cloneName, line) })
-	if err := svc.CloneCoW(a.baseCtx(), ref, cloneName, w, w); err != nil {
-		return err
+	cloned, err := svc.CloneCoWWithInfo(a.baseCtx(), ref, cloneName, w, w)
+	if err != nil {
+		return driver.VMInfo{}, err
 	}
 	a.wakePoll()
 	a.emitLifecycleStateChanged()
-	return nil
+	return cloned, nil
 }

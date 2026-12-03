@@ -1,6 +1,7 @@
 {
   "pluginSettings": "Plugin settings",
   "pluginGlobalSettings": "Plugin settings",
+  "pluginClearSecret": "Clear",
   "pluginFailLoad": "Couldn’t load plugins",
   "pluginFailToggle": "Couldn’t toggle plugin",
   "pluginFailEnable": "Couldn’t enable plugin",

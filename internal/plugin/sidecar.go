@@ -24,7 +24,7 @@ type SidecarOptions struct {
 	Registry       *Registry
 	IdleTimeout    time.Duration // 0 = no idle shutdown
 	MemLimitBytes  uintptr       // optional Windows Job Object memory cap (L2)
-	MaxRestarts    int                                         // circuit breaker threshold (default 3)
+	MaxRestarts    int           // circuit breaker threshold (default 3)
 	ExtraHandlers  map[string]RPCRequestHandler
 	LocaleProvider func() (string, []string, map[string]string) // returns (locale, fallbackChain, mergedBundle)
 }
@@ -45,15 +45,15 @@ type sidecarInstance struct {
 type SidecarSupervisor struct {
 	opts SidecarOptions
 
-	startMu        sync.Mutex
-	mu             sync.Mutex
-	cur            *sidecarInstance
-	stopped        bool
-	crashCount     int
-	lastCrash      time.Time
-	lastActivity   time.Time
-	idleCancel     context.CancelFunc
-	capabilities   map[string]any
+	startMu      sync.Mutex
+	mu           sync.Mutex
+	cur          *sidecarInstance
+	stopped      bool
+	crashCount   int
+	lastCrash    time.Time
+	lastActivity time.Time
+	idleCancel   context.CancelFunc
+	capabilities map[string]any
 }
 
 func NewSidecarSupervisor(opts SidecarOptions) *SidecarSupervisor {
@@ -209,7 +209,9 @@ func (s *SidecarSupervisor) spawnInstance(ctx context.Context) (*sidecarInstance
 
 	// Collect stderr into rotated plugin audit log using bufio.Reader so lines
 	// >64 KiB are truncated and drained instead of wedging the pipe.
+	stderrDone := make(chan struct{})
 	go func() {
+		defer close(stderrDone)
 		const maxLineBytes = 8 * 1024
 		br := bufio.NewReaderSize(stderr, 16*1024)
 		var buf []byte
@@ -246,8 +248,10 @@ func (s *SidecarSupervisor) spawnInstance(ctx context.Context) (*sidecarInstance
 		}
 	}()
 
-	// Reap via process handle (cmd.Wait), NOT pipe EOF (§8).
+	// StdoutPipe and StderrPipe must be drained before Wait closes their handles.
 	go func() {
+		<-rpcConn.doneCh
+		<-stderrDone
 		err := cmd.Wait()
 		rpcConn.Close()
 		job.Close()

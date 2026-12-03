@@ -11,7 +11,7 @@ import (
 
 // Lifecycle hook event names (§4.3).
 const (
-	EventHostPreflight = "host.preflight"
+	EventHostPreflight  = "host.preflight"
 	EventVMBeforeCreate = "vm.beforeCreate"
 	EventVMAfterCreate  = "vm.afterCreate"
 	EventVMBeforeStart  = "vm.beforeStart"
@@ -341,8 +341,23 @@ func (b *HookBus) DispatchBeforeStart(ctx context.Context, payload BeforeStartPa
 	return intents, nil
 }
 
+// DispatchBeforeStop waits for built-in cleanup hooks before a VM stops. External
+// observation hooks remain asynchronous so they cannot delay VM shutdown.
+func (b *HookBus) DispatchBeforeStop(ctx context.Context, payload VMEventPayload) {
+	subs := b.snapshot(EventVMBeforeStop)
+	for _, hr := range subs {
+		if hr.Builtin {
+			_, _ = b.invokeBuiltin(ctx, hr, payload)
+			continue
+		}
+		go func(hr *HookRegistration) {
+			_, _ = b.invokeWithTimeout(context.Background(), hr, payload, 10*time.Second)
+		}(hr)
+	}
+}
+
 // DispatchObserve asynchronously fires observation events (vm.afterCreate,
-// vm.afterStart, vm.beforeStop, vm.afterStop, vm.deleted), logging errors only.
+// vm.afterStart, vm.afterStop, vm.deleted), logging errors only.
 func (b *HookBus) DispatchObserve(event string, payload VMEventPayload) {
 	subs := b.snapshot(event)
 	if len(subs) == 0 {

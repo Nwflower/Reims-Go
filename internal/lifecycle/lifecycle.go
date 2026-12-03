@@ -154,7 +154,7 @@ func (s *Service) Stop(ctx context.Context, ref driver.VMRef, force bool, stdout
 		return err
 	}
 	if s.reg != nil {
-		s.reg.Hooks().DispatchObserve(plugin.EventVMBeforeStop, plugin.VMEventPayload{VMName: vm.Name, VMDir: vm.Directory, DriverID: d.ID()})
+		s.reg.Hooks().DispatchBeforeStop(ctx, plugin.VMEventPayload{VMName: vm.Name, VMDir: vm.Directory, DriverID: d.ID()})
 	}
 	if err := d.Stop(ctx, ref.Name, force, stdout, stderr); err != nil {
 		return err
@@ -177,7 +177,7 @@ func (s *Service) Suspend(ctx context.Context, ref driver.VMRef, progress func(d
 	ref = vm.Ref()
 	ev := plugin.VMEventPayload{VMName: ref.Name, VMDir: vm.Directory, DriverID: ref.DriverID}
 	if s.reg != nil {
-		s.reg.Hooks().DispatchObserve(plugin.EventVMBeforeStop, ev)
+		s.reg.Hooks().DispatchBeforeStop(ctx, ev)
 	}
 	res, err := sd.Suspend(ctx, driver.SuspendRequest{Ref: ref, Progress: progress, Stdout: stdout, Stderr: stderr})
 	if err != nil {

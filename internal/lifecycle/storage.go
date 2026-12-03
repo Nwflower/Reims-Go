@@ -44,6 +44,28 @@ func (s *Service) CloneCoW(ctx context.Context, ref driver.VMRef, cloneName stri
 	return clones.CloneCoW(ctx, vm.Name, cloneName, stdout, stderr)
 }
 
+func (s *Service) CloneCoWWithInfo(ctx context.Context, ref driver.VMRef, cloneName string, stdout, stderr io.Writer) (driver.VMInfo, error) {
+	d, vm, err := s.Resolve(ctx, ref.DriverID, ref.Name)
+	if err != nil {
+		return driver.VMInfo{}, err
+	}
+	if _, ok := d.(driver.CloneDriver); !ok {
+		return driver.VMInfo{}, fmt.Errorf("driver %q does not support CoW clones", d.ID())
+	}
+	var cloned driver.VMInfo
+	if resultDriver, ok := d.(driver.CloneResultDriver); ok {
+		cloned, err = resultDriver.CloneCoWWithInfo(ctx, vm.Name, cloneName, stdout, stderr)
+	} else {
+		err = s.CloneCoW(ctx, vm.Ref(), cloneName, stdout, stderr)
+		cloned = driver.VMInfo{Name: cloneName, DriverID: d.ID()}
+	}
+	if err != nil {
+		return driver.VMInfo{}, err
+	}
+	cloned.DriverID = d.ID()
+	return cloned, nil
+}
+
 func (s *Service) ResizeDisk(ctx context.Context, ref driver.VMRef, newSize string, stdout, stderr io.Writer) (driver.DiskResizeResult, error) {
 	d, vm, err := s.Resolve(ctx, ref.DriverID, ref.Name)
 	if err != nil {

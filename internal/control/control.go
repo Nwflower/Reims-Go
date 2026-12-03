@@ -14,14 +14,17 @@ import (
 const MaxFrameBytes = 8 << 20
 
 type Request struct {
-	PluginID string          `json:"plugin_id"`
-	Channel  string          `json:"channel"`
-	Message  json.RawMessage `json:"message"`
+	PluginID   string          `json:"plugin_id,omitempty"`
+	Channel    string          `json:"channel,omitempty"`
+	Message    json.RawMessage `json:"message,omitempty"`
+	RequestID  json.RawMessage `json:"request_id,omitempty"`
+	CloseInput bool            `json:"close_input,omitempty"`
 }
 
 type Response struct {
-	Message json.RawMessage `json:"message,omitempty"`
-	Error   string          `json:"error,omitempty"`
+	RequestID json.RawMessage `json:"request_id,omitempty"`
+	Message   json.RawMessage `json:"message,omitempty"`
+	Error     string          `json:"error,omitempty"`
 }
 
 type Handler func(ctx context.Context, pluginID, channel string, message json.RawMessage) (json.RawMessage, error)

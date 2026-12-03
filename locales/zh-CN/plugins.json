@@ -1,6 +1,7 @@
 {
   "pluginSettings": "插件设置",
   "pluginGlobalSettings": "插件全局设置",
+  "pluginClearSecret": "清除",
   "pluginFailLoad": "加载插件列表失败",
   "pluginFailToggle": "切换插件状态失败",
   "pluginFailEnable": "启用插件失败",

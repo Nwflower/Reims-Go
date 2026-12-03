@@ -112,15 +112,25 @@ export const SchemaForm: React.FC<Props> = ({
     if (prop['x-secret']) {
       const isMasked = cur === SECRET_MASK
       return (
-        <input
-          type="password"
-          className="input rg-p-input"
-          aria-label={label}
-          autoComplete="new-password"
-          placeholder={isMasked ? SECRET_MASK : undefined}
-          value={isMasked ? '' : String(cur ?? '')}
-          onChange={(e) => setKey(k, e.target.value)}
-        />
+        <div className="input-group">
+          <input
+            type="password"
+            className="input rg-p-input"
+            aria-label={label}
+            autoComplete="new-password"
+            placeholder={isMasked ? SECRET_MASK : undefined}
+            defaultValue={isMasked ? '' : String(cur ?? '')}
+            onBlur={(e) => {
+              const next = e.currentTarget.value
+              if (next !== (isMasked ? '' : String(cur ?? ''))) setKey(k, next)
+            }}
+          />
+          {isMasked && (
+            <button type="button" className="btn rg-p-button btn-ghost" onClick={() => setKey(k, '')}>
+              {t(locale, 'pluginClearSecret')}
+            </button>
+          )}
+        </div>
       )
     }
 

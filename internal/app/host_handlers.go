@@ -8,6 +8,8 @@ func (a *App) hostHandlers(mgr *plugin.Manager, pluginID string) map[string]plug
 	out := map[string]plugin.RPCRequestHandler{}
 	for _, set := range []map[string]plugin.RPCRequestHandler{
 		a.computerUseHostHandlers(mgr, pluginID),
+		a.confirmHostHandlers(mgr, pluginID),
+		a.sessionHostHandlers(mgr, pluginID),
 		a.secretHostHandlers(mgr, pluginID),
 		a.downloadHostHandlers(mgr, pluginID),
 		a.elevateHostHandlers(mgr, pluginID),

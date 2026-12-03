@@ -1,0 +1,339 @@
+import { Copy, Play, RotateCw, Square } from 'lucide-react'
+import React, { useEffect, useState } from 'react'
+import { I18nKey, t } from '../i18n'
+import { AutoInstallerProviderView, AutoInstallStartRequest, AutoInstallStatus, Locale } from '../types'
+import { Button } from '../ui/controls'
+import { Segmented, SetGroup, SetRow, Switch } from '../ui/settings'
+import { api } from '../wails'
+
+export interface AutoInstallDraftFields {
+  enabled: boolean
+  fullName: string
+  accountName: string
+  password: string
+  appearance: 'auto' | 'light' | 'dark'
+  slaAccepted: boolean
+  saveUnlockCredential: boolean
+}
+
+export const defaultAutoInstallDraft = (): AutoInstallDraftFields => ({
+  enabled: false,
+  fullName: 'Reims User',
+  accountName: 'reims',
+  password: '',
+  appearance: 'auto',
+  slaAccepted: false,
+  saveUnlockCredential: false,
+})
+
+const ASCII_PRINTABLE = /^[\x20-\x7E]+$/
+const ACCOUNT_NAME_RE = /^[a-z][a-z0-9_-]{0,31}$/
+
+export function validateAutoInstallDraft(d: AutoInstallDraftFields): boolean {
+  if (!d.enabled) return true
+  if (!d.slaAccepted) return false
+  if (!d.fullName.trim() || !ASCII_PRINTABLE.test(d.fullName.trim())) return false
+  if (!ACCOUNT_NAME_RE.test(d.accountName.trim().toLowerCase())) return false
+  if (d.password.length < 4 || !ASCII_PRINTABLE.test(d.password)) return false
+  return true
+}
+
+interface FieldsProps {
+  locale: Locale
+  provider: AutoInstallerProviderView
+  guestLang: string
+  draft: AutoInstallDraftFields
+  onChange: (next: AutoInstallDraftFields) => void
+  onError?: (title: string, err: unknown) => void
+}
+
+export const AutoInstallPreflightFields: React.FC<FieldsProps> = ({
+  locale, provider, guestLang, draft, onChange, onError,
+}) => {
+  const tr = (k: I18nKey, vars?: Record<string, string | number>) => t(locale, k, vars)
+  const [ocrStatus, setOcrStatus] = useState<{ ready: boolean; backend: string } | null>(null)
+  const [downloadingOCR, setDownloadingOCR] = useState(false)
+
+  useEffect(() => {
+    let alive = true
+    api.PreflightAutoInstall(provider.plugin_id, '', '', guestLang || 'zh-Hans:0')
+      .then((res) => {
+        if (!alive) return
+        const ocr = (res?.ocr ?? {}) as { active_backend?: string; needs_rapidocr_download?: boolean }
+        setOcrStatus({
+          ready: !ocr.needs_rapidocr_download,
+          backend: ocr.active_backend || 'winocr',
+        })
+      })
+      .catch((err) => {
+        if (alive) console.warn('[autoinstall] preflight probe failed:', err)
+      })
+    return () => { alive = false }
+  }, [provider.plugin_id, guestLang])
+
+  const set = (patch: Partial<AutoInstallDraftFields>) => onChange({ ...draft, ...patch })
+
+  const downloadOCR = async () => {
+    setDownloadingOCR(true)
+    try {
+      await api.DownloadAutoInstallOCR(provider.plugin_id, '')
+      const res = await api.PreflightAutoInstall(provider.plugin_id, '', '', guestLang || 'zh-Hans:0')
+      const ocr = (res?.ocr ?? {}) as { active_backend?: string; needs_rapidocr_download?: boolean }
+      setOcrStatus({ ready: !ocr.needs_rapidocr_download, backend: ocr.active_backend || 'rapidocr' })
+    } catch (err) {
+      if (onError) onError(tr('autoInstallDownloadOCR'), err)
+      else console.warn('[autoinstall] download OCR failed:', err)
+    } finally {
+      setDownloadingOCR(false)
+    }
+  }
+
+  return (
+    <>
+      {ocrStatus && (
+        <SetRow
+          title={ocrStatus.ready ? tr('autoInstallOCRReady', { backend: ocrStatus.backend }) : tr('autoInstallOCRMissing')}
+          control={!ocrStatus.ready ? (
+            <Button disabled={downloadingOCR} onClick={() => void downloadOCR()}>
+              {tr('autoInstallDownloadOCR')}
+            </Button>
+          ) : undefined}
+        />
+      )}
+      <SetRow
+        title={tr('autoInstallFullName')}
+        control={
+          <input
+            className="input rg-p-input"
+            aria-label={tr('autoInstallFullName')}
+            value={draft.fullName}
+            onChange={(e) => set({ fullName: e.target.value })}
+            spellCheck={false}
+          />
+        }
+      />
+      <SetRow
+        title={tr('autoInstallAccountName')}
+        control={
+          <input
+            className="input rg-p-input"
+            aria-label={tr('autoInstallAccountName')}
+            value={draft.accountName}
+            onChange={(e) => set({ accountName: e.target.value.toLowerCase() })}
+            spellCheck={false}
+          />
+        }
+      />
+      <SetRow
+        title={tr('autoInstallPassword')}
+        control={
+          <input
+            type="password"
+            className="input rg-p-input"
+            aria-label={tr('autoInstallPassword')}
+            value={draft.password}
+            onChange={(e) => set({ password: e.target.value })}
+            autoComplete="new-password"
+          />
+        }
+      />
+      <SetRow
+        title={tr('autoInstallAppearance')}
+        control={
+          <Segmented
+            label={tr('autoInstallAppearance')}
+            value={draft.appearance}
+            onChange={(appearance) => set({ appearance })}
+            options={[
+              { value: 'auto' as const, label: tr('autoInstallAppearanceAuto') },
+              { value: 'light' as const, label: tr('autoInstallAppearanceLight') },
+              { value: 'dark' as const, label: tr('autoInstallAppearanceDark') },
+            ]}
+          />
+        }
+      />
+      <SetRow
+        title={tr('autoInstallSaveUnlock')}
+        desc={tr('autoInstallFileVaultNote')}
+        control={
+          <Switch
+            label={tr('autoInstallSaveUnlock')}
+            checked={draft.saveUnlockCredential}
+            onChange={(saveUnlockCredential) => set({ saveUnlockCredential })}
+          />
+        }
+      />
+      <SetRow
+        title={tr('autoInstallSLAConfirm')}
+        control={
+          <Switch
+            label={tr('autoInstallSLAConfirm')}
+            checked={draft.slaAccepted}
+            onChange={(slaAccepted) => set({ slaAccepted })}
+          />
+        }
+      />
+    </>
+  )
+}
+
+interface VMCardProps {
+  locale: Locale
+  provider: AutoInstallerProviderView
+  driverID: string
+  vmName: string
+  guestLang: string
+  onCopy: (text: string) => void
+  onError: (title: string, err: unknown) => void
+  onToast: (title: string) => void
+}
+
+export const VMAutoInstallPanel: React.FC<VMCardProps> = ({
+  locale, provider, driverID, vmName, guestLang, onCopy, onError, onToast,
+}) => {
+  const tr = (k: I18nKey, vars?: Record<string, string | number>) => t(locale, k, vars)
+  const [status, setStatus] = useState<AutoInstallStatus | null>(null)
+  const [expanded, setExpanded] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [draft, setDraft] = useState<AutoInstallDraftFields>(() => ({ ...defaultAutoInstallDraft(), enabled: true }))
+
+  const refreshStatus = async () => {
+    try {
+      const st = await api.GetAutoInstallStatus(provider.plugin_id, driverID, vmName)
+      setStatus(st)
+    } catch (err) {
+      console.warn('[autoinstall] status refresh failed:', err)
+    }
+  }
+
+  useEffect(() => {
+    void refreshStatus()
+    const id = window.setInterval(() => { void refreshStatus() }, 4000)
+    return () => window.clearInterval(id)
+  }, [provider.plugin_id, driverID, vmName])
+
+  const active = status?.status === 'running' || status?.status === 'paused_for_user'
+  const paused = status?.status === 'paused_for_user'
+
+  const start = async () => {
+    if (!validateAutoInstallDraft(draft)) return
+    setBusy(true)
+    try {
+      const req: AutoInstallStartRequest = {
+        plugin_id: provider.plugin_id,
+        driver_id: driverID,
+        vm_name: vmName,
+        guest_lang: guestLang || 'zh-Hans:0',
+        full_name: draft.fullName.trim(),
+        account_name: draft.accountName.trim().toLowerCase(),
+        password: draft.password,
+        appearance: draft.appearance,
+        sla_accepted: draft.slaAccepted,
+        save_unlock_credential: draft.saveUnlockCredential,
+        start_vm_if_stopped: true,
+      }
+      await api.StartAutoInstall(req)
+      setDraft((d) => ({ ...d, password: '' }))
+      setExpanded(false)
+      await refreshStatus()
+    } catch (err) {
+      onError(tr('autoInstallStart'), err)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const resume = async () => {
+    setBusy(true)
+    try {
+      await api.ResumeAutoInstall(provider.plugin_id, driverID, vmName)
+      await refreshStatus()
+    } catch (err) {
+      onError(tr('autoInstallResume'), err)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const stop = async () => {
+    setBusy(true)
+    try {
+      await api.StopAutoInstall(provider.plugin_id, driverID, vmName)
+      await refreshStatus()
+    } catch (err) {
+      onError(tr('autoInstallStop'), err)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const copySummary = async () => {
+    try {
+      const sum = await api.GetAutoInstallDiagnosticSummary(provider.plugin_id, driverID, vmName)
+      onCopy(JSON.stringify(sum, null, 2))
+      onToast(tr('autoInstallSummaryCopied'))
+    } catch (err) {
+      onError(tr('autoInstallCopySummary'), err)
+    }
+  }
+
+  const statusText =
+    status?.status === 'running' ? tr('autoInstallStatusRunning')
+    : status?.status === 'paused_for_user' ? tr('autoInstallStatusPaused')
+    : status?.status === 'completed' ? tr('autoInstallStatusCompleted')
+    : status?.status === 'failed' ? tr('autoInstallStatusFailed')
+    : tr('autoInstallDesc')
+
+  return (
+    <SetGroup title={provider.title || tr('autoInstallTitle')}>
+      <SetRow
+        title={status?.message || statusText}
+        desc={status?.stage ? `${status.stage}${status.pause_reason ? ` · ${status.pause_reason}` : ''}` : tr('autoInstallDesc')}
+        control={
+          <div className="hstack">
+            {paused && (
+              <Button variant="primary" icon={<RotateCw size={14} />} disabled={busy} onClick={() => void resume()}>
+                {tr('autoInstallResume')}
+              </Button>
+            )}
+            {active && (
+              <Button variant="danger" icon={<Square size={14} />} disabled={busy} onClick={() => void stop()}>
+                {tr('autoInstallStop')}
+              </Button>
+            )}
+            {(paused || status?.unknown_page_summary) && (
+              <Button icon={<Copy size={14} />} onClick={() => void copySummary()}>
+                {tr('autoInstallCopySummary')}
+              </Button>
+            )}
+            {!active && (
+              <Button variant="primary" icon={<Play size={14} />} onClick={() => setExpanded((v) => !v)}>
+                {tr('autoInstallStart')}
+              </Button>
+            )}
+          </div>
+        }
+      />
+      {!active && expanded && (
+        <>
+          <AutoInstallPreflightFields
+            locale={locale}
+            provider={provider}
+            guestLang={guestLang}
+            draft={draft}
+            onChange={setDraft}
+            onError={onError}
+          />
+          <SetRow
+            title=""
+            control={
+              <Button variant="primary" disabled={busy || !validateAutoInstallDraft(draft)} onClick={() => void start()}>
+                {tr('autoInstallStart')}
+              </Button>
+            }
+          />
+        </>
+      )}
+    </SetGroup>
+  )
+}

@@ -119,6 +119,7 @@ type Registry struct {
 	panels         []PanelContribution
 	views          []ViewContribution
 	imageSources   []ImageSourceContribution
+	autoInstallers []AutoInstallerContribution
 	diagnostics    []RegisteredDiagnostics
 }
 
@@ -627,6 +628,10 @@ func (r *Registry) registerManifestContributions(sc *Scope, m Manifest) {
 	for _, src := range m.Contributes.ImageSources {
 		src.PluginID = pid
 		r.RegisterImageSource(sc, src)
+	}
+	for _, ai := range m.Contributes.AutoInstallers {
+		ai.PluginID = pid
+		r.RegisterAutoInstaller(sc, ai)
 	}
 	// Register L1 declarative rule hooks on the hook bus.
 	if len(m.Contributes.RuleHooks) > 0 {
@@ -1561,6 +1566,84 @@ func (r *Registry) ImageSources() []ImageSourceContribution {
 		}
 		return out[i].ID < out[j].ID
 	})
+	return out
+}
+
+func (r *Registry) RegisterAutoInstaller(sc *Scope, ai AutoInstallerContribution) {
+	ai.ID = strings.TrimSpace(ai.ID)
+	if ai.ID == "" {
+		return
+	}
+	ai.PluginID = sc.PluginID()
+	fams := make([]string, 0, len(ai.GuestFamilies))
+	for _, f := range ai.GuestFamilies {
+		if norm := strings.ToLower(strings.TrimSpace(f)); norm != "" {
+			fams = append(fams, norm)
+		}
+	}
+	ai.GuestFamilies = fams
+	if strings.TrimSpace(ai.SecretSetting) == "" {
+		ai.SecretSetting = "account_password"
+	}
+	r.mu.Lock()
+	replaced := false
+	for i, existing := range r.autoInstallers {
+		if existing.PluginID == ai.PluginID && existing.ID == ai.ID {
+			r.autoInstallers[i] = ai
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		r.autoInstallers = append(r.autoInstallers, ai)
+	}
+	r.mu.Unlock()
+	sc.OnDispose(func() {
+		r.mu.Lock()
+		kept := r.autoInstallers[:0]
+		for _, item := range r.autoInstallers {
+			if !(item.PluginID == sc.PluginID() && item.ID == ai.ID) {
+				kept = append(kept, item)
+			}
+		}
+		r.autoInstallers = kept
+		r.mu.Unlock()
+	})
+}
+
+func (r *Registry) AutoInstallers() []AutoInstallerContribution {
+	r.mu.RLock()
+	out := make([]AutoInstallerContribution, len(r.autoInstallers))
+	for i, item := range r.autoInstallers {
+		cp := item
+		cp.GuestFamilies = append([]string(nil), item.GuestFamilies...)
+		out[i] = cp
+	}
+	r.mu.RUnlock()
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].PluginID != out[j].PluginID {
+			return out[i].PluginID < out[j].PluginID
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+func (r *Registry) AutoInstallersForFamily(family string) []AutoInstallerContribution {
+	want := strings.ToLower(strings.TrimSpace(family))
+	all := r.AutoInstallers()
+	if want == "" {
+		return all
+	}
+	out := make([]AutoInstallerContribution, 0, len(all))
+	for _, item := range all {
+		for _, f := range item.GuestFamilies {
+			if f == want {
+				out = append(out, item)
+				break
+			}
+		}
+	}
 	return out
 }
 

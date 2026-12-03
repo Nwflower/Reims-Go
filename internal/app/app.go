@@ -18,6 +18,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/host/sessionoverlay"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
 	"github.com/Nwflower/reims-go/internal/packetbridge"
@@ -60,6 +61,7 @@ type AppState struct {
 	Transitions    map[string]string          `json:"transitions"`
 	PendingChanges map[string][]PendingChange `json:"pending_changes"`
 	ActiveGuides   []string                   `json:"active_guides,omitempty"`
+	AgentSessions  []AgentSessionView         `json:"agent_sessions,omitempty"`
 	// InstallGuideEnabled reports whether the VM-window install guide service is active.
 	InstallGuideEnabled bool `json:"install_guide_enabled,omitempty"`
 	// NeedsSetup is true on first launch, until a data folder is chosen (setup.go).
@@ -165,6 +167,27 @@ type App struct {
 	elevateEmit     func(ElevationPrompt)
 	elevateDismiss  func(string)
 	elevateRunner   elevationRunner
+
+	// #105 host confirmation & protected-phase grants (confirm_flow.go).
+	confirmMu              sync.Mutex
+	confirmPending         map[string]chan ConfirmResolution
+	confirmSeq             uint64
+	confirmEmit            func(ConfirmPrompt)
+	protectedPhaseGrants   map[phaseGrantKey]protectedPhaseGrant
+	protectedPhaseInFlight map[phaseGrantKey]bool
+	lastVMPhases           map[string]string
+
+	// #103 Agent sessions, physical input takeover, and Win32 overlay (agent_session_flow.go).
+	sessionMu           sync.Mutex
+	agentSessions       map[string]*agentSession
+	ephemeralVMAccess   map[string]map[string]bool
+	takeoverMon         *host.TakeoverMonitor
+	sessionOverlay      *sessionoverlay.Manager
+	sessionShuttingDown bool
+
+	// Read-only VM runtime telemetry snapshots (vm_monitor.go / computer_use_host.go).
+	telemetryMu sync.Mutex
+	vmTelemetry map[string]*vmTelemetryState
 }
 
 // Lifecycle exposes Wails lifecycle callbacks without exporting them as
@@ -297,6 +320,8 @@ func (a *App) shutdown(ctx context.Context) {
 	}
 	tasks.cancelAll()
 	a.cancelPendingElevations()
+	a.cancelPendingConfirmations()
+	a.closeAgentSessions()
 	stopAllVMMonitors()
 	a.stopPluginControlServer()
 	a.mu.Lock()
@@ -569,6 +594,8 @@ func (a *App) pollVMs(ctx context.Context) {
 		}
 		a.syncKeymapRules()
 		a.syncFullscreenHotkeyTargets()
+		a.trackVMPhaseTransitions(vms)
+		a.syncAgentSessionsOnPoll()
 		if tm != nil {
 			effLoc := i18n.EffectiveLocale(loc)
 			if runningCount >= 1 {
@@ -873,6 +900,7 @@ func (a *App) GetState() AppState {
 		Transitions:         trCopy,
 		PendingChanges:      pcCopy,
 		ActiveGuides:        activeGuides,
+		AgentSessions:       a.ActiveAgentSessions(),
 		InstallGuideEnabled: installGuideEnabled,
 		NeedsSetup:          needsSetup,
 		DataRoot:            rootStatus,
@@ -926,6 +954,26 @@ func (a *App) SetSyncHostMemorySMBIOS(enabled bool) error {
 	return a.saveConfigLocked()
 }
 
+// SetAgentTakeoverPauseSec updates how long Agent input pauses after physical
+// keyboard/mouse takeover on a VM window (0 = pause until manual Resume).
+func (a *App) SetAgentTakeoverPauseSec(seconds int) error {
+	if seconds < 0 {
+		seconds = 0
+	}
+	if seconds > 300 {
+		seconds = 300
+	}
+	a.mu.Lock()
+	v := seconds
+	a.cfg.AgentTakeoverPauseSec = &v
+	err := a.saveConfigLocked()
+	a.mu.Unlock()
+	if err == nil {
+		a.emitStateChangedEvent()
+	}
+	return err
+}
+
 // ShowMainWindow restores and focuses the Wails window from the system tray.
 func (a *App) ShowMainWindow() {
 	if a.ctx == nil {
@@ -977,10 +1025,16 @@ func (a *App) startTray() {
 					cached = vms
 				}
 			}
+			effLoc := i18n.EffectiveLocale(loc)
+			activeSessions := map[string]AgentSessionView{}
+			for _, s := range a.ActiveAgentSessions() {
+				activeSessions[s.VMKey] = s
+			}
 			items := make([]tray.VMItem, 0, len(cached))
 			for _, vm := range cached {
+				key := vmKeyForDriver(vm.DriverID, vm.Name)
 				state := vm.State
-				if t := transitions[vmKeyForDriver(vm.DriverID, vm.Name)]; t != "" {
+				if t := transitions[key]; t != "" {
 					state = t
 				}
 				// The display name is the VM's note, read straight from its
@@ -991,9 +1045,14 @@ func (a *App) startTray() {
 						label = sanitizeVMNote(string(b))
 					}
 				}
-				items = append(items, tray.VMItem{DriverID: vm.DriverID, Name: vm.Name, Label: label, State: state})
+				item := tray.VMItem{DriverID: vm.DriverID, Name: vm.Name, Label: label, State: state}
+				if sess, ok := activeSessions[key]; ok {
+					item.HasRemoteControl = true
+					title, _ := a.sessionBannerText(effLoc, sess)
+					item.RemoteControlLabel = title
+				}
+				items = append(items, item)
 			}
-			effLoc := i18n.EffectiveLocale(loc)
 			return tray.Snapshot{
 				Locale:     effLoc,
 				LocaleZh:   effLoc == i18n.ZhCN,
@@ -1058,6 +1117,8 @@ func (a *App) trayVMAction(driverID, name string, act tray.Action) {
 		if a.ctx != nil {
 			wailsRuntime.EventsEmit(a.ctx, "reims:tray-select-vm", name)
 		}
+	case tray.ActStopRemoteControl:
+		err = a.StopAgentSession(driverID, name)
 	}
 	if err != nil {
 		a.emitVMLog(name, failTitle+": "+err.Error())

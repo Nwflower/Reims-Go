@@ -1181,5 +1181,51 @@
   "err.hypervisor.busy_vms": "关闭所有运行中或正在切换状态的虚拟机后再更改系统虚拟化启动设置",
   "err.hypervisor.busy_tasks": "等待虚拟机创建任务结束或取消后再更改系统虚拟化启动设置",
   "err.hypervisor.set_failed": "未能修改 Windows Hypervisor 启动设置",
-  "err.hypervisor.unsupported": "当前系统不支持切换 Windows Hypervisor 启动设置"
+  "err.hypervisor.unsupported": "当前系统不支持切换 Windows Hypervisor 启动设置",
+  "tray.menu.stop_remote_control": "停止 AI 控制",
+  "tray.state.remote_control": "AI 操作中",
+  "err.computer_use.phase_denied": {
+    "message": "已拒绝在受保护阶段访问虚拟机 {name}",
+    "$params": ["name"]
+  },
+  "err.computer_use.user_takeover": {
+    "message": "检测到用户在虚拟机 {name} 中操作键鼠，已暂停外部输入",
+    "$params": ["name"]
+  },
+  "confirm.phase.title": {
+    "message": "允许外部插件操作{phase}阶段",
+    "$params": ["phase"]
+  },
+  "confirm.phase.message": {
+    "message": "虚拟机 {name} 当前处于{phase}阶段，授权后将允许该插件截屏与发送键鼠输入",
+    "$params": ["name", "phase"]
+  },
+  "confirm.phase.allow": "允许",
+  "confirm.phase.deny": "拒绝",
+  "confirm.mirror.title": "确认自定义下载镜像",
+  "confirm.mirror.message": {
+    "message": "允许从自定义 HTTPS 地址 {origin} 下载经 SHA-256 校验的本地 OCR 模型",
+    "$params": ["origin"]
+  },
+  "confirm.mirror.allow": "允许下载",
+  "agent.session.banner": {
+    "message": "AI 正在操作 · {plugin}",
+    "$params": ["plugin"]
+  },
+  "agent.session.phase_banner": {
+    "message": "AI 正在操作（{phase}已授权）",
+    "$params": ["phase"]
+  },
+  "agent.session.phase_banner_timer": {
+    "message": "AI 正在操作（{phase}已授权 · 约 {minutes} 分钟）",
+    "$params": ["phase", "minutes"]
+  },
+  "agent.session.paused_manual": "已暂停，等待手动继续",
+  "agent.session.takeover_manual": "检测到键鼠操作，已暂停（点击继续）",
+  "agent.session.takeover_countdown": {
+    "message": "用户接管中，{seconds} 秒后恢复",
+    "$params": ["seconds"]
+  },
+  "agent.session.resume": "继续",
+  "agent.session.stop": "停止"
 }

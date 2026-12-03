@@ -75,8 +75,17 @@ func installGuideKind(d reims.VMDetail) (installguide.Kind, bool) {
 	return installguide.BuiltIn, startprep.ReadRecoveryMarker(d.Directory) == "on"
 }
 
+func (a *App) suppressInstallGuideForVM(name string) {
+	if gm := a.getInstallGuideManager(); gm != nil && name != "" {
+		gm.Cancel(name)
+	}
+}
+
 func (a *App) maybeStartInstallGuide(ctx context.Context, gm *installguide.Manager, name string, pid int, vm driver.VMInfo, loc i18n.Locale) bool {
 	if gm == nil || pid <= 0 || gm.HasActive(name, pid) {
+		return false
+	}
+	if a.hasActiveAgentSession(vm.Ref().Key()) {
 		return false
 	}
 	d, err := macOSDetailFromVMInfo(vm)

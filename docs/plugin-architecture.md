@@ -36,7 +36,9 @@ flowchart TB
 
 L3 插件可在清单 `contributes.channels` 中声明 `jsonl` 通道。桌面端的 `plugin connect` 经 Windows 当前用户限定的命名管道转发消息，不开放 TCP 或 HTTP MCP 监听。官方 MCP 插件实现工具、虚拟机状态与桌面控制，以及通过 SSH/SFTP 的客体命令和文件传输。
 
-Sidecar 的控制台 Host API 只接受 VM 引用，不接受 QMP 套接字或 VM 目录。读取 VM 状态要求 `vm:read`，截图要求 `vm:screen`，输入要求 `qmp:write`，VM 启停要求 `vm:control`。Host API 审核插件权限并记录方法名，不把输入文本写入审计日志。开机、登录和切换显示时画面可能是纯色，此时截图照常返回该帧并标记 `blank`，插件据此继续等待，而不是当作失败。登录密码由 Windows DPAPI 保护，宿主只提供按设置键名键入的操作，不向 MCP 插件返回明文。插件自己的下载器敏感设置仅在下载请求中解密并传给该插件进程。
+Sidecar 的控制台 Host API 只接受 VM 引用，不接受 QMP 套接字或 VM 目录。读取 VM 状态要求 `vm:read`，截图要求 `vm:screen`，输入要求 `qmp:write`，VM 启停要求 `vm:control`。Host API 审核插件权限并记录方法名，不把输入文本写入审计日志。开机、登录和切换显示时画面可能是纯色，此时截图照常返回该帧并标记 `blank`，插件据此继续等待，而不是当作失败。截图支持按归一化裁剪区域返回无损 PNG 并限制最长边像素。登录密码由 Windows DPAPI 保护，宿主只提供按设置键名键入的操作，仅向官方和本地开发链接插件开放，不向插件返回明文。插件自己的下载器敏感设置仅在下载请求中解密并传给该插件进程。
+
+虚拟机处于 `installer` 或 `recovery` 阶段时，外部插件的截图与键鼠输入操作均须先经主窗口弹窗获得用户确认。授权仅驻留内存，默认有效期 30 分钟，可选 10 分钟、60 分钟或直到离开当前阶段，离开阶段、关机或点停止后立即撤销。外部插件操作虚拟机期间，宿主在侧栏、详情页、系统托盘和虚拟机窗口浮层显示受控状态与立即停止入口，并在用户于虚拟机窗口按下键盘、点击、滚轮或移动鼠标超过 24 像素时自动接管暂停外部输入。
 
 ## 生命周期、参数账本与资源预算
 
@@ -74,7 +76,7 @@ Sidecar 的控制台 Host API 只接受 VM 引用，不接受 QMP 套接字或 V
 
 每个公开的稳定契约项在发布时均具备宿主实现与契约测试；尚未实现的预留项在契约文件中标记为 `experimental`，清单校验予以放行但 `reims-go plugin doctor` 会给出实验性提示，正式版市场插件不得依赖实验项。主版本内只做向后兼容的可选扩展，插件在握手阶段根据宿主下发的 `features` 特性列表按需降级，未知清单字段忽略并提示。
 
-当前插件契约为 `pluginApi 1.2.0`，界面契约为 `uiApi 2.1.0`。客体驱动在清单中以 `runtimeKind` 为 `external` 声明自带运行环境，并可用 `consoleEndpoint`、`pasteCombo`、`keymap` 声明控制台接入方式、客体粘贴组合键与键位映射。`driver.console`、`host.secret.materialize`、`host.download` 与 `host.elevate.request` 均已进入稳定契约，并在 Sidecar 握手特性列表中宣告。
+当前插件契约为 `pluginApi 1.3.0`，界面契约为 `uiApi 2.2.0`。客体驱动在清单中以 `runtimeKind` 为 `external` 声明自带运行环境，并可用 `consoleEndpoint`、`pasteCombo`、`keymap` 声明控制台接入方式、客体粘贴组合键与键位映射。`contributes.autoInstallers` 允许插件按客体家族声明自动装机提供方，供新建向导、虚拟机详情页与 `vm autoinstall` 子命令通用发现，宿主核心不硬编码具体插件标识。`driver.console`、`host.secret.materialize`、`host.download`、`host.download.timeouts`、`host.download.custom_mirror`、`host.elevate.request`、`host.ui.confirm`、`host.session`、`host.console.screenshot.region`、`host.vm.finishInstall`、`host.vm.restart`、`host.vm.telemetry` 与 `vm.phaseChanged` 均已进入稳定契约，并在 Sidecar 握手特性列表中宣告。界面契约新增列表项与虚拟机页的 `data-remote-control` 受控状态属性及 `remote-control` 主题图标。
 
 ## 客体驱动的 Sidecar 协议
 
@@ -86,7 +88,9 @@ Sidecar 可通过宿主接口请求为指定虚拟机拉起进程，宿主以「
 
 客体驱动可通过 `host/secret.materialize` 委托宿主把受 Windows DPAPI 保护的敏感设置按模板（支持原样、XML 转义与 Base64 UTF-16LE）写入虚拟机目录内的新文件，文件权限沿用该目录。插件本身不接触明文，审计日志只记录设置名与字节长度；宿主持久化记录已物化路径，在插件调用 `host/secret.discard` 或用户删除虚拟机时先覆写清零再删除文件。
 
-插件可通过 `host/download.start` 与 `host/download.cancel` 委托宿主执行受 `net:<origin>` 权限约束的后台下载。宿主只放行已声明来源的 HTTPS 地址（测试用回环地址除外），要求提供并校验 SHA-256，检查重定向安全，禁止 HTTPS 降级为明文 HTTP 以及指向本机或私网地址的重定向，并限制落盘目录位于插件私有数据目录或该驱动声明的虚拟机根目录内。下载进度同步到桌面任务栏与 Sidecar 的 `download/progress` 通知；存在进行中的下载时，关闭主窗口会先弹出确认提示。
+插件可通过 `host/download.start` 与 `host/download.cancel` 委托宿主执行受 `net:<origin>` 权限约束的后台下载。宿主只放行已声明来源的 HTTPS 地址（测试用回环地址除外），要求提供并校验 SHA-256，检查重定向安全，禁止 HTTPS 降级为明文 HTTP 以及指向本机或私网地址的重定向，并限制落盘目录位于插件私有数据目录或该驱动声明的虚拟机根目录内。调用方可为下载指定连接超时与卡死无进展超时；请求用户自定义镜像来源时必须提供固定 SHA-256 校验值，并经主窗口弹窗由用户确认来源后才放行。下载进度同步到桌面任务栏与 Sidecar 的 `download/progress` 通知；存在进行中的下载时，关闭主窗口会先弹出确认提示。
+
+插件可通过 `host/vm.finishInstall`、`host/vm.restart` 与 `host/vm.telemetry` 分别完成移除安装介质、带重启计数触发重启以及读取虚拟机磁盘大小、最近日志与运行时状态摘要。宿主在虚拟机阶段变化时向运行中的 Sidecar 推送 `vm/phaseChanged` 通知，插件也可经 `host/ui.confirm` 发起受宿主渲染的确认弹窗。
 
 客体驱动可通过 `host/elevate.request` 请求白名单内的 Windows 系统功能配置，当前仅支持启用 Hyper-V、将当前账户加入 Hyper-V Administrators 组与启用 Windows Sandbox。宿主先唤起主窗口并展示默认聚焦取消按钮的确认对话框，明确告知请求插件来源、操作内容、权限范围以及后续需要手动重启或重新登录，确认后才通过 Windows UAC 直接运行对应的系统工具。提权操作在无桌面窗口时直接拒绝，且绝不自动重启系统。
 

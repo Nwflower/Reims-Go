@@ -142,6 +142,40 @@ func (m *Manager) NotifySidecar(pluginID, method string, params any) {
 	}
 }
 
+// NotifyRunningSidecars broadcasts a notification to every currently running
+// Sidecar without waking idle ones.
+func (m *Manager) NotifyRunningSidecars(method string, params any) {
+	if m == nil {
+		return
+	}
+	m.mu.RLock()
+	sups := make([]*SidecarSupervisor, 0, len(m.supervisors))
+	for _, sup := range m.supervisors {
+		if sup != nil {
+			sups = append(sups, sup)
+		}
+	}
+	m.mu.RUnlock()
+	for _, sup := range sups {
+		sup.NotifyIfRunning(method, params)
+	}
+}
+
+// CallSidecar invokes a JSON-RPC method on pluginID's Sidecar supervisor,
+// starting the Sidecar lazily if needed.
+func (m *Manager) CallSidecar(ctx context.Context, pluginID, method string, params any, out any) error {
+	if m == nil {
+		return errors.New("plugin manager is unavailable")
+	}
+	m.mu.RLock()
+	supervisor := m.supervisors[pluginID]
+	m.mu.RUnlock()
+	if supervisor == nil {
+		return fmt.Errorf("plugin %q has no active sidecar", pluginID)
+	}
+	return supervisor.Call(ctx, method, params, out)
+}
+
 // ChannelMessage forwards one JSON line to a declared, active Sidecar channel.
 // Channel payloads are never written to the host audit log.
 func (m *Manager) ChannelMessage(ctx context.Context, pluginID, channelID string, message json.RawMessage) (json.RawMessage, error) {

@@ -3,6 +3,7 @@ import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 
 import type { WizardDraft } from './components/CreateWizard'
 import { DeleteDialog } from './components/DeleteDialog'
 import { ElevationDialog } from './components/ElevationDialog'
+import { HostConfirmDialog } from './components/HostConfirmDialog'
 import { CloneDialog } from './components/CloneDialog'
 import { OnlineRecoveryDialog } from './macos/OnlineRecoveryDialog'
 import { SendTextDialog } from './components/SendTextDialog'
@@ -29,12 +30,12 @@ import { vmRefKey } from './lib/vmRef'
 import { closePluginDialog, closePluginView, emptyPluginViewState, matchViewCondition, openPluginView, pluginViewKey, prunePluginViews, type PluginViewRoute, type PluginViewState } from './lib/pluginViewRouter'
 import { publishPluginHostEvent } from './lib/pluginViewEvents'
 import { buildSafePluginAssetURL } from './lib/pluginAssets'
-import { ActiveThemePayload, AppState, AppUpdateInfo, CachedInstaller, CreateOpts, Locale, PluginUIContributions, Task, VMDetail, VMInfo, VMListItem, ViewContribution } from './types'
+import { ActiveThemePayload, AppState, AppUpdateInfo, AutoInstallerProviderView, AutoInstallStartRequest, CachedInstaller, CreateOpts, Locale, PluginUIContributions, Task, VMDetail, VMInfo, VMListItem, ViewContribution } from './types'
 import { Button, Tip, TooltipProvider } from './ui/controls'
 import { ConfirmDialog, Modal } from './ui/dialog'
 import { Toaster, useToasts } from './ui/toast'
 import { BrandMark, ThemeDecorations, ThemeVisualsProvider } from './ui/themeVisuals'
-import { api, events, OnFileDrop, OnFileDropOff, WindowMinimise, WindowToggleMaximise, type ElevationPrompt } from './wails'
+import { api, events, OnFileDrop, OnFileDropOff, WindowMinimise, WindowToggleMaximise, type ConfirmPrompt, type ElevationPrompt } from './wails'
 
 // Opened on demand, so each is its own chunk and stays out of the startup
 // bundle: the wizard, VM settings and affinity dialogs, first-run setup, and
@@ -107,6 +108,8 @@ export const App: React.FC = () => {
   const [discardSuspendTarget, setDiscardSuspendTarget] = useState<string | null>(null)
   const [closeDownloadsOpen, setCloseDownloadsOpen] = useState(false)
   const [elevationQueue, setElevationQueue] = useState<ElevationPrompt[]>([])
+  const [confirmQueue, setConfirmQueue] = useState<ConfirmPrompt[]>([])
+  const [autoInstallers, setAutoInstallers] = useState<AutoInstallerProviderView[]>([])
   const [cloneSource, setCloneSource] = useState<{ name: string; driverID: string } | null>(null)
   const [onlineRecoveryTarget, setOnlineRecoveryTarget] = useState<string | null>(null)
   const [sendTextTarget, setSendTextTarget] = useState<string | null>(null)
@@ -729,6 +732,12 @@ export const App: React.FC = () => {
       console.warn('[app] GetPluginUIContributions failed:', e)
       if (live) setPluginUI((previous) => previous ?? {} as PluginUIContributions)
     })
+    api.ListAutoInstallers('').then((list) => {
+      if (live) setAutoInstallers(list ?? [])
+    }).catch((e) => {
+      console.warn('[app] ListAutoInstallers failed:', e)
+      if (live) setAutoInstallers([])
+    })
     return () => { live = false }
   }, [themeRevision, state?.safe_mode])
 
@@ -1106,7 +1115,7 @@ export const App: React.FC = () => {
 
   // The wizard closes as soon as the create starts; progress lives in the status bar
   // (vm-create task). On failure or cancel the toast offers returning to the wizard.
-  const submitCreate = (payload: CreateOpts, draft: WizardDraft) => {
+  const submitCreate = (payload: CreateOpts, draft: WizardDraft, autoInstall?: AutoInstallStartRequest) => {
     setShowWizard(false)
     setWizardDraft(null)
     const name = payload.name
@@ -1115,6 +1124,11 @@ export const App: React.FC = () => {
       .then(() => {
         toasts.push({ kind: 'ok', title: tr('toastCreated', { name }) })
         setSelected(name)
+        if (autoInstall) {
+          return api.StartAutoInstall({ ...autoInstall, vm_name: name, start_vm_if_stopped: true })
+            .catch((err) => fail(tr('autoInstallStart'), err))
+            .then(() => refresh())
+        }
         return refresh()
       })
       .catch((e) => {
@@ -1175,7 +1189,7 @@ export const App: React.FC = () => {
   // Global shortcuts (see docs/design-guidelines.md). Dialogs own the keyboard while open.
   const shortcutRef = useRef<(e: KeyboardEvent) => void>(() => {})
   const appDialogOpen = showSetup || showReadOnly || showWizard || showSettings || affinityTarget || deleteTarget ||
-    discardSuspendTarget || sendTextTarget || cloneSource || onlineRecoveryTarget || confirmUpdate || closeDownloadsOpen || elevationQueue.length > 0
+    discardSuspendTarget || sendTextTarget || cloneSource || onlineRecoveryTarget || confirmUpdate || closeDownloadsOpen || elevationQueue.length > 0 || confirmQueue.length > 0
   shortcutRef.current = (e: KeyboardEvent) => {
     if (!e.ctrlKey || e.altKey || e.metaKey) return
     if (appDialogOpen) return
@@ -1217,6 +1231,10 @@ export const App: React.FC = () => {
     )))
     return () => { offRequest(); offResolved() }
   }, [])
+  // #105 protected-phase authorization, host/ui.confirm, and custom mirror confirmation prompts.
+  useEffect(() => events.onConfirmRequest((req) => {
+    setConfirmQueue((q) => (q.some((item) => item.id === req.id) ? q : [...q, req]))
+  }), [])
 
   // Native Wails file drag-and-drop delivery into the selected VM's shared folder.
   const dropTargetRef = useRef<{ name: string; ready: boolean }>({ name: '', ready: false })
@@ -1389,6 +1407,7 @@ export const App: React.FC = () => {
             safeMode={state?.safe_mode}
             updateDot={!!appUpdate?.has_update}
             pluginViews={sidebarPluginViews}
+            agentSessions={state?.agent_sessions}
             updateCard={showUpdateCard ? (
               <UpdateCapsule
                 locale={locale}
@@ -1514,6 +1533,18 @@ export const App: React.FC = () => {
                   fullscreenHotkey={fullscreenHotkey}
                   dropping={dropping}
                   pluginUI={pluginUI}
+                  agentSession={(state.agent_sessions ?? []).find((s) => s.vm_key === vmRefKey(selectedVM) || (!s.driver_id && s.vm_name === selectedVM.name)) ?? null}
+                  autoInstallers={autoInstallers}
+                  onStopAgentSession={() => {
+                    api.StopAgentSession(selectedVM.driver_id ?? '', selectedVM.name)
+                      .then(() => refresh())
+                      .catch((e) => fail(tr('remoteControlStop'), e))
+                  }}
+                  onResumeAgentSession={() => {
+                    api.ResumeAgentSession(selectedVM.driver_id ?? '', selectedVM.name)
+                      .then(() => refresh())
+                      .catch((e) => fail(tr('remoteControlResume'), e))
+                  }}
                   />
                 </>
               ) : selected === SETTINGS_ID ? (
@@ -1603,6 +1634,7 @@ export const App: React.FC = () => {
             fixedModeSupported={fixedModeSupported}
             tasks={Object.values(taskMap)}
             draft={wizardDraft}
+            autoInstallers={autoInstallers}
             onClose={() => { setShowWizard(false); setWizardDraft(null) }}
             onSubmit={submitCreate}
           />
@@ -1707,6 +1739,20 @@ export const App: React.FC = () => {
               const active = elevationQueue[0]
               setElevationQueue((q) => q.filter((item) => item.id !== active.id))
               api.ResolveElevationRequest(active.id, approved).catch((e) => console.warn('[app] ResolveElevationRequest failed:', e))
+            }}
+          />
+        )}
+
+        {confirmQueue.length > 0 && (
+          <HostConfirmDialog
+            key={confirmQueue[0].id}
+            locale={locale}
+            request={confirmQueue[0]}
+            onResolve={(approved, durationMinutes, untilPhaseExit) => {
+              const active = confirmQueue[0]
+              setConfirmQueue((q) => q.filter((item) => item.id !== active.id))
+              api.ResolveConfirmRequest(active.id, approved, durationMinutes, untilPhaseExit)
+                .catch((e) => console.warn('[app] ResolveConfirmRequest failed:', e))
             }}
           />
         )}

@@ -11,10 +11,12 @@ import (
 
 // VMItem is a lightweight summary shown inside the system tray menu.
 type VMItem struct {
-	DriverID string // owning guest driver, passed back to callbacks with Name
-	Name     string // VM name within DriverID, passed back to callbacks
-	Label    string // display name (the VM's note); empty shows Name
-	State    string // running | stopped | starting | stopping | broken
+	DriverID           string // owning guest driver, passed back to callbacks with Name
+	Name               string // VM name within DriverID, passed back to callbacks
+	Label              string // display name (the VM's note); empty shows Name
+	State              string // running | stopped | starting | stopping | broken
+	HasRemoteControl   bool   // true while an Agent/auto-install session is active
+	RemoteControlLabel string // localized status banner shown inside the VM submenu
 }
 
 func (v VMItem) title() string {
@@ -48,6 +50,7 @@ const (
 	ActSuspend
 	ActResume
 	ActDiscardSuspend
+	ActStopRemoteControl
 )
 
 // Callbacks wires tray actions back into the Wails application. Each runs
@@ -106,6 +109,8 @@ type texts struct {
 	toggleFullscreen string
 
 	resumeUnavailable string
+	stopRemoteControl string
+	remoteControlTag  string
 }
 
 func menuTexts(snap Snapshot) texts {
@@ -145,6 +150,8 @@ func menuTexts(snap Snapshot) texts {
 		toggleFullscreen: i18n.T(loc, "tray.menu.toggle_fullscreen"),
 
 		resumeUnavailable: i18n.T(loc, "tray.menu.resume_unavailable"),
+		stopRemoteControl: i18n.T(loc, "tray.menu.stop_remote_control"),
+		remoteControlTag:  i18n.T(loc, "tray.state.remote_control"),
 	}
 }
 
@@ -157,7 +164,7 @@ func decodeVMCmd(id int) (int, Action, bool) {
 	}
 	off := id - cmdVMBase
 	act := Action(off % vmSlot)
-	if act < ActStart || act > ActDiscardSuspend {
+	if act < ActStart || act > ActStopRemoteControl {
 		return 0, 0, false
 	}
 	return off / vmSlot, act, true
@@ -238,6 +245,19 @@ func buildMenu(snap Snapshot) []menuEntry {
 		default:
 			dot, state = dotStopped, t.unknown
 			sub = []menuEntry{cmd(ActOpenInApp, t.openInApp)}
+		}
+		if vm.HasRemoteControl {
+			banner := vm.RemoteControlLabel
+			if banner == "" {
+				banner = t.remoteControlTag
+			}
+			prefix := []menuEntry{
+				{Label: banner, Disabled: true},
+				cmd(ActStopRemoteControl, t.stopRemoteControl),
+				sep,
+			}
+			sub = append(prefix, sub...)
+			state = t.remoteControlTag
 		}
 		menu = append(menu, menuEntry{Label: vm.title() + "\t" + state, Dot: dot, Sub: sub})
 	}

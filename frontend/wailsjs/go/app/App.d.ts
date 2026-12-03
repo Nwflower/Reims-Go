@@ -281,6 +281,34 @@ export function ResizeVMDiskWithDriver(arg1:string,arg2:string,arg3:string):Prom
 
 export function ResolveElevationRequest(arg1:string,arg2:boolean):Promise<void>;
 
+export function ResolveConfirmRequest(arg1:string,arg2:boolean,arg3:number,arg4:boolean):Promise<void>;
+
+export function ActiveAgentSessions():Promise<Array<any>>;
+
+export function ResumeAgentSession(arg1:string,arg2:string):Promise<void>;
+
+export function StopAgentSession(arg1:string,arg2:string):Promise<void>;
+
+export function SetAgentTakeoverPauseSec(arg1:number):Promise<void>;
+
+export function ListAutoInstallers(arg1:string):Promise<Array<any>>;
+
+export function PreflightAutoInstall(arg1:string,arg2:string,arg3:string,arg4:string):Promise<Record<string,any>>;
+
+export function StartAutoInstall(arg1:Record<string,any>):Promise<Record<string,any>>;
+
+export function GetAutoInstallStatus(arg1:string,arg2:string,arg3:string):Promise<Record<string,any>>;
+
+export function ResumeAutoInstall(arg1:string,arg2:string,arg3:string):Promise<Record<string,any>>;
+
+export function StopAutoInstall(arg1:string,arg2:string,arg3:string):Promise<void>;
+
+export function GetAutoInstallDiagnosticSummary(arg1:string,arg2:string,arg3:string):Promise<Record<string,any>>;
+
+export function DownloadAutoInstallOCR(arg1:string,arg2:string):Promise<Record<string,any>>;
+
+export function ImportAutoInstallOCRBundle(arg1:string,arg2:string,arg3:string):Promise<Record<string,any>>;
+
 export function RestartVM(arg1:string):Promise<void>;
 
 export function RestartVMWithDriver(arg1:string,arg2:string):Promise<void>;

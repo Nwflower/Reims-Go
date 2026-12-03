@@ -115,6 +115,7 @@ func (a *App) watchWin10ColdReboot(name, qmpAddr string) {
 		}
 
 		a.emitVMLog(name, "Win10 WHPX cold-reboot: guest requested reboot (guest-reset), restarting in a fresh Hyper-V partition...")
+		a.recordTelemetryColdReboot(vmKey(name))
 		oldPID := a.cachedVMPID(name)
 		c, err := a.client()
 		if err != nil {
@@ -572,29 +573,46 @@ func (a *App) deleteVMLegacy(name string, keepFiles bool) error {
 	if err != nil {
 		return err
 	}
-	return a.withComputerUseVM(context.Background(), detail.Directory, func(ctx context.Context) error {
-		return a.deleteVMLegacyLocked(ctx, name, keepFiles, c)
+	removed := false
+	err = a.withComputerUseVM(context.Background(), detail.Directory, func(ctx context.Context) error {
+		return a.deleteVMLegacyLocked(ctx, detail, keepFiles, c, &removed)
 	})
+	if removed {
+		releaseVMTyping(name)
+		releaseVMThumbnail(name)
+	}
+	return err
 }
 
-func (a *App) deleteVMLegacyLocked(ctx context.Context, name string, keepFiles bool, c *reims.Client) error {
-	a.cancelRebootWatcher(name)
-	stopVMMonitor(name)
+func (a *App) deleteVMLegacyLocked(ctx context.Context, detail reims.VMDetail, keepFiles bool, c *reims.Client, removed *bool) error {
+	name := detail.Name
+	if detail.State != "running" {
+		a.cancelRebootWatcher(name)
+		stopVMMonitor(name)
+		a.stopPacketBridge(name)
+	}
 	w := vmstart.LineWriter(func(line string) { a.emitVMLog(name, line) })
 	a.emitVMLog(name, fmt.Sprintf("Deleting VM %s (keepFiles=%v)...", name, keepFiles))
 	if err := c.Delete(ctx, name, keepFiles, w, w); err != nil {
 		a.emitVMLog(name, "Delete error: "+err.Error())
 		return err
 	}
+	*removed = true
+	a.cancelRebootWatcher(name)
+	stopVMMonitor(name)
+	a.stopPacketBridge(name)
+	_ = a.StopAgentSession(builtin.IDDriverReimsMacOS, name)
+	key := vmKey(name)
+	a.telemetryMu.Lock()
+	delete(a.vmTelemetry, key)
+	a.telemetryMu.Unlock()
 	a.mu.Lock()
-	delete(a.pendingChanges, vmKey(name))
-	delete(a.transitions, vmKey(name))
-	delete(a.diskPaths, vmKey(name))
-	delete(a.procSamples, vmKey(name))
+	delete(a.pendingChanges, key)
+	delete(a.transitions, key)
+	delete(a.diskPaths, key)
+	delete(a.procSamples, key)
 	gt := a.guestTools
 	a.mu.Unlock()
-	releaseVMTyping(name)
-	releaseVMThumbnail(name)
 	if gt != nil {
 		gt.UnregisterVM(name)
 	}
@@ -608,7 +626,9 @@ func (a *App) deleteVMLegacyLocked(ctx context.Context, name string, keepFiles b
 		})
 	}
 	a.wakePoll()
-	wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
+	if a.ctx != nil {
+		wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
+	}
 	return nil
 }
 

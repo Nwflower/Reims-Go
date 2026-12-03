@@ -1181,5 +1181,51 @@
   "err.hypervisor.busy_vms": "Stop all running or transitioning virtual machines before changing host virtualization boot settings",
   "err.hypervisor.busy_tasks": "Wait for active VM creation tasks to finish or cancel them before changing host virtualization boot settings",
   "err.hypervisor.set_failed": "Could not update Windows Hypervisor boot settings",
-  "err.hypervisor.unsupported": "Switching Windows Hypervisor boot settings is only supported on Windows"
+  "err.hypervisor.unsupported": "Switching Windows Hypervisor boot settings is only supported on Windows",
+  "tray.menu.stop_remote_control": "Stop AI control",
+  "tray.state.remote_control": "AI controlling",
+  "err.computer_use.phase_denied": {
+    "message": "Access to VM {name} during a protected phase was denied",
+    "$params": ["name"]
+  },
+  "err.computer_use.user_takeover": {
+    "message": "User input detected in VM {name}; external control paused",
+    "$params": ["name"]
+  },
+  "confirm.phase.title": {
+    "message": "Allow plugin access during {phase}",
+    "$params": ["phase"]
+  },
+  "confirm.phase.message": {
+    "message": "VM {name} is in the {phase} phase. Allowing grants screenshot and keyboard/mouse control",
+    "$params": ["name", "phase"]
+  },
+  "confirm.phase.allow": "Allow",
+  "confirm.phase.deny": "Deny",
+  "confirm.mirror.title": "Confirm custom download mirror",
+  "confirm.mirror.message": {
+    "message": "Allow downloading SHA-256 verified local OCR assets from custom HTTPS origin {origin}",
+    "$params": ["origin"]
+  },
+  "confirm.mirror.allow": "Allow download",
+  "agent.session.banner": {
+    "message": "AI controlling · {plugin}",
+    "$params": ["plugin"]
+  },
+  "agent.session.phase_banner": {
+    "message": "AI controlling ({phase} authorized)",
+    "$params": ["phase"]
+  },
+  "agent.session.phase_banner_timer": {
+    "message": "AI controlling ({phase} authorized · {minutes}m left)",
+    "$params": ["phase", "minutes"]
+  },
+  "agent.session.paused_manual": "Paused; waiting to resume",
+  "agent.session.takeover_manual": "Manual input detected; paused (click Resume)",
+  "agent.session.takeover_countdown": {
+    "message": "User takeover active ({seconds}s)",
+    "$params": ["seconds"]
+  },
+  "agent.session.resume": "Resume",
+  "agent.session.stop": "Stop"
 }

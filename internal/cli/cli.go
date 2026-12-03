@@ -380,11 +380,13 @@ func cmdRuntime(cfg *config.Config, loc i18n.Locale, args []string) error {
 
 func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: reims-go vm <list|create|set|start|stop|suspend|resume|discard-suspend|eject|type>")
+		return fmt.Errorf("usage: reims-go vm <list|create|set|start|stop|suspend|resume|discard-suspend|eject|type|autoinstall>")
 	}
 	ctx := context.Background()
 
 	switch args[0] {
+	case "autoinstall":
+		return cmdVMAutoInstall(cfg, loc, args[1:])
 	case "list":
 		mgr, router, err := openCLIPluginManager(cfg, false)
 		if err != nil {

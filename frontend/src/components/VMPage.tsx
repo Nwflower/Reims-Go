@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   AppWindow,
   Archive,
+  Bot,
   Camera,
   Check,
   ChevronDown,
@@ -55,13 +56,14 @@ import {
   orderEndpoints, secondaryEndpointActions, splitEndpoints, vmFeatures,
 } from '../lib/endpoints'
 import { useVMStats } from '../lib/vmStats'
-import { DiskSnapshot, HostReport, Locale, PendingChange, PluginUIContributions, VMDetail, VMEndpoint, VMInfo, VMThumbnail } from '../types'
+import { AgentSessionView, AutoInstallerProviderView, DiskSnapshot, HostReport, Locale, PendingChange, PluginUIContributions, VMDetail, VMEndpoint, VMInfo, VMThumbnail } from '../types'
 import { api } from '../wails'
 import { Button, IconButton, StatusShape, Tip, statusKind } from '../ui/controls'
 import { Switch } from '../ui/settings'
 import { HostIcon } from '../ui/themeVisuals'
 import { VersionArt } from '../macos/VersionArt'
 import { GuestArt, hasGuestArt } from './GuestIcon'
+import { VMAutoInstallPanel } from './AutoInstallPanel'
 
 export type VMAction =
   | 'start'
@@ -162,6 +164,10 @@ interface Props {
   fullscreenHotkey?: string
   dropping?: boolean
   pluginUI?: PluginUIContributions | null
+  agentSession?: AgentSessionView | null
+  autoInstallers?: AutoInstallerProviderView[]
+  onStopAgentSession?: () => void
+  onResumeAgentSession?: () => void
 }
 
 type Tone = '' | ' warn' | ' high'
@@ -214,7 +220,7 @@ interface Spec {
 }
 
 export const VMPage: React.FC<Props> = ({
-  locale, name, driverID, displayName, onDisplayNameSaved, macosMajor, state, canSuspend, currentAgentVersion, guideActive, installGuideEnabled, detail, vmInfo, host, pending, busyAction, onAction, onPluginCommand, onSettings, onOpenAffinity, onDelete, onViewLogs, onCopy, onTypeText, onTogglePreventSleep, onDeliverFile, onToast, onError, dropping, pluginUI, fullscreenHotkey,
+  locale, name, driverID, displayName, onDisplayNameSaved, macosMajor, state, canSuspend, currentAgentVersion, guideActive, installGuideEnabled, detail, vmInfo, host, pending, busyAction, onAction, onPluginCommand, onSettings, onOpenAffinity, onDelete, onViewLogs, onCopy, onTypeText, onTogglePreventSleep, onDeliverFile, onToast, onError, dropping, pluginUI, fullscreenHotkey, agentSession, autoInstallers, onStopAgentSession, onResumeAgentSession,
 }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const busy = busyAction !== undefined
@@ -946,8 +952,20 @@ export const VMPage: React.FC<Props> = ({
     }
   }
 
+  const matchedAutoInstaller = (autoInstallers ?? []).find((p) => !p.guest_families?.length || p.guest_families.includes(guestFamily))
+  const showAutoInstaller = !!matchedAutoInstaller && (
+    installing || phase === 'installer' || phase === 'recovery' || agentSession?.plugin_id === matchedAutoInstaller.plugin_id
+  )
+
   return (
-    <div className="page vm-page vm-page-drop rg-p-vm-page" data-vm-state={state} data-driver={driverID} data-guest-family={guestFamily} style={dropStyle}>
+    <div
+      className="page vm-page vm-page-drop rg-p-vm-page"
+      data-vm-state={state}
+      data-driver={driverID}
+      data-guest-family={guestFamily}
+      data-remote-control={agentSession ? 'true' : undefined}
+      style={dropStyle}
+    >
       {dropping && (
         <div className="drop-banner" role="status" aria-live="polite">
           <Upload size={16} aria-hidden="true" />
@@ -1048,6 +1066,47 @@ export const VMPage: React.FC<Props> = ({
       )}
       </div>
 
+      {agentSession && (() => {
+        const phaseLabel = agentSession.phase === 'installer'
+          ? tr('phaseInstaller')
+          : agentSession.phase === 'recovery'
+            ? tr('phaseRecovery')
+            : ''
+        const title = phaseLabel
+          ? (!agentSession.auth_until_phase_exit && (agentSession.auth_remaining_sec ?? 0) > 0
+            ? tr('remoteControlPhaseAuthTimer', {
+                phase: phaseLabel,
+                minutes: Math.max(1, Math.ceil((agentSession.auth_remaining_sec ?? 0) / 60)),
+              })
+            : tr('remoteControlPhaseAuth', { phase: phaseLabel }))
+          : tr('remoteControlActive', { plugin: agentSession.plugin_name || agentSession.plugin_id })
+        const paused = !!(agentSession.paused_for_user || agentSession.takeover_paused)
+        const sub = agentSession.takeover_paused && !agentSession.takeover_manual_wait && (agentSession.takeover_remaining_sec ?? 0) > 0
+          ? tr('remoteControlTakeoverCountdown', { seconds: agentSession.takeover_remaining_sec ?? 1 })
+          : paused
+            ? (agentSession.message || tr('remoteControlPaused'))
+            : [agentSession.stage, agentSession.message].filter(Boolean).join(' · ')
+        return (
+          <div className="notice notice-info" role="status" aria-live="polite">
+            <span className="notice-main">
+              <HostIcon name="remote-control"><Bot size={15} className="notice-icon" aria-hidden="true" /></HostIcon>
+              <span className="notice-text">
+                <span className="notice-title">{title}</span>
+                {sub && <span className="notice-sub">{sub}</span>}
+              </span>
+            </span>
+            <div className="hstack">
+              {paused && onResumeAgentSession && (
+                <Button variant="primary" onClick={onResumeAgentSession}>{tr('remoteControlResume')}</Button>
+              )}
+              {onStopAgentSession && (
+                <Button variant="danger" onClick={onStopAgentSession}>{tr('remoteControlStop')}</Button>
+              )}
+            </div>
+          </div>
+        )
+      })()}
+
       {state === 'broken' && (
         <div className="notice notice-error" role="alert">
           <span className="notice-main">
@@ -1138,6 +1197,19 @@ export const VMPage: React.FC<Props> = ({
             {tr('upgradeToNVMe')}
           </Button>
         </div>
+      )}
+
+      {showAutoInstaller && matchedAutoInstaller && (
+        <VMAutoInstallPanel
+          locale={locale}
+          provider={matchedAutoInstaller}
+          driverID={driverID}
+          vmName={name}
+          guestLang={detail?.guest_lang || 'zh-Hans:0'}
+          onCopy={onCopy}
+          onError={onError}
+          onToast={onToast}
+        />
       )}
 
       {detail && installing && (!installGuideEnabled || state === 'stopped') && (() => {

@@ -145,7 +145,8 @@ export function triageComment(triage, language) {
   if (triage.missing.length) section(text.missing, triage.missing.map((field) => "- " + text.fields[field]).join("\n"));
   if (duplicates.length) section(text.duplicates, links(duplicates));
   if (planned.length) section(text.planned, links(planned));
-  if (triage.target === "engine") section(text.target, triage.feature ? text.engineFeature : text.engineBug);
+  // Without enough details, a guess would send reporters to the upstream tracker for nothing.
+  if (triage.target === "engine" && (triage.feature || !triage.missing.length)) section(text.target, triage.feature ? text.engineFeature : text.engineBug);
   if (triage.target === "plugin" && triage.feature) section(text.target, text.plugin);
   return sections.length ? [MARKER, text.intro, ...sections].join("\n\n") : null;
 }

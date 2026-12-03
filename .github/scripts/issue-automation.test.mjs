@@ -53,9 +53,14 @@ test("the comment guides the reporter with fixed text only", async () => {
   assert.match(result.body, /请补充以下信息\*\*\n\n- Reims-Go、运行时和 macOS 的版本\n\n/);
   assert.match(result.body, /疑似重复[^\n]*\n\n- #3\n/);
   assert.match(result.body, /路线图中\*\*\n\n- #75\n/);
-  assert.match(result.body, /steelbrain\/reims-vgpu/);
-  assert.doesNotMatch(result.body, /INJECTED|everyone|#999/);
+  assert.doesNotMatch(result.body, /INJECTED|everyone|#999|steelbrain/);
   assert.deepEqual(writes.map(([method, route]) => method + " " + route), ["POST /issues/10/comments", "POST /issues/10/labels"]);
+});
+
+test("only complete bug reports are pointed to the upstream engine", async () => {
+  const run = (missing) => triageIssue(10, { ...fakeGitHub(issue()), publish: false, ask: async () => ({ kind: "bug", missing, target: "engine" }) });
+  assert.match((await run([])).body, /steelbrain\/reims-vgpu/);
+  assert.doesNotMatch((await run(["logs"])).body, /steelbrain/);
 });
 
 test("feature requests that fit a plugin are pointed to the plugin documentation", async () => {

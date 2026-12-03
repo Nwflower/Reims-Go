@@ -24,7 +24,7 @@ func TestGuestAgentKeymapScript(t *testing.T) {
 	start := strings.Index(agent, "apply_hidutil_carrier() {")
 	end := strings.Index(agent, "load_conf() {")
 	if start < 0 || end <= start || !strings.Contains(agent, `"agent_version\":`+strconv.Itoa(CurrentAgentVersion)+`,\"keymap_active\":$keymap_active`) {
-		t.Fatal("missing guest keymap script or version 11 status")
+		t.Fatal("missing guest keymap script or current agent version in status")
 	}
 	for _, input := range []string{"(null)", "(\n)", "({ HIDKeyboardModifierMappingSrc = 30064771184; HIDKeyboardModifierMappingDst = 30064771299; })"} {
 		t.Run(input, func(t *testing.T) {
@@ -121,6 +121,7 @@ const keymapShellFixture = `set -eu
 PATH="/usr/bin:/bin:$PATH"
 CAFFEINATE_PID=
 TEXT_INPUT_PID=
+CLIPBOARD_PID=
 INJECT_LOCK=./injecting
 keymap_active=false
 keymap_applied=false

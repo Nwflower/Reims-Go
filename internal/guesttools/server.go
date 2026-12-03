@@ -230,6 +230,7 @@ type registeredVM struct {
 	key                  string
 	name                 string
 	hostDropToken        string
+	regGen               uint64
 	token                string
 	sharedDir            string
 	sharedRoot           sharedRoot
@@ -286,6 +287,7 @@ type Server struct {
 	davCache         map[string]davCacheEntry
 	folderAccessMu   sync.RWMutex
 	folderGeneration uint64
+	registrationGen  uint64
 	dynamicRoutes    map[string]http.HandlerFunc
 	clipboardActive  bool
 	globalClipPolicy ClipboardPolicy
@@ -570,6 +572,8 @@ func (s *Server) RegisterVM(cfg VMConfig) {
 			delete(s.davCache, davKey)
 		}
 	}
+	s.registrationGen++
+	cur.regGen = s.registrationGen
 	cur.token = cfg.Token
 	cur.sharedDir = cfg.SharedDir
 	cur.sharedRoot = root
@@ -584,6 +588,39 @@ func (s *Server) RegisterVM(cfg VMConfig) {
 	cur.verifyFolderRoot = cfg.VerifyFolderRoot
 }
 
+// HasVM reports whether vmKey is registered with the bridge.
+func (s *Server) HasVM(vmKey string) bool {
+	return s.RegistrationGen(vmKey) > 0
+}
+
+// RegistrationGen returns the current registration generation for vmKey, or 0 if unregistered.
+func (s *Server) RegistrationGen(vmKey string) uint64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if vm := s.vms[normalizeVMRegistryKey(vmKey)]; vm != nil {
+		return vm.regGen
+	}
+	return 0
+}
+
+// UnregisterVMIfGen unregisters vmKey only when its current registration generation matches gen.
+func (s *Server) UnregisterVMIfGen(vmKey string, gen uint64) bool {
+	if gen == 0 {
+		return false
+	}
+	key := normalizeVMRegistryKey(vmKey)
+	s.folderAccessMu.Lock()
+	defer s.folderAccessMu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	vm := s.vms[key]
+	if vm == nil || vm.regGen != gen {
+		return false
+	}
+	s.unregisterVMLocked(key)
+	return true
+}
+
 // UnregisterVM releases all host-side state owned by a deleted VM. In-flight
 // requests retain only their own snapshot and fail authentication on retry.
 func (s *Server) UnregisterVM(vmKey string) {
@@ -593,6 +630,14 @@ func (s *Server) UnregisterVM(vmKey string) {
 	s.mu.Lock()
 	relay := s.management[key]
 	delete(s.management, key)
+	s.unregisterVMLocked(key)
+	s.mu.Unlock()
+	if relay != nil {
+		relay.close()
+	}
+}
+
+func (s *Server) unregisterVMLocked(key string) {
 	if vm := s.vms[key]; vm != nil && vm.dropShares != nil {
 		vm.dropShares.clear()
 	}
@@ -602,10 +647,6 @@ func (s *Server) UnregisterVM(vmKey string) {
 		if strings.HasPrefix(davKey, key+"/") {
 			delete(s.davCache, davKey)
 		}
-	}
-	s.mu.Unlock()
-	if relay != nil {
-		relay.close()
 	}
 }
 
@@ -1034,6 +1075,17 @@ func (s *Server) readClipboardState(wantImage bool) (ClipPayload, uint32, error)
 	return payload, seq, err
 }
 
+func (s *Server) readClipboardForSync(wantImage bool) (ClipPayload, uint32, string, error) {
+	if clip, ok := s.clip.(interface {
+		// The returned data is immutable and can be passed to io.Writer.
+		readClipboardForSync(bool) (ClipPayload, uint32, string, error)
+	}); ok {
+		return clip.readClipboardForSync(wantImage)
+	}
+	payload, seq, err := s.readClipboardState(wantImage)
+	return payload, seq, "", err
+}
+
 func setClipboardSeq(w http.ResponseWriter, seq uint32) {
 	w.Header().Set("X-Clip-Seq", strconv.FormatUint(uint64(seq), 10))
 }
@@ -1067,6 +1119,8 @@ func (s *Server) getClipboard(w http.ResponseWriter, r *http.Request, vmKey stri
 	wantsImage := strings.EqualFold(r.URL.Query().Get("accept"), "image") ||
 		strings.Contains(strings.ToLower(r.Header.Get("Accept")), "image/png")
 	since := r.URL.Query().Get("since")
+	sinceSeq, seqErr := strconv.ParseUint(r.URL.Query().Get("since_seq"), 10, 32)
+	hasSinceSeq := seqErr == nil
 
 	for {
 		ch := s.clipNotifyChan()
@@ -1089,7 +1143,7 @@ func (s *Server) getClipboard(w http.ResponseWriter, r *http.Request, vmKey stri
 			}
 
 			wantImage := wantsImage && policy.SyncImages
-			payload, seq, err := s.readClipboardState(wantImage)
+			payload, seq, h, err := s.readClipboardForSync(wantImage)
 			if err != nil {
 				atomic.AddUint64(&s.clipStatsErr, 1)
 				http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -1098,13 +1152,16 @@ func (s *Server) getClipboard(w http.ResponseWriter, r *http.Request, vmKey stri
 			syncable := payload.Kind == ClipText || (payload.Kind == ClipPNG &&
 				wantImage && len(payload.Data) <= policy.MaxImageBytes)
 			if syncable {
-				h := payloadHash(payload)
-				if since != h || time.Until(deadline) <= 0 {
+				if h == "" {
+					h = payloadHash(payload)
+				}
+				unchanged := since == h && (!hasSinceSeq || seq == uint32(sinceSeq))
+				if !unchanged || time.Until(deadline) <= 0 {
 					setClipboardSeq(w, seq)
 					w.Header().Set("X-Clip-Hash", h)
 					w.Header().Set("X-Clip-Kind", string(payload.Kind))
 					s.touchLastSeen(vmKey)
-					if since == h {
+					if unchanged {
 						w.WriteHeader(http.StatusNotModified)
 						return
 					}
@@ -1183,11 +1240,12 @@ func (s *Server) postClipboard(w http.ResponseWriter, r *http.Request, vmName st
 	}
 	payload := ClipPayload{Kind: ClipText, Data: body}
 	if isImage {
-		if !IsPNG(body) {
+		png, ok := TrimPNG(body)
+		if !ok {
 			http.Error(w, "clipboard payload must be a valid PNG", http.StatusBadRequest)
 			return
 		}
-		payload.Kind = ClipPNG
+		payload = ClipPayload{Kind: ClipPNG, Data: png}
 	} else {
 		if !utf8.Valid(body) {
 			http.Error(w, "clipboard payload must be valid UTF-8", http.StatusBadRequest)

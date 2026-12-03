@@ -1063,7 +1063,7 @@ export const VMPage: React.FC<Props> = ({
         const gtMountMode = stats?.guest_tools_mount_mode || detail.guest_tools_mount_mode || ''
         const gtSleepActive = stats?.guest_tools_sleep_guard ?? detail.guest_tools_sleep_active ?? false
         const gtAgentVersion = stats?.guest_tools_agent_version ?? detail.guest_tools_agent_version ?? 0
-        const needsUpgrade = gtConnected && gtAgentVersion > 0 && gtAgentVersion < 13
+        const needsUpgrade = gtConnected && gtAgentVersion > 0 && gtAgentVersion < 14
         const gtAttachPending = running && pending.some((p) => p.field === 'guest_tools' && p.to === 'attached')
         // Plugin switched off: show the state and hide controls that would only fail.
         const gtOff = !!detail.guest_tools_disabled

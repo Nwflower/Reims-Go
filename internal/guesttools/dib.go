@@ -15,7 +15,10 @@ import (
 // pngMagic is the standard 8-byte PNG file signature.
 var pngMagic = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
 
-const maxClipboardImageDim = 16384
+const (
+	maxClipboardImageDim    = 16384
+	maxClipboardImagePixels = 33_554_432
+)
 
 // IsPNG reports whether data starts with the PNG signature.
 func IsPNG(data []byte) bool {
@@ -42,6 +45,18 @@ func TrimPNG(raw []byte) ([]byte, bool) {
 		}
 	}
 	return nil, false
+}
+
+// ValidatePNG trims clipboard padding and checks that the PNG can be decoded.
+func ValidatePNG(raw []byte) ([]byte, bool) {
+	data, ok := TrimPNG(raw)
+	if !ok {
+		return nil, false
+	}
+	if _, err := decodeClipboardPNG(data); err != nil {
+		return nil, false
+	}
+	return data, true
 }
 
 // EncodeImageToDIB encodes an image into a standard 32-bit bottom-up Windows
@@ -87,6 +102,14 @@ func EncodePNGToDIB(pngBytes []byte) ([]byte, error) {
 	if !IsPNG(pngBytes) {
 		return nil, errors.New("payload is not a valid PNG")
 	}
+	img, err := decodeClipboardPNG(pngBytes)
+	if err != nil {
+		return nil, err
+	}
+	return EncodeImageToDIB(img)
+}
+
+func decodeClipboardPNG(pngBytes []byte) (image.Image, error) {
 	cfg, err := png.DecodeConfig(bytes.NewReader(pngBytes))
 	if err != nil {
 		return nil, fmt.Errorf("decode PNG config: %w", err)
@@ -94,11 +117,14 @@ func EncodePNGToDIB(pngBytes []byte) ([]byte, error) {
 	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxClipboardImageDim || cfg.Height > maxClipboardImageDim {
 		return nil, fmt.Errorf("PNG dimensions out of bounds: %dx%d", cfg.Width, cfg.Height)
 	}
+	if uint64(cfg.Width)*uint64(cfg.Height) > maxClipboardImagePixels {
+		return nil, fmt.Errorf("PNG pixel count out of bounds: %dx%d", cfg.Width, cfg.Height)
+	}
 	img, err := png.Decode(bytes.NewReader(pngBytes))
 	if err != nil {
 		return nil, fmt.Errorf("decode PNG: %w", err)
 	}
-	return EncodeImageToDIB(img)
+	return img, nil
 }
 
 // DecodeDIBToPNG converts 24/32-bit BI_RGB or 16/32-bit BI_BITFIELDS to PNG.

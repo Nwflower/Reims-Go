@@ -124,6 +124,65 @@ func newClipboardTestServer(clip Clipboard) *Server {
 	return srv
 }
 
+func TestClipboardGETSequenceWithUnchangedHash(t *testing.T) {
+	clip := &memClipboard{kind: ClipText, data: []byte("same text"), seq: 7}
+	srv := newClipboardTestServer(clip)
+	initial := clipboardRequest(t, srv, http.MethodGet, "", "", "", nil)
+	hash := initial.Header().Get("X-Clip-Hash")
+	if initial.Code != http.StatusOK || hash == "" || initial.Header().Get("X-Clip-Seq") != "7" {
+		t.Fatalf("initial GET: %d %v", initial.Code, initial.Header())
+	}
+	if err := clip.WriteText("same text"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, query, body string
+		status            int
+	}{
+		{"new sequence", "&since_seq=7&wait=2", "same text", http.StatusOK},
+		{"same sequence", "&since_seq=8", "", http.StatusNotModified},
+		{"legacy guest", "", "", http.StatusNotModified},
+		{"invalid sequence", "&since_seq=invalid", "", http.StatusNotModified},
+		{"out of range sequence", "&since_seq=4294967296", "", http.StatusNotModified},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := clipboardRequest(t, srv, http.MethodGet, "?since="+hash+tc.query, "", "", nil)
+			if got.Code != tc.status || got.Body.String() != tc.body || got.Header().Get("X-Clip-Seq") != "8" ||
+				got.Header().Get("X-Clip-Hash") != hash || got.Header().Get("X-Clip-Kind") != string(ClipText) {
+				t.Fatalf("GET: %d %v %q, want status %d and body %q", got.Code, got.Header(), got.Body, tc.status, tc.body)
+			}
+		})
+	}
+}
+
+func TestClipboardPOSTNormalizesPNG(t *testing.T) {
+	clip := &memClipboard{}
+	srv := newClipboardTestServer(clip)
+	pixels := makeSamplePNG(t, 1, 2, 3)
+	padded := append(bytes.Clone(pixels), 0, 0, 0)
+	post := clipboardRequest(t, srv, http.MethodPost, "", "image/png", "", padded)
+	hash, seq := post.Header().Get("X-Clip-Hash"), post.Header().Get("X-Clip-Seq")
+	if post.Code != http.StatusOK || hash != payloadHash(ClipPayload{Kind: ClipPNG, Data: pixels}) || seq == "" {
+		t.Fatalf("padded PNG POST: %d %v", post.Code, post.Header())
+	}
+	got, err := clip.Read()
+	if err != nil || got.Kind != ClipPNG || !bytes.Equal(got.Data, pixels) {
+		t.Fatalf("stored PNG: kind %q, %d bytes, error %v", got.Kind, len(got.Data), err)
+	}
+	get := clipboardRequest(t, srv, http.MethodGet, "?accept=image&since="+hash+"&since_seq="+seq, "", "", nil)
+	if get.Code != http.StatusNotModified || get.Body.Len() != 0 {
+		t.Fatalf("GET after padded PNG POST: %d, %d body bytes", get.Code, get.Body.Len())
+	}
+	repeated := clipboardRequest(t, srv, http.MethodPost, "", "image/png", "", padded)
+	if repeated.Code != http.StatusOK || repeated.Header().Get("X-Clip-Seq") != seq {
+		t.Fatalf("repeated padded PNG POST: %d %v", repeated.Code, repeated.Header())
+	}
+	invalid := clipboardRequest(t, srv, http.MethodPost, "", "image/png", "", pixels[:len(pixels)-1])
+	if invalid.Code != http.StatusBadRequest {
+		t.Fatalf("truncated PNG POST: %d, want %d", invalid.Code, http.StatusBadRequest)
+	}
+}
+
 func TestClipboardPOSTSequenceConflict(t *testing.T) {
 	oldPNG := makeSamplePNG(t, 255, 0, 0)
 	newPNG := makeSamplePNG(t, 0, 255, 0)

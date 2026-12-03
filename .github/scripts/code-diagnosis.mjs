@@ -83,6 +83,15 @@ export async function selectFindings(comments, { known, readSource, ask }) {
   return { selected, withheld };
 }
 
+export async function previousDiagnoses(github) {
+  const issues = [];
+  for (let page = 1; ; page++) {
+    const { data } = await github("GET", `/issues?state=all&per_page=100&creator=${encodeURIComponent(BOT)}&page=${page}`);
+    issues.push(...data.filter((issue) => issue.body?.startsWith(MARKER)));
+    if (data.length < 100) return issues;
+  }
+}
+
 async function main() {
   if (!process.env.PR_REVIEW_LLM_KEY?.trim()) {
     console.log("Code diagnosis skipped: set the PR_REVIEW_LLM_KEY repository secret");
@@ -92,8 +101,7 @@ async function main() {
   const event = JSON.parse(await readFile(required("GITHUB_EVENT_PATH"), "utf8"));
   const publish = process.env.GITHUB_EVENT_NAME === "schedule" || String(event.inputs?.publish) === "true";
   const github = repositoryClient({ apiUrl: required("GITHUB_API_URL"), repository, token: required("GITHUB_TOKEN") });
-  const { data: botIssues } = await github("GET", `/issues?state=all&per_page=100&creator=${encodeURIComponent(BOT)}`);
-  const previous = botIssues.filter((issue) => issue.body?.startsWith(MARKER));
+  const previous = await previousDiagnoses(github);
   if (publish && previous.filter((issue) => issue.state === "open").length >= MAX_OPEN_ISSUES) {
     console.log("Code diagnosis skipped: handle the open diagnosis issues first");
     return;

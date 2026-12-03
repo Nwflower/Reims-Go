@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { test } from "node:test";
-import { AREAS, diagnosisIssue, fingerprint, selectFindings } from "./code-diagnosis.mjs";
+import { AREAS, diagnosisIssue, fingerprint, previousDiagnoses, selectFindings } from "./code-diagnosis.mjs";
 import { askModel, issueLanguage, parseTriage, skipReason, triageIssue } from "./issue-triage.mjs";
 
 const reporter = { login: "reporter", type: "User" };
@@ -136,4 +136,13 @@ test("diagnosis issues link to the code and cannot mention users", () => {
 
 test("every diagnosis area exists", () => {
   for (const path of AREAS.flatMap((area) => area.split(","))) assert.ok(existsSync(new URL("../../" + path, import.meta.url)), path);
+});
+
+test("diagnosis history covers every page of bot issues", async () => {
+  const issues = Array.from({ length: 130 }, (_, number) => ({ number, body: "<!-- reims-diagnosis:" + number + " -->" }));
+  const github = async (method, route) => {
+    const page = Number(/&page=(\d+)/.exec(route)[1]);
+    return { data: issues.slice((page - 1) * 100, page * 100) };
+  };
+  assert.equal((await previousDiagnoses(github)).length, 130);
 });

@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 0,
+  "authors": ["reiasu2"],
+  "zh": "修复在处理器核心弹窗中勾选核心、切换模式或调整 EcoQoS 开关后，未保存前因后台状态刷新自动跳回旧配置的问题。",
+  "en": "Preserve unsaved core selections, mode changes, and EcoQoS toggles in the CPU cores dialog when background host refreshes occur."
+}

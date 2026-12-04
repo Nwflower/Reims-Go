@@ -794,7 +794,7 @@
   "monitor.stall_warn": "[警告] 连续 90 秒几乎无 CPU 与磁盘写入，虚拟机可能停在启动或重启阶段；可切到「QEMU」页签排查，或下次引导时按住 Win+V 查看内核输出",
   "monitor.serial.boot": "[引导] UEFI 正在启动 OpenCore 引导程序",
   "monitor.serial.xnu": "[引导] OpenCore 已交接 macOS 内核（XNU 正在加载系统与驱动）",
-  "monitor.serial.provision_ready": "[预配置] macOS 已完成安装并首次启动就绪，点击「退出恢复模式」移除安装介质并启用网络与 Guest Tools",
+  "monitor.serial.provision_ready": "[预配置] macOS 已完成安装并首次启动就绪，可点击「完成安装」移除安装介质并启用网络与 Guest Tools",
   "monitor.qemu.gpu": {
     "message": "[图形] vGPU 已初始化：{device}",
     "$params": [
@@ -1193,6 +1193,10 @@
     "message": "检测到用户在虚拟机 {name} 中操作键鼠，已暂停外部输入",
     "$params": ["name"]
   },
+  "err.computer_use.session_paused": {
+    "message": "虚拟机 {name} 的自动操作已暂停，恢复后再继续外部输入",
+    "$params": ["name"]
+  },
   "confirm.phase.title": {
     "message": "允许外部插件操作{phase}阶段",
     "$params": ["phase"]
@@ -1222,11 +1226,15 @@
     "$params": ["phase", "minutes"]
   },
   "agent.session.paused_manual": "已暂停，等待手动继续",
+  "agent.session.paused_by_user": "已手动暂停，现在可操作画面，点继续恢复",
+  "agent.session.locked_prefix": "画面已锁定防干扰 · ",
+  "agent.session.locked_status": "画面已锁定防干扰（点暂停可接管）",
   "agent.session.takeover_manual": "检测到键鼠操作，已暂停（点击继续）",
   "agent.session.takeover_countdown": {
     "message": "用户接管中，{seconds} 秒后恢复",
     "$params": ["seconds"]
   },
+  "agent.session.pause": "暂停",
   "agent.session.resume": "继续",
   "agent.session.stop": "停止"
 }

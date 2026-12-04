@@ -1,4 +1,4 @@
-import { Copy, Play, RotateCw, Square } from 'lucide-react'
+import { Copy, Pause, Play, RotateCw, Square } from 'lucide-react'
 import React, { useEffect, useState } from 'react'
 import { I18nKey, t } from '../i18n'
 import { AutoInstallerProviderView, AutoInstallStartRequest, AutoInstallStatus, Locale } from '../types'
@@ -20,7 +20,7 @@ export interface AutoInstallDraftFields {
 
 export const defaultAutoInstallDraft = (): AutoInstallDraftFields => ({
   enabled: false,
-  autoInstall: false,
+  autoInstall: true,
   installGuestTools: true,
   fullName: 'Reims User',
   accountName: 'reims',
@@ -34,7 +34,7 @@ const ASCII_PRINTABLE = /^[\x20-\x7E]+$/
 const ACCOUNT_NAME_RE = /^[a-z][a-z0-9_-]{0,31}$/
 
 export function validateAutoInstallDraft(d: AutoInstallDraftFields): boolean {
-  if (!d.enabled && !d.autoInstall) return true
+  if (!d.enabled) return true
   if (!d.slaAccepted) return false
   if (!d.fullName.trim() || !ASCII_PRINTABLE.test(d.fullName.trim())) return false
   if (!ACCOUNT_NAME_RE.test(d.accountName.trim().toLowerCase())) return false
@@ -42,27 +42,22 @@ export function validateAutoInstallDraft(d: AutoInstallDraftFields): boolean {
   return true
 }
 
-interface FieldsProps {
+interface OCRRowProps {
   locale: Locale
   provider?: AutoInstallerProviderView
-  showPluginFields?: boolean
-  showGuestToolsOption?: boolean
   guestLang: string
-  draft: AutoInstallDraftFields
-  onChange: (next: AutoInstallDraftFields) => void
   onError?: (title: string, err: unknown) => void
 }
 
-export const AutoInstallPreflightFields: React.FC<FieldsProps> = ({
-  locale, provider, showPluginFields = true, showGuestToolsOption = false, guestLang, draft, onChange, onError,
+export const AutoInstallOCRStatusRow: React.FC<OCRRowProps> = ({
+  locale, provider, guestLang, onError,
 }) => {
   const tr = (k: I18nKey, vars?: Record<string, string | number>) => t(locale, k, vars)
   const [ocrStatus, setOcrStatus] = useState<{ ready: boolean; backend: string } | null>(null)
   const [downloadingOCR, setDownloadingOCR] = useState(false)
-  const pluginActive = !!provider && showPluginFields
 
   useEffect(() => {
-    if (!pluginActive || !provider) {
+    if (!provider) {
       setOcrStatus(null)
       return
     }
@@ -80,9 +75,7 @@ export const AutoInstallPreflightFields: React.FC<FieldsProps> = ({
         if (alive) console.warn('[autoinstall] preflight probe failed:', err)
       })
     return () => { alive = false }
-  }, [pluginActive, provider?.plugin_id, guestLang])
-
-  const set = (patch: Partial<AutoInstallDraftFields>) => onChange({ ...draft, ...patch })
+  }, [provider?.plugin_id, guestLang])
 
   const downloadOCR = async () => {
     if (!provider) return
@@ -100,17 +93,42 @@ export const AutoInstallPreflightFields: React.FC<FieldsProps> = ({
     }
   }
 
+  if (!provider || !ocrStatus) return null
+  return (
+    <SetRow
+      title={ocrStatus.ready ? tr('autoInstallOCRReady', { backend: ocrStatus.backend }) : tr('autoInstallOCRMissing')}
+      control={!ocrStatus.ready ? (
+        <Button disabled={downloadingOCR} onClick={() => void downloadOCR()}>
+          {tr('autoInstallDownloadOCR')}
+        </Button>
+      ) : undefined}
+    />
+  )
+}
+
+interface FieldsProps {
+  locale: Locale
+  provider?: AutoInstallerProviderView
+  showPluginFields?: boolean
+  showOCRRow?: boolean
+  showGuestToolsOption?: boolean
+  guestLang: string
+  draft: AutoInstallDraftFields
+  onChange: (next: AutoInstallDraftFields) => void
+  onError?: (title: string, err: unknown) => void
+}
+
+export const AutoInstallPreflightFields: React.FC<FieldsProps> = ({
+  locale, provider, showPluginFields = true, showOCRRow = true, showGuestToolsOption = false, guestLang, draft, onChange, onError,
+}) => {
+  const tr = (k: I18nKey, vars?: Record<string, string | number>) => t(locale, k, vars)
+  const pluginActive = !!provider && showPluginFields
+  const set = (patch: Partial<AutoInstallDraftFields>) => onChange({ ...draft, ...patch })
+
   return (
     <>
-      {pluginActive && ocrStatus && (
-        <SetRow
-          title={ocrStatus.ready ? tr('autoInstallOCRReady', { backend: ocrStatus.backend }) : tr('autoInstallOCRMissing')}
-          control={!ocrStatus.ready ? (
-            <Button disabled={downloadingOCR} onClick={() => void downloadOCR()}>
-              {tr('autoInstallDownloadOCR')}
-            </Button>
-          ) : undefined}
-        />
+      {pluginActive && showOCRRow && (
+        <AutoInstallOCRStatusRow locale={locale} provider={provider} guestLang={guestLang} onError={onError} />
       )}
       <SetRow
         title={tr('autoInstallFullName')}
@@ -221,7 +239,7 @@ export const VMAutoInstallPanel: React.FC<VMCardProps> = ({
   const [status, setStatus] = useState<AutoInstallStatus | null>(null)
   const [expanded, setExpanded] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [draft, setDraft] = useState<AutoInstallDraftFields>(() => ({ ...defaultAutoInstallDraft(), enabled: true }))
+  const [draft, setDraft] = useState<AutoInstallDraftFields>(() => defaultAutoInstallDraft())
 
   const refreshStatus = async () => {
     try {
@@ -245,17 +263,19 @@ export const VMAutoInstallPanel: React.FC<VMCardProps> = ({
     if (!validateAutoInstallDraft(draft)) return
     setBusy(true)
     try {
+      const fullMode = draft.enabled
       const req: AutoInstallStartRequest = {
         plugin_id: provider.plugin_id,
         driver_id: driverID,
         vm_name: vmName,
+        mode: fullMode ? 'full' : 'recovery_only',
         guest_lang: guestLang || 'zh-Hans:0',
-        full_name: draft.fullName.trim(),
-        account_name: draft.accountName.trim().toLowerCase(),
-        password: draft.password,
-        appearance: draft.appearance,
-        sla_accepted: draft.slaAccepted,
-        save_unlock_credential: draft.saveUnlockCredential,
+        full_name: fullMode ? draft.fullName.trim() : '',
+        account_name: fullMode ? draft.accountName.trim().toLowerCase() : '',
+        password: fullMode ? draft.password : '',
+        appearance: fullMode ? draft.appearance : undefined,
+        sla_accepted: fullMode ? draft.slaAccepted : true,
+        save_unlock_credential: fullMode && draft.saveUnlockCredential,
         start_vm_if_stopped: true,
       }
       await api.StartAutoInstall(req)
@@ -264,6 +284,18 @@ export const VMAutoInstallPanel: React.FC<VMCardProps> = ({
       await refreshStatus()
     } catch (err) {
       onError(tr('autoInstallStart'), err)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const pause = async () => {
+    setBusy(true)
+    try {
+      await api.PauseAgentSession(driverID, vmName)
+      await refreshStatus()
+    } catch (err) {
+      onError(tr('autoInstallPause'), err)
     } finally {
       setBusy(false)
     }
@@ -317,6 +349,11 @@ export const VMAutoInstallPanel: React.FC<VMCardProps> = ({
         desc={status?.stage ? `${status.stage}${status.pause_reason ? ` · ${status.pause_reason}` : ''}` : tr('autoInstallDesc')}
         control={
           <div className="hstack">
+            {active && !paused && (
+              <Button icon={<Pause size={14} />} disabled={busy} onClick={() => void pause()}>
+                {tr('autoInstallPause')}
+              </Button>
+            )}
             {paused && (
               <Button variant="primary" icon={<RotateCw size={14} />} disabled={busy} onClick={() => void resume()}>
                 {tr('autoInstallResume')}
@@ -333,23 +370,45 @@ export const VMAutoInstallPanel: React.FC<VMCardProps> = ({
               </Button>
             )}
             {!active && (
-              <Button variant="primary" icon={<Play size={14} />} onClick={() => setExpanded((v) => !v)}>
-                {tr('autoInstallStart')}
-              </Button>
+              <>
+                <Button variant="ghost" disabled={busy} onClick={() => setExpanded((v) => !v)}>
+                  {tr(expanded ? 'autoInstallHideOptions' : 'autoInstallOptions')}
+                </Button>
+                {!expanded && (
+                  <Button variant="primary" icon={<Play size={14} />} disabled={busy} onClick={() => void start()}>
+                    {tr('autoInstallStart')}
+                  </Button>
+                )}
+              </>
             )}
           </div>
         }
       />
       {!active && expanded && (
         <>
-          <AutoInstallPreflightFields
-            locale={locale}
-            provider={provider}
-            guestLang={guestLang}
-            draft={draft}
-            onChange={setDraft}
-            onError={onError}
+          <AutoInstallOCRStatusRow locale={locale} provider={provider} guestLang={guestLang} onError={onError} />
+          <SetRow
+            title={tr('autoInstallIncludeAccountToggle')}
+            desc={tr('autoInstallRecoveryOnlyHint')}
+            control={
+              <Switch
+                label={tr('autoInstallIncludeAccountToggle')}
+                checked={draft.enabled}
+                onChange={(enabled) => setDraft((d) => ({ ...d, enabled }))}
+              />
+            }
           />
+          {draft.enabled && (
+            <AutoInstallPreflightFields
+              locale={locale}
+              provider={provider}
+              showOCRRow={false}
+              guestLang={guestLang}
+              draft={draft}
+              onChange={setDraft}
+              onError={onError}
+            />
+          )}
           <SetRow
             title=""
             control={

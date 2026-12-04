@@ -41,7 +41,7 @@ import { Button, IconButton } from '../ui/controls'
 import { NumberField, PopupSelect, RangeField, Segmented, SetGroup, SetRow, Switch } from '../ui/settings'
 import { Modal } from '../ui/dialog'
 import { api } from '../wails'
-import { AutoInstallDraftFields, AutoInstallPreflightFields, defaultAutoInstallDraft, validateAutoInstallDraft } from './AutoInstallPanel'
+import { AutoInstallDraftFields, AutoInstallOCRStatusRow, AutoInstallPreflightFields, defaultAutoInstallDraft, validateAutoInstallDraft } from './AutoInstallPanel'
 
 const SchemaForm = lazy(() => import('./SchemaForm').then((m) => ({ default: m.SchemaForm })))
 const BUILTIN_MACOS_DRIVER = 'builtin.driver.reims-macos'
@@ -241,7 +241,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported
   const macAutoInstaller = autoInstallers.find((p) => !p.guest_families?.length || p.guest_families.includes('macos'))
   const provisionSupported = !isCustomDriver && (opts.source_mode === 'offline' || opts.source_mode === 'installer')
   const autoInstallSupported = provisionSupported && !!macAutoInstaller
-  const provisionActive = provisionSupported && (autoDraft.enabled || (autoInstallSupported && autoDraft.autoInstall))
+  const provisionActive = provisionSupported && autoDraft.enabled
   const autoInstallActive = autoInstallSupported && autoDraft.autoInstall
   const autoInstallValid = !provisionActive || validateAutoInstallDraft(autoDraft)
 
@@ -263,13 +263,14 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported
         plugin_id: macAutoInstaller.plugin_id,
         driver_id: BUILTIN_MACOS_DRIVER,
         vm_name: payload.name,
+        mode: provisionActive ? 'full' : 'recovery_only',
         guest_lang: payload.guest_lang || 'zh-Hans:0',
-        full_name: autoDraft.fullName.trim(),
-        account_name: autoDraft.accountName.trim().toLowerCase(),
-        password: autoDraft.password,
-        appearance: autoDraft.appearance,
-        sla_accepted: autoDraft.slaAccepted,
-        save_unlock_credential: autoDraft.saveUnlockCredential,
+        full_name: provisionActive ? autoDraft.fullName.trim() : '',
+        account_name: provisionActive ? autoDraft.accountName.trim().toLowerCase() : '',
+        password: provisionActive ? autoDraft.password : '',
+        appearance: provisionActive ? autoDraft.appearance : undefined,
+        sla_accepted: provisionActive ? autoDraft.slaAccepted : true,
+        save_unlock_credential: provisionActive && autoDraft.saveUnlockCredential,
         start_vm_if_stopped: true,
       }
       onSubmit({ ...payload, start: false }, { opts, step: REVIEW_STEP }, autoReq, provisionReq)
@@ -922,7 +923,29 @@ const Review: React.FC<ReviewProps> = ({ locale, host, opts, issues, checking, c
       </SetGroup>
 
       {provisionSupported && (
-        <SetGroup title={tr('provisionGroupTitle')}>
+        <SetGroup title={tr(autoInstaller ? 'autoSetupGroupTitle' : 'provisionGroupTitle')}>
+          {autoInstaller && (
+            <>
+              <SetRow
+                title={tr('autoRecoveryToggle')}
+                desc={tr('autoRecoveryDesc')}
+                control={
+                  <Switch
+                    label={tr('autoRecoveryToggle')}
+                    checked={autoDraft.autoInstall}
+                    onChange={(autoInstall) => onAutoDraft({ ...autoDraft, autoInstall })}
+                  />
+                }
+              />
+              {autoDraft.autoInstall && (
+                <AutoInstallOCRStatusRow
+                  locale={locale}
+                  provider={autoInstaller}
+                  guestLang={opts.guest_lang || 'zh-Hans:0'}
+                />
+              )}
+            </>
+          )}
           <SetRow
             title={tr('provisionToggle')}
             desc={tr('provisionDesc')}
@@ -930,28 +953,16 @@ const Review: React.FC<ReviewProps> = ({ locale, host, opts, issues, checking, c
               <Switch
                 label={tr('provisionToggle')}
                 checked={autoDraft.enabled}
-                onChange={(enabled) => onAutoDraft({ ...autoDraft, enabled, autoInstall: enabled ? autoDraft.autoInstall : false })}
+                onChange={(enabled) => onAutoDraft({ ...autoDraft, enabled })}
               />
             }
           />
-          {autoInstaller && (
-            <SetRow
-              title={tr('provisionAutoInstallToggle')}
-              desc={tr('autoInstallDesc')}
-              control={
-                <Switch
-                  label={tr('provisionAutoInstallToggle')}
-                  checked={autoDraft.autoInstall}
-                  onChange={(autoInstall) => onAutoDraft({ ...autoDraft, autoInstall, enabled: autoInstall ? true : autoDraft.enabled })}
-                />
-              }
-            />
-          )}
           {autoDraft.enabled && (
             <AutoInstallPreflightFields
               locale={locale}
               provider={autoInstaller}
               showPluginFields={!!autoInstaller && autoDraft.autoInstall}
+              showOCRRow={false}
               showGuestToolsOption={true}
               guestLang={opts.guest_lang || 'zh-Hans:0'}
               draft={autoDraft}

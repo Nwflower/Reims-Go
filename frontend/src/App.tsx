@@ -1560,6 +1560,11 @@ export const App: React.FC = () => {
                       .then(() => refresh())
                       .catch((e) => fail(tr('remoteControlStop'), e))
                   }}
+                  onPauseAgentSession={() => {
+                    api.PauseAgentSession(selectedVM.driver_id ?? '', selectedVM.name)
+                      .then(() => refresh())
+                      .catch((e) => fail(tr('remoteControlPause'), e))
+                  }}
                   onResumeAgentSession={() => {
                     api.ResumeAgentSession(selectedVM.driver_id ?? '', selectedVM.name)
                       .then(() => refresh())

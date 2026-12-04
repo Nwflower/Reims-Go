@@ -794,7 +794,7 @@
   "monitor.stall_warn": "[warn] Almost no CPU or disk activity for 90s; VM may be stalled during boot/reboot. Check the QEMU log tab or hold Win+V on next boot for verbose output",
   "monitor.serial.boot": "[boot] UEFI starting OpenCore bootloader",
   "monitor.serial.xnu": "[boot] OpenCore handed off to macOS kernel (XNU loading)",
-  "monitor.serial.provision_ready": "[provision] macOS finished installing and reached first boot; click Exit recovery mode to eject media and enable network and Guest Tools",
+  "monitor.serial.provision_ready": "[provision] macOS finished installing and reached first boot; click Finish Install to eject media and enable network and Guest Tools",
   "monitor.qemu.gpu": {
     "message": "[gpu] vGPU initialized: {device}",
     "$params": [
@@ -1193,6 +1193,10 @@
     "message": "User input detected in VM {name}; external control paused",
     "$params": ["name"]
   },
+  "err.computer_use.session_paused": {
+    "message": "Automation on VM {name} is paused; resume before sending input",
+    "$params": ["name"]
+  },
   "confirm.phase.title": {
     "message": "Allow plugin access during {phase}",
     "$params": ["phase"]
@@ -1222,11 +1226,15 @@
     "$params": ["phase", "minutes"]
   },
   "agent.session.paused_manual": "Paused; waiting to resume",
+  "agent.session.paused_by_user": "Paused; VM input unlocked — click Resume to continue",
+  "agent.session.locked_prefix": "Input locked · ",
+  "agent.session.locked_status": "Input locked (click Pause to take over)",
   "agent.session.takeover_manual": "Manual input detected; paused (click Resume)",
   "agent.session.takeover_countdown": {
     "message": "User takeover active ({seconds}s)",
     "$params": ["seconds"]
   },
+  "agent.session.pause": "Pause",
   "agent.session.resume": "Resume",
   "agent.session.stop": "Stop"
 }

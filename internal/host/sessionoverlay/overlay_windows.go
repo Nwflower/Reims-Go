@@ -15,11 +15,23 @@ const (
 	wmDestroy     = 0x0002
 	wmPaint       = 0x000F
 	wmClose       = 0x0010
+	wmSetCursor   = 0x0020
 	wmMouseAct    = 0x0021
 	wmTimer       = 0x0113
+	wmMouseMove   = 0x0200
+	wmLButtonDown = 0x0201
 	wmLButtonUp   = 0x0202
+	wmRButtonDown = 0x0204
+	wmRButtonUp   = 0x0205
+	wmMButtonDown = 0x0207
+	wmMButtonUp   = 0x0208
+	wmMouseWheel  = 0x020A
+	wmXButtonDown = 0x020B
+	wmXButtonUp   = 0x020C
+	wmMouseHWheel = 0x020E
 	wmSyncState   = 0x8003
 	maNoActivate  = 3
+	idcArrow      = 32512
 	wsPopup       = 0x80000000
 	wsClipSibs    = 0x04000000
 	wsExLayered   = 0x00080000
@@ -40,6 +52,8 @@ const (
 	transparent   = 1
 	gwlpOwner     = -8
 	timerSyncID   = 1
+	hudWidth      = 460
+	hudHeight     = 58
 )
 
 var (
@@ -74,6 +88,8 @@ var (
 	procGetWindowPID     = user32.NewProc("GetWindowThreadProcessId")
 	procGetWindowLongPtr = user32.NewProc("GetWindowLongPtrW")
 	procSetWindowLongPtr = user32.NewProc("SetWindowLongPtrW")
+	procLoadCursorW      = user32.NewProc("LoadCursorW")
+	procSetCursor        = user32.NewProc("SetCursor")
 	procGetModuleHandleW = kernel32.NewProc("GetModuleHandleW")
 	procCreateSolidBrush = gdi32.NewProc("CreateSolidBrush")
 	procCreateFontW      = gdi32.NewProc("CreateFontW")
@@ -82,13 +98,15 @@ var (
 	procSetBkMode        = gdi32.NewProc("SetBkMode")
 	procSetTextColor     = gdi32.NewProc("SetTextColor")
 
-	classOnce  sync.Once
-	className  string
-	classSeq   atomic.Uint64
-	hwndMapMu  sync.RWMutex
-	hwndToEnt  = map[uintptr]*entry{}
-	wndProcCB  = syscall.NewCallback(overlayWndProc)
-	enumFindCB = syscall.NewCallback(enumFindOwnerProc)
+	classOnce       sync.Once
+	className       string
+	shieldClassName string
+	classSeq        atomic.Uint64
+	hwndMapMu       sync.RWMutex
+	hwndToEnt       = map[uintptr]*entry{}
+	wndProcCB       = syscall.NewCallback(overlayWndProc)
+	shieldWndProcCB = syscall.NewCallback(shieldWndProc)
+	enumFindCB      = syscall.NewCallback(enumFindOwnerProc)
 )
 
 type winPoint struct{ X, Y int32 }
@@ -131,17 +149,21 @@ type winMsg struct {
 type entry struct {
 	mgr *Manager
 
-	mu       sync.Mutex
-	state    State
-	hwnd     uintptr
-	owner    uintptr
-	visible  bool
-	lastX    int32
-	lastY    int32
-	stopRect winRect
-	resRect  winRect
-	closed   bool
-	done     chan struct{}
+	mu            sync.Mutex
+	state         State
+	hwnd          uintptr
+	shieldHwnd    uintptr
+	owner         uintptr
+	visible       bool
+	shieldVisible bool
+	shieldRect    winRect
+	lastX         int32
+	lastY         int32
+	stopRect      winRect
+	pauseRect     winRect
+	resRect       winRect
+	closed        bool
+	done          chan struct{}
 }
 
 func (m *Manager) upsertPlatform(state State) {
@@ -211,20 +233,35 @@ func (e *entry) close() {
 	<-e.done
 }
 
-func ensureOverlayClass() (string, uintptr) {
+func ensureOverlayClass() (string, string, uintptr) {
 	hInst, _, _ := procGetModuleHandleW.Call(0)
 	classOnce.Do(func() {
-		className = fmt.Sprintf("ReimsGoAgentSessionOverlay_%d", classSeq.Add(1))
+		seq := classSeq.Add(1)
+		hArrow, _, _ := procLoadCursorW.Call(0, idcArrow)
+
+		className = fmt.Sprintf("ReimsGoAgentSessionOverlay_%d", seq)
 		clsPtr, _ := syscall.UTF16PtrFromString(className)
 		wc := wndClassExW{
 			LpfnWndProc:   wndProcCB,
 			HInstance:     hInst,
+			HCursor:       hArrow,
 			LpszClassName: clsPtr,
 		}
 		wc.CbSize = uint32(unsafe.Sizeof(wc))
 		_, _, _ = procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
+
+		shieldClassName = fmt.Sprintf("ReimsGoAgentInputShield_%d", seq)
+		sClsPtr, _ := syscall.UTF16PtrFromString(shieldClassName)
+		swc := wndClassExW{
+			LpfnWndProc:   shieldWndProcCB,
+			HInstance:     hInst,
+			HCursor:       hArrow,
+			LpszClassName: sClsPtr,
+		}
+		swc.CbSize = uint32(unsafe.Sizeof(swc))
+		_, _, _ = procRegisterClassExW.Call(uintptr(unsafe.Pointer(&swc)))
 	})
-	return className, hInst
+	return className, shieldClassName, hInst
 }
 
 func (e *entry) run() {
@@ -232,23 +269,39 @@ func (e *entry) run() {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
-	cls, hInst := ensureOverlayClass()
+	cls, shieldCls, hInst := ensureOverlayClass()
 	clsPtr, _ := syscall.UTF16PtrFromString(cls)
 	titlePtr, _ := syscall.UTF16PtrFromString("Reims-Go Agent Session")
 
-	const width, height = 440, 58
 	hwnd, _, _ := procCreateWindowExW.Call(
 		wsExLayered|wsExToolWin|wsExNoAct,
 		uintptr(unsafe.Pointer(clsPtr)),
 		uintptr(unsafe.Pointer(titlePtr)),
 		wsPopup|wsClipSibs,
-		0, 0, width, height,
+		0, 0, hudWidth, hudHeight,
 		0, 0, hInst, 0,
 	)
 	if hwnd == 0 {
 		return
 	}
 	_, _, _ = procSetLayeredAttr.Call(hwnd, 0, 240, lwaAlpha)
+
+	// Transparent client-area mouse shield (1/255 alpha: visually invisible,
+	// hit-testable by DWM so QEMU receives zero mouse move/click/wheel while
+	// the Windows host cursor stays free to move and click the HUD above it).
+	sClsPtr, _ := syscall.UTF16PtrFromString(shieldCls)
+	sTitlePtr, _ := syscall.UTF16PtrFromString("Reims-Go Input Shield")
+	shieldHwnd, _, _ := procCreateWindowExW.Call(
+		wsExLayered|wsExToolWin|wsExNoAct,
+		uintptr(unsafe.Pointer(sClsPtr)),
+		uintptr(unsafe.Pointer(sTitlePtr)),
+		wsPopup|wsClipSibs,
+		0, 0, 1, 1,
+		0, 0, hInst, 0,
+	)
+	if shieldHwnd != 0 {
+		_, _, _ = procSetLayeredAttr.Call(shieldHwnd, 0, 1, lwaAlpha)
+	}
 
 	hwndMapMu.Lock()
 	hwndToEnt[hwnd] = e
@@ -261,14 +314,18 @@ func (e *entry) run() {
 
 	e.mu.Lock()
 	e.hwnd = hwnd
+	e.shieldHwnd = shieldHwnd
 	alreadyClosed := e.closed
 	e.mu.Unlock()
 	if alreadyClosed {
+		if shieldHwnd != 0 {
+			_, _, _ = procDestroyWindow.Call(shieldHwnd)
+		}
 		_, _, _ = procDestroyWindow.Call(hwnd)
 		return
 	}
 
-	_, _, _ = procSetTimer.Call(hwnd, timerSyncID, 200, 0)
+	_, _, _ = procSetTimer.Call(hwnd, timerSyncID, 100, 0)
 	e.syncPosition(hwnd)
 
 	var msg winMsg
@@ -323,6 +380,8 @@ func (e *entry) syncPosition(hwnd uintptr) {
 	e.mu.Lock()
 	pid := e.state.PID
 	owner := e.owner
+	inputLocked := e.state.InputLocked
+	shieldHwnd := e.shieldHwnd
 	e.mu.Unlock()
 
 	if owner != 0 {
@@ -339,6 +398,9 @@ func (e *entry) syncPosition(hwnd uintptr) {
 		owner = findOwnerWindow(pid)
 		if owner != 0 {
 			_, _, _ = procSetWindowLongPtr.Call(hwnd, ^uintptr(7), owner)
+			if shieldHwnd != 0 {
+				_, _, _ = procSetWindowLongPtr.Call(shieldHwnd, ^uintptr(7), owner)
+			}
 		}
 	}
 	e.mu.Lock()
@@ -365,14 +427,17 @@ func (e *entry) syncPosition(hwnd uintptr) {
 		e.hide(hwnd)
 		return
 	}
-	const width, height int32 = 440, 58
-	x := origin.X + max(int32(8), cr.Right-width-16)
+	clientW := cr.Right - cr.Left
+	clientH := cr.Bottom - cr.Top
+	x := origin.X + max(int32(8), clientW-hudWidth-16)
 	y := origin.Y + 36
 	e.mu.Lock()
 	moved := !e.visible || x != e.lastX || y != e.lastY
 	e.lastX, e.lastY = x, y
 	wasHidden := !e.visible
 	e.visible = true
+	wasShieldVis := e.shieldVisible
+	prevShieldRect := e.shieldRect
 	e.mu.Unlock()
 	if moved {
 		flags := uintptr(swpNoSize | swpNoZOrder | swpNoActivate | swpNoOwnerZ)
@@ -381,13 +446,41 @@ func (e *entry) syncPosition(hwnd uintptr) {
 		}
 		_, _, _ = procSetWindowPos.Call(hwnd, 0, uintptr(x), uintptr(y), 0, 0, flags)
 	}
+	if shieldHwnd != 0 {
+		if inputLocked && clientW > 0 && clientH > 0 {
+			target := winRect{Left: origin.X, Top: origin.Y, Right: origin.X + clientW, Bottom: origin.Y + clientH}
+			if !wasShieldVis || target != prevShieldRect || moved || wasHidden {
+				sFlags := uintptr(swpNoActivate | swpNoOwnerZ)
+				if !wasShieldVis {
+					sFlags |= swpShowWindow
+				}
+				// Insert shield strictly behind the HUD hwnd (and above the owned VM window).
+				_, _, _ = procSetWindowPos.Call(shieldHwnd, hwnd, uintptr(origin.X), uintptr(origin.Y), uintptr(clientW), uintptr(clientH), sFlags)
+				e.mu.Lock()
+				e.shieldVisible = true
+				e.shieldRect = target
+				e.mu.Unlock()
+			}
+		} else if wasShieldVis {
+			_, _, _ = procShowWindow.Call(shieldHwnd, swHide)
+			e.mu.Lock()
+			e.shieldVisible = false
+			e.mu.Unlock()
+		}
+	}
 }
 
 func (e *entry) hide(hwnd uintptr) {
 	e.mu.Lock()
 	wasVisible := e.visible
 	e.visible = false
+	wasShieldVis := e.shieldVisible
+	e.shieldVisible = false
+	shieldHwnd := e.shieldHwnd
 	e.mu.Unlock()
+	if wasShieldVis && shieldHwnd != 0 {
+		_, _, _ = procShowWindow.Call(shieldHwnd, swHide)
+	}
 	if wasVisible {
 		_, _, _ = procShowWindow.Call(hwnd, swHide)
 	}
@@ -417,6 +510,7 @@ func (e *entry) paint(hwnd uintptr) {
 	textColor := rgb(242, 245, 250)
 	subColor := rgb(176, 184, 198)
 	stopBg := rgb(210, 58, 52)
+	pauseBg := rgb(208, 130, 18)
 	resBg := rgb(36, 118, 226)
 	if !st.Dark {
 		bgColor = rgb(248, 249, 252)
@@ -446,13 +540,18 @@ func (e *entry) paint(hwnd uintptr) {
 
 	stopRect := winRect{Left: rc.Right - 64, Top: 14, Right: rc.Right - 10, Bottom: 42}
 	var resRect winRect
+	var pauseRect winRect
 	textRight := stopRect.Left - 8
 	if st.CanResume {
 		resRect = winRect{Left: stopRect.Left - 62, Top: 14, Right: stopRect.Left - 8, Bottom: 42}
 		textRight = resRect.Left - 8
+	} else if st.CanPause {
+		pauseRect = winRect{Left: stopRect.Left - 62, Top: 14, Right: stopRect.Left - 8, Bottom: 42}
+		textRight = pauseRect.Left - 8
 	}
 	e.mu.Lock()
 	e.stopRect = stopRect
+	e.pauseRect = pauseRect
 	e.resRect = resRect
 	e.mu.Unlock()
 
@@ -488,12 +587,17 @@ func (e *entry) paint(hwnd uintptr) {
 	_, _, _ = procSetTextColor.Call(hdc, rgb(255, 255, 255))
 	drawWinText(hdc, st.StopLabel, &stopRect, dtCenter|dtVCenter|dtSingleLine)
 
-	// Draw Resume button when paused.
+	// Draw Resume button when paused, or Pause button while running.
 	if st.CanResume {
 		brRes, _, _ := procCreateSolidBrush.Call(resBg)
 		_, _, _ = procFillRect.Call(hdc, uintptr(unsafe.Pointer(&resRect)), brRes)
 		_, _, _ = procDeleteObject.Call(brRes)
 		drawWinText(hdc, st.ResumeLabel, &resRect, dtCenter|dtVCenter|dtSingleLine)
+	} else if st.CanPause {
+		brPause, _, _ := procCreateSolidBrush.Call(pauseBg)
+		_, _, _ = procFillRect.Call(hdc, uintptr(unsafe.Pointer(&pauseRect)), brPause)
+		_, _, _ = procDeleteObject.Call(brPause)
+		drawWinText(hdc, st.PauseLabel, &pauseRect, dtCenter|dtVCenter|dtSingleLine)
 	}
 	_, _, _ = procSelectObject.Call(hdc, oldFont)
 }
@@ -511,6 +615,31 @@ func drawWinText(hdc uintptr, text string, r *winRect, flags uintptr) {
 
 func ptInRect(x, y int32, r winRect) bool {
 	return r.Right > r.Left && x >= r.Left && x < r.Right && y >= r.Top && y < r.Bottom
+}
+
+func shieldWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
+	switch msg {
+	case wmMouseAct:
+		return maNoActivate
+	case wmSetCursor:
+		hArrow, _, _ := procLoadCursorW.Call(0, idcArrow)
+		if hArrow != 0 {
+			_, _, _ = procSetCursor.Call(hArrow)
+		}
+		return 1
+	case wmMouseMove, wmLButtonDown, wmLButtonUp, wmRButtonDown, wmRButtonUp,
+		wmMButtonDown, wmMButtonUp, wmXButtonDown, wmXButtonUp,
+		wmMouseWheel, wmMouseHWheel:
+		return 0
+	case wmPaint:
+		var ps paintStruct
+		if hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps))); hdc != 0 {
+			_, _, _ = procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+		}
+		return 0
+	}
+	r, _, _ := procDefWindowProcW.Call(hwnd, uintptr(msg), wParam, lParam)
+	return r
 }
 
 func overlayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
@@ -543,8 +672,10 @@ func overlayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			y := int32(int16((lParam >> 16) & 0xFFFF))
 			e.mu.Lock()
 			stopR := e.stopRect
+			pauseR := e.pauseRect
 			resR := e.resRect
 			canRes := e.state.CanResume
+			canPause := e.state.CanPause
 			vmKey := e.state.VMKey
 			e.mu.Unlock()
 			if ptInRect(x, y, stopR) && e.mgr.cb.OnStop != nil {
@@ -555,8 +686,21 @@ func overlayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 				go e.mgr.cb.OnResume(vmKey)
 				return 0
 			}
+			if !canRes && canPause && ptInRect(x, y, pauseR) && e.mgr.cb.OnPause != nil {
+				go e.mgr.cb.OnPause(vmKey)
+				return 0
+			}
 		}
 	case wmClose:
+		if e != nil {
+			e.mu.Lock()
+			shield := e.shieldHwnd
+			e.shieldHwnd = 0
+			e.mu.Unlock()
+			if shield != 0 {
+				_, _, _ = procDestroyWindow.Call(shield)
+			}
+		}
 		_, _, _ = procKillTimer.Call(hwnd, timerSyncID)
 		_, _, _ = procDestroyWindow.Call(hwnd)
 		return 0

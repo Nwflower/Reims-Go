@@ -358,6 +358,10 @@ func (a *App) DeleteVMWithDriver(driverID, name string, keepFiles bool) error {
 		if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
 			a.stopPacketBridge(ref.Name)
 		}
+		_ = a.StopAgentSession(ref.DriverID, ref.Name)
+		a.telemetryMu.Lock()
+		delete(a.vmTelemetry, key)
+		a.telemetryMu.Unlock()
 		a.mu.Lock()
 		delete(a.pendingChanges, key)
 		delete(a.transitions, key)

@@ -87,6 +87,7 @@ export interface AgentSessionView {
   auth_until_phase_exit?: boolean
   auth_remaining_sec?: number
   takeover_policy?: string
+  input_locked?: boolean
   paused_for_user?: boolean
   takeover_paused?: boolean
   takeover_manual_wait?: boolean
@@ -108,10 +109,11 @@ export interface AutoInstallStartRequest {
   plugin_id?: string
   driver_id?: string
   vm_name: string
+  mode?: 'recovery_only' | 'full'
   guest_lang?: string
-  full_name: string
-  account_name: string
-  password: string
+  full_name?: string
+  account_name?: string
+  password?: string
   region?: string
   appearance?: 'auto' | 'light' | 'dark'
   age_range?: string

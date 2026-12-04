@@ -177,6 +177,7 @@ export const api = {
   ListRuntimeKinds: boundGo.ListRuntimeKinds as () => Promise<RuntimeKindSpec[] | null>,
   ResolveConfirmRequest: boundGo.ResolveConfirmRequest as (id: string, approved: boolean, durationMinutes: number, untilPhaseExit: boolean) => Promise<void>,
   ActiveAgentSessions: boundGo.ActiveAgentSessions as () => Promise<AgentSessionView[] | null>,
+  PauseAgentSession: boundGo.PauseAgentSession as (driverID: string, name: string) => Promise<void>,
   ResumeAgentSession: boundGo.ResumeAgentSession as (driverID: string, name: string) => Promise<void>,
   StopAgentSession: boundGo.StopAgentSession as (driverID: string, name: string) => Promise<void>,
   SetAgentTakeoverPauseSec: boundGo.SetAgentTakeoverPauseSec as (seconds: number) => Promise<void>,

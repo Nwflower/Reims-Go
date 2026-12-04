@@ -26,7 +26,7 @@ type agentSession struct {
 	stage          string
 	status         string
 	message        string
-	takeoverPolicy string // "auto" | "manual"
+	takeoverPolicy string // "auto" | "manual" | "lock"
 	pausedForUser  bool
 	takeoverPaused bool
 	takeoverUntil  time.Time
@@ -53,6 +53,7 @@ type AgentSessionView struct {
 	AuthUntilPhaseExit bool   `json:"auth_until_phase_exit,omitempty"`
 	AuthRemainingSec   int    `json:"auth_remaining_sec,omitempty"`
 	TakeoverPolicy     string `json:"takeover_policy,omitempty"`
+	InputLocked        bool   `json:"input_locked,omitempty"`
 	PausedForUser      bool   `json:"paused_for_user,omitempty"`
 	TakeoverPaused     bool   `json:"takeover_paused,omitempty"`
 	TakeoverManualWait bool   `json:"takeover_manual_wait,omitempty"`
@@ -96,7 +97,7 @@ func (a *App) handleSessionBegin(ctx context.Context, raw json.RawMessage, mgr *
 		}
 	}
 	policy := strings.ToLower(strings.TrimSpace(req.TakeoverPolicy))
-	if policy != "manual" {
+	if policy != "manual" && policy != "lock" {
 		policy = "auto"
 	}
 	a.beginAgentSession(mgr, pluginID, vm, strings.TrimSpace(req.Label), strings.TrimSpace(req.Stage), policy, false)
@@ -142,6 +143,7 @@ func (a *App) handleSessionUpdate(_ context.Context, raw json.RawMessage, mgr *p
 		}
 	}
 	a.sessionMu.Unlock()
+	a.syncTakeoverTargets()
 	a.refreshAgentSessionVisuals(key)
 	a.emitStateChangedEvent()
 	return map[string]any{"ok": true}, nil
@@ -201,6 +203,7 @@ func (a *App) beginAgentSession(mgr *plugin.Manager, pluginID string, vm driver.
 			}
 			a.sessionMu.Unlock()
 			cancel()
+			a.syncTakeoverTargets()
 			a.refreshAgentSessionVisuals(key)
 			a.emitStateChangedEvent()
 			return
@@ -313,8 +316,44 @@ func (a *App) StopAgentSession(driverID, name string) error {
 	return nil
 }
 
-// ResumeAgentSession clears a takeover or paused_for_user hold on the VM and
-// notifies the owning Sidecar (`session/resumed`).
+// PauseAgentSession pauses an active Agent/auto-install session on the VM,
+// immediately unlocks physical mouse/keyboard input on the VM window, and
+// notifies the owning Sidecar (`session/paused`).
+func (a *App) PauseAgentSession(driverID, name string) error {
+	key := vmKeyForDriver(driverID, name)
+	loc := a.computerUseLocale()
+	a.sessionMu.Lock()
+	sess := a.agentSessions[key]
+	if sess == nil {
+		a.sessionMu.Unlock()
+		return nil
+	}
+	sess.pausedForUser = true
+	sess.status = "paused_for_user"
+	sess.message = i18n.T(loc, "agent.session.paused_by_user")
+	pluginID := sess.pluginID
+	a.sessionMu.Unlock()
+
+	a.syncTakeoverTargets()
+	a.mu.Lock()
+	mgr := a.pluginMgr
+	a.mu.Unlock()
+	if mgr != nil {
+		mgr.NotifySidecar(pluginID, "session/paused", map[string]any{
+			"vm":     key,
+			"reason": "user_paused",
+		})
+		if mgr.Broker() != nil {
+			mgr.Broker().Audit(pluginID, "SESSION_PAUSE", key)
+		}
+	}
+	a.refreshAgentSessionVisuals(key)
+	a.emitStateChangedEvent()
+	return nil
+}
+
+// ResumeAgentSession clears a takeover or paused_for_user hold on the VM,
+// restores any session input lock, and notifies the owning Sidecar (`session/resumed`).
 func (a *App) ResumeAgentSession(driverID, name string) error {
 	key := vmKeyForDriver(driverID, name)
 	a.sessionMu.Lock()
@@ -326,9 +365,14 @@ func (a *App) ResumeAgentSession(driverID, name string) error {
 	sess.takeoverPaused = false
 	sess.takeoverUntil = time.Time{}
 	sess.pausedForUser = false
+	if sess.status == "paused_for_user" {
+		sess.status = "running"
+		sess.message = ""
+	}
 	pluginID := sess.pluginID
 	a.sessionMu.Unlock()
 
+	a.syncTakeoverTargets()
 	a.mu.Lock()
 	mgr := a.pluginMgr
 	a.mu.Unlock()
@@ -404,6 +448,10 @@ func (a *App) checkUserTakeover(vmKey, vmName string) error {
 		}
 		a.sessionMu.Unlock()
 		return a.computerUseHostError("user_takeover", "err.computer_use.user_takeover", i18n.Vars{"name": vmName})
+	}
+	if sess.pausedForUser {
+		a.sessionMu.Unlock()
+		return a.computerUseHostError("session_paused", "err.computer_use.session_paused", i18n.Vars{"name": vmName})
 	}
 	a.sessionMu.Unlock()
 	return nil
@@ -481,6 +529,8 @@ func (a *App) ActiveAgentSessions() []AgentSessionView {
 
 	views := make([]AgentSessionView, 0, len(list))
 	for _, s := range list {
+		running := s.status == "" || s.status == "running"
+		inputLocked := s.takeoverPolicy == "lock" && running && !s.pausedForUser && !s.takeoverPaused
 		v := AgentSessionView{
 			VMKey:              s.vmKey,
 			DriverID:           s.driverID,
@@ -492,6 +542,7 @@ func (a *App) ActiveAgentSessions() []AgentSessionView {
 			Status:             s.status,
 			Message:            s.message,
 			TakeoverPolicy:     s.takeoverPolicy,
+			InputLocked:        inputLocked,
 			PausedForUser:      s.pausedForUser,
 			TakeoverPaused:     s.takeoverPaused,
 			TakeoverManualWait: s.takeoverPaused && s.takeoverUntil.IsZero(),
@@ -539,6 +590,12 @@ func (a *App) sessionBannerText(loc i18n.Locale, view AgentSessionView) (title, 
 		statusLine = view.Message
 	case view.PausedForUser:
 		statusLine = i18n.T(loc, "agent.session.paused_manual")
+	case view.InputLocked && view.Message != "":
+		statusLine = i18n.T(loc, "agent.session.locked_prefix") + view.Message
+	case view.InputLocked && view.Stage != "":
+		statusLine = i18n.T(loc, "agent.session.locked_prefix") + view.Stage
+	case view.InputLocked:
+		statusLine = i18n.T(loc, "agent.session.locked_status")
 	case view.Message != "":
 		statusLine = view.Message
 	case view.Stage != "":
@@ -559,6 +616,13 @@ func (a *App) ensureSessionOverlay() *sessionoverlay.Manager {
 					_ = a.StopAgentSession(ref.DriverID, ref.Name)
 				} else {
 					_ = a.StopAgentSession("", vmKey)
+				}
+			},
+			OnPause: func(vmKey string) {
+				if ref, ok := driver.ParseVMRef(vmKey); ok {
+					_ = a.PauseAgentSession(ref.DriverID, ref.Name)
+				} else {
+					_ = a.PauseAgentSession("", vmKey)
 				}
 			},
 			OnResume: func(vmKey string) {
@@ -601,15 +665,19 @@ func (a *App) refreshAgentSessionVisuals(vmKey string) {
 	}
 	loc := a.computerUseLocale()
 	title, status := a.sessionBannerText(loc, *target)
+	paused := target.PausedForUser || target.TakeoverPaused
 	if ov := a.ensureSessionOverlay(); ov != nil {
 		ov.Upsert(sessionoverlay.State{
 			VMKey:       vmKey,
 			PID:         pid,
 			Title:       title,
 			StatusLine:  status,
-			CanResume:   target.PausedForUser || target.TakeoverPaused,
+			CanPause:    !paused,
+			PauseLabel:  i18n.T(loc, "agent.session.pause"),
+			CanResume:   paused,
 			ResumeLabel: i18n.T(loc, "agent.session.resume"),
 			StopLabel:   i18n.T(loc, "agent.session.stop"),
+			InputLocked: target.InputLocked,
 			Dark:        dark,
 		})
 	}
@@ -623,11 +691,21 @@ func (a *App) syncTakeoverTargets() {
 		return
 	}
 	sessions := a.ActiveAgentSessions()
-	targets := make(map[uint32]string, len(sessions))
+	targets := make(map[uint32]host.TakeoverTarget, len(sessions))
 	for _, s := range sessions {
-		if polled, ok := a.polledVMForDriver(s.DriverID, s.VMName); ok && polled.State == "running" && polled.PID != nil && *polled.PID > 0 {
-			targets[uint32(*polled.PID)] = s.VMKey
+		polled, ok := a.polledVMForDriver(s.DriverID, s.VMName)
+		if !ok || polled.State != "running" || polled.PID == nil || *polled.PID <= 0 {
+			continue
 		}
+		if s.TakeoverPolicy == "lock" {
+			// Locked sessions only intercept input while actively running; pausing
+			// removes the PID immediately so the user can interact freely.
+			if s.InputLocked {
+				targets[uint32(*polled.PID)] = host.TakeoverTarget{VMKey: s.VMKey, LockInput: true}
+			}
+			continue
+		}
+		targets[uint32(*polled.PID)] = host.TakeoverTarget{VMKey: s.VMKey, LockInput: false}
 	}
 	a.sessionMu.Lock()
 	if a.sessionShuttingDown {
@@ -640,7 +718,7 @@ func (a *App) syncTakeoverTargets() {
 	mon := a.takeoverMon
 	a.sessionMu.Unlock()
 	if mon != nil {
-		mon.SetTargets(targets)
+		mon.SetTargetRules(targets)
 	}
 }
 

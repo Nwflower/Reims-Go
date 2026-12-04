@@ -578,7 +578,7 @@ type SessionBeginRequest struct {
 	VM                        string `json:"vm"`
 	Label                     string `json:"label,omitempty"`
 	Stage                     string `json:"stage,omitempty"`
-	TakeoverPolicy            string `json:"takeover_policy,omitempty"` // "" | "auto" | "manual"
+	TakeoverPolicy            string `json:"takeover_policy,omitempty"` // "" | "auto" | "manual" | "lock"
 	RequestProtectedPhaseAuth bool   `json:"request_protected_phase_auth,omitempty"`
 	PreferUntilPhaseExit      bool   `json:"prefer_until_phase_exit,omitempty"`
 }

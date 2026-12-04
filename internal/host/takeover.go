@@ -11,6 +11,39 @@ import (
 // Keyboard presses, mouse clicks, and scroll wheel events trigger immediately.
 const DefaultTakeoverMoveThresholdPx = 24
 
+const (
+	takeoverWMKeyDown     = 0x0100
+	takeoverWMSysKeyDown  = 0x0104
+	takeoverWMLButtonDown = 0x0201
+	takeoverWMLButtonUp   = 0x0202
+	takeoverWMRButtonDown = 0x0204
+	takeoverWMRButtonUp   = 0x0205
+	takeoverWMMButtonDown = 0x0207
+	takeoverWMMButtonUp   = 0x0208
+	takeoverWMMouseWheel  = 0x020A
+	takeoverWMXButtonDown = 0x020B
+	takeoverWMXButtonUp   = 0x020C
+	takeoverWMMouseHWheel = 0x020E
+
+	takeoverVKTab       = 0x09
+	takeoverVKMenu      = 0x12
+	takeoverVKEscape    = 0x1B
+	takeoverVKLWin      = 0x5B
+	takeoverVKRWin      = 0x5C
+	takeoverVKLMenu     = 0xA4
+	takeoverVKRMenu     = 0xA5
+	takeoverLLKHFAlt    = 0x00000020
+)
+
+// TakeoverTarget configures how TakeoverMonitor treats host input for one VM PID.
+// When LockInput is false, physical host input passes through and triggers onTakeover.
+// When LockInput is true, physical host input aimed at the VM is swallowed while
+// Windows host escape shortcuts (Alt+Tab, Alt+Esc, Win) and key-ups remain free.
+type TakeoverTarget struct {
+	VMKey     string
+	LockInput bool
+}
+
 type moveAnchor struct {
 	vmKey string
 	x, y  int32
@@ -18,13 +51,13 @@ type moveAnchor struct {
 }
 
 // TakeoverMonitor watches physical host keyboard and mouse activity over
-// targeted VM windows and notifies onTakeover within milliseconds so Agent
-// input yields immediately to the user.
+// targeted VM windows and either notifies onTakeover or locks out interfering
+// input depending on each target's LockInput setting.
 type TakeoverMonitor struct {
 	onTakeover func(vmKey, reason string)
 	threshold  int32
 
-	targets atomic.Pointer[map[uint32]string]
+	targets atomic.Pointer[map[uint32]TakeoverTarget]
 
 	anchorMu sync.Mutex
 	anchor   moveAnchor
@@ -36,7 +69,7 @@ type TakeoverMonitor struct {
 }
 
 // NewTakeoverMonitor creates a takeover monitor. Platform hooks start lazily
-// when SetTargets receives at least one PID.
+// when SetTargets or SetTargetRules receives at least one PID.
 func NewTakeoverMonitor(onTakeover func(vmKey, reason string)) *TakeoverMonitor {
 	return &TakeoverMonitor{
 		onTakeover: onTakeover,
@@ -44,15 +77,27 @@ func NewTakeoverMonitor(onTakeover func(vmKey, reason string)) *TakeoverMonitor 
 	}
 }
 
-// SetTargets replaces the set of monitored VM PID -> vmKey mappings.
+// SetTargets replaces the set of monitored VM PID -> vmKey mappings using the
+// default pass-through physical takeover mode (LockInput=false).
 func (m *TakeoverMonitor) SetTargets(pidToVM map[uint32]string) {
+	rules := make(map[uint32]TakeoverTarget, len(pidToVM))
+	for pid, key := range pidToVM {
+		if pid > 0 && key != "" {
+			rules[pid] = TakeoverTarget{VMKey: key}
+		}
+	}
+	m.SetTargetRules(rules)
+}
+
+// SetTargetRules replaces the set of monitored VM PID rules atomically.
+func (m *TakeoverMonitor) SetTargetRules(pidToTarget map[uint32]TakeoverTarget) {
 	if m == nil {
 		return
 	}
-	cp := make(map[uint32]string, len(pidToVM))
-	for pid, key := range pidToVM {
-		if pid > 0 && key != "" {
-			cp[pid] = key
+	cp := make(map[uint32]TakeoverTarget, len(pidToTarget))
+	for pid, target := range pidToTarget {
+		if pid > 0 && target.VMKey != "" {
+			cp[pid] = target
 		}
 	}
 	m.targets.Store(&cp)
@@ -94,10 +139,46 @@ func (m *TakeoverMonitor) Close() {
 	m.stopHook = nil
 	m.started = false
 	m.mu.Unlock()
-	empty := map[uint32]string{}
+	empty := map[uint32]TakeoverTarget{}
 	m.targets.Store(&empty)
 	if stop != nil {
 		stop()
+	}
+}
+
+// shouldSwallowLockedKey returns true if a low-level keyboard event directed at
+// an input-locked VM window must be blocked from reaching the VM.
+// Key-up events, Alt modifier keys, Alt+Tab, Alt+Esc, and Windows keys are always
+// passed through so the user is never trapped and keys never stick.
+func shouldSwallowLockedKey(wParam uintptr, vkCode, flags uint32) bool {
+	if wParam != takeoverWMKeyDown && wParam != takeoverWMSysKeyDown {
+		return false
+	}
+	switch vkCode {
+	case takeoverVKLWin, takeoverVKRWin, takeoverVKMenu, takeoverVKLMenu, takeoverVKRMenu:
+		return false
+	case takeoverVKTab, takeoverVKEscape:
+		if (flags & takeoverLLKHFAlt) != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// shouldSwallowLockedMouse returns true if a low-level mouse button or wheel
+// event over an input-locked VM client area must be blocked. WM_MOUSEMOVE is
+// intentionally allowed here so the host cursor never freezes; client-area hover
+// isolation is enforced by the transparent shield window in sessionoverlay.
+func shouldSwallowLockedMouse(wParam uintptr) bool {
+	switch wParam {
+	case takeoverWMLButtonDown, takeoverWMLButtonUp,
+		takeoverWMRButtonDown, takeoverWMRButtonUp,
+		takeoverWMMButtonDown, takeoverWMMButtonUp,
+		takeoverWMXButtonDown, takeoverWMXButtonUp,
+		takeoverWMMouseWheel, takeoverWMMouseHWheel:
+		return true
+	default:
+		return false
 	}
 }
 

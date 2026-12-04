@@ -271,7 +271,8 @@ func (a *App) handleComputerUseVMStateChange(change func(driverID, name string) 
 
 func (a *App) handleComputerUseVMRestart(ctx context.Context, raw json.RawMessage, mgr *plugin.Manager, pluginID string) (any, error) {
 	var req struct {
-		VM string `json:"vm"`
+		VM                 string `json:"vm"`
+		GracefulTimeoutSec int    `json:"graceful_timeout_sec,omitempty"`
 	}
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return nil, err
@@ -285,7 +286,22 @@ func (a *App) handleComputerUseVMRestart(ctx context.Context, raw json.RawMessag
 	if err := callCtx.Err(); err != nil {
 		return nil, err
 	}
-	if err := a.RestartVMWithDriver(vm.DriverID, vm.Name); err != nil {
+	// macOS Setup Assistant & Login Window ignore ACPI powerdown for the full
+	// 90s stop_timeout_secs; cap graceful shutdown for built-in macOS restarts
+	// triggered by automation so Stage 4 restarts in ~10s instead of stalling 90s.
+	if vm.DriverID == driver.BuiltinReimsMacOSDriverID {
+		grace := 10 * time.Second
+		if req.GracefulTimeoutSec > 0 && req.GracefulTimeoutSec <= 90 {
+			grace = time.Duration(req.GracefulTimeoutSec) * time.Second
+		}
+		if err := a.beginVMStart(); err != nil {
+			return nil, err
+		}
+		defer a.vmStarts.Done()
+		if _, err := a.restartMacOSVMWithGrace(callCtx, vm.Name, grace); err != nil {
+			return nil, err
+		}
+	} else if err := a.RestartVMWithDriver(vm.DriverID, vm.Name); err != nil {
 		return nil, err
 	}
 	pid := 0

@@ -168,6 +168,7 @@ interface Props {
   provisionReady?: boolean
   autoInstallers?: AutoInstallerProviderView[]
   onStopAgentSession?: () => void
+  onPauseAgentSession?: () => void
   onResumeAgentSession?: () => void
 }
 
@@ -221,7 +222,7 @@ interface Spec {
 }
 
 export const VMPage: React.FC<Props> = ({
-  locale, name, driverID, displayName, onDisplayNameSaved, macosMajor, state, canSuspend, currentAgentVersion, guideActive, installGuideEnabled, detail, vmInfo, host, pending, busyAction, onAction, onPluginCommand, onSettings, onOpenAffinity, onDelete, onViewLogs, onCopy, onTypeText, onTogglePreventSleep, onDeliverFile, onToast, onError, dropping, pluginUI, fullscreenHotkey, agentSession, provisionReady, autoInstallers, onStopAgentSession, onResumeAgentSession,
+  locale, name, driverID, displayName, onDisplayNameSaved, macosMajor, state, canSuspend, currentAgentVersion, guideActive, installGuideEnabled, detail, vmInfo, host, pending, busyAction, onAction, onPluginCommand, onSettings, onOpenAffinity, onDelete, onViewLogs, onCopy, onTypeText, onTogglePreventSleep, onDeliverFile, onToast, onError, dropping, pluginUI, fullscreenHotkey, agentSession, provisionReady, autoInstallers, onStopAgentSession, onPauseAgentSession, onResumeAgentSession,
 }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const busy = busyAction !== undefined
@@ -1086,7 +1087,7 @@ export const VMPage: React.FC<Props> = ({
           ? tr('remoteControlTakeoverCountdown', { seconds: agentSession.takeover_remaining_sec ?? 1 })
           : paused
             ? (agentSession.message || tr('remoteControlPaused'))
-            : [agentSession.stage, agentSession.message].filter(Boolean).join(' · ')
+            : [agentSession.input_locked ? tr('remoteControlInputLocked') : '', agentSession.stage, agentSession.message].filter(Boolean).join(' · ')
         return (
           <div className="notice notice-info" role="status" aria-live="polite">
             <span className="notice-main">
@@ -1097,6 +1098,9 @@ export const VMPage: React.FC<Props> = ({
               </span>
             </span>
             <div className="hstack">
+              {!paused && onPauseAgentSession && (
+                <Button onClick={onPauseAgentSession}>{tr('remoteControlPause')}</Button>
+              )}
               {paused && onResumeAgentSession && (
                 <Button variant="primary" onClick={onResumeAgentSession}>{tr('remoteControlResume')}</Button>
               )}

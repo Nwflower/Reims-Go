@@ -30,6 +30,7 @@ type AutoInstallStartRequest struct {
 	PluginID             string `json:"plugin_id,omitempty"`
 	DriverID             string `json:"driver_id,omitempty"`
 	VMName               string `json:"vm_name"`
+	Mode                 string `json:"mode,omitempty"` // "recovery_only" | "full"
 	GuestLang            string `json:"guest_lang,omitempty"`
 	FullName             string `json:"full_name"`
 	AccountName          string `json:"account_name"`
@@ -141,18 +142,29 @@ func (a *App) PreflightAutoInstall(pluginID, driverID, vmName, guestLang string)
 	return resp, nil
 }
 
-// StartAutoInstall stores the account password in Windows DPAPI storage, grants
-// ephemeral per-VM & #105 protected-phase authorization, optionally starts the
-// VM, and starts the Sidecar's Stage 0–6 state machine.
+// StartAutoInstall configures host session & authorization (plus optional DPAPI
+// account credentials and REIMSPROV provisioning in "full" mode), starts the VM
+// if requested, and launches the Sidecar's state machine with screen input lock.
 func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, error) {
 	password := req.Password
 	req.Password = ""
 	defer func() { password = "" }()
 
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode == "" {
+		if strings.TrimSpace(req.FullName) == "" && strings.TrimSpace(req.AccountName) == "" && password == "" {
+			mode = "recovery_only"
+		} else {
+			mode = "full"
+		}
+	}
+	if mode != "recovery_only" && mode != "full" {
+		return nil, fmt.Errorf("unsupported auto-install mode %q", mode)
+	}
 	if !req.SLAAccepted {
 		return nil, errors.New("explicit Apple SLA confirmation is required before starting auto-install")
 	}
-	if !isPrintableASCIIPassword(password) {
+	if mode == "full" && !isPrintableASCIIPassword(password) {
 		return nil, errors.New("password must be 4–256 printable ASCII characters")
 	}
 	vm, err := a.resolveVMInfo(req.DriverID, req.VMName)
@@ -168,31 +180,34 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 		return nil, err
 	}
 	vmKeyStr := vm.Ref().Key()
-	secretSetting := provider.SecretSetting
-	if secretSetting == "" {
-		secretSetting = "account_password"
-	}
-
-	// Encrypt password straight into host DPAPI storage (never passed in RPC payload).
-	if err := mgr.SetSettings(provider.PluginID, vmKeyStr, map[string]any{
-		secretSetting: password,
-	}); err != nil {
-		return nil, fmt.Errorf("store DPAPI password: %w", err)
+	secretSetting := ""
+	if mode == "full" {
+		secretSetting = provider.SecretSetting
+		if secretSetting == "" {
+			secretSetting = "account_password"
+		}
+		// Encrypt password straight into host DPAPI storage (never passed in RPC payload).
+		if err := mgr.SetSettings(provider.PluginID, vmKeyStr, map[string]any{
+			secretSetting: password,
+		}); err != nil {
+			return nil, fmt.Errorf("store DPAPI password: %w", err)
+		}
 	}
 
 	// Grant ephemeral per-VM console access and #105 protected-phase authorization
-	// backed by the user's explicit host preflight confirmation.
+	// backed by the user's explicit host preflight confirmation, and lock VM input
+	// against accidental physical mouse/keyboard interference while running.
 	a.grantEphemeralVMAccess(provider.PluginID, vmKeyStr)
 	phase := a.effectiveVMPhase(vm)
 	if phase == driver.PhaseNormal {
 		phase = driver.PhaseInstaller
 	}
 	a.GrantProtectedPhase(provider.PluginID, vmKeyStr, phase, 0, true)
-	a.beginAgentSession(mgr, provider.PluginID, vm, provider.Title, "stage0_preflight", "manual", true)
+	a.beginAgentSession(mgr, provider.PluginID, vm, provider.Title, "stage0_preflight", "lock", true)
 
 	// Stage per-VM REIMSPROV (hash-only offline provisioning disk) before cold
-	// start so offline install skips Setup Assistant & Keyboard Setup Assistant.
-	if family == "macos" && vm.Directory != "" && vm.State != "running" &&
+	// start in full mode so offline install skips Setup Assistant & Keyboard Setup Assistant.
+	if mode == "full" && family == "macos" && vm.Directory != "" && vm.State != "running" &&
 		strings.TrimSpace(req.FullName) != "" && strings.TrimSpace(req.AccountName) != "" {
 		if perr := a.prepareVMProvisionIfMissing(vm.Name, vm.Directory, ProvisionRequest{
 			FullName:    strings.TrimSpace(req.FullName),
@@ -207,7 +222,9 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 
 	if req.StartVMIfStopped && vm.State != "running" {
 		if err := a.StartVMWithDriver(vm.DriverID, vm.Name); err != nil {
-			_ = mgr.SetSettings(provider.PluginID, vmKeyStr, map[string]any{secretSetting: ""})
+			if secretSetting != "" {
+				_ = mgr.SetSettings(provider.PluginID, vmKeyStr, map[string]any{secretSetting: ""})
+			}
 			_ = a.StopAgentSession(vm.DriverID, vm.Name)
 			return nil, fmt.Errorf("start VM for auto-install: %w", err)
 		}
@@ -223,6 +240,7 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 
 	payload := map[string]any{
 		"vm":                     vmKeyStr,
+		"mode":                   mode,
 		"guest_lang":             guestLang,
 		"full_name":              strings.TrimSpace(req.FullName),
 		"account_name":           strings.TrimSpace(req.AccountName),
@@ -231,20 +249,22 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 		"appearance":             strings.TrimSpace(req.Appearance),
 		"age_range":              strings.TrimSpace(req.AgeRange),
 		"sla_accepted":           req.SLAAccepted,
-		"save_unlock_credential": req.SaveUnlockCredential,
+		"save_unlock_credential": mode == "full" && req.SaveUnlockCredential,
 		"ocr_backend":            strings.TrimSpace(req.OCRBackend),
 		"custom_ocr_mirror":      strings.TrimSpace(req.CustomOCRMirror),
-		"has_provision_disk":     a.hasVMProvisionDir(vm.Directory),
+		"has_provision_disk":     mode == "full" && a.hasVMProvisionDir(vm.Directory),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	var resp map[string]any
 	if err := mgr.CallSidecar(ctx, provider.PluginID, "autoinstall/start", payload, &resp); err != nil {
-		_ = mgr.SetSettings(provider.PluginID, vmKeyStr, map[string]any{secretSetting: ""})
+		if secretSetting != "" {
+			_ = mgr.SetSettings(provider.PluginID, vmKeyStr, map[string]any{secretSetting: ""})
+		}
 		_ = a.StopAgentSession(vm.DriverID, vm.Name)
 		return nil, err
 	}
-	if !req.SaveUnlockCredential {
+	if secretSetting != "" && !req.SaveUnlockCredential {
 		go a.watchAutoInstallSecretCleanup(mgr, provider.PluginID, vmKeyStr, secretSetting)
 	}
 	if resp == nil {

@@ -285,6 +285,8 @@ export function ResolveConfirmRequest(arg1:string,arg2:boolean,arg3:number,arg4:
 
 export function ActiveAgentSessions():Promise<Array<any>>;
 
+export function PauseAgentSession(arg1:string,arg2:string):Promise<void>;
+
 export function ResumeAgentSession(arg1:string,arg2:string):Promise<void>;
 
 export function StopAgentSession(arg1:string,arg2:string):Promise<void>;

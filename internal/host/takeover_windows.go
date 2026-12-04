@@ -60,11 +60,15 @@ func getTakeoverMouseCallback() uintptr {
 }
 
 func takeoverKbdLowLevelProc(nCode int32, wParam uintptr, kb *takeoverKbdLLHookStruct) uintptr {
-	if nCode == hcAction && kb != nil && (wParam == wmKeyDown || wParam == wmSysKeyDown) {
-		if (kb.flags&(llkhfInjected|llkhfLowerInj)) == 0 {
-			if mon := activeTakeoverMonitor.Load(); mon != nil {
-				if vmKey, ok := mon.matchForegroundVM(); ok {
-					mon.emit(vmKey, "keyboard")
+	if nCode == hcAction && kb != nil {
+		if mon := activeTakeoverMonitor.Load(); mon != nil {
+			if target, ok := mon.matchForegroundVM(); ok {
+				if target.LockInput {
+					if shouldSwallowLockedKey(wParam, kb.vkCode, kb.flags) {
+						return 1
+					}
+				} else if (wParam == wmKeyDown || wParam == wmSysKeyDown) && (kb.flags&(llkhfInjected|llkhfLowerInj)) == 0 {
+					mon.emit(target.VMKey, "keyboard")
 				}
 			}
 		}
@@ -77,23 +81,25 @@ func takeoverMouseLowLevelProc(nCode int32, wParam uintptr, ms *msLLHookStruct) 
 	if nCode == hcAction && ms != nil {
 		if (ms.flags&(llmhfInjected|llmhfLowerInj)) == 0 {
 			if mon := activeTakeoverMonitor.Load(); mon != nil {
-				switch wParam {
-				case wmLButtonDown, wmRButtonDown, wmMButtonDown, wmXButtonDown:
-					if vmKey, ok := mon.matchVMClientAtPoint(ms.pt); ok {
-						mon.emit(vmKey, "mouse_click")
-					}
-				case wmMouseWheel, wmMouseHWheel:
-					if vmKey, ok := mon.matchVMClientAtPoint(ms.pt); ok {
-						mon.emit(vmKey, "mouse_wheel")
-					}
-				case wmMouseMove:
-					if vmKey, ok := mon.matchVMClientAtPoint(ms.pt); ok {
-						if mon.evalMouseMove(vmKey, ms.pt.X, ms.pt.Y, time.Now()) {
-							mon.emit(vmKey, "mouse_move")
+				if target, ok := mon.matchVMClientAtPoint(ms.pt); ok {
+					if target.LockInput {
+						if shouldSwallowLockedMouse(wParam) {
+							return 1
 						}
 					} else {
-						mon.evalMouseMove("", 0, 0, time.Now())
+						switch wParam {
+						case wmLButtonDown, wmRButtonDown, wmMButtonDown, wmXButtonDown:
+							mon.emit(target.VMKey, "mouse_click")
+						case wmMouseWheel, wmMouseHWheel:
+							mon.emit(target.VMKey, "mouse_wheel")
+						case wmMouseMove:
+							if mon.evalMouseMove(target.VMKey, ms.pt.X, ms.pt.Y, time.Now()) {
+								mon.emit(target.VMKey, "mouse_move")
+							}
+						}
 					}
+				} else if wParam == wmMouseMove {
+					mon.evalMouseMove("", 0, 0, time.Now())
 				}
 			}
 		}
@@ -102,27 +108,27 @@ func takeoverMouseLowLevelProc(nCode int32, wParam uintptr, ms *msLLHookStruct) 
 	return r
 }
 
-func (m *TakeoverMonitor) matchForegroundVM() (string, bool) {
+func (m *TakeoverMonitor) matchForegroundVM() (TakeoverTarget, bool) {
 	targets := m.targets.Load()
 	if targets == nil || len(*targets) == 0 {
-		return "", false
+		return TakeoverTarget{}, false
 	}
 	hwnd, _, _ := procGetForegroundWindow.Call()
 	if hwnd == 0 {
-		return "", false
+		return TakeoverTarget{}, false
 	}
 	var pid uint32
 	_, _, _ = procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
-	if vmKey, ok := (*targets)[pid]; ok {
-		return vmKey, true
+	if target, ok := (*targets)[pid]; ok {
+		return target, true
 	}
-	return "", false
+	return TakeoverTarget{}, false
 }
 
-func (m *TakeoverMonitor) matchVMClientAtPoint(pt point) (string, bool) {
+func (m *TakeoverMonitor) matchVMClientAtPoint(pt point) (TakeoverTarget, bool) {
 	targets := m.targets.Load()
 	if targets == nil || len(*targets) == 0 {
-		return "", false
+		return TakeoverTarget{}, false
 	}
 	var hwnd uintptr
 	if unsafe.Sizeof(uintptr(0)) == 8 {
@@ -130,7 +136,7 @@ func (m *TakeoverMonitor) matchVMClientAtPoint(pt point) (string, bool) {
 		hwnd, _, _ = procWindowFromPoint.Call(packed)
 	}
 	if hwnd == 0 {
-		return "", false
+		return TakeoverTarget{}, false
 	}
 	root := hwnd
 	if r, _, _ := procGetAncestor.Call(hwnd, gaRoot); r != 0 {
@@ -138,22 +144,22 @@ func (m *TakeoverMonitor) matchVMClientAtPoint(pt point) (string, bool) {
 	}
 	var pid uint32
 	_, _, _ = procGetWindowThreadProcessId.Call(root, uintptr(unsafe.Pointer(&pid)))
-	vmKey, ok := (*targets)[pid]
+	target, ok := (*targets)[pid]
 	if !ok {
-		return "", false
+		return TakeoverTarget{}, false
 	}
 	var cr takeoverRect
 	if okRect, _, _ := procTakeoverGetClientRect.Call(root, uintptr(unsafe.Pointer(&cr))); okRect == 0 {
-		return "", false
+		return TakeoverTarget{}, false
 	}
 	origin := point{X: cr.Left, Y: cr.Top}
 	if okOrigin, _, _ := procTakeoverClientToScreen.Call(root, uintptr(unsafe.Pointer(&origin))); okOrigin == 0 {
-		return "", false
+		return TakeoverTarget{}, false
 	}
 	if pt.X < origin.X || pt.Y < origin.Y || pt.X >= origin.X+(cr.Right-cr.Left) || pt.Y >= origin.Y+(cr.Bottom-cr.Top) {
-		return "", false
+		return TakeoverTarget{}, false
 	}
-	return vmKey, true
+	return target, true
 }
 
 func (m *TakeoverMonitor) startPlatformHooks() func() {

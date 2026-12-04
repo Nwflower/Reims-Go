@@ -8,15 +8,19 @@ type State struct {
 	PID         uint32
 	Title       string
 	StatusLine  string
+	CanPause    bool
+	PauseLabel  string
 	CanResume   bool
 	ResumeLabel string
 	StopLabel   string
+	InputLocked bool
 	Dark        bool
 }
 
 // Callbacks connects overlay button clicks back to the host application.
 type Callbacks struct {
 	OnStop   func(vmKey string)
+	OnPause  func(vmKey string)
 	OnResume func(vmKey string)
 }
 
@@ -46,6 +50,9 @@ func (m *Manager) Upsert(state State) {
 	}
 	if state.StopLabel == "" {
 		state.StopLabel = "Stop"
+	}
+	if state.PauseLabel == "" {
+		state.PauseLabel = "Pause"
 	}
 	if state.ResumeLabel == "" {
 		state.ResumeLabel = "Resume"

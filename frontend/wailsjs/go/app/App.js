@@ -786,6 +786,10 @@ export function ActiveAgentSessions() {
   return window['go']['app']['App']['ActiveAgentSessions']();
 }
 
+export function PauseAgentSession(arg1, arg2) {
+  return window['go']['app']['App']['PauseAgentSession'](arg1, arg2);
+}
+
 export function ResumeAgentSession(arg1, arg2) {
   return window['go']['app']['App']['ResumeAgentSession'](arg1, arg2);
 }

@@ -308,6 +308,9 @@ func (s *packageScan) checkEntries() {
 				fmt.Sprintf("Declared %s %q is a directory, expected a file", label, rel))
 		}
 	}
+	if s.m.Icon != nil && strings.TrimSpace(s.m.Icon.SVG) != "" && !IsInlineSVG(s.m.Icon.SVG) {
+		checkEntryFile("icon.svg", s.m.Icon.SVG, false)
+	}
 	checkEntryFile("entry.sidecar", s.m.Entry.Sidecar, false)
 	checkEntryFile("entry.script", s.m.Entry.Script, false)
 	checkEntryFile("entry.uiScript", s.m.Entry.UIScript, false)

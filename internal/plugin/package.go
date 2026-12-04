@@ -237,6 +237,9 @@ func ValidateManifest(m Manifest, hostVersion string, isBuiltinOrBundled bool) e
 			return err
 		}
 	}
+	if err := ValidatePluginIcon(m.Icon, isBuiltinOrBundled); err != nil {
+		return err
+	}
 	if err := validateUIContract(m); err != nil {
 		return err
 	}

@@ -30,6 +30,7 @@ func defAppWindow(ver string, cb HostCallbacks, desiredFn func(string, bool) boo
 			},
 			Publisher: "Reims-Go",
 			License:   "Apache-2.0",
+			Icon:      iconAppWindow,
 			Platforms: []string{"windows-x64"},
 			Requires: []plugin.ServiceRequirement{
 				{Service: ServiceGuestToolsTransport, Version: "^1.0.0"},

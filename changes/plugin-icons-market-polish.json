@@ -1,0 +1,7 @@
+{
+  "group": "improvements",
+  "order": 0,
+  "authors": ["Nwflower"],
+  "zh": "插件支持在清单中声明颜色令牌与 SVG 前景图标并迁移全部内置插件，插件页新增「上架插件」入口，市场卡片展示 GitHub Star 数与下载量，语言包脚手架默认仅生成目标语言标题与精简描述。",
+  "en": "Support custom icon tone tokens and monochrome SVG foregrounds in plugin manifests (migrating all built-in plugins), add a Submit plugin button to the Plugins page, display GitHub star and download counts on market cards, and scaffold language packs with concise native-locale metadata."
+}

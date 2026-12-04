@@ -267,6 +267,7 @@ type Manifest struct {
 	Publisher      string               `json:"publisher,omitempty"`
 	License        string               `json:"license,omitempty"`
 	Homepage       string               `json:"homepage,omitempty"`
+	Icon           *PluginIcon          `json:"icon,omitempty"`
 	Engines        Engines              `json:"engines,omitempty"`
 	Platforms      []string             `json:"platforms,omitempty"`
 	L10n           string               `json:"l10n,omitempty"` // relative directory holding <locale>.json bundles for plugin:<id>:*
@@ -807,6 +808,7 @@ type PluginInfo struct {
 	Publisher           string           `json:"publisher,omitempty"`
 	License             string           `json:"license,omitempty"`
 	Homepage            string           `json:"homepage,omitempty"`
+	Icon                *PluginIcon      `json:"icon,omitempty"`
 	Source              SourceKind       `json:"source"`
 	Trust               TrustLevel       `json:"trust"`
 	Tier                Tier             `json:"tier"`

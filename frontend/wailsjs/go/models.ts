@@ -2082,6 +2082,7 @@ export namespace plugin {
 	    trust: string;
 	    kind?: string;
 	    tier?: string;
+	    icon?: PluginIcon;
 	    homepage?: string;
 	    readme_url?: string;
 	    engines: Engines;
@@ -2094,6 +2095,8 @@ export namespace plugin {
 	    changelog?: LocalizedText;
 	    tags?: string[];
 	    locales?: string[];
+	    stars?: number;
+	    downloads?: number;
 	    updated_at?: string;
 
 	    static createFrom(source: any = {}) {
@@ -2112,6 +2115,7 @@ export namespace plugin {
 	        this.trust = source["trust"];
 	        this.kind = source["kind"];
 	        this.tier = source["tier"];
+	        this.icon = this.convertValues(source["icon"], PluginIcon);
 	        this.homepage = source["homepage"];
 	        this.readme_url = source["readme_url"];
 	        this.engines = this.convertValues(source["engines"], Engines);
@@ -2124,6 +2128,8 @@ export namespace plugin {
 	        this.changelog = this.convertValues(source["changelog"], LocalizedText);
 	        this.tags = source["tags"];
 	        this.locales = source["locales"];
+	        this.stars = source["stars"];
+	        this.downloads = source["downloads"];
 	        this.updated_at = source["updated_at"];
 	    }
 
@@ -2423,6 +2429,20 @@ export namespace plugin {
 		    return a;
 		}
 	}
+	export class PluginIcon {
+	    tone?: string;
+	    svg?: string;
+
+	    static createFrom(source: any = {}) {
+	        return new PluginIcon(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.tone = source["tone"];
+	        this.svg = source["svg"];
+	    }
+	}
 	export class PluginInfo {
 	    id: string;
 	    version: string;
@@ -2431,6 +2451,7 @@ export namespace plugin {
 	    publisher?: string;
 	    license?: string;
 	    homepage?: string;
+	    icon?: PluginIcon;
 	    source: string;
 	    trust: string;
 	    tier: string;
@@ -2470,6 +2491,7 @@ export namespace plugin {
 	        this.publisher = source["publisher"];
 	        this.license = source["license"];
 	        this.homepage = source["homepage"];
+	        this.icon = this.convertValues(source["icon"], PluginIcon);
 	        this.source = source["source"];
 	        this.trust = source["trust"];
 	        this.tier = source["tier"];

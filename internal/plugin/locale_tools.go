@@ -161,20 +161,26 @@ func InitLocalePack(opts LocaleInitOptions) error {
 		}
 	}
 
+	const defaultLocaleIconSVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><line x1="3" y1="12" x2="21" y2="12"/></svg>` + "\n"
+	if err := os.WriteFile(filepath.Join(outDir, "icon.svg"), []byte(defaultLocaleIconSVG), 0o644); err != nil {
+		return err
+	}
+
+	var nameText, descText LocalizedText
+	nameText.Set(string(canon), defaultNativeLocalePackName(string(canon), lc.Label))
+	descText.Set(string(canon), defaultNativeLocalePackDesc(string(canon), lc.Label))
+
 	man := Manifest{
-		Schema:  ManifestSchemaVersion,
-		ID:      pluginID,
-		Version: "0.1.0",
-		Name: LocalizedText{
-			ZhCN:  string(canon) + " 语言包",
-			EnUS:  string(canon) + " Language Pack",
-			Extra: map[string]string{string(canon): lc.Label},
+		Schema:      ManifestSchemaVersion,
+		ID:          pluginID,
+		Version:     "0.1.0",
+		Name:        nameText,
+		Description: descText,
+		License:     "Apache-2.0",
+		Icon: &PluginIcon{
+			Tone: "sky",
+			SVG:  "icon.svg",
 		},
-		Description: LocalizedText{
-			ZhCN: fmt.Sprintf("为 Reims-Go 提供 %s 界面与命令行本地化支持", lc.Label),
-			EnUS: fmt.Sprintf("Provides %s UI and CLI localization for Reims-Go", lc.Label),
-		},
-		License: "Apache-2.0",
 		Engines: Engines{
 			PluginAPI: "^1.0.0",
 		},
@@ -183,6 +189,60 @@ func InitLocalePack(opts LocaleInitOptions) error {
 		},
 	}
 	return writeIndentedJSON(filepath.Join(outDir, "plugin.json"), man)
+}
+
+func defaultNativeLocalePackName(tag, label string) string {
+	switch tag {
+	case "zh-CN":
+		return "简体中文语言包"
+	case "zh-TW":
+		return "繁體中文語言包"
+	case "zh-HK":
+		return "繁體中文（香港）語言包"
+	case "ja-JP":
+		return "日本語言語パック"
+	case "ko-KR":
+		return "한국어 언어 팩"
+	case "de-DE":
+		return "Deutsch Sprachpaket"
+	case "fr-FR":
+		return "Pack de langue français"
+	case "es-ES":
+		return "Paquete de idioma español"
+	case "ru-RU":
+		return "Русский языковой пакет"
+	case "ar-SA":
+		return "حزمة اللغة العربية"
+	default:
+		return label
+	}
+}
+
+func defaultNativeLocalePackDesc(tag, label string) string {
+	switch tag {
+	case "zh-CN":
+		return "为 Reims-Go 提供简体中文界面。"
+	case "zh-TW":
+		return "為 Reims-Go 提供繁體中文介面。"
+	case "zh-HK":
+		return "為 Reims-Go 提供香港繁體中文介面。"
+	case "ja-JP":
+		return "Reims-Go に日本語インターフェースを提供します。"
+	case "ko-KR":
+		return "Reims-Go에 한국어 인터페이스를 제공합니다."
+	case "de-DE":
+		return "Stellt die deutsche Oberfläche für Reims-Go bereit."
+	case "fr-FR":
+		return "Fournit l'interface en français pour Reims-Go."
+	case "es-ES":
+		return "Proporciona la interfaz en español para Reims-Go."
+	case "ru-RU":
+		return "Предоставляет русский интерфейс для Reims-Go."
+	case "ar-SA":
+		return "يوفر واجهة باللغة العربية لـ Reims-Go."
+	default:
+		return fmt.Sprintf("Provides a %s interface for Reims-Go.", label)
+	}
 }
 
 func defaultNativeLocaleLabel(tag string) string {

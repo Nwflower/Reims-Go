@@ -350,10 +350,17 @@ export function joinNotices(locale: Locale, items: string[]): string {
 
 export function locText(lt: LocalizedText | undefined, locale: Locale, fallback = ''): string {
   if (!lt) return fallback
+  const firstExtra = () => {
+    if (!lt.extra) return ''
+    for (const k of Object.keys(lt.extra).sort()) {
+      if (lt.extra[k]) return lt.extra[k]
+    }
+    return ''
+  }
   const chain = buildFallbackChain(locale)
   for (const step of chain) {
     if (step === 'en-XA') {
-      const base = lt['en-US'] || lt['zh-CN'] || fallback
+      const base = lt['en-US'] || lt['zh-CN'] || firstExtra() || fallback
       return base ? pseudoLocalizeICU(base) : fallback
     }
     if (step === 'zh-CN' && lt['zh-CN']) return lt['zh-CN']
@@ -361,7 +368,7 @@ export function locText(lt: LocalizedText | undefined, locale: Locale, fallback 
     const hit = lt.extra?.[step]
     if (hit) return hit
   }
-  return lt['en-US'] || lt['zh-CN'] || fallback
+  return lt['en-US'] || lt['zh-CN'] || firstExtra() || fallback
 }
 
 /**

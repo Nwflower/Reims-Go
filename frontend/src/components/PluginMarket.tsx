@@ -1,4 +1,4 @@
-import { AlertTriangle, Check, Download, ShieldAlert } from 'lucide-react'
+import { AlertTriangle, Check, Download, ShieldAlert, Star } from 'lucide-react'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import '../i18n/domains/plugins.gen'
 import { I18nKey, locText, t } from '../i18n'
@@ -23,6 +23,12 @@ const KIND_LABELS: Record<string, I18nKey> = {
   tool: 'pluginMarketKindTool',
   template: 'pluginMarketKindTemplate',
   runtime: 'pluginMarketKindRuntime',
+}
+
+function formatCompactCount(n: number): string {
+  if (n >= 10000) return `${(n / 1000).toFixed(0)}k`
+  if (n >= 1000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k`
+  return String(n)
 }
 
 interface Props {
@@ -370,6 +376,24 @@ export const PluginMarket: React.FC<Props> = ({
                         <PluginTrustBadge locale={locale} trust={e.trust} publisher={e.publisher} />
                         <span className="market-card-dot" aria-hidden="true">·</span>
                         <span className="market-card-version">v{e.version}</span>
+                        {(e.stars ?? 0) > 0 && (
+                          <>
+                            <span className="market-card-dot" aria-hidden="true">·</span>
+                            <span className="market-card-stat" title={`${e.stars} stars`}>
+                              <Star size={11} aria-hidden="true" />
+                              {formatCompactCount(e.stars!)}
+                            </span>
+                          </>
+                        )}
+                        {(e.downloads ?? 0) > 0 && (
+                          <>
+                            <span className="market-card-dot" aria-hidden="true">·</span>
+                            <span className="market-card-stat" title={`${e.downloads} downloads`}>
+                              <Download size={11} aria-hidden="true" />
+                              {formatCompactCount(e.downloads!)}
+                            </span>
+                          </>
+                        )}
                       </div>
                     </div>
                     <div className="market-card-action">{action(item)}</div>

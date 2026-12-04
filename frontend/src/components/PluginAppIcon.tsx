@@ -1,15 +1,15 @@
 import {
-  Boxes, Clipboard, Compass, Cpu, Disc3, Globe, Keyboard,
-  Layers, Monitor, Palette, Puzzle, RotateCcw,
+  Boxes, Globe, Layers, Monitor, Palette, Puzzle,
 } from 'lucide-react'
 import React from 'react'
-import { PermissionSpec } from '../types'
+import { PermissionSpec, PluginIcon } from '../types'
 
 export interface PluginVisualSource {
   id?: string
   kind?: string
   system?: boolean
   tier?: string
+  icon?: PluginIcon
   locales?: string[]
   permissions?: Array<PermissionSpec | string>
 }
@@ -21,12 +21,25 @@ export interface PluginVisual {
 
 const ICON_SIZES = { sm: 16, md: 18, lg: 20 } as const
 
-/**
- * Single visual resolver for both installed plugins (PluginInfo) and market
- * entries (MarketEntry), so a plugin keeps the same icon and colour across
- * Market, Installed and first-run setup.
- */
-export function resolvePluginVisual(src: PluginVisualSource, iconSize = 20): PluginVisual {
+const PLUGIN_ICON_TONES = new Set([
+  'indigo', 'purple', 'sky', 'rose', 'emerald', 'amber', 'teal', 'slate',
+])
+
+function normalizeTone(tone?: string): string {
+  const t = (tone ?? '').trim().toLowerCase()
+  return PLUGIN_ICON_TONES.has(t) ? t : ''
+}
+
+function toSafeSvgMaskUrl(raw?: string): string {
+  const s = (raw ?? '').trim()
+  if (!s) return ''
+  const lower = s.toLowerCase()
+  if (!lower.startsWith('<svg') || !lower.includes('</svg>')) return ''
+  if (/<script\b|\bon[a-z]+\s*=|javascript:|<foreignobject\b/i.test(s)) return ''
+  return `url("data:image/svg+xml,${encodeURIComponent(s)}")`
+}
+
+function fallbackVisual(src: PluginVisualSource, iconSize: number): PluginVisual {
   if (src.system) return { tone: 'indigo', icon: <Boxes size={iconSize} aria-hidden="true" /> }
   switch (src.kind) {
     case 'theme': return { tone: 'purple', icon: <Palette size={iconSize} aria-hidden="true" /> }
@@ -34,39 +47,44 @@ export function resolvePluginVisual(src: PluginVisualSource, iconSize = 20): Plu
     case 'driver':
     case 'runtime': return { tone: 'indigo', icon: <Monitor size={iconSize} aria-hidden="true" /> }
   }
-  const id = (src.id ?? '').toLowerCase()
   const perms = new Set((src.permissions ?? []).map((x) => (typeof x === 'string' ? x : x.name)))
-  if ((src.locales?.length ?? 0) > 0 || id.includes('lang') || id.includes('locale')) {
+  if ((src.locales?.length ?? 0) > 0) {
     return { tone: 'sky', icon: <Globe size={iconSize} aria-hidden="true" /> }
   }
-  if (id.includes('theme') || perms.has('ui:script')) {
+  if (perms.has('ui:script')) {
     return { tone: 'purple', icon: <Palette size={iconSize} aria-hidden="true" /> }
   }
-  if (id.includes('driver') || perms.has('driver:vm') || perms.has('runtime:provider')) {
+  if (perms.has('driver:vm') || perms.has('runtime:provider')) {
     return { tone: 'indigo', icon: <Monitor size={iconSize} aria-hidden="true" /> }
-  }
-  if (id.includes('clipboard') || perms.has('host:clipboard')) {
-    return { tone: 'sky', icon: <Clipboard size={iconSize} aria-hidden="true" /> }
-  }
-  if (id.includes('ime') || id.includes('input') || id.includes('wheel') || perms.has('input:filter')) {
-    return { tone: 'rose', icon: <Keyboard size={iconSize} aria-hidden="true" /> }
-  }
-  if (id.includes('reboot')) {
-    return { tone: 'amber', icon: <RotateCcw size={iconSize} aria-hidden="true" /> }
-  }
-  if (id.includes('whpx') || id.includes('irq')) {
-    return { tone: 'emerald', icon: <Cpu size={iconSize} aria-hidden="true" /> }
-  }
-  if (id.includes('guide')) {
-    return { tone: 'teal', icon: <Compass size={iconSize} aria-hidden="true" /> }
-  }
-  if (id.includes('offline') || id.includes('installer') || id.includes('helper') || id.includes('image')) {
-    return { tone: 'teal', icon: <Disc3 size={iconSize} aria-hidden="true" /> }
   }
   if (src.tier === 'L3') {
     return { tone: 'slate', icon: <Layers size={iconSize} aria-hidden="true" /> }
   }
   return { tone: 'teal', icon: <Puzzle size={iconSize} aria-hidden="true" /> }
+}
+
+/**
+ * Single visual resolver for both installed plugins (PluginInfo) and market
+ * entries (MarketEntry), prioritizing declared icon tone + monochrome SVG
+ * foreground with a kind-based fallback for legacy plugins.
+ */
+export function resolvePluginVisual(src: PluginVisualSource, iconSize = 20): PluginVisual {
+  const fb = fallbackVisual(src, iconSize)
+  const tone = normalizeTone(src.icon?.tone) || fb.tone
+  const maskUrl = toSafeSvgMaskUrl(src.icon?.svg)
+  if (maskUrl) {
+    const style: React.CSSProperties = {
+      width: iconSize,
+      height: iconSize,
+      WebkitMaskImage: maskUrl,
+      maskImage: maskUrl,
+    }
+    return {
+      tone,
+      icon: <span className="plugin-app-icon-svg" style={style} aria-hidden="true" />,
+    }
+  }
+  return { tone, icon: fb.icon }
 }
 
 /** App Store-inspired squircle icon tile shared by Market, Installed and Setup. */

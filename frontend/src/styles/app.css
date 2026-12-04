@@ -1791,6 +1791,12 @@ button.status-issue + .status-metric { margin-left: 6px; }
 }
 .plugin-app-icon.is-md { width: 34px; height: 34px; border-radius: 9px; }
 .plugin-app-icon.is-sm { width: 30px; height: 30px; border-radius: 8px; }
+.plugin-app-icon-svg {
+  display: inline-block; flex-shrink: 0; background-color: currentColor;
+  -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat;
+  -webkit-mask-position: center; mask-position: center;
+  -webkit-mask-size: contain; mask-size: contain;
+}
 .plugin-app-icon.tone-indigo { background: linear-gradient(145deg, #6e7cf0 0%, #4d5be0 100%); }
 .plugin-app-icon.tone-purple { background: linear-gradient(145deg, #bf5af2 0%, #8944ab 100%); }
 .plugin-app-icon.tone-sky { background: linear-gradient(145deg, #32a0ff 0%, #007aff 100%); }
@@ -1856,6 +1862,10 @@ button.status-issue + .status-metric { margin-left: 6px; }
 }
 .market-card-dot { flex-shrink: 0; }
 .market-card-version { flex-shrink: 0; font-variant-numeric: tabular-nums; }
+.market-card-stat {
+  display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
 .market-card-action { flex-shrink: 0; }
 .market-card-action .btn.market-btn { height: 28px; padding: 0 12px; font-size: var(--fs-12); }
 .market-card-desc {

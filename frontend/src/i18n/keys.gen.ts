@@ -844,6 +844,7 @@ export type I18nKey =
   | "pluginStateDegraded"
   | "pluginStateFailed"
   | "pluginStatePending"
+  | "pluginSubmitBtn"
   | "pluginSurfaceSeed"
   | "pluginTabInstalled"
   | "pluginTabMarket"

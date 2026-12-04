@@ -42,6 +42,7 @@
   "pluginDeleteScheme": "Delete scheme",
   "pluginExternalSection": "Installed plugins",
   "pluginLinkDevBtn": "Link plugin dev folder",
+  "pluginSubmitBtn": "Submit plugin",
   "pluginImportBtn": "Import plugin",
   "pluginBuiltinSection": "Built-in plugins",
   "pluginPanelsSection": "Plugin panels",

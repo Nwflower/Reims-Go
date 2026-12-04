@@ -150,6 +150,7 @@ export type LocalizedText = plugin.LocalizedText
 export type PermissionSpec = plugin.PermissionSpec
 export type SettingProperty = plugin.SettingProperty
 export type SettingsSchema = plugin.SettingsSchema
+export type PluginIcon = plugin.PluginIcon
 export type PluginInfo = plugin.PluginInfo
 export type ScanReport = plugin.ScanReport
 export type MarketCatalogItem = plugin.MarketCatalogItem

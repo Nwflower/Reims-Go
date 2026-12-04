@@ -33,6 +33,7 @@ func defDownloaderParallel(ver string, cb HostCallbacks, desiredFn func(string, 
 			},
 			Publisher:      "Reims-Go",
 			License:        "Apache-2.0",
+			Icon:           iconDownloader,
 			Permissions:    []string{"net:download"},
 			DefaultEnabled: true,
 			Contributes: plugin.Contributes{

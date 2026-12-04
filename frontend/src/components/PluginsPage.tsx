@@ -1,5 +1,5 @@
 import {
-  AlertTriangle, CheckCircle2, FolderOpen, PackagePlus, Palette,
+  AlertTriangle, CheckCircle2, ExternalLink, FolderOpen, PackagePlus, Palette,
   RefreshCw, Settings2, Shield, ShieldAlert, Sparkles, Terminal, Trash2,
 } from 'lucide-react'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
@@ -22,6 +22,7 @@ import { SchemaForm } from './SchemaForm'
 const SEARCH_THRESHOLD = 12
 // A manual refresh spins at least this long so the click visibly lands.
 const MIN_SPIN_MS = 500
+const PLUGIN_MARKET_SUBMIT_URL = 'https://github.com/reims-go/plugins#如何上架插件'
 
 interface Props {
   locale: Locale
@@ -626,6 +627,12 @@ export const PluginsPage: React.FC<Props> = ({
             onClick={() => activeTab === 'market' ? setMarketRefresh((n) => n + 1) : void manualReload()}
           />
           <IconButton label={tr('pluginLinkDevBtn')} icon={<FolderOpen size={16} />} onClick={linkDevDir} />
+          <Button
+            icon={<ExternalLink size={14} aria-hidden="true" />}
+            onClick={() => void api.OpenURL(PLUGIN_MARKET_SUBMIT_URL).catch((e) => onError(tr('failGeneric'), e))}
+          >
+            {tr('pluginSubmitBtn')}
+          </Button>
           <Button variant="primary" disabled={scanBusy} icon={<PackagePlus size={14} aria-hidden="true" />} onClick={importLocalZip}>
             {tr('pluginImportBtn')}
           </Button>

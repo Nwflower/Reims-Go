@@ -44,6 +44,7 @@ func defComputerUse(ver string, desiredFn func(string, bool) bool) plugin.Plugin
 			},
 			Publisher:      "Reims-Go",
 			License:        "Apache-2.0",
+			Icon:           iconComputerUse,
 			Provides:       []plugin.ServiceProvision{{Service: ServiceComputerUse, Version: "1.0.0"}},
 			Permissions:    []string{"vm:screen", "qmp:write"},
 			DefaultEnabled: true,

@@ -56,6 +56,7 @@ type MarketEntry struct {
 	Trust       TrustLevel    `json:"trust"`
 	Kind        string        `json:"kind,omitempty"` // "theme" | "locale" | "driver" | "tool" | "template" | "runtime"
 	Tier        Tier          `json:"tier,omitempty"`
+	Icon        *PluginIcon   `json:"icon,omitempty"`
 	Homepage    string        `json:"homepage,omitempty"`
 	ReadmeURL   string        `json:"readme_url,omitempty"`
 	Engines     Engines       `json:"engines"`
@@ -70,6 +71,8 @@ type MarketEntry struct {
 	// Locales lists the UI languages a locale pack provides. When absent,
 	// they are inferred from tags and translated names (MarketEntryLocales).
 	Locales   []string `json:"locales,omitempty"`
+	Stars     int      `json:"stars,omitempty"`
+	Downloads int      `json:"downloads,omitempty"`
 	UpdatedAt string   `json:"updated_at,omitempty"`
 }
 

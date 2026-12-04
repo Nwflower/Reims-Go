@@ -1599,6 +1599,7 @@ func (r *Registry) entryToInfoLocked(e *pluginEntry) PluginInfo {
 		Publisher:           m.Publisher,
 		License:             m.License,
 		Homepage:            m.Homepage,
+		Icon:                ResolvePluginIcon(m.Icon, e.def.InstallDir, e.def.Source == SourceBuiltin),
 		Source:              e.def.Source,
 		Trust:               e.def.Trust,
 		Tier:                tier,

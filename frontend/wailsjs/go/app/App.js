@@ -282,6 +282,10 @@ export function InstallMarketPlugin(arg1, arg2) {
   return window['go']['app']['App']['InstallMarketPlugin'](arg1, arg2);
 }
 
+export function InstallMarketPluginVersion(arg1, arg2) {
+  return window['go']['app']['App']['InstallMarketPluginVersion'](arg1, arg2);
+}
+
 export function InstallNpcap() {
   return window['go']['app']['App']['InstallNpcap']();
 }

@@ -1,0 +1,7 @@
+{
+  "group": "improvements",
+  "order": 0,
+  "authors": ["Nwflower"],
+  "zh": "插件市场不再隐藏 Alpha 通道插件（改为展示 `Alpha` 标签），安装与更新时弹出版本选择清单，支持按综合（发布日与下载量）、Star、下载量与最新发布排序，并将带主页的插件标题设为可跳转超链接。",
+  "en": "Show Alpha plugins directly in the marketplace with an `Alpha` tag instead of hiding them, open a version picker when installing or updating, add sorting by Recommended (recency + downloads), Stars, Downloads, and Recently updated, and make plugin titles clickable links to their homepage."
+}

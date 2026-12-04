@@ -424,7 +424,26 @@ export const PluginsPage: React.FC<Props> = ({
         <PluginAppIcon plugin={p} size="md" />
         <div className="row-main">
           <div className="row-title">
-            <span className="plugin-row-name">{locText(p.name, locale, p.id)}</span>
+            {(() => {
+              const title = locText(p.name, locale, p.id)
+              const rawHref = (p.homepage || '').trim()
+              const href = /^https:\/\//i.test(rawHref) ? rawHref : ''
+              return href ? (
+                <a
+                  className="plugin-row-name plugin-title-link"
+                  href={href}
+                  title={href}
+                  onClick={(ev) => {
+                    ev.preventDefault()
+                    void api.OpenURL(href).catch((err) => onError(tr('failGeneric'), err))
+                  }}
+                >
+                  {title}
+                </a>
+              ) : (
+                <span className="plugin-row-name">{title}</span>
+              )
+            })()}
             {stateBadge(p)}
           </div>
           {desc && <div className="row-sub plugin-row-desc" title={desc}>{desc}</div>}

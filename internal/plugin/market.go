@@ -44,6 +44,17 @@ const (
 	maxMarketIndexBytes       = 4 << 20 // 4 MiB ceiling for lightweight index.json
 )
 
+// MarketRelease describes one selectable release version of a plugin in the market index.
+type MarketRelease struct {
+	Version     string        `json:"version"`
+	Channel     string        `json:"channel,omitempty"` // "stable" | "alpha"
+	DownloadURL string        `json:"download_url"`
+	SHA256      string        `json:"sha256"`
+	SizeBytes   int64         `json:"size_bytes,omitempty"`
+	PublishedAt string        `json:"published_at,omitempty"`
+	Changelog   LocalizedText `json:"changelog,omitempty"`
+}
+
 // MarketEntry describes one plugin published in the remote/embedded market index (§9).
 type MarketEntry struct {
 	ID          string        `json:"id"`
@@ -66,8 +77,9 @@ type MarketEntry struct {
 	SHA256      string        `json:"sha256"`
 	SizeBytes   int64         `json:"size_bytes,omitempty"`
 	Signer      string        `json:"signer,omitempty"`
-	Changelog   LocalizedText `json:"changelog,omitempty"`
-	Tags        []string      `json:"tags,omitempty"`
+	Changelog   LocalizedText   `json:"changelog,omitempty"`
+	Releases    []MarketRelease `json:"releases,omitempty"`
+	Tags        []string        `json:"tags,omitempty"`
 	// Locales lists the UI languages a locale pack provides. When absent,
 	// they are inferred from tags and translated names (MarketEntryLocales).
 	Locales   []string `json:"locales,omitempty"`
@@ -154,6 +166,7 @@ const (
 
 // MarketInstallOptions controls InstallFromMarket.
 type MarketInstallOptions struct {
+	Version      string
 	IncludeAlpha bool
 	ForceRefresh bool
 	Keyring      []SigningKey
@@ -520,10 +533,29 @@ func (c *MarketClient) InstallFromMarket(ctx context.Context, mgr *Manager, plug
 		}
 	}
 
-	selected := selectChannelEntries(idx.Plugins, opts.IncludeAlpha)
+	selected := selectChannelEntries(idx.Plugins, opts.IncludeAlpha || strings.TrimSpace(opts.Version) != "")
 	entry, ok := selected[pluginID]
 	if !ok {
 		return nil, fmt.Errorf("plugin %q not found in market index", pluginID)
+	}
+	if reqVer := strings.TrimSpace(opts.Version); reqVer != "" && reqVer != entry.Version {
+		matched := false
+		for _, rel := range entry.Releases {
+			if strings.TrimSpace(rel.Version) == reqVer {
+				entry.Version = rel.Version
+				if rel.Channel != "" {
+					entry.Channel = rel.Channel
+				}
+				entry.DownloadURL = rel.DownloadURL
+				entry.SHA256 = rel.SHA256
+				entry.SizeBytes = rel.SizeBytes
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return nil, fmt.Errorf("version %q of plugin %q not found in market index", reqVer, pluginID)
+		}
 	}
 
 	// Pre-download compatibility gate (engines + platform).

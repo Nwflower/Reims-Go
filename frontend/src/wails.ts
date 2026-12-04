@@ -169,6 +169,7 @@ export const api = {
   BrowsePluginMarket: boundGo.BrowsePluginMarket as (query: string, kind: string, includeAlpha: boolean, forceRefresh: boolean) => Promise<MarketBrowseResult>,
   PeekPluginMarket: boundGo.PeekPluginMarket as (query: string, kind: string) => Promise<MarketBrowseResult>,
   InstallMarketPlugin: boundGo.InstallMarketPlugin as (id: string, includeAlpha: boolean) => Promise<PluginInfo>,
+  InstallMarketPluginVersion: boundGo.InstallMarketPluginVersion as (id: string, version: string) => Promise<PluginInfo>,
   GetPluginUIContributions: boundGo.GetPluginUIContributions as () => Promise<PluginUIContributions>,
   GetActiveTheme: boundGo.GetActiveTheme as () => Promise<ActiveThemePayload>,
   ListDrivers: boundGo.ListDrivers as () => Promise<DriverSummary[] | null>,

@@ -2071,6 +2071,48 @@ export namespace plugin {
 		    return a;
 		}
 	}
+	export class MarketRelease {
+	    version: string;
+	    channel?: string;
+	    download_url: string;
+	    sha256: string;
+	    size_bytes?: number;
+	    published_at?: string;
+	    changelog?: LocalizedText;
+
+	    static createFrom(source: any = {}) {
+	        return new MarketRelease(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.version = source["version"];
+	        this.channel = source["channel"];
+	        this.download_url = source["download_url"];
+	        this.sha256 = source["sha256"];
+	        this.size_bytes = source["size_bytes"];
+	        this.published_at = source["published_at"];
+	        this.changelog = this.convertValues(source["changelog"], LocalizedText);
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class MarketEntry {
 	    id: string;
 	    version: string;
@@ -2093,6 +2135,7 @@ export namespace plugin {
 	    size_bytes?: number;
 	    signer?: string;
 	    changelog?: LocalizedText;
+	    releases?: MarketRelease[];
 	    tags?: string[];
 	    locales?: string[];
 	    stars?: number;
@@ -2126,6 +2169,7 @@ export namespace plugin {
 	        this.size_bytes = source["size_bytes"];
 	        this.signer = source["signer"];
 	        this.changelog = this.convertValues(source["changelog"], LocalizedText);
+	        this.releases = this.convertValues(source["releases"], MarketRelease);
 	        this.tags = source["tags"];
 	        this.locales = source["locales"];
 	        this.stars = source["stars"];

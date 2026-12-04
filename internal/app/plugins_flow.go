@@ -1051,7 +1051,7 @@ func (a *App) PeekPluginMarket(query, kind string) plugin.MarketBrowseResult {
 	if mgr != nil {
 		installed = mgr.Registry().List()
 	}
-	return a.getPluginMarket().Peek(installed, plugin.MarketBrowseOptions{Query: query, Kind: kind})
+	return a.getPluginMarket().Peek(installed, plugin.MarketBrowseOptions{Query: query, Kind: kind, IncludeAlpha: true})
 }
 
 // SuggestLanguagePack looks up the market once for a language pack matching
@@ -1102,6 +1102,16 @@ type MarketInstallProgress struct {
 // InstallMarketPlugin downloads, verifies SHA-256, static-scans, and installs
 // a plugin from the market index.
 func (a *App) InstallMarketPlugin(pluginID string, includeAlpha bool) (*plugin.PluginInfo, error) {
+	return a.installMarketPlugin(pluginID, "", includeAlpha)
+}
+
+// InstallMarketPluginVersion downloads, verifies SHA-256, static-scans, and
+// installs a specific version of a plugin from the market index.
+func (a *App) InstallMarketPluginVersion(pluginID, ver string) (*plugin.PluginInfo, error) {
+	return a.installMarketPlugin(pluginID, ver, true)
+}
+
+func (a *App) installMarketPlugin(pluginID, ver string, includeAlpha bool) (*plugin.PluginInfo, error) {
 	a.mu.Lock()
 	mgr := a.pluginMgr
 	a.mu.Unlock()
@@ -1117,6 +1127,7 @@ func (a *App) InstallMarketPlugin(pluginID string, includeAlpha bool) (*plugin.P
 		a.emit("reims:plugin-install", p)
 	}
 	info, err := a.getPluginMarket().InstallFromMarket(context.Background(), mgr, pluginID, plugin.MarketInstallOptions{
+		Version:      ver,
 		IncludeAlpha: includeAlpha,
 		OnPhase: func(ph string) {
 			progMu.Lock()

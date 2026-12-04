@@ -59,6 +59,21 @@ jobs:
           path: ${{ runner.temp }}/ocr-bin
           key: opencodereview-${{ env.OCR_VERSION }}-${{ env.OCR_SHA256 }}
 
+      # Keep the OCR session records and the checkout between runs. A review
+      # that stops at its token budget continues from here on the next run
+      # instead of paying for the same files again.
+      - name: Cache PR review state
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/pr-review-state
+          key: pr-review-state-${{ github.repository }}-${{ github.event.pull_request.number || inputs.pull_number }}-${{ github.run_id }}
+          restore-keys: |
+            pr-review-state-${{ github.repository }}-${{ github.event.pull_request.number || inputs.pull_number }}-
+
+      - name: Ensure PR review state directories
+        shell: bash
+        run: mkdir -p "$RUNNER_TEMP/pr-review-state" "$RUNNER_TEMP/pr-review-state/sessions" "$RUNNER_TEMP/pr-review-state/repos"
+
       - name: Download OpenCodeReview
         if: steps.ocr-cache.outputs.cache-hit != 'true'
         shell: bash
@@ -86,4 +101,7 @@ jobs:
           PR_REVIEW_LLM_PROTOCOL: ${{ vars.PR_REVIEW_LLM_PROTOCOL || 'anthropic' }}
           PR_REVIEW_LLM_EXTRA_BODY: ${{ vars.PR_REVIEW_LLM_EXTRA_BODY }}
           PR_REVIEW_CODE_SUGGESTIONS: ${{ vars.PR_REVIEW_CODE_SUGGESTIONS }}
+          PR_REVIEW_STATE_DIR: ${{ runner.temp }}/pr-review-state
+          PR_REVIEW_SESSION_HOME: ${{ runner.temp }}/pr-review-state
+          PR_REVIEW_REUSE_INCOMPLETE: "true"
         run: node .github/scripts/pr-review.mjs

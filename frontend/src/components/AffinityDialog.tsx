@@ -93,6 +93,7 @@ export const AffinityDialog: React.FC<Props> = ({
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [err, setErr] = useState('')
+  const [reloadSeq, setReloadSeq] = useState(0)
 
   const [mode, setMode] = useState<VMAffinityMode>('auto')
   const [selected, setSelected] = useState<number[]>(allIndices)
@@ -121,9 +122,10 @@ export const AffinityDialog: React.FC<Props> = ({
         if (live) setLoading(false)
       })
     return () => { live = false }
-  }, [driverID, vmName])
+  }, [driverID, vmName, reloadSeq])
 
   const locked = loading || saving || !status
+  const loadFailed = !loading && !status && !!err
   const selectedSet = useMemo(() => new Set(selected), [selected])
   const effectiveVCPUs = status?.vcpus || vcpus
   const maskHex = useMemo(() => maskHexFromCPUs(selected), [selected])
@@ -370,7 +372,16 @@ export const AffinityDialog: React.FC<Props> = ({
           />
         </div>
 
-        {err && <div className="notice notice-error" role="alert">{err}</div>}
+        {err && (
+          <div className="notice notice-error" role="alert">
+            <span className="notice-main">{err}</span>
+            {loadFailed && (
+              <Button onClick={() => setReloadSeq((n) => n + 1)}>
+                {tr('installersRetry')}
+              </Button>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="dialog-foot">

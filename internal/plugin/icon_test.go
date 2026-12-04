@@ -51,3 +51,28 @@ func TestResolvePluginIconFromPackageDir(t *testing.T) {
 		t.Fatalf("unexpected resolved svg: %q", got.SVG)
 	}
 }
+
+func TestScanBlocksOversizedAndMalformedIconSVG(t *testing.T) {
+	manifest := `{"schema":1,"id":"test.icon.check","version":"1.0.0","name":"Icon","description":"Icon","icon":{"tone":"sky","svg":"icon.svg"}}`
+
+	t.Run("oversized", func(t *testing.T) {
+		dir := t.TempDir()
+		_ = os.WriteFile(filepath.Join(dir, "plugin.json"), []byte(manifest), 0o644)
+		big := `<svg xmlns="http://www.w3.org/2000/svg"><!--` + strings.Repeat("a", maxPluginIconSVGBytes+64) + `--></svg>`
+		_ = os.WriteFile(filepath.Join(dir, "icon.svg"), []byte(big), 0o644)
+		rep := ScanDirectory(dir, "0.2.12", ScanOptions{})
+		if !rep.HardBlocked {
+			t.Fatalf("expected oversized icon.svg to be hard-blocked, got passed=%v", rep.Passed)
+		}
+	})
+
+	t.Run("malformed", func(t *testing.T) {
+		dir := t.TempDir()
+		_ = os.WriteFile(filepath.Join(dir, "plugin.json"), []byte(manifest), 0o644)
+		_ = os.WriteFile(filepath.Join(dir, "icon.svg"), []byte("not an svg"), 0o644)
+		rep := ScanDirectory(dir, "0.2.12", ScanOptions{})
+		if !rep.HardBlocked {
+			t.Fatalf("expected malformed icon.svg to be hard-blocked, got passed=%v", rep.Passed)
+		}
+	})
+}

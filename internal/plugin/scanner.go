@@ -309,7 +309,25 @@ func (s *packageScan) checkEntries() {
 		}
 	}
 	if s.m.Icon != nil && strings.TrimSpace(s.m.Icon.SVG) != "" && !IsInlineSVG(s.m.Icon.SVG) {
-		checkEntryFile("icon.svg", s.m.Icon.SVG, false)
+		rel := s.m.Icon.SVG
+		checkEntryFile("icon.svg", rel, false)
+		if full, jErr := safeJoin(s.dir, rel); jErr == nil {
+			if st, sErr := os.Stat(full); sErr == nil && !st.IsDir() {
+				if st.Size() > maxPluginIconSVGBytes {
+					s.hard("invalid-icon", rel, fmt.Sprintf("icon.svg exceeds %d bytes (%d bytes)", maxPluginIconSVGBytes, st.Size()),
+						fmt.Sprintf("插件图标 %s 超过 %d 字节上限", rel, maxPluginIconSVGBytes),
+						fmt.Sprintf("Plugin icon %q exceeds the %d-byte limit", rel, maxPluginIconSVGBytes))
+				} else if data, rErr := os.ReadFile(full); rErr != nil {
+					s.hard("invalid-icon", rel, fmt.Sprintf("failed to read icon.svg: %v", rErr),
+						fmt.Sprintf("无法读取插件图标 %s：%v", rel, rErr),
+						fmt.Sprintf("Failed to read plugin icon %q: %v", rel, rErr))
+				} else if _, vErr := SanitizePluginIconSVG(data); vErr != nil {
+					s.hard("invalid-icon", rel, fmt.Sprintf("invalid icon.svg: %v", vErr),
+						fmt.Sprintf("插件图标 %s 格式无效：%v", rel, vErr),
+						fmt.Sprintf("Plugin icon %q is invalid: %v", rel, vErr))
+				}
+			}
+		}
 	}
 	checkEntryFile("entry.sidecar", s.m.Entry.Sidecar, false)
 	checkEntryFile("entry.script", s.m.Entry.Script, false)

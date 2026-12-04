@@ -279,7 +279,7 @@ export const PluginMarket: React.FC<Props> = ({
 
   const openVersionPicker = (item: MarketCatalogItem) => {
     const list = entryReleases(item)
-    const defaultVer = list[0]?.version || item.entry.version
+    const defaultVer = list.find((r) => r.version === item.entry.version)?.version ?? list[0]?.version ?? item.entry.version
     setVersionPick({ item, selected: defaultVer })
   }
 

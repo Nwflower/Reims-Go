@@ -1,4 +1,4 @@
-name: PR Model and Agent Declaration
+name: PR Model and Coding Tool Declaration
 
 on:
   pull_request_target:
@@ -21,7 +21,7 @@ jobs:
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: /.github/scripts/pr-model.mjs
-      - name: Check the model and agent declarations
+      - name: Check the model and coding tool declarations
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node .github/scripts/pr-model.mjs

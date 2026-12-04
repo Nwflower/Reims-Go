@@ -4,9 +4,11 @@
 - 实现归属仓库与关联的跨仓提交或运行时版本（纯本仓改动可填无）
 - 旧版或缺失运行时下的兼容与降级表现（不涉及运行时可填不适用）
 
-## 模型与 Agent 申报
+## 模型与编程工具申报
 
-<!-- 请逐行填写参与代码编写的实际模型和 Agent。模型格式为 model: 提供方/模型名称，Agent 格式为 agent: 名称。 -->
+<!-- 请逐行填写参与代码编写的实际模型与编程工具，不要放在代码块或 HTML 注释内。
+模型格式：model: 提供方/模型名称（例如 model: deepseek/deepseek-R1 或 model: google/Gemini 4 Neon）
+编程工具格式：tool: 名称（例如 tool: Cursor、tool: Claude Code、tool: WorkBuddy、tool: 豆包；兼容旧的 agent: 写法） -->
 
 ## 验证记录
 

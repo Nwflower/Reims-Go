@@ -6,23 +6,29 @@ const declaration = "model: deepseek/deepseek-R1";
 const opened = { action: "opened", pull_request: { number: 42, base: { ref: "main" } } };
 const options = { apiUrl: "https://api.example.invalid", repository: "owner/repo", token: "test" };
 
-test("requires visible model and agent declarations", () => {
-  for (const agent of ["WorkBuddy", "豆包", "OpenAI Codex"]) {
-    assert.deepEqual(missingDeclarations(`${declaration}\r\nagent: ${agent}`), []);
+test("requires visible model and coding tool declarations", () => {
+  for (const model of ["deepseek/deepseek-R1", "google/Gemini 4 Neon", "anthropic/Claude 4.5 Sonnet"]) {
+    for (const tool of ["tool: Cursor", "tool: WorkBuddy", "tool: 豆包", "tool: OpenAI Codex", "agent: WorkBuddy"]) {
+      assert.deepEqual(missingDeclarations(`model: ${model}\r\n${tool}`), []);
+    }
   }
-  assert.deepEqual(missingDeclarations(declaration), ["agent"]);
-  assert.deepEqual(missingDeclarations("agent: 豆包"), ["model"]);
-  assert.deepEqual(missingDeclarations(`${declaration}\nagent:   `), ["agent"]);
-  assert.deepEqual(missingDeclarations(`${declaration}\n<!-- agent: WorkBuddy -->`), ["agent"]);
-  assert.deepEqual(missingDeclarations("```\n" + declaration + "\nagent: 豆包\n```"), ["model", "agent"]);
-  assert.deepEqual(missingDeclarations(null), ["model", "agent"]);
+  assert.deepEqual(missingDeclarations(declaration), ["tool"]);
+  assert.deepEqual(missingDeclarations("tool: 豆包"), ["model"]);
+  assert.deepEqual(missingDeclarations("model: google/\ntool: Cursor"), ["model"]);
+  assert.deepEqual(missingDeclarations("model: /gemini\ntool: Cursor"), ["model"]);
+  assert.deepEqual(missingDeclarations("model: gemini\ntool: Cursor"), ["model"]);
+  assert.deepEqual(missingDeclarations(`${declaration}\ntool:   `), ["tool"]);
+  assert.deepEqual(missingDeclarations(`${declaration}\n<!-- tool: WorkBuddy -->`), ["tool"]);
+  assert.deepEqual(missingDeclarations("```\n" + declaration + "\ntool: 豆包\n```"), ["model", "tool"]);
+  assert.deepEqual(missingDeclarations(null), ["model", "tool"]);
 });
 
 test("closes a new PR when either declaration is missing from its current description", async () => {
   const cases = [
-    ["", ["model", "agent"]],
-    [declaration, ["agent"]],
-    ["agent: 豆包", ["model"]],
+    ["", ["model", "tool"]],
+    [declaration, ["tool"]],
+    ["tool: 豆包", ["model"]],
+    [`${declaration}\ntool: WorkBuddy`, []],
     [`${declaration}\nagent: WorkBuddy`, []],
   ];
   for (const [body, missing] of cases) {

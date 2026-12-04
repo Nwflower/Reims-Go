@@ -2,6 +2,6 @@
   "group": "fixes",
   "order": 0,
   "authors": ["Nwflower"],
-  "zh": "修复宿主机存在多份 Vulkan ICD 驱动清单时，内核页重复显示同一块显卡且缺失驱动版本号的问题。",
-  "en": "Deduplicate repeated Vulkan physical device entries on the Runtime page when multiple ICD manifests are registered for the same GPU."
+  "zh": "修复宿主机存在多份 Vulkan ICD 驱动清单或重复枚举同一张显卡时，内核页与虚拟机设置页重复显示同一块显卡且缺失驱动版本号的问题。",
+  "en": "Deduplicate repeated Vulkan physical device entries on the Runtime and VM settings pages when the same GPU is enumerated multiple times."
 }

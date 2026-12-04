@@ -231,6 +231,54 @@ func TestGPUCompatibilityGradingAndRecommendation(t *testing.T) {
 	if dualLUID[0].VulkanVersion != "1.4.303" || dualLUID[1].VulkanVersion != "1.4.303" {
 		t.Fatalf("expected both LUID-distinct GPUs to pick best Vulkan version, got %+v", dualLUID)
 	}
+
+	// Repeated integrated GPU probes (e.g. Intel Arc 140T enumerated 5x with identical
+	// DeviceUUID or distinct adapter LUIDs) must collapse to one entry whether or not
+	// the iGPU was also present in the display-class registry.
+	const intelUUID = "8680517d030000000002000000000000"
+	intelDupes := []VulkanDeviceProbe{
+		{Name: "NVIDIA GeForce RTX 5070 Laptop GPU", VendorID: 0x10de, DeviceID: 0x2d18, DeviceType: 2, APIVersion: v14, Extensions: allReqExts, DeviceUUID: "e666906384a109aef5e564050a6038c8", DeviceLUID: "0000000000000010:1"},
+		{Name: "Intel(R) Arc(TM) 140T GPU (16GB)", VendorID: 0x8086, DeviceID: 0x7d51, DeviceType: 1, APIVersion: v13, Extensions: allReqExts, DeviceUUID: intelUUID, DeviceLUID: "0000000000000021:1"},
+		{Name: "Intel(R) Arc(TM) 140T GPU (16GB)", VendorID: 0x8086, DeviceID: 0x7d51, DeviceType: 1, APIVersion: v14, Extensions: allReqExts, DeviceUUID: intelUUID, DeviceLUID: "0000000000000022:1"},
+		{Name: "Intel(R) Arc(TM) 140T GPU (16GB)", VendorID: 0x8086, DeviceID: 0x7d51, DeviceType: 1, APIVersion: v14, Extensions: allReqExts, DeviceUUID: intelUUID, DeviceLUID: "0000000000000023:1"},
+		{Name: "Intel(R) Arc(TM) 140T GPU (16GB)", VendorID: 0x8086, DeviceID: 0x7d51, DeviceType: 1, APIVersion: v14, Extensions: allReqExts, DeviceUUID: intelUUID, DeviceLUID: "0000000000000024:1"},
+		{Name: "Intel(R) Arc(TM) 140T GPU (16GB)", VendorID: 0x8086, DeviceID: 0x7d51, DeviceType: 1, APIVersion: v14, Extensions: allReqExts, DeviceUUID: intelUUID, DeviceLUID: "0000000000000025:1"},
+	}
+	withReg := MergeRegistryAndVulkanGPUs(
+		[]GPUInfo{
+			{Name: "NVIDIA GeForce RTX 5070 Laptop GPU", VulkanICD: `C:\nv-vk64.json`, VendorID: "10de", DeviceID: "2d18", DriverVersion: "32.0.15.9174"},
+			{Name: "Intel(R) Arc(TM) 140T GPU (16GB)", VulkanICD: `C:\igvk64.json`, VendorID: "8086", DeviceID: "7d51", DriverVersion: "32.0.101.6554"},
+		},
+		intelDupes,
+	)
+	if len(withReg) != 2 {
+		t.Fatalf("expected 2 GPUs when iGPU has identical DeviceUUID / distinct LUIDs (with registry), got %d: %+v", len(withReg), withReg)
+	}
+	if withReg[1].VulkanVersion != "1.4.303" {
+		t.Fatalf("expected Intel iGPU to pick best Vulkan version, got %+v", withReg[1])
+	}
+	vkOnly := MergeRegistryAndVulkanGPUs(nil, intelDupes)
+	if len(vkOnly) != 2 {
+		t.Fatalf("expected 2 GPUs when iGPU has identical DeviceUUID / distinct LUIDs (Vulkan-only), got %d: %+v", len(vkOnly), vkOnly)
+	}
+
+	// Mixed LUID (one probe reports LUID, duplicate omits it) and discrete GPU sharing
+	// DeviceUUID across distinct LUIDs must both collapse to one entry.
+	mixedDupes := MergeRegistryAndVulkanGPUs(
+		nil,
+		[]VulkanDeviceProbe{
+			{Name: "AMD Radeon RX 7900 XTX", VendorID: 0x1002, DeviceID: 0x744c, DeviceType: 2, APIVersion: v13, Extensions: allReqExts, DeviceLUID: "0000000000000031:1"},
+			{Name: "AMD Radeon RX 7900 XTX", VendorID: 0x1002, DeviceID: 0x744c, DeviceType: 2, APIVersion: v14, Extensions: allReqExts},
+			{Name: "NVIDIA GeForce RTX 5080", VendorID: 0x10de, DeviceID: 0x2c02, DeviceType: 2, APIVersion: v13, Extensions: allReqExts, DeviceUUID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", DeviceLUID: "0000000000000041:1"},
+			{Name: "NVIDIA GeForce RTX 5080", VendorID: 0x10de, DeviceID: 0x2c02, DeviceType: 2, APIVersion: v14, Extensions: allReqExts, DeviceUUID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", DeviceLUID: "0000000000000042:1"},
+		},
+	)
+	if len(mixedDupes) != 2 {
+		t.Fatalf("expected 2 deduplicated discrete GPUs, got %d: %+v", len(mixedDupes), mixedDupes)
+	}
+	if mixedDupes[0].VulkanVersion != "1.4.303" || mixedDupes[1].VulkanVersion != "1.4.303" {
+		t.Fatalf("expected deduplicated discrete GPUs to pick best Vulkan version, got %+v", mixedDupes)
+	}
 }
 
 func TestAffinityMaskHelpers(t *testing.T) {

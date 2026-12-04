@@ -24,6 +24,7 @@ type VulkanDeviceProbe struct {
 	DeviceType uint32 // VkPhysicalDeviceType: 1=integrated, 2=discrete, 3=virtual, 4=cpu
 	APIVersion uint32
 	Extensions map[string]bool
+	DeviceUUID string // optional physical device UUID from VkPhysicalDeviceIDProperties
 	DeviceLUID string // optional adapter LUID:nodeMask from VkPhysicalDeviceIDProperties
 }
 
@@ -223,11 +224,26 @@ func betterVulkanProbe(a, b VulkanDeviceProbe) bool {
 	return ae > be
 }
 
-func sameVulkanDuplicate(a, b VulkanDeviceProbe) bool {
-	if a.DeviceLUID != "" && b.DeviceLUID != "" {
-		return a.DeviceLUID == b.DeviceLUID
+func sameStrongVulkanIdentity(a, b VulkanDeviceProbe) bool {
+	if a.DeviceUUID != "" && b.DeviceUUID != "" && a.DeviceUUID == b.DeviceUUID {
+		return true
 	}
-	if a.DeviceLUID != "" || b.DeviceLUID != "" {
+	if a.DeviceLUID != "" && b.DeviceLUID != "" && a.DeviceLUID == b.DeviceLUID {
+		return true
+	}
+	return a.DeviceType == 1 && b.DeviceType == 1 &&
+		a.VendorID != 0 && a.DeviceID != 0 &&
+		a.VendorID == b.VendorID && a.DeviceID == b.DeviceID
+}
+
+func sameVulkanDuplicate(a, b VulkanDeviceProbe) bool {
+	if sameStrongVulkanIdentity(a, b) {
+		return true
+	}
+	if a.DeviceUUID != "" && b.DeviceUUID != "" && a.DeviceUUID != b.DeviceUUID {
+		return false
+	}
+	if a.DeviceLUID != "" && b.DeviceLUID != "" && a.DeviceLUID != b.DeviceLUID {
 		return false
 	}
 	return a.VendorID != 0 && a.DeviceID != 0 &&
@@ -235,7 +251,7 @@ func sameVulkanDuplicate(a, b VulkanDeviceProbe) bool {
 		strings.EqualFold(strings.TrimSpace(a.Name), strings.TrimSpace(b.Name))
 }
 
-func probeMatchesExistingGPU(p VulkanDeviceProbe, out []GPUInfo, outLUIDs []string) bool {
+func probeMatchesExistingGPU(p VulkanDeviceProbe, out []GPUInfo, outUUIDs, outLUIDs []string) bool {
 	pVen, pDev := "", ""
 	if p.VendorID != 0 {
 		pVen = fmt.Sprintf("%04x", p.VendorID)
@@ -245,16 +261,24 @@ func probeMatchesExistingGPU(p VulkanDeviceProbe, out []GPUInfo, outLUIDs []stri
 	}
 	pName := strings.ToLower(strings.TrimSpace(p.Name))
 	for i, existing := range out {
-		if p.DeviceLUID != "" && outLUIDs[i] != "" {
-			if p.DeviceLUID == outLUIDs[i] {
-				return true
-			}
-			continue
+		if p.DeviceUUID != "" && outUUIDs[i] != "" && p.DeviceUUID == outUUIDs[i] {
+			return true
+		}
+		if p.DeviceLUID != "" && outLUIDs[i] != "" && p.DeviceLUID == outLUIDs[i] {
+			return true
 		}
 		eVen := strings.ToLower(strings.TrimSpace(existing.VendorID))
 		eDev := strings.ToLower(strings.TrimSpace(existing.DeviceID))
+		samePCI := pVen != "" && pDev != "" && eVen != "" && eDev != "" && pVen == eVen && pDev == eDev
+		if samePCI && (p.DeviceType == 1 || existing.Kind == GPUIntegrated) {
+			return true
+		}
+		if (p.DeviceUUID != "" && outUUIDs[i] != "" && p.DeviceUUID != outUUIDs[i]) ||
+			(p.DeviceLUID != "" && outLUIDs[i] != "" && p.DeviceLUID != outLUIDs[i]) {
+			continue
+		}
 		if pVen != "" && pDev != "" && eVen != "" && eDev != "" {
-			if pVen == eVen && pDev == eDev {
+			if samePCI {
 				return true
 			}
 			continue
@@ -274,11 +298,9 @@ func MergeRegistryAndVulkanGPUs(regGPUs []GPUInfo, vkProbes []VulkanDeviceProbe)
 	used := make([]bool, len(vkProbes))
 	markUsed := func(idx int) {
 		used[idx] = true
-		if luid := vkProbes[idx].DeviceLUID; luid != "" {
-			for j := range vkProbes {
-				if vkProbes[j].DeviceLUID == luid {
-					used[j] = true
-				}
+		for j := range vkProbes {
+			if !used[j] && sameStrongVulkanIdentity(vkProbes[idx], vkProbes[j]) {
+				used[j] = true
 			}
 		}
 	}
@@ -330,13 +352,16 @@ func MergeRegistryAndVulkanGPUs(regGPUs []GPUInfo, vkProbes []VulkanDeviceProbe)
 	}
 
 	out := make([]GPUInfo, 0, len(regGPUs)+len(vkProbes))
+	outUUIDs := make([]string, 0, len(regGPUs)+len(vkProbes))
 	outLUIDs := make([]string, 0, len(regGPUs)+len(vkProbes))
 	for _, g := range regGPUs {
 		p := matchProbe(g)
 		out = append(out, EvaluateGPUCompat(g, p))
 		if p != nil {
+			outUUIDs = append(outUUIDs, p.DeviceUUID)
 			outLUIDs = append(outLUIDs, p.DeviceLUID)
 		} else {
+			outUUIDs = append(outUUIDs, "")
 			outLUIDs = append(outLUIDs, "")
 		}
 	}
@@ -344,13 +369,13 @@ func MergeRegistryAndVulkanGPUs(regGPUs []GPUInfo, vkProbes []VulkanDeviceProbe)
 	// Include any non-CPU Vulkan GPU enumerated by vulkan-1.dll that wasn't
 	// listed under the display-class registry, skipping duplicate ICD entries
 	// for a physical device already present in out while keeping distinct
-	// identical-model GPUs (different DeviceLUIDs) separate.
+	// identical-model discrete GPUs (different DeviceUUID/DeviceLUID) separate.
 	for i := range vkProbes {
 		if used[i] || vkProbes[i].DeviceType == 4 {
 			continue
 		}
 		p := vkProbes[i]
-		if probeMatchesExistingGPU(p, out, outLUIDs) {
+		if probeMatchesExistingGPU(p, out, outUUIDs, outLUIDs) {
 			continue
 		}
 		for j := i + 1; j < len(vkProbes); j++ {
@@ -369,6 +394,7 @@ func MergeRegistryAndVulkanGPUs(regGPUs []GPUInfo, vkProbes []VulkanDeviceProbe)
 			Kind: ClassifyGPU(p.Name),
 		}
 		out = append(out, EvaluateGPUCompat(base, &p))
+		outUUIDs = append(outUUIDs, p.DeviceUUID)
 		outLUIDs = append(outLUIDs, p.DeviceLUID)
 	}
 	return out

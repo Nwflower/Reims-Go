@@ -160,8 +160,8 @@ func probeVulkanDevices() ([]VulkanDeviceProbe, error) {
 			DeviceType: binary.LittleEndian.Uint32(propsBuf[16:20]),
 			Name:       cstrFromBytes(propsBuf[20:276]),
 			Extensions: probeVulkanDeviceExtensions(pEnumExts, pd),
-			DeviceLUID: probeVulkanDeviceLUID(pGetProps2, pd, appInfo.apiVersion, apiVersion),
 		}
+		probe.DeviceUUID, probe.DeviceLUID = probeVulkanDeviceIDs(pGetProps2, pd, appInfo.apiVersion, apiVersion)
 		out = append(out, probe)
 	}
 	return out, nil
@@ -174,9 +174,9 @@ func vulkanResultError(call string, result int32) error {
 	return fmt.Errorf("%s: VkResult %d", call, result)
 }
 
-func probeVulkanDeviceLUID(pGetProps2 *syscall.LazyProc, pd uintptr, instanceAPIVersion, deviceAPIVersion uint32) string {
+func probeVulkanDeviceIDs(pGetProps2 *syscall.LazyProc, pd uintptr, instanceAPIVersion, deviceAPIVersion uint32) (uuid, luid string) {
 	if pGetProps2 == nil || instanceAPIVersion < vkAPIVersion11 || deviceAPIVersion < vkAPIVersion11 {
-		return ""
+		return "", ""
 	}
 	idProps := vkPhysicalDeviceIDProperties{
 		sType: vkStructureTypePhysicalDeviceIDProps,
@@ -185,10 +185,16 @@ func probeVulkanDeviceLUID(pGetProps2 *syscall.LazyProc, pd uintptr, instanceAPI
 	binary.LittleEndian.PutUint32(props2Buf[0:4], vkStructureTypePhysicalDeviceProps2)
 	binary.LittleEndian.PutUint64(props2Buf[8:16], uint64(uintptr(unsafe.Pointer(&idProps))))
 	pGetProps2.Call(pd, uintptr(unsafe.Pointer(&props2Buf[0])))
-	if idProps.deviceLUIDValid == 0 {
-		return ""
+	for _, b := range idProps.deviceUUID {
+		if b != 0 {
+			uuid = fmt.Sprintf("%x", idProps.deviceUUID)
+			break
+		}
 	}
-	return fmt.Sprintf("%x:%x", idProps.deviceLUID, idProps.deviceNodeMask)
+	if idProps.deviceLUIDValid != 0 {
+		luid = fmt.Sprintf("%x:%x", idProps.deviceLUID, idProps.deviceNodeMask)
+	}
+	return uuid, luid
 }
 
 func probeVulkanDeviceExtensions(pEnumExts *syscall.LazyProc, pd uintptr) map[string]bool {

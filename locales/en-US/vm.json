@@ -154,7 +154,6 @@
   "toastGuestToolsDetachedNextStart": "Tools disk ejected; applies on next start",
   "toastNVMeReady": "Upgraded disk controller to NVMe",
   "toastNVMeNextStart": "Switched to NVMe — applies on next start",
-  "toastDiagExported": "Redacted diagnostics archive exported (.zip)",
   "toastCloned": "CoW clone “{name}” created",
   "toastTyped": {
     "message": "{n, plural, one {Typed # character} other {Typed # characters}}",

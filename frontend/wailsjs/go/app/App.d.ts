@@ -40,6 +40,8 @@ export function CompactVMDisk(arg1:string,arg2:string):Promise<driver.DiskCompac
 
 export function CompleteSetup(arg1:string):Promise<void>;
 
+export function CopyDiagnosticsFile(arg1:string):Promise<void>;
+
 export function CopyVMScreenshot(arg1:string,arg2:string):Promise<void>;
 
 export function CreateSnapshot(arg1:string,arg2:string,arg3:string):Promise<void>;
@@ -78,7 +80,7 @@ export function EnablePlugin(arg1:string,arg2:boolean):Promise<void>;
 
 export function EnterRecovery(arg1:string):Promise<void>;
 
-export function ExportDiagnostics(arg1:string,arg2:string):Promise<string>;
+export function ExportDiagnostics(arg1:string,arg2:string):Promise<app.DiagnosticsExportResult>;
 
 export function FinishInstall(arg1:string):Promise<void>;
 
@@ -235,6 +237,8 @@ export function RestartVM(arg1:string,arg2:string):Promise<void>;
 export function RestoreSnapshot(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function ResumeVM(arg1:string,arg2:string):Promise<void>;
+
+export function RevealDiagnosticsFile(arg1:string):Promise<void>;
 
 export function SaveCustomThemeScheme(arg1:plugin.CustomThemeScheme):Promise<void>;
 

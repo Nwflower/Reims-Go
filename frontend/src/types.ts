@@ -39,6 +39,15 @@ export type HostReport = Omit<Model<host.Report>, 'gpus' | 'recommended_gpu'> & 
   recommended_gpu?: GPUInfo
 }
 
+export type DiagnosticFinding = Model<host.DiagnosticFinding> & {
+  code: 'gpu_device_lost' | 'gpu_vulkan_floor' | 'whpx_unavailable' | 'low_memory' | 'low_disk'
+  severity: 'error' | 'warn'
+}
+
+export type DiagnosticsExportResult = Omit<Model<app.DiagnosticsExportResult>, 'findings'> & {
+  findings: DiagnosticFinding[]
+}
+
 export type InstalledRuntime = Model<runtime.Installed>
 
 export type RemoteRuntime = Model<runtime.Remote> & {

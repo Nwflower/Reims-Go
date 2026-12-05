@@ -1645,7 +1645,7 @@ button.status-issue + .status-metric { margin-left: 6px; }
 
 /* Log filter controls */
 .log-filter-input {
-  width: 148px; height: 24px; padding: 0 8px; flex-shrink: 0;
+  width: clamp(104px, 15vw, 148px); height: 24px; padding: 0 8px; flex-shrink: 0;
   border-radius: var(--r-sm); border: 1px solid var(--border-strong);
   background: var(--surface-input); color: var(--text); font: inherit; font-size: var(--fs-12);
 }
@@ -1658,6 +1658,57 @@ button.status-issue + .status-metric { margin-left: 6px; }
 }
 .log-filter-pill:hover { color: var(--text); background: var(--surface-hover); }
 .log-filter-pill[aria-pressed="true"] { background: var(--warn-soft); border-color: transparent; color: var(--warn-text); font-weight: var(--fw-medium); }
+.btn.log-export-btn {
+  height: 24px; padding: 0 8px; gap: 5px; flex-shrink: 0; white-space: nowrap;
+  font-size: var(--fs-12); border-radius: var(--r-sm);
+}
+
+/* Diagnostics export guidance dialog */
+.diag-findings { display: flex; flex-direction: column; gap: var(--sp-2); }
+.diag-finding { align-items: flex-start; }
+.diag-finding-details { color: var(--text-2); font-size: var(--fs-12); }
+.diag-finding-details > summary { cursor: pointer; user-select: none; color: var(--text-2); }
+.diag-finding-details pre {
+  padding: var(--sp-2); border-radius: var(--r-sm);
+  background: var(--surface-0); border: 1px solid var(--border);
+  font-family: var(--font-mono); font-size: var(--fs-11); line-height: 1.5;
+  color: var(--text-code); max-height: 120px; overflow: auto;
+}
+.diag-card {
+  background: var(--surface-1); border: 1px solid var(--border); border-radius: var(--r-md);
+  padding: var(--sp-3) var(--sp-4); display: flex; flex-direction: column; gap: var(--sp-2);
+}
+.diag-card-title { font-size: var(--fs-13); font-weight: var(--fw-strong); color: var(--text); }
+.diag-checklist {
+  margin: 0; padding-inline-start: 18px;
+  display: flex; flex-direction: column; gap: 6px;
+  font-size: var(--fs-13); color: var(--text-2); line-height: 1.5;
+}
+.diag-files-section {
+  display: flex; flex-direction: column; gap: 6px;
+  padding-top: var(--sp-2); border-top: 1px solid var(--border);
+}
+.diag-files-label { font-size: var(--fs-12); color: var(--text-3); }
+.diag-files { display: flex; flex-wrap: wrap; gap: 6px; }
+.diag-file-pill {
+  display: inline-flex; align-items: center;
+  padding: 2px 8px; border-radius: var(--r-sm);
+  background: var(--surface-0); border: 1px solid var(--border);
+  font-family: var(--font-mono); font-size: var(--fs-11); color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.diag-summary-details { font-size: var(--fs-12); color: var(--text-2); }
+.diag-summary-details > summary {
+  cursor: pointer; user-select: none; font-weight: var(--fw-medium); color: var(--text-2);
+}
+.diag-summary-pre {
+  margin: var(--sp-2) 0 0; padding: var(--sp-3);
+  border-radius: var(--r-md); background: var(--surface-1); border: 1px solid var(--border);
+  font-family: var(--font-mono); font-size: var(--fs-11); line-height: 1.5;
+  color: var(--text-code); white-space: pre-wrap; overflow-wrap: anywhere;
+  max-height: 180px; overflow: auto;
+}
+.diag-foot-secondary { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
 
 /* Storage breakdown bar (Engine page) */
 .storage-bar {

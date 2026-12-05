@@ -118,6 +118,50 @@ export namespace app {
 	        this.recommended = source["recommended"];
 	    }
 	}
+	export class DiagnosticsExportResult {
+	    path: string;
+	    file_name: string;
+	    size_bytes: number;
+	    target_label: string;
+	    included_files: string[];
+	    summary_text: string;
+	    findings: host.DiagnosticFinding[];
+	    can_copy_file: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new DiagnosticsExportResult(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.file_name = source["file_name"];
+	        this.size_bytes = source["size_bytes"];
+	        this.target_label = source["target_label"];
+	        this.included_files = source["included_files"];
+	        this.summary_text = source["summary_text"];
+	        this.findings = this.convertValues(source["findings"], host.DiagnosticFinding);
+	        this.can_copy_file = source["can_copy_file"];
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class DriveShareInfo {
 	    drive: string;
 	    root: string;
@@ -1186,6 +1230,22 @@ export namespace host {
 	        this.path = source["path"];
 	        this.depth = source["depth"];
 	        this.broken = source["broken"];
+	    }
+	}
+	export class DiagnosticFinding {
+	    code: string;
+	    severity: string;
+	    detail?: string;
+
+	    static createFrom(source: any = {}) {
+	        return new DiagnosticFinding(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.code = source["code"];
+	        this.severity = source["severity"];
+	        this.detail = source["detail"];
 	    }
 	}
 	export class DisplayInfo {

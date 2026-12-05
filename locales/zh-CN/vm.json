@@ -154,7 +154,6 @@
   "toastGuestToolsDetachedNextStart": "已弹出工具盘，下次启动生效",
   "toastNVMeReady": "已升级到 NVMe 磁盘控制器",
   "toastNVMeNextStart": "已切换为 NVMe，下次启动生效",
-  "toastDiagExported": "已导出脱敏排障日志包 (.zip)",
   "toastCloned": "已派生 CoW 副本「{name}」",
   "toastTyped": {
     "message": "{n, plural, other {已键入 # 个字符}}",

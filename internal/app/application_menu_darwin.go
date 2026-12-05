@@ -19,8 +19,8 @@ import (
 
 var nativeMenuOwner atomic.Pointer[App]
 
-func (a *App) syncApplicationMenu(groups []applicationMenuGroup) error {
-	snapshot, err := json.Marshal(groups)
+func (a *App) syncApplicationMenu(menu applicationMenuSnapshot) error {
+	snapshot, err := json.Marshal(menu)
 	if err != nil {
 		return err
 	}

@@ -17,11 +17,11 @@ export function ApplicationMenu({ props, state, onReady }: {
   const { vm } = props
   const running = vm?.state === 'running'
   const stats = useVMStats(vm?.driver_id ?? '', running && vm.features.fullscreen && vm.graphics !== 'vmware-svga' ? vm.name : null, running)
-  const { groups, scope, commands } = buildNativeMenu(props, state, stats?.running ? stats.window_fullscreen : undefined)
-  const key = JSON.stringify([scope, groups])
-  const latest = useRef({ props, scope, groups, commands })
+  const model = buildNativeMenu(props, state, stats?.running ? stats.window_fullscreen : undefined)
+  const key = JSON.stringify([model.scope, model.groups, model.standard])
+  const latest = useRef({ ...model, props })
   const installed = useRef(new Map<number, MenuClick>())
-  useLayoutEffect(() => { latest.current = { props, scope, groups, commands } })
+  useLayoutEffect(() => { latest.current = { ...model, props } })
 
   useEffect(() => events.onApplicationMenuCommand((token) => {
     const entry = installed.current.get(token)
@@ -35,9 +35,9 @@ export function ApplicationMenu({ props, state, onReady }: {
     let canceled = false
     let retry: number | undefined
     const publish = (attempt: number) => {
-      const { groups, scope } = latest.current
+      const { groups, scope, standard } = latest.current
       const active = new Map<number, MenuClick>()
-      const payload = groups.map((group) => ({
+      const appGroups = groups.map((group) => ({
         label: group.label,
         rows: group.rows.map(({ command, ...row }) => {
           if (!command) return row
@@ -47,7 +47,7 @@ export function ApplicationMenu({ props, state, onReady }: {
         }),
       }))
       installed.current = active
-      api.SyncApplicationMenu(JSON.stringify(payload)).then(() => {
+      api.SyncApplicationMenu(JSON.stringify({ groups: appGroups, standard })).then(() => {
         if (!canceled) onReady(true)
       }).catch((error) => {
         if (canceled) return

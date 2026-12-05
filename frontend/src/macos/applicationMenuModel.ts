@@ -1,4 +1,17 @@
+import { t, type I18nKey } from '../i18n'
 import { buildTitleMenus, MENU_IDS, type MenuCommand, type TitleMenuState } from '../lib/titleMenu'
+
+// Match Wails’ standard items by action, not by their original English title.
+const standardMenuKeys = {
+  edit: 'menuMacEdit', window: 'menuMacWindow', speech: 'menuMacSpeech',
+  About: 'helpAbout', Quit: 'menuMacQuit',
+  'hide:': 'menuMacHide', 'hideOtherApplications:': 'menuMacHideOthers', 'unhideAllApplications:': 'menuMacShowAll',
+  'undo:': 'menuMacUndo', 'redo:': 'menuMacRedo',
+  'cut:': 'menuMacCut', 'copy:': 'copy', 'paste:': 'menuMacPaste', 'pasteAsRichText:': 'menuMacPasteMatchStyle',
+  'delete:': 'menuMacDelete', 'selectAll:': 'menuMacSelectAll',
+  'startSpeaking:': 'menuMacStartSpeaking', 'stopSpeaking:': 'menuMacStopSpeaking',
+  'performMiniaturize:': 'minimize', 'performZoom:': 'menuMacZoom', 'enterFullScreenMode:': 'menuMacFullScreen',
+} satisfies Record<string, I18nKey>
 
 type NativeRow = { label?: string; command?: MenuCommand; checked?: boolean; key?: string }
 export type MenuClick = { scope: string; command: MenuCommand }
@@ -25,7 +38,8 @@ export function buildNativeMenu(props: TitleMenuState, state: NativeMenuState, f
       return { label: row.label, command: enabled ? row.command : undefined, checked: row.checked, key: row.macKey }
     }),
   }))
-  return { groups, commands, scope: state.selectedVMKey ?? '' }
+  const standard = Object.fromEntries(Object.entries(standardMenuKeys).map(([item, key]) => [item, t(props.locale, key)]))
+  return { groups, standard, commands, scope: state.selectedVMKey ?? '' }
 }
 
 export function resolveMenuClick(entry: MenuClick, scope: string, commands: ReadonlySet<MenuCommand>): MenuCommand | undefined {

@@ -6,6 +6,11 @@ import (
 	"strings"
 )
 
+type applicationMenuSnapshot struct {
+	Groups   []applicationMenuGroup `json:"groups"`
+	Standard map[string]string      `json:"standard"`
+}
+
 type applicationMenuGroup struct {
 	Label string               `json:"label"`
 	Rows  []applicationMenuRow `json:"rows"`
@@ -18,45 +23,50 @@ type applicationMenuRow struct {
 	Checked bool   `json:"checked,omitempty"`
 }
 
-func parseApplicationMenu(snapshot string) ([]applicationMenuGroup, error) {
-	var groups []applicationMenuGroup
-	if err := json.Unmarshal([]byte(snapshot), &groups); err != nil || len(groups) != 3 {
-		return nil, errors.New("invalid application menu groups")
+func parseApplicationMenu(raw string) (applicationMenuSnapshot, error) {
+	var snapshot applicationMenuSnapshot
+	if err := json.Unmarshal([]byte(raw), &snapshot); err != nil || len(snapshot.Groups) != 3 {
+		return snapshot, errors.New("invalid application menu groups")
+	}
+	for _, key := range []string{"edit", "window", "speech", "hide:", "Quit"} {
+		if strings.TrimSpace(snapshot.Standard[key]) == "" {
+			return snapshot, errors.New("missing standard application menu labels")
+		}
 	}
 	tokens := make(map[int32]bool)
-	for _, group := range groups {
+	for _, group := range snapshot.Groups {
 		if strings.TrimSpace(group.Label) == "" || len(group.Rows) == 0 || len(group.Rows) > 40 {
-			return nil, errors.New("invalid application menu group")
+			return snapshot, errors.New("invalid application menu group")
 		}
 		for _, row := range group.Rows {
 			switch row.Key {
 			case "", "n", "b", "l", ",", "\r":
 			default:
-				return nil, errors.New("invalid application menu shortcut")
+				return snapshot, errors.New("invalid application menu shortcut")
 			}
 			if row.Token < 0 || (row.Token > 0 && (row.Label == "" || tokens[row.Token])) {
-				return nil, errors.New("invalid application menu action")
+				return snapshot, errors.New("invalid application menu action")
 			}
 			if row.Token > 0 {
 				tokens[row.Token] = true
 			}
 		}
 	}
-	return groups, nil
+	return snapshot, nil
 }
 
 // SyncApplicationMenu publishes the renderer's localized menu and current
 // action availability to the host's native menu bar.
-func (a *App) SyncApplicationMenu(snapshot string) error {
+func (a *App) SyncApplicationMenu(raw string) error {
 	if a.ctx == nil {
 		return errors.New("application menu is not ready")
 	}
-	if len(snapshot) > 32<<10 {
+	if len(raw) > 32<<10 {
 		return errors.New("application menu snapshot is too large")
 	}
-	groups, err := parseApplicationMenu(snapshot)
+	snapshot, err := parseApplicationMenu(raw)
 	if err != nil {
 		return err
 	}
-	return a.syncApplicationMenu(groups)
+	return a.syncApplicationMenu(snapshot)
 }

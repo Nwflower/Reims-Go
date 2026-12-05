@@ -28,6 +28,15 @@ test('the native bar localizes three menus and reflects view state and Command s
   assert.equal(buildTitleMenus(props).vm.rows[0].shortcut, 'Ctrl+N')
 })
 
+test('standard macOS menus use the same locale as the app-defined menus', () => {
+  const { standard: zh } = buildNativeMenu({ ...props, locale: 'zh-CN' }, state)
+  const { standard: en } = buildNativeMenu(props, state)
+  assert.deepEqual([zh.edit, zh.window, zh['hide:'], zh.Quit], ['编辑', '窗口', '隐藏 Reims-Go', '退出 Reims-Go'])
+  assert.deepEqual([en.edit, en.window, en['hide:'], en.Quit], ['Edit', 'Window', 'Hide Reims-Go', 'Quit Reims-Go'])
+  assert.deepEqual([zh['undo:'], zh['redo:'], zh['pasteAsRichText:'], zh['startSpeaking:']], ['撤销', '重做', '粘贴并匹配样式', '开始朗读'])
+  for (const key of Object.keys(en)) assert.notEqual(zh[key], en[key], key)
+})
+
 test('VM menu validates the current VM state and ignores stale targets', () => {
   const selected = { ...state, selectedVMKey: 'driver:test', vmSettingsReady: true }
   let menu = buildNativeMenu({ ...props, vm }, selected)

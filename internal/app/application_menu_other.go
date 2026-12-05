@@ -4,6 +4,6 @@ package app
 
 import "errors"
 
-func (a *App) syncApplicationMenu([]applicationMenuGroup) error {
+func (a *App) syncApplicationMenu(applicationMenuSnapshot) error {
 	return errors.New("native application menu is unavailable")
 }

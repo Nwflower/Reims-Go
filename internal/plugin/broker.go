@@ -151,6 +151,11 @@ func netPermissionMatches(permission string, u *url.URL) bool {
 	return spec == host
 }
 
+// ErrNetOriginNotDeclared is returned by Broker.AuthorizeNetOrigin when the URL
+// is syntactically valid and safe (no userinfo, allowed scheme, active plugin,
+// within rate limits) but its origin is not listed in the plugin's net: grants.
+var ErrNetOriginNotDeclared = errors.New("network origin not declared")
+
 // AuthorizeNetOrigin checks that pluginID is active and may reach rawURL: the
 // URL must name a `net:` origin the plugin declared, use HTTPS (plain HTTP is
 // allowed for loopback only) and carry no user info.
@@ -196,7 +201,7 @@ func (b *Broker) AuthorizeNetOrigin(pluginID, rawURL string) error {
 		}
 	}
 	b.Audit(pluginID, "DENY", "undeclared network origin "+u.Scheme+"://"+u.Host)
-	return fmt.Errorf("plugin %q has not declared net:%s://%s", pluginID, u.Scheme, u.Host)
+	return fmt.Errorf("%w: plugin %q has not declared net:%s://%s", ErrNetOriginNotDeclared, pluginID, u.Scheme, u.Host)
 }
 
 func vmRefMapKey(driverID, name string) string {

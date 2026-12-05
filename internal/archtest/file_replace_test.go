@@ -14,6 +14,8 @@ var renameOwners = map[string]bool{
 	"internal/atomicfile/atomicfile.go":               true,
 	"internal/fetch/fetch.go":                         true, // download
 	"internal/fetch/validated.go":                     true, // validated restore image download
+	"internal/macos/autoinstall/ocr/fetch.go":         true, // download + macOS may not import atomicfile, see macosHostImports
+	"internal/macos/autoinstall/runner/checkpoint.go": true, // macOS may not import atomicfile, see macosHostImports
 	"internal/macos/installer/accelerated.go":         true, // download
 	"internal/macos/installer/hfs_image.go":           true, // disk image
 	"internal/macos/installer/oc_cache.go":            true, // download

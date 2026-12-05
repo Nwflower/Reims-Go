@@ -19,7 +19,8 @@ func VMInventories() []driver.VMInventory {
 	}
 }
 
-// Register adds the built-in Reims vGPU guest driver and image source.
+// Register adds the built-in Reims vGPU guest driver, image source, and
+// local-vision auto-installer to reg.
 func Register(reg *plugin.Registry, cb builtin.HostCallbacks, desiredFn func(string, bool) bool) error {
 	if desiredFn == nil {
 		desiredFn = func(_ string, def bool) bool { return def }
@@ -28,7 +29,10 @@ func Register(reg *plugin.Registry, cb builtin.HostCallbacks, desiredFn func(str
 	if err := reg.Register(Definition(ver, cb, desiredFn(ID, true))); err != nil {
 		return err
 	}
-	return reg.Register(ImagesDefinition(ver, desiredFn(IDImages, true)))
+	if err := reg.Register(ImagesDefinition(ver, desiredFn(IDImages, true))); err != nil {
+		return err
+	}
+	return reg.Register(AutoInstallDefinition(ver, cb, desiredFn(IDAutoInstall, true)))
 }
 
 // RegisterForHost selects the local backend without losing the other backend's

@@ -34,11 +34,11 @@ import { vmRefKey } from './lib/vmRef'
 import { closePluginDialog, closePluginView, emptyPluginViewState, matchViewCondition, openPluginView, pluginViewKey, prunePluginViews, type PluginViewRoute, type PluginViewState } from './lib/pluginViewRouter'
 import { publishPluginHostEvent } from './lib/pluginViewEvents'
 import { buildSafePluginAssetURL } from './lib/pluginAssets'
-import { ActiveThemePayload, AppState, CachedInstaller, CreateOpts, DriverSummary, Locale, PluginUIContributions, Task, VMAction, VMBusyAction, VMDetail, VMInfo, VMListItem, ViewContribution } from './types'
+import { ActiveThemePayload, AppState, AutoInstallerProviderView, AutoInstallStartRequest, CachedInstaller, CreateOpts, DriverSummary, Locale, PluginUIContributions, ProvisionRequest, Task, VMAction, VMBusyAction, VMDetail, VMInfo, VMListItem, ViewContribution } from './types'
 import { Tip, TooltipProvider } from './ui/controls'
 import { errorToast, Toaster, type ToastInput, useToasts } from './ui/toast'
 import { BrandMark, ThemeDecorations, ThemeVisualsProvider } from './ui/themeVisuals'
-import { api, DROP_NETWORK_VOLUMES_DENIED, events, WindowMinimise, WindowToggleMaximise, type ElevationPrompt } from './wails'
+import { api, DROP_NETWORK_VOLUMES_DENIED, events, WindowMinimise, WindowToggleMaximise, type ConfirmPrompt, type ConfirmResolvedEvent, type ElevationPrompt } from './wails'
 
 // Opened on demand, so each is its own chunk and stays out of the startup
 // bundle: first-run setup, and the Engine / Installers / Settings pages.
@@ -125,6 +125,9 @@ export const App: React.FC = () => {
   const [discardSuspendTarget, setDiscardSuspendTarget] = useState<string | null>(null)
   const [closeDownloadsOpen, setCloseDownloadsOpen] = useState(false)
   const [elevationQueue, setElevationQueue] = useState<ElevationPrompt[]>([])
+  const [confirmQueue, setConfirmQueue] = useState<ConfirmPrompt[]>([])
+  const activeConfirmIDsRef = useRef(new Set<string>())
+  const [autoInstallers, setAutoInstallers] = useState<AutoInstallerProviderView[]>([])
   const [cloneSource, setCloneSource] = useState<{ name: string; driverID: string } | null>(null)
   const [onlineRecoveryTarget, setOnlineRecoveryTarget] = useState<string | null>(null)
   const [sendTextTarget, setSendTextTarget] = useState<string | null>(null)
@@ -675,8 +678,14 @@ export const App: React.FC = () => {
       console.warn('[app] GetPluginUIContributions failed:', e)
       if (live) setPluginUI((previous) => previous ?? {} as PluginUIContributions)
     })
+    api.ListAutoInstallers('').then((list) => {
+      if (live) setAutoInstallers(list ?? [])
+    }).catch((e) => {
+      console.warn('[app] ListAutoInstallers failed:', e)
+      if (live) setAutoInstallers([])
+    })
     return () => { live = false }
-  }, [themeRevision, state?.safe_mode])
+  }, [themeRevision, state?.safe_mode, locale])
 
   useEffect(() => {
     void applyActiveTheme(
@@ -1014,17 +1023,53 @@ export const App: React.FC = () => {
 
   // The wizard closes as soon as the create starts; progress shows in the sidebar,
   // main view, and status bar. On failure or cancel the toast offers returning to the wizard.
-  const submitCreate = (payload: CreateOpts, draft: WizardDraft) => {
+  const submitCreate = (payload: CreateOpts, draft: WizardDraft, autoInstall?: AutoInstallStartRequest, provision?: ProvisionRequest) => {
     setShowWizard(false)
     setWizardDraft(null)
     const name = payload.name
     const hasDownload = payload.source_mode === 'offline' || payload.source_mode === 'apple'
+    const startAfterProvision = !!payload.start
+    const createPayload = (provision || autoInstall) ? { ...payload, start: false } : payload
     setPendingCreates((prev) => (prev.includes(name) ? prev : [...prev, name]))
     setSelected(name)
-    api.CreateVM(payload)
-      .then(() => {
+    api.CreateVM(createPayload)
+      .then(async () => {
         toasts.push({ kind: 'ok', title: tr('toastCreated', { name }) })
         setSelected(name)
+        if (provision) {
+          try {
+            await api.PrepareVMProvision(name, provision)
+          } catch (err) {
+            fail(tr('failProvision'), err)
+            return refresh()
+          }
+        }
+        if (autoInstall) {
+          try {
+            await api.StartAutoInstall({ ...autoInstall, vm_name: name, start_vm_if_stopped: true })
+          } catch (err) {
+            fail(tr('autoInstallStart'), err)
+            if (!/start VM for auto-install/i.test(errText(err))) {
+              try {
+                const latest = await api.GetState()
+                const created = latest?.vms?.find((v) => v.name === name && (!v.driver_id || v.driver_id === 'builtin.driver.reims-macos'))
+                if (!created || created.state === 'stopped') {
+                  await api.StartVM('builtin.driver.reims-macos', name)
+                }
+              } catch (startErr) {
+                fail(tr('failGeneric'), startErr)
+              }
+            }
+          }
+          return refresh()
+        }
+        if (provision && startAfterProvision) {
+          try {
+            await api.StartVM('builtin.driver.reims-macos', name)
+          } catch (err) {
+            fail(tr('failGeneric'), err)
+          }
+        }
         return refresh()
       })
       .catch((e) => {
@@ -1075,7 +1120,7 @@ export const App: React.FC = () => {
   // Global shortcuts (see docs/design-guidelines.md). Dialogs own the keyboard while open.
   const shortcutRef = useRef<(e: KeyboardEvent) => void>(() => {})
   const appDialogOpen = showSetup || showReadOnly || showWizard || showSettings || affinityTarget || deleteTarget ||
-    discardSuspendTarget || sendTextTarget || cloneSource || onlineRecoveryTarget || update.confirming || closeDownloadsOpen || elevationQueue.length > 0
+    discardSuspendTarget || sendTextTarget || cloneSource || onlineRecoveryTarget || update.confirming || closeDownloadsOpen || elevationQueue.length > 0 || confirmQueue.length > 0
   shortcutRef.current = (e: KeyboardEvent) => {
     if (!e.ctrlKey || e.altKey || e.metaKey) return
     if (appDialogOpen) return
@@ -1115,6 +1160,26 @@ export const App: React.FC = () => {
     const offResolved = events.onElevateResolved((id) => setElevationQueue((q) => (
       q.some((item) => item.id === id) ? q.filter((item) => item.id !== id) : q
     )))
+    return () => { offRequest(); offResolved() }
+  }, [])
+  // #105 protected-phase authorization, host/ui.confirm, and custom mirror confirmation prompts.
+  const onConfirmResolvedRef = useRef<(ev: ConfirmResolvedEvent | string) => void>(() => {})
+  onConfirmResolvedRef.current = (ev) => {
+    const id = typeof ev === 'string' ? ev : ev?.id
+    const reason = typeof ev === 'string' ? '' : (ev?.reason ?? '')
+    if (!id) return
+    const wasPending = activeConfirmIDsRef.current.delete(id)
+    setConfirmQueue((q) => (q.some((item) => item.id === id) ? q.filter((item) => item.id !== id) : q))
+    if (wasPending && reason === 'timeout') {
+      toasts.push({ kind: 'error', title: tr('confirmTimedOut') })
+    }
+  }
+  useEffect(() => {
+    const offRequest = events.onConfirmRequest((req) => {
+      activeConfirmIDsRef.current.add(req.id)
+      setConfirmQueue((q) => (q.some((item) => item.id === req.id) ? q : [...q, req]))
+    })
+    const offResolved = events.onConfirmResolved((ev) => onConfirmResolvedRef.current(ev))
     return () => { offRequest(); offResolved() }
   }, [])
 
@@ -1265,6 +1330,7 @@ export const App: React.FC = () => {
             safeMode={state?.safe_mode}
             updateDot={!!update.info?.has_update}
             pluginViews={sidebarPluginViews}
+            agentSessions={state?.agent_sessions}
             creatingVMs={creatingItems.map((item) => ({ name: item.name, percent: item.task?.percent ?? -1 }))}
             updateCard={update.shown ? (
               <UpdateCapsule
@@ -1392,6 +1458,24 @@ export const App: React.FC = () => {
                   fullscreenHotkey={fullscreenHotkey}
                   dropping={dropping}
                   pluginUI={pluginUI}
+                  agentSession={(state.agent_sessions ?? []).find((s) => s.vm_key === vmRefKey(selectedVM) || (!s.driver_id && s.vm_name === selectedVM.name)) ?? null}
+                  provisionReady={selectedIsMacOS && (state.provision_ready_vms?.includes(vmRefKey(selectedVM)) ?? false)}
+                  autoInstallers={autoInstallers}
+                  onStopAgentSession={() => {
+                    api.StopAgentSession(selectedVM.driver_id ?? '', selectedVM.name)
+                      .then(() => refresh())
+                      .catch((e) => fail(tr('remoteControlStop'), e))
+                  }}
+                  onPauseAgentSession={() => {
+                    api.PauseAgentSession(selectedVM.driver_id ?? '', selectedVM.name)
+                      .then(() => refresh())
+                      .catch((e) => fail(tr('remoteControlPause'), e))
+                  }}
+                  onResumeAgentSession={() => {
+                    api.ResumeAgentSession(selectedVM.driver_id ?? '', selectedVM.name)
+                      .then(() => refresh())
+                      .catch((e) => fail(tr('remoteControlResume'), e))
+                  }}
                   />
                 </>
               ) : selected === SETTINGS_ID ? (
@@ -1489,6 +1573,7 @@ export const App: React.FC = () => {
           displayNames={displayNames}
           showWizard={showWizard}
           wizardDraft={wizardDraft}
+          autoInstallers={autoInstallers}
           wizardDrivers={wizardDrivers}
           onCloseWizard={() => { setShowWizard(false); setWizardDraft(null) }}
           onDriverCreated={(driverID, name) => {
@@ -1533,6 +1618,13 @@ export const App: React.FC = () => {
           onResolveElevation={(id, approved) => {
             setElevationQueue((q) => q.filter((item) => item.id !== id))
             api.ResolveElevationRequest(id, approved).catch((e) => console.warn('[app] ResolveElevationRequest failed:', e))
+          }}
+          confirmQueue={confirmQueue}
+          onResolveConfirm={(id, approved, durationMinutes, untilPhaseExit) => {
+            activeConfirmIDsRef.current.delete(id)
+            setConfirmQueue((q) => q.filter((item) => item.id !== id))
+            api.ResolveConfirmRequest(id, approved, durationMinutes, untilPhaseExit)
+              .catch((e) => fail(tr('confirmTimedOut'), e))
           }}
           discardSuspendTarget={discardSuspendTarget}
           onCancelDiscardSuspend={() => setDiscardSuspendTarget(null)}

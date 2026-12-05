@@ -12,6 +12,7 @@ export type Locale = BuiltinLocale | (string & {})
 export type Config = Model<config.Config> & {
   locale: Locale
   runtime_channel?: 'stable' | 'alpha' | ''
+  agent_takeover_pause_sec?: number
 }
 
 export type DisplayInfo = host.DisplayInfo
@@ -69,6 +70,77 @@ export type VMInfo = Omit<Model<driver.VMInfo>, 'guest_os' | 'phase' | 'endpoint
 
 export type PendingChange = app.PendingChange
 
+export interface AgentSessionView {
+  vm_key: string
+  driver_id: string
+  vm_name: string
+  plugin_id: string
+  plugin_name: string
+  label?: string
+  stage?: string
+  status?: string
+  message?: string
+  phase?: string
+  auth_until_phase_exit?: boolean
+  auth_remaining_sec?: number
+  takeover_policy?: string
+  input_locked?: boolean
+  paused_for_user?: boolean
+  takeover_paused?: boolean
+  takeover_manual_wait?: boolean
+  takeover_remaining_sec?: number
+  started_at: string
+}
+
+export interface AutoInstallerProviderView {
+  plugin_id: string
+  id: string
+  title: string
+  description?: string
+  guest_families: string[]
+  requires_offline_installer?: boolean
+  secret_setting: string
+}
+
+export interface AutoInstallStartRequest {
+  plugin_id?: string
+  driver_id?: string
+  vm_name: string
+  mode?: 'recovery_only' | 'full'
+  guest_lang?: string
+  full_name?: string
+  account_name?: string
+  password?: string
+  region?: string
+  appearance?: 'auto' | 'light' | 'dark'
+  age_range?: string
+  sla_accepted: boolean
+  save_unlock_credential?: boolean
+  ocr_backend?: string
+  custom_ocr_mirror?: string
+  start_vm_if_stopped?: boolean
+}
+
+export interface ProvisionRequest {
+  full_name: string
+  account_name: string
+  password: string
+  appearance?: 'auto' | 'light' | 'dark'
+  sla_accepted: boolean
+  install_guest_tools?: boolean
+}
+
+export interface AutoInstallStatus {
+  vm: string
+  stage?: string
+  status?: string
+  message?: string
+  pause_reason?: string
+  unknown_page_summary?: string
+  matched_rules?: string[]
+  finish_install_done?: boolean
+}
+
 export type AppState = Omit<Model<app.AppState>, 'config' | 'host' | 'optimizations' | 'runtimes' | 'active_runtime' | 'vms'> & {
   config: Config
   host: HostReport
@@ -77,6 +149,8 @@ export type AppState = Omit<Model<app.AppState>, 'config' | 'host' | 'optimizati
   active_runtime?: InstalledRuntime
   vms: VMListItem[] | null
   vm_list_error?: string
+  agent_sessions?: AgentSessionView[]
+  provision_ready_vms?: string[]
 }
 
 export type AppUpdateInfo = version.UpdateInfo

@@ -80,6 +80,15 @@ func BootstrapKernel(opts KernelBootstrapOptions) (*plugin.Manager, *driver.Rout
 			return v, ok
 		}
 	}
+	if cb.PluginDataDir == nil {
+		cb.PluginDataDir = mgr.Layout().DataDir
+	}
+	if cb.PluginLogPath == nil {
+		cb.PluginLogPath = mgr.Layout().LogPath
+	}
+	if cb.CallHostAPI == nil {
+		cb.CallHostAPI = mgr.CallHostAPI
+	}
 
 	if err := RegisterAll(mgr.Registry(), cb, mgr.DesiredFor); err != nil {
 		if opts.StrictRegister {

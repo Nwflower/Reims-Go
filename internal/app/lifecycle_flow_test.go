@@ -292,6 +292,48 @@ func TestSameNameVMsAcrossDriversStayIndependent(t *testing.T) {
 	}
 }
 
+func TestDeleteVMClearsTelemetryAndAgentSession(t *testing.T) {
+	const driverID = "test.driver.cleanup"
+	drv := &appSecondDriver{
+		id:  driverID,
+		vms: []driver.VMInfo{{Name: "dev", DriverID: driverID, Directory: t.TempDir(), State: "stopped"}},
+	}
+	reg := plugin.NewRegistry(nil)
+	if err := reg.Register(plugin.PluginDef{
+		Manifest: plugin.Manifest{ID: "test.cleanup", Version: "1.0.0"},
+		Source:   plugin.SourceBuiltin, Desired: true,
+		Activate: func(_ context.Context, sc *plugin.Scope) error {
+			reg.RegisterGuestDriver(sc, driverID, drv)
+			return nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reg.Reconcile(context.Background())
+	a := &App{
+		cfg:            &config.Config{DataRoot: t.TempDir()},
+		lifecycleSvc:   vmlifecycle.New(reg, driver.NewRouter(reg, nil), nil),
+		transitions:    map[string]string{},
+		pendingChanges: map[string][]PendingChange{},
+	}
+	key := drv.vms[0].Ref().Key()
+	a.recordTelemetryMilestone(key, "boot")
+	a.beginAgentSession(nil, "test.plugin", drv.vms[0], "Auto", "stage1", "manual", true)
+
+	if err := a.DeleteVM(driverID, "dev", false); err != nil {
+		t.Fatal(err)
+	}
+	if a.hasActiveAgentSession(key) {
+		t.Fatal("agent session remained active after deleting VM")
+	}
+	a.telemetryMu.Lock()
+	_, hasTelemetry := a.vmTelemetry[key]
+	a.telemetryMu.Unlock()
+	if hasTelemetry {
+		t.Fatal("telemetry state remained after deleting VM")
+	}
+}
+
 func TestStopVMMonitorWaitsForExitAndAllowsDirRemoval(t *testing.T) {
 	vmDir := t.TempDir()
 	logDir := filepath.Join(vmDir, "logs")

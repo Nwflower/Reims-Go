@@ -1,11 +1,14 @@
 package control
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,6 +16,86 @@ import (
 )
 
 const MaxFrameBytes = 8 << 20
+
+// HostPluginID and ChannelAutoInstall identify the internal desktop-host
+// control channel used by CLI subcommands (such as `vm autoinstall status`,
+// `resume`, `stop`, and `diagnostic`) to operate on the running desktop app's
+// live state over the same user-scoped Windows named pipe.
+const (
+	HostPluginID       = "__reims_host__"
+	ChannelAutoInstall = "autoinstall"
+)
+
+// AutoInstallRequest carries one CLI-to-desktop auto-install operation.
+type AutoInstallRequest struct {
+	Action   string `json:"action"` // status | resume | stop | diagnostic
+	DataRoot string `json:"data_root,omitempty"`
+	PluginID string `json:"plugin_id,omitempty"`
+	DriverID string `json:"driver_id,omitempty"`
+	VMName   string `json:"vm_name,omitempty"`
+}
+
+// Call sends a single request frame over the local desktop control channel,
+// closes input cleanly, and decodes the response payload into out (if non-nil).
+func Call(ctx context.Context, pluginID, channel string, payload any, out any) error {
+	rawMsg, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	conn, err := Dial(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-done:
+		}
+	}()
+
+	enc := json.NewEncoder(conn)
+	if err := enc.Encode(Request{
+		PluginID:  pluginID,
+		Channel:   channel,
+		Message:   rawMsg,
+		RequestID: json.RawMessage("1"),
+	}); err != nil {
+		return err
+	}
+	if err := enc.Encode(Request{CloseInput: true}); err != nil {
+		return err
+	}
+
+	sc := bufio.NewScanner(conn)
+	sc.Buffer(make([]byte, 64*1024), MaxFrameBytes)
+	if !sc.Scan() {
+		if err := sc.Err(); err != nil {
+			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errors.New("desktop control channel closed without response")
+	}
+	var resp Response
+	if err := json.Unmarshal(sc.Bytes(), &resp); err != nil {
+		return fmt.Errorf("decode desktop control response: %w", err)
+	}
+	if resp.Error != "" {
+		return errors.New(resp.Error)
+	}
+	if out != nil && len(resp.Message) > 0 && string(resp.Message) != "null" {
+		if err := json.Unmarshal(resp.Message, out); err != nil {
+			return fmt.Errorf("decode desktop control payload: %w", err)
+		}
+	}
+	return nil
+}
 
 type Request struct {
 	PluginID   string          `json:"plugin_id,omitempty"`

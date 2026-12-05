@@ -527,5 +527,9 @@
   "fullscreenHotkeyErrReserved": "{hotkey} is reserved by Windows and cannot be used",
   "fullscreenHotkeyErrUnsupported": "Key not supported; use letters, numbers, F1–F12, or navigation keys",
   "fullscreenHotkeySaveFailed": "Could not save fullscreen shortcut",
-  "fullscreenHotkeyCurrentAria": "Current fullscreen shortcut: {hotkey}"
+  "fullscreenHotkeyCurrentAria": "Current fullscreen shortcut: {hotkey}",
+  "agentTakeoverPauseTitle": "AI takeover pause duration",
+  "agentTakeoverPauseDesc": "How long external control pauses after physical keyboard or mouse input in a VM window",
+  "agentTakeoverPauseManual": "Until manual resume",
+  "agentTakeoverPauseSeconds": "{seconds} seconds"
 }

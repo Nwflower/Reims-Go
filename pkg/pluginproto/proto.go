@@ -100,6 +100,22 @@ var HostMethods = map[string]MethodSpec{
 		Status: StatusStable, Permissions: []string{"driver:vm"}, Feature: "host.elevate.request",
 		Summary: "Ask the user to confirm one whitelisted Windows elevation action.",
 	},
+	"host/ui.confirm": {
+		Status: StatusStable, Permissions: []string{"ui:notify"}, Feature: "host.ui.confirm", StrictParams: true,
+		Summary: "Ask the user to confirm a host action or protected-phase authorization.",
+	},
+	"host/session.begin": {
+		Status: StatusStable, Permissions: []string{"qmp:write"}, Feature: "host.session", StrictParams: true,
+		Summary: "Begin a visible remote-control session on an authorized VM.",
+	},
+	"host/session.update": {
+		Status: StatusStable, Permissions: []string{"qmp:write"}, Feature: "host.session", StrictParams: true,
+		Summary: "Update the visible stage, status or pause state of an active session.",
+	},
+	"host/session.end": {
+		Status: StatusStable, Permissions: []string{"qmp:write"}, Feature: "host.session", StrictParams: true,
+		Summary: "End an active remote-control session on a VM.",
+	},
 	"host/vm.list": {
 		Status: StatusStable, Permissions: []string{"vm:read"}, StrictParams: true,
 		Summary: "List the VMs this plugin may see.",
@@ -144,9 +160,21 @@ var HostMethods = map[string]MethodSpec{
 		Status: StatusStable, Permissions: []string{"vm:control"}, StrictParams: true,
 		Summary: "Restore a snapshot of a VM the user authorized this plugin to access.",
 	},
+	"host/vm.finishInstall": {
+		Status: StatusStable, Permissions: []string{"vm:control"}, Feature: "host.vm.finishInstall", StrictParams: true,
+		Summary: "Invoke a VM driver's finish_install action to exit recovery/installer mode.",
+	},
+	"host/vm.restart": {
+		Status: StatusStable, Permissions: []string{"vm:control"}, Feature: "host.vm.restart", StrictParams: true,
+		Summary: "Stop a VM, wait for process exit, and start it again.",
+	},
+	"host/vm.telemetry": {
+		Status: StatusStable, Permissions: []string{"vm:read", "log:read"}, Feature: "host.vm.telemetry", StrictParams: true,
+		Summary: "Read structured, redacted runtime telemetry for an authorized VM.",
+	},
 	"host/console.screenshot": {
 		Status: StatusStable, Permissions: []string{"vm:screen"}, StrictParams: true,
-		Summary: "Capture the guest screen, optionally one region of it, as JPEG.",
+		Summary: "Capture the guest screen, optionally one region of it, as JPEG or PNG.",
 	},
 	"host/console.pointer": {
 		Status: StatusStable, Permissions: []string{"qmp:write"}, StrictParams: true,

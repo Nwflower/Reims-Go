@@ -661,6 +661,26 @@ export const AppSettingsPage: React.FC<Props> = ({
           </div>
           <div className="row">
             <div className="row-main">
+              <div className="row-title">{tr('agentTakeoverPauseTitle')}</div>
+              <div className="row-sub">{tr('agentTakeoverPauseDesc')}</div>
+            </div>
+            <div className="row-right">
+              <PopupSelect<string>
+                label={tr('agentTakeoverPauseTitle')}
+                value={String(config.agent_takeover_pause_sec ?? 5)}
+                onChange={(v) => guard(() => api.SetAgentTakeoverPauseSec(Number(v)))()}
+                options={[
+                  { value: '0', label: tr('agentTakeoverPauseManual') },
+                  { value: '3', label: tr('agentTakeoverPauseSeconds', { seconds: 3 }) },
+                  { value: '5', label: tr('agentTakeoverPauseSeconds', { seconds: 5 }) },
+                  { value: '10', label: tr('agentTakeoverPauseSeconds', { seconds: 10 }) },
+                  { value: '30', label: tr('agentTakeoverPauseSeconds', { seconds: 30 }) },
+                ]}
+              />
+            </div>
+          </div>
+          <div className="row">
+            <div className="row-main">
               <div className="row-title">{tr('hostDNSModeTitle')}</div>
               <div className="row-sub">
                 {tr(dnsMode === 'doh' ? 'hostDNSModeDoHSub' : 'hostDNSModeSystemSub')}

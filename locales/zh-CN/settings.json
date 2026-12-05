@@ -527,5 +527,9 @@
   "fullscreenHotkeyErrReserved": "{hotkey} 为 Windows 系统保留快捷键，无法使用",
   "fullscreenHotkeyErrUnsupported": "不支持该按键，可用字母、数字、F1–F12 及常用功能键",
   "fullscreenHotkeySaveFailed": "保存全屏快捷键失败",
-  "fullscreenHotkeyCurrentAria": "当前全屏快捷键：{hotkey}"
+  "fullscreenHotkeyCurrentAria": "当前全屏快捷键：{hotkey}",
+  "agentTakeoverPauseTitle": "AI 操作接管暂停时长",
+  "agentTakeoverPauseDesc": "在虚拟机窗口操作键鼠后暂停外部输入的时间，设为「手动恢复」则需点击继续",
+  "agentTakeoverPauseManual": "直到手动恢复",
+  "agentTakeoverPauseSeconds": "{seconds} 秒"
 }

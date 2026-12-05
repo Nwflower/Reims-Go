@@ -153,7 +153,7 @@ func TestHostFeaturesAreStableOnly(t *testing.T) {
 	for _, f := range features {
 		has[f] = true
 	}
-	for _, want := range []string{"bridge.hello", "bridge.vm.list", "bridge.file.pick", "contrib.views", "view.sidebar", "event.theme.changed", "event.vm.stateChanged", "event.task.updated", "event.view.visibilityChanged", "slot.sidebar.footer", "slot.settings.plugin.panel", "slot.vm.toolbar.menu", "contrib.themes", "contrib.imageSources", "slot.vm.toolbar", "slot.nav.item.trailing", "layer.overlay", "layer.background", "theme.icons", "theme.layout", "theme.brandMark"} {
+	for _, want := range []string{"bridge.hello", "bridge.vm.list", "bridge.file.pick", "contrib.views", "contrib.autoInstallers", "view.sidebar", "event.theme.changed", "event.vm.stateChanged", "event.task.updated", "event.view.visibilityChanged", "event.vm.phaseChanged", "host.ui.confirm", "host.session", "host.console.screenshot.region", "host.vm.finishInstall", "host.vm.restart", "host.vm.telemetry", "slot.sidebar.footer", "slot.settings.plugin.panel", "slot.vm.toolbar.menu", "contrib.themes", "contrib.imageSources", "slot.vm.toolbar", "slot.nav.item.trailing", "layer.overlay", "layer.background", "theme.icons", "theme.layout", "theme.brandMark"} {
 		if !has[want] {
 			t.Errorf("missing stable feature %s", want)
 		}
@@ -245,6 +245,17 @@ func TestValidateUIContract(t *testing.T) {
 		{"image source escaping entry", func(m *Manifest) {
 			m.Contributes.ImageSources = []ImageSourceContribution{{ID: "linux", Title: LocalizedText{EnUS: "Linux"}, Entry: "../escape.html"}}
 		}, "invalid image source"},
+		{"valid autoInstaller", func(m *Manifest) {
+			m.Entry.Sidecar = "bin/auto.exe"
+			m.Contributes.AutoInstallers = []AutoInstallerContribution{{ID: "macos-local", Title: LocalizedText{EnUS: "macOS Auto-Install"}, GuestFamilies: []string{"macos"}}}
+		}, ""},
+		{"autoInstaller without sidecar", func(m *Manifest) {
+			m.Contributes.AutoInstallers = []AutoInstallerContribution{{ID: "macos-local", Title: LocalizedText{EnUS: "macOS Auto-Install"}, GuestFamilies: []string{"macos"}}}
+		}, "requires entry.sidecar"},
+		{"autoInstaller unknown family", func(m *Manifest) {
+			m.Entry.Sidecar = "bin/auto.exe"
+			m.Contributes.AutoInstallers = []AutoInstallerContribution{{ID: "bsd", Title: LocalizedText{EnUS: "BSD"}, GuestFamilies: []string{"bsd"}}}
+		}, "unknown guest family"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

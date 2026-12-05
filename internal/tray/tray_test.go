@@ -91,17 +91,45 @@ func TestSuspendedVMWithoutCompatibleRuntime(t *testing.T) {
 
 func TestDecodeVMCmdRoundTrip(t *testing.T) {
 	for i := 0; i < maxTrayVMs; i++ {
-		for act := ActStart; act <= ActDiscardSuspend; act++ {
+		for act := ActStart; act <= ActStopRemoteControl; act++ {
 			gi, ga, ok := decodeVMCmd(vmCmd(i, act))
 			if !ok || gi != i || ga != act {
 				t.Fatalf("vmCmd(%d,%d) decoded to (%d,%d,%v)", i, act, gi, ga, ok)
 			}
 		}
 	}
-	for _, id := range []int{cmdShow, cmdQuit, cmdNewVM, cmdVMBase, vmCmd(0, ActDiscardSuspend+1), cmdVMBase + maxTrayVMs*vmSlot} {
+	for _, id := range []int{cmdShow, cmdQuit, cmdNewVM, cmdVMBase, vmCmd(0, ActStopRemoteControl+1), cmdVMBase + maxTrayVMs*vmSlot} {
 		if _, _, ok := decodeVMCmd(id); ok {
 			t.Fatalf("id %d should not decode as a VM command", id)
 		}
+	}
+}
+
+func TestRemoteControlTrayMenuEntry(t *testing.T) {
+	menu := buildMenu(Snapshot{
+		Locale: i18n.ZhCN,
+		VMs: []VMItem{{
+			Name:               "macos-auto",
+			State:              "running",
+			HasRemoteControl:   true,
+			RemoteControlLabel: "AI 正在操作（安装阶段已授权）",
+		}},
+	})
+	var vm *menuEntry
+	for i := range menu {
+		if len(menu[i].Sub) > 0 {
+			vm = &menu[i]
+			break
+		}
+	}
+	if vm == nil || len(vm.Sub) < 2 {
+		t.Fatalf("expected remote-control VM submenu, got %+v", menu)
+	}
+	if !vm.Sub[0].Disabled || vm.Sub[0].Label != "AI 正在操作（安装阶段已授权）" {
+		t.Fatalf("first submenu item should show banner, got %+v", vm.Sub[0])
+	}
+	if vm.Sub[1].ID != vmCmd(0, ActStopRemoteControl) {
+		t.Fatalf("second submenu item should trigger ActStopRemoteControl, got %+v", vm.Sub[1])
 	}
 }
 

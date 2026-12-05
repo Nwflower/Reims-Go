@@ -26,6 +26,7 @@ import (
 
 const (
 	keyOfflineHelper    = "reimshelp"
+	keyProvisionDisk    = "reimsprov"
 	keyKernelIrqchip    = "kernel-irqchip"
 	keyNestedVirt       = "nested-virt"
 	keyWin10ColdReboot  = "win10-cold-reboot"
@@ -218,6 +219,32 @@ func (d *ReimsMacOSDriver) prepareStart(ctx context.Context, cfg config.Config, 
 }
 
 func (d *ReimsMacOSDriver) prepareOfflineHelper(cfg config.Config, cur reims.VMDetail, in *plugin.StartIntent) error {
+	// Per-VM REIMSPROV disk stays attached while installer, active recovery mode,
+	// or a freshly staged pre-boot provisioning marker is present, and is securely
+	// wiped + cleared once finish_install schedules removal or the VM leaves install.
+	inRecovery := startprep.IsRecoveryMarkerActive(cur.Directory)
+	wipePending := installer.HasProvisionWipePending(cur.Directory)
+	staged := installer.HasProvisionStagedMarker(cur.Directory)
+	if !wipePending && installer.HasProvisionImage(cur.Directory) && (cur.HasInstaller || inRecovery || staged) {
+		in.Args = append(in.Args, plugin.ArgFragment{
+			PluginID: d.opts.OwnerID,
+			Key:      keyProvisionDisk,
+			Tokens:   qmp.SplitArgs(reims.MergeProvisionArgs("", installer.ProvisionImagePath(cur.Directory))),
+			Builtin:  true,
+			Priority: 84,
+		})
+		if !cur.HasInstaller && !inRecovery && staged {
+			installer.ClearProvisionStagedMarker(cur.Directory)
+		}
+	} else {
+		in.ClearKeys = append(in.ClearKeys, keyProvisionDisk)
+		if wipePending || (!cur.HasInstaller && !inRecovery) {
+			if err := installer.SecureRemoveProvisionImage(cur.Directory); err != nil {
+				in.Warnings = append(in.Warnings, "could not remove offline provisioning disk (REIMSPROV): "+err.Error())
+			}
+		}
+	}
+
 	if !cur.HasInstaller || !reims.IsOfflineInstallerPath(cur.InstallerPath) {
 		in.ClearKeys = append(in.ClearKeys, keyOfflineHelper)
 		return nil
@@ -363,6 +390,7 @@ func startBaseArgs(extraArgs string, managedByDesktop bool, active map[string]bo
 	}
 	s = reims.StripGuestToolsNetworkArgs(s)
 	s = reims.StripOfflineHelperArgs(s)
+	s = reims.StripProvisionArgs(s)
 	s = qmp.StripLegacyWin10RebootArgs(s)
 	s = reims.StripIncomingDeferArgs(s)
 	return strings.TrimSpace(s)

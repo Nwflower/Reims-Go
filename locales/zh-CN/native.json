@@ -814,6 +814,7 @@
   "monitor.stall_warn": "[警告] 连续 90 秒几乎无 CPU 与磁盘写入，虚拟机可能停在启动或重启阶段；可切到「QEMU」页签排查，或下次引导时按住 Win+V 查看内核输出",
   "monitor.serial.boot": "[引导] UEFI 正在启动 OpenCore 引导程序",
   "monitor.serial.xnu": "[引导] OpenCore 已交接 macOS 内核（XNU 正在加载系统与驱动）",
+  "monitor.serial.provision_ready": "[预配置] macOS 已完成安装并首次启动就绪，可点击「完成安装」移除安装介质并启用网络与 Guest Tools",
   "monitor.qemu.gpu": {
     "message": "[图形] vGPU 已初始化：{device}",
     "$params": [
@@ -1159,5 +1160,84 @@
   "err.hypervisor.busy_vms": "关闭所有运行中或正在切换状态的虚拟机后再更改系统虚拟化启动设置",
   "err.hypervisor.busy_tasks": "等待虚拟机创建任务结束或取消后再更改系统虚拟化启动设置",
   "err.hypervisor.set_failed": "未能修改 Windows Hypervisor 启动设置",
-  "err.hypervisor.unsupported": "当前系统不支持切换 Windows Hypervisor 启动设置"
+  "err.hypervisor.unsupported": "当前系统不支持切换 Windows Hypervisor 启动设置",
+  "tray.menu.stop_remote_control": "停止 AI 控制",
+  "tray.state.remote_control": "AI 操作中",
+  "err.computer_use.phase_denied": {
+    "message": "已拒绝在受保护阶段访问虚拟机 {name}",
+    "$params": ["name"]
+  },
+  "err.computer_use.user_takeover": {
+    "message": "检测到用户在虚拟机 {name} 中操作键鼠，已暂停外部输入",
+    "$params": ["name"]
+  },
+  "err.computer_use.session_paused": {
+    "message": "虚拟机 {name} 的自动操作已暂停，恢复后再继续外部输入",
+    "$params": ["name"]
+  },
+  "confirm.phase.title": {
+    "message": "允许外部插件操作{phase}阶段",
+    "$params": ["phase"]
+  },
+  "confirm.phase.message": {
+    "message": "虚拟机 {name} 当前处于{phase}阶段，授权后将允许该插件截屏与发送键鼠输入",
+    "$params": ["name", "phase"]
+  },
+  "confirm.phase.allow": "允许",
+  "confirm.phase.deny": "拒绝",
+  "confirm.mirror.title": "确认自定义下载镜像",
+  "confirm.mirror.message": {
+    "message": "允许从自定义 HTTPS 地址 {origin} 下载经 SHA-256 校验的本地 OCR 模型",
+    "$params": ["origin"]
+  },
+  "confirm.mirror.allow": "允许下载",
+  "agent.session.banner": {
+    "message": "AI 正在操作 · {plugin}",
+    "$params": ["plugin"]
+  },
+  "agent.session.phase_banner": {
+    "message": "AI 正在操作（{phase}已授权）",
+    "$params": ["phase"]
+  },
+  "agent.session.phase_banner_timer": {
+    "message": "AI 正在操作（{phase}已授权 · 约 {minutes} 分钟）",
+    "$params": ["phase", "minutes"]
+  },
+  "agent.session.paused_manual": "已暂停，等待手动继续",
+  "agent.session.paused_by_user": "已手动暂停，现在可操作画面，点继续恢复",
+  "agent.session.locked_prefix": "画面已锁定防干扰 · ",
+  "agent.session.locked_status": "画面已锁定防干扰（点暂停可接管）",
+  "agent.session.takeover_manual": "检测到键鼠操作，已暂停（点击继续）",
+  "agent.session.takeover_countdown": {
+    "message": "用户接管中，{seconds} 秒后恢复",
+    "$params": ["seconds"]
+  },
+  "agent.session.pause": "暂停",
+  "agent.session.resume": "继续",
+  "agent.session.stop": "停止",
+  "agent.session.close": "关闭",
+  "agent.session.collapse": "收起",
+  "agent.session.completed_title": "自动安装",
+  "agent.session.completed_status": "已完成，现在可操作画面",
+  "agent.session.denied_fallback": "已拒绝插件运行权限，自动安装脚本未运行，已切回手动安装引导",
+  "agent.session.step_badge": "当前步骤",
+  "agent.session.step_running": "正在执行",
+  "agent.session.step_paused": "已暂停",
+  "agent.session.step_numbered": {
+    "message": "步骤 {num} · {name}",
+    "$params": ["num", "name"]
+  },
+  "agent.session.stage.preflight": "环境准备",
+  "agent.session.stage.boot_recovery": "进入恢复环境",
+  "agent.session.stage.offline_terminal": "运行离线安装脚本",
+  "agent.session.stage.disk_utility": "磁盘工具抹盘",
+  "agent.session.stage.install_wait": "等待系统安装",
+  "agent.session.stage.finish_install": "退出恢复并重启",
+  "agent.session.stage.install_macos": "安装 macOS",
+  "agent.session.stage.reboot": "等待系统重启",
+  "agent.session.stage.setup_assistant": "完成设置助理",
+  "agent.session.stage.account": "创建本地账户",
+  "agent.session.stage.guest_tools": "安装 Guest Tools",
+  "agent.session.stage.desktop": "进入桌面验证",
+  "agent.session.stage.completed": "已完成"
 }

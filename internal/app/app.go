@@ -17,6 +17,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/host/sessionoverlay"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
 	"github.com/Nwflower/reims-go/internal/packetbridge"
@@ -59,7 +60,9 @@ type AppState struct {
 	VMListError    string                     `json:"vm_list_error,omitempty"`
 	Transitions    map[string]string          `json:"transitions"`
 	PendingChanges map[string][]PendingChange `json:"pending_changes"`
-	ActiveGuides   []string                   `json:"active_guides,omitempty"`
+	ActiveGuides      []string           `json:"active_guides,omitempty"`
+	AgentSessions     []AgentSessionView `json:"agent_sessions,omitempty"`
+	ProvisionReadyVMs []string           `json:"provision_ready_vms,omitempty"`
 	// InstallGuideEnabled reports whether the VM-window install guide service is active.
 	InstallGuideEnabled bool `json:"install_guide_enabled,omitempty"`
 	// NeedsSetup is true on first launch, until a data folder is chosen (setup.go).
@@ -159,6 +162,33 @@ type App struct {
 
 	// Host-side plugin API service (computer-use, secrets, downloads, elevation, file grants).
 	hostAPI HostAPIService
+
+	// #105 host confirmation & protected-phase grants (confirm_flow.go).
+	confirmMu              sync.Mutex
+	confirmPending         map[string]chan ConfirmResolution
+	confirmSeq             uint64
+	confirmEmit            func(ConfirmPrompt)
+	confirmDismiss         func(id, reason string)
+	protectedPhaseGrants   map[phaseGrantKey]protectedPhaseGrant
+	protectedPhaseInFlight map[phaseGrantKey]bool
+	lastVMPhases           map[string]string
+
+	// #103 Agent sessions, physical input takeover, and Win32 overlay (agent_session_flow.go).
+	sessionMu           sync.Mutex
+	agentSessions       map[string]*agentSession
+	completedOverlays   map[string]completedOverlayEntry
+	ephemeralVMAccess   map[string]map[string]bool
+	takeoverMon         *host.TakeoverMonitor
+	sessionOverlay      *sessionoverlay.Manager
+	sessionShuttingDown bool
+
+	// Install guide recheck & post-install handoff state (install_guide.go, guarded by mu).
+	guideRecheckVMs      map[string]bool
+	pendingGuideHandoffs map[string]string
+
+	// Read-only VM runtime telemetry snapshots (vm_monitor.go / computer_use_host.go).
+	telemetryMu sync.Mutex
+	vmTelemetry map[string]*vmTelemetryState
 }
 
 // Lifecycle exposes Wails lifecycle callbacks without exporting them as
@@ -296,6 +326,8 @@ func (a *App) shutdown(ctx context.Context) {
 	}
 	tasks.cancelAll()
 	a.cancelPendingElevations()
+	a.cancelPendingConfirmations()
+	a.closeAgentSessions()
 	stopAllVMMonitors()
 	a.stopPluginControlServer()
 	a.mu.Lock()
@@ -382,7 +414,7 @@ func (a *App) GetState() AppState {
 	}
 	runtimes, _ := rt.List(&cfgCopy)
 	active, _ := rt.ResolveActive(&cfgCopy)
-	// The poller's list (≤ polledMaxAge old, and invalidated by wakePoll after
+	// The poller's list (鈮?polledMaxAge old, and invalidated by wakePoll after
 	// start/stop/delete) instead of another `reims-ctl list` per refresh.
 	var vms []driver.VMListItem
 	var listError string
@@ -429,6 +461,8 @@ func (a *App) GetState() AppState {
 		Transitions:         trCopy,
 		PendingChanges:      pcCopy,
 		ActiveGuides:        activeGuides,
+		AgentSessions:       a.activeAgentSessions(),
+		ProvisionReadyVMs:   a.provisionReadyVMKeys(),
 		InstallGuideEnabled: installGuideEnabled,
 		NeedsSetup:          needsSetup,
 		DataRoot:            rootStatus,
@@ -466,6 +500,19 @@ func (a *App) SetAutoPinPCores(enabled bool) error {
 
 func (a *App) SetMinimizeToTray(enabled bool) error {
 	return a.setPreference(func(cfg *config.Config) { cfg.MinimizeToTray = &enabled })
+}
+
+// SetAgentTakeoverPauseSec updates how long Agent input pauses after physical
+// keyboard/mouse takeover on a VM window (0 = pause until manual Resume).
+func (a *App) SetAgentTakeoverPauseSec(seconds int) error {
+	if seconds < 0 {
+		seconds = 0
+	}
+	if seconds > 300 {
+		seconds = 300
+	}
+	v := seconds
+	return a.setPreference(func(cfg *config.Config) { cfg.AgentTakeoverPauseSec = &v })
 }
 
 // showMainWindow restores and focuses the Wails window from the system tray.
@@ -517,10 +564,16 @@ func (a *App) startTray() {
 					cached = vms
 				}
 			}
+			effLoc := i18n.EffectiveLocale(loc)
+			activeSessions := map[string]AgentSessionView{}
+			for _, s := range a.activeAgentSessions() {
+				activeSessions[s.VMKey] = s
+			}
 			items := make([]tray.VMItem, 0, len(cached))
 			for _, vm := range cached {
+				key := vmKeyForDriver(vm.DriverID, vm.Name)
 				state := vm.State
-				if t := transitions[vmKeyForDriver(vm.DriverID, vm.Name)]; t != "" {
+				if t := transitions[key]; t != "" {
 					state = t
 				}
 				// The display name is the VM's note, read straight from its
@@ -531,7 +584,13 @@ func (a *App) startTray() {
 						label = sanitizeVMNote(string(b))
 					}
 				}
-				items = append(items, tray.VMItem{DriverID: vm.DriverID, Name: vm.Name, Label: label, State: state})
+				item := tray.VMItem{DriverID: vm.DriverID, Name: vm.Name, Label: label, State: state}
+				if sess, ok := activeSessions[key]; ok {
+					item.HasRemoteControl = true
+					title, _ := a.sessionBannerText(effLoc, sess)
+					item.RemoteControlLabel = title
+				}
+				items = append(items, item)
 			}
 			return tray.Snapshot{
 				Locale:     i18n.EffectiveLocale(loc),
@@ -592,6 +651,8 @@ func (a *App) trayVMAction(driverID, name string, act tray.Action) {
 	case tray.ActOpenInApp:
 		a.showMainWindow()
 		a.emit("reims:tray-select-vm", name)
+	case tray.ActStopRemoteControl:
+		err = a.StopAgentSession(driverID, name)
 	}
 	if err != nil {
 		a.emitVMLog(name, failTitle+": "+err.Error())
@@ -608,6 +669,8 @@ func (a *App) resetDataRootCaches() {
 	a.lastVMListErr = nil
 	a.diskPaths = make(map[string]cachedDiskPath)
 	a.procSamples = make(map[string]host.ProcessSample)
+	a.guideRecheckVMs = nil
+	a.pendingGuideHandoffs = nil
 	a.mu.Unlock()
 	a.hostAPISvc().ResetPluginFiles()
 	cancelPluginTasks("")

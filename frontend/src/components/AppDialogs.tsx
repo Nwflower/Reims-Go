@@ -2,17 +2,18 @@ import React, { Suspense, lazy } from 'react'
 import type { WizardDraft } from './CreateWizard'
 import { DeleteDialog } from './DeleteDialog'
 import { ElevationDialog } from './ElevationDialog'
+import { HostConfirmDialog } from './HostConfirmDialog'
 import { CloneDialog } from './CloneDialog'
 import { SendTextDialog } from './SendTextDialog'
 import { I18nKey, t } from '../i18n'
 import { latestVMStats } from '../lib/vmStats'
 import { vmRefKey } from '../lib/vmRef'
 import type { PluginViewRoute } from '../lib/pluginViewRouter'
-import type { AppState, CreateOpts, DriverSummary, Locale, Task, VMDetail, VMListItem, ViewContribution } from '../types'
+import type { AppState, AutoInstallerProviderView, AutoInstallStartRequest, CreateOpts, DriverSummary, Locale, ProvisionRequest, Task, VMDetail, VMListItem, ViewContribution } from '../types'
 import { Button } from '../ui/controls'
 import { ConfirmDialog, Modal } from '../ui/dialog'
 import type { ToastInput } from '../ui/toast'
-import { api, type ElevationPrompt } from '../wails'
+import { api, type ConfirmPrompt, type ElevationPrompt } from '../wails'
 
 const CreateWizard = lazy(() => import('./CreateWizard').then((m) => ({ default: m.CreateWizard })))
 const SettingsModal = lazy(() => import('./SettingsModal').then((m) => ({ default: m.SettingsModal })))
@@ -33,10 +34,11 @@ interface AppDialogsProps {
 
   showWizard: boolean
   wizardDraft: WizardDraft | null
+  autoInstallers?: AutoInstallerProviderView[]
   wizardDrivers: DriverSummary[]
   onCloseWizard: () => void
   onDriverCreated: (driverID: string, name: string) => void
-  onSubmitCreate: (payload: CreateOpts, draft: WizardDraft) => void
+  onSubmitCreate: (payload: CreateOpts, draft: WizardDraft, autoInstall?: AutoInstallStartRequest, provision?: ProvisionRequest) => void
 
   showSettings: boolean
   onCloseSettings: () => void
@@ -62,6 +64,9 @@ interface AppDialogsProps {
 
   elevationQueue: ElevationPrompt[]
   onResolveElevation: (id: string, approved: boolean) => void
+
+  confirmQueue: ConfirmPrompt[]
+  onResolveConfirm: (id: string, approved: boolean, durationMinutes: number, untilPhaseExit: boolean) => void
 
   discardSuspendTarget: string | null
   onCancelDiscardSuspend: () => void
@@ -89,13 +94,14 @@ export const AppDialogs: React.FC<AppDialogsProps> = (props) => {
   const {
     locale, state, detail, selectedVM, selectedIsMacOS, effectiveState,
     fixedModeSupported, diskCacheSupported, runningVMCount, tasks, displayNames,
-    showWizard, wizardDraft, wizardDrivers, onCloseWizard, onDriverCreated, onSubmitCreate,
+    showWizard, wizardDraft, autoInstallers, wizardDrivers, onCloseWizard, onDriverCreated, onSubmitCreate,
     showSettings, onCloseSettings, onSavedSettings,
     affinityTarget, affinityVersion, onOpenAffinity, onCloseAffinity, onAffinityApplied,
     updateConfirming, updateLatest, onCancelInstallUpdate, onConfirmInstallUpdate,
     deleteTarget, onCancelDelete, onConfirmDelete,
     closeDownloadsOpen, onCancelCloseDownloads,
     elevationQueue, onResolveElevation,
+    confirmQueue, onResolveConfirm,
     discardSuspendTarget, onCancelDiscardSuspend, onConfirmDiscardSuspend,
     cloneSource, onCancelClone, onConfirmClone,
     sendTextTarget, onCancelSendText, onConfirmSendText,
@@ -116,6 +122,7 @@ export const AppDialogs: React.FC<AppDialogsProps> = (props) => {
             captureSupported={state.runtime_capture_supported}
             tasks={tasks}
             draft={wizardDraft}
+            autoInstallers={autoInstallers}
             onCancelTask={api.CancelTask}
             onClose={onCloseWizard}
             onDriverCreated={onDriverCreated}
@@ -210,6 +217,15 @@ export const AppDialogs: React.FC<AppDialogsProps> = (props) => {
           locale={locale}
           request={elevationQueue[0]}
           onResolve={(approved) => onResolveElevation(elevationQueue[0].id, approved)}
+        />
+      )}
+
+      {confirmQueue.length > 0 && (
+        <HostConfirmDialog
+          key={confirmQueue[0].id}
+          locale={locale}
+          request={confirmQueue[0]}
+          onResolve={(approved, durationMinutes, untilPhaseExit) => onResolveConfirm(confirmQueue[0].id, approved, durationMinutes, untilPhaseExit)}
         />
       )}
 

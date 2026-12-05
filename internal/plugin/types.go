@@ -19,7 +19,7 @@ const (
 	PluginAPIVersion = "1.3.0"
 	// UIAPIVersion is the frontend UI contract version (SemVer); the contract
 	// itself lives in frontend/src/styles/ui-contract.ts (§5.1, §6.3).
-	UIAPIVersion = "2.1.0"
+	UIAPIVersion = "2.2.0"
 	// BridgeAPIVersion is the plugin view/panel bridge protocol version (§5.6);
 	// methods are listed in BridgeMethodCatalog.
 	BridgeAPIVersion = "1.0.0"
@@ -325,6 +325,7 @@ type Contributes struct {
 	StatusItems    []StatusItemContribution    `json:"statusItems,omitempty"`
 	Panels         []PanelContribution         `json:"panels,omitempty"`
 	ImageSources   []ImageSourceContribution   `json:"imageSources,omitempty"`
+	AutoInstallers []AutoInstallerContribution `json:"autoInstallers,omitempty"`
 	Views          []ViewContribution          `json:"views,omitempty"`
 	Diagnostics    []DiagnosticsContribution   `json:"diagnostics,omitempty"`
 }
@@ -645,6 +646,19 @@ type ImageSourceContribution struct {
 	Height      int           `json:"height,omitempty"`
 	Native      string        `json:"native,omitempty"`
 	PluginID    string        `json:"pluginId,omitempty"`
+}
+
+// AutoInstallerContribution declares a built-in or Sidecar-backed unattended
+// guest installer (such as local-vision macOS setup). Host UI and CLI discover
+// enabled contributions by guest family and leave zero residue when disabled.
+type AutoInstallerContribution struct {
+	ID                       string        `json:"id"`
+	Title                    LocalizedText `json:"title"`
+	Description              LocalizedText `json:"description,omitempty"`
+	GuestFamilies            []string      `json:"guestFamilies"`
+	RequiresOfflineInstaller bool          `json:"requiresOfflineInstaller,omitempty"`
+	SecretSetting            string        `json:"secretSetting,omitempty"`
+	PluginID                 string        `json:"pluginId,omitempty"`
 }
 
 // ViewContribution declares a sandboxed iframe view with its own page, tab or

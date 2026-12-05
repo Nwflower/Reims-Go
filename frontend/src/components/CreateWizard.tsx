@@ -44,7 +44,7 @@ import {
   switchWizardGraphics,
   toggleWizardBorderless,
 } from '../lib/displayResolution'
-import { CachedInstaller, CreateOpts, DriverSummary, HostReport, Locale, Release, Task, ValidationIssue, VMNetworkSettings } from '../types'
+import { AutoInstallerProviderView, AutoInstallStartRequest, CachedInstaller, CreateOpts, DriverSummary, HostReport, Locale, ProvisionRequest, Release, Task, ValidationIssue, VMNetworkSettings } from '../types'
 import { findActiveInstallerTask, findRunningRestoreTask, taskInstallerPhase, taskStopAction, taskTitle } from '../lib/tasks'
 import { isMacOSDriver } from '../lib/endpoints'
 import { defaultGuestDriver, hasRestoreImagePicker, restoreImageField } from '../lib/guestDrivers'
@@ -53,6 +53,8 @@ import { Button, IconButton } from '../ui/controls'
 import { NumberField, OptionCards, PopupSelect, RangeField, ScreenArt, Segmented, SetGroup, SetRow, Switch } from '../ui/settings'
 import { Modal } from '../ui/dialog'
 import { api } from '../wails'
+import { AutoInstallDraftFields, defaultAutoInstallDraft, validateAutoInstallDraft } from '../lib/autoInstallDraft'
+import { AutoInstallOCRStatusRow, AutoInstallPreflightFields } from './AutoInstallPanel'
 
 const SchemaForm = lazy(() => import('./SchemaForm').then((m) => ({ default: m.SchemaForm })))
 
@@ -69,11 +71,12 @@ interface Props {
   captureSupported?: boolean
   tasks?: Task[]
   draft?: WizardDraft | null
+  autoInstallers?: AutoInstallerProviderView[]
   onCancelTask: (id: string) => Promise<void>
   onClose: () => void
   onDriverCreated: (driverID: string, name: string) => void
   /** Called with the cleaned payload; the caller runs the create in the background. */
-  onSubmit: (payload: CreateOpts, draft: WizardDraft) => void
+  onSubmit: (payload: CreateOpts, draft: WizardDraft, autoInstall?: AutoInstallStartRequest, provision?: ProvisionRequest) => void
 }
 
 const REVIEW_STEP = 5
@@ -96,7 +99,7 @@ const SOURCES: { mode: 'offline' | 'apple' | 'installer' | 'disk'; icon: LucideI
   { mode: 'disk', icon: HardDrive, title: 'srcDiskTitle', sub: 'srcDiskSub' },
 ]
 
-export const CreateWizard: React.FC<Props> = ({ locale, host, drivers, fixedModeSupported = false, captureSupported = false, tasks = [], draft, onCancelTask, onClose, onDriverCreated, onSubmit }) => {
+export const CreateWizard: React.FC<Props> = ({ locale, host, drivers, fixedModeSupported = false, captureSupported = false, tasks = [], draft, autoInstallers = [], onCancelTask, onClose, onDriverCreated, onSubmit }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const [step, setStep] = useState(draft?.step ?? 1)
   // Once the user has reached the review step, keep validating so step markers stay current.
@@ -112,6 +115,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, drivers, fixedMode
   const [canceling, setCanceling] = useState(false)
   const [dependencyBusy, setDependencyBusy] = useState(false)
   const [dependencyRefresh, setDependencyRefresh] = useState(0)
+  const [autoDraft, setAutoDraft] = useState<AutoInstallDraftFields>(() => defaultAutoInstallDraft())
   const [validationRefresh, setValidationRefresh] = useState(0)
 
   const activeDriver = drivers.find((d) => d.id === driverID)
@@ -275,9 +279,46 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, drivers, fixedMode
     if (f) set({ [field]: f })
   }
 
+  const macAutoInstaller = autoInstallers.find((p) => !p.guest_families?.length || p.guest_families.includes('macos'))
+  const provisionSupported = legacyDriver && (opts.source_mode === 'offline' || opts.source_mode === 'installer')
+  const autoInstallSupported = provisionSupported && !!macAutoInstaller
+  const provisionActive = provisionSupported && autoDraft.enabled
+  const autoInstallActive = autoInstallSupported && autoDraft.autoInstall
+  const autoInstallValid = (!provisionActive && !autoInstallActive) || validateAutoInstallDraft(autoDraft, true)
+
   const handleCreate = () => {
-    if (dependencyBusy || networkBlocked) return
-    onSubmit(buildPayload(), { opts: effectiveOpts, step: REVIEW_STEP, manualResolution: manualResolutionPicked })
+    if (dependencyBusy || networkBlocked || !autoInstallValid) return
+    const payload = buildPayload()
+    const savedDraft: WizardDraft = { opts: effectiveOpts, step: REVIEW_STEP, manualResolution: manualResolutionPicked }
+    const provisionReq: ProvisionRequest | undefined = provisionActive
+      ? {
+          full_name: autoDraft.fullName.trim(),
+          account_name: autoDraft.accountName.trim().toLowerCase(),
+          password: autoDraft.password,
+          appearance: autoDraft.appearance,
+          sla_accepted: autoDraft.slaAccepted,
+          install_guest_tools: autoDraft.installGuestTools,
+        }
+      : undefined
+    if (autoInstallActive && macAutoInstaller) {
+      const autoReq: AutoInstallStartRequest = {
+        plugin_id: macAutoInstaller.plugin_id,
+        driver_id: activeDriver?.id || 'builtin.driver.reims-macos',
+        vm_name: payload.name,
+        mode: provisionActive ? 'full' : 'recovery_only',
+        guest_lang: payload.guest_lang || 'zh-Hans:0',
+        full_name: provisionActive ? autoDraft.fullName.trim() : '',
+        account_name: provisionActive ? autoDraft.accountName.trim().toLowerCase() : '',
+        password: provisionActive ? autoDraft.password : '',
+        appearance: provisionActive ? autoDraft.appearance : undefined,
+        sla_accepted: autoDraft.slaAccepted,
+        save_unlock_credential: provisionActive && autoDraft.saveUnlockCredential,
+        start_vm_if_stopped: true,
+      }
+      onSubmit({ ...payload, start: false }, savedDraft, autoReq, provisionReq)
+      return
+    }
+    onSubmit(payload, savedDraft, undefined, provisionReq)
   }
   const issueSteps = new Set(reviewed ? issues.map(stepOfIssue) : [])
 
@@ -791,10 +832,14 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, drivers, fixedMode
             host={host}
             opts={effectiveOpts}
             captureSupported={captureSupported}
-			 networkUplink={networkAdapters?.find((adapter) => adapter.guid === opts.uplink_guid)?.name}
+            networkUplink={networkAdapters?.find((adapter) => adapter.guid === opts.uplink_guid)?.name}
             issues={issues}
             checking={checking}
             command={cmdPreview}
+            provisionSupported={provisionSupported}
+            autoInstaller={autoInstallSupported ? macAutoInstaller : undefined}
+            autoDraft={autoDraft}
+            onAutoDraft={setAutoDraft}
             onEdit={setStep}
             onName={(name) => set({ name })}
             onPickDir={pickDir}
@@ -850,7 +895,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, drivers, fixedMode
         ) : (
           <Button
             variant="primary"
-            disabled={dependencyBusy || checking || !!err || issues.length > 0 || !cmdPreview || networkBlocked}
+            disabled={dependencyBusy || checking || !!err || issues.length > 0 || !cmdPreview || networkBlocked || !autoInstallValid}
             title={tr('createStartedHint')}
             onClick={handleCreate}
           >
@@ -863,7 +908,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, drivers, fixedMode
 }
 
 interface ReviewProps {
-	 networkUplink?: string
+  networkUplink?: string
   locale: Locale
   host: HostReport
   opts: CreateOpts
@@ -871,6 +916,10 @@ interface ReviewProps {
   issues: ValidationIssue[]
   checking: boolean
   command: string
+  provisionSupported: boolean
+  autoInstaller?: AutoInstallerProviderView
+  autoDraft: AutoInstallDraftFields
+  onAutoDraft: (next: AutoInstallDraftFields) => void
   onEdit: (step: number) => void
   onName: (name: string) => void
   onDir: (dir: string) => void
@@ -883,7 +932,7 @@ type Row = { label: string; value: string; mono?: boolean }
 const fileName = (p?: string) => (p ?? '').split(/[\\/]/).pop() || (p ?? '')
 
 /** Step ⑤: what will be created, grouped by the step that set it, with the CLI equivalent folded away. */
-const Review: React.FC<ReviewProps> = ({ locale, host, opts, captureSupported, issues, checking, command, onEdit, onName, onDir, onPickDir, onStartAfter, networkUplink }) => {
+const Review: React.FC<ReviewProps> = ({ locale, host, opts, captureSupported, issues, checking, command, provisionSupported, autoInstaller, autoDraft, onAutoDraft, onEdit, onName, onDir, onPickDir, onStartAfter, networkUplink }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const [copied, setCopied] = useState(false)
   const onOff = (b?: boolean) => tr(b ? 'summaryOn' : 'off')
@@ -981,9 +1030,73 @@ const Review: React.FC<ReviewProps> = ({ locale, host, opts, captureSupported, i
         />
         <SetRow
           title={tr('startAfterCreate')}
-          control={<Switch label={tr('startAfterCreate')} checked={!!opts.start} onChange={onStartAfter} />}
+          disabled={!!autoInstaller && autoDraft.autoInstall}
+          control={<Switch label={tr('startAfterCreate')} checked={!!opts.start || (!!autoInstaller && autoDraft.autoInstall)} disabled={!!autoInstaller && autoDraft.autoInstall} onChange={onStartAfter} />}
         />
       </SetGroup>
+
+      {provisionSupported && (
+        <SetGroup title={tr(autoInstaller ? 'autoSetupGroupTitle' : 'provisionGroupTitle')}>
+          {autoInstaller && (
+            <>
+              <SetRow
+                title={tr('autoRecoveryToggle')}
+                desc={tr('autoRecoveryDesc')}
+                control={
+                  <Switch
+                    label={tr('autoRecoveryToggle')}
+                    checked={autoDraft.autoInstall}
+                    onChange={(autoInstall) => onAutoDraft({ ...autoDraft, autoInstall })}
+                  />
+                }
+              />
+              {autoDraft.autoInstall && (
+                <AutoInstallOCRStatusRow
+                  locale={locale}
+                  provider={autoInstaller}
+                  guestLang={opts.guest_lang || 'zh-Hans:0'}
+                />
+              )}
+            </>
+          )}
+          <SetRow
+            title={tr('provisionToggle')}
+            desc={tr('provisionDesc')}
+            control={
+              <Switch
+                label={tr('provisionToggle')}
+                checked={autoDraft.enabled}
+                onChange={(enabled) => onAutoDraft({ ...autoDraft, enabled })}
+              />
+            }
+          />
+          {autoDraft.enabled ? (
+            <AutoInstallPreflightFields
+              locale={locale}
+              provider={autoInstaller}
+              showPluginFields={!!autoInstaller && autoDraft.autoInstall}
+              showOCRRow={false}
+              showGuestToolsOption={true}
+              guestLang={opts.guest_lang || 'zh-Hans:0'}
+              draft={autoDraft}
+              onChange={onAutoDraft}
+            />
+          ) : (
+            !!autoInstaller && autoDraft.autoInstall && (
+              <SetRow
+                title={tr('autoInstallSLAConfirm')}
+                control={
+                  <Switch
+                    label={tr('autoInstallSLAConfirm')}
+                    checked={autoDraft.slaAccepted}
+                    onChange={(slaAccepted) => onAutoDraft({ ...autoDraft, slaAccepted })}
+                  />
+                }
+              />
+            )
+          )}
+        </SetGroup>
+      )}
 
       {checking && issues.length === 0 ? (
         <div className="review-status">{tr('validationChecking')}</div>

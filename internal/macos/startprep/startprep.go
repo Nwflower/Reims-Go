@@ -119,30 +119,43 @@ func (p *Prep) setExtraArgs(ctx context.Context, name, args string) error {
 }
 
 // syncOfflineHelper attaches the REIMSHELP HFS+ helper disk while an offline
-// installer is attached, and strips it once the installer is ejected.
+// installer is attached, and strips it once the installer is ejected. It also
+// manages the per-VM REIMSPROV disk lifecycle.
 func (p *Prep) syncOfflineHelper(ctx context.Context, name string, cur *reims.VMDetail) {
+	extra := cur.ExtraArgs
+	inRecovery := IsRecoveryMarkerActive(cur.Directory)
+	wipePending := installer.HasProvisionWipePending(cur.Directory)
+	staged := installer.HasProvisionStagedMarker(cur.Directory)
+	if !wipePending && installer.HasProvisionImage(cur.Directory) && (cur.HasInstaller || inRecovery || staged) {
+		extra = reims.MergeProvisionArgs(extra, installer.ProvisionImagePath(cur.Directory))
+		if !cur.HasInstaller && !inRecovery && staged {
+			installer.ClearProvisionStagedMarker(cur.Directory)
+		}
+	} else {
+		extra = reims.StripProvisionArgs(extra)
+		if wipePending || (!cur.HasInstaller && !inRecovery) {
+			if err := installer.SecureRemoveProvisionImage(cur.Directory); err != nil {
+				p.log("Warning: could not remove offline provisioning disk (REIMSPROV): " + err.Error())
+			}
+		}
+	}
 	if cur.HasInstaller && reims.IsOfflineInstallerPath(cur.InstallerPath) {
 		p.log("Preparing offline install helper disk (REIMSHELP)...")
 		helperPath, err := installer.EnsureOfflineHelperImage(p.cfg.XDGCacheDir(), cur.InstallerPath)
 		if err != nil {
 			p.log("Warning: offline install helper disk skipped: " + err.Error())
+		} else {
+			extra = reims.MergeOfflineHelperArgs(extra, helperPath)
+		}
+	} else {
+		extra = reims.StripOfflineHelperArgs(extra)
+	}
+	if extra != cur.ExtraArgs {
+		if err := p.setExtraArgs(ctx, name, extra); err != nil {
+			p.log("Warning: could not update offline helper disks: " + err.Error())
 			return
 		}
-		merged := reims.MergeOfflineHelperArgs(cur.ExtraArgs, helperPath)
-		if merged != cur.ExtraArgs {
-			if err := p.setExtraArgs(ctx, name, merged); err != nil {
-				p.log("Warning: could not attach REIMSHELP disk: " + err.Error())
-				return
-			}
-			cur.ExtraArgs = merged
-		}
-		return
-	}
-	stripped := reims.StripOfflineHelperArgs(cur.ExtraArgs)
-	if stripped != cur.ExtraArgs {
-		if err := p.setExtraArgs(ctx, name, stripped); err == nil {
-			cur.ExtraArgs = stripped
-		}
+		cur.ExtraArgs = extra
 	}
 }
 
@@ -266,6 +279,13 @@ func ReadRecoveryMarker(vmDir string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(b))
+}
+
+// IsRecoveryMarkerActive reports whether vmDir is currently in or scheduled to
+// enter recovery mode ("on" or "want"), excluding "restore" (exiting recovery).
+func IsRecoveryMarkerActive(vmDir string) bool {
+	m := ReadRecoveryMarker(vmDir)
+	return m == "on" || m == "want"
 }
 
 // WriteRecoveryMarker records state; "" removes the marker.

@@ -10,12 +10,14 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/Nwflower/reims-go/internal/console"
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/thumb"
@@ -50,10 +52,13 @@ func (a *App) computerUseHostHandlers(mgr *plugin.Manager, pluginID string) map[
 	return map[string]plugin.RPCRequestHandler{
 		"host/vm.list":             a.hostAPISvc().hostVMMethod(mgr, pluginID, "host/vm.list", a.handleComputerUseVMList),
 		"host/vm.get":              a.hostAPISvc().hostVMMethod(mgr, pluginID, "host/vm.get", a.handleComputerUseVMGet),
+		"host/vm.telemetry":        a.hostAPISvc().hostVMMethod(mgr, pluginID, "host/vm.telemetry", a.handleComputerUseVMTelemetry),
 		"host/vm.start":            a.hostAPISvc().hostVMMethod(mgr, pluginID, "host/vm.start", a.handleComputerUseVMStart),
 		"host/vm.shutdown":         a.hostAPISvc().hostVMMethod(mgr, pluginID, "host/vm.shutdown", a.handleComputerUseVMShutdown),
 		"host/vm.suspend":          a.hostAPISvc().hostVMMethod(mgr, pluginID, "host/vm.suspend", a.handleComputerUseVMStateChange("host/vm.suspend", a.SuspendVM)),
 		"host/vm.resume":           a.hostAPISvc().hostVMMethod(mgr, pluginID, "host/vm.resume", a.handleComputerUseVMStateChange("host/vm.resume", a.ResumeVM)),
+		"host/vm.restart":          a.hostAPISvc().hostVMMethod(mgr, pluginID, "host/vm.restart", a.handleComputerUseVMRestart),
+		"host/vm.finishInstall":    a.hostAPISvc().hostVMMethod(mgr, pluginID, "host/vm.finishInstall", a.handleComputerUseVMFinishInstall),
 		"host/vm.clone":            a.hostAPISvc().hostVMMethod(mgr, pluginID, "host/vm.clone", a.handleComputerUseVMClone),
 		"host/vm.delete":           a.hostAPISvc().hostVMMethod(mgr, pluginID, "host/vm.delete", a.handleComputerUseVMDelete),
 		"host/vm.snapshot.list":    a.hostAPISvc().hostVMMethod(mgr, pluginID, "host/vm.snapshot.list", a.handleComputerUseVMSnapshotList),
@@ -81,17 +86,18 @@ func (a *App) handleComputerUseTypeSecret(ctx context.Context, raw json.RawMessa
 	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(req.Setting) == "" {
+	settingName := strings.TrimSpace(req.Setting)
+	if settingName == "" {
 		return nil, errors.New("secret setting name is required")
 	}
-	vm, route, err := a.resolveComputerUseVM(mgr, pluginID, req.VM)
+	vm, route, err := a.resolveComputerUseVM(ctx, mgr, pluginID, req.VM, true)
 	if err != nil {
 		return nil, err
 	}
 	if mgr == nil {
 		return nil, errors.New("plugin manager is unavailable")
 	}
-	secret, err := a.computerUseSecretSetting(mgr, pluginID, vm, req.Setting)
+	secret, err := a.computerUseSecretSetting(mgr, pluginID, vm, settingName)
 	if err != nil {
 		if errors.Is(err, plugin.ErrSecretEmpty) {
 			return nil, a.computerUseHostError("secret_missing", "err.computer_use.secret_missing", i18n.Vars{"name": vm.Name})
@@ -99,21 +105,27 @@ func (a *App) handleComputerUseTypeSecret(ctx context.Context, raw json.RawMessa
 		return nil, err
 	}
 	defer func() { secret = "" }()
-	if len(secret) == 0 || utf8.RuneCountInString(secret) > computerUseMaxTextRunes {
+	runeCount := utf8.RuneCountInString(secret)
+	if len(secret) == 0 || runeCount > computerUseMaxTextRunes {
 		return nil, errors.New("secret must contain between 1 and 4000 characters")
 	}
+	callCtx, cancelCall := a.withSessionContext(ctx, vm.Ref().Key())
+	defer cancelCall()
 	var count int
 	if route.kind == consoleRouteDriver {
-		count, err = route.console.ConsoleType(ctx, vm.Name, secret)
+		count, err = route.console.ConsoleType(callCtx, vm.Name, secret)
 	} else {
 		service, svcErr := a.computerUseService()
 		if svcErr != nil {
 			return nil, svcErr
 		}
-		count, err = service.TypeText(ctx, vm.Directory, secret, nil)
+		count, err = service.TypeText(callCtx, vm.Directory, secret, nil)
 	}
 	if err != nil {
 		return nil, err
+	}
+	if mgr.Broker() != nil {
+		mgr.Broker().Audit(pluginID, "TYPE_SECRET", fmt.Sprintf("setting=%s len=%d", settingName, runeCount))
 	}
 	return pluginproto.CharactersResult{Characters: count}, nil
 }
@@ -228,6 +240,200 @@ func (a *App) handleComputerUseVMStateChange(method string, change func(driverID
 		}
 		return pluginproto.OKResult{OK: true}, nil
 	}
+}
+
+func (a *App) handleComputerUseVMRestart(ctx context.Context, raw json.RawMessage, mgr *plugin.Manager, pluginID string) (any, error) {
+	req, err := decodeHostParams[pluginproto.VMRestartParams](mgr, pluginID, "host/vm.restart", raw)
+	if err != nil {
+		return nil, err
+	}
+	vm, err := a.resolveAuthorizedComputerUseVMInfo(mgr, pluginID, req.VM)
+	if err != nil {
+		return nil, err
+	}
+	callCtx, cancel := a.withSessionContext(ctx, vm.Ref().Key())
+	defer cancel()
+	if err := callCtx.Err(); err != nil {
+		return nil, err
+	}
+	// macOS Setup Assistant & Login Window ignore ACPI powerdown for the full
+	// 90s stop_timeout_secs; cap graceful shutdown for built-in macOS restarts
+	// triggered by automation so Stage 4 restarts in ~10s instead of stalling 90s.
+	if vm.DriverID == driver.BuiltinReimsMacOSDriverID {
+		grace := 10 * time.Second
+		if req.GracefulTimeoutSec > 0 && req.GracefulTimeoutSec <= 90 {
+			grace = time.Duration(req.GracefulTimeoutSec) * time.Second
+		}
+		if err := a.beginVMStart(); err != nil {
+			return nil, err
+		}
+		defer a.vmStarts.Done()
+		if _, err := a.restartMacOSVMWithGrace(callCtx, vm.Name, grace); err != nil {
+			return nil, err
+		}
+	} else if err := a.RestartVM(vm.DriverID, vm.Name); err != nil {
+		return nil, err
+	}
+	a.wakePoll()
+	pid := int(a.rebindAgentSessionAfterRestart(vm.Ref().Key()))
+	if pid == 0 {
+		if polled, ok := a.polledVMForDriver(vm.DriverID, vm.Name); ok && polled.PID != nil {
+			pid = *polled.PID
+		}
+	}
+	return map[string]any{"ok": true, "vm": vm.Ref().Key(), "pid": pid}, nil
+}
+
+func (a *App) handleComputerUseVMFinishInstall(ctx context.Context, raw json.RawMessage, mgr *plugin.Manager, pluginID string) (any, error) {
+	req, err := decodeHostParams[pluginproto.VMParams](mgr, pluginID, "host/vm.finishInstall", raw)
+	if err != nil {
+		return nil, err
+	}
+	vm, err := a.resolveAuthorizedComputerUseVMInfo(mgr, pluginID, req.VM)
+	if err != nil {
+		return nil, err
+	}
+	phase := a.effectiveVMPhase(vm)
+	if phase == driver.PhaseInstaller || phase == driver.PhaseRecovery {
+		if err := a.authorizeProtectedPhase(ctx, mgr, pluginID, vm, phase, false, true); err != nil {
+			return nil, err
+		}
+	}
+	callCtx, cancel := a.withSessionContext(ctx, vm.Ref().Key())
+	defer cancel()
+	commitGuideHandoff := a.prepareInstallGuideFinishHandoff(vm)
+	livePID := 0
+	if polled, ok := a.polledVMForDriver(vm.DriverID, vm.Name); ok && polled.State == "running" && polled.PID != nil && *polled.PID > 0 {
+		livePID = *polled.PID
+	}
+	a.mu.Lock()
+	svc := a.lifecycleSvc
+	a.mu.Unlock()
+	if svc == nil {
+		if err := a.FinishInstall(vm.Name); err != nil {
+			return nil, err
+		}
+		commitGuideHandoff(livePID > 0, livePID)
+		a.markAgentSessionFinishInstallDone(vm.Ref().Key())
+		if !a.hasActiveAgentSession(vm.Ref().Key()) {
+			a.markInstallGuideRecheck(vm.Name)
+		}
+		return map[string]any{"ok": true, "vm": vm.Ref().Key()}, nil
+	}
+	var out any
+	err = a.withComputerUseVM(callCtx, vm.Directory, func(opCtx context.Context) error {
+		var invokeErr error
+		out, invokeErr = svc.InvokeAction(opCtx, vm.Ref(), "finish_install", nil)
+		return invokeErr
+	})
+	if err != nil {
+		return nil, err
+	}
+	result, _ := out.(map[string]any)
+	if result == nil {
+		result = map[string]any{}
+	}
+	running, hasRunning := result["running"].(bool)
+	if !hasRunning {
+		running = livePID > 0
+	}
+	a.applyFinishInstallResult(vm.DriverID, vm.Name, result)
+	commitGuideHandoff(running, livePID)
+	a.markAgentSessionFinishInstallDone(vm.Ref().Key())
+	result["ok"] = true
+	result["vm"] = vm.Ref().Key()
+	if !a.hasActiveAgentSession(vm.Ref().Key()) {
+		a.markInstallGuideRecheck(vm.Name)
+	}
+	a.wakePoll()
+	if a.hasActiveAgentSession(vm.Ref().Key()) {
+		go a.refreshActiveAgentSessionAfterStart(vm.Ref().Key())
+	}
+	a.emitStateChanged()
+	return result, nil
+}
+
+func (a *App) handleComputerUseVMTelemetry(_ context.Context, raw json.RawMessage, mgr *plugin.Manager, pluginID string) (any, error) {
+	req, err := decodeHostParams[pluginproto.VMParams](mgr, pluginID, "host/vm.telemetry", raw)
+	if err != nil {
+		return nil, err
+	}
+	vm, err := a.resolveAuthorizedComputerUseVMInfo(mgr, pluginID, req.VM)
+	if err != nil {
+		return nil, err
+	}
+	key := vm.Ref().Key()
+	pid := 0
+	state := vm.State
+	if polled, ok := a.polledVMForDriver(vm.DriverID, vm.Name); ok {
+		state = polled.State
+		if polled.PID != nil {
+			pid = *polled.PID
+		}
+		if vm.Directory == "" {
+			vm.Directory = polled.Dir
+		}
+	}
+	phase := a.effectiveVMPhase(vm)
+
+	var milestones []telemetryMilestone
+	var qemuErrors []string
+	var diskBytes, diskDelta int64
+	cpuPct := -1.0
+	coldReboots := 0
+	var updatedAt string
+
+	a.telemetryMu.Lock()
+	if st := a.vmTelemetry[key]; st != nil {
+		milestones = make([]telemetryMilestone, 0, len(st.milestones))
+		for _, m := range st.milestones {
+			milestones = append(milestones, m)
+		}
+		sort.Slice(milestones, func(i, j int) bool { return milestones[i].Key < milestones[j].Key })
+		qemuErrors = make([]string, 0, len(st.qemuErrors))
+		for _, line := range st.qemuErrors {
+			qemuErrors = append(qemuErrors, host.RedactText(line))
+		}
+		diskBytes = st.diskBytes
+		diskDelta = st.diskDeltaBytes
+		cpuPct = st.cpuPercent
+		coldReboots = st.coldRebootCount
+		if !st.updatedAt.IsZero() {
+			updatedAt = st.updatedAt.UTC().Format(time.RFC3339)
+		}
+	}
+	a.telemetryMu.Unlock()
+
+	if vm.Directory != "" && a.hasProvisionReadyMarker(vm.Directory) {
+		hasReady := false
+		for _, m := range milestones {
+			if m.Key == "serial:provision_ready" {
+				hasReady = true
+				break
+			}
+		}
+		if !hasReady {
+			milestones = append(milestones, telemetryMilestone{Key: "serial:provision_ready", Count: 1})
+			sort.Slice(milestones, func(i, j int) bool { return milestones[i].Key < milestones[j].Key })
+		}
+	}
+
+	if diskBytes == 0 && vm.Directory != "" {
+		diskBytes = fileSizeBytes(filepath.Join(vm.Directory, "disk.qcow2"))
+	}
+	return map[string]any{
+		"vm":                key,
+		"state":             state,
+		"phase":             phase,
+		"pid":               pid,
+		"boot_milestones":   milestones,
+		"qemu_errors":       qemuErrors,
+		"disk_bytes":        diskBytes,
+		"disk_delta_bytes":  diskDelta,
+		"cpu_percent":       cpuPct,
+		"cold_reboot_count": coldReboots,
+		"updated_at":        updatedAt,
+	}, nil
 }
 
 func (a *App) handleComputerUseVMClone(ctx context.Context, raw json.RawMessage, mgr *plugin.Manager, pluginID string) (any, error) {
@@ -362,14 +568,18 @@ func (a *App) handleComputerUseVMSnapshotRestore(_ context.Context, raw json.Raw
 
 // resolveComputerUseVM returns the VM and the console route Agent calls use.
 // A VM whose driver serves its own console needs no host process; every other
-// VM must be a running QMP-reachable process.
-func (a *App) resolveComputerUseVM(mgr *plugin.Manager, pluginID, ref string) (driver.VMInfo, consoleRoute, error) {
+// VM must be a running QMP-reachable process. It enforces #105 protected-phase
+// confirmation and, for write operations, #103 session visibility and user takeover.
+func (a *App) resolveComputerUseVM(ctx context.Context, mgr *plugin.Manager, pluginID, ref string, isWrite bool) (driver.VMInfo, consoleRoute, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
 		return driver.VMInfo{}, consoleRoute{}, errors.New("VM reference is required")
 	}
 	vm, err := a.resolveAuthorizedComputerUseVMInfo(mgr, pluginID, ref)
 	if err != nil {
+		if strings.Contains(err.Error(), "not_authorized") {
+			a.abortAgentSessionForVMRef(mgr, pluginID, ref, "permission_denied", false)
+		}
 		return driver.VMInfo{}, consoleRoute{}, err
 	}
 	// A plugin that stopped calling mid-hold must not leave a key down.
@@ -388,6 +598,11 @@ func (a *App) resolveComputerUseVM(mgr *plugin.Manager, pluginID, ref string) (d
 		a.forgetHeld(pluginID, vm.Ref().Key())
 		return driver.VMInfo{}, consoleRoute{}, a.computerUseHostError("vm_not_running", "err.computer_use.vm_not_running", i18n.Vars{"name": vm.Name})
 	}
+	livePID := uint32(0)
+	if current.PID != nil && *current.PID > 0 {
+		livePID = uint32(*current.PID)
+		a.bindAgentSessionPID(vm.Ref().Key(), livePID)
+	}
 	if vm.Phase == "" {
 		if pr, ok := a.driverFor(vm).(driver.PhaseReporter); ok {
 			pctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -402,9 +617,20 @@ func (a *App) resolveComputerUseVM(mgr *plugin.Manager, pluginID, ref string) (d
 			vm.Phase = phase
 		}
 	}
-	if phase := computerUseVMPhase(vm); phase != "normal" {
-		phaseLabel := i18n.M(a.computerUseLocale(), "err.computer_use.phase."+phase, nil)
-		return driver.VMInfo{}, consoleRoute{}, a.computerUseHostError("confirmation_required", "err.computer_use.phase_confirmation", i18n.Vars{"name": vm.Name, "phase": phaseLabel})
+	phase := computerUseVMPhase(vm)
+	if phase != driver.PhaseNormal {
+		if err := a.authorizeProtectedPhase(ctx, mgr, pluginID, vm, phase, false, false); err != nil {
+			return driver.VMInfo{}, consoleRoute{}, err
+		}
+	}
+	if isWrite {
+		a.ensureAgentSessionForWrite(mgr, pluginID, vm)
+		if livePID > 0 {
+			a.bindAgentSessionPID(vm.Ref().Key(), livePID)
+		}
+		if err := a.checkUserTakeover(vm.Ref().Key(), vm.Name); err != nil {
+			return driver.VMInfo{}, consoleRoute{}, err
+		}
 	}
 	if vm.Directory == "" {
 		vm.Directory = current.Dir
@@ -433,16 +659,16 @@ func (a *App) computerUseHostError(code, key string, params i18n.Vars) error {
 
 func (a *App) computerUseLocale() i18n.Locale {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	loc := i18n.ZhCN
+	raw := i18n.ZhCN
 	if a.cfg != nil {
-		loc = a.cfg.Locale
+		raw = a.cfg.Locale
 	}
-	return loc
+	a.mu.Unlock()
+	return i18n.EffectiveLocale(raw)
 }
 
 func (a *App) computerUseVMAccessEnabled(mgr *plugin.Manager, pluginID, vmKey string) bool {
-	return computerUseVMAccessEnabled(mgr, pluginID, vmKey) || a.computerUseOwned(pluginID, vmKey)
+	return computerUseVMAccessEnabled(mgr, pluginID, vmKey) || a.computerUseOwned(pluginID, vmKey) || a.hasEphemeralVMAccess(pluginID, vmKey)
 }
 
 func (a *App) computerUseOwned(pluginID, vmKey string) bool {
@@ -814,45 +1040,101 @@ func (a *App) handleComputerUseScreenshot(ctx context.Context, raw json.RawMessa
 	if err != nil {
 		return nil, err
 	}
-	maxWidth := computerUseScreenshotWidth(req.MaxWidth)
+	outFormat := strings.ToLower(strings.TrimSpace(req.Format))
+	if outFormat == "" {
+		outFormat = "jpeg"
+	}
+	if outFormat != "jpeg" && outFormat != "png" {
+		return nil, fmt.Errorf("unsupported screenshot format %q (want jpeg or png)", req.Format)
+	}
 	if req.Region != nil && (req.Region.Width <= 0 || req.Region.Height <= 0) {
 		return nil, errors.New("region width and height must be positive")
 	}
-	_, route, err := a.resolveComputerUseVM(mgr, pluginID, req.VM)
+	if req.MaxEdge != nil && (*req.MaxEdge < 0 || *req.MaxEdge > 16384) {
+		return nil, fmt.Errorf("invalid max_edge %d", *req.MaxEdge)
+	}
+	maxWidth := computerUseScreenshotWidth(req.MaxWidth)
+
+	vm, route, err := a.resolveComputerUseVM(ctx, mgr, pluginID, req.VM, false)
 	if err != nil {
 		return nil, err
 	}
+	callCtx, cancelCall := a.withSessionContext(ctx, vm.Ref().Key())
+	defer cancelCall()
+
 	// A region is cut from the full-resolution frame, so the driver must not
 	// shrink it first.
 	captureEdge := maxWidth
+	if req.MaxEdge != nil {
+		captureEdge = *req.MaxEdge
+	}
 	if req.Region != nil {
 		captureEdge = 0
 	}
-	path, format, cleanup, err := a.consoleCapture(ctx, route, captureEdge)
+	path, frameFormat, cleanup, err := a.consoleCapture(callCtx, route, captureEdge)
 	if err != nil {
 		return nil, err
 	}
 	defer cleanup()
-	sourceSize, err := thumb.Size(path, format)
+	sourceSize, err := thumb.Size(path, frameFormat)
 	if err != nil {
 		return nil, err
 	}
+
 	var (
 		frame image.Image
 		blank bool
 	)
-	result := pluginproto.ScreenshotResult{
-		MIMEType: "image/jpeg", SourceWidth: sourceSize.X, SourceHeight: sourceSize.Y,
+	mimeType := "image/jpeg"
+	if outFormat == "png" {
+		mimeType = "image/png"
 	}
-	if req.Region == nil {
-		// A blank frame is a normal screen state during boot, login and display
-		// switches. Return it with a flag so pollers can keep waiting through it.
-		frame, blank, err = thumb.LoadPreviewFrame(path, format, maxWidth)
+	result := pluginproto.ScreenshotResult{
+		MIMEType: mimeType, SourceWidth: sourceSize.X, SourceHeight: sourceSize.Y,
+	}
+	if req.MaxEdge != nil {
+		var cropRect *image.Rectangle
+		if req.Region != nil {
+			mapped := computerUseRegionToSource(computerUseRegion{
+				X: req.Region.X, Y: req.Region.Y, Width: req.Region.Width, Height: req.Region.Height,
+			}, req.Width, req.Height, sourceSize)
+			r := image.Rect(mapped.X, mapped.Y, mapped.X+mapped.Width, mapped.Y+mapped.Height)
+			cropRect = &r
+		}
+		var actualCrop image.Rectangle
+		frame, actualCrop, blank, err = thumb.LoadRegionFrame(path, frameFormat, cropRect, *req.MaxEdge)
 		if err != nil {
 			return nil, err
 		}
+		if cropRect != nil {
+			result.Region = &pluginproto.Region{
+				X: actualCrop.Min.X, Y: actualCrop.Min.Y,
+				Width: actualCrop.Dx(), Height: actualCrop.Dy(),
+			}
+		}
+	} else if req.Region == nil {
+		// A blank frame is a normal screen state during boot, login and display
+		// switches. Return it with a flag so pollers can keep waiting through it.
+		frame, blank, err = thumb.LoadPreviewFrame(path, frameFormat, maxWidth)
+		if err != nil {
+			return nil, err
+		}
+	} else if req.MaxWidth == 0 && outFormat == "png" {
+		mapped := computerUseRegionToSource(computerUseRegion{
+			X: req.Region.X, Y: req.Region.Y, Width: req.Region.Width, Height: req.Region.Height,
+		}, req.Width, req.Height, sourceSize)
+		r := image.Rect(mapped.X, mapped.Y, mapped.X+mapped.Width, mapped.Y+mapped.Height)
+		var actualCrop image.Rectangle
+		frame, actualCrop, blank, err = thumb.LoadRegionFrame(path, frameFormat, &r, 0)
+		if err != nil {
+			return nil, err
+		}
+		result.Region = &pluginproto.Region{
+			X: actualCrop.Min.X, Y: actualCrop.Min.Y,
+			Width: actualCrop.Dx(), Height: actualCrop.Dy(),
+		}
 	} else {
-		full, err := thumb.Load(path, format)
+		full, err := thumb.Load(path, frameFormat)
 		if err != nil {
 			return nil, err
 		}
@@ -868,7 +1150,12 @@ func (a *App) handleComputerUseScreenshot(ctx context.Context, raw json.RawMessa
 		blank = thumb.Blank(full)
 		result.Region = &pluginproto.Region{X: applied.X, Y: applied.Y, Width: applied.Width, Height: applied.Height}
 	}
-	encoded, err := thumb.JPEG(frame, 84)
+	var encoded []byte
+	if outFormat == "png" {
+		encoded, err = thumb.PNG(frame)
+	} else {
+		encoded, err = thumb.JPEG(frame, 84)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -891,10 +1178,12 @@ func (a *App) handleComputerUsePointer(ctx context.Context, raw json.RawMessage,
 	if err != nil {
 		return nil, err
 	}
-	vm, route, err := a.resolveComputerUseVM(mgr, pluginID, req.VM)
+	vm, route, err := a.resolveComputerUseVM(ctx, mgr, pluginID, req.VM, true)
 	if err != nil {
 		return nil, err
 	}
+	callCtx, cancelCall := a.withSessionContext(ctx, vm.Ref().Key())
+	defer cancelCall()
 	// A button left down stays down in the guest until a release arrives, so
 	// the host records it on both console kinds and can lift it if the plugin
 	// goes away.
@@ -910,7 +1199,7 @@ func (a *App) handleComputerUsePointer(ctx context.Context, raw json.RawMessage,
 			a.noteHeldButton(pluginID, vm.Ref().Key(), button, true)
 		}
 	}
-	if err := a.consolePointer(ctx, route, driver.ConsolePointerRequest{
+	if err := a.consolePointer(callCtx, route, driver.ConsolePointerRequest{
 		Action: req.Action, X: req.X, Y: req.Y, Width: req.Width, Height: req.Height,
 		Button: req.Button, Down: req.Down, Delta: req.Delta, Horizontal: req.Horizontal,
 	}); err != nil {
@@ -930,12 +1219,14 @@ func (a *App) handleComputerUseKey(ctx context.Context, raw json.RawMessage, mgr
 	if strings.TrimSpace(req.Key) == "" {
 		return nil, errors.New("key is required")
 	}
-	vm, route, err := a.resolveComputerUseVM(mgr, pluginID, req.VM)
+	vm, route, err := a.resolveComputerUseVM(ctx, mgr, pluginID, req.VM, true)
 	if err != nil {
 		return nil, err
 	}
+	callCtx, cancelCall := a.withSessionContext(ctx, vm.Ref().Key())
+	defer cancelCall()
 	if req.Down == nil {
-		if err := a.consoleKey(ctx, route, req.Key, req.Modifiers); err != nil {
+		if err := a.consoleKey(callCtx, route, req.Key, req.Modifiers); err != nil {
 			return nil, err
 		}
 		return pluginproto.OKResult{OK: true}, nil
@@ -959,7 +1250,7 @@ func (a *App) handleComputerUseKey(ctx context.Context, raw json.RawMessage, mgr
 		}
 	}
 	for _, code := range codes {
-		if err := a.consoleKeyState(ctx, route, code, *req.Down); err != nil {
+		if err := a.consoleKeyState(callCtx, route, code, *req.Down); err != nil {
 			return nil, err
 		}
 	}
@@ -978,7 +1269,7 @@ func (a *App) handleComputerUseRelease(ctx context.Context, raw json.RawMessage,
 	if err != nil {
 		return nil, err
 	}
-	vm, route, err := a.resolveComputerUseVM(mgr, pluginID, req.VM)
+	vm, route, err := a.resolveComputerUseVM(ctx, mgr, pluginID, req.VM, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1008,7 +1299,7 @@ func (a *App) handleComputerUseType(ctx context.Context, raw json.RawMessage, mg
 	if utf8.RuneCountInString(req.Text) > computerUseMaxTextRunes {
 		return nil, fmt.Errorf("text exceeds %d characters", computerUseMaxTextRunes)
 	}
-	vm, route, err := a.resolveComputerUseVM(mgr, pluginID, req.VM)
+	vm, route, err := a.resolveComputerUseVM(ctx, mgr, pluginID, req.VM, true)
 	if err != nil {
 		return nil, err
 	}
@@ -1017,6 +1308,11 @@ func (a *App) handleComputerUseType(ctx context.Context, raw json.RawMessage, mg
 		if _, err := a.computerUseService(); err != nil {
 			return nil, err
 		}
+	}
+	callCtx, cancelCall := a.withSessionContext(ctx, vm.Ref().Key())
+	defer cancelCall()
+	if err := callCtx.Err(); err != nil {
+		return nil, err
 	}
 	n, err := a.injectTextIntoVMForDriver(vm.DriverID, vm.Name, vm.Directory, req.Text, false, true)
 	if err != nil {

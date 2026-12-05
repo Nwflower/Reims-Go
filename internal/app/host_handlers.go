@@ -8,6 +8,8 @@ func (h *HostAPIService) Handlers(mgr *plugin.Manager, pluginID string) map[stri
 	out := map[string]plugin.RPCRequestHandler{}
 	for _, set := range []map[string]plugin.RPCRequestHandler{
 		h.app.computerUseHostHandlers(mgr, pluginID),
+		h.app.confirmHostHandlers(mgr, pluginID),
+		h.app.sessionHostHandlers(mgr, pluginID),
 		h.app.secretHostHandlers(mgr, pluginID),
 		h.app.downloadHostHandlers(mgr, pluginID),
 		h.elevateHostHandlers(mgr, pluginID),

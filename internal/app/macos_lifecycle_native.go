@@ -101,6 +101,7 @@ func (a *App) watchWin10ColdReboot(name, qmpAddr string) {
 		}
 
 		a.emitVMLog(name, "Win10 WHPX cold-reboot: guest requested reboot (guest-reset), restarting in a fresh Hyper-V partition...")
+		a.recordTelemetryColdReboot(vmKey(name))
 		oldPID := a.cachedVMPID(name)
 		c, err := a.client()
 		if err != nil {
@@ -161,6 +162,7 @@ func (a *App) watchWin10ColdReboot(name, qmpAddr string) {
 			return
 		}
 		if err := a.StartVM(driver.BuiltinReimsMacOSDriverID, name); err != nil {
+			a.clearTelemetryColdRebootPreserve(vmKey(name))
 			a.emitVMLog(name, "Win10 WHPX cold-reboot start failed: "+err.Error())
 		}
 	}()
@@ -169,21 +171,48 @@ func (a *App) watchWin10ColdReboot(name, qmpAddr string) {
 // restartMacOSVM restarts a built-in macOS VM, waiting for the old QEMU
 // process and its committed memory to go away before starting again.
 func (a *App) restartMacOSVM(ctx context.Context, name string) (stopped bool, err error) {
+	return a.restartMacOSVMWithGrace(ctx, name, 0)
+}
+
+// restartMacOSVMWithGrace restarts a built-in macOS VM. When gracefulTimeout > 0
+// and soft ACPI shutdown does not exit within gracefulTimeout (for example at
+// macOS Setup Assistant or Login Window, which ignore ACPI power buttons), it
+// falls back cleanly to a forced stop instead of stalling for stop_timeout_secs.
+func (a *App) restartMacOSVMWithGrace(ctx context.Context, name string, gracefulTimeout time.Duration) (stopped bool, err error) {
 	vm, err := a.resolveVMInfo(driver.BuiltinReimsMacOSDriverID, name)
 	if err != nil {
 		return false, err
 	}
 	err = a.withComputerUseVM(ctx, vm.Directory, func(operationCtx context.Context) error {
-		stopped, err = a.restartMacOSVMLocked(operationCtx, name)
+		stopped, err = a.restartMacOSVMLocked(operationCtx, name, gracefulTimeout)
 		return err
 	})
 	return stopped, err
 }
 
-func (a *App) restartMacOSVMLocked(ctx context.Context, name string) (stopped bool, err error) {
+func (a *App) restartMacOSVMLocked(ctx context.Context, name string, gracefulTimeout time.Duration) (stopped bool, err error) {
 	oldPID := a.cachedVMPID(name)
-	if err := a.stopVM(ctx, driver.BuiltinReimsMacOSDriverID, name, false); err != nil {
-		return false, err
+	if gracefulTimeout > 0 {
+		graceCtx, graceCancel := context.WithTimeout(ctx, gracefulTimeout)
+		stopErr := a.stopVM(graceCtx, driver.BuiltinReimsMacOSDriverID, name, false)
+		graceTimedOut := errors.Is(graceCtx.Err(), context.DeadlineExceeded) || errors.Is(stopErr, context.DeadlineExceeded)
+		graceCancel()
+		if stopErr != nil {
+			if ctx.Err() != nil {
+				return false, ctx.Err()
+			}
+			if !graceTimedOut {
+				return false, fmt.Errorf("graceful stop before restart: %w", stopErr)
+			}
+			a.emitVMLog(name, fmt.Sprintf("Graceful ACPI shutdown did not exit within %s; forcing restart...", gracefulTimeout))
+			if err := a.stopVM(ctx, driver.BuiltinReimsMacOSDriverID, name, true); err != nil {
+				return false, err
+			}
+		}
+	} else {
+		if err := a.stopVM(ctx, driver.BuiltinReimsMacOSDriverID, name, false); err != nil {
+			return false, err
+		}
 	}
 	a.waitForVMProcessExit(ctx, oldPID, vmExitWaitTimeout)
 	if c, err := a.client(); err == nil {

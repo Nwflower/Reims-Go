@@ -45,8 +45,9 @@ jobs:
           PREVIOUS_SHA: ${{ github.event.before }}
         shell: pwsh
         run: |
-          $subject = git log -1 --format=%s HEAD
-          if ($LASTEXITCODE -ne 0) { throw 'Could not read the main commit subject' }
+          $messageLines = @(git log -1 --format=%B HEAD)
+          if ($LASTEXITCODE -ne 0) { throw 'Could not read the main commit message' }
+          $subject = $messageLines[0]
           $publish = $subject -like '*#*' -and $subject -notlike '*docs*'
           if ($publish -and $env:PREVIOUS_SHA -notmatch '^0+$') {
             git fetch --depth=1 origin $env:PREVIOUS_SHA

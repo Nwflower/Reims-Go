@@ -64,6 +64,8 @@ type TakeoverMonitor struct {
 	anchorMu sync.Mutex
 	anchor   moveAnchor
 
+	swallowedMouseBtns atomic.Uint32
+
 	mu       sync.Mutex
 	hookMu   sync.Mutex
 	started  bool
@@ -150,6 +152,7 @@ func (m *TakeoverMonitor) SetTargetRules(pidToTarget map[uint32]TakeoverTarget) 
 		return
 	}
 	if len(cp) == 0 {
+		m.swallowedMouseBtns.Store(0)
 		stop := m.stopHook
 		m.stopHook = nil
 		m.started = false
@@ -209,6 +212,7 @@ func (m *TakeoverMonitor) Close() {
 		return
 	}
 	m.closed = true
+	m.swallowedMouseBtns.Store(0)
 	stop := m.stopHook
 	m.stopHook = nil
 	m.started = false
@@ -239,21 +243,88 @@ func shouldSwallowLockedKey(wParam uintptr, vkCode, flags uint32) bool {
 	return true
 }
 
-// shouldSwallowLockedMouse returns true if a low-level mouse button or wheel
-// event over an input-locked VM client area must be blocked. WM_MOUSEMOVE is
-// intentionally allowed here so the host cursor never freezes; client-area hover
-// isolation is enforced by the transparent shield window in sessionoverlay.
-func shouldSwallowLockedMouse(wParam uintptr) bool {
+const (
+	swallowedBtnLeft uint32 = 1 << iota
+	swallowedBtnRight
+	swallowedBtnMiddle
+	swallowedBtnX1
+	swallowedBtnX2
+)
+
+func lockedMouseButtonBit(wParam uintptr, mouseData uint32) (bit uint32, isDown, isUp bool) {
 	switch wParam {
-	case takeoverWMLButtonDown, takeoverWMLButtonUp,
-		takeoverWMRButtonDown, takeoverWMRButtonUp,
-		takeoverWMMButtonDown, takeoverWMMButtonUp,
-		takeoverWMXButtonDown, takeoverWMXButtonUp,
-		takeoverWMMouseWheel, takeoverWMMouseHWheel:
-		return true
+	case takeoverWMLButtonDown:
+		return swallowedBtnLeft, true, false
+	case takeoverWMLButtonUp:
+		return swallowedBtnLeft, false, true
+	case takeoverWMRButtonDown:
+		return swallowedBtnRight, true, false
+	case takeoverWMRButtonUp:
+		return swallowedBtnRight, false, true
+	case takeoverWMMButtonDown:
+		return swallowedBtnMiddle, true, false
+	case takeoverWMMButtonUp:
+		return swallowedBtnMiddle, false, true
+	case takeoverWMXButtonDown:
+		if (mouseData >> 16) == 2 {
+			return swallowedBtnX2, true, false
+		}
+		return swallowedBtnX1, true, false
+	case takeoverWMXButtonUp:
+		if (mouseData >> 16) == 2 {
+			return swallowedBtnX2, false, true
+		}
+		return swallowedBtnX1, false, true
 	default:
+		return 0, false, false
+	}
+}
+
+func (m *TakeoverMonitor) setSwallowedMouseBtn(bit uint32) {
+	for {
+		old := m.swallowedMouseBtns.Load()
+		if old&bit != 0 {
+			return
+		}
+		if m.swallowedMouseBtns.CompareAndSwap(old, old|bit) {
+			return
+		}
+	}
+}
+
+func (m *TakeoverMonitor) clearSwallowedMouseBtn(bit uint32) bool {
+	for {
+		old := m.swallowedMouseBtns.Load()
+		if old&bit == 0 {
+			return false
+		}
+		if m.swallowedMouseBtns.CompareAndSwap(old, old&^bit) {
+			return true
+		}
+	}
+}
+
+// handleLockedMouseEvent decides whether a low-level mouse event must be
+// swallowed for an input-locked VM client area. Button-up events are swallowed
+// ONLY when the matching button-down was swallowed by this monitor, so dragging
+// from another Windows app into the locked VM and releasing never leaves the
+// host app stuck in a pressed/dragging state.
+func (m *TakeoverMonitor) handleLockedMouseEvent(wParam uintptr, mouseData uint32, insideLockedVM bool) bool {
+	bit, isDown, isUp := lockedMouseButtonBit(wParam, mouseData)
+	if !insideLockedVM {
+		if isUp && bit != 0 {
+			m.clearSwallowedMouseBtn(bit)
+		}
 		return false
 	}
+	if isDown && bit != 0 {
+		m.setSwallowedMouseBtn(bit)
+		return true
+	}
+	if isUp && bit != 0 {
+		return m.clearSwallowedMouseBtn(bit)
+	}
+	return wParam == takeoverWMMouseWheel || wParam == takeoverWMMouseHWheel
 }
 
 func (m *TakeoverMonitor) emit(vmKey, reason string) {

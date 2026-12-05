@@ -34,5 +34,10 @@ func IsRapidOCRInstalled(dataDir string) bool {
 			return false
 		}
 	}
+	if dllImportsLibrary(filepath.Join(dir, "RapidOcrOnnx.dll"), "onnxruntime.dll") {
+		if st, err := os.Stat(filepath.Join(dir, "onnxruntime.dll")); err != nil || st.IsDir() || st.Size() == 0 {
+			return false
+		}
+	}
 	return true
 }

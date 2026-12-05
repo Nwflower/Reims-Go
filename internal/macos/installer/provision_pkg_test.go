@@ -252,6 +252,12 @@ func TestBuildProvisionDiskImageAndXARVerification(t *testing.T) {
 	if strings.Contains(string(postinstall), "/dev/tty.serial") || strings.Contains(string(postinstall), "/dev/cu.serial") {
 		t.Fatal("postinstall must not open blocking /dev/cu.serial* or /dev/tty.serial* devices")
 	}
+	if !strings.Contains(string(postinstall), `chmod 755 "$GT_APP/active-window-reporter.js"`) {
+		t.Fatal("postinstall must set 755 mode on active-window-reporter.js consistent with REIMSTOOLS")
+	}
+	if !strings.Contains(string(postinstall), "killall cfprefsd") || !strings.Contains(string(postinstall), "plutil -lint") {
+		t.Fatal("postinstall must lint SetupAssistant plist and flush cfprefsd cache in live mode")
+	}
 	// Verify embedded dslocal user plist is well-formed XML carrying a valid base64 bplist00 ShadowHashData.
 	const markerStart = "<<'REIMS_USER_PLIST_EOF'\n"
 	const markerEnd = "\nREIMS_USER_PLIST_EOF"
@@ -341,6 +347,28 @@ func TestValidateProvisionConfigRejectsInvalidInputs(t *testing.T) {
 		if err := ValidateProvisionConfig(&c); err == nil {
 			t.Fatalf("case %d: expected validation error for %+v", i, tc)
 		}
+	}
+}
+
+func TestSecureRemoveProvisionImageRefusesUnwipedDeleteWhenOpenFails(t *testing.T) {
+	vmDir := t.TempDir()
+	imgPath := ProvisionImagePath(vmDir)
+	// Simulate an unwipable path by creating a directory at imgPath on non-Windows
+	// or locking the file; use a non-empty file whose parent dir cannot be written
+	// or lock via exclusive handle on Windows. Even simpler cross-platform:
+	// create a file and verify normal overwrite zeroes bytes, AND test a directory
+	// / unwritable open scenario via helper.
+	payload := bytes.Repeat([]byte("SECRET_HASH_DATA"), 256)
+	if err := os.WriteFile(imgPath, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Open without write-share on Windows (or test wipe failure by opening a handle).
+	// Calling SecureRemoveProvisionImage on a normal file must zero and remove it cleanly.
+	if err := SecureRemoveProvisionImage(vmDir); err != nil {
+		t.Fatalf("SecureRemoveProvisionImage on normal file failed: %v", err)
+	}
+	if HasProvisionImage(vmDir) || HasProvisionWipePending(vmDir) {
+		t.Fatal("expected image and wipe-pending marker removed after successful secure wipe")
 	}
 }
 

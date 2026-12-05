@@ -209,21 +209,40 @@ func SecureRemoveProvisionImage(vmDir string) error {
 		return err
 	}
 	if !st.IsDir() && st.Size() > 0 {
-		if f, err := os.OpenFile(p, os.O_WRONLY, 0); err == nil {
-			zeros := make([]byte, 64*1024)
-			rem := st.Size()
-			for rem > 0 {
-				n := int64(len(zeros))
-				if rem < n {
-					n = rem
-				}
-				if _, werr := f.Write(zeros[:n]); werr != nil {
-					break
-				}
-				rem -= n
+		_ = os.Chmod(p, 0o600)
+		f, err := os.OpenFile(p, os.O_WRONLY, 0)
+		if err != nil {
+			writeProvisionMarker(vmDir, provisionWipePendingFilename)
+			return fmt.Errorf("open provisioning image for secure wipe: %w", err)
+		}
+		zeros := make([]byte, 64*1024)
+		rem := st.Size()
+		var wipeErr error
+		for rem > 0 {
+			n := int64(len(zeros))
+			if rem < n {
+				n = rem
 			}
-			_ = f.Sync()
-			_ = f.Close()
+			written, werr := f.Write(zeros[:n])
+			if werr != nil {
+				wipeErr = fmt.Errorf("overwrite provisioning image: %w", werr)
+				break
+			}
+			rem -= int64(written)
+		}
+		if wipeErr == nil {
+			if serr := f.Sync(); serr != nil {
+				wipeErr = fmt.Errorf("sync wiped provisioning image: %w", serr)
+			}
+		}
+		if cerr := f.Close(); cerr != nil && wipeErr == nil {
+			wipeErr = fmt.Errorf("close wiped provisioning image: %w", cerr)
+		}
+		if wipeErr != nil {
+			// Refuse to unlink an unwiped credential image; mark wipe-pending
+			// so the next cold start retries full overwrite before deletion.
+			writeProvisionMarker(vmDir, provisionWipePendingFilename)
+			return wipeErr
 		}
 	}
 	if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
@@ -761,7 +780,7 @@ if [ -f "$GT_SRC/${GT_PREFIX}config" ] && [ -f "$GT_SRC/${GT_PREFIX}guest-tools.
     fi
     if [ -f "$GT_SRC/${GT_PREFIX}active-window-reporter.js" ]; then
         cp "$GT_SRC/${GT_PREFIX}active-window-reporter.js" "$GT_APP/active-window-reporter.js"
-        chmod 644 "$GT_APP/active-window-reporter.js"
+        chmod 755 "$GT_APP/active-window-reporter.js"
     fi
     chmod 600 "$GT_APP/config"
     chmod 755 "$GT_APP/guest-tools.sh"
@@ -810,7 +829,17 @@ touch "$D/private/var/db/.reims-provision-done" 2>/dev/null || true
 logger "$SERIAL_MARKER" 2>/dev/null || true
 
 chown -R "$USER_UID:$USER_GID" "$H" 2>/dev/null || true
+chmod 600 "$SA" "$GP" 2>/dev/null || true
 chmod 644 "$D/Library/Preferences/"*.plist 2>/dev/null || true
+if [ -x /usr/bin/plutil ]; then
+    /usr/bin/plutil -lint "$SA" >/dev/null 2>&1 || log "warning: SetupAssistant plist lint check failed"
+fi
+if [ -z "$D" ]; then
+    # Running live as root (bootinstalld): flush cfprefsd cache after chown so
+    # root-cached preferences do not shadow the new user's SetupAssistant plist.
+    /usr/bin/killall -u "$ACCOUNT" cfprefsd 2>/dev/null || true
+    /usr/bin/killall cfprefsd 2>/dev/null || true
+fi
 sync
 sync
 log "offline provisioning complete"

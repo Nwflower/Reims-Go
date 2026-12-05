@@ -60,13 +60,14 @@ type telemetryMilestone struct {
 }
 
 type vmTelemetryState struct {
-	milestones      map[string]telemetryMilestone
-	qemuErrors      []string
-	diskBytes       int64
-	diskDeltaBytes  int64
-	cpuPercent      float64
-	coldRebootCount int
-	updatedAt       time.Time
+	milestones       map[string]telemetryMilestone
+	qemuErrors       []string
+	diskBytes        int64
+	diskDeltaBytes   int64
+	cpuPercent       float64
+	coldRebootCount  int
+	preserveNextBoot bool
+	updatedAt        time.Time
 }
 
 func (a *App) ensureTelemetryLocked(key string) *vmTelemetryState {
@@ -135,7 +136,19 @@ func (a *App) recordTelemetryColdReboot(key string) {
 	a.telemetryMu.Lock()
 	st := a.ensureTelemetryLocked(key)
 	st.coldRebootCount++
+	st.preserveNextBoot = true
 	st.updatedAt = time.Now()
+	a.telemetryMu.Unlock()
+}
+
+func (a *App) clearTelemetryColdRebootPreserve(key string) {
+	if key == "" {
+		return
+	}
+	a.telemetryMu.Lock()
+	if st := a.vmTelemetry[key]; st != nil {
+		st.preserveNextBoot = false
+	}
 	a.telemetryMu.Unlock()
 }
 
@@ -157,19 +170,53 @@ func (a *App) resetTelemetryForBoot(key, vmDir string) {
 	}
 	a.telemetryMu.Lock()
 	st := a.ensureTelemetryLocked(key)
-	prevReady, hadReady := st.milestones["serial:provision_ready"]
-	st.milestones = map[string]telemetryMilestone{}
-	if a.hasProvisionReadyMarker(vmDir) {
-		if !hadReady {
-			prevReady = telemetryMilestone{
+	preserve := st.preserveNextBoot
+	st.preserveNextBoot = false
+	if !preserve {
+		prevReady, hadReady := st.milestones["serial:provision_ready"]
+		st.milestones = map[string]telemetryMilestone{}
+		if a.hasProvisionReadyMarker(vmDir) {
+			if !hadReady {
+				prevReady = telemetryMilestone{
+					Key:   "serial:provision_ready",
+					Count: 1,
+					At:    time.Now().UTC().Format(time.RFC3339),
+				}
+			}
+			st.milestones["serial:provision_ready"] = prevReady
+		}
+		st.qemuErrors = nil
+	} else if a.hasProvisionReadyMarker(vmDir) {
+		if _, hadReady := st.milestones["serial:provision_ready"]; !hadReady {
+			st.milestones["serial:provision_ready"] = telemetryMilestone{
 				Key:   "serial:provision_ready",
 				Count: 1,
 				At:    time.Now().UTC().Format(time.RFC3339),
 			}
 		}
-		st.milestones["serial:provision_ready"] = prevReady
 	}
-	st.qemuErrors = nil
+	st.diskDeltaBytes = 0
+	st.cpuPercent = -1
+	st.updatedAt = time.Now()
+	a.telemetryMu.Unlock()
+}
+
+func (a *App) preserveTelemetryForResume(key, vmDir string) {
+	if key == "" {
+		return
+	}
+	a.telemetryMu.Lock()
+	st := a.ensureTelemetryLocked(key)
+	st.preserveNextBoot = false
+	if a.hasProvisionReadyMarker(vmDir) {
+		if _, hadReady := st.milestones["serial:provision_ready"]; !hadReady {
+			st.milestones["serial:provision_ready"] = telemetryMilestone{
+				Key:   "serial:provision_ready",
+				Count: 1,
+				At:    time.Now().UTC().Format(time.RFC3339),
+			}
+		}
+	}
 	st.diskDeltaBytes = 0
 	st.cpuPercent = -1
 	st.updatedAt = time.Now()
@@ -217,6 +264,14 @@ func stopAllVMMonitors() {
 }
 
 func (a *App) startVMMonitor(name string, detail driver.VMInfo, startAt time.Time) {
+	a.startVMMonitorWithReset(name, detail, startAt, true)
+}
+
+func (a *App) resumeVMMonitor(name string, detail driver.VMInfo, startAt time.Time) {
+	a.startVMMonitorWithReset(name, detail, startAt, false)
+}
+
+func (a *App) startVMMonitorWithReset(name string, detail driver.VMInfo, startAt time.Time, resetTelemetry bool) {
 	if detail.Directory == "" {
 		stopVMMonitor(name)
 		return
@@ -271,7 +326,11 @@ func (a *App) startVMMonitor(name string, detail driver.VMInfo, startAt time.Tim
 		qemuPath := filepath.Join(detail.Directory, "logs", "qemu.log")
 		diskPath := filepath.Join(detail.Directory, "disk.qcow2")
 		tKey := detail.Ref().Key()
-		a.resetTelemetryForBoot(tKey, detail.Directory)
+		if resetTelemetry {
+			a.resetTelemetryForBoot(tKey, detail.Directory)
+		} else {
+			a.preserveTelemetryForResume(tKey, detail.Directory)
+		}
 
 		// Only read logs belonging to this boot (ignore files last touched before StartVM).
 		serial := logTail{offset: initialLogOffset(serialPath, startAt)}

@@ -63,7 +63,7 @@ func ToolsProvisionFiles(cfg VMConfig) []ProvisionFile {
 	if len(guestWindowReporter) > 0 {
 		files = append(files, ProvisionFile{
 			Name: "active-window-reporter.js",
-			Mode: 0o100644,
+			Mode: 0o100755,
 			Data: bytes.ReplaceAll(guestWindowReporter, []byte("\r\n"), []byte("\n")),
 		})
 	}

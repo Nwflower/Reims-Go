@@ -226,7 +226,7 @@ func TestHostDownloadCancelIsPerPlugin(t *testing.T) {
 }
 
 func TestDownloadRedirectsNeverDowngradeOrReachInternalHosts(t *testing.T) {
-	client := safeDownloadClient("https://downloads.example.com/file", 0)
+	client := safeDownloadClient("https://downloads.example.com/file", 0, true)
 	req := func(raw string) *http.Request {
 		u, _ := url.Parse(raw)
 		return &http.Request{URL: u}
@@ -257,9 +257,20 @@ func TestDownloadRedirectsNeverDowngradeOrReachInternalHosts(t *testing.T) {
 		t.Error("an eleventh redirect was allowed")
 	}
 	// A loopback origin the plugin declared may redirect within loopback.
-	local := safeDownloadClient("http://127.0.0.1:1/f", 0)
+	local := safeDownloadClient("http://127.0.0.1:1/f", 0, true)
 	if err := local.CheckRedirect(req("http://127.0.0.1:1/g"), []*http.Request{req("http://127.0.0.1:1/f")}); err != nil {
 		t.Errorf("a loopback redirect from a loopback origin was refused: %v", err)
+	}
+	// An undeclared custom mirror confirmed on loopback must NOT redirect to internal/private hosts.
+	customLocal := safeDownloadClient("http://127.0.0.1:1/f", 0, false)
+	for name, target := range map[string]string{
+		"private LAN": "http://192.168.1.1/secret",
+		"link local":  "http://169.254.169.254/latest/meta-data",
+		"loopback":    "http://127.0.0.1:9999/other",
+	} {
+		if err := customLocal.CheckRedirect(req(target), []*http.Request{req("http://127.0.0.1:1/f")}); err == nil {
+			t.Errorf("custom mirror loopback redirect to %s (%s) must be rejected", name, target)
+		}
 	}
 }
 

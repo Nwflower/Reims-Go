@@ -162,6 +162,7 @@ func (a *App) watchWin10ColdReboot(name, qmpAddr string) {
 			return
 		}
 		if err := a.StartVM(driver.BuiltinReimsMacOSDriverID, name); err != nil {
+			a.clearTelemetryColdRebootPreserve(vmKey(name))
 			a.emitVMLog(name, "Win10 WHPX cold-reboot start failed: "+err.Error())
 		}
 	}()

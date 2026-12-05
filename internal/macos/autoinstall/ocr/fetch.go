@@ -298,6 +298,11 @@ func ImportOfflineBundle(zipPath, dataDir, expectedSHA256 string) (string, error
 			return "", fmt.Errorf("offline bundle missing required file %s", req)
 		}
 	}
+	if dllImportsLibrary(filepath.Join(stageDir, "RapidOcrOnnx.dll"), "onnxruntime.dll") {
+		if st, err := os.Stat(filepath.Join(stageDir, "onnxruntime.dll")); err != nil || st.Size() == 0 {
+			return "", errors.New("offline bundle missing required dependency onnxruntime.dll for RapidOcrOnnx.dll")
+		}
+	}
 
 	if err := os.MkdirAll(ocrDir, 0o755); err != nil {
 		return "", err

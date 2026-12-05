@@ -60,9 +60,6 @@ func (a *App) ListAutoInstallers(guestFamily string) []AutoInstallerProviderView
 	out := make([]AutoInstallerProviderView, 0, len(items))
 	for _, item := range items {
 		secretKey := strings.TrimSpace(item.SecretSetting)
-		if secretKey == "" {
-			secretKey = "account_password"
-		}
 		out = append(out, AutoInstallerProviderView{
 			PluginID:                 item.PluginID,
 			ID:                       item.ID,
@@ -100,6 +97,28 @@ func (a *App) resolveAutoInstallerProvider(pluginID, guestFamily string) (*plugi
 		}
 	}
 	return nil, AutoInstallerProviderView{}, fmt.Errorf("auto-installer plugin %q is not enabled", pid)
+}
+
+func validatePluginSecretSetting(mgr *plugin.Manager, pluginID, settingKey string) error {
+	settingKey = strings.TrimSpace(settingKey)
+	if settingKey == "" {
+		return fmt.Errorf("auto-installer plugin %q does not declare a secret_setting for password storage", pluginID)
+	}
+	if mgr == nil || mgr.Registry() == nil {
+		return errors.New("plugin manager is unavailable")
+	}
+	info, ok := mgr.Registry().Info(pluginID)
+	if !ok {
+		return fmt.Errorf("auto-installer plugin %q is not registered", pluginID)
+	}
+	if info.Settings == nil {
+		return fmt.Errorf("auto-installer plugin %q does not declare secret setting %q in its manifest", pluginID, settingKey)
+	}
+	prop, exists := info.Settings.Properties[settingKey]
+	if !exists || !prop.Secret {
+		return fmt.Errorf("auto-installer plugin %q setting %q is not declared as secret", pluginID, settingKey)
+	}
+	return nil
 }
 
 func isPrintableASCIIPassword(s string) bool {
@@ -195,9 +214,9 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 	vmKeyStr := vm.Ref().Key()
 	secretSetting := ""
 	if mode == "full" {
-		secretSetting = provider.SecretSetting
-		if secretSetting == "" {
-			secretSetting = "account_password"
+		secretSetting = strings.TrimSpace(provider.SecretSetting)
+		if err := validatePluginSecretSetting(mgr, provider.PluginID, secretSetting); err != nil {
+			return nil, err
 		}
 		// Encrypt password straight into host DPAPI storage (never passed in RPC payload).
 		if err := mgr.SetSettings(provider.PluginID, vmKeyStr, map[string]any{
@@ -372,6 +391,25 @@ func (a *App) watchAutoInstallSession(sessCtx context.Context, mgr *plugin.Manag
 	}
 }
 
+// listAutoInstallStatuses returns all live and persisted auto-install runs for
+// the selected provider (used by CLI control-pipe status queries without a VM).
+func (a *App) listAutoInstallStatuses(pluginID string) (map[string]any, error) {
+	mgr, provider, err := a.resolveAutoInstallerProvider(pluginID, "macos")
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var resp map[string]any
+	if err := mgr.CallSidecar(ctx, provider.PluginID, "autoinstall/status", map[string]any{"vm": ""}, &resp); err != nil {
+		return nil, err
+	}
+	if resp == nil {
+		resp = map[string]any{"runs": []any{}}
+	}
+	return resp, nil
+}
+
 // GetAutoInstallStatus queries the auto-installer plugin for one VM's progress.
 func (a *App) GetAutoInstallStatus(pluginID, driverID, vmName string) (map[string]any, error) {
 	mgr, provider, err := a.resolveAutoInstallerProvider(pluginID, "macos")
@@ -454,9 +492,9 @@ func (a *App) ResumeAutoInstall(pluginID, driverID, vmName string) (map[string]a
 	if !hadSession {
 		saveUnlock, _ := resp["save_unlock_credential"].(bool)
 		stage, _ := resp["stage"].(string)
-		secretKey := provider.SecretSetting
-		if secretKey == "" {
-			secretKey = "account_password"
+		secretKey := strings.TrimSpace(provider.SecretSetting)
+		if validatePluginSecretSetting(mgr, provider.PluginID, secretKey) != nil {
+			secretKey = ""
 		}
 		if !a.hasActiveAgentSessionOwnedBy(vmKeyStr, provider.PluginID) {
 			a.beginAgentSession(mgr, provider.PluginID, resumeVM, provider.Title, stage, "lock", true)
@@ -478,11 +516,10 @@ func (a *App) StopAutoInstall(pluginID, driverID, vmName string) error {
 		return nil
 	}
 	vmKeyStr := vmKeyForDriver(driverID, vmName)
-	secretSetting := provider.SecretSetting
-	if secretSetting == "" {
-		secretSetting = "account_password"
+	secretSetting := strings.TrimSpace(provider.SecretSetting)
+	if validatePluginSecretSetting(mgr, provider.PluginID, secretSetting) == nil {
+		_ = mgr.SetSettings(provider.PluginID, vmKeyStr, map[string]any{secretSetting: ""})
 	}
-	_ = mgr.SetSettings(provider.PluginID, vmKeyStr, map[string]any{secretSetting: ""})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = mgr.CallSidecar(ctx, provider.PluginID, "autoinstall/stop", map[string]any{"vm": vmKeyStr}, nil)

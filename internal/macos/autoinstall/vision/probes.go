@@ -138,32 +138,97 @@ func ProbeCheckboxState(img image.Image, labelRect image.Rectangle) (checked boo
 	return ratio >= 0.14, ratio, clickPt
 }
 
+func pixelLuma(img image.Image, x, y int) (luma int, blue bool) {
+	r, g, b, _ := img.At(x, y).RGBA()
+	r8, g8, b8 := uint8(r>>8), uint8(g>>8), uint8(b>>8)
+	return (299*int(r8) + 587*int(g8) + 114*int(b8)) / 1000, isAccentBlue(r8, g8, b8)
+}
+
 // DetectInputFieldNearLabel locates a clickable center inside the input field
-// adjacent to (to the right of, or fallback directly below) a form field label.
-func DetectInputFieldNearLabel(img image.Image, labelRect image.Rectangle) (image.Point, image.Rectangle) {
+// immediately to the right of a form field label. It returns ok=false when no
+// visual input-field evidence (interior/background luminance contrast, box
+// border edges, or accent-blue focus ring) exists, preventing blind clicks or
+// password injection onto uniform window backgrounds.
+func DetectInputFieldNearLabel(img image.Image, labelRect image.Rectangle) (image.Point, image.Rectangle, bool) {
+	if img == nil || labelRect.Empty() {
+		return image.Point{}, image.Rectangle{}, false
+	}
 	bounds := img.Bounds()
 	cy := (labelRect.Min.Y + labelRect.Max.Y) / 2
-	// macOS account creation forms lay out labels on the left and fields ~24–220px to the right.
+	// macOS account creation forms lay out labels on the left and fields ~16-260px to the right.
 	rightProbe := image.Rect(labelRect.Max.X+16, cy-14, min(bounds.Max.X, labelRect.Max.X+260), cy+14).Intersect(bounds)
-	if !rightProbe.Empty() {
-		bright := 0
-		total := 0
-		for y := rightProbe.Min.Y; y < rightProbe.Max.Y; y += 2 {
-			for x := rightProbe.Min.X; x < rightProbe.Max.X; x += 2 {
-				r, g, b, _ := img.At(x, y).RGBA()
-				total++
-				if (r>>8) >= 220 && (g>>8) >= 220 && (b>>8) >= 220 {
-					bright++
+	if rightProbe.Empty() || rightProbe.Dx() < 40 || rightProbe.Dy() < 12 {
+		return image.Point{}, image.Rectangle{}, false
+	}
+
+	// 1. Sample interior band around label midline and detect accent focus ring.
+	innerMinY := max(rightProbe.Min.Y, cy-4)
+	innerMaxY := min(rightProbe.Max.Y, cy+5)
+	var innerSum, innerTotal, blueCount int
+	for y := innerMinY; y < innerMaxY; y += 2 {
+		for x := rightProbe.Min.X; x < rightProbe.Max.X; x += 2 {
+			l, isBlue := pixelLuma(img, x, y)
+			innerSum += l
+			innerTotal++
+			if isBlue {
+				blueCount++
+			}
+		}
+	}
+	if innerTotal == 0 {
+		return image.Point{}, image.Rectangle{}, false
+	}
+	innerMean := innerSum / innerTotal
+
+	// 2. Sample surrounding strips immediately above and below rightProbe as background reference.
+	var bgSum, bgTotal int
+	for _, band := range [][2]int{{cy - 22, cy - 16}, {cy + 16, cy + 22}} {
+		y0 := max(bounds.Min.Y, band[0])
+		y1 := min(bounds.Max.Y, band[1])
+		for y := y0; y < y1; y += 2 {
+			for x := rightProbe.Min.X; x < rightProbe.Max.X; x += 4 {
+				l, isBlue := pixelLuma(img, x, y)
+				bgSum += l
+				bgTotal++
+				if isBlue {
+					blueCount++
 				}
 			}
 		}
-		if total > 0 && float64(bright)/float64(total) >= 0.35 {
-			return image.Pt((rightProbe.Min.X+rightProbe.Max.X)/2, cy), rightProbe
+	}
+
+	// 3. Measure vertical border transitions across columns (captures input-box
+	//    top/bottom borders in both light and dark modes).
+	scanMinY := max(bounds.Min.Y, cy-16)
+	scanMaxY := min(bounds.Max.Y, cy+17)
+	var edgeCols, totalCols int
+	for x := rightProbe.Min.X; x < rightProbe.Max.X; x += 4 {
+		minL, maxL := 255, 0
+		for y := scanMinY; y < scanMaxY; y++ {
+			l, isBlue := pixelLuma(img, x, y)
+			if l < minL {
+				minL = l
+			}
+			if l > maxL {
+				maxL = l
+			}
+			if isBlue {
+				blueCount++
+			}
+		}
+		totalCols++
+		if maxL-minL >= 12 {
+			edgeCols++
 		}
 	}
-	// Fallback: field right of label at standard offset.
-	fallback := image.Rect(min(bounds.Max.X-10, labelRect.Max.X+40), max(0, cy-12), min(bounds.Max.X, labelRect.Max.X+220), min(bounds.Max.Y, cy+12))
-	return image.Pt((fallback.Min.X+fallback.Max.X)/2, (fallback.Min.Y+fallback.Max.Y)/2), fallback
+
+	hasContrast := bgTotal > 0 && absInt(innerMean-(bgSum/bgTotal)) >= 10
+	hasBorder := totalCols > 0 && float64(edgeCols)/float64(totalCols) >= 0.35
+	hasFocusRing := blueCount >= 8
+	if !hasContrast && !hasBorder && !hasFocusRing {
+		return image.Point{}, image.Rectangle{}, false
+	}
+	return image.Pt((rightProbe.Min.X+rightProbe.Max.X)/2, cy), rightProbe, true
 }
 
 // DetectCircularButton looks for the centered circular next-arrow button on the

@@ -413,11 +413,41 @@ func (s *Service) handleStatus(_ context.Context, raw json.RawMessage) (any, err
 		return runner.RunStatusView{VM: vm, Status: runner.StatusIdle}, nil
 	}
 	s.mu.Lock()
-	out := make([]runner.RunStatusView, 0, len(s.runners))
-	for _, r := range s.runners {
-		out = append(out, r.Status())
+	live := make(map[string]runner.RunStatusView, len(s.runners))
+	for vm, r := range s.runners {
+		if r != nil {
+			live[vm] = r.Status()
+		}
 	}
 	s.mu.Unlock()
+	out := make([]runner.RunStatusView, 0, len(live))
+	for _, st := range live {
+		out = append(out, st)
+	}
+	for _, cp := range runner.ListCheckpoints(s.dataDir()) {
+		if _, exists := live[cp.VM]; exists {
+			continue
+		}
+		st := cp.Status
+		msg := cp.Message
+		if st == runner.StatusRunning {
+			st = runner.StatusStopped
+			msg = "上次自动安装已中断，可点击开始自动安装继续"
+		}
+		out = append(out, runner.RunStatusView{
+			VM:                   cp.VM,
+			Stage:                cp.Stage,
+			Status:               st,
+			Message:              msg,
+			PauseReason:          cp.PauseReason,
+			UnknownPageSummary:   cp.UnknownPageSummary,
+			MatchedRules:         cp.MatchedRules,
+			FinishInstallDone:    cp.FinishInstallDone,
+			SaveUnlockCredential: cp.Config.SaveUnlockCredential,
+			StartedAt:            cp.StartedAt.Format("2006-01-02T15:04:05Z07:00"),
+			UpdatedAt:            cp.UpdatedAt.Format("2006-01-02T15:04:05Z07:00"),
+		})
+	}
 	return map[string]any{"runs": out}, nil
 }
 

@@ -72,20 +72,55 @@ func TestShouldSwallowLockedKey(t *testing.T) {
 	}
 }
 
-func TestShouldSwallowLockedMouse(t *testing.T) {
+func TestHandleLockedMouseEventPairsDownAndUp(t *testing.T) {
 	const wmMouseMove = 0x0200
-	if shouldSwallowLockedMouse(wmMouseMove) {
+	m := NewTakeoverMonitor(nil)
+
+	if m.handleLockedMouseEvent(wmMouseMove, 0, true) {
 		t.Fatal("WM_MOUSEMOVE must not be swallowed in WH_MOUSE_LL so host cursor stays free")
 	}
-	for _, msg := range []uintptr{
-		takeoverWMLButtonDown, takeoverWMLButtonUp,
-		takeoverWMRButtonDown, takeoverWMRButtonUp,
-		takeoverWMMButtonDown, takeoverWMMButtonUp,
-		takeoverWMXButtonDown, takeoverWMXButtonUp,
-		takeoverWMMouseWheel, takeoverWMMouseHWheel,
+	// Wheel events over locked VM are swallowed.
+	for _, msg := range []uintptr{takeoverWMMouseWheel, takeoverWMMouseHWheel} {
+		if !m.handleLockedMouseEvent(msg, 0, true) {
+			t.Errorf("wheel message %#x should be swallowed while VM input is locked", msg)
+		}
+	}
+	// Dragging from another Windows app into a locked VM client area and
+	// releasing must NOT swallow ButtonUp (prevents sticky drag/pressed state).
+	for _, tc := range []struct {
+		name      string
+		down, up  uintptr
+		mouseData uint32
+	}{
+		{"left", takeoverWMLButtonDown, takeoverWMLButtonUp, 0},
+		{"right", takeoverWMRButtonDown, takeoverWMRButtonUp, 0},
+		{"middle", takeoverWMMButtonDown, takeoverWMMButtonUp, 0},
+		{"x1", takeoverWMXButtonDown, takeoverWMXButtonUp, 1 << 16},
+		{"x2", takeoverWMXButtonDown, takeoverWMXButtonUp, 2 << 16},
 	} {
-		if !shouldSwallowLockedMouse(msg) {
-			t.Errorf("mouse message %#x should be swallowed while VM input is locked", msg)
+		if m.handleLockedMouseEvent(tc.up, tc.mouseData, true) {
+			t.Errorf("%s: unpaired ButtonUp over locked VM must pass through to host app", tc.name)
+		}
+		// Clicking inside locked VM swallows both Down and matching Up.
+		if !m.handleLockedMouseEvent(tc.down, tc.mouseData, true) {
+			t.Errorf("%s: ButtonDown inside locked VM must be swallowed", tc.name)
+		}
+		if !m.handleLockedMouseEvent(tc.up, tc.mouseData, true) {
+			t.Errorf("%s: paired ButtonUp inside locked VM must be swallowed", tc.name)
+		}
+		// A second Up without a swallowed Down must pass through.
+		if m.handleLockedMouseEvent(tc.up, tc.mouseData, true) {
+			t.Errorf("%s: second ButtonUp without swallowed Down must pass through", tc.name)
+		}
+		// Down inside locked VM followed by Up outside clears state and passes through.
+		if !m.handleLockedMouseEvent(tc.down, tc.mouseData, true) {
+			t.Errorf("%s: ButtonDown inside locked VM must be swallowed", tc.name)
+		}
+		if m.handleLockedMouseEvent(tc.up, tc.mouseData, false) {
+			t.Errorf("%s: ButtonUp outside locked VM must pass through", tc.name)
+		}
+		if m.handleLockedMouseEvent(tc.up, tc.mouseData, true) {
+			t.Errorf("%s: stale ButtonUp bit must have been cleared after outside release", tc.name)
 		}
 	}
 }

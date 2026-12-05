@@ -236,3 +236,80 @@ func TestDisagreeAndNegatedButtonsNeverFalseMatchAgree(t *testing.T) {
 		t.Fatalf("expected setup.create_account over setup.hello, got ok=%v id=%q", ok, rule.ID)
 	}
 }
+
+func TestFindHitPrefersStandaloneButtonOverBodyProse(t *testing.T) {
+	// 1. Apple Account skip confirmation modal: prose sentence contains "skip"
+	//    above the standalone "Skip" button. FindHit MUST click the button at Y=420.
+	modalLines := []ocr.Line{
+		{
+			Text: "Are you sure you want to skip setting up an Apple Account?",
+			Rect: image.Rect(300, 260, 960, 290),
+			Words: []ocr.Word{
+				{Text: "Are", Rect: image.Rect(300, 260, 340, 290)},
+				{Text: "you", Rect: image.Rect(345, 260, 385, 290)},
+				{Text: "sure", Rect: image.Rect(390, 260, 440, 290)},
+				{Text: "you", Rect: image.Rect(445, 260, 485, 290)},
+				{Text: "want", Rect: image.Rect(490, 260, 540, 290)},
+				{Text: "to", Rect: image.Rect(545, 260, 570, 290)},
+				{Text: "skip", Rect: image.Rect(575, 260, 625, 290)},
+				{Text: "setting", Rect: image.Rect(630, 260, 700, 290)},
+				{Text: "up", Rect: image.Rect(705, 260, 735, 290)},
+			},
+		},
+		{
+			Text:  "Skip",
+			Rect:  image.Rect(740, 410, 820, 445),
+			Words: []ocr.Word{{Text: "Skip", Rect: image.Rect(740, 410, 820, 445)}},
+		},
+	}
+	_, pt, ok := FindHit(modalLines, []string{"Skip", "跳过", "略過"}, true)
+	if !ok || pt.Y < 410 || pt.Y > 445 {
+		t.Fatalf("expected click on Skip button at Y=[410,445], got ok=%v pt=%v", ok, pt)
+	}
+
+	// 2. Two-button row ("Cancel   Skip") at Y=410 still beats long prose at Y=260.
+	modalTwoBtn := []ocr.Line{
+		modalLines[0],
+		{
+			Text: "Cancel Skip",
+			Rect: image.Rect(600, 410, 820, 445),
+			Words: []ocr.Word{
+				{Text: "Cancel", Rect: image.Rect(600, 410, 690, 445)},
+				{Text: "Skip", Rect: image.Rect(740, 410, 820, 445)},
+			},
+		},
+	}
+	_, pt2, ok := FindHit(modalTwoBtn, []string{"Skip", "跳过"}, true)
+	if !ok || pt2.Y < 410 || pt2.X < 740 {
+		t.Fatalf("expected click on Skip button [740..820, 410..445], got ok=%v pt=%v", ok, pt2)
+	}
+
+	// 3. Multi-word modal button "Don't Use" beats body sentence containing "don't want to use".
+	locModal := []ocr.Line{
+		{
+			Text: "Are you sure you don't use Location Services?",
+			Rect: image.Rect(300, 260, 920, 290),
+			Words: []ocr.Word{
+				{Text: "Are", Rect: image.Rect(300, 260, 340, 290)},
+				{Text: "you", Rect: image.Rect(345, 260, 385, 290)},
+				{Text: "sure", Rect: image.Rect(390, 260, 440, 290)},
+				{Text: "you", Rect: image.Rect(445, 260, 485, 290)},
+				{Text: "don't", Rect: image.Rect(490, 260, 550, 290)},
+				{Text: "use", Rect: image.Rect(555, 260, 595, 290)},
+				{Text: "Location", Rect: image.Rect(600, 260, 690, 290)},
+			},
+		},
+		{
+			Text: "Don't Use",
+			Rect: image.Rect(710, 415, 830, 448),
+			Words: []ocr.Word{
+				{Text: "Don't", Rect: image.Rect(710, 415, 770, 448)},
+				{Text: "Use", Rect: image.Rect(775, 415, 830, 448)},
+			},
+		},
+	}
+	_, pt3, ok := FindHit(locModal, []string{"Don't Use", "不使用"}, true)
+	if !ok || pt3.Y < 415 {
+		t.Fatalf("expected click on Don't Use button at Y=[415,448], got ok=%v pt=%v", ok, pt3)
+	}
+}

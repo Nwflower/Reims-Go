@@ -132,7 +132,7 @@ func (a *App) handleSessionBegin(ctx context.Context, raw json.RawMessage, mgr *
 	vm, err := a.resolveAuthorizedComputerUseVMInfo(mgr, pluginID, req.VM)
 	if err != nil {
 		if strings.Contains(err.Error(), "not_authorized") {
-			a.abortAgentSessionsForPluginPermissionDenial(mgr, pluginID, req.VM, "permission_denied", true)
+			a.abortAgentSessionForVMRef(mgr, pluginID, req.VM, "permission_denied", true)
 		}
 		return nil, err
 	}
@@ -365,6 +365,33 @@ func (a *App) handlePluginPermissionDeniedForVM(mgr *plugin.Manager, pluginID, v
 	a.restoreManualInstallGuideFallback(sess.driverID, sess.vmName)
 }
 
+func (a *App) resolveAbortTargetForVMRef(vmRefHint string) (vmKey, vmName string) {
+	vmRefHint = strings.TrimSpace(vmRefHint)
+	if vmRefHint == "" {
+		return "", ""
+	}
+	if vm, err := a.resolveComputerUseVMInfo(vmRefHint); err == nil {
+		return vm.Ref().Key(), vm.Name
+	}
+	if ref, ok := driver.ParseVMRef(vmRefHint); ok {
+		return ref.Key(), ref.Name
+	}
+	return vmKeyForDriver("", vmRefHint), vmRefHint
+}
+
+// abortAgentSessionForVMRef handles a per-VM authorization denial (such as
+// allow_ai_access disabled for one VM) without disturbing the plugin's active
+// sessions on other authorized VMs.
+func (a *App) abortAgentSessionForVMRef(mgr *plugin.Manager, pluginID, vmRefHint, reason string, includeUnownedHint bool) {
+	vmKey, vmName := a.resolveAbortTargetForVMRef(vmRefHint)
+	if vmKey == "" {
+		return
+	}
+	if includeUnownedHint || a.hasActiveAgentSessionOwnedBy(vmKey, pluginID) {
+		a.handlePluginPermissionDeniedForVM(mgr, pluginID, vmKey, vmName, reason)
+	}
+}
+
 func (a *App) abortAgentSessionsForPluginPermissionDenial(mgr *plugin.Manager, pluginID, vmRefHint, reason string, includeUnownedHint bool) {
 	type target struct {
 		vmKey  string
@@ -384,19 +411,7 @@ func (a *App) abortAgentSessionsForPluginPermissionDenial(mgr *plugin.Manager, p
 		a.sessionMu.Unlock()
 	}
 
-	if vmRefHint = strings.TrimSpace(vmRefHint); vmRefHint != "" {
-		vmKey := vmRefHint
-		vmName := ""
-		if vm, err := a.resolveComputerUseVMInfo(vmRefHint); err == nil {
-			vmKey = vm.Ref().Key()
-			vmName = vm.Name
-		} else if ref, ok := driver.ParseVMRef(vmRefHint); ok {
-			vmKey = ref.Key()
-			vmName = ref.Name
-		} else {
-			vmKey = vmKeyForDriver("", vmRefHint)
-			vmName = vmRefHint
-		}
+	if vmKey, vmName := a.resolveAbortTargetForVMRef(vmRefHint); vmKey != "" {
 		if !seen[vmKey] && (includeUnownedHint || a.hasActiveAgentSessionOwnedBy(vmKey, pluginID)) {
 			seen[vmKey] = true
 			targets = append(targets, target{vmKey: vmKey, vmName: vmName})
@@ -533,11 +548,62 @@ func (a *App) hasActiveAgentSessions() bool {
 	return len(a.agentSessions) > 0
 }
 
+const sessionDiscoverGraceWindow = 30 * time.Second
+
 func (a *App) hasUnboundAgentSession() bool {
+	type unboundRef struct {
+		vmKey     string
+		driverID  string
+		vmName    string
+		startedAt time.Time
+	}
 	a.sessionMu.Lock()
-	defer a.sessionMu.Unlock()
-	for _, s := range a.agentSessions {
-		if s.lastOverlayPID == 0 {
+	var unbound []unboundRef
+	for key, s := range a.agentSessions {
+		if s != nil && s.lastOverlayPID == 0 {
+			unbound = append(unbound, unboundRef{
+				vmKey:     key,
+				driverID:  s.driverID,
+				vmName:    s.vmName,
+				startedAt: s.startedAt,
+			})
+		}
+	}
+	a.sessionMu.Unlock()
+	if len(unbound) == 0 {
+		return false
+	}
+
+	now := time.Now()
+	a.mu.Lock()
+	var activeTransitions map[string]string
+	if len(a.transitions) > 0 {
+		activeTransitions = make(map[string]string, len(a.transitions))
+		for k, v := range a.transitions {
+			activeTransitions[k] = v
+		}
+	}
+	var cachedStates map[string]string
+	if len(a.lastVMs) > 0 {
+		cachedStates = make(map[string]string, len(a.lastVMs))
+		for _, vm := range a.lastVMs {
+			cachedStates[vmKeyForDriver(vm.DriverID, vm.Name)] = vm.State
+		}
+	}
+	a.mu.Unlock()
+
+	for _, u := range unbound {
+		if tr := activeTransitions[u.vmKey]; tr == "starting" || tr == "resuming" {
+			return true
+		}
+		state, known := cachedStates[u.vmKey]
+		if !known {
+			if now.Sub(u.startedAt) < sessionDiscoverGraceWindow {
+				return true
+			}
+			continue
+		}
+		if state == "running" {
 			return true
 		}
 	}

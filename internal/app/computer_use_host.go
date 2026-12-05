@@ -578,7 +578,7 @@ func (a *App) resolveComputerUseVM(ctx context.Context, mgr *plugin.Manager, plu
 	vm, err := a.resolveAuthorizedComputerUseVMInfo(mgr, pluginID, ref)
 	if err != nil {
 		if strings.Contains(err.Error(), "not_authorized") {
-			a.abortAgentSessionsForPluginPermissionDenial(mgr, pluginID, ref, "permission_denied", false)
+			a.abortAgentSessionForVMRef(mgr, pluginID, ref, "permission_denied", false)
 		}
 		return driver.VMInfo{}, consoleRoute{}, err
 	}

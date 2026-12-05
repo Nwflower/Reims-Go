@@ -90,10 +90,11 @@ func takeoverMouseLowLevelProc(nCode int32, wParam uintptr, ms *msLLHookStruct) 
 				mon := b.mon
 				if target, ok := mon.matchVMClientAtPoint(ms.pt); ok {
 					if target.LockInput {
-						if shouldSwallowLockedMouse(wParam) {
+						if mon.handleLockedMouseEvent(wParam, ms.mouseData, true) {
 							return 1
 						}
 					} else {
+						mon.handleLockedMouseEvent(wParam, ms.mouseData, false)
 						switch wParam {
 						case wmLButtonDown, wmRButtonDown, wmMButtonDown, wmXButtonDown:
 							mon.emit(target.VMKey, "mouse_click")
@@ -105,8 +106,11 @@ func takeoverMouseLowLevelProc(nCode int32, wParam uintptr, ms *msLLHookStruct) 
 							}
 						}
 					}
-				} else if wParam == wmMouseMove {
-					mon.evalMouseMove("", 0, 0, time.Now())
+				} else {
+					mon.handleLockedMouseEvent(wParam, ms.mouseData, false)
+					if wParam == wmMouseMove {
+						mon.evalMouseMove("", 0, 0, time.Now())
+					}
 				}
 			}
 		}

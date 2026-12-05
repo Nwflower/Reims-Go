@@ -407,6 +407,10 @@ func (a *App) prepareVMProvisionForDir(vmName, vmDir string, req ProvisionReques
 			} else {
 				a.emitVMLog(vmName, "Warning: could not stage Guest Tools in REIMSPROV: "+cfgErr.Error())
 			}
+		} else if gerr != nil {
+			a.emitVMLog(vmName, "Warning: skipped Guest Tools in REIMSPROV because Guest Tools bridge is unavailable: "+gerr.Error())
+		} else {
+			a.emitVMLog(vmName, "Warning: skipped Guest Tools in REIMSPROV because Guest Tools bridge port is unavailable.")
 		}
 	}
 

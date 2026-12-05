@@ -184,3 +184,39 @@ func fillRect(img *image.RGBA, r image.Rectangle, c color.RGBA) {
 		}
 	}
 }
+
+func TestDetectInputFieldNearLabelRejectsUniformBackgroundAndAcceptsFields(t *testing.T) {
+	labelRect := image.Rect(300, 300, 420, 326)
+
+	// 1. Uniform light-mode window background must return ok=false (prevents blind clicks/TypeSecret).
+	blankLight := image.NewRGBA(image.Rect(0, 0, 1000, 600))
+	fillRect(blankLight, blankLight.Bounds(), color.RGBA{236, 236, 236, 255})
+	if _, _, ok := DetectInputFieldNearLabel(blankLight, labelRect); ok {
+		t.Fatal("uniform light background must NOT be detected as an input field")
+	}
+
+	// 2. Uniform dark-mode window background must return ok=false.
+	blankDark := image.NewRGBA(image.Rect(0, 0, 1000, 600))
+	fillRect(blankDark, blankDark.Bounds(), color.RGBA{32, 32, 34, 255})
+	if _, _, ok := DetectInputFieldNearLabel(blankDark, labelRect); ok {
+		t.Fatal("uniform dark background must NOT be detected as an input field")
+	}
+
+	// 3. Light-mode bordered white input box to the right of label -> ok=true.
+	lightForm := image.NewRGBA(image.Rect(0, 0, 1000, 600))
+	fillRect(lightForm, lightForm.Bounds(), color.RGBA{236, 236, 236, 255})
+	fillRect(lightForm, image.Rect(440, 299, 680, 327), color.RGBA{185, 185, 185, 255})
+	fillRect(lightForm, image.Rect(441, 300, 679, 326), color.RGBA{255, 255, 255, 255})
+	if pt, rect, ok := DetectInputFieldNearLabel(lightForm, labelRect); !ok || !pt.In(rect) {
+		t.Fatalf("expected light-mode input field ok=true, got ok=%v pt=%v rect=%v", ok, pt, rect)
+	}
+
+	// 4. Dark-mode bordered input box to the right of label -> ok=true.
+	darkForm := image.NewRGBA(image.Rect(0, 0, 1000, 600))
+	fillRect(darkForm, darkForm.Bounds(), color.RGBA{30, 30, 32, 255})
+	fillRect(darkForm, image.Rect(440, 299, 680, 327), color.RGBA{92, 92, 96, 255})
+	fillRect(darkForm, image.Rect(441, 300, 679, 326), color.RGBA{56, 56, 60, 255})
+	if pt, rect, ok := DetectInputFieldNearLabel(darkForm, labelRect); !ok || !pt.In(rect) {
+		t.Fatalf("expected dark-mode input field ok=true, got ok=%v pt=%v rect=%v", ok, pt, rect)
+	}
+}

@@ -236,7 +236,7 @@ func TestDownloadCustomMirrorRequiresConfirmationAndSHA256(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	e := newDownloadTestEnv(t, "reims.autoinstall", "net:https://allowed.example.com")
+	e := newDownloadTestEnv(t, "https://allowed.example.com")
 	e.app.confirmEmit = func(p ConfirmPrompt) {
 		if p.Kind != "custom_mirror" {
 			t.Errorf("expected custom_mirror prompt, got %+v", p)
@@ -244,8 +244,28 @@ func TestDownloadCustomMirrorRequiresConfirmationAndSHA256(t *testing.T) {
 		go func() { _ = e.app.ResolveConfirmRequest(p.ID, true, 0, false) }()
 	}
 
+	// Unregistered plugin must NEVER bypass AuthorizeNetOrigin via allow_custom_mirror.
+	if _, err := e.start(t, "unknown.plugin", map[string]any{
+		"url":                 srv.URL + "/bundle.zip",
+		"sha256":              sumHex,
+		"dest":                "ocr/bundle.zip",
+		"allow_custom_mirror": true,
+	}); err == nil || !strings.Contains(err.Error(), "unknown plugin") {
+		t.Fatalf("unknown plugin custom mirror err = %v, want unknown plugin error", err)
+	}
+
+	// Custom mirror URL with userinfo must be rejected even with pinned sha256.
+	if _, err := e.start(t, e.plugin, map[string]any{
+		"url":                 "https://user:pass@mirror.example.com/bundle.zip",
+		"sha256":              sumHex,
+		"dest":                "ocr/bundle.zip",
+		"allow_custom_mirror": true,
+	}); err == nil || !strings.Contains(err.Error(), "user info") {
+		t.Fatalf("custom mirror with userinfo err = %v, want user info error", err)
+	}
+
 	// Custom mirror without sha256 must be rejected.
-	if _, err := e.start(t, "reims.autoinstall", map[string]any{
+	if _, err := e.start(t, e.plugin, map[string]any{
 		"url":                 srv.URL + "/bundle.zip",
 		"dest":                "ocr/bundle.zip",
 		"allow_custom_mirror": true,
@@ -254,7 +274,7 @@ func TestDownloadCustomMirrorRequiresConfirmationAndSHA256(t *testing.T) {
 	}
 
 	// Custom mirror with pinned sha256 + user confirmation succeeds.
-	id, err := e.start(t, "reims.autoinstall", map[string]any{
+	id, err := e.start(t, e.plugin, map[string]any{
 		"url":                 srv.URL + "/bundle.zip",
 		"sha256":              sumHex,
 		"dest":                "ocr/bundle.zip",

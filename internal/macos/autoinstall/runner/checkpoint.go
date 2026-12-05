@@ -1,14 +1,19 @@
 package runner
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/Nwflower/reims-go/internal/host"
 )
 
 var checkpointMu sync.Mutex
@@ -32,12 +37,44 @@ type Checkpoint struct {
 	UpdatedAt               time.Time `json:"updated_at"`
 }
 
+func cloneCheckpoint(cp Checkpoint) Checkpoint {
+	cp.MatchedRules = append([]string(nil), cp.MatchedRules...)
+	return cp
+}
+
+// checkpointPath derives a collision-free, traversal-proof filename inside
+// <dataDir>/runs/ using a sanitized ASCII prefix plus the first 64 bits of the
+// VM key's SHA-256 digest. This prevents path traversal ("..", separators),
+// Windows reserved device names ("CON", "NUL"), case-folding collisions, and
+// separator-replacement collisions ("a/b" vs "a_b").
 func checkpointPath(dataDir, vmKey string) string {
-	safe := strings.NewReplacer(":", "_", "/", "_", "\\", "_", " ", "_").Replace(strings.TrimSpace(vmKey))
-	if safe == "" {
-		safe = "default"
+	trimmed := strings.TrimSpace(vmKey)
+	sum := sha256.Sum256([]byte(trimmed))
+	digest := hex.EncodeToString(sum[:8])
+
+	var slug strings.Builder
+	for _, r := range trimmed {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			slug.WriteRune(r)
+		case r >= 'A' && r <= 'Z':
+			slug.WriteRune(r - 'A' + 'a')
+		case r == '-' || r == '_':
+			slug.WriteRune(r)
+		default:
+			if slug.Len() > 0 {
+				slug.WriteByte('_')
+			}
+		}
+		if slug.Len() >= 32 {
+			break
+		}
 	}
-	return filepath.Join(dataDir, "runs", safe+".json")
+	prefix := strings.Trim(slug.String(), "_-")
+	if prefix == "" {
+		prefix = "vm"
+	}
+	return filepath.Join(dataDir, "runs", prefix+"-"+digest+".json")
 }
 
 func saveCheckpoint(dataDir string, cp Checkpoint) error {
@@ -95,18 +132,49 @@ func LoadCheckpoint(dataDir, vmKey string) (Checkpoint, bool) {
 }
 
 func loadCheckpointLocked(dataDir, vmKey string) (Checkpoint, bool) {
-	if strings.TrimSpace(dataDir) == "" || strings.TrimSpace(vmKey) == "" {
+	trimmed := strings.TrimSpace(vmKey)
+	if strings.TrimSpace(dataDir) == "" || trimmed == "" {
 		return Checkpoint{}, false
 	}
-	raw, err := os.ReadFile(checkpointPath(dataDir, vmKey))
+	raw, err := os.ReadFile(checkpointPath(dataDir, trimmed))
 	if err != nil {
 		return Checkpoint{}, false
 	}
 	var cp Checkpoint
-	if err := json.Unmarshal(raw, &cp); err != nil || cp.VM == "" {
+	if err := json.Unmarshal(raw, &cp); err != nil || strings.TrimSpace(cp.VM) != trimmed {
 		return Checkpoint{}, false
 	}
 	return cp, true
+}
+
+// ListCheckpoints returns all valid persisted run checkpoints in <dataDir>/runs/.
+func ListCheckpoints(dataDir string) []Checkpoint {
+	checkpointMu.Lock()
+	defer checkpointMu.Unlock()
+	if strings.TrimSpace(dataDir) == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(filepath.Join(dataDir, "runs"))
+	if err != nil {
+		return nil
+	}
+	out := make([]Checkpoint, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(strings.ToLower(entry.Name()), ".json") {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(dataDir, "runs", entry.Name()))
+		if err != nil {
+			continue
+		}
+		var cp Checkpoint
+		if err := json.Unmarshal(raw, &cp); err != nil || strings.TrimSpace(cp.VM) == "" {
+			continue
+		}
+		out = append(out, cp)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].VM < out[j].VM })
+	return out
 }
 
 // MarkCheckpointStopped transitions a persisted running/paused checkpoint on
@@ -139,10 +207,30 @@ func MarkCheckpointOutcome(dataDir, vmKey, status, pauseReason, message string) 
 	return saveCheckpointLocked(dataDir, cp)
 }
 
-// RedactDiagnosticText removes user names and sensitive tokens before exposing
-// an unknown-page text summary for copying or bug reports.
+var (
+	reDiagEmail   = regexp.MustCompile(`(?i)\b[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}\b`)
+	reDiagUUID    = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
+	reDiagMAC     = regexp.MustCompile(`(?i)\b[0-9a-f]{2}(?:[:-][0-9a-f]{2}){5}\b`)
+	reDiagIPv4    = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
+	reDiagWinHome = regexp.MustCompile(`(?i)[a-z]:\\users\\[^\s"'<>|]+`)
+	reDiagMacHome = regexp.MustCompile(`/Users/[^\s"'<>|:;]+`)
+	reDiagHexTok  = regexp.MustCompile(`(?i)\b[0-9a-f]{32,}\b`)
+)
+
+// RedactDiagnosticText removes user names, hardware identifiers, emails, IPs,
+// home paths, UUIDs, MACs, and long tokens before persisting or exposing an
+// unknown-page text summary for copying or bug reports.
 func RedactDiagnosticText(raw string, cfg RunConfig) string {
-	out := strings.TrimSpace(raw)
+	out := host.RedactText(strings.TrimSpace(raw))
+	// Scrub structured PII/identifiers BEFORE substituting FullName/AccountName
+	// so "<user>" angle brackets cannot break email or home-path patterns.
+	out = reDiagEmail.ReplaceAllString(out, "<email>")
+	out = reDiagWinHome.ReplaceAllString(out, "<path>")
+	out = reDiagMacHome.ReplaceAllString(out, "<path>")
+	out = reDiagUUID.ReplaceAllString(out, "<uuid>")
+	out = reDiagMAC.ReplaceAllString(out, "<mac>")
+	out = reDiagIPv4.ReplaceAllString(out, "<ip>")
+	out = reDiagHexTok.ReplaceAllString(out, "<token>")
 	for _, secret := range []string{cfg.FullName, cfg.AccountName} {
 		s := strings.TrimSpace(secret)
 		if len(s) >= 2 {

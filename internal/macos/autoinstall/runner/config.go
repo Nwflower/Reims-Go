@@ -73,6 +73,9 @@ func ValidateConfig(cfg *RunConfig) error {
 	if cfg.VM == "" {
 		return errors.New("vm reference is required")
 	}
+	if len(cfg.VM) > 256 || !isValidVMRefString(cfg.VM) {
+		return errors.New("vm reference contains invalid characters")
+	}
 	cfg.Mode = strings.ToLower(strings.TrimSpace(cfg.Mode))
 	cfg.FullName = strings.TrimSpace(cfg.FullName)
 	cfg.AccountName = strings.ToLower(strings.TrimSpace(cfg.AccountName))
@@ -117,6 +120,18 @@ func ValidateConfig(cfg *RunConfig) error {
 func isPrintableASCII(s string) bool {
 	for _, r := range s {
 		if r < 0x20 || r > 0x7E {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidVMRefString(s string) bool {
+	if s == "." || s == ".." {
+		return false
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7F {
 			return false
 		}
 	}

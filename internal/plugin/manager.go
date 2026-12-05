@@ -209,8 +209,11 @@ func (m *Manager) CallSidecar(ctx context.Context, pluginID, method string, para
 }
 
 // CallHostAPI invokes a host-owned reverse RPC handler on behalf of an active
-// in-process plugin, enforcing the same broker authorization, audit logging,
-// and JSON wire contract as external L3 Sidecars.
+// in-process plugin. Built-in methods ("host/notify", "host/audit") go through
+// the broker directly, and all other methods dispatch to the same HostHandlers
+// map registered as Sidecar ExtraHandlers (where the host embedder wraps every
+// handler with catalog permission authorization, strict param decoding, and
+// audit logging).
 func (m *Manager) CallHostAPI(ctx context.Context, pluginID, method string, params any, out any) error {
 	if m == nil || m.registry == nil {
 		return errors.New("plugin manager is unavailable")

@@ -30,34 +30,37 @@ type mockScreen struct {
 	appleProg           bool
 	advanceOnlyAtBottom bool
 	advanceOnScan       bool
+	drawInputFields     []image.Rectangle
 	rois                map[string]vision.ROIScan
 	buttons             map[string][]vision.ButtonBox
 }
 
 type mockHost struct {
-	mu            sync.Mutex
-	screens       []mockScreen
-	idx           int
-	telemetry     pluginsdk.VMTelemetry
-	sessionUpdates []pluginsdk.SessionUpdateRequest
-	sessionBegan   bool
-	sessionEnded   bool
-	beginErr          error
-	beginPolicy       string
-	ignoreHotkey      bool
-	keyPressErr       error
-	screenshotErrAt   int
-	screenshotCalls   int
-	screenshotErr     error
-	typedTexts        []string
-	typedSecrets   []string
-	keys           []string
-	clicks         []image.Point
-	finishInstall  int
-	finishResp     map[string]any
-	restarts       int
-	takeoverOnce   bool
-	lastPointer    image.Point
+	mu               sync.Mutex
+	screens          []mockScreen
+	idx              int
+	telemetry        pluginsdk.VMTelemetry
+	sessionUpdates   []pluginsdk.SessionUpdateRequest
+	sessionBegan     bool
+	sessionEnded     bool
+	beginErr         error
+	beginPolicy      string
+	ignoreHotkey     bool
+	keyPressErr      error
+	screenshotErrAt  int
+	screenshotCalls  int
+	screenshotErr    error
+	typedTexts       []string
+	typedSecrets     []string
+	keys             []string
+	clicks           []image.Point
+	finishInstall    int
+	finishResp       map[string]any
+	restarts         int
+	takeoverOnce     bool
+	lastPointer      image.Point
+	secretDotPoints  []image.Point
+	suppressMaskDots bool
 }
 
 func (m *mockHost) advance() {
@@ -117,6 +120,43 @@ func (m *mockHost) Screenshot(_ context.Context, _ pluginsdk.ScreenshotRequest) 
 		return nil, hostclient.ScreenshotMeta{}, errors.New("vm_not_running: VM rebooting")
 	}
 	img := image.NewRGBA(image.Rect(0, 0, 1280, 720))
+	if len(sc.drawInputFields) > 0 {
+		// Light-mode macOS window background (#ECECEC) with white bordered input boxes.
+		for y := 0; y < 720; y++ {
+			for x := 0; x < 1280; x++ {
+				img.SetRGBA(x, y, color.RGBA{236, 236, 236, 255})
+			}
+		}
+		for _, r := range sc.drawInputFields {
+			clamped := r.Intersect(img.Bounds())
+			for y := clamped.Min.Y; y < clamped.Max.Y; y++ {
+				for x := clamped.Min.X; x < clamped.Max.X; x++ {
+					if y == clamped.Min.Y || y == clamped.Max.Y-1 || x == clamped.Min.X || x == clamped.Max.X-1 {
+						img.SetRGBA(x, y, color.RGBA{180, 180, 180, 255})
+					} else {
+						img.SetRGBA(x, y, color.RGBA{255, 255, 255, 255})
+					}
+				}
+			}
+		}
+	}
+	m.mu.Lock()
+	dots := append([]image.Point(nil), m.secretDotPoints...)
+	m.mu.Unlock()
+	for _, pt := range dots {
+		// Paint 4 dark bullet dots centered around pt to simulate macOS NSSecureTextField bullets.
+		for i := 0; i < 4; i++ {
+			cx := pt.X - 24 + i*14
+			for dy := -3; dy <= 3; dy++ {
+				for dx := -3; dx <= 3; dx++ {
+					px, py := cx+dx, pt.Y+dy
+					if image.Pt(px, py).In(img.Bounds()) {
+						img.SetRGBA(px, py, color.RGBA{20, 20, 20, 255})
+					}
+				}
+			}
+		}
+	}
 	if sc.appleProg {
 		for y := 0; y < 720; y++ {
 			for x := 0; x < 1280; x++ {
@@ -192,6 +232,13 @@ func (m *mockHost) TypeText(_ context.Context, _, text string) (int, error) {
 func (m *mockHost) TypeSecret(_ context.Context, _, setting string) (int, error) {
 	m.mu.Lock()
 	m.typedSecrets = append(m.typedSecrets, setting)
+	if !m.suppressMaskDots {
+		pt := m.lastPointer
+		if pt == (image.Point{}) {
+			pt = image.Pt(640, 620)
+		}
+		m.secretDotPoints = append(m.secretDotPoints, pt)
+	}
 	m.mu.Unlock()
 	return 12, nil
 }
@@ -294,6 +341,12 @@ func TestStage0To6OfflineEndToEndFlow(t *testing.T) {
 			// 9: Create Computer Account (clicks Continue after FullName, AccountName, TypeSecret x2)
 			{
 				advanceOnlyAtBottom: true,
+				drawInputFields: []image.Rectangle{
+					image.Rect(460, 262, 700, 288),
+					image.Rect(460, 312, 700, 338),
+					image.Rect(460, 362, 700, 388),
+					image.Rect(460, 412, 700, 438),
+				},
 				rois: map[string]vision.ROIScan{
 					"title_band": scanText("Create a Computer Account", image.Rect(300, 120, 900, 180)),
 					"body": {
@@ -631,8 +684,8 @@ func TestReplayCapturedLoginScreenshot(t *testing.T) {
 	modalScan, _ := loc.ScanROI(context.Background(), img, "modal", nil)
 	loginScan, _ := loc.ScanROI(context.Background(), img, "login_band", nil)
 	t.Logf("menu_bar=%q title_band=%q body=%q login_band=%q", menuScan.Text, titleScan.Text, bodyScan.Text, loginScan.Text)
-	pt, ok := r.detectLoginScreen(menuScan, titleScan, bodyScan, modalScan, loginScan)
-	t.Logf("detectLoginScreen: ok=%v pt=%v", ok, pt)
+	pt, confident, ok := r.detectLoginScreen(menuScan, titleScan, bodyScan, modalScan, loginScan)
+	t.Logf("detectLoginScreen: ok=%v confident=%v pt=%v", ok, confident, pt)
 	if !ok {
 		t.Fatalf("failed to detect macOS login screen from title_band=%q login_band=%q", titleScan.Text, loginScan.Text)
 	}
@@ -672,7 +725,7 @@ func TestDetectLoginScreenRejectsTerminalWithAccountNameAndRestart(t *testing.T)
 			{Text: "Restarting..."},
 		},
 	}
-	if _, ok := r.detectLoginScreen(menu, title, body, vision.ROIScan{}, vision.ROIScan{}); ok {
+	if _, _, ok := r.detectLoginScreen(menu, title, body, vision.ROIScan{}, vision.ROIScan{}); ok {
 		t.Fatal("Recovery Terminal printing 'test' and 'Restarting...' must NEVER match Login Screen")
 	}
 }
@@ -1596,5 +1649,269 @@ func TestStaleAndNormalPhaseRunningCheckpointsReorientSafely(t *testing.T) {
 		if strings.Contains(k, "meta_l") {
 			t.Fatalf("normal-phase re-oriented run must not send Recovery Terminal hotkey, saw keys=%v", mh2.keys)
 		}
+	}
+}
+
+func TestCheckpointPathCollisionFreeAndValidatesVMRef(t *testing.T) {
+	dataDir := t.TempDir()
+	// Distinct keys whose naive separator replacement would collide must get distinct paths.
+	p1 := checkpointPath(dataDir, "a/b")
+	p2 := checkpointPath(dataDir, "a_b")
+	p3 := checkpointPath(dataDir, "VM1")
+	p4 := checkpointPath(dataDir, "vm1")
+	if p1 == p2 {
+		t.Fatalf("a/b and a_b collided at %q", p1)
+	}
+	if p3 == p4 {
+		t.Fatalf("VM1 and vm1 collided at %q", p3)
+	}
+	runsDir := filepath.Join(dataDir, "runs")
+	for _, key := range []string{"..", ".", "CON", "NUL", `..\..\evil`} {
+		p := checkpointPath(dataDir, key)
+		if filepath.Dir(p) != runsDir {
+			t.Fatalf("checkpointPath(%q) escaped runs dir: %q", key, p)
+		}
+		base := strings.ToUpper(filepath.Base(p))
+		if base == "CON.JSON" || base == "NUL.JSON" || base == "...JSON" {
+			t.Fatalf("checkpointPath(%q) produced unsafe filename %q", key, base)
+		}
+	}
+
+	// ValidateConfig must reject "."/".." and control characters in VM ref.
+	for _, badVM := range []string{"..", ".", "vm\x00name", "vm\nname"} {
+		cfg := RunConfig{VM: badVM, Mode: ModeRecoveryOnly, GuestLang: "zh-Hans:0", SLAAccepted: true}
+		if err := ValidateConfig(&cfg); err == nil {
+			t.Fatalf("expected ValidateConfig to reject bad VM %q", badVM)
+		}
+	}
+}
+
+func TestRedactDiagnosticTextScrubsPIIAndHardwareIdentifiers(t *testing.T) {
+	raw := "User Alice (alice@example.com) on 192.168.1.42 MAC aa:bb:cc:dd:ee:ff " +
+		"UUID 123e4567-e89b-12d3-a456-426614174000 serial C02ABC123456 " +
+		`path /Users/alice/Documents/secret C:\Users\alice\Desktop\file ` +
+		"token=0123456789abcdef0123456789abcdef01234567"
+	got := RedactDiagnosticText(raw, RunConfig{FullName: "Alice", AccountName: "alice"})
+	for _, leak := range []string{
+		"alice", "Alice", "example.com", "192.168.1.42", "aa:bb:cc:dd:ee:ff",
+		"123e4567-e89b-12d3-a456-426614174000", "C02ABC123456",
+		"/Users/alice", `C:\Users\alice`, "0123456789abcdef0123456789abcdef",
+	} {
+		if strings.Contains(got, leak) {
+			t.Fatalf("RedactDiagnosticText leaked %q in %q", leak, got)
+		}
+	}
+}
+
+func TestFillAccountFormRejectsMissingInputBoxAndMissingMaskDots(t *testing.T) {
+	eng, err := rules.LoadEngine(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := RunConfig{
+		VM: "builtin.driver.reims-macos:form-guard", Mode: ModeFull,
+		GuestLang: "zh-Hans:0", FullName: "Reims User", AccountName: "reims",
+		SecretSetting: "account_password", SLAAccepted: true,
+	}
+	bodyScan := vision.ROIScan{
+		Text: "Password\nVerify",
+		Lines: []ocr.Line{
+			{Text: "Password", Rect: image.Rect(320, 360, 440, 390)},
+			{Text: "Verify", Rect: image.Rect(320, 410, 440, 440)},
+		},
+	}
+
+	// 1. Uniform blank light-mode screen (no input box next to Password) must pause without calling TypeSecret.
+	mh1 := &mockHost{}
+	r1, err := New(mh1, &mockLocator{host: mh1}, eng, t.TempDir(), cfg, Options{DisableSleep: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blankLight := image.NewRGBA(image.Rect(0, 0, 1280, 720))
+	for y := 0; y < 720; y++ {
+		for x := 0; x < 1280; x++ {
+			blankLight.SetRGBA(x, y, color.RGBA{236, 236, 236, 255})
+		}
+	}
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	go func() {
+		for i := 0; i < 100; i++ {
+			if r1.Status().Status == StatusPausedForUser {
+				cancel1()
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		cancel1()
+	}()
+	_ = r1.fillAccountForm(ctx1, blankLight, hostclient.ScreenshotMeta{}, bodyScan)
+	if len(mh1.typedSecrets) != 0 {
+		t.Fatalf("must NOT call TypeSecret when input box is missing, got %v", mh1.typedSecrets)
+	}
+	if st := r1.Status(); st.Status != StatusPausedForUser || st.PauseReason != "account_form_incomplete" {
+		t.Fatalf("expected account_form_incomplete pause, got %+v", st)
+	}
+
+	// 2. Input boxes exist, but TypeSecret yields no bullet-dot delta -> pause immediately before Verify field!
+	mh2 := &mockHost{
+		suppressMaskDots: true,
+		screens: []mockScreen{{
+			drawInputFields: []image.Rectangle{
+				image.Rect(460, 362, 700, 388),
+				image.Rect(460, 412, 700, 438),
+			},
+		}},
+	}
+	r2, err := New(mh2, &mockLocator{host: mh2}, eng, t.TempDir(), cfg, Options{DisableSleep: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	formImg, _, _ := mh2.Screenshot(context.Background(), pluginsdk.ScreenshotRequest{})
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	go func() {
+		for i := 0; i < 100; i++ {
+			if r2.Status().Status == StatusPausedForUser {
+				cancel2()
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		cancel2()
+	}()
+	_ = r2.fillAccountForm(ctx2, formImg, hostclient.ScreenshotMeta{}, bodyScan)
+	if len(mh2.typedSecrets) != 1 {
+		t.Fatalf("expected abort after 1st failed mask-dots check without typing 2nd field, got %d TypeSecret calls", len(mh2.typedSecrets))
+	}
+	if st := r2.Status(); st.Status != StatusPausedForUser || st.PauseReason != "account_form_incomplete" {
+		t.Fatalf("expected account_form_incomplete pause on missing mask dots, got %+v", st)
+	}
+}
+
+func TestLoginUnlockRefusesClockHeaderOnlyAndMissingMaskDots(t *testing.T) {
+	eng, err := rules.LoadEngine(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := RunConfig{
+		VM: "builtin.driver.reims-macos:login-guard", Mode: ModeFull,
+		GuestLang: "zh-Hans:0", FullName: "Reims User", AccountName: "reims",
+		SecretSetting: "account_password", SLAAccepted: true, HasProvisionDisk: true,
+	}
+
+	// 1. Clock-header-only screen: sends one harmless shift wake, then pauses with ZERO TypeSecret calls.
+	mh := &mockHost{
+		screens: []mockScreen{{
+			rois: map[string]vision.ROIScan{
+				"title_band": scanText("Thursday, December 3\n7:12", image.Rect(400, 100, 880, 220)),
+			},
+		}},
+	}
+	r, err := New(mh, &mockLocator{host: mh}, eng, t.TempDir(), cfg, Options{DisableSleep: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, _, _ := mh.Screenshot(context.Background(), pluginsdk.ScreenshotRequest{})
+	attempts := 0
+	woke := false
+	if err := r.tryUnlockLoginScreen(context.Background(), img, image.Point{}, false, "Thursday, December 3 7:12", &attempts, &woke); err != nil {
+		t.Fatalf("first clock-header wake failed: %v", err)
+	}
+	if len(mh.typedSecrets) != 0 || !woke {
+		t.Fatalf("clock-header-only wake must not type secret; secrets=%v woke=%v", mh.typedSecrets, woke)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		for i := 0; i < 100; i++ {
+			if r.Status().Status == StatusPausedForUser {
+				cancel()
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		cancel()
+	}()
+	_ = r.tryUnlockLoginScreen(ctx, img, image.Point{}, false, "Thursday, December 3 7:12", &attempts, &woke)
+	if len(mh.typedSecrets) != 0 {
+		t.Fatalf("clock-header-only screen must NEVER call TypeSecret, got %v", mh.typedSecrets)
+	}
+	if st := r.Status(); st.Status != StatusPausedForUser || st.PauseReason != "login_screen_unconfirmed" {
+		t.Fatalf("expected login_screen_unconfirmed pause, got %+v", st)
+	}
+
+	// 2. Confident login screen whose password field shows NO mask dots after TypeSecret must pause without pressing Return.
+	mh2 := &mockHost{suppressMaskDots: true, screens: []mockScreen{{}}}
+	r2, err := New(mh2, &mockLocator{host: mh2}, eng, t.TempDir(), cfg, Options{DisableSleep: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	img2, _, _ := mh2.Screenshot(context.Background(), pluginsdk.ScreenshotRequest{})
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	go func() {
+		for i := 0; i < 100; i++ {
+			if r2.Status().Status == StatusPausedForUser {
+				cancel2()
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		cancel2()
+	}()
+	attempts2 := 0
+	woke2 := false
+	_ = r2.tryUnlockLoginScreen(ctx2, img2, image.Pt(640, 427), true, "输入密码", &attempts2, &woke2)
+	for _, k := range mh2.keys {
+		if k == "ret" {
+			t.Fatal("must NOT press Return when login password mask dots did not appear")
+		}
+	}
+	if st := r2.Status(); st.Status != StatusPausedForUser || st.PauseReason != "login_unlock_failed" {
+		t.Fatalf("expected login_unlock_failed pause, got %+v", st)
+	}
+}
+
+func TestOfflineTerminalRequiresShellPromptBeforeTyping(t *testing.T) {
+	eng, err := rules.LoadEngine(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mh := &mockHost{
+		screens: []mockScreen{
+			// Recovery main screen -> runner presses Shift+Cmd+T.
+			{rois: map[string]vision.ROIScan{
+				"menu_bar": scanText("实用工具", image.Rect(200, 4, 280, 28)),
+				"body":     scanText("重新安装 macOS", image.Rect(400, 250, 800, 310)),
+			}},
+			// Menu bar switches to Terminal, but terminal ROI has NO shell prompt yet.
+			{rois: map[string]vision.ROIScan{
+				"menu_bar": scanText("终端 Shell 编辑", image.Rect(40, 4, 260, 28)),
+				"terminal": scanText("", image.Rect(100, 100, 400, 140)),
+			}},
+		},
+	}
+	cfg := RunConfig{
+		VM: "builtin.driver.reims-macos:term-guard", Mode: ModeRecoveryOnly,
+		GuestLang: "zh-Hans:0", SLAAccepted: true,
+	}
+	r, err := New(mh, &mockLocator{host: mh}, eng, t.TempDir(), cfg, Options{DisableSleep: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		for i := 0; i < 100; i++ {
+			if r.Status().Status == StatusPausedForUser {
+				cancel()
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		cancel()
+	}()
+	_ = r.stepOfflineTerminal(ctx, NewWatchdog(WatchdogConfig{}, time.Now()))
+	if len(mh.typedTexts) != 0 {
+		t.Fatalf("must NOT inject install.sh before shell prompt is confirmed, got typedTexts=%v", mh.typedTexts)
+	}
+	if st := r.Status(); st.Status != StatusPausedForUser || st.PauseReason != "terminal_not_ready" {
+		t.Fatalf("expected terminal_not_ready pause, got %+v", st)
 	}
 }

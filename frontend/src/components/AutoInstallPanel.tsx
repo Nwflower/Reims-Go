@@ -1,46 +1,11 @@
 import { Copy, Pause, Play, RotateCw, Square } from 'lucide-react'
 import React, { useEffect, useState } from 'react'
 import { I18nKey, t } from '../i18n'
+import { AutoInstallDraftFields, defaultAutoInstallDraft, validateAutoInstallDraft } from '../lib/autoInstallDraft'
 import { AutoInstallerProviderView, AutoInstallStartRequest, AutoInstallStatus, Locale } from '../types'
 import { Button } from '../ui/controls'
 import { Segmented, SetGroup, SetRow, Switch } from '../ui/settings'
 import { api } from '../wails'
-
-export interface AutoInstallDraftFields {
-  enabled: boolean
-  autoInstall: boolean
-  installGuestTools: boolean
-  fullName: string
-  accountName: string
-  password: string
-  appearance: 'auto' | 'light' | 'dark'
-  slaAccepted: boolean
-  saveUnlockCredential: boolean
-}
-
-export const defaultAutoInstallDraft = (): AutoInstallDraftFields => ({
-  enabled: false,
-  autoInstall: true,
-  installGuestTools: true,
-  fullName: 'Reims User',
-  accountName: 'reims',
-  password: '',
-  appearance: 'auto',
-  slaAccepted: false,
-  saveUnlockCredential: false,
-})
-
-const ASCII_PRINTABLE = /^[\x20-\x7E]+$/
-const ACCOUNT_NAME_RE = /^[a-z][a-z0-9_-]{0,31}$/
-
-export function validateAutoInstallDraft(d: AutoInstallDraftFields): boolean {
-  if (!d.enabled) return true
-  if (!d.slaAccepted) return false
-  if (!d.fullName.trim() || !ASCII_PRINTABLE.test(d.fullName.trim())) return false
-  if (!ACCOUNT_NAME_RE.test(d.accountName.trim().toLowerCase())) return false
-  if (d.password.length < 4 || d.password.length > 256 || !ASCII_PRINTABLE.test(d.password)) return false
-  return true
-}
 
 interface OCRRowProps {
   locale: Locale
@@ -121,6 +86,7 @@ interface FieldsProps {
   showPluginFields?: boolean
   showOCRRow?: boolean
   showGuestToolsOption?: boolean
+  showSLARow?: boolean
   guestLang: string
   draft: AutoInstallDraftFields
   onChange: (next: AutoInstallDraftFields) => void
@@ -128,7 +94,7 @@ interface FieldsProps {
 }
 
 export const AutoInstallPreflightFields: React.FC<FieldsProps> = ({
-  locale, provider, showPluginFields = true, showOCRRow = true, showGuestToolsOption = false, guestLang, draft, onChange, onError,
+  locale, provider, showPluginFields = true, showOCRRow = true, showGuestToolsOption = false, showSLARow = true, guestLang, draft, onChange, onError,
 }) => {
   const tr = (k: I18nKey, vars?: Record<string, string | number>) => t(locale, k, vars)
   const pluginActive = !!provider && showPluginFields
@@ -216,16 +182,18 @@ export const AutoInstallPreflightFields: React.FC<FieldsProps> = ({
           }
         />
       )}
-      <SetRow
-        title={tr('autoInstallSLAConfirm')}
-        control={
-          <Switch
-            label={tr('autoInstallSLAConfirm')}
-            checked={draft.slaAccepted}
-            onChange={(slaAccepted) => set({ slaAccepted })}
-          />
-        }
-      />
+      {showSLARow && (
+        <SetRow
+          title={tr('autoInstallSLAConfirm')}
+          control={
+            <Switch
+              label={tr('autoInstallSLAConfirm')}
+              checked={draft.slaAccepted}
+              onChange={(slaAccepted) => set({ slaAccepted })}
+            />
+          }
+        />
+      )}
     </>
   )
 }
@@ -279,8 +247,13 @@ export const VMAutoInstallPanel: React.FC<VMCardProps> = ({
   const active = status?.status === 'running' || status?.status === 'paused_for_user'
   const paused = status?.status === 'paused_for_user'
 
+  const canStart = validateAutoInstallDraft(draft, true)
+
   const start = async () => {
-    if (!validateAutoInstallDraft(draft)) return
+    if (!canStart) {
+      if (!expanded) setExpanded(true)
+      return
+    }
     setBusy(true)
     try {
       const fullMode = draft.enabled
@@ -294,7 +267,7 @@ export const VMAutoInstallPanel: React.FC<VMCardProps> = ({
         account_name: fullMode ? draft.accountName.trim().toLowerCase() : '',
         password: fullMode ? draft.password : '',
         appearance: fullMode ? draft.appearance : undefined,
-        sla_accepted: fullMode ? draft.slaAccepted : true,
+        sla_accepted: draft.slaAccepted,
         save_unlock_credential: fullMode && draft.saveUnlockCredential,
         start_vm_if_stopped: true,
       }
@@ -423,6 +396,7 @@ export const VMAutoInstallPanel: React.FC<VMCardProps> = ({
               locale={locale}
               provider={provider}
               showOCRRow={false}
+              showSLARow={false}
               guestLang={guestLang}
               draft={draft}
               onChange={setDraft}
@@ -430,9 +404,19 @@ export const VMAutoInstallPanel: React.FC<VMCardProps> = ({
             />
           )}
           <SetRow
+            title={tr('autoInstallSLAConfirm')}
+            control={
+              <Switch
+                label={tr('autoInstallSLAConfirm')}
+                checked={draft.slaAccepted}
+                onChange={(slaAccepted) => setDraft((d) => ({ ...d, slaAccepted }))}
+              />
+            }
+          />
+          <SetRow
             title=""
             control={
-              <Button variant="primary" disabled={busy || !validateAutoInstallDraft(draft)} onClick={() => void start()}>
+              <Button variant="primary" disabled={busy || !canStart} onClick={() => void start()}>
                 {tr('autoInstallStart')}
               </Button>
             }

@@ -50,7 +50,8 @@ import { Button, IconButton } from '../ui/controls'
 import { NumberField, OptionCards, PopupSelect, RangeField, ScreenArt, Segmented, SetGroup, SetRow, Switch } from '../ui/settings'
 import { Modal } from '../ui/dialog'
 import { api } from '../wails'
-import { AutoInstallDraftFields, AutoInstallOCRStatusRow, AutoInstallPreflightFields, defaultAutoInstallDraft, validateAutoInstallDraft } from './AutoInstallPanel'
+import { AutoInstallDraftFields, defaultAutoInstallDraft, validateAutoInstallDraft } from '../lib/autoInstallDraft'
+import { AutoInstallOCRStatusRow, AutoInstallPreflightFields } from './AutoInstallPanel'
 
 const SchemaForm = lazy(() => import('./SchemaForm').then((m) => ({ default: m.SchemaForm })))
 const BUILTIN_MACOS_DRIVER = 'builtin.driver.reims-macos'
@@ -282,7 +283,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported
   const autoInstallSupported = provisionSupported && !!macAutoInstaller
   const provisionActive = provisionSupported && autoDraft.enabled
   const autoInstallActive = autoInstallSupported && autoDraft.autoInstall
-  const autoInstallValid = !provisionActive || validateAutoInstallDraft(autoDraft)
+  const autoInstallValid = (!provisionActive && !autoInstallActive) || validateAutoInstallDraft(autoDraft, true)
 
   const handleCreate = () => {
     if (dependencyBusy || networkBlocked || !autoInstallValid) return
@@ -309,7 +310,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported
         account_name: provisionActive ? autoDraft.accountName.trim().toLowerCase() : '',
         password: provisionActive ? autoDraft.password : '',
         appearance: provisionActive ? autoDraft.appearance : undefined,
-        sla_accepted: provisionActive ? autoDraft.slaAccepted : true,
+        sla_accepted: autoDraft.slaAccepted,
         save_unlock_credential: provisionActive && autoDraft.saveUnlockCredential,
         start_vm_if_stopped: true,
       }
@@ -1029,7 +1030,7 @@ const Review: React.FC<ReviewProps> = ({ locale, host, opts, captureSupported, i
               />
             }
           />
-          {autoDraft.enabled && (
+          {autoDraft.enabled ? (
             <AutoInstallPreflightFields
               locale={locale}
               provider={autoInstaller}
@@ -1040,6 +1041,19 @@ const Review: React.FC<ReviewProps> = ({ locale, host, opts, captureSupported, i
               draft={autoDraft}
               onChange={onAutoDraft}
             />
+          ) : (
+            !!autoInstaller && autoDraft.autoInstall && (
+              <SetRow
+                title={tr('autoInstallSLAConfirm')}
+                control={
+                  <Switch
+                    label={tr('autoInstallSLAConfirm')}
+                    checked={autoDraft.slaAccepted}
+                    onChange={(slaAccepted) => onAutoDraft({ ...autoDraft, slaAccepted })}
+                  />
+                }
+              />
+            )
           )}
         </SetGroup>
       )}

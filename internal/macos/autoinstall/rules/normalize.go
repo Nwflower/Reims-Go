@@ -237,18 +237,79 @@ func levenshtein(a, b []rune) int {
 	return prev[len(b)]
 }
 
+type scoredHit struct {
+	line      ocr.Line
+	pt        image.Point
+	tier      int // 0 = exact whole line, 1 = short button/action line, 2 = sentence/prose line
+	wordCount int
+	extraLen  int
+	centerY   int
+}
+
+func betterScoredHit(a, b scoredHit) bool {
+	if a.tier != b.tier {
+		return a.tier < b.tier
+	}
+	if a.wordCount != b.wordCount {
+		return a.wordCount < b.wordCount
+	}
+	if a.extraLen != b.extraLen {
+		return a.extraLen < b.extraLen
+	}
+	// Dialog buttons sit below explanatory body prose inside modal/body ROIs.
+	return a.centerY > b.centerY
+}
+
 // FindHit locates the best matching word or line rectangle among OCR lines for
 // any candidate phrase and returns its clickable center point.
 func FindHit(lines []ocr.Line, candidates []string, fuzzy bool) (ocr.Line, image.Point, bool) {
+	// Pass 0: exact whole-line normalized match (isolated buttons such as "Skip",
+	// "Don't Use", "Set Up Later", "跳过" beat any occurrence inside body prose).
+	for _, cand := range candidates {
+		wantNorm := NormalizeText(cand)
+		if wantNorm == "" {
+			continue
+		}
+		var (
+			best  scoredHit
+			found bool
+		)
+		for _, ln := range lines {
+			if ln.Rect.Empty() || NormalizeText(ln.Text) != wantNorm {
+				continue
+			}
+			pt := rectCenter(ln.Rect)
+			h := scoredHit{line: ln, pt: pt, tier: 0, wordCount: len(ln.Words), centerY: pt.Y}
+			if !found || betterScoredHit(h, best) {
+				best = h
+				found = true
+			}
+		}
+		if found {
+			return best.line, best.pt, true
+		}
+	}
 	// Pass 1a: exact normalized word-level match (highest precision on dense bars
-	// such as menu_bar or "Disagree / Agree" action bars).
+	// such as menu_bar or "Disagree / Agree" action bars). Prefer short button
+	// rows over words embedded in multi-word prose sentences.
 	for _, cand := range candidates {
 		wantNorm := NormalizeText(cand)
 		if wantNorm == "" {
 			continue
 		}
 		needleNeg := startsWithNegation(CompactText(cand))
+		var (
+			best  scoredHit
+			found bool
+		)
 		for _, ln := range lines {
+			lineWordCount := len(ln.Words)
+			tier := 2
+			if NormalizeText(ln.Text) == wantNorm {
+				tier = 0
+			} else if lineWordCount <= 3 {
+				tier = 1
+			}
 			for idx, w := range ln.Words {
 				if w.Rect.Empty() {
 					continue
@@ -257,34 +318,115 @@ func FindHit(lines []ocr.Line, candidates []string, fuzzy bool) (ocr.Line, image
 					if !needleNeg && idx > 0 && isPrecededByNegation(CompactText(ln.Words[idx-1].Text)) {
 						continue
 					}
-					return ocr.Line{Text: w.Text, Rect: w.Rect}, rectCenter(w.Rect), true
+					pt := rectCenter(w.Rect)
+					h := scoredHit{
+						line:      ocr.Line{Text: w.Text, Rect: w.Rect},
+						pt:        pt,
+						tier:      tier,
+						wordCount: lineWordCount,
+						extraLen:  len([]rune(CompactText(ln.Text))) - len([]rune(CompactText(cand))),
+						centerY:   pt.Y,
+					}
+					if h.extraLen < 0 {
+						h.extraLen = 0
+					}
+					if !found || betterScoredHit(h, best) {
+						best = h
+						found = true
+					}
 				}
 			}
 		}
+		if found {
+			return best.line, best.pt, true
+		}
 	}
-	// Pass 1b: unnegated substring word-level match.
+	// Pass 1b: unnegated substring word-level match (preferring short/lower rows).
 	for _, cand := range candidates {
-		needleNeg := startsWithNegation(CompactText(cand))
+		wantCompact := CompactText(cand)
+		needleNeg := startsWithNegation(wantCompact)
+		var (
+			best  scoredHit
+			found bool
+		)
 		for _, ln := range lines {
+			lineWordCount := len(ln.Words)
+			tier := 2
+			if lineWordCount <= 3 {
+				tier = 1
+			}
 			for idx, w := range ln.Words {
 				if MatchPhrase(w.Text, cand, false) && !w.Rect.Empty() {
 					if !needleNeg && idx > 0 && isPrecededByNegation(CompactText(ln.Words[idx-1].Text)) {
 						continue
 					}
-					return ocr.Line{Text: w.Text, Rect: w.Rect}, rectCenter(w.Rect), true
+					pt := rectCenter(w.Rect)
+					extra := len([]rune(CompactText(ln.Text))) - len([]rune(wantCompact))
+					if extra < 0 {
+						extra = 0
+					}
+					h := scoredHit{
+						line:      ocr.Line{Text: w.Text, Rect: w.Rect},
+						pt:        pt,
+						tier:      tier,
+						wordCount: lineWordCount,
+						extraLen:  extra,
+						centerY:   pt.Y,
+					}
+					if !found || betterScoredHit(h, best) {
+						best = h
+						found = true
+					}
 				}
 			}
 		}
+		if found {
+			return best.line, best.pt, true
+		}
 	}
-	// Pass 2: exact/substring line-level match (multi-word phrases like "Set Up Later" or "实用工具").
+	// Pass 2: exact/substring line-level match (multi-word phrases like "Set Up Later" or "实用工具"),
+	// ranking standalone/short button lines ahead of long explanatory sentences.
 	for _, cand := range candidates {
+		wantNorm := NormalizeText(cand)
+		wantCompact := CompactText(cand)
+		var (
+			best  scoredHit
+			found bool
+		)
 		for _, ln := range lines {
-			if MatchPhrase(ln.Text, cand, false) && !ln.Rect.Empty() {
-				if r, ok := locatePhraseSubRect(ln, cand, false); ok {
-					return ocr.Line{Text: ln.Text, Rect: r}, rectCenter(r), true
-				}
-				return ln, rectCenter(ln.Rect), true
+			if !MatchPhrase(ln.Text, cand, false) || ln.Rect.Empty() {
+				continue
 			}
+			r := ln.Rect
+			if subR, ok := locatePhraseSubRect(ln, cand, false); ok {
+				r = subR
+			}
+			pt := rectCenter(r)
+			extra := len([]rune(CompactText(ln.Text))) - len([]rune(wantCompact))
+			if extra < 0 {
+				extra = 0
+			}
+			tier := 2
+			if NormalizeText(ln.Text) == wantNorm {
+				tier = 0
+			} else if extra <= 6 && len(ln.Words) <= 4 {
+				tier = 1
+			}
+			h := scoredHit{
+				line:      ocr.Line{Text: ln.Text, Rect: r},
+				pt:        pt,
+				tier:      tier,
+				wordCount: len(ln.Words),
+				extraLen:  extra,
+				centerY:   pt.Y,
+			}
+			if !found || betterScoredHit(h, best) {
+				best = h
+				found = true
+			}
+		}
+		if found {
+			return best.line, best.pt, true
 		}
 	}
 	if !fuzzy {
@@ -292,13 +434,43 @@ func FindHit(lines []ocr.Line, candidates []string, fuzzy bool) (ocr.Line, image
 	}
 	// Pass 3: fuzzy word/line match.
 	for _, cand := range candidates {
+		wantCompact := CompactText(cand)
+		var (
+			best  scoredHit
+			found bool
+		)
 		for _, ln := range lines {
-			if MatchPhrase(ln.Text, cand, true) && !ln.Rect.Empty() {
-				if r, ok := locatePhraseSubRect(ln, cand, true); ok {
-					return ocr.Line{Text: ln.Text, Rect: r}, rectCenter(r), true
-				}
-				return ln, rectCenter(ln.Rect), true
+			if !MatchPhrase(ln.Text, cand, true) || ln.Rect.Empty() {
+				continue
 			}
+			r := ln.Rect
+			if subR, ok := locatePhraseSubRect(ln, cand, true); ok {
+				r = subR
+			}
+			pt := rectCenter(r)
+			extra := len([]rune(CompactText(ln.Text))) - len([]rune(wantCompact))
+			if extra < 0 {
+				extra = 0
+			}
+			tier := 2
+			if extra <= 4 && len(ln.Words) <= 4 {
+				tier = 1
+			}
+			h := scoredHit{
+				line:      ocr.Line{Text: ln.Text, Rect: r},
+				pt:        pt,
+				tier:      tier,
+				wordCount: len(ln.Words),
+				extraLen:  extra,
+				centerY:   pt.Y,
+			}
+			if !found || betterScoredHit(h, best) {
+				best = h
+				found = true
+			}
+		}
+		if found {
+			return best.line, best.pt, true
 		}
 	}
 	return ocr.Line{}, image.Point{}, false

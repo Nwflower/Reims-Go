@@ -63,6 +63,9 @@ type Runner struct {
 
 	mu                    sync.Mutex
 	cp                    Checkpoint
+	cpSeq                 uint64
+	saveMu                sync.Mutex
+	savedSeq              uint64
 	inheritedRunningStage bool
 	resumeCh              chan struct{}
 	cancel                context.CancelFunc
@@ -192,19 +195,44 @@ func (r *Runner) Start(parent context.Context) {
 // Wait blocks until the runner finishes, pauses permanently, or is stopped.
 func (r *Runner) Wait() { <-r.done }
 
+func (r *Runner) snapshotCheckpointLocked() (uint64, Checkpoint) {
+	r.cpSeq++
+	return r.cpSeq, cloneCheckpoint(r.cp)
+}
+
+func (r *Runner) persistCheckpoint(seq uint64, snap Checkpoint) {
+	r.saveMu.Lock()
+	defer r.saveMu.Unlock()
+	if seq < r.savedSeq {
+		return
+	}
+	if saveCheckpoint(r.dataDir, snap) == nil {
+		r.savedSeq = seq
+	}
+}
+
 // Resume unblocks a runner sitting in paused_for_user.
 func (r *Runner) Resume() {
+	var (
+		seq  uint64
+		snap Checkpoint
+		save bool
+	)
 	r.mu.Lock()
 	if r.cp.Status == StatusPausedForUser {
 		r.cp.Status = StatusRunning
 		r.cp.PauseReason = ""
-		_ = saveCheckpoint(r.dataDir, r.cp)
+		seq, snap = r.snapshotCheckpointLocked()
+		save = true
 		select {
 		case r.resumeCh <- struct{}{}:
 		default:
 		}
 	}
 	r.mu.Unlock()
+	if save {
+		r.persistCheckpoint(seq, snap)
+	}
 }
 
 // PauseByUser transitions an active runner cleanly into paused_for_user when
@@ -213,6 +241,11 @@ func (r *Runner) PauseByUser(reason string) {
 	if strings.TrimSpace(reason) == "" {
 		reason = "user_paused"
 	}
+	var (
+		seq  uint64
+		snap Checkpoint
+		save bool
+	)
 	r.mu.Lock()
 	if r.cp.Status == StatusRunning {
 		r.cp.Status = StatusPausedForUser
@@ -223,13 +256,22 @@ func (r *Runner) PauseByUser(reason string) {
 		case <-r.resumeCh:
 		default:
 		}
-		_ = saveCheckpoint(r.dataDir, r.cp)
+		seq, snap = r.snapshotCheckpointLocked()
+		save = true
 	}
 	r.mu.Unlock()
+	if save {
+		r.persistCheckpoint(seq, snap)
+	}
 }
 
 // NotifyTakeover transitions an active runner cleanly into paused_for_user.
 func (r *Runner) NotifyTakeover(reason string) {
+	var (
+		seq  uint64
+		snap Checkpoint
+		save bool
+	)
 	r.mu.Lock()
 	if r.cp.Status == StatusRunning {
 		r.cp.Status = StatusPausedForUser
@@ -239,9 +281,13 @@ func (r *Runner) NotifyTakeover(reason string) {
 		case <-r.resumeCh:
 		default:
 		}
-		_ = saveCheckpoint(r.dataDir, r.cp)
+		seq, snap = r.snapshotCheckpointLocked()
+		save = true
 	}
 	r.mu.Unlock()
+	if save {
+		r.persistCheckpoint(seq, snap)
+	}
 }
 
 // Stop cancels the runner immediately.
@@ -255,6 +301,11 @@ func (r *Runner) StopWithOutcome(status, pauseReason, message string) {
 	if strings.TrimSpace(status) == "" {
 		status = StatusStopped
 	}
+	var (
+		seq  uint64
+		snap Checkpoint
+		save bool
+	)
 	r.mu.Lock()
 	r.stopped = true
 	cancel := r.cancel
@@ -265,9 +316,13 @@ func (r *Runner) StopWithOutcome(status, pauseReason, message string) {
 		if strings.TrimSpace(message) != "" {
 			r.cp.Message = strings.TrimSpace(message)
 		}
-		_ = saveCheckpoint(r.dataDir, r.cp)
+		seq, snap = r.snapshotCheckpointLocked()
+		save = true
 	}
 	r.mu.Unlock()
+	if save {
+		r.persistCheckpoint(seq, snap)
+	}
 	if cancel != nil {
 		cancel()
 	} else if !started {
@@ -335,11 +390,13 @@ func (r *Runner) setState(ctx context.Context, stage, status, message, pauseReas
 	r.cp.Message = message
 	r.cp.PauseReason = pauseReason
 	r.cp.UpdatedAt = r.opts.NowFunc().UTC()
-	_ = saveCheckpoint(r.dataDir, r.cp)
+	seq, snap := r.snapshotCheckpointLocked()
 	paused := r.cp.Status == StatusPausedForUser
 	curStage := r.cp.Stage
 	curStatus := r.cp.Status
 	r.mu.Unlock()
+
+	r.persistCheckpoint(seq, snap)
 
 	sessionStage := curStage
 	if r.cfg.IsRecoveryOnly() && curStage == StageSetupAssistant && curStatus != StatusCompleted {
@@ -357,8 +414,9 @@ func (r *Runner) setState(ctx context.Context, stage, status, message, pauseReas
 func (r *Runner) recordRule(ruleID string) {
 	r.mu.Lock()
 	r.cp.MatchedRules = append(r.cp.MatchedRules, ruleID)
-	_ = saveCheckpoint(r.dataDir, r.cp)
+	seq, snap := r.snapshotCheckpointLocked()
 	r.mu.Unlock()
+	r.persistCheckpoint(seq, snap)
 }
 
 func (r *Runner) pauseAndWaitResume(ctx context.Context, reason, message, rawScreenText string) error {
@@ -380,9 +438,11 @@ func (r *Runner) pauseAndWaitResume(ctx context.Context, reason, message, rawScr
 	case <-r.resumeCh:
 	default:
 	}
-	_ = saveCheckpoint(r.dataDir, r.cp)
+	seq, snap := r.snapshotCheckpointLocked()
 	curStage := r.cp.Stage
 	r.mu.Unlock()
+
+	r.persistCheckpoint(seq, snap)
 
 	paused := true
 	sessionStage := curStage
@@ -839,10 +899,17 @@ func (r *Runner) stepOfflineTerminal(ctx context.Context, wd *Watchdog) error {
 		}
 		if opened || shellReady {
 			r.recordRule("recovery.open_terminal_hotkey")
-			if !shellReady && !r.opts.DisableSleep {
-				if _, _, wErr := r.waitForTerminalReady(ctx, 3); wErr != nil {
+			if !shellReady {
+				checks := 3
+				if r.opts.DisableSleep {
+					checks = 1
+				}
+				o2, s2, wErr := r.waitForTerminalReady(ctx, checks)
+				if wErr != nil {
 					return wErr
 				}
+				opened = opened || o2
+				shellReady = shellReady || s2
 			}
 		} else {
 			// 2. Fallback path: open Utilities -> Terminal via OCR menu clicks.
@@ -878,11 +945,19 @@ func (r *Runner) stepOfflineTerminal(ctx context.Context, wd *Watchdog) error {
 				return err
 			}
 			r.recordRule("recovery.open_terminal_menu_fallback")
-			if !r.opts.DisableSleep {
-				if _, _, wErr := r.waitForTerminalReady(ctx, 4); wErr != nil {
-					return wErr
-				}
+			checks := 4
+			if r.opts.DisableSleep {
+				checks = 1
 			}
+			o2, s2, wErr := r.waitForTerminalReady(ctx, checks)
+			if wErr != nil {
+				return wErr
+			}
+			opened = o2
+			shellReady = s2
+		}
+		if !shellReady {
+			return r.pauseAndWaitResume(ctx, "terminal_not_ready", "恢复终端尚未显示命令提示符，请确认焦点在终端窗口后点击继续", menuScan.Text)
 		}
 	}
 
@@ -1084,7 +1159,7 @@ func (r *Runner) stepInstallWait(ctx context.Context, wd *Watchdog) error {
 		actionScan, _ := r.locator.ScanROI(ctx, img, "action_bar", nil)
 		loginScan, _ := r.locator.ScanROI(ctx, img, "login_band", nil)
 		isDesktop := vision.DetectDesktopReady(menuScan.Lines, modalScan.Text)
-		_, isLogin := r.detectLoginScreen(menuScan, titleScan, bodyScan, modalScan, loginScan)
+		_, _, isLogin := r.detectLoginScreen(menuScan, titleScan, bodyScan, modalScan, loginScan)
 		isLoginOrDesktop := isDesktop || isLogin
 		isSetup := !isLoginOrDesktop && r.matchesSetupAssistant(menuScan, titleScan, bodyScan, modalScan, actionScan, loginScan)
 
@@ -1143,12 +1218,21 @@ func (r *Runner) isFinishInstallDone() bool {
 }
 
 func (r *Runner) markProvisionFallbackNeeded() {
+	var (
+		seq  uint64
+		snap Checkpoint
+		save bool
+	)
 	r.mu.Lock()
 	if !r.cp.ProvisionFallbackNeeded {
 		r.cp.ProvisionFallbackNeeded = true
-		_ = saveCheckpoint(r.dataDir, r.cp)
+		seq, snap = r.snapshotCheckpointLocked()
+		save = true
 	}
 	r.mu.Unlock()
+	if save {
+		r.persistCheckpoint(seq, snap)
+	}
 }
 
 func (r *Runner) isProvisionFallbackNeeded() bool {
@@ -1203,8 +1287,9 @@ func (r *Runner) stepFinishInstall(ctx context.Context, wd *Watchdog) error {
 		}
 		r.mu.Lock()
 		r.cp.FinishInstallDone = true
-		_ = saveCheckpoint(r.dataDir, r.cp)
+		seq, snap := r.snapshotCheckpointLocked()
 		r.mu.Unlock()
+		r.persistCheckpoint(seq, snap)
 
 		if finishInstallNeedsRestart(tel.Phase, res) {
 			if err := r.waitIfPaused(ctx); err != nil {
@@ -1235,6 +1320,7 @@ func (r *Runner) stepSetupAssistant(ctx context.Context, wd *Watchdog) error {
 	sameRuleRetries := 0
 	unknownStreak := 0
 	loginAttempts := 0
+	clockWakeAttempted := false
 
 	checkWatchdog := func(tel pluginsdk.VMTelemetry) (bool, error) {
 		if reason, detail, tripped := wd.Check(r.opts.NowFunc(), tel, StageSetupAssistant, false); tripped {
@@ -1325,7 +1411,7 @@ func (r *Runner) stepSetupAssistant(ctx context.Context, wd *Watchdog) error {
 			actionScan, _ := r.locator.ScanROI(ctx, img, "action_bar", nil)
 			loginScan, _ := r.locator.ScanROI(ctx, img, "login_band", nil)
 			isSetup := r.matchesSetupAssistant(menuScan, titleScan, bodyScan, modalScan, actionScan, loginScan)
-			_, isLogin := r.detectLoginScreen(menuScan, titleScan, bodyScan, modalScan, loginScan)
+			_, _, isLogin := r.detectLoginScreen(menuScan, titleScan, bodyScan, modalScan, loginScan)
 			if isSetup || isLogin {
 				r.completeRecoveryOnly(ctx)
 				return nil
@@ -1374,37 +1460,9 @@ func (r *Runner) stepSetupAssistant(ctx context.Context, wd *Watchdog) error {
 		if !matched {
 			// Provisioned macOS lands directly on the macOS Login Screen (bottom login_band on Sonoma/Sequoia/Tahoe): unlock via DPAPI TypeSecret.
 			loginScan, _ := r.locator.ScanROI(ctx, img, "login_band", nil)
-			if loginPt, isLogin := r.detectLoginScreen(menuScan, titleScan, bodyScan, modalScan, loginScan); isLogin {
+			if loginPt, confident, isLogin := r.detectLoginScreen(menuScan, titleScan, bodyScan, modalScan, loginScan); isLogin {
 				unknownStreak = 0
-				loginAttempts++
-				if loginAttempts > 3 {
-					loginAttempts = 0
-					if err := r.pauseAndWaitResume(ctx, "login_unlock_failed", "macOS 登录界面未能自动解锁，手动输入密码后点击继续", roiTexts["full"]); err != nil {
-						return err
-					}
-					continue
-				}
-				r.setState(ctx, StageSetupAssistant, StatusRunning, "Unlocking provisioned macOS login screen via DPAPI credential", "")
-				if loginPt != (image.Point{}) {
-					if err := r.clickOnImage(ctx, img, loginPt); err != nil {
-						return err
-					}
-					if err := r.sleep(ctx, r.opts.PostActionWait); err != nil {
-						return err
-					}
-				}
-				if _, err := r.host.TypeSecret(ctx, r.cfg.VM, r.cfg.SecretSetting); err != nil {
-					return err
-				}
-				if err := r.host.KeyPress(ctx, r.cfg.VM, "ret"); err != nil {
-					return err
-				}
-				r.recordRule("provision.login_unlock")
-				waitDur := r.opts.PostActionWait
-				if waitDur < 3*time.Second {
-					waitDur = 3 * time.Second
-				}
-				if err := r.sleep(ctx, waitDur); err != nil {
+				if err := r.tryUnlockLoginScreen(ctx, img, loginPt, confident, roiTexts["full"], &loginAttempts, &clockWakeAttempted); err != nil {
 					return err
 				}
 				continue
@@ -1638,31 +1696,99 @@ func findFormFieldLabel(lines []ocr.Line, labels []string) (ocr.Line, bool) {
 	return ocr.Line{}, false
 }
 
+func (r *Runner) tryUnlockLoginScreen(ctx context.Context, img image.Image, loginPt image.Point, confident bool, fullText string, loginAttempts *int, clockWakeAttempted *bool) error {
+	if !confident {
+		// Clock-header-only frames can resemble screensavers or non-password overlays.
+		// Never inject a DPAPI secret blindly without an explicit password prompt or
+		// confirmed user login chrome: send one harmless Shift key to wake the login
+		// pill, and if still unconfirmed pause for the user.
+		if !*clockWakeAttempted {
+			*clockWakeAttempted = true
+			if err := r.host.KeyPress(ctx, r.cfg.VM, "shift"); err != nil {
+				return err
+			}
+			return r.sleep(ctx, r.opts.PostActionWait)
+		}
+		*clockWakeAttempted = false
+		return r.pauseAndWaitResume(ctx, "login_screen_unconfirmed", "检测到锁屏时钟界面但未定位到密码输入框，请手动输入密码后点击继续", fullText)
+	}
+	*clockWakeAttempted = false
+	*loginAttempts++
+	if *loginAttempts > 3 {
+		*loginAttempts = 0
+		return r.pauseAndWaitResume(ctx, "login_unlock_failed", "macOS 登录界面未能自动解锁，手动输入密码后点击继续", fullText)
+	}
+	r.setState(ctx, StageSetupAssistant, StatusRunning, "Unlocking provisioned macOS login screen via DPAPI credential", "")
+	if loginPt != (image.Point{}) {
+		if err := r.clickOnImage(ctx, img, loginPt); err != nil {
+			return err
+		}
+		if err := r.sleep(ctx, r.opts.PostActionWait); err != nil {
+			return err
+		}
+	}
+	beforeImg, _, bErr := r.captureFull(ctx)
+	if bErr != nil || beforeImg == nil {
+		beforeImg = img
+	}
+	if _, err := r.host.TypeSecret(ctx, r.cfg.VM, r.cfg.SecretSetting); err != nil {
+		return err
+	}
+	// Verify mask bullet pixels changed in the password field region before
+	// pressing Return so we never submit or retry credentials into a non-password control.
+	afterImg, _, aErr := r.captureFull(ctx)
+	if aErr == nil && beforeImg != nil && afterImg != nil {
+		b := afterImg.Bounds()
+		maskROI := vision.ResolveROI("login_band", b.Dx(), b.Dy(), nil).Add(b.Min)
+		if loginPt != (image.Point{}) {
+			clickBox := image.Rect(loginPt.X-180, loginPt.Y-36, loginPt.X+180, loginPt.Y+44).Intersect(b)
+			if !clickBox.Empty() {
+				maskROI = maskROI.Union(clickBox)
+			}
+		}
+		if !vision.DetectMaskDotsDelta(beforeImg, afterImg, maskROI) {
+			*loginAttempts = 0
+			return r.pauseAndWaitResume(ctx, "login_unlock_failed", "未检测到登录密码框输入反馈，请手动输入密码后点击继续", fullText)
+		}
+	}
+	if err := r.host.KeyPress(ctx, r.cfg.VM, "ret"); err != nil {
+		return err
+	}
+	r.recordRule("provision.login_unlock")
+	waitDur := r.opts.PostActionWait
+	if waitDur < 3*time.Second {
+		waitDur = 3 * time.Second
+	}
+	return r.sleep(ctx, waitDur)
+}
+
 func (r *Runner) fillAccountForm(ctx context.Context, img image.Image, _ hostclient.ScreenshotMeta, bodyScan vision.ROIScan) error {
 	// 1. Full Name (non-secret ASCII via console.type).
 	if ln, ok := findFormFieldLabel(bodyScan.Lines, []string{"Full Name", "全名"}); ok {
-		pt, _ := vision.DetectInputFieldNearLabel(img, ln.Rect)
-		if err := r.clickOnImage(ctx, img, pt); err != nil {
-			return err
-		}
-		if err := r.host.KeyPress(ctx, r.cfg.VM, "a", "meta_l"); err != nil {
-			return err
-		}
-		if _, err := r.host.TypeText(ctx, r.cfg.VM, r.cfg.FullName); err != nil {
-			return err
+		if pt, _, found := vision.DetectInputFieldNearLabel(img, ln.Rect); found {
+			if err := r.clickOnImage(ctx, img, pt); err != nil {
+				return err
+			}
+			if err := r.host.KeyPress(ctx, r.cfg.VM, "a", "meta_l"); err != nil {
+				return err
+			}
+			if _, err := r.host.TypeText(ctx, r.cfg.VM, r.cfg.FullName); err != nil {
+				return err
+			}
 		}
 	}
 	// 2. Account Name (select-all + overwrite auto-filled shortname).
 	if ln, ok := findFormFieldLabel(bodyScan.Lines, []string{"Account Name", "账户名称", "帳號名稱"}); ok {
-		pt, _ := vision.DetectInputFieldNearLabel(img, ln.Rect)
-		if err := r.clickOnImage(ctx, img, pt); err != nil {
-			return err
-		}
-		if err := r.host.KeyPress(ctx, r.cfg.VM, "a", "meta_l"); err != nil {
-			return err
-		}
-		if _, err := r.host.TypeText(ctx, r.cfg.VM, r.cfg.AccountName); err != nil {
-			return err
+		if pt, _, found := vision.DetectInputFieldNearLabel(img, ln.Rect); found {
+			if err := r.clickOnImage(ctx, img, pt); err != nil {
+				return err
+			}
+			if err := r.host.KeyPress(ctx, r.cfg.VM, "a", "meta_l"); err != nil {
+				return err
+			}
+			if _, err := r.host.TypeText(ctx, r.cfg.VM, r.cfg.AccountName); err != nil {
+				return err
+			}
 		}
 	}
 	// 3. Password & Verify strictly via DPAPI host/console.typeSecret (never OCR password fields).
@@ -1671,24 +1797,33 @@ func (r *Runner) fillAccountForm(ctx context.Context, img image.Image, _ hostcli
 		{"Password", "密码", "密碼"},
 		{"Verify", "验证", "驗證"},
 	} {
-		if ln, ok := findFormFieldLabel(bodyScan.Lines, labels); ok {
-			pt, fieldRect := vision.DetectInputFieldNearLabel(img, ln.Rect)
-			beforeImg, _, _ := r.captureFull(ctx)
-			if err := r.clickOnImage(ctx, img, pt); err != nil {
-				return err
-			}
-			if err := r.host.KeyPress(ctx, r.cfg.VM, "a", "meta_l"); err != nil {
-				return err
-			}
-			if _, err := r.host.TypeSecret(ctx, r.cfg.VM, r.cfg.SecretSetting); err != nil {
-				return err
-			}
-			passwordFieldsFilled++
-			// Verify bullet mask delta without ever sending password box to OCR.
-			if afterImg, _, err := r.captureFull(ctx); err == nil && beforeImg != nil {
-				_ = vision.DetectMaskDotsDelta(beforeImg, afterImg, fieldRect)
-			}
+		ln, ok := findFormFieldLabel(bodyScan.Lines, labels)
+		if !ok {
+			return r.pauseAndWaitResume(ctx, "account_form_incomplete", "Could not locate Password and Verify fields safely; fill the account form manually and click Resume", bodyScan.Text)
 		}
+		pt, fieldRect, found := vision.DetectInputFieldNearLabel(img, ln.Rect)
+		if !found {
+			return r.pauseAndWaitResume(ctx, "account_form_incomplete", "Could not confirm Password/Verify input box next to label; fill the account form manually and click Resume", bodyScan.Text)
+		}
+		beforeImg, _, _ := r.captureFull(ctx)
+		if beforeImg == nil {
+			beforeImg = img
+		}
+		if err := r.clickOnImage(ctx, img, pt); err != nil {
+			return err
+		}
+		if err := r.host.KeyPress(ctx, r.cfg.VM, "a", "meta_l"); err != nil {
+			return err
+		}
+		if _, err := r.host.TypeSecret(ctx, r.cfg.VM, r.cfg.SecretSetting); err != nil {
+			return err
+		}
+		// Verify bullet mask delta without ever sending password box to OCR.
+		afterImg, _, aErr := r.captureFull(ctx)
+		if aErr != nil || afterImg == nil || !vision.DetectMaskDotsDelta(beforeImg, afterImg, fieldRect) {
+			return r.pauseAndWaitResume(ctx, "account_form_incomplete", "Could not verify password bullet input in Password/Verify field; fill the account form manually and click Resume", bodyScan.Text)
+		}
+		passwordFieldsFilled++
 	}
 	if passwordFieldsFilled < 2 {
 		return r.pauseAndWaitResume(ctx, "account_form_incomplete", "Could not locate Password and Verify fields safely; fill the account form manually and click Resume", bodyScan.Text)
@@ -1784,7 +1919,7 @@ func (r *Runner) looksLikeLoginScreen(ctx context.Context, img image.Image) bool
 	bodyScan, _ := r.locator.ScanROI(ctx, img, "body", nil)
 	modalScan, _ := r.locator.ScanROI(ctx, img, "modal", nil)
 	loginScan, _ := r.locator.ScanROI(ctx, img, "login_band", nil)
-	_, ok := r.detectLoginScreen(menuScan, titleScan, bodyScan, modalScan, loginScan)
+	_, _, ok := r.detectLoginScreen(menuScan, titleScan, bodyScan, modalScan, loginScan)
 	return ok
 }
 
@@ -1873,11 +2008,12 @@ func looksLikeMacOSLockClockHeader(menuText, titleText, bodyText string) bool {
 // detectLoginScreen identifies the macOS Login Window (after Setup Assistant is
 // skipped by REIMSPROV, including Sonoma/Sequoia/Tahoe's bottom-anchored login
 // pill in login_band and large centered date+clock header in title_band) and
-// returns an optional point to click to focus the password field or select the
-// provisioned user.
-func (r *Runner) detectLoginScreen(menuScan, titleScan, bodyScan, modalScan, loginScan vision.ROIScan) (image.Point, bool) {
+// returns an optional click point, whether the match has explicit password/user
+// confidence (safe for DPAPI password injection), and whether a login screen
+// was detected.
+func (r *Runner) detectLoginScreen(menuScan, titleScan, bodyScan, modalScan, loginScan vision.ROIScan) (image.Point, bool, bool) {
 	if isRecoveryOrTerminalScreen(menuScan.Text, titleScan.Text, bodyScan.Text) {
-		return image.Point{}, false
+		return image.Point{}, false, false
 	}
 	scans := []vision.ROIScan{loginScan, bodyScan, modalScan, titleScan}
 	var allLines []ocr.Line
@@ -1903,11 +2039,11 @@ func (r *Runner) detectLoginScreen(menuScan, titleScan, bodyScan, modalScan, log
 		"パスワードを入力",
 	}
 	if _, pt, ok := rules.FindHit(allLines, promptPhrases, true); ok {
-		return pt, true
+		return pt, true, true
 	}
 	for _, phrase := range promptPhrases {
 		if rules.MatchPhrase(fullText, phrase, true) {
-			return image.Point{}, true
+			return image.Point{}, true, true
 		}
 	}
 
@@ -1921,7 +2057,7 @@ func (r *Runner) detectLoginScreen(menuScan, titleScan, bodyScan, modalScan, log
 			if _, pt, ok := rules.FindHit(loginScan.Lines, []string{name}, false); ok {
 				for _, chrome := range []string{"Shut Down", "Restart", "Sleep", "Cancel", "关机", "重新启动", "睡眠", "取消", "登录", "密码", "Password", "Log In"} {
 					if rules.MatchPhrase(loginScan.Text, chrome, true) {
-						return pt, true
+						return pt, true, true
 					}
 				}
 			}
@@ -1930,11 +2066,12 @@ func (r *Runner) detectLoginScreen(menuScan, titleScan, bodyScan, modalScan, log
 
 	// Sonoma/Sequoia/Tahoe Login Window renders a large centered date+clock
 	// header in title_band even when the tiny frosted password pill at Y=90%
-	// sits over complex wallpaper or low-contrast glass.
+	// sits over complex wallpaper or low-contrast glass. Mark confident=false so
+	// callers never blindly inject passwords without explicit prompt verification.
 	if looksLikeMacOSLockClockHeader(menuScan.Text, titleScan.Text, bodyScan.Text) {
-		return image.Point{}, true
+		return image.Point{}, false, true
 	}
-	return image.Point{}, false
+	return image.Point{}, false, false
 }
 
 // Stage 6: Close Keyboard Setup Assistant if open and require 2 consecutive desktop-ready frames.

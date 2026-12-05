@@ -658,12 +658,20 @@ func (a *App) trackVMPhaseTransitions(vms []driver.VMListItem) {
 			}
 		}
 	}
+	var vanished []string
 	for key := range a.lastVMPhases {
 		if !seen[key] {
 			delete(a.lastVMPhases, key)
+			if a.hasProtectedPhaseGrantLocked(key) {
+				vanished = append(vanished, key)
+			}
 		}
 	}
 	a.confirmMu.Unlock()
+
+	for _, key := range vanished {
+		a.revokeProtectedPhaseForVM(key, "vm_removed")
+	}
 
 	a.mu.Lock()
 	mgr := a.pluginMgr

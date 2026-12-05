@@ -1,5 +1,5 @@
 import { Check, ChevronRight, CircleAlert, CircleCheck, CloudDownload, Copy, Disc3, HardDrive, LucideIcon, Package } from 'lucide-react'
-import React, { Suspense, lazy, useEffect, useState } from 'react'
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react'
 import { useNetworkPlan } from '../lib/useNetworkPlan'
 import { NpcapDependency } from './NpcapDependency'
 import { NetworkErrorNotice } from './NetworkErrorNotice'
@@ -8,13 +8,13 @@ import '../i18n/domains/wizard.gen'
 import '../i18n/domains/settings.gen'
 import { I18nKey, locText, parseAppError, t } from '../i18n'
 import {
-  GUEST_LANG_PRESETS,
   guestLangOptions,
   MEMORY_MARKS,
   controllerLabel,
   defaultGuestLang,
   findGPU,
   formatMemory,
+  formatResolutionLabel,
   gpuCompatHint,
   gpuLabel,
   gpuOptionValue,
@@ -22,23 +22,32 @@ import {
   memorySafeLimitGB,
   parseMemoryGB,
   recommendedCPUs,
-  canKeepDisplayPreset,
   fullscreenDisplayPresets,
   FullscreenDisplayPreset,
   hidpiLooksLike,
   hostDisplayAdvice,
   hostDisplayDesc,
+  resolveAutoDisplayPreset,
   windowDisplayPresets,
   recommendedMemoryGB,
-  recommendedResolution,
   shortGPUName,
-  splitLangLabel,
   sshCommand,
 } from '../lib/format'
+import {
+  AUTO_RESOLUTION_OPTION,
+  buildResolutionOptions,
+  initialWizardManualResolution,
+  initialWizardResolution,
+  resolveEffectiveWizardOpts,
+  selectWizardResolution,
+  supportsAutoResolution,
+  switchWizardGraphics,
+  toggleWizardBorderless,
+} from '../lib/displayResolution'
 import { AutoInstallerProviderView, AutoInstallStartRequest, CachedInstaller, CreateOpts, DriverSummary, HostReport, Locale, ProvisionRequest, Release, Task, ValidationIssue, VMNetworkSettings } from '../types'
 import { findActiveOfflineTask, taskInstallerPhase } from '../lib/tasks'
 import { Button, IconButton } from '../ui/controls'
-import { NumberField, PopupSelect, RangeField, Segmented, SetGroup, SetRow, Switch } from '../ui/settings'
+import { NumberField, OptionCards, PopupSelect, RangeField, ScreenArt, Segmented, SetGroup, SetRow, Switch } from '../ui/settings'
 import { Modal } from '../ui/dialog'
 import { api } from '../wails'
 import { AutoInstallDraftFields, AutoInstallOCRStatusRow, AutoInstallPreflightFields, defaultAutoInstallDraft, validateAutoInstallDraft } from './AutoInstallPanel'
@@ -50,12 +59,14 @@ const BUILTIN_MACOS_DRIVER = 'builtin.driver.reims-macos'
 export interface WizardDraft {
   opts: CreateOpts
   step: number
+  manualResolution?: boolean
 }
 
 interface Props {
   locale: Locale
   host: HostReport
   fixedModeSupported?: boolean
+  captureSupported?: boolean
   tasks?: Task[]
   draft?: WizardDraft | null
   autoInstallers?: AutoInstallerProviderView[]
@@ -84,7 +95,7 @@ const SOURCES: { mode: 'offline' | 'apple' | 'installer' | 'disk'; icon: LucideI
   { mode: 'disk', icon: HardDrive, title: 'srcDiskTitle', sub: 'srcDiskSub' },
 ]
 
-export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported = false, tasks = [], draft, autoInstallers = [], onClose, onSubmit }) => {
+export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported = false, captureSupported = false, tasks = [], draft, autoInstallers = [], onClose, onSubmit }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const [step, setStep] = useState(draft?.step ?? 1)
   // Once the user has reached the review step, keep validating so step markers stay current.
@@ -100,6 +111,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported
   const [dependencyBusy, setDependencyBusy] = useState(false)
   const [dependencyRefresh, setDependencyRefresh] = useState(0)
   const [autoDraft, setAutoDraft] = useState<AutoInstallDraftFields>(() => defaultAutoInstallDraft())
+  const [validationRefresh, setValidationRefresh] = useState(0)
 
   useEffect(() => {
     let live = true
@@ -109,6 +121,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported
   const activeDriver = drivers.find((d) => d.id === driverID)
   const isCustomDriver = driverID !== BUILTIN_MACOS_DRIVER && !!activeDriver
 
+  const defaultGraphics = host.recommended_gpu ? 'reims-vgpu' : 'vmware-svga'
   const [opts, setOpts] = useState<CreateOpts>(draft?.opts ?? {
     name: 'macos-tahoe',
     dir: '',
@@ -123,14 +136,14 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported
     disk: '',
     disk_mode: 'copy',
     disk_controller: 'nvme',
-    graphics: host.recommended_gpu ? 'reims-vgpu' : 'vmware-svga',
+    graphics: defaultGraphics,
     // Default to "auto" rather than a DriverStore FileRepository ICD path so
     // Windows GPU driver updates never break existing VM configs.
     gpu: 'auto',
-    resolution: recommendedResolution(host),
+    ...initialWizardResolution(host, fixedModeSupported, defaultGraphics),
     displays: 1,
     borderless: false,
-    capture: false,
+    ...(captureSupported ? { capture: false } : {}),
     audio: true,
     network: false,
     network_mode: 'off',
@@ -139,6 +152,9 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported
     guest_lang: defaultGuestLang(locale),
     start: true,
   })
+  const [manualResolutionPicked, setManualResolutionPicked] = useState(() =>
+    initialWizardManualResolution(draft),
+  )
   const [networkTouched, setNetworkTouched] = useState(!!draft?.opts)
   const set = (patch: Partial<CreateOpts>) => setOpts((o) => ({ ...o, ...patch }))
 	const networkMode = opts.network_mode ?? (opts.network ? 'nat' : 'off')
@@ -160,9 +176,25 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported
 	}, [step, networkMode, locale])
   const windowPresets = windowDisplayPresets(host, fixedModeSupported)
   const fullscreenPresets = fullscreenDisplayPresets(host)
+  const activePresets: FullscreenDisplayPreset[] = opts.borderless ? fullscreenPresets : windowPresets
+  const autoPreset = resolveAutoDisplayPreset(host, !!opts.borderless, fixedModeSupported)
+  const effectiveOpts = useMemo(
+    () => resolveEffectiveWizardOpts(opts, autoPreset),
+    [opts, autoPreset.resolution],
+  )
+  const changeGraphics = (graphics: CreateOpts['graphics']) => {
+    set(switchWizardGraphics({ graphics, manualResolutionPicked, autoPreset }))
+  }
+  const resArt = (r: string) => {
+    const m = /^(\d+)\s*[x×]\s*(\d+)$/i.exec(r)
+    return m ? <ScreenArt w={Number(m[1])} h={Number(m[2])} /> : <ScreenArt w={16} h={10} />
+  }
 
   const buildPayload = (): CreateOpts => {
-    const p: CreateOpts = { ...opts, offline: opts.source_mode === 'offline' }
+    const p: CreateOpts = { ...effectiveOpts, offline: effectiveOpts.source_mode === 'offline' }
+    if (!captureSupported) {
+      delete p.capture
+    }
     if (p.source_mode === 'offline') {
       p.installer = ''
       p.disk = ''
@@ -210,6 +242,13 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported
     : 0
 
   useEffect(() => {
+    if (!reviewed || issues.length === 0) return
+    const onFocus = () => setValidationRefresh((n) => n + 1)
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [reviewed, issues.length])
+
+  useEffect(() => {
     if (!reviewed && step !== REVIEW_STEP) return
     let live = true
     setChecking(true)
@@ -226,7 +265,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported
         .finally(() => { if (live) setChecking(false) })
     }, 200)
     return () => { live = false; clearTimeout(timer) }
-  }, [step, reviewed, opts])
+  }, [step, reviewed, effectiveOpts, validationRefresh, captureSupported])
 
   const pickDir = async () => {
     const dir = await api.PickDirectory(tr('vmDir'))
@@ -248,6 +287,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported
   const handleCreate = () => {
     if (dependencyBusy || networkBlocked || !autoInstallValid) return
     const payload = buildPayload()
+    const savedDraft: WizardDraft = { opts: effectiveOpts, step: REVIEW_STEP, manualResolution: manualResolutionPicked }
     const provisionReq: ProvisionRequest | undefined = provisionActive
       ? {
           full_name: autoDraft.fullName.trim(),
@@ -273,10 +313,10 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported
         save_unlock_credential: provisionActive && autoDraft.saveUnlockCredential,
         start_vm_if_stopped: true,
       }
-      onSubmit({ ...payload, start: false }, { opts, step: REVIEW_STEP }, autoReq, provisionReq)
+      onSubmit({ ...payload, start: false }, savedDraft, autoReq, provisionReq)
       return
     }
-    onSubmit(payload, { opts, step: REVIEW_STEP }, undefined, provisionReq)
+    onSubmit(payload, savedDraft, undefined, provisionReq)
   }
   const issueSteps = new Set(reviewed ? issues.map(stepOfIssue) : [])
 
@@ -574,7 +614,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported
                   <Segmented
                     label={tr('graphicsBackend')}
                     value={opts.graphics}
-                    onChange={(graphics) => set({ graphics })}
+                    onChange={changeGraphics}
                     options={[
                       { value: 'reims-vgpu' as const, label: tr('graphicsReimsShort') },
                       { value: 'vmware-svga' as const, label: tr('graphicsSvgaShort') },
@@ -595,7 +635,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported
                       <button
                         type="button"
                         className="link-btn"
-                        onClick={() => set({ graphics: 'vmware-svga' })}
+                        onClick={() => changeGraphics('vmware-svga')}
                       >
                         {tr('gpuSwitchSvga')}
                       </button>
@@ -631,23 +671,47 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported
                 disabled={opts.graphics !== 'reims-vgpu'}
                 reason={tr('gpuSvgaReason')}
                 desc={[hostDisplayDesc(host, tr), !opts.borderless ? hostDisplayAdvice(host, tr, windowPresets) : undefined].filter(Boolean).join(' · ') || undefined}
-                control={
-                  <PopupSelect
-                    id="vm-res"
+                block={
+                  <OptionCards
                     label={tr('resolution')}
-                    value={opts.resolution}
-                    onChange={(resolution) => set({ resolution })}
-                    options={(opts.borderless ? fullscreenPresets : windowPresets).map((p: FullscreenDisplayPreset) => ({
-                      value: p.resolution,
-                      label: p.label,
-                      detail: [
-                        p.hidpi ? `${tr('hidpiPresetBadge')} · ${hidpiLooksLike(p.resolution, tr) ?? ''}` : '',
-                        p.scaleBadge ?? '',
-                        p.native ? tr('resNativeBadge') : '',
-                        p.scaleToFit ? tr('resScaleToFitWindow') : '',
-                        p.recommended ? tr('recommendedBadge') : '',
-                      ].filter(Boolean).join(' · ') || undefined,
-                    }))}
+                    value={supportsAutoResolution(opts.graphics) && opts.auto_resolution ? AUTO_RESOLUTION_OPTION : opts.resolution}
+                    onChange={(v) => {
+                      setManualResolutionPicked(v !== AUTO_RESOLUTION_OPTION)
+                      set(selectWizardResolution(v, autoPreset))
+                    }}
+                    options={buildResolutionOptions({
+                      graphics: opts.graphics,
+                      autoPreset,
+                      activePresets,
+                    }).map((item) => {
+                      const p = item.preset!
+                      if (item.kind === 'auto') {
+                        return {
+                          value: item.value,
+                          title: tr('resAuto'),
+                          sub: tr('resAutoSub', { res: p.label }),
+                          art: resArt(p.resolution),
+                          badges: [
+                            p.hidpi ? tr('hidpiPresetBadge') : '',
+                            p.scaleBadge ?? '',
+                            tr('recommendedBadge'),
+                          ].filter(Boolean),
+                        }
+                      }
+                      return {
+                        value: item.value,
+                        title: p.label,
+                        sub: p.hidpi ? hidpiLooksLike(p.resolution, tr) : undefined,
+                        art: resArt(p.resolution),
+                        badges: [
+                          p.hidpi ? tr('hidpiPresetBadge') : '',
+                          p.scaleBadge ?? '',
+                          p.native ? tr('resNativeBadge') : '',
+                          p.scaleToFit ? tr('resScaleToFitWindow') : '',
+                          p.recommended ? tr('recommendedBadge') : '',
+                        ].filter(Boolean),
+                      }
+                    })}
                   />
                 }
               />
@@ -701,11 +765,13 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported
                 title={tr('enableAudio')}
                 control={<Switch label={tr('enableAudio')} checked={!!opts.audio} onChange={(audio) => set({ audio })} />}
               />
-              <SetRow
-                title={tr('captureInput')}
-                desc={tr('captureInputHint')}
-                control={<Switch label={tr('captureInput')} checked={!!opts.capture} onChange={(capture) => set({ capture })} />}
-              />
+              {captureSupported && (
+                <SetRow
+                  title={tr('captureInput')}
+                  desc={tr('captureInputHint')}
+                  control={<Switch label={tr('captureInput')} checked={!!opts.capture} onChange={(capture) => set({ capture })} />}
+                />
+              )}
               <SetRow
                 title={tr('fullscreenLaunch')}
                 desc={opts.borderless ? tr('fullscreenDecoupledHint') : tr('fullscreenLaunchHint')}
@@ -713,12 +779,14 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported
                   <Switch
                     label={tr('fullscreenLaunch')}
                     checked={!!opts.borderless}
-                    onChange={(borderless) => {
-                      const list = borderless ? fullscreenPresets : windowPresets
-                      const keep = list.some((p) => canKeepDisplayPreset(p, opts.resolution, borderless))
-                      const fallback = list.find((p) => p.recommended)?.resolution ?? list[0]?.resolution ?? opts.resolution
-                      set(keep ? { borderless } : { borderless, resolution: fallback })
-                    }}
+                    onChange={(borderless) => set(toggleWizardBorderless({
+                      borderless,
+                      opts,
+                      host,
+                      fixedModeSupported,
+                      windowPresets,
+                      fullscreenPresets,
+                    }))}
                   />
                 }
               />
@@ -734,7 +802,8 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported
           <Review
             locale={locale}
             host={host}
-            opts={opts}
+            opts={effectiveOpts}
+            captureSupported={captureSupported}
             networkUplink={networkAdapters?.find((adapter) => adapter.guid === opts.uplink_guid)?.name}
             issues={issues}
             checking={checking}
@@ -802,6 +871,7 @@ interface ReviewProps {
   locale: Locale
   host: HostReport
   opts: CreateOpts
+  captureSupported: boolean
   issues: ValidationIssue[]
   checking: boolean
   command: string
@@ -821,7 +891,7 @@ type Row = { label: string; value: string; mono?: boolean }
 const fileName = (p?: string) => (p ?? '').split(/[\\/]/).pop() || (p ?? '')
 
 /** Step ⑤: what will be created, grouped by the step that set it, with the CLI equivalent folded away. */
-const Review: React.FC<ReviewProps> = ({ locale, host, opts, issues, checking, command, provisionSupported, autoInstaller, autoDraft, onAutoDraft, onEdit, onName, onDir, onPickDir, onStartAfter, networkUplink }) => {
+const Review: React.FC<ReviewProps> = ({ locale, host, opts, captureSupported, issues, checking, command, provisionSupported, autoInstaller, autoDraft, onAutoDraft, onEdit, onName, onDir, onPickDir, onStartAfter, networkUplink }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const [copied, setCopied] = useState(false)
   const onOff = (b?: boolean) => tr(b ? 'summaryOn' : 'off')
@@ -834,7 +904,7 @@ const Review: React.FC<ReviewProps> = ({ locale, host, opts, issues, checking, c
       ? tr('summaryInstallerSource', { file: fileName(opts.installer) })
       : tr('summaryDiskSource', { file: fileName(opts.disk) })
 
-  const res = (opts.resolution ?? '').replace(/x/i, ' × ')
+  const res = formatResolutionLabel(opts.resolution ?? '', !!opts.auto_resolution, tr)
   const graphicsRows: Row[] = opts.graphics === 'reims-vgpu'
     ? [
         { label: tr('factGraphics'), value: `${gpuLabel(locale, opts.gpu, host)} · reims-vgpu` },
@@ -876,7 +946,7 @@ const Review: React.FC<ReviewProps> = ({ locale, host, opts, issues, checking, c
         ...graphicsRows,
         { label: tr('fieldAudio'), value: onOff(opts.audio) },
         { label: tr('fieldNetwork'), value: opts.network_mode === 'bridge' ? `${tr('networkBridge')} · ${networkUplink ?? tr('bridgeUplink')}` : tr((opts.network_mode ?? (opts.network ? 'nat' : 'off')) === 'off' ? 'off' : 'networkNAT') },
-        { label: tr('captureInput'), value: onOff(opts.capture) },
+        ...(captureSupported ? [{ label: tr('captureInput'), value: onOff(opts.capture) }] : []),
         { label: tr('summarySSH'), value: opts.ssh_port ? tr('summarySSHPort', { n: opts.ssh_port }) : tr('off') },
         { label: tr('summaryLogs'), value: onOff(opts.logs) },
       ],
@@ -884,7 +954,8 @@ const Review: React.FC<ReviewProps> = ({ locale, host, opts, issues, checking, c
   ]
 
   const nameIssue = issues.find((i) => i.field === 'name')?.message
-  const general = issues.filter((i) => stepOfIssue(i) === REVIEW_STEP && i.field !== 'name')
+  const dirIssue = issues.find((i) => i.field === 'dir')?.message
+  const general = issues.filter((i) => stepOfIssue(i) === REVIEW_STEP && i.field !== 'name' && i.field !== 'dir')
 
   const copy = async () => {
     try {
@@ -908,6 +979,7 @@ const Review: React.FC<ReviewProps> = ({ locale, host, opts, issues, checking, c
         <SetRow
           title={tr('vmDir')}
           desc={opts.dir ? <span className="mono path-text" title={opts.dir}>{opts.dir}</span> : tr('summaryDefaultDir')}
+          error={dirIssue}
           control={
             <div className="hstack">
               {opts.dir && <Button variant="ghost" onClick={() => onDir('')}>{tr('useDefault')}</Button>}

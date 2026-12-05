@@ -6,7 +6,7 @@ import { cachePath, REPO_ROOT, resolveStorageRoot } from './debug/paths.mjs'
 import { createTemporaryFiles } from './debug/temporary-files.mjs'
 
 const changelog = path.join(REPO_ROOT, 'CHANGELOG.md')
-const changes = path.join(REPO_ROOT, 'changes')
+const changes = path.join(REPO_ROOT, '.github', 'changes')
 const versionPart = '(?:0|[1-9]\\d*)'
 const tagPattern = `v${versionPart}\\.${versionPart}\\.${versionPart}`
 const versionHeading = new RegExp(`^## (${tagPattern}) — (\\d{4}-\\d{2}-\\d{2})$`, 'm')
@@ -60,7 +60,7 @@ function readChanges() {
     throw error
   }
   const fragments = files.map((file) => {
-    const label = `changes/${file.name}`
+    const label = `.github/changes/${file.name}`
     if (!file.isFile() || !/^[a-z0-9]+(?:-[a-z0-9]+)*\.json$/.test(file.name)) {
       throw new Error(`${label} must be a regular <slug>.json file`)
     }
@@ -194,7 +194,7 @@ function prepare(tag, date, storage) {
     }
     for (const { name, raw } of fragments) {
       const file = path.join(changes, name)
-      if (fs.readFileSync(file, 'utf8') !== raw) throw new Error(`changes/${name} was edited during preparation`)
+      if (fs.readFileSync(file, 'utf8') !== raw) throw new Error(`.github/changes/${name} was edited during preparation`)
       fs.unlinkSync(file)
     }
     console.log(`changelog: ${tag} prepared, cleared ${fragments.length} fragment(s)`)

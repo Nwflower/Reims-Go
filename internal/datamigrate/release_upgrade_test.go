@@ -37,7 +37,10 @@ func TestUnstampedReleaseUpgradeRestoresOriginalBackup(t *testing.T) {
 	if got := marker(t, vmDir); got != driver.BuiltinReimsMacOSDriverID {
 		t.Fatalf("owner marker = %q", got)
 	}
-	st := plugin.ReadState(root)
+	st, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
 	rec := st.Plugins[guest.ID]
 	if rec == nil || guest.SettingOn(rec.AppSettings, guest.SettingWHPXFallback) || guest.SettingOn(rec.AppSettings, guest.SettingInstallGuide) {
 		t.Fatalf("guest settings = %+v", rec)

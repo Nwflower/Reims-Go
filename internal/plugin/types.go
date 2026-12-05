@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
 const (
@@ -267,6 +268,7 @@ type Manifest struct {
 	Publisher      string               `json:"publisher,omitempty"`
 	License        string               `json:"license,omitempty"`
 	Homepage       string               `json:"homepage,omitempty"`
+	Icon           *PluginIcon          `json:"icon,omitempty"`
 	Engines        Engines              `json:"engines,omitempty"`
 	Platforms      []string             `json:"platforms,omitempty"`
 	L10n           string               `json:"l10n,omitempty"` // relative directory holding <locale>.json bundles for plugin:<id>:*
@@ -359,7 +361,6 @@ type ThemeContribution struct {
 	Icons       map[string]string `json:"icons,omitempty"`
 	BrandMark   string            `json:"brandMark,omitempty"`
 	Background  string            `json:"background,omitempty"`
-	Sounds      map[string]string `json:"sounds,omitempty"`
 	Stylesheet  string            `json:"stylesheet,omitempty"` // relative path inside package
 	Decorations []ThemeDecoration `json:"decorations,omitempty"`
 	UIScript    string            `json:"uiScript,omitempty"` // requires ui:script
@@ -556,41 +557,17 @@ type GuestDriverContribution struct {
 }
 
 // VMRef identifies a VM by owning driver and name on the Sidecar wire.
-type VMRef struct {
-	DriverID string `json:"driver_id"`
-	Name     string `json:"name"`
-}
+type VMRef = pluginproto.VMRef
 
 // VMEndpoint is one way to reach a guest, as a Sidecar reports it. The
 // internal/driver package validates and acts on it.
-type VMEndpoint struct {
-	Kind   string `json:"kind"`
-	Host   string `json:"host,omitempty"`
-	Port   int    `json:"port,omitempty"`
-	User   string `json:"user,omitempty"`
-	Distro string `json:"distro,omitempty"`
-	VM     string `json:"vm,omitempty"`
-	Serial string `json:"serial,omitempty"`
-	Ready  bool   `json:"ready"`
-}
+type VMEndpoint = pluginproto.VMEndpoint
 
 // GuestOSInfo describes the guest operating system on the Sidecar wire.
-type GuestOSInfo struct {
-	Family  string `json:"family,omitempty"`
-	Distro  string `json:"distro,omitempty"`
-	Version string `json:"version,omitempty"`
-	Arch    string `json:"arch,omitempty"`
-}
+type GuestOSInfo = pluginproto.GuestOSInfo
 
 // ReportedVMState is the payload of `host/vm.reportState`.
-type ReportedVMState struct {
-	Ref       VMRef        `json:"ref"`
-	State     string       `json:"state"`
-	Ready     *bool        `json:"ready,omitempty"`
-	Phase     string       `json:"phase,omitempty"`
-	Endpoints []VMEndpoint `json:"endpoints,omitempty"`
-	GuestOS   *GuestOSInfo `json:"guest_os,omitempty"`
-}
+type ReportedVMState = pluginproto.ReportedVMState
 
 // HookContribution subscribes a Sidecar or L2 script to a lifecycle event.
 type HookContribution struct {
@@ -822,6 +799,7 @@ type PluginInfo struct {
 	Publisher           string           `json:"publisher,omitempty"`
 	License             string           `json:"license,omitempty"`
 	Homepage            string           `json:"homepage,omitempty"`
+	Icon                *PluginIcon      `json:"icon,omitempty"`
 	Source              SourceKind       `json:"source"`
 	Trust               TrustLevel       `json:"trust"`
 	Tier                Tier             `json:"tier"`
@@ -832,6 +810,7 @@ type PluginInfo struct {
 	InUse               bool             `json:"in_use"`
 	Error               string           `json:"error,omitempty"`
 	DegradedReason      string           `json:"degraded_reason,omitempty"`
+	RuntimeWarning      string           `json:"runtime_warning,omitempty"`
 	Permissions         []PermissionSpec `json:"permissions,omitempty"`
 	ApprovedPermissions []string         `json:"approved_permissions,omitempty"`
 	NeedsApproval       bool             `json:"needs_approval"`

@@ -15,8 +15,8 @@ import (
 	"github.com/Nwflower/reims-go/internal/dataroot"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	rt "github.com/Nwflower/reims-go/internal/runtime"
 	"github.com/Nwflower/reims-go/internal/version"
-	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // DataRootChoice is a suggested data folder on one drive.
@@ -102,6 +102,10 @@ func (a *App) CheckDataRoot(dir string) DataRootCheck {
 // existing reims-go config there (its runtimes and VMs), records the choice for
 // the next launch and leaves first-launch setup.
 func (a *App) CompleteSetup(dir string) error {
+	a.selectionMu.Lock()
+	defer a.selectionMu.Unlock()
+	a.configMu.Lock()
+	defer a.configMu.Unlock()
 	a.mu.Lock()
 	locale := a.cfg.Locale
 	a.mu.Unlock()
@@ -116,12 +120,17 @@ func (a *App) CompleteSetup(dir string) error {
 	}
 
 	cfgPath := filepath.Join(dir, "reims-go.json")
+	_, existingCfgErr := os.Stat(cfgPath)
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", cfgPath, err)
 	}
+	recordedOldRoot := ""
+	if existingCfgErr == nil {
+		recordedOldRoot = cfg.DataRoot
+	}
 	cfg.DataRoot = dir
-	if _, statErr := os.Stat(cfgPath); statErr != nil {
+	if existingCfgErr != nil {
 		cfg.Locale = locale // a new folder keeps the language picked on this screen
 	}
 	if err := cfg.EnsureDirs(); err != nil {
@@ -130,7 +139,7 @@ func (a *App) CompleteSetup(dir string) error {
 	if err := writable(dir); err != nil {
 		return err
 	}
-	if err := config.Save(cfgPath, cfg); err != nil {
+	if err := rt.SavePreferences(cfg); err != nil {
 		return err
 	}
 	if err := config.SaveLocation(dir); err != nil {
@@ -145,14 +154,15 @@ func (a *App) CompleteSetup(dir string) error {
 	a.syncClipboardStagingLocked()
 	a.mu.Unlock()
 	a.logDataRoot(st)
+	if st.Writable() {
+		a.relocateRegisteredVMs(dir, recordedOldRoot)
+	}
 	// Nothing touching the data folder ran before setup (startup), so plugins
 	// start now whichever folder was chosen.
 	a.resetDataRootCaches()
 	a.reloadPlugins()
 	a.wakePoll()
-	if a.ctx != nil {
-		wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
-	}
+	a.emitStateChanged()
 	return nil
 }
 

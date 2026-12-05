@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,6 +22,7 @@ import (
 	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
 	"github.com/Nwflower/reims-go/internal/packetbridge"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/internal/plugin/market"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	"github.com/Nwflower/reims-go/internal/tray"
 	"github.com/Nwflower/reims-go/internal/version"
@@ -78,6 +78,8 @@ type AppState struct {
 	DetectedLocale      string          `json:"detected_locale,omitempty"`
 	EffectiveLocale     string          `json:"effective_locale,omitempty"`
 	MissingFontHint     string          `json:"missing_font_hint,omitempty"`
+
+	RuntimeCaptureSupported bool `json:"runtime_capture_supported"`
 }
 
 type rebootWatcherEntry struct {
@@ -104,6 +106,8 @@ type App struct {
 	vmNetworkLocksMu     sync.Mutex
 	ctx                  context.Context
 	mu                   sync.Mutex
+	configMu             sync.Mutex // serializes config writes and data root changes
+	selectionMu          sync.Mutex // keeps a GUI selection in its data root across UAC
 	cfg                  *config.Config
 	transitions          map[string]string
 	pendingChanges       map[string][]PendingChange
@@ -118,8 +122,9 @@ type App struct {
 	resolveFolderVolume   func(string) (host.DirectoryVolume, error)
 	imeBridge             *host.IMEBridge
 
-	trayMgr        *tray.Manager
-	allowQuit      bool
+	trayMgr            *tray.Manager
+	allowQuit          bool
+	launchPrevDataRoot string
 	quitMode       string
 	vmStarts       sync.WaitGroup
 	lastVMs        []driver.VMListItem
@@ -133,10 +138,9 @@ type App struct {
 	root           dataroot.Status          // how the current data folder opened (dataroot_flow.go)
 	launch         cli.WindowArgs           // flags this window was started with (window_launch.go)
 	trayIcon       []byte                   // embedded PNG passed in from package main
-	logCaptures    map[string][]*logCapture // emitLog source → captures (window_launch.go)
+	logCaptures    map[string][]*logCapture // emitLog source 鈫?captures (window_launch.go)
 	pluginMgr      *plugin.Manager
-	pluginFiles    map[string]pluginFileGrant
-	pluginMarket   *plugin.MarketClient
+	pluginMarket   *market.MarketClient
 	controlServer  *control.Server
 	driverRouter   *driver.Router
 	vmStateTable   *driver.StateTable
@@ -149,25 +153,13 @@ type App struct {
 
 	displayPlacements sync.Map
 
-	keymapMu          sync.Mutex
-	keymapPIDs        map[string]int
-	fallbackInputSvc  *host.InputService
 	inputShuttingDown bool
-	// computerUseOwnedVMs caches ownership markers for MCP-created temporary VMs.
-	computerUseOwnedVMs map[string]map[string]bool
-	computerUseCloneMu  sync.Mutex
-	fullscreenHotkey    host.FullscreenHotkeyService
-	fullscreenSyncMu    sync.Mutex
-	fullscreenTargets   fullscreenHotkeyTargetCache
+	fullscreenHotkey  host.FullscreenHotkeyService
+	fullscreenSyncMu  sync.Mutex
+	fullscreenTargets fullscreenHotkeyTargetCache
 
-	// Plugin elevation requests (elevate_flow.go).
-	elevatePromptMu sync.Mutex
-	elevateMu       sync.Mutex
-	elevatePending  map[string]chan bool
-	elevateSeq      uint64
-	elevateEmit     func(ElevationPrompt)
-	elevateDismiss  func(string)
-	elevateRunner   elevationRunner
+	// Host-side plugin API service (computer-use, secrets, downloads, elevation, file grants).
+	hostAPI HostAPIService
 
 	// #105 host confirmation & protected-phase grants (confirm_flow.go).
 	confirmMu              sync.Mutex
@@ -210,10 +202,13 @@ type Lifecycle struct {
 func New(trayIcon []byte, launch cli.WindowArgs) (*App, Lifecycle) {
 	i18n.SetDetailRedactor(host.RedactText)
 	cfg, needsSetup, err := config.Resolve()
+	launchPrevDataRoot := ""
 	if launch.DataRoot != "" {
 		cfg, err = config.Load(filepath.Join(launch.DataRoot, "reims-go.json"))
 		if err != nil {
 			cfg = config.Default()
+		} else if cfg.DataRoot != "" && !sameDataFolder(cfg.DataRoot, launch.DataRoot) {
+			launchPrevDataRoot = cfg.DataRoot
 		}
 		cfg.DataRoot = launch.DataRoot
 		needsSetup = false
@@ -221,9 +216,10 @@ func New(trayIcon []byte, launch cli.WindowArgs) (*App, Lifecycle) {
 		cfg = config.Default()
 	}
 	a := &App{
-		cfg:            cfg,
-		needsSetup:     needsSetup,
-		launch:         launch,
+		cfg:                cfg,
+		needsSetup:         needsSetup,
+		launch:             launch,
+		launchPrevDataRoot: launchPrevDataRoot,
 		trayIcon:       trayIcon,
 		transitions:    make(map[string]string),
 		pendingChanges: make(map[string][]PendingChange),
@@ -231,10 +227,11 @@ func New(trayIcon []byte, launch cli.WindowArgs) (*App, Lifecycle) {
 		pollWake:       make(chan struct{}, 1),
 		diskPaths:      make(map[string]cachedDiskPath),
 		procSamples:    make(map[string]host.ProcessSample),
-		pluginFiles:    make(map[string]pluginFileGrant),
 		uiHealth:       uiHealthState{windowHidden: launch.Background},
 		displayHost:    vmDisplayHost{displays: host.ConnectedDisplays, move: host.MoveProcessWindowToDisplay},
 	}
+	a.hostAPI.app = a
+	a.hostAPI.pluginFiles = make(map[string]pluginFileGrant)
 	return a, Lifecycle{
 		OnStartup:              a.startup,
 		OnBeforeClose:          a.beforeClose,
@@ -313,7 +310,7 @@ func (a *App) beforeClose(ctx context.Context) bool {
 	if tasks.hasRunningDownload() {
 		// Closing now would abort a download: ask first. The window's
 		// confirmation calls QuitApp, which lets the next close through.
-		wailsRuntime.EventsEmit(ctx, "reims:confirm-close-downloads", true)
+		a.emit("reims:confirm-close-downloads", true)
 		return true
 	}
 	return false
@@ -332,12 +329,8 @@ func (a *App) shutdown(ctx context.Context) {
 	a.stopPluginControlServer()
 	a.mu.Lock()
 	a.inputShuttingDown = true
-	fallback := a.fallbackInputSvc
 	a.mu.Unlock()
 	a.fullscreenHotkey.Close()
-	if fallback != nil {
-		fallback.Close()
-	}
 	a.shutdownPlugins()
 	a.mu.Lock()
 	for name, entry := range a.rebootWatchers {
@@ -364,429 +357,6 @@ func (a *App) shutdown(ctx context.Context) {
 	releaseVMTyping("")
 }
 
-// pollVMs refreshes the VM list every pollBusy while a VM is starting or
-// stopping and every pollSteady otherwise; each tick runs one `reims-ctl list`.
-// Start, stop and delete call wakePoll so their result shows up at once.
-const (
-	pollSessionDiscover = 500 * time.Millisecond
-	pollBusy            = 2 * time.Second
-	// Exits are caught at once by watchExits and GUI actions call wakePoll, so
-	// the steady tick only has to notice VMs started or removed elsewhere (CLI).
-	pollSteady = 10 * time.Second
-	// polledMaxAge is how old lastVMs may be for polledVMs to reuse it. It sits
-	// above pollSteady so a poll that runs a little late still counts.
-	polledMaxAge = pollSteady + 3*time.Second
-)
-
-func (a *App) pollVMs(ctx context.Context) {
-	timer := time.NewTimer(pollBusy)
-	defer timer.Stop()
-	// Cache static hybrid P-core mask once instead of querying host every tick.
-	a.mu.Lock()
-	initRoot := a.cfg.DataRoot
-	a.mu.Unlock()
-	cachedHost := host.Inspect(initRoot)
-	var lastSig string
-	pinnedPIDs := make(map[int]bool)
-	guideCheckedPIDs := make(map[int]bool)
-	lastGuideMgr := a.getInstallGuideManager()
-	exitWatched := make(map[int]bool)
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-		case <-a.pollWake:
-		}
-		a.mu.Lock()
-		next := pollSteady
-		if len(a.transitions) > 0 {
-			next = pollBusy
-		}
-		a.mu.Unlock()
-		if a.hasUnboundAgentSession() {
-			next = pollSessionDiscover
-		} else if next > pollBusy && a.hasActiveAgentSessions() {
-			next = pollBusy
-		}
-		timer.Reset(next)
-		// reims-ctl keeps its state in the data folder; leave it alone until
-		// setup has chosen one, and while it is open read-only.
-		if !a.dataRootUsable() {
-			continue
-		}
-		vms, err := a.listVMsInternal(ctx)
-		if err != nil {
-			a.mu.Lock()
-			changed := a.lastVMListErr == nil || a.lastVMListErr.Error() != err.Error()
-			a.lastVMListErr = err
-			if a.lastVMsAt.IsZero() && a.lastVMs == nil {
-				a.lastVMs = vms
-			}
-			a.lastVMsAt = time.Now()
-			a.mu.Unlock()
-			if changed {
-				a.emitLifecycleStateChanged()
-			}
-			continue
-		}
-		a.syncComputerUseOwnership(vms)
-		// Only VMs whose process the host neither spawned (the broker watches
-		// those through their job) nor leaves to the driver (hosted) need a
-		// per-PID exit watcher.
-		procVMs := make([]driver.VMListItem, 0, len(vms))
-		for _, vm := range vms {
-			if !driver.IsHosted(vm.Capabilities) && !a.brokerRunsVM(vm.DriverID, vm.Name) {
-				procVMs = append(procVMs, vm)
-			}
-		}
-		watchExits(ctx, procVMs, exitWatched, a.wakePoll)
-		type pinCandidate struct {
-			driverID string
-			name     string
-			dir      string
-			pid      int
-		}
-		var toPin []pinCandidate
-		a.mu.Lock()
-		loc := a.cfg.Locale
-		autoPin := a.cfg.AutoPinPCores
-		tm := a.trayMgr
-		runningCount := 0
-		var b strings.Builder
-		var imeTargets []host.IMETarget
-		for _, vm := range vms {
-			key := vmKeyForDriver(vm.DriverID, vm.Name)
-			if vm.State == "running" {
-				runningCount++
-				// The remote IME bridge types through the macOS guest's tools.
-				if vm.PID != nil && *vm.PID > 0 && (driver.HasCapability(vm.Capabilities, driver.CapGuestTools) || len(vm.Capabilities) == 0) {
-					imeTargets = append(imeTargets, host.IMETarget{
-						VMName: vm.Name,
-						VMDir:  vm.Dir,
-						PID:    uint32(*vm.PID),
-					})
-				}
-			}
-			if tr, ok := a.transitions[key]; ok {
-				if (tr == "starting" && vm.State == "running") ||
-					(tr == "stopping" && vm.State == "stopped") ||
-					(tr == "suspending" && (vm.State == "suspended" || vm.State == "stopped")) ||
-					(tr == "resuming" && vm.State == "running") {
-					delete(a.transitions, key)
-					if vm.State == "stopped" {
-						delete(a.pendingChanges, key)
-					}
-				}
-			}
-			if vm.State == "running" && vm.PID != nil && *vm.PID > 0 && !pinnedPIDs[*vm.PID] &&
-				!driver.IsHosted(vm.Capabilities) && (driver.HasCapability(vm.Capabilities, driver.CapAffinity) || len(vm.Capabilities) == 0) {
-				pinnedPIDs[*vm.PID] = true
-				toPin = append(toPin, pinCandidate{driverID: vm.DriverID, name: vm.Name, dir: vm.Dir, pid: *vm.PID})
-			}
-			fmt.Fprintf(&b, "%s:%s:%s:%s:%s:%s;", key, vm.State, a.transitions[key], vm.Phase, readyToken(vm.Ready), endpointSignature(vm.Endpoints))
-		}
-		sig := b.String()
-		ib := a.imeBridge
-		liveVMs := make(map[string]struct{}, len(vms))
-		for _, vm := range vms {
-			liveVMs[vmKeyForDriver(vm.DriverID, vm.Name)] = struct{}{}
-		}
-		removedVMs := make(map[string]struct{})
-		for _, vm := range a.lastVMs {
-			key := vmKeyForDriver(vm.DriverID, vm.Name)
-			if _, ok := liveVMs[key]; !ok {
-				removedVMs[key] = struct{}{}
-			}
-		}
-		for name := range a.rebootWatchers {
-			if _, ok := liveVMs[name]; !ok {
-				removedVMs[name] = struct{}{}
-			}
-		}
-		for name := range a.diskPaths {
-			if _, ok := liveVMs[name]; !ok {
-				removedVMs[name] = struct{}{}
-			}
-		}
-		for name := range a.procSamples {
-			if _, ok := liveVMs[name]; !ok {
-				removedVMs[name] = struct{}{}
-			}
-		}
-		maps.DeleteFunc(a.diskPaths, func(name string, _ cachedDiskPath) bool {
-			_, ok := liveVMs[name]
-			return !ok
-		})
-		maps.DeleteFunc(a.procSamples, func(name string, _ host.ProcessSample) bool {
-			_, ok := liveVMs[name]
-			return !ok
-		})
-		var stoppedBridges []string
-		for _, prev := range a.lastVMs {
-			if prev.State != "running" || prev.DriverID != driver.BuiltinReimsMacOSDriverID {
-				continue
-			}
-			key := vmKeyForDriver(prev.DriverID, prev.Name)
-			tr := a.transitions[key]
-			if tr == "starting" || tr == "resuming" {
-				continue
-			}
-			for _, cur := range vms {
-				if cur.DriverID == prev.DriverID && cur.Name == prev.Name && cur.State != "running" {
-					stoppedBridges = append(stoppedBridges, cur.Name)
-					break
-				}
-			}
-		}
-		gt := a.guestTools
-		a.lastVMs = append([]driver.VMListItem(nil), vms...)
-		a.lastVMsAt = time.Now()
-		listRecovered := a.lastVMListErr != nil
-		a.lastVMListErr = nil
-		a.mu.Unlock()
-		for _, vmName := range stoppedBridges {
-			a.stopPacketBridge(vmName)
-			if gt != nil {
-				gt.StopManagementNetwork(vmName)
-			}
-		}
-		prunePinnedPIDs(pinnedPIDs, vms)
-		prunePinnedPIDs(guideCheckedPIDs, vms)
-		guideMgr := a.getInstallGuideManager()
-		if guideMgr != lastGuideMgr {
-			clear(guideCheckedPIDs)
-			lastGuideMgr = guideMgr
-		}
-		runningPIDs := make(map[int]bool, len(vms))
-		for _, vm := range vms {
-			if vm.State == "running" && vm.PID != nil && *vm.PID > 0 {
-				runningPIDs[*vm.PID] = true
-			}
-		}
-		guidesChanged := false
-		if guideMgr != nil {
-			guidesChanged = guideMgr.CancelStopped(runningPIDs)
-		}
-		for key := range removedVMs {
-			name := vmNameFromKey(key)
-			if ref, ok := driver.ParseVMRef(key); ok && ref.DriverID == driver.BuiltinReimsMacOSDriverID {
-				a.stopPacketBridge(name)
-			}
-			a.forgetComputerUseOwnedVM(key)
-			ref, parsed := driver.ParseVMRef(key)
-			// A disabled driver's VMs may leave the list without being deleted.
-			if parsed && a.driverFor(driver.VMInfo{DriverID: ref.DriverID}) != nil {
-				a.discardMaterializedSecretsForVM(key)
-			}
-			a.mu.Lock()
-			delete(a.transitions, key)
-			delete(a.pendingChanges, key)
-			delete(a.guideRecheckVMs, name)
-			delete(a.pendingGuideHandoffs, name)
-			a.mu.Unlock()
-			if !parsed || ref.DriverID == driver.BuiltinReimsMacOSDriverID {
-				// These helpers are keyed by bare name and belong to macOS VMs only.
-				stopVMMonitor(name)
-				releaseVMTyping(name)
-				releaseVMThumbnail(name)
-			} else {
-				releaseVMTypingForDriver(ref.DriverID, ref.Name)
-				releaseVMThumbnailForDriver(ref.DriverID, ref.Name)
-			}
-			if parsed {
-				a.stateTable().Delete(ref)
-			}
-			a.cancelRebootWatcherKey(key)
-			if gt != nil {
-				gt.UnregisterVM(key)
-			}
-		}
-		if ib != nil {
-			ib.SetTargets(imeTargets)
-		}
-		a.syncKeymapRules()
-		a.syncFullscreenHotkeyTargets()
-		a.trackVMPhaseTransitions(vms)
-		a.syncAgentSessionsOnPoll()
-		if tm != nil {
-			effLoc := i18n.EffectiveLocale(loc)
-			if runningCount >= 1 {
-				tm.UpdateTooltip(i18n.M(effLoc, "tray.running", i18n.Vars{"count": runningCount}))
-			} else {
-				tm.UpdateTooltip("Reims-Go")
-			}
-		}
-		shownDetails := make(map[string]driver.VMInfo, len(toPin))
-		for _, cand := range toPin {
-			det, err := a.resolveVMInfo(cand.driverID, cand.name)
-			if err != nil {
-				// Retry boot discovery if the runtime was still starting.
-				delete(pinnedPIDs, cand.pid)
-				continue
-			}
-			vmDir := cand.dir
-			if vmDir == "" {
-				vmDir = det.Directory
-			}
-			if det.Directory == "" {
-				det.Directory = vmDir
-			}
-			shownDetails[vmKeyForDriver(cand.driverID, cand.name)] = det
-			if line, _ := a.applyVMAffinity(loc, cachedHost, driver.NewVMRef(cand.driverID, cand.name), vmDir, autoPin, cand.pid, det.CPUs, false); line != "" {
-				if driver.NewVMRef(cand.driverID, cand.name).DriverID == driver.BuiltinReimsMacOSDriverID {
-					a.emitLog(cand.name, line)
-				} else {
-					a.emitVMLogForDriver(cand.driverID, cand.name, line)
-				}
-			}
-		}
-		if a.syncInstallGuidesOnPoll(ctx, guideMgr, vms, shownDetails, guideCheckedPIDs, loc) {
-			guidesChanged = true
-		}
-		if sig != lastSig || guidesChanged || listRecovered {
-			lastSig = sig
-			wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
-		}
-	}
-}
-
-func (a *App) listVMsInternal(ctx context.Context) ([]driver.VMListItem, error) {
-	a.mu.Lock()
-	svc := a.lifecycleSvc
-	a.mu.Unlock()
-	if svc != nil {
-		vms, err := svc.List(ctx)
-		out := make([]driver.VMListItem, 0, len(vms))
-		for _, vm := range vms {
-			out = append(out, driver.VMListItem{
-				Name: vm.Name, DriverID: vm.DriverID, Dir: vm.Directory, PID: vm.PID, State: vm.State,
-				Capabilities: vm.Capabilities, GuestOS: vm.GuestOS, Phase: vm.Phase, Ready: vm.Ready, Endpoints: vm.Endpoints,
-			})
-		}
-		return out, err
-	}
-	c, err := a.client()
-	if err != nil {
-		return nil, err
-	}
-	vms, err := c.List(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for i := range vms {
-		vms[i].DriverID = driver.BuiltinReimsMacOSDriverID
-	}
-	enrichMacOSVMListStates(vms)
-	return vms, nil
-}
-
-// qemuImage is the executable reims-ctl reports as a running VM's PID.
-const qemuImage = "qemu-system-x86_64.exe"
-
-// watchExits waits on every running VM's QEMU process not yet watched and
-// calls onExit the moment one exits, so a VM that stops by itself (macOS shut
-// down, QEMU quit or crashed) shows as stopped at once instead of at the next
-// steady poll. watched holds the PIDs being waited on; PIDs no longer running
-// are dropped so a reused PID is watched again.
-func watchExits(ctx context.Context, vms []driver.VMListItem, watched map[int]bool, onExit func()) {
-	running := make(map[int]bool, len(vms))
-	for _, vm := range vms {
-		if vm.State != "running" || vm.PID == nil || *vm.PID <= 0 {
-			continue
-		}
-		pid := *vm.PID
-		running[pid] = true
-		if watched[pid] {
-			continue
-		}
-		watched[pid] = true
-		go func() {
-			if err := host.WaitProcessExit(ctx, uint32(pid), qemuImage); err == nil {
-				onExit()
-			}
-		}()
-	}
-	for pid := range watched {
-		if !running[pid] {
-			delete(watched, pid)
-		}
-	}
-}
-
-func prunePinnedPIDs(pinned map[int]bool, vms []driver.VMListItem) {
-	running := make(map[int]struct{}, len(vms))
-	for _, vm := range vms {
-		if vm.State == "running" && vm.PID != nil && *vm.PID > 0 {
-			running[*vm.PID] = struct{}{}
-		}
-	}
-	for pid := range pinned {
-		if _, ok := running[pid]; !ok {
-			delete(pinned, pid)
-		}
-	}
-}
-
-// polledVMs returns the list pollVMs saw last if it is at most polledMaxAge
-// old, so per-VM samplers (stats, thumbnails, heartbeats) don't each spawn
-// their own `reims-ctl list`. A stale or missing poll falls back to one.
-func (a *App) polledVMs(ctx context.Context) ([]driver.VMListItem, error) {
-	a.mu.Lock()
-	if !a.lastVMsAt.IsZero() && time.Since(a.lastVMsAt) <= polledMaxAge {
-		vms := append([]driver.VMListItem(nil), a.lastVMs...)
-		err := a.lastVMListErr
-		a.mu.Unlock()
-		return vms, err
-	}
-	a.mu.Unlock()
-	return a.listVMsInternal(ctx)
-}
-
-// polledVM looks name up in polledVMs.
-func (a *App) polledVM(name string) (driver.VMListItem, bool) {
-	vms, err := a.polledVMs(context.Background())
-	if err != nil {
-		return driver.VMListItem{}, false
-	}
-	for _, vm := range vms {
-		if vm.Name == name {
-			return vm, true
-		}
-	}
-	return driver.VMListItem{}, false
-}
-
-func (a *App) polledVMForDriver(driverID, name string) (driver.VMListItem, bool) {
-	vms, err := a.polledVMs(context.Background())
-	if err != nil {
-		return driver.VMListItem{}, false
-	}
-	driverID = driver.CanonicalDriverID(driverID)
-	if driverID == "" {
-		driverID = driver.BuiltinReimsMacOSDriverID
-	}
-	for _, vm := range vms {
-		if vm.Name == name && driver.CanonicalDriverID(vm.DriverID) == driverID {
-			return vm, true
-		}
-	}
-	return driver.VMListItem{}, false
-}
-
-// wakePoll marks the polled list stale and runs pollVMs now. Call it after
-// anything that changes which VMs exist or run.
-func (a *App) wakePoll() {
-	a.mu.Lock()
-	a.lastVMsAt = time.Time{}
-	a.mu.Unlock()
-	select {
-	case a.pollWake <- struct{}{}:
-	default:
-	}
-}
-
 // cachedDiskPath is one VM's disk path from `reims-ctl show`, kept for
 // diskPathTTL so GetVMStats doesn't run `show` every few seconds.
 type cachedDiskPath struct {
@@ -811,7 +381,7 @@ func (a *App) emitLog(source, line string) {
 	if a.ctx == nil {
 		return
 	}
-	wailsRuntime.EventsEmit(a.ctx, "reims:log", map[string]string{
+	a.emit("reims:log", map[string]string{
 		"ts":     ts,
 		"source": source,
 		"line":   redacted,
@@ -820,8 +390,8 @@ func (a *App) emitLog(source, line string) {
 
 func (a *App) GetState() AppState {
 	a.noteUIAlive()
+	cfgCopy := a.runtimeConfig()
 	a.mu.Lock()
-	cfgCopy := *a.cfg
 	trCopy := make(map[string]string, len(a.transitions))
 	for k, v := range a.transitions {
 		trCopy[k] = v
@@ -840,7 +410,7 @@ func (a *App) GetState() AppState {
 	}
 	runtimes, _ := rt.List(&cfgCopy)
 	active, _ := rt.ResolveActive(&cfgCopy)
-	// The poller's list (≤ polledMaxAge old, and invalidated by wakePoll after
+	// The poller's list (鈮?polledMaxAge old, and invalidated by wakePoll after
 	// start/stop/delete) instead of another `reims-ctl list` per refresh.
 	var vms []driver.VMListItem
 	var listError string
@@ -887,7 +457,7 @@ func (a *App) GetState() AppState {
 		Transitions:         trCopy,
 		PendingChanges:      pcCopy,
 		ActiveGuides:        activeGuides,
-		AgentSessions:       a.ActiveAgentSessions(),
+		AgentSessions:       a.activeAgentSessions(),
 		ProvisionReadyVMs:   a.provisionReadyVMKeys(),
 		InstallGuideEnabled: installGuideEnabled,
 		NeedsSetup:          needsSetup,
@@ -900,46 +470,32 @@ func (a *App) GetState() AppState {
 		DetectedLocale:      string(i18n.DetectOSLocaleTag()),
 		EffectiveLocale:     string(i18n.EffectiveLocale(cfgCopy.Locale)),
 		MissingFontHint:     host.CheckMissingLocaleFontsForUI(string(i18n.EffectiveLocale(cfgCopy.Locale)), i18n.EffectiveLocale(cfgCopy.Locale)),
+
+		RuntimeCaptureSupported: !needsSetup && !rootStatus.ReadOnly && active != nil && runtimeAllowsCapture(*active),
 	}
 }
 
 func (a *App) SetLocale(raw string) error {
+	if err := a.setPreference(func(cfg *config.Config) { cfg.Locale = i18n.ParsePreference(raw) }); err != nil {
+		return err
+	}
 	a.mu.Lock()
-	a.cfg.Locale = i18n.ParsePreference(raw)
-	err := a.saveConfigLocked()
 	eff := i18n.EffectiveLocale(a.cfg.Locale)
 	mgr := a.pluginMgr
 	a.mu.Unlock()
 	if mgr != nil {
 		mgr.NotifyLocaleChanged(eff)
 	}
-	if a.ctx != nil {
-		wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
-	}
-	return err
+	a.emitStateChanged()
+	return nil
 }
 
 func (a *App) SetAutoPinPCores(enabled bool) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.cfg.AutoPinPCores = enabled
-	return a.saveConfigLocked()
+	return a.setPreference(func(cfg *config.Config) { cfg.AutoPinPCores = enabled })
 }
 
 func (a *App) SetMinimizeToTray(enabled bool) error {
-	a.mu.Lock()
-	v := enabled
-	a.cfg.MinimizeToTray = &v
-	err := a.saveConfigLocked()
-	a.mu.Unlock()
-	return err
-}
-
-func (a *App) SetSyncHostMemorySMBIOS(enabled bool) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.cfg.SyncHostMemorySMBIOS = enabled
-	return a.saveConfigLocked()
+	return a.setPreference(func(cfg *config.Config) { cfg.MinimizeToTray = &enabled })
 }
 
 // SetAgentTakeoverPauseSec updates how long Agent input pauses after physical
@@ -951,19 +507,12 @@ func (a *App) SetAgentTakeoverPauseSec(seconds int) error {
 	if seconds > 300 {
 		seconds = 300
 	}
-	a.mu.Lock()
 	v := seconds
-	a.cfg.AgentTakeoverPauseSec = &v
-	err := a.saveConfigLocked()
-	a.mu.Unlock()
-	if err == nil {
-		a.emitStateChangedEvent()
-	}
-	return err
+	return a.setPreference(func(cfg *config.Config) { cfg.AgentTakeoverPauseSec = &v })
 }
 
-// ShowMainWindow restores and focuses the Wails window from the system tray.
-func (a *App) ShowMainWindow() {
+// showMainWindow restores and focuses the Wails window from the system tray.
+func (a *App) showMainWindow() {
 	if a.ctx == nil {
 		return
 	}
@@ -984,20 +533,18 @@ func (a *App) RequestClose() {
 func (a *App) startTray() {
 	mgr, err := tray.Start(a.trayIcon, "Reims-Go", tray.Callbacks{
 		OnShow: func() {
-			a.ShowMainWindow()
+			a.showMainWindow()
 		},
 		OnNewVM: func() {
-			a.ShowMainWindow()
-			if a.ctx != nil {
-				wailsRuntime.EventsEmit(a.ctx, "reims:tray-new-vm")
-			}
+			a.showMainWindow()
+			a.emit("reims:tray-new-vm")
 		},
 		OnVMAction: a.trayVMAction,
 		OnQuit:     a.QuitApp,
 		GetSnapshot: func() tray.Snapshot {
+			cfgCopy := a.runtimeConfig()
 			a.mu.Lock()
-			cfgCopy := *a.cfg
-			loc := a.cfg.Locale
+			loc := cfgCopy.Locale
 			cached := append([]driver.VMListItem(nil), a.lastVMs...)
 			transitions := make(map[string]string, len(a.transitions))
 			for k, v := range a.transitions {
@@ -1015,7 +562,7 @@ func (a *App) startTray() {
 			}
 			effLoc := i18n.EffectiveLocale(loc)
 			activeSessions := map[string]AgentSessionView{}
-			for _, s := range a.ActiveAgentSessions() {
+			for _, s := range a.activeAgentSessions() {
 				activeSessions[s.VMKey] = s
 			}
 			items := make([]tray.VMItem, 0, len(cached))
@@ -1042,8 +589,7 @@ func (a *App) startTray() {
 				items = append(items, item)
 			}
 			return tray.Snapshot{
-				Locale:     effLoc,
-				LocaleZh:   effLoc == i18n.ZhCN,
+				Locale:     i18n.EffectiveLocale(loc),
 				CanSuspend: canSuspend,
 				VMs:        items,
 			}
@@ -1072,39 +618,35 @@ func (a *App) trayVMAction(driverID, name string, act tray.Action) {
 	var failTitle string
 	switch act {
 	case tray.ActStart:
-		err, failTitle = a.StartVMWithDriver(driverID, name), i18n.M(loc, "tray.notify.start_fail", vars)
+		err, failTitle = a.StartVM(driverID, name), i18n.M(loc, "tray.notify.start_fail", vars)
 	case tray.ActSuspend:
-		err, failTitle = a.SuspendVMWithDriver(driverID, name), i18n.M(loc, "tray.notify.suspend_fail", vars)
+		err, failTitle = a.SuspendVM(driverID, name), i18n.M(loc, "tray.notify.suspend_fail", vars)
 	case tray.ActResume:
-		err, failTitle = a.ResumeVMWithDriver(driverID, name), i18n.M(loc, "tray.notify.resume_fail", vars)
+		err, failTitle = a.ResumeVM(driverID, name), i18n.M(loc, "tray.notify.resume_fail", vars)
 	case tray.ActDiscardSuspend:
-		a.ShowMainWindow()
-		if a.ctx != nil {
-			wailsRuntime.EventsEmit(a.ctx, "reims:tray-discard-suspend", name)
-		}
+		a.showMainWindow()
+		a.emit("reims:tray-discard-suspend", name)
 	case tray.ActStop:
-		err, failTitle = a.StopVMWithDriver(driverID, name, false), i18n.M(loc, "tray.notify.stop_fail", vars)
+		err, failTitle = a.StopVM(driverID, name, false), i18n.M(loc, "tray.notify.stop_fail", vars)
 	case tray.ActForceStop:
-		err, failTitle = a.StopVMWithDriver(driverID, name, true), i18n.M(loc, "tray.notify.force_stop_fail", vars)
+		err, failTitle = a.StopVM(driverID, name, true), i18n.M(loc, "tray.notify.force_stop_fail", vars)
 	case tray.ActRestart:
-		err, failTitle = a.RestartVMWithDriver(driverID, name), i18n.M(loc, "tray.notify.restart_fail", vars)
+		err, failTitle = a.RestartVM(driverID, name), i18n.M(loc, "tray.notify.restart_fail", vars)
 	case tray.ActShowWindow:
-		err, failTitle = a.FocusVMWindowWithDriver(driverID, name), i18n.M(loc, "tray.notify.focus_fail", vars)
+		err, failTitle = a.FocusVMWindow(driverID, name), i18n.M(loc, "tray.notify.focus_fail", vars)
 	case tray.ActToggleFullscreen:
-		_, err = a.ToggleVMFullscreenWithDriver(driverID, name)
+		_, err = a.ToggleVMFullscreen(driverID, name)
 		failTitle = i18n.M(loc, "tray.notify.fullscreen_fail", vars)
 	case tray.ActScreenshot:
-		if err = a.CopyVMScreenshotWithDriver(driverID, name); err == nil && tm != nil {
+		if err = a.CopyVMScreenshot(driverID, name); err == nil && tm != nil {
 			tm.Notify(i18n.T(loc, "tray.notify.screenshot_ok"), name, false)
 		}
 		failTitle = i18n.M(loc, "tray.notify.screenshot_fail", vars)
 	case tray.ActSharedFolder:
 		err, failTitle = a.OpenSharedFolder(name), i18n.T(loc, "tray.notify.shared_fail")
 	case tray.ActOpenInApp:
-		a.ShowMainWindow()
-		if a.ctx != nil {
-			wailsRuntime.EventsEmit(a.ctx, "reims:tray-select-vm", name)
-		}
+		a.showMainWindow()
+		a.emit("reims:tray-select-vm", name)
 	case tray.ActStopRemoteControl:
 		err = a.StopAgentSession(driverID, name)
 	}
@@ -1123,46 +665,48 @@ func (a *App) resetDataRootCaches() {
 	a.lastVMListErr = nil
 	a.diskPaths = make(map[string]cachedDiskPath)
 	a.procSamples = make(map[string]host.ProcessSample)
-	a.pluginFiles = make(map[string]pluginFileGrant)
 	a.guideRecheckVMs = nil
 	a.pendingGuideHandoffs = nil
 	a.mu.Unlock()
+	a.hostAPISvc().ResetPluginFiles()
 	cancelPluginTasks("")
 }
 
 func (a *App) SetDataRoot(dir string) error {
+	return a.setDataRoot(dir, host.SyncQEMUASLR)
+}
+
+func (a *App) checkDataRootSwitch(loc i18n.Locale) error {
 	a.mu.Lock()
-	loc := i18n.EffectiveLocale(a.cfg.Locale)
-	prev := a.cfg.DataRoot
-	curLocalePref := a.cfg.Locale
-	curAutoPin := a.cfg.AutoPinPCores
-	curRuntimeChannel := a.cfg.RuntimeChannel
-	curAppUpdateChannel := a.cfg.AppUpdateChannel
-	curMinToTray := a.cfg.MinimizeToTray
-	curSyncHostMemSMBIOS := a.cfg.SyncHostMemorySMBIOS
-	curEnableHvSwitch := a.cfg.EnableHypervisorSwitch
-	curHostDNS := a.hostDNSConfigLocked()
-	curFullscreenHotkeyEnabled := a.cfg.FullscreenHotkeyEnabled
-	curFullscreenHotkey := a.cfg.FullscreenHotkey
+	defer a.mu.Unlock()
 	for _, v := range a.lastVMs {
 		if v.State == "running" || v.State == "starting" || v.State == "stopping" || v.State == "suspending" || v.State == "resuming" {
-			a.mu.Unlock()
 			return i18n.NewCodedError(loc, "E_DATAROOT_BUSY_VMS", "err.dataroot.busy_vms", nil, nil)
 		}
 	}
 	for _, tr := range a.transitions {
 		if tr != "" {
-			a.mu.Unlock()
 			return i18n.NewCodedError(loc, "E_DATAROOT_BUSY_VMS", "err.dataroot.busy_vms", nil, nil)
 		}
 	}
-	a.mu.Unlock()
-
 	// Plugin tasks do not block the switch; resetDataRootCaches cancels them.
 	if hostTaskRunning() {
 		return i18n.NewCodedError(loc, "E_DATAROOT_BUSY_TASKS", "err.dataroot.busy_tasks", nil, nil)
 	}
+	return nil
+}
 
+func (a *App) setDataRoot(dir string, syncPolicy func(context.Context, string, string) error) (err error) {
+	a.selectionMu.Lock()
+	defer a.selectionMu.Unlock()
+	a.mu.Lock()
+	prev := *a.cfg
+	wasReadOnly, setup := a.root.ReadOnly, a.needsSetup
+	a.mu.Unlock()
+	loc := i18n.EffectiveLocale(prev.Locale)
+	if err := a.checkDataRootSwitch(loc); err != nil {
+		return err
+	}
 	dir = strings.TrimSpace(dir)
 	if dir != "" {
 		dir = filepath.Clean(dir)
@@ -1175,41 +719,100 @@ func (a *App) SetDataRoot(dir string) error {
 		return dataroot.Error(loc, st)
 	}
 
-	cfgPath := filepath.Join(dir, "reims-go.json")
-	nextCfg, err := config.Load(cfgPath)
-	if err != nil {
-		return fmt.Errorf("read %s: %w", cfgPath, err)
-	}
-	nextCfg.DataRoot = dir
-	if _, statErr := os.Stat(cfgPath); statErr != nil {
-		nextCfg.Locale = curLocalePref
-		nextCfg.AutoPinPCores = curAutoPin
-		nextCfg.RuntimeChannel = curRuntimeChannel
-		nextCfg.AppUpdateChannel = curAppUpdateChannel
-		nextCfg.MinimizeToTray = curMinToTray
-		nextCfg.SyncHostMemorySMBIOS = curSyncHostMemSMBIOS
-		nextCfg.EnableHypervisorSwitch = curEnableHvSwitch
-		nextCfg.HostDNSMode, nextCfg.HostDNSDoHURL = curHostDNS.Mode, curHostDNS.DoHURL
-		nextCfg.FullscreenHotkeyEnabled = curFullscreenHotkeyEnabled
-		nextCfg.FullscreenHotkey = curFullscreenHotkey
-	}
-	if err := nextCfg.EnsureDirs(); err != nil {
+	target := config.Config{DataRoot: dir}
+	if err := target.EnsureDirs(); err != nil {
 		return err
 	}
 	if err := writable(dir); err != nil {
 		return err
 	}
-	if err := config.Save(cfgPath, nextCfg); err != nil {
+	st := dataroot.Open(dir, version.Version)
+	if st.ReadOnly {
+		return dataroot.Error(loc, st)
+	}
+	ctx := a.baseCtx()
+	changed := !sameDataFolder(prev.DataRoot, dir)
+	source := ""
+	if changed && !setup && !wasReadOnly {
+		if _, err := os.Stat(prev.DataRoot); err == nil {
+			source = prev.RuntimesDir()
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	release, err := lockDataRootSelections(ctx, source, target.RuntimesDir())
+	if err != nil {
+		return err
+	}
+	defer release()
+	if changed && !setup && !wasReadOnly {
+		if err := rt.RefreshSelection(&prev); err != nil {
+			// A damaged source config must still allow switching to a healthy folder.
+			a.emitLog("runtime", "Read previous runtime selection: "+err.Error())
+		}
+	}
+	cfgPath := filepath.Join(dir, "reims-go.json")
+	nextCfg, err := config.LoadExisting(cfgPath)
+	fresh := errors.Is(err, os.ErrNotExist)
+	recordedOldRoot := ""
+	if fresh {
+		nextCfg = config.Default()
+		nextCfg.Locale = prev.Locale
+		nextCfg.QEMUASLR = prev.QEMUASLR
+	} else if err != nil {
+		return fmt.Errorf("read %s: %w", cfgPath, err)
+	} else {
+		recordedOldRoot = nextCfg.DataRoot
+	}
+	if recordedOldRoot == "" || sameDataFolder(recordedOldRoot, dir) {
+		recordedOldRoot = prev.DataRoot
+	}
+	nextCfg.DataRoot = dir
+	if changed && !setup {
+		restore, policyErr := a.moveDataRootASLR(ctx, &prev, nextCfg, fresh, syncPolicy)
+		if policyErr != nil {
+			return policyErr
+		}
+		defer func() {
+			if err != nil {
+				err = errors.Join(err, restore())
+			}
+		}()
+	}
+	a.configMu.Lock()
+	defer a.configMu.Unlock()
+	if err := a.checkDataRootSwitch(loc); err != nil {
+		return err
+	}
+	if fresh {
+		// Keep preference edits made while Windows was asking for consent.
+		a.mu.Lock()
+		cur := *a.cfg
+		a.mu.Unlock()
+		nextCfg.Locale = cur.Locale
+		nextCfg.AutoPinPCores = cur.AutoPinPCores
+		nextCfg.RuntimeChannel = cur.RuntimeChannel
+		nextCfg.AppUpdateChannel = cur.AppUpdateChannel
+		nextCfg.MinimizeToTray = cur.MinimizeToTray
+		nextCfg.EnableHypervisorSwitch = cur.EnableHypervisorSwitch
+		nextCfg.HostDNSMode, nextCfg.HostDNSDoHURL = cur.HostDNSMode, cur.HostDNSDoHURL
+		nextCfg.FullscreenHotkeyEnabled = cur.FullscreenHotkeyEnabled
+		nextCfg.FullscreenHotkey = cur.FullscreenHotkey
+	} else {
+		// Preserve independent preference saves in the destination during UAC.
+		nextCfg, err = config.LoadExisting(cfgPath)
+		if err != nil {
+			return err
+		}
+		nextCfg.DataRoot = dir
+	}
+	if err := rt.SavePreferences(nextCfg); err != nil {
 		return err
 	}
 	if err := config.SaveLocation(dir); err != nil {
 		return err
 	}
-	// A folder created just now gets its version stamp here.
-	st := dataroot.Open(dir, version.Version)
-
 	a.mu.Lock()
-	wasReadOnly := a.root.ReadOnly
 	a.cfg = nextCfg
 	if a.guestTools != nil {
 		a.guestTools.SetHostDNSConfig(a.hostDNSConfigLocked())
@@ -1218,10 +821,13 @@ func (a *App) SetDataRoot(dir string) error {
 	a.syncClipboardStagingLocked()
 	a.mu.Unlock()
 	a.logDataRoot(st)
+	if st.Writable() {
+		a.relocateRegisteredVMs(dir, recordedOldRoot)
+	}
 
 	// Leaving a read-only folder starts the plugins and polling it held back,
 	// even when the user picked the same folder again after fixing it.
-	rootChanged := filepath.Clean(prev) != filepath.Clean(dir) || wasReadOnly
+	rootChanged := changed || wasReadOnly
 	if rootChanged {
 		a.resetDataRootCaches()
 	}
@@ -1229,9 +835,7 @@ func (a *App) SetDataRoot(dir string) error {
 	if rootChanged {
 		a.reloadPlugins()
 		a.wakePoll()
-		if a.ctx != nil {
-			wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
-		}
+		a.emitStateChanged()
 	}
 	return nil
 }
@@ -1265,11 +869,14 @@ func (a *App) OpenProcessorScheduling() error {
 
 func (a *App) InstallRuntimeArchive(archivePath string) (*rt.Installed, error) {
 	a.mu.Lock()
-	cfg := a.cfg
+	cfg := *a.cfg
 	loc := i18n.EffectiveLocale(cfg.Locale)
 	a.mu.Unlock()
+	if err := a.requireWritableDataRoot(); err != nil {
+		return nil, err
+	}
 	a.emitLog("runtime", "Installing portable runtime: "+archivePath)
-	inst, err := rt.InstallFromArchive(cfg, archivePath)
+	inst, err := rt.InstallFromArchive(&cfg, archivePath)
 	if err != nil {
 		a.emitLog("runtime", "Install failed: "+err.Error())
 		if errors.Is(err, rt.ErrRuntimeInUse) {
@@ -1277,29 +884,59 @@ func (a *App) InstallRuntimeArchive(archivePath string) (*rt.Installed, error) {
 		}
 		return nil, err
 	}
-	a.mu.Lock()
-	a.cfg.ActiveRuntime = inst.Commit
-	_ = a.saveConfigLocked()
-	a.mu.Unlock()
+	if err := a.activateInstalledRuntime(&cfg, inst.Commit); err != nil {
+		inst.Active = false
+		a.emitLog("runtime", err.Error())
+		return inst, err
+	}
 	a.emitLog("runtime", fmt.Sprintf("Runtime %s installed & activated -> %s", inst.Commit, inst.Dir))
 	return inst, nil
 }
 
 func (a *App) UseRuntime(commit string) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.cfg.ActiveRuntime = commit
-	return a.saveConfigLocked()
+	return a.activateRuntime("", commit)
+}
+
+func (a *App) activateInstalledRuntime(cfg *config.Config, commit string) error {
+	if err := a.activateRuntime(cfg.DataRoot, commit); err != nil {
+		return i18n.NewCodedError(i18n.EffectiveLocale(cfg.Locale), "E_RUNTIME_ACTIVATION",
+			"runtime.installed_not_activated", i18n.Vars{"commit": commit}, err)
+	}
+	return nil
+}
+
+func (a *App) activateRuntime(dataRoot, commit string) error {
+	return a.updateSelection(func(cfg *config.Config) error {
+		if dataRoot != "" && cfg.DataRoot != dataRoot {
+			return errors.New("data folder changed during runtime install")
+		}
+		return rt.Activate(a.baseCtx(), cfg, commit, a.warnRuntime)
+	})
+}
+
+func (a *App) warnRuntime(warning error) {
+	message := warning.Error()
+	a.emitLog("runtime", message)
+	a.emit("reims:runtime-warning", message)
+}
+
+func (a *App) SetQEMUASLR(enabled bool) error {
+	return a.updateSelection(func(cfg *config.Config) error {
+		return rt.SetQEMUASLR(a.baseCtx(), cfg, enabled)
+	})
 }
 
 func (a *App) RemoveRuntime(commit string) error {
 	a.mu.Lock()
-	cfg := a.cfg
-	loc := i18n.EffectiveLocale(a.cfg.Locale)
-	ctx := a.ctx
+	if err := a.requireWritableDataRootLocked(); err != nil {
+		a.mu.Unlock()
+		return err
+	}
+	cfg := *a.cfg
+	loc := i18n.EffectiveLocale(cfg.Locale)
 	a.mu.Unlock()
 
-	inst, err := rt.Remove(cfg, commit)
+	inst, err := rt.Remove(&cfg, commit)
 	if err != nil {
 		switch {
 		case errors.Is(err, rt.ErrNotFound):
@@ -1313,9 +950,7 @@ func (a *App) RemoveRuntime(commit string) error {
 		}
 	}
 	a.emitLog("runtime", fmt.Sprintf("Removed runtime %s (%s)", inst.Commit, inst.Dir))
-	if ctx != nil {
-		wailsRuntime.EventsEmit(ctx, "reims:state-changed", true)
-	}
+	a.emitStateChanged()
 	return nil
 }
 

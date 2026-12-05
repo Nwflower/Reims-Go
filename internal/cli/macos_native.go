@@ -67,9 +67,9 @@ func requireCLIMacOSEnabled(cfg *config.Config, loc i18n.Locale) error {
 
 // macOSCreateOptions is the CLI-neutral input to the native macOS create flow.
 type macOSCreateOptions struct {
-	Name, Dir, MacOS, Memory, DiskSize, GPU, GuestLang string
-	CPUs                                               int
-	Capture, Logs                                      bool
+	Name, Dir, MacOS, Memory, DiskSize, Disk, DiskMode, DiskCache, GPU, GuestLang string
+	CPUs                                                                          int
+	Capture, Logs                                                                 bool
 }
 
 func createMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, in macOSCreateOptions, startAfterCreate, viaWindow bool) error {
@@ -80,10 +80,26 @@ func createMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, in 
 	if err != nil {
 		return err
 	}
+	if !prep.Runtime.Manifest.HasCapability("win32-native-aio") {
+		if dcache := strings.TrimSpace(in.DiskCache); dcache != "" && !strings.EqualFold(dcache, "default") {
+			return errors.New(i18n.T(loc, "validate.disk_cache_requires_runtime"))
+		}
+		if reims.IsWindowsRawDevicePath(in.Disk) {
+			return errors.New(i18n.T(loc, "validate.raw_disk_requires_runtime"))
+		}
+	}
 	client := prep.Client
-	opts := reims.CreateOpts{Name: in.Name, Dir: in.Dir, MacOS: in.MacOS, CPUs: in.CPUs, Memory: in.Memory, DiskSize: in.DiskSize, GPU: in.GPU, Capture: &in.Capture, Logs: &in.Logs, GuestLang: strings.TrimSpace(in.GuestLang), Start: false}
-	existingVMs, _ := client.List(ctx)
-	if removed, rerr := reims.CleanAbortedCreateDir(cfg.XDGDataDir(), opts, existingVMs); rerr == nil && removed != "" {
+	opts := reims.CreateOpts{Name: in.Name, Dir: in.Dir, MacOS: in.MacOS, CPUs: in.CPUs, Memory: in.Memory, DiskSize: in.DiskSize, Disk: in.Disk, DiskMode: in.DiskMode, DiskCache: in.DiskCache, GPU: in.GPU, Capture: &in.Capture, Logs: &in.Logs, GuestLang: strings.TrimSpace(in.GuestLang), Start: false}
+	existingVMs, err := client.List(ctx)
+	if err != nil {
+		return fmt.Errorf("check existing VMs before create: %w", err)
+	}
+	if issue := reims.ValidateCreateTargetDir(cfg.XDGDataDir(), opts, existingVMs, loc); issue != nil {
+		return errors.New(issue.Message)
+	}
+	if removed, rerr := reims.CleanAbortedCreateDir(cfg.XDGDataDir(), opts, existingVMs); rerr != nil {
+		return fmt.Errorf("clean unfinished VM directory: %w", rerr)
+	} else if removed != "" {
 		fmt.Fprintf(os.Stderr, "Removed unfinished directory from earlier interrupted create: %s\n", removed)
 	}
 	if installer.ShouldPrefetchOcBinaryData(prep.Runtime.Manifest.UtilCommit, prep.Runtime.Manifest.UtilVersion) {
@@ -104,7 +120,7 @@ func createMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, in 
 	if err := driver.WriteOwnerDriver(createdDir, driver.BuiltinReimsMacOSDriverID); err != nil {
 		return err
 	}
-	if postSet, ok := reims.PostCreateSetOpts(opts); ok {
+	if postSet, ok := reims.PostCreateSetOptsWithCapture(opts, client.AllowsSetCapture()); ok {
 		if err := client.Set(ctx, postSet, os.Stdout, os.Stderr); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: could not apply post-create defaults: %v\n", err)
 		}
@@ -121,7 +137,7 @@ func createMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, in 
 		}
 	}
 	if startAfterCreate {
-		if err := startVMWithDriver(ctx, cfg, driver.BuiltinReimsMacOSDriverID, in.Name, viaWindow); err != nil {
+		if err := startVM(ctx, cfg, driver.BuiltinReimsMacOSDriverID, in.Name, viaWindow); err != nil {
 			return err
 		}
 	}
@@ -247,7 +263,13 @@ func cmdVMMacOSProvision(ctx context.Context, cfg *config.Config, loc i18n.Local
 		if gerr != nil {
 			fmt.Fprintf(os.Stderr, "Warning: could not stage Guest Tools in REIMSPROV: %v\n", gerr)
 		} else {
-			pCfg.GuestTools = guesttools.ToolsProvisionFiles(gtCfg)
+			for _, pf := range guesttools.ToolsProvisionFiles(gtCfg) {
+				pCfg.GuestTools = append(pCfg.GuestTools, installer.ProvisionGuestToolFile{
+					Name: pf.Name,
+					Mode: pf.Mode,
+					Data: pf.Data,
+				})
+			}
 		}
 	}
 

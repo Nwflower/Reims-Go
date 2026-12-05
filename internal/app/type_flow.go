@@ -71,14 +71,9 @@ func hasNonASCII(s string) bool {
 // sent. When Guest Tools is connected, arbitrary UTF-8 (including Chinese and
 // emoji) is injected via the Guest Tools bridge + QMP Command+V; otherwise pure
 // US-ASCII falls back to direct QMP USB keyboard strokes (works in Recovery and
-// at the Login Window).
-func (a *App) TypeText(name, text string) (int, error) {
-	return a.TypeTextWithDriver("", name, text)
-}
-
-// TypeTextWithDriver types into the VM that driverID owns, so two VMs with the
-// same name under different drivers never share a typing job.
-func (a *App) TypeTextWithDriver(driverID, name, text string) (int, error) {
+// at the Login Window). Two VMs with the same name under different drivers never
+// share a typing job.
+func (a *App) TypeText(driverID, name, text string) (int, error) {
 	return a.injectTextIntoVMForDriver(driverID, name, "", text, false, false)
 }
 
@@ -332,10 +327,7 @@ func (a *App) runRemoteTextQueue(key, vmName string, ch <-chan remoteTextItem) {
 }
 
 // TypeClipboard types or injects the host clipboard's text into a running VM.
-func (a *App) TypeClipboard(name string) (int, error) { return a.TypeClipboardWithDriver("", name) }
-
-// TypeClipboardWithDriver types the clipboard into the VM that driverID owns.
-func (a *App) TypeClipboardWithDriver(driverID, name string) (int, error) {
+func (a *App) TypeClipboard(driverID, name string) (int, error) {
 	if a.ctx == nil {
 		return 0, errors.New("no window")
 	}
@@ -346,5 +338,5 @@ func (a *App) TypeClipboardWithDriver(driverID, name string) (int, error) {
 	if text == "" {
 		return 0, errors.New("the clipboard has no text")
 	}
-	return a.TypeTextWithDriver(driverID, name, text)
+	return a.TypeText(driverID, name, text)
 }

@@ -12,11 +12,7 @@ type Server struct{}
 
 func currentUserScope() string { return "unsupported" }
 
-func Listen(Handler) (*Server, error) {
-	return nil, errors.ErrUnsupported
-}
-
-func ListenAt(string, Handler) (*Server, error) {
+func ListenWithOptions(string, Handler, Options) (*Server, error) {
 	return nil, errors.ErrUnsupported
 }
 

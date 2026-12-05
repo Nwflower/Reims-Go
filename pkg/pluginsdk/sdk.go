@@ -15,10 +15,30 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
 // PluginAPIVersion is the protocol version spoken by this SDK.
 const PluginAPIVersion = "1.3.0"
+
+// Error is a JSON-RPC error the host answered a Host API call with. Code is
+// the JSON-RPC code, so a caller can tell a rejected request (-32602) from a
+// method the host does not serve (-32601) or a failed call (-32000).
+type Error struct {
+	Code    int
+	Message string
+}
+
+func (e *Error) Error() string { return e.Message }
+
+// InvalidParams is the code the host answers with when a request carries a
+// field the contract does not define.
+const InvalidParams = -32602
+
+// MethodNotFound is the code the host answers with for a method it does not
+// serve.
+const MethodNotFound = -32601
 
 // Handler handles one inbound JSON-RPC method from the Reims-Go host.
 type Handler func(ctx context.Context, params json.RawMessage) (any, error)
@@ -293,6 +313,28 @@ func (s *Server) Handle(method string, h Handler) {
 	s.mu.Unlock()
 }
 
+// HasFeature reports whether the host advertised feature in the handshake.
+func (s *Server) HasFeature(feature string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.initInfo.HasFeature(feature)
+}
+
+// callFeature invokes a Host API method the contract catalogs and the host
+// advertised. A method outside the contract, or one this host does not
+// advertise, is refused before it is sent, so a plugin never depends on a host
+// that cannot serve it.
+func (s *Server) callFeature(ctx context.Context, method string, params, out any) error {
+	if _, ok := pluginproto.Lookup(method); !ok {
+		return &Error{Code: MethodNotFound, Message: method + " is not part of the Host API contract"}
+	}
+	feature := pluginproto.Feature(method)
+	if !s.HasFeature(feature) {
+		return &Error{Code: MethodNotFound, Message: "the host does not advertise " + feature}
+	}
+	return s.CallHost(ctx, method, params, out)
+}
+
 // CallHost invokes a reverse Host API method on Reims-Go (e.g. "host/notify",
 // "host/vm.spawn", "host/vm.stop", "host/audit").
 func (s *Server) CallHost(ctx context.Context, method string, params any, out any) error {
@@ -326,7 +368,7 @@ func (s *Server) CallHost(ctx context.Context, method string, params any, out an
 	select {
 	case resp := <-ch:
 		if resp.Error != nil {
-			return errors.New(resp.Error.Message)
+			return &Error{Code: resp.Error.Code, Message: resp.Error.Message}
 		}
 		if out != nil && len(resp.Result) > 0 && string(resp.Result) != "null" {
 			return json.Unmarshal(resp.Result, out)
@@ -354,42 +396,18 @@ func (s *Server) SpawnVMProcess(ctx context.Context, vmName, exePath string, arg
 
 // VMRef identifies a VM by its owning driver and name. Two drivers may own VMs
 // with the same name, so a Sidecar with several drivers always sends the ref.
-type VMRef struct {
-	DriverID string `json:"driver_id"`
-	Name     string `json:"name"`
-}
+type VMRef = pluginproto.VMRef
 
 // GuestOSInfo describes the guest operating system (family is one of
 // "macos", "linux", "windows", "android").
-type GuestOSInfo struct {
-	Family  string `json:"family,omitempty"`
-	Distro  string `json:"distro,omitempty"`
-	Version string `json:"version,omitempty"`
-	Arch    string `json:"arch,omitempty"`
-}
+type GuestOSInfo = pluginproto.GuestOSInfo
 
 // VMEndpoint is one way to reach a guest. Kind is one of "ssh", "wsl", "rdp",
 // "vmconnect" and "adb"; the host runs a fixed command per kind.
-type VMEndpoint struct {
-	Kind   string `json:"kind"`
-	Host   string `json:"host,omitempty"`
-	Port   int    `json:"port,omitempty"`
-	User   string `json:"user,omitempty"`
-	Distro string `json:"distro,omitempty"`
-	VM     string `json:"vm,omitempty"`
-	Serial string `json:"serial,omitempty"`
-	Ready  bool   `json:"ready"`
-}
+type VMEndpoint = pluginproto.VMEndpoint
 
 // VMStateReport is the payload of `host/vm.reportState`.
-type VMStateReport struct {
-	Ref       VMRef        `json:"ref"`
-	State     string       `json:"state"`
-	Ready     *bool        `json:"ready,omitempty"`
-	Phase     string       `json:"phase,omitempty"`
-	Endpoints []VMEndpoint `json:"endpoints,omitempty"`
-	GuestOS   *GuestOSInfo `json:"guest_os,omitempty"`
-}
+type VMStateReport = pluginproto.ReportedVMState
 
 // SpawnVMProcessWithRef spawns a VM process owned by ref. The host puts the
 // process and every child it starts into one per-VM job, so monitoring,

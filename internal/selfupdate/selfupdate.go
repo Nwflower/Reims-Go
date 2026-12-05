@@ -71,17 +71,10 @@ func Writable(dir string) error {
 }
 
 // Swap installs newExe at target (see Target; usually exe itself) and moves
-// the running exe aside to "<exe>.old" (or a timestamped name when an earlier
-// one is still locked). A file already at target is replaced. On any failure
-// the original executable is left in place.
-func Swap(exe, target, newExe string) error {
-	return SwapWithOptions(exe, target, newExe, false)
-}
-
-// SwapWithOptions behaves like Swap, except when keepOld is true it never
-// deletes an existing "<exe>.old" backup (falling back to a timestamped
-// ".old-<ns>" name instead).
-func SwapWithOptions(exe, target, newExe string, keepOld bool) error {
+// the running exe aside to "<exe>.old", or to a timestamped name when an
+// earlier backup is still locked or keepOld asks to preserve it. A file already
+// at target is replaced. On any failure the original executable stays in place.
+func Swap(exe, target, newExe string, keepOld bool) error {
 	staged := target + ".new"
 	if err := copyFile(newExe, staged); err != nil {
 		os.Remove(staged)
@@ -136,22 +129,22 @@ func Cleanup(exe string) {
 }
 
 func copyFile(src, dst string) error {
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		return err
+	}
+	err = writeExecutable(src, out)
+	return errors.Join(err, out.Close())
+}
+
+func writeExecutable(src string, out *os.File) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
-	if err != nil {
-		return err
-	}
 	if _, err := io.Copy(out, in); err != nil {
-		out.Close()
 		return err
 	}
-	if err := out.Sync(); err != nil {
-		out.Close()
-		return err
-	}
-	return out.Close()
+	return out.Sync()
 }

@@ -153,9 +153,9 @@ func TestSSHTargetPrefersTheEndpoint(t *testing.T) {
 }
 
 func TestSSHHostAliasSeparatesDrivers(t *testing.T) {
-	mac := sshHostAliasForDriver("", "dev")
-	other := sshHostAliasForDriver("vendor.driver.linux", "dev")
-	another := sshHostAliasForDriver("vendor.driver.windows", "dev")
+	mac := sshHostAlias("", "dev")
+	other := sshHostAlias("vendor.driver.linux", "dev")
+	another := sshHostAlias("vendor.driver.windows", "dev")
 	if mac == other || other == another || mac == another {
 		t.Fatalf("aliases collide: %q %q %q", mac, other, another)
 	}

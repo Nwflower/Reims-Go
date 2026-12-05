@@ -119,8 +119,8 @@ func TestForceQuitAppWaitsForStartsAndCanRetry(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	for _, launch := range []func(string) error{a.StartVM, a.ResumeVM} {
-		if err := launch("new"); err == nil || err.Error() != i18n.T(i18n.EnUS, "quitInProgress") {
+	for _, launch := range []func(driverID, name string) error{a.StartVM, a.ResumeVM} {
+		if err := launch("", "new"); err == nil || err.Error() != i18n.T(i18n.EnUS, "quitInProgress") {
 			t.Fatalf("launch during shutdown: %v", err)
 		}
 	}

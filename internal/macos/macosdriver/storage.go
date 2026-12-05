@@ -18,20 +18,6 @@ import (
 var _ driver.SnapshotDriver = (*ReimsMacOSDriver)(nil)
 var _ driver.DiskDriver = (*ReimsMacOSDriver)(nil)
 
-func vmRunning(ctx context.Context, c *reims.Client, name string, d reims.VMDetail) bool {
-	if d.State == "running" {
-		return true
-	}
-	if list, err := c.List(ctx); err == nil {
-		for _, vm := range list {
-			if vm.Name == name && vm.State == "running" {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func (d *ReimsMacOSDriver) ListSnapshots(ctx context.Context, name string) ([]driver.DiskSnapshot, error) {
 	c, active, err := d.startClient()
 	if err != nil {
@@ -42,7 +28,7 @@ func (d *ReimsMacOSDriver) ListSnapshots(ctx context.Context, name string) ([]dr
 		return nil, err
 	}
 	diskPath := det.DiskPath()
-	if diskPath == "" || !strings.EqualFold(filepath.Ext(diskPath), ".qcow2") {
+	if diskPath == "" || reims.IsWindowsRawDevicePath(diskPath) || !strings.EqualFold(filepath.Ext(diskPath), ".qcow2") {
 		return nil, nil
 	}
 	cfg := d.getConfig()
@@ -59,7 +45,7 @@ func (d *ReimsMacOSDriver) ListSnapshots(ctx context.Context, name string) ([]dr
 }
 
 func (d *ReimsMacOSDriver) RunSnapshot(ctx context.Context, name, operation, snapName string, stdout, stderr io.Writer) error {
-	clean, err := reims.ValidateSnapshotName(snapName)
+	clean, err := driver.ValidateSnapshotName(snapName)
 	if err != nil {
 		return err
 	}
@@ -76,7 +62,7 @@ func (d *ReimsMacOSDriver) RunSnapshot(ctx context.Context, name, operation, sna
 		return err
 	}
 	defer release()
-	if vmRunning(ctx, c, name, det) {
+	if c.IsRunning(ctx, det) {
 		return fmt.Errorf("stop %s before changing restore points", name)
 	}
 	if reims.HasSuspendState(det.Directory) {
@@ -86,7 +72,7 @@ func (d *ReimsMacOSDriver) RunSnapshot(ctx context.Context, name, operation, sna
 	if diskPath == "" {
 		return fmt.Errorf("VM %s has no disk path", name)
 	}
-	if !strings.EqualFold(filepath.Ext(diskPath), ".qcow2") {
+	if reims.IsWindowsRawDevicePath(diskPath) || !strings.EqualFold(filepath.Ext(diskPath), ".qcow2") {
 		return fmt.Errorf("restore points require a qcow2 disk")
 	}
 	releaseDisk, err := c.LockDiskForWrite(ctx, name, diskPath)
@@ -108,7 +94,7 @@ func (d *ReimsMacOSDriver) ResizeDisk(ctx context.Context, name, newSize string,
 		return driver.DiskResizeResult{}, err
 	}
 	defer release()
-	if vmRunning(ctx, c, name, det) {
+	if c.IsRunning(ctx, det) {
 		return driver.DiskResizeResult{}, fmt.Errorf("stop %s before resizing its disk", name)
 	}
 	if reims.HasSuspendState(det.Directory) {
@@ -117,6 +103,9 @@ func (d *ReimsMacOSDriver) ResizeDisk(ctx context.Context, name, newSize string,
 	diskPath := det.DiskPath()
 	if diskPath == "" {
 		return driver.DiskResizeResult{}, fmt.Errorf("VM %s has no disk path", name)
+	}
+	if reims.IsWindowsRawDevicePath(diskPath) {
+		return driver.DiskResizeResult{}, fmt.Errorf("raw disk partitions cannot be resized here")
 	}
 	releaseDisk, err := c.LockDiskForWrite(ctx, name, diskPath)
 	if err != nil {
@@ -149,7 +138,7 @@ func (d *ReimsMacOSDriver) compactDiskWithOptions(ctx context.Context, name stri
 		return driver.DiskCompactResult{}, err
 	}
 	defer release()
-	if vmRunning(ctx, c, name, det) {
+	if c.IsRunning(ctx, det) {
 		return driver.DiskCompactResult{}, fmt.Errorf("stop %s before rewriting its disk", name)
 	}
 	if reims.HasSuspendState(det.Directory) {
@@ -159,13 +148,16 @@ func (d *ReimsMacOSDriver) compactDiskWithOptions(ctx context.Context, name stri
 	if diskPath == "" {
 		return driver.DiskCompactResult{}, fmt.Errorf("VM %s has no disk path", name)
 	}
+	if reims.IsWindowsRawDevicePath(diskPath) {
+		return driver.DiskCompactResult{}, fmt.Errorf("raw disk partitions cannot be compacted")
+	}
 	releaseDisk, err := c.LockDiskForWrite(ctx, name, diskPath)
 	if err != nil {
 		return driver.DiskCompactResult{}, err
 	}
 	defer releaseDisk()
 	cfg := d.getConfig()
-	res, err := reims.CompactDiskWithOptions(ctx, active.QemuImgPath(), rt.BuildChildEnv(&cfg, active), diskPath, opts, stdout, stderr)
+	res, err := reims.CompactDisk(ctx, active.QemuImgPath(), rt.BuildChildEnv(&cfg, active), diskPath, opts, stdout, stderr)
 	if err != nil {
 		return driver.DiskCompactResult{}, err
 	}

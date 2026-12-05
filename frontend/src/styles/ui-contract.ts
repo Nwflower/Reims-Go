@@ -241,31 +241,6 @@ export const UI_CONTRACT_TOKENS = [
   '--titlebar-h', '--logbar-h', '--sidebar-w', '--page-max',
 ] as const
 
-export const UI_CONTRACT = {
-  uiApi: UI_API_VERSION,
-  parts: [...UI_CONTRACT_PARTS],
-  stateAttrs: [...UI_CONTRACT_STATE_ATTRS],
-  itemStates: [...UI_CONTRACT_ITEM_STATES],
-  slots: [...UI_CONTRACT_SLOTS],
-  layers: [...UI_CONTRACT_LAYERS],
-  layoutOptions: [...UI_CONTRACT_LAYOUT_OPTIONS],
-  icons: [...UI_CONTRACT_ICONS],
-  viewLocations: [...UI_CONTRACT_VIEW_LOCATIONS],
-  sdkEvents: [...UI_CONTRACT_SDK_EVENTS],
-  tokens: [...UI_CONTRACT_TOKENS],
-  experimental: {
-    parts: [...UI_CONTRACT_PARTS_EXPERIMENTAL],
-    stateAttrs: [...UI_CONTRACT_STATE_ATTRS_EXPERIMENTAL],
-    itemStates: [...UI_CONTRACT_ITEM_STATES_EXPERIMENTAL],
-    slots: [...UI_CONTRACT_SLOTS_EXPERIMENTAL],
-    layers: [...UI_CONTRACT_LAYERS_EXPERIMENTAL],
-    layoutOptions: [...UI_CONTRACT_LAYOUT_OPTIONS_EXPERIMENTAL],
-    icons: [...UI_CONTRACT_ICONS_EXPERIMENTAL],
-    viewLocations: [...UI_CONTRACT_VIEW_LOCATIONS_EXPERIMENTAL],
-    sdkEvents: [...UI_CONTRACT_SDK_EVENTS_EXPERIMENTAL],
-  },
-}
-
 // Stable host features advertised to themes through the UI SDK.
 export const UI_CONTRACT_FEATURES: readonly string[] = [
   ...UI_CONTRACT_SLOTS.map((s) => `slot.${s}`),

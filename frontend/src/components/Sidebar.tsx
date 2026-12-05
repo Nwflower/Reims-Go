@@ -3,14 +3,13 @@ import { AppWindow, Bot, Camera, CopyPlus, Cpu, Download, FolderOpen, Info, Maxi
 import React, { useRef } from 'react'
 import { I18nKey, localeDir, t } from '../i18n'
 import { guestFamilyOf, vmFeatures } from '../lib/endpoints'
-import { AgentSessionView, Locale, VMListItem } from '../types'
+import { AgentSessionView, Locale, VMAction, VMBusyAction, VMListItem } from '../types'
 import { hasVisibleDialog } from '../lib/dialogState'
 import { vmRefKey } from '../lib/vmRef'
 import { IconButton, StatusShape, Tip, statusKind } from '../ui/controls'
 import { VersionArt } from '../macos/VersionArt'
 import { BrandMark, HostIcon } from '../ui/themeVisuals'
 import { GuestArt, hasGuestArt } from './GuestIcon'
-import type { VMAction, VMBusyAction } from './VMPage'
 
 export const HOST_ID = '__host__'
 export const INSTALLERS_ID = '__installers__'
@@ -52,15 +51,17 @@ interface Props {
   pluginViews?: { id: string; title: string; badge?: string; icon?: string }[]
   /** Active remote-control / AI agent sessions across VMs. */
   agentSessions?: AgentSessionView[]
+  /** VMs currently being created (not yet in `vms`). */
+  creatingVMs?: { name: string; percent: number }[]
 }
 
 export const Sidebar: React.FC<Props> = ({
-  locale, vms, transitions, busyActions = {}, selected, hostReady, canSuspend, onSelect, displayNames = {}, macosMajors = {}, onActivate, onNew, onVMContextAction, downloading, safeMode, updateCard, updateDot, pluginViews = [], agentSessions = [],
+  locale, vms, transitions, busyActions = {}, selected, hostReady, canSuspend, onSelect, displayNames = {}, macosMajors = {}, onActivate, onNew, onVMContextAction, downloading, safeMode, updateCard, updateDot, pluginViews = [], agentSessions = [], creatingVMs = [],
 }) => {
   const tr = (k: I18nKey) => t(locale, k)
   const listRef = useRef<HTMLDivElement>(null)
   const ctxOpenedByPointerRef = useRef(false)
-  const ids = [...vms.map((v) => vmRefKey(v)), INSTALLERS_ID, PLUGINS_ID, ...pluginViews.map((view) => view.id), HOST_ID, SETTINGS_ID, ABOUT_ID]
+  const ids = [...vms.map((v) => vmRefKey(v)), ...creatingVMs.map((v) => v.name), INSTALLERS_ID, PLUGINS_ID, ...pluginViews.map((view) => view.id), HOST_ID, SETTINGS_ID, ABOUT_ID]
 
   // Listbox keyboard model: ↑/↓/Home/End move selection and focus together.
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -142,7 +143,7 @@ export const Sidebar: React.FC<Props> = ({
         </div>
         <div className="nav rg-p-nav" role="listbox" aria-label={tr('sidebarVMs')} ref={listRef} onKeyDown={onKeyDown}>
           <div className="nav-group rg-p-nav-group nav-vms" role="group" aria-label={tr('sidebarVMs')}>
-          {vms.length === 0 && <div className="nav-empty rg-p-empty" data-rg-slot="empty.state">{tr('emptyVMs')}</div>}
+          {vms.length === 0 && creatingVMs.length === 0 && <div className="nav-empty rg-p-empty" data-rg-slot="empty.state">{tr('emptyVMs')}</div>}
           {vms.map((vm) => {
             const key = vmRefKey(vm)
             const st = transitions[key] ?? vm.state
@@ -276,6 +277,18 @@ export const Sidebar: React.FC<Props> = ({
               </Ctx.Root>
             )
           })}
+          {creatingVMs.map((item) => navBtn(
+            item.name,
+            item.name,
+            <VersionArt shape="tile" major={null} name={item.name} />,
+            'nav-icon-art',
+            t(locale, 'state_creating'),
+            statusKind('creating'),
+            undefined,
+            undefined,
+            { state: 'creating', driver: '', busy: true, family: 'macos' },
+            item.percent >= 0 ? `${Math.floor(item.percent)}%` : undefined,
+          ))}
           </div>
           <div className="nav-group rg-p-nav-group nav-system" role="group" aria-label={tr('sidebarSystem')}>
           {navBtn(

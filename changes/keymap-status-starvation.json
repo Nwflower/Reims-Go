@@ -1,7 +1,0 @@
-{
-  "group": "fixes",
-  "order": 0,
-  "authors": ["reiasu2"],
-  "zh": "修复文件同步或 WebDAV 挂载耗时较长时，虚拟机中的 Win → ⌘ 快捷键意外打开 Windows 开始菜单的问题。",
-  "en": "Fix Win → Command shortcuts opening the Windows Start menu during slow file sync or WebDAV mounting."
-}

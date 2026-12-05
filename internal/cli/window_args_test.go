@@ -28,6 +28,7 @@ func TestParseWindowArgs(t *testing.T) {
 		{[]string{"--close-vm="}, WindowArgs{}, false},
 		{[]string{"--wait-pid=4242"}, WindowArgs{WaitPID: 4242}, true},
 		{[]string{"--background", "--wait-pid=7"}, WindowArgs{Background: true, WaitPID: 7}, true},
+		{[]string{"--takeover-relaunch"}, WindowArgs{TakeoverRelaunch: true}, true},
 		{[]string{"--wait-pid=0"}, WindowArgs{}, false},
 		{[]string{"--wait-pid=abc"}, WindowArgs{}, false},
 		{[]string{"--background", "--resume-vm=m0", "--start-result=result.json"}, WindowArgs{Background: true, ResumeVM: "m0", StartResult: "result.json"}, true},
@@ -53,7 +54,7 @@ func TestCloseWindowArgsRoundTrip(t *testing.T) {
 }
 
 func TestWindowArgsRoundTrip(t *testing.T) {
-	w := WindowArgs{Background: true, StartVM: "mac os", StartDriver: "test.driver.linux", StartResult: `D:\Data\tmp\cli-start-9.json`, WaitPID: 31337}
+	w := WindowArgs{Background: true, StartVM: "mac os", StartDriver: "test.driver.linux", StartResult: `D:\Data\tmp\cli-start-9.json`, WaitPID: 31337, TakeoverRelaunch: true}
 	got, ok := ParseWindowArgs(w.Args())
 	if !ok || got != w {
 		t.Fatalf("round trip = %+v, %v", got, ok)

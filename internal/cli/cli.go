@@ -100,6 +100,8 @@ func run(args []string) (i18n.Locale, error) {
 		return loc, cmdInstaller(cfg, loc, rest[1:])
 	case "plugin":
 		return loc, cmdPlugin(cfg, loc, rest[1:])
+	case "host":
+		return loc, cmdHost(cfg, rest[1:])
 	case "version", "-v", "--version":
 		fmt.Printf("reims-go %s\n", version.Version)
 		return loc, nil
@@ -163,9 +165,7 @@ func cmdDoctor(cfg *config.Config, loc i18n.Locale, args []string) error {
 			"config":  cfg,
 			"runtime": active,
 		}
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		return enc.Encode(payload)
+		return printJSON(payload)
 	}
 
 	fmt.Printf("=== %s ===\n", i18n.T(loc, "doctor.title"))
@@ -283,6 +283,12 @@ func formatGPUCompatNote(loc i18n.Locale, g host.GPUInfo) string {
 	}
 }
 
+func activateRuntime(ctx context.Context, cfg *config.Config, loc i18n.Locale, commit string) error {
+	return rt.Activate(ctx, cfg, commit, func(warning error) {
+		fmt.Fprintln(os.Stderr, i18n.FormatCLIError(loc, warning))
+	})
+}
+
 func cmdRuntime(cfg *config.Config, loc i18n.Locale, args []string) error {
 	if len(args) == 0 {
 		return fmt.Errorf("usage: reims-go runtime <available|fetch|install|list|use|remove>")
@@ -299,8 +305,7 @@ func cmdRuntime(cfg *config.Config, loc i18n.Locale, args []string) error {
 			}
 			return err
 		}
-		cfg.ActiveRuntime = inst.Commit
-		if err := config.Save("", cfg); err != nil {
+		if err := activateRuntime(context.Background(), cfg, loc, inst.Commit); err != nil {
 			return err
 		}
 		fmt.Println(i18n.T(loc, "runtime.installed", inst.Commit, inst.Dir))
@@ -335,21 +340,14 @@ func cmdRuntime(cfg *config.Config, loc i18n.Locale, args []string) error {
 		if len(args) < 2 {
 			return fmt.Errorf("usage: reims-go runtime use <commit>")
 		}
-		list, err := rt.List(cfg)
-		if err != nil {
+		if err := activateRuntime(context.Background(), cfg, loc, args[1]); err != nil {
+			if errors.Is(err, rt.ErrNotFound) {
+				return errors.New(i18n.T(loc, "runtime.not_found", args[1]))
+			}
 			return err
 		}
-		for _, item := range list {
-			if item.Commit == args[1] {
-				cfg.ActiveRuntime = item.Commit
-				if err := config.Save("", cfg); err != nil {
-					return err
-				}
-				fmt.Println(i18n.T(loc, "runtime.activated", item.Commit))
-				return nil
-			}
-		}
-		return fmt.Errorf("%s", i18n.T(loc, "runtime.not_found", args[1]))
+		fmt.Println(i18n.T(loc, "runtime.activated", args[1]))
+		return nil
 	case "remove", "rm", "delete":
 		if len(args) < 2 {
 			return fmt.Errorf("usage: reims-go runtime remove <commit>")
@@ -380,7 +378,7 @@ func cmdRuntime(cfg *config.Config, loc i18n.Locale, args []string) error {
 
 func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: reims-go vm <list|create|set|start|stop|suspend|resume|discard-suspend|eject|type|provision|autoinstall>")
+		return fmt.Errorf("usage: reims-go vm <list|create|set|start|stop|suspend|resume|discard-suspend|delete|eject|type|resize|compact|provision|autoinstall>")
 	}
 	ctx := context.Background()
 
@@ -390,12 +388,11 @@ func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) e
 	case "autoinstall":
 		return cmdVMAutoInstall(cfg, loc, args[1:])
 	case "list":
-		mgr, router, err := openCLIPluginManager(cfg, false)
+		svc, closeService, err := openCLILifecycle(cfg)
 		if err != nil {
 			return err
 		}
-		defer mgr.Close()
-		svc := lifecycle.New(mgr.Registry(), router, nil)
+		defer closeService()
 		vms, err := svc.List(ctx)
 		if len(vms) == 0 {
 			if err != nil {
@@ -404,155 +401,41 @@ func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) e
 			fmt.Println(i18n.T(loc, "vm.empty"))
 			return nil
 		}
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		return errors.Join(enc.Encode(vms), err)
+		return errors.Join(printJSON(vms), err)
 	case "create":
-		fs := flag.NewFlagSet("vm create", flag.ContinueOnError)
-		driverID := fs.String("driver", driver.BuiltinReimsMacOSDriverID, "Guest VM driver ID (default: builtin.driver.reims-macos)")
-		dir := fs.String("dir", "", "Custom VM directory")
-		macos := fs.String("macos", "tahoe", "macOS version (e.g. tahoe)")
-		cpus := fs.Int("cpus", 8, "vCPU count")
-		mem := fs.String("memory", "16G", "RAM size (e.g. 8G, 16G)")
-		diskSize := fs.String("disk-size", "128G", "New disk size (e.g. 128G)")
-		gpu := fs.String("gpu", "auto", "GPU selector or Vulkan ICD JSON path")
-		capture := fs.Bool("capture", false, "Capture keyboard and mouse on window click")
-		logs := fs.Bool("logs", true, "Keep graphics and serial logs")
-		guestLang := fs.String("guest-lang", defaultMacOSGuestLang(loc), "macOS boot/recovery language prev-lang:kbd (e.g. zh-Hans:0, en-US:0)")
-		start := fs.Bool("start", false, "Start VM immediately after creation")
-		if err := fs.Parse(args[1:]); err != nil {
-			return err
-		}
-		if fs.NArg() < 1 {
-			return fmt.Errorf("usage: reims-go vm create [flags] <name>")
-		}
-		name := fs.Arg(0)
-		// Route non-reims guest drivers through the plugin Driver Router (§5.3, §10).
-		if strings.TrimSpace(*driverID) != "" && *driverID != driver.BuiltinReimsMacOSDriverID {
-			mgr, router, err := openCLIPluginManager(cfg, false)
-			if err != nil {
-				return err
-			}
-			defer mgr.Close()
-			drv, err := router.DriverByID(*driverID)
-			if err != nil {
-				return err
-			}
-			req := driver.CreateRequest{
-				DriverID: drv.ID(),
-				Name:     name,
-				Dir:      *dir,
-				Options: map[string]any{
-					"cpus":      *cpus,
-					"memory":    *mem,
-					"disk_size": *diskSize,
-				},
-			}
-			if issues := drv.ValidateCreate(ctx, req); len(issues) > 0 {
-				return fmt.Errorf("%s", issues[0].Message)
-			}
-			if err := drv.Create(ctx, req, os.Stdout, os.Stderr); err != nil {
-				return err
-			}
-			if *start {
-				svc := lifecycle.New(mgr.Registry(), router, nil)
-				_, err := svc.Start(ctx, driver.NewVMRef(drv.ID(), name), os.Stdout, os.Stderr)
-				return err
-			}
-			return nil
-		}
-		return createMacOSVM(ctx, cfg, loc, macOSCreateOptions{Name: name, Dir: *dir, MacOS: *macos, CPUs: *cpus, Memory: *mem, DiskSize: *diskSize, GPU: *gpu, Capture: *capture, Logs: *logs, GuestLang: *guestLang}, *start, viaWindow)
+		return vmCreate(ctx, cfg, loc, args[1:], viaWindow)
 	case "set":
-		fs := flag.NewFlagSet("vm set", flag.ContinueOnError)
-		driverID := fs.String("driver", "", "Owning driver ID when VM names are ambiguous")
-		cpus := fs.Int("cpus", 0, "vCPU count")
-		mem := fs.String("memory", "", "RAM size")
-		gpu := fs.String("gpu", "", "GPU selector or Vulkan ICD JSON")
-		res := fs.String("resolution", "", "Window resolution WIDTHxHEIGHT")
-		audioBackend := fs.String("audio-backend", "", "Audio backend (auto, dsound, none, wav)")
-		guestLang := fs.String("guest-lang", "", "macOS boot/recovery language prev-lang:kbd")
-		nestedVirt := fs.Bool("nested-virt", false, "Enable nested virtualization on the next cold start (macOS only)")
-		if err := fs.Parse(args[1:]); err != nil {
-			return err
-		}
-		if fs.NArg() < 1 {
-			return fmt.Errorf("usage: reims-go vm set [--driver <id>] [flags] <name>")
-		}
-		changes := map[string]any{}
-		if *cpus != 0 {
-			changes["cpus"] = *cpus
-		}
-		if *mem != "" {
-			changes["memory"] = *mem
-		}
-		if *gpu != "" {
-			changes["gpu"] = *gpu
-		}
-		if *res != "" {
-			changes["resolution"] = *res
-		}
-		if *audioBackend != "" {
-			changes["audio_backend"] = *audioBackend
-		}
-		if *guestLang != "" {
-			changes["guest_lang"] = *guestLang
-		}
-		fs.Visit(func(f *flag.Flag) {
-			if f.Name == "nested-virt" {
-				changes["nested_virt"] = *nestedVirt
-			}
-		})
-		return setVM(ctx, cfg, *driverID, fs.Arg(0), changes)
+		return vmSet(ctx, cfg, args[1:])
 	case "start":
-		fs := flag.NewFlagSet("vm start", flag.ContinueOnError)
-		driverID := fs.String("driver", "", "Owning driver ID when VM names are ambiguous")
-		if err := fs.Parse(args[1:]); err != nil {
+		driverID, name, err := parseVMTarget(args)
+		if err != nil {
 			return err
 		}
-		if fs.NArg() < 1 {
-			return fmt.Errorf("usage: reims-go vm start [--driver <id>] <name>")
-		}
-		return startVMWithDriver(ctx, cfg, *driverID, fs.Arg(0), viaWindow)
+		return startVM(ctx, cfg, driverID, name, viaWindow)
 	case "stop":
-		fs := flag.NewFlagSet("vm stop", flag.ContinueOnError)
-		driverID := fs.String("driver", "", "Owning driver ID when VM names are ambiguous")
-		if err := fs.Parse(args[1:]); err != nil {
+		driverID, name, err := parseVMTarget(args)
+		if err != nil {
 			return err
 		}
-		if fs.NArg() < 1 {
-			return fmt.Errorf("usage: reims-go vm stop [--driver <id>] <name>")
-		}
-		return stopVM(ctx, cfg, *driverID, fs.Arg(0), false)
+		return stopVM(ctx, cfg, driverID, name)
 	case "suspend":
-		fs := flag.NewFlagSet("vm suspend", flag.ContinueOnError)
-		driverID := fs.String("driver", "", "Owning driver ID when VM names are ambiguous")
-		if err := fs.Parse(args[1:]); err != nil {
+		driverID, name, err := parseVMTarget(args)
+		if err != nil {
 			return err
 		}
-		if fs.NArg() < 1 {
-			return fmt.Errorf("usage: reims-go vm suspend [--driver <id>] <name>")
-		}
-		return suspendVM(ctx, cfg, *driverID, fs.Arg(0))
+		return suspendVM(ctx, cfg, driverID, name)
 	case "resume":
-		fs := flag.NewFlagSet("vm resume", flag.ContinueOnError)
-		driverID := fs.String("driver", "", "Owning driver ID when VM names are ambiguous")
-		if err := fs.Parse(args[1:]); err != nil {
+		driverID, name, err := parseVMTarget(args)
+		if err != nil {
 			return err
 		}
-		if fs.NArg() < 1 {
-			return fmt.Errorf("usage: reims-go vm resume [--driver <id>] <name>")
-		}
-		return resumeVM(ctx, cfg, *driverID, fs.Arg(0), viaWindow)
+		return resumeVM(ctx, cfg, driverID, name, viaWindow)
 	case "discard-suspend":
-		fs := flag.NewFlagSet("vm discard-suspend", flag.ContinueOnError)
-		driverID := fs.String("driver", "", "Owning driver ID when VM names are ambiguous")
-		if err := fs.Parse(args[1:]); err != nil {
+		driverID, name, err := parseVMTarget(args)
+		if err != nil {
 			return err
 		}
-		if fs.NArg() < 1 {
-			return fmt.Errorf("usage: reims-go vm discard-suspend [--driver <id>] <name>")
-		}
-		return discardSuspendVM(ctx, cfg, *driverID, fs.Arg(0))
+		return discardSuspendVM(ctx, cfg, driverID, name)
 	case "delete":
 		fs := flag.NewFlagSet("vm delete", flag.ContinueOnError)
 		driverID := fs.String("driver", "", "Owning driver ID when VM names are ambiguous")
@@ -565,15 +448,11 @@ func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) e
 		}
 		return deleteVM(ctx, cfg, *driverID, fs.Arg(0), *keepFiles)
 	case "eject":
-		fs := flag.NewFlagSet("vm eject", flag.ContinueOnError)
-		driverID := fs.String("driver", "", "Owning driver ID when VM names are ambiguous")
-		if err := fs.Parse(args[1:]); err != nil {
+		driverID, name, err := parseVMTarget(args)
+		if err != nil {
 			return err
 		}
-		if fs.NArg() < 1 {
-			return fmt.Errorf("usage: reims-go vm eject [--driver <id>] <name>")
-		}
-		return actionVM(ctx, cfg, *driverID, fs.Arg(0), "eject", nil)
+		return actionVM(ctx, cfg, driverID, name, "eject", nil)
 	case "type":
 		return typeMacOSVM(ctx, cfg, loc, args)
 	case "resize":
@@ -592,30 +471,185 @@ func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) e
 		fmt.Println(i18n.T(loc, "vm.resize.done", fs.Arg(0), float64(res.OldVirtualBytes)/float64(1<<30), float64(res.NewVirtualBytes)/float64(1<<30), res.GuestExpandCmd))
 		return nil
 	case "compact":
-		fs := flag.NewFlagSet("vm compact", flag.ContinueOnError)
-		driverID := fs.String("driver", "", "Owning driver ID when VM names are ambiguous")
-		if err := fs.Parse(args[1:]); err != nil {
-			return err
-		}
-		if fs.NArg() < 1 {
-			return fmt.Errorf("usage: reims-go vm compact [--driver <id>] <name>")
-		}
-		res, err := compactVM(ctx, cfg, *driverID, fs.Arg(0))
+		driverID, name, err := parseVMTarget(args)
 		if err != nil {
 			return err
 		}
-		fmt.Println(i18n.T(loc, "vm.compact.done", fs.Arg(0), float64(res.BeforeBytes)/float64(1<<30), float64(res.AfterBytes)/float64(1<<30), float64(res.ReclaimedBytes)/float64(1<<30)))
+		res, err := compactVM(ctx, cfg, driverID, name)
+		if err != nil {
+			return err
+		}
+		fmt.Println(i18n.T(loc, "vm.compact.done", name, float64(res.BeforeBytes)/float64(1<<30), float64(res.AfterBytes)/float64(1<<30), float64(res.ReclaimedBytes)/float64(1<<30)))
 		return nil
 	default:
 		return fmt.Errorf("unknown vm subcommand %q", strings.Join(args, " "))
 	}
 }
 
+// parseVMTarget parses "<subcommand> [--driver <id>] <name>".
+func parseVMTarget(args []string) (driverID, name string, err error) {
+	fs := flag.NewFlagSet("vm "+args[0], flag.ContinueOnError)
+	fs.StringVar(&driverID, "driver", "", "Owning driver ID when VM names are ambiguous")
+	if err := fs.Parse(args[1:]); err != nil {
+		return "", "", err
+	}
+	if fs.NArg() < 1 {
+		return "", "", fmt.Errorf("usage: reims-go vm %s [--driver <id>] <name>", args[0])
+	}
+	return driverID, fs.Arg(0), nil
+}
+
+func vmCreate(ctx context.Context, cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) error {
+	fs := flag.NewFlagSet("vm create", flag.ContinueOnError)
+	driverID := fs.String("driver", driver.BuiltinReimsMacOSDriverID, "Guest VM driver ID (default: builtin.driver.reims-macos)")
+	dir := fs.String("dir", "", "Custom VM directory")
+	macos := fs.String("macos", "tahoe", "macOS version (e.g. tahoe)")
+	cpus := fs.Int("cpus", 8, "vCPU count")
+	mem := fs.String("memory", "16G", "RAM size (e.g. 8G, 16G)")
+	diskSize := fs.String("disk-size", "128G", "New disk size (e.g. 128G)")
+	disk := fs.String("disk", "", "Existing disk image or Windows raw partition path")
+	diskMode := fs.String("disk-mode", "", "Existing disk attach mode (copy, in-place)")
+	diskCache := fs.String("disk-cache", "", "Disk I/O cache mode (default, writeback, none, unsafe)")
+	gpu := fs.String("gpu", "auto", "GPU selector or Vulkan ICD JSON path")
+	capture := fs.Bool("capture", false, "Capture keyboard and mouse on window click")
+	logs := fs.Bool("logs", true, "Keep graphics and serial logs")
+	guestLang := fs.String("guest-lang", defaultMacOSGuestLang(loc), "macOS boot/recovery language prev-lang:kbd (e.g. zh-Hans:0, en-US:0)")
+	start := fs.Bool("start", false, "Start VM immediately after creation")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: reims-go vm create [flags] <name>")
+	}
+	name := fs.Arg(0)
+	// Route non-reims guest drivers through the plugin Driver Router (§5.3, §10).
+	if strings.TrimSpace(*driverID) != "" && *driverID != driver.BuiltinReimsMacOSDriverID {
+		mgr, router, err := openCLIPluginManager(cfg, false)
+		if err != nil {
+			return err
+		}
+		defer mgr.Close()
+		drv, err := router.DriverByID(*driverID)
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(*disk) != "" || strings.TrimSpace(*diskMode) != "" || strings.TrimSpace(*diskCache) != "" {
+			return fmt.Errorf("--disk, --disk-mode, and --disk-cache are only supported by the %s driver", driver.BuiltinReimsMacOSDriverID)
+		}
+		req := driver.CreateRequest{
+			DriverID: drv.ID(),
+			Name:     name,
+			Dir:      *dir,
+			Options: map[string]any{
+				"cpus":      *cpus,
+				"memory":    *mem,
+				"disk_size": *diskSize,
+			},
+		}
+		if issues := drv.ValidateCreate(ctx, req); len(issues) > 0 {
+			return fmt.Errorf("%s", issues[0].Message)
+		}
+		if err := drv.Create(ctx, req, os.Stdout, os.Stderr); err != nil {
+			return err
+		}
+		if *start {
+			svc := lifecycle.New(mgr.Registry(), router, nil)
+			_, err := svc.Start(ctx, driver.NewVMRef(drv.ID(), name), os.Stdout, os.Stderr)
+			return err
+		}
+		return nil
+	}
+	return createMacOSVM(ctx, cfg, loc, macOSCreateOptions{Name: name, Dir: *dir, MacOS: *macos, CPUs: *cpus, Memory: *mem, DiskSize: *diskSize, Disk: *disk, DiskMode: *diskMode, DiskCache: *diskCache, GPU: *gpu, Capture: *capture, Logs: *logs, GuestLang: *guestLang}, *start, viaWindow)
+}
+
+func vmSet(ctx context.Context, cfg *config.Config, args []string) error {
+	fs := flag.NewFlagSet("vm set", flag.ContinueOnError)
+	driverID := fs.String("driver", "", "Owning driver ID when VM names are ambiguous")
+	cpus := fs.Int("cpus", 0, "vCPU count")
+	mem := fs.String("memory", "", "RAM size")
+	diskCache := fs.String("disk-cache", "", "Disk I/O cache mode (default, writeback, none, unsafe)")
+	gpu := fs.String("gpu", "", "GPU selector or Vulkan ICD JSON")
+	res := fs.String("resolution", "", "Window resolution WIDTHxHEIGHT")
+	audioBackend := fs.String("audio-backend", "", "Audio backend (auto, dsound, none, wav)")
+	guestLang := fs.String("guest-lang", "", "macOS boot/recovery language prev-lang:kbd")
+	nestedVirt := fs.Bool("nested-virt", false, "Enable nested virtualization on the next cold start (macOS only)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: reims-go vm set [--driver <id>] [flags] <name>")
+	}
+	changes := map[string]any{}
+	if *cpus != 0 {
+		changes["cpus"] = *cpus
+	}
+	if *mem != "" {
+		changes["memory"] = *mem
+	}
+	if *diskCache != "" {
+		changes["disk_cache"] = *diskCache
+	}
+	if *gpu != "" {
+		changes["gpu"] = *gpu
+	}
+	if *res != "" {
+		changes["resolution"] = *res
+	}
+	if *audioBackend != "" {
+		changes["audio_backend"] = *audioBackend
+	}
+	if *guestLang != "" {
+		changes["guest_lang"] = *guestLang
+	}
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "nested-virt" {
+			changes["nested_virt"] = *nestedVirt
+		}
+	})
+	return setVM(ctx, cfg, *driverID, fs.Arg(0), changes)
+}
+
+func printJSON(v any) error {
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
+
 // readOnlySafeCommand reports whether cmd runs without writing to the data
 // folder, so it may run while the folder is open read-only.
+func cmdHost(cfg *config.Config, args []string) error {
+	if len(args) == 0 || args[0] != "raw-disks" {
+		return fmt.Errorf("usage: reims-go host raw-disks [--json]")
+	}
+	fs := flag.NewFlagSet("host raw-disks", flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, "Output JSON")
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	list, err := host.ListRawPartitions(cfg.DataRoot)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return printJSON(list)
+	}
+	if len(list) == 0 {
+		fmt.Println("No eligible unmounted raw partitions or offline disks found.")
+		return nil
+	}
+	for _, c := range list {
+		apfs := ""
+		if c.IsAPFS {
+			apfs = " [APFS]"
+		}
+		fmt.Printf("%-46s  %7.1f GiB  disk=%d part=%d%s\n", c.DevicePath, float64(c.SizeBytes)/float64(1<<30), c.DiskNumber, c.PartitionNumber, apfs)
+	}
+	return nil
+}
+
 func readOnlySafeCommand(cmd string) bool {
 	switch cmd {
-	case "version", "-v", "--version", "help", "-h", "--help", "doctor":
+	case "version", "-v", "--version", "help", "-h", "--help", "doctor", "host":
 		return true
 	}
 	return false

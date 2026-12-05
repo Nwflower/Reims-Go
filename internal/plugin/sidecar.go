@@ -7,11 +7,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/Nwflower/reims-go/internal/plugin/sidecarproc"
+	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
 // SidecarOptions configures an L3 (or future L2) supervised child process (§8).
@@ -27,11 +32,14 @@ type SidecarOptions struct {
 	MaxRestarts    int           // circuit breaker threshold (default 3)
 	ExtraHandlers  map[string]RPCRequestHandler
 	LocaleProvider func() (string, []string, map[string]string) // returns (locale, fallbackChain, mergedBundle)
+	// OnExit runs whenever a Sidecar process goes away, whether it crashed or
+	// was stopped, so the embedder can undo state only that process could undo.
+	OnExit func()
 }
 
 type sidecarInstance struct {
 	cmd      *exec.Cmd
-	job      *sidecarJob
+	job      *sidecarproc.SidecarJob
 	rpc      *RPCConn
 	stdin    io.WriteCloser
 	exited   chan struct{}
@@ -156,7 +164,7 @@ func (s *SidecarSupervisor) spawnInstance(ctx context.Context) (*sidecarInstance
 	}
 	cmd := exec.Command(s.opts.ExePath, s.opts.Args...)
 	cmd.Dir = s.opts.DataDir
-	configureSidecarCmd(cmd)
+	sidecarproc.ConfigureSidecarCmd(cmd)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -174,7 +182,7 @@ func (s *SidecarSupervisor) spawnInstance(ctx context.Context) (*sidecarInstance
 		return nil, nil, err
 	}
 
-	job, err := newSidecarJob(s.opts.MemLimitBytes)
+	job, err := sidecarproc.NewSidecarJob(s.opts.MemLimitBytes)
 	if err != nil {
 		_ = stdin.Close()
 		_ = stdout.Close()
@@ -196,7 +204,7 @@ func (s *SidecarSupervisor) spawnInstance(ctx context.Context) (*sidecarInstance
 		return nil, nil, fmt.Errorf("assign sidecar %s to job: %w", s.opts.PluginID, err)
 	}
 
-	rpcConn := NewRPCConn(stdout, stdin)
+	rpcConn := sidecarproc.NewRPCConn(stdout, stdin)
 	s.registerReverseHostAPI(rpcConn)
 
 	inst := &sidecarInstance{
@@ -250,7 +258,7 @@ func (s *SidecarSupervisor) spawnInstance(ctx context.Context) (*sidecarInstance
 
 	// StdoutPipe and StderrPipe must be drained before Wait closes their handles.
 	go func() {
-		<-rpcConn.doneCh
+		<-rpcConn.Done()
 		<-stderrDone
 		err := cmd.Wait()
 		rpcConn.Close()
@@ -294,114 +302,132 @@ func (s *SidecarSupervisor) spawnInstance(ctx context.Context) (*sidecarInstance
 	return inst, initResp.Capabilities, nil
 }
 
+// ReverseHostAPIMethods lists the host/* methods the supervisor serves itself,
+// as opposed to the ones the embedder adds through ExtraHandlers. It is derived
+// from the registration table, so the list cannot drift from what is served.
+func ReverseHostAPIMethods() []string {
+	return slices.Sorted(maps.Keys((&SidecarSupervisor{}).reverseHostAPIHandlers()))
+}
+
+// reverseHostAPIHandlers builds the methods this supervisor serves itself.
+func (s *SidecarSupervisor) reverseHostAPIHandlers() map[string]func(context.Context, json.RawMessage) (any, error) {
+	pid := s.opts.PluginID
+	broker := s.opts.Broker
+	return map[string]func(context.Context, json.RawMessage) (any, error){
+		"host/notify": func(_ context.Context, raw json.RawMessage) (any, error) {
+			if broker == nil {
+				return nil, errors.New("broker unavailable")
+			}
+			req, err := pluginproto.DecodeParams[pluginproto.NotifyParams]("host/notify", raw, false)
+			if err != nil {
+				return nil, err
+			}
+			return pluginproto.OKResult{OK: true}, broker.Notify(pid, req.Title, req.Body)
+		},
+		"host/audit": func(_ context.Context, raw json.RawMessage) (any, error) {
+			req, err := pluginproto.DecodeParams[pluginproto.AuditParams]("host/audit", raw, false)
+			if err != nil {
+				return nil, err
+			}
+			if broker != nil {
+				if !broker.allowRate(pid) {
+					return nil, fmt.Errorf("plugin %q exceeded audit rate limit", pid)
+				}
+				broker.Audit(pid, "PLUGIN", req.Message)
+			}
+			return pluginproto.OKResult{OK: true}, nil
+		},
+		"host/vm.spawn": func(ctx context.Context, raw json.RawMessage) (any, error) {
+			if broker == nil {
+				return nil, errors.New("broker unavailable")
+			}
+			req, err := pluginproto.DecodeParams[pluginproto.SpawnParams]("host/vm.spawn", raw, false)
+			if err != nil {
+				return nil, err
+			}
+			ref := VMRef{Name: req.VMName}
+			if req.Ref != nil {
+				ref = *req.Ref
+				if ref.Name == "" {
+					ref.Name = req.VMName
+				}
+			}
+			vmPID, err := broker.SpawnManagedVMProcessWithRef(ctx, pid, ref, req.ExePath, req.Args, req.WorkDir, req.Env)
+			if err != nil {
+				return nil, err
+			}
+			return pluginproto.SpawnResult{PID: vmPID}, nil
+		},
+		"host/vm.stop": func(_ context.Context, raw json.RawMessage) (any, error) {
+			if broker == nil {
+				return nil, errors.New("broker unavailable")
+			}
+			req, err := pluginproto.DecodeParams[pluginproto.ProcessParams]("host/vm.stop", raw, false)
+			if err != nil {
+				return nil, err
+			}
+			if req.Ref != nil {
+				return pluginproto.OKResult{OK: true}, broker.StopManagedVMProcessByRef(pid, *req.Ref)
+			}
+			return pluginproto.OKResult{OK: true}, broker.StopManagedVMProcess(pid, req.PID)
+		},
+		"host/vm.isRunning": func(_ context.Context, raw json.RawMessage) (any, error) {
+			if broker == nil {
+				return pluginproto.IsRunningResult{Running: false}, nil
+			}
+			req, err := pluginproto.DecodeParams[pluginproto.ProcessParams]("host/vm.isRunning", raw, false)
+			if err != nil {
+				return nil, err
+			}
+			if req.Ref != nil {
+				return pluginproto.IsRunningResult{Running: broker.IsManagedVMRunningForPlugin(pid, *req.Ref)}, nil
+			}
+			return pluginproto.IsRunningResult{Running: broker.IsManagedProcessRunningForPlugin(pid, req.PID)}, nil
+		},
+		"host/vm.reportState": func(_ context.Context, raw json.RawMessage) (any, error) {
+			if broker == nil {
+				return nil, errors.New("broker unavailable")
+			}
+			rep, err := pluginproto.DecodeParams[pluginproto.ReportedVMState]("host/vm.reportState", raw, false)
+			if err != nil {
+				return nil, err
+			}
+			if err := broker.ReportVMState(pid, rep); err != nil {
+				return nil, err
+			}
+			return pluginproto.OKResult{OK: true}, nil
+		},
+	}
+}
+
 func (s *SidecarSupervisor) registerReverseHostAPI(conn *RPCConn) {
 	pid := s.opts.PluginID
 	broker := s.opts.Broker
 
-	conn.Handle("host/notify", func(_ context.Context, raw json.RawMessage) (any, error) {
-		if broker == nil {
-			return nil, errors.New("broker unavailable")
-		}
-		var req struct {
-			Title string `json:"title"`
-			Body  string `json:"body"`
-		}
-		if err := json.Unmarshal(raw, &req); err != nil {
-			return nil, err
-		}
-		return map[string]any{"ok": true}, broker.Notify(pid, req.Title, req.Body)
-	})
-
-	conn.Handle("host/audit", func(_ context.Context, raw json.RawMessage) (any, error) {
-		if broker != nil {
-			if !broker.allowRate(pid, 120) {
-				return nil, fmt.Errorf("plugin %q exceeded audit rate limit", pid)
+	// Every method authorizes from the contract catalog, so a permission can
+	// never drift from the method it guards. The broker repeats the check for
+	// the calls it owns.
+	handlers := s.reverseHostAPIHandlers()
+	for _, method := range ReverseHostAPIMethods() {
+		run := handlers[method]
+		conn.Handle(method, func(ctx context.Context, raw json.RawMessage) (any, error) {
+			spec, ok := pluginproto.Lookup(method)
+			if !ok {
+				return nil, &RPCError{Code: RPCMethodNotFound, Message: "method not found: " + method}
 			}
-			var req struct {
-				Message string `json:"message"`
+			if broker != nil {
+				for _, perm := range spec.Permissions {
+					if perm == pluginproto.OriginPermission {
+						continue
+					}
+					if err := broker.Authorize(pid, perm); err != nil {
+						return nil, err
+					}
+				}
 			}
-			_ = json.Unmarshal(raw, &req)
-			broker.Audit(pid, "PLUGIN", req.Message)
-		}
-		return map[string]any{"ok": true}, nil
-	})
-
-	conn.Handle("host/vm.spawn", func(ctx context.Context, raw json.RawMessage) (any, error) {
-		if broker == nil {
-			return nil, errors.New("broker unavailable")
-		}
-		var req struct {
-			VMName  string   `json:"vm_name"`
-			Ref     *VMRef   `json:"ref"`
-			ExePath string   `json:"exe_path"`
-			Args    []string `json:"args"`
-			WorkDir string   `json:"work_dir"`
-			Env     []string `json:"env"`
-		}
-		if err := json.Unmarshal(raw, &req); err != nil {
-			return nil, err
-		}
-		ref := VMRef{Name: req.VMName}
-		if req.Ref != nil {
-			ref = *req.Ref
-			if ref.Name == "" {
-				ref.Name = req.VMName
-			}
-		}
-		vmPID, err := broker.SpawnManagedVMProcessWithRef(ctx, pid, ref, req.ExePath, req.Args, req.WorkDir, req.Env)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"pid": vmPID}, nil
-	})
-
-	conn.Handle("host/vm.stop", func(_ context.Context, raw json.RawMessage) (any, error) {
-		if broker == nil {
-			return nil, errors.New("broker unavailable")
-		}
-		var req struct {
-			PID int    `json:"pid"`
-			Ref *VMRef `json:"ref"`
-		}
-		if err := json.Unmarshal(raw, &req); err != nil {
-			return nil, err
-		}
-		if req.Ref != nil {
-			return map[string]any{"ok": true}, broker.StopManagedVMProcessByRef(pid, *req.Ref)
-		}
-		return map[string]any{"ok": true}, broker.StopManagedVMProcess(pid, req.PID)
-	})
-
-	conn.Handle("host/vm.isRunning", func(_ context.Context, raw json.RawMessage) (any, error) {
-		if broker == nil {
-			return map[string]any{"running": false}, nil
-		}
-		var req struct {
-			PID int    `json:"pid"`
-			Ref *VMRef `json:"ref"`
-		}
-		if err := json.Unmarshal(raw, &req); err != nil {
-			return nil, err
-		}
-		if req.Ref != nil {
-			return map[string]any{"running": broker.IsManagedVMRunningForPlugin(pid, *req.Ref)}, nil
-		}
-		return map[string]any{"running": broker.IsManagedProcessRunningForPlugin(pid, req.PID)}, nil
-	})
-
-	conn.Handle("host/vm.reportState", func(_ context.Context, raw json.RawMessage) (any, error) {
-		if broker == nil {
-			return nil, errors.New("broker unavailable")
-		}
-		var rep ReportedVMState
-		if err := json.Unmarshal(raw, &rep); err != nil {
-			return nil, err
-		}
-		if err := broker.ReportVMState(pid, rep); err != nil {
-			return nil, err
-		}
-		return map[string]any{"ok": true}, nil
-	})
+			return run(ctx, raw)
+		})
+	}
 
 	for method, h := range s.opts.ExtraHandlers {
 		conn.Handle(method, h)
@@ -415,6 +441,15 @@ func (s *SidecarSupervisor) onInstanceExit(inst *sidecarInstance, exitErr error)
 	if isCurrent {
 		s.cur = nil
 	}
+	s.mu.Unlock()
+	// The process that held input is gone only when the instance that exited
+	// was the live one. A zero-downtime reload retires the previous instance
+	// after the replacement is already serving, so releasing there would lift
+	// keys the replacement just pressed.
+	if (isCurrent || stopped) && s.opts.OnExit != nil {
+		s.opts.OnExit()
+	}
+	s.mu.Lock()
 	if !stopped && isCurrent {
 		s.crashCount++
 		s.lastCrash = time.Now()

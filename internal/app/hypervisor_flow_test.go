@@ -116,8 +116,8 @@ func TestHypervisorSwitchGateAndBootGuards(t *testing.T) {
 	if changed, err := a.SetHypervisorBoot(false); err != nil || changed {
 		t.Fatalf("UAC decline should return (false, nil), got (%v, %v)", changed, err)
 	}
-	if err := a.EnableWHPX(); err != nil {
-		t.Fatalf("EnableWHPX on UAC decline should return nil, got %v", err)
+	if _, err := a.SetHypervisorBoot(true); err != nil {
+		t.Fatalf("SetHypervisorBoot(true) on UAC decline should return nil, got %v", err)
 	}
 	if recordedPending != "" {
 		t.Fatalf("UAC decline must not record pending boot, got %q", recordedPending)
@@ -149,13 +149,13 @@ func TestHypervisorSwitchGateAndBootGuards(t *testing.T) {
 		t.Fatalf("after undo: lastEnable=%v pending=%q", lastEnable, recordedPending)
 	}
 
-	// 7. EnableWHPX when hypervisor_off sets pending="auto".
+	// 7. SetHypervisorBoot(true) when hypervisor_off sets pending="auto".
 	liveWHPX = host.WHPXHypervisorOff
-	if err := a.EnableWHPX(); err != nil {
-		t.Fatalf("EnableWHPX from hypervisor_off: %v", err)
+	if _, err := a.SetHypervisorBoot(true); err != nil {
+		t.Fatalf("SetHypervisorBoot(true) from hypervisor_off: %v", err)
 	}
 	if lastEnable != true || recordedPending != host.HypervisorBootAuto {
-		t.Fatalf("after EnableWHPX: lastEnable=%v pending=%q", lastEnable, recordedPending)
+		t.Fatalf("after SetHypervisorBoot(true): lastEnable=%v pending=%q", lastEnable, recordedPending)
 	}
 }
 
@@ -214,7 +214,7 @@ func TestHypervisorReadOnlyAndFirstRunIsolation(t *testing.T) {
 		t.Fatal("read-only mode must never write hypervisor-boot-pending.json")
 	}
 
-	// Case B: First-run setup (needsSetup=true) allows EnableWHPX in memory,
+	// Case B: First-run setup (needsSetup=true) allows SetHypervisorBoot(true) in memory,
 	// but must never write to the unconfirmed default candidate folder on disk.
 	firstCfg := config.Default()
 	firstCfg.DataRoot = dir
@@ -225,16 +225,15 @@ func TestHypervisorReadOnlyAndFirstRunIsolation(t *testing.T) {
 		transitions:    make(map[string]string),
 		pendingChanges: make(map[string][]PendingChange),
 	}
-	if err := firstApp.EnableWHPX(); err != nil {
-		t.Fatalf("EnableWHPX during first-run setup: %v", err)
+	if _, err := firstApp.SetHypervisorBoot(true); err != nil {
+		t.Fatalf("SetHypervisorBoot(true) during first-run setup: %v", err)
 	}
 	if elevatedCalls != 1 {
-		t.Fatalf("expected 1 elevated call during first-run EnableWHPX, got %d", elevatedCalls)
+		t.Fatalf("expected 1 elevated call during first-run SetHypervisorBoot(true), got %d", elevatedCalls)
 	}
 	if fileExistsForTest(filepath.Join(tmpSub, "hypervisor-boot-pending.json")) {
-		t.Fatal("first-run EnableWHPX must not write to unconfirmed candidate dataRoot/tmp")
+		t.Fatal("first-run SetHypervisorBoot(true) must not write to unconfirmed candidate dataRoot/tmp")
 	}
 	// Clean up in-memory pending state.
 	_ = host.RecordPendingHypervisorBoot("", host.WHPXReady, true)
 }
-

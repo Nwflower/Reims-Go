@@ -1,11 +1,11 @@
 import { ArrowDownToLine, RotateCw, X } from 'lucide-react'
 import React from 'react'
 import { I18nKey, t } from '../i18n'
+import type { UpdatePhase } from '../lib/useAppUpdate'
 import { Locale, Task } from '../types'
 import { Tip } from '../ui/controls'
 
 /** Where an available update is: offered, downloading, verified and ready, or failed. */
-export type UpdatePhase = 'none' | 'available' | 'downloading' | 'ready' | 'failed'
 
 interface Props {
   locale: Locale

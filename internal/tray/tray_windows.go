@@ -17,6 +17,8 @@ var (
 	user32                       = syscall.NewLazyDLL("user32.dll")
 	procRegisterClassExW         = user32.NewProc("RegisterClassExW")
 	procCreateWindowExW          = user32.NewProc("CreateWindowExW")
+	procFindWindowExW            = user32.NewProc("FindWindowExW")
+	procGetWindowThreadProcessID = user32.NewProc("GetWindowThreadProcessId")
 	procDestroyWindow            = user32.NewProc("DestroyWindow")
 	procDefWindowProcW           = user32.NewProc("DefWindowProcW")
 	procGetMessageW              = user32.NewProc("GetMessageW")
@@ -51,6 +53,9 @@ var (
 )
 
 const (
+	trayWindowClass = "ReimsGoTrayWindowClass"
+	trayWindowTitle = "Reims-Go Tray"
+
 	wmDestroy     = 0x0002
 	wmClose       = 0x0010
 	wmNull        = 0x0000
@@ -94,6 +99,29 @@ const (
 	idiApplication = 32512
 	trayIconUID    = 1
 )
+
+// RequestQuit invokes the tray's normal Exit command for the verified client
+// process. The class, title and command ID also exist in older releases.
+func RequestQuit(pid uint32) bool {
+	if pid == 0 {
+		return false
+	}
+	class := windows.StringToUTF16Ptr(trayWindowClass)
+	title := windows.StringToUTF16Ptr(trayWindowTitle)
+	var hwnd uintptr
+	for {
+		hwnd, _, _ = procFindWindowExW.Call(0, hwnd, uintptr(unsafe.Pointer(class)), uintptr(unsafe.Pointer(title)))
+		if hwnd == 0 {
+			return false
+		}
+		var owner uint32
+		procGetWindowThreadProcessID.Call(hwnd, uintptr(unsafe.Pointer(&owner)))
+		if owner == pid {
+			ok, _, _ := procPostMessageW.Call(hwnd, wmCommand, cmdQuit, 0)
+			return ok != 0
+		}
+	}
+}
 
 type wndClassExW struct {
 	CbSize        uint32
@@ -305,7 +333,7 @@ func (m *Manager) runLoop(ready chan<- error) {
 	defer close(m.done)
 
 	hInst, _, _ := procGetModuleHandle.Call(0)
-	className, _ := syscall.UTF16PtrFromString("ReimsGoTrayWindowClass")
+	className := windows.StringToUTF16Ptr(trayWindowClass)
 	tbMsgName, _ := syscall.UTF16PtrFromString("TaskbarCreated")
 	tbMsg, _, _ := procRegisterWindowMessageW.Call(uintptr(unsafe.Pointer(tbMsgName)))
 	m.taskbarCreated = uint32(tbMsg)
@@ -329,7 +357,7 @@ func (m *Manager) runLoop(ready chan<- error) {
 	}
 	_, _, _ = procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
 
-	winTitle, _ := syscall.UTF16PtrFromString("Reims-Go Tray")
+	winTitle := windows.StringToUTF16Ptr(trayWindowTitle)
 	hwnd, _, err := procCreateWindowExW.Call(
 		0,
 		uintptr(unsafe.Pointer(className)),

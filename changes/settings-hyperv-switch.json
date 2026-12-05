@@ -1,7 +1,0 @@
-{
-  "group": "new",
-  "order": 0,
-  "authors": ["Dnyo666"],
-  "zh": "「设置」页新增默认关闭的「Hyper-V 启动切换」选项，开启后可确认切换 Windows Hypervisor 下次启动状态以兼容独占模式的 VMware，并在「内核」页区分 Hypervisor 关闭与 BIOS 虚拟化未开启。 [#122](https://github.com/Nwflower/Reims-Go/issues/122)",
-  "en": "Add an opt-in Hyper-V boot switch in Settings to toggle Windows Hypervisor launch on next boot for exclusive-mode VMware coexistence, and distinguish hypervisor launch off from disabled BIOS virtualization on the Engine page. [#122](https://github.com/Nwflower/Reims-Go/issues/122)"
-}

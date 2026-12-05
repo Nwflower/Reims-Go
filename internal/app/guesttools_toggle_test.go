@@ -79,7 +79,7 @@ func TestGuestToolsBridgeFollowsPluginSwitch(t *testing.T) {
 	}
 }
 
-func TestClipboardFileSettingsInheritAndOverrideGlobalDefaults(t *testing.T) {
+func TestClipboardSettingsApplyGloballyFromPluginConfig(t *testing.T) {
 	srv := guesttools.NewTransportServer(nil)
 	cfg := config.Default()
 	cfg.DataRoot = t.TempDir()
@@ -106,33 +106,51 @@ func TestClipboardFileSettingsInheritAndOverrideGlobalDefaults(t *testing.T) {
 		t.Fatal("clipboard plugin did not activate")
 	}
 
+	info, ok := mgr.Registry().Info(builtin.IDClipboard)
+	if !ok || info.Settings == nil {
+		t.Fatal("clipboard plugin missing settings schema")
+	}
+	if info.Settings.Scope != "app" {
+		t.Fatalf("clipboard schema scope = %q, want app", info.Settings.Scope)
+	}
+	for key, prop := range info.Settings.Properties {
+		if prop.Scope != "app" {
+			t.Fatalf("clipboard setting %q scope = %q, want app", key, prop.Scope)
+		}
+	}
+
 	vm := driver.NewVMRef("", "mac").Key()
+	peer := driver.NewVMRef("", "peer").Key()
 	set := func(vmKey string, vals map[string]any) {
 		t.Helper()
 		if err := a.SetPluginSettings(builtin.IDClipboard, vmKey, vals); err != nil {
 			t.Fatal(err)
 		}
 	}
-	set(vm, map[string]any{"sync_images": false, "direction": "host-to-guest"})
-	set("", map[string]any{"sync_files": false, "max_file_mb": 64})
-	policy := srv.EffectiveClipboardPolicy(vm)
-	if !policy.Enabled || policy.SyncFiles || policy.MaxFileBytes != 64<<20 ||
-		policy.SyncImages || policy.Direction != guesttools.ClipboardHostToGuest {
-		t.Fatalf("global file defaults or existing VM policies lost: %+v", policy)
-	}
-	settings := a.GetVMPluginSettings(vm)[builtin.IDClipboard]
-	if settings["sync_files"] != false || settings["max_file_mb"] != 64 {
-		t.Fatalf("VM settings should display inherited values, got %v", settings)
+
+	// Stale per-VM entries saved before moving clipboard settings to plugin scope
+	// must not override the plugin-level configuration.
+	set(vm, map[string]any{"enabled": false, "direction": "guest-to-host", "max_file_mb": 256})
+	set("", map[string]any{
+		"enabled":      true,
+		"direction":    "host-to-guest",
+		"sync_images":  false,
+		"max_image_mb": 8,
+		"sync_files":   false,
+		"max_file_mb":  64,
+	})
+	for _, target := range []string{vm, peer} {
+		policy := srv.EffectiveClipboardPolicy(target)
+		if !policy.Enabled || policy.Direction != guesttools.ClipboardHostToGuest ||
+			policy.SyncImages || policy.MaxImageBytes != 8<<20 ||
+			policy.SyncFiles || policy.MaxFileBytes != 64<<20 {
+			t.Fatalf("VM %q policy did not match plugin config: %+v", target, policy)
+		}
 	}
 
-	set(vm, map[string]any{"max_file_mb": 256})
-	set("", map[string]any{"sync_files": true, "max_file_mb": 32})
-	policy = srv.EffectiveClipboardPolicy(vm)
-	if !policy.SyncFiles || policy.MaxFileBytes != 256<<20 {
-		t.Fatalf("VM must inherit the new toggle and retain its own limit, got %+v", policy)
-	}
-	if peer := srv.EffectiveClipboardPolicy(driver.NewVMRef("", "peer").Key()); !peer.SyncFiles || peer.MaxFileBytes != 32<<20 {
-		t.Fatalf("unconfigured VM should use global defaults, got %+v", peer)
+	set("", map[string]any{"enabled": false, "sync_files": true, "max_file_mb": 32})
+	if policy := srv.EffectiveClipboardPolicy(vm); policy.Enabled || !policy.SyncFiles || policy.MaxFileBytes != 32<<20 {
+		t.Fatalf("updated plugin config did not apply immediately: %+v", policy)
 	}
 }
 

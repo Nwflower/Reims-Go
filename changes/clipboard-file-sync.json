@@ -1,7 +1,0 @@
-{
-  "group": "new",
-  "order": 0,
-  "authors": ["YinLiaoCo", "staytomorrow", "yxc0915"],
-  "zh": "支持在 Windows 与 macOS 虚拟机之间复制粘贴文件和文件夹。Windows 中剪切的文件可粘贴到 macOS，原文件和剪切状态会保留。可在插件页或虚拟机设置中调整文件同步和传输上限。已有虚拟机需将 Guest Tools 更新至 `v16` 以使用双向文件同步。",
-  "en": "Copy and paste files and folders between Windows and macOS VMs. Pasting files cut in Windows into macOS preserves the original files and the Windows cut state. Adjust file sync and transfer limits in the plugin or VM settings. Update Guest Tools to `v16` in existing VMs for bidirectional file sync."
-}

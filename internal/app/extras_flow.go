@@ -47,10 +47,7 @@ func (a *App) vmDirectoryForDriver(driverID, name string) string {
 }
 
 // GetVMNote returns the optional single-line note saved for a VM.
-func (a *App) GetVMNote(name string) string { return a.GetVMNoteWithDriver("", name) }
-
-// GetVMNoteWithDriver returns the note of the VM that driverID owns.
-func (a *App) GetVMNoteWithDriver(driverID, name string) string {
+func (a *App) GetVMNote(driverID, name string) string {
 	dir := a.vmDirectoryForDriver(driverID, name)
 	if dir == "" {
 		return ""
@@ -63,10 +60,7 @@ func (a *App) GetVMNoteWithDriver(driverID, name string) string {
 }
 
 // SetVMNote stores a short single-line note next to the VM directory.
-func (a *App) SetVMNote(name, note string) error { return a.SetVMNoteWithDriver("", name, note) }
-
-// SetVMNoteWithDriver stores the note of the VM that driverID owns.
-func (a *App) SetVMNoteWithDriver(driverID, name, note string) error {
+func (a *App) SetVMNote(driverID, name, note string) error {
 	note = sanitizeVMNote(note)
 	dir := a.vmDirectoryForDriver(driverID, name)
 	if dir == "" {

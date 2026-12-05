@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Nwflower/reims-go/internal/atomicfile"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 )
@@ -128,17 +129,7 @@ func SaveVMAffinity(vmDir string, cfg VMAffinityConfig, maxCPUs int) (VMAffinity
 	} else {
 		cfg.CPUs = nil
 	}
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return VMAffinityConfig{}, err
-	}
-	dst := filepath.Join(vmDir, affinityConfigFile)
-	tmp := dst + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return VMAffinityConfig{}, err
-	}
-	if err := os.Rename(tmp, dst); err != nil {
-		_ = os.Remove(tmp)
+	if err := atomicfile.WriteJSON(filepath.Join(vmDir, affinityConfigFile), cfg, 0o600); err != nil {
 		return VMAffinityConfig{}, err
 	}
 	return cfg, nil

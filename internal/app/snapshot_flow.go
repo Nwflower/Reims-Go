@@ -11,10 +11,7 @@ import (
 )
 
 // ListSnapshots returns all driver-owned restore points for a VM, newest first.
-func (a *App) ListSnapshots(name string) ([]driver.DiskSnapshot, error) {
-	return a.ListSnapshotsWithDriver("", name)
-}
-func (a *App) ListSnapshotsWithDriver(driverID, name string) ([]driver.DiskSnapshot, error) {
+func (a *App) ListSnapshots(driverID, name string) ([]driver.DiskSnapshot, error) {
 	a.mu.Lock()
 	svc := a.lifecycleSvc
 	a.mu.Unlock()
@@ -24,26 +21,17 @@ func (a *App) ListSnapshotsWithDriver(driverID, name string) ([]driver.DiskSnaps
 	return svc.ListSnapshots(a.baseCtx(), driver.VMRef{DriverID: driverID, Name: name})
 }
 
-func (a *App) CreateSnapshot(name, snapName string) error {
-	return a.CreateSnapshotWithDriver("", name, snapName)
+func (a *App) CreateSnapshot(driverID, name, snapName string) error {
+	return a.runSnapshotOp(driverID, name, "create", snapName, "Created restore point")
 }
-func (a *App) CreateSnapshotWithDriver(driverID, name, snapName string) error {
-	return a.runSnapshotOpWithDriver(driverID, name, "create", snapName, "Created restore point")
+func (a *App) RestoreSnapshot(driverID, name, snapName string) error {
+	return a.runSnapshotOp(driverID, name, "restore", snapName, "Restored restore point")
 }
-func (a *App) RestoreSnapshot(name, snapName string) error {
-	return a.RestoreSnapshotWithDriver("", name, snapName)
-}
-func (a *App) RestoreSnapshotWithDriver(driverID, name, snapName string) error {
-	return a.runSnapshotOpWithDriver(driverID, name, "restore", snapName, "Restored restore point")
-}
-func (a *App) DeleteSnapshot(name, snapName string) error {
-	return a.DeleteSnapshotWithDriver("", name, snapName)
-}
-func (a *App) DeleteSnapshotWithDriver(driverID, name, snapName string) error {
-	return a.runSnapshotOpWithDriver(driverID, name, "delete", snapName, "Deleted restore point")
+func (a *App) DeleteSnapshot(driverID, name, snapName string) error {
+	return a.runSnapshotOp(driverID, name, "delete", snapName, "Deleted restore point")
 }
 
-func (a *App) runSnapshotOpWithDriver(driverID, name, operation, snapName, verb string) error {
+func (a *App) runSnapshotOp(driverID, name, operation, snapName, verb string) error {
 	loc := a.locale()
 	cleanSnap := strings.TrimSpace(snapName)
 	if cleanSnap == "" {
@@ -68,6 +56,6 @@ func (a *App) runSnapshotOpWithDriver(driverID, name, operation, snapName, verb 
 	}
 	a.emitVMLogForDriver(driverID, name, fmt.Sprintf("%s %q", verb, cleanSnap))
 	a.wakePoll()
-	a.emitLifecycleStateChanged()
+	a.emitStateChanged()
 	return nil
 }

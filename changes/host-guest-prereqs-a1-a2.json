@@ -1,7 +1,0 @@
-{
-  "group": "new",
-  "order": 0,
-  "authors": ["icaruszezen", "Nwflower"],
-  "zh": "支持由插件接入非 macOS 虚拟机，可在客户端查看其状态，并通过 SSH、WSL、远程桌面、Hyper-V 连接或 ADB 打开。插件契约升级为 `pluginApi 1.2` 和 `uiApi 2.1`，并公开 `pkg/drivertest` 契约测试套件（[#74](https://github.com/Nwflower/Reims-Go/issues/74)）。",
-  "en": "Let plugins add non-macOS VMs, with their state shown in the app and access through SSH, WSL, Remote Desktop, VMConnect, or ADB. The plugin contracts move to `pluginApi 1.2` and `uiApi 2.1`, and the `pkg/drivertest` contract test suite is public ([#74](https://github.com/Nwflower/Reims-Go/issues/74))."
-}

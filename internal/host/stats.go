@@ -76,6 +76,9 @@ func ComputeCPUPercent(prev, cur ProcessSample, logicalCPUs int) float64 {
 // InspectDiskUsage returns actual host bytes consumed and virtual logical capacity
 // for a .qcow2 or raw disk image without spawning qemu-img.
 func InspectDiskUsage(path string) (DiskUsage, error) {
+	if IsWindowsRawDevicePath(path) {
+		return DiskUsage{Path: path, Format: "raw"}, nil
+	}
 	info, err := os.Stat(path)
 	if err != nil {
 		return DiskUsage{}, err
@@ -249,22 +252,6 @@ func resolveDiskPathFromVMToml(vmDir string) string {
 		}
 	}
 	return filepath.Join(vmDir, "disk.qcow2")
-}
-
-// readQCOW2VirtualSize reads the 8-byte big-endian virtual size from a QCOW2
-// header (magic "QFI\xfb", version 2 or 3, size at byte offset 24).
-func readQCOW2VirtualSize(path string) (uint64, bool) {
-	size, _, _, ok := readQCOW2HeaderMeta(path)
-	return size, ok
-}
-
-func readQCOW2HeaderMeta(path string) (virtualSize uint64, extendedL2 bool, snapshotCount uint32, ok bool) {
-	f, err := os.Open(path)
-	if err != nil {
-		return 0, false, 0, false
-	}
-	defer f.Close()
-	return decodeQCOW2HeaderMeta(f)
 }
 
 func decodeQCOW2HeaderMeta(f io.ReaderAt) (virtualSize uint64, extendedL2 bool, snapshotCount uint32, ok bool) {

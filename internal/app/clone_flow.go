@@ -8,16 +8,12 @@ import (
 )
 
 // CloneVMCoW derives a VM through the source VM's owning driver.
-func (a *App) CloneVMCoW(sourceName, cloneName string) error {
-	return a.CloneVMCoWWithDriver("", sourceName, cloneName)
-}
-
-func (a *App) CloneVMCoWWithDriver(driverID, sourceName, cloneName string) error {
-	_, err := a.cloneVMCoWWithDriverInfo(driverID, sourceName, cloneName)
+func (a *App) CloneVMCoW(driverID, sourceName, cloneName string) error {
+	_, err := a.cloneVM(driverID, sourceName, cloneName)
 	return err
 }
 
-func (a *App) cloneVMCoWWithDriverInfo(driverID, sourceName, cloneName string) (driver.VMInfo, error) {
+func (a *App) cloneVM(driverID, sourceName, cloneName string) (driver.VMInfo, error) {
 	a.mu.Lock()
 	svc := a.lifecycleSvc
 	a.mu.Unlock()
@@ -31,6 +27,6 @@ func (a *App) cloneVMCoWWithDriverInfo(driverID, sourceName, cloneName string) (
 		return driver.VMInfo{}, err
 	}
 	a.wakePoll()
-	a.emitLifecycleStateChanged()
+	a.emitStateChanged()
 	return cloned, nil
 }

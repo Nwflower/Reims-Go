@@ -1,7 +1,0 @@
-{
-  "group": "chores",
-  "order": 0,
-  "authors": ["Nwflower"],
-  "zh": "新建 Issue 后自动提示补充信息、疑似重复和提交位置，并定期诊断代码、创建改进 Issue。",
-  "en": "Guide new issues with missing details, possible duplicates, and where to submit them, and regularly diagnose the code to open improvement issues."
-}

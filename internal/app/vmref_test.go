@@ -32,10 +32,7 @@ func TestSameNamedVMMemoryStatesUseDriverQualifiedKeys(t *testing.T) {
 		t.Fatal("driver-qualified cache keys collided")
 	}
 	a.cfg = &config.Config{DataRoot: t.TempDir()}
-	if a.thumbPathForDriver("test.driver.a", "shared") == a.thumbPathForDriver("test.driver.b", "shared") {
+	if a.thumbPath("test.driver.a", "shared") == a.thumbPath("test.driver.b", "shared") {
 		t.Fatal("same-named VMs share a thumbnail path")
-	}
-	if got := a.thumbPath("shared"); got != a.thumbPathForDriver("", "shared") {
-		t.Fatal("default thumbnail path changed")
 	}
 }

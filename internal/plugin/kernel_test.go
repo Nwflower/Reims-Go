@@ -413,7 +413,7 @@ func TestArgLedgerReconcilePreserveUserArgsAndStripOnDisable(t *testing.T) {
 		},
 	}
 
-	res := ReconcileStartIntents(userArgs, ledger, active, intents)
+	res := ReconcileStartIntentsForDriver(userArgs, ledger, active, "", intents)
 	if !strings.Contains(res.ExtraArgs, "-device virtio-rng-pci -rtc base=utc") {
 		t.Fatalf("user args lost: %q", res.ExtraArgs)
 	}
@@ -445,10 +445,12 @@ func TestArgLedgerReconcilePreserveUserArgsAndStripOnDisable(t *testing.T) {
 	}
 
 	// Disable thirdparty.tweak -> its fragment is stripped cleanly, user + builtin remain.
-	stripped, changed := StripPluginFromArgs(res.ExtraArgs, reloaded, "thirdparty.tweak")
-	if !changed {
+	delete(active, "thirdparty.tweak")
+	after := ReconcileStartIntentsForDriver(res.ExtraArgs, reloaded, active, "", intents[:1])
+	if !after.Changed {
 		t.Fatal("expected change on strip")
 	}
+	stripped := after.ExtraArgs
 	if strings.Contains(stripped, "usb-tablet") {
 		t.Fatalf("plugin fragment not stripped: %q", stripped)
 	}

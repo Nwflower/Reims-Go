@@ -63,7 +63,7 @@ func TestVMStatsDiskHeaderMeta(t *testing.T) {
 		lastVMsAt:    time.Now(),
 		lifecycleSvc: vmlifecycle.New(reg, router, nil),
 	}
-	stats, err := a.GetVMStats("test")
+	stats, err := a.GetVMStats("", "test")
 	if err != nil || !stats.DiskExtendedL2 || stats.DiskSnapshotCount != 2 {
 		t.Fatalf("GetVMStats = %+v, %v", stats, err)
 	}

@@ -3,7 +3,10 @@ package plugin
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
+
+	"github.com/Nwflower/reims-go/internal/i18n"
 )
 
 // RuleCondition is a declarative, non-Turing-complete predicate over host, VM,
@@ -16,13 +19,14 @@ type RuleCondition struct {
 
 // RuleAction is a constrained action emitted when all conditions match (§5.4).
 type RuleAction struct {
-	Kind    string            `json:"kind"`              // "append_args" | "set_env" | "warn" | "post_start"
-	Key     string            `json:"key,omitempty"`     // fragment key for append_args
-	Tokens  []string          `json:"tokens,omitempty"`  // QEMU arg tokens
-	Env     map[string]string `json:"env,omitempty"`     // env overrides
-	Message LocalizedText     `json:"message,omitempty"` // localized warning text (accepts string or {"zh-CN":..., "en-US":...})
-	Action  string            `json:"action,omitempty"`  // post_start kind
-	Params  map[string]any    `json:"params,omitempty"`
+	Kind            string            `json:"kind"`                      // "append_args" | "set_env" | "warn" | "post_start"
+	Key             string            `json:"key,omitempty"`             // fragment key for append_args
+	Tokens          []string          `json:"tokens,omitempty"`          // QEMU arg tokens
+	Env             map[string]string `json:"env,omitempty"`             // env overrides
+	EnvFromSettings map[string]string `json:"envFromSettings,omitempty"` // environment key to plugin setting
+	Message         LocalizedText     `json:"message,omitempty"`         // localized warning text (accepts string or {"zh-CN":..., "en-US":...})
+	Action          string            `json:"action,omitempty"`          // post_start kind
+	Params          map[string]any    `json:"params,omitempty"`
 }
 
 // RuleHook is an L1 declarative hook rule contributed via plugin.json (§5.4).
@@ -92,7 +96,7 @@ func factContains(actual, needle any) bool {
 	}
 }
 
-func (r *Registry) registerRuleHooks(sc *Scope, pluginID string, rules []RuleHook) {
+func (r *Registry) registerRuleHooks(sc *Scope, pluginID string, rules []RuleHook, schema *SettingsSchema) {
 	for _, rule := range rules {
 		rl := rule
 		switch rl.Event {
@@ -110,7 +114,7 @@ func (r *Registry) registerRuleHooks(sc *Scope, pluginID string, rules []RuleHoo
 					if !EvaluateRuleConditions(rl.Conditions, facts) {
 						return nil, nil
 					}
-					return buildRuleStartIntent(pluginID, rl, string(r.currentLocale())), nil
+					return r.buildRuleStartIntent(pluginID, rl, string(r.currentLocale()), schema, p.VMSettingsKey), nil
 				},
 			})
 		case EventHostPreflight:
@@ -142,6 +146,82 @@ func (r *Registry) registerRuleHooks(sc *Scope, pluginID string, rules []RuleHoo
 	}
 }
 
+// RuntimeUnavailableSettings reports settings guarded by rules that depend only
+// on runtime capabilities. VM-specific rules cannot be assessed on the plugin page.
+func RuntimeUnavailableSettings(m Manifest, caps []string, loc i18n.Locale) []string {
+	if m.Settings == nil {
+		return nil
+	}
+	facts := map[string]any{"runtime.capabilities": caps}
+	unavailable := make(map[string]bool)
+	available := make(map[string]bool)
+	for _, rule := range m.Contributes.RuleHooks {
+		if rule.Event != EventVMBeforeStart || slices.ContainsFunc(rule.Conditions, func(c RuleCondition) bool {
+			return c.Fact != "runtime.capabilities"
+		}) {
+			continue
+		}
+		matches := EvaluateRuleConditions(rule.Conditions, facts)
+		for _, action := range rule.Actions {
+			if action.Kind != "set_env" {
+				continue
+			}
+			for envKey, settingKey := range action.EnvFromSettings {
+				prop, ok := m.Settings.Properties[settingKey]
+				if !ok || prop.Secret || !ValidateEnvKey(m.ID, envKey) {
+					continue
+				}
+				if matches {
+					available[settingKey] = true
+				} else {
+					unavailable[settingKey] = true
+				}
+			}
+		}
+	}
+	var labels []string
+	for key := range unavailable {
+		if available[key] {
+			continue
+		}
+		label := m.Settings.Properties[key].Title.Get(string(loc))
+		if label == "" {
+			label = key
+		}
+		labels = append(labels, label)
+	}
+	slices.Sort(labels)
+	return slices.Compact(labels)
+}
+
+func (r *Registry) applyRuleEnvSettings(intent *StartIntent, action RuleAction, schema *SettingsSchema, vmKey string) {
+	if schema == nil || r.ruleSettings == nil {
+		return
+	}
+	for envKey, settingKey := range action.EnvFromSettings {
+		prop, ok := schema.Properties[settingKey]
+		if !ok || prop.Secret || !ValidateEnvKey(intent.PluginID, envKey) {
+			continue
+		}
+		scope := prop.Scope
+		if scope == "" {
+			scope = schema.Scope
+		}
+		settingsVM := ""
+		if scope == "vm" || scope == "both" {
+			settingsVM = vmKey
+		}
+		value := r.ruleSettings(intent.PluginID, settingsVM, true)[settingKey]
+		switch value := value.(type) {
+		case string, bool:
+			if intent.Env == nil {
+				intent.Env = make(map[string]string)
+			}
+			intent.Env[envKey] = fmt.Sprint(value)
+		}
+	}
+}
+
 func buildStartFacts(p BeforeStartPayload) map[string]any {
 	facts := make(map[string]any, len(p.HostFacts)+8)
 	for k, v := range p.HostFacts {
@@ -157,7 +237,7 @@ func buildStartFacts(p BeforeStartPayload) map[string]any {
 	return facts
 }
 
-func buildRuleStartIntent(pluginID string, rule RuleHook, loc string) StartIntent {
+func (r *Registry) buildRuleStartIntent(pluginID string, rule RuleHook, loc string, schema *SettingsSchema, vmKey string) StartIntent {
 	intent := StartIntent{PluginID: pluginID}
 	for i, act := range rule.Actions {
 		switch act.Kind {
@@ -184,6 +264,7 @@ func buildRuleStartIntent(pluginID string, rule RuleHook, loc string) StartInten
 					intent.Env[k] = v
 				}
 			}
+			r.applyRuleEnvSettings(&intent, act, schema, vmKey)
 		case "warn":
 			if msg := act.Message.Get(loc); msg != "" {
 				intent.Warnings = append(intent.Warnings, msg)

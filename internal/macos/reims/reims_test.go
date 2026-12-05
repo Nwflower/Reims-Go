@@ -1,11 +1,45 @@
 package reims
 
 import (
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 )
+
+func TestReadConfiguredResolution(t *testing.T) {
+	dir := t.TempDir()
+	if raw, found := ReadConfiguredResolution(dir); found || raw != "" {
+		t.Fatalf("missing vm.toml = %q, %t", raw, found)
+	}
+	const want = " 3200x1800, 2560x1440 "
+	content := "[display]\nresolution = '" + want + "'\n"
+	path := filepath.Join(dir, "vm.toml")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if raw, found := ReadConfiguredResolution(dir); !found || raw != want {
+		t.Fatalf("resolution = %q, %t, want %q, true", raw, found, want)
+	}
+	if raw, err := os.ReadFile(path); err != nil || string(raw) != content {
+		t.Fatalf("vm.toml = %q, %v, want %q", raw, err, content)
+	}
+}
+
+func TestAutoResolutionRemainsClientSide(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		create, err := BuildCreateArgs(CreateOpts{Name: "test", AutoResolution: &enabled})
+		if err != nil || strings.Join(create, " ") != "create test" {
+			t.Fatalf("create args = %v, %v", create, err)
+		}
+		opts := SetOpts{Name: "test", AutoResolution: &enabled}
+		set, err := BuildSetArgs(opts)
+		if err != nil || strings.Join(set, " ") != "set test" || HasCtlSetChanges(opts) {
+			t.Fatalf("sidecar-only set args = %v, %v, has ctl changes = %t", set, err, HasCtlSetChanges(opts))
+		}
+	}
+}
 
 func TestBuildCreateArgs(t *testing.T) {
 	logs := true

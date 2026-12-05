@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/downloader"
+	"github.com/Nwflower/reims-go/internal/host"
 )
 
 func resolveOfflineRelease(releases []Release, version string) (Release, bool) {
@@ -77,7 +78,7 @@ func (c *Client) prepareOfflinePartWithUtil(ctx context.Context, version, partPa
 	defer cancel()
 
 	cmd := exec.CommandContext(prepCtx, c.Util, "--json", "offline-installer", version, "-o", c.InstallersDir)
-	configureCmd(cmd)
+	host.HideConsole(cmd)
 	cmd.Env = c.Env
 	cmd.Stdin = nil
 	var stderr bytes.Buffer

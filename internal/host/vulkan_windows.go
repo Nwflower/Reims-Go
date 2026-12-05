@@ -11,13 +11,16 @@ import (
 )
 
 const (
-	vkSuccess                  = 0
-	vkIncomplete               = 5
-	vkErrorIncompatibleDriver  = -9
-	vkStructureTypeAppInfo     = 0
-	vkStructureTypeInstCreate  = 1
-	vkAPIVersion10             = (1 << 22)
-	vkAPIVersion13             = (1 << 22) | (3 << 12)
+	vkSuccess                            = 0
+	vkIncomplete                         = 5
+	vkErrorIncompatibleDriver            = -9
+	vkStructureTypeAppInfo               = 0
+	vkStructureTypeInstCreate            = 1
+	vkStructureTypePhysicalDeviceProps2  = 1000059001
+	vkStructureTypePhysicalDeviceIDProps = 1000071004
+	vkAPIVersion10                       = (1 << 22)
+	vkAPIVersion11                       = (1 << 22) | (1 << 12)
+	vkAPIVersion13                       = (1 << 22) | (3 << 12)
 )
 
 // vkApplicationInfo matches VkApplicationInfo on x86-64 Windows (48 bytes).
@@ -49,6 +52,18 @@ type vkExtensionProperties struct {
 	SpecVersion   uint32
 }
 
+// vkPhysicalDeviceIDProperties matches VkPhysicalDeviceIDProperties on x86-64 Windows (64 bytes).
+type vkPhysicalDeviceIDProperties struct {
+	sType           uint32
+	_               uint32
+	pNext           uintptr
+	deviceUUID      [16]byte
+	driverUUID      [16]byte
+	deviceLUID      [8]byte
+	deviceNodeMask  uint32
+	deviceLUIDValid uint32
+}
+
 // probeVulkanDevices loads vulkan-1.dll and enumerates all visible Vulkan
 // physical devices along with their API version, PCI IDs, device type, and
 // advertised device extensions. An empty list with no error means enumeration succeeded.
@@ -61,11 +76,15 @@ func probeVulkanDevices() ([]VulkanDeviceProbe, error) {
 	pDestroyInst := dll.NewProc("vkDestroyInstance")
 	pEnumPhys := dll.NewProc("vkEnumeratePhysicalDevices")
 	pGetProps := dll.NewProc("vkGetPhysicalDeviceProperties")
+	pGetProps2 := dll.NewProc("vkGetPhysicalDeviceProperties2")
 	pEnumExts := dll.NewProc("vkEnumerateDeviceExtensionProperties")
 	for _, proc := range []*syscall.LazyProc{pCreateInst, pDestroyInst, pEnumPhys, pGetProps, pEnumExts} {
 		if err := proc.Find(); err != nil {
 			return nil, err
 		}
+	}
+	if err := pGetProps2.Find(); err != nil {
+		pGetProps2 = nil
 	}
 
 	appName := append([]byte("reims-go"), 0)
@@ -133,14 +152,16 @@ func probeVulkanDevices() ([]VulkanDeviceProbe, error) {
 		var propsBuf [2048]byte
 		pGetProps.Call(pd, uintptr(unsafe.Pointer(&propsBuf[0])))
 
+		apiVersion := binary.LittleEndian.Uint32(propsBuf[0:4])
 		probe := VulkanDeviceProbe{
-			APIVersion: binary.LittleEndian.Uint32(propsBuf[0:4]),
+			APIVersion: apiVersion,
 			VendorID:   binary.LittleEndian.Uint32(propsBuf[8:12]),
 			DeviceID:   binary.LittleEndian.Uint32(propsBuf[12:16]),
 			DeviceType: binary.LittleEndian.Uint32(propsBuf[16:20]),
 			Name:       cstrFromBytes(propsBuf[20:276]),
 			Extensions: probeVulkanDeviceExtensions(pEnumExts, pd),
 		}
+		probe.DeviceUUID, probe.DeviceLUID = probeVulkanDeviceIDs(pGetProps2, pd, appInfo.apiVersion, apiVersion)
 		out = append(out, probe)
 	}
 	return out, nil
@@ -151,6 +172,29 @@ func vulkanResultError(call string, result int32) error {
 		return fmt.Errorf("%s: VK_ERROR_INCOMPATIBLE_DRIVER (%d)", call, result)
 	}
 	return fmt.Errorf("%s: VkResult %d", call, result)
+}
+
+func probeVulkanDeviceIDs(pGetProps2 *syscall.LazyProc, pd uintptr, instanceAPIVersion, deviceAPIVersion uint32) (uuid, luid string) {
+	if pGetProps2 == nil || instanceAPIVersion < vkAPIVersion11 || deviceAPIVersion < vkAPIVersion11 {
+		return "", ""
+	}
+	idProps := vkPhysicalDeviceIDProperties{
+		sType: vkStructureTypePhysicalDeviceIDProps,
+	}
+	var props2Buf [2048]byte
+	binary.LittleEndian.PutUint32(props2Buf[0:4], vkStructureTypePhysicalDeviceProps2)
+	binary.LittleEndian.PutUint64(props2Buf[8:16], uint64(uintptr(unsafe.Pointer(&idProps))))
+	pGetProps2.Call(pd, uintptr(unsafe.Pointer(&props2Buf[0])))
+	for _, b := range idProps.deviceUUID {
+		if b != 0 {
+			uuid = fmt.Sprintf("%x", idProps.deviceUUID)
+			break
+		}
+	}
+	if idProps.deviceLUIDValid != 0 {
+		luid = fmt.Sprintf("%x:%x", idProps.deviceLUID, idProps.deviceNodeMask)
+	}
+	return uuid, luid
 }
 
 func probeVulkanDeviceExtensions(pEnumExts *syscall.LazyProc, pd uintptr) map[string]bool {

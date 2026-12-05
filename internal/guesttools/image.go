@@ -5,12 +5,8 @@ import (
 	_ "embed"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
-
-	"github.com/Nwflower/reims-go/internal/macos/installer"
 )
 
 func shellSingleQuote(s string) string {
@@ -43,21 +39,29 @@ var guestApplyHostDNS []byte
 //go:embed Disable-Host-DNS.command
 var guestDisableHostDNS []byte
 
+// ProvisionFile describes one pre-staged Guest Tools file to copy into an
+// offline provisioning disk without coupling guesttools to a specific OS installer.
+type ProvisionFile struct {
+	Name string
+	Mode uint32
+	Data []byte
+}
+
 // ToolsProvisionFiles returns the per-VM Guest Tools agent payload files so
 // offline macOS provisioning (REIMSPROV) can pre-stage Guest Tools for
 // automatic startup on first login once NAT is enabled.
-func ToolsProvisionFiles(cfg VMConfig) []installer.ProvisionGuestToolFile {
+func ToolsProvisionFiles(cfg VMConfig) []ProvisionFile {
 	confBytes := []byte(fmt.Sprintf("REIMS_HOST_URL='http://10.0.2.2:%d'\nREIMS_HOST_PORT='%d'\nREIMS_TOKEN=%s\nREIMS_VM=%s\n",
 		cfg.Port, cfg.Port, shellSingleQuote(cfg.Token), shellSingleQuote(cfg.VMName)))
 	agentBytes := GuestAgentScript()
 	dropResolveJS := []byte(strings.ReplaceAll(guestDropResolveJS, "\r\n", "\n"))
-	files := []installer.ProvisionGuestToolFile{
+	files := []ProvisionFile{
 		{Name: "config", Mode: 0o100600, Data: confBytes},
 		{Name: "guest-tools.sh", Mode: 0o100755, Data: agentBytes},
 		{Name: "drop-resolve.js", Mode: 0o100755, Data: dropResolveJS},
 	}
 	if len(guestWindowReporter) > 0 {
-		files = append(files, installer.ProvisionGuestToolFile{
+		files = append(files, ProvisionFile{
 			Name: "active-window-reporter.js",
 			Mode: 0o100644,
 			Data: bytes.ReplaceAll(guestWindowReporter, []byte("\r\n"), []byte("\n")),
@@ -66,13 +70,19 @@ func ToolsProvisionFiles(cfg VMConfig) []installer.ProvisionGuestToolFile {
 	return files
 }
 
-// BuildToolsDiskImage creates a read-only HFS+ disk image ("REIMSTOOLS")
-// containing the per-VM Bearer token config, the POSIX guest agent script, and
-// installation, pmset, DNS, and timezone scripts.
-func BuildToolsDiskImage(outPath string, cfg VMConfig) error {
-	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
-		return err
-	}
+// ToolsDiskFile describes one file to place into the read-only REIMSTOOLS
+// disk image without coupling guesttools to a specific disk-image format.
+type ToolsDiskFile struct {
+	Name string
+	Mode uint16
+	Size int64
+	Open func() (io.ReadCloser, error)
+}
+
+// ToolsDiskFiles returns the files to package into the read-only REIMSTOOLS
+// image: per-VM Bearer token config, POSIX guest agent, and install/pmset/DNS/
+// timezone scripts.
+func ToolsDiskFiles(cfg VMConfig) []ToolsDiskFile {
 	confBytes := []byte(fmt.Sprintf("REIMS_HOST_URL='http://10.0.2.2:%d'\nREIMS_HOST_PORT='%d'\nREIMS_TOKEN=%s\nREIMS_VM=%s\n",
 		cfg.Port, cfg.Port, shellSingleQuote(cfg.Token), shellSingleQuote(cfg.VMName)))
 	agentBytes := GuestAgentScript()
@@ -81,7 +91,7 @@ func BuildToolsDiskImage(outPath string, cfg VMConfig) error {
 	uninstallBytes := GuestUninstallScript()
 	pmsetBytes := GuestPmsetScript()
 
-	files := []installer.HFSFile{
+	files := []ToolsDiskFile{
 		{
 			Name: "config",
 			Mode: 0o100600,
@@ -142,14 +152,14 @@ func BuildToolsDiskImage(outPath string, cfg VMConfig) error {
 	} {
 		// The Windows checkout may have CRLF line endings.
 		data := bytes.ReplaceAll(script.data, []byte("\r\n"), []byte("\n"))
-		files = append(files, installer.HFSFile{
+		files = append(files, ToolsDiskFile{
 			Name: script.name,
 			Mode: 0o100755,
 			Size: int64(len(data)),
 			Open: func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(data)), nil },
 		})
 	}
-	return installer.BuildHFSPlusDiskImage(outPath, ToolsVolumeName, files)
+	return files
 }
 
 // GuestAgentScript returns the stock-macOS POSIX shell daemon handling
@@ -195,9 +205,7 @@ WINDOW_REPORTER_PID=""
 window_report_generation=""
 FILE_SYNC_PID=""
 FILE_SYNC_DONE="$TMP_DIR/file-sync.done"
-keymap_active="false"
-keymap_applied="false"
-` + guestKeymapCarrier + guestTimezoneAgent + guestTimezoneConfig + `
+` + guestTimezoneAgent + guestTimezoneConfig + `
 
 stop_window_reporter() {
     if [ -n "${WINDOW_REPORTER_PID:-}" ]; then
@@ -209,10 +217,6 @@ stop_window_reporter() {
 }
 
 cleanup() {
-    if [ "$keymap_applied" = "true" ]; then
-        apply_hidutil_carrier disable
-        report_status 1
-    fi
     if [ -n "${FILE_SYNC_PID:-}" ]; then
         if [ ! -f "$FILE_SYNC_DONE" ]; then
             pkill -P "$FILE_SYNC_PID" 2>/dev/null || true
@@ -430,6 +434,7 @@ mount_authenticated_webdav() (
 ensure_drop_webdav_mount() {
     [ -n "$REIMS_HOST_URL" ] && [ -n "$REIMS_TOKEN" ] && [ -n "$REIMS_VM" ] || return 0
     if is_reims_dav_mounted "$DROP_MOUNT" "/dav-drop/$(urlencode "$REIMS_VM")/"; then
+        [ ! -f "$TMP_DIR/drop_mount_denied" ] || return 0
         mount 2>/dev/null | awk -v mp="$DROP_MOUNT" '
             index($0, " on " mp " (") && /[(,] *nobrowse *[,)]/ { found=1 }
             END { exit !found }' || return 0
@@ -665,7 +670,6 @@ apply_host_config() {
     fi
     printf '%s %s\n' "$upload_files" "$archive_bytes" > "$TMP_DIR/clip_file_config.tmp" &&
         mv -f "$TMP_DIR/clip_file_config.tmp" "$TMP_DIR/clip_file_config"
-    sync_keymap_carrier "$cfg_json"
     sync_drive_mounts "$cfg_json"
     folders_count=$(printf '%s\n' "$cfg_json" | sed -n 's/.*"shared_folders_count"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p')
     sync_folder_mounts "${folders_count:-0}"
@@ -693,6 +697,13 @@ apply_host_config() {
 
 report_status() {
     [ -n "$REIMS_HOST_URL" ] && [ -n "$REIMS_TOKEN" ] || return 0
+    drop_mount_denied=false
+    if [ -n "${TMP_DIR:-}" ] && [ -f "$TMP_DIR/drop_mount_denied" ]; then
+        if drop_webdav_mounted && drop_mount_readable; then
+            rm -f "$TMP_DIR/drop_mount_denied" || true
+        fi
+        [ ! -f "$TMP_DIR/drop_mount_denied" ] || drop_mount_denied=true
+    fi
     host_dns_active=false
     host_dns_config_stale=false
     dns_plist=/Library/LaunchDaemons/com.reimsgo.dns-proxy.plist
@@ -708,11 +719,13 @@ report_status() {
         fi
     fi
     timezone_applied=$(current_timezone)
-    curl -fsS -m "${1:-3}" -X POST \
+    if curl -fsS -m "${1:-3}" -X POST \
         -H "Authorization: Bearer $REIMS_TOKEN" \
         -H "Content-Type: application/json" \
-        -d "{\"mount_mode\":\"$mount_mode\",\"sleep_active\":$sleep_active,\"agent_version\":` + strconv.Itoa(CurrentAgentVersion) + `,\"keymap_active\":$keymap_active,\"timezone_applied\":\"$timezone_applied\",\"timezone_helper_ready\":$timezone_helper_ready,\"timezone_error\":\"$timezone_error\",\"host_dns_active\":$host_dns_active,\"host_dns_config_stale\":$host_dns_config_stale}" \
-        "$REIMS_HOST_URL/v1/status" >/dev/null 2>&1 || true
+        -d "{\"mount_mode\":\"$mount_mode\",\"sleep_active\":$sleep_active,\"agent_version\":` + strconv.Itoa(CurrentAgentVersion) + `,\"timezone_applied\":\"$timezone_applied\",\"timezone_helper_ready\":$timezone_helper_ready,\"timezone_error\":\"$timezone_error\",\"host_dns_active\":$host_dns_active,\"host_dns_config_stale\":$host_dns_config_stale,\"drop_mount_denied\":$drop_mount_denied}" \
+        "$REIMS_HOST_URL/v1/status" >/dev/null 2>&1; then
+        reported_drop_mount_denied="$drop_mount_denied"
+    fi
 }
 
 read_local_clipboard() {
@@ -818,6 +831,7 @@ write_local_files() (
         case "$res" in
             ok) return 0 ;;
             unreadable) return 2 ;;
+            denied) return 3 ;;
             remount) ;;
             *) return 1 ;;
         esac
@@ -1333,6 +1347,26 @@ sync_clipboard() {
                 if [ "$new_kind" = files ]; then
                     delivery=0
                     write_local_files "$clip_out" "$read_cc" || delivery=$?
+                    if [ "$delivery" = 3 ]; then
+                        # The permission dialog can wait for the user while IME keeps running.
+                        release_clip_lock
+                        drop_access=$(probe_drop_mount) || drop_access=unhealthy
+                        if ! acquire_clip_lock; then
+                            defer_file_delivery
+                            return 0
+                        fi
+                        if clipboard_poll_interrupted; then
+                            defer_file_delivery
+                            release_clip_lock
+                            return 0
+                        fi
+                        delivery=2
+                        if [ "$drop_access" = ok ] && [ -n "$read_cc" ]; then
+                            delivery=0
+                            write_local_files "$clip_out" "$read_cc" || delivery=$?
+                            [ "$delivery" != 3 ] || delivery=2
+                        fi
+                    fi
                     if [ "$delivery" = 2 ] && [ -n "$read_cc" ]; then
                         read_clip_file_config
                         if [ "$archive_bytes" -gt 0 ]; then
@@ -1562,6 +1596,12 @@ while :; do
         ensure_webdav_mount
         ensure_drop_webdav_mount
         report_status
+    else
+        drop_mount_denied=false
+        [ ! -f "$TMP_DIR/drop_mount_denied" ] || drop_mount_denied=true
+        if [ "$drop_mount_denied" != "${reported_drop_mount_denied:-false}" ]; then
+            report_status
+        fi
     fi
     if [ "$mount_mode" != "webdav" ] && [ $((tick % 2)) -eq 0 ]; then
         run_file_sync_async
@@ -1726,8 +1766,6 @@ fi
 ` + guestURLencode + folderMountHelpers + shareUnmountScript + `
 uid=$(id -u)
 launchctl bootout "gui/$uid" "$PLIST" 2>/dev/null || launchctl unload "$PLIST" 2>/dev/null || true
-` + guestKeymapCarrier + `
-apply_hidutil_carrier disable
 if ! unmount_reims_shares; then
     echo "Reims Guest Tools shares are busy. Close files using the shares and retry uninstalling." >&2
     exit 1
@@ -1810,89 +1848,6 @@ urlencode() {
         }
         printf "%s", out
     }' "$1"
-}
-`
-
-const guestKeymapCarrier = `
-apply_hidutil_carrier() {
-    keymap_active="false"
-    mappings=$(/usr/bin/hidutil property --get UserKeyMapping 2>/dev/null) || return 0
-    [ -n "$mappings" ] || return 0
-    plan=$(printf '%s\n' "$mappings" | LC_ALL=C awk -v mode="$1" '
-        function number(value,    i, n, digit) {
-            if (value ~ /^[0-9]+$/) return value + 0
-            if (value !~ /^0[xX][0-9a-fA-F]+$/) { invalid = 1; return 0 }
-            for (i = 3; i <= length(value); i++) {
-                digit = index("0123456789abcdef", tolower(substr(value, i, 1))) - 1
-                n = 16 * n + digit
-            }
-            return n
-        }
-        function append(src, dst) {
-            if (entries != "") entries = entries ","
-            entries = entries sprintf("{\"HIDKeyboardModifierMappingSrc\":%.0f,\"HIDKeyboardModifierMappingDst\":%.0f}", src, dst)
-        }
-        BEGIN {
-            carrier["30064771183"] = 30064771298
-            carrier["30064771184"] = 30064771299
-            carrier["30064771185"] = 30064771303
-            carrier["30064771187"] = 30064771302
-            RS = "}"
-        }
-        {
-            n = split($0, fields, /[[:space:]=;{}(),]+/)
-            have_src = have_dst = 0
-            for (i = 1; i <= n; i++) {
-                if (fields[i] == "HIDKeyboardModifierMappingSrc") {
-                    src = number(fields[++i])
-                    have_src++
-                } else if (fields[i] == "HIDKeyboardModifierMappingDst") {
-                    dst = number(fields[++i])
-                    have_dst++
-                } else if (fields[i] != "" && fields[i] != "null" && fields[i] != "UserKeyMapping") {
-                    invalid = 1
-                }
-            }
-            if (!have_src && !have_dst) next
-            if (have_src != 1 || have_dst != 1) { invalid = 1; next }
-            id = sprintf("%.0f", src)
-            if (id in carrier) {
-                found++
-                if (!seen[id]++ && dst == carrier[id]) correct++
-            } else {
-                append(src, dst)
-            }
-        }
-        END {
-            if (invalid) exit 1
-            if ((mode == "disable" && !found) || (mode == "enable" && found == 4 && correct == 4)) {
-                print "unchanged"
-                exit
-            }
-            if (mode == "enable") {
-                for (src in carrier) append(src, carrier[src])
-            }
-            printf "{\"UserKeyMapping\":[%s]}\n", entries
-        }
-    ') || return 0
-    if [ "$plan" != "unchanged" ]; then
-        /usr/bin/hidutil property --set "$plan" >/dev/null 2>&1 || return 0
-    fi
-    if [ "$1" = "enable" ]; then
-        keymap_active="true"
-    else
-        keymap_carrier_clean="1"
-    fi
-    keymap_applied="$keymap_active"
-}
-
-sync_keymap_carrier() {
-    if printf '%s' "$1" | grep -q '"keymap_carrier_enabled"[[:space:]]*:[[:space:]]*true'; then
-        keymap_carrier_clean="0"
-        apply_hidutil_carrier enable
-    elif [ "${keymap_carrier_clean:-0}" != "1" ]; then
-        apply_hidutil_carrier disable
-    fi
 }
 `
 

@@ -54,27 +54,25 @@ var (
 	vcDrawText        = user32.NewProc("DrawTextW")
 	vcFillRect        = user32.NewProc("FillRect")
 	vcGetWindowTextW  = user32.NewProc("GetWindowTextW")
-	vcInvalidateRect  = user32.NewProc("InvalidateRect")
 	vcSetLayeredAttr  = user32.NewProc("SetLayeredWindowAttributes")
 	vcSetWindowRgn    = user32.NewProc("SetWindowRgn")
 	vcBeginPaint      = user32.NewProc("BeginPaint")
 	vcEndPaint        = user32.NewProc("EndPaint")
 	vcIsWindowEnabled = user32.NewProc("IsWindowEnabled")
 	vcMoveWindow      = user32.NewProc("MoveWindow")
-	vcGetParent       = user32.NewProc("GetParent")
 
-	vcSelectObj         = vcGDI.NewProc("SelectObject")
-	vcStockObj          = vcGDI.NewProc("GetStockObject")
-	vcDeleteObj         = vcGDI.NewProc("DeleteObject")
-	vcSetDCBrushColor   = vcGDI.NewProc("SetDCBrushColor")
-	vcSetDCPenColor     = vcGDI.NewProc("SetDCPenColor")
-	vcSetTextColor      = vcGDI.NewProc("SetTextColor")
-	vcSetBkMode         = vcGDI.NewProc("SetBkMode")
-	vcCreateFontW       = vcGDI.NewProc("CreateFontIndirectW")
-	vcCreateRoundRect   = vcGDI.NewProc("CreateRoundRectRgn")
-	vcRoundRect         = vcGDI.NewProc("RoundRect")
-	vcDwmSetWindowAttr  = vcDWM.NewProc("DwmSetWindowAttribute")
-	vcRtlMoveMemory     = vcKernel.NewProc("RtlMoveMemory")
+	vcSelectObj        = vcGDI.NewProc("SelectObject")
+	vcStockObj         = vcGDI.NewProc("GetStockObject")
+	vcDeleteObj        = vcGDI.NewProc("DeleteObject")
+	vcSetDCBrushColor  = vcGDI.NewProc("SetDCBrushColor")
+	vcSetDCPenColor    = vcGDI.NewProc("SetDCPenColor")
+	vcSetTextColor     = vcGDI.NewProc("SetTextColor")
+	vcSetBkMode        = vcGDI.NewProc("SetBkMode")
+	vcCreateFontW      = vcGDI.NewProc("CreateFontIndirectW")
+	vcCreateRoundRect  = vcGDI.NewProc("CreateRoundRectRgn")
+	vcRoundRect        = vcGDI.NewProc("RoundRect")
+	vcDwmSetWindowAttr = vcDWM.NewProc("DwmSetWindowAttribute")
+	vcRtlMoveMemory    = vcKernel.NewProc("RtlMoveMemory")
 )
 
 type vcRect struct{ left, top, right, bottom int32 }
@@ -116,11 +114,11 @@ type vcLogFont struct {
 }
 
 type vcPalette struct {
-	surface, border, divider               uintptr
-	text, text2, textDisabled              uintptr
-	accent, accentPress                    uintptr
-	btnFill, btnPress, btnBorder           uintptr
-	dangerText                             uintptr
+	surface, border, divider     uintptr
+	text, text2, textDisabled    uintptr
+	accent, accentPress          uintptr
+	btnFill, btnPress, btnBorder uintptr
+	dangerText                   uintptr
 }
 
 func vcRGB(r, g, b uint8) uintptr {
@@ -327,7 +325,7 @@ func vcBuildDialogTemplate(title, body, left, right, cancel string, disableRight
 		style := uint16(0x5000) // WS_CHILD | WS_VISIBLE
 		var ctlStyle uint16
 		if class == clsButton {
-			style |= 1 // WS_TABSTOP
+			style |= 1      // WS_TABSTOP
 			ctlStyle = 0x0b // BS_OWNERDRAW
 			if disabled {
 				style |= 0x0800 // WS_DISABLED
@@ -599,6 +597,3 @@ func centerVMCloseDialog(hwnd, owner uintptr) {
 		procSetWindowPos.Call(hwnd, 0, uintptr(x), uintptr(y), 0, 0, 0x0215)
 	}
 }
-
-var _ = vcGetParent
-var _ = vcInvalidateRect

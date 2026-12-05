@@ -16,8 +16,8 @@ import (
 // Version is the current Reims-Go release version. Release builds may override
 // it at link time with:
 //
-//	-ldflags "-X github.com/Nwflower/reims-go/internal/version.Version=v0.2.12"
-var Version = "v0.2.12"
+//	-ldflags "-X github.com/Nwflower/reims-go/internal/version.Version=v0.2.15"
+var Version = "v0.2.15"
 
 const (
 	DefaultReleasesRepo = "Nwflower/Reims-Go"
@@ -55,7 +55,8 @@ var (
 	reDevTitleVer = regexp.MustCompile(`(?i)\b(v\d+\.\d+\.\d+-dev-[0-9a-z.-]+)\b`)
 )
 
-// Source configures where app releases are checked.
+// Source configures where app releases are checked. REIMS_GO_RELEASES_REPO
+// overrides the repository (for forks and testing).
 type Source struct {
 	APIBase string
 	WebBase string
@@ -86,9 +87,9 @@ type UpdateInfo struct {
 	DownloadURL string `json:"download_url,omitempty"`
 	AssetName   string `json:"asset_name,omitempty"`
 	AssetSize   int64  `json:"asset_size,omitempty"`
-	// SumsURL is the release's SHA256SUMS.txt; an in-app update refuses to
-	// install without it.
-	SumsURL     string `json:"sums_url,omitempty"`
+	// AssetSHA256 is the lowercase 64-hex SHA-256 parsed from GitHub's
+	// assets[].digest field; an in-app update refuses to install without it.
+	AssetSHA256 string `json:"asset_sha256,omitempty"`
 	PublishedAt string `json:"published_at,omitempty"`
 }
 
@@ -104,15 +105,25 @@ type ghRelease struct {
 }
 
 type ghAsset struct {
-	Name string `json:"name"`
-	Size int64  `json:"size"`
-	URL  string `json:"browser_download_url"`
+	Name   string `json:"name"`
+	Size   int64  `json:"size"`
+	URL    string `json:"browser_download_url"`
+	Digest string `json:"digest"`
 }
 
-// ParseSemver parses a tag like "v0.2.1" or "0.2.1-rc1" into major/minor/patch.
-func ParseSemver(v string) (major, minor, patch int, ok bool) {
-	major, minor, patch, _, ok = parseSemverFull(v)
-	return major, minor, patch, ok
+func parseSHA256Digest(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) != len("sha256:")+64 || !strings.EqualFold(s[:len("sha256:")], "sha256:") {
+		return ""
+	}
+	hexPart := strings.ToLower(s[len("sha256:"):])
+	for i := 0; i < len(hexPart); i++ {
+		c := hexPart[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return ""
+		}
+	}
+	return hexPart
 }
 
 func parseSemverFull(v string) (major, minor, patch int, pre string, ok bool) {
@@ -242,12 +253,6 @@ func Compare(a, b string) int {
 	return comparePrerelease(aPre, bPre)
 }
 
-// CheckUpdate queries GitHub Releases for the newest stable (non-draft,
-// non-prerelease) application release tagged "vX.Y.Z".
-func (s Source) CheckUpdate(ctx context.Context, current string) (UpdateInfo, error) {
-	return s.CheckUpdateChannel(ctx, current, ChannelStable)
-}
-
 type releaseCandidate struct {
 	rel     *ghRelease
 	ver     string
@@ -322,9 +327,9 @@ func isSameBaseDevBuild(a, b string) bool {
 		strings.HasPrefix(strings.ToLower(bPre), "dev-")
 }
 
-// CheckUpdateChannel queries GitHub Releases for the newest eligible Reims-Go
+// CheckUpdate queries GitHub Releases for the newest eligible Reims-Go
 // release on the requested channel ("stable", "alpha", or "dev").
-func (s Source) CheckUpdateChannel(ctx context.Context, current, channel string) (UpdateInfo, error) {
+func (s Source) CheckUpdate(ctx context.Context, current, channel string) (UpdateInfo, error) {
 	if current == "" {
 		current = Version
 	}
@@ -408,15 +413,34 @@ func (s Source) CheckUpdateChannel(ctx context.Context, current, channel string)
 	if info.PublishedAt == "" {
 		info.PublishedAt = best.rel.CreatedAt
 	}
+	// Prefer the compressed .zip release archive when it carries a verified
+	// SHA-256 digest (~62% smaller download than the raw .exe); fall back to
+	// the raw .exe asset when no verified .zip is published.
 	for _, a := range best.rel.Assets {
 		lower := strings.ToLower(a.Name)
-		switch {
-		case a.Name == "SHA256SUMS.txt":
-			info.SumsURL = a.URL
-		case info.DownloadURL == "" && strings.HasSuffix(lower, ".exe") && !strings.Contains(lower, "-cli-"):
-			info.AssetName = a.Name
-			info.AssetSize = a.Size
-			info.DownloadURL = a.URL
+		if strings.Contains(lower, "-cli-") {
+			continue
+		}
+		if strings.HasSuffix(lower, ".zip") {
+			if digest := parseSHA256Digest(a.Digest); digest != "" {
+				info.AssetName = a.Name
+				info.AssetSize = a.Size
+				info.DownloadURL = a.URL
+				info.AssetSHA256 = digest
+				break
+			}
+		}
+	}
+	if info.DownloadURL == "" {
+		for _, a := range best.rel.Assets {
+			lower := strings.ToLower(a.Name)
+			if strings.HasSuffix(lower, ".exe") && !strings.Contains(lower, "-cli-") {
+				info.AssetName = a.Name
+				info.AssetSize = a.Size
+				info.DownloadURL = a.URL
+				info.AssetSHA256 = parseSHA256Digest(a.Digest)
+				break
+			}
 		}
 	}
 	if best.rolling && isSameBaseDevBuild(current, best.ver) {

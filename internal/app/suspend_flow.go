@@ -11,15 +11,10 @@ import (
 	"github.com/Nwflower/reims-go/internal/i18n"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	"github.com/Nwflower/reims-go/internal/vmstart"
-	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // SuspendVM saves a VM's running state and closes its QEMU process.
-func (a *App) SuspendVM(name string) error {
-	return a.SuspendVMWithDriver("", name)
-}
-
-func (a *App) SuspendVMWithDriver(driverID, name string) error {
+func (a *App) SuspendVM(driverID, name string) error {
 	if err := a.requireWritableDataRoot(); err != nil {
 		return err
 	}
@@ -74,11 +69,7 @@ func (a *App) SuspendVMWithDriver(driverID, name string) error {
 }
 
 // ResumeVM restores a suspended VM with its original media and devices.
-func (a *App) ResumeVM(name string) error {
-	return a.ResumeVMWithDriver("", name)
-}
-
-func (a *App) ResumeVMWithDriver(driverID, name string) error {
+func (a *App) ResumeVM(driverID, name string) error {
 	if err := a.beginVMStart(); err != nil {
 		return err
 	}
@@ -88,7 +79,6 @@ func (a *App) ResumeVMWithDriver(driverID, name string) error {
 	}
 	a.mu.Lock()
 	svc := a.lifecycleSvc
-	cfgCopy := *a.cfg
 	a.mu.Unlock()
 	if svc == nil {
 		return errors.New("driver lifecycle is not initialized")
@@ -113,14 +103,12 @@ func (a *App) ResumeVMWithDriver(driverID, name string) error {
 	if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
 		a.cancelRebootWatcherKey(key)
 		epoch = a.vmDeleteEpoch(ref.Name)
-		active, rerr := rt.ResolveActive(&cfgCopy)
+		cfg := a.runtimeConfig()
+		active, rerr := rt.ResolveActive(&cfg)
 		hasRuntime := rerr == nil && active != nil
 		unicodeInput := hasRuntime && active.Manifest.HasCapability("win32-unicode-input")
 		windowDrop := hasRuntime && active.Manifest.HasCapability("window-file-drop")
 		extraEnv, newRegistration, newRegGen = a.registerResumeGuestTools(vm, epoch, unicodeInput, windowDrop)
-		if unicodeInput && len(extraEnv) > 0 {
-			a.syncKeymapRules()
-		}
 	}
 
 	startAt := time.Now()
@@ -169,14 +157,14 @@ func (a *App) registerResumeGuestTools(vm driver.VMInfo, epoch uint64, unicodeIn
 	}
 	cfg, configured, err := guesttools.ReadVMConfigStrict(vm.Directory)
 	if err != nil {
-		a.emitLog(ref.Name, "Warning: could not load Guest Tools config: "+err.Error())
+		a.emitVMLog(ref.Name, "Warning: could not load Guest Tools config: "+err.Error())
 		return nil, nil, 0
 	}
 	if !configured {
 		return nil, nil, 0
 	}
 	if err := requireGuestToolsVM(vm.Directory); err != nil {
-		a.emitLog(ref.Name, "Warning: could not register Guest Tools config: "+err.Error())
+		a.emitVMLog(ref.Name, "Warning: could not register Guest Tools config: "+err.Error())
 		return nil, nil, 0
 	}
 	srv, port, err := a.ensureGuestToolsBridge()
@@ -194,12 +182,12 @@ func (a *App) registerResumeGuestTools(vm driver.VMInfo, epoch uint64, unicodeIn
 	if cfg.Port != port || (windowBridge && (oldName != cfg.VMName || oldDir != cfg.SharedDir)) {
 		cfg.Port = port
 		if err := guesttools.SaveVMConfig(vm.Directory, cfg); err != nil {
-			a.emitLog(ref.Name, "Warning: could not save Guest Tools config: "+err.Error())
+			a.emitVMLog(ref.Name, "Warning: could not save Guest Tools config: "+err.Error())
 			return nil, nil, 0
 		}
 	}
 	if err := a.registerGuestToolsConfig(srv, vm.Directory, cfg); err != nil {
-		a.emitLog(ref.Name, "Warning: could not register Guest Tools config: "+err.Error())
+		a.emitVMLog(ref.Name, "Warning: could not register Guest Tools config: "+err.Error())
 		return nil, nil, 0
 	}
 
@@ -211,7 +199,6 @@ func (a *App) registerResumeGuestTools(vm driver.VMInfo, epoch uint64, unicodeIn
 	}
 	var env []string
 	if unicodeInput {
-		srv.SetKeymapCarrier(ref.Name, false)
 		env = append(env,
 			fmt.Sprintf("REIMS_GO_INPUT_URL=http://127.0.0.1:%d/v1/host-text", port),
 			"REIMS_GO_INPUT_TOKEN="+cfg.Token,
@@ -229,11 +216,7 @@ func (a *App) registerResumeGuestTools(vm driver.VMInfo, epoch uint64, unicodeIn
 }
 
 // DiscardSuspend deletes a stopped VM's saved execution state.
-func (a *App) DiscardSuspend(name string) error {
-	return a.DiscardSuspendWithDriver("", name)
-}
-
-func (a *App) DiscardSuspendWithDriver(driverID, name string) error {
+func (a *App) DiscardSuspend(driverID, name string) error {
 	if err := a.requireWritableDataRoot(); err != nil {
 		return err
 	}
@@ -299,12 +282,3 @@ func suspendProgressPercent(p driver.SuspendProgress) (int, bool) {
 	}
 	return pct, true
 }
-
-func (a *App) emitStateChanged() {
-	if a.ctx != nil {
-		wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
-	}
-}
-
-// Keep context import used cleanly for future cancellation hooks.
-var _ context.Context

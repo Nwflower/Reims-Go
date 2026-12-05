@@ -215,7 +215,7 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 	if phase == driver.PhaseNormal {
 		phase = driver.PhaseInstaller
 	}
-	a.GrantProtectedPhase(provider.PluginID, vmKeyStr, phase, 0, true)
+	a.grantProtectedPhase(provider.PluginID, vmKeyStr, phase, 0, true)
 	a.beginAgentSession(mgr, provider.PluginID, vm, provider.Title, "stage0_preflight", "lock", true)
 	a.setAgentSessionAutoInstallConfig(vmKeyStr, provider.PluginID, mode, secretSetting, mode == "full" && req.SaveUnlockCredential)
 
@@ -235,7 +235,7 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 	}
 
 	if req.StartVMIfStopped && vm.State != "running" {
-		if err := a.StartVMWithDriver(vm.DriverID, vm.Name); err != nil {
+		if err := a.StartVM(vm.DriverID, vm.Name); err != nil {
 			if secretSetting != "" {
 				_ = mgr.SetSettings(provider.PluginID, vmKeyStr, map[string]any{secretSetting: ""})
 			}
@@ -244,7 +244,7 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 		}
 		// Ensure the protected-phase grant stays active after cold start even if
 		// an early poll tick observed the VM stopped before QEMU launched.
-		a.GrantProtectedPhase(provider.PluginID, vmKeyStr, phase, 0, true)
+		a.grantProtectedPhase(provider.PluginID, vmKeyStr, phase, 0, true)
 		// Immediately bind the newly launched VM PID to the floating island and input shield.
 		a.refreshActiveAgentSessionAfterStart(vmKeyStr)
 	}
@@ -490,22 +490,6 @@ func (a *App) DownloadAutoInstallOCR(pluginID, customMirror string) (map[string]
 	var resp map[string]any
 	err = mgr.CallSidecar(ctx, provider.PluginID, "autoinstall/downloadOCR", map[string]any{
 		"custom_mirror": strings.TrimSpace(customMirror),
-	}, &resp)
-	return resp, err
-}
-
-// ImportAutoInstallOCRBundle imports a local RapidOCR .zip archive verified by SHA-256.
-func (a *App) ImportAutoInstallOCRBundle(pluginID, zipPath, expectedSHA256 string) (map[string]any, error) {
-	mgr, provider, err := a.resolveAutoInstallerProvider(pluginID, "macos")
-	if err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	var resp map[string]any
-	err = mgr.CallSidecar(ctx, provider.PluginID, "autoinstall/importOCR", map[string]any{
-		"zip_path": strings.TrimSpace(zipPath),
-		"sha256":   strings.TrimSpace(expectedSHA256),
 	}, &resp)
 	return resp, err
 }

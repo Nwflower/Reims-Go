@@ -7,6 +7,7 @@ export namespace app {
 	    optimizations: host.Optimization[];
 	    runtimes: runtime.Installed[];
 	    active_runtime?: runtime.Installed;
+	    runtime_capture_supported: boolean;
 	    can_suspend: boolean;
 	    vms: driver.VMListItem[];
 	    vm_list_error?: string;
@@ -37,6 +38,7 @@ export namespace app {
 	        this.optimizations = this.convertValues(source["optimizations"], host.Optimization);
 	        this.runtimes = this.convertValues(source["runtimes"], runtime.Installed);
 	        this.active_runtime = this.convertValues(source["active_runtime"], runtime.Installed);
+	        this.runtime_capture_supported = source["runtime_capture_supported"];
 	        this.can_suspend = source["can_suspend"];
 	        this.vms = this.convertValues(source["vms"], driver.VMListItem);
 	        this.vm_list_error = source["vm_list_error"];
@@ -590,54 +592,6 @@ export namespace app {
 		    return a;
 		}
 	}
-	export class VMKeymapStatus {
-	    preset: string;
-	    bindings: Record<string, string>;
-	    capture_host_shortcuts: boolean;
-	    needs_guest_tools: boolean;
-	    guest_connected: boolean;
-	    guest_agent_version?: number;
-	    required_agent_version: number;
-	    guest_keymap_active: boolean;
-	    input_service_available: boolean;
-	    hook_active: boolean;
-	    running: boolean;
-
-	    static createFrom(source: any = {}) {
-	        return new VMKeymapStatus(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.preset = source["preset"];
-	        this.bindings = source["bindings"];
-	        this.capture_host_shortcuts = source["capture_host_shortcuts"];
-	        this.needs_guest_tools = source["needs_guest_tools"];
-	        this.guest_connected = source["guest_connected"];
-	        this.guest_agent_version = source["guest_agent_version"];
-	        this.required_agent_version = source["required_agent_version"];
-	        this.guest_keymap_active = source["guest_keymap_active"];
-	        this.input_service_available = source["input_service_available"];
-	        this.hook_active = source["hook_active"];
-	        this.running = source["running"];
-	    }
-	}
-	export class VMKeymapUpdate {
-	    preset: string;
-	    bindings: Record<string, string>;
-	    capture_host_shortcuts?: boolean;
-
-	    static createFrom(source: any = {}) {
-	        return new VMKeymapUpdate(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.preset = source["preset"];
-	        this.bindings = source["bindings"];
-	        this.capture_host_shortcuts = source["capture_host_shortcuts"];
-	    }
-	}
 	export class VMNetworkPlan {
 	    npcap_installed: boolean;
 	    running_vms: string[];
@@ -715,6 +669,7 @@ export namespace app {
 	    uptime_seconds: number;
 	    guest_tools_connected: boolean;
 	    guest_tools_mount_mode?: string;
+	    guest_tools_drop_access_denied: boolean;
 	    guest_tools_agent_version?: number;
 	    guest_tools_sleep_guard: boolean;
 
@@ -742,6 +697,7 @@ export namespace app {
 	        this.uptime_seconds = source["uptime_seconds"];
 	        this.guest_tools_connected = source["guest_tools_connected"];
 	        this.guest_tools_mount_mode = source["guest_tools_mount_mode"];
+	        this.guest_tools_drop_access_denied = source["guest_tools_drop_access_denied"];
 	        this.guest_tools_agent_version = source["guest_tools_agent_version"];
 	        this.guest_tools_sleep_guard = source["guest_tools_sleep_guard"];
 	    }
@@ -807,9 +763,9 @@ export namespace config {
 	    auto_pin_pcores: boolean;
 	    default_gpu?: string;
 	    runtime_channel?: string;
+	    qemu_aslr?: boolean;
 	    app_update_channel?: string;
 	    minimize_to_tray?: boolean;
-	    sync_host_memory_smbios?: boolean;
 	    host_dns_mode?: string;
 	    host_dns_doh_url?: string;
 	    enable_hypervisor_switch?: boolean;
@@ -828,9 +784,9 @@ export namespace config {
 	        this.auto_pin_pcores = source["auto_pin_pcores"];
 	        this.default_gpu = source["default_gpu"];
 	        this.runtime_channel = source["runtime_channel"];
+	        this.qemu_aslr = source["qemu_aslr"];
 	        this.app_update_channel = source["app_update_channel"];
 	        this.minimize_to_tray = source["minimize_to_tray"];
-	        this.sync_host_memory_smbios = source["sync_host_memory_smbios"];
 	        this.host_dns_mode = source["host_dns_mode"];
 	        this.host_dns_doh_url = source["host_dns_doh_url"];
 	        this.enable_hypervisor_switch = source["enable_hypervisor_switch"];
@@ -958,6 +914,7 @@ export namespace driver {
 	    console_endpoint?: string;
 	    paste_combo?: string;
 	    keymap?: string;
+
 	    static createFrom(source: any = {}) {
 	        return new DriverSummary(source);
 	    }
@@ -1000,11 +957,11 @@ export namespace driver {
 	    distro?: string;
 	    version?: string;
 	    arch?: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new GuestOSInfo(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.family = source["family"];
@@ -1022,11 +979,11 @@ export namespace driver {
 	    vm?: string;
 	    serial?: string;
 	    ready: boolean;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new VMEndpoint(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.kind = source["kind"];
@@ -1059,6 +1016,7 @@ export namespace driver {
 	    phase?: string;
 	    ready?: boolean;
 	    endpoints?: VMEndpoint[];
+
 	    static createFrom(source: any = {}) {
 	        return new VMInfo(source);
 	    }
@@ -1085,7 +1043,7 @@ export namespace driver {
 	        this.ready = source["ready"];
 	        this.endpoints = this.convertValues(source["endpoints"], VMEndpoint);
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -1115,6 +1073,7 @@ export namespace driver {
 	    phase?: string;
 	    ready?: boolean;
 	    endpoints?: VMEndpoint[];
+
 	    static createFrom(source: any = {}) {
 	        return new VMListItem(source);
 	    }
@@ -1132,7 +1091,7 @@ export namespace driver {
 	        this.ready = source["ready"];
 	        this.endpoints = this.convertValues(source["endpoints"], VMEndpoint);
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -1237,6 +1196,8 @@ export namespace host {
 	    scale_pct: number;
 	    refresh_hz?: number;
 	    primary: boolean;
+	    left?: number;
+	    top?: number;
 	    work_width?: number;
 	    work_height?: number;
 
@@ -1253,6 +1214,8 @@ export namespace host {
 	        this.scale_pct = source["scale_pct"];
 	        this.refresh_hz = source["refresh_hz"];
 	        this.primary = source["primary"];
+	        this.left = source["left"];
+	        this.top = source["top"];
 	        this.work_width = source["work_width"];
 	        this.work_height = source["work_height"];
 	    }
@@ -1796,7 +1759,6 @@ export namespace plugin {
 	    icons?: Record<string, string>;
 	    brandMark?: string;
 	    background?: string;
-	    sounds?: Record<string, string>;
 	    stylesheet?: string;
 	    decorations?: ThemeDecoration[];
 	    uiScript?: string;
@@ -1822,7 +1784,6 @@ export namespace plugin {
 	        this.icons = source["icons"];
 	        this.brandMark = source["brandMark"];
 	        this.background = source["background"];
-	        this.sounds = source["sounds"];
 	        this.stylesheet = source["stylesheet"];
 	        this.decorations = this.convertValues(source["decorations"], ThemeDecoration);
 	        this.uiScript = source["uiScript"];
@@ -1935,22 +1896,6 @@ export namespace plugin {
 		}
 	}
 
-	export class DoctorFinding {
-	    severity: string;
-	    check: string;
-	    message: string;
-
-	    static createFrom(source: any = {}) {
-	        return new DoctorFinding(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.severity = source["severity"];
-	        this.check = source["check"];
-	        this.message = source["message"];
-	    }
-	}
 	export class Engines {
 	    "reims-go"?: string;
 	    pluginApi?: string;
@@ -2084,6 +2029,48 @@ export namespace plugin {
 		    return a;
 		}
 	}
+	export class MarketRelease {
+	    version: string;
+	    channel?: string;
+	    download_url: string;
+	    sha256: string;
+	    size_bytes?: number;
+	    published_at?: string;
+	    changelog?: LocalizedText;
+
+	    static createFrom(source: any = {}) {
+	        return new MarketRelease(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.version = source["version"];
+	        this.channel = source["channel"];
+	        this.download_url = source["download_url"];
+	        this.sha256 = source["sha256"];
+	        this.size_bytes = source["size_bytes"];
+	        this.published_at = source["published_at"];
+	        this.changelog = this.convertValues(source["changelog"], LocalizedText);
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class MarketEntry {
 	    id: string;
 	    version: string;
@@ -2095,6 +2082,7 @@ export namespace plugin {
 	    trust: string;
 	    kind?: string;
 	    tier?: string;
+	    icon?: PluginIcon;
 	    homepage?: string;
 	    readme_url?: string;
 	    engines: Engines;
@@ -2105,8 +2093,11 @@ export namespace plugin {
 	    size_bytes?: number;
 	    signer?: string;
 	    changelog?: LocalizedText;
+	    releases?: MarketRelease[];
 	    tags?: string[];
 	    locales?: string[];
+	    stars?: number;
+	    downloads?: number;
 	    updated_at?: string;
 
 	    static createFrom(source: any = {}) {
@@ -2125,6 +2116,7 @@ export namespace plugin {
 	        this.trust = source["trust"];
 	        this.kind = source["kind"];
 	        this.tier = source["tier"];
+	        this.icon = this.convertValues(source["icon"], PluginIcon);
 	        this.homepage = source["homepage"];
 	        this.readme_url = source["readme_url"];
 	        this.engines = this.convertValues(source["engines"], Engines);
@@ -2135,8 +2127,11 @@ export namespace plugin {
 	        this.size_bytes = source["size_bytes"];
 	        this.signer = source["signer"];
 	        this.changelog = this.convertValues(source["changelog"], LocalizedText);
+	        this.releases = this.convertValues(source["releases"], MarketRelease);
 	        this.tags = source["tags"];
 	        this.locales = source["locales"];
+	        this.stars = source["stars"];
+	        this.downloads = source["downloads"];
 	        this.updated_at = source["updated_at"];
 	    }
 
@@ -2330,52 +2325,6 @@ export namespace plugin {
 		    return a;
 		}
 	}
-	export class ViewContribution {
-	    id: string;
-	    title: LocalizedText;
-	    icon?: string;
-	    location: string;
-	    entry: string;
-	    order?: number;
-	    when?: string;
-	    minWidth?: number;
-	    pluginId?: string;
-
-	    static createFrom(source: any = {}) {
-	        return new ViewContribution(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.id = source["id"];
-	        this.title = this.convertValues(source["title"], LocalizedText);
-	        this.icon = source["icon"];
-	        this.location = source["location"];
-	        this.entry = source["entry"];
-	        this.order = source["order"];
-	        this.when = source["when"];
-	        this.minWidth = source["minWidth"];
-	        this.pluginId = source["pluginId"];
-	    }
-
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
 	export class PermissionSpec {
 	    name: string;
 	    level: string;
@@ -2482,6 +2431,20 @@ export namespace plugin {
 		    return a;
 		}
 	}
+	export class PluginIcon {
+	    tone?: string;
+	    svg?: string;
+
+	    static createFrom(source: any = {}) {
+	        return new PluginIcon(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.tone = source["tone"];
+	        this.svg = source["svg"];
+	    }
+	}
 	export class PluginInfo {
 	    id: string;
 	    version: string;
@@ -2490,6 +2453,7 @@ export namespace plugin {
 	    publisher?: string;
 	    license?: string;
 	    homepage?: string;
+	    icon?: PluginIcon;
 	    source: string;
 	    trust: string;
 	    tier: string;
@@ -2500,6 +2464,7 @@ export namespace plugin {
 	    in_use: boolean;
 	    error?: string;
 	    degraded_reason?: string;
+	    runtime_warning?: string;
 	    permissions?: PermissionSpec[];
 	    approved_permissions?: string[];
 	    needs_approval: boolean;
@@ -2528,6 +2493,7 @@ export namespace plugin {
 	        this.publisher = source["publisher"];
 	        this.license = source["license"];
 	        this.homepage = source["homepage"];
+	        this.icon = this.convertValues(source["icon"], PluginIcon);
 	        this.source = source["source"];
 	        this.trust = source["trust"];
 	        this.tier = source["tier"];
@@ -2538,6 +2504,7 @@ export namespace plugin {
 	        this.in_use = source["in_use"];
 	        this.error = source["error"];
 	        this.degraded_reason = source["degraded_reason"];
+	        this.runtime_warning = source["runtime_warning"];
 	        this.permissions = this.convertValues(source["permissions"], PermissionSpec);
 	        this.approved_permissions = source["approved_permissions"];
 	        this.needs_approval = source["needs_approval"];
@@ -2944,6 +2911,52 @@ export namespace plugin {
 		    return a;
 		}
 	}
+	export class ViewContribution {
+	    id: string;
+	    title: LocalizedText;
+	    icon?: string;
+	    location: string;
+	    entry: string;
+	    order?: number;
+	    when?: string;
+	    minWidth?: number;
+	    pluginId?: string;
+
+	    static createFrom(source: any = {}) {
+	        return new ViewContribution(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.title = this.convertValues(source["title"], LocalizedText);
+	        this.icon = source["icon"];
+	        this.location = source["location"];
+	        this.entry = source["entry"];
+	        this.order = source["order"];
+	        this.when = source["when"];
+	        this.minWidth = source["minWidth"];
+	        this.pluginId = source["pluginId"];
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 
 }
 
@@ -2962,9 +2975,11 @@ export namespace reims {
 	    disk?: string;
 	    disk_mode?: string;
 	    disk_controller?: string;
+	    disk_cache?: string;
 	    graphics?: string;
 	    gpu?: string;
 	    resolution?: string;
+	    auto_resolution?: boolean;
 	    displays?: number;
 	    borderless?: boolean;
 	    capture?: boolean;
@@ -2995,9 +3010,11 @@ export namespace reims {
 	        this.disk = source["disk"];
 	        this.disk_mode = source["disk_mode"];
 	        this.disk_controller = source["disk_controller"];
+	        this.disk_cache = source["disk_cache"];
 	        this.graphics = source["graphics"];
 	        this.gpu = source["gpu"];
 	        this.resolution = source["resolution"];
+	        this.auto_resolution = source["auto_resolution"];
 	        this.displays = source["displays"];
 	        this.borderless = source["borderless"];
 	        this.capture = source["capture"];
@@ -3018,7 +3035,9 @@ export namespace reims {
 	    graphics?: string;
 	    displays?: number;
 	    disk_controller?: string;
+	    disk_cache?: string;
 	    resolution?: string;
+	    auto_resolution?: boolean;
 	    borderless?: boolean;
 	    capture?: boolean;
 	    gpu?: string;
@@ -3046,7 +3065,9 @@ export namespace reims {
 	        this.graphics = source["graphics"];
 	        this.displays = source["displays"];
 	        this.disk_controller = source["disk_controller"];
+	        this.disk_cache = source["disk_cache"];
 	        this.resolution = source["resolution"];
+	        this.auto_resolution = source["auto_resolution"];
 	        this.borderless = source["borderless"];
 	        this.capture = source["capture"];
 	        this.gpu = source["gpu"];
@@ -3120,10 +3141,12 @@ export namespace reims {
 	    memory: string;
 	    disk: string;
 	    disk_controller: string;
+	    disk_cache: string;
 	    graphics: string;
 	    display: string;
 	    displays: number;
 	    resolution: string;
+	    auto_resolution: boolean;
 	    gpu: string;
 	    has_opencore: boolean;
 	    has_installer: boolean;
@@ -3141,6 +3164,7 @@ export namespace reims {
 	    log_level: string;
 	    stop_timeout: number;
 	    capture: boolean;
+	    capture_supported: boolean;
 	    borderless: boolean;
 	    extra_args: string;
 	    guest_tools_attached: boolean;
@@ -3150,6 +3174,7 @@ export namespace reims {
 	    guest_tools_prevent_sleep: boolean;
 	    guest_tools_sleep_active: boolean;
 	    guest_tools_agent_version?: number;
+	    guest_tools_drop_access_denied: boolean;
 	    guest_tools_disabled?: boolean;
 	    shared_dir?: string;
 	    guest_lang?: string;
@@ -3171,10 +3196,12 @@ export namespace reims {
 	        this.memory = source["memory"];
 	        this.disk = source["disk"];
 	        this.disk_controller = source["disk_controller"];
+	        this.disk_cache = source["disk_cache"];
 	        this.graphics = source["graphics"];
 	        this.display = source["display"];
 	        this.displays = source["displays"];
 	        this.resolution = source["resolution"];
+	        this.auto_resolution = source["auto_resolution"];
 	        this.gpu = source["gpu"];
 	        this.has_opencore = source["has_opencore"];
 	        this.has_installer = source["has_installer"];
@@ -3192,6 +3219,7 @@ export namespace reims {
 	        this.log_level = source["log_level"];
 	        this.stop_timeout = source["stop_timeout"];
 	        this.capture = source["capture"];
+	        this.capture_supported = source["capture_supported"];
 	        this.borderless = source["borderless"];
 	        this.extra_args = source["extra_args"];
 	        this.guest_tools_attached = source["guest_tools_attached"];
@@ -3201,6 +3229,7 @@ export namespace reims {
 	        this.guest_tools_prevent_sleep = source["guest_tools_prevent_sleep"];
 	        this.guest_tools_sleep_active = source["guest_tools_sleep_active"];
 	        this.guest_tools_agent_version = source["guest_tools_agent_version"];
+	        this.guest_tools_drop_access_denied = source["guest_tools_drop_access_denied"];
 	        this.guest_tools_disabled = source["guest_tools_disabled"];
 	        this.shared_dir = source["shared_dir"];
 	        this.guest_lang = source["guest_lang"];
@@ -3482,7 +3511,7 @@ export namespace version {
 	    download_url?: string;
 	    asset_name?: string;
 	    asset_size?: number;
-	    sums_url?: string;
+	    asset_sha256?: string;
 	    published_at?: string;
 
 	    static createFrom(source: any = {}) {
@@ -3499,7 +3528,7 @@ export namespace version {
 	        this.download_url = source["download_url"];
 	        this.asset_name = source["asset_name"];
 	        this.asset_size = source["asset_size"];
-	        this.sums_url = source["sums_url"];
+	        this.asset_sha256 = source["asset_sha256"];
 	        this.published_at = source["published_at"];
 	    }
 	}

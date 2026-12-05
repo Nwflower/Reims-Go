@@ -79,7 +79,7 @@ func (a *App) forceStopRunningVMs(ctx context.Context) error {
 		return vms, err
 	}
 	return stopListedVMs(ctx, loc, list, func(ctx context.Context, vm driver.VMListItem) error {
-		return a.stopVMWithDriverCtx(ctx, vm.DriverID, vm.Name, true)
+		return a.stopVM(ctx, vm.DriverID, vm.Name, true)
 	})
 }
 

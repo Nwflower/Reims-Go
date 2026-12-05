@@ -13,6 +13,18 @@ import (
 
 type captureConsole struct{ Console }
 
+func TestGuestViewerShapeKeepsOffscreenCornersOutsideCapture(t *testing.T) {
+	window := guesttools.ActiveWindow{
+		X: -35, Y: -18, Width: 300, Height: 180, DisplayWidth: 800, DisplayHeight: 600,
+	}
+	size := image.Pt(1600, 1200)
+	shape := guestViewerShape(window, size, guestCrop(window, size))
+	if shape.outline != image.Rect(-70, -36, 530, 324) ||
+		shape.caption != image.Rect(90, -36, 402, 8) || shape.radius != image.Pt(32, 32) {
+		t.Fatalf("unexpected shape: %+v", shape)
+	}
+}
+
 type pasteConsole struct {
 	Console
 	sent chan string
@@ -41,7 +53,7 @@ func TestPasteWaitsForClipboardAndCancelsOnBlur(t *testing.T) {
 			s := &session{
 				SessionOptions: SessionOptions{
 					Console: console,
-					Window:  func(time.Duration) (guesttools.ActiveWindow, bool) { return window, true },
+					Window:  func(time.Duration) (guesttools.ActiveWindow, time.Time, bool) { return window, time.Now(), true },
 					PrepareClipboard: func(ctx context.Context) (func(), error) {
 						close(entered)
 						select {
@@ -140,7 +152,7 @@ func TestCaptureTracksDisplayedGeometry(t *testing.T) {
 	}
 	s := &session{
 		SessionOptions: SessionOptions{
-			Window:  func(time.Duration) (guesttools.ActiveWindow, bool) { return current, true },
+			Window:  func(time.Duration) (guesttools.ActiveWindow, time.Time, bool) { return current, time.Now(), true },
 			Console: captureConsole{},
 		},
 		path: filepath.Join(t.TempDir(), "test.ppm"), id: 1,
@@ -170,5 +182,31 @@ func TestCaptureTracksDisplayedGeometry(t *testing.T) {
 	current.ID++
 	if _, err := s.capture(context.Background()); err != ErrNoWindow {
 		t.Fatalf("capture after guest changed windows = %v", err)
+	}
+}
+
+func TestCaptureDiscardsFrameWhenDelayedReportShowsMovement(t *testing.T) {
+	window := guesttools.ActiveWindow{
+		ID: 1, AppName: "TextEdit", Width: 4, Height: 2, DisplayWidth: 4, DisplayHeight: 3,
+	}
+	oldReport := time.Now().Add(-time.Second)
+	moved := window
+	moved.X++
+	samples := 0
+	s := &session{
+		SessionOptions: SessionOptions{
+			Window: func(time.Duration) (guesttools.ActiveWindow, time.Time, bool) {
+				samples++
+				if samples <= 2 {
+					return window, oldReport, true
+				}
+				return moved, time.Now(), true
+			},
+			Console: captureConsole{},
+		},
+		path: filepath.Join(t.TempDir(), "test.ppm"), id: 1,
+	}
+	if frame, err := s.capture(context.Background()); err != errFrameUnconfirmed || frame.Image != nil || s.tag != 0 {
+		t.Fatalf("capture published a stale crop: frame=%+v, tag=%d, error=%v", frame, s.tag, err)
 	}
 }

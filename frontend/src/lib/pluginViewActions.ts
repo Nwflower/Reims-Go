@@ -19,7 +19,7 @@ export interface PluginFormResult {
   values?: Record<string, unknown>
 }
 
-export interface PluginViewActionHandlers {
+interface PluginViewActionHandlers {
   invoke(method: string, params: Record<string, unknown>): Promise<unknown>
   confirm(request: PluginConfirmRequest): Promise<boolean>
   showForm(request: PluginFormRequest): Promise<PluginFormResult>

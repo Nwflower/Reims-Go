@@ -140,16 +140,16 @@ func TestSameNameVMsOfTwoDriversStayIsolatedInTheApp(t *testing.T) {
 	tw := newTwoDriverApp(t)
 	a := tw.app
 
-	if err := a.SetVMNoteWithDriver(tw.hosted.ID(), "dev", "hosted note"); err != nil {
+	if err := a.SetVMNote(tw.hosted.ID(), "dev", "hosted note"); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.SetVMNoteWithDriver(tw.process.ID(), "dev", "process note"); err != nil {
+	if err := a.SetVMNote(tw.process.ID(), "dev", "process note"); err != nil {
 		t.Fatal(err)
 	}
-	if got := a.GetVMNoteWithDriver(tw.hosted.ID(), "dev"); got != "hosted note" {
+	if got := a.GetVMNote(tw.hosted.ID(), "dev"); got != "hosted note" {
 		t.Fatalf("hosted note = %q", got)
 	}
-	if got := a.GetVMNoteWithDriver(tw.process.ID(), "dev"); got != "process note" {
+	if got := a.GetVMNote(tw.process.ID(), "dev"); got != "process note" {
 		t.Fatalf("process note = %q", got)
 	}
 	for dir, want := range map[string]string{tw.hostedDir: "hosted note", tw.processDir: "process note"} {
@@ -158,15 +158,15 @@ func TestSameNameVMsOfTwoDriversStayIsolatedInTheApp(t *testing.T) {
 			t.Fatalf("note file in %s = %q, %v; want %q", dir, raw, err, want)
 		}
 	}
-	if err := a.SetVMNoteWithDriver(tw.hosted.ID(), "dev", ""); err != nil {
+	if err := a.SetVMNote(tw.hosted.ID(), "dev", ""); err != nil {
 		t.Fatal(err)
 	}
-	if a.GetVMNoteWithDriver(tw.hosted.ID(), "dev") != "" || a.GetVMNoteWithDriver(tw.process.ID(), "dev") != "process note" {
+	if a.GetVMNote(tw.hosted.ID(), "dev") != "" || a.GetVMNote(tw.process.ID(), "dev") != "process note" {
 		t.Fatal("clearing one VM's note touched the other")
 	}
 
-	if logs, err := a.ReadVMLogsWithDriver(tw.hosted.ID(), "dev", false); err != nil || logs == "" {
-		t.Fatalf("ReadVMLogsWithDriver = %q, %v", logs, err)
+	if logs, err := a.ReadVMLogs(tw.hosted.ID(), "dev", false); err != nil || logs == "" {
+		t.Fatalf("ReadVMLogs = %q, %v", logs, err)
 	}
 	if _, err := a.GetVMInfo("", "dev"); err == nil {
 		t.Fatal("a bare same-name lookup was not rejected as ambiguous")
@@ -180,21 +180,21 @@ func TestHostedVMIsGatedFromWindowAndProcessFeatures(t *testing.T) {
 	id := tw.hosted.ID()
 
 	// Not running and not ready: nothing to open.
-	if err := a.FocusVMWindowWithDriver(id, "dev"); err == nil || !strings.Contains(err.Error(), "no ready endpoint") {
-		t.Fatalf("FocusVMWindowWithDriver on a stopped hosted VM = %v", err)
+	if err := a.FocusVMWindow(id, "dev"); err == nil || !strings.Contains(err.Error(), "no ready endpoint") {
+		t.Fatalf("FocusVMWindow on a stopped hosted VM = %v", err)
 	}
 
 	if _, err := tw.svc.Start(ctx, tw.hostedRef, io.Discard, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "the hosted VM to run", func() bool { return tw.listed(t, tw.hostedRef).State == "running" })
-	if cmd, err := a.GetVMEndpointCommandWithDriver(id, "dev", driver.EndpointWSL); err != nil || cmd != "wsl.exe -d dev" {
+	if cmd, err := a.GetVMEndpointCommand(id, "dev", driver.EndpointWSL); err != nil || cmd != "wsl.exe -d dev" {
 		t.Fatalf("endpoint command = %q, %v", cmd, err)
 	}
-	if _, err := a.GetVMEndpointCommandWithDriver(tw.process.ID(), "dev", driver.EndpointWSL); err == nil {
+	if _, err := a.GetVMEndpointCommand(tw.process.ID(), "dev", driver.EndpointWSL); err == nil {
 		t.Fatal("the stopped same-name process VM exposed the hosted VM's endpoint")
 	}
-	stats, err := a.GetVMStatsWithDriver(id, "dev")
+	stats, err := a.GetVMStats(id, "dev")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,22 +202,22 @@ func TestHostedVMIsGatedFromWindowAndProcessFeatures(t *testing.T) {
 		t.Fatalf("hosted stats = %+v, want running with no process telemetry", stats)
 	}
 
-	_, err = a.ToggleVMFullscreenWithDriver(id, "dev")
+	_, err = a.ToggleVMFullscreen(id, "dev")
 	var coded *i18n.CodedError
 	if !errors.As(err, &coded) || coded.Code != "E_VM_WINDOW_NOT_FOUND" {
-		t.Fatalf("ToggleVMFullscreenWithDriver = %v, want E_VM_WINDOW_NOT_FOUND", err)
+		t.Fatalf("ToggleVMFullscreen = %v, want E_VM_WINDOW_NOT_FOUND", err)
 	}
-	if err := a.CopyVMScreenshotWithDriver(id, "dev"); err == nil {
+	if err := a.CopyVMScreenshot(id, "dev"); err == nil {
 		t.Fatal("a hosted VM must not offer screenshots")
 	}
-	if _, err := a.SetVMAffinityWithDriver(id, "dev", VMAffinityUpdate{}); err == nil {
+	if _, err := a.SetVMAffinity(id, "dev", VMAffinityUpdate{}); err == nil {
 		t.Fatal("a hosted VM must not accept CPU affinity")
 	}
-	if _, err := a.TypeTextWithDriver(id, "dev", "hello"); err == nil {
+	if _, err := a.TypeText(id, "dev", "hello"); err == nil {
 		t.Fatal("a hosted VM must not accept QMP typing")
 	}
-	if thumb, err := a.GetVMThumbnailWithDriver(id, "dev"); err != nil || thumb.Live {
-		t.Fatalf("GetVMThumbnailWithDriver = %+v, %v; want no live frame", thumb, err)
+	if thumb, err := a.GetVMThumbnail(id, "dev"); err != nil || thumb.Live {
+		t.Fatalf("GetVMThumbnail = %+v, %v; want no live frame", thumb, err)
 	}
 }
 
@@ -239,14 +239,14 @@ func TestProcessVMStatsFollowTheSpawnedJob(t *testing.T) {
 	waitFor(t, "the broker to track the spawned VM", func() bool {
 		return tw.harness.Broker.IsManagedVMRunning(tw.process.ID(), "dev")
 	})
-	stats, err := a.GetVMStatsWithDriver(tw.process.ID(), "dev")
+	stats, err := a.GetVMStats(tw.process.ID(), "dev")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !stats.Running || stats.PID <= 0 {
 		t.Fatalf("process VM stats = %+v, want running with a PID", stats)
 	}
-	if hostedStats, err := a.GetVMStatsWithDriver(tw.hosted.ID(), "dev"); err != nil || hostedStats.Running || hostedStats.PID != 0 {
+	if hostedStats, err := a.GetVMStats(tw.hosted.ID(), "dev"); err != nil || hostedStats.Running || hostedStats.PID != 0 {
 		t.Fatalf("same-name hosted VM stats = %+v, %v; want stopped", hostedStats, err)
 	}
 }

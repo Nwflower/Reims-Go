@@ -3,6 +3,43 @@ drop_helper() {
     osascript -l JavaScript "$APP_DIR/drop-resolve.js" "$@"
 }
 
+drop_webdav_mounted() {
+    [ -n "${DROP_MOUNT:-}" ] && [ -n "${REIMS_VM:-}" ] &&
+        is_reims_dav_mounted "$DROP_MOUNT" "/dav-drop/$(urlencode "$REIMS_VM")/"
+}
+
+# Perl cannot prompt for Network Volumes. Use it for heartbeat checks and cached denials.
+drop_mount_readable() {
+    /usr/bin/perl -MErrno=EPERM,EACCES -e '
+        alarm 2;
+        sub failed { exit(($! == EPERM || $! == EACCES) ? 2 : 1) }
+        opendir(my $dir, $ARGV[0]) or failed();
+        $! = 0;
+        defined(readdir($dir)) || !$! or failed();
+    ' -- "$DROP_MOUNT" >/dev/null 2>&1
+}
+
+probe_drop_mount() (
+    probe_mode=${1:-probe-mount}
+    if [ "$#" -gt 0 ]; then shift; fi
+    marker="$TMP_DIR/drop_mount_denied"
+    if [ -f "$marker" ]; then
+        access=0
+        drop_mount_readable || access=$?
+        case "$access" in
+            0) rm -f "$marker" ;;
+            2) printf '%s\n' denied; return 0 ;;
+        esac
+    fi
+    access=$(drop_helper "$probe_mode" "$DROP_MOUNT" "$@" 2>/dev/null) || access=unhealthy
+    case "$access" in
+        ok) rm -f "$marker" ;;
+        denied) (umask 077; : > "$marker") ;;
+        *) access=unhealthy ;;
+    esac
+    printf '%s\n' "$access"
+)
+
 place_drop_unique() (
     target_dir=$1 base=$2 part_file=$3
     stem=$base ext=
@@ -83,7 +120,7 @@ process_drop_event() (
     trap 'exit 1' HUP INT TERM
     touch "$lock" || return 1
     held=true
-    fast=$(REIMS_TOKEN="$REIMS_TOKEN" drop_helper run-drop "$1" "${DROP_MOUNT:-}" "$REIMS_HOST_URL/v1/drop-events/paste") || return 1
+    fast=$(REIMS_TOKEN="$REIMS_TOKEN" drop_helper run-drop "$1" "$REIMS_HOST_URL/v1/drop-events/paste") || return 1
     rm -f "$lock" || return 1
     held=false
     exec 3<<EOF
@@ -113,14 +150,20 @@ EOF
         files/desktop|files/photos|files/window)
             mount_dir=
             if [ "$webdav_drop" = true ] && [ -n "${DROP_MOUNT:-}" ]; then
+                probe_mode=probe-mount
+                if [ "$t_kind" != desktop ]; then probe_mode=probe-mount-ref; fi
                 for attempt in first retry; do
-                    if command -v ensure_drop_webdav_mount >/dev/null 2>&1; then ensure_drop_webdav_mount || :; fi
-                    if [ -d "$DROP_MOUNT/$drop_id" ] && { [ "$t_kind" = desktop ] ||
-                        drop_helper check-mount "$DROP_MOUNT" "$DROP_MOUNT/$drop_id" >/dev/null 2>&1; }; then
-                        mount_dir="$DROP_MOUNT/$drop_id"
-                        break
+                    if ! drop_webdav_mounted; then
+                        ensure_drop_webdav_mount && drop_webdav_mounted || break
                     fi
-                    [ "$attempt" = first ] && command -v unmount_shared_folder >/dev/null 2>&1 &&
+                    case "$(probe_drop_mount "$probe_mode" "$DROP_MOUNT/$drop_id")" in
+                        ok) mount_dir="$DROP_MOUNT/$drop_id"; break ;;
+                        denied)
+                            ack=$(drop_helper encode-ack "$drop_id" failed "$t_kind" "$label" 'Network Volumes permission denied') || return 1
+                            post_drop_ack "$ack"
+                            return $? ;;
+                    esac
+                    [ "$attempt" = first ] && drop_webdav_mounted &&
                         unmount_shared_folder "$DROP_MOUNT" >/dev/null 2>&1 || break
                 done
             fi
@@ -202,7 +245,10 @@ EOF
                 set -- ;;
         esac
     fi
-    if [ -n "$error" ]; then status=failed; if [ "$t_kind" != desktop ]; then set --; fi; fi
+    if [ -n "$error" ]; then
+        status=failed
+        if [ "$t_kind" != desktop ]; then set --; fi
+    fi
     if [ "$status" = cancelled ]; then t_kind=cancelled; label=; fi
     ack=$(drop_helper encode-ack "$drop_id" "$status" "$t_kind" "$label" "$error" "$@") || return 1
     post_drop_ack "$ack"

@@ -1,7 +1,0 @@
-{
-  "group": "new",
-  "order": 0,
-  "authors": ["reiasu2", "Nwflower"],
-  "zh": "可在设置中开启快捷键，在虚拟机窗口内切换无边框全屏。默认关闭，默认组合键为 `Ctrl+Shift+F`，可自行录制。",
-  "en": "Add an optional shortcut in Settings to toggle borderless full screen from the VM window. It is off by default, uses `Ctrl+Shift+F`, and can be customized."
-}

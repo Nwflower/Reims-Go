@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
 // Contract catalogs (see docs/plugin-architecture.md).
@@ -300,8 +302,19 @@ func HostFeatures() []string {
 			out = append(out, feature)
 		}
 	}
+	// Every stable host/* method is advertised from the wire contract catalog,
+	// so a plugin can feature-detect a method without comparing versions.
+	out = append(out, pluginproto.Features()...)
 	sort.Strings(out)
-	return out
+	// Two catalogs may name the same feature; advertise each one once.
+	unique := out[:0]
+	for i, feature := range out {
+		if i > 0 && out[i-1] == feature {
+			continue
+		}
+		unique = append(unique, feature)
+	}
+	return unique
 }
 
 var reContributionID = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)

@@ -1,10 +1,11 @@
 package app
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,16 +19,12 @@ import (
 	"github.com/Nwflower/reims-go/internal/version"
 )
 
-func TestDownloadAppUpdateVerifiesAgainstSums(t *testing.T) {
+func TestDownloadAppUpdateVerifiesAgainstAssetDigest(t *testing.T) {
 	body := []byte("reims-go v9.9.9 build")
 	h := sha256.Sum256(body)
 	good := hex.EncodeToString(h[:])
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/SHA256SUMS.txt":
-			fmt.Fprintf(w, "%s  reims-go-v9.9.9-windows-amd64.exe\n", good)
-		case "/bad/SHA256SUMS.txt":
-			fmt.Fprintf(w, "%s  reims-go-v9.9.9-windows-amd64.exe\n", strings.Repeat("0", 64))
 		case "/app.exe":
 			_, _ = w.Write(body)
 		default:
@@ -38,7 +35,7 @@ func TestDownloadAppUpdateVerifiesAgainstSums(t *testing.T) {
 	info := version.UpdateInfo{
 		Latest: "v9.9.9", HasUpdate: true,
 		AssetName: "reims-go-v9.9.9-windows-amd64.exe", AssetSize: int64(len(body)),
-		DownloadURL: srv.URL + "/app.exe", SumsURL: srv.URL + "/SHA256SUMS.txt",
+		DownloadURL: srv.URL + "/app.exe", AssetSHA256: good,
 	}
 
 	dir := t.TempDir()
@@ -50,9 +47,69 @@ func TestDownloadAppUpdateVerifiesAgainstSums(t *testing.T) {
 		t.Fatalf("path %s sum %s", path, sum)
 	}
 
-	info.SumsURL = srv.URL + "/bad/SHA256SUMS.txt"
+	info.AssetSHA256 = strings.Repeat("0", 64)
 	if _, _, err := downloadAppUpdate(context.Background(), info, t.TempDir(), nil); err == nil || !strings.Contains(err.Error(), "SHA256 mismatch") {
 		t.Fatalf("a hash mismatch must fail, got %v", err)
+	}
+
+	info.AssetSHA256 = ""
+	if _, _, err := downloadAppUpdate(context.Background(), info, t.TempDir(), nil); err == nil {
+		t.Fatal("missing asset digest must fail")
+	}
+}
+
+func TestDownloadAppUpdateExtractsZipAndVerifiesDigest(t *testing.T) {
+	exePayload := []byte("MZ-reims-go-zip-update-binary")
+	exeHash := sha256.Sum256(exePayload)
+	wantExeSum := hex.EncodeToString(exeHash[:])
+
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.Create("reims-go-v9.9.9-windows-amd64.exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write(exePayload); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	zipBytes := buf.Bytes()
+	zipHash := sha256.Sum256(zipBytes)
+	wantZipSum := hex.EncodeToString(zipHash[:])
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/app.zip" {
+			_, _ = w.Write(zipBytes)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	info := version.UpdateInfo{
+		Latest:      "v9.9.9",
+		HasUpdate:   true,
+		AssetName:   "reims-go-v9.9.9-windows-amd64.zip",
+		AssetSize:   int64(len(zipBytes)),
+		DownloadURL: srv.URL + "/app.zip",
+		AssetSHA256: wantZipSum,
+	}
+	gotPath, gotSum, err := downloadAppUpdate(context.Background(), info, dir, nil)
+	if err != nil {
+		t.Fatalf("downloadAppUpdate(zip): %v", err)
+	}
+	if filepath.Base(gotPath) != "reims-go-v9.9.9-windows-amd64.exe" {
+		t.Fatalf("extracted path = %s, want reims-go-v9.9.9-windows-amd64.exe", gotPath)
+	}
+	if gotSum != wantExeSum {
+		t.Fatalf("extracted exe sum = %s, want %s", gotSum, wantExeSum)
+	}
+	gotBody, err := os.ReadFile(gotPath)
+	if err != nil || !bytes.Equal(gotBody, exePayload) {
+		t.Fatalf("extracted exe content mismatch: %q, err=%v", gotBody, err)
 	}
 }
 

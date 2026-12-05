@@ -15,6 +15,8 @@ type DisplayInfo struct {
 	ScalePct     int    `json:"scale_pct"` // Windows DPI scaling percentage, e.g. 100, 125, 150, 200
 	RefreshHz    int    `json:"refresh_hz,omitempty"`
 	Primary      bool   `json:"primary"`
+	Left         int    `json:"left,omitempty"`
+	Top          int    `json:"top,omitempty"`
 	// WorkWidth and WorkHeight are the work area (the screen less the taskbar) in
 	// pixels; 0 where unknown.
 	WorkWidth  int `json:"work_width,omitempty"`
@@ -205,6 +207,28 @@ func RecommendDisplayPresets(primary *DisplayInfo) ([]DisplayPreset, string) {
 	}
 	out[rec].Recommended = true
 	return out, out[rec].Resolution
+}
+
+func RecommendAutoResolution(target *DisplayInfo, borderless, fixedModeSupported bool) (resolution string, hidpi bool) {
+	if !borderless {
+		presets, recommended := RecommendDisplayPresets(target)
+		for _, preset := range presets {
+			if preset.Resolution == recommended {
+				return recommended, preset.HiDPI
+			}
+		}
+	}
+	if target == nil || target.Width <= 0 || target.Height <= 0 {
+		return "1920x1080", false
+	}
+	if fixedModeSupported && target.Width >= 3200 && target.ScalePct >= 125 && target.ScalePct < 175 {
+		width := max(16, (target.Width*4/3)/16*16)
+		height := max(2, (target.Height*4/3)/2*2)
+		if width <= 5120 && height <= 3200 && (width != target.Width || height != target.Height) {
+			return fmt.Sprintf("%dx%d", width, height), true
+		}
+	}
+	return fmt.Sprintf("%dx%d", target.Width, target.Height), FullscreenStartsHiDPI(target)
 }
 
 // ParseResolution parses "WxH" or "W×H" (ignoring surrounding spaces).

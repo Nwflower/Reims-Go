@@ -1,12 +1,14 @@
 import * as RToast from '@radix-ui/react-toast'
-import { Check, CircleCheck, CircleX, X } from 'lucide-react'
+import { AlertTriangle, Check, CircleCheck, CircleX, X } from 'lucide-react'
 import { HostIcon } from './themeVisuals'
 import { emitThemeEvent } from '../lib/themeEngine'
 import React, { useCallback, useState } from 'react'
+import { parseAppError, t } from '../i18n'
+import type { Locale } from '../types'
 import { IconButton } from './controls'
 
 export interface ToastInput {
-  kind: 'ok' | 'error'
+  kind: 'ok' | 'warning' | 'error'
   title: string
   description?: string
   errorCode?: string
@@ -16,7 +18,21 @@ export interface ToastInput {
   action?: { label: string; onClick: () => void }
 }
 
-export interface ToastItem extends ToastInput {
+/** An error toast: the message, with the raw details folded for bug reports. */
+export function errorToast(locale: Locale, title: string, e: unknown): ToastInput {
+  const parsed = parseAppError(e)
+  return {
+    kind: 'error',
+    title,
+    description: parsed.summary,
+    errorCode: parsed.code,
+    rawDetail: parsed.rawDetail,
+    detailsLabel: t(locale, 'errRawDetailsToggle'),
+    copyDetailsLabel: t(locale, 'errCopyDetails'),
+  }
+}
+
+interface ToastItem extends ToastInput {
   id: number
 }
 
@@ -63,7 +79,7 @@ const ToastCard: React.FC<ToastCardProps> = ({ item, onRemove, closeLabel }) => 
     <RToast.Root
       className={`toast rg-p-toast ${item.kind}${item.rawDetail || item.action ? ' has-extra' : ''}`}
       data-tone={item.kind}
-      duration={expanded ? 600_000 : item.kind === 'error' ? 10_000 : item.action ? 8000 : 3000}
+      duration={expanded ? 600_000 : item.kind !== 'ok' ? 10_000 : item.action ? 8000 : 3000}
       onOpenChange={(open) => {
         if (!open) onRemove(item.id)
       }}
@@ -71,6 +87,8 @@ const ToastCard: React.FC<ToastCardProps> = ({ item, onRemove, closeLabel }) => 
       <div className="toast-main-row">
         {item.kind === 'ok' ? (
           <CircleCheck size={16} aria-hidden="true" />
+        ) : item.kind === 'warning' ? (
+          <HostIcon name="warning"><AlertTriangle size={16} aria-hidden="true" /></HostIcon>
         ) : (
           <HostIcon name="error"><CircleX size={16} aria-hidden="true" /></HostIcon>
         )}

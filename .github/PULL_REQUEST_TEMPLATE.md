@@ -1,12 +1,15 @@
 ## 变更说明
 
 - 用户可观察的行为变化
-- 实现归属仓库与关联的跨仓提交或运行时版本（纯本仓改动可填无）
+- 变更位置与责任仓库，附上游证据（仓库、commit、文件及行号；纯本仓改动可填无）
+- 跨仓依赖：关联 PR、合并顺序与运行时要求（无跨仓依赖可填无）
 - 旧版或缺失运行时下的兼容与降级表现（不涉及运行时可填不适用）
 
-## 模型与 Agent 申报
+## 模型与编程工具申报
 
-<!-- 请逐行填写参与代码编写的实际模型和 Agent。模型格式为 model: 提供方/模型名称，Agent 格式为 agent: 名称。 -->
+<!-- 请逐行填写参与代码编写的实际模型与编程工具，不要放在代码块或 HTML 注释内。
+模型格式：model: 提供方/模型名称（例如 model: deepseek/deepseek-R1 或 model: google/Gemini 4 Neon）
+编程工具格式：tool: 名称（例如 tool: Cursor、tool: Claude Code、tool: WorkBuddy、tool: 豆包；兼容旧的 agent: 写法） -->
 
 ## 验证记录
 
@@ -18,4 +21,4 @@
 - [ ] 改动归属清晰，跨仓实现已按职责拆分并附上游源码或提交依据
 - [ ] 涉及默认值、配置迁移或插件行为时，已附上[已有用户升级兼容性](https://github.com/Nwflower/Reims-Go/blob/main/docs/pr-review-guidelines.md#已有用户升级兼容性)验证记录
 - [ ] `node scripts/debug/check.mjs`、`node scripts/changelog.mjs check` 与 `node scripts/test.mjs ci` 通过
-- [ ] 面向用户或集成方的变化已写入 `changes/<slug>.json`（纯内部重构无需添加）
+- [ ] 面向用户或集成方的变化已写入 `.github/changes/<slug>.json`（纯内部重构无需添加）

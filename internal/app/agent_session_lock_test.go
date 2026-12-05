@@ -62,7 +62,7 @@ func TestFormatSessionStageAndOverlayStep(t *testing.T) {
 	key := vm.Ref().Key()
 	a.beginAgentSession(nil, "reims.autoinstall", vm, "macOS Auto-Install", "stage0_preflight", "lock", true)
 	a.syncAutoInstallSessionProgress(key, "reims.autoinstall", "stage2_disk_utility", "点击抹掉")
-	views := a.ActiveAgentSessions()
+	views := a.activeAgentSessions()
 	if len(views) != 1 || views[0].Stage != "stage2_disk_utility" || views[0].Message != "点击抹掉" {
 		t.Fatalf("syncAutoInstallSessionProgress did not update session: %+v", views)
 	}
@@ -70,7 +70,7 @@ func TestFormatSessionStageAndOverlayStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.syncAutoInstallSessionProgress(key, "reims.autoinstall", "stage2_disk_utility", "should not overwrite pause msg")
-	views = a.ActiveAgentSessions()
+	views = a.activeAgentSessions()
 	if views[0].Message == "should not overwrite pause msg" {
 		t.Fatalf("syncAutoInstallSessionProgress overwrote paused user message: %+v", views[0])
 	}
@@ -86,7 +86,7 @@ func TestAgentSessionLockPauseResumeAndWriteGuard(t *testing.T) {
 
 	a.beginAgentSession(nil, "reims.autoinstall", vm, "macOS Auto-Install", "stage1_boot_recovery", "lock", true)
 
-	views := a.ActiveAgentSessions()
+	views := a.activeAgentSessions()
 	if len(views) != 1 {
 		t.Fatalf("ActiveAgentSessions len = %d, want 1", len(views))
 	}
@@ -101,7 +101,7 @@ func TestAgentSessionLockPauseResumeAndWriteGuard(t *testing.T) {
 	if err := a.PauseAgentSession(vm.DriverID, vm.Name); err != nil {
 		t.Fatalf("PauseAgentSession: %v", err)
 	}
-	views = a.ActiveAgentSessions()
+	views = a.activeAgentSessions()
 	if len(views) != 1 || !views[0].PausedForUser || views[0].InputLocked {
 		t.Fatalf("expected paused & unlocked session, got %+v", views)
 	}
@@ -113,7 +113,7 @@ func TestAgentSessionLockPauseResumeAndWriteGuard(t *testing.T) {
 	if err := a.ResumeAgentSession(vm.DriverID, vm.Name); err != nil {
 		t.Fatalf("ResumeAgentSession: %v", err)
 	}
-	views = a.ActiveAgentSessions()
+	views = a.activeAgentSessions()
 	if len(views) != 1 || views[0].PausedForUser || !views[0].InputLocked {
 		t.Fatalf("expected resumed & re-locked session, got %+v", views)
 	}
@@ -122,7 +122,7 @@ func TestAgentSessionLockPauseResumeAndWriteGuard(t *testing.T) {
 	}
 
 	a.endAgentSession(nil, "reims.autoinstall", vmKey, "completed")
-	if got := len(a.ActiveAgentSessions()); got != 0 {
+	if got := len(a.activeAgentSessions()); got != 0 {
 		t.Fatalf("expected 0 active sessions after end, got %d", got)
 	}
 }
@@ -196,7 +196,7 @@ func TestCompletedSessionRetainsCompletedOverlayAndUnlocksInput(t *testing.T) {
 	const pluginID = "builtin.macos.autoinstall"
 
 	a.grantEphemeralVMAccess(pluginID, vmKey)
-	a.GrantProtectedPhase(pluginID, vmKey, driver.PhaseInstaller, 0, true)
+	a.grantProtectedPhase(pluginID, vmKey, driver.PhaseInstaller, 0, true)
 	a.beginAgentSession(nil, pluginID, vm, "macOS Auto-Install", "stage3_install_wait", "lock", true)
 	a.bindAgentSessionPID(vmKey, 31337)
 
@@ -208,7 +208,7 @@ func TestCompletedSessionRetainsCompletedOverlayAndUnlocksInput(t *testing.T) {
 	sess.message = "已完成恢复模式安装并进入 macOS，画面输入已解锁"
 	a.sessionMu.Unlock()
 
-	if step := a.sessionOverlayStep(i18n.ZhCN, a.ActiveAgentSessions()[0]); step != "已完成" {
+	if step := a.sessionOverlayStep(i18n.ZhCN, a.activeAgentSessions()[0]); step != "已完成" {
 		t.Fatalf("sessionOverlayStep for completed = %q, want 已完成", step)
 	}
 	st := a.completedSessionOverlayState(i18n.ZhCN, sess, 31337, true)
@@ -221,7 +221,7 @@ func TestCompletedSessionRetainsCompletedOverlayAndUnlocksInput(t *testing.T) {
 
 	// Ending the completed session exits active control, revokes grants, and retains completed overlay tracking.
 	a.endAgentSession(nil, pluginID, vmKey, "session_ended")
-	if len(a.ActiveAgentSessions()) != 0 {
+	if len(a.activeAgentSessions()) != 0 {
 		t.Fatal("completed session must not remain in ActiveAgentSessions")
 	}
 	if a.hasEphemeralVMAccess(pluginID, vmKey) {

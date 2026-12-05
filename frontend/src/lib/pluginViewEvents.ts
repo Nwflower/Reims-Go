@@ -1,5 +1,5 @@
-export type PluginHostEvent = 'vm.stateChanged' | 'task.updated'
-export type PluginHostEventListener = (event: PluginHostEvent, data: unknown) => void
+type PluginHostEvent = 'vm.stateChanged' | 'task.updated'
+type PluginHostEventListener = (event: PluginHostEvent, data: unknown) => void
 
 const listeners = new Set<PluginHostEventListener>()
 

@@ -10,10 +10,7 @@ import (
 )
 
 // ResizeVMDisk expands a stopped VM's virtual disk through its owning driver.
-func (a *App) ResizeVMDisk(name, newSize string) (driver.DiskResizeResult, error) {
-	return a.ResizeVMDiskWithDriver("", name, newSize)
-}
-func (a *App) ResizeVMDiskWithDriver(driverID, name, newSize string) (driver.DiskResizeResult, error) {
+func (a *App) ResizeVMDisk(driverID, name, newSize string) (driver.DiskResizeResult, error) {
 	a.mu.Lock()
 	svc := a.lifecycleSvc
 	a.mu.Unlock()
@@ -23,7 +20,7 @@ func (a *App) ResizeVMDiskWithDriver(driverID, name, newSize string) (driver.Dis
 	ref := driver.VMRef{DriverID: driverID, Name: name}
 	taskCtx, cancel := context.WithCancel(a.baseCtx())
 	defer cancel()
-	_, w, finishTask := a.ctlTaskWriterWithCancel("vm-disk-resize", ref.Key(), cancel)
+	_, w, finishTask := a.ctlTaskWriter("vm-disk-resize", ref.Key(), cancel)
 	a.emitVMLogForDriver(driverID, name, fmt.Sprintf("Resizing disk for %s (%s)...", name, strings.TrimSpace(newSize)))
 	res, err := svc.ResizeDisk(taskCtx, ref, newSize, w, w)
 	if err != nil {
@@ -34,23 +31,17 @@ func (a *App) ResizeVMDiskWithDriver(driverID, name, newSize string) (driver.Dis
 	finishTask(nil)
 	a.emitVMLogForDriver(driverID, name, fmt.Sprintf("Expanded disk for %s: %.0f GB -> %.0f GB", name, float64(res.OldVirtualBytes)/float64(1<<30), float64(res.NewVirtualBytes)/float64(1<<30)))
 	a.wakePoll()
-	a.emitLifecycleStateChanged()
+	a.emitStateChanged()
 	return res, nil
 }
 
 // CompactVMDisk reclaims unused host space through the owning driver.
-func (a *App) CompactVMDisk(name string) (driver.DiskCompactResult, error) {
-	return a.CompactVMDiskWithDriver("", name)
-}
-func (a *App) CompactVMDiskWithDriver(driverID, name string) (driver.DiskCompactResult, error) {
+func (a *App) CompactVMDisk(driverID, name string) (driver.DiskCompactResult, error) {
 	return a.runCompactVMDisk(driverID, name, false)
 }
 
 // OptimizeVMDisk rewrites a stopped VM's qcow2 disk with extended L2 subclusters.
-func (a *App) OptimizeVMDisk(name string) (driver.DiskCompactResult, error) {
-	return a.OptimizeVMDiskWithDriver("", name)
-}
-func (a *App) OptimizeVMDiskWithDriver(driverID, name string) (driver.DiskCompactResult, error) {
+func (a *App) OptimizeVMDisk(driverID, name string) (driver.DiskCompactResult, error) {
 	return a.runCompactVMDisk(driverID, name, true)
 }
 
@@ -70,7 +61,7 @@ func (a *App) runCompactVMDisk(driverID, name string, optimize bool) (driver.Dis
 		taskKind = "vm-disk-optimize"
 		message = fmt.Sprintf("Optimizing qcow2 disk for %s with extended L2 subclusters...", name)
 	}
-	_, w, finishTask := a.ctlTaskWriterWithCancel(taskKind, ref.Key(), cancel)
+	_, w, finishTask := a.ctlTaskWriter(taskKind, ref.Key(), cancel)
 	a.emitVMLogForDriver(driverID, name, message)
 	var (
 		res driver.DiskCompactResult
@@ -89,6 +80,6 @@ func (a *App) runCompactVMDisk(driverID, name string, optimize bool) (driver.Dis
 	finishTask(nil)
 	a.emitVMLogForDriver(driverID, name, fmt.Sprintf("Rewrote disk for %s: %.2f GB -> %.2f GB (reclaimed %.2f GB, extended L2: %t)", name, float64(res.BeforeBytes)/float64(1<<30), float64(res.AfterBytes)/float64(1<<30), float64(res.ReclaimedBytes)/float64(1<<30), res.ExtendedL2Enabled))
 	a.wakePoll()
-	a.emitLifecycleStateChanged()
+	a.emitStateChanged()
 	return res, nil
 }

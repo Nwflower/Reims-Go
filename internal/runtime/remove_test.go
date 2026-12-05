@@ -72,6 +72,61 @@ func TestRemoveRuntime(t *testing.T) {
 	}
 }
 
+func TestRemoveAfterExternalActivation(t *testing.T) {
+	for _, selected := range []string{"next", DefaultKind + "/next", "other/next"} {
+		t.Run(selected, func(t *testing.T) {
+			cfg := config.Config{DataRoot: t.TempDir(), ActiveRuntime: "old"}
+			oldDir := filepath.Join(cfg.RuntimesDir(), "old")
+			nextDir := filepath.Join(cfg.RuntimesDir(), "next")
+			writeFakeRuntime(t, oldDir, Manifest{Commit: "old"})
+			if selected == "other/next" {
+				nextDir = filepath.Join(cfg.RuntimesDir(), "other", "next")
+				// Keep the default kind's implicit single-runtime fallback out of this case.
+				writeFakeRuntime(t, filepath.Join(cfg.RuntimesDir(), "spare"), Manifest{Commit: "spare"})
+			}
+			writeFakeRuntime(t, nextDir, Manifest{Commit: "next"})
+			cli := cfg
+			if err := Activate(t.Context(), &cli, selected, nil); err != nil {
+				t.Fatal(err)
+			}
+			list, err := List(&cli)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, item := range list {
+				if item.Active != (item.Dir == nextDir) {
+					t.Fatalf("runtime %s active = %t after selecting %s", item.Dir, item.Active, selected)
+				}
+			}
+			if _, err := Remove(&cfg, selected); !errors.Is(err, ErrRemoveActive) {
+				t.Fatalf("removing the newly active runtime returned %v", err)
+			}
+			if _, err := os.Stat(nextDir); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Remove(&cfg, "old"); err != nil {
+				t.Fatalf("removing the formerly selected runtime: %v", err)
+			}
+		})
+	}
+}
+
+func TestRemoveWithUnreadableSelection(t *testing.T) {
+	cfg := config.Config{DataRoot: t.TempDir(), ActiveRuntime: "old"}
+	nextDir := filepath.Join(cfg.RuntimesDir(), "next")
+	writeFakeRuntime(t, filepath.Join(cfg.RuntimesDir(), "old"), Manifest{Commit: "old"})
+	writeFakeRuntime(t, nextDir, Manifest{Commit: "next"})
+	if err := os.WriteFile(filepath.Join(cfg.DataRoot, "reims-go.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Remove(&cfg, "next"); err == nil {
+		t.Fatal("removed a runtime without a readable selection")
+	}
+	if _, err := os.Stat(nextDir); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRemoveRuntimeInUseWindows(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("Windows file locking semantics only")

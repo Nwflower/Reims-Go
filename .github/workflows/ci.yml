@@ -3,8 +3,24 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - 'README.md'
+      - 'README.*.md'
+      - 'AGENTS.md'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/PULL_REQUEST_TEMPLATE.md'
+      - '.github/readme/**'
   pull_request:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - 'README.md'
+      - 'README.*.md'
+      - 'AGENTS.md'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/PULL_REQUEST_TEMPLATE.md'
+      - '.github/readme/**'
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
@@ -16,6 +32,7 @@ env:
 jobs:
   verify:
     runs-on: windows-latest
+    timeout-minutes: 30
     outputs:
       rolling: ${{ steps.rolling.outputs.publish }}
     steps:
@@ -28,8 +45,15 @@ jobs:
           PREVIOUS_SHA: ${{ github.event.before }}
         shell: pwsh
         run: |
-          $publish = $true
-          if ($env:PREVIOUS_SHA -notmatch '^0+$') {
+          # Read the commit object so shallow checkouts retain its parent headers.
+          $commitLines = @(git cat-file commit HEAD)
+          if ($LASTEXITCODE -ne 0) { throw 'Could not read the main commit' }
+          $headerEnd = [Array]::IndexOf($commitLines, '')
+          if ($headerEnd -lt 1) { throw 'Could not locate the main commit message' }
+          $parents = @($commitLines[0..($headerEnd - 1)] -like 'parent *')
+          $subject = $commitLines[$headerEnd + 1]
+          $publish = $parents.Count -le 1 -and $subject -like '*#*' -and $subject -notlike '*docs*'
+          if ($publish -and $env:PREVIOUS_SHA -notmatch '^0+$') {
             git fetch --depth=1 origin $env:PREVIOUS_SHA
             if ($LASTEXITCODE -ne 0) { throw 'Could not fetch the previous main commit' }
             $changed = git diff --name-only $env:PREVIOUS_SHA HEAD -- . ':(exclude)docs/**' ':(exclude)README.md' ':(exclude,glob)README.*.md' ':(exclude)AGENTS.md' ':(exclude).github/ISSUE_TEMPLATE/**' ':(exclude).github/PULL_REQUEST_TEMPLATE.md' ':(exclude).github/readme/**'
@@ -51,9 +75,6 @@ jobs:
           node-version: 22
           cache: pnpm
           cache-dependency-path: frontend/pnpm-lock.yaml
-
-      - name: Test GitHub automation scripts
-        run: node --test ".github/scripts/*.test.mjs"
 
       - name: Verify CHANGELOG.md matches current version
         shell: pwsh

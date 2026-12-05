@@ -78,7 +78,7 @@ func TestBuiltinAutoInstallDefaultEnabledAndDisableCleansSession(t *testing.T) {
 		DataRoot:    dataRoot,
 		HostVersion: "0.3.0",
 		HostHandlers: func(pluginID string) map[string]plugin.RPCRequestHandler {
-			return a.hostHandlers(mgr, pluginID)
+			return a.hostAPISvc().Handlers(mgr, pluginID)
 		},
 	})
 	if err != nil {
@@ -113,8 +113,8 @@ func TestBuiltinAutoInstallDefaultEnabledAndDisableCleansSession(t *testing.T) {
 	if len(providers) != 1 || providers[0].PluginID != guest.IDAutoInstall {
 		t.Fatalf("expected default-enabled %s, got %+v", guest.IDAutoInstall, providers)
 	}
-	if !a.isTrustedSecretTypingPlugin(mgr, guest.IDAutoInstall) {
-		t.Fatal("official built-in auto-install plugin must be trusted for DPAPI secret typing")
+	if err := mgr.Broker().Authorize(guest.IDAutoInstall, "qmp:write"); err != nil {
+		t.Fatalf("official built-in auto-install plugin must hold qmp:write for DPAPI secret typing: %v", err)
 	}
 
 	// Preflight, status, diagnosticSummary, and DPAPI secret storage all work out of the box.
@@ -152,7 +152,7 @@ func TestBuiltinAutoInstallDefaultEnabledAndDisableCleansSession(t *testing.T) {
 	// Simulate an active session owned by the built-in auto-install plugin and
 	// verify disabling the plugin stops the session and removes all providers.
 	a.grantEphemeralVMAccess(guest.IDAutoInstall, vmKey)
-	a.GrantProtectedPhase(guest.IDAutoInstall, vmKey, driver.PhaseInstaller, 0, true)
+	a.grantProtectedPhase(guest.IDAutoInstall, vmKey, driver.PhaseInstaller, 0, true)
 	a.beginAgentSession(mgr, guest.IDAutoInstall, driver.VMInfo{
 		DriverID: driver.BuiltinReimsMacOSDriverID,
 		Name:     "demo",

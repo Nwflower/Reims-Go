@@ -30,6 +30,7 @@ func currentUserScope() string {
 type Server struct {
 	listener net.Listener
 	handler  Handler
+	options  Options
 	cancel   context.CancelFunc
 
 	mu    sync.Mutex
@@ -37,11 +38,7 @@ type Server struct {
 	wg    sync.WaitGroup
 }
 
-func Listen(handler Handler) (*Server, error) {
-	return ListenAt(PipeName(), handler)
-}
-
-func ListenAt(pipeName string, handler Handler) (*Server, error) {
+func ListenWithOptions(pipeName string, handler Handler, options Options) (*Server, error) {
 	if handler == nil {
 		return nil, errors.New("control handler is required")
 	}
@@ -60,7 +57,7 @@ func ListenAt(pipeName string, handler Handler) (*Server, error) {
 		return nil, fmt.Errorf("listen on the Reims-Go control pipe: %w", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Server{listener: listener, handler: handler, cancel: cancel, conns: make(map[net.Conn]struct{})}
+	s := &Server{listener: listener, handler: handler, options: options, cancel: cancel, conns: make(map[net.Conn]struct{})}
 	s.wg.Add(1)
 	go s.acceptLoop(ctx)
 	return s, nil
@@ -99,8 +96,22 @@ func (s *Server) serveConn(serverCtx context.Context, conn net.Conn) {
 		_ = conn.Close()
 	}()
 
-	connCtx, cancel := context.WithCancel(serverCtx)
+	session := newSessionID()
+	connCtx, cancel := context.WithCancel(WithSession(serverCtx, session))
 	defer cancel()
+	// Only the read loop below writes targets; the deferred report runs after
+	// every handler has returned.
+	targets := make(map[Target]struct{})
+	defer func() {
+		if s.options.OnSessionEnd == nil || session == "" || len(targets) == 0 {
+			return
+		}
+		list := make([]Target, 0, len(targets))
+		for target := range targets {
+			list = append(list, target)
+		}
+		s.options.OnSessionEnd(session, list)
+	}()
 	var handlers sync.WaitGroup
 	var writeMu sync.Mutex
 	writer := bufio.NewWriter(conn)
@@ -137,6 +148,7 @@ func (s *Server) serveConn(serverCtx context.Context, conn net.Conn) {
 			}
 			continue
 		}
+		targets[Target{PluginID: req.PluginID, Channel: req.Channel}] = struct{}{}
 		handlers.Add(1)
 		go func(req Request) {
 			defer handlers.Done()

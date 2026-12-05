@@ -30,7 +30,7 @@ func TestSwapAndCleanup(t *testing.T) {
 	write(t, newExe, "new build")
 	write(t, exe+".old", "left over from an earlier update")
 
-	if err := Swap(exe, exe, newExe); err != nil {
+	if err := Swap(exe, exe, newExe, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := read(t, exe); got != "new build" {
@@ -56,7 +56,7 @@ func TestSwapLeavesExeOnFailure(t *testing.T) {
 	dir := t.TempDir()
 	exe := filepath.Join(dir, "reims-go.exe")
 	write(t, exe, "old build")
-	if err := Swap(exe, exe, filepath.Join(dir, "missing.exe")); err == nil {
+	if err := Swap(exe, exe, filepath.Join(dir, "missing.exe"), false); err == nil {
 		t.Fatal("a missing download must fail")
 	}
 	if got := read(t, exe); got != "old build" {
@@ -107,7 +107,7 @@ func TestSwapRenamesReleaseFile(t *testing.T) {
 	write(t, newExe, "v0.2.6")
 	target := Target(exe, filepath.Base(newExe))
 
-	if err := Swap(exe, target, newExe); err != nil {
+	if err := Swap(exe, target, newExe, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := read(t, target); got != "v0.2.6" {
@@ -138,7 +138,7 @@ func TestSwapKeepOldAndCleanupStaging(t *testing.T) {
 	write(t, exe+".old", "stable backup")
 	write(t, newExe, "new dev-2")
 
-	if err := SwapWithOptions(exe, exe, newExe, true); err != nil {
+	if err := Swap(exe, exe, newExe, true); err != nil {
 		t.Fatal(err)
 	}
 	if got := read(t, exe); got != "new dev-2" {

@@ -93,14 +93,14 @@ func TestDriverConsoleServesGUIThumbnailAndTyping(t *testing.T) {
 	ct := newConsoleTestApp(t)
 	a := ct.app
 
-	thumb, err := a.GetVMThumbnailWithDriver(ct.drv.ID(), "dev")
+	thumb, err := a.GetVMThumbnail(ct.drv.ID(), "dev")
 	if err != nil || !thumb.Live || !strings.HasPrefix(thumb.DataURL, "data:image/jpeg;base64,") {
 		t.Fatalf("thumbnail = live %v, %.30q, %v; want a live frame from the driver console", thumb.Live, thumb.DataURL, err)
 	}
 
-	n, err := a.TypeTextWithDriver(ct.drv.ID(), "dev", "hello")
+	n, err := a.TypeText(ct.drv.ID(), "dev", "hello")
 	if err != nil || n != 5 {
-		t.Fatalf("TypeTextWithDriver = %d, %v", n, err)
+		t.Fatalf("TypeText = %d, %v", n, err)
 	}
 	if got := ct.log(t); !strings.Contains(got, "type dev hello") {
 		t.Fatalf("the driver never received the text; its log is %q", got)

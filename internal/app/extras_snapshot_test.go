@@ -25,18 +25,6 @@ func TestParseDiskSnapshotsJSON(t *testing.T) {
 	}
 }
 
-func TestValidateSnapshotName(t *testing.T) {
-	if got, err := reims.ValidateSnapshotName("  before-ota-26.2 "); err != nil || got != "before-ota-26.2" {
-		t.Fatalf("valid name failed: %q %v", got, err)
-	}
-	if _, err := reims.ValidateSnapshotName("   "); err == nil {
-		t.Fatal("expected error for empty snapshot name")
-	}
-	if _, err := reims.ValidateSnapshotName(`bad"quote`); err == nil {
-		t.Fatal("expected error for quote in snapshot name")
-	}
-}
-
 func TestSanitizeVMNoteAndStorageBreakdown(t *testing.T) {
 	if got := sanitizeVMNote("  Xcode 26\nBuilder  "); got != "Xcode 26 Builder" {
 		t.Fatalf("sanitizeVMNote = %q", got)

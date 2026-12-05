@@ -72,15 +72,15 @@ func TestGetAndSetVMDisplay(t *testing.T) {
 		},
 	}
 
-	status, err := a.GetVMDisplayWithDriver(driverID, name)
+	status, err := a.GetVMDisplay(driverID, name)
 	if err != nil || status.TargetDisplay != "" || status.EffectiveDisplay != "DISPLAY1" ||
 		!status.Connected || status.FallbackToPrimary || status.Running || len(status.Displays) != 2 {
 		t.Fatalf("get default = %+v, %v", status, err)
 	}
-	if _, err := a.SetVMDisplayWithDriver(driverID, name, "DISCONNECTED"); !errors.Is(err, host.ErrDisplayNotFound) {
+	if _, err := a.SetVMDisplay(driverID, name, "DISCONNECTED"); !errors.Is(err, host.ErrDisplayNotFound) {
 		t.Fatalf("new offline display error = %v", err)
 	}
-	status, err = a.SetVMDisplayWithDriver(driverID, name, " DISPLAY2 ")
+	status, err = a.SetVMDisplay(driverID, name, " DISPLAY2 ")
 	if err != nil || status.TargetDisplay != "DISPLAY2" || status.EffectiveDisplay != "DISPLAY2" || moveCalls != 0 {
 		t.Fatalf("set while stopped = %+v, %v, %d moves", status, err, moveCalls)
 	}
@@ -89,14 +89,14 @@ func TestGetAndSetVMDisplay(t *testing.T) {
 		t.Fatalf("display recommendations = %+v", status)
 	}
 	displays = displays[:1]
-	status, err = a.GetVMDisplayWithDriver(driverID, name)
+	status, err = a.GetVMDisplay(driverID, name)
 	if err != nil || status.TargetDisplay != "DISPLAY2" || status.EffectiveDisplay != "DISPLAY1" || status.Connected || !status.FallbackToPrimary {
 		t.Fatalf("get offline display = %+v, %v", status, err)
 	}
-	if status, err := a.SetVMDisplayWithDriver(driverID, name, "display2"); err != nil || !status.FallbackToPrimary {
+	if status, err := a.SetVMDisplay(driverID, name, "display2"); err != nil || !status.FallbackToPrimary {
 		t.Fatalf("keep offline display = %+v, %v", status, err)
 	}
-	if status, err := a.SetVMDisplayWithDriver(driverID, name, " PRIMARY "); err != nil || status.TargetDisplay != "" ||
+	if status, err := a.SetVMDisplay(driverID, name, " PRIMARY "); err != nil || status.TargetDisplay != "" ||
 		status.FallbackToPrimary || vmstart.ReadVMDisplay(vm.Directory).TargetDisplay != "" {
 		t.Fatalf("clear offline display = %+v, %v", status, err)
 	}
@@ -106,13 +106,13 @@ func TestGetAndSetVMDisplay(t *testing.T) {
 	// The detail view for the built-in driver gets its PID from the list.
 	a.lastVMsAt = time.Now()
 	a.lastVMs = []driver.VMListItem{{Name: name, DriverID: driverID, State: "running", PID: &pid}}
-	status, err = a.SetVMDisplayWithDriver(driverID, name, "display2")
+	status, err = a.SetVMDisplay(driverID, name, "display2")
 	if err != nil || !status.Running || !status.Connected || status.EffectiveDisplay != "DISPLAY2" ||
 		!status.AppliedLive || status.MoveError != "" || moveCalls != 1 {
 		t.Fatalf("set while running = %+v, %v, %d moves", status, err, moveCalls)
 	}
 	moveErr = host.ErrDisplayWindowNotFound
-	if status, err := a.SetVMDisplayWithDriver(driverID, name, "display2"); err != nil || status.AppliedLive || status.MoveError != "" || moveCalls != 2 {
+	if status, err := a.SetVMDisplay(driverID, name, "display2"); err != nil || status.AppliedLive || status.MoveError != "" || moveCalls != 2 {
 		t.Fatalf("set before window creation = %+v, %v, %d moves", status, err, moveCalls)
 	}
 	if logs := strings.Join(a.recentLogs, "\n"); !strings.Contains(logs, "Moved VM window") || !strings.Contains(logs, "Display window not ready") {
@@ -122,12 +122,32 @@ func TestGetAndSetVMDisplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	moveErr = errors.New("move failed")
-	status, err = a.SetVMDisplayWithDriver(driverID, name, "display2")
+	status, err = a.SetVMDisplay(driverID, name, "display2")
 	if err != nil || status.AppliedLive || !strings.Contains(status.MoveError, moveErr.Error()) || moveCalls != 3 {
 		t.Fatalf("set with move failure = %+v, %v, %d moves", status, err, moveCalls)
 	}
 	if cfg := vmstart.ReadVMDisplay(vm.Directory); cfg.TargetDisplay != "display2" {
 		t.Fatalf("config after move failure = %+v", cfg)
+	}
+}
+
+func TestSetVMDisplayPreservesAutoResolution(t *testing.T) {
+	const driverID = driver.BuiltinReimsMacOSDriverID
+	vm := driver.VMInfo{Name: "test-vm", DriverID: driverID, Directory: t.TempDir(), State: "stopped"}
+	a := newDisplayTestApp(t, &appSecondDriver{id: driverID, vms: []driver.VMInfo{vm}})
+	a.displayHost.displays = func() []host.DisplayInfo {
+		return []host.DisplayInfo{{Name: "DISPLAY1", Primary: true}, {Name: "DISPLAY2"}}
+	}
+	if _, err := vmstart.SaveVMAutoResolution(vm.Directory, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"DISPLAY2", ""} {
+		if _, err := a.SetVMDisplay(driverID, vm.Name, target); err != nil {
+			t.Fatal(err)
+		}
+		if got := vmstart.ReadVMDisplay(vm.Directory); got != (vmstart.VMDisplayConfig{TargetDisplay: target, AutoResolution: true}) {
+			t.Fatalf("selection %q saved %+v", target, got)
+		}
 	}
 }
 
@@ -145,7 +165,7 @@ func TestSetVMDisplayReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, target := range []string{"DISPLAY2", ""} {
-		_, err := a.SetVMDisplayWithDriver(driverID, vm.Name, target)
+		_, err := a.SetVMDisplay(driverID, vm.Name, target)
 		var coded *i18n.CodedError
 		if !errors.As(err, &coded) || coded.Code != "E_DATAROOT_NEWER" {
 			t.Fatalf("set %q on read-only data root: %v", target, err)
@@ -160,8 +180,8 @@ func TestSetVMDisplayReadOnly(t *testing.T) {
 func TestVMDisplayRejectsUnknownDriverWithoutLifecycleService(t *testing.T) {
 	a := &App{cfg: config.Default()}
 	const driverID = "test.driver.other"
-	_, getErr := a.GetVMDisplayWithDriver(driverID, "test-vm")
-	_, setErr := a.SetVMDisplayWithDriver(driverID, "test-vm", "")
+	_, getErr := a.GetVMDisplay(driverID, "test-vm")
+	_, setErr := a.SetVMDisplay(driverID, "test-vm", "")
 	for _, err := range []error{getErr, setErr} {
 		if err == nil || err.Error() != `driver "test.driver.other" is unavailable without the plugin manager` {
 			t.Fatalf("unknown driver error = %v", err)
@@ -200,13 +220,13 @@ func TestSetVMDisplayRefreshesStoppedPIDCache(t *testing.T) {
 			return true, nil
 		},
 	}
-	status, err := a.SetVMDisplayWithDriver(driverID, vm.Name, "DISPLAY1")
+	status, err := a.SetVMDisplay(driverID, vm.Name, "DISPLAY1")
 	if err != nil || !status.Running || !status.AppliedLive || status.MoveError != "" || moveCalls != 1 {
 		t.Fatalf("set with stale cache = %+v, %v, %d moves", status, err, moveCalls)
 	}
 
 	d.listErr = errors.New("PID lookup failed")
-	status, err = a.SetVMDisplayWithDriver(driverID, vm.Name, "DISPLAY2")
+	status, err = a.SetVMDisplay(driverID, vm.Name, "DISPLAY2")
 	if err != nil || status.AppliedLive || !strings.Contains(status.MoveError, d.listErr.Error()) || moveCalls != 1 {
 		t.Fatalf("set with PID lookup failure = %+v, %v, %d moves", status, err, moveCalls)
 	}
@@ -238,7 +258,7 @@ func TestSetVMDisplayDoesNotBlockOtherVMs(t *testing.T) {
 	}()
 	aResult := make(chan error, 1)
 	pending.Go(func() {
-		_, err := a.SetVMDisplayWithDriver(driverID, vmA.Name, "DISPLAY2")
+		_, err := a.SetVMDisplay(driverID, vmA.Name, "DISPLAY2")
 		aResult <- err
 	})
 	select {
@@ -250,7 +270,7 @@ func TestSetVMDisplayDoesNotBlockOtherVMs(t *testing.T) {
 	}
 	bResult := make(chan error, 1)
 	pending.Go(func() {
-		_, err := a.SetVMDisplayWithDriver(driverID, vmB.Name, "DISPLAY2")
+		_, err := a.SetVMDisplay(driverID, vmB.Name, "DISPLAY2")
 		bResult <- err
 	})
 	select {
@@ -261,7 +281,7 @@ func TestSetVMDisplayDoesNotBlockOtherVMs(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("VM-B could not save while VM-A was moving")
 	}
-	if status, err := a.GetVMDisplayWithDriver(driverID, vmB.Name); err != nil || status.TargetDisplay != "DISPLAY2" {
+	if status, err := a.GetVMDisplay(driverID, vmB.Name); err != nil || status.TargetDisplay != "DISPLAY2" {
 		t.Fatalf("get VM-B while VM-A is moving = %+v, %v", status, err)
 	}
 }
@@ -303,7 +323,7 @@ func TestPositionVMDisplayOnStartAfterManualSelection(t *testing.T) {
 			ticks <- time.Time{}
 			close(ticks)
 			a.positionVMDisplayOnStart(context.Background(), vm, ticks, func(context.Context) (int, error) {
-				status, err := a.SetVMDisplayWithDriver(driverID, vm.Name, "DISPLAY2")
+				status, err := a.SetVMDisplay(driverID, vm.Name, "DISPLAY2")
 				if err != nil || status.AppliedLive != manualMoved || status.MoveError != "" {
 					t.Fatalf("manual move = %+v, %v", status, err)
 				}

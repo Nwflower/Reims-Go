@@ -104,6 +104,15 @@ func TestPendingHypervisorBootLifecycle(t *testing.T) {
 	}
 }
 
+// The epoch-only helpers stand in for a boot session without a volatile marker.
+func recordPendingHypervisorBootAt(dataRoot string, liveState WHPXState, enable bool, bootEpoch int64) string {
+	return recordPendingHypervisorBootSession(dataRoot, liveState, enable, bootSession{EpochSec: bootEpoch})
+}
+
+func readPendingHypervisorBootAt(dataRoot string, liveState WHPXState, bootEpoch int64) string {
+	return readPendingHypervisorBootSession(dataRoot, liveState, bootSession{EpochSec: bootEpoch})
+}
+
 func TestPendingHypervisorBootUndoAcrossDataRoots(t *testing.T) {
 	defer func() {
 		pendingBootMu.Lock()
@@ -185,4 +194,3 @@ func TestPendingHypervisorBootFastRebootAndSleepResilience(t *testing.T) {
 		t.Fatalf("fallback fast reboot with reset TickMs must expire pending state, got %q", got)
 	}
 }
-

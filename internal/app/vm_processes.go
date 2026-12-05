@@ -11,16 +11,6 @@ import (
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
-// canScreendump reports whether the host can read a VM's screen over its QMP
-// socket: the VM must declare `qmp` and must not be hosted. A VM with no
-// declared capabilities is a legacy macOS VM.
-func canScreendump(caps []string) bool {
-	if driver.IsHosted(caps) {
-		return false
-	}
-	return len(caps) == 0 || driver.HasCapability(caps, driver.CapQMP)
-}
-
 // readyToken and endpointSignature fold a VM's readiness and endpoints into
 // the poll signature, so the UI refreshes when a driver flips them.
 func readyToken(ready *bool) string {

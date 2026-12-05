@@ -21,14 +21,14 @@ const statsKey = (driverID: string, name: string) => `${driverID}:${name}`
 function sample(key: string, driverID: string, name: string, entryRef: Entry) {
   if (entries.get(key) !== entryRef) return
   const reqSeq = ++entryRef.seq
-  api.GetVMStatsWithDriver(driverID, name)
+  api.GetVMStats(driverID, name)
     .then((s) => {
       if (entries.get(key) !== entryRef || reqSeq <= entryRef.appliedSeq) return
       entryRef.appliedSeq = reqSeq
       entryRef.last = s
       entryRef.subs.forEach((f) => f(s))
     })
-    .catch((e) => console.warn('[vmStats] GetVMStatsWithDriver failed:', key, e))
+    .catch((e) => console.warn('[vmStats] GetVMStats failed:', key, e))
 }
 
 function schedule(key: string, driverID: string, name: string, e: Entry) {
@@ -51,13 +51,12 @@ if (typeof document !== 'undefined') {
 }
 
 /** Latest stats seen for a VM, without subscribing (e.g. when a dialog opens). */
-export function latestVMStatsWithDriver(driverID: string, name: string | undefined | null): VMStats | null {
+export function latestVMStats(driverID: string, name: string | undefined | null): VMStats | null {
   return name ? entries.get(statsKey(driverID, name))?.last ?? null : null
 }
-export function latestVMStats(name: string | undefined | null): VMStats | null { return latestVMStatsWithDriver('', name) }
 
 /** Immediately patch cached stats (if any) and re-sample a VM's stats. */
-export function refreshVMStatsWithDriver(driverID: string, name: string, patch?: Partial<VMStats>) {
+export function refreshVMStats(driverID: string, name: string, patch?: Partial<VMStats>) {
   const key = statsKey(driverID, name)
   const e = entries.get(key)
   if (!e) return
@@ -68,7 +67,6 @@ export function refreshVMStatsWithDriver(driverID: string, name: string, patch?:
   }
   sample(key, driverID, name, e)
 }
-export function refreshVMStats(name: string, patch?: Partial<VMStats>) { refreshVMStatsWithDriver('', name, patch) }
 
 /** Re-sample all currently subscribed VMs (e.g. after a tray-triggered state change). */
 export function refreshSubscribedVMStats() {
@@ -82,7 +80,7 @@ export function refreshSubscribedVMStats() {
 
 /** Live stats for one VM; `running` picks the sampling rate. Null name: none. */
 export function useVMStats(driverID: string, name: string | null, running: boolean): VMStats | null {
-  const [stats, setStats] = useState<VMStats | null>(() => latestVMStatsWithDriver(driverID, name))
+  const [stats, setStats] = useState<VMStats | null>(() => latestVMStats(driverID, name))
   useEffect(() => {
     if (!name) { setStats(null); return }
     const key = statsKey(driverID, name)

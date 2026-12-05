@@ -2,7 +2,6 @@ package guest
 
 import (
 	"context"
-	"strings"
 
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
@@ -42,27 +41,6 @@ func SettingOn(vals map[string]any, key string) bool {
 	return true
 }
 
-// SettingOnInState reads a setting without starting a Manager. Explicit
-// values on the new plugin win over the released former core record.
-func SettingOnInState(st *plugin.StateFile, key string) bool {
-	if st == nil {
-		return true
-	}
-	for _, id := range []string{ID, builtin.IDCore} {
-		if rec := st.Plugins[id]; rec != nil {
-			if _, ok := rec.AppSettings[key]; ok {
-				return SettingOn(rec.AppSettings, key)
-			}
-		}
-	}
-	if key == SettingInstallGuide {
-		if rec := st.Plugins[LegacyInstallGuideID]; rec != nil {
-			return rec.Enabled
-		}
-	}
-	return true
-}
-
 func settingOn(cb builtin.HostCallbacks, key string) bool {
 	if cb.GetSetting == nil {
 		return true
@@ -85,6 +63,10 @@ func Definition(ver string, cb builtin.HostCallbacks, desired bool) plugin.Plugi
 			},
 			Publisher:      "Reims-Go",
 			License:        "Apache-2.0",
+			Icon: &plugin.PluginIcon{
+				Tone: "indigo",
+				SVG:  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>`,
+			},
 			Permissions:    []string{"driver:vm", "vm:control", "vm:intent", "qmp:write"},
 			DefaultEnabled: true,
 			Contributes: plugin.Contributes{GuestDrivers: []plugin.GuestDriverContribution{{
@@ -161,7 +143,7 @@ func Definition(ver string, cb builtin.HostCallbacks, desired bool) plugin.Plugi
 						return nil, nil
 					}
 					caps, _ := p.HostFacts["runtime.capabilities"].([]string)
-					if whpxFallbackNeeded(p.HostFacts) && !hasCap(caps, "nested-virt-nonfatal") {
+					if whpxFallbackNeeded(p.HostFacts) && !plugin.HasCap(caps, "nested-virt-nonfatal") {
 						return plugin.PreflightResult{
 							Advices: []string{i18n.T(guestLocale(cb), "core.preflight.whpx_irqchip_advice")},
 						}, nil
@@ -202,13 +184,4 @@ func whpxFallbackNeeded(facts map[string]any) bool {
 	irqAvail, _ := facts["host.whpx_irqchip"].(bool)
 	nestedOK, _ := facts["host.whpx_nested_virt"].(bool)
 	return !needsCold && irqAvail && !nestedOK
-}
-
-func hasCap(caps []string, want string) bool {
-	for _, c := range caps {
-		if strings.EqualFold(c, want) {
-			return true
-		}
-	}
-	return false
 }

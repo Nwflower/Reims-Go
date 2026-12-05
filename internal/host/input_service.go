@@ -1,8 +1,6 @@
 package host
 
 import (
-	"maps"
-	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -89,9 +87,6 @@ type InputService struct {
 	targetByPID atomic.Pointer[map[uint32]IMETarget]
 	rules       atomic.Pointer[[]InputFilterRule]
 	mouseHook   *mouseWheelHook
-	keymapRules []KeymapRule
-	keymapState atomic.Pointer[keymapSnapshot]
-	keymapHook  *keymapHook
 	closed      bool
 }
 
@@ -142,11 +137,6 @@ func (s *InputService) SetTargets(targets []IMETarget) {
 	if s.closed {
 		return
 	}
-	s.setTargetsLocked(targets)
-	s.reconcileKeymapLocked()
-}
-
-func (s *InputService) setTargetsLocked(targets []IMETarget) {
 	cp := append([]IMETarget(nil), targets...)
 	s.targets = cp
 	m := make(map[uint32]IMETarget, len(cp))
@@ -160,88 +150,6 @@ func (s *InputService) setTargetsLocked(targets []IMETarget) {
 		s.imeBridge.SetTargets(cp)
 	}
 	s.reconcileMouseHookLocked()
-}
-
-type keymapSnapshot struct {
-	rules   []KeymapRule
-	targets map[uint32]string
-}
-
-func (s *InputService) SetKeymapRules(rules []KeymapRule) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return
-	}
-	s.setKeymapRulesLocked(rules)
-	s.reconcileKeymapLocked()
-}
-
-func (s *InputService) SetTargetsAndKeymapRules(targets []IMETarget, rules []KeymapRule) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return
-	}
-	s.setTargetsLocked(targets)
-	s.setKeymapRulesLocked(rules)
-	s.reconcileKeymapLocked()
-}
-
-func (s *InputService) setKeymapRulesLocked(rules []KeymapRule) {
-	s.keymapRules = make([]KeymapRule, len(rules))
-	for i, rule := range rules {
-		rule.Bindings = maps.Clone(rule.Bindings)
-		s.keymapRules[i] = rule
-	}
-}
-
-func (s *InputService) IsKeymapHookInstalled() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.keymapHook != nil
-}
-
-func (s *InputService) IsKeymapActiveForVM(vmName string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.keymapHook == nil {
-		return false
-	}
-	for _, name := range s.keymapState.Load().targets {
-		if name == vmName {
-			return true
-		}
-	}
-	return false
-}
-
-func (s *InputService) reconcileKeymapLocked() {
-	active := make(map[string]bool)
-	for _, rule := range s.keymapRules {
-		active[rule.VMName] = rule.active()
-	}
-	next := &keymapSnapshot{rules: s.keymapRules, targets: make(map[uint32]string)}
-	for _, target := range s.targets {
-		if target.PID != 0 && active[target.VMName] {
-			next.targets[target.PID] = target.VMName
-		}
-	}
-	if !reflect.DeepEqual(next, s.keymapState.Load()) {
-		s.keymapState.Store(next)
-		if s.keymapHook != nil {
-			s.keymapHook.refresh()
-		}
-	}
-	if len(next.targets) == 0 && s.keymapHook != nil {
-		s.keymapHook.Close()
-		s.keymapHook = nil
-	} else if len(next.targets) != 0 && s.keymapHook == nil {
-		s.keymapHook = startKeymapHook(s)
-		if s.keymapHook != nil {
-			prioritizeFullscreenHotkeyHook()
-		}
-	}
 }
 
 // SetFilterRules replaces the active declarative input filters and installs or
@@ -298,8 +206,6 @@ func (s *InputService) Close() {
 	s.closed = true
 	ib := s.imeBridge
 	mh := s.mouseHook
-	kh := s.keymapHook
-	s.keymapHook = nil
 	s.imeBridge = nil
 	s.mouseHook = nil
 	s.mu.Unlock()
@@ -309,8 +215,5 @@ func (s *InputService) Close() {
 	}
 	if mh != nil {
 		mh.Close()
-	}
-	if kh != nil {
-		kh.Close()
 	}
 }

@@ -5,7 +5,7 @@ License, Version 2.0 (see `LICENSE`). That license applies to Reims-Go's own cod
 only and is separate from the portable runtime bundle it invokes as an external
 child process. Compatibility patches in the runtime repository are licensed
 under terms compatible with their target upstream projects (see [runtime patch
-licenses](https://github.com/yxc0915/reims-vgpu/blob/master/packaging/windows-runtime/patches/LICENSE)).
+licenses](https://github.com/reims-go/reims-vgpu/blob/master/packaging/windows-runtime/patches/LICENSE)).
 
 The Reims-Go desktop executable also incorporates open-source Go and frontend
 libraries (including Wails, React, Radix UI, Lucide, Inter font, Go `golang.org/x`

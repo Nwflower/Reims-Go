@@ -3,13 +3,13 @@
 // visibility:hidden/collapse, [hidden], [inert], aria-hidden="true",
 // data-state="closed") must not block global shortcuts or menu focus return.
 
-export interface DialogLikeElement {
+interface DialogLikeElement {
   getAttribute(name: string): string | null
   closest?(selector: string): unknown
   parentElement?: DialogLikeElement | null
 }
 
-export interface ComputedVisibility {
+interface ComputedVisibility {
   display: string
   visibility: string
 }

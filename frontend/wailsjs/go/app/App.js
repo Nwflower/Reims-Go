@@ -46,40 +46,24 @@ export function CheckDataRoot(arg1) {
   return window['go']['app']['App']['CheckDataRoot'](arg1);
 }
 
-export function CloneVMCoW(arg1, arg2) {
-  return window['go']['app']['App']['CloneVMCoW'](arg1, arg2);
+export function CloneVMCoW(arg1, arg2, arg3) {
+  return window['go']['app']['App']['CloneVMCoW'](arg1, arg2, arg3);
 }
 
-export function CloneVMCoWWithDriver(arg1, arg2, arg3) {
-  return window['go']['app']['App']['CloneVMCoWWithDriver'](arg1, arg2, arg3);
-}
-
-export function CompactVMDisk(arg1) {
-  return window['go']['app']['App']['CompactVMDisk'](arg1);
-}
-
-export function CompactVMDiskWithDriver(arg1, arg2) {
-  return window['go']['app']['App']['CompactVMDiskWithDriver'](arg1, arg2);
+export function CompactVMDisk(arg1, arg2) {
+  return window['go']['app']['App']['CompactVMDisk'](arg1, arg2);
 }
 
 export function CompleteSetup(arg1) {
   return window['go']['app']['App']['CompleteSetup'](arg1);
 }
 
-export function CopyVMScreenshot(arg1) {
-  return window['go']['app']['App']['CopyVMScreenshot'](arg1);
+export function CopyVMScreenshot(arg1, arg2) {
+  return window['go']['app']['App']['CopyVMScreenshot'](arg1, arg2);
 }
 
-export function CopyVMScreenshotWithDriver(arg1, arg2) {
-  return window['go']['app']['App']['CopyVMScreenshotWithDriver'](arg1, arg2);
-}
-
-export function CreateSnapshot(arg1, arg2) {
-  return window['go']['app']['App']['CreateSnapshot'](arg1, arg2);
-}
-
-export function CreateSnapshotWithDriver(arg1, arg2, arg3) {
-  return window['go']['app']['App']['CreateSnapshotWithDriver'](arg1, arg2, arg3);
+export function CreateSnapshot(arg1, arg2, arg3) {
+  return window['go']['app']['App']['CreateSnapshot'](arg1, arg2, arg3);
 }
 
 export function CreateVM(arg1) {
@@ -98,20 +82,12 @@ export function DeleteInstaller(arg1) {
   return window['go']['app']['App']['DeleteInstaller'](arg1);
 }
 
-export function DeleteSnapshot(arg1, arg2) {
-  return window['go']['app']['App']['DeleteSnapshot'](arg1, arg2);
+export function DeleteSnapshot(arg1, arg2, arg3) {
+  return window['go']['app']['App']['DeleteSnapshot'](arg1, arg2, arg3);
 }
 
-export function DeleteSnapshotWithDriver(arg1, arg2, arg3) {
-  return window['go']['app']['App']['DeleteSnapshotWithDriver'](arg1, arg2, arg3);
-}
-
-export function DeleteVM(arg1, arg2) {
-  return window['go']['app']['App']['DeleteVM'](arg1, arg2);
-}
-
-export function DeleteVMWithDriver(arg1, arg2, arg3) {
-  return window['go']['app']['App']['DeleteVMWithDriver'](arg1, arg2, arg3);
+export function DeleteVM(arg1, arg2, arg3) {
+  return window['go']['app']['App']['DeleteVM'](arg1, arg2, arg3);
 }
 
 export function DeliverFileToGuest(arg1) {
@@ -130,20 +106,8 @@ export function DisablePlugin(arg1) {
   return window['go']['app']['App']['DisablePlugin'](arg1);
 }
 
-export function DiscardSuspend(arg1) {
-  return window['go']['app']['App']['DiscardSuspend'](arg1);
-}
-
-export function DiscardSuspendWithDriver(arg1, arg2) {
-  return window['go']['app']['App']['DiscardSuspendWithDriver'](arg1, arg2);
-}
-
-export function DismissTask(arg1) {
-  return window['go']['app']['App']['DismissTask'](arg1);
-}
-
-export function DoctorPlugin(arg1) {
-  return window['go']['app']['App']['DoctorPlugin'](arg1);
+export function DiscardSuspend(arg1, arg2) {
+  return window['go']['app']['App']['DiscardSuspend'](arg1, arg2);
 }
 
 export function DownloadAndAttachOnlineRecovery(arg1, arg2) {
@@ -158,44 +122,28 @@ export function DownloadInstaller(arg1) {
   return window['go']['app']['App']['DownloadInstaller'](arg1);
 }
 
-export function EjectInstaller(arg1) {
-  return window['go']['app']['App']['EjectInstaller'](arg1);
-}
-
-export function EjectInstallerWithDriver(arg1, arg2) {
-  return window['go']['app']['App']['EjectInstallerWithDriver'](arg1, arg2);
+export function EjectInstaller(arg1, arg2) {
+  return window['go']['app']['App']['EjectInstaller'](arg1, arg2);
 }
 
 export function EnablePlugin(arg1, arg2) {
   return window['go']['app']['App']['EnablePlugin'](arg1, arg2);
 }
 
-export function EnableWHPX() {
-  return window['go']['app']['App']['EnableWHPX']();
-}
-
 export function EnterRecovery(arg1) {
   return window['go']['app']['App']['EnterRecovery'](arg1);
 }
 
-export function ExportDiagnostics(arg1) {
-  return window['go']['app']['App']['ExportDiagnostics'](arg1);
-}
-
-export function ExportDiagnosticsWithDriver(arg1, arg2) {
-  return window['go']['app']['App']['ExportDiagnosticsWithDriver'](arg1, arg2);
+export function ExportDiagnostics(arg1, arg2) {
+  return window['go']['app']['App']['ExportDiagnostics'](arg1, arg2);
 }
 
 export function FinishInstall(arg1) {
   return window['go']['app']['App']['FinishInstall'](arg1);
 }
 
-export function FocusVMWindow(arg1) {
-  return window['go']['app']['App']['FocusVMWindow'](arg1);
-}
-
-export function FocusVMWindowWithDriver(arg1, arg2) {
-  return window['go']['app']['App']['FocusVMWindowWithDriver'](arg1, arg2);
+export function FocusVMWindow(arg1, arg2) {
+  return window['go']['app']['App']['FocusVMWindow'](arg1, arg2);
 }
 
 export function ForceQuitApp() {
@@ -250,36 +198,28 @@ export function GetTasks() {
   return window['go']['app']['App']['GetTasks']();
 }
 
-export function GetVMAffinity(arg1) {
-  return window['go']['app']['App']['GetVMAffinity'](arg1);
-}
-
-export function GetVMAffinityWithDriver(arg1, arg2) {
-  return window['go']['app']['App']['GetVMAffinityWithDriver'](arg1, arg2);
+export function GetVMAffinity(arg1, arg2) {
+  return window['go']['app']['App']['GetVMAffinity'](arg1, arg2);
 }
 
 export function GetVMDetail(arg1) {
   return window['go']['app']['App']['GetVMDetail'](arg1);
 }
 
-export function GetVMDisplayWithDriver(arg1, arg2) {
-  return window['go']['app']['App']['GetVMDisplayWithDriver'](arg1, arg2);
+export function GetVMDisplay(arg1, arg2) {
+  return window['go']['app']['App']['GetVMDisplay'](arg1, arg2);
 }
 
 export function GetVMDriveShareSettings(arg1) {
   return window['go']['app']['App']['GetVMDriveShareSettings'](arg1);
 }
 
-export function GetVMEndpointCommandWithDriver(arg1, arg2, arg3) {
-  return window['go']['app']['App']['GetVMEndpointCommandWithDriver'](arg1, arg2, arg3);
+export function GetVMEndpointCommand(arg1, arg2, arg3) {
+  return window['go']['app']['App']['GetVMEndpointCommand'](arg1, arg2, arg3);
 }
 
 export function GetVMInfo(arg1, arg2) {
   return window['go']['app']['App']['GetVMInfo'](arg1, arg2);
-}
-
-export function GetVMKeymap(arg1) {
-  return window['go']['app']['App']['GetVMKeymap'](arg1);
 }
 
 export function GetVMMacOS(arg1) {
@@ -294,8 +234,8 @@ export function GetVMNetworkSettings(arg1) {
   return window['go']['app']['App']['GetVMNetworkSettings'](arg1);
 }
 
-export function GetVMNote(arg1) {
-  return window['go']['app']['App']['GetVMNote'](arg1);
+export function GetVMNote(arg1, arg2) {
+  return window['go']['app']['App']['GetVMNote'](arg1, arg2);
 }
 
 export function GetVMPluginSettings(arg1) {
@@ -306,44 +246,24 @@ export function GetVMSMBIOS(arg1) {
   return window['go']['app']['App']['GetVMSMBIOS'](arg1);
 }
 
-export function GetVMNoteWithDriver(arg1, arg2) {
-  return window['go']['app']['App']['GetVMNoteWithDriver'](arg1, arg2);
-}
-
-export function GetVMSSHUser(arg1) {
-  return window['go']['app']['App']['GetVMSSHUser'](arg1);
-}
-
-export function GetVMSSHUserWithDriver(arg1, arg2) {
-  return window['go']['app']['App']['GetVMSSHUserWithDriver'](arg1, arg2);
+export function GetVMSSHUser(arg1, arg2) {
+  return window['go']['app']['App']['GetVMSSHUser'](arg1, arg2);
 }
 
 export function GetVMSharedFolderSettings(arg1) {
   return window['go']['app']['App']['GetVMSharedFolderSettings'](arg1);
 }
 
-export function GetVMStats(arg1) {
-  return window['go']['app']['App']['GetVMStats'](arg1);
+export function GetVMStats(arg1, arg2) {
+  return window['go']['app']['App']['GetVMStats'](arg1, arg2);
 }
 
-export function GetVMStatsWithDriver(arg1, arg2) {
-  return window['go']['app']['App']['GetVMStatsWithDriver'](arg1, arg2);
+export function GetVMThumbnail(arg1, arg2) {
+  return window['go']['app']['App']['GetVMThumbnail'](arg1, arg2);
 }
 
-export function GetVMThumbnail(arg1) {
-  return window['go']['app']['App']['GetVMThumbnail'](arg1);
-}
-
-export function GetVMThumbnailWithDriver(arg1, arg2) {
-  return window['go']['app']['App']['GetVMThumbnailWithDriver'](arg1, arg2);
-}
-
-export function GetVMTimezone(arg1) {
-  return window['go']['app']['App']['GetVMTimezone'](arg1);
-}
-
-export function GetVMTimezoneWithDriver(arg1, arg2) {
-  return window['go']['app']['App']['GetVMTimezoneWithDriver'](arg1, arg2);
+export function GetVMTimezone(arg1, arg2) {
+  return window['go']['app']['App']['GetVMTimezone'](arg1, arg2);
 }
 
 export function InspectPluginArchive(arg1) {
@@ -356,6 +276,10 @@ export function InstallAppUpdate() {
 
 export function InstallMarketPlugin(arg1, arg2) {
   return window['go']['app']['App']['InstallMarketPlugin'](arg1, arg2);
+}
+
+export function InstallMarketPluginVersion(arg1, arg2) {
+  return window['go']['app']['App']['InstallMarketPluginVersion'](arg1, arg2);
 }
 
 export function InstallNpcap() {
@@ -406,16 +330,8 @@ export function ListRemoteRuntimes() {
   return window['go']['app']['App']['ListRemoteRuntimes']();
 }
 
-export function ListRuntimeKinds() {
-  return window['go']['app']['App']['ListRuntimeKinds']();
-}
-
-export function ListSnapshots(arg1) {
-  return window['go']['app']['App']['ListSnapshots'](arg1);
-}
-
-export function ListSnapshotsWithDriver(arg1, arg2) {
-  return window['go']['app']['App']['ListSnapshotsWithDriver'](arg1, arg2);
+export function ListSnapshots(arg1, arg2) {
+  return window['go']['app']['App']['ListSnapshots'](arg1, arg2);
 }
 
 export function OpenProcessorScheduling() {
@@ -426,12 +342,8 @@ export function OpenQQGroup() {
   return window['go']['app']['App']['OpenQQGroup']();
 }
 
-export function OpenSSHTerminal(arg1, arg2) {
-  return window['go']['app']['App']['OpenSSHTerminal'](arg1, arg2);
-}
-
-export function OpenSSHTerminalWithDriver(arg1, arg2, arg3) {
-  return window['go']['app']['App']['OpenSSHTerminalWithDriver'](arg1, arg2, arg3);
+export function OpenSSHTerminal(arg1, arg2, arg3) {
+  return window['go']['app']['App']['OpenSSHTerminal'](arg1, arg2, arg3);
 }
 
 export function OpenSharedFolder(arg1) {
@@ -442,20 +354,16 @@ export function OpenURL(arg1) {
   return window['go']['app']['App']['OpenURL'](arg1);
 }
 
-export function OpenVMEndpointWithDriver(arg1, arg2, arg3, arg4) {
-  return window['go']['app']['App']['OpenVMEndpointWithDriver'](arg1, arg2, arg3, arg4);
+export function OpenVMEndpoint(arg1, arg2, arg3, arg4) {
+  return window['go']['app']['App']['OpenVMEndpoint'](arg1, arg2, arg3, arg4);
 }
 
 export function OpenVMFolder(arg1) {
   return window['go']['app']['App']['OpenVMFolder'](arg1);
 }
 
-export function OpenVSCodeSSH(arg1, arg2) {
-  return window['go']['app']['App']['OpenVSCodeSSH'](arg1, arg2);
-}
-
-export function OpenVSCodeSSHWithDriver(arg1, arg2, arg3) {
-  return window['go']['app']['App']['OpenVSCodeSSHWithDriver'](arg1, arg2, arg3);
+export function OpenVSCodeSSH(arg1, arg2, arg3) {
+  return window['go']['app']['App']['OpenVSCodeSSH'](arg1, arg2, arg3);
 }
 
 export function OpenWindowsCoreIsolation() {
@@ -466,12 +374,8 @@ export function OpenWindowsSecurityExclusions() {
   return window['go']['app']['App']['OpenWindowsSecurityExclusions']();
 }
 
-export function OptimizeVMDisk(arg1) {
-  return window['go']['app']['App']['OptimizeVMDisk'](arg1);
-}
-
-export function OptimizeVMDiskWithDriver(arg1, arg2) {
-  return window['go']['app']['App']['OptimizeVMDiskWithDriver'](arg1, arg2);
+export function OptimizeVMDisk(arg1, arg2) {
+  return window['go']['app']['App']['OptimizeVMDisk'](arg1, arg2);
 }
 
 export function PanelBridgeCall(arg1, arg2, arg3) {
@@ -502,16 +406,8 @@ export function QuitApp() {
   return window['go']['app']['App']['QuitApp']();
 }
 
-export function ReadPluginLog(arg1) {
-  return window['go']['app']['App']['ReadPluginLog'](arg1);
-}
-
-export function ReadVMLogs(arg1, arg2) {
-  return window['go']['app']['App']['ReadVMLogs'](arg1, arg2);
-}
-
-export function ReadVMLogsWithDriver(arg1, arg2, arg3) {
-  return window['go']['app']['App']['ReadVMLogsWithDriver'](arg1, arg2, arg3);
+export function ReadVMLogs(arg1, arg2, arg3) {
+  return window['go']['app']['App']['ReadVMLogs'](arg1, arg2, arg3);
 }
 
 export function RemovePlugin(arg1, arg2) {
@@ -534,40 +430,24 @@ export function RequestClose() {
   return window['go']['app']['App']['RequestClose']();
 }
 
-export function ResizeVMDisk(arg1, arg2) {
-  return window['go']['app']['App']['ResizeVMDisk'](arg1, arg2);
-}
-
-export function ResizeVMDiskWithDriver(arg1, arg2, arg3) {
-  return window['go']['app']['App']['ResizeVMDiskWithDriver'](arg1, arg2, arg3);
+export function ResizeVMDisk(arg1, arg2, arg3) {
+  return window['go']['app']['App']['ResizeVMDisk'](arg1, arg2, arg3);
 }
 
 export function ResolveElevationRequest(arg1, arg2) {
   return window['go']['app']['App']['ResolveElevationRequest'](arg1, arg2);
 }
 
-export function RestartVM(arg1) {
-  return window['go']['app']['App']['RestartVM'](arg1);
+export function RestartVM(arg1, arg2) {
+  return window['go']['app']['App']['RestartVM'](arg1, arg2);
 }
 
-export function RestartVMWithDriver(arg1, arg2) {
-  return window['go']['app']['App']['RestartVMWithDriver'](arg1, arg2);
+export function RestoreSnapshot(arg1, arg2, arg3) {
+  return window['go']['app']['App']['RestoreSnapshot'](arg1, arg2, arg3);
 }
 
-export function RestoreSnapshot(arg1, arg2) {
-  return window['go']['app']['App']['RestoreSnapshot'](arg1, arg2);
-}
-
-export function RestoreSnapshotWithDriver(arg1, arg2, arg3) {
-  return window['go']['app']['App']['RestoreSnapshotWithDriver'](arg1, arg2, arg3);
-}
-
-export function ResumeVM(arg1) {
-  return window['go']['app']['App']['ResumeVM'](arg1);
-}
-
-export function ResumeVMWithDriver(arg1, arg2) {
-  return window['go']['app']['App']['ResumeVMWithDriver'](arg1, arg2);
+export function ResumeVM(arg1, arg2) {
+  return window['go']['app']['App']['ResumeVM'](arg1, arg2);
 }
 
 export function SaveCustomThemeScheme(arg1) {
@@ -630,80 +510,48 @@ export function SetPluginSettings(arg1, arg2, arg3) {
   return window['go']['app']['App']['SetPluginSettings'](arg1, arg2, arg3);
 }
 
+export function SetQEMUASLR(arg1) {
+  return window['go']['app']['App']['SetQEMUASLR'](arg1);
+}
+
 export function SetRuntimeChannel(arg1) {
   return window['go']['app']['App']['SetRuntimeChannel'](arg1);
 }
 
-export function SetSyncHostMemorySMBIOS(arg1) {
-  return window['go']['app']['App']['SetSyncHostMemorySMBIOS'](arg1);
+export function SetVMAffinity(arg1, arg2, arg3) {
+  return window['go']['app']['App']['SetVMAffinity'](arg1, arg2, arg3);
 }
 
-export function SetVMAffinity(arg1, arg2) {
-  return window['go']['app']['App']['SetVMAffinity'](arg1, arg2);
-}
-
-export function SetVMAffinityWithDriver(arg1, arg2, arg3) {
-  return window['go']['app']['App']['SetVMAffinityWithDriver'](arg1, arg2, arg3);
-}
-
-export function SetVMDisplayWithDriver(arg1, arg2, arg3) {
-  return window['go']['app']['App']['SetVMDisplayWithDriver'](arg1, arg2, arg3);
+export function SetVMDisplay(arg1, arg2, arg3) {
+  return window['go']['app']['App']['SetVMDisplay'](arg1, arg2, arg3);
 }
 
 export function SetVMDriveShareSettings(arg1, arg2, arg3) {
   return window['go']['app']['App']['SetVMDriveShareSettings'](arg1, arg2, arg3);
 }
 
-export function SetVMKeymap(arg1, arg2) {
-  return window['go']['app']['App']['SetVMKeymap'](arg1, arg2);
+export function SetVMNote(arg1, arg2, arg3) {
+  return window['go']['app']['App']['SetVMNote'](arg1, arg2, arg3);
 }
 
-export function SetVMNote(arg1, arg2) {
-  return window['go']['app']['App']['SetVMNote'](arg1, arg2);
-}
-
-export function SetVMNoteWithDriver(arg1, arg2, arg3) {
-  return window['go']['app']['App']['SetVMNoteWithDriver'](arg1, arg2, arg3);
-}
-
-export function SetVMSSHUser(arg1, arg2) {
-  return window['go']['app']['App']['SetVMSSHUser'](arg1, arg2);
-}
-
-export function SetVMSSHUserWithDriver(arg1, arg2, arg3) {
-  return window['go']['app']['App']['SetVMSSHUserWithDriver'](arg1, arg2, arg3);
+export function SetVMSSHUser(arg1, arg2, arg3) {
+  return window['go']['app']['App']['SetVMSSHUser'](arg1, arg2, arg3);
 }
 
 export function SetVMSharedFolderMode(arg1, arg2, arg3) {
   return window['go']['app']['App']['SetVMSharedFolderMode'](arg1, arg2, arg3);
 }
 
-export function SetVMTimezone(arg1, arg2) {
-  return window['go']['app']['App']['SetVMTimezone'](arg1, arg2);
+export function SetVMTimezone(arg1, arg2, arg3) {
+  return window['go']['app']['App']['SetVMTimezone'](arg1, arg2, arg3);
 }
 
-export function SetVMTimezoneWithDriver(arg1, arg2, arg3) {
-  return window['go']['app']['App']['SetVMTimezoneWithDriver'](arg1, arg2, arg3);
+export function StartVM(arg1, arg2) {
+  return window['go']['app']['App']['StartVM'](arg1, arg2);
 }
 
-export function ShowMainWindow() {
-  return window['go']['app']['App']['ShowMainWindow']();
-}
-
-export function StartVM(arg1) {
-  return window['go']['app']['App']['StartVM'](arg1);
-}
-
-export function StartVMWithDriver(arg1, arg2) {
-  return window['go']['app']['App']['StartVMWithDriver'](arg1, arg2);
-}
-
-export function StopVM(arg1, arg2) {
-  return window['go']['app']['App']['StopVM'](arg1, arg2);
-}
-
-export function StopVMWithDriver(arg1, arg2, arg3) {
-  return window['go']['app']['App']['StopVMWithDriver'](arg1, arg2, arg3);
+export function StopVM(arg1, arg2, arg3) {
+  return window['go']['app']['App']['StopVM'](arg1, arg2, arg3);
 }
 
 export function SuggestDataRoots() {
@@ -714,44 +562,24 @@ export function SuggestLanguagePack() {
   return window['go']['app']['App']['SuggestLanguagePack']();
 }
 
-export function SuspendVM(arg1) {
-  return window['go']['app']['App']['SuspendVM'](arg1);
-}
-
-export function SuspendVMWithDriver(arg1, arg2) {
-  return window['go']['app']['App']['SuspendVMWithDriver'](arg1, arg2);
+export function SuspendVM(arg1, arg2) {
+  return window['go']['app']['App']['SuspendVM'](arg1, arg2);
 }
 
 export function TestHostDNS(arg1) {
   return window['go']['app']['App']['TestHostDNS'](arg1);
 }
 
-export function ToggleBorderless(arg1, arg2) {
-  return window['go']['app']['App']['ToggleBorderless'](arg1, arg2);
+export function ToggleVMFullscreen(arg1, arg2) {
+  return window['go']['app']['App']['ToggleVMFullscreen'](arg1, arg2);
 }
 
-export function ToggleVMFullscreen(arg1) {
-  return window['go']['app']['App']['ToggleVMFullscreen'](arg1);
+export function TypeClipboard(arg1, arg2) {
+  return window['go']['app']['App']['TypeClipboard'](arg1, arg2);
 }
 
-export function ToggleVMFullscreenWithDriver(arg1, arg2) {
-  return window['go']['app']['App']['ToggleVMFullscreenWithDriver'](arg1, arg2);
-}
-
-export function TypeClipboard(arg1) {
-  return window['go']['app']['App']['TypeClipboard'](arg1);
-}
-
-export function TypeClipboardWithDriver(arg1, arg2) {
-  return window['go']['app']['App']['TypeClipboardWithDriver'](arg1, arg2);
-}
-
-export function TypeText(arg1, arg2) {
-  return window['go']['app']['App']['TypeText'](arg1, arg2);
-}
-
-export function TypeTextWithDriver(arg1, arg2, arg3) {
-  return window['go']['app']['App']['TypeTextWithDriver'](arg1, arg2, arg3);
+export function TypeText(arg1, arg2, arg3) {
+  return window['go']['app']['App']['TypeText'](arg1, arg2, arg3);
 }
 
 export function UpgradeDiskToNVMe(arg1) {
@@ -770,20 +598,12 @@ export function ValidateSet(arg1) {
   return window['go']['app']['App']['ValidateSet'](arg1);
 }
 
-export function WriteSSHConfig(arg1, arg2) {
-  return window['go']['app']['App']['WriteSSHConfig'](arg1, arg2);
-}
-
-export function WriteSSHConfigWithDriver(arg1, arg2, arg3) {
-  return window['go']['app']['App']['WriteSSHConfigWithDriver'](arg1, arg2, arg3);
+export function WriteSSHConfig(arg1, arg2, arg3) {
+  return window['go']['app']['App']['WriteSSHConfig'](arg1, arg2, arg3);
 }
 
 export function ResolveConfirmRequest(arg1, arg2, arg3, arg4) {
   return window['go']['app']['App']['ResolveConfirmRequest'](arg1, arg2, arg3, arg4);
-}
-
-export function ActiveAgentSessions() {
-  return window['go']['app']['App']['ActiveAgentSessions']();
 }
 
 export function PauseAgentSession(arg1, arg2) {
@@ -834,18 +654,6 @@ export function DownloadAutoInstallOCR(arg1, arg2) {
   return window['go']['app']['App']['DownloadAutoInstallOCR'](arg1, arg2);
 }
 
-export function ImportAutoInstallOCRBundle(arg1, arg2, arg3) {
-  return window['go']['app']['App']['ImportAutoInstallOCRBundle'](arg1, arg2, arg3);
-}
-
 export function PrepareVMProvision(arg1, arg2) {
   return window['go']['app']['App']['PrepareVMProvision'](arg1, arg2);
-}
-
-export function ClearVMProvision(arg1) {
-  return window['go']['app']['App']['ClearVMProvision'](arg1);
-}
-
-export function HasVMProvision(arg1) {
-  return window['go']['app']['App']['HasVMProvision'](arg1);
 }

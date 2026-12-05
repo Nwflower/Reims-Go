@@ -10,10 +10,6 @@ function currentDocLocale(): string {
 // Human-readable values for the main view (see docs/design-guidelines.md).
 // Raw values stay available under "Technical details".
 
-export function formatNameList(locale: Locale, names: string[]): string {
-  return new Intl.ListFormat(locale === 'auto' ? currentDocLocale() : locale, { style: 'long', type: 'conjunction' }).format(names)
-}
-
 const MEMORY_CHOICES = [4, 6, 8, 12, 16, 24, 32, 48, 64]
 
 /**
@@ -143,7 +139,7 @@ export function shortGPUName(name: string): string {
 }
 
 /** "1920x1080" → "1080p"; non-16:9 sizes keep "W×H". */
-export function resolutionLabel(raw: string): string {
+function resolutionLabel(raw: string): string {
   const m = /^(\d+)\s*[x×]\s*(\d+)$/i.exec(raw ?? '')
   if (!m) return raw
   const w = Number(m[1]), h = Number(m[2])
@@ -159,16 +155,35 @@ export function gpuLabel(locale: Locale, icd: string | undefined, host: HostRepo
   return found ? shortGPUName(found.name) : t(locale, 'gpuAuto')
 }
 
+export function formatResolutionLabel(res: string, auto: boolean, tr: Tr): string {
+  const displayRes = (res ?? '').trim().replace(/\s*[x×]\s*/i, ' × ')
+  if (!auto) return displayRes
+  return displayRes ? tr('resAutoValue', { res: displayRes }) : tr('resAuto')
+}
+
 export function graphicsLabel(locale: Locale, d: VMDetail, host: HostReport): string {
   if (d.graphics && d.graphics !== 'reims-vgpu') return t(locale, 'softwareGraphics')
   const gpu = gpuLabel(locale, d.gpu, host)
-  const res = resolutionLabel(d.resolution)
+  const tr: Tr = (k, v) => t(locale, k, v)
+  const isAuto = d.graphics !== 'vmware-svga' && !!d.auto_resolution
+  const res = isAuto ? formatResolutionLabel(d.resolution, true, tr) : resolutionLabel(d.resolution)
   const screens = d.displays > 1 ? `${d.displays} × ${res}` : res
   return res ? `${gpu} · ${screens}` : gpu
 }
 
 export function sshCommand(port: number): string {
   return `ssh -p ${port} 127.0.0.1`
+}
+
+/** A point in time as a short date and time of day; empty when it is unknown. */
+export function formatShortTime(ms: number, locale: Locale): string {
+  if (!ms) return ''
+  try {
+    const loc = locale === 'en-XA' ? 'en-US' : locale
+    return new Intl.DateTimeFormat(loc, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(ms))
+  } catch {
+    return ''
+  }
 }
 
 export function formatBytes(bytes: number, locale?: Locale): string {
@@ -420,13 +435,45 @@ export function fullscreenDisplayPresets(host: HostReport): FullscreenDisplayPre
   return out
 }
 
+export function resolveAutoDisplayPreset(
+  host: HostReport,
+  borderless: boolean,
+  fixedModeSupported: boolean,
+): FullscreenDisplayPreset {
+  if (!borderless) {
+    const presets = recommendedDisplayPresets(host)
+    return presets.find((p) => p.recommended) ?? presets[0]
+  }
+  const d = host.primary_display
+  if (!d || d.width <= 0 || d.height <= 0) {
+    return {
+      resolution: '1920x1080',
+      label: '1920 × 1080',
+      hidpi: false,
+      native: true,
+      recommended: true,
+    }
+  }
+  const fsPresets = fullscreenDisplayPresets(host)
+  if (fixedModeSupported) {
+    return fsPresets.find((p) => p.recommended) ?? fsPresets[0]
+  }
+  return {
+    resolution: `${d.width}x${d.height}`,
+    label: `${d.width} × ${d.height}`,
+    hidpi: !!host.fullscreen_hidpi,
+    native: true,
+    recommended: true,
+  }
+}
+
 export function recommendedResolution(host: HostReport): string {
   if (host.recommended_resolution) return host.recommended_resolution
   const rec = recommendedDisplayPresets(host).find((p) => p.recommended)
   return rec?.resolution ?? '1920x1080'
 }
 
-export interface GuestLangPreset {
+interface GuestLangPreset {
   value: string
   labelKey: I18nKey
   detailKey?: I18nKey
@@ -473,15 +520,6 @@ export function guestLangLabel(locale: Locale, code: string | undefined): string
 }
 
 /**
- * Split "简体中文（美式键盘，推荐）" / "Simplified Chinese (US Keyboard)" into a
- * pop-up label and its grey detail, so the menu reads like macOS.
- */
-export function splitLangLabel(value: string, text: string): { value: string; label: string; detail?: string } {
-  const m = /^(.*?)\s*[（(](.*)[）)]\s*$/.exec(text)
-  return m ? { value, label: m[1], detail: m[2] } : { value, label: text }
-}
-
-/**
  * A change saved while the VM runs, as the user would say it:
  * `memory 8G→16G` becomes "内存 8 GB → 16 GB". Field names come from
  * PendingChange in internal/app/app.go.
@@ -494,6 +532,7 @@ export function pendingChangeText(locale: Locale, p: { field: string; from: stri
     cpus: { label: 'factCPU', fmt: (v) => tr('cores', { n: v }) },
     memory: { label: 'factMemory', fmt: (v) => formatMemory(v, locale) },
     resolution: { label: 'resolution', fmt: resolutionLabel },
+    auto_resolution: { label: 'autoResolution', fmt: bool },
     gpu: { label: 'factGraphics', fmt: (v) => gpuLabel(locale, v, host) },
     displays: { label: 'displays', fmt: (v) => v },
     borderless: { label: 'borderless', fmt: bool },

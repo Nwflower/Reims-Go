@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/host"
 )
 
 // DiskSnapshot describes one internal qcow2 snapshot returned by `qemu-img info --output=json`.
@@ -55,7 +56,7 @@ func ListDiskSnapshots(ctx context.Context, qemuImgPath string, env []string, di
 		return nil, fmt.Errorf("qemu-img not found in runtime (%s): %w", qemuImgPath, err)
 	}
 	cmd := exec.CommandContext(ctx, qemuImgPath, "info", "--output=json", diskPath)
-	configureCmd(cmd)
+	host.HideConsole(cmd)
 	cmd.Env = env
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -77,23 +78,18 @@ func ListDiskSnapshots(ctx context.Context, qemuImgPath string, env []string, di
 	return snaps, nil
 }
 
-// ValidateSnapshotName checks that a snapshot tag is safe for `qemu-img snapshot`.
-func ValidateSnapshotName(snapName string) (string, error) {
-	return driver.ValidateSnapshotName(snapName)
-}
-
 // RunDiskSnapshot executes `qemu-img snapshot <flag> <snapName> <diskPath>`
 // where flag is "-c" (create), "-a" (apply/restore), or "-d" (delete).
 func RunDiskSnapshot(ctx context.Context, qemuImgPath string, env []string, flag, snapName, diskPath string) error {
 	if _, err := os.Stat(qemuImgPath); err != nil {
 		return fmt.Errorf("qemu-img not found in runtime (%s): %w", qemuImgPath, err)
 	}
-	snapName, err := ValidateSnapshotName(snapName)
+	snapName, err := driver.ValidateSnapshotName(snapName)
 	if err != nil {
 		return err
 	}
 	cmd := exec.CommandContext(ctx, qemuImgPath, "snapshot", flag, snapName, diskPath)
-	configureCmd(cmd)
+	host.HideConsole(cmd)
 	cmd.Env = env
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

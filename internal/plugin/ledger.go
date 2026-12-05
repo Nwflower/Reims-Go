@@ -9,6 +9,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/Nwflower/reims-go/internal/atomicfile"
+	"github.com/Nwflower/reims-go/internal/qmp"
 )
 
 const ArgLedgerFileName = ".reims-go-arg-ledger.json"
@@ -195,35 +198,7 @@ func SaveArgLedger(vmDir string, ledger *ArgLedger) error {
 		return err
 	}
 	ledger.Version = 1
-	raw, err := json.MarshalIndent(ledger, "", "  ")
-	if err != nil {
-		return err
-	}
-	target := filepath.Join(vmDir, ArgLedgerFileName)
-	f, err := os.CreateTemp(vmDir, ArgLedgerFileName+".*.tmp")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	if _, err := f.Write(append(raw, '\n')); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, target); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return atomicfile.WriteJSON(filepath.Join(vmDir, ArgLedgerFileName), ledger, 0o600)
 }
 
 // ReconcileResult holds the merged extra-args, env vars, warnings, and post-start actions.
@@ -278,7 +253,7 @@ func validateSingleShellToken(tok string) error {
 			return fmt.Errorf("QEMU argument token %q contains unquoted whitespace or quotes", tok)
 		}
 	}
-	resplit := SplitShellTokens(tok)
+	resplit := qmp.SplitArgs(tok)
 	if len(resplit) != 1 || resplit[0] != tok {
 		return fmt.Errorf("QEMU argument token %q does not round-trip as a single token", tok)
 	}
@@ -412,19 +387,14 @@ func sanitizeEnvPrefix(pluginID string) string {
 // UserExtraArgs returns the portion of currentExtraArgs that is NOT owned by
 // any fragment currently recorded in ledger.
 func UserExtraArgs(currentExtraArgs string, ledger *ArgLedger) string {
-	return strings.Join(stripOwnedTokens(SplitShellTokens(currentExtraArgs), ledger), " ")
+	return strings.Join(stripOwnedTokens(qmp.SplitArgs(currentExtraArgs), ledger), " ")
 }
 
-// ReconcileStartIntents strips previously owned fragments from currentExtraArgs
-// (preserving ALL unowned user args), arbitrates conflicts across new intents,
-// validates option allowlists & env prefixes, updates the ledger, and returns
-// the single merged extra-args string ready for one `reims-ctl set` call (§4.4).
-func ReconcileStartIntents(currentExtraArgs string, ledger *ArgLedger, activePlugins map[string]bool, intents []StartIntent) ReconcileResult {
-	return reconcileStartIntents(currentExtraArgs, ledger, activePlugins, "", intents)
-}
-
-// ReconcileStartIntentsForDriver additionally grants the owning driver control
-// of its own VM, without trusting other external plugins by ID prefix.
+// ReconcileStartIntentsForDriver strips previously owned fragments from
+// currentExtraArgs (preserving ALL unowned user args), arbitrates conflicts
+// across new intents, validates option allowlists & env prefixes, updates the
+// ledger, and returns the single merged extra-args string ready for one
+// `reims-ctl set` call (§4.4), granting driverOwner control of its own VM.
 func ReconcileStartIntentsForDriver(currentExtraArgs string, ledger *ArgLedger, activePlugins map[string]bool, driverOwner string, intents []StartIntent) ReconcileResult {
 	return reconcileStartIntents(currentExtraArgs, ledger, activePlugins, driverOwner, intents)
 }
@@ -437,7 +407,7 @@ func reconcileStartIntents(currentExtraArgs string, ledger *ArgLedger, activePlu
 		ledger.Owners = map[string][]ArgFragment{}
 	}
 
-	userTokens := stripOwnedTokens(SplitShellTokens(currentExtraArgs), ledger)
+	userTokens := stripOwnedTokens(qmp.SplitArgs(currentExtraArgs), ledger)
 
 	if activePlugins != nil {
 		for pid := range ledger.Owners {
@@ -596,19 +566,6 @@ func reconcileStartIntents(currentExtraArgs string, ledger *ArgLedger, activePlu
 	return res
 }
 
-// StripPluginFromArgs removes all fragments owned by pluginID from currentExtraArgs
-// and updates ledger, leaving user args and other plugins' args intact.
-func StripPluginFromArgs(currentExtraArgs string, ledger *ArgLedger, pluginID string) (string, bool) {
-	if ledger == nil || len(ledger.Owners[pluginID]) == 0 {
-		return strings.TrimSpace(currentExtraArgs), false
-	}
-	sub := &ArgLedger{Owners: map[string][]ArgFragment{pluginID: ledger.Owners[pluginID]}}
-	tokens := stripOwnedTokens(SplitShellTokens(currentExtraArgs), sub)
-	delete(ledger.Owners, pluginID)
-	next := strings.TrimSpace(strings.Join(tokens, " "))
-	return next, next != strings.TrimSpace(currentExtraArgs)
-}
-
 func fragWins(candidate, existing ArgFragment) bool {
 	if candidate.Builtin != existing.Builtin {
 		return candidate.Builtin
@@ -694,38 +651,4 @@ func unquoteShellToken(token string) string {
 		}
 	}
 	return token
-}
-
-// SplitShellTokens splits a QEMU extra-args string preserving quoted tokens.
-func SplitShellTokens(s string) []string {
-	var out []string
-	var cur strings.Builder
-	var quote byte
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if quote != 0 {
-			cur.WriteByte(c)
-			if c == quote {
-				quote = 0
-			}
-			continue
-		}
-		if c == '\'' || c == '"' {
-			quote = c
-			cur.WriteByte(c)
-			continue
-		}
-		if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
-			if cur.Len() > 0 {
-				out = append(out, cur.String())
-				cur.Reset()
-			}
-			continue
-		}
-		cur.WriteByte(c)
-	}
-	if cur.Len() > 0 {
-		out = append(out, cur.String())
-	}
-	return out
 }

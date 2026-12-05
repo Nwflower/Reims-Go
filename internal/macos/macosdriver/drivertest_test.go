@@ -57,6 +57,34 @@ func runFakeCtl(args []string) int {
 		}
 		fmt.Fprintf(os.Stderr, "VM %q not found\n", args[1])
 		return 1
+	case (len(args) == 4 && args[0] == "set" && (args[2] == "--resolution" || args[2] == "--extra-args")) || (len(args) == 2 && args[0] == "start"):
+		path := os.Getenv("REIMS_TEST_CTL_DISPLAY_LOG")
+		if path != "" {
+			command := strings.Join(args, " ")
+			if args[0] == "start" {
+				command += " fixed=" + os.Getenv("REIMS_VGPU_WINDOW_FIXED_MODE")
+			}
+			log, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+			if err == nil {
+				_, err = fmt.Fprintln(log, command)
+				if closeErr := log.Close(); err == nil {
+					err = closeErr
+				}
+			}
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 2
+			}
+			if args[0] == "set" && args[2] == "--resolution" && os.Getenv("REIMS_TEST_CTL_FAIL_RESOLUTION") == "1" {
+				fmt.Fprintln(os.Stderr, "fixture refused resolution")
+				return 1
+			}
+			if args[0] == "start" && os.Getenv("REIMS_TEST_CTL_FAIL_START") == "1" {
+				fmt.Fprintln(os.Stderr, "fixture stopped at incoming launch")
+				return 1
+			}
+			return 0
+		}
 	}
 	fmt.Fprintln(os.Stderr, "fake reims-ctl: unsupported arguments", args)
 	return 2

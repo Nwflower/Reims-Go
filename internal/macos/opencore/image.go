@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode/utf16"
+
+	"github.com/Nwflower/reims-go/internal/host"
 )
 
 const (
@@ -286,10 +288,10 @@ type fat32FS struct {
 }
 
 type fatEntry struct {
-	name          string
-	firstCluster  uint32
-	size          uint32
-	dirEntryOff   uint64 // byte offset on disk of this 32-byte short directory entry
+	name         string
+	firstCluster uint32
+	size         uint32
+	dirEntryOff  uint64 // byte offset on disk of this 32-byte short directory entry
 }
 
 func openFAT32(d diskIO, espStart uint64) (*fat32FS, error) {
@@ -735,7 +737,9 @@ func patchQcow2ViaRawWith(ctx context.Context, qcow2Path, qemuImgPath string, en
 			return false, fmt.Errorf("replace opencore image: %w", berr)
 		}
 		if rerr := os.Rename(qcowTmp, qcow2Path); rerr != nil {
-			_ = os.Rename(bak, qcow2Path)
+			if rbErr := os.Rename(bak, qcow2Path); rbErr != nil {
+				return false, fmt.Errorf("replace opencore image: %w (rollback from %s also failed: %v)", rerr, bak, rbErr)
+			}
 			return false, fmt.Errorf("replace opencore image: %w", rerr)
 		}
 		_ = os.Remove(bak)
@@ -745,7 +749,7 @@ func patchQcow2ViaRawWith(ctx context.Context, qcow2Path, qemuImgPath string, en
 
 func runQemuImg(ctx context.Context, qemuImgPath string, env []string, args ...string) error {
 	cmd := exec.CommandContext(ctx, qemuImgPath, args...)
-	configureCmd(cmd)
+	host.HideConsole(cmd)
 	if len(env) > 0 {
 		cmd.Env = env
 	}

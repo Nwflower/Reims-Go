@@ -1,9 +1,6 @@
 package archtest
 
 import (
-	"io/fs"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -20,44 +17,14 @@ var externalDriverIDs = []string{
 }
 
 func TestHostCodeNamesNoExternalDriver(t *testing.T) {
-	root, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
-	skipDirs := map[string]bool{".git": true, ".debug": true, "build": true, "frontend": true, "node_modules": true}
-	scanned := 0
-	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
+	for _, s := range sources(t) {
+		if s.isTest() {
+			continue
 		}
-		rel, _ := filepath.Rel(root, path)
-		rel = filepath.ToSlash(rel)
-		if d.IsDir() {
-			if skipDirs[d.Name()] || rel == "internal/archtest" {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-			return nil
-		}
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		scanned++
-		text := string(raw)
 		for _, id := range externalDriverIDs {
-			if strings.Contains(text, id) {
-				t.Errorf("%s names the external driver %q: host code must stay driver-agnostic", rel, id)
+			if strings.Contains(s.raw, id) {
+				t.Errorf("%s names the external driver %q: host code must stay driver-agnostic", s.rel, id)
 			}
 		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if scanned < 50 {
-		t.Fatalf("scanned only %d Go files: the walk no longer finds the host sources", scanned)
 	}
 }

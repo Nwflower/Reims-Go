@@ -44,9 +44,6 @@ func TestParseSMBIOSType17DDR5ConfiguredSpeed(t *testing.T) {
 	if spec.SpeedMHz != 6400 || spec.MemoryType != 34 || spec.TypeName != "DDR5" {
 		t.Fatalf("got %+v, want 6400 MHz DDR5 (type 34)", spec)
 	}
-	if got := FormatMemorySpec(spec); got != "6400 MHz DDR5" {
-		t.Fatalf("FormatMemorySpec = %q, want %q", got, "6400 MHz DDR5")
-	}
 }
 
 func TestParseSMBIOSType17FallsBackToRatedSpeed(t *testing.T) {
@@ -86,7 +83,7 @@ func TestProbeHostMemorySpecLiveWindows(t *testing.T) {
 		t.Skip("Windows live SMBIOS probe test")
 	}
 	spec := probeHostMemorySpec()
-	t.Logf("live Windows host memory spec: %+v (%q)", spec, FormatMemorySpec(spec))
+	t.Logf("live Windows host memory spec: %+v", spec)
 	if spec != nil && (spec.SpeedMHz < 200 || spec.SpeedMHz > 65535) {
 		t.Fatalf("out-of-range live SpeedMHz: %+v", spec)
 	}

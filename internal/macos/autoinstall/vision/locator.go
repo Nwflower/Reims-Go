@@ -90,7 +90,7 @@ func (l *LocalLocator) ScanButtons(ctx context.Context, img image.Image, roiName
 	maxDim := l.Engine.MaxDimension()
 	for i := range buttons {
 		crop := Crop(img, buttons[i].Rect)
-		inv := invertAndStretchWithMaxDim(crop, maxDim)
+		inv := InvertAndStretch(crop, maxDim)
 		if res, err := l.Engine.Recognize(ctx, inv); err == nil {
 			buttons[i].Text = res.Text
 		}

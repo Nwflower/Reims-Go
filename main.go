@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"embed"
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/cli"
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/selfupdate"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -21,7 +23,7 @@ import (
 //go:embed all:frontend/dist
 var assets embed.FS
 
-//go:embed assets/logo.png
+//go:embed build/assets/logo.png
 var trayIconPNG []byte
 
 //go:embed LICENSE
@@ -32,8 +34,18 @@ var noticeText string
 
 func main() {
 	args := os.Args[1:]
+	if len(args) == 3 && args[0] == host.QEMUASLRHelperArg {
+		if err := host.ApplyQEMUASLR(args[1], args[2]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			if errors.Is(err, host.ErrQEMUASLRImagePolicy) {
+				os.Exit(host.QEMUASLRImagePolicyExitCode)
+			}
+			os.Exit(1)
+		}
+		return
+	}
 	if cli.IsCommand(args) {
-		attachConsole()
+		cli.AttachConsole()
 		os.Exit(cli.Main(args))
 	}
 	launch, _ := cli.ParseWindowArgs(args)
@@ -55,6 +67,30 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
+	firstRun := os.Getenv("REIMS_GO_FIRST_RUN") == "1"
+	releaseStartup := func() {}
+	if !firstRun && !launch.TakeoverRelaunch && selfupdate.Supported() == nil {
+		release, err := selfupdate.LockDesktopStartup(cli.InstanceID)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		} else {
+			releaseStartup = release
+			defer release()
+			if !launch.Background && launch.WaitPID == 0 && launch.StartVM == "" && launch.ResumeVM == "" {
+				pid := cli.WindowForUpdate()
+				relaunch := launch
+				relaunch.TakeoverRelaunch = true
+				restarted, err := selfupdate.Takeover(pid, relaunch.Args(), cli.DesktopWindowPID)
+				if restarted {
+					return
+				}
+				if err != nil {
+					release()
+					selfupdate.ReportTakeoverError(err)
+				}
+			}
+		}
+	}
 	app.RegisterLicenseTexts(licenseText, noticeText)
 	desktopApp, hooks := app.New(trayIconPNG, launch)
 	// A simulated first launch must open its own window even when an installed
@@ -63,7 +99,7 @@ func main() {
 		UniqueId:               cli.InstanceID,
 		OnSecondInstanceLaunch: hooks.OnSecondInstanceLaunch,
 	}
-	if os.Getenv("REIMS_GO_FIRST_RUN") == "1" {
+	if firstRun {
 		instanceLock = nil
 	}
 	err := wails.Run(&options.App{
@@ -102,7 +138,10 @@ func main() {
 				DarkModeBorder:    windows.RGB(58, 58, 62),
 			},
 		},
-		OnStartup:     hooks.OnStartup,
+		OnStartup: func(ctx context.Context) {
+			releaseStartup()
+			hooks.OnStartup(ctx)
+		},
 		OnBeforeClose: hooks.OnBeforeClose,
 		OnShutdown:    hooks.OnShutdown,
 		Bind: []any{

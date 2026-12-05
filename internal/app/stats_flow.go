@@ -27,15 +27,15 @@ type VMStats struct {
 	DiskBackingDepthWarn bool    `json:"disk_backing_depth_warn,omitempty"`
 	UptimeSeconds        int64   `json:"uptime_seconds"`
 
-	GuestToolsConnected    bool   `json:"guest_tools_connected"`
-	GuestToolsMountMode    string `json:"guest_tools_mount_mode,omitempty"`
-	GuestToolsAgentVersion int    `json:"guest_tools_agent_version,omitempty"`
-	GuestToolsSleepGuard   bool   `json:"guest_tools_sleep_guard"`
+	GuestToolsConnected        bool   `json:"guest_tools_connected"`
+	GuestToolsMountMode        string `json:"guest_tools_mount_mode,omitempty"`
+	GuestToolsDropAccessDenied bool   `json:"guest_tools_drop_access_denied"`
+	GuestToolsAgentVersion     int    `json:"guest_tools_agent_version,omitempty"`
+	GuestToolsSleepGuard       bool   `json:"guest_tools_sleep_guard"`
 }
 
 // GetVMStats samples host-side process and disk telemetry through the owning driver.
-func (a *App) GetVMStats(name string) (VMStats, error) { return a.GetVMStatsWithDriver("", name) }
-func (a *App) GetVMStatsWithDriver(driverID, name string) (VMStats, error) {
+func (a *App) GetVMStats(driverID, name string) (VMStats, error) {
 	vm, err := a.resolveVMInfo(driverID, name)
 	if err != nil {
 		return VMStats{Name: name}, err
@@ -105,6 +105,7 @@ func (a *App) GetVMStatsWithDriver(driverID, name string) (VMStats, error) {
 			st := srv.Status(vm.Name, 15*time.Second)
 			stats.GuestToolsConnected = st.Connected
 			stats.GuestToolsMountMode = st.MountMode
+			stats.GuestToolsDropAccessDenied = st.DropMountDenied
 			stats.GuestToolsAgentVersion = st.AgentVersion
 			stats.GuestToolsSleepGuard = st.SleepActive
 		}

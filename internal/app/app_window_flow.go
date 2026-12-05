@@ -86,8 +86,8 @@ func (a *App) prepareAppWindow(ctx context.Context, bridge *guesttools.Server, s
 		VMDir:   vm.Dir,
 		TmpDir:  tmp,
 		Console: service,
-		Window: func(maxAge time.Duration) (guesttools.ActiveWindow, bool) {
-			return bridge.ActiveWindow(name, maxAge)
+		Window: func(maxAge time.Duration) (guesttools.ActiveWindow, time.Time, bool) {
+			return bridge.ActiveWindowSample(name, maxAge)
 		},
 		PrepareClipboard: func(wait context.Context) (func(), error) {
 			return bridge.PrepareGuestClipboardPaste(wait, name)
@@ -108,6 +108,9 @@ func (a *App) prepareAppWindow(ctx context.Context, bridge *guesttools.Server, s
 			return nil, ctx.Err()
 		}
 		if errors.Is(err, appwindow.ErrNoWindow) {
+			if status.AgentVersion < guesttools.StableWindowReporterAgentVersion {
+				return nil, coded("E_APP_WINDOW_GUEST_TOOLS_UPDATE", "err.app_window_guest_tools_update", nil)
+			}
 			return nil, coded("E_APP_WINDOW_NO_WINDOW", "err.app_window_no_window", nil)
 		}
 		return nil, coded("E_APP_WINDOW_CAPTURE", "err.app_window_capture", err)

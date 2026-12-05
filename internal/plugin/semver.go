@@ -133,6 +133,74 @@ func MatchesRange(version, expr string) bool {
 	return false
 }
 
+// RangeRequiresAtLeast reports whether every version that satisfies expr is at
+// least min. It is how a host tells that a plugin opted into a contract
+// revision: "^1.3.0" and ">=1.3.0" do, "^1.1.0" and an empty range do not.
+// An expression it cannot decide reports false.
+func RangeRequiresAtLeast(expr, min string) bool {
+	want, err := ParseSemVer(min)
+	if err != nil {
+		return false
+	}
+	expr = strings.TrimSpace(expr)
+	if expr == "" || expr == "*" {
+		return false
+	}
+	for _, branch := range strings.Split(expr, "||") {
+		branch = strings.TrimSpace(branch)
+		if branch == "" {
+			continue
+		}
+		if !branchRequiresAtLeast(branch, want) {
+			return false
+		}
+	}
+	return true
+}
+
+// branchRequiresAtLeast reports whether one conjunction of constraints already
+// forces a version of at least want.
+func branchRequiresAtLeast(clause string, want SemVer) bool {
+	tokens := strings.Fields(strings.ReplaceAll(clause, ",", " "))
+	if len(tokens) == 0 {
+		return false
+	}
+	for _, tok := range tokens {
+		if lowerBoundAtLeast(tok, want) {
+			return true
+		}
+	}
+	return false
+}
+
+// lowerBoundAtLeast reports whether one constraint excludes every version
+// below want. An upper bound constrains nothing below.
+func lowerBoundAtLeast(tok string, want SemVer) bool {
+	tok = strings.TrimSpace(tok)
+	switch {
+	case tok == "" || tok == "*":
+		return false
+	case strings.HasPrefix(tok, "<="), strings.HasPrefix(tok, "<"):
+		return false
+	case strings.HasPrefix(tok, ">="):
+		tok = tok[2:]
+	case strings.HasPrefix(tok, ">"):
+		tok = tok[1:]
+	case strings.HasPrefix(tok, "="):
+		tok = tok[1:]
+	case strings.HasPrefix(tok, "^"), strings.HasPrefix(tok, "~"):
+		tok = tok[1:]
+	}
+	if strings.HasSuffix(tok, ".x") || strings.HasSuffix(tok, ".*") {
+		tok = strings.TrimSuffix(strings.TrimSuffix(tok, ".x"), ".*")
+	}
+	target, err := ParseSemVer(tok)
+	if err != nil {
+		return false
+	}
+	return target.Compare(want) >= 0
+}
+
 func matchesAndClauses(v SemVer, clause string) bool {
 	// Normalize comma separators into spaces.
 	norm := strings.ReplaceAll(clause, ",", " ")

@@ -1,6 +1,6 @@
 import { AlertTriangle } from 'lucide-react'
 import React, { useEffect, useRef, useState } from 'react'
-import { getPluginMessageBundle, localeDir, parseAppError, t } from '../i18n'
+import { getPluginMessageBundle, localeDir, locText, parseAppError, t } from '../i18n'
 import { Locale, PanelContribution, ViewContribution } from '../types'
 import { Button } from '../ui/controls'
 import { ConfirmDialog } from '../ui/dialog'
@@ -12,7 +12,7 @@ import {
 } from '../lib/pluginViewActions'
 import { buildSafePluginAssetURL } from '../lib/pluginAssets'
 import { subscribePluginHostEvents } from '../lib/pluginViewEvents'
-import { locText, SchemaForm } from './SchemaForm'
+import { SchemaForm } from './SchemaForm'
 
 interface Props {
   locale: Locale

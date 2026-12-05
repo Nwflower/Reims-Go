@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Nwflower/reims-go/internal/atomicfile"
 )
 
 const (
@@ -116,45 +118,21 @@ func (s *StateStore) Save(st *StateFile) error {
 	if err := os.MkdirAll(s.dir, 0o755); err != nil {
 		return err
 	}
-	raw, err := json.MarshalIndent(st, "", "  ")
-	if err != nil {
-		return err
-	}
-	raw = append(raw, '\n')
 	target := s.Path()
-	tmp := target + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
-		return err
-	}
-	// Preserve previous valid file as .bak before atomic swap. A failed backup
+	// Preserve the previous valid file as .bak before the swap. A failed backup
 	// aborts the migration/save instead of silently destroying the only fallback.
 	if prev, err := os.ReadFile(target); err == nil {
 		if err := os.WriteFile(target+".bak", prev, 0o644); err != nil {
-			_ = os.Remove(tmp)
 			return fmt.Errorf("backup plugin state: %w", err)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		_ = os.Remove(tmp)
 		return fmt.Errorf("read plugin state before backup: %w", err)
 	}
-	if err := os.Rename(tmp, target); err != nil {
-		_ = os.Remove(tmp)
+	if err := atomicfile.WriteJSON(target, st, 0o644); err != nil {
 		return err
 	}
 	s.data = st
 	return nil
-}
-
-// ReadState reads `<dataRoot>/plugins/state.json` without starting a Manager,
-// for processes such as `vm start` that only need a setting or two. It returns
-// nil when the file is unreadable; callers then use their defaults, as the
-// GUI's Manager does.
-func ReadState(dataRoot string) *StateFile {
-	st, err := NewStateStore(NewPluginsLayout(dataRoot).Root).Load()
-	if err != nil {
-		return nil
-	}
-	return st
 }
 
 // --- Safe-mode startup sentinel (§9) ---

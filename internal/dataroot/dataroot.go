@@ -87,7 +87,7 @@ func open(dir, appVersion string, repair bool) Status {
 	case err == nil && stamp.DataVersion > datamigrate.CurrentVersion:
 		st.Version = stamp.DataVersion
 		return readOnly(st, ReasonNewer, "")
-	case err == nil && stamp.DataVersion == datamigrate.CurrentVersion && stampExists(dir):
+	case err == nil && stamp.DataVersion == datamigrate.CurrentVersion && datamigrate.HasStamp(dir):
 		st.Version = stamp.DataVersion
 		return st
 	}
@@ -126,11 +126,6 @@ func readOnly(st Status, reason Reason, detail string) Status {
 	st.Reason = reason
 	st.Detail = detail
 	return st
-}
-
-func stampExists(dir string) bool {
-	_, err := os.Stat(filepath.Join(dir, datamigrate.StampFile))
-	return err == nil
 }
 
 // Error explains why st cannot be written, for the GUI and the CLI alike. It

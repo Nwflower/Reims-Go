@@ -1,7 +1,6 @@
 package qmp
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 )
@@ -88,28 +87,6 @@ func (c *Conn) SetBlockLatencyHistogram(id string, boundaries []uint64) error {
 		args["boundaries"] = boundaries
 	}
 	return c.Execute("block-latency-histogram-set", args)
-}
-
-// QueryBlockStatsVM performs a single short-lived QMP query-blockstats call
-// against a running VM's qmp.sock and closes the connection immediately.
-func QueryBlockStatsVM(ctx context.Context, vmDir string) ([]BlockStats, error) {
-	q, err := Dial(ctx, "unix", SocketPath(vmDir))
-	if err != nil {
-		return nil, err
-	}
-	defer q.Close()
-	return q.QueryBlockStats()
-}
-
-// SetBlockLatencyHistogramVM performs a single short-lived QMP
-// block-latency-histogram-set call against a running VM's qmp.sock.
-func SetBlockLatencyHistogramVM(ctx context.Context, vmDir, id string, boundaries []uint64) error {
-	q, err := Dial(ctx, "unix", SocketPath(vmDir))
-	if err != nil {
-		return err
-	}
-	defer q.Close()
-	return q.SetBlockLatencyHistogram(id, boundaries)
 }
 
 // FindBlockStats locates a block device entry by device name, qdev, or node-name.

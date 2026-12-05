@@ -5,20 +5,6 @@ import (
 	"github.com/Nwflower/reims-go/internal/plugin"
 )
 
-// migrateVMRefSettings qualifies legacy per-VM plugin settings with the only
-// driver that existed before VMRef. Existing qualified keys win field by field.
-func migrateVMRefSettings(dataRoot string) error {
-	store := plugin.NewStateStore(plugin.NewPluginsLayout(dataRoot).Root)
-	st, err := store.Load()
-	if err != nil {
-		return err
-	}
-	if migrateVMRefSettingsState(st) {
-		return store.Save(st)
-	}
-	return nil
-}
-
 func migrateVMRefSettingsState(st *plugin.StateFile) bool {
 	changed := false
 	for _, rec := range st.Plugins {

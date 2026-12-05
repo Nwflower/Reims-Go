@@ -11,6 +11,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/guesttools"
+	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/macos/installer"
 	"github.com/Nwflower/reims-go/internal/macos/opencore"
@@ -18,10 +19,10 @@ import (
 	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/packetbridge"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
-	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
+	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
-func (a *App) createVMFlow(opts reims.CreateOpts) (err error) {
+func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []host.DisplayInfo) (err error) {
 	defer func() {
 		var coded *i18n.CodedError
 		if errors.As(err, &coded) && strings.HasPrefix(coded.Code, "E_NETWORK_") {
@@ -41,14 +42,22 @@ func (a *App) createVMFlow(opts reims.CreateOpts) (err error) {
 	if opts.NetworkMode == "bridge" {
 		opts.SSHPort = 0
 	}
-	a.mu.Lock()
-	cfgCopy := *a.cfg
-	a.mu.Unlock()
+	cfgCopy := a.runtimeConfig()
 	active, err := rt.ResolveActive(&cfgCopy)
 	if err != nil {
 		return err
 	}
+	if !active.Manifest.HasCapability("win32-native-aio") {
+		loc := i18n.EffectiveLocale(cfgCopy.Locale)
+		if dcache := strings.TrimSpace(opts.DiskCache); dcache != "" && !strings.EqualFold(dcache, "default") {
+			return errors.New(i18n.T(loc, "validate.disk_cache_requires_runtime"))
+		}
+		if reims.IsWindowsRawDevicePath(opts.Disk) {
+			return errors.New(i18n.T(loc, "validate.raw_disk_requires_runtime"))
+		}
+	}
 	c := reims.NewClient(&cfgCopy, *active)
+	autoResolution := opts.AutoResolution != nil && *opts.AutoResolution && vmstart.SupportsAutoResolution(opts.Graphics)
 
 	// Always defer starting to StartVM so commit-memory checks, Win10 cold-reboot
 	// QMP wiring, and Win11 WHPX nested-virt fallback apply uniformly.
@@ -57,7 +66,7 @@ func (a *App) createVMFlow(opts reims.CreateOpts) (err error) {
 
 	ctx, cancel := context.WithCancel(a.baseCtx())
 	defer cancel()
-	taskID, w, finishTask := a.ctlTaskWriterWithCancel("vm-create", opts.Name, cancel)
+	taskID, w, finishTask := a.ctlTaskWriter("vm-create", opts.Name, cancel)
 	if opts.NetworkMode == "bridge" {
 		tasks.update(taskID, installer.Update{Kind: installer.KindStep, Message: networkmsg.Text(a.locale(), "log.create_network_prepare"), Percent: -1})
 	}
@@ -67,11 +76,27 @@ func (a *App) createVMFlow(opts reims.CreateOpts) (err error) {
 	}
 	a.emitVMLog(opts.Name, "Creating VM "+opts.Name+"...")
 
-	existingVMs, _ := c.List(ctx)
-	if removed, rerr := reims.CleanAbortedCreateDir(cfgCopy.XDGDataDir(), opts, existingVMs); rerr != nil {
-		a.emitVMLog(opts.Name, "Warning: could not clean unfinished VM directory: "+rerr.Error())
-	} else if removed != "" {
-		a.emitVMLog(opts.Name, "Removed unfinished directory from an earlier interrupted create: "+removed)
+	targetDir := reims.ResolveCreateTargetDir(cfgCopy.XDGDataDir(), opts)
+	if reims.IsAbortedCreateDir(targetDir) {
+		vms, err := a.listVMsInternal(ctx)
+		if err != nil {
+			finishTask(err)
+			return err
+		}
+		registered := make([]reims.VMListItem, 0, len(vms))
+		for _, vm := range vms {
+			registered = append(registered, reims.VMListItem{Name: vm.Name, Dir: vm.Dir})
+		}
+		if issue := reims.ValidateCreateTargetDir(cfgCopy.XDGDataDir(), opts, registered, cfgCopy.Locale); issue != nil {
+			err := errors.New(issue.Message)
+			finishTask(err)
+			return err
+		}
+		if removed, rerr := reims.CleanAbortedCreateDir(cfgCopy.XDGDataDir(), opts, registered); rerr != nil {
+			a.emitVMLog(opts.Name, "Warning: could not clean unfinished VM directory: "+rerr.Error())
+		} else if removed != "" {
+			a.emitVMLog(opts.Name, "Removed unfinished directory from an earlier interrupted create: "+removed)
+		}
 	}
 
 	// Ensure any requested macOS installer is downloaded via installer.Client
@@ -150,6 +175,9 @@ func (a *App) createVMFlow(opts reims.CreateOpts) (err error) {
 		opts.DiskMode = "copy"
 	}
 
+	if autoResolution {
+		opts.Resolution, _ = host.RecommendAutoResolution(host.PrimaryDisplayOf(connectedDisplays()), opts.Borderless != nil && *opts.Borderless, c.DisplayFixedMode)
+	}
 	err = c.Create(ctx, opts, w, w)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -174,7 +202,13 @@ func (a *App) createVMFlow(opts reims.CreateOpts) (err error) {
 		finishTask(err)
 		return fmt.Errorf("record VM driver ownership: %w", err)
 	}
-	if postSet, ok := reims.PostCreateSetOpts(opts); ok {
+	if autoResolution {
+		if _, err := vmstart.SaveVMAutoResolution(createdDir, true); err != nil {
+			finishTask(err)
+			return err
+		}
+	}
+	if postSet, ok := reims.PostCreateSetOptsWithCapture(opts, c.AllowsSetCapture()); ok {
 		var parts []string
 		if postSet.DiskController != "" {
 			parts = append(parts, "disk="+strings.ToUpper(postSet.DiskController))
@@ -204,7 +238,7 @@ func (a *App) createVMFlow(opts reims.CreateOpts) (err error) {
 			vmDir = filepath.Join(cfgCopy.XDGDataDir(), "reims-ctl", "vms", opts.Name)
 		}
 	}
-	if werr := writeVMMacOS(vmDir, release); werr != nil {
+	if werr := reims.WriteReleaseRecord(vmDir, release); werr != nil {
 		a.emitVMLog(opts.Name, fmt.Sprintf("Warning: could not record macOS release (%s): %v", release, werr))
 	}
 	if guestLang != "" {
@@ -220,20 +254,16 @@ func (a *App) createVMFlow(opts reims.CreateOpts) (err error) {
 		if _, networkErr := a.applyVMNetwork(ctx, opts.Name, "bridge", opts.UplinkGUID); networkErr != nil {
 			err = networkmsg.Error("create_bridge_pending", networkErr, "name", opts.Name)
 			finishTask(err)
-			a.emitLog(opts.Name, networkmsg.Text(a.locale(), "log.create_bridge_failed")+" "+networkmsg.Localize(networkErr, a.locale()).Error())
-			if a.ctx != nil {
-				wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
-			}
+			a.emitVMLog(opts.Name, networkmsg.Text(a.locale(), "log.create_bridge_failed")+" "+networkmsg.Localize(networkErr, a.locale()).Error())
+			a.emitStateChanged()
 			return err
 		}
 	}
 	finishTask(nil)
 	a.emitVMLog(opts.Name, "VM "+opts.Name+" ready.")
-	if a.ctx != nil {
-		wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
-	}
+	a.emitStateChanged()
 	if startAfterCreate && ctx.Err() == nil {
-		return a.StartVMWithDriver(driver.BuiltinReimsMacOSDriverID, opts.Name)
+		return a.StartVM(driver.BuiltinReimsMacOSDriverID, opts.Name)
 	}
 	return nil
 }
@@ -321,44 +351,6 @@ func (a *App) PrepareVMProvision(name string, req ProvisionRequest) error {
 	return a.prepareVMProvisionForDir(det.Name, det.Directory, req)
 }
 
-// ClearVMProvision securely zero-wipes and deletes a VM's REIMSPROV image.
-func (a *App) ClearVMProvision(name string) error {
-	if err := a.requireMacOSEnabled(); err != nil {
-		return err
-	}
-	c, err := a.client()
-	if err != nil {
-		return err
-	}
-	det, err := c.Show(a.baseCtx(), name)
-	if err != nil {
-		return err
-	}
-	if err := installer.SecureRemoveProvisionImage(det.Directory); err != nil {
-		return err
-	}
-	if a.ctx != nil {
-		wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
-	}
-	return nil
-}
-
-// HasVMProvision reports whether the macOS VM currently has a staged REIMSPROV image.
-func (a *App) HasVMProvision(name string) bool {
-	if err := a.requireMacOSEnabled(); err != nil {
-		return false
-	}
-	c, err := a.client()
-	if err != nil {
-		return false
-	}
-	det, err := c.Show(a.baseCtx(), name)
-	if err != nil {
-		return false
-	}
-	return installer.HasProvisionImage(det.Directory)
-}
-
 func (a *App) hasVMProvisionDir(vmDir string) bool {
 	return installer.HasProvisionImage(vmDir)
 }
@@ -397,7 +389,13 @@ func (a *App) prepareVMProvisionForDir(vmName, vmDir string, req ProvisionReques
 			}
 			unlock()
 			if cfgErr == nil {
-				cfg.GuestTools = guesttools.ToolsProvisionFiles(gtCfg)
+				for _, pf := range guesttools.ToolsProvisionFiles(gtCfg) {
+					cfg.GuestTools = append(cfg.GuestTools, installer.ProvisionGuestToolFile{
+						Name: pf.Name,
+						Mode: pf.Mode,
+						Data: pf.Data,
+					})
+				}
 			} else {
 				a.emitVMLog(vmName, "Warning: could not stage Guest Tools in REIMSPROV: "+cfgErr.Error())
 			}
@@ -408,8 +406,6 @@ func (a *App) prepareVMProvisionForDir(vmName, vmDir string, req ProvisionReques
 		return err
 	}
 	a.emitVMLog(vmName, "Prepared offline macOS provisioning disk (REIMSPROV) for "+vmName+".")
-	if a.ctx != nil {
-		wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
-	}
+	a.emitStateChanged()
 	return nil
 }

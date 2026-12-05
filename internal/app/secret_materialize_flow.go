@@ -14,8 +14,10 @@ import (
 	"sync"
 	"unicode/utf16"
 
+	"github.com/Nwflower/reims-go/internal/atomicfile"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
 const (
@@ -60,14 +62,11 @@ func (a *App) secretHostHandlers(mgr *plugin.Manager, pluginID string) map[strin
 		return value, err
 	}
 	return map[string]plugin.RPCRequestHandler{
-		"host/secret.materialize": a.authorizedComputerUseHandler(mgr, pluginID, "driver:vm", "host/secret.materialize", func(_ context.Context, raw json.RawMessage) (any, error) {
-			if err := broker.Authorize(pluginID, "fs:vm_dir"); err != nil {
-				return nil, err
-			}
-			return a.materializeSecret(broker, source, pluginID, raw)
+		"host/secret.materialize": a.hostAPISvc().hostMethod(mgr, pluginID, "host/secret.materialize", func(_ context.Context, raw json.RawMessage) (any, error) {
+			return a.materializeSecret(mgr, broker, source, pluginID, raw)
 		}),
-		"host/secret.discard": a.authorizedComputerUseHandler(mgr, pluginID, "driver:vm", "host/secret.discard", func(_ context.Context, raw json.RawMessage) (any, error) {
-			return a.discardSecret(broker, pluginID, raw)
+		"host/secret.discard": a.hostAPISvc().hostMethod(mgr, pluginID, "host/secret.discard", func(_ context.Context, raw json.RawMessage) (any, error) {
+			return a.discardSecret(mgr, broker, pluginID, raw)
 		}),
 	}
 }
@@ -95,15 +94,9 @@ func encodeSecret(secret, format string) (string, error) {
 
 // materializeSecret fills template with a secret setting and writes the
 // result into the VM's folder. The plugin gets back only the path.
-func (a *App) materializeSecret(broker *plugin.Broker, source secretSource, pluginID string, raw json.RawMessage) (any, error) {
-	var req struct {
-		Setting  string       `json:"setting"`
-		Ref      plugin.VMRef `json:"ref"`
-		Template string       `json:"template"`
-		Dest     string       `json:"dest"`
-		Format   string       `json:"format"`
-	}
-	if err := json.Unmarshal(raw, &req); err != nil {
+func (a *App) materializeSecret(kernel hostMethodHost, broker *plugin.Broker, source secretSource, pluginID string, raw json.RawMessage) (any, error) {
+	req, err := decodeHostParams[pluginproto.SecretMaterializeParams](kernel, pluginID, "host/secret.materialize", raw)
+	if err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(req.Setting) == "" {
@@ -166,41 +159,14 @@ func (a *App) materializeSecret(broker *plugin.Broker, source secretSource, plug
 	}
 	// The audit line names the setting and its size, never the value.
 	broker.Audit(pluginID, "SECRET_MATERIALIZE", fmt.Sprintf("vm=%s setting=%s bytes=%d", vm.Ref().Key(), req.Setting, len(secret)))
-	return map[string]any{"path": dest}, nil
+	return pluginproto.SecretMaterializeResult{Path: dest}, nil
 }
 
 func writeSecretFile(dest string, content []byte) error {
-	dir := filepath.Dir(dest)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".secret-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	ok := false
-	defer func() {
-		if !ok {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(content); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, dest); err != nil {
-		return err
-	}
-	ok = true
-	return nil
+	return atomicfile.Write(dest, content, 0o600)
 }
 
 func (a *App) materializedSecretsPath() string {
@@ -234,18 +200,10 @@ func saveMaterializedSecrets(path string, doc materializedSecretsFile) error {
 		}
 		return nil
 	}
-	raw, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return err
-	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return atomicfile.WriteJSON(path, doc, 0o600)
 }
 
 func samePath(a, b string) bool { return strings.EqualFold(filepath.Clean(a), filepath.Clean(b)) }
@@ -340,12 +298,9 @@ func (a *App) removeMaterialized(match func(materializedSecret) bool) (int, erro
 
 // discardSecret deletes the files a plugin materialized for one VM, or just
 // the one named by path.
-func (a *App) discardSecret(broker *plugin.Broker, pluginID string, raw json.RawMessage) (any, error) {
-	var req struct {
-		Ref  plugin.VMRef `json:"ref"`
-		Path string       `json:"path"`
-	}
-	if err := json.Unmarshal(raw, &req); err != nil {
+func (a *App) discardSecret(kernel hostMethodHost, broker *plugin.Broker, pluginID string, raw json.RawMessage) (any, error) {
+	req, err := decodeHostParams[pluginproto.SecretDiscardParams](kernel, pluginID, "host/secret.discard", raw)
+	if err != nil {
 		return nil, err
 	}
 	driverID, err := broker.ResolveRefDriver(pluginID, req.Ref.DriverID)
@@ -364,7 +319,7 @@ func (a *App) discardSecret(broker *plugin.Broker, pluginID string, raw json.Raw
 		return nil, err
 	}
 	broker.Audit(pluginID, "SECRET_DISCARD", fmt.Sprintf("vm=%s files=%d", vmKey, n))
-	return map[string]any{"removed": n}, nil
+	return pluginproto.SecretDiscardResult{Removed: n}, nil
 }
 
 // discardMaterializedSecretsForVM deletes every secret file of a VM that is

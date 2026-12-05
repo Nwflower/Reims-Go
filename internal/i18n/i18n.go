@@ -95,14 +95,6 @@ func rewriteLegacyPositionalVerbs(s string) string {
 	return b.String()
 }
 
-// HasPluginLocale reports whether an active plugin pack provides translations for loc.
-func HasPluginLocale(loc Locale) bool {
-	pluginCatalogMu.RLock()
-	_, ok := pluginCatalogs[loc]
-	pluginCatalogMu.RUnlock()
-	return ok
-}
-
 func primarySubtag(tag string) string {
 	s := strings.ToLower(strings.TrimSpace(tag))
 	if idx := strings.IndexAny(s, "-_"); idx >= 0 {

@@ -23,21 +23,6 @@ type Preset struct {
 	LabelEN string `json:"label_en"`
 }
 
-// Presets returns the built-in macOS prev-lang:kbd choices.
-// `:0` pairs the locale with the standard US keyboard layout so terminal
-// commands in macOS Recovery / Setup Assistant stay predictable; `:252` uses
-// OpenCore's Pinyin layout ID.
-func Presets() []Preset {
-	return []Preset{
-		{Value: "zh-Hans:0", LabelZH: "简体中文（美式键盘，推荐）", LabelEN: "Simplified Chinese (US Keyboard)"},
-		{Value: "zh-Hans:252", LabelZH: "简体中文（拼音键盘）", LabelEN: "Simplified Chinese (Pinyin)"},
-		{Value: "zh-Hant:0", LabelZH: "繁體中文（美式键盘）", LabelEN: "Traditional Chinese (US Keyboard)"},
-		{Value: "en-US:0", LabelZH: "English (US)", LabelEN: "English (US)"},
-		{Value: "ja-JP:0", LabelZH: "日本語（美式键盘）", LabelEN: "Japanese (US Keyboard)"},
-		{Value: "ko-KR:0", LabelZH: "한국어（美式键盘）", LabelEN: "Korean (US Keyboard)"},
-	}
-}
-
 // DefaultGuestLang chooses the default macOS prev-lang:kbd matching the app UI locale.
 func DefaultGuestLang(locale i18n.Locale) string {
 	resolved := strings.ToLower(string(i18n.ResolveLocale(string(locale))))

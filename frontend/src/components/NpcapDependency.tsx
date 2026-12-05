@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import { useState } from 'react'
 import '../i18n/domains/settings.gen'
 import { parseAppError, t } from '../i18n'
 import type { ParsedAppError } from '../i18n'

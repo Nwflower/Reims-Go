@@ -66,10 +66,8 @@ func TestNetworkModesAndUnixTokens(t *testing.T) {
 	}
 
 	// Legacy TCP bridge detection still works for pre-upgrade running/suspended VMs.
-	legacy, err := BuildPacketBridgeExtra("-cpu host", "qemu -netdev user,id=net0 -device virtio-net-pci,netdev=net0,id=net0,mac="+mac+",addr=0x3", 12363)
-	if err != nil {
-		t.Fatalf("BuildPacketBridgeExtra: %v", err)
-	}
+	legacy := "-cpu host -netdev stream,id=" + PacketBridgeID + ",server=off,addr.type=inet,addr.host=127.0.0.1,addr.port=12363,reconnect-ms=1000" +
+		" -device virtio-net-pci,netdev=" + PacketBridgeID + ",id=net0,mac=" + mac + ",addr=0x3"
 	if got := NetworkMode(false, legacy); got != "bridge" {
 		t.Fatalf("NetworkMode(legacy tcp) = %q, want bridge", got)
 	}

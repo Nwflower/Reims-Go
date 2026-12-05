@@ -20,15 +20,37 @@ import (
 var vmMonitors = struct {
 	mu      sync.Mutex
 	seq     uint64
-	entries map[string]struct {
-		id     uint64
-		cancel context.CancelFunc
-	}
+	entries map[string]vmMonitorEntry
 }{
-	entries: map[string]struct {
-		id     uint64
-		cancel context.CancelFunc
-	}{},
+	entries: map[string]vmMonitorEntry{},
+}
+
+type vmMonitorEntry struct {
+	id     uint64
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+var (
+	vmMonitorStopTimeout = 5 * time.Second
+	vmMonitorPollTimeout = 5 * time.Second
+)
+
+func waitVMMonitorDone(done <-chan struct{}) {
+	if done == nil {
+		return
+	}
+	timeout := vmMonitorStopTimeout
+	if timeout <= 0 {
+		<-done
+		return
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
 }
 
 type telemetryMilestone struct {
@@ -133,20 +155,42 @@ func (a *App) resetTelemetryForBoot(key string) {
 
 func stopVMMonitor(name string) {
 	vmMonitors.mu.Lock()
-	if cur, ok := vmMonitors.entries[name]; ok {
+	cur, ok := vmMonitors.entries[name]
+	if ok {
 		cur.cancel()
-		delete(vmMonitors.entries, name)
 	}
 	vmMonitors.mu.Unlock()
+	if ok {
+		waitVMMonitorDone(cur.done)
+	}
 }
 
 func stopAllVMMonitors() {
 	vmMonitors.mu.Lock()
-	for name, cur := range vmMonitors.entries {
+	waiters := make([]chan struct{}, 0, len(vmMonitors.entries))
+	for _, cur := range vmMonitors.entries {
 		cur.cancel()
-		delete(vmMonitors.entries, name)
+		if cur.done != nil {
+			waiters = append(waiters, cur.done)
+		}
 	}
 	vmMonitors.mu.Unlock()
+	timeout := vmMonitorStopTimeout
+	if timeout <= 0 {
+		for _, done := range waiters {
+			<-done
+		}
+		return
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for _, done := range waiters {
+		select {
+		case <-done:
+		case <-timer.C:
+			return
+		}
+	}
 }
 
 func (a *App) startVMMonitor(name string, detail driver.VMInfo, startAt time.Time) {
@@ -155,20 +199,29 @@ func (a *App) startVMMonitor(name string, detail driver.VMInfo, startAt time.Tim
 		return
 	}
 	ctx, cancel := context.WithCancel(a.baseCtx())
+	done := make(chan struct{})
+	var prevDone chan struct{}
+	var displayWG sync.WaitGroup
+	needsDisplayPosition := vmstart.ReadVMDisplay(detail.Directory).TargetDisplay != ""
+	if needsDisplayPosition {
+		displayWG.Add(1)
+	}
 	vmMonitors.mu.Lock()
 	if cur, ok := vmMonitors.entries[name]; ok {
 		cur.cancel()
+		prevDone = cur.done
 	}
 	vmMonitors.seq++
 	myID := vmMonitors.seq
-	vmMonitors.entries[name] = struct {
-		id     uint64
-		cancel context.CancelFunc
-	}{id: myID, cancel: cancel}
+	vmMonitors.entries[name] = vmMonitorEntry{id: myID, cancel: cancel, done: done}
 	vmMonitors.mu.Unlock()
+	if prevDone != nil {
+		waitVMMonitorDone(prevDone)
+	}
 
-	if vmstart.ReadVMDisplay(detail.Directory).TargetDisplay != "" {
+	if needsDisplayPosition {
 		go func() {
+			defer displayWG.Done()
 			positionCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
 			ticker := time.NewTicker(250 * time.Millisecond)
@@ -182,7 +235,9 @@ func (a *App) startVMMonitor(name string, detail driver.VMInfo, startAt time.Tim
 	go func() {
 		defer func() {
 			cancel()
+			displayWG.Wait()
 			vmMonitors.mu.Lock()
+			close(done)
 			if cur, ok := vmMonitors.entries[name]; ok && cur.id == myID {
 				delete(vmMonitors.entries, name)
 			}
@@ -269,10 +324,18 @@ func (a *App) startVMMonitor(name string, detail driver.VMInfo, startAt time.Tim
 				}
 			case <-hbTicker.C:
 				loc := a.locale()
-				pid, running := a.currentVMPID(ctx, name)
+				hbCtx, hbCancel := context.WithTimeout(ctx, vmMonitorPollTimeout)
+				pid, running := a.currentVMPID(hbCtx, name)
+				hbCancel()
+				if ctx.Err() != nil {
+					return
+				}
 				if !running {
 					a.emitVMLog(name, i18n.T(loc, "monitor.exited"))
 					return
+				}
+				if pid <= 0 {
+					continue
 				}
 				now := time.Now()
 				dt := now.Sub(lastSampleAt).Seconds()
@@ -330,10 +393,8 @@ func (a *App) currentVMPID(ctx context.Context, name string) (int, bool) {
 	}
 	for _, vm := range vms {
 		if vm.Name == name {
-			if vm.State == "running" && vm.PID != nil && *vm.PID > 0 {
-				return *vm.PID, true
-			}
-			return 0, false
+			pid := vm.RunningPID()
+			return pid, pid > 0
 		}
 	}
 	return 0, false
@@ -500,12 +561,9 @@ func fileSizeBytes(path string) int64 {
 }
 
 func (a *App) emitStartSummary(name string, detail driver.VMInfo, rep host.Report, qmpAddr string) {
-	a.mu.Lock()
-	rawLoc := a.cfg.Locale
-	rtCommit := a.cfg.ActiveRuntime
-	pinPCores := a.cfg.AutoPinPCores
-	a.mu.Unlock()
-	loc := i18n.EffectiveLocale(rawLoc)
+	cfg := a.runtimeConfig()
+	rtCommit := cfg.ActiveRuntime
+	loc := i18n.EffectiveLocale(cfg.Locale)
 	if rtCommit == "" {
 		rtCommit = "auto"
 	}
@@ -517,7 +575,7 @@ func (a *App) emitStartSummary(name string, detail driver.VMInfo, rep host.Repor
 	case strings.Contains(lowExtra, "kernel-irqchip=on"):
 		irqMode = "on"
 	}
-	pinStr := vmstart.AffinitySummary(loc, rep, detail.Directory, pinPCores, detail.CPUs)
+	pinStr := vmstart.AffinitySummary(loc, rep, detail.Directory, cfg.AutoPinPCores, detail.CPUs)
 	coldStr := i18n.T(loc, "monitor.start.off")
 	if qmpAddr != "" {
 		coldStr = i18n.T(loc, "monitor.start.on")

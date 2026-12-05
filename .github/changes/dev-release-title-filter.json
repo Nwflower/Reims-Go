@@ -1,0 +1,7 @@
+{
+  "group": "chores",
+  "order": 0,
+  "authors": ["Nwflower"],
+  "zh": "滚动开发版仅在合入主分支的提交标题包含 `#` 且不包含 `docs` 时自动构建。",
+  "en": "Automatically build rolling Dev releases only when the commit title on the main branch contains `#` and does not contain `docs`."
+}

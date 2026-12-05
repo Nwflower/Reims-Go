@@ -136,19 +136,19 @@ func TestFullscreenPhysicalModifiersIgnoreInjectedKeys(t *testing.T) {
 	for i := 0; i < len(fullscreenModifierVKs); i += 2 {
 		left, right := fullscreenModifierVKs[i], fullscreenModifierVKs[i+1]
 		var m fullscreenPhysicalModifiers
-		m.handle(left, true, false, true)
+		m.handle(left, true, false)
 		first := m.mods()
 		if first == (FullscreenHotkeyMods{}) {
 			t.Fatalf("physical modifier %#x was ignored", left)
 		}
-		m.handle(left, false, true, true)
-		m.handle(right, true, false, true)
-		m.handle(left, false, false, true)
+		m.handle(left, false, true)
+		m.handle(right, true, false)
+		m.handle(left, false, false)
 		if got := m.mods(); got != first {
 			t.Fatalf("physical right modifier %#x: got %+v, want %+v", right, got, first)
 		}
-		m.handle(right, false, false, true)
-		m.handle(left, true, true, true)
+		m.handle(right, false, false)
+		m.handle(left, true, true)
 		if got := m.mods(); got != (FullscreenHotkeyMods{}) {
 			t.Fatalf("injected modifier %#x changed physical state: %+v", left, got)
 		}

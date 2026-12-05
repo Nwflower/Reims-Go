@@ -5,11 +5,10 @@ import { I18nKey, localeDir, t } from '../i18n'
 import { hasVisibleDialog } from '../lib/dialogState'
 import { VMFeatures, vmFeatures } from '../lib/endpoints'
 import { useVMStats } from '../lib/vmStats'
-import { Locale } from '../types'
+import { Locale, VMAction } from '../types'
 import { Tip } from '../ui/controls'
-import type { ThemeMode } from './AppSettingsPage'
+import type { ThemeMode } from '../lib/useAppearance'
 import { ABOUT_ID, HOST_ID, INSTALLERS_ID, PLUGINS_ID, SETTINGS_ID } from './Sidebar'
-import { VMAction } from './VMPage'
 
 export const REPO_URL = 'https://github.com/Nwflower/Reims-Go'
 

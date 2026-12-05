@@ -3,6 +3,7 @@
 
 import { UI_CONTRACT_LAYOUT_OPTIONS, UI_CONTRACT_TOKENS, type UIContractSDKEvent } from '../styles/ui-contract'
 import type { ActiveThemePayload, ThemeDecoration, ThemeDecorationState, TokenDeriveRule } from '../types'
+import type { ThemeSDKHostActions, UIStateSnapshot } from './uiSdk'
 
 const LEGACY_CACHE_KEY = 'reims-go-theme-tokens-v1'
 const THEME_CACHE_KEY = 'reims-go-theme-tokens-v2'
@@ -24,27 +25,6 @@ interface ThemeTokenCache {
   activeScheme: string
   light?: Record<string, string>
   dark?: Record<string, string>
-}
-
-export interface UIStateSnapshot {
-  appearance: 'light' | 'dark'
-  motion: 'full' | 'reduced'
-  locale: string
-  dir: 'ltr' | 'rtl'
-  view: string
-  vmName: string
-  vmState: string
-  busy: boolean
-  hasError: boolean
-  sidebarCollapsed: boolean
-  safeMode: boolean
-  vms: Array<{ name: string; state: string }>
-}
-
-export interface ThemeSDKHostActions {
-  toggleSidebar: () => void
-  openSettings: () => void
-  focusVMWindow: (name: string) => void
 }
 
 let activeUIScriptCleanup: (() => void) | null = null
@@ -86,7 +66,7 @@ function decodeCSSEscapes(s: string): string {
 }
 
 /** Validates a token key+value against the UI Contract whitelist and CSS injection rules. */
-export function sanitizeTokenValue(key: string, value: string): string | null {
+function sanitizeTokenValue(key: string, value: string): string | null {
   if (!ALLOWED_CONTRACT_TOKENS.has(key)) return null
   if (typeof value !== 'string') return null
   const trimmed = value.trim()
@@ -133,7 +113,7 @@ const LAYOUT_ATTRS: Record<string, string> = {
 const ALLOWED_LAYOUT = new Set<string>(UI_CONTRACT_LAYOUT_OPTIONS)
 
 /** Writes the active theme's layout options as data-layout-* attributes; null clears them. */
-export function applyThemeLayout(layout: Record<string, unknown> | null | undefined): void {
+function applyThemeLayout(layout: Record<string, unknown> | null | undefined): void {
   const el = document.documentElement
   for (const [option, attr] of Object.entries(LAYOUT_ATTRS)) {
     const value = layout?.[option]
@@ -143,7 +123,7 @@ export function applyThemeLayout(layout: Record<string, unknown> | null | undefi
 }
 
 /** Verifies stylesheet has balanced braces and no unclosed strings/comments so it cannot escape `@layer theme`. */
-export function isBalancedThemeCSS(css: string): boolean {
+function isBalancedThemeCSS(css: string): boolean {
   if (css.toLowerCase().includes('</style')) return false
   let depth = 0
   const n = css.length
@@ -654,19 +634,4 @@ export function disposeActiveThemeAndLocaleFonts(): void {
 
 export function notifyInteractiveThemeState(snap: UIStateSnapshot): void {
   activeUIScriptNotifier?.(snap)
-}
-
-/** Plays a theme-configured sound for an event if present (fail-silent). */
-export function playThemeSound(payload: ActiveThemePayload | null, eventName: string): void {
-  const file = payload?.theme?.sounds?.[eventName]
-  if (!file || !payload?.asset_base_url) return
-  const safe = sanitizeRelativeAssetPath(file)
-  if (!safe) return
-  try {
-    const audio = new Audio(payload.asset_base_url + safe)
-    audio.volume = 0.35
-    void audio.play().catch((e) => console.warn('[theme] sound playback failed:', eventName, e))
-  } catch (e) {
-    console.warn('[theme] sound init failed:', eventName, e)
-  }
 }

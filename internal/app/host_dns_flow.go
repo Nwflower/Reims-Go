@@ -5,8 +5,8 @@ import (
 	"os"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/guesttools"
-	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 func (a *App) hostDNSConfigLocked() guesttools.HostDNSConfig {
@@ -23,16 +23,15 @@ func (a *App) SetHostDNSConfig(cfg guesttools.HostDNSConfig) error {
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	prev := a.hostDNSConfigLocked()
-	a.cfg.HostDNSMode, a.cfg.HostDNSDoHURL = cfg.Mode, cfg.DoHURL
-	if err := a.saveConfigLocked(); err != nil {
-		a.cfg.HostDNSMode, a.cfg.HostDNSDoHURL = prev.Mode, prev.DoHURL
+	if err := a.setPreference(func(c *config.Config) {
+		c.HostDNSMode, c.HostDNSDoHURL = cfg.Mode, cfg.DoHURL
+	}); err != nil {
 		return err
 	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if a.guestTools != nil {
-		a.guestTools.SetHostDNSConfig(cfg)
+		a.guestTools.SetHostDNSConfig(a.hostDNSConfigLocked())
 	}
 	return nil
 }
@@ -119,8 +118,6 @@ func (a *App) SetGuestToolsHostDNS(name string, enabled bool) error {
 	if err := a.registerGuestToolsConfig(srv, d.Directory, cfg); err != nil {
 		return err
 	}
-	if a.ctx != nil {
-		wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
-	}
+	a.emitStateChanged()
 	return nil
 }

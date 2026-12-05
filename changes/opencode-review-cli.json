@@ -1,7 +1,0 @@
-{
-  "group": "chores",
-  "order": 0,
-  "authors": ["Nwflower"],
-  "zh": "PR 自动审查改用 OpenCodeReview，支持隔离的只读仓库分析、跨提交增量审查和即时 CI 状态。",
-  "en": "Use OpenCodeReview for PR reviews with isolated read-only repository analysis, incremental commit ranges, and non-blocking CI status."
-}

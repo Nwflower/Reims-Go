@@ -15,10 +15,7 @@ const sshUserFileName = ".reims-go-ssh-user"
 
 var safeSSHUserRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
-// sshHostAlias returns a stable ~/.ssh/config Host alias for a VM.
-func sshHostAlias(vmName string) string { return sshHostAliasForDriver("", vmName) }
-
-func sshHostAliasForDriver(driverID, vmName string) string {
+func sshHostAlias(driverID, vmName string) string {
 	var b strings.Builder
 	b.WriteString("reims-")
 	if id := driver.CanonicalDriverID(driverID); id != "" && id != driver.BuiltinReimsMacOSDriverID {
@@ -49,8 +46,7 @@ func sshConfigKey(driverID, name string) string {
 }
 
 // GetVMSSHUser returns the remembered SSH login user for a VM (empty if unset).
-func (a *App) GetVMSSHUser(name string) string { return a.GetVMSSHUserWithDriver("", name) }
-func (a *App) GetVMSSHUserWithDriver(driverID, name string) string {
+func (a *App) GetVMSSHUser(driverID, name string) string {
 	d, err := a.resolveVMInfo(driverID, name)
 	if err != nil || d.Directory == "" {
 		return ""
@@ -63,8 +59,7 @@ func (a *App) GetVMSSHUserWithDriver(driverID, name string) string {
 }
 
 // SetVMSSHUser persists the preferred SSH login user for a VM.
-func (a *App) SetVMSSHUser(name, user string) error { return a.SetVMSSHUserWithDriver("", name, user) }
-func (a *App) SetVMSSHUserWithDriver(driverID, name, user string) error {
+func (a *App) SetVMSSHUser(driverID, name, user string) error {
 	user = strings.TrimSpace(user)
 	if user != "" && !safeSSHUserRe.MatchString(user) {
 		return fmt.Errorf("invalid SSH username %q", user)
@@ -82,12 +77,6 @@ func (a *App) SetVMSSHUserWithDriver(driverID, name, user string) error {
 		return nil
 	}
 	return os.WriteFile(p, []byte(user+"\n"), 0o644)
-}
-
-// OpenSSHTerminal launches an interactive Windows Terminal (falling back to
-// PowerShell) connected to the VM's forwarded SSH port.
-func (a *App) OpenSSHTerminal(name, user string) error {
-	return a.OpenSSHTerminalWithDriver("", name, user)
 }
 
 // sshTarget is where a VM's SSH server answers: the ssh endpoint the driver
@@ -108,7 +97,9 @@ func sshTarget(vm driver.VMInfo) (host string, port int, user string, ok bool) {
 	return "", 0, "", false
 }
 
-func (a *App) OpenSSHTerminalWithDriver(driverID, name, user string) error {
+// OpenSSHTerminal launches an interactive Windows Terminal (falling back to
+// PowerShell) connected to the VM's forwarded SSH port.
+func (a *App) OpenSSHTerminal(driverID, name, user string) error {
 	d, err := a.resolveVMInfo(driverID, name)
 	if err != nil {
 		return err
@@ -119,11 +110,11 @@ func (a *App) OpenSSHTerminalWithDriver(driverID, name, user string) error {
 	}
 	user = strings.TrimSpace(user)
 	if user == "" {
-		user = a.GetVMSSHUserWithDriver(driverID, name)
+		user = a.GetVMSSHUser(driverID, name)
 	} else if !safeSSHUserRe.MatchString(user) {
 		return fmt.Errorf("invalid SSH username %q", user)
 	} else {
-		_ = a.SetVMSSHUserWithDriver(driverID, name, user)
+		_ = a.SetVMSSHUser(driverID, name, user)
 	}
 	if user == "" {
 		user = endpointUser
@@ -150,10 +141,7 @@ func (a *App) OpenSSHTerminalWithDriver(driverID, name, user string) error {
 
 // WriteSSHConfig idempotently writes or updates a Host block for the VM in
 // ~/.ssh/config and returns the configured Host alias (e.g. "reims-macos-tahoe").
-func (a *App) WriteSSHConfig(name, user string) (string, error) {
-	return a.WriteSSHConfigWithDriver("", name, user)
-}
-func (a *App) WriteSSHConfigWithDriver(driverID, name, user string) (string, error) {
+func (a *App) WriteSSHConfig(driverID, name, user string) (string, error) {
 	d, err := a.resolveVMInfo(driverID, name)
 	if err != nil {
 		return "", err
@@ -164,11 +152,11 @@ func (a *App) WriteSSHConfigWithDriver(driverID, name, user string) (string, err
 	}
 	user = strings.TrimSpace(user)
 	if user == "" {
-		user = a.GetVMSSHUserWithDriver(driverID, name)
+		user = a.GetVMSSHUser(driverID, name)
 	} else if !safeSSHUserRe.MatchString(user) {
 		return "", fmt.Errorf("invalid SSH username %q", user)
 	} else {
-		_ = a.SetVMSSHUserWithDriver(driverID, name, user)
+		_ = a.SetVMSSHUser(driverID, name, user)
 	}
 	if user == "" {
 		user = endpointUser
@@ -182,8 +170,8 @@ func (a *App) WriteSSHConfigWithDriver(driverID, name, user string) (string, err
 		return "", fmt.Errorf("create ~/.ssh: %w", err)
 	}
 	cfgPath := filepath.Join(sshDir, "config")
-	alias := sshHostAliasForDriver(driverID, name)
-	if err := upsertSSHConfigBlockHost(cfgPath, sshConfigKey(driverID, name), alias, sshHost, sshPort, user); err != nil {
+	alias := sshHostAlias(driverID, name)
+	if err := upsertSSHConfigBlock(cfgPath, sshConfigKey(driverID, name), alias, sshHost, sshPort, user); err != nil {
 		return "", err
 	}
 	a.emitVMLogForDriver(driverID, name, fmt.Sprintf("Updated ~/.ssh/config with Host %s (%s:%d)", alias, sshHost, sshPort))
@@ -192,11 +180,8 @@ func (a *App) WriteSSHConfigWithDriver(driverID, name, user string) (string, err
 
 // OpenVSCodeSSH ensures the VM's Host block is present in ~/.ssh/config and
 // launches VS Code (falling back to Cursor) in Remote-SSH mode.
-func (a *App) OpenVSCodeSSH(name, user string) error {
-	return a.OpenVSCodeSSHWithDriver("", name, user)
-}
-func (a *App) OpenVSCodeSSHWithDriver(driverID, name, user string) error {
-	alias, err := a.WriteSSHConfigWithDriver(driverID, name, user)
+func (a *App) OpenVSCodeSSH(driverID, name, user string) error {
+	alias, err := a.WriteSSHConfig(driverID, name, user)
 	if err != nil {
 		return err
 	}
@@ -218,11 +203,7 @@ func (a *App) OpenVSCodeSSHWithDriver(driverID, name, user string) error {
 	return nil
 }
 
-func upsertSSHConfigBlock(cfgPath, vmName, alias string, port int, user string) error {
-	return upsertSSHConfigBlockHost(cfgPath, vmName, alias, "127.0.0.1", port, user)
-}
-
-func upsertSSHConfigBlockHost(cfgPath, vmName, alias, host string, port int, user string) error {
+func upsertSSHConfigBlock(cfgPath, vmName, alias, host string, port int, user string) error {
 	startMark := fmt.Sprintf("# >>> reims-go:%s >>>", vmName)
 	endMark := fmt.Sprintf("# <<< reims-go:%s <<<", vmName)
 

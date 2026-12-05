@@ -24,11 +24,7 @@ type VMTimezoneStatus struct {
 	Running              bool   `json:"running"`
 }
 
-func (a *App) GetVMTimezone(name string) (VMTimezoneStatus, error) {
-	return a.GetVMTimezoneWithDriver("", name)
-}
-
-func (a *App) GetVMTimezoneWithDriver(driverID, name string) (VMTimezoneStatus, error) {
+func (a *App) GetVMTimezone(driverID, name string) (VMTimezoneStatus, error) {
 	vm, err := a.resolveVMInfo(driverID, name)
 	if err != nil {
 		return VMTimezoneStatus{}, err
@@ -42,11 +38,7 @@ func (a *App) GetVMTimezoneWithDriver(driverID, name string) (VMTimezoneStatus, 
 	return a.timezoneStatus(vm, cfg.GuestTimezone), nil
 }
 
-func (a *App) SetVMTimezone(name, setting string) (VMTimezoneStatus, error) {
-	return a.SetVMTimezoneWithDriver("", name, setting)
-}
-
-func (a *App) SetVMTimezoneWithDriver(driverID, name, setting string) (VMTimezoneStatus, error) {
+func (a *App) SetVMTimezone(driverID, name, setting string) (VMTimezoneStatus, error) {
 	if err := a.requireWritableDataRoot(); err != nil {
 		return VMTimezoneStatus{}, err
 	}

@@ -1,4 +1,3 @@
-import React from 'react'
 import { t } from '../i18n'
 import type { ParsedAppError } from '../i18n'
 import type { Locale } from '../types'

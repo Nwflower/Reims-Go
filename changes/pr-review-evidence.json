@@ -1,7 +1,0 @@
-{
-  "group": "chores",
-  "order": 0,
-  "authors": ["Nwflower"],
-  "zh": "自动审查要求说明缺陷触发条件、实际后果和代码证据，并在摘要中显示覆盖状态。",
-  "en": "Require automated review findings to include a trigger, impact, and code evidence, and report coverage in the summary."
-}

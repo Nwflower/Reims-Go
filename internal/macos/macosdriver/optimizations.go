@@ -47,17 +47,6 @@ func DriverOptimizations(rep host.Report, runtimePatches []string) []host.Optimi
 	return out
 }
 
-// EvaluateOptimizations preserves the existing host-page ordering.
-func EvaluateOptimizations(rep host.Report, runtimePatches []string) []host.Optimization {
-	core := host.EvaluateCoreOptimizations(rep)
-	extra := DriverOptimizations(rep, runtimePatches)
-	if len(core) == 0 {
-		return extra
-	}
-	out := append([]host.Optimization{core[0]}, extra...)
-	return append(out, core[1:]...)
-}
-
 func (d *ReimsMacOSDriver) EvaluateOptimizations(_ context.Context, rep host.Report) []host.Optimization {
 	var patches []string
 	if _, active, err := d.startClient(); err == nil {

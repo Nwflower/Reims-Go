@@ -1,7 +1,0 @@
-{
-  "group": "fixes",
-  "order": 0,
-  "authors": ["yxc0915"],
-  "zh": "Windows 文件复制到 macOS 时，挂载文件不可读会改用下载回退。诊断报告会记录客体确认写入文件剪贴板的次数。",
-  "en": "When Windows clipboard files cannot be read from the mounted share on macOS, Guest Tools uses the download fallback. Diagnostics count file clipboard writes confirmed by the guest."
-}

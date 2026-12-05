@@ -6,7 +6,9 @@ const {pathToFileURL} = require('node:url')
 
 const [resolver, ...argv] = process.argv.slice(2)
 const stateFile = 'test-pasteboard.json'
-const state = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile)) : {changeCount: 0, items: []}
+const readFixture = (path, fallback) => fs.existsSync(path) ? JSON.parse(fs.readFileSync(path)) : fallback
+const state = readFixture(stateFile, {changeCount: 0, items: []})
+const missingReference = 'test-missing-file-reference'
 const nil = {isNil: () => true}
 const wrap = js => js == null ? nil : {
     js, isNil: () => false, dataUsingEncoding: () => js,
@@ -52,11 +54,12 @@ class FixtureTask {
         if (this.launchPath === '/usr/bin/perl') {
             const [, , , ...paths] = this.arguments
             fs.writeFileSync('test-hosted-probe.json', JSON.stringify(paths))
-            const denied = fs.existsSync('test-hosted-probe-denied.json')
-                ? JSON.parse(fs.readFileSync('test-hosted-probe-denied.json')) : []
+            const unreadable = readFixture('test-hosted-probe-denied.json', [])
+            const errors = readFixture('test-hosted-probe-errors.json', {})
             try {
                 for (const path of paths) {
-                    if (denied.includes(path)) throw Error('Cannot read hosted clipboard source')
+                    if (errors[path]) throw Object.assign(Error('Cannot read hosted clipboard source'), {code: errors[path]})
+                    if (unreadable.includes(path)) throw Error('Cannot read hosted clipboard source')
                     const info = fs.statSync(path)
                     if (info.isDirectory()) {
                         const dir = fs.opendirSync(path)
@@ -69,7 +72,7 @@ class FixtureTask {
                     }
                 }
                 this.terminationStatus = 0
-            } catch (_) { this.terminationStatus = 1 }
+            } catch (err) { this.terminationStatus = ['EPERM', 'EACCES'].includes(err.code) ? 2 : 1 }
             return
         }
         // The host reads the staged clipboard and may allow a new user copy before it releases the ACK.
@@ -84,16 +87,36 @@ class FixtureTask {
     }
 }
 
-const $ = Object.assign(value => typeof value === 'string' ? wrap(value) : value, {
+const errorPointers = new WeakSet()
+const underlyingErrorKey = 'NSUnderlyingError'
+function nativeError({domain, code, underlying}) {
+    return {
+        domain: wrap(domain), code,
+        userInfo: {objectForKey: key => key === underlyingErrorKey && underlying ? nativeError(underlying) : nil}
+    }
+}
+
+const $ = Object.assign(value => {
+    if (value !== undefined) return typeof value === 'string' ? wrap(value) : value
+    const error = {isNil() { return !this.domain }}
+    errorPointers.add(error)
+    return error
+}, {
     NSPasteboard: {generalPasteboard: pasteboard},
     NSPasteboardItem: {alloc: {get init() { return item() }}},
     NSPasteboardTypeFileURL: 'public.file-url',
     NSPasteboardTypeString: 'public.utf8-plain-text',
+    NSUnderlyingErrorKey: underlyingErrorKey,
     NSData: {data: wrap('')},
     NSString: {stringWithContentsOfFileEncodingError: path => wrap(fs.readFileSync(path, 'utf8'))},
     NSURL: {
         fileURLWithPath: path => ({
-            absoluteString: wrap(pathToFileURL(path).href), fileReferenceURL: fs.existsSync(path) ? wrap(path) : nil
+            absoluteString: wrap(pathToFileURL(path).href),
+            get fileReferenceURL() {
+                fs.appendFileSync('test-mount-reference-probe.log', `${path}\n`)
+                if (fs.existsSync(missingReference) && fs.readFileSync(missingReference, 'utf8') === path) return nil
+                return fs.existsSync(path) ? wrap(path) : nil
+            }
         }),
         URLWithString: raw => {
             const url = new URL(raw)
@@ -109,7 +132,23 @@ const $ = Object.assign(value => typeof value === 'string' ? wrap(value) : value
             dir[0] = fs.statSync(path, {throwIfNoEntry: false})?.isDirectory() ?? false
             return fs.existsSync(path)
         },
-        contentsOfDirectoryAtPathError: path => fs.readdirSync(path),
+        contentsOfDirectoryAtPathError(path, err) {
+            const boxed = errorPointers.has(err)
+            fs.appendFileSync('test-mount-directory-probe.log', `${path}\t${boxed ? '$()' : 'invalid'}\n`)
+            if (!boxed) throw Error('Directory enumeration requires a boxed NSError')
+            const errors = readFixture('test-mount-directory-errors.json', {})
+            if (Object.hasOwn(errors, path)) {
+                if (errors[path]) Object.assign(err, nativeError(errors[path]))
+                return nil
+            }
+            try {
+                return array(fs.readdirSync(path).map(wrap))
+            } catch (failure) {
+                const code = failure.code === 'ENOENT' ? 260 : 256
+                Object.assign(err, nativeError({domain: 'NSCocoaErrorDomain', code}))
+                return nil
+            }
+        },
         fileExistsAtPath: fs.existsSync
     }},
     NSDate: {dateWithTimeIntervalSinceNow: seconds => seconds},

@@ -20,7 +20,20 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
+	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
+
+func syncGuidesForTest(
+	ctx context.Context,
+	a *App,
+	gm *installguide.Manager,
+	vms []driver.VMListItem,
+	shown map[string]driver.VMInfo,
+	checked map[int]bool,
+	loc i18n.Locale,
+) bool {
+	return (&guideTracker{a: a, mgr: gm, checked: checked}).startMissing(ctx, vms, shown, loc)
+}
 
 func TestInstallGuideFollowsBootMedia(t *testing.T) {
 	d := reims.VMDetail{Directory: t.TempDir()}
@@ -125,7 +138,7 @@ func newInstallGuideTestApp(t *testing.T) (*App, *plugin.Manager) {
 		DataRoot:    dataRoot,
 		HostVersion: "0.3.0",
 		HostHandlers: func(pluginID string) map[string]plugin.RPCRequestHandler {
-			return a.hostHandlers(mgr, pluginID)
+			return a.hostAPISvc().Handlers(mgr, pluginID)
 		},
 	})
 	if err != nil {
@@ -210,7 +223,7 @@ func TestAutoInstallManualExitRestoresInstallGuide(t *testing.T) {
 	shown := map[string]driver.VMInfo{vmKey: det}
 
 	// 1. Initial boot starts the manual install guide and marks PID checked.
-	if !a.syncInstallGuidesOnPoll(t.Context(), gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) {
+	if !syncGuidesForTest(t.Context(), a, gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) {
 		t.Fatal("expected initial poll to start manual install guide")
 	}
 	if !gm.HasActive(vmName, pid) || !checked[pid] {
@@ -219,13 +232,13 @@ func TestAutoInstallManualExitRestoresInstallGuide(t *testing.T) {
 
 	// 2. Starting auto-install suppresses the manual guide.
 	a.beginAgentSession(mgr, guest.IDAutoInstall, det, "macOS 自动装机助手", "stage1_boot_recovery", "lock", true)
-	a.setAgentSessionAutoInstallMode(vmKey, guest.IDAutoInstall, "recovery_only")
+	a.setAgentSessionAutoInstallConfig(vmKey, guest.IDAutoInstall, "recovery_only", "", false)
 	drainWake(a.pollWake)
 	if gm.HasActive(vmName, pid) {
 		t.Fatal("auto-install session must suppress active manual install guide")
 	}
 	// Polling while session is active must NOT start the guide or keep PID poisoned as checked.
-	if a.syncInstallGuidesOnPoll(t.Context(), gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) {
+	if syncGuidesForTest(t.Context(), a, gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) {
 		t.Fatal("poll must not start manual install guide while auto-install is active")
 	}
 	if gm.HasActive(vmName, pid) {
@@ -242,7 +255,7 @@ func TestAutoInstallManualExitRestoresInstallGuide(t *testing.T) {
 	// Even if checked[pid] had remained true (e.g. session began & stopped between two polls),
 	// the recheck flag must clear checked[pid] and restore the manual guide.
 	checked[pid] = true
-	if !a.syncInstallGuidesOnPoll(t.Context(), gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) {
+	if !syncGuidesForTest(t.Context(), a, gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) {
 		t.Fatal("expected manual install guide to be restored after user stops auto-install")
 	}
 	if !gm.HasActive(vmName, pid) {
@@ -251,7 +264,7 @@ func TestAutoInstallManualExitRestoresInstallGuide(t *testing.T) {
 
 	// 4. Starting auto-install again and failing mid-run (non-completed EndSession) also restores manual guide.
 	a.beginAgentSession(mgr, guest.IDAutoInstall, det, "macOS 自动装机助手", "stage2a_offline_terminal", "lock", true)
-	a.setAgentSessionAutoInstallMode(vmKey, guest.IDAutoInstall, "recovery_only")
+	a.setAgentSessionAutoInstallConfig(vmKey, guest.IDAutoInstall, "recovery_only", "", false)
 	drainWake(a.pollWake)
 	if gm.HasActive(vmName, pid) {
 		t.Fatal("second auto-install run must suppress manual guide")
@@ -263,13 +276,13 @@ func TestAutoInstallManualExitRestoresInstallGuide(t *testing.T) {
 	if !drainWake(a.pollWake) {
 		t.Fatal("failed endAgentSession must wake pollVMs to restore manual install guide")
 	}
-	if !a.syncInstallGuidesOnPoll(t.Context(), gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) || !gm.HasActive(vmName, pid) {
+	if !syncGuidesForTest(t.Context(), a, gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) || !gm.HasActive(vmName, pid) {
 		t.Fatal("expected manual install guide restored after failed auto-install session")
 	}
 
 	// 5. Disabling the auto-install plugin mid-run also restores the manual guide.
 	a.beginAgentSession(mgr, guest.IDAutoInstall, det, "macOS 自动装机助手", "stage1_boot_recovery", "lock", true)
-	a.setAgentSessionAutoInstallMode(vmKey, guest.IDAutoInstall, "recovery_only")
+	a.setAgentSessionAutoInstallConfig(vmKey, guest.IDAutoInstall, "recovery_only", "", false)
 	drainWake(a.pollWake)
 	if gm.HasActive(vmName, pid) {
 		t.Fatal("expected manual guide suppressed before plugin disable")
@@ -280,7 +293,7 @@ func TestAutoInstallManualExitRestoresInstallGuide(t *testing.T) {
 	if !drainWake(a.pollWake) {
 		t.Fatal("disabling auto-install plugin must wake pollVMs to restore manual guide")
 	}
-	if !a.syncInstallGuidesOnPoll(t.Context(), gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) || !gm.HasActive(vmName, pid) {
+	if !syncGuidesForTest(t.Context(), a, gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) || !gm.HasActive(vmName, pid) {
 		t.Fatal("expected manual install guide restored after disabling auto-install plugin")
 	}
 }
@@ -300,9 +313,9 @@ func TestAutoInstallCompletionRestoresManualGuideAcrossModes(t *testing.T) {
 
 		// Start auto-install before first poll (as CreateWizard does).
 		a.beginAgentSession(mgr, guest.IDAutoInstall, recDet, "macOS 自动装机助手", "stage0_preflight", "lock", true)
-		a.setAgentSessionAutoInstallMode(vmKey, guest.IDAutoInstall, "recovery_only")
+		a.setAgentSessionAutoInstallConfig(vmKey, guest.IDAutoInstall, "recovery_only", "", false)
 		drainWake(a.pollWake)
-		a.syncInstallGuidesOnPoll(t.Context(), gm, []driver.VMListItem{recItem}, map[string]driver.VMInfo{vmKey: recDet}, checked, i18n.ZhCN)
+		syncGuidesForTest(t.Context(), a, gm, []driver.VMListItem{recItem}, map[string]driver.VMInfo{vmKey: recDet}, checked, i18n.ZhCN)
 		if gm.HasActive(vmName, oldPID) {
 			t.Fatal("guide must stay suppressed during recovery_only auto-install")
 		}
@@ -316,7 +329,7 @@ func TestAutoInstallCompletionRestoresManualGuideAcrossModes(t *testing.T) {
 
 		// VM restarts with newPID and installer ejected (HasInstaller=false).
 		postItem, postDet := macOSRecoveryVM(vmName, vmDir, newPID, "")
-		a.syncInstallGuidesOnPoll(t.Context(), gm, []driver.VMListItem{postItem}, map[string]driver.VMInfo{vmKey: postDet}, checked, i18n.ZhCN)
+		syncGuidesForTest(t.Context(), a, gm, []driver.VMListItem{postItem}, map[string]driver.VMInfo{vmKey: postDet}, checked, i18n.ZhCN)
 		if gm.HasActive(vmName, newPID) {
 			t.Fatal("guide must stay suppressed until recovery_only completes")
 		}
@@ -335,7 +348,7 @@ func TestAutoInstallCompletionRestoresManualGuideAcrossModes(t *testing.T) {
 		if !drainWake(a.pollWake) {
 			t.Fatal("completed auto-install session must wake pollVMs to show manual guide")
 		}
-		if !a.syncInstallGuidesOnPoll(t.Context(), gm, []driver.VMListItem{postItem}, map[string]driver.VMInfo{vmKey: postDet}, checked, i18n.ZhCN) {
+		if !syncGuidesForTest(t.Context(), a, gm, []driver.VMListItem{postItem}, map[string]driver.VMInfo{vmKey: postDet}, checked, i18n.ZhCN) {
 			t.Fatal("expected manual install guide to start after recovery_only completion")
 		}
 		if !gm.HasActive(vmName, newPID) {
@@ -371,7 +384,7 @@ func TestAutoInstallCompletionRestoresManualGuideAcrossModes(t *testing.T) {
 		checked := map[int]bool{}
 
 		a.beginAgentSession(mgr, guest.IDAutoInstall, recDet, "macOS 自动装机助手", "stage0_preflight", "lock", true)
-		a.setAgentSessionAutoInstallMode(vmKey, guest.IDAutoInstall, "full")
+		a.setAgentSessionAutoInstallConfig(vmKey, guest.IDAutoInstall, "full", "", false)
 		commitHandoff := a.prepareInstallGuideFinishHandoff(recDet)
 		if !commitHandoff(true, oldPID) {
 			t.Fatal("expected finish_install handoff commit")
@@ -393,7 +406,7 @@ func TestAutoInstallCompletionRestoresManualGuideAcrossModes(t *testing.T) {
 		if !drainWake(a.pollWake) {
 			t.Fatal("full mode completion must wake pollVMs")
 		}
-		if !a.syncInstallGuidesOnPoll(t.Context(), gm, []driver.VMListItem{postItem}, map[string]driver.VMInfo{vmKey: postDet}, checked, i18n.ZhCN) || !gm.HasActive(vmName, newPID) {
+		if !syncGuidesForTest(t.Context(), a, gm, []driver.VMListItem{postItem}, map[string]driver.VMInfo{vmKey: postDet}, checked, i18n.ZhCN) || !gm.HasActive(vmName, newPID) {
 			t.Fatal("expected manual install guide active on desktop after full mode completion")
 		}
 		// Verify checkpoint advanced to desktop (step="desktop", restart_from=0).
@@ -426,7 +439,7 @@ func TestAutoInstallCompletionRestoresManualGuideAcrossModes(t *testing.T) {
 		checked := map[int]bool{oldPID: true}
 
 		a.beginAgentSession(mgr, guest.IDAutoInstall, recDet, "macOS 自动装机助手", "stage4_finish_install", "lock", true)
-		a.setAgentSessionAutoInstallMode(vmKey, guest.IDAutoInstall, "recovery_only")
+		a.setAgentSessionAutoInstallConfig(vmKey, guest.IDAutoInstall, "recovery_only", "", false)
 		commitHandoff := a.prepareInstallGuideFinishHandoff(recDet)
 		if !commitHandoff(true, oldPID) {
 			t.Fatal("expected finish_install handoff commit")
@@ -442,7 +455,7 @@ func TestAutoInstallCompletionRestoresManualGuideAcrossModes(t *testing.T) {
 			t.Fatal("expected StopAgentSession to wake pollVMs")
 		}
 		postItem, postDet := macOSRecoveryVM(vmName, vmDir, oldPID, "")
-		if !a.syncInstallGuidesOnPoll(t.Context(), gm, []driver.VMListItem{postItem}, map[string]driver.VMInfo{vmKey: postDet}, checked, i18n.ZhCN) || !gm.HasActive(vmName, oldPID) {
+		if !syncGuidesForTest(t.Context(), a, gm, []driver.VMListItem{postItem}, map[string]driver.VMInfo{vmKey: postDet}, checked, i18n.ZhCN) || !gm.HasActive(vmName, oldPID) {
 			t.Fatal("expected manual guide to reappear after pre-restart stop")
 		}
 	})
@@ -468,7 +481,7 @@ func TestAutoInstallCompletionRestoresManualGuideAcrossModes(t *testing.T) {
 		if !a.isCompletedOverlay(vmKey) {
 			t.Fatal("expected completed overlay retained when no manual guide applies")
 		}
-		if a.syncInstallGuidesOnPoll(t.Context(), gm, []driver.VMListItem{item}, map[string]driver.VMInfo{vmKey: det}, checked, i18n.ZhCN) || gm.HasActive(vmName, pid) {
+		if syncGuidesForTest(t.Context(), a, gm, []driver.VMListItem{item}, map[string]driver.VMInfo{vmKey: det}, checked, i18n.ZhCN) || gm.HasActive(vmName, pid) {
 			t.Fatal("must not start manual install guide for normal installed VM with non-autoinstall session")
 		}
 	})
@@ -486,7 +499,7 @@ func TestAutoInstallCompletionRestoresManualGuideAcrossModes(t *testing.T) {
 		_, det := macOSRecoveryVM(vmName, vmDir, 55001, "")
 		vmKey := det.Ref().Key()
 		a.beginAgentSession(mgr, guest.IDAutoInstall, det, "macOS 自动装机助手", "stage6_desktop_ready", "lock", true)
-		a.setAgentSessionAutoInstallMode(vmKey, guest.IDAutoInstall, "recovery_only")
+		a.setAgentSessionAutoInstallConfig(vmKey, guest.IDAutoInstall, "recovery_only", "", false)
 		a.sessionMu.Lock()
 		a.agentSessions[vmKey].status = "completed"
 		a.sessionMu.Unlock()
@@ -508,7 +521,7 @@ func TestAutoInstallCompletionRestoresManualGuideAcrossModes(t *testing.T) {
 		noDirDet := driver.VMInfo{DriverID: driver.BuiltinReimsMacOSDriverID, Name: vmName, State: "running"}
 		vmKey := noDirDet.Ref().Key()
 		a.beginAgentSession(mgr, guest.IDAutoInstall, noDirDet, "macOS 自动装机助手", "stage5_wait_reboot", "lock", true)
-		a.setAgentSessionAutoInstallMode(vmKey, guest.IDAutoInstall, "recovery_only")
+		a.setAgentSessionAutoInstallConfig(vmKey, guest.IDAutoInstall, "recovery_only", "", false)
 		a.sessionMu.Lock()
 		a.agentSessions[vmKey].status = "completed"
 		a.sessionMu.Unlock()
@@ -519,7 +532,7 @@ func TestAutoInstallCompletionRestoresManualGuideAcrossModes(t *testing.T) {
 
 		postItem, postDet := macOSRecoveryVM(vmName, vmDir, pid, "")
 		checked := map[int]bool{}
-		if !a.syncInstallGuidesOnPoll(t.Context(), gm, []driver.VMListItem{postItem}, map[string]driver.VMInfo{vmKey: postDet}, checked, i18n.ZhCN) || !gm.HasActive(vmName, pid) {
+		if !syncGuidesForTest(t.Context(), a, gm, []driver.VMListItem{postItem}, map[string]driver.VMInfo{vmKey: postDet}, checked, i18n.ZhCN) || !gm.HasActive(vmName, pid) {
 			t.Fatal("expected pending handoff applied on poll to start manual guide")
 		}
 		if !installguide.HasPostInstallCheckpoint(vmDir, vmName) {
@@ -605,7 +618,7 @@ func newPermissionDenialGuideTestEnv(t *testing.T, vmName string, pid int, insta
 		DataRoot:    dataRoot,
 		HostVersion: "0.3.0",
 		HostHandlers: func(pluginID string) map[string]plugin.RPCRequestHandler {
-			return a.hostHandlers(mgr, pluginID)
+			return a.hostAPISvc().Handlers(mgr, pluginID)
 		},
 		OnSettingsChanged: func(pluginID, vmName string) {
 			a.onPluginSettingsChanged(pluginID, vmName)
@@ -716,7 +729,7 @@ func TestPermissionDenialRestoresOriginalManualInstallGuide(t *testing.T) {
 			"request_protected_phase_auth": true,
 			"prefer_until_phase_exit":      true,
 		})
-		handlers := a.hostHandlers(mgr, guest.IDAutoInstall)
+		handlers := a.hostAPISvc().Handlers(mgr, guest.IDAutoInstall)
 		_, err := handlers["host/session.begin"](context.Background(), rawReq)
 		if err == nil || !strings.Contains(err.Error(), "confirmation_denied") {
 			t.Fatalf("session.begin err = %v, want confirmation_denied", err)
@@ -745,7 +758,7 @@ func TestPermissionDenialRestoresOriginalManualInstallGuide(t *testing.T) {
 		}
 
 		// Even with checked[pid]=true, poll restores the original offline manual install guide.
-		if !a.syncInstallGuidesOnPoll(t.Context(), gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) || !gm.HasActive(vmName, pid) {
+		if !syncGuidesForTest(t.Context(), a, gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) || !gm.HasActive(vmName, pid) {
 			t.Fatal("expected original manual install guide restored after blocking permission denial")
 		}
 		// Ensure no spurious post-install checkpoint was persisted (installer never ran).
@@ -789,7 +802,7 @@ func TestPermissionDenialRestoresOriginalManualInstallGuide(t *testing.T) {
 		if !drainWake(a.pollWake) {
 			t.Fatal("async permission denial must wake pollVMs")
 		}
-		if !a.syncInstallGuidesOnPoll(t.Context(), gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) || !gm.HasActive(vmName, pid) {
+		if !syncGuidesForTest(t.Context(), a, gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) || !gm.HasActive(vmName, pid) {
 			t.Fatal("expected manual install guide restored after async denial")
 		}
 
@@ -823,22 +836,24 @@ func TestPermissionDenialRestoresOriginalManualInstallGuide(t *testing.T) {
 			"title":           "Allow installer automation",
 			"message":         "Plugin wants to run install.sh",
 		})
-		handlers := a.hostHandlers(mgr, guest.IDAutoInstall)
+		handlers := a.hostAPISvc().Handlers(mgr, guest.IDAutoInstall)
 		res, err := handlers["host/ui.confirm"](context.Background(), rawReq)
 		if err != nil {
 			t.Fatalf("host/ui.confirm returned unexpected error: %v", err)
 		}
-		if cr, ok := res.(ConfirmResolution); !ok || cr.Approved {
+		if cr, ok := res.(pluginproto.ConfirmResult); !ok || cr.Approved {
 			t.Fatalf("host/ui.confirm result = %#v, want Approved=false", res)
 		}
 		if !drainWake(a.pollWake) {
 			t.Fatal("host/ui.confirm protected_phase denial must wake pollVMs")
 		}
-		if !a.syncInstallGuidesOnPoll(t.Context(), gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) || !gm.HasActive(vmName, pid) {
+		if !syncGuidesForTest(t.Context(), a, gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) || !gm.HasActive(vmName, pid) {
 			t.Fatal("expected manual install guide restored after host/ui.confirm denial")
 		}
 	})
+}
 
+func TestBrokerAndHeadlessPermissionDenialRestoresOriginalManualInstallGuide(t *testing.T) {
 	t.Run("broker permission denial in StartAutoInstall, ResumeAutoInstall, and session.begin restores manual guide", func(t *testing.T) {
 		const vmName = "tahoe-deny-broker"
 		const pid = 61004
@@ -905,7 +920,7 @@ func TestPermissionDenialRestoresOriginalManualInstallGuide(t *testing.T) {
 		if !drainWake(a.pollWake) {
 			t.Fatal("StartAutoInstall permission denial must wake pollVMs")
 		}
-		if !a.syncInstallGuidesOnPoll(t.Context(), gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) || !gm.HasActive(vmName, pid) {
+		if !syncGuidesForTest(t.Context(), a, gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) || !gm.HasActive(vmName, pid) {
 			t.Fatal("expected manual install guide restored after StartAutoInstall broker denial")
 		}
 
@@ -919,7 +934,7 @@ func TestPermissionDenialRestoresOriginalManualInstallGuide(t *testing.T) {
 		if !drainWake(a.pollWake) {
 			t.Fatal("ResumeAutoInstall permission denial must wake pollVMs")
 		}
-		if !a.syncInstallGuidesOnPoll(t.Context(), gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) || !gm.HasActive(vmName, pid) {
+		if !syncGuidesForTest(t.Context(), a, gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) || !gm.HasActive(vmName, pid) {
 			t.Fatal("expected manual install guide restored after ResumeAutoInstall broker denial")
 		}
 
@@ -928,7 +943,7 @@ func TestPermissionDenialRestoresOriginalManualInstallGuide(t *testing.T) {
 		checked[pid] = true
 		drainWake(a.pollWake)
 		rawBegin, _ := json.Marshal(map[string]any{"vm": vmKey, "label": "Unapproved"})
-		if _, err := a.hostHandlers(mgr, unapprovedPlugin)["host/session.begin"](context.Background(), rawBegin); err == nil {
+		if _, err := a.hostAPISvc().Handlers(mgr, unapprovedPlugin)["host/session.begin"](context.Background(), rawBegin); err == nil {
 			t.Fatal("unapproved plugin host/session.begin must fail broker check")
 		}
 		if a.hasActiveAgentSession(vmKey) {
@@ -937,7 +952,7 @@ func TestPermissionDenialRestoresOriginalManualInstallGuide(t *testing.T) {
 		if !drainWake(a.pollWake) {
 			t.Fatal("unapproved plugin broker denial must wake pollVMs")
 		}
-		if !a.syncInstallGuidesOnPoll(t.Context(), gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) || !gm.HasActive(vmName, pid) {
+		if !syncGuidesForTest(t.Context(), a, gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) || !gm.HasActive(vmName, pid) {
 			t.Fatal("expected manual install guide restored after unapproved plugin broker denial")
 		}
 	})
@@ -960,7 +975,7 @@ func TestPermissionDenialRestoresOriginalManualInstallGuide(t *testing.T) {
 			"vm":                           vmKey,
 			"request_protected_phase_auth": true,
 		})
-		_, err := a.hostHandlers(mgr, guest.IDAutoInstall)["host/session.begin"](context.Background(), rawBegin)
+		_, err := a.hostAPISvc().Handlers(mgr, guest.IDAutoInstall)["host/session.begin"](context.Background(), rawBegin)
 		if err == nil || !strings.Contains(err.Error(), "confirmation_unavailable") {
 			t.Fatalf("headless session.begin err = %v, want confirmation_unavailable", err)
 		}
@@ -970,7 +985,7 @@ func TestPermissionDenialRestoresOriginalManualInstallGuide(t *testing.T) {
 		if !drainWake(a.pollWake) {
 			t.Fatal("headless confirmation_unavailable must wake pollVMs")
 		}
-		if !a.syncInstallGuidesOnPoll(t.Context(), gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) || !gm.HasActive(vmName, pid) {
+		if !syncGuidesForTest(t.Context(), a, gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) || !gm.HasActive(vmName, pid) {
 			t.Fatal("expected manual install guide restored on headless confirmation_unavailable")
 		}
 	})
@@ -1022,7 +1037,7 @@ func TestPermissionDenialRestoresOriginalManualInstallGuide(t *testing.T) {
 		if !drainWake(a.pollWake) {
 			t.Fatal("revoking per-VM allow_ai_access must wake pollVMs")
 		}
-		if !a.syncInstallGuidesOnPoll(t.Context(), gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) || !gm.HasActive(vmName, pid) {
+		if !syncGuidesForTest(t.Context(), a, gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) || !gm.HasActive(vmName, pid) {
 			t.Fatal("expected manual install guide restored after revoking allow_ai_access")
 		}
 	})
@@ -1090,7 +1105,7 @@ func TestPermissionDenialRestoresOriginalManualInstallGuide(t *testing.T) {
 		if !drainWake(a.pollWake) {
 			t.Fatal("watchAutoInstallSession cleanup must wake pollVMs")
 		}
-		if !a.syncInstallGuidesOnPoll(t.Context(), gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) || !gm.HasActive(vmName, pid) {
+		if !syncGuidesForTest(t.Context(), a, gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) || !gm.HasActive(vmName, pid) {
 			t.Fatal("expected manual install guide restored after watchAutoInstallSession cleanup")
 		}
 	})

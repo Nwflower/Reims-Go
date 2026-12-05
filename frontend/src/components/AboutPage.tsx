@@ -9,13 +9,13 @@ import { Modal } from '../ui/dialog'
 import { Segmented } from '../ui/settings'
 import { api } from '../wails'
 import { REPO_URL, siteURL } from './TitleMenus'
-import type { UpdatePhase } from './UpdateCapsule'
+import type { UpdatePhase } from '../lib/useAppUpdate'
 import { BrandMark } from '../ui/themeVisuals'
 
 const DISCORD_INVITE_URL = 'https://discord.gg/Tj682rW5rS'
 const QQ_GROUP_ID = '1136042744'
 
-export type AppUpdateChannel = 'stable' | 'alpha' | 'dev'
+type AppUpdateChannel = 'stable' | 'alpha' | 'dev'
 
 interface Props {
   locale: Locale
@@ -43,7 +43,6 @@ export const AboutPage: React.FC<Props> = ({
 }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
-  const [switchingChannel, setSwitchingChannel] = useState(false)
   const [updateErr, setUpdateErr] = useState('')
   const [qqInstalled, setQQInstalled] = useState<boolean | null>(null)
   const [openingQQ, setOpeningQQ] = useState(false)
@@ -99,7 +98,10 @@ export const AboutPage: React.FC<Props> = ({
     let cancelled = false
     api.CanOpenQQGroup()
       .then((ok) => { if (!cancelled) setQQInstalled(!!ok) })
-      .catch(() => { if (!cancelled) setQQInstalled(false) })
+      .catch((e) => {
+        console.warn('[about] CanOpenQQGroup failed:', e)
+        if (!cancelled) setQQInstalled(false)
+      })
     return () => {
       mountedRef.current = false
       cancelled = true
@@ -128,54 +130,53 @@ export const AboutPage: React.FC<Props> = ({
   }
 
   const handleChannelChange = async (next: AppUpdateChannel) => {
-    if (next === appUpdateChannel || switchingChannel) return
-    setSwitchingChannel(true)
+    if (next === appUpdateChannel) return
     setUpdateErr('')
     try {
       await onAppUpdateChannel(next)
     } catch (e) {
       setUpdateErr(String(e).replace(/^Error:\s*/, ''))
-    } finally {
-      setSwitchingChannel(false)
     }
   }
 
-  const version = appVersion ?? appUpdate?.current ?? ''
+  const visibleUpdate = appUpdate && (!appUpdate.channel || appUpdate.channel === appUpdateChannel) ? appUpdate : null
+  const visiblePhase: UpdatePhase = visibleUpdate ? updatePhase : 'none'
+  const version = appVersion ?? visibleUpdate?.current ?? ''
   const pct = updateTask && updateTask.percent >= 0 ? Math.round(updateTask.percent) : null
-  const updateAvailableKey: I18nKey = appUpdate?.channel === 'dev'
+  const updateAvailableKey: I18nKey = visibleUpdate?.channel === 'dev'
     ? 'appUpdateAvailableDev'
-    : appUpdate?.channel === 'alpha'
+    : visibleUpdate?.channel === 'alpha'
       ? 'appUpdateAvailableAlpha'
       : 'appUpdateAvailable'
 
   let updateSub: React.ReactNode = null
-  if (updatePhase === 'downloading') {
+  if (visiblePhase === 'downloading') {
     updateSub = (
       <>
-        <div className="row-sub">{tr('updateDownloadingSub', { v: appUpdate?.latest ?? '' })}{updateTask && taskDetail(updateTask) ? ` · ${taskDetail(updateTask)}` : ''}</div>
+        <div className="row-sub">{tr('updateDownloadingSub', { v: visibleUpdate?.latest ?? '' })}{updateTask && taskDetail(updateTask) ? ` · ${taskDetail(updateTask)}` : ''}</div>
         <span className="progress rg-p-progress about-update-progress" aria-hidden="true">
           <span className="progress-fill" style={{ transform: `scaleX(${(pct ?? 0) / 100})` }} />
         </span>
       </>
     )
-  } else if (updatePhase === 'ready') {
-    updateSub = <div className="row-sub">{tr('updateReadySub', { v: appUpdate?.latest ?? '' })}</div>
-  } else if (updatePhase === 'failed') {
+  } else if (visiblePhase === 'ready') {
+    updateSub = <div className="row-sub">{tr('updateReadySub', { v: visibleUpdate?.latest ?? '' })}</div>
+  } else if (visiblePhase === 'failed') {
     updateSub = <div className="row-sub warn-text" title={updateTask?.error}>{tr('updateFailedSub')}</div>
-  } else if (appUpdate?.has_update) {
-    updateSub = <div className="row-sub">{tr(updateAvailableKey, { v: appUpdate.latest })}</div>
+  } else if (visibleUpdate?.has_update) {
+    updateSub = <div className="row-sub">{tr(updateAvailableKey, { v: visibleUpdate.latest })}</div>
   } else if (updateErr) {
     updateSub = <div className="row-sub" title={updateErr}>{tr('appUpdateLookupFailed')}</div>
   }
 
   let updateAction: React.ReactNode
-  if (updatePhase === 'downloading') {
+  if (visiblePhase === 'downloading') {
     updateAction = <Button onClick={onCancelUpdate}>{tr('updateCancel')}</Button>
-  } else if (updatePhase === 'ready') {
+  } else if (visiblePhase === 'ready') {
     updateAction = <Button variant="primary" busy={installing} onClick={onInstallUpdate}>{tr('updateRestart')}</Button>
-  } else if (updatePhase === 'failed') {
+  } else if (visiblePhase === 'failed') {
     updateAction = <Button variant="primary" icon={<RotateCw size={14} aria-hidden="true" />} onClick={onDownloadUpdate}>{tr('updateRetry')}</Button>
-  } else if (updatePhase === 'available') {
+  } else if (visiblePhase === 'available') {
     updateAction = <Button variant="primary" icon={<Download size={14} aria-hidden="true" />} onClick={onDownloadUpdate}>{tr('updateDownloadInstall')}</Button>
   } else {
     updateAction = <Button busy={checkingUpdate} onClick={() => void runUpdateCheck(true)}>{tr('appCheckUpdate')}</Button>
@@ -197,15 +198,15 @@ export const AboutPage: React.FC<Props> = ({
             <div className="row-main">
               <div className="row-title">
                 {tr('appVersionTitle')} <span className="mono">{version}</span>
-                {appUpdate && !appUpdate.has_update && (
+                {visibleUpdate && !visibleUpdate.has_update && (
                   <span className="badge rg-p-badge badge-ok">{tr('appUpToDate')}</span>
                 )}
               </div>
               {updateSub}
             </div>
             <div className="row-right">
-              {appUpdate?.has_update && appUpdate.page_url && (
-                <Button variant="ghost" icon={<ExternalLink size={14} aria-hidden="true" />} onClick={() => openURL(appUpdate.page_url!)}>
+              {visibleUpdate?.has_update && visibleUpdate.page_url && (
+                <Button variant="ghost" icon={<ExternalLink size={14} aria-hidden="true" />} onClick={() => openURL(visibleUpdate.page_url!)}>
                   {tr('updateReleaseNotes')}
                 </Button>
               )}
@@ -229,9 +230,9 @@ export const AboutPage: React.FC<Props> = ({
                 value={appUpdateChannel}
                 onChange={(v) => void handleChannelChange(v)}
                 options={[
-                  { value: 'stable' as AppUpdateChannel, label: tr('appUpdateChannelStable'), disabled: switchingChannel || checkingUpdate || updatePhase === 'downloading' || installing },
-                  { value: 'alpha' as AppUpdateChannel, label: tr('appUpdateChannelAlpha'), disabled: switchingChannel || checkingUpdate || updatePhase === 'downloading' || installing },
-                  { value: 'dev' as AppUpdateChannel, label: tr('appUpdateChannelDev'), disabled: switchingChannel || checkingUpdate || updatePhase === 'downloading' || installing },
+                  { value: 'stable' as AppUpdateChannel, label: tr('appUpdateChannelStable'), disabled: updatePhase === 'downloading' || installing },
+                  { value: 'alpha' as AppUpdateChannel, label: tr('appUpdateChannelAlpha'), disabled: updatePhase === 'downloading' || installing },
+                  { value: 'dev' as AppUpdateChannel, label: tr('appUpdateChannelDev'), disabled: updatePhase === 'downloading' || installing },
                 ]}
               />
             </div>
@@ -245,7 +246,6 @@ export const AboutPage: React.FC<Props> = ({
           <div className="row">
             <div className="row-main">
               <div className="row-title">{tr('helpWebsite')}</div>
-              <div className="row-sub">{tr('aboutWebsiteSub')}</div>
             </div>
             <div className="row-right">
               <Button icon={<ExternalLink size={14} aria-hidden="true" />} onClick={() => openURL(siteURL(locale))}>
@@ -256,7 +256,6 @@ export const AboutPage: React.FC<Props> = ({
           <div className="row">
             <div className="row-main">
               <div className="row-title">{tr('helpProjectPage')}</div>
-              <div className="row-sub">{tr('aboutProjectSub')}</div>
             </div>
             <div className="row-right">
               <Button icon={<ExternalLink size={14} aria-hidden="true" />} onClick={() => openURL(REPO_URL)}>
@@ -267,7 +266,6 @@ export const AboutPage: React.FC<Props> = ({
           <div className="row">
             <div className="row-main">
               <div className="row-title">{tr('helpReportIssue')}</div>
-              <div className="row-sub">{tr('aboutIssueSub')}</div>
             </div>
             <div className="row-right">
               <Button icon={<ExternalLink size={14} aria-hidden="true" />} onClick={() => openURL(`${REPO_URL}/issues`)}>
@@ -278,7 +276,6 @@ export const AboutPage: React.FC<Props> = ({
           <div className="row">
             <div className="row-main">
               <div className="row-title">{tr('aboutLicensesTitle')}</div>
-              <div className="row-sub">{tr('aboutLicensesSub')}</div>
             </div>
             <div className="row-right">
               <Button icon={<Scale size={14} aria-hidden="true" />} onClick={() => void openLicenses()}>
@@ -292,7 +289,6 @@ export const AboutPage: React.FC<Props> = ({
           <div className="row">
             <div className="row-main">
               <div className="row-title">{tr('aboutDiscord')}</div>
-              <div className="row-sub">{tr('aboutDiscordSub')}</div>
             </div>
             <div className="row-right">
               {onCopy && (
@@ -320,9 +316,7 @@ export const AboutPage: React.FC<Props> = ({
                 <div className="row-sub">{tr('aboutQQNotInstalledSub')}</div>
               ) : qqLaunchErr ? (
                 <div className="row-sub" title={qqLaunchErr}>{tr('aboutQQLaunchFailed')}</div>
-              ) : (
-                <div className="row-sub">{tr('aboutQQGroupSub')}</div>
-              )}
+              ) : null}
             </div>
             <div className="row-right">
               {qqInstalled && !qqLaunchErr ? (

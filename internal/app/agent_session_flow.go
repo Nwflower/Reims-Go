@@ -15,7 +15,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/host/sessionoverlay"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/plugin"
-	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
+	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
 type completedOverlayEntry struct {
@@ -85,8 +85,8 @@ func (a *App) sessionHostHandlers(mgr *plugin.Manager, pluginID string) map[stri
 		return nil
 	}
 	return map[string]plugin.RPCRequestHandler{
-		"host/session.begin":  a.authorizedComputerUseVMHandler(mgr, pluginID, "qmp:write", "host/session.begin", a.handleSessionBegin),
-		"host/session.update": a.authorizedComputerUseVMHandler(mgr, pluginID, "qmp:write", "host/session.update", a.handleSessionUpdate),
+		"host/session.begin":  a.hostAPISvc().hostVMMethod(mgr, pluginID, "host/session.begin", a.handleSessionBegin),
+		"host/session.update": a.hostAPISvc().hostVMMethod(mgr, pluginID, "host/session.update", a.handleSessionUpdate),
 		"host/session.end":    a.sessionEndHandler(mgr, pluginID),
 	}
 }
@@ -105,7 +105,7 @@ func parseVMRefFromRaw(raw json.RawMessage) string {
 }
 
 func (a *App) sessionEndHandler(mgr *plugin.Manager, pluginID string) plugin.RPCRequestHandler {
-	authorized := a.authorizedComputerUseVMHandler(mgr, pluginID, "qmp:write", "host/session.end", a.handleSessionEnd)
+	authorized := a.hostAPISvc().hostVMMethod(mgr, pluginID, "host/session.end", a.handleSessionEnd)
 	return func(ctx context.Context, raw json.RawMessage) (any, error) {
 		if refStr := parseVMRefFromRaw(raw); refStr != "" {
 			if vm, err := a.resolveComputerUseVMInfo(refStr); err == nil && a.hasActiveAgentSessionOwnedBy(vm.Ref().Key(), pluginID) {
@@ -125,15 +125,8 @@ func (a *App) sessionEndHandler(mgr *plugin.Manager, pluginID string) plugin.RPC
 }
 
 func (a *App) handleSessionBegin(ctx context.Context, raw json.RawMessage, mgr *plugin.Manager, pluginID string) (any, error) {
-	var req struct {
-		VM                        string `json:"vm"`
-		Label                     string `json:"label"`
-		Stage                     string `json:"stage"`
-		TakeoverPolicy            string `json:"takeover_policy"`
-		RequestProtectedPhaseAuth bool   `json:"request_protected_phase_auth"`
-		PreferUntilPhaseExit      bool   `json:"prefer_until_phase_exit"`
-	}
-	if err := json.Unmarshal(raw, &req); err != nil {
+	req, err := decodeHostParams[pluginproto.SessionBeginParams](mgr, pluginID, "host/session.begin", raw)
+	if err != nil {
 		return nil, err
 	}
 	vm, err := a.resolveAuthorizedComputerUseVMInfo(mgr, pluginID, req.VM)
@@ -161,15 +154,8 @@ func (a *App) handleSessionBegin(ctx context.Context, raw json.RawMessage, mgr *
 }
 
 func (a *App) handleSessionUpdate(_ context.Context, raw json.RawMessage, mgr *plugin.Manager, pluginID string) (any, error) {
-	var req struct {
-		VM            string `json:"vm"`
-		Stage         string `json:"stage"`
-		Step          string `json:"step"`
-		Status        string `json:"status"`
-		Message       string `json:"message"`
-		PausedForUser *bool  `json:"paused_for_user"`
-	}
-	if err := json.Unmarshal(raw, &req); err != nil {
+	req, err := decodeHostParams[pluginproto.SessionUpdateParams](mgr, pluginID, "host/session.update", raw)
+	if err != nil {
 		return nil, err
 	}
 	vm, err := a.resolveAuthorizedComputerUseVMInfo(mgr, pluginID, req.VM)
@@ -215,12 +201,8 @@ func (a *App) handleSessionUpdate(_ context.Context, raw json.RawMessage, mgr *p
 }
 
 func (a *App) handleSessionEnd(_ context.Context, raw json.RawMessage, mgr *plugin.Manager, pluginID string) (any, error) {
-	var req struct {
-		VM      string `json:"vm"`
-		Status  string `json:"status,omitempty"`
-		Message string `json:"message,omitempty"`
-	}
-	if err := json.Unmarshal(raw, &req); err != nil {
+	req, err := decodeHostParams[pluginproto.SessionEndParams](mgr, pluginID, "host/session.end", raw)
+	if err != nil {
 		return nil, err
 	}
 	vm, err := a.resolveComputerUseVMInfo(req.VM)
@@ -275,18 +257,6 @@ func (a *App) isAutoInstallerPlugin(mgr *plugin.Manager, pluginID string) bool {
 		}
 	}
 	return false
-}
-
-func (a *App) setAgentSessionAutoInstallMode(vmKey, pluginID, mode string) {
-	mode = strings.ToLower(strings.TrimSpace(mode))
-	a.sessionMu.Lock()
-	if sess := a.agentSessions[vmKey]; sess != nil && (pluginID == "" || sess.pluginID == pluginID) {
-		sess.isAutoInstall = true
-		if mode != "" {
-			sess.autoInstallMode = mode
-		}
-	}
-	a.sessionMu.Unlock()
 }
 
 func (a *App) setAgentSessionAutoInstallConfig(vmKey, pluginID, mode, secretSetting string, saveUnlockCredential bool) {
@@ -1113,8 +1083,8 @@ func (a *App) hasEphemeralVMAccess(pluginID, vmKey string) bool {
 	return a.ephemeralVMAccess != nil && a.ephemeralVMAccess[pluginID] != nil && a.ephemeralVMAccess[pluginID][vmKey]
 }
 
-// ActiveAgentSessions returns live snapshots of all active remote-control sessions.
-func (a *App) ActiveAgentSessions() []AgentSessionView {
+// activeAgentSessions returns live snapshots of all active remote-control sessions.
+func (a *App) activeAgentSessions() []AgentSessionView {
 	now := time.Now()
 	a.sessionMu.Lock()
 	list := make([]*agentSession, 0, len(a.agentSessions))
@@ -1473,7 +1443,7 @@ func (a *App) refreshAgentSessionVisualsWithPID(vmKey string, pidHint uint32) {
 		return
 	}
 	var target *AgentSessionView
-	for _, v := range a.ActiveAgentSessions() {
+	for _, v := range a.activeAgentSessions() {
 		if v.VMKey == vmKey {
 			cp := v
 			target = &cp
@@ -1560,7 +1530,7 @@ func (a *App) syncTakeoverTargets() {
 	if !hasWindow {
 		return
 	}
-	sessions := a.ActiveAgentSessions()
+	sessions := a.activeAgentSessions()
 	targets := make(map[uint32]host.TakeoverTarget, len(sessions))
 	for _, s := range sessions {
 		var pid uint32
@@ -1603,7 +1573,7 @@ func (a *App) syncTakeoverTargets() {
 
 func (a *App) syncAgentSessionsOnPoll() {
 	a.cleanupStaleCompletedOverlays()
-	sessions := a.ActiveAgentSessions()
+	sessions := a.activeAgentSessions()
 	if len(sessions) == 0 {
 		return
 	}
@@ -1658,12 +1628,7 @@ func (a *App) closeAgentSessions() {
 }
 
 func (a *App) emitStateChangedEvent() {
-	a.mu.Lock()
-	ctx := a.ctx
-	a.mu.Unlock()
-	if ctx != nil {
-		wailsRuntime.EventsEmit(ctx, "reims:state-changed", true)
-	}
+	a.emitStateChanged()
 }
 
 func (a *App) effectiveVMPhase(vm driver.VMInfo) string {

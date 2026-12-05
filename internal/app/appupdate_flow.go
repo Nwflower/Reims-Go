@@ -1,14 +1,18 @@
 package app
 
 // In-app update: download the new release's Windows executable as a tracked
-// task, check it against the release's SHA256SUMS.txt, then swap it in and
+// task, check it against GitHub's assets[].digest SHA-256, then swap it in and
 // restart (internal/selfupdate). Running VMs are separate processes and keep
 // running; Guest Tools reconnects once the new window is up.
 
 import (
+	"archive/zip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -84,7 +88,7 @@ func (a *App) DownloadAppUpdate() (string, error) {
 		return "", a.updateErr("err.update_none")
 	case info.DownloadURL == "" || info.AssetName == "":
 		return "", a.updateErr("err.update_no_asset")
-	case info.SumsURL == "":
+	case info.AssetSHA256 == "":
 		return "", a.updateErr("err.update_no_sums")
 	}
 	for _, t := range tasks.list() {
@@ -121,14 +125,16 @@ func (a *App) DownloadAppUpdate() (string, error) {
 	return id, nil
 }
 
-// downloadAppUpdate fetches info's executable into dir and checks it against
-// the release's SHA256SUMS.txt. It returns the file and its hash.
+// downloadAppUpdate fetches info's release asset (.zip or .exe) into dir,
+// checks it against GitHub's assets[].digest SHA-256, extracts the executable
+// when a .zip archive was downloaded, and returns the executable path and its
+// SHA-256 hash.
 func downloadAppUpdate(ctx context.Context, info version.UpdateInfo, dir string, onProgress fetch.Progress) (string, string, error) {
-	client := netproxy.NewClient()
-	want, err := fetch.ExpectedSum(ctx, client, info.SumsURL, info.AssetName)
-	if err != nil {
-		return "", "", err
+	want := strings.ToLower(strings.TrimSpace(info.AssetSHA256))
+	if len(want) != 64 {
+		return "", "", errors.New("missing or invalid release asset SHA-256 digest")
 	}
+	client := netproxy.NewClient()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", "", err
 	}
@@ -136,7 +142,62 @@ func downloadAppUpdate(ctx context.Context, info version.UpdateInfo, dir string,
 	if err != nil {
 		return "", "", err
 	}
+	if strings.HasSuffix(strings.ToLower(path), ".zip") {
+		exePath, exeSum, err := extractAppUpdateZip(path, dir)
+		if err != nil {
+			return "", "", err
+		}
+		return exePath, exeSum, nil
+	}
 	return path, want, nil
+}
+
+// extractAppUpdateZip extracts the single Windows executable from a verified
+// release .zip into dir and returns its path and SHA-256 digest.
+func extractAppUpdateZip(zipPath, dir string) (string, string, error) {
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return "", "", fmt.Errorf("open update archive: %w", err)
+	}
+	defer zr.Close()
+
+	const maxUpdateExeBytes = 256 << 20 // 256 MiB safety cap against zip bombs
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		base := filepath.Base(f.Name)
+		if base == "." || base == ".." || strings.ContainsAny(f.Name, `/\`) {
+			continue
+		}
+		lower := strings.ToLower(base)
+		if !strings.HasSuffix(lower, ".exe") || strings.Contains(lower, "-cli-") {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return "", "", fmt.Errorf("read %s from update archive: %w", base, err)
+		}
+		dest := filepath.Join(dir, base)
+		out, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+		if err != nil {
+			_ = rc.Close()
+			return "", "", fmt.Errorf("create extracted update %s: %w", base, err)
+		}
+		h := sha256.New()
+		n, copyErr := io.Copy(io.MultiWriter(out, h), io.LimitReader(rc, maxUpdateExeBytes+1))
+		closeErr := errors.Join(rc.Close(), out.Close())
+		if copyErr != nil || closeErr != nil {
+			_ = os.Remove(dest)
+			return "", "", fmt.Errorf("extract %s from update archive: %w", base, errors.Join(copyErr, closeErr))
+		}
+		if n > maxUpdateExeBytes {
+			_ = os.Remove(dest)
+			return "", "", fmt.Errorf("extracted update %s exceeds %d byte limit", base, maxUpdateExeBytes)
+		}
+		return dest, hex.EncodeToString(h.Sum(nil)), nil
+	}
+	return "", "", errors.New("update archive does not contain a Windows executable")
 }
 
 // InstallAppUpdate swaps the downloaded update in for the running executable,
@@ -175,7 +236,7 @@ func (a *App) InstallAppUpdate() error {
 	}
 	a.mu.Unlock()
 	target := selfupdate.Target(exe, filepath.Base(path))
-	if err := selfupdate.SwapWithOptions(exe, target, path, version.KeepsPreviousInstall(channel)); err != nil {
+	if err := selfupdate.Swap(exe, target, path, version.KeepsPreviousInstall(channel)); err != nil {
 		return err
 	}
 	a.emitLog("app", fmt.Sprintf("Installed update %s at %s; restarting", ver, target))

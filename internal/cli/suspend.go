@@ -9,17 +9,15 @@ import (
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
-	"github.com/Nwflower/reims-go/internal/lifecycle"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
 func suspendVM(ctx context.Context, cfg *config.Config, driverID, name string) error {
-	mgr, router, err := openCLIPluginManager(cfg, false)
+	svc, closeService, err := openCLILifecycle(cfg)
 	if err != nil {
 		return err
 	}
-	defer mgr.Close()
-	svc := lifecycle.New(mgr.Registry(), router, nil)
+	defer closeService()
 	_, vm, err := svc.Resolve(ctx, driverID, name)
 	if err != nil {
 		return err
@@ -34,12 +32,11 @@ func suspendVM(ctx context.Context, cfg *config.Config, driverID, name string) e
 }
 
 func resumeVM(ctx context.Context, cfg *config.Config, driverID, name string, viaWindow bool) error {
-	mgr, router, err := openCLIPluginManager(cfg, false)
+	svc, closeService, err := openCLILifecycle(cfg)
 	if err != nil {
 		return err
 	}
-	defer mgr.Close()
-	svc := lifecycle.New(mgr.Registry(), router, nil)
+	defer closeService()
 	_, vm, err := svc.Resolve(ctx, driverID, name)
 	if err != nil {
 		return err
@@ -76,12 +73,11 @@ func resumeVM(ctx context.Context, cfg *config.Config, driverID, name string, vi
 }
 
 func discardSuspendVM(ctx context.Context, cfg *config.Config, driverID, name string) error {
-	mgr, router, err := openCLIPluginManager(cfg, false)
+	svc, closeService, err := openCLILifecycle(cfg)
 	if err != nil {
 		return err
 	}
-	defer mgr.Close()
-	svc := lifecycle.New(mgr.Registry(), router, nil)
+	defer closeService()
 	if err := svc.DiscardSuspend(ctx, driver.VMRef{DriverID: driverID, Name: name}); err != nil {
 		return err
 	}

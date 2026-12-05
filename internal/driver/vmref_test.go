@@ -42,6 +42,47 @@ func TestRouterKeepsSameNameAcrossDrivers(t *testing.T) {
 	}
 }
 
+// summaryDriver lists VMs without their settings, as reims-ctl does.
+type summaryDriver struct {
+	*fakeDriver
+	showErr error
+}
+
+func (d *summaryDriver) List(context.Context) ([]VMInfo, error) {
+	return []VMInfo{{Name: "mac", State: "running"}}, nil
+}
+
+func (d *summaryDriver) Show(context.Context, string) (VMInfo, error) {
+	return VMInfo{Name: "mac", State: "running", SSHPort: 2222}, d.showErr
+}
+
+func TestResolveVMByNameLoadsDetails(t *testing.T) {
+	reg := plugin.NewRegistry(nil)
+	d := &summaryDriver{fakeDriver: &fakeDriver{id: "test.driver.a"}}
+	if err := reg.Register(plugin.PluginDef{
+		Manifest: plugin.Manifest{ID: "test.plugin", Version: "1.0.0"},
+		Source:   plugin.SourceBuiltin, Desired: true,
+		Activate: func(_ context.Context, sc *plugin.Scope) error {
+			reg.RegisterGuestDriver(sc, d.id, d)
+			return nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reg.Reconcile(context.Background())
+	router := NewRouter(reg, nil)
+	if _, vm, err := router.ResolveVM(context.Background(), "MAC"); err != nil || vm.SSHPort != 2222 || vm.Ref().Key() != "test.driver.a:mac" {
+		t.Fatalf("ResolveVM = %+v, %v", vm, err)
+	}
+	d.showErr = errors.New("broken settings")
+	if _, _, err := router.ResolveVM(context.Background(), "mac"); !errors.Is(err, d.showErr) {
+		t.Fatalf("ResolveVM error = %v", err)
+	}
+	if _, vm, err := router.ResolveVMForDelete(context.Background(), "mac"); err != nil || vm.Name != "mac" {
+		t.Fatalf("ResolveVMForDelete = %+v, %v", vm, err)
+	}
+}
+
 func TestRouterScansDeclaredVMRoots(t *testing.T) {
 	dataRoot := t.TempDir()
 	vmDir := filepath.Join(dataRoot, "data", "linux", "vms", "ubuntu")
@@ -57,7 +98,7 @@ func TestRouterScansDeclaredVMRoots(t *testing.T) {
 	}, Source: plugin.SourceBuiltin}); err != nil {
 		t.Fatal(err)
 	}
-	router := NewRouterWithDataRoot(reg, func() string { return dataRoot })
+	router := NewRouter(reg, func() string { return dataRoot })
 	vms, err := router.ListAllVMs(context.Background())
 	if err != nil || len(vms) != 1 || !vms[0].DriverUnavailable {
 		t.Fatalf("ListAllVMs = %+v, %v", vms, err)

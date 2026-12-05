@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -69,16 +70,20 @@ func (c *Client) LockCoWDisks(ctx context.Context, paths ...string) (func(), err
 		if path == "" {
 			continue
 		}
-		path = absoluteDiskPath(path)
+		if !IsWindowsRawDevicePath(path) {
+			path = absoluteDiskPath(path)
+		}
 		keys = append(keys, fmt.Sprintf("path-%x", sha256.Sum256([]byte(diskPathKey(path)))))
-		if info, err := os.Stat(path); err == nil {
-			volume, id, err := mediaFileID(path, info)
-			if err != nil {
+		if !IsWindowsRawDevicePath(path) {
+			if info, err := os.Stat(path); err == nil {
+				volume, id, err := mediaFileID(path, info)
+				if err != nil {
+					return nil, err
+				}
+				keys = append(keys, fmt.Sprintf("file-%x-%x", volume, id))
+			} else if !errors.Is(err, os.ErrNotExist) {
 				return nil, err
 			}
-			keys = append(keys, fmt.Sprintf("file-%x-%x", volume, id))
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return nil, err
 		}
 	}
 
@@ -223,13 +228,18 @@ func (c *Client) RegisterCoWClone(ctx context.Context, o CreateOpts, stdout, std
 }
 
 func (c *Client) createWithDisk(ctx context.Context, o CreateOpts, args []string, stdout, stderr io.Writer) error {
-	disk := absoluteDiskPath(config.ExpandHomePath(o.Disk))
+	disk := config.ExpandHomePath(o.Disk)
+	if !IsWindowsRawDevicePath(disk) {
+		disk = absoluteDiskPath(disk)
+	}
 	paths := []string{disk}
-	if err := visitDiskBackings(disk, func(parent string) bool {
-		paths = append(paths, parent)
-		return false
-	}); err != nil {
-		return err
+	if !IsWindowsRawDevicePath(disk) {
+		if err := visitDiskBackings(disk, func(parent string) bool {
+			paths = append(paths, parent)
+			return false
+		}); err != nil {
+			return err
+		}
 	}
 	release, err := c.LockCoWDisks(ctx, paths...)
 	if err != nil {
@@ -237,7 +247,11 @@ func (c *Client) createWithDisk(ctx context.Context, o CreateOpts, args []string
 	}
 	defer release()
 
-	switch o.DiskMode {
+	mode := strings.ToLower(strings.TrimSpace(o.DiskMode))
+	if mode == "" && IsWindowsRawDevicePath(disk) {
+		mode = "in-place"
+	}
+	switch mode {
 	case "in-place", "inplace", "link":
 	default:
 		// reims-ctl may copy a large image. Its source and backing files are
@@ -261,13 +275,47 @@ func (c *Client) createWithDisk(ctx context.Context, o CreateOpts, args []string
 	return c.run(ctx, stdout, stderr, args...)
 }
 
-func (c *Client) deleteWithCoW(ctx context.Context, name string, keepFiles bool, removeVM func() error) error {
+var deleteDirRetryDelays = []time.Duration{
+	50 * time.Millisecond,
+	100 * time.Millisecond,
+	150 * time.Millisecond,
+	250 * time.Millisecond,
+	400 * time.Millisecond,
+	600 * time.Millisecond,
+	800 * time.Millisecond,
+}
+
+func (c *Client) lockDeleteRegistry(ctx context.Context) (func(), error) {
+	if c.imagesDir != "" {
+		return c.lockCoWRegistry(ctx)
+	}
+	if c.registryDir == "" {
+		return func() {}, nil
+	}
+	if err := os.MkdirAll(c.registryDir, 0o755); err != nil {
+		return nil, err
+	}
+	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	release, err := filelock.Acquire(wait, filepath.Join(c.registryDir, ".reims-go-delete.lock"), 0)
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		return nil, i18n.NewCodedError(c.Locale, "E_COW_REGISTRY_BUSY", "err.clone.registry_busy", nil, err)
+	}
+	return release, err
+}
+
+func (c *Client) deleteWithCoW(ctx context.Context, name string, keepFiles bool, stdout io.Writer, removeVM func() error) error {
 	if keepFiles {
-		registry, err := c.lockCoWRegistry(ctx)
-		if err != nil {
-			return err
+		if c.imagesDir != "" || c.registryDir != "" {
+			registry, err := c.lockDeleteRegistry(ctx)
+			if err != nil {
+				return err
+			}
+			defer registry()
 		}
-		defer registry()
+		return removeVM()
+	}
+	if c.registryDir == "" {
 		return removeVM()
 	}
 
@@ -276,14 +324,17 @@ func (c *Client) deleteWithCoW(ctx context.Context, name string, keepFiles bool,
 		return err
 	}
 	vm := findRegisteredVM(vms, name)
-	disk, managedPath := c.deletionDisk(vm)
-	release, err := c.LockCoWDisks(ctx, disk)
-	if err != nil {
-		return err
+	var disk, managedPath string
+	if c.imagesDir != "" {
+		disk, managedPath = c.deletionDisk(vm)
+		release, err := c.LockCoWDisks(ctx, disk)
+		if err != nil {
+			return err
+		}
+		defer release()
 	}
-	defer release()
 
-	registry, err := c.lockCoWRegistry(ctx)
+	registry, err := c.lockDeleteRegistry(ctx)
 	if err != nil {
 		return err
 	}
@@ -299,8 +350,10 @@ func (c *Client) deleteWithCoW(ctx context.Context, name string, keepFiles bool,
 	if vm.Directory == "" {
 		return removeVM()
 	}
-	if currentDisk, currentManaged := c.deletionDisk(current); currentDisk != disk || currentManaged != managedPath {
-		return fmt.Errorf("VM %s changed its disk while waiting to delete it", name)
+	if c.imagesDir != "" {
+		if currentDisk, currentManaged := c.deletionDisk(current); currentDisk != disk || currentManaged != managedPath {
+			return fmt.Errorf("VM %s changed its disk while waiting to delete it", name)
+		}
 	}
 
 	// The upstream tool only removes a directory containing vm.toml. A
@@ -309,17 +362,73 @@ func (c *Client) deleteWithCoW(ctx context.Context, name string, keepFiles bool,
 	if cfgErr != nil && !errors.Is(cfgErr, os.ErrNotExist) {
 		return cfgErr
 	}
-	overlay := newDiskMatch(managedPath)
-	vmDir := absoluteDiskPath(vm.Directory)
-	match := func(path string) bool {
-		return overlay.matches(path) || (cfgErr == nil &&
-			(pathInDirectory(vm.Directory, path) || pathInDirectory(vmDir, absoluteDiskPath(path))))
+	hadConfig := cfgErr == nil
+	var overlay diskMatch
+	if c.imagesDir != "" {
+		overlay = newDiskMatch(managedPath)
+		vmDir := absoluteDiskPath(vm.Directory)
+		match := func(path string) bool {
+			return overlay.matches(path) || (hadConfig &&
+				(pathInDirectory(vm.Directory, path) || pathInDirectory(vmDir, absoluteDiskPath(path))))
+		}
+		if err := c.checkCoWBackingUse(vms, name, match); err != nil {
+			return err
+		}
 	}
-	if err := c.checkCoWBackingUse(vms, name, match); err != nil {
-		return err
+
+	if hadConfig && c.dirUsedByOtherVM(vms, name, vm.Directory) {
+		return fmt.Errorf("VM directory %s is used by another registered VM", vm.Directory)
 	}
-	if err := removeVM(); err != nil {
-		return err
+	removeErr := removeVM()
+	// Upstream `reims-ctl delete` writes vms.toml before calling remove_dir_all
+	// without retries (reims-vgpu 2df30ff cli.rs:1049-1060). On Windows, a brief
+	// sharing violation or NTFS delete-pending state can leave the directory behind
+	// after unregistration, blocking a subsequent create of the same VM name.
+	if hadConfig {
+		_, statErr := os.Stat(vm.Directory)
+		dirExists := !errors.Is(statErr, os.ErrNotExist)
+		if removeErr != nil || dirExists {
+			afterVMs, regErr := readRegisteredVMs(c.registryDir)
+			unregistered := regErr == nil && findRegisteredVM(afterVMs, name).Directory == ""
+			if !unregistered {
+				if removeErr != nil {
+					return removeErr
+				}
+				return nil
+			}
+			if dirExists {
+				if c.dirUsedByOtherVM(afterVMs, name, vm.Directory) {
+					if removeErr != nil {
+						return removeErr
+					}
+				} else if cleanupErr := removeVMDirWithRetry(ctx, vm.Directory); cleanupErr == nil {
+					if removeErr != nil && stdout != nil {
+						_, _ = fmt.Fprintf(stdout, "Removed remaining VM directory %s after retry\n", vm.Directory)
+					}
+					// In upstream reims-vgpu 2df30ff cli.rs:1049-1060, remove_dir_all is
+					// the only step after vms.toml is saved; once the leftover directory
+					// is cleanly removed, the transient remove_dir_all error is recovered
+					// unless the caller canceled ctx.
+					if ctx.Err() == nil {
+						removeErr = nil
+					}
+				} else if removeErr != nil {
+					removeErr = fmt.Errorf("%w (VM unregistered, failed to remove %s: %v)", removeErr, vm.Directory, cleanupErr)
+				} else {
+					removeErr = fmt.Errorf("remove %s: %w", vm.Directory, cleanupErr)
+				}
+			}
+			// If !dirExists && removeErr != nil, preserve removeErr instead of
+			// masking a failure that happened after the directory was already gone.
+			if managedPath != "" && !c.hasOtherDiskOwner(afterVMs, name, overlay) {
+				if err := os.Remove(managedPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+					removeErr = errors.Join(removeErr, fmt.Errorf("remove clone disk %s: %w", managedPath, err))
+				}
+			}
+			return removeErr
+		}
+	} else if removeErr != nil {
+		return removeErr
 	}
 
 	if managedPath != "" && !c.hasOtherDiskOwner(vms, name, overlay) {
@@ -328,6 +437,88 @@ func (c *Client) deleteWithCoW(ctx context.Context, name string, keepFiles bool,
 		}
 	}
 	return nil
+}
+
+func (c *Client) dirUsedByOtherVM(vms []driver.VMInfo, excludeName, dir string) bool {
+	absDir := absoluteDiskPath(dir)
+	for _, vm := range vms {
+		if vm.Name == excludeName {
+			continue
+		}
+		if sameDiskPath(vm.Directory, dir) || sameDiskPath(absoluteDiskPath(vm.Directory), absDir) ||
+			pathInDirectory(dir, vm.Directory) || pathInDirectory(absDir, absoluteDiskPath(vm.Directory)) {
+			return true
+		}
+		var disk string
+		if c.imagesDir != "" {
+			disk = c.registeredDisk(vm)
+		} else if d, err := vmSystemDisk(vm.Directory); err == nil {
+			disk = d
+		}
+		if disk != "" && (pathInDirectory(dir, disk) || pathInDirectory(absDir, absoluteDiskPath(disk))) {
+			return true
+		}
+	}
+	return false
+}
+
+func removeVMDirWithRetry(ctx context.Context, dir string) error {
+	var lastErr error
+	for attempt := 0; attempt <= len(deleteDirRetryDelays); attempt++ {
+		if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		err := os.RemoveAll(dir)
+		if err == nil {
+			if _, statErr := os.Stat(dir); errors.Is(statErr, os.ErrNotExist) {
+				return nil
+			}
+			err = fmt.Errorf("directory still present after removal: %s", dir)
+		} else if errors.Is(err, os.ErrPermission) {
+			makeTreeWritable(dir)
+			if retryErr := os.RemoveAll(dir); retryErr == nil {
+				if _, statErr := os.Stat(dir); errors.Is(statErr, os.ErrNotExist) {
+					return nil
+				}
+				err = fmt.Errorf("directory still present after removal: %s", dir)
+			} else {
+				err = retryErr
+			}
+		}
+		lastErr = err
+		if attempt == len(deleteDirRetryDelays) {
+			break
+		}
+		delay := deleteDirRetryDelays[attempt]
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return errors.Join(lastErr, ctx.Err())
+		case <-timer.C:
+		}
+	}
+	return lastErr
+}
+
+func makeTreeWritable(dir string) {
+	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.Type()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			_ = os.Chmod(p, 0o700)
+		} else {
+			_ = os.Chmod(p, 0o600)
+		}
+		return nil
+	})
 }
 
 func (c *Client) deletionDisk(vm driver.VMInfo) (disk, managedPath string) {
@@ -425,6 +616,9 @@ func (c *Client) checkCoWBackingUse(vms []driver.VMInfo, excludeVM string, match
 func visitDiskBackings(disk string, visit func(string) bool) error {
 	seen := make(map[string]bool)
 	for disk != "" {
+		if IsWindowsRawDevicePath(disk) {
+			return nil
+		}
 		key := diskPathKey(absoluteDiskPath(disk))
 		if seen[key] {
 			return nil
@@ -455,6 +649,9 @@ func newDiskMatch(path string) diskMatch {
 	if path == "" {
 		return diskMatch{}
 	}
+	if IsWindowsRawDevicePath(path) {
+		return diskMatch{path: path}
+	}
 	path = absoluteDiskPath(path)
 	info, _ := os.Stat(path)
 	return diskMatch{path: path, info: info}
@@ -477,6 +674,9 @@ func (d diskMatch) matches(path string) bool {
 }
 
 func absoluteDiskPath(path string) string {
+	if IsWindowsRawDevicePath(path) {
+		return strings.ReplaceAll(strings.TrimSpace(path), "/", `\`)
+	}
 	if abs, err := filepath.Abs(path); err == nil {
 		path = abs
 	}

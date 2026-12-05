@@ -79,7 +79,7 @@ func SealSuspend(d VMDetail, active rt.Installed, paths []string) (SuspendInfo, 
 	}
 	dir := d.Directory
 	tmp := SuspendStatePath(dir) + ".tmp"
-	state, err := os.OpenFile(tmp, os.O_RDWR, 0)
+	state, err := openStagedSuspendState(tmp)
 	if err != nil {
 		return SuspendInfo{}, err
 	}
@@ -113,10 +113,10 @@ func SealSuspend(d VMDetail, active rt.Installed, paths []string) (SuspendInfo, 
 	if err := stageSuspendRecord(metaTmp, record); err != nil {
 		return SuspendInfo{}, err
 	}
-	if err := os.Rename(tmp, SuspendStatePath(dir)); err != nil {
+	if err := renameSuspendFile(tmp, SuspendStatePath(dir)); err != nil {
 		return SuspendInfo{}, err
 	}
-	if err := os.Rename(metaTmp, SuspendMetaPath(dir)); err != nil {
+	if err := renameSuspendFile(metaTmp, SuspendMetaPath(dir)); err != nil {
 		return SuspendInfo{}, err
 	}
 	return record.SuspendInfo, nil

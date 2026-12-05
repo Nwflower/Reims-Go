@@ -1,5 +1,4 @@
 ObjC.import('AppKit')
-ObjC.import('CoreFoundation')
 ObjC.import('CoreGraphics')
 ObjC.import('Foundation')
 
@@ -7,25 +6,31 @@ function overlaps(a, b) {
     return a.X < b.X + b.Width && b.X < a.X + a.Width && a.Y < b.Y + b.Height && b.Y < a.Y + a.Height
 }
 
+function isDockBackdrop(window, bounds, display) {
+    // The Dock reports a display-sized layer even while only its bar is visible.
+    if (window.kCGWindowLayer !== Number($.CGWindowLevelForKey($.kCGDockWindowLevelKey)) ||
+        bounds.X !== display.origin.x || bounds.Y !== display.origin.y ||
+        bounds.Width !== display.size.width || bounds.Height !== display.size.height) return false
+    const owner = $.NSRunningApplication.runningApplicationWithProcessIdentifier(window.kCGWindowOwnerPID)
+    const bundle = owner && !owner.isNil() ? owner.bundleIdentifier : null
+    return !!bundle && !bundle.isNil() && bundle.js === 'com.apple.dock'
+}
+
 function activeWindow() {
     // QMP captures the main display. The experimental mode requires a single display.
-    if ($.NSScreen.screens.count !== 1) return null
+    if (Number($.NSScreen.screens.count) !== 1) return null
     const display = $.CGDisplayBounds($.CGMainDisplayID())
     const displayWidth = Math.round(display.size.width)
     const displayHeight = Math.round(display.size.height)
     if (!(displayWidth > 0 && displayHeight > 0)) return null
 
     const app = $.NSWorkspace.sharedWorkspace.frontmostApplication
-    if (!app || app.isNil() || app.activationPolicy !== $.NSApplicationActivationPolicyRegular) return null
+    if (!app || app.isNil() || Number(app.activationPolicy) !== Number($.NSApplicationActivationPolicyRegular)) return null
     const options = $.kCGWindowListOptionOnScreenOnly | $.kCGWindowListExcludeDesktopElements
     const raw = $.CGWindowListCopyWindowInfo(options, 0)
     if (!raw) return null
-    let windows
-    try {
-        windows = ObjC.deepUnwrap(ObjC.castRefToObject(raw))
-    } finally {
-        $.CFRelease(raw)
-    }
+    // The JXA bridge manages this reference. Releasing it manually crashes osascript.
+    const windows = ObjC.deepUnwrap(ObjC.castRefToObject(raw))
     if (!Array.isArray(windows)) return null
     const appPID = app.processIdentifier
     const foreignAbove = []
@@ -33,7 +38,7 @@ function activeWindow() {
         const bounds = window && window.kCGWindowBounds
         if (!bounds || !(window.kCGWindowAlpha > 0.01)) continue
         if (window.kCGWindowOwnerPID !== appPID) {
-            foreignAbove.push(bounds)
+            if (!isDockBackdrop(window, bounds, display)) foreignAbove.push(bounds)
             continue
         }
         if (window.kCGWindowLayer !== 0 || !(bounds.Width >= 32 && bounds.Height >= 32)) continue

@@ -13,7 +13,7 @@ export const hasGuestArt = (family: GuestFamily): boolean => ART_FAMILIES.includ
  * names. macOS keeps its version artwork (VersionArt), so this returns null
  * for it and for an unknown family and the caller falls back to that artwork.
  */
-export const GuestIcon: React.FC<{ family: GuestFamily; size?: number }> = ({ family, size = 15 }) => {
+const GuestIcon: React.FC<{ family: GuestFamily; size?: number }> = ({ family, size = 15 }) => {
   switch (family) {
     case 'linux':
       return <HostIcon name="guest-linux"><Terminal size={size} aria-hidden="true" /></HostIcon>

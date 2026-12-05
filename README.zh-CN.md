@@ -117,7 +117,7 @@ reims-go vm start macos-tahoe | Out-Host      # 启动虚拟机
 <details>
 <summary>从源码构建</summary>
 
-需要 Go 1.26+、Node.js 22、pnpm 10 和 [Wails CLI](https://wails.io/docs/gettingstarted/installation) v2.17.1，在仓库根目录运行 `wails build`，产物在 `build\bin\reims-go.exe`。运行时由 [Reims vGPU fork](https://github.com/yxc0915/reims-vgpu) 单独构建。
+需要 Go 1.26+、Node.js 22、pnpm 10 和 [Wails CLI](https://wails.io/docs/gettingstarted/installation) v2.17.1，在仓库根目录运行 `wails build`，产物在 `build\bin\reims-go.exe`。运行时由 [Reims vGPU fork](https://github.com/reims-go/reims-vgpu) 单独构建。
 
 </details>
 

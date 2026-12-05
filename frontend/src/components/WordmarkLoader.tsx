@@ -1,23 +1,14 @@
 import React, { useEffect, useId, useRef } from 'react'
+import {
+  WORDMARK_GRADIENT,
+  WORDMARK_ORIGIN,
+  WORDMARK_STROKES,
+  WORDMARK_STROKE_WIDTH,
+  WORDMARK_VIEWBOX,
+} from './wordmark.gen'
 
-// Strokes of the Reims-Go wordmark (scripts/brand/wordmark.py), in pen order.
-// Coordinates sit in the generator's baseline frame (translate 4 107).
-type Stroke =
-  | { kind: 'path'; d: string; ink: 'ink' | 'dash' | 'brand' }
-  | { kind: 'dot'; cx: number; cy: number; r: number }
-
-const STROKES: Stroke[] = [
-  { kind: 'path', ink: 'ink', d: 'M7.5 -7.5V-36A24 28.5 0 0 1 31.5 -64.5' },
-  { kind: 'path', ink: 'ink', d: 'M50.5 -36H107.5A28.5 28.5 0 1 0 100.18 -16.93' },
-  { kind: 'path', ink: 'ink', d: 'M133.5 -64.5V-7.5' },
-  { kind: 'dot', cx: 133.5, cy: -94, r: 9 },
-  { kind: 'path', ink: 'ink', d: 'M159.5 -7.5V-36A22 28.5 0 0 1 203.5 -36V-7.5M203.5 -36A22 28.5 0 0 1 247.5 -36V-7.5' },
-  { kind: 'path', ink: 'ink', d: 'M311.05 -59.02A21 14.25 0 0 0 273.5 -50.25A21 14.25 0 0 0 294.5 -36A21 14.25 0 0 1 315.5 -21.75A21 14.25 0 0 1 277.95 -12.98' },
-  { kind: 'path', ink: 'dash', d: 'M340.5 -36H358.5' },
-  { kind: 'path', ink: 'brand', d: 'M440.5 -36A28.5 28.5 0 1 1 440.5 -36.01' },
-  { kind: 'path', ink: 'brand', d: 'M440.5 -64.5V0A28.5 22.5 0 0 1 387.32 11.25' },
-  { kind: 'path', ink: 'brand', d: 'M523.5 -36A28.5 28.5 0 1 1 523.5 -36.01' },
-]
+// Geometry comes from scripts/brand/wordmark.py through wordmark.gen.ts: the
+// strokes are in pen order, in the generator's baseline frame.
 
 // Pen timing, in ms. Writing speed is constant, so long strokes take longer.
 const PX_PER_MS = 0.62
@@ -101,20 +92,20 @@ export const WordmarkLoader: React.FC<Props> = ({ width = 168, label, className 
       <svg
         ref={svgRef}
         className="wordmark-loader-svg"
-        viewBox="0 0 539 141"
+        viewBox={`0 0 ${WORDMARK_VIEWBOX.width} ${WORDMARK_VIEWBOX.height}`}
         width={width}
-        height={Math.round((width * 141) / 539)}
+        height={Math.round((width * WORDMARK_VIEWBOX.height) / WORDMARK_VIEWBOX.width)}
         aria-hidden="true"
       >
         <defs>
-          <linearGradient id={gid} gradientUnits="userSpaceOnUse" x1="376" y1="0" x2="531" y2="0">
-            <stop offset="0" stopColor="#3b8cff" />
-            <stop offset="0.5" stopColor="#6d5dfc" />
-            <stop offset="1" stopColor="#ff7a9a" />
+          <linearGradient id={gid} gradientUnits="userSpaceOnUse" x1={WORDMARK_GRADIENT.x1} y1="0" x2={WORDMARK_GRADIENT.x2} y2="0">
+            {WORDMARK_GRADIENT.stops.map((color, i) => (
+              <stop key={color} offset={i / (WORDMARK_GRADIENT.stops.length - 1)} stopColor={color} />
+            ))}
           </linearGradient>
         </defs>
-        <g transform="translate(4 107)" fill="none" strokeWidth="15" strokeLinecap="round" strokeLinejoin="round">
-          {STROKES.map((s, i) => s.kind === 'dot' ? (
+        <g transform={`translate(${WORDMARK_ORIGIN.x} ${WORDMARK_ORIGIN.y})`} fill="none" strokeWidth={WORDMARK_STROKE_WIDTH} strokeLinecap="round" strokeLinejoin="round">
+          {WORDMARK_STROKES.map((s, i) => s.kind === 'dot' ? (
             <circle
               key={i}
               data-stroke=""

@@ -219,9 +219,9 @@ func TestPluginFileGrantsExpireAndAreCapped(t *testing.T) {
 	if _, err := a.issuePluginFileGrant("vendor.panel", path, true); err == nil {
 		t.Fatal("plugin exceeded its file grant limit")
 	}
-	grant := a.pluginFiles[first]
+	grant := a.hostAPI.pluginFiles[first]
 	grant.Expires = time.Now().Add(-time.Minute)
-	a.pluginFiles[first] = grant
+	a.hostAPI.pluginFiles[first] = grant
 	if _, err := a.pluginFilePath("vendor.panel", first, true); err == nil {
 		t.Fatal("expired file grant was accepted")
 	}

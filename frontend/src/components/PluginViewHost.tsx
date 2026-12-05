@@ -1,10 +1,9 @@
 import React from 'react'
-import { t } from '../i18n'
+import { locText, t } from '../i18n'
 import { Locale, ViewContribution } from '../types'
 import { Button } from '../ui/controls'
 import { Modal } from '../ui/dialog'
 import { PluginPanelFrame } from './PluginPanelFrame'
-import { locText } from './SchemaForm'
 
 interface Props {
   view: ViewContribution

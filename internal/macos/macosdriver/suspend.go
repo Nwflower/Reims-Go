@@ -78,6 +78,10 @@ func (d *ReimsMacOSDriver) Suspend(ctx context.Context, req driver.SuspendReques
 }
 
 func (d *ReimsMacOSDriver) Resume(ctx context.Context, req driver.ResumeRequest) (driver.StartResult, error) {
+	return d.resumeWithHost(ctx, req, host.Inspect)
+}
+
+func (d *ReimsMacOSDriver) resumeWithHost(ctx context.Context, req driver.ResumeRequest, inspect func(string) host.Report) (driver.StartResult, error) {
 	c, active, err := d.startClient()
 	if err != nil {
 		return driver.StartResult{}, err
@@ -87,10 +91,10 @@ func (d *ReimsMacOSDriver) Resume(ctx context.Context, req driver.ResumeRequest)
 		return driver.StartResult{}, err
 	}
 	defer release()
-	return d.resumeLocked(ctx, c, active, cur, req.ExtraEnv, req.Stdout, req.Stderr)
+	return d.resumeLocked(ctx, c, active, cur, req.ExtraEnv, req.Stdout, req.Stderr, inspect)
 }
 
-func (d *ReimsMacOSDriver) resumeLocked(ctx context.Context, c *reims.Client, active rt.Installed, cur reims.VMDetail, extraEnv []string, stdout, stderr io.Writer) (driver.StartResult, error) {
+func (d *ReimsMacOSDriver) resumeLocked(ctx context.Context, c *reims.Client, active rt.Installed, cur reims.VMDetail, extraEnv []string, stdout, stderr io.Writer, inspect func(string) host.Report) (driver.StartResult, error) {
 	if d.opts.PrepareNetwork != nil {
 		releaseNet, err := d.opts.PrepareNetwork(ctx, cur.Name, true)
 		if err != nil {
@@ -107,7 +111,7 @@ func (d *ReimsMacOSDriver) resumeLocked(ctx context.Context, c *reims.Client, ac
 		stderr = io.Discard
 	}
 	cfg := d.getConfig()
-	rep := host.Inspect(cfg.DataRoot)
+	rep := inspect(cfg.DataRoot)
 	var qmpAddr string
 	if d.opts.ManagedByDesktop && cur.State == "stopped" && reims.HasSuspendState(cur.Directory) && rep.NeedsColdRebootWorkaround {
 		sockPath := qmp.RebootSocketPath(cur.Directory, cfg.TempDir(), cur.Name)

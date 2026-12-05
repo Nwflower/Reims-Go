@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 
+	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/dataroot"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
-	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 var (
@@ -21,42 +21,22 @@ var (
 // Hyper-V / WHPX boot switch in Settings. Toggling this flag alone never runs
 // any system virtualization or boot configuration command.
 func (a *App) SetEnableHypervisorSwitch(enabled bool) error {
-	a.mu.Lock()
-	prev := a.cfg.EnableHypervisorSwitch
-	a.cfg.EnableHypervisorSwitch = enabled
-	err := a.saveConfigLocked()
-	if err != nil {
-		a.cfg.EnableHypervisorSwitch = prev
+	if err := a.setPreference(func(cfg *config.Config) { cfg.EnableHypervisorSwitch = enabled }); err != nil {
+		return err
 	}
-	ctx := a.ctx
-	a.mu.Unlock()
-	if err == nil && ctx != nil {
-		wailsRuntime.EventsEmit(ctx, "reims:state-changed", true)
-	}
-	return err
-}
-
-// EnableWHPX enables Windows Hypervisor Platform (if missing) and sets Windows
-// hypervisor boot launch to auto via UAC. Declining UAC is a no-op.
-func (a *App) EnableWHPX() error {
-	_, err := a.setHypervisorBootInternal(true)
-	return err
+	a.emitStateChanged()
+	return nil
 }
 
 // SetHypervisorBoot prompts for UAC and updates Windows hypervisor boot launch
 // (`auto` when enable is true, `off` when false). It returns changed=false with
 // err=nil when the person declines the UAC prompt, and never restarts Windows.
 func (a *App) SetHypervisorBoot(enable bool) (bool, error) {
-	return a.setHypervisorBootInternal(enable)
-}
-
-func (a *App) setHypervisorBootInternal(enable bool) (bool, error) {
 	a.mu.Lock()
 	loc := i18n.EffectiveLocale(a.cfg.Locale)
 	dataRoot := a.cfg.DataRoot
 	needsSetup := a.needsSetup
 	rootStatus := a.root
-	ctx := a.ctx
 	if rootStatus.ReadOnly {
 		a.mu.Unlock()
 		return false, dataroot.Error(loc, rootStatus)
@@ -124,9 +104,7 @@ func (a *App) setHypervisorBootInternal(enable bool) (bool, error) {
 	} else {
 		a.emitLog("host", "Updated Windows hypervisor boot configuration (next boot: "+pending+"); restart Windows manually to apply")
 	}
-	if ctx != nil {
-		wailsRuntime.EventsEmit(ctx, "reims:state-changed", true)
-	}
+	a.emitStateChanged()
 	return true, nil
 }
 

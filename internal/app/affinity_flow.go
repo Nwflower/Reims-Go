@@ -7,7 +7,6 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/vmstart"
-	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // VMAffinityUpdate is the payload passed from the UI to save and live-apply a
@@ -39,22 +38,10 @@ type VMAffinityStatus struct {
 func (a *App) findRunningVMPID(ctx context.Context, name string) int {
 	if c, err := a.client(); err == nil {
 		if vms, lerr := c.List(ctx); lerr == nil {
-			for _, vm := range vms {
-				if vm.Name == name && vm.State == "running" && vm.PID != nil && *vm.PID > 0 {
-					return *vm.PID
-				}
-			}
-			return 0
+			return runningPIDByName(vms, name)
 		}
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	for _, vm := range a.lastVMs {
-		if vm.Name == name && vm.State == "running" && vm.PID != nil && *vm.PID > 0 {
-			return *vm.PID
-		}
-	}
-	return 0
+	return a.cachedVMPID(name)
 }
 
 func buildVMAffinityStatus(detail driver.VMInfo, rep host.Report, globalAutoPin bool, pid int) VMAffinityStatus {
@@ -97,10 +84,7 @@ func buildVMAffinityStatus(detail driver.VMInfo, rep host.Report, globalAutoPin 
 
 // GetVMAffinity returns the per-VM processor affinity configuration, resolved
 // effective CPU set, and live QEMU process affinity mask when running.
-func (a *App) GetVMAffinity(name string) (VMAffinityStatus, error) {
-	return a.GetVMAffinityWithDriver("", name)
-}
-func (a *App) GetVMAffinityWithDriver(driverID, name string) (VMAffinityStatus, error) {
+func (a *App) GetVMAffinity(driverID, name string) (VMAffinityStatus, error) {
 	vm, err := a.resolveVMInfo(driverID, name)
 	if err != nil {
 		return VMAffinityStatus{}, err
@@ -128,10 +112,7 @@ func (a *App) GetVMAffinityWithDriver(driverID, name string) (VMAffinityStatus, 
 
 // SetVMAffinity saves a VM's processor affinity mapping and immediately applies
 // it (plus EcoQoS power-throttling control) to the running QEMU process if active.
-func (a *App) SetVMAffinity(name string, req VMAffinityUpdate) (VMAffinityStatus, error) {
-	return a.SetVMAffinityWithDriver("", name, req)
-}
-func (a *App) SetVMAffinityWithDriver(driverID, name string, req VMAffinityUpdate) (VMAffinityStatus, error) {
+func (a *App) SetVMAffinity(driverID, name string, req VMAffinityUpdate) (VMAffinityStatus, error) {
 	vm, err := a.resolveVMInfo(driverID, name)
 	if err != nil {
 		return VMAffinityStatus{}, err
@@ -140,7 +121,7 @@ func (a *App) SetVMAffinityWithDriver(driverID, name string, req VMAffinityUpdat
 	if err != nil {
 		return VMAffinityStatus{}, err
 	}
-	if driver.IsHosted(vm.Capabilities) || (len(vm.Capabilities) > 0 && !driver.HasCapability(vm.Capabilities, driver.CapAffinity)) {
+	if driver.IsHosted(vm.Capabilities) || !driver.SupportsCapability(vm.Capabilities, driver.CapAffinity) {
 		return VMAffinityStatus{}, fmt.Errorf("CPU affinity is not available for %s", name)
 	}
 	if detail.Directory == "" {
@@ -180,8 +161,6 @@ func (a *App) SetVMAffinityWithDriver(driverID, name string, req VMAffinityUpdat
 			return buildVMAffinityStatus(detail, rep, globalAutoPin, pid), applyErr
 		}
 	}
-	if a.ctx != nil {
-		wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
-	}
+	a.emitStateChanged()
 	return buildVMAffinityStatus(detail, rep, globalAutoPin, pid), nil
 }

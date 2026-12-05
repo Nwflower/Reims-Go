@@ -51,7 +51,7 @@ export function formatLocaleNumber(locale: string, value: number, precision = -1
 const MAX_ICU_DEPTH = 16
 const MAX_ICU_TEMPLATE_LEN = 16384
 
-export function parseICU(tmpl: string): ICUNode[] | null {
+function parseICU(tmpl: string): ICUNode[] | null {
   if (tmpl.length > MAX_ICU_TEMPLATE_LEN) return null
   if (astCache.has(tmpl)) {
     return astCache.get(tmpl) ?? null

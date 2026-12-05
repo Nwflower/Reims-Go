@@ -175,12 +175,9 @@ func Upscale2x(img image.Image, maxDim int) (*image.RGBA, float64) {
 
 // InvertAndStretch converts white-on-blue or light-on-dark buttons into crisp
 // anti-aliased dark-on-white grayscale padded generously so Windows.Media.Ocr
-// reads small primary buttons reliably.
-func InvertAndStretch(img image.Image) *image.RGBA {
-	return invertAndStretchWithMaxDim(img, 2080)
-}
-
-func invertAndStretchWithMaxDim(img image.Image, maxDim int) *image.RGBA {
+// reads small primary buttons reliably. When maxDim > 0, the padded output is
+// capped to maxDim so OCR engines with an image size limit never reject it.
+func InvertAndStretch(img image.Image, maxDim int) *image.RGBA {
 	const pad = 40
 	upscaleCap := 2000
 	if maxDim > 0 && maxDim-pad*2 < upscaleCap {

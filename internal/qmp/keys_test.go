@@ -8,11 +8,41 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"os"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestSocketPathForVM(t *testing.T) {
+	longDir := strings.Repeat("v", 91)
+	longTmp := strings.Repeat("t", 90)
+	fallback := filepath.Join("/tmp", "reims-ctl", "85944171f73967e8.qmp")
+	if runtime.GOOS == "windows" {
+		fallback = filepath.Join(longTmp, "reims-ctl", "85944171f73967e8.qmp")
+	}
+	for _, tt := range []struct {
+		name, dir, vm, tmpDir, want string
+	}{
+		{"own at 99 bytes", longDir[:90], "mac", "t", SocketPath(longDir[:90])},
+		{"own without a VM name", longDir, "", "t", SocketPath(longDir)},
+		{"short name at 100-byte own path", longDir, "mac", "t", filepath.Join("t", "reims-ctl", "mac.qmp")},
+		{"multibyte own path at 100 bytes", strings.Repeat("é", 45) + "v", "mac", "t", filepath.Join("t", "reims-ctl", "mac.qmp")},
+		{"name fits in 103 bytes", longDir, strings.Repeat("v", 87), "t", filepath.Join("t", "reims-ctl", strings.Repeat("v", 87)+".qmp")},
+		{"name exceeds 103 bytes", longDir, strings.Repeat("v", 88), "t", filepath.Join("t", "reims-ctl", "937eed2ac778ee05.qmp")},
+		{"runtime directory too long", longDir, "foobar", longTmp, fallback},
+		{"default temp directory", longDir, "foobar", "", SocketPathForVM(longDir, "foobar", os.TempDir())},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := SocketPathForVM(tt.dir, tt.vm, tt.tmpDir); got != tt.want {
+				t.Fatalf("socket = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
 
 func TestStrokesMapsUSLayout(t *testing.T) {
 	got, err := Strokes("sh /Volumes/A_b.sh\r\n")
@@ -159,7 +189,7 @@ func TestClickAndPaste(t *testing.T) {
 	}
 	t.Run("click then paste", func(t *testing.T) {
 		r := &clickRecorder{}
-		if err := ClickAndPaste(context.Background(), r, 0.5, 1, 0, 0, 0); err != nil {
+		if err := ClickAndPaste(context.Background(), r, 0.5, 1, false, 0, 0, 0, 0, ""); err != nil {
 			t.Fatal(err)
 		}
 		if !reflect.DeepEqual(r.batches, want) {
@@ -168,7 +198,7 @@ func TestClickAndPaste(t *testing.T) {
 	})
 	t.Run("alt", func(t *testing.T) {
 		r := &clickRecorder{}
-		if err := ClickAndPasteWithActivate(context.Background(), r, 0.5, 1, false, 0, 0, 0, 0, "alt"); err != nil {
+		if err := ClickAndPaste(context.Background(), r, 0.5, 1, false, 0, 0, 0, 0, "alt"); err != nil {
 			t.Fatal(err)
 		}
 		wantAlt := append(want[:3:3], [][]map[string]any{
@@ -182,7 +212,7 @@ func TestClickAndPaste(t *testing.T) {
 	t.Run("activate then click and paste", func(t *testing.T) {
 		const gap = 20 * time.Millisecond
 		r := &clickRecorder{}
-		if err := ClickAndPasteWithActivate(context.Background(), r, 0.5, 1, true, gap, 0, 0, 0, ""); err != nil {
+		if err := ClickAndPaste(context.Background(), r, 0.5, 1, true, gap, 0, 0, 0, ""); err != nil {
 			t.Fatal(err)
 		}
 		wantActive := append(want[:3:3], want[1:]...)
@@ -197,7 +227,7 @@ func TestClickAndPaste(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		r := &clickRecorder{cancel: cancel}
-		if err := ClickAndPaste(ctx, r, 0.5, 1, time.Second, 0, 0); !errors.Is(err, context.Canceled) {
+		if err := ClickAndPaste(ctx, r, 0.5, 1, false, 0, time.Second, 0, 0, ""); !errors.Is(err, context.Canceled) {
 			t.Fatalf("got %v, want context.Canceled", err)
 		}
 		if !reflect.DeepEqual(r.batches, want[:3]) {

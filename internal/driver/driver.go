@@ -58,6 +58,12 @@ func HasCapability(caps []string, capability string) bool {
 	return false
 }
 
+// SupportsCapability is HasCapability for a listed VM. A list that carries no
+// capabilities comes from reims-ctl, whose VMs support everything.
+func SupportsCapability(caps []string, capability string) bool {
+	return len(caps) == 0 || HasCapability(caps, capability)
+}
+
 // IsHosted reports whether caps marks a driver-hosted VM.
 func IsHosted(caps []string) bool { return HasCapability(caps, CapHosted) }
 
@@ -118,6 +124,15 @@ type VMListItem struct {
 	Phase        string       `json:"phase,omitempty"`
 	Ready        *bool        `json:"ready,omitempty"`
 	Endpoints    []VMEndpoint `json:"endpoints,omitempty"`
+}
+
+// RunningPID is the VM's process ID, or 0 when it is not running or has no
+// process on this host.
+func (vm VMListItem) RunningPID() int {
+	if vm.State != "running" || vm.PID == nil || *vm.PID <= 0 {
+		return 0
+	}
+	return *vm.PID
 }
 
 // VMInfo is the generic cross-driver VM model (§5.3).
@@ -316,11 +331,10 @@ const HostedReportMaxAge = 15 * time.Second
 // Router aggregates active guest drivers from the plugin Registry and routes
 // VM operations by ownership (§5.3).
 type Router struct {
-	reg          *plugin.Registry
-	dataRootDir  func() string // DataRoot for statically declared guest VM roots
-	legacyVMRoot func() string // compatibility root for tests and older embedders
-	inventories  []VMInventory
-	states       *StateTable
+	reg         *plugin.Registry
+	dataRootDir func() string // DataRoot for statically declared guest VM roots
+	inventories []VMInventory
+	states      *StateTable
 }
 
 // SetStateTable attaches the table of driver-reported VM states that
@@ -345,14 +359,9 @@ type VMInventory struct {
 	List     func(dataRoot string) ([]VMInfo, error)
 }
 
-// NewRouter creates a driver Router backed by reg.
-func NewRouter(reg *plugin.Registry, vmRootDir func() string) *Router {
-	return &Router{reg: reg, legacyVMRoot: vmRootDir}
-}
-
-// NewRouterWithDataRoot discovers unavailable VMs through driver inventories
+// NewRouter discovers unavailable VMs through driver inventories
 // or through ownership markers in declared roots.
-func NewRouterWithDataRoot(reg *plugin.Registry, dataRootDir func() string, inventories ...VMInventory) *Router {
+func NewRouter(reg *plugin.Registry, dataRootDir func() string, inventories ...VMInventory) *Router {
 	return &Router{reg: reg, dataRootDir: dataRootDir, inventories: inventories}
 }
 
@@ -378,9 +387,6 @@ func (rt *Router) vmRoots() []string {
 				}
 			}
 		}
-	}
-	if rt != nil && rt.legacyVMRoot != nil {
-		add(rt.legacyVMRoot())
 	}
 	return roots
 }
@@ -560,6 +566,17 @@ func (rt *Router) listUnavailableVMs(driverID string) ([]VMInfo, error) {
 
 // ResolveVM resolves a bare name only when exactly one driver owns it.
 func (rt *Router) ResolveVM(ctx context.Context, vmName string) (Driver, VMInfo, error) {
+	return rt.resolveName(ctx, vmName, false)
+}
+
+// ResolveVMForDelete is ResolveRefForDelete for a VM known only by name.
+func (rt *Router) ResolveVMForDelete(ctx context.Context, vmName string) (Driver, VMInfo, error) {
+	return rt.resolveName(ctx, vmName, true)
+}
+
+// resolveName finds the owning driver, then loads the same details as
+// resolveRef. List entries alone lack settings such as the SSH port.
+func (rt *Router) resolveName(ctx context.Context, vmName string, deleting bool) (Driver, VMInfo, error) {
 	vms, err := rt.ListAllVMs(ctx)
 	if err != nil {
 		return nil, VMInfo{}, err
@@ -585,8 +602,7 @@ func (rt *Router) ResolveVM(ctx context.Context, vmName string) (Driver, VMInfo,
 	if vm.DriverUnavailable {
 		return nil, vm, fmt.Errorf("VM %q requires driver %q which is currently unavailable", vmName, vm.DriverID)
 	}
-	d, err := rt.DriverByID(vm.DriverID)
-	return d, vm, err
+	return rt.resolveRef(ctx, vm.Ref(), deleting)
 }
 
 // ResolveRef resolves a VM within an explicit owning driver.

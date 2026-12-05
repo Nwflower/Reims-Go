@@ -184,6 +184,8 @@ func readDisplayInfo(monitor displayMonitor) DisplayInfo {
 		ScalePct:     scalePct,
 		RefreshHz:    refresh,
 		Primary:      mi.Flags&monitorInfoPrimary != 0,
+		Left:         int(mi.Monitor.Left),
+		Top:          int(mi.Monitor.Top),
 		WorkWidth:    workW,
 		WorkHeight:   workH,
 	}

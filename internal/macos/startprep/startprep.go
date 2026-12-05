@@ -97,7 +97,7 @@ func (p *Prep) Prepare(ctx context.Context, name string, rep host.Report, cur *r
 }
 
 func (p *Prep) syncHostMemorySMBIOS(ctx context.Context, name string, rep host.Report, cur *reims.VMDetail) {
-	if !p.cfg.SyncHostMemorySMBIOS || rep.MemorySpec == nil || rep.MemorySpec.SpeedMHz <= 0 {
+	if rep.MemorySpec == nil || rep.MemorySpec.SpeedMHz <= 0 {
 		return
 	}
 	if reims.HasSMBIOSType17Arg(cur.ExtraArgs) {

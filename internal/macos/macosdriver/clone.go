@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,20 +23,49 @@ import (
 var _ driver.CloneDriver = (*ReimsMacOSDriver)(nil)
 var _ driver.CloneResultDriver = (*ReimsMacOSDriver)(nil)
 
-func readVMMacOS(dir string) string {
-	raw, err := os.ReadFile(filepath.Join(dir, ".reims-go-macos"))
+// portInUse reports whether a TCP port is already bound on the loopback
+// interface, so a clone picks a forward that will not collide.
+func portInUse(port int) bool {
+	l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
-		return ""
+		return true
 	}
-	return strings.TrimSpace(string(raw))
+	_ = l.Close()
+	return false
 }
 
-func writeVMMacOS(dir, release string) error {
-	release = strings.TrimSpace(strings.NewReplacer("\r", "", "\n", "").Replace(release))
-	if dir == "" || release == "" {
-		return nil
+// cloneSSHPort gives a clone a host SSH forward of its own. It skips ports
+// already configured on other registered VMs (including powered-off ones) as
+// well as ports currently bound on loopback, and returns an error if no port
+// is available above sourcePort. A source without forwarding stays without one.
+func cloneSSHPort(sourcePort int, reserved map[int]bool, inUse func(int) bool) (int, error) {
+	if sourcePort <= 0 {
+		return 0, nil
 	}
-	return os.WriteFile(filepath.Join(dir, ".reims-go-macos"), []byte(release+"\n"), 0o644)
+	for port := sourcePort + 1; port <= 65535; port++ {
+		if reserved[port] || inUse(port) {
+			continue
+		}
+		return port, nil
+	}
+	return 0, fmt.Errorf("no free SSH port available above %d", sourcePort)
+}
+
+func reservedSSHPorts(ctx context.Context, c *reims.Client, registered []reims.VMListItem, excludeName string) (map[int]bool, error) {
+	reserved := make(map[int]bool, len(registered))
+	for _, item := range registered {
+		if strings.EqualFold(item.Name, excludeName) {
+			continue
+		}
+		det, err := c.Show(ctx, item.Name)
+		if err != nil {
+			return nil, fmt.Errorf("inspect SSH port of registered VM %q: %w", item.Name, err)
+		}
+		if det.SSHPort > 0 {
+			reserved[det.SSHPort] = true
+		}
+	}
+	return reserved, nil
 }
 
 func (d *ReimsMacOSDriver) CloneCoWWithInfo(ctx context.Context, sourceName, cloneName string, stdout, stderr io.Writer) (driver.VMInfo, error) {
@@ -87,11 +117,14 @@ func (d *ReimsMacOSDriver) CloneCoW(ctx context.Context, sourceName, cloneName s
 	if srcDisk == "" {
 		return fmt.Errorf("VM %s has no disk path", sourceName)
 	}
+	if reims.IsWindowsRawDevicePath(srcDisk) {
+		return fmt.Errorf("cannot derive a CoW clone from a raw disk partition")
+	}
 	if _, err := os.Stat(srcDisk); err != nil {
 		return fmt.Errorf("source disk %s: %w", srcDisk, err)
 	}
 	rep := host.Inspect(cfg.DataRoot)
-	for _, issue := range reims.ValidateCreateLocalized(reims.CreateOpts{Name: cloneName, CPUs: max(src.CPUs, 1), Memory: src.Memory}, rep, cfg.Locale) {
+	for _, issue := range reims.ValidateCreate(reims.CreateOpts{Name: cloneName, CPUs: max(src.CPUs, 1), Memory: src.Memory}, rep, cfg.Locale) {
 		if issue.Field == "name" {
 			return fmt.Errorf("invalid clone name %q: %s", cloneName, issue.Message)
 		}
@@ -114,27 +147,46 @@ func (d *ReimsMacOSDriver) CloneCoW(ctx context.Context, sourceName, cloneName s
 	if err := c.CheckCoWCloneSource(ctx, sourceName, srcDisk, cloneName); err != nil {
 		return err
 	}
+	cloneTargetOpts := reims.CreateOpts{Name: cloneName}
+	registered, err := c.List(ctx)
+	if err != nil {
+		return fmt.Errorf("check clone target directory: %w", err)
+	}
+	if issue := reims.ValidateCreateTargetDir(cfg.XDGDataDir(), cloneTargetOpts, registered, cfg.Locale); issue != nil {
+		return errors.New(issue.Message)
+	}
 	if _, err := os.Lstat(overlayPath); err == nil {
 		return fmt.Errorf("clone overlay already exists: %s", overlayPath)
 	} else if !os.IsNotExist(err) {
 		return err
+	}
+	var clonePort int
+	if src.SSHPort > 0 {
+		reserved, err := reservedSSHPorts(ctx, c, registered, sourceName)
+		if err != nil {
+			return err
+		}
+		clonePort, err = cloneSSHPort(src.SSHPort, reserved, portInUse)
+		if err != nil {
+			return err
+		}
 	}
 	env := rt.BuildChildEnv(&cfg, active)
 	_, _ = fmt.Fprintf(stdout, "Creating CoW overlay for %s backed by %s...\n", cloneName, filepath.Base(srcDisk))
 	if err := reims.CreateCoWOverlay(ctx, active.QemuImgPath(), env, srcDisk, overlayPath, stdout, stderr); err != nil {
 		return err
 	}
-	audio, network, logs, capture := src.Audio, src.Network, src.Logs, src.Capture
+	audio, network, logs := src.Audio, src.Network, src.Logs
 	// 克隆默认回到 NAT，不能复用源虚拟机的独立帧端口。
 	if src.NetworkMode == "bridge" {
 		network = true
 	}
-	createOpts := reims.CreateOpts{Name: cloneName, SourceMode: "disk", Disk: overlayPath, DiskMode: "in-place", DiskController: src.DiskController, CPUs: src.CPUs, Memory: src.Memory, Graphics: src.Graphics, GPU: src.GPU, Resolution: src.Resolution, Displays: src.Displays, Capture: &capture, Audio: &audio, Network: &network, Logs: &logs, Start: false}
+	createOpts := reims.CreateOpts{Name: cloneName, SourceMode: "disk", Disk: overlayPath, DiskMode: "in-place", DiskController: src.DiskController, CPUs: src.CPUs, Memory: src.Memory, Graphics: src.Graphics, GPU: src.GPU, Resolution: src.Resolution, Displays: src.Displays, Capture: &src.Capture, Audio: &audio, Network: &network, SSHPort: clonePort, Logs: &logs, Start: false}
 	if err := c.RegisterCoWClone(ctx, createOpts, stdout, stderr); err != nil {
 		return err
 	}
 	cloneRegistered = true
-	if postSet, ok := reims.PostCreateSetOpts(createOpts); ok {
+	if postSet, ok := reims.PostCreateSetOptsWithCapture(createOpts, c.AllowsSetCapture()); ok {
 		if err := c.Set(ctx, postSet, stdout, stderr); err != nil {
 			_, _ = fmt.Fprintf(stdout, "Warning: could not apply clone settings: %v\n", err)
 		}
@@ -146,6 +198,11 @@ func (d *ReimsMacOSDriver) CloneCoW(ctx context.Context, sourceName, cloneName s
 	if err := driver.WriteOwnerDriver(cloned.Directory, d.ID()); err != nil {
 		return err
 	}
+	if vmstart.ReadVMDisplay(src.Directory).AutoResolution {
+		if _, err := vmstart.SaveVMAutoResolution(cloned.Directory, true); err != nil {
+			return err
+		}
+	}
 	if src.GuestLang != "" {
 		prep, prepErr := startprep.New(cfg, func(line string) { _, _ = fmt.Fprintln(stdout, line) })
 		if prepErr == nil {
@@ -155,7 +212,7 @@ func (d *ReimsMacOSDriver) CloneCoW(ctx context.Context, sourceName, cloneName s
 			_, _ = fmt.Fprintf(stdout, "Warning: could not apply clone language (%s): %v\n", src.GuestLang, prepErr)
 		}
 	}
-	if err := writeVMMacOS(cloned.Directory, readVMMacOS(src.Directory)); err != nil {
+	if err := reims.WriteReleaseRecord(cloned.Directory, reims.ReadReleaseRecord(src.Directory)); err != nil {
 		_, _ = fmt.Fprintf(stdout, "Warning: could not copy macOS release: %v\n", err)
 	}
 	if vmstart.HasSavedVMAffinity(src.Directory) {

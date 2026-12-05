@@ -43,14 +43,23 @@ func (a *App) client() (*reims.Client, error) {
 	if err := a.requireMacOSEnabled(); err != nil {
 		return nil, err
 	}
-	a.mu.Lock()
-	cfg := a.cfg
-	a.mu.Unlock()
-	active, err := rt.ResolveActive(cfg)
+	cfg := a.runtimeConfig()
+	active, err := rt.ResolveActive(&cfg)
 	if err != nil {
 		return nil, fmt.Errorf("%s", i18n.T(cfg.Locale, "err.runtime_not_installed"))
 	}
-	return reims.NewClient(cfg, *active), nil
+	return reims.NewClient(&cfg, *active), nil
+}
+
+func (a *App) relocateRegisteredVMs(dataRoot, previousDataRoot string) {
+	updated, err := reims.RelocateRegisteredVMs(dataRoot, previousDataRoot)
+	if err != nil {
+		a.emitLog("app", "Relocate VM registry paths failed: "+err.Error())
+		return
+	}
+	if updated > 0 {
+		a.emitLog("app", fmt.Sprintf("Updated %d VM registry path(s) for data folder %s", updated, dataRoot))
+	}
 }
 
 func enrichMacOSVMListStates(vms []driver.VMListItem) {
@@ -96,14 +105,11 @@ func (a *App) tempDir() string {
 }
 
 func (a *App) activeQemuPath() string {
-	a.mu.Lock()
-	if a.cfg == nil {
-		a.mu.Unlock()
+	cfg := a.runtimeConfig()
+	if cfg.DataRoot == "" {
 		return ""
 	}
-	cfgCopy := *a.cfg
-	a.mu.Unlock()
-	active, err := rt.ResolveActive(&cfgCopy)
+	active, err := rt.ResolveActive(&cfg)
 	if err != nil || active == nil {
 		return ""
 	}

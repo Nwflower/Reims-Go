@@ -1,7 +1,0 @@
-{
-  "group": "chores",
-  "order": 0,
-  "authors": ["Nwflower"],
-  "zh": "提高 PR 自动审查的 token 预算，部分任务出错时仍发布已完成的审查结果。",
-  "en": "Raise the token budget for automated PR reviews and publish completed results when some review tasks fail."
-}

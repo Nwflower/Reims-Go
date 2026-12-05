@@ -2,7 +2,7 @@ import '../i18n/domains/settings.gen'
 import { I18nKey, t } from '../i18n'
 import { Locale, Optimization, OptimizationStatus } from '../types'
 
-export type KernelIrqchipMode = 'auto' | 'on' | 'off'
+type KernelIrqchipMode = 'auto' | 'on' | 'off'
 
 export function findOptimization(list: Optimization[] | undefined, id: string): Optimization | undefined {
   return (list ?? []).find((o) => o.id === id)

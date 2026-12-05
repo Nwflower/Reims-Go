@@ -18,6 +18,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/testutil/fakedriver"
+	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
 type downloadTestEnv struct {
@@ -61,11 +62,11 @@ func (e *downloadTestEnv) notify(method string, params any) {
 func (e *downloadTestEnv) start(t *testing.T, pluginID string, req map[string]any) (string, error) {
 	t.Helper()
 	raw, _ := json.Marshal(req)
-	res, err := e.app.startPluginDownload(context.Background(), e.h.Broker, e.h.Registry, e.notify, pluginID, e.roots, raw)
+	res, err := e.app.startPluginDownload(context.Background(), nil, e.h.Broker, e.h.Registry, e.notify, pluginID, e.roots, raw)
 	if err != nil {
 		return "", err
 	}
-	return res.(map[string]any)["id"].(string), nil
+	return res.(pluginproto.DownloadResult).ID, nil
 }
 
 // final waits for the last notification of a download and returns it.
@@ -207,7 +208,7 @@ func TestHostDownloadCancelIsPerPlugin(t *testing.T) {
 	}
 	cancelBy := func(plugin string) error {
 		raw, _ := json.Marshal(map[string]any{"id": id})
-		_, err := cancelPluginDownload(plugin, raw)
+		_, err := cancelPluginDownload(nil, plugin, raw)
 		return err
 	}
 	if err := cancelBy(e.other); err == nil {

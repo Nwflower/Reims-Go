@@ -1,7 +1,0 @@
-{
-  "group": "fixes",
-  "order": 0,
-  "authors": ["bvzrays"],
-  "zh": "修复虚拟机交互期间的启停、挂起和截图输入竞争，清理桌面重启后遗留的 MCP 临时虚拟机，并确保 MCP 控制通道在长请求、输入结束和请求失败时正确传递响应。登录密码通过键盘输入，不再经过客体剪贴板。",
-  "en": "Fix races between VM lifecycle and console operations, clean up orphaned MCP temporary VMs after desktop restarts, and preserve MCP control-channel responses during long requests, input shutdown, and request failures. Login passwords are entered as keystrokes without passing through the guest clipboard."
-}

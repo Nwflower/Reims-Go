@@ -14,7 +14,6 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
 	"github.com/Nwflower/reims-go/internal/vmstart"
-	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // isRecoveryModeActive reports whether d has an installer attached or an
@@ -58,20 +57,6 @@ func (a *App) pickCachedRecoveryInstaller() (string, error) {
 	return "", nil
 }
 
-func (a *App) isVMRunning(ctx context.Context, c *reims.Client, name string, d reims.VMDetail) bool {
-	if d.State == "running" {
-		return true
-	}
-	if list, err := c.List(ctx); err == nil {
-		for _, vm := range list {
-			if vm.Name == name && vm.State == "running" {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // EnterRecovery routes the macOS recovery action through the lifecycle service.
 // The legacy path remains available for minimal embedding without a plugin manager.
 func (a *App) EnterRecovery(name string) error {
@@ -79,7 +64,7 @@ func (a *App) EnterRecovery(name string) error {
 	svc := a.lifecycleSvc
 	a.mu.Unlock()
 	if svc == nil {
-		return a.enterRecoveryLegacy(name)
+		return a.enterMacOSRecovery(name)
 	}
 	raw, err := svc.InvokeAction(context.Background(), driver.NewVMRef("", name), "enter_recovery", nil)
 	if err != nil {
@@ -99,14 +84,14 @@ func (a *App) EnterRecovery(name string) error {
 		a.emitVMLog(name, "Recovery mode enabled for "+name+" (pick Recovery in OpenCore boot menu)")
 	}
 	a.wakePoll()
-	a.emitLifecycleStateChanged()
+	a.emitStateChanged()
 	return nil
 }
 
-// enterRecoveryLegacy is the direct reims-ctl fallback when the lifecycle
+// enterMacOSRecovery is the direct reims-ctl fallback when the lifecycle
 // router is unconfigured; it enables OpenCore's boot picker (--boot-selection=true)
 // immediately when stopped or queues a "want" marker when running.
-func (a *App) enterRecoveryLegacy(name string) error {
+func (a *App) enterMacOSRecovery(name string) error {
 	c, err := a.client()
 	if err != nil {
 		return err
@@ -119,7 +104,7 @@ func (a *App) enterRecoveryLegacy(name string) error {
 	w := vmstart.LineWriter(func(line string) { a.emitVMLog(name, line) })
 	ctx := context.Background()
 
-	if a.isVMRunning(ctx, c, name, d) {
+	if c.IsRunning(ctx, d) {
 		marker := startprep.ReadRecoveryMarker(d.Directory)
 		if marker != "on" {
 			startprep.WriteRecoveryMarker(d.Directory, "want")
@@ -143,9 +128,7 @@ func (a *App) enterRecoveryLegacy(name string) error {
 		}
 		a.emitVMLog(name, "Recovery mode enabled for "+name+" (pick Recovery in OpenCore boot menu)")
 	}
-	if a.ctx != nil {
-		wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
-	}
+	a.emitStateChanged()
 	return nil
 }
 
@@ -203,7 +186,7 @@ func (a *App) AttachInstaller(name, installerPath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if a.isVMRunning(ctx, c, name, d) {
+	if c.IsRunning(ctx, d) {
 		a.mu.Lock()
 		a.pendingChanges[vmKey(name)] = append(a.pendingChanges[vmKey(name)], PendingChange{
 			Field: "installer",
@@ -212,9 +195,7 @@ func (a *App) AttachInstaller(name, installerPath string) (string, error) {
 		})
 		a.mu.Unlock()
 	}
-	if a.ctx != nil {
-		wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
-	}
+	a.emitStateChanged()
 	return base, nil
 }
 
@@ -286,7 +267,7 @@ func (a *App) FinishInstall(name string) error {
 	svc := a.lifecycleSvc
 	a.mu.Unlock()
 	if svc == nil {
-		return a.finishInstallLegacy(name)
+		return a.finishMacOSInstall(name)
 	}
 	vm, err := a.resolveVMInfo("", name)
 	if err != nil {
@@ -329,14 +310,14 @@ func (a *App) FinishInstall(name string) error {
 	}
 	a.emitVMLog(name, "Exited recovery mode")
 	a.wakePoll()
-	a.emitLifecycleStateChanged()
+	a.emitStateChanged()
 	return nil
 }
 
-// FinishInstall exits recovery mode: ejects any attached installer, removes
+// finishMacOSInstall exits recovery mode: ejects any attached installer, removes
 // REIMSHELP, enables the network if off, and restores OpenCore direct boot
 // (--boot-selection=false) if recovery mode enabled the boot picker.
-func (a *App) finishInstallLegacy(name string) error {
+func (a *App) finishMacOSInstall(name string) error {
 	c, err := a.client()
 	if err != nil {
 		return err
@@ -384,7 +365,7 @@ func (a *App) finishInstallLegacy(name string) error {
 	}
 	_ = installer.SecureRemoveProvisionImage(d.Directory)
 
-	running := a.isVMRunning(ctx, c, name, d)
+	running := c.IsRunning(ctx, d)
 	marker := startprep.ReadRecoveryMarker(d.Directory)
 	if running {
 		var diffs []PendingChange
@@ -425,9 +406,7 @@ func (a *App) finishInstallLegacy(name string) error {
 		}
 	}
 	a.emitVMLog(name, "Exited recovery mode")
-	if a.ctx != nil {
-		wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
-	}
+	a.emitStateChanged()
 	return nil
 }
 
@@ -472,7 +451,7 @@ func (a *App) UpgradeDiskToNVMe(name string) error {
 	if err != nil {
 		return err
 	}
-	if a.isVMRunning(ctx, c, name, d) {
+	if c.IsRunning(ctx, d) {
 		a.mu.Lock()
 		a.pendingChanges[vmKey(name)] = append(a.pendingChanges[vmKey(name)], PendingChange{
 			Field: "disk_controller",
@@ -481,8 +460,6 @@ func (a *App) UpgradeDiskToNVMe(name string) error {
 		})
 		a.mu.Unlock()
 	}
-	if a.ctx != nil {
-		wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
-	}
+	a.emitStateChanged()
 	return nil
 }

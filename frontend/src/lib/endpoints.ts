@@ -3,7 +3,7 @@ import type { VMEndpoint, VMInfo, VMListItem } from '../types'
 // Guest family, driver capabilities and endpoint ordering for non-macOS guests.
 // Everything here is pure so node:test can load it (scripts/test-endpoints.mjs).
 
-export const BUILTIN_MACOS_DRIVER = 'builtin.driver.reims-macos'
+const BUILTIN_MACOS_DRIVER = 'builtin.driver.reims-macos'
 
 export type GuestFamily = 'macos' | 'linux' | 'windows' | 'android' | ''
 
@@ -85,7 +85,7 @@ export function vmFeatures(vm?: { driver_id?: string; capabilities?: readonly st
 /** Highest priority first: the first ready endpoint in this order is the primary hosted action. */
 export const ENDPOINT_PRIORITY = ['vmconnect', 'rdp', 'wsl', 'ssh', 'adb'] as const
 
-export type EndpointKind = (typeof ENDPOINT_PRIORITY)[number]
+type EndpointKind = (typeof ENDPOINT_PRIORITY)[number]
 
 export type EndpointAction = 'open' | 'terminal' | 'vscode' | 'config' | 'edit' | 'shell' | 'copy'
 
@@ -102,7 +102,7 @@ function rank(kind: string): number {
   return i < 0 ? ENDPOINT_PRIORITY.length : i
 }
 
-export function isEndpointKind(kind: string): kind is EndpointKind {
+function isEndpointKind(kind: string): kind is EndpointKind {
   return rank(kind) < ENDPOINT_PRIORITY.length
 }
 
@@ -121,7 +121,7 @@ export function secondaryEndpointActions(kind: string): EndpointAction[] {
   return endpointActions(kind).slice(1)
 }
 
-export interface EndpointSplit {
+interface EndpointSplit {
   /** The highest-priority ready endpoint; absent when none is ready. */
   primary?: VMEndpoint
   /** All other endpoints in priority order, never the primary one. */

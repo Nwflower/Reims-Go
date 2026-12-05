@@ -16,6 +16,7 @@ func defCore(ver string) plugin.PluginDef {
 			Description:    plugin.LocalizedText{ZhCN: "宿主默认外观与基础能力，始终启用", EnUS: "Default host appearance and foundation; always on"},
 			Publisher:      "Reims-Go",
 			License:        "Apache-2.0",
+			Icon:           iconCore,
 			DefaultEnabled: true,
 			Contributes: plugin.Contributes{Themes: []plugin.ThemeContribution{{
 				ID:         IDThemeDefault,

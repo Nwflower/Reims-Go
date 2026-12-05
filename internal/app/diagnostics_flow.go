@@ -126,10 +126,7 @@ func writeDiagnosticsZip(zipPath string, b diagnosticsBundle) error {
 }
 
 // ExportDiagnostics collects a redacted troubleshooting zip bundle through the owning driver.
-func (a *App) ExportDiagnostics(name string) (string, error) {
-	return a.ExportDiagnosticsWithDriver("", name)
-}
-func (a *App) ExportDiagnosticsWithDriver(driverID, name string) (string, error) {
+func (a *App) ExportDiagnostics(driverID, name string) (string, error) {
 	var vm driver.VMInfo
 	var err error
 	if strings.TrimSpace(name) != "" {
@@ -138,8 +135,8 @@ func (a *App) ExportDiagnosticsWithDriver(driverID, name string) (string, error)
 			return "", err
 		}
 	}
+	cfgCopy := a.runtimeConfig()
 	a.mu.Lock()
-	cfgCopy := *a.cfg
 	appLogs := append([]string(nil), a.recentLogs...)
 	a.mu.Unlock()
 	rep := host.Inspect(cfgCopy.DataRoot)
@@ -154,12 +151,12 @@ func (a *App) ExportDiagnosticsWithDriver(driverID, name string) (string, error)
 		ref := vm.Ref()
 		pluginKey = ref.Key()
 		if ref.DriverID != driver.BuiltinReimsMacOSDriverID {
-			label = sshHostAliasForDriver(ref.DriverID, vm.Name)
+			label = sshHostAlias(ref.DriverID, vm.Name)
 		}
-		if serial, err := a.ReadVMLogsWithDriver(ref.DriverID, vm.Name, true); err == nil {
+		if serial, err := a.ReadVMLogs(ref.DriverID, vm.Name, true); err == nil {
 			bundle.SerialLog = serial
 		}
-		if qemuLog, err := a.ReadVMLogsWithDriver(ref.DriverID, vm.Name, false); err == nil {
+		if qemuLog, err := a.ReadVMLogs(ref.DriverID, vm.Name, false); err == nil {
 			bundle.QEMULog = qemuLog
 		}
 	}

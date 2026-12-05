@@ -1,18 +1,10 @@
 package archtest
 
 import (
-	"go/parser"
-	"go/token"
-	"io/fs"
-	"os"
-	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"testing"
 )
-
-const macosImportPrefix = "github.com/Nwflower/reims-go/internal/macos"
 
 // macosImporter is a package outside internal/macos that may still import
 // macOS code: debt to pay down before macOS leaves this repository.
@@ -28,8 +20,6 @@ var macosImporters = map[string]macosImporter{
 	"internal/app":            {test: true, why: "GUI composition root tests may exercise native macOS flows"},
 	"internal/datamigrate":    {src: true, test: true, why: "data layout v3 invokes and verifies the macOS-owned state and ledger migration"},
 	"internal/plugin/builtin": {src: true, why: "host Guest Tools bridge still uses reims argument helpers; guest registration moved to internal/macos/guest"},
-	"internal/guesttools":     {src: true, test: true, why: "mixed: host transport and clipboard next to the macOS guest agent image"},
-	"internal/plugin":         {test: true, why: "sidecar manager test builds a reims-ctl stand-in"},
 }
 
 // macosSourceFiles is the file-scoped native macOS boundary. plugins_flow.go
@@ -48,7 +38,6 @@ var macosSourceFiles = map[string][]string{
 		"internal/app/macos_detail.go",
 		"internal/app/macos_lifecycle_native.go",
 		"internal/app/macos_settings.go",
-		"internal/app/macos_window.go",
 		"internal/app/opencore_flow.go",
 		"internal/app/plugins_flow.go",
 	},
@@ -60,55 +49,28 @@ var macosSourceFiles = map[string][]string{
 }
 
 func TestMacOSBoundary(t *testing.T) {
-	root, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
 	type use struct{ src, test []string }
 	found := map[string]*use{}
-
-	skipDirs := map[string]bool{".git": true, ".debug": true, "build": true, "frontend": true, "node_modules": true}
-	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
+	for _, s := range sources(t) {
+		if isMacOSDir(s.dir()) {
+			continue
 		}
-		rel, _ := filepath.Rel(root, path)
-		rel = filepath.ToSlash(rel)
-		if d.IsDir() {
-			if skipDirs[d.Name()] || rel == "internal/macos" {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(path, ".go") {
-			return nil
-		}
-		f, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
-		if err != nil {
-			return err
-		}
-		for _, imp := range f.Imports {
-			p, _ := strconv.Unquote(imp.Path.Value)
-			if p != macosImportPrefix && !strings.HasPrefix(p, macosImportPrefix+"/") {
+		for _, dir := range s.imports() {
+			if !isMacOSDir(dir) {
 				continue
 			}
-			dir := filepath.ToSlash(filepath.Dir(rel))
-			u := found[dir]
+			u := found[s.dir()]
 			if u == nil {
 				u = &use{}
-				found[dir] = u
+				found[s.dir()] = u
 			}
-			if strings.HasSuffix(path, "_test.go") {
-				u.test = append(u.test, rel)
+			if s.isTest() {
+				u.test = append(u.test, s.rel)
 			} else {
-				u.src = append(u.src, rel)
+				u.src = append(u.src, s.rel)
 			}
 			break
 		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
 
 	var problems []string
@@ -162,14 +124,6 @@ func TestMacOSBoundary(t *testing.T) {
 	}
 }
 
-// The ratchet only means something if internal/macos exists where the test
-// looks; guard against the walk silently finding nothing after a move.
-func TestMacOSBoundaryRootExists(t *testing.T) {
-	if st, err := os.Stat(filepath.Join("..", "macos")); err != nil || !st.IsDir() {
-		t.Fatalf("internal/macos not found next to internal/archtest: %v", err)
-	}
-}
-
 // macosHostImports is the reverse ratchet: dependencies of internal/macos on
 // private host packages. External repositories cannot import these, so the
 // list must shrink to zero before macOS becomes a separate Go module.
@@ -190,39 +144,16 @@ var macosHostImports = map[string]string{
 }
 
 func TestMacOSDoesNotGainPrivateHostDependencies(t *testing.T) {
-	root, err := filepath.Abs(filepath.Join("..", "macos"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	found := map[string][]string{}
-	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
+	for _, s := range sources(t) {
+		if !isMacOSDir(s.dir()) {
+			continue
 		}
-		if d.IsDir() || !strings.HasSuffix(path, ".go") {
-			return nil
-		}
-		f, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
-		if err != nil {
-			return err
-		}
-		for _, imp := range f.Imports {
-			p, _ := strconv.Unquote(imp.Path.Value)
-			const prefix = "github.com/Nwflower/reims-go/internal/"
-			if !strings.HasPrefix(p, prefix) {
-				continue
+		for _, dir := range s.imports() {
+			if name, ok := strings.CutPrefix(dir, "internal/"); ok && !isMacOSDir(dir) {
+				found[name] = append(found[name], s.rel)
 			}
-			name := strings.TrimPrefix(p, prefix)
-			if strings.HasPrefix(name, "macos") {
-				continue
-			}
-			rel, _ := filepath.Rel(root, path)
-			found[name] = append(found[name], filepath.ToSlash(rel))
 		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
 	for name, files := range found {
 		if _, ok := macosHostImports[name]; !ok {
@@ -234,4 +165,8 @@ func TestMacOSDoesNotGainPrivateHostDependencies(t *testing.T) {
 			t.Errorf("internal/macos no longer imports internal/%s; remove it from macosHostImports", name)
 		}
 	}
+}
+
+func isMacOSDir(dir string) bool {
+	return dir == "internal/macos" || strings.HasPrefix(dir, "internal/macos/")
 }

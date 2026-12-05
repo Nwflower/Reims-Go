@@ -101,6 +101,18 @@ Npcap 桥接由可停用的内置扩展提供，通过逐台虚拟机的本地 U
 
 macOS 专属逻辑集中在 `internal/macos/` 与 `frontend/src/macos/`，宿主核心通过通用驱动路由与扩展接口调用。代码库通过双向架构边界测试锁死跨界依赖白名单，任何新增跨界引用或白名单条目失效都会令测试失败，确保耦合范围只减不增。
 
+### 唯一入口与自动检查
+
+以下事项各有一个唯一入口，对应的测试会拒绝绕开入口的新代码。Go 检查位于 `internal/archtest/`，前端检查位于 `frontend/scripts/`。
+
+| 事项 | 唯一入口 | 检查 |
+| :--- | :--- | :--- |
+| 整体替换小文件 | `internal/atomicfile` | `file_replace_test.go` |
+| 向界面发送事件 | 后端 `App.emit`，前端 `wails.ts` | `events_test.go` |
+| 界面调用后端 | `App` 的导出方法，修改后重新生成 `frontend/wailsjs` | `bindings_test.go` |
+
+测试同时拒绝没有调用者的函数、前端导出、样式类与文案，拒绝前端模块循环引用，并限制单个 Go 函数的长度。
+
 ## 便携运行时与跨仓边界
 
 便携运行时基于团队独立维护的 `reims-go/reims-vgpu` 和 `reims-go/qemu-reims-vgpu` 构建。运行时仓库固定 QEMU 子模块的提交，负责构建、依赖补丁、打包与 Alpha 发布。压缩包包含 `reims-ctl.exe`、`reims-util.exe`、QEMU、自包含运行库、实际应用的补丁和许可证全文。`manifest.json` 记录各组件的实际源码提交及补丁，调试符号单独打包分发。 [运行时维护仓库](https://github.com/reims-go/reims-vgpu) · [QEMU 维护仓库](https://github.com/reims-go/qemu-reims-vgpu)

@@ -2,10 +2,13 @@ package app
 
 import (
 	"context"
+	"errors"
 	"runtime"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 )
 
@@ -15,15 +18,10 @@ func TestPolledVMsReusesFreshPoll(t *testing.T) {
 	a.lastVMs = []reims.VMListItem{{Name: "m0", Dir: `D:\vms\m0`, PID: &pid, State: "running"}}
 	a.lastVMsAt = time.Now()
 
-	vm, ok := a.polledVM("m0")
-	if !ok || vm.State != "running" || vm.Dir != `D:\vms\m0` || *vm.PID != 42 {
-		t.Fatalf("polledVM = %+v, %v", vm, ok)
+	vms, err := a.polledVMs(context.Background())
+	if err != nil || len(vms) != 1 || vms[0].Name != "m0" {
+		t.Fatalf("polledVMs = %+v, %v", vms, err)
 	}
-	if _, ok := a.polledVM("missing"); ok {
-		t.Fatal("unknown VM should not be found")
-	}
-
-	vms, _ := a.polledVMs(context.Background())
 	vms[0].State = "stopped"
 	if a.lastVMs[0].State != "running" {
 		t.Fatal("polledVMs must return a copy, not the cached slice")
@@ -138,5 +136,41 @@ func TestCachedVMPID(t *testing.T) {
 	}
 	if got := a.cachedVMPID("missing-vm"); got != 0 {
 		t.Fatalf("cachedVMPID(missing-vm) = %d, want 0", got)
+	}
+}
+
+func TestRecordVMListReportsWhatChanged(t *testing.T) {
+	mac := driver.BuiltinReimsMacOSDriverID
+	item := func(name, state string) driver.VMListItem {
+		return driver.VMListItem{DriverID: mac, Name: name, State: state}
+	}
+	key := func(name string) string { return vmKeyForDriver(mac, name) }
+	a := &App{
+		lastVMs:        []driver.VMListItem{item("gone", "running"), item("crashed", "running"), item("rebooting", "running"), item("kept", "running")},
+		lastVMListErr:  errors.New("reims-ctl failed"),
+		transitions:    map[string]string{key("rebooting"): "starting", key("new"): "starting"},
+		pendingChanges: map[string][]PendingChange{},
+		diskPaths:      map[string]cachedDiskPath{key("old-disk"): {}, key("kept"): {}},
+	}
+	change := a.recordVMList([]driver.VMListItem{item("crashed", "stopped"), item("rebooting", "stopped"), item("kept", "running"), item("new", "running")})
+
+	if !change.recovered || a.lastVMListErr != nil {
+		t.Error("a good listing after a failed one must count as recovered")
+	}
+	if len(change.removed) != 2 {
+		t.Errorf("removed = %v, want gone and old-disk", change.removed)
+	}
+	if _, ok := a.diskPaths[key("old-disk")]; ok || len(a.diskPaths) != 1 {
+		t.Errorf("diskPaths = %v, want only kept", a.diskPaths)
+	}
+	// "rebooting" is down only because it is being started again.
+	if !slices.Equal(change.stoppedBridges, []string{"crashed"}) {
+		t.Errorf("stoppedBridges = %v, want crashed", change.stoppedBridges)
+	}
+	if _, ok := a.transitions[key("new")]; ok {
+		t.Error("a running VM must not stay in the starting transition")
+	}
+	if a.transitions[key("rebooting")] != "starting" {
+		t.Error("an unfinished transition must be kept")
 	}
 }

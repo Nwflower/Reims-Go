@@ -34,7 +34,7 @@ func NewHarness(t *testing.T) *Harness {
 	broker.SetVMStateHandler(func(_ string, rep plugin.ReportedVMState) error {
 		return states.Report(driver.ReportedStateFromPlugin(rep))
 	})
-	router := driver.NewRouterWithDataRoot(reg, func() string { return root })
+	router := driver.NewRouter(reg, func() string { return root })
 	router.SetStateTable(states)
 	h := &Harness{Registry: reg, Broker: broker, Router: router, States: states, DataRoot: root,
 		StopFile: filepath.Join(t.TempDir(), "stop"), t: t}

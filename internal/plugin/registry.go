@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -106,6 +107,7 @@ type Registry struct {
 	onChange     []func()
 	logger       func(source, line string)
 	localeFn     func() i18n.Locale
+	ruleSettings func(pluginID, vmName string, maskSecrets bool) map[string]any
 
 	// Extension point tables.
 	themes         map[string]ThemeContribution
@@ -197,7 +199,7 @@ func (r *Registry) notifyChange() {
 	r.mu.RUnlock()
 	for _, cb := range cbs {
 		if cb != nil {
-			safeInvoke(cb)
+			safeInvoke("registry.onChange", cb)
 		}
 	}
 }
@@ -646,7 +648,7 @@ func (r *Registry) registerManifestContributions(sc *Scope, m Manifest) {
 	// Register L1 declarative rule hooks on the hook bus.
 	if len(m.Contributes.RuleHooks) > 0 {
 		rules := append([]RuleHook(nil), m.Contributes.RuleHooks...)
-		r.registerRuleHooks(sc, pid, rules)
+		r.registerRuleHooks(sc, pid, rules, m.Settings)
 	}
 	// Register declarative services declared in external Manifest.Provides.
 	for _, pr := range m.Provides {
@@ -778,6 +780,42 @@ func (r *Registry) LookupService(name string) (any, bool) {
 }
 
 // --- Extension point registration (all reversible via Scope.OnDispose) ---
+
+// addScoped appends item to list until sc is disposed. admit, when set, decides
+// under the lock whether the list still takes it; same finds the item again.
+func addScoped[T any](r *Registry, sc *Scope, list *[]T, item T, same func(T) bool, admit func() bool) {
+	r.mu.Lock()
+	ok := admit == nil || admit()
+	if ok {
+		*list = append(*list, item)
+	}
+	r.mu.Unlock()
+	if !ok {
+		return
+	}
+	sc.OnDispose(func() {
+		r.mu.Lock()
+		*list = slices.DeleteFunc(*list, same)
+		r.mu.Unlock()
+	})
+}
+
+// listScoped copies a list for a reader; the copy is never nil.
+func listScoped[T any](r *Registry, list *[]T) []T {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return append([]T{}, *list...)
+}
+
+func countFunc[T any](list []T, match func(T) bool) int {
+	n := 0
+	for _, item := range list {
+		if match(item) {
+			n++
+		}
+	}
+	return n
+}
 
 func (r *Registry) RegisterTheme(sc *Scope, th ThemeContribution) {
 	if th.ID == "" {
@@ -984,86 +1022,31 @@ func (r *Registry) RegisterInputFilter(sc *Scope, flt InputFilterContribution) {
 		return
 	}
 	flt.PluginID = sc.PluginID()
-	r.mu.Lock()
-	r.inputFilters = append(r.inputFilters, flt)
-	r.mu.Unlock()
-	sc.OnDispose(func() {
-		r.mu.Lock()
-		kept := r.inputFilters[:0]
-		for _, item := range r.inputFilters {
-			if !(item.PluginID == sc.PluginID() && item.ID == flt.ID) {
-				kept = append(kept, item)
-			}
-		}
-		r.inputFilters = kept
-		r.mu.Unlock()
-	})
+	addScoped(r, sc, &r.inputFilters, flt, func(x InputFilterContribution) bool { return x.PluginID == flt.PluginID && x.ID == flt.ID }, nil)
 }
 
-func (r *Registry) InputFilters() []InputFilterContribution {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	out := make([]InputFilterContribution, len(r.inputFilters))
-	copy(out, r.inputFilters)
-	return out
-}
+func (r *Registry) InputFilters() []InputFilterContribution { return listScoped(r, &r.inputFilters) }
 
 func (r *Registry) RegisterVMTemplate(sc *Scope, tpl VMTemplateContribution) {
 	if tpl.ID == "" {
 		return
 	}
 	tpl.PluginID = sc.PluginID()
-	r.mu.Lock()
-	r.vmTemplates = append(r.vmTemplates, tpl)
-	r.mu.Unlock()
-	sc.OnDispose(func() {
-		r.mu.Lock()
-		kept := r.vmTemplates[:0]
-		for _, item := range r.vmTemplates {
-			if !(item.PluginID == sc.PluginID() && item.ID == tpl.ID) {
-				kept = append(kept, item)
-			}
-		}
-		r.vmTemplates = kept
-		r.mu.Unlock()
-	})
+	addScoped(r, sc, &r.vmTemplates, tpl, func(x VMTemplateContribution) bool { return x.PluginID == tpl.PluginID && x.ID == tpl.ID }, nil)
 }
 
-func (r *Registry) VMTemplates() []VMTemplateContribution {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	out := make([]VMTemplateContribution, len(r.vmTemplates))
-	copy(out, r.vmTemplates)
-	return out
-}
+func (r *Registry) VMTemplates() []VMTemplateContribution { return listScoped(r, &r.vmTemplates) }
 
 func (r *Registry) RegisterRuntimeSource(sc *Scope, rs RuntimeSourceContribution) {
 	if rs.ID == "" || rs.IndexURL == "" {
 		return
 	}
 	rs.PluginID = sc.PluginID()
-	r.mu.Lock()
-	r.runtimeSources = append(r.runtimeSources, rs)
-	r.mu.Unlock()
-	sc.OnDispose(func() {
-		r.mu.Lock()
-		kept := r.runtimeSources[:0]
-		for _, item := range r.runtimeSources {
-			if !(item.PluginID == sc.PluginID() && item.ID == rs.ID) {
-				kept = append(kept, item)
-			}
-		}
-		r.runtimeSources = kept
-		r.mu.Unlock()
-	})
+	addScoped(r, sc, &r.runtimeSources, rs, func(x RuntimeSourceContribution) bool { return x.PluginID == rs.PluginID && x.ID == rs.ID }, nil)
 }
 
 func (r *Registry) RuntimeSources() []RuntimeSourceContribution {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	out := make([]RuntimeSourceContribution, len(r.runtimeSources))
-	copy(out, r.runtimeSources)
-	return out
+	return listScoped(r, &r.runtimeSources)
 }
 
 func (r *Registry) RegisterRuntimeKind(sc *Scope, rk RuntimeKindContribution) {
@@ -1273,29 +1256,8 @@ func (r *Registry) RegisterMenu(sc *Scope, m MenuContribution) {
 		return
 	}
 	m.PluginID = sc.PluginID()
-	r.mu.Lock()
-	count := 0
-	for _, existing := range r.menus {
-		if existing.Slot == m.Slot {
-			count++
-		}
-	}
-	if count >= DeclaredUISlots[m.Slot] {
-		r.mu.Unlock()
-		return
-	}
-	r.menus = append(r.menus, m)
-	r.mu.Unlock()
-	sc.OnDispose(func() {
-		r.mu.Lock()
-		kept := r.menus[:0]
-		for _, item := range r.menus {
-			if !(item.PluginID == sc.PluginID() && item.ID == m.ID) {
-				kept = append(kept, item)
-			}
-		}
-		r.menus = kept
-		r.mu.Unlock()
+	addScoped(r, sc, &r.menus, m, func(x MenuContribution) bool { return x.PluginID == m.PluginID && x.ID == m.ID }, func() bool {
+		return countFunc(r.menus, func(x MenuContribution) bool { return x.Slot == m.Slot }) < DeclaredUISlots[m.Slot]
 	})
 }
 
@@ -1313,63 +1275,17 @@ func (r *Registry) Menus(slot string) []MenuContribution {
 
 func (r *Registry) RegisterVMCard(sc *Scope, c VMCardContribution) {
 	c.PluginID = sc.PluginID()
-	r.mu.Lock()
-	if len(r.vmCards) >= DeclaredUISlots["vm.card"] {
-		r.mu.Unlock()
-		return
-	}
-	r.vmCards = append(r.vmCards, c)
-	r.mu.Unlock()
-	sc.OnDispose(func() {
-		r.mu.Lock()
-		kept := r.vmCards[:0]
-		for _, item := range r.vmCards {
-			if !(item.PluginID == sc.PluginID() && item.ID == c.ID) {
-				kept = append(kept, item)
-			}
-		}
-		r.vmCards = kept
-		r.mu.Unlock()
-	})
+	addScoped(r, sc, &r.vmCards, c, func(x VMCardContribution) bool { return x.PluginID == c.PluginID && x.ID == c.ID }, func() bool { return len(r.vmCards) < DeclaredUISlots["vm.card"] })
 }
 
-func (r *Registry) VMCards() []VMCardContribution {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	out := make([]VMCardContribution, len(r.vmCards))
-	copy(out, r.vmCards)
-	return out
-}
+func (r *Registry) VMCards() []VMCardContribution { return listScoped(r, &r.vmCards) }
 
 func (r *Registry) RegisterSettingsPage(sc *Scope, sp SettingsPageContribution) {
 	sp.PluginID = sc.PluginID()
-	r.mu.Lock()
-	if len(r.settingsPages) >= DeclaredUISlots["settings.plugin"] {
-		r.mu.Unlock()
-		return
-	}
-	r.settingsPages = append(r.settingsPages, sp)
-	r.mu.Unlock()
-	sc.OnDispose(func() {
-		r.mu.Lock()
-		kept := r.settingsPages[:0]
-		for _, item := range r.settingsPages {
-			if !(item.PluginID == sc.PluginID() && item.ID == sp.ID) {
-				kept = append(kept, item)
-			}
-		}
-		r.settingsPages = kept
-		r.mu.Unlock()
-	})
+	addScoped(r, sc, &r.settingsPages, sp, func(x SettingsPageContribution) bool { return x.PluginID == sp.PluginID && x.ID == sp.ID }, func() bool { return len(r.settingsPages) < DeclaredUISlots["settings.plugin"] })
 }
 
-func (r *Registry) SettingsPages() []SettingsPageContribution {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	out := make([]SettingsPageContribution, len(r.settingsPages))
-	copy(out, r.settingsPages)
-	return out
-}
+func (r *Registry) SettingsPages() []SettingsPageContribution { return listScoped(r, &r.settingsPages) }
 
 func (r *Registry) RegisterStatusItem(sc *Scope, si StatusItemContribution) {
 	if si.Slot == "" {
@@ -1379,62 +1295,18 @@ func (r *Registry) RegisterStatusItem(sc *Scope, si StatusItemContribution) {
 		return
 	}
 	si.PluginID = sc.PluginID()
-	r.mu.Lock()
-	if len(r.statusItems) >= DeclaredUISlots[si.Slot] {
-		r.mu.Unlock()
-		return
-	}
-	r.statusItems = append(r.statusItems, si)
-	r.mu.Unlock()
-	sc.OnDispose(func() {
-		r.mu.Lock()
-		kept := r.statusItems[:0]
-		for _, item := range r.statusItems {
-			if !(item.PluginID == sc.PluginID() && item.ID == si.ID) {
-				kept = append(kept, item)
-			}
-		}
-		r.statusItems = kept
-		r.mu.Unlock()
-	})
+	addScoped(r, sc, &r.statusItems, si, func(x StatusItemContribution) bool { return x.PluginID == si.PluginID && x.ID == si.ID }, func() bool { return len(r.statusItems) < DeclaredUISlots[si.Slot] })
 }
 
-func (r *Registry) StatusItems() []StatusItemContribution {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	out := make([]StatusItemContribution, len(r.statusItems))
-	copy(out, r.statusItems)
-	return out
-}
+func (r *Registry) StatusItems() []StatusItemContribution { return listScoped(r, &r.statusItems) }
 
 func (r *Registry) RegisterPanel(sc *Scope, p PanelContribution) {
 	if !IsDeclaredSlot(p.Slot) {
 		return
 	}
 	p.PluginID = sc.PluginID()
-	r.mu.Lock()
-	count := 0
-	for _, existing := range r.panels {
-		if existing.Slot == p.Slot {
-			count++
-		}
-	}
-	if count >= DeclaredUISlots[p.Slot] {
-		r.mu.Unlock()
-		return
-	}
-	r.panels = append(r.panels, p)
-	r.mu.Unlock()
-	sc.OnDispose(func() {
-		r.mu.Lock()
-		kept := r.panels[:0]
-		for _, item := range r.panels {
-			if !(item.PluginID == sc.PluginID() && item.ID == p.ID) {
-				kept = append(kept, item)
-			}
-		}
-		r.panels = kept
-		r.mu.Unlock()
+	addScoped(r, sc, &r.panels, p, func(x PanelContribution) bool { return x.PluginID == p.PluginID && x.ID == p.ID }, func() bool {
+		return countFunc(r.panels, func(x PanelContribution) bool { return x.Slot == p.Slot }) < DeclaredUISlots[p.Slot]
 	})
 }
 
@@ -1452,44 +1324,17 @@ func (r *Registry) Panels(slot string) []PanelContribution {
 
 func (r *Registry) RegisterView(sc *Scope, view ViewContribution) {
 	view.ID = strings.TrimSpace(view.ID)
-	if view.ID == "" {
-		return
-	}
 	location, ok := ViewLocationCatalog[view.Location]
-	if !ok {
+	if view.ID == "" || !ok {
 		return
 	}
 	view.PluginID = sc.PluginID()
-	r.mu.Lock()
-	count := 0
-	for _, existing := range r.views {
-		if existing.PluginID != view.PluginID {
-			continue
-		}
-		if existing.ID == view.ID {
-			r.mu.Unlock()
-			return
-		}
-		if existing.Location == view.Location {
-			count++
-		}
-	}
-	if location.PerPlugin > 0 && count >= location.PerPlugin {
-		r.mu.Unlock()
-		return
-	}
-	r.views = append(r.views, view)
-	r.mu.Unlock()
-	sc.OnDispose(func() {
-		r.mu.Lock()
-		kept := r.views[:0]
-		for _, item := range r.views {
-			if !(item.PluginID == sc.PluginID() && item.ID == view.ID) {
-				kept = append(kept, item)
-			}
-		}
-		r.views = kept
-		r.mu.Unlock()
+	same := func(x ViewContribution) bool { return x.PluginID == view.PluginID && x.ID == view.ID }
+	addScoped(r, sc, &r.views, view, same, func() bool {
+		atLocation := countFunc(r.views, func(x ViewContribution) bool {
+			return x.PluginID == view.PluginID && x.Location == view.Location
+		})
+		return !slices.ContainsFunc(r.views, same) && (location.PerPlugin <= 0 || atLocation < location.PerPlugin)
 	})
 }
 
@@ -1711,20 +1556,9 @@ func (r *Registry) RegisterDiagnostics(sc *Scope, contrib DiagnosticsContributio
 		return
 	}
 	contrib.PluginID = sc.PluginID()
-	r.mu.Lock()
-	r.diagnostics = append(r.diagnostics, RegisteredDiagnostics{Contribution: contrib, Collector: collector})
-	r.mu.Unlock()
-	sc.OnDispose(func() {
-		r.mu.Lock()
-		kept := r.diagnostics[:0]
-		for _, item := range r.diagnostics {
-			if !(item.Contribution.PluginID == sc.PluginID() && item.Contribution.ID == contrib.ID) {
-				kept = append(kept, item)
-			}
-		}
-		r.diagnostics = kept
-		r.mu.Unlock()
-	})
+	addScoped(r, sc, &r.diagnostics, RegisteredDiagnostics{Contribution: contrib, Collector: collector}, func(x RegisteredDiagnostics) bool {
+		return x.Contribution.PluginID == contrib.PluginID && x.Contribution.ID == contrib.ID
+	}, nil)
 }
 
 // CollectDiagnostics invokes all registered diagnostics collectors, skipping
@@ -1907,6 +1741,7 @@ func (r *Registry) entryToInfoLocked(e *pluginEntry) PluginInfo {
 		Publisher:           m.Publisher,
 		License:             m.License,
 		Homepage:            m.Homepage,
+		Icon:                ResolvePluginIcon(m.Icon, e.def.InstallDir, e.def.Source == SourceBuiltin),
 		Source:              e.def.Source,
 		Trust:               e.def.Trust,
 		Tier:                tier,

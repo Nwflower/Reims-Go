@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/draw"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,6 +21,7 @@ import (
 )
 
 var ErrNoWindow = errors.New("no foreground guest window reported")
+var errFrameUnconfirmed = errors.New("window geometry not confirmed after capture")
 
 const (
 	windowMaxAge   = time.Second
@@ -43,7 +45,7 @@ type Console interface {
 type SessionOptions struct {
 	VMDir            string
 	TmpDir           string
-	Window           func(time.Duration) (guesttools.ActiveWindow, bool)
+	Window           func(time.Duration) (guesttools.ActiveWindow, time.Time, bool)
 	Console          Console
 	PrepareClipboard func(context.Context) (func(), error)
 	OnClipboardError func(error)
@@ -140,6 +142,21 @@ func Prepare(ctx context.Context, opts SessionOptions) (func() error, error) {
 		_ = os.Remove(dir)
 	}
 	first, err := s.capture(ctx)
+	if errors.Is(err, errFrameUnconfirmed) {
+		retry, cancel := context.WithTimeout(ctx, 2*time.Second)
+		for errors.Is(err, errFrameUnconfirmed) {
+			select {
+			case <-retry.Done():
+				err = ErrNoWindow
+			case <-time.After(125 * time.Millisecond):
+				first, err = s.capture(retry)
+			}
+		}
+		cancel()
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			err = ErrNoWindow
+		}
+	}
 	if err != nil {
 		cleanup()
 		return nil, err
@@ -150,13 +167,13 @@ func Prepare(ctx context.Context, opts SessionOptions) (func() error, error) {
 	}, nil
 }
 
-func waitForWindow(ctx context.Context, get func(time.Duration) (guesttools.ActiveWindow, bool)) (guesttools.ActiveWindow, error) {
+func waitForWindow(ctx context.Context, get func(time.Duration) (guesttools.ActiveWindow, time.Time, bool)) (guesttools.ActiveWindow, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	tick := time.NewTicker(150 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		if report, ok := get(windowMaxAge); ok {
+		if report, _, ok := get(windowMaxAge); ok {
 			return report, nil
 		}
 		select {
@@ -171,14 +188,15 @@ func waitForWindow(ctx context.Context, get func(time.Duration) (guesttools.Acti
 }
 
 func (s *session) capture(ctx context.Context) (ViewerFrame, error) {
-	before, ok := s.Window(windowMaxAge)
+	before, _, ok := s.Window(windowMaxAge)
 	if !ok || before.ID != s.id {
 		return ViewerFrame{}, ErrNoWindow
 	}
-	ctx, cancel := context.WithTimeout(ctx, frameTimeout)
-	defer cancel()
+	request, cancel := context.WithTimeout(ctx, frameTimeout)
 	defer os.Remove(s.path)
-	format, err := s.Console.ScreendumpDisplay(ctx, s.VMDir, s.path, "gfx", 0)
+	format, err := s.Console.ScreendumpDisplay(request, s.VMDir, s.path, "gfx", 0)
+	capturedAt := time.Now()
+	cancel()
 	if err != nil {
 		return ViewerFrame{}, err
 	}
@@ -193,13 +211,12 @@ func (s *session) capture(ctx context.Context) (ViewerFrame, error) {
 	if crop.Empty() {
 		return ViewerFrame{}, ErrNoWindow
 	}
+	if err := s.confirmFrame(ctx, before, capturedAt); err != nil {
+		return ViewerFrame{}, err
+	}
 	frame, err := thumb.Load(s.path, format)
 	if err != nil {
 		return ViewerFrame{}, err
-	}
-	after, ok := s.Window(windowMaxAge)
-	if !ok || before != after {
-		return ViewerFrame{}, ErrNoWindow
 	}
 	img := image.NewRGBA(crop.Sub(crop.Min))
 	draw.Draw(img, img.Bounds(), frame, crop.Min, draw.Src)
@@ -211,7 +228,49 @@ func (s *session) capture(ctx context.Context) (ViewerFrame, error) {
 		s.mapping = mapping
 	}
 	s.lastFrame = time.Now()
-	return ViewerFrame{Image: img, Tag: s.tag}, nil
+	return ViewerFrame{Image: img, Tag: s.tag, shape: guestViewerShape(before, size, crop)}, nil
+}
+
+func (s *session) confirmFrame(ctx context.Context, before guesttools.ActiveWindow, capturedAt time.Time) error {
+	// Reading the same cached report twice cannot detect a window moving between polls.
+	timeout := time.NewTimer(windowMaxAge)
+	defer timeout.Stop()
+	tick := time.NewTicker(15 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		window, receivedAt, ok := s.Window(windowMaxAge)
+		if !ok || window != before {
+			return errFrameUnconfirmed
+		}
+		if receivedAt.After(capturedAt) {
+			return ctx.Err()
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timeout.C:
+			return errFrameUnconfirmed
+		case <-tick.C:
+		}
+	}
+}
+
+func guestViewerShape(window guesttools.ActiveWindow, size image.Point, crop image.Rectangle) viewerShape {
+	scale := func(x, y int) image.Point {
+		return image.Pt(
+			int(math.Round(float64(x*size.X)/float64(window.DisplayWidth))),
+			int(math.Round(float64(y*size.Y)/float64(window.DisplayHeight))),
+		)
+	}
+	point := func(x, y int) image.Point {
+		return scale(window.X+x, window.Y+y).Sub(crop.Min)
+	}
+	return viewerShape{
+		outline: image.Rectangle{Min: point(0, 0), Max: point(window.Width, window.Height)},
+		// Keep the traffic lights and the outer toolbar areas available to macOS.
+		caption: image.Rectangle{Min: point(80, 0), Max: point(window.Width-64, 22)},
+		radius:  scale(16, 16),
+	}
 }
 
 func guestCrop(window guesttools.ActiveWindow, size image.Point) image.Rectangle {
@@ -231,7 +290,7 @@ func guestCrop(window guesttools.ActiveWindow, size image.Point) image.Rectangle
 }
 
 func (s *session) eventMapping(event ViewerEvent) (frameMapping, bool) {
-	window, ok := s.Window(windowMaxAge)
+	window, _, ok := s.Window(windowMaxAge)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.mapping, ok && event.FrameTag == s.tag && window == s.mapping.window &&
@@ -263,7 +322,7 @@ func (s *session) run(ctx context.Context, title string, first ViewerFrame) erro
 		Initial: first,
 		Frame: func(ctx context.Context) (ViewerFrame, error) {
 			frame, err := s.capture(ctx)
-			if err == nil {
+			if err == nil || errors.Is(err, errFrameUnconfirmed) {
 				firstCaptureError = time.Time{}
 			} else if firstCaptureError.IsZero() {
 				firstCaptureError = time.Now()
@@ -319,7 +378,7 @@ func (s *session) forwardInput(ctx context.Context, queue *inputQueue) (result e
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-checkWindow.C:
-			if window, ok := s.Window(windowMaxAge); ok && window.ID == s.id {
+			if window, _, ok := s.Window(windowMaxAge); ok && window.ID == s.id {
 				missingSince = time.Time{}
 			} else if missingSince.IsZero() {
 				missingSince = time.Now()

@@ -320,45 +320,22 @@ function importPhotos(paths) {
     return 'ok'
 }
 
-function photosError(err) {
-    const msg = String(err && err.message || err || '').replace(/[\r\n\t]+/g, ' ').trim()
-    if (/1743|not authorized|permission|privilege/i.test(msg)) return 'Photos import blocked: allow Automation access to Photos in macOS Privacy & Security'
-    return msg ? 'Photos import failed: ' + msg.slice(0, 140) : 'Photos import failed'
-}
-
-function runDrop(eventFile, mount, url) {
+function runDrop(eventFile, url) {
     const ev = parseEventData(eventFile)
     const hitArgs = [ev.display_index, ev.norm_x, ev.norm_y, ev.in_image].map(String)
     const target = resolve(hitArgs)
     const [kind, label, meta, expected] = target.split('\t')
-    function done(status) {
+    function done(status, error = '') {
         return 'done\t' + encodeAck(ev.drop_id, status, status === 'cancelled' ? 'cancelled' : kind,
-            status === 'cancelled' ? '' : label, '', [])
-    }
-    function perform(mode, paths) {
-        try {
-            if (kind === 'photos') {
-                importPhotos(paths)
-                return done('placed')
-            }
-            return done(pasteCore(hitArgs, expected, meta, mode, url, ev.drop_id, paths))
-        } catch (err) {
-            return 'done\t' + encodeAck(ev.drop_id, 'failed', kind, label,
-                kind === 'photos' ? photosError(err) : 'Paste failed', [])
-        }
+            status === 'cancelled' ? '' : label, error, [])
     }
     if (kind === 'none' || (ev.kind === 'text' && kind !== 'window')) return done('cancelled')
-    if (ev.kind === 'text') return perform('text-raw', [ev.text])
-    if ((kind === 'window' || kind === 'photos') && ev.webdav_drop && mount) {
-        const dir = mount + '/' + ev.drop_id
-        const fm = $.NSFileManager.defaultManager
-        const dirRef = Ref()
-        const paths = ev.items.map(src => dir + '/' + src)
-        if (fm.fileExistsAtPathIsDirectory(dir, dirRef) && dirRef[0] && mountHealthy([mount, dir]) &&
-            paths.every(p => fm.fileExistsAtPath(p))) {
-            return perform('files', paths)
-        }
+    if (ev.kind === 'text') {
+        try {
+            return done(pasteCore(hitArgs, expected, meta, 'text-raw', url, ev.drop_id, [ev.text]))
+        } catch (_) { return done('failed', 'Paste failed') }
     }
+    // The shell probes the mount after releasing the drop injection lock.
     const [header, ...items] = eventLines(ev)
     return ['fallback', header, target].concat(items).join('\n')
 }
@@ -458,25 +435,28 @@ function validateClipArchive(manifestFile, entriesFile) {
     return 'ok'
 }
 
-function mountedClipboardSourcesReadable(paths) {
+function mountedSourcesStatus(paths) {
     // Metadata can remain visible when WebDAV can no longer serve the item.
     // Give the entire probe a deadline, without downloading the selection.
     const check = `
+        use Errno qw(EPERM EACCES);
         alarm 5;
+        sub failed { exit(($! == EPERM || $! == EACCES) ? 2 : 1) }
         for my $path (@ARGV) {
-            if (-d $path) {
-                opendir(my $dir, $path) or exit 1;
+            stat($path) or failed();
+            if (-d _) {
+                opendir(my $dir, $path) or failed();
                 while (1) {
                     $! = 0;
                     my $name = readdir($dir);
-                    exit 1 if !defined($name) && $!;
+                    failed() if !defined($name) && $!;
                     last if !defined($name) || ($name ne '.' && $name ne '..');
                 }
-                closedir($dir) or exit 1;
-            } elsif (-f $path) {
-                open(my $file, '<:raw', $path) or exit 1;
-                defined(sysread($file, my $byte, 1)) or exit 1;
-                close($file) or exit 1;
+                closedir($dir) or failed();
+            } elsif (-f _) {
+                open(my $file, '<:raw', $path) or failed();
+                defined(sysread($file, my $byte, 1)) or failed();
+                close($file) or failed();
             } else {
                 exit 1;
             }
@@ -490,8 +470,38 @@ function mountedClipboardSourcesReadable(paths) {
         task.standardError = $.NSFileHandle.fileHandleWithNullDevice
         task.launch
         task.waitUntilExit
-        return task.terminationStatus === 0
-    } catch (_) { return false }
+        if (task.terminationStatus === 0) return 'ok'
+        return task.terminationStatus === 2 ? 'denied' : 'unreadable'
+    } catch (_) { return 'unreadable' }
+}
+
+function isMountPermissionError(error) {
+    const posixDenied = err => err && !err.isNil?.() && err.domain &&
+        ObjC.unwrap(err.domain) === 'NSPOSIXErrorDomain' && [1, 13].includes(Number(err.code))
+    if (!error || error.isNil?.()) return false
+    if (error.domain && ObjC.unwrap(error.domain) === 'NSCocoaErrorDomain' && Number(error.code) === 257) return true
+    const info = error.userInfo
+    return posixDenied(error) || (info && !info.isNil?.() && posixDenied(info.objectForKey($.NSUnderlyingErrorKey)))
+}
+
+function probeMount(paths, requireRef) {
+    if (!paths.length || paths.some(path => !path)) return 'unhealthy'
+    const fm = $.NSFileManager.defaultManager
+    for (const path of paths) {
+        // Passing Ref() for NSError** can crash JXA on macOS Tahoe.
+        const err = $()
+        try {
+            const entries = fm.contentsOfDirectoryAtPathError(path, err)
+            if (entries && !entries.isNil?.()) continue
+            if (isMountPermissionError(err)) return 'denied'
+        } catch (failure) {
+            if (isMountPermissionError(failure)) return 'denied'
+        }
+        // If the bridge did not expose NSError, recover errno without prompting again.
+        return mountedSourcesStatus([path]) === 'denied' ? 'denied' : 'unhealthy'
+    }
+    if (requireRef && !mountHealthy(paths)) return 'unhealthy'
+    return 'ok'
 }
 
 function writeClipFiles(manifestFile, mount, expectedCount, cached = false) {
@@ -502,12 +512,16 @@ function writeClipFiles(manifestFile, mount, expectedCount, cached = false) {
     const isDir = Ref()
     const exists = () => fm.fileExistsAtPathIsDirectory(dir, isDir) && isDir[0]
     if (!exists()) {
-        fm.contentsOfDirectoryAtPathError(mount, null)
-        if (!exists()) return 'remount'
+        if (cached) return 'remount'
+        const access = mountedSourcesStatus([mount])
+        if (access === 'denied') return access
+        if (access !== 'ok' || !exists()) return 'remount'
     }
     const paths = ev.items.map(name => dir + '/' + name)
-    if ((!cached && !mountHealthy([mount, dir])) || !paths.every(p => fm.fileExistsAtPath(p))) return 'remount'
-    if (!cached && !mountedClipboardSourcesReadable(paths)) return 'unreadable'
+    const access = cached ? 'ok' : mountedSourcesStatus(paths)
+    if (access === 'denied') return access
+    if (!paths.every(p => fm.fileExistsAtPath(p)) || (!cached && !mountHealthy([mount, dir]))) return 'remount'
+    if (access !== 'ok') return access
     const urls = paths.map(p => $.NSURL.fileURLWithPath(p).absoluteString)
     const newItems = urls.map(url => {
         const item = $.NSPasteboardItem.alloc.init
@@ -545,6 +559,8 @@ function run(argv) {
     if (mode === 'write-clip-files') return writeClipFiles(args[0], args[1], args[2], args[3] === 'cache')
     if (mode === 'run-drop') return runDrop(...args)
     if (mode === 'resolve') return resolve(args)
+    if (mode === 'probe-mount') return probeMount(args)
+    if (mode === 'probe-mount-ref') return probeMount(args, true)
     if (mode === 'check-mount') {
         if (!mountHealthy(args)) throw Error('Unreachable mount')
         return 'ok'

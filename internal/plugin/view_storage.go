@@ -10,6 +10,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/Nwflower/reims-go/internal/atomicfile"
 )
 
 const (
@@ -79,16 +81,7 @@ func (m *Manager) saveViewStorage(pluginID string, st *viewStorageFile) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	target := m.viewStoragePath(pluginID)
-	tmp := target + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, target); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return atomicfile.Write(m.viewStoragePath(pluginID), raw, 0o600)
 }
 
 // ViewStorageGet returns one value from a plugin's persistent private view store.

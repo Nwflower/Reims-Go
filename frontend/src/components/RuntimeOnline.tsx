@@ -2,6 +2,7 @@ import { Download, LoaderCircle, Pause, RefreshCw } from 'lucide-react'
 import React, { useEffect, useState } from 'react'
 import '../i18n/domains/wizard.gen'
 import { I18nKey, t } from '../i18n'
+import { describeRuntimeStatus } from '../lib/runtimeStatus'
 import { taskDetail } from '../lib/tasks'
 import { InstalledRuntime, Locale, RemoteRuntime, Task } from '../types'
 import { Button, IconButton } from '../ui/controls'
@@ -16,6 +17,7 @@ interface Props {
   onChannel: (alpha: boolean) => void
   onInstall: (commit: string) => void
   onCancel: (taskId: string) => void
+  onLatestCommit?: (commit: string) => void
 }
 
 const gb = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.ceil(b / 1e6)} MB`)
@@ -27,7 +29,7 @@ const shortQemu = (v: string) => v.replace(/^QEMU emulator version\s*/i, 'QEMU '
  * The runtime rows: the active runtime and whether it is current (or, with
  * none installed, the newest release to install), then the alpha switch.
  */
-export const RuntimeOnline: React.FC<Props> = ({ locale, channel, installed, task, onChannel, onInstall, onCancel }) => {
+export const RuntimeOnline: React.FC<Props> = ({ locale, channel, installed, task, onChannel, onInstall, onCancel, onLatestCommit }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const [remote, setRemote] = useState<RemoteRuntime[] | null>(null)
   const [error, setError] = useState('')
@@ -43,16 +45,13 @@ export const RuntimeOnline: React.FC<Props> = ({ locale, channel, installed, tas
     return () => { live = false }
   }, [channel, task?.status === 'done', reload])
 
-  const active = installed.find((i) => i.active) ?? installed[0]
   const latest = remote?.[0]
-  const sameRuntimeId = (a: string, b: string) => {
-    const [baseA, revA = ''] = a.split('-', 2)
-    const [baseB, revB = ''] = b.split('-', 2)
-    return revA === revB && (baseA.startsWith(baseB) || baseB.startsWith(baseA))
-  }
-  const isInstalled = (c: string) => installed.some((i) => sameRuntimeId(i.commit, c))
+  const { active, latestCommit, activeIsLatest, updatable, switchRecommended } = describeRuntimeStatus(installed, latest)
   const running = task?.status === 'running'
-  const updatable = !!latest && !isInstalled(latest.commit)
+
+  useEffect(() => {
+    onLatestCommit?.(latestCommit)
+  }, [latestCommit, onLatestCommit])
 
   let sub: React.ReactNode
   if (running && task) {
@@ -65,6 +64,12 @@ export const RuntimeOnline: React.FC<Props> = ({ locale, channel, installed, tas
           </span>
         )}
         <span>{task.percent >= 0 ? `${Math.floor(task.percent)}%` : ''} {taskDetail(task)}</span>
+      </div>
+    )
+  } else if (switchRecommended && active && latest) {
+    sub = (
+      <div className="row-sub">
+        {shortQemu(active.manifest.qemu_version)} · {tr('runtimeRecommendLatest', { v: latest.commit })}
       </div>
     )
   } else if (active && !updatable) {
@@ -107,7 +112,9 @@ export const RuntimeOnline: React.FC<Props> = ({ locale, channel, installed, tas
             <Button variant="primary" icon={<Download size={14} />} onClick={() => onInstall(latest!.commit)}>
               {tr(active ? 'runtimeUpdate' : 'runtimeInstall')}
             </Button>
-          ) : !running && active && remote ? (
+          ) : !running && switchRecommended ? (
+            <span className="badge rg-p-badge badge-warn">{tr('runtimeNotLatest')}</span>
+          ) : !running && active && activeIsLatest ? (
             <span className="badge rg-p-badge badge-ok">{tr('runtimeUpToDate')}</span>
           ) : null}
         </div>

@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/Nwflower/reims-go/internal/atomicfile"
 )
 
 // StampFile sits at the root of the data folder.
@@ -18,7 +20,7 @@ const StampFile = ".reims-go-data.json"
 
 // CurrentVersion is the data layout this build writes. Bump it together
 // with a new Step.
-const CurrentVersion = 3
+const CurrentVersion = 4
 
 // Stamp is the content of StampFile.
 type Stamp struct {
@@ -39,6 +41,7 @@ type Step struct {
 var steps = []Step{
 	{To: 1, Name: "vm-owner-markers", Run: backfillOwnerMarkers},
 	{To: 3, Name: "guest-vmref-metadata", Run: migrateGuestAndVMRef},
+	{To: 4, Name: "clipboard-plugin-settings", Run: migrateClipboardSettings},
 }
 
 // Result reports what Run did.
@@ -96,7 +99,9 @@ func run(dataRoot, appVersion string, steps []Step, current int, now func() time
 		}
 		if err := s.Run(dataRoot); err != nil {
 			if res.To > res.From {
-				_ = writeStamp(dataRoot, Stamp{DataVersion: res.To, WrittenBy: appVersion, UpdatedAt: now()})
+				if serr := writeStamp(dataRoot, Stamp{DataVersion: res.To, WrittenBy: appVersion, UpdatedAt: now()}); serr != nil {
+					return res, fmt.Errorf("data migration %q (to v%d): %w (also failed to persist partial stamp v%d: %v)", s.Name, s.To, err, res.To, serr)
+				}
 			}
 			return res, fmt.Errorf("data migration %q (to v%d): %w", s.Name, s.To, err)
 		}
@@ -106,7 +111,7 @@ func run(dataRoot, appVersion string, steps []Step, current int, now func() time
 
 	// A folder already stamped at this layout is left untouched; anything
 	// else (steps ran, no stamp yet, damaged stamp) gets a fresh stamp.
-	if stamp.DataVersion == current && readErr == nil && stampExists(dataRoot) {
+	if stamp.DataVersion == current && readErr == nil && HasStamp(dataRoot) {
 		return res, nil
 	}
 	res.To = current
@@ -135,20 +140,12 @@ func ReadStamp(dataRoot string) (Stamp, error) {
 	return s, nil
 }
 
-func stampExists(dataRoot string) bool {
+// HasStamp reports whether dataRoot records its data version.
+func HasStamp(dataRoot string) bool {
 	_, err := os.Stat(filepath.Join(dataRoot, StampFile))
 	return err == nil
 }
 
 func writeStamp(dataRoot string, s Stamp) error {
-	raw, err := json.MarshalIndent(s, "", "  ")
-	if err != nil {
-		return err
-	}
-	path := filepath.Join(dataRoot, StampFile)
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(raw, '\n'), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return atomicfile.WriteJSON(filepath.Join(dataRoot, StampFile), s, 0o644)
 }

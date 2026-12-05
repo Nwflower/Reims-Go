@@ -127,17 +127,6 @@ type mainNetwork struct {
 
 func isMainNetworkID(id string) bool { return id == "net0" || id == PacketBridgeID }
 
-func setQEMUField(value, key, replacement string) string {
-	parts := qemuFields(value)
-	for i, part := range parts {
-		if strings.HasPrefix(part, key+"=") {
-			parts[i] = key + "=" + replacement
-		}
-		parts[i] = strings.ReplaceAll(parts[i], "\x00", ",,")
-	}
-	return strings.Join(parts, ",")
-}
-
 func findMainNetwork(args []string) (mainNetwork, error) {
 	var n mainNetwork
 	for i := 0; i < len(args); i++ {
@@ -434,28 +423,4 @@ func PacketBridgeUnixTokens(mac, socketPath string) ([]string, error) {
 		"-netdev", netdevVal,
 		"-device", fmt.Sprintf("virtio-net-pci,netdev=%s,id=net0,mac=%s,addr=0x3", PacketBridgeID, strings.ToLower(hw.String())),
 	}, nil
-}
-
-// BuildPacketBridgeExtra 保留用于兼容旧版调用与回归测试。
-func BuildPacketBridgeExtra(extra, generated string, port int) (string, error) {
-	if port < 1 || port > 65535 {
-		return "", networkError("packet_port", nil)
-	}
-	args, err := cleanMainNetwork(extra)
-	if err != nil {
-		return "", err
-	}
-	all, err := ShellArgs(generated)
-	if err != nil {
-		return "", err
-	}
-	actual, err := findMainNetwork(all)
-	if err != nil {
-		return "", err
-	}
-	if actual.backends != 1 || actual.devices != 1 {
-		return "", networkError("args_main_unknown", nil)
-	}
-	args = append(args, "-netdev", fmt.Sprintf("stream,id=%s,server=off,addr.type=inet,addr.host=127.0.0.1,addr.port=%d,reconnect-ms=1000", PacketBridgeID, port), "-device", setQEMUField(actual.device, "netdev", PacketBridgeID))
-	return JoinShellArgs(args), nil
 }

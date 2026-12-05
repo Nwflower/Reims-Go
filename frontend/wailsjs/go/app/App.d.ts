@@ -34,23 +34,15 @@ export function CheckAppUpdate(arg1:boolean):Promise<version.UpdateInfo>;
 
 export function CheckDataRoot(arg1:string):Promise<app.DataRootCheck>;
 
-export function CloneVMCoW(arg1:string,arg2:string):Promise<void>;
+export function CloneVMCoW(arg1:string,arg2:string,arg3:string):Promise<void>;
 
-export function CloneVMCoWWithDriver(arg1:string,arg2:string,arg3:string):Promise<void>;
-
-export function CompactVMDisk(arg1:string):Promise<driver.DiskCompactResult>;
-
-export function CompactVMDiskWithDriver(arg1:string,arg2:string):Promise<driver.DiskCompactResult>;
+export function CompactVMDisk(arg1:string,arg2:string):Promise<driver.DiskCompactResult>;
 
 export function CompleteSetup(arg1:string):Promise<void>;
 
-export function CopyVMScreenshot(arg1:string):Promise<void>;
+export function CopyVMScreenshot(arg1:string,arg2:string):Promise<void>;
 
-export function CopyVMScreenshotWithDriver(arg1:string,arg2:string):Promise<void>;
-
-export function CreateSnapshot(arg1:string,arg2:string):Promise<void>;
-
-export function CreateSnapshotWithDriver(arg1:string,arg2:string,arg3:string):Promise<void>;
+export function CreateSnapshot(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function CreateVM(arg1:reims.CreateOpts):Promise<void>;
 
@@ -60,13 +52,9 @@ export function DeleteCustomThemeScheme(arg1:string):Promise<void>;
 
 export function DeleteInstaller(arg1:string):Promise<void>;
 
-export function DeleteSnapshot(arg1:string,arg2:string):Promise<void>;
+export function DeleteSnapshot(arg1:string,arg2:string,arg3:string):Promise<void>;
 
-export function DeleteSnapshotWithDriver(arg1:string,arg2:string,arg3:string):Promise<void>;
-
-export function DeleteVM(arg1:string,arg2:boolean):Promise<void>;
-
-export function DeleteVMWithDriver(arg1:string,arg2:string,arg3:boolean):Promise<void>;
+export function DeleteVM(arg1:string,arg2:string,arg3:boolean):Promise<void>;
 
 export function DeliverFileToGuest(arg1:string):Promise<string>;
 
@@ -76,13 +64,7 @@ export function DetachGuestTools(arg1:string):Promise<void>;
 
 export function DisablePlugin(arg1:string):Promise<void>;
 
-export function DiscardSuspend(arg1:string):Promise<void>;
-
-export function DiscardSuspendWithDriver(arg1:string,arg2:string):Promise<void>;
-
-export function DismissTask(arg1:string):Promise<void>;
-
-export function DoctorPlugin(arg1:string):Promise<Array<plugin.DoctorFinding>>;
+export function DiscardSuspend(arg1:string,arg2:string):Promise<void>;
 
 export function DownloadAndAttachOnlineRecovery(arg1:string,arg2:string):Promise<string>;
 
@@ -90,25 +72,17 @@ export function DownloadAppUpdate():Promise<string>;
 
 export function DownloadInstaller(arg1:string):Promise<string>;
 
-export function EjectInstaller(arg1:string):Promise<void>;
-
-export function EjectInstallerWithDriver(arg1:string,arg2:string):Promise<void>;
+export function EjectInstaller(arg1:string,arg2:string):Promise<void>;
 
 export function EnablePlugin(arg1:string,arg2:boolean):Promise<void>;
 
-export function EnableWHPX():Promise<void>;
-
 export function EnterRecovery(arg1:string):Promise<void>;
 
-export function ExportDiagnostics(arg1:string):Promise<string>;
-
-export function ExportDiagnosticsWithDriver(arg1:string,arg2:string):Promise<string>;
+export function ExportDiagnostics(arg1:string,arg2:string):Promise<string>;
 
 export function FinishInstall(arg1:string):Promise<void>;
 
-export function FocusVMWindow(arg1:string):Promise<void>;
-
-export function FocusVMWindowWithDriver(arg1:string,arg2:string):Promise<void>;
+export function FocusVMWindow(arg1:string,arg2:string):Promise<void>;
 
 export function ForceQuitApp():Promise<void>;
 
@@ -136,20 +110,17 @@ export function GetStorageBreakdown():Promise<app.StorageBreakdown>;
 
 export function GetTasks():Promise<Array<app.Task>>;
 
-export function GetVMAffinity(arg1:string):Promise<app.VMAffinityStatus>;
-
-export function GetVMAffinityWithDriver(arg1:string,arg2:string):Promise<app.VMAffinityStatus>;
+export function GetVMAffinity(arg1:string,arg2:string):Promise<app.VMAffinityStatus>;
 
 export function GetVMDetail(arg1:string):Promise<reims.VMDetail>;
 
-export function GetVMDisplayWithDriver(arg1:string,arg2:string):Promise<app.VMDisplayStatus>;
+export function GetVMDisplay(arg1:string,arg2:string):Promise<app.VMDisplayStatus>;
 
 export function GetVMDriveShareSettings(arg1:string):Promise<app.DriveShareSettings>;
 
-export function GetVMEndpointCommandWithDriver(arg1:string,arg2:string,arg3:string):Promise<string>;
-export function GetVMInfo(arg1:string,arg2:string):Promise<driver.VMInfo>;
+export function GetVMEndpointCommand(arg1:string,arg2:string,arg3:string):Promise<string>;
 
-export function GetVMKeymap(arg1:string):Promise<app.VMKeymapStatus>;
+export function GetVMInfo(arg1:string,arg2:string):Promise<driver.VMInfo>;
 
 export function GetVMMacOS(arg1:string):Promise<string>;
 
@@ -157,36 +128,29 @@ export function GetVMNetworkPlan(arg1:string,arg2:string,arg3:string):Promise<ap
 
 export function GetVMNetworkSettings(arg1:string):Promise<app.VMNetworkSettings>;
 
-export function GetVMNote(arg1:string):Promise<string>;
-export function GetVMNoteWithDriver(arg1:string,arg2:string):Promise<string>;
+export function GetVMNote(arg1:string,arg2:string):Promise<string>;
 
 export function GetVMPluginSettings(arg1:string):Promise<Record<string, Record<string, any>>>;
 
 export function GetVMSMBIOS(arg1:string):Promise<opencore.SMBIOSIdentity>;
 
-export function GetVMSSHUser(arg1:string):Promise<string>;
-
-export function GetVMSSHUserWithDriver(arg1:string,arg2:string):Promise<string>;
+export function GetVMSSHUser(arg1:string,arg2:string):Promise<string>;
 
 export function GetVMSharedFolderSettings(arg1:string):Promise<app.SharedFolderSettings>;
 
-export function GetVMStats(arg1:string):Promise<app.VMStats>;
+export function GetVMStats(arg1:string,arg2:string):Promise<app.VMStats>;
 
-export function GetVMStatsWithDriver(arg1:string,arg2:string):Promise<app.VMStats>;
+export function GetVMThumbnail(arg1:string,arg2:string):Promise<app.VMThumbnail>;
 
-export function GetVMThumbnail(arg1:string):Promise<app.VMThumbnail>;
-
-export function GetVMThumbnailWithDriver(arg1:string,arg2:string):Promise<app.VMThumbnail>;
-
-export function GetVMTimezone(arg1:string):Promise<app.VMTimezoneStatus>;
-
-export function GetVMTimezoneWithDriver(arg1:string,arg2:string):Promise<app.VMTimezoneStatus>;
+export function GetVMTimezone(arg1:string,arg2:string):Promise<app.VMTimezoneStatus>;
 
 export function InspectPluginArchive(arg1:string):Promise<plugin.ScanReport>;
 
 export function InstallAppUpdate():Promise<void>;
 
 export function InstallMarketPlugin(arg1:string,arg2:boolean):Promise<plugin.PluginInfo>;
+
+export function InstallMarketPluginVersion(arg1:string,arg2:string):Promise<plugin.PluginInfo>;
 
 export function InstallNpcap():Promise<void>;
 
@@ -212,38 +176,29 @@ export function ListPlugins():Promise<Array<plugin.PluginInfo>>;
 
 export function ListRemoteRuntimes():Promise<Array<runtime.Remote>>;
 
-export function ListRuntimeKinds():Promise<Array<runtime.KindSpec>>;
-
-export function ListSnapshots(arg1:string):Promise<Array<driver.DiskSnapshot>>;
-
-export function ListSnapshotsWithDriver(arg1:string,arg2:string):Promise<Array<driver.DiskSnapshot>>;
+export function ListSnapshots(arg1:string,arg2:string):Promise<Array<driver.DiskSnapshot>>;
 
 export function OpenProcessorScheduling():Promise<void>;
 
 export function OpenQQGroup():Promise<void>;
 
-export function OpenSSHTerminal(arg1:string,arg2:string):Promise<void>;
-
-export function OpenSSHTerminalWithDriver(arg1:string,arg2:string,arg3:string):Promise<void>;
+export function OpenSSHTerminal(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function OpenSharedFolder(arg1:string):Promise<void>;
 
 export function OpenURL(arg1:string):Promise<void>;
 
-export function OpenVMEndpointWithDriver(arg1:string,arg2:string,arg3:string,arg4:string):Promise<void>;
+export function OpenVMEndpoint(arg1:string,arg2:string,arg3:string,arg4:string):Promise<void>;
+
 export function OpenVMFolder(arg1:string):Promise<void>;
 
-export function OpenVSCodeSSH(arg1:string,arg2:string):Promise<void>;
-
-export function OpenVSCodeSSHWithDriver(arg1:string,arg2:string,arg3:string):Promise<void>;
+export function OpenVSCodeSSH(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function OpenWindowsCoreIsolation():Promise<void>;
 
 export function OpenWindowsSecurityExclusions():Promise<void>;
 
-export function OptimizeVMDisk(arg1:string):Promise<driver.DiskCompactResult>;
-
-export function OptimizeVMDiskWithDriver(arg1:string,arg2:string):Promise<driver.DiskCompactResult>;
+export function OptimizeVMDisk(arg1:string,arg2:string):Promise<driver.DiskCompactResult>;
 
 export function PanelBridgeCall(arg1:string,arg2:string,arg3:Record<string, any>):Promise<any>;
 
@@ -259,11 +214,7 @@ export function PreviewCreate(arg1:reims.CreateOpts):Promise<string>;
 
 export function QuitApp():Promise<void>;
 
-export function ReadPluginLog(arg1:string):Promise<string>;
-
-export function ReadVMLogs(arg1:string,arg2:boolean):Promise<string>;
-
-export function ReadVMLogsWithDriver(arg1:string,arg2:string,arg3:boolean):Promise<string>;
+export function ReadVMLogs(arg1:string,arg2:string,arg3:boolean):Promise<string>;
 
 export function RemovePlugin(arg1:string,arg2:boolean):Promise<void>;
 
@@ -275,15 +226,11 @@ export function ReopenDataRoot(arg1:boolean):Promise<dataroot.Status>;
 
 export function RequestClose():Promise<void>;
 
-export function ResizeVMDisk(arg1:string,arg2:string):Promise<driver.DiskResizeResult>;
-
-export function ResizeVMDiskWithDriver(arg1:string,arg2:string,arg3:string):Promise<driver.DiskResizeResult>;
+export function ResizeVMDisk(arg1:string,arg2:string,arg3:string):Promise<driver.DiskResizeResult>;
 
 export function ResolveElevationRequest(arg1:string,arg2:boolean):Promise<void>;
 
 export function ResolveConfirmRequest(arg1:string,arg2:boolean,arg3:number,arg4:boolean):Promise<void>;
-
-export function ActiveAgentSessions():Promise<Array<any>>;
 
 export function PauseAgentSession(arg1:string,arg2:string):Promise<void>;
 
@@ -309,25 +256,13 @@ export function GetAutoInstallDiagnosticSummary(arg1:string,arg2:string,arg3:str
 
 export function DownloadAutoInstallOCR(arg1:string,arg2:string):Promise<Record<string,any>>;
 
-export function ImportAutoInstallOCRBundle(arg1:string,arg2:string,arg3:string):Promise<Record<string,any>>;
-
 export function PrepareVMProvision(arg1:string,arg2:any):Promise<void>;
 
-export function ClearVMProvision(arg1:string):Promise<void>;
+export function RestartVM(arg1:string,arg2:string):Promise<void>;
 
-export function HasVMProvision(arg1:string):Promise<boolean>;
+export function RestoreSnapshot(arg1:string,arg2:string,arg3:string):Promise<void>;
 
-export function RestartVM(arg1:string):Promise<void>;
-
-export function RestartVMWithDriver(arg1:string,arg2:string):Promise<void>;
-
-export function RestoreSnapshot(arg1:string,arg2:string):Promise<void>;
-
-export function RestoreSnapshotWithDriver(arg1:string,arg2:string,arg3:string):Promise<void>;
-
-export function ResumeVM(arg1:string):Promise<void>;
-
-export function ResumeVMWithDriver(arg1:string,arg2:string):Promise<void>;
+export function ResumeVM(arg1:string,arg2:string):Promise<void>;
 
 export function SaveCustomThemeScheme(arg1:plugin.CustomThemeScheme):Promise<void>;
 
@@ -359,66 +294,41 @@ export function SetMinimizeToTray(arg1:boolean):Promise<void>;
 
 export function SetPluginSettings(arg1:string,arg2:string,arg3:Record<string, any>):Promise<void>;
 
+export function SetQEMUASLR(arg1:boolean):Promise<void>;
+
 export function SetRuntimeChannel(arg1:string):Promise<void>;
 
-export function SetSyncHostMemorySMBIOS(arg1:boolean):Promise<void>;
+export function SetVMAffinity(arg1:string,arg2:string,arg3:app.VMAffinityUpdate):Promise<app.VMAffinityStatus>;
 
-export function SetVMAffinity(arg1:string,arg2:app.VMAffinityUpdate):Promise<app.VMAffinityStatus>;
-
-export function SetVMAffinityWithDriver(arg1:string,arg2:string,arg3:app.VMAffinityUpdate):Promise<app.VMAffinityStatus>;
-
-export function SetVMDisplayWithDriver(arg1:string,arg2:string,arg3:string):Promise<app.VMDisplayStatus>;
+export function SetVMDisplay(arg1:string,arg2:string,arg3:string):Promise<app.VMDisplayStatus>;
 
 export function SetVMDriveShareSettings(arg1:string,arg2:boolean,arg3:Array<string>):Promise<app.DriveShareSettings>;
 
-export function SetVMKeymap(arg1:string,arg2:app.VMKeymapUpdate):Promise<app.VMKeymapStatus>;
+export function SetVMNote(arg1:string,arg2:string,arg3:string):Promise<void>;
 
-export function SetVMNote(arg1:string,arg2:string):Promise<void>;
-export function SetVMNoteWithDriver(arg1:string,arg2:string,arg3:string):Promise<void>;
-
-export function SetVMSSHUser(arg1:string,arg2:string):Promise<void>;
-
-export function SetVMSSHUserWithDriver(arg1:string,arg2:string,arg3:string):Promise<void>;
+export function SetVMSSHUser(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function SetVMSharedFolderMode(arg1:string,arg2:string,arg3:string):Promise<app.SharedFolderSettings>;
 
-export function SetVMTimezone(arg1:string,arg2:string):Promise<app.VMTimezoneStatus>;
+export function SetVMTimezone(arg1:string,arg2:string,arg3:string):Promise<app.VMTimezoneStatus>;
 
-export function SetVMTimezoneWithDriver(arg1:string,arg2:string,arg3:string):Promise<app.VMTimezoneStatus>;
+export function StartVM(arg1:string,arg2:string):Promise<void>;
 
-export function ShowMainWindow():Promise<void>;
-
-export function StartVM(arg1:string):Promise<void>;
-
-export function StartVMWithDriver(arg1:string,arg2:string):Promise<void>;
-
-export function StopVM(arg1:string,arg2:boolean):Promise<void>;
-
-export function StopVMWithDriver(arg1:string,arg2:string,arg3:boolean):Promise<void>;
+export function StopVM(arg1:string,arg2:string,arg3:boolean):Promise<void>;
 
 export function SuggestDataRoots():Promise<Array<app.DataRootChoice>>;
 
 export function SuggestLanguagePack():Promise<plugin.MarketCatalogItem>;
 
-export function SuspendVM(arg1:string):Promise<void>;
-
-export function SuspendVMWithDriver(arg1:string,arg2:string):Promise<void>;
+export function SuspendVM(arg1:string,arg2:string):Promise<void>;
 
 export function TestHostDNS(arg1:guesttools.HostDNSConfig):Promise<guesttools.HostDNSTestResult>;
 
-export function ToggleBorderless(arg1:string,arg2:boolean):Promise<void>;
+export function ToggleVMFullscreen(arg1:string,arg2:string):Promise<boolean>;
 
-export function ToggleVMFullscreen(arg1:string):Promise<boolean>;
+export function TypeClipboard(arg1:string,arg2:string):Promise<number>;
 
-export function ToggleVMFullscreenWithDriver(arg1:string,arg2:string):Promise<boolean>;
-
-export function TypeClipboard(arg1:string):Promise<number>;
-
-export function TypeClipboardWithDriver(arg1:string,arg2:string):Promise<number>;
-
-export function TypeText(arg1:string,arg2:string):Promise<number>;
-
-export function TypeTextWithDriver(arg1:string,arg2:string,arg3:string):Promise<number>;
+export function TypeText(arg1:string,arg2:string,arg3:string):Promise<number>;
 
 export function UpgradeDiskToNVMe(arg1:string):Promise<void>;
 
@@ -428,6 +338,4 @@ export function ValidateCreate(arg1:reims.CreateOpts):Promise<Array<reims.Valida
 
 export function ValidateSet(arg1:reims.SetOpts):Promise<Array<reims.ValidationIssue>>;
 
-export function WriteSSHConfig(arg1:string,arg2:string):Promise<string>;
-
-export function WriteSSHConfigWithDriver(arg1:string,arg2:string,arg3:string):Promise<string>;
+export function WriteSSHConfig(arg1:string,arg2:string,arg3:string):Promise<string>;

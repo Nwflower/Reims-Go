@@ -22,6 +22,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/netproxy"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
 const (
@@ -52,7 +53,7 @@ func (a *App) downloadHostHandlers(mgr *plugin.Manager, pluginID string) map[str
 	}
 	broker := mgr.Broker()
 	return map[string]plugin.RPCRequestHandler{
-		"host/download.start": func(ctx context.Context, raw json.RawMessage) (any, error) {
+		"host/download.start": a.hostAPISvc().hostMethod(mgr, pluginID, "host/download.start", func(ctx context.Context, raw json.RawMessage) (any, error) {
 			a.mu.Lock()
 			dataRoot := ""
 			if a.cfg != nil {
@@ -61,22 +62,11 @@ func (a *App) downloadHostHandlers(mgr *plugin.Manager, pluginID string) map[str
 			a.mu.Unlock()
 			roots := downloadRoots(mgr, pluginID, dataRoot)
 			notify := func(method string, params any) { mgr.NotifySidecar(pluginID, method, params) }
-			res, err := a.startPluginDownload(ctx, broker, mgr.Registry(), notify, pluginID, roots, raw)
-			if err != nil {
-				broker.Audit(pluginID, "HOST_API_ERROR", "host/download.start")
-				return nil, err
-			}
-			broker.Audit(pluginID, "HOST_API", "host/download.start")
-			return res, nil
-		},
-		"host/download.cancel": func(_ context.Context, raw json.RawMessage) (any, error) {
-			res, err := cancelPluginDownload(pluginID, raw)
-			if err != nil {
-				return nil, err
-			}
-			broker.Audit(pluginID, "HOST_API", "host/download.cancel")
-			return res, nil
-		},
+			return a.startPluginDownload(ctx, mgr, broker, mgr.Registry(), notify, pluginID, roots, raw)
+		}),
+		"host/download.cancel": a.hostAPISvc().hostMethod(mgr, pluginID, "host/download.cancel", func(_ context.Context, raw json.RawMessage) (any, error) {
+			return cancelPluginDownload(mgr, pluginID, raw)
+		}),
 	}
 }
 
@@ -235,20 +225,9 @@ type downloadEvent struct {
 
 // startPluginDownload validates a download request and runs it in the
 // background as a task. It returns the download ID at once.
-func (a *App) startPluginDownload(reqCtx context.Context, broker *plugin.Broker, reg *plugin.Registry, notify downloadNotifier, pluginID string, roots []string, raw json.RawMessage) (any, error) {
-	var req struct {
-		URL               string `json:"url"`
-		SHA256            string `json:"sha256"`
-		SHA256URL         string `json:"sha256_url"`
-		SHA256Name        string `json:"sha256_name"`
-		Dest              string `json:"dest"`
-		Size              int64  `json:"size"`
-		Label             string `json:"label"`
-		ConnectTimeoutMS  int    `json:"connect_timeout_ms"`
-		StallTimeoutMS    int    `json:"stall_timeout_ms"`
-		AllowCustomMirror bool   `json:"allow_custom_mirror"`
-	}
-	if err := json.Unmarshal(raw, &req); err != nil {
+func (a *App) startPluginDownload(reqCtx context.Context, kernel hostMethodHost, broker *plugin.Broker, reg *plugin.Registry, notify downloadNotifier, pluginID string, roots []string, raw json.RawMessage) (any, error) {
+	req, err := decodeHostParams[pluginproto.DownloadParams](kernel, pluginID, "host/download.start", raw)
+	if err != nil {
 		return nil, err
 	}
 	want := strings.ToLower(strings.TrimSpace(req.SHA256))
@@ -396,15 +375,13 @@ func (a *App) startPluginDownload(reqCtx context.Context, broker *plugin.Broker,
 		notify("download/progress", ev)
 		broker.Audit(pluginID, "DOWNLOAD_"+strings.ToUpper(ev.Status), id)
 	}()
-	return map[string]any{"id": id, "task_id": taskID}, nil
+	return pluginproto.DownloadResult{ID: id, TaskID: taskID}, nil
 }
 
 // cancelPluginDownload stops one of pluginID's own downloads.
-func cancelPluginDownload(pluginID string, raw json.RawMessage) (any, error) {
-	var req struct {
-		ID string `json:"id"`
-	}
-	if err := json.Unmarshal(raw, &req); err != nil {
+func cancelPluginDownload(kernel hostMethodHost, pluginID string, raw json.RawMessage) (any, error) {
+	req, err := decodeHostParams[pluginproto.DownloadCancelParams](kernel, pluginID, "host/download.cancel", raw)
+	if err != nil {
 		return nil, err
 	}
 	pluginDownloads.mu.Lock()
@@ -414,5 +391,5 @@ func cancelPluginDownload(pluginID string, raw json.RawMessage) (any, error) {
 		return nil, fmt.Errorf("no download %q of this plugin is running", req.ID)
 	}
 	d.cancel()
-	return map[string]any{"ok": true}, nil
+	return pluginproto.OKResult{OK: true}, nil
 }

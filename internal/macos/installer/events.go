@@ -59,6 +59,3 @@ func percentOf(done, total int64) float64 {
 	}
 	return float64(done) * 100 / float64(total)
 }
-
-// ParseCtlLine delegates engine progress parsing to the host progress package.
-func ParseCtlLine(line string) (Update, bool) { return host.ParseCtlLine(line) }

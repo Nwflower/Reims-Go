@@ -61,11 +61,6 @@ func AcquireNpcapInstall() (func(), error) {
 	return acquireGuard(lockPath, statePath, true)
 }
 
-// AcquireVMStart 保留向后兼容别名，语义已收敛为共享读锁（供桥接 VM 启动使用）。
-func AcquireVMStart() (func(), error) {
-	return AcquireBridgeStart()
-}
-
 func acquireGuard(lockPath, statePath string, exclusive bool) (func(), error) {
 	if err := checkTrackedInstaller(statePath); err != nil {
 		return nil, err

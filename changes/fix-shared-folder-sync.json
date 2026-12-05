@@ -1,7 +1,0 @@
-{
-  "group": "fixes",
-  "order": 0,
-  "authors": ["reiasu2", "Nwflower"],
-  "zh": "修复放入默认共享文件夹的文件在虚拟机中不显示或同步过慢的问题，移动便携目录后共享文件夹也会使用新位置。升级后需在虚拟机内重新安装 Guest Tools。",
-  "en": "Fix files added to the default shared folder not appearing or syncing slowly in the VM, and use the new location after moving a portable directory. Reinstall Guest Tools in the VM after upgrading."
-}

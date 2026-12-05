@@ -13,9 +13,7 @@ import (
 )
 
 func (a *App) installerClient() (*installer.Client, error) {
-	a.mu.Lock()
-	cfg := *a.cfg
-	a.mu.Unlock()
+	cfg := a.runtimeConfig()
 	active, err := rt.ResolveActive(&cfg)
 	if err != nil {
 		return nil, err

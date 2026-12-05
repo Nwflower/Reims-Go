@@ -46,7 +46,8 @@ type migrateInfo struct {
 	} `json:"ram"`
 }
 
-type vmStatusReply struct {
+// VMStatus reports the execution state returned by QMP query-status.
+type VMStatus struct {
 	Running bool   `json:"running"`
 	Status  string `json:"status"`
 }
@@ -79,11 +80,10 @@ func (e *unknownSuspendOutcome) Unwrap() error { return e.error }
 // If migration fails before reaching completion while the VM is merely paused
 // (not postmigrate), SuspendToFile attempts to resume the guest with `cont` so
 // the running VM is not left frozen.
-func SuspendToFile(ctx context.Context, vmDir, vmstatePath string, onProgress func(MigrateProgress), seal func([]string) error) error {
+func SuspendToFile(ctx context.Context, addr, vmDir, vmstatePath string, onProgress func(MigrateProgress), seal func([]string) error) error {
 	if seal == nil {
 		return errors.New("suspend snapshot requires a seal callback")
 	}
-	addr := SocketPath(vmDir)
 	c, err := Dial(ctx, "unix", addr)
 	if err != nil {
 		return err
@@ -172,8 +172,8 @@ func suspendToFileConn(ctx context.Context, c *Conn, vmstatePath string, onProgr
 // completion, and resumes execution with `cont`.
 //
 // On any error, vmstatePath is left untouched so the caller can retry.
-func ResumeFromFile(ctx context.Context, vmDir, vmstatePath string, onProgress func(MigrateProgress), checkMedia func(*Conn) error) error {
-	c, err := dialMigrateConnWithRetry(ctx, "unix", SocketPath(vmDir), 10*time.Second)
+func ResumeFromFile(ctx context.Context, addr, vmstatePath string, onProgress func(MigrateProgress), checkMedia func(*Conn) error) error {
+	c, err := dialMigrateConnWithRetry(ctx, "unix", addr, 10*time.Second)
 	if err != nil {
 		return err
 	}
@@ -210,8 +210,8 @@ func resumeFromFileConn(ctx context.Context, c *Conn, vmstatePath string, onProg
 
 // QuitVM sends QMP `quit` to the VM's QMP socket (best-effort cleanup for a
 // failed incoming-resume QEMU process).
-func QuitVM(ctx context.Context, vmDir string) error {
-	c, err := Dial(ctx, "unix", SocketPath(vmDir))
+func QuitVM(ctx context.Context, addr string) error {
+	c, err := Dial(ctx, "unix", addr)
 	if err != nil {
 		return err
 	}
@@ -267,14 +267,25 @@ func fileChannels(vmstatePath string) []map[string]any {
 	}
 }
 
-func queryVMStatus(c *Conn) (vmStatusReply, error) {
+// QueryStatusAt reads the VM's execution state at the given Unix socket.
+func QueryStatusAt(ctx context.Context, socketPath string) (VMStatus, error) {
+	deadline, _ := ctx.Deadline()
+	c, err := dial(ctx, "unix", socketPath, deadline)
+	if err != nil {
+		return VMStatus{}, err
+	}
+	defer c.Close()
+	return queryVMStatus(c)
+}
+
+func queryVMStatus(c *Conn) (VMStatus, error) {
 	raw, err := c.QueryWithTimeout("query-status", nil, 15*time.Second)
 	if err != nil {
-		return vmStatusReply{}, err
+		return VMStatus{}, err
 	}
-	var st vmStatusReply
+	var st VMStatus
 	if err := json.Unmarshal(raw, &st); err != nil {
-		return vmStatusReply{}, fmt.Errorf("parse query-status: %w", err)
+		return VMStatus{}, fmt.Errorf("parse query-status: %w", err)
 	}
 	return st, nil
 }

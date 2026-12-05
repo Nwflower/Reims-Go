@@ -21,7 +21,7 @@ func (a *App) afterStartup() {
 	noTray := a.trayMgr == nil
 	a.mu.Unlock()
 	if launch.Background && noTray {
-		a.ShowMainWindow()
+		a.showMainWindow()
 	}
 	a.handleWindowArgs(launch, false)
 }
@@ -47,7 +47,7 @@ func (a *App) handleWindowArgs(w cli.WindowArgs, secondLaunch bool) {
 	}
 	if w.StartVM == "" && w.ResumeVM == "" {
 		if secondLaunch && !w.Background {
-			a.ShowMainWindow()
+			a.showMainWindow()
 		}
 		return
 	}
@@ -57,15 +57,15 @@ func (a *App) handleWindowArgs(w cli.WindowArgs, secondLaunch bool) {
 	}
 	result := a.startResultPath(w.StartResult)
 	if w.StartResult != "" && result == "" {
-		a.emitVMLog(name, "Ignored a start result path outside the Reims-Go temp folder: "+w.StartResult)
+		a.emitVMLogForDriver(w.StartDriver, name, "Ignored a start result path outside the Reims-Go temp folder: "+w.StartResult)
 	}
-	a.emitVMLog(name, "Start requested from the command line")
+	a.emitVMLogForDriver(w.StartDriver, name, "Start requested from the command line")
 	go func() {
 		key := vmKeyForDriver(w.StartDriver, name)
 		capture := a.captureLogs(key)
 		var err error
 		if w.ResumeVM != "" {
-			err = a.ResumeVMWithDriver(w.StartDriver, name)
+			err = a.ResumeVM(w.StartDriver, name)
 		} else {
 			err = a.startHandedVM(w.StartDriver, name)
 		}
@@ -77,14 +77,14 @@ func (a *App) handleWindowArgs(w cli.WindowArgs, secondLaunch bool) {
 		}
 		if result != "" {
 			if werr := cli.WriteStartResult(result, err); werr != nil {
-				a.emitVMLog(name, "Could not report the start result to the command line: "+werr.Error())
+				a.emitVMLogForDriver(w.StartDriver, name, "Could not report the start result to the command line: "+werr.Error())
 			}
 		}
 	}()
 }
 
 func (a *App) startHandedVM(driverID, name string) error {
-	return a.StartVMWithDriver(driverID, name)
+	return a.StartVM(driverID, name)
 }
 
 // logCapture keeps the last few log lines one source emits while it is

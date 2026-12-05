@@ -1,7 +1,6 @@
 package qmp
 
 import (
-	"context"
 	"errors"
 )
 
@@ -32,14 +31,4 @@ func ScreendumpDisplay(q Executor, path, device string, head int) (string, error
 		return "", err
 	}
 	return "ppm", nil
-}
-
-// ScreendumpVM connects to a running VM's QMP socket and writes one frame.
-func ScreendumpVM(ctx context.Context, vmDir, path string) (string, error) {
-	q, err := Dial(ctx, "unix", SocketPath(vmDir))
-	if err != nil {
-		return "", err
-	}
-	defer q.Close()
-	return q.Screendump(path)
 }

@@ -12,23 +12,28 @@ import (
 // Conn is a request/response QMP session. QEMU's QMP chardev serves one
 // client at a time, so callers keep a Conn only as long as one job takes.
 type Conn struct {
-	nc      net.Conn
-	scanner *bufio.Scanner
+	nc       net.Conn
+	scanner  *bufio.Scanner
+	deadline time.Time
 }
 
 // Dial connects to a QMP server ("unix" or "tcp") and negotiates capabilities.
 func Dial(ctx context.Context, network, addr string) (*Conn, error) {
+	return dial(ctx, network, addr, time.Time{})
+}
+
+func dial(ctx context.Context, network, addr string, deadline time.Time) (*Conn, error) {
 	d := net.Dialer{Timeout: 3 * time.Second}
 	nc, err := d.DialContext(ctx, network, addr)
 	if err != nil {
 		return nil, fmt.Errorf("connect QMP %s: %w", addr, err)
 	}
-	c := &Conn{nc: nc, scanner: bufio.NewScanner(nc)}
+	c := &Conn{nc: nc, scanner: bufio.NewScanner(nc), deadline: deadline}
 	c.scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 
 	stopCancel := context.AfterFunc(ctx, func() { _ = nc.Close() })
 	defer stopCancel()
-	_ = nc.SetDeadline(time.Now().Add(5 * time.Second))
+	c.setDeadline(5 * time.Second)
 	if !c.scanner.Scan() { // greeting
 		nc.Close()
 		if err := c.scanner.Err(); err != nil {
@@ -48,6 +53,14 @@ func Dial(ctx context.Context, network, addr string) (*Conn, error) {
 }
 
 func (c *Conn) Close() error { return c.nc.Close() }
+
+func (c *Conn) setDeadline(timeout time.Duration) {
+	deadline := time.Now().Add(timeout)
+	if !c.deadline.IsZero() && c.deadline.Before(deadline) {
+		deadline = c.deadline
+	}
+	_ = c.nc.SetDeadline(deadline)
+}
 
 type qmpReply struct {
 	Return json.RawMessage `json:"return"`
@@ -82,7 +95,7 @@ func (c *Conn) QueryWithTimeout(command string, args any, timeout time.Duration)
 	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}
-	_ = c.nc.SetDeadline(time.Now().Add(timeout))
+	c.setDeadline(timeout)
 	if _, err := c.nc.Write(append(b, '\n')); err != nil {
 		return nil, fmt.Errorf("QMP %s: %w", command, err)
 	}

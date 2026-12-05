@@ -26,7 +26,8 @@ jobs:
     name: Reims Go Reviewer
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'workflow_dispatch' || !github.event.pull_request.draft)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Up to three review rounds, each bounded by the OCR timeout.
+    timeout-minutes: 90
     steps:
       - name: Create reviewer App token
         id: app-token
@@ -45,8 +46,8 @@ jobs:
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: |
-            /.github/scripts/pr-review.mjs
-            /.github/scripts/pr-review-language.mjs
+            /scripts/ci/pr-review.mjs
+            /scripts/ci/pr-review-language.mjs
             /.opencodereview/rule.json
             /docs/pr-review-guidelines.md
             /docs/design-guidelines.md
@@ -58,6 +59,24 @@ jobs:
         with:
           path: ${{ runner.temp }}/ocr-bin
           key: opencodereview-${{ env.OCR_VERSION }}-${{ env.OCR_SHA256 }}
+
+      # Only the OCR session records are kept: the checkout is rebuilt each run,
+      # and the session records are what let a review continue where it stopped.
+      # A cache entry cannot be overwritten, so each run saves under its own key
+      # and the next run restores the newest entry with the prefix below; GitHub
+      # evicts entries that stay unused for seven days, and least recently used
+      # ones when the repository reaches its cache quota.
+      - name: Cache PR review sessions
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/pr-review-state/sessions
+          key: pr-review-sessions-${{ github.repository }}-${{ github.event.pull_request.number || inputs.pull_number }}-${{ github.run_id }}
+          restore-keys: |
+            pr-review-sessions-${{ github.repository }}-${{ github.event.pull_request.number || inputs.pull_number }}-
+
+      - name: Ensure PR review state directories
+        shell: bash
+        run: mkdir -p "$RUNNER_TEMP/pr-review-state/sessions"
 
       - name: Download OpenCodeReview
         if: steps.ocr-cache.outputs.cache-hit != 'true'
@@ -86,4 +105,7 @@ jobs:
           PR_REVIEW_LLM_PROTOCOL: ${{ vars.PR_REVIEW_LLM_PROTOCOL || 'anthropic' }}
           PR_REVIEW_LLM_EXTRA_BODY: ${{ vars.PR_REVIEW_LLM_EXTRA_BODY }}
           PR_REVIEW_CODE_SUGGESTIONS: ${{ vars.PR_REVIEW_CODE_SUGGESTIONS }}
-        run: node .github/scripts/pr-review.mjs
+          PR_REVIEW_STATE_DIR: ${{ runner.temp }}/pr-review-state/sessions
+          PR_REVIEW_SESSION_HOME: ${{ runner.temp }}/pr-review-state/sessions
+          PR_REVIEW_REUSE_INCOMPLETE: "true"
+        run: node scripts/ci/pr-review.mjs

@@ -65,14 +65,6 @@ func hasInstalledFontFamily(name string) bool {
 	return fontDetectHit
 }
 
-// CheckMissingLocaleFonts checks whether Windows has at least one modern UI
-// font installed for the East Asian script required by locale (detecting missing
-// Windows Features-on-Demand supplemental font packages on non-CJK Windows installs).
-// Returns "" when fonts are present or not needed, or a localized script label.
-func CheckMissingLocaleFonts(locale string) string {
-	return CheckMissingLocaleFontsForUI(locale, i18n.ResolveLocale(locale))
-}
-
 // CheckMissingLocaleFontsForUI checks whether Windows has fonts for targetLocale
 // and returns the localized script name in uiLocale when missing.
 func CheckMissingLocaleFontsForUI(targetLocale string, uiLocale i18n.Locale) string {

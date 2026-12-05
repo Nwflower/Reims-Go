@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/i18n"
-	"github.com/Nwflower/reims-go/internal/macos/reims"
+	"github.com/Nwflower/reims-go/internal/host"
 )
 
 func TestLogTailDiscardsOversizeLinesAndResumes(t *testing.T) {
@@ -96,11 +96,11 @@ func TestFormatBootHeartbeatAndRedactLogLine(t *testing.T) {
 		t.Fatalf("unexpected heartbeat: %q", hb)
 	}
 
-	redacted := reims.RedactLogLine("network user, mac 52:54:00:bc:bc:0d, ssh on 127.0.0.1:2222")
+	redacted := host.RedactLine("network user, mac 52:54:00:bc:bc:0d, ssh on 127.0.0.1:2222")
 	if strings.Contains(redacted, "bc:bc:0d") || !strings.Contains(redacted, "mac [redacted]") {
 		t.Fatalf("MAC not redacted: %q", redacted)
 	}
-	redactedSerial := reims.RedactLogLine("OpenCore presents the VM as an iMac20,1, serial C02FDGY9PN5T")
+	redactedSerial := host.RedactLine("OpenCore presents the VM as an iMac20,1, serial C02FDGY9PN5T")
 	if strings.Contains(redactedSerial, "C02FDGY9PN5T") || !strings.Contains(redactedSerial, "serial [redacted]") {
 		t.Fatalf("serial not redacted: %q", redactedSerial)
 	}

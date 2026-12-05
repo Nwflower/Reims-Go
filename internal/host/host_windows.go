@@ -3,7 +3,6 @@
 package host
 
 import (
-	"context"
 	"encoding/binary"
 	"fmt"
 	"math/bits"
@@ -38,11 +37,11 @@ var (
 )
 
 const (
-	hkeyLocalMachine        = 0x80000002
-	keyRead                 = 0x20019
-	regSZ                   = 1
-	regExpandSZ             = 2
-	regMultiSZ              = 7
+	hkeyLocalMachine               = 0x80000002
+	keyRead                        = 0x20019
+	regSZ                          = 1
+	regExpandSZ                    = 2
+	regMultiSZ                     = 7
 	processSetInformation          = 0x0200
 	processQueryLimitedInformation = 0x1000
 	processPowerThrottlingClass    = 4
@@ -197,11 +196,6 @@ func Inspect(dataRoot string) Report {
 	return rep
 }
 
-// PinProcessToPCores restricts the given PID's affinity mask to the given bitmask.
-func PinProcessToPCores(pid uint32, mask uint64) error {
-	return SetProcessAffinityMask(pid, mask)
-}
-
 // SetProcessAffinityMask sets the Win32 processor affinity mask for pid.
 func SetProcessAffinityMask(pid uint32, mask uint64) error {
 	if mask == 0 {
@@ -271,17 +265,6 @@ func DisableProcessPowerThrottling(pid uint32) error {
 		return fmt.Errorf("SetProcessInformation(ProcessPowerThrottling, %d): %w", pid, err)
 	}
 	return nil
-}
-
-// EnableWHPXElevated invokes a standard Windows UAC prompt to enable Windows
-// Hypervisor Platform (if missing) and set hypervisorlaunchtype to auto.
-func EnableWHPXElevated() error {
-	return SetHypervisorBootElevated(context.Background(), true)
-}
-
-func probeWHPX() WHPXState {
-	st, _ := probeWHPXAndFirmware()
-	return st
 }
 
 func probeWHPXAndFirmware() (WHPXState, bool) {

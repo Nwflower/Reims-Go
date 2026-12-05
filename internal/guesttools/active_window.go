@@ -56,17 +56,23 @@ func (s *Server) SetWindowReporting(vmKey string, enabled bool) bool {
 
 // ActiveWindow returns the latest eligible window if it arrived within maxAge.
 func (s *Server) ActiveWindow(vmKey string, maxAge time.Duration) (ActiveWindow, bool) {
+	window, _, ok := s.ActiveWindowSample(vmKey, maxAge)
+	return window, ok
+}
+
+// ActiveWindowSample also returns the time the host received the report.
+func (s *Server) ActiveWindowSample(vmKey string, maxAge time.Duration) (ActiveWindow, time.Time, bool) {
 	if maxAge <= 0 {
-		return ActiveWindow{}, false
+		return ActiveWindow{}, time.Time{}, false
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	vm := s.vms[normalizeVMRegistryKey(vmKey)]
 	if vm == nil || vm.windowReportGen == 0 || vm.windowReport.window == nil ||
 		time.Since(vm.windowReport.receivedAt) > maxAge {
-		return ActiveWindow{}, false
+		return ActiveWindow{}, time.Time{}, false
 	}
-	return *vm.windowReport.window, true
+	return *vm.windowReport.window, vm.windowReport.receivedAt, true
 }
 
 func (w ActiveWindow) valid() bool {

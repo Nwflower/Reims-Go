@@ -19,6 +19,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/internal/qmp"
 	"github.com/Nwflower/reims-go/internal/version"
 )
 
@@ -76,19 +77,10 @@ type HostCallbacks struct {
 	CallHostAPI func(ctx context.Context, pluginID, method string, params any, out any) error
 }
 
-func hasCap(caps []string, want string) bool {
-	for _, cap := range caps {
-		if strings.EqualFold(cap, want) {
-			return true
-		}
-	}
-	return false
-}
-
 func appVersion() string {
 	v := strings.TrimPrefix(strings.TrimSpace(version.Version), "v")
 	if v == "" || v == "dev" {
-		return "0.2.12"
+		return "0.2.13"
 	}
 	return v
 }
@@ -103,7 +95,7 @@ func RegisterAll(reg *plugin.Registry, cb HostCallbacks, desiredFn func(id strin
 	defs := []plugin.PluginDef{
 		defCore(ver),
 		defGuestTools(ver, cb, desiredFn),
-		defClipboard(ver, cb, desiredFn),
+		defClipboard(ver, desiredFn),
 		defInput(ver, cb, desiredFn),
 		defNpcapBridge(ver, cb, desiredFn),
 		defComputerUse(ver, desiredFn),
@@ -131,6 +123,7 @@ func defGuestTools(ver string, cb HostCallbacks, desiredFn func(string, bool) bo
 			},
 			Publisher:      "Reims-Go",
 			License:        "Apache-2.0",
+			Icon:           iconGuestTools,
 			Provides:       []plugin.ServiceProvision{{Service: ServiceGuestToolsTransport, Version: "1.0.0"}},
 			Permissions:    []string{"vm:intent", "fs:shared", "ui:slot"},
 			DefaultEnabled: true,
@@ -202,20 +195,20 @@ func defGuestTools(ver string, cb HostCallbacks, desiredFn func(string, bool) bo
 							s.StopManagementNetwork(p.VMName)
 							intent.ClearKeys = append(intent.ClearKeys, "guest-tools-network")
 						}
-						if hasCap(p.RuntimeCaps, "window-file-drop") {
+						if plugin.HasCap(p.RuntimeCaps, "window-file-drop") {
 							if token := s.HostDropToken(gtCfg.DriverID, p.VMName); token != "" {
 								intent.Env["REIMS_GO_DROP_URL"] = fmt.Sprintf("http://127.0.0.1:%d/v1/host-drop", port)
 								intent.Env["REIMS_GO_DROP_TOKEN"] = token
 							}
 						}
-						if sc.Registry().IsActive(IDInput) && hasCap(p.RuntimeCaps, "win32-unicode-input") {
+						if sc.Registry().IsActive(IDInput) && plugin.HasCap(p.RuntimeCaps, "win32-unicode-input") {
 							intent.Env["REIMS_GO_INPUT_URL"] = fmt.Sprintf("http://127.0.0.1:%d/v1/host-text", port)
 							intent.Env["REIMS_GO_INPUT_TOKEN"] = gtCfg.Token
 						}
 					}
 					if reims.HasGuestToolsArgs(p.ExtraArgs) && cb.GuestToolsImg != nil && err == nil {
 						imgPath := cb.GuestToolsImg(p.VMName)
-						tokens := plugin.SplitShellTokens(reims.MergeGuestToolsArgs("", imgPath))
+						tokens := qmp.SplitArgs(reims.MergeGuestToolsArgs("", imgPath))
 						intent.Args = append(intent.Args, plugin.ArgFragment{
 							PluginID: IDGuestTools,
 							Key:      "reimstools",
@@ -234,7 +227,7 @@ func defGuestTools(ver string, cb HostCallbacks, desiredFn func(string, bool) bo
 	}
 }
 
-func defClipboard(ver string, cb HostCallbacks, desiredFn func(string, bool) bool) plugin.PluginDef {
+func defClipboard(ver string, desiredFn func(string, bool) bool) plugin.PluginDef {
 	minMB := 1.0
 	maxMB := 16.0
 	minFileMB := float64(guesttools.MinClipboardMaxFileMB)
@@ -251,13 +244,13 @@ func defClipboard(ver string, cb HostCallbacks, desiredFn func(string, bool) boo
 			},
 			Publisher:      "Reims-Go",
 			License:        "Apache-2.0",
+			Icon:           iconClipboard,
 			Requires:       []plugin.ServiceRequirement{{Service: ServiceGuestToolsTransport, Version: "^1.0.0"}},
 			Permissions:    []string{"host:clipboard", "ui:slot"},
 			DefaultEnabled: true,
 			Settings: &plugin.SettingsSchema{
 				Title: plugin.LocalizedText{ZhCN: "剪贴板互通", EnUS: "Clipboard Sync"},
-				Group: "collaboration",
-				Scope: "vm",
+				Scope: "app",
 				Order: []string{"enabled", "direction", "sync_images", "max_image_mb", "sync_files", "max_file_mb"},
 				Properties: map[string]plugin.SettingProperty{
 					"enabled": {
@@ -265,8 +258,7 @@ func defClipboard(ver string, cb HostCallbacks, desiredFn func(string, bool) boo
 						Title:   plugin.LocalizedText{ZhCN: "启用剪贴板互通", EnUS: "Enable clipboard sync"},
 						Default: true,
 						Effect:  "immediate",
-						Scope:   "vm",
-						Group:   "collaboration",
+						Scope:   "app",
 					},
 					"direction": {
 						Type:  "string",
@@ -279,16 +271,14 @@ func defClipboard(ver string, cb HostCallbacks, desiredFn func(string, bool) boo
 						},
 						Default: "bidirectional",
 						Effect:  "immediate",
-						Scope:   "vm",
-						Group:   "collaboration",
+						Scope:   "app",
 					},
 					"sync_images": {
 						Type:    "boolean",
 						Title:   plugin.LocalizedText{ZhCN: "同步剪贴板图片", EnUS: "Sync clipboard images"},
 						Default: true,
 						Effect:  "immediate",
-						Scope:   "vm",
-						Group:   "collaboration",
+						Scope:   "app",
 					},
 					"max_image_mb": {
 						Type:    "integer",
@@ -297,16 +287,14 @@ func defClipboard(ver string, cb HostCallbacks, desiredFn func(string, bool) boo
 						Minimum: &minMB,
 						Maximum: &maxMB,
 						Effect:  "immediate",
-						Scope:   "vm",
-						Group:   "collaboration",
+						Scope:   "app",
 					},
 					"sync_files": {
 						Type:    "boolean",
 						Title:   plugin.LocalizedText{ZhCN: "同步剪贴板文件", EnUS: "Sync clipboard files"},
 						Default: true,
 						Effect:  "immediate",
-						Scope:   "both",
-						Group:   "collaboration",
+						Scope:   "app",
 					},
 					"max_file_mb": {
 						Type:  "integer",
@@ -319,8 +307,7 @@ func defClipboard(ver string, cb HostCallbacks, desiredFn func(string, bool) boo
 						Minimum: &minFileMB,
 						Maximum: &maxFileMB,
 						Effect:  "immediate",
-						Scope:   "both",
-						Group:   "collaboration",
+						Scope:   "app",
 					},
 				},
 			},
@@ -388,6 +375,7 @@ func defInput(ver string, cb HostCallbacks, desiredFn func(string, bool) bool) p
 			},
 			Publisher:      "Reims-Go",
 			License:        "Apache-2.0",
+			Icon:           iconInput,
 			Provides:       []plugin.ServiceProvision{{Service: ServiceHostInput, Version: "1.0.0"}},
 			Permissions:    []string{"input:filter"},
 			DefaultEnabled: true,
@@ -424,6 +412,7 @@ func defNpcapBridge(ver string, cb HostCallbacks, desiredFn func(string, bool) b
 			},
 			Publisher:      "Reims-Go",
 			License:        "Apache-2.0",
+			Icon:           iconNpcap,
 			Provides:       []plugin.ServiceProvision{{Service: ServiceNpcapBridge, Version: "1.0.0"}},
 			Permissions:    []string{"vm:intent"},
 			DefaultEnabled: true,

@@ -548,4 +548,3 @@ func TestCommunityLocaleTrustBoundaryAndNoInUseWakeup(t *testing.T) {
 		t.Fatalf("community pack failed to fill missing fr-FR name: %+v", localized[0].Name)
 	}
 }
-

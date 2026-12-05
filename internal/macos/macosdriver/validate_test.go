@@ -1,0 +1,139 @@
+package macosdriver
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/driver"
+)
+
+func TestReimsMacOSDriverValidateCreateRejectsLeftoverDir(t *testing.T) {
+	cfg := config.Config{DataRoot: t.TempDir()}
+	leftover := filepath.Join(cfg.XDGDataDir(), "reims-ctl", "vms", "macos-tahoe2")
+	if err := os.MkdirAll(leftover, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(leftover, "vm.toml"), []byte("name = \"macos-tahoe2\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d := NewReimsMacOSDriver(func() config.Config { return cfg })
+	issues := d.ValidateCreate(context.Background(), driver.CreateRequest{
+		Name: "macos-tahoe2",
+		Options: map[string]any{
+			"cpus":      2,
+			"memory":    "4G",
+			"disk_size": "64G",
+		},
+	})
+	found := false
+	for _, is := range issues {
+		if is.Field == "dir" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected dir validation issue for leftover VM folder, got %+v", issues)
+	}
+}
+
+// A running `reims-ctl create` is unregistered and has no vm.toml until it ends,
+// so its directory looks the same as one left by a killed create.
+func TestReimsMacOSDriverKeepsDirOfRunningCreate(t *testing.T) {
+	d := newFakeRuntimeDriver(t)
+	ctx := context.Background()
+	cfg := d.getConfig()
+	target := filepath.Join(cfg.XDGDataDir(), "reims-ctl", "vms", "new-mac")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	disk := filepath.Join(target, "disk.qcow2")
+	for _, path := range []string{filepath.Join(target, ".reims-ctl-creating"), disk} {
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var out bytes.Buffer
+	if err := d.Create(ctx, driver.CreateRequest{Name: "new-mac"}, &out, &out); err == nil {
+		t.Fatal("Create succeeded in a directory another create is using")
+	}
+	if _, err := os.Stat(disk); err != nil {
+		t.Fatalf("Create removed the directory of a running create: %v", err)
+	}
+
+	source, err := d.Show(ctx, "recovery-vm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{"vm.toml": "disk = \"disk.qcow2\"\n", "disk.qcow2": ""} {
+		if err := os.WriteFile(filepath.Join(source.Directory, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The fixture has no qemu-img, so the clone stops when it makes the overlay.
+	err = d.CloneCoW(ctx, "recovery-vm", "new-mac", &out, &out)
+	if err == nil || !strings.Contains(out.String(), "Creating CoW overlay") {
+		t.Fatalf("CloneCoW = %v, want a failure after the target directory check; output: %s", err, out.String())
+	}
+	if _, err := os.Stat(disk); err != nil {
+		t.Fatalf("CloneCoW removed the directory of a running create: %v", err)
+	}
+}
+
+func TestReimsMacOSDriverCreateProtectsRegisteredVMInAbortedDir(t *testing.T) {
+	d := newFakeRuntimeDriver(t)
+	vms, err := d.List(context.Background())
+	if err != nil || len(vms) == 0 {
+		t.Fatalf("List = %+v, %v", vms, err)
+	}
+	parent := filepath.Dir(vms[0].Directory)
+	marker := filepath.Join(parent, ".reims-ctl-creating")
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	err = d.Create(context.Background(), driver.CreateRequest{
+		Name: "new-mac",
+		Dir:  parent,
+	}, &stdout, &stderr)
+	if err == nil {
+		t.Fatal("expected Create to reject aborted dir holding registered VMs")
+	}
+	if _, statErr := os.Stat(vms[0].Directory); statErr != nil {
+		t.Fatalf("registered VM dir %s must not be removed: %v", vms[0].Directory, statErr)
+	}
+}
+
+func TestReimsMacOSDriverRejectsDiskCacheAndRawDiskWithoutCapability(t *testing.T) {
+	d := newFakeRuntimeDriver(t)
+	ctx := context.Background()
+	var out bytes.Buffer
+
+	if err := d.Create(ctx, driver.CreateRequest{
+		Name:    "new-mac",
+		Options: map[string]any{"disk_cache": "unsafe"},
+	}, &out, &out); err == nil || !strings.Contains(err.Error(), "--disk-cache") {
+		t.Fatalf("expected runtime capability error for Create disk_cache, got %v", err)
+	}
+
+	if err := d.Create(ctx, driver.CreateRequest{
+		Name:    "new-mac",
+		Options: map[string]any{"disk": `\\.\Harddisk1Partition2`, "disk_mode": "in-place"},
+	}, &out, &out); err == nil {
+		t.Fatalf("expected runtime capability error for Create raw disk")
+	}
+
+	if err := d.Set(ctx, driver.SetRequest{
+		Name:    "normal-vm",
+		Changes: map[string]any{"disk_cache": "none"},
+	}, &out, &out); err == nil || !strings.Contains(err.Error(), "--disk-cache") {
+		t.Fatalf("expected runtime capability error for Set disk_cache, got %v", err)
+	}
+}

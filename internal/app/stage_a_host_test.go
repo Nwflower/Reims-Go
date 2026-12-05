@@ -19,6 +19,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
 func TestProtectedPhaseConfirmationLifecycle(t *testing.T) {
@@ -91,7 +92,7 @@ func TestAgentSessionTakeoverAndStop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("write call in normal phase failed: %v", err)
 	}
-	sessions := a.ActiveAgentSessions()
+	sessions := a.activeAgentSessions()
 	if len(sessions) != 1 || sessions[0].VMKey != ct.ref.Key() {
 		t.Fatalf("expected implicit session, got %+v", sessions)
 	}
@@ -113,7 +114,7 @@ func TestAgentSessionTakeoverAndStop(t *testing.T) {
 	}
 
 	// StopAgentSession cancels in-flight context, clears session, and revokes phase auth within 1s.
-	a.GrantProtectedPhase(pid, ct.ref.Key(), driver.PhaseInstaller, 30, true)
+	a.grantProtectedPhase(pid, ct.ref.Key(), driver.PhaseInstaller, 30, true)
 	callCtx, cancel := a.withSessionContext(context.Background(), ct.ref.Key())
 	defer cancel()
 	start := time.Now()
@@ -128,7 +129,7 @@ func TestAgentSessionTakeoverAndStop(t *testing.T) {
 	if time.Since(start) > time.Second {
 		t.Fatalf("StopAgentSession took %v, want < 1s", time.Since(start))
 	}
-	if len(a.ActiveAgentSessions()) != 0 {
+	if len(a.activeAgentSessions()) != 0 {
 		t.Fatalf("session still active after Stop")
 	}
 	if _, ok := a.lookupProtectedPhaseGrant(pid, ct.ref.Key()); ok {
@@ -152,11 +153,11 @@ func TestScreenshotRegionPNGAndTelemetryRedaction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("handleComputerUseScreenshot region png: %v", err)
 	}
-	m := res.(map[string]any)
-	if m["mime_type"] != "image/png" || m["width"] != 20 || m["height"] != 12 {
-		t.Fatalf("unexpected screenshot result: %v x %v (%v)", m["width"], m["height"], m["mime_type"])
+	m := res.(pluginproto.ScreenshotResult)
+	if m.MIMEType != "image/png" || m.Width != 20 || m.Height != 12 {
+		t.Fatalf("unexpected screenshot result: %v x %v (%v)", m.Width, m.Height, m.MIMEType)
 	}
-	rawPNG, err := base64.StdEncoding.DecodeString(m["data"].(string))
+	rawPNG, err := base64.StdEncoding.DecodeString(m.Data)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +185,7 @@ func TestScreenshotRegionPNGAndTelemetryRedaction(t *testing.T) {
 	}
 }
 
-func TestTypeSecretTrustPolicy(t *testing.T) {
+func TestTypeSecretPermissionPolicy(t *testing.T) {
 	a := &App{cfg: &config.Config{DataRoot: t.TempDir()}}
 	mgr, err := plugin.NewManager(plugin.ManagerOptions{
 		DataRoot:    a.cfg.DataRoot,
@@ -193,27 +194,35 @@ func TestTypeSecretTrustPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	register := func(id string, trust plugin.TrustLevel) {
+	t.Cleanup(mgr.Close)
+	register := func(id string, trust plugin.TrustLevel, perms, approved []string) {
 		if err := mgr.Registry().Register(plugin.PluginDef{
-			Manifest: plugin.Manifest{Schema: 1, ID: id, Version: "1.0.0", Name: plugin.LocalizedText{EnUS: id}},
-			Source:   plugin.SourceLocal,
-			Trust:    trust,
+			Manifest:            plugin.Manifest{Schema: 1, ID: id, Version: "1.0.0", Name: plugin.LocalizedText{EnUS: id}, Permissions: perms},
+			Source:              plugin.SourceLocal,
+			Trust:               trust,
+			Desired:             true,
+			ApprovedPermissions: approved,
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	register("reims.autoinstall", plugin.TrustOfficial)
-	register("dev.autoinstall", plugin.TrustDev)
-	register("community.untrusted", plugin.TrustCommunity)
+	register("reims.autoinstall", plugin.TrustOfficial, []string{"qmp:write"}, []string{"qmp:write"})
+	register("community.authorized", plugin.TrustCommunity, []string{"qmp:write"}, []string{"qmp:write"})
+	register("community.unapproved", plugin.TrustCommunity, []string{"qmp:write"}, nil)
+	register("community.readonly", plugin.TrustCommunity, []string{"vm:read"}, nil)
+	mgr.Registry().Reconcile(context.Background())
 
-	if !a.isTrustedSecretTypingPlugin(mgr, "reims.autoinstall") {
-		t.Fatal("official plugin should be allowed to call typeSecret")
+	if err := authorizeHostMethod(mgr, "reims.autoinstall", "host/console.typeSecret"); err != nil {
+		t.Fatalf("official plugin with approved qmp:write should be authorized for typeSecret: %v", err)
 	}
-	if !a.isTrustedSecretTypingPlugin(mgr, "dev.autoinstall") {
-		t.Fatal("dev-linked plugin should be allowed to call typeSecret")
+	if err := authorizeHostMethod(mgr, "community.authorized", "host/console.typeSecret"); err != nil {
+		t.Fatalf("community plugin with approved qmp:write should be authorized for typeSecret: %v", err)
 	}
-	if a.isTrustedSecretTypingPlugin(mgr, "community.untrusted") {
-		t.Fatal("community plugin must be rejected from typeSecret")
+	if err := authorizeHostMethod(mgr, "community.unapproved", "host/console.typeSecret"); err == nil {
+		t.Fatal("plugin with unapproved qmp:write must be rejected from typeSecret")
+	}
+	if err := authorizeHostMethod(mgr, "community.readonly", "host/console.typeSecret"); err == nil {
+		t.Fatal("plugin without qmp:write must be rejected from typeSecret")
 	}
 }
 

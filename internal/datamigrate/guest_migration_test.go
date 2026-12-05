@@ -51,7 +51,10 @@ func TestV1ToV3GuestPluginMigration(t *testing.T) {
 	if got := marker(t, vmDir); got != driver.BuiltinReimsMacOSDriverID {
 		t.Fatalf("late v1 VM marker = %q", got)
 	}
-	st := plugin.ReadState(root)
+	st, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
 	rec := st.Plugins[guest.ID]
 	if rec == nil || !rec.Enabled {
 		t.Fatalf("guest record = %+v", rec)

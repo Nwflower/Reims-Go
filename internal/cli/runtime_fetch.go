@@ -90,8 +90,7 @@ func cmdRuntimeFetch(cfg *config.Config, loc i18n.Locale, args []string) error {
 		_ = os.Remove(path)
 		r.Commit = inst.Commit
 	}
-	cfg.ActiveRuntime = r.Commit
-	if err := config.Save("", cfg); err != nil {
+	if err := activateRuntime(ctx, cfg, loc, r.Commit); err != nil {
 		return err
 	}
 	fmt.Println(i18n.T(loc, "runtime.activated", r.Commit))

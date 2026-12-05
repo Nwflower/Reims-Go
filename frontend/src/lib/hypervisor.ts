@@ -3,7 +3,7 @@ import { I18nKey, t } from '../i18n'
 import { vmRefKey } from './vmRef'
 import type { Config, HostReport, Locale, Task, VMListItem } from '../types'
 
-export interface HypervisorSettingsView {
+interface HypervisorSettingsView {
   supported: boolean
   gateEnabled: boolean
   expanded: boolean
@@ -18,7 +18,7 @@ export interface HypervisorSettingsView {
   showHVCINotice: boolean
 }
 
-export interface HostWHPXSummary {
+interface HostWHPXSummary {
   short: string
   hint: string
   tone: 'ok' | 'warn'

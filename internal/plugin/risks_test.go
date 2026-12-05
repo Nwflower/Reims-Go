@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/internal/plugin/market"
 )
 
 func TestManifestRisks(t *testing.T) {
@@ -48,11 +49,11 @@ func TestManifestRisks(t *testing.T) {
 }
 
 func TestMarketEntryRisks(t *testing.T) {
-	got := plugin.MarketEntryRisks(plugin.MarketEntry{Kind: "locale", Tier: plugin.TierL1})
+	got := market.MarketEntryRisks(market.MarketEntry{Kind: "locale", Tier: plugin.TierL1})
 	if !reflect.DeepEqual(got, []string{plugin.RiskUI}) {
 		t.Fatalf("locale entry risks = %v", got)
 	}
-	got = plugin.MarketEntryRisks(plugin.MarketEntry{Kind: "tool", Tier: plugin.TierL2, Permissions: []string{"net:x.example"}})
+	got = market.MarketEntryRisks(market.MarketEntry{Kind: "tool", Tier: plugin.TierL2, Permissions: []string{"net:x.example"}})
 	if !reflect.DeepEqual(got, []string{plugin.RiskBackground, plugin.RiskNetwork}) {
 		t.Fatalf("script entry risks = %v", got)
 	}
@@ -60,8 +61,8 @@ func TestMarketEntryRisks(t *testing.T) {
 
 func TestMarketKindFacetsAndPeek(t *testing.T) {
 	var hits atomic.Int32
-	entry := func(id, kind string) plugin.MarketEntry {
-		return plugin.MarketEntry{
+	entry := func(id, kind string) market.MarketEntry {
+		return market.MarketEntry{
 			ID: id, Version: "1.0.0", Kind: kind, Channel: "stable",
 			Name:        plugin.LocalizedText{EnUS: id},
 			DownloadURL: "https://example.invalid/x.zip", SHA256: strings.Repeat("a", 64),
@@ -69,9 +70,9 @@ func TestMarketKindFacetsAndPeek(t *testing.T) {
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
-		_ = json.NewEncoder(w).Encode(plugin.MarketIndex{
+		_ = json.NewEncoder(w).Encode(market.MarketIndex{
 			Schema: 1,
-			Plugins: []plugin.MarketEntry{
+			Plugins: []market.MarketEntry{
 				entry("a.theme.one", "theme"), entry("a.theme.two", "theme"),
 				entry("a.lang.one", "locale"), entry("a.tool.one", ""),
 			},
@@ -80,23 +81,23 @@ func TestMarketKindFacetsAndPeek(t *testing.T) {
 	defer srv.Close()
 
 	layout := plugin.NewPluginsLayout(t.TempDir())
-	opts := plugin.MarketClientOptions{
+	opts := market.MarketClientOptions{
 		Layout: layout, URLs: []string{srv.URL + "/index.json"},
 		CacheTTL: time.Minute, AllowInsecureLocalhost: true,
 	}
-	mc := plugin.NewMarketClient(opts)
+	mc := market.NewMarketClient(opts)
 
 	// Nothing cached yet: Peek serves the embedded fallback without a request.
-	if res := mc.Peek(nil, plugin.MarketBrowseOptions{}); res.Source != "fallback" || hits.Load() != 0 {
+	if res := mc.Peek(nil, market.MarketBrowseOptions{}); res.Source != "fallback" || hits.Load() != 0 {
 		t.Fatalf("cold Peek = source %q, %d requests", res.Source, hits.Load())
 	}
 
 	// Facets count the whole index even while a kind filter narrows items.
-	res := mc.Browse(context.Background(), nil, plugin.MarketBrowseOptions{Kind: "theme"})
+	res := mc.Browse(context.Background(), nil, market.MarketBrowseOptions{Kind: "theme"})
 	if len(res.Items) != 2 {
 		t.Fatalf("filtered items = %d, want 2", len(res.Items))
 	}
-	wantKinds := []plugin.MarketKindFacet{{Kind: "theme", Count: 2}, {Kind: "locale", Count: 1}}
+	wantKinds := []market.MarketKindFacet{{Kind: "theme", Count: 2}, {Kind: "locale", Count: 1}}
 	if !reflect.DeepEqual(res.Kinds, wantKinds) {
 		t.Fatalf("kinds = %+v, want %+v", res.Kinds, wantKinds)
 	}
@@ -104,11 +105,11 @@ func TestMarketKindFacetsAndPeek(t *testing.T) {
 	// A new client reads the disk cache in Peek, and its next Browse still
 	// goes to the network because nothing was fetched in this session.
 	before := hits.Load()
-	mc2 := plugin.NewMarketClient(opts)
-	if res := mc2.Peek(nil, plugin.MarketBrowseOptions{}); res.Source != "cache" || len(res.Items) != 4 || hits.Load() != before {
+	mc2 := market.NewMarketClient(opts)
+	if res := mc2.Peek(nil, market.MarketBrowseOptions{}); res.Source != "cache" || len(res.Items) != 4 || hits.Load() != before {
 		t.Fatalf("warm Peek = source %q, %d items, %d new requests", res.Source, len(res.Items), hits.Load()-before)
 	}
-	if res := mc2.Browse(context.Background(), nil, plugin.MarketBrowseOptions{}); res.Source != "remote" {
+	if res := mc2.Browse(context.Background(), nil, market.MarketBrowseOptions{}); res.Source != "remote" {
 		t.Fatalf("Browse after Peek = source %q, want remote", res.Source)
 	}
 }

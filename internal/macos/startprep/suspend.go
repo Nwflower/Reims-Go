@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/host"
@@ -55,6 +58,64 @@ func LockMutableVM(ctx context.Context, c *reims.Client, name string) (reims.VMD
 	return d, release, nil
 }
 
+// CleanStaleSuspendBeforeStart checks for a live QEMU before cleaning a stopped VM.
+// The caller holds LockVM and has already checked for a recoverable snapshot.
+func CleanStaleSuspendBeforeStart(ctx context.Context, vmDir, vmName, tmpDir string, log, warn func(string)) error {
+	return cleanStaleSuspendBeforeStart(ctx, vmDir, vmName, tmpDir, log, warn, qmp.QueryStatusAt)
+}
+
+func cleanStaleSuspendBeforeStart(ctx context.Context, vmDir, vmName, tmpDir string, log, warn func(string), queryStatus func(context.Context, string) (qmp.VMStatus, error)) error {
+	pidPath := filepath.Join(vmDir, "qemu.pid")
+	if _, err := os.Lstat(pidPath); err == nil {
+		if _, err := os.ReadFile(pidPath); err != nil {
+			return fmt.Errorf("cannot start VM: read QEMU PID: %w", err)
+		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("cannot start VM: inspect QEMU PID: %w", err)
+	}
+	sockets := []string{qmp.SocketPathForVM(vmDir, vmName, tmpDir)}
+	if own := qmp.SocketPath(vmDir); own != sockets[0] {
+		sockets = append(sockets, own)
+	}
+	for _, socket := range sockets {
+		if _, err := os.Lstat(socket); os.IsNotExist(err) {
+			continue
+		} else if err != nil {
+			return fmt.Errorf("cannot start VM: inspect QMP socket: %w", err)
+		}
+		probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+		status, err := queryStatus(probe, socket)
+		probeErr := probe.Err()
+		cancel()
+		if err == nil {
+			return fmt.Errorf("cannot start VM: QEMU is still active (QMP status: %s)", status.Status)
+		}
+		if probeErr != nil || !qmpEndpointGone(err) {
+			return fmt.Errorf("cannot start VM: could not determine QEMU status: %w", err)
+		}
+	}
+	removed, err := reims.CleanStaleSuspendArtifacts(vmDir)
+	if errors.Is(err, reims.ErrSuspendArtifactsUncertain) || errors.Is(err, reims.ErrSuspendStatePresent) {
+		return fmt.Errorf("cannot start VM: %w", err)
+	}
+	if len(removed) > 0 {
+		log(fmt.Sprintf("Removed %d stale suspend file(s).", len(removed)))
+	}
+	if err != nil {
+		warn("Warning: could not remove stale suspend files: " + err.Error())
+	}
+	return nil
+}
+
+func qmpEndpointGone(err error) bool {
+	var opErr *net.OpError
+	if !errors.As(err, &opErr) || opErr.Op != "dial" || opErr.Timeout() || errors.Is(err, context.Canceled) {
+		return false
+	}
+	return errors.Is(opErr.Err, os.ErrNotExist) || errors.Is(opErr.Err, syscall.ENOENT) ||
+		errors.Is(opErr.Err, syscall.ECONNREFUSED) || qmpPlatformEndpointGone(opErr.Err)
+}
+
 // LockVMForStop serializes graceful shutdown. Emergency shutdown is also
 // the escape path for a stalled operation that already holds the lock.
 func LockVMForStop(ctx context.Context, c *reims.Client, name string, force bool) (func(), error) {
@@ -94,18 +155,12 @@ func (p *Prep) SuspendSnapshot(ctx context.Context, d reims.VMDetail, progress f
 			}, nil)
 		}
 	}
-	state := reims.SuspendStatePath(d.Directory)
-	tmp := state + ".tmp"
-	meta := reims.SuspendMetaPath(d.Directory)
-	for _, path := range []string{state, tmp, meta, meta + ".tmp"} {
-		if _, err := os.Lstat(path); !os.IsNotExist(err) {
-			if err != nil {
-				return info, err
-			}
-			return info, fmt.Errorf("previous suspend data still exists: %s", path)
-		}
+	socket := qmp.SocketPathForVM(d.Directory, d.Name, p.cfg.TempDir())
+	if err := p.prepareSuspendArtifacts(ctx, d.Directory, socket, qmp.QueryStatusAt); err != nil {
+		return info, err
 	}
-	err = qmp.SuspendToFile(ctx, d.Directory, tmp, progress, func(paths []string) error {
+	tmp := reims.SuspendStatePath(d.Directory) + ".tmp"
+	err = qmp.SuspendToFile(ctx, socket, d.Directory, tmp, progress, func(paths []string) error {
 		var err error
 		info, err = reims.SealSuspend(d, p.Runtime, paths)
 		return err
@@ -134,9 +189,51 @@ func (p *Prep) SuspendSnapshot(ctx context.Context, d reims.VMDetail, progress f
 	return info, nil
 }
 
+func (p *Prep) prepareSuspendArtifacts(ctx context.Context, vmDir, socket string, queryStatus func(context.Context, string) (qmp.VMStatus, error)) error {
+	path, err := firstSuspendArtifact(vmDir)
+	if err != nil || path == "" {
+		return err
+	}
+	if reims.HasSuspendState(vmDir) {
+		return fmt.Errorf("previous suspend data still exists: %s", path)
+	}
+	st, err := queryStatus(ctx, socket)
+	if err != nil {
+		return fmt.Errorf("previous suspend data still exists: %s: query VM status: %w", path, err)
+	}
+	if !st.Running {
+		return fmt.Errorf("previous suspend data still exists: %s", path)
+	}
+	removed, err := reims.CleanStaleSuspendArtifacts(vmDir)
+	if len(removed) > 0 {
+		p.log(fmt.Sprintf("Removed %d stale suspend file(s).", len(removed)))
+	}
+	if errors.Is(err, reims.ErrSuspendStatePresent) {
+		return fmt.Errorf("previous suspend data still exists: %s: %w", path, err)
+	}
+	if err != nil {
+		return fmt.Errorf("remove stale suspend files: %w", err)
+	}
+	path, err = firstSuspendArtifact(vmDir)
+	if err == nil && path != "" {
+		return fmt.Errorf("previous suspend data still exists: %s", path)
+	}
+	return err
+}
+
+func firstSuspendArtifact(vmDir string) (string, error) {
+	state, meta := reims.SuspendStatePath(vmDir), reims.SuspendMetaPath(vmDir)
+	for _, path := range []string{state, state + ".tmp", meta, meta + ".tmp"} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			return path, err
+		}
+	}
+	return "", nil
+}
+
 func cleanupSuspendAttempt(tmp string, err error) error {
 	if errors.Is(err, qmp.ErrIncompleteSuspend) {
-		if removeErr := os.Remove(tmp); removeErr != nil && !os.IsNotExist(removeErr) {
+		if removeErr := reims.RemoveSuspendFile(tmp); removeErr != nil {
 			return errors.Join(err, fmt.Errorf("remove incomplete snapshot: %w", removeErr))
 		}
 	}
@@ -182,7 +279,8 @@ func (p *Prep) ResumeSnapshot(ctx context.Context, d reims.VMDetail, launchArgs 
 		p.stopFailedIncoming(ctx, d)
 		return err
 	}
-	err = qmp.ResumeFromFile(ctx, d.Directory, state, nil, func(conn *qmp.Conn) error {
+	socket := qmp.SocketPathForVM(d.Directory, d.Name, p.cfg.TempDir())
+	err = qmp.ResumeFromFile(ctx, socket, state, nil, func(conn *qmp.Conn) error {
 		attached, err := conn.AttachedFiles(d.Directory)
 		if err != nil {
 			return err
@@ -205,7 +303,8 @@ func (p *Prep) ResumeSnapshot(ctx context.Context, d reims.VMDetail, launchArgs 
 func (p *Prep) stopFailedIncoming(ctx context.Context, d reims.VMDetail) {
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 	defer cancel()
-	if err := qmp.QuitVM(cleanup, d.Directory); err != nil {
+	socket := qmp.SocketPathForVM(d.Directory, d.Name, p.cfg.TempDir())
+	if err := qmp.QuitVM(cleanup, socket); err != nil {
 		_ = p.Client.StopForce(cleanup, d.Name, io.Discard, io.Discard)
 	}
 }

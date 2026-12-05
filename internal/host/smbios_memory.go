@@ -2,7 +2,6 @@ package host
 
 import (
 	"encoding/binary"
-	"fmt"
 )
 
 // HostMemorySpec describes the host's physical memory speed and generation
@@ -11,22 +10,6 @@ type HostMemorySpec struct {
 	SpeedMHz   int    `json:"speed_mhz,omitempty"`
 	MemoryType int    `json:"memory_type,omitempty"`
 	TypeName   string `json:"type_name,omitempty"`
-}
-
-// FormatMemorySpec returns a concise human-readable label such as
-// "6400 MHz DDR5" or "3200 MHz", or "" when speed is unknown.
-func FormatMemorySpec(spec *HostMemorySpec) string {
-	if spec == nil || spec.SpeedMHz <= 0 {
-		return ""
-	}
-	name := spec.TypeName
-	if name == "" && spec.MemoryType > 0 {
-		name = SMBIOSMemoryTypeName(spec.MemoryType)
-	}
-	if name != "" {
-		return fmt.Sprintf("%d MHz %s", spec.SpeedMHz, name)
-	}
-	return fmt.Sprintf("%d MHz", spec.SpeedMHz)
 }
 
 // SMBIOSMemoryTypeName maps DMTF SMBIOS Type 17 Memory Type codes to short

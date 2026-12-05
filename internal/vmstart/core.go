@@ -5,14 +5,12 @@ package vmstart
 import (
 	"bufio"
 	"context"
-	"fmt"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/host"
-	"github.com/Nwflower/reims-go/internal/i18n"
 )
 
 func parseSizeGB(raw string) (float64, bool) {
@@ -76,25 +74,6 @@ func waitForCommitMemory(ctx context.Context, memory string, timeout, pollInterv
 			}
 		}
 	}
-}
-
-// PinQEMU applies the safe host affinity plan and returns a human log line.
-func PinQEMU(loc i18n.Locale, rep host.Report, pid, vcpus int) string {
-	plan := host.SelectSafeAffinity(rep, vcpus)
-	if plan.Mode == "all" {
-		return i18n.M(loc, "vmstart.pin.skipped", i18n.Vars{"vcpus": vcpus, "pthreads": plan.PThreads})
-	}
-	err := host.PinProcessToPCores(uint32(pid), plan.Mask)
-	if plan.Mode == "non_lpe" {
-		if err != nil {
-			return fmt.Sprintf("[CPU] Warning: P+E core pinning failed for PID %d: %v", pid, err)
-		}
-		return i18n.M(loc, "vmstart.pin.non_lpe", i18n.Vars{"vcpus": vcpus, "pthreads": plan.PThreads, "pid": pid, "cores": plan.CoreCount, "threads": plan.ThreadCount, "mask": plan.MaskHex, "lpe": rep.LPECoreCount})
-	}
-	if err != nil {
-		return fmt.Sprintf("[CPU] Warning: P-core pinning failed for PID %d: %v", pid, err)
-	}
-	return i18n.M(loc, "vmstart.pin.pcores", i18n.Vars{"pid": pid, "cores": plan.CoreCount, "threads": plan.ThreadCount, "mask": plan.MaskHex, "excluded": rep.ECoreCount + rep.LPECoreCount})
 }
 
 // LineWriter turns command output into one log call per non-empty line.

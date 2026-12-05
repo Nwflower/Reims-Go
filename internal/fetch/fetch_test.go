@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -101,13 +102,86 @@ var timeZero = time.Time{}
 
 type spyDownloader struct {
 	called atomic.Int32
+	run    func(context.Context, downloader.Request) error
 }
 
 func (s *spyDownloader) ID() string { return "test.spy" }
 
-func (s *spyDownloader) Download(_ context.Context, _ downloader.Request, _ func(downloader.Progress)) error {
+func (s *spyDownloader) Download(ctx context.Context, req downloader.Request, _ func(downloader.Progress)) error {
 	s.called.Add(1)
+	if s.run != nil {
+		return s.run(ctx, req)
+	}
 	return nil
+}
+
+func TestResumePreservesCanceledDownloadAndDiscardsFailedCheckpoint(t *testing.T) {
+	body := []byte("verified download")
+	srv := rangeServer(t, "app.exe", body, "")
+	final := filepath.Join(t.TempDir(), "app.exe")
+	part := final + ".part"
+	checkpoint := filepath.Join(filepath.Dir(part), ".app.exe.part.reims-dl.json")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	pluginErr := errors.New("plugin transfer failed")
+	provider := &spyDownloader{run: func(_ context.Context, req downloader.Request) error {
+		if req.DestPath != part || !req.Resume {
+			t.Fatalf("wrong resumable destination: %+v", req)
+		}
+		if err := os.WriteFile(part, make([]byte, len(body)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(checkpoint, []byte("checkpoint"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cancel()
+		return pluginErr
+	}}
+	SetDefaultDownloader(func() downloader.Provider { return provider })
+	t.Cleanup(func() { SetDefaultDownloader(nil) })
+
+	if _, err := Resume(ctx, srv.Client(), srv.URL+"/file", final, int64(len(body)), sum(body), nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled resume = %v, want context.Canceled", err)
+	}
+	for _, path := range []string{part, checkpoint} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("canceled resume lost %s: %v", path, err)
+		}
+	}
+
+	provider.run = func(context.Context, downloader.Request) error { return pluginErr }
+	path, err := Resume(t.Context(), srv.Client(), srv.URL+"/file", final, int64(len(body)), sum(body), nil)
+	if err != nil || path != final {
+		t.Fatalf("HTTP fallback = %q, %v", path, err)
+	}
+	for _, path := range []string{part, checkpoint} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("HTTP fallback kept %s: %v", path, err)
+		}
+	}
+}
+
+func TestResumeClearsParallelCheckpointWhenPluginIsDisabled(t *testing.T) {
+	body := []byte("verified download")
+	srv := rangeServer(t, "app.exe", body, "")
+	final := filepath.Join(t.TempDir(), "app.exe")
+	part := final + ".part"
+	checkpoint := filepath.Join(filepath.Dir(part), ".app.exe.part.reims-dl.json")
+	if err := os.WriteFile(part, make([]byte, len(body)/2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(checkpoint, []byte("checkpoint"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	path, err := Resume(t.Context(), srv.Client(), srv.URL+"/file", final, int64(len(body)), sum(body), nil)
+	if err != nil || path != final {
+		t.Fatalf("HTTP resume = %q, %v", path, err)
+	}
+	if _, err := os.Stat(checkpoint); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("HTTP resume kept %s: %v", checkpoint, err)
+	}
 }
 
 func TestResumeDirectBypassesDownloaderAndEnforcesMaxBytesAndStall(t *testing.T) {

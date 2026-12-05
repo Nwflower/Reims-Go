@@ -79,9 +79,6 @@ func TestMigrateFilesPreservesChoicesBeforeRegistration(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	if SettingOnInState(plugin.ReadState(root), SettingWHPXFallback) {
-		t.Fatal("old off switch not honoured")
-	}
 	if err := MigrateFiles(root); err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +91,10 @@ func TestMigrateFilesPreservesChoicesBeforeRegistration(t *testing.T) {
 	if string(first) != string(second) {
 		t.Fatal("second migration rewrote state")
 	}
-	st := plugin.ReadState(root)
+	st, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
 	rec := st.Plugins[ID]
 	if rec == nil || !rec.Enabled {
 		t.Fatalf("guest record = %+v", rec)

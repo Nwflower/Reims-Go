@@ -68,10 +68,6 @@ func currentBootSession() bootSession {
 	}
 }
 
-func currentBootEpochSec() int64 {
-	return currentBootSession().EpochSec
-}
-
 // probeVolatileBootMarker reads the LastWriteTime of HKLM\HARDWARE\DESCRIPTION\System,
 // an in-memory REG_OPTION_VOLATILE hive recreated by the Windows kernel on every OS
 // boot. Unlike wall-clock minus GetTickCount64, it stays constant across S3 sleep,

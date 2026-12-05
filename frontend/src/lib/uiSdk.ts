@@ -6,9 +6,29 @@ import {
   type UIContractLayer, type UIContractPart, type UIContractSDKEvent, type UIContractSlot,
 } from '../styles/ui-contract'
 import { hideWailsGlobals } from '../wails'
-import type { ThemeSDKHostActions, UIStateSnapshot } from './themeEngine'
 
-export interface ReimsUISDK {
+export interface UIStateSnapshot {
+  appearance: 'light' | 'dark'
+  motion: 'full' | 'reduced'
+  locale: string
+  dir: 'ltr' | 'rtl'
+  view: string
+  vmName: string
+  vmState: string
+  busy: boolean
+  hasError: boolean
+  sidebarCollapsed: boolean
+  safeMode: boolean
+  vms: Array<{ name: string; state: string }>
+}
+
+export interface ThemeSDKHostActions {
+  toggleSidebar: () => void
+  openSettings: () => void
+  focusVMWindow: (name: string) => void
+}
+
+interface ReimsUISDK {
   readonly uiApi: string
   /** Stable host features (e.g. `slot.sidebar.footer`); feature-detect instead of comparing versions. */
   readonly features: readonly string[]
@@ -139,8 +159,9 @@ export async function mountInteractiveThemeScript(
       addDisposer(localDispose)
       try {
         setup((fn) => localDisposers.push(fn))
-      } catch {
+      } catch (e) {
         // Feature-isolated error: tear down only this feature.
+        console.warn('[uiSdk] feature setup failed:', _name, e)
         localDispose()
       }
     },

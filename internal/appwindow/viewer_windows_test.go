@@ -2,7 +2,33 @@
 
 package appwindow
 
-import "testing"
+import (
+	"image"
+	"testing"
+)
+
+func TestViewerCaptionHit(t *testing.T) {
+	bitmap := &viewerBitmap{
+		width: 800, height: 500,
+		shape: viewerShape{caption: image.Rect(80, 0, 736, 22)},
+	}
+	area := image.Rect(50, 50, 450, 300)
+	for _, tc := range []struct {
+		name  string
+		point image.Point
+		want  uintptr
+	}{
+		{"title bar", image.Pt(220, 57), viewerHTCaption},
+		{"traffic lights", image.Pt(78, 57), viewerHTClient},
+		{"right controls", image.Pt(432, 57), viewerHTClient},
+		{"content", image.Pt(220, 73), viewerHTClient},
+		{"letterbox", image.Pt(220, 40), viewerHTClient},
+	} {
+		if got := viewerCaptionHit(bitmap, area, tc.point); got != tc.want {
+			t.Errorf("%s: got hit %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}
 
 func TestViewerResizeHit(t *testing.T) {
 	bounds := viewerRect{left: -900, top: -40, right: -500, bottom: 260}

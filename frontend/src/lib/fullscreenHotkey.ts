@@ -1,13 +1,13 @@
 export const DEFAULT_FULLSCREEN_HOTKEY = 'Ctrl+Shift+F'
 
-export interface HotkeyModifiers {
+interface HotkeyModifiers {
   ctrl: boolean
   shift: boolean
   alt: boolean
   win: boolean
 }
 
-export interface HotkeyKeyEventLike {
+interface HotkeyKeyEventLike {
   code?: string
   key?: string
   ctrlKey?: boolean
@@ -17,15 +17,15 @@ export interface HotkeyKeyEventLike {
   repeat?: boolean
 }
 
-export type FullscreenHotkeyErrorReason = 'unsupported' | 'needs_modifier' | 'reserved'
+type FullscreenHotkeyErrorReason = 'unsupported' | 'needs_modifier' | 'reserved'
 
-export type FullscreenHotkeyCaptureResult =
+type FullscreenHotkeyCaptureResult =
   | { kind: 'cancel' }
   | { kind: 'ignore' }
   | { kind: 'ok'; hotkey: string }
   | { kind: 'error'; reason: FullscreenHotkeyErrorReason; hotkey?: string }
 
-export type FullscreenHotkeyParseResult =
+type FullscreenHotkeyParseResult =
   | { ok: true; hotkey: string }
   | { ok: false; reason: FullscreenHotkeyErrorReason | 'invalid'; hotkey?: string }
 
@@ -100,11 +100,11 @@ const CODE_TO_KEY: Record<string, string> = {
   ArrowRight: 'Right',
 }
 
-export function isFunctionKey(key: string): boolean {
+function isFunctionKey(key: string): boolean {
   return /^F(?:[1-9]|1[0-2])$/.test(key)
 }
 
-export function isReservedFullscreenHotkey(mods: HotkeyModifiers, key: string): boolean {
+function isReservedFullscreenHotkey(mods: HotkeyModifiers, key: string): boolean {
   return (
     (mods.ctrl && mods.alt && key === 'Delete') ||
     (mods.alt && (key === 'F4' || key === 'Tab')) ||
@@ -158,7 +158,7 @@ function mapEventPrimaryKey(e: HotkeyKeyEventLike): string | null {
   return normalizePrimaryToken(key, EVENT_KEY_ALIASES)
 }
 
-export function parseFullscreenHotkey(raw: string): FullscreenHotkeyParseResult {
+function parseFullscreenHotkey(raw: string): FullscreenHotkeyParseResult {
   const input = trimGoSpace(raw) || DEFAULT_FULLSCREEN_HOTKEY
   const mods: HotkeyModifiers = { ctrl: false, shift: false, alt: false, win: false }
   let primary = ''

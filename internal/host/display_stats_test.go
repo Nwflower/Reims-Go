@@ -139,6 +139,38 @@ func TestRecommendDisplayPresets(t *testing.T) {
 	}
 }
 
+func TestRecommendAutoResolution(t *testing.T) {
+	uhd := &DisplayInfo{Width: 3840, Height: 2160, ScalePct: 150}
+	laptop := &DisplayInfo{Width: 3200, Height: 2000, ScalePct: 200}
+	wideLaptop := &DisplayInfo{Width: 3200, Height: 1800, ScalePct: 200}
+	for _, tc := range []struct {
+		name              string
+		target            *DisplayInfo
+		borderless, fixed bool
+		resolution        string
+		hidpi             bool
+	}{
+		{"window 4K", uhd, false, true, "3200x1800", true},
+		{"window 16:10", laptop, false, true, "2880x1800", true},
+		{"window 16:9", wideLaptop, false, true, "2880x1620", true},
+		{"window no screen", nil, false, true, "1920x1080", false},
+		{"fullscreen supersampled", uhd, true, true, "5120x2880", true},
+		{"fullscreen without fixed mode", uhd, true, false, "3840x2160", true},
+		{"fullscreen 16:10 at 200%", laptop, true, true, "3200x2000", true},
+		{"fullscreen no screen", nil, true, true, "1920x1080", false},
+		{"fullscreen invalid size", &DisplayInfo{Width: 3200}, true, true, "1920x1080", false},
+		{"fullscreen unknown scale", &DisplayInfo{Width: 3200, Height: 1800}, true, true, "3200x1800", false},
+		{"fullscreen above size cap", &DisplayInfo{Width: 5120, Height: 2880, ScalePct: 150}, true, true, "5120x2880", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, hidpi := RecommendAutoResolution(tc.target, tc.borderless, tc.fixed)
+			if res != tc.resolution || hidpi != tc.hidpi {
+				t.Fatalf("recommendation = %s, HiDPI %t, want %s, HiDPI %t", res, hidpi, tc.resolution, tc.hidpi)
+			}
+		})
+	}
+}
+
 func TestShouldUseFixedGuestMode(t *testing.T) {
 	uhd := &DisplayInfo{Width: 3840, Height: 2160, ScalePct: 150, WorkWidth: 3840, WorkHeight: 2088, Primary: true}
 	qhd := &DisplayInfo{Width: 2560, Height: 1440, ScalePct: 125, WorkWidth: 2560, WorkHeight: 1380, Primary: true}

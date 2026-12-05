@@ -5,8 +5,6 @@ import { locText, t } from '../i18n'
 import { Locale, SettingProperty, SettingsSchema } from '../types'
 import { NumberField, PopupSelect, Segmented, SetGroup, SetRow, Switch } from '../ui/settings'
 
-export { locText }
-
 interface Props {
   locale: Locale
   schema: SettingsSchema

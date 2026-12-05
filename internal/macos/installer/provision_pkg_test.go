@@ -21,14 +21,11 @@ import (
 
 func TestEncodeShadowHashBPlistRoundTripAndNoPlaintext(t *testing.T) {
 	const secret = "S3cretP@ssw0rd!"
-	hexStr, err := deriveMacOSShadowHashHex(secret, provisionPBKDF2Iterations)
+	raw, err := deriveMacOSShadowHashBPlist(secret, provisionPBKDF2Iterations)
 	if err != nil {
-		t.Fatalf("deriveMacOSShadowHashHex: %v", err)
+		t.Fatalf("deriveMacOSShadowHashBPlist: %v", err)
 	}
-	raw, err := hex.DecodeString(hexStr)
-	if err != nil {
-		t.Fatalf("hex decode: %v", err)
-	}
+	hexStr := hex.EncodeToString(raw)
 	if bytes.Contains(raw, []byte(secret)) || strings.Contains(hexStr, hex.EncodeToString([]byte(secret))) {
 		t.Fatal("plaintext password leaked into ShadowHashData")
 	}

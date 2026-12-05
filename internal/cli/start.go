@@ -10,30 +10,39 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/atomicfile"
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/lifecycle"
+	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
 // startHandoffTimeout bounds how long `vm start` waits for the window to
 // report back. Preparation can rebuild the OpenCore image before QEMU starts.
 const startHandoffTimeout = 5 * time.Minute
 
-// startVMWithDriver resolves the VM, then hands it to the desktop window: the
+func openCLILifecycle(cfg *config.Config) (*lifecycle.Service, func(), error) {
+	mgr, router, err := openCLIPluginManager(cfg, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	return lifecycle.New(mgr.Registry(), router, nil), mgr.Close, nil
+}
+
+// startVM resolves the VM, then hands it to the desktop window: the
 // one already running, or a new one in the tray (`--background`). The window
 // runs the GUI's StartVM, so a VM started from the command line gets Guest
 // Tools and the Win10 cold-reboot watcher too; both need a process that stays
 // up after this command exits.
 //
 // 显式传入管理器当前数据目录仍交给管理器；其他目录的桥接禁止直接启动。
-func startVMWithDriver(ctx context.Context, cfg *config.Config, driverID, name string, viaWindow bool) error {
-	mgr, router, err := openCLIPluginManager(cfg, false)
+func startVM(ctx context.Context, cfg *config.Config, driverID, name string, viaWindow bool) error {
+	svc, closeService, err := openCLILifecycle(cfg)
 	if err != nil {
 		return err
 	}
-	defer mgr.Close()
-	svc := lifecycle.New(mgr.Registry(), router, nil)
+	defer closeService()
 	_, vm, err := svc.Resolve(ctx, driverID, name)
 	if err != nil {
 		return err
@@ -44,69 +53,63 @@ func startVMWithDriver(ctx context.Context, cfg *config.Config, driverID, name s
 	if err := requireDirectNetwork(vm); err != nil {
 		return err
 	}
-	_, err = svc.Start(ctx, vm.Ref(), os.Stdout, os.Stderr)
+	_, err = svc.Start(vmstart.WithPrimaryDisplayOnly(ctx), vm.Ref(), os.Stdout, os.Stderr)
 	return err
 }
 
 func actionVM(ctx context.Context, cfg *config.Config, driverID, name, action string, params map[string]any) error {
-	mgr, router, err := openCLIPluginManager(cfg, false)
+	svc, closeService, err := openCLILifecycle(cfg)
 	if err != nil {
 		return err
 	}
-	defer mgr.Close()
-	svc := lifecycle.New(mgr.Registry(), router, nil)
+	defer closeService()
 	_, err = svc.InvokeAction(ctx, driver.VMRef{DriverID: driverID, Name: name}, action, params)
 	return err
 }
 
 func setVM(ctx context.Context, cfg *config.Config, driverID, name string, changes map[string]any) error {
-	mgr, router, err := openCLIPluginManager(cfg, false)
+	svc, closeService, err := openCLILifecycle(cfg)
 	if err != nil {
 		return err
 	}
-	defer mgr.Close()
-	svc := lifecycle.New(mgr.Registry(), router, nil)
+	defer closeService()
 	return svc.Set(ctx, driver.VMRef{DriverID: driverID, Name: name}, changes, os.Stdout, os.Stderr)
 }
 
 func deleteVM(ctx context.Context, cfg *config.Config, driverID, name string, keepFiles bool) error {
-	mgr, router, err := openCLIPluginManager(cfg, false)
+	svc, closeService, err := openCLILifecycle(cfg)
 	if err != nil {
 		return err
 	}
-	defer mgr.Close()
-	svc := lifecycle.New(mgr.Registry(), router, nil)
+	defer closeService()
 	return svc.Delete(ctx, driver.VMRef{DriverID: driverID, Name: name}, keepFiles, os.Stdout, os.Stderr)
 }
 
 func resizeVM(ctx context.Context, cfg *config.Config, driverID, name, newSize string) (driver.DiskResizeResult, error) {
-	mgr, router, err := openCLIPluginManager(cfg, false)
+	svc, closeService, err := openCLILifecycle(cfg)
 	if err != nil {
 		return driver.DiskResizeResult{}, err
 	}
-	defer mgr.Close()
-	svc := lifecycle.New(mgr.Registry(), router, nil)
+	defer closeService()
 	return svc.ResizeDisk(ctx, driver.VMRef{DriverID: driverID, Name: name}, newSize, os.Stdout, os.Stderr)
 }
 
 func compactVM(ctx context.Context, cfg *config.Config, driverID, name string) (driver.DiskCompactResult, error) {
-	mgr, router, err := openCLIPluginManager(cfg, false)
+	svc, closeService, err := openCLILifecycle(cfg)
 	if err != nil {
 		return driver.DiskCompactResult{}, err
 	}
-	defer mgr.Close()
-	svc := lifecycle.New(mgr.Registry(), router, nil)
+	defer closeService()
 	return svc.CompactDisk(ctx, driver.VMRef{DriverID: driverID, Name: name}, os.Stdout, os.Stderr)
 }
 
-func stopVM(ctx context.Context, cfg *config.Config, driverID, name string, force bool) error {
-	mgr, router, err := openCLIPluginManager(cfg, false)
+func stopVM(ctx context.Context, cfg *config.Config, driverID, name string) error {
+	svc, closeService, err := openCLILifecycle(cfg)
 	if err != nil {
 		return err
 	}
-	defer mgr.Close()
-	svc := lifecycle.New(mgr.Registry(), router, nil)
-	return svc.Stop(ctx, driver.VMRef{DriverID: driverID, Name: name}, force, os.Stdout, os.Stderr)
+	defer closeService()
+	return svc.Stop(ctx, driver.VMRef{DriverID: driverID, Name: name}, false, os.Stdout, os.Stderr)
 }
 
 func startInWindow(ctx context.Context, cfg *config.Config, driverID, name string) error {
@@ -199,9 +202,5 @@ func WriteStartResult(path string, startErr error) error {
 	if err != nil {
 		return err
 	}
-	part := path + ".part"
-	if err := os.WriteFile(part, b, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(part, path)
+	return atomicfile.Write(path, b, 0o644)
 }

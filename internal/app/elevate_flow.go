@@ -12,7 +12,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/plugin"
-	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
+	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
 // elevatePromptTimeout is how long a confirmation waits for the person.
@@ -33,21 +33,15 @@ type ElevationPrompt struct {
 
 type elevationRunner func(ctx context.Context, action, targetUser string) (host.ElevationResult, error)
 
-func (a *App) elevateHostHandlers(mgr *plugin.Manager, pluginID string) map[string]plugin.RPCRequestHandler {
+func (h *HostAPIService) elevateHostHandlers(mgr *plugin.Manager, pluginID string) map[string]plugin.RPCRequestHandler {
 	if mgr == nil || mgr.Broker() == nil {
 		return nil
 	}
 	broker := mgr.Broker()
 	return map[string]plugin.RPCRequestHandler{
-		"host/elevate.request": func(ctx context.Context, raw json.RawMessage) (any, error) {
-			res, err := a.requestElevation(ctx, broker, mgr.Registry(), pluginID, raw)
-			if err != nil {
-				broker.Audit(pluginID, "HOST_API_ERROR", "host/elevate.request")
-				return nil, err
-			}
-			broker.Audit(pluginID, "HOST_API", "host/elevate.request")
-			return res, nil
-		},
+		"host/elevate.request": h.hostMethod(mgr, pluginID, "host/elevate.request", func(ctx context.Context, raw json.RawMessage) (any, error) {
+			return h.app.requestElevation(ctx, mgr, broker, mgr.Registry(), pluginID, raw)
+		}),
 	}
 }
 
@@ -55,14 +49,9 @@ func (a *App) elevateHostHandlers(mgr *plugin.Manager, pluginID string) map[stri
 // the closed action list, ask the person in the desktop window, and only after
 // a yes run the action (which raises the Windows UAC prompt). A no,
 // a timeout or a missing window ends the request before anything runs.
-func (a *App) requestElevation(ctx context.Context, broker *plugin.Broker, reg *plugin.Registry, pluginID string, raw json.RawMessage) (any, error) {
-	if err := broker.Authorize(pluginID, "driver:vm"); err != nil {
-		return nil, err
-	}
-	var req struct {
-		Action string `json:"action"`
-	}
-	if err := json.Unmarshal(raw, &req); err != nil {
+func (a *App) requestElevation(ctx context.Context, kernel hostMethodHost, broker *plugin.Broker, reg *plugin.Registry, pluginID string, raw json.RawMessage) (any, error) {
+	req, err := decodeHostParams[pluginproto.ElevateParams](kernel, pluginID, "host/elevate.request", raw)
+	if err != nil {
 		return nil, err
 	}
 	spec, ok := host.LookupElevationAction(req.Action)
@@ -71,9 +60,6 @@ func (a *App) requestElevation(ctx context.Context, broker *plugin.Broker, reg *
 	}
 
 	a.mu.Lock()
-	emit := a.elevateEmit
-	dismiss := a.elevateDismiss
-	runner := a.elevateRunner
 	winCtx := a.ctx
 	hasWindow := winCtx != nil
 	locale := i18n.EffectiveLocale(i18n.Auto)
@@ -81,14 +67,20 @@ func (a *App) requestElevation(ctx context.Context, broker *plugin.Broker, reg *
 		locale = i18n.EffectiveLocale(a.cfg.Locale)
 	}
 	a.mu.Unlock()
+	h := a.hostAPISvc()
+	h.elevateMu.Lock()
+	emit := h.elevateEmit
+	dismiss := h.elevateDismiss
+	runner := h.elevateRunner
+	h.elevateMu.Unlock()
 	if emit == nil && !hasWindow {
 		broker.Audit(pluginID, "ELEVATE_UNAVAILABLE", spec.Action)
 		return nil, errors.New("elevation_unavailable: the desktop window is required to confirm elevation")
 	}
 
 	// One confirmation and one servicing run at a time.
-	a.elevatePromptMu.Lock()
-	defer a.elevatePromptMu.Unlock()
+	h.elevatePromptMu.Lock()
+	defer h.elevatePromptMu.Unlock()
 
 	prompt := ElevationPrompt{
 		PluginID: pluginID, PluginName: pluginID, Action: spec.Action,
@@ -103,27 +95,27 @@ func (a *App) requestElevation(ctx context.Context, broker *plugin.Broker, reg *
 	}
 
 	ch := make(chan bool, 1)
-	a.elevateMu.Lock()
-	if a.elevatePending == nil {
-		a.elevatePending = map[string]chan bool{}
+	h.elevateMu.Lock()
+	if h.elevatePending == nil {
+		h.elevatePending = map[string]chan bool{}
 	}
-	a.elevateSeq++
-	prompt.ID = fmt.Sprintf("elevate-%d", a.elevateSeq)
-	a.elevatePending[prompt.ID] = ch
-	a.elevateMu.Unlock()
+	h.elevateSeq++
+	prompt.ID = fmt.Sprintf("elevate-%d", h.elevateSeq)
+	h.elevatePending[prompt.ID] = ch
+	h.elevateMu.Unlock()
 	dismissed := false
 	clearPrompt := func() {
-		a.elevateMu.Lock()
-		delete(a.elevatePending, prompt.ID)
-		a.elevateMu.Unlock()
+		h.elevateMu.Lock()
+		delete(h.elevatePending, prompt.ID)
+		h.elevateMu.Unlock()
 		if dismissed {
 			return
 		}
 		dismissed = true
 		if dismiss != nil {
 			dismiss(prompt.ID)
-		} else if emit == nil && winCtx != nil {
-			wailsRuntime.EventsEmit(winCtx, "reims:elevate-resolved", prompt.ID)
+		} else if emit == nil {
+			a.emit("reims:elevate-resolved", prompt.ID)
 		}
 	}
 	defer clearPrompt()
@@ -131,8 +123,8 @@ func (a *App) requestElevation(ctx context.Context, broker *plugin.Broker, reg *
 	if emit != nil {
 		emit(prompt)
 	} else {
-		a.ShowMainWindow()
-		wailsRuntime.EventsEmit(winCtx, "reims:elevate-request", prompt)
+		a.showMainWindow()
+		a.emit("reims:elevate-request", prompt)
 	}
 
 	timer := time.NewTimer(elevatePromptTimeout)
@@ -177,16 +169,23 @@ func (a *App) requestElevation(ctx context.Context, broker *plugin.Broker, reg *
 		return nil, err
 	}
 	broker.Audit(pluginID, "ELEVATE_OK", spec.Action)
-	return res, nil
+	return pluginproto.ElevateResult{
+		OK:             res.OK,
+		Action:         res.Action,
+		ExitCode:       res.ExitCode,
+		RebootRequired: res.RebootRequired,
+		LogoffRequired: res.LogoffRequired,
+	}, nil
 }
 
 // ResolveElevationRequest delivers the person's answer to a pending plugin
 // elevation request. An expired or answered request is ignored.
 func (a *App) ResolveElevationRequest(id string, approved bool) error {
-	a.elevateMu.Lock()
-	ch, ok := a.elevatePending[id]
-	delete(a.elevatePending, id)
-	a.elevateMu.Unlock()
+	h := a.hostAPISvc()
+	h.elevateMu.Lock()
+	ch, ok := h.elevatePending[id]
+	delete(h.elevatePending, id)
+	h.elevateMu.Unlock()
 	if !ok {
 		return nil
 	}
@@ -200,10 +199,11 @@ func (a *App) ResolveElevationRequest(id string, approved bool) error {
 // cancelPendingElevations answers every waiting request with a no, so
 // shutting down never leaves a plugin waiting on a dialog.
 func (a *App) cancelPendingElevations() {
-	a.elevateMu.Lock()
-	pending := a.elevatePending
-	a.elevatePending = nil
-	a.elevateMu.Unlock()
+	h := a.hostAPISvc()
+	h.elevateMu.Lock()
+	pending := h.elevatePending
+	h.elevatePending = nil
+	h.elevateMu.Unlock()
 	for _, ch := range pending {
 		close(ch)
 	}

@@ -203,7 +203,7 @@ func (a *App) restoreManualInstallGuideFallback(driverID, vmName string) bool {
 		}
 	}
 	a.wakePoll()
-	a.emitStateChangedEvent()
+	a.emitStateChanged()
 	return a.installGuideEnabled()
 }
 
@@ -293,69 +293,85 @@ func (a *App) prepareInstallGuideRestoreAfterSession(sess *agentSession, complet
 	return a.hasPendingInstallGuideHandoff(sess.vmName)
 }
 
-func (a *App) syncInstallGuidesOnPoll(
-	ctx context.Context,
-	guideMgr *installguide.Manager,
-	vms []driver.VMListItem,
-	shownDetails map[string]driver.VMInfo,
-	guideCheckedPIDs map[int]bool,
-	loc i18n.Locale,
-) bool {
-	if guideMgr == nil {
+// guideTracker follows the install guides of running VMs for the poll loop.
+type guideTracker struct {
+	a       *App
+	mgr     *installguide.Manager // nil while the guide service is disabled
+	checked map[int]bool          // PIDs already offered a guide by mgr
+}
+
+func (a *App) newGuideTracker() *guideTracker {
+	return &guideTracker{a: a, mgr: a.getInstallGuideManager(), checked: make(map[int]bool)}
+}
+
+// cancelStopped closes the guides of VMs that stopped and reports whether any
+// did. A restarted guide service checks every running VM again.
+func (t *guideTracker) cancelStopped(vms []driver.VMListItem) bool {
+	prunePinnedPIDs(t.checked, vms)
+	if mgr := t.a.getInstallGuideManager(); mgr != t.mgr {
+		clear(t.checked)
+		t.mgr = mgr
+	}
+	return t.mgr != nil && t.mgr.CancelStopped(runningPIDs(vms))
+}
+
+// startMissing opens the guide of running VMs that need one and reports
+// whether any opened. details holds VM details already looked up, by VM key.
+func (t *guideTracker) startMissing(ctx context.Context, vms []driver.VMListItem, details map[string]driver.VMInfo, loc i18n.Locale) bool {
+	if t.mgr == nil {
 		return false
 	}
-	guidesChanged := false
+	started := false
 	for _, vm := range vms {
 		// The install guide belongs to the macOS installer flow.
-		if len(vm.Capabilities) > 0 && !driver.HasCapability(vm.Capabilities, driver.CapOpenCore) {
+		if !driver.SupportsCapability(vm.Capabilities, driver.CapOpenCore) {
 			continue
 		}
-		if vm.State != "running" || vm.PID == nil || *vm.PID <= 0 {
+		pid := vm.RunningPID()
+		if pid == 0 {
 			// Old PIDs were already pruned by prunePinnedPIDs; clear any stale recheck flag.
-			a.consumeInstallGuideRecheck(vm.Name)
+			t.a.consumeInstallGuideRecheck(vm.Name)
 			continue
 		}
-		pid := *vm.PID
 		vmKey := vmKeyForDriver(vm.DriverID, vm.Name)
-		if a.hasActiveAgentSession(vmKey) {
+		if t.a.hasActiveAgentSession(vmKey) {
 			// While an Agent/auto-install session owns the VM, never cache pid as
 			// checked so the original manual guide is re-evaluated as soon as it ends.
-			delete(guideCheckedPIDs, pid)
+			delete(t.checked, pid)
 			continue
 		}
-		if a.consumeInstallGuideRecheck(vm.Name) {
-			delete(guideCheckedPIDs, pid)
-			if guideMgr.HasActive(vm.Name, pid) {
-				guideMgr.Unfold(vm.Name, pid)
+		if t.a.consumeInstallGuideRecheck(vm.Name) {
+			delete(t.checked, pid)
+			if t.mgr.HasActive(vm.Name, pid) {
+				t.mgr.Unfold(vm.Name, pid)
 			}
 		}
-		if guideCheckedPIDs[pid] {
+		if t.checked[pid] {
 			continue
 		}
-		det, ok := shownDetails[vmKey]
+		det, ok := details[vmKey]
 		if !ok {
-			d, err := a.resolveVMInfo(vm.DriverID, vm.Name)
-			if err != nil {
+			var err error
+			if det, err = t.a.resolveVMInfo(vm.DriverID, vm.Name); err != nil {
 				continue
 			}
-			if d.Directory == "" {
-				d.Directory = vm.Dir
+			if det.Directory == "" {
+				det.Directory = vm.Dir
 			}
-			det = d
 		}
-		a.applyPendingInstallGuideHandoff(vm.Name, det.Directory)
-		if a.hasActiveAgentSession(vmKey) {
-			delete(guideCheckedPIDs, pid)
+		t.a.applyPendingInstallGuideHandoff(vm.Name, det.Directory)
+		if t.a.hasActiveAgentSession(vmKey) {
+			delete(t.checked, pid)
 			continue
 		}
-		guideCheckedPIDs[pid] = true
-		if a.maybeStartInstallGuide(ctx, guideMgr, vm.Name, pid, det, loc) {
-			guidesChanged = true
-		} else if a.hasActiveAgentSession(vmKey) {
-			delete(guideCheckedPIDs, pid)
+		t.checked[pid] = true
+		if t.a.maybeStartInstallGuide(ctx, t.mgr, vm.Name, pid, det, loc) {
+			started = true
+		} else if t.a.hasActiveAgentSession(vmKey) {
+			delete(t.checked, pid)
 		}
 	}
-	return guidesChanged
+	return started
 }
 
 func (a *App) maybeStartInstallGuide(ctx context.Context, gm *installguide.Manager, name string, pid int, vm driver.VMInfo, loc i18n.Locale) bool {
@@ -409,7 +425,7 @@ func (a *App) buildInstallGuide(ctx context.Context, g installguide.Guide, d rei
 			return err
 		}
 		for _, vm := range vms {
-			if vm.Name == name && vm.State == "running" && vm.PID != nil && *vm.PID == pid {
+			if vm.Name == name && vm.RunningPID() == pid {
 				return ctx.Err()
 			}
 		}
@@ -420,7 +436,7 @@ func (a *App) buildInstallGuide(ctx context.Context, g installguide.Guide, d rei
 		if err := checkBoot(); err != nil {
 			return err
 		}
-		_, err := a.TypeText(name, text)
+		_, err := a.TypeText("", name, text)
 		return err
 	}
 	g.FinishRecovery = func() error {

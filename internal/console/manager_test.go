@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -158,4 +159,11 @@ func TestManagerQMPOperationHoldsLifecycleFileLock(t *testing.T) {
 		t.Fatalf("QMP operation did not release the VM lifecycle lock: locked=%v err=%v", locked, err)
 	}
 	filelock.Unlock(lockFile)
+}
+
+func TestSendPasteShortcutComboRejectsBadComboBeforeDialing(t *testing.T) {
+	err := NewManager().SendPasteShortcutCombo(t.Context(), t.TempDir(), "ctrl+")
+	if err == nil || !strings.Contains(err.Error(), "empty key") {
+		t.Fatalf("err = %v", err)
+	}
 }

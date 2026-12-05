@@ -19,7 +19,7 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/driver"
-	"github.com/Nwflower/reims-go/internal/macos/reims"
+	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/pkg/pluginsdk"
 )
@@ -148,7 +148,7 @@ func TestTransactionalInstallSigningRedlinesAndThemeDoctor(t *testing.T) {
 			Trust:     plugin.TrustOfficial,
 			PublicKey: pub,
 		}},
-		RedactFn: reims.RedactText,
+		RedactFn: host.RedactText,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -222,7 +222,7 @@ func TestTransactionalInstallSigningRedlinesAndThemeDoctor(t *testing.T) {
 		Parts:  []string{"rg-p-sidebar"},
 		Tokens: []string{"--surface-sidebar"},
 	}
-	findings := plugin.DoctorDirectory(info.InstallDir, "0.2.6", contract)
+	findings := plugin.ScanDirectory(info.InstallDir, "0.2.6", plugin.ScanOptions{Contract: contract}).ToDoctorFindings()
 	for _, f := range findings {
 		if f.Severity == "error" || f.Severity == "warn" {
 			t.Fatalf("unexpected doctor finding on valid theme: %+v", f)
@@ -268,7 +268,7 @@ func TestTransactionalInstallSigningRedlinesAndThemeDoctor(t *testing.T) {
 
 	// 4. Market redline: reject Apple .ipsw inside zip.
 	redlineZip := makePluginZip(t, map[string][]byte{
-		"plugin.json":   manifestJSON,
+		"plugin.json":    manifestJSON,
 		"Universal.ipsw": []byte("nope"),
 	}, nil, false)
 	if _, err := mgr.InstallLocalArchive(context.Background(), redlineZip, plugin.PackageInstallOptions{}); err == nil {
@@ -289,7 +289,7 @@ func TestSidecarSupervisionReverseHostAPIDriverAndCrashIsolation(t *testing.T) {
 	dataRoot := t.TempDir()
 	layout := plugin.NewPluginsLayout(dataRoot)
 	reg := plugin.NewRegistry(nil)
-	broker := plugin.NewBroker(layout, reg, reims.RedactText)
+	broker := plugin.NewBroker(layout, reg, host.RedactText)
 
 	notified := make(chan string, 1)
 	broker.SetNotifier(func(pid, title, body string) {
@@ -361,7 +361,7 @@ func TestSidecarSupervisionReverseHostAPIDriverAndCrashIsolation(t *testing.T) {
 	}
 
 	// 3. Diagnostics collection enforces host redaction of MAC & serial (§4.2, §7.1).
-	diags := reg.CollectDiagnostics(context.Background(), "ubuntu-24", reims.RedactText)
+	diags := reg.CollectDiagnostics(context.Background(), "ubuntu-24", host.RedactText)
 	if len(diags) != 1 {
 		t.Fatalf("expected 1 diag entry, got %d", len(diags))
 	}

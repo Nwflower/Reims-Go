@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/Nwflower/reims-go/internal/atomicfile"
 )
 
 const vmNestedVirtConfigFile = ".reims-go-nested-virt.json"
@@ -52,18 +54,5 @@ func SaveVMNestedVirt(vmDir string, cfg VMNestedVirtConfig) error {
 		return nil
 	}
 
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(vmDir, vmNestedVirtConfigFile+".*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	_, writeErr := tmp.Write(data)
-	if err := errors.Join(writeErr, tmp.Close()); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), dst)
+	return atomicfile.WriteJSON(dst, cfg, 0o600)
 }

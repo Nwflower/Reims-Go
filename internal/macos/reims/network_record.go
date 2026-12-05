@@ -64,17 +64,23 @@ func SaveNetworkRecord(dir string, record NetworkRecord) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir, ".reims-network-*.tmp")
+	return writeFileAtomic(filepath.Join(dir, NetworkRecordFile), raw, 0o600)
+}
+
+// writeFileAtomic replaces path via a same-directory temp file and rename.
+// Package reims cannot import internal/atomicfile (see archtest macosHostImports).
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
 	if err != nil {
 		return err
 	}
 	tmp := f.Name()
 	defer os.Remove(tmp)
-	if err := f.Chmod(0o600); err != nil {
+	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
 		return err
 	}
-	if _, err := f.Write(raw); err != nil {
+	if err := f.Chmod(perm); err != nil {
 		_ = f.Close()
 		return err
 	}
@@ -85,7 +91,7 @@ func SaveNetworkRecord(dir string, record NetworkRecord) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, filepath.Join(dir, NetworkRecordFile))
+	return os.Rename(tmp, path)
 }
 
 // RemoveNetworkRecord 删除网络记录文件（不存在视为成功）。

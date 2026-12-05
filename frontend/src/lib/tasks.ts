@@ -33,6 +33,13 @@ export function currentTask(all: Record<string, Task>): { task: Task | null; run
   return { task: running[0] ?? null, running: running.length }
 }
 
+/** Running vm-create tasks whose VM has not appeared in the VM list yet, oldest first. */
+export function creatingVMTasks(all: Record<string, Task>, existingNames: ReadonlySet<string>): Task[] {
+  return Object.values(all)
+    .filter((x) => x.status === 'running' && x.kind === 'vm-create' && !!x.subject && !existingNames.has(x.subject))
+    .sort((a, b) => a.started_at - b.started_at || a.subject.localeCompare(b.subject))
+}
+
 /** Localized title; the upstream step (English) goes in the tooltip. */
 export function taskTitle(locale: Locale, task: Task): string {
   switch (task.kind) {
@@ -46,12 +53,12 @@ export function taskTitle(locale: Locale, task: Task): string {
   }
 }
 
-/** "8.3 / 18.4 GB · 42 MB/s" */
+/** "8.3 / 18.4 GB · 42 MB/s" or "12 / 50 MB · 512 KB/s" */
 export function taskDetail(task: Task): string {
   const parts: string[] = []
   if (task.total > 0) parts.push(`${bytes(task.done)} / ${bytes(task.total)}`)
   else if (task.done > 0) parts.push(bytes(task.done))
-  if (task.rate > 0) parts.push(`${bytes(task.rate)}/s`)
+  if (task.rate > 0) parts.push(rate(task.rate))
   return parts.join(' · ')
 }
 
@@ -93,14 +100,14 @@ export function taskInstallerKey(task: Task): string {
   return `${kind}:${v}`
 }
 
-export function matchesOnlineInstallerTitle(title: string | undefined, target: string): boolean {
+function matchesOnlineInstallerTitle(title: string | undefined, target: string): boolean {
   const want = target.trim().toLowerCase()
   if (!want) return false
   const norm = (title ?? '').trim().toLowerCase().replace(/^macos\s+/, '')
   return norm === want || norm.replace(/\s+/g, '-') === want
 }
 
-export function matchesCachedInstaller(item: CachedInstaller, task: Task): boolean {
+function matchesCachedInstaller(item: CachedInstaller, task: Task): boolean {
   if (!isActiveInstallerTask(task)) return false
   const kind = taskInstallerKind(task)
   if (!kind || kind !== item.kind) return false
@@ -186,4 +193,10 @@ export function taskStopAction(locale: Locale, task: Task): { kind: 'pause' | 'c
 function bytes(b: number): string {
   if (b >= 1e9) return `${(b / 1e9).toFixed(1)} GB`
   return `${Math.max(1, Math.ceil(b / 1e6))} MB`
+}
+
+function rate(b: number): string {
+  if (b >= 1e9) return `${(b / 1e9).toFixed(1)} GB/s`
+  if (b >= 1e6) return `${(b / 1e6).toFixed(1)} MB/s`
+  return `${Math.max(1, Math.round(b / 1e3))} KB/s`
 }

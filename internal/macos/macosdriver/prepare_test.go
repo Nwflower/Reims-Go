@@ -1,6 +1,13 @@
 package macosdriver
 
 import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -8,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/plugin"
@@ -16,6 +24,371 @@ import (
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
+
+func newColdDisplayDriver(t *testing.T, resolution, graphics string) (*ReimsMacOSDriver, string, func() string) {
+	t.Helper()
+	d := newFakeRuntimeDriver(t)
+	d.opts.OwnerID = builtin.IDDriverReimsMacOS
+	cfg := d.getConfig()
+	dir := filepath.Join(cfg.DataRoot, "vms", "normal-vm")
+	data := fakeCtlData{Show: map[string]string{
+		"normal-vm": fmt.Sprintf("state  stopped\ndirectory  %s\ngraphics  %s\ndisplay  one, borderless\n", dir, graphics),
+	}}
+	raw, err := json.Marshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfg.XDGDataDir(), fakeCtlFixture), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifest := filepath.Join(cfg.RuntimesDir(), cfg.ActiveRuntime, "manifest.json")
+	if err := os.WriteFile(manifest, []byte(`{"schema_version":2,"commit":"test-rt","kind":"reims-vgpu","runtime_api":"1.0.0","capabilities":["display-fixed-mode","vm-suspend"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	registry := filepath.Join(cfg.XDGConfigDir(), "reims-ctl")
+	t.Setenv("REIMS_CTL_CONFIG_DIR", registry)
+	if err := os.MkdirAll(registry, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(registry, "vms.toml"), []byte(fmt.Sprintf("[[vm]]\nname = 'normal-vm'\ndir = '%s'\n", dir)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	vmConfig := fmt.Sprintf("disk = 'system.qcow2'\n[display]\nresolution = %q\n", resolution)
+	if err := os.WriteFile(filepath.Join(dir, "vm.toml"), []byte(vmConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(cfg.DataRoot, "display-calls.log")
+	if err := os.WriteFile(logPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REIMS_TEST_CTL_DISPLAY_LOG", logPath)
+	t.Setenv("REIMS_VGPU_WINDOW_FIXED_MODE", "")
+	t.Setenv("REIMS_VGPU_WINDOW_SCREENS", "")
+	t.Setenv("GORACE", "atexit_sleep_ms=0")
+	return d, dir, func() string {
+		t.Helper()
+		log, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(log)
+	}
+}
+
+func TestDriverColdStartAutoResolution(t *testing.T) {
+	for _, tc := range []struct {
+		name, initial, graphics  string
+		auto, primaryOnly        bool
+		target, want, adjustedTo string
+	}{
+		{"changed", "3840x2160", "reims-vgpu", true, false, "", "set normal-vm --resolution 5120x2880\nstart normal-vm fixed=1\n", "5120x2880"},
+		{"already current", "5120x2880", "reims-vgpu", true, false, "", "start normal-vm fixed=1\n", ""},
+		{"disabled", "3840x2160", "reims-vgpu", false, false, "", "start normal-vm fixed=\n", ""},
+		{"SVGA", "3840x2160", "vmware-svga", true, false, "", "start normal-vm fixed=\n", ""},
+		{"desktop secondary", "3840x2160", "reims-vgpu", true, false, "secondary", "set normal-vm --resolution 3200x2000\nstart normal-vm fixed=\n", "3200x2000"},
+		{"already current with uppercase separator", "3200X2000", "reims-vgpu", true, false, "secondary", "start normal-vm fixed=\n", ""},
+		{"direct CLI primary", "3840x2160", "reims-vgpu", true, true, "secondary", "set normal-vm --resolution 5120x2880\nstart normal-vm fixed=1\n", "5120x2880"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, dir, commands := newColdDisplayDriver(t, tc.initial, tc.graphics)
+			if _, err := vmstart.SaveVMDisplay(dir, vmstart.VMDisplayConfig{TargetDisplay: tc.target, AutoResolution: tc.auto}); err != nil {
+				t.Fatal(err)
+			}
+			ctx := t.Context()
+			if tc.primaryOnly {
+				ctx = vmstart.WithPrimaryDisplayOnly(ctx)
+			}
+			var log bytes.Buffer
+			req := driver.StartRequest{Ref: driver.NewVMRef(d.ID(), "normal-vm"), Stdout: &log}
+			if _, err := d.startWithHost(ctx, req, coldDisplayHost); err != nil {
+				t.Fatal(err)
+			}
+			if got := commands(); got != tc.want {
+				t.Fatalf("reims-ctl = %q, want %q", got, tc.want)
+			}
+			if tc.adjustedTo == "" && strings.Contains(log.String(), "Auto-adjusted display resolution") ||
+				tc.adjustedTo != "" && !strings.Contains(log.String(), "Auto-adjusted display resolution to "+tc.adjustedTo+".") {
+				t.Fatalf("VM log = %q", log.String())
+			}
+		})
+	}
+}
+
+func coldDisplayHost(string) host.Report {
+	return host.Report{WHPX: host.WHPXReady, Displays: []host.DisplayInfo{
+		{Name: "secondary", Width: 3200, Height: 2000, ScalePct: 200},
+		{Name: "primary", Width: 3840, Height: 2160, ScalePct: 150, Primary: true},
+	}}
+}
+
+func TestDriverColdStartHonorsDirectScreenOverride(t *testing.T) {
+	const primaryStart = "set normal-vm --resolution 5120x2880\nstart normal-vm fixed=1\n"
+	const secondaryStart = "set normal-vm --resolution 3200x2000\nstart normal-vm fixed=\n"
+	for _, tc := range []struct {
+		name, parent, configured, want string
+	}{
+		{name: "parent process", parent: "1", want: secondaryStart},
+		{name: "VM extra_env only", configured: "[extra_env]\nREIMS_VGPU_WINDOW_SCREENS = '1'\n", want: secondaryStart},
+		{name: "VM extra_env overrides parent", parent: "0", configured: "[extra_env]\nREIMS_VGPU_WINDOW_SCREENS = '1'\n", want: secondaryStart},
+		{name: "VM env table is ignored", parent: "0", configured: "[env]\nREIMS_VGPU_WINDOW_SCREENS = '1'\n", want: primaryStart},
+		{name: "empty VM extra_env overrides parent", parent: "1", configured: "[extra_env]\nREIMS_VGPU_WINDOW_SCREENS = ''\n", want: primaryStart},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, dir, commands := newColdDisplayDriver(t, "3840x2160", "reims-vgpu")
+			if _, err := vmstart.SaveVMDisplay(dir, vmstart.VMDisplayConfig{AutoResolution: true, TargetDisplay: "primary"}); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("REIMS_VGPU_WINDOW_SCREENS", tc.parent)
+			if tc.configured != "" {
+				content := "disk = 'system.qcow2'\n[display]\nresolution = '3840x2160'\n" + tc.configured
+				if err := os.WriteFile(filepath.Join(dir, "vm.toml"), []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx := vmstart.WithPrimaryDisplayOnly(t.Context())
+			req := driver.StartRequest{Ref: driver.NewVMRef(d.ID(), "normal-vm")}
+			if _, err := d.startWithHost(ctx, req, coldDisplayHost); err != nil {
+				t.Fatal(err)
+			}
+			if got := commands(); got != tc.want {
+				t.Fatalf("reims-ctl = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPrepareColdStartDisplayUsesMatchingConfiguredResolution(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "vm.toml"), []byte("[display]\nresolution = '3200X2000'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := vmstart.SaveVMAutoResolution(dir, true); err != nil {
+		t.Fatal(err)
+	}
+	cur := reims.VMDetail{Directory: dir, Name: "test-vm", State: "stopped", Borderless: true, Resolution: "1920x1080"}
+	c := &reims.Client{DisplayFixedMode: true}
+	displays := []host.DisplayInfo{{Primary: true, Width: 3200, Height: 2000, ScalePct: 200}}
+	if err := PrepareColdStartDisplay(t.Context(), c, &cur, displays, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if cur.Resolution != "3200x2000" || slices.Contains(c.Env, "REIMS_VGPU_WINDOW_FIXED_MODE=1") {
+		t.Fatalf("resolution = %q, env = %v", cur.Resolution, c.Env)
+	}
+}
+
+func TestColdStartSyncsPerDisplayResolutions(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw, resolution string
+		borderless            bool
+		displays              []host.DisplayInfo
+	}{
+		{"windowed", "3200x1800,2560x1440", "3200x1800", false, []host.DisplayInfo{
+			{Primary: true, Width: 3840, Height: 2160, ScalePct: 150},
+		}},
+		{"borderless", "2560x1440,1280x800", "1920x1080", true, []host.DisplayInfo{
+			{Primary: true, Width: 1920, Height: 1080, ScalePct: 100},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, dir, commands := newColdDisplayDriver(t, tc.raw, "reims-vgpu")
+			if _, err := vmstart.SaveVMAutoResolution(dir, true); err != nil {
+				t.Fatal(err)
+			}
+			c, err := d.client()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cur := reims.VMDetail{Name: "normal-vm", Directory: dir, State: "stopped", Graphics: "reims-vgpu", Resolution: tc.resolution, Borderless: tc.borderless, Displays: 2}
+			if err := PrepareColdStartDisplay(t.Context(), c, &cur, tc.displays, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := commands(), "set normal-vm --resolution "+tc.resolution+"\n"; got != want {
+				t.Fatalf("reims-ctl = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestColdStartStopsWhenAutoResolutionSetFails(t *testing.T) {
+	d, dir, commands := newColdDisplayDriver(t, "3840x2160", "reims-vgpu")
+	if _, err := vmstart.SaveVMAutoResolution(dir, true); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REIMS_TEST_CTL_FAIL_RESOLUTION", "1")
+	req := driver.StartRequest{Ref: driver.NewVMRef(d.ID(), "normal-vm")}
+	if _, err := d.startWithHost(t.Context(), req, coldDisplayHost); err == nil || !strings.Contains(err.Error(), "apply automatic display resolution") {
+		t.Fatalf("start = %v, want automatic resolution error", err)
+	}
+	if got := commands(); got != "set normal-vm --resolution 5120x2880\n" {
+		t.Fatalf("reims-ctl = %q, want only the failed resolution write", got)
+	}
+}
+
+func TestSuspendResumeDoesNotSyncAutoResolution(t *testing.T) {
+	d, dir, commands := newColdDisplayDriver(t, "1234x876", "reims-vgpu")
+	if _, err := vmstart.SaveVMAutoResolution(dir, true); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REIMS_TEST_CTL_FAIL_START", "1")
+	disk := filepath.Join(dir, "system.qcow2")
+	for _, path := range []string{disk, reims.SuspendStatePath(dir) + ".tmp"} {
+		if err := os.WriteFile(path, []byte("fixture"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	vmConfig := filepath.Join(dir, "vm.toml")
+	before, err := os.ReadFile(vmConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := driver.NewVMRef(d.ID(), "normal-vm")
+	c, active, err := d.startClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	detail, err := c.Show(t.Context(), ref.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reims.SealSuspend(detail, active, []string{disk}); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	_, startErr := d.startWithHost(t.Context(), driver.StartRequest{Ref: ref, Stderr: &stderr}, coldDisplayHost)
+	_, resumeErr := d.resumeWithHost(t.Context(), driver.ResumeRequest{Ref: ref, Stdout: io.Discard, Stderr: &stderr}, coldDisplayHost)
+	for _, err := range []error{startErr, resumeErr} {
+		if err == nil {
+			t.Fatalf("resume = %v, want incoming launch error after fingerprint validation", err)
+		}
+	}
+	if strings.Count(stderr.String(), "fixture stopped at incoming launch") != 2 {
+		t.Fatalf("resume did not reach both incoming launches: %q, start error: %v, resume error: %v", stderr.String(), startErr, resumeErr)
+	}
+	if got := commands(); strings.Contains(got, "--resolution") || strings.Count(got, "start normal-vm ") != 2 ||
+		strings.Count(got, "--extra-args") != 4 {
+		t.Fatalf("resume commands = %q, want two incoming starts with argument setup and restore", got)
+	}
+	if after, err := os.ReadFile(vmConfig); err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("resume changed vm.toml: %q, %v", after, err)
+	}
+}
+
+func TestCleanStaleSuspendBeforeStart(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		state     string
+		staged    bool
+		directory bool
+		wantClean bool
+	}{
+		{name: "cold start", state: "stopped", wantClean: true},
+		{name: "recoverable snapshot", state: "stopped", staged: true},
+		{name: "running VM", state: "running"},
+		{name: "directory blocks startup", state: "stopped", directory: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			state := reims.SuspendStatePath(dir) + ".tmp"
+			if tt.directory {
+				if err := os.Mkdir(state, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(state, []byte("snapshot data"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tt.staged {
+				if err := os.WriteFile(reims.SuspendMetaPath(dir)+".tmp", []byte("metadata"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var out, stderr bytes.Buffer
+			suspended, cleanupErr := prepareColdStart(t.Context(), reims.VMDetail{Directory: dir, State: tt.state}, "", &out, &stderr)
+			if suspended != tt.staged {
+				t.Fatalf("prepare = suspended %t, want %t", suspended, tt.staged)
+			}
+			st, err := os.Lstat(state)
+			if tt.wantClean {
+				if !os.IsNotExist(err) || !strings.Contains(out.String(), "Removed 1 stale suspend file") {
+					t.Fatalf("cold start cleanup = %v, log = %q", err, out.String())
+				}
+			} else if err != nil || st.IsDir() != tt.directory || out.Len() != 0 {
+				t.Fatalf("expected artifact to remain: %v, %v, log = %q", st, err, out.String())
+			}
+			if tt.directory {
+				if !errors.Is(cleanupErr, reims.ErrSuspendArtifactsUncertain) {
+					t.Fatalf("cleanup = %v, want inspection error", cleanupErr)
+				}
+			} else if cleanupErr != nil {
+				t.Fatal(cleanupErr)
+			}
+			if stderr.Len() != 0 {
+				t.Fatalf("unexpected cleanup warning = %q", stderr.String())
+			}
+			if tt.staged && !reims.HasSuspendState(dir) {
+				t.Fatal("staged snapshot should remain recoverable")
+			}
+		})
+	}
+}
+
+func TestCleanStaleSuspendBeforeStartPreservesPostmigrateState(t *testing.T) {
+	for _, tt := range []struct {
+		name, dir string
+	}{
+		{"own socket", "."},
+		{"short socket for long VM directory", strings.Repeat("v", 100)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			cfg := config.Config{DataRoot: "data"}
+			const name = "mac"
+			if err := os.MkdirAll(tt.dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			staged := reims.SuspendStatePath(tt.dir) + ".tmp"
+			if err := os.WriteFile(staged, []byte("snapshot data"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			socket := qmp.SocketPathForVM(tt.dir, name, cfg.TempDir())
+			if err := os.MkdirAll(filepath.Dir(socket), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			ln, err := net.Listen("unix", socket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = ln.Close() })
+			if tt.dir != "." {
+				if _, err := os.Lstat(qmp.SocketPath(tt.dir)); !os.IsNotExist(err) {
+					t.Fatalf("unexpected VM directory socket: %v", err)
+				}
+			}
+			go func() {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				_, _ = fmt.Fprintln(conn, `{"QMP":{}}`)
+				sc := bufio.NewScanner(conn)
+				if sc.Scan() {
+					_, _ = fmt.Fprintln(conn, `{"return":{}}`)
+				}
+				if sc.Scan() {
+					_, _ = fmt.Fprintln(conn, `{"return":{"running":false,"status":"postmigrate"}}`)
+				}
+			}()
+			var out, stderr bytes.Buffer
+			suspended, err := prepareColdStart(t.Context(), reims.VMDetail{Name: name, Directory: tt.dir, State: "stopped"}, cfg.TempDir(), &out, &stderr)
+			if suspended || err == nil || !strings.Contains(err.Error(), "QEMU is still active (QMP status: postmigrate)") {
+				t.Fatalf("cold start = suspended %t, %v, want active QEMU error", suspended, err)
+			}
+			if data, err := os.ReadFile(staged); err != nil || string(data) != "snapshot data" {
+				t.Fatalf("staged state = %q, %v", data, err)
+			}
+		})
+	}
+}
 
 func argKeys(in plugin.StartIntent) []string {
 	keys := make([]string, 0, len(in.Args))

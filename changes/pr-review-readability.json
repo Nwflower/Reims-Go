@@ -1,7 +1,0 @@
-{
-  "group": "chores",
-  "order": 0,
-  "authors": ["Nwflower"],
-  "zh": "自动审查意见优先说明触发条件和实际后果，默认省略代码建议。",
-  "en": "Automated PR reviews lead with the trigger and impact and omit code suggestions by default."
-}

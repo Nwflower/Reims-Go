@@ -10,7 +10,7 @@
     {
       "name": "wails-dev-firstrun",
       "runtimeExecutable": "pwsh",
-      "runtimeArgs": ["-NoProfile", "-Command", "$env:REIMS_GO_FIRST_RUN='1'; $env:REIMS_GO_LOCATION_FILE='D:/Build/Temp/reims-firstrun/location.json'; wails dev -browser=false"],
+      "runtimeArgs": ["-NoProfile", "-Command", "New-Item -ItemType Directory -Force .debug/runs/reims-firstrun | Out-Null; $env:REIMS_GO_FIRST_RUN='1'; $env:REIMS_GO_LOCATION_FILE='.debug/runs/reims-firstrun/location.json'; wails dev -browser=false"],
       "port": 34115
     }
   ]

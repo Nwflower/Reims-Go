@@ -74,7 +74,7 @@ func buildVMDisplayStatus(vm driver.VMInfo, cfg vmstart.VMDisplayConfig, display
 	return status
 }
 
-func (a *App) GetVMDisplayWithDriver(driverID, name string) (VMDisplayStatus, error) {
+func (a *App) GetVMDisplay(driverID, name string) (VMDisplayStatus, error) {
 	vm, err := a.resolveVMInfo(driverID, name)
 	if err != nil {
 		return VMDisplayStatus{}, err
@@ -82,7 +82,7 @@ func (a *App) GetVMDisplayWithDriver(driverID, name string) (VMDisplayStatus, er
 	return buildVMDisplayStatus(vm, vmstart.ReadVMDisplay(vm.Directory), a.displayHost.displays()), nil
 }
 
-func (a *App) SetVMDisplayWithDriver(driverID, name, targetDisplay string) (VMDisplayStatus, error) {
+func (a *App) SetVMDisplay(driverID, name, targetDisplay string) (VMDisplayStatus, error) {
 	if err := a.requireWritableDataRoot(); err != nil {
 		return VMDisplayStatus{}, err
 	}
@@ -94,21 +94,16 @@ func (a *App) SetVMDisplayWithDriver(driverID, name, targetDisplay string) (VMDi
 	placement.Lock()
 	defer placement.Unlock()
 
-	displays := a.displayHost.displays()
-	cfg := vmstart.VMDisplayConfig{TargetDisplay: vmstart.NormalizeTargetDisplay(targetDisplay)}
-	status := buildVMDisplayStatus(vm, cfg, displays)
-	if status.FallbackToPrimary && !strings.EqualFold(cfg.TargetDisplay, vmstart.ReadVMDisplay(vm.Directory).TargetDisplay) {
-		return VMDisplayStatus{}, fmt.Errorf("%w: %q is not connected", host.ErrDisplayNotFound, cfg.TargetDisplay)
-	}
-	if _, err := vmstart.SaveVMDisplay(vm.Directory, cfg); err != nil {
+	status, err := saveVMTargetDisplay(vm, targetDisplay, a.displayHost.displays())
+	if err != nil {
 		return VMDisplayStatus{}, err
 	}
-	defer a.emitLifecycleStateChanged()
-	if !status.Running || len(displays) == 0 {
+	defer a.emitStateChanged()
+	if !status.Running || len(status.Displays) == 0 {
 		return status, nil
 	}
 	if status.FallbackToPrimary {
-		a.emitVMLogForDriver(vm.DriverID, vm.Name, displayFallbackLog(cfg.TargetDisplay))
+		a.emitVMLogForDriver(vm.DriverID, vm.Name, displayFallbackLog(status.TargetDisplay))
 	}
 	if driver.IsHosted(vm.Capabilities) {
 		// The driver owns a hosted VM's display; only the choice is saved.
@@ -154,6 +149,27 @@ func (a *App) SetVMDisplayWithDriver(driverID, name, targetDisplay string) (VMDi
 		status.AppliedLive = true
 		placement.moveEpoch++
 		a.emitVMLogForDriver(vm.DriverID, vm.Name, fmt.Sprintf("Moved VM window to display %q.", status.EffectiveDisplay))
+	}
+	return status, nil
+}
+
+func saveVMTargetDisplay(vm driver.VMInfo, targetDisplay string, displays []host.DisplayInfo) (VMDisplayStatus, error) {
+	if vm.DriverID == driver.BuiltinReimsMacOSDriverID {
+		release, err := lockMacOSDisplaySettings(vm.Directory)
+		if err != nil {
+			return VMDisplayStatus{}, err
+		}
+		defer release()
+	}
+	cfg := vmstart.ReadVMDisplay(vm.Directory)
+	previousTarget := cfg.TargetDisplay
+	cfg.TargetDisplay = vmstart.NormalizeTargetDisplay(targetDisplay)
+	status := buildVMDisplayStatus(vm, cfg, displays)
+	if status.FallbackToPrimary && !strings.EqualFold(cfg.TargetDisplay, previousTarget) {
+		return VMDisplayStatus{}, fmt.Errorf("%w: %q is not connected", host.ErrDisplayNotFound, cfg.TargetDisplay)
+	}
+	if _, err := vmstart.SaveVMDisplay(vm.Directory, cfg); err != nil {
+		return VMDisplayStatus{}, err
 	}
 	return status, nil
 }

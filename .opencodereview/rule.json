@@ -2,6 +2,7 @@
   "exclude": [
     "frontend/wailsjs/**",
     "frontend/src/i18n/domains/*.gen.ts",
+    "frontend/src/components/*.gen.ts",
     "go.sum",
     "**/package-lock.json",
     "**/pnpm-lock.yaml"

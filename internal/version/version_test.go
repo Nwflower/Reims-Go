@@ -50,10 +50,9 @@ func TestCheckUpdateFindsNewerStableOnly(t *testing.T) {
 				"published_at":"2026-11-29T00:00:00Z",
 				"html_url":"https://github.com/Nwflower/Reims-Go/releases/tag/v0.2.2",
 				"assets":[
-					{"name":"reims-go-cli-v0.2.2-windows-amd64.exe","size":11000000,"browser_download_url":"https://example.test/cli.exe"},
-					{"name":"reims-go-v0.2.2-windows-amd64.exe","size":14000000,"browser_download_url":"https://example.test/gui.exe"},
-					{"name":"reims-go-v0.2.2-windows-amd64.zip","size":6000000,"browser_download_url":"https://example.test/gui.zip"},
-					{"name":"SHA256SUMS.txt","size":200,"browser_download_url":"https://example.test/SHA256SUMS.txt"}
+					{"name":"reims-go-cli-v0.2.2-windows-amd64.exe","size":11000000,"browser_download_url":"https://example.test/cli.exe","digest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+					{"name":"reims-go-v0.2.2-windows-amd64.exe","size":14000000,"browser_download_url":"https://example.test/gui.exe","digest":"sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
+					{"name":"reims-go-v0.2.2-windows-amd64.zip","size":6000000,"browser_download_url":"https://example.test/gui.zip"}
 				]
 			}
 		]`))
@@ -61,7 +60,7 @@ func TestCheckUpdateFindsNewerStableOnly(t *testing.T) {
 	defer srv.Close()
 
 	src := Source{APIBase: srv.URL, Repo: "Nwflower/Reims-Go", Client: srv.Client()}
-	info, err := src.CheckUpdate(context.Background(), "v0.2.1")
+	info, err := src.CheckUpdate(context.Background(), "v0.2.1", ChannelStable)
 	if err != nil {
 		t.Fatalf("CheckUpdate: %v", err)
 	}
@@ -74,12 +73,13 @@ func TestCheckUpdateFindsNewerStableOnly(t *testing.T) {
 	if info.AssetName != "reims-go-v0.2.2-windows-amd64.exe" || info.DownloadURL != "https://example.test/gui.exe" {
 		t.Fatalf("unexpected asset: %+v", info)
 	}
-	if info.SumsURL != "https://example.test/SHA256SUMS.txt" {
-		t.Fatalf("SumsURL = %q, want the release's SHA256SUMS.txt", info.SumsURL)
+	wantSum := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	if info.AssetSHA256 != wantSum {
+		t.Fatalf("AssetSHA256 = %q, want %q", info.AssetSHA256, wantSum)
 	}
 
 	// Same version reports up to date.
-	upToDate, err := src.CheckUpdate(context.Background(), "v0.2.2")
+	upToDate, err := src.CheckUpdate(context.Background(), "v0.2.2", ChannelStable)
 	if err != nil {
 		t.Fatalf("CheckUpdate(same): %v", err)
 	}
@@ -89,7 +89,7 @@ func TestCheckUpdateFindsNewerStableOnly(t *testing.T) {
 
 	// Prerelease of the released stable version upgrades to stable.
 	for _, pre := range []string{"v0.2.2-alpha.1", "v0.2.2-dev-66da194"} {
-		preInfo, err := src.CheckUpdate(context.Background(), pre)
+		preInfo, err := src.CheckUpdate(context.Background(), pre, ChannelStable)
 		if err != nil {
 			t.Fatalf("CheckUpdate(%s): %v", pre, err)
 		}
@@ -99,7 +99,7 @@ func TestCheckUpdateFindsNewerStableOnly(t *testing.T) {
 	}
 
 	// Prerelease of a newer version does not downgrade to an older stable release.
-	ahead, err := src.CheckUpdate(context.Background(), "v0.2.3-dev-66da194")
+	ahead, err := src.CheckUpdate(context.Background(), "v0.2.3-dev-66da194", ChannelStable)
 	if err != nil {
 		t.Fatalf("CheckUpdate(ahead): %v", err)
 	}
@@ -155,7 +155,7 @@ func TestCheckUpdateChannels(t *testing.T) {
 	src := Source{APIBase: srv.URL, Repo: "Nwflower/Reims-Go", Client: srv.Client()}
 
 	// Stable channel ignores alpha and dev.
-	st, err := src.CheckUpdateChannel(context.Background(), "v0.2.8", ChannelStable)
+	st, err := src.CheckUpdate(context.Background(), "v0.2.8", ChannelStable)
 	if err != nil {
 		t.Fatalf("stable: %v", err)
 	}
@@ -164,7 +164,7 @@ func TestCheckUpdateChannels(t *testing.T) {
 	}
 
 	// Alpha channel picks v0.2.9-alpha.1 (ignoring dev).
-	al, err := src.CheckUpdateChannel(context.Background(), "v0.2.8", ChannelAlpha)
+	al, err := src.CheckUpdate(context.Background(), "v0.2.8", ChannelAlpha)
 	if err != nil {
 		t.Fatalf("alpha: %v", err)
 	}
@@ -173,7 +173,7 @@ func TestCheckUpdateChannels(t *testing.T) {
 	}
 
 	// Dev channel extracts version from rolling dev asset and detects update across non-monotonic SHAs.
-	dv, err := src.CheckUpdateChannel(context.Background(), "v0.2.9-dev-fffffff", ChannelDev)
+	dv, err := src.CheckUpdate(context.Background(), "v0.2.9-dev-fffffff", ChannelDev)
 	if err != nil {
 		t.Fatalf("dev: %v", err)
 	}
@@ -182,7 +182,7 @@ func TestCheckUpdateChannels(t *testing.T) {
 	}
 
 	// Dev channel reports up to date when SHA matches.
-	dvSame, err := src.CheckUpdateChannel(context.Background(), "v0.2.9-dev-0123456", ChannelDev)
+	dvSame, err := src.CheckUpdate(context.Background(), "v0.2.9-dev-0123456", ChannelDev)
 	if err != nil {
 		t.Fatalf("dev same: %v", err)
 	}

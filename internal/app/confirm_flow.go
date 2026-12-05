@@ -11,7 +11,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/plugin"
-	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
+	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
 var confirmPromptTimeout = 2 * time.Minute
@@ -89,23 +89,9 @@ func (a *App) confirmHostHandlers(mgr *plugin.Manager, pluginID string) map[stri
 	}
 	broker := mgr.Broker()
 	return map[string]plugin.RPCRequestHandler{
-		"host/ui.confirm": func(ctx context.Context, raw json.RawMessage) (any, error) {
-			if err := broker.Authorize(pluginID, "ui:notify"); err != nil {
-				return nil, err
-			}
-			var req struct {
-				Title                string `json:"title"`
-				Message              string `json:"message"`
-				ConfirmLabel         string `json:"confirm_label"`
-				CancelLabel          string `json:"cancel_label"`
-				Danger               bool   `json:"danger"`
-				VM                   string `json:"vm"`
-				ProtectedPhase       string `json:"protected_phase"`
-				AllowDurationChoice  bool   `json:"allow_duration_choice"`
-				DefaultDurationMin   int    `json:"default_duration_minutes"`
-				PreferUntilPhaseExit bool   `json:"prefer_until_phase_exit"`
-			}
-			if err := json.Unmarshal(raw, &req); err != nil {
+		"host/ui.confirm": a.hostAPISvc().hostMethod(mgr, pluginID, "host/ui.confirm", func(ctx context.Context, raw json.RawMessage) (any, error) {
+			req, err := decodeHostParams[pluginproto.ConfirmParams](mgr, pluginID, "host/ui.confirm", raw)
+			if err != nil {
 				return nil, err
 			}
 			if strings.TrimSpace(req.Title) == "" && strings.TrimSpace(req.Message) == "" {
@@ -148,7 +134,6 @@ func (a *App) confirmHostHandlers(mgr *plugin.Manager, pluginID string) map[stri
 				if kind == "protected_phase" && vmKeyStr != "" {
 					a.handlePluginPermissionDeniedForVM(mgr, pluginID, vmKeyStr, vmName, "confirmation_denied")
 				}
-				broker.Audit(pluginID, "HOST_API_ERROR", "host/ui.confirm")
 				return nil, err
 			}
 			if kind == "protected_phase" && vmKeyStr != "" {
@@ -158,9 +143,13 @@ func (a *App) confirmHostHandlers(mgr *plugin.Manager, pluginID string) map[stri
 					a.recordProtectedPhaseDenial(broker, pluginID, vmKeyStr, phase)
 				}
 			}
-			broker.Audit(pluginID, "HOST_API", "host/ui.confirm")
-			return res, nil
-		},
+			return pluginproto.ConfirmResult{
+				Approved:        res.Approved,
+				DurationMinutes: res.DurationMinutes,
+				UntilPhaseExit:  res.UntilPhaseExit,
+				Reason:          res.Reason,
+			}, nil
+		}),
 	}
 }
 
@@ -209,8 +198,8 @@ func (a *App) requestHostConfirm(ctx context.Context, broker *plugin.Broker, reg
 	if emit != nil {
 		emit(prompt)
 	} else {
-		a.ShowMainWindow()
-		wailsRuntime.EventsEmit(a.ctx, "reims:confirm-request", prompt)
+		a.showMainWindow()
+		a.emit("reims:confirm-request", prompt)
 	}
 
 	timer := time.NewTimer(confirmPromptTimeout)
@@ -328,9 +317,9 @@ func (a *App) recordProtectedPhaseDenial(broker *plugin.Broker, pluginID, vmKey,
 	a.handlePluginPermissionDeniedForVM(nil, pluginID, vmKey, "", "confirmation_denied")
 }
 
-// GrantProtectedPhase records an in-memory #105 authorization directly from a
+// grantProtectedPhase records an in-memory #105 authorization directly from a
 // host-owned confirmation UI (for example the auto-install preflight flow).
-func (a *App) GrantProtectedPhase(pluginID, vmKey, phase string, durationMinutes int, untilPhaseExit bool) {
+func (a *App) grantProtectedPhase(pluginID, vmKey, phase string, durationMinutes int, untilPhaseExit bool) {
 	var broker *plugin.Broker
 	a.mu.Lock()
 	if a.pluginMgr != nil {

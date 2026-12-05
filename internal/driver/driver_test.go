@@ -16,25 +16,43 @@ type fakeDriver struct {
 	vms []VMInfo
 }
 
-func (f *fakeDriver) ID() string                                                            { return f.id }
-func (f *fakeDriver) DisplayName() plugin.LocalizedText                                     { return plugin.LocalizedText{EnUS: f.id} }
-func (f *fakeDriver) RuntimeKind() string                                                   { return "qemu-ovmf" }
-func (f *fakeDriver) RuntimeAPIRange() string                                               { return "^1.0.0" }
-func (f *fakeDriver) Capabilities() []string                                                { return []string{CapCloudInit, CapSSH} }
-func (f *fakeDriver) CreateSchema() *plugin.SettingsSchema                                  { return nil }
-func (f *fakeDriver) SettingsSchema() *plugin.SettingsSchema                                { return nil }
-func (f *fakeDriver) List(context.Context) ([]VMInfo, error)                                { return f.vms, nil }
-func (f *fakeDriver) Show(_ context.Context, n string) (VMInfo, error)                      { return VMInfo{Name: n, DriverID: f.id}, nil }
-func (f *fakeDriver) ValidateCreate(context.Context, CreateRequest) []ValidationIssue       { return nil }
-func (f *fakeDriver) Create(context.Context, CreateRequest, io.Writer, io.Writer) error     { return nil }
-func (f *fakeDriver) ValidateSet(context.Context, SetRequest) []ValidationIssue             { return nil }
-func (f *fakeDriver) Set(context.Context, SetRequest, io.Writer, io.Writer) error           { return nil }
-func (f *fakeDriver) Start(context.Context, StartRequest) (StartResult, error)               { return StartResult{}, nil }
-func (f *fakeDriver) Stop(context.Context, string, bool, io.Writer, io.Writer) error        { return nil }
-func (f *fakeDriver) Delete(context.Context, string, bool, io.Writer, io.Writer) error      { return nil }
+func (f *fakeDriver) ID() string                             { return f.id }
+func (f *fakeDriver) DisplayName() plugin.LocalizedText      { return plugin.LocalizedText{EnUS: f.id} }
+func (f *fakeDriver) RuntimeKind() string                    { return "qemu-ovmf" }
+func (f *fakeDriver) RuntimeAPIRange() string                { return "^1.0.0" }
+func (f *fakeDriver) Capabilities() []string                 { return []string{CapCloudInit, CapSSH} }
+func (f *fakeDriver) CreateSchema() *plugin.SettingsSchema   { return nil }
+func (f *fakeDriver) SettingsSchema() *plugin.SettingsSchema { return nil }
+func (f *fakeDriver) List(context.Context) ([]VMInfo, error) { return f.vms, nil }
+func (f *fakeDriver) Show(_ context.Context, n string) (VMInfo, error) {
+	return VMInfo{Name: n, DriverID: f.id}, nil
+}
+func (f *fakeDriver) ValidateCreate(context.Context, CreateRequest) []ValidationIssue   { return nil }
+func (f *fakeDriver) Create(context.Context, CreateRequest, io.Writer, io.Writer) error { return nil }
+func (f *fakeDriver) ValidateSet(context.Context, SetRequest) []ValidationIssue         { return nil }
+func (f *fakeDriver) Set(context.Context, SetRequest, io.Writer, io.Writer) error       { return nil }
+func (f *fakeDriver) Start(context.Context, StartRequest) (StartResult, error) {
+	return StartResult{}, nil
+}
+func (f *fakeDriver) Stop(context.Context, string, bool, io.Writer, io.Writer) error   { return nil }
+func (f *fakeDriver) Delete(context.Context, string, bool, io.Writer, io.Writer) error { return nil }
+
+// declareVMRoot registers an installed but disabled driver plugin that keeps
+// its VMs in <dataRoot>/vms.
+func declareVMRoot(t *testing.T, reg *plugin.Registry, driverID string) {
+	t.Helper()
+	if err := reg.Register(plugin.PluginDef{
+		Manifest: plugin.Manifest{ID: "test.disabled-driver", Version: "1.0.0",
+			Contributes: plugin.Contributes{GuestDrivers: []plugin.GuestDriverContribution{{ID: driverID, VMRoots: []string{"vms"}}}}},
+		Source: plugin.SourceBuiltin,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestOwnerMarkerZeroMigrationAndRouterUnavailable(t *testing.T) {
-	vmRoot := t.TempDir()
+	dataRoot := t.TempDir()
+	vmRoot := filepath.Join(dataRoot, "vms")
 	legacyVM := filepath.Join(vmRoot, "macos-tahoe")
 	_ = os.MkdirAll(legacyVM, 0o755)
 	if got := ReadOwnerDriver(legacyVM); got != BuiltinReimsMacOSDriverID {
@@ -63,8 +81,9 @@ func TestOwnerMarkerZeroMigrationAndRouterUnavailable(t *testing.T) {
 		},
 	})
 	reg.Reconcile(context.Background())
+	declareVMRoot(t, reg, "reims.driver.linux")
 
-	router := NewRouter(reg, func() string { return vmRoot })
+	router := NewRouter(reg, func() string { return dataRoot })
 	all, err := router.ListAllVMs(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +116,8 @@ func TestRenamedDriverKeepsMarkedVMsVisible(t *testing.T) {
 	RenamedDriverIDs[BuiltinReimsMacOSDriverID] = newID
 	t.Cleanup(func() { delete(RenamedDriverIDs, BuiltinReimsMacOSDriverID) })
 
-	vmRoot := t.TempDir()
+	dataRoot := t.TempDir()
+	vmRoot := filepath.Join(dataRoot, "vms")
 	vmDir := filepath.Join(vmRoot, "macos-tahoe")
 	if err := WriteOwnerDriver(vmDir, BuiltinReimsMacOSDriverID); err != nil {
 		t.Fatal(err)
@@ -106,7 +126,9 @@ func TestRenamedDriverKeepsMarkedVMsVisible(t *testing.T) {
 		t.Fatalf("renamed owner = %q, want %q", got, newID)
 	}
 
-	router := NewRouter(plugin.NewRegistry(nil), func() string { return vmRoot })
+	reg := plugin.NewRegistry(nil)
+	declareVMRoot(t, reg, newID)
+	router := NewRouter(reg, func() string { return dataRoot })
 	all, err := router.ListAllVMs(context.Background())
 	if err != nil {
 		t.Fatal(err)

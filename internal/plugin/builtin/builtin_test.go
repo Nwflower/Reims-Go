@@ -241,12 +241,12 @@ func TestNpcapBridgePluginLifecycleZeroResidue(t *testing.T) {
 		t.Fatalf("DispatchBeforeStart: %v", err)
 	}
 	ledger := &plugin.ArgLedger{Version: 1, Owners: map[string][]plugin.ArgFragment{}}
-	res := plugin.ReconcileStartIntents("-cpu host", ledger, reg.ActivePluginIDs(), intents)
+	res := plugin.ReconcileStartIntentsForDriver("-cpu host", ledger, reg.ActivePluginIDs(), "", intents)
 	if !strings.Contains(res.ExtraArgs, "addr.type=unix") || !strings.Contains(res.ExtraArgs, "reimsbridge0") || !strings.Contains(res.ExtraArgs, "-cpu host") {
 		t.Fatalf("active npcap-bridge ExtraArgs = %q", res.ExtraArgs)
 	}
 	// Primary bridge NIC (addr=0x3) must always precede guest-tools-network so QEMU never assigns slot 0x3 to reimstools-nic.
-	withMgmt := plugin.ReconcileStartIntents("-cpu host", &plugin.ArgLedger{Version: 1, Owners: map[string][]plugin.ArgFragment{}}, reg.ActivePluginIDs(), append(intents, plugin.StartIntent{
+	withMgmt := plugin.ReconcileStartIntentsForDriver("-cpu host", &plugin.ArgLedger{Version: 1, Owners: map[string][]plugin.ArgFragment{}}, reg.ActivePluginIDs(), "", append(intents, plugin.StartIntent{
 		PluginID: IDGuestTools,
 		Args: []plugin.ArgFragment{{
 			PluginID: IDGuestTools,
@@ -284,7 +284,7 @@ func TestNpcapBridgePluginLifecycleZeroResidue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DispatchBeforeStart after disable: %v", err)
 	}
-	resAfter := plugin.ReconcileStartIntents(res.ExtraArgs, ledger, reg.ActivePluginIDs(), intentsAfter)
+	resAfter := plugin.ReconcileStartIntentsForDriver(res.ExtraArgs, ledger, reg.ActivePluginIDs(), "", intentsAfter)
 	if resAfter.ExtraArgs != "-cpu host" {
 		t.Fatalf("disabled npcap-bridge left residue in ExtraArgs: %q", resAfter.ExtraArgs)
 	}

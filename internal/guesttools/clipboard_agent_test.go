@@ -38,6 +38,7 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 		t.Fatal("POST must guard empty positional arguments under Bash 3.2 set -u")
 	}
 	textInput := scriptSection(t, agent, "inject_text() {", "\ntext_input_loop &")
+	dropProbe := scriptSection(t, guestDropAgent, "\ndrop_helper() {", "\nplace_drop_unique() (")
 	hashing := scriptSection(t, agent, "hash_file() {", "update_desktop_link() {")
 	_, mainLoop, _ := strings.Cut(agent, "\ntext_input_loop &")
 
@@ -116,6 +117,10 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 			"host_files_receipt", "host_files_both_receipts", "host_files_unreadable_fallback", "host_files_unreadable_fallback_conflict",
 			"host_files_unreadable_without_fallback", "host_files_no_ack_failed_write",
 		}},
+		{"file_permissions", []string{
+			"host_files_permission_allow", "host_files_permission_deny", "host_files_permission_cached_deny",
+			"host_files_permission_changed_during_probe",
+		}},
 		{"file_upload", []string{"guest_files_tar_upload", "guest_files_legacy_no_upload", "guest_files_tar_hosted_no_upload", "guest_files_tar_upload_changed", "guest_files_tar_upload_retry"}},
 		{"file_retry", []string{
 			"host_files_remount_and_fail_no_spin", "host_files_new_event_during_retry",
@@ -134,7 +139,7 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 			tmp := t.TempDir()
 			script := filepath.Join(tmp, "clipboard-test.sh")
 			code := "set -eu\nPATH=\"/usr/bin:/bin:$PATH\"\nnow=$(date +%s)\nrun_case() (\ncd \"$1\"\n" +
-				agent[start:end] + textInput + clipboardShellFixture
+				agent[start:end] + textInput + dropProbe + clipboardShellFixture
 			if group.name == "worker" {
 				code += "\nif [ \"$1\" = clipboard_worker ]; then\ntext_input_loop &" + mainLoop + "\nfi\n"
 			}
@@ -145,7 +150,7 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 				}
 			}
 			var cmdEnv []string
-			if group.name == "file_delivery" || group.name == "file_readiness" {
+			if group.name == "file_delivery" || group.name == "file_readiness" || group.name == "file_permissions" {
 				fixture, err := filepath.Abs("testdata/pasteboard.cjs")
 				if err != nil {
 					t.Fatal(err)
@@ -230,6 +235,7 @@ printf A > local_value
 : > clip_work
 local_info="Unicode text"
 flags=""
+permission_choice=""
 failure_kind=""
 fail_during_get=0
 get_code=200
@@ -282,6 +288,10 @@ ensure_drop_webdav_mount() {
     if [ ! -s mount_owner ]; then printf owned > mount_owner; fi
 }
 unmount_shared_folder() { echo unmount >> mounts; : > mount_owner; }
+drop_mount_readable() {
+    printf 'check\n' >> permission_checks
+    return 2
+}
 pbpaste() {
     case "$flags" in
         inject_read) : > "$INJECT_LOCK" ;;
@@ -336,6 +346,10 @@ osascript() {
                 write-clip-files)
                     { [ "$6" = "$DROP_MOUNT" ] || [ "$6/${8:-}" = "$CLIP_CACHE/cache" ]; } &&
                         [ "$(read_file "$5")" = "$get_value" ] || return 1
+                    if [ -n "$permission_choice" ]; then
+                        [ -d "$CLIP_LOCK" ] || exit 1
+                        printf '%s %s\n' "$6" "$7" >> permission_writes
+                    fi
                     echo write >> writes
                     if [ "$flags" = typed_files ]; then
                         node "$PASTEBOARD_FIXTURE" "$3" write-clip-files "$5" "$6" "$7" "${8:-}" || return 1
@@ -348,6 +362,22 @@ osascript() {
                         bump_clipboard_count
                         echo ok
                     fi
+                    ;;
+                probe-mount)
+                    [ ! -d "$CLIP_LOCK" ] || exit 1
+                    expect "$#/$5" "5/$DROP_MOUNT"
+                    printf '%s\n' "$permission_choice" >> permission_prompts
+                    case "$permission_choice" in
+                        deny) printf 'denied\n' ;;
+                        allow|allow_changed)
+                            printf '{}\n' > test-hosted-probe-errors.json
+                            if [ "$permission_choice" = allow_changed ]; then
+                                printf '%s\n' '{"changeCount":2,"items":[{"public.utf8-plain-text":"new guest copy"}]}' > test-pasteboard.json
+                            fi
+                            printf 'ok\n'
+                            ;;
+                        *) return 1 ;;
+                    esac
                     ;;
                 clip-manifest-id|validate-clip-archive)
                     node "$PASTEBOARD_FIXTURE" "$3" "$4" "$5" "${6:-}" ;;
@@ -705,6 +735,63 @@ a%23note.txt'
             *)
                 expect "$(methods)" GET
                 expect "$(node -p 'require("./test-pasteboard.json").items[0]["public.utf8-plain-text"]')" A
+                ;;
+        esac
+        ;;
+    host_files_permission_*)
+        flags=typed_files
+        get_kind=files
+        get_hash=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+        get_receipt=ABCDEFGHIJKLMNOPQRSTUVWXYZ
+        get_value='{"drop_id":"clip-0123456789abcdef","items":["fallback.txt"]}'
+        mkdir -p "$DROP_MOUNT/clip-0123456789abcdef"
+        printf mounted > "$DROP_MOUNT/clip-0123456789abcdef/fallback.txt"
+        printf '%s\n' '{"changeCount":1,"items":[{"public.utf8-plain-text":"A"}]}' > test-pasteboard.json
+        printf '%s\n' '{"./drop_mount/clip-0123456789abcdef/fallback.txt":"EPERM"}' > test-hosted-probe-errors.json
+        printf '0 1048576\n' > clip_file_config
+        printf downloaded > fallback.txt
+        tar -cf guest-fallback.tar fallback.txt
+
+        case "$1" in
+            host_files_permission_allow) permission_choice=allow ;;
+            host_files_permission_changed_during_probe) permission_choice=allow_changed ;;
+            host_files_permission_deny) permission_choice=deny ;;
+            host_files_permission_cached_deny)
+                permission_choice=deny
+                : > "$TMP_DIR/drop_mount_denied"
+                ;;
+        esac
+        sync_clipboard
+        [ ! -e mounts ] && [ ! -d "$CLIP_LOCK" ] || exit 1
+        if [ "$1" = host_files_permission_cached_deny ]; then
+            [ ! -e permission_prompts ]
+            expect "$(cat permission_checks)" check
+        else
+            expect "$(cat permission_prompts)" "$permission_choice"
+            [ ! -e permission_checks ]
+        fi
+        case "$permission_choice" in
+            allow)
+                [ ! -e "$TMP_DIR/drop_mount_denied" ] && [ ! -e "$CLIP_CACHE" ] || exit 1
+                expect "$(cat permission_writes)" "$(printf '%s 1\n%s 1\n' "$DROP_MOUNT" "$DROP_MOUNT")"
+                expect "$(methods)" GET,FILE-ACK
+                expect "$(read_local_clipboard readback)" files
+                grep -q '/drop_mount/clip-0123456789abcdef/fallback.txt$' readback
+                ;;
+            allow_changed)
+                [ ! -e "$TMP_DIR/drop_mount_denied" ] && [ ! -e "$CLIP_CACHE" ] || exit 1
+                expect "$(cat permission_writes)" "$(printf '%s 1\n%s 1\n' "$DROP_MOUNT" "$DROP_MOUNT")"
+                expect "$(methods)" GET
+                expect "$last_server_hash/$file_retry_polls" /3
+                expect "$(node -p 'require("./test-pasteboard.json").items[0]["public.utf8-plain-text"]')" 'new guest copy'
+                ;;
+            deny)
+                [ -f "$TMP_DIR/drop_mount_denied" ]
+                expect "$(cat permission_writes)" "$(printf '%s 1\n%s 1\n' "$DROP_MOUNT" "$CLIP_CACHE")"
+                expect "$(methods)" GET,DOWNLOAD,FILE-ACK
+                expect "$(cat "$CLIP_CACHE/clip-0123456789abcdef/fallback.txt")" downloaded
+                expect "$(read_local_clipboard readback)" files
+                grep -q '/clip_cache/clip-0123456789abcdef/fallback.txt$' readback
                 ;;
         esac
         ;;

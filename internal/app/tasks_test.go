@@ -75,7 +75,7 @@ func TestTaskCancelAndFailure(t *testing.T) {
 func TestCtlTaskWriterRoutesProgressToTheTask(t *testing.T) {
 	sent := newTestTasks(t)
 	a := &App{} // no Wails context: emitLog is a no-op
-	w, finish := a.ctlTaskWriter("vm-create", "macos-tahoe")
+	_, w, finish := a.ctlTaskWriter("vm-create", "macos-tahoe", nil)
 	fmt.Fprintln(w, "macos-tahoe: creating the disk")
 	for p := 0; p <= 100; p += 5 {
 		fmt.Fprintf(w, "macos-tahoe: downloading OpenCore 1.0.8: %d%% of 11 MB\n", p)
@@ -96,4 +96,13 @@ func TestCtlTaskWriterRoutesProgressToTheTask(t *testing.T) {
 	if final.Status != TaskDone || final.Total != 11_000_000 || final.Percent != 100 || final.Subject != "macos-tahoe" {
 		t.Fatalf("final = %+v", final)
 	}
+}
+
+// dismiss drops a finished task, so one test does not see another's.
+func (m *taskManager) dismiss(id string) {
+	m.mu.Lock()
+	if e, ok := m.tasks[id]; ok && e.task.Status != TaskRunning {
+		delete(m.tasks, id)
+	}
+	m.mu.Unlock()
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/lifecycle"
 	"github.com/Nwflower/reims-go/internal/testutil/fakedriver"
+	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
 const testSecret = `p@ss<&>w0rd"é`
@@ -70,7 +71,7 @@ func newSecretTestEnv(t *testing.T) *secretTestEnv {
 func (e *secretTestEnv) materialize(t *testing.T, pluginID string, req map[string]any) (any, error) {
 	t.Helper()
 	raw, _ := json.Marshal(req)
-	return e.app.materializeSecret(e.h.Broker, e.source, pluginID, raw)
+	return e.app.materializeSecret(nil, e.h.Broker, e.source, pluginID, raw)
 }
 
 func (e *secretTestEnv) request(dest, format string) map[string]any {
@@ -85,7 +86,7 @@ func (e *secretTestEnv) request(dest, format string) map[string]any {
 
 func (e *secretTestEnv) read(t *testing.T, res any) string {
 	t.Helper()
-	path := res.(map[string]any)["path"].(string)
+	path := res.(pluginproto.SecretMaterializeResult).Path
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -102,7 +103,7 @@ func TestMaterializeSecretFormats(t *testing.T) {
 	if got := e.read(t, res); got != "<Password>"+testSecret+"</Password>" {
 		t.Fatalf("raw = %q", got)
 	}
-	path := res.(map[string]any)["path"].(string)
+	path := res.(pluginproto.SecretMaterializeResult).Path
 	if !pathInside(e.vmDir, path) {
 		t.Fatalf("%s is outside the VM folder %s", path, e.vmDir)
 	}
@@ -213,15 +214,15 @@ func TestDiscardSecretAndVMDeletionRemoveTheFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p1, p2 := first.(map[string]any)["path"].(string), second.(map[string]any)["path"].(string)
+	p1, p2 := first.(pluginproto.SecretMaterializeResult).Path, second.(pluginproto.SecretMaterializeResult).Path
 
 	discard := func(plugin string, req map[string]any) int {
 		raw, _ := json.Marshal(req)
-		res, err := e.app.discardSecret(e.h.Broker, plugin, raw)
+		res, err := e.app.discardSecret(nil, e.h.Broker, plugin, raw)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return res.(map[string]any)["removed"].(int)
+		return res.(pluginproto.SecretDiscardResult).Removed
 	}
 	ref := map[string]any{"driver_id": e.ownerDriver.ID(), "name": "dev"}
 	if n := discard(e.ownerPlugin, map[string]any{"ref": ref, "path": p1}); n != 1 {
@@ -274,7 +275,7 @@ func TestDiscardSecretRetriesAFileItCouldNotDelete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := res.(map[string]any)["path"].(string)
+	path := res.(pluginproto.SecretMaterializeResult).Path
 	// A non-empty folder in the file's place cannot be removed.
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)

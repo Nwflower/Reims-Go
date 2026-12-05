@@ -3,7 +3,9 @@ package plugin
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -61,9 +63,15 @@ type BeforeCreateResult struct {
 	Patches map[string]any `json:"patches,omitempty"`
 }
 
+// HasCap reports whether a runtime declares the capability want.
+func HasCap(caps []string, want string) bool {
+	return slices.ContainsFunc(caps, func(c string) bool { return strings.EqualFold(c, want) })
+}
+
 // BeforeStartPayload is passed to vm.beforeStart handlers.
 type BeforeStartPayload struct {
 	VMName        string         `json:"vm_name"`
+	VMSettingsKey string         `json:"-"` // driver-qualified key for declarative rules
 	VMDir         string         `json:"vm_dir"`
 	DriverID      string         `json:"driver_id"`
 	ExtraArgs     string         `json:"extra_args"`
@@ -101,7 +109,6 @@ type HookBus struct {
 
 	mu       sync.RWMutex
 	handlers map[string][]*HookRegistration
-	seq      uint64
 
 	// Zero-overhead counter for log.onLine (§8.1): checked with atomic load
 	// before constructing LogLineEvent objects.
@@ -442,14 +449,15 @@ func (b *HookBus) runLogBatcher(ch <-chan LogLineEvent) {
 // keys before handing a BeforeStartPayload to any external plugin.
 func redactBeforeStartPayload(p BeforeStartPayload) BeforeStartPayload {
 	return BeforeStartPayload{
-		VMName:       p.VMName,
-		DriverID:     p.DriverID,
-		HasInstaller: p.HasInstaller,
-		RuntimeKind:  p.RuntimeKind,
-		RuntimeCaps:  append([]string(nil), p.RuntimeCaps...),
-		HostFacts:    StripSensitiveFields(p.HostFacts),
-		VMCaps:       append([]string(nil), p.VMCaps...),
-		State:        p.State,
+		VMName:        p.VMName,
+		VMSettingsKey: p.VMSettingsKey,
+		DriverID:      p.DriverID,
+		HasInstaller:  p.HasInstaller,
+		RuntimeKind:   p.RuntimeKind,
+		RuntimeCaps:   append([]string(nil), p.RuntimeCaps...),
+		HostFacts:     StripSensitiveFields(p.HostFacts),
+		VMCaps:        append([]string(nil), p.VMCaps...),
+		State:         p.State,
 	}
 }
 

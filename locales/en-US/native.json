@@ -1,4 +1,5 @@
 {
+  "plugin.runtime_settings_skipped": "The current runtime cannot apply these settings: {settings}. Switch to a runtime that supports them.",
   "network.log.create_network_prepare": "Preparing network dependencies and checking the uplink",
   "network.log.mode_applied": "Network mode applied: {mode}",
   "network.log.uplink_switched": "Bridged uplink changed. The main adapter was notified to reconnect and renew DHCP",
@@ -174,8 +175,8 @@
       "new"
     ]
   },
-  "err.gpu_icd_stale": {
-    "message": "The selected GPU's Vulkan ICD file no longer exists ({path}). In Settings → Graphics & displays, reselect the GPU or choose Automatic",
+  "compat.gpu_icd_auto": {
+    "message": "Switched GPU selection to Automatic because the Vulkan manifest is unavailable ({path})",
     "$params": [
       "path"
     ]
@@ -240,6 +241,12 @@
   },
   "runtime.empty": "No portable runtimes installed.",
   "runtime.install_in_use": "Stop the VMs using this runtime and try the import again",
+  "runtime.installed_not_activated": {
+    "message": "Runtime {commit} is installed. Select Activate to retry activation.",
+    "$params": [
+      "commit"
+    ]
+  },
   "runtime.not_found": {
     "message": "runtime \"{name}\" not found",
     "$params": [
@@ -259,12 +266,6 @@
       "name"
     ]
   },
-  "vm.resize.stop_first": {
-    "message": "stop {name} before resizing its disk",
-    "$params": [
-      "name"
-    ]
-  },
   "vm.resize.done": {
     "message": "{name}: expanded disk {before, number, .0} GB -> {after, number, .0} GB\nRun inside macOS Terminal to expand APFS:\n  {cmd}",
     "$params": [
@@ -272,12 +273,6 @@
       "before",
       "after",
       "cmd"
-    ]
-  },
-  "vm.compact.stop_first": {
-    "message": "stop {name} before compacting its disk",
-    "$params": [
-      "name"
     ]
   },
   "vm.compact.done": {
@@ -299,6 +294,10 @@
     ]
   },
   "err.runtime_not_installed": "no active portable runtime found; run `reims-go runtime install <archive>` first",
+  "err.qemu_aslr.cancelled": "Windows authorization was canceled before the QEMU ASLR changes were applied",
+  "err.qemu_aslr.image_policy": "Windows already has a program-wide rule for qemu-system-x86_64.exe, so this runtime’s ASLR rule was skipped. Manage QEMU’s ASLR in Windows Security under Exploit protection → Program settings.",
+  "err.runtime_changed": "The selected runtime changed during this operation. Retry to use the current selection.",
+  "runtime.qemu_aslr.warning": "Starting without confirmed QEMU ASLR settings. To retry, turn ASLR off and on in Engine.",
   "err.macos.disabled": "macOS VM Support is disabled; enable it on the Plugins page first",
   "err.vm_not_running": "VM {name} is not running",
   "err.computer_use.disabled": "Virtual machine interaction is disabled. Enable it on the Plugins page and try again",
@@ -310,6 +309,7 @@
   "err.computer_use.phase.recovery": "Recovery mode",
   "err.computer_use.access_disabled": "MCP access to VM {name} is disabled in plugin settings",
   "err.computer_use.not_owned": "VM {name} is not an MCP-created temporary clone",
+  "err.computer_use.secret_missing": "This VM has no saved login password, so it cannot be typed automatically. Set the macOS login password in the Reims-Go MCP Service settings and try again.",
   "err.computer_use.restore_confirmation": "Confirm in Reims-Go before restoring a snapshot for VM {name}",
   "err.fullscreen_vmware_svga": "Press Ctrl+Alt+F in the QEMU window for {name} to toggle full screen",
   "err.app_window_unavailable": "Separate app windows require a macOS VM running on Windows",
@@ -471,6 +471,30 @@
       "name"
     ]
   },
+  "validate.default_dir_not_empty": {
+    "message": "Default folder {dir} is not empty; use another name, choose an empty folder, or clear it first",
+    "$params": [
+      "dir"
+    ]
+  },
+  "validate.dir_not_empty": {
+    "message": "Target folder {dir} is not empty; choose a new or empty folder",
+    "$params": [
+      "dir"
+    ]
+  },
+  "validate.dir_not_directory": {
+    "message": "Target path {dir} is not a folder; choose a new or empty folder",
+    "$params": [
+      "dir"
+    ]
+  },
+  "validate.dir_inaccessible": {
+    "message": "Target folder {dir} cannot be accessed; check permissions or choose another folder",
+    "$params": [
+      "dir"
+    ]
+  },
   "validate.missing_name": "VM name is required",
   "validate.invalid_cpus": {
     "message": "vCPUs must be between 1 and {max}",
@@ -497,7 +521,11 @@
   "validate.missing_release": "Choose the macOS release to install offline",
   "validate.invalid_disk_size": "New disk size must be at least 32G (recommended 128G)",
   "validate.disk_not_found": "Selected disk image file does not exist",
+  "validate.raw_disk_in_place_only": "Windows raw disk or partition paths must be attached in place",
+  "validate.raw_disk_requires_runtime": "Active runtime does not support Windows raw disk passthrough; update to a newer runtime",
   "validate.invalid_disk_controller": "Disk controller must be nvme, ahci, or virtio",
+  "validate.invalid_disk_cache": "Disk cache mode must be default, writeback, none, or unsafe",
+  "validate.disk_cache_requires_runtime": "Active runtime does not support --disk-cache; update to a newer runtime",
   "validate.installer_not_found": "Selected installer image file does not exist",
   "validate.gpu_icd_not_found": "Selected Vulkan ICD JSON file does not exist",
   "validate.invalid_resolution": "Resolution must match WIDTHxHEIGHT (e.g. 1920x1080)",
@@ -509,13 +537,6 @@
     "message": "Unsupported audio backend \"{backend}\"",
     "$params": [
       "backend"
-    ]
-  },
-  "tray.running.one": "Reims-Go — 1 VM running",
-  "tray.running.many": {
-    "message": "Reims-Go — {count} VMs running",
-    "$params": [
-      "count"
     ]
   },
   "tray.running": {
@@ -566,12 +587,6 @@
   },
   "tray.notify.resume_fail": {
     "message": "Couldn't resume {name}",
-    "$params": [
-      "name"
-    ]
-  },
-  "tray.notify.discard_suspend_fail": {
-    "message": "Couldn't discard saved state for {name}",
     "$params": [
       "name"
     ]
@@ -843,35 +858,6 @@
       "code"
     ]
   },
-  "vmstart.pin.skipped": {
-    "message": "[CPU] Skipped CPU pinning: VM has {vcpus} vCPUs, exceeding safe headroom (only {pthreads} P-core threads); using all host CPUs to avoid spinlock stall",
-    "$params": [
-      "vcpus",
-      "pthreads"
-    ]
-  },
-  "vmstart.pin.non_lpe": {
-    "message": "[CPU] VM has {vcpus} vCPUs (exceeds {pthreads} P-core threads); pinned QEMU (PID {pid}) to P+E cores ({cores} cores / {threads} logical CPUs, mask {mask}; {lpe} slow LP-E cores excluded)",
-    "$params": [
-      "vcpus",
-      "pthreads",
-      "pid",
-      "cores",
-      "threads",
-      "mask",
-      "lpe"
-    ]
-  },
-  "vmstart.pin.pcores": {
-    "message": "[CPU] Pinned QEMU (PID {pid}) to {cores} P-cores ({threads} logical CPUs, mask {mask}; {excluded} E/LP-E cores excluded)",
-    "$params": [
-      "pid",
-      "cores",
-      "threads",
-      "mask",
-      "excluded"
-    ]
-  },
   "affinity.eco_suffix": ", EcoQoS disabled",
   "affinity.applied.pcores": {
     "message": "[CPU] Pinned QEMU (PID {pid}) to P-cores ({count} logical CPUs, mask {mask}{eco})",
@@ -1099,25 +1085,6 @@
   },
   "err.affinity.empty_mask": "Select at least 1 logical processor",
   "core.preflight.whpx_irqchip_advice": "Host lacks nested-virt property and runtime lacks nested-virt-nonfatal capability; kernel-irqchip=off will be auto-applied",
-  "core.start.warn.offline_helper_skipped": {
-    "message": "Offline install helper disk skipped: {err}",
-    "$params": [
-      "err"
-    ]
-  },
-  "core.start.warn.opencore_picker_failed": {
-    "message": "Could not update OpenCore boot picker: {err}",
-    "$params": [
-      "err"
-    ]
-  },
-  "core.start.warn.opencore_lang_failed": {
-    "message": "Could not apply macOS language to OpenCore: {err}",
-    "$params": [
-      "err"
-    ]
-  },
-  "core.start.warn.whpx_irqchip_applied": "Host rejects nested-virtualization property; enabled kernel-irqchip=off automatically",
   "validate.invalid_guest_lang": "Invalid guest language code (expected format like zh-Hans:0 or en-US:0)",
   "validate.vm_suspended": "Resume or discard the VM's suspended state before changing its settings",
   "err.suspend.unsupported_runtime": "The active portable runtime does not support VM suspend/resume; update to a runtime built with suspend support",

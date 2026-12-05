@@ -168,11 +168,6 @@ func liveWindowPID(hwnd uintptr) uint32 {
 	return windowPID(hwnd)
 }
 
-// IsProcessWindowFullscreen reports whether the selected display window fills its monitor without a frame.
-func IsProcessWindowFullscreen(pid uint32) bool {
-	return IsProcessTreeWindowFullscreen([]uint32{pid})
-}
-
 // IsProcessTreeWindowFullscreen is IsProcessWindowFullscreen for a process tree.
 func IsProcessTreeWindowFullscreen(pids []uint32) bool {
 	fullscreenState.prune(liveWindowPID)
@@ -198,12 +193,6 @@ func IsProcessTreeWindowFullscreen(pids []uint32) bool {
 	saved, _ := fullscreenState.lookup(hwnd, pid)
 	rect, monitor, err := getFullscreenGeometry(hwnd, exStyle, iconic != 0, saved)
 	return err == nil && isBorderlessFullscreenRect(style, rect, WindowRect(monitor.Monitor))
-}
-
-// ToggleProcessWindowFullscreen switches the selected display window between
-// borderless fullscreen and windowed mode.
-func ToggleProcessWindowFullscreen(pid uint32) (bool, error) {
-	return ToggleProcessTreeWindowFullscreen([]uint32{pid})
 }
 
 // ToggleProcessTreeWindowFullscreen is ToggleProcessWindowFullscreen for a

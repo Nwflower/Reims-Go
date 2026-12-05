@@ -9,9 +9,11 @@ import (
 	"os/exec"
 	"runtime"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/wailsapp/wails/v2/pkg/options"
+	"golang.org/x/sys/windows"
 )
 
 // Handing work to the desktop window speaks Wails v2's own single-instance
@@ -59,6 +61,35 @@ func findWindow() uintptr {
 	return h
 }
 
+// WindowForUpdate identifies the client with Wails' single-instance window.
+// A missing window may mean the older client has just acquired its lock.
+func WindowForUpdate() uint32 {
+	hwnd := findWindow()
+	if hwnd == 0 {
+		lockName := "wails-app-" + InstanceID + "sim"
+		h, err := windows.OpenMutex(windows.SYNCHRONIZE, false, windows.StringToUTF16Ptr(lockName))
+		if err == nil {
+			defer windows.CloseHandle(h)
+			for i := 0; i < 20 && hwnd == 0; i++ {
+				time.Sleep(25 * time.Millisecond)
+				hwnd = findWindow()
+			}
+		}
+	}
+	return windowPID(hwnd)
+}
+
+// DesktopWindowPID returns the current Wails single-instance owner, if any.
+func DesktopWindowPID() uint32 { return windowPID(findWindow()) }
+
+func windowPID(hwnd uintptr) uint32 {
+	var pid uint32
+	if hwnd != 0 {
+		procGetWindowPID.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	}
+	return pid
+}
+
 // ForwardVMClose delegates both the request and the foreground permission
 // inherited from the VM window that launched this helper.
 func ForwardVMClose(name string) bool {
@@ -66,8 +97,7 @@ func ForwardVMClose(name string) bool {
 	if hwnd == 0 {
 		return false
 	}
-	var pid uint32
-	if tid, _, _ := procGetWindowPID.Call(hwnd, uintptr(unsafe.Pointer(&pid))); tid != 0 {
+	if pid := windowPID(hwnd); pid != 0 {
 		procAllowSetForeground.Call(uintptr(pid))
 	}
 	return sendToWindow(hwnd, WindowArgs{CloseVM: name}.Args(), 500) == nil

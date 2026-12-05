@@ -118,7 +118,7 @@ func (c *Client) run(ctx context.Context, onUpdate func(Update), args ...string)
 		onUpdate = func(Update) {}
 	}
 	cmd := exec.CommandContext(ctx, c.Util, append([]string{"--json"}, args...)...)
-	configureCmd(cmd)
+	host.HideConsole(cmd)
 	cmd.Env = c.Env
 	cmd.Stdin = nil
 	var stderr bytes.Buffer
@@ -428,7 +428,7 @@ func (c *Client) DeleteCached(ctx context.Context, name string, stdout io.Writer
 		return fmt.Errorf("not a download name: %q", name)
 	}
 	cmd := exec.CommandContext(ctx, c.Ctl, "downloads", "delete", name, "--yes")
-	configureCmd(cmd)
+	host.HideConsole(cmd)
 	cmd.Env = c.Env
 	var out, errBuf bytes.Buffer
 	cmd.Stdout = &out

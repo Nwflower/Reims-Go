@@ -187,7 +187,7 @@ func TestResumeVMRegistersSavedGuestToolsWithoutUnicodeInput(t *testing.T) {
 					}
 				}
 			})
-			if err := a.ResumeVM(name); !errors.Is(err, tc.resumeErr) {
+			if err := a.ResumeVM("", name); !errors.Is(err, tc.resumeErr) {
 				t.Fatalf("ResumeVM error = %v, want %v", err, tc.resumeErr)
 			}
 			if !tc.savedConfig {

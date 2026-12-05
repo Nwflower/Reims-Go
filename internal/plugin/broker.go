@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Nwflower/reims-go/internal/plugin/sidecarproc"
 )
 
 const maxPluginLogBytes = 2 << 20 // 2 MiB log rotation threshold (§6.1)
@@ -26,7 +28,7 @@ type ManagedProcess struct {
 	// DriverID is empty only for legacy spawns that named no driver.
 	DriverID string
 	cmd      *exec.Cmd
-	job      *vmJob
+	job      *sidecarproc.VMJob
 	done     chan struct{}
 }
 
@@ -44,10 +46,11 @@ type Broker struct {
 	procs      map[int]*ManagedProcess
 	procsByRef map[string]*ManagedProcess
 	// VMs being spawned right now, so two requests cannot both start one.
-	spawning map[string]bool
-	onNotify   func(pluginID, title, body string)
-	onVMExit   func(driverID, vmName string)
-	onVMState  func(pluginID string, rep ReportedVMState) error
+	spawning  map[string]bool
+	onNotify  func(pluginID, title, body string)
+	onLog     func(source, line string)
+	onVMExit  func(driverID, vmName string)
+	onVMState func(pluginID string, rep ReportedVMState) error
 }
 
 type rateWindow struct {
@@ -74,6 +77,10 @@ func (b *Broker) SetNotifier(fn func(pluginID, title, body string)) {
 	b.onNotify = fn
 	b.mu.Unlock()
 }
+
+// SetLogger registers the app log that Audit also writes to. Call it before any
+// plugin starts.
+func (b *Broker) SetLogger(fn func(source, line string)) { b.onLog = fn }
 
 // SetVMExitHandler registers a callback fired once the last process of a
 // driver-spawned VM has exited (not merely its launcher).
@@ -181,7 +188,7 @@ func (b *Broker) AuthorizeNetOrigin(pluginID, rawURL string) error {
 	}
 	for _, p := range info.Permissions {
 		if netPermissionMatches(p.Name, u) {
-			if !b.allowRate(pluginID, 120) {
+			if !b.allowRate(pluginID) {
 				b.Audit(pluginID, "RATE_LIMIT", "net:"+u.Host)
 				return fmt.Errorf("plugin %q exceeded Host API rate limit", pluginID)
 			}
@@ -242,7 +249,7 @@ func (b *Broker) Authorize(pluginID, perm string) error {
 		}
 	}
 	// Rate limit: max 120 Host API calls / second per plugin.
-	if !b.allowRate(pluginID, 120) {
+	if !b.allowRate(pluginID) {
 		b.Audit(pluginID, "RATE_LIMIT", perm)
 		return fmt.Errorf("plugin %q exceeded Host API rate limit", pluginID)
 	}
@@ -261,31 +268,41 @@ func (b *Broker) AllowRate(pluginID string) error {
 	if st := b.reg.StateOf(pluginID); st != StateActive && st != StateDegraded {
 		return fmt.Errorf("plugin %q is not active (state=%s)", pluginID, st)
 	}
-	if !b.allowRate(pluginID, 120) {
+	if !b.allowRate(pluginID) {
 		b.Audit(pluginID, "RATE_LIMIT", "i18n.getBundle")
 		return fmt.Errorf("plugin %q exceeded Host API rate limit", pluginID)
 	}
 	return nil
 }
 
-func (b *Broker) allowRate(pluginID string, limitPerSec int) bool {
+// hostCallsPerSecond is how many Host API calls one plugin may make per second.
+const hostCallsPerSecond = 120
+
+func (b *Broker) allowRate(key string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := time.Now()
-	rw := b.rates[pluginID]
+	rw := b.rates[key]
 	if rw == nil || now.Sub(rw.windowStart) >= time.Second {
-		b.rates[pluginID] = &rateWindow{windowStart: now, count: 1}
+		b.rates[key] = &rateWindow{windowStart: now, count: 1}
 		return true
 	}
-	if rw.count >= limitPerSec {
+	if rw.count >= hostCallsPerSecond {
 		return false
 	}
 	rw.count++
 	return true
 }
 
+// fileOnlyTags are audit entries left out of the app log: successful routine
+// calls would push everything else out of it, and notifications already reach it
+// through the notifier.
+var fileOnlyTags = map[string]bool{
+	"HOST_API": true, "PANEL_CMD": true, "PANEL_UI": true, "CHANNEL_MESSAGE": true, "VM_STATE": true, "NOTIFY": true,
+}
+
 // Audit appends a redacted audit or stderr line to `<DataRoot>/plugins/logs/<id>.log`
-// with automatic rotation at 2 MiB (§6.1).
+// with automatic rotation at 2 MiB (§6.1), and to the app log as `plugin:<id>`.
 func (b *Broker) Audit(pluginID, tag, msg string) {
 	if b == nil || b.layout.Root == "" || pluginID == "" {
 		return
@@ -299,6 +316,12 @@ func (b *Broker) Audit(pluginID, tag, msg string) {
 	}
 	safeMsg := b.redactFn(trimmed)
 	line := fmt.Sprintf("%s [%s] %s\n", time.Now().UTC().Format(time.RFC3339), tag, safeMsg)
+
+	// The app log has its own rate window, so a chatty plugin can't flood it. Line
+	// breaks are folded so plugin text can't pose as another source's entry.
+	if b.onLog != nil && !fileOnlyTags[tag] && b.allowRate("log:"+pluginID) {
+		b.onLog("plugin:"+pluginID, "["+tag+"] "+strings.NewReplacer("\r", "", "\n", " ").Replace(safeMsg))
+	}
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -458,15 +481,15 @@ func (b *Broker) SpawnManagedVMProcessWithRef(ctx context.Context, pluginID stri
 			cmd.Env = append(os.Environ(), env...)
 		}
 		if breakaway {
-			configureDetachedVMProcess(cmd)
+			sidecarproc.ConfigureDetachedVMProcess(cmd)
 		} else {
-			configureNestedVMProcess(cmd)
+			sidecarproc.ConfigureNestedVMProcess(cmd)
 		}
 		return cmd
 	}
 	cmd := build(true)
 	startErr := cmd.Start()
-	if startErr != nil && isBreakawayDenied(startErr) {
+	if startErr != nil && sidecarproc.IsBreakawayDenied(startErr) {
 		// The host itself runs in a job that forbids breakaway (some launchers
 		// and CI sandboxes do). Start the VM inside that job instead; it is
 		// still moved into its own per-VM job below.
@@ -479,7 +502,7 @@ func (b *Broker) SpawnManagedVMProcessWithRef(ctx context.Context, pluginID stri
 		return 0, startErr
 	}
 	pid := cmd.Process.Pid
-	job, jobErr := newVMJob()
+	job, jobErr := sidecarproc.NewVMJob()
 	if jobErr == nil {
 		if jobErr = job.Assign(pid); jobErr != nil {
 			job.Close()
@@ -491,7 +514,7 @@ func (b *Broker) SpawnManagedVMProcessWithRef(ctx context.Context, pluginID stri
 	if jobErr != nil {
 		b.Audit(pluginID, "JOB_ERR", fmt.Sprintf("vm=%s pid=%d: %v (only the launcher process is tracked)", vmName, pid, jobErr))
 	}
-	if err := resumeVMProcess(pid); err != nil {
+	if err := sidecarproc.ResumeVMProcess(pid); err != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 		job.Close()

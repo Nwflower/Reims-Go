@@ -66,7 +66,7 @@ func TestRebootSocketPathFallback(t *testing.T) {
 	}
 }
 
-func runMockQMPUnix(t *testing.T, eventJSON string) (bool, error) {
+func runMockQMPUnix(t *testing.T, eventJSON string) (string, error) {
 	t.Helper()
 	const sockPath = "reims-go-reboot.sock"
 	ln, err := net.Listen("unix", sockPath)
@@ -91,25 +91,17 @@ func runMockQMPUnix(t *testing.T, eventJSON string) (bool, error) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	return WatchForGuestReset(ctx, "unix:"+sockPath)
+	return WatchShutdownReason(ctx, "unix:"+sockPath)
 }
 
-func TestWatchForGuestReset(t *testing.T) {
+func TestWatchShutdownReason(t *testing.T) {
 	// Unix socket addresses have a small byte limit. The isolated working
 	// directory lets the mock and watcher use the same short relative address.
 	t.Chdir(t.TempDir())
-	reset, err := runMockQMPUnix(t, `{"event":"SHUTDOWN","data":{"guest":true,"reason":"guest-reset"}}`)
-	if err != nil || !reset {
-		t.Fatalf("guest-reset: got reset=%v err=%v, want true nil", reset, err)
-	}
-
-	reset, err = runMockQMPUnix(t, `{"event":"SHUTDOWN","data":{"guest":true,"reason":"guest-shutdown"}}`)
-	if err != nil || reset {
-		t.Fatalf("guest-shutdown: got reset=%v err=%v, want false nil", reset, err)
-	}
-
-	reset, err = runMockQMPUnix(t, `{"event":"SHUTDOWN","data":{"guest":false,"reason":"host-ui"}}`)
-	if err != nil || reset {
-		t.Fatalf("host-ui: got reset=%v err=%v, want false nil", reset, err)
+	for _, want := range []string{"guest-reset", "guest-shutdown", "host-ui"} {
+		got, err := runMockQMPUnix(t, `{"event":"SHUTDOWN","data":{"guest":true,"reason":"`+want+`"}}`)
+		if err != nil || got != want {
+			t.Fatalf("reason = %q, %v, want %q", got, err, want)
+		}
 	}
 }

@@ -1,4 +1,4 @@
-export interface VMRefLike {
+interface VMRefLike {
   name: string
   driver_id?: string
 }

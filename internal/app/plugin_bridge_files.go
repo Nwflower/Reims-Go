@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Nwflower/reims-go/internal/atomicfile"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -49,13 +50,14 @@ func (a *App) issuePluginFileGrant(pluginID, path string, write bool) (map[strin
 	} else if !write {
 		return nil, err
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	h := a.hostAPISvc()
+	h.filesMu.Lock()
+	defer h.filesMu.Unlock()
 	now := time.Now()
 	count := 0
-	for key, grant := range a.pluginFiles {
+	for key, grant := range h.pluginFiles {
 		if !now.Before(grant.Expires) {
-			delete(a.pluginFiles, key)
+			delete(h.pluginFiles, key)
 		} else if grant.PluginID == pluginID {
 			count++
 		}
@@ -63,29 +65,31 @@ func (a *App) issuePluginFileGrant(pluginID, path string, write bool) (map[strin
 	if count >= maxPluginFileGrants {
 		return nil, errors.New("too many open file handles for this plugin")
 	}
-	if a.pluginFiles == nil {
-		a.pluginFiles = make(map[string]pluginFileGrant)
+	if h.pluginFiles == nil {
+		h.pluginFiles = make(map[string]pluginFileGrant)
 	}
-	a.pluginFiles[id] = pluginFileGrant{PluginID: pluginID, Path: clean, Write: write, Expires: now.Add(pluginFileGrantTTL)}
+	h.pluginFiles[id] = pluginFileGrant{PluginID: pluginID, Path: clean, Write: write, Expires: now.Add(pluginFileGrantTTL)}
 	return result, nil
 }
 
 func (a *App) revokePluginFiles(pluginID string) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	for id, grant := range a.pluginFiles {
+	h := a.hostAPISvc()
+	h.filesMu.Lock()
+	defer h.filesMu.Unlock()
+	for id, grant := range h.pluginFiles {
 		if grant.PluginID == pluginID {
-			delete(a.pluginFiles, id)
+			delete(h.pluginFiles, id)
 		}
 	}
 }
 
 func (a *App) pluginFilePath(pluginID, id string, write bool) (string, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	grant, ok := a.pluginFiles[id]
+	h := a.hostAPISvc()
+	h.filesMu.Lock()
+	defer h.filesMu.Unlock()
+	grant, ok := h.pluginFiles[id]
 	if ok && !time.Now().Before(grant.Expires) {
-		delete(a.pluginFiles, id)
+		delete(h.pluginFiles, id)
 		ok = false
 	}
 	if !ok || grant.PluginID != pluginID || (write && !grant.Write) {
@@ -226,12 +230,7 @@ func (a *App) panelFileCall(mgr *plugin.Manager, pluginID, method string, params
 		if len(data) > maxPanelFileBytes {
 			return nil, fmt.Errorf("data exceeds %d bytes", maxPanelFileBytes)
 		}
-		tmp := path + "." + id + ".reims-plugin-tmp"
-		if err := os.WriteFile(tmp, data, 0o600); err != nil {
-			return nil, err
-		}
-		if err := os.Rename(tmp, path); err != nil {
-			_ = os.Remove(tmp)
+		if err := atomicfile.Write(path, data, 0o600); err != nil {
 			return nil, err
 		}
 		return map[string]any{"ok": true, "name": filepath.Base(path), "size": len(data)}, nil

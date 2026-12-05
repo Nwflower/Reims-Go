@@ -71,7 +71,6 @@ printf '#!/bin/sh\nexit 0\n' > "$TIMEZONE_HELPER"
 chmod +x "$TIMEZONE_HELPER"
 mount_mode=sync
 sleep_active=false
-keymap_active=false
 current_timezone() { printf Asia/Shanghai; }
 curl() {
     while [ "$1" != "-d" ]; do shift; done

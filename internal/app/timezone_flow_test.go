@@ -44,7 +44,7 @@ func TestVMTimezone(t *testing.T) {
 		lifecycleSvc: vmlifecycle.New(reg, driver.NewRouter(reg, nil), nil),
 	}
 
-	initial, err := a.GetVMTimezone(vm.Name)
+	initial, err := a.GetVMTimezone("", vm.Name)
 	if err != nil || initial.Mode != "host" || initial.EffectiveTimezone != initial.HostTimezone ||
 		!initial.Running || initial.RequiredAgentVersion != 11 || initial.GuestConnected {
 		t.Fatalf("initial timezone = %+v, %v", initial, err)
@@ -87,7 +87,7 @@ func TestVMTimezone(t *testing.T) {
 		{"America/Argentina/Buenos_Aires", "custom", "America/Argentina/Buenos_Aires", "America/Argentina/Buenos_Aires"},
 		{"", "host", "", initial.HostTimezone},
 	} {
-		got, err := a.SetVMTimezone(vm.Name, tc.setting)
+		got, err := a.SetVMTimezone("", vm.Name, tc.setting)
 		if err != nil || got.Mode != tc.mode || got.Timezone != tc.custom || got.EffectiveTimezone != tc.effective {
 			t.Fatalf("set %q = %+v, %v", tc.setting, got, err)
 		}
@@ -97,13 +97,13 @@ func TestVMTimezone(t *testing.T) {
 			t.Fatalf("stored timezone = %q, other settings preserved = %v, %v",
 				stored.GuestTimezone, stored.Token == cfg.Token && stored.Port == cfg.Port && stored.SharedDir == cfg.SharedDir && stored.PreventSleep, err)
 		}
-		persisted, err := a.GetVMTimezoneWithDriver(driverID, vm.Name)
+		persisted, err := a.GetVMTimezone(driverID, vm.Name)
 		if err != nil || persisted.Mode != tc.mode || persisted.EffectiveTimezone != tc.effective {
 			t.Fatalf("get after set = %+v, %v", persisted, err)
 		}
 		checkLiveTimezone(t, tc.effective)
 	}
-	if _, err := a.SetVMTimezoneWithDriver(driverID, vm.Name, "../Asia/Shanghai"); err == nil {
+	if _, err := a.SetVMTimezone(driverID, vm.Name, "../Asia/Shanghai"); err == nil {
 		t.Fatal("accepted invalid timezone")
 	}
 	stored, _, err := guesttools.ReadVMConfigStrict(vm.Directory)
@@ -122,7 +122,7 @@ func TestVMTimezone(t *testing.T) {
 			t.Fatal(err)
 		}
 		res.Body.Close()
-		status, err := a.GetVMTimezoneWithDriver(driverID, vm.Name)
+		status, err := a.GetVMTimezone(driverID, vm.Name)
 		if err != nil || res.StatusCode != http.StatusOK || !status.GuestConnected ||
 			!status.HelperReady || status.TimezoneError != "apply_failed" {
 			t.Fatalf("guest timezone status = %+v, HTTP %d, %v", status, res.StatusCode, err)
@@ -135,7 +135,7 @@ func TestVMTimezone(t *testing.T) {
 			t.Fatal(err)
 		}
 		a.root = dataroot.Status{ReadOnly: true, Reason: dataroot.ReasonNewer}
-		if got, err := a.SetVMTimezoneWithDriver(driverID, vm.Name, "off"); err == nil || got != (VMTimezoneStatus{}) {
+		if got, err := a.SetVMTimezone(driverID, vm.Name, "off"); err == nil || got != (VMTimezoneStatus{}) {
 			t.Fatalf("set on read-only root = %+v, %v", got, err)
 		}
 		after, err := os.ReadFile(path)

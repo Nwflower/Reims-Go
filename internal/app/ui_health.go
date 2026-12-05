@@ -147,7 +147,7 @@ func (a *App) probeUIHealth(ctx context.Context, reason string) {
 	if wailsRuntime.WindowIsMinimised(a.ctx) {
 		return
 	}
-	wailsRuntime.EventsEmit(a.ctx, "reims:ui-ping", pingSentAt.UnixMilli())
+	a.emit("reims:ui-ping", pingSentAt.UnixMilli())
 
 	timer := time.NewTimer(uiHealthPingTimeout)
 	defer timer.Stop()

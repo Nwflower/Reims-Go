@@ -9,6 +9,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/qmp"
 )
 
 // BuildSMBIOSType17Value formats the value token for `-smbios <val>` carrying
@@ -27,7 +30,7 @@ func BuildSMBIOSType17Value(speedMHz, memoryType int, includeMemoryType bool) st
 // HasSMBIOSType17Arg reports whether extraArgs already contains a `-smbios`
 // option targeting SMBIOS Type 17.
 func HasSMBIOSType17Arg(extraArgs string) bool {
-	tokens := splitShellTokens(extraArgs)
+	tokens := qmp.SplitArgs(extraArgs)
 	for i := 0; i < len(tokens); i++ {
 		tok := tokens[i]
 		var val string
@@ -102,7 +105,7 @@ func ProbeQEMUSupportsSMBIOSMemoryType(qemuPath string, env []string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, qemuPath, "-smbios", "type=17,memory_type=26", "-version")
-	configureCmd(cmd)
+	host.HideConsole(cmd)
 	if len(env) > 0 {
 		cmd.Env = env
 	}

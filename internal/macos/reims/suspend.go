@@ -2,14 +2,22 @@ package reims
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/qmp"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 )
+
+// ErrSuspendArtifactsUncertain indicates that cleanup could not inspect all suspend artifacts.
+var ErrSuspendArtifactsUncertain = errors.New("could not determine suspend artifact state")
+
+// ErrSuspendStatePresent indicates that cleanup found a recoverable snapshot.
+var ErrSuspendStatePresent = errors.New("recoverable suspend snapshot exists")
 
 const (
 	// SuspendStateFileName holds the QEMU mapped-ram + device VMState snapshot.
@@ -66,15 +74,19 @@ func suspendFiles(vmDir string) (state, meta string) {
 		return "", ""
 	}
 	state, meta = SuspendStatePath(vmDir), SuspendMetaPath(vmDir)
-	nonEmpty := func(path string) bool {
+	return suspendPair(state, meta, func(path string) bool {
 		st, err := os.Stat(path)
-		return err == nil && st.Mode().IsRegular() && st.Size() > 0
-	}
-	if nonEmpty(meta) {
-		if nonEmpty(state) {
-			return state, meta
-		}
-		return "", ""
+		return err == nil && nonEmptySuspendFile(st)
+	})
+}
+
+func nonEmptySuspendFile(st os.FileInfo) bool {
+	return st != nil && st.Mode().IsRegular() && st.Size() > 0
+}
+
+func suspendPair(state, meta string, nonEmpty func(string) bool) (string, string) {
+	if nonEmpty(meta) && nonEmpty(state) {
+		return state, meta
 	}
 	// A staged record is written only after the full state file was
 	// synced. Preserve that pair if either of the publication steps fails.
@@ -148,11 +160,80 @@ func RemoveSuspendState(vmDir string) error {
 		SuspendStateFileName,
 		SuspendStateFileName + ".tmp",
 	} {
-		if err := os.Remove(filepath.Join(vmDir, name)); err != nil && !os.IsNotExist(err) && firstErr == nil {
+		if err := RemoveSuspendFile(filepath.Join(vmDir, name)); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
 	return firstErr
+}
+
+// CleanStaleSuspendArtifacts removes leftover suspend files when no snapshot
+// can be recovered. It returns ErrSuspendStatePresent if a snapshot is found.
+// The caller must hold the VM operation lock.
+func CleanStaleSuspendArtifacts(vmDir string) ([]string, error) {
+	return cleanStaleSuspendArtifacts(vmDir, os.Lstat, os.Stat)
+}
+
+func cleanStaleSuspendArtifacts(vmDir string, lstat, stat func(string) (os.FileInfo, error)) ([]string, error) {
+	paths, files, present, err := scanSuspendArtifacts(vmDir, lstat, stat)
+	if err != nil {
+		return nil, err
+	}
+	if present {
+		return nil, ErrSuspendStatePresent
+	}
+	var removed []string
+	for _, path := range paths {
+		if files[path] == nil {
+			continue
+		}
+		if err := RemoveSuspendFile(path); err != nil {
+			return removed, err
+		}
+		removed = append(removed, path)
+	}
+	return removed, nil
+}
+
+// InspectSuspendState checks all suspend artifacts for a recoverable snapshot.
+func InspectSuspendState(vmDir string) (bool, error) {
+	_, _, present, err := scanSuspendArtifacts(vmDir, os.Lstat, os.Stat)
+	return present, err
+}
+
+func scanSuspendArtifacts(vmDir string, lstat, stat func(string) (os.FileInfo, error)) ([]string, map[string]os.FileInfo, bool, error) {
+	if strings.TrimSpace(vmDir) == "" {
+		return nil, nil, false, nil
+	}
+	state, meta := SuspendStatePath(vmDir), SuspendMetaPath(vmDir)
+	paths := []string{state + ".tmp", meta + ".tmp", state, meta}
+	files := make(map[string]os.FileInfo, len(paths))
+	for _, path := range paths {
+		st, err := lstat(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, nil, false, fmt.Errorf("%w: %w", ErrSuspendArtifactsUncertain, err)
+		}
+		if st.Mode()&os.ModeSymlink != 0 {
+			target, err := stat(path)
+			switch {
+			case err == nil:
+				st = target
+			case !os.IsNotExist(err):
+				return nil, nil, false, fmt.Errorf("%w: %w", ErrSuspendArtifactsUncertain, err)
+			}
+		}
+		if st.IsDir() {
+			return nil, nil, false, fmt.Errorf("%w: suspend artifact is a directory: %s", ErrSuspendArtifactsUncertain, path)
+		}
+		files[path] = st
+	}
+	pair, _ := suspendPair(state, meta, func(path string) bool {
+		return nonEmptySuspendFile(files[path])
+	})
+	return paths, files, pair != "", nil
 }
 
 // ValidateSuspendCompatibility checks that the VM hardware and runtime match
@@ -206,25 +287,10 @@ func shortRev(rev string) string {
 	return rev
 }
 
-// HasIncomingDeferArg reports whether extraArgs contains `-incoming defer`.
-func HasIncomingDeferArg(extraArgs string) bool {
-	tokens := splitShellTokens(extraArgs)
-	for i := 0; i < len(tokens); i++ {
-		tok := tokens[i]
-		if tok == "-incoming" && i+1 < len(tokens) && tokens[i+1] == "defer" {
-			return true
-		}
-		if tok == "-incoming=defer" {
-			return true
-		}
-	}
-	return false
-}
-
 // StripIncomingDeferArgs removes any `-incoming defer` / `-incoming=defer`
 // arguments from QEMU extra-args while leaving all other arguments intact.
 func StripIncomingDeferArgs(existing string) string {
-	tokens := splitShellTokens(existing)
+	tokens := qmp.SplitArgs(existing)
 	cleaned := make([]string, 0, len(tokens))
 	for i := 0; i < len(tokens); i++ {
 		tok := tokens[i]

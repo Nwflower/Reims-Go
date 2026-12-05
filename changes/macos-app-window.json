@@ -1,7 +1,0 @@
-{
-  "group": "new",
-  "order": 0,
-  "authors": ["yxc0915"],
-  "zh": "启用「macOS 应用窗口」内置插件后，可在 Windows 无边框窗口中操作虚拟机的前台应用，并在宿主与客体之间复制粘贴。",
-  "en": "Enable the built-in macOS App Windows plugin to use a VM’s foreground app in a borderless Windows window with bidirectional copy and paste."
-}

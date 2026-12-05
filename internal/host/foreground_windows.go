@@ -73,12 +73,6 @@ func enumFocusWindowProc(hwnd uintptr, _ uintptr) uintptr {
 	return 1
 }
 
-// FocusProcessWindow finds the primary visible top-level window belonging to
-// pid, restores it if minimized, and brings it to the foreground.
-func FocusProcessWindow(pid uint32) bool {
-	return FocusProcessTreeWindow([]uint32{pid})
-}
-
 // FocusProcessTreeWindow does the same for a launcher and the child processes
 // it started: the first visible top-level window of any of pids is focused.
 func FocusProcessTreeWindow(pids []uint32) bool {

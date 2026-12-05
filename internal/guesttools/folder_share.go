@@ -14,7 +14,6 @@ import (
 )
 
 const SharedFolderAgentVersion = 9
-const KeymapAgentVersion = 10
 const TimezoneAgentVersion = 11
 const HostDNSAgentVersion = 12
 const WindowDropAgentVersion = 13
@@ -25,8 +24,10 @@ const WindowReportAgentVersion = 17
 const PasteReadyAgentVersion = 18
 const FileClipboardReadinessAgentVersion = 19
 const SharedFolderWebDAVAgentVersion = 20
+const DropNetworkVolumesAgentVersion = 21
+const StableWindowReporterAgentVersion = 22
 
-const CurrentAgentVersion = SharedFolderWebDAVAgentVersion
+const CurrentAgentVersion = 23
 
 type SharedFolderConfig struct {
 	ID         string `json:"id"`

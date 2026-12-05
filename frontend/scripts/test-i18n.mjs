@@ -20,79 +20,63 @@ function walkFiles(dir, exts) {
   return out
 }
 
-test('lazy i18n domain keys are always backed by domain .gen imports', () => {
+/** Static imports and dynamic import() targets of a source file, as absolute paths. */
+function importsOf(file) {
+  const src = fs.readFileSync(file, 'utf8')
+  const resolve = (spec) => {
+    const target = path.resolve(path.dirname(file), spec)
+    return ['', '.ts', '.tsx', '/index.ts', '/index.tsx'].map((ext) => target + ext).find((p) => fs.existsSync(p) && fs.statSync(p).isFile())
+  }
+  const collect = (re) => [...src.matchAll(re)].map((m) => resolve(m[1])).filter((p) => p && /\.tsx?$/.test(p))
+  return {
+    eager: collect(/^(?:import(?! type\b)|export)\b[^'"]*?['"](\.[^'"]+)['"]/gm),
+    lazy: collect(/\bimport\(\s*['"](\.[^'"]+)['"]\s*\)/g),
+  }
+}
+
+/** Every module loaded together with entry. */
+function loadedWith(entry, imports) {
+  const seen = new Set([entry])
+  for (const file of seen) for (const next of imports.get(file)?.eager ?? []) seen.add(next)
+  return seen
+}
+
+test('every chunk registers the lazy i18n domains its keys belong to', () => {
   const lazyDomains = ['wizard', 'settings', 'plugins']
   const keyToDomain = new Map()
-  for (const dom of ['core', 'vm', ...lazyDomains]) {
+  for (const dom of lazyDomains) {
     const raw = JSON.parse(fs.readFileSync(path.join(localesDir, `${dom}.json`), 'utf8'))
-    for (const k of Object.keys(raw)) {
-      if (!k.startsWith('$')) keyToDomain.set(k, dom)
-    }
+    for (const k of Object.keys(raw)) keyToDomain.set(k, dom)
   }
+  const files = walkFiles(srcDir, ['.ts', '.tsx'])
+  const imports = new Map(files.map((file) => [file, importsOf(file)]))
+  const entries = new Set([path.join(srcDir, 'main.tsx'), ...[...imports.values()].flatMap((i) => i.lazy)])
+  assert.ok(entries.size > 5, 'found no lazy chunks: the import patterns no longer match')
 
-  // Known lazy-loaded chunk entry trees (loaded via React.lazy or dynamic import in App.tsx)
-  const lazyEntryBasenames = new Set([
-    'CreateWizard.tsx',
-    'SettingsModal.tsx',
-    // 网络设置仅随延迟加载的 SettingsModal 进入，使用同一语言域。
-    'VMNetworkSettings.tsx',
-    // 由新建向导和网络设置两个延迟入口共用。
-    'NpcapDependency.tsx',
-    'AffinityDialog.tsx',
-    'Setup.tsx',
-    'RuntimeOnline.tsx',
-    'HostView.tsx',
-    'ImagesPage.tsx',
-    'InstallersPage.tsx',
-    'PluginsPage.tsx',
-    'PluginMarket.tsx',
-    'PluginParts.tsx',
-    'AppSettingsPage.tsx',
-    'AboutPage.tsx',
-    'PluginPanelFrame.tsx',
-    'SchemaForm.tsx',
-    'optimizations.ts',
-    // 仅由延迟加载的 AppSettingsPage、HostView、Setup 共用，自带 settings.gen 域注册。
-    'hypervisor.ts',
-  ])
-
-  for (const file of walkFiles(srcDir, ['.ts', '.tsx'])) {
-    const rel = path.relative(srcDir, file).replace(/\\/g, '/')
-    if (rel.startsWith('i18n/')) continue
-    const base = path.basename(file)
-    const src = fs.readFileSync(file, 'utf8')
-
-    // Match string literals passed to t(..., 'key'), tr('key'), labelKey: 'key', detailKey: 'key', titleKey: 'key', descKey: 'key'
-    const referencedLazyDomains = new Set()
-    const callMatches = [
-      ...src.matchAll(/\b(?:tr|t)\(\s*(?:[a-zA-Z0-9_$.]+\s*,\s*)?'([a-zA-Z0-9_.]+)'/g),
-      ...src.matchAll(/\b(?:labelKey|detailKey|titleKey|descKey)\s*:\s*'([a-zA-Z0-9_.]+)'/g),
-    ]
-    for (const m of callMatches) {
-      const dom = keyToDomain.get(m[1])
-      if (dom && lazyDomains.includes(dom)) {
-        referencedLazyDomains.add(`${dom}:${m[1]}`)
+  for (const entry of entries) {
+    const modules = [...loadedWith(entry, imports)].filter((file) => !path.relative(srcDir, file).startsWith('i18n'))
+    const registered = new Set()
+    for (const file of modules) {
+      for (const m of fs.readFileSync(file, 'utf8').matchAll(/i18n\/domains\/(\w+)\.gen/g)) registered.add(m[1])
+    }
+    for (const file of modules) {
+      const src = fs.readFileSync(file, 'utf8')
+      const keys = [
+        ...src.matchAll(/\b(?:tr|t)\(\s*(?:[a-zA-Z0-9_$.]+\s*,\s*)?'([a-zA-Z0-9_.]+)'/g),
+        ...src.matchAll(/\b(?:label|labelKey|detailKey|titleKey|descKey)\s*:\s*'([a-zA-Z0-9_.]+)'/g),
+      ].map((m) => m[1])
+      for (const key of keys) {
+        const dom = keyToDomain.get(key)
+        assert.ok(
+          !dom || registered.has(dom),
+          `${path.relative(srcDir, file)} uses ${dom} key "${key}", but the chunk of ${path.relative(srcDir, entry)} never imports i18n/domains/${dom}.gen`,
+        )
       }
     }
-
-    if (referencedLazyDomains.size === 0) continue
-
-    assert.ok(
-      lazyEntryBasenames.has(base),
-      `Eager module ${rel} references lazy domain keys (${[...referencedLazyDomains].join(', ')})! Either move keys to core/vm or lazy-load the module.`,
-    )
-
-    for (const item of referencedLazyDomains) {
-      const [dom, key] = item.split(':')
-      // Sub-dialogs rendered exclusively inside lazy parent chunks inherit their parent's domain registration
-      if (base === 'AffinityDialog.tsx' && dom === 'settings') continue
-      if (base === 'RuntimeOnline.tsx' && (dom === 'wizard' || dom === 'settings')) continue
-      assert.match(
-        src,
-        new RegExp(`i18n/domains/${dom}\\.gen`),
-        `Module ${rel} uses ${dom} key "${key}" without importing i18n/domains/${dom}.gen`,
-      )
-    }
+  }
+  const eager = loadedWith(path.join(srcDir, 'main.tsx'), imports)
+  for (const dom of lazyDomains) {
+    assert.ok(!eager.has(path.join(srcDir, 'i18n', 'domains', `${dom}.gen.ts`)), `the ${dom} texts must not load with the main window`)
   }
 })
 

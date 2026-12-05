@@ -37,6 +37,7 @@ var (
 	viewerGetClientRect   = viewerUser32.NewProc("GetClientRect")
 	viewerGetWindowRect   = viewerUser32.NewProc("GetWindowRect")
 	viewerSetWindowPos    = viewerUser32.NewProc("SetWindowPos")
+	viewerSetWindowRegion = viewerUser32.NewProc("SetWindowRgn")
 	viewerBeginPaint      = viewerUser32.NewProc("BeginPaint")
 	viewerEndPaint        = viewerUser32.NewProc("EndPaint")
 	viewerFillRect        = viewerUser32.NewProc("FillRect")
@@ -54,6 +55,10 @@ var (
 	viewerGetStockObject  = viewerGDI32.NewProc("GetStockObject")
 	viewerSetStretchMode  = viewerGDI32.NewProc("SetStretchBltMode")
 	viewerStretchDIBits   = viewerGDI32.NewProc("StretchDIBits")
+	viewerCreateRectRgn   = viewerGDI32.NewProc("CreateRectRgn")
+	viewerCreateRoundRgn  = viewerGDI32.NewProc("CreateRoundRectRgn")
+	viewerCombineRgn      = viewerGDI32.NewProc("CombineRgn")
+	viewerDeleteObject    = viewerGDI32.NewProc("DeleteObject")
 	viewerSetDwmAttribute = viewerDWM.NewProc("DwmSetWindowAttribute")
 	viewerMoveMemory      = viewerKernel32.NewProc("RtlMoveMemory")
 
@@ -91,6 +96,8 @@ const (
 	viewerWmMiddleUp       = 0x0208
 	viewerWmMouseWheel     = 0x020a
 	viewerWmCaptureChanged = 0x0215
+	viewerWmEnterSizeMove  = 0x0231
+	viewerWmExitSizeMove   = 0x0232
 	viewerWmFrame          = 0x8001
 	viewerWmStop           = 0x8002
 
@@ -161,6 +168,13 @@ type viewerBitmap struct {
 	width, height int
 	tag           uint64
 	pixels        []byte
+	shape         viewerShape
+	moveEpoch     uint64
+}
+
+type viewerRegion struct {
+	client, frame, outline image.Rectangle
+	radius                 image.Point
 }
 
 type nativeViewer struct {
@@ -169,12 +183,15 @@ type nativeViewer struct {
 
 	latest  atomic.Pointer[viewerBitmap]
 	pending atomic.Bool
+	move    atomic.Uint64 // Odd during a native move or resize.
 	postMu  sync.Mutex
 	closed  bool
 
 	// The message loop owns these fields. Inputs use the bitmap that was painted.
+	bitmap    *viewerBitmap
 	displayed *viewerBitmap
 	imageRect image.Rectangle
+	region    viewerRegion
 	keys      map[uint32]bool
 	buttons   [3]bool
 	lastMouse ViewerEvent
@@ -229,6 +246,7 @@ func RunViewer(ctx context.Context, opts ViewerOptions) error {
 	width, height := 900, 640
 	if first != nil {
 		v.latest.Store(first)
+		v.bitmap = first
 		size := fitViewerFrame(min(first.width, 920), min(first.height, 680), first.width, first.height)
 		width, height = size.Dx(), size.Dy()
 	}
@@ -244,6 +262,7 @@ func RunViewer(ctx context.Context, opts ViewerOptions) error {
 	viewerWindows.Store(hwnd, v)
 	defer viewerWindows.Delete(hwnd)
 	configureViewerFrame(hwnd)
+	v.updateRegion()
 
 	work, cancel := context.WithCancel(ctx)
 	var workers sync.WaitGroup
@@ -304,15 +323,31 @@ func fitViewerMaximizedClient(hwnd, rect uintptr) {
 	}
 }
 
-func viewerFrameHitTest(hwnd uintptr, point viewerPoint) uintptr {
-	if zoomed, _, _ := viewerIsZoomed.Call(hwnd); zoomed != 0 {
-		return viewerHTClient
-	}
+func (v *nativeViewer) hitTest(point viewerPoint) uintptr {
+	hwnd := v.hwnd
 	var bounds viewerRect
 	if ok, _, _ := viewerGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&bounds))); ok == 0 {
 		return viewerHTClient
 	}
-	return viewerResizeHit(bounds, point, viewerScale(hwnd, 5))
+	if zoomed, _, _ := viewerIsZoomed.Call(hwnd); zoomed == 0 {
+		if hit := viewerResizeHit(bounds, point, viewerScale(hwnd, 5)); hit != viewerHTClient {
+			return hit
+		}
+	}
+	if v.displayed == nil || v.holdingButton() {
+		return viewerHTClient
+	}
+	if ok, _, _ := viewerScreenToClient.Call(hwnd, uintptr(unsafe.Pointer(&point))); ok == 0 {
+		return viewerHTClient
+	}
+	return viewerCaptionHit(v.displayed, v.imageRect, image.Pt(int(point.x), int(point.y)))
+}
+
+func viewerCaptionHit(bitmap *viewerBitmap, area image.Rectangle, point image.Point) uintptr {
+	if point.In(area) && point.In(bitmap.mapRect(bitmap.shape.caption, area)) {
+		return viewerHTCaption
+	}
+	return viewerHTClient
 }
 
 func viewerScale(hwnd uintptr, logical int32) int32 {
@@ -364,7 +399,81 @@ func makeViewerBitmap(frame ViewerFrame) *viewerBitmap {
 	for i := 0; i < len(rgba.Pix); i += 4 {
 		rgba.Pix[i], rgba.Pix[i+2] = rgba.Pix[i+2], rgba.Pix[i]
 	}
-	return &viewerBitmap{width: bounds.Dx(), height: bounds.Dy(), tag: frame.Tag, pixels: rgba.Pix}
+	return &viewerBitmap{width: bounds.Dx(), height: bounds.Dy(), tag: frame.Tag, pixels: rgba.Pix, shape: frame.shape}
+}
+
+func (b *viewerBitmap) mapRect(rect, area image.Rectangle) image.Rectangle {
+	point := func(p image.Point) image.Point {
+		return area.Min.Add(image.Pt(p.X*area.Dx()/b.width, p.Y*area.Dy()/b.height))
+	}
+	return image.Rectangle{Min: point(rect.Min), Max: point(rect.Max)}
+}
+
+func (v *nativeViewer) updateRegion() {
+	bitmap := v.bitmap
+	if bitmap == nil || bitmap.shape.outline.Empty() {
+		return
+	}
+	var client, outer viewerRect
+	var origin viewerPoint
+	viewerGetClientRect.Call(v.hwnd, uintptr(unsafe.Pointer(&client)))
+	viewerGetWindowRect.Call(v.hwnd, uintptr(unsafe.Pointer(&outer)))
+	viewerClientToScreen.Call(v.hwnd, uintptr(unsafe.Pointer(&origin)))
+	width, height := int(client.right), int(client.bottom)
+	area := fitViewerFrame(width, height, bitmap.width, bitmap.height)
+	if area.Empty() {
+		return
+	}
+	offset := image.Pt(int(origin.x-outer.left), int(origin.y-outer.top))
+	area = area.Add(offset)
+	outline := bitmap.mapRect(bitmap.shape.outline, area)
+	radius := bitmap.shape.radius
+	region := viewerRegion{
+		client: image.Rect(0, 0, width, height).Add(offset), frame: area, outline: outline,
+		radius: image.Pt(
+			min(outline.Dx()/2, max(1, radius.X*area.Dx()/bitmap.width)),
+			min(outline.Dy()/2, max(1, radius.Y*area.Dy()/bitmap.height)),
+		),
+	}
+	if region == v.region || region.radius.X == 0 || region.radius.Y == 0 {
+		return
+	}
+	previous := v.region
+	v.region = region
+	if !region.apply(v.hwnd) {
+		v.region = previous
+	}
+}
+
+func (r viewerRegion) apply(hwnd uintptr) bool {
+	rectRegion := func(rect image.Rectangle) uintptr {
+		handle, _, _ := viewerCreateRectRgn.Call(uintptr(rect.Min.X), uintptr(rect.Min.Y), uintptr(rect.Max.X), uintptr(rect.Max.Y))
+		return handle
+	}
+	full, corners := rectRegion(r.client), rectRegion(r.frame)
+	outline := r.outline
+	rounded, _, _ := viewerCreateRoundRgn.Call(
+		uintptr(outline.Min.X), uintptr(outline.Min.Y), uintptr(outline.Max.X), uintptr(outline.Max.Y),
+		uintptr(2*r.radius.X), uintptr(2*r.radius.Y),
+	)
+	defer viewerDeleteObject.Call(corners)
+	defer viewerDeleteObject.Call(rounded)
+	// Remove only the pixels between the captured rectangle and the rounded guest outline.
+	// Keep the client area used for letterboxing and for Windows edge resizing.
+	if full != 0 && corners != 0 && rounded != 0 {
+		const difference = 4 // RGN_DIFF
+		cut, _, _ := viewerCombineRgn.Call(corners, corners, rounded, difference)
+		if cut != 0 {
+			shape, _, _ := viewerCombineRgn.Call(full, full, corners, difference)
+			if shape != 0 {
+				if ok, _, _ := viewerSetWindowRegion.Call(hwnd, full, 1); ok != 0 {
+					return true // Windows now owns full.
+				}
+			}
+		}
+	}
+	viewerDeleteObject.Call(full)
+	return false
 }
 
 func (v *nativeViewer) post(message uintptr) bool {
@@ -389,22 +498,24 @@ func (v *nativeViewer) destroy() {
 }
 
 func (v *nativeViewer) pollFrames(ctx context.Context) {
-	timer := time.NewTimer(125 * time.Millisecond)
-	defer timer.Stop()
+	ticker := time.NewTicker(125 * time.Millisecond)
+	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-timer.C:
+		case <-ticker.C:
 		}
-		if iconic, _, _ := viewerIsIconic.Call(v.hwnd); iconic == 0 {
+		epoch := v.move.Load()
+		if iconic, _, _ := viewerIsIconic.Call(v.hwnd); iconic == 0 && epoch%2 == 0 {
 			frame, err := v.options.Frame(ctx)
 			if ctx.Err() != nil {
 				return
 			}
 			// A failed capture keeps the last painted frame until the next poll.
-			if err == nil {
+			if err == nil && v.move.Load() == epoch {
 				if bitmap := makeViewerBitmap(frame); bitmap != nil {
+					bitmap.moveEpoch = epoch
 					v.latest.Store(bitmap)
 					if !v.pending.Swap(true) && !v.post(viewerWmFrame) {
 						v.pending.Store(false)
@@ -412,7 +523,6 @@ func (v *nativeViewer) pollFrames(ctx context.Context) {
 				}
 			}
 		}
-		timer.Reset(125 * time.Millisecond)
 	}
 }
 
@@ -440,7 +550,7 @@ func (v *nativeViewer) paint() {
 	var client viewerRect
 	viewerGetClientRect.Call(v.hwnd, uintptr(unsafe.Pointer(&client)))
 	brush, _, _ := viewerGetStockObject.Call(4) // BLACK_BRUSH
-	bitmap := v.latest.Load()
+	bitmap := v.bitmap
 	if bitmap == nil {
 		viewerFillRect.Call(dc, uintptr(unsafe.Pointer(&client)), brush)
 		return
@@ -487,7 +597,7 @@ func viewerWindowProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uint
 	v := entry.(*nativeViewer)
 	switch message {
 	case viewerWmNCHitTest:
-		return viewerFrameHitTest(hwnd, viewerMessagePoint(lParam))
+		return v.hitTest(viewerMessagePoint(lParam))
 	case viewerWmNCPaint:
 		return 0
 	case viewerWmNCActivate:
@@ -496,7 +606,21 @@ func viewerWindowProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uint
 		return result
 	case viewerWmFrame:
 		v.pending.Store(false)
+		bitmap, epoch := v.latest.Load(), v.move.Load()
+		if bitmap == nil || epoch%2 != 0 || bitmap.moveEpoch != epoch {
+			return 0
+		}
+		v.bitmap = bitmap
+		v.updateRegion()
 		viewerInvalidateRect.Call(hwnd, 0, 0)
+	case viewerWmEnterSizeMove:
+		if v.move.Load()%2 == 0 {
+			v.move.Add(1)
+		}
+	case viewerWmExitSizeMove:
+		if v.move.Load()%2 != 0 {
+			v.move.Add(1)
+		}
 	case viewerWmSize:
 		// Release a guest drag before changing its coordinate map. A system resize owns its own capture.
 		if v.holdingButton() {
@@ -504,6 +628,7 @@ func viewerWindowProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uint
 			v.releaseCaptureIfIdle()
 		}
 		v.imageRect = image.Rectangle{}
+		v.updateRegion()
 		viewerInvalidateRect.Call(hwnd, 0, 0)
 	case viewerWmPaint:
 		v.paint()

@@ -10,6 +10,11 @@ const protectedSecretPrefix = "dpapi:v1:"
 
 var ErrSecretNotProtected = errors.New("stored secret is not protected")
 
+// ErrSecretEmpty marks a secret setting that was never saved for the requested
+// scope. Callers that may fall back to another VM (a temporary clone reading
+// its source) match it with errors.Is instead of comparing text.
+var ErrSecretEmpty = errors.New("secret setting is empty")
+
 func protectSettingSecret(value string) (string, error) {
 	if value == "" || strings.HasPrefix(value, protectedSecretPrefix) {
 		return value, nil

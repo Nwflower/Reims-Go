@@ -251,14 +251,6 @@ func deriveMacOSShadowHashBPlist(password string, iterations int) ([]byte, error
 	return encodeShadowHashBPlist(entropy, salt, iterations)
 }
 
-func deriveMacOSShadowHashHex(password string, iterations int) (string, error) {
-	bplist, err := deriveMacOSShadowHashBPlist(password, iterations)
-	if err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(bplist), nil
-}
-
 // encodeShadowHashBPlist encodes the exact Apple bplist00 binary property list
 // for {"SALTED-SHA512-PBKDF2": {"entropy": <data>, "iterations": <int>, "salt": <data>}}.
 func encodeShadowHashBPlist(entropy, salt []byte, iterations int) ([]byte, error) {

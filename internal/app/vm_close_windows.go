@@ -25,7 +25,7 @@ func (a *App) confirmVMWindowClose(name string) {
 		owner = host.ProcessDisplayWindow(uint32(pid))
 	}
 	if owner == 0 {
-		a.emitLog(name, "Could not locate the VM display window for close confirmation")
+		a.emitVMLog(name, "Could not locate the VM display window for close confirmation")
 		return
 	}
 	a.mu.Lock()
@@ -39,7 +39,7 @@ func (a *App) confirmVMWindowClose(name string) {
 		ref = vm.Ref()
 		canSuspend = slices.Contains(vm.Capabilities, driver.CapSuspend)
 	}
-	label := strings.TrimSpace(a.GetVMNote(ref.Name))
+	label := strings.TrimSpace(a.GetVMNote(ref.DriverID, ref.Name))
 	if label == "" {
 		label = ref.Name
 	}
@@ -56,7 +56,7 @@ func (a *App) confirmVMWindowClose(name string) {
 		a.emitVMLogForDriver(ref.DriverID, ref.Name, err.Error())
 		return
 	}
-	if current, running := findRunningVMPID(vms, ref.Name); !running || current != uint32(pid) {
+	if current := runningPIDByName(vms, ref.Name); current == 0 || current != pid {
 		return
 	}
 	if choice == host.VMCloseSuspend {

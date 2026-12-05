@@ -6,13 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/macos/macosdriver"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
 	"github.com/Nwflower/reims-go/internal/networkmsg"
@@ -22,42 +26,64 @@ import (
 	"github.com/Nwflower/reims-go/internal/qmp"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	"github.com/Nwflower/reims-go/internal/vmstart"
-	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
-
-// ToggleBorderless switches borderless fullscreen startup through the native macOS settings flow.
-func (a *App) ToggleBorderless(name string, enabled bool) error {
-	v := enabled
-	return a.ApplyVMSettings(reims.SetOpts{Name: name, Borderless: &v})
-}
 
 func (a *App) ValidateCreate(opts reims.CreateOpts) []reims.ValidationIssue {
 	a.mu.Lock()
 	root := a.cfg.DataRoot
+	xdgDataDir := ""
+	if strings.TrimSpace(root) != "" {
+		xdgDataDir = a.cfg.XDGDataDir()
+	}
 	loc := i18n.EffectiveLocale(a.cfg.Locale)
 	a.mu.Unlock()
-	issues := reims.ValidateCreateLocalized(opts, host.Inspect(root), loc)
+	issues := reims.ValidateCreate(opts, host.Inspect(root), loc)
 	// reims-ctl refuses a name already registered; say so before the create runs.
+	var registered []reims.VMListItem
+	nameTaken := false
 	if vms, err := a.listVMsInternal(context.Background()); err == nil {
 		for _, vm := range vms {
-			if strings.EqualFold(vm.Name, strings.TrimSpace(opts.Name)) {
+			registered = append(registered, reims.VMListItem{Name: vm.Name, Dir: vm.Dir})
+			if !nameTaken && strings.EqualFold(vm.Name, strings.TrimSpace(opts.Name)) {
+				nameTaken = true
 				issues = append(issues, reims.ValidationIssue{Field: "name", Code: "name_taken", Message: i18n.T(loc, "validate.name_taken", vm.Name)})
-				break
 			}
+		}
+	} else if regVMs, regErr := reims.ListRegisteredVMs(root); regErr == nil {
+		for _, vm := range regVMs {
+			registered = append(registered, reims.VMListItem{Name: vm.Name, Dir: vm.Directory})
+			if !nameTaken && strings.EqualFold(vm.Name, strings.TrimSpace(opts.Name)) {
+				nameTaken = true
+				issues = append(issues, reims.ValidationIssue{Field: "name", Code: "name_taken", Message: i18n.T(loc, "validate.name_taken", vm.Name)})
+			}
+		}
+	}
+	if !nameTaken || strings.TrimSpace(opts.Dir) != "" {
+		if issue := reims.ValidateCreateTargetDir(xdgDataDir, opts, registered, loc); issue != nil {
+			issues = append(issues, *issue)
 		}
 	}
 	return issues
 }
 
 func (a *App) PreviewCreate(opts reims.CreateOpts) (string, error) {
-	return reims.PreviewCreateCommand(opts)
+	if !a.dataRootUsable() {
+		return reims.PreviewCreateCommandWithCapture(opts, false)
+	}
+	cfg := a.runtimeConfig()
+	active, err := rt.ResolveActive(&cfg)
+	return reims.PreviewCreateCommandWithCapture(opts, err == nil && runtimeAllowsCapture(*active))
+}
+
+func runtimeAllowsCapture(active rt.Installed) bool {
+	return reims.ReimsCTLAllowsSetCapture(active.ReimsCtlPath(), nil)
 }
 
 func (a *App) CreateVM(opts reims.CreateOpts) error {
 	if err := a.requireWritableDataRoot(); err != nil {
 		return err
 	}
-	return a.createVMFlow(opts)
+	return a.createVMFlow(opts, host.ConnectedDisplays)
 }
 
 func (a *App) ValidateSet(opts reims.SetOpts) ([]reims.ValidationIssue, error) {
@@ -69,7 +95,7 @@ func (a *App) ValidateSet(opts reims.SetOpts) ([]reims.ValidationIssue, error) {
 	root := a.cfg.DataRoot
 	loc := a.cfg.Locale
 	a.mu.Unlock()
-	return reims.ValidateSetLocalized(opts, cur, host.Inspect(root), loc), nil
+	return reims.ValidateSet(opts, cur, host.Inspect(root), loc), nil
 }
 
 func (a *App) ApplyVMSettings(opts reims.SetOpts) (err error) {
@@ -107,107 +133,100 @@ func (a *App) ApplyVMSettings(opts reims.SetOpts) (err error) {
 	root := a.cfg.DataRoot
 	loc := a.cfg.Locale
 	a.mu.Unlock()
-	if issues := reims.ValidateSetLocalized(opts, cur, host.Inspect(root), loc); len(issues) > 0 {
+	if issues := reims.ValidateSet(opts, cur, host.Inspect(root), loc); len(issues) > 0 {
 		return fmt.Errorf("%s", issues[0].Message)
 	}
+	var outcome macosdriver.SettingsOutcome
+	ctx := macosdriver.WithSettingsOutcome(context.Background(), &outcome)
 	w := vmstart.LineWriter(func(line string) { a.emitVMLog(opts.Name, line) })
 	a.mu.Lock()
 	svc := a.lifecycleSvc
 	a.mu.Unlock()
-	guestLangChanged := strings.TrimSpace(opts.GuestLang) != "" && strings.TrimSpace(opts.GuestLang) != cur.GuestLang
-	if svc != nil {
-		raw, _ := json.Marshal(opts)
-		var changes map[string]any
-		_ = json.Unmarshal(raw, &changes)
-		if err := svc.Set(context.Background(), driver.NewVMRef("", opts.Name), changes, w, w); err != nil {
-			a.emitVMLog(opts.Name, "Set error: "+err.Error())
-			return err
-		}
-	} else {
-		c, err := a.client()
-		if err != nil {
-			return err
-		}
-		locked, release, err := startprep.LockMutableVM(a.baseCtx(), c, opts.Name)
-		if err != nil {
-			return err
-		}
-		defer release()
-		if reims.HasCtlSetChanges(opts) {
-			if err := c.Set(context.Background(), opts, w, w); err != nil {
-				a.emitVMLog(opts.Name, "Set error: "+err.Error())
-				return err
-			}
-		}
-		if opts.NestedVirt != nil {
-			if err := vmstart.SaveVMNestedVirt(locked.Directory, vmstart.VMNestedVirtConfig{Enabled: *opts.NestedVirt}); err != nil {
-				return err
-			}
-		}
-		if guestLangChanged {
-			prep, err := a.prep(opts.Name)
-			if err == nil {
-				err = prep.ApplyGuestLang(context.Background(), cur.Directory, opts.GuestLang, cur.State == "running")
-			}
-			if err != nil {
-				a.emitVMLog(opts.Name, "Guest language error: "+err.Error())
-				return err
-			}
-		} else if cur.State != "running" && opts.Graphics != "" && opts.Graphics != cur.Graphics {
-			if prep, err := a.prep(opts.Name); err == nil {
-				prep.ReplayGuestLang(context.Background(), cur.Directory)
-			}
-		}
+	if svc == nil {
+		return errors.New("driver lifecycle is not initialized")
 	}
-	if cur.State == "running" {
-		var diffs []PendingChange
-		if opts.CPUs > 0 && opts.CPUs != cur.CPUs {
-			diffs = append(diffs, PendingChange{Field: "cpus", From: fmt.Sprintf("%d", cur.CPUs), To: fmt.Sprintf("%d", opts.CPUs)})
+	raw, merr := json.Marshal(opts)
+	if merr != nil {
+		return fmt.Errorf("encode VM settings: %w", merr)
+	}
+	var changes map[string]any
+	if uerr := json.Unmarshal(raw, &changes); uerr != nil {
+		return fmt.Errorf("decode VM settings: %w", uerr)
+	}
+	if err := svc.Set(ctx, driver.NewVMRef(driver.BuiltinReimsMacOSDriverID, opts.Name), changes, w, w); err != nil {
+		a.emitVMLog(opts.Name, "Set error: "+err.Error())
+		return err
+	}
+	if diffs := pendingVMSettingsChanges(outcome, opts); len(diffs) > 0 {
+		a.mu.Lock()
+		key := vmKey(opts.Name)
+		a.pendingChanges[key] = mergePendingChanges(a.pendingChanges[key], diffs)
+		if len(a.pendingChanges[key]) == 0 {
+			delete(a.pendingChanges, key)
 		}
-		if opts.Memory != "" && !strings.EqualFold(opts.Memory, cur.Memory) {
-			diffs = append(diffs, PendingChange{Field: "memory", From: cur.Memory, To: opts.Memory})
-		}
-		if opts.Resolution != "" && opts.Resolution != cur.Resolution {
-			diffs = append(diffs, PendingChange{Field: "resolution", From: cur.Resolution, To: opts.Resolution})
-		}
-		if opts.GPU != "" && opts.GPU != cur.GPU {
-			diffs = append(diffs, PendingChange{Field: "gpu", From: cur.GPU, To: opts.GPU})
-		}
-		if opts.Displays > 0 && opts.Displays != cur.Displays {
-			diffs = append(diffs, PendingChange{Field: "displays", From: fmt.Sprintf("%d", cur.Displays), To: fmt.Sprintf("%d", opts.Displays)})
-		}
-		if opts.Borderless != nil && *opts.Borderless != cur.Borderless {
-			diffs = append(diffs, PendingChange{Field: "borderless", From: fmt.Sprintf("%v", cur.Borderless), To: fmt.Sprintf("%v", *opts.Borderless)})
-		}
-		if opts.NestedVirt != nil && *opts.NestedVirt != cur.NestedVirt {
-			diffs = append(diffs, PendingChange{Field: "nested_virt", From: fmt.Sprintf("%v", cur.NestedVirt), To: fmt.Sprintf("%v", *opts.NestedVirt)})
-		}
-		if opts.Audio != nil && *opts.Audio != cur.Audio {
-			diffs = append(diffs, PendingChange{Field: "audio", From: fmt.Sprintf("%v", cur.Audio), To: fmt.Sprintf("%v", *opts.Audio)})
-		}
-		if opts.AudioBackend != "" && opts.AudioBackend != cur.AudioBackend {
-			from := cur.AudioBackend
-			if from == "" {
-				from = "auto"
-			}
-			diffs = append(diffs, PendingChange{Field: "audio_backend", From: from, To: opts.AudioBackend})
-		}
-		if guestLangChanged {
-			from := cur.GuestLang
-			if from == "" {
-				from = "en-US:0"
-			}
-			diffs = append(diffs, PendingChange{Field: "guest_lang", From: from, To: strings.TrimSpace(opts.GuestLang)})
-		}
-		if len(diffs) > 0 {
-			a.mu.Lock()
-			a.pendingChanges[vmKey(opts.Name)] = append(a.pendingChanges[vmKey(opts.Name)], diffs...)
-			a.mu.Unlock()
-		}
+		a.mu.Unlock()
 	}
 	a.emitVMLog(opts.Name, "Updated VM settings for "+opts.Name)
-	wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
+	a.emitStateChanged()
 	return nil
+}
+
+func pendingVMSettingsChanges(outcome macosdriver.SettingsOutcome, opts reims.SetOpts) []PendingChange {
+	if !outcome.Valid || !outcome.Running {
+		return nil
+	}
+	before, after := outcome.Before, outcome.After
+	candidates := []struct {
+		touched bool
+		change  PendingChange
+	}{
+		{opts.CPUs > 0, PendingChange{Field: "cpus", From: strconv.Itoa(before.CPUs), To: strconv.Itoa(after.CPUs)}},
+		{opts.Memory != "", PendingChange{Field: "memory", From: before.Memory, To: after.Memory}},
+		{opts.AutoResolution != nil, PendingChange{Field: "auto_resolution", From: strconv.FormatBool(before.AutoResolution), To: strconv.FormatBool(after.AutoResolution)}},
+		{opts.Resolution != "", PendingChange{Field: "resolution", From: before.Resolution, To: after.Resolution}},
+		{opts.GPU != "", PendingChange{Field: "gpu", From: before.GPU, To: after.GPU}},
+		{opts.Displays > 0, PendingChange{Field: "displays", From: strconv.Itoa(before.Displays), To: strconv.Itoa(after.Displays)}},
+		{strings.TrimSpace(opts.DiskController) != "", PendingChange{Field: "disk_controller", From: before.DiskController, To: after.DiskController}},
+		{strings.TrimSpace(opts.DiskCache) != "", PendingChange{Field: "disk_cache", From: before.DiskCache, To: after.DiskCache}},
+		{opts.Borderless != nil, PendingChange{Field: "borderless", From: strconv.FormatBool(before.Borderless), To: strconv.FormatBool(after.Borderless)}},
+		{opts.NestedVirt != nil, PendingChange{Field: "nested_virt", From: strconv.FormatBool(before.NestedVirt), To: strconv.FormatBool(after.NestedVirt)}},
+		{opts.Audio != nil, PendingChange{Field: "audio", From: strconv.FormatBool(before.Audio), To: strconv.FormatBool(after.Audio)}},
+		{opts.AudioBackend != "", PendingChange{Field: "audio_backend", From: before.AudioBackend, To: after.AudioBackend}},
+		{strings.TrimSpace(opts.GuestLang) != "", PendingChange{Field: "guest_lang", From: before.GuestLang, To: after.GuestLang}},
+	}
+	out := make([]PendingChange, 0, len(candidates))
+	for _, item := range candidates {
+		if item.touched || !noPendingChange(item.change) {
+			out = append(out, item.change)
+		}
+	}
+	return out
+}
+
+func mergePendingChanges(existing, incoming []PendingChange) []PendingChange {
+	merged := make([]PendingChange, 0, len(existing)+len(incoming))
+	for _, changes := range [2][]PendingChange{existing, incoming} {
+		for _, change := range changes {
+			index := slices.IndexFunc(merged, func(pending PendingChange) bool { return pending.Field == change.Field })
+			if index < 0 {
+				merged = append(merged, change)
+			} else {
+				merged[index].To = change.To
+			}
+		}
+	}
+	return slices.DeleteFunc(merged, noPendingChange)
+}
+
+func noPendingChange(change PendingChange) bool {
+	if change.Field == "memory" || change.Field == "resolution" || change.Field == "disk_controller" || change.Field == "disk_cache" {
+		return strings.EqualFold(change.From, change.To)
+	}
+	return change.From == change.To
+}
+
+func lockMacOSDisplaySettings(vmDir string) (func(), error) {
+	return reims.LockVMOperation(vmDir)
 }
 
 type VMNetworkSettings struct {
@@ -283,7 +302,9 @@ func clearManagedNetworkLedger(vmDir string) {
 		}
 	}
 	if changed {
-		_ = plugin.SaveArgLedger(vmDir, ledger)
+		if err := plugin.SaveArgLedger(vmDir, ledger); err != nil {
+			log.Printf("[app] save plugin arg ledger failed (%s): %v", vmDir, err)
+		}
 	}
 }
 
@@ -480,12 +501,10 @@ func (a *App) applyVMNetwork(parent context.Context, name, mode, uplink string) 
 	} else if err := a.applyPacketNetwork(ctx, c, d, mode, selected, record); err != nil {
 		return VMNetworkSettings{}, err
 	}
-	if a.ctx != nil {
-		wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
-	}
+	a.emitStateChanged()
 	settings, err := a.GetVMNetworkSettings(name)
 	if err != nil {
-		a.emitLog(name, networkmsg.Text(a.locale(), "log.refresh_failed"))
+		a.emitVMLog(name, networkmsg.Text(a.locale(), "log.refresh_failed"))
 		return VMNetworkSettings{Mode: mode, UplinkGUID: selected.GUID, UplinkName: selected.Name, Ready: true}, nil
 	}
 	return settings, nil
@@ -526,29 +545,6 @@ func (a *App) recoverPacketNetwork(ctx context.Context, c networkControlClient, 
 	})()
 }
 
-// 启动和恢复只重开 Npcap 通道，不改写封存的设备参数。
-func (a *App) prepareVMNetwork(c *reims.Client, d reims.VMDetail) (err error) {
-	defer a.localizeNetworkError(&err)
-	record, err := reims.ReadNetworkRecord(d.Directory)
-	if err != nil {
-		return err
-	}
-	if record.Corrupt {
-		return networkmsg.Error("record_invalid", nil)
-	}
-	if record.Pending {
-		return networkmsg.Error("packet_pending", nil)
-	}
-	if d.NetworkMode != "bridge" {
-		a.stopPacketBridge(d.Name)
-		return nil
-	}
-	if !a.npcapPluginEnabled() {
-		return networkmsg.Error("plugin_disabled", nil)
-	}
-	return a.preparePacketNetwork(a.baseCtx(), c, d, record, false)
-}
-
 func selectPacketUplink(adapters []packetbridge.Adapter, guid string) (packetbridge.Adapter, error) {
 	for _, adapter := range adapters {
 		if guid != "" && adapterGUIDKey(adapter.GUID) == adapterGUIDKey(guid) && adapter.Status == "Up" {
@@ -559,9 +555,7 @@ func selectPacketUplink(adapters []packetbridge.Adapter, guid string) (packetbri
 }
 
 func (a *App) ensurePacketBridge(d reims.VMDetail, adapter packetbridge.Adapter, mac, socketPath string, port int) (*packetbridge.Bridge, error) {
-	a.mu.Lock()
-	cfgCopy := *a.cfg
-	a.mu.Unlock()
+	cfgCopy := a.runtimeConfig()
 	active, err := rt.ResolveActive(&cfgCopy)
 	if err != nil {
 		return nil, err
@@ -732,7 +726,7 @@ func (a *App) registerExistingPacketBridges(ctx context.Context) {
 			err = a.preparePacketNetwork(ctx, c, d, record, true)
 		}
 		if err != nil {
-			a.emitLog(vm.Name, networkmsg.Text(a.locale(), "log.packet_restore_failed")+" "+networkmsg.Localize(err, a.locale()).Error())
+			a.emitVMLog(vm.Name, networkmsg.Text(a.locale(), "log.packet_restore_failed")+" "+networkmsg.Localize(err, a.locale()).Error())
 		}
 	}
 }
@@ -833,7 +827,7 @@ func (a *App) switchPacketUplink(ctx context.Context, c networkControlClient, d 
 		}
 		return err
 	}
-	a.emitLog(d.Name, networkmsg.Text(a.locale(), "log.uplink_switched"))
+	a.emitVMLog(d.Name, networkmsg.Text(a.locale(), "log.uplink_switched"))
 	return nil
 }
 
@@ -929,6 +923,6 @@ func (a *App) applyPacketNetwork(ctx context.Context, c networkControlClient, d 
 			srv.StopManagementNetwork(d.Name)
 		}
 	}
-	a.emitLog(d.Name, networkmsg.Text(a.locale(), "log.mode_applied", "mode", networkmsg.Text(a.locale(), "mode."+strings.ToLower(mode))))
+	a.emitVMLog(d.Name, networkmsg.Text(a.locale(), "log.mode_applied", "mode", networkmsg.Text(a.locale(), "mode."+strings.ToLower(mode))))
 	return nil
 }

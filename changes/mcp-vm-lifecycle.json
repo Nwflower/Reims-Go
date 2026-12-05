@@ -1,7 +1,0 @@
-{
-  "group": "fixes",
-  "order": 0,
-  "authors": ["Nwflower"],
-  "zh": "修复 MCP 创建临时 macOS 虚拟机时的名称校验错误，并开放已授权虚拟机的挂起和恢复操作。",
-  "en": "Fix name validation for temporary macOS VMs created by MCP and expose suspend and resume for authorized VMs."
-}

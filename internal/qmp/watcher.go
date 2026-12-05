@@ -46,7 +46,7 @@ func RebootSocketPath(vmDir, tmpDir, vmName string) string {
 // (`-no-reboot` + `-qmp <managed>`) ONLY when a managed QMP target is present,
 // preserving any user hand-written `-no-reboot` on hosts without managed QMP.
 func StripLegacyWin10RebootArgs(existing string) string {
-	tokens := splitShellTokens(existing)
+	tokens := SplitArgs(existing)
 	hasManagedQMP := false
 	for i := 0; i < len(tokens); i++ {
 		if tokens[i] == "-qmp" && i+1 < len(tokens) && isManagedQMPTarget(tokens[i+1]) {
@@ -76,7 +76,7 @@ func StripLegacyWin10RebootArgs(existing string) string {
 // `-qmp unix:<path>,server=on,wait=off` into existing extra_args while stripping
 // any legacy managed TCP or Unix QMP arguments.
 func MergeWin10RebootUnixArgs(existing, sockPath string) string {
-	tokens := splitShellTokens(existing)
+	tokens := SplitArgs(existing)
 	cleaned := make([]string, 0, len(tokens)+3)
 	for i := 0; i < len(tokens); i++ {
 		tok := tokens[i]
@@ -106,7 +106,7 @@ func win10RebootUnixTarget(sockPath string) string {
 // HasWin10RebootUnixArgs checks for the private socket Reims-Go configured,
 // without accepting other monitors declared in extra-args.
 func HasWin10RebootUnixArgs(extraArgs, sockPath string) bool {
-	tokens := splitShellTokens(extraArgs)
+	tokens := SplitArgs(extraArgs)
 	want := win10RebootUnixTarget(sockPath)
 	var noReboot, socket bool
 	for i, token := range tokens {
@@ -132,51 +132,6 @@ func isManagedQMPTarget(arg string) bool {
 		return strings.Contains(arg, rebootSocketName) || strings.Contains(arg, "/qmp-") || strings.Contains(arg, `\qmp-`)
 	}
 	return false
-}
-
-func splitShellTokens(s string) []string {
-	var out []string
-	var cur strings.Builder
-	var quote byte
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if quote != 0 {
-			cur.WriteByte(c)
-			if c == quote {
-				quote = 0
-			}
-			continue
-		}
-		if c == '\'' || c == '"' {
-			quote = c
-			cur.WriteByte(c)
-			continue
-		}
-		if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
-			if cur.Len() > 0 {
-				out = append(out, cur.String())
-				cur.Reset()
-			}
-			continue
-		}
-		cur.WriteByte(c)
-	}
-	if cur.Len() > 0 {
-		out = append(out, cur.String())
-	}
-	return out
-}
-
-// WatchForGuestReset connects to QEMU's secondary QMP endpoint (AF_UNIX path or
-// "unix:<path>"), negotiates capabilities, and waits for a SHUTDOWN event. It
-// returns true iff the VM exited because the guest requested a reset
-// (`reason == "guest-reset"` under `-no-reboot`).
-func WatchForGuestReset(ctx context.Context, addr string) (bool, error) {
-	reason, err := WatchShutdownReason(ctx, addr)
-	if err != nil {
-		return false, err
-	}
-	return reason == "guest-reset", nil
 }
 
 // WatchShutdownReason waits for QEMU's SHUTDOWN event over QMP and returns its

@@ -33,39 +33,43 @@ func (a *App) includeAlpha() bool {
 	return rt.NormalizeChannel(a.cfg.RuntimeChannel) == rt.ChannelAlpha
 }
 
-// remoteCache keeps the release list for a while: GitHub allows 60
+// remoteCache keeps the release list per channel for a while: GitHub allows 60
 // unauthenticated API requests an hour, and the host page, first launch and
 // the CLI all ask for it.
-var remoteCache struct {
-	sync.Mutex
-	at    time.Time
-	alpha bool
-	list  []rt.Remote
+type remoteCacheEntry struct {
+	at   time.Time
+	list []rt.Remote
 }
 
-const remoteCacheTTL = 10 * time.Minute
+var remoteCache struct {
+	sync.Mutex
+	entries map[bool]remoteCacheEntry
+}
+
+const updateCacheTTL = 5 * time.Minute
 
 // ListRemoteRuntimes lists published runtimes for the configured channel.
 func (a *App) ListRemoteRuntimes() ([]rt.Remote, error) {
 	alpha := a.includeAlpha()
 	remoteCache.Lock()
-	defer remoteCache.Unlock()
-	if remoteCache.list != nil && remoteCache.alpha == alpha && time.Since(remoteCache.at) < remoteCacheTTL {
-		return remoteCache.list, nil
+	if entry, ok := remoteCache.entries[alpha]; ok && entry.list != nil && time.Since(entry.at) < updateCacheTTL {
+		list := entry.list
+		remoteCache.Unlock()
+		return list, nil
 	}
+	remoteCache.Unlock()
+
 	list, err := rt.DefaultSource().ListRemote(a.baseCtx(), alpha)
 	if err != nil {
 		return nil, err
 	}
-	remoteCache.at, remoteCache.alpha, remoteCache.list = time.Now(), alpha, list
-	return list, nil
-}
-
-// forgetRemoteRuntimes drops the cached list (after an install or a channel change).
-func forgetRemoteRuntimes() {
 	remoteCache.Lock()
-	remoteCache.list = nil
+	if remoteCache.entries == nil {
+		remoteCache.entries = make(map[bool]remoteCacheEntry)
+	}
+	remoteCache.entries[alpha] = remoteCacheEntry{at: time.Now(), list: list}
 	remoteCache.Unlock()
+	return list, nil
 }
 
 // SetRuntimeChannel picks "stable" or "alpha" for online installs
@@ -77,11 +81,7 @@ func (a *App) SetRuntimeChannel(channel string) error {
 	default:
 		return fmt.Errorf("unknown channel %q", channel)
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.cfg.RuntimeChannel = channel
-	forgetRemoteRuntimes()
-	return a.saveConfigLocked()
+	return a.setPreference(func(cfg *config.Config) { cfg.RuntimeChannel = channel })
 }
 
 // InstallRuntimeOnline downloads, verifies and installs a published runtime
@@ -90,9 +90,9 @@ func (a *App) SetRuntimeChannel(channel string) error {
 // which resumes on the next install.
 func (a *App) InstallRuntimeOnline(commit string) (string, error) {
 	a.mu.Lock()
-	if a.needsSetup {
+	if err := a.requireWritableDataRootLocked(); err != nil {
 		a.mu.Unlock()
-		return "", errors.New("choose a data folder first")
+		return "", err
 	}
 	cfg := *a.cfg
 	a.mu.Unlock()
@@ -122,9 +122,7 @@ func (a *App) InstallRuntimeOnline(commit string) (string, error) {
 			a.emitLog("runtime", "Runtime install error: "+err.Error())
 			tasks.finish(id, "", err)
 		}
-		if a.ctx != nil {
-			wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
-		}
+		a.emitStateChanged()
 	}()
 	return id, nil
 }
@@ -167,11 +165,7 @@ func (a *App) installRuntime(ctx context.Context, cfg *config.Config, commit, ta
 		r.Commit = inst.Commit
 	}
 
-	a.mu.Lock()
-	a.cfg.ActiveRuntime = r.Commit
-	err = a.saveConfigLocked()
-	a.mu.Unlock()
-	if err != nil {
+	if err := a.activateInstalledRuntime(cfg, r.Commit); err != nil {
 		return "", err
 	}
 	a.emitLog("runtime", fmt.Sprintf("Runtime %s (%s) installed and active", r.Commit, r.Channel))
@@ -185,11 +179,14 @@ func percent(done, total int64) float64 {
 	return float64(done) * 100 / float64(total)
 }
 
+type appUpdateCacheEntry struct {
+	at   time.Time
+	info version.UpdateInfo
+}
+
 var appUpdateCache struct {
 	sync.Mutex
-	at      time.Time
-	channel string
-	info    *version.UpdateInfo
+	entries map[string]appUpdateCacheEntry
 }
 
 // SetAppUpdateChannel picks "stable", "alpha", or "dev" for Reims-Go client
@@ -202,17 +199,9 @@ func (a *App) SetAppUpdateChannel(channel string) error {
 	default:
 		return fmt.Errorf("unknown app update channel %q", channel)
 	}
-	a.mu.Lock()
-	a.cfg.AppUpdateChannel = channel
-	err := a.saveConfigLocked()
-	a.mu.Unlock()
-	if err != nil {
+	if err := a.setPreference(func(cfg *config.Config) { cfg.AppUpdateChannel = channel }); err != nil {
 		return err
 	}
-	appUpdateCache.Lock()
-	appUpdateCache.info = nil
-	appUpdateCache.channel = ""
-	appUpdateCache.Unlock()
 	appUpdateReady.Lock()
 	appUpdateReady.version, appUpdateReady.path, appUpdateReady.sha256 = "", "", ""
 	appUpdateReady.Unlock()
@@ -220,7 +209,8 @@ func (a *App) SetAppUpdateChannel(channel string) error {
 }
 
 // CheckAppUpdate checks GitHub Releases for a newer Reims-Go version on the
-// configured app update channel. Results are cached for 10 minutes unless force is true.
+// configured app update channel. Results are cached per channel for 5 minutes
+// unless force is true.
 func (a *App) CheckAppUpdate(force bool) (version.UpdateInfo, error) {
 	a.mu.Lock()
 	ch := version.ChannelStable
@@ -229,19 +219,26 @@ func (a *App) CheckAppUpdate(force bool) (version.UpdateInfo, error) {
 	}
 	a.mu.Unlock()
 
-	appUpdateCache.Lock()
-	defer appUpdateCache.Unlock()
-	if !force && appUpdateCache.info != nil && appUpdateCache.channel == ch && time.Since(appUpdateCache.at) < remoteCacheTTL {
-		return *appUpdateCache.info, nil
+	if !force {
+		appUpdateCache.Lock()
+		if entry, ok := appUpdateCache.entries[ch]; ok && time.Since(entry.at) < updateCacheTTL {
+			info := entry.info
+			appUpdateCache.Unlock()
+			return info, nil
+		}
+		appUpdateCache.Unlock()
 	}
-	info, err := version.DefaultSource().CheckUpdateChannel(a.baseCtx(), version.Version, ch)
+
+	info, err := version.DefaultSource().CheckUpdate(a.baseCtx(), version.Version, ch)
 	if err != nil {
 		return info, err
 	}
-	copyInfo := info
-	appUpdateCache.at = time.Now()
-	appUpdateCache.channel = ch
-	appUpdateCache.info = &copyInfo
+	appUpdateCache.Lock()
+	if appUpdateCache.entries == nil {
+		appUpdateCache.entries = make(map[string]appUpdateCacheEntry)
+	}
+	appUpdateCache.entries[ch] = appUpdateCacheEntry{at: time.Now(), info: info}
+	appUpdateCache.Unlock()
 	return info, nil
 }
 

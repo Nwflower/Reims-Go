@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -24,24 +25,31 @@ import (
 
 // Client wraps reims-ctl invocations using an isolated portable runtime.
 type Client struct {
-	Binary string
-	Env    []string
-	Locale i18n.Locale
+	Binary           string
+	Env              []string
+	Locale           i18n.Locale
+	DisplayFixedMode bool
 
 	imagesDir   string
 	registryDir string
 	probeGPUs   func() []host.GPUInfo
 	statFile    func(string) (os.FileInfo, error)
+	checkLaunch func(context.Context, io.Writer) error
 }
 
 func NewClient(cfg *config.Config, installed rt.Installed) *Client {
 	c := &Client{
-		Binary: installed.ReimsCtlPath(),
-		Env:    rt.BuildChildEnv(cfg, installed),
+		Binary:           installed.ReimsCtlPath(),
+		Env:              rt.BuildChildEnv(cfg, installed),
+		DisplayFixedMode: installed.Manifest.HasCapability("display-fixed-mode"),
 	}
 	if cfg != nil {
 		c.Locale = cfg.Locale
 		if cfg.DataRoot != "" {
+			selection := *cfg
+			c.checkLaunch = func(ctx context.Context, warnings io.Writer) error {
+				return rt.CheckLaunchASLR(ctx, selection, installed.QemuPath(), warnings)
+			}
 			c.imagesDir = cfg.ImagesDir()
 			c.registryDir = filepath.Join(cfg.XDGConfigDir(), "reims-ctl")
 			for _, entry := range c.Env {
@@ -55,11 +63,20 @@ func NewClient(cfg *config.Config, installed rt.Installed) *Client {
 	return c
 }
 
+// IsWindowsRawDevicePath reports whether path targets a Windows raw disk,
+// partition, or volume device path.
+func IsWindowsRawDevicePath(path string) bool {
+	return host.IsWindowsRawDevicePath(path)
+}
+
 // DiskPath resolves the system disk path returned by reims-ctl show.
 func (d VMDetail) DiskPath() string {
 	raw := strings.TrimSpace(d.Disk)
 	if idx := strings.LastIndex(raw, " ("); idx > 0 && strings.HasSuffix(raw, ")") {
 		raw = strings.TrimSpace(raw[:idx])
+	}
+	if IsWindowsRawDevicePath(raw) {
+		return raw
 	}
 	raw = config.ExpandHomePath(raw)
 	if filepath.IsAbs(raw) {
@@ -85,10 +102,12 @@ type VMDetail struct {
 	Memory                 string `json:"memory"`
 	Disk                   string `json:"disk"`
 	DiskController         string `json:"disk_controller"`
+	DiskCache              string `json:"disk_cache"`
 	Graphics               string `json:"graphics"`
 	Display                string `json:"display"`
 	Displays               int    `json:"displays"`
 	Resolution             string `json:"resolution"`
+	AutoResolution         bool   `json:"auto_resolution"`
 	GPU                    string `json:"gpu"`
 	HasOpenCore            bool   `json:"has_opencore"`
 	HasInstaller           bool   `json:"has_installer"`
@@ -106,6 +125,7 @@ type VMDetail struct {
 	LogLevel               string `json:"log_level"`
 	StopTimeout            int    `json:"stop_timeout"`
 	Capture                bool   `json:"capture"`
+	CaptureSupported       bool   `json:"capture_supported"`
 	Borderless             bool   `json:"borderless"`
 	ExtraArgs              string `json:"extra_args"`
 	GuestToolsAttached     bool   `json:"guest_tools_attached"`
@@ -115,6 +135,8 @@ type VMDetail struct {
 	GuestToolsPreventSleep bool   `json:"guest_tools_prevent_sleep"`
 	GuestToolsSleepActive  bool   `json:"guest_tools_sleep_active"`
 	GuestToolsAgentVersion int    `json:"guest_tools_agent_version,omitempty"`
+	// GuestToolsDropAccessDenied reflects the guest's live Network Volumes permission status.
+	GuestToolsDropAccessDenied bool `json:"guest_tools_drop_access_denied"`
 	// GuestToolsDisabled is set when the Guest Tools plugin is switched off.
 	GuestToolsDisabled bool   `json:"guest_tools_disabled,omitempty"`
 	SharedDir          string `json:"shared_dir,omitempty"`
@@ -148,9 +170,11 @@ type CreateOpts struct {
 	Disk           string `json:"disk,omitempty"`
 	DiskMode       string `json:"disk_mode,omitempty"`
 	DiskController string `json:"disk_controller,omitempty"`
+	DiskCache      string `json:"disk_cache,omitempty"`
 	Graphics       string `json:"graphics,omitempty"`
 	GPU            string `json:"gpu,omitempty"`
 	Resolution     string `json:"resolution,omitempty"`
+	AutoResolution *bool  `json:"auto_resolution,omitempty"`
 	Displays       int    `json:"displays,omitempty"`
 	Borderless     *bool  `json:"borderless,omitempty"`
 	Capture        *bool  `json:"capture,omitempty"`
@@ -171,7 +195,9 @@ type SetOpts struct {
 	Graphics       string   `json:"graphics,omitempty"`
 	Displays       int      `json:"displays,omitempty"`
 	DiskController string   `json:"disk_controller,omitempty"`
+	DiskCache      string   `json:"disk_cache,omitempty"`
 	Resolution     string   `json:"resolution,omitempty"`
+	AutoResolution *bool    `json:"auto_resolution,omitempty"`
 	Borderless     *bool    `json:"borderless,omitempty"`
 	Capture        *bool    `json:"capture,omitempty"`
 	GPU            string   `json:"gpu,omitempty"`
@@ -215,13 +241,8 @@ func ParseSizeGB(raw string) (float64, bool) {
 	return v, true
 }
 
-// ValidateCreate performs pre-save validation aligned with VZVirtualMachineConfiguration.validate().
-func ValidateCreate(o CreateOpts, rep host.Report) []ValidationIssue {
-	return ValidateCreateLocalized(o, rep, i18n.EnUS)
-}
-
-// ValidateCreateLocalized performs pre-save validation with localized issue messages.
-func ValidateCreateLocalized(o CreateOpts, rep host.Report, loc i18n.Locale) []ValidationIssue {
+// ValidateCreate performs pre-save validation with localized issue messages.
+func ValidateCreate(o CreateOpts, rep host.Report, loc i18n.Locale) []ValidationIssue {
 	var issues []ValidationIssue
 	if o.NetworkMode != "" && o.NetworkMode != "off" && o.NetworkMode != "nat" && o.NetworkMode != "bridge" {
 		issues = append(issues, ValidationIssue{Field: "network_mode", Code: "invalid_network_mode", Message: i18n.T(loc, "validate.invalid_network_mode")})
@@ -256,12 +277,19 @@ func ValidateCreateLocalized(o CreateOpts, rep host.Report, loc i18n.Locale) []V
 		}
 	}
 	if o.Disk != "" {
-		if _, err := os.Stat(o.Disk); err != nil {
+		if IsWindowsRawDevicePath(o.Disk) {
+			if mode := strings.ToLower(strings.TrimSpace(o.DiskMode)); mode != "" && mode != "in-place" && mode != "inplace" {
+				issues = append(issues, ValidationIssue{Field: "disk_mode", Code: "raw_disk_in_place_only", Message: i18n.T(loc, "validate.raw_disk_in_place_only")})
+			}
+		} else if _, err := os.Stat(o.Disk); err != nil {
 			issues = append(issues, ValidationIssue{Field: "disk", Code: "disk_not_found", Message: i18n.T(loc, "validate.disk_not_found")})
 		}
 	}
 	if dc := strings.ToLower(strings.TrimSpace(o.DiskController)); dc != "" && dc != "nvme" && dc != "ahci" && dc != "virtio" {
 		issues = append(issues, ValidationIssue{Field: "disk_controller", Code: "invalid_disk_controller", Message: i18n.T(loc, "validate.invalid_disk_controller")})
+	}
+	if !validDiskCache(o.DiskCache) {
+		issues = append(issues, ValidationIssue{Field: "disk_cache", Code: "invalid_disk_cache", Message: i18n.T(loc, "validate.invalid_disk_cache")})
 	}
 	if o.Installer != "" {
 		if _, err := os.Stat(o.Installer); err != nil {
@@ -290,13 +318,8 @@ func ValidateCreateLocalized(o CreateOpts, rep host.Report, loc i18n.Locale) []V
 	return issues
 }
 
-// ValidateSet validates configuration edits before invoking `reims-ctl set`.
-func ValidateSet(o SetOpts, current VMDetail, rep host.Report) []ValidationIssue {
-	return ValidateSetLocalized(o, current, rep, i18n.EnUS)
-}
-
-// ValidateSetLocalized validates configuration edits with localized issue messages.
-func ValidateSetLocalized(o SetOpts, current VMDetail, rep host.Report, loc i18n.Locale) []ValidationIssue {
+// ValidateSet validates configuration edits with localized issue messages.
+func ValidateSet(o SetOpts, current VMDetail, rep host.Report, loc i18n.Locale) []ValidationIssue {
 	var issues []ValidationIssue
 	if strings.TrimSpace(o.Name) == "" {
 		issues = append(issues, ValidationIssue{Field: "name", Code: "missing_name", Message: i18n.T(loc, "validate.missing_name")})
@@ -323,6 +346,9 @@ func ValidateSetLocalized(o SetOpts, current VMDetail, rep host.Report, loc i18n
 	}
 	if o.DiskController != "" && current.HasInstaller {
 		issues = append(issues, ValidationIssue{Field: "disk_controller", Code: "eject_before_controller_change", Message: i18n.T(loc, "validate.eject_before_controller_change")})
+	}
+	if !validDiskCache(o.DiskCache) {
+		issues = append(issues, ValidationIssue{Field: "disk_cache", Code: "invalid_disk_cache", Message: i18n.T(loc, "validate.invalid_disk_cache")})
 	}
 	if o.GPU != "" && o.GPU != "auto" && strings.HasSuffix(strings.ToLower(o.GPU), ".json") {
 		if _, err := os.Stat(o.GPU); err != nil {
@@ -385,7 +411,12 @@ func BuildCreateArgs(o CreateOpts) ([]string, error) {
 		args = append(args, "--disk", o.Disk)
 		if o.DiskMode != "" {
 			args = append(args, "--disk-mode", o.DiskMode)
+		} else if IsWindowsRawDevicePath(o.Disk) {
+			args = append(args, "--disk-mode", "in-place")
 		}
+	}
+	if dcache := strings.ToLower(strings.TrimSpace(o.DiskCache)); dcache != "" && dcache != "default" {
+		args = append(args, "--disk-cache", dcache)
 	}
 	if o.Graphics != "" {
 		args = append(args, "--graphics", o.Graphics)
@@ -446,17 +477,17 @@ func EffectiveCreateCapture(o CreateOpts) bool {
 	return false
 }
 
-// PostCreateSetOpts returns follow-up `reims-ctl set` options for defaults that
+// PostCreateSetOptsWithCapture returns follow-up `reims-ctl set` options for defaults that
 // `reims-ctl create` does not accept directly (upstream 3731afd defaults to
 // SATA/AHCI and capture=true).
-func PostCreateSetOpts(o CreateOpts) (SetOpts, bool) {
+func PostCreateSetOptsWithCapture(o CreateOpts, captureSupported bool) (SetOpts, bool) {
 	so := SetOpts{Name: o.Name}
 	need := false
 	if dc := EffectiveCreateDiskController(o); dc != "ahci" {
 		so.DiskController = dc
 		need = true
 	}
-	if !EffectiveCreateCapture(o) {
+	if captureSupported && !EffectiveCreateCapture(o) {
 		off := false
 		so.Capture = &off
 		need = true
@@ -464,8 +495,8 @@ func PostCreateSetOpts(o CreateOpts) (SetOpts, bool) {
 	return so, need
 }
 
-// PreviewCreateCommand formats the exact CLI command shown on Step 5 of the wizard.
-func PreviewCreateCommand(o CreateOpts) (string, error) {
+// PreviewCreateCommandWithCapture formats the exact CLI command shown on Step 5 of the wizard.
+func PreviewCreateCommandWithCapture(o CreateOpts, captureSupported bool) (string, error) {
 	args, err := BuildCreateArgs(o)
 	if err != nil {
 		return "", err
@@ -483,7 +514,7 @@ func PreviewCreateCommand(o CreateOpts) (string, error) {
 		return strings.Join(quoted, " ")
 	}
 	cmd := quoteArgs(args)
-	if so, ok := PostCreateSetOpts(o); ok {
+	if so, ok := PostCreateSetOptsWithCapture(o, captureSupported); ok {
 		if setArgs, err := BuildSetArgs(so); err == nil {
 			cmd += " && " + quoteArgs(setArgs)
 		}
@@ -511,6 +542,9 @@ func BuildSetArgs(o SetOpts) ([]string, error) {
 	}
 	if o.DiskController != "" {
 		args = append(args, "--disk-controller", o.DiskController)
+	}
+	if dcache := strings.ToLower(strings.TrimSpace(o.DiskCache)); dcache != "" {
+		args = append(args, "--disk-cache", dcache)
 	}
 	if o.Resolution != "" {
 		args = append(args, "--resolution", o.Resolution)
@@ -594,6 +628,15 @@ func parseDisplayCount(v string) int {
 	return 1
 }
 
+func validDiskCache(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", "default", "writeback", "none", "unsafe":
+		return true
+	default:
+		return false
+	}
+}
+
 // ParseShow parses the text output of `reims-ctl show <name>` while redacting MAC addresses.
 // Paths under the user's home are abbreviated upstream (3731afd, cli.rs:1117,1189-1192).
 func ParseShow(name, text string) VMDetail {
@@ -602,6 +645,7 @@ func ParseShow(name, text string) VMDetail {
 		Displays:       1,
 		Resolution:     "1920x1080",
 		DiskController: "ahci",
+		DiskCache:      "default",
 		Graphics:       "reims-vgpu",
 		GPU:            "auto",
 		Capture:        true,
@@ -640,6 +684,10 @@ func ParseShow(name, text string) VMDetail {
 				d.DiskController = "virtio"
 			default:
 				d.DiskController = "ahci"
+			}
+		case "disk cache":
+			if low := strings.ToLower(strings.TrimSpace(v)); low != "" {
+				d.DiskCache = low
 			}
 		case "graphics":
 			// "VMware SVGA, no GPU acceleration, in QEMU's window" (3731afd
@@ -724,7 +772,7 @@ func ParseShow(name, text string) VMDetail {
 
 func (c *Client) run(ctx context.Context, stdout, stderr io.Writer, args ...string) error {
 	cmd := exec.CommandContext(ctx, c.Binary, args...)
-	configureCmd(cmd)
+	host.HideConsole(cmd)
 	cmd.Env = c.Env
 	if stdout != nil {
 		cmd.Stdout = stdout
@@ -765,6 +813,7 @@ func (c *Client) Show(ctx context.Context, name string) (VMDetail, error) {
 		return VMDetail{}, fmt.Errorf("reims-ctl show %s: %w (%s)", name, err, strings.TrimSpace(errBuf.String()))
 	}
 	d := ParseShow(name, out.String())
+	d.CaptureSupported = c.AllowsSetCapture()
 	applyBorderlessResolutionFallback(&d)
 	return d, nil
 }
@@ -773,29 +822,49 @@ func applyBorderlessResolutionFallback(d *VMDetail) {
 	if !d.Borderless || d.Directory == "" || reResIn.FindString(d.Display) != "" {
 		return
 	}
-	if res := readVMDisplayResolution(d.Directory); res != "" {
+	raw, _ := ReadConfiguredResolution(d.Directory)
+	if res := strings.ToLower(strings.TrimSpace(raw)); reRes.MatchString(res) {
 		d.Resolution = res
 	}
 }
 
-func readVMDisplayResolution(vmDir string) string {
+// ReadConfiguredResolution reads the full display resolution, including per-display values.
+func ReadConfiguredResolution(vmDir string) (raw string, found bool) {
+	if vmDir == "" {
+		return "", false
+	}
 	data, err := os.ReadFile(filepath.Join(vmDir, "vm.toml"))
 	if err != nil {
-		return ""
+		return "", false
 	}
 	var cfg struct {
 		Display struct {
-			Resolution string
+			Resolution *string
 		}
 	}
+	if err := toml.Unmarshal(data, &cfg); err != nil || cfg.Display.Resolution == nil {
+		return "", false
+	}
+	return *cfg.Display.Resolution, true
+}
+
+// ReadConfiguredEnv reads a per-VM environment override from reims-ctl's extra_env table.
+func ReadConfiguredEnv(vmDir, key string) (string, bool) {
+	if vmDir == "" {
+		return "", false
+	}
+	data, err := os.ReadFile(filepath.Join(vmDir, "vm.toml"))
+	if err != nil {
+		return "", false
+	}
+	var cfg struct {
+		ExtraEnv map[string]string `toml:"extra_env"`
+	}
 	if err := toml.Unmarshal(data, &cfg); err != nil {
-		return ""
+		return "", false
 	}
-	res := strings.TrimSpace(cfg.Display.Resolution)
-	if !reRes.MatchString(res) {
-		return ""
-	}
-	return res
+	value, ok := cfg.ExtraEnv[key]
+	return value, ok
 }
 
 func (c *Client) ReadLogs(ctx context.Context, name string, serial bool) (string, error) {
@@ -826,9 +895,16 @@ func (c *Client) Create(ctx context.Context, o CreateOpts, stdout, stderr io.Wri
 }
 
 func (c *Client) Set(ctx context.Context, o SetOpts, stdout, stderr io.Writer) error {
+	skipCapture := o.Capture != nil && !c.AllowsSetCapture()
+	if skipCapture {
+		o.Capture = nil
+	}
 	args, err := BuildSetArgs(o)
 	if err != nil {
 		return err
+	}
+	if skipCapture && len(args) == 2 {
+		return nil
 	}
 	return c.run(ctx, stdout, stderr, args...)
 }
@@ -839,6 +915,11 @@ func (c *Client) Start(ctx context.Context, name string, stdout, stderr io.Write
 		return err
 	}
 	defer release()
+	if c.checkLaunch != nil {
+		if err := c.checkLaunch(ctx, stderr); err != nil {
+			return err
+		}
+	}
 	return c.run(ctx, stdout, stderr, "start", name)
 }
 
@@ -891,8 +972,20 @@ func (c *Client) Delete(ctx context.Context, name string, keepFiles bool, stdout
 	removeVM := func() error {
 		return c.run(ctx, stdout, stderr, BuildDeleteArgs(name, keepFiles)...)
 	}
-	if c.imagesDir == "" {
+	if c.imagesDir == "" && c.registryDir == "" {
 		return removeVM()
 	}
-	return c.deleteWithCoW(ctx, name, keepFiles, removeVM)
+	return c.deleteWithCoW(ctx, name, keepFiles, stdout, removeVM)
+}
+
+// IsRunning reports whether the VM runs, either in d or in a fresh list.
+func (c *Client) IsRunning(ctx context.Context, d VMDetail) bool {
+	if d.State == "running" {
+		return true
+	}
+	list, err := c.List(ctx)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(list, func(vm VMListItem) bool { return vm.Name == d.Name && vm.State == "running" })
 }

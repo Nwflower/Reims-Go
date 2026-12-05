@@ -191,7 +191,7 @@ func TestValidateThemeCSSAndContributionBlocksBypasses(t *testing.T) {
 		{"traversal-url", `.rg-p-shell { background: url("../../secret.png"); }`},
 	}
 	for _, tc := range badCSS {
-		if err := ValidateThemeCSSSafety(tc.css); err == nil {
+		if err := ValidateThemeCSSSafety(tc.css, ""); err == nil {
 			t.Errorf("ValidateThemeCSSSafety(%s) expected error, got nil", tc.name)
 		}
 	}
@@ -204,10 +204,10 @@ func TestValidateThemeCSSAndContributionBlocksBypasses(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "assets", "bg.png"), []byte("png"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := ValidateThemeCSSSafetyInDir(`.rg-p-shell { background: url("assets/bg.png"); }`, dir); err != nil {
+	if err := ValidateThemeCSSSafety(`.rg-p-shell { background: url("assets/bg.png"); }`, dir); err != nil {
 		t.Errorf("valid local asset rejected: %v", err)
 	}
-	if err := ValidateThemeCSSSafetyInDir(`.rg-p-shell { background: url("assets/missing.png"); }`, dir); err == nil {
+	if err := ValidateThemeCSSSafety(`.rg-p-shell { background: url("assets/missing.png"); }`, dir); err == nil {
 		t.Error("missing local asset should be rejected")
 	}
 

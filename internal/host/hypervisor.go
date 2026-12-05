@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"github.com/Nwflower/reims-go/internal/atomicfile"
 )
 
 const (
@@ -126,39 +128,12 @@ func pendingBootFilePath(dataRoot string) string {
 	return filepath.Join(dataRoot, "tmp", pendingBootFileName)
 }
 
-func writePendingFileAtomic(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	f, err := os.CreateTemp(dir, ".hypervisor-pending-*")
-	if err != nil {
-		return err
-	}
-	tmpName := f.Name()
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	return nil
-}
-
 // RecordPendingHypervisorBoot records (or clears) the pending hypervisor boot
 // mode for the current OS boot session. If <dataRoot>/tmp already exists, it is
 // also persisted atomically there so reopening Reims-Go before restarting
 // Windows retains the indicator without writing to uninitialized paths.
 func RecordPendingHypervisorBoot(dataRoot string, liveState WHPXState, enable bool) string {
 	return recordPendingHypervisorBootSession(dataRoot, liveState, enable, currentBootSession())
-}
-
-func recordPendingHypervisorBootAt(dataRoot string, liveState WHPXState, enable bool, bootEpoch int64) string {
-	return recordPendingHypervisorBootSession(dataRoot, liveState, enable, bootSession{EpochSec: bootEpoch})
 }
 
 func recordPendingHypervisorBootSession(dataRoot string, liveState WHPXState, enable bool, sess bootSession) string {
@@ -190,7 +165,7 @@ func recordPendingHypervisorBootSession(dataRoot string, liveState WHPXState, en
 		tmpDir := filepath.Dir(p)
 		if st, err := os.Stat(tmpDir); err == nil && st.IsDir() {
 			if raw, merr := json.Marshal(rec); merr == nil {
-				if writePendingFileAtomic(p, append(raw, '\n')) == nil {
+				if atomicfile.Write(p, append(raw, '\n'), 0o600) == nil {
 					if pendingBootPath != "" && pendingBootPath != p {
 						_ = os.Remove(pendingBootPath)
 					}
@@ -206,10 +181,6 @@ func recordPendingHypervisorBootSession(dataRoot string, liveState WHPXState, en
 // boot session. Read-only: never creates directories or writes files during Inspect.
 func ReadPendingHypervisorBoot(dataRoot string, liveState WHPXState) string {
 	return readPendingHypervisorBootSession(dataRoot, liveState, currentBootSession())
-}
-
-func readPendingHypervisorBootAt(dataRoot string, liveState WHPXState, bootEpoch int64) string {
-	return readPendingHypervisorBootSession(dataRoot, liveState, bootSession{EpochSec: bootEpoch})
 }
 
 func readPendingHypervisorBootSession(dataRoot string, liveState WHPXState, sess bootSession) string {

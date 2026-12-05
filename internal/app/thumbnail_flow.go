@@ -12,12 +12,14 @@ import (
 	"errors"
 	"fmt"
 	"image/png"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/atomicfile"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/host"
@@ -41,8 +43,7 @@ var thumbLocks = struct {
 	locks map[string]*sync.Mutex
 }{locks: make(map[string]*sync.Mutex)}
 
-func (a *App) thumbPath(name string) string { return a.thumbPathForDriver("", name) }
-func (a *App) thumbPathForDriver(driverID, name string) string {
+func (a *App) thumbPath(driverID, name string) string {
 	a.mu.Lock()
 	dir := a.cfg.XDGCacheDir()
 	a.mu.Unlock()
@@ -58,8 +59,7 @@ func (a *App) thumbPathForDriver(driverID, name string) string {
 	return filepath.Join(dir, "thumbs", prefix+name+".jpg")
 }
 
-func vmThumbLock(name string) *sync.Mutex { return vmThumbLockForDriver("", name) }
-func vmThumbLockForDriver(driverID, name string) *sync.Mutex {
+func vmThumbLock(driverID, name string) *sync.Mutex {
 	key := vmKeyForDriver(driverID, name)
 	thumbLocks.mu.Lock()
 	defer thumbLocks.mu.Unlock()
@@ -77,7 +77,7 @@ func releaseVMThumbnail(name string) { releaseVMThumbnailForDriver("", name) }
 
 func releaseVMThumbnailForDriver(driverID, name string) {
 	key := vmKeyForDriver(driverID, name)
-	mu := vmThumbLockForDriver(driverID, name)
+	mu := vmThumbLock(driverID, name)
 	mu.Lock()
 	thumbLocks.mu.Lock()
 	if thumbLocks.locks[key] == mu {
@@ -89,15 +89,12 @@ func releaseVMThumbnailForDriver(driverID, name string) {
 
 // GetVMThumbnail returns the VM's screen: a fresh frame while it runs, else
 // the last one saved. An empty DataURL means there is no frame to show.
-func (a *App) GetVMThumbnail(name string) (VMThumbnail, error) {
-	return a.GetVMThumbnailWithDriver("", name)
-}
-func (a *App) GetVMThumbnailWithDriver(driverID, name string) (VMThumbnail, error) {
-	path := a.thumbPathForDriver(driverID, name)
-	mu := vmThumbLockForDriver(driverID, name)
+func (a *App) GetVMThumbnail(driverID, name string) (VMThumbnail, error) {
+	path := a.thumbPath(driverID, name)
+	mu := vmThumbLock(driverID, name)
 	if mu.TryLock() {
 		defer mu.Unlock()
-		if t, ok := a.captureThumbWithDriver(driverID, name, path); ok {
+		if t, ok := a.captureThumb(driverID, name, path); ok {
 			return t, nil
 		}
 	}
@@ -106,8 +103,7 @@ func (a *App) GetVMThumbnailWithDriver(driverID, name string) (VMThumbnail, erro
 
 // FocusVMWindow brings a running VM's QEMU display window to the foreground,
 // restoring it first if minimized.
-func (a *App) FocusVMWindow(name string) error { return a.FocusVMWindowWithDriver("", name) }
-func (a *App) FocusVMWindowWithDriver(driverID, name string) error {
+func (a *App) FocusVMWindow(driverID, name string) error {
 	info, err := a.resolveVMInfo(driverID, name)
 	if err != nil {
 		return err
@@ -118,7 +114,7 @@ func (a *App) FocusVMWindowWithDriver(driverID, name string) error {
 		if !ok {
 			return fmt.Errorf("%s has no ready endpoint to open", name)
 		}
-		return a.OpenVMEndpointWithDriver(info.DriverID, info.Name, ep.Kind, "")
+		return a.OpenVMEndpoint(info.DriverID, info.Name, ep.Kind, "")
 	}
 	vm, ok := a.polledVMForDriver(info.DriverID, name)
 	if !ok || vm.State != "running" {
@@ -142,10 +138,7 @@ func (a *App) FocusVMWindowWithDriver(driverID, name string) error {
 }
 
 // ToggleVMFullscreen switches the running VM's display through its owning driver.
-func (a *App) ToggleVMFullscreen(name string) (bool, error) {
-	return a.ToggleVMFullscreenWithDriver("", name)
-}
-func (a *App) ToggleVMFullscreenWithDriver(driverID, name string) (bool, error) {
+func (a *App) ToggleVMFullscreen(driverID, name string) (bool, error) {
 	a.mu.Lock()
 	preference := a.cfg.Locale
 	a.mu.Unlock()
@@ -185,14 +178,13 @@ func (a *App) ToggleVMFullscreenWithDriver(driverID, name string) (bool, error) 
 		return false, i18n.NewCodedError(loc, "E_FULLSCREEN_FAILED", "err.fullscreen_failed", vars, err)
 	}
 	a.emitVMLogForDriver(vm.DriverID, name, fmt.Sprintf("VM window full screen: %t", fullscreen))
-	a.emitLifecycleStateChanged()
+	a.emitStateChanged()
 	return fullscreen, nil
 }
 
 // CopyVMScreenshot captures a full-resolution frame from a running VM over QMP
 // and writes it as a PNG/DIB image to the Windows clipboard.
-func (a *App) CopyVMScreenshot(name string) error { return a.CopyVMScreenshotWithDriver("", name) }
-func (a *App) CopyVMScreenshotWithDriver(driverID, name string) error {
+func (a *App) CopyVMScreenshot(driverID, name string) error {
 	info, err := a.resolveVMInfo(driverID, name)
 	if err != nil {
 		return err
@@ -211,7 +203,7 @@ func (a *App) CopyVMScreenshotWithDriver(driverID, name string) error {
 	if route.kind == consoleRouteQMP && route.vm.Directory == "" {
 		return fmt.Errorf("VM %s is not running", name)
 	}
-	mu := vmThumbLockForDriver(driverID, name)
+	mu := vmThumbLock(driverID, name)
 	mu.Lock()
 	defer mu.Unlock()
 
@@ -237,10 +229,7 @@ func (a *App) CopyVMScreenshotWithDriver(driverID, name string) error {
 	return nil
 }
 
-func (a *App) captureThumb(name, path string) (VMThumbnail, bool) {
-	return a.captureThumbWithDriver("", name, path)
-}
-func (a *App) captureThumbWithDriver(driverID, name, path string) (VMThumbnail, bool) {
+func (a *App) captureThumb(driverID, name, path string) (VMThumbnail, bool) {
 	typing.mu.Lock()
 	busy := typing.busy[vmKeyForDriver(driverID, name)]
 	typing.mu.Unlock()
@@ -293,11 +282,10 @@ func (a *App) captureThumbWithDriver(driverID, name, path string) (VMThumbnail, 
 	if err != nil {
 		return VMThumbnail{}, false
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err == nil {
-		part := path + ".part"
-		if os.WriteFile(part, jpg, 0o644) == nil {
-			_ = os.Rename(part, path)
-		}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		log.Printf("[thumb] create cache dir failed (%s): %v", filepath.Dir(path), err)
+	} else if err := atomicfile.Write(path, jpg, 0o644); err != nil {
+		log.Printf("[thumb] write cache failed (%s): %v", path, err)
 	}
 	return VMThumbnail{
 		DataURL:    "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpg),

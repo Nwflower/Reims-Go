@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/i18n"
@@ -27,6 +28,8 @@ var (
 	reKeyCombo        = regexp.MustCompile(`^[a-z0-9_]+(\+[a-z0-9_]+)*$`)
 	reKeymapName      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 )
+
+var packageInstallLocks sync.Map // plugin parent directory -> *sync.Mutex
 
 // ForbiddenMarketPatterns enforces §1.3 & §9 market redlines: reject Apple
 // proprietary payloads, closed firmware, and SMBIOS literal secrets.
@@ -236,6 +239,9 @@ func ValidateManifest(m Manifest, hostVersion string, isBuiltinOrBundled bool) e
 		if err := ValidateThemeContribution(th, ""); err != nil {
 			return err
 		}
+	}
+	if err := ValidatePluginIcon(m.Icon, isBuiltinOrBundled); err != nil {
+		return err
 	}
 	if err := validateUIContract(m); err != nil {
 		return err
@@ -556,7 +562,7 @@ func InstallArchive(layout PluginsLayout, archivePath string, opts PackageInstal
 	cleanupStage := true
 	defer func() {
 		if cleanupStage {
-			_ = os.RemoveAll(stageDir)
+			_ = removePackageDir(stageDir)
 		}
 	}()
 
@@ -649,26 +655,44 @@ func InstallArchive(layout PluginsLayout, archivePath string, opts PackageInstal
 	if err != nil {
 		return nil, fmt.Errorf("invalid plugin install target: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Dir(finalDir), 0o755); err != nil {
-		return nil, err
-	}
-	// If same version already exists, replace atomically via backup swap.
+	parentDir := filepath.Clean(filepath.Dir(finalDir))
 	backupDir := ""
-	if _, err := os.Stat(finalDir); err == nil {
-		backupDir = finalDir + ".prev-" + fmt.Sprintf("%d", time.Now().UnixNano())
-		if err := os.Rename(finalDir, backupDir); err != nil {
-			return nil, fmt.Errorf("prepare upgrade swap: %w", err)
+	activationErr := func() error {
+		lock, _ := packageInstallLocks.LoadOrStore(parentDir, &sync.Mutex{})
+		installMu := lock.(*sync.Mutex)
+		installMu.Lock()
+		defer installMu.Unlock()
+
+		if err := os.MkdirAll(parentDir, 0o755); err != nil {
+			return err
 		}
-	}
-	if err := os.Rename(stageDir, finalDir); err != nil {
-		if backupDir != "" {
-			_ = os.Rename(backupDir, finalDir)
+		// If same version already exists, replace atomically via backup swap.
+		if _, err := os.Stat(finalDir); err == nil {
+			backupDir = finalDir + ".prev-" + fmt.Sprintf("%d", time.Now().UnixNano())
+			if err := renamePackageDir(finalDir, backupDir); err != nil {
+				return fmt.Errorf("prepare upgrade swap: %w", err)
+			}
 		}
-		return nil, fmt.Errorf("activate plugin package: %w", err)
+		if err := renamePackageDir(stageDir, finalDir); err != nil {
+			action := "activate plugin package"
+			if isTransientRenameLockErr(err) {
+				action += " (directory may be temporarily locked by antivirus or another process)"
+			}
+			if backupDir == "" {
+				_ = os.Remove(parentDir)
+			} else if rollbackErr := renamePackageDir(backupDir, finalDir); rollbackErr != nil {
+				return fmt.Errorf("%s: %w; restore previous version from %s also failed: %w", action, err, backupDir, rollbackErr)
+			}
+			return fmt.Errorf("%s: %w", action, err)
+		}
+		cleanupStage = false
+		return nil
+	}()
+	if activationErr != nil {
+		return nil, activationErr
 	}
-	cleanupStage = false
 	if backupDir != "" {
-		_ = os.RemoveAll(backupDir)
+		_ = removePackageDir(backupDir)
 	}
 
 	entryAbs := ""
@@ -682,16 +706,6 @@ func InstallArchive(layout PluginsLayout, archivePath string, opts PackageInstal
 		EntryPath:  entryAbs,
 		EntryHash:  entryHash,
 	}, nil
-}
-
-// DoctorDirectory validates a plugin directory (installed or local dev link),
-// checking manifest, SHA256SUMS (if present), static risk rules, CSS safety,
-// and UI contract compliance (§5.1, §10).
-func DoctorDirectory(dir string, hostVersion string, contract *UIContract) []DoctorFinding {
-	return ScanDirectory(dir, hostVersion, ScanOptions{
-		Contract:         contract,
-		RequireChecksums: false,
-	}).ToDoctorFindings()
 }
 
 var (
@@ -1109,15 +1123,6 @@ func verifyEd25519Signature(message, sigRaw []byte, keyring []SigningKey) (Trust
 	return TrustCommunity, errors.New("signature did not match any trusted signing key")
 }
 
-func pathWithinRoot(root, candidate string) bool {
-	if runtime.GOOS == "windows" {
-		r := strings.ToLower(root)
-		c := strings.ToLower(candidate)
-		return c == r || strings.HasPrefix(c, r+string(os.PathSeparator))
-	}
-	return candidate == root || strings.HasPrefix(candidate, root+string(os.PathSeparator))
-}
-
 func validateDiskContributions(m Manifest, rootDir string) error {
 	for _, th := range m.Contributes.Themes {
 		if err := ValidateThemeContribution(th, rootDir); err != nil {
@@ -1135,63 +1140,6 @@ func validateDiskContributions(m Manifest, rootDir string) error {
 		}
 	}
 	return nil
-}
-
-func safeJoin(root, rel string) (string, error) {
-	absRoot, err := filepath.Abs(root)
-	if err != nil {
-		return "", fmt.Errorf("resolve root path: %w", err)
-	}
-	cleanRoot := filepath.Clean(absRoot)
-	joined := filepath.Clean(filepath.Join(cleanRoot, filepath.FromSlash(rel)))
-	if !pathWithinRoot(cleanRoot, joined) {
-		return "", fmt.Errorf("path traversal blocked: %q", rel)
-	}
-	// Guard against symlinks / NTFS junctions escaping rootDir, including when
-	// the leaf path does not exist yet (check nearest existing ancestor).
-	evalRoot := cleanRoot
-	if r, err := filepath.EvalSymlinks(cleanRoot); err == nil {
-		evalRoot = filepath.Clean(r)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", fmt.Errorf("evaluate root path: %w", err)
-	}
-
-	evalJoined, err := filepath.EvalSymlinks(joined)
-	if err == nil {
-		evalJoined = filepath.Clean(evalJoined)
-		if !pathWithinRoot(evalRoot, evalJoined) {
-			return "", fmt.Errorf("symlink traversal blocked: %q", rel)
-		}
-		return evalJoined, nil
-	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return "", fmt.Errorf("evaluate path %q: %w", rel, err)
-	}
-
-	// Walk upward to the nearest existing ancestor directory and verify it resolves within evalRoot.
-	cur := joined
-	var tail []string
-	for cur != cleanRoot {
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			break
-		}
-		tail = append(tail, filepath.Base(cur))
-		cur = parent
-		if evalAnc, aErr := filepath.EvalSymlinks(cur); aErr == nil {
-			evalAnc = filepath.Clean(evalAnc)
-			if !pathWithinRoot(evalRoot, evalAnc) {
-				return "", fmt.Errorf("symlink ancestor traversal blocked: %q", rel)
-			}
-			for i := len(tail) - 1; i >= 0; i-- {
-				evalAnc = filepath.Join(evalAnc, tail[i])
-			}
-			return evalAnc, nil
-		} else if !errors.Is(aErr, os.ErrNotExist) {
-			return "", fmt.Errorf("evaluate ancestor path %q: %w", rel, aErr)
-		}
-	}
-	return joined, nil
 }
 
 func fileSHA256Hex(p string) (string, error) {

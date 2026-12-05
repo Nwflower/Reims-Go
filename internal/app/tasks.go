@@ -16,7 +16,6 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/vmstart"
-	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 const (
@@ -295,14 +294,6 @@ func (m *taskManager) cancelAll() {
 	}
 }
 
-func (m *taskManager) dismiss(id string) {
-	m.mu.Lock()
-	if e, ok := m.tasks[id]; ok && e.task.Status != TaskRunning {
-		delete(m.tasks, id)
-	}
-	m.mu.Unlock()
-}
-
 func (m *taskManager) get(id string) (Task, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -367,9 +358,7 @@ func (r *rateMeter) add(done int64) float64 {
 
 func (a *App) taskEmitter() func(Task) {
 	return func(t Task) {
-		if a.ctx != nil {
-			wailsRuntime.EventsEmit(a.ctx, "reims:task", t)
-		}
+		a.emit("reims:task", t)
 	}
 }
 
@@ -381,9 +370,6 @@ func (a *App) GetTasks() []Task {
 
 // CancelTask stops a cancelable task (a download pauses; rerunning resumes it).
 func (a *App) CancelTask(id string) error { return tasks.cancel(id) }
-
-// DismissTask forgets a finished task.
-func (a *App) DismissTask(id string) { tasks.dismiss(id) }
 
 func (a *App) ensureTaskEmitter() {
 	tasks.mu.Lock()
@@ -399,17 +385,18 @@ func (a *App) ensureTaskEmitter() {
 // a "<vm>: " prefix, which is dropped from the step. Each new step is logged
 // once, so the log keeps the milestones without one line per percent.
 // finish closes the task with the command's error.
-func (a *App) ctlTaskWriter(kind, vm string) (w io.Writer, finish func(error)) {
-	_, w, finish = a.ctlTaskWriterWithCancel(kind, vm, nil)
-	return w, finish
-}
-
-func (a *App) ctlTaskWriterWithCancel(kind, vm string, cancel context.CancelFunc) (id string, w io.Writer, finish func(error)) {
+func (a *App) ctlTaskWriter(kind, vm string, cancel context.CancelFunc) (id string, w io.Writer, finish func(error)) {
 	a.ensureTaskEmitter()
 	id = tasks.start(kind, vm, vm, cancel)
 	lastStep := ""
 	lastLogAt := time.Now()
-	trim := func(s string) string { return strings.TrimPrefix(s, vm+": ") }
+	// vm is a VM name or a VM key.
+	name := vmNameFromKey(vm)
+	source := vm
+	if name == vm {
+		source = vmKey(vm)
+	}
+	trim := func(s string) string { return strings.TrimPrefix(s, name+": ") }
 	w = vmstart.LineWriter(func(line string) {
 		u, ok := host.ParseCtlLine(line)
 		if !ok {
@@ -420,19 +407,19 @@ func (a *App) ctlTaskWriterWithCancel(kind, vm string, cancel context.CancelFunc
 			if u.Step != lastStep {
 				lastStep = u.Step
 				lastLogAt = time.Now()
-				a.emitLog(vm, u.Step)
+				a.emitLog(source, u.Step)
 			} else if time.Since(lastLogAt) >= 30*time.Second {
 				lastLogAt = time.Now()
 				if u.Total > 0 {
-					a.emitLog(vm, fmt.Sprintf("%s: %.0f%% (%.1f / %.1f MB)", u.Step, u.Percent, float64(u.Done)/1e6, float64(u.Total)/1e6))
+					a.emitLog(source, fmt.Sprintf("%s: %.0f%% (%.1f / %.1f MB)", u.Step, u.Percent, float64(u.Done)/1e6, float64(u.Total)/1e6))
 				} else if u.Done > 0 {
-					a.emitLog(vm, fmt.Sprintf("%s: %.1f MB", u.Step, float64(u.Done)/1e6))
+					a.emitLog(source, fmt.Sprintf("%s: %.1f MB", u.Step, float64(u.Done)/1e6))
 				}
 			}
 			tasks.update(id, u)
 			return
 		}
-		a.emitLog(vm, line)
+		a.emitLog(source, line)
 		step := trim(u.Message)
 		lastStep = step
 		lastLogAt = time.Now()

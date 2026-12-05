@@ -92,7 +92,7 @@ export const IconButton = React.forwardRef<HTMLButtonElement, IconButtonProps>(
 )
 IconButton.displayName = 'IconButton'
 
-export type StatusKind = 'running' | 'stopped' | 'suspended' | 'busy' | 'broken' | 'warn'
+type StatusKind = 'running' | 'stopped' | 'suspended' | 'busy' | 'broken' | 'warn'
 
 export function statusKind(state: string): StatusKind {
   if (state === 'running') return 'running'

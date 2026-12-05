@@ -13,7 +13,6 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/host"
-	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 type SharedFolderInfo struct {
@@ -382,8 +381,6 @@ func (a *App) changeVMSharedFolder(vmName, vmDir, folderID, action, hostPath str
 	}
 	srv.RegisterVM(validated)
 	a.emitVMLog(vmName, fmt.Sprintf("Shared folder id=%s mode=%s count=%d", id, logMode, len(cfg.SharedFolders)))
-	if a.ctx != nil {
-		wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
-	}
+	a.emitStateChanged()
 	return settings, nil
 }

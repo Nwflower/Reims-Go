@@ -80,8 +80,13 @@ const FolderStep: React.FC<StepProps> = ({ locale, locales, state, tr, onLocale,
   }, [selected])
 
   const browse = async () => {
-    const dir = await api.PickDirectory(tr('setupTitle')).catch(() => '')
-    if (dir) { setCustom(dir); setCustomMode(true); setSelected(dir) }
+    try {
+      const dir = await api.PickDirectory(tr('setupTitle'))
+      if (dir) { setCustom(dir); setCustomMode(true); setSelected(dir) }
+    } catch (e) {
+      console.warn('[setup] PickDirectory failed:', e)
+      onError(tr('failGeneric'), e)
+    }
   }
 
   const next = async () => {
@@ -203,6 +208,18 @@ const RuntimeStep: React.FC<StepProps> = ({ locale, tr, state, runtimeTask, onCh
   const ready = !!state.active_runtime
   const { host } = state
   const [enabling, setEnabling] = useState(false)
+  const [activating, setActivating] = useState('')
+  const activate = async (commit: string) => {
+    setActivating(commit)
+    try {
+      await api.UseRuntime(commit)
+      onFolderDone()
+    } catch (e) {
+      onError(tr('runtimeActivationFailed'), e)
+    } finally {
+      setActivating('')
+    }
+  }
   const enableWHPX = async () => {
     setEnabling(true)
     try {
@@ -294,6 +311,16 @@ const RuntimeStep: React.FC<StepProps> = ({ locale, tr, state, runtimeTask, onCh
           onInstall={onInstallRuntime}
           onCancel={onCancelTask}
         />
+        {(state.runtimes ?? []).filter((rt) => !rt.active).map((rt) => (
+          <div className="row" key={rt.commit}>
+            <div className="row-main"><div className="row-title mono">{rt.commit}</div></div>
+            <div className="row-right">
+              <Button busy={activating === rt.commit} disabled={!!activating} onClick={() => activate(rt.commit)}>
+                {tr('activate')}
+              </Button>
+            </div>
+          </div>
+        ))}
       </div>
       <div className="setup-foot">
         <Button variant="ghost" onClick={onImportRuntime}>{tr('setupImport')}</Button>

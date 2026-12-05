@@ -1,4 +1,5 @@
 {
+  "plugin.runtime_settings_skipped": "当前运行时无法应用以下设置：{settings}。切换到支持这些功能的运行时即可使用。",
   "network.log.create_network_prepare": "正在准备网络依赖并检查出口",
   "network.log.mode_applied": "网络模式已应用：{mode}",
   "network.log.uplink_switched": "桥接出口已更换，已通知主网卡重新连接并续租 DHCP",
@@ -174,8 +175,8 @@
       "new"
     ]
   },
-  "err.gpu_icd_stale": {
-    "message": "原显卡的 Vulkan ICD 文件已不存在（{path}）。在设置 → 图形与显示器中重新选择显卡，或选择自动",
+  "compat.gpu_icd_auto": {
+    "message": "Vulkan 清单不可用（{path}），已将显卡选择改为自动",
     "$params": [
       "path"
     ]
@@ -240,6 +241,12 @@
   },
   "runtime.empty": "尚未安装任何便携运行时。",
   "runtime.install_in_use": "停止使用此运行时的虚拟机后再试一次导入",
+  "runtime.installed_not_activated": {
+    "message": "运行时 {commit} 已安装，点击「激活」重试",
+    "$params": [
+      "commit"
+    ]
+  },
   "runtime.not_found": {
     "message": "未找到运行时 \"{name}\"",
     "$params": [
@@ -259,12 +266,6 @@
       "name"
     ]
   },
-  "vm.resize.stop_first": {
-    "message": "请先停止 {name} 再扩容虚拟磁盘",
-    "$params": [
-      "name"
-    ]
-  },
   "vm.resize.done": {
     "message": "{name}：虚拟磁盘已扩容 {before, number, .0} GB -> {after, number, .0} GB\n请在 macOS 终端执行以下命令扩展 APFS 容器：\n  {cmd}",
     "$params": [
@@ -272,12 +273,6 @@
       "before",
       "after",
       "cmd"
-    ]
-  },
-  "vm.compact.stop_first": {
-    "message": "请先停止 {name} 再回收磁盘空间",
-    "$params": [
-      "name"
     ]
   },
   "vm.compact.done": {
@@ -299,6 +294,10 @@
     ]
   },
   "err.runtime_not_installed": "未找到已激活的便携运行时，请先执行 `reims-go runtime install <归档路径>`",
+  "err.qemu_aslr.cancelled": "已取消 Windows 管理员授权，QEMU ASLR 设置保持原样",
+  "err.qemu_aslr.image_policy": "Windows 已按程序名为 qemu-system-x86_64.exe 配置防护，已跳过此运行时的 ASLR 规则。可在 Windows 安全中心的「漏洞保护 → 程序设置」中管理 QEMU 的 ASLR",
+  "err.runtime_changed": "操作期间运行时已切换，请重试以使用当前选定的版本。",
+  "runtime.qemu_aslr.warning": "本次启动未能确认 QEMU 的 ASLR 设置。可在「内核」页关闭再开启 ASLR 以重试。",
   "err.macos.disabled": "「macOS 虚拟机支持」插件已停用，请先在插件页启用",
   "err.vm_not_running": "虚拟机 {name} 未运行",
   "err.computer_use.disabled": "虚拟机交互服务已停用，请在插件页启用后重试",
@@ -310,6 +309,7 @@
   "err.computer_use.phase.recovery": "恢复模式",
   "err.computer_use.access_disabled": "MCP 插件在设置中无权访问虚拟机 {name}",
   "err.computer_use.not_owned": "虚拟机 {name} 不是 MCP 创建的临时克隆",
+  "err.computer_use.secret_missing": "该虚拟机未保存登录密码，无法自动输入。请在 Reims-Go 的 MCP 服务设置中填写 macOS 登录密码后重试。",
   "err.computer_use.restore_confirmation": "在 Reims-Go 中确认后才能还原虚拟机 {name} 的快照",
   "err.fullscreen_vmware_svga": "在 {name} 的 QEMU 窗口中按 Ctrl+Alt+F 切换全屏",
   "err.app_window_unavailable": "独立窗口仅支持 Windows 上运行的 macOS 虚拟机",
@@ -471,6 +471,30 @@
       "name"
     ]
   },
+  "validate.default_dir_not_empty": {
+    "message": "默认目录 {dir} 非空，更换名称、选择空目录或先清理旧目录",
+    "$params": [
+      "dir"
+    ]
+  },
+  "validate.dir_not_empty": {
+    "message": "目标目录 {dir} 非空，选择新目录或空目录",
+    "$params": [
+      "dir"
+    ]
+  },
+  "validate.dir_not_directory": {
+    "message": "目标路径 {dir} 不是目录，选择新目录或空目录",
+    "$params": [
+      "dir"
+    ]
+  },
+  "validate.dir_inaccessible": {
+    "message": "目标目录 {dir} 无法访问，检查权限或选择其他目录",
+    "$params": [
+      "dir"
+    ]
+  },
   "validate.missing_name": "虚拟机名称不能为空",
   "validate.invalid_cpus": {
     "message": "虚拟处理器核数须在 1 到 {max} 之间",
@@ -497,7 +521,11 @@
   "validate.missing_release": "请选择要离线安装的 macOS 版本",
   "validate.invalid_disk_size": "新建磁盘上限不能小于 32G（推荐 128G）",
   "validate.disk_not_found": "所选虚拟磁盘文件不存在",
+  "validate.raw_disk_in_place_only": "Windows 裸分区或物理盘路径仅支持原地直挂（in-place）",
+  "validate.raw_disk_requires_runtime": "当前运行时不支持 Windows 裸分区/物理盘直通，请更新至新版运行时",
   "validate.invalid_disk_controller": "磁盘控制器仅支持 nvme、ahci 或 virtio",
+  "validate.invalid_disk_cache": "磁盘缓存策略仅支持 default、writeback、none 或 unsafe",
+  "validate.disk_cache_requires_runtime": "当前运行时不支持 --disk-cache，请更新至新版运行时",
   "validate.installer_not_found": "所选安装镜像文件不存在",
   "validate.gpu_icd_not_found": "所选 Vulkan ICD JSON 文件不存在",
   "validate.invalid_resolution": "分辨率格式须为 宽x高（如 1920x1080）",
@@ -509,13 +537,6 @@
     "message": "不支持的音频后端 \"{backend}\"",
     "$params": [
       "backend"
-    ]
-  },
-  "tray.running.one": "Reims-Go — 1 台虚拟机运行中",
-  "tray.running.many": {
-    "message": "Reims-Go — {count} 台虚拟机运行中",
-    "$params": [
-      "count"
     ]
   },
   "tray.running": {
@@ -566,12 +587,6 @@
   },
   "tray.notify.resume_fail": {
     "message": "无法恢复 {name}",
-    "$params": [
-      "name"
-    ]
-  },
-  "tray.notify.discard_suspend_fail": {
-    "message": "无法放弃 {name} 的挂起状态",
     "$params": [
       "name"
     ]
@@ -843,35 +858,6 @@
       "code"
     ]
   },
-  "vmstart.pin.skipped": {
-    "message": "[CPU] 跳过绑核：虚拟机配置了 {vcpus} vCPU，超过可用安全绑定线程上限（P 核仅 {pthreads} 线程），已使用全部核心避免超售卡顿",
-    "$params": [
-      "vcpus",
-      "pthreads"
-    ]
-  },
-  "vmstart.pin.non_lpe": {
-    "message": "[CPU] 虚拟机配置了 {vcpus} vCPU（超过 {pthreads} 个 P 核线程），已自动将 QEMU (PID {pid}) 绑定到 P+E 核（{cores} 核 / {threads} 线程，掩码 {mask}；仅排除 {lpe} 个慢速 LP-E 核）",
-    "$params": [
-      "vcpus",
-      "pthreads",
-      "pid",
-      "cores",
-      "threads",
-      "mask",
-      "lpe"
-    ]
-  },
-  "vmstart.pin.pcores": {
-    "message": "[CPU] 已将 QEMU (PID {pid}) 绑定到 {cores} 个 P 核（{threads} 个逻辑线程，掩码 {mask}；未占用 {excluded} 个 E 核）",
-    "$params": [
-      "pid",
-      "cores",
-      "threads",
-      "mask",
-      "excluded"
-    ]
-  },
   "affinity.eco_suffix": "，已禁用 EcoQoS 节流",
   "affinity.applied.pcores": {
     "message": "[CPU] 已将 QEMU (PID {pid}) 绑定到 P 核（{count} 个逻辑处理器，掩码 {mask}{eco}）",
@@ -1099,25 +1085,6 @@
   },
   "err.affinity.empty_mask": "请至少选择 1 个可用的逻辑处理器",
   "core.preflight.whpx_irqchip_advice": "宿主不支持 nested-virt 属性且当前运行时未包含非致命降级补丁，启动虚拟机时将自动附加 kernel-irqchip=off",
-  "core.start.warn.offline_helper_skipped": {
-    "message": "已跳过离线装机辅助盘挂载：{err}",
-    "$params": [
-      "err"
-    ]
-  },
-  "core.start.warn.opencore_picker_failed": {
-    "message": "未能更新 OpenCore 启动选择器配置：{err}",
-    "$params": [
-      "err"
-    ]
-  },
-  "core.start.warn.opencore_lang_failed": {
-    "message": "未能向 OpenCore 写入客户机语言设置：{err}",
-    "$params": [
-      "err"
-    ]
-  },
-  "core.start.warn.whpx_irqchip_applied": "宿主拒绝了嵌套虚拟化属性，已自动启用 kernel-irqchip=off 兼容参数",
   "validate.invalid_guest_lang": "客户机系统语言标识格式无效（如 zh-Hans:0、en-US:0）",
   "validate.vm_suspended": "虚拟机当前处于挂起状态，请先恢复或放弃挂起状态后再修改配置",
   "err.suspend.unsupported_runtime": "当前激活的便携运行时尚未包含虚拟机挂起/恢复支持，请更新至包含挂起补丁的运行时版本",

@@ -103,21 +103,6 @@ func MouseButton(q Executor, button string, down bool) error {
 	return sendMouseButton(q, button, down)
 }
 
-// MouseClick presses and releases a mouse button as one serialized QMP job.
-func MouseClick(q Executor, button string) error {
-	if q == nil {
-		return errors.New("QMP session is unavailable")
-	}
-	button = normalizeMouseButton(button)
-	if !validMouseButton(button) {
-		return fmt.Errorf("unsupported mouse button %q", button)
-	}
-	return q.Execute("input-send-event", map[string]any{"events": []any{
-		mouseButtonEvent(button, true),
-		mouseButtonEvent(button, false),
-	}})
-}
-
 // MouseScroll sends vertical or horizontal wheel steps. A positive delta means
 // down or right, and a negative delta means up or left.
 func MouseScroll(q Executor, delta int, horizontal bool) error {

@@ -1,4 +1,4 @@
-"""Draws the Reims-Go wordmark and README banners.
+"""Draws the Reims-Go wordmark, the README banners and the frontend wordmark data.
 
 The wordmark is monoline lettering: one stroke width, round caps, built
 from circles, ellipses and straight lines so it matches the rounded app
@@ -6,8 +6,15 @@ icon. Run from the repository root:
 
     python scripts/brand/wordmark.py
 
-It writes assets/wordmark-{light,dark}.svg and
-.github/readme/banner-{light,dark}.svg. It needs only the standard library.
+It writes .github/readme/banner-{light,dark}.svg,
+frontend/src/components/wordmark.gen.ts and frontend/public/logo.svg, and
+needs only the standard library.
+
+build/assets/logo.svg is the source of the icon: this script copies it to
+frontend/public/logo.svg and embeds it in the banners. The raster icons
+build/assets/logo.png (embedded by main.go for the tray), build/appicon.png and
+build/windows/icon.ico are exported from the same artwork by hand, so
+re-export them whenever build/assets/logo.svg changes.
 """
 
 import math
@@ -21,6 +28,13 @@ INK = {"light": "#16182e", "dark": "#f4f5fa"}
 MUTED = {"light": "#a3a8bf", "dark": "#5d6382"}
 GRADIENT = ("#3b8cff", "#6d5dfc", "#ff7a9a")
 BOLT = ("#ffd43b", "#ff9f0a")
+
+PAD = 4  # margin around the wordmark frame
+
+# Roles the frontend loader can paint: CSS classes plus the brand gradient.
+TS_INK = {"ink": "ink", "muted": "dash", "go": "brand"}
+PATH_ELEMENT = re.compile(r'^<path d="([^"]+)"$')
+CIRCLE_ELEMENT = re.compile(r'^<circle cx="([^"]+)" cy="([^"]+)" r="([^"]+)"$')
 
 # The style the script writes. Variants used while choosing it:
 #   joiner: "dash" | "bolt" | "none";  go: "gradient" | "pill"
@@ -104,7 +118,12 @@ def g_o(g, x):
 
 
 def wordmark(theme, style=STYLE, gid="wm"):
-    """Returns (svg body, width, ascent, descent); the baseline is y=0."""
+    """Lays the wordmark out on the baseline y=0.
+
+    Returns a dict with the painted svg body, the total width, the ascent and
+    descent, the unpainted (role, element) strokes in pen order, and the x where
+    the "go" gradient starts.
+    """
     g = Geo(style["stroke"])
     joiner = {"dash": [(g_dash, 10)], "bolt": [(g_bolt, 8)], "none": []}[style["joiner"]]
     pill = style["go"] == "pill"
@@ -116,12 +135,13 @@ def wordmark(theme, style=STYLE, gid="wm"):
         "bolt": f'fill="url(#{gid}b)" stroke="none"',
         "go": 'stroke="#ffffff"' if pill else f'stroke="url(#{gid})"',
     }
-    out, x, go0 = [], 0.0, None
+    out, strokes, x, go0 = [], [], 0.0, None
     for draw, gap in seq:
         if draw is g_g:
             go0 = x + (14 if pill else 0)
             x = go0
         width, parts = draw(g, x)
+        strokes += parts
         out += [f"{el} {paint[role]}/>" for role, el in parts]
         x += width + gap
     asc, desc = X + 22 + g.H + 1.5, 22.5 + g.H
@@ -139,34 +159,83 @@ def wordmark(theme, style=STYLE, gid="wm"):
             f'<linearGradient id="{gid}b" x1="0" y1="0" x2="0" y2="1">{bolt}</linearGradient></defs>')
     body = (f'{defs}{pill_el}<g fill="none" stroke-width="{f(g.W)}" stroke-linecap="round" '
             f'stroke-linejoin="round">{"".join(out)}</g>')
-    return body, x, asc, desc
-
-
-def standalone(theme, style=STYLE):
-    body, width, asc, desc = wordmark(theme, style)
-    pad = 4
-    w, h = width + 2 * pad, asc + desc + 2 * pad
-    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {f(w)} {f(h)}" width="{f(w)}" '
-            f'height="{f(h)}" role="img" aria-label="Reims-Go"><g transform="translate({pad} {f(pad + asc)})">'
-            f'{body}</g></svg>\n')
+    return dict(body=body, width=x, ascent=asc, descent=desc, strokes=strokes, go_start=go0, pill=pill)
 
 
 def banner(theme, style=STYLE):
-    logo = (ROOT / "assets/logo.svg").read_text(encoding="utf-8")
+    logo = (ROOT / "build/assets/logo.svg").read_text(encoding="utf-8")
     icon_body = re.sub(r"^.*?<svg[^>]*>", "", logo, flags=re.S).rsplit("</svg>", 1)[0]
-    body, width, _, _ = wordmark(theme, style)
+    wm = wordmark(theme, style)
     icon, gap = 180, 26
-    w = icon + gap + width + 6
+    w = icon + gap + wm["width"] + 6
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {f(w)} {icon}" width="{f(w)}" '
             f'height="{icon}" role="img" aria-label="Reims-Go">'
             f'<svg x="0" y="0" width="{icon}" height="{icon}" viewBox="0 0 1024 1024">{icon_body}</svg>'
-            f'<g transform="translate({icon + gap} {f(icon / 2 + X / 2)})">{body}</g></svg>\n')
+            f'<g transform="translate({icon + gap} {f(icon / 2 + X / 2)})">{wm["body"]}</g></svg>\n')
+
+
+def ts_strokes(strokes):
+    """Turns the unpainted (role, element) strokes into TypeScript literals."""
+    lines = []
+    for role, el in strokes:
+        circle = CIRCLE_ELEMENT.match(el)
+        if circle:
+            cx, cy, r = circle.groups()
+            lines.append(f"  {{ kind: 'dot', cx: {cx}, cy: {cy}, r: {r} }},")
+            continue
+        path = PATH_ELEMENT.match(el)
+        if path is None or role not in TS_INK:
+            raise ValueError(f"the frontend loader cannot paint stroke {el!r} with role {role!r}")
+        lines.append(f"  {{ kind: 'path', ink: '{TS_INK[role]}', d: '{path.group(1)}' }},")
+    return "\n".join(lines)
+
+
+def ts_module(style=STYLE):
+    """Writes the geometry the frontend WordmarkLoader animates.
+
+    The loader paints strokes with CSS classes and one gradient, so it needs
+    the geometry and the gradient extent, not the per-theme colours.
+    """
+    wm = wordmark("light", style)
+    width, height = wm["width"] + 2 * PAD, wm["ascent"] + wm["descent"] + 2 * PAD
+    gradient_x1 = wm["go_start"] - (14 if wm["pill"] else 0)
+    stops = ", ".join(f"'{c}'" for c in GRADIENT)
+    return (
+        "// Code generated by scripts/brand/wordmark.py; DO NOT EDIT.\n"
+        "// Run \"python scripts/brand/wordmark.py\" after changing the wordmark.\n"
+        "\n"
+        "export type WordmarkInk = 'ink' | 'dash' | 'brand'\n"
+        "\n"
+        "export type WordmarkStroke =\n"
+        "  | { kind: 'path'; ink: WordmarkInk; d: string }\n"
+        "  | { kind: 'dot'; cx: number; cy: number; r: number }\n"
+        "\n"
+        "/** viewBox of the wordmark, in generator units. */\n"
+        f"export const WORDMARK_VIEWBOX = {{ width: {f(width)}, height: {f(height)} }}\n"
+        "\n"
+        "/** Translation that puts the generator's baseline frame into the viewBox. */\n"
+        f"export const WORDMARK_ORIGIN = {{ x: {PAD}, y: {f(PAD + wm['ascent'])} }}\n"
+        "\n"
+        f"export const WORDMARK_STROKE_WIDTH = {f(style['stroke'])}\n"
+        "\n"
+        "/** Horizontal extent of the brand gradient on the baseline. */\n"
+        f"export const WORDMARK_GRADIENT = {{ x1: {f(gradient_x1)}, x2: {f(wm['width'])}, stops: [{stops}] }}\n"
+        "\n"
+        "/** Strokes in pen order, in the generator's baseline frame. */\n"
+        "export const WORDMARK_STROKES: WordmarkStroke[] = [\n"
+        f"{ts_strokes(wm['strokes'])}\n"
+        "]\n"
+    )
 
 
 def main():
+    # Text outputs use the platform line endings so a rerun leaves the working
+    # tree clean under core.autocrlf=true as well as on Linux.
     for theme in ("light", "dark"):
-        (ROOT / f"assets/wordmark-{theme}.svg").write_text(standalone(theme), encoding="utf-8", newline="\n")
-        (ROOT / f".github/readme/banner-{theme}.svg").write_text(banner(theme), encoding="utf-8", newline="\n")
+        (ROOT / f".github/readme/banner-{theme}.svg").write_text(banner(theme), encoding="utf-8")
+    (ROOT / "frontend/src/components/wordmark.gen.ts").write_text(ts_module(), encoding="utf-8")
+    # The frontend serves the icon from public/, so keep that copy byte-identical.
+    (ROOT / "frontend/public/logo.svg").write_bytes((ROOT / "build/assets/logo.svg").read_bytes())
 
 
 if __name__ == "__main__":

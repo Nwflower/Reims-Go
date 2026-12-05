@@ -1,4 +1,4 @@
-export type PluginViewLocation = 'sidebar' | 'vm.tab' | 'settings' | 'dialog'
+type PluginViewLocation = 'sidebar' | 'vm.tab' | 'settings' | 'dialog'
 
 export interface PluginViewRoute {
   pluginId: string

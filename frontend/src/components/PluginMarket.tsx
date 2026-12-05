@@ -1,13 +1,13 @@
-import { AlertTriangle, Check, Download, ShieldAlert } from 'lucide-react'
+import { AlertTriangle, Check, Download, ShieldAlert, Star } from 'lucide-react'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import '../i18n/domains/plugins.gen'
-import { I18nKey, t } from '../i18n'
+import { I18nKey, locText, t } from '../i18n'
 import { Locale, MarketBrowseResult, MarketCatalogItem, PluginInfo, ScanReport } from '../types'
 import { Button, Tip } from '../ui/controls'
 import { Modal } from '../ui/dialog'
+import { PopupSelect } from '../ui/settings'
 import { api, events, MarketInstallProgress } from '../wails'
 import { PluginAppIcon, PluginApprovalBody, PluginSearchInput, PluginTrustBadge, RiskList } from './PluginParts'
-import { locText } from './SchemaForm'
 import { WordmarkLoader } from './WordmarkLoader'
 
 // Cards are revealed in pages as the feed scrolls into view.
@@ -24,6 +24,28 @@ const KIND_LABELS: Record<string, I18nKey> = {
   tool: 'pluginMarketKindTool',
   template: 'pluginMarketKindTemplate',
   runtime: 'pluginMarketKindRuntime',
+}
+
+type MarketSortMode = 'composite' | 'stars' | 'downloads' | 'recent'
+
+function formatCompactCount(n: number): string {
+  if (n >= 10000) return `${(n / 1000).toFixed(0)}k`
+  if (n >= 1000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k`
+  return String(n)
+}
+
+function parseTimestamp(iso?: string): number {
+  if (!iso) return 0
+  const ms = Date.parse(iso)
+  return Number.isNaN(ms) ? 0 : ms
+}
+
+function compositeScore(item: MarketCatalogItem, nowMs: number): number {
+  const ts = parseTimestamp(item.entry.updated_at)
+  const ageDays = ts > 0 ? Math.max(0, (nowMs - ts) / 86400000) : 3650
+  const recency = ts > 0 ? 10 / (1 + ageDays / 30) : 0
+  const downloads = Math.log1p(Math.max(0, item.entry.downloads ?? 0)) * 2
+  return recency + downloads
 }
 
 interface Props {
@@ -51,6 +73,7 @@ export const PluginMarket: React.FC<Props> = ({
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const [query, setQuery] = useState('')
   const [kind, setKind] = useState('')
+  const [sortBy, setSortBy] = useState<MarketSortMode>('composite')
   const [result, setResult] = useState<MarketBrowseResult | null>(null)
   const [syncing, setSyncing] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
@@ -80,7 +103,7 @@ export const PluginMarket: React.FC<Props> = ({
     const started = Date.now()
     if (force) setRefreshing(true)
     try {
-      const res = await api.BrowsePluginMarket(q, k, false, force)
+      const res = await api.BrowsePluginMarket(q, k, true, force)
       if (force) {
         const wait = MIN_REFRESH_MS - (Date.now() - started)
         if (wait > 0) await new Promise((r) => window.setTimeout(r, wait))
@@ -147,7 +170,40 @@ export const PluginMarket: React.FC<Props> = ({
     setProgress((prev) => prev[p.id] ? { ...prev, [p.id]: p } : prev)
   }), [])
 
-  const items = result?.items ?? []
+  const items = useMemo(() => {
+    const raw = result?.items ?? []
+    if (raw.length <= 1) return raw
+    const nowMs = Date.now()
+    return [...raw].sort((a, b) => {
+      if (a.update_available !== b.update_available) return a.update_available ? -1 : 1
+      switch (sortBy) {
+        case 'stars': {
+          const d = (b.entry.stars ?? 0) - (a.entry.stars ?? 0)
+          if (d !== 0) return d
+          break
+        }
+        case 'downloads': {
+          const d = (b.entry.downloads ?? 0) - (a.entry.downloads ?? 0)
+          if (d !== 0) return d
+          break
+        }
+        case 'recent': {
+          const d = parseTimestamp(b.entry.updated_at) - parseTimestamp(a.entry.updated_at)
+          if (d !== 0) return d
+          break
+        }
+        case 'composite':
+        default: {
+          const d = compositeScore(b, nowMs) - compositeScore(a, nowMs)
+          if (Math.abs(d) > 1e-6) return d
+          break
+        }
+      }
+      const dl = (b.entry.downloads ?? 0) - (a.entry.downloads ?? 0)
+      if (dl !== 0) return dl
+      return a.entry.id.localeCompare(b.entry.id)
+    })
+  }, [result?.items, sortBy])
   const shown = items.slice(0, visible)
   const hasMore = items.length > visible
 
@@ -198,7 +254,7 @@ export const PluginMarket: React.FC<Props> = ({
     installingRef.current.add(id)
     setProgress((prev) => ({ ...prev, [id]: { id, phase: 'download', done: 0, total: item.entry.size_bytes ?? 0 } }))
     try {
-      const info = await api.InstallMarketPlugin(id, false)
+      const info = await api.InstallMarketPluginVersion(id, item.entry.version)
       await onChanged({})
       if (info && !info.enabled) {
         if (promptTargetIDRef.current) {
@@ -300,12 +356,27 @@ export const PluginMarket: React.FC<Props> = ({
   return (
     <section className="section plugin-market">
       <div className="market-toolbar">
-        <PluginSearchInput
-          value={query}
-          onChange={setQuery}
-          placeholder={tr('pluginMarketSearchPlaceholder')}
-          wide
-        />
+        <div className="market-toolbar-top">
+          <PluginSearchInput
+            value={query}
+            onChange={setQuery}
+            placeholder={tr('pluginMarketSearchPlaceholder')}
+            wide
+          />
+          <div className="market-sort">
+            <PopupSelect
+              label={tr('pluginMarketSortLabel')}
+              value={sortBy}
+              onChange={(v) => setSortBy(v as MarketSortMode)}
+              options={[
+                { value: 'composite', label: tr('pluginMarketSortComposite') },
+                { value: 'stars', label: tr('pluginMarketSortStars') },
+                { value: 'downloads', label: tr('pluginMarketSortDownloads') },
+                { value: 'recent', label: tr('pluginMarketSortRecent') },
+              ]}
+            />
+          </div>
+        </div>
         {facets.length > 1 && (
           <div className="market-kinds" role="radiogroup" aria-label={tr('pluginMarketKindAll')}>
             {[{ kind: '', count: 0 }, ...facets].map((f) => (
@@ -366,11 +437,52 @@ export const PluginMarket: React.FC<Props> = ({
                   <div className="market-card-head">
                     <PluginAppIcon plugin={e} size="lg" />
                     <div className="market-card-titles">
-                      <h3 className="market-card-name" title={locText(e.name, locale, e.id)}>{locText(e.name, locale, e.id)}</h3>
+                      {(() => {
+                        const title = locText(e.name, locale, e.id)
+                        const rawHref = (e.homepage || e.readme_url || '').trim()
+                        const href = /^https:\/\//i.test(rawHref) ? rawHref : ''
+                        return (
+                          <h3 className="market-card-name" title={href || title}>
+                            {href ? (
+                              <a
+                                className="plugin-title-link"
+                                href={href}
+                                onClick={(ev) => {
+                                  ev.preventDefault()
+                                  void api.OpenURL(href).catch((err) => onError(tr('failGeneric'), err))
+                                }}
+                              >
+                                {title}
+                              </a>
+                            ) : title}
+                          </h3>
+                        )
+                      })()}
                       <div className="market-card-byline">
                         <PluginTrustBadge locale={locale} trust={e.trust} publisher={e.publisher} />
                         <span className="market-card-dot" aria-hidden="true">·</span>
                         <span className="market-card-version">v{e.version}</span>
+                        {e.channel === 'alpha' && (
+                          <span className="market-alpha-badge">{tr('pluginMarketAlphaTag')}</span>
+                        )}
+                        {(e.stars ?? 0) > 0 && (
+                          <>
+                            <span className="market-card-dot" aria-hidden="true">·</span>
+                            <span className="market-card-stat" title={`${e.stars} stars`}>
+                              <Star size={11} aria-hidden="true" />
+                              {formatCompactCount(e.stars!)}
+                            </span>
+                          </>
+                        )}
+                        {(e.downloads ?? 0) > 0 && (
+                          <>
+                            <span className="market-card-dot" aria-hidden="true">·</span>
+                            <span className="market-card-stat" title={`${e.downloads} downloads`}>
+                              <Download size={11} aria-hidden="true" />
+                              {formatCompactCount(e.downloads!)}
+                            </span>
+                          </>
+                        )}
                       </div>
                     </div>
                     <div className="market-card-action">{action(item)}</div>

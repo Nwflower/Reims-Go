@@ -66,4 +66,4 @@ jobs:
           PR_REVIEW_LLM_MODEL: ${{ vars.PR_REVIEW_LLM_MODEL || 'glm-5.4' }}
           PR_REVIEW_LLM_PROTOCOL: ${{ vars.PR_REVIEW_LLM_PROTOCOL || 'anthropic' }}
           PR_REVIEW_LLM_EXTRA_BODY: ${{ vars.PR_REVIEW_LLM_EXTRA_BODY }}
-        run: node .github/scripts/code-diagnosis.mjs
+        run: node scripts/ci/code-diagnosis.mjs

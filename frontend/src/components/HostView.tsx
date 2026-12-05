@@ -7,26 +7,31 @@ import { formatBytes, gpuCompatHint, gpuKey, gpuMetaLine, sameGPU } from '../lib
 import { describeHostWHPX } from '../lib/hypervisor'
 import { AppState, Locale, StorageBreakdown, Task } from '../types'
 import { Button, IconButton } from '../ui/controls'
+import { Switch } from '../ui/settings'
 import { api } from '../wails'
+import { sameRuntimeId } from '../lib/runtimeStatus'
 import { RuntimeOnline } from './RuntimeOnline'
 
 interface Props {
   state: AppState
   locale: Locale
-  onRefresh: () => void
+  onRefresh: () => Promise<void>
   onNewVM?: () => void
   onError: (title: string, e: unknown) => void
   onToast?: (title: string) => void
   runtimeTask: Task | null
   onChannel: (alpha: boolean) => void
   onInstallRuntime: (commit: string) => void
+  onImportRuntime: () => Promise<void>
   onCancelTask: (id: string) => void
 }
 
-export const HostView: React.FC<Props> = ({ state, locale, onRefresh, onNewVM, onError, onToast, runtimeTask, onChannel, onInstallRuntime, onCancelTask }) => {
+export const HostView: React.FC<Props> = ({ state, locale, onRefresh, onNewVM, onError, onToast, runtimeTask, onChannel, onInstallRuntime, onImportRuntime, onCancelTask }) => {
   const [importing, setImporting] = useState(false)
   const [enabling, setEnabling] = useState(false)
+  const [savingASLR, setSavingASLR] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState('')
+  const [latestRuntimeCommit, setLatestRuntimeCommit] = useState('')
   const [removing, setRemoving] = useState('')
   const [storage, setStorage] = useState<StorageBreakdown | null>(null)
   const { host, config, runtimes } = state
@@ -43,7 +48,7 @@ export const HostView: React.FC<Props> = ({ state, locale, onRefresh, onNewVM, o
   const guard = (fn: () => Promise<unknown>) => async () => {
     try {
       await fn()
-      onRefresh()
+      await onRefresh()
     } catch (e) {
       onError(tr('failGeneric'), e)
     }
@@ -63,13 +68,19 @@ export const HostView: React.FC<Props> = ({ state, locale, onRefresh, onNewVM, o
     }
   }
 
+  const setQEMUASLR = async (enabled: boolean) => {
+    setSavingASLR(true)
+    await guard(() => api.SetQEMUASLR(enabled))()
+    setSavingASLR(false)
+  }
+
   const importRuntime = async () => {
     setImporting(true)
-    await guard(async () => {
-      const file = await api.PickFile(tr('importRuntime'), '*.tar.zst;*.zip')
-      if (file) await api.InstallRuntimeArchive(file)
-    })()
-    setImporting(false)
+    try {
+      await onImportRuntime()
+    } finally {
+      setImporting(false)
+    }
   }
 
   const removeRuntime = async (commit: string) => {
@@ -206,11 +217,26 @@ export const HostView: React.FC<Props> = ({ state, locale, onRefresh, onNewVM, o
             onChannel={onChannel}
             onInstall={onInstallRuntime}
             onCancel={onCancelTask}
+            onLatestCommit={setLatestRuntimeCommit}
           />
+          <div className="row">
+            <div className="row-main">
+              <div className="row-title">{tr('qemuASLR')}</div>
+              <div className="row-sub">{tr('qemuASLRHint')}</div>
+            </div>
+            <div className="row-right">
+              <Switch label={tr('qemuASLR')} checked={!!config.qemu_aslr} disabled={savingASLR} onChange={setQEMUASLR} />
+            </div>
+          </div>
           {(runtimes ?? []).filter((rt) => !rt.active).map((rt) => (
             <div className="row" key={rt.commit}>
               <div className="row-main">
-                <div className="row-title"><span className="mono">{rt.commit}</span></div>
+                <div className="row-title">
+                  <span className="mono">{rt.commit}</span>
+                  {latestRuntimeCommit && sameRuntimeId(rt.commit, latestRuntimeCommit) && (
+                    <span className="badge rg-p-badge badge-ok">{tr('runtimeLatestBadge')}</span>
+                  )}
+                </div>
                 <div className="row-sub">{rt.manifest.qemu_version.replace(/^QEMU emulator version\s*/i, 'QEMU ')}</div>
               </div>
               <div className="row-right">

@@ -7,7 +7,6 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/host"
-	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // DriveShareInfo describes one currently available internal fixed drive.
@@ -208,8 +207,6 @@ func (a *App) SetVMDriveShareSettings(name string, enabled bool, drives []string
 		return DriveShareSettings{}, err
 	}
 	a.emitVMLog(name, fmt.Sprintf("Read-only Windows drive sharing enabled=%v drives=%v", enabled, normalized))
-	if a.ctx != nil {
-		wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
-	}
+	a.emitStateChanged()
 	return makeDriveShareSettings(cfg, available), nil
 }

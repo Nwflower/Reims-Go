@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/Nwflower/reims-go/internal/atomicfile"
 	"github.com/Nwflower/reims-go/internal/i18n"
 )
 
@@ -19,18 +20,15 @@ type Config struct {
 	DefaultGPU    string      `json:"default_gpu,omitempty"`
 	// RuntimeChannel is "stable" (default, also when empty) or "alpha" (legacy alias "candidate").
 	RuntimeChannel string `json:"runtime_channel,omitempty"`
+	QEMUASLR       bool   `json:"qemu_aslr,omitempty"`
 	// AppUpdateChannel is "stable" (default, also when empty), "alpha", or "dev":
 	// controls which Reims-Go client releases CheckAppUpdate offers, and whether
 	// previous executables/installers are kept on startup for rollback.
 	AppUpdateChannel string `json:"app_update_channel,omitempty"`
 	// MinimizeToTray keeps Reims-Go running in the Windows system tray when the
 	// main window is closed so Guest Tools bridges stay alive. Defaults to true.
-	MinimizeToTray *bool `json:"minimize_to_tray,omitempty"`
-	// SyncHostMemorySMBIOS overrides QEMU's default SMBIOS Type 17 memory spec
-	// (2666 MHz DDR4) with the host's physical memory speed and generation so
-	// macOS About This Mac reports the host's real RAM frequency. Defaults to false.
-	SyncHostMemorySMBIOS bool   `json:"sync_host_memory_smbios,omitempty"`
-	HostDNSMode          string `json:"host_dns_mode,omitempty"`
+	MinimizeToTray *bool  `json:"minimize_to_tray,omitempty"`
+	HostDNSMode    string `json:"host_dns_mode,omitempty"`
 	HostDNSDoHURL        string `json:"host_dns_doh_url,omitempty"`
 	// EnableHypervisorSwitch unlocks the Hyper-V / WHPX boot launch switch in
 	// Settings for users who alternate with exclusive-mode VMware. Off by
@@ -229,11 +227,22 @@ func Load(path string) (*Config, error) {
 	if path == "" {
 		path = DefaultConfigPath()
 	}
-	raw, err := os.ReadFile(path)
+	cfg, err := LoadExisting(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return Default(), nil
+	}
+	return cfg, err
+}
+
+// LoadExisting reads an existing config and reports a missing file to the caller.
+func LoadExisting(path string) (*Config, error) {
+	var raw []byte
+	err := retryFileConflict(func() error {
+		var readErr error
+		raw, readErr = os.ReadFile(path)
+		return readErr
+	})
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return Default(), nil
-		}
 		return nil, err
 	}
 	cfg := Default()
@@ -277,26 +286,16 @@ func Save(path string, cfg *Config) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return err
-	}
-	// Temp file + rename: a crash mid-write leaves the old file, not a
-	// truncated one.
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(data, '\n'), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return retryFileConflict(func() error { return atomicfile.WriteJSON(path, cfg, 0o644) })
 }
 
 func (c *Config) RuntimesDir() string  { return filepath.Join(c.DataRoot, "runtimes") }
 func (c *Config) XDGConfigDir() string { return filepath.Join(c.DataRoot, "config") }
 func (c *Config) XDGDataDir() string   { return filepath.Join(c.DataRoot, "data") }
 func (c *Config) XDGCacheDir() string  { return filepath.Join(c.DataRoot, "cache") }
-func (c *Config) ImagesDir() string { return filepath.Join(c.DataRoot, "images") }
-func (c *Config) TempDir() string   { return filepath.Join(c.DataRoot, "tmp") }
-func (c *Config) SharedDir() string { return filepath.Join(c.DataRoot, "shared") }
+func (c *Config) ImagesDir() string    { return filepath.Join(c.DataRoot, "images") }
+func (c *Config) TempDir() string      { return filepath.Join(c.DataRoot, "tmp") }
+func (c *Config) SharedDir() string    { return filepath.Join(c.DataRoot, "shared") }
 
 func (c *Config) EnsureDirs() error {
 	for _, d := range []string{

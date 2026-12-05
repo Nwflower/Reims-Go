@@ -141,10 +141,10 @@ func findEndpoint(vm driver.VMInfo, kind string) (driver.VMEndpoint, error) {
 	return driver.VMEndpoint{}, fmt.Errorf("%s has no %s endpoint", vm.Name, kind)
 }
 
-// OpenVMEndpointWithDriver opens one way into a running guest: a terminal, a
+// OpenVMEndpoint opens one way into a running guest: a terminal, a
 // remote desktop, VMConnect or an adb shell. kind picks the endpoint and action
 // one of its fixed actions ("" is its default).
-func (a *App) OpenVMEndpointWithDriver(driverID, name, kind, action string) error {
+func (a *App) OpenVMEndpoint(driverID, name, kind, action string) error {
 	vm, err := a.resolveVMInfo(driverID, name)
 	if err != nil {
 		return err
@@ -175,11 +175,11 @@ func (a *App) OpenVMEndpointWithDriver(driverID, name, kind, action string) erro
 	if kind == driver.EndpointSSH {
 		switch action {
 		case endpointActionDefault, endpointActionTerminal:
-			return a.OpenSSHTerminalWithDriver(vm.DriverID, vm.Name, "")
+			return a.OpenSSHTerminal(vm.DriverID, vm.Name, "")
 		case endpointActionVSCode:
-			return a.OpenVSCodeSSHWithDriver(vm.DriverID, vm.Name, "")
+			return a.OpenVSCodeSSH(vm.DriverID, vm.Name, "")
 		case endpointActionConfig:
-			_, err := a.WriteSSHConfigWithDriver(vm.DriverID, vm.Name, "")
+			_, err := a.WriteSSHConfig(vm.DriverID, vm.Name, "")
 			return err
 		}
 		return fmt.Errorf("the ssh endpoint has no %q action", action)
@@ -195,9 +195,9 @@ func (a *App) OpenVMEndpointWithDriver(driverID, name, kind, action string) erro
 	return nil
 }
 
-// GetVMEndpointCommandWithDriver returns the command line that reaches an
+// GetVMEndpointCommand returns the command line that reaches an
 // endpoint, for the user to copy.
-func (a *App) GetVMEndpointCommandWithDriver(driverID, name, kind string) (string, error) {
+func (a *App) GetVMEndpointCommand(driverID, name, kind string) (string, error) {
 	vm, err := a.resolveVMInfo(driverID, name)
 	if err != nil {
 		return "", err

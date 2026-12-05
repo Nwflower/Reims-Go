@@ -8,6 +8,13 @@ import (
 type ViewerFrame struct {
 	Image image.Image
 	Tag   uint64
+	shape viewerShape
+}
+
+type viewerShape struct {
+	outline image.Rectangle
+	caption image.Rectangle
+	radius  image.Point
 }
 
 type ViewerEventKind uint8

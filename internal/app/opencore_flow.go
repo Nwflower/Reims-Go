@@ -7,7 +7,6 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
-	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // populateGuestLangDetail fills VMDetail.GuestLang from the VM's persisted
@@ -34,10 +33,7 @@ func (a *App) prep(name string) (*startprep.Prep, error) {
 	if err := a.requireMacOSEnabled(); err != nil {
 		return nil, err
 	}
-	a.mu.Lock()
-	cfg := *a.cfg
-	a.mu.Unlock()
-	return startprep.New(cfg, func(line string) { a.emitVMLog(name, line) })
+	return startprep.New(a.runtimeConfig(), func(line string) { a.emitVMLog(name, line) })
 }
 
 // GetVMSMBIOS reads the VM's OpenCore PlatformInfo > Generic identity
@@ -47,9 +43,7 @@ func (a *App) GetVMSMBIOS(name string) (opencore.SMBIOSIdentity, error) {
 	if err := a.requireMacOSEnabled(); err != nil {
 		return opencore.SMBIOSIdentity{}, err
 	}
-	a.mu.Lock()
-	cfgCopy := *a.cfg
-	a.mu.Unlock()
+	cfgCopy := a.runtimeConfig()
 	active, err := rt.ResolveActive(&cfgCopy)
 	if err != nil {
 		return opencore.SMBIOSIdentity{}, err
@@ -87,9 +81,7 @@ func (a *App) ApplyVMSMBIOS(name string, id opencore.SMBIOSIdentity) (opencore.S
 	if err != nil {
 		return opencore.SMBIOSIdentity{}, err
 	}
-	a.mu.Lock()
-	cfgCopy := *a.cfg
-	a.mu.Unlock()
+	cfgCopy := a.runtimeConfig()
 	active, err := rt.ResolveActive(&cfgCopy)
 	if err != nil {
 		return opencore.SMBIOSIdentity{}, err
@@ -102,7 +94,7 @@ func (a *App) ApplyVMSMBIOS(name string, id opencore.SMBIOSIdentity) (opencore.S
 		return opencore.SMBIOSIdentity{}, err
 	}
 	defer release()
-	if a.isVMRunning(ctx, c, name, d) {
+	if c.IsRunning(ctx, d) {
 		return opencore.SMBIOSIdentity{}, fmt.Errorf("stop %s before updating its SMBIOS identity", name)
 	}
 	if d.State == "suspended" {
@@ -132,9 +124,7 @@ func (a *App) ApplyVMSMBIOS(name string, id opencore.SMBIOSIdentity) (opencore.S
 		}
 		// Never log Serial, MLB, UUID, or ROM into VM/app logs.
 		a.emitVMLog(name, fmt.Sprintf("Updated OpenCore SMBIOS identity (%s)", modelLabel))
-		if a.ctx != nil {
-			wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
-		}
+		a.emitStateChanged()
 	}
 	return updated, nil
 }

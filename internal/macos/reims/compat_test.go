@@ -11,7 +11,9 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
@@ -57,6 +59,7 @@ func TestResolveStaleDriverStoreICD(t *testing.T) {
 		{name: "mixed case and separators", oldPath: strings.ReplaceAll(intelOldICD, "/", "\\"), gpus: []host.GPUInfo{mixed}, wantPath: mixed.VulkanICD},
 		{name: "Intel and NVIDIA", oldPath: intelOldICD, gpus: []host.GPUInfo{nvidia, intel}, wantPath: intelNewICD},
 		{name: "different vendor", oldPath: intelOldICD, gpus: []host.GPUInfo{nvidia}},
+		{name: "manifest already current", oldPath: intel.VulkanICD, gpus: []host.GPUInfo{mixed}},
 		{name: "same vendor multiple adapters", oldPath: intelOldICD, gpus: []host.GPUInfo{intel, secondIntel}, ambiguous: true},
 		{name: "shared manifest", oldPath: intelOldICD, gpus: []host.GPUInfo{intel, intel}, ambiguous: true},
 		{name: "unprobed also counts towards ambiguity", oldPath: intelOldICD, gpus: []host.GPUInfo{intel, unprobed}, ambiguous: true},
@@ -85,13 +88,15 @@ func TestStartWithCompatStaleGPUICD(t *testing.T) {
 	const newPath = "C:/Windows/System32/DriverStore/FileRepository/iigd_dch.inf_amd64_413e993a06fd9302/ICD manifests/igvk64.json"
 	const oldPath = "C:/Windows/System32/DriverStore/FileRepository/iigd_dch.inf_amd64_010a7b33a54cb65d/ICD manifests/igvk64.json"
 	const customPath = "C:/custom/igvk64.JSON"
+	const enumerationError = "reims-vgpu: MTLCreateSystemDefaultDevice: metal2vulkan-runtime refused it (vkEnumeratePhysicalDevices failed: Initialization of an object has failed); refused (rt-refused-vulkan), the first of its kind"
 	intel := host.GPUInfo{Kind: host.GPUIntegrated, VulkanICD: newPath, VulkanVersion: "1.4.0", Compat: host.GPUCompatSupported}
 	show := "show\t" + name
 	start := "start\t" + name
 	set := "set\t" + name + "\t--gpu\t" + newPath
+	setAuto := "set\t" + name + "\t--gpu\tauto"
 	rebound := "显卡 Vulkan ICD 路径已从 " + oldPath + " 更新为 " + newPath
-	stale := "原显卡的 Vulkan ICD 文件已不存在（" + oldPath + "）。在设置 → 图形与显示器中重新选择显卡，或选择自动"
-	staleCustom := "The selected GPU's Vulkan ICD file no longer exists (" + customPath + "). In Settings → Graphics & displays, reselect the GPU or choose Automatic"
+	auto := "Vulkan 清单不可用（" + oldPath + "），已将显卡选择改为自动"
+	autoCustom := "Switched GPU selection to Automatic because the Vulkan manifest is unavailable (" + customPath + ")"
 	binary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -105,15 +110,23 @@ func TestStartWithCompatStaleGPUICD(t *testing.T) {
 		statErr   error
 		gpus      []host.GPUInfo
 		fail      string
+		startLog  string
+		failAuto  bool
 		twice     bool
 		useStderr bool
 		wantCalls []string
 		wantStats []string
 		wantProbe int
 		wantNote  string
-		wantStale bool
+		wantExit  bool
 	}{
 		{name: "existing file", gpu: oldPath, wantCalls: []string{show, start}, wantStats: []string{oldPath}},
+		{name: "old file still exists after driver update", gpu: oldPath, startLog: enumerationError, gpus: []host.GPUInfo{intel}, twice: true, wantCalls: []string{show, start, show, set, start, show, start}, wantStats: []string{oldPath, oldPath, newPath}, wantProbe: 1, wantNote: rebound},
+		{name: "enumeration failed for current manifest", gpu: newPath, startLog: enumerationError, gpus: []host.GPUInfo{intel}, wantCalls: []string{show, start, show, setAuto, start}, wantStats: []string{newPath, newPath}, wantProbe: 1, wantNote: "Vulkan 清单不可用（" + newPath + "），已将显卡选择改为自动"},
+		{name: "enumeration failed for custom manifest", gpu: customPath, startLog: enumerationError, wantCalls: []string{show, start, show, setAuto, start}, wantStats: []string{customPath, customPath}, wantNote: autoCustom},
+		{name: "GPU unplugged with manifest still present", gpu: oldPath, startLog: enumerationError, twice: true, wantCalls: []string{show, start, show, setAuto, start, show, start}, wantStats: []string{oldPath, oldPath}, wantProbe: 1, wantNote: auto},
+		{name: "no usable GPU even after switching to auto", gpu: oldPath, startLog: enumerationError, failAuto: true, wantCalls: []string{show, start, show, setAuto, start}, wantStats: []string{oldPath, oldPath}, wantProbe: 1, wantNote: auto, wantExit: true},
+		{name: "Vulkan refusal outside device enumeration", gpu: oldPath, startLog: "reims-vgpu: vkCreateDevice failed (rt-refused-vulkan)", gpus: []host.GPUInfo{intel}, wantCalls: []string{show, start}, wantStats: []string{oldPath}, wantExit: true},
 		{name: "auto", gpu: "automatic: the only GPU", wantCalls: []string{show, start}},
 		{name: "GPU name", gpu: "Intel Arc B390", wantCalls: []string{show, start}},
 		{name: "SVGA", gpu: oldPath, graphics: "VMware SVGA", wantCalls: []string{show, start}},
@@ -122,10 +135,11 @@ func TestStartWithCompatStaleGPUICD(t *testing.T) {
 		{name: "stat permission denied", gpu: oldPath, statErr: os.ErrPermission, wantCalls: []string{show, start}, wantStats: []string{oldPath}},
 		{name: "rebind once across two starts", gpu: oldPath, statErr: os.ErrNotExist, gpus: []host.GPUInfo{intel}, twice: true, wantCalls: []string{show, set, start, show, start}, wantStats: []string{oldPath, newPath}, wantProbe: 1, wantNote: rebound},
 		{name: "rebind note falls back to stderr", gpu: oldPath, statErr: os.ErrNotExist, gpus: []host.GPUInfo{intel}, useStderr: true, wantCalls: []string{show, set, start}, wantStats: []string{oldPath}, wantProbe: 1, wantNote: rebound},
-		{name: "ambiguous", gpu: oldPath, statErr: os.ErrNotExist, gpus: []host.GPUInfo{intel, intel}, wantCalls: []string{show}, wantStats: []string{oldPath}, wantProbe: 1, wantNote: stale, wantStale: true},
-		{name: "no match", gpu: oldPath, statErr: os.ErrNotExist, wantCalls: []string{show}, wantStats: []string{oldPath}, wantProbe: 1, wantNote: stale, wantStale: true},
-		{name: "missing custom JSON", gpu: customPath, statErr: os.ErrNotExist, gpus: []host.GPUInfo{intel}, useStderr: true, wantCalls: []string{show}, wantStats: []string{customPath}, wantProbe: 1, wantNote: staleCustom, wantStale: true},
+		{name: "ambiguous", gpu: oldPath, statErr: os.ErrNotExist, gpus: []host.GPUInfo{intel, intel}, wantCalls: []string{show, setAuto, start}, wantStats: []string{oldPath}, wantProbe: 1, wantNote: auto},
+		{name: "no match", gpu: oldPath, statErr: os.ErrNotExist, twice: true, wantCalls: []string{show, setAuto, start, show, start}, wantStats: []string{oldPath}, wantProbe: 1, wantNote: auto},
+		{name: "missing custom JSON", gpu: customPath, statErr: os.ErrNotExist, useStderr: true, wantCalls: []string{show, setAuto, start}, wantStats: []string{customPath}, wantNote: autoCustom},
 		{name: "set failure", gpu: oldPath, statErr: os.ErrNotExist, gpus: []host.GPUInfo{intel}, fail: "set", wantCalls: []string{show, set}, wantStats: []string{oldPath}, wantProbe: 1},
+		{name: "auto setting fails", gpu: oldPath, statErr: os.ErrNotExist, fail: "set", wantCalls: []string{show, setAuto}, wantStats: []string{oldPath}, wantProbe: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -146,6 +160,9 @@ func TestStartWithCompatStaleGPUICD(t *testing.T) {
 					"REIMS_TEST_CTL_GRAPHICS="+cmp.Or(tc.graphics, "reims-vgpu"),
 					"REIMS_TEST_CTL_STATE="+cmp.Or(tc.state, "stopped"),
 					"REIMS_TEST_CTL_FAIL="+tc.fail,
+					"REIMS_TEST_CTL_START_LOG="+tc.startLog,
+					"REIMS_TEST_CTL_FAIL_GPU="+tc.gpu,
+					"REIMS_TEST_CTL_FAIL_AUTO="+fmt.Sprint(tc.failAuto),
 				),
 				Locale: locale,
 				statFile: func(path string) (os.FileInfo, error) {
@@ -171,14 +188,15 @@ func TestStartWithCompatStaleGPUICD(t *testing.T) {
 
 			err := client.StartWithCompat(t.Context(), name, nil, &stderr, onNote)
 			switch {
-			case tc.wantStale:
-				if err == nil || err.Error() != tc.wantNote {
-					t.Fatalf("start error = %v, want %q", err, tc.wantNote)
-				}
 			case tc.fail == "set":
 				var exitErr *exec.ExitError
 				if !errors.As(err, &exitErr) || exitErr.ExitCode() != 7 || !strings.Contains(err.Error(), "reims-ctl set "+name+" --gpu") {
 					t.Fatalf("start error = %v, want wrapped set exit status 7", err)
+				}
+			case tc.wantExit:
+				var exitErr *exec.ExitError
+				if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+					t.Fatalf("start error = %v, want start exit status 1", err)
 				}
 			case err != nil:
 				t.Fatal(err)
@@ -202,14 +220,23 @@ func TestStartWithCompatStaleGPUICD(t *testing.T) {
 			if slices.Contains(tc.wantCalls, set) && tc.fail != "set" {
 				wantGPU = newPath
 			}
+			if slices.Contains(tc.wantCalls, setAuto) && tc.fail != "set" {
+				wantGPU = "auto"
+			}
 			gpu, err := os.ReadFile(gpuFile)
 			if err != nil || string(gpu) != wantGPU {
 				t.Errorf("saved GPU = %q, err = %v, want %q", gpu, err, wantGPU)
 			}
 			var wantNotes []string
 			wantStderr := ""
+			if tc.startLog != "" {
+				wantStderr = tc.startLog + "\n"
+			}
+			if tc.failAuto {
+				wantStderr += tc.startLog + "\n"
+			}
 			if tc.useStderr {
-				wantStderr = tc.wantNote + "\n"
+				wantStderr += tc.wantNote + "\n"
 			} else if tc.wantNote != "" {
 				wantNotes = []string{tc.wantNote}
 			}
@@ -228,6 +255,153 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+func captureTestClient(t *testing.T, helpMode string) (Client, string) {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Subtests reuse the running executable with different help output.
+	captureProbeMu.Lock()
+	previous := captureProbeCache
+	captureProbeCache = map[captureProbeKey]bool{}
+	captureProbeMu.Unlock()
+	t.Cleanup(func() {
+		captureProbeMu.Lock()
+		captureProbeCache = previous
+		captureProbeMu.Unlock()
+	})
+	dir := t.TempDir()
+	return Client{Binary: exe, Env: append(os.Environ(),
+		"REIMS_TEST_CTL_DIR="+dir, "REIMS_TEST_CTL_CAPTURE_HELP="+helpMode)}, dir
+}
+
+func TestReimsCTLAllowsSetCapture(t *testing.T) {
+	for _, path := range []string{"", filepath.Join(t.TempDir(), "missing.exe")} {
+		if _, err := probeReimsCTLSupportsCapture(path, nil); !os.IsNotExist(err) {
+			t.Errorf("probe error for %q = %v, want file not found", path, err)
+		}
+	}
+	for _, tc := range []struct {
+		mode string
+		want bool
+	}{
+		{mode: "stdout", want: true},
+		{mode: "stderr", want: true},
+		{mode: "absent"},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			c, dir := captureTestClient(t, tc.mode)
+			if got := ReimsCTLAllowsSetCapture(c.Binary, c.Env); got != tc.want {
+				t.Fatalf("probe = %t, want %t", got, tc.want)
+			}
+			if got := c.AllowsSetCapture(); got != tc.want {
+				t.Fatalf("cached probe = %t, want %t", got, tc.want)
+			}
+			calls, err := os.ReadFile(filepath.Join(dir, "commands"))
+			if err != nil || string(calls) != "set\t--help\n" {
+				t.Fatalf("cached probe calls = %q, err = %v", calls, err)
+			}
+		})
+	}
+	t.Run("error", func(t *testing.T) {
+		c, dir := captureTestClient(t, "error")
+		if !c.AllowsSetCapture() {
+			t.Fatal("unsuccessful probe disabled the legacy option")
+		}
+		if ReimsCTLAllowsSetCapture(c.Binary, append(c.Env, "REIMS_TEST_CTL_CAPTURE_HELP=absent")) {
+			t.Fatal("successful retry did not detect removal")
+		}
+		if c.AllowsSetCapture() {
+			t.Fatal("successful retry was not cached")
+		}
+		calls, err := os.ReadFile(filepath.Join(dir, "commands"))
+		if err != nil || string(calls) != "set\t--help\nset\t--help\n" {
+			t.Fatalf("probe calls = %q, err = %v, want one failed call and one successful call", calls, err)
+		}
+	})
+}
+
+func TestProbeReimsCTLSupportsCaptureConcurrent(t *testing.T) {
+	c, dir := captureTestClient(t, "slow-stdout")
+	const callers = 16
+	start := make(chan struct{})
+	results := make(chan bool, callers)
+	var ready sync.WaitGroup
+	ready.Add(callers)
+	for range callers {
+		go func() {
+			ready.Done()
+			<-start
+			results <- c.AllowsSetCapture()
+		}()
+	}
+	ready.Wait()
+	close(start)
+	for range callers {
+		if !<-results {
+			t.Error("concurrent probe did not report support")
+		}
+	}
+	if !ReimsCTLAllowsSetCapture(c.Binary, append(c.Env, "REIMS_TEST_CTL_CAPTURE_HELP=absent")) {
+		t.Error("concurrent probe result was not cached")
+	}
+	calls, err := os.ReadFile(filepath.Join(dir, "commands"))
+	if err != nil || string(calls) != "set\t--help\n" {
+		t.Fatalf("probe calls = %q, err = %v, want one help call", calls, err)
+	}
+}
+
+func TestSetSkipsUnsupportedCapture(t *testing.T) {
+	c, dir := captureTestClient(t, "absent")
+	off := false
+	if err := c.Set(t.Context(), SetOpts{Name: "test", Capture: &off}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Set(t.Context(), SetOpts{Name: "test", Capture: &off, CPUs: 4}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	calls, err := os.ReadFile(filepath.Join(dir, "commands"))
+	if err != nil || string(calls) != "set\t--help\nset\ttest\t--cpus\t4\n" {
+		t.Fatalf("commands = %q, err = %v", calls, err)
+	}
+	if err := c.Set(t.Context(), SetOpts{Capture: &off}, nil, nil); err == nil {
+		t.Fatal("capture-only set with missing name accepted")
+	}
+}
+
+func TestPostCreateKeepsCaptureOffWhenHelpFails(t *testing.T) {
+	c, dir := captureTestClient(t, "error")
+	off := false
+	opts := CreateOpts{Name: "test", DiskController: "ahci", Capture: &off}
+	postSet, ok := PostCreateSetOptsWithCapture(opts, c.AllowsSetCapture())
+	if !ok || postSet.Capture == nil || *postSet.Capture {
+		t.Fatalf("post-create options = %+v, ok = %t, want capture disabled", postSet, ok)
+	}
+	if err := c.Set(t.Context(), postSet, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	calls, err := os.ReadFile(filepath.Join(dir, "commands"))
+	if err != nil || string(calls) != "set\t--help\nset\t--help\nset\ttest\t--capture\tfalse\n" {
+		t.Fatalf("commands = %q, err = %v, want the legacy set after failed probes", calls, err)
+	}
+}
+
+func TestShowCaptureSupported(t *testing.T) {
+	for _, mode := range []string{"stdout", "absent", "error"} {
+		t.Run(mode, func(t *testing.T) {
+			c, _ := captureTestClient(t, mode)
+			detail, err := c.Show(t.Context(), "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := mode != "absent"; detail.CaptureSupported != want {
+				t.Fatalf("capture_supported = %t, want %t", detail.CaptureSupported, want)
+			}
+		})
+	}
+}
+
 func TestHelperProcess(t *testing.T) {
 	dir := os.Getenv("REIMS_TEST_CTL_DIR")
 	if dir == "" {
@@ -236,6 +410,11 @@ func TestHelperProcess(t *testing.T) {
 	args := os.Args[3:]
 	if len(args) < 2 {
 		t.Fatalf("expected ctl command and VM name, got %q", args)
+	}
+	helpMode := os.Getenv("REIMS_TEST_CTL_CAPTURE_HELP")
+	isSetHelp := slices.Equal(args, []string{"set", "--help"})
+	if isSetHelp && helpMode == "" {
+		return
 	}
 	log, err := os.OpenFile(filepath.Join(dir, "commands"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
@@ -247,6 +426,34 @@ func TestHelperProcess(t *testing.T) {
 	}
 	if args[0] == os.Getenv("REIMS_TEST_CTL_FAIL") {
 		os.Exit(7)
+	}
+	if helpMode != "" {
+		switch {
+		case isSetHelp:
+			switch helpMode {
+			case "slow-stdout":
+				time.Sleep(200 * time.Millisecond)
+				fallthrough
+			case "stdout":
+				fmt.Println("  --capture <BOOL>")
+			case "stderr":
+				fmt.Fprintln(os.Stderr, "  --capture=<BOOL>")
+			case "absent":
+				fmt.Println("  --capture-mode <MODE>\n  --other--capture <BOOL>")
+			case "error":
+				fmt.Println("  --capture <BOOL>")
+				os.Exit(2)
+			default:
+				t.Fatalf("unexpected capture help mode %q", helpMode)
+			}
+		case slices.Equal(args, []string{"show", "test"}):
+			fmt.Println("test\n  state  stopped")
+		case slices.Equal(args, []string{"set", "test", "--cpus", "4"}):
+		case helpMode == "error" && slices.Equal(args, []string{"set", "test", "--capture", "false"}):
+		default:
+			t.Fatalf("unexpected capture test command %q", args)
+		}
+		return
 	}
 	gpuFile := filepath.Join(dir, "gpu")
 	switch args[0] {
@@ -264,6 +471,16 @@ func TestHelperProcess(t *testing.T) {
 			t.Fatal(err)
 		}
 	case "start":
+		if log := os.Getenv("REIMS_TEST_CTL_START_LOG"); log != "" {
+			gpu, err := os.ReadFile(gpuFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(gpu) == os.Getenv("REIMS_TEST_CTL_FAIL_GPU") || (string(gpu) == "auto" && os.Getenv("REIMS_TEST_CTL_FAIL_AUTO") == "true") {
+				fmt.Fprintln(os.Stderr, log)
+				os.Exit(1)
+			}
+		}
 	default:
 		t.Fatalf("unexpected ctl command %q", args)
 	}
@@ -279,13 +496,6 @@ func TestBuildDeleteArgs(t *testing.T) {
 	wantKeep := []string{"delete", "--yes", "macos-tahoe", "--keep-files"}
 	if !reflect.DeepEqual(gotKeep, wantKeep) {
 		t.Fatalf("BuildDeleteArgs(keepFiles=true) = %v, want %v", gotKeep, wantKeep)
-	}
-}
-
-func TestRedactLogLine(t *testing.T) {
-	got := RedactLogLine("mac 52:54:00:12:34:56 serial C02ABCDEFGH")
-	if got != "mac [redacted] serial [redacted]" {
-		t.Fatalf("RedactLogLine = %q", got)
 	}
 }
 
@@ -342,6 +552,43 @@ func TestCleanAbortedCreateDir(t *testing.T) {
 	}
 }
 
+func TestAbortedCreatePreservesRegisteredVMInTarget(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "unfinished")
+	child := filepath.Join(target, "existing")
+	if err := os.MkdirAll(child, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(target, creatingMarker), filepath.Join(child, "vm.toml")} {
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	opts := CreateOpts{Name: "new-vm", Dir: target}
+	registered := []VMListItem{{Name: "existing", Dir: child}}
+	if removed, err := CleanAbortedCreateDir("", opts, registered); err != nil || removed != "" {
+		t.Fatalf("cleanup = %q, %v, want registered VM preserved", removed, err)
+	}
+	if issue := ValidateCreateTargetDir("", opts, registered, i18n.EnUS); issue == nil || issue.Code != "dir_not_empty" {
+		t.Fatalf("validation = %+v, want directory conflict", issue)
+	}
+
+	// Symmetric protection: a subdirectory inside a registered VM's folder must not be cleaned either.
+	nested := filepath.Join(child, "unfinished")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nested, creatingMarker), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nestedOpts := CreateOpts{Name: "nested-vm", Dir: nested}
+	if removed, err := CleanAbortedCreateDir("", nestedOpts, registered); err != nil || removed != "" {
+		t.Fatalf("nested cleanup = %q, %v, want registered VM subtree preserved", removed, err)
+	}
+	if issue := ValidateCreateTargetDir("", nestedOpts, registered, i18n.EnUS); issue == nil || issue.Code != "dir_not_empty" {
+		t.Fatalf("nested validation = %+v, want directory conflict", issue)
+	}
+}
+
 func TestWHPXNestedVirtCompat(t *testing.T) {
 	sampleErr := "2026-11-28T13:04:47Z qemu: -accel whpx: WHPX: Failed to enable nested virtualization, hr=80370302\n"
 	if !IsWHPXNestedVirtError(sampleErr) {
@@ -382,20 +629,6 @@ func TestIsWHPXNoAcceleratorError(t *testing.T) {
 	}
 }
 
-func TestDiagnoseGPULog(t *testing.T) {
-	lost := "reims-vgpu: the rt platform's device on AMD Radeon (TM) Graphics (1002:15e7) was lost at vkQueueSubmit2 (ERROR_DEVICE_LOST)"
-	if code, detail := DiagnoseGPULog(lost); code != "gpu_device_lost" || detail == "" {
-		t.Fatalf("DiagnoseGPULog(lost) = (%q, %q), want gpu_device_lost", code, detail)
-	}
-	floor := "reims-vgpu: no physical device meets the floor (VK_ERROR_INCOMPATIBLE_DRIVER)"
-	if code, detail := DiagnoseGPULog(floor); code != "gpu_vulkan_floor" || detail == "" {
-		t.Fatalf("DiagnoseGPULog(floor) = (%q, %q), want gpu_vulkan_floor", code, detail)
-	}
-	if code, _ := DiagnoseGPULog("normal boot log line"); code != "" {
-		t.Fatalf("expected empty code for normal log, got %q", code)
-	}
-}
-
 func TestMergeAndStripOfflineHelperArgs(t *testing.T) {
 	base := `-no-reboot -qmp tcp:127.0.0.1:45555,server=on,wait=off -machine kernel-irqchip=off`
 	merged := MergeOfflineHelperArgs(base, `D:\Data\reims-go\cache\reims-helper.img`)
@@ -431,7 +664,7 @@ func TestCreateDefaultNVMeAndPreview(t *testing.T) {
 	if EffectiveCreateCapture(opts) {
 		t.Fatalf("EffectiveCreateCapture default = true, want false")
 	}
-	cmd, err := PreviewCreateCommand(opts)
+	cmd, err := PreviewCreateCommandWithCapture(opts, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -441,12 +674,43 @@ func TestCreateDefaultNVMeAndPreview(t *testing.T) {
 	opts.DiskController = "ahci"
 	on := true
 	opts.Capture = &on
-	cmdAhciCaptureOn, err := PreviewCreateCommand(opts)
+	cmdAhciCaptureOn, err := PreviewCreateCommandWithCapture(opts, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(cmdAhciCaptureOn, "&& reims-ctl set") {
 		t.Fatalf("PreviewCreateCommand should omit set step for ahci + capture=true: %q", cmdAhciCaptureOn)
+	}
+}
+
+func TestPostCreateSetOptsAndPreviewWithCapture(t *testing.T) {
+	for _, tc := range []struct {
+		name, controller, wantSet string
+		supported                 bool
+	}{
+		{name: "legacy NVMe", controller: "nvme", supported: true, wantSet: "set test --disk-controller nvme --capture false"},
+		{name: "modern NVMe", controller: "nvme", wantSet: "set test --disk-controller nvme"},
+		{name: "legacy AHCI", controller: "ahci", supported: true, wantSet: "set test --capture false"},
+		{name: "modern AHCI", controller: "ahci"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := CreateOpts{Name: "test", MacOS: "tahoe", DiskController: tc.controller}
+			postSet, ok := PostCreateSetOptsWithCapture(opts, tc.supported)
+			if ok != (tc.wantSet != "") {
+				t.Fatalf("post-create set needed = %t, want %q", ok, tc.wantSet)
+			}
+			if ok {
+				args, err := BuildSetArgs(postSet)
+				if err != nil || strings.Join(args, " ") != tc.wantSet {
+					t.Fatalf("post-create set = %q, err = %v, want %q", args, err, tc.wantSet)
+				}
+			}
+			cmd, err := PreviewCreateCommandWithCapture(opts, tc.supported)
+			_, set, _ := strings.Cut(cmd, " && reims-ctl ")
+			if err != nil || set != tc.wantSet {
+				t.Fatalf("preview = %q, err = %v, want set %q", cmd, err, tc.wantSet)
+			}
+		})
 	}
 }
 
@@ -474,12 +738,133 @@ func TestDiskImportAndCoWArgs(t *testing.T) {
 	if conv != "convert -O qcow2 -o "+wantOpts+" in.vmdk out.qcow2" {
 		t.Fatalf("BuildConvertToQCOW2Args = %q", conv)
 	}
-	cow := strings.Join(BuildCoWOverlayArgs("golden.qcow2", "cow-dev.qcow2"), " ")
+	cow := strings.Join(BuildCoWOverlayArgs("golden.qcow2", "cow-dev.qcow2", DefaultQCOW2CreateOptions()), " ")
 	if cow != "create -f qcow2 -b golden.qcow2 -F qcow2 -o "+wantOpts+" cow-dev.qcow2" {
 		t.Fatalf("BuildCoWOverlayArgs = %q", cow)
 	}
-	cmp := strings.Join(BuildCompactDiskArgs("disk.qcow2", "disk.compact.tmp"), " ")
+	cmp := strings.Join(BuildCompactDiskArgs("disk.qcow2", "disk.compact.tmp", DefaultQCOW2CreateOptions()), " ")
 	if cmp != "convert -p -f qcow2 -O qcow2 -o "+wantOpts+" disk.qcow2 disk.compact.tmp" {
 		t.Fatalf("BuildCompactDiskArgs = %q", cmp)
+	}
+}
+
+func TestValidateCreateTargetDir(t *testing.T) {
+	dataDir := t.TempDir()
+	vmDir := filepath.Join(dataDir, "reims-ctl", "vms", "macos-tahoe2")
+
+	// Missing directory is allowed.
+	if issue := ValidateCreateTargetDir(dataDir, CreateOpts{Name: "macos-tahoe2"}, nil, i18n.EnUS); issue != nil {
+		t.Fatalf("missing dir should be allowed, got %+v", issue)
+	}
+
+	// Empty directory is allowed.
+	if err := os.MkdirAll(vmDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if issue := ValidateCreateTargetDir(dataDir, CreateOpts{Name: "macos-tahoe2"}, nil, i18n.EnUS); issue != nil {
+		t.Fatalf("empty dir should be allowed, got %+v", issue)
+	}
+
+	// Unregistered aborted create dir (.reims-ctl-creating without vm.toml) is allowed
+	// because CleanAbortedCreateDir removes it before create runs.
+	marker := filepath.Join(vmDir, creatingMarker)
+	if err := os.WriteFile(marker, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if issue := ValidateCreateTargetDir(dataDir, CreateOpts{Name: "macos-tahoe2"}, nil, i18n.EnUS); issue != nil {
+		t.Fatalf("aborted create dir should be allowed, got %+v", issue)
+	}
+	_ = os.Remove(marker)
+
+	// Leftover non-empty directory (e.g. from --keep-files or failed delete) is rejected.
+	if err := os.WriteFile(filepath.Join(vmDir, "vm.toml"), []byte("name = \"macos-tahoe2\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	issueEn := ValidateCreateTargetDir(dataDir, CreateOpts{Name: "macos-tahoe2"}, nil, i18n.EnUS)
+	if issueEn == nil || issueEn.Field != "dir" || issueEn.Code != "dir_not_empty" || !strings.Contains(issueEn.Message, vmDir) {
+		t.Fatalf("leftover default dir (en-US) = %+v", issueEn)
+	}
+	issueZh := ValidateCreateTargetDir(dataDir, CreateOpts{Name: "macos-tahoe2"}, nil, i18n.ZhCN)
+	if issueZh == nil || issueZh.Field != "dir" || issueZh.Code != "dir_not_empty" || !strings.Contains(issueZh.Message, vmDir) {
+		t.Fatalf("leftover default dir (zh-CN) = %+v", issueZh)
+	}
+
+	// Suppress duplicate dir error on default dir when name itself is already registered.
+	if issue := ValidateCreateTargetDir(dataDir, CreateOpts{Name: "macos-tahoe2"}, []VMListItem{{Name: "macos-tahoe2"}}, i18n.EnUS); issue != nil {
+		t.Fatalf("registered VM default dir should defer to name_taken, got %+v", issue)
+	}
+
+	// Non-empty custom dir is rejected even if VM name differs or is registered.
+	customDir := filepath.Join(t.TempDir(), "occupied")
+	if err := os.MkdirAll(customDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(customDir, "notes.txt"), []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	customIssue := ValidateCreateTargetDir(dataDir, CreateOpts{Name: "fresh-vm", Dir: customDir}, nil, i18n.EnUS)
+	if customIssue == nil || customIssue.Field != "dir" || customIssue.Code != "dir_not_empty" || !strings.Contains(customIssue.Message, customDir) {
+		t.Fatalf("non-empty custom dir = %+v", customIssue)
+	}
+
+	// Regular file at target path is rejected as dir_not_directory.
+	filePath := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(filePath, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fileIssue := ValidateCreateTargetDir(dataDir, CreateOpts{Name: "fresh-vm", Dir: filePath}, nil, i18n.EnUS)
+	if fileIssue == nil || fileIssue.Field != "dir" || fileIssue.Code != "dir_not_directory" {
+		t.Fatalf("regular file target = %+v", fileIssue)
+	}
+
+	// Invalid VM name with empty Dir must not stat outside vms/.
+	if issue := ValidateCreateTargetDir(dataDir, CreateOpts{Name: "../escape"}, nil, i18n.EnUS); issue != nil {
+		t.Fatalf("invalid name should return nil target dir issue, got %+v", issue)
+	}
+}
+
+func TestValidateCreateTargetDirInaccessible(t *testing.T) {
+	dataDir := t.TempDir()
+	vmDir := filepath.Join(dataDir, "reims-ctl", "vms", "locked-vm")
+	if err := os.MkdirAll(vmDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	origStat := targetDirStat
+	origRead := targetDirReadOne
+	t.Cleanup(func() {
+		targetDirStat = origStat
+		targetDirReadOne = origRead
+	})
+
+	// Non-NotExist stat error (e.g., permission denied or NTFS delete-pending) must report dir_inaccessible.
+	targetDirStat = func(string) (os.FileInfo, error) {
+		return nil, os.ErrPermission
+	}
+	issueEn := ValidateCreateTargetDir(dataDir, CreateOpts{Name: "locked-vm"}, nil, i18n.EnUS)
+	if issueEn == nil || issueEn.Field != "dir" || issueEn.Code != "dir_inaccessible" || !strings.Contains(issueEn.Message, vmDir) {
+		t.Fatalf("stat permission error (en-US) = %+v", issueEn)
+	}
+	issueZh := ValidateCreateTargetDir(dataDir, CreateOpts{Name: "locked-vm"}, nil, i18n.ZhCN)
+	if issueZh == nil || issueZh.Field != "dir" || issueZh.Code != "dir_inaccessible" || !strings.Contains(issueZh.Message, vmDir) {
+		t.Fatalf("stat permission error (zh-CN) = %+v", issueZh)
+	}
+
+	// Non-NotExist ReadDir error must also report dir_inaccessible.
+	targetDirStat = origStat
+	targetDirReadOne = func(string) (bool, error) {
+		return false, os.ErrPermission
+	}
+	issueRead := ValidateCreateTargetDir(dataDir, CreateOpts{Name: "locked-vm"}, nil, i18n.EnUS)
+	if issueRead == nil || issueRead.Field != "dir" || issueRead.Code != "dir_inaccessible" {
+		t.Fatalf("readdir permission error = %+v", issueRead)
+	}
+
+	// If directory vanished between Stat and Open/ReadDir, allow it.
+	targetDirReadOne = func(string) (bool, error) {
+		return false, os.ErrNotExist
+	}
+	if issue := ValidateCreateTargetDir(dataDir, CreateOpts{Name: "locked-vm"}, nil, i18n.EnUS); issue != nil {
+		t.Fatalf("vanished dir during readdir should be allowed, got %+v", issue)
 	}
 }

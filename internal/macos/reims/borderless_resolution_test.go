@@ -9,6 +9,7 @@ import (
 func TestBorderlessResolutionFallback(t *testing.T) {
 	for _, tc := range []struct{ name, display, config, want string }{
 		{"configured", "borderless", "resolution = '5120x2880'", "5120x2880"},
+		{"uppercase separator", "borderless", "resolution = '3200X2000'", "3200x2000"},
 		{"missing", "borderless", "", "1920x1080"},
 		{"explicit", "one, opening at 2560x1440", "resolution = '5120x2880'", "2560x1440"},
 	} {

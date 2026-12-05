@@ -122,7 +122,7 @@ func (m *Manager) SendAbsoluteClickAndPaste(ctx context.Context, vmDir string, n
 		focusWait = 120 * time.Millisecond
 	}
 	return m.withConn(ctx, vmDir, func(conn qmpSession) error {
-		return qmp.ClickAndPasteWithActivate(ctx, conn, normX, normY, activateClick, 550*time.Millisecond, 25*time.Millisecond, focusWait, 25*time.Millisecond, commandKey)
+		return qmp.ClickAndPaste(ctx, conn, normX, normY, activateClick, 550*time.Millisecond, 25*time.Millisecond, focusWait, 25*time.Millisecond, commandKey)
 	})
 }
 
@@ -266,6 +266,15 @@ func normalizeKeyCode(key string) (string, error) {
 	return code, nil
 }
 
+// NormalizeHeldKey maps a key or modifier name to the QMP key code that
+// SendKey and ReleaseInputs take, so a caller can hold Command as well as A.
+func NormalizeHeldKey(key string) (string, error) {
+	if code, err := normalizeModifier(key); err == nil {
+		return code, nil
+	}
+	return normalizeKeyCode(key)
+}
+
 func normalizeModifier(modifier string) (string, error) {
 	code := strings.ToLower(strings.TrimSpace(modifier))
 	switch code {
@@ -307,7 +316,7 @@ func (m *Manager) withConnMode(ctx context.Context, vmDir string, cancelIO bool,
 		return err
 	}
 	nested := m.hasLockScope(ctx, key)
-	_, release, err := m.acquire(ctx, vmDir)
+	release, err := m.acquire(ctx, vmDir)
 	if err != nil {
 		return err
 	}
@@ -351,7 +360,7 @@ func (m *Manager) withVM(ctx context.Context, vmDir string, operation func(conte
 	if m.hasLockScope(ctx, key) {
 		return operation(ctx)
 	}
-	_, release, err := m.acquire(ctx, vmDir)
+	release, err := m.acquire(ctx, vmDir)
 	if err != nil {
 		return err
 	}
@@ -362,19 +371,19 @@ func (m *Manager) withVM(ctx context.Context, vmDir string, operation func(conte
 	return operation(context.WithValue(ctx, lockScopeKey{}, scope))
 }
 
-func (m *Manager) acquire(ctx context.Context, vmDir string) (*vmLock, func(), error) {
+func (m *Manager) acquire(ctx context.Context, vmDir string) (func(), error) {
 	if m == nil {
-		return nil, nil, errors.New("console manager is unavailable")
+		return nil, errors.New("console manager is unavailable")
 	}
 	if ctx == nil {
-		return nil, nil, errors.New("console context is unavailable")
+		return nil, errors.New("console context is unavailable")
 	}
 	key, err := lockKey(vmDir)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if m.hasLockScope(ctx, key) {
-		return &vmLock{}, func() {}, nil
+		return func() {}, nil
 	}
 
 	m.mu.Lock()
@@ -392,7 +401,7 @@ func (m *Manager) acquire(ctx context.Context, vmDir string) (*vmLock, func(), e
 	select {
 	case lock.semaphore <- struct{}{}:
 		var once sync.Once
-		return lock, func() {
+		return func() {
 			once.Do(func() {
 				<-lock.semaphore
 				m.release(key, lock)
@@ -400,7 +409,7 @@ func (m *Manager) acquire(ctx context.Context, vmDir string) (*vmLock, func(), e
 		}, nil
 	case <-ctx.Done():
 		m.release(key, lock)
-		return nil, nil, ctx.Err()
+		return nil, ctx.Err()
 	}
 }
 

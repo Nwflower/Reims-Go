@@ -1,4 +1,4 @@
-package plugin
+package uiassets
 
 import (
 	"bytes"
@@ -70,7 +70,7 @@ func (a *AssetServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	fullPath, err := safeJoin(rootDir, relPath)
+	fullPath, err := SafeJoin(rootDir, relPath)
 	if err != nil {
 		http.Error(w, "forbidden path", http.StatusForbidden)
 		return

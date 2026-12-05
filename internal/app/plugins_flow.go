@@ -25,6 +25,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/guest"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
+	"github.com/Nwflower/reims-go/internal/plugin/market"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	"github.com/Nwflower/reims-go/internal/version"
 	"github.com/Nwflower/reims-go/internal/vmstart"
@@ -87,7 +88,7 @@ func (a *App) initPlugins() {
 			a.mu.Lock()
 			current := a.pluginMgr
 			a.mu.Unlock()
-			return a.hostHandlers(current, pluginID)
+			return a.hostAPISvc().Handlers(current, pluginID)
 		},
 		OnSettingsChanged: func(pluginID, vmName string) {
 			a.onPluginSettingsChanged(pluginID, vmName)
@@ -265,7 +266,7 @@ func (a *App) shutdownPlugins() {
 	}
 }
 
-func (a *App) getPluginMarket() *plugin.MarketClient {
+func (a *App) getPluginMarket() *market.MarketClient {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.needsSetup {
@@ -273,7 +274,7 @@ func (a *App) getPluginMarket() *plugin.MarketClient {
 		// only the default suggestion), so nothing may be cached or
 		// downloaded into it. A throwaway client keeps the index in memory;
 		// the first call after setup builds the real one.
-		return plugin.NewMarketClient(plugin.MarketClientOptions{HostVersion: version.Version})
+		return market.NewMarketClient(market.MarketClientOptions{HostVersion: version.Version})
 	}
 	if a.pluginMarket != nil {
 		return a.pluginMarket
@@ -282,7 +283,7 @@ func (a *App) getPluginMarket() *plugin.MarketClient {
 	if a.cfg != nil {
 		dataRoot = a.cfg.DataRoot
 	}
-	a.pluginMarket = plugin.NewMarketClient(plugin.MarketClientOptions{
+	a.pluginMarket = market.NewMarketClient(market.MarketClientOptions{
 		Layout:      plugin.NewPluginsLayout(dataRoot),
 		HostVersion: version.Version,
 	})
@@ -948,7 +949,7 @@ func (a *App) ScanInstalledPlugin(pluginID string) (plugin.ScanReport, error) {
 
 // BrowsePluginMarket lazily queries the remote/cached/fallback plugin market
 // index (never called at app startup, §8.1, §9).
-func (a *App) BrowsePluginMarket(query, kind string, includeAlpha, forceRefresh bool) plugin.MarketBrowseResult {
+func (a *App) BrowsePluginMarket(query, kind string, includeAlpha, forceRefresh bool) market.MarketBrowseResult {
 	a.mu.Lock()
 	mgr := a.pluginMgr
 	a.mu.Unlock()
@@ -956,7 +957,7 @@ func (a *App) BrowsePluginMarket(query, kind string, includeAlpha, forceRefresh 
 	if mgr != nil {
 		installed = mgr.Registry().List()
 	}
-	return a.getPluginMarket().Browse(context.Background(), installed, plugin.MarketBrowseOptions{
+	return a.getPluginMarket().Browse(context.Background(), installed, market.MarketBrowseOptions{
 		Query:        query,
 		Kind:         kind,
 		IncludeAlpha: includeAlpha,
@@ -967,7 +968,7 @@ func (a *App) BrowsePluginMarket(query, kind string, includeAlpha, forceRefresh 
 // PeekPluginMarket returns the market from memory, disk cache or the embedded
 // fallback with no network I/O, so the page can paint before
 // BrowsePluginMarket revalidates.
-func (a *App) PeekPluginMarket(query, kind string) plugin.MarketBrowseResult {
+func (a *App) PeekPluginMarket(query, kind string) market.MarketBrowseResult {
 	a.mu.Lock()
 	mgr := a.pluginMgr
 	a.mu.Unlock()
@@ -975,7 +976,7 @@ func (a *App) PeekPluginMarket(query, kind string) plugin.MarketBrowseResult {
 	if mgr != nil {
 		installed = mgr.Registry().List()
 	}
-	return a.getPluginMarket().Peek(installed, plugin.MarketBrowseOptions{Query: query, Kind: kind, IncludeAlpha: true})
+	return a.getPluginMarket().Peek(installed, market.MarketBrowseOptions{Query: query, Kind: kind, IncludeAlpha: true})
 }
 
 // SuggestLanguagePack looks up the market once for a language pack matching
@@ -983,7 +984,7 @@ func (a *App) PeekPluginMarket(query, kind string) plugin.MarketBrowseResult {
 // request made without the user opening the market (§8.1), and returns nil
 // when a built-in language already covers the OS language, the market is
 // unreachable or turned off, or nothing matches.
-func (a *App) SuggestLanguagePack() *plugin.MarketCatalogItem {
+func (a *App) SuggestLanguagePack() *market.MarketCatalogItem {
 	tag := i18n.DetectOSLocaleTag()
 	if builtinCoversLocale(string(tag)) {
 		return nil
@@ -1044,13 +1045,13 @@ func (a *App) installMarketPlugin(pluginID, ver string, includeAlpha bool) (*plu
 	}
 	var (
 		progMu   sync.Mutex
-		phase    = plugin.MarketPhaseDownload
+		phase    = market.MarketPhaseDownload
 		lastEmit time.Time
 	)
 	emit := func(p MarketInstallProgress) {
 		a.emit("reims:plugin-install", p)
 	}
-	info, err := a.getPluginMarket().InstallFromMarket(context.Background(), mgr, pluginID, plugin.MarketInstallOptions{
+	info, err := a.getPluginMarket().InstallFromMarket(context.Background(), mgr, pluginID, market.MarketInstallOptions{
 		Version:      ver,
 		IncludeAlpha: includeAlpha,
 		OnPhase: func(ph string) {

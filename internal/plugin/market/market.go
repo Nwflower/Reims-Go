@@ -1,4 +1,4 @@
-package plugin
+package market
 
 import (
 	"context"
@@ -20,7 +20,14 @@ import (
 	"github.com/Nwflower/reims-go/internal/atomicfile"
 	"github.com/Nwflower/reims-go/internal/fetch"
 	"github.com/Nwflower/reims-go/internal/netproxy"
+	"github.com/Nwflower/reims-go/internal/plugin"
 )
+
+// MarketEntryRisks estimates risk categories for a market listing from its
+// declared kind, tier and permissions before anything is downloaded.
+func MarketEntryRisks(e MarketEntry) []string {
+	return plugin.EstimateMarketRisks(e.Tier, e.Kind, e.Permissions)
+}
 
 //go:embed market_fallback.json
 var embeddedMarketFallbackJSON []byte
@@ -52,32 +59,32 @@ type MarketRelease struct {
 	SHA256      string        `json:"sha256"`
 	SizeBytes   int64         `json:"size_bytes,omitempty"`
 	PublishedAt string        `json:"published_at,omitempty"`
-	Changelog   LocalizedText `json:"changelog,omitempty"`
+	Changelog   plugin.LocalizedText `json:"changelog,omitempty"`
 }
 
 // MarketEntry describes one plugin published in the remote/embedded market index (§9).
 type MarketEntry struct {
 	ID          string        `json:"id"`
 	Version     string        `json:"version"`
-	Name        LocalizedText `json:"name"`
-	Description LocalizedText `json:"description"`
+	Name        plugin.LocalizedText `json:"name"`
+	Description plugin.LocalizedText `json:"description"`
 	Publisher   string        `json:"publisher"`
 	License     string        `json:"license"`
 	Channel     string        `json:"channel"` // "stable" | "alpha"
-	Trust       TrustLevel    `json:"trust"`
+	Trust       plugin.TrustLevel    `json:"trust"`
 	Kind        string        `json:"kind,omitempty"` // "theme" | "locale" | "driver" | "tool" | "template" | "runtime"
-	Tier        Tier          `json:"tier,omitempty"`
-	Icon        *PluginIcon   `json:"icon,omitempty"`
+	Tier        plugin.Tier          `json:"tier,omitempty"`
+	Icon        *plugin.PluginIcon   `json:"icon,omitempty"`
 	Homepage    string        `json:"homepage,omitempty"`
 	ReadmeURL   string        `json:"readme_url,omitempty"`
-	Engines     Engines       `json:"engines"`
+	Engines     plugin.Engines       `json:"engines"`
 	Platforms   []string      `json:"platforms,omitempty"`
 	Permissions []string      `json:"permissions,omitempty"`
 	DownloadURL string        `json:"download_url"`
 	SHA256      string        `json:"sha256"`
 	SizeBytes   int64         `json:"size_bytes,omitempty"`
 	Signer      string        `json:"signer,omitempty"`
-	Changelog   LocalizedText   `json:"changelog,omitempty"`
+	Changelog   plugin.LocalizedText   `json:"changelog,omitempty"`
 	Releases    []MarketRelease `json:"releases,omitempty"`
 	Tags        []string        `json:"tags,omitempty"`
 	// Locales lists the UI languages a locale pack provides. When absent,
@@ -92,7 +99,7 @@ type MarketEntry struct {
 // while already-installed users keep running with a replacement advisory.
 type MarketWithdrawal struct {
 	ID          string        `json:"id"`
-	Reason      LocalizedText `json:"reason"`
+	Reason      plugin.LocalizedText `json:"reason"`
 	InsteadID   string        `json:"instead_id,omitempty"`
 	InsteadName string        `json:"instead_name,omitempty"`
 	WithdrawnAt string        `json:"withdrawn_at,omitempty"`
@@ -169,7 +176,7 @@ type MarketInstallOptions struct {
 	Version      string
 	IncludeAlpha bool
 	ForceRefresh bool
-	Keyring      []SigningKey
+	Keyring      []plugin.SigningKey
 	OnProgress   fetch.Progress
 	// OnPhase is called when the install moves to a new phase.
 	OnPhase func(phase string)
@@ -177,7 +184,7 @@ type MarketInstallOptions struct {
 
 // MarketClientOptions configures MarketClient.
 type MarketClientOptions struct {
-	Layout                 PluginsLayout
+	Layout                 plugin.PluginsLayout
 	HostVersion            string
 	URLs                   []string
 	HTTPClient             *http.Client
@@ -193,7 +200,7 @@ type MarketClientOptions struct {
 // MarketClient lazily fetches, caches, searches, and installs plugins from the
 // static remote market index with disk-cache + embedded fallback (§9).
 type MarketClient struct {
-	layout                 PluginsLayout
+	layout                 plugin.PluginsLayout
 	hostVersion            string
 	urls                   []string
 	httpClient             *http.Client
@@ -379,19 +386,19 @@ func (c *MarketClient) cachedSnapshot() (idx MarketIndex, source string, stale b
 }
 
 // Peek is Browse over CachedIndex: no network I/O.
-func (c *MarketClient) Peek(installed []PluginInfo, opts MarketBrowseOptions) MarketBrowseResult {
+func (c *MarketClient) Peek(installed []plugin.PluginInfo, opts MarketBrowseOptions) MarketBrowseResult {
 	idx, source, stale, fetchErr := c.cachedSnapshot()
 	return c.browseIndex(idx, source, stale, fetchErr, installed, opts, c.vouches(source, stale))
 }
 
 // Browse filters the market index and annotates compatibility, local install
 // state, available updates, and soft-withdrawal advisories.
-func (c *MarketClient) Browse(ctx context.Context, installed []PluginInfo, opts MarketBrowseOptions) MarketBrowseResult {
+func (c *MarketClient) Browse(ctx context.Context, installed []plugin.PluginInfo, opts MarketBrowseOptions) MarketBrowseResult {
 	idx, source, stale, fetchErr := c.LoadIndex(ctx, opts.ForceRefresh)
 	return c.browseIndex(idx, source, stale, fetchErr, installed, opts, c.vouches(source, stale))
 }
 
-func (c *MarketClient) browseIndex(idx MarketIndex, source string, stale bool, fetchErr error, installed []PluginInfo, opts MarketBrowseOptions, vouched bool) MarketBrowseResult {
+func (c *MarketClient) browseIndex(idx MarketIndex, source string, stale bool, fetchErr error, installed []plugin.PluginInfo, opts MarketBrowseOptions, vouched bool) MarketBrowseResult {
 	res := MarketBrowseResult{
 		Source:    source,
 		Stale:     stale,
@@ -403,7 +410,7 @@ func (c *MarketClient) browseIndex(idx MarketIndex, source string, stale bool, f
 		res.FetchError = fetchErr.Error()
 	}
 
-	instMap := make(map[string]PluginInfo, len(installed))
+	instMap := make(map[string]plugin.PluginInfo, len(installed))
 	for _, info := range installed {
 		instMap[info.ID] = info
 	}
@@ -435,17 +442,17 @@ func (c *MarketClient) browseIndex(idx MarketIndex, source string, stale bool, f
 		if kindFilter != "" && !strings.EqualFold(entry.Kind, kindFilter) {
 			continue
 		}
-		if !vouched && entry.Trust != TrustCommunity {
+		if !vouched && entry.Trust != plugin.TrustCommunity {
 			// An index that cannot vouch (third-party or stale cache) must show
 			// the trust its packages will actually install with.
-			entry.Trust = TrustCommunity
+			entry.Trust = plugin.TrustCommunity
 		}
 		compat, incompatReason := CheckMarketCompatibility(entry, c.hostVersion)
 		item := MarketCatalogItem{
 			Entry:               entry,
 			Compatible:          compat,
 			IncompatibleReason:  incompatReason,
-			HighRiskPermissions: HighRiskPermissions(entry.Permissions),
+			HighRiskPermissions: plugin.HighRiskPermissions(entry.Permissions),
 			Risks:               MarketEntryRisks(entry),
 		}
 		if w, ok := withdrawnMap[entry.ID]; ok {
@@ -467,7 +474,7 @@ func (c *MarketClient) browseIndex(idx MarketIndex, source string, stale bool, f
 		if a.UpdateAvailable != b.UpdateAvailable {
 			return a.UpdateAvailable
 		}
-		ra, rb := trustSortRank(a.Entry.Trust), trustSortRank(b.Entry.Trust)
+		ra, rb := plugin.TrustSortRank(a.Entry.Trust), plugin.TrustSortRank(b.Entry.Trust)
 		if ra != rb {
 			return ra > rb
 		}
@@ -488,7 +495,7 @@ func (c *MarketClient) browseIndex(idx MarketIndex, source string, stale bool, f
 
 // CheckUpdates returns installed plugins that have a compatible, non-withdrawn
 // newer version available in the market.
-func (c *MarketClient) CheckUpdates(ctx context.Context, installed []PluginInfo, includeAlpha, forceRefresh bool) ([]MarketCatalogItem, MarketBrowseResult) {
+func (c *MarketClient) CheckUpdates(ctx context.Context, installed []plugin.PluginInfo, includeAlpha, forceRefresh bool) ([]MarketCatalogItem, MarketBrowseResult) {
 	browse := c.Browse(ctx, installed, MarketBrowseOptions{
 		IncludeAlpha: includeAlpha,
 		ForceRefresh: forceRefresh,
@@ -504,12 +511,12 @@ func (c *MarketClient) CheckUpdates(ctx context.Context, installed []PluginInfo,
 
 // InstallFromMarket downloads, verifies SHA-256, static-scans, and
 // transactionally installs pluginID from the market index.
-func (c *MarketClient) InstallFromMarket(ctx context.Context, mgr *Manager, pluginID string, opts MarketInstallOptions) (*PluginInfo, error) {
+func (c *MarketClient) InstallFromMarket(ctx context.Context, mgr *plugin.Manager, pluginID string, opts MarketInstallOptions) (*plugin.PluginInfo, error) {
 	if mgr == nil {
 		return nil, errors.New("plugin manager is nil")
 	}
 	pluginID = strings.TrimSpace(pluginID)
-	if !reReverseDomainID.MatchString(pluginID) {
+	if !plugin.IsValidReverseDomainID(pluginID) {
 		return nil, fmt.Errorf("invalid plugin id %q", pluginID)
 	}
 
@@ -582,10 +589,10 @@ func (c *MarketClient) InstallFromMarket(ctx context.Context, mgr *Manager, plug
 		strings.ContainsAny(entry.Version, `/\`) || strings.Contains(entry.Version, "..") {
 		return nil, fmt.Errorf("market entry %s has invalid version %q", entry.ID, entry.Version)
 	}
-	if _, err := ParseSemVer(entry.Version); err != nil {
+	if _, err := plugin.ParseSemVer(entry.Version); err != nil {
 		return nil, fmt.Errorf("market entry %s has invalid version %q: %w", entry.ID, entry.Version, err)
 	}
-	if entry.SizeBytes < 0 || entry.SizeBytes > maxPluginArchiveBytes {
+	if entry.SizeBytes < 0 || entry.SizeBytes > plugin.MaxPluginArchiveBytes {
 		return nil, fmt.Errorf("market entry %s@%s declares invalid archive size %d", entry.ID, entry.Version, entry.SizeBytes)
 	}
 	wantSum := strings.ToLower(strings.TrimSpace(entry.SHA256))
@@ -603,7 +610,7 @@ func (c *MarketClient) InstallFromMarket(ctx context.Context, mgr *Manager, plug
 		return nil, err
 	}
 	archiveName := fmt.Sprintf("market-%s-%s.zip", entry.ID, entry.Version)
-	archivePath, err := safeJoin(c.layout.TmpDir(), archiveName)
+	archivePath, err := plugin.SafeJoin(c.layout.TmpDir(), archiveName)
 	if err != nil {
 		return nil, fmt.Errorf("invalid market archive path for %s@%s: %w", entry.ID, entry.Version, err)
 	}
@@ -615,7 +622,7 @@ func (c *MarketClient) InstallFromMarket(ctx context.Context, mgr *Manager, plug
 	if opts.OnPhase != nil {
 		opts.OnPhase(MarketPhaseDownload)
 	}
-	maxBytes := maxPluginArchiveBytes
+	maxBytes := plugin.MaxPluginArchiveBytes
 	if entry.SizeBytes > 0 && entry.SizeBytes < maxBytes {
 		maxBytes = entry.SizeBytes
 	}
@@ -630,7 +637,7 @@ func (c *MarketClient) InstallFromMarket(ctx context.Context, mgr *Manager, plug
 		opts.OnPhase(MarketPhaseInstall)
 	}
 
-	return mgr.InstallArchiveWithSource(ctx, archivePath, SourceMarket, PackageInstallOptions{
+	return mgr.InstallArchiveWithSource(ctx, archivePath, plugin.SourceMarket, plugin.PackageInstallOptions{
 		ExpectedID:      entry.ID,
 		ExpectedVersion: entry.Version,
 		HostVersion:     c.hostVersion,
@@ -642,7 +649,7 @@ func (c *MarketClient) InstallFromMarket(ctx context.Context, mgr *Manager, plug
 
 // CheckMarketCompatibility verifies platform and engines constraints before downloading.
 func CheckMarketCompatibility(entry MarketEntry, hostVersion string) (bool, string) {
-	return checkHostCompatibility(entry.Platforms, entry.Engines, hostVersion)
+	return plugin.CheckHostCompatibility(entry.Platforms, entry.Engines, hostVersion)
 }
 
 func (c *MarketClient) fetchRemoteIndex(ctx context.Context, rawURL string) (MarketIndex, error) {
@@ -828,8 +835,8 @@ func selectChannelEntries(entries []MarketEntry, includeAlpha bool) map[string]M
 }
 
 func isVersionNewer(candidate, current string) bool {
-	vc, err1 := ParseSemVer(candidate)
-	vcur, err2 := ParseSemVer(current)
+	vc, err1 := plugin.ParseSemVer(candidate)
+	vcur, err2 := plugin.ParseSemVer(current)
 	if err1 != nil || err2 != nil {
 		return candidate != current && candidate > current
 	}
@@ -862,19 +869,6 @@ func marketEntryMatchesQuery(e MarketEntry, q string) bool {
 		}
 	}
 	return false
-}
-
-func trustSortRank(t TrustLevel) int {
-	switch t {
-	case TrustOfficial:
-		return 3
-	case TrustVerified:
-		return 2
-	case TrustCommunity:
-		return 1
-	default:
-		return 0
-	}
 }
 
 func cloneMarketIndex(idx MarketIndex) MarketIndex {
@@ -910,11 +904,11 @@ func (c *MarketClient) vouches(source string, stale bool) bool {
 }
 
 // indexTrust is the trust an install inherits from a vouching index.
-func indexTrust(entry MarketEntry, vouched bool) TrustLevel {
+func indexTrust(entry MarketEntry, vouched bool) plugin.TrustLevel {
 	if !vouched {
 		return ""
 	}
-	if entry.Trust == TrustOfficial || entry.Trust == TrustVerified {
+	if entry.Trust == plugin.TrustOfficial || entry.Trust == plugin.TrustVerified {
 		return entry.Trust
 	}
 	return ""

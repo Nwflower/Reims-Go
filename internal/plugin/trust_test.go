@@ -11,11 +11,12 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/fetch"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/internal/plugin/market"
 )
 
 // marketFixture serves one plugin package and an index that lists it with the
 // given trust level and permissions.
-func marketFixture(t *testing.T, id string, trust plugin.TrustLevel, perms []string) (*httptest.Server, func() plugin.MarketIndex) {
+func marketFixture(t *testing.T, id string, trust plugin.TrustLevel, perms []string) (*httptest.Server, func() market.MarketIndex) {
 	t.Helper()
 	manifest, _ := json.Marshal(plugin.Manifest{
 		Schema:      1,
@@ -38,8 +39,8 @@ func marketFixture(t *testing.T, id string, trust plugin.TrustLevel, perms []str
 	sum, _ := fetch.FileSHA256(zipPath)
 
 	var srv *httptest.Server
-	index := func() plugin.MarketIndex {
-		return plugin.MarketIndex{Schema: 1, Plugins: []plugin.MarketEntry{{
+	index := func() market.MarketIndex {
+		return market.MarketIndex{Schema: 1, Plugins: []market.MarketEntry{{
 			ID: id, Version: "1.0.0", Channel: "stable", Trust: trust, Kind: "theme",
 			Name: plugin.LocalizedText{EnUS: id}, Permissions: perms,
 			DownloadURL: srv.URL + "/pkg.zip", SHA256: sum, SizeBytes: int64(len(zipBytes)),
@@ -78,16 +79,16 @@ func TestFirstPartyIndexVouchesForInstalls(t *testing.T) {
 
 	install := func(firstParty bool) plugin.TrustLevel {
 		mgr := newTrustTestManager(t)
-		mc := plugin.NewMarketClient(plugin.MarketClientOptions{
+		mc := market.NewMarketClient(market.MarketClientOptions{
 			Layout: mgr.Layout(), HostVersion: "0.2.10",
 			URLs: []string{srv.URL + "/index.json"}, CacheTTL: time.Minute,
 			AllowInsecureLocalhost: true, FirstParty: firstParty,
 		})
-		browse := mc.Browse(context.Background(), nil, plugin.MarketBrowseOptions{})
+		browse := mc.Browse(context.Background(), nil, market.MarketBrowseOptions{})
 		if len(browse.Items) != 1 {
 			t.Fatalf("browse items = %d", len(browse.Items))
 		}
-		info, err := mc.InstallFromMarket(context.Background(), mgr, id, plugin.MarketInstallOptions{})
+		info, err := mc.InstallFromMarket(context.Background(), mgr, id, market.MarketInstallOptions{})
 		if err != nil {
 			t.Fatalf("install: %v", err)
 		}
@@ -110,7 +111,7 @@ func TestStaleIndexDoesNotVouch(t *testing.T) {
 	const id = "official.theme.stale"
 	srv, _ := marketFixture(t, id, plugin.TrustOfficial, nil)
 	mgr := newTrustTestManager(t)
-	opts := plugin.MarketClientOptions{
+	opts := market.MarketClientOptions{
 		Layout: mgr.Layout(), HostVersion: "0.2.10",
 		URLs: []string{srv.URL + "/index.json"}, CacheTTL: time.Minute,
 		AllowInsecureLocalhost: true, FirstParty: true,
@@ -118,28 +119,28 @@ func TestStaleIndexDoesNotVouch(t *testing.T) {
 	// Seed the disk cache, then test cold disk-cache Peek and post-failure
 	// stale consistency: neither cold disk cache nor a failed refresh may ever
 	// claim official trust or silently rebound to fresh within the cache TTL.
-	plugin.NewMarketClient(opts).Browse(context.Background(), nil, plugin.MarketBrowseOptions{})
+	market.NewMarketClient(opts).Browse(context.Background(), nil, market.MarketBrowseOptions{})
 	opts.URLs = []string{srv.URL + "/missing-index.json"}
-	staleClient := plugin.NewMarketClient(opts)
+	staleClient := market.NewMarketClient(opts)
 
 	// Cold disk cache Peek (before network fetch in this session) must not vouch.
-	if coldPeek := staleClient.Peek(nil, plugin.MarketBrowseOptions{}); len(coldPeek.Items) != 1 || coldPeek.Items[0].Entry.Trust != plugin.TrustCommunity {
+	if coldPeek := staleClient.Peek(nil, market.MarketBrowseOptions{}); len(coldPeek.Items) != 1 || coldPeek.Items[0].Entry.Trust != plugin.TrustCommunity {
 		t.Fatalf("cold disk-cache Peek must show community trust, got items=%+v", coldPeek.Items)
 	}
 
-	browse := staleClient.Browse(context.Background(), nil, plugin.MarketBrowseOptions{})
+	browse := staleClient.Browse(context.Background(), nil, market.MarketBrowseOptions{})
 	if !browse.Stale || browse.FetchError == "" || len(browse.Items) != 1 || browse.Items[0].Entry.Trust != plugin.TrustCommunity {
 		t.Fatalf("stale browse must show community trust, got stale=%v err=%q items=%+v", browse.Stale, browse.FetchError, browse.Items)
 	}
 	// Follow-up non-forced Browse within TTL (e.g. search/category filter) must stay stale + community.
-	followUp := staleClient.Browse(context.Background(), nil, plugin.MarketBrowseOptions{Query: id})
+	followUp := staleClient.Browse(context.Background(), nil, market.MarketBrowseOptions{Query: id})
 	if !followUp.Stale || followUp.FetchError == "" || len(followUp.Items) != 1 || followUp.Items[0].Entry.Trust != plugin.TrustCommunity {
 		t.Fatalf("follow-up Browse after failure must stay stale/community, got stale=%v err=%q items=%+v", followUp.Stale, followUp.FetchError, followUp.Items)
 	}
-	if peek := staleClient.Peek(nil, plugin.MarketBrowseOptions{}); !peek.Stale || len(peek.Items) != 1 || peek.Items[0].Entry.Trust != plugin.TrustCommunity {
+	if peek := staleClient.Peek(nil, market.MarketBrowseOptions{}); !peek.Stale || len(peek.Items) != 1 || peek.Items[0].Entry.Trust != plugin.TrustCommunity {
 		t.Fatalf("peek after stale browse must keep community trust, got stale=%v items=%+v", peek.Stale, peek.Items)
 	}
-	info, err := staleClient.InstallFromMarket(context.Background(), mgr, id, plugin.MarketInstallOptions{})
+	info, err := staleClient.InstallFromMarket(context.Background(), mgr, id, market.MarketInstallOptions{})
 	if err != nil {
 		t.Fatalf("install: %v", err)
 	}
@@ -159,24 +160,24 @@ func TestStaleIndexDoesNotVouch(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(indexFn())
 	}))
 	t.Cleanup(switchSrv.Close)
-	liveClient := plugin.NewMarketClient(plugin.MarketClientOptions{
+	liveClient := market.NewMarketClient(market.MarketClientOptions{
 		Layout: mgr.Layout(), HostVersion: "0.2.10",
 		URLs: []string{switchSrv.URL + "/index.json"}, CacheTTL: time.Minute,
 		AllowInsecureLocalhost: true, FirstParty: true,
 	})
-	if okRes := liveClient.Browse(context.Background(), nil, plugin.MarketBrowseOptions{}); okRes.Stale || okRes.Items[0].Entry.Trust != plugin.TrustOfficial {
+	if okRes := liveClient.Browse(context.Background(), nil, market.MarketBrowseOptions{}); okRes.Stale || okRes.Items[0].Entry.Trust != plugin.TrustOfficial {
 		t.Fatalf("initial live browse want official/fresh, got stale=%v trust=%q", okRes.Stale, okRes.Items[0].Entry.Trust)
 	}
 	failRemote = true
-	if failRes := liveClient.Browse(context.Background(), nil, plugin.MarketBrowseOptions{ForceRefresh: true}); !failRes.Stale || failRes.Items[0].Entry.Trust != plugin.TrustCommunity {
+	if failRes := liveClient.Browse(context.Background(), nil, market.MarketBrowseOptions{ForceRefresh: true}); !failRes.Stale || failRes.Items[0].Entry.Trust != plugin.TrustCommunity {
 		t.Fatalf("failed force-refresh want stale/community, got stale=%v trust=%q", failRes.Stale, failRes.Items[0].Entry.Trust)
 	}
-	if afterFail := liveClient.Browse(context.Background(), nil, plugin.MarketBrowseOptions{}); !afterFail.Stale || afterFail.Items[0].Entry.Trust != plugin.TrustCommunity {
+	if afterFail := liveClient.Browse(context.Background(), nil, market.MarketBrowseOptions{}); !afterFail.Stale || afterFail.Items[0].Entry.Trust != plugin.TrustCommunity {
 		t.Fatalf("non-forced Browse after failed refresh rebounded: stale=%v trust=%q", afterFail.Stale, afterFail.Items[0].Entry.Trust)
 	}
 	// Once remote recovers, the next non-forced Browse must retry and restore official trust immediately.
 	failRemote = false
-	if recovered := liveClient.Browse(context.Background(), nil, plugin.MarketBrowseOptions{}); recovered.Stale || recovered.Source != "remote" || recovered.Items[0].Entry.Trust != plugin.TrustOfficial {
+	if recovered := liveClient.Browse(context.Background(), nil, market.MarketBrowseOptions{}); recovered.Stale || recovered.Source != "remote" || recovered.Items[0].Entry.Trust != plugin.TrustOfficial {
 		t.Fatalf("non-forced Browse after recovery stayed stale: source=%q stale=%v trust=%q", recovered.Source, recovered.Stale, recovered.Items[0].Entry.Trust)
 	}
 }
@@ -185,12 +186,12 @@ func TestOfficialPluginsStillNeedApproval(t *testing.T) {
 	const id = "official.theme.clip"
 	srv, _ := marketFixture(t, id, plugin.TrustOfficial, []string{"host:clipboard"})
 	mgr := newTrustTestManager(t)
-	mc := plugin.NewMarketClient(plugin.MarketClientOptions{
+	mc := market.NewMarketClient(market.MarketClientOptions{
 		Layout: mgr.Layout(), HostVersion: "0.2.10",
 		URLs: []string{srv.URL + "/index.json"}, CacheTTL: time.Minute,
 		AllowInsecureLocalhost: true, FirstParty: true,
 	})
-	info, err := mc.InstallFromMarket(context.Background(), mgr, id, plugin.MarketInstallOptions{})
+	info, err := mc.InstallFromMarket(context.Background(), mgr, id, market.MarketInstallOptions{})
 	if err != nil {
 		t.Fatalf("install: %v", err)
 	}

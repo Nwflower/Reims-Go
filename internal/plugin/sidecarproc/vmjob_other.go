@@ -1,37 +1,37 @@
 //go:build !windows
 
-package plugin
+package sidecarproc
 
 import (
 	"sync"
 	"syscall"
 )
 
-// vmJob approximates the Windows per-VM job with a process group: it tracks
+// VMJob approximates the Windows per-VM job with a process group: it tracks
 // the root process and the group it leads. Reims-Go runs VMs on Windows; this
 // keeps the package compiling and testable elsewhere.
-type vmJob struct {
+type VMJob struct {
 	mu       sync.Mutex
 	pgid     int
 	done     chan struct{}
 	doneOnce sync.Once
 }
 
-func newVMJob() (*vmJob, error) { return &vmJob{done: make(chan struct{})}, nil }
+func NewVMJob() (*VMJob, error) { return &VMJob{done: make(chan struct{})}, nil }
 
-func (j *vmJob) markDone() { j.doneOnce.Do(func() { close(j.done) }) }
+func (j *VMJob) markDone() { j.doneOnce.Do(func() { close(j.done) }) }
 
 // Done is closed once the root process has exited.
-func (j *vmJob) Done() <-chan struct{} { return j.done }
+func (j *VMJob) Done() <-chan struct{} { return j.done }
 
 // RootExited closes Done: without a job object the root is the whole tree.
-func (j *vmJob) RootExited() {
+func (j *VMJob) RootExited() {
 	if j != nil {
 		j.markDone()
 	}
 }
 
-func (j *vmJob) Assign(pid int) error {
+func (j *VMJob) Assign(pid int) error {
 	if j == nil || pid <= 0 {
 		return nil
 	}
@@ -41,7 +41,7 @@ func (j *vmJob) Assign(pid int) error {
 	return nil
 }
 
-func (j *vmJob) PIDs() []uint32 {
+func (j *VMJob) PIDs() []uint32 {
 	if j == nil {
 		return nil
 	}
@@ -59,9 +59,9 @@ func (j *vmJob) PIDs() []uint32 {
 }
 
 // SetAffinity is a no-op off Windows.
-func (j *vmJob) SetAffinity(uint64) error { return nil }
+func (j *VMJob) SetAffinity(uint64) error { return nil }
 
-func (j *vmJob) Terminate() error {
+func (j *VMJob) Terminate() error {
 	if j == nil {
 		return nil
 	}
@@ -74,7 +74,7 @@ func (j *vmJob) Terminate() error {
 	return nil
 }
 
-func (j *vmJob) Close() {
+func (j *VMJob) Close() {
 	if j != nil {
 		j.markDone()
 	}

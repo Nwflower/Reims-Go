@@ -77,7 +77,7 @@ func decodeHostParams[T any](host hostMethodHost, pluginID, method string, raw j
 // audits the call under the method name, and hands the request to run. No
 // handler states its own permission, so a permission cannot drift from the
 // method it guards.
-func (a *App) hostMethod(host hostMethodHost, pluginID, method string, run hostMethodHandler) plugin.RPCRequestHandler {
+func (h *HostAPIService) hostMethod(host hostMethodHost, pluginID, method string, run hostMethodHandler) plugin.RPCRequestHandler {
 	return func(ctx context.Context, raw json.RawMessage) (any, error) {
 		if err := authorizeHostMethod(host, pluginID, method); err != nil {
 			return nil, err
@@ -94,8 +94,8 @@ func (a *App) hostMethod(host hostMethodHost, pluginID, method string, run hostM
 }
 
 // hostVMMethod wraps a handler that needs the manager and the calling plugin.
-func (a *App) hostVMMethod(mgr *plugin.Manager, pluginID, method string, run computerUseVMHandler) plugin.RPCRequestHandler {
-	return a.hostMethod(mgr, pluginID, method, func(ctx context.Context, raw json.RawMessage) (any, error) {
+func (h *HostAPIService) hostVMMethod(mgr *plugin.Manager, pluginID, method string, run computerUseVMHandler) plugin.RPCRequestHandler {
+	return h.hostMethod(mgr, pluginID, method, func(ctx context.Context, raw json.RawMessage) (any, error) {
 		return run(ctx, raw, mgr, pluginID)
 	})
 }

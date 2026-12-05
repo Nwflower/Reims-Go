@@ -51,7 +51,7 @@ func (a *App) downloadHostHandlers(mgr *plugin.Manager, pluginID string) map[str
 	}
 	broker := mgr.Broker()
 	return map[string]plugin.RPCRequestHandler{
-		"host/download.start": a.hostMethod(mgr, pluginID, "host/download.start", func(_ context.Context, raw json.RawMessage) (any, error) {
+		"host/download.start": a.hostAPISvc().hostMethod(mgr, pluginID, "host/download.start", func(_ context.Context, raw json.RawMessage) (any, error) {
 			a.mu.Lock()
 			dataRoot := ""
 			if a.cfg != nil {
@@ -62,7 +62,7 @@ func (a *App) downloadHostHandlers(mgr *plugin.Manager, pluginID string) map[str
 			notify := func(method string, params any) { mgr.NotifySidecar(pluginID, method, params) }
 			return a.startPluginDownload(mgr, broker, notify, pluginID, roots, raw)
 		}),
-		"host/download.cancel": a.hostMethod(mgr, pluginID, "host/download.cancel", func(_ context.Context, raw json.RawMessage) (any, error) {
+		"host/download.cancel": a.hostAPISvc().hostMethod(mgr, pluginID, "host/download.cancel", func(_ context.Context, raw json.RawMessage) (any, error) {
 			return cancelPluginDownload(mgr, pluginID, raw)
 		}),
 	}

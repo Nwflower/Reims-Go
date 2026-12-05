@@ -3,6 +3,9 @@
 package plugin
 
 import (
+	"archive/zip"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -311,7 +314,40 @@ func packRenameTestPlugin(t *testing.T, id, version, entry, contents string) str
 		t.Fatal(err)
 	}
 	archive := filepath.Join(t.TempDir(), "plugin.zip")
-	if _, err := PackDirectory(source, PackOptions{HostVersion: "0.3.0", OutputPath: archive}); err != nil {
+	f, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	entryRel := filepath.ToSlash(entry)
+	files := map[string][]byte{
+		"plugin.json": []byte(manifest),
+		entryRel:      []byte(contents),
+	}
+	var sums strings.Builder
+	for _, name := range []string{entryRel, "plugin.json"} {
+		data := files[name]
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(data); err != nil {
+			t.Fatal(err)
+		}
+		h := sha256.Sum256(data)
+		fmt.Fprintf(&sums, "%s  %s\n", hex.EncodeToString(h[:]), name)
+	}
+	sw, err := zw.Create("SHA256SUMS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sw.Write([]byte(sums.String())); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
 	return archive

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Nwflower/reims-go/internal/plugin/sidecarproc"
 )
 
 const maxPluginLogBytes = 2 << 20 // 2 MiB log rotation threshold (§6.1)
@@ -26,7 +28,7 @@ type ManagedProcess struct {
 	// DriverID is empty only for legacy spawns that named no driver.
 	DriverID string
 	cmd      *exec.Cmd
-	job      *vmJob
+	job      *sidecarproc.VMJob
 	done     chan struct{}
 }
 
@@ -479,15 +481,15 @@ func (b *Broker) SpawnManagedVMProcessWithRef(ctx context.Context, pluginID stri
 			cmd.Env = append(os.Environ(), env...)
 		}
 		if breakaway {
-			configureDetachedVMProcess(cmd)
+			sidecarproc.ConfigureDetachedVMProcess(cmd)
 		} else {
-			configureNestedVMProcess(cmd)
+			sidecarproc.ConfigureNestedVMProcess(cmd)
 		}
 		return cmd
 	}
 	cmd := build(true)
 	startErr := cmd.Start()
-	if startErr != nil && isBreakawayDenied(startErr) {
+	if startErr != nil && sidecarproc.IsBreakawayDenied(startErr) {
 		// The host itself runs in a job that forbids breakaway (some launchers
 		// and CI sandboxes do). Start the VM inside that job instead; it is
 		// still moved into its own per-VM job below.
@@ -500,7 +502,7 @@ func (b *Broker) SpawnManagedVMProcessWithRef(ctx context.Context, pluginID stri
 		return 0, startErr
 	}
 	pid := cmd.Process.Pid
-	job, jobErr := newVMJob()
+	job, jobErr := sidecarproc.NewVMJob()
 	if jobErr == nil {
 		if jobErr = job.Assign(pid); jobErr != nil {
 			job.Close()
@@ -512,7 +514,7 @@ func (b *Broker) SpawnManagedVMProcessWithRef(ctx context.Context, pluginID stri
 	if jobErr != nil {
 		b.Audit(pluginID, "JOB_ERR", fmt.Sprintf("vm=%s pid=%d: %v (only the launcher process is tracked)", vmName, pid, jobErr))
 	}
-	if err := resumeVMProcess(pid); err != nil {
+	if err := sidecarproc.ResumeVMProcess(pid); err != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 		job.Close()

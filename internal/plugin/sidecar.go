@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/plugin/sidecarproc"
 	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
@@ -38,7 +39,7 @@ type SidecarOptions struct {
 
 type sidecarInstance struct {
 	cmd      *exec.Cmd
-	job      *sidecarJob
+	job      *sidecarproc.SidecarJob
 	rpc      *RPCConn
 	stdin    io.WriteCloser
 	exited   chan struct{}
@@ -163,7 +164,7 @@ func (s *SidecarSupervisor) spawnInstance(ctx context.Context) (*sidecarInstance
 	}
 	cmd := exec.Command(s.opts.ExePath, s.opts.Args...)
 	cmd.Dir = s.opts.DataDir
-	configureSidecarCmd(cmd)
+	sidecarproc.ConfigureSidecarCmd(cmd)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -181,7 +182,7 @@ func (s *SidecarSupervisor) spawnInstance(ctx context.Context) (*sidecarInstance
 		return nil, nil, err
 	}
 
-	job, err := newSidecarJob(s.opts.MemLimitBytes)
+	job, err := sidecarproc.NewSidecarJob(s.opts.MemLimitBytes)
 	if err != nil {
 		_ = stdin.Close()
 		_ = stdout.Close()
@@ -203,7 +204,7 @@ func (s *SidecarSupervisor) spawnInstance(ctx context.Context) (*sidecarInstance
 		return nil, nil, fmt.Errorf("assign sidecar %s to job: %w", s.opts.PluginID, err)
 	}
 
-	rpcConn := NewRPCConn(stdout, stdin)
+	rpcConn := sidecarproc.NewRPCConn(stdout, stdin)
 	s.registerReverseHostAPI(rpcConn)
 
 	inst := &sidecarInstance{
@@ -257,7 +258,7 @@ func (s *SidecarSupervisor) spawnInstance(ctx context.Context) (*sidecarInstance
 
 	// StdoutPipe and StderrPipe must be drained before Wait closes their handles.
 	go func() {
-		<-rpcConn.doneCh
+		<-rpcConn.Done()
 		<-stderrDone
 		err := cmd.Wait()
 		rpcConn.Close()

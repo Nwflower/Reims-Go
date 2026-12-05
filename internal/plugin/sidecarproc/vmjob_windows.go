@@ -1,6 +1,6 @@
 //go:build windows
 
-package plugin
+package sidecarproc
 
 import (
 	"fmt"
@@ -15,18 +15,17 @@ const (
 	vmJobCompletionKey            = 0x5247564d // "RGVM"
 )
 
-// vmJobAssociateCompletionPort mirrors JOBOBJECT_ASSOCIATE_COMPLETION_PORT.
 type vmJobAssociateCompletionPort struct {
 	CompletionKey  uintptr
 	CompletionPort windows.Handle
 }
 
-// vmJob holds the process tree of one driver-spawned VM. Unlike sidecarJob it
+// VMJob holds the process tree of one driver-spawned VM. Unlike SidecarJob it
 // does not kill its processes when the handle closes: a VM must survive a
 // restart of the desktop client (for example an in-app update). Only an
 // explicit Terminate stops it. A completion port reports when the last
 // process of the tree has exited.
-type vmJob struct {
+type VMJob struct {
 	mu       sync.Mutex
 	job      windows.Handle
 	port     windows.Handle
@@ -34,7 +33,7 @@ type vmJob struct {
 	doneOnce sync.Once
 }
 
-func newVMJob() (*vmJob, error) {
+func NewVMJob() (*VMJob, error) {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("CreateJobObject: %w", err)
@@ -51,18 +50,17 @@ func newVMJob() (*vmJob, error) {
 		_ = windows.CloseHandle(job)
 		return nil, fmt.Errorf("associate job completion port: %w", err)
 	}
-	j := &vmJob{job: job, port: port, done: make(chan struct{})}
+	j := &VMJob{job: job, port: port, done: make(chan struct{})}
 	go j.watch(port)
 	return j, nil
 }
 
-func (j *vmJob) watch(port windows.Handle) {
+func (j *VMJob) watch(port windows.Handle) {
 	for {
 		var qty uint32
 		var key uintptr
 		var ov *windows.Overlapped
 		if err := windows.GetQueuedCompletionStatus(port, &qty, &key, &ov, windows.INFINITE); err != nil {
-			// The port was closed.
 			j.markDone()
 			return
 		}
@@ -73,17 +71,17 @@ func (j *vmJob) watch(port windows.Handle) {
 	}
 }
 
-func (j *vmJob) markDone() { j.doneOnce.Do(func() { close(j.done) }) }
+func (j *VMJob) markDone() { j.doneOnce.Do(func() { close(j.done) }) }
 
 // Done is closed once the job holds no process.
-func (j *vmJob) Done() <-chan struct{} { return j.done }
+func (j *VMJob) Done() <-chan struct{} { return j.done }
 
 // RootExited tells the job the root process was reaped. On Windows the job
 // itself reports when the whole tree is gone, so there is nothing to do.
-func (j *vmJob) RootExited() {}
+func (j *VMJob) RootExited() {}
 
 // Assign puts the process, and every child it starts afterwards, in the job.
-func (j *vmJob) Assign(pid int) error {
+func (j *VMJob) Assign(pid int) error {
 	if j == nil || pid <= 0 {
 		return nil
 	}
@@ -101,7 +99,7 @@ func (j *vmJob) Assign(pid int) error {
 }
 
 // PIDs lists the processes currently in the job.
-func (j *vmJob) PIDs() []uint32 {
+func (j *VMJob) PIDs() []uint32 {
 	if j == nil {
 		return nil
 	}
@@ -138,7 +136,7 @@ func (j *vmJob) PIDs() []uint32 {
 
 // SetAffinity limits every process of the job, present and future, to mask.
 // A zero mask removes the limit.
-func (j *vmJob) SetAffinity(mask uint64) error {
+func (j *VMJob) SetAffinity(mask uint64) error {
 	if j == nil {
 		return nil
 	}
@@ -160,7 +158,7 @@ func (j *vmJob) SetAffinity(mask uint64) error {
 }
 
 // Terminate kills every process of the job.
-func (j *vmJob) Terminate() error {
+func (j *VMJob) Terminate() error {
 	if j == nil {
 		return nil
 	}
@@ -173,7 +171,7 @@ func (j *vmJob) Terminate() error {
 }
 
 // Close releases the handles without touching the processes.
-func (j *vmJob) Close() {
+func (j *VMJob) Close() {
 	if j == nil {
 		return
 	}

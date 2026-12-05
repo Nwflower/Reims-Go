@@ -14,6 +14,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/guest"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
+	"github.com/Nwflower/reims-go/internal/plugin/market"
 	"github.com/Nwflower/reims-go/internal/version"
 )
 
@@ -51,8 +52,8 @@ func openCLIPluginManager(cfg *config.Config, safeMode bool) (*plugin.Manager, *
 	return mgr, router, nil
 }
 
-func openCLIMarketClient(cfg *config.Config) *plugin.MarketClient {
-	return plugin.NewMarketClient(plugin.MarketClientOptions{
+func openCLIMarketClient(cfg *config.Config) *market.MarketClient {
+	return market.NewMarketClient(market.MarketClientOptions{
 		Layout:      plugin.NewPluginsLayout(cfg.DataRoot),
 		HostVersion: version.Version,
 	})
@@ -113,7 +114,7 @@ func pluginSearch(ctx context.Context, cfg *config.Config, loc i18n.Locale, args
 	defer mgr.Close()
 	mc := openCLIMarketClient(cfg)
 	query := strings.TrimSpace(strings.Join(fs.Args(), " "))
-	res := mc.Browse(ctx, mgr.Registry().List(), plugin.MarketBrowseOptions{
+	res := mc.Browse(ctx, mgr.Registry().List(), market.MarketBrowseOptions{
 		Query:        query,
 		Kind:         *kind,
 		IncludeAlpha: *includeAlpha,
@@ -219,7 +220,7 @@ func pluginInstall(ctx context.Context, cfg *config.Config, loc i18n.Locale, arg
 		info, err = mgr.InstallLocalArchive(ctx, target, plugin.PackageInstallOptions{})
 	} else {
 		mc := openCLIMarketClient(cfg)
-		info, err = mc.InstallFromMarket(ctx, mgr, target, plugin.MarketInstallOptions{
+		info, err = mc.InstallFromMarket(ctx, mgr, target, market.MarketInstallOptions{
 			IncludeAlpha: *includeAlpha,
 			ForceRefresh: *refresh,
 		})
@@ -249,7 +250,7 @@ func pluginUpdate(ctx context.Context, cfg *config.Config, loc i18n.Locale, args
 		if _, ok := mgr.Registry().Info(id); !ok {
 			return fmt.Errorf("%s", i18n.T(loc, "plugin.not_found", id))
 		}
-		info, uErr := mc.InstallFromMarket(ctx, mgr, id, plugin.MarketInstallOptions{
+		info, uErr := mc.InstallFromMarket(ctx, mgr, id, market.MarketInstallOptions{
 			IncludeAlpha: *includeAlpha,
 			ForceRefresh: *refresh,
 		})
@@ -268,7 +269,7 @@ func pluginUpdate(ctx context.Context, cfg *config.Config, loc i18n.Locale, args
 		return nil
 	}
 	for _, up := range updates {
-		info, uErr := mc.InstallFromMarket(ctx, mgr, up.Entry.ID, plugin.MarketInstallOptions{
+		info, uErr := mc.InstallFromMarket(ctx, mgr, up.Entry.ID, market.MarketInstallOptions{
 			IncludeAlpha: *includeAlpha,
 			ForceRefresh: false,
 		})
@@ -296,7 +297,7 @@ func pluginPack(loc i18n.Locale, args []string) error {
 	if err != nil {
 		return err
 	}
-	packOpts := plugin.PackOptions{
+	packOpts := market.PackOptions{
 		HostVersion: version.Version,
 		Contract:    contract,
 		OutputPath:  *outPath,
@@ -308,7 +309,7 @@ func pluginPack(loc i18n.Locale, args []string) error {
 		}
 		packOpts.SignKey = pk
 	}
-	res, pErr := plugin.PackDirectory(fs.Arg(0), packOpts)
+	res, pErr := market.PackDirectory(fs.Arg(0), packOpts)
 	if pErr != nil {
 		if res.Report.HardBlocked && !*asJSON {
 			fmt.Fprintln(os.Stderr, res.Report.SummaryText(string(loc)))

@@ -1,4 +1,4 @@
-package plugin_test
+package market_test
 
 import (
 	"context"
@@ -14,6 +14,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/downloader"
 	"github.com/Nwflower/reims-go/internal/fetch"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/internal/plugin/market"
 )
 
 func TestMarketFetchCacheAndFallback(t *testing.T) {
@@ -23,10 +24,10 @@ func TestMarketFetchCacheAndFallback(t *testing.T) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		idx := plugin.MarketIndex{
+		idx := market.MarketIndex{
 			Schema:    1,
 			UpdatedAt: "2026-11-30T00:00:00Z",
-			Plugins: []plugin.MarketEntry{{
+			Plugins: []market.MarketEntry{{
 				ID:          "community.theme.nord",
 				Version:     "1.2.0",
 				Name:        plugin.LocalizedText{ZhCN: "北欧主题", EnUS: "Nord Theme"},
@@ -46,7 +47,7 @@ func TestMarketFetchCacheAndFallback(t *testing.T) {
 
 	dataRoot := t.TempDir()
 	layout := plugin.NewPluginsLayout(dataRoot)
-	mc := plugin.NewMarketClient(plugin.MarketClientOptions{
+	mc := market.NewMarketClient(market.MarketClientOptions{
 		Layout:                 layout,
 		HostVersion:            "0.2.8",
 		URLs:                   []string{srv.URL + "/index.json"},
@@ -71,7 +72,7 @@ func TestMarketFetchCacheAndFallback(t *testing.T) {
 
 	// 3. Server goes down + forceRefresh: must retain valid disk/mem cache with stale=true.
 	fail.Store(true)
-	mcFresh := plugin.NewMarketClient(plugin.MarketClientOptions{
+	mcFresh := market.NewMarketClient(market.MarketClientOptions{
 		Layout:                 layout,
 		HostVersion:            "0.2.8",
 		URLs:                   []string{srv.URL + "/index.json"},
@@ -132,10 +133,10 @@ func TestMarketBrowseAndInstallGates(t *testing.T) {
 			w.Header().Set("Content-Type", "application/zip")
 			_, _ = w.Write(evilBytes)
 		case "/index.json":
-			idx := plugin.MarketIndex{
+			idx := market.MarketIndex{
 				Schema:    1,
 				UpdatedAt: "2026-11-30T00:00:00Z",
-				Plugins: []plugin.MarketEntry{
+				Plugins: []market.MarketEntry{
 					{
 						ID:          "community.theme.mist",
 						Version:     "1.1.0",
@@ -194,7 +195,7 @@ func TestMarketBrowseAndInstallGates(t *testing.T) {
 						SHA256:      evilSum,
 					},
 				},
-				Withdrawn: []plugin.MarketWithdrawal{{
+				Withdrawn: []market.MarketWithdrawal{{
 					ID:          "community.old.tool",
 					Reason:      plugin.LocalizedText{ZhCN: "已合并进新插件", EnUS: "Merged into new plugin"},
 					InsteadID:   "community.theme.mist",
@@ -219,7 +220,7 @@ func TestMarketBrowseAndInstallGates(t *testing.T) {
 	}
 	defer mgr.Close()
 
-	mc := plugin.NewMarketClient(plugin.MarketClientOptions{
+	mc := market.NewMarketClient(market.MarketClientOptions{
 		Layout:                 mgr.Layout(),
 		HostVersion:            "0.2.8",
 		URLs:                   []string{srvURL + "/index.json"},
@@ -230,11 +231,11 @@ func TestMarketBrowseAndInstallGates(t *testing.T) {
 	res := mc.Browse(context.Background(), []plugin.PluginInfo{
 		{ID: "community.old.tool", Version: "0.9.0"},
 		{ID: "community.theme.mist", Version: "1.0.0"},
-	}, plugin.MarketBrowseOptions{})
+	}, market.MarketBrowseOptions{})
 	if len(res.WithdrawnInstalled) != 1 || res.WithdrawnInstalled[0].InsteadID != "community.theme.mist" {
 		t.Fatalf("expected withdrawn installed advisory, got %+v", res.WithdrawnInstalled)
 	}
-	var mistItem *plugin.MarketCatalogItem
+	var mistItem *market.MarketCatalogItem
 	for i := range res.Items {
 		if res.Items[i].Entry.ID == "community.theme.mist" {
 			mistItem = &res.Items[i]
@@ -245,27 +246,27 @@ func TestMarketBrowseAndInstallGates(t *testing.T) {
 	}
 
 	// Withdrawn plugin install refused with replacement hint.
-	if _, err := mc.InstallFromMarket(context.Background(), mgr, "community.old.tool", plugin.MarketInstallOptions{}); err == nil || !strings.Contains(err.Error(), "withdrawn") {
+	if _, err := mc.InstallFromMarket(context.Background(), mgr, "community.old.tool", market.MarketInstallOptions{}); err == nil || !strings.Contains(err.Error(), "withdrawn") {
 		t.Fatalf("expected withdrawn refusal, got: %v", err)
 	}
 
 	// Incompatible plugin refused BEFORE download.
-	if _, err := mc.InstallFromMarket(context.Background(), mgr, "community.theme.incompat", plugin.MarketInstallOptions{}); err == nil || !strings.Contains(err.Error(), "incompatible") {
+	if _, err := mc.InstallFromMarket(context.Background(), mgr, "community.theme.incompat", market.MarketInstallOptions{}); err == nil || !strings.Contains(err.Error(), "incompatible") {
 		t.Fatalf("expected incompatible refusal, got: %v", err)
 	}
 
 	// SHA-256 mismatch refused.
-	if _, err := mc.InstallFromMarket(context.Background(), mgr, "community.theme.badhash", plugin.MarketInstallOptions{}); err == nil || !strings.Contains(err.Error(), "SHA256 mismatch") {
+	if _, err := mc.InstallFromMarket(context.Background(), mgr, "community.theme.badhash", market.MarketInstallOptions{}); err == nil || !strings.Contains(err.Error(), "SHA256 mismatch") {
 		t.Fatalf("expected SHA256 mismatch refusal, got: %v", err)
 	}
 
 	// Smuggled .ps1 in L1 zip refused by static security gate even when archive SHA-256 matches.
-	if _, err := mc.InstallFromMarket(context.Background(), mgr, "community.theme.evil", plugin.MarketInstallOptions{}); err == nil || !strings.Contains(err.Error(), "static security gate") {
+	if _, err := mc.InstallFromMarket(context.Background(), mgr, "community.theme.evil", market.MarketInstallOptions{}); err == nil || !strings.Contains(err.Error(), "static security gate") {
 		t.Fatalf("expected static gate refusal for smuggled .ps1, got: %v", err)
 	}
 
 	// Valid market plugin installs cleanly with SourceMarket.
-	info, err := mc.InstallFromMarket(context.Background(), mgr, "community.theme.mist", plugin.MarketInstallOptions{})
+	info, err := mc.InstallFromMarket(context.Background(), mgr, "community.theme.mist", market.MarketInstallOptions{})
 	if err != nil {
 		t.Fatalf("InstallFromMarket valid plugin: %v", err)
 	}
@@ -275,7 +276,7 @@ func TestMarketBrowseAndInstallGates(t *testing.T) {
 }
 
 func TestCheckMarketCompatibilityUnified(t *testing.T) {
-	base := plugin.MarketEntry{
+	base := market.MarketEntry{
 		ID:      "community.theme.compat",
 		Version: "1.0.0",
 		Engines: plugin.Engines{PluginAPI: "^1.0.0", UIAPI: "^2.0.0", BridgeAPI: "^1.0.0", ReimsGo: ">=0.2.10"},
@@ -283,24 +284,24 @@ func TestCheckMarketCompatibilityUnified(t *testing.T) {
 	for _, plats := range [][]string{nil, {"*"}, {"any"}, {"ANY"}, {"windows-x64", "linux-x64", "darwin-arm64", "darwin-x64"}, {"windows/amd64", "linux/amd64", "darwin/arm64", "darwin/amd64"}} {
 		e := base
 		e.Platforms = plats
-		if ok, reason := plugin.CheckMarketCompatibility(e, "0.2.11"); !ok {
+		if ok, reason := market.CheckMarketCompatibility(e, "0.2.11"); !ok {
 			t.Fatalf("platforms=%v expected compatible, got: %s", plats, reason)
 		}
 	}
 	// Dev host builds skip engines.reims-go just like ValidateManifest.
-	if ok, reason := plugin.CheckMarketCompatibility(base, "dev"); !ok {
+	if ok, reason := market.CheckMarketCompatibility(base, "dev"); !ok {
 		t.Fatalf("dev host expected compatible, got: %s", reason)
 	}
 	// Unsupported platform rejected.
 	badPlat := base
 	badPlat.Platforms = []string{"solaris-sparc"}
-	if ok, _ := plugin.CheckMarketCompatibility(badPlat, "0.2.11"); ok {
+	if ok, _ := market.CheckMarketCompatibility(badPlat, "0.2.11"); ok {
 		t.Fatal("expected unsupported platform to be incompatible")
 	}
 	// Incompatible bridgeApi rejected before download.
 	badBridge := base
 	badBridge.Engines.BridgeAPI = "^9.0.0"
-	if ok, reason := plugin.CheckMarketCompatibility(badBridge, "0.2.11"); ok || !strings.Contains(reason, "bridgeApi") {
+	if ok, reason := market.CheckMarketCompatibility(badBridge, "0.2.11"); ok || !strings.Contains(reason, "bridgeApi") {
 		t.Fatalf("expected bridgeApi incompatibility, got ok=%v reason=%q", ok, reason)
 	}
 }
@@ -310,10 +311,10 @@ func TestMarketSecurityGatesSearchExtraAndConcurrentCache(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/index.json":
-			idx := plugin.MarketIndex{
+			idx := market.MarketIndex{
 				Schema:    1,
 				UpdatedAt: "2026-12-02T00:00:00Z",
-				Plugins: []plugin.MarketEntry{
+				Plugins: []market.MarketEntry{
 					{
 						ID:          "evil.theme.traversal",
 						Version:     "../../escape",
@@ -423,7 +424,7 @@ func TestMarketSecurityGatesSearchExtraAndConcurrentCache(t *testing.T) {
 	}
 	defer mgr.Close()
 
-	mc := plugin.NewMarketClient(plugin.MarketClientOptions{
+	mc := market.NewMarketClient(market.MarketClientOptions{
 		Layout:                 mgr.Layout(),
 		HostVersion:            "0.2.11",
 		URLs:                   []string{srvURL + "/index.json"},
@@ -440,37 +441,37 @@ func TestMarketSecurityGatesSearchExtraAndConcurrentCache(t *testing.T) {
 	t.Cleanup(func() { fetch.SetDefaultDownloader(nil) })
 
 	// 1. Path traversal or surrounding whitespace in entry.Version must be rejected.
-	if _, err := mc.InstallFromMarket(context.Background(), mgr, "evil.theme.traversal", plugin.MarketInstallOptions{}); err == nil || !strings.Contains(err.Error(), "invalid version") {
+	if _, err := mc.InstallFromMarket(context.Background(), mgr, "evil.theme.traversal", market.MarketInstallOptions{}); err == nil || !strings.Contains(err.Error(), "invalid version") {
 		t.Fatalf("expected invalid version error for traversal, got: %v", err)
 	}
-	if _, err := mc.InstallFromMarket(context.Background(), mgr, "evil.theme.spacesver", plugin.MarketInstallOptions{}); err == nil || !strings.Contains(err.Error(), "invalid version") {
+	if _, err := mc.InstallFromMarket(context.Background(), mgr, "evil.theme.spacesver", market.MarketInstallOptions{}); err == nil || !strings.Contains(err.Error(), "invalid version") {
 		t.Fatalf("expected invalid version error for whitespace version, got: %v", err)
 	}
 
 	// 2. Oversized declared SizeBytes and oversized actual stream must both be rejected.
-	if _, err := mc.InstallFromMarket(context.Background(), mgr, "evil.theme.huge", plugin.MarketInstallOptions{}); err == nil || !strings.Contains(err.Error(), "invalid archive size") {
+	if _, err := mc.InstallFromMarket(context.Background(), mgr, "evil.theme.huge", market.MarketInstallOptions{}); err == nil || !strings.Contains(err.Error(), "invalid archive size") {
 		t.Fatalf("expected invalid archive size error, got: %v", err)
 	}
-	if _, err := mc.InstallFromMarket(context.Background(), mgr, "evil.theme.oversize-body", plugin.MarketInstallOptions{}); err == nil || !strings.Contains(err.Error(), "exceeds 64 byte limit") {
+	if _, err := mc.InstallFromMarket(context.Background(), mgr, "evil.theme.oversize-body", market.MarketInstallOptions{}); err == nil || !strings.Contains(err.Error(), "exceeds 64 byte limit") {
 		t.Fatalf("expected actual stream byte limit error, got: %v", err)
 	}
 
 	// 3. Stalled market stream aborts via DownloadStallTimeout.
-	if _, err := mc.InstallFromMarket(context.Background(), mgr, "evil.theme.stall", plugin.MarketInstallOptions{}); err == nil || !strings.Contains(err.Error(), "stalled") {
+	if _, err := mc.InstallFromMarket(context.Background(), mgr, "evil.theme.stall", market.MarketInstallOptions{}); err == nil || !strings.Contains(err.Error(), "stalled") {
 		t.Fatalf("expected stalled error, got: %v", err)
 	}
 
 	// 4. Redirect to non-localhost plain HTTP must still be blocked even with ParallelDownloader active.
-	if _, err := mc.InstallFromMarket(context.Background(), mgr, "evil.theme.downgrade", plugin.MarketInstallOptions{}); err == nil || !strings.Contains(err.Error(), "only HTTPS") {
+	if _, err := mc.InstallFromMarket(context.Background(), mgr, "evil.theme.downgrade", market.MarketInstallOptions{}); err == nil || !strings.Contains(err.Error(), "only HTTPS") {
 		t.Fatalf("expected HTTPS-only redirect refusal with active ParallelDownloader, got: %v", err)
 	}
 
 	// 4. Market search matches localized Name.Extra and Description.Extra.
-	resName := mc.Browse(context.Background(), nil, plugin.MarketBrowseOptions{Query: "日本語"})
+	resName := mc.Browse(context.Background(), nil, market.MarketBrowseOptions{Query: "日本語"})
 	if len(resName.Items) != 1 || resName.Items[0].Entry.ID != "community.locale.ja" {
 		t.Fatalf("expected Name.Extra search match, got %+v", resName.Items)
 	}
-	resDesc := mc.Browse(context.Background(), nil, plugin.MarketBrowseOptions{Query: "한국어"})
+	resDesc := mc.Browse(context.Background(), nil, market.MarketBrowseOptions{Query: "한국어"})
 	if len(resDesc.Items) != 1 || resDesc.Items[0].Entry.ID != "community.locale.ja" {
 		t.Fatalf("expected Description.Extra search match, got %+v", resDesc.Items)
 	}
@@ -496,7 +497,7 @@ func TestMarketSecurityGatesSearchExtraAndConcurrentCache(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read disk cache: %v", err)
 	}
-	var cached plugin.MarketIndex
+	var cached market.MarketIndex
 	if err := json.Unmarshal(raw, &cached); err != nil || len(cached.Plugins) != 7 {
 		t.Fatalf("corrupted disk cache after concurrent writes: err=%v len=%d", err, len(cached.Plugins))
 	}

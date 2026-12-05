@@ -44,8 +44,8 @@ type heldInputs struct {
 // noteHeldKey records or forgets one key transition. code must already be a
 // QKeyCode.
 func (a *App) noteHeldKey(pluginID, vmKey, code string, down bool) {
-	a.computerUseHeldMu.Lock()
-	defer a.computerUseHeldMu.Unlock()
+	a.hostAPI.heldMu.Lock()
+	defer a.hostAPI.heldMu.Unlock()
 	held := a.heldLocked(pluginID, vmKey)
 	if down {
 		held.keys[code] = true
@@ -57,8 +57,8 @@ func (a *App) noteHeldKey(pluginID, vmKey, code string, down bool) {
 
 // noteHeldButton records or forgets one pointer button transition.
 func (a *App) noteHeldButton(pluginID, vmKey, button string, down bool) {
-	a.computerUseHeldMu.Lock()
-	defer a.computerUseHeldMu.Unlock()
+	a.hostAPI.heldMu.Lock()
+	defer a.hostAPI.heldMu.Unlock()
 	held := a.heldLocked(pluginID, vmKey)
 	if down {
 		held.buttons[button] = true
@@ -71,13 +71,13 @@ func (a *App) noteHeldButton(pluginID, vmKey, button string, down bool) {
 // heldLocked returns the record for one plugin and VM, creating it when
 // needed. The caller holds computerUseHeldMu.
 func (a *App) heldLocked(pluginID, vmKey string) *heldInputs {
-	if a.computerUseHeld == nil {
-		a.computerUseHeld = map[string]map[string]*heldInputs{}
+	if a.hostAPI.computerUseHeld == nil {
+		a.hostAPI.computerUseHeld = map[string]map[string]*heldInputs{}
 	}
-	byVM := a.computerUseHeld[pluginID]
+	byVM := a.hostAPI.computerUseHeld[pluginID]
 	if byVM == nil {
 		byVM = map[string]*heldInputs{}
-		a.computerUseHeld[pluginID] = byVM
+		a.hostAPI.computerUseHeld[pluginID] = byVM
 	}
 	held := byVM[vmKey]
 	if held == nil {
@@ -113,7 +113,7 @@ func (a *App) armHeldTimerLocked(pluginID, vmKey string, held *heldInputs, d tim
 // pruneHeldLocked drops a record that holds nothing, so an idle plugin leaves
 // no state behind. The caller holds computerUseHeldMu.
 func (a *App) pruneHeldLocked(pluginID, vmKey string) {
-	byVM := a.computerUseHeld[pluginID]
+	byVM := a.hostAPI.computerUseHeld[pluginID]
 	if byVM == nil {
 		return
 	}
@@ -125,16 +125,16 @@ func (a *App) pruneHeldLocked(pluginID, vmKey string) {
 		delete(byVM, vmKey)
 	}
 	if len(byVM) == 0 {
-		delete(a.computerUseHeld, pluginID)
+		delete(a.hostAPI.computerUseHeld, pluginID)
 	}
 }
 
 // heldSnapshot returns what one plugin holds in one VM, sorted, with the
 // generation it was read at.
 func (a *App) heldSnapshot(pluginID, vmKey string) (keys, buttons []string, generation uint64) {
-	a.computerUseHeldMu.Lock()
-	defer a.computerUseHeldMu.Unlock()
-	byVM := a.computerUseHeld[pluginID]
+	a.hostAPI.heldMu.Lock()
+	defer a.hostAPI.heldMu.Unlock()
+	byVM := a.hostAPI.computerUseHeld[pluginID]
 	if byVM == nil {
 		return nil, nil, 0
 	}
@@ -156,9 +156,9 @@ func (a *App) heldSnapshot(pluginID, vmKey string) (keys, buttons []string, gene
 // heldGeneration returns the record's current generation, or 0 when there is
 // no record.
 func (a *App) heldGeneration(pluginID, vmKey string) uint64 {
-	a.computerUseHeldMu.Lock()
-	defer a.computerUseHeldMu.Unlock()
-	if held := a.computerUseHeld[pluginID][vmKey]; held != nil {
+	a.hostAPI.heldMu.Lock()
+	defer a.hostAPI.heldMu.Unlock()
+	if held := a.hostAPI.computerUseHeld[pluginID][vmKey]; held != nil {
 		return held.generation
 	}
 	return 0
@@ -166,10 +166,10 @@ func (a *App) heldGeneration(pluginID, vmKey string) uint64 {
 
 // heldVMs lists the VMs one plugin currently holds input in.
 func (a *App) heldVMs(pluginID string) map[string]bool {
-	a.computerUseHeldMu.Lock()
-	defer a.computerUseHeldMu.Unlock()
+	a.hostAPI.heldMu.Lock()
+	defer a.hostAPI.heldMu.Unlock()
 	out := map[string]bool{}
-	for vmKey := range a.computerUseHeld[pluginID] {
+	for vmKey := range a.hostAPI.computerUseHeld[pluginID] {
 		out[vmKey] = true
 	}
 	return out
@@ -179,9 +179,9 @@ func (a *App) heldVMs(pluginID string) map[string]bool {
 // when the caller itself named what it lifted, so there is no snapshot to
 // compare with.
 func (a *App) dropHeld(pluginID, vmKey string, keys, buttons []string) {
-	a.computerUseHeldMu.Lock()
-	defer a.computerUseHeldMu.Unlock()
-	held := a.computerUseHeld[pluginID][vmKey]
+	a.hostAPI.heldMu.Lock()
+	defer a.hostAPI.heldMu.Unlock()
+	held := a.hostAPI.computerUseHeld[pluginID][vmKey]
 	if held == nil {
 		return
 	}
@@ -199,9 +199,9 @@ func (a *App) dropHeld(pluginID, vmKey string, keys, buttons []string) {
 // meantime may hold a press this release did not lift, so it keeps everything
 // and its timer releases it later.
 func (a *App) dropHeldIfGeneration(pluginID, vmKey string, keys, buttons []string, generation uint64) bool {
-	a.computerUseHeldMu.Lock()
-	defer a.computerUseHeldMu.Unlock()
-	held := a.computerUseHeld[pluginID][vmKey]
+	a.hostAPI.heldMu.Lock()
+	defer a.hostAPI.heldMu.Unlock()
+	held := a.hostAPI.computerUseHeld[pluginID][vmKey]
 	if held == nil {
 		return false
 	}
@@ -221,9 +221,9 @@ func (a *App) dropHeldIfGeneration(pluginID, vmKey string, keys, buttons []strin
 // rearmHeld schedules another fallback release for a record whose release
 // failed while the VM is still running.
 func (a *App) rearmHeld(pluginID, vmKey string) {
-	a.computerUseHeldMu.Lock()
-	defer a.computerUseHeldMu.Unlock()
-	held := a.computerUseHeld[pluginID][vmKey]
+	a.hostAPI.heldMu.Lock()
+	defer a.hostAPI.heldMu.Unlock()
+	held := a.hostAPI.computerUseHeld[pluginID][vmKey]
 	if held == nil || len(held.keys)+len(held.buttons) == 0 {
 		return
 	}
@@ -235,8 +235,8 @@ func (a *App) rearmHeld(pluginID, vmKey string) {
 // can still be held, and a release sent later could lift a key the user is
 // pressing after the VM starts again.
 func (a *App) forgetHeld(pluginID, vmKey string) {
-	a.computerUseHeldMu.Lock()
-	defer a.computerUseHeldMu.Unlock()
+	a.hostAPI.heldMu.Lock()
+	defer a.hostAPI.heldMu.Unlock()
 	a.pruneHeldLocked(pluginID, vmKey)
 }
 

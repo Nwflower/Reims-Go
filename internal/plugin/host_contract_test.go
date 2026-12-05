@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/plugin/sidecarproc"
 	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
@@ -33,8 +34,8 @@ func TestSupervisorHostMethodsAreCatalogued(t *testing.T) {
 func TestHandlerErrorKeepsItsCode(t *testing.T) {
 	hostRead, pluginWrite := net.Pipe()
 	pluginRead, hostWrite := net.Pipe()
-	host := NewRPCConn(hostRead, hostWrite)
-	plugin := NewRPCConn(pluginRead, pluginWrite)
+	host := sidecarproc.NewRPCConn(hostRead, hostWrite)
+	plugin := sidecarproc.NewRPCConn(pluginRead, pluginWrite)
 	t.Cleanup(func() {
 		host.Close()
 		plugin.Close()

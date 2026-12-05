@@ -1,4 +1,4 @@
-package plugin
+package sidecarproc
 
 import (
 	"bufio"
@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 )
 
-const maxRPCFrameBytes = 8 << 20 // 8 MiB per JSON-RPC frame (large blobs go via file paths, §8)
+const MaxRPCFrameBytes = 8 << 20 // 8 MiB per JSON-RPC frame (large blobs go via file paths, §8)
 
 // RPCMethodNotFound is the code a peer answers for a method it does not serve.
 const RPCMethodNotFound = -32601
@@ -78,6 +78,11 @@ func NewRPCConn(r io.Reader, w io.Writer) *RPCConn {
 	go c.writeLoop()
 	go c.readLoop()
 	return c
+}
+
+// Done returns a channel that is closed when the connection's read loop exits.
+func (c *RPCConn) Done() <-chan struct{} {
+	return c.doneCh
 }
 
 // Handle registers a handler for inbound peer requests of method.
@@ -337,7 +342,7 @@ func readContentLengthFrame(r *bufio.Reader) ([]byte, error) {
 		k, v, ok := strings.Cut(line, ":")
 		if ok && strings.EqualFold(strings.TrimSpace(k), "Content-Length") {
 			n, err := strconv.Atoi(strings.TrimSpace(v))
-			if err != nil || n < 0 || n > maxRPCFrameBytes {
+			if err != nil || n < 0 || n > MaxRPCFrameBytes {
 				return nil, fmt.Errorf("invalid Content-Length %q", v)
 			}
 			contentLen = n

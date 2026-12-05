@@ -1,4 +1,4 @@
-package plugin_test
+package market_test
 
 import (
 	"crypto/ed25519"
@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/internal/plugin/market"
 )
 
 func TestPackDirectorySignAndInstallRoundTrip(t *testing.T) {
@@ -42,7 +43,7 @@ func TestPackDirectorySignAndInstallRoundTrip(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(srcDir, ".DS_Store"), []byte("junk"), 0o644)
 
 	outZip := filepath.Join(t.TempDir(), "official.theme.packtest-1.0.0.zip")
-	res, err := plugin.PackDirectory(srcDir, plugin.PackOptions{
+	res, err := market.PackDirectory(srcDir, market.PackOptions{
 		HostVersion: "0.2.8",
 		OutputPath:  outZip,
 		SignKey:     priv,
@@ -94,7 +95,7 @@ func TestPackDirectoryRefusesBlockedPackage(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(srcDir, "sneak.ps1"), []byte(`Write-Host "nope"`), 0o644)
 
 	outZip := filepath.Join(t.TempDir(), "should-not-exist.zip")
-	res, err := plugin.PackDirectory(srcDir, plugin.PackOptions{
+	res, err := market.PackDirectory(srcDir, market.PackOptions{
 		HostVersion: "0.2.8",
 		OutputPath:  outZip,
 	})
@@ -107,16 +108,16 @@ func TestPackDirectoryRefusesBlockedPackage(t *testing.T) {
 }
 
 func TestDefaultMarketURLsPointToReimsGoOrg(t *testing.T) {
-	t.Setenv(plugin.EnvPluginMarketURL, "")
-	urls := plugin.DefaultMarketURLs()
+	t.Setenv(market.EnvPluginMarketURL, "")
+	urls := market.DefaultMarketURLs()
 	if len(urls) < 2 {
 		t.Fatalf("expected primary + mirror URLs, got %v", urls)
 	}
 	if !strings.Contains(urls[0], "reims-go/plugins") || !strings.Contains(urls[1], "reims-go/plugins") {
 		t.Fatalf("expected reims-go/plugins URLs, got %v", urls)
 	}
-	t.Setenv(plugin.EnvPluginMarketURL, "off")
-	if got := plugin.DefaultMarketURLs(); got != nil {
+	t.Setenv(market.EnvPluginMarketURL, "off")
+	if got := market.DefaultMarketURLs(); got != nil {
 		t.Fatalf("expected nil URLs in offline mode, got %v", got)
 	}
 }

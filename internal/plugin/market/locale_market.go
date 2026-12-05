@@ -1,10 +1,11 @@
-package plugin
+package market
 
 import (
 	"context"
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/plugin"
 )
 
 // MarketEntryLocales returns the canonical UI language tags a locale pack
@@ -60,7 +61,7 @@ func primaryLanguage(tag string) string {
 // installable (compatible, not withdrawn, not installed), exact language
 // first, then the most trusted. It returns nil when there is none or the
 // market is unreachable.
-func (c *MarketClient) SuggestLocalePack(ctx context.Context, installed []PluginInfo, tag string) *MarketCatalogItem {
+func (c *MarketClient) SuggestLocalePack(ctx context.Context, installed []plugin.PluginInfo, tag string) *MarketCatalogItem {
 	want, ok := i18n.ParseLocale(tag)
 	if !ok {
 		return nil

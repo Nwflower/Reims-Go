@@ -21,6 +21,7 @@ import (
 	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
 	"github.com/Nwflower/reims-go/internal/packetbridge"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/internal/plugin/market"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	"github.com/Nwflower/reims-go/internal/tray"
 	"github.com/Nwflower/reims-go/internal/version"
@@ -136,8 +137,7 @@ type App struct {
 	trayIcon       []byte                   // embedded PNG passed in from package main
 	logCaptures    map[string][]*logCapture // emitLog source → captures (window_launch.go)
 	pluginMgr      *plugin.Manager
-	pluginFiles    map[string]pluginFileGrant
-	pluginMarket   *plugin.MarketClient
+	pluginMarket   *market.MarketClient
 	controlServer  *control.Server
 	driverRouter   *driver.Router
 	vmStateTable   *driver.StateTable
@@ -151,25 +151,12 @@ type App struct {
 	displayPlacements sync.Map
 
 	inputShuttingDown bool
-	// computerUseOwnedVMs caches ownership markers for MCP-created temporary VMs.
-	computerUseOwnedVMs map[string]map[string]bool
-	computerUseCloneMu  sync.Mutex
-	// computerUseHeld records the keys and pointer buttons each plugin left
-	// held in a guest, so the host can release them when the plugin goes away.
-	computerUseHeld   map[string]map[string]*heldInputs
-	computerUseHeldMu sync.Mutex
 	fullscreenHotkey  host.FullscreenHotkeyService
 	fullscreenSyncMu  sync.Mutex
 	fullscreenTargets fullscreenHotkeyTargetCache
 
-	// Plugin elevation requests (elevate_flow.go).
-	elevatePromptMu sync.Mutex
-	elevateMu       sync.Mutex
-	elevatePending  map[string]chan bool
-	elevateSeq      uint64
-	elevateEmit     func(ElevationPrompt)
-	elevateDismiss  func(string)
-	elevateRunner   elevationRunner
+	// Host-side plugin API service (computer-use, secrets, downloads, elevation, file grants).
+	hostAPI HostAPIService
 }
 
 // Lifecycle exposes Wails lifecycle callbacks without exporting them as
@@ -211,10 +198,11 @@ func New(trayIcon []byte, launch cli.WindowArgs) (*App, Lifecycle) {
 		pollWake:       make(chan struct{}, 1),
 		diskPaths:      make(map[string]cachedDiskPath),
 		procSamples:    make(map[string]host.ProcessSample),
-		pluginFiles:    make(map[string]pluginFileGrant),
 		uiHealth:       uiHealthState{windowHidden: launch.Background},
 		displayHost:    vmDisplayHost{displays: host.ConnectedDisplays, move: host.MoveProcessWindowToDisplay},
 	}
+	a.hostAPI.app = a
+	a.hostAPI.pluginFiles = make(map[string]pluginFileGrant)
 	return a, Lifecycle{
 		OnStartup:              a.startup,
 		OnBeforeClose:          a.beforeClose,
@@ -617,8 +605,8 @@ func (a *App) resetDataRootCaches() {
 	a.lastVMListErr = nil
 	a.diskPaths = make(map[string]cachedDiskPath)
 	a.procSamples = make(map[string]host.ProcessSample)
-	a.pluginFiles = make(map[string]pluginFileGrant)
 	a.mu.Unlock()
+	a.hostAPISvc().ResetPluginFiles()
 	cancelPluginTasks("")
 }
 

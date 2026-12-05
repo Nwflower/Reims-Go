@@ -1,4 +1,4 @@
-package plugin
+package market
 
 import (
 	"archive/zip"
@@ -12,12 +12,14 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/Nwflower/reims-go/internal/plugin"
 )
 
 // PackOptions configures PackDirectory.
 type PackOptions struct {
 	HostVersion string
-	Contract    *UIContract
+	Contract    *plugin.UIContract
 	OutputPath  string // optional; defaults to "<cwd>/<id>-<version>.zip"
 	SignKey     ed25519.PrivateKey
 }
@@ -25,15 +27,15 @@ type PackOptions struct {
 // PackResult describes a freshly packed plugin archive ready for distribution
 // or market submission.
 type PackResult struct {
-	PluginID   string     `json:"plugin_id"`
-	Version    string     `json:"version"`
-	Tier       Tier       `json:"tier"`
-	OutputPath string     `json:"output_path"`
-	SHA256     string     `json:"sha256"`
-	SizeBytes  int64      `json:"size_bytes"`
-	FileCount  int        `json:"file_count"`
-	Signed     bool       `json:"signed"`
-	Report     ScanReport `json:"report"`
+	PluginID   string            `json:"plugin_id"`
+	Version    string            `json:"version"`
+	Tier       plugin.Tier       `json:"tier"`
+	OutputPath string            `json:"output_path"`
+	SHA256     string            `json:"sha256"`
+	SizeBytes  int64             `json:"size_bytes"`
+	FileCount  int               `json:"file_count"`
+	Signed     bool              `json:"signed"`
+	Report     plugin.ScanReport `json:"report"`
 }
 
 // PackDirectory validates dir through the unified static security gate, generates
@@ -56,13 +58,13 @@ func PackDirectory(dir string, opts PackOptions) (PackResult, error) {
 	if err != nil {
 		return PackResult{}, fmt.Errorf("read plugin.json: %w", err)
 	}
-	var m Manifest
+	var m plugin.Manifest
 	if err := json.Unmarshal(rawMan, &m); err != nil {
 		return PackResult{}, fmt.Errorf("parse plugin.json: %w", err)
 	}
 
 	// Run static security gate before creating any output archive.
-	report := ScanDirectory(absDir, opts.HostVersion, ScanOptions{
+	report := plugin.ScanDirectory(absDir, opts.HostVersion, plugin.ScanOptions{
 		Contract:         opts.Contract,
 		RequireChecksums: false,
 	})
@@ -116,7 +118,7 @@ func PackDirectory(dir string, opts PackOptions) (PackResult, error) {
 		if slash == "SHA256SUMS" || slash == "SHA256SUMS.sig" || info.Name() == ".DS_Store" || info.Name() == "Thumbs.db" {
 			return nil
 		}
-		h, hErr := fileSHA256Hex(p)
+		h, hErr := plugin.FileSHA256Hex(p)
 		if hErr != nil {
 			return hErr
 		}
@@ -232,7 +234,7 @@ func PackDirectory(dir string, opts PackOptions) (PackResult, error) {
 		return PackResult{}, err
 	}
 
-	zipHash, err := fileSHA256Hex(absOut)
+	zipHash, err := plugin.FileSHA256Hex(absOut)
 	if err != nil {
 		return PackResult{}, err
 	}

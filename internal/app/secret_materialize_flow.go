@@ -62,10 +62,10 @@ func (a *App) secretHostHandlers(mgr *plugin.Manager, pluginID string) map[strin
 		return value, err
 	}
 	return map[string]plugin.RPCRequestHandler{
-		"host/secret.materialize": a.hostMethod(mgr, pluginID, "host/secret.materialize", func(_ context.Context, raw json.RawMessage) (any, error) {
+		"host/secret.materialize": a.hostAPISvc().hostMethod(mgr, pluginID, "host/secret.materialize", func(_ context.Context, raw json.RawMessage) (any, error) {
 			return a.materializeSecret(mgr, broker, source, pluginID, raw)
 		}),
-		"host/secret.discard": a.hostMethod(mgr, pluginID, "host/secret.discard", func(_ context.Context, raw json.RawMessage) (any, error) {
+		"host/secret.discard": a.hostAPISvc().hostMethod(mgr, pluginID, "host/secret.discard", func(_ context.Context, raw json.RawMessage) (any, error) {
 			return a.discardSecret(mgr, broker, pluginID, raw)
 		}),
 	}

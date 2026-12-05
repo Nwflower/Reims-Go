@@ -54,16 +54,16 @@ func ManifestRisks(m Manifest, tier Tier) []string {
 	return orderedRisks(set)
 }
 
-// MarketEntryRisks estimates risk categories for a market listing from its
+// EstimateMarketRisks estimates risk categories for a market listing from its
 // declared kind, tier and permissions, before anything is downloaded. The
 // installed manifest is authoritative once the package is on disk.
-func MarketEntryRisks(e MarketEntry) []string {
+func EstimateMarketRisks(tier Tier, kind string, permissions []string) []string {
 	set := map[string]bool{}
-	addTierRisks(set, e.Tier)
-	for _, p := range e.Permissions {
+	addTierRisks(set, tier)
+	for _, p := range permissions {
 		addPermissionRisks(set, p)
 	}
-	switch strings.ToLower(strings.TrimSpace(e.Kind)) {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case "theme", "locale":
 		set[RiskUI] = true
 	case "driver", "runtime":

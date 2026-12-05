@@ -48,23 +48,23 @@ func (a *App) computerUseHostHandlers(mgr *plugin.Manager, pluginID string) map[
 		return nil
 	}
 	return map[string]plugin.RPCRequestHandler{
-		"host/vm.list":             a.hostVMMethod(mgr, pluginID, "host/vm.list", a.handleComputerUseVMList),
-		"host/vm.get":              a.hostVMMethod(mgr, pluginID, "host/vm.get", a.handleComputerUseVMGet),
-		"host/vm.start":            a.hostVMMethod(mgr, pluginID, "host/vm.start", a.handleComputerUseVMStart),
-		"host/vm.shutdown":         a.hostVMMethod(mgr, pluginID, "host/vm.shutdown", a.handleComputerUseVMShutdown),
-		"host/vm.suspend":          a.hostVMMethod(mgr, pluginID, "host/vm.suspend", a.handleComputerUseVMStateChange("host/vm.suspend", a.SuspendVM)),
-		"host/vm.resume":           a.hostVMMethod(mgr, pluginID, "host/vm.resume", a.handleComputerUseVMStateChange("host/vm.resume", a.ResumeVM)),
-		"host/vm.clone":            a.hostVMMethod(mgr, pluginID, "host/vm.clone", a.handleComputerUseVMClone),
-		"host/vm.delete":           a.hostVMMethod(mgr, pluginID, "host/vm.delete", a.handleComputerUseVMDelete),
-		"host/vm.snapshot.list":    a.hostVMMethod(mgr, pluginID, "host/vm.snapshot.list", a.handleComputerUseVMSnapshotList),
-		"host/vm.snapshot.create":  a.hostVMMethod(mgr, pluginID, "host/vm.snapshot.create", a.handleComputerUseVMSnapshotCreate),
-		"host/vm.snapshot.restore": a.hostVMMethod(mgr, pluginID, "host/vm.snapshot.restore", a.handleComputerUseVMSnapshotRestore),
-		"host/console.screenshot":  a.hostVMMethod(mgr, pluginID, "host/console.screenshot", a.handleComputerUseScreenshot),
-		"host/console.pointer":     a.hostVMMethod(mgr, pluginID, "host/console.pointer", a.handleComputerUsePointer),
-		"host/console.key":         a.hostVMMethod(mgr, pluginID, "host/console.key", a.handleComputerUseKey),
-		"host/console.type":        a.hostVMMethod(mgr, pluginID, "host/console.type", a.handleComputerUseType),
-		"host/console.typeSecret":  a.hostVMMethod(mgr, pluginID, "host/console.typeSecret", a.handleComputerUseTypeSecret),
-		"host/console.release":     a.hostVMMethod(mgr, pluginID, "host/console.release", a.handleComputerUseRelease),
+		"host/vm.list":             a.hostAPISvc().hostVMMethod(mgr, pluginID, "host/vm.list", a.handleComputerUseVMList),
+		"host/vm.get":              a.hostAPISvc().hostVMMethod(mgr, pluginID, "host/vm.get", a.handleComputerUseVMGet),
+		"host/vm.start":            a.hostAPISvc().hostVMMethod(mgr, pluginID, "host/vm.start", a.handleComputerUseVMStart),
+		"host/vm.shutdown":         a.hostAPISvc().hostVMMethod(mgr, pluginID, "host/vm.shutdown", a.handleComputerUseVMShutdown),
+		"host/vm.suspend":          a.hostAPISvc().hostVMMethod(mgr, pluginID, "host/vm.suspend", a.handleComputerUseVMStateChange("host/vm.suspend", a.SuspendVM)),
+		"host/vm.resume":           a.hostAPISvc().hostVMMethod(mgr, pluginID, "host/vm.resume", a.handleComputerUseVMStateChange("host/vm.resume", a.ResumeVM)),
+		"host/vm.clone":            a.hostAPISvc().hostVMMethod(mgr, pluginID, "host/vm.clone", a.handleComputerUseVMClone),
+		"host/vm.delete":           a.hostAPISvc().hostVMMethod(mgr, pluginID, "host/vm.delete", a.handleComputerUseVMDelete),
+		"host/vm.snapshot.list":    a.hostAPISvc().hostVMMethod(mgr, pluginID, "host/vm.snapshot.list", a.handleComputerUseVMSnapshotList),
+		"host/vm.snapshot.create":  a.hostAPISvc().hostVMMethod(mgr, pluginID, "host/vm.snapshot.create", a.handleComputerUseVMSnapshotCreate),
+		"host/vm.snapshot.restore": a.hostAPISvc().hostVMMethod(mgr, pluginID, "host/vm.snapshot.restore", a.handleComputerUseVMSnapshotRestore),
+		"host/console.screenshot":  a.hostAPISvc().hostVMMethod(mgr, pluginID, "host/console.screenshot", a.handleComputerUseScreenshot),
+		"host/console.pointer":     a.hostAPISvc().hostVMMethod(mgr, pluginID, "host/console.pointer", a.handleComputerUsePointer),
+		"host/console.key":         a.hostAPISvc().hostVMMethod(mgr, pluginID, "host/console.key", a.handleComputerUseKey),
+		"host/console.type":        a.hostAPISvc().hostVMMethod(mgr, pluginID, "host/console.type", a.handleComputerUseType),
+		"host/console.typeSecret":  a.hostAPISvc().hostVMMethod(mgr, pluginID, "host/console.typeSecret", a.handleComputerUseTypeSecret),
+		"host/console.release":     a.hostAPISvc().hostVMMethod(mgr, pluginID, "host/console.release", a.handleComputerUseRelease),
 	}
 }
 
@@ -243,8 +243,8 @@ func (a *App) handleComputerUseVMClone(ctx context.Context, raw json.RawMessage,
 	if err != nil {
 		return nil, err
 	}
-	a.computerUseCloneMu.Lock()
-	defer a.computerUseCloneMu.Unlock()
+	a.hostAPI.computerUseCloneMu.Lock()
+	defer a.hostAPI.computerUseCloneMu.Unlock()
 	if existing, listErr := a.listVMsInternal(ctx); listErr != nil {
 		return nil, listErr
 	} else if slices.ContainsFunc(existing, func(item driver.VMListItem) bool {
@@ -446,24 +446,26 @@ func (a *App) computerUseVMAccessEnabled(mgr *plugin.Manager, pluginID, vmKey st
 }
 
 func (a *App) computerUseOwned(pluginID, vmKey string) bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.computerUseOwnedVMs != nil && a.computerUseOwnedVMs[pluginID] != nil && a.computerUseOwnedVMs[pluginID][vmKey]
+	h := a.hostAPISvc()
+	h.ownedMu.Lock()
+	defer h.ownedMu.Unlock()
+	return h.computerUseOwnedVMs != nil && h.computerUseOwnedVMs[pluginID] != nil && h.computerUseOwnedVMs[pluginID][vmKey]
 }
 
 func (a *App) markComputerUseOwnedVM(pluginID, vmKey string, owned bool) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.computerUseOwnedVMs == nil {
-		a.computerUseOwnedVMs = make(map[string]map[string]bool)
+	h := a.hostAPISvc()
+	h.ownedMu.Lock()
+	defer h.ownedMu.Unlock()
+	if h.computerUseOwnedVMs == nil {
+		h.computerUseOwnedVMs = make(map[string]map[string]bool)
 	}
-	if a.computerUseOwnedVMs[pluginID] == nil {
-		a.computerUseOwnedVMs[pluginID] = make(map[string]bool)
+	if h.computerUseOwnedVMs[pluginID] == nil {
+		h.computerUseOwnedVMs[pluginID] = make(map[string]bool)
 	}
 	if owned {
-		a.computerUseOwnedVMs[pluginID][vmKey] = true
+		h.computerUseOwnedVMs[pluginID][vmKey] = true
 	} else {
-		delete(a.computerUseOwnedVMs[pluginID], vmKey)
+		delete(h.computerUseOwnedVMs[pluginID], vmKey)
 	}
 }
 
@@ -472,12 +474,13 @@ func (a *App) forgetComputerUseOwnedVM(vmKey string) {
 	if vmKey == "" {
 		return
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	for pluginID, owned := range a.computerUseOwnedVMs {
+	h := a.hostAPISvc()
+	h.ownedMu.Lock()
+	defer h.ownedMu.Unlock()
+	for pluginID, owned := range h.computerUseOwnedVMs {
 		delete(owned, vmKey)
 		if len(owned) == 0 {
-			delete(a.computerUseOwnedVMs, pluginID)
+			delete(h.computerUseOwnedVMs, pluginID)
 		}
 	}
 }
@@ -611,14 +614,15 @@ func (a *App) syncComputerUseOwnership(vms []driver.VMListItem) {
 			continue
 		}
 		key := vm.Ref().Key()
-		a.mu.Lock()
+		h := a.hostAPISvc()
+		h.ownedMu.Lock()
 		var pluginIDs []string
-		for pluginID, owned := range a.computerUseOwnedVMs {
+		for pluginID, owned := range h.computerUseOwnedVMs {
 			if owned[key] {
 				pluginIDs = append(pluginIDs, pluginID)
 			}
 		}
-		a.mu.Unlock()
+		h.ownedMu.Unlock()
 		for _, pluginID := range pluginIDs {
 			// The source VM is no longer known on this repair path (the marker
 			// was lost), so write an empty source: no fallback, same as before.

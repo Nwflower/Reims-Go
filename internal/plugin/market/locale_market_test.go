@@ -1,4 +1,4 @@
-package plugin_test
+package market_test
 
 import (
 	"context"
@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/internal/plugin/market"
 )
 
 // Entries shaped like the live index: no explicit locales, the language shows
@@ -38,18 +39,18 @@ const localeIndexJSON = `{
 }`
 
 func TestMarketEntryLocales(t *testing.T) {
-	var idx plugin.MarketIndex
+	var idx market.MarketIndex
 	if err := json.Unmarshal([]byte(strings.ReplaceAll(localeIndexJSON, "SUM", strings.Repeat("a", 64))), &idx); err != nil {
 		t.Fatal(err)
 	}
-	got := plugin.MarketEntryLocales(idx.Plugins[0])
+	got := market.MarketEntryLocales(idx.Plugins[0])
 	sort.Strings(got)
 	// Non-language tags such as "locale" and "i18n" are dropped.
 	want := []string{"zh-HK", "zh-TW"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("zh-TW pack locales = %v, want %v", got, want)
 	}
-	if got := plugin.MarketEntryLocales(idx.Plugins[2]); !reflect.DeepEqual(got, []string{"ja-JP"}) {
+	if got := market.MarketEntryLocales(idx.Plugins[2]); !reflect.DeepEqual(got, []string{"ja-JP"}) {
 		t.Fatalf("explicit locales = %v, want [ja-JP]", got)
 	}
 }
@@ -60,7 +61,7 @@ func TestSuggestLocalePack(t *testing.T) {
 		_, _ = w.Write([]byte(body))
 	}))
 	defer srv.Close()
-	mc := plugin.NewMarketClient(plugin.MarketClientOptions{
+	mc := market.NewMarketClient(market.MarketClientOptions{
 		Layout: plugin.PluginsLayout{}, HostVersion: "0.2.10",
 		URLs: []string{srv.URL + "/index.json"}, CacheTTL: time.Minute, AllowInsecureLocalhost: true,
 	})

@@ -1,0 +1,7 @@
+{
+  "group": "removals",
+  "order": 0,
+  "authors": ["Nwflower"],
+  "zh": "移除按虚拟机设置的修饰键重映射和「拦截宿主机全局热键」。升级后，原有设置停止生效，虚拟机恢复默认按键处理。",
+  "en": "Remove per-VM modifier-key remapping and host global shortcut blocking. Existing settings stop taking effect after upgrading, and VMs return to default keyboard handling."
+}

@@ -45,7 +45,7 @@ Client releases are listed newest first. Release notes for portable runtimes (`r
 ### 问题修复
 
 - 修复在处理器核心弹窗中勾选核心、切换模式或调整 EcoQoS 开关后，未保存前因后台状态刷新自动跳回旧配置的问题。 — [@reiasu2](https://github.com/reiasu2)
-- 适配新版运行时移除 `reims-ctl set --capture` 参数，按运行时能力隐藏「点击窗口时捕获键鼠」并避免新建、克隆与保存设置报错。 — [@reiasu2](https://github.com/reiasu2)
+- 适配新版运行时移除 `reims-ctl set --capture` 参数，按运行时能力隐藏「点击窗口时捕获键鼠」并避免新建、克隆与保存设置报错，同时将修饰键状态行独立显示并明确「拦截宿主机全局热键」用途与立即生效说明。 — [@reiasu2](https://github.com/reiasu2)
 - 手动打开更高版本的 Windows 客户端时，自动退出正在运行的旧客户端并在原位置更新，原来的快捷方式仍可使用。 — [@yxc0915](https://github.com/yxc0915)
 - 修复克隆虚拟机没有主机 SSH 端口转发的问题。源虚拟机开启端口转发时，克隆出的虚拟机现在会占用源端口之后的一个空闲端口，因此 MCP 临时会话与克隆上的 SSH 相关工具（`guest_exec`、`guest_wait_ready`、`test_run` 等）可以正常连接客体。源虚拟机未开启转发时克隆仍不开启。 — [@Nwflower](https://github.com/Nwflower)
 - 修复 MCP 临时克隆无法自动输入登录密码、SSH 用户名常为空的问题。克隆不保存自己的虚拟机设置，现在它读取 `login_password` 和 `username` 时会回退到来源虚拟机，且仅在来源虚拟机仍开启「允许 AI 访问」时生效；撤销来源的授权后克隆立即失去回退。密码不会复制进克隆，克隆销毁后不留存副本。虚拟机未保存登录密码时，解锁会提示去 MCP 服务设置里填写，而不是返回内部错误。 — [@Nwflower](https://github.com/Nwflower)
@@ -79,7 +79,7 @@ Client releases are listed newest first. Release notes for portable runtimes (`r
 ### Bug Fixes
 
 - Preserve unsaved core selections, mode changes, and EcoQoS toggles in the CPU cores dialog when background host refreshes occur. — [@reiasu2](https://github.com/reiasu2)
-- Detect whether the active runtime supports `reims-ctl set --capture` so newer runtimes omit `--capture` during create, clone, and settings updates and hide the capture toggle. — [@reiasu2](https://github.com/reiasu2)
+- Detect whether the active runtime supports `reims-ctl set --capture` so newer runtimes omit `--capture` during create, clone, and settings updates and hide the retired capture toggle, while moving modifier-key status to its own row and clarifying global host hotkey blocking. — [@reiasu2](https://github.com/reiasu2)
 - Opening a newer Windows client now closes the running older client and updates its executable in place so existing shortcuts still work. — [@yxc0915](https://github.com/yxc0915)
 - Fix cloned VMs having no host SSH port forward. When the source VM forwards SSH, a clone now takes the next free port after the source port, so SSH-based guest tools such as `guest_exec`, `guest_wait_ready`, and `test_run` work on MCP temporary sessions and other clones. A source without forwarding still yields a clone without one. — [@Nwflower](https://github.com/Nwflower)
 - Fix MCP temporary clones failing to type the login password and often reporting an empty SSH username. A clone keeps no VM settings of its own, so reads of `login_password` and `username` now fall back to the source VM, and only while the source still allows AI access; revoking access on the source removes the fallback immediately. The password is never copied into the clone, so disposing it leaves no copy behind. When a VM has no saved login password, unlock now asks you to set it in the MCP Service settings instead of returning an internal error. — [@Nwflower](https://github.com/Nwflower)
@@ -118,6 +118,7 @@ Client releases are listed newest first. Release notes for portable runtimes (`r
 - 修复放入默认共享文件夹的文件在虚拟机中不显示或同步过慢的问题，移动便携目录后共享文件夹也会使用新位置。升级后需在虚拟机内重新安装 Guest Tools。 — [@reiasu2](https://github.com/reiasu2), [@Nwflower](https://github.com/Nwflower)
 - 清理无法恢复的挂起残留，并在 Windows 短暂占用文件时重试封存和清理。挂起和恢复支持存放在长路径下的虚拟机。已有可恢复状态时，启动会提示先恢复或放弃该状态。 [#109](https://github.com/Nwflower/Reims-Go/pull/109) — [@reiasu2](https://github.com/reiasu2), [@Nwflower](https://github.com/Nwflower)
 - 修复物理网卡绑定 Hyper-V 外部虚拟交换机后无法启用 Npcap 桥接的问题，自动使用关联管理虚拟网卡的地址转发宿客流量。 — [@ssdsl0126](https://github.com/ssdsl0126)
+- 修复文件同步或 WebDAV 挂载耗时较长时，虚拟机中的 Win → ⌘ 快捷键意外打开 Windows 开始菜单的问题。 — [@reiasu2](https://github.com/reiasu2)
 - 修复 MCP 创建临时 macOS 虚拟机时的名称校验错误，并开放已授权虚拟机的挂起和恢复操作。 — [@Nwflower](https://github.com/Nwflower)
 - 在插件列表和设置中提示当前运行时不支持的插件设置。 — [@cosimawei](https://github.com/cosimawei)
 - 修复插件设置中的已保存密钥在清空后仍显示旧掩码，以及连续修改同一设置时保存顺序错乱的问题。 — [@bvzrays](https://github.com/bvzrays)
@@ -162,6 +163,7 @@ Client releases are listed newest first. Release notes for portable runtimes (`r
 - Fix files added to the default shared folder not appearing or syncing slowly in the VM, and use the new location after moving a portable directory. Reinstall Guest Tools in the VM after upgrading. — [@reiasu2](https://github.com/reiasu2), [@Nwflower](https://github.com/Nwflower)
 - Clean up orphaned suspend files and retry sealing or cleaning up state when Windows briefly holds the files open. Suspend and resume support VMs stored under long paths. Starting a VM with a recoverable state asks you to resume or discard it first. [#109](https://github.com/Nwflower/Reims-Go/pull/109) — [@reiasu2](https://github.com/reiasu2), [@Nwflower](https://github.com/Nwflower)
 - Fix Npcap bridging when a physical adapter is bound to a Hyper-V external virtual switch by using its associated management adapter for host and guest traffic. — [@ssdsl0126](https://github.com/ssdsl0126)
+- Fix Win → Command shortcuts opening the Windows Start menu during slow file sync or WebDAV mounting. — [@reiasu2](https://github.com/reiasu2)
 - Fix name validation for temporary macOS VMs created by MCP and expose suspend and resume for authorized VMs. — [@Nwflower](https://github.com/Nwflower)
 - Show which settings the active runtime does not support in the plugin list and settings dialog. — [@cosimawei](https://github.com/cosimawei)
 - Fix saved plugin secrets remaining masked after being cleared and preserve save order when the same setting is edited repeatedly. — [@bvzrays](https://github.com/bvzrays)
@@ -196,6 +198,7 @@ Client releases are listed newest first. Release notes for portable runtimes (`r
 - 已安装的 macOS 虚拟机可通过 Guest Tools 使用宿主系统 DNS 或 DoH，适用于直连 DNS 受限的网络。 [#65](https://github.com/Nwflower/Reims-Go/pull/65) — [@reiasu2](https://github.com/reiasu2), [@yxc0915](https://github.com/yxc0915)
 - 在 macOS 虚拟机设置中选择跟随宿主机或固定时区。同步需要更新并授权 Guest Tools。 [#66](https://github.com/Nwflower/Reims-Go/pull/66) — [@reiasu2](https://github.com/reiasu2), [@yxc0915](https://github.com/yxc0915)
 - 支持 VMX 的 Windows 宿主机可为单台 macOS 虚拟机启用嵌套虚拟化。默认关闭，冷启动后生效。 [#72](https://github.com/Nwflower/Reims-Go/pull/72) — [@zhongruan0522](https://github.com/zhongruan0522), [@yxc0915](https://github.com/yxc0915)
+- 虚拟机修饰键设置新增「聚焦时拦截宿主机快捷键」开关，聚焦虚拟机窗口时拦截 Windows 的 Win 与 Alt 快捷键并自动置顶低级键盘钩子。 [#73](https://github.com/Nwflower/Reims-Go/pull/73) — [@reiasu2](https://github.com/reiasu2)
 
 ### 体验优化
 
@@ -235,6 +238,7 @@ Client releases are listed newest first. Release notes for portable runtimes (`r
 - Use the host DNS resolver or DoH through Guest Tools in installed macOS VMs on networks that block direct DNS. [#65](https://github.com/Nwflower/Reims-Go/pull/65) — [@reiasu2](https://github.com/reiasu2), [@yxc0915](https://github.com/yxc0915)
 - Set a fixed timezone or follow the host in macOS VM settings. Sync requires updated and authorized Guest Tools. [#66](https://github.com/Nwflower/Reims-Go/pull/66) — [@reiasu2](https://github.com/reiasu2), [@yxc0915](https://github.com/yxc0915)
 - Enable nested virtualization per macOS VM on Windows hosts with WHPX VMX support. Off by default, applied on cold start. [#72](https://github.com/Nwflower/Reims-Go/pull/72) — [@zhongruan0522](https://github.com/zhongruan0522), [@yxc0915](https://github.com/yxc0915)
+- Add a per-VM "Capture Host Shortcuts" toggle under modifier key settings to block Windows Win/Alt shortcuts and promote the low-level keyboard hook while the VM window is focused. [#73](https://github.com/Nwflower/Reims-Go/pull/73) — [@reiasu2](https://github.com/reiasu2)
 
 ### Improvements
 
@@ -275,6 +279,7 @@ Client releases are listed newest first. Release notes for portable runtimes (`r
 - 离线安装包和镜像可由内置下载器并行分片下载，插件也可通过 `downloaders` 提供下载器（[#24](https://github.com/Nwflower/Reims-Go/pull/24)、[#52](https://github.com/Nwflower/Reims-Go/pull/52)）。 — [@Admilkk](https://github.com/Admilkk), [@yfl520](https://github.com/yfl520)
 - 「镜像」页取代「安装包」页，可在内置 macOS 镜像源和通过 `images.source` 注册的插件镜像源之间切换。 — [@Nwflower](https://github.com/Nwflower)
 - 发布插件 UI 契约 `uiApi 2.0` 和桥接契约 `bridgeApi 1.0`。主题可添加插槽和全窗装饰层，调整布局，并覆盖图标和品牌标志。 — [@Nwflower](https://github.com/Nwflower)
+- 可按虚拟机重映射 Windows 修饰键，包括将 Win 键映射为 macOS Command（[#53](https://github.com/Nwflower/Reims-Go/pull/53)）。 — [@reiasu2](https://github.com/reiasu2)
 - 可轮换 OpenCore SMBIOS 硬件标识，也可选择让客体的 SMBIOS Type 17 内存规格跟随宿主机（[#47](https://github.com/Nwflower/Reims-Go/pull/47)、[#44](https://github.com/Nwflower/Reims-Go/pull/44)）。 — [@yfl520](https://github.com/yfl520)
 - 虚拟机存储设置支持启用 `qcow2` 扩展 L2 子簇（`extended_l2`），并提供 Windows Defender 排除项配置引导（[#56](https://github.com/Nwflower/Reims-Go/pull/56)）。 — [@reiasu2](https://github.com/reiasu2)
 - 虚拟机可选择关机方式并一键强制退出（[#51](https://github.com/Nwflower/Reims-Go/pull/51)）。 — [@ELDment](https://github.com/ELDment)
@@ -317,6 +322,7 @@ Client releases are listed newest first. Release notes for portable runtimes (`r
 - The built-in downloader fetches offline installers and images in parallel chunks, and plugins can provide downloaders through `downloaders` ([#24](https://github.com/Nwflower/Reims-Go/pull/24), [#52](https://github.com/Nwflower/Reims-Go/pull/52)). — [@Admilkk](https://github.com/Admilkk), [@yfl520](https://github.com/yfl520)
 - Images replaces Installers and lets you switch between the built-in macOS source and plugin sources registered through `images.source`. — [@Nwflower](https://github.com/Nwflower)
 - Publish the `uiApi 2.0` and `bridgeApi 1.0` plugin contracts. Themes can add slots and full-window layers, adjust layout, and override icons and branding. — [@Nwflower](https://github.com/Nwflower)
+- Remap Windows modifier keys per VM, including mapping the Windows key to macOS Command ([#53](https://github.com/Nwflower/Reims-Go/pull/53)). — [@reiasu2](https://github.com/reiasu2)
 - Rotate OpenCore SMBIOS identifiers or opt to match the guest's SMBIOS Type 17 memory information to the host ([#47](https://github.com/Nwflower/Reims-Go/pull/47), [#44](https://github.com/Nwflower/Reims-Go/pull/44)). — [@yfl520](https://github.com/yfl520)
 - VM storage settings can enable `qcow2` extended L2 subclusters (`extended_l2`) and guide you through Windows Defender exclusions ([#56](https://github.com/Nwflower/Reims-Go/pull/56)). — [@reiasu2](https://github.com/reiasu2)
 - Choose how to shut down a VM or force it to exit in one click ([#51](https://github.com/Nwflower/Reims-Go/pull/51)). — [@ELDment](https://github.com/ELDment)

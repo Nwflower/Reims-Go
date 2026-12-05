@@ -285,25 +285,26 @@ func TestServerAuthClipboardAndSharedFiles(t *testing.T) {
 		t.Fatalf("long-poll timed out instead of waking on change")
 	}
 
-	// 5. Config & Status endpoints (prevent-sleep + mount mode).
+	// 5. A version 22 agent can keep using prevent-sleep and WebDAV after a host upgrade.
 	srv.SetPreventSleep("macos-tahoe", true)
 	r = doReq("GET", "/v1/config", "", nil)
 	var cfgResp struct {
-		PreventSleep bool   `json:"prevent_sleep"`
-		WebDAVPath   string `json:"webdav_path"`
+		PreventSleep  bool   `json:"prevent_sleep"`
+		WebDAVPath    string `json:"webdav_path"`
+		KeymapEnabled bool   `json:"keymap_carrier_enabled"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&cfgResp)
 	r.Body.Close()
-	if !cfgResp.PreventSleep || cfgResp.WebDAVPath != "/dav/macos-tahoe/" {
+	if !cfgResp.PreventSleep || cfgResp.WebDAVPath != "/dav/macos-tahoe/" || cfgResp.KeymapEnabled {
 		t.Fatalf("unexpected /v1/config: %+v", cfgResp)
 	}
-	r = doReq("POST", "/v1/status", "application/json", strings.NewReader(`{"mount_mode":"webdav","sleep_active":true,"agent_version":2}`))
+	r = doReq("POST", "/v1/status", "application/json", strings.NewReader(`{"mount_mode":"webdav","sleep_active":true,"agent_version":22,"keymap_active":true}`))
 	r.Body.Close()
 	if r.StatusCode != 200 {
 		t.Fatalf("/v1/status POST: status=%d", r.StatusCode)
 	}
 	st := srv.Status("macos-tahoe", 5*time.Second)
-	if !st.Connected || st.MountMode != "webdav" || !st.SleepActive || st.AgentVersion != 2 {
+	if !st.Connected || st.MountMode != "webdav" || !st.SleepActive || st.AgentVersion != 22 {
 		t.Fatalf("unexpected status: %+v", st)
 	}
 

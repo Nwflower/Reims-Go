@@ -101,6 +101,11 @@ func (a *App) startVMMonitor(name string, detail driver.VMInfo, startAt time.Tim
 	ctx, cancel := context.WithCancel(a.baseCtx())
 	done := make(chan struct{})
 	var prevDone chan struct{}
+	var displayWG sync.WaitGroup
+	needsDisplayPosition := vmstart.ReadVMDisplay(detail.Directory).TargetDisplay != ""
+	if needsDisplayPosition {
+		displayWG.Add(1)
+	}
 	vmMonitors.mu.Lock()
 	if cur, ok := vmMonitors.entries[name]; ok {
 		cur.cancel()
@@ -114,8 +119,9 @@ func (a *App) startVMMonitor(name string, detail driver.VMInfo, startAt time.Tim
 		waitVMMonitorDone(prevDone)
 	}
 
-	if vmstart.ReadVMDisplay(detail.Directory).TargetDisplay != "" {
+	if needsDisplayPosition {
 		go func() {
+			defer displayWG.Done()
 			positionCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
 			ticker := time.NewTicker(250 * time.Millisecond)
@@ -129,6 +135,7 @@ func (a *App) startVMMonitor(name string, detail driver.VMInfo, startAt time.Tim
 	go func() {
 		defer func() {
 			cancel()
+			displayWG.Wait()
 			vmMonitors.mu.Lock()
 			close(done)
 			if cur, ok := vmMonitors.entries[name]; ok && cur.id == myID {

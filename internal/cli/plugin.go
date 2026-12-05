@@ -31,8 +31,8 @@ func openCLIPluginManager(cfg *config.Config, safeMode bool) (*plugin.Manager, *
 		LocaleFn: func() i18n.Locale {
 			return i18n.EffectiveLocale(cfg.Locale)
 		},
-		Logger:      logf,
-		VMInventory: guest.VMInventory(),
+		Logger:        logf,
+		VMInventories: guest.VMInventories(),
 		Callbacks: builtin.HostCallbacks{
 			GetConfig: func() config.Config { return *cfg },
 			PrepareVMNetwork: func(ctx context.Context, name string, _ bool) (func(), error) {
@@ -40,7 +40,7 @@ func openCLIPluginManager(cfg *config.Config, safeMode bool) (*plugin.Manager, *
 			},
 			Log: logf,
 		},
-		RegisterGuest:  guest.Register,
+		RegisterGuest:  guest.RegisterForHost,
 		StrictRegister: true,
 	})
 	if err != nil {

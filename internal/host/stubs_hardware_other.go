@@ -17,7 +17,7 @@ func Inspect(dataRoot string) Report {
 	displays := probeDisplays()
 	primary := PrimaryDisplayOf(displays)
 	presets, rec := RecommendDisplayPresets(primary)
-	return Report{
+	report := Report{
 		OS:                    runtime.GOOS,
 		Arch:                  runtime.GOARCH,
 		LogicalCPUs:           runtime.NumCPU(),
@@ -33,6 +33,8 @@ func Inspect(dataRoot string) Report {
 		ProcessorScheduling:   probeProcessorScheduling(),
 		Audio:                 ProbeAudio(),
 	}
+	inspectPlatformResources(&report)
+	return report
 }
 
 func ConfigureVulkanDrivers() {}

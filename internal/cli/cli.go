@@ -91,7 +91,7 @@ func run(args []string) (i18n.Locale, error) {
 
 	switch rest[0] {
 	case "doctor":
-		return loc, cmdDoctor(cfg, loc, rest[1:])
+		return loc, cmdDoctor(cfg, loc, root, rest[1:])
 	case "runtime":
 		return loc, cmdRuntime(cfg, loc, rest[1:])
 	case "vm":
@@ -114,6 +114,10 @@ func run(args []string) (i18n.Locale, error) {
 }
 
 func printUsage(loc i18n.Locale) {
+	if isAppleCreateDriver(defaultCreateDriver()) {
+		printAppleUsage(loc)
+		return
+	}
 	fmt.Println(i18n.T(loc, "cli.usage.header"))
 	fmt.Println("\n" + i18n.T(loc, "cli.usage.section_usage"))
 	fmt.Println(i18n.T(loc, "cli.usage.line_gui"))
@@ -150,20 +154,27 @@ func printUsage(loc i18n.Locale) {
 	}
 }
 
-func cmdDoctor(cfg *config.Config, loc i18n.Locale, args []string) error {
+func cmdDoctor(cfg *config.Config, loc i18n.Locale, root dataroot.Status, args []string) error {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "Output JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	rep := host.Inspect(cfg.DataRoot)
+	if native, err := nativeVirtualizationStatus(context.Background()); native {
+		rep.AppleVirtualization = &host.AppleVirtualizationStatus{Ready: err == nil}
+		if err != nil {
+			rep.AppleVirtualization.Detail = i18n.FormatCLIError(loc, err)
+		}
+	}
 	active, _ := rt.ResolveActive(cfg)
 
 	if *asJSON {
 		payload := map[string]any{
-			"host":    rep,
-			"config":  cfg,
-			"runtime": active,
+			"host":      rep,
+			"config":    cfg,
+			"runtime":   active,
+			"data_root": root,
 		}
 		return printJSON(payload)
 	}
@@ -176,25 +187,60 @@ func cmdDoctor(cfg *config.Config, loc i18n.Locale, args []string) error {
 		fmt.Printf("%-36s: %s\n", i18n.T(loc, "doctor.ecores"), i18n.T(loc, "doctor.ecores.detail", rep.ECoreCount, rep.ECoreLogicalCPUs))
 	}
 	if rep.TotalRAMGB > 0 {
-		fmt.Printf("%-36s: %s\n", i18n.T(loc, "doctor.ram"), i18n.T(loc, "doctor.ram.detail", rep.TotalRAMGB, rep.AvailRAMGB))
+		memory := i18n.M(loc, "doctor.ram.total_only", i18n.Vars{"total": rep.TotalRAMGB})
+		if rep.MemoryUsageKnown {
+			memory = i18n.T(loc, "doctor.ram.detail", rep.TotalRAMGB, rep.AvailRAMGB)
+		}
+		fmt.Printf("%-36s: %s\n", i18n.T(loc, "doctor.ram"), memory)
+	}
+	if rep.AppleVirtualization != nil {
+		printAppleVirtualizationStatus(loc, rep.AppleVirtualization)
 	}
 	if rep.FreeDiskGB > 0 {
 		fmt.Printf("%-36s: %.1f GB (%s)\n", i18n.T(loc, "doctor.disk"), rep.FreeDiskGB, rep.DataRoot)
 	}
-
-	whpxKey := "doctor.whpx.unsupported"
-	switch rep.WHPX {
-	case host.WHPXReady:
-		whpxKey = "doctor.whpx.ok"
-	case host.WHPXHypervisorOff:
-		whpxKey = "doctor.whpx.hypervisor_off"
-	case host.WHPXNoHypervisor:
-		whpxKey = "doctor.whpx.no_hv"
-	case host.WHPXMissing:
-		whpxKey = "doctor.whpx.missing"
+	if err := dataroot.Error(loc, root); err != nil {
+		fmt.Fprintln(os.Stderr, i18n.FormatCLIError(loc, err))
 	}
-	fmt.Printf("%-36s: %s\n", i18n.T(loc, "doctor.whpx"), i18n.T(loc, whpxKey))
 
+	if rep.AppleVirtualization == nil {
+		whpxKey := "doctor.whpx.unsupported"
+		switch rep.WHPX {
+		case host.WHPXReady:
+			whpxKey = "doctor.whpx.ok"
+		case host.WHPXHypervisorOff:
+			whpxKey = "doctor.whpx.hypervisor_off"
+		case host.WHPXNoHypervisor:
+			whpxKey = "doctor.whpx.no_hv"
+		case host.WHPXMissing:
+			whpxKey = "doctor.whpx.missing"
+		}
+		fmt.Printf("%-36s: %s\n", i18n.T(loc, "doctor.whpx"), i18n.T(loc, whpxKey))
+	}
+
+	printDoctorVulkan(loc, rep)
+	if active == nil {
+		fmt.Printf("%-36s: %s\n", i18n.T(loc, "doctor.runtime"), i18n.T(loc, "doctor.runtime.none"))
+	} else {
+		fmt.Printf("%-36s: %s\n", i18n.T(loc, "doctor.runtime"), i18n.T(loc, "doctor.runtime.active", active.Commit, active.Dir))
+	}
+	if len(rep.DeepBackingChains) > 0 {
+		fmt.Printf("%s:\n", i18n.T(loc, "doctor.cow_chain"))
+		for _, c := range rep.DeepBackingChains {
+			if c.Broken {
+				fmt.Printf("  ! %s\n", i18n.T(loc, "doctor.cow_chain.broken", c.VMName, c.Depth, c.Path))
+			} else {
+				fmt.Printf("  ! %s\n", i18n.T(loc, "doctor.cow_chain.item", c.VMName, c.Depth, host.BackingChainWarnDepth))
+			}
+		}
+	}
+	return nil
+}
+
+func printDoctorVulkan(loc i18n.Locale, rep host.Report) {
+	if rep.AppleVirtualization != nil && rep.VulkanProbeError == "" && len(rep.GPUs) == 0 {
+		return // The native host does not use or probe Vulkan.
+	}
 	if rep.VulkanProbeError != "" {
 		fmt.Printf("%-36s: %s\n", i18n.T(loc, "doctor.gpu"), i18n.M(loc, "doctor.gpu.probe_failed", i18n.Vars{"detail": rep.VulkanProbeError}))
 	}
@@ -237,23 +283,6 @@ func cmdDoctor(cfg *config.Config, loc i18n.Locale, args []string) error {
 			}
 		}
 	}
-
-	if active == nil {
-		fmt.Printf("%-36s: %s\n", i18n.T(loc, "doctor.runtime"), i18n.T(loc, "doctor.runtime.none"))
-	} else {
-		fmt.Printf("%-36s: %s\n", i18n.T(loc, "doctor.runtime"), i18n.T(loc, "doctor.runtime.active", active.Commit, active.Dir))
-	}
-	if len(rep.DeepBackingChains) > 0 {
-		fmt.Printf("%s:\n", i18n.T(loc, "doctor.cow_chain"))
-		for _, c := range rep.DeepBackingChains {
-			if c.Broken {
-				fmt.Printf("  ! %s\n", i18n.T(loc, "doctor.cow_chain.broken", c.VMName, c.Depth, c.Path))
-			} else {
-				fmt.Printf("  ! %s\n", i18n.T(loc, "doctor.cow_chain.item", c.VMName, c.Depth, host.BackingChainWarnDepth))
-			}
-		}
-	}
-	return nil
 }
 
 func sameGPU(a, b *host.GPUInfo) bool {
@@ -413,11 +442,16 @@ func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) e
 		}
 		return startVM(ctx, cfg, driverID, name, viaWindow)
 	case "stop":
-		driverID, name, err := parseVMTarget(args)
-		if err != nil {
+		fs := flag.NewFlagSet("vm stop", flag.ContinueOnError)
+		driverID := fs.String("driver", "", "Owning driver ID when VM names are ambiguous")
+		force := fs.Bool("force", false, "Force power off if the guest cannot shut down normally")
+		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
-		return stopVM(ctx, cfg, driverID, name)
+		if fs.NArg() != 1 {
+			return fmt.Errorf("usage: reims-go vm stop [--driver <id>] [--force] <name>")
+		}
+		return stopVM(ctx, cfg, *driverID, fs.Arg(0), *force)
 	case "suspend":
 		driverID, name, err := parseVMTarget(args)
 		if err != nil {
@@ -501,7 +535,8 @@ func parseVMTarget(args []string) (driverID, name string, err error) {
 
 func vmCreate(ctx context.Context, cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) error {
 	fs := flag.NewFlagSet("vm create", flag.ContinueOnError)
-	driverID := fs.String("driver", driver.BuiltinReimsMacOSDriverID, "Guest VM driver ID (default: builtin.driver.reims-macos)")
+	driverID := fs.String("driver", defaultCreateDriver(), "Guest VM driver ID")
+	ipsw := fs.String("ipsw", "", "Local Apple macOS restore image (Apple Virtualization only)")
 	dir := fs.String("dir", "", "Custom VM directory")
 	macos := fs.String("macos", "tahoe", "macOS version (e.g. tahoe)")
 	cpus := fs.Int("cpus", 8, "vCPU count")
@@ -522,6 +557,12 @@ func vmCreate(ctx context.Context, cfg *config.Config, loc i18n.Locale, args []s
 		return fmt.Errorf("usage: reims-go vm create [flags] <name>")
 	}
 	name := fs.Arg(0)
+	if *ipsw != "" && !isAppleCreateDriver(*driverID) {
+		return fmt.Errorf("--ipsw is only supported by the Apple Virtualization driver")
+	}
+	if isAppleCreateDriver(*driverID) {
+		return createAppleVM(ctx, cfg, *driverID, name, *dir, *ipsw, *cpus, *mem, *diskSize, *start, fs)
+	}
 	// Route non-reims guest drivers through the plugin Driver Router (§5.3, §10).
 	if strings.TrimSpace(*driverID) != "" && *driverID != driver.BuiltinReimsMacOSDriverID {
 		mgr, router, err := openCLIPluginManager(cfg, false)

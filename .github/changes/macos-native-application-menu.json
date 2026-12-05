@@ -1,0 +1,7 @@
+{
+  "group": "improvements",
+  "order": 0,
+  "authors": ["Nwflower"],
+  "zh": "macOS 的「虚拟机」「视图」和「帮助」移至屏幕顶部的系统菜单栏，Windows 保留窗口内菜单。",
+  "en": "Move VM, View, and Help to the macOS system menu bar and keep them in the app window on Windows."
+}

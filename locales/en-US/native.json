@@ -128,7 +128,10 @@
       "avail"
     ]
   },
+  "doctor.ram.total_only": "{total, number, .1} GB total (available memory unknown)",
   "doctor.disk": "Data Drive Free Space",
+  "doctor.apple_virtualization.ready": "Ready",
+  "doctor.apple_virtualization.unavailable": "Unavailable",
   "doctor.whpx": "Windows Hypervisor Platform (WHPX)",
   "doctor.whpx.ok": "Ready (WinHvPlatform.dll active, hypervisor running)",
   "doctor.whpx.no_hv": "WinHvPlatform.dll present, but no hypervisor detected (enable VT-x/AMD-V in BIOS)",
@@ -293,6 +296,8 @@
       "name"
     ]
   },
+  "err.restore_catalog_unavailable": "Apple’s restore image catalog is unavailable. Retry or choose a local IPSW.",
+  "err.restore_catalog_unsupported": "This Nivfold version cannot query restore images. Update Nivfold or choose a local IPSW.",
   "err.runtime_not_installed": "no active portable runtime found; run `reims-go runtime install <archive>` first",
   "err.qemu_aslr.cancelled": "Windows authorization was canceled before the QEMU ASLR changes were applied",
   "err.qemu_aslr.image_policy": "Windows already has a program-wide rule for qemu-system-x86_64.exe, so this runtime’s ASLR rule was skipped. Manage QEMU’s ASLR in Windows Security under Exploit protection → Program settings.",
@@ -937,6 +942,12 @@
   },
   "affinity.summary.all": "all",
   "cli.usage.header": "reims-go - Portable one-stop reims-vgpu launcher for Windows",
+  "cli.usage.apple.header": "reims-go - Experimental Apple silicon VM manager",
+  "cli.usage.apple.doctor": "  doctor                             Check Apple Virtualization support",
+  "cli.usage.apple.create": "  vm create --ipsw <path> <name>     Create from a local Apple restore image",
+  "cli.usage.apple.start": "  vm start <name>                    Start a VM and open its viewer",
+  "cli.usage.apple.stop": "  vm stop [--force] <name>           Shut down a VM",
+  "cli.usage.apple.delete": "  vm delete [--keep-files] <name>    Remove a stopped VM",
   "cli.usage.section_usage": "Usage:",
   "cli.usage.line_gui": "  reims-go                   Open the window (--background: tray only, no window)",
   "cli.usage.line_cmd": "  reims-go [--lang <BCP-47|auto|en-XA>] [--data-root DIR] <command> [args]",

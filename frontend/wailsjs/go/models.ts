@@ -1344,7 +1344,22 @@ export namespace host {
 	        this.nested_virt_probe_error = source["nested_virt_probe_error"];
 	    }
 	}
+	export class AppleVirtualizationStatus {
+	    ready: boolean;
+	    detail?: string;
+
+	    static createFrom(source: any = {}) {
+	        return new AppleVirtualizationStatus(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ready = source["ready"];
+	        this.detail = source["detail"];
+	    }
+	}
 	export class Report {
+	    apple_virtualization?: AppleVirtualizationStatus;
 	    defender_realtime_active?: boolean;
 	    os: string;
 	    arch: string;
@@ -1366,6 +1381,7 @@ export namespace host {
 	    total_ram_gb: number;
 	    avail_ram_gb: number;
 	    memory_load_pct: number;
+	    memory_usage_known?: boolean;
 	    memory_spec?: HostMemorySpec;
 	    commit_avail_gb: number;
 	    commit_limit_gb: number;
@@ -1399,6 +1415,7 @@ export namespace host {
 
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.apple_virtualization = this.convertValues(source["apple_virtualization"], AppleVirtualizationStatus);
 	        this.defender_realtime_active = source["defender_realtime_active"];
 	        this.os = source["os"];
 	        this.arch = source["arch"];
@@ -1420,6 +1437,7 @@ export namespace host {
 	        this.total_ram_gb = source["total_ram_gb"];
 	        this.avail_ram_gb = source["avail_ram_gb"];
 	        this.memory_load_pct = source["memory_load_pct"];
+	        this.memory_usage_known = source["memory_usage_known"];
 	        this.memory_spec = this.convertValues(source["memory_spec"], HostMemorySpec);
 	        this.commit_avail_gb = source["commit_avail_gb"];
 	        this.commit_limit_gb = source["commit_limit_gb"];
@@ -2341,6 +2359,7 @@ export namespace plugin {
 	}
 	export class SettingProperty {
 	    type: string;
+	    "x-filePattern"?: string;
 	    title: LocalizedText;
 	    description?: LocalizedText;
 	    default?: any;
@@ -2361,6 +2380,7 @@ export namespace plugin {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.type = source["type"];
+	        this["x-filePattern"] = source["x-filePattern"];
 	        this.title = this.convertValues(source["title"], LocalizedText);
 	        this.description = this.convertValues(source["description"], LocalizedText);
 	        this.default = source["default"];

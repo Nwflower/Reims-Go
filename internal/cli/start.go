@@ -103,13 +103,13 @@ func compactVM(ctx context.Context, cfg *config.Config, driverID, name string) (
 	return svc.CompactDisk(ctx, driver.VMRef{DriverID: driverID, Name: name}, os.Stdout, os.Stderr)
 }
 
-func stopVM(ctx context.Context, cfg *config.Config, driverID, name string) error {
+func stopVM(ctx context.Context, cfg *config.Config, driverID, name string, force bool) error {
 	svc, closeService, err := openCLILifecycle(cfg)
 	if err != nil {
 		return err
 	}
 	defer closeService()
-	return svc.Stop(ctx, driver.VMRef{DriverID: driverID, Name: name}, false, os.Stdout, os.Stderr)
+	return svc.Stop(ctx, driver.VMRef{DriverID: driverID, Name: name}, force, os.Stdout, os.Stderr)
 }
 
 func startInWindow(ctx context.Context, cfg *config.Config, driverID, name string) error {

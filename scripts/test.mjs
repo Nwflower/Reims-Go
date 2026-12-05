@@ -21,6 +21,7 @@ const usage = `Usage: node scripts/test.mjs <profile>
   ci
   release
   webview2 <windows-executable>
+  applevz <macos-helper>
 
 Set REIMS_TEST_JOBS to cap Go package concurrency (default: at most 4).`
 
@@ -39,7 +40,7 @@ function run(label, command, args, env, cwd = REPO_ROOT) {
 function select(args) {
   const [profile, area, ...packages] = args
   if ((profile === 'ci' || profile === 'release') && args.length === 1) return { profile }
-  if (profile === 'webview2' && args.length === 2) return { profile, executable: path.resolve(area) }
+  if ((profile === 'webview2' || profile === 'applevz') && args.length === 2) return { profile, executable: path.resolve(area) }
   if (profile !== 'quick') throw new Error(usage)
   if (area === 'go' && packages.length > 0) {
     for (const pkg of packages) {
@@ -96,6 +97,10 @@ async function main(args) {
       await run('WebView2 first launch', 'powershell.exe', [
         '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', 'scripts/smoke-webview2.ps1', executable,
       ], env)
+    } else if (profile === 'applevz') {
+      if (process.platform !== 'darwin' || process.arch !== 'arm64') throw new Error('Apple Virtualization smoke requires Apple silicon')
+      await run('Apple Virtualization signature', 'codesign', ['--verify', '--strict', executable], env)
+      await run('Nivfold runtime protocol', process.execPath, ['scripts/check-nivfold.mjs', executable], env)
     } else if (profile === 'quick') {
       if (area === 'go') await go(packages)
       if (area === 'storage') {

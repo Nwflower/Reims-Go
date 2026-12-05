@@ -8,12 +8,13 @@ import { Button, IconButton } from '../ui/controls'
 import { Modal } from '../ui/dialog'
 import { Segmented } from '../ui/settings'
 import { api } from '../wails'
-import { REPO_URL, siteURL } from './TitleMenus'
+import { REPO_URL, siteURL } from '../lib/titleMenu'
 import type { UpdatePhase } from '../lib/useAppUpdate'
 import { BrandMark } from '../ui/themeVisuals'
 
 const DISCORD_INVITE_URL = 'https://discord.gg/Tj682rW5rS'
 const QQ_GROUP_ID = '1136042744'
+const QQ_GROUP_INVITE_URL = 'https://qm.qq.com/q/TBmRJlVbSo'
 
 type AppUpdateChannel = 'stable' | 'alpha' | 'dev'
 
@@ -100,7 +101,7 @@ export const AboutPage: React.FC<Props> = ({
       .then((ok) => { if (!cancelled) setQQInstalled(!!ok) })
       .catch((e) => {
         console.warn('[about] CanOpenQQGroup failed:', e)
-        if (!cancelled) setQQInstalled(false)
+        if (!cancelled) setQQLaunchErr(String(e))
       })
     return () => {
       mountedRef.current = false
@@ -319,25 +320,23 @@ export const AboutPage: React.FC<Props> = ({
               ) : null}
             </div>
             <div className="row-right">
+              {onCopy && (
+                <IconButton
+                  small
+                  label={tr('aboutCopyQQGroup')}
+                  icon={<Copy size={14} aria-hidden="true" />}
+                  onClick={() => onCopy(QQ_GROUP_ID)}
+                />
+              )}
               {qqInstalled && !qqLaunchErr ? (
-                <>
-                  {onCopy && (
-                    <IconButton
-                      small
-                      label={tr('aboutCopyQQGroup')}
-                      icon={<Copy size={14} aria-hidden="true" />}
-                      onClick={() => onCopy(QQ_GROUP_ID)}
-                    />
-                  )}
-                  <Button busy={openingQQ} icon={<ExternalLink size={14} aria-hidden="true" />} onClick={() => void openQQGroup()}>
-                    {tr('aboutJoinQQGroup')}
-                  </Button>
-                </>
-              ) : onCopy ? (
-                <Button icon={<Copy size={14} aria-hidden="true" />} onClick={() => onCopy(QQ_GROUP_ID)}>
-                  {tr('aboutCopyQQGroup')}
+                <Button busy={openingQQ} icon={<ExternalLink size={14} aria-hidden="true" />} onClick={() => void openQQGroup()}>
+                  {tr('aboutJoinQQGroup')}
                 </Button>
-              ) : null}
+              ) : (
+                <Button icon={<ExternalLink size={14} aria-hidden="true" />} onClick={() => openURL(QQ_GROUP_INVITE_URL)}>
+                  {tr('aboutQQOpenInvite')}
+                </Button>
+              )}
             </div>
           </div>
         </div>

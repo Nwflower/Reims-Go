@@ -9,7 +9,7 @@ import { I18nKey, t } from '../i18n'
 import { latestVMStats } from '../lib/vmStats'
 import { vmRefKey } from '../lib/vmRef'
 import type { PluginViewRoute } from '../lib/pluginViewRouter'
-import type { AppState, AutoInstallerProviderView, AutoInstallStartRequest, CreateOpts, Locale, ProvisionRequest, Task, VMDetail, VMListItem, ViewContribution } from '../types'
+import type { AppState, AutoInstallerProviderView, AutoInstallStartRequest, CreateOpts, DriverSummary, Locale, ProvisionRequest, Task, VMDetail, VMListItem, ViewContribution } from '../types'
 import { Button } from '../ui/controls'
 import { ConfirmDialog, Modal } from '../ui/dialog'
 import type { ToastInput } from '../ui/toast'
@@ -35,7 +35,9 @@ interface AppDialogsProps {
   showWizard: boolean
   wizardDraft: WizardDraft | null
   autoInstallers?: AutoInstallerProviderView[]
+  wizardDrivers: DriverSummary[]
   onCloseWizard: () => void
+  onDriverCreated: (driverID: string, name: string) => void
   onSubmitCreate: (payload: CreateOpts, draft: WizardDraft, autoInstall?: AutoInstallStartRequest, provision?: ProvisionRequest) => void
 
   showSettings: boolean
@@ -92,7 +94,7 @@ export const AppDialogs: React.FC<AppDialogsProps> = (props) => {
   const {
     locale, state, detail, selectedVM, selectedIsMacOS, effectiveState,
     fixedModeSupported, diskCacheSupported, runningVMCount, tasks, displayNames,
-    showWizard, wizardDraft, autoInstallers, onCloseWizard, onSubmitCreate,
+    showWizard, wizardDraft, autoInstallers, wizardDrivers, onCloseWizard, onDriverCreated, onSubmitCreate,
     showSettings, onCloseSettings, onSavedSettings,
     affinityTarget, affinityVersion, onOpenAffinity, onCloseAffinity, onAffinityApplied,
     updateConfirming, updateLatest, onCancelInstallUpdate, onConfirmInstallUpdate,
@@ -115,12 +117,15 @@ export const AppDialogs: React.FC<AppDialogsProps> = (props) => {
           <CreateWizard
             locale={locale}
             host={state.host}
+            drivers={wizardDrivers}
             fixedModeSupported={fixedModeSupported}
             captureSupported={state.runtime_capture_supported}
             tasks={tasks}
             draft={wizardDraft}
             autoInstallers={autoInstallers}
+            onCancelTask={api.CancelTask}
             onClose={onCloseWizard}
+            onDriverCreated={onDriverCreated}
             onSubmit={onSubmitCreate}
           />
         </Suspense>

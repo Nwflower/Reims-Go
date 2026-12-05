@@ -566,6 +566,10 @@ export function SuspendVM(arg1, arg2) {
   return window['go']['app']['App']['SuspendVM'](arg1, arg2);
 }
 
+export function SyncApplicationMenu(arg1) {
+  return window['go']['app']['App']['SyncApplicationMenu'](arg1);
+}
+
 export function TestHostDNS(arg1) {
   return window['go']['app']['App']['TestHostDNS'](arg1);
 }

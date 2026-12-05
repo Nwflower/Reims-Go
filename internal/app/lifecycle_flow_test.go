@@ -117,6 +117,41 @@ func (d *appSecondDriver) InvokeAction(_ context.Context, _ string, action strin
 	return d.actionResults[action], nil
 }
 
+type nativeViewerDriver struct {
+	*appSecondDriver
+	shown string
+}
+
+func (d *nativeViewerDriver) ShowWindow(_ context.Context, name string) error {
+	d.shown = name
+	return nil
+}
+
+func TestHostedViewerIsOpenedThroughTheOwningDriver(t *testing.T) {
+	const id = "test.driver.viewer"
+	drv := &nativeViewerDriver{appSecondDriver: &appSecondDriver{id: id, vms: []driver.VMInfo{{
+		Name: "desktop", State: "running", Capabilities: []string{driver.CapHosted, driver.CapWindow},
+	}}}}
+	reg := plugin.NewRegistry(nil)
+	if err := reg.Register(plugin.PluginDef{Manifest: plugin.Manifest{ID: id, Version: "1.0.0"},
+		Source: plugin.SourceBuiltin, Desired: true, Activate: func(_ context.Context, sc *plugin.Scope) error {
+			reg.RegisterGuestDriver(sc, id, drv)
+			return nil
+		}}); err != nil {
+		t.Fatal(err)
+	}
+	reg.Reconcile(t.Context())
+	router := driver.NewRouter(reg, nil)
+	a := &App{driverRouter: router, lifecycleSvc: vmlifecycle.New(reg, router, nil)}
+	if err := a.FocusVMWindow(id, "desktop"); err != nil || drv.shown != "desktop" {
+		t.Fatalf("focus hosted viewer: shown=%q, err=%v", drv.shown, err)
+	}
+	drv.shown, drv.vms[0].State = "", "stopped"
+	if err := a.FocusVMWindow(id, "desktop"); err == nil || drv.shown != "" {
+		t.Fatalf("focus stopped VM: shown=%q, err=%v", drv.shown, err)
+	}
+}
+
 func TestAppSecondDriverUserEntry(t *testing.T) {
 	const driverID = "test.driver.linux"
 	drv := &appSecondDriver{id: driverID, vms: []driver.VMInfo{{Name: "ubuntu", DriverID: driverID, Directory: t.TempDir(), State: "stopped"}}}

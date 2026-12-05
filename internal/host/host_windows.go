@@ -172,6 +172,7 @@ func Inspect(dataRoot string) Report {
 	if totalGB, availGB, ok := probeMemoryGB(); ok {
 		rep.TotalRAMGB = totalGB
 		rep.AvailRAMGB = availGB
+		rep.MemoryUsageKnown = true
 	}
 	if ms, ok := memoryStatus(); ok {
 		rep.MemoryLoadPct = int(ms.MemoryLoad)

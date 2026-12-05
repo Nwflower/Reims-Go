@@ -254,7 +254,7 @@ export const PluginMarket: React.FC<Props> = ({
     installingRef.current.add(id)
     setProgress((prev) => ({ ...prev, [id]: { id, phase: 'download', done: 0, total: item.entry.size_bytes ?? 0 } }))
     try {
-      const info = await api.InstallMarketPlugin(id, true)
+      const info = await api.InstallMarketPluginVersion(id, item.entry.version)
       await onChanged({})
       if (info && !info.enabled) {
         if (promptTargetIDRef.current) {

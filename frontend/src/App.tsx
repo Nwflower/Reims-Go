@@ -4,7 +4,9 @@ import type { WizardDraft } from './components/CreateWizard'
 import { AppDialogs } from './components/AppDialogs'
 import { OnlineRecoveryDialog } from './macos/OnlineRecoveryDialog'
 import { LogPanel, LogTab } from './components/LogPanel'
-import { TitleMenus } from './components/TitleMenus'
+import { SidebarToggle, TitleMenus } from './components/TitleMenus'
+import { ApplicationMenu } from './macos/ApplicationMenu'
+import type { TitleMenuProps } from './lib/titleMenu'
 import { UpdateCapsule } from './components/UpdateCapsule'
 import { DataRootReadOnly } from './components/DataRootReadOnly'
 import { ABOUT_ID, HOST_ID, INSTALLERS_ID, PAGE_IDS, PLUGINS_ID, SETTINGS_ID, Sidebar } from './components/Sidebar'
@@ -48,6 +50,10 @@ const PluginsPage = lazy(() => import('./components/PluginsPage').then((m) => ({
 const PluginViewHost = lazy(() => import('./components/PluginViewHost').then((m) => ({ default: m.PluginViewHost })))
 const AppSettingsPage = lazy(() => import('./components/AppSettingsPage').then((m) => ({ default: m.AppSettingsPage })))
 const AboutPage = lazy(() => import('./components/AboutPage').then((m) => ({ default: m.AboutPage })))
+
+// Detect desktop chrome before GetState resolves, including the loading and setup screens.
+const nativeTitlebar = navigator.platform.startsWith('Mac')
+const titleMenuPages = { installers: INSTALLERS_ID, plugins: PLUGINS_ID, host: HOST_ID, settings: SETTINGS_ID, about: ABOUT_ID }
 
 const errText = (e: unknown) => parseAppError(e).summary
 
@@ -101,6 +107,7 @@ const failKey: Record<VMBusyAction, I18nKey> = {
 
 export const App: React.FC = () => {
   const [state, setState] = useState<AppState | null>(null)
+  const [nativeMenuReady, setNativeMenuReady] = useState(false)
   const [selected, setSelectedPage] = useState<string>(HOST_ID)
   const [detail, setDetail] = useState<VMDetail | null>(null)
   // GetVMInfo for the selected non-macOS VM; macOS VMs use `detail` (GetVMDetail).
@@ -1117,47 +1124,52 @@ export const App: React.FC = () => {
       .catch((e) => fail(tr('failGuestTools'), e))
   })
 
+  const workspaceReady = !!state && !showSetup && !showReadOnly
+  const titleMenuProps: TitleMenuProps = {
+    locale, sidebarOpen, logsOpen, themeMode, canLight, canDark, fullscreenHotkey,
+    vm: selectedVM ? {
+      name: selectedVM.name,
+      driver_id: selectedVM.driver_id,
+      state: effectiveState,
+      busy: vmRefKey(selectedVM) in vmBusy.busy,
+      graphics: detail?.name === selectedVM.name ? detail.graphics : undefined,
+      canSuspend: canSuspendVM(selectedVM),
+      features: selectedFeatures,
+    } : null,
+    appVersion: state?.app_version,
+    onToggleSidebar: toggleSidebar,
+    onToggleLogs: toggleLogs,
+    onThemeMode: setThemeMode,
+    onNewVM: openWizard,
+    onVMAction,
+    onVMSettings: () => { if (detail && effectiveState !== 'suspended') setShowSettings(true) },
+    onVMDelete: () => { if (selectedVM) setDeleteTarget(vmRefKey(selectedVM)) },
+    onNavigate: (page) => setSelected(titleMenuPages[page]),
+    onOpenURL: (url) => { api.OpenURL(url).catch((e) => fail(tr('failGeneric'), e)) },
+  }
+
   return (
     <ThemeVisualsProvider payload={activeThemePayload}>
     <TooltipProvider>
+      {nativeTitlebar && <ApplicationMenu props={titleMenuProps} onReady={setNativeMenuReady} state={{
+        workspaceReady,
+        dialogOpen: workspaceReady && (!!appDialogOpen || pluginViewState.dialogs.length > 0),
+        selectedVMKey: selectedVM && vmRefKey(selectedVM),
+        vmSettingsReady: !!detail && detail.name === selectedVM?.name,
+      }} />}
       <div className="app-shell rg-p-shell">
         <div className="rg-layer rg-layer-background" data-rg-layer="layer.background" aria-hidden="true" />
-        <header className="titlebar rg-p-titlebar" onDoubleClick={() => WindowToggleMaximise()}>
-          {showSetup || showReadOnly || !state ? (
+        <header className="titlebar rg-p-titlebar" data-native-titlebar={nativeTitlebar || undefined} onDoubleClick={nativeTitlebar ? undefined : WindowToggleMaximise}>
+          {!workspaceReady ? (
             <div className="brand rg-p-brand">
               <BrandMark className="brand-mark" />
               Reims-Go
             </div>
-          ) : (
-            <TitleMenus
-              locale={locale}
-              sidebarOpen={sidebarOpen}
-              onToggleSidebar={toggleSidebar}
-              logsOpen={logsOpen}
-              onToggleLogs={toggleLogs}
-              themeMode={themeMode}
-              canLight={canLight}
-              canDark={canDark}
-              onThemeMode={setThemeMode}
-              vm={selectedVM ? {
-                name: selectedVM.name,
-                driver_id: selectedVM.driver_id,
-                state: effectiveState,
-                busy: vmRefKey(selectedVM) in vmBusy.busy,
-                graphics: detail?.name === selectedVM.name ? detail.graphics : undefined,
-                canSuspend: canSuspendVM(selectedVM),
-                features: selectedFeatures,
-              } : null}
-              fullscreenHotkey={fullscreenHotkey}
-              onNewVM={openWizard}
-              onVMAction={onVMAction}
-              onVMSettings={() => { if (detail && effectiveState !== 'suspended') setShowSettings(true) }}
-              onVMDelete={() => { if (selectedVM) setDeleteTarget(vmRefKey(selectedVM)) }}
-              onNavigate={setSelected}
-              onOpenURL={(url) => { api.OpenURL(url).catch((e) => fail(tr('failGeneric'), e)) }}
-              appVersion={state.app_version}
-            />
-          )}
+          ) : nativeTitlebar && nativeMenuReady ? (
+            <div className="titlebar-left">
+              <SidebarToggle {...titleMenuProps} mac />
+            </div>
+          ) : <TitleMenus {...titleMenuProps} />}
           <div className="rg-slot-anchor titlebar-center" data-rg-slot="titlebar.center" />
           <div className="titlebar-right" onDoubleClick={(e) => e.stopPropagation()}>
             {canLight && canDark && (
@@ -1172,11 +1184,11 @@ export const App: React.FC = () => {
                 </button>
               </Tip>
             )}
-            <div className="win-controls">
+            {!nativeTitlebar && <div className="win-controls">
               <button type="button" className="win-btn" aria-label={tr('minimize')} onClick={() => WindowMinimise()}><Minus size={14} aria-hidden="true" /></button>
               <button type="button" className="win-btn" aria-label={tr('maximize')} onClick={() => WindowToggleMaximise()}><Square size={12} aria-hidden="true" /></button>
               <button type="button" className="win-btn close" aria-label={tr('closeWindow')} onClick={() => api.RequestClose()}><X size={15} aria-hidden="true" /></button>
-            </div>
+            </div>}
           </div>
         </header>
 

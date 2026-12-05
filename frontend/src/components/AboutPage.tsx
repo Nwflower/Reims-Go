@@ -8,7 +8,7 @@ import { Button, IconButton } from '../ui/controls'
 import { Modal } from '../ui/dialog'
 import { Segmented } from '../ui/settings'
 import { api } from '../wails'
-import { REPO_URL, siteURL } from './TitleMenus'
+import { REPO_URL, siteURL } from '../lib/titleMenu'
 import type { UpdatePhase } from '../lib/useAppUpdate'
 import { BrandMark } from '../ui/themeVisuals'
 

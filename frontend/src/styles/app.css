@@ -2069,6 +2069,13 @@ button.status-issue + .status-metric { margin-left: 6px; }
    cannot override them even with !important. */
 @layer host-guard {
   .rg-p-titlebar { --wails-draggable: drag !important; }
+  /* Match the native titlebar's centerline. The top padding balances the bottom border.
+     AppKit's controls occupy the physical left edge, even when the app is RTL. */
+  .rg-p-titlebar[data-native-titlebar] {
+    height: 32px !important;
+    padding-top: 1px !important;
+    padding-left: 96px !important;
+  }
   :focus-visible:not(.dialog):not(.menu) { box-shadow: var(--focus-ring) !important; }
   .icon-btn, .win-btn { min-width: 28px !important; min-height: 28px !important; }
   /* Layers and decorations never take input, whatever a theme says. */

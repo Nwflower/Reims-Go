@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/app"
@@ -17,6 +18,7 @@ import (
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
+	"github.com/wailsapp/wails/v2/pkg/options/mac"
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
 )
 
@@ -110,7 +112,12 @@ func main() {
 		Height:             740,
 		MinWidth:           920,
 		MinHeight:          600,
-		Frameless:          true,
+		// macOS extends content behind a titled native window; a frameless
+		// window would also remove the system traffic-light controls.
+		Frameless: runtime.GOOS != "darwin",
+		Mac: &mac.Options{
+			TitleBar: mac.TitleBarHidden(),
+		},
 		DragAndDrop: &options.DragAndDrop{
 			EnableFileDrop:     true,
 			DisableWebViewDrop: true,

@@ -71,7 +71,7 @@ var loadSources = sync.OnceValues(func() ([]source, error) {
 		if err != nil {
 			return err
 		}
-		f, err := parser.ParseFile(fileSet, p, raw, parser.SkipObjectResolution)
+		f, err := parser.ParseFile(fileSet, p, raw, parser.SkipObjectResolution|parser.ParseComments)
 		if err != nil {
 			return err
 		}

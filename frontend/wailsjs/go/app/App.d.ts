@@ -294,6 +294,8 @@ export function SuggestLanguagePack():Promise<plugin.MarketCatalogItem>;
 
 export function SuspendVM(arg1:string,arg2:string):Promise<void>;
 
+export function SyncApplicationMenu(arg1:string):Promise<void>;
+
 export function TestHostDNS(arg1:guesttools.HostDNSConfig):Promise<guesttools.HostDNSTestResult>;
 
 export function ToggleVMFullscreen(arg1:string,arg2:string):Promise<boolean>;

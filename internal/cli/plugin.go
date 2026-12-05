@@ -52,6 +52,9 @@ func openCLIPluginManager(cfg *config.Config, safeMode bool) (*plugin.Manager, *
 			value, ok := mgr.GetSettings(pluginID, vmName, false)[key]
 			return value, ok
 		},
+		PluginDataDir: mgr.Layout().DataDir,
+		PluginLogPath: mgr.Layout().LogPath,
+		CallHostAPI:   mgr.CallHostAPI,
 	}
 	router := driver.NewRouterWithDataRoot(mgr.Registry(), func() string { return cfg.DataRoot }, guest.VMInventory())
 	mgr.Registry().SetInUseChecker(router.PluginInUseChecker())

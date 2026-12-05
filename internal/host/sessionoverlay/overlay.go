@@ -4,24 +4,31 @@ import "sync"
 
 // State describes the live Agent/automation session banner shown on a VM window.
 type State struct {
-	VMKey       string
-	PID         uint32
-	Title       string
-	StatusLine  string
-	CanPause    bool
-	PauseLabel  string
-	CanResume   bool
-	ResumeLabel string
-	StopLabel   string
-	InputLocked bool
-	Dark        bool
+	VMKey         string
+	PID           uint32
+	Locale        string
+	Title         string
+	StepBadge     string
+	StepText      string
+	StatusLine    string
+	Completed     bool
+	CanPause      bool
+	PauseLabel    string
+	CanResume     bool
+	ResumeLabel   string
+	StopLabel     string
+	CloseLabel    string
+	CollapseLabel string
+	InputLocked   bool
+	Dark          bool
 }
 
 // Callbacks connects overlay button clicks back to the host application.
 type Callbacks struct {
-	OnStop   func(vmKey string)
-	OnPause  func(vmKey string)
-	OnResume func(vmKey string)
+	OnStop    func(vmKey string)
+	OnPause   func(vmKey string)
+	OnResume  func(vmKey string)
+	OnDismiss func(vmKey string)
 }
 
 // Manager coordinates one Win32 floating banner per active VM session.
@@ -51,11 +58,25 @@ func (m *Manager) Upsert(state State) {
 	if state.StopLabel == "" {
 		state.StopLabel = "Stop"
 	}
+	if state.CloseLabel == "" {
+		state.CloseLabel = "Close"
+	}
 	if state.PauseLabel == "" {
 		state.PauseLabel = "Pause"
 	}
 	if state.ResumeLabel == "" {
 		state.ResumeLabel = "Resume"
+	}
+	if state.CollapseLabel == "" {
+		state.CollapseLabel = "Collapse"
+	}
+	if state.Completed {
+		state.InputLocked = false
+		state.CanPause = false
+		state.CanResume = false
+	}
+	if state.StepText != "" && state.StepBadge == "" {
+		state.StepBadge = "Step"
 	}
 	m.upsertPlatform(state)
 }

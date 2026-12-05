@@ -1,6 +1,6 @@
 import {
   Boxes, Clipboard, Compass, Cpu, Disc3, Globe, Keyboard,
-  Layers, Monitor, Palette, Puzzle, RotateCcw,
+  Layers, Monitor, Palette, Puzzle, RotateCcw, Sparkles,
 } from 'lucide-react'
 import React from 'react'
 import { PermissionSpec } from '../types'
@@ -56,6 +56,9 @@ export function resolvePluginVisual(src: PluginVisualSource, iconSize = 20): Plu
   }
   if (id.includes('whpx') || id.includes('irq')) {
     return { tone: 'emerald', icon: <Cpu size={iconSize} aria-hidden="true" /> }
+  }
+  if (id.includes('autoinstall')) {
+    return { tone: 'teal', icon: <Sparkles size={iconSize} aria-hidden="true" /> }
   }
   if (id.includes('guide')) {
     return { tone: 'teal', icon: <Compass size={iconSize} aria-hidden="true" /> }

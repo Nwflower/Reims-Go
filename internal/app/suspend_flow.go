@@ -154,6 +154,9 @@ func (a *App) ResumeVMWithDriver(driverID, name string) error {
 		a.startVMMonitor(ref.Name, vm, startAt)
 	}
 	a.emitVMLogForDriver(ref.DriverID, ref.Name, fmt.Sprintf("Resumed %s in %.1fs", ref.Name, time.Since(startAt).Seconds()))
+	if a.hasActiveAgentSession(key) {
+		go a.refreshActiveAgentSessionAfterStart(key)
+	}
 	return nil
 }
 

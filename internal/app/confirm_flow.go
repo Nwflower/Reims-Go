@@ -145,6 +145,9 @@ func (a *App) confirmHostHandlers(mgr *plugin.Manager, pluginID string) map[stri
 				PreferUntilPhaseExit: req.PreferUntilPhaseExit,
 			})
 			if err != nil {
+				if kind == "protected_phase" && vmKeyStr != "" {
+					a.handlePluginPermissionDeniedForVM(mgr, pluginID, vmKeyStr, vmName, "confirmation_denied")
+				}
 				broker.Audit(pluginID, "HOST_API_ERROR", "host/ui.confirm")
 				return nil, err
 			}
@@ -322,6 +325,7 @@ func (a *App) recordProtectedPhaseDenial(broker *plugin.Broker, pluginID, vmKey,
 	if broker != nil {
 		broker.Audit(pluginID, "PHASE_AUTH_DENIED", vmKey+" "+phase)
 	}
+	a.handlePluginPermissionDeniedForVM(nil, pluginID, vmKey, "", "confirmation_denied")
 }
 
 // GrantProtectedPhase records an in-memory #105 authorization directly from a
@@ -353,6 +357,29 @@ func (a *App) lookupProtectedPhaseGrant(pluginID, vmKey string) (protectedPhaseG
 		return protectedPhaseGrant{pluginID: pluginID, vmKey: vmKey, phase: g.phase, expiresAt: g.expiresAt}, false
 	}
 	return g, true
+}
+
+func (a *App) revokeApprovedProtectedPhaseForVM(vmKey, reason string) {
+	a.confirmMu.Lock()
+	var revoked []protectedPhaseGrant
+	for k, g := range a.protectedPhaseGrants {
+		if k.vmKey == vmKey && !g.denied {
+			revoked = append(revoked, g)
+			delete(a.protectedPhaseGrants, k)
+		}
+	}
+	a.confirmMu.Unlock()
+	var broker *plugin.Broker
+	a.mu.Lock()
+	if a.pluginMgr != nil {
+		broker = a.pluginMgr.Broker()
+	}
+	a.mu.Unlock()
+	if broker != nil {
+		for _, g := range revoked {
+			broker.Audit(g.pluginID, "PHASE_AUTH_REVOKED", vmKey+" "+reason)
+		}
+	}
 }
 
 func (a *App) revokeProtectedPhaseForVM(vmKey, reason string) {
@@ -440,6 +467,9 @@ func (a *App) authorizeProtectedPhase(ctx context.Context, mgr *plugin.Manager, 
 		return nil
 	}
 	if exists && g.denied && !blocking {
+		if a.hasActiveAgentSessionOwnedBy(vmKeyStr, pluginID) {
+			a.handlePluginPermissionDeniedForVM(mgr, pluginID, vmKeyStr, vm.Name, "confirmation_denied")
+		}
 		return a.computerUseHostError("confirmation_denied", "err.computer_use.phase_denied", i18n.Vars{"name": vm.Name})
 	}
 
@@ -447,6 +477,7 @@ func (a *App) authorizeProtectedPhase(ctx context.Context, mgr *plugin.Manager, 
 	if blocking {
 		res, err := a.requestHostConfirm(ctx, broker, reg, pluginID, prompt)
 		if err != nil {
+			a.handlePluginPermissionDeniedForVM(mgr, pluginID, vmKeyStr, vm.Name, "confirmation_denied")
 			return err
 		}
 		if res.Approved {
@@ -477,6 +508,7 @@ func (a *App) authorizeProtectedPhase(ctx context.Context, mgr *plugin.Manager, 
 			}()
 			res, err := a.requestHostConfirm(context.Background(), broker, reg, pluginID, prompt)
 			if err != nil {
+				a.handlePluginPermissionDeniedForVM(mgr, pluginID, vmKeyStr, vm.Name, "confirmation_denied")
 				return
 			}
 			if res.Approved {
@@ -495,6 +527,18 @@ func (a *App) authorizeProtectedPhase(ctx context.Context, mgr *plugin.Manager, 
 // values, broadcasts `vm/phaseChanged` to running Sidecars, and revokes
 // protected-phase authorizations whenever a VM leaves installer/recovery or stops.
 func (a *App) trackVMPhaseTransitions(vms []driver.VMListItem) {
+	a.mu.Lock()
+	var startingVMs map[string]bool
+	if len(a.transitions) > 0 {
+		startingVMs = make(map[string]bool, len(a.transitions))
+		for k, tr := range a.transitions {
+			if tr == "starting" || tr == "resuming" {
+				startingVMs[k] = true
+			}
+		}
+	}
+	a.mu.Unlock()
+
 	a.confirmMu.Lock()
 	if a.lastVMPhases == nil {
 		a.lastVMPhases = map[string]string{}
@@ -521,11 +565,13 @@ func (a *App) trackVMPhaseTransitions(vms []driver.VMListItem) {
 			a.lastVMPhases[key] = phase
 			changes = append(changes, transition{
 				vmKey: key, driverID: vm.DriverID, name: vm.Name,
-				from: prev, to: phase, stopped: vm.State != "running",
+				from: prev, to: phase, stopped: vm.State != "running" && !startingVMs[key],
 			})
 		} else if vm.State == "stopped" || vm.State == "suspended" || vm.State == "broken" {
-			// Ensure stopped VMs do not keep stale in-memory phase grants alive.
-			if a.hasProtectedPhaseGrantLocked(key) {
+			// Skip revoking grants while a VM is actively transitioning into start/resume
+			// (e.g. StartAutoInstall launching a stopped VM), otherwise ensure stopped VMs
+			// never keep stale in-memory phase grants alive.
+			if !(vm.State == "stopped" && startingVMs[key]) && a.hasProtectedPhaseGrantLocked(key) {
 				changes = append(changes, transition{
 					vmKey: key, driverID: vm.DriverID, name: vm.Name,
 					from: prev, to: phase, stopped: true,

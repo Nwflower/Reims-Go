@@ -671,8 +671,8 @@ type ImageSourceContribution struct {
 	PluginID    string        `json:"pluginId,omitempty"`
 }
 
-// AutoInstallerContribution declares a Sidecar-backed unattended guest
-// installer (such as local-vision macOS setup). Host UI and CLI discover
+// AutoInstallerContribution declares a built-in or Sidecar-backed unattended
+// guest installer (such as local-vision macOS setup). Host UI and CLI discover
 // enabled contributions by guest family and leave zero residue when disabled.
 type AutoInstallerContribution struct {
 	ID                       string        `json:"id"`

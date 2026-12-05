@@ -21,12 +21,16 @@ const (
 	llmhfLowerInj  = 0x00000002
 )
 
+type takeoverHookBinding struct {
+	mon *TakeoverMonitor
+}
+
 var (
 	procTakeoverGetClientRect      = user32.NewProc("GetClientRect")
 	procTakeoverClientToScreen     = user32.NewProc("ClientToScreen")
 	procTakeoverGetCurrentThreadID = kernel32.NewProc("GetCurrentThreadId")
 
-	activeTakeoverMonitor atomic.Pointer[TakeoverMonitor]
+	activeTakeoverBinding atomic.Pointer[takeoverHookBinding]
 	takeoverKbdCBOnce     sync.Once
 	takeoverKbdCB         uintptr
 	takeoverMouseCBOnce   sync.Once
@@ -61,7 +65,8 @@ func getTakeoverMouseCallback() uintptr {
 
 func takeoverKbdLowLevelProc(nCode int32, wParam uintptr, kb *takeoverKbdLLHookStruct) uintptr {
 	if nCode == hcAction && kb != nil {
-		if mon := activeTakeoverMonitor.Load(); mon != nil {
+		if b := activeTakeoverBinding.Load(); b != nil && b.mon != nil {
+			mon := b.mon
 			if target, ok := mon.matchForegroundVM(); ok {
 				if target.LockInput {
 					if shouldSwallowLockedKey(wParam, kb.vkCode, kb.flags) {
@@ -80,7 +85,8 @@ func takeoverKbdLowLevelProc(nCode int32, wParam uintptr, kb *takeoverKbdLLHookS
 func takeoverMouseLowLevelProc(nCode int32, wParam uintptr, ms *msLLHookStruct) uintptr {
 	if nCode == hcAction && ms != nil {
 		if (ms.flags&(llmhfInjected|llmhfLowerInj)) == 0 {
-			if mon := activeTakeoverMonitor.Load(); mon != nil {
+			if b := activeTakeoverBinding.Load(); b != nil && b.mon != nil {
+				mon := b.mon
 				if target, ok := mon.matchVMClientAtPoint(ms.pt); ok {
 					if target.LockInput {
 						if shouldSwallowLockedMouse(wParam) {
@@ -172,9 +178,10 @@ func (m *TakeoverMonitor) startPlatformHooks() func() {
 
 		rawTID, _, _ := procTakeoverGetCurrentThreadID.Call()
 		tid := uint32(rawTID)
-		activeTakeoverMonitor.Store(m)
+		binding := &takeoverHookBinding{mon: m}
+		activeTakeoverBinding.Store(binding)
 		defer func() {
-			activeTakeoverMonitor.CompareAndSwap(m, nil)
+			activeTakeoverBinding.CompareAndSwap(binding, nil)
 		}()
 
 		hMod, _, _ := procGetModuleHandleW.Call(0)

@@ -175,6 +175,9 @@ func (a *App) startResolvedVMLocked(ctx context.Context, svc interface {
 		a.startVMMonitor(ref.Name, detail, startAt)
 	}
 	a.wakePoll()
+	if a.hasActiveAgentSession(key) {
+		go a.refreshActiveAgentSessionAfterStart(key)
+	}
 	a.emitLifecycleStateChanged()
 	return nil
 }

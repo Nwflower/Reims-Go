@@ -382,6 +382,9 @@ func (a *App) startVMLegacy(name string) error {
 	}
 	a.startVMMonitor(name, vmInfoFromMacOSDetail(curDetail), startAt)
 	a.wakePoll()
+	if key := vmKey(name); a.hasActiveAgentSession(key) {
+		go a.refreshActiveAgentSessionAfterStart(key)
+	}
 	wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
 	return nil
 }

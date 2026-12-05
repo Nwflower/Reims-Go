@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"strings"
 
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
@@ -75,17 +76,294 @@ func installGuideKind(d reims.VMDetail) (installguide.Kind, bool) {
 	return installguide.BuiltIn, startprep.ReadRecoveryMarker(d.Directory) == "on"
 }
 
-func (a *App) suppressInstallGuideForVM(name string) {
+func (a *App) suppressInstallGuideForVM(name string) bool {
 	if gm := a.getInstallGuideManager(); gm != nil && name != "" {
-		gm.Cancel(name)
+		return gm.Cancel(name)
 	}
+	return false
+}
+
+func (a *App) markInstallGuideRecheck(name string) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return
+	}
+	a.mu.Lock()
+	if a.guideRecheckVMs == nil {
+		a.guideRecheckVMs = map[string]bool{}
+	}
+	a.guideRecheckVMs[name] = true
+	a.mu.Unlock()
+}
+
+func (a *App) consumeInstallGuideRecheck(name string) bool {
+	if name == "" {
+		return false
+	}
+	a.mu.Lock()
+	ok := a.guideRecheckVMs[name]
+	if ok {
+		delete(a.guideRecheckVMs, name)
+	}
+	a.mu.Unlock()
+	return ok
+}
+
+func (a *App) setPendingInstallGuideHandoff(name, step string) {
+	name = strings.TrimSpace(name)
+	if name == "" || step == "" {
+		return
+	}
+	a.mu.Lock()
+	if a.pendingGuideHandoffs == nil {
+		a.pendingGuideHandoffs = map[string]string{}
+	}
+	// Preserve a pending desktop handoff if already scheduled.
+	if cur := a.pendingGuideHandoffs[name]; cur != string(installguide.StepDesktop) || step == string(installguide.StepDesktop) {
+		a.pendingGuideHandoffs[name] = step
+	}
+	a.mu.Unlock()
+}
+
+func (a *App) hasPendingInstallGuideHandoff(name string) bool {
+	if name == "" {
+		return false
+	}
+	a.mu.Lock()
+	_, ok := a.pendingGuideHandoffs[name]
+	a.mu.Unlock()
+	return ok
+}
+
+func (a *App) applyPendingInstallGuideHandoff(name, dir string) {
+	if name == "" || dir == "" {
+		return
+	}
+	a.mu.Lock()
+	step, ok := a.pendingGuideHandoffs[name]
+	if ok {
+		delete(a.pendingGuideHandoffs, name)
+	}
+	a.mu.Unlock()
+	if ok && step != "" {
+		_ = installguide.AdvancePostInstallHandoff(dir, name, installguide.Offline, installguide.PostInstallStep(step))
+	}
+}
+
+func isMacOSDriverID(driverID string) bool {
+	id := driver.CanonicalDriverID(strings.TrimSpace(driverID))
+	return id == "" || id == driver.BuiltinReimsMacOSDriverID
+}
+
+func (a *App) cachedVMDir(driverID, name string) string {
+	driverID = driver.CanonicalDriverID(driverID)
+	if driverID == "" {
+		driverID = driver.BuiltinReimsMacOSDriverID
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, vm := range a.lastVMs {
+		if vm.Name == name && driver.CanonicalDriverID(vm.DriverID) == driverID && strings.TrimSpace(vm.Dir) != "" {
+			return strings.TrimSpace(vm.Dir)
+		}
+	}
+	return ""
+}
+
+func (a *App) cachedRunningVMPID(driverID, name string) int {
+	driverID = driver.CanonicalDriverID(driverID)
+	if driverID == "" {
+		driverID = driver.BuiltinReimsMacOSDriverID
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, vm := range a.lastVMs {
+		if vm.Name == name && driver.CanonicalDriverID(vm.DriverID) == driverID && vm.State == "running" && vm.PID != nil && *vm.PID > 0 {
+			return *vm.PID
+		}
+	}
+	return 0
+}
+
+// restoreManualInstallGuideFallback ensures the original manual installation
+// guide is re-evaluated (or unfolded if already active in compact form) when a
+// plugin cannot run — for example after the user denies protected-phase or
+// plugin execution permission.
+func (a *App) restoreManualInstallGuideFallback(driverID, vmName string) bool {
+	vmName = strings.TrimSpace(vmName)
+	if vmName == "" || !isMacOSDriverID(driverID) {
+		return false
+	}
+	vmKey := vmKeyForDriver(driverID, vmName)
+	a.dismissCompletedOverlay(vmKey)
+	a.markInstallGuideRecheck(vmName)
+	if gm := a.getInstallGuideManager(); gm != nil {
+		if pid := a.cachedRunningVMPID(driverID, vmName); pid > 0 && gm.HasActive(vmName, pid) {
+			gm.Unfold(vmName, pid)
+		}
+	}
+	a.wakePoll()
+	a.emitStateChangedEvent()
+	return a.installGuideEnabled()
+}
+
+// prepareInstallGuideFinishHandoff snapshots a macOS VM's recovery state BEFORE
+// `finish_install` modifies disk/recovery markers, returning a commit callback
+// that persists the matching post-install manual guide checkpoint once
+// `finish_install` succeeds.
+func (a *App) prepareInstallGuideFinishHandoff(vm driver.VMInfo) func(running bool, pid int) bool {
+	if driver.CanonicalDriverID(vm.DriverID) != driver.BuiltinReimsMacOSDriverID {
+		return func(bool, int) bool { return false }
+	}
+	if vm.Directory == "" {
+		vm.Directory = a.cachedVMDir(vm.DriverID, vm.Name)
+	}
+	d, err := macOSDetailFromVMInfo(vm)
+	if err != nil || d.Directory == "" {
+		return func(bool, int) bool { return false }
+	}
+	kind, recovery := installGuideKind(d)
+	if !recovery {
+		return func(bool, int) bool { return false }
+	}
+	step := installguide.StepSetup
+	if kind == installguide.BuiltIn {
+		step = installguide.StepRestored
+	}
+	vmName, vmDir, media := vm.Name, d.Directory, d.InstallerPath
+	return func(running bool, pid int) bool {
+		var restartFrom uint32
+		if running && pid > 0 {
+			restartFrom = uint32(pid)
+		}
+		return installguide.SavePostInstallHandoff(vmDir, vmName, kind, media, step, restartFrom) == nil
+	}
+}
+
+// prepareInstallGuideRestoreAfterSession ensures the original manual install
+// guide will reappear on the VM window after an auto-install or Agent session
+// exits (whether stopped manually by the user, failed, plugin-disabled, or
+// completed). It returns true when the native VM-window install guide is
+// enabled and will take over the VM window so any colliding completed session
+// island is dismissed cleanly.
+func (a *App) prepareInstallGuideRestoreAfterSession(sess *agentSession, completed bool) bool {
+	if sess == nil || sess.vmName == "" {
+		return false
+	}
+	if !isMacOSDriverID(sess.driverID) {
+		return false
+	}
+	vmDir := strings.TrimSpace(sess.vmDir)
+	if vmDir == "" {
+		vmDir = a.cachedVMDir(sess.driverID, sess.vmName)
+	}
+
+	var targetStep installguide.PostInstallStep
+	if sess.isAutoInstall {
+		switch {
+		case completed && (strings.EqualFold(sess.autoInstallMode, "full") || (sess.autoInstallMode == "" && sess.sawSetupAssistant)):
+			targetStep = installguide.StepDesktop
+		case completed:
+			targetStep = installguide.StepSetup
+		case sess.stage == "stage6_desktop_ready":
+			targetStep = installguide.StepDesktop
+		case sess.finishInstallDone || sess.stage == "stage5_setup_assistant" || sess.stage == "stage5_wait_reboot":
+			targetStep = installguide.StepSetup
+		}
+	}
+	if targetStep != "" {
+		if vmDir != "" {
+			_ = installguide.AdvancePostInstallHandoff(vmDir, sess.vmName, installguide.Offline, targetStep)
+		} else {
+			a.setPendingInstallGuideHandoff(sess.vmName, string(targetStep))
+		}
+	}
+
+	a.markInstallGuideRecheck(sess.vmName)
+
+	if !a.installGuideEnabled() {
+		return false
+	}
+	if sess.isAutoInstall || sess.finishInstallDone || sess.suppressedInstallGuide {
+		return true
+	}
+	if vmDir != "" && installguide.HasPostInstallCheckpoint(vmDir, sess.vmName) {
+		return true
+	}
+	return a.hasPendingInstallGuideHandoff(sess.vmName)
+}
+
+func (a *App) syncInstallGuidesOnPoll(
+	ctx context.Context,
+	guideMgr *installguide.Manager,
+	vms []driver.VMListItem,
+	shownDetails map[string]driver.VMInfo,
+	guideCheckedPIDs map[int]bool,
+	loc i18n.Locale,
+) bool {
+	if guideMgr == nil {
+		return false
+	}
+	guidesChanged := false
+	for _, vm := range vms {
+		// The install guide belongs to the macOS installer flow.
+		if len(vm.Capabilities) > 0 && !driver.HasCapability(vm.Capabilities, driver.CapOpenCore) {
+			continue
+		}
+		if vm.State != "running" || vm.PID == nil || *vm.PID <= 0 {
+			// Old PIDs were already pruned by prunePinnedPIDs; clear any stale recheck flag.
+			a.consumeInstallGuideRecheck(vm.Name)
+			continue
+		}
+		pid := *vm.PID
+		vmKey := vmKeyForDriver(vm.DriverID, vm.Name)
+		if a.hasActiveAgentSession(vmKey) {
+			// While an Agent/auto-install session owns the VM, never cache pid as
+			// checked so the original manual guide is re-evaluated as soon as it ends.
+			delete(guideCheckedPIDs, pid)
+			continue
+		}
+		if a.consumeInstallGuideRecheck(vm.Name) {
+			delete(guideCheckedPIDs, pid)
+			if guideMgr.HasActive(vm.Name, pid) {
+				guideMgr.Unfold(vm.Name, pid)
+			}
+		}
+		if guideCheckedPIDs[pid] {
+			continue
+		}
+		det, ok := shownDetails[vmKey]
+		if !ok {
+			d, err := a.resolveVMInfo(vm.DriverID, vm.Name)
+			if err != nil {
+				continue
+			}
+			if d.Directory == "" {
+				d.Directory = vm.Dir
+			}
+			det = d
+		}
+		a.applyPendingInstallGuideHandoff(vm.Name, det.Directory)
+		if a.hasActiveAgentSession(vmKey) {
+			delete(guideCheckedPIDs, pid)
+			continue
+		}
+		guideCheckedPIDs[pid] = true
+		if a.maybeStartInstallGuide(ctx, guideMgr, vm.Name, pid, det, loc) {
+			guidesChanged = true
+		} else if a.hasActiveAgentSession(vmKey) {
+			delete(guideCheckedPIDs, pid)
+		}
+	}
+	return guidesChanged
 }
 
 func (a *App) maybeStartInstallGuide(ctx context.Context, gm *installguide.Manager, name string, pid int, vm driver.VMInfo, loc i18n.Locale) bool {
 	if gm == nil || pid <= 0 || gm.HasActive(name, pid) {
 		return false
 	}
-	if a.hasActiveAgentSession(vm.Ref().Key()) {
+	vmKey := vm.Ref().Key()
+	if a.hasActiveAgentSession(vmKey) {
 		return false
 	}
 	d, err := macOSDetailFromVMInfo(vm)
@@ -104,7 +382,15 @@ func (a *App) maybeStartInstallGuide(ctx context.Context, gm *installguide.Manag
 	if !g.Resume(d.Directory, d.InstallerPath, recovery) {
 		return false
 	}
-	return gm.Start(ctx, a.buildInstallGuide(ctx, g, d))
+	if !gm.Start(ctx, a.buildInstallGuide(ctx, g, d)) {
+		return false
+	}
+	if a.hasActiveAgentSession(vmKey) {
+		gm.Cancel(name)
+		return false
+	}
+	a.dismissCompletedOverlay(vmKey)
+	return true
 }
 
 func (a *App) buildInstallGuide(ctx context.Context, g installguide.Guide, d reims.VMDetail) installguide.Guide {

@@ -181,10 +181,15 @@ type App struct {
 	// #103 Agent sessions, physical input takeover, and Win32 overlay (agent_session_flow.go).
 	sessionMu           sync.Mutex
 	agentSessions       map[string]*agentSession
+	completedOverlays   map[string]completedOverlayEntry
 	ephemeralVMAccess   map[string]map[string]bool
 	takeoverMon         *host.TakeoverMonitor
 	sessionOverlay      *sessionoverlay.Manager
 	sessionShuttingDown bool
+
+	// Install guide recheck & post-install handoff state (install_guide.go, guarded by mu).
+	guideRecheckVMs      map[string]bool
+	pendingGuideHandoffs map[string]string
 
 	// Read-only VM runtime telemetry snapshots (vm_monitor.go / computer_use_host.go).
 	telemetryMu sync.Mutex
@@ -363,7 +368,8 @@ func (a *App) shutdown(ctx context.Context) {
 // stopping and every pollSteady otherwise; each tick runs one `reims-ctl list`.
 // Start, stop and delete call wakePoll so their result shows up at once.
 const (
-	pollBusy = 2 * time.Second
+	pollSessionDiscover = 500 * time.Millisecond
+	pollBusy            = 2 * time.Second
 	// Exits are caught at once by watchExits and GUI actions call wakePoll, so
 	// the steady tick only has to notice VMs started or removed elsewhere (CLI).
 	pollSteady = 10 * time.Second
@@ -399,6 +405,11 @@ func (a *App) pollVMs(ctx context.Context) {
 			next = pollBusy
 		}
 		a.mu.Unlock()
+		if a.hasUnboundAgentSession() {
+			next = pollSessionDiscover
+		} else if next > pollBusy && a.hasActiveAgentSessions() {
+			next = pollBusy
+		}
 		timer.Reset(next)
 		// reims-ctl keeps its state in the data folder; leave it alone until
 		// setup has chosen one, and while it is open read-only.
@@ -572,6 +583,8 @@ func (a *App) pollVMs(ctx context.Context) {
 			a.mu.Lock()
 			delete(a.transitions, key)
 			delete(a.pendingChanges, key)
+			delete(a.guideRecheckVMs, name)
+			delete(a.pendingGuideHandoffs, name)
 			a.mu.Unlock()
 			if !parsed || ref.DriverID == driver.BuiltinReimsMacOSDriverID {
 				// These helpers are keyed by bare name and belong to macOS VMs only.
@@ -629,35 +642,8 @@ func (a *App) pollVMs(ctx context.Context) {
 				}
 			}
 		}
-		if guideMgr != nil {
-			for _, vm := range vms {
-				if vm.State != "running" || vm.PID == nil || *vm.PID <= 0 {
-					continue
-				}
-				// The install guide belongs to the macOS installer flow.
-				if len(vm.Capabilities) > 0 && !driver.HasCapability(vm.Capabilities, driver.CapOpenCore) {
-					continue
-				}
-				pid := *vm.PID
-				if guideCheckedPIDs[pid] {
-					continue
-				}
-				det, ok := shownDetails[vmKeyForDriver(vm.DriverID, vm.Name)]
-				if !ok {
-					d, err := a.resolveVMInfo(vm.DriverID, vm.Name)
-					if err != nil {
-						continue
-					}
-					if d.Directory == "" {
-						d.Directory = vm.Dir
-					}
-					det = d
-				}
-				guideCheckedPIDs[pid] = true
-				if a.maybeStartInstallGuide(ctx, guideMgr, vm.Name, pid, det, loc) {
-					guidesChanged = true
-				}
-			}
+		if a.syncInstallGuidesOnPoll(ctx, guideMgr, vms, shownDetails, guideCheckedPIDs, loc) {
+			guidesChanged = true
 		}
 		if sig != lastSig || guidesChanged || listRecovered {
 			lastSig = sig
@@ -1138,6 +1124,8 @@ func (a *App) resetDataRootCaches() {
 	a.diskPaths = make(map[string]cachedDiskPath)
 	a.procSamples = make(map[string]host.ProcessSample)
 	a.pluginFiles = make(map[string]pluginFileGrant)
+	a.guideRecheckVMs = nil
+	a.pendingGuideHandoffs = nil
 	a.mu.Unlock()
 	cancelPluginTasks("")
 }

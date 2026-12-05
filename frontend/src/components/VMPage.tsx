@@ -1226,6 +1226,7 @@ export const VMPage: React.FC<Props> = ({
           driverID={driverID}
           vmName={name}
           guestLang={detail?.guest_lang || 'zh-Hans:0'}
+          sessionRefreshKey={agentSession ? `${agentSession.plugin_id}:${agentSession.status ?? ''}:${agentSession.stage ?? ''}` : ''}
           onCopy={onCopy}
           onError={onError}
           onToast={onToast}

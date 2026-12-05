@@ -63,6 +63,7 @@ type TakeoverMonitor struct {
 	anchor   moveAnchor
 
 	mu       sync.Mutex
+	hookMu   sync.Mutex
 	started  bool
 	closed   bool
 	stopHook func()
@@ -102,26 +103,40 @@ func (m *TakeoverMonitor) SetTargetRules(pidToTarget map[uint32]TakeoverTarget) 
 	}
 	m.targets.Store(&cp)
 
+	m.hookMu.Lock()
+	defer m.hookMu.Unlock()
+
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.closed {
+		m.mu.Unlock()
 		return
 	}
 	if len(cp) == 0 {
-		if m.started && m.stopHook != nil {
-			stop := m.stopHook
-			m.stopHook = nil
-			m.started = false
-			m.mu.Unlock()
+		stop := m.stopHook
+		m.stopHook = nil
+		m.started = false
+		m.mu.Unlock()
+		if stop != nil {
 			stop()
-			m.mu.Lock()
 		}
 		return
 	}
 	if !m.started {
 		m.started = true
-		m.stopHook = m.startPlatformHooks()
+		m.mu.Unlock()
+		stop := m.startPlatformHooks()
+		m.mu.Lock()
+		if m.closed {
+			m.started = false
+			m.mu.Unlock()
+			if stop != nil {
+				stop()
+			}
+			return
+		}
+		m.stopHook = stop
 	}
+	m.mu.Unlock()
 }
 
 // Close tears down any active platform hooks.
@@ -129,6 +144,9 @@ func (m *TakeoverMonitor) Close() {
 	if m == nil {
 		return
 	}
+	m.hookMu.Lock()
+	defer m.hookMu.Unlock()
+
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()

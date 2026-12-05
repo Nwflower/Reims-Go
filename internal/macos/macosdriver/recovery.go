@@ -105,6 +105,7 @@ func (d *ReimsMacOSDriver) finishInstall(ctx context.Context, name string) (map[
 		"running": running, "upgraded_nvme": upgradedNVMe,
 		"installer_ejected": det.HasInstaller, "network_enabled": setOpts.Network != nil,
 		"disk_controller_from": det.DiskController, "recovery_pending": recoveryPending,
+		"helper_stripped": stripped != det.ExtraArgs,
 	}, nil
 }
 

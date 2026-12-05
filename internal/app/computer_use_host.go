@@ -304,9 +304,12 @@ func (a *App) handleComputerUseVMRestart(ctx context.Context, raw json.RawMessag
 	} else if err := a.RestartVMWithDriver(vm.DriverID, vm.Name); err != nil {
 		return nil, err
 	}
-	pid := 0
-	if polled, ok := a.polledVMForDriver(vm.DriverID, vm.Name); ok && polled.PID != nil {
-		pid = *polled.PID
+	a.wakePoll()
+	pid := int(a.rebindAgentSessionAfterRestart(vm.Ref().Key()))
+	if pid == 0 {
+		if polled, ok := a.polledVMForDriver(vm.DriverID, vm.Name); ok && polled.PID != nil {
+			pid = *polled.PID
+		}
 	}
 	return map[string]any{"ok": true, "vm": vm.Ref().Key(), "pid": pid}, nil
 }
@@ -330,12 +333,22 @@ func (a *App) handleComputerUseVMFinishInstall(ctx context.Context, raw json.Raw
 	}
 	callCtx, cancel := a.withSessionContext(ctx, vm.Ref().Key())
 	defer cancel()
+	commitGuideHandoff := a.prepareInstallGuideFinishHandoff(vm)
+	livePID := 0
+	if polled, ok := a.polledVMForDriver(vm.DriverID, vm.Name); ok && polled.State == "running" && polled.PID != nil && *polled.PID > 0 {
+		livePID = *polled.PID
+	}
 	a.mu.Lock()
 	svc := a.lifecycleSvc
 	a.mu.Unlock()
 	if svc == nil {
 		if err := a.FinishInstall(vm.Name); err != nil {
 			return nil, err
+		}
+		commitGuideHandoff(livePID > 0, livePID)
+		a.markAgentSessionFinishInstallDone(vm.Ref().Key())
+		if !a.hasActiveAgentSession(vm.Ref().Key()) {
+			a.markInstallGuideRecheck(vm.Name)
 		}
 		return map[string]any{"ok": true, "vm": vm.Ref().Key()}, nil
 	}
@@ -352,9 +365,21 @@ func (a *App) handleComputerUseVMFinishInstall(ctx context.Context, raw json.Raw
 	if result == nil {
 		result = map[string]any{}
 	}
+	running, hasRunning := result["running"].(bool)
+	if !hasRunning {
+		running = livePID > 0
+	}
+	commitGuideHandoff(running, livePID)
+	a.markAgentSessionFinishInstallDone(vm.Ref().Key())
 	result["ok"] = true
 	result["vm"] = vm.Ref().Key()
+	if !a.hasActiveAgentSession(vm.Ref().Key()) {
+		a.markInstallGuideRecheck(vm.Name)
+	}
 	a.wakePoll()
+	if a.hasActiveAgentSession(vm.Ref().Key()) {
+		go a.refreshActiveAgentSessionAfterStart(vm.Ref().Key())
+	}
 	a.emitLifecycleStateChanged()
 	return result, nil
 }
@@ -577,6 +602,9 @@ func (a *App) authorizedComputerUseHandler(mgr *plugin.Manager, pluginID, permis
 	return func(ctx context.Context, raw json.RawMessage) (any, error) {
 		broker := mgr.Broker()
 		if err := broker.Authorize(pluginID, permission); err != nil {
+			if !strings.Contains(strings.ToLower(err.Error()), "rate limit") {
+				a.abortAgentSessionsForPluginPermissionDenial(mgr, pluginID, parseVMRefFromRaw(raw), "permission_denied", method == "host/session.begin")
+			}
 			return nil, err
 		}
 		result, err := run(ctx, raw)
@@ -600,6 +628,9 @@ func (a *App) resolveComputerUseVM(ctx context.Context, mgr *plugin.Manager, plu
 	}
 	vm, err := a.resolveAuthorizedComputerUseVMInfo(mgr, pluginID, ref)
 	if err != nil {
+		if strings.Contains(err.Error(), "not_authorized") {
+			a.abortAgentSessionsForPluginPermissionDenial(mgr, pluginID, ref, "permission_denied", false)
+		}
 		return driver.VMInfo{}, consoleRoute{}, err
 	}
 	route, err := a.resolveConsoleRoute(vm)
@@ -612,6 +643,11 @@ func (a *App) resolveComputerUseVM(ctx context.Context, mgr *plugin.Manager, plu
 	}
 	if route.kind == consoleRouteQMP && (current.PID == nil || *current.PID <= 0) {
 		return driver.VMInfo{}, consoleRoute{}, a.computerUseHostError("vm_not_running", "err.computer_use.vm_not_running", i18n.Vars{"name": vm.Name})
+	}
+	livePID := uint32(0)
+	if current.PID != nil && *current.PID > 0 {
+		livePID = uint32(*current.PID)
+		a.bindAgentSessionPID(vm.Ref().Key(), livePID)
 	}
 	if vm.Phase == "" {
 		if pr, ok := a.driverFor(vm).(driver.PhaseReporter); ok {
@@ -635,6 +671,9 @@ func (a *App) resolveComputerUseVM(ctx context.Context, mgr *plugin.Manager, plu
 	}
 	if isWrite {
 		a.ensureAgentSessionForWrite(mgr, pluginID, vm)
+		if livePID > 0 {
+			a.bindAgentSessionPID(vm.Ref().Key(), livePID)
+		}
 		if err := a.checkUserTakeover(vm.Ref().Key(), vm.Name); err != nil {
 			return driver.VMInfo{}, consoleRoute{}, err
 		}
@@ -666,12 +705,12 @@ func (a *App) computerUseHostError(code, key string, params i18n.Vars) error {
 
 func (a *App) computerUseLocale() i18n.Locale {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	loc := i18n.ZhCN
+	raw := i18n.ZhCN
 	if a.cfg != nil {
-		loc = a.cfg.Locale
+		raw = a.cfg.Locale
 	}
-	return loc
+	a.mu.Unlock()
+	return i18n.EffectiveLocale(raw)
 }
 
 func (a *App) computerUseVMAccessEnabled(mgr *plugin.Manager, pluginID, vmKey string) bool {

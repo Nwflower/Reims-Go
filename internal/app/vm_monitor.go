@@ -199,6 +199,8 @@ func (a *App) startVMMonitor(name string, detail driver.VMInfo, startAt time.Tim
 		serial := logTail{offset: initialLogOffset(serialPath, startAt)}
 		qemu := logTail{offset: initialLogOffset(qemuPath, startAt)}
 		seenEvents := map[string]bool{}
+		var lastXNURecordedAt time.Time
+		xnuRecordedForBoot := false
 
 		lastDiskSize := fileSizeBytes(diskPath)
 		var lastCPU time.Duration
@@ -221,7 +223,24 @@ func (a *App) startVMMonitor(name string, detail driver.VMInfo, startAt time.Tim
 				for _, line := range serial.read(serialPath) {
 					a.emitPluginLogLine(name, "serial", line)
 					if key, msg := parseSerialMilestone(loc, line); msg != "" {
-						a.recordTelemetryMilestone(tKey, key)
+						recordMilestone := true
+						switch key {
+						case "serial:boot":
+							xnuRecordedForBoot = false
+						case "serial:xnu":
+							// OpenCore/boot.efi logs both "#[EB|LOG:HANDOFF TO XNU]" and
+							// "End of efiboot serial output" milliseconds apart for one boot.
+							now := time.Now()
+							if xnuRecordedForBoot && now.Sub(lastXNURecordedAt) < 10*time.Second {
+								recordMilestone = false
+							} else {
+								xnuRecordedForBoot = true
+								lastXNURecordedAt = now
+							}
+						}
+						if recordMilestone {
+							a.recordTelemetryMilestone(tKey, key)
+						}
 						if !seenEvents[key] {
 							seenEvents[key] = true
 							a.emitVMLog(name, msg)

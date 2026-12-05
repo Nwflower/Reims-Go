@@ -1236,5 +1236,30 @@
   },
   "agent.session.pause": "Pause",
   "agent.session.resume": "Resume",
-  "agent.session.stop": "Stop"
+  "agent.session.stop": "Stop",
+  "agent.session.close": "Close",
+  "agent.session.collapse": "Collapse",
+  "agent.session.completed_title": "Auto-install",
+  "agent.session.completed_status": "Completed; VM input unlocked",
+  "agent.session.denied_fallback": "Plugin permission denied; script did not run and manual installation guide is shown instead",
+  "agent.session.step_badge": "Step",
+  "agent.session.step_running": "Running",
+  "agent.session.step_paused": "Paused",
+  "agent.session.step_numbered": {
+    "message": "Step {num} · {name}",
+    "$params": ["num", "name"]
+  },
+  "agent.session.stage.preflight": "Preflight check",
+  "agent.session.stage.boot_recovery": "Boot into Recovery",
+  "agent.session.stage.offline_terminal": "Run offline installer",
+  "agent.session.stage.disk_utility": "Erase target disk",
+  "agent.session.stage.install_wait": "Wait for macOS install",
+  "agent.session.stage.finish_install": "Exit recovery and restart",
+  "agent.session.stage.install_macos": "Install macOS",
+  "agent.session.stage.reboot": "Waiting for reboot",
+  "agent.session.stage.setup_assistant": "Setup Assistant",
+  "agent.session.stage.account": "Create local account",
+  "agent.session.stage.guest_tools": "Install Guest Tools",
+  "agent.session.stage.desktop": "Verify desktop",
+  "agent.session.stage.completed": "Completed"
 }

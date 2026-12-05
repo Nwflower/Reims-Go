@@ -89,6 +89,9 @@ func (a *App) initPlugins() {
 			a.mu.Lock()
 			current := a.pluginMgr
 			a.mu.Unlock()
+			if current == nil {
+				current = mgr
+			}
 			return a.hostHandlers(current, pluginID)
 		},
 		OnSettingsChanged: func(pluginID, vmName string) {
@@ -211,6 +214,9 @@ func (a *App) initPlugins() {
 			v, ok := mgr.GetSettings(pluginID, vmName, false)[key]
 			return v, ok
 		},
+		PluginDataDir: mgr.Layout().DataDir,
+		PluginLogPath: mgr.Layout().LogPath,
+		CallHostAPI:   mgr.CallHostAPI,
 	}
 
 	if err := builtin.RegisterAll(mgr.Registry(), cb, mgr.DesiredFor); err != nil {
@@ -235,6 +241,7 @@ func (a *App) initPlugins() {
 		a.syncKeymapRules()
 		a.syncClipboardPolicies()
 		a.syncLocales()
+		a.stopAgentSessionsForInactivePlugins(mgr)
 		a.wakePoll()
 		if a.ctx != nil {
 			wailsRuntime.EventsEmit(a.ctx, "reims:state-changed", true)
@@ -525,6 +532,22 @@ func (a *App) onPluginSettingsChanged(pluginID, vmName string) {
 	a.syncInputFilters()
 	if pluginID == builtin.IDClipboard {
 		a.syncClipboardPolicies()
+	}
+	if vmName != "" && pluginID != "" {
+		a.mu.Lock()
+		mgr := a.pluginMgr
+		a.mu.Unlock()
+		if mgr != nil {
+			vmKey := vmName
+			if ref, ok := driver.ParseVMRef(vmName); ok {
+				vmKey = ref.Key()
+			} else {
+				vmKey = vmKeyForDriver("", vmName)
+			}
+			if a.hasActiveAgentSessionOwnedBy(vmKey, pluginID) && !a.computerUseVMAccessEnabled(mgr, pluginID, vmKey) {
+				a.handlePluginPermissionDeniedForVM(mgr, pluginID, vmKey, "", "permission_denied")
+			}
+		}
 	}
 	if pluginID == guest.ID && vmName == "" {
 		a.mu.Lock()

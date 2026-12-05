@@ -739,7 +739,7 @@ export const App: React.FC = () => {
       if (live) setAutoInstallers([])
     })
     return () => { live = false }
-  }, [themeRevision, state?.safe_mode])
+  }, [themeRevision, state?.safe_mode, locale])
 
   useEffect(() => {
     void applyActiveTheme(
@@ -1138,6 +1138,17 @@ export const App: React.FC = () => {
             await api.StartAutoInstall({ ...autoInstall, vm_name: name, start_vm_if_stopped: true })
           } catch (err) {
             fail(tr('autoInstallStart'), err)
+            if (!/start VM for auto-install/i.test(errText(err))) {
+              try {
+                const latest = await api.GetState()
+                const created = latest?.vms?.find((v) => v.name === name && (!v.driver_id || v.driver_id === 'builtin.driver.reims-macos'))
+                if (!created || created.state === 'stopped') {
+                  await api.StartVMWithDriver('builtin.driver.reims-macos', name)
+                }
+              } catch (startErr) {
+                fail(tr('failGeneric'), startErr)
+              }
+            }
           }
           return refresh()
         }

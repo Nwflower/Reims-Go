@@ -38,7 +38,7 @@ export function validateAutoInstallDraft(d: AutoInstallDraftFields): boolean {
   if (!d.slaAccepted) return false
   if (!d.fullName.trim() || !ASCII_PRINTABLE.test(d.fullName.trim())) return false
   if (!ACCOUNT_NAME_RE.test(d.accountName.trim().toLowerCase())) return false
-  if (d.password.length < 4 || !ASCII_PRINTABLE.test(d.password)) return false
+  if (d.password.length < 4 || d.password.length > 256 || !ASCII_PRINTABLE.test(d.password)) return false
   return true
 }
 
@@ -227,13 +227,14 @@ interface VMCardProps {
   driverID: string
   vmName: string
   guestLang: string
+  sessionRefreshKey?: string
   onCopy: (text: string) => void
   onError: (title: string, err: unknown) => void
   onToast: (title: string) => void
 }
 
 export const VMAutoInstallPanel: React.FC<VMCardProps> = ({
-  locale, provider, driverID, vmName, guestLang, onCopy, onError, onToast,
+  locale, provider, driverID, vmName, guestLang, sessionRefreshKey = '', onCopy, onError, onToast,
 }) => {
   const tr = (k: I18nKey, vars?: Record<string, string | number>) => t(locale, k, vars)
   const [status, setStatus] = useState<AutoInstallStatus | null>(null)
@@ -241,20 +242,30 @@ export const VMAutoInstallPanel: React.FC<VMCardProps> = ({
   const [busy, setBusy] = useState(false)
   const [draft, setDraft] = useState<AutoInstallDraftFields>(() => defaultAutoInstallDraft())
 
-  const refreshStatus = async () => {
+  const refreshStatus = async (isAlive?: () => boolean) => {
     try {
       const st = await api.GetAutoInstallStatus(provider.plugin_id, driverID, vmName)
+      if (isAlive && !isAlive()) return
       setStatus(st)
     } catch (err) {
-      console.warn('[autoinstall] status refresh failed:', err)
+      if (!isAlive || isAlive()) console.warn('[autoinstall] status refresh failed:', err)
     }
   }
 
   useEffect(() => {
-    void refreshStatus()
-    const id = window.setInterval(() => { void refreshStatus() }, 4000)
-    return () => window.clearInterval(id)
+    setStatus(null)
   }, [provider.plugin_id, driverID, vmName])
+
+  useEffect(() => {
+    let alive = true
+    const check = () => alive
+    void refreshStatus(check)
+    const id = window.setInterval(() => { void refreshStatus(check) }, 4000)
+    return () => {
+      alive = false
+      window.clearInterval(id)
+    }
+  }, [provider.plugin_id, driverID, vmName, sessionRefreshKey])
 
   const active = status?.status === 'running' || status?.status === 'paused_for_user'
   const paused = status?.status === 'paused_for_user'

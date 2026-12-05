@@ -689,7 +689,8 @@ type SettingsSchema struct {
 
 // SettingProperty describes one configurable field.
 type SettingProperty struct {
-	Type        string          `json:"type"` // "boolean" | "string" | "number" | "integer"
+	Type        string          `json:"type"`                    // "boolean" | "string" | "number" | "integer"
+	FilePattern string          `json:"x-filePattern,omitempty"` // native picker for built-in create forms only
 	Title       LocalizedText   `json:"title"`
 	Description LocalizedText   `json:"description,omitempty"`
 	Default     any             `json:"default,omitempty"`

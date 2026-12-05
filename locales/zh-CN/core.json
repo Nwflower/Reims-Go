@@ -69,7 +69,7 @@
   "taskAppUpdate": "下载 Reims-Go {v}",
   "taskPluginDownload": "下载 {name}",
   "closeDownloadsTitle": "退出 Reims-Go？",
-  "closeDownloadsDesc": "仍有下载正在进行，退出会中断它们。",
+  "closeDownloadsDesc": "退出会中断正在进行的下载或 macOS 安装。",
   "closeDownloadsConfirm": "退出",
   "settingsAbout": "关于",
   "themeLight": "浅色",
@@ -131,6 +131,7 @@
   "taskDownload": "下载 macOS {v}",
   "taskRecoveryDownload": "正在为 {name} 拉取并挂载在线恢复镜像",
   "taskCreate": "创建 {name}",
+  "taskRestoreVM": "在 {name} 上安装 macOS",
   "tasksRunning": {
     "message": "{n, plural, other {# 个任务进行中}}",
     "$comment": "底部后台任务队列汇总"
@@ -155,6 +156,8 @@
   "toastCopied": "已复制",
   "failGeneric": "操作失败",
   "noRuntimeAlert": "先在「内核」导入运行时包",
+  "wizardNoDriver": "没有可用的客体驱动",
+  "wizardDriverListFailed": "无法加载客体驱动",
   "importRuntime": "导入运行时包",
   "gpuWarnAmdLegacy": "AMD Vega/Polaris 在 Windows 闭源驱动下存在上游已知黑屏/设备丢失问题（{ref}）；若有其他独显请改选独显，否则建议暂用 VMware SVGA",
   "gpuWarnAmdRdna2": "该 AMD 显卡在 Windows 下存在上游已知设备丢失风险（{ref}）；若卡死黑屏请升级驱动或暂用 VMware SVGA",

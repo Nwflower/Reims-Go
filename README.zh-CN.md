@@ -119,6 +119,26 @@ reims-go vm start macos-tahoe | Out-Host      # 启动虚拟机
 
 需要 Go 1.26+、Node.js 22、pnpm 10 和 [Wails CLI](https://wails.io/docs/gettingstarted/installation) v2.17.1，在仓库根目录运行 `wails build`，产物在 `build\bin\reims-go.exe`。运行时由 [Reims vGPU fork](https://github.com/reims-go/reims-vgpu) 单独构建。
 
+Apple 芯片 Mac 的实验版使用独立的 Nivfold 运行器，不安装 Windows 的 QEMU 运行时。先在单独检出的 `nivfold` 仓库运行 `sh build.sh`。运行器构建需要带 Swift 6 的 Xcode，运行需要 macOS 13 或更高版本。下例假设两个仓库位于同一个父目录；只构建客户端时可省略 `--runtime`。
+
+```sh
+node scripts/build-macos.mjs --runtime ../nivfold/.debug/runs/nivfold/nivfold
+.debug/runs/macos-client/reims-go doctor
+.debug/runs/macos-client/reims-go
+```
+
+在「新建虚拟机」中选择本机的 Apple macOS 恢复镜像（`.ipsw`）。创建会把系统安装到新虚拟磁盘；完成后点击「启动」，在独立窗口里手动完成客体的设置助理。也可以用命令行操作，创建时将镜像改成你实际下载到本机的绝对路径：
+
+```sh
+client=.debug/runs/macos-client/reims-go
+"$client" vm create --ipsw /absolute/path/to/Restore.ipsw mac-test
+"$client" vm list
+"$client" vm start mac-test
+"$client" vm stop mac-test
+```
+
+Windows 上创建的 x86-64 虚拟机和快照不能在原生后端打开。实验版暂不支持快照、挂起、恢复点、共享文件夹或 Reims vGPU。
+
 </details>
 
 ## 常见问题

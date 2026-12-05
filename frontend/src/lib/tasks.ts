@@ -46,6 +46,7 @@ export function taskTitle(locale: Locale, task: Task): string {
     case 'installer-download': return t(locale, 'taskDownload', { v: task.subject })
     case 'recovery-download': return t(locale, 'taskRecoveryDownload', { name: task.subject })
     case 'vm-create': return t(locale, 'taskCreate', { name: task.subject })
+    case 'vm-restore': return t(locale, 'taskRestoreVM', { name: task.subject })
     case 'runtime-install': return t(locale, 'taskRuntime', { v: task.subject })
     case 'app-update': return t(locale, 'taskAppUpdate', { v: task.subject })
     case 'plugin-download': return t(locale, 'taskPluginDownload', { name: task.subject })
@@ -184,7 +185,7 @@ export function groupUnmatchedInstallerTasks(activeTasks: Task[], matchedTaskIDs
 }
 
 export function taskStopAction(locale: Locale, task: Task): { kind: 'pause' | 'cancel'; label: string } {
-  if (task.kind === 'vm-create') return { kind: 'cancel', label: t(locale, 'cancelCreate') }
+  if (task.kind === 'vm-create' || task.kind === 'vm-restore') return { kind: 'cancel', label: t(locale, 'cancelCreate') }
   if (task.kind === 'app-update') return { kind: 'cancel', label: t(locale, 'updateCancel') }
   if (taskInstallerPhase(task) === 'queued') return { kind: 'cancel', label: t(locale, 'cancelQueue') }
   return { kind: 'pause', label: t(locale, 'pauseDownload') }

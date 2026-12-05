@@ -114,6 +114,10 @@ func run(args []string) (i18n.Locale, error) {
 }
 
 func printUsage(loc i18n.Locale) {
+	if isAppleCreateDriver(defaultCreateDriver()) {
+		printAppleUsage(loc)
+		return
+	}
 	fmt.Println(i18n.T(loc, "cli.usage.header"))
 	fmt.Println("\n" + i18n.T(loc, "cli.usage.section_usage"))
 	fmt.Println(i18n.T(loc, "cli.usage.line_gui"))
@@ -157,6 +161,9 @@ func cmdDoctor(cfg *config.Config, loc i18n.Locale, args []string) error {
 		return err
 	}
 	rep := host.Inspect(cfg.DataRoot)
+	if native, err := nativeVirtualizationStatus(context.Background()); native {
+		return printNativeDoctor(loc, rep, cfg, *asJSON, err)
+	}
 	active, _ := rt.ResolveActive(cfg)
 
 	if *asJSON {
@@ -409,11 +416,16 @@ func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) e
 		}
 		return startVM(ctx, cfg, driverID, name, viaWindow)
 	case "stop":
-		driverID, name, err := parseVMTarget(args)
-		if err != nil {
+		fs := flag.NewFlagSet("vm stop", flag.ContinueOnError)
+		driverID := fs.String("driver", "", "Owning driver ID when VM names are ambiguous")
+		force := fs.Bool("force", false, "Force power off if the guest cannot shut down normally")
+		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
-		return stopVM(ctx, cfg, driverID, name)
+		if fs.NArg() != 1 {
+			return fmt.Errorf("usage: reims-go vm stop [--driver <id>] [--force] <name>")
+		}
+		return stopVM(ctx, cfg, *driverID, fs.Arg(0), *force)
 	case "suspend":
 		driverID, name, err := parseVMTarget(args)
 		if err != nil {
@@ -497,7 +509,8 @@ func parseVMTarget(args []string) (driverID, name string, err error) {
 
 func vmCreate(ctx context.Context, cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) error {
 	fs := flag.NewFlagSet("vm create", flag.ContinueOnError)
-	driverID := fs.String("driver", driver.BuiltinReimsMacOSDriverID, "Guest VM driver ID (default: builtin.driver.reims-macos)")
+	driverID := fs.String("driver", defaultCreateDriver(), "Guest VM driver ID")
+	ipsw := fs.String("ipsw", "", "Local Apple macOS restore image (Apple Virtualization only)")
 	dir := fs.String("dir", "", "Custom VM directory")
 	macos := fs.String("macos", "tahoe", "macOS version (e.g. tahoe)")
 	cpus := fs.Int("cpus", 8, "vCPU count")
@@ -518,6 +531,12 @@ func vmCreate(ctx context.Context, cfg *config.Config, loc i18n.Locale, args []s
 		return fmt.Errorf("usage: reims-go vm create [flags] <name>")
 	}
 	name := fs.Arg(0)
+	if *ipsw != "" && !isAppleCreateDriver(*driverID) {
+		return fmt.Errorf("--ipsw is only supported by the Apple Virtualization driver")
+	}
+	if isAppleCreateDriver(*driverID) {
+		return createAppleVM(ctx, cfg, *driverID, name, *dir, *ipsw, *cpus, *mem, *diskSize, *start, fs)
+	}
 	// Route non-reims guest drivers through the plugin Driver Router (§5.3, §10).
 	if strings.TrimSpace(*driverID) != "" && *driverID != driver.BuiltinReimsMacOSDriverID {
 		mgr, router, err := openCLIPluginManager(cfg, false)

@@ -21,7 +21,7 @@ type KernelBootstrapOptions struct {
 	HostHandlers      func(pluginID string) map[string]plugin.RPCRequestHandler
 	OnSettingsChanged func(pluginID, vmName string)
 	OnSidecarStopped  func(pluginID string)
-	VMInventory       driver.VMInventory
+	VMInventories     []driver.VMInventory
 	Callbacks         HostCallbacks
 	RegisterGuest     func(reg *plugin.Registry, cb HostCallbacks, desired func(id string, defaultEnabled bool) bool) error
 	// StrictRegister causes builtin/guest registration errors to abort bootstrap
@@ -66,7 +66,7 @@ func BootstrapKernel(opts KernelBootstrapOptions) (*plugin.Manager, *driver.Rout
 		root := opts.DataRoot
 		dataRootFn = func() string { return root }
 	}
-	router := driver.NewRouter(mgr.Registry(), dataRootFn, opts.VMInventory)
+	router := driver.NewRouter(mgr.Registry(), dataRootFn, opts.VMInventories...)
 	mgr.Registry().SetInUseChecker(router.PluginInUseChecker())
 	mgr.Registry().SetBusyChecker(router.PluginBusyChecker())
 

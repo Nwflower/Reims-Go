@@ -5,8 +5,9 @@ package tray
 // Manager is a no-op stub on non-Windows platforms.
 type Manager struct{}
 
+// Start returns no manager on hosts without a system tray implementation.
 func Start(_ []byte, _ string, _ Callbacks) (*Manager, error) {
-	return &Manager{}, nil
+	return nil, nil
 }
 
 func (m *Manager) UpdateTooltip(_ string)     {}

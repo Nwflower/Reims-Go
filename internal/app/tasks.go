@@ -280,6 +280,17 @@ func (m *taskManager) hasRunningDownload() bool {
 	return false
 }
 
+func (m *taskManager) hasRunningRestore() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, e := range m.tasks {
+		if e.task.Kind == "vm-restore" && e.task.Status == TaskRunning {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *taskManager) cancelAll() {
 	m.mu.Lock()
 	cancels := make([]context.CancelFunc, 0, len(m.tasks))

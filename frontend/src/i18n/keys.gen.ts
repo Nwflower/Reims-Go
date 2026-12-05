@@ -67,6 +67,7 @@ export type I18nKey =
   | "appUpdateLookupFailed"
   | "appVersionTitle"
   | "appearance"
+  | "appleVirtualizationTitle"
   | "appliesNextStart"
   | "attachGuestTools"
   | "attachInstaller"
@@ -1069,6 +1070,7 @@ export type I18nKey =
   | "taskDownload"
   | "taskPluginDownload"
   | "taskRecoveryDownload"
+  | "taskRestoreVM"
   | "taskRuntime"
   | "tasksRunning"
   | "techInfo"
@@ -1188,5 +1190,7 @@ export type I18nKey =
   | "wizOptions"
   | "wizardBasics"
   | "wizardDriverGroup"
+  | "wizardDriverListFailed"
   | "wizardDriverType"
+  | "wizardNoDriver"
   | "wizardTitle";

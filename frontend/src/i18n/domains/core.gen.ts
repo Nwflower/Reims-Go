@@ -12,7 +12,7 @@ export const coreZh: Record<string, string> = {
   "clear": "清空",
   "close": "关闭",
   "closeDownloadsConfirm": "退出",
-  "closeDownloadsDesc": "仍有下载正在进行，退出会中断它们。",
+  "closeDownloadsDesc": "退出会中断正在进行的下载或 macOS 安装。",
   "closeDownloadsTitle": "退出 Reims-Go？",
   "closeWindow": "关闭",
   "collapseLogs": "收起日志",
@@ -172,6 +172,7 @@ export const coreZh: Record<string, string> = {
   "taskDownload": "下载 macOS {v}",
   "taskPluginDownload": "下载 {name}",
   "taskRecoveryDownload": "正在为 {name} 拉取并挂载在线恢复镜像",
+  "taskRestoreVM": "在 {name} 上安装 macOS",
   "taskRuntime": "安装运行时 {v}",
   "tasksRunning": "{n, plural, other {# 个任务进行中}}",
   "themeDark": "深色",
@@ -213,6 +214,8 @@ export const coreZh: Record<string, string> = {
   "uptimeMinutesSeconds": "{m} 分 {s} 秒",
   "uptimeSeconds": "{s} 秒",
   "viewLogs": "查看日志",
+  "wizardDriverListFailed": "无法加载客体驱动",
+  "wizardNoDriver": "没有可用的客体驱动",
 }
 
 export const coreEn: Record<string, string> = {
@@ -227,7 +230,7 @@ export const coreEn: Record<string, string> = {
   "clear": "Clear",
   "close": "Close",
   "closeDownloadsConfirm": "Quit",
-  "closeDownloadsDesc": "Downloads are still running. Quitting stops them.",
+  "closeDownloadsDesc": "Quitting stops any downloads or macOS installations in progress.",
   "closeDownloadsTitle": "Quit Reims-Go?",
   "closeWindow": "Close",
   "collapseLogs": "Hide logs",
@@ -387,6 +390,7 @@ export const coreEn: Record<string, string> = {
   "taskDownload": "Downloading macOS {v}",
   "taskPluginDownload": "Downloading {name}",
   "taskRecoveryDownload": "Downloading online recovery for {name}",
+  "taskRestoreVM": "Installing macOS on {name}",
   "taskRuntime": "Installing runtime {v}",
   "tasksRunning": "{n, plural, one {# task running} other {# tasks running}}",
   "themeDark": "Dark",
@@ -428,4 +432,6 @@ export const coreEn: Record<string, string> = {
   "uptimeMinutesSeconds": "{m}m {s}s",
   "uptimeSeconds": "{s}s",
   "viewLogs": "View logs",
+  "wizardDriverListFailed": "Could not load guest drivers",
+  "wizardNoDriver": "No eligible guest driver is available",
 }

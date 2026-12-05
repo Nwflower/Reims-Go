@@ -101,15 +101,16 @@ func (a *App) GetVMThumbnail(driverID, name string) (VMThumbnail, error) {
 	return readThumb(path, false), nil
 }
 
-// FocusVMWindow brings a running VM's QEMU display window to the foreground,
-// restoring it first if minimized.
+// FocusVMWindow brings a running VM's display or primary endpoint to the foreground.
 func (a *App) FocusVMWindow(driverID, name string) error {
 	info, err := a.resolveVMInfo(driverID, name)
 	if err != nil {
 		return err
 	}
 	if driver.IsHosted(info.Capabilities) {
-		// A hosted VM has no window of its own: bring up its best endpoint.
+		if driver.HasCapability(info.Capabilities, driver.CapWindow) {
+			return a.showHostedVMWindow(info)
+		}
 		ep, ok := driver.PrimaryHostedEndpoint(info.Endpoints)
 		if !ok {
 			return fmt.Errorf("%s has no ready endpoint to open", name)
@@ -135,6 +136,26 @@ func (a *App) FocusVMWindow(driverID, name string) error {
 		a.unfoldInstallGuide(name, rootPID)
 	}
 	return nil
+}
+
+func (a *App) showHostedVMWindow(info driver.VMInfo) error {
+	if info.State != "running" {
+		return fmt.Errorf("VM %s is not running", info.Name)
+	}
+	a.mu.Lock()
+	router := a.driverRouter
+	a.mu.Unlock()
+	drv, err := router.DriverByID(info.DriverID)
+	if err != nil {
+		return err
+	}
+	window, ok := drv.(driver.WindowDriver)
+	if !ok {
+		return fmt.Errorf("driver %q does not provide a viewer", info.DriverID)
+	}
+	ctx, cancel := context.WithTimeout(a.baseCtx(), 10*time.Second)
+	defer cancel()
+	return window.ShowWindow(ctx, info.Name)
 }
 
 // ToggleVMFullscreen switches the running VM's display through its owning driver.

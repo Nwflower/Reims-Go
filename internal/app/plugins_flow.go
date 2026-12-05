@@ -98,7 +98,7 @@ func (a *App) initPlugins() {
 			// longer release it, so the host lifts what it left down.
 			a.releaseHeldForPlugin(pluginID)
 		},
-		VMInventory: guest.VMInventory(),
+		VMInventories: guest.VMInventories(),
 		Callbacks: builtin.HostCallbacks{
 			GetConfig: a.runtimeConfig,
 			Log: func(source, line string) {
@@ -170,7 +170,7 @@ func (a *App) initPlugins() {
 				a.wakePoll()
 			},
 		},
-		RegisterGuest: guest.Register,
+		RegisterGuest: guest.RegisterForHost,
 	})
 	if err != nil {
 		a.emitLog("plugin", "Could not initialize plugin manager: "+err.Error())
@@ -765,9 +765,7 @@ func (a *App) GetPluginUIContributions() PluginUIContributions {
 	if kr != nil {
 		out.RuntimeKinds = kr.List()
 	}
-	if dr != nil {
-		out.Drivers = dr.Summaries()
-	}
+	out.Drivers = desktopDriverSummaries(dr)
 	return out
 }
 
@@ -829,10 +827,39 @@ func (a *App) ListDrivers() []driver.DriverSummary {
 	a.mu.Lock()
 	dr := a.driverRouter
 	a.mu.Unlock()
-	if dr == nil {
+	return desktopDriverSummaries(dr)
+}
+
+func desktopDriverSummaries(router *driver.Router) []driver.DriverSummary {
+	list := router.Summaries()
+	if !guest.UsesAppleVirtualization() {
+		return list
+	}
+	for i := range list {
+		if list[i].ID == guest.AppleDriverID() {
+			list[i].Builtin = true
+			list[0], list[i] = list[i], list[0]
+			break
+		}
+	}
+	return list
+}
+
+func (a *App) nativeVirtualizationStatus() *host.AppleVirtualizationStatus {
+	if !guest.UsesAppleVirtualization() {
 		return nil
 	}
-	return dr.Summaries()
+	a.appleVZProbeOnce.Do(func() {
+		ctx, cancel := context.WithTimeout(a.baseCtx(), 5*time.Second)
+		defer cancel()
+		if err := guest.ProbeAppleVirtualization(ctx); err != nil {
+			a.appleVZProbe.Detail = host.RedactText(err.Error())
+			return
+		}
+		a.appleVZProbe.Ready = true
+	})
+	status := a.appleVZProbe
+	return &status
 }
 
 func (a *App) CreateVMWithDriver(req driver.CreateRequest) error {
@@ -874,8 +901,12 @@ func (a *App) CreateVMWithDriver(req driver.CreateRequest) error {
 	if issues := drv.ValidateCreate(ctx, req); len(issues) > 0 {
 		return errors.New(issues[0].Message)
 	}
-	w := vmstart.LineWriter(func(line string) { a.emitVMLogForDriver(req.DriverID, req.Name, line) })
-	if err := drv.Create(ctx, req, w, w); err != nil {
+	w := vmstart.LineWriter(func(line string) { a.emitVMLogForDriver(drv.ID(), req.Name, line) })
+	if drv.ID() == guest.AppleDriverID() {
+		if err := a.restoreAppleVM(dr, drv, req, w); err != nil {
+			return err
+		}
+	} else if err := drv.Create(ctx, req, w, w); err != nil {
 		return err
 	}
 	if mgr != nil {
@@ -887,6 +918,29 @@ func (a *App) CreateVMWithDriver(req driver.CreateRequest) error {
 	a.wakePoll()
 	a.emitStateChanged()
 	return nil
+}
+
+func (a *App) restoreAppleVM(router *driver.Router, drv driver.Driver, req driver.CreateRequest, w vmstart.LineWriter) error {
+	ctx, cancel := context.WithCancel(a.baseCtx())
+	defer cancel()
+	a.selectionMu.Lock()
+	a.mu.Lock()
+	stillCurrent := a.driverRouter == router && !a.allowQuit && a.quitMode == ""
+	a.mu.Unlock()
+	if !stillCurrent {
+		a.selectionMu.Unlock()
+		return errors.New("virtual machine restore could not start because the workspace changed")
+	}
+	a.ensureTaskEmitter()
+	id := tasks.start("vm-restore", req.Name, driver.NewVMRef(drv.ID(), req.Name).Key(), cancel)
+	a.selectionMu.Unlock()
+	defer func() {
+		a.wakePoll()
+		a.emitStateChanged()
+	}()
+	err := drv.Create(ctx, req, w, w)
+	tasks.finish(id, req.Name, err)
+	return err
 }
 
 // InspectPluginArchive runs the unified static security scanner on a local .zip

@@ -13,7 +13,8 @@ import { VMPage } from './components/VMPage'
 import { buildFallbackChain, I18nKey, localeDir, locText, parseAppError, resolveActiveLocale, setPluginLocales, t } from './i18n'
 import { defaultGuestLang, recommendedMemoryGB } from './lib/format'
 import { initialWizardResolution } from './lib/displayResolution'
-import { isMacOSDriver, liveVMInfo, splitEndpoints, vmFeatures } from './lib/endpoints'
+import { isMacOSDriver, liveVMInfo, primaryVMAccess, vmFeatures } from './lib/endpoints'
+import { defaultGuestDriver, eligibleGuestDrivers, isAppleSilicon, needsRuntimeSetup } from './lib/guestDrivers'
 import { resolveFullscreenHotkey } from './lib/fullscreenHotkey'
 import { LogLine, appendLog, createLogLine } from './lib/logs'
 import { macOSMajor } from './macos/macosRelease'
@@ -31,7 +32,7 @@ import { vmRefKey } from './lib/vmRef'
 import { closePluginDialog, closePluginView, emptyPluginViewState, matchViewCondition, openPluginView, pluginViewKey, prunePluginViews, type PluginViewRoute, type PluginViewState } from './lib/pluginViewRouter'
 import { publishPluginHostEvent } from './lib/pluginViewEvents'
 import { buildSafePluginAssetURL } from './lib/pluginAssets'
-import { ActiveThemePayload, AppState, CachedInstaller, CreateOpts, Locale, PluginUIContributions, Task, VMAction, VMBusyAction, VMDetail, VMInfo, VMListItem, ViewContribution } from './types'
+import { ActiveThemePayload, AppState, CachedInstaller, CreateOpts, DriverSummary, Locale, PluginUIContributions, Task, VMAction, VMBusyAction, VMDetail, VMInfo, VMListItem, ViewContribution } from './types'
 import { Tip, TooltipProvider } from './ui/controls'
 import { errorToast, Toaster, type ToastInput, useToasts } from './ui/toast'
 import { BrandMark, ThemeDecorations, ThemeVisualsProvider } from './ui/themeVisuals'
@@ -106,6 +107,8 @@ export const App: React.FC = () => {
   const [vmInfoLoaded, setVMInfoLoaded] = useState<VMInfo | null>(null)
   const [detailRevision, setDetailRevision] = useState(0)
   const [showWizard, setShowWizard] = useState(false)
+  const [wizardDrivers, setWizardDrivers] = useState<DriverSummary[]>([])
+  const loadingWizardDrivers = useRef(false)
   const [wizardDraft, setWizardDraft] = useState<WizardDraft | null>(null)
   const [pendingCreates, setPendingCreates] = useState<string[]>([])
   const [showSettings, setShowSettings] = useState(false)
@@ -488,7 +491,8 @@ export const App: React.FC = () => {
   const pending = selectedVM ? (state?.pending_changes[vmRefKey(selectedVM)] ?? []) : []
   const fixedModeSupported = state?.active_runtime?.manifest.capabilities?.some((c) => c.trim().toLowerCase() === 'display-fixed-mode') ?? false
   const diskCacheSupported = state?.active_runtime?.manifest.capabilities?.some((c) => c.trim().toLowerCase() === 'win32-native-aio') ?? false
-  const hostReady = !!state && state.host.whpx === 'ready' && !!state.active_runtime
+  const nativeHost = isAppleSilicon(state?.host)
+  const hostReady = !!state && (nativeHost ? !!state.host.apple_virtualization?.ready : state.host.whpx === 'ready' && !!state.active_runtime)
   const canSuspend = state?.can_suspend ?? false
   const fullscreenHotkey = state?.config.fullscreen_hotkey_enabled
     ? resolveFullscreenHotkey(state.config.fullscreen_hotkey)
@@ -595,14 +599,14 @@ export const App: React.FC = () => {
     try {
       const s = await api.GetState()
       setState(s)
-      setSetupStage(s?.active_runtime ? null : 'runtime')
+      setSetupStage(needsRuntimeSetup(s.host, !!s.active_runtime) ? 'runtime' : null)
     } catch (e) {
       console.warn('[app] GetState after setup failed:', e)
       fail(tr('failGeneric'), e)
-      setSetupStage('runtime')
+      setSetupStage(!nativeHost ? 'runtime' : null)
     }
   }
-  const showSetup = !!state && (state.needs_setup || setupStage === 'runtime')
+  const showSetup = !!state && (state.needs_setup || (!nativeHost && setupStage === 'runtime'))
   // The data folder opened read-only (internal/dataroot): nothing in it may be
   // changed, so the workspace gives way to a screen that explains why.
   const showReadOnly = !!state && !showSetup && !!state.data_root_status?.read_only
@@ -787,15 +791,6 @@ export const App: React.FC = () => {
     }
   }
 
-  // Hosted VMs have no window: the primary action is their best ready endpoint.
-  const openEndpoint = (vm: VMListItem, kind: string) => {
-    api.OpenVMEndpoint(vm.driver_id ?? '', vm.name, kind, '').catch((e) => fail(tr('failEndpointOpen'), e))
-  }
-  const openPrimaryEndpoint = (vm: VMListItem) => {
-    const { primary } = splitEndpoints(vm.endpoints)
-    if (primary) openEndpoint(vm, primary.kind)
-  }
-
   // Actions that only the macOS driver implements (name-based or macOS guest features).
   const MACOS_ONLY_ACTIONS: readonly VMAction[] = [
     'finishInstall', 'enterRecovery', 'attachInstaller', 'attachGuestTools', 'detachGuestTools',
@@ -810,13 +805,10 @@ export const App: React.FC = () => {
     const features = vmFeatures(actionVM)
     if (!canSuspendVM(actionVM) && (action === 'suspend' || action === 'resume')) return
     if (!features.macos && MACOS_ONLY_ACTIONS.includes(action)) return
+    if (action === 'focus' && !features.window) return
     if (action === 'fullscreen' && !features.fullscreen) return
     if (action === 'screenshot' && !features.screenshot) return
     if ((action === 'type' || action === 'sendText') && !features.sendText) return
-    if (action === 'focus' && !features.window) {
-      if (actionVM) openPrimaryEndpoint(actionVM)
-      return
-    }
     const activeBusy = vmBusy.current(key)
     if (
       activeBusy
@@ -883,9 +875,7 @@ export const App: React.FC = () => {
     onVMActionFor(name, action, st === 'running')
   }
 
-  // The state's own main action (Start, Resume while suspended, or Show Window while running), shared by
-  // Ctrl+Enter and a double-click in the sidebar. A running hosted VM has no window; its action is its
-  // best ready endpoint, and nothing when none is ready.
+  // Ctrl+Enter and sidebar double-click use the same primary action as the VM page.
   const primaryAction = (name: string) => {
     const vm = findVM(name)
     if (!vm) return
@@ -894,7 +884,13 @@ export const App: React.FC = () => {
     const st = state?.transitions[key] ?? vm.state
     if (st === 'stopped') onVMActionFor(key, 'start', false)
     else if (st === 'suspended') onVMActionFor(key, 'resume', false)
-    else if (st === 'running') onVMActionFor(key, 'focus', true)
+    else if (st === 'running') {
+      const access = primaryVMAccess(vmFeatures(vm), vm.endpoints)
+      if (access?.kind === 'window') onVMActionFor(key, 'focus', true)
+      else if (access?.kind === 'endpoint') {
+        api.OpenVMEndpoint(vm.driver_id ?? '', vm.name, access.endpoint.kind, '').catch((e) => fail(tr('failEndpointOpen'), e))
+      }
+    }
   }
 
   const confirmDelete = (keepFiles: boolean) => {
@@ -936,22 +932,34 @@ export const App: React.FC = () => {
     }, tr('toastCloned', { name: cloneName }))
   }
 
-  const openWizard = () => {
-    if (!state?.active_runtime) {
+  const loadWizardDrivers = async (fromInstaller: boolean) => {
+    if (!state || loadingWizardDrivers.current) return false
+    loadingWizardDrivers.current = true
+    try {
+      const drivers = eligibleGuestDrivers(await api.ListDrivers() ?? [], !!state.active_runtime)
+      if (defaultGuestDriver(drivers, state.host, fromInstaller)) {
+        setWizardDrivers(drivers)
+        return true
+      }
       setSelected(HOST_ID)
-      toasts.push({ kind: 'error', title: tr('noRuntimeAlert') })
-      return
+      toasts.push({ kind: 'error', title: tr(needsRuntimeSetup(state.host, !!state.active_runtime) ? 'noRuntimeAlert' : 'wizardNoDriver') })
+      return false
+    } catch (e) {
+      fail(tr('wizardDriverListFailed'), e)
+      return false
+    } finally {
+      loadingWizardDrivers.current = false
     }
+  }
+
+  const openWizard = async () => {
+    if (!(await loadWizardDrivers(false))) return
     setWizardDraft(null)
     setShowWizard(true)
   }
 
-  const openWizardWithInstaller = (item: CachedInstaller) => {
-    if (!state?.active_runtime) {
-      setSelected(HOST_ID)
-      toasts.push({ kind: 'error', title: tr('noRuntimeAlert') })
-      return
-    }
+  const openWizardWithInstaller = async (item: CachedInstaller) => {
+    if (!state || !(await loadWizardDrivers(true))) return
     const existing = new Set((state.vms ?? []).map((v) => v.name.toLowerCase()))
     let defaultName = 'macos-tahoe'
     for (let i = 2; existing.has(defaultName.toLowerCase()); i++) {
@@ -1407,6 +1415,7 @@ export const App: React.FC = () => {
                   locale={locale}
                   onRefresh={refresh}
                   onNewVM={openWizard}
+                  hostReady={hostReady}
                   onError={fail}
                   onToast={(title) => toasts.push({ kind: 'ok', title })}
                   runtimeTask={runtimeTask}
@@ -1462,7 +1471,12 @@ export const App: React.FC = () => {
           displayNames={displayNames}
           showWizard={showWizard}
           wizardDraft={wizardDraft}
+          wizardDrivers={wizardDrivers}
           onCloseWizard={() => { setShowWizard(false); setWizardDraft(null) }}
+          onDriverCreated={(driverID, name) => {
+            toasts.push({ kind: 'ok', title: tr('toastCreated', { name }) })
+            void refresh().then(() => setSelected(vmRefKey({ driver_id: driverID, name })))
+          }}
           onSubmitCreate={submitCreate}
           showSettings={showSettings}
           onCloseSettings={() => setShowSettings(false)}

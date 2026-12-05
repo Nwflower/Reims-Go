@@ -3,16 +3,21 @@ package cli
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/console"
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/lifecycle"
 	"github.com/Nwflower/reims-go/internal/macos/guest"
 	"github.com/Nwflower/reims-go/internal/macos/installer"
 	"github.com/Nwflower/reims-go/internal/macos/opencore"
@@ -23,6 +28,58 @@ import (
 )
 
 func defaultMacOSGuestLang(loc i18n.Locale) string { return opencore.DefaultGuestLang(loc) }
+
+func defaultCreateDriver() string {
+	if guest.UsesAppleVirtualization() {
+		return guest.AppleDriverID()
+	}
+	return driver.BuiltinReimsMacOSDriverID
+}
+
+func isAppleCreateDriver(id string) bool { return id == guest.AppleDriverID() }
+
+func nativeVirtualizationStatus(ctx context.Context) (bool, error) {
+	if !guest.UsesAppleVirtualization() {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return true, guest.ProbeAppleVirtualization(ctx)
+}
+
+func printAppleUsage(loc i18n.Locale) {
+	fmt.Println(i18n.T(loc, "cli.usage.apple.header"))
+	fmt.Println(i18n.T(loc, "cli.usage.line_cmd"))
+	fmt.Println()
+	for _, k := range []string{
+		"cli.usage.apple.doctor", "cli.usage.apple.create", "cli.usage.cmd_vm_list",
+		"cli.usage.apple.start", "cli.usage.apple.stop", "cli.usage.apple.delete",
+		"cli.usage.cmd_vm_set", "cli.usage.cmd_plugin", "cli.usage.cmd_version",
+	} {
+		fmt.Println(i18n.T(loc, k))
+	}
+}
+
+func printNativeDoctor(loc i18n.Locale, rep host.Report, cfg *config.Config, asJSON bool, probeErr error) error {
+	status := i18n.T(loc, "doctor.apple_virtualization.ready")
+	detail := ""
+	if probeErr != nil {
+		detail = i18n.FormatCLIError(loc, probeErr)
+		status = i18n.T(loc, "doctor.apple_virtualization.unavailable")
+	}
+	rep.AppleVirtualization = &host.AppleVirtualizationStatus{Ready: probeErr == nil, Detail: detail}
+	if asJSON {
+		return printJSON(map[string]any{"host": rep, "config": cfg, "runtime": nil})
+	}
+	fmt.Printf("=== %s ===\n", i18n.T(loc, "doctor.title"))
+	fmt.Printf("%-36s: %s/%s\n", i18n.T(loc, "doctor.os"), rep.OS, rep.Arch)
+	fmt.Printf("%-36s: %dC / %dT\n", i18n.T(loc, "doctor.cpu"), rep.PhysicalCores, rep.LogicalCPUs)
+	fmt.Printf("Apple Virtualization: %s\n", status)
+	if detail != "" {
+		fmt.Fprintln(os.Stderr, detail)
+	}
+	return nil
+}
 
 func requireDirectNetwork(vm driver.VMInfo) error {
 	if vm.Ref().DriverID != driver.BuiltinReimsMacOSDriverID {
@@ -61,6 +118,47 @@ func requireCLIMacOSEnabled(cfg *config.Config, loc i18n.Locale) error {
 		return errors.New(i18n.T(loc, "err.macos.disabled"))
 	}
 	return nil
+}
+
+func createAppleVM(ctx context.Context, cfg *config.Config, id, name, dir, ipsw string, cpus int, mem, disk string, start bool, flags *flag.FlagSet) error {
+	options := map[string]any{"restore_path": ipsw}
+	var unsupported error
+	flags.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "driver", "ipsw", "start":
+		case "cpus":
+			options["cpus"] = cpus
+		case "memory":
+			options["memory"] = mem
+		case "disk-size":
+			options["disk_size"] = disk
+		default:
+			unsupported = fmt.Errorf("--%s is not supported by the Apple Virtualization driver", f.Name)
+		}
+	})
+	if unsupported != nil {
+		return unsupported
+	}
+	if dir != "" {
+		return errors.New("the Apple Virtualization driver manages its VM directories under the data folder")
+	}
+	mgr, router, err := openCLIPluginManager(cfg, false)
+	if err != nil {
+		return err
+	}
+	defer mgr.Close()
+	drv, err := router.DriverByID(id)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := signal.NotifyContext(ctx, os.Interrupt)
+	defer cancel()
+	req := driver.CreateRequest{DriverID: drv.ID(), Name: name, Options: options}
+	if err := drv.Create(ctx, req, os.Stdout, os.Stderr); err != nil || !start {
+		return err
+	}
+	_, err = lifecycle.New(mgr.Registry(), router, nil).Start(ctx, driver.NewVMRef(drv.ID(), name), os.Stdout, os.Stderr)
+	return err
 }
 
 // macOSCreateOptions is the CLI-neutral input to the native macOS create flow.

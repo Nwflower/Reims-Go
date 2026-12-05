@@ -103,7 +103,7 @@ test('macOS VMs keep every action; other VMs follow their capabilities', () => {
   assert.equal(withAffinity.screenshot, false)
 })
 
-test('hosted VMs never offer window, fullscreen, affinity, screenshot or typing', () => {
+test('hosted VMs without a window or console do not offer process or display controls', () => {
   const hosted = lib.vmFeatures({
     driver_id: 'acme.wsl',
     capabilities: ['hosted', 'affinity', 'qmp', 'snapshot'],
@@ -115,6 +115,20 @@ test('hosted VMs never offer window, fullscreen, affinity, screenshot or typing'
   assert.equal(hosted.screenshot, false)
   assert.equal(hosted.sendText, false)
   assert.equal(hosted.snapshot, true)
+})
+
+test('a hosted native window takes priority over ready endpoints', () => {
+  const windowed = lib.vmFeatures({ driver_id: 'example.native', capabilities: ['hosted', 'window', 'affinity'] })
+  const ssh = ep('ssh')
+  assert.equal(windowed.window, true)
+  assert.equal(windowed.fullscreen, false)
+  assert.equal(windowed.affinity, false)
+  assert.deepEqual(lib.primaryVMAccess(windowed, [ssh]), { kind: 'window' })
+  assert.deepEqual(lib.primaryVMAccess(windowed, []), { kind: 'window' })
+
+  const endpointOnly = lib.vmFeatures({ driver_id: 'example.wsl', capabilities: ['hosted'] })
+  assert.deepEqual(lib.primaryVMAccess(endpointOnly, [ssh]), { kind: 'endpoint', endpoint: ssh })
+  assert.equal(lib.primaryVMAccess(endpointOnly, [ep('ssh', false)]), undefined)
 })
 
 test('a hosted VM offers screenshots and typing only when its driver serves a console', () => {

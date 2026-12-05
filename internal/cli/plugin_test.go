@@ -21,11 +21,14 @@ func TestMacOSPluginDisableAndVMInventory(t *testing.T) {
 		_, err := run(append(args, command...))
 		return err
 	}
+	if isAppleCreateDriver(defaultCreateDriver()) {
+		t.Skip("this test exercises registration and toggling of the Reims vGPU driver")
+	}
 	t.Setenv("REIMS_CTL_CONFIG_DIR", filepath.Join(root, "config", "reims-ctl"))
 	if err := runCLI("plugin", "disable", "builtin.guest.macos"); err != nil {
 		t.Fatalf("disable without a runtime or VMs: %v", err)
 	}
-	for _, cmd := range [][]string{{"vm", "create", "--start", "mac"}, {"vm", "type", "mac", "test"}} {
+	for _, cmd := range [][]string{{"vm", "create", "--driver", driver.BuiltinReimsMacOSDriverID, "--start", "mac"}, {"vm", "type", "mac", "test"}} {
 		if err := runCLI(cmd...); err == nil || err.Error() != i18n.T(i18n.EnUS, "err.macos.disabled") {
 			t.Fatalf("%v while disabled: %v", cmd, err)
 		}

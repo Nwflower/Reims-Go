@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadTestModule } from './load-test-module.mjs'
 
-const { creatingVMTasks, currentTask, findActiveOfflineTask, pruneFinishedTasks, taskDetail, upsertTask } =
+const { creatingVMTasks, currentTask, findActiveOfflineTask, pruneFinishedTasks, taskDetail, taskStopAction, taskTitle, upsertTask } =
   await loadTestModule(`export * from './lib/tasks'`)
 
 const task = (id, overrides = {}) => ({
@@ -39,6 +39,12 @@ test('taskDetail formats download speeds under 1 MB/s in KB/s', () => {
   assert.equal(taskDetail(task('tiny', { done: 1e6, total: 10e6, rate: 200 })), '1 MB / 10 MB · 1 KB/s')
   assert.equal(taskDetail(task('fast', { done: 2e9, total: 10e9, rate: 12.5e6 })), '2.0 GB / 10.0 GB · 12.5 MB/s')
   assert.equal(taskDetail(task('gig', { done: 2e9, total: 10e9, rate: 1.2e9 })), '2.0 GB / 10.0 GB · 1.2 GB/s')
+})
+
+test('guest restore is labeled as installing and can be canceled, not paused', () => {
+  const restore = task('macOS', { kind: 'vm-restore', installer_kind: '', installer_phase: '' })
+  assert.equal(taskTitle('en-US', restore), 'Installing macOS on macOS')
+  assert.deepEqual(taskStopAction('en-US', restore), { kind: 'cancel', label: 'Cancel creation' })
 })
 
 test('creatingVMTasks lists only running vm-create tasks not yet present in vms, oldest first', () => {

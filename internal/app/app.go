@@ -122,31 +122,33 @@ type App struct {
 	trayMgr            *tray.Manager
 	allowQuit          bool
 	launchPrevDataRoot string
-	quitMode       string
-	vmStarts       sync.WaitGroup
-	lastVMs        []driver.VMListItem
-	lastVMsAt      time.Time // when pollVMs last refreshed lastVMs; zero = stale
-	lastVMListErr  error
-	pollWake       chan struct{} // wakePoll: run pollVMs now instead of at its next tick
-	diskPaths      map[string]cachedDiskPath
-	procSamples    map[string]host.ProcessSample
-	recentLogs     []string
-	needsSetup     bool
-	root           dataroot.Status          // how the current data folder opened (dataroot_flow.go)
-	launch         cli.WindowArgs           // flags this window was started with (window_launch.go)
-	trayIcon       []byte                   // embedded PNG passed in from package main
-	logCaptures    map[string][]*logCapture // emitLog source → captures (window_launch.go)
-	pluginMgr      *plugin.Manager
-	pluginMarket   *market.MarketClient
-	controlServer  *control.Server
-	driverRouter   *driver.Router
-	vmStateTable   *driver.StateTable
-	lifecycleSvc   *vmlifecycle.Service
-	runtimeKinds   *rt.KindRegistry
-	uiHealth       uiHealthState
-	themeMode      string
-	vmClosePrompts sync.Map
-	displayHost    vmDisplayHost
+	quitMode           string
+	vmStarts           sync.WaitGroup
+	lastVMs            []driver.VMListItem
+	lastVMsAt          time.Time // when pollVMs last refreshed lastVMs; zero = stale
+	lastVMListErr      error
+	pollWake           chan struct{} // wakePoll: run pollVMs now instead of at its next tick
+	diskPaths          map[string]cachedDiskPath
+	procSamples        map[string]host.ProcessSample
+	recentLogs         []string
+	needsSetup         bool
+	root               dataroot.Status          // how the current data folder opened (dataroot_flow.go)
+	launch             cli.WindowArgs           // flags this window was started with (window_launch.go)
+	trayIcon           []byte                   // embedded PNG passed in from package main
+	logCaptures        map[string][]*logCapture // emitLog source → captures (window_launch.go)
+	pluginMgr          *plugin.Manager
+	pluginMarket       *market.MarketClient
+	controlServer      *control.Server
+	driverRouter       *driver.Router
+	vmStateTable       *driver.StateTable
+	lifecycleSvc       *vmlifecycle.Service
+	runtimeKinds       *rt.KindRegistry
+	uiHealth           uiHealthState
+	appleVZProbeOnce   sync.Once
+	appleVZProbe       host.AppleVirtualizationStatus
+	themeMode          string
+	vmClosePrompts     sync.Map
+	displayHost        vmDisplayHost
 
 	displayPlacements sync.Map
 
@@ -191,15 +193,15 @@ func New(trayIcon []byte, launch cli.WindowArgs) (*App, Lifecycle) {
 		needsSetup:         needsSetup,
 		launch:             launch,
 		launchPrevDataRoot: launchPrevDataRoot,
-		trayIcon:       trayIcon,
-		transitions:    make(map[string]string),
-		pendingChanges: make(map[string][]PendingChange),
-		rebootWatchers: make(map[string]rebootWatcherEntry),
-		pollWake:       make(chan struct{}, 1),
-		diskPaths:      make(map[string]cachedDiskPath),
-		procSamples:    make(map[string]host.ProcessSample),
-		uiHealth:       uiHealthState{windowHidden: launch.Background},
-		displayHost:    vmDisplayHost{displays: host.ConnectedDisplays, move: host.MoveProcessWindowToDisplay},
+		trayIcon:           trayIcon,
+		transitions:        make(map[string]string),
+		pendingChanges:     make(map[string][]PendingChange),
+		rebootWatchers:     make(map[string]rebootWatcherEntry),
+		pollWake:           make(chan struct{}, 1),
+		diskPaths:          make(map[string]cachedDiskPath),
+		procSamples:        make(map[string]host.ProcessSample),
+		uiHealth:           uiHealthState{windowHidden: launch.Background},
+		displayHost:        vmDisplayHost{displays: host.ConnectedDisplays, move: host.MoveProcessWindowToDisplay},
 	}
 	a.hostAPI.app = a
 	a.hostAPI.pluginFiles = make(map[string]pluginFileGrant)
@@ -278,8 +280,8 @@ func (a *App) beforeClose(ctx context.Context) bool {
 		wailsRuntime.WindowHide(ctx)
 		return true
 	}
-	if tasks.hasRunningDownload() {
-		// Closing now would abort a download: ask first. The window's
+	if tasks.hasRunningDownload() || tasks.hasRunningRestore() {
+		// Closing now would abort a download or restore: ask first. The window's
 		// confirmation calls QuitApp, which lets the next close through.
 		a.emit("reims:confirm-close-downloads", true)
 		return true
@@ -374,6 +376,7 @@ func (a *App) GetState() AppState {
 	a.mu.Unlock()
 
 	rep := host.Inspect(cfgCopy.DataRoot)
+	rep.AppleVirtualization = a.nativeVirtualizationStatus()
 	if needsSetup || rootStatus.ReadOnly {
 		rep.PendingHypervisorBoot = host.ReadPendingHypervisorBoot("", rep.WHPX)
 	}

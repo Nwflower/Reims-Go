@@ -45,14 +45,16 @@ import {
   toggleWizardBorderless,
 } from '../lib/displayResolution'
 import { CachedInstaller, CreateOpts, DriverSummary, HostReport, Locale, Release, Task, ValidationIssue, VMNetworkSettings } from '../types'
-import { findActiveOfflineTask, taskInstallerPhase } from '../lib/tasks'
+import { findActiveOfflineTask, taskInstallerPhase, taskStopAction, taskTitle } from '../lib/tasks'
+import { isMacOSDriver } from '../lib/endpoints'
+import { defaultGuestDriver, hasRestoreImagePicker } from '../lib/guestDrivers'
+import { vmRefKey } from '../lib/vmRef'
 import { Button, IconButton } from '../ui/controls'
 import { NumberField, OptionCards, PopupSelect, RangeField, ScreenArt, Segmented, SetGroup, SetRow, Switch } from '../ui/settings'
 import { Modal } from '../ui/dialog'
 import { api } from '../wails'
 
 const SchemaForm = lazy(() => import('./SchemaForm').then((m) => ({ default: m.SchemaForm })))
-const BUILTIN_MACOS_DRIVER = 'builtin.driver.reims-macos'
 
 /** Reopen the wizard where the user left it (e.g. after a failed create). */
 export interface WizardDraft {
@@ -64,11 +66,14 @@ export interface WizardDraft {
 interface Props {
   locale: Locale
   host: HostReport
+  drivers: DriverSummary[]
   fixedModeSupported?: boolean
   captureSupported?: boolean
   tasks?: Task[]
   draft?: WizardDraft | null
+  onCancelTask: (id: string) => Promise<void>
   onClose: () => void
+  onDriverCreated: (driverID: string, name: string) => void
   /** Called with the cleaned payload; the caller runs the create in the background. */
   onSubmit: (payload: CreateOpts, draft: WizardDraft) => void
 }
@@ -93,7 +98,7 @@ const SOURCES: { mode: 'offline' | 'apple' | 'installer' | 'disk'; icon: LucideI
   { mode: 'disk', icon: HardDrive, title: 'srcDiskTitle', sub: 'srcDiskSub' },
 ]
 
-export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported = false, captureSupported = false, tasks = [], draft, onClose, onSubmit }) => {
+export const CreateWizard: React.FC<Props> = ({ locale, host, drivers, fixedModeSupported = false, captureSupported = false, tasks = [], draft, onCancelTask, onClose, onDriverCreated, onSubmit }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const [step, setStep] = useState(draft?.step ?? 1)
   // Once the user has reached the review step, keep validating so step markers stay current.
@@ -102,21 +107,16 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported
   const [err, setErr] = useState('')
   const [issues, setIssues] = useState<ValidationIssue[]>([])
   const [cmdPreview, setCmdPreview] = useState('')
-  const [drivers, setDrivers] = useState<DriverSummary[]>([])
-  const [driverID, setDriverID] = useState(BUILTIN_MACOS_DRIVER)
+  const [driverID, setDriverID] = useState(() => defaultGuestDriver(drivers, host, !!draft)?.id ?? '')
   const [driverOpts, setDriverOpts] = useState<Record<string, unknown>>({})
   const [driverCreating, setDriverCreating] = useState(false)
+  const [canceling, setCanceling] = useState(false)
   const [dependencyBusy, setDependencyBusy] = useState(false)
   const [dependencyRefresh, setDependencyRefresh] = useState(0)
   const [validationRefresh, setValidationRefresh] = useState(0)
 
-  useEffect(() => {
-    let live = true
-    api.ListDrivers().then((list) => { if (live) setDrivers(list ?? []) }).catch((e) => console.warn('[wizard] ListDrivers failed:', e))
-    return () => { live = false }
-  }, [])
   const activeDriver = drivers.find((d) => d.id === driverID)
-  const isCustomDriver = driverID !== BUILTIN_MACOS_DRIVER && !!activeDriver
+  const legacyDriver = !!activeDriver && isMacOSDriver(activeDriver.id)
 
   const defaultGraphics = host.recommended_gpu ? 'reims-vgpu' : 'vmware-svga'
   const [opts, setOpts] = useState<CreateOpts>(draft?.opts ?? {
@@ -157,10 +157,10 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported
 	const networkMode = opts.network_mode ?? (opts.network ? 'nat' : 'off')
 	const [networkAdapters, setNetworkAdapters] = useState<VMNetworkSettings['adapters'] | null>(null)
 	const [networkError, setNetworkError] = useState<ParsedAppError | null>(null)
-  const { plan: networkPlan, planning: networkPlanning, planError: networkPlanError } = useNetworkPlan(opts.name.trim(), networkMode, opts.uplink_guid ?? '', step >= 4 && networkMode === 'bridge', `${dependencyRefresh}:${locale}`)
+  const { plan: networkPlan, planning: networkPlanning, planError: networkPlanError } = useNetworkPlan(opts.name.trim(), networkMode, opts.uplink_guid ?? '', legacyDriver && step >= 4 && networkMode === 'bridge', `${dependencyRefresh}:${locale}`)
   const networkBlocked = networkMode === 'bridge' && (networkPlanning || !!networkPlanError || !networkPlan || !opts.uplink_guid)
 	useEffect(() => {
-		if (step !== 4 || networkMode !== 'bridge') return
+		if (!legacyDriver || step !== 4 || networkMode !== 'bridge') return
 		let active = true
 		setNetworkError(null)
 		api.ListNetworkAdapters().then((list) => {
@@ -170,7 +170,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported
 			if (connected.length === 1) setOpts((current) => current.uplink_guid ? current : { ...current, uplink_guid: connected[0].guid })
 		}).catch((error) => { if (active) setNetworkError(parseAppError(error)) })
 		return () => { active = false }
-	}, [step, networkMode, locale])
+	}, [legacyDriver, step, networkMode, locale])
   const windowPresets = windowDisplayPresets(host, fixedModeSupported)
   const fullscreenPresets = fullscreenDisplayPresets(host)
   const activePresets: FullscreenDisplayPreset[] = opts.borderless ? fullscreenPresets : windowPresets
@@ -218,7 +218,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported
   const [cached, setCached] = useState<CachedInstaller[]>([])
   const [releasesErr, setReleasesErr] = useState('')
   useEffect(() => {
-    if (opts.source_mode !== 'offline' || releases) return
+    if (!legacyDriver || opts.source_mode !== 'offline' || releases) return
     let live = true
     api.ListInstallers().then((l) => { if (live) setCached(l ?? []) }).catch((e) => console.warn('[wizard] ListInstallers failed:', e))
     api.ListOfflineReleases()
@@ -229,7 +229,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported
       })
       .catch((e) => { if (live) setReleasesErr(String(e).replace(/^Error:\s*/, '')) })
     return () => { live = false }
-  }, [opts.source_mode])
+  }, [legacyDriver, opts.source_mode])
   const isCached = (v: string) => cached.some((c) => c.kind === 'offline' && !c.partial && c.version === v)
   const activeRelease = (v: string) => findActiveOfflineTask(tasks, v)
   const chosenRelease = releases?.find((r) => r.version === opts.macos)
@@ -246,7 +246,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported
   }, [reviewed, issues.length])
 
   useEffect(() => {
-    if (!reviewed && step !== REVIEW_STEP) return
+    if (!legacyDriver || (!reviewed && step !== REVIEW_STEP)) return
     let live = true
     setChecking(true)
     const timer = setTimeout(() => {
@@ -262,7 +262,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported
         .finally(() => { if (live) setChecking(false) })
     }, 200)
     return () => { live = false; clearTimeout(timer) }
-  }, [step, reviewed, effectiveOpts, validationRefresh, captureSupported])
+  }, [legacyDriver, step, reviewed, effectiveOpts, validationRefresh, captureSupported])
 
   const pickDir = async () => {
     const dir = await api.PickDirectory(tr('vmDir'))
@@ -290,11 +290,12 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported
   const memMax = Math.max(Math.floor((host.total_ram_gb || 16) * 0.85), memRec, 4)
   const memGB = Math.round(parseMemoryGB(opts.memory) ?? memRec)
   const steps: I18nKey[] = ['step1', 'step2', 'step3', 'step4', 'step5']
-
+  const ref = vmRefKey({ driver_id: driverID, name: opts.name.trim() })
+  const restoreTask = driverCreating ? tasks.find((task) => task.kind === 'vm-restore' && task.status === 'running' && task.vm === ref) : undefined
 
   return (
-    <Modal className="wizard-dialog" title={tr('wizardTitle')} closeLabel={tr('close')} onClose={onClose}>
-      <nav className="wizard-steps" aria-label={tr('wizardTitle')}>
+    <Modal className="wizard-dialog" title={tr('wizardTitle')} closeLabel={tr('close')} dismissable={!driverCreating} onClose={onClose}>
+      {legacyDriver && <nav className="wizard-steps" aria-label={tr('wizardTitle')}>
         {steps.map((key, idx) => {
           const n = idx + 1
           const bad = issueSteps.has(n) && n !== REVIEW_STEP
@@ -312,10 +313,16 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported
             </button>
           )
         })}
-      </nav>
+      </nav>}
 
       <div className="dialog-body">
-        {err && <div className="notice notice-error">{err}</div>}
+        {err && <div className="notice notice-error" role="alert">{err}</div>}
+        {restoreTask && (
+          <div role="status" className="hstack">
+            <span>{taskTitle(locale, restoreTask)}</span>
+            <progress aria-label={taskTitle(locale, restoreTask)} max={100} value={restoreTask.percent >= 0 ? restoreTask.percent : undefined} />
+          </div>
+        )}
 
         <div key={step} className="step-anim">
         {step === 1 && (
@@ -324,6 +331,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported
               <SetGroup title={tr('wizardDriverGroup')}>
                 <SetRow
                   title={tr('wizardDriverType')}
+                  disabled={driverCreating}
                   control={
                     <PopupSelect
                       label={tr('wizardDriverType')}
@@ -332,27 +340,34 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported
                         value: d.id,
                         label: locText(d.name, locale, d.id),
                       }))}
-                      onChange={(id) => { setDriverID(id); setErr('') }}
+                      onChange={(id) => { setDriverID(id); setDriverOpts({}); setErr('') }}
                     />
                   }
                 />
               </SetGroup>
             )}
-            {isCustomDriver ? (
+            {!activeDriver ? <div className="notice notice-error" role="alert">{tr('wizardNoDriver')}</div> : !legacyDriver ? (
               <div className="stack-3">
                 <SetGroup title={tr('wizardBasics')}>
                   <SetRow
                     title={tr('vmName')}
-                    control={<input className="input rg-p-input" value={opts.name} onChange={(e) => set({ name: e.target.value })} />}
+                    disabled={driverCreating}
+                    control={<input aria-label={tr('vmName')} className="input rg-p-input" value={opts.name} onChange={(e) => set({ name: e.target.value })} />}
                   />
                 </SetGroup>
                 {activeDriver.create_schema && (
                   <Suspense fallback={null}>
                     <SchemaForm
+                      key={activeDriver.id}
                       locale={locale}
                       schema={activeDriver.create_schema}
                       values={driverOpts}
+                      disabled={driverCreating}
                       onChange={setDriverOpts}
+                      filePicker={activeDriver.builtin ? {
+                        supports: (prop) => hasRestoreImagePicker(activeDriver, prop),
+                        pick: (label) => api.PickFile(label, '*.ipsw'),
+                      } : undefined}
                     />
                   </Suspense>
                 )}
@@ -703,7 +718,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported
 					{networkAdapters?.length === 0 && <span className="muted">{tr('bridgeNoAdapters')}</span>}
 				</div>} />}
               {networkMode === 'bridge' && <>
-                <NpcapDependency plan={networkPlan} locale={locale} disabled={checking || driverCreating} onBusy={setDependencyBusy} onInstalled={() => setDependencyRefresh((value) => value + 1)} />
+                <NpcapDependency plan={networkPlan} locale={locale} disabled={checking} onBusy={setDependencyBusy} onInstalled={() => setDependencyRefresh((value) => value + 1)} />
                 {networkPlanning && <div className="srow-desc" role="status">{tr('bridgePlanPending')}</div>}
                 <NetworkErrorNotice error={networkPlanError} locale={locale} />
               </>}
@@ -779,26 +794,38 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, fixedModeSupported
       </div>
 
       <div className="dialog-foot">
-        <Button variant="ghost" disabled={step === 1 || isCustomDriver} onClick={() => setStep(step - 1)}>{tr('back')}</Button>
-        {isCustomDriver ? (
+        {legacyDriver && <Button variant="ghost" disabled={step === 1} onClick={() => setStep(step - 1)}>{tr('back')}</Button>}
+        {restoreTask && (
+          <Button variant="ghost" busy={canceling} disabled={canceling} onClick={async () => {
+            setCanceling(true)
+            try {
+              await onCancelTask(restoreTask.id)
+            } catch (e) {
+              setErr(parseAppError(e).summary)
+              setCanceling(false)
+            }
+          }}>
+            {taskStopAction(locale, restoreTask).label}
+          </Button>
+        )}
+        {!legacyDriver ? (
           <Button
             variant="primary"
             busy={driverCreating}
-            disabled={!opts.name.trim() || driverCreating}
+            disabled={!activeDriver || !opts.name.trim() || driverCreating}
             onClick={async () => {
+              const name = opts.name.trim()
               setDriverCreating(true)
               setErr('')
               try {
-                await api.CreateVMWithDriver({
-                  driver_id: driverID,
-                  name: opts.name.trim(),
-                  dir: opts.dir,
-                  options: driverOpts,
-                })
+                await api.CreateVMWithDriver({ driver_id: driverID, name, dir: opts.dir, options: driverOpts })
+                onDriverCreated(driverID, name)
                 onClose()
               } catch (e) {
-                setErr(parseAppError(e).summary)
+                const message = parseAppError(e).summary
+                setErr(/\bcontext canceled\b/i.test(message) ? tr('toastCreateCanceled', { name }) : message)
               } finally {
+                setCanceling(false)
                 setDriverCreating(false)
               }
             }}

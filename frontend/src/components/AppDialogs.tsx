@@ -8,7 +8,7 @@ import { I18nKey, t } from '../i18n'
 import { latestVMStats } from '../lib/vmStats'
 import { vmRefKey } from '../lib/vmRef'
 import type { PluginViewRoute } from '../lib/pluginViewRouter'
-import type { AppState, CreateOpts, Locale, Task, VMDetail, VMListItem, ViewContribution } from '../types'
+import type { AppState, CreateOpts, DriverSummary, Locale, Task, VMDetail, VMListItem, ViewContribution } from '../types'
 import { Button } from '../ui/controls'
 import { ConfirmDialog, Modal } from '../ui/dialog'
 import type { ToastInput } from '../ui/toast'
@@ -33,7 +33,9 @@ interface AppDialogsProps {
 
   showWizard: boolean
   wizardDraft: WizardDraft | null
+  wizardDrivers: DriverSummary[]
   onCloseWizard: () => void
+  onDriverCreated: (driverID: string, name: string) => void
   onSubmitCreate: (payload: CreateOpts, draft: WizardDraft) => void
 
   showSettings: boolean
@@ -87,7 +89,7 @@ export const AppDialogs: React.FC<AppDialogsProps> = (props) => {
   const {
     locale, state, detail, selectedVM, selectedIsMacOS, effectiveState,
     fixedModeSupported, diskCacheSupported, runningVMCount, tasks, displayNames,
-    showWizard, wizardDraft, onCloseWizard, onSubmitCreate,
+    showWizard, wizardDraft, wizardDrivers, onCloseWizard, onDriverCreated, onSubmitCreate,
     showSettings, onCloseSettings, onSavedSettings,
     affinityTarget, affinityVersion, onOpenAffinity, onCloseAffinity, onAffinityApplied,
     updateConfirming, updateLatest, onCancelInstallUpdate, onConfirmInstallUpdate,
@@ -109,11 +111,14 @@ export const AppDialogs: React.FC<AppDialogsProps> = (props) => {
           <CreateWizard
             locale={locale}
             host={state.host}
+            drivers={wizardDrivers}
             fixedModeSupported={fixedModeSupported}
             captureSupported={state.runtime_capture_supported}
             tasks={tasks}
             draft={wizardDraft}
+            onCancelTask={api.CancelTask}
             onClose={onCloseWizard}
+            onDriverCreated={onDriverCreated}
             onSubmit={onSubmitCreate}
           />
         </Suspense>

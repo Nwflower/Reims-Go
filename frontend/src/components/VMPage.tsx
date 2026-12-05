@@ -31,7 +31,7 @@ import {
   endpointKey,
   guestFamilyOf,
   isMacOSDriver as isMacOSDriverID,
-  splitEndpoints,
+  primaryVMAccess,
   vmFeatures,
 } from '../lib/endpoints'
 import { useVMStats } from '../lib/vmStats'
@@ -163,9 +163,8 @@ export const VMPage: React.FC<Props> = ({
   const guestArt = !isMacOSDriver && hasGuestArt(guestFamily)
   const phase = vmInfo?.phase
   const waitingForGuest = running && vmInfo?.ready === false
-  // A running hosted VM has no window: its best ready endpoint is the header action.
-  const { primary: bestEndpoint } = splitEndpoints(vmInfo?.endpoints)
-  const promotedEndpoint = features.hosted && running ? bestEndpoint : undefined
+  const access = running ? primaryVMAccess(features, vmInfo?.endpoints) : undefined
+  const promotedEndpoint = access?.kind === 'endpoint' ? access.endpoint : undefined
   const endpoints = useEndpointActions({ locale, driverID, name, onCopy, onError })
   const { endpointBusy, runEndpointAction, endpointActionLabel, endpointKindLabel } = endpoints
   // Polled here rather than in App so each tick re-renders only this page.
@@ -242,27 +241,23 @@ export const VMPage: React.FC<Props> = ({
     primary = <Button variant="primary" busy>{tr('state_resuming')}</Button>
   } else if (running) {
     const showLabel = tr(guideActive ? 'showInstallGuide' : 'showWindow')
-    if (features.hosted) {
-      // No window to show: the header action is the best ready endpoint, and with none ready there is no
-      // primary action at all (a disabled button never takes the primary slot).
-      if (promotedEndpoint) {
-        const action = defaultEndpointAction(promotedEndpoint.kind)
-        const label = action ? endpointActionLabel(promotedEndpoint.kind, action) : endpointKindLabel(promotedEndpoint.kind)
-        primary = (
-          <Tip label={label} shortcut={PRIMARY_SHORTCUT}>
-            <Button
-              variant="primary"
-              icon={endpointIcon(promotedEndpoint.kind, 14)}
-              busy={endpointBusy === `${endpointKey(promotedEndpoint)}:`}
-              disabled={busy}
-              onClick={() => runEndpointAction(promotedEndpoint, '')}
-            >
-              {label}
-            </Button>
-          </Tip>
-        )
-      }
-    } else {
+    if (promotedEndpoint) {
+      const action = defaultEndpointAction(promotedEndpoint.kind)
+      const label = action ? endpointActionLabel(promotedEndpoint.kind, action) : endpointKindLabel(promotedEndpoint.kind)
+      primary = (
+        <Tip label={label} shortcut={PRIMARY_SHORTCUT}>
+          <Button
+            variant="primary"
+            icon={endpointIcon(promotedEndpoint.kind, 14)}
+            busy={endpointBusy === `${endpointKey(promotedEndpoint)}:`}
+            disabled={busy}
+            onClick={() => runEndpointAction(promotedEndpoint, '')}
+          >
+            {label}
+          </Button>
+        </Tip>
+      )
+    } else if (access?.kind === 'window') {
       primary = (
         <Tip label={showLabel} shortcut={PRIMARY_SHORTCUT}>
           <Button variant="primary" icon={<AppWindow size={14} aria-hidden="true" />} busy={busyAction === 'focus'} disabled={busy} onClick={() => onAction('focus')}>

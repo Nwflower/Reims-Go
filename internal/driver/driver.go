@@ -41,6 +41,7 @@ const (
 	// CapHosted marks VMs the driver runs itself: the host does not spawn,
 	// watch, pin or window-manage a process for them.
 	CapHosted     = "hosted"
+	CapWindow     = "window" // a hosted driver can bring its own viewer forward
 	CapConsole    = "console"
 	CapTPM        = "tpm"
 	CapRDP        = "rdp"
@@ -235,6 +236,11 @@ type OptimizationAdvisor interface {
 // clones, custom actions) (§5.3).
 type ActionDriver interface {
 	InvokeAction(ctx context.Context, vmName, action string, params map[string]any) (any, error)
+}
+
+// WindowDriver lets a hosted driver bring its own guest viewer forward.
+type WindowDriver interface {
+	ShowWindow(context.Context, string) error
 }
 
 // LogDriver exposes driver-owned serial and QEMU logs.

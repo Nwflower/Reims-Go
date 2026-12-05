@@ -235,7 +235,7 @@ func RedactDiagnosticText(raw string, cfg RunConfig) string {
 	for _, secret := range []string{cfg.FullName, cfg.AccountName} {
 		s := strings.TrimSpace(secret)
 		runeLen := utf8.RuneCountInString(s)
-		if runeLen >= 4 {
+		if runeLen >= 4 || (runeLen >= 2 && !isPureASCIIName(s)) {
 			out = replaceCaseInsensitive(out, s, "<user>")
 		} else if runeLen >= 2 {
 			out = replaceCaseInsensitiveWholeWord(out, s, "<user>")
@@ -264,6 +264,15 @@ func replaceCaseInsensitive(s, old, repl string) string {
 		return strings.ReplaceAll(s, old, repl)
 	}
 	return re.ReplaceAllLiteralString(s, repl)
+}
+
+func isPureASCIIName(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
 }
 
 func isDiagWordRune(r rune) bool {

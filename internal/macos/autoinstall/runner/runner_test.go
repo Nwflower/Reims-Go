@@ -2015,6 +2015,58 @@ func TestRedactDiagnosticTextRespectsWordBoundaryForShortNames(t *testing.T) {
 	if !strings.Contains(got, "Welcome <user>!") || !strings.Contains(got, "User: <user>.") {
 		t.Fatalf("expected standalone short names replaced with <user>, got %q", got)
 	}
+
+	// Short CJK names (no spaces between characters) must still be redacted inside adjacent CJK text.
+	cjkGot := RedactDiagnosticText("欢迎李明使用李明的Mac", RunConfig{FullName: "李明"})
+	if strings.Contains(cjkGot, "李明") {
+		t.Fatalf("short CJK name leaked inside adjacent CJK text: %q", cjkGot)
+	}
+	if cjkGot != "欢迎<user>使用<user>的Mac" {
+		t.Fatalf("unexpected CJK redaction result: %q", cjkGot)
+	}
+}
+
+func TestTerminalPromptRecognizesSh32AndBoundsUnreadyForegroundLoop(t *testing.T) {
+	for _, prompt := range []string{"-sh-3.2# ", "sh-3.2# ", "-zsh", "root#"} {
+		if !terminalLooksReady(prompt) {
+			t.Fatalf("terminalLooksReady(%q) = false, want true", prompt)
+		}
+	}
+	eng, err := rules.LoadEngine(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mh := &mockHost{
+		screens: []mockScreen{{
+			rois: map[string]vision.ROIScan{
+				"menu_bar": scanText("Terminal Shell Edit", image.Rect(40, 4, 260, 28)),
+				"terminal": scanText("", image.Rect(100, 100, 400, 140)),
+			},
+		}},
+	}
+	cfg := RunConfig{
+		VM: "builtin.driver.reims-macos:term-fg-bound", Mode: ModeRecoveryOnly,
+		GuestLang: "zh-Hans:0", SLAAccepted: true,
+	}
+	r, err := New(mh, &mockLocator{host: mh}, eng, t.TempDir(), cfg, Options{DisableSleep: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		for i := 0; i < 100; i++ {
+			if r.Status().Status == StatusPausedForUser {
+				cancel()
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		cancel()
+	}()
+	_ = r.stepOfflineTerminal(ctx, NewWatchdog(WatchdogConfig{}, time.Now()))
+	if st := r.Status(); st.Status != StatusPausedForUser || st.PauseReason != "terminal_not_ready" {
+		t.Fatalf("expected foreground Terminal without prompt to pause with terminal_not_ready, got %+v", st)
+	}
 }
 
 func TestWaitAfterRuleActionHonorsWaitChangeMSAndStopsOnVisualDiff(t *testing.T) {

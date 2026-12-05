@@ -67,6 +67,7 @@ type Runner struct {
 	saveMu                sync.Mutex
 	savedSeq              uint64
 	inheritedRunningStage bool
+	terminalNotReadyPolls int
 	resumeCh              chan struct{}
 	cancel                context.CancelFunc
 	started               bool
@@ -758,7 +759,7 @@ func isTerminalMenuBar(menuText string) bool {
 }
 
 func terminalLooksReady(termText string) bool {
-	for _, tok := range []string{"-zsh", "-bash", "root#", "bash-", "zsh"} {
+	for _, tok := range []string{"-zsh", "-bash", "root#", "bash-", "zsh", "-sh-3.2#", "sh-3.2#", "-sh-3.2", "sh-3.2"} {
 		if rules.MatchPhrase(termText, tok, false) {
 			return true
 		}
@@ -831,26 +832,38 @@ func (r *Runner) stepOfflineTerminal(ctx context.Context, wd *Watchdog) error {
 	// If Terminal is already the foreground app (e.g. after resuming a paused session),
 	// inspect its output directly instead of re-launching Terminal.
 	if terminalForeground {
+		termText := ""
 		if termScan, err := r.locator.ScanROI(ctx, img, "terminal", nil); err == nil {
+			termText = termScan.Text
 			if rules.MatchPhrase(termScan.Text, "REIMS_INSTALLPKG_UNSUPPORTED", true) {
 				r.markProvisionFallbackNeeded()
 			}
 			if kw, danger := rules.DetectTerminalHighRiskKeyword(termScan.Text); danger {
+				r.terminalNotReadyPolls = 0
 				return r.pauseAndWaitResume(ctx, "terminal_safety_stop:"+kw, "恢复终端安全暂停（"+kw+"）", termScan.Text)
 			}
 			if terminalShowsInstallProgress(termScan.Text) {
+				r.terminalNotReadyPolls = 0
 				r.setState(ctx, StageInstallWait, StatusRunning, "正在写入 macOS 安装文件（自动监测跨重启进度）", "")
 				return nil
 			}
 			if terminalLooksReady(termScan.Text) {
+				r.terminalNotReadyPolls = 0
 				terminalAlreadyOpen = true
 			}
 		}
 		if !terminalAlreadyOpen {
-			// Terminal is already foreground but shell prompt is not ready yet; wait
-			// instead of falling through to recovery.main and re-launching Terminal.
-			return r.sleep(ctx, r.opts.PollInterval)
+			// Terminal is already foreground but shell prompt is not ready yet; wait a
+			// bounded number of polls instead of re-launching Terminal or spinning forever.
+			r.terminalNotReadyPolls++
+			if !r.opts.DisableSleep && r.terminalNotReadyPolls <= 3 {
+				return r.sleep(ctx, r.opts.PollInterval)
+			}
+			r.terminalNotReadyPolls = 0
+			return r.pauseAndWaitResume(ctx, "terminal_not_ready", "终端已打开但未检测到命令提示符，请确认终端就绪后点击继续", termText)
 		}
+	} else {
+		r.terminalNotReadyPolls = 0
 	}
 
 	if !terminalAlreadyOpen {

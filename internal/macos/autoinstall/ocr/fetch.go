@@ -334,6 +334,14 @@ func ImportOfflineBundle(zipPath, dataDir, expectedSHA256 string) (string, error
 			return "", err
 		}
 	}
+	// Remove any stale previously imported optional files (e.g. onnxruntime.dll or
+	// cls model from an earlier bundle) not present in this replacement bundle so
+	// manifest verification stays consistent across re-imports.
+	for name := range allowedFiles {
+		if _, kept := extractedHashes[name]; !kept {
+			_ = os.Remove(filepath.Join(ocrDir, name))
+		}
+	}
 	if err := writeRapidOCRManifest(ocrDir, extractedHashes); err != nil {
 		return "", err
 	}

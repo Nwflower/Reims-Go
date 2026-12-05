@@ -119,6 +119,28 @@ func TestImportOfflineBundleEnforcesSHA256AndZipSlip(t *testing.T) {
 		t.Fatal("IsRapidOCRInstalled returned false after valid offline import")
 	}
 
+	// Re-importing a replacement bundle WITHOUT optional onnxruntime.dll / cls model
+	// must prune stale files from the previous import so manifest verification still passes.
+	slimZip, slimHash := makeZip(map[string]string{
+		"slim/RapidOcrOnnx.dll":           "static-dll",
+		"slim/ch_PP-OCRv4_det_infer.onnx": "det2",
+		"slim/ch_PP-OCRv4_rec_infer.onnx": "rec2",
+		"slim/ppocr_keys_v1.txt":          "a\n",
+	})
+	slimPath := filepath.Join(t.TempDir(), "rapidocr-slim.zip")
+	if err := os.WriteFile(slimPath, slimZip, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ImportOfflineBundle(slimPath, dataDir, slimHash); err != nil {
+		t.Fatalf("re-import slim bundle failed: %v", err)
+	}
+	if !IsRapidOCRInstalled(dataDir) {
+		t.Fatal("IsRapidOCRInstalled returned false after re-importing bundle without optional files")
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "ocr", "onnxruntime.dll")); !os.IsNotExist(err) {
+		t.Fatalf("expected stale onnxruntime.dll pruned on re-import, stat err=%v", err)
+	}
+
 	// Tampering with RapidOcrOnnx.dll after import must fail manifest verification before load.
 	if err := os.WriteFile(filepath.Join(dataDir, "ocr", "RapidOcrOnnx.dll"), []byte("tampered-dll"), 0o644); err != nil {
 		t.Fatal(err)

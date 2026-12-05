@@ -122,8 +122,6 @@ export function GetVMEndpointCommand(arg1:string,arg2:string,arg3:string):Promis
 
 export function GetVMInfo(arg1:string,arg2:string):Promise<driver.VMInfo>;
 
-export function GetVMKeymap(arg1:string):Promise<app.VMKeymapStatus>;
-
 export function GetVMMacOS(arg1:string):Promise<string>;
 
 export function GetVMNetworkPlan(arg1:string,arg2:string,arg3:string):Promise<app.VMNetworkPlan>;
@@ -277,8 +275,6 @@ export function SetVMAffinity(arg1:string,arg2:string,arg3:app.VMAffinityUpdate)
 export function SetVMDisplay(arg1:string,arg2:string,arg3:string):Promise<app.VMDisplayStatus>;
 
 export function SetVMDriveShareSettings(arg1:string,arg2:boolean,arg3:Array<string>):Promise<app.DriveShareSettings>;
-
-export function SetVMKeymap(arg1:string,arg2:app.VMKeymapUpdate):Promise<app.VMKeymapStatus>;
 
 export function SetVMNote(arg1:string,arg2:string,arg3:string):Promise<void>;
 

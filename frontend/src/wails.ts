@@ -17,7 +17,7 @@ import {
 import type {
   ActiveThemePayload, AppState, CachedInstaller, DataRootChoice, DriverSummary,
   LogEntry, MarketBrowseResult, PluginInfo, PluginUIContributions, RemoteRuntime,
-  ScanReport, Task, VMAffinityStatus, VMAffinityUpdate, VMInfo, VMNetworkSettings, VMNetworkPlan, VMKeymapStatus, VMKeymapUpdate,
+  ScanReport, Task, VMAffinityStatus, VMAffinityUpdate, VMInfo, VMNetworkSettings, VMNetworkPlan,
 } from './types'
 
 type AnyFn = (...args: never[]) => unknown
@@ -157,9 +157,7 @@ export const api = {
   GetTasks: boundGo.GetTasks as () => Promise<Task[]>,
   GetVMAffinity: boundGo.GetVMAffinity as (driverID: string, name: string) => Promise<VMAffinityStatus>,
   SetVMAffinity: boundGo.SetVMAffinity as (driverID: string, name: string, req: VMAffinityUpdate) => Promise<VMAffinityStatus>,
-  GetVMKeymap: boundGo.GetVMKeymap as (name: string) => Promise<VMKeymapStatus>,
   GetVMInfo: boundGo.GetVMInfo as (driverID: string, name: string) => Promise<VMInfo>,
-  SetVMKeymap: boundGo.SetVMKeymap as (name: string, req: VMKeymapUpdate) => Promise<VMKeymapStatus>,
   ListInstallers: boundGo.ListInstallers as () => Promise<CachedInstaller[] | null>,
   ListRemoteRuntimes: boundGo.ListRemoteRuntimes as () => Promise<RemoteRuntime[] | null>,
   SuggestDataRoots: boundGo.SuggestDataRoots as () => Promise<DataRootChoice[] | null>,

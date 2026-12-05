@@ -150,9 +150,6 @@ type App struct {
 
 	displayPlacements sync.Map
 
-	keymapMu          sync.Mutex
-	keymapPIDs        map[string]int
-	fallbackInputSvc  *host.InputService
 	inputShuttingDown bool
 	// computerUseOwnedVMs caches ownership markers for MCP-created temporary VMs.
 	computerUseOwnedVMs map[string]map[string]bool
@@ -313,12 +310,8 @@ func (a *App) shutdown(ctx context.Context) {
 	a.stopPluginControlServer()
 	a.mu.Lock()
 	a.inputShuttingDown = true
-	fallback := a.fallbackInputSvc
 	a.mu.Unlock()
 	a.fullscreenHotkey.Close()
-	if fallback != nil {
-		fallback.Close()
-	}
 	a.shutdownPlugins()
 	a.mu.Lock()
 	for name, entry := range a.rebootWatchers {

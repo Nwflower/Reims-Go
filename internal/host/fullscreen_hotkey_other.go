@@ -10,6 +10,4 @@ func (h *fullscreenHotkeyHook) Close() {}
 
 func (h *fullscreenHotkeyHook) active() bool { return false }
 
-func prioritizeFullscreenHotkeyHook() {}
-
 func IsForegroundDisplayWindow(_ uintptr, _ uint32) bool { return false }

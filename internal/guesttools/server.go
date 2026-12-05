@@ -46,9 +46,6 @@ const (
 
 const bridgeProtocolVersion = 4
 
-// KeymapStatusMaxAge is the maximum idle time of a confirmed keymap session.
-const KeymapStatusMaxAge = 30 * time.Second
-
 // ErrGuestToolsNotConnected is returned when a guest-assisted operation
 // requires a live Guest Tools agent inside macOS.
 var ErrGuestToolsNotConnected = errors.New("guest tools not connected")
@@ -124,7 +121,6 @@ type VMConfig struct {
 
 // GuestStatus summarizes live Guest Tools connection and capability state.
 type GuestStatus struct {
-	KeymapActive        bool      `json:"keymap_active"`
 	Connected           bool      `json:"connected"`
 	MountMode           string    `json:"mount_mode,omitempty"` // "webdav" | "sync"
 	DropMountDenied     bool      `json:"drop_mount_denied"`
@@ -259,8 +255,6 @@ type registeredVM struct {
 	verifyDriveRoot      func(*os.Root, string, string) error
 	resolvedFolders      map[string]ResolvedSharedFolder
 	verifyFolderRoot     func(*os.Root, ResolvedSharedFolder) error
-	keymapCarrierEnabled bool
-	keymapActive         bool // Carrier confirmed by a status report since the last disconnect.
 	lastStatus           time.Time
 	mountMode            string
 	dropMountDenied      bool
@@ -325,7 +319,6 @@ type Server struct {
 	onDropAck        func(vmKey, vmName string, ack DropEventAck)
 	onHostDrop       func(vmKey, vmName string, req HostDropRequest) (HostDropResult, error)
 	onHostText       func(vmKey, vmName, text string)
-	onStatusChange   func(vmName string)
 	hostDNSConfig    HostDNSConfig
 	hostDNS          hostDNS
 }
@@ -584,7 +577,6 @@ func (s *Server) RegisterVM(cfg VMConfig) {
 	} else if cur.token != cfg.Token {
 		cur.dropShares.revokeClipboard()
 		s.clearVMClipFilesLocked(key)
-		cur.keymapActive = false
 		cur.windowReportGen = 0
 		cur.windowReport = windowReport{}
 		cur.clipboardDelivery = guestClipboardDelivery{}
@@ -883,7 +875,6 @@ func (s *Server) Status(vmName string, maxAge time.Duration) GuestStatus {
 		HostDNSActive:       dnsReported && vm.hostDNSActive,
 		HostDNSReported:     dnsReported,
 		HostDNSConfigStale:  dnsReported && vm.hostDNSConfigStale,
-		KeymapActive:        connected && vm.keymapActive,
 		Connected:           connected,
 		MountMode:           vm.mountMode,
 		DropMountDenied:     freshStatus && vm.dropMountDenied,
@@ -897,35 +888,11 @@ func (s *Server) Status(vmName string, maxAge time.Duration) GuestStatus {
 	}
 }
 
-func (s *Server) SetKeymapCarrier(vmName string, enabled bool) {
-	vmName = normalizeVMRegistryKey(vmName)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if vm := s.vms[vmName]; vm != nil && vm.keymapCarrierEnabled != enabled {
-		vm.keymapCarrierEnabled = enabled
-		vm.keymapActive = false
-	}
-}
-
-func (s *Server) SetStatusChangeHandler(fn func(vmName string)) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.onStatusChange = fn
-}
-
-func (vm *registeredVM) markSeen(now time.Time) {
-	// After a disconnected session, require the agent to confirm the mapping again.
-	if now.Sub(vm.lastSeen) > KeymapStatusMaxAge {
-		vm.keymapActive = false
-	}
-	vm.lastSeen = now
-}
-
 func (s *Server) touchLastSeen(vmName string) {
 	vmName = normalizeVMRegistryKey(vmName)
 	s.mu.Lock()
 	if vm := s.vms[vmName]; vm != nil {
-		vm.markSeen(time.Now())
+		vm.lastSeen = time.Now()
 	}
 	s.mu.Unlock()
 }
@@ -956,31 +923,30 @@ func (s *Server) authenticateToken(tok string) *registeredVM {
 	defer s.mu.Unlock()
 	for _, vm := range s.vms {
 		if len(vm.token) == len(tok) && subtle.ConstantTimeCompare([]byte(vm.token), []byte(tok)) == 1 {
-			vm.markSeen(time.Now())
+			vm.lastSeen = time.Now()
 			// A snapshot of the plain fields only: copying *vm would copy
 			// injectMu and alias the text queues. Handlers that need the
 			// queues look the live VM up again by name under s.mu.
 			cp := registeredVM{
-				key:                  vm.key,
-				name:                 vm.name,
-				token:                vm.token,
-				regGen:               vm.regGen,
-				dropDAVHandler:       vm.dropDAVHandler,
-				sharedDir:            vm.sharedDir,
-				sharedRoot:           vm.sharedRoot,
-				preventSleep:         vm.preventSleep,
-				hostDNSEnabled:       vm.hostDNSEnabled,
-				guestTimezone:        vm.guestTimezone,
-				driveSharingEnabled:  vm.driveSharingEnabled,
-				sharedDriveRoots:     cloneStringMap(vm.sharedDriveRoots),
-				driveVolumeGUIDs:     cloneStringMap(vm.driveVolumeGUIDs),
-				resolvedFolders:      maps.Clone(vm.resolvedFolders),
-				keymapCarrierEnabled: vm.keymapCarrierEnabled,
-				mountMode:            vm.mountMode,
-				sleepActive:          vm.sleepActive,
-				agentVersion:         vm.agentVersion,
-				lastSeen:             vm.lastSeen,
-				windowReportGen:      vm.windowReportGen,
+				key:                 vm.key,
+				name:                vm.name,
+				token:               vm.token,
+				regGen:              vm.regGen,
+				dropDAVHandler:      vm.dropDAVHandler,
+				sharedDir:           vm.sharedDir,
+				sharedRoot:          vm.sharedRoot,
+				preventSleep:        vm.preventSleep,
+				hostDNSEnabled:      vm.hostDNSEnabled,
+				guestTimezone:       vm.guestTimezone,
+				driveSharingEnabled: vm.driveSharingEnabled,
+				sharedDriveRoots:    cloneStringMap(vm.sharedDriveRoots),
+				driveVolumeGUIDs:    cloneStringMap(vm.driveVolumeGUIDs),
+				resolvedFolders:     maps.Clone(vm.resolvedFolders),
+				mountMode:           vm.mountMode,
+				sleepActive:         vm.sleepActive,
+				agentVersion:        vm.agentVersion,
+				lastSeen:            vm.lastSeen,
+				windowReportGen:     vm.windowReportGen,
 			}
 			return &cp
 		}
@@ -1013,7 +979,7 @@ func (s *Server) handlePing(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	caps := []string{"webdav", "prevent-sleep", "text-input", "drive-shares-readonly", "custom-folders", "keymap-carrier", "drop-events", "drop-webdav", "drop-paste"}
+	caps := []string{"webdav", "prevent-sleep", "text-input", "drive-shares-readonly", "custom-folders", "drop-events", "drop-webdav", "drop-paste"}
 	if policy := s.EffectiveClipboardPolicy(vm.key); policy.Enabled {
 		if policy.allowsHostToGuestFiles() {
 			caps = append(caps, "clipboard-files")
@@ -1046,7 +1012,6 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"vm":                       vm.name,
-		"keymap_carrier_enabled":   vm.keymapCarrierEnabled,
 		"window_report_generation": vm.windowReportGen,
 		"prevent_sleep":            vm.preventSleep,
 		"webdav_drop_path":         "/dav-drop/" + vm.name + "/",
@@ -1076,7 +1041,6 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		KeymapActive        bool   `json:"keymap_active"`
 		MountMode           string `json:"mount_mode"`
 		DropMountDenied     bool   `json:"drop_mount_denied"`
 		SleepActive         bool   `json:"sleep_active"`
@@ -1099,15 +1063,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		req.TimezoneApplied = ""
 	}
 	s.mu.Lock()
-	var notify func(string)
 	if cur := s.vms[vm.key]; cur != nil && cur.token == vm.token {
 		now := time.Now()
-		cur.markSeen(now)
-		active := cur.keymapCarrierEnabled && req.KeymapActive && req.AgentVersion >= KeymapAgentVersion
-		if cur.keymapActive != active || now.Sub(cur.lastStatus) > KeymapStatusMaxAge {
-			notify = s.onStatusChange
-		}
-		cur.keymapActive = active
+		cur.lastSeen = now
 		cur.lastStatus = now
 		if mode != "" {
 			cur.mountMode = mode
@@ -1126,9 +1084,6 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Unlock()
 	w.WriteHeader(http.StatusOK)
-	if notify != nil {
-		notify(vm.name)
-	}
 }
 
 func (s *Server) readClipboardState(wantImage, wantFiles bool) (ClipPayload, uint32, error) {
@@ -1574,7 +1529,7 @@ func (s *Server) handleTextInput(w http.ResponseWriter, r *http.Request) {
 			item := cur.textQueue[0]
 			cur.textQueue = cur.textQueue[1:]
 			cur.textActive[item.id] = item
-			cur.markSeen(time.Now())
+			cur.lastSeen = time.Now()
 			cur.lastTextPoll = time.Now()
 			s.mu.Unlock()
 

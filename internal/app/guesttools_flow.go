@@ -161,7 +161,6 @@ func (a *App) startGuestToolsServer() (srv *guesttools.Server, port int, created
 		})
 		a.guestTools = srv
 		srv.SetHostDNSConfig(a.hostDNSConfigLocked())
-		srv.SetStatusChangeHandler(func(string) { a.syncKeymapRules() })
 		created = true
 	}
 	a.syncClipboardStagingLocked()
@@ -229,8 +228,6 @@ func (a *App) inputBridgeEnv(name, vmDir string, epoch uint64) []string {
 	if err != nil || cfg.Token == "" {
 		return nil
 	}
-	srv.SetKeymapCarrier(name, false)
-	a.syncKeymapRules()
 	return []string{
 		fmt.Sprintf("REIMS_GO_INPUT_URL=http://127.0.0.1:%d/v1/host-text", port),
 		"REIMS_GO_INPUT_TOKEN=" + cfg.Token,
@@ -271,7 +268,6 @@ func (a *App) registerExistingGuestTools(ctx context.Context) {
 // guest agent that is already running reconnects after reims-go restarts or
 // the Guest Tools plugin is switched back on.
 func (a *App) registerVMsWithBridge(ctx context.Context, srv *guesttools.Server, port int) {
-	defer a.syncKeymapRules()
 	c, err := a.client()
 	if err != nil {
 		return

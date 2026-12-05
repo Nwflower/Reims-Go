@@ -33,7 +33,7 @@ func TestFullscreenHotkeyDispatchAfterInputServiceCloses(t *testing.T) {
 func TestFullscreenHotkeyResetClearsPhysicalAndSuppressedKeys(t *testing.T) {
 	hotkey, _, _ := ParseFullscreenHotkey("Ctrl+F8")
 	h := fullscreenHotkeyHook{matcher: FullscreenHotkeyMatcher{Hotkey: hotkey}}
-	h.physical.handle(vkLCtrl, true, false, false)
+	h.physical.handle(vkLCtrl, true, false)
 	if consume, trigger := h.matcher.Handle(hotkey.VK, true, true, h.physical.mods()); !consume || !trigger {
 		t.Fatalf("initial chord = (%t, %t)", consume, trigger)
 	}
@@ -50,7 +50,7 @@ func TestFullscreenHotkeyKeepsSwallowedModifiersInVM(t *testing.T) {
 	hotkey, _, _ := ParseFullscreenHotkey(DefaultFullscreenHotkey)
 	h := fullscreenHotkeyHook{matcher: FullscreenHotkeyMatcher{Hotkey: hotkey}}
 	// No key is physically held here, which matches a modifier swallowed by SDL3.
-	h.physical.handle(vkRCtrl, true, false, false)
+	h.physical.handle(vkRCtrl, true, false)
 	h.reconcilePhysical(true)
 	if !h.physical.mods().Ctrl {
 		t.Fatal("held Ctrl was dropped while the VM window was focused")

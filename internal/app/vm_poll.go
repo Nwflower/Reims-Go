@@ -117,7 +117,15 @@ func (p *vmPoller) tick(ctx context.Context) {
 	if ib != nil {
 		ib.SetTargets(imeTargets(vms))
 	}
-	a.syncKeymapRules()
+	if svc := a.getInputService(); svc != nil {
+		var targets []host.IMETarget
+		for _, vm := range vms {
+			if pid := vm.RunningPID(); pid > 0 {
+				targets = append(targets, host.IMETarget{VMName: vm.Name, VMDir: vm.Dir, PID: uint32(pid)})
+			}
+		}
+		svc.SetTargets(targets)
+	}
 	a.syncFullscreenHotkeyTargets()
 	if tm != nil {
 		tm.UpdateTooltip(trayTooltip(loc, vms))
@@ -408,20 +416,6 @@ func (a *App) polledVMs(ctx context.Context) ([]driver.VMListItem, error) {
 	}
 	a.mu.Unlock()
 	return a.listVMsInternal(ctx)
-}
-
-// polledVM looks name up in polledVMs.
-func (a *App) polledVM(name string) (driver.VMListItem, bool) {
-	vms, err := a.polledVMs(context.Background())
-	if err != nil {
-		return driver.VMListItem{}, false
-	}
-	for _, vm := range vms {
-		if vm.Name == name {
-			return vm, true
-		}
-	}
-	return driver.VMListItem{}, false
 }
 
 func (a *App) polledVMForDriver(driverID, name string) (driver.VMListItem, bool) {

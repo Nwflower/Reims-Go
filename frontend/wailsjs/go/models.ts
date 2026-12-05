@@ -592,54 +592,6 @@ export namespace app {
 		    return a;
 		}
 	}
-	export class VMKeymapStatus {
-	    preset: string;
-	    bindings: Record<string, string>;
-	    capture_host_shortcuts: boolean;
-	    needs_guest_tools: boolean;
-	    guest_connected: boolean;
-	    guest_agent_version?: number;
-	    required_agent_version: number;
-	    guest_keymap_active: boolean;
-	    input_service_available: boolean;
-	    hook_active: boolean;
-	    running: boolean;
-
-	    static createFrom(source: any = {}) {
-	        return new VMKeymapStatus(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.preset = source["preset"];
-	        this.bindings = source["bindings"];
-	        this.capture_host_shortcuts = source["capture_host_shortcuts"];
-	        this.needs_guest_tools = source["needs_guest_tools"];
-	        this.guest_connected = source["guest_connected"];
-	        this.guest_agent_version = source["guest_agent_version"];
-	        this.required_agent_version = source["required_agent_version"];
-	        this.guest_keymap_active = source["guest_keymap_active"];
-	        this.input_service_available = source["input_service_available"];
-	        this.hook_active = source["hook_active"];
-	        this.running = source["running"];
-	    }
-	}
-	export class VMKeymapUpdate {
-	    preset: string;
-	    bindings: Record<string, string>;
-	    capture_host_shortcuts?: boolean;
-
-	    static createFrom(source: any = {}) {
-	        return new VMKeymapUpdate(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.preset = source["preset"];
-	        this.bindings = source["bindings"];
-	        this.capture_host_shortcuts = source["capture_host_shortcuts"];
-	    }
-	}
 	export class VMNetworkPlan {
 	    npcap_installed: boolean;
 	    running_vms: string[];

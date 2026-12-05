@@ -256,8 +256,9 @@ func (s *Server) handleDropEvents(w http.ResponseWriter, r *http.Request) {
 			cur.dropQueue[0] = nil
 			cur.dropQueue = cur.dropQueue[1:]
 			cur.dropActive[item.DropID] = item
-			cur.markSeen(time.Now())
-			cur.lastDropPoll = time.Now()
+			now := time.Now()
+			cur.lastSeen = now
+			cur.lastDropPoll = now
 			s.mu.Unlock()
 
 			w.Header().Set("Content-Type", "application/json")

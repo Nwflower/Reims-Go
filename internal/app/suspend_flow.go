@@ -109,9 +109,6 @@ func (a *App) ResumeVM(driverID, name string) error {
 		unicodeInput := hasRuntime && active.Manifest.HasCapability("win32-unicode-input")
 		windowDrop := hasRuntime && active.Manifest.HasCapability("window-file-drop")
 		extraEnv, newRegistration, newRegGen = a.registerResumeGuestTools(vm, epoch, unicodeInput, windowDrop)
-		if unicodeInput && len(extraEnv) > 0 {
-			a.syncKeymapRules()
-		}
 	}
 
 	startAt := time.Now()
@@ -199,7 +196,6 @@ func (a *App) registerResumeGuestTools(vm driver.VMInfo, epoch uint64, unicodeIn
 	}
 	var env []string
 	if unicodeInput {
-		srv.SetKeymapCarrier(ref.Name, false)
 		env = append(env,
 			fmt.Sprintf("REIMS_GO_INPUT_URL=http://127.0.0.1:%d/v1/host-text", port),
 			"REIMS_GO_INPUT_TOKEN="+cfg.Token,

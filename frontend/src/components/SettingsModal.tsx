@@ -45,7 +45,6 @@ import { formatAffinitySummary } from './AffinityDialog'
 import { VMNetworkSettings } from './VMNetworkSettings'
 import { DefenderExclusionRow, DiskMaintenanceRows, useDiskMaintenance } from './vmSettings/disk'
 import { DiskCacheRow } from './vmSettings/diskCache'
-import { KeymapSection, useKeymap } from './vmSettings/keymap'
 import { useVMPluginSettings, VMPluginGroup } from './vmSettings/plugins'
 import { DriveShareSection, SharedFolderSection, useDriveShares, useSharedFolders, WritableFolderDialog } from './vmSettings/sharing'
 import { SMBIOSDialog, SMBIOSSection, useSMBIOS } from './vmSettings/smbios'
@@ -183,7 +182,6 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
   const drives = useDriveShares(detail.name)
   const folders = useSharedFolders(detail.name, locale)
   const smbios = useSMBIOS(detail, running)
-  const keymap = useKeymap(detail.name, running, cat === 'input')
   const plugins = useVMPluginSettings(`${driverID}:${detail.name}`, setErr)
   const disk = useDiskMaintenance({ locale, driverID, vm: detail.name, diskPath: detail.disk, running, stats, onError: setErr, onDiskChanged })
   const timezone = useGuestTimezone(driverID, detail.name, running, cat === 'general')
@@ -846,7 +844,6 @@ export const SettingsModal: React.FC<Props> = ({ locale, detail, driverID, stats
           />
         </SetGroup>
       )}
-      <KeymapSection locale={locale} vm={detail.name} state={keymap} captureSupported={detail.capture_supported} />
       <VMPluginGroup locale={locale} group="keyboard" state={plugins} />
       <SetGroup title={tr('catAudio')} note={tr('audioTroubleshootNote')}>
         <SetRow

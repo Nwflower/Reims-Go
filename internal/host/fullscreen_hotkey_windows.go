@@ -14,11 +14,19 @@ import (
 var (
 	fullscreenHotkeyCallback = sync.OnceValue(func() uintptr { return syscall.NewCallback(fullscreenKeyboardProc) })
 	activeFullscreenHotkey   atomic.Pointer[fullscreenHotkeyHook]
+	procSetTimer             = user32.NewProc("SetTimer")
+	procKillTimer            = user32.NewProc("KillTimer")
+	procGetAsyncKeyState     = user32.NewProc("GetAsyncKeyState")
+	procOpenInputDesktop     = user32.NewProc("OpenInputDesktop")
+	procCloseDesktop         = user32.NewProc("CloseDesktop")
+	procGetWindowTextW       = user32.NewProc("GetWindowTextW")
 )
 
 const (
-	wmPrioritizeFullscreenHotkey = 0x8002
-	fullscreenHotkeyTimerMS      = 50
+	wmTimer                 = 0x0113
+	llkhfInjected           = 0x10
+	desktopReadObjects      = 0x0001
+	fullscreenHotkeyTimerMS = 50
 	// SDL3 may install its hook a moment after the VM window takes focus.
 	fullscreenHotkeySettleTicks = 10
 )
@@ -71,22 +79,17 @@ func (h *fullscreenHotkeyHook) run(ready chan<- bool) {
 		return
 	}
 	defer activeFullscreenHotkey.CompareAndSwap(h, nil)
-	if keymapInputDesktopAccessible() {
-		keymapActive := activeKeymapHook.Load() != nil
+	if inputDesktopAccessible() {
 		for _, vk := range fullscreenModifierVKs {
-			// Ctrl may already be held by key mapping when this hook starts.
-			if keymapActive && (vk == vkLCtrl || vk == vkRCtrl) {
-				continue
-			}
-			h.physical.handle(vk, keymapPhysicalDown(vk), false, keymapActive && hostModifiers[vk] != "")
+			h.physical.handle(vk, physicalKeyDown(vk), false)
 		}
 	}
-	timer, _, _ := procKeymapSetTimer.Call(0, 0, fullscreenHotkeyTimerMS, 0)
+	timer, _, _ := procSetTimer.Call(0, 0, fullscreenHotkeyTimerMS, 0)
 	if timer == 0 {
 		ready <- false
 		return
 	}
-	defer procKeymapKillTimer.Call(0, timer)
+	defer procKillTimer.Call(0, timer)
 	module, _, _ := procGetModuleHandleW.Call(0)
 	hook, _, _ := procSetWindowsHookExW.Call(whKeyboardLL, fullscreenHotkeyCallback(), module, 0)
 	if hook == 0 {
@@ -94,8 +97,7 @@ func (h *fullscreenHotkeyHook) run(ready chan<- bool) {
 		return
 	}
 	defer func() { procUnhookWindowsHookEx.Call(hook) }()
-	// The newest hook runs first. Key mapping and SDL3 both swallow modifiers,
-	// so this hook must sit above them to see physical keys.
+	// The newest hook runs first. This hook must run before SDL3 swallows modifiers.
 	promote := func() bool {
 		next, _, err := procSetWindowsHookExW.Call(whKeyboardLL, fullscreenHotkeyCallback(), module, 0)
 		if next == 0 {
@@ -112,19 +114,14 @@ func (h *fullscreenHotkeyHook) run(ready chan<- bool) {
 		if int32(result) <= 0 {
 			return
 		}
-		switch msg.message {
-		case wmTimer:
-			if !keymapInputDesktopAccessible() {
+		if msg.message == wmTimer {
+			if !inputDesktopAccessible() {
 				h.resetKeys()
 				continue
 			}
 			window, title := h.foregroundVMWindow()
 			h.reconcilePhysical(window != 0)
 			if h.needsPromotion(window, title) && !promote() {
-				return
-			}
-		case wmPrioritizeFullscreenHotkey:
-			if !promote() {
 				return
 			}
 		}
@@ -145,12 +142,6 @@ func (h *fullscreenHotkeyHook) active() bool {
 	}
 }
 
-func prioritizeFullscreenHotkeyHook() {
-	if h := activeFullscreenHotkey.Load(); h != nil {
-		procPostThreadMessageW.Call(h.threadID, wmPrioritizeFullscreenHotkey, 0, 0)
-	}
-}
-
 func fullscreenKeyboardProc(code int32, message uintptr, kbd *kbdLLHookStruct) uintptr {
 	if code == hcAction && kbd != nil {
 		switch message {
@@ -166,7 +157,7 @@ func fullscreenKeyboardProc(code int32, message uintptr, kbd *kbdLLHookStruct) u
 }
 
 func (h *fullscreenHotkeyHook) handleKey(vk uint32, down, injected bool) bool {
-	h.physical.handle(vk, down, injected, activeKeymapHook.Load() != nil && hostModifiers[vk] != "")
+	h.physical.handle(vk, down, injected)
 	if injected {
 		return false
 	}
@@ -178,7 +169,7 @@ func (h *fullscreenHotkeyHook) handleKey(vk uint32, down, injected bool) bool {
 	if vk != settings.hotkey.VK && vk != h.matcher.suppressedVK {
 		return false
 	}
-	if !keymapInputDesktopAccessible() {
+	if !inputDesktopAccessible() {
 		h.resetKeys()
 		return false
 	}
@@ -218,7 +209,7 @@ func (h *fullscreenHotkeyHook) foregroundVMWindow() (uintptr, string) {
 		return 0, ""
 	}
 	var title [256]uint16
-	n, _, _ := procKeymapGetWindowTextW.Call(window, uintptr(unsafe.Pointer(&title[0])), uintptr(len(title)))
+	n, _, _ := procGetWindowTextW.Call(window, uintptr(unsafe.Pointer(&title[0])), uintptr(len(title)))
 	return window, syscall.UTF16ToString(title[:n])
 }
 
@@ -246,7 +237,7 @@ func (h *fullscreenHotkeyHook) reconcilePhysical(vmForeground bool) {
 		// A swallowed down does not update GetAsyncKeyState.
 		return
 	}
-	if h.matcher.down && !keymapPhysicalDown(h.matcher.Hotkey.VK) {
+	if h.matcher.down && !physicalKeyDown(h.matcher.Hotkey.VK) {
 		h.matcher.Reset()
 	}
 	if vmForeground {
@@ -255,10 +246,24 @@ func (h *fullscreenHotkeyHook) reconcilePhysical(vmForeground bool) {
 		return
 	}
 	for i, vk := range fullscreenModifierVKs {
-		if h.physical.down[i] && h.physical.asyncReliable[i] && !keymapPhysicalDown(vk) {
+		if h.physical.down[i] && h.physical.asyncReliable[i] && !physicalKeyDown(vk) {
 			h.physical.down[i] = false
 		}
 	}
+}
+
+func physicalKeyDown(vk uint32) bool {
+	state, _, _ := procGetAsyncKeyState.Call(uintptr(vk))
+	return state&0x8000 != 0
+}
+
+func inputDesktopAccessible() bool {
+	desk, _, _ := procOpenInputDesktop.Call(0, 0, desktopReadObjects)
+	if desk == 0 {
+		return false
+	}
+	procCloseDesktop.Call(desk)
+	return true
 }
 
 func (h *fullscreenHotkeyHook) dispatch() {

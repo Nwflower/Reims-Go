@@ -4,7 +4,7 @@ import "testing"
 
 func TestGuestAgentFileSyncControlLoop(t *testing.T) {
 	agent := string(GuestAgentScript())
-	state := scriptSection(t, agent, "\nFILE_SYNC_PID=", "\nkeymap_active=")
+	state := scriptSection(t, agent, "\nFILE_SYNC_PID=", "\n\n")
 	cleanup := scriptSection(t, agent, "\ncleanup() {", "\n\n")
 	worker := scriptSection(t, agent, "\nreap_file_sync() {", "\ntext_input_loop &")
 	config := scriptSection(t, agent, "\napply_host_config() {", "\nreport_status() {")
@@ -16,7 +16,6 @@ func TestGuestAgentFileSyncControlLoop(t *testing.T) {
 	})
 	t.Run("cleanup_running_worker", func(t *testing.T) {
 		runShareShell(t, fixture+`
-report_status() { [ "$1" = 1 ]; }
 sync_files() {
     : > "$TMP_DIR/sync-download.part"
     sleep 30 >/dev/null 2>&1 &
@@ -36,7 +35,7 @@ child_pid=$(cat child.pid)
 command kill "$child_pid" 2>/dev/null || true
 [ "$elapsed" -lt 5 ] || fail "cleanup blocked for ${elapsed}s waiting on foreground child"
 check "$(cat reaped)" "$worker_pid" "cleanup reaped the worker"
-check "$(cat parent-cleanup)" disable "parent cleanup disabled the keymap once"
+check "$(cat parent-cleanup)" stopped "parent cleanup stopped the window reporter once"
 [ ! -f "$FILE_SYNC_DONE" ] && [ ! -f "$TMP_DIR/sync-download.part" ] ||
     fail "cleanup left files from the terminated worker"
 [ ! -f "$INJECT_LOCK" ] || fail "cleanup left the injection lock"
@@ -58,7 +57,6 @@ REIMS_TOKEN=token
 REIMS_VM=guest
 DROP_MOUNT=./drop_mount
 mount_mode=webdav
-keymap_active=false
 sleep_active=false
 timezone_helper_ready=false
 timezone_error=
@@ -125,7 +123,6 @@ CAFFEINATE_PID=""
 TEXT_INPUT_PID=""
 DROP_EVENTS_PID=""
 CLIPBOARD_PID=""
-keymap_applied=true
 tick=0
 : > "$INJECT_LOCK"
 : > parent-cleanup
@@ -142,9 +139,8 @@ await_file() {
         sleep 0.05
     done
 }
-stop_window_reporter() { :; }
+stop_window_reporter() { printf 'stopped\n' >> parent-cleanup; }
 sync_window_reporter() { :; }
-apply_hidutil_carrier() { printf '%s\n' "$1" >> parent-cleanup; }
 
 # Model a completed child that still answers kill -0 until wait.
 kill() {
@@ -177,7 +173,6 @@ ensure_webdav_mount() {
 }
 ensure_drop_webdav_mount() { :; }
 curl() { printf '%s\n' '{"shared_folders_count":2}'; }
-sync_keymap_carrier() { printf '%s keymap\n' "$tick" >> config; }
 sync_drive_mounts() { printf '%s drives\n' "$tick" >> config; }
 sync_folder_mounts() { printf '%s folders=%s\n' "$tick" "$1" >> config; }
 sync_timezone() { :; }
@@ -199,8 +194,8 @@ sleep() {
             check "$FILE_SYNC_PID" "$first_pid" "only one worker ran while the first was blocked"
             check "$(cat started)" 0 "fallback runs before the gate opens"
             check "$(cat status)" "$(printf '0\n5\n10')" "status ticks while the worker is blocked"
-            check "$(cat config)" "$(printf '%s\n' '0 keymap' '0 drives' '0 folders=2' \
-                '5 keymap' '5 drives' '5 folders=2' '10 keymap' '10 drives' '10 folders=2')" "host config order"
+            check "$(cat config)" "$(printf '%s\n' '0 drives' '0 folders=2' \
+                '5 drives' '5 folders=2' '10 drives' '10 folders=2')" "host config order"
             : > release-0
             await_file "$FILE_SYNC_DONE"
             [ ! -s parent-cleanup ] && [ -f "$INJECT_LOCK" ] || fail "worker ran parent cleanup"

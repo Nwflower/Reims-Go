@@ -222,10 +222,6 @@ export function GetVMInfo(arg1, arg2) {
   return window['go']['app']['App']['GetVMInfo'](arg1, arg2);
 }
 
-export function GetVMKeymap(arg1) {
-  return window['go']['app']['App']['GetVMKeymap'](arg1);
-}
-
 export function GetVMMacOS(arg1) {
   return window['go']['app']['App']['GetVMMacOS'](arg1);
 }
@@ -532,10 +528,6 @@ export function SetVMDisplay(arg1, arg2, arg3) {
 
 export function SetVMDriveShareSettings(arg1, arg2, arg3) {
   return window['go']['app']['App']['SetVMDriveShareSettings'](arg1, arg2, arg3);
-}
-
-export function SetVMKeymap(arg1, arg2) {
-  return window['go']['app']['App']['SetVMKeymap'](arg1, arg2);
 }
 
 export function SetVMNote(arg1, arg2, arg3) {

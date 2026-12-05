@@ -147,8 +147,14 @@ func (m *FullscreenHotkeyMatcher) setHotkey(hotkey FullscreenHotkey) {
 }
 
 const (
+	vkLWin   = 0x5B
+	vkRWin   = 0x5C
 	vkLShift = 0xA0
 	vkRShift = 0xA1
+	vkLCtrl  = 0xA2
+	vkRCtrl  = 0xA3
+	vkLAlt   = 0xA4
+	vkRAlt   = 0xA5
 )
 
 var fullscreenModifierVKs = [...]uint32{vkLCtrl, vkRCtrl, vkLShift, vkRShift, vkLAlt, vkRAlt, vkLWin, vkRWin}
@@ -158,12 +164,12 @@ type fullscreenPhysicalModifiers struct {
 	asyncReliable [len(fullscreenModifierVKs)]bool
 }
 
-func (m *fullscreenPhysicalModifiers) handle(vk uint32, down, injected, remapped bool) {
+func (m *fullscreenPhysicalModifiers) handle(vk uint32, down, injected bool) {
 	for i, modifier := range fullscreenModifierVKs {
 		if vk != modifier {
 			continue
 		}
-		m.asyncReliable[i] = !injected && !remapped
+		m.asyncReliable[i] = !injected
 		if !injected {
 			m.down[i] = down
 		}

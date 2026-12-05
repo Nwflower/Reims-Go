@@ -228,27 +228,19 @@ func (a *App) initPlugins() {
 		stateTable.PruneDrivers(active)
 		a.syncRuntimeKinds(kindReg, mgr.Registry())
 		a.syncInputFilters()
-		a.syncKeymapRules()
 		a.syncClipboardPolicies()
 		a.syncLocales()
 		a.wakePoll()
 		a.emitStateChanged()
 	})
 
-	a.keymapMu.Lock()
 	a.mu.Lock()
-	fallback := a.fallbackInputSvc
-	a.fallbackInputSvc = nil
 	a.pluginMgr = mgr
 	a.driverRouter = drvRouter
 	a.vmStateTable = stateTable
 	a.lifecycleSvc = vmlifecycle.New(mgr.Registry(), drvRouter, a.startHookPayload)
 	a.runtimeKinds = kindReg
 	a.mu.Unlock()
-	if fallback != nil {
-		fallback.Close()
-	}
-	a.keymapMu.Unlock()
 
 	fetch.SetDefaultDownloader(a.activeDownloader)
 
@@ -258,7 +250,6 @@ func (a *App) initPlugins() {
 	}
 	mgr.MarkBootComplete()
 	a.syncInputFilters()
-	a.syncKeymapRules()
 	a.syncClipboardPolicies()
 	a.syncLocales()
 	a.startPluginControlServer()
@@ -407,15 +398,10 @@ func (a *App) getInputService() *host.InputService {
 		return nil
 	}
 	mgr := a.pluginMgr
-	if mgr == nil {
-		if a.fallbackInputSvc == nil {
-			a.fallbackInputSvc = host.NewInputService(nil)
-		}
-		svc := a.fallbackInputSvc
-		a.mu.Unlock()
-		return svc
-	}
 	a.mu.Unlock()
+	if mgr == nil {
+		return nil
+	}
 	raw, ok := mgr.Registry().LookupService(builtin.ServiceHostInput)
 	if !ok {
 		return nil

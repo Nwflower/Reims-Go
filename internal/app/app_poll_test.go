@@ -18,15 +18,10 @@ func TestPolledVMsReusesFreshPoll(t *testing.T) {
 	a.lastVMs = []reims.VMListItem{{Name: "m0", Dir: `D:\vms\m0`, PID: &pid, State: "running"}}
 	a.lastVMsAt = time.Now()
 
-	vm, ok := a.polledVM("m0")
-	if !ok || vm.State != "running" || vm.Dir != `D:\vms\m0` || *vm.PID != 42 {
-		t.Fatalf("polledVM = %+v, %v", vm, ok)
+	vms, err := a.polledVMs(context.Background())
+	if err != nil || len(vms) != 1 || vms[0].Name != "m0" {
+		t.Fatalf("polledVMs = %+v, %v", vms, err)
 	}
-	if _, ok := a.polledVM("missing"); ok {
-		t.Fatal("unknown VM should not be found")
-	}
-
-	vms, _ := a.polledVMs(context.Background())
 	vms[0].State = "stopped"
 	if a.lastVMs[0].State != "running" {
 		t.Fatal("polledVMs must return a copy, not the cached slice")

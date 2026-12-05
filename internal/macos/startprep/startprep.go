@@ -123,13 +123,20 @@ func (p *Prep) setExtraArgs(ctx context.Context, name, args string) error {
 // manages the per-VM REIMSPROV disk lifecycle.
 func (p *Prep) syncOfflineHelper(ctx context.Context, name string, cur *reims.VMDetail) {
 	extra := cur.ExtraArgs
-	inRecovery := ReadRecoveryMarker(cur.Directory) != ""
-	if (cur.HasInstaller || inRecovery) && installer.HasProvisionImage(cur.Directory) {
+	inRecovery := IsRecoveryMarkerActive(cur.Directory)
+	wipePending := installer.HasProvisionWipePending(cur.Directory)
+	staged := installer.HasProvisionStagedMarker(cur.Directory)
+	if !wipePending && installer.HasProvisionImage(cur.Directory) && (cur.HasInstaller || inRecovery || staged) {
 		extra = reims.MergeProvisionArgs(extra, installer.ProvisionImagePath(cur.Directory))
+		if !cur.HasInstaller && !inRecovery && staged {
+			installer.ClearProvisionStagedMarker(cur.Directory)
+		}
 	} else {
 		extra = reims.StripProvisionArgs(extra)
-		if !cur.HasInstaller && !inRecovery {
-			_ = installer.SecureRemoveProvisionImage(cur.Directory)
+		if wipePending || (!cur.HasInstaller && !inRecovery) {
+			if err := installer.SecureRemoveProvisionImage(cur.Directory); err != nil {
+				p.log("Warning: could not remove offline provisioning disk (REIMSPROV): " + err.Error())
+			}
 		}
 	}
 	if cur.HasInstaller && reims.IsOfflineInstallerPath(cur.InstallerPath) {
@@ -272,6 +279,13 @@ func ReadRecoveryMarker(vmDir string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(b))
+}
+
+// IsRecoveryMarkerActive reports whether vmDir is currently in or scheduled to
+// enter recovery mode ("on" or "want"), excluding "restore" (exiting recovery).
+func IsRecoveryMarkerActive(vmDir string) bool {
+	m := ReadRecoveryMarker(vmDir)
+	return m == "on" || m == "want"
 }
 
 // WriteRecoveryMarker records state; "" removes the marker.

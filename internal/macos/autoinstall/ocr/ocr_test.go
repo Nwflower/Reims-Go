@@ -160,3 +160,29 @@ func TestFetchAndImportRejectTraversalAndEmptyDataDir(t *testing.T) {
 		t.Fatal("expected empty dataDir to be rejected")
 	}
 }
+
+func TestHasPinnedDefaultRapidOCRAssetsAndOpenNilInterface(t *testing.T) {
+	if HasPinnedDefaultRapidOCRAssets() {
+		t.Fatal("DefaultRapidOCRAssets without pinned digests/DLL must report false")
+	}
+	// Stage dummy RapidOCR files (invalid DLL) so Probe selects rapidocr and
+	// NewRapidOCREngine fails; Open must return an untyped nil Engine interface.
+	dataDir := t.TempDir()
+	ocrDir := filepath.Join(dataDir, "ocr")
+	if err := os.MkdirAll(ocrDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"RapidOcrOnnx.dll", "ch_PP-OCRv4_det_infer.onnx", "ch_PP-OCRv4_rec_infer.onnx", "ppocr_keys_v1.txt"} {
+		if err := os.WriteFile(filepath.Join(ocrDir, name), []byte("not-a-valid-dll"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	eng, _, err := Open("en-US:0", dataDir, "rapidocr")
+	if err == nil {
+		_ = eng.Close()
+		t.Fatal("expected Open with invalid RapidOcrOnnx.dll to fail")
+	}
+	if eng != nil {
+		t.Fatalf("expected untyped nil Engine interface on error, got %T (%v)", eng, eng)
+	}
+}

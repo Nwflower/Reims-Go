@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"image"
 	"image/color"
@@ -1471,6 +1472,11 @@ func TestWatchdogResumeAcknowledgesQemuErrorAndExtendsTimeout(t *testing.T) {
 	if reason, _, tripped := wd.Check(t0.Add(3*time.Minute), tel, StageInstallWait, false); tripped {
 		t.Fatalf("acknowledged qemu error re-tripped after Resume: %q", reason)
 	}
+	// ResetRebootWindow (triggered on Stage 3/4 transitions) must preserve ackedQemuErrors.
+	wd.ResetRebootWindow(t0.Add(3*time.Minute + 30*time.Second))
+	if reason, _, tripped := wd.Check(t0.Add(3*time.Minute+45*time.Second), tel, StageSetupAssistant, false); tripped {
+		t.Fatalf("acknowledged qemu error re-tripped after ResetRebootWindow: %q", reason)
+	}
 	tel2 := pluginsdk.VMTelemetry{QemuErrors: []string{"fatal: device init failed", "fatal: second crash"}}
 	if reason, _, tripped := wd.Check(t0.Add(4*time.Minute), tel2, StageInstallWait, false); !tripped || reason != "qemu_fatal_error" {
 		t.Fatalf("new qemu error must still trip watchdog, got %q tripped=%v", reason, tripped)
@@ -1509,5 +1515,86 @@ func TestFillAccountFormPrefersExactLabelOverSubtitle(t *testing.T) {
 	ln, ok := findFormFieldLabel(lines, []string{"Password", "密码"})
 	if !ok || ln.Rect.Min.Y != 340 {
 		t.Fatalf("expected exact Password label at Y=340, got ok=%v ln=%+v", ok, ln)
+	}
+}
+
+func TestStaleAndNormalPhaseRunningCheckpointsReorientSafely(t *testing.T) {
+	eng, err := rules.LoadEngine(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Stale (>2h old) StatusRunning checkpoint falls back to StageBootRecovery.
+	dataDir := t.TempDir()
+	vmKey := "builtin.driver.reims-macos:stale-crash"
+	cfg := RunConfig{VM: vmKey, Mode: ModeRecoveryOnly, GuestLang: "zh-Hans:0", SLAAccepted: true}
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	staleCP := Checkpoint{
+		Version:   1,
+		VM:        vmKey,
+		Stage:     StageOfflineTerminal,
+		Status:    StatusRunning,
+		Config:    cfg,
+		StartedAt: now.Add(-5 * time.Hour),
+		UpdatedAt: now.Add(-3 * time.Hour),
+	}
+	raw, _ := json.Marshal(staleCP)
+	if err := os.MkdirAll(filepath.Join(dataDir, "runs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(checkpointPath(dataDir, vmKey), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mh := &mockHost{}
+	r, err := New(mh, &mockLocator{host: mh}, eng, dataDir, cfg, Options{
+		DisableSleep: true,
+		NowFunc:      func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r.Status().Stage; got != StageBootRecovery {
+		t.Fatalf("stale StatusRunning checkpoint stage = %q, want %q", got, StageBootRecovery)
+	}
+
+	// 2. Fresh StatusRunning checkpoint at StageOfflineTerminal re-orients when
+	//    telemetry reports Phase=normal + FinishInstallDone=true (never fires Recovery hotkeys).
+	dataDir2 := t.TempDir()
+	vmKey2 := "builtin.driver.reims-macos:normal-reorient"
+	cfg2 := RunConfig{VM: vmKey2, Mode: ModeRecoveryOnly, GuestLang: "zh-Hans:0", SLAAccepted: true}
+	if err := saveCheckpoint(dataDir2, Checkpoint{
+		Version:           1,
+		VM:                vmKey2,
+		Stage:             StageOfflineTerminal,
+		Status:            StatusRunning,
+		FinishInstallDone: true,
+		Config:            cfg2,
+		StartedAt:         time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mh2 := &mockHost{
+		telemetry: pluginsdk.VMTelemetry{State: "running", Phase: "normal"},
+		screens: []mockScreen{{
+			rois: map[string]vision.ROIScan{
+				"title_band": scanText("选择国家或地区", image.Rect(300, 120, 900, 180)),
+			},
+		}},
+	}
+	r2, err := New(mh2, &mockLocator{host: mh2}, eng, dataDir2, cfg2, Options{DisableSleep: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	r2.Start(ctx)
+	r2.Wait()
+	if st := r2.Status(); st.Status != StatusCompleted {
+		t.Fatalf("expected normal-phase re-oriented run to complete, got %+v", st)
+	}
+	for _, k := range mh2.keys {
+		if strings.Contains(k, "meta_l") {
+			t.Fatalf("normal-phase re-oriented run must not send Recovery Terminal hotkey, saw keys=%v", mh2.keys)
+		}
 	}
 }

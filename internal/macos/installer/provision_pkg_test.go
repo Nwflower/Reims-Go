@@ -302,18 +302,29 @@ func TestBuildProvisionDiskImageAndXARVerification(t *testing.T) {
 		}
 	}
 
-	// 3. Verify HelperInstallScript references --installpackage and fallback marker.
+	// 3. Verify HelperInstallScript references --installpackage and fallback marker,
+	//    and offline script fails explicitly if admin.plist/PlistBuddy is unavailable.
 	inst := string(HelperInstallScript())
 	if !strings.Contains(inst, "--installpackage") || !strings.Contains(inst, InstallPkgUnsupportedMarker) {
 		t.Fatal("HelperInstallScript missing --installpackage or fallback marker")
 	}
+	if !strings.Contains(string(offBuf), "REIMS_PROVISION_ADMIN_FAILED") {
+		t.Fatal("provision-offline.sh must emit REIMS_PROVISION_ADMIN_FAILED and fail when admin group update is unavailable")
+	}
+	if !HasProvisionStagedMarker(vmDir) {
+		t.Fatal("BuildProvisionDiskImage must write staged marker")
+	}
+	WriteProvisionReadyMarker(vmDir)
+	if !HasProvisionReadyMarker(vmDir) {
+		t.Fatal("WriteProvisionReadyMarker must persist ready marker")
+	}
 
-	// 4. Verify SecureRemoveProvisionImage deletes the image cleanly.
+	// 4. Verify SecureRemoveProvisionImage deletes the image and clears markers cleanly.
 	if err := SecureRemoveProvisionImage(vmDir); err != nil {
 		t.Fatalf("SecureRemoveProvisionImage: %v", err)
 	}
-	if HasProvisionImage(vmDir) {
-		t.Fatal("HasProvisionImage still true after SecureRemoveProvisionImage")
+	if HasProvisionImage(vmDir) || HasProvisionStagedMarker(vmDir) || HasProvisionReadyMarker(vmDir) || HasProvisionWipePending(vmDir) {
+		t.Fatal("SecureRemoveProvisionImage must remove image and all provision markers")
 	}
 }
 

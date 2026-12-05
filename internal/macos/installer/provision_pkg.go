@@ -27,7 +27,10 @@ const (
 	ProvisionVolumeName = "REIMSPROV"
 	// ProvisionImageFilename is the per-VM read-only provisioning disk stored
 	// inside the VM directory and securely wiped on finish_install / DeleteVM.
-	ProvisionImageFilename = ".reims-go-provision.img"
+	ProvisionImageFilename        = ".reims-go-provision.img"
+	provisionStagedMarkerFilename = ".reims-go-provision-staged"
+	provisionWipePendingFilename  = ".reims-go-provision-wipe"
+	provisionReadyMarkerFilename  = ".reims-go-provision-ready"
 	// ProvisionSerialReadyMarker is written to the serial console on first boot
 	// of the installed macOS system by a self-deleting one-shot LaunchDaemon.
 	ProvisionSerialReadyMarker = "REIMS_PROVISION_BOOT_OK"
@@ -125,10 +128,73 @@ func HasProvisionImage(vmDir string) bool {
 	return err == nil && !st.IsDir() && st.Size() > 0
 }
 
+func provisionMarkerExists(vmDir, name string) bool {
+	if strings.TrimSpace(vmDir) == "" {
+		return false
+	}
+	st, err := os.Stat(filepath.Join(vmDir, name))
+	return err == nil && !st.IsDir()
+}
+
+func writeProvisionMarker(vmDir, name string) {
+	if strings.TrimSpace(vmDir) == "" {
+		return
+	}
+	_ = os.WriteFile(filepath.Join(vmDir, name), []byte("1\n"), 0o600)
+}
+
+func removeProvisionMarker(vmDir, name string) {
+	if strings.TrimSpace(vmDir) == "" {
+		return
+	}
+	_ = os.Remove(filepath.Join(vmDir, name))
+}
+
+// HasProvisionStagedMarker reports whether a freshly staged REIMSPROV image is
+// waiting for its first boot (even when the VM has no installer or recovery
+// marker yet).
+func HasProvisionStagedMarker(vmDir string) bool {
+	return provisionMarkerExists(vmDir, provisionStagedMarkerFilename)
+}
+
+// ClearProvisionStagedMarker consumes the one-shot staged marker once REIMSPROV
+// is attached to a non-installer/non-recovery boot or cleared.
+func ClearProvisionStagedMarker(vmDir string) {
+	removeProvisionMarker(vmDir, provisionStagedMarkerFilename)
+}
+
+// HasProvisionWipePending reports whether a previous SecureRemoveProvisionImage
+// could not delete the image (for example because QEMU still held it open on
+// Windows) and the next cold start must securely wipe it without re-attaching.
+func HasProvisionWipePending(vmDir string) bool {
+	return provisionMarkerExists(vmDir, provisionWipePendingFilename)
+}
+
+// WriteProvisionReadyMarker records that REIMS_PROVISION_BOOT_OK was observed
+// on the serial console so the status persists across reboots and app restarts
+// until finish_install completes.
+func WriteProvisionReadyMarker(vmDir string) {
+	writeProvisionMarker(vmDir, provisionReadyMarkerFilename)
+}
+
+// HasProvisionReadyMarker reports whether vmDir has a persisted provision-ready marker.
+func HasProvisionReadyMarker(vmDir string) bool {
+	return provisionMarkerExists(vmDir, provisionReadyMarkerFilename)
+}
+
+// ClearProvisionReadyMarker removes any persisted provision-ready marker.
+func ClearProvisionReadyMarker(vmDir string) {
+	removeProvisionMarker(vmDir, provisionReadyMarkerFilename)
+}
+
 // SecureRemoveProvisionImage overwrites <vmDir>/.reims-go-provision.img with
 // zeros and removes it so password hashes and per-VM tokens do not linger after
-// finish_install or VM deletion.
+// finish_install or VM deletion. If removal fails (for example while QEMU holds
+// the file open on Windows), a pending-wipe marker is written so the next cold
+// start retries wiping and never re-attaches the image.
 func SecureRemoveProvisionImage(vmDir string) error {
+	ClearProvisionStagedMarker(vmDir)
+	ClearProvisionReadyMarker(vmDir)
 	p := ProvisionImagePath(vmDir)
 	if p == "" {
 		return nil
@@ -136,8 +202,10 @@ func SecureRemoveProvisionImage(vmDir string) error {
 	st, err := os.Stat(p)
 	if err != nil {
 		if os.IsNotExist(err) {
+			removeProvisionMarker(vmDir, provisionWipePendingFilename)
 			return nil
 		}
+		writeProvisionMarker(vmDir, provisionWipePendingFilename)
 		return err
 	}
 	if !st.IsDir() && st.Size() > 0 {
@@ -159,8 +227,10 @@ func SecureRemoveProvisionImage(vmDir string) error {
 		}
 	}
 	if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+		writeProvisionMarker(vmDir, provisionWipePendingFilename)
 		return err
 	}
+	removeProvisionMarker(vmDir, provisionWipePendingFilename)
 	return nil
 }
 
@@ -234,6 +304,9 @@ func BuildProvisionDiskImage(vmDir string, cfg ProvisionConfig) (string, error) 
 	if err := BuildHFSPlusDiskImage(outPath, ProvisionVolumeName, files); err != nil {
 		return "", fmt.Errorf("build REIMSPROV image: %w", err)
 	}
+	removeProvisionMarker(vmDir, provisionWipePendingFilename)
+	removeProvisionMarker(vmDir, provisionReadyMarkerFilename)
+	writeProvisionMarker(vmDir, provisionStagedMarkerFilename)
 	return outPath, nil
 }
 
@@ -615,6 +688,9 @@ else
         chown 0:0 "$ADMIN_PLIST" 2>/dev/null || true
         chmod 600 "$ADMIN_PLIST" 2>/dev/null || true
         log "added $ACCOUNT to offline admin group plist"
+    else
+        log "REIMS_PROVISION_ADMIN_FAILED: missing $ADMIN_PLIST or /usr/libexec/PlistBuddy" >&2
+        exit 1
     fi
 fi
 

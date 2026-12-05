@@ -65,7 +65,7 @@ interface Props {
   /** What the user calls it (its note); empty shows `name`. */
   displayName: string
   onDisplayNameSaved: (displayName: string) => void
-  /** macOS major version (26, 15, 鈥? for the artwork shown before a first frame; null if unknown. */
+  /** macOS major version (26, 15, …) for the artwork shown before a first frame; null if unknown. */
   macosMajor: number | null
   state: string
   /** Whether this VM can suspend and resume (the runtime for macOS VMs, the `suspend` capability for others). */
@@ -491,8 +491,8 @@ export const VMPage: React.FC<Props> = ({
         <div className={`vm-hero-pill${pillClass}`} role="status">
           <StatusShape kind={statusKind(state)} />
           <span>{tr(`state_${state}` as I18nKey)}</span>
-          {running && stats && stats.uptime_seconds > 0 && <span className="vm-hero-uptime">路 {formatUptime(stats.uptime_seconds, locale)}</span>}
-          {waitingForGuest && <span className="vm-hero-uptime" title={tr('guestWaitingTip')}>路 {tr('guestWaiting')}</span>}
+          {running && stats && stats.uptime_seconds > 0 && <span className="vm-hero-uptime">· {formatUptime(stats.uptime_seconds, locale)}</span>}
+          {waitingForGuest && <span className="vm-hero-uptime" title={tr('guestWaitingTip')}>· {tr('guestWaiting')}</span>}
           {(phase === 'installer' || phase === 'recovery') && (
             <span className="badge rg-p-badge badge-warn">{tr(phase === 'installer' ? 'phaseInstaller' : 'phaseRecovery')}</span>
           )}
@@ -535,7 +535,7 @@ export const VMPage: React.FC<Props> = ({
           ? tr('remoteControlTakeoverCountdown', { seconds: agentSession.takeover_remaining_sec ?? 1 })
           : paused
             ? (agentSession.message || tr('remoteControlPaused'))
-            : [agentSession.input_locked ? tr('remoteControlInputLocked') : '', agentSession.stage, agentSession.message].filter(Boolean).join(' 路 ')
+            : [agentSession.input_locked ? tr('remoteControlInputLocked') : '', agentSession.stage, agentSession.message].filter(Boolean).join(' · ')
         return (
           <div className="notice notice-info" role="status" aria-live="polite">
             <span className="notice-main">
@@ -623,7 +623,7 @@ export const VMPage: React.FC<Props> = ({
       {detail && running && (detail.graphics === 'vmware-svga' ? (
         <p className="vm-footnote">
           <kbd>Ctrl+Alt+F</kbd> {tr('shortcutBarFullscreen')}
-          <span className="sep">路</span>
+          <span className="sep">·</span>
           <kbd>Ctrl+Alt+G</kbd> {tr('shortcutBarRelease')}
         </p>
       ) : (!detail.capture_supported || detail.capture) ? (

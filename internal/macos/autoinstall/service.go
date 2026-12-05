@@ -37,10 +37,12 @@ type Service struct {
 	opts ServiceOptions
 	host *hostclient.InProcessClient
 
-	mu      sync.Mutex
-	runners map[string]*runner.Runner
-	wg      sync.WaitGroup
-	closed  bool
+	mu        sync.Mutex
+	runners   map[string]*runner.Runner
+	vmStartMu map[string]*sync.Mutex
+	vmStopGen map[string]uint64
+	wg        sync.WaitGroup
+	closed    bool
 }
 
 // NewService constructs a ready-to-register in-process auto-install Service.
@@ -52,10 +54,27 @@ func NewService(opts ServiceOptions) *Service {
 		opts.ProbeOCR = runner.ProbeOCR
 	}
 	return &Service{
-		opts:    opts,
-		host:    hostclient.NewInProcessClient(opts.CallHost),
-		runners: make(map[string]*runner.Runner),
+		opts:      opts,
+		host:      hostclient.NewInProcessClient(opts.CallHost),
+		runners:   make(map[string]*runner.Runner),
+		vmStartMu: make(map[string]*sync.Mutex),
+		vmStopGen: make(map[string]uint64),
 	}
+}
+
+func (s *Service) lockVMStart(vm string) *sync.Mutex {
+	s.mu.Lock()
+	if s.vmStartMu == nil {
+		s.vmStartMu = make(map[string]*sync.Mutex)
+	}
+	m := s.vmStartMu[vm]
+	if m == nil {
+		m = &sync.Mutex{}
+		s.vmStartMu[vm] = m
+	}
+	s.mu.Unlock()
+	m.Lock()
+	return m
 }
 
 func (s *Service) dataDir() string {
@@ -197,6 +216,7 @@ func (s *Service) Notify(method string, params any) {
 				return
 			}
 			s.mu.Lock()
+			s.vmStopGen[vm]++
 			r := s.runners[vm]
 			delete(s.runners, vm)
 			s.mu.Unlock()
@@ -276,6 +296,7 @@ func (s *Service) handlePreflight(_ context.Context, raw json.RawMessage) (any, 
 	return map[string]any{
 		"ready":                 !probe.NeedsRapidOCRDownload && probe.ActiveBackend != "missing",
 		"ocr":                   probe,
+		"can_download_ocr":      ocr.HasPinnedDefaultRapidOCRAssets(),
 		"has_resume_checkpoint": resumable,
 		"filevault_forced_off":  true,
 		"requires_ascii_inputs": true,
@@ -293,6 +314,11 @@ func (s *Service) handleStart(_ context.Context, raw json.RawMessage) (any, erro
 		return nil, err
 	}
 
+	// Serialize starts per VM so concurrent autoinstall/start calls cannot race
+	// to kill each other's newly returned runner or interleave EndSession/BeginSession.
+	vmMu := s.lockVMStart(cfg.VM)
+	defer vmMu.Unlock()
+
 	// Stop and await any previous runner for the same VM BEFORE opening the new
 	// one so its deferred EndSession cannot race with the replacement session.
 	s.mu.Lock()
@@ -300,6 +326,7 @@ func (s *Service) handleStart(_ context.Context, raw json.RawMessage) (any, erro
 		s.mu.Unlock()
 		return nil, errors.New("autoinstall service is stopped")
 	}
+	startGen := s.vmStopGen[cfg.VM]
 	prev := s.runners[cfg.VM]
 	delete(s.runners, cfg.VM)
 	s.mu.Unlock()
@@ -324,34 +351,25 @@ func (s *Service) handleStart(_ context.Context, raw json.RawMessage) (any, erro
 		return nil, err
 	}
 
-	// Drain any concurrent start that raced while we initialized OCR/rules
-	// BEFORE inserting and starting r so StopAll() can never observe an
-	// unstarted runner or leak an OCR handle.
-	for {
-		s.mu.Lock()
-		if s.closed {
-			s.mu.Unlock()
-			_ = eng.Close()
-			return nil, errors.New("autoinstall service is stopped")
-		}
-		racedPrev := s.runners[cfg.VM]
-		if racedPrev != nil {
-			delete(s.runners, cfg.VM)
-			s.mu.Unlock()
-			racedPrev.Stop()
-			racedPrev.Wait()
-			continue
-		}
-		s.wg.Add(1)
-		r.SetOnDone(func() {
-			_ = eng.Close()
-			s.wg.Done()
-		})
-		s.runners[cfg.VM] = r
-		r.Start(context.Background())
+	s.mu.Lock()
+	if s.closed {
 		s.mu.Unlock()
-		break
+		_ = eng.Close()
+		return nil, errors.New("autoinstall service is stopped")
 	}
+	if s.vmStopGen[cfg.VM] != startGen {
+		s.mu.Unlock()
+		_ = eng.Close()
+		return nil, errors.New("autoinstall start canceled by concurrent stop")
+	}
+	s.wg.Add(1)
+	r.SetOnDone(func() {
+		_ = eng.Close()
+		s.wg.Done()
+	})
+	s.runners[cfg.VM] = r
+	r.Start(context.Background())
+	s.mu.Unlock()
 	return r.Status(), nil
 }
 
@@ -442,6 +460,7 @@ func (s *Service) handleStop(_ context.Context, raw json.RawMessage) (any, error
 	}
 	vm := strings.TrimSpace(req.VM)
 	s.mu.Lock()
+	s.vmStopGen[vm]++
 	r := s.runners[vm]
 	delete(s.runners, vm)
 	s.mu.Unlock()

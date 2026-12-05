@@ -3,6 +3,7 @@
 package host
 
 import (
+	"fmt"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -168,9 +169,14 @@ func (m *TakeoverMonitor) matchVMClientAtPoint(pt point) (TakeoverTarget, bool) 
 	return target, true
 }
 
-func (m *TakeoverMonitor) startPlatformHooks() func() {
+func (m *TakeoverMonitor) startPlatformHooks(onUnexpectedExit func()) (func(), error) {
+	type startResult struct {
+		tid uint32
+		err error
+	}
 	done := make(chan struct{})
-	tidReady := make(chan uint32, 1)
+	ready := make(chan startResult, 1)
+	var stopRequested atomic.Bool
 	go func() {
 		defer close(done)
 		runtime.LockOSThread()
@@ -178,25 +184,8 @@ func (m *TakeoverMonitor) startPlatformHooks() func() {
 
 		rawTID, _, _ := procTakeoverGetCurrentThreadID.Call()
 		tid := uint32(rawTID)
-		binding := &takeoverHookBinding{mon: m}
-		activeTakeoverBinding.Store(binding)
-		defer func() {
-			activeTakeoverBinding.CompareAndSwap(binding, nil)
-		}()
-
-		hMod, _, _ := procGetModuleHandleW.Call(0)
-		hKbd, _, _ := procSetWindowsHookExW.Call(whKeyboardLL, getTakeoverKbdCallback(), hMod, 0)
-		hMouse, _, _ := procSetWindowsHookExW.Call(whMouseLL, getTakeoverMouseCallback(), hMod, 0)
-		if hKbd != 0 {
-			defer procUnhookWindowsHookEx.Call(hKbd)
-		}
-		if hMouse != 0 {
-			defer procUnhookWindowsHookEx.Call(hMouse)
-		}
-		tidReady <- tid
-		if hKbd == 0 && hMouse == 0 {
-			return
-		}
+		// Force creation of this thread's message queue before signaling ready so
+		// PostThreadMessageW(WM_QUIT) from stop() can never race ahead of GetMessageW.
 		var msg struct {
 			hwnd    uintptr
 			message uint32
@@ -206,18 +195,52 @@ func (m *TakeoverMonitor) startPlatformHooks() func() {
 			pt      point
 			private uint32
 		}
+		_, _, _ = procPeekMessageW.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0, pmNoRemove)
+
+		binding := &takeoverHookBinding{mon: m}
+		activeTakeoverBinding.Store(binding)
+		defer func() {
+			activeTakeoverBinding.CompareAndSwap(binding, nil)
+		}()
+
+		hMod, _, _ := procGetModuleHandleW.Call(0)
+		hKbd, _, kbdErr := procSetWindowsHookExW.Call(whKeyboardLL, getTakeoverKbdCallback(), hMod, 0)
+		hMouse, _, mouseErr := procSetWindowsHookExW.Call(whMouseLL, getTakeoverMouseCallback(), hMod, 0)
+		if hKbd == 0 || hMouse == 0 {
+			if hKbd != 0 {
+				_, _, _ = procUnhookWindowsHookEx.Call(hKbd)
+			}
+			if hMouse != 0 {
+				_, _, _ = procUnhookWindowsHookEx.Call(hMouse)
+			}
+			ready <- startResult{err: fmt.Errorf("install takeover hooks failed (kbd=%v, mouse=%v)", kbdErr, mouseErr)}
+			return
+		}
+		defer func() {
+			_, _, _ = procUnhookWindowsHookEx.Call(hKbd)
+			_, _, _ = procUnhookWindowsHookEx.Call(hMouse)
+		}()
+		ready <- startResult{tid: tid}
 		for {
 			r, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0)
 			if int32(r) <= 0 {
 				break
 			}
 		}
+		if !stopRequested.Load() && onUnexpectedExit != nil {
+			onUnexpectedExit()
+		}
 	}()
-	tid := <-tidReady
+	res := <-ready
+	if res.err != nil {
+		<-done
+		return nil, res.err
+	}
 	return func() {
-		if tid != 0 {
-			_, _, _ = procPostThreadMessageW.Call(uintptr(tid), wmQuit, 0, 0)
+		stopRequested.Store(true)
+		if res.tid != 0 {
+			_, _, _ = procPostThreadMessageW.Call(uintptr(res.tid), wmQuit, 0, 0)
 		}
 		<-done
-	}
+	}, nil
 }

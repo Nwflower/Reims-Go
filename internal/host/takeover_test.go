@@ -1,6 +1,7 @@
 package host
 
 import (
+	"errors"
 	"testing"
 	"time"
 )
@@ -86,5 +87,54 @@ func TestShouldSwallowLockedMouse(t *testing.T) {
 		if !shouldSwallowLockedMouse(msg) {
 			t.Errorf("mouse message %#x should be swallowed while VM input is locked", msg)
 		}
+	}
+}
+
+func TestTakeoverMonitorRetriesOnHookFailureAndUnexpectedExit(t *testing.T) {
+	m := NewTakeoverMonitor(nil)
+	var reported []error
+	m.SetOnHookError(func(err error) { reported = append(reported, err) })
+
+	attempts := 0
+	var exitFn func()
+	stopCalls := 0
+	m.startFn = func(onExit func()) (func(), error) {
+		attempts++
+		if attempts == 1 {
+			return nil, errors.New("SetWindowsHookExW failed")
+		}
+		exitFn = onExit
+		return func() { stopCalls++ }, nil
+	}
+
+	rules := map[uint32]TakeoverTarget{1234: {VMKey: "macos:dev", LockInput: true}}
+	// First attempt fails -> started must reset to false and report error.
+	m.SetTargetRules(rules)
+	if len(reported) != 1 {
+		t.Fatalf("expected 1 reported hook error, got %d", len(reported))
+	}
+	if m.started {
+		t.Fatal("started must be false after hook installation failure")
+	}
+
+	// Second call retries and succeeds.
+	m.SetTargetRules(rules)
+	if attempts != 2 || !m.started {
+		t.Fatalf("expected retry attempt=2 and started=true, got attempts=%d started=%v", attempts, m.started)
+	}
+
+	// Unexpected message-loop exit resets started so next SetTargetRules restarts hooks.
+	exitFn()
+	if m.started {
+		t.Fatal("started must reset to false after unexpected hook loop exit")
+	}
+	m.SetTargetRules(rules)
+	if attempts != 3 || !m.started {
+		t.Fatalf("expected restart attempt=3 after unexpected exit, got attempts=%d started=%v", attempts, m.started)
+	}
+
+	m.Close()
+	if stopCalls != 1 {
+		t.Fatalf("expected active hook stopped on Close, got stopCalls=%d", stopCalls)
 	}
 }

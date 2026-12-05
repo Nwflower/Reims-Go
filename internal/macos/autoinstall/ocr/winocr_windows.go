@@ -374,7 +374,9 @@ func (e *WinOCREngine) Recognize(ctx context.Context, img image.Image) (Result, 
 	copyImageToBGRA(img, bgra)
 	_, _, _ = procRtlMoveMemory.Call(rawPtr, uintptr(unsafe.Pointer(&bgra[0])), uintptr(byteLen))
 
-	// 2. SoftwareBitmap::CreateCopyWithAlphaFromBuffer (slot 10)
+	// 2. ISoftwareBitmapStatics (Windows.Graphics.Imaging.idl, after IInspectable 0..5):
+	//    6=Copy, 7=Convert, 8=ConvertWithAlpha, 9=CreateCopyFromBuffer,
+	//    10=CreateCopyWithAlphaFromBuffer (verified by TestWinOCRLiveRecognitionAndLatency).
 	var bmpObj uintptr
 	hr, _, _ = syscall.SyscallN(
 		vtableEntry(e.bmpStatics, 10),
@@ -452,7 +454,8 @@ func (e *WinOCREngine) Recognize(ctx context.Context, img image.Image) (Result, 
 func extractWinOCRResult(ocrRes uintptr) (Result, error) {
 	out := Result{Backend: "winocr"}
 
-	// IOcrResult::get_Text (slot 8)
+	// IOcrResult (Windows.Media.Ocr.idl, after IInspectable 0..5):
+	// 6=get_Lines, 7=get_TextAngle, 8=get_Text (verified by TestWinOCRLiveRecognitionAndLatency).
 	var fullHS uintptr
 	hr, _, _ := syscall.SyscallN(vtableEntry(ocrRes, 8), ocrRes, uintptr(unsafe.Pointer(&fullHS)))
 	if uint32(hr) == sOK && fullHS != 0 {

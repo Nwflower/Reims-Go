@@ -139,10 +139,16 @@ func Open(guestLang, dataDir, preferredBackend string) (Engine, ProbeReport, err
 	case "winocr":
 		tag, _ := LanguageListSupports(rep.WinOCRLanguages, rep.RequiredLanguage)
 		eng, err := NewWinOCREngine(tag)
-		return eng, rep, err
+		if err != nil {
+			return nil, rep, err
+		}
+		return eng, rep, nil
 	case "rapidocr":
 		eng, err := NewRapidOCREngine(dataDir)
-		return eng, rep, err
+		if err != nil {
+			return nil, rep, err
+		}
+		return eng, rep, nil
 	default:
 		return nil, rep, ErrLanguagePackMissing{Required: rep.RequiredLanguage, Available: rep.WinOCRLanguages}
 	}

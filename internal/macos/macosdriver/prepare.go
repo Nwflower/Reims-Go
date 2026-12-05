@@ -219,10 +219,13 @@ func (d *ReimsMacOSDriver) prepareStart(ctx context.Context, cfg config.Config, 
 }
 
 func (d *ReimsMacOSDriver) prepareOfflineHelper(cfg config.Config, cur reims.VMDetail, in *plugin.StartIntent) error {
-	// Per-VM REIMSPROV disk stays attached while installer or recovery mode is active,
-	// and is securely wiped + cleared once the VM exits install/recovery.
-	inRecovery := startprep.ReadRecoveryMarker(cur.Directory) != ""
-	if (cur.HasInstaller || inRecovery) && installer.HasProvisionImage(cur.Directory) {
+	// Per-VM REIMSPROV disk stays attached while installer, active recovery mode,
+	// or a freshly staged pre-boot provisioning marker is present, and is securely
+	// wiped + cleared once finish_install schedules removal or the VM leaves install.
+	inRecovery := startprep.IsRecoveryMarkerActive(cur.Directory)
+	wipePending := installer.HasProvisionWipePending(cur.Directory)
+	staged := installer.HasProvisionStagedMarker(cur.Directory)
+	if !wipePending && installer.HasProvisionImage(cur.Directory) && (cur.HasInstaller || inRecovery || staged) {
 		in.Args = append(in.Args, plugin.ArgFragment{
 			PluginID: d.opts.OwnerID,
 			Key:      keyProvisionDisk,
@@ -230,10 +233,15 @@ func (d *ReimsMacOSDriver) prepareOfflineHelper(cfg config.Config, cur reims.VMD
 			Builtin:  true,
 			Priority: 84,
 		})
+		if !cur.HasInstaller && !inRecovery && staged {
+			installer.ClearProvisionStagedMarker(cur.Directory)
+		}
 	} else {
 		in.ClearKeys = append(in.ClearKeys, keyProvisionDisk)
-		if !cur.HasInstaller && !inRecovery {
-			_ = installer.SecureRemoveProvisionImage(cur.Directory)
+		if wipePending || (!cur.HasInstaller && !inRecovery) {
+			if err := installer.SecureRemoveProvisionImage(cur.Directory); err != nil {
+				in.Warnings = append(in.Warnings, "could not remove offline provisioning disk (REIMSPROV): "+err.Error())
+			}
 		}
 	}
 

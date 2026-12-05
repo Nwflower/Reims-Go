@@ -337,6 +337,7 @@ func (a *App) handleComputerUseVMFinishInstall(ctx context.Context, raw json.Raw
 	if !hasRunning {
 		running = livePID > 0
 	}
+	a.applyFinishInstallResult(vm.DriverID, vm.Name, result)
 	commitGuideHandoff(running, livePID)
 	a.markAgentSessionFinishInstallDone(vm.Ref().Key())
 	result["ok"] = true
@@ -402,6 +403,20 @@ func (a *App) handleComputerUseVMTelemetry(_ context.Context, raw json.RawMessag
 		}
 	}
 	a.telemetryMu.Unlock()
+
+	if vm.Directory != "" && a.hasProvisionReadyMarker(vm.Directory) {
+		hasReady := false
+		for _, m := range milestones {
+			if m.Key == "serial:provision_ready" {
+				hasReady = true
+				break
+			}
+		}
+		if !hasReady {
+			milestones = append(milestones, telemetryMilestone{Key: "serial:provision_ready", Count: 1})
+			sort.Slice(milestones, func(i, j int) bool { return milestones[i].Key < milestones[j].Key })
+		}
+	}
 
 	if diskBytes == 0 && vm.Directory != "" {
 		diskBytes = fileSizeBytes(filepath.Join(vm.Directory, "disk.qcow2"))

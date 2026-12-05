@@ -364,4 +364,98 @@ func TestServiceResumeRejectsCompletedAndDownloadValidatesBeforeConfirm(t *testi
 	if confirmCalled {
 		t.Fatal("host/ui.confirm must not be shown when asset specs fail validation")
 	}
+
+	var preflight map[string]any
+	if err := svc.Call(context.Background(), "autoinstall/preflight", map[string]any{"vm": vmKey, "guest_lang": "zh-Hans:0"}, &preflight); err != nil {
+		t.Fatalf("autoinstall/preflight: %v", err)
+	}
+	if canDL, ok := preflight["can_download_ocr"].(bool); !ok || canDL {
+		t.Fatalf("expected can_download_ocr=false when default assets lack pinned SHA-256/DLL, got %+v", preflight)
+	}
+}
+
+func TestServiceConcurrentStartSerializesPerVM(t *testing.T) {
+	const vmKey = "builtin.driver.reims-macos:concurrent-start"
+	dataDir := t.TempDir()
+	var openCount atomic.Int32
+	var inOpen atomic.Int32
+	var maxConcurrentOpen atomic.Int32
+	var enginesMu sync.Mutex
+	var engines []*stubOCREngine
+
+	svc := NewService(ServiceOptions{
+		DataDir: dataDir,
+		CallHost: func(ctx context.Context, method string, _ any, out any) error {
+			switch method {
+			case "host/console.screenshot":
+				// Block cleanly until canceled so runners remain active until stopped.
+				<-ctx.Done()
+				return ctx.Err()
+			default:
+				return nil
+			}
+		},
+		OpenOCR: func(_, _, _ string) (ocr.Engine, ocr.ProbeReport, error) {
+			cur := inOpen.Add(1)
+			for {
+				prev := maxConcurrentOpen.Load()
+				if cur <= prev || maxConcurrentOpen.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			time.Sleep(25 * time.Millisecond)
+			inOpen.Add(-1)
+			openCount.Add(1)
+			eng := &stubOCREngine{}
+			enginesMu.Lock()
+			engines = append(engines, eng)
+			enginesMu.Unlock()
+			return eng, ocr.ProbeReport{ActiveBackend: "stub"}, nil
+		},
+		RunnerOptions: runner.Options{DisableSleep: true},
+	})
+	defer svc.StopAll()
+
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i := 0; i < 2; i++ {
+		idx := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[idx] = svc.Call(context.Background(), "autoinstall/start", runner.RunConfig{
+				VM:          vmKey,
+				Mode:        runner.ModeRecoveryOnly,
+				GuestLang:   "zh-Hans:0",
+				SLAAccepted: true,
+			}, nil)
+		}()
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent start #%d failed: %v", i, err)
+		}
+	}
+	if maxConcurrentOpen.Load() != 1 {
+		t.Fatalf("same-VM concurrent starts must serialize OpenOCR, observed concurrency=%d", maxConcurrentOpen.Load())
+	}
+	if openCount.Load() != 2 {
+		t.Fatalf("expected 2 serialized starts, got %d", openCount.Load())
+	}
+	var st runner.RunStatusView
+	if err := svc.Call(context.Background(), "autoinstall/status", map[string]any{"vm": vmKey}, &st); err != nil {
+		t.Fatalf("status after concurrent starts: %v", err)
+	}
+	if st.Status != runner.StatusRunning {
+		t.Fatalf("expected final serialized runner to remain running, got %+v", st)
+	}
+	svc.StopAll()
+	enginesMu.Lock()
+	defer enginesMu.Unlock()
+	for i, eng := range engines {
+		if !eng.closed.Load() {
+			t.Fatalf("OCR engine #%d leaked open after StopAll", i)
+		}
+	}
 }

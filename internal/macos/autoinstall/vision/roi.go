@@ -92,7 +92,7 @@ func Upscale2x(img image.Image, maxDim int) (*image.RGBA, float64) {
 			scale = float64(maxDim) / maxEdge
 		}
 	}
-	if scale >= 0.99 && scale <= 1.01 {
+	if scale >= 0.99 && scale <= 1.01 && (maxDim <= 0 || max(sw, sh) <= maxDim) {
 		return Crop(img, image.Rect(0, 0, sw, sh)), 1.0
 	}
 	dw := max(1, int(math.Floor(float64(sw)*scale)))

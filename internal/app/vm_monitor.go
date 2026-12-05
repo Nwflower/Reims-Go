@@ -139,13 +139,36 @@ func (a *App) recordTelemetryColdReboot(key string) {
 	a.telemetryMu.Unlock()
 }
 
-func (a *App) resetTelemetryForBoot(key string) {
+func (a *App) clearTelemetryMilestone(key, milestoneKey string) {
+	if key == "" || milestoneKey == "" {
+		return
+	}
+	a.telemetryMu.Lock()
+	if st := a.vmTelemetry[key]; st != nil && st.milestones != nil {
+		delete(st.milestones, milestoneKey)
+		st.updatedAt = time.Now()
+	}
+	a.telemetryMu.Unlock()
+}
+
+func (a *App) resetTelemetryForBoot(key, vmDir string) {
 	if key == "" {
 		return
 	}
 	a.telemetryMu.Lock()
 	st := a.ensureTelemetryLocked(key)
+	prevReady, hadReady := st.milestones["serial:provision_ready"]
 	st.milestones = map[string]telemetryMilestone{}
+	if a.hasProvisionReadyMarker(vmDir) {
+		if !hadReady {
+			prevReady = telemetryMilestone{
+				Key:   "serial:provision_ready",
+				Count: 1,
+				At:    time.Now().UTC().Format(time.RFC3339),
+			}
+		}
+		st.milestones["serial:provision_ready"] = prevReady
+	}
 	st.qemuErrors = nil
 	st.diskDeltaBytes = 0
 	st.cpuPercent = -1
@@ -248,7 +271,7 @@ func (a *App) startVMMonitor(name string, detail driver.VMInfo, startAt time.Tim
 		qemuPath := filepath.Join(detail.Directory, "logs", "qemu.log")
 		diskPath := filepath.Join(detail.Directory, "disk.qcow2")
 		tKey := detail.Ref().Key()
-		a.resetTelemetryForBoot(tKey)
+		a.resetTelemetryForBoot(tKey, detail.Directory)
 
 		// Only read logs belonging to this boot (ignore files last touched before StartVM).
 		serial := logTail{offset: initialLogOffset(serialPath, startAt)}
@@ -300,6 +323,7 @@ func (a *App) startVMMonitor(name string, detail driver.VMInfo, startAt time.Tim
 							seenEvents[key] = true
 							a.emitVMLog(name, msg)
 							if key == "serial:provision_ready" {
+								a.writeProvisionReadyMarker(detail.Directory)
 								a.emitStateChangedEvent()
 							}
 						}
@@ -466,15 +490,31 @@ func (t *logTail) read(path string) []string {
 }
 
 func (a *App) provisionReadyVMKeys() []string {
-	a.telemetryMu.Lock()
-	defer a.telemetryMu.Unlock()
+	seen := map[string]bool{}
 	var out []string
+	a.telemetryMu.Lock()
 	for k, st := range a.vmTelemetry {
 		if st == nil {
 			continue
 		}
-		if _, ok := st.milestones["serial:provision_ready"]; ok {
+		if _, ok := st.milestones["serial:provision_ready"]; ok && !seen[k] {
+			seen[k] = true
 			out = append(out, k)
+		}
+	}
+	a.telemetryMu.Unlock()
+
+	a.mu.Lock()
+	vms := append([]driver.VMListItem(nil), a.lastVMs...)
+	a.mu.Unlock()
+	for _, vm := range vms {
+		if vm.Dir == "" {
+			continue
+		}
+		key := vmKeyForDriver(vm.DriverID, vm.Name)
+		if !seen[key] && a.hasProvisionReadyMarker(vm.Dir) {
+			seen[key] = true
+			out = append(out, key)
 		}
 	}
 	return out

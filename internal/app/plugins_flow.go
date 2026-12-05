@@ -476,6 +476,20 @@ func (a *App) syncClipboardPolicies() {
 	gt.SetGlobalClipboardPolicy(clipboardPolicyFromMap(globalVals))
 }
 
+func (a *App) normalizeVMKey(vmRef string) string {
+	vmRef = strings.TrimSpace(vmRef)
+	if vmRef == "" {
+		return ""
+	}
+	if vm, err := a.resolveComputerUseVMInfo(vmRef); err == nil {
+		return vm.Ref().Key()
+	}
+	if ref, ok := driver.ParseVMRef(vmRef); ok {
+		return ref.Key()
+	}
+	return vmKeyForDriver("", vmRef)
+}
+
 func (a *App) onPluginSettingsChanged(pluginID, vmName string) {
 	a.syncInputFilters()
 	if pluginID == builtin.IDClipboard {
@@ -486,12 +500,7 @@ func (a *App) onPluginSettingsChanged(pluginID, vmName string) {
 		mgr := a.pluginMgr
 		a.mu.Unlock()
 		if mgr != nil {
-			vmKey := vmName
-			if ref, ok := driver.ParseVMRef(vmName); ok {
-				vmKey = ref.Key()
-			} else {
-				vmKey = vmKeyForDriver("", vmName)
-			}
+			vmKey := a.normalizeVMKey(vmName)
 			if a.hasActiveAgentSessionOwnedBy(vmKey, pluginID) && !a.computerUseVMAccessEnabled(mgr, pluginID, vmKey) {
 				a.handlePluginPermissionDeniedForVM(mgr, pluginID, vmKey, "", "permission_denied")
 			}

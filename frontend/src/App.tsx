@@ -35,7 +35,7 @@ import { ActiveThemePayload, AppState, AutoInstallerProviderView, AutoInstallSta
 import { Tip, TooltipProvider } from './ui/controls'
 import { errorToast, Toaster, type ToastInput, useToasts } from './ui/toast'
 import { BrandMark, ThemeDecorations, ThemeVisualsProvider } from './ui/themeVisuals'
-import { api, DROP_NETWORK_VOLUMES_DENIED, events, WindowMinimise, WindowToggleMaximise, type ConfirmPrompt, type ElevationPrompt } from './wails'
+import { api, DROP_NETWORK_VOLUMES_DENIED, events, WindowMinimise, WindowToggleMaximise, type ConfirmPrompt, type ConfirmResolvedEvent, type ElevationPrompt } from './wails'
 
 // Opened on demand, so each is its own chunk and stays out of the startup
 // bundle: first-run setup, and the Engine / Installers / Settings pages.
@@ -116,6 +116,7 @@ export const App: React.FC = () => {
   const [closeDownloadsOpen, setCloseDownloadsOpen] = useState(false)
   const [elevationQueue, setElevationQueue] = useState<ElevationPrompt[]>([])
   const [confirmQueue, setConfirmQueue] = useState<ConfirmPrompt[]>([])
+  const activeConfirmIDsRef = useRef(new Set<string>())
   const [autoInstallers, setAutoInstallers] = useState<AutoInstallerProviderView[]>([])
   const [cloneSource, setCloneSource] = useState<{ name: string; driverID: string } | null>(null)
   const [onlineRecoveryTarget, setOnlineRecoveryTarget] = useState<string | null>(null)
@@ -1019,6 +1020,7 @@ export const App: React.FC = () => {
             await api.PrepareVMProvision(name, provision)
           } catch (err) {
             fail(tr('failProvision'), err)
+            return refresh()
           }
         }
         if (autoInstall) {
@@ -1140,9 +1142,25 @@ export const App: React.FC = () => {
     return () => { offRequest(); offResolved() }
   }, [])
   // #105 protected-phase authorization, host/ui.confirm, and custom mirror confirmation prompts.
-  useEffect(() => events.onConfirmRequest((req) => {
-    setConfirmQueue((q) => (q.some((item) => item.id === req.id) ? q : [...q, req]))
-  }), [])
+  const onConfirmResolvedRef = useRef<(ev: ConfirmResolvedEvent | string) => void>(() => {})
+  onConfirmResolvedRef.current = (ev) => {
+    const id = typeof ev === 'string' ? ev : ev?.id
+    const reason = typeof ev === 'string' ? '' : (ev?.reason ?? '')
+    if (!id) return
+    const wasPending = activeConfirmIDsRef.current.delete(id)
+    setConfirmQueue((q) => (q.some((item) => item.id === id) ? q.filter((item) => item.id !== id) : q))
+    if (wasPending && reason === 'timeout') {
+      toasts.push({ kind: 'error', title: tr('confirmTimedOut') })
+    }
+  }
+  useEffect(() => {
+    const offRequest = events.onConfirmRequest((req) => {
+      activeConfirmIDsRef.current.add(req.id)
+      setConfirmQueue((q) => (q.some((item) => item.id === req.id) ? q : [...q, req]))
+    })
+    const offResolved = events.onConfirmResolved((ev) => onConfirmResolvedRef.current(ev))
+    return () => { offRequest(); offResolved() }
+  }, [])
 
   // Files dropped on the window go to the selected VM's shared folder.
   const dropping = useFileDrop(!!selectedVM && !!detail && !detail.has_installer && !detail.recovery_mode, (paths) => {
@@ -1571,9 +1589,10 @@ export const App: React.FC = () => {
           }}
           confirmQueue={confirmQueue}
           onResolveConfirm={(id, approved, durationMinutes, untilPhaseExit) => {
+            activeConfirmIDsRef.current.delete(id)
             setConfirmQueue((q) => q.filter((item) => item.id !== id))
             api.ResolveConfirmRequest(id, approved, durationMinutes, untilPhaseExit)
-              .catch((e) => console.warn('[app] ResolveConfirmRequest failed:', e))
+              .catch((e) => fail(tr('confirmTimedOut'), e))
           }}
           discardSuspendTarget={discardSuspendTarget}
           onCancelDiscardSuspend={() => setDiscardSuspendTarget(null)}

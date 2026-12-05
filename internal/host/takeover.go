@@ -1,6 +1,7 @@
 package host
 
 import (
+	"log"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -55,6 +56,7 @@ type moveAnchor struct {
 // input depending on each target's LockInput setting.
 type TakeoverMonitor struct {
 	onTakeover func(vmKey, reason string)
+	onHookErr  func(err error)
 	threshold  int32
 
 	targets atomic.Pointer[map[uint32]TakeoverTarget]
@@ -66,7 +68,9 @@ type TakeoverMonitor struct {
 	hookMu   sync.Mutex
 	started  bool
 	closed   bool
+	hookGen  uint64
 	stopHook func()
+	startFn  func(onExit func()) (func(), error)
 }
 
 // NewTakeoverMonitor creates a takeover monitor. Platform hooks start lazily
@@ -76,6 +80,40 @@ func NewTakeoverMonitor(onTakeover func(vmKey, reason string)) *TakeoverMonitor 
 		onTakeover: onTakeover,
 		threshold:  DefaultTakeoverMoveThresholdPx,
 	}
+}
+
+// SetOnHookError registers an optional callback invoked when platform input
+// hooks fail to install or exit unexpectedly.
+func (m *TakeoverMonitor) SetOnHookError(fn func(error)) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.onHookErr = fn
+	m.mu.Unlock()
+}
+
+func (m *TakeoverMonitor) reportHookError(err error) {
+	if err == nil {
+		return
+	}
+	m.mu.Lock()
+	cb := m.onHookErr
+	m.mu.Unlock()
+	if cb != nil {
+		cb(err)
+		return
+	}
+	log.Printf("takeover monitor: %v", err)
+}
+
+func (m *TakeoverMonitor) onPlatformHookExit(gen uint64) {
+	m.mu.Lock()
+	if !m.closed && m.started && m.hookGen == gen {
+		m.started = false
+		m.stopHook = nil
+	}
+	m.mu.Unlock()
 }
 
 // SetTargets replaces the set of monitored VM PID -> vmKey mappings using the
@@ -123,11 +161,29 @@ func (m *TakeoverMonitor) SetTargetRules(pidToTarget map[uint32]TakeoverTarget) 
 	}
 	if !m.started {
 		m.started = true
+		m.hookGen++
+		gen := m.hookGen
+		startFn := m.startFn
 		m.mu.Unlock()
-		stop := m.startPlatformHooks()
+		if startFn == nil {
+			startFn = m.startPlatformHooks
+		}
+		stop, err := startFn(func() { m.onPlatformHookExit(gen) })
+		if err != nil {
+			m.mu.Lock()
+			if m.hookGen == gen {
+				m.started = false
+				m.stopHook = nil
+			}
+			m.mu.Unlock()
+			m.reportHookError(err)
+			return
+		}
 		m.mu.Lock()
-		if m.closed {
-			m.started = false
+		if m.closed || m.hookGen != gen {
+			if m.hookGen == gen {
+				m.started = false
+			}
 			m.mu.Unlock()
 			if stop != nil {
 				stop()

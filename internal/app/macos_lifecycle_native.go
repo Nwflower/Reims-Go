@@ -194,10 +194,14 @@ func (a *App) restartMacOSVMLocked(ctx context.Context, name string, gracefulTim
 	if gracefulTimeout > 0 {
 		graceCtx, graceCancel := context.WithTimeout(ctx, gracefulTimeout)
 		stopErr := a.stopVM(graceCtx, driver.BuiltinReimsMacOSDriverID, name, false)
+		graceTimedOut := errors.Is(graceCtx.Err(), context.DeadlineExceeded) || errors.Is(stopErr, context.DeadlineExceeded)
 		graceCancel()
 		if stopErr != nil {
 			if ctx.Err() != nil {
 				return false, ctx.Err()
+			}
+			if !graceTimedOut {
+				return false, fmt.Errorf("graceful stop before restart: %w", stopErr)
 			}
 			a.emitVMLog(name, fmt.Sprintf("Graceful ACPI shutdown did not exit within %s; forcing restart...", gracefulTimeout))
 			if err := a.stopVM(ctx, driver.BuiltinReimsMacOSDriverID, name, true); err != nil {

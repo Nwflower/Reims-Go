@@ -115,7 +115,11 @@ func MatchPhrase(haystack, needle string, fuzzy bool) bool {
 			if span <= 0 || start+span > len(hr) {
 				continue
 			}
-			if levenshtein(hr[start:start+span], nr) <= 1 {
+			cand := hr[start : start+span]
+			if !needleNeg && startsWithNegation(string(cand)) {
+				continue
+			}
+			if levenshtein(cand, nr) <= 1 {
 				return true
 			}
 		}

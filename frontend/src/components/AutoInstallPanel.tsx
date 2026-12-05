@@ -53,7 +53,7 @@ export const AutoInstallOCRStatusRow: React.FC<OCRRowProps> = ({
   locale, provider, guestLang, onError,
 }) => {
   const tr = (k: I18nKey, vars?: Record<string, string | number>) => t(locale, k, vars)
-  const [ocrStatus, setOcrStatus] = useState<{ ready: boolean; backend: string } | null>(null)
+  const [ocrStatus, setOcrStatus] = useState<{ ready: boolean; backend: string; canDownload: boolean } | null>(null)
   const [downloadingOCR, setDownloadingOCR] = useState(false)
 
   useEffect(() => {
@@ -69,6 +69,7 @@ export const AutoInstallOCRStatusRow: React.FC<OCRRowProps> = ({
         setOcrStatus({
           ready: !ocr.needs_rapidocr_download,
           backend: ocr.active_backend || 'winocr',
+          canDownload: res?.can_download_ocr === true,
         })
       })
       .catch((err) => {
@@ -84,7 +85,11 @@ export const AutoInstallOCRStatusRow: React.FC<OCRRowProps> = ({
       await api.DownloadAutoInstallOCR(provider.plugin_id, '')
       const res = await api.PreflightAutoInstall(provider.plugin_id, '', '', guestLang || 'zh-Hans:0')
       const ocr = (res?.ocr ?? {}) as { active_backend?: string; needs_rapidocr_download?: boolean }
-      setOcrStatus({ ready: !ocr.needs_rapidocr_download, backend: ocr.active_backend || 'rapidocr' })
+      setOcrStatus({
+        ready: !ocr.needs_rapidocr_download,
+        backend: ocr.active_backend || 'rapidocr',
+        canDownload: res?.can_download_ocr === true,
+      })
     } catch (err) {
       if (onError) onError(tr('autoInstallDownloadOCR'), err)
       else console.warn('[autoinstall] download OCR failed:', err)
@@ -96,8 +101,12 @@ export const AutoInstallOCRStatusRow: React.FC<OCRRowProps> = ({
   if (!provider || !ocrStatus) return null
   return (
     <SetRow
-      title={ocrStatus.ready ? tr('autoInstallOCRReady', { backend: ocrStatus.backend }) : tr('autoInstallOCRMissing')}
-      control={!ocrStatus.ready ? (
+      title={
+        ocrStatus.ready
+          ? tr('autoInstallOCRReady', { backend: ocrStatus.backend })
+          : tr(ocrStatus.canDownload ? 'autoInstallOCRMissing' : 'autoInstallOCRMissingInstallPack')
+      }
+      control={!ocrStatus.ready && ocrStatus.canDownload ? (
         <Button disabled={downloadingOCR} onClick={() => void downloadOCR()}>
           {tr('autoInstallDownloadOCR')}
         </Button>

@@ -139,7 +139,21 @@ func TestScanROIDarkModeAnd4KRespectMaxDimension(t *testing.T) {
 		}
 	}
 
-	// 2. 4K HiDPI (3840x2160) dark screen: must downscale <= 2600px (including action_bar)
+	// 2. 2K HiDPI (2560x1440 / 2560x1600) dark screen: scaleCap=2552 gives scale=0.997,
+	//    which must NOT bypass maxDim via the [0.99, 1.01] fast-path (2560+48=2608 > 2600).
+	for _, h := range []int{1440, 1600} {
+		dark2K := image.NewRGBA(image.Rect(0, 0, 2560, h))
+		fillRect(dark2K, dark2K.Bounds(), color.RGBA{20, 20, 24, 255})
+		eng2K := &maxDimCheckingEngine{maxDim: maxDim}
+		loc2K := NewLocalLocator(eng2K)
+		for _, roi := range []string{"menu_bar", "terminal", "login_band", "action_bar"} {
+			if _, err := loc2K.ScanROI(context.Background(), dark2K, roi, nil); err != nil {
+				t.Fatalf("dark 2560x%d ScanROI(%q) exceeded maxDim=%d: %v (sizes=%v)", h, roi, maxDim, err, eng2K.seenSizes)
+			}
+		}
+	}
+
+	// 3. 4K HiDPI (3840x2160) dark screen: must downscale <= 2600px (including action_bar)
 	//    and map hit rects back inside the 4K ROI bounds.
 	dark4K := image.NewRGBA(image.Rect(0, 0, 3840, 2160))
 	fillRect(dark4K, dark4K.Bounds(), color.RGBA{18, 18, 22, 255})

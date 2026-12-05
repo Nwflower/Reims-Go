@@ -75,9 +75,11 @@ func (d *ReimsMacOSDriver) finishInstall(ctx context.Context, name string) (map[
 			return nil, err
 		}
 	}
-	// Best-effort secure wipe now; if VM is still running and holds a Windows
-	// read lock, prepareOfflineHelper finishes the wipe on the next cold start.
-	_ = installer.SecureRemoveProvisionImage(det.Directory)
+	// Securely wipe REIMSPROV now; if VM is still running and holds a Windows
+	// file handle, SecureRemoveProvisionImage records a pending-wipe marker so
+	// prepareOfflineHelper finishes the wipe on the next cold start without
+	// ever re-attaching the credential image.
+	wipeErr := installer.SecureRemoveProvisionImage(det.Directory)
 	running := det.State == "running"
 	marker := startprep.ReadRecoveryMarker(det.Directory)
 	recoveryPending := running && marker == "on"
@@ -101,12 +103,17 @@ func (d *ReimsMacOSDriver) finishInstall(ctx context.Context, name string) (map[
 			startprep.WriteRecoveryMarker(det.Directory, "")
 		}
 	}
-	return map[string]any{
+	res := map[string]any{
 		"running": running, "upgraded_nvme": upgradedNVMe,
 		"installer_ejected": det.HasInstaller, "network_enabled": setOpts.Network != nil,
 		"disk_controller_from": det.DiskController, "recovery_pending": recoveryPending,
 		"helper_stripped": stripped != det.ExtraArgs,
-	}, nil
+		"provision_wiped": wipeErr == nil,
+	}
+	if wipeErr != nil {
+		res["provision_wipe_error"] = wipeErr.Error()
+	}
+	return res, nil
 }
 
 func shouldEnableNetworkAfterInstall(det reims.VMDetail) bool {

@@ -93,6 +93,26 @@ func DefaultRapidOCRAssets() []AssetSpec {
 	}
 }
 
+// HasPinnedDefaultRapidOCRAssets reports whether DefaultRapidOCRAssets contains
+// a complete runnable RapidOCR bundle (including RapidOcrOnnx.dll) with pinned
+// SHA-256 digests so one-click online download can succeed safely.
+func HasPinnedDefaultRapidOCRAssets() bool {
+	assets := DefaultRapidOCRAssets()
+	if len(assets) == 0 {
+		return false
+	}
+	hasDLL := false
+	for _, spec := range assets {
+		if strings.TrimSpace(spec.Name) == "" || strings.TrimSpace(spec.SHA256) == "" || len(spec.Mirrors) == 0 {
+			return false
+		}
+		if spec.Name == "RapidOcrOnnx.dll" {
+			hasDLL = true
+		}
+	}
+	return hasDLL
+}
+
 // FetchAssetWithFallback downloads spec into destDir/spec.Name trying mirrors in
 // order with fast failover timeouts (5s connect, 15s idle read). If customMirror
 // is set, it is tried first with AllowCustomMirror=true (host requires user confirmation).

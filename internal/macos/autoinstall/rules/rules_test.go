@@ -19,9 +19,16 @@ func TestNormalizeAndFuzzyMatch(t *testing.T) {
 	if !MatchPhrase("ContInue", "Continue", true) {
 		t.Fatal("case-insensitive match should match ContInue")
 	}
-	// Negation guard must never allow "不使用" to match positive "使用".
+	// Negation guard must never allow "不使用" to match positive "使用",
+	// including fuzzy substitution/insertion windows at start=0.
 	if MatchPhrase("确定不使用定位服务", "使用定位服务", true) {
 		t.Fatal("negation collision guard failed")
+	}
+	if MatchPhrase("不同意します", "同意します", true) {
+		t.Fatal("negated Japanese phrase must not fuzzy-match positive needle")
+	}
+	if MatchPhrase("不使用定位", "请使用定位", true) {
+		t.Fatal("negated-prefix substitution window must not fuzzy-match positive needle")
 	}
 }
 
@@ -73,14 +80,27 @@ func TestLoadEngineAndOverlayAndHighRisk(t *testing.T) {
 	if !ok || rPatch.ID != "setup.custom_macos27" {
 		t.Fatalf("expected overlay patch rule, got %+v %v", rPatch.ID, ok)
 	}
-	// High-risk keyword detection catches non-empty disk refusal and recovery key screens.
+	// High-risk keyword detection catches non-empty disk refusal, recovery key screens,
+	// and single-char OCR typos without false-positiving on benign words like "Please" or "Ease".
 	for _, sample := range []string{
 		"Refusing to erase non-empty disk /dev/disk0",
 		"Save your Recovery Key before continuing",
 		"Multiple eligible disks found [y/N]",
+		"Are you sure you want to erasc Macintosh HD?",
+		"Save your recovery kev now",
+		"Installatlon failed unexpectedly",
 	} {
 		if _, hit := DetectHighRiskKeyword(sample); !hit {
 			t.Fatalf("expected high-risk detection for %q", sample)
+		}
+	}
+	for _, safe := range []string{
+		"Please select your country or region",
+		"Ease of access settings",
+		"Do not erasc existing files",
+	} {
+		if kw, hit := DetectHighRiskKeyword(safe); hit {
+			t.Fatalf("benign text %q falsely triggered high-risk keyword %q", safe, kw)
 		}
 	}
 }

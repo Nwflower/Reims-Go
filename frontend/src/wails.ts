@@ -208,6 +208,11 @@ export interface ConfirmPrompt {
   origin?: string
 }
 
+export interface ConfirmResolvedEvent {
+  id: string
+  reason?: string
+}
+
 export interface MarketInstallProgress {
   id: string
   phase: 'download' | 'install'
@@ -248,6 +253,7 @@ export const events = {
   onElevateResolved: (cb: (id: string) => void) => eventsOn('reims:elevate-resolved', cb),
   // #105 protected-phase, host/ui.confirm, and custom mirror confirmation prompts.
   onConfirmRequest: (cb: (req: ConfirmPrompt) => void) => eventsOn('reims:confirm-request', cb),
+  onConfirmResolved: (cb: (ev: ConfirmResolvedEvent | string) => void) => eventsOn('reims:confirm-resolved', cb),
   // Renderer health watchdog & crash reporting (internal/app/ui_health.go).
   onUIPing: (cb: () => void) => eventsOn('reims:ui-ping', cb),
   emitUIPong: () => eventsEmit('reims:ui-pong'),

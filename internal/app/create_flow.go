@@ -355,6 +355,14 @@ func (a *App) hasVMProvisionDir(vmDir string) bool {
 	return installer.HasProvisionImage(vmDir)
 }
 
+func (a *App) hasProvisionReadyMarker(vmDir string) bool {
+	return installer.HasProvisionReadyMarker(vmDir)
+}
+
+func (a *App) writeProvisionReadyMarker(vmDir string) {
+	installer.WriteProvisionReadyMarker(vmDir)
+}
+
 func (a *App) prepareVMProvisionIfMissing(vmName, vmDir string, req ProvisionRequest) error {
 	if installer.HasProvisionImage(vmDir) {
 		return nil

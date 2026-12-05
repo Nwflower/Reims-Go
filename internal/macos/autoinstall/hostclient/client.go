@@ -53,9 +53,10 @@ type CallHostFunc func(ctx context.Context, method string, params any, out any) 
 type InProcessClient struct {
 	callHost CallHostFunc
 
-	dlMu      sync.Mutex
-	dlWaiters map[string]chan pluginsdk.DownloadEvent
-	dlEarly   map[string]pluginsdk.DownloadEvent
+	dlMu         sync.Mutex
+	dlWaiters    map[string]chan pluginsdk.DownloadEvent
+	dlEarly      map[string]pluginsdk.DownloadEvent
+	dlEarlyOrder []string
 }
 
 // NewInProcessClient creates a HostAPI client backed by callHost.
@@ -74,6 +75,19 @@ func (c *InProcessClient) call(ctx context.Context, method string, params any, o
 	return c.callHost(ctx, method, params, out)
 }
 
+func (c *InProcessClient) deleteEarlyLocked(id string) {
+	if _, ok := c.dlEarly[id]; !ok {
+		return
+	}
+	delete(c.dlEarly, id)
+	for i, existing := range c.dlEarlyOrder {
+		if existing == id {
+			c.dlEarlyOrder = append(c.dlEarlyOrder[:i], c.dlEarlyOrder[i+1:]...)
+			break
+		}
+	}
+}
+
 // HandleDownloadProgress dispatches host `download/progress` notifications to
 // waiting downloads, buffering early terminal events so fast local/cached
 // downloads never race ahead of waiter registration.
@@ -85,8 +99,13 @@ func (c *InProcessClient) HandleDownloadProgress(ev pluginsdk.DownloadEvent) {
 	ch := c.dlWaiters[ev.ID]
 	delete(c.dlWaiters, ev.ID)
 	if ch == nil {
-		if len(c.dlEarly) >= 64 {
-			clear(c.dlEarly)
+		if _, exists := c.dlEarly[ev.ID]; !exists {
+			for len(c.dlEarly) >= 64 && len(c.dlEarlyOrder) > 0 {
+				oldest := c.dlEarlyOrder[0]
+				c.dlEarlyOrder = c.dlEarlyOrder[1:]
+				delete(c.dlEarly, oldest)
+			}
+			c.dlEarlyOrder = append(c.dlEarlyOrder, ev.ID)
 		}
 		c.dlEarly[ev.ID] = ev
 	}
@@ -225,7 +244,7 @@ func (c *InProcessClient) DownloadAndWait(ctx context.Context, opts ocr.Download
 	ch := make(chan pluginsdk.DownloadEvent, 1)
 	c.dlMu.Lock()
 	if early, ok := c.dlEarly[id]; ok {
-		delete(c.dlEarly, id)
+		c.deleteEarlyLocked(id)
 		ch <- early
 	} else {
 		c.dlWaiters[id] = ch
@@ -234,7 +253,7 @@ func (c *InProcessClient) DownloadAndWait(ctx context.Context, opts ocr.Download
 	defer func() {
 		c.dlMu.Lock()
 		delete(c.dlWaiters, id)
-		delete(c.dlEarly, id)
+		c.deleteEarlyLocked(id)
 		c.dlMu.Unlock()
 	}()
 

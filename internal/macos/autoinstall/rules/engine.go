@@ -265,9 +265,13 @@ func matchesRuleText(m Match, text string) bool {
 }
 
 // DetectHighRiskKeyword returns the first matching high-risk keyword in text.
+// Besides exact unnegated matching, it applies guarded fuzzy tolerance for
+// single-character OCR noise (full fuzzy for long phrases >= 8 compact runes,
+// and whole-word Levenshtein <= 1 for 5+ char ASCII words like "erase" so
+// benign words like "please" or "ease" never false-positive).
 func DetectHighRiskKeyword(text string) (string, bool) {
 	for _, kw := range HighRiskKeywords {
-		if MatchPhrase(text, kw, false) {
+		if matchHighRiskKeyword(text, kw) {
 			return kw, true
 		}
 	}
@@ -279,9 +283,59 @@ func DetectHighRiskKeyword(text string) (string, bool) {
 // diskutil erase output.
 func DetectTerminalHighRiskKeyword(text string) (string, bool) {
 	for _, kw := range TerminalHighRiskKeywords {
-		if MatchPhrase(text, kw, false) {
+		if matchHighRiskKeyword(text, kw) {
 			return kw, true
 		}
 	}
 	return "", false
+}
+
+func matchHighRiskKeyword(text, kw string) bool {
+	if MatchPhrase(text, kw, false) {
+		return true
+	}
+	nc := CompactText(kw)
+	nr := []rune(nc)
+	if len(nr) >= 8 {
+		return MatchPhrase(text, kw, true)
+	}
+	// Whole-word fuzzy check for single ASCII high-risk words (e.g. "erase" vs OCR "erasc").
+	if len(nr) >= 5 && isPureASCIIWord(nc) {
+		return matchASCIIWordFuzzy(text, nr)
+	}
+	return false
+}
+
+func isPureASCIIWord(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if !isASCIILetter(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func matchASCIIWordFuzzy(text string, needle []rune) bool {
+	norm := NormalizeText(text)
+	if norm == "" {
+		return false
+	}
+	tokens := strings.FieldsFunc(norm, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '\''
+	})
+	for i, tok := range tokens {
+		if len(tok) < len(needle) || !isPureASCIIWord(tok) {
+			continue
+		}
+		if i > 0 && isPrecededByNegation(tokens[i-1]) {
+			continue
+		}
+		if levenshtein([]rune(tok), needle) <= 1 {
+			return true
+		}
+	}
+	return false
 }

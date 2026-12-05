@@ -61,16 +61,19 @@ type Runner struct {
 	cfg     RunConfig
 	opts    Options
 
-	mu       sync.Mutex
-	cp       Checkpoint
-	resumeCh chan struct{}
-	cancel   context.CancelFunc
-	started  bool
-	stopped  bool
-	onDone   func()
-	doneOnce sync.Once
-	done     chan struct{}
+	mu                    sync.Mutex
+	cp                    Checkpoint
+	inheritedRunningStage bool
+	resumeCh              chan struct{}
+	cancel                context.CancelFunc
+	started               bool
+	stopped               bool
+	onDone                func()
+	doneOnce              sync.Once
+	done                  chan struct{}
 }
+
+const staleRunningCheckpointTTL = 2 * time.Hour
 
 // New creates a Runner initialized with a pre-opened VisualLocator and rules.Engine.
 func New(host hostclient.HostAPI, locator vision.VisualLocator, ruleEngine *rules.Engine, dataDir string, cfg RunConfig, opts Options) (*Runner, error) {
@@ -100,22 +103,40 @@ func New(host hostclient.HostAPI, locator vision.VisualLocator, ruleEngine *rule
 		StartedAt: now,
 		UpdatedAt: now,
 	}
-	if prev, ok := LoadCheckpoint(dataDir, cfg.VM); ok && (prev.Status == StatusPausedForUser || prev.Status == StatusRunning) && prev.Stage != "" {
-		cp.Stage = prev.Stage
-		cp.FinishInstallDone = prev.FinishInstallDone
-		cp.ProvisionFallbackNeeded = prev.ProvisionFallbackNeeded
-		cp.MatchedRules = prev.MatchedRules
+	inheritedRunning := false
+	if prev, ok := LoadCheckpoint(dataDir, cfg.VM); ok && prev.Stage != "" {
+		switch prev.Status {
+		case StatusPausedForUser:
+			cp.Stage = prev.Stage
+			cp.FinishInstallDone = prev.FinishInstallDone
+			cp.ProvisionFallbackNeeded = prev.ProvisionFallbackNeeded
+			cp.MatchedRules = prev.MatchedRules
+		case StatusRunning:
+			// Only inherit an interrupted StatusRunning stage if the checkpoint is
+			// recent; stale crash remnants fall back to StageBootRecovery so screen
+			// recognition re-orients safely.
+			if prev.UpdatedAt.IsZero() || now.Sub(prev.UpdatedAt) <= staleRunningCheckpointTTL {
+				cp.Stage = prev.Stage
+				inheritedRunning = true
+			} else {
+				cp.Stage = StageBootRecovery
+			}
+			cp.FinishInstallDone = prev.FinishInstallDone
+			cp.ProvisionFallbackNeeded = prev.ProvisionFallbackNeeded
+			cp.MatchedRules = prev.MatchedRules
+		}
 	}
 	return &Runner{
-		host:     host,
-		locator:  locator,
-		rules:    ruleEngine,
-		dataDir:  dataDir,
-		cfg:      cfg,
-		opts:     opts,
-		cp:       cp,
-		resumeCh: make(chan struct{}, 1),
-		done:     make(chan struct{}),
+		host:                  host,
+		locator:               locator,
+		rules:                 ruleEngine,
+		dataDir:               dataDir,
+		cfg:                   cfg,
+		opts:                  opts,
+		cp:                    cp,
+		inheritedRunningStage: inheritedRunning,
+		resumeCh:              make(chan struct{}, 1),
+		done:                  make(chan struct{}),
 	}, nil
 }
 
@@ -427,6 +448,22 @@ func (r *Runner) run(ctx context.Context) {
 		}
 		r.fail(ctx, reason, err.Error())
 		return
+	}
+
+	// If this run inherited an interrupted StatusRunning stage in Recovery while
+	// telemetry already reports the VM in normal phase, re-orient safely instead
+	// of sending Recovery hotkeys or terminal commands.
+	if r.inheritedRunningStage {
+		cur := r.currentStage()
+		if cur == StageOfflineTerminal || cur == StageInstallWait {
+			if tel, tErr := r.host.Telemetry(ctx, r.cfg.VM); tErr == nil && strings.EqualFold(strings.TrimSpace(tel.Phase), "normal") {
+				nextStage := StageBootRecovery
+				if r.isFinishInstallDone() {
+					nextStage = StageSetupAssistant
+				}
+				r.setState(ctx, nextStage, StatusRunning, "Re-orienting after interrupted run", "")
+			}
+		}
 	}
 
 	for {

@@ -2,6 +2,6 @@
 
 package host
 
-func (m *TakeoverMonitor) startPlatformHooks() func() {
-	return func() {}
+func (m *TakeoverMonitor) startPlatformHooks(_ func()) (func(), error) {
+	return func() {}, nil
 }

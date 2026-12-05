@@ -14,7 +14,17 @@ import (
 	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
-var confirmPromptTimeout = 2 * time.Minute
+var (
+	confirmPromptTimeout         = 2 * time.Minute
+	protectedPhaseDenialCooldown = 30 * time.Second
+)
+
+// ConfirmResolvedEvent notifies the desktop window when a pending confirmation
+// prompt closes (answered, timed out, or canceled) so stale modals never linger.
+type ConfirmResolvedEvent struct {
+	ID     string `json:"id"`
+	Reason string `json:"reason,omitempty"`
+}
 
 // ConfirmPrompt describes a host-native confirmation dialog shown for
 // `host/ui.confirm`, #105 protected-phase authorization, or custom download mirrors.
@@ -70,6 +80,13 @@ func (g protectedPhaseGrant) isActive(now time.Time) bool {
 		return true
 	}
 	return !g.expiresAt.IsZero() && now.Before(g.expiresAt)
+}
+
+func (g protectedPhaseGrant) isDeniedActive(now time.Time) bool {
+	if !g.denied {
+		return false
+	}
+	return g.expiresAt.IsZero() || now.Before(g.expiresAt)
 }
 
 func (g protectedPhaseGrant) remainingSeconds(now time.Time) int {
@@ -140,7 +157,7 @@ func (a *App) confirmHostHandlers(mgr *plugin.Manager, pluginID string) map[stri
 				if res.Approved {
 					a.recordProtectedPhaseGrant(broker, pluginID, vmKeyStr, phase, res.DurationMinutes, res.UntilPhaseExit)
 				} else {
-					a.recordProtectedPhaseDenial(broker, pluginID, vmKeyStr, phase)
+					a.recordProtectedPhaseDenial(mgr, broker, pluginID, vmKeyStr, vmName, phase)
 				}
 			}
 			return pluginproto.ConfirmResult{
@@ -156,6 +173,7 @@ func (a *App) confirmHostHandlers(mgr *plugin.Manager, pluginID string) map[stri
 func (a *App) requestHostConfirm(ctx context.Context, broker *plugin.Broker, reg *plugin.Registry, pluginID string, prompt ConfirmPrompt) (ConfirmResolution, error) {
 	a.mu.Lock()
 	emit := a.confirmEmit
+	dismiss := a.confirmDismiss
 	hasWindow := a.ctx != nil
 	locale := i18n.EffectiveLocale(i18n.Auto)
 	if a.cfg != nil {
@@ -189,11 +207,23 @@ func (a *App) requestHostConfirm(ctx context.Context, broker *plugin.Broker, reg
 	prompt.ID = fmt.Sprintf("confirm-%d", a.confirmSeq)
 	a.confirmPending[prompt.ID] = ch
 	a.confirmMu.Unlock()
-	defer func() {
+
+	dismissed := false
+	clearPrompt := func(reason string) {
 		a.confirmMu.Lock()
 		delete(a.confirmPending, prompt.ID)
 		a.confirmMu.Unlock()
-	}()
+		if dismissed {
+			return
+		}
+		dismissed = true
+		if dismiss != nil {
+			dismiss(prompt.ID, reason)
+		} else if emit == nil {
+			a.emit("reims:confirm-resolved", ConfirmResolvedEvent{ID: prompt.ID, Reason: reason})
+		}
+	}
+	defer clearPrompt("canceled")
 
 	if emit != nil {
 		emit(prompt)
@@ -207,12 +237,24 @@ func (a *App) requestHostConfirm(ctx context.Context, broker *plugin.Broker, reg
 	select {
 	case res, open := <-ch:
 		if !open {
+			clearPrompt("canceled")
 			return ConfirmResolution{Approved: false, Reason: "canceled"}, nil
 		}
+		reason := res.Reason
+		if reason == "" {
+			if res.Approved {
+				reason = "approved"
+			} else {
+				reason = "denied"
+			}
+		}
+		clearPrompt(reason)
 		return res, nil
 	case <-ctx.Done():
+		clearPrompt("canceled")
 		return ConfirmResolution{Approved: false, Reason: "canceled"}, ctx.Err()
 	case <-timer.C:
+		clearPrompt("timeout")
 		if broker != nil {
 			broker.Audit(pluginID, "CONFIRM_TIMEOUT", prompt.Kind)
 		}
@@ -227,7 +269,7 @@ func (a *App) ResolveConfirmRequest(id string, approved bool, durationMinutes in
 	delete(a.confirmPending, id)
 	a.confirmMu.Unlock()
 	if !ok {
-		return nil
+		return errors.New("confirmation request has expired or was already resolved")
 	}
 	if approved && !untilPhaseExit && durationMinutes <= 0 {
 		durationMinutes = 30
@@ -250,8 +292,17 @@ func (a *App) cancelPendingConfirmations() {
 	a.protectedPhaseGrants = nil
 	a.protectedPhaseInFlight = nil
 	a.confirmMu.Unlock()
-	for _, ch := range pending {
+	a.mu.Lock()
+	emit := a.confirmEmit
+	dismiss := a.confirmDismiss
+	a.mu.Unlock()
+	for id, ch := range pending {
 		close(ch)
+		if dismiss != nil {
+			dismiss(id, "canceled")
+		} else if emit == nil {
+			a.emit("reims:confirm-resolved", ConfirmResolvedEvent{ID: id, Reason: "canceled"})
+		}
 	}
 }
 
@@ -298,7 +349,8 @@ func (a *App) recordProtectedPhaseGrant(broker *plugin.Broker, pluginID, vmKey, 
 	a.refreshAgentSessionVisuals(vmKey)
 }
 
-func (a *App) recordProtectedPhaseDenial(broker *plugin.Broker, pluginID, vmKey, phase string) {
+func (a *App) recordProtectedPhaseDenial(mgr *plugin.Manager, broker *plugin.Broker, pluginID, vmKey, vmName, phase string) {
+	now := time.Now()
 	a.confirmMu.Lock()
 	if a.protectedPhaseGrants == nil {
 		a.protectedPhaseGrants = map[phaseGrantKey]protectedPhaseGrant{}
@@ -307,14 +359,15 @@ func (a *App) recordProtectedPhaseDenial(broker *plugin.Broker, pluginID, vmKey,
 		pluginID:  pluginID,
 		vmKey:     vmKey,
 		phase:     phase,
-		grantedAt: time.Now(),
+		grantedAt: now,
+		expiresAt: now.Add(protectedPhaseDenialCooldown),
 		denied:    true,
 	}
 	a.confirmMu.Unlock()
 	if broker != nil {
 		broker.Audit(pluginID, "PHASE_AUTH_DENIED", vmKey+" "+phase)
 	}
-	a.handlePluginPermissionDeniedForVM(nil, pluginID, vmKey, "", "confirmation_denied")
+	a.handlePluginPermissionDeniedForVM(mgr, pluginID, vmKey, vmName, "confirmation_denied")
 }
 
 // grantProtectedPhase records an in-memory #105 authorization directly from a
@@ -341,6 +394,10 @@ func (a *App) lookupProtectedPhaseGrant(pluginID, vmKey string) (protectedPhaseG
 	if !ok {
 		return protectedPhaseGrant{}, false
 	}
+	if g.denied && !g.isDeniedActive(now) {
+		delete(a.protectedPhaseGrants, key)
+		return protectedPhaseGrant{}, false
+	}
 	if !g.denied && !g.isActive(now) {
 		delete(a.protectedPhaseGrants, key)
 		return protectedPhaseGrant{pluginID: pluginID, vmKey: vmKey, phase: g.phase, expiresAt: g.expiresAt}, false
@@ -348,11 +405,41 @@ func (a *App) lookupProtectedPhaseGrant(pluginID, vmKey string) (protectedPhaseG
 	return g, true
 }
 
-func (a *App) revokeApprovedProtectedPhaseForVM(vmKey, reason string) {
+func (a *App) revokeProtectedPhaseForPluginVM(pluginID, vmKey, reason string) {
 	a.confirmMu.Lock()
 	var revoked []protectedPhaseGrant
 	for k, g := range a.protectedPhaseGrants {
-		if k.vmKey == vmKey && !g.denied {
+		if k.vmKey == vmKey && (pluginID == "" || k.pluginID == pluginID) {
+			revoked = append(revoked, g)
+			delete(a.protectedPhaseGrants, k)
+		}
+	}
+	for k := range a.protectedPhaseInFlight {
+		if k.vmKey == vmKey && (pluginID == "" || k.pluginID == pluginID) {
+			delete(a.protectedPhaseInFlight, k)
+		}
+	}
+	a.confirmMu.Unlock()
+	var broker *plugin.Broker
+	a.mu.Lock()
+	if a.pluginMgr != nil {
+		broker = a.pluginMgr.Broker()
+	}
+	a.mu.Unlock()
+	if broker != nil {
+		for _, g := range revoked {
+			if !g.denied {
+				broker.Audit(g.pluginID, "PHASE_AUTH_REVOKED", vmKey+" "+reason)
+			}
+		}
+	}
+}
+
+func (a *App) revokeApprovedProtectedPhaseForPluginVM(pluginID, vmKey, reason string) {
+	a.confirmMu.Lock()
+	var revoked []protectedPhaseGrant
+	for k, g := range a.protectedPhaseGrants {
+		if k.vmKey == vmKey && (pluginID == "" || k.pluginID == pluginID) && !g.denied {
 			revoked = append(revoked, g)
 			delete(a.protectedPhaseGrants, k)
 		}
@@ -443,7 +530,10 @@ func (a *App) authorizeProtectedPhase(ctx context.Context, mgr *plugin.Manager, 
 	key := phaseGrantKey{pluginID: pluginID, vmKey: vmKeyStr}
 	a.confirmMu.Lock()
 	g, exists := a.protectedPhaseGrants[key]
-	if exists && !g.denied && !g.isActive(now) {
+	if exists && g.denied && !g.isDeniedActive(now) {
+		delete(a.protectedPhaseGrants, key)
+		exists = false
+	} else if exists && !g.denied && !g.isActive(now) {
 		delete(a.protectedPhaseGrants, key)
 		exists = false
 		if broker != nil {
@@ -473,7 +563,7 @@ func (a *App) authorizeProtectedPhase(ctx context.Context, mgr *plugin.Manager, 
 			a.recordProtectedPhaseGrant(broker, pluginID, vmKeyStr, phase, res.DurationMinutes, res.UntilPhaseExit)
 			return nil
 		}
-		a.recordProtectedPhaseDenial(broker, pluginID, vmKeyStr, phase)
+		a.recordProtectedPhaseDenial(mgr, broker, pluginID, vmKeyStr, vm.Name, phase)
 		return a.computerUseHostError("confirmation_denied", "err.computer_use.phase_denied", i18n.Vars{"name": vm.Name})
 	}
 
@@ -503,7 +593,7 @@ func (a *App) authorizeProtectedPhase(ctx context.Context, mgr *plugin.Manager, 
 			if res.Approved {
 				a.recordProtectedPhaseGrant(broker, pluginID, vmKeyStr, phase, res.DurationMinutes, res.UntilPhaseExit)
 			} else {
-				a.recordProtectedPhaseDenial(broker, pluginID, vmKeyStr, phase)
+				a.recordProtectedPhaseDenial(mgr, broker, pluginID, vmKeyStr, vm.Name, phase)
 			}
 		}()
 	}

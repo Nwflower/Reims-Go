@@ -411,6 +411,25 @@ func (a *App) ResumeAutoInstall(pluginID, driverID, vmName string) (map[string]a
 	}
 	hadSession := a.hasActiveAgentSessionOwnedBy(vmKeyStr, provider.PluginID)
 	a.grantEphemeralVMAccess(provider.PluginID, vmKeyStr)
+	var resumeVM driver.VMInfo
+	if !hadSession {
+		var vErr error
+		resumeVM, vErr = a.resolveVMInfo(driverID, vmName)
+		if vErr != nil {
+			resumeVM = driver.VMInfo{
+				DriverID: driver.CanonicalDriverID(driverID),
+				Name:     strings.TrimSpace(vmName),
+			}
+			if resumeVM.DriverID == "" {
+				resumeVM.DriverID = driver.BuiltinReimsMacOSDriverID
+			}
+		}
+		phase := a.effectiveVMPhase(resumeVM)
+		if phase == driver.PhaseNormal {
+			phase = driver.PhaseInstaller
+		}
+		a.grantProtectedPhase(provider.PluginID, vmKeyStr, phase, 0, true)
+	}
 	_ = a.ResumeAgentSession(driverID, vmName)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -421,6 +440,7 @@ func (a *App) ResumeAutoInstall(pluginID, driverID, vmName string) (map[string]a
 	if err != nil {
 		if !hadSession {
 			a.revokeEphemeralVMAccess(provider.PluginID, vmKeyStr)
+			a.revokeProtectedPhaseForPluginVM(provider.PluginID, vmKeyStr, "resume_failed")
 		}
 		if !a.hasActiveAgentSession(vmKeyStr) {
 			a.restoreManualInstallGuideFallback(driverID, vmName)
@@ -428,12 +448,18 @@ func (a *App) ResumeAutoInstall(pluginID, driverID, vmName string) (map[string]a
 		return resp, err
 	}
 	// If resuming restarted a runner from a persisted checkpoint (no prior live
-	// session in memory), attach auto-install secret cleanup and watcher metadata.
+	// session in memory), establish the host session with input-lock policy and
+	// start the session watcher so temporary credentials and grants are always
+	// cleaned up on completion.
 	if !hadSession {
 		saveUnlock, _ := resp["save_unlock_credential"].(bool)
+		stage, _ := resp["stage"].(string)
 		secretKey := provider.SecretSetting
 		if secretKey == "" {
 			secretKey = "account_password"
+		}
+		if !a.hasActiveAgentSessionOwnedBy(vmKeyStr, provider.PluginID) {
+			a.beginAgentSession(mgr, provider.PluginID, resumeVM, provider.Title, stage, "lock", true)
 		}
 		a.setAgentSessionAutoInstallConfig(vmKeyStr, provider.PluginID, "", secretKey, saveUnlock)
 		if sessCtx := a.agentSessionContext(vmKeyStr, provider.PluginID); sessCtx != nil {

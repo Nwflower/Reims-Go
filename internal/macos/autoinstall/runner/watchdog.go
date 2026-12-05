@@ -72,14 +72,15 @@ func NewWatchdog(cfg WatchdogConfig, now time.Time) *Watchdog {
 }
 
 // ResetRebootWindow clears accumulated reboot-loop history (for example right
-// before/after an intentional Stage 4 FinishInstall restart).
+// before/after an intentional Stage 4 FinishInstall restart) while preserving
+// previously acknowledged QEMU error lines so Stage 5/6 does not re-trip on
+// the same historical log entries.
 func (w *Watchdog) ResetRebootWindow(now time.Time) {
 	w.rebootEvents = nil
 	w.lastRebootEventAt = time.Time{}
 	w.lastXNUCount = 0
 	w.lastActivityAt = now
 	w.lastTrippedQemuErr = ""
-	w.ackedQemuErrors = nil
 }
 
 // ResetAfterResume clears tripped boot-loop/stall/error history after the user

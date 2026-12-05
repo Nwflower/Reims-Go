@@ -166,6 +166,7 @@ type App struct {
 	confirmPending         map[string]chan ConfirmResolution
 	confirmSeq             uint64
 	confirmEmit            func(ConfirmPrompt)
+	confirmDismiss         func(id, reason string)
 	protectedPhaseGrants   map[phaseGrantKey]protectedPhaseGrant
 	protectedPhaseInFlight map[phaseGrantKey]bool
 	lastVMPhases           map[string]string

@@ -45,10 +45,14 @@ jobs:
           PREVIOUS_SHA: ${{ github.event.before }}
         shell: pwsh
         run: |
-          $messageLines = @(git log -1 --format=%B HEAD)
-          if ($LASTEXITCODE -ne 0) { throw 'Could not read the main commit message' }
-          $subject = $messageLines[0]
-          $publish = $subject -like '*#*' -and $subject -notlike '*docs*'
+          # Read the commit object so shallow checkouts retain its parent headers.
+          $commitLines = @(git cat-file commit HEAD)
+          if ($LASTEXITCODE -ne 0) { throw 'Could not read the main commit' }
+          $headerEnd = [Array]::IndexOf($commitLines, '')
+          if ($headerEnd -lt 1) { throw 'Could not locate the main commit message' }
+          $parents = @($commitLines[0..($headerEnd - 1)] -like 'parent *')
+          $subject = $commitLines[$headerEnd + 1]
+          $publish = $parents.Count -le 1 -and $subject -like '*#*' -and $subject -notlike '*docs*'
           if ($publish -and $env:PREVIOUS_SHA -notmatch '^0+$') {
             git fetch --depth=1 origin $env:PREVIOUS_SHA
             if ($LASTEXITCODE -ne 0) { throw 'Could not fetch the previous main commit' }

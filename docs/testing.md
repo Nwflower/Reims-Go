@@ -13,7 +13,7 @@
 | 核对发布候选 | `node scripts/test.mjs release` | 使用 `desktop,production` 构建标签运行同一套 Go 检查，禁用测试结果缓存并随机化用例顺序 |
 | Windows 桌面冒烟 | `node scripts/test.mjs webview2 build/bin/reims-go.exe` | 启动已构建的客户端，在真实 WebView2 中完成首启数据目录设置 |
 
-GitHub CI 额外检查变更日志、工作区纪律、前端生产打包、Windows GUI 可执行文件的 `version` 输出与 WebView2 首启。推送到 `main` 的最新提交标题包含 `#`、不包含 `docs`（忽略大小写），且推送包含非文档改动时，滚动开发版复用同一提交的 CI 测试自动构建。手动构建会跑 CI 测试并冒烟。带版本标签的发布与每日 Alpha 先跑发布候选测试，再对待发布的 EXE 运行桌面冒烟。两个发布流程都在上传前验证实际 EXE 的版本、ZIP 内的文件和 SHA-256 校验和。
+GitHub CI 额外检查变更日志、工作区纪律、前端生产打包、Windows GUI 可执行文件的 `version` 输出与 WebView2 首启。滚动开发版检查推送到 `main` 的最新提交消息的第一行，包含 `#` 且不包含 `docs`（忽略大小写）时才复用该提交的 CI 测试自动构建。自动构建跳过有多个父提交的合并提交及纯文档推送。手动构建会跑 CI 测试并冒烟。带版本标签的发布与每日 Alpha 先跑发布候选测试，再对待发布的 EXE 运行桌面冒烟。两个发布流程都在上传前验证实际 EXE 的版本、ZIP 内的文件和 SHA-256 校验和。
 
 桌面冒烟需要已安装 WebView2 Runtime 的 Windows 桌面会话。测试通过 Windows UI Automation 填入独立的数据目录、点击继续，检查配置和目录指针落盘，并等待运行时设置页渲染。每次运行使用独立的 WebView2 配置目录。失败时，测试入口打印保留的目录，应用日志在其中的 `app.log`。
 

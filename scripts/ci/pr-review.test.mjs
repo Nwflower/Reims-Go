@@ -113,7 +113,7 @@ test("effective diff statistics exclude generated files and locks before determi
     "999\t999\tgo.sum",
     "999\t999\tfrontend/package-lock.json",
     "999\t999\tfrontend/pnpm-lock.yaml",
-    "-\t-\tassets/logo.png",
+    "-\t-\tbuild/assets/logo.png",
   ].join("\0") + "\0");
   assert.deepEqual(stats, { files: 2, lines: 15 });
   assert.deepEqual(reviewProfile({ files: 5, lines: 300 }), { tier: "small", effort: "low", concurrency: 4, maxTokensBudget: 400_000 });

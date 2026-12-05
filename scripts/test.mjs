@@ -7,7 +7,7 @@ import { cachePath, REPO_ROOT, resolveStorageRoot } from './debug/paths.mjs'
 import { createTemporaryFiles } from './debug/temporary-files.mjs'
 
 const frontend = path.join(REPO_ROOT, 'frontend')
-const goTrees = ['./cmd/...', './internal/...', './pkg/...', './scripts/...']
+const goTrees = ['./internal/...', './pkg/...', './scripts/...']
 const ciTests = fs.readdirSync(path.join(REPO_ROOT, 'scripts', 'ci'))
   .filter((name) => name.endsWith('.test.mjs'))
   .sort()

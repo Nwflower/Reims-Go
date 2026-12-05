@@ -23,7 +23,7 @@ import (
 //go:embed all:frontend/dist
 var assets embed.FS
 
-//go:embed assets/logo.png
+//go:embed build/assets/logo.png
 var trayIconPNG []byte
 
 //go:embed LICENSE
@@ -45,7 +45,7 @@ func main() {
 		return
 	}
 	if cli.IsCommand(args) {
-		attachConsole()
+		cli.AttachConsole()
 		os.Exit(cli.Main(args))
 	}
 	launch, _ := cli.ParseWindowArgs(args)

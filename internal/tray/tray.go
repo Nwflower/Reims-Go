@@ -337,7 +337,7 @@ func maxf(a, b float64) float64 {
 	return b
 }
 
-// resizePNGIcon scales an embedded PNG (e.g. assets/logo.png) to size×size PNG
+// resizePNGIcon scales an embedded PNG (e.g. build/assets/logo.png) to size×size PNG
 // bytes suitable for Windows CreateIconFromResourceEx.
 func resizePNGIcon(srcPNG []byte, size int) ([]byte, error) {
 	if len(srcPNG) == 0 || size <= 0 {

@@ -48,7 +48,7 @@ Reims-Go 发布的便携运行时基于团队独立维护的 `reims-go/reims-vgp
 
 ## 版本变更与开源合规
 
-面向用户或集成方的变化随改动写入 `changes/<slug>.json`，准备正式版时编入 [`CHANGELOG.md`](CHANGELOG.md)，格式与命令见 [`docs/changelog.md`](docs/changelog.md)。
+面向用户或集成方的变化随改动写入 `.github/changes/<slug>.json`，准备正式版时编入 [`CHANGELOG.md`](CHANGELOG.md)，格式与命令见 [`docs/changelog.md`](docs/changelog.md)。
 
 Reims-Go 自身代码采用 [Apache-2.0](LICENSE) 协议。便携运行时以独立子进程和独立压缩包形式集成，公开运行时发布必须同处附带对应源码包、本地补丁与完整许可证文本（见 [`NOTICE.md`](NOTICE.md)）。应用不打包也不托管任何 Apple 系统文件。
 

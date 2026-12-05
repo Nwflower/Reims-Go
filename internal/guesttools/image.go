@@ -5,12 +5,8 @@ import (
 	_ "embed"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
-
-	"github.com/Nwflower/reims-go/internal/macos/installer"
 )
 
 func shellSingleQuote(s string) string {
@@ -43,13 +39,19 @@ var guestApplyHostDNS []byte
 //go:embed Disable-Host-DNS.command
 var guestDisableHostDNS []byte
 
-// BuildToolsDiskImage creates a read-only HFS+ disk image ("REIMSTOOLS")
-// containing the per-VM Bearer token config, the POSIX guest agent script, and
-// installation, pmset, DNS, and timezone scripts.
-func BuildToolsDiskImage(outPath string, cfg VMConfig) error {
-	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
-		return err
-	}
+// ToolsDiskFile describes one file to place into the read-only REIMSTOOLS
+// disk image without coupling guesttools to a specific disk-image format.
+type ToolsDiskFile struct {
+	Name string
+	Mode uint16
+	Size int64
+	Open func() (io.ReadCloser, error)
+}
+
+// ToolsDiskFiles returns the files to package into the read-only REIMSTOOLS
+// image: per-VM Bearer token config, POSIX guest agent, and install/pmset/DNS/
+// timezone scripts.
+func ToolsDiskFiles(cfg VMConfig) []ToolsDiskFile {
 	confBytes := []byte(fmt.Sprintf("REIMS_HOST_URL='http://10.0.2.2:%d'\nREIMS_HOST_PORT='%d'\nREIMS_TOKEN=%s\nREIMS_VM=%s\n",
 		cfg.Port, cfg.Port, shellSingleQuote(cfg.Token), shellSingleQuote(cfg.VMName)))
 	agentBytes := GuestAgentScript()
@@ -58,7 +60,7 @@ func BuildToolsDiskImage(outPath string, cfg VMConfig) error {
 	uninstallBytes := GuestUninstallScript()
 	pmsetBytes := GuestPmsetScript()
 
-	files := []installer.HFSFile{
+	files := []ToolsDiskFile{
 		{
 			Name: "config",
 			Mode: 0o100600,
@@ -119,14 +121,14 @@ func BuildToolsDiskImage(outPath string, cfg VMConfig) error {
 	} {
 		// The Windows checkout may have CRLF line endings.
 		data := bytes.ReplaceAll(script.data, []byte("\r\n"), []byte("\n"))
-		files = append(files, installer.HFSFile{
+		files = append(files, ToolsDiskFile{
 			Name: script.name,
 			Mode: 0o100755,
 			Size: int64(len(data)),
 			Open: func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(data)), nil },
 		})
 	}
-	return installer.BuildHFSPlusDiskImage(outPath, ToolsVolumeName, files)
+	return files
 }
 
 // GuestAgentScript returns the stock-macOS POSIX shell daemon handling

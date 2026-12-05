@@ -10,7 +10,6 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
-	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/macos/guest"
 	"github.com/Nwflower/reims-go/internal/plugin"
@@ -22,49 +21,30 @@ func openCLIPluginManager(cfg *config.Config, safeMode bool) (*plugin.Manager, *
 	if err := guest.MigrateFiles(cfg.DataRoot); err != nil {
 		return nil, nil, err
 	}
-	mgr, err := plugin.NewManager(plugin.ManagerOptions{
-		DataRoot:    cfg.DataRoot,
-		HostVersion: version.Version,
-		SafeMode:    safeMode,
-		RedactFn:    host.RedactText,
+	logf := func(source, line string) {
+		fmt.Fprintf(os.Stderr, "[%s] %s\n", source, line)
+	}
+	mgr, router, err := builtin.BootstrapKernel(builtin.KernelBootstrapOptions{
+		DataRoot: cfg.DataRoot,
+		SafeMode: safeMode,
 		LocaleFn: func() i18n.Locale {
 			return i18n.EffectiveLocale(cfg.Locale)
 		},
-		Logger: func(source, line string) {
-			fmt.Fprintf(os.Stderr, "[%s] %s\n", source, line)
+		Logger:      logf,
+		VMInventory: guest.VMInventory(),
+		Callbacks: builtin.HostCallbacks{
+			GetConfig: func() config.Config { return *cfg },
+			PrepareVMNetwork: func(ctx context.Context, name string, _ bool) (func(), error) {
+				return nil, checkDirectMacOSNetwork(ctx, cfg, name)
+			},
+			Log: logf,
 		},
-		SidecarDriverFactory: func(contrib plugin.GuestDriverContribution, sup *plugin.SidecarSupervisor) any {
-			return driver.NewSidecarDriver(contrib, sup)
-		},
+		RegisterGuest:  guest.Register,
+		StrictRegister: true,
 	})
 	if err != nil {
 		return nil, nil, err
 	}
-	cb := builtin.HostCallbacks{
-		GetConfig: func() config.Config { return *cfg },
-		PrepareVMNetwork: func(ctx context.Context, name string, _ bool) (func(), error) {
-			return nil, checkDirectMacOSNetwork(ctx, cfg, name)
-		},
-		Log: func(source, line string) {
-			fmt.Fprintf(os.Stderr, "[%s] %s\n", source, line)
-		},
-		GetSetting: func(pluginID, vmName, key string) (any, bool) {
-			value, ok := mgr.GetSettings(pluginID, vmName, false)[key]
-			return value, ok
-		},
-	}
-	router := driver.NewRouter(mgr.Registry(), func() string { return cfg.DataRoot }, guest.VMInventory())
-	mgr.Registry().SetInUseChecker(router.PluginInUseChecker())
-	mgr.Registry().SetBusyChecker(router.PluginBusyChecker())
-	if err := builtin.RegisterAll(mgr.Registry(), cb, mgr.DesiredFor); err != nil {
-		mgr.Close()
-		return nil, nil, err
-	}
-	if err := guest.Register(mgr.Registry(), cb, mgr.DesiredFor); err != nil {
-		mgr.Close()
-		return nil, nil, err
-	}
-	_ = mgr.LoadExternal()
 	mgr.Registry().Reconcile(context.Background())
 	mgr.MarkBootComplete()
 

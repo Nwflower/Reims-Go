@@ -542,10 +542,8 @@ func (a *App) startTray() {
 				}
 				items = append(items, tray.VMItem{DriverID: vm.DriverID, Name: vm.Name, Label: label, State: state})
 			}
-			effLoc := i18n.EffectiveLocale(loc)
 			return tray.Snapshot{
-				Locale:     effLoc,
-				LocaleZh:   effLoc == i18n.ZhCN,
+				Locale:     i18n.EffectiveLocale(loc),
 				CanSuspend: canSuspend,
 				VMs:        items,
 			}

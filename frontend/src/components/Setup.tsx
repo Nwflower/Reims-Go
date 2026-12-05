@@ -80,8 +80,13 @@ const FolderStep: React.FC<StepProps> = ({ locale, locales, state, tr, onLocale,
   }, [selected])
 
   const browse = async () => {
-    const dir = await api.PickDirectory(tr('setupTitle')).catch(() => '')
-    if (dir) { setCustom(dir); setCustomMode(true); setSelected(dir) }
+    try {
+      const dir = await api.PickDirectory(tr('setupTitle'))
+      if (dir) { setCustom(dir); setCustomMode(true); setSelected(dir) }
+    } catch (e) {
+      console.warn('[setup] PickDirectory failed:', e)
+      onError(tr('failGeneric'), e)
+    }
   }
 
   const next = async () => {

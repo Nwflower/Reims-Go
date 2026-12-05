@@ -22,7 +22,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/macos/installer"
 )
 
 type memClipboard struct {
@@ -618,16 +617,23 @@ func TestServerWebDAVAuthAndOperations(t *testing.T) {
 
 func TestBuildToolsDiskImageAndScriptSyntax(t *testing.T) {
 	tmp := t.TempDir()
-	imgPath := filepath.Join(tmp, "reims-tools.img")
 	cfg := VMConfig{VMName: "macos-tahoe", Token: strings.Repeat("ab", 32), Port: 19847, PreventSleep: true, GuestTimezone: "Etc/GMT+8"}
-	if err := BuildToolsDiskImage(imgPath, cfg); err != nil {
-		t.Fatalf("BuildToolsDiskImage: %v", err)
+	diskFiles := map[string][]byte{}
+	for _, tf := range ToolsDiskFiles(cfg) {
+		rc, err := tf.Open()
+		if err != nil {
+			t.Fatalf("open %s: %v", tf.Name, err)
+		}
+		data, err := io.ReadAll(rc)
+		_ = rc.Close()
+		if err != nil {
+			t.Fatalf("read %s: %v", tf.Name, err)
+		}
+		if int64(len(data)) != tf.Size {
+			t.Fatalf("%s size mismatch: got %d, declared %d", tf.Name, len(data), tf.Size)
+		}
+		diskFiles[tf.Name] = data
 	}
-	f, err := os.Open(imgPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
 	for _, file := range []struct{ name, content string }{
 		{"config", "REIMS_VM='macos-tahoe'\n"},
 		{"guest-tools.sh", fmt.Sprintf(`\"agent_version\":%d,`, CurrentAgentVersion)},
@@ -637,13 +643,12 @@ func TestBuildToolsDiskImageAndScriptSyntax(t *testing.T) {
 		{"set-timezone.sh", guestTimezoneHelper},
 		{"Apply-Timezone.command", guestApplyTimezone},
 	} {
-		offset, sz, err := installer.FindFileInHFSPlusImage(f, file.name)
-		if err != nil || sz == 0 {
-			t.Fatalf("missing %s in REIMSTOOLS image: err=%v size=%d", file.name, err, sz)
+		data, ok := diskFiles[file.name]
+		if !ok || len(data) == 0 {
+			t.Fatalf("missing %s in REIMSTOOLS files", file.name)
 		}
-		data := make([]byte, sz)
-		if _, err := f.ReadAt(data, offset); err != nil || !strings.Contains(string(data), file.content) {
-			t.Errorf("unexpected %s contents: %v", file.name, err)
+		if !strings.Contains(string(data), file.content) {
+			t.Errorf("unexpected %s contents", file.name)
 		}
 		if file.name == "config" && strings.Contains(string(data), "REIMS_TIMEZONE=") {
 			t.Error("tools image config contains a build-time timezone")
@@ -655,13 +660,9 @@ func TestBuildToolsDiskImageAndScriptSyntax(t *testing.T) {
 		"Disable-Host-DNS.command":  guestDisableHostDNS,
 		"active-window-reporter.js": guestWindowReporter,
 	} {
-		offset, size, err := installer.FindFileInHFSPlusImage(f, name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got := make([]byte, size)
-		if _, err := f.ReadAt(got, offset); err != nil {
-			t.Fatal(err)
+		got, ok := diskFiles[name]
+		if !ok {
+			t.Fatalf("missing %s in REIMSTOOLS files", name)
 		}
 		if !bytes.Equal(got, bytes.ReplaceAll(script, []byte("\r\n"), []byte("\n"))) {
 			t.Fatalf("unexpected content in %s on REIMSTOOLS", name)

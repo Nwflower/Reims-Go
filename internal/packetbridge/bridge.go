@@ -2,6 +2,7 @@
 package packetbridge
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -42,8 +43,9 @@ type uplinkHub struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
-	mu       sync.RWMutex
-	bridges  map[*Bridge]bool
+	mu         sync.RWMutex
+	bridges    map[*Bridge]bool
+	bridgeSnap atomic.Pointer[[]*Bridge]
 	// refs 由 hubRegistry 保护，包含正在创建监听端点、尚未挂载的桥接。
 	refs int
 }
@@ -159,10 +161,19 @@ func acquireHub(guid string, index int, wirelessOverride *bool) (*uplinkHub, err
 	return h, nil
 }
 
+func (h *uplinkHub) refreshBridgeSnapshotLocked() {
+	list := make([]*Bridge, 0, len(h.bridges))
+	for b := range h.bridges {
+		list = append(list, b)
+	}
+	h.bridgeSnap.Store(&list)
+}
+
 func attachBridge(h *uplinkHub, b *Bridge) {
 	hubRegistry.Lock()
 	h.mu.Lock()
 	h.bridges[b] = true
+	h.refreshBridgeSnapshotLocked()
 	h.mu.Unlock()
 	hubRegistry.Unlock()
 }
@@ -181,6 +192,7 @@ func releaseBridgeFromHub(h *uplinkHub, b *Bridge) {
 			return
 		}
 		delete(h.bridges, b)
+		h.refreshBridgeSnapshotLocked()
 	}
 	h.refs--
 	if h.refs == 0 && hubRegistry.byGUID[h.key] == h {
@@ -199,6 +211,9 @@ func releaseBridgeFromHub(h *uplinkHub, b *Bridge) {
 }
 
 func (h *uplinkHub) snapshotBridges() []*Bridge {
+	if snap := h.bridgeSnap.Load(); snap != nil {
+		return *snap
+	}
 	h.mu.RLock()
 	list := make([]*Bridge, 0, len(h.bridges))
 	for b := range h.bridges {
@@ -452,17 +467,19 @@ func (b *Bridge) serveGuest(conn net.Conn) {
 }
 
 func (b *Bridge) readGuest(conn net.Conn) {
+	br := bufio.NewReaderSize(conn, 64*1024)
+	frameBuf := make([]byte, 65536)
+	var size [4]byte
 	for {
-		var size [4]byte
-		if _, err := io.ReadFull(conn, size[:]); err != nil {
+		if _, err := io.ReadFull(br, size[:]); err != nil {
 			return
 		}
 		n := binary.BigEndian.Uint32(size[:])
 		if n < 14 || n > 65536 {
 			return
 		}
-		frame := make([]byte, n)
-		if _, err := io.ReadFull(conn, frame); err != nil {
+		frame := frameBuf[:n]
+		if _, err := io.ReadFull(br, frame); err != nil {
 			return
 		}
 		if b.translator == nil || !bytes.Equal(frame[6:12], b.translator.guest) {
@@ -500,24 +517,31 @@ func (b *Bridge) enqueue(frame []byte) {
 
 func (b *Bridge) writeGuest() {
 	defer b.wg.Done()
+	writeBuf := make([]byte, 4+65536)
 	for {
 		select {
 		case <-b.ctx.Done():
 			return
 		case frame := <-b.sendCh:
-			b.writeFrame(frame)
+			b.writeFrame(writeBuf, frame)
 		}
 	}
 }
 
-func (b *Bridge) writeFrame(frame []byte) {
+func (b *Bridge) writeFrame(buf, frame []byte) {
 	b.mu.Lock()
 	conn := b.conn
 	b.mu.Unlock()
 	if conn == nil {
 		return
 	}
-	packet := make([]byte, 4+len(frame))
+	needed := 4 + len(frame)
+	var packet []byte
+	if needed <= len(buf) {
+		packet = buf[:needed]
+	} else {
+		packet = make([]byte, needed)
+	}
 	binary.BigEndian.PutUint32(packet, uint32(len(frame)))
 	copy(packet[4:], frame)
 	_ = conn.SetWriteDeadline(time.Now().Add(time.Second))

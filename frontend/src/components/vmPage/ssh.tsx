@@ -29,7 +29,12 @@ export function useSSHAccess({ locale, driverID, name, enabled, onToast, onError
   useEffect(() => {
     if (!enabled) { setSshUser(''); return }
     let live = true
-    api.GetVMSSHUser(driverID, name).then((u) => { if (live) setSshUser(u ?? '') }).catch(() => { if (live) setSshUser('') })
+    api.GetVMSSHUser(driverID, name)
+      .then((u) => { if (live) setSshUser(u ?? '') })
+      .catch((e) => {
+        console.warn('[ssh] GetVMSSHUser failed:', driverID, name, e)
+        if (live) setSshUser('')
+      })
     return () => { live = false }
   }, [driverID, name, enabled])
 

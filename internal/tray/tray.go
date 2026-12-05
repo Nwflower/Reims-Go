@@ -27,7 +27,6 @@ func (v VMItem) title() string {
 // Snapshot holds the live state read each time the user opens the tray menu.
 type Snapshot struct {
 	Locale     i18n.Locale
-	LocaleZh   bool // legacy fallback when Locale is empty
 	CanSuspend bool
 	VMs        []VMItem
 }
@@ -111,11 +110,7 @@ type texts struct {
 func menuTexts(snap Snapshot) texts {
 	loc := snap.Locale
 	if loc == "" {
-		if snap.LocaleZh {
-			loc = i18n.ZhCN
-		} else {
-			loc = i18n.EnUS
-		}
+		loc = i18n.EnUS
 	}
 	return texts{
 		show:           i18n.T(loc, "tray.menu.show"),

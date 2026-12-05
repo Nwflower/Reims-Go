@@ -676,28 +676,4 @@ func TestClonePreservesAutoResolution(t *testing.T) {
 	}
 }
 
-func TestLegacyColdStartAutoResolution(t *testing.T) {
-	for _, tc := range []struct {
-		name, initial, graphics string
-		auto                    bool
-		want                    []string
-	}{
-		{"changed", "3840x2160", "reims-vgpu", true, []string{"set test-vm --resolution 5120x2880", "start test-vm fixed=1"}},
-		{"already current", "5120x2880", "reims-vgpu", true, []string{"start test-vm fixed=1"}},
-		{"disabled", "3840x2160", "reims-vgpu", false, []string{"start test-vm fixed="}},
-		{"SVGA", "3840x2160", "vmware-svga", true, []string{"start test-vm fixed="}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			a, fixture := newDisplayCtlApp(t, displayCtlFixture{State: "stopped", Resolution: tc.initial, Graphics: tc.graphics, Borderless: true}, false)
-			if _, err := vmstart.SaveVMAutoResolution(fixture().Dir, tc.auto); err != nil {
-				t.Fatal(err)
-			}
-			err := a.startMacOSVMWithHost(displayFixtureVM, func(string) host.Report {
-				return host.Report{WHPX: host.WHPXReady, Displays: []host.DisplayInfo{{Width: 3840, Height: 2160, ScalePct: 150, Primary: true}}}
-			})
-			if err == nil || !slices.Equal(fixture().Commands, tc.want) {
-				t.Fatalf("legacy start = %v, commands %v, want %v", err, fixture().Commands, tc.want)
-			}
-		})
-	}
-}
+

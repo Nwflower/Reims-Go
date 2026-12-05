@@ -98,7 +98,10 @@ export const AboutPage: React.FC<Props> = ({
     let cancelled = false
     api.CanOpenQQGroup()
       .then((ok) => { if (!cancelled) setQQInstalled(!!ok) })
-      .catch(() => { if (!cancelled) setQQInstalled(false) })
+      .catch((e) => {
+        console.warn('[about] CanOpenQQGroup failed:', e)
+        if (!cancelled) setQQInstalled(false)
+      })
     return () => {
       mountedRef.current = false
       cancelled = true

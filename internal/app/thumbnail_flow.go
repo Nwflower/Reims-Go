@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"image/png"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -281,8 +282,10 @@ func (a *App) captureThumb(driverID, name, path string) (VMThumbnail, bool) {
 	if err != nil {
 		return VMThumbnail{}, false
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err == nil {
-		_ = atomicfile.Write(path, jpg, 0o644)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		log.Printf("[thumb] create cache dir failed (%s): %v", filepath.Dir(path), err)
+	} else if err := atomicfile.Write(path, jpg, 0o644); err != nil {
+		log.Printf("[thumb] write cache failed (%s): %v", path, err)
 	}
 	return VMThumbnail{
 		DataURL:    "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpg),

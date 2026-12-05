@@ -99,7 +99,9 @@ func run(dataRoot, appVersion string, steps []Step, current int, now func() time
 		}
 		if err := s.Run(dataRoot); err != nil {
 			if res.To > res.From {
-				_ = writeStamp(dataRoot, Stamp{DataVersion: res.To, WrittenBy: appVersion, UpdatedAt: now()})
+				if serr := writeStamp(dataRoot, Stamp{DataVersion: res.To, WrittenBy: appVersion, UpdatedAt: now()}); serr != nil {
+					return res, fmt.Errorf("data migration %q (to v%d): %w (also failed to persist partial stamp v%d: %v)", s.Name, s.To, err, res.To, serr)
+				}
 			}
 			return res, fmt.Errorf("data migration %q (to v%d): %w", s.Name, s.To, err)
 		}

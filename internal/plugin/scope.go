@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"log"
 	"sync"
 )
 
@@ -42,7 +43,7 @@ func (s *Scope) OnDispose(fn func()) {
 	s.mu.Lock()
 	if s.disposed {
 		s.mu.Unlock()
-		safeInvoke(fn)
+		safeInvoke("scope:"+s.pluginID, fn)
 		return
 	}
 	s.disposers = append(s.disposers, fn)
@@ -82,7 +83,7 @@ func (s *Scope) Dispose() {
 	s.mu.Unlock()
 
 	for i := len(fns) - 1; i >= 0; i-- {
-		safeInvoke(fns[i])
+		safeInvoke("scope:"+s.pluginID, fns[i])
 	}
 }
 
@@ -93,9 +94,11 @@ func (s *Scope) Disposed() bool {
 	return s.disposed
 }
 
-func safeInvoke(fn func()) {
+func safeInvoke(label string, fn func()) {
 	defer func() {
-		_ = recover()
+		if rec := recover(); rec != nil {
+			log.Printf("[plugin] callback panicked (%s): %v", label, rec)
+		}
 	}()
 	fn()
 }

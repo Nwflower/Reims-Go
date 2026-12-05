@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -166,9 +167,12 @@ func saveResumeState(destPath, rawURL string, destOffset, totalSize int64, done 
 	}
 	raw, err := json.Marshal(st)
 	if err != nil {
+		log.Printf("[downloader] marshal resume state failed (%s): %v", destPath, err)
 		return
 	}
-	_ = atomicfile.Write(statePath(destPath), raw, 0o644)
+	if err := atomicfile.Write(statePath(destPath), raw, 0o644); err != nil {
+		log.Printf("[downloader] save resume state failed (%s): %v", destPath, err)
+	}
 }
 
 // Download fetches req.URL into req.DestPath (at req.DestOffset) using concurrent

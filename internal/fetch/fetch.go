@@ -146,7 +146,8 @@ func resumeWithOptions(ctx context.Context, client *http.Client, url, final stri
 	}
 	part := final + ".part"
 
-	// Try the active downloader plugin first unless bypassed for security-sensitive paths.
+	// Use the active downloader plugin as the single download path unless
+	// bypassed for security-sensitive direct transfers (e.g. plugin market).
 	if !opts.BypassDownloader {
 		if prov := activeDownloader(); prov != nil {
 			err := prov.Download(ctx, downloader.Request{
@@ -158,20 +159,26 @@ func resumeWithOptions(ctx context.Context, client *http.Client, url, final stri
 			}, func(p downloader.Progress) {
 				onProgress(p.Done, p.Total)
 			})
-			if err == nil {
-				if got, herr := FileSHA256(part); herr == nil && strings.EqualFold(got, want) {
-					if rerr := os.Rename(part, final); rerr != nil {
-						return "", rerr
-					}
-					return final, nil
+			if err != nil {
+				_ = os.Remove(part)
+				if ctx.Err() != nil {
+					return "", ctx.Err()
 				}
+				return "", fmt.Errorf("download %s (%s): %w", name, prov.ID(), err)
 			}
-			if ctx.Err() != nil {
-				return "", ctx.Err()
+			got, herr := FileSHA256(part)
+			if herr != nil {
+				_ = os.Remove(part)
+				return "", fmt.Errorf("hash %s (%s): %w", name, prov.ID(), herr)
 			}
-			// Clean up any partial multi-range file before single-stream fallback so
-			// sequential append doesn't concatenate onto sparse holes.
-			_ = os.Remove(part)
+			if !strings.EqualFold(got, want) {
+				_ = os.Remove(part)
+				return "", fmt.Errorf("%s (%s): SHA256 mismatch (got %s, want %s)", name, prov.ID(), got, want)
+			}
+			if rerr := os.Rename(part, final); rerr != nil {
+				return "", rerr
+			}
+			return final, nil
 		}
 	}
 

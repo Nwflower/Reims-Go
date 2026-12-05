@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"fmt"
 	"image"
-	"image/color"
 	"io"
 	"os"
 )
@@ -39,7 +38,7 @@ func LoadPreviewFrame(path, format string, maxWidth int) (image.Image, bool, err
 		return nil, false, err
 	}
 	defer f.Close()
-	r := bufio.NewReader(f)
+	r := bufio.NewReaderSize(f, 256*1024)
 	size, err := ppmSize(r)
 	if err != nil {
 		return nil, false, err
@@ -77,9 +76,14 @@ func LoadPreviewFrame(path, format string, maxWidth int) (image.Image, bool, err
 				sums[x][2] += uint64(blue)
 			}
 		}
+		rowOff := y * img.Stride
 		for x, sum := range sums {
 			pixels := uint64(((x+1)*w/dw - x*w/dw) * (y1 - y0))
-			img.SetRGBA(x, y, color.RGBA{uint8(sum[0] / pixels), uint8(sum[1] / pixels), uint8(sum[2] / pixels), 255})
+			off := rowOff + x*4
+			img.Pix[off] = uint8(sum[0] / pixels)
+			img.Pix[off+1] = uint8(sum[1] / pixels)
+			img.Pix[off+2] = uint8(sum[2] / pixels)
+			img.Pix[off+3] = 255
 		}
 	}
 	return img, samples.blank(), nil

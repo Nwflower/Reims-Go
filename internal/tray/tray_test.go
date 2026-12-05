@@ -6,6 +6,8 @@ import (
 	"image/color"
 	"image/png"
 	"testing"
+
+	"github.com/Nwflower/reims-go/internal/i18n"
 )
 
 func findEntry(entries []menuEntry, label string) *menuEntry {
@@ -18,7 +20,7 @@ func findEntry(entries []menuEntry, label string) *menuEntry {
 }
 
 func TestBuildMenuPerState(t *testing.T) {
-	menu := buildMenu(Snapshot{LocaleZh: true, CanSuspend: true, VMs: []VMItem{
+	menu := buildMenu(Snapshot{Locale: i18n.ZhCN, CanSuspend: true, VMs: []VMItem{
 		{Name: "macos-tahoe", Label: "日常", State: "running"},
 		{Name: "macos-dev", State: "stopped"},
 		{Name: "macos-busy", State: "starting"},
@@ -73,7 +75,7 @@ func TestBuildMenuPerState(t *testing.T) {
 }
 
 func TestSuspendedVMWithoutCompatibleRuntime(t *testing.T) {
-	menu := buildMenu(Snapshot{LocaleZh: true, VMs: []VMItem{{Name: "macos-sleep", State: "suspended"}}})
+	menu := buildMenu(Snapshot{Locale: i18n.ZhCN, VMs: []VMItem{{Name: "macos-sleep", State: "suspended"}}})
 	vm := findEntry(menu, "macos-sleep\t已挂起")
 	if vm == nil {
 		t.Fatal("suspended VM is missing from the tray menu")

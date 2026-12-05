@@ -193,9 +193,14 @@ func (d *ReimsMacOSDriver) Show(ctx context.Context, name string) (driver.VMInfo
 	det.AutoResolution = vmstart.SupportsAutoResolution(det.Graphics) && vmstart.ReadVMDisplay(det.Directory).AutoResolution
 	marker := startprep.ReadRecoveryMarker(det.Directory)
 	det.RecoveryMode = marker == "on" || marker == "want"
-	rawBytes, _ := json.Marshal(det)
+	rawBytes, err := json.Marshal(det)
+	if err != nil {
+		return driver.VMInfo{}, fmt.Errorf("encode macOS VM detail: %w", err)
+	}
 	var data map[string]any
-	_ = json.Unmarshal(rawBytes, &data)
+	if err := json.Unmarshal(rawBytes, &data); err != nil {
+		return driver.VMInfo{}, fmt.Errorf("decode macOS VM detail: %w", err)
+	}
 	info := driver.VMInfo{
 		Name:         det.Name,
 		DriverID:     d.ID(),

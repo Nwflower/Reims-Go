@@ -188,7 +188,7 @@ func (r *Registry) notifyChange() {
 	r.mu.RUnlock()
 	for _, cb := range cbs {
 		if cb != nil {
-			safeInvoke(cb)
+			safeInvoke("registry.onChange", cb)
 		}
 	}
 }

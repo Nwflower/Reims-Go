@@ -70,17 +70,18 @@ func (a *App) initPlugins() {
 		return
 	}
 	var mgr *plugin.Manager
-	mgr, err := plugin.NewManager(plugin.ManagerOptions{
-		DataRoot:    dataRoot,
-		HostVersion: version.Version,
-		SafeMode:    safeMode,
-		RedactFn:    host.RedactText,
-		LocaleFn:    a.locale,
+	var drvRouter *driver.Router
+	mgr, drvRouter, err := builtin.BootstrapKernel(builtin.KernelBootstrapOptions{
+		DataRoot: dataRoot,
+		DataRootFn: func() string {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			return a.cfg.DataRoot
+		},
+		SafeMode: safeMode,
+		LocaleFn: a.locale,
 		Logger: func(source, line string) {
 			a.emitLog(source, line)
-		},
-		SidecarDriverFactory: func(contrib plugin.GuestDriverContribution, sup *plugin.SidecarSupervisor) any {
-			return driver.NewSidecarDriver(contrib, sup)
 		},
 		HostHandlers: func(pluginID string) map[string]plugin.RPCRequestHandler {
 			a.mu.Lock()
@@ -96,23 +97,85 @@ func (a *App) initPlugins() {
 			// longer release it, so the host lifts what it left down.
 			a.releaseHeldForPlugin(pluginID)
 		},
+		VMInventory: guest.VMInventory(),
+		Callbacks: builtin.HostCallbacks{
+			GetConfig: a.runtimeConfig,
+			Log: func(source, line string) {
+				a.emitLog(source, line)
+			},
+			EnsureGuestTools: func() (*guesttools.Server, int, error) {
+				srv, port, created, err := a.startGuestToolsServer()
+				if err == nil && created {
+					// A fresh server knows no VM tokens: at startup and when the
+					// plugin is switched back on, re-register configured VMs.
+					go a.registerVMsWithBridge(context.Background(), srv, port)
+				}
+				return srv, port, err
+			},
+			StopGuestTools: func() {
+				a.mu.Lock()
+				gt := a.guestTools
+				a.guestTools = nil
+				a.mu.Unlock()
+				if gt != nil {
+					shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+					_ = gt.Close(shutCtx)
+					cancel()
+				}
+			},
+			LoadAndRegisterGuestTools: func(srv *guesttools.Server, port int, dir, name string) (guesttools.VMConfig, error) {
+				epoch := a.vmDeleteEpoch(name)
+				// The start hook can receive a directory read before the VM was deleted.
+				if epoch != 0 {
+					vms, err := a.listVMsInternal(context.Background())
+					if err != nil {
+						return guesttools.VMConfig{}, err
+					}
+					if !slices.ContainsFunc(vms, func(vm driver.VMListItem) bool {
+						return strings.EqualFold(vm.Name, name) && filepath.Clean(vm.Dir) == filepath.Clean(dir)
+					}) {
+						return guesttools.VMConfig{}, os.ErrNotExist
+					}
+				}
+				return a.loadAndRegisterNetworkGuestTools(srv, port, dir, name, epoch)
+			},
+			OnIMEText: func(target host.IMETarget, text string) {
+				go a.injectRemoteText(target.VMName, target.VMDir, text)
+			},
+			StartColdReboot: func(vmName, qmpAddr string) {
+				a.watchWin10ColdReboot(vmName, qmpAddr)
+			},
+			CancelColdReboot: func(vmName string) {
+				a.cancelRebootWatcher(vmName)
+			},
+			GuestToolsImg: func(vmName string) string {
+				return a.guestToolsImagePath(vmName)
+			},
+			BuildGuestToolsImage: a.buildGuestToolsImage,
+			OpenAppWindow:        a.openAppWindow,
+			PrepareVMNetwork:     a.prepareManagedVMNetwork,
+			RestorePacketBridges: func(ctx context.Context) func() {
+				return a.startPacketBridgeRestore(ctx, func(ctx context.Context) {
+					if a.dataRootUsable() {
+						a.registerExistingPacketBridges(ctx)
+					}
+				})
+			},
+			StopPacketBridges: a.closePacketBridges,
+			OnInstallGuidesChanged: func() {
+				a.emitStateChanged()
+			},
+			SyncInstallGuides: func() {
+				a.wakePoll()
+			},
+		},
+		RegisterGuest: guest.Register,
 	})
-	if err != nil {
-		a.emitLog("plugin", "Plugin state warning: "+err.Error())
-		if mgr == nil {
-			return
-		}
+	if err != nil || mgr == nil {
+		return
 	}
 
 	kindReg := rt.NewKindRegistry()
-	drvRouter := driver.NewRouter(mgr.Registry(), func() string {
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		return a.cfg.DataRoot
-	}, guest.VMInventory())
-
-	mgr.Registry().SetInUseChecker(drvRouter.PluginInUseChecker())
-	mgr.Registry().SetBusyChecker(drvRouter.PluginBusyChecker())
 
 	// Drivers push the state of the VMs they host; the router merges the table
 	// into what the drivers return. A spawned VM's exit wakes the poll at once.
@@ -132,92 +195,6 @@ func (a *App) initPlugins() {
 	mgr.Broker().SetNotifier(func(pluginID, title, body string) {
 		a.emitLog("plugin:"+pluginID, title+": "+body)
 	})
-
-	cb := builtin.HostCallbacks{
-		GetConfig: a.runtimeConfig,
-		Log: func(source, line string) {
-			a.emitLog(source, line)
-		},
-		EnsureGuestTools: func() (*guesttools.Server, int, error) {
-			srv, port, created, err := a.startGuestToolsServer()
-			if err == nil && created {
-				// A fresh server knows no VM tokens: at startup and when the
-				// plugin is switched back on, re-register configured VMs.
-				go a.registerVMsWithBridge(context.Background(), srv, port)
-			}
-			return srv, port, err
-		},
-		StopGuestTools: func() {
-			a.mu.Lock()
-			gt := a.guestTools
-			a.guestTools = nil
-			a.mu.Unlock()
-			if gt != nil {
-				shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-				_ = gt.Close(shutCtx)
-				cancel()
-			}
-		},
-		LoadAndRegisterGuestTools: func(srv *guesttools.Server, port int, dir, name string) (guesttools.VMConfig, error) {
-			epoch := a.vmDeleteEpoch(name)
-			// The start hook can receive a directory read before the VM was deleted.
-			if epoch != 0 {
-				vms, err := a.listVMsInternal(context.Background())
-				if err != nil {
-					return guesttools.VMConfig{}, err
-				}
-				if !slices.ContainsFunc(vms, func(vm driver.VMListItem) bool {
-					return strings.EqualFold(vm.Name, name) && filepath.Clean(vm.Dir) == filepath.Clean(dir)
-				}) {
-					return guesttools.VMConfig{}, os.ErrNotExist
-				}
-			}
-			return a.loadAndRegisterNetworkGuestTools(srv, port, dir, name, epoch)
-		},
-		OnIMEText: func(target host.IMETarget, text string) {
-			go a.injectRemoteText(target.VMName, target.VMDir, text)
-		},
-		StartColdReboot: func(vmName, qmpAddr string) {
-			a.watchWin10ColdReboot(vmName, qmpAddr)
-		},
-		CancelColdReboot: func(vmName string) {
-			a.cancelRebootWatcher(vmName)
-		},
-		GuestToolsImg: func(vmName string) string {
-			return a.guestToolsImagePath(vmName)
-		},
-		BuildGuestToolsImage: a.buildGuestToolsImage,
-		OpenAppWindow:        a.openAppWindow,
-		PrepareVMNetwork:     a.prepareManagedVMNetwork,
-		RestorePacketBridges: func(ctx context.Context) func() {
-			return a.startPacketBridgeRestore(ctx, func(ctx context.Context) {
-				if a.dataRootUsable() {
-					a.registerExistingPacketBridges(ctx)
-				}
-			})
-		},
-		StopPacketBridges: a.closePacketBridges,
-		OnInstallGuidesChanged: func() {
-			a.emitStateChanged()
-		},
-		SyncInstallGuides: func() {
-			a.wakePoll()
-		},
-		GetSetting: func(pluginID, vmName, key string) (any, bool) {
-			v, ok := mgr.GetSettings(pluginID, vmName, false)[key]
-			return v, ok
-		},
-	}
-
-	if err := builtin.RegisterAll(mgr.Registry(), cb, mgr.DesiredFor); err != nil {
-		a.emitLog("plugin", "Builtin extension register error: "+err.Error())
-	}
-	if err := guest.Register(mgr.Registry(), cb, mgr.DesiredFor); err != nil {
-		a.emitLog("plugin", "macOS guest plugin register error: "+err.Error())
-	}
-	if err := mgr.LoadExternal(); err != nil {
-		a.emitLog("plugin", "External plugin load warning: "+err.Error())
-	}
 
 	// Sync runtime kinds, input filters, clipboard policies, and locales whenever registry state changes.
 	mgr.Registry().OnChange(func() {

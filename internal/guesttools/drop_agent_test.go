@@ -2,6 +2,7 @@ package guesttools
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,13 +21,24 @@ func TestToolsDiskImageIncludesDropResolveJS(t *testing.T) {
 	if !strings.Contains(resolver, "com.apple.finder") || strings.Contains(resolver, "'Finder'") {
 		t.Fatal("drop resolver must identify Finder by bundle ID")
 	}
-	path := filepath.Join(t.TempDir(), "tools.img")
-	if err := BuildToolsDiskImage(path, VMConfig{VMName: "mac"}); err != nil {
-		t.Fatal(err)
+	var foundResolver bool
+	for _, f := range ToolsDiskFiles(VMConfig{VMName: "mac"}) {
+		if f.Name != "drop-resolve.js" {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(rc)
+		_ = rc.Close()
+		if err != nil || !bytes.Contains(data, []byte(resolver)) {
+			t.Fatalf("missing resolver in tools disk files: %v", err)
+		}
+		foundResolver = true
 	}
-	image, err := os.ReadFile(path)
-	if err != nil || !bytes.Contains(image, []byte(resolver)) {
-		t.Fatalf("missing resolver in image: %v", err)
+	if !foundResolver {
+		t.Fatal("missing drop-resolve.js in tools disk files")
 	}
 	install := string(GuestInstallScript())
 	agent := string(GuestAgentScript())

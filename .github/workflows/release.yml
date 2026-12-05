@@ -103,6 +103,8 @@ jobs:
 
       - name: Build Windows x64 binary
         shell: pwsh
+        env:
+          CGO_ENABLED: "0"
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = $env:RELEASE_TAG

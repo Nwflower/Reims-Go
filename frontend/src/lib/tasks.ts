@@ -68,7 +68,7 @@ export function isInstallerTask(task: Task): boolean {
 }
 
 export function taskInstallerKind(task: Task): InstallerKind | '' {
-  if (task.installer_kind === 'offline' || task.installer_kind === 'online') return task.installer_kind
+  if (task.installer_kind === 'offline' || task.installer_kind === 'online' || task.installer_kind === 'ipsw') return task.installer_kind
   if (task.kind === 'installer-download') return 'offline'
   if (task.kind === 'recovery-download') return 'online'
   return ''
@@ -113,6 +113,7 @@ function matchesCachedInstaller(item: CachedInstaller, task: Task): boolean {
   const kind = taskInstallerKind(task)
   if (!kind || kind !== item.kind) return false
   const v = taskInstallerVersion(task).toLowerCase()
+  if (kind === 'ipsw') return !!v && item.version?.toLowerCase() === v
   if (kind === 'offline') {
     if (item.version && item.version.toLowerCase() === v) return true
     return item.partial && !!v && !/^\d/.test(v) && matchesOnlineInstallerTitle(item.title, v)
@@ -152,11 +153,11 @@ function pickPrimaryInstallerTask(matches: Task[]): ActiveInstallerMatch | null 
   return { primary, waitingVMs, matchedIDs: sorted.map((x) => x.id) }
 }
 
-export function findActiveOfflineTask(tasks: Task[], version: string): ActiveInstallerMatch | null {
+export function findActiveInstallerTask(tasks: Task[], kind: InstallerKind, version: string): ActiveInstallerMatch | null {
   const want = version.trim().toLowerCase()
   if (!want) return null
   const matches = tasks.filter(
-    (x) => isActiveInstallerTask(x) && taskInstallerKind(x) === 'offline' && taskInstallerVersion(x).toLowerCase() === want,
+    (x) => isActiveInstallerTask(x) && taskInstallerKind(x) === kind && taskInstallerVersion(x).toLowerCase() === want,
   )
   return pickPrimaryInstallerTask(matches)
 }

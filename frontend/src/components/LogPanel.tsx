@@ -111,13 +111,7 @@ export const LogPanel: React.FC<Props> = ({
   const content = tab === 'app' ? filteredLines : filteredText
   const { ref, stuck, onScroll, jump } = useStickToBottom(content, open)
 
-  const memPct = host
-    ? Math.max(0, Math.min(100, host.memory_load_pct > 0
-      ? host.memory_load_pct
-      : host.total_ram_gb > 0
-        ? Math.round(((host.total_ram_gb - host.avail_ram_gb) / host.total_ram_gb) * 100)
-        : 0))
-    : 0
+  const memPct = Math.max(0, Math.min(100, host?.memory_load_pct ?? 0))
   const usedMemGB = host && host.total_ram_gb > 0 ? Math.max(0, host.total_ram_gb - host.avail_ram_gb) : 0
   const memTone = memPct >= 90 ? ' high' : memPct >= 80 ? ' warn' : ''
   const lowDisk = !!host && host.free_disk_gb > 0 && host.free_disk_gb < 30
@@ -247,7 +241,7 @@ export const LogPanel: React.FC<Props> = ({
                 </button>
               </Tip>
             )}
-            {host.total_ram_gb > 0 && (
+            {host.memory_usage_known && host.total_ram_gb > 0 && (
               <Tip
                 side="top"
                 label={tr('footerMemTip', {

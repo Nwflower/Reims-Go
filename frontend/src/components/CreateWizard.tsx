@@ -1,5 +1,5 @@
 import { Check, ChevronRight, CircleAlert, CircleCheck, CloudDownload, Copy, Disc3, HardDrive, LucideIcon, Package } from 'lucide-react'
-import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react'
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react'
 import { useNetworkPlan } from '../lib/useNetworkPlan'
 import { NpcapDependency } from './NpcapDependency'
 import { NetworkErrorNotice } from './NetworkErrorNotice'
@@ -45,9 +45,10 @@ import {
   toggleWizardBorderless,
 } from '../lib/displayResolution'
 import { CachedInstaller, CreateOpts, DriverSummary, HostReport, Locale, Release, Task, ValidationIssue, VMNetworkSettings } from '../types'
-import { findActiveOfflineTask, taskInstallerPhase, taskStopAction, taskTitle } from '../lib/tasks'
+import { findActiveInstallerTask, taskInstallerPhase, taskStopAction, taskTitle } from '../lib/tasks'
 import { isMacOSDriver } from '../lib/endpoints'
-import { defaultGuestDriver, hasRestoreImagePicker } from '../lib/guestDrivers'
+import { defaultGuestDriver, hasRestoreImagePicker, restoreImageField } from '../lib/guestDrivers'
+import { RestoreImageSource } from './RestoreImageSource'
 import { vmRefKey } from '../lib/vmRef'
 import { Button, IconButton } from '../ui/controls'
 import { NumberField, OptionCards, PopupSelect, RangeField, ScreenArt, Segmented, SetGroup, SetRow, Switch } from '../ui/settings'
@@ -57,11 +58,9 @@ import { api } from '../wails'
 const SchemaForm = lazy(() => import('./SchemaForm').then((m) => ({ default: m.SchemaForm })))
 
 /** Reopen the wizard where the user left it (e.g. after a failed create). */
-export interface WizardDraft {
-  opts: CreateOpts
-  step: number
-  manualResolution?: boolean
-}
+export type WizardDraft =
+  | { opts: CreateOpts; step: number; manualResolution?: boolean; restoreImage?: never; name?: never }
+  | { step: number; restoreImage: CachedInstaller; name: string; opts?: never; manualResolution?: never }
 
 interface Props {
   locale: Locale
@@ -107,8 +106,9 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, drivers, fixedMode
   const [err, setErr] = useState('')
   const [issues, setIssues] = useState<ValidationIssue[]>([])
   const [cmdPreview, setCmdPreview] = useState('')
-  const [driverID, setDriverID] = useState(() => defaultGuestDriver(drivers, host, !!draft)?.id ?? '')
+  const [driverID, setDriverID] = useState(() => defaultGuestDriver(drivers, host, draft?.restoreImage ? 'ipsw' : draft?.opts ? 'offline' : undefined)?.id ?? '')
   const [driverOpts, setDriverOpts] = useState<Record<string, unknown>>({})
+  const [restorePath, setRestorePath] = useState('')
   const [driverCreating, setDriverCreating] = useState(false)
   const [canceling, setCanceling] = useState(false)
   const [dependencyBusy, setDependencyBusy] = useState(false)
@@ -117,10 +117,12 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, drivers, fixedMode
 
   const activeDriver = drivers.find((d) => d.id === driverID)
   const legacyDriver = !!activeDriver && isMacOSDriver(activeDriver.id)
+  const restoreField = activeDriver && restoreImageField(activeDriver, host)
+  const updateRestorePath = useCallback((path: string) => setRestorePath(path), [])
 
   const defaultGraphics = host.recommended_gpu ? 'reims-vgpu' : 'vmware-svga'
   const [opts, setOpts] = useState<CreateOpts>(draft?.opts ?? {
-    name: 'macos-tahoe',
+    name: draft?.name ?? 'macos-tahoe',
     dir: '',
     // 离线安装默认关闭网络，减少恢复环境依赖；用户仍可在第 4 步改为 NAT 或桥接。
     source_mode: 'offline',
@@ -150,7 +152,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, drivers, fixedMode
     start: true,
   })
   const [manualResolutionPicked, setManualResolutionPicked] = useState(() =>
-    initialWizardManualResolution(draft),
+    initialWizardManualResolution(draft?.opts ? { ...draft, opts: draft.opts } : null),
   )
   const [networkTouched, setNetworkTouched] = useState(!!draft?.opts)
   const set = (patch: Partial<CreateOpts>) => setOpts((o) => ({ ...o, ...patch }))
@@ -231,7 +233,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, drivers, fixedMode
     return () => { live = false }
   }, [legacyDriver, opts.source_mode])
   const isCached = (v: string) => cached.some((c) => c.kind === 'offline' && !c.partial && c.version === v)
-  const activeRelease = (v: string) => findActiveOfflineTask(tasks, v)
+  const activeRelease = (v: string) => findActiveInstallerTask(tasks, 'offline', v)
   const chosenRelease = releases?.find((r) => r.version === opts.macos)
   // reims-util pre-allocates the whole image as it starts (19.7 GB for an 18.4 GB release, measured).
   const needGB = chosenRelease && !isCached(chosenRelease.version) && !activeRelease(chosenRelease.version)
@@ -340,7 +342,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, drivers, fixedMode
                         value: d.id,
                         label: locText(d.name, locale, d.id),
                       }))}
-                      onChange={(id) => { setDriverID(id); setDriverOpts({}); setErr('') }}
+                      onChange={(id) => { setDriverID(id); setDriverOpts({}); setRestorePath(''); setErr('') }}
                     />
                   }
                 />
@@ -348,6 +350,17 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, drivers, fixedMode
             )}
             {!activeDriver ? <div className="notice notice-error" role="alert">{tr('wizardNoDriver')}</div> : !legacyDriver ? (
               <div className="stack-3">
+                {restoreField && <RestoreImageSource
+                  key={activeDriver.id}
+                  locale={locale}
+                  host={host}
+                  tasks={tasks}
+                  initialImage={draft?.restoreImage}
+                  disabled={driverCreating}
+                  selectedPath={restorePath}
+                  onPathChange={updateRestorePath}
+                  onCancelTask={onCancelTask}
+                />}
                 <SetGroup title={tr('wizardBasics')}>
                   <SetRow
                     title={tr('vmName')}
@@ -363,6 +376,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, drivers, fixedMode
                       schema={activeDriver.create_schema}
                       values={driverOpts}
                       disabled={driverCreating}
+                      hideFields={restoreField ? [restoreField] : undefined}
                       onChange={setDriverOpts}
                       filePicker={activeDriver.builtin ? {
                         supports: (prop) => hasRestoreImagePicker(activeDriver, prop),
@@ -812,13 +826,14 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, drivers, fixedMode
           <Button
             variant="primary"
             busy={driverCreating}
-            disabled={!activeDriver || !opts.name.trim() || driverCreating}
+            disabled={!activeDriver || !opts.name.trim() || driverCreating || (!!restoreField && !restorePath.trim())}
             onClick={async () => {
               const name = opts.name.trim()
               setDriverCreating(true)
               setErr('')
               try {
-                await api.CreateVMWithDriver({ driver_id: driverID, name, dir: opts.dir, options: driverOpts })
+                const options = restoreField ? { ...driverOpts, [restoreField]: restorePath.trim() } : driverOpts
+                await api.CreateVMWithDriver({ driver_id: driverID, name, dir: opts.dir, options })
                 onDriverCreated(driverID, name)
                 onClose()
               } catch (e) {

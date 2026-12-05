@@ -53,14 +53,27 @@ type resourceBounds struct {
 	MaxRAM uint64 `json:"maximum_memory_mib"`
 }
 
+type runnerProbe struct {
+	Runtime      string         `json:"runtime"`
+	Version      int            `json:"protocol_version"`
+	Supported    bool           `json:"supported"`
+	Resources    resourceBounds `json:"resources"`
+	Capabilities []string       `json:"capabilities"`
+}
+
 // Probe checks both local platform support and the runner's protocol version.
 func (d *Driver) Probe(ctx context.Context) error {
-	_, err := d.probe(ctx)
+	_, err := d.runProbe(ctx)
 	return err
 }
 
 func (d *Driver) probe(ctx context.Context) (resourceBounds, error) {
-	var empty resourceBounds
+	probe, err := d.runProbe(ctx)
+	return probe.Resources, err
+}
+
+func (d *Driver) runProbe(ctx context.Context) (runnerProbe, error) {
+	var empty runnerProbe
 	path, err := d.runnerPath()
 	if err != nil {
 		return empty, err
@@ -74,12 +87,7 @@ func (d *Driver) probe(ctx context.Context) (resourceBounds, error) {
 	if err := cmd.Run(); err != nil {
 		return empty, fmt.Errorf("check Nivfold: %w", commandError(ctx, err, &stderr))
 	}
-	var probe struct {
-		Runtime   string         `json:"runtime"`
-		Version   int            `json:"protocol_version"`
-		Supported bool           `json:"supported"`
-		Resources resourceBounds `json:"resources"`
-	}
+	var probe runnerProbe
 	if err := json.Unmarshal(stdout.Bytes(), &probe); err != nil || probe.Runtime != runnerName || probe.Version != 1 {
 		return empty, errors.New("expected a compatible Nivfold runtime (protocol 1)")
 	}
@@ -90,7 +98,7 @@ func (d *Driver) probe(ctx context.Context) (resourceBounds, error) {
 	if b.MinCPU < 1 || b.MaxCPU < b.MinCPU || b.MinRAM < 1 || b.MaxRAM < b.MinRAM {
 		return empty, errors.New("Nivfold did not report valid CPU and memory limits")
 	}
-	return b, nil
+	return probe, nil
 }
 
 func (d *Driver) invoke(ctx context.Context, vm instance, stdout, stderr io.Writer, action string, tail ...string) error {

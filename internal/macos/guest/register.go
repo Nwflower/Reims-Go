@@ -38,5 +38,8 @@ func RegisterForHost(reg *plugin.Registry, cb builtin.HostCallbacks, desiredFn f
 		return Register(reg, cb, desiredFn)
 	}
 	ver := strings.TrimPrefix(strings.TrimSpace(version.Version), "v")
-	return reg.Register(appleDefinition(ver, cb.GetConfig, desiredFn == nil || desiredFn(AppleDriverID(), true)))
+	if err := reg.Register(appleDefinition(ver, cb.GetConfig, desiredFn == nil || desiredFn(AppleDriverID(), true))); err != nil {
+		return err
+	}
+	return reg.Register(ImagesDefinition(ver, desiredFn == nil || desiredFn(IDImages, true)))
 }

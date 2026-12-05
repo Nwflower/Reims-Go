@@ -158,6 +158,7 @@ func SanitizeSVG(raw []byte) []byte {
 	var out bytes.Buffer
 	enc := xml.NewEncoder(&out)
 	skipDepth := 0
+	var namespaces []string
 	for {
 		tok, err := dec.Token()
 		if err == io.EOF {
@@ -175,7 +176,16 @@ func SanitizeSVG(raw []byte) []byte {
 				continue
 			}
 			filtered := make([]xml.Attr, 0, len(t.Attr))
+			// The decoder resolves namespace URIs and the encoder emits their
+			// declarations. Forwarding the original xmlns would duplicate it.
+			if n := len(namespaces); n > 0 && namespaces[n-1] != "" && t.Name.Space == "" {
+				filtered = append(filtered, xml.Attr{Name: xml.Name{Local: "xmlns"}})
+			}
+			namespaces = append(namespaces, t.Name.Space)
 			for _, attr := range t.Attr {
+				if attr.Name.Space == "xmlns" || (attr.Name.Space == "" && attr.Name.Local == "xmlns") {
+					continue
+				}
 				name := strings.ToLower(attr.Name.Local)
 				if strings.HasPrefix(name, "on") {
 					continue
@@ -197,6 +207,7 @@ func SanitizeSVG(raw []byte) []byte {
 				skipDepth--
 				continue
 			}
+			namespaces = namespaces[:len(namespaces)-1]
 			if err := enc.EncodeToken(t); err != nil {
 				return nil
 			}

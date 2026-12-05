@@ -939,12 +939,12 @@ export const App: React.FC = () => {
     }, tr('toastCloned', { name: cloneName }))
   }
 
-  const loadWizardDrivers = async (fromInstaller: boolean) => {
+  const loadWizardDrivers = async (kind?: 'offline' | 'online' | 'ipsw') => {
     if (!state || loadingWizardDrivers.current) return false
     loadingWizardDrivers.current = true
     try {
       const drivers = eligibleGuestDrivers(await api.ListDrivers() ?? [], !!state.active_runtime)
-      if (defaultGuestDriver(drivers, state.host, fromInstaller)) {
+      if (defaultGuestDriver(drivers, state.host, kind)) {
         setWizardDrivers(drivers)
         return true
       }
@@ -960,17 +960,23 @@ export const App: React.FC = () => {
   }
 
   const openWizard = async () => {
-    if (!(await loadWizardDrivers(false))) return
+    if (!(await loadWizardDrivers())) return
     setWizardDraft(null)
     setShowWizard(true)
   }
 
   const openWizardWithInstaller = async (item: CachedInstaller) => {
-    if (!state || !(await loadWizardDrivers(true))) return
+    if (!state || item.partial || item.kind === 'other' || !item.path || !(await loadWizardDrivers(item.kind))) return
     const existing = new Set((state.vms ?? []).map((v) => v.name.toLowerCase()))
-    let defaultName = 'macos-tahoe'
+    const baseName = item.kind === 'ipsw' ? 'macos' : 'macos-tahoe'
+    let defaultName = baseName
     for (let i = 2; existing.has(defaultName.toLowerCase()); i++) {
-      defaultName = `macos-tahoe-${i}`
+      defaultName = `${baseName}-${i}`
+    }
+    if (item.kind === 'ipsw') {
+      setWizardDraft({ step: 1, restoreImage: item, name: defaultName })
+      setShowWizard(true)
+      return
     }
     const isOffline = item.kind === 'offline' && !!item.version
     const graphics = state.host.recommended_gpu ? 'reims-vgpu' : 'vmware-svga'

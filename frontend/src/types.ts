@@ -126,7 +126,7 @@ export type CreateOpts = Model<reims.CreateOpts> & {
 
 type TaskStatus = 'running' | 'done' | 'failed' | 'canceled'
 
-export type InstallerKind = 'offline' | 'online'
+export type InstallerKind = 'offline' | 'online' | 'ipsw'
 export type InstallerPhase = 'queued' | 'downloading'
 
 /** A tracked long-running job pushed as "reims:task" (internal/app/tasks.go). */

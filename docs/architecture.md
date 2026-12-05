@@ -119,6 +119,8 @@ Nivfold 按虚拟机独立启动。它使用本地恢复镜像安装系统，并
 
 运行器持有逐虚拟机的系统文件锁。管理命令使用当前用户限定的本地 Unix 套接字，不通过 PID 发送关机信号，也不开放 TCP 控制端口。虚拟机由运行器持有，独立于客户端窗口。系统启动后由用户在虚拟机窗口中完成客体设置。
 
+Mac 与 Windows 共用镜像页和下载任务。Mac 通过 Nivfold 查询 Apple 为当前宿主提供的最新兼容恢复镜像。框架目录重试失败时，Nivfold 使用 Apple 设备目录中同时提供给当前 Mac 型号和虚拟 Mac 的恢复镜像。客户端只在用户触发后从 Apple 的 HTTPS 源下载。客户端根据强 ETag 续传，校验可用的官方摘要，并在框架确认镜像版本和兼容性后发布缓存。旧运行器或网络不可用时仍可选择本地镜像。
+
 ## 便携运行时与跨仓边界
 
 便携运行时基于团队独立维护的 `reims-go/reims-vgpu` 和 `reims-go/qemu-reims-vgpu` 构建。运行时仓库固定 QEMU 子模块的提交，负责构建、依赖补丁、打包与 Alpha 发布。压缩包包含 `reims-ctl.exe`、`reims-util.exe`、QEMU、自包含运行库、实际应用的补丁和许可证全文。`manifest.json` 记录各组件的实际源码提交及补丁，调试符号单独打包分发。 [运行时维护仓库](https://github.com/reims-go/reims-vgpu) · [QEMU 维护仓库](https://github.com/reims-go/qemu-reims-vgpu)

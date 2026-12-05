@@ -131,7 +131,7 @@ node scripts/build-macos.mjs --runtime ../nivfold/.debug/runs/nivfold/nivfold
 .debug/runs/macos-client/reims-go
 ```
 
-In New VM, select a local Apple macOS restore image (`.ipsw`). Creation installs macOS onto a new virtual disk. When it finishes, start the VM and complete Setup Assistant manually in the separate guest window. You can also use the CLI. Replace the example with the absolute path to your local restore image:
+In New VM, download the compatible macOS restore image offered by Apple for the current host, or choose an existing local `.ipsw`. The Images page can also download and manage cached images. Transfer only starts when you click Download, and downloaded images can be reused. Creation installs macOS onto a new virtual disk. When it finishes, start the VM and complete Setup Assistant manually in the separate guest window. CLI creation takes the absolute path to a local restore image:
 
 ```sh
 client=.debug/runs/macos-client/reims-go

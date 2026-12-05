@@ -50,6 +50,26 @@ func TestResolvePluginIconFromPackageDir(t *testing.T) {
 	if !strings.HasPrefix(got.SVG, "<svg") || !strings.Contains(got.SVG, "<rect") {
 		t.Fatalf("unexpected resolved svg: %q", got.SVG)
 	}
+	assertPluginIconNamespace(t, got.SVG)
+}
+
+func TestResolveBuiltinClipboardIcon(t *testing.T) {
+	// This uses the outline and currentColor attributes of built-in icons, not
+	// an inline HTML SVG where the browser may recover from duplicate attributes.
+	const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="8" y="3" width="8" height="4" rx="1"/></svg>`
+	got := ResolvePluginIcon(&PluginIcon{Tone: "sky", SVG: svg}, "", true)
+	if got == nil || !strings.Contains(got.SVG, `stroke="currentColor"`) {
+		t.Fatalf("unexpected resolved builtin icon: %+v", got)
+	}
+	assertPluginIconNamespace(t, got.SVG)
+}
+
+func assertPluginIconNamespace(t *testing.T, svg string) {
+	t.Helper()
+	root, _, _ := strings.Cut(svg, ">")
+	if strings.Count(root, `xmlns="`) != 1 || !strings.Contains(root, `xmlns="http://www.w3.org/2000/svg"`) {
+		t.Fatalf("standalone SVG must declare the root namespace exactly once: %s", root)
+	}
 }
 
 func TestScanBlocksOversizedAndMalformedIconSVG(t *testing.T) {

@@ -2,6 +2,7 @@ package guest
 
 import (
 	"context"
+	"path/filepath"
 	"runtime"
 
 	"github.com/Nwflower/reims-go/internal/config"
@@ -14,6 +15,9 @@ func UsesAppleVirtualization() bool { return runtime.GOOS == "darwin" && runtime
 
 // AppleDriverID identifies the native driver in CLI creation requests.
 func AppleDriverID() string { return applevz.ID }
+
+// AppleVMRoot is the directory used by the native driver's VM inventory.
+func AppleVMRoot(dataRoot string) string { return filepath.Join(dataRoot, applevz.VMRoot) }
 
 // ProbeAppleVirtualization checks the installed native helper without opening a VM.
 func ProbeAppleVirtualization(ctx context.Context) error {

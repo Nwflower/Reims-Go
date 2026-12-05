@@ -74,6 +74,9 @@ func printNativeDoctor(loc i18n.Locale, rep host.Report, cfg *config.Config, asJ
 	fmt.Printf("=== %s ===\n", i18n.T(loc, "doctor.title"))
 	fmt.Printf("%-36s: %s/%s\n", i18n.T(loc, "doctor.os"), rep.OS, rep.Arch)
 	fmt.Printf("%-36s: %dC / %dT\n", i18n.T(loc, "doctor.cpu"), rep.PhysicalCores, rep.LogicalCPUs)
+	if rep.MemoryUsageKnown {
+		fmt.Printf("%-36s: %s\n", i18n.T(loc, "doctor.ram"), i18n.T(loc, "doctor.ram.detail", rep.TotalRAMGB, rep.AvailRAMGB))
+	}
 	fmt.Printf("Apple Virtualization: %s\n", status)
 	if detail != "" {
 		fmt.Fprintln(os.Stderr, detail)

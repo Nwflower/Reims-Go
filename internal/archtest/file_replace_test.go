@@ -13,6 +13,7 @@ var renameOwners = map[string]bool{
 	"internal/app/ui_health.go":                       true, // log rotation
 	"internal/atomicfile/atomicfile.go":               true,
 	"internal/fetch/fetch.go":                         true, // download
+	"internal/fetch/validated.go":                     true, // validated restore image download
 	"internal/macos/installer/accelerated.go":         true, // download
 	"internal/macos/installer/hfs_image.go":           true, // disk image
 	"internal/macos/installer/oc_cache.go":            true, // download

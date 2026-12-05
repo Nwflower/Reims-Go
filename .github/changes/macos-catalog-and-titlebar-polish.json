@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 0,
+  "authors": ["Nwflower"],
+  "zh": "Apple 芯片 Mac 的恢复镜像目录查询支持重试与 Apple 官方来源回退，原生红黄绿按钮与标题栏菜单纵向对齐。",
+  "en": "Retry Apple silicon restore catalog queries with an official Apple fallback, and vertically align the native window controls with the title bar menus."
+}

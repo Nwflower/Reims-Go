@@ -1,4 +1,4 @@
-import type { DriverSummary, HostReport, SettingProperty } from '../types'
+import type { DriverSummary, HostReport, InstallerKind, SettingProperty } from '../types'
 import { isMacOSDriver } from './endpoints'
 
 type HostPlatform = Pick<HostReport, 'os' | 'arch'>
@@ -15,10 +15,16 @@ export function eligibleGuestDrivers(drivers: DriverSummary[], hasRuntime: boole
   return drivers.filter((driver) => driver.runtime_kind === 'external' || hasRuntime)
 }
 
-export function defaultGuestDriver(drivers: DriverSummary[], host: HostPlatform, fromInstaller: boolean): DriverSummary | undefined {
+export function defaultGuestDriver(drivers: DriverSummary[], host: HostPlatform, installerKind?: InstallerKind): DriverSummary | undefined {
   const legacy = drivers.find((driver) => isMacOSDriver(driver.id))
-  if (fromInstaller) return legacy
+  if (installerKind === 'ipsw') return drivers.find((driver) => !!restoreImageField(driver, host))
+  if (installerKind) return legacy
   return isAppleSilicon(host) ? drivers[0] : legacy ?? drivers[0]
+}
+
+export function restoreImageField(driver: DriverSummary, host: HostPlatform): string | undefined {
+  if (!isAppleSilicon(host)) return undefined
+  return Object.entries(driver.create_schema?.properties ?? {}).find(([, prop]) => hasRestoreImagePicker(driver, prop))?.[0]
 }
 
 /** Only create schemas supplied by the host's trusted built-ins may request a restore picker. */

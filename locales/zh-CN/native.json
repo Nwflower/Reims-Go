@@ -295,6 +295,8 @@
       "name"
     ]
   },
+  "err.restore_catalog_unavailable": "暂时无法读取 Apple 的恢复镜像目录，可重试或选择本地 IPSW。",
+  "err.restore_catalog_unsupported": "当前 Nivfold 版本不支持查询恢复镜像，可更新 Nivfold 或选择本地 IPSW。",
   "err.runtime_not_installed": "未找到已激活的便携运行时，请先执行 `reims-go runtime install <归档路径>`",
   "err.qemu_aslr.cancelled": "已取消 Windows 管理员授权，QEMU ASLR 设置保持原样",
   "err.qemu_aslr.image_policy": "Windows 已按程序名为 qemu-system-x86_64.exe 配置防护，已跳过此运行时的 ASLR 规则。可在 Windows 安全中心的「漏洞保护 → 程序设置」中管理 QEMU 的 ASLR",

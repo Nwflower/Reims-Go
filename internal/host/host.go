@@ -89,6 +89,7 @@ type Report struct {
 	TotalRAMGB             float64                    `json:"total_ram_gb"`
 	AvailRAMGB             float64                    `json:"avail_ram_gb"`
 	MemoryLoadPct          int                        `json:"memory_load_pct"`
+	MemoryUsageKnown       bool                       `json:"memory_usage_known,omitempty"`
 	MemorySpec             *HostMemorySpec            `json:"memory_spec,omitempty"`
 	// QEMU commits all guest RAM at start (CreateFileMapping), so a VM requires
 	// available Windows commit charge rather than physical free RAM alone. Both

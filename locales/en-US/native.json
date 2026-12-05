@@ -295,6 +295,8 @@
       "name"
     ]
   },
+  "err.restore_catalog_unavailable": "Apple’s restore image catalog is unavailable. Retry or choose a local IPSW.",
+  "err.restore_catalog_unsupported": "This Nivfold version cannot query restore images. Update Nivfold or choose a local IPSW.",
   "err.runtime_not_installed": "no active portable runtime found; run `reims-go runtime install <archive>` first",
   "err.qemu_aslr.cancelled": "Windows authorization was canceled before the QEMU ASLR changes were applied",
   "err.qemu_aslr.image_policy": "Windows already has a program-wide rule for qemu-system-x86_64.exe, so this runtime’s ASLR rule was skipped. Manage QEMU’s ASLR in Windows Security under Exploit protection → Program settings.",

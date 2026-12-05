@@ -1381,6 +1381,7 @@ export namespace host {
 	    total_ram_gb: number;
 	    avail_ram_gb: number;
 	    memory_load_pct: number;
+	    memory_usage_known?: boolean;
 	    memory_spec?: HostMemorySpec;
 	    commit_avail_gb: number;
 	    commit_limit_gb: number;
@@ -1436,6 +1437,7 @@ export namespace host {
 	        this.total_ram_gb = source["total_ram_gb"];
 	        this.avail_ram_gb = source["avail_ram_gb"];
 	        this.memory_load_pct = source["memory_load_pct"];
+	        this.memory_usage_known = source["memory_usage_known"];
 	        this.memory_spec = this.convertValues(source["memory_spec"], HostMemorySpec);
 	        this.commit_avail_gb = source["commit_avail_gb"];
 	        this.commit_limit_gb = source["commit_limit_gb"];

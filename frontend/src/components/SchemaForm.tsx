@@ -15,6 +15,7 @@ interface Props {
   groupFilter?: string
   onChange: (next: Record<string, unknown>, patch: Record<string, unknown>) => void
   hideGroupHeader?: boolean
+  hideFields?: readonly string[]
   disabled?: boolean
   /** Only the trusted driver's create form supplies a native file picker. */
   filePicker?: { supports: (prop: SettingProperty) => boolean; pick: (label: string) => Promise<string> }
@@ -25,7 +26,7 @@ const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
 /** Lazy-loaded JSON Schema form renderer supporting x-secret, x-effect, and x-scope. */
 export const SchemaForm: React.FC<Props> = ({
-  locale, schema, values, scopeFilter, groupFilter, onChange, hideGroupHeader, disabled, filePicker,
+  locale, schema, values, scopeFilter, groupFilter, onChange, hideGroupHeader, hideFields, disabled, filePicker,
 }) => {
   const [picking, setPicking] = useState('')
   const [pickError, setPickError] = useState<{ key: string; text: string } | null>(null)
@@ -34,6 +35,7 @@ export const SchemaForm: React.FC<Props> = ({
     ? schema['x-order'].filter((k) => !FORBIDDEN_KEYS.has(k) && Object.prototype.hasOwnProperty.call(propsMap, k))
     : Object.keys(propsMap).filter((k) => !FORBIDDEN_KEYS.has(k))
   ).filter((k) => {
+    if (hideFields?.includes(k)) return false
     const prop = propsMap[k]
     const effScope = prop['x-scope'] || schema['x-scope'] || 'app'
     const effGroup = prop['x-group'] || schema['x-group'] || ''

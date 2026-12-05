@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadTestModule } from './load-test-module.mjs'
 
-const { creatingVMTasks, currentTask, findActiveOfflineTask, pruneFinishedTasks, taskDetail, taskStopAction, taskTitle, upsertTask } =
+const { creatingVMTasks, currentTask, findActiveCachedTask, findActiveInstallerTask, groupUnmatchedInstallerTasks, pruneFinishedTasks, taskDetail, taskStopAction, taskTitle, upsertTask } =
   await loadTestModule(`export * from './lib/tasks'`)
 
 const task = (id, overrides = {}) => ({
@@ -29,9 +29,21 @@ test('one installer download represents the VM creations waiting for it', () => 
   const download = task('download', { kind: 'installer-download', started_at: 15 })
   const vm = task('vm', { vm: 'vm one' })
   const other = task('other', { installer_version: '15.8.3' })
-  assert.deepEqual(findActiveOfflineTask([vm, other, download], '26.7.3'), {
+  assert.deepEqual(findActiveInstallerTask([vm, other, download], 'offline', '26.7.3'), {
     primary: download, waitingVMs: ['vm one'], matchedIDs: ['download', 'vm'],
   })
+})
+
+test('native and Windows installers of the same version keep separate download state', () => {
+  const win = task('win', { kind: 'installer-download' })
+  const mac = task('mac', { kind: 'installer-download', installer_kind: 'ipsw' })
+  const other = task('other', { kind: 'installer-download', installer_kind: 'ipsw', installer_version: '27.0' })
+  const tasks = [win, mac, other]
+  assert.equal(findActiveInstallerTask(tasks, 'ipsw', '26.7.3')?.primary, mac)
+  assert.equal(findActiveInstallerTask(tasks, 'offline', '26.7.3')?.primary, win)
+  assert.equal(findActiveCachedTask(tasks, { kind: 'ipsw', version: '26.7.3', partial: true })?.primary, mac)
+  assert.deepEqual(groupUnmatchedInstallerTasks(tasks, new Set()).map((match) => match.primary.id), ['win', 'mac', 'other'])
+  assert.deepEqual(taskStopAction('en-US', mac), { kind: 'pause', label: 'Pause download' })
 })
 
 test('taskDetail formats download speeds under 1 MB/s in KB/s', () => {

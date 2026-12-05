@@ -127,7 +127,7 @@ node scripts/build-macos.mjs --runtime ../nivfold/.debug/runs/nivfold/nivfold
 .debug/runs/macos-client/reims-go
 ```
 
-在「新建虚拟机」中选择本机的 Apple macOS 恢复镜像（`.ipsw`）。创建会把系统安装到新虚拟磁盘；完成后点击「启动」，在独立窗口里手动完成客体的设置助理。也可以用命令行操作，创建时将镜像改成你实际下载到本机的绝对路径：
+在「新建虚拟机」中下载 Apple 为当前宿主提供的兼容恢复镜像，或选择已有的本地 `.ipsw`。「镜像」页也可下载和管理缓存。应用只在你点击下载后传输镜像，下载好的镜像可重复使用。创建会把系统安装到新虚拟磁盘；完成后点击「启动」，在独立窗口里手动完成客体的设置助理。命令行创建使用本地镜像的绝对路径：
 
 ```sh
 client=.debug/runs/macos-client/reims-go

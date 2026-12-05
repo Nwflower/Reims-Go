@@ -318,11 +318,17 @@ func cmdVMMacOSProvision(ctx context.Context, cfg *config.Config, loc i18n.Local
 		return nil
 	}
 	if *clearImg {
+		if det.State == "running" || det.State == "paused" {
+			return fmt.Errorf("cannot clear REIMSPROV while VM %q is %s; stop the VM first", det.Name, det.State)
+		}
 		if err := installer.SecureRemoveProvisionImage(det.Directory); err != nil {
 			return err
 		}
 		fmt.Printf("Securely wiped REIMSPROV for %s.\n", det.Name)
 		return nil
+	}
+	if (det.State == "running" || det.State == "paused") && installer.HasProvisionImage(det.Directory) {
+		return fmt.Errorf("cannot overwrite existing REIMSPROV while VM %q is %s; stop the VM first", det.Name, det.State)
 	}
 
 	pw := *password

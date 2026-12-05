@@ -313,6 +313,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, drivers, fixedMode
         appearance: provisionActive ? autoDraft.appearance : undefined,
         sla_accepted: autoDraft.slaAccepted,
         save_unlock_credential: provisionActive && autoDraft.saveUnlockCredential,
+        install_guest_tools: provisionActive ? autoDraft.installGuestTools : undefined,
         start_vm_if_stopped: true,
       }
       onSubmit({ ...payload, start: false }, savedDraft, autoReq, provisionReq)

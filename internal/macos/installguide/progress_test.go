@@ -84,4 +84,18 @@ func TestPostInstallHandoffSaveAndAdvance(t *testing.T) {
 	if !restoredBoot.Resume(builtInDir, "", false) || restoredBoot.initial != restored || restoredBoot.Kind != BuiltIn {
 		t.Fatalf("BuiltIn restored Resume = (kind=%d, initial=%s), want (BuiltIn, %s)", restoredBoot.Kind, restoredBoot.initial, restored)
 	}
+
+	// AdvancePostInstallHandoff(StepDesktop) must preserve a pending RestartFrom
+	// guard when the checkpoint is already at StepDesktop.
+	desktopGuardDir := t.TempDir()
+	if err := SavePostInstallHandoff(desktopGuardDir, vmName, Offline, "offline-installer-tahoe.img", StepDesktop, 5001); err != nil {
+		t.Fatalf("SavePostInstallHandoff(StepDesktop): %v", err)
+	}
+	if err := AdvancePostInstallHandoff(desktopGuardDir, vmName, Offline, StepDesktop); err != nil {
+		t.Fatalf("AdvancePostInstallHandoff(StepDesktop) with pending restartFrom: %v", err)
+	}
+	sameDesktopBoot := Guide{Name: vmName, PID: 5001}
+	if !sameDesktopBoot.Resume(desktopGuardDir, "", false) || sameDesktopBoot.initial != restartPending {
+		t.Fatalf("AdvancePostInstallHandoff(StepDesktop) dropped RestartFrom guard: got %s", sameDesktopBoot.initial)
+	}
 }

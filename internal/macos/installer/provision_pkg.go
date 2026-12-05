@@ -546,17 +546,24 @@ func renderProvisionScript(cfg ProvisionConfig, shadowB64, userUUID string, isPo
 
 	userPlistXML := renderLocalUserPlistXML(cfg, shadowB64, userUUID)
 
+	liveRootGuard := ""
+	if isPostinstall {
+		liveRootGuard = `        # Only allow live "/" when running inside a booted macOS system (bootinstalld),
+        # never inside macOS Recovery / Installer Base System (which contains /System/Installation/CDIS).
+        if [ "$cand" = "/" ] && [ ! -d "/System/Installation/CDIS" ] && [ -d "/private/var/db/dslocal/nodes/Default" ]; then
+            echo ""
+            return 0
+        fi
+`
+	}
+
 	b.WriteString(`log() { echo "reims-provision: $*"; }
 
 # Locate the writable macOS Data volume without touching the Sealed System Volume.
 resolve_data_root() {
     cand="$1"
     if [ -n "$cand" ]; then
-        if [ "$cand" = "/" ] && [ -d "/private/var/db/dslocal/nodes/Default" ]; then
-            echo ""
-            return 0
-        fi
-        if [ -d "$cand/System/Volumes/Data/private/var/db/dslocal/nodes/Default" ]; then
+` + liveRootGuard + `        if [ -d "$cand/System/Volumes/Data/private/var/db/dslocal/nodes/Default" ]; then
             echo "$cand/System/Volumes/Data"
             return 0
         fi
@@ -609,8 +616,8 @@ resolve_data_root() {
 
 D=$(resolve_data_root "$TARGET_ARG" || true)
 DS="$D/private/var/db/dslocal/nodes/Default"
-if [ ! -d "$DS" ]; then
-    log "could not locate target Data volume dslocal node" >&2
+if [ ! -d "$DS" ] || { [ -z "$D" ] && [ -d "/System/Installation/CDIS" ]; }; then
+    log "REIMS_PROVISION_TARGET_FAILED: could not locate target Data volume dslocal node" >&2
     exit 1
 fi
 log "target data root: ${D:-/}"
@@ -830,7 +837,7 @@ logger "$SERIAL_MARKER" 2>/dev/null || true
 
 chown -R "$USER_UID:$USER_GID" "$H" 2>/dev/null || true
 chmod 600 "$SA" "$GP" 2>/dev/null || true
-chmod 644 "$D/Library/Preferences/"*.plist 2>/dev/null || true
+chmod 644 "$D/Library/Preferences/com.apple.keyboardtype.plist" 2>/dev/null || true
 if [ -x /usr/bin/plutil ]; then
     /usr/bin/plutil -lint "$SA" >/dev/null 2>&1 || log "warning: SetupAssistant plist lint check failed"
 fi

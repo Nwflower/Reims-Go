@@ -47,9 +47,28 @@ func TestPrepareVMProvisionForDir_HashOnlyAndCleanup(t *testing.T) {
 		t.Fatalf("provision disk image must never contain plaintext password")
 	}
 
-	// Idempotent check via prepareVMProvisionIfMissing.
-	if err := a.prepareVMProvisionIfMissing("tahoe-prov", vmDir, ProvisionRequest{}); err != nil {
-		t.Fatalf("prepareVMProvisionIfMissing should skip when image exists: %v", err)
+	// Re-running prepareVMProvisionForDir with new credentials must rebuild the
+	// REIMSPROV image rather than silently keeping stale credentials on disk.
+	const newSecret = "UpdatedProvPass-2026!"
+	if err := a.prepareVMProvisionForDir("tahoe-prov", vmDir, ProvisionRequest{
+		FullName:          "Second User",
+		AccountName:       "seconduser",
+		Password:          newSecret,
+		Appearance:        "light",
+		SLAAccepted:       true,
+		InstallGuestTools: &noTools,
+	}); err != nil {
+		t.Fatalf("rebuild prepareVMProvisionForDir: %v", err)
+	}
+	rebuilt, err := os.ReadFile(imgPath)
+	if err != nil {
+		t.Fatalf("read rebuilt provision image: %v", err)
+	}
+	if bytes.Contains(rebuilt, []byte(newSecret)) {
+		t.Fatal("rebuilt provision image must never contain plaintext password")
+	}
+	if !bytes.Contains(rebuilt, []byte("seconduser")) {
+		t.Fatal("rebuilt provision image must reflect updated account name")
 	}
 
 	if err := installer.SecureRemoveProvisionImage(vmDir); err != nil {

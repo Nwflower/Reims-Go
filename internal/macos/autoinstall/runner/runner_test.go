@@ -50,6 +50,7 @@ type mockHost struct {
 	screenshotErrAt  int
 	screenshotCalls  int
 	screenshotErr    error
+	screenshotImgs   []image.Image
 	typedTexts       []string
 	typedSecrets     []string
 	keys             []string
@@ -113,6 +114,19 @@ func (m *mockHost) Screenshot(_ context.Context, _ pluginsdk.ScreenshotRequest) 
 	m.mu.Unlock()
 	if sErr != nil && sErrAt > 0 && sCalls >= sErrAt {
 		return nil, hostclient.ScreenshotMeta{}, sErr
+	}
+	m.mu.Lock()
+	var customImg image.Image
+	if len(m.screenshotImgs) > 0 {
+		idx := sCalls - 1
+		if idx >= len(m.screenshotImgs) {
+			idx = len(m.screenshotImgs) - 1
+		}
+		customImg = m.screenshotImgs[idx]
+	}
+	m.mu.Unlock()
+	if customImg != nil {
+		return customImg, hostclient.ScreenshotMeta{Width: customImg.Bounds().Dx(), Height: customImg.Bounds().Dy()}, nil
 	}
 	sc := m.current()
 	if sc.vmStopped {
@@ -1913,5 +1927,133 @@ func TestOfflineTerminalRequiresShellPromptBeforeTyping(t *testing.T) {
 	}
 	if st := r.Status(); st.Status != StatusPausedForUser || st.PauseReason != "terminal_not_ready" {
 		t.Fatalf("expected terminal_not_ready pause, got %+v", st)
+	}
+}
+
+func TestLoginUnlockPausesWhenAfterScreenshotFails(t *testing.T) {
+	eng, err := rules.LoadEngine(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := RunConfig{
+		VM: "builtin.driver.reims-macos:login-err", Mode: ModeFull,
+		GuestLang: "zh-Hans:0", FullName: "Reims User", AccountName: "reims",
+		SecretSetting: "account_password", SLAAccepted: true, HasProvisionDisk: true,
+	}
+	mh := &mockHost{
+		screens:         []mockScreen{{}},
+		screenshotErrAt: 2, // Call 1 = beforeImg (ok), Call 2 = afterImg (fails)
+		screenshotErr:   errors.New("transient capture timeout"),
+	}
+	r, err := New(mh, &mockLocator{host: mh}, eng, t.TempDir(), cfg, Options{DisableSleep: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseImg := image.NewRGBA(image.Rect(0, 0, 1280, 720))
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		for i := 0; i < 100; i++ {
+			if r.Status().Status == StatusPausedForUser {
+				cancel()
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		cancel()
+	}()
+	attempts := 0
+	woke := false
+	_ = r.tryUnlockLoginScreen(ctx, baseImg, image.Pt(640, 427), true, "输入密码", &attempts, &woke)
+	for _, k := range mh.keys {
+		if k == "ret" {
+			t.Fatal("must NOT press Return when post-TypeSecret screenshot fails")
+		}
+	}
+	if attempts != 0 {
+		t.Fatalf("expected loginAttempts not incremented on screenshot error, got %d", attempts)
+	}
+	if st := r.Status(); st.Status != StatusPausedForUser || st.PauseReason != "login_unlock_failed" {
+		t.Fatalf("expected login_unlock_failed pause, got %+v", st)
+	}
+}
+
+func TestWatchdogResetRebootWindowRebaselinesColdRebootCount(t *testing.T) {
+	t0 := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	wd := NewWatchdog(WatchdogConfig{BootLoopThreshold: 3, BootLoopWindow: 5 * time.Minute}, t0)
+
+	// Observe 1 cold reboot before intentional Stage 4 restart.
+	wd.Check(t0.Add(20*time.Second), pluginsdk.VMTelemetry{ColdRebootCount: 1}, StageInstallWait, false)
+	// Intentional Stage 4 restart happens -> ResetRebootWindow called.
+	wd.ResetRebootWindow(t0.Add(40 * time.Second))
+	// First post-restart Check observes ColdRebootCount=2 (the intentional restart) — must NOT count.
+	if reason, _, tripped := wd.Check(t0.Add(60*time.Second), pluginsdk.VMTelemetry{ColdRebootCount: 2}, StageSetupAssistant, false); tripped {
+		t.Fatalf("intentional restart tripped watchdog: %s", reason)
+	}
+	// Two subsequent reboots must still stay below threshold 3.
+	if reason, _, tripped := wd.Check(t0.Add(80*time.Second), pluginsdk.VMTelemetry{ColdRebootCount: 3}, StageSetupAssistant, false); tripped {
+		t.Fatalf("1st post-reset reboot tripped watchdog: %s", reason)
+	}
+	if reason, _, tripped := wd.Check(t0.Add(100*time.Second), pluginsdk.VMTelemetry{ColdRebootCount: 4}, StageSetupAssistant, false); tripped {
+		t.Fatalf("2nd post-reset reboot tripped watchdog (intentional restart was wrongly counted): %s", reason)
+	}
+	// 3rd genuine post-reset reboot trips boot_loop_detected.
+	if reason, _, tripped := wd.Check(t0.Add(120*time.Second), pluginsdk.VMTelemetry{ColdRebootCount: 5}, StageSetupAssistant, false); !tripped || reason != "boot_loop_detected" {
+		t.Fatalf("expected boot_loop_detected on 3rd genuine post-reset reboot, got tripped=%v reason=%q", tripped, reason)
+	}
+}
+
+func TestRedactDiagnosticTextRespectsWordBoundaryForShortNames(t *testing.T) {
+	cfg := RunConfig{FullName: "Li", AccountName: "us"}
+	in := "Click Login using files. Welcome Li! User: us."
+	got := RedactDiagnosticText(in, cfg)
+	if !strings.Contains(got, "Click Login using files.") {
+		t.Fatalf("short names mangled common diagnostic words: %q", got)
+	}
+	if strings.Contains(got, "Welcome Li") || strings.Contains(got, "User: us") {
+		t.Fatalf("standalone short names were not redacted: %q", got)
+	}
+	if !strings.Contains(got, "Welcome <user>!") || !strings.Contains(got, "User: <user>.") {
+		t.Fatalf("expected standalone short names replaced with <user>, got %q", got)
+	}
+}
+
+func TestWaitAfterRuleActionHonorsWaitChangeMSAndStopsOnVisualDiff(t *testing.T) {
+	eng, err := rules.LoadEngine(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := RunConfig{
+		VM: "builtin.driver.reims-macos:wait-change", Mode: ModeRecoveryOnly,
+		GuestLang: "zh-Hans:0", SLAAccepted: true,
+	}
+	black := image.NewRGBA(image.Rect(0, 0, 160, 90))
+	white := image.NewRGBA(image.Rect(0, 0, 160, 90))
+	for i := 0; i < len(white.Pix); i += 4 {
+		white.Pix[i], white.Pix[i+1], white.Pix[i+2], white.Pix[i+3] = 255, 255, 255, 255
+	}
+	mh := &mockHost{
+		screenshotImgs: []image.Image{black, white},
+	}
+	r, err := New(mh, &mockLocator{host: mh}, eng, t.TempDir(), cfg, Options{
+		PostActionWait: 10 * time.Millisecond,
+		PollInterval:   10 * time.Millisecond,
+		DisableSleep:   false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	rule := rules.Rule{
+		ID:     "setup.create_account",
+		Verify: rules.Verify{WaitChangeMS: 5000},
+	}
+	if err := r.waitAfterRuleAction(context.Background(), black, rule); err != nil {
+		t.Fatalf("waitAfterRuleAction: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("waitAfterRuleAction did not exit early on visual change (elapsed=%v)", elapsed)
+	}
+	if mh.screenshotCalls < 2 {
+		t.Fatalf("expected waitAfterRuleAction to poll until visual change, got %d captures", mh.screenshotCalls)
 	}
 }

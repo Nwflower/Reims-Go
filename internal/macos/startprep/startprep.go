@@ -126,10 +126,11 @@ func (p *Prep) syncOfflineHelper(ctx context.Context, name string, cur *reims.VM
 	inRecovery := IsRecoveryMarkerActive(cur.Directory)
 	wipePending := installer.HasProvisionWipePending(cur.Directory)
 	staged := installer.HasProvisionStagedMarker(cur.Directory)
+	consumeStaged := false
 	if !wipePending && installer.HasProvisionImage(cur.Directory) && (cur.HasInstaller || inRecovery || staged) {
 		extra = reims.MergeProvisionArgs(extra, installer.ProvisionImagePath(cur.Directory))
 		if !cur.HasInstaller && !inRecovery && staged {
-			installer.ClearProvisionStagedMarker(cur.Directory)
+			consumeStaged = true
 		}
 	} else {
 		extra = reims.StripProvisionArgs(extra)
@@ -156,6 +157,11 @@ func (p *Prep) syncOfflineHelper(ctx context.Context, name string, cur *reims.VM
 			return
 		}
 		cur.ExtraArgs = extra
+	}
+	// Only consume the one-shot staged marker after REIMSPROV args are committed
+	// so a failed setExtraArgs never causes the next cold start to wipe an unused image.
+	if consumeStaged {
+		installer.ClearProvisionStagedMarker(cur.Directory)
 	}
 }
 

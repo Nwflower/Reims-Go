@@ -38,6 +38,7 @@ type ProbeReport struct {
 	RapidOCRInstalled     bool     `json:"rapidocr_installed"`
 	ActiveBackend         string   `json:"active_backend"` // "winocr" | "rapidocr" | "missing"
 	NeedsRapidOCRDownload bool     `json:"needs_rapidocr_download"`
+	NeedsRapidOCRImport   bool     `json:"needs_rapidocr_import,omitempty"`
 }
 
 // Engine defines the unified pure-local OCR backend interface.
@@ -127,10 +128,31 @@ func Probe(guestLang, dataDir, preferredBackend string) ProbeReport {
 		rep.ActiveBackend = "rapidocr"
 	default:
 		rep.ActiveBackend = "missing"
-		rep.NeedsRapidOCRDownload = true
+		if HasPinnedDefaultRapidOCRAssets() {
+			rep.NeedsRapidOCRDownload = true
+		} else {
+			rep.NeedsRapidOCRImport = true
+		}
 	}
 	return rep
 }
+
+var (
+	openWinOCREngine = func(tag string) (Engine, error) {
+		eng, err := NewWinOCREngine(tag)
+		if err != nil {
+			return nil, err
+		}
+		return eng, nil
+	}
+	openRapidOCREngine = func(dataDir string) (Engine, error) {
+		eng, err := NewRapidOCREngine(dataDir)
+		if err != nil {
+			return nil, err
+		}
+		return eng, nil
+	}
+)
 
 // Open selects and initializes the best available local OCR engine for guestLang.
 func Open(guestLang, dataDir, preferredBackend string) (Engine, ProbeReport, error) {
@@ -138,13 +160,19 @@ func Open(guestLang, dataDir, preferredBackend string) (Engine, ProbeReport, err
 	switch rep.ActiveBackend {
 	case "winocr":
 		tag, _ := LanguageListSupports(rep.WinOCRLanguages, rep.RequiredLanguage)
-		eng, err := NewWinOCREngine(tag)
+		eng, err := openWinOCREngine(tag)
 		if err != nil {
+			if rep.RapidOCRInstalled {
+				if rapidEng, rapidErr := openRapidOCREngine(dataDir); rapidErr == nil {
+					rep.ActiveBackend = "rapidocr"
+					return rapidEng, rep, nil
+				}
+			}
 			return nil, rep, err
 		}
 		return eng, rep, nil
 	case "rapidocr":
-		eng, err := NewRapidOCREngine(dataDir)
+		eng, err := openRapidOCREngine(dataDir)
 		if err != nil {
 			return nil, rep, err
 		}
@@ -162,5 +190,8 @@ type ErrLanguagePackMissing struct {
 }
 
 func (e ErrLanguagePackMissing) Error() string {
-	return "local OCR language pack missing for " + e.Required + " (install RapidOCR ONNX fallback)"
+	if HasPinnedDefaultRapidOCRAssets() {
+		return "local OCR language pack missing for " + e.Required + " (install RapidOCR ONNX fallback)"
+	}
+	return "local OCR language pack missing for " + e.Required + " (install the Windows OCR language pack or import an offline RapidOCR ONNX bundle)"
 }

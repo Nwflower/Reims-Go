@@ -38,9 +38,11 @@ type agentSession struct {
 	message                string
 	takeoverPolicy         string // "auto" | "manual" | "lock"
 	pausedForUser          bool
+	hostPaused             bool
 	takeoverPaused         bool
 	takeoverUntil          time.Time
 	startedAt              time.Time
+	unboundSince           time.Time
 	ephemeralGrant         bool
 	isAutoInstall          bool
 	autoInstallMode        string
@@ -52,8 +54,10 @@ type agentSession struct {
 	lastOverlayPID         uint32
 	lastPIDProbeAt         time.Time
 
-	ctx    context.Context
-	cancel context.CancelFunc
+	ctx         context.Context
+	cancel      context.CancelFunc
+	watchGen    uint64
+	watchCancel context.CancelFunc
 }
 
 // AgentSessionView is the read-only session snapshot exposed to the frontend,
@@ -179,17 +183,28 @@ func (a *App) handleSessionUpdate(_ context.Context, raw json.RawMessage, mgr *p
 			sess.sawSetupAssistant = true
 		}
 	}
+	now := time.Now()
+	if sess.takeoverPaused && !sess.takeoverUntil.IsZero() && !now.Before(sess.takeoverUntil) {
+		sess.takeoverPaused = false
+		sess.takeoverUntil = time.Time{}
+	}
+	hostHeld := sess.hostPaused || sess.takeoverPaused
 	if req.Status != "" {
-		sess.status = strings.TrimSpace(req.Status)
+		nextStatus := strings.TrimSpace(req.Status)
+		if !hostHeld || nextStatus != "running" {
+			sess.status = nextStatus
+		}
 	}
 	if req.Message != "" {
 		sess.message = strings.TrimSpace(req.Message)
 	}
 	if req.PausedForUser != nil {
-		sess.pausedForUser = *req.PausedForUser
-		if !*req.PausedForUser {
-			sess.takeoverPaused = false
-			sess.takeoverUntil = time.Time{}
+		if *req.PausedForUser {
+			sess.pausedForUser = true
+		} else if !hostHeld {
+			// Plugins may only clear plugin-initiated pauses; host physical
+			// takeover or explicit user Pause must be resumed via ResumeAgentSession.
+			sess.pausedForUser = false
 		}
 	}
 	a.sessionMu.Unlock()
@@ -280,13 +295,31 @@ func (a *App) hasActiveAgentSessionOwnedBy(vmKey, pluginID string) bool {
 	return sess != nil && (pluginID == "" || sess.pluginID == pluginID)
 }
 
-func (a *App) agentSessionContext(vmKey, pluginID string) context.Context {
+func (a *App) startAutoInstallSessionWatch(vmKey, pluginID string) (context.Context, uint64, bool) {
+	var prevCancel context.CancelFunc
+	a.sessionMu.Lock()
+	sess := a.agentSessions[vmKey]
+	if sess == nil || (pluginID != "" && sess.pluginID != pluginID) {
+		a.sessionMu.Unlock()
+		return nil, 0, false
+	}
+	prevCancel = sess.watchCancel
+	sess.watchGen++
+	gen := sess.watchGen
+	wctx, wcancel := context.WithCancel(sess.ctx)
+	sess.watchCancel = wcancel
+	a.sessionMu.Unlock()
+	if prevCancel != nil {
+		prevCancel()
+	}
+	return wctx, gen, true
+}
+
+func (a *App) isCurrentAutoInstallSessionWatch(vmKey, pluginID string, gen uint64) bool {
 	a.sessionMu.Lock()
 	defer a.sessionMu.Unlock()
-	if sess := a.agentSessions[vmKey]; sess != nil && (pluginID == "" || sess.pluginID == pluginID) {
-		return sess.ctx
-	}
-	return nil
+	sess := a.agentSessions[vmKey]
+	return sess != nil && (pluginID == "" || sess.pluginID == pluginID) && sess.watchGen == gen
 }
 
 // handlePluginPermissionDeniedForVM immediately aborts any active Agent or
@@ -470,6 +503,9 @@ func (a *App) beginAgentSession(mgr *plugin.Manager, pluginID string, vm driver.
 				existing.isAutoInstall = true
 			}
 			unbound := existing.lastOverlayPID == 0
+			if unbound && existing.unboundSince.IsZero() {
+				existing.unboundSince = time.Now()
+			}
 			a.sessionMu.Unlock()
 			cancel()
 			if a.suppressInstallGuideForVM(vm.Name) {
@@ -490,6 +526,7 @@ func (a *App) beginAgentSession(mgr *plugin.Manager, pluginID string, vm driver.
 		}
 		prevCancel = existing.cancel
 	}
+	now := time.Now()
 	sess := &agentSession{
 		vmKey:          key,
 		driverID:       vm.DriverID,
@@ -501,7 +538,8 @@ func (a *App) beginAgentSession(mgr *plugin.Manager, pluginID string, vm driver.
 		stage:          stage,
 		status:         "running",
 		takeoverPolicy: takeoverPolicy,
-		startedAt:      time.Now(),
+		startedAt:      now,
+		unboundSince:   now,
 		ephemeralGrant: ephemeral,
 		isAutoInstall:  isAuto,
 		ctx:            sctx,
@@ -552,20 +590,22 @@ const sessionDiscoverGraceWindow = 30 * time.Second
 
 func (a *App) hasUnboundAgentSession() bool {
 	type unboundRef struct {
-		vmKey     string
-		driverID  string
-		vmName    string
-		startedAt time.Time
+		vmKey        string
+		driverID     string
+		vmName       string
+		startedAt    time.Time
+		unboundSince time.Time
 	}
 	a.sessionMu.Lock()
 	var unbound []unboundRef
 	for key, s := range a.agentSessions {
 		if s != nil && s.lastOverlayPID == 0 {
 			unbound = append(unbound, unboundRef{
-				vmKey:     key,
-				driverID:  s.driverID,
-				vmName:    s.vmName,
-				startedAt: s.startedAt,
+				vmKey:        key,
+				driverID:     s.driverID,
+				vmName:       s.vmName,
+				startedAt:    s.startedAt,
+				unboundSince: s.unboundSince,
 			})
 		}
 	}
@@ -596,14 +636,18 @@ func (a *App) hasUnboundAgentSession() bool {
 		if tr := activeTransitions[u.vmKey]; tr == "starting" || tr == "resuming" {
 			return true
 		}
+		since := u.unboundSince
+		if since.IsZero() {
+			since = u.startedAt
+		}
 		state, known := cachedStates[u.vmKey]
 		if !known {
-			if now.Sub(u.startedAt) < sessionDiscoverGraceWindow {
+			if now.Sub(since) < sessionDiscoverGraceWindow {
 				return true
 			}
 			continue
 		}
-		if state == "running" {
+		if state == "running" && now.Sub(since) < sessionDiscoverGraceWindow {
 			return true
 		}
 	}
@@ -623,6 +667,7 @@ func (a *App) bindAgentSessionPID(vmKey string, pid uint32) {
 		return
 	}
 	sess.lastOverlayPID = pid
+	sess.unboundSince = time.Time{}
 	a.sessionMu.Unlock()
 	a.refreshAgentSessionVisualsWithPID(vmKey, pid)
 	a.syncTakeoverTargets()
@@ -649,6 +694,7 @@ func (a *App) rebindAgentSessionAfterRestart(vmKey string) uint32 {
 		return 0
 	}
 	sess.lastOverlayPID = 0
+	sess.unboundSince = time.Now()
 	sess.lastPIDProbeAt = time.Time{}
 	driverID := sess.driverID
 	vmName := sess.vmName
@@ -971,6 +1017,7 @@ func (a *App) PauseAgentSession(driverID, name string) error {
 		return nil
 	}
 	sess.pausedForUser = true
+	sess.hostPaused = true
 	sess.status = "paused_for_user"
 	sess.message = i18n.T(loc, "agent.session.paused_by_user")
 	pluginID := sess.pluginID
@@ -1007,6 +1054,7 @@ func (a *App) ResumeAgentSession(driverID, name string) error {
 	sess.takeoverPaused = false
 	sess.takeoverUntil = time.Time{}
 	sess.pausedForUser = false
+	sess.hostPaused = false
 	if sess.status == "paused_for_user" {
 		sess.status = "running"
 		sess.message = ""
@@ -1051,6 +1099,7 @@ func (a *App) handlePhysicalUserTakeover(vmKey, reason string) {
 	if manual {
 		sess.takeoverUntil = time.Time{}
 		sess.pausedForUser = true
+		sess.hostPaused = true
 	} else {
 		sess.takeoverUntil = now.Add(time.Duration(pauseSec) * time.Second)
 	}
@@ -1550,7 +1599,11 @@ func (a *App) refreshAgentSessionVisualsWithPID(vmKey string, pidHint uint32) {
 	if sess := a.agentSessions[vmKey]; sess != nil {
 		if pid > 0 {
 			sess.lastOverlayPID = pid
+			sess.unboundSince = time.Time{}
 		} else if probed || vmStopped {
+			if sess.lastOverlayPID != 0 {
+				sess.unboundSince = time.Now()
+			}
 			sess.lastOverlayPID = 0
 		} else {
 			// Probe was rate-limited or transiently failed; preserve any already-bound PID

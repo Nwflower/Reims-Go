@@ -116,6 +116,7 @@ export interface AutoInstallStartRequest {
   age_range?: string
   sla_accepted: boolean
   save_unlock_credential?: boolean
+  install_guest_tools?: boolean
   ocr_backend?: string
   custom_ocr_mirror?: string
   start_vm_if_stopped?: boolean

@@ -31,9 +31,11 @@ const (
 	takeoverVKEscape    = 0x1B
 	takeoverVKLWin      = 0x5B
 	takeoverVKRWin      = 0x5C
-	takeoverVKLMenu     = 0xA4
-	takeoverVKRMenu     = 0xA5
-	takeoverLLKHFAlt    = 0x00000020
+	takeoverVKLMenu       = 0xA4
+	takeoverVKRMenu       = 0xA5
+	takeoverLLKHFLowerInj = 0x00000002
+	takeoverLLKHFInjected = 0x00000010
+	takeoverLLKHFAlt      = 0x00000020
 )
 
 // TakeoverTarget configures how TakeoverMonitor treats host input for one VM PID.
@@ -224,11 +226,15 @@ func (m *TakeoverMonitor) Close() {
 	}
 }
 
-// shouldSwallowLockedKey returns true if a low-level keyboard event directed at
-// an input-locked VM window must be blocked from reaching the VM.
-// Key-up events, Alt modifier keys, Alt+Tab, Alt+Esc, and Windows keys are always
-// passed through so the user is never trapped and keys never stick.
+// shouldSwallowLockedKey returns true if a physical low-level keyboard event
+// directed at an input-locked VM window must be blocked from reaching the VM.
+// Host-injected events, key-up events, Alt modifier keys, Alt+Tab, Alt+Esc,
+// and Windows keys are always passed through so host injection continues to
+// work, the user is never trapped, and keys never stick.
 func shouldSwallowLockedKey(wParam uintptr, vkCode, flags uint32) bool {
+	if (flags & (takeoverLLKHFInjected | takeoverLLKHFLowerInj)) != 0 {
+		return false
+	}
 	if wParam != takeoverWMKeyDown && wParam != takeoverWMSysKeyDown {
 		return false
 	}

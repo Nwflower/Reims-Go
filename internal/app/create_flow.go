@@ -363,13 +363,6 @@ func (a *App) writeProvisionReadyMarker(vmDir string) {
 	installer.WriteProvisionReadyMarker(vmDir)
 }
 
-func (a *App) prepareVMProvisionIfMissing(vmName, vmDir string, req ProvisionRequest) error {
-	if installer.HasProvisionImage(vmDir) {
-		return nil
-	}
-	return a.prepareVMProvisionForDir(vmName, vmDir, req)
-}
-
 func (a *App) prepareVMProvisionForDir(vmName, vmDir string, req ProvisionRequest) error {
 	password := req.Password
 	req.Password = ""

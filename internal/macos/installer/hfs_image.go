@@ -719,7 +719,7 @@ while [ $# -gt 0 ]; do
             shift
             if [ $# -gt 0 ]; then
                 case "$1" in
-                    --*) ;;
+                    -*) ;;
                     *)
                         erase_disk=$1
                         case "$erase_disk" in
@@ -736,6 +736,11 @@ while [ $# -gt 0 ]; do
             ;;
         "")
             shift
+            ;;
+        -*)
+            echo "Unknown option: $1" >&2
+            echo "Usage: sh /Volumes/REIMSHELP/install.sh [TARGET_VOLUME | --erase [/dev/diskN]] [--no-provision]" >&2
+            exit 1
             ;;
         *)
             target=${1%/}

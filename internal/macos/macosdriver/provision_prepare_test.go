@@ -35,7 +35,8 @@ func TestPrepareOfflineHelperProvisionLifecycle(t *testing.T) {
 	cur := reims.VMDetail{Name: "norm-prov", Directory: vmDir, HasInstaller: false}
 
 	var firstBoot plugin.StartIntent
-	if err := drv.prepareOfflineHelper(cfg, cur, &firstBoot); err != nil {
+	consumeStaged, err := drv.prepareOfflineHelper(cfg, cur, &firstBoot)
+	if err != nil {
 		t.Fatalf("prepareOfflineHelper first boot: %v", err)
 	}
 	hasProvArg := false
@@ -47,17 +48,28 @@ func TestPrepareOfflineHelperProvisionLifecycle(t *testing.T) {
 	if !hasProvArg {
 		t.Fatalf("expected freshly staged REIMSPROV attached on normal-phase start, got args=%+v", firstBoot.Args)
 	}
+	if !consumeStaged {
+		t.Fatal("expected consumeStaged=true for normal-phase start with staged marker")
+	}
 	if !installer.HasProvisionImage(vmDir) {
 		t.Fatal("freshly staged REIMSPROV image was prematurely wiped on first start")
 	}
-	if installer.HasProvisionStagedMarker(vmDir) {
-		t.Fatal("one-shot staged marker should be consumed after normal-phase attach")
+	// Staged marker must stay intact until StartWithCompat succeeds so a failed
+	// start does not cause the next boot to wipe the unused REIMSPROV image.
+	if !installer.HasProvisionStagedMarker(vmDir) {
+		t.Fatal("one-shot staged marker must not be cleared before StartWithCompat succeeds")
 	}
+	// Simulate StartWithCompat succeeding and consuming the staged marker.
+	installer.ClearProvisionStagedMarker(vmDir)
 
 	// Subsequent normal-phase start wipes the consumed REIMSPROV image.
 	var secondBoot plugin.StartIntent
-	if err := drv.prepareOfflineHelper(cfg, cur, &secondBoot); err != nil {
+	consumeSecond, err := drv.prepareOfflineHelper(cfg, cur, &secondBoot)
+	if err != nil {
 		t.Fatalf("prepareOfflineHelper second boot: %v", err)
+	}
+	if consumeSecond {
+		t.Fatal("consumeStaged must be false after staged marker was consumed")
 	}
 	if !slices.Contains(secondBoot.ClearKeys, keyProvisionDisk) {
 		t.Fatalf("expected keyProvisionDisk cleared on subsequent normal boot, got %+v", secondBoot)
@@ -75,11 +87,12 @@ func TestPrepareOfflineHelperProvisionLifecycle(t *testing.T) {
 	startprep.WriteRecoveryMarker(vmDirRestore, "restore")
 
 	var restoreBoot plugin.StartIntent
-	if err := drv.prepareOfflineHelper(cfg, reims.VMDetail{Name: "restore-prov", Directory: vmDirRestore}, &restoreBoot); err != nil {
+	consumeRestore, err := drv.prepareOfflineHelper(cfg, reims.VMDetail{Name: "restore-prov", Directory: vmDirRestore}, &restoreBoot)
+	if err != nil {
 		t.Fatalf("prepareOfflineHelper restore boot: %v", err)
 	}
-	if len(restoreBoot.Args) != 0 || !slices.Contains(restoreBoot.ClearKeys, keyProvisionDisk) {
-		t.Fatalf("recovery marker=restore must not re-attach REIMSPROV, got args=%+v clear=%+v", restoreBoot.Args, restoreBoot.ClearKeys)
+	if consumeRestore || len(restoreBoot.Args) != 0 || !slices.Contains(restoreBoot.ClearKeys, keyProvisionDisk) {
+		t.Fatalf("recovery marker=restore must not re-attach REIMSPROV, got consume=%v args=%+v clear=%+v", consumeRestore, restoreBoot.Args, restoreBoot.ClearKeys)
 	}
 	if installer.HasProvisionImage(vmDirRestore) {
 		t.Fatal("REIMSPROV image must be wiped when recovery marker is restore")

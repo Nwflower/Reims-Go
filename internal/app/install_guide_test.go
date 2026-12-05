@@ -1086,13 +1086,16 @@ func TestBrokerAndHeadlessPermissionDenialRestoresOriginalManualInstallGuide(t *
 		a.grantEphemeralVMAccess(extAuto, vmKey)
 		a.beginAgentSession(mgr, extAuto, det, "Failing AutoInstall", "stage0_preflight", "lock", true)
 		a.setAgentSessionAutoInstallConfig(vmKey, extAuto, "recovery_only", "", false)
-		sessCtx := a.agentSessionContext(vmKey, extAuto)
+		watchCtx, watchGen, ok := a.startAutoInstallSessionWatch(vmKey, extAuto)
+		if !ok {
+			t.Fatal("startAutoInstallSessionWatch returned ok=false")
+		}
 		drainWake(a.pollWake)
 
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			a.watchAutoInstallSession(sessCtx, mgr, extAuto, vmKey, "", false)
+			a.watchAutoInstallSession(watchCtx, watchGen, mgr, extAuto, vmKey, "", false)
 		}()
 		select {
 		case <-done:

@@ -32,9 +32,59 @@ type comObj struct {
 	vtbl *[80]uintptr
 }
 
+// Windows SDK d2d1.h / dwrite.h COM vtable slot indices (0-based, after
+// IUnknown slots 0=QueryInterface, 1=AddRef, 2=Release).
+const (
+	vtblIUnknownRelease = 2
+
+	// ID2D1Factory (d2d1.h, inherits IUnknown):
+	// 3=ReloadSystemMetrics, 4=GetDesktopDpi, 5..10=Create*Geometry,
+	// 11=CreateStrokeStyle, 12=CreateDrawingStateBlock, 13=CreateWicBitmapRenderTarget,
+	// 14=CreateHwndRenderTarget, 15=CreateDxgiSurfaceRenderTarget, 16=CreateDCRenderTarget.
+	vtblD2DFactoryCreateDCRenderTarget = 16
+
+	// ID2D1RenderTarget (d2d1.h, inherits ID2D1Resource -> IUnknown; 3=GetFactory):
+	// 4..7=CreateBitmap*, 8=CreateSolidColorBrush, ..., 28=DrawTextLayout,
+	// ..., 34=SetTextAntialiasMode, ..., 48=BeginDraw, 49=EndDraw.
+	// ID2D1DCRenderTarget (inherits ID2D1RenderTarget; slots 4..56): 57=BindDC.
+	vtblD2DRTCreateSolidColorBrush = 8
+	vtblD2DRTDrawTextLayout        = 28
+	vtblD2DRTSetTextAntialiasMode  = 34
+	vtblD2DRTBeginDraw             = 48
+	vtblD2DRTEndDraw               = 49
+	vtblD2DDCRTBindDC              = 57
+
+	// ID2D1SolidColorBrush (d2d1.h, inherits ID2D1Brush -> ID2D1Resource -> IUnknown):
+	// 3=GetFactory, 4=SetOpacity, 5=SetTransform, 6=GetOpacity, 7=GetTransform, 8=SetColor.
+	vtblD2DSolidBrushSetColor = 8
+
+	// IDWriteFactory (dwrite.h, inherits IUnknown):
+	// 3=GetSystemFontCollection, ..., 15=CreateTextFormat, ..., 18=CreateTextLayout,
+	// ..., 20=CreateEllipsisTrimmingSign.
+	vtblDWFactoryGetSystemFontCollection    = 3
+	vtblDWFactoryCreateTextFormat           = 15
+	vtblDWFactoryCreateTextLayout           = 18
+	vtblDWFactoryCreateEllipsisTrimmingSign = 20
+
+	// IDWriteFontCollection (dwrite.h, inherits IUnknown):
+	// 3=GetFontFamilyCount, 4=GetFontFamily, 5=FindFamilyName.
+	vtblDWFontCollectionFindFamilyName = 5
+
+	// IDWriteTextLayout (dwrite.h, inherits IDWriteTextFormat -> IUnknown):
+	// 3=SetTextAlignment, 4=SetParagraphAlignment, 5=SetWordWrapping, ..., 9=SetTrimming,
+	// ..., 31=SetFontFamilyName, 32=SetFontWeight, ..., 60=GetMetrics.
+	vtblDWLayoutSetTextAlignment      = 3
+	vtblDWLayoutSetParagraphAlignment = 4
+	vtblDWLayoutSetWordWrapping       = 5
+	vtblDWLayoutSetTrimming           = 9
+	vtblDWLayoutSetFontFamilyName     = 31
+	vtblDWLayoutSetFontWeight         = 32
+	vtblDWLayoutGetMetrics            = 60
+)
+
 func (o *comObj) release() {
 	if o != nil {
-		_, _, _ = syscall.SyscallN(o.vtbl[2], uintptr(unsafe.Pointer(o)))
+		_, _, _ = syscall.SyscallN(o.vtbl[vtblIUnknownRelease], uintptr(unsafe.Pointer(o)))
 	}
 }
 
@@ -181,7 +231,7 @@ func (e *dwriteEngine) ensureInit() bool {
 		dpiY:        96,
 	}
 	var rt *comObj
-	hr, _, _ = syscall.SyscallN(d2dFac.vtbl[16], uintptr(unsafe.Pointer(d2dFac)), uintptr(unsafe.Pointer(&props)), uintptr(unsafe.Pointer(&rt)))
+	hr, _, _ = syscall.SyscallN(d2dFac.vtbl[vtblD2DFactoryCreateDCRenderTarget], uintptr(unsafe.Pointer(d2dFac)), uintptr(unsafe.Pointer(&props)), uintptr(unsafe.Pointer(&rt)))
 	if int32(hr) < 0 || rt == nil {
 		dwFac.release()
 		d2dFac.release()
@@ -189,11 +239,11 @@ func (e *dwriteEngine) ensureInit() bool {
 		return false
 	}
 	// D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE (2) preserves exact premultiplied alpha.
-	_, _, _ = syscall.SyscallN(rt.vtbl[34], uintptr(unsafe.Pointer(rt)), 2)
+	_, _, _ = syscall.SyscallN(rt.vtbl[vtblD2DRTSetTextAntialiasMode], uintptr(unsafe.Pointer(rt)), 2)
 
 	white := d2dColorF{1, 1, 1, 1}
 	var brush *comObj
-	hr, _, _ = syscall.SyscallN(rt.vtbl[8], uintptr(unsafe.Pointer(rt)), uintptr(unsafe.Pointer(&white)), 0, uintptr(unsafe.Pointer(&brush)))
+	hr, _, _ = syscall.SyscallN(rt.vtbl[vtblD2DRTCreateSolidColorBrush], uintptr(unsafe.Pointer(rt)), uintptr(unsafe.Pointer(&white)), 0, uintptr(unsafe.Pointer(&brush)))
 	if int32(hr) < 0 || brush == nil {
 		rt.release()
 		dwFac.release()
@@ -224,7 +274,7 @@ func (e *dwriteEngine) probeFamilies() {
 	e.latinDisp = "Segoe UI"
 
 	var col *comObj
-	hr, _, _ := syscall.SyscallN(e.dwFactory.vtbl[3], uintptr(unsafe.Pointer(e.dwFactory)), uintptr(unsafe.Pointer(&col)), 0)
+	hr, _, _ := syscall.SyscallN(e.dwFactory.vtbl[vtblDWFactoryGetSystemFontCollection], uintptr(unsafe.Pointer(e.dwFactory)), uintptr(unsafe.Pointer(&col)), 0)
 	if int32(hr) < 0 || col == nil {
 		return
 	}
@@ -237,7 +287,7 @@ func (e *dwriteEngine) probeFamilies() {
 		}
 		var idx uint32
 		var exists int32
-		hr, _, _ := syscall.SyscallN(col.vtbl[5], uintptr(unsafe.Pointer(col)), uintptr(unsafe.Pointer(ptr)), uintptr(unsafe.Pointer(&idx)), uintptr(unsafe.Pointer(&exists)))
+		hr, _, _ := syscall.SyscallN(col.vtbl[vtblDWFontCollectionFindFamilyName], uintptr(unsafe.Pointer(col)), uintptr(unsafe.Pointer(ptr)), uintptr(unsafe.Pointer(&idx)), uintptr(unsafe.Pointer(&exists)))
 		return int32(hr) >= 0 && exists != 0
 	}
 	pickFirst := func(candidates []string, fallback string) string {
@@ -372,7 +422,7 @@ func (e *dwriteEngine) getFormat(dpi int32, script scriptKind, style textStyle) 
 	locPtr, _ := syscall.UTF16PtrFromString(localeTagForScript(script))
 	var tf *comObj
 	hr, _, _ := syscall.SyscallN(
-		e.dwFactory.vtbl[15], // CreateTextFormat
+		e.dwFactory.vtbl[vtblDWFactoryCreateTextFormat],
 		uintptr(unsafe.Pointer(e.dwFactory)),
 		uintptr(unsafe.Pointer(famPtr)),
 		0,
@@ -389,7 +439,7 @@ func (e *dwriteEngine) getFormat(dpi int32, script scriptKind, style textStyle) 
 
 	var sign *comObj
 	_, _, _ = syscall.SyscallN(
-		e.dwFactory.vtbl[20], // CreateEllipsisTrimmingSign
+		e.dwFactory.vtbl[vtblDWFactoryCreateEllipsisTrimmingSign],
 		uintptr(unsafe.Pointer(e.dwFactory)),
 		uintptr(unsafe.Pointer(tf)),
 		uintptr(unsafe.Pointer(&sign)),
@@ -424,7 +474,7 @@ func (e *dwriteEngine) buildLayout(dpi int32, script scriptKind, style textStyle
 	}
 	var layout *comObj
 	hr, _, _ := syscall.SyscallN(
-		e.dwFactory.vtbl[18], // CreateTextLayout
+		e.dwFactory.vtbl[vtblDWFactoryCreateTextLayout],
 		uintptr(unsafe.Pointer(e.dwFactory)),
 		uintptr(unsafe.Pointer(&u16[0])),
 		uintptr(len(u16)),
@@ -437,17 +487,17 @@ func (e *dwriteEngine) buildLayout(dpi int32, script scriptKind, style textStyle
 		return nil, false
 	}
 
-	_, _, _ = syscall.SyscallN(layout.vtbl[3], uintptr(unsafe.Pointer(layout)), uintptr(align))
+	_, _, _ = syscall.SyscallN(layout.vtbl[vtblDWLayoutSetTextAlignment], uintptr(unsafe.Pointer(layout)), uintptr(align))
 	if maxLines <= 1 {
-		_, _, _ = syscall.SyscallN(layout.vtbl[4], uintptr(unsafe.Pointer(layout)), dwParaCenter)
-		_, _, _ = syscall.SyscallN(layout.vtbl[5], uintptr(unsafe.Pointer(layout)), dwWrapNone)
+		_, _, _ = syscall.SyscallN(layout.vtbl[vtblDWLayoutSetParagraphAlignment], uintptr(unsafe.Pointer(layout)), dwParaCenter)
+		_, _, _ = syscall.SyscallN(layout.vtbl[vtblDWLayoutSetWordWrapping], uintptr(unsafe.Pointer(layout)), dwWrapNone)
 	} else {
-		_, _, _ = syscall.SyscallN(layout.vtbl[4], uintptr(unsafe.Pointer(layout)), dwParaNear)
-		_, _, _ = syscall.SyscallN(layout.vtbl[5], uintptr(unsafe.Pointer(layout)), dwWrapNormal)
+		_, _, _ = syscall.SyscallN(layout.vtbl[vtblDWLayoutSetParagraphAlignment], uintptr(unsafe.Pointer(layout)), dwParaNear)
+		_, _, _ = syscall.SyscallN(layout.vtbl[vtblDWLayoutSetWordWrapping], uintptr(unsafe.Pointer(layout)), dwWrapNormal)
 	}
 	if fe.ellipsisSign != nil {
 		trim := dwTrimming{granularity: dwTrimCharacter}
-		_, _, _ = syscall.SyscallN(layout.vtbl[9], uintptr(unsafe.Pointer(layout)), uintptr(unsafe.Pointer(&trim)), uintptr(unsafe.Pointer(fe.ellipsisSign)))
+		_, _, _ = syscall.SyscallN(layout.vtbl[vtblDWLayoutSetTrimming], uintptr(unsafe.Pointer(layout)), uintptr(unsafe.Pointer(&trim)), uintptr(unsafe.Pointer(fe.ellipsisSign)))
 	}
 
 	// Pair crisp Segoe UI Variable on Latin/digit runs inside CJK text for
@@ -470,8 +520,8 @@ func (e *dwriteEngine) buildLayout(dpi int32, script scriptKind, style textStyle
 			}
 			if end > start {
 				r := packDWRange(uint32(start), uint32(end-start))
-				_, _, _ = syscall.SyscallN(layout.vtbl[31], uintptr(unsafe.Pointer(layout)), uintptr(unsafe.Pointer(latinPtr)), r)
-				_, _, _ = syscall.SyscallN(layout.vtbl[32], uintptr(unsafe.Pointer(layout)), uintptr(fe.latinWeight), r)
+				_, _, _ = syscall.SyscallN(layout.vtbl[vtblDWLayoutSetFontFamilyName], uintptr(unsafe.Pointer(layout)), uintptr(unsafe.Pointer(latinPtr)), r)
+				_, _, _ = syscall.SyscallN(layout.vtbl[vtblDWLayoutSetFontWeight], uintptr(unsafe.Pointer(layout)), uintptr(fe.latinWeight), r)
 			}
 		}
 	}
@@ -488,7 +538,7 @@ func (e *dwriteEngine) measureLineWidth(dpi int32, script scriptKind, style text
 	}
 	defer layout.release()
 	var m dwTextMetrics
-	hr, _, _ := syscall.SyscallN(layout.vtbl[60], uintptr(unsafe.Pointer(layout)), uintptr(unsafe.Pointer(&m)))
+	hr, _, _ := syscall.SyscallN(layout.vtbl[vtblDWLayoutGetMetrics], uintptr(unsafe.Pointer(layout)), uintptr(unsafe.Pointer(&m)))
 	if int32(hr) < 0 {
 		return 0, false
 	}
@@ -506,7 +556,7 @@ func (e *dwriteEngine) measureWrappedLines(dpi int32, script scriptKind, style t
 	}
 	defer layout.release()
 	var m dwTextMetrics
-	hr, _, _ := syscall.SyscallN(layout.vtbl[60], uintptr(unsafe.Pointer(layout)), uintptr(unsafe.Pointer(&m)))
+	hr, _, _ := syscall.SyscallN(layout.vtbl[vtblDWLayoutGetMetrics], uintptr(unsafe.Pointer(layout)), uintptr(unsafe.Pointer(&m)))
 	if int32(hr) < 0 {
 		return 0, false
 	}
@@ -525,23 +575,24 @@ func (e *dwriteEngine) beginSurface(canvas *dibSurface) bool {
 		return false
 	}
 	rc := winRect{Left: 0, Top: 0, Right: canvas.w, Bottom: canvas.h}
-	hr, _, _ := syscall.SyscallN(e.dcRT.vtbl[57], uintptr(unsafe.Pointer(e.dcRT)), canvas.hdc, uintptr(unsafe.Pointer(&rc)))
+	hr, _, _ := syscall.SyscallN(e.dcRT.vtbl[vtblD2DDCRTBindDC], uintptr(unsafe.Pointer(e.dcRT)), canvas.hdc, uintptr(unsafe.Pointer(&rc)))
 	if int32(hr) < 0 {
 		return false
 	}
-	_, _, _ = syscall.SyscallN(e.dcRT.vtbl[48], uintptr(unsafe.Pointer(e.dcRT))) // BeginDraw
+	_, _, _ = syscall.SyscallN(e.dcRT.vtbl[vtblD2DRTBeginDraw], uintptr(unsafe.Pointer(e.dcRT)))
 	e.drawing = true
 	e.boundCanvas = canvas
 	return true
 }
 
-func (e *dwriteEngine) endSurface() {
+func (e *dwriteEngine) endSurface() bool {
 	if !e.drawing || e.dcRT == nil {
-		return
+		return false
 	}
-	_, _, _ = syscall.SyscallN(e.dcRT.vtbl[49], uintptr(unsafe.Pointer(e.dcRT)), 0, 0) // EndDraw
+	hr, _, _ := syscall.SyscallN(e.dcRT.vtbl[vtblD2DRTEndDraw], uintptr(unsafe.Pointer(e.dcRT)), 0, 0)
 	e.drawing = false
 	e.boundCanvas = nil
+	return int32(hr) >= 0
 }
 
 func (e *dwriteEngine) drawText(dpi int32, script scriptKind, style textStyle, text string, dst rect2i, align uint32, maxLines int, col rgba, alpha float64) bool {
@@ -560,10 +611,10 @@ func (e *dwriteEngine) drawText(dpi int32, script scriptKind, style textStyle, t
 		b: float32(col.b) / 255.0,
 		a: float32(clamp01(alpha)),
 	}
-	_, _, _ = syscall.SyscallN(e.brush.vtbl[8], uintptr(unsafe.Pointer(e.brush)), uintptr(unsafe.Pointer(&c)))
+	_, _, _ = syscall.SyscallN(e.brush.vtbl[vtblD2DSolidBrushSetColor], uintptr(unsafe.Pointer(e.brush)), uintptr(unsafe.Pointer(&c)))
 	// D2D1_DRAW_TEXT_OPTIONS_CLIP (0x00000002) prevents overflow outside dst.
 	_, _, _ = syscall.SyscallN(
-		e.dcRT.vtbl[28], // DrawTextLayout
+		e.dcRT.vtbl[vtblD2DRTDrawTextLayout],
 		uintptr(unsafe.Pointer(e.dcRT)),
 		packD2DPoint2F(float32(dst.Left), float32(dst.Top)),
 		uintptr(unsafe.Pointer(layout)),

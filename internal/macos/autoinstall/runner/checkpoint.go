@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/Nwflower/reims-go/internal/host"
@@ -233,8 +234,11 @@ func RedactDiagnosticText(raw string, cfg RunConfig) string {
 	out = reDiagHexTok.ReplaceAllString(out, "<token>")
 	for _, secret := range []string{cfg.FullName, cfg.AccountName} {
 		s := strings.TrimSpace(secret)
-		if len(s) >= 2 {
+		runeLen := utf8.RuneCountInString(s)
+		if runeLen >= 4 {
 			out = replaceCaseInsensitive(out, s, "<user>")
+		} else if runeLen >= 2 {
+			out = replaceCaseInsensitiveWholeWord(out, s, "<user>")
 		}
 	}
 	return truncateUTF8(out, 1200)
@@ -260,4 +264,45 @@ func replaceCaseInsensitive(s, old, repl string) string {
 		return strings.ReplaceAll(s, old, repl)
 	}
 	return re.ReplaceAllLiteralString(s, repl)
+}
+
+func isDiagWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_'
+}
+
+func replaceCaseInsensitiveWholeWord(s, old, repl string) string {
+	if old == "" {
+		return s
+	}
+	re, err := regexp.Compile("(?i)" + regexp.QuoteMeta(old))
+	if err != nil {
+		return s
+	}
+	locs := re.FindAllStringIndex(s, -1)
+	if len(locs) == 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	last := 0
+	for _, loc := range locs {
+		start, end := loc[0], loc[1]
+		if start > 0 {
+			prev, _ := utf8.DecodeLastRuneInString(s[:start])
+			if isDiagWordRune(prev) {
+				continue
+			}
+		}
+		if end < len(s) {
+			next, _ := utf8.DecodeRuneInString(s[end:])
+			if isDiagWordRune(next) {
+				continue
+			}
+		}
+		b.WriteString(s[last:start])
+		b.WriteString(repl)
+		last = end
+	}
+	b.WriteString(s[last:])
+	return b.String()
 }

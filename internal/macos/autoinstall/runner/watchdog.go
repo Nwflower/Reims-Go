@@ -45,6 +45,7 @@ type Watchdog struct {
 	diskBytesAtReboots int64
 	lastXNUCount       int
 	lastColdReboot     int
+	rebaselinePending  bool
 	lastRebootEventAt  time.Time
 	rebootEvents       []time.Time
 	lastTrippedQemuErr string
@@ -79,6 +80,7 @@ func (w *Watchdog) ResetRebootWindow(now time.Time) {
 	w.rebootEvents = nil
 	w.lastRebootEventAt = time.Time{}
 	w.lastXNUCount = 0
+	w.rebaselinePending = true
 	w.lastActivityAt = now
 	w.lastTrippedQemuErr = ""
 }
@@ -89,6 +91,7 @@ func (w *Watchdog) ResetRebootWindow(now time.Time) {
 func (w *Watchdog) ResetAfterResume(now time.Time) {
 	w.rebootEvents = nil
 	w.lastRebootEventAt = time.Time{}
+	w.rebaselinePending = true
 	w.lastActivityAt = now
 	if w.lastTrippedQemuErr != "" {
 		if w.ackedQemuErrors == nil {
@@ -155,14 +158,20 @@ func (w *Watchdog) Check(now time.Time, tel pluginsdk.VMTelemetry, stage string,
 		}
 	}
 	rebootObserved := false
-	if xnuCount > w.lastXNUCount && w.lastXNUCount > 0 {
-		rebootObserved = true
+	if w.rebaselinePending {
+		w.rebaselinePending = false
+		w.lastXNUCount = xnuCount
+		w.lastColdReboot = tel.ColdRebootCount
+	} else {
+		if xnuCount > w.lastXNUCount && w.lastXNUCount > 0 {
+			rebootObserved = true
+		}
+		if tel.ColdRebootCount > w.lastColdReboot {
+			rebootObserved = true
+		}
+		w.lastXNUCount = xnuCount
+		w.lastColdReboot = tel.ColdRebootCount
 	}
-	if tel.ColdRebootCount > w.lastColdReboot {
-		rebootObserved = true
-	}
-	w.lastXNUCount = xnuCount
-	w.lastColdReboot = tel.ColdRebootCount
 
 	if rebootObserved && (w.lastRebootEventAt.IsZero() || now.Sub(w.lastRebootEventAt) >= rebootEventDebounce) {
 		w.rebootEvents = append(w.rebootEvents, now)

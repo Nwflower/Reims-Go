@@ -800,3 +800,118 @@ func TestWindowsOverlayCompletedHidesShieldAndFiresOnDismiss(t *testing.T) {
 		t.Fatal("shieldHwnd leaked after Remove")
 	}
 }
+
+func TestDWriteEngineRenderTextAndEndDraw(t *testing.T) {
+	screenDC, _, _ := procGetDC.Call(0)
+	if screenDC == 0 {
+		t.Skip("no desktop DC available")
+	}
+	defer procReleaseDC.Call(0, screenDC)
+
+	var dw dwriteEngine
+	defer dw.release()
+	if !dw.ensureInit() {
+		t.Fatal("dwriteEngine.ensureInit() returned false; Direct2D/DirectWrite vtable init failed")
+	}
+	var canvas dibSurface
+	defer canvas.release()
+	if !canvas.ensure(screenDC, 240, 48) {
+		t.Fatal("dibSurface.ensure failed")
+	}
+	canvas.clear()
+	if !dw.beginSurface(&canvas) {
+		t.Fatal("dwriteEngine.beginSurface failed (BindDC / BeginDraw)")
+	}
+	ok := dw.drawText(96, scriptHans, styleHero, "macOS 自动装机", rect2i{Left: 8, Top: 8, Right: 232, Bottom: 40}, dwAlignLeading, 1, rgba{29, 29, 31}, 1.0)
+	endOK := dw.endSurface()
+	if !ok || !endOK {
+		t.Fatalf("dwrite draw/end failed: drawOK=%v endOK=%v", ok, endOK)
+	}
+	nonZero := 0
+	for i := 3; i < len(canvas.bits); i += 4 {
+		if canvas.bits[i] > 0 {
+			nonZero++
+		}
+	}
+	if nonZero < 40 {
+		t.Fatalf("expected rendered text pixels with non-zero alpha, got %d", nonZero)
+	}
+}
+
+func TestCachedBaseFrameMatchesFullRenderAcrossBreathLevels(t *testing.T) {
+	screenDC, _, _ := procGetDC.Call(0)
+	if screenDC == 0 {
+		t.Skip("no desktop DC available")
+	}
+	defer procReleaseDC.Call(0, screenDC)
+
+	st := State{
+		VMKey:         "builtin.guest.macos:cache-test",
+		Locale:        "zh-CN",
+		Title:         "macOS 自动装机助手",
+		StepBadge:     "当前步骤",
+		StepText:      "步骤 2 · 安装系统",
+		StatusLine:    "正在写入 macOS 系统文件",
+		CanPause:      true,
+		PauseLabel:    "暂停",
+		StopLabel:     "停止",
+		CollapseLabel: "收起",
+		InputLocked:   true,
+	}
+	layout := computeIslandLayout(st, 96, 1280, 120, 1, 1)
+	fonts := getIslandFonts(96, scriptForState(st))
+
+	var dw dwriteEngine
+	defer dw.release()
+	var fullCanvas, cachedCanvas, scratch dibSurface
+	var baseCache islandBaseCache
+	defer fullCanvas.release()
+	defer cachedCanvas.release()
+	defer scratch.release()
+	defer baseCache.release()
+
+	for _, breath := range []float64{0.15, 0.85} {
+		params := renderParams{
+			state:       st,
+			layout:      layout,
+			statusLines: []string{st.StatusLine},
+			fonts:       fonts,
+			dw:          &dw,
+			breath:      breath,
+		}
+		if !renderIslandFrame(&fullCanvas, &scratch, screenDC, params) {
+			t.Fatalf("full render failed at breath=%v", breath)
+		}
+		cachedParams := params
+		cachedParams.baseCache = &baseCache
+		if !renderIslandFrame(&cachedCanvas, &scratch, screenDC, cachedParams) {
+			t.Fatalf("cached render failed at breath=%v", breath)
+		}
+		if !baseCache.valid {
+			t.Fatal("expected baseCache to remain valid")
+		}
+		if string(fullCanvas.bits) != string(cachedCanvas.bits) {
+			t.Fatalf("cached render diverged from full render at breath=%v", breath)
+		}
+	}
+}
+
+func TestUpsertRecreatesDeadOverlayEntry(t *testing.T) {
+	mgr := NewManager(Callbacks{})
+	defer mgr.Close()
+
+	vmKey := "builtin.guest.macos:dead-entry"
+	dead := &entry{mgr: mgr, state: State{VMKey: vmKey}, done: make(chan struct{})}
+	close(dead.done)
+	mgr.mu.Lock()
+	mgr.items[vmKey] = dead
+	mgr.mu.Unlock()
+
+	mgr.Upsert(State{VMKey: vmKey, Title: "Recovered"})
+	mgr.mu.Lock()
+	cur := mgr.items[vmKey]
+	mgr.mu.Unlock()
+	if cur == nil || cur == dead {
+		t.Fatal("expected Upsert to replace dead exited overlay entry")
+	}
+}

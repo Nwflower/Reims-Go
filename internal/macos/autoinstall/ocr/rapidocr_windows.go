@@ -417,10 +417,18 @@ func ResolveRapidOCRPaths(dataDir string) (RapidOCRPaths, error) {
 			return RapidOCRPaths{}, fmt.Errorf("missing RapidOCR file %s", filepath.Base(req))
 		}
 	}
+	reqNames := []string{"RapidOcrOnnx.dll", "ch_PP-OCRv4_det_infer.onnx", "ch_PP-OCRv4_rec_infer.onnx", "ppocr_keys_v1.txt"}
+	optNames := []string{"ch_ppocr_mobile_v2.0_cls_infer.onnx"}
 	if dllImportsLibrary(p.DLL, "onnxruntime.dll") {
 		if st, err := os.Stat(p.ONNXDLL); err != nil || st.IsDir() || st.Size() == 0 {
 			return RapidOCRPaths{}, errors.New("missing RapidOCR dependency onnxruntime.dll required by RapidOcrOnnx.dll")
 		}
+		reqNames = append(reqNames, "onnxruntime.dll")
+	} else {
+		optNames = append(optNames, "onnxruntime.dll")
+	}
+	if err := verifyRapidOCRManifest(dir, reqNames, optNames); err != nil {
+		return RapidOCRPaths{}, err
 	}
 	return p, nil
 }

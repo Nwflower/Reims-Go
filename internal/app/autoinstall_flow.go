@@ -40,6 +40,7 @@ type AutoInstallStartRequest struct {
 	AgeRange             string `json:"age_range,omitempty"`
 	SLAAccepted          bool   `json:"sla_accepted"`
 	SaveUnlockCredential bool   `json:"save_unlock_credential,omitempty"`
+	InstallGuestTools    *bool  `json:"install_guest_tools,omitempty"`
 	OCRBackend           string `json:"ocr_backend,omitempty"`
 	CustomOCRMirror      string `json:"custom_ocr_mirror,omitempty"`
 	StartVMIfStopped     bool   `json:"start_vm_if_stopped,omitempty"`
@@ -238,16 +239,18 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 	a.beginAgentSession(mgr, provider.PluginID, vm, provider.Title, "stage0_preflight", "lock", true)
 	a.setAgentSessionAutoInstallConfig(vmKeyStr, provider.PluginID, mode, secretSetting, mode == "full" && req.SaveUnlockCredential)
 
-	// Stage per-VM REIMSPROV (hash-only offline provisioning disk) before cold
-	// start in full mode so offline install skips Setup Assistant & Keyboard Setup Assistant.
+	// Stage (or rebuild) per-VM REIMSPROV (hash-only offline provisioning disk)
+	// before cold start in full mode so offline install always matches the latest
+	// requested credentials and skips Setup Assistant & Keyboard Setup Assistant.
 	if mode == "full" && family == "macos" && vm.Directory != "" && vm.State != "running" &&
 		strings.TrimSpace(req.FullName) != "" && strings.TrimSpace(req.AccountName) != "" {
-		if perr := a.prepareVMProvisionIfMissing(vm.Name, vm.Directory, ProvisionRequest{
-			FullName:    strings.TrimSpace(req.FullName),
-			AccountName: strings.TrimSpace(req.AccountName),
-			Password:    password,
-			Appearance:  strings.TrimSpace(req.Appearance),
-			SLAAccepted: req.SLAAccepted,
+		if perr := a.prepareVMProvisionForDir(vm.Name, vm.Directory, ProvisionRequest{
+			FullName:          strings.TrimSpace(req.FullName),
+			AccountName:       strings.TrimSpace(req.AccountName),
+			Password:          password,
+			Appearance:        strings.TrimSpace(req.Appearance),
+			SLAAccepted:       req.SLAAccepted,
+			InstallGuestTools: req.InstallGuestTools,
 		}); perr != nil {
 			a.emitVMLog(vm.Name, "Warning: REIMSPROV provisioning skipped (continuing with OCR fallback): "+perr.Error())
 		}
@@ -302,8 +305,9 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 		_ = a.StopAgentSession(vm.DriverID, vm.Name)
 		return nil, err
 	}
-	sessCtx := a.agentSessionContext(vmKeyStr, provider.PluginID)
-	go a.watchAutoInstallSession(sessCtx, mgr, provider.PluginID, vmKeyStr, secretSetting, secretSetting != "" && !req.SaveUnlockCredential)
+	if watchCtx, watchGen, ok := a.startAutoInstallSessionWatch(vmKeyStr, provider.PluginID); ok {
+		go a.watchAutoInstallSession(watchCtx, watchGen, mgr, provider.PluginID, vmKeyStr, secretSetting, secretSetting != "" && !req.SaveUnlockCredential)
+	}
 	if resp == nil {
 		resp = map[string]any{}
 	}
@@ -317,14 +321,14 @@ var autoInstallWatchInterval = 3 * time.Second
 // credentials are cleared and any lingering host session (for example if an
 // external plugin exits or fails after permission denial without calling
 // host/session.end) is ended cleanly to restore the manual installation guide.
-func (a *App) watchAutoInstallSession(sessCtx context.Context, mgr *plugin.Manager, pluginID, vmKeyStr, secretSetting string, clearSecret bool) {
+func (a *App) watchAutoInstallSession(watchCtx context.Context, watchGen uint64, mgr *plugin.Manager, pluginID, vmKeyStr, secretSetting string, clearSecret bool) {
 	ticker := time.NewTicker(autoInstallWatchInterval)
 	defer ticker.Stop()
 	timeout := time.NewTimer(2 * time.Hour)
 	defer timeout.Stop()
-	var sessDone <-chan struct{}
-	if sessCtx != nil {
-		sessDone = sessCtx.Done()
+	var watchDone <-chan struct{}
+	if watchCtx != nil {
+		watchDone = watchCtx.Done()
 	}
 	cleanupSecret := func(completed bool) {
 		if secretSetting != "" && (clearSecret || !completed) {
@@ -334,17 +338,20 @@ func (a *App) watchAutoInstallSession(sessCtx context.Context, mgr *plugin.Manag
 	consecutiveErrs := 0
 	for {
 		select {
-		case <-sessDone:
+		case <-watchDone:
 			return
 		case <-timeout.C:
+			if !a.isCurrentAutoInstallSessionWatch(vmKeyStr, pluginID, watchGen) {
+				return
+			}
 			cleanupSecret(false)
 			a.revokeEphemeralVMAccess(pluginID, vmKeyStr)
-			if a.hasActiveAgentSessionOwnedBy(vmKeyStr, pluginID) {
+			if a.isCurrentAutoInstallSessionWatch(vmKeyStr, pluginID, watchGen) {
 				a.endAgentSession(mgr, pluginID, vmKeyStr, "timeout")
 			}
 			return
 		case <-ticker.C:
-			if !a.hasActiveAgentSessionOwnedBy(vmKeyStr, pluginID) {
+			if !a.isCurrentAutoInstallSessionWatch(vmKeyStr, pluginID, watchGen) {
 				return
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -355,6 +362,9 @@ func (a *App) watchAutoInstallSession(sessCtx context.Context, mgr *plugin.Manag
 			}
 			err := mgr.CallSidecar(ctx, pluginID, "autoinstall/status", map[string]any{"vm": vmKeyStr}, &st)
 			cancel()
+			if !a.isCurrentAutoInstallSessionWatch(vmKeyStr, pluginID, watchGen) {
+				return
+			}
 			if err != nil {
 				consecutiveErrs++
 				if consecutiveErrs < 3 {
@@ -367,16 +377,19 @@ func (a *App) watchAutoInstallSession(sessCtx context.Context, mgr *plugin.Manag
 				}
 			}
 			if err != nil || st.Status == "completed" || st.Status == "stopped" || st.Status == "failed" || st.Status == "idle" {
+				if !a.isCurrentAutoInstallSessionWatch(vmKeyStr, pluginID, watchGen) {
+					return
+				}
 				completed := err == nil && st.Status == "completed"
 				cleanupSecret(completed)
 				a.revokeEphemeralVMAccess(pluginID, vmKeyStr)
-				if a.hasActiveAgentSessionOwnedBy(vmKeyStr, pluginID) {
+				if a.isCurrentAutoInstallSessionWatch(vmKeyStr, pluginID, watchGen) {
 					status := strings.TrimSpace(st.Status)
 					if err != nil || status == "" || status == "idle" {
 						status = "failed"
 					}
 					a.sessionMu.Lock()
-					if sess := a.agentSessions[vmKeyStr]; sess != nil && sess.pluginID == pluginID {
+					if sess := a.agentSessions[vmKeyStr]; sess != nil && sess.pluginID == pluginID && sess.watchGen == watchGen {
 						sess.status = status
 						if strings.TrimSpace(st.Message) != "" {
 							sess.message = strings.TrimSpace(st.Message)
@@ -500,8 +513,8 @@ func (a *App) ResumeAutoInstall(pluginID, driverID, vmName string) (map[string]a
 			a.beginAgentSession(mgr, provider.PluginID, resumeVM, provider.Title, stage, "lock", true)
 		}
 		a.setAgentSessionAutoInstallConfig(vmKeyStr, provider.PluginID, "", secretKey, saveUnlock)
-		if sessCtx := a.agentSessionContext(vmKeyStr, provider.PluginID); sessCtx != nil {
-			go a.watchAutoInstallSession(sessCtx, mgr, provider.PluginID, vmKeyStr, secretKey, !saveUnlock)
+		if watchCtx, watchGen, ok := a.startAutoInstallSessionWatch(vmKeyStr, provider.PluginID); ok {
+			go a.watchAutoInstallSession(watchCtx, watchGen, mgr, provider.PluginID, vmKeyStr, secretKey, !saveUnlock)
 		}
 	}
 	return resp, nil

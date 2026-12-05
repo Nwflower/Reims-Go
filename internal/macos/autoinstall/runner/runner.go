@@ -827,9 +827,10 @@ func (r *Runner) stepOfflineTerminal(ctx context.Context, wd *Watchdog) error {
 		return err
 	}
 	terminalAlreadyOpen := false
+	terminalForeground := isTerminalMenuBar(menuScan.Text)
 	// If Terminal is already the foreground app (e.g. after resuming a paused session),
 	// inspect its output directly instead of re-launching Terminal.
-	if isTerminalMenuBar(menuScan.Text) {
+	if terminalForeground {
 		if termScan, err := r.locator.ScanROI(ctx, img, "terminal", nil); err == nil {
 			if rules.MatchPhrase(termScan.Text, "REIMS_INSTALLPKG_UNSUPPORTED", true) {
 				r.markProvisionFallbackNeeded()
@@ -844,6 +845,11 @@ func (r *Runner) stepOfflineTerminal(ctx context.Context, wd *Watchdog) error {
 			if terminalLooksReady(termScan.Text) {
 				terminalAlreadyOpen = true
 			}
+		}
+		if !terminalAlreadyOpen {
+			// Terminal is already foreground but shell prompt is not ready yet; wait
+			// instead of falling through to recovery.main and re-launching Terminal.
+			return r.sleep(ctx, r.opts.PollInterval)
 		}
 	}
 
@@ -1516,7 +1522,56 @@ func (r *Runner) stepSetupAssistant(ctx context.Context, wd *Watchdog) error {
 			return err
 		}
 		r.recordRule(rule.ID)
-		if err := r.sleep(ctx, r.opts.PostActionWait); err != nil {
+		if err := r.waitAfterRuleAction(ctx, img, rule); err != nil {
+			return err
+		}
+	}
+}
+
+// waitAfterRuleAction sleeps PostActionWait and, when the rule declares a longer
+// verify.wait_change_ms budget, waits for a visual frame change before letting
+// the loop retry the same rule on slow transitions (e.g. create_account / terms).
+func (r *Runner) waitAfterRuleAction(ctx context.Context, beforeImg image.Image, rule rules.Rule) error {
+	if err := r.sleep(ctx, r.opts.PostActionWait); err != nil {
+		return err
+	}
+	budget := time.Duration(rule.Verify.WaitChangeMS) * time.Millisecond
+	if r.opts.DisableSleep || beforeImg == nil || budget <= r.opts.PostActionWait {
+		return nil
+	}
+	step := r.opts.PostActionWait
+	if step < 500*time.Millisecond {
+		step = 500 * time.Millisecond
+	}
+	if step > 2*time.Second {
+		step = 2 * time.Second
+	}
+	deadline := r.opts.NowFunc().Add(budget - r.opts.PostActionWait)
+	for {
+		if err := r.waitIfPaused(ctx); err != nil {
+			return err
+		}
+		nextImg, nextMeta, err := r.captureFull(ctx)
+		if err != nil {
+			if errors.Is(err, context.Canceled) || isPermissionDeniedError(err) ||
+				strings.Contains(err.Error(), "vm_not_running") ||
+				strings.Contains(err.Error(), "session_paused") ||
+				strings.Contains(err.Error(), "user_takeover") {
+				return err
+			}
+			return nil
+		}
+		if nextMeta.Blank || nextImg == nil || vision.FrameDiffRatio(beforeImg, nextImg) > 0.015 {
+			return nil
+		}
+		rem := deadline.Sub(r.opts.NowFunc())
+		if rem <= 0 {
+			return nil
+		}
+		if rem > step {
+			rem = step
+		}
+		if err := r.sleep(ctx, rem); err != nil {
 			return err
 		}
 	}
@@ -1737,19 +1792,23 @@ func (r *Runner) tryUnlockLoginScreen(ctx context.Context, img image.Image, logi
 	// Verify mask bullet pixels changed in the password field region before
 	// pressing Return so we never submit or retry credentials into a non-password control.
 	afterImg, _, aErr := r.captureFull(ctx)
-	if aErr == nil && beforeImg != nil && afterImg != nil {
-		b := afterImg.Bounds()
-		maskROI := vision.ResolveROI("login_band", b.Dx(), b.Dy(), nil).Add(b.Min)
-		if loginPt != (image.Point{}) {
-			clickBox := image.Rect(loginPt.X-180, loginPt.Y-36, loginPt.X+180, loginPt.Y+44).Intersect(b)
-			if !clickBox.Empty() {
-				maskROI = maskROI.Union(clickBox)
-			}
+	if aErr != nil || beforeImg == nil || afterImg == nil {
+		if *loginAttempts > 0 {
+			*loginAttempts--
 		}
-		if !vision.DetectMaskDotsDelta(beforeImg, afterImg, maskROI) {
-			*loginAttempts = 0
-			return r.pauseAndWaitResume(ctx, "login_unlock_failed", "未检测到登录密码框输入反馈，请手动输入密码后点击继续", fullText)
+		return r.pauseAndWaitResume(ctx, "login_unlock_failed", "未能截取登录密码框输入反馈画面，请手动输入密码后点击继续", fullText)
+	}
+	b := afterImg.Bounds()
+	maskROI := vision.ResolveROI("login_band", b.Dx(), b.Dy(), nil).Add(b.Min)
+	if loginPt != (image.Point{}) {
+		clickBox := image.Rect(loginPt.X-180, loginPt.Y-36, loginPt.X+180, loginPt.Y+44).Intersect(b)
+		if !clickBox.Empty() {
+			maskROI = maskROI.Union(clickBox)
 		}
+	}
+	if !vision.DetectMaskDotsDelta(beforeImg, afterImg, maskROI) {
+		*loginAttempts = 0
+		return r.pauseAndWaitResume(ctx, "login_unlock_failed", "未检测到登录密码框输入反馈，请手动输入密码后点击继续", fullText)
 	}
 	if err := r.host.KeyPress(ctx, r.cfg.VM, "ret"); err != nil {
 		return err

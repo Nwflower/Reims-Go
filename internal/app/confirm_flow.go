@@ -264,16 +264,16 @@ func (a *App) requestHostConfirm(ctx context.Context, broker *plugin.Broker, reg
 
 // ResolveConfirmRequest delivers the user's answer to a pending host confirmation dialog.
 func (a *App) ResolveConfirmRequest(id string, approved bool, durationMinutes int, untilPhaseExit bool) error {
-	a.confirmMu.Lock()
-	ch, ok := a.confirmPending[id]
-	delete(a.confirmPending, id)
-	a.confirmMu.Unlock()
-	if !ok {
-		return errors.New("confirmation request has expired or was already resolved")
-	}
 	if approved && !untilPhaseExit && durationMinutes <= 0 {
 		durationMinutes = 30
 	}
+	a.confirmMu.Lock()
+	ch, ok := a.confirmPending[id]
+	if !ok {
+		a.confirmMu.Unlock()
+		return errors.New("confirmation request has expired or was already resolved")
+	}
+	delete(a.confirmPending, id)
 	select {
 	case ch <- ConfirmResolution{
 		Approved:        approved,
@@ -282,6 +282,7 @@ func (a *App) ResolveConfirmRequest(id string, approved bool, durationMinutes in
 	}:
 	default:
 	}
+	a.confirmMu.Unlock()
 	return nil
 }
 

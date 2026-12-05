@@ -100,7 +100,13 @@ func MatchPhrase(haystack, needle string, fuzzy bool) bool {
 		return false
 	}
 	nr := []rune(nc)
-	if len(nr) < 4 {
+	minFuzzy := 4
+	if isPureASCIIWord(nc) {
+		// Short pure-ASCII needles (e.g. "siri", "skip", "agree") collide easily
+		// with unrelated 3-5 char sliding substrings at Levenshtein <= 1.
+		minFuzzy = 6
+	}
+	if len(nr) < minFuzzy {
 		return false
 	}
 	hr := []rune(hc)

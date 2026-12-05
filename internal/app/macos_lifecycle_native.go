@@ -102,6 +102,12 @@ func (a *App) watchWin10ColdReboot(name, qmpAddr string) {
 
 		a.emitVMLog(name, "Win10 WHPX cold-reboot: guest requested reboot (guest-reset), restarting in a fresh Hyper-V partition...")
 		a.recordTelemetryColdReboot(vmKey(name))
+		restarted := false
+		defer func() {
+			if !restarted {
+				a.clearTelemetryColdRebootPreserve(vmKey(name))
+			}
+		}()
 		oldPID := a.cachedVMPID(name)
 		c, err := a.client()
 		if err != nil {
@@ -162,8 +168,9 @@ func (a *App) watchWin10ColdReboot(name, qmpAddr string) {
 			return
 		}
 		if err := a.StartVM(driver.BuiltinReimsMacOSDriverID, name); err != nil {
-			a.clearTelemetryColdRebootPreserve(vmKey(name))
 			a.emitVMLog(name, "Win10 WHPX cold-reboot start failed: "+err.Error())
+		} else {
+			restarted = true
 		}
 	}()
 }

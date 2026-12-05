@@ -29,7 +29,9 @@ func IsRapidOCRInstalled(dataDir string) bool {
 		return false
 	}
 	dir := filepath.Join(strings.TrimSpace(dataDir), "ocr")
-	for _, f := range []string{"RapidOcrOnnx.dll", "ch_PP-OCRv4_det_infer.onnx", "ch_PP-OCRv4_rec_infer.onnx", "ppocr_keys_v1.txt"} {
+	reqNames := []string{"RapidOcrOnnx.dll", "ch_PP-OCRv4_det_infer.onnx", "ch_PP-OCRv4_rec_infer.onnx", "ppocr_keys_v1.txt"}
+	optNames := []string{"ch_ppocr_mobile_v2.0_cls_infer.onnx"}
+	for _, f := range reqNames {
 		if st, err := os.Stat(filepath.Join(dir, f)); err != nil || st.IsDir() || st.Size() == 0 {
 			return false
 		}
@@ -38,6 +40,9 @@ func IsRapidOCRInstalled(dataDir string) bool {
 		if st, err := os.Stat(filepath.Join(dir, "onnxruntime.dll")); err != nil || st.IsDir() || st.Size() == 0 {
 			return false
 		}
+		reqNames = append(reqNames, "onnxruntime.dll")
+	} else {
+		optNames = append(optNames, "onnxruntime.dll")
 	}
-	return true
+	return verifyRapidOCRManifest(dir, reqNames, optNames) == nil
 }

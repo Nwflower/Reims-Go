@@ -308,11 +308,29 @@ func TestBuildProvisionDiskImageAndXARVerification(t *testing.T) {
 		}
 	}
 
-	// 3. Verify HelperInstallScript references --installpackage and fallback marker,
-	//    and offline script fails explicitly if admin.plist/PlistBuddy is unavailable.
+	// 3. Verify HelperInstallScript references --installpackage, fallback marker,
+	//    and rejects unknown flags; verify postinstall/offline scripts guard Recovery
+	//    root and scope chmod to com.apple.keyboardtype.plist only.
 	inst := string(HelperInstallScript())
 	if !strings.Contains(inst, "--installpackage") || !strings.Contains(inst, InstallPkgUnsupportedMarker) {
 		t.Fatal("HelperInstallScript missing --installpackage or fallback marker")
+	}
+	if !strings.Contains(inst, `Unknown option: $1`) {
+		t.Fatal("HelperInstallScript must reject unknown -* options instead of treating them as target volumes")
+	}
+	if !strings.Contains(string(postinstall), `/System/Installation/CDIS`) {
+		t.Fatal("postinstall must guard live '/' root against macOS Recovery /System/Installation/CDIS")
+	}
+	if strings.Contains(string(offBuf), `[ "$cand" = "/" ]`) {
+		t.Fatal("provision-offline.sh must never treat '/' as a live target root")
+	}
+	for name, body := range map[string]string{"postinstall": string(postinstall), "provision-offline.sh": string(offBuf)} {
+		if strings.Contains(body, `Library/Preferences/"*.plist`) {
+			t.Fatalf("%s must not chmod wildcard /Library/Preferences/*.plist", name)
+		}
+		if !strings.Contains(body, `chmod 644 "$D/Library/Preferences/com.apple.keyboardtype.plist"`) {
+			t.Fatalf("%s must scope chmod 644 to com.apple.keyboardtype.plist only", name)
+		}
 	}
 	if !strings.Contains(string(offBuf), "REIMS_PROVISION_ADMIN_FAILED") {
 		t.Fatal("provision-offline.sh must emit REIMS_PROVISION_ADMIN_FAILED and fail when admin group update is unavailable")

@@ -294,7 +294,7 @@ func (s *Service) handlePreflight(_ context.Context, raw json.RawMessage) (any, 
 	cp, hasCheckpoint := runner.LoadCheckpoint(s.dataDir(), vm)
 	resumable := hasCheckpoint && (cp.Status == runner.StatusPausedForUser || cp.Status == runner.StatusRunning)
 	return map[string]any{
-		"ready":                 !probe.NeedsRapidOCRDownload && probe.ActiveBackend != "missing",
+		"ready":                 probe.ActiveBackend != "missing" && !probe.NeedsRapidOCRDownload && !probe.NeedsRapidOCRImport,
 		"ocr":                   probe,
 		"can_download_ocr":      ocr.HasPinnedDefaultRapidOCRAssets(),
 		"has_resume_checkpoint": resumable,

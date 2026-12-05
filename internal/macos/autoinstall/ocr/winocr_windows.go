@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -28,9 +29,10 @@ const (
 	bitmapAlphaModePremul     = 0
 	asyncStatusStarted        = 0
 	asyncStatusCompleted      = 1
-	asyncStatusCanceled       = 2
-	asyncStatusError          = 3
-	defaultWinOCRMaxDimension = 2600
+	asyncStatusCanceled          = 2
+	asyncStatusError             = 3
+	defaultWinOCRMaxDimension    = 2600
+	defaultWinOCRRecognizeBudget = 30 * time.Second
 )
 
 var (
@@ -218,6 +220,9 @@ func ListWinOCRLanguages() ([]string, int, error) {
 type WinOCREngine struct {
 	mu          sync.Mutex
 	closed      bool
+	closing     atomic.Bool
+	closeOnce   sync.Once
+	closeCh     chan struct{}
 	languageTag string
 	maxDim      int
 	engine      uintptr // IOcrEngine*
@@ -293,6 +298,7 @@ func NewWinOCREngine(languageTag string) (*WinOCREngine, error) {
 	}
 
 	return &WinOCREngine{
+		closeCh:     make(chan struct{}),
 		languageTag: languageTag,
 		maxDim:      int(maxDim),
 		engine:      engine,
@@ -305,6 +311,14 @@ func (e *WinOCREngine) Name() string      { return "winocr" }
 func (e *WinOCREngine) MaxDimension() int { return e.maxDim }
 
 func (e *WinOCREngine) Close() error {
+	// Signal any in-flight Recognize poll loop BEFORE acquiring e.mu so Close
+	// cancels the pending IAsyncInfo instead of blocking indefinitely.
+	e.closing.Store(true)
+	e.closeOnce.Do(func() {
+		if e.closeCh != nil {
+			close(e.closeCh)
+		}
+	})
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.closed {
@@ -319,6 +333,14 @@ func (e *WinOCREngine) Close() error {
 }
 
 func (e *WinOCREngine) Recognize(ctx context.Context, img image.Image) (Result, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, defaultWinOCRRecognizeBudget)
+		defer cancel()
+	}
 	if img == nil {
 		return Result{}, errors.New("winocr: nil image")
 	}
@@ -414,7 +436,11 @@ func (e *WinOCREngine) Recognize(ctx context.Context, img image.Image) (Result, 
 		comRelease(asyncInfo)
 	}()
 
-	// Poll IAsyncInfo::get_Status (slot 7) until completion or context cancellation.
+	// Poll IAsyncInfo::get_Status (slot 7) until completion, engine close, or
+	// context cancellation, waking immediately on close/cancel instead of busy-sleeping.
+	waitStep := time.Millisecond
+	pollTimer := time.NewTimer(waitStep)
+	defer pollTimer.Stop()
 	for {
 		var status uint32
 		hr, _, _ = syscall.SyscallN(vtableEntry(asyncInfo, 7), asyncInfo, uintptr(unsafe.Pointer(&status)))
@@ -432,12 +458,37 @@ func (e *WinOCREngine) Recognize(ctx context.Context, img image.Image) (Result, 
 			_, _, _ = syscall.SyscallN(vtableEntry(asyncInfo, 8), asyncInfo, uintptr(unsafe.Pointer(&errCode)))
 			return Result{}, fmt.Errorf("RecognizeAsync error: 0x%08x", errCode)
 		}
+		if e.closing.Load() {
+			_, _, _ = syscall.SyscallN(vtableEntry(asyncInfo, 9), asyncInfo)
+			return Result{}, errors.New("winocr: engine is closed")
+		}
 		if err := ctx.Err(); err != nil {
 			// IAsyncInfo::Cancel (slot 9)
 			_, _, _ = syscall.SyscallN(vtableEntry(asyncInfo, 9), asyncInfo)
 			return Result{}, err
 		}
-		time.Sleep(1 * time.Millisecond)
+		if !pollTimer.Stop() {
+			select {
+			case <-pollTimer.C:
+			default:
+			}
+		}
+		pollTimer.Reset(waitStep)
+		if waitStep < 10*time.Millisecond {
+			waitStep *= 2
+			if waitStep > 10*time.Millisecond {
+				waitStep = 10 * time.Millisecond
+			}
+		}
+		select {
+		case <-e.closeCh:
+			_, _, _ = syscall.SyscallN(vtableEntry(asyncInfo, 9), asyncInfo)
+			return Result{}, errors.New("winocr: engine is closed")
+		case <-ctx.Done():
+			_, _, _ = syscall.SyscallN(vtableEntry(asyncInfo, 9), asyncInfo)
+			return Result{}, ctx.Err()
+		case <-pollTimer.C:
+		}
 	}
 
 	// IAsyncOperation<OcrResult>::GetResults (slot 8)

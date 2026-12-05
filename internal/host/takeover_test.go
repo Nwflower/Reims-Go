@@ -65,6 +65,10 @@ func TestShouldSwallowLockedKey(t *testing.T) {
 		{"alt+esc passes", takeoverWMSysKeyDown, takeoverVKEscape, takeoverLLKHFAlt, false},
 		{"lwin passes", takeoverWMKeyDown, takeoverVKLWin, 0, false},
 		{"rwin passes", takeoverWMKeyDown, takeoverVKRWin, 0, false},
+		// Host-injected keyboard events (SendInput / lower-IL injection) pass through
+		// consistently with WH_MOUSE_LL's LLMHF_INJECTED filter.
+		{"injected letter passes", takeoverWMKeyDown, vkA, takeoverLLKHFInjected, false},
+		{"lower-il injected passes", takeoverWMKeyDown, vkReturn, takeoverLLKHFLowerInj, false},
 	} {
 		if got := shouldSwallowLockedKey(tc.wParam, tc.vk, tc.flags); got != tc.want {
 			t.Errorf("%s: shouldSwallowLockedKey(%#x, %#x, %#x) = %v, want %v", tc.name, tc.wParam, tc.vk, tc.flags, got, tc.want)

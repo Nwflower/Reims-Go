@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -162,6 +163,9 @@ func FetchAssetWithFallback(ctx context.Context, dl HostDownloader, destDir stri
 	}
 	finalDest := filepath.Join(destDir, spec.Name)
 	if ok, _ := VerifyFileSHA256(finalDest, wantHash); ok {
+		if err := recordRapidOCRManifestEntry(destDir, spec.Name, wantHash); err != nil {
+			return "", err
+		}
 		return finalDest, nil
 	}
 
@@ -198,6 +202,9 @@ func FetchAssetWithFallback(ctx context.Context, dl HostDownloader, destDir stri
 		}
 		if err := os.Rename(gotPath, finalDest); err != nil {
 			_ = os.Remove(gotPath)
+			return "", err
+		}
+		if err := recordRapidOCRManifestEntry(destDir, spec.Name, wantHash); err != nil {
 			return "", err
 		}
 		return finalDest, nil
@@ -249,6 +256,8 @@ func ImportOfflineBundle(zipPath, dataDir, expectedSHA256 string) (string, error
 
 	const maxUncompressed = 128 << 20
 	var totalBytes int64
+	seen := make(map[string]string, len(allowedFiles))
+	extractedHashes := make(map[string]string, len(allowedFiles))
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() {
 			continue
@@ -268,6 +277,10 @@ func ImportOfflineBundle(zipPath, dataDir, expectedSHA256 string) (string, error
 		if !allowedFiles[base] {
 			continue
 		}
+		if prev, dup := seen[base]; dup {
+			return "", fmt.Errorf("offline bundle contains duplicate entry for %s (%s and %s)", base, prev, f.Name)
+		}
+		seen[base] = f.Name
 		rc, err := f.Open()
 		if err != nil {
 			return "", err
@@ -278,7 +291,8 @@ func ImportOfflineBundle(zipPath, dataDir, expectedSHA256 string) (string, error
 			_ = rc.Close()
 			return "", err
 		}
-		n, copyErr := io.Copy(outFile, io.LimitReader(rc, maxUncompressed-totalBytes+1))
+		fileHash := sha256.New()
+		n, copyErr := io.Copy(io.MultiWriter(outFile, fileHash), io.LimitReader(rc, maxUncompressed-totalBytes+1))
 		closeErr := outFile.Close()
 		_ = rc.Close()
 		totalBytes += n
@@ -291,6 +305,7 @@ func ImportOfflineBundle(zipPath, dataDir, expectedSHA256 string) (string, error
 		if totalBytes > maxUncompressed {
 			return "", errors.New("offline OCR bundle exceeds maximum uncompressed size")
 		}
+		extractedHashes[base] = strings.ToLower(hex.EncodeToString(fileHash.Sum(nil)))
 	}
 
 	for _, req := range []string{"RapidOcrOnnx.dll", "ch_PP-OCRv4_det_infer.onnx", "ch_PP-OCRv4_rec_infer.onnx", "ppocr_keys_v1.txt"} {
@@ -319,7 +334,103 @@ func ImportOfflineBundle(zipPath, dataDir, expectedSHA256 string) (string, error
 			return "", err
 		}
 	}
+	if err := writeRapidOCRManifest(ocrDir, extractedHashes); err != nil {
+		return "", err
+	}
 	return ocrDir, nil
+}
+
+const rapidOCRManifestFilename = "manifest.json"
+
+type rapidOCRManifest struct {
+	Files map[string]string `json:"files"`
+}
+
+func loadRapidOCRManifest(dir string) (rapidOCRManifest, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, rapidOCRManifestFilename))
+	if err != nil {
+		return rapidOCRManifest{}, err
+	}
+	var m rapidOCRManifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return rapidOCRManifest{}, err
+	}
+	if len(m.Files) == 0 {
+		return rapidOCRManifest{}, errors.New("empty RapidOCR integrity manifest")
+	}
+	return m, nil
+}
+
+func writeRapidOCRManifest(dir string, files map[string]string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	normalized := make(map[string]string, len(files))
+	for k, v := range files {
+		if isSafeAssetFilename(k) && strings.TrimSpace(v) != "" {
+			normalized[k] = strings.ToLower(strings.TrimSpace(v))
+		}
+	}
+	raw, err := json.MarshalIndent(rapidOCRManifest{Files: normalized}, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmpPath := filepath.Join(dir, rapidOCRManifestFilename+".tmp")
+	finalPath := filepath.Join(dir, rapidOCRManifestFilename)
+	if err := os.WriteFile(tmpPath, raw, 0o644); err != nil {
+		return err
+	}
+	_ = os.Remove(finalPath)
+	if err := os.Rename(tmpPath, finalPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
+func recordRapidOCRManifestEntry(dir, name, sha256Hex string) error {
+	if !isSafeAssetFilename(name) || strings.TrimSpace(sha256Hex) == "" {
+		return nil
+	}
+	m, err := loadRapidOCRManifest(dir)
+	if err != nil || m.Files == nil {
+		m.Files = map[string]string{}
+	}
+	m.Files[name] = strings.ToLower(strings.TrimSpace(sha256Hex))
+	return writeRapidOCRManifest(dir, m.Files)
+}
+
+// verifyRapidOCRManifest verifies that every required RapidOCR file (and any
+// present optional DLL/model file) matches the SHA-256 recorded at import or
+// verified download time before loading RapidOcrOnnx.dll into the host process.
+func verifyRapidOCRManifest(dir string, requiredFiles, optionalFiles []string) error {
+	m, err := loadRapidOCRManifest(dir)
+	if err != nil {
+		return fmt.Errorf("RapidOCR integrity manifest missing or invalid (re-import bundle): %w", err)
+	}
+	checkFile := func(name string) error {
+		want := strings.ToLower(strings.TrimSpace(m.Files[name]))
+		if want == "" {
+			return fmt.Errorf("RapidOCR file %s is not attested in %s (re-import bundle)", name, rapidOCRManifestFilename)
+		}
+		if ok, actual := VerifyFileSHA256(filepath.Join(dir, name), want); !ok {
+			return fmt.Errorf("RapidOCR file %s failed SHA-256 verification before load (got %s, want %s)", name, actual, want)
+		}
+		return nil
+	}
+	for _, name := range requiredFiles {
+		if err := checkFile(name); err != nil {
+			return err
+		}
+	}
+	for _, name := range optionalFiles {
+		if st, err := os.Stat(filepath.Join(dir, name)); err == nil && !st.IsDir() {
+			if err := checkFile(name); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // VerifyFileSHA256 computes the SHA-256 of path and compares it with wantHex.

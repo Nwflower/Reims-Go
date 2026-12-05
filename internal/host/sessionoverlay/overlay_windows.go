@@ -90,7 +90,7 @@ const (
 	timerSyncID     = 1
 	timerFastMs     = 16
 	timerDiscoverMs = 40
-	timerBreathMs   = 50
+	timerBreathMs   = 100
 	timerIdleMs     = 120
 	tooltipHoverDur = 260 * time.Millisecond
 )
@@ -266,15 +266,32 @@ type entry struct {
 	lastCanvasH  int32
 	statusLines  []string
 
-	ctrl          *islandController
-	dw            dwriteEngine
-	canvas        dibSurface
-	scratch       dibSurface
-	tipCanvas     dibSurface
-	trackingMouse bool
-	timerMs       uint32
-	lastPrefCheck time.Time
-	ownerEvtPost  atomic.Bool
+	ctrl              *islandController
+	dw                dwriteEngine
+	canvas            dibSurface
+	baseCache         islandBaseCache
+	scratch           dibSurface
+	tipCanvas         dibSurface
+	measureValid      bool
+	measureState      State
+	measureDPI        int32
+	measureClientW    int32
+	cachedTitleW      int32
+	cachedStatusCnt   int
+	cachedStatusLines []string
+	trackingMouse     bool
+	timerMs           uint32
+	lastPrefCheck     time.Time
+	ownerEvtPost      atomic.Bool
+}
+
+func (e *entry) isDone() bool {
+	select {
+	case <-e.done:
+		return true
+	default:
+		return false
+	}
 }
 
 func (m *Manager) upsertPlatform(state State) {
@@ -284,7 +301,7 @@ func (m *Manager) upsertPlatform(state State) {
 		return
 	}
 	e, ok := m.items[state.VMKey]
-	if ok {
+	if ok && !e.isDone() {
 		e.mu.Lock()
 		e.state = state
 		hwnd := e.hwnd
@@ -294,6 +311,9 @@ func (m *Manager) upsertPlatform(state State) {
 			_, _, _ = procPostMessageW.Call(hwnd, wmSyncState, 0, 0)
 		}
 		return
+	}
+	if ok {
+		delete(m.items, state.VMKey)
 	}
 	e = &entry{mgr: m, state: state, done: make(chan struct{})}
 	m.items[state.VMKey] = e
@@ -424,6 +444,24 @@ func registerWinEventHook(minEvent, maxEvent, pid uint32, fn func(event uint32, 
 
 func (e *entry) run() {
 	defer close(e.done)
+	defer func() {
+		// Remove this entry if its window thread exited early (for example if
+		// CreateWindowExW returned 0) so a subsequent Upsert can recreate it.
+		if e.mgr == nil {
+			return
+		}
+		e.mu.Lock()
+		vmKey := e.state.VMKey
+		e.mu.Unlock()
+		if vmKey == "" {
+			return
+		}
+		e.mgr.mu.Lock()
+		if e.mgr.items[vmKey] == e {
+			delete(e.mgr.items, vmKey)
+		}
+		e.mgr.mu.Unlock()
+	}()
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
@@ -504,6 +542,7 @@ func (e *entry) run() {
 			e.unhookEvents = nil
 		}
 		e.dw.release()
+		e.baseCache.release()
 		e.canvas.release()
 		e.scratch.release()
 		e.tipCanvas.release()
@@ -739,6 +778,11 @@ func (e *entry) refreshSystemPrefs(now time.Time) {
 }
 
 func (e *entry) measureTextForState(st State, dpi, clientW int32) (titleW int32, statusLineCount int, statusLines []string) {
+	keySt := st
+	keySt.PID = 0
+	if e.measureValid && e.measureDPI == dpi && e.measureClientW == clientW && e.measureState == keySt {
+		return e.cachedTitleW, e.cachedStatusCnt, e.cachedStatusLines
+	}
 	script := scriptForState(st)
 	expW := scaleDP(dpi, 336)
 	if clientW > 0 {
@@ -749,19 +793,30 @@ func (e *entry) measureTextForState(st State, dpi, clientW int32) (titleW int32,
 	}
 	statusMaxW := max(scaleDP(dpi, 120), expW-scaleDP(dpi, 28))
 
+	saveCache := func(tw int32, cnt int, lines []string) (int32, int, []string) {
+		e.measureValid = true
+		e.measureState = keySt
+		e.measureDPI = dpi
+		e.measureClientW = clientW
+		e.cachedTitleW = tw
+		e.cachedStatusCnt = cnt
+		e.cachedStatusLines = lines
+		return tw, cnt, lines
+	}
+
 	if w, ok := e.dw.measureLineWidth(dpi, script, styleCompact, compactPrimaryText(st)); ok {
 		titleW = w
 		if cnt, ok := e.dw.measureWrappedLines(dpi, script, styleStatus, st.StatusLine, statusMaxW, 2); ok {
-			return titleW, cnt, nil
+			return saveCache(titleW, cnt, nil)
 		}
 	}
 
 	dc, _, _ := procGetDC.Call(0)
 	if dc == 0 {
 		if strings.TrimSpace(st.StatusLine) != "" {
-			return titleW, 1, []string{st.StatusLine}
+			return saveCache(titleW, 1, []string{st.StatusLine})
 		}
-		return titleW, 0, nil
+		return saveCache(titleW, 0, nil)
 	}
 	defer procReleaseDC.Call(0, dc)
 	fonts := getIslandFonts(dpi, script)
@@ -769,7 +824,7 @@ func (e *entry) measureTextForState(st State, dpi, clientW int32) (titleW int32,
 		titleW = measureLineWidthDC(dc, fonts.compactTitle, compactPrimaryText(st))
 	}
 	statusLines = wrapStatusLines(dc, fonts.status, st.StatusLine, statusMaxW, 2)
-	return titleW, len(statusLines), statusLines
+	return saveCache(titleW, len(statusLines), statusLines)
 }
 
 func (e *entry) syncAndRender(hwnd uintptr, now time.Time, forcePaint bool) {
@@ -899,6 +954,7 @@ func (e *entry) syncAndRender(hwnd uintptr, now time.Time, forcePaint bool) {
 			pressedZone: e.ctrl.pressedZone,
 			breath:      e.ctrl.breathLevel(now),
 			pulse:       pulse,
+			baseCache:   &e.baseCache,
 		})
 		if ok {
 			dstPt := winPoint{X: winX, Y: winY}

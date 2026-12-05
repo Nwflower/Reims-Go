@@ -313,3 +313,34 @@ func TestFindHitPrefersStandaloneButtonOverBodyProse(t *testing.T) {
 		t.Fatalf("expected click on Don't Use button at Y=[415,448], got ok=%v pt=%v", ok, pt3)
 	}
 }
+
+func TestShortASCIIFuzzyGuardAndRecoveryMainSpecificity(t *testing.T) {
+	// 4-5 char pure-ASCII needles must not fuzzy-match unrelated 3-5 char substrings.
+	for _, sample := range []string{"desire", "Sir", "Air", "Skipper's ship", "Site Settings"} {
+		if MatchPhrase(sample, "Siri", true) {
+			t.Fatalf("short ASCII fuzzy match falsely matched %q against Siri", sample)
+		}
+	}
+	if !MatchPhrase("Ask Siri", "Siri", true) {
+		t.Fatal("exact normalized match for Siri must still work")
+	}
+
+	eng, err := LoadEngine(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Bare "Disk Utility" text (e.g. in Terminal help output) must not match recovery.main.
+	if r, ok := eng.MatchScreen("recovery", map[string]string{
+		"body": "Open Disk Utility to erase your disk",
+		"full": "Open Disk Utility to erase your disk",
+	}); ok && r.ID == "recovery.main" {
+		t.Fatalf("bare Disk Utility text must not trigger recovery.main: %+v", r)
+	}
+	// Explicit Reinstall macOS still matches recovery.main.
+	if r, ok := eng.MatchScreen("recovery", map[string]string{
+		"body": "Reinstall macOS Sequoia",
+		"full": "Reinstall macOS Sequoia",
+	}); !ok || r.ID != "recovery.main" {
+		t.Fatalf("expected recovery.main for Reinstall macOS, got ok=%v id=%q", ok, r.ID)
+	}
+}

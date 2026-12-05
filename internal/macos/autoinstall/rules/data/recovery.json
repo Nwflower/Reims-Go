@@ -31,8 +31,10 @@
           "重新安装 macOS",
           "重新安裝 macOS",
           "macOSを再インストール",
-          "Disk Utility",
-          "磁盘工具"
+          "Restore from Time Machine",
+          "从时间机器恢复",
+          "從時光機回復",
+          "Time Machineから復元"
         ],
         "fuzzy": true
       },

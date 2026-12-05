@@ -199,23 +199,44 @@ func TestRapidOCRRequiresONNXRuntimeDLLWhenDynamicallyImported(t *testing.T) {
 		t.Fatal("expected ImportOfflineBundle to reject dynamically linked RapidOcrOnnx.dll without onnxruntime.dll")
 	}
 
-	// Direct check on ResolveRapidOCRPaths / IsRapidOCRInstalled.
+	// Direct check on ResolveRapidOCRPaths / IsRapidOCRInstalled with integrity manifest.
 	dataDir := t.TempDir()
 	ocrDir := filepath.Join(dataDir, "ocr")
 	if err := os.MkdirAll(ocrDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	_ = os.WriteFile(filepath.Join(ocrDir, "RapidOcrOnnx.dll"), dynDLL, 0o644)
-	_ = os.WriteFile(filepath.Join(ocrDir, "ch_PP-OCRv4_det_infer.onnx"), []byte("det"), 0o644)
-	_ = os.WriteFile(filepath.Join(ocrDir, "ch_PP-OCRv4_rec_infer.onnx"), []byte("rec"), 0o644)
-	_ = os.WriteFile(filepath.Join(ocrDir, "ppocr_keys_v1.txt"), []byte("a\n"), 0o644)
+	writeAttested := func(name string, data []byte, hashes map[string]string) {
+		if err := os.WriteFile(filepath.Join(ocrDir, name), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(data)
+		hashes[name] = hex.EncodeToString(sum[:])
+	}
+	hashes := map[string]string{}
+	writeAttested("RapidOcrOnnx.dll", dynDLL, hashes)
+	writeAttested("ch_PP-OCRv4_det_infer.onnx", []byte("det"), hashes)
+	writeAttested("ch_PP-OCRv4_rec_infer.onnx", []byte("rec"), hashes)
+	writeAttested("ppocr_keys_v1.txt", []byte("a\n"), hashes)
+	if err := writeRapidOCRManifest(ocrDir, hashes); err != nil {
+		t.Fatal(err)
+	}
 	if IsRapidOCRInstalled(dataDir) {
 		t.Fatal("IsRapidOCRInstalled must report false when RapidOcrOnnx.dll imports missing onnxruntime.dll")
 	}
-	// Adding onnxruntime.dll satisfies the requirement.
-	_ = os.WriteFile(filepath.Join(ocrDir, "onnxruntime.dll"), staticDLL, 0o644)
+	// Dropping an unattested onnxruntime.dll without manifest entry must still fail.
+	if err := os.WriteFile(filepath.Join(ocrDir, "onnxruntime.dll"), staticDLL, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if IsRapidOCRInstalled(dataDir) {
+		t.Fatal("IsRapidOCRInstalled must reject unattested onnxruntime.dll")
+	}
+	// Attesting onnxruntime.dll in manifest satisfies the requirement.
+	writeAttested("onnxruntime.dll", staticDLL, hashes)
+	if err := writeRapidOCRManifest(ocrDir, hashes); err != nil {
+		t.Fatal(err)
+	}
 	if !IsRapidOCRInstalled(dataDir) {
-		t.Fatal("IsRapidOCRInstalled must report true once onnxruntime.dll is present")
+		t.Fatal("IsRapidOCRInstalled must report true once attested onnxruntime.dll is present")
 	}
 
 	// 2. Statically linked RapidOcrOnnx.dll (no onnxruntime.dll import) succeeds without onnxruntime.dll.

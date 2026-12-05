@@ -120,7 +120,8 @@ func AdvancePostInstallHandoff(dir, name string, fallbackKind Kind, step PostIns
 				// existing step and any pending RestartFrom untouched.
 				return nil
 			}
-			if cp.Step == desktop && cp.RestartFrom == 0 {
+			if cp.Step == desktop {
+				// Already at desktop; keep any pending RestartFrom guard intact.
 				return nil
 			}
 		}

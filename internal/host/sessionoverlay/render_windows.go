@@ -1019,6 +1019,7 @@ type renderParams struct {
 	pressedZone hitZone
 	breath      float64
 	pulse       float64
+	baseCache   *islandBaseCache
 }
 
 func shiftRect(r rect2i, dx, dy int32) rect2i {
@@ -1124,7 +1125,73 @@ type textDrawItem struct {
 	gdiFlags uintptr
 }
 
+type islandBaseCacheKey struct {
+	state       State
+	layout      islandLayout
+	hoverZone   hitZone
+	pressedZone hitZone
+	pulse       float64
+}
+
+type islandBaseCache struct {
+	surface dibSurface
+	key     islandBaseCacheKey
+	valid   bool
+}
+
+func (c *islandBaseCache) release() {
+	c.surface.release()
+	c.valid = false
+}
+
+func islandBaseCacheKeyFor(p renderParams) islandBaseCacheKey {
+	st := p.state
+	st.PID = 0
+	pulse := p.pulse
+	if pulse <= 0.005 {
+		pulse = 0
+	}
+	return islandBaseCacheKey{
+		state:       st,
+		layout:      p.layout,
+		hoverZone:   p.hoverZone,
+		pressedZone: p.pressedZone,
+		pulse:       pulse,
+	}
+}
+
 func renderIslandFrame(canvas, scratch *dibSurface, screenDC uintptr, p renderParams) bool {
+	l := p.layout
+	if !canvas.ensure(screenDC, l.CanvasW, l.CanvasH) {
+		return false
+	}
+	if cache := p.baseCache; cache != nil {
+		key := islandBaseCacheKeyFor(p)
+		if !cache.valid || cache.key != key || cache.surface.w != l.CanvasW || cache.surface.h != l.CanvasH || len(cache.surface.bits) != len(canvas.bits) {
+			if !renderIslandStaticBase(&cache.surface, scratch, screenDC, p) {
+				cache.valid = false
+				return false
+			}
+			cache.key = key
+			cache.valid = true
+		}
+		copy(canvas.bits, cache.surface.bits)
+	} else if !renderIslandStaticBase(canvas, scratch, screenDC, p) {
+		return false
+	}
+
+	// Paint the breathing/completed status dot on top of the cached static base so
+	// breathing ticks avoid recomputing the SDF shadow/shell and DirectWrite text.
+	dotPos := point2i{X: l.PadX + l.DotCenter.X, Y: l.PadTop + l.DotCenter.Y}
+	if p.state.Completed {
+		canvas.paintCompletedDot(dotPos, l.DPI)
+	} else {
+		canvas.paintStatusDot(dotPos, l.DPI, p.state.CanResume, p.breath)
+	}
+	return true
+}
+
+func renderIslandStaticBase(canvas, scratch *dibSurface, screenDC uintptr, p renderParams) bool {
 	l := p.layout
 	if !canvas.ensure(screenDC, l.CanvasW, l.CanvasH) {
 		return false
@@ -1137,14 +1204,6 @@ func renderIslandFrame(canvas, scratch *dibSurface, screenDC uintptr, p renderPa
 	ox := l.PadX
 	oy := l.PadTop
 	script := scriptForState(p.state)
-
-	// 2. Continuous breathing status dot smoothly tracking between compact & expanded positions.
-	dotPos := point2i{X: ox + l.DotCenter.X, Y: oy + l.DotCenter.Y}
-	if p.state.Completed {
-		canvas.paintCompletedDot(dotPos, l.DPI)
-	} else {
-		canvas.paintStatusDot(dotPos, l.DPI, p.state.CanResume, p.breath)
-	}
 
 	var textQueue []textDrawItem
 	measureTextW := func(style textStyle, gdiFont uintptr, s string) int32 {
@@ -1320,7 +1379,9 @@ func renderIslandFrame(canvas, scratch *dibSurface, screenDC uintptr, p renderPa
 				break
 			}
 		}
-		p.dw.endSurface()
+		if !p.dw.endSurface() {
+			usedDWrite = false
+		}
 	}
 	if !usedDWrite {
 		for _, it := range textQueue {

@@ -7,8 +7,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"image"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -117,6 +119,30 @@ func TestImportOfflineBundleEnforcesSHA256AndZipSlip(t *testing.T) {
 		t.Fatal("IsRapidOCRInstalled returned false after valid offline import")
 	}
 
+	// Tampering with RapidOcrOnnx.dll after import must fail manifest verification before load.
+	if err := os.WriteFile(filepath.Join(dataDir, "ocr", "RapidOcrOnnx.dll"), []byte("tampered-dll"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if IsRapidOCRInstalled(dataDir) {
+		t.Fatal("IsRapidOCRInstalled must reject tampered RapidOcrOnnx.dll")
+	}
+
+	// Duplicate whitelisted basename across different subdirectories must be rejected.
+	dupZip, dupHash := makeZip(map[string]string{
+		"a/RapidOcrOnnx.dll":           "dll",
+		"a/ch_PP-OCRv4_det_infer.onnx": "det",
+		"a/ch_PP-OCRv4_rec_infer.onnx": "rec",
+		"a/ppocr_keys_v1.txt":          "first\n",
+		"b/ppocr_keys_v1.txt":          "second\n",
+	})
+	dupPath := filepath.Join(t.TempDir(), "dup.zip")
+	if err := os.WriteFile(dupPath, dupZip, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ImportOfflineBundle(dupPath, t.TempDir(), dupHash); err == nil || !strings.Contains(err.Error(), "duplicate entry") {
+		t.Fatalf("expected duplicate entry error, got %v", err)
+	}
+
 	// Zip-slip entry rejected.
 	badZip, badHash := makeZip(map[string]string{
 		"../evil.dll":                "bad",
@@ -165,17 +191,25 @@ func TestHasPinnedDefaultRapidOCRAssetsAndOpenNilInterface(t *testing.T) {
 	if HasPinnedDefaultRapidOCRAssets() {
 		t.Fatal("DefaultRapidOCRAssets without pinned digests/DLL must report false")
 	}
-	// Stage dummy RapidOCR files (invalid DLL) so Probe selects rapidocr and
-	// NewRapidOCREngine fails; Open must return an untyped nil Engine interface.
+	// Stage manifest-attested dummy RapidOCR files (invalid DLL) so Probe selects
+	// rapidocr and NewRapidOCREngine fails; Open must return an untyped nil Engine interface.
 	dataDir := t.TempDir()
 	ocrDir := filepath.Join(dataDir, "ocr")
 	if err := os.MkdirAll(ocrDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	hashes := map[string]string{}
+	payload := []byte("not-a-valid-dll")
+	sum := sha256.Sum256(payload)
+	sumHex := hex.EncodeToString(sum[:])
 	for _, name := range []string{"RapidOcrOnnx.dll", "ch_PP-OCRv4_det_infer.onnx", "ch_PP-OCRv4_rec_infer.onnx", "ppocr_keys_v1.txt"} {
-		if err := os.WriteFile(filepath.Join(ocrDir, name), []byte("not-a-valid-dll"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(ocrDir, name), payload, 0o644); err != nil {
 			t.Fatal(err)
 		}
+		hashes[name] = sumHex
+	}
+	if err := writeRapidOCRManifest(ocrDir, hashes); err != nil {
+		t.Fatal(err)
 	}
 	eng, _, err := Open("en-US:0", dataDir, "rapidocr")
 	if err == nil {
@@ -184,5 +218,62 @@ func TestHasPinnedDefaultRapidOCRAssetsAndOpenNilInterface(t *testing.T) {
 	}
 	if eng != nil {
 		t.Fatalf("expected untyped nil Engine interface on error, got %T (%v)", eng, eng)
+	}
+}
+
+type stubOCREngine struct{ name string }
+
+func (s *stubOCREngine) Name() string                                      { return s.name }
+func (s *stubOCREngine) MaxDimension() int                                 { return 2048 }
+func (s *stubOCREngine) Recognize(context.Context, image.Image) (Result, error) { return Result{Backend: s.name}, nil }
+func (s *stubOCREngine) Close() error                                      { return nil }
+
+func TestOpenFallsBackToRapidOCRWhenWinOCRInitFails(t *testing.T) {
+	// Stage attested RapidOCR files so Probe sees RapidOCRInstalled=true.
+	dataDir := t.TempDir()
+	ocrDir := filepath.Join(dataDir, "ocr")
+	if err := os.MkdirAll(ocrDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hashes := map[string]string{}
+	payload := []byte("stub-file")
+	sum := sha256.Sum256(payload)
+	sumHex := hex.EncodeToString(sum[:])
+	for _, name := range []string{"RapidOcrOnnx.dll", "ch_PP-OCRv4_det_infer.onnx", "ch_PP-OCRv4_rec_infer.onnx", "ppocr_keys_v1.txt"} {
+		if err := os.WriteFile(filepath.Join(ocrDir, name), payload, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		hashes[name] = sumHex
+	}
+	if err := writeRapidOCRManifest(ocrDir, hashes); err != nil {
+		t.Fatal(err)
+	}
+
+	origWin := openWinOCREngine
+	origRapid := openRapidOCREngine
+	defer func() {
+		openWinOCREngine = origWin
+		openRapidOCREngine = origRapid
+	}()
+	winCalls := 0
+	rapidCalls := 0
+	openWinOCREngine = func(_ string) (Engine, error) {
+		winCalls++
+		return nil, errors.New("COM activation failed")
+	}
+	openRapidOCREngine = func(_ string) (Engine, error) {
+		rapidCalls++
+		return &stubOCREngine{name: "rapidocr"}, nil
+	}
+
+	eng, rep, err := Open("en-US:0", dataDir, "")
+	if err != nil {
+		t.Fatalf("expected Open to fall back to rapidocr, got err=%v", err)
+	}
+	if eng == nil || eng.Name() != "rapidocr" || rep.ActiveBackend != "rapidocr" {
+		t.Fatalf("unexpected fallback engine/report: eng=%v rep=%+v", eng, rep)
+	}
+	if rapidCalls != 1 {
+		t.Fatalf("expected rapidocr constructor called once, got %d (winCalls=%d)", rapidCalls, winCalls)
 	}
 }

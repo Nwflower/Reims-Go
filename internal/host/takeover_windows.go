@@ -65,7 +65,7 @@ func getTakeoverMouseCallback() uintptr {
 }
 
 func takeoverKbdLowLevelProc(nCode int32, wParam uintptr, kb *takeoverKbdLLHookStruct) uintptr {
-	if nCode == hcAction && kb != nil {
+	if nCode == hcAction && kb != nil && (kb.flags&(llkhfInjected|llkhfLowerInj)) == 0 {
 		if b := activeTakeoverBinding.Load(); b != nil && b.mon != nil {
 			mon := b.mon
 			if target, ok := mon.matchForegroundVM(); ok {
@@ -73,7 +73,7 @@ func takeoverKbdLowLevelProc(nCode int32, wParam uintptr, kb *takeoverKbdLLHookS
 					if shouldSwallowLockedKey(wParam, kb.vkCode, kb.flags) {
 						return 1
 					}
-				} else if (wParam == wmKeyDown || wParam == wmSysKeyDown) && (kb.flags&(llkhfInjected|llkhfLowerInj)) == 0 {
+				} else if wParam == wmKeyDown || wParam == wmSysKeyDown {
 					mon.emit(target.VMKey, "keyboard")
 				}
 			}

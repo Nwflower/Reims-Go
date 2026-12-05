@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/config"
@@ -27,7 +28,9 @@ func (a *App) openDataRoot() dataroot.Status {
 	a.syncClipboardStagingLocked()
 	a.mu.Unlock()
 	a.logDataRoot(st)
-	if st.Writable() && explicitLaunch {
+	// Older clients could save the new data folder while leaving its registry stale.
+	// A registry explicitly shared outside the data folder still requires an explicit launch.
+	if st.Writable() && (explicitLaunch || strings.TrimSpace(os.Getenv("REIMS_CTL_CONFIG_DIR")) == "") {
 		a.relocateRegisteredVMs(dir, prevRoot)
 	}
 	return st

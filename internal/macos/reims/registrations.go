@@ -122,16 +122,15 @@ func relocateRegisteredVMsInDir(registryDir, dataRoot, previousDataRoot string) 
 
 func relocatedVMDir(cleanDir, dataRoot, previousDataRoot, defaultVMsDir string) (string, bool) {
 	if previousDataRoot != "" && !samePathString(previousDataRoot, dataRoot) {
-		rel, ok := relativeSubpath(previousDataRoot, cleanDir)
-		if !ok {
-			return "", false
+		if rel, ok := relativeSubpath(previousDataRoot, cleanDir); ok {
+			candidate := filepath.Join(dataRoot, rel)
+			if hasVMConfig(candidate) || (!hasVMConfig(cleanDir) && isExistingDir(candidate)) {
+				return candidate, true
+			}
 		}
-		candidate := filepath.Join(dataRoot, rel)
-		if hasVMConfig(candidate) || (!hasVMConfig(cleanDir) && isExistingDir(candidate)) {
-			return candidate, true
-		}
-		return "", false
 	}
+	// The saved data root may already have been updated by an older client.
+	// Fall back to the managed layout even if the previous root was unrelated.
 	if hasVMConfig(cleanDir) {
 		return "", false
 	}

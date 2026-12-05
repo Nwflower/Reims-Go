@@ -85,7 +85,7 @@ func TestRelocateRegisteredVMs_WithPreviousRootAndExternalVM(t *testing.T) {
 	}
 }
 
-func TestRelocateRegisteredVMs_FallbackWithoutPreviousRoot(t *testing.T) {
+func TestRelocateRegisteredVMs_FallbackWithUnknownSourceRoot(t *testing.T) {
 	t.Setenv("REIMS_CTL_CONFIG_DIR", "")
 	base := t.TempDir()
 	missingOldRoot := filepath.Join(base, "gone-data")
@@ -95,24 +95,21 @@ func TestRelocateRegisteredVMs_FallbackWithoutPreviousRoot(t *testing.T) {
 	writeTestVMConfig(t, newVMDir)
 
 	oldVMDir := filepath.Join((&config.Config{DataRoot: missingOldRoot}).XDGDataDir(), "reims-ctl", "vms", "mac-dev")
-	writeTestRegistry(t, newRoot, []registeredVMEntry{
-		{Name: "mac-dev", Dir: oldVMDir},
-	})
-
-	updated, err := RelocateRegisteredVMs(newRoot, "")
-	if err != nil {
-		t.Fatalf("RelocateRegisteredVMs: %v", err)
-	}
-	if updated != 1 {
-		t.Fatalf("updated = %d, want 1", updated)
-	}
-
-	vms, err := ListRegisteredVMs(newRoot)
-	if err != nil {
-		t.Fatalf("ListRegisteredVMs: %v", err)
-	}
-	if len(vms) != 1 || !samePathString(vms[0].Directory, newVMDir) {
-		t.Fatalf("vms = %+v, want dir %q", vms, newVMDir)
+	for name, previousRoot := range map[string]string{
+		"unrecorded":  "",
+		"overwritten": filepath.Join(base, "unrelated-data"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			writeTestRegistry(t, newRoot, []registeredVMEntry{{Name: "mac-dev", Dir: oldVMDir}})
+			updated, err := RelocateRegisteredVMs(newRoot, previousRoot)
+			if err != nil || updated != 1 {
+				t.Fatalf("RelocateRegisteredVMs = %d, %v, want 1, nil", updated, err)
+			}
+			vms, err := ListRegisteredVMs(newRoot)
+			if err != nil || len(vms) != 1 || !samePathString(vms[0].Directory, newVMDir) {
+				t.Fatalf("ListRegisteredVMs = %+v, %v, want dir %q", vms, err, newVMDir)
+			}
+		})
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Nwflower/reims-go/internal/cli"
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/datamigrate"
 	"github.com/Nwflower/reims-go/internal/dataroot"
@@ -181,22 +182,7 @@ func TestSetDataRoot_RelocatesMovedVMRegistry(t *testing.T) {
 	if err := config.Save(filepath.Join(newRoot, "reims-go.json"), oldCfg); err != nil {
 		t.Fatal(err)
 	}
-	newVMDir := filepath.Join((&config.Config{DataRoot: newRoot}).XDGDataDir(), "reims-ctl", "vms", "macos-tahoe")
-	if err := os.MkdirAll(newVMDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(newVMDir, "vm.toml"), []byte("disk = \"disk.qcow2\"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	oldVMDir := filepath.Join((&config.Config{DataRoot: oldRoot}).XDGDataDir(), "reims-ctl", "vms", "macos-tahoe")
-	regDir := filepath.Join((&config.Config{DataRoot: newRoot}).XDGConfigDir(), "reims-ctl")
-	if err := os.MkdirAll(regDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	vmsToml := "[[vm]]\nname = 'macos-tahoe'\ndir = '" + strings.ReplaceAll(oldVMDir, "'", "''") + "'\n"
-	if err := os.WriteFile(filepath.Join(regDir, "vms.toml"), []byte(vmsToml), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	_, newVMDir := writeMovedVMRegistry(t, oldRoot, newRoot)
 
 	a := &App{
 		cfg:  &config.Config{DataRoot: oldRoot, Locale: "zh-CN"},
@@ -206,15 +192,67 @@ func TestSetDataRoot_RelocatesMovedVMRegistry(t *testing.T) {
 	if err := a.setDataRoot(newRoot, noopASLR); err != nil {
 		t.Fatalf("setDataRoot: %v", err)
 	}
+	assertRegisteredVMDir(t, newRoot, newVMDir)
+}
 
-	vms, err := reims.ListRegisteredVMs(newRoot)
+func TestOpenDataRoot_RepairsPreviouslySelectedVMRegistry(t *testing.T) {
+	t.Setenv("REIMS_CTL_CONFIG_DIR", "")
+	t.Setenv("REIMS_GO_DATA_ROOT", "")
+	base := t.TempDir()
+	t.Setenv("REIMS_GO_LOCATION_FILE", filepath.Join(base, "location.json"))
+	oldRoot := filepath.Join(base, "old-drive")
+	newRoot := filepath.Join(base, "new-drive")
+	oldVMDir, newVMDir := writeMovedVMRegistry(t, oldRoot, newRoot)
+
+	// An older release saved the new data root but left the old VM registration.
+	cfg := &config.Config{DataRoot: newRoot}
+	if err := config.Save("", cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SaveLocation(newRoot); err != nil {
+		t.Fatal(err)
+	}
+
+	assertRegisteredVMDir(t, newRoot, oldVMDir)
+	a, _ := New(nil, cli.WindowArgs{})
+	if st := a.openDataRoot(); !st.Writable() {
+		t.Fatalf("openDataRoot: %+v", st)
+	}
+	assertRegisteredVMDir(t, newRoot, newVMDir)
+}
+
+func writeMovedVMRegistry(t *testing.T, oldRoot, newRoot string) (oldVMDir, newVMDir string) {
+	t.Helper()
+	newVMDir = filepath.Join(datamigrate.VMRoot(newRoot), "macos-tahoe")
+	if err := os.MkdirAll(newVMDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(newVMDir, "vm.toml"), []byte("disk = \"disk.qcow2\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldVMDir = filepath.Join(datamigrate.VMRoot(oldRoot), "macos-tahoe")
+	regDir := filepath.Join((&config.Config{DataRoot: newRoot}).XDGConfigDir(), "reims-ctl")
+	if err := os.MkdirAll(regDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	vmsToml := "[[vm]]\nname = 'macos-tahoe'\ndir = '" + strings.ReplaceAll(oldVMDir, "'", "''") + "'\n"
+	if err := os.WriteFile(filepath.Join(regDir, "vms.toml"), []byte(vmsToml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	return oldVMDir, newVMDir
+}
+
+func assertRegisteredVMDir(t *testing.T, root, want string) {
+	t.Helper()
+	vms, err := reims.ListRegisteredVMs(root)
 	if err != nil {
 		t.Fatalf("ListRegisteredVMs: %v", err)
 	}
 	if len(vms) != 1 {
 		t.Fatalf("got %d vms, want 1", len(vms))
 	}
-	if !strings.EqualFold(filepath.Clean(vms[0].Directory), filepath.Clean(newVMDir)) {
-		t.Fatalf("vm dir = %q, want %q", vms[0].Directory, newVMDir)
+	if vms[0].Directory != want {
+		t.Fatalf("vm dir = %q, want %q", vms[0].Directory, want)
 	}
 }

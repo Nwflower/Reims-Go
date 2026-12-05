@@ -1,5 +1,6 @@
 import { t } from '../i18n'
 import { CachedInstaller, InstallerKind, InstallerPhase, Locale, Task } from '../types'
+import { vmRefKey } from './vmRef'
 
 // Match the finished-task retention period in internal/app/tasks.go.
 export const finishedTaskTTL = 10 * 60 * 1000
@@ -38,6 +39,14 @@ export function creatingVMTasks(all: Record<string, Task>, existingNames: Readon
   return Object.values(all)
     .filter((x) => x.status === 'running' && x.kind === 'vm-create' && !!x.subject && !existingNames.has(x.subject))
     .sort((a, b) => a.started_at - b.started_at || a.subject.localeCompare(b.subject))
+}
+
+/** Match the driver-scoped VM key sent by the restore task emitter. */
+export function findRunningRestoreTask(tasks: Task[], driverID: string, name: string): Task | undefined {
+  const driver_id = driverID.trim()
+  if (!driver_id || !name.trim()) return undefined
+  const key = vmRefKey({ driver_id, name: name.trim() })
+  return tasks.find((task) => task.kind === 'vm-restore' && task.status === 'running' && task.vm === key)
 }
 
 /** Localized title; the upstream step (English) goes in the tooltip. */

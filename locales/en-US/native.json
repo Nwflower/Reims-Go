@@ -128,6 +128,7 @@
       "avail"
     ]
   },
+  "doctor.ram.total_only": "{total, number, .1} GB total (available memory unknown)",
   "doctor.disk": "Data Drive Free Space",
   "doctor.apple_virtualization.ready": "Ready",
   "doctor.apple_virtualization.unavailable": "Unavailable",

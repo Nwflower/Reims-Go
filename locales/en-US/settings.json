@@ -29,6 +29,7 @@
   "bridgeApplyHint": "Network changes apply separately. Shut down this VM to change mode; bridged uplinks can change while running without reconfiguring other VMs. Host adapter IP, DNS, and bindings remain unchanged",
   "installersTitle": "Images",
   "installersDownloaded": "Downloaded",
+  "installersCacheUnavailable": "Cached image unavailable",
   "installersAvailable": "Releases from Apple",
   "installersLatest": "Latest",
   "installersOlder": {

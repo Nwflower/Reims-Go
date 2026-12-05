@@ -128,6 +128,7 @@
       "avail"
     ]
   },
+  "doctor.ram.total_only": "共 {total, number, .1} GB（可用内存未知）",
   "doctor.disk": "数据盘剩余空间",
   "doctor.apple_virtualization.ready": "可用",
   "doctor.apple_virtualization.unavailable": "不可用",

@@ -6,7 +6,7 @@ import { WordmarkLoader } from '../components/WordmarkLoader'
 import { I18nKey, parseAppError, t } from '../i18n'
 import { macOSMajor } from './macosRelease'
 import { isAppleSilicon } from '../lib/guestDrivers'
-import { matchesRestoreImage } from '../lib/restoreImages'
+import { matchesRestoreImage, restoreImagePathMissing } from '../lib/restoreImages'
 import {
   ActiveInstallerMatch,
   findActiveCachedTask,
@@ -84,6 +84,7 @@ export const InstallersPage: React.FC<Props> = ({
 }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const [cached, setCached] = useState<CachedInstaller[] | null>(null)
+  const [cacheError, setCacheError] = useState(false)
   const [releases, setReleases] = useState<Release[] | null>(null)
   const [releasesErr, setReleasesErr] = useState('')
   const [confirmDelete, setConfirmDelete] = useState('')
@@ -99,7 +100,9 @@ export const InstallersPage: React.FC<Props> = ({
     .sort()
     .join('|')
 
-  const loadCached = () => api.ListInstallers().then((l) => setCached(l ?? [])).catch((e) => onError(tr('failGeneric'), e))
+  const loadCached = () => api.ListInstallers()
+    .then((l) => { setCached(l ?? []); setCacheError(false) })
+    .catch((e) => { setCacheError(true); onError(tr('failGeneric'), e) })
   const loadReleases = () => {
     setReleases(null)
     setReleasesErr('')
@@ -135,6 +138,7 @@ export const InstallersPage: React.FC<Props> = ({
     : item.kind === 'offline' && item.version === r.version
   const downloaded = (r: Release) => (cached ?? []).find((c) => matchesRelease(c, r) && !!c.path && !c.partial)
   const partial = (r: Release) => (cached ?? []).find((c) => matchesRelease(c, r) && c.partial)
+  const missingRestorePath = (r: Release) => releaseKind === 'ipsw' && restoreImagePathMissing(cached ?? [], r.version, r.build)
   const activeForRelease = (version: string) => findActiveInstallerTask(activeInstallerTasks, releaseKind, version)
 
   const download = (version: string) => {
@@ -182,7 +186,7 @@ export const InstallersPage: React.FC<Props> = ({
   const remainingGB = (r: Release) => releaseKind === 'ipsw'
     ? Math.max(0, r.size - (partial(r)?.bytes ?? 0)) / (2 ** 30)
     : needBytes(r) / 1e9
-  const spaceShort = (r: Release) => !downloaded(r) && !activeForRelease(r.version) && host.free_disk_gb > 0 && host.free_disk_gb < remainingGB(r)
+  const spaceShort = (r: Release) => !downloaded(r) && !missingRestorePath(r) && !activeForRelease(r.version) && host.free_disk_gb > 0 && host.free_disk_gb < remainingGB(r)
 
   const releaseAction = (r: Release) => {
     const active = activeForRelease(r.version)
@@ -211,8 +215,10 @@ export const InstallersPage: React.FC<Props> = ({
         </Button>
       )
     }
+    if (missingRestorePath(r)) return <span className="warn-text" role="status">{tr('installersCacheUnavailable')}</span>
+    if (releaseKind === 'ipsw' && cacheError) return <Button onClick={loadCached}>{tr('installersRetry')}</Button>
     return (
-      <Button icon={<Download size={14} />} disabled={spaceShort(r)} onClick={() => download(r.version)}>
+      <Button icon={<Download size={14} />} disabled={spaceShort(r) || (releaseKind === 'ipsw' && cached === null)} onClick={() => download(r.version)}>
         {partial(r) ? tr('installersResume') : tr('installersDownload')}
       </Button>
     )

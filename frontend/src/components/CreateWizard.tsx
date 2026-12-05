@@ -45,11 +45,10 @@ import {
   toggleWizardBorderless,
 } from '../lib/displayResolution'
 import { CachedInstaller, CreateOpts, DriverSummary, HostReport, Locale, Release, Task, ValidationIssue, VMNetworkSettings } from '../types'
-import { findActiveInstallerTask, taskInstallerPhase, taskStopAction, taskTitle } from '../lib/tasks'
+import { findActiveInstallerTask, findRunningRestoreTask, taskInstallerPhase, taskStopAction, taskTitle } from '../lib/tasks'
 import { isMacOSDriver } from '../lib/endpoints'
 import { defaultGuestDriver, hasRestoreImagePicker, restoreImageField } from '../lib/guestDrivers'
 import { RestoreImageSource } from './RestoreImageSource'
-import { vmRefKey } from '../lib/vmRef'
 import { Button, IconButton } from '../ui/controls'
 import { NumberField, OptionCards, PopupSelect, RangeField, ScreenArt, Segmented, SetGroup, SetRow, Switch } from '../ui/settings'
 import { Modal } from '../ui/dialog'
@@ -292,8 +291,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, drivers, fixedMode
   const memMax = Math.max(Math.floor((host.total_ram_gb || 16) * 0.85), memRec, 4)
   const memGB = Math.round(parseMemoryGB(opts.memory) ?? memRec)
   const steps: I18nKey[] = ['step1', 'step2', 'step3', 'step4', 'step5']
-  const ref = vmRefKey({ driver_id: driverID, name: opts.name.trim() })
-  const restoreTask = driverCreating ? tasks.find((task) => task.kind === 'vm-restore' && task.status === 'running' && task.vm === ref) : undefined
+  const restoreTask = driverCreating ? findRunningRestoreTask(tasks, driverID, opts.name) : undefined
 
   return (
     <Modal className="wizard-dialog" title={tr('wizardTitle')} closeLabel={tr('close')} dismissable={!driverCreating} onClose={onClose}>

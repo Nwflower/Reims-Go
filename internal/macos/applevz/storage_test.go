@@ -51,9 +51,7 @@ func TestInventoryIgnoresUnknownAndDamagedInstances(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(root, "unknown"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(vm.dir, filepath.Join(root, "link")); err != nil {
-		t.Skipf("cannot create a symlink: %v", err)
-	}
+	linkErr := os.Symlink(vm.dir, filepath.Join(root, "link"))
 	if err := os.WriteFile(vm.path(configFile), []byte("not JSON"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -61,11 +59,31 @@ func TestInventoryIgnoresUnknownAndDamagedInstances(t *testing.T) {
 	if err != nil || len(list) != 1 || list[0].State != "broken" || list[0].Name != vm.name || list[0].PID != nil {
 		t.Fatalf("inventory = %v, %v", list, err)
 	}
-	if err := d.Delete(t.Context(), "link", false, nil, nil); err == nil {
-		t.Fatal("deleted through a linked directory")
-	}
+	t.Run("linked directory", func(t *testing.T) {
+		if linkErr != nil {
+			t.Skipf("cannot create a symlink: %v", linkErr)
+		}
+		if err := d.Delete(t.Context(), "link", false, nil, nil); err == nil {
+			t.Fatal("deleted through a linked directory")
+		}
+	})
+	t.Run("held runner lock", func(t *testing.T) {
+		lock, err := acquireLock(vm.path(runnerLock), true)
+		if err != nil || lock == nil {
+			t.Fatalf("acquire test runner lock: %v", err)
+		}
+		// This cleanup runs before the parent deletes the instance or its TempDir.
+		t.Cleanup(func() {
+			if err := lock.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+		if err := d.Delete(t.Context(), vm.name, false, nil, nil); err == nil {
+			t.Fatal("deleted an instance whose runner lock was held")
+		}
+	})
 	if err := d.Delete(t.Context(), vm.name, false, nil, nil); err != nil {
-		t.Fatal(err)
+		t.Fatalf("delete broken VM: %v", err)
 	}
 	if _, err := os.Stat(vm.dir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("broken VM not cleaned up: %v", err)

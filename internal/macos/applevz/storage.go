@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/driver"
@@ -243,7 +244,7 @@ func openRegular(path string, flags int) (*os.File, error) {
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	f, err := os.OpenFile(path, flags|safeOpenFlags, 0o600)
+	f, err := openFile(path, flags)
 	if err != nil {
 		return nil, err
 	}
@@ -251,6 +252,20 @@ func openRegular(path string, flags int) (*os.File, error) {
 		return nil, errors.Join(err, f.Close())
 	}
 	return f, nil
+}
+
+func openFile(path string, flags int) (*os.File, error) {
+	if runtime.GOOS != "windows" || filepath.Base(path) != runnerLock {
+		return os.OpenFile(path, flags|safeOpenFlags, 0o600)
+	}
+	// Windows requires delete sharing to unlink the held runtime lock during
+	// Delete. Root.OpenFile enables it without releasing the owner's lock.
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return root.OpenFile(runnerLock, flags, 0o600)
 }
 
 func validateOpened(path string, f *os.File) error {

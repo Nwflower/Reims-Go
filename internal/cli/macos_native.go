@@ -60,28 +60,15 @@ func printAppleUsage(loc i18n.Locale) {
 	}
 }
 
-func printNativeDoctor(loc i18n.Locale, rep host.Report, cfg *config.Config, asJSON bool, probeErr error) error {
-	status := i18n.T(loc, "doctor.apple_virtualization.ready")
-	detail := ""
-	if probeErr != nil {
-		detail = i18n.FormatCLIError(loc, probeErr)
-		status = i18n.T(loc, "doctor.apple_virtualization.unavailable")
+func printAppleVirtualizationStatus(loc i18n.Locale, status *host.AppleVirtualizationStatus) {
+	key := "doctor.apple_virtualization.ready"
+	if !status.Ready {
+		key = "doctor.apple_virtualization.unavailable"
 	}
-	rep.AppleVirtualization = &host.AppleVirtualizationStatus{Ready: probeErr == nil, Detail: detail}
-	if asJSON {
-		return printJSON(map[string]any{"host": rep, "config": cfg, "runtime": nil})
+	fmt.Printf("%-36s: %s\n", "Apple Virtualization", i18n.T(loc, key))
+	if status.Detail != "" {
+		fmt.Fprintln(os.Stderr, status.Detail)
 	}
-	fmt.Printf("=== %s ===\n", i18n.T(loc, "doctor.title"))
-	fmt.Printf("%-36s: %s/%s\n", i18n.T(loc, "doctor.os"), rep.OS, rep.Arch)
-	fmt.Printf("%-36s: %dC / %dT\n", i18n.T(loc, "doctor.cpu"), rep.PhysicalCores, rep.LogicalCPUs)
-	if rep.MemoryUsageKnown {
-		fmt.Printf("%-36s: %s\n", i18n.T(loc, "doctor.ram"), i18n.T(loc, "doctor.ram.detail", rep.TotalRAMGB, rep.AvailRAMGB))
-	}
-	fmt.Printf("Apple Virtualization: %s\n", status)
-	if detail != "" {
-		fmt.Fprintln(os.Stderr, detail)
-	}
-	return nil
 }
 
 func requireDirectNetwork(vm driver.VMInfo) error {

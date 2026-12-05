@@ -583,6 +583,7 @@ export type I18nKey =
   | "imagesSourcesLabel"
   | "importRuntime"
   | "installersAvailable"
+  | "installersCacheUnavailable"
   | "installersCreateVM"
   | "installersDelete"
   | "installersDeleteConfirm"

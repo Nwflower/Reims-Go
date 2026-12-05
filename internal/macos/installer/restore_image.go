@@ -47,9 +47,13 @@ func LatestRestore(ctx context.Context) (Release, error) {
 	return r, nil
 }
 
+func restoreImageName(version, build string) string {
+	return "UniversalMac_" + version + "_" + build + "_Restore.ipsw"
+}
+
 func restoreFilename(r Release) (string, error) {
 	u, err := url.Parse(r.URL)
-	name := "UniversalMac_" + r.Version + "_" + r.Build + "_Restore.ipsw"
+	name := restoreImageName(r.Version, r.Build)
 	if err != nil || !appleRestoreURL(u) || !restoreNamePattern.MatchString(name) || path.Base(u.Path) != name {
 		return "", errors.New("Apple restore catalog returned an invalid image")
 	}
@@ -188,8 +192,11 @@ func (c RestoreCache) download(ctx context.Context, r Release, name string, clie
 		if err != nil {
 			return err
 		}
+		if !restoreNamePattern.MatchString(restoreImageName(image.Version, image.Build)) {
+			return errors.New("Nivfold returned invalid or incomplete restore image metadata")
+		}
 		if image.Version != r.Version || image.Build != r.Build {
-			return errors.New("downloaded restore image does not match the Apple catalog")
+			return &fetch.InvalidDownloadError{Err: errors.New("downloaded restore image does not match the Apple catalog")}
 		}
 		return nil
 	})
@@ -239,7 +246,7 @@ func verifyRestoreFile(ctx context.Context, path string, size int64, digest stri
 		return err
 	}
 	if size > 0 && info.Size() != size {
-		return errors.New("restore image size does not match Apple's download metadata")
+		return &fetch.InvalidDownloadError{Err: errors.New("restore image size does not match Apple's download metadata")}
 	}
 	if digest == "" {
 		return nil
@@ -260,7 +267,7 @@ func verifyRestoreFile(ctx context.Context, path string, size int64, digest stri
 		}
 	}
 	if hex.EncodeToString(h.Sum(nil)) != digest {
-		return errors.New("restore image SHA-256 does not match Apple's download metadata")
+		return &fetch.InvalidDownloadError{Err: errors.New("restore image SHA-256 does not match Apple's download metadata")}
 	}
 	return nil
 }

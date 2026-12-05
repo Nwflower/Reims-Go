@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/atomicfile"
@@ -225,6 +226,97 @@ func TestCancelledStartStopsOnlyItsRunner(t *testing.T) {
 	}
 	if text, err := d.ReadLogs(t.Context(), "slow", false); err != nil || !strings.Contains(text, "stopped expected owner") {
 		t.Fatalf("runner did not verify owner: %q, %v", text, err)
+	}
+}
+
+func TestWaitForStartRecoversFromTransientStatusErrors(t *testing.T) {
+	vm := newStartStatusFixture(t)
+	const pid = 123
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- waitForStart(ctx, vm, pid, make(chan error)) }()
+
+		for _, data := range []string{
+			`{"state":`,
+			`{"state":"ready","pid":123}`,
+			`{"state":"running","pid":456}`,
+			`{"state":"starting","pid":123}`,
+		} {
+			writeStartStatus(t, vm, data)
+			time.Sleep(100 * time.Millisecond)
+			synctest.Wait()
+			select {
+			case err := <-done:
+				t.Fatalf("startup ended after status %s: %v", data, err)
+			default:
+			}
+		}
+		writeStartStatus(t, vm, `{"state":"running","pid":123}`)
+		if err := <-done; err != nil {
+			t.Fatalf("startup did not recover: %v", err)
+		}
+	})
+}
+
+func TestWaitForStartReportsLastStatusError(t *testing.T) {
+	for _, exitEarly := range []bool{false, true} {
+		name := "deadline"
+		if exitEarly {
+			name = "runner exit"
+		}
+		t.Run(name, func(t *testing.T) {
+			vm := newStartStatusFixture(t)
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				exited, done := make(chan error, 1), make(chan error, 1)
+				go func() { done <- waitForStart(ctx, vm, 123, exited) }()
+
+				writeStartStatus(t, vm, `{"state":`)
+				time.Sleep(100 * time.Millisecond)
+				synctest.Wait()
+				writeStartStatus(t, vm, `{"state":"ready","pid":123}`)
+				time.Sleep(100 * time.Millisecond)
+				synctest.Wait()
+				writeStartStatus(t, vm, `{"state":"running","pid":456}`)
+				time.Sleep(100 * time.Millisecond)
+				synctest.Wait()
+
+				want := context.DeadlineExceeded
+				if exitEarly {
+					want = errors.New("test runner exited")
+					exited <- want
+				}
+				err := <-done
+				if !errors.Is(err, want) || !strings.Contains(err.Error(), "invalid runner status") || strings.Contains(err.Error(), "read runner status") {
+					t.Fatalf("want %v and only the most recent status error, got %v", want, err)
+				}
+			})
+		})
+	}
+}
+
+func newStartStatusFixture(t *testing.T) instance {
+	t.Helper()
+	vm := instance{dir: t.TempDir()}
+	lock, err := acquireLock(vm.path(runnerLock), true)
+	if err != nil || lock == nil {
+		t.Fatalf("acquire test runner lock: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := lock.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return vm
+}
+
+func writeStartStatus(t *testing.T, vm instance, status string) {
+	t.Helper()
+	if err := atomicfile.Write(vm.path(statusFile), []byte(status), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 

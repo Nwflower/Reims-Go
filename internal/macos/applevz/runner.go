@@ -262,19 +262,22 @@ func (d *Driver) launch(ctx context.Context, vm instance) error {
 func waitForStart(ctx context.Context, vm instance, pid int, exited <-chan error) error {
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
+	var lastStatusErr error
 	for {
 		select {
 		case err := <-exited:
-			if err != nil {
-				return err
+			if err == nil {
+				err = errors.New("runner exited before the VM started")
 			}
-			return errors.New("runner exited before the VM started")
+			return errors.Join(err, lastStatusErr)
 		case <-ctx.Done():
-			return ctx.Err()
+			return errors.Join(ctx.Err(), lastStatusErr)
 		case <-ticker.C:
 			status, err := vm.status()
 			if err != nil {
-				return err
+				// A status check can race with the runner publishing its state.
+				lastStatusErr = fmt.Errorf("last startup status check: %w", err)
+				continue
 			}
 			if status.PID == pid && status.State == "running" {
 				return nil

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadTestModule } from './load-test-module.mjs'
 
-const { creatingVMTasks, currentTask, findActiveCachedTask, findActiveInstallerTask, groupUnmatchedInstallerTasks, pruneFinishedTasks, taskDetail, taskStopAction, taskTitle, upsertTask } =
+const { creatingVMTasks, currentTask, findActiveCachedTask, findActiveInstallerTask, findRunningRestoreTask, groupUnmatchedInstallerTasks, pruneFinishedTasks, taskDetail, taskStopAction, taskTitle, upsertTask } =
   await loadTestModule(`export * from './lib/tasks'`)
 
 const task = (id, overrides = {}) => ({
@@ -57,6 +57,17 @@ test('guest restore is labeled as installing and can be canceled, not paused', (
   const restore = task('macOS', { kind: 'vm-restore', installer_kind: '', installer_phase: '' })
   assert.equal(taskTitle('en-US', restore), 'Installing macOS on macOS')
   assert.deepEqual(taskStopAction('en-US', restore), { kind: 'cancel', label: 'Cancel creation' })
+})
+
+test('restore progress and cancel target the matching driver and case-preserved VM name', () => {
+  const running = task('native', { kind: 'vm-restore', vm: 'builtin.driver.apple-vz:Test VM' })
+  const otherDriver = { ...running, id: 'other', vm: 'example.driver:Test VM' }
+  const finished = { ...running, id: 'finished', status: 'done' }
+  const tasks = [otherDriver, finished, running]
+  assert.equal(findRunningRestoreTask(tasks, 'builtin.driver.apple-vz', ' Test VM '), running)
+  assert.equal(findRunningRestoreTask(tasks, 'example.driver', 'Test VM'), otherDriver)
+  assert.equal(findRunningRestoreTask(tasks, 'builtin.driver.apple-vz', 'test vm'), undefined)
+  assert.equal(findRunningRestoreTask(tasks, '', 'Test VM'), undefined)
 })
 
 test('creatingVMTasks lists only running vm-create tasks not yet present in vms, oldest first', () => {

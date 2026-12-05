@@ -13,10 +13,16 @@ import (
 	"github.com/Nwflower/reims-go/internal/atomicfile"
 )
 
-// ResumeValidated downloads directly from the supplied client when the source
-// supplies no digest. A strong ETag binds a partial to the same representation;
-// only a complete, consumer-validated file is published. Do not use it for assets
-// that have a published checksum (use Resume instead).
+// InvalidDownloadError marks a validation failure that proves the bytes are bad.
+// Other validation failures leave the staged bytes and ETag available for retry.
+type InvalidDownloadError struct{ Err error }
+
+func (e *InvalidDownloadError) Error() string { return e.Err.Error() }
+func (e *InvalidDownloadError) Unwrap() error { return e.Err }
+
+// ResumeValidated downloads directly from the supplied client. A strong ETag
+// binds a partial to the same representation; only a complete, consumer-validated
+// file is published. The validator checks any consumer-specific integrity data.
 func ResumeValidated(ctx context.Context, client *http.Client, url, final, part string, maxBytes int64,
 	onProgress Progress, validate func(context.Context, string) error) error {
 	if onProgress == nil {
@@ -45,7 +51,11 @@ func ResumeValidated(ctx context.Context, client *http.Client, url, final, part 
 		if ctx.Err() != nil {
 			return ctx.Err() // Keep the partial so validation can be retried.
 		}
-		return errors.Join(err, removeDownloadPart(part), removeDownloadPart(part+".etag"))
+		var invalid *InvalidDownloadError
+		if errors.As(err, &invalid) {
+			return errors.Join(err, removeDownloadPart(part+".etag"), removeDownloadPart(part))
+		}
+		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -120,14 +130,25 @@ func transferValidated(ctx context.Context, client *http.Client, url, part, vali
 	if err != nil {
 		return false, err
 	}
-	defer resp.Body.Close()
-	if encoding := resp.Header.Get("Content-Encoding"); encoding != "" && !strings.EqualFold(encoding, "identity") {
-		return false, errors.New("download returned an unexpected content encoding")
+	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable && have > 0 {
+		// A 416 body is not image data; close it before any follow-up request.
+		resp.Body.Close()
+		if !confirmedCompleteRange(client, req, resp, validator, have) {
+			return true, nil
+		}
+		if err := checkValidatedSize(part, have); err != nil {
+			return false, err
+		}
+		progress(have, have)
+		return false, nil
 	}
+	defer resp.Body.Close()
+	tag := singleHeader(resp.Header, "ETag")
+	contentRange := singleHeader(resp.Header, "Content-Range")
 	flags, total := os.O_CREATE|os.O_WRONLY, resp.ContentLength
 	switch resp.StatusCode {
 	case http.StatusPartialContent:
-		if have == 0 || resp.Header.Get("ETag") != validator || !validTailRange(resp.Header.Get("Content-Range"), have, resp.ContentLength) {
+		if have == 0 || tag != validator || !validTailRange(contentRange, have, resp.ContentLength) {
 			if have > 0 {
 				return true, nil
 			}
@@ -136,29 +157,63 @@ func transferValidated(ctx context.Context, client *http.Client, url, part, vali
 		flags, total = flags|os.O_APPEND, have+resp.ContentLength
 	case http.StatusOK:
 		have, flags = 0, flags|os.O_TRUNC
-	case http.StatusRequestedRangeNotSatisfiable:
-		if have > 0 {
-			return true, nil
-		}
-		fallthrough
 	default:
 		return false, fmt.Errorf("download: HTTP %d", resp.StatusCode)
+	}
+	if !identityEncoding(resp) {
+		return false, errors.New("download returned an unexpected content encoding")
 	}
 	if total <= 0 || total > maxBytes {
 		return false, fmt.Errorf("download has an invalid content length: %d", total)
 	}
 	if have == 0 {
-		if err := resetDownloadValidator(part, resp.Header.Get("ETag")); err != nil {
+		if err := resetDownloadValidator(part, tag); err != nil {
 			return false, err
 		}
 	}
 	if err := copyBody(resp.Body, cancel, part, flags, have, total, total, 45*time.Second, "restore image", progress); err != nil {
 		return false, err
 	}
-	if info, err := plainDownloadFile(part); err != nil || info == nil || info.Size() != total {
-		return false, errors.Join(errors.New("restore image download is incomplete"), err)
+	return false, checkValidatedSize(part, total)
+}
+
+func confirmedCompleteRange(client *http.Client, req *http.Request, resp *http.Response, validator string, have int64) bool {
+	if !completeRange(singleHeader(resp.Header, "Content-Range"), have) {
+		return false
 	}
-	return false, nil
+	if tags := resp.Header.Values("ETag"); len(tags) != 0 {
+		return len(tags) == 1 && tags[0] == validator
+	}
+
+	// Some servers do not send ETag on 416. Confirm the same unencoded
+	// representation via a bounded conditional HEAD, never from length alone.
+	ctx, cancel := context.WithTimeout(req.Context(), 5*time.Second)
+	defer cancel()
+	head := req.Clone(ctx)
+	head.Method = http.MethodHead
+	head.Header.Del("Range")
+	head.Header.Del("If-Range")
+	head.Header.Set("If-Match", validator)
+	meta, err := client.Do(head)
+	if err != nil {
+		return false
+	}
+	defer meta.Body.Close()
+	return meta.StatusCode == http.StatusOK && meta.Request != nil && resp.Request != nil &&
+		meta.Request.URL.String() == resp.Request.URL.String() &&
+		singleHeader(meta.Header, "ETag") == validator && meta.ContentLength == have && identityEncoding(meta)
+}
+
+func identityEncoding(resp *http.Response) bool {
+	encodings := resp.Header.Values("Content-Encoding")
+	return !resp.Uncompressed && (len(encodings) == 0 || len(encodings) == 1 && strings.EqualFold(encodings[0], "identity"))
+}
+
+func checkValidatedSize(part string, total int64) error {
+	if info, err := plainDownloadFile(part); err != nil || info == nil || info.Size() != total {
+		return errors.Join(errors.New("restore image download is incomplete"), err)
+	}
+	return nil
 }
 
 func resetDownloadValidator(part, tag string) error {
@@ -174,9 +229,28 @@ func resetDownloadValidator(part, tag string) error {
 	return atomicfile.Write(part+".etag", []byte(tag), 0o600)
 }
 
+func singleHeader(header http.Header, name string) string {
+	if values := header.Values(name); len(values) == 1 {
+		return values[0]
+	}
+	return ""
+}
+
 func strongETag(tag string) bool {
-	return len(tag) >= 2 && len(tag) <= 1024 && tag[0] == '"' && tag[len(tag)-1] == '"' &&
-		!strings.ContainsAny(tag[1:len(tag)-1], "\"\r\n")
+	if len(tag) < 2 || len(tag) > 1024 || tag[0] != '"' || tag[len(tag)-1] != '"' {
+		return false
+	}
+	for i := 1; i < len(tag)-1; i++ {
+		if b := tag[i]; b <= ' ' || b == '"' || b == '\x7f' {
+			return false
+		}
+	}
+	return true
+}
+
+func completeRange(header string, have int64) bool {
+	length, ok := strings.CutPrefix(header, "bytes */")
+	return ok && strings.TrimLeft(length, "0") == strconv.FormatInt(have, 10)
 }
 
 func validTailRange(header string, have, length int64) bool {

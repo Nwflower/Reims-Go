@@ -35,3 +35,7 @@ export function matchesRestoreImage(image: CachedInstaller, version: string, bui
 export function cachedRestoreImage(cached: CachedInstaller[], version: string, build: string): CachedInstaller | undefined {
   return cached.find((image) => !image.partial && !!image.path && matchesRestoreImage(image, version, build))
 }
+
+export function restoreImagePathMissing(cached: CachedInstaller[], version: string, build: string): boolean {
+  return cached.some((image) => !image.partial && !image.path && matchesRestoreImage(image, version, build))
+}

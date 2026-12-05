@@ -1,9 +1,7 @@
 package host
 
 import (
-	"errors"
 	"math"
-	"os"
 	"path/filepath"
 
 	"golang.org/x/sys/unix"
@@ -22,13 +20,16 @@ func inspectPlatformResources(report *Report) {
 			report.MemoryUsageKnown = true
 		}
 	}
-	for dir := filepath.Clean(report.DataRoot); ; dir = filepath.Dir(dir) {
-		if free, ok := FreeGB(dir); ok {
-			report.FreeDiskGB = free
-			break
+	report.FreeDiskGB = darwinDataFreeGB(report.DataRoot, FreeGB)
+}
+
+func darwinDataFreeGB(path string, probe func(string) (float64, bool)) float64 {
+	for dir := filepath.Clean(path); ; dir = filepath.Dir(dir) {
+		if free, ok := probe(dir); ok {
+			return free
 		}
-		if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) || filepath.Dir(dir) == dir {
-			break
+		if filepath.Dir(dir) == dir {
+			return 0
 		}
 	}
 }

@@ -227,7 +227,7 @@ func writeMovedVMRegistry(t *testing.T, oldRoot, newRoot string) (oldVMDir, newV
 	if err := os.MkdirAll(newVMDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(newVMDir, "vm.toml"), []byte("disk = \"disk.qcow2\"\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(newVMDir, "vm.toml"), []byte("name = \"macos-tahoe\"\ndisk = \"disk.qcow2\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	oldVMDir = filepath.Join(datamigrate.VMRoot(oldRoot), "macos-tahoe")

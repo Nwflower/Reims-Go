@@ -87,24 +87,37 @@ func relocateRegisteredVMsInDir(registryDir, dataRoot, previousDataRoot string) 
 	if err != nil {
 		return 0, err
 	}
-	var registry registeredVMRegistry
+	// Preserve fields written by other versions of reims-ctl.
+	var registry map[string]any
 	if err := toml.Unmarshal(raw, &registry); err != nil {
 		return 0, fmt.Errorf("parse %s: %w", path, err)
+	}
+	entries, ok := registry["vm"].([]any)
+	if !ok && registry["vm"] != nil {
+		return 0, fmt.Errorf("invalid VM entries in %s", path)
 	}
 
 	defaultVMsDir := filepath.Join((&config.Config{DataRoot: dataRoot}).XDGDataDir(), "reims-ctl", "vms")
 	updated := 0
-	for i := range registry.VMs {
-		entry := &registry.VMs[i]
-		if entry.Name == "" || strings.TrimSpace(entry.Dir) == "" {
+	for _, value := range entries {
+		entry, ok := value.(map[string]any)
+		if !ok {
+			return 0, fmt.Errorf("invalid VM entry in %s", path)
+		}
+		name, nameOK := entry["name"].(string)
+		dir, dirOK := entry["dir"].(string)
+		if (!nameOK && entry["name"] != nil) || (!dirOK && entry["dir"] != nil) {
+			return 0, fmt.Errorf("invalid VM name or directory in %s", path)
+		}
+		if name == "" || strings.TrimSpace(dir) == "" {
 			continue
 		}
-		cleanDir := filepath.Clean(entry.Dir)
-		nextDir, ok := relocatedVMDir(cleanDir, dataRoot, previousDataRoot, defaultVMsDir)
+		cleanDir := filepath.Clean(dir)
+		nextDir, ok := relocatedVMDir(name, cleanDir, dataRoot, previousDataRoot, defaultVMsDir)
 		if !ok || samePathString(cleanDir, nextDir) {
 			continue
 		}
-		entry.Dir = nextDir
+		entry["dir"] = nextDir
 		updated++
 	}
 	if updated == 0 {
@@ -120,7 +133,7 @@ func relocateRegisteredVMsInDir(registryDir, dataRoot, previousDataRoot string) 
 	return updated, nil
 }
 
-func relocatedVMDir(cleanDir, dataRoot, previousDataRoot, defaultVMsDir string) (string, bool) {
+func relocatedVMDir(name, cleanDir, dataRoot, previousDataRoot, defaultVMsDir string) (string, bool) {
 	if previousDataRoot != "" && !samePathString(previousDataRoot, dataRoot) {
 		if rel, ok := relativeSubpath(previousDataRoot, cleanDir); ok {
 			candidate := filepath.Join(dataRoot, rel)
@@ -131,15 +144,19 @@ func relocatedVMDir(cleanDir, dataRoot, previousDataRoot, defaultVMsDir string) 
 	}
 	// The saved data root may already have been updated by an older client.
 	// Fall back to the managed layout even if the previous root was unrelated.
-	if hasVMConfig(cleanDir) {
-		return "", false
-	}
 	leaf, ok := managedDefaultVMLeaf(cleanDir)
 	if !ok {
 		return "", false
 	}
+	if _, err := os.Stat(filepath.Join(cleanDir, "vm.toml")); !errors.Is(err, os.ErrNotExist) {
+		return "", false
+	}
 	candidate := filepath.Join(defaultVMsDir, leaf)
-	if hasVMConfig(candidate) {
+	var cfg struct {
+		Name string `toml:"name"`
+	}
+	if raw, err := readVMMetadata(filepath.Join(candidate, "vm.toml")); err == nil &&
+		toml.Unmarshal(raw, &cfg) == nil && cfg.Name == name {
 		return candidate, true
 	}
 	return "", false
@@ -149,6 +166,9 @@ func relocatedVMDir(cleanDir, dataRoot, previousDataRoot, defaultVMsDir string) 
 // the managed default layout (<root>/data/reims-ctl/vms/<leaf>), so an
 // unmounted external or custom VM path is never mistaken for a moved default VM.
 func managedDefaultVMLeaf(cleanDir string) (string, bool) {
+	if !filepath.IsAbs(cleanDir) {
+		return "", false
+	}
 	leaf := strings.TrimSpace(filepath.Base(cleanDir))
 	if leaf == "" || leaf == "." || leaf == ".." || leaf == string(filepath.Separator) {
 		return "", false

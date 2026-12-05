@@ -283,6 +283,10 @@ func openPayloadStream(r io.Reader) (io.Reader, func(), error) {
 	}
 }
 
+// Apple payloads use 16 MiB chunks. Allow up to 32 MiB per stored or decoded
+// chunk, and limit how many chunks can hold buffers at the same time.
+const maxPBZXChunkBytes = 32 << 20
+
 // pbzxReader decodes Apple's PBZX chunked stream into a contiguous CPIO stream,
 // decompressing independent XZ chunks concurrently across bounded workers while
 // preserving strict sequential chunk order.
@@ -291,6 +295,7 @@ type pbzxReader struct {
 	started bool
 	cur     *bytes.Reader
 	results chan chan pbzxChunkResult
+	slots   chan struct{}
 	cancel  chan struct{}
 	once    sync.Once
 }
@@ -323,38 +328,23 @@ func (p *pbzxReader) start() error {
 	}
 	workers := min(max(runtime.GOMAXPROCS(0), 1), 4)
 	p.results = make(chan chan pbzxChunkResult, workers)
-	sem := make(chan struct{}, workers)
+	p.slots = make(chan struct{}, workers)
 
 	go func() {
 		defer close(p.results)
 		for {
-			var chunkHdr [16]byte
-			if _, err := io.ReadFull(p.src, chunkHdr[:]); err != nil {
-				if err == io.EOF {
-					return
-				}
-				ch := make(chan pbzxChunkResult, 1)
-				ch <- pbzxChunkResult{err: fmt.Errorf("read pbzx chunk header: %w", err)}
-				select {
-				case p.results <- ch:
-				case <-p.cancel:
-				}
+			select {
+			case <-p.cancel:
 				return
+			case p.slots <- struct{}{}:
 			}
-			uncompLen := binary.BigEndian.Uint64(chunkHdr[0:8])
-			compLen := binary.BigEndian.Uint64(chunkHdr[8:16])
-			if compLen == 0 {
+			data, decodedLen, err := p.readChunk()
+			switch {
+			case err == io.EOF:
+				return
+			case err == nil && len(data) == 0:
+				<-p.slots
 				continue
-			}
-			data, err := io.ReadAll(io.LimitReader(p.src, int64(compLen)))
-			if err != nil {
-				ch := make(chan pbzxChunkResult, 1)
-				ch <- pbzxChunkResult{err: fmt.Errorf("read pbzx chunk: %w", err)}
-				select {
-				case p.results <- ch:
-				case <-p.cancel:
-				}
-				return
 			}
 			ch := make(chan pbzxChunkResult, 1)
 			select {
@@ -362,33 +352,62 @@ func (p *pbzxReader) start() error {
 			case <-p.cancel:
 				return
 			}
-			if compLen == uncompLen || len(data) < 6 || !bytes.Equal(data[:6], []byte{0xfd, '7', 'z', 'X', 'Z', 0x00}) {
+			if err != nil {
+				ch <- pbzxChunkResult{err: err}
+				return
+			}
+			if len(data) == decodedLen {
 				ch <- pbzxChunkResult{data: data}
 				continue
 			}
-			select {
-			case sem <- struct{}{}:
-			case <-p.cancel:
-				return
-			}
-			go func(raw []byte, out chan<- pbzxChunkResult) {
-				defer func() { <-sem }()
-				xr, err := xz.NewReader(bytes.NewReader(raw))
-				if err != nil {
-					out <- pbzxChunkResult{err: fmt.Errorf("decode pbzx xz chunk: %w", err)}
-					return
-				}
-				decoded, err := io.ReadAll(xr)
-				if err != nil {
-					out <- pbzxChunkResult{err: fmt.Errorf("read pbzx xz chunk: %w", err)}
-					return
-				}
-				out <- pbzxChunkResult{data: decoded}
-			}(data, ch)
+			go func() {
+				decoded, err := decodePBZXXZChunk(data, decodedLen)
+				ch <- pbzxChunkResult{data: decoded, err: err}
+			}()
 		}
 	}()
 	p.started = true
 	return nil
+}
+
+func (p *pbzxReader) readChunk() ([]byte, int, error) {
+	var header [16]byte
+	if _, err := io.ReadFull(p.src, header[:]); err != nil {
+		if err == io.EOF {
+			return nil, 0, io.EOF
+		}
+		return nil, 0, fmt.Errorf("read pbzx chunk header: %w", err)
+	}
+	decodedLen := binary.BigEndian.Uint64(header[:8])
+	storedLen := binary.BigEndian.Uint64(header[8:])
+	if storedLen > maxPBZXChunkBytes || decodedLen > maxPBZXChunkBytes ||
+		(storedLen == 0) != (decodedLen == 0) {
+		return nil, 0, fmt.Errorf("invalid pbzx chunk lengths: stored %d, decoded %d", storedLen, decodedLen)
+	}
+	data := make([]byte, int(storedLen))
+	if _, err := io.ReadFull(p.src, data); err != nil {
+		return nil, 0, fmt.Errorf("read pbzx chunk: %w", err)
+	}
+	return data, int(decodedLen), nil
+}
+
+func decodePBZXXZChunk(data []byte, decodedLen int) ([]byte, error) {
+	xr, err := xz.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("decode pbzx xz chunk: %w", err)
+	}
+	decoded := make([]byte, decodedLen)
+	if _, err := io.ReadFull(xr, decoded); err != nil {
+		return nil, fmt.Errorf("read pbzx xz chunk: %w", err)
+	}
+	var extra [1]byte
+	if _, err := io.ReadFull(xr, extra[:]); err != io.EOF {
+		if err == nil {
+			return nil, errors.New("pbzx xz chunk exceeds declared decoded length")
+		}
+		return nil, fmt.Errorf("finish reading pbzx xz chunk: %w", err)
+	}
+	return decoded, nil
 }
 
 func (p *pbzxReader) Read(buf []byte) (int, error) {
@@ -405,6 +424,8 @@ func (p *pbzxReader) Read(buf []byte) (int, error) {
 			}
 			if err == io.EOF {
 				p.cur = nil
+				// Keep the slot until the caller has consumed the chunk.
+				<-p.slots
 				continue
 			}
 			return 0, err

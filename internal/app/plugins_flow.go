@@ -171,7 +171,8 @@ func (a *App) initPlugins() {
 		},
 		RegisterGuest: guest.Register,
 	})
-	if err != nil || mgr == nil {
+	if err != nil {
+		a.emitLog("plugin", "Could not initialize plugin manager: "+err.Error())
 		return
 	}
 

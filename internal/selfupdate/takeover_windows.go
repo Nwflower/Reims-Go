@@ -319,6 +319,9 @@ func readPEBuildInfo(path string) (*debug.BuildInfo, error) {
 				break
 			}
 			pos := off + idx
+			if pos+buildInfoHeaderSize > len(data) {
+				break
+			}
 			if pos%16 != 0 {
 				off = pos + 1
 				continue

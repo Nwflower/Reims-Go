@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"time"
 
@@ -63,11 +64,23 @@ func (a *App) resolveVMInfo(driverID, name string) (driver.VMInfo, error) {
 	a.mu.Lock()
 	svc := a.lifecycleSvc
 	a.mu.Unlock()
-	if svc == nil {
-		return driver.VMInfo{}, errors.New("driver lifecycle is not initialized")
+	if svc != nil {
+		_, vm, err := svc.Resolve(context.Background(), driverID, name)
+		return vm, err
 	}
-	_, vm, err := svc.Resolve(context.Background(), driverID, name)
-	return vm, err
+	if driverID != "" && driver.CanonicalDriverID(driverID) != driver.BuiltinReimsMacOSDriverID {
+		return driver.VMInfo{}, fmt.Errorf("driver %q is unavailable without the plugin manager", driverID)
+	}
+	detail, err := a.GetVMDetail(name)
+	if err != nil {
+		return driver.VMInfo{}, err
+	}
+	return driver.VMInfo{
+		Name: detail.Name, DriverID: driver.BuiltinReimsMacOSDriverID,
+		State: detail.State, CPUs: detail.CPUs, Memory: detail.Memory,
+		DiskSummary: detail.Disk, DiskPath: detail.DiskPath(), Directory: detail.Directory,
+		Network: detail.Network, SSHPort: detail.SSHPort,
+	}, nil
 }
 
 func (a *App) GetVMInfo(driverID, name string) (driver.VMInfo, error) {
@@ -224,7 +237,14 @@ func (a *App) ReadVMLogs(driverID, name string, serial bool) (string, error) {
 	svc := a.lifecycleSvc
 	a.mu.Unlock()
 	if svc == nil {
-		return "", errors.New("driver lifecycle is not initialized")
+		if driverID != "" && driver.CanonicalDriverID(driverID) != driver.BuiltinReimsMacOSDriverID {
+			return "", fmt.Errorf("driver %q is unavailable without the plugin manager", driverID)
+		}
+		c, err := a.client()
+		if err != nil {
+			return "", err
+		}
+		return c.ReadLogs(context.Background(), name, serial)
 	}
 	return svc.ReadLogs(context.Background(), driver.VMRef{DriverID: driverID, Name: name}, serial)
 }

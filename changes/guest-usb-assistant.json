@@ -1,0 +1,7 @@
+{
+  "group": "new",
+  "order": 0,
+  "authors": ["yxc0915", "mango6i"],
+  "zh": "新增独立的 macOS USB 助手，可查看客体识别到的 Apple 移动设备，并打开已有的 Guest Tools 安装程序。",
+  "en": "Add a standalone macOS USB Assistant that lists Apple mobile devices visible in the guest and opens the existing Guest Tools installer."
+}

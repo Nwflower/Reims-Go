@@ -34,20 +34,6 @@ function formatCompactCount(n: number): string {
   return String(n)
 }
 
-function formatByteSize(bytes?: number): string {
-  if (!bytes || bytes <= 0) return ''
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-  if (bytes >= 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`
-  return `${bytes} B`
-}
-
-function formatShortDate(iso?: string): string {
-  if (!iso) return ''
-  const ms = Date.parse(iso)
-  if (Number.isNaN(ms)) return ''
-  return new Date(ms).toISOString().slice(0, 10)
-}
-
 function parseTimestamp(iso?: string): number {
   if (!iso) return 0
   const ms = Date.parse(iso)
@@ -60,20 +46,6 @@ function compositeScore(item: MarketCatalogItem, nowMs: number): number {
   const recency = ts > 0 ? 10 / (1 + ageDays / 30) : 0
   const downloads = Math.log1p(Math.max(0, item.entry.downloads ?? 0)) * 2
   return recency + downloads
-}
-
-function entryReleases(item: MarketCatalogItem) {
-  const e = item.entry
-  if (e.releases && e.releases.length > 0) return e.releases
-  return [{
-    version: e.version,
-    channel: e.channel || 'stable',
-    download_url: e.download_url,
-    sha256: e.sha256,
-    size_bytes: e.size_bytes,
-    published_at: e.updated_at,
-    changelog: e.changelog,
-  }]
 }
 
 interface Props {
@@ -102,7 +74,6 @@ export const PluginMarket: React.FC<Props> = ({
   const [query, setQuery] = useState('')
   const [kind, setKind] = useState('')
   const [sortBy, setSortBy] = useState<MarketSortMode>('composite')
-  const [versionPick, setVersionPick] = useState<{ item: MarketCatalogItem; selected: string } | null>(null)
   const [result, setResult] = useState<MarketBrowseResult | null>(null)
   const [syncing, setSyncing] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
@@ -277,22 +248,13 @@ export const PluginMarket: React.FC<Props> = ({
     advancePrompt()
   }
 
-  const openVersionPicker = (item: MarketCatalogItem) => {
-    const list = entryReleases(item)
-    const defaultVer = list.find((r) => r.version === item.entry.version)?.version ?? list[0]?.version ?? item.entry.version
-    setVersionPick({ item, selected: defaultVer })
-  }
-
-  const install = async (item: MarketCatalogItem, version?: string) => {
+  const install = async (item: MarketCatalogItem) => {
     const id = item.entry.id
     if (installingRef.current.has(id)) return
     installingRef.current.add(id)
-    const rel = entryReleases(item).find((r) => r.version === version)
-    setProgress((prev) => ({ ...prev, [id]: { id, phase: 'download', done: 0, total: rel?.size_bytes ?? item.entry.size_bytes ?? 0 } }))
+    setProgress((prev) => ({ ...prev, [id]: { id, phase: 'download', done: 0, total: item.entry.size_bytes ?? 0 } }))
     try {
-      const info = version
-        ? await api.InstallMarketPluginVersion(id, version)
-        : await api.InstallMarketPlugin(id, true)
+      const info = await api.InstallMarketPlugin(id, true)
       await onChanged({})
       if (info && !info.enabled) {
         if (promptTargetIDRef.current) {
@@ -372,7 +334,7 @@ export const PluginMarket: React.FC<Props> = ({
       return (
         <Tip label={tr('pluginMarketVersionTip', { installed: item.installed_version ?? '', version: e.version })}>
           <span>
-            <Button className="market-btn" variant="primary" disabled={!!safeMode} icon={<Download size={13} aria-hidden="true" />} onClick={() => openVersionPicker(item)}>
+            <Button className="market-btn" variant="primary" disabled={!!safeMode} icon={<Download size={13} aria-hidden="true" />} onClick={() => void install(item)}>
               {tr('pluginMarketUpdateShort')}
             </Button>
           </span>
@@ -380,7 +342,7 @@ export const PluginMarket: React.FC<Props> = ({
       )
     }
     return (
-      <Button className="market-btn" disabled={!!safeMode} icon={<Download size={13} aria-hidden="true" />} onClick={() => openVersionPicker(item)}>
+      <Button className="market-btn" disabled={!!safeMode} icon={<Download size={13} aria-hidden="true" />} onClick={() => void install(item)}>
         {tr('pluginMarketInstall')}
       </Button>
     )
@@ -534,73 +496,6 @@ export const PluginMarket: React.FC<Props> = ({
             ? <div ref={sentinel} className="market-sentinel" aria-hidden="true" />
             : items.length > PAGE_SIZE && <div className="market-feed-end">{tr('pluginMarketFeedEnd', { count: items.length })}</div>}
         </>
-      )}
-
-      {versionPick && (
-        <Modal
-          title={tr('pluginMarketPickVersionTitle')}
-          subtitle={locText(versionPick.item.entry.name, locale, versionPick.item.entry.id)}
-          closeLabel={tr('close')}
-          onClose={() => setVersionPick(null)}
-        >
-          <div className="dialog-body">
-            <div className="market-version-list" role="radiogroup" aria-label={tr('pluginMarketPickVersionTitle')}>
-              {entryReleases(versionPick.item).map((rel) => {
-                const selected = versionPick.selected === rel.version
-                const isCurrent = versionPick.item.installed && versionPick.item.installed_version === rel.version
-                const notes = locText(rel.changelog, locale, '')
-                const date = formatShortDate(rel.published_at)
-                const size = formatByteSize(rel.size_bytes)
-                return (
-                  <label
-                    key={rel.version}
-                    className={`market-version-opt${selected ? ' is-selected' : ''}`}
-                  >
-                    <input
-                      type="radio"
-                      name="market-version"
-                      checked={selected}
-                      onChange={() => setVersionPick({ ...versionPick, selected: rel.version })}
-                    />
-                    <div className="market-version-main">
-                      <div className="market-version-head">
-                        <span className="market-card-version">v{rel.version}</span>
-                        {rel.channel === 'alpha' && (
-                          <span className="market-alpha-badge">{tr('pluginMarketAlphaTag')}</span>
-                        )}
-                        {isCurrent && (
-                          <span className="market-version-current">{tr('pluginMarketCurrentVersion')}</span>
-                        )}
-                        <span className="market-version-meta">
-                          {[date, size].filter(Boolean).join(' · ')}
-                        </span>
-                      </div>
-                      {notes && <p className="market-version-notes">{notes}</p>}
-                    </div>
-                  </label>
-                )
-              })}
-            </div>
-          </div>
-          <div className="dialog-foot">
-            <span />
-            <span className="hstack">
-              <Button variant="ghost" onClick={() => setVersionPick(null)}>{tr('cancel')}</Button>
-              <Button
-                variant="primary"
-                disabled={!versionPick.selected || !!safeMode}
-                icon={<Download size={13} aria-hidden="true" />}
-                onClick={() => {
-                  const target = versionPick
-                  setVersionPick(null)
-                  void install(target.item, target.selected)
-                }}
-              >
-                {tr('pluginMarketPickVersionInstall')}
-              </Button>
-            </span>
-          </div>
-        </Modal>
       )}
 
       {prompt && (

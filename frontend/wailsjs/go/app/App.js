@@ -410,10 +410,6 @@ export function QuitApp() {
   return window['go']['app']['App']['QuitApp']();
 }
 
-export function ReadPluginLog(arg1) {
-  return window['go']['app']['App']['ReadPluginLog'](arg1);
-}
-
 export function ReadVMLogs(arg1, arg2, arg3) {
   return window['go']['app']['App']['ReadVMLogs'](arg1, arg2, arg3);
 }

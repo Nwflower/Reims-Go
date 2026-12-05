@@ -1,0 +1,7 @@
+{
+  "group": "improvements",
+  "order": 0,
+  "authors": ["Nwflower"],
+  "zh": "插件日志并入应用日志并标明插件包名，不再使用单独的日志窗口。",
+  "en": "Show plugin logs in the app log, labeled with the plugin ID, instead of a separate log window."
+}

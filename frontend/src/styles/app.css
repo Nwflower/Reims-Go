@@ -980,6 +980,7 @@ button.status-issue + .status-metric { margin-left: 6px; }
   border: 1px solid var(--border-strong); color: var(--text);
   font-size: var(--fs-12); box-shadow: 0 8px 22px rgba(15, 23, 42, 0.16);
   display: flex; gap: var(--sp-2); align-items: center;
+  max-width: min(420px, calc(100vw - 16px)); white-space: pre-line; overflow-wrap: anywhere;
   transform-origin: var(--radix-tooltip-content-transform-origin);
 }
 .tooltip kbd { font-family: var(--font-sans); color: var(--text-3); }
@@ -1946,10 +1947,6 @@ button.status-issue + .status-metric { margin-left: 6px; }
 
 /* What a plugin can do, shown before enabling it */
 .plugin-enable-lead { margin: 0; font-size: var(--fs-13); color: var(--text-2); }
-.plugin-log-pre {
-  margin: 0; font-size: var(--fs-12); line-height: 1.55;
-  white-space: pre-wrap; word-break: break-word;
-}
 .plugin-risk-list {
   margin: 0; padding: 4px 0; list-style: none;
   background: var(--surface-1); border: 1px solid var(--border); border-radius: var(--r-lg);

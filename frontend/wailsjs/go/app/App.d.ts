@@ -216,8 +216,6 @@ export function PreviewCreate(arg1:reims.CreateOpts):Promise<string>;
 
 export function QuitApp():Promise<void>;
 
-export function ReadPluginLog(arg1:string):Promise<string>;
-
 export function ReadVMLogs(arg1:string,arg2:string,arg3:boolean):Promise<string>;
 
 export function RemovePlugin(arg1:string,arg2:boolean):Promise<void>;

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"os"
@@ -124,6 +123,7 @@ func (a *App) initPlugins() {
 	})
 	mgr.Broker().SetVMExitHandler(func(string, string) { a.wakePoll() })
 
+	mgr.Broker().SetLogger(a.emitLog)
 	mgr.Broker().SetNotifier(func(pluginID, title, body string) {
 		a.emitLog("plugin:"+pluginID, title+": "+body)
 	})
@@ -917,43 +917,6 @@ func (a *App) CreateVMWithDriver(req driver.CreateRequest) error {
 	a.wakePoll()
 	a.emitStateChanged()
 	return nil
-}
-
-func (a *App) ReadPluginLog(pluginID string) (string, error) {
-	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
-	if mgr == nil {
-		return "", nil
-	}
-	if pluginID == "" || strings.ContainsAny(pluginID, `/\`) || strings.Contains(pluginID, "..") {
-		return "", errors.New("invalid plugin id")
-	}
-	if _, ok := mgr.Registry().Info(pluginID); !ok {
-		return "", fmt.Errorf("plugin %q not found", pluginID)
-	}
-	logsDir := filepath.Clean(mgr.Layout().LogsDir())
-	logPath := filepath.Clean(mgr.Layout().LogPath(pluginID))
-	if !strings.HasPrefix(strings.ToLower(logPath), strings.ToLower(logsDir+string(os.PathSeparator))) {
-		return "", errors.New("invalid plugin log path")
-	}
-	f, err := os.Open(logPath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return "", nil
-		}
-		return "", err
-	}
-	defer f.Close()
-	const maxLogReadBytes = 2 << 20
-	if st, statErr := f.Stat(); statErr == nil && st.Size() > maxLogReadBytes {
-		_, _ = f.Seek(st.Size()-maxLogReadBytes, io.SeekStart)
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, maxLogReadBytes))
-	if err != nil {
-		return "", err
-	}
-	return host.RedactText(string(raw)), nil
 }
 
 // InspectPluginArchive runs the unified static security scanner on a local .zip

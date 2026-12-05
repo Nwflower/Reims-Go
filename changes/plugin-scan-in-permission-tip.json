@@ -1,0 +1,7 @@
+{
+  "group": "improvements",
+  "order": 0,
+  "authors": ["Nwflower"],
+  "zh": "已安装插件的安全扫描结论改为在权限提示中显示。",
+  "en": "Show the security scan result of installed plugins in their permissions tooltip."
+}

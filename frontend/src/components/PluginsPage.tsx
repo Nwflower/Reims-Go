@@ -1,6 +1,6 @@
 import {
   AlertTriangle, CheckCircle2, ExternalLink, FolderOpen, PackagePlus, Palette,
-  RefreshCw, Settings2, Shield, ShieldAlert, Sparkles, Terminal, Trash2,
+  RefreshCw, Settings2, ShieldAlert, Sparkles, Trash2,
 } from 'lucide-react'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import '../i18n/domains/plugins.gen'
@@ -68,17 +68,14 @@ export const PluginsPage: React.FC<Props> = ({
   const settingsRuntimeWarning = plugins.find((p) => p.id === settingsTarget?.id)?.runtime_warning
   const [settingsValues, setSettingsValues] = useState<Record<string, unknown>>({})
   const settingsSaveQueuesRef = useRef(new Map<string, Promise<void>>())
-  const [logTarget, setLogTarget] = useState<{ id: string; text: string } | null>(null)
   const [removeTarget, setRemoveTarget] = useState<PluginInfo | null>(null)
   const [disableTarget, setDisableTarget] = useState<PluginInfo | null>(null)
   const [deleteSchemeTarget, setDeleteSchemeTarget] = useState<CustomThemeScheme | null>(null)
 
-  // Static risk scan modal state (pre-install .zip preview or installed plugin scan)
-  const [scanModal, setScanModal] = useState<{
-    mode: 'archive' | 'installed'
-    archivePath?: string
-    report: ScanReport
-  } | null>(null)
+  // Static risk scan of a .zip, shown before it is installed
+  const [scanModal, setScanModal] = useState<{ archivePath: string; report: ScanReport } | null>(null)
+  // Scan verdicts of installed plugins by id, filled when their permission tooltip opens
+  const [scanVerdicts, setScanVerdicts] = useState<Record<string, string>>({})
   const [scanBusy, setScanBusy] = useState(false)
 
   // Mount the market (and touch the network) only after its tab is opened.
@@ -100,6 +97,7 @@ export const PluginsPage: React.FC<Props> = ({
         api.GetActiveTheme(),
       ])
       setPlugins(list ?? [])
+      setScanVerdicts({})
       setContribs(ui)
       setActiveTheme(th)
       return { ui, th }
@@ -224,7 +222,7 @@ export const PluginsPage: React.FC<Props> = ({
       if (!path) return
       setScanBusy(true)
       const report = await api.InspectPluginArchive(path)
-      setScanModal({ mode: 'archive', archivePath: path, report })
+      setScanModal({ archivePath: path, report })
     } catch (e) {
       onError(tr('pluginFailScan'), e)
     } finally {
@@ -233,7 +231,7 @@ export const PluginsPage: React.FC<Props> = ({
   }
 
   const confirmInstallScannedArchive = async () => {
-    if (!scanModal || scanModal.mode !== 'archive' || !scanModal.archivePath || scanModal.report.hard_blocked) return
+    if (!scanModal || scanModal.report.hard_blocked) return
     const archivePath = scanModal.archivePath
     setScanBusy(true)
     try {
@@ -248,16 +246,15 @@ export const PluginsPage: React.FC<Props> = ({
     }
   }
 
-  const inspectInstalledPlugin = async (p: PluginInfo) => {
-    setScanBusy(true)
+  const loadScanVerdict = async (p: PluginInfo) => {
+    if (scanVerdicts[p.id]) return
+    let verdict = tr('pluginFailScan')
     try {
-      const report = await api.ScanInstalledPlugin(p.id)
-      setScanModal({ mode: 'installed', report })
+      verdict = locText((await api.ScanInstalledPlugin(p.id)).headline, locale, verdict)
     } catch (e) {
-      onError(tr('pluginFailScan'), e)
-    } finally {
-      setScanBusy(false)
+      console.warn('[plugins] ScanInstalledPlugin failed:', p.id, e)
     }
+    setScanVerdicts((current) => ({ ...current, [p.id]: verdict }))
   }
 
   const linkDevDir = async () => {
@@ -288,7 +285,7 @@ export const PluginsPage: React.FC<Props> = ({
 
   const openPluginSettings = async (p: PluginInfo) => {
     try {
-      const vals = await api.GetPluginSettings(p.id, '')
+      const vals = hasAppSettings(p) ? await api.GetPluginSettings(p.id, '') : null
       setSettingsValues((vals ?? {}) as Record<string, unknown>)
       setSettingsTarget(p)
     } catch (e) {
@@ -314,15 +311,6 @@ export const PluginsPage: React.FC<Props> = ({
       if (settingsSaveQueuesRef.current.get(target.id) === save) {
         settingsSaveQueuesRef.current.delete(target.id)
       }
-    }
-  }
-
-  const openPluginLog = async (p: PluginInfo) => {
-    try {
-      const txt = await api.ReadPluginLog(p.id)
-      setLogTarget({ id: p.id, text: txt || tr('pluginLogEmpty') })
-    } catch (e) {
-      onError(tr('pluginFailReadLog'), e)
     }
   }
 
@@ -386,7 +374,9 @@ export const PluginsPage: React.FC<Props> = ({
   const filteredBuiltins = useMemo(() => builtins.filter(matchesFilter), [builtins, q, locale])
   const filteredExternal = useMemo(() => external.filter(matchesFilter), [external, q, locale])
   const themes = contribs?.themes ?? []
-  const settingsPanels = (contribs?.panels ?? []).filter((p) => p.slot === 'settings.plugin')
+  const settingsPanelsOf = (id: string) => contribs?.asset_token
+    ? (contribs.panels ?? []).filter((panel) => panel.slot === 'settings.plugin' && panel.pluginId === id)
+    : []
   const presetSchemes = activeTheme?.theme?.schemes ?? []
   const customSchemes = (activeTheme?.custom_schemes ?? []).filter((s) => s.theme_id === activeTheme?.theme_id)
   const activeCount = useMemo(() => plugins.filter((p) => p.state === 'active').length, [plugins])
@@ -451,11 +441,16 @@ export const PluginsPage: React.FC<Props> = ({
             <div className="row-sub plugin-row-meta">
               <PluginTrustBadge locale={locale} trust={p.trust} publisher={p.publisher} />
               <span className="mono">v{p.version}</span>
-              {perms.length > 0 && (
-                <Tip label={tr('pluginPermissionsLabel', { list: perms.map((x) => x.name).join(', ') })}>
-                  <span>{tr('pluginPermCount', { count: perms.length })}</span>
-                </Tip>
-              )}
+              <Tip
+                label={[
+                  tr('pluginPermissionsLabel', { list: perms.map((x) => x.name).join(', ') || '—' }),
+                  scanVerdicts[p.id],
+                ].filter(Boolean).join('\n')}
+              >
+                <span tabIndex={0} onPointerEnter={() => void loadScanVerdict(p)} onFocus={() => void loadScanVerdict(p)}>
+                  {tr('pluginPermCount', { count: perms.length })}
+                </span>
+              </Tip>
             </div>
           )}
           {alert && (
@@ -472,14 +467,8 @@ export const PluginsPage: React.FC<Props> = ({
           )}
         </div>
         <div className="row-right">
-          {!isBuiltin && (
-            <IconButton label={tr('pluginScanInspect')} icon={<Shield size={15} />} onClick={() => void inspectInstalledPlugin(p)} />
-          )}
-          {hasAppSettings(p) && (
+          {(hasAppSettings(p) || settingsPanelsOf(p.id).length > 0) && (
             <IconButton label={tr('pluginSettings')} icon={<Settings2 size={15} />} onClick={() => void openPluginSettings(p)} />
-          )}
-          {p.log_path && (
-            <IconButton label={tr('pluginViewLog')} icon={<Terminal size={15} />} onClick={() => void openPluginLog(p)} />
           )}
           {p.removable && (
             <IconButton
@@ -828,30 +817,13 @@ export const PluginsPage: React.FC<Props> = ({
         </section>
       )}
 
-      {settingsPanels.length > 0 && contribs?.asset_token ? (
-        <section className="section" data-rg-slot="settings.plugin">
-          <div className="section-title">{tr('pluginPanelsSection')}</div>
-          {settingsPanels.map((panel) => (
-            <PluginPanelFrame
-              key={`${panel.pluginId}:${panel.id}`}
-              locale={locale}
-              panel={panel}
-              assetToken={contribs.asset_token!}
-              appearance={appearance}
-              onOpenView={onOpenView}
-              onNavigate={onNavigate}
-            />
-          ))}
-        </section>
-      ) : (
-        <div className="rg-slot-anchor" data-rg-slot="settings.plugin" />
-      )}
+      <div className="rg-slot-anchor" data-rg-slot="settings.plugin" />
         </>
       )}
 
       {scanModal && (
         <Modal
-          title={scanModal.mode === 'archive' ? tr('pluginScanArchiveTitle') : tr('pluginScanModalTitle')}
+          title={tr('pluginScanArchiveTitle')}
           subtitle={scanModal.report.plugin_id ? `${locText(scanModal.report.name, locale, scanModal.report.plugin_id)} · v${scanModal.report.version || '—'}` : scanModal.archivePath}
           closeLabel={tr('close')}
           onClose={() => { if (!scanBusy) setScanModal(null) }}
@@ -864,20 +836,14 @@ export const PluginsPage: React.FC<Props> = ({
               {scanModal.report.tier ? `${scanModal.report.tier} · ${scanModal.report.trust || 'community'}` : ''}
             </span>
             <span className="hstack">
-              {scanModal.mode === 'archive' ? (
-                <>
-                  <Button variant="ghost" disabled={scanBusy} onClick={() => setScanModal(null)}>{tr('cancel')}</Button>
-                  <Button
-                    variant="primary"
-                    disabled={scanBusy || scanModal.report.hard_blocked}
-                    onClick={() => void confirmInstallScannedArchive()}
-                  >
-                    {scanModal.report.hard_blocked ? tr('pluginScanBlockedBtn') : tr('pluginScanInstallConfirm')}
-                  </Button>
-                </>
-              ) : (
-                <Button variant="primary" onClick={() => setScanModal(null)}>{tr('pluginDone')}</Button>
-              )}
+              <Button variant="ghost" disabled={scanBusy} onClick={() => setScanModal(null)}>{tr('cancel')}</Button>
+              <Button
+                variant="primary"
+                disabled={scanBusy || scanModal.report.hard_blocked}
+                onClick={() => void confirmInstallScannedArchive()}
+              >
+                {scanModal.report.hard_blocked ? tr('pluginScanBlockedBtn') : tr('pluginScanInstallConfirm')}
+              </Button>
             </span>
           </div>
         </Modal>
@@ -909,7 +875,7 @@ export const PluginsPage: React.FC<Props> = ({
         </Modal>
       )}
 
-      {settingsTarget && settingsTarget.settings && (
+      {settingsTarget && (
         <Modal
           title={locText(settingsTarget.name, locale, settingsTarget.id)}
           subtitle={tr('pluginGlobalSettings')}
@@ -923,13 +889,27 @@ export const PluginsPage: React.FC<Props> = ({
                 <span>{settingsRuntimeWarning}</span>
               </div>
             )}
-            <SchemaForm
-              locale={locale}
-              schema={settingsTarget.settings}
-              values={settingsValues}
-              scopeFilter="app"
-              onChange={(_, patch) => void savePluginSettings(patch)}
-            />
+            {hasAppSettings(settingsTarget) && (
+              <SchemaForm
+                locale={locale}
+                schema={settingsTarget.settings!}
+                values={settingsValues}
+                scopeFilter="app"
+                onChange={(_, patch) => void savePluginSettings(patch)}
+              />
+            )}
+            {settingsPanelsOf(settingsTarget.id).map((panel) => (
+              <PluginPanelFrame
+                key={panel.id}
+                locale={locale}
+                panel={panel}
+                assetToken={contribs!.asset_token!}
+                appearance={appearance}
+                // Both lead out of this dialog, so it must not stay on top.
+                onOpenView={onOpenView && ((view, vm) => { setSettingsTarget(null); onOpenView(view, vm) })}
+                onNavigate={onNavigate && ((target) => { setSettingsTarget(null); onNavigate(target) })}
+              />
+            ))}
           </div>
           <div className="dialog-foot">
             <span />
@@ -985,18 +965,6 @@ export const PluginsPage: React.FC<Props> = ({
             void deleteScheme(target.id)
           }}
         />
-      )}
-
-      {logTarget && (
-        <Modal
-          title={tr('pluginLogTitle', { id: logTarget.id })}
-          closeLabel={tr('close')}
-          onClose={() => setLogTarget(null)}
-        >
-          <div className="dialog-body">
-            <pre className="plugin-log-pre mono selectable">{logTarget.text}</pre>
-          </div>
-        </Modal>
       )}
 
       {schemeEditorOpen && (

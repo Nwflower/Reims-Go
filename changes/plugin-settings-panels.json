@@ -1,0 +1,7 @@
+{
+  "group": "improvements",
+  "order": 0,
+  "authors": ["Nwflower"],
+  "zh": "插件自带的设置面板改为从该插件的设置按钮打开，不再排在插件页底部。",
+  "en": "Open a plugin's own settings panel from its settings button instead of the bottom of the Plugins page."
+}

@@ -17,6 +17,7 @@ export type I18nKey =
   | "aboutQQLaunchFailed"
   | "aboutQQNotInstalled"
   | "aboutQQNotInstalledSub"
+  | "aboutQQOpenInvite"
   | "aboutTagline"
   | "activate"
   | "affinityApplyNow"

@@ -183,6 +183,21 @@ func TestWire2ReservedSelectionCannotBeInstalledAsAPackage(t *testing.T) {
 	}
 }
 
+func TestOrdinaryArchiveInstallAndReplaceDoNotNeedAReadableSelection(t *testing.T) {
+	cfg := config.Config{DataRoot: t.TempDir()}
+	if err := os.Mkdir(filepath.Join(cfg.DataRoot, "reims-go.json"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(t.TempDir(), "ordinary.tar.zst")
+	writeTestTarZst(t, archive, []tarEntry{{name: "manifest.json", body: `{"commit":"candidate"}`}})
+	for range 2 {
+		got, err := InstallFromArchive(&cfg, archive)
+		if err != nil || got.Commit != "candidate" {
+			t.Fatalf("archive installation should succeed before activation: %v, %v", got, err)
+		}
+	}
+}
+
 func TestWire2TreeRejectsExtraFilesAndLinks(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "ctl")

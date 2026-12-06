@@ -191,6 +191,35 @@ func wire2Provider(list []Installed, previous string) *Installed {
 	return newest
 }
 
+// Called under the directory lock. Ordinary archive installation can succeed
+// independently of selection: the caller can retry activation afterwards.
+func protectWire2Replacement(cfg *config.Config, dir, id string) error {
+	old, err := readManifest(filepath.Join(dir, "manifest.json"))
+	childID := id + wire2Suffix
+	if os.IsNotExist(err) || (!isWire2Provider(old) && strings.TrimPrefix(cfg.ActiveRuntime, DefaultKind+"/") != childID) {
+		return nil
+	}
+	saved, err := loadSelection(cfg)
+	if err != nil {
+		return err
+	}
+	selected := strings.TrimPrefix(saved.ActiveRuntime, DefaultKind+"/")
+	if selected == stockWire2Commit[:7] {
+		list, err := List(&saved)
+		if err != nil {
+			return err
+		}
+		stock, provider := lookupSelection(list, selected), wire2Provider(list, "")
+		if stock != nil && stockWire2(*stock) && provider != nil && provider.Commit == id {
+			selected = childID
+		}
+	}
+	if selected == childID {
+		return fmt.Errorf("%w: %s supplies the active compatibility mode", ErrRemoveActive, id)
+	}
+	return nil
+}
+
 func (v wire2Proofs) selectRuntime(list []Installed, want, previous string, force bool) (*Installed, error) {
 	r := lookupSelection(list, want)
 	if r == nil {

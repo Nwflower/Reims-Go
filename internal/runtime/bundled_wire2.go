@@ -181,13 +181,21 @@ func wire2Provider(list []Installed, previous string) *Installed {
 // Called under the directory lock. Ordinary archive installation can succeed
 // independently of selection: the caller can retry activation afterwards.
 func protectWire2Replacement(cfg *config.Config, dir, id string) error {
-	old, err := readManifest(filepath.Join(dir, "manifest.json"))
-	childID := id + wire2Suffix
-	if os.IsNotExist(err) || (!isWire2Provider(old) && strings.TrimPrefix(cfg.ActiveRuntime, DefaultKind+"/") != childID) {
+	if _, err := os.Lstat(dir); os.IsNotExist(err) {
 		return nil
+	} else if err != nil {
+		return err
 	}
+	childID := id + wire2Suffix
 	saved, err := loadSelection(cfg)
 	if err != nil {
+		// Nothing is being activated here. A known ordinary installation
+		// can still be replaced if an unrelated preference file is broken.
+		old, manifestErr := readManifest(filepath.Join(dir, "manifest.json"))
+		if manifestErr == nil && old.Commit == id && old.EffectiveKind() == DefaultKind &&
+			!old.HasCapability(wire2Capability) && strings.TrimPrefix(cfg.ActiveRuntime, DefaultKind+"/") != childID {
+			return nil
+		}
 		return err
 	}
 	selected := strings.TrimPrefix(saved.ActiveRuntime, DefaultKind+"/")
@@ -236,7 +244,7 @@ func (v wire2Proofs) storedTarget(list []Installed, want string, strict bool) (*
 		if err := verifyWire2Tree(r.Dir, v.childTreeSHA, strict); err != nil {
 			return nil, err
 		}
-	} else if want == DefaultKind+"/"+stockWire2Commit[:7] {
+	} else if r.Kind == DefaultKind && (want == stockWire2Commit[:7] || want == DefaultKind+"/"+stockWire2Commit[:7]) {
 		if !stockWire2(*r) {
 			return nil, fmt.Errorf("the selected runtime is not the original %s release", stockWire2Commit[:7])
 		}

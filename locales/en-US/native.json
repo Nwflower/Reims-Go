@@ -133,7 +133,7 @@
   "doctor.apple_virtualization.ready": "Ready",
   "doctor.apple_virtualization.unavailable": "Unavailable",
   "doctor.whpx": "Windows Hypervisor Platform (WHPX)",
-  "doctor.whpx.ok": "Ready (WinHvPlatform.dll active, hypervisor running)",
+    "doctor.whpx.ok": "Ready (hypervisor active)",
   "doctor.whpx.no_hv": "WinHvPlatform.dll present, but no hypervisor detected (enable VT-x/AMD-V in BIOS)",
   "doctor.whpx.missing": "Not enabled (enable Windows Hypervisor Platform and restart Windows)",
   "doctor.whpx.unsupported": "Non-Windows host (cross-platform dev mode)",

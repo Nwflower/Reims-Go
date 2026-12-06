@@ -133,7 +133,7 @@
   "doctor.apple_virtualization.ready": "可用",
   "doctor.apple_virtualization.unavailable": "不可用",
   "doctor.whpx": "Windows 虚拟机监控程序平台 (WHPX)",
-  "doctor.whpx.ok": "可用（WinHvPlatform.dll 已就绪，hypervisor 运行中）",
+    "doctor.whpx.ok": "可用（hypervisor 运行中）",
   "doctor.whpx.no_hv": "已加载 WinHvPlatform.dll，但未检测到虚拟化（请在 BIOS 开启 VT-x/AMD-V）",
   "doctor.whpx.missing": "未启用（请点击一键启用 HypervisorPlatform 并重启 Windows）",
   "doctor.whpx.unsupported": "非 Windows 宿主（当前处于跨平台开发模式）",

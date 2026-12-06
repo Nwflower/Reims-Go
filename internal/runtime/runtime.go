@@ -77,12 +77,14 @@ type Patch struct {
 }
 
 type Installed struct {
-	Kind     string   `json:"kind,omitempty"`
-	Commit   string   `json:"commit"`
-	Dir      string   `json:"dir"`
-	Active   bool     `json:"active"`
-	Manifest Manifest `json:"manifest"`
-	Spec     KindSpec `json:"-"`
+	Kind          string `json:"kind,omitempty"`
+	Commit        string `json:"commit"`
+	BundledWith   string `json:"bundled_with,omitempty"`
+	providesWire2 bool
+	Dir           string   `json:"dir"`
+	Active        bool     `json:"active"`
+	Manifest      Manifest `json:"manifest"`
+	Spec          KindSpec `json:"-"`
 }
 
 func specForKind(kind string) KindSpec {
@@ -206,10 +208,10 @@ func List(cfg *config.Config) ([]Installed, error) {
 			})
 		}
 	}
-	sort.Slice(out, func(i, j int) bool {
+	sort.SliceStable(out, func(i, j int) bool {
 		return out[i].Manifest.BuiltAt > out[j].Manifest.BuiltAt
 	})
-	return out, nil
+	return releasedWire2().addRuntimes(cfg, out), nil
 }
 
 // ResolveActive returns the currently active installed reims-vgpu runtime.
@@ -218,9 +220,10 @@ func ResolveActive(cfg *config.Config) (*Installed, error) {
 }
 
 var (
-	ErrNotFound     = errors.New("runtime not found")
-	ErrRemoveActive = errors.New("cannot remove active runtime")
-	ErrRuntimeInUse = errors.New("runtime files are in use")
+	ErrNotFound       = errors.New("runtime not found")
+	ErrRemoveActive   = errors.New("cannot remove active runtime")
+	ErrRuntimeInUse   = errors.New("runtime files are in use")
+	ErrBundledRuntime = errors.New("this runtime is included in another installed runtime")
 )
 
 // Remove deletes an installed non-active portable runtime directory from
@@ -263,14 +266,18 @@ func Remove(cfg *config.Config, commit string) (*Installed, error) {
 	if match == nil {
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, want)
 	}
-	if match.Active {
+	if match.BundledWith != "" {
+		return nil, fmt.Errorf("%w: %s", ErrBundledRuntime, match.BundledWith)
+	}
+	selected := strings.TrimPrefix(current.ActiveRuntime, DefaultKind+"/")
+	if match.Active || (match.Kind == DefaultKind && (selected == match.Commit || selected == match.Commit+wire2Suffix)) {
 		return nil, fmt.Errorf("%w: %s", ErrRemoveActive, match.Commit)
 	}
 	active, err := ResolveActive(&current)
 	if err != nil && !errors.Is(err, ErrNoActiveRuntime) {
 		return nil, err
 	}
-	if active != nil && samePath(active.Dir, match.Dir) {
+	if active != nil && (samePath(active.Dir, match.Dir) || active.BundledWith == match.Commit && match.Kind == DefaultKind) {
 		return nil, fmt.Errorf("%w: %s", ErrRemoveActive, match.Commit)
 	}
 	baseAbs, err := filepath.Abs(cfg.RuntimesDir())
@@ -293,6 +300,8 @@ func Remove(cfg *config.Config, commit string) (*Installed, error) {
 		_ = os.Rename(staging, dirAbs)
 		return nil, fmt.Errorf("%w: %v", ErrRuntimeInUse, err)
 	}
+	verifiedWire2Trees.Delete(dirAbs)
+	verifiedWire2Trees.Delete(filepath.Join(dirAbs, "compat", "wire2"))
 	return match, nil
 }
 
@@ -326,6 +335,9 @@ func BuildChildEnv(cfg *config.Config, rt Installed) []string {
 	}
 	if envName := rt.runtimeSpec().ControlQemuEnv; envName != "" {
 		overrides[envName] = rt.QemuPath()
+	}
+	if rt.BundledWith != "" {
+		overrides["REIMS_CTL_UTIL"] = rt.ReimsUtilPath()
 	}
 	host.ConfigureVulkanDrivers()
 	env := os.Environ()
@@ -403,8 +415,19 @@ func InstallFromArchive(cfg *config.Config, archivePath string) (*Installed, err
 	if m.Commit == "" {
 		return nil, errors.New("manifest.json missing commit")
 	}
+	realBundle, err := filepath.EvalSymlinks(bundleDir)
+	if err != nil {
+		return nil, err
+	}
 	for rel, expected := range m.SHA256 {
-		fp := filepath.Join(bundleDir, filepath.FromSlash(rel))
+		fp, isRoot, err := safeExtractPath(realBundle, rel)
+		if err != nil || isRoot {
+			return nil, fmt.Errorf("invalid manifest hash path %q", rel)
+		}
+		fp, err = evalWithinDest(realBundle, fp, rel)
+		if err != nil {
+			return nil, err
+		}
 		got, err := fileSHA256(fp)
 		if err != nil {
 			return nil, fmt.Errorf("hash %s: %w", rel, err)
@@ -420,6 +443,15 @@ func InstallFromArchive(cfg *config.Config, archivePath string) (*Installed, err
 	}
 	if !isSafeRuntimeSegment(m.Commit) {
 		return nil, fmt.Errorf("invalid runtime commit %q in manifest.json", m.Commit)
+	}
+	if kind == DefaultKind && isBundledSelection(m.Commit) {
+		return nil, fmt.Errorf("runtime identifier %q is reserved for a bundled mode", m.Commit)
+	}
+	if m.HasCapability(wire2Capability) {
+		defer verifiedWire2Trees.Delete(filepath.Join(bundleDir, "compat", "wire2"))
+		if err := releasedWire2().verifyPackage(bundleDir, m); err != nil {
+			return nil, err
+		}
 	}
 	spec := specForKind(kind)
 	if !spec.Builtin || m.Origin == "third-party" {
@@ -440,8 +472,20 @@ func InstallFromArchive(cfg *config.Config, archivePath string) (*Installed, err
 		return nil, err
 	}
 	defer release()
+	if !m.HasCapability(wire2Capability) && kind == DefaultKind {
+		saved, err := loadSelection(cfg)
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimPrefix(saved.ActiveRuntime, DefaultKind+"/") == m.Commit+wire2Suffix {
+			return nil, fmt.Errorf("%w: %s supplies the active compatibility mode", ErrRemoveActive, m.Commit)
+		}
+	}
 	if err := replaceRuntimeDirectory(bundleDir, finalDir); err != nil {
 		return nil, err
+	}
+	if proof, ok := verifiedWire2Trees.Load(filepath.Join(bundleDir, "compat", "wire2")); ok {
+		verifiedWire2Trees.Store(filepath.Join(finalDir, "compat", "wire2"), proof)
 	}
 	return &Installed{
 		Kind:     kind,

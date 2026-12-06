@@ -283,6 +283,10 @@ func ListByKind(cfg *config.Config, kind string) ([]Installed, error) {
 // ResolveForKind returns the active runtime for kind, falling back to the
 // newest installed runtime of that kind when only one exists (or for non-default kinds).
 func ResolveForKind(cfg *config.Config, kind string) (*Installed, error) {
+	return resolveForKind(cfg, kind, false)
+}
+
+func resolveForKind(cfg *config.Config, kind string, strict bool) (*Installed, error) {
 	if kind == "" {
 		kind = DefaultKind
 	}
@@ -290,11 +294,17 @@ func ResolveForKind(cfg *config.Config, kind string) (*Installed, error) {
 	if err != nil {
 		return nil, err
 	}
-	for i := range list {
-		if list[i].Commit == cfg.ActiveRuntime || (kind+"/"+list[i].Commit) == cfg.ActiveRuntime {
-			return &list[i], nil
+	target, err := releasedWire2().selectRuntime(list, cfg.ActiveRuntime, cfg.ActiveRuntime, strict)
+	if err != nil || target != nil {
+		return target, err
+	}
+	if kind == DefaultKind {
+		want := strings.TrimPrefix(cfg.ActiveRuntime, DefaultKind+"/")
+		if isBundledSelection(want) || (want == stockWire2Commit[:7] && wire2Provider(list, "") != nil) {
+			return nil, fmt.Errorf("%w: %s is unavailable", ErrNoActiveRuntime, cfg.ActiveRuntime)
 		}
 	}
+	list = slices.DeleteFunc(list, func(r Installed) bool { return r.BundledWith != "" })
 	if len(list) == 1 || (kind != DefaultKind && len(list) > 0) {
 		return &list[0], nil
 	}

@@ -48,7 +48,7 @@ func NewClient(cfg *config.Config, installed rt.Installed) *Client {
 		if cfg.DataRoot != "" {
 			selection := *cfg
 			c.checkLaunch = func(ctx context.Context, warnings io.Writer) error {
-				return rt.CheckLaunchASLR(ctx, selection, installed.QemuPath(), warnings)
+				return rt.CheckLaunch(ctx, selection, installed, warnings)
 			}
 			c.imagesDir = cfg.ImagesDir()
 			c.registryDir = filepath.Join(cfg.XDGConfigDir(), "reims-ctl")

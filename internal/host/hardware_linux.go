@@ -343,7 +343,41 @@ func probeHostMemorySpec() *HostMemorySpec { return nil }
 
 func CheckMissingLocaleFontsForUI(targetLocale string, uiLocale i18n.Locale) string { return "" }
 
+// clockTicksPerSecond reports USER_HZ (sysconf(_SC_CLK_TCK)) once per process.
+var clockTicksOnce sync.Once
+var clockTicks int64 = 100 // the x86 default; refined by getconf when available
+
+func clockTicksPerSecond() int64 {
+	clockTicksOnce.Do(func() {
+		if out, err := exec.Command("getconf", "CLK_TCK").Output(); err == nil {
+			if v, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64); err == nil && v > 0 {
+				clockTicks = v
+			}
+		}
+	})
+	return clockTicks
+}
+
+// systemUptime reads /proc/uptime.
+func systemUptime() (time.Duration, bool) {
+	b, err := os.ReadFile("/proc/uptime")
+	if err != nil {
+		return 0, false
+	}
+	fields := strings.Fields(string(b))
+	if len(fields) == 0 {
+		return 0, false
+	}
+	secs, err := strconv.ParseFloat(fields[0], 64)
+	if err != nil {
+		return 0, false
+	}
+	return time.Duration(secs * float64(time.Second)), true
+}
+
 // SampleProcessStats reads /proc/<pid> for a running VM's CPU and RSS.
+// /proc/<pid>/stat field 22 is starttime in clock ticks since boot, not since
+// the process started, so the system uptime has to be subtracted.
 func SampleProcessStats(pid int) (ProcessSample, error) {
 	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 	if err != nil {
@@ -357,13 +391,23 @@ func SampleProcessStats(pid int) (ProcessSample, error) {
 	stime, _ := strconv.ParseUint(fields[14], 10, 64)
 	rssPages, _ := strconv.ParseUint(fields[23], 10, 64)
 	startTicks, _ := strconv.ParseUint(fields[21], 10, 64)
-	const hz = 100
+	hz := clockTicksPerSecond()
+
+	now := time.Now()
+	created := now
+	if uptime, ok := systemUptime(); ok {
+		startedAgo := uptime - time.Duration(float64(startTicks)/float64(hz)*float64(time.Second))
+		if startedAgo < 0 {
+			startedAgo = 0
+		}
+		created = now.Add(-startedAgo)
+	}
 	return ProcessSample{
 		PID:         pid,
-		CPUDuration: time.Duration(utime+stime) * time.Second / hz,
-		SampledAt:   time.Now(),
+		CPUDuration: time.Duration((utime + stime) * 1000 / uint64(hz)) * time.Millisecond,
+		SampledAt:   now,
 		WorkingSet:  rssPages * uint64(os.Getpagesize()),
-		CreatedAt:   time.Now().Add(-time.Duration(startTicks/hz) * time.Second),
+		CreatedAt:   created,
 	}, nil
 }
 

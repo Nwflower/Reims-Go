@@ -10,13 +10,16 @@ package host
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -47,7 +50,7 @@ func Inspect(dataRoot string) Report {
 		RecommendedResolution: rec,
 		DisplayPresets:      presets,
 		ProcessorScheduling: probeProcessorScheduling(),
-		Audio:               ProbeAudio(),
+		Audio:               cachedAudioProbe(),
 		TotalRAMGB:          totalGB,
 		AvailRAMGB:          availGB,
 		MemoryLoadPct:       usedPct,
@@ -60,7 +63,7 @@ func Inspect(dataRoot string) Report {
 		report.FreeDiskGB = float64(free) / (1 << 30)
 	}
 
-	gpus, err := probeVulkanSummary()
+	gpus, err := cachedVulkanProbe()
 	if err != nil {
 		report.VulkanProbeError = err.Error()
 	}
@@ -80,13 +83,19 @@ func Inspect(dataRoot string) Report {
 }
 
 // linuxHypervisorState maps KVM availability onto the enum the UI understands.
+// A missing /dev/kvm means the module is not loaded (or the host cannot
+// virtualize); an unreadable one is almost always the kvm group, so the two
+// cases get different states instead of a blanket "unsupported".
 func linuxHypervisorState() WHPXState {
 	f, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0)
-	if err != nil {
-		return WHPXUnsupported
+	if err == nil {
+		f.Close()
+		return WHPXReady
 	}
-	f.Close()
-	return WHPXReady
+	if errors.Is(err, fs.ErrNotExist) {
+		return WHPXMissing
+	}
+	return WHPXHypervisorOff
 }
 
 // linuxMemory reads /proc/meminfo.
@@ -220,6 +229,42 @@ func linuxGPUKind(deviceType, name string) GPUKind {
 
 func ConfigureVulkanDrivers() {}
 
+// Probe results change rarely, and Inspect runs on every state refresh and
+// settings validation; cache them so the UI never spawns vulkaninfo/pactl in a
+// hot path.
+var (
+	probeMu      sync.Mutex
+	probeAt      time.Time
+	cachedGPUs   []GPUInfo
+	cachedProbeE error
+	cachedAudio  AudioInfo
+	audioAt      time.Time
+)
+
+const probeTTL = 30 * time.Second
+
+func cachedVulkanProbe() ([]GPUInfo, error) {
+	probeMu.Lock()
+	defer probeMu.Unlock()
+	if !probeAt.IsZero() && time.Since(probeAt) < probeTTL {
+		return cachedGPUs, cachedProbeE
+	}
+	cachedGPUs, cachedProbeE = probeVulkanSummary()
+	probeAt = time.Now()
+	return cachedGPUs, cachedProbeE
+}
+
+func cachedAudioProbe() AudioInfo {
+	probeMu.Lock()
+	defer probeMu.Unlock()
+	if !audioAt.IsZero() && time.Since(audioAt) < probeTTL {
+		return cachedAudio
+	}
+	cachedAudio = ProbeAudio()
+	audioAt = time.Now()
+	return cachedAudio
+}
+
 // ProbeVulkanGPUs lists the host's Vulkan devices.
 func ProbeVulkanGPUs() []GPUInfo {
 	gpus, err := probeVulkanSummary()
@@ -250,12 +295,15 @@ func ProbeAudio() AudioInfo {
 		backend = "pulse"
 	}
 	outputs, inputs := 1, 1
-	if out, err := exec.Command("pactl", "list", "short", "sinks").Output(); err == nil {
+	// pactl talks to the sound server; a stuck PipeWire must not stall Inspect.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if out, err := exec.CommandContext(ctx, "pactl", "list", "short", "sinks").Output(); err == nil {
 		if n := countLines(out); n > 0 {
 			outputs = n
 		}
 	}
-	if out, err := exec.Command("pactl", "list", "short", "sources").Output(); err == nil {
+	if out, err := exec.CommandContext(ctx, "pactl", "list", "short", "sources").Output(); err == nil {
 		if n := countLines(out); n > 0 {
 			inputs = n
 		}
@@ -338,22 +386,96 @@ type Drive struct {
 	VolumeGUID string  `json:"volume_guid,omitempty"`
 }
 
-// ListDrives lists mounted filesystems a data folder could live on.
+// ListDrives lists the real filesystems a data folder could live on, read from
+// /proc/self/mounts rather than hardcoded mount points.
 func ListDrives() []Drive {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil
 	}
-	free, _ := FreeGB(home)
-	drives := []Drive{{Root: home, FreeGB: free, System: true}}
-	for _, mount := range []string{"/mnt/sandisk", "/mnt/ps2000"} {
-		if info, err := os.Stat(mount); err == nil && info.IsDir() {
-			if f, ok := FreeGB(mount); ok {
-				drives = append(drives, Drive{Root: mount, FreeGB: f, External: true})
+	var drives []Drive
+	seen := map[string]struct{}{}
+
+	if f, err := os.Open("/proc/self/mounts"); err == nil {
+		sc := bufio.NewScanner(f)
+		for sc.Scan() {
+			fields := strings.Fields(sc.Text())
+			if len(fields) < 3 {
+				continue
 			}
+			device, mount, fstype := fields[0], unescapeMount(fields[1]), fields[2]
+			if !isRealFilesystem(fstype) || !strings.HasPrefix(device, "/dev/") {
+				continue
+			}
+			if _, dup := seen[device]; dup {
+				continue
+			}
+			seen[device] = struct{}{}
+			free, ok := FreeGB(mount)
+			if !ok {
+				continue
+			}
+			drives = append(drives, Drive{Root: mount, FreeGB: free, External: blockIsRemovable(device)})
+		}
+		f.Close()
+	}
+
+	if len(drives) == 0 {
+		free, _ := FreeGB(home)
+		drives = []Drive{{Root: home, FreeGB: free, System: true}}
+	}
+	// The filesystem holding the home directory is the system drive.
+	for i := range drives {
+		if strings.HasPrefix(home, drives[i].Root) && (drives[i].Root == "/" || len(drives[i].Root) > 1) {
+			drives[i].System = true
+			break
 		}
 	}
 	return drives
+}
+
+// isRealFilesystem skips pseudo filesystems that cannot hold a data folder.
+func isRealFilesystem(fstype string) bool {
+	switch fstype {
+	case "ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "vfat", "exfat",
+		"ntfs", "ntfs3", "fuseblk", "zfs", "jfs", "reiserfs":
+		return true
+	}
+	return false
+}
+
+// blockIsRemovable reports whether the block device behind a mount is hot-pluggable.
+// USB hard drives usually report removable=0, so the sysfs path is checked too.
+func blockIsRemovable(device string) bool {
+	name := filepath.Base(device)
+	if b, err := os.ReadFile(filepath.Join("/sys/class/block", name, "removable")); err == nil {
+		if strings.TrimSpace(string(b)) == "1" {
+			return true
+		}
+	}
+	if link, err := filepath.EvalSymlinks(filepath.Join("/sys/class/block", name)); err == nil {
+		return strings.Contains(link, "/usb")
+	}
+	return false
+}
+
+// unescapeMount decodes the octal escapes /proc/self/mounts uses for spaces etc.
+func unescapeMount(s string) string {
+	if !strings.Contains(s, "\\") {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+3 < len(s) {
+			if v, err := strconv.ParseUint(s[i+1:i+4], 8, 8); err == nil {
+				b.WriteByte(byte(v))
+				i += 3
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
 }
 
 // FreeGB is the free space on the volume holding path.

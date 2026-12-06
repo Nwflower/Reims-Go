@@ -273,9 +273,11 @@ func Remove(cfg *config.Config, commit string) (*Installed, error) {
 	if match.Active || (match.Kind == DefaultKind && (selected == match.Commit || selected == match.Commit+wire2Suffix)) {
 		return nil, fmt.Errorf("%w: %s", ErrRemoveActive, match.Commit)
 	}
-	active, err := ResolveActive(&current)
-	if err != nil && !errors.Is(err, ErrNoActiveRuntime) {
-		return nil, err
+	// Removing files does not execute a runtime. Use the inventory and saved
+	// selection so that damage in an unrelated installation cannot prevent removal.
+	active := lookupSelection(list, current.ActiveRuntime)
+	if active == nil || active.Kind != DefaultKind {
+		active = fallbackRuntime(list, DefaultKind, current.ActiveRuntime)
 	}
 	if active != nil && (samePath(active.Dir, match.Dir) || active.BundledWith == match.Commit && match.Kind == DefaultKind) {
 		return nil, fmt.Errorf("%w: %s", ErrRemoveActive, match.Commit)

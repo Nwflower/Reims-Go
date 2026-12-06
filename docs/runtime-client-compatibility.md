@@ -4,7 +4,9 @@
 
 ## 内置 Wire 2 图形兼容模式
 
-声明 `bundled-wire2-rollback-v1` 的 Windows 包默认使用主线图形模式。支持此能力的客户端在同一已安装包下提供 Wire 2 选项，CLI 使用 `reims-go runtime use <主包编号>-wire2`。已安装原版 `2df30ff` 时，选择它也会校验原文件并激活包内的兼容模式。
+声明 `bundled-wire2-rollback-v1` 的 Windows 包默认使用主线图形模式。支持此能力的客户端在同一已安装包下提供 Wire 2 选项，CLI 使用 `reims-go runtime use <主包编号>-wire2`。已安装原版 `2df30ff` 时，主动选择它也会校验原文件并激活包内的兼容模式。
+
+已有的原版选择会保留，可继续恢复由原版创建的挂起记录。需要主动切回该原版时，使用 `reims-go runtime use reims-vgpu/2df30ff`，客户端会校验并选择原版安装目录。
 
 打包器将完整的兼容运行时置于 `compat/wire2/`，并在外层 `manifest.json` 的 `sha256` 中记录 `compat/wire2/manifest.json`。客户端校验发布时固定的子清单和文件摘要，使用子包的控制器、QEMU、固件与挂起兼容编号。切换图形模式前，应使用创建挂起记录的模式恢复虚拟机，再正常关机。
 

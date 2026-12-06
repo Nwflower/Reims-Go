@@ -143,19 +143,6 @@ func (v wire2Proofs) addRuntimes(cfg *config.Config, physical []Installed) []Ins
 			Active: strings.TrimPrefix(cfg.ActiveRuntime, DefaultKind+"/") == id,
 		})
 	}
-	for i := range out {
-		if out[i].Active && stockWire2(out[i]) {
-			if provider := wire2Provider(out, ""); provider != nil {
-				// Inventory reads receipts only. The resolver checks the actual
-				// stock and bundled files before either can be used.
-				sum, err := fileSHA256(filepath.Join(out[i].Dir, "manifest.json"))
-				if child := lookupSelection(out, provider.Commit+wire2Suffix); child != nil && err == nil && sum == v.stockManifestSHA {
-					out[i].Active = false
-					child.Active = true
-				}
-			}
-		}
-	}
 	return out
 }
 
@@ -204,23 +191,40 @@ func protectWire2Replacement(cfg *config.Config, dir, id string) error {
 		return err
 	}
 	selected := strings.TrimPrefix(saved.ActiveRuntime, DefaultKind+"/")
-	if selected == stockWire2Commit[:7] {
-		list, err := List(&saved)
-		if err != nil {
-			return err
-		}
-		stock, provider := lookupSelection(list, selected), wire2Provider(list, "")
-		if stock != nil && stockWire2(*stock) && provider != nil && provider.Commit == id {
-			selected = childID
-		}
-	}
 	if selected == childID {
 		return fmt.Errorf("%w: %s supplies the active compatibility mode", ErrRemoveActive, id)
 	}
 	return nil
 }
 
-func (v wire2Proofs) selectRuntime(list []Installed, want, previous string, force bool) (*Installed, error) {
+// A bare stock ID is redirected only for an explicit activation (including
+// the activation after archive import). Stored IDs and qualified stock IDs
+// retain the original suspend family until the user chooses another mode.
+func (v wire2Proofs) activationTarget(list []Installed, want, previous string, strict bool) (*Installed, error) {
+	r := lookupSelection(list, want)
+	if want == stockWire2Commit[:7] && r != nil && stockWire2(*r) {
+		if provider := wire2Provider(list, previous); provider != nil {
+			if err := v.verifyStock(*r, strict); err != nil {
+				return nil, err
+			}
+			want = provider.Commit + wire2Suffix
+			if lookupSelection(list, want) == nil {
+				return nil, fmt.Errorf("wire-2 compatibility mode is missing or invalid in %s", provider.Commit)
+			}
+		}
+	}
+	return v.storedTarget(list, want, strict)
+}
+
+func (v wire2Proofs) verifyStock(r Installed, strict bool) error {
+	sum, err := fileSHA256(filepath.Join(r.Dir, "manifest.json"))
+	if err != nil || sum != v.stockManifestSHA {
+		return fmt.Errorf("unrecognized original wire-2 runtime manifest in %s", r.Dir)
+	}
+	return verifyWire2Tree(r.Dir, v.stockTreeSHA, strict)
+}
+
+func (v wire2Proofs) storedTarget(list []Installed, want string, strict bool) (*Installed, error) {
 	r := lookupSelection(list, want)
 	if r == nil {
 		return nil, nil
@@ -228,19 +232,15 @@ func (v wire2Proofs) selectRuntime(list []Installed, want, previous string, forc
 	if r.Kind == DefaultKind && isBundledSelection(strings.TrimPrefix(want, DefaultKind+"/")) && r.BundledWith == "" {
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, want)
 	}
-	if stockWire2(*r) {
-		if provider := wire2Provider(list, previous); provider != nil {
-			if err := verifyWire2Tree(r.Dir, v.stockTreeSHA, force); err != nil {
-				return nil, err
-			}
-			r = lookupSelection(list, provider.Commit+wire2Suffix)
-			if r == nil {
-				return nil, fmt.Errorf("wire-2 compatibility mode is missing or invalid in %s", provider.Commit)
-			}
-		}
-	}
 	if r.BundledWith != "" {
-		if err := verifyWire2Tree(r.Dir, v.childTreeSHA, force); err != nil {
+		if err := verifyWire2Tree(r.Dir, v.childTreeSHA, strict); err != nil {
+			return nil, err
+		}
+	} else if want == DefaultKind+"/"+stockWire2Commit[:7] {
+		if !stockWire2(*r) {
+			return nil, fmt.Errorf("the selected runtime is not the original %s release", stockWire2Commit[:7])
+		}
+		if err := v.verifyStock(*r, strict); err != nil {
 			return nil, err
 		}
 	}

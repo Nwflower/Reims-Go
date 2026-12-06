@@ -103,7 +103,7 @@ func TestBundledWire2SelectsAnEntireVerifiedRuntime(t *testing.T) {
 	if len(list) != 2 || list[0].BundledWith != "" || list[1].Commit != bundledID || list[1].Active {
 		t.Fatalf("single-package listing: %+v", list)
 	}
-	got, err := pins.selectRuntime(list, DefaultKind+"/"+bundledID, "", true)
+	got, err := pins.activationTarget(list, DefaultKind+"/"+bundledID, "", true)
 	if err != nil || got.Dir != childDir || got.Manifest.SuspendCompatID != wire2Commit[:7] || got.BundledWith != parent.Commit {
 		t.Fatalf("selected %v, err=%v", got, err)
 	}
@@ -118,10 +118,20 @@ func TestBundledWire2SelectsAnEntireVerifiedRuntime(t *testing.T) {
 	cfg.ActiveRuntime = stock.Commit
 	stock.Active = true
 	list = pins.addRuntimes(&cfg, []Installed{parent, stock})
-	if !lookupSelection(list, bundledID).Active || lookupSelection(list, stock.Commit).Active {
-		t.Fatal("stock selection should show its effective bundled mode")
+	if lookupSelection(list, bundledID).Active || !lookupSelection(list, stock.Commit).Active {
+		t.Fatal("listing silently changed an existing stock selection")
 	}
-	got, err = pins.selectRuntime(list, stock.Commit, parent.Commit, false)
+	for _, selector := range []string{stock.Commit, DefaultKind + "/" + stock.Commit} {
+		stored, err := pins.storedTarget(list, selector, true)
+		if err != nil || stored != lookupSelection(list, stock.Commit) {
+			t.Fatalf("stored stock %s changed to %v: %v", selector, stored, err)
+		}
+	}
+	raw, err := pins.activationTarget(list, DefaultKind+"/"+stock.Commit, parent.Commit, true)
+	if err != nil || raw != lookupSelection(list, stock.Commit) {
+		t.Fatalf("qualified stock did not bypass remapping: %v, %v", raw, err)
+	}
+	got, err = pins.activationTarget(list, stock.Commit, parent.Commit, false)
 	if err != nil || got.Commit != bundledID {
 		t.Fatalf("stock alias: %v, %v", got, err)
 	}
@@ -129,16 +139,16 @@ func TestBundledWire2SelectsAnEntireVerifiedRuntime(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(childDir, "bin", "reims-ctl.exe"), []byte("corrupt child executable"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = pins.selectRuntime(list, stock.Commit, parent.Commit, false); err == nil {
+	if _, err = pins.activationTarget(list, stock.Commit, parent.Commit, false); err == nil {
 		t.Fatal("tampered child allowed stock to launch")
 	}
-	if got, err = pins.selectRuntime(list, parent.Commit, "", true); err != nil || got.Dir != parent.Dir {
+	if got, err = pins.activationTarget(list, parent.Commit, "", true); err != nil || got.Dir != parent.Dir {
 		t.Fatalf("damaged child prevented main profile repair: %v, %v", got, err)
 	}
 	if err = os.WriteFile(filepath.Join(stock.Dir, "bin", "reims-ctl.exe"), []byte("different stock"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = pins.selectRuntime(list, stock.Commit, parent.Commit, true); err == nil || !strings.Contains(err.Error(), stock.Dir) {
+	if _, err = pins.activationTarget(list, stock.Commit, parent.Commit, true); err == nil || !strings.Contains(err.Error(), stock.Dir) {
 		t.Fatalf("unexpected stock verification result: %v", err)
 	}
 	parent.Manifest.Origin = "third-party"
@@ -180,6 +190,37 @@ func TestWire2ReservedSelectionCannotBeInstalledAsAPackage(t *testing.T) {
 	writeTestTarZst(t, archive, []tarEntry{{name: "manifest.json", body: `{"commit":"1234abc-wire2"}`}})
 	if _, err := InstallFromArchive(&cfg, archive); err == nil {
 		t.Fatal("accepted a physical package under a reserved compatibility ID")
+	}
+}
+
+func TestRemoveOtherRuntimesWithBrokenWire2Files(t *testing.T) {
+	for _, selected := range []string{stockWire2Commit[:7], "1234abc-wire2"} {
+		t.Run(selected, func(t *testing.T) {
+			cfg := config.Config{DataRoot: t.TempDir(), ActiveRuntime: selected}
+			root := cfg.RuntimesDir()
+			writeFakeRuntime(t, filepath.Join(root, stockWire2Commit[:7]), Manifest{Commit: stockWire2Commit[:7], FullCommit: stockWire2Commit})
+			writeFakeRuntime(t, filepath.Join(root, "1234abc"), Manifest{Commit: "1234abc", FullCommit: "1234abc" + strings.Repeat("0", 33),
+				SchemaVersion: 2, Platform: "windows-x86_64", UpstreamRepo: "https://github.com/reims-go/reims-vgpu", Capabilities: []string{wire2Capability}})
+			writeFakeRuntime(t, filepath.Join(root, "other"), Manifest{Commit: "other"})
+			if _, err := Remove(&cfg, "other"); err != nil {
+				t.Fatalf("failed to remove an unrelated runtime: %v", err)
+			}
+			if selected == stockWire2Commit[:7] {
+				if _, err := Remove(&cfg, "1234abc"); err != nil {
+					t.Fatalf("failed to remove inactive damaged provider: %v", err)
+				}
+				if _, err := Remove(&cfg, stockWire2Commit[:7]); !errors.Is(err, ErrRemoveActive) {
+					t.Fatalf("removed selected stock: %v", err)
+				}
+			} else {
+				if _, err := Remove(&cfg, "1234abc"); !errors.Is(err, ErrRemoveActive) {
+					t.Fatalf("removed explicitly selected mode's owner: %v", err)
+				}
+				if _, err := ResolveActive(&cfg); !errors.Is(err, ErrNoActiveRuntime) {
+					t.Fatalf("missing mode fell back to another runtime: %v", err)
+				}
+			}
+		})
 	}
 }
 

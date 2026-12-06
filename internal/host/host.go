@@ -61,29 +61,36 @@ type LogicalCPUInfo struct {
 	SMT       bool   `json:"smt"`
 }
 
+type AppleVirtualizationStatus struct {
+	Ready  bool   `json:"ready"`
+	Detail string `json:"detail,omitempty"`
+}
+
 type Report struct {
-	DefenderRealtimeActive bool             `json:"defender_realtime_active,omitempty"`
-	OS                     string           `json:"os"`
-	Arch                   string           `json:"arch"`
-	Timezone               string           `json:"timezone,omitempty"`
-	LogicalCPUs            int              `json:"logical_cpus"`
-	PhysicalCores          int              `json:"physical_cores"`
-	HasHybridCores         bool             `json:"has_hybrid_cores"`
-	PCoreCount             int              `json:"p_core_count"`
-	ECoreCount             int              `json:"e_core_count"`
-	LPECoreCount           int              `json:"lpe_core_count,omitempty"`
-	PCoreMask              uint64           `json:"p_core_mask"`
-	PCoreMaskHex           string           `json:"p_core_mask_hex"`
-	PCoreLogicalCPUs       []int            `json:"p_core_logical_cpus,omitempty"`
-	ECoreLogicalCPUs       []int            `json:"e_core_logical_cpus,omitempty"`
-	NonLPEMask             uint64           `json:"non_lpe_mask,omitempty"`
-	NonLPEMaskHex          string           `json:"non_lpe_mask_hex,omitempty"`
-	NonLPELogicalCPUs      []int            `json:"non_lpe_logical_cpus,omitempty"`
-	CPUTopology            []LogicalCPUInfo `json:"cpu_topology,omitempty"`
-	TotalRAMGB             float64          `json:"total_ram_gb"`
-	AvailRAMGB             float64          `json:"avail_ram_gb"`
-	MemoryLoadPct          int              `json:"memory_load_pct"`
-	MemorySpec             *HostMemorySpec  `json:"memory_spec,omitempty"`
+	AppleVirtualization    *AppleVirtualizationStatus `json:"apple_virtualization,omitempty"`
+	DefenderRealtimeActive bool                       `json:"defender_realtime_active,omitempty"`
+	OS                     string                     `json:"os"`
+	Arch                   string                     `json:"arch"`
+	Timezone               string                     `json:"timezone,omitempty"`
+	LogicalCPUs            int                        `json:"logical_cpus"`
+	PhysicalCores          int                        `json:"physical_cores"`
+	HasHybridCores         bool                       `json:"has_hybrid_cores"`
+	PCoreCount             int                        `json:"p_core_count"`
+	ECoreCount             int                        `json:"e_core_count"`
+	LPECoreCount           int                        `json:"lpe_core_count,omitempty"`
+	PCoreMask              uint64                     `json:"p_core_mask"`
+	PCoreMaskHex           string                     `json:"p_core_mask_hex"`
+	PCoreLogicalCPUs       []int                      `json:"p_core_logical_cpus,omitempty"`
+	ECoreLogicalCPUs       []int                      `json:"e_core_logical_cpus,omitempty"`
+	NonLPEMask             uint64                     `json:"non_lpe_mask,omitempty"`
+	NonLPEMaskHex          string                     `json:"non_lpe_mask_hex,omitempty"`
+	NonLPELogicalCPUs      []int                      `json:"non_lpe_logical_cpus,omitempty"`
+	CPUTopology            []LogicalCPUInfo           `json:"cpu_topology,omitempty"`
+	TotalRAMGB             float64                    `json:"total_ram_gb"`
+	AvailRAMGB             float64                    `json:"avail_ram_gb"`
+	MemoryLoadPct          int                        `json:"memory_load_pct"`
+	MemoryUsageKnown       bool                       `json:"memory_usage_known,omitempty"`
+	MemorySpec             *HostMemorySpec            `json:"memory_spec,omitempty"`
 	// QEMU commits all guest RAM at start (CreateFileMapping), so a VM requires
 	// available Windows commit charge rather than physical free RAM alone. Both
 	// values include expandable paging-file headroom (CommitHeadroom).

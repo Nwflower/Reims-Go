@@ -40,6 +40,8 @@ export function CompactVMDisk(arg1:string,arg2:string):Promise<driver.DiskCompac
 
 export function CompleteSetup(arg1:string):Promise<void>;
 
+export function CopyDiagnosticsFile(arg1:string):Promise<void>;
+
 export function CopyVMScreenshot(arg1:string,arg2:string):Promise<void>;
 
 export function CreateSnapshot(arg1:string,arg2:string,arg3:string):Promise<void>;
@@ -80,7 +82,7 @@ export function EnablePlugin(arg1:string,arg2:boolean):Promise<void>;
 
 export function EnterRecovery(arg1:string):Promise<void>;
 
-export function ExportDiagnostics(arg1:string,arg2:string):Promise<string>;
+export function ExportDiagnostics(arg1:string,arg2:string):Promise<app.DiagnosticsExportResult>;
 
 export function FinishInstall(arg1:string):Promise<void>;
 
@@ -232,11 +234,41 @@ export function ResizeVMDisk(arg1:string,arg2:string,arg3:string):Promise<driver
 
 export function ResolveElevationRequest(arg1:string,arg2:boolean):Promise<void>;
 
+export function ResolveConfirmRequest(arg1:string,arg2:boolean,arg3:number,arg4:boolean):Promise<void>;
+
+export function PauseAgentSession(arg1:string,arg2:string):Promise<void>;
+
+export function ResumeAgentSession(arg1:string,arg2:string):Promise<void>;
+
+export function StopAgentSession(arg1:string,arg2:string):Promise<void>;
+
+export function SetAgentTakeoverPauseSec(arg1:number):Promise<void>;
+
+export function ListAutoInstallers(arg1:string):Promise<Array<any>>;
+
+export function PreflightAutoInstall(arg1:string,arg2:string,arg3:string,arg4:string):Promise<Record<string,any>>;
+
+export function StartAutoInstall(arg1:Record<string,any>):Promise<Record<string,any>>;
+
+export function GetAutoInstallStatus(arg1:string,arg2:string,arg3:string):Promise<Record<string,any>>;
+
+export function ResumeAutoInstall(arg1:string,arg2:string,arg3:string):Promise<Record<string,any>>;
+
+export function StopAutoInstall(arg1:string,arg2:string,arg3:string):Promise<void>;
+
+export function GetAutoInstallDiagnosticSummary(arg1:string,arg2:string,arg3:string):Promise<Record<string,any>>;
+
+export function DownloadAutoInstallOCR(arg1:string,arg2:string):Promise<Record<string,any>>;
+
+export function PrepareVMProvision(arg1:string,arg2:any):Promise<void>;
+
 export function RestartVM(arg1:string,arg2:string):Promise<void>;
 
 export function RestoreSnapshot(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function ResumeVM(arg1:string,arg2:string):Promise<void>;
+
+export function RevealDiagnosticsFile(arg1:string):Promise<void>;
 
 export function SaveCustomThemeScheme(arg1:plugin.CustomThemeScheme):Promise<void>;
 
@@ -295,6 +327,8 @@ export function SuggestDataRoots():Promise<Array<app.DataRootChoice>>;
 export function SuggestLanguagePack():Promise<plugin.MarketCatalogItem>;
 
 export function SuspendVM(arg1:string,arg2:string):Promise<void>;
+
+export function SyncApplicationMenu(arg1:string):Promise<void>;
 
 export function TestHostDNS(arg1:guesttools.HostDNSConfig):Promise<guesttools.HostDNSTestResult>;
 

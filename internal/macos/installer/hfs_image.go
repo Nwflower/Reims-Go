@@ -707,24 +707,47 @@ erase_mode=0
 erase_disk=""
 target=""
 
-case "${1:-}" in
-    --erase)
-        erase_mode=1
-        erase_disk=${2:-}
-        case "$erase_disk" in
-            disk*) erase_disk="/dev/$erase_disk" ;;
-        esac
-        ;;
-    -h|--help)
-        echo "Usage: sh /Volumes/REIMSHELP/install.sh [TARGET_VOLUME | --erase [/dev/diskN]]"
-        exit 0
-        ;;
-    "")
-        ;;
-    *)
-        target=${1%/}
-        ;;
-esac
+no_provision=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --no-provision)
+            no_provision=1
+            shift
+            ;;
+        --erase)
+            erase_mode=1
+            shift
+            if [ $# -gt 0 ]; then
+                case "$1" in
+                    -*) ;;
+                    *)
+                        erase_disk=$1
+                        case "$erase_disk" in
+                            disk*) erase_disk="/dev/$erase_disk" ;;
+                        esac
+                        shift
+                        ;;
+                esac
+            fi
+            ;;
+        -h|--help)
+            echo "Usage: sh /Volumes/REIMSHELP/install.sh [TARGET_VOLUME | --erase [/dev/diskN]] [--no-provision]"
+            exit 0
+            ;;
+        "")
+            shift
+            ;;
+        -*)
+            echo "Unknown option: $1" >&2
+            echo "Usage: sh /Volumes/REIMSHELP/install.sh [TARGET_VOLUME | --erase [/dev/diskN]] [--no-provision]" >&2
+            exit 1
+            ;;
+        *)
+            target=${1%/}
+            shift
+            ;;
+    esac
+done
 
 if [ "$erase_mode" -eq 1 ]; then
     if ! command -v diskutil >/dev/null 2>&1; then
@@ -874,6 +897,14 @@ if [ ! -f "$shared/SharedSupport.dmg" ]; then
 fi
 
 chmod -R 755 "$app"
+prov_pkg="/Volumes/REIMSPROV/provision.pkg"
+if [ "$no_provision" -eq 0 ] && [ -f "$prov_pkg" ]; then
+    echo "Starting $app with pre-provisioned first-boot package (--installpackage); the VM will restart automatically when ready..."
+    if "$app/Contents/Resources/startosinstall" --agreetolicense --volume "$target" --installpackage "$prov_pkg"; then
+        exit 0
+    fi
+    echo "REIMS_INSTALLPKG_UNSUPPORTED: --installpackage returned non-zero; falling back to plain startosinstall..."
+fi
 echo "Starting $app; the VM will restart automatically when ready..."
 exec "$app/Contents/Resources/startosinstall" --agreetolicense --volume "$target"
 `)
@@ -887,7 +918,7 @@ func EnsureOfflineHelperImage(xdgCacheDir, offlineImgPath string) (string, error
 	if err != nil {
 		return "", fmt.Errorf("stat offline installer: %w", err)
 	}
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%d|%d|v3", filepath.Base(offlineImgPath), info.Size(), info.ModTime().UnixNano())))
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%d|%d|v4", filepath.Base(offlineImgPath), info.Size(), info.ModTime().UnixNano())))
 	key := hex.EncodeToString(sum[:8])
 	helperDir := filepath.Join(xdgCacheDir, "reims-go", "offline-helpers")
 	helperPath := filepath.Join(helperDir, fmt.Sprintf("reims-helper-%s.img", key))

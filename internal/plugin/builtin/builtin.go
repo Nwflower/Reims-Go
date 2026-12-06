@@ -68,6 +68,13 @@ type HostCallbacks struct {
 	SyncInstallGuides      func()
 	// GetSetting returns a saved plugin setting value (empty vmName = app scope).
 	GetSetting func(pluginID, vmName, key string) (any, bool)
+	// PluginDataDir returns the private writable data directory for pluginID.
+	PluginDataDir func(pluginID string) string
+	// PluginLogPath returns the audit log path for pluginID.
+	PluginLogPath func(pluginID string) string
+	// CallHostAPI invokes a host-owned reverse RPC handler through the plugin
+	// manager's permission and audit pipeline.
+	CallHostAPI func(ctx context.Context, pluginID, method string, params any, out any) error
 }
 
 func appVersion() string {

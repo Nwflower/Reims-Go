@@ -123,6 +123,26 @@ reims-go vm start macos-tahoe | Out-Host      # Start the VM
 
 With Go 1.26+, Node.js 22, pnpm 10 and the [Wails CLI](https://wails.io/docs/gettingstarted/installation) v2.17.1, run `wails build` in the repository root; the binary is written to `build\bin\reims-go.exe`. The runtime is built separately by the [Reims vGPU fork](https://github.com/reims-go/reims-vgpu).
 
+On Apple silicon, the experimental client uses the standalone Nivfold runner instead of the Windows QEMU runtime. Run `sh build.sh` in a separate `nivfold` checkout first. Building the runner requires Xcode with Swift 6, and running it requires macOS 13 or later. The example assumes sibling checkouts; omit `--runtime` to build only the client.
+
+```sh
+node scripts/build-macos.mjs --runtime ../nivfold/.debug/runs/nivfold/nivfold
+.debug/runs/macos-client/reims-go doctor
+.debug/runs/macos-client/reims-go
+```
+
+In New VM, download the compatible macOS restore image offered by Apple for the current host, or choose an existing local `.ipsw`. The Images page can also download and manage cached images. Transfer only starts when you click Download, and downloaded images can be reused. Creation installs macOS onto a new virtual disk. When it finishes, start the VM and complete Setup Assistant manually in the separate guest window. CLI creation takes the absolute path to a local restore image:
+
+```sh
+client=.debug/runs/macos-client/reims-go
+"$client" vm create --ipsw /absolute/path/to/Restore.ipsw mac-test
+"$client" vm list
+"$client" vm start mac-test
+"$client" vm stop mac-test
+```
+
+The native backend cannot open Windows x86-64 VMs or their snapshots. This experimental build does not support snapshots, suspend, restore points, shared folders, or Reims vGPU.
+
 </details>
 
 ## FAQ

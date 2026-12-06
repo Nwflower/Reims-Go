@@ -1,10 +1,11 @@
-import { AlertTriangle, ArrowDown, ChevronDown, ChevronUp, Copy, Eraser, LoaderCircle, Pause, RefreshCw, X } from 'lucide-react'
+import { AlertTriangle, Archive, ArrowDown, ChevronDown, ChevronUp, Copy, Eraser, LoaderCircle, Pause, RefreshCw, X } from 'lucide-react'
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { t } from '../i18n'
-import { LogLine } from '../lib/logs'
+import { LogLine, countLogLines, formatLogLines, formatSelectedLogRows, isLargeLogPayload } from '../lib/logs'
 import { taskDetail, taskInstallerPhase, taskStopAction, taskTitle } from '../lib/tasks'
 import { HostReport, Locale, Task } from '../types'
 import { Button, IconButton, Tip } from '../ui/controls'
+import { Modal } from '../ui/dialog'
 import { HostIcon } from '../ui/themeVisuals'
 
 export type LogTab = 'app' | 'serial' | 'qemu'
@@ -29,6 +30,8 @@ interface Props {
   host?: HostReport
   runningVMs?: number
   onCopy?: (text: string) => void
+  onExportDiagnostics?: () => void
+  exportingDiagnostics?: boolean
   /** False when WHPX or the runtime needs attention; the bar then leads with a link to the host page. */
   hostReady?: boolean
   onOpenHost?: () => void
@@ -73,11 +76,12 @@ const MAX_LOG_HEIGHT = 520
 
 export const LogPanel: React.FC<Props> = ({
   locale, open, onToggle, tab, onTab, lines, unseenErrors, onClear, serialText, qemuText, showSerial, onRefreshSerial, onRefreshQemu,
-  task, runningTasks, onCancelTask, host, runningVMs = 0, onCopy, hostReady = true, onOpenHost,
+  task, runningTasks, onCancelTask, host, runningVMs = 0, onCopy, onExportDiagnostics, exportingDiagnostics = false, hostReady = true, onOpenHost,
 }) => {
   const tr = (k: Parameters<typeof t>[1], v?: Record<string, string | number>) => t(locale, k, v)
   const [query, setQuery] = useState('')
   const [errorsOnly, setErrorsOnly] = useState(false)
+  const [largeCopyPending, setLargeCopyPending] = useState<{ text: string; lines: number } | null>(null)
 
   const q = query.trim().toLowerCase()
   const filteredLines = useMemo(() => {
@@ -98,26 +102,66 @@ export const LogPanel: React.FC<Props> = ({
     return raw.split('\n').filter((line) => line.toLowerCase().includes(q)).join('\n')
   }, [tab, serialText, qemuText, q])
 
+  const requestCopy = (text: string) => {
+    if (!text || !onCopy) return
+    if (onExportDiagnostics && isLargeLogPayload(text)) {
+      setLargeCopyPending({ text, lines: countLogLines(text) })
+      return
+    }
+    onCopy(text)
+  }
+
   const copyVisible = () => {
     if (!onCopy) return
+    const txt = tab === 'app' ? formatLogLines(filteredLines) : filteredText
+    if (txt) requestCopy(txt)
+  }
+
+  const handleBodyCopy = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    const sel = window.getSelection()
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return
+    const range = sel.getRangeAt(0)
+    if (!e.currentTarget.contains(range.commonAncestorContainer)) return
+
     if (tab === 'app') {
-      const txt = filteredLines.map((l) => `${l.ts} [${l.source}] ${l.line}`).join('\n')
-      if (txt) onCopy(txt)
-    } else if (filteredText) {
-      onCopy(filteredText)
+      const lineEls = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('.log-line')).filter((el) => {
+        try {
+          return range.intersectsNode(el)
+        } catch (err) {
+          console.warn('[logPanel] selection intersectsNode failed:', err)
+          return false
+        }
+      })
+      if (lineEls.length >= 2) {
+        const normalized = formatSelectedLogRows(
+          lineEls.map((el) => ({
+            ts: el.querySelector('.log-ts')?.textContent ?? '',
+            source: el.querySelector('.log-src')?.textContent ?? '',
+            line: el.querySelector('.log-msg')?.textContent ?? '',
+          })),
+        )
+        if (onExportDiagnostics && isLargeLogPayload(normalized)) {
+          e.preventDefault()
+          setLargeCopyPending({ text: normalized, lines: countLogLines(normalized) })
+          return
+        }
+        e.preventDefault()
+        e.clipboardData.setData('text/plain', normalized)
+        return
+      }
+    }
+
+    const selectedText = sel.toString()
+    if (onExportDiagnostics && isLargeLogPayload(selectedText)) {
+      e.preventDefault()
+      setLargeCopyPending({ text: selectedText, lines: countLogLines(selectedText) })
     }
   }
 
   const content = tab === 'app' ? filteredLines : filteredText
   const { ref, stuck, onScroll, jump } = useStickToBottom(content, open)
 
-  const memPct = host
-    ? Math.max(0, Math.min(100, host.memory_load_pct > 0
-      ? host.memory_load_pct
-      : host.total_ram_gb > 0
-        ? Math.round(((host.total_ram_gb - host.avail_ram_gb) / host.total_ram_gb) * 100)
-        : 0))
-    : 0
+  const memPct = Math.max(0, Math.min(100, host?.memory_load_pct ?? 0))
   const usedMemGB = host && host.total_ram_gb > 0 ? Math.max(0, host.total_ram_gb - host.avail_ram_gb) : 0
   const memTone = memPct >= 90 ? ' high' : memPct >= 80 ? ' warn' : ''
   const lowDisk = !!host && host.free_disk_gb > 0 && host.free_disk_gb < 30
@@ -247,7 +291,7 @@ export const LogPanel: React.FC<Props> = ({
                 </button>
               </Tip>
             )}
-            {host.total_ram_gb > 0 && (
+            {host.memory_usage_known && host.total_ram_gb > 0 && (
               <Tip
                 side="top"
                 label={tr('footerMemTip', {
@@ -338,6 +382,16 @@ export const LogPanel: React.FC<Props> = ({
         {open && onCopy && (
           <IconButton small tipSide="top" label={tr('logCopy')} icon={<Copy size={14} />} onClick={copyVisible} />
         )}
+        {open && onExportDiagnostics && (
+          <Button
+            className="log-export-btn"
+            icon={<Archive size={13} aria-hidden="true" />}
+            busy={exportingDiagnostics}
+            onClick={onExportDiagnostics}
+          >
+            {tr('logExportDiagnostics')}
+          </Button>
+        )}
         {open && tab === 'app' && lines.length > 0 && (
           <IconButton small tipSide="top" label={tr('clear')} icon={<Eraser size={14} />} onClick={onClear} />
         )}
@@ -365,7 +419,7 @@ export const LogPanel: React.FC<Props> = ({
 
       {open && (
         <div className="logs-body-wrap">
-          <div className="logs-body" style={{ height }} ref={ref} onScroll={onScroll} role="log" aria-live="off">
+          <div className="logs-body" style={{ height }} ref={ref} onScroll={onScroll} onCopy={handleBodyCopy} role="log" aria-live="off">
             {tab === 'app'
               ? (filteredLines.length === 0
                   ? <span className="muted">{tr('logsEmpty')}</span>
@@ -378,6 +432,40 @@ export const LogPanel: React.FC<Props> = ({
             </Button>
           )}
         </div>
+      )}
+      {largeCopyPending && onExportDiagnostics && (
+        <Modal
+          className="sm"
+          tone="neutral"
+          title={tr('logLargeCopyTitle')}
+          closeLabel={tr('close')}
+          onClose={() => setLargeCopyPending(null)}
+        >
+          <div className="dialog-body dialog-prose">
+            <p>{tr('logLargeCopyDesc', { n: largeCopyPending.lines })}</p>
+          </div>
+          <div className="dialog-foot">
+            <Button
+              onClick={() => {
+                const pending = largeCopyPending
+                setLargeCopyPending(null)
+                if (onCopy) onCopy(pending.text)
+              }}
+            >
+              {tr('logCopyAnyway')}
+            </Button>
+            <Button
+              variant="primary"
+              busy={exportingDiagnostics}
+              onClick={() => {
+                setLargeCopyPending(null)
+                onExportDiagnostics()
+              }}
+            >
+              {tr('logExportDiagnostics')}
+            </Button>
+          </div>
+        </Modal>
       )}
     </div>
   )

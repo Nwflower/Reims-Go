@@ -35,3 +35,20 @@ func TestCheckWHPX(t *testing.T) {
 		t.Fatalf("WHPXUnsupported (en-US) = %v", err)
 	}
 }
+
+func TestIsRecoveryMarkerActive(t *testing.T) {
+	dir := t.TempDir()
+	if IsRecoveryMarkerActive(dir) {
+		t.Fatal("empty marker must not be active")
+	}
+	for _, state := range []string{"want", "on"} {
+		WriteRecoveryMarker(dir, state)
+		if !IsRecoveryMarkerActive(dir) {
+			t.Fatalf("marker %q should be active", state)
+		}
+	}
+	WriteRecoveryMarker(dir, "restore")
+	if IsRecoveryMarkerActive(dir) {
+		t.Fatal("marker \"restore\" (exiting recovery) must not be treated as active recovery")
+	}
+}

@@ -202,7 +202,7 @@ func TestAgentCallsOnADriverConsoleVMAskForConfirmationInProtectedPhases(t *test
 	const plugin = "reims.agent"
 	a.markComputerUseOwnedVM(plugin, ct.ref.Key(), true) // grants access without a plugin manager
 
-	vm, route, err := a.resolveComputerUseVM(nil, plugin, ct.ref.Key())
+	vm, route, err := a.resolveComputerUseVM(context.Background(), nil, plugin, ct.ref.Key(), false)
 	if err != nil || route.kind != consoleRouteDriver || vm.Name != "dev" {
 		t.Fatalf("a normal-phase driver console VM = %+v, %+v, %v", vm.Name, route.kind, err)
 	}
@@ -210,7 +210,7 @@ func TestAgentCallsOnADriverConsoleVMAskForConfirmationInProtectedPhases(t *test
 		if err := os.WriteFile(filepath.Join(ct.vmRoot, "dev", "phase"), []byte(phase), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := a.resolveComputerUseVM(nil, plugin, ct.ref.Key()); err == nil || !strings.Contains(err.Error(), "confirmation_required") {
+		if _, _, err := a.resolveComputerUseVM(context.Background(), nil, plugin, ct.ref.Key(), false); err == nil || !strings.Contains(err.Error(), "confirmation_required") {
 			t.Fatalf("phase %s: err = %v, want confirmation_required", phase, err)
 		}
 	}
@@ -218,7 +218,7 @@ func TestAgentCallsOnADriverConsoleVMAskForConfirmationInProtectedPhases(t *test
 	if err := os.WriteFile(filepath.Join(ct.vmRoot, "dev", "phase"), []byte("bogus"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := a.resolveComputerUseVM(nil, plugin, ct.ref.Key()); err == nil {
+	if _, _, err := a.resolveComputerUseVM(context.Background(), nil, plugin, ct.ref.Key(), false); err == nil {
 		t.Fatal("a VM with an unreadable phase was treated as normal")
 	}
 }

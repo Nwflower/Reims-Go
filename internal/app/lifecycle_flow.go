@@ -162,6 +162,9 @@ func (a *App) startResolvedVMLocked(ctx context.Context, svc interface {
 		a.startVMMonitor(ref.Name, detail, startAt)
 	}
 	a.wakePoll()
+	if a.hasActiveAgentSession(key) {
+		go a.refreshActiveAgentSessionAfterStart(key)
+	}
 	a.emitStateChanged()
 	return nil
 }
@@ -328,6 +331,10 @@ func (a *App) DeleteVM(driverID, name string, keepFiles bool) error {
 			stopVMMonitor(ref.Name)
 			a.stopPacketBridge(ref.Name)
 		}
+		_ = a.StopAgentSession(ref.DriverID, ref.Name)
+		a.telemetryMu.Lock()
+		delete(a.vmTelemetry, key)
+		a.telemetryMu.Unlock()
 		a.mu.Lock()
 		delete(a.pendingChanges, key)
 		delete(a.transitions, key)

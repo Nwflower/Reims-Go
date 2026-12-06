@@ -2,29 +2,67 @@ package host
 
 import "strings"
 
+type DiagnosticFinding struct {
+	Code     string `json:"code"`
+	Severity string `json:"severity"`
+	Detail   string `json:"detail,omitempty"`
+}
+
 // DiagnoseGPULog recognizes known Vulkan compatibility and device-loss failures.
 func DiagnoseGPULog(output string) (code, detail string) {
-	if output == "" {
-		return "", ""
+	lost, floor := gpuLogFindings([]string{output})
+	if lost != "" {
+		return "gpu_device_lost", lost
 	}
-	for _, raw := range strings.Split(output, "\n") {
-		line := strings.TrimSpace(raw)
-		if line == "" {
-			continue
-		}
-		if strings.Contains(line, "ERROR_DEVICE_LOST") || strings.Contains(line, "was lost at vkQueueSubmit2") || strings.Contains(line, "rt-device-lost-in-flight") {
-			return "gpu_device_lost", line
-		}
-	}
-	for _, raw := range strings.Split(output, "\n") {
-		line := strings.TrimSpace(raw)
-		if line == "" {
-			continue
-		}
-		low := strings.ToLower(line)
-		if strings.Contains(line, "VK_ERROR_INCOMPATIBLE_DRIVER") || strings.Contains(low, "no vulkan gpu found") || strings.Contains(low, "meets the floor") || strings.Contains(low, "below the floor") || strings.Contains(low, "no physical device") {
-			return "gpu_vulkan_floor", line
-		}
+	if floor != "" {
+		return "gpu_vulkan_floor", floor
 	}
 	return "", ""
+}
+
+func gpuLogFindings(logs []string) (lost, floor string) {
+	for _, log := range logs {
+		for raw := range strings.SplitSeq(log, "\n") {
+			line := strings.TrimSpace(raw)
+			if line == "" || strings.Contains(line, "metal2vulkan-runtime made it with a precision note (metal2vulkan-degrade-") {
+				continue
+			}
+			if strings.Contains(line, "ERROR_DEVICE_LOST") || strings.Contains(line, "was lost at vkQueueSubmit2") || strings.Contains(line, "rt-device-lost-in-flight") {
+				if lost == "" {
+					lost = line
+				}
+				continue
+			}
+			if floor == "" {
+				low := strings.ToLower(line)
+				if strings.Contains(line, "VK_ERROR_INCOMPATIBLE_DRIVER") || strings.Contains(low, "no vulkan gpu found") || strings.Contains(low, "meets the floor") || strings.Contains(low, "below the floor") || strings.Contains(low, "no physical device") {
+					floor = line
+				}
+			}
+		}
+	}
+	return lost, floor
+}
+
+// AnalyzeDiagnostics reports known failures and resource thresholds in a fixed order.
+func AnalyzeDiagnostics(rep Report, qemuLog, serialLog string, appLogs []string) []DiagnosticFinding {
+	findings := []DiagnosticFinding{}
+	lost, floor := gpuLogFindings(append([]string{qemuLog, serialLog}, appLogs...))
+	if lost != "" {
+		findings = append(findings, DiagnosticFinding{Code: "gpu_device_lost", Severity: "error", Detail: RedactText(lost)})
+	}
+	if floor != "" {
+		findings = append(findings, DiagnosticFinding{Code: "gpu_vulkan_floor", Severity: "error", Detail: RedactText(floor)})
+	}
+	switch rep.WHPX {
+	case WHPXHypervisorOff, WHPXNoHypervisor, WHPXMissing, WHPXUnsupported:
+		findings = append(findings, DiagnosticFinding{Code: "whpx_unavailable", Severity: "error", Detail: string(rep.WHPX)})
+	}
+	if rep.TotalRAMGB > 0 && rep.AvailRAMGB > 0 && rep.AvailRAMGB < 6 {
+		findings = append(findings, DiagnosticFinding{Code: "low_memory", Severity: "warn"})
+	}
+	if rep.FreeDiskGB > 0 && rep.FreeDiskGB < 30 {
+		findings = append(findings, DiagnosticFinding{Code: "low_disk", Severity: "warn"})
+	}
+	return findings
 }

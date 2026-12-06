@@ -118,6 +118,50 @@ export namespace app {
 	        this.recommended = source["recommended"];
 	    }
 	}
+	export class DiagnosticsExportResult {
+	    path: string;
+	    file_name: string;
+	    size_bytes: number;
+	    target_label: string;
+	    included_files: string[];
+	    summary_text: string;
+	    findings: host.DiagnosticFinding[];
+	    can_copy_file: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new DiagnosticsExportResult(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.file_name = source["file_name"];
+	        this.size_bytes = source["size_bytes"];
+	        this.target_label = source["target_label"];
+	        this.included_files = source["included_files"];
+	        this.summary_text = source["summary_text"];
+	        this.findings = this.convertValues(source["findings"], host.DiagnosticFinding);
+	        this.can_copy_file = source["can_copy_file"];
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class DriveShareInfo {
 	    drive: string;
 	    root: string;
@@ -1188,6 +1232,22 @@ export namespace host {
 	        this.broken = source["broken"];
 	    }
 	}
+	export class DiagnosticFinding {
+	    code: string;
+	    severity: string;
+	    detail?: string;
+
+	    static createFrom(source: any = {}) {
+	        return new DiagnosticFinding(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.code = source["code"];
+	        this.severity = source["severity"];
+	        this.detail = source["detail"];
+	    }
+	}
 	export class DisplayInfo {
 	    name?: string;
 	    friendly_name?: string;
@@ -1344,7 +1404,22 @@ export namespace host {
 	        this.nested_virt_probe_error = source["nested_virt_probe_error"];
 	    }
 	}
+	export class AppleVirtualizationStatus {
+	    ready: boolean;
+	    detail?: string;
+
+	    static createFrom(source: any = {}) {
+	        return new AppleVirtualizationStatus(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ready = source["ready"];
+	        this.detail = source["detail"];
+	    }
+	}
 	export class Report {
+	    apple_virtualization?: AppleVirtualizationStatus;
 	    defender_realtime_active?: boolean;
 	    os: string;
 	    arch: string;
@@ -1366,6 +1441,7 @@ export namespace host {
 	    total_ram_gb: number;
 	    avail_ram_gb: number;
 	    memory_load_pct: number;
+	    memory_usage_known?: boolean;
 	    memory_spec?: HostMemorySpec;
 	    commit_avail_gb: number;
 	    commit_limit_gb: number;
@@ -1399,6 +1475,7 @@ export namespace host {
 
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.apple_virtualization = this.convertValues(source["apple_virtualization"], AppleVirtualizationStatus);
 	        this.defender_realtime_active = source["defender_realtime_active"];
 	        this.os = source["os"];
 	        this.arch = source["arch"];
@@ -1420,6 +1497,7 @@ export namespace host {
 	        this.total_ram_gb = source["total_ram_gb"];
 	        this.avail_ram_gb = source["avail_ram_gb"];
 	        this.memory_load_pct = source["memory_load_pct"];
+	        this.memory_usage_known = source["memory_usage_known"];
 	        this.memory_spec = this.convertValues(source["memory_spec"], HostMemorySpec);
 	        this.commit_avail_gb = source["commit_avail_gb"];
 	        this.commit_limit_gb = source["commit_limit_gb"];
@@ -2341,6 +2419,7 @@ export namespace plugin {
 	}
 	export class SettingProperty {
 	    type: string;
+	    "x-filePattern"?: string;
 	    title: LocalizedText;
 	    description?: LocalizedText;
 	    default?: any;
@@ -2361,6 +2440,7 @@ export namespace plugin {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.type = source["type"];
+	        this["x-filePattern"] = source["x-filePattern"];
 	        this.title = this.convertValues(source["title"], LocalizedText);
 	        this.description = this.convertValues(source["description"], LocalizedText);
 	        this.default = source["default"];

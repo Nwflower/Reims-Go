@@ -1,0 +1,7 @@
+{
+  "group": "improvements",
+  "order": 0,
+  "authors": ["reiasu2"],
+  "zh": "日志栏新增「导出排障包」入口，导出后弹出引导窗口展示自动检查结论与环境摘要，支持一键复制 `.zip` 压缩包文件或打开位置；框选多行「活动」日志时自动合并为单行格式，复制大段日志前提示导出排障包避免刷屏。",
+  "en": "Add an Export diagnostics button to the log bar and open a guidance dialog after export with automatic checks, an environment summary, Show in folder, and one-click `.zip` file copy; normalize multi-line Activity log selections into single lines and prompt before copying long log output."
+}

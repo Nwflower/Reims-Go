@@ -26,6 +26,7 @@ import (
 
 const (
 	keyOfflineHelper    = "reimshelp"
+	keyProvisionDisk    = "reimsprov"
 	keyKernelIrqchip    = "kernel-irqchip"
 	keyNestedVirt       = "nested-virt"
 	keyWin10ColdReboot  = "win10-cold-reboot"
@@ -113,7 +114,7 @@ func (d *ReimsMacOSDriver) startWithHost(ctx context.Context, req driver.StartRe
 	}
 	baseArgs := startBaseArgs(cur.ExtraArgs, d.opts.ManagedByDesktop, req.ActivePlugins)
 	userExtraArgs := plugin.UserExtraArgs(baseArgs, ledger)
-	ownerIntent, err := d.prepareStart(ctx, cfg, c, active, ref.Name, cur, rep, userExtraArgs, stdout)
+	ownerIntent, consumeProvisionStaged, err := d.prepareStart(ctx, cfg, c, active, ref.Name, cur, rep, userExtraArgs, stdout)
 	if err != nil {
 		return driver.StartResult{}, err
 	}
@@ -140,6 +141,9 @@ func (d *ReimsMacOSDriver) startWithHost(ctx context.Context, req driver.StartRe
 	}
 	if err := c.StartWithCompat(ctx, ref.Name, stdout, stderr, func(msg string) { startLog(stderr, msg) }); err != nil {
 		return driver.StartResult{}, err
+	}
+	if consumeProvisionStaged {
+		installer.ClearProvisionStagedMarker(cur.Directory)
 	}
 	return driver.StartResult{PostStart: reconciled.PostStart}, nil
 }
@@ -190,45 +194,73 @@ func prepareColdStart(ctx context.Context, cur reims.VMDetail, tmpDir string, st
 	return false, err
 }
 
-func (d *ReimsMacOSDriver) prepareStart(ctx context.Context, cfg config.Config, c *reims.Client, active rt.Installed, name string, cur reims.VMDetail, rep host.Report, userExtraArgs string, log io.Writer) (plugin.StartIntent, error) {
+func (d *ReimsMacOSDriver) prepareStart(ctx context.Context, cfg config.Config, c *reims.Client, active rt.Installed, name string, cur reims.VMDetail, rep host.Report, userExtraArgs string, log io.Writer) (plugin.StartIntent, bool, error) {
 	in := plugin.StartIntent{PluginID: d.opts.OwnerID}
-	if err := d.prepareOfflineHelper(cfg, cur, &in); err != nil {
-		return in, err
+	consumeProvisionStaged, err := d.prepareOfflineHelper(cfg, cur, &in)
+	if err != nil {
+		return in, false, err
 	}
 	if err := d.prepareRecoveryBoot(ctx, c, name, cur.Directory, log); err != nil {
-		return in, err
+		return in, false, err
 	}
 	if err := d.prepareGuestLang(ctx, cfg, active, cur.Directory); err != nil {
-		return in, err
+		return in, false, err
 	}
 	if reims.HasGuestToolsArgs(cur.ExtraArgs) && d.opts.PrepareGuestToolsImage != nil {
 		if err := d.opts.PrepareGuestToolsImage(name, cur.Directory); err != nil {
-			return in, fmt.Errorf("build Guest Tools disk image: %w", err)
+			return in, false, fmt.Errorf("build Guest Tools disk image: %w", err)
 		}
 	}
 	d.prepareWHPXFallback(cfg, active, cur, rep, &in)
 	if err := d.prepareColdReboot(cfg, name, cur.Directory, rep, &in); err != nil {
-		return in, err
+		return in, false, err
 	}
 	AppendNestedVirtIntent(&in, cfg.Locale, cur.Directory, userExtraArgs, rep)
 	d.prepareHostMemorySMBIOS(cfg, rep, userExtraArgs, func() bool {
 		return reims.ProbeQEMUSupportsSMBIOSMemoryType(active.QemuPath(), c.Env)
 	}, &in)
-	return in, nil
+	return in, consumeProvisionStaged, nil
 }
 
-func (d *ReimsMacOSDriver) prepareOfflineHelper(cfg config.Config, cur reims.VMDetail, in *plugin.StartIntent) error {
+func (d *ReimsMacOSDriver) prepareOfflineHelper(cfg config.Config, cur reims.VMDetail, in *plugin.StartIntent) (bool, error) {
+	// Per-VM REIMSPROV disk stays attached while installer, active recovery mode,
+	// or a freshly staged pre-boot provisioning marker is present, and is securely
+	// wiped + cleared once finish_install schedules removal or the VM leaves install.
+	inRecovery := startprep.IsRecoveryMarkerActive(cur.Directory)
+	wipePending := installer.HasProvisionWipePending(cur.Directory)
+	staged := installer.HasProvisionStagedMarker(cur.Directory)
+	consumeStaged := false
+	if !wipePending && installer.HasProvisionImage(cur.Directory) && (cur.HasInstaller || inRecovery || staged) {
+		in.Args = append(in.Args, plugin.ArgFragment{
+			PluginID: d.opts.OwnerID,
+			Key:      keyProvisionDisk,
+			Tokens:   qmp.SplitArgs(reims.MergeProvisionArgs("", installer.ProvisionImagePath(cur.Directory))),
+			Builtin:  true,
+			Priority: 84,
+		})
+		if !cur.HasInstaller && !inRecovery && staged {
+			consumeStaged = true
+		}
+	} else {
+		in.ClearKeys = append(in.ClearKeys, keyProvisionDisk)
+		if wipePending || (!cur.HasInstaller && !inRecovery) {
+			if err := installer.SecureRemoveProvisionImage(cur.Directory); err != nil {
+				in.Warnings = append(in.Warnings, "could not remove offline provisioning disk (REIMSPROV): "+err.Error())
+			}
+		}
+	}
+
 	if !cur.HasInstaller || !reims.IsOfflineInstallerPath(cur.InstallerPath) {
 		in.ClearKeys = append(in.ClearKeys, keyOfflineHelper)
-		return nil
+		return consumeStaged, nil
 	}
 	helperPath, err := installer.EnsureOfflineHelperImage(cfg.XDGCacheDir(), cur.InstallerPath)
 	if err != nil {
-		return fmt.Errorf("prepare offline install helper disk: %w", err)
+		return false, fmt.Errorf("prepare offline install helper disk: %w", err)
 	}
 	in.Args = append(in.Args, plugin.ArgFragment{PluginID: d.opts.OwnerID, Key: keyOfflineHelper,
 		Tokens: qmp.SplitArgs(reims.MergeOfflineHelperArgs("", helperPath)), Builtin: true, Priority: 85})
-	return nil
+	return consumeStaged, nil
 }
 
 func (d *ReimsMacOSDriver) prepareRecoveryBoot(ctx context.Context, c *reims.Client, name, vmDir string, log io.Writer) error {
@@ -363,6 +395,7 @@ func startBaseArgs(extraArgs string, managedByDesktop bool, active map[string]bo
 	}
 	s = reims.StripGuestToolsNetworkArgs(s)
 	s = reims.StripOfflineHelperArgs(s)
+	s = reims.StripProvisionArgs(s)
 	s = qmp.StripLegacyWin10RebootArgs(s)
 	s = reims.StripIncomingDeferArgs(s)
 	return strings.TrimSpace(s)

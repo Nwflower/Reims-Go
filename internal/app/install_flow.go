@@ -26,8 +26,7 @@ func isRecoveryModeActive(d reims.VMDetail) bool {
 }
 
 func isRecoveryMarkerActive(vmDir string) bool {
-	m := startprep.ReadRecoveryMarker(vmDir)
-	return m == "on" || m == "want"
+	return startprep.IsRecoveryMarkerActive(vmDir)
 }
 
 func (a *App) pickCachedRecoveryInstaller() (string, error) {
@@ -260,6 +259,44 @@ func (a *App) DownloadAndAttachOnlineRecovery(name, version string) (string, err
 	return id, nil
 }
 
+// applyFinishInstallResult mirrors driver finish_install deferred changes into
+// App.pendingChanges, clears any stale provision-ready milestone, and records
+// recovery-exit and wipe-warning logs consistently for GUI, CLI, and Host API.
+func (a *App) applyFinishInstallResult(driverID, name string, result map[string]any) {
+	running, _ := result["running"].(bool)
+	if running {
+		var diffs []PendingChange
+		if value, _ := result["installer_ejected"].(bool); value {
+			diffs = append(diffs, PendingChange{Field: "installer", From: "attached", To: "ejected"})
+		}
+		if value, _ := result["network_enabled"].(bool); value {
+			diffs = append(diffs, PendingChange{Field: "network", From: "off", To: "on"})
+		}
+		if value, _ := result["upgraded_nvme"].(bool); value {
+			from, _ := result["disk_controller_from"].(string)
+			if from == "" {
+				from = "ahci"
+			}
+			diffs = append(diffs, PendingChange{Field: "disk_controller", From: from, To: "nvme"})
+		}
+		if value, _ := result["recovery_pending"].(bool); value {
+			diffs = append(diffs, PendingChange{Field: "recovery", From: "on", To: "off"})
+		}
+		if len(diffs) > 0 {
+			a.mu.Lock()
+			a.pendingChanges[vmKeyForDriver(driverID, name)] = append(a.pendingChanges[vmKeyForDriver(driverID, name)], diffs...)
+			a.mu.Unlock()
+		}
+	}
+	if wiped, ok := result["provision_wiped"].(bool); ok && !wiped {
+		if detail, _ := result["provision_wipe_error"].(string); detail != "" {
+			a.emitVMLog(name, "Warning: could not remove offline provisioning disk (REIMSPROV) while running; scheduled wipe for next start: "+detail)
+		}
+	}
+	a.clearTelemetryMilestone(vmKeyForDriver(driverID, name), "serial:provision_ready")
+	a.emitVMLog(name, "Exited recovery mode")
+}
+
 // FinishInstall exits recovery through the owning driver and mirrors deferred
 // changes into the existing App pending-change model.
 func (a *App) FinishInstall(name string) error {
@@ -283,32 +320,7 @@ func (a *App) FinishInstall(name string) error {
 		return err
 	}
 	result, _ := raw.(map[string]any)
-	running, _ := result["running"].(bool)
-	if running {
-		var diffs []PendingChange
-		if value, _ := result["installer_ejected"].(bool); value {
-			diffs = append(diffs, PendingChange{Field: "installer", From: "attached", To: "ejected"})
-		}
-		if value, _ := result["network_enabled"].(bool); value {
-			diffs = append(diffs, PendingChange{Field: "network", From: "off", To: "on"})
-		}
-		if value, _ := result["upgraded_nvme"].(bool); value {
-			from, _ := result["disk_controller_from"].(string)
-			if from == "" {
-				from = "ahci"
-			}
-			diffs = append(diffs, PendingChange{Field: "disk_controller", From: from, To: "nvme"})
-		}
-		if value, _ := result["recovery_pending"].(bool); value {
-			diffs = append(diffs, PendingChange{Field: "recovery", From: "on", To: "off"})
-		}
-		if len(diffs) > 0 {
-			a.mu.Lock()
-			a.pendingChanges[vmKey(name)] = append(a.pendingChanges[vmKey(name)], diffs...)
-			a.mu.Unlock()
-		}
-	}
-	a.emitVMLog(name, "Exited recovery mode")
+	a.applyFinishInstallResult(vm.DriverID, name, result)
 	a.wakePoll()
 	a.emitStateChanged()
 	return nil
@@ -338,7 +350,7 @@ func (a *App) finishMacOSInstall(name string) error {
 			return err
 		}
 	}
-	stripped := reims.StripOfflineHelperArgs(d.ExtraArgs)
+	stripped := reims.StripProvisionArgs(reims.StripOfflineHelperArgs(d.ExtraArgs))
 	setOpts := reims.SetOpts{Name: name}
 	needSet := false
 	upgradedNVMe := false
@@ -363,6 +375,10 @@ func (a *App) finishMacOSInstall(name string) error {
 			return err
 		}
 	}
+	if err := installer.SecureRemoveProvisionImage(d.Directory); err != nil {
+		a.emitVMLog(name, "Warning: could not remove offline provisioning disk (REIMSPROV) now; scheduled wipe for next start: "+err.Error())
+	}
+	a.clearTelemetryMilestone(vmKey(name), "serial:provision_ready")
 
 	running := c.IsRunning(ctx, d)
 	marker := startprep.ReadRecoveryMarker(d.Directory)

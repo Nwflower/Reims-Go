@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -53,7 +54,28 @@ func OpenFolder(dir string) error {
 	if runtime.GOOS == "darwin" {
 		opener = "open"
 	}
-	return exec.Command(opener, dir).Start()
+	cmd := exec.Command(opener, dir)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
+}
+
+// RevealFile opens the directory containing the file.
+func RevealFile(path string) error {
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(absPath)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		return fmt.Errorf("not a file: %s", absPath)
+	}
+	return OpenFolder(filepath.Dir(absPath))
 }
 
 // ErrOtherProcess: the PID now names a process other than the one expected.

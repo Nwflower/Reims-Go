@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "recovery.language",
+      "stage": "recovery",
+      "priority": 80,
+      "match": {
+        "roi": "body",
+        "any_of": [
+          "Use English for the main language",
+          "以简体中文作为主要语言",
+          "使用繁體中文作為主要語言",
+          "主に日本語を使用する"
+        ],
+        "fuzzy": true
+      },
+      "actions": [
+        { "op": "key", "key": "ret" }
+      ],
+      "verify": { "wait_change_ms": 8000, "max_retries": 2 }
+    },
+    {
+      "id": "recovery.main",
+      "stage": "recovery",
+      "priority": 70,
+      "match": {
+        "roi": "body",
+        "any_of": [
+          "Reinstall macOS",
+          "重新安装 macOS",
+          "重新安裝 macOS",
+          "macOSを再インストール",
+          "Restore from Time Machine",
+          "从时间机器恢复",
+          "從時光機回復",
+          "Time Machineから復元"
+        ],
+        "fuzzy": true
+      },
+      "actions": [
+        {
+          "op": "click_ocr",
+          "roi": "menu_bar",
+          "any_of": ["Utilities", "实用工具", "工具程式", "ユーティリティ"],
+          "fuzzy": true
+        }
+      ],
+      "verify": { "wait_change_ms": 4000, "max_retries": 2 }
+    }
+  ]
+}

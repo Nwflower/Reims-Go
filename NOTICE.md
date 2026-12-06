@@ -108,6 +108,21 @@ authorization of the copyright holder.
 
 SPDX-License-Identifier: Unicode-3.0
 
+## Optional local OCR fallback (built-in macOS Auto-Install Assistant)
+
+When the Windows host lacks the required `Windows.Media.Ocr` language pack and
+the user explicitly confirms fallback download or imports an offline archive
+verified by SHA-256, the built-in macOS Auto-Install Assistant plugin may store
+the following open-source components under its private plugin data directory
+(`plugins/data/builtin.macos.autoinstall/ocr/`):
+
+1. **RapidOCR / RapidOcrOnnx** (<https://github.com/RapidAI/RapidOcrOnnx>, <https://github.com/RapidAI/RapidOCR>) is licensed under the Apache License, Version 2.0.
+2. **PP-OCRv4 mobile models** (PaddleOCR / RapidOCR ONNX weights) are licensed under the Apache License, Version 2.0.
+3. **ONNX Runtime** (<https://github.com/microsoft/onnxruntime>) is licensed under the MIT License.
+
+Reims-Go never bundles, downloads, or redistributes undocumented Windows OCR
+libraries (`oneocr.dll`).
+
 ## Portable runtime
 
 The portable runtime bundle (`reims-runtime-win-x64-<commit>.tar.zst`) contains

@@ -5,7 +5,8 @@ import '../i18n/domains/wizard.gen'
 import { I18nKey, t } from '../i18n'
 import { formatBytes, gpuCompatHint, gpuKey, gpuMetaLine, sameGPU } from '../lib/format'
 import { describeHostWHPX } from '../lib/hypervisor'
-import { hasStambhaRuntime, STAMBHA_RUNTIME_KIND } from '../lib/endpoints'
+import { STAMBHA_RUNTIME_KIND } from '../lib/endpoints'
+import { isAppleSilicon } from '../lib/guestDrivers'
 import { AppState, Locale, StorageBreakdown, Task } from '../types'
 import { Button, IconButton } from '../ui/controls'
 import { Switch } from '../ui/settings'
@@ -18,6 +19,7 @@ interface Props {
   locale: Locale
   onRefresh: () => Promise<void>
   onNewVM?: () => void
+  hostReady: boolean
   onError: (title: string, e: unknown) => void
   onToast?: (title: string) => void
   runtimeTask: Task | null
@@ -27,7 +29,7 @@ interface Props {
   onCancelTask: (id: string) => void
 }
 
-export const HostView: React.FC<Props> = ({ state, locale, onRefresh, onNewVM, onError, onToast, runtimeTask, onChannel, onInstallRuntime, onImportRuntime, onCancelTask }) => {
+export const HostView: React.FC<Props> = ({ state, locale, onRefresh, onNewVM, hostReady, onError, onToast, runtimeTask, onChannel, onInstallRuntime, onImportRuntime, onCancelTask }) => {
   const [importing, setImporting] = useState(false)
   const [enabling, setEnabling] = useState(false)
   const [savingASLR, setSavingASLR] = useState(false)
@@ -44,7 +46,13 @@ export const HostView: React.FC<Props> = ({ state, locale, onRefresh, onNewVM, o
     return () => { live = false }
   }, [state.config.data_root, state.vms?.length, state.runtimes?.length])
 
-  const whpx = describeHostWHPX(locale, host)
+  const nativeHost = isAppleSilicon(host)
+  const virtualization = nativeHost ? {
+    short: tr(hostReady ? 'hostReady' : 'hostNeedsAction'),
+    hint: host.apple_virtualization?.detail,
+    tone: hostReady ? 'ok' : 'warn',
+    canEnable: false,
+  } : describeHostWHPX(locale, host)
 
   const guard = (fn: () => Promise<unknown>) => async () => {
     try {
@@ -112,7 +120,7 @@ export const HostView: React.FC<Props> = ({ state, locale, onRefresh, onNewVM, o
         </div>
       </header>
 
-      {(state.vms?.length ?? 0) === 0 && host.whpx === 'ready' && (!!state.active_runtime || hasStambhaRuntime(runtimes)) && onNewVM && (
+      {(state.vms?.length ?? 0) === 0 && hostReady && onNewVM && (
         <section className="welcome-card">
           <h1>{tr('welcomeTitle')}</h1>
           <p>{tr('welcomeSub')}</p>
@@ -125,14 +133,14 @@ export const HostView: React.FC<Props> = ({ state, locale, onRefresh, onNewVM, o
       <div className="tiles">
         <div className="tile">
           <div className="tile-head">
-            <span className={`tile-icon ${whpx.tone}`} aria-hidden="true"><ShieldCheck size={13} /></span>
-            {tr('whpxTitle')}
+            <span className={`tile-icon ${virtualization.tone}`} aria-hidden="true"><ShieldCheck size={13} /></span>
+            {tr(nativeHost ? 'appleVirtualizationTitle' : 'whpxTitle')}
           </div>
-          <div className={`tile-value ${whpx.tone}`}>{whpx.short}</div>
-          {whpx.canEnable ? (
+          <div className={`tile-value ${virtualization.tone}`}>{virtualization.short}</div>
+          {virtualization.canEnable ? (
             <Button variant="primary" className="tile-action" busy={enabling} onClick={enableWHPX}>{tr('enableWHPX')}</Button>
-          ) : whpx.hint ? (
-            <div className="tile-sub" title={whpx.hint}>{whpx.hint}</div>
+          ) : virtualization.hint ? (
+            <div className="tile-sub" title={virtualization.hint}>{virtualization.hint}</div>
           ) : null}
         </div>
         <div className="tile">
@@ -150,13 +158,17 @@ export const HostView: React.FC<Props> = ({ state, locale, onRefresh, onNewVM, o
             <span className="tile-icon accent" aria-hidden="true"><MemoryStick size={13} /></span>
             {tr('hostRAM')}
           </div>
-          <div className="tile-value">{tr('hostRAMAvail', { n: host.avail_ram_gb.toFixed(1) })}</div>
-          <div className="tile-sub">
+          <div className="tile-value">
+            {host.memory_usage_known
+              ? tr('hostRAMAvail', { n: host.avail_ram_gb.toFixed(1) })
+              : host.total_ram_gb > 0 ? tr('hostRAMTotal', { n: host.total_ram_gb.toFixed(1) }) : '—'}
+          </div>
+          {host.memory_usage_known && <div className="tile-sub">
             {tr('hostRAMTotal', { n: host.total_ram_gb.toFixed(1) })}
             {host.memory_spec?.speed_mhz
               ? ` · ${host.memory_spec.speed_mhz} MHz${host.memory_spec.type_name ? ` ${host.memory_spec.type_name}` : ''}`
               : ''}
-          </div>
+          </div>}
         </div>
         <div className="tile">
           <div className="tile-head">
@@ -202,7 +214,7 @@ export const HostView: React.FC<Props> = ({ state, locale, onRefresh, onNewVM, o
         )
       })()}
 
-      <section className="section">
+      {!nativeHost && <section className="section">
         <div className="section-title">
           {tr('hostRuntime')}
           <Button variant="ghost" busy={importing} onClick={importRuntime}>
@@ -275,9 +287,9 @@ export const HostView: React.FC<Props> = ({ state, locale, onRefresh, onNewVM, o
             )
           })}
         </div>
-      </section>
+      </section>}
 
-      <section className="section">
+      {!nativeHost && <section className="section">
         <div className="section-title">{tr('hostGPUs')}</div>
         <div className="list">
           {realGPUs.length === 0 ? (
@@ -305,7 +317,7 @@ export const HostView: React.FC<Props> = ({ state, locale, onRefresh, onNewVM, o
             })
           )}
         </div>
-      </section>
+      </section>}
       {(host.displays?.length ?? 0) > 0 && (
         <section className="section">
           <div className="section-title">{tr('hostDisplays')}</div>

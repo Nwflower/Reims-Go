@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/macos/applevz"
+	"github.com/Nwflower/reims-go/internal/macos/guest"
 	"github.com/Nwflower/reims-go/internal/macos/installer"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 )
@@ -26,6 +29,14 @@ func (a *App) installerClient() (*installer.Client, error) {
 // ListOfflineReleases lists the offline installers Apple offers, newest first.
 // It reads Apple's catalog (a few seconds, needs the network).
 func (a *App) ListOfflineReleases() ([]installer.Release, error) {
+	if guest.UsesAppleVirtualization() {
+		release, err := a.latestRestoreRelease(a.baseCtx())
+		if err != nil {
+			return nil, err
+		}
+		release.URL, release.Digest = "", "" // The UI selects a release, never a CDN URL or checksum.
+		return []installer.Release{release}, nil
+	}
 	c, err := a.installerClient()
 	if err != nil {
 		return nil, err
@@ -46,30 +57,72 @@ func (a *App) DownloadInstaller(version string) (string, error) {
 	if version == "" {
 		return "", fmt.Errorf("no version given")
 	}
+	if guest.UsesAppleVirtualization() {
+		return a.startRestoreImageDownload(version)
+	}
 	c, err := a.installerClient()
 	if err != nil {
 		return "", err
 	}
-	a.ensureTaskEmitter()
-	base := a.ctx
-	if base == nil {
-		base = context.Background()
+	return a.startInstallerDownload("offline", version, func(ctx context.Context, update func(installer.Update)) (*installer.Result, error) {
+		return c.DownloadOffline(ctx, version, update)
+	}), nil
+}
+
+func (a *App) startRestoreImageDownload(version string) (string, error) {
+	a.selectionMu.Lock()
+	defer a.selectionMu.Unlock()
+	if err := a.requireWritableDataRoot(); err != nil {
+		return "", err
 	}
+	cfg := a.runtimeConfig()
+	cache := installer.RestoreCache{Dir: installer.RestoreDir(&cfg)}
+	return a.startInstallerDownload(installer.RestoreKind, version, func(ctx context.Context, update func(installer.Update)) (*installer.Result, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		release, err := a.latestRestoreRelease(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if release.Version != version {
+			return nil, errors.New("the compatible macOS restore image changed; refresh the catalog before downloading")
+		}
+		return cache.Download(ctx, release, update)
+	}), nil
+}
+
+func (a *App) latestRestoreRelease(ctx context.Context) (installer.Release, error) {
+	release, err := installer.LatestRestore(ctx)
+	if err == nil || errors.Is(err, context.Canceled) {
+		return release, err
+	}
+	key := "err.restore_catalog_unavailable"
+	if errors.Is(err, applevz.ErrRestoreCatalogUnsupported) {
+		key = "err.restore_catalog_unsupported"
+	}
+	a.emitLog("installer", "Apple restore catalog: "+err.Error())
+	return installer.Release{}, i18n.NewCodedError(a.locale(), "E_RESTORE_CATALOG", key, nil, err)
+}
+
+func (a *App) startInstallerDownload(kind, version string, download installerDownloadFunc) string {
+	a.ensureTaskEmitter()
+	base := a.baseCtx()
 	var (
 		ctx    context.Context
 		cancel context.CancelFunc
 	)
-	run, id, owned := installerDownloads.reserveOrFind("offline", version, "installer-download", func(initialPhase string) string {
+	run, id, owned := installerDownloads.reserveOrFind(kind, version, "installer-download", func(initialPhase string) string {
 		ctx, cancel = context.WithCancel(base)
-		return tasks.startWithInstaller("installer-download", version, "", "offline", version, initialPhase, cancel)
+		return tasks.startWithInstaller("installer-download", version, "", kind, version, initialPhase, cancel)
 	})
 	if !owned {
-		return id, nil
+		return id
 	}
-	a.emitLog("installer", "Downloading macOS "+version+" offline installer")
+	a.emitLog("installer", "Downloading macOS "+version+" ("+kind+")")
 	go func() {
 		defer cancel()
-		res, err := c.DownloadOffline(ctx, version, func(u installer.Update) {
+		res, err := download(ctx, func(u installer.Update) {
 			switch u.Kind {
 			case installer.KindStep, installer.KindNote:
 				a.emitLog("installer", u.Message)
@@ -93,11 +146,18 @@ func (a *App) DownloadInstaller(version string) (string, error) {
 			tasks.finish(id, "", err)
 		}
 	}()
-	return id, nil
+	return id
 }
 
 // ListInstallers lists the downloaded installers kept for new VMs.
 func (a *App) ListInstallers() ([]installer.Cached, error) {
+	if guest.UsesAppleVirtualization() {
+		if !a.dataRootUsable() {
+			return nil, nil
+		}
+		cfg := a.runtimeConfig()
+		return (installer.RestoreCache{Dir: installer.RestoreDir(&cfg)}).List()
+	}
 	c, err := a.installerClient()
 	if err != nil {
 		return nil, err
@@ -108,6 +168,18 @@ func (a *App) ListInstallers() ([]installer.Cached, error) {
 // DeleteInstaller deletes a downloaded installer through reims-ctl, which
 // refuses one a VM boots from or one being downloaded.
 func (a *App) DeleteInstaller(name string) error {
+	if guest.UsesAppleVirtualization() {
+		a.selectionMu.Lock()
+		defer a.selectionMu.Unlock()
+		if err := a.requireWritableDataRoot(); err != nil {
+			return err
+		}
+		if tasks.hasRunningRestore() {
+			return errors.New("cannot delete a restore image while a macOS installation is running")
+		}
+		cfg := a.runtimeConfig()
+		return (installer.RestoreCache{Dir: installer.RestoreDir(&cfg)}).Delete(a.baseCtx(), name)
+	}
 	c, err := a.installerClient()
 	if err != nil {
 		return err

@@ -1,49 +1,23 @@
 import * as Menu from '@radix-ui/react-dropdown-menu'
 import { Check, PanelLeft } from 'lucide-react'
 import React, { useRef, useState } from 'react'
-import { I18nKey, localeDir, t } from '../i18n'
+import { localeDir, t } from '../i18n'
 import { hasVisibleDialog } from '../lib/dialogState'
-import { VMFeatures, vmFeatures } from '../lib/endpoints'
+import { buildTitleMenus, MENU_IDS, runMenuCommand, type MenuId, type MenuRow, type TitleMenuProps } from '../lib/titleMenu'
 import { useVMStats } from '../lib/vmStats'
-import { Locale, VMAction } from '../types'
 import { Tip } from '../ui/controls'
-import type { ThemeMode } from '../lib/useAppearance'
-import { ABOUT_ID, HOST_ID, INSTALLERS_ID, PLUGINS_ID, SETTINGS_ID } from './Sidebar'
-
-export const REPO_URL = 'https://github.com/Nwflower/Reims-Go'
-
-/** A page on reims.dev in the UI language: Chinese at the root, every other locale under /en. */
-export function siteURL(locale: Locale, path = ''): string {
-  const base = locale.toLowerCase().startsWith('zh') ? 'https://reims.dev' : 'https://reims.dev/en'
-  return path ? `${base}${path}` : `${base}/`
-}
-
-const MENU_IDS = ['vm', 'view', 'help'] as const
-type MenuId = (typeof MENU_IDS)[number]
 
 const HOVER_CLICK_GUARD_MS = 300
 
-interface Props {
-  locale: Locale
-  sidebarOpen: boolean
-  onToggleSidebar: () => void
-  logsOpen: boolean
-  onToggleLogs: () => void
-  themeMode: ThemeMode
-  canLight?: boolean
-  canDark?: boolean
-  onThemeMode: (mode: ThemeMode) => void
-  /** The selected VM and its current state, or null on the system pages. `features` gates actions by driver capabilities (default: everything a macOS VM offers). */
-  vm: { name: string; driver_id?: string; state: string; busy: boolean; graphics?: string; canSuspend: boolean; features?: VMFeatures } | null
-  /** Active global fullscreen toggle shortcut when enabled, else undefined. */
-  fullscreenHotkey?: string
-  onNewVM: () => void
-  onVMAction: (action: VMAction) => void
-  onVMSettings: () => void
-  onVMDelete: () => void
-  onNavigate: (id: string) => void
-  onOpenURL: (url: string) => void
-  appVersion: string
+export function SidebarToggle({ locale, sidebarOpen, onToggleSidebar, mac, disabled }: Pick<TitleMenuProps, 'locale' | 'sidebarOpen' | 'onToggleSidebar'> & { mac?: boolean; disabled?: boolean }) {
+  const label = t(locale, sidebarOpen ? 'hideSidebar' : 'showSidebar')
+  return (
+    <Tip label={label} shortcut={mac ? '⌘B' : 'Ctrl+B'} disabled={disabled}>
+      <button type="button" className="titlebar-icon" aria-label={label} aria-pressed={sidebarOpen} onClick={onToggleSidebar}>
+        <PanelLeft size={16} aria-hidden="true" />
+      </button>
+    </Tip>
+  )
 }
 
 /**
@@ -52,11 +26,8 @@ interface Props {
  * discoverable and still reachable with the sidebar hidden. Once one menu is
  * open, hovering the next title switches to it, as in a native menu bar.
  */
-export const TitleMenus: React.FC<Props> = ({
-  locale, sidebarOpen, onToggleSidebar, logsOpen, onToggleLogs, themeMode, canLight = true, canDark = true, onThemeMode,
-  vm, fullscreenHotkey, onNewVM, onVMAction, onVMSettings, onVMDelete, onNavigate, onOpenURL, appVersion,
-}) => {
-  const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
+export const TitleMenus: React.FC<TitleMenuProps> = (props) => {
+  const { locale, vm, themeMode } = props
   const [menuState, setMenuState] = useState<{ id: MenuId | null; switched: boolean }>({ id: null, switched: false })
   const openRef = useRef<MenuId | null>(null)
   const navRef = useRef<HTMLElement>(null)
@@ -70,36 +41,55 @@ export const TitleMenus: React.FC<Props> = ({
   }
 
   const running = vm?.state === 'running'
-  const stopped = vm?.state === 'stopped'
-  const suspended = vm?.state === 'suspended'
-  const transitioning = vm?.state === 'starting' || vm?.state === 'stopping' || vm?.state === 'suspending' || vm?.state === 'resuming'
-  const vmBusy = !vm || vm.busy
-  const features = vm?.features ?? vmFeatures(null)
-  const canFullscreen = running && features.fullscreen && vm?.graphics !== 'vmware-svga'
-  const stats = useVMStats(vm?.driver_id ?? '', canFullscreen && vm ? vm.name : null, running)
-  const fullscreenLabel = !canFullscreen || !stats?.running
-    ? tr('toggleFullscreen')
-    : stats.window_fullscreen
-      ? tr('exitFullscreen')
-      : tr('enterFullscreen')
+  const stats = useVMStats(vm?.driver_id ?? '', running && vm.features.fullscreen && vm.graphics !== 'vmware-svga' ? vm.name : null, running)
+  const menus = buildTitleMenus(props, stats?.running ? stats.window_fullscreen : undefined)
 
-  const item = (label: string, onSelect: () => void, opts: { shortcut?: string; disabled?: boolean; danger?: boolean } = {}) => (
-    <Menu.Item className={`menu-item rg-p-menu-item${opts.danger ? ' danger' : ''}`} disabled={opts.disabled} onSelect={onSelect}>
-      <span className="menu-label">{label}</span>
-      {opts.shortcut && <kbd className="menu-shortcut">{opts.shortcut}</kbd>}
-    </Menu.Item>
-  )
-  const check = (label: string, checked: boolean, onSelect: () => void, shortcut?: string) => (
-    <Menu.CheckboxItem className="menu-item rg-p-menu-item menu-item-check" checked={checked} onSelect={onSelect}>
-      <Menu.ItemIndicator className="menu-check"><Check size={13} /></Menu.ItemIndicator>
-      <span className="menu-label">{label}</span>
-      {shortcut && <kbd className="menu-shortcut">{shortcut}</kbd>}
-    </Menu.CheckboxItem>
-  )
+  const renderRow = (row: MenuRow, index: number) => {
+    if (row.kind === 'separator') return <Menu.Separator key={index} className="menu-sep" />
+    if (row.kind === 'label') return <Menu.Label key={index} className="menu-group-label">{row.label}</Menu.Label>
+    const onSelect = () => runMenuCommand(props, row.command)
+    const label = <span className="menu-label">{row.label}</span>
+    const shortcut = row.shortcut && <kbd className="menu-shortcut">{row.shortcut}</kbd>
+    const indicator = <Menu.ItemIndicator className="menu-check"><Check size={13} /></Menu.ItemIndicator>
+    if (row.kind === 'radio') return (
+      <Menu.RadioItem key={row.command} className="menu-item rg-p-menu-item menu-item-check" value={row.command} disabled={row.disabled}>
+        {indicator}{label}
+      </Menu.RadioItem>
+    )
+    if (row.kind === 'check') return (
+      <Menu.CheckboxItem key={row.command} className="menu-item rg-p-menu-item menu-item-check" checked={row.checked} disabled={row.disabled} onSelect={onSelect}>
+        {indicator}{label}{shortcut}
+      </Menu.CheckboxItem>
+    )
+    return (
+      <Menu.Item key={row.command} className={`menu-item rg-p-menu-item${row.danger ? ' danger' : ''}`} disabled={row.disabled} onSelect={onSelect}>
+        {label}{shortcut}
+      </Menu.Item>
+    )
+  }
+
+  const renderRows = (rows: MenuRow[]) => {
+    const firstRadio = rows.findIndex((row) => row.kind === 'radio')
+    if (firstRadio === -1) return rows.map(renderRow)
+    const radioRows = rows.filter((row) => row.kind === 'radio')
+    return (
+      <>
+        {rows.slice(0, firstRadio).map(renderRow)}
+        <Menu.RadioGroup value={`theme:${themeMode}`} onValueChange={(value) => {
+          const row = radioRows.find((entry) => entry.kind === 'radio' && entry.command === value)
+          if (row?.kind === 'radio') runMenuCommand(props, row.command)
+        }}>
+          {radioRows.map(renderRow)}
+        </Menu.RadioGroup>
+        {rows.slice(firstRadio + radioRows.length).map((row, i) => renderRow(row, firstRadio + radioRows.length + i))}
+      </>
+    )
+  }
 
   // `indented`: the menu has check marks, so every row shares their indent.
   const menu = (id: MenuId, label: string, content: React.ReactNode, indented = false) => (
     <Menu.Root
+      key={id}
       dir={localeDir(locale)}
       modal={false}
       open={menuState.id === id}
@@ -214,80 +204,9 @@ export const TitleMenus: React.FC<Props> = ({
 
   return (
     <div className="titlebar-left" onDoubleClick={(e) => e.stopPropagation()}>
-      <Tip label={tr(sidebarOpen ? 'hideSidebar' : 'showSidebar')} shortcut="Ctrl+B" disabled={menuState.id !== null}>
-        <button
-          type="button"
-          className="titlebar-icon"
-          aria-label={tr(sidebarOpen ? 'hideSidebar' : 'showSidebar')}
-          aria-pressed={sidebarOpen}
-          onClick={onToggleSidebar}
-        >
-          <PanelLeft size={16} aria-hidden="true" />
-        </button>
-      </Tip>
-      <nav ref={navRef} className="titlebar-menus" aria-label={tr('menuBar')}>
-        {menu('vm', tr('menuVM'), (
-          <>
-            {item(tr('newVMEllipsis'), onNewVM, { shortcut: 'Ctrl+N' })}
-            <Menu.Separator className="menu-sep" />
-            {running
-              ? (features.window && item(tr('showWindow'), () => onVMAction('focus'), { shortcut: 'Ctrl+Enter', disabled: vmBusy }))
-              : suspended
-                ? item(tr('resume'), () => onVMAction('resume'), { shortcut: vm?.canSuspend ? 'Ctrl+Enter' : undefined, disabled: vmBusy || !vm?.canSuspend })
-                : item(tr('start'), () => onVMAction('start'), { shortcut: 'Ctrl+Enter', disabled: vmBusy || !stopped })}
-            {suspended && !vm?.canSuspend && <Menu.Label className="menu-group-label">{tr('resumeUnavailable')}</Menu.Label>}
-            {features.fullscreen && item(fullscreenLabel, () => onVMAction('fullscreen'), { shortcut: fullscreenHotkey, disabled: vmBusy || !canFullscreen })}
-            {features.suspend && item(tr('suspend'), () => onVMAction('suspend'), { disabled: vmBusy || !running || !vm?.canSuspend })}
-            {item(tr('stop'), () => onVMAction('stop'), { disabled: vmBusy || !running })}
-            {item(tr('restart'), () => onVMAction('restart'), { disabled: vmBusy || !running })}
-            {features.screenshot && item(tr('copyScreenshot'), () => onVMAction('screenshot'), { disabled: vmBusy || !running })}
-            <Menu.Separator className="menu-sep" />
-            {features.macos && item(tr('settingsEllipsis'), onVMSettings, { shortcut: 'Ctrl+,', disabled: !vm || suspended || transitioning })}
-            {features.macos && item(tr('openFolder'), () => onVMAction('openFolder'), { disabled: !vm })}
-            <Menu.Separator className="menu-sep" />
-            {suspended && item(tr('discardSuspend'), () => onVMAction('discardSuspend'), { danger: true, disabled: vmBusy })}
-            {item(tr('forceStop'), () => onVMAction('forceStop'), { danger: true, disabled: !vm || !(running || transitioning) })}
-            {item(tr('deleteEllipsis'), onVMDelete, { danger: true, disabled: vmBusy || running || suspended || transitioning })}
-          </>
-        ))}
-        {menu('view', tr('menuView'), (
-          <>
-            {check(tr('sidebarLabel'), sidebarOpen, onToggleSidebar, 'Ctrl+B')}
-            {check(tr('logButton'), logsOpen, onToggleLogs, 'Ctrl+L')}
-            <Menu.Separator className="menu-sep" />
-            <Menu.Label className="menu-group-label">{tr('appearance')}</Menu.Label>
-            <Menu.RadioGroup value={themeMode} onValueChange={(v) => onThemeMode(v as ThemeMode)}>
-              {(['light', 'dark', 'system'] as const).map((m) => (
-                <Menu.RadioItem
-                  key={m}
-                  className="menu-item rg-p-menu-item menu-item-check"
-                  value={m}
-                  disabled={(m === 'light' && !canLight) || (m === 'dark' && !canDark) || (m === 'system' && (!canLight || !canDark))}
-                >
-                  <Menu.ItemIndicator className="menu-check"><Check size={13} /></Menu.ItemIndicator>
-                  <span className="menu-label">{tr(m === 'light' ? 'themeLight' : m === 'dark' ? 'themeDark' : 'themeSystem')}</span>
-                </Menu.RadioItem>
-              ))}
-            </Menu.RadioGroup>
-            <Menu.Separator className="menu-sep" />
-            {item(tr('sidebarInstallers'), () => onNavigate(INSTALLERS_ID))}
-            {item(tr('sidebarPlugins'), () => onNavigate(PLUGINS_ID))}
-            {item(tr('sidebarHost'), () => onNavigate(HOST_ID))}
-            {item(tr('sidebarSettings'), () => onNavigate(SETTINGS_ID))}
-          </>
-        ), true)}
-        {menu('help', tr('menuHelp'), (
-          <>
-            {item(tr('helpWebsite'), () => onOpenURL(siteURL(locale)))}
-            {item(tr('helpDocs'), () => onOpenURL(siteURL(locale, '/docs/quick-start')))}
-            {item(tr('helpProjectPage'), () => onOpenURL(REPO_URL))}
-            {item(tr('helpReportIssue'), () => onOpenURL(`${REPO_URL}/issues`))}
-            {item(tr('helpCheckUpdate'), () => onNavigate(ABOUT_ID))}
-            {item(tr('helpAbout'), () => onNavigate(ABOUT_ID))}
-            <Menu.Separator className="menu-sep" />
-            <Menu.Label className="menu-group-label">Reims-Go {appVersion}</Menu.Label>
-          </>
-        ))}
+      <SidebarToggle {...props} disabled={menuState.id !== null} />
+      <nav ref={navRef} className="titlebar-menus" aria-label={t(locale, 'menuBar')}>
+        {MENU_IDS.map((id) => menu(id, menus[id].label, renderRows(menus[id].rows), id === 'view'))}
       </nav>
     </div>
   )

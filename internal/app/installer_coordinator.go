@@ -17,7 +17,7 @@ type installerDownloadFunc func(ctx context.Context, onUpdate func(installer.Upd
 // progress, deduplicate the same release, and surface queueing cleanly.
 type installerDownloadRun struct {
 	key       string
-	kind      string // "offline" | "online"
+	kind      string // "offline" | "online" | "ipsw"
 	version   string
 	ownerID   string
 	ownerKind string // "installer-download" | "vm-create" | "recovery-download"

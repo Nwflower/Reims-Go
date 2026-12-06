@@ -14,6 +14,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/macos/installer"
 	"github.com/Nwflower/reims-go/internal/macos/opencore"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
@@ -567,6 +568,9 @@ func (d *ReimsMacOSDriver) Delete(ctx context.Context, name string, keepFiles bo
 	c, err := d.client()
 	if err != nil {
 		return err
+	}
+	if det, serr := c.Show(ctx, name); serr == nil && det.Directory != "" {
+		_ = installer.SecureRemoveProvisionImage(det.Directory)
 	}
 	return c.Delete(ctx, name, keepFiles, stdout, stderr)
 }

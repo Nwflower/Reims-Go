@@ -1,0 +1,7 @@
+{
+  "group": "improvements",
+  "order": 0,
+  "authors": ["Nwflower"],
+  "zh": "Apple 芯片 Mac 的实验版改用独立的 Nivfold 运行器，支持安全取消安装，并在保存时检查宿主和客体的 CPU 与内存要求。",
+  "en": "The experimental Apple silicon build uses the standalone Nivfold runner, supports cooperative installation cancellation, and checks host and guest CPU and memory requirements before saving settings."
+}

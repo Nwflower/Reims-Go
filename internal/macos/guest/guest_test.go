@@ -218,3 +218,75 @@ func TestBuiltinMacOSImagesPluginLifecycle(t *testing.T) {
 		t.Fatalf("expected macOS image source restored after re-enable, got %+v", got)
 	}
 }
+
+func TestBuiltinMacOSAutoInstallPluginLifecycleAndDependencyCascade(t *testing.T) {
+	reg := plugin.NewRegistry(nil)
+	cb := testCallbacks(t, nil)
+	cb.PluginDataDir = func(string) string { return t.TempDir() }
+	if err := builtin.RegisterAll(reg, cb, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := Register(reg, cb, nil); err != nil {
+		t.Fatal(err)
+	}
+	reg.Reconcile(context.Background())
+
+	info, ok := reg.Info(IDAutoInstall)
+	if !ok {
+		t.Fatalf("missing %s in registry", IDAutoInstall)
+	}
+	if info.Source != plugin.SourceBuiltin || info.Trust != plugin.TrustOfficial || info.System || info.Removable {
+		t.Fatalf("unexpected builtin metadata: %+v", info)
+	}
+	if !info.Enabled || info.State != plugin.StateActive {
+		t.Fatalf("expected builtin auto-install active by default, got enabled=%v state=%s", info.Enabled, info.State)
+	}
+	providers := reg.AutoInstallersForFamily("macos")
+	if len(providers) != 1 || providers[0].PluginID != IDAutoInstall || providers[0].ID != AutoInstallerIDMacOSLocal {
+		t.Fatalf("unexpected macOS auto-installers: %+v", providers)
+	}
+	if reg.InProcessEndpoint(IDAutoInstall) == nil {
+		t.Fatal("expected active in-process endpoint for builtin auto-install")
+	}
+
+	// Disabling leaves zero residue.
+	if err := reg.SetDesired(context.Background(), IDAutoInstall, false); err != nil {
+		t.Fatal(err)
+	}
+	if reg.IsActive(IDAutoInstall) {
+		t.Fatal("builtin auto-install should be inactive after disable")
+	}
+	if got := reg.AutoInstallersForFamily("macos"); len(got) != 0 {
+		t.Fatalf("expected zero auto-installers after disable, got %+v", got)
+	}
+	if reg.InProcessEndpoint(IDAutoInstall) != nil {
+		t.Fatal("in-process endpoint remained after disable")
+	}
+
+	// Re-enabling restores contribution & endpoint.
+	if err := reg.SetDesired(context.Background(), IDAutoInstall, true); err != nil {
+		t.Fatal(err)
+	}
+	if !reg.IsActive(IDAutoInstall) || reg.InProcessEndpoint(IDAutoInstall) == nil {
+		t.Fatal("builtin auto-install did not reactivate cleanly")
+	}
+
+	// Disabling builtin.computer-use cascades builtin.macos.autoinstall to pending.
+	if err := reg.SetDesired(context.Background(), builtin.IDComputerUse, false); err != nil {
+		t.Fatal(err)
+	}
+	if reg.StateOf(IDAutoInstall) != plugin.StatePending {
+		t.Fatalf("expected state=pending when computer-use is disabled, got %s", reg.StateOf(IDAutoInstall))
+	}
+	if got := reg.AutoInstallersForFamily("macos"); len(got) != 0 {
+		t.Fatalf("expected zero auto-installers while computer-use is off, got %+v", got)
+	}
+
+	// Re-enabling builtin.computer-use automatically reactivates builtin.macos.autoinstall.
+	if err := reg.SetDesired(context.Background(), builtin.IDComputerUse, true); err != nil {
+		t.Fatal(err)
+	}
+	if !reg.IsActive(IDAutoInstall) || len(reg.AutoInstallersForFamily("macos")) != 1 {
+		t.Fatalf("expected builtin auto-install to auto-recover when computer-use returns, state=%s", reg.StateOf(IDAutoInstall))
+	}
+}

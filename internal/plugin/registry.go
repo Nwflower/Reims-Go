@@ -86,6 +86,14 @@ type RegisteredDownloader struct {
 	Provider     downloader.Provider
 }
 
+// InProcessEndpoint handles JSON-RPC-style calls and fire-and-forget
+// notifications for a compiled-in plugin using the same protocol as an L3
+// Sidecar.
+type InProcessEndpoint interface {
+	Call(ctx context.Context, method string, params any, out any) error
+	Notify(method string, params any)
+}
+
 // Registry is the unified extension-point and lifecycle kernel for both
 // compiled-in builtins and external/bundled plugins.
 type Registry struct {
@@ -120,8 +128,10 @@ type Registry struct {
 	statusItems    []StatusItemContribution
 	panels         []PanelContribution
 	views          []ViewContribution
-	imageSources   []ImageSourceContribution
-	diagnostics    []RegisteredDiagnostics
+	imageSources       []ImageSourceContribution
+	autoInstallers     []AutoInstallerContribution
+	diagnostics        []RegisteredDiagnostics
+	inProcessEndpoints map[string]InProcessEndpoint
 }
 
 // NewRegistry creates an initialized plugin registry.
@@ -134,9 +144,10 @@ func NewRegistry(logger func(source, line string)) *Registry {
 		uiScripts:    make(map[string]UIScriptContribution),
 		locales:      make(map[string][]LocaleContribution),
 		runtimeKinds: make(map[string]RuntimeKindContribution),
-		guestDrivers: make(map[string]any),
-		downloaders:  make(map[string]RegisteredDownloader),
-		commands:     make(map[string]RegisteredCommand),
+		guestDrivers:       make(map[string]any),
+		downloaders:        make(map[string]RegisteredDownloader),
+		commands:           make(map[string]RegisteredCommand),
+		inProcessEndpoints: make(map[string]InProcessEndpoint),
 	}
 	r.hooks = NewHookBus(r)
 	return r
@@ -629,6 +640,10 @@ func (r *Registry) registerManifestContributions(sc *Scope, m Manifest) {
 	for _, src := range m.Contributes.ImageSources {
 		src.PluginID = pid
 		r.RegisterImageSource(sc, src)
+	}
+	for _, ai := range m.Contributes.AutoInstallers {
+		ai.PluginID = pid
+		r.RegisterAutoInstaller(sc, ai)
 	}
 	// Register L1 declarative rule hooks on the hook bus.
 	if len(m.Contributes.RuleHooks) > 0 {
@@ -1406,6 +1421,133 @@ func (r *Registry) ImageSources() []ImageSourceContribution {
 		}
 		return out[i].ID < out[j].ID
 	})
+	return out
+}
+
+func (r *Registry) RegisterAutoInstaller(sc *Scope, ai AutoInstallerContribution) {
+	ai.ID = strings.TrimSpace(ai.ID)
+	if ai.ID == "" {
+		return
+	}
+	ai.PluginID = sc.PluginID()
+	fams := make([]string, 0, len(ai.GuestFamilies))
+	for _, f := range ai.GuestFamilies {
+		if norm := strings.ToLower(strings.TrimSpace(f)); norm != "" {
+			fams = append(fams, norm)
+		}
+	}
+	ai.GuestFamilies = fams
+	if strings.TrimSpace(ai.SecretSetting) == "" {
+		ai.SecretSetting = "account_password"
+	}
+	r.mu.Lock()
+	replaced := false
+	for i, existing := range r.autoInstallers {
+		if existing.PluginID == ai.PluginID && existing.ID == ai.ID {
+			r.autoInstallers[i] = ai
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		r.autoInstallers = append(r.autoInstallers, ai)
+	}
+	r.mu.Unlock()
+	sc.OnDispose(func() {
+		r.mu.Lock()
+		kept := r.autoInstallers[:0]
+		for _, item := range r.autoInstallers {
+			if !(item.PluginID == sc.PluginID() && item.ID == ai.ID) {
+				kept = append(kept, item)
+			}
+		}
+		r.autoInstallers = kept
+		r.mu.Unlock()
+	})
+}
+
+func (r *Registry) AutoInstallers() []AutoInstallerContribution {
+	r.mu.RLock()
+	out := make([]AutoInstallerContribution, len(r.autoInstallers))
+	builtinSet := make(map[string]bool, len(r.autoInstallers))
+	for i, item := range r.autoInstallers {
+		cp := item
+		cp.GuestFamilies = append([]string(nil), item.GuestFamilies...)
+		out[i] = cp
+		if e, ok := r.entries[item.PluginID]; ok && e.def.Source == SourceBuiltin {
+			builtinSet[item.PluginID] = true
+		}
+	}
+	r.mu.RUnlock()
+	sort.SliceStable(out, func(i, j int) bool {
+		bi := builtinSet[out[i].PluginID]
+		bj := builtinSet[out[j].PluginID]
+		if bi != bj {
+			return bi
+		}
+		if out[i].PluginID != out[j].PluginID {
+			return out[i].PluginID < out[j].PluginID
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+// RegisterInProcessEndpoint binds an in-process RPC endpoint to sc. Disposing
+// sc removes the endpoint so disabled built-in plugins leave zero residue.
+func (r *Registry) RegisterInProcessEndpoint(sc *Scope, ep InProcessEndpoint) {
+	if sc == nil || ep == nil {
+		return
+	}
+	pid := sc.PluginID()
+	r.mu.Lock()
+	r.inProcessEndpoints[pid] = ep
+	r.mu.Unlock()
+	sc.OnDispose(func() {
+		r.mu.Lock()
+		if r.inProcessEndpoints[pid] == ep {
+			delete(r.inProcessEndpoints, pid)
+		}
+		r.mu.Unlock()
+	})
+}
+
+// InProcessEndpoint returns the active in-process endpoint for pluginID, if any.
+func (r *Registry) InProcessEndpoint(pluginID string) InProcessEndpoint {
+	r.mu.RLock()
+	ep := r.inProcessEndpoints[pluginID]
+	r.mu.RUnlock()
+	return ep
+}
+
+// InProcessEndpoints returns a snapshot of all active in-process endpoints.
+func (r *Registry) InProcessEndpoints() []InProcessEndpoint {
+	r.mu.RLock()
+	out := make([]InProcessEndpoint, 0, len(r.inProcessEndpoints))
+	for _, ep := range r.inProcessEndpoints {
+		if ep != nil {
+			out = append(out, ep)
+		}
+	}
+	r.mu.RUnlock()
+	return out
+}
+
+func (r *Registry) AutoInstallersForFamily(family string) []AutoInstallerContribution {
+	want := strings.ToLower(strings.TrimSpace(family))
+	all := r.AutoInstallers()
+	if want == "" {
+		return all
+	}
+	out := make([]AutoInstallerContribution, 0, len(all))
+	for _, item := range all {
+		for _, f := range item.GuestFamilies {
+			if f == want {
+				out = append(out, item)
+				break
+			}
+		}
+	}
 	return out
 }
 

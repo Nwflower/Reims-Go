@@ -53,6 +53,176 @@ func waitVMMonitorDone(done <-chan struct{}) {
 	}
 }
 
+type telemetryMilestone struct {
+	Key   string `json:"key"`
+	Count int    `json:"count"`
+	At    string `json:"at"`
+}
+
+type vmTelemetryState struct {
+	milestones       map[string]telemetryMilestone
+	qemuErrors       []string
+	diskBytes        int64
+	diskDeltaBytes   int64
+	cpuPercent       float64
+	coldRebootCount  int
+	preserveNextBoot bool
+	updatedAt        time.Time
+}
+
+func (a *App) ensureTelemetryLocked(key string) *vmTelemetryState {
+	if a.vmTelemetry == nil {
+		a.vmTelemetry = map[string]*vmTelemetryState{}
+	}
+	st := a.vmTelemetry[key]
+	if st == nil {
+		st = &vmTelemetryState{
+			milestones: map[string]telemetryMilestone{},
+			cpuPercent: -1,
+		}
+		a.vmTelemetry[key] = st
+	}
+	return st
+}
+
+func (a *App) recordTelemetryMilestone(key, milestoneKey string) {
+	if key == "" || milestoneKey == "" {
+		return
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	a.telemetryMu.Lock()
+	st := a.ensureTelemetryLocked(key)
+	prev := st.milestones[milestoneKey]
+	prev.Key = milestoneKey
+	prev.Count++
+	prev.At = now
+	st.milestones[milestoneKey] = prev
+	st.updatedAt = time.Now()
+	a.telemetryMu.Unlock()
+}
+
+func (a *App) recordTelemetryQemuError(key, line string) {
+	if key == "" || strings.TrimSpace(line) == "" {
+		return
+	}
+	redacted := host.RedactText(strings.TrimSpace(line))
+	a.telemetryMu.Lock()
+	st := a.ensureTelemetryLocked(key)
+	st.qemuErrors = append(st.qemuErrors, redacted)
+	if len(st.qemuErrors) > 32 {
+		st.qemuErrors = st.qemuErrors[len(st.qemuErrors)-32:]
+	}
+	st.updatedAt = time.Now()
+	a.telemetryMu.Unlock()
+}
+
+func (a *App) recordTelemetrySample(key string, diskBytes, diskDelta int64, cpuPct float64) {
+	if key == "" {
+		return
+	}
+	a.telemetryMu.Lock()
+	st := a.ensureTelemetryLocked(key)
+	st.diskBytes = diskBytes
+	st.diskDeltaBytes = diskDelta
+	st.cpuPercent = cpuPct
+	st.updatedAt = time.Now()
+	a.telemetryMu.Unlock()
+}
+
+func (a *App) recordTelemetryColdReboot(key string) {
+	if key == "" {
+		return
+	}
+	a.telemetryMu.Lock()
+	st := a.ensureTelemetryLocked(key)
+	st.coldRebootCount++
+	st.preserveNextBoot = true
+	st.updatedAt = time.Now()
+	a.telemetryMu.Unlock()
+}
+
+func (a *App) clearTelemetryColdRebootPreserve(key string) {
+	if key == "" {
+		return
+	}
+	a.telemetryMu.Lock()
+	if st := a.vmTelemetry[key]; st != nil {
+		st.preserveNextBoot = false
+	}
+	a.telemetryMu.Unlock()
+}
+
+func (a *App) clearTelemetryMilestone(key, milestoneKey string) {
+	if key == "" || milestoneKey == "" {
+		return
+	}
+	a.telemetryMu.Lock()
+	if st := a.vmTelemetry[key]; st != nil && st.milestones != nil {
+		delete(st.milestones, milestoneKey)
+		st.updatedAt = time.Now()
+	}
+	a.telemetryMu.Unlock()
+}
+
+func (a *App) resetTelemetryForBoot(key, vmDir string) {
+	if key == "" {
+		return
+	}
+	a.telemetryMu.Lock()
+	st := a.ensureTelemetryLocked(key)
+	preserve := st.preserveNextBoot
+	st.preserveNextBoot = false
+	if !preserve {
+		prevReady, hadReady := st.milestones["serial:provision_ready"]
+		st.milestones = map[string]telemetryMilestone{}
+		if a.hasProvisionReadyMarker(vmDir) {
+			if !hadReady {
+				prevReady = telemetryMilestone{
+					Key:   "serial:provision_ready",
+					Count: 1,
+					At:    time.Now().UTC().Format(time.RFC3339),
+				}
+			}
+			st.milestones["serial:provision_ready"] = prevReady
+		}
+		st.qemuErrors = nil
+	} else if a.hasProvisionReadyMarker(vmDir) {
+		if _, hadReady := st.milestones["serial:provision_ready"]; !hadReady {
+			st.milestones["serial:provision_ready"] = telemetryMilestone{
+				Key:   "serial:provision_ready",
+				Count: 1,
+				At:    time.Now().UTC().Format(time.RFC3339),
+			}
+		}
+	}
+	st.diskDeltaBytes = 0
+	st.cpuPercent = -1
+	st.updatedAt = time.Now()
+	a.telemetryMu.Unlock()
+}
+
+func (a *App) preserveTelemetryForResume(key, vmDir string) {
+	if key == "" {
+		return
+	}
+	a.telemetryMu.Lock()
+	st := a.ensureTelemetryLocked(key)
+	st.preserveNextBoot = false
+	if a.hasProvisionReadyMarker(vmDir) {
+		if _, hadReady := st.milestones["serial:provision_ready"]; !hadReady {
+			st.milestones["serial:provision_ready"] = telemetryMilestone{
+				Key:   "serial:provision_ready",
+				Count: 1,
+				At:    time.Now().UTC().Format(time.RFC3339),
+			}
+		}
+	}
+	st.diskDeltaBytes = 0
+	st.cpuPercent = -1
+	st.updatedAt = time.Now()
+	a.telemetryMu.Unlock()
+}
+
 func stopVMMonitor(name string) {
 	vmMonitors.mu.Lock()
 	cur, ok := vmMonitors.entries[name]
@@ -94,6 +264,14 @@ func stopAllVMMonitors() {
 }
 
 func (a *App) startVMMonitor(name string, detail driver.VMInfo, startAt time.Time) {
+	a.startVMMonitorWithReset(name, detail, startAt, true)
+}
+
+func (a *App) resumeVMMonitor(name string, detail driver.VMInfo, startAt time.Time) {
+	a.startVMMonitorWithReset(name, detail, startAt, false)
+}
+
+func (a *App) startVMMonitorWithReset(name string, detail driver.VMInfo, startAt time.Time, resetTelemetry bool) {
 	if detail.Directory == "" {
 		stopVMMonitor(name)
 		return
@@ -147,11 +325,19 @@ func (a *App) startVMMonitor(name string, detail driver.VMInfo, startAt time.Tim
 		serialPath := filepath.Join(detail.Directory, "logs", "serial.log")
 		qemuPath := filepath.Join(detail.Directory, "logs", "qemu.log")
 		diskPath := filepath.Join(detail.Directory, "disk.qcow2")
+		tKey := detail.Ref().Key()
+		if resetTelemetry {
+			a.resetTelemetryForBoot(tKey, detail.Directory)
+		} else {
+			a.preserveTelemetryForResume(tKey, detail.Directory)
+		}
 
 		// Only read logs belonging to this boot (ignore files last touched before StartVM).
 		serial := logTail{offset: initialLogOffset(serialPath, startAt)}
 		qemu := logTail{offset: initialLogOffset(qemuPath, startAt)}
 		seenEvents := map[string]bool{}
+		var lastXNURecordedAt time.Time
+		xnuRecordedForBoot := false
 
 		lastDiskSize := fileSizeBytes(diskPath)
 		var lastCPU time.Duration
@@ -173,14 +359,43 @@ func (a *App) startVMMonitor(name string, detail driver.VMInfo, startAt time.Tim
 				loc := a.locale()
 				for _, line := range serial.read(serialPath) {
 					a.emitPluginLogLine(name, "serial", line)
-					if key, msg := parseSerialMilestone(loc, line); msg != "" && !seenEvents[key] {
-						seenEvents[key] = true
-						a.emitVMLog(name, msg)
+					if key, msg := parseSerialMilestone(loc, line); msg != "" {
+						recordMilestone := true
+						switch key {
+						case "serial:boot":
+							xnuRecordedForBoot = false
+						case "serial:xnu":
+							// OpenCore/boot.efi logs both "#[EB|LOG:HANDOFF TO XNU]" and
+							// "End of efiboot serial output" milliseconds apart for one boot.
+							now := time.Now()
+							if xnuRecordedForBoot && now.Sub(lastXNURecordedAt) < 10*time.Second {
+								recordMilestone = false
+							} else {
+								xnuRecordedForBoot = true
+								lastXNURecordedAt = now
+							}
+						}
+						if recordMilestone {
+							a.recordTelemetryMilestone(tKey, key)
+						}
+						if !seenEvents[key] {
+							seenEvents[key] = true
+							a.emitVMLog(name, msg)
+							if key == "serial:provision_ready" {
+								a.writeProvisionReadyMarker(detail.Directory)
+								a.emitStateChangedEvent()
+							}
+						}
 					}
 				}
 				for _, line := range qemu.read(qemuPath) {
 					a.emitPluginLogLine(name, "qemu", line)
 					if key, msg := parseQemuMilestone(loc, line); msg != "" {
+						if key != "" {
+							a.recordTelemetryMilestone(tKey, key)
+						} else if strings.HasPrefix(msg, "[QEMU] ") {
+							a.recordTelemetryQemuError(tKey, strings.TrimPrefix(msg, "[QEMU] "))
+						}
 						if key != "" && seenEvents[key] {
 							continue
 						}
@@ -227,6 +442,7 @@ func (a *App) startVMMonitor(name string, detail driver.VMInfo, startAt time.Tim
 					lastCPU = cpuNow
 					hasLastCPU = true
 				}
+				a.recordTelemetrySample(tKey, diskNow, diskDelta, cpuPct)
 
 				elapsed := time.Since(startAt)
 				inEarlyOrInstall := vmInfoBool(detail, "has_installer") || elapsed < 15*time.Minute
@@ -332,12 +548,45 @@ func (t *logTail) read(path string) []string {
 	return lines
 }
 
+func (a *App) provisionReadyVMKeys() []string {
+	seen := map[string]bool{}
+	var out []string
+	a.telemetryMu.Lock()
+	for k, st := range a.vmTelemetry {
+		if st == nil {
+			continue
+		}
+		if _, ok := st.milestones["serial:provision_ready"]; ok && !seen[k] {
+			seen[k] = true
+			out = append(out, k)
+		}
+	}
+	a.telemetryMu.Unlock()
+
+	a.mu.Lock()
+	vms := append([]driver.VMListItem(nil), a.lastVMs...)
+	a.mu.Unlock()
+	for _, vm := range vms {
+		if vm.Dir == "" {
+			continue
+		}
+		key := vmKeyForDriver(vm.DriverID, vm.Name)
+		if !seen[key] && a.hasProvisionReadyMarker(vm.Dir) {
+			seen[key] = true
+			out = append(out, key)
+		}
+	}
+	return out
+}
+
 func parseSerialMilestone(loc i18n.Locale, line string) (key, msg string) {
 	switch {
 	case strings.Contains(line, "BdsDxe: starting Boot"):
 		return "serial:boot", i18n.T(loc, "monitor.serial.boot")
 	case strings.Contains(line, "#[EB|LOG:HANDOFF TO XNU]"), strings.Contains(line, "End of efiboot serial output"):
 		return "serial:xnu", i18n.T(loc, "monitor.serial.xnu")
+	case strings.Contains(line, "REIMS_PROVISION_BOOT_OK"):
+		return "serial:provision_ready", i18n.T(loc, "monitor.serial.provision_ready")
 	default:
 		return "", ""
 	}

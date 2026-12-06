@@ -34,7 +34,7 @@ type Task struct {
 	Kind             string  `json:"kind"`    // installer/recovery/VM/runtime/app tasks or "plugin:<pluginID>"
 	Subject          string  `json:"subject"` // release ("26.7.3") or VM name
 	VM               string  `json:"vm,omitempty"`
-	InstallerKind    string  `json:"installer_kind,omitempty"`    // "offline" | "online" while an installer download is attached
+	InstallerKind    string  `json:"installer_kind,omitempty"`    // "offline" | "online" | "ipsw" while an installer download is attached
 	InstallerVersion string  `json:"installer_version,omitempty"` // release ("26.7.3") or online target ("tahoe" / "latest")
 	InstallerPhase   string  `json:"installer_phase,omitempty"`   // "queued" | "downloading" while active
 	Step             string  `json:"step"`                        // upstream wording, e.g. "downloading OpenCore 1.0.8"
@@ -274,6 +274,17 @@ func (m *taskManager) hasRunningDownload() bool {
 		}
 		switch e.task.Kind {
 		case "installer-download", "recovery-download", "runtime-install", "app-update", taskKindPluginDownload:
+			return true
+		}
+	}
+	return false
+}
+
+func (m *taskManager) hasRunningRestore() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, e := range m.tasks {
+		if e.task.Kind == "vm-restore" && e.task.Status == TaskRunning {
 			return true
 		}
 	}

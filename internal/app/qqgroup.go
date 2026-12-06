@@ -19,6 +19,7 @@ import (
 const (
 	qqGroupID            = "1136042744"
 	qqGroupShortURL      = "https://qm.qq.com/q/TBmRJlVbSo"
+	qqGroupProtocolURL   = "tencent://groupwpa/"
 	qqGroupAuthCacheTTL  = 10 * time.Minute
 	qqGroupLookupTimeout = 5 * time.Second
 )
@@ -151,7 +152,15 @@ func buildQQGroupSchemeURL(groupUin, authKey string, now time.Time) string {
 		AuthKey:   authKey,
 		Auth:      "",
 	})
-	return "tencent://groupwpa/?subcmd=all&param=" + strings.ToUpper(hex.EncodeToString(raw)) + "&jump_from="
+	return qqGroupProtocolURL + "?subcmd=all&param=" + strings.ToUpper(hex.EncodeToString(raw)) + "&jump_from="
+}
+
+func validateQQGroupProtocolURL(uri string) (string, error) {
+	uri = strings.TrimSpace(uri)
+	if !strings.HasPrefix(uri, qqGroupProtocolURL+"?") || strings.ContainsAny(uri, "\x00\r\n") {
+		return "", errors.New("refusing to open non-QQ-group protocol URL")
+	}
+	return uri, nil
 }
 
 func decodeBase64Flexible(s string) ([]byte, bool) {

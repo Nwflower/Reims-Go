@@ -2,7 +2,7 @@ package runtime
 
 import (
 	"fmt"
-	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -62,10 +62,10 @@ func isWire2Provider(m Manifest) bool {
 		return false
 	}
 	prefix := releasePrefix(m.Commit)
-	u, err := url.Parse(m.UpstreamRepo)
+	official := m.UpstreamRepo == "https://github.com/"+DefaultReleasesRepo ||
+		m.UpstreamRepo == "https://git.lzgzxs.xyz/"+DefaultReleasesRepo
 	return prefix != "" && len(m.FullCommit) == 40 && strings.Trim(m.FullCommit, "0123456789abcdef") == "" &&
-		strings.HasPrefix(m.FullCommit, prefix) && err == nil && u.Scheme == "https" && u.Host != "" &&
-		u.User == nil && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" && u.Path == "/"+DefaultReleasesRepo
+		strings.HasPrefix(m.FullCommit, prefix) && official
 }
 
 func stockWire2(r Installed) bool {
@@ -78,6 +78,15 @@ func (v wire2Proofs) readBundledManifest(dir string, outer Manifest) (Manifest, 
 	expected := outer.SHA256[wire2ManifestPath]
 	if !isWire2Provider(outer) || expected == "" || !strings.EqualFold(expected, v.manifestSHA) {
 		return empty, fmt.Errorf("runtime %s has an unrecognized wire-2 bundle declaration", outer.Commit)
+	}
+	for _, part := range []string{".", "compat", "compat/wire2", wire2ManifestPath} {
+		info, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(part)))
+		if err != nil {
+			return empty, err
+		}
+		if wire2Redirect(info) || (part == wire2ManifestPath && !info.Mode().IsRegular()) || (part != wire2ManifestPath && !info.IsDir()) {
+			return empty, fmt.Errorf("invalid wire-2 package path %s", part)
+		}
 	}
 	real, err := filepath.EvalSymlinks(dir)
 	if err != nil {

@@ -126,27 +126,42 @@ func (a *App) confirmHostHandlers(mgr *plugin.Manager, pluginID string) map[stri
 				}
 			}
 			phase := strings.TrimSpace(req.ProtectedPhase)
+			var prompt ConfirmPrompt
 			if phase == driver.PhaseInstaller || phase == driver.PhaseRecovery {
+				if strings.TrimSpace(req.VM) == "" {
+					return nil, errors.New("vm is required for protected_phase confirmation")
+				}
+				vmInfo, err := a.resolveComputerUseVMInfo(req.VM)
+				if err != nil {
+					return nil, err
+				}
 				kind = "protected_phase"
-				req.AllowDurationChoice = true
-				if req.DefaultDurationMin <= 0 {
-					req.DefaultDurationMin = 30
+				vmKeyStr = vmInfo.Ref().Key()
+				vmName = vmInfo.Name
+				// Never allow plugins to spoof the #105 protected-phase dialog title,
+				// message, button labels, or danger flag; always render the host's
+				// canonical warning prompt.
+				prompt = a.buildProtectedPhasePrompt(pluginID, vmInfo, phase, req.PreferUntilPhaseExit)
+				if req.DefaultDurationMin > 0 {
+					prompt.DefaultDurationMin = req.DefaultDurationMin
+				}
+			} else {
+				prompt = ConfirmPrompt{
+					Kind:                 kind,
+					VM:                   vmKeyStr,
+					VMName:               vmName,
+					Phase:                phase,
+					Title:                strings.TrimSpace(req.Title),
+					Message:              strings.TrimSpace(req.Message),
+					ConfirmLabel:         strings.TrimSpace(req.ConfirmLabel),
+					CancelLabel:          strings.TrimSpace(req.CancelLabel),
+					Danger:               req.Danger,
+					AllowDurationChoice:  req.AllowDurationChoice,
+					DefaultDurationMin:   req.DefaultDurationMin,
+					PreferUntilPhaseExit: req.PreferUntilPhaseExit,
 				}
 			}
-			res, err := a.requestHostConfirm(ctx, broker, mgr.Registry(), pluginID, ConfirmPrompt{
-				Kind:                 kind,
-				VM:                   vmKeyStr,
-				VMName:               vmName,
-				Phase:                phase,
-				Title:                strings.TrimSpace(req.Title),
-				Message:              strings.TrimSpace(req.Message),
-				ConfirmLabel:         strings.TrimSpace(req.ConfirmLabel),
-				CancelLabel:          strings.TrimSpace(req.CancelLabel),
-				Danger:               req.Danger,
-				AllowDurationChoice:  req.AllowDurationChoice,
-				DefaultDurationMin:   req.DefaultDurationMin,
-				PreferUntilPhaseExit: req.PreferUntilPhaseExit,
-			})
+			res, err := a.requestHostConfirm(ctx, broker, mgr.Registry(), pluginID, prompt)
 			if err != nil {
 				if kind == "protected_phase" && vmKeyStr != "" {
 					a.handlePluginPermissionDeniedForVM(mgr, pluginID, vmKeyStr, vmName, "confirmation_denied")
@@ -543,7 +558,7 @@ func (a *App) authorizeProtectedPhase(ctx context.Context, mgr *plugin.Manager, 
 	}
 	a.confirmMu.Unlock()
 
-	if exists && g.isActive(now) {
+	if exists && g.isActive(now) && g.phase == phase {
 		return nil
 	}
 	if exists && g.denied && !blocking {
@@ -681,7 +696,7 @@ func (a *App) trackVMPhaseTransitions(vms []driver.VMListItem) {
 	for _, ch := range changes {
 		if ch.stopped {
 			a.revokeProtectedPhaseForVM(ch.vmKey, "vm_stopped")
-		} else if (ch.from == driver.PhaseInstaller || ch.from == driver.PhaseRecovery) && ch.to == driver.PhaseNormal {
+		} else if (ch.from == driver.PhaseInstaller || ch.from == driver.PhaseRecovery) && ch.to != ch.from {
 			a.revokeProtectedPhaseForVM(ch.vmKey, "left_protected_phase")
 		}
 		if ch.from != ch.to && mgr != nil {
@@ -703,4 +718,27 @@ func (a *App) hasProtectedPhaseGrantLocked(vmKey string) bool {
 		}
 	}
 	return false
+}
+
+// revokeProtectedPhaseForInactivePlugins removes any in-memory protected-phase
+// grants held by plugins that are no longer active, even if they never opened
+// an Agent session (e.g. read-only screenshot or host/ui.confirm grants).
+func (a *App) revokeProtectedPhaseForInactivePlugins(reg *plugin.Registry, broker *plugin.Broker, reason string) {
+	if reg == nil {
+		return
+	}
+	var revoked []phaseGrantKey
+	a.confirmMu.Lock()
+	for k := range a.protectedPhaseGrants {
+		if !reg.IsActive(k.pluginID) {
+			delete(a.protectedPhaseGrants, k)
+			revoked = append(revoked, k)
+		}
+	}
+	a.confirmMu.Unlock()
+	if broker != nil {
+		for _, k := range revoked {
+			broker.Audit(k.pluginID, "PHASE_AUTH_REVOKED", k.vmKey+" "+reason)
+		}
+	}
 }

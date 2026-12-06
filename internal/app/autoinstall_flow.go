@@ -439,9 +439,59 @@ func (a *App) GetAutoInstallStatus(pluginID, driverID, vmName string) (map[strin
 	if err == nil && resp != nil {
 		stage, _ := resp["stage"].(string)
 		msg, _ := resp["message"].(string)
+		if stage != "" {
+			if existing, _ := resp["stage_label"].(string); existing == "" {
+				if label := stageKnownName(a.computerUseLocale(), stage); label != "" {
+					resp["stage_label"] = label
+				}
+			}
+		}
 		a.syncAutoInstallSessionProgress(vmKeyStr, provider.PluginID, stage, msg)
 	}
 	return resp, err
+}
+
+// resumeAutoInstallFromControl handles `resume` requests arriving over the
+// local named-pipe control channel (e.g. `reims-go vm autoinstall resume`).
+// Because any same-user process (including an L3 sidecar plugin) can connect to
+// the named pipe, this path requires explicit desktop UI confirmation before
+// granting ephemeral VM access, protected-phase authorization, or clearing
+// host-initiated pauses.
+func (a *App) resumeAutoInstallFromControl(ctx context.Context, pluginID, driverID, vmName string) (map[string]any, error) {
+	mgr, provider, err := a.resolveAutoInstallerProvider(pluginID, "macos")
+	if err != nil {
+		return nil, err
+	}
+	if broker := mgr.Broker(); broker != nil {
+		for _, perm := range []string{"vm:read", "vm:screen", "qmp:write", "vm:control"} {
+			if perr := broker.Authorize(provider.PluginID, perm); perr != nil {
+				return nil, perr
+			}
+		}
+	}
+	vmInfo, vErr := a.resolveVMInfo(driverID, vmName)
+	if vErr != nil {
+		vmInfo = driver.VMInfo{
+			DriverID: driver.CanonicalDriverID(driverID),
+			Name:     strings.TrimSpace(vmName),
+		}
+		if vmInfo.DriverID == "" {
+			vmInfo.DriverID = driver.BuiltinReimsMacOSDriverID
+		}
+	}
+	phase := a.effectiveVMPhase(vmInfo)
+	if phase != driver.PhaseInstaller && phase != driver.PhaseRecovery {
+		phase = driver.PhaseInstaller
+	}
+	prompt := a.buildProtectedPhasePrompt(provider.PluginID, vmInfo, phase, true)
+	res, err := a.requestHostConfirm(ctx, mgr.Broker(), mgr.Registry(), provider.PluginID, prompt)
+	if err != nil {
+		return nil, err
+	}
+	if !res.Approved {
+		return nil, errors.New("confirmation_denied: user declined auto-install resume")
+	}
+	return a.ResumeAutoInstall(provider.PluginID, driverID, vmName)
 }
 
 // ResumeAutoInstall resumes a paused_for_user or takeover-paused installation.

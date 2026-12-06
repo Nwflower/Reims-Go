@@ -347,6 +347,9 @@ func (a *App) PrepareVMProvision(name string, req ProvisionRequest) error {
 	if strings.TrimSpace(det.Directory) == "" {
 		return fmt.Errorf("VM %q directory is unavailable", name)
 	}
+	if (det.State == "running" || det.State == "paused") && installer.HasProvisionImage(det.Directory) {
+		return fmt.Errorf("cannot overwrite existing REIMSPROV while VM %q is %s; stop the VM first", det.Name, det.State)
+	}
 	req.Password = password
 	return a.prepareVMProvisionForDir(det.Name, det.Directory, req)
 }

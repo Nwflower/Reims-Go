@@ -110,8 +110,12 @@ func NewRapidOCREngine(dataDir string) (*RapidOCREngine, error) {
 	if err != nil {
 		return nil, err
 	}
+	dllPath, absErr := filepath.Abs(paths.DLL)
+	if absErr != nil {
+		return nil, fmt.Errorf("resolve RapidOcrOnnx.dll path: %w", absErr)
+	}
 	// Resolve optional onnxruntime.dll alongside RapidOcrOnnx.dll without mutating process-wide SetDllDirectory.
-	dllHandle, err := windows.LoadLibraryEx(paths.DLL, 0, windows.LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|windows.LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)
+	dllHandle, err := windows.LoadLibraryEx(dllPath, 0, windows.LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|windows.LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)
 	if err != nil {
 		return nil, fmt.Errorf("load RapidOcrOnnx.dll: %w", err)
 	}

@@ -324,6 +324,9 @@ func cmdVMMacOSProvision(ctx context.Context, cfg *config.Config, loc i18n.Local
 		if err := installer.SecureRemoveProvisionImage(det.Directory); err != nil {
 			return err
 		}
+		if stripped := reims.StripProvisionArgs(det.ExtraArgs); stripped != det.ExtraArgs {
+			_ = prep.Client.Set(ctx, reims.SetOpts{Name: det.Name, ExtraArgs: &stripped}, io.Discard, io.Discard)
+		}
 		fmt.Printf("Securely wiped REIMSPROV for %s.\n", det.Name)
 		return nil
 	}

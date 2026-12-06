@@ -530,7 +530,7 @@ export const VMPage: React.FC<Props> = ({
           ? tr('remoteControlTakeoverCountdown', { seconds: agentSession.takeover_remaining_sec ?? 1 })
           : paused
             ? (agentSession.message || tr('remoteControlPaused'))
-            : [agentSession.input_locked ? tr('remoteControlInputLocked') : '', agentSession.stage, agentSession.message].filter(Boolean).join(' · ')
+            : [agentSession.input_locked ? tr('remoteControlInputLocked') : '', agentSession.stage_label || agentSession.stage, agentSession.message].filter(Boolean).join(' · ')
         return (
           <div className="notice notice-info" role="status" aria-live="polite">
             <span className="notice-main">

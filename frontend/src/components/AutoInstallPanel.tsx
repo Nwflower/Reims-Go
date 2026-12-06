@@ -239,19 +239,28 @@ export const VMAutoInstallPanel: React.FC<VMCardProps> = ({
     setStatus(null)
   }, [provider.plugin_id, driverID, vmName])
 
+  const active = status?.status === 'running' || status?.status === 'paused_for_user'
+  const paused = status?.status === 'paused_for_user'
+
   useEffect(() => {
     let alive = true
     const check = () => alive
     void refreshStatus(check)
+    return () => {
+      alive = false
+    }
+  }, [provider.plugin_id, driverID, vmName, sessionRefreshKey])
+
+  useEffect(() => {
+    if (!active) return
+    let alive = true
+    const check = () => alive
     const id = window.setInterval(() => { void refreshStatus(check) }, 4000)
     return () => {
       alive = false
       window.clearInterval(id)
     }
-  }, [provider.plugin_id, driverID, vmName, sessionRefreshKey])
-
-  const active = status?.status === 'running' || status?.status === 'paused_for_user'
-  const paused = status?.status === 'paused_for_user'
+  }, [active, provider.plugin_id, driverID, vmName])
 
   const canStart = validateAutoInstallDraft(draft, true)
 
@@ -345,7 +354,7 @@ export const VMAutoInstallPanel: React.FC<VMCardProps> = ({
     <SetGroup title={provider.title || tr('autoInstallTitle')}>
       <SetRow
         title={status?.message || statusText}
-        desc={status?.stage ? `${status.stage}${status.pause_reason ? ` · ${status.pause_reason}` : ''}` : tr('autoInstallDesc')}
+        desc={status?.stage_label || status?.stage || tr('autoInstallDesc')}
         control={
           <div className="hstack">
             {active && !paused && (

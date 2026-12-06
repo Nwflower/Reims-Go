@@ -38,7 +38,8 @@ func dllImportsLibrary(dllPath, targetLib string) bool {
 		if pos+descSize > int64(sec.Size) {
 			break
 		}
-		if _, err := sec.ReadAt(desc[:], pos); err != nil && err != io.EOF {
+		n, err := sec.ReadAt(desc[:], pos)
+		if n < descSize || (err != nil && err != io.EOF) {
 			break
 		}
 		origFirstThunk := binary.LittleEndian.Uint32(desc[0:4])

@@ -28,7 +28,7 @@ func (a *App) startPluginControlServer() {
 	}
 	server, err := control.ListenWithOptions(control.PipeName(), func(ctx context.Context, pluginID, channel string, message json.RawMessage) (json.RawMessage, error) {
 		if pluginID == control.HostPluginID && channel == control.ChannelAutoInstall {
-			return a.handleControlAutoInstall(message)
+			return a.handleControlAutoInstall(ctx, message)
 		}
 		mgr := currentManager()
 		if mgr == nil {
@@ -71,21 +71,19 @@ func sameDataRoot(aPath, bPath string) bool {
 	return aClean == bClean
 }
 
-func (a *App) handleControlAutoInstall(message json.RawMessage) (json.RawMessage, error) {
+func (a *App) handleControlAutoInstall(ctx context.Context, message json.RawMessage) (json.RawMessage, error) {
 	var req control.AutoInstallRequest
 	if err := json.Unmarshal(message, &req); err != nil {
 		return nil, fmt.Errorf("invalid auto-install control request: %w", err)
 	}
-	if strings.TrimSpace(req.DataRoot) != "" {
-		a.mu.Lock()
-		appRoot := ""
-		if a.cfg != nil {
-			appRoot = a.cfg.DataRoot
-		}
-		a.mu.Unlock()
-		if appRoot != "" && !sameDataRoot(req.DataRoot, appRoot) {
-			return nil, errors.New("data_root_mismatch: running desktop app uses a different data directory")
-		}
+	a.mu.Lock()
+	appRoot := ""
+	if a.cfg != nil {
+		appRoot = a.cfg.DataRoot
+	}
+	a.mu.Unlock()
+	if appRoot != "" && (strings.TrimSpace(req.DataRoot) == "" || !sameDataRoot(req.DataRoot, appRoot)) {
+		return nil, errors.New("data_root_mismatch: running desktop app uses a different data directory")
 	}
 	var (
 		res any
@@ -102,7 +100,7 @@ func (a *App) handleControlAutoInstall(message json.RawMessage) (json.RawMessage
 		if strings.TrimSpace(req.VMName) == "" {
 			return nil, errors.New("vm name is required for auto-install resume")
 		}
-		res, err = a.ResumeAutoInstall(req.PluginID, req.DriverID, req.VMName)
+		res, err = a.resumeAutoInstallFromControl(ctx, req.PluginID, req.DriverID, req.VMName)
 	case "stop":
 		if strings.TrimSpace(req.VMName) == "" {
 			return nil, errors.New("vm name is required for auto-install stop")

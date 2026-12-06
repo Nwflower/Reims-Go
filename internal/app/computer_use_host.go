@@ -251,6 +251,18 @@ func (a *App) handleComputerUseVMRestart(ctx context.Context, raw json.RawMessag
 	if err != nil {
 		return nil, err
 	}
+	if err := a.checkUserTakeover(vm.Ref().Key(), vm.Name); err != nil {
+		return nil, err
+	}
+	phase, err := a.effectiveVMPhaseStrict(vm)
+	if err != nil {
+		return nil, err
+	}
+	if phase == driver.PhaseInstaller || phase == driver.PhaseRecovery {
+		if err := a.authorizeProtectedPhase(ctx, mgr, pluginID, vm, phase, false, true); err != nil {
+			return nil, err
+		}
+	}
 	callCtx, cancel := a.withSessionContext(ctx, vm.Ref().Key())
 	defer cancel()
 	if err := callCtx.Err(); err != nil {
@@ -293,7 +305,13 @@ func (a *App) handleComputerUseVMFinishInstall(ctx context.Context, raw json.Raw
 	if err != nil {
 		return nil, err
 	}
-	phase := a.effectiveVMPhase(vm)
+	if err := a.checkUserTakeover(vm.Ref().Key(), vm.Name); err != nil {
+		return nil, err
+	}
+	phase, err := a.effectiveVMPhaseStrict(vm)
+	if err != nil {
+		return nil, err
+	}
 	if phase == driver.PhaseInstaller || phase == driver.PhaseRecovery {
 		if err := a.authorizeProtectedPhase(ctx, mgr, pluginID, vm, phase, false, true); err != nil {
 			return nil, err

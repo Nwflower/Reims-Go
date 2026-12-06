@@ -15,6 +15,8 @@ import (
 
 const (
 	wmDestroy        = 0x0002
+	wmQuit           = 0x0012
+	pmRemove         = 0x0001
 	wmPaint          = 0x000F
 	wmClose          = 0x0010
 	wmEraseBkgnd     = 0x0014
@@ -105,6 +107,7 @@ var (
 	procDestroyWindow         = user32.NewProc("DestroyWindow")
 	procDefWindowProcW        = user32.NewProc("DefWindowProcW")
 	procGetMessageW           = user32.NewProc("GetMessageW")
+	procPeekMessageW          = user32.NewProc("PeekMessageW")
 	procTranslateMessage      = user32.NewProc("TranslateMessage")
 	procDispatchMessageW      = user32.NewProc("DispatchMessageW")
 	procPostMessageW          = user32.NewProc("PostMessageW")
@@ -152,10 +155,10 @@ var (
 	procEnumFontFamiliesExW   = gdi32.NewProc("EnumFontFamiliesExW")
 	procGetTextExtentExPointW = gdi32.NewProc("GetTextExtentExPointW")
 	procSelectObject          = gdi32.NewProc("SelectObject")
-	procDeleteObject        = gdi32.NewProc("DeleteObject")
-	procSetBkMode           = gdi32.NewProc("SetBkMode")
-	procSetTextColor        = gdi32.NewProc("SetTextColor")
-	procGdiFlush            = gdi32.NewProc("GdiFlush")
+	procDeleteObject          = gdi32.NewProc("DeleteObject")
+	procSetBkMode             = gdi32.NewProc("SetBkMode")
+	procSetTextColor          = gdi32.NewProc("SetTextColor")
+	procGdiFlush              = gdi32.NewProc("GdiFlush")
 
 	classOnce       sync.Once
 	className       string
@@ -562,6 +565,10 @@ func (e *entry) run() {
 	if alreadyClosed {
 		e.destroyAuxWindows()
 		_, _, _ = procDestroyWindow.Call(hwnd)
+		// Drain WM_QUIT posted synchronously by overlayWndProc(WM_DESTROY) so
+		// UnlockOSThread never returns a poisoned OS thread to Go's M pool.
+		var qmsg winMsg
+		_, _, _ = procPeekMessageW.Call(uintptr(unsafe.Pointer(&qmsg)), 0, wmQuit, wmQuit, pmRemove)
 		return
 	}
 

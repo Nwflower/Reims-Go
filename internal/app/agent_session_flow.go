@@ -70,6 +70,7 @@ type AgentSessionView struct {
 	PluginName         string `json:"plugin_name"`
 	Label              string `json:"label,omitempty"`
 	Stage              string `json:"stage,omitempty"`
+	StageLabel         string `json:"stage_label,omitempty"`
 	Status             string `json:"status,omitempty"`
 	Message            string `json:"message,omitempty"`
 	Phase              string `json:"phase,omitempty"`
@@ -473,7 +474,7 @@ func (a *App) beginAgentSession(mgr *plugin.Manager, pluginID string, vm driver.
 	isAuto := a.isAutoInstallerPlugin(mgr, pluginID)
 	sctx, cancel := context.WithCancel(context.Background())
 
-	var prevCancel context.CancelFunc
+	var prevSess *agentSession
 	a.sessionMu.Lock()
 	if a.ephemeralVMAccess != nil && a.ephemeralVMAccess[pluginID] != nil && a.ephemeralVMAccess[pluginID][key] {
 		ephemeral = true
@@ -524,7 +525,7 @@ func (a *App) beginAgentSession(mgr *plugin.Manager, pluginID string, vm driver.
 			a.emitStateChangedEvent()
 			return
 		}
-		prevCancel = existing.cancel
+		prevSess = existing
 	}
 	now := time.Now()
 	sess := &agentSession{
@@ -548,8 +549,29 @@ func (a *App) beginAgentSession(mgr *plugin.Manager, pluginID string, vm driver.
 	a.agentSessions[key] = sess
 	a.sessionMu.Unlock()
 
-	if prevCancel != nil {
-		prevCancel()
+	if prevSess != nil {
+		if prevSess.watchCancel != nil {
+			prevSess.watchCancel()
+		}
+		if prevSess.cancel != nil {
+			prevSess.cancel()
+		}
+		a.revokeProtectedPhaseForPluginVM(prevSess.pluginID, prevSess.vmKey, "session_replaced")
+		if prevSess.ephemeralGrant {
+			a.revokeEphemeralVMAccess(prevSess.pluginID, prevSess.vmKey)
+		}
+		if mgr != nil {
+			if prevSess.secretSetting != "" {
+				_ = mgr.SetSettings(prevSess.pluginID, prevSess.vmKey, map[string]any{prevSess.secretSetting: ""})
+			}
+			mgr.NotifySidecar(prevSess.pluginID, "session/stopped", map[string]any{
+				"vm":     prevSess.vmKey,
+				"reason": "session_replaced",
+			})
+			if mgr.Broker() != nil {
+				mgr.Broker().Audit(prevSess.pluginID, "SESSION_END", prevSess.vmKey+" session_replaced")
+			}
+		}
 	}
 	// Suppress any manual text install guide while an Agent/auto-install session owns the VM.
 	if a.suppressInstallGuideForVM(vm.Name) {
@@ -908,6 +930,7 @@ func (a *App) stopAgentSessionsForInactivePlugins(mgr *plugin.Manager) {
 	}
 	ov := a.sessionOverlay
 	a.sessionMu.Unlock()
+	a.revokeProtectedPhaseForInactivePlugins(reg, mgr.Broker(), "plugin_disabled")
 	if len(stale) == 0 && len(staleCompleted) == 0 {
 		return
 	}
@@ -1207,6 +1230,7 @@ func (a *App) hasEphemeralVMAccess(pluginID, vmKey string) bool {
 // activeAgentSessions returns live snapshots of all active remote-control sessions.
 func (a *App) activeAgentSessions() []AgentSessionView {
 	now := time.Now()
+	loc := a.computerUseLocale()
 	a.sessionMu.Lock()
 	views := make([]AgentSessionView, 0, len(a.agentSessions))
 	for _, s := range a.agentSessions {
@@ -1224,6 +1248,7 @@ func (a *App) activeAgentSessions() []AgentSessionView {
 			PluginName:         s.pluginName,
 			Label:              s.label,
 			Stage:              s.stage,
+			StageLabel:         stageKnownName(loc, s.stage),
 			Status:             s.status,
 			Message:            s.message,
 			TakeoverPolicy:     s.takeoverPolicy,
@@ -1762,14 +1787,27 @@ func (a *App) emitStateChangedEvent() {
 }
 
 func (a *App) effectiveVMPhase(vm driver.VMInfo) string {
+	phase, err := a.effectiveVMPhaseStrict(vm)
+	if err != nil {
+		return computerUseVMPhase(vm)
+	}
+	return phase
+}
+
+// effectiveVMPhaseStrict resolves the VM's phase and fails closed when a
+// PhaseReporter driver returns an error, so authorization checks never treat
+// a transient phase-probe error as "normal".
+func (a *App) effectiveVMPhaseStrict(vm driver.VMInfo) (string, error) {
 	if vm.Phase == "" {
 		if pr, ok := a.driverFor(vm).(driver.PhaseReporter); ok {
 			pctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			if phase, err := pr.Phase(pctx, vm.Name); err == nil {
-				vm.Phase = phase
-			}
+			phase, err := pr.Phase(pctx, vm.Name)
 			cancel()
+			if err != nil {
+				return "", err
+			}
+			vm.Phase = phase
 		}
 	}
-	return computerUseVMPhase(vm)
+	return computerUseVMPhase(vm), nil
 }

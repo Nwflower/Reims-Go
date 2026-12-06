@@ -151,6 +151,11 @@ func TestBundledWire2SelectsAnEntireVerifiedRuntime(t *testing.T) {
 	if _, err = pins.activationTarget(list, stock.Commit, parent.Commit, true); err == nil || !strings.Contains(err.Error(), stock.Dir) {
 		t.Fatalf("unexpected stock verification result: %v", err)
 	}
+	for _, stored := range []string{stock.Commit, DefaultKind + "/" + stock.Commit} {
+		if _, err := pins.storedTarget(list, stored, true); err == nil {
+			t.Fatalf("strict launch accepted damaged stock for %q", stored)
+		}
+	}
 	parent.Manifest.Origin = "third-party"
 	if got := pins.addRuntimes(&cfg, []Installed{parent}); len(got) != 1 || got[0].providesWire2 {
 		t.Fatal("third-party package registered a compatibility mode")
@@ -236,6 +241,58 @@ func TestOrdinaryArchiveInstallAndReplaceDoNotNeedAReadableSelection(t *testing.
 		if err != nil || got.Commit != "candidate" {
 			t.Fatalf("archive installation should succeed before activation: %v, %v", got, err)
 		}
+	}
+}
+
+func TestReplacementUsesSavedModeWhenExistingReceiptIsMissingOrBroken(t *testing.T) {
+	for _, receipt := range []string{"missing", "malformed"} {
+		t.Run(receipt, func(t *testing.T) {
+			const id = "1234abc"
+			cfg := config.Config{DataRoot: t.TempDir(), ActiveRuntime: "other"}
+			dir := filepath.Join(cfg.RuntimesDir(), id)
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if receipt == "malformed" {
+				if err := os.WriteFile(filepath.Join(dir, "manifest.json"), []byte("{"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			marker := filepath.Join(dir, "old-installation")
+			if err := os.WriteFile(marker, []byte("keep"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			archive := filepath.Join(t.TempDir(), "replacement.tar.zst")
+			writeTestTarZst(t, archive, []tarEntry{{name: "manifest.json", body: `{"commit":"1234abc"}`}})
+			saved := cfg
+			saved.ActiveRuntime = DefaultKind + "/" + id + wire2Suffix
+			if err := config.Save("", &saved); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := InstallFromArchive(&cfg, archive); !errors.Is(err, ErrRemoveActive) {
+				t.Fatalf("overwrote disk-selected provider: %v", err)
+			}
+			if _, err := os.Stat(marker); err != nil {
+				t.Fatalf("prior files lost: %v", err)
+			}
+			if err := os.WriteFile(filepath.Join(cfg.DataRoot, "reims-go.json"), []byte("{"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := InstallFromArchive(&cfg, archive); err == nil {
+				t.Fatal("ambiguous existing installation was replaced without a readable selection")
+			}
+			if _, err := os.Stat(marker); err != nil {
+				t.Fatalf("existing data lost on selection read error: %v", err)
+			}
+			cfg.ActiveRuntime = id + wire2Suffix
+			saved.ActiveRuntime = "other"
+			if err := config.Save("", &saved); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := InstallFromArchive(&cfg, archive); err != nil {
+				t.Fatalf("old in-memory selection blocked repair: %v", err)
+			}
+		})
 	}
 }
 

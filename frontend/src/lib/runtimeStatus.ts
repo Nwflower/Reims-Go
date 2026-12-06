@@ -15,8 +15,13 @@ interface RuntimeStatus {
   switchRecommended: boolean
 }
 
-export function describeRuntimeStatus(installed: InstalledRuntime[], latest?: RemoteRuntime): RuntimeStatus {
-  const active = installed.find((i) => i.active) ?? installed[0]
+export function isDefaultRuntime(rt: InstalledRuntime): boolean {
+  return !rt.kind || rt.kind === 'reims-vgpu'
+}
+
+export function describeRuntimeStatus(runtimes: InstalledRuntime[], latest?: RemoteRuntime): RuntimeStatus {
+  const installed = runtimes.filter(isDefaultRuntime)
+  const active = installed.find((i) => i.active) ?? (installed.length === 1 ? installed[0] : undefined)
   const latestCommit = latest?.commit ?? ''
   const activeIsLatest = !!active && !!latestCommit && sameRuntimeId(active.commit, latestCommit)
   const latestInstalled = !!latestCommit && installed.some((i) => sameRuntimeId(i.commit, latestCommit))

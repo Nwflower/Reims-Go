@@ -11,7 +11,7 @@ import { AppState, Locale, StorageBreakdown, Task } from '../types'
 import { Button, IconButton } from '../ui/controls'
 import { Switch } from '../ui/settings'
 import { api } from '../wails'
-import { sameRuntimeId } from '../lib/runtimeStatus'
+import { isDefaultRuntime, sameRuntimeId } from '../lib/runtimeStatus'
 import { RuntimeOnline } from './RuntimeOnline'
 
 interface Props {
@@ -249,9 +249,9 @@ export const HostView: React.FC<Props> = ({ state, locale, onRefresh, onNewVM, h
                 <div className="row-main">
                   <div className="row-title">
                     <span className="mono">{stambha ? rt.manifest.name || rt.commit : rt.commit}</span>
-                    {(stambha || !rt.kind || rt.kind === 'reims-vgpu') &&
+                    {(stambha || isDefaultRuntime(rt)) &&
                       <span className="badge rg-p-badge">{tr(stambha ? 'armRuntimeLabel' : 'x86RuntimeLabel')}</span>}
-                    {!stambha && latestRuntimeCommit && sameRuntimeId(rt.commit, latestRuntimeCommit) && (
+                    {isDefaultRuntime(rt) && latestRuntimeCommit && sameRuntimeId(rt.commit, latestRuntimeCommit) && (
                       <span className="badge rg-p-badge badge-ok">{tr('runtimeLatestBadge')}</span>
                     )}
                   </div>

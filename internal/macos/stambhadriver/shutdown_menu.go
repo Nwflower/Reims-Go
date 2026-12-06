@@ -73,22 +73,41 @@ func (d *StambhaDriver) requestLoginWindowShutdown(ctx context.Context, conn *qm
 		return true, err
 	}
 	if !qmp.HasCurrentAbsoluteMouse(mice) {
-		return true, errors.New("the macOS login window needs an absolute pointer to use its power menu")
+		return false, nil
 	}
+	menu := loginPowerMenu{icon: icon, scale: scale, clockRegion: clockRegion}
+	return menu.tryShutdown(ctx, conn, frame, readFrame, engine.Recognize)
+}
+
+type loginPowerMenu struct {
+	icon        image.Point
+	scale       int
+	clockRegion image.Rectangle
+}
+
+// A false result leaves the normal power-button path available. Once a click
+// on Shut Down was sent or its delivery became uncertain, never issue a second request.
+func (menu loginPowerMenu) tryShutdown(ctx context.Context, conn qmp.Executor, frame image.Image, readFrame func() (image.Image, error), recognize func(context.Context, image.Image) (ocr.Result, error)) (bool, error) {
+	icon, scale := menu.icon, menu.scale
+	clockRegion := menu.clockRegion
+	bounds := frame.Bounds()
 	iconArea := image.Rect(icon.X-7*scale, icon.Y-7*scale, icon.X+8*scale, icon.Y+8*scale)
 	crop := image.Rect(bounds.Max.X-165*scale, bounds.Min.Y, bounds.Max.X, bounds.Min.Y+125*scale).Intersect(bounds)
 	before := scalePowerMenu(frame, crop)
 	menuCtx, cancel := context.WithTimeout(ctx, 7*time.Second)
 	defer cancel()
 	opened := false
-	for menuCtx.Err() == nil {
-		menu := scalePowerMenu(frame, crop)
+	for {
+		if menuCtx.Err() != nil {
+			return false, ctx.Err()
+		}
+		currentMenu := scalePowerMenu(frame, crop)
 		// The user may already have opened the power menu. In that case
 		// select the verified entry without toggling the menu closed first.
-		if !opened || menuAppeared(before, menu) {
-			result, ocrErr := engine.Recognize(menuCtx, menu)
+		if !opened || menuAppeared(before, currentMenu) {
+			result, ocrErr := recognize(menuCtx, currentMenu)
 			if ocrErr != nil {
-				break
+				return false, ctx.Err()
 			}
 			if entry, ok := shutdownMenuEntry(result.Lines); ok {
 				point := crop.Min.Add(entry.Div(3))
@@ -125,8 +144,9 @@ func (d *StambhaDriver) requestLoginWindowShutdown(ctx context.Context, conn *qm
 			opened = true
 		}
 		if waitShutdownInput(menuCtx, 400*time.Millisecond) != nil {
-			break
+			return false, ctx.Err()
 		}
+		var err error
 		frame, err = readFrame()
 		if err != nil {
 			return true, err
@@ -141,7 +161,7 @@ func (d *StambhaDriver) requestLoginWindowShutdown(ctx context.Context, conn *qm
 	return true, errors.New("could not identify the macOS Shut Down option. Open the power menu in the virtual machine to shut down")
 }
 
-func clickGuestPowerMenu(ctx context.Context, conn *qmp.Conn, p image.Point, bounds image.Rectangle) error {
+func clickGuestPowerMenu(ctx context.Context, conn qmp.Executor, p image.Point, bounds image.Rectangle) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}

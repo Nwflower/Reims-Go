@@ -9,6 +9,7 @@ import { PopupSelect } from '../ui/settings'
 import { gpuCompatHint, recommendedMemoryGB, shortGPUName } from '../lib/format'
 import { describeHostWHPX } from '../lib/hypervisor'
 import { hasStambhaRuntime } from '../lib/endpoints'
+import { isDefaultRuntime } from '../lib/runtimeStatus'
 import { api } from '../wails'
 import { PluginAppIcon } from './PluginAppIcon'
 import { RuntimeOnline } from './RuntimeOnline'
@@ -312,7 +313,7 @@ const RuntimeStep: React.FC<StepProps> = ({ locale, tr, state, runtimeTask, onCh
           onInstall={onInstallRuntime}
           onCancel={onCancelTask}
         />
-        {(state.runtimes ?? []).filter((rt) => !rt.active).map((rt) => (
+        {(state.runtimes ?? []).filter((rt) => isDefaultRuntime(rt) && !rt.active).map((rt) => (
           <div className="row" key={rt.commit}>
             <div className="row-main"><div className="row-title mono">{rt.commit}</div></div>
             <div className="row-right">

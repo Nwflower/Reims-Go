@@ -1,6 +1,8 @@
 package stambhadriver
 
 import (
+	"context"
+	"errors"
 	"image"
 	"image/color"
 	"image/draw"
@@ -82,4 +84,38 @@ func TestPowerMenuClickRejectsChangedFrame(t *testing.T) {
 	if samePowerMenuArea(a, b, target) || samePowerMenuArea(a, image.NewRGBA(image.Rect(0, 0, 90, 50)), target) {
 		t.Fatal("accepted changed or resized menu")
 	}
+}
+
+func TestLoginPowerMenuFallback(t *testing.T) {
+	frame := image.NewRGBA(image.Rect(0, 0, 640, 400))
+	menu := loginPowerMenu{icon: image.Pt(600, 15), scale: 1, clockRegion: image.Rect(160, 24, 480, 135)}
+	capture := func() (image.Image, error) { return frame, nil }
+
+	t.Run("unavailable OCR leaves the power button available", func(t *testing.T) {
+		q := &shutdownRecorder{}
+		recognize := func(context.Context, image.Image) (ocr.Result, error) {
+			return ocr.Result{}, errors.New("OCR unavailable")
+		}
+		handled, err := menu.tryShutdown(context.Background(), q, frame, capture, recognize)
+		if handled || err != nil || len(q.commands) != 0 {
+			t.Fatalf("handled=%v err=%v input=%v", handled, err, q.commands)
+		}
+	})
+
+	t.Run("cancellation after the action press does not request power again", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		q := &shutdownRecorder{onHold: cancel}
+		recognize := func(context.Context, image.Image) (ocr.Result, error) {
+			return ocr.Result{Lines: []ocr.Line{
+				{Text: "Restart", Rect: image.Rect(95, 125, 235, 155)},
+				{Text: "Shut Down", Rect: image.Rect(95, 200, 305, 230)},
+				{Text: "Sleep", Rect: image.Rect(95, 275, 195, 305)},
+			}}, nil
+		}
+		handled, err := menu.tryShutdown(ctx, q, frame, capture, recognize)
+		if !handled || !errors.Is(err, context.Canceled) || len(q.commands) != 2 {
+			t.Fatalf("handled=%v err=%v input=%v", handled, err, q.commands)
+		}
+	})
 }

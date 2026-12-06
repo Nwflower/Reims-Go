@@ -22,9 +22,6 @@ interface Props {
 
 const gb = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.ceil(b / 1e6)} MB`)
 
-/** "QEMU emulator version 11.1.90" → "QEMU 11.1.90". */
-const shortQemu = (v: string) => v.replace(/^QEMU emulator version\s*/i, 'QEMU ')
-
 /**
  * The runtime rows: the active runtime and whether it is current (or, with
  * none installed, the newest release to install), then the alpha switch.
@@ -47,6 +44,7 @@ export const RuntimeOnline: React.FC<Props> = ({ locale, channel, installed, tas
 
   const latest = remote?.[0]
   const { active, latestCommit, activeIsLatest, updatable, switchRecommended } = describeRuntimeStatus(installed, latest)
+  const qemuVersion = active?.manifest.qemu_version?.replace(/^QEMU emulator version\s*/i, 'QEMU ')
   const running = task?.status === 'running'
 
   useEffect(() => {
@@ -69,11 +67,11 @@ export const RuntimeOnline: React.FC<Props> = ({ locale, channel, installed, tas
   } else if (switchRecommended && active && latest) {
     sub = (
       <div className="row-sub">
-        {shortQemu(active.manifest.qemu_version)} · {tr('runtimeRecommendLatest', { v: latest.commit })}
+        {qemuVersion && <>{qemuVersion} · </>}{tr('runtimeRecommendLatest', { v: latest.commit })}
       </div>
     )
   } else if (active && !updatable) {
-    sub = <div className="row-sub">{shortQemu(active.manifest.qemu_version)}</div>
+    sub = qemuVersion && <div className="row-sub">{qemuVersion}</div>
   } else if (error) {
     const isRateLimit = /rate limit|HTTP 403|HTTP 429/i.test(error)
     const msg = isRateLimit ? tr('runtimeLookupRateLimit') : `${tr('runtimeLookupFailed')}: ${error}`

@@ -15,6 +15,30 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
+func TestRuntimeQEMUPathForBundledCompatibilityMode(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "runtimes")
+	for _, entry := range []struct {
+		path string
+		want bool
+	}{
+		{`abc1234\compat\wire2\qemu\bin\qemu-system-x86_64.exe`, true},
+		{`abc1234-p2\compat\wire2\qemu\bin\qemu-system-x86_64.exe`, true},
+		{`abc1234\qemu\bin\qemu-system-x86_64.exe`, true},
+		{`stambha-hosted\v1\qemu\bin\qemu-system-x86_64.exe`, true},
+		{`abc1234\compat\other\qemu\bin\qemu-system-x86_64.exe`, false},
+		{`abc1234\extra\wire2\qemu\bin\qemu-system-x86_64.exe`, false},
+		{`other\compat\wire2\qemu\bin\qemu-system-x86_64.exe`, false},
+		{`abc1234-p0\compat\wire2\qemu\bin\qemu-system-x86_64.exe`, false},
+		{`abc1234\compat\wire2\qemu\bin\other.exe`, false},
+		{`abc1234\compat\wire2\nested\qemu\bin\qemu-system-x86_64.exe`, false},
+		{`..\abc1234\compat\wire2\qemu\bin\qemu-system-x86_64.exe`, false},
+	} {
+		if got := runtimeQEMUPath(root, filepath.Join(root, entry.path)); got != entry.want {
+			t.Errorf("runtimeQEMUPath(%q) = %v, want %v", entry.path, got, entry.want)
+		}
+	}
+}
+
 func TestReadASLRFilterAfterEnumeration(t *testing.T) {
 	hive := registry.CURRENT_USER
 	keyPath := fmt.Sprintf(`Software\Reims-Go-ASLR-Test-%d-%d`, os.Getpid(), time.Now().UnixNano())

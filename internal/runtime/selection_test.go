@@ -182,7 +182,7 @@ func TestNonWindowsIgnoresSavedQEMUASLR(t *testing.T) {
 		t.Fatal(err)
 	}
 	current := Installed{Dir: filepath.Join(cfg.RuntimesDir(), "current")}
-	if err := CheckLaunchASLR(t.Context(), cfg, current.QemuPath(), nil); err != nil {
+	if err := CheckLaunch(t.Context(), cfg, current, nil); err != nil {
 		t.Fatalf("Windows policy blocked launch on %s: %v", runtime.GOOS, err)
 	}
 	saved, err := config.LoadExisting(filepath.Join(cfg.DataRoot, "reims-go.json"))
@@ -197,7 +197,7 @@ func TestSelectionDoesNotActivateARMRuntimeForX86(t *testing.T) {
 	writeFakeRuntime(t, filepath.Join(cfg.RuntimesDir(), StambhaKind, "arm"), Manifest{Commit: "arm", Kind: StambhaKind})
 
 	for _, ref := range []string{"arm", StambhaKind + "/arm"} {
-		got, err := requestedSelection(cfg, ref, nil)
+		got, err := requestedSelection(cfg, ref, nil, true)
 		if !errors.Is(err, ErrNotFound) || got.ActiveRuntime != cfg.ActiveRuntime {
 			t.Fatalf("select %q: active = %q, err = %v", ref, got.ActiveRuntime, err)
 		}

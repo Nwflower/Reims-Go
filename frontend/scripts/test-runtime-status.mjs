@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadTestModule } from './load-test-module.mjs'
 
-const { describeRuntimeStatus, sameRuntimeId } = await loadTestModule(`export * from './lib/runtimeStatus'`)
+const { describeRuntimeStatus, runtimePackages, sameRuntimeId } = await loadTestModule(`export * from './lib/runtimeStatus'`)
 
 const rt = (commit, active = false) => ({
   commit,
@@ -29,6 +29,42 @@ test('active runtime matching remote latest is up to date', () => {
   assert.equal(s.latestInstalled, true)
   assert.equal(s.updatable, false)
   assert.equal(s.switchRecommended, false)
+})
+
+test('a bundled graphics mode tracks updates to its provider', () => {
+  const provider = rt('abc1234-p2')
+  const mode = { ...rt('abc1234-p2-wire2', true), bundled_with: provider.commit }
+  const current = describeRuntimeStatus([provider, mode], remote(provider.commit))
+  assert.equal(current.active, mode)
+  assert.equal(current.activeIsLatest, true)
+  assert.equal(current.switchRecommended, false)
+  assert.deepEqual(runtimePackages([mode, provider]), [{ runtime: provider, legacy: mode }])
+  assert.equal(describeRuntimeStatus([provider, mode], remote('abc1234-p3')).updatable, true)
+})
+
+test('the host shows a bundled mode inside its parent package', async () => {
+  globalThis.window = {}
+  try {
+    const { render } = await loadTestModule(`
+      import { createElement } from 'react'
+      import { renderToStaticMarkup } from 'react-dom/server.edge'
+      import { TooltipProvider } from './ui/controls'
+      import { HostView } from './components/HostView'
+      export const render = (state) => renderToStaticMarkup(createElement(TooltipProvider, null,
+        createElement(HostView, { state, locale: 'en-US' })))
+    `)
+    const provider = { ...rt('abc1234-p2'), kind: 'reims-vgpu' }
+    const mode = { ...rt('abc1234-p2-wire2', true), kind: provider.kind, bundled_with: provider.commit }
+    const markup = render({
+      host: { os: 'windows', arch: 'amd64', whpx: 'ready', gpus: [], total_ram_gb: 12, free_disk_gb: 100 },
+      config: { runtime_channel: 'stable' }, runtimes: [provider, mode], active_runtime: mode,
+    })
+    assert.equal((markup.match(/Legacy graphics compatibility mode/g) ?? []).length, 1)
+    assert.match(markup, /aria-label="Graphics mode"/)
+    assert.doesNotMatch(markup, /abc1234-p2-wire2|aria-label="Delete runtime"/)
+  } finally {
+    delete globalThis.window
+  }
 })
 
 test('switching to an older runtime while latest is installed flags not-latest instead of up-to-date', () => {

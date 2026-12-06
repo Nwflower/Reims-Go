@@ -13,13 +13,25 @@ import (
 	"github.com/Nwflower/reims-go/internal/i18n"
 )
 
-// CheckLaunchASLR repairs the selected runtime's rule after a data folder
-// move and avoids reactivating a version superseded during launch prep.
-func CheckLaunchASLR(ctx context.Context, cfg config.Config, qemuPath string, warnings io.Writer) error {
+// CheckLaunch verifies the selected compatibility payload before cold boot and
+// repairs the Windows ASLR rule if the runtime's data directory has moved.
+func CheckLaunch(ctx context.Context, cfg config.Config, installed Installed, warnings io.Writer) error {
+	if installed.BundledWith != "" || isWire2Provider(installed.Manifest) || stockWire2(installed) {
+		if err := RefreshSelection(&cfg); err != nil {
+			return err
+		}
+		active, err := resolveForKind(&cfg, DefaultKind, true)
+		if err != nil {
+			return err
+		}
+		if active == nil || active.Commit != installed.Commit || !samePath(active.Dir, installed.Dir) {
+			return i18n.NewCodedError(i18n.EffectiveLocale(cfg.Locale), "E_RUNTIME_CHANGED", "err.runtime_changed", nil, nil)
+		}
+	}
 	if runtime.GOOS != "windows" {
 		return ctx.Err()
 	}
-	return checkLaunchASLR(ctx, cfg, qemuPath, warnings, host.ApplyQEMUASLR)
+	return checkLaunchASLR(ctx, cfg, installed.QemuPath(), warnings, host.ApplyQEMUASLR)
 }
 
 func checkLaunchASLR(ctx context.Context, cfg config.Config, qemuPath string, warnings io.Writer, apply func(string, string) error) error {

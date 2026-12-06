@@ -350,7 +350,16 @@ func cmdRuntime(cfg *config.Config, loc i18n.Locale, args []string) error {
 			fmt.Println(i18n.T(loc, "runtime.empty"))
 			return nil
 		}
+		modes := make(map[string]rt.Installed)
 		for _, item := range list {
+			if item.BundledWith != "" {
+				modes[item.BundledWith] = item
+			}
+		}
+		for _, item := range list {
+			if item.BundledWith != "" {
+				continue
+			}
 			mark := " "
 			if item.Active {
 				mark = "*"
@@ -365,6 +374,13 @@ func cmdRuntime(cfg *config.Config, loc i18n.Locale, args []string) error {
 				caps = " [" + caps + "]"
 			}
 			fmt.Printf("%s %-11s %-12s api=%-6s %s%s (%s)\n", mark, kind, item.Commit, apiVer, item.Manifest.QemuVersion, caps, item.Dir)
+			if mode, ok := modes[item.Commit]; kind == rt.DefaultKind && ok {
+				modeMark := " "
+				if mode.Active {
+					modeMark = "*"
+				}
+				fmt.Printf("    %s %s  %s\n", modeMark, mode.Commit, i18n.T(loc, "runtime.bundled_legacy_graphics", item.Commit))
+			}
 		}
 		return nil
 	case "use":
@@ -377,7 +393,7 @@ func cmdRuntime(cfg *config.Config, loc i18n.Locale, args []string) error {
 			}
 			return err
 		}
-		fmt.Println(i18n.T(loc, "runtime.activated", args[1]))
+		fmt.Println(i18n.T(loc, "runtime.activated", cfg.ActiveRuntime))
 		return nil
 	case "remove", "rm", "delete":
 		if len(args) < 2 {
@@ -390,6 +406,8 @@ func cmdRuntime(cfg *config.Config, loc i18n.Locale, args []string) error {
 				return fmt.Errorf("%s", i18n.T(loc, "runtime.not_found", args[1]))
 			case errors.Is(err, rt.ErrRemoveActive):
 				return fmt.Errorf("%s", i18n.T(loc, "runtime.remove_active", args[1]))
+			case errors.Is(err, rt.ErrBundledRuntime):
+				return errors.New(i18n.T(loc, "runtime.remove_bundled"))
 			case errors.Is(err, rt.ErrRuntimeInUse):
 				return fmt.Errorf("%s", i18n.T(loc, "runtime.remove_in_use", args[1]))
 			default:

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
@@ -88,7 +87,7 @@ func loadSelection(cfg *config.Config) (config.Config, error) {
 	return *saved, nil
 }
 
-func requestedSelection(next config.Config, commit string, aslr *bool) (config.Config, error) {
+func requestedSelection(next config.Config, commit string, aslr *bool, verifyBytes bool) (config.Config, error) {
 	if aslr != nil {
 		next.QEMUASLR = *aslr
 	} else {
@@ -96,12 +95,18 @@ func requestedSelection(next config.Config, commit string, aslr *bool) (config.C
 		if err != nil {
 			return next, err
 		}
-		if !slices.ContainsFunc(installed, func(r Installed) bool {
-			return r.Kind != StambhaKind && (r.Commit == commit || r.Kind+"/"+r.Commit == commit)
-		}) {
+		target, err := releasedWire2().selectRuntime(installed, commit, next.ActiveRuntime, verifyBytes)
+		if err != nil {
+			return next, err
+		}
+		if target == nil || target.Kind == StambhaKind {
 			return next, fmt.Errorf("%w: %s", ErrNotFound, commit)
 		}
-		next.ActiveRuntime = commit
+		if target.BundledWith != "" {
+			next.ActiveRuntime = target.Commit
+		} else {
+			next.ActiveRuntime = commit
+		}
 	}
 	return next, nil
 }
@@ -129,10 +134,11 @@ func saveSelection(ctx context.Context, cfg *config.Config, commit string, aslr 
 	if err != nil {
 		return err
 	}
-	next, err := requestedSelection(prev, commit, aslr)
+	next, err := requestedSelection(prev, commit, aslr, false)
 	if err != nil {
 		return err
 	}
+	selection := next.ActiveRuntime
 	managePolicy := aslr != nil || next.QEMUASLR
 	var warning error
 	var target string
@@ -170,9 +176,12 @@ func saveSelection(ctx context.Context, cfg *config.Config, commit string, aslr 
 			prev = current
 			return i18n.NewCodedError(i18n.EffectiveLocale(current.Locale), "E_RUNTIME_CHANGED", "err.runtime_changed", nil, nil)
 		}
-		next, err = requestedSelection(current, commit, aslr)
+		next, err = requestedSelection(current, commit, aslr, true)
 		if err != nil {
 			return err
+		}
+		if next.ActiveRuntime != selection {
+			return i18n.NewCodedError(i18n.EffectiveLocale(current.Locale), "E_RUNTIME_CHANGED", "err.runtime_changed", nil, nil)
 		}
 		if next.QEMUASLR {
 			latestPath, err := QEMUASLRPath(&next)

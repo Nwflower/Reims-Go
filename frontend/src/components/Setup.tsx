@@ -9,10 +9,10 @@ import { PopupSelect } from '../ui/settings'
 import { gpuCompatHint, recommendedMemoryGB, shortGPUName } from '../lib/format'
 import { describeHostWHPX } from '../lib/hypervisor'
 import { hasStambhaRuntime } from '../lib/endpoints'
-import { isDefaultRuntime } from '../lib/runtimeStatus'
+import { isDefaultRuntime, runtimePackages } from '../lib/runtimeStatus'
 import { api } from '../wails'
 import { PluginAppIcon } from './PluginAppIcon'
-import { RuntimeOnline } from './RuntimeOnline'
+import { RuntimeGraphicsModes, RuntimeOnline } from './RuntimeOnline'
 
 interface Props {
   locale: Locale
@@ -311,16 +311,20 @@ const RuntimeStep: React.FC<StepProps> = ({ locale, tr, state, runtimeTask, onCh
           task={runtimeTask}
           onChannel={onChannel}
           onInstall={onInstallRuntime}
+          onActivate={activate}
           onCancel={onCancelTask}
         />
-        {(state.runtimes ?? []).filter((rt) => isDefaultRuntime(rt) && !rt.active).map((rt) => (
+        {runtimePackages((state.runtimes ?? []).filter(isDefaultRuntime)).filter(({ runtime, legacy }) => !runtime.active && !legacy?.active).map(({ runtime: rt, legacy }) => (
           <div className="row" key={rt.commit}>
-            <div className="row-main"><div className="row-title mono">{rt.commit}</div></div>
-            <div className="row-right">
+            <div className="row-main">
+              <div className="row-title mono">{rt.commit}</div>
+              {legacy && <RuntimeGraphicsModes locale={locale} provider={rt} legacy={legacy} onActivate={activate} />}
+            </div>
+            {!legacy && <div className="row-right">
               <Button busy={activating === rt.commit} disabled={!!activating} onClick={() => activate(rt.commit)}>
                 {tr('activate')}
               </Button>
-            </div>
+            </div>}
           </div>
         ))}
       </div>

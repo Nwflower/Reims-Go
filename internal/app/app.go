@@ -892,34 +892,44 @@ func (a *App) InstallRuntimeArchive(archivePath string) (*rt.Installed, error) {
 		a.emitLog("runtime", fmt.Sprintf("Runtime %s installed -> %s", inst.Commit, inst.Dir))
 		return inst, nil
 	}
-	if err := a.activateInstalledRuntime(&cfg, inst.Commit); err != nil {
+	active, err := a.activateInstalledRuntime(&cfg, inst.Commit)
+	if err != nil {
 		inst.Active = false
 		a.emitLog("runtime", err.Error())
 		return inst, err
 	}
-	a.emitLog("runtime", fmt.Sprintf("Runtime %s installed & activated -> %s", inst.Commit, inst.Dir))
+	inst.Active = active == inst.Commit
+	a.emitLog("runtime", fmt.Sprintf("Installed runtime %s (%s), active runtime %s", inst.Commit, inst.Dir, active))
 	return inst, nil
 }
 
 func (a *App) UseRuntime(commit string) error {
-	return a.activateRuntime("", commit)
+	_, err := a.activateRuntime("", commit)
+	return err
 }
 
-func (a *App) activateInstalledRuntime(cfg *config.Config, commit string) error {
-	if err := a.activateRuntime(cfg.DataRoot, commit); err != nil {
-		return i18n.NewCodedError(i18n.EffectiveLocale(cfg.Locale), "E_RUNTIME_ACTIVATION",
+func (a *App) activateInstalledRuntime(cfg *config.Config, commit string) (string, error) {
+	active, err := a.activateRuntime(cfg.DataRoot, commit)
+	if err != nil {
+		return "", i18n.NewCodedError(i18n.EffectiveLocale(cfg.Locale), "E_RUNTIME_ACTIVATION",
 			"runtime.installed_not_activated", i18n.Vars{"commit": commit}, err)
 	}
-	return nil
+	return active, nil
 }
 
-func (a *App) activateRuntime(dataRoot, commit string) error {
-	return a.updateSelection(func(cfg *config.Config) error {
+func (a *App) activateRuntime(dataRoot, commit string) (string, error) {
+	var active string
+	err := a.updateSelection(func(cfg *config.Config) error {
 		if dataRoot != "" && cfg.DataRoot != dataRoot {
 			return errors.New("data folder changed during runtime install")
 		}
-		return rt.Activate(a.baseCtx(), cfg, commit, a.warnRuntime)
+		if err := rt.Activate(a.baseCtx(), cfg, commit, a.warnRuntime); err != nil {
+			return err
+		}
+		active = cfg.ActiveRuntime
+		return nil
 	})
+	return active, err
 }
 
 func (a *App) warnRuntime(warning error) {

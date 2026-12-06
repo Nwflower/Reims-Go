@@ -95,7 +95,7 @@ func requestedSelection(next config.Config, commit string, aslr *bool, verifyByt
 		if err != nil {
 			return next, err
 		}
-		target, err := releasedWire2().selectRuntime(installed, commit, next.ActiveRuntime, verifyBytes)
+		target, err := releasedWire2().activationTarget(installed, commit, next.ActiveRuntime, verifyBytes)
 		if err != nil {
 			return next, err
 		}

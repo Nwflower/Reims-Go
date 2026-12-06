@@ -294,19 +294,36 @@ func resolveForKind(cfg *config.Config, kind string, strict bool) (*Installed, e
 	if err != nil {
 		return nil, err
 	}
-	target, err := releasedWire2().selectRuntime(list, cfg.ActiveRuntime, cfg.ActiveRuntime, strict)
+	target, err := releasedWire2().storedTarget(list, cfg.ActiveRuntime, strict)
 	if err != nil || target != nil {
 		return target, err
 	}
-	if kind == DefaultKind {
-		want := strings.TrimPrefix(cfg.ActiveRuntime, DefaultKind+"/")
-		if isBundledSelection(want) || (want == stockWire2Commit[:7] && wire2Provider(list, "") != nil) {
-			return nil, fmt.Errorf("%w: %s is unavailable", ErrNoActiveRuntime, cfg.ActiveRuntime)
-		}
-	}
-	list = slices.DeleteFunc(list, func(r Installed) bool { return r.BundledWith != "" })
-	if len(list) == 1 || (kind != DefaultKind && len(list) > 0) {
-		return &list[0], nil
+	if fallback := fallbackRuntime(list, kind, cfg.ActiveRuntime); fallback != nil {
+		return fallback, nil
 	}
 	return nil, fmt.Errorf("%s: %w", kind, ErrNoActiveRuntime)
+}
+
+// A bundled entry is never an implicit default. For the built-in driver the
+// old single-install fallback applies only to a physical runtime.
+func fallbackRuntime(list []Installed, kind, selection string) *Installed {
+	want := strings.TrimPrefix(selection, DefaultKind+"/")
+	if strings.EqualFold(kind, DefaultKind) && (isBundledSelection(want) || want == stockWire2Commit[:7]) {
+		return nil
+	}
+	var found *Installed
+	for i := range list {
+		r := &list[i]
+		if !strings.EqualFold(r.Kind, kind) || r.BundledWith != "" {
+			continue
+		}
+		if !strings.EqualFold(kind, DefaultKind) {
+			return r
+		}
+		if found != nil {
+			return nil
+		}
+		found = r
+	}
+	return found
 }

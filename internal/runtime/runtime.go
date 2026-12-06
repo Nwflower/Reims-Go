@@ -273,9 +273,11 @@ func Remove(cfg *config.Config, commit string) (*Installed, error) {
 	if match.Active || (match.Kind == DefaultKind && (selected == match.Commit || selected == match.Commit+wire2Suffix)) {
 		return nil, fmt.Errorf("%w: %s", ErrRemoveActive, match.Commit)
 	}
-	active, err := ResolveActive(&current)
-	if err != nil && !errors.Is(err, ErrNoActiveRuntime) {
-		return nil, err
+	// Removing files does not execute a runtime. Use the inventory and saved
+	// selection so that damage in an unrelated installation cannot prevent removal.
+	active := lookupSelection(list, current.ActiveRuntime)
+	if active == nil || active.Kind != DefaultKind {
+		active = fallbackRuntime(list, DefaultKind, current.ActiveRuntime)
 	}
 	if active != nil && (samePath(active.Dir, match.Dir) || active.BundledWith == match.Commit && match.Kind == DefaultKind) {
 		return nil, fmt.Errorf("%w: %s", ErrRemoveActive, match.Commit)
@@ -473,12 +475,8 @@ func InstallFromArchive(cfg *config.Config, archivePath string) (*Installed, err
 	}
 	defer release()
 	if !m.HasCapability(wire2Capability) && kind == DefaultKind {
-		saved, err := loadSelection(cfg)
-		if err != nil {
+		if err := protectWire2Replacement(cfg, finalDir, m.Commit); err != nil {
 			return nil, err
-		}
-		if strings.TrimPrefix(saved.ActiveRuntime, DefaultKind+"/") == m.Commit+wire2Suffix {
-			return nil, fmt.Errorf("%w: %s supplies the active compatibility mode", ErrRemoveActive, m.Commit)
 		}
 	}
 	if err := replaceRuntimeDirectory(bundleDir, finalDir); err != nil {

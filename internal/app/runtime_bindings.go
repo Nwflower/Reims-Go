@@ -165,10 +165,11 @@ func (a *App) installRuntime(ctx context.Context, cfg *config.Config, commit, ta
 		r.Commit = inst.Commit
 	}
 
-	if err := a.activateInstalledRuntime(cfg, r.Commit); err != nil {
+	active, err := a.activateInstalledRuntime(cfg, r.Commit)
+	if err != nil {
 		return "", err
 	}
-	a.emitLog("runtime", fmt.Sprintf("Runtime %s (%s) installed and active", r.Commit, r.Channel))
+	a.emitLog("runtime", fmt.Sprintf("Installed runtime %s (%s), active runtime %s", r.Commit, r.Channel, active))
 	return r.Commit, nil
 }
 

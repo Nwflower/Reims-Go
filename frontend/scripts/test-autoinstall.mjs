@@ -9,7 +9,7 @@ const { defaultAutoInstallDraft, validateAutoInstallDraft } = await loadTestModu
 test('recovery_only auto-install requires explicit Apple SLA confirmation', () => {
   const draft = defaultAutoInstallDraft()
   assert.equal(draft.enabled, false)
-  assert.equal(draft.autoInstall, false)
+  assert.equal(draft.autoInstall, true)
   assert.equal(draft.slaAccepted, false)
   // Without explicit SLA confirmation, starting recovery_only auto-install must be blocked.
   assert.equal(validateAutoInstallDraft(draft, true), false)

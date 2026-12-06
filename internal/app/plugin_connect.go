@@ -76,20 +76,23 @@ func (a *App) handleControlAutoInstall(ctx context.Context, message json.RawMess
 	if err := json.Unmarshal(message, &req); err != nil {
 		return nil, fmt.Errorf("invalid auto-install control request: %w", err)
 	}
+	action := strings.ToLower(strings.TrimSpace(req.Action))
 	a.mu.Lock()
 	appRoot := ""
 	if a.cfg != nil {
 		appRoot = a.cfg.DataRoot
 	}
 	a.mu.Unlock()
-	if appRoot != "" && (strings.TrimSpace(req.DataRoot) == "" || !sameDataRoot(req.DataRoot, appRoot)) {
+	reqRoot := strings.TrimSpace(req.DataRoot)
+	mutating := action == "resume" || action == "stop"
+	if appRoot != "" && ((mutating && reqRoot == "") || (reqRoot != "" && !sameDataRoot(reqRoot, appRoot))) {
 		return nil, errors.New("data_root_mismatch: running desktop app uses a different data directory")
 	}
 	var (
 		res any
 		err error
 	)
-	switch strings.ToLower(strings.TrimSpace(req.Action)) {
+	switch action {
 	case "status":
 		if strings.TrimSpace(req.VMName) == "" {
 			res, err = a.listAutoInstallStatuses(req.PluginID)

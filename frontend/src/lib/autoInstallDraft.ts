@@ -12,7 +12,7 @@ export interface AutoInstallDraftFields {
 
 export const defaultAutoInstallDraft = (): AutoInstallDraftFields => ({
   enabled: false,
-  autoInstall: false,
+  autoInstall: true,
   installGuestTools: true,
   fullName: 'Reims User',
   accountName: 'reims',

@@ -897,7 +897,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, drivers, fixedMode
           <Button
             variant="primary"
             disabled={dependencyBusy || checking || !!err || issues.length > 0 || !cmdPreview || networkBlocked || !autoInstallValid}
-            title={tr('createStartedHint')}
+            title={!autoInstallValid ? tr('autoInstallSLAConfirm') : tr('createStartedHint')}
             onClick={handleCreate}
           >
             {tr('createNow')}

@@ -296,3 +296,60 @@ func TestVMRestartAndFinishInstallEnforceTakeoverAndProtectedPhase(t *testing.T)
 		t.Fatalf("expected user_takeover on host/vm.finishInstall during takeover, got %v", err)
 	}
 }
+
+type phaseErrorDriver struct {
+	stubMultiVMMacOSDriver
+	phaseErr error
+}
+
+func (d *phaseErrorDriver) Phase(_ context.Context, _ string) (string, error) {
+	return "", d.phaseErr
+}
+
+func TestEffectiveVMPhaseStrictAllowsMethodNotFoundAndFailsClosedOnOtherErrors(t *testing.T) {
+	vm := driver.VMInfo{
+		DriverID: driver.BuiltinReimsMacOSDriverID,
+		Name:     "sidecar-vm",
+		State:    "running",
+	}
+	makeApp := func(phaseErr error) *App {
+		dataRoot := t.TempDir()
+		drvReg := plugin.NewRegistry(nil)
+		stub := &phaseErrorDriver{
+			stubMultiVMMacOSDriver: stubMultiVMMacOSDriver{vms: []driver.VMInfo{vm}},
+			phaseErr:               phaseErr,
+		}
+		if err := drvReg.Register(plugin.PluginDef{
+			Manifest: plugin.Manifest{
+				Schema:  1,
+				ID:      "test.macos.driver.phaseerr",
+				Version: "1.0.0",
+				Name:    plugin.LocalizedText{EnUS: "Phase Err Driver"},
+			},
+			Source:  plugin.SourceBuiltin,
+			Trust:   plugin.TrustOfficial,
+			Desired: true,
+			Activate: func(_ context.Context, sc *plugin.Scope) error {
+				sc.Registry().RegisterGuestDriver(sc, driver.BuiltinReimsMacOSDriverID, stub)
+				return nil
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		drvReg.Reconcile(context.Background())
+		return &App{driverRouter: driver.NewRouter(drvReg, func() string { return dataRoot })}
+	}
+
+	// Older sidecar without driver/phase (RPCMethodNotFound) must fall back to normal.
+	a1 := makeApp(&plugin.RPCError{Code: plugin.RPCMethodNotFound, Message: "method not found"})
+	phase, err := a1.effectiveVMPhaseStrict(vm)
+	if err != nil || phase != driver.PhaseNormal {
+		t.Fatalf("RPCMethodNotFound: got (%q, %v), want (%q, nil)", phase, err, driver.PhaseNormal)
+	}
+
+	// Real/transient error must fail closed.
+	a2 := makeApp(context.DeadlineExceeded)
+	if _, err := a2.effectiveVMPhaseStrict(vm); err == nil {
+		t.Fatal("expected effectiveVMPhaseStrict to fail closed on transient error")
+	}
+}

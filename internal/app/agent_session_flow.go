@@ -474,7 +474,15 @@ func (a *App) beginAgentSession(mgr *plugin.Manager, pluginID string, vm driver.
 	isAuto := a.isAutoInstallerPlugin(mgr, pluginID)
 	sctx, cancel := context.WithCancel(context.Background())
 
-	var prevSess *agentSession
+	type replacedSessionSnapshot struct {
+		pluginID       string
+		vmKey          string
+		watchCancel    context.CancelFunc
+		cancel         context.CancelFunc
+		ephemeralGrant bool
+		secretSetting  string
+	}
+	var prevSnap *replacedSessionSnapshot
 	a.sessionMu.Lock()
 	if a.ephemeralVMAccess != nil && a.ephemeralVMAccess[pluginID] != nil && a.ephemeralVMAccess[pluginID][key] {
 		ephemeral = true
@@ -525,7 +533,14 @@ func (a *App) beginAgentSession(mgr *plugin.Manager, pluginID string, vm driver.
 			a.emitStateChangedEvent()
 			return
 		}
-		prevSess = existing
+		prevSnap = &replacedSessionSnapshot{
+			pluginID:       existing.pluginID,
+			vmKey:          existing.vmKey,
+			watchCancel:    existing.watchCancel,
+			cancel:         existing.cancel,
+			ephemeralGrant: existing.ephemeralGrant,
+			secretSetting:  existing.secretSetting,
+		}
 	}
 	now := time.Now()
 	sess := &agentSession{
@@ -549,27 +564,27 @@ func (a *App) beginAgentSession(mgr *plugin.Manager, pluginID string, vm driver.
 	a.agentSessions[key] = sess
 	a.sessionMu.Unlock()
 
-	if prevSess != nil {
-		if prevSess.watchCancel != nil {
-			prevSess.watchCancel()
+	if prevSnap != nil {
+		if prevSnap.watchCancel != nil {
+			prevSnap.watchCancel()
 		}
-		if prevSess.cancel != nil {
-			prevSess.cancel()
+		if prevSnap.cancel != nil {
+			prevSnap.cancel()
 		}
-		a.revokeProtectedPhaseForPluginVM(prevSess.pluginID, prevSess.vmKey, "session_replaced")
-		if prevSess.ephemeralGrant {
-			a.revokeEphemeralVMAccess(prevSess.pluginID, prevSess.vmKey)
+		a.revokeProtectedPhaseForPluginVM(prevSnap.pluginID, prevSnap.vmKey, "session_replaced")
+		if prevSnap.ephemeralGrant {
+			a.revokeEphemeralVMAccess(prevSnap.pluginID, prevSnap.vmKey)
 		}
 		if mgr != nil {
-			if prevSess.secretSetting != "" {
-				_ = mgr.SetSettings(prevSess.pluginID, prevSess.vmKey, map[string]any{prevSess.secretSetting: ""})
+			if prevSnap.secretSetting != "" {
+				_ = mgr.SetSettings(prevSnap.pluginID, prevSnap.vmKey, map[string]any{prevSnap.secretSetting: ""})
 			}
-			mgr.NotifySidecar(prevSess.pluginID, "session/stopped", map[string]any{
-				"vm":     prevSess.vmKey,
+			mgr.NotifySidecar(prevSnap.pluginID, "session/stopped", map[string]any{
+				"vm":     prevSnap.vmKey,
 				"reason": "session_replaced",
 			})
 			if mgr.Broker() != nil {
-				mgr.Broker().Audit(prevSess.pluginID, "SESSION_END", prevSess.vmKey+" session_replaced")
+				mgr.Broker().Audit(prevSnap.pluginID, "SESSION_END", prevSnap.vmKey+" session_replaced")
 			}
 		}
 	}
@@ -1795,8 +1810,9 @@ func (a *App) effectiveVMPhase(vm driver.VMInfo) string {
 }
 
 // effectiveVMPhaseStrict resolves the VM's phase and fails closed when a
-// PhaseReporter driver returns an error, so authorization checks never treat
-// a transient phase-probe error as "normal".
+// PhaseReporter driver returns an error, except when an older sidecar driver
+// reports RPCMethodNotFound (no `driver/phase` method), which is treated as no
+// protected phase for backwards compatibility.
 func (a *App) effectiveVMPhaseStrict(vm driver.VMInfo) (string, error) {
 	if vm.Phase == "" {
 		if pr, ok := a.driverFor(vm).(driver.PhaseReporter); ok {
@@ -1804,6 +1820,10 @@ func (a *App) effectiveVMPhaseStrict(vm driver.VMInfo) (string, error) {
 			phase, err := pr.Phase(pctx, vm.Name)
 			cancel()
 			if err != nil {
+				var rpcErr *plugin.RPCError
+				if errors.As(err, &rpcErr) && rpcErr.Code == plugin.RPCMethodNotFound {
+					return computerUseVMPhase(vm), nil
+				}
 				return "", err
 			}
 			vm.Phase = phase

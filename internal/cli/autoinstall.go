@@ -78,7 +78,13 @@ func cmdVMAutoInstall(cfg *config.Config, _ i18n.Locale, args []string) error {
 		return fmt.Errorf("unknown vm autoinstall subcommand %q", sub)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	// `resume` prompts the user in the desktop app (confirmPromptTimeout = 2m),
+	// so give it a longer timeout than quick status/stop queries.
+	timeout := 20 * time.Second
+	if sub == "resume" {
+		timeout = 150 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
 	// Live auto-install runners, overlays, input locks, and protected-phase

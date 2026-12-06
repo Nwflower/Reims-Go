@@ -37,10 +37,6 @@ export const HostView: React.FC<Props> = ({ state, locale, onRefresh, onNewVM, h
   const [removing, setRemoving] = useState('')
   const [storage, setStorage] = useState<StorageBreakdown | null>(null)
   const { host, config, runtimes } = state
-  // Only a driver whose runtime_kind is "external" brings its own QEMU
-  // (guestDrivers.ts). Everything else still needs the portable runtime, so the
-  // install UI must stay reachable.
-  const externalDriver = (state.drivers ?? []).some((d) => d.runtime_kind === 'external')
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
 
   useEffect(() => {
@@ -225,7 +221,6 @@ export const HostView: React.FC<Props> = ({ state, locale, onRefresh, onNewVM, h
           </Button>
         </div>
         <div className="list">
-          {!(externalDriver && !state.active_runtime) && (
           <RuntimeOnline
             locale={locale}
             channel={config.runtime_channel === 'alpha' ? 'alpha' : 'stable'}
@@ -236,7 +231,6 @@ export const HostView: React.FC<Props> = ({ state, locale, onRefresh, onNewVM, h
             onCancel={onCancelTask}
             onLatestCommit={setLatestRuntimeCommit}
           />
-          )}
           <div className="row">
             <div className="row-main">
               <div className="row-title">{tr('qemuASLR')}</div>

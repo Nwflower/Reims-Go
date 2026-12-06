@@ -513,7 +513,8 @@ export const App: React.FC = () => {
   const externalDriverReady = !!state?.drivers?.some((d) => d.runtime_kind === 'external')
   const hostReady = !!state && (nativeHost
     ? !!state.host.apple_virtualization?.ready
-    : externalDriverReady || (state.host.whpx === 'ready' && !!state.active_runtime))
+    // 虚拟化平台就绪是硬前提；运行时依赖可由 external 驱动满足。
+    : state.host.whpx === 'ready' && (!!state.active_runtime || externalDriverReady))
   const canSuspend = state?.can_suspend ?? false
   const fullscreenHotkey = state?.config.fullscreen_hotkey_enabled
     ? resolveFullscreenHotkey(state.config.fullscreen_hotkey)

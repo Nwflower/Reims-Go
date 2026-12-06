@@ -37,7 +37,7 @@ func verifyWire2Tree(dir, want string, strict bool) error {
 		state.files = nil
 		return err
 	}
-	if !rootInfo.IsDir() {
+	if !rootInfo.IsDir() || wire2Redirect(rootInfo) {
 		return fmt.Errorf("invalid wire-2 runtime directory %s", dir)
 	}
 	root, err := os.OpenRoot(dir)
@@ -51,6 +51,13 @@ func verifyWire2Tree(dir, want string, strict bool) error {
 	err = fs.WalkDir(root.FS(), ".", func(rel string, e fs.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+		node, err := e.Info()
+		if err != nil {
+			return err
+		}
+		if wire2Redirect(node) {
+			return fmt.Errorf("unexpected link or reparse point at %s", rel)
 		}
 		if e.IsDir() {
 			return nil
@@ -67,7 +74,7 @@ func verifyWire2Tree(dir, want string, strict bool) error {
 		if err != nil {
 			return err
 		}
-		if !info.Mode().IsRegular() {
+		if !info.Mode().IsRegular() || wire2Redirect(info) {
 			return fmt.Errorf("unexpected file type at %s", rel)
 		}
 		now := wire2FileProof{info: info, changed: wire2ChangeTime(f)}

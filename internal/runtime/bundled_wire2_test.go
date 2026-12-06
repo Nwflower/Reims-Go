@@ -57,6 +57,21 @@ func TestBundledWire2SelectsAnEntireVerifiedRuntime(t *testing.T) {
 	if err := pins.verifyPackage(parent.Dir, parent.Manifest); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("third-party host using the official repository path", func(t *testing.T) {
+		impostor := parent
+		impostor.Manifest.UpstreamRepo = "https://example.test/reims-go/reims-vgpu"
+		rows := pins.addRuntimes(&cfg, []Installed{impostor, stock})
+		if wire2Provider(rows, "") != nil || len(rows) != 2 {
+			t.Fatal("untrusted source supplied a stock compatibility mode")
+		}
+		if err := pins.verifyPackage(impostor.Dir, impostor.Manifest); err == nil {
+			t.Fatal("untrusted source accepted at install")
+		}
+		impostor.Manifest.UpstreamRepo = "https://git.lzgzxs.xyz/reims-go/reims-vgpu"
+		if err := pins.verifyPackage(impostor.Dir, impostor.Manifest); err != nil {
+			t.Fatalf("official Gitea origin: %v", err)
+		}
+	})
 	t.Run("previous wire-2 translator", func(t *testing.T) {
 		dir := t.TempDir()
 		old := child

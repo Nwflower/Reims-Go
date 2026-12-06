@@ -37,9 +37,10 @@ export const HostView: React.FC<Props> = ({ state, locale, onRefresh, onNewVM, h
   const [removing, setRemoving] = useState('')
   const [storage, setStorage] = useState<StorageBreakdown | null>(null)
   const { host, config, runtimes } = state
-  // A driver injected by a plugin (e.g. reims-ctl on Linux) brings its own
-  // QEMU, so the Windows portable runtime is neither needed nor installable.
-  const externalDriver = (state.drivers ?? []).some((d) => !d.builtin)
+  // Only a driver whose runtime_kind is "external" brings its own QEMU
+  // (guestDrivers.ts). Everything else still needs the portable runtime, so the
+  // install UI must stay reachable.
+  const externalDriver = (state.drivers ?? []).some((d) => d.runtime_kind === 'external')
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
 
   useEffect(() => {
@@ -224,7 +225,7 @@ export const HostView: React.FC<Props> = ({ state, locale, onRefresh, onNewVM, h
           </Button>
         </div>
         <div className="list">
-          {!externalDriver && (
+          {!(externalDriver && !state.active_runtime) && (
           <RuntimeOnline
             locale={locale}
             channel={config.runtime_channel === 'alpha' ? 'alpha' : 'stable'}

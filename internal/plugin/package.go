@@ -997,6 +997,11 @@ func extractPluginZip(archivePath, destDir string) error {
 		if closeErr != nil {
 			return closeErr
 		}
+		// The zip carries POSIX permission bits (a sidecar must stay executable);
+		// os.Create drops them, so restore them here. A no-op on Windows.
+		if mode := f.Mode(); mode&0o111 != 0 {
+			_ = os.Chmod(target, mode.Perm())
+		}
 		if n > maxZipFileBytes {
 			return fmt.Errorf("plugin zip entry %s exceeds max file size", f.Name)
 		}

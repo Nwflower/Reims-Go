@@ -49,7 +49,10 @@ var (
 	stambhaPCIDeviceID = regexp.MustCompile(`^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$`)
 )
 
-type StambhaDriver struct{ config func() config.Config }
+type StambhaDriver struct {
+	config func() config.Config
+	images driver.ConsoleFrameImages
+}
 
 var (
 	_ driver.Driver    = (*StambhaDriver)(nil)
@@ -82,8 +85,10 @@ type stambhaPlan struct {
 	Serial string   `json:"serial_log"`
 }
 
-func NewStambhaDriver(cfg func() config.Config) *StambhaDriver { return &StambhaDriver{config: cfg} }
-func (*StambhaDriver) ID() string                              { return StambhaDriverID }
+func NewStambhaDriver(cfg func() config.Config, images driver.ConsoleFrameImages) *StambhaDriver {
+	return &StambhaDriver{config: cfg, images: images}
+}
+func (*StambhaDriver) ID() string { return StambhaDriverID }
 func (*StambhaDriver) DisplayName() plugin.LocalizedText {
 	return plugin.LocalizedText{ZhCN: "macOS ARM64（预览）", EnUS: "macOS ARM64 (Preview)"}
 }
@@ -822,7 +827,7 @@ func (d *StambhaDriver) Stop(ctx context.Context, name string, force bool, _, _ 
 		if err != nil {
 			return err
 		}
-		menuHandled, err := requestLoginWindowShutdown(ctx, conn)
+		menuHandled, err := d.requestLoginWindowShutdown(ctx, conn)
 		if err == nil && !menuHandled {
 			err = requestStambhaShutdown(ctx, conn)
 		}

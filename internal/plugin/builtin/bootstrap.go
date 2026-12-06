@@ -7,6 +7,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/internal/thumb"
 	"github.com/Nwflower/reims-go/internal/version"
 )
 
@@ -71,6 +72,12 @@ func BootstrapKernel(opts KernelBootstrapOptions) (*plugin.Manager, *driver.Rout
 	mgr.Registry().SetBusyChecker(router.PluginBusyChecker())
 
 	cb := opts.Callbacks
+	if cb.ConsoleImages.Load == nil {
+		cb.ConsoleImages.Load = thumb.Load
+	}
+	if cb.ConsoleImages.Scale == nil {
+		cb.ConsoleImages.Scale = thumb.Scale
+	}
 	if cb.Log == nil {
 		cb.Log = logf
 	}

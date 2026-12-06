@@ -10,7 +10,7 @@ import (
 )
 
 func stambhaDefinition(ver string, cb builtin.HostCallbacks, desiredFn func(string, bool) bool) plugin.PluginDef {
-	drv := stambhadriver.NewStambhaDriver(cb.GetConfig)
+	drv := stambhadriver.NewStambhaDriver(cb.GetConfig, cb.ConsoleImages)
 	pack := plugin.RuntimeKindContribution{
 		Kind: drv.RuntimeKind(), Name: plugin.LocalizedText{ZhCN: "Stambha 运行时", EnUS: "Stambha Runtime"},
 		RequiredFiles: stambhadriver.StambhaRuntimeFiles(),

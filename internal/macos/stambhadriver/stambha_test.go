@@ -124,7 +124,7 @@ func TestStambhaSocketPathUsesBoundedPerUserFallback(t *testing.T) {
 
 func TestStambhaRejectsWritableDiskInStageBeforeCleanup(t *testing.T) {
 	cfg := config.Config{DataRoot: t.TempDir()}
-	d := NewStambhaDriver(func() config.Config { return cfg })
+	d := NewStambhaDriver(func() config.Config { return cfg }, driver.ConsoleFrameImages{})
 	vmDir, err := d.directory("arm")
 	if err != nil {
 		t.Fatal(err)
@@ -396,7 +396,7 @@ func TestStambhaCreateSetShowHostedGPU(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	drv := NewStambhaDriver(func() config.Config { return config.Config{DataRoot: dataRoot} })
+	drv := NewStambhaDriver(func() config.Config { return config.Config{DataRoot: dataRoot} }, driver.ConsoleFrameImages{})
 	ctx := context.Background()
 	err := drv.Create(ctx, driver.CreateRequest{
 		DriverID: StambhaDriverID,
@@ -442,7 +442,7 @@ func TestStambhaCreateSetShowHostedGPU(t *testing.T) {
 }
 
 func TestStambhaCapabilities(t *testing.T) {
-	drv := NewStambhaDriver(nil)
+	drv := NewStambhaDriver(nil, driver.ConsoleFrameImages{})
 	caps := drv.Capabilities()
 	for _, want := range []string{"guest.arm64", "serial_log", driver.CapAffinity} {
 		if !slices.Contains(caps, want) {

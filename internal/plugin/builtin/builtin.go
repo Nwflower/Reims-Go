@@ -49,6 +49,7 @@ const (
 // HostCallbacks connects builtin extensions to host runtime services without
 // creating an import cycle with internal/app.
 type HostCallbacks struct {
+	ConsoleImages             driver.ConsoleFrameImages
 	GetConfig                 func() config.Config
 	Log                       func(source, line string)
 	EnsureGuestTools          func() (*guesttools.Server, int, error)

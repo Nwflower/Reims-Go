@@ -15,12 +15,14 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/autoinstall/ocr"
 	"github.com/Nwflower/reims-go/internal/macos/autoinstall/vision"
 	"github.com/Nwflower/reims-go/internal/qmp"
-	"github.com/Nwflower/reims-go/internal/thumb"
 )
 
 // The login window handles its power menu even when it ignores the SMC
 // power-button shortcut. Read the native menu before selecting an action.
-func requestLoginWindowShutdown(ctx context.Context, conn *qmp.Conn) (bool, error) {
+func (d *StambhaDriver) requestLoginWindowShutdown(ctx context.Context, conn *qmp.Conn) (bool, error) {
+	if d.images.Load == nil || d.images.Scale == nil {
+		return false, nil
+	}
 	tmp, err := os.MkdirTemp("", "reims-arm-shutdown-")
 	if err != nil {
 		return false, err
@@ -35,7 +37,7 @@ func requestLoginWindowShutdown(ctx context.Context, conn *qmp.Conn) (bool, erro
 		if err != nil {
 			return nil, err
 		}
-		return thumb.Load(pp, format)
+		return d.images.Load(pp, format)
 	}
 
 	frame, err := readFrame()
@@ -56,7 +58,7 @@ func requestLoginWindowShutdown(ctx context.Context, conn *qmp.Conn) (bool, erro
 	bounds := frame.Bounds()
 	// A power-shaped status item alone can also belong to an ordinary desktop app.
 	clockRegion := image.Rect(bounds.Dx()/4, bounds.Dy()/18, bounds.Dx()*3/4, bounds.Dy()/3).Add(bounds.Min)
-	clock := thumb.Scale(vision.Crop(frame, clockRegion), 512)
+	clock := d.images.Scale(vision.Crop(frame, clockRegion), 512)
 	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
 	reading, err := engine.Recognize(probe, clock)
 	cancel()

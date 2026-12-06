@@ -3,7 +3,14 @@ package driver
 import (
 	"context"
 	"fmt"
+	"image"
 )
+
+// ConsoleFrameImages supplies host image operations to an in-process guest driver.
+type ConsoleFrameImages struct {
+	Load  func(path, format string) (image.Image, error)
+	Scale func(image.Image, int) image.Image
+}
 
 // ConsoleEndpointQMP and ConsoleEndpointDriver are the values of a driver's
 // `consoleEndpoint`. With "qmp" the host reaches the guest through its own QMP

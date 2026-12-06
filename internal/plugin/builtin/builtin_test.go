@@ -3,6 +3,8 @@ package builtin
 import (
 	"context"
 	"fmt"
+	"image"
+	"image/color"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,10 +12,45 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/plugin"
 )
+
+func TestBootstrapSuppliesGuestConsoleImages(t *testing.T) {
+	var frames driver.ConsoleFrameImages
+	mgr, _, err := BootstrapKernel(KernelBootstrapOptions{
+		DataRoot: t.TempDir(),
+		RegisterGuest: func(_ *plugin.Registry, cb HostCallbacks, _ func(string, bool) bool) error {
+			frames = cb.ConsoleImages
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	if frames.Load == nil || frames.Scale == nil {
+		t.Fatal("guest registration did not receive console image operations")
+	}
+	path := filepath.Join(t.TempDir(), "screen.ppm")
+	data := append([]byte("P6\n2 1\n255\n"), 17, 23, 29, 43, 65, 87)
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	full, err := frames.Load(path, "ppm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if full.Bounds() != image.Rect(0, 0, 2, 1) || full.At(1, 0) != (color.RGBA{43, 65, 87, 255}) {
+		t.Fatalf("decoded frame bounds %v, second pixel %v", full.Bounds(), full.At(1, 0))
+	}
+	clock := frames.Scale(full, 1)
+	if clock.Bounds() != image.Rect(0, 0, 1, 1) || clock.At(0, 0) != (color.RGBA{30, 44, 58, 255}) {
+		t.Fatalf("scaled frame bounds %v, pixel %v", clock.Bounds(), clock.At(0, 0))
+	}
+}
 
 func TestBuiltinClipboardAndInputLifecycleZeroResidue(t *testing.T) {
 	reg := plugin.NewRegistry(nil)

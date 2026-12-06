@@ -2,6 +2,6 @@
   "group": "fixes",
   "order": 0,
   "authors": ["yxc0915"],
-  "zh": "修复 ARM macOS 虚拟机从客户端停止时无法触发正常关机的问题。",
-  "en": "Fix Stop for ARM macOS VMs so the guest can shut down normally."
+  "zh": "修复 ARM macOS 虚拟机在桌面或登录窗口从客户端请求正常关机时可能超时的问题。",
+  "en": "Fix graceful shutdown of ARM macOS VMs from the desktop or login window."
 }

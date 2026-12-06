@@ -822,7 +822,10 @@ func (d *StambhaDriver) Stop(ctx context.Context, name string, force bool, _, _ 
 		if err != nil {
 			return err
 		}
-		err = requestStambhaShutdown(ctx, conn)
+		menuHandled, err := requestLoginWindowShutdown(ctx, conn)
+		if err == nil && !menuHandled {
+			err = requestStambhaShutdown(ctx, conn)
+		}
 		_ = conn.Close()
 		// Stela interprets two power-button pulses within three seconds as a
 		// held hardware button. Keep the VM lock across that interval even

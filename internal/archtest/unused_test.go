@@ -28,8 +28,14 @@ func TestProductCodeHasNoUncalledFunctions(t *testing.T) {
 			self := ""
 			if fn != nil {
 				self = s.dir() + "." + fn.Name.Name
-				checked := strings.HasPrefix(s.rel, "internal/") && !strings.HasPrefix(s.rel, "internal/testutil/") || strings.HasPrefix(s.rel, "cmd/")
+				checked := strings.HasPrefix(s.rel, "internal/") && !strings.HasPrefix(s.rel, "internal/testutil/") || strings.HasPrefix(s.rel, "scripts/i18ngen/")
 				entry := fn.Name.Name == "main" || fn.Name.Name == "init" || fn.Name.Name == "_"
+				if fn.Doc != nil {
+					for _, comment := range fn.Doc.List {
+						// cgo callbacks are called from native code, not the Go AST.
+						entry = entry || comment.Text == "//export "+fn.Name.Name
+					}
+				}
 				if checked && !entry && (fn.Recv == nil || !fn.Name.IsExported()) {
 					decls[self] = decl{s, fn}
 				}

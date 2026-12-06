@@ -90,13 +90,16 @@ type IsRunningResult struct {
 // DownloadParams is the payload of host/download.start. SHA256 or SHA256URL
 // (with SHA256Name selecting a line) is required; the host verifies the file.
 type DownloadParams struct {
-	URL        string `json:"url"`
-	SHA256     string `json:"sha256,omitempty"`
-	SHA256URL  string `json:"sha256_url,omitempty"`
-	SHA256Name string `json:"sha256_name,omitempty"`
-	Dest       string `json:"dest"`
-	Size       int64  `json:"size,omitempty"`
-	Label      string `json:"label,omitempty"`
+	URL               string `json:"url"`
+	SHA256            string `json:"sha256,omitempty"`
+	SHA256URL         string `json:"sha256_url,omitempty"`
+	SHA256Name        string `json:"sha256_name,omitempty"`
+	Dest              string `json:"dest"`
+	Size              int64  `json:"size,omitempty"`
+	Label             string `json:"label,omitempty"`
+	ConnectTimeoutMS  int    `json:"connect_timeout_ms,omitempty"`
+	StallTimeoutMS    int    `json:"stall_timeout_ms,omitempty"`
+	AllowCustomMirror bool   `json:"allow_custom_mirror,omitempty"`
 }
 
 // DownloadResult is the result of host/download.start.
@@ -162,6 +165,12 @@ type VMParams struct {
 type VMShutdownParams struct {
 	VM    string `json:"vm"`
 	Force bool   `json:"force,omitempty"`
+}
+
+// VMRestartParams is the payload of host/vm.restart.
+type VMRestartParams struct {
+	VM                 string `json:"vm"`
+	GracefulTimeoutSec int    `json:"graceful_timeout_sec,omitempty"`
 }
 
 // VMView is what host/vm.list and host/vm.get report about one VM. Fields
@@ -250,6 +259,8 @@ type Region struct {
 type ScreenshotParams struct {
 	VM       string  `json:"vm"`
 	MaxWidth int     `json:"max_width,omitempty"`
+	MaxEdge  *int    `json:"max_edge,omitempty"`
+	Format   string  `json:"format,omitempty"`
 	Region   *Region `json:"region,omitempty"`
 	Width    int     `json:"width,omitempty"`
 	Height   int     `json:"height,omitempty"`
@@ -323,4 +334,75 @@ type ReleaseParams struct {
 // host/console.typeSecret.
 type CharactersResult struct {
 	Characters int `json:"characters"`
+}
+
+// ConfirmParams is the payload of host/ui.confirm.
+type ConfirmParams struct {
+	Title                string `json:"title"`
+	Message              string `json:"message"`
+	ConfirmLabel         string `json:"confirm_label,omitempty"`
+	CancelLabel          string `json:"cancel_label,omitempty"`
+	Danger               bool   `json:"danger,omitempty"`
+	VM                   string `json:"vm,omitempty"`
+	ProtectedPhase       string `json:"protected_phase,omitempty"`
+	AllowDurationChoice  bool   `json:"allow_duration_choice,omitempty"`
+	DefaultDurationMin   int    `json:"default_duration_minutes,omitempty"`
+	PreferUntilPhaseExit bool   `json:"prefer_until_phase_exit,omitempty"`
+}
+
+// ConfirmResult is the result of host/ui.confirm.
+type ConfirmResult struct {
+	Approved        bool   `json:"approved"`
+	DurationMinutes int    `json:"duration_minutes,omitempty"`
+	UntilPhaseExit  bool   `json:"until_phase_exit,omitempty"`
+	Reason          string `json:"reason,omitempty"`
+}
+
+// SessionBeginParams is the payload of host/session.begin.
+type SessionBeginParams struct {
+	VM                        string `json:"vm"`
+	Label                     string `json:"label,omitempty"`
+	Stage                     string `json:"stage,omitempty"`
+	TakeoverPolicy            string `json:"takeover_policy,omitempty"`
+	RequestProtectedPhaseAuth bool   `json:"request_protected_phase_auth,omitempty"`
+	PreferUntilPhaseExit      bool   `json:"prefer_until_phase_exit,omitempty"`
+}
+
+// SessionUpdateParams is the payload of host/session.update.
+type SessionUpdateParams struct {
+	VM            string `json:"vm"`
+	Stage         string `json:"stage,omitempty"`
+	Step          string `json:"step,omitempty"`
+	Status        string `json:"status,omitempty"`
+	Message       string `json:"message,omitempty"`
+	PausedForUser *bool  `json:"paused_for_user,omitempty"`
+}
+
+// SessionEndParams is the payload of host/session.end.
+type SessionEndParams struct {
+	VM      string `json:"vm"`
+	Status  string `json:"status,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+// TelemetryMilestone is one parsed boot/runtime milestone reported by host/vm.telemetry.
+type TelemetryMilestone struct {
+	Key   string `json:"key"`
+	Count int    `json:"count"`
+	At    string `json:"at"`
+}
+
+// VMTelemetryResult is the result of host/vm.telemetry.
+type VMTelemetryResult struct {
+	VM              string               `json:"vm"`
+	State           string               `json:"state"`
+	Phase           string               `json:"phase"`
+	PID             int                  `json:"pid"`
+	BootMilestones  []TelemetryMilestone `json:"boot_milestones,omitempty"`
+	QemuErrors      []string             `json:"qemu_errors,omitempty"`
+	DiskBytes       int64                `json:"disk_bytes"`
+	DiskDeltaBytes  int64                `json:"disk_delta_bytes"`
+	CPUPercent      float64              `json:"cpu_percent"`
+	ColdRebootCount int                  `json:"cold_reboot_count"`
+	UpdatedAt       string               `json:"updated_at,omitempty"`
 }

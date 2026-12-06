@@ -1,15 +1,34 @@
 package app
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
+	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/macos/guest"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	"github.com/Nwflower/reims-go/internal/qmp"
 )
+
+func stripLegacyManagedExtraArgs(extraArgs string) string {
+	s := reims.StripGuestToolsArgs(extraArgs)
+	s = reims.StripPacketBridgeArgs(s)
+	s = reims.StripGuestToolsNetworkArgs(s)
+	s = reims.StripOfflineHelperArgs(s)
+	s = qmp.StripLegacyWin10RebootArgs(s)
+	s = reims.StripIncomingDeferArgs(s)
+	return strings.TrimSpace(s)
+}
+
+func vmInfoFromMacOSDetail(detail reims.VMDetail) driver.VMInfo {
+	raw, _ := json.Marshal(detail)
+	var data map[string]any
+	_ = json.Unmarshal(raw, &data)
+	return driver.VMInfo{Name: detail.Name, DriverID: driver.BuiltinReimsMacOSDriverID, State: detail.State, CPUs: detail.CPUs, Memory: detail.Memory, DiskSummary: detail.Disk, DiskPath: detail.DiskPath(), Directory: detail.Directory, Network: detail.Network, SSHPort: detail.SSHPort, DriverData: data}
+}
 
 func TestLegacyExtraArgsAdoptedWithoutDuplication(t *testing.T) {
 	// Simulate an existing pre-plugin VM whose vm.toml already contains:
@@ -45,7 +64,7 @@ func TestLegacyExtraArgsAdoptedWithoutDuplication(t *testing.T) {
 	}
 
 	base := stripLegacyManagedExtraArgs(legacy)
-	res := plugin.ReconcileStartIntents(base, ledger, active, intents)
+	res := plugin.ReconcileStartIntentsForDriver(base, ledger, active, "", intents)
 
 	if !strings.Contains(res.ExtraArgs, "-cpu host") {
 		t.Fatalf("user arg lost: %s", res.ExtraArgs)
@@ -62,7 +81,7 @@ func TestLegacyExtraArgsAdoptedWithoutDuplication(t *testing.T) {
 		{PluginID: guest.ID, ClearKeys: []string{"reimshelp", "win10-cold-reboot"}},
 	}
 	base2 := stripLegacyManagedExtraArgs(res.ExtraArgs)
-	res2 := plugin.ReconcileStartIntents(base2, ledger, active, nextIntents)
+	res2 := plugin.ReconcileStartIntentsForDriver(base2, ledger, active, "", nextIntents)
 	if res2.ExtraArgs != "-cpu host" {
 		t.Fatalf("expected only user arg after clearing managed keys, got: %q", res2.ExtraArgs)
 	}
@@ -94,7 +113,7 @@ func TestPreMergeLedgerFragmentsCarriedIntoCore(t *testing.T) {
 		}}
 	}
 
-	unmigrated := plugin.ReconcileStartIntents(extra, newLedger(), active, intents)
+	unmigrated := plugin.ReconcileStartIntentsForDriver(extra, newLedger(), active, "", intents)
 	if strings.Contains(unmigrated.ExtraArgs, "kernel-irqchip") {
 		t.Fatalf("test premise: an unmigrated ledger should drop the fragment, got %q", unmigrated.ExtraArgs)
 	}
@@ -103,7 +122,7 @@ func TestPreMergeLedgerFragmentsCarriedIntoCore(t *testing.T) {
 	if !guest.MigrateLedger(ledger) {
 		t.Fatal("MigrateLedger reported no change for a retired owner")
 	}
-	res := plugin.ReconcileStartIntents(extra, ledger, active, intents)
+	res := plugin.ReconcileStartIntentsForDriver(extra, ledger, active, "", intents)
 	if got := strings.Count(res.ExtraArgs, "kernel-irqchip=off"); got != 1 {
 		t.Fatalf("want kernel-irqchip=off carried exactly once, got %d in %q", got, res.ExtraArgs)
 	}

@@ -3,8 +3,10 @@
 package selfupdate
 
 import (
+	"bytes"
 	"context"
-	"debug/buildinfo"
+	"debug/pe"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -92,7 +94,7 @@ func Takeover(pid uint32, relaunchArgs []string, windowPID func() uint32) (bool,
 	if current, err := os.Stat(source); err != nil || os.SameFile(current, oldFile) {
 		return false, err
 	}
-	oldBuild, err := buildinfo.ReadFile(target)
+	oldBuild, err := readPEBuildInfo(target)
 	newBuild, ok := debug.ReadBuildInfo()
 	if err != nil || !ok || oldBuild.Path != newBuild.Path || oldBuild.Main.Path != newBuild.Main.Path {
 		return false, nil
@@ -287,4 +289,75 @@ func ReportTakeoverError(err error) {
 	}
 	_, _ = windows.MessageBox(0, windows.StringToUTF16Ptr(message+"\n\n"+err.Error()),
 		windows.StringToUTF16Ptr("Reims-Go"), windows.MB_OK|windows.MB_ICONWARNING)
+}
+
+var goBuildInfoMagic = []byte("\xff Go buildinf:")
+
+// readPEBuildInfo reads Go 1.18+ embedded buildinfo directly from a Windows PE
+// executable without importing debug/buildinfo (which pulls debug/elf,
+// debug/plan9obj, internal/xcoff, debug/dwarf, and internal/zstd into the
+// client binary).
+func readPEBuildInfo(path string) (*debug.BuildInfo, error) {
+	f, err := pe.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	const buildInfoHeaderSize = 32
+	for _, sec := range f.Sections {
+		if sec.Size < buildInfoHeaderSize || sec.Name == ".text" {
+			continue
+		}
+		data, err := sec.Data()
+		if err != nil {
+			continue
+		}
+		for off := 0; off+buildInfoHeaderSize <= len(data); {
+			idx := bytes.Index(data[off:], goBuildInfoMagic)
+			if idx < 0 {
+				break
+			}
+			pos := off + idx
+			if pos+buildInfoHeaderSize > len(data) {
+				break
+			}
+			if pos%16 != 0 {
+				off = pos + 1
+				continue
+			}
+			flags := data[pos+15]
+			if flags&0x2 == 0 {
+				return nil, errors.New("unsupported legacy Go buildinfo format")
+			}
+			rest := data[pos+buildInfoHeaderSize:]
+			ver, rest, ok := readVarintString(rest)
+			if !ok {
+				return nil, errors.New("malformed Go buildinfo version")
+			}
+			mod, _, ok := readVarintString(rest)
+			if !ok {
+				return nil, errors.New("malformed Go buildinfo module data")
+			}
+			if len(mod) >= 33 && mod[len(mod)-17] == '\n' {
+				mod = mod[16 : len(mod)-16]
+			}
+			bi, err := debug.ParseBuildInfo(mod)
+			if err != nil {
+				return nil, err
+			}
+			bi.GoVersion = ver
+			return bi, nil
+		}
+	}
+	return nil, errors.New("Go buildinfo not found in PE executable")
+}
+
+func readVarintString(b []byte) (string, []byte, bool) {
+	n, read := binary.Uvarint(b)
+	if read <= 0 || n > uint64(len(b)-read) {
+		return "", nil, false
+	}
+	end := read + int(n)
+	return string(b[read:end]), b[end:], true
 }

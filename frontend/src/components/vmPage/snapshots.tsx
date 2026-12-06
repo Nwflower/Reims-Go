@@ -32,7 +32,12 @@ export const SnapshotSection: React.FC<Props> = ({ locale, driverID, name, state
 
   const loadSnapshots = () => {
     if (!shown) { setSnapshots([]); return }
-    api.ListSnapshots(driverID, name).then((list) => setSnapshots(list ?? [])).catch(() => setSnapshots([]))
+    api.ListSnapshots(driverID, name)
+      .then((list) => setSnapshots(list ?? []))
+      .catch((e) => {
+        console.warn('[snapshots] ListSnapshots failed:', driverID, name, e)
+        setSnapshots([])
+      })
   }
   useEffect(() => {
     setCreatingSnap(false)

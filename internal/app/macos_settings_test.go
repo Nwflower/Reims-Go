@@ -288,41 +288,39 @@ func newDisplayCtlApp(t *testing.T, vm displayCtlFixture, useDriver bool) (*App,
 }
 
 func TestApplyAutoResolutionWhileRunning(t *testing.T) {
-	for _, useDriver := range []bool{false, true} {
-		for _, state := range []string{"running", "paused"} {
-			t.Run(fmt.Sprintf("driver=%t/%s", useDriver, state), func(t *testing.T) {
-				initial := "1234x876"
-				a, fixture := newDisplayCtlApp(t, displayCtlFixture{State: state, Resolution: initial}, useDriver)
-				on := true
-				if err := a.ApplyVMSettings(reims.SetOpts{Name: displayFixtureVM, Resolution: "1280x800", AutoResolution: &on}); err != nil {
-					t.Fatal(err)
-				}
-				vm := fixture()
-				want := []PendingChange{
-					{Field: "auto_resolution", From: "false", To: "true"},
-				}
-				if vm.Resolution != initial || len(vm.Commands) != 0 || !vmstart.ReadVMDisplay(vm.Dir).AutoResolution || !slices.Equal(a.pendingChanges[vmKey(displayFixtureVM)], want) {
-					t.Fatalf("enable auto: VM %+v, changes %+v, want %+v", vm, a.pendingChanges, want)
-				}
-				if raw, found := reims.ReadConfiguredResolution(vm.Dir); !found || raw != initial {
-					t.Fatalf("configured resolution = %q, found = %t, want %q", raw, found, initial)
-				}
-				if err := a.ApplyVMSettings(reims.SetOpts{Name: displayFixtureVM, Resolution: initial}); err != nil {
-					t.Fatal(err)
-				}
-				vm = fixture()
-				if vm.Resolution != initial || vmstart.ReadVMDisplay(vm.Dir).AutoResolution || len(a.pendingChanges) != 0 {
-					t.Fatalf("manual resolution: VM %+v, want initial resolution and no pending changes, got %+v", vm, a.pendingChanges)
-				}
-				if err := a.ApplyVMSettings(reims.SetOpts{Name: displayFixtureVM, Resolution: "1280x800"}); err != nil {
-					t.Fatal(err)
-				}
-				want = []PendingChange{{Field: "resolution", From: initial, To: "1280x800"}}
-				if vm = fixture(); vm.Resolution != "1280x800" || !slices.Equal(a.pendingChanges[vmKey(displayFixtureVM)], want) {
-					t.Fatalf("changed fixed resolution: VM %+v, changes %+v, want %+v", vm, a.pendingChanges, want)
-				}
-			})
-		}
+	for _, state := range []string{"running", "paused"} {
+		t.Run(state, func(t *testing.T) {
+			initial := "1234x876"
+			a, fixture := newDisplayCtlApp(t, displayCtlFixture{State: state, Resolution: initial}, true)
+			on := true
+			if err := a.ApplyVMSettings(reims.SetOpts{Name: displayFixtureVM, Resolution: "1280x800", AutoResolution: &on}); err != nil {
+				t.Fatal(err)
+			}
+			vm := fixture()
+			want := []PendingChange{
+				{Field: "auto_resolution", From: "false", To: "true"},
+			}
+			if vm.Resolution != initial || len(vm.Commands) != 0 || !vmstart.ReadVMDisplay(vm.Dir).AutoResolution || !slices.Equal(a.pendingChanges[vmKey(displayFixtureVM)], want) {
+				t.Fatalf("enable auto: VM %+v, changes %+v, want %+v", vm, a.pendingChanges, want)
+			}
+			if raw, found := reims.ReadConfiguredResolution(vm.Dir); !found || raw != initial {
+				t.Fatalf("configured resolution = %q, found = %t, want %q", raw, found, initial)
+			}
+			if err := a.ApplyVMSettings(reims.SetOpts{Name: displayFixtureVM, Resolution: initial}); err != nil {
+				t.Fatal(err)
+			}
+			vm = fixture()
+			if vm.Resolution != initial || vmstart.ReadVMDisplay(vm.Dir).AutoResolution || len(a.pendingChanges) != 0 {
+				t.Fatalf("manual resolution: VM %+v, want initial resolution and no pending changes, got %+v", vm, a.pendingChanges)
+			}
+			if err := a.ApplyVMSettings(reims.SetOpts{Name: displayFixtureVM, Resolution: "1280x800"}); err != nil {
+				t.Fatal(err)
+			}
+			want = []PendingChange{{Field: "resolution", From: initial, To: "1280x800"}}
+			if vm = fixture(); vm.Resolution != "1280x800" || !slices.Equal(a.pendingChanges[vmKey(displayFixtureVM)], want) {
+				t.Fatalf("changed fixed resolution: VM %+v, changes %+v, want %+v", vm, a.pendingChanges, want)
+			}
+		})
 	}
 }
 
@@ -358,26 +356,22 @@ func TestApplyAutoResolutionDoesNotReadBackSettings(t *testing.T) {
 }
 
 func TestApplyAutoResolutionUsesLockedSettingsForPendingChanges(t *testing.T) {
-	for _, useDriver := range []bool{false, true} {
-		t.Run(fmt.Sprintf("driver=%t", useDriver), func(t *testing.T) {
-			a, fixture := newDisplayCtlApp(t, displayCtlFixture{
-				State: "running", Resolution: "1234x876", BeforeLockResolution: "2560x1600", Memory: "2G",
-			}, useDriver)
-			if _, err := vmstart.SaveVMAutoResolution(fixture().Dir, true); err != nil {
-				t.Fatal(err)
-			}
-			if err := a.ApplyVMSettings(reims.SetOpts{Name: displayFixtureVM, Memory: "3G"}); err != nil {
-				t.Fatal(err)
-			}
-			vm := fixture()
-			if vm.Resolution != "2560x1600" || vm.Memory != "3G" || vmstart.ReadVMDisplay(vm.Dir).AutoResolution {
-				t.Fatalf("saved VM = %+v, display = %+v", vm, vmstart.ReadVMDisplay(vm.Dir))
-			}
-			want := []PendingChange{{Field: "memory", From: "2G", To: "3G"}}
-			if got := a.pendingChanges[vmKey(displayFixtureVM)]; !slices.Equal(got, want) {
-				t.Fatalf("pending changes = %+v, want %+v", got, want)
-			}
-		})
+	a, fixture := newDisplayCtlApp(t, displayCtlFixture{
+		State: "running", Resolution: "1234x876", BeforeLockResolution: "2560x1600", Memory: "2G",
+	}, true)
+	if _, err := vmstart.SaveVMAutoResolution(fixture().Dir, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.ApplyVMSettings(reims.SetOpts{Name: displayFixtureVM, Memory: "3G"}); err != nil {
+		t.Fatal(err)
+	}
+	vm := fixture()
+	if vm.Resolution != "2560x1600" || vm.Memory != "3G" || vmstart.ReadVMDisplay(vm.Dir).AutoResolution {
+		t.Fatalf("saved VM = %+v, display = %+v", vm, vmstart.ReadVMDisplay(vm.Dir))
+	}
+	want := []PendingChange{{Field: "memory", From: "2G", To: "3G"}}
+	if got := a.pendingChanges[vmKey(displayFixtureVM)]; !slices.Equal(got, want) {
+		t.Fatalf("pending changes = %+v, want %+v", got, want)
 	}
 }
 
@@ -422,178 +416,170 @@ func TestMergePendingChangesKeepsRunningValues(t *testing.T) {
 }
 
 func TestApplyAutoResolutionTransaction(t *testing.T) {
-	for _, useDriver := range []bool{false, true} {
-		for _, tc := range []struct {
-			name                 string
-			failSidecar, failSet bool
-		}{
-			{name: "saved"},
-			{name: "sidecar write fails", failSidecar: true},
-			{name: "set fails", failSet: true},
-		} {
-			t.Run(fmt.Sprintf("driver=%t/%s", useDriver, tc.name), func(t *testing.T) {
-				const initial = "1234x876"
-				a, fixture := newDisplayCtlApp(t, displayCtlFixture{State: "stopped", Resolution: initial, FailSet: tc.failSet}, useDriver)
-				dir := fixture().Dir
-				prev := vmstart.VMDisplayConfig{TargetDisplay: "unplugged-display"}
-				if tc.failSidecar {
-					if err := os.Mkdir(filepath.Join(dir, ".reims-go-display.json"), 0o700); err != nil {
-						t.Fatal(err)
-					}
-				} else if _, err := vmstart.SaveVMDisplay(dir, prev); err != nil {
+	for _, tc := range []struct {
+		name                 string
+		failSidecar, failSet bool
+	}{
+		{name: "saved"},
+		{name: "sidecar write fails", failSidecar: true},
+		{name: "set fails", failSet: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const initial = "1234x876"
+			a, fixture := newDisplayCtlApp(t, displayCtlFixture{State: "stopped", Resolution: initial, FailSet: tc.failSet}, true)
+			dir := fixture().Dir
+			prev := vmstart.VMDisplayConfig{TargetDisplay: "unplugged-display"}
+			if tc.failSidecar {
+				if err := os.Mkdir(filepath.Join(dir, ".reims-go-display.json"), 0o700); err != nil {
 					t.Fatal(err)
 				}
-				on := true
-				err := a.ApplyVMSettings(reims.SetOpts{Name: displayFixtureVM, Resolution: "1280x800", AutoResolution: &on, NestedVirt: &on})
-				if tc.failSidecar {
-					if err == nil || len(fixture().Commands) != 0 {
-						t.Fatalf("save = %v, commands = %v, want sidecar error before set", err, fixture().Commands)
-					}
-					return
+			} else if _, err := vmstart.SaveVMDisplay(dir, prev); err != nil {
+				t.Fatal(err)
+			}
+			on := true
+			err := a.ApplyVMSettings(reims.SetOpts{Name: displayFixtureVM, Resolution: "1280x800", AutoResolution: &on, NestedVirt: &on})
+			if tc.failSidecar {
+				if err == nil || len(fixture().Commands) != 0 {
+					t.Fatalf("save = %v, commands = %v, want sidecar error before set", err, fixture().Commands)
 				}
-				vm := fixture()
-				target, _ := host.RecommendAutoResolution(host.PrimaryDisplayOf(host.ConnectedDisplays()), false, true)
-				if !slices.Equal(vm.Commands, []string{"set test-vm --resolution " + target}) {
-					t.Fatalf("commands = %v", vm.Commands)
+				return
+			}
+			vm := fixture()
+			target, _ := host.RecommendAutoResolution(host.PrimaryDisplayOf(host.ConnectedDisplays()), false, true)
+			if !slices.Equal(vm.Commands, []string{"set test-vm --resolution " + target}) {
+				t.Fatalf("commands = %v", vm.Commands)
+			}
+			if nested, readErr := vmstart.ReadVMNestedVirt(dir); readErr != nil || nested.Enabled != !tc.failSet {
+				t.Fatalf("nested virtualization = %+v, %v, want enabled = %t", nested, readErr, !tc.failSet)
+			}
+			if tc.failSet {
+				if err == nil || !vm.NestedVirtBeforeSet || vm.Resolution != initial || vmstart.ReadVMDisplay(dir) != prev {
+					t.Fatalf("save = %v, VM = %+v, display = %+v, want original settings", err, vm, vmstart.ReadVMDisplay(dir))
 				}
-				if nested, readErr := vmstart.ReadVMNestedVirt(dir); readErr != nil || nested.Enabled != !tc.failSet {
-					t.Fatalf("nested virtualization = %+v, %v, want enabled = %t", nested, readErr, !tc.failSet)
-				}
-				if tc.failSet {
-					if err == nil || !vm.NestedVirtBeforeSet || vm.Resolution != initial || vmstart.ReadVMDisplay(dir) != prev {
-						t.Fatalf("save = %v, VM = %+v, display = %+v, want original settings", err, vm, vmstart.ReadVMDisplay(dir))
-					}
-					return
-				}
-				prev.AutoResolution = true
-				if err != nil || vm.Resolution != target || vmstart.ReadVMDisplay(dir) != prev {
-					t.Fatalf("save = %v, VM = %+v, display = %+v, want %s and %+v", err, vm, vmstart.ReadVMDisplay(dir), target, prev)
-				}
-			})
-		}
+				return
+			}
+			prev.AutoResolution = true
+			if err != nil || vm.Resolution != target || vmstart.ReadVMDisplay(dir) != prev {
+				t.Fatalf("save = %v, VM = %+v, display = %+v, want %s and %+v", err, vm, vmstart.ReadVMDisplay(dir), target, prev)
+			}
+		})
 	}
 }
 
 func TestApplyAutoResolutionWithSVGA(t *testing.T) {
-	for _, useDriver := range []bool{false, true} {
-		for _, graphics := range []string{"vmware-svga", "reims-vgpu"} {
-			t.Run(fmt.Sprintf("driver=%t/from=%s", useDriver, graphics), func(t *testing.T) {
-				const initial = "1234x876"
-				a, fixture := newDisplayCtlApp(t, displayCtlFixture{State: "stopped", Resolution: initial, Graphics: graphics}, useDriver)
-				dir := fixture().Dir
-				prev := vmstart.VMDisplayConfig{TargetDisplay: "secondary", AutoResolution: true}
-				if _, err := vmstart.SaveVMDisplay(dir, prev); err != nil {
-					t.Fatal(err)
-				}
-				detail, err := a.GetVMDetail(displayFixtureVM)
-				if err != nil || detail.AutoResolution != (graphics == "reims-vgpu") {
-					t.Fatalf("details = %+v, %v", detail, err)
-				}
-				on := true
-				opts := reims.SetOpts{Name: displayFixtureVM, AutoResolution: &on}
-				var want []string
-				if graphics != "vmware-svga" {
-					opts.Graphics = "vmware-svga"
-					want = []string{"set test-vm --graphics vmware-svga"}
-				}
-				if err := a.ApplyVMSettings(opts); err != nil {
-					t.Fatal(err)
-				}
-				prev.AutoResolution = false
-				if vm := fixture(); vm.Graphics != "vmware-svga" || vm.Resolution != initial ||
-					!slices.Equal(vm.Commands, want) || vmstart.ReadVMDisplay(dir) != prev {
-					t.Fatalf("VM = %+v, display = %+v, want commands %v and display %+v", vm, vmstart.ReadVMDisplay(dir), want, prev)
-				}
-			})
-		}
+	for _, graphics := range []string{"vmware-svga", "reims-vgpu"} {
+		t.Run(graphics, func(t *testing.T) {
+			const initial = "1234x876"
+			a, fixture := newDisplayCtlApp(t, displayCtlFixture{State: "stopped", Resolution: initial, Graphics: graphics}, true)
+			dir := fixture().Dir
+			prev := vmstart.VMDisplayConfig{TargetDisplay: "secondary", AutoResolution: true}
+			if _, err := vmstart.SaveVMDisplay(dir, prev); err != nil {
+				t.Fatal(err)
+			}
+			detail, err := a.GetVMDetail(displayFixtureVM)
+			if err != nil || detail.AutoResolution != (graphics == "reims-vgpu") {
+				t.Fatalf("details = %+v, %v", detail, err)
+			}
+			on := true
+			opts := reims.SetOpts{Name: displayFixtureVM, AutoResolution: &on}
+			var want []string
+			if graphics != "vmware-svga" {
+				opts.Graphics = "vmware-svga"
+				want = []string{"set test-vm --graphics vmware-svga"}
+			}
+			if err := a.ApplyVMSettings(opts); err != nil {
+				t.Fatal(err)
+			}
+			prev.AutoResolution = false
+			if vm := fixture(); vm.Graphics != "vmware-svga" || vm.Resolution != initial ||
+				!slices.Equal(vm.Commands, want) || vmstart.ReadVMDisplay(dir) != prev {
+				t.Fatalf("VM = %+v, display = %+v, want commands %v and display %+v", vm, vmstart.ReadVMDisplay(dir), want, prev)
+			}
+		})
 	}
 }
 
 func TestApplyAutoResolutionRollsBackDisplayOnLaterFailure(t *testing.T) {
-	for _, useDriver := range []bool{false, true} {
-		for _, tc := range []struct {
-			state, blockedFile string
-		}{
-			{"running", ".reims-go-nested-virt.json"},
-			{"stopped", ".reims-go-nested-virt.json"},
-			{"running", ".reims-go-guest-lang"},
-			{"stopped", ".reims-go-guest-lang"},
-		} {
-			t.Run(fmt.Sprintf("driver=%t/%s/%s", useDriver, tc.state, tc.blockedFile), func(t *testing.T) {
-				const initial = "1234x876"
-				a, fixture := newDisplayCtlApp(t, displayCtlFixture{State: tc.state, Resolution: initial}, useDriver)
-				dir := fixture().Dir
-				prev := vmstart.VMDisplayConfig{TargetDisplay: "unplugged-display"}
-				if _, err := vmstart.SaveVMDisplay(dir, prev); err != nil {
-					t.Fatal(err)
+	for _, tc := range []struct {
+		state, blockedFile string
+	}{
+		{"running", ".reims-go-nested-virt.json"},
+		{"stopped", ".reims-go-nested-virt.json"},
+		{"running", ".reims-go-guest-lang"},
+		{"stopped", ".reims-go-guest-lang"},
+	} {
+		t.Run(tc.state+"/"+tc.blockedFile, func(t *testing.T) {
+			const initial = "1234x876"
+			a, fixture := newDisplayCtlApp(t, displayCtlFixture{State: tc.state, Resolution: initial}, true)
+			dir := fixture().Dir
+			prev := vmstart.VMDisplayConfig{TargetDisplay: "unplugged-display"}
+			if _, err := vmstart.SaveVMDisplay(dir, prev); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(filepath.Join(dir, tc.blockedFile), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			on := true
+			opts := reims.SetOpts{Name: displayFixtureVM, Memory: "4G", AutoResolution: &on, NestedVirt: &on}
+			if tc.blockedFile == ".reims-go-guest-lang" {
+				opts.GuestLang = "zh-Hans:0"
+			}
+			if err := a.ApplyVMSettings(opts); err == nil || !strings.Contains(err.Error(), tc.blockedFile) {
+				t.Fatalf("save = %v, want error writing %s", err, tc.blockedFile)
+			}
+			if commands := fixture().Commands; len(commands) != 0 {
+				t.Fatalf("commands = %v, want no reims-ctl set call before local failures", commands)
+			}
+			if got := vmstart.ReadVMDisplay(dir); got != prev || len(a.pendingChanges) != 0 {
+				t.Fatalf("display = %+v, want %+v; pending = %+v", got, prev, a.pendingChanges)
+			}
+			if raw, found := reims.ReadConfiguredResolution(dir); !found || raw != initial {
+				t.Fatalf("configured resolution = %q, found = %t, want %q", raw, found, initial)
+			}
+			if opts.GuestLang != "" {
+				if nested, err := vmstart.ReadVMNestedVirt(dir); err != nil || nested.Enabled {
+					t.Fatalf("nested virtualization = %+v, %v, want disabled", nested, err)
 				}
-				if err := os.Mkdir(filepath.Join(dir, tc.blockedFile), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				on := true
-				opts := reims.SetOpts{Name: displayFixtureVM, Memory: "4G", AutoResolution: &on, NestedVirt: &on}
-				if tc.blockedFile == ".reims-go-guest-lang" {
-					opts.GuestLang = "zh-Hans:0"
-				}
-				if err := a.ApplyVMSettings(opts); err == nil || !strings.Contains(err.Error(), tc.blockedFile) {
-					t.Fatalf("save = %v, want error writing %s", err, tc.blockedFile)
-				}
-				if commands := fixture().Commands; len(commands) != 0 {
-					t.Fatalf("commands = %v, want no reims-ctl set call before local failures", commands)
-				}
-				if got := vmstart.ReadVMDisplay(dir); got != prev || len(a.pendingChanges) != 0 {
-					t.Fatalf("display = %+v, want %+v; pending = %+v", got, prev, a.pendingChanges)
-				}
-				if raw, found := reims.ReadConfiguredResolution(dir); !found || raw != initial {
-					t.Fatalf("configured resolution = %q, found = %t, want %q", raw, found, initial)
-				}
-				if opts.GuestLang != "" {
-					if nested, err := vmstart.ReadVMNestedVirt(dir); err != nil || nested.Enabled {
-						t.Fatalf("nested virtualization = %+v, %v, want disabled", nested, err)
-					}
-				}
-			})
-		}
+			}
+		})
 	}
 }
 
 func TestApplyAutoResolutionSyncsExistingConfiguration(t *testing.T) {
-	for _, useDriver := range []bool{false, true} {
-		for _, tc := range []struct {
-			name, graphics string
-			borderless     bool
-		}{
-			{name: "windowed multi-display"},
-			{name: "borderless multi-display", borderless: true},
-			{name: "from SVGA", graphics: "vmware-svga"},
-		} {
-			t.Run(fmt.Sprintf("driver=%t/%s", useDriver, tc.name), func(t *testing.T) {
-				res, _ := host.RecommendAutoResolution(host.PrimaryDisplayOf(host.ConnectedDisplays()), tc.borderless, true)
-				raw := res
-				want := "set test-vm --resolution " + res
-				on := true
-				opts := reims.SetOpts{Name: displayFixtureVM, AutoResolution: &on}
-				if tc.graphics == "vmware-svga" {
-					opts.Graphics = "reims-vgpu"
-					want = "set test-vm --graphics reims-vgpu --resolution " + res
-				} else {
-					raw += ",2560x1440"
-				}
-				a, fixture := newDisplayCtlApp(t, displayCtlFixture{
-					State: "stopped", Resolution: res, Graphics: tc.graphics, Borderless: tc.borderless,
-				}, useDriver)
-				dir := fixture().Dir
-				if err := writeDisplayCtlResolution(dir, raw); err != nil {
-					t.Fatal(err)
-				}
-				if err := a.ApplyVMSettings(opts); err != nil {
-					t.Fatal(err)
-				}
-				if got := fixture().Commands; !slices.Equal(got, []string{want}) {
-					t.Fatalf("commands = %v, want %q", got, want)
-				}
-			})
-		}
+	for _, tc := range []struct {
+		name, graphics string
+		borderless     bool
+	}{
+		{name: "windowed multi-display"},
+		{name: "borderless multi-display", borderless: true},
+		{name: "from SVGA", graphics: "vmware-svga"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, _ := host.RecommendAutoResolution(host.PrimaryDisplayOf(host.ConnectedDisplays()), tc.borderless, true)
+			raw := res
+			want := "set test-vm --resolution " + res
+			on := true
+			opts := reims.SetOpts{Name: displayFixtureVM, AutoResolution: &on}
+			if tc.graphics == "vmware-svga" {
+				opts.Graphics = "reims-vgpu"
+				want = "set test-vm --graphics reims-vgpu --resolution " + res
+			} else {
+				raw += ",2560x1440"
+			}
+			a, fixture := newDisplayCtlApp(t, displayCtlFixture{
+				State: "stopped", Resolution: res, Graphics: tc.graphics, Borderless: tc.borderless,
+			}, true)
+			dir := fixture().Dir
+			if err := writeDisplayCtlResolution(dir, raw); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.ApplyVMSettings(opts); err != nil {
+				t.Fatal(err)
+			}
+			if got := fixture().Commands; !slices.Equal(got, []string{want}) {
+				t.Fatalf("commands = %v, want %q", got, want)
+			}
+		})
 	}
 }
 
@@ -673,31 +659,5 @@ func TestClonePreservesAutoResolution(t *testing.T) {
 	}
 	if got := vmstart.ReadVMDisplay(fixture().CloneDir); got != (vmstart.VMDisplayConfig{AutoResolution: true}) {
 		t.Fatalf("cloned display preference = %+v", got)
-	}
-}
-
-func TestLegacyColdStartAutoResolution(t *testing.T) {
-	for _, tc := range []struct {
-		name, initial, graphics string
-		auto                    bool
-		want                    []string
-	}{
-		{"changed", "3840x2160", "reims-vgpu", true, []string{"set test-vm --resolution 5120x2880", "start test-vm fixed=1"}},
-		{"already current", "5120x2880", "reims-vgpu", true, []string{"start test-vm fixed=1"}},
-		{"disabled", "3840x2160", "reims-vgpu", false, []string{"start test-vm fixed="}},
-		{"SVGA", "3840x2160", "vmware-svga", true, []string{"start test-vm fixed="}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			a, fixture := newDisplayCtlApp(t, displayCtlFixture{State: "stopped", Resolution: tc.initial, Graphics: tc.graphics, Borderless: true}, false)
-			if _, err := vmstart.SaveVMAutoResolution(fixture().Dir, tc.auto); err != nil {
-				t.Fatal(err)
-			}
-			err := a.startMacOSVMWithHost(displayFixtureVM, func(string) host.Report {
-				return host.Report{WHPX: host.WHPXReady, Displays: []host.DisplayInfo{{Width: 3840, Height: 2160, ScalePct: 150, Primary: true}}}
-			})
-			if err == nil || !slices.Equal(fixture().Commands, tc.want) {
-				t.Fatalf("legacy start = %v, commands %v, want %v", err, fixture().Commands, tc.want)
-			}
-		})
 	}
 }

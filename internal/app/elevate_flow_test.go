@@ -40,7 +40,7 @@ func newElevateTestEnv(t *testing.T) *elevateTestEnv {
 	e := &elevateTestEnv{h: h, plugin: "test.fake.elev"}
 	h.Add("hosted", e.plugin, "test.driver.elev")
 	e.app = &App{cfg: &config.Config{DataRoot: h.DataRoot}}
-	e.app.elevateEmit = func(p ElevationPrompt) {
+	e.app.hostAPI.elevateEmit = func(p ElevationPrompt) {
 		e.mu.Lock()
 		e.prompts = append(e.prompts, p)
 		answer := e.onPrompt
@@ -49,12 +49,12 @@ func newElevateTestEnv(t *testing.T) *elevateTestEnv {
 			go answer(p)
 		}
 	}
-	e.app.elevateDismiss = func(id string) {
+	e.app.hostAPI.elevateDismiss = func(id string) {
 		e.mu.Lock()
 		e.dismissed = append(e.dismissed, id)
 		e.mu.Unlock()
 	}
-	e.app.elevateRunner = func(_ context.Context, action, targetUser string) (host.ElevationResult, error) {
+	e.app.hostAPI.elevateRunner = func(_ context.Context, action, targetUser string) (host.ElevationResult, error) {
 		e.runs.Add(1)
 		e.mu.Lock()
 		e.runArgs = []string{action, targetUser}
@@ -83,7 +83,7 @@ func (e *elevateTestEnv) kernel() testHostMethodHost {
 
 func (e *elevateTestEnv) request(ctx context.Context, pluginID, action string) (any, error) {
 	raw, _ := json.Marshal(map[string]any{"action": action})
-	handler := e.app.hostMethod(e.kernel(), pluginID, "host/elevate.request", func(ctx context.Context, raw json.RawMessage) (any, error) {
+	handler := e.app.hostAPISvc().hostMethod(e.kernel(), pluginID, "host/elevate.request", func(ctx context.Context, raw json.RawMessage) (any, error) {
 		return e.app.requestElevation(ctx, e.kernel(), e.h.Broker, e.h.Registry, pluginID, raw)
 	})
 	return handler(ctx, raw)
@@ -138,7 +138,7 @@ func TestElevationRejectsActionsOutsideTheWhitelist(t *testing.T) {
 
 func TestElevationIsRefusedWithoutADesktopWindow(t *testing.T) {
 	e := newElevateTestEnv(t)
-	e.app.elevateEmit = nil
+	e.app.hostAPI.elevateEmit = nil
 	_, err := e.request(context.Background(), e.plugin, host.ElevateHyperVEnable)
 	if err == nil || !strings.Contains(err.Error(), "elevation_unavailable") {
 		t.Fatalf("err = %v, want elevation_unavailable", err)

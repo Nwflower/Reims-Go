@@ -1,8 +1,10 @@
-import React from 'react'
+import React, { useState } from 'react'
+import { FolderOpen } from 'lucide-react'
 import '../i18n/domains/plugins.gen'
 import '../i18n/domains/settings.gen'
-import { locText, t } from '../i18n'
+import { locText, parseAppError, t } from '../i18n'
 import { Locale, SettingProperty, SettingsSchema } from '../types'
+import { Button } from '../ui/controls'
 import { NumberField, PopupSelect, Segmented, SetGroup, SetRow, Switch } from '../ui/settings'
 
 interface Props {
@@ -13,6 +15,10 @@ interface Props {
   groupFilter?: string
   onChange: (next: Record<string, unknown>, patch: Record<string, unknown>) => void
   hideGroupHeader?: boolean
+  hideFields?: readonly string[]
+  disabled?: boolean
+  /** Only the trusted driver's create form supplies a native file picker. */
+  filePicker?: { supports: (prop: SettingProperty) => boolean; pick: (label: string) => Promise<string> }
 }
 
 const SECRET_MASK = '••••••••'
@@ -20,13 +26,16 @@ const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
 /** Lazy-loaded JSON Schema form renderer supporting x-secret, x-effect, and x-scope. */
 export const SchemaForm: React.FC<Props> = ({
-  locale, schema, values, scopeFilter, groupFilter, onChange, hideGroupHeader,
+  locale, schema, values, scopeFilter, groupFilter, onChange, hideGroupHeader, hideFields, disabled, filePicker,
 }) => {
+  const [picking, setPicking] = useState('')
+  const [pickError, setPickError] = useState<{ key: string; text: string } | null>(null)
   const propsMap = schema.properties ?? {}
   const keys = (schema['x-order'] && schema['x-order'].length > 0
     ? schema['x-order'].filter((k) => !FORBIDDEN_KEYS.has(k) && Object.prototype.hasOwnProperty.call(propsMap, k))
     : Object.keys(propsMap).filter((k) => !FORBIDDEN_KEYS.has(k))
   ).filter((k) => {
+    if (hideFields?.includes(k)) return false
     const prop = propsMap[k]
     const effScope = prop['x-scope'] || schema['x-scope'] || 'app'
     const effGroup = prop['x-group'] || schema['x-group'] || ''
@@ -134,7 +143,7 @@ export const SchemaForm: React.FC<Props> = ({
       )
     }
 
-    return (
+    const textInput = (
       <input
         type="text"
         className="input rg-p-input"
@@ -142,6 +151,24 @@ export const SchemaForm: React.FC<Props> = ({
         value={String(cur ?? '')}
         onChange={(e) => setKey(k, e.target.value)}
       />
+    )
+    if (!filePicker?.supports(prop)) return textInput
+    return (
+      <div className="input-group">
+        {textInput}
+        <Button icon={<FolderOpen size={14} />} busy={picking === k} disabled={!!picking} onClick={async () => {
+          setPicking(k)
+          setPickError(null)
+          try {
+            const path = await filePicker.pick(label)
+            if (path) setKey(k, path)
+          } catch (e) {
+            setPickError({ key: k, text: parseAppError(e).summary })
+          } finally {
+            setPicking('')
+          }
+        }}>{t(locale, 'choose')}</Button>
+      </div>
     )
   }
 
@@ -154,6 +181,8 @@ export const SchemaForm: React.FC<Props> = ({
       <SetRow
         key={k}
         title={title}
+        disabled={disabled}
+        error={pickError?.key === k ? pickError.text : undefined}
         desc={badge || desc ? <span className="hstack">{badge}{desc ? <span>{desc}</span> : null}</span> : undefined}
         control={renderControl(k, prop)}
       />

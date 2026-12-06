@@ -23,13 +23,6 @@ func macOSDetailFromVMInfo(vm driver.VMInfo) (reims.VMDetail, error) {
 	return detail, nil
 }
 
-func vmInfoFromMacOSDetail(detail reims.VMDetail) driver.VMInfo {
-	raw, _ := json.Marshal(detail)
-	var data map[string]any
-	_ = json.Unmarshal(raw, &data)
-	return driver.VMInfo{Name: detail.Name, DriverID: driver.BuiltinReimsMacOSDriverID, State: detail.State, CPUs: detail.CPUs, Memory: detail.Memory, DiskSummary: detail.Disk, DiskPath: detail.DiskPath(), Directory: detail.Directory, Network: detail.Network, SSHPort: detail.SSHPort, DriverData: data}
-}
-
 func (a *App) loadMacOSVMDetail(name string, epoch uint64) (reims.VMDetail, error) {
 	c, err := a.client()
 	if err != nil {

@@ -3,10 +3,8 @@
 package app
 
 import (
-	"errors"
 	"fmt"
 	"os"
-	"strings"
 	"syscall"
 	"unsafe"
 
@@ -14,8 +12,8 @@ import (
 )
 
 var (
-	qqShell32         = syscall.NewLazyDLL("shell32.dll")
-	qqProcShellExecW  = qqShell32.NewProc("ShellExecuteW")
+	qqShell32        = syscall.NewLazyDLL("shell32.dll")
+	qqProcShellExecW = qqShell32.NewProc("ShellExecuteW")
 )
 
 func hasQQProtocolHandler() bool {
@@ -52,9 +50,9 @@ func hasQQProtocolHandler() bool {
 }
 
 func launchQQProtocol(uri string) error {
-	trimmed := strings.TrimSpace(uri)
-	if !strings.HasPrefix(trimmed, "tencent://groupwpa/") {
-		return errors.New("refusing to open non-QQ-group protocol URL")
+	trimmed, err := validateQQGroupProtocolURL(uri)
+	if err != nil {
+		return err
 	}
 	verb, err := syscall.UTF16PtrFromString("open")
 	if err != nil {

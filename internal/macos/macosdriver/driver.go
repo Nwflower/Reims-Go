@@ -14,6 +14,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/macos/installer"
 	"github.com/Nwflower/reims-go/internal/macos/opencore"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
@@ -193,9 +194,14 @@ func (d *ReimsMacOSDriver) Show(ctx context.Context, name string) (driver.VMInfo
 	det.AutoResolution = vmstart.SupportsAutoResolution(det.Graphics) && vmstart.ReadVMDisplay(det.Directory).AutoResolution
 	marker := startprep.ReadRecoveryMarker(det.Directory)
 	det.RecoveryMode = marker == "on" || marker == "want"
-	rawBytes, _ := json.Marshal(det)
+	rawBytes, err := json.Marshal(det)
+	if err != nil {
+		return driver.VMInfo{}, fmt.Errorf("encode macOS VM detail: %w", err)
+	}
 	var data map[string]any
-	_ = json.Unmarshal(rawBytes, &data)
+	if err := json.Unmarshal(rawBytes, &data); err != nil {
+		return driver.VMInfo{}, fmt.Errorf("decode macOS VM detail: %w", err)
+	}
 	info := driver.VMInfo{
 		Name:         det.Name,
 		DriverID:     d.ID(),
@@ -562,6 +568,9 @@ func (d *ReimsMacOSDriver) Delete(ctx context.Context, name string, keepFiles bo
 	c, err := d.client()
 	if err != nil {
 		return err
+	}
+	if det, serr := c.Show(ctx, name); serr == nil && det.Directory != "" {
+		_ = installer.SecureRemoveProvisionImage(det.Directory)
 	}
 	return c.Delete(ctx, name, keepFiles, stdout, stderr)
 }

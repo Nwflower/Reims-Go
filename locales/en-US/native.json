@@ -128,7 +128,10 @@
       "avail"
     ]
   },
+  "doctor.ram.total_only": "{total, number, .1} GB total (available memory unknown)",
   "doctor.disk": "Data Drive Free Space",
+  "doctor.apple_virtualization.ready": "Ready",
+  "doctor.apple_virtualization.unavailable": "Unavailable",
   "doctor.whpx": "Windows Hypervisor Platform (WHPX)",
   "doctor.whpx.ok": "Ready (WinHvPlatform.dll active, hypervisor running)",
   "doctor.whpx.no_hv": "WinHvPlatform.dll present, but no hypervisor detected (enable VT-x/AMD-V in BIOS)",
@@ -293,6 +296,8 @@
       "name"
     ]
   },
+  "err.restore_catalog_unavailable": "Apple’s restore image catalog is unavailable. Retry or choose a local IPSW.",
+  "err.restore_catalog_unsupported": "This Nivfold version cannot query restore images. Update Nivfold or choose a local IPSW.",
   "err.runtime_not_installed": "no active portable runtime found; run `reims-go runtime install <archive>` first",
   "err.qemu_aslr.cancelled": "Windows authorization was canceled before the QEMU ASLR changes were applied",
   "err.qemu_aslr.image_policy": "Windows already has a program-wide rule for qemu-system-x86_64.exe, so this runtime’s ASLR rule was skipped. Manage QEMU’s ASLR in Windows Security under Exploit protection → Program settings.",
@@ -809,6 +814,7 @@
   "monitor.stall_warn": "[warn] Almost no CPU or disk activity for 90s; VM may be stalled during boot/reboot. Check the QEMU log tab or hold Win+V on next boot for verbose output",
   "monitor.serial.boot": "[boot] UEFI starting OpenCore bootloader",
   "monitor.serial.xnu": "[boot] OpenCore handed off to macOS kernel (XNU loading)",
+  "monitor.serial.provision_ready": "[provision] macOS finished installing and reached first boot; click Finish Install to eject media and enable network and Guest Tools",
   "monitor.qemu.gpu": {
     "message": "[gpu] vGPU initialized: {device}",
     "$params": [
@@ -936,6 +942,12 @@
   },
   "affinity.summary.all": "all",
   "cli.usage.header": "reims-go - Portable one-stop reims-vgpu launcher for Windows",
+  "cli.usage.apple.header": "reims-go - Experimental Apple silicon VM manager",
+  "cli.usage.apple.doctor": "  doctor                             Check Apple Virtualization support",
+  "cli.usage.apple.create": "  vm create --ipsw <path> <name>     Create from a local Apple restore image",
+  "cli.usage.apple.start": "  vm start <name>                    Start a VM and open its viewer",
+  "cli.usage.apple.stop": "  vm stop [--force] <name>           Shut down a VM",
+  "cli.usage.apple.delete": "  vm delete [--keep-files] <name>    Remove a stopped VM",
   "cli.usage.section_usage": "Usage:",
   "cli.usage.line_gui": "  reims-go                   Open the window (--background: tray only, no window)",
   "cli.usage.line_cmd": "  reims-go [--lang <BCP-47|auto|en-XA>] [--data-root DIR] <command> [args]",
@@ -1148,5 +1160,84 @@
   "err.hypervisor.busy_vms": "Stop all running or transitioning virtual machines before changing host virtualization boot settings",
   "err.hypervisor.busy_tasks": "Wait for active VM creation tasks to finish or cancel them before changing host virtualization boot settings",
   "err.hypervisor.set_failed": "Could not update Windows Hypervisor boot settings",
-  "err.hypervisor.unsupported": "Switching Windows Hypervisor boot settings is only supported on Windows"
+  "err.hypervisor.unsupported": "Switching Windows Hypervisor boot settings is only supported on Windows",
+  "tray.menu.stop_remote_control": "Stop AI control",
+  "tray.state.remote_control": "AI controlling",
+  "err.computer_use.phase_denied": {
+    "message": "Access to VM {name} during a protected phase was denied",
+    "$params": ["name"]
+  },
+  "err.computer_use.user_takeover": {
+    "message": "User input detected in VM {name}; external control paused",
+    "$params": ["name"]
+  },
+  "err.computer_use.session_paused": {
+    "message": "Automation on VM {name} is paused; resume before sending input",
+    "$params": ["name"]
+  },
+  "confirm.phase.title": {
+    "message": "Allow plugin access during {phase}",
+    "$params": ["phase"]
+  },
+  "confirm.phase.message": {
+    "message": "VM {name} is in the {phase} phase. Allowing grants screenshot and keyboard/mouse control",
+    "$params": ["name", "phase"]
+  },
+  "confirm.phase.allow": "Allow",
+  "confirm.phase.deny": "Deny",
+  "confirm.mirror.title": "Confirm custom download mirror",
+  "confirm.mirror.message": {
+    "message": "Allow downloading SHA-256 verified local OCR assets from custom HTTPS origin {origin}",
+    "$params": ["origin"]
+  },
+  "confirm.mirror.allow": "Allow download",
+  "agent.session.banner": {
+    "message": "AI controlling · {plugin}",
+    "$params": ["plugin"]
+  },
+  "agent.session.phase_banner": {
+    "message": "AI controlling ({phase} authorized)",
+    "$params": ["phase"]
+  },
+  "agent.session.phase_banner_timer": {
+    "message": "AI controlling ({phase} authorized · {minutes}m left)",
+    "$params": ["phase", "minutes"]
+  },
+  "agent.session.paused_manual": "Paused; waiting to resume",
+  "agent.session.paused_by_user": "Paused; VM input unlocked — click Resume to continue",
+  "agent.session.locked_prefix": "Input locked · ",
+  "agent.session.locked_status": "Input locked (click Pause to take over)",
+  "agent.session.takeover_manual": "Manual input detected; paused (click Resume)",
+  "agent.session.takeover_countdown": {
+    "message": "User takeover active ({seconds}s)",
+    "$params": ["seconds"]
+  },
+  "agent.session.pause": "Pause",
+  "agent.session.resume": "Resume",
+  "agent.session.stop": "Stop",
+  "agent.session.close": "Close",
+  "agent.session.collapse": "Collapse",
+  "agent.session.completed_title": "Auto-install",
+  "agent.session.completed_status": "Completed; VM input unlocked",
+  "agent.session.denied_fallback": "Plugin permission denied; script did not run and manual installation guide is shown instead",
+  "agent.session.step_badge": "Step",
+  "agent.session.step_running": "Running",
+  "agent.session.step_paused": "Paused",
+  "agent.session.step_numbered": {
+    "message": "Step {num} · {name}",
+    "$params": ["num", "name"]
+  },
+  "agent.session.stage.preflight": "Preflight check",
+  "agent.session.stage.boot_recovery": "Boot into Recovery",
+  "agent.session.stage.offline_terminal": "Run offline installer",
+  "agent.session.stage.disk_utility": "Erase target disk",
+  "agent.session.stage.install_wait": "Wait for macOS install",
+  "agent.session.stage.finish_install": "Exit recovery and restart",
+  "agent.session.stage.install_macos": "Install macOS",
+  "agent.session.stage.reboot": "Waiting for reboot",
+  "agent.session.stage.setup_assistant": "Setup Assistant",
+  "agent.session.stage.account": "Create local account",
+  "agent.session.stage.guest_tools": "Install Guest Tools",
+  "agent.session.stage.desktop": "Verify desktop",
+  "agent.session.stage.completed": "Completed"
 }

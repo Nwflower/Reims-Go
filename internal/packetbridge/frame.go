@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"net"
+	"net/netip"
 	"sync"
 )
 
@@ -12,9 +13,9 @@ const maxLearnedAddresses = 256
 type translator struct {
 	guest, host  net.HardwareAddr
 	translateMAC bool
-	mu           sync.Mutex
-	addresses    map[string]bool
-	order        []string
+	mu           sync.RWMutex
+	addresses    map[netip.Addr]struct{}
+	order        []netip.Addr
 }
 
 func newTranslator(guest, host net.HardwareAddr, translateMAC bool) *translator {
@@ -22,19 +23,25 @@ func newTranslator(guest, host net.HardwareAddr, translateMAC bool) *translator 
 		guest:        append(net.HardwareAddr(nil), guest...),
 		host:         append(net.HardwareAddr(nil), host...),
 		translateMAC: translateMAC,
-		addresses:    map[string]bool{},
+		addresses:    map[netip.Addr]struct{}{},
 	}
 }
 
 func (t *translator) learn(ip []byte) {
-	address := net.IP(ip)
-	if len(address) == 0 || address.IsUnspecified() || address.IsMulticast() {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok || addr.IsUnspecified() || addr.IsMulticast() {
 		return
 	}
-	key := address.String()
+	addr = addr.Unmap()
+	t.mu.RLock()
+	_, exists := t.addresses[addr]
+	t.mu.RUnlock()
+	if exists {
+		return
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.addresses[key] {
+	if _, exists := t.addresses[addr]; exists {
 		return
 	}
 	if len(t.order) >= maxLearnedAddresses {
@@ -42,14 +49,20 @@ func (t *translator) learn(ip []byte) {
 		t.order = t.order[1:]
 		delete(t.addresses, evict)
 	}
-	t.addresses[key] = true
-	t.order = append(t.order, key)
+	t.addresses[addr] = struct{}{}
+	t.order = append(t.order, addr)
 }
 
 func (t *translator) owns(ip []byte) bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.addresses[net.IP(ip).String()]
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return false
+	}
+	addr = addr.Unmap()
+	t.mu.RLock()
+	_, exists := t.addresses[addr]
+	t.mu.RUnlock()
+	return exists
 }
 
 func frameSum(data []byte) uint16 {
@@ -94,7 +107,7 @@ func (t *translator) outbound(frame []byte) ([]byte, bool) {
 		if !validFrameType(frame) {
 			return nil, false
 		}
-		return append([]byte(nil), frame...), true
+		return frame, true
 	}
 	f := append([]byte(nil), frame...)
 	copy(f[6:12], t.host)

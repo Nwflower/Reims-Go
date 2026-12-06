@@ -159,8 +159,9 @@ export async function mountInteractiveThemeScript(
       addDisposer(localDispose)
       try {
         setup((fn) => localDisposers.push(fn))
-      } catch {
+      } catch (e) {
         // Feature-isolated error: tear down only this feature.
+        console.warn('[uiSdk] feature setup failed:', _name, e)
         localDispose()
       }
     },

@@ -54,6 +54,18 @@ func TestBuildQQGroupSchemeURL(t *testing.T) {
 	}
 }
 
+func TestValidateQQGroupProtocolURL(t *testing.T) {
+	invite := buildQQGroupSchemeURL(qqGroupID, "test-key", time.UnixMilli(1))
+	if got, err := validateQQGroupProtocolURL(" " + invite + " "); err != nil || got != invite {
+		t.Fatalf("validate invite = %q, %v", got, err)
+	}
+	for _, raw := range []string{qqGroupShortURL, "tencent://message/?uin=123", "tencent://groupwpa/other?param=123", invite + "\x00extra"} {
+		if _, err := validateQQGroupProtocolURL(raw); err == nil {
+			t.Errorf("accepted %q", raw)
+		}
+	}
+}
+
 func TestExtractCommandExecutable(t *testing.T) {
 	cases := []struct {
 		in   string

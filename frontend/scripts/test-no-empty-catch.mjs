@@ -30,11 +30,39 @@ function isEmptyBlock(block) {
   return ts.isBlock(block) && block.statements.every((stmt) => ts.isEmptyStatement(stmt))
 }
 
-function isEmptyFunctionBody(expr) {
+function isSilentLiteralExpr(expr) {
+  let current = expr
+  while (ts.isParenthesizedExpression(current)) current = current.expression
+  if (
+    current.kind === ts.SyntaxKind.NullKeyword ||
+    current.kind === ts.SyntaxKind.TrueKeyword ||
+    current.kind === ts.SyntaxKind.FalseKeyword ||
+    ts.isStringLiteralLike(current) ||
+    ts.isNumericLiteral(current) ||
+    ts.isVoidExpression(current)
+  ) {
+    return true
+  }
+  if (ts.isIdentifier(current) && current.text === 'undefined') return true
+  if (ts.isArrayLiteralExpression(current) && current.elements.length === 0) return true
+  if (ts.isObjectLiteralExpression(current) && current.properties.length === 0) return true
+  return false
+}
+
+function isSilentFunctionBody(expr) {
   let current = expr
   while (ts.isParenthesizedExpression(current)) current = current.expression
   if (ts.isArrowFunction(current) || ts.isFunctionExpression(current)) {
-    return isEmptyBlock(current.body)
+    if (isEmptyBlock(current.body)) return true
+    if (!ts.isBlock(current.body) && isSilentLiteralExpr(current.body)) return true
+    if (
+      ts.isBlock(current.body) &&
+      current.body.statements.length === 1 &&
+      ts.isReturnStatement(current.body.statements[0]) &&
+      (!current.body.statements[0].expression || isSilentLiteralExpr(current.body.statements[0].expression))
+    ) {
+      return true
+    }
   }
   return false
 }
@@ -70,9 +98,9 @@ export function findEmptyCatchesInJS(sourceText, filePath = 'sample.ts') {
       record(node, 'empty-catch-clause')
     } else if (ts.isCallExpression(node)) {
       const method = getCalleeMethodName(node.expression)
-      if (method === 'catch' && node.arguments.length >= 1 && isEmptyFunctionBody(node.arguments[0])) {
+      if (method === 'catch' && node.arguments.length >= 1 && isSilentFunctionBody(node.arguments[0])) {
         record(node.arguments[0], 'empty-promise-catch')
-      } else if (method === 'then' && node.arguments.length >= 2 && isEmptyFunctionBody(node.arguments[1])) {
+      } else if (method === 'then' && node.arguments.length >= 2 && isSilentFunctionBody(node.arguments[1])) {
         record(node.arguments[1], 'empty-promise-then-reject')
       }
     }
@@ -321,10 +349,15 @@ test('detector self-test: catches all empty JS/TS catch forms and allows handled
     'p.catch(async () => { ; })',
     'p.then(ok, () => {})',
     'p.then(ok, (err) => { // noop\n})',
+    'p.catch(() => null)',
+    'p.catch(() => "")',
+    'p.catch(() => false)',
+    'p.catch(() => [])',
+    'p.catch(() => { return null })',
   ].join('\n')
 
   const badFindings = findEmptyCatchesInJS(bad, 'bad.ts')
-  assert.equal(badFindings.length, 11, `expected 11 findings, got ${JSON.stringify(badFindings)}`)
+  assert.equal(badFindings.length, 16, `expected 16 findings, got ${JSON.stringify(badFindings)}`)
 
   const good = [
     'const text = "try { a() } catch {} .catch(() => {})"',
@@ -332,7 +365,7 @@ test('detector self-test: catches all empty JS/TS catch forms and allows handled
     'try { a() } catch (e) { console.warn(e) }',
     'try { a() } catch { return fallback }',
     'p.catch((e) => console.warn(e))',
-    'p.catch(() => null)',
+    'p.catch((e) => { console.warn(e); return null })',
     'p.then(ok, (e) => handle(e))',
   ].join('\n')
 

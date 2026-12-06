@@ -139,9 +139,12 @@ func (a *App) ResumeVM(driverID, name string) error {
 				a.watchWin10ColdReboot(ref.Name, addr)
 			}
 		}
-		a.startVMMonitor(ref.Name, vm, startAt)
+		a.resumeVMMonitor(ref.Name, vm, startAt)
 	}
 	a.emitVMLogForDriver(ref.DriverID, ref.Name, fmt.Sprintf("Resumed %s in %.1fs", ref.Name, time.Since(startAt).Seconds()))
+	if a.hasActiveAgentSession(key) {
+		go a.refreshActiveAgentSessionAfterStart(key)
+	}
 	return nil
 }
 

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"image/png"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -100,15 +101,16 @@ func (a *App) GetVMThumbnail(driverID, name string) (VMThumbnail, error) {
 	return readThumb(path, false), nil
 }
 
-// FocusVMWindow brings a running VM's QEMU display window to the foreground,
-// restoring it first if minimized.
+// FocusVMWindow brings a running VM's display or primary endpoint to the foreground.
 func (a *App) FocusVMWindow(driverID, name string) error {
 	info, err := a.resolveVMInfo(driverID, name)
 	if err != nil {
 		return err
 	}
 	if driver.IsHosted(info.Capabilities) {
-		// A hosted VM has no window of its own: bring up its best endpoint.
+		if driver.HasCapability(info.Capabilities, driver.CapWindow) {
+			return a.showHostedVMWindow(info)
+		}
 		ep, ok := driver.PrimaryHostedEndpoint(info.Endpoints)
 		if !ok {
 			return fmt.Errorf("%s has no ready endpoint to open", name)
@@ -134,6 +136,26 @@ func (a *App) FocusVMWindow(driverID, name string) error {
 		a.unfoldInstallGuide(name, rootPID)
 	}
 	return nil
+}
+
+func (a *App) showHostedVMWindow(info driver.VMInfo) error {
+	if info.State != "running" {
+		return fmt.Errorf("VM %s is not running", info.Name)
+	}
+	a.mu.Lock()
+	router := a.driverRouter
+	a.mu.Unlock()
+	drv, err := router.DriverByID(info.DriverID)
+	if err != nil {
+		return err
+	}
+	window, ok := drv.(driver.WindowDriver)
+	if !ok {
+		return fmt.Errorf("driver %q does not provide a viewer", info.DriverID)
+	}
+	ctx, cancel := context.WithTimeout(a.baseCtx(), 10*time.Second)
+	defer cancel()
+	return window.ShowWindow(ctx, info.Name)
 }
 
 // ToggleVMFullscreen switches the running VM's display through its owning driver.
@@ -281,8 +303,10 @@ func (a *App) captureThumb(driverID, name, path string) (VMThumbnail, bool) {
 	if err != nil {
 		return VMThumbnail{}, false
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err == nil {
-		_ = atomicfile.Write(path, jpg, 0o644)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		log.Printf("[thumb] create cache dir failed (%s): %v", filepath.Dir(path), err)
+	} else if err := atomicfile.Write(path, jpg, 0o644); err != nil {
+		log.Printf("[thumb] write cache failed (%s): %v", path, err)
 	}
 	return VMThumbnail{
 		DataURL:    "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpg),

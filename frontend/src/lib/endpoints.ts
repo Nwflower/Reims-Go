@@ -34,7 +34,7 @@ export function hasCap(caps: readonly string[] | null | undefined, capability: s
   return !!caps && caps.includes(capability)
 }
 
-/** Hosted VMs are run by their driver: no process, window, PID or QMP socket on the host side. */
+/** Hosted VMs are managed by their driver rather than a host-owned VM process. */
 export function isHosted(caps: readonly string[] | null | undefined): boolean {
   return hasCap(caps, 'hosted')
 }
@@ -78,7 +78,7 @@ export function vmFeatures(vm?: { driver_id?: string; capabilities?: readonly st
     screenshot: hasCap(caps, 'console') || (hasCap(caps, 'qmp') && !hosted),
     sendText: hasCap(caps, 'console') || (hasCap(caps, 'qmp') && !hosted),
     suspend: hasCap(caps, 'suspend'),
-    window: !hosted,
+    window: !hosted || hasCap(caps, 'window'),
   }
 }
 
@@ -142,6 +142,15 @@ export function splitEndpoints(endpoints: readonly VMEndpoint[] | null | undefin
   })
   const rest = orderEndpoints(list.filter((_, i) => i !== primaryIdx))
   return primaryIdx < 0 ? { rest } : { primary: list[primaryIdx], rest }
+}
+
+/** A display window takes precedence over remote access; shell-only drivers keep their endpoint shortcut. */
+export function primaryVMAccess(features: VMFeatures, endpoints?: readonly VMEndpoint[] | null):
+  { kind: 'window' } | { kind: 'endpoint'; endpoint: VMEndpoint } | undefined {
+  if (features.window) return { kind: 'window' }
+  if (!features.hosted) return
+  const { primary } = splitEndpoints(endpoints)
+  if (primary) return { kind: 'endpoint', endpoint: primary }
 }
 
 /** A stable React key for an endpoint row. */

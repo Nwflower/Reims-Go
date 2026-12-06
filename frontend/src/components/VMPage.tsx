@@ -2,6 +2,7 @@ import * as Menu from '@radix-ui/react-dropdown-menu'
 import {
   AppWindow,
   Archive,
+  Bot,
   Camera,
   Check,
   ChevronDown,
@@ -31,17 +32,18 @@ import {
   endpointKey,
   guestFamilyOf,
   isMacOSDriver as isMacOSDriverID,
-  splitEndpoints,
+  primaryVMAccess,
   vmFeatures,
 } from '../lib/endpoints'
 import { useVMStats } from '../lib/vmStats'
-import { HostReport, Locale, PendingChange, PluginUIContributions, VMAction, VMBusyAction, VMDetail, VMInfo } from '../types'
+import { AgentSessionView, AutoInstallerProviderView, HostReport, Locale, PendingChange, PluginUIContributions, VMAction, VMBusyAction, VMDetail, VMInfo } from '../types'
 import { api } from '../wails'
 import { Button, StatusShape, Tip, statusKind } from '../ui/controls'
 import { ActionMenu } from '../ui/menu'
 import { HostIcon } from '../ui/themeVisuals'
 import { VersionArt } from '../macos/VersionArt'
 import { GuestArt, hasGuestArt } from './GuestIcon'
+import { VMAutoInstallPanel } from './AutoInstallPanel'
 import { ConnectionSection } from './vmPage/connections'
 import { endpointIcon, EndpointSection, useEndpointActions } from './vmPage/endpoints'
 import { useHostDNS } from './vmPage/hostDNS'
@@ -97,6 +99,12 @@ interface Props {
   fullscreenHotkey?: string
   dropping?: boolean
   pluginUI?: PluginUIContributions | null
+  agentSession?: AgentSessionView | null
+  provisionReady?: boolean
+  autoInstallers?: AutoInstallerProviderView[]
+  onStopAgentSession?: () => void
+  onPauseAgentSession?: () => void
+  onResumeAgentSession?: () => void
 }
 
 function ShutdownButton({ locale, busyAction, onAction }: Pick<Props, 'locale' | 'busyAction' | 'onAction'>) {
@@ -134,7 +142,7 @@ function ShutdownButton({ locale, busyAction, onAction }: Pick<Props, 'locale' |
 }
 
 export const VMPage: React.FC<Props> = ({
-  locale, name, driverID, displayName, onDisplayNameSaved, macosMajor, state, canSuspend, currentAgentVersion, guideActive, installGuideEnabled, detail, vmInfo, host, pending, busyAction, exportingDiagnostics = false, onAction, onPluginCommand, onSettings, onOpenAffinity, onDelete, onViewLogs, onCopy, onTypeText, onTogglePreventSleep, onDeliverFile, onToast, onError, dropping, pluginUI, fullscreenHotkey,
+  locale, name, driverID, displayName, onDisplayNameSaved, macosMajor, state, canSuspend, currentAgentVersion, guideActive, installGuideEnabled, detail, vmInfo, host, pending, busyAction, exportingDiagnostics = false, onAction, onPluginCommand, onSettings, onOpenAffinity, onDelete, onViewLogs, onCopy, onTypeText, onTogglePreventSleep, onDeliverFile, onToast, onError, dropping, pluginUI, fullscreenHotkey, agentSession, provisionReady, autoInstallers, onStopAgentSession, onPauseAgentSession, onResumeAgentSession,
 }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const busy = busyAction !== undefined
@@ -164,9 +172,8 @@ export const VMPage: React.FC<Props> = ({
   const guestArt = !isMacOSDriver && hasGuestArt(guestFamily)
   const phase = vmInfo?.phase
   const waitingForGuest = running && vmInfo?.ready === false
-  // A running hosted VM has no window: its best ready endpoint is the header action.
-  const { primary: bestEndpoint } = splitEndpoints(vmInfo?.endpoints)
-  const promotedEndpoint = features.hosted && running ? bestEndpoint : undefined
+  const access = running ? primaryVMAccess(features, vmInfo?.endpoints) : undefined
+  const promotedEndpoint = access?.kind === 'endpoint' ? access.endpoint : undefined
   const endpoints = useEndpointActions({ locale, driverID, name, onCopy, onError })
   const { endpointBusy, runEndpointAction, endpointActionLabel, endpointKindLabel } = endpoints
   // Polled here rather than in App so each tick re-renders only this page.
@@ -243,27 +250,23 @@ export const VMPage: React.FC<Props> = ({
     primary = <Button variant="primary" busy>{tr('state_resuming')}</Button>
   } else if (running) {
     const showLabel = tr(guideActive ? 'showInstallGuide' : 'showWindow')
-    if (features.hosted) {
-      // No window to show: the header action is the best ready endpoint, and with none ready there is no
-      // primary action at all (a disabled button never takes the primary slot).
-      if (promotedEndpoint) {
-        const action = defaultEndpointAction(promotedEndpoint.kind)
-        const label = action ? endpointActionLabel(promotedEndpoint.kind, action) : endpointKindLabel(promotedEndpoint.kind)
-        primary = (
-          <Tip label={label} shortcut={PRIMARY_SHORTCUT}>
-            <Button
-              variant="primary"
-              icon={endpointIcon(promotedEndpoint.kind, 14)}
-              busy={endpointBusy === `${endpointKey(promotedEndpoint)}:`}
-              disabled={busy}
-              onClick={() => runEndpointAction(promotedEndpoint, '')}
-            >
-              {label}
-            </Button>
-          </Tip>
-        )
-      }
-    } else {
+    if (promotedEndpoint) {
+      const action = defaultEndpointAction(promotedEndpoint.kind)
+      const label = action ? endpointActionLabel(promotedEndpoint.kind, action) : endpointKindLabel(promotedEndpoint.kind)
+      primary = (
+        <Tip label={label} shortcut={PRIMARY_SHORTCUT}>
+          <Button
+            variant="primary"
+            icon={endpointIcon(promotedEndpoint.kind, 14)}
+            busy={endpointBusy === `${endpointKey(promotedEndpoint)}:`}
+            disabled={busy}
+            onClick={() => runEndpointAction(promotedEndpoint, '')}
+          >
+            {label}
+          </Button>
+        </Tip>
+      )
+    } else if (access?.kind === 'window') {
       primary = (
         <Tip label={showLabel} shortcut={PRIMARY_SHORTCUT}>
           <Button variant="primary" icon={<AppWindow size={14} aria-hidden="true" />} busy={busyAction === 'focus'} disabled={busy} onClick={() => onAction('focus')}>
@@ -413,8 +416,19 @@ export const VMPage: React.FC<Props> = ({
     ? ({ '--wails-drop-target': 'drop' } as React.CSSProperties)
     : undefined
 
+  const matchedAutoInstaller = (autoInstallers ?? []).find((p) => !p.guest_families?.length || p.guest_families.includes(guestFamily))
+  const showAutoInstaller = !!matchedAutoInstaller && (
+    installing || phase === 'installer' || phase === 'recovery' || agentSession?.plugin_id === matchedAutoInstaller.plugin_id
+  )
   return (
-    <div className="page vm-page vm-page-drop rg-p-vm-page" data-vm-state={state} data-driver={driverID} data-guest-family={guestFamily} style={dropStyle}>
+    <div
+      className="page vm-page vm-page-drop rg-p-vm-page"
+      data-vm-state={state}
+      data-driver={driverID}
+      data-guest-family={guestFamily}
+      data-remote-control={agentSession ? 'true' : undefined}
+      style={dropStyle}
+    >
       {dropping && (
         <div className="drop-banner" role="status" aria-live="polite">
           <Upload size={16} aria-hidden="true" />
@@ -498,10 +512,83 @@ export const VMPage: React.FC<Props> = ({
       <VMSummary locale={locale} running={running} detail={detail} vmInfo={vmInfo} isMacOSDriver={isMacOSDriver} guestFamily={guestFamily} host={host} stats={stats} />
       </div>
 
+      {agentSession && (() => {
+        const phaseLabel = agentSession.phase === 'installer'
+          ? tr('phaseInstaller')
+          : agentSession.phase === 'recovery'
+            ? tr('phaseRecovery')
+            : ''
+        const title = phaseLabel
+          ? (!agentSession.auth_until_phase_exit && (agentSession.auth_remaining_sec ?? 0) > 0
+            ? tr('remoteControlPhaseAuthTimer', {
+                phase: phaseLabel,
+                minutes: Math.max(1, Math.ceil((agentSession.auth_remaining_sec ?? 0) / 60)),
+              })
+            : tr('remoteControlPhaseAuth', { phase: phaseLabel }))
+          : tr('remoteControlActive', { plugin: agentSession.plugin_name || agentSession.plugin_id })
+        const paused = !!(agentSession.paused_for_user || agentSession.takeover_paused)
+        const sub = agentSession.takeover_paused && !agentSession.takeover_manual_wait && (agentSession.takeover_remaining_sec ?? 0) > 0
+          ? tr('remoteControlTakeoverCountdown', { seconds: agentSession.takeover_remaining_sec ?? 1 })
+          : paused
+            ? (agentSession.message || tr('remoteControlPaused'))
+            : [agentSession.input_locked ? tr('remoteControlInputLocked') : '', agentSession.stage, agentSession.message].filter(Boolean).join(' · ')
+        return (
+          <div className="notice notice-info" role="status" aria-live="polite">
+            <span className="notice-main">
+              <HostIcon name="remote-control"><Bot size={15} className="notice-icon" aria-hidden="true" /></HostIcon>
+              <span className="notice-text">
+                <span className="notice-title">{title}</span>
+                {sub && <span className="notice-sub">{sub}</span>}
+              </span>
+            </span>
+            <div className="hstack">
+              {!paused && onPauseAgentSession && (
+                <Button onClick={onPauseAgentSession}>{tr('remoteControlPause')}</Button>
+              )}
+              {paused && onResumeAgentSession && (
+                <Button variant="primary" onClick={onResumeAgentSession}>{tr('remoteControlResume')}</Button>
+              )}
+              {onStopAgentSession && (
+                <Button variant="danger" onClick={onStopAgentSession}>{tr('remoteControlStop')}</Button>
+              )}
+            </div>
+          </div>
+        )
+      })()}
+
+      {provisionReady && installing && !agentSession && (
+        <div className="notice notice-info" role="status" aria-live="polite">
+          <span className="notice-main">
+            <Check size={15} className="notice-icon" aria-hidden="true" />
+            <span className="notice-text">
+              <span className="notice-title">{tr('provisionReadyNoticeTitle')}</span>
+              <span className="notice-sub">{tr('provisionReadyNoticeDesc')}</span>
+            </span>
+          </span>
+          <Button variant="primary" busy={busyAction === 'finishInstall'} disabled={busy} onClick={() => onAction('finishInstall')}>
+            {tr('finishInstall')}
+          </Button>
+        </div>
+      )}
+
       <VMNotices
         locale={locale} state={state} canSuspend={canSuspend} resumeHintId={resumeHintId} detail={detail} stats={stats}
         host={host} pending={pending} busyAction={busyAction} onAction={onAction}
       />
+
+      {showAutoInstaller && matchedAutoInstaller && (
+        <VMAutoInstallPanel
+          locale={locale}
+          provider={matchedAutoInstaller}
+          driverID={driverID}
+          vmName={name}
+          guestLang={detail?.guest_lang || 'zh-Hans:0'}
+          sessionRefreshKey={agentSession ? `${agentSession.plugin_id}:${agentSession.status ?? ''}:${agentSession.stage ?? ''}` : ''}
+          onCopy={onCopy}
+          onError={onError}
+          onToast={onToast}
+        />
+      )}
 
       {detail && installing && (!installGuideEnabled || state === 'stopped') && (
         <InstallCard

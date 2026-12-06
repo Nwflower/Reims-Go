@@ -15,8 +15,8 @@ import {
   WindowToggleMaximise as RawWindowToggleMaximise,
 } from '../wailsjs/runtime/runtime'
 import type {
-  ActiveThemePayload, AppState, CachedInstaller, DataRootChoice, DiagnosticsExportResult, DriverSummary,
-  LogEntry, MarketBrowseResult, PluginInfo, PluginUIContributions, RemoteRuntime,
+  ActiveThemePayload, AppState, AutoInstallerProviderView, AutoInstallStartRequest, AutoInstallStatus, CachedInstaller, DataRootChoice, DiagnosticsExportResult, DriverSummary,
+  LogEntry, MarketBrowseResult, PluginInfo, PluginUIContributions, ProvisionRequest, RemoteRuntime,
   ScanReport, Task, VMAffinityStatus, VMAffinityUpdate, VMInfo, VMNetworkSettings, VMNetworkPlan,
 } from './types'
 
@@ -172,6 +172,46 @@ export const api = {
   GetPluginUIContributions: boundGo.GetPluginUIContributions as () => Promise<PluginUIContributions>,
   GetActiveTheme: boundGo.GetActiveTheme as () => Promise<ActiveThemePayload>,
   ListDrivers: boundGo.ListDrivers as () => Promise<DriverSummary[] | null>,
+  ResolveConfirmRequest: boundGo.ResolveConfirmRequest as (id: string, approved: boolean, durationMinutes: number, untilPhaseExit: boolean) => Promise<void>,
+  PauseAgentSession: boundGo.PauseAgentSession as (driverID: string, name: string) => Promise<void>,
+  ResumeAgentSession: boundGo.ResumeAgentSession as (driverID: string, name: string) => Promise<void>,
+  StopAgentSession: boundGo.StopAgentSession as (driverID: string, name: string) => Promise<void>,
+  SetAgentTakeoverPauseSec: boundGo.SetAgentTakeoverPauseSec as (seconds: number) => Promise<void>,
+  ListAutoInstallers: boundGo.ListAutoInstallers as (guestFamily: string) => Promise<AutoInstallerProviderView[] | null>,
+  PreflightAutoInstall: boundGo.PreflightAutoInstall as (pluginID: string, driverID: string, vmName: string, guestLang: string) => Promise<Record<string, unknown>>,
+  StartAutoInstall: boundGo.StartAutoInstall as (req: AutoInstallStartRequest) => Promise<Record<string, unknown>>,
+  GetAutoInstallStatus: boundGo.GetAutoInstallStatus as (pluginID: string, driverID: string, vmName: string) => Promise<AutoInstallStatus>,
+  ResumeAutoInstall: boundGo.ResumeAutoInstall as (pluginID: string, driverID: string, vmName: string) => Promise<AutoInstallStatus>,
+  StopAutoInstall: boundGo.StopAutoInstall as (pluginID: string, driverID: string, vmName: string) => Promise<void>,
+  GetAutoInstallDiagnosticSummary: boundGo.GetAutoInstallDiagnosticSummary as (pluginID: string, driverID: string, vmName: string) => Promise<Record<string, unknown>>,
+  DownloadAutoInstallOCR: boundGo.DownloadAutoInstallOCR as (pluginID: string, customMirror: string) => Promise<Record<string, unknown>>,
+  PrepareVMProvision: boundGo.PrepareVMProvision as (name: string, req: ProvisionRequest) => Promise<void>,
+}
+
+export interface ConfirmPrompt {
+  id: string
+  kind: 'generic' | 'protected_phase' | 'custom_mirror' | string
+  plugin_id: string
+  plugin_name: string
+  publisher?: string
+  trust?: string
+  vm?: string
+  vm_name?: string
+  phase?: string
+  title: string
+  message: string
+  confirm_label?: string
+  cancel_label?: string
+  danger?: boolean
+  allow_duration_choice?: boolean
+  default_duration_minutes?: number
+  prefer_until_phase_exit?: boolean
+  origin?: string
+}
+
+export interface ConfirmResolvedEvent {
+  id: string
+  reason?: string
 }
 
 export interface MarketInstallProgress {
@@ -199,6 +239,7 @@ export const events = {
   onHostDropAck: (cb: (payload: { vm: string; drop_id: string; status: string; target_kind?: string; target_label?: string; placed_names?: string[]; error?: string }) => void) => eventsOn('reims:host-drop-ack', cb),
   onTask: (cb: (task: Task) => void) => eventsOn('reims:task', cb),
   onStateChanged: (cb: () => void) => eventsOn('reims:state-changed', cb),
+  onApplicationMenuCommand: (cb: (token: number) => void) => eventsOn('reims:application-menu-command', cb),
   onLog: (cb: (entry: LogEntry) => void) => eventsOn('reims:log', cb),
   onRuntimeWarning: (cb: (message: string) => void) => eventsOn('reims:runtime-warning', cb),
   // Market install progress (internal/app/plugins_flow.go InstallMarketPlugin).
@@ -212,6 +253,9 @@ export const events = {
   // Controlled elevation request from a guest driver plugin (internal/app/elevate_flow.go).
   onElevateRequest: (cb: (req: ElevationPrompt) => void) => eventsOn('reims:elevate-request', cb),
   onElevateResolved: (cb: (id: string) => void) => eventsOn('reims:elevate-resolved', cb),
+  // #105 protected-phase, host/ui.confirm, and custom mirror confirmation prompts.
+  onConfirmRequest: (cb: (req: ConfirmPrompt) => void) => eventsOn('reims:confirm-request', cb),
+  onConfirmResolved: (cb: (ev: ConfirmResolvedEvent | string) => void) => eventsOn('reims:confirm-resolved', cb),
   // Renderer health watchdog & crash reporting (internal/app/ui_health.go).
   onUIPing: (cb: () => void) => eventsOn('reims:ui-ping', cb),
   emitUIPong: () => eventsEmit('reims:ui-pong'),

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/pkg/pluginproto"
@@ -49,7 +50,7 @@ func authorizeHostMethod(host hostMethodHost, pluginID, method string) error {
 // until it is updated, while a new plugin learns about a typo at once.
 func strictHostParams(host hostMethodHost, pluginID, method string) bool {
 	spec, ok := pluginproto.Lookup(method)
-	if !ok || !spec.StrictParams || host == nil {
+	if !ok || !spec.StrictParams || host == nil || host.Registry() == nil {
 		return false
 	}
 	manifest, found := host.Registry().ManifestOf(pluginID)
@@ -77,7 +78,7 @@ func decodeHostParams[T any](host hostMethodHost, pluginID, method string, raw j
 // audits the call under the method name, and hands the request to run. No
 // handler states its own permission, so a permission cannot drift from the
 // method it guards.
-func (a *App) hostMethod(host hostMethodHost, pluginID, method string, run hostMethodHandler) plugin.RPCRequestHandler {
+func (h *HostAPIService) hostMethod(host hostMethodHost, pluginID, method string, run hostMethodHandler) plugin.RPCRequestHandler {
 	return func(ctx context.Context, raw json.RawMessage) (any, error) {
 		if err := authorizeHostMethod(host, pluginID, method); err != nil {
 			return nil, err
@@ -94,8 +95,23 @@ func (a *App) hostMethod(host hostMethodHost, pluginID, method string, run hostM
 }
 
 // hostVMMethod wraps a handler that needs the manager and the calling plugin.
-func (a *App) hostVMMethod(mgr *plugin.Manager, pluginID, method string, run computerUseVMHandler) plugin.RPCRequestHandler {
-	return a.hostMethod(mgr, pluginID, method, func(ctx context.Context, raw json.RawMessage) (any, error) {
-		return run(ctx, raw, mgr, pluginID)
-	})
+// When permission authorization fails (outside transient rate limits), active
+// remote-control sessions for that plugin are aborted immediately.
+func (h *HostAPIService) hostVMMethod(mgr *plugin.Manager, pluginID, method string, run computerUseVMHandler) plugin.RPCRequestHandler {
+	return func(ctx context.Context, raw json.RawMessage) (any, error) {
+		if err := authorizeHostMethod(mgr, pluginID, method); err != nil {
+			if h.app != nil && !strings.Contains(strings.ToLower(err.Error()), "rate limit") {
+				h.app.abortAgentSessionsForPluginPermissionDenial(mgr, pluginID, parseVMRefFromRaw(raw), "permission_denied", method == "host/session.begin")
+			}
+			return nil, err
+		}
+		result, err := run(ctx, raw, mgr, pluginID)
+		broker := mgr.Broker()
+		if err != nil {
+			broker.Audit(pluginID, "HOST_API_ERROR", method)
+			return nil, err
+		}
+		broker.Audit(pluginID, "HOST_API", method)
+		return result, nil
+	}
 }

@@ -413,14 +413,34 @@ func (s Source) CheckUpdate(ctx context.Context, current, channel string) (Updat
 	if info.PublishedAt == "" {
 		info.PublishedAt = best.rel.CreatedAt
 	}
+	// Prefer the compressed .zip release archive when it carries a verified
+	// SHA-256 digest (~62% smaller download than the raw .exe); fall back to
+	// the raw .exe asset when no verified .zip is published.
 	for _, a := range best.rel.Assets {
 		lower := strings.ToLower(a.Name)
-		if info.DownloadURL == "" && strings.HasSuffix(lower, ".exe") && !strings.Contains(lower, "-cli-") {
-			info.AssetName = a.Name
-			info.AssetSize = a.Size
-			info.DownloadURL = a.URL
-			info.AssetSHA256 = parseSHA256Digest(a.Digest)
-			break
+		if strings.Contains(lower, "-cli-") {
+			continue
+		}
+		if strings.HasSuffix(lower, ".zip") {
+			if digest := parseSHA256Digest(a.Digest); digest != "" {
+				info.AssetName = a.Name
+				info.AssetSize = a.Size
+				info.DownloadURL = a.URL
+				info.AssetSHA256 = digest
+				break
+			}
+		}
+	}
+	if info.DownloadURL == "" {
+		for _, a := range best.rel.Assets {
+			lower := strings.ToLower(a.Name)
+			if strings.HasSuffix(lower, ".exe") && !strings.Contains(lower, "-cli-") {
+				info.AssetName = a.Name
+				info.AssetSize = a.Size
+				info.DownloadURL = a.URL
+				info.AssetSHA256 = parseSHA256Digest(a.Digest)
+				break
+			}
 		}
 	}
 	if best.rolling && isSameBaseDevBuild(current, best.ver) {

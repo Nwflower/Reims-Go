@@ -17,10 +17,12 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/host/sessionoverlay"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
 	"github.com/Nwflower/reims-go/internal/packetbridge"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/internal/plugin/market"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	"github.com/Nwflower/reims-go/internal/tray"
 	"github.com/Nwflower/reims-go/internal/version"
@@ -58,7 +60,9 @@ type AppState struct {
 	VMListError    string                     `json:"vm_list_error,omitempty"`
 	Transitions    map[string]string          `json:"transitions"`
 	PendingChanges map[string][]PendingChange `json:"pending_changes"`
-	ActiveGuides   []string                   `json:"active_guides,omitempty"`
+	ActiveGuides      []string           `json:"active_guides,omitempty"`
+	AgentSessions     []AgentSessionView `json:"agent_sessions,omitempty"`
+	ProvisionReadyVMs []string           `json:"provision_ready_vms,omitempty"`
 	// InstallGuideEnabled reports whether the VM-window install guide service is active.
 	InstallGuideEnabled bool `json:"install_guide_enabled,omitempty"`
 	// NeedsSetup is true on first launch, until a data folder is chosen (setup.go).
@@ -121,55 +125,70 @@ type App struct {
 	trayMgr            *tray.Manager
 	allowQuit          bool
 	launchPrevDataRoot string
-	quitMode       string
-	vmStarts       sync.WaitGroup
-	lastVMs        []driver.VMListItem
-	lastVMsAt      time.Time // when pollVMs last refreshed lastVMs; zero = stale
-	lastVMListErr  error
-	pollWake       chan struct{} // wakePoll: run pollVMs now instead of at its next tick
-	diskPaths      map[string]cachedDiskPath
-	procSamples    map[string]host.ProcessSample
-	recentLogs     []string
-	needsSetup     bool
-	root           dataroot.Status          // how the current data folder opened (dataroot_flow.go)
-	launch         cli.WindowArgs           // flags this window was started with (window_launch.go)
-	trayIcon       []byte                   // embedded PNG passed in from package main
-	logCaptures    map[string][]*logCapture // emitLog source → captures (window_launch.go)
-	pluginMgr      *plugin.Manager
-	pluginFiles    map[string]pluginFileGrant
-	pluginMarket   *plugin.MarketClient
-	controlServer  *control.Server
-	driverRouter   *driver.Router
-	vmStateTable   *driver.StateTable
-	lifecycleSvc   *vmlifecycle.Service
-	runtimeKinds   *rt.KindRegistry
-	uiHealth       uiHealthState
-	themeMode      string
-	vmClosePrompts sync.Map
-	displayHost    vmDisplayHost
+	quitMode           string
+	vmStarts           sync.WaitGroup
+	lastVMs            []driver.VMListItem
+	lastVMsAt          time.Time // when pollVMs last refreshed lastVMs; zero = stale
+	lastVMListErr      error
+	pollWake           chan struct{} // wakePoll: run pollVMs now instead of at its next tick
+	diskPaths          map[string]cachedDiskPath
+	procSamples        map[string]host.ProcessSample
+	recentLogs         []string
+	needsSetup         bool
+	root               dataroot.Status          // how the current data folder opened (dataroot_flow.go)
+	launch             cli.WindowArgs           // flags this window was started with (window_launch.go)
+	trayIcon           []byte                   // embedded PNG passed in from package main
+	logCaptures        map[string][]*logCapture // emitLog source → captures (window_launch.go)
+	pluginMgr          *plugin.Manager
+	pluginMarket       *market.MarketClient
+	controlServer      *control.Server
+	driverRouter       *driver.Router
+	vmStateTable       *driver.StateTable
+	lifecycleSvc       *vmlifecycle.Service
+	runtimeKinds       *rt.KindRegistry
+	uiHealth           uiHealthState
+	appleVZProbeOnce   sync.Once
+	appleVZProbe       host.AppleVirtualizationStatus
+	themeMode          string
+	vmClosePrompts     sync.Map
+	displayHost        vmDisplayHost
 
 	displayPlacements sync.Map
 
 	inputShuttingDown bool
-	// computerUseOwnedVMs caches ownership markers for MCP-created temporary VMs.
-	computerUseOwnedVMs map[string]map[string]bool
-	computerUseCloneMu  sync.Mutex
-	// computerUseHeld records the keys and pointer buttons each plugin left
-	// held in a guest, so the host can release them when the plugin goes away.
-	computerUseHeld   map[string]map[string]*heldInputs
-	computerUseHeldMu sync.Mutex
 	fullscreenHotkey  host.FullscreenHotkeyService
 	fullscreenSyncMu  sync.Mutex
 	fullscreenTargets fullscreenHotkeyTargetCache
 
-	// Plugin elevation requests (elevate_flow.go).
-	elevatePromptMu sync.Mutex
-	elevateMu       sync.Mutex
-	elevatePending  map[string]chan bool
-	elevateSeq      uint64
-	elevateEmit     func(ElevationPrompt)
-	elevateDismiss  func(string)
-	elevateRunner   elevationRunner
+	// Host-side plugin API service (computer-use, secrets, downloads, elevation, file grants).
+	hostAPI HostAPIService
+
+	// #105 host confirmation & protected-phase grants (confirm_flow.go).
+	confirmMu              sync.Mutex
+	confirmPending         map[string]chan ConfirmResolution
+	confirmSeq             uint64
+	confirmEmit            func(ConfirmPrompt)
+	confirmDismiss         func(id, reason string)
+	protectedPhaseGrants   map[phaseGrantKey]protectedPhaseGrant
+	protectedPhaseInFlight map[phaseGrantKey]bool
+	lastVMPhases           map[string]string
+
+	// #103 Agent sessions, physical input takeover, and Win32 overlay (agent_session_flow.go).
+	sessionMu           sync.Mutex
+	agentSessions       map[string]*agentSession
+	completedOverlays   map[string]completedOverlayEntry
+	ephemeralVMAccess   map[string]map[string]bool
+	takeoverMon         *host.TakeoverMonitor
+	sessionOverlay      *sessionoverlay.Manager
+	sessionShuttingDown bool
+
+	// Install guide recheck & post-install handoff state (install_guide.go, guarded by mu).
+	guideRecheckVMs      map[string]bool
+	pendingGuideHandoffs map[string]string
+
+	// Read-only VM runtime telemetry snapshots (vm_monitor.go / computer_use_host.go).
+	telemetryMu sync.Mutex
+	vmTelemetry map[string]*vmTelemetryState
 }
 
 // Lifecycle exposes Wails lifecycle callbacks without exporting them as
@@ -204,17 +223,18 @@ func New(trayIcon []byte, launch cli.WindowArgs) (*App, Lifecycle) {
 		needsSetup:         needsSetup,
 		launch:             launch,
 		launchPrevDataRoot: launchPrevDataRoot,
-		trayIcon:       trayIcon,
-		transitions:    make(map[string]string),
-		pendingChanges: make(map[string][]PendingChange),
-		rebootWatchers: make(map[string]rebootWatcherEntry),
-		pollWake:       make(chan struct{}, 1),
-		diskPaths:      make(map[string]cachedDiskPath),
-		procSamples:    make(map[string]host.ProcessSample),
-		pluginFiles:    make(map[string]pluginFileGrant),
-		uiHealth:       uiHealthState{windowHidden: launch.Background},
-		displayHost:    vmDisplayHost{displays: host.ConnectedDisplays, move: host.MoveProcessWindowToDisplay},
+		trayIcon:           trayIcon,
+		transitions:        make(map[string]string),
+		pendingChanges:     make(map[string][]PendingChange),
+		rebootWatchers:     make(map[string]rebootWatcherEntry),
+		pollWake:           make(chan struct{}, 1),
+		diskPaths:          make(map[string]cachedDiskPath),
+		procSamples:        make(map[string]host.ProcessSample),
+		uiHealth:           uiHealthState{windowHidden: launch.Background},
+		displayHost:        vmDisplayHost{displays: host.ConnectedDisplays, move: host.MoveProcessWindowToDisplay},
 	}
+	a.hostAPI.app = a
+	a.hostAPI.pluginFiles = make(map[string]pluginFileGrant)
 	return a, Lifecycle{
 		OnStartup:              a.startup,
 		OnBeforeClose:          a.beforeClose,
@@ -290,8 +310,8 @@ func (a *App) beforeClose(ctx context.Context) bool {
 		wailsRuntime.WindowHide(ctx)
 		return true
 	}
-	if tasks.hasRunningDownload() {
-		// Closing now would abort a download: ask first. The window's
+	if tasks.hasRunningDownload() || tasks.hasRunningRestore() {
+		// Closing now would abort a download or restore: ask first. The window's
 		// confirmation calls QuitApp, which lets the next close through.
 		a.emit("reims:confirm-close-downloads", true)
 		return true
@@ -306,6 +326,8 @@ func (a *App) shutdown(ctx context.Context) {
 	}
 	tasks.cancelAll()
 	a.cancelPendingElevations()
+	a.cancelPendingConfirmations()
+	a.closeAgentSessions()
 	stopAllVMMonitors()
 	a.stopPluginControlServer()
 	a.mu.Lock()
@@ -386,12 +408,13 @@ func (a *App) GetState() AppState {
 	a.mu.Unlock()
 
 	rep := host.Inspect(cfgCopy.DataRoot)
+	rep.AppleVirtualization = a.nativeVirtualizationStatus()
 	if needsSetup || rootStatus.ReadOnly {
 		rep.PendingHypervisorBoot = host.ReadPendingHypervisorBoot("", rep.WHPX)
 	}
 	runtimes, _ := rt.List(&cfgCopy)
 	active, _ := rt.ResolveActive(&cfgCopy)
-	// The poller's list (≤ polledMaxAge old, and invalidated by wakePoll after
+	// The poller's list (鈮?polledMaxAge old, and invalidated by wakePoll after
 	// start/stop/delete) instead of another `reims-ctl list` per refresh.
 	var vms []driver.VMListItem
 	var listError string
@@ -438,6 +461,8 @@ func (a *App) GetState() AppState {
 		Transitions:         trCopy,
 		PendingChanges:      pcCopy,
 		ActiveGuides:        activeGuides,
+		AgentSessions:       a.activeAgentSessions(),
+		ProvisionReadyVMs:   a.provisionReadyVMKeys(),
 		InstallGuideEnabled: installGuideEnabled,
 		NeedsSetup:          needsSetup,
 		DataRoot:            rootStatus,
@@ -475,6 +500,19 @@ func (a *App) SetAutoPinPCores(enabled bool) error {
 
 func (a *App) SetMinimizeToTray(enabled bool) error {
 	return a.setPreference(func(cfg *config.Config) { cfg.MinimizeToTray = &enabled })
+}
+
+// SetAgentTakeoverPauseSec updates how long Agent input pauses after physical
+// keyboard/mouse takeover on a VM window (0 = pause until manual Resume).
+func (a *App) SetAgentTakeoverPauseSec(seconds int) error {
+	if seconds < 0 {
+		seconds = 0
+	}
+	if seconds > 300 {
+		seconds = 300
+	}
+	v := seconds
+	return a.setPreference(func(cfg *config.Config) { cfg.AgentTakeoverPauseSec = &v })
 }
 
 // showMainWindow restores and focuses the Wails window from the system tray.
@@ -526,10 +564,16 @@ func (a *App) startTray() {
 					cached = vms
 				}
 			}
+			effLoc := i18n.EffectiveLocale(loc)
+			activeSessions := map[string]AgentSessionView{}
+			for _, s := range a.activeAgentSessions() {
+				activeSessions[s.VMKey] = s
+			}
 			items := make([]tray.VMItem, 0, len(cached))
 			for _, vm := range cached {
+				key := vmKeyForDriver(vm.DriverID, vm.Name)
 				state := vm.State
-				if t := transitions[vmKeyForDriver(vm.DriverID, vm.Name)]; t != "" {
+				if t := transitions[key]; t != "" {
 					state = t
 				}
 				// The display name is the VM's note, read straight from its
@@ -540,12 +584,16 @@ func (a *App) startTray() {
 						label = sanitizeVMNote(string(b))
 					}
 				}
-				items = append(items, tray.VMItem{DriverID: vm.DriverID, Name: vm.Name, Label: label, State: state})
+				item := tray.VMItem{DriverID: vm.DriverID, Name: vm.Name, Label: label, State: state}
+				if sess, ok := activeSessions[key]; ok {
+					item.HasRemoteControl = true
+					title, _ := a.sessionBannerText(effLoc, sess)
+					item.RemoteControlLabel = title
+				}
+				items = append(items, item)
 			}
-			effLoc := i18n.EffectiveLocale(loc)
 			return tray.Snapshot{
-				Locale:     effLoc,
-				LocaleZh:   effLoc == i18n.ZhCN,
+				Locale:     i18n.EffectiveLocale(loc),
 				CanSuspend: canSuspend,
 				VMs:        items,
 			}
@@ -603,6 +651,8 @@ func (a *App) trayVMAction(driverID, name string, act tray.Action) {
 	case tray.ActOpenInApp:
 		a.showMainWindow()
 		a.emit("reims:tray-select-vm", name)
+	case tray.ActStopRemoteControl:
+		err = a.StopAgentSession(driverID, name)
 	}
 	if err != nil {
 		a.emitVMLog(name, failTitle+": "+err.Error())
@@ -619,8 +669,10 @@ func (a *App) resetDataRootCaches() {
 	a.lastVMListErr = nil
 	a.diskPaths = make(map[string]cachedDiskPath)
 	a.procSamples = make(map[string]host.ProcessSample)
-	a.pluginFiles = make(map[string]pluginFileGrant)
+	a.guideRecheckVMs = nil
+	a.pendingGuideHandoffs = nil
 	a.mu.Unlock()
+	a.hostAPISvc().ResetPluginFiles()
 	cancelPluginTasks("")
 }
 

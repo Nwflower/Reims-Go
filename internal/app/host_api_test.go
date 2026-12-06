@@ -51,7 +51,7 @@ func TestEveryStableHostMethodIsServed(t *testing.T) {
 	for _, method := range plugin.ReverseHostAPIMethods() {
 		served[method] = true
 	}
-	for method := range app.hostHandlers(mgr, hostContractPlugin) {
+	for method := range app.hostAPISvc().Handlers(mgr, hostContractPlugin) {
 		if _, ok := pluginproto.Lookup(method); !ok {
 			t.Errorf("%s is served but not in the contract catalog", method)
 		}

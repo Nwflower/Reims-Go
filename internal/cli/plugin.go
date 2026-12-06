@@ -10,11 +10,11 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
-	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/macos/guest"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
+	"github.com/Nwflower/reims-go/internal/plugin/market"
 	"github.com/Nwflower/reims-go/internal/version"
 )
 
@@ -22,57 +22,38 @@ func openCLIPluginManager(cfg *config.Config, safeMode bool) (*plugin.Manager, *
 	if err := guest.MigrateFiles(cfg.DataRoot); err != nil {
 		return nil, nil, err
 	}
-	mgr, err := plugin.NewManager(plugin.ManagerOptions{
-		DataRoot:    cfg.DataRoot,
-		HostVersion: version.Version,
-		SafeMode:    safeMode,
-		RedactFn:    host.RedactText,
+	logf := func(source, line string) {
+		fmt.Fprintf(os.Stderr, "[%s] %s\n", source, line)
+	}
+	mgr, router, err := builtin.BootstrapKernel(builtin.KernelBootstrapOptions{
+		DataRoot: cfg.DataRoot,
+		SafeMode: safeMode,
 		LocaleFn: func() i18n.Locale {
 			return i18n.EffectiveLocale(cfg.Locale)
 		},
-		Logger: func(source, line string) {
-			fmt.Fprintf(os.Stderr, "[%s] %s\n", source, line)
+		Logger:        logf,
+		VMInventories: guest.VMInventories(),
+		Callbacks: builtin.HostCallbacks{
+			GetConfig: func() config.Config { return *cfg },
+			PrepareVMNetwork: func(ctx context.Context, name string, _ bool) (func(), error) {
+				return nil, checkDirectMacOSNetwork(ctx, cfg, name)
+			},
+			Log: logf,
 		},
-		SidecarDriverFactory: func(contrib plugin.GuestDriverContribution, sup *plugin.SidecarSupervisor) any {
-			return driver.NewSidecarDriver(contrib, sup)
-		},
+		RegisterGuest:  guest.RegisterForHost,
+		StrictRegister: true,
 	})
 	if err != nil {
 		return nil, nil, err
 	}
-	cb := builtin.HostCallbacks{
-		GetConfig: func() config.Config { return *cfg },
-		PrepareVMNetwork: func(ctx context.Context, name string, _ bool) (func(), error) {
-			return nil, checkDirectMacOSNetwork(ctx, cfg, name)
-		},
-		Log: func(source, line string) {
-			fmt.Fprintf(os.Stderr, "[%s] %s\n", source, line)
-		},
-		GetSetting: func(pluginID, vmName, key string) (any, bool) {
-			value, ok := mgr.GetSettings(pluginID, vmName, false)[key]
-			return value, ok
-		},
-	}
-	router := driver.NewRouter(mgr.Registry(), func() string { return cfg.DataRoot }, guest.VMInventory())
-	mgr.Registry().SetInUseChecker(router.PluginInUseChecker())
-	mgr.Registry().SetBusyChecker(router.PluginBusyChecker())
-	if err := builtin.RegisterAll(mgr.Registry(), cb, mgr.DesiredFor); err != nil {
-		mgr.Close()
-		return nil, nil, err
-	}
-	if err := guest.Register(mgr.Registry(), cb, mgr.DesiredFor); err != nil {
-		mgr.Close()
-		return nil, nil, err
-	}
-	_ = mgr.LoadExternal()
 	mgr.Registry().Reconcile(context.Background())
 	mgr.MarkBootComplete()
 
 	return mgr, router, nil
 }
 
-func openCLIMarketClient(cfg *config.Config) *plugin.MarketClient {
-	return plugin.NewMarketClient(plugin.MarketClientOptions{
+func openCLIMarketClient(cfg *config.Config) *market.MarketClient {
+	return market.NewMarketClient(market.MarketClientOptions{
 		Layout:      plugin.NewPluginsLayout(cfg.DataRoot),
 		HostVersion: version.Version,
 	})
@@ -133,7 +114,7 @@ func pluginSearch(ctx context.Context, cfg *config.Config, loc i18n.Locale, args
 	defer mgr.Close()
 	mc := openCLIMarketClient(cfg)
 	query := strings.TrimSpace(strings.Join(fs.Args(), " "))
-	res := mc.Browse(ctx, mgr.Registry().List(), plugin.MarketBrowseOptions{
+	res := mc.Browse(ctx, mgr.Registry().List(), market.MarketBrowseOptions{
 		Query:        query,
 		Kind:         *kind,
 		IncludeAlpha: *includeAlpha,
@@ -239,7 +220,7 @@ func pluginInstall(ctx context.Context, cfg *config.Config, loc i18n.Locale, arg
 		info, err = mgr.InstallLocalArchive(ctx, target, plugin.PackageInstallOptions{})
 	} else {
 		mc := openCLIMarketClient(cfg)
-		info, err = mc.InstallFromMarket(ctx, mgr, target, plugin.MarketInstallOptions{
+		info, err = mc.InstallFromMarket(ctx, mgr, target, market.MarketInstallOptions{
 			IncludeAlpha: *includeAlpha,
 			ForceRefresh: *refresh,
 		})
@@ -269,7 +250,7 @@ func pluginUpdate(ctx context.Context, cfg *config.Config, loc i18n.Locale, args
 		if _, ok := mgr.Registry().Info(id); !ok {
 			return fmt.Errorf("%s", i18n.T(loc, "plugin.not_found", id))
 		}
-		info, uErr := mc.InstallFromMarket(ctx, mgr, id, plugin.MarketInstallOptions{
+		info, uErr := mc.InstallFromMarket(ctx, mgr, id, market.MarketInstallOptions{
 			IncludeAlpha: *includeAlpha,
 			ForceRefresh: *refresh,
 		})
@@ -288,7 +269,7 @@ func pluginUpdate(ctx context.Context, cfg *config.Config, loc i18n.Locale, args
 		return nil
 	}
 	for _, up := range updates {
-		info, uErr := mc.InstallFromMarket(ctx, mgr, up.Entry.ID, plugin.MarketInstallOptions{
+		info, uErr := mc.InstallFromMarket(ctx, mgr, up.Entry.ID, market.MarketInstallOptions{
 			IncludeAlpha: *includeAlpha,
 			ForceRefresh: false,
 		})
@@ -316,7 +297,7 @@ func pluginPack(loc i18n.Locale, args []string) error {
 	if err != nil {
 		return err
 	}
-	packOpts := plugin.PackOptions{
+	packOpts := market.PackOptions{
 		HostVersion: version.Version,
 		Contract:    contract,
 		OutputPath:  *outPath,
@@ -328,7 +309,7 @@ func pluginPack(loc i18n.Locale, args []string) error {
 		}
 		packOpts.SignKey = pk
 	}
-	res, pErr := plugin.PackDirectory(fs.Arg(0), packOpts)
+	res, pErr := market.PackDirectory(fs.Arg(0), packOpts)
 	if pErr != nil {
 		if res.Report.HardBlocked && !*asJSON {
 			fmt.Fprintln(os.Stderr, res.Report.SummaryText(string(loc)))

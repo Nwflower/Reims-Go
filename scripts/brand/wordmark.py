@@ -10,11 +10,11 @@ It writes .github/readme/banner-{light,dark}.svg,
 frontend/src/components/wordmark.gen.ts and frontend/public/logo.svg, and
 needs only the standard library.
 
-assets/logo.svg is the source of the icon: this script copies it to
+build/assets/logo.svg is the source of the icon: this script copies it to
 frontend/public/logo.svg and embeds it in the banners. The raster icons
-assets/logo.png (embedded by main.go for the tray), build/appicon.png and
+build/assets/logo.png (embedded by main.go for the tray), build/appicon.png and
 build/windows/icon.ico are exported from the same artwork by hand, so
-re-export them whenever assets/logo.svg changes.
+re-export them whenever build/assets/logo.svg changes.
 """
 
 import math
@@ -163,7 +163,7 @@ def wordmark(theme, style=STYLE, gid="wm"):
 
 
 def banner(theme, style=STYLE):
-    logo = (ROOT / "assets/logo.svg").read_text(encoding="utf-8")
+    logo = (ROOT / "build/assets/logo.svg").read_text(encoding="utf-8")
     icon_body = re.sub(r"^.*?<svg[^>]*>", "", logo, flags=re.S).rsplit("</svg>", 1)[0]
     wm = wordmark(theme, style)
     icon, gap = 180, 26
@@ -235,7 +235,7 @@ def main():
         (ROOT / f".github/readme/banner-{theme}.svg").write_text(banner(theme), encoding="utf-8")
     (ROOT / "frontend/src/components/wordmark.gen.ts").write_text(ts_module(), encoding="utf-8")
     # The frontend serves the icon from public/, so keep that copy byte-identical.
-    (ROOT / "frontend/public/logo.svg").write_bytes((ROOT / "assets/logo.svg").read_bytes())
+    (ROOT / "frontend/public/logo.svg").write_bytes((ROOT / "build/assets/logo.svg").read_bytes())
 
 
 if __name__ == "__main__":

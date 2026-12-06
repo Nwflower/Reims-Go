@@ -3,6 +3,7 @@
 package selfupdate
 
 import (
+	"os"
 	"runtime/debug"
 	"testing"
 )
@@ -29,5 +30,23 @@ func TestTakeoverVersionOrdering(t *testing.T) {
 		if got := isNewerClient(tc.new, tc.build, tc.old, yesterday); got != tc.want {
 			t.Errorf("take over with %s over %s = %t, want %t", tc.new, tc.old, got, tc.want)
 		}
+	}
+}
+
+func TestReadPEBuildInfoMatchesRuntime(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, ok := debug.ReadBuildInfo()
+	if !ok {
+		t.Skip("runtime buildinfo unavailable")
+	}
+	got, err := readPEBuildInfo(exe)
+	if err != nil {
+		t.Fatalf("readPEBuildInfo(%s): %v", exe, err)
+	}
+	if got.Main.Path != want.Main.Path || got.GoVersion != want.GoVersion {
+		t.Fatalf("readPEBuildInfo = (%q, %q), want (%q, %q)", got.Main.Path, got.GoVersion, want.Main.Path, want.GoVersion)
 	}
 }

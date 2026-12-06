@@ -21,11 +21,14 @@ func TestMacOSPluginDisableAndVMInventory(t *testing.T) {
 		_, err := run(append(args, command...))
 		return err
 	}
+	if isAppleCreateDriver(defaultCreateDriver()) {
+		t.Skip("this test exercises registration and toggling of the Reims vGPU driver")
+	}
 	t.Setenv("REIMS_CTL_CONFIG_DIR", filepath.Join(root, "config", "reims-ctl"))
 	if err := runCLI("plugin", "disable", "builtin.guest.macos"); err != nil {
 		t.Fatalf("disable without a runtime or VMs: %v", err)
 	}
-	for _, cmd := range [][]string{{"vm", "create", "--start", "mac"}, {"vm", "type", "mac", "test"}} {
+	for _, cmd := range [][]string{{"vm", "create", "--driver", driver.BuiltinReimsMacOSDriverID, "--start", "mac"}, {"vm", "type", "mac", "test"}} {
 		if err := runCLI(cmd...); err == nil || err.Error() != i18n.T(i18n.EnUS, "err.macos.disabled") {
 			t.Fatalf("%v while disabled: %v", cmd, err)
 		}
@@ -116,5 +119,33 @@ func TestCLIPluginListEnableDisableAndDoctor(t *testing.T) {
 	}
 	if code := Main([]string{"--data-root", dataRoot, "plugin", "doctor", devDir}); code != 0 {
 		t.Fatalf("plugin doctor dir exited %d", code)
+	}
+}
+
+func TestCLIAutoInstallBuiltinDefaultEnabledAndToggle(t *testing.T) {
+	dataRoot := t.TempDir()
+	// Official built-in auto-install plugin is enabled by default and serves CLI preflight/status.
+	if code := Main([]string{"--data-root", dataRoot, "vm", "autoinstall", "list"}); code != 0 {
+		t.Fatalf("vm autoinstall list exited %d", code)
+	}
+	if code := Main([]string{"--data-root", dataRoot, "vm", "autoinstall", "preflight", "demo"}); code != 0 {
+		t.Fatalf("vm autoinstall preflight exited %d", code)
+	}
+	if code := Main([]string{"--data-root", dataRoot, "vm", "autoinstall", "status", "demo"}); code != 0 {
+		t.Fatalf("vm autoinstall status exited %d", code)
+	}
+	// Disabling the built-in auto-install plugin removes the provider cleanly.
+	if code := Main([]string{"--data-root", dataRoot, "plugin", "disable", "builtin.macos.autoinstall"}); code != 0 {
+		t.Fatalf("plugin disable builtin.macos.autoinstall exited %d", code)
+	}
+	if code := Main([]string{"--data-root", dataRoot, "vm", "autoinstall", "preflight", "demo"}); code == 0 {
+		t.Fatal("expected vm autoinstall preflight to fail while built-in plugin is disabled")
+	}
+	// Re-enabling restores CLI preflight.
+	if code := Main([]string{"--data-root", dataRoot, "plugin", "enable", "builtin.macos.autoinstall"}); code != 0 {
+		t.Fatalf("plugin enable builtin.macos.autoinstall exited %d", code)
+	}
+	if code := Main([]string{"--data-root", dataRoot, "vm", "autoinstall", "preflight", "demo"}); code != 0 {
+		t.Fatalf("vm autoinstall preflight after re-enable exited %d", code)
 	}
 }

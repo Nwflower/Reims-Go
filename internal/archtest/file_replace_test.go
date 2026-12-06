@@ -13,6 +13,9 @@ var renameOwners = map[string]bool{
 	"internal/app/ui_health.go":                       true, // log rotation
 	"internal/atomicfile/atomicfile.go":               true,
 	"internal/fetch/fetch.go":                         true, // download
+	"internal/fetch/validated.go":                     true, // validated restore image download
+	"internal/macos/autoinstall/ocr/fetch.go":         true, // download + macOS may not import atomicfile, see macosHostImports
+	"internal/macos/autoinstall/runner/checkpoint.go": true, // macOS may not import atomicfile, see macosHostImports
 	"internal/macos/installer/accelerated.go":         true, // download
 	"internal/macos/installer/hfs_image.go":           true, // disk image
 	"internal/macos/installer/oc_cache.go":            true, // download
@@ -24,7 +27,7 @@ var renameOwners = map[string]bool{
 	"internal/macos/reims/suspend_fileops_other.go":   true, // state and metadata commit together
 	"internal/macos/reims/suspend_fileops_windows.go": true, // state and metadata commit together
 	"internal/plugin/broker.go":                       true, // log rotation
-	"internal/plugin/pack.go":                         true, // archive
+	"internal/plugin/market/pack.go":                  true, // archive
 	"internal/plugin/package_rename_other.go":         true, // plugin directory
 	"internal/plugin/package_rename_windows.go":       true, // plugin directory
 	"internal/runtime/runtime.go":                     true, // runtime directory

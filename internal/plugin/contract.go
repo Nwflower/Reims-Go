@@ -53,6 +53,7 @@ var ContributionCatalog = map[string]ContractStatus{
 	"statusItems":    ContractExperimental,
 	"panels":         ContractStable,
 	"imageSources":   ContractStable,
+	"autoInstallers": ContractStable,
 	"views":          ContractStable,
 	"diagnostics":    ContractExperimental,
 }
@@ -147,7 +148,7 @@ var ThemeIconNames = []string{
 	"settings", "plugin", "folder", "logs", "screenshot", "fullscreen", "window",
 	"snapshot", "clone", "delete", "info", "warning", "error",
 	"vm.state.running", "vm.state.stopped", "vm.state.suspended", "vm.state.busy", "vm.state.error",
-	"guest-linux", "guest-windows", "guest-android", "remote-desktop", "terminal",
+	"guest-linux", "guest-windows", "guest-android", "remote-desktop", "remote-control", "terminal",
 }
 
 // GuestDriverFieldCatalog lists `guestDrivers[]` fields whose host support is
@@ -174,9 +175,18 @@ var HostCapabilityCatalog = map[string]ContractStatus{
 	"host.vm.spawn.ref":           ContractStable,
 	"host.vm.reportState":         ContractStable,
 	"driver.console":              ContractStable,
-	"host.download":               ContractStable,
-	"host.elevate.request":        ContractStable,
-	"host.secret.materialize":     ContractStable,
+	"host.download":                  ContractStable,
+	"host.download.timeouts":         ContractStable,
+	"host.download.customMirror":     ContractStable,
+	"host.elevate.request":           ContractStable,
+	"host.secret.materialize":        ContractStable,
+	"host.ui.confirm":                ContractStable,
+	"host.session":                   ContractStable,
+	"host.console.screenshot.region": ContractStable,
+	"host.vm.finishInstall":          ContractStable,
+	"host.vm.restart":                ContractStable,
+	"host.vm.telemetry":              ContractStable,
+	"event.vm.phaseChanged":          ContractStable,
 }
 
 // BridgeMethodSpec describes one plugin UI bridge method.
@@ -378,6 +388,31 @@ func validateUIContract(m Manifest) error {
 			if err := validateSafeManifestAsset(entry, ""); err != nil {
 				return fmt.Errorf("invalid image source %q entry %q: %w", src.ID, src.Entry, err)
 			}
+		}
+	}
+	seenAutoInstallers := map[string]bool{}
+	validFamilies := map[string]bool{"macos": true, "linux": true, "windows": true, "android": true}
+	for _, ai := range m.Contributes.AutoInstallers {
+		if !reContributionID.MatchString(ai.ID) {
+			return fmt.Errorf("invalid autoInstaller id %q", ai.ID)
+		}
+		if seenAutoInstallers[ai.ID] {
+			return fmt.Errorf("duplicate autoInstaller id %q", ai.ID)
+		}
+		seenAutoInstallers[ai.ID] = true
+		if !ai.Title.HasAny() {
+			return fmt.Errorf("autoInstaller %q is missing a localized title", ai.ID)
+		}
+		if len(ai.GuestFamilies) == 0 {
+			return fmt.Errorf("autoInstaller %q must declare at least one guest family", ai.ID)
+		}
+		for _, fam := range ai.GuestFamilies {
+			if !validFamilies[strings.ToLower(strings.TrimSpace(fam))] {
+				return fmt.Errorf("autoInstaller %q has unknown guest family %q", ai.ID, fam)
+			}
+		}
+		if strings.TrimSpace(m.Entry.Sidecar) == "" {
+			return fmt.Errorf("autoInstaller %q requires entry.sidecar", ai.ID)
 		}
 	}
 	perLocation := map[string]int{}

@@ -126,16 +126,26 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 	return m, nil
 }
 
-func (m *Manager) Registry() *Registry   { return m.registry }
-func (m *Manager) Broker() *Broker       { return m.broker }
+func (m *Manager) Registry() *Registry {
+	if m == nil {
+		return nil
+	}
+	return m.registry
+}
+func (m *Manager) Broker() *Broker {
+	if m == nil {
+		return nil
+	}
+	return m.broker
+}
 func (m *Manager) Assets() *AssetServer  { return m.assets }
 func (m *Manager) Layout() PluginsLayout { return m.layout }
 func (m *Manager) SafeMode() bool        { return m.safeMode }
 func (m *Manager) CrashDetected() bool   { return m.crashDetected }
 
 // NotifySidecar sends a fire-and-forget notification (such as
-// `download/progress`) to pluginID's running Sidecar. It never wakes an idle
-// Sidecar and is a no-op when there is none.
+// `download/progress`) to pluginID's running Sidecar or active in-process
+// endpoint. It never wakes an idle Sidecar and is a no-op when there is none.
 func (m *Manager) NotifySidecar(pluginID, method string, params any) {
 	if m == nil {
 		return
@@ -145,7 +155,146 @@ func (m *Manager) NotifySidecar(pluginID, method string, params any) {
 	m.mu.RUnlock()
 	if supervisor != nil {
 		supervisor.NotifyIfRunning(method, params)
+		return
 	}
+	if m.registry != nil {
+		if ep := m.registry.InProcessEndpoint(pluginID); ep != nil {
+			ep.Notify(method, params)
+		}
+	}
+}
+
+// NotifyRunningSidecars broadcasts a notification to every currently running
+// Sidecar and active in-process endpoint without waking idle Sidecars.
+func (m *Manager) NotifyRunningSidecars(method string, params any) {
+	if m == nil {
+		return
+	}
+	m.mu.RLock()
+	sups := make([]*SidecarSupervisor, 0, len(m.supervisors))
+	for _, sup := range m.supervisors {
+		if sup != nil {
+			sups = append(sups, sup)
+		}
+	}
+	m.mu.RUnlock()
+	for _, sup := range sups {
+		sup.NotifyIfRunning(method, params)
+	}
+	if m.registry != nil {
+		for _, ep := range m.registry.InProcessEndpoints() {
+			ep.Notify(method, params)
+		}
+	}
+}
+
+// CallSidecar invokes a JSON-RPC method on pluginID's Sidecar supervisor
+// (starting it lazily if needed) or active in-process endpoint.
+func (m *Manager) CallSidecar(ctx context.Context, pluginID, method string, params any, out any) error {
+	if m == nil {
+		return errors.New("plugin manager is unavailable")
+	}
+	m.mu.RLock()
+	supervisor := m.supervisors[pluginID]
+	m.mu.RUnlock()
+	if supervisor != nil {
+		return supervisor.Call(ctx, method, params, out)
+	}
+	if m.registry != nil {
+		if ep := m.registry.InProcessEndpoint(pluginID); ep != nil {
+			return ep.Call(ctx, method, params, out)
+		}
+	}
+	return fmt.Errorf("plugin %q has no active sidecar or in-process endpoint", pluginID)
+}
+
+// CallHostAPI invokes a host-owned reverse RPC handler on behalf of an active
+// in-process plugin. Built-in methods ("host/notify", "host/audit") go through
+// the broker directly, and all other methods dispatch to the same HostHandlers
+// map registered as Sidecar ExtraHandlers (where the host embedder wraps every
+// handler with catalog permission authorization, strict param decoding, and
+// audit logging).
+func (m *Manager) CallHostAPI(ctx context.Context, pluginID, method string, params any, out any) error {
+	if m == nil || m.registry == nil {
+		return errors.New("plugin manager is unavailable")
+	}
+	if !m.registry.IsActive(pluginID) {
+		return fmt.Errorf("plugin %q is not active", pluginID)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	var rawParams json.RawMessage
+	switch v := params.(type) {
+	case nil:
+		rawParams = json.RawMessage("{}")
+	case json.RawMessage:
+		if len(v) == 0 {
+			rawParams = json.RawMessage("{}")
+		} else {
+			rawParams = v
+		}
+	default:
+		b, err := json.Marshal(v)
+		if err != nil {
+			return fmt.Errorf("marshal host API params for %s: %w", method, err)
+		}
+		rawParams = b
+	}
+
+	var (
+		res any
+		err error
+	)
+	switch method {
+	case "host/notify":
+		if m.broker == nil {
+			return errors.New("broker unavailable")
+		}
+		var req struct {
+			Title string `json:"title"`
+			Body  string `json:"body"`
+		}
+		if err := json.Unmarshal(rawParams, &req); err != nil {
+			return err
+		}
+		res, err = map[string]any{"ok": true}, m.broker.Notify(pluginID, req.Title, req.Body)
+	case "host/audit":
+		if m.broker != nil {
+			if !m.broker.allowRate(pluginID) {
+				return fmt.Errorf("plugin %q exceeded audit rate limit", pluginID)
+			}
+			var req struct {
+				Message string `json:"message"`
+			}
+			_ = json.Unmarshal(rawParams, &req)
+			m.broker.Audit(pluginID, "PLUGIN", req.Message)
+		}
+		res = map[string]any{"ok": true}
+	default:
+		var handler RPCRequestHandler
+		if m.opts.HostHandlers != nil {
+			handler = m.opts.HostHandlers(pluginID)[method]
+		}
+		if handler == nil {
+			return fmt.Errorf("host API method %q is unavailable", method)
+		}
+		res, err = handler(ctx, rawParams)
+	}
+	if err != nil {
+		return err
+	}
+	if out != nil {
+		b, err := json.Marshal(res)
+		if err != nil {
+			return fmt.Errorf("marshal host API response for %s: %w", method, err)
+		}
+		if err := json.Unmarshal(b, out); err != nil {
+			return fmt.Errorf("decode host API response for %s: %w", method, err)
+		}
+	}
+	return nil
 }
 
 // ChannelSessionClosed tells pluginID's running Sidecar that one client

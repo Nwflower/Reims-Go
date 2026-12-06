@@ -390,16 +390,11 @@ func UserExtraArgs(currentExtraArgs string, ledger *ArgLedger) string {
 	return strings.Join(stripOwnedTokens(qmp.SplitArgs(currentExtraArgs), ledger), " ")
 }
 
-// ReconcileStartIntents strips previously owned fragments from currentExtraArgs
-// (preserving ALL unowned user args), arbitrates conflicts across new intents,
-// validates option allowlists & env prefixes, updates the ledger, and returns
-// the single merged extra-args string ready for one `reims-ctl set` call (§4.4).
-func ReconcileStartIntents(currentExtraArgs string, ledger *ArgLedger, activePlugins map[string]bool, intents []StartIntent) ReconcileResult {
-	return reconcileStartIntents(currentExtraArgs, ledger, activePlugins, "", intents)
-}
-
-// ReconcileStartIntentsForDriver additionally grants the owning driver control
-// of its own VM, without trusting other external plugins by ID prefix.
+// ReconcileStartIntentsForDriver strips previously owned fragments from
+// currentExtraArgs (preserving ALL unowned user args), arbitrates conflicts
+// across new intents, validates option allowlists & env prefixes, updates the
+// ledger, and returns the single merged extra-args string ready for one
+// `reims-ctl set` call (§4.4), granting driverOwner control of its own VM.
 func ReconcileStartIntentsForDriver(currentExtraArgs string, ledger *ArgLedger, activePlugins map[string]bool, driverOwner string, intents []StartIntent) ReconcileResult {
 	return reconcileStartIntents(currentExtraArgs, ledger, activePlugins, driverOwner, intents)
 }

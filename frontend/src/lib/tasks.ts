@@ -1,5 +1,6 @@
 import { t } from '../i18n'
 import { CachedInstaller, InstallerKind, InstallerPhase, Locale, Task } from '../types'
+import { vmRefKey } from './vmRef'
 
 // Match the finished-task retention period in internal/app/tasks.go.
 export const finishedTaskTTL = 10 * 60 * 1000
@@ -40,12 +41,21 @@ export function creatingVMTasks(all: Record<string, Task>, existingNames: Readon
     .sort((a, b) => a.started_at - b.started_at || a.subject.localeCompare(b.subject))
 }
 
+/** Match the driver-scoped VM key sent by the restore task emitter. */
+export function findRunningRestoreTask(tasks: Task[], driverID: string, name: string): Task | undefined {
+  const driver_id = driverID.trim()
+  if (!driver_id || !name.trim()) return undefined
+  const key = vmRefKey({ driver_id, name: name.trim() })
+  return tasks.find((task) => task.kind === 'vm-restore' && task.status === 'running' && task.vm === key)
+}
+
 /** Localized title; the upstream step (English) goes in the tooltip. */
 export function taskTitle(locale: Locale, task: Task): string {
   switch (task.kind) {
     case 'installer-download': return t(locale, 'taskDownload', { v: task.subject })
     case 'recovery-download': return t(locale, 'taskRecoveryDownload', { name: task.subject })
     case 'vm-create': return t(locale, 'taskCreate', { name: task.subject })
+    case 'vm-restore': return t(locale, 'taskRestoreVM', { name: task.subject })
     case 'runtime-install': return t(locale, 'taskRuntime', { v: task.subject })
     case 'app-update': return t(locale, 'taskAppUpdate', { v: task.subject })
     case 'plugin-download': return t(locale, 'taskPluginDownload', { name: task.subject })
@@ -67,7 +77,7 @@ export function isInstallerTask(task: Task): boolean {
 }
 
 export function taskInstallerKind(task: Task): InstallerKind | '' {
-  if (task.installer_kind === 'offline' || task.installer_kind === 'online') return task.installer_kind
+  if (task.installer_kind === 'offline' || task.installer_kind === 'online' || task.installer_kind === 'ipsw') return task.installer_kind
   if (task.kind === 'installer-download') return 'offline'
   if (task.kind === 'recovery-download') return 'online'
   return ''
@@ -112,6 +122,7 @@ function matchesCachedInstaller(item: CachedInstaller, task: Task): boolean {
   const kind = taskInstallerKind(task)
   if (!kind || kind !== item.kind) return false
   const v = taskInstallerVersion(task).toLowerCase()
+  if (kind === 'ipsw') return !!v && item.version?.toLowerCase() === v
   if (kind === 'offline') {
     if (item.version && item.version.toLowerCase() === v) return true
     return item.partial && !!v && !/^\d/.test(v) && matchesOnlineInstallerTitle(item.title, v)
@@ -151,11 +162,11 @@ function pickPrimaryInstallerTask(matches: Task[]): ActiveInstallerMatch | null 
   return { primary, waitingVMs, matchedIDs: sorted.map((x) => x.id) }
 }
 
-export function findActiveOfflineTask(tasks: Task[], version: string): ActiveInstallerMatch | null {
+export function findActiveInstallerTask(tasks: Task[], kind: InstallerKind, version: string): ActiveInstallerMatch | null {
   const want = version.trim().toLowerCase()
   if (!want) return null
   const matches = tasks.filter(
-    (x) => isActiveInstallerTask(x) && taskInstallerKind(x) === 'offline' && taskInstallerVersion(x).toLowerCase() === want,
+    (x) => isActiveInstallerTask(x) && taskInstallerKind(x) === kind && taskInstallerVersion(x).toLowerCase() === want,
   )
   return pickPrimaryInstallerTask(matches)
 }
@@ -184,7 +195,7 @@ export function groupUnmatchedInstallerTasks(activeTasks: Task[], matchedTaskIDs
 }
 
 export function taskStopAction(locale: Locale, task: Task): { kind: 'pause' | 'cancel'; label: string } {
-  if (task.kind === 'vm-create') return { kind: 'cancel', label: t(locale, 'cancelCreate') }
+  if (task.kind === 'vm-create' || task.kind === 'vm-restore') return { kind: 'cancel', label: t(locale, 'cancelCreate') }
   if (task.kind === 'app-update') return { kind: 'cancel', label: t(locale, 'updateCancel') }
   if (taskInstallerPhase(task) === 'queued') return { kind: 'cancel', label: t(locale, 'cancelQueue') }
   return { kind: 'pause', label: t(locale, 'pauseDownload') }

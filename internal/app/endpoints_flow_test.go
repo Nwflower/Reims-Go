@@ -152,6 +152,24 @@ func TestSSHTargetPrefersTheEndpoint(t *testing.T) {
 	}
 }
 
+func TestMacSSHTerminalLaunch(t *testing.T) {
+	for _, tc := range []struct {
+		host, user, want string
+	}{
+		{"", "", "ssh://127.0.0.1:2222"},
+		{"guest.local", "dev", "ssh://dev@guest.local:2222"},
+		{"2001:db8::1", "dev", "ssh://dev@[2001:db8::1]:2222"},
+	} {
+		spec, err := macSSHTerminalLaunch(tc.host, 2222, tc.user)
+		if err != nil || spec.exe != "/usr/bin/open" || !slices.Equal(spec.args, []string{tc.want}) {
+			t.Errorf("launch = %+v, %v; want %q", spec, err, tc.want)
+		}
+	}
+	if _, err := macSSHTerminalLaunch("example.com", 22, "-oProxyCommand"); err == nil {
+		t.Error("accepted a user resembling an SSH option")
+	}
+}
+
 func TestSSHHostAliasSeparatesDrivers(t *testing.T) {
 	mac := sshHostAlias("", "dev")
 	other := sshHostAlias("vendor.driver.linux", "dev")

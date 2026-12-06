@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Nwflower/reims-go/internal/plugin/sidecarproc"
 )
 
 const maxPluginLogBytes = 2 << 20 // 2 MiB log rotation threshold (§6.1)
@@ -26,7 +28,7 @@ type ManagedProcess struct {
 	// DriverID is empty only for legacy spawns that named no driver.
 	DriverID string
 	cmd      *exec.Cmd
-	job      *vmJob
+	job      *sidecarproc.VMJob
 	done     chan struct{}
 }
 
@@ -149,6 +151,11 @@ func netPermissionMatches(permission string, u *url.URL) bool {
 	return spec == host
 }
 
+// ErrNetOriginNotDeclared is returned by Broker.AuthorizeNetOrigin when the URL
+// is syntactically valid and safe (no userinfo, allowed scheme, active plugin,
+// within rate limits) but its origin is not listed in the plugin's net: grants.
+var ErrNetOriginNotDeclared = errors.New("network origin not declared")
+
 // AuthorizeNetOrigin checks that pluginID is active and may reach rawURL: the
 // URL must name a `net:` origin the plugin declared, use HTTPS (plain HTTP is
 // allowed for loopback only) and carry no user info.
@@ -194,7 +201,7 @@ func (b *Broker) AuthorizeNetOrigin(pluginID, rawURL string) error {
 		}
 	}
 	b.Audit(pluginID, "DENY", "undeclared network origin "+u.Scheme+"://"+u.Host)
-	return fmt.Errorf("plugin %q has not declared net:%s://%s", pluginID, u.Scheme, u.Host)
+	return fmt.Errorf("%w: plugin %q has not declared net:%s://%s", ErrNetOriginNotDeclared, pluginID, u.Scheme, u.Host)
 }
 
 func vmRefMapKey(driverID, name string) string {
@@ -479,15 +486,15 @@ func (b *Broker) SpawnManagedVMProcessWithRef(ctx context.Context, pluginID stri
 			cmd.Env = append(os.Environ(), env...)
 		}
 		if breakaway {
-			configureDetachedVMProcess(cmd)
+			sidecarproc.ConfigureDetachedVMProcess(cmd)
 		} else {
-			configureNestedVMProcess(cmd)
+			sidecarproc.ConfigureNestedVMProcess(cmd)
 		}
 		return cmd
 	}
 	cmd := build(true)
 	startErr := cmd.Start()
-	if startErr != nil && isBreakawayDenied(startErr) {
+	if startErr != nil && sidecarproc.IsBreakawayDenied(startErr) {
 		// The host itself runs in a job that forbids breakaway (some launchers
 		// and CI sandboxes do). Start the VM inside that job instead; it is
 		// still moved into its own per-VM job below.
@@ -500,7 +507,7 @@ func (b *Broker) SpawnManagedVMProcessWithRef(ctx context.Context, pluginID stri
 		return 0, startErr
 	}
 	pid := cmd.Process.Pid
-	job, jobErr := newVMJob()
+	job, jobErr := sidecarproc.NewVMJob()
 	if jobErr == nil {
 		if jobErr = job.Assign(pid); jobErr != nil {
 			job.Close()
@@ -512,7 +519,7 @@ func (b *Broker) SpawnManagedVMProcessWithRef(ctx context.Context, pluginID stri
 	if jobErr != nil {
 		b.Audit(pluginID, "JOB_ERR", fmt.Sprintf("vm=%s pid=%d: %v (only the launcher process is tracked)", vmName, pid, jobErr))
 	}
-	if err := resumeVMProcess(pid); err != nil {
+	if err := sidecarproc.ResumeVMProcess(pid); err != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 		job.Close()

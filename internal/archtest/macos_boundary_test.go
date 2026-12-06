@@ -20,7 +20,6 @@ var macosImporters = map[string]macosImporter{
 	"internal/app":            {test: true, why: "GUI composition root tests may exercise native macOS flows"},
 	"internal/datamigrate":    {src: true, test: true, why: "data layout v3 invokes and verifies the macOS-owned state and ledger migration"},
 	"internal/plugin/builtin": {src: true, why: "host Guest Tools bridge still uses reims argument helpers; guest registration moved to internal/macos/guest"},
-	"internal/guesttools":     {src: true, test: true, why: "mixed: host transport and clipboard next to the macOS guest agent image"},
 }
 
 // macosSourceFiles is the file-scoped native macOS boundary. plugins_flow.go
@@ -152,6 +151,14 @@ func TestMacOSDoesNotGainPrivateHostDependencies(t *testing.T) {
 		}
 		for _, dir := range s.imports() {
 			if name, ok := strings.CutPrefix(dir, "internal/"); ok && !isMacOSDir(dir) {
+				if s.rel == "internal/macos/installer/restore_image.go" && name == "fetch" {
+					// Native restore transfer shares the client's validated HTTP cache path.
+					continue
+				}
+				if s.dir() == "internal/macos/applevz" && name == "atomicfile" {
+					// The native backend owns its settings and uses the common safe replacement primitive.
+					continue
+				}
 				found[name] = append(found[name], s.rel)
 			}
 		}

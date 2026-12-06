@@ -8,8 +8,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -146,7 +148,8 @@ func resumeWithOptions(ctx context.Context, client *http.Client, url, final stri
 	}
 	part := final + ".part"
 
-	// Try the active downloader plugin first unless bypassed for security-sensitive paths.
+	// Try the active downloader first unless this transfer requires the
+	// caller's HTTP client (for example, plugin market downloads).
 	if !opts.BypassDownloader {
 		if prov := activeDownloader(); prov != nil {
 			err := prov.Download(ctx, downloader.Request{
@@ -158,23 +161,46 @@ func resumeWithOptions(ctx context.Context, client *http.Client, url, final stri
 			}, func(p downloader.Progress) {
 				onProgress(p.Done, p.Total)
 			})
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
 			if err == nil {
-				if got, herr := FileSHA256(part); herr == nil && strings.EqualFold(got, want) {
-					if rerr := os.Rename(part, final); rerr != nil {
-						return "", rerr
+				got, hashErr := FileSHA256(part)
+				switch {
+				case hashErr != nil:
+					err = hashErr
+				case !strings.EqualFold(got, want):
+					err = fmt.Errorf("SHA256 mismatch (got %s, want %s)", got, want)
+				default:
+					if err := os.Rename(part, final); err != nil {
+						return "", err
 					}
 					return final, nil
 				}
 			}
-			if ctx.Err() != nil {
-				return "", ctx.Err()
+			// A parallel partial can contain holes. Discard its checkpoint
+			// together with the file before the HTTP client starts over.
+			providerErr := fmt.Errorf("download %s (%s): %w", name, prov.ID(), err)
+			if err := downloader.DiscardPartial(part); err != nil {
+				return "", errors.Join(providerErr, err)
 			}
-			// Clean up any partial multi-range file before single-stream fallback so
-			// sequential append doesn't concatenate onto sparse holes.
-			_ = os.Remove(part)
+			log.Printf("[fetch] downloader %s failed for %s; retrying with the HTTP client", prov.ID(), name)
+			path, err := resumeHTTP(ctx, client, url, final, size, want, onProgress, opts)
+			if err != nil {
+				return "", errors.Join(providerErr, err)
+			}
+			return path, nil
 		}
 	}
+	return resumeHTTP(ctx, client, url, final, size, want, onProgress, opts)
+}
 
+func resumeHTTP(ctx context.Context, client *http.Client, url, final string, size int64, want string, onProgress Progress, opts ResumeOptions) (string, error) {
+	name := filepath.Base(final)
+	part := final + ".part"
+	if err := downloader.PrepareHTTPResume(part); err != nil {
+		return "", err
+	}
 	for attempt := 0; ; attempt++ {
 		var have int64
 		if st, err := os.Stat(part); err == nil {

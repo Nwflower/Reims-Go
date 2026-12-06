@@ -29,8 +29,8 @@ func TestServerLocaleHandshakeAndHotUpdate(t *testing.T) {
 	var changedCount atomic.Int32
 	var lastChangedLocale atomic.Value
 	srv.OnLocaleChanged(func(ev LocaleChangedEvent) {
-		changedCount.Add(1)
 		lastChangedLocale.Store(ev.Locale)
+		changedCount.Add(1)
 	})
 
 	ctx, cancel := context.WithCancel(context.Background())

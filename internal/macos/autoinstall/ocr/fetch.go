@@ -1,0 +1,462 @@
+package ocr
+
+import (
+	"archive/zip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+)
+
+func isSafeAssetFilename(name string) bool {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" || trimmed == "." || trimmed == ".." {
+		return false
+	}
+	if strings.ContainsAny(trimmed, `/\`) || filepath.Base(trimmed) != trimmed {
+		return false
+	}
+	return true
+}
+
+// AssetSpec describes one pinned Apache-2.0 RapidOCR ONNX file or bundle with
+// ordered HTTPS mirrors (China-first fallback to GitHub) and a fixed SHA-256.
+type AssetSpec struct {
+	Name    string   `json:"name"`
+	SHA256  string   `json:"sha256"`
+	Size    int64    `json:"size,omitempty"`
+	Mirrors []string `json:"mirrors"`
+}
+
+// DownloadOptions controls fast mirror failover and custom mirror approval.
+type DownloadOptions struct {
+	URL               string
+	SHA256            string
+	Dest              string
+	Size              int64
+	Label             string
+	ConnectTimeoutMS  int
+	StallTimeoutMS    int
+	AllowCustomMirror bool
+}
+
+// HostDownloader abstracts `host/download.start` so failover logic is unit-tested
+// without external network access.
+type HostDownloader interface {
+	DownloadAndWait(ctx context.Context, opts DownloadOptions) (string, error)
+}
+
+// DefaultRapidOCRAssets returns the ordered Apache-2.0 upstream PP-OCRv4 mobile
+// + RapidOcrOnnx release specs. Custom mirrors or an offline zip bundle override
+// or bypass these URLs while enforcing the same SHA-256 verification discipline.
+func DefaultRapidOCRAssets() []AssetSpec {
+	return []AssetSpec{
+		{
+			Name: "ch_PP-OCRv4_det_infer.onnx",
+			Mirrors: []string{
+				"https://modelscope.cn/models/RapidAI/RapidOCR/resolve/master/onnx/PP-OCRv4/det/ch_PP-OCRv4_det_infer.onnx",
+				"https://hf-mirror.com/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_det_infer.onnx",
+				"https://github.com/RapidAI/RapidOCR/releases/download/v1.1.0/ch_PP-OCRv4_det_infer.onnx",
+			},
+		},
+		{
+			Name: "ch_ppocr_mobile_v2.0_cls_infer.onnx",
+			Mirrors: []string{
+				"https://modelscope.cn/models/RapidAI/RapidOCR/resolve/master/onnx/PP-OCRv4/cls/ch_ppocr_mobile_v2.0_cls_infer.onnx",
+				"https://hf-mirror.com/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_ppocr_mobile_v2.0_cls_infer.onnx",
+				"https://github.com/RapidAI/RapidOCR/releases/download/v1.1.0/ch_ppocr_mobile_v2.0_cls_infer.onnx",
+			},
+		},
+		{
+			Name: "ch_PP-OCRv4_rec_infer.onnx",
+			Mirrors: []string{
+				"https://modelscope.cn/models/RapidAI/RapidOCR/resolve/master/onnx/PP-OCRv4/rec/ch_PP-OCRv4_rec_infer.onnx",
+				"https://hf-mirror.com/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_rec_infer.onnx",
+				"https://github.com/RapidAI/RapidOCR/releases/download/v1.1.0/ch_PP-OCRv4_rec_infer.onnx",
+			},
+		},
+		{
+			Name: "ppocr_keys_v1.txt",
+			Mirrors: []string{
+				"https://modelscope.cn/models/RapidAI/RapidOCR/resolve/master/paddle/PP-OCRv4/rec/ch_PP-OCRv4_rec_infer/ppocr_keys_v1.txt",
+				"https://hf-mirror.com/SWHL/RapidOCR/resolve/main/PP-OCRv4/ppocr_keys_v1.txt",
+				"https://github.com/RapidAI/RapidOcrOnnx/raw/main/models/ppocr_keys_v1.txt",
+			},
+		},
+	}
+}
+
+// HasPinnedDefaultRapidOCRAssets reports whether DefaultRapidOCRAssets contains
+// a complete runnable RapidOCR bundle (including RapidOcrOnnx.dll) with pinned
+// SHA-256 digests so one-click online download can succeed safely.
+func HasPinnedDefaultRapidOCRAssets() bool {
+	assets := DefaultRapidOCRAssets()
+	if len(assets) == 0 {
+		return false
+	}
+	hasDLL := false
+	for _, spec := range assets {
+		if strings.TrimSpace(spec.Name) == "" || strings.TrimSpace(spec.SHA256) == "" || len(spec.Mirrors) == 0 {
+			return false
+		}
+		if spec.Name == "RapidOcrOnnx.dll" {
+			hasDLL = true
+		}
+	}
+	return hasDLL
+}
+
+// FetchAssetWithFallback downloads spec into destDir/spec.Name trying mirrors in
+// order with fast failover timeouts (5s connect, 15s idle read). If customMirror
+// is set, it is tried first with AllowCustomMirror=true (host requires user confirmation).
+// Every candidate is verified against spec.SHA256 before moving into place.
+func FetchAssetWithFallback(ctx context.Context, dl HostDownloader, destDir string, spec AssetSpec, customMirror string) (string, error) {
+	if dl == nil {
+		return "", errors.New("host downloader is unavailable")
+	}
+	spec.Name = strings.TrimSpace(spec.Name)
+	if !isSafeAssetFilename(spec.Name) {
+		return "", fmt.Errorf("invalid asset name %q", spec.Name)
+	}
+	if strings.TrimSpace(destDir) == "" {
+		return "", errors.New("destination directory is required")
+	}
+	wantHash := strings.ToLower(strings.TrimSpace(spec.SHA256))
+	if wantHash == "" {
+		return "", fmt.Errorf("asset %s is missing a pinned SHA-256 digest", spec.Name)
+	}
+
+	type candidate struct {
+		url    string
+		custom bool
+	}
+	var candidates []candidate
+	if prefix := strings.TrimSpace(customMirror); prefix != "" {
+		u, err := url.Parse(prefix)
+		if err != nil || (u.Scheme != "https" && !isLoopback(u.Hostname())) || u.Host == "" {
+			return "", fmt.Errorf("invalid custom HTTPS mirror %q", customMirror)
+		}
+		candidates = append(candidates, candidate{
+			url:    strings.TrimRight(prefix, "/") + "/" + spec.Name,
+			custom: true,
+		})
+	}
+	for _, m := range spec.Mirrors {
+		if trimmed := strings.TrimSpace(m); trimmed != "" {
+			candidates = append(candidates, candidate{url: trimmed, custom: false})
+		}
+	}
+	if len(candidates) == 0 {
+		return "", fmt.Errorf("no download mirrors configured for %s", spec.Name)
+	}
+
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		return "", err
+	}
+	finalDest := filepath.Join(destDir, spec.Name)
+	if ok, _ := VerifyFileSHA256(finalDest, wantHash); ok {
+		if err := recordRapidOCRManifestEntry(destDir, spec.Name, wantHash); err != nil {
+			return "", err
+		}
+		return finalDest, nil
+	}
+
+	var errs []string
+	for _, cand := range candidates {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		partDest := filepath.Join(destDir, spec.Name+".dl")
+		_ = os.Remove(partDest)
+		gotPath, err := dl.DownloadAndWait(ctx, DownloadOptions{
+			URL:               cand.url,
+			SHA256:            wantHash,
+			Dest:              partDest,
+			Size:              spec.Size,
+			Label:             "RapidOCR: " + spec.Name,
+			ConnectTimeoutMS:  5000,
+			StallTimeoutMS:    15000,
+			AllowCustomMirror: cand.custom,
+		})
+		if err != nil {
+			_ = os.Remove(partDest)
+			errs = append(errs, fmt.Sprintf("%s: %v", cand.url, err))
+			continue
+		}
+		if gotPath == "" {
+			gotPath = partDest
+		}
+		ok, actual := VerifyFileSHA256(gotPath, wantHash)
+		if !ok {
+			_ = os.Remove(gotPath)
+			errs = append(errs, fmt.Sprintf("%s: sha256 mismatch (got %s, want %s)", cand.url, actual, wantHash))
+			continue
+		}
+		if err := os.Rename(gotPath, finalDest); err != nil {
+			_ = os.Remove(gotPath)
+			return "", err
+		}
+		if err := recordRapidOCRManifestEntry(destDir, spec.Name, wantHash); err != nil {
+			return "", err
+		}
+		return finalDest, nil
+	}
+	return "", fmt.Errorf("all RapidOCR mirrors failed for %s: %s", spec.Name, strings.Join(errs, "; "))
+}
+
+// ImportOfflineBundle verifies a locally downloaded RapidOCR .zip archive against
+// expectedSHA256 (required), extracts the required DLL/ONNX model files safely
+// with zip-slip protection, and atomically places them into <dataDir>/ocr/.
+func ImportOfflineBundle(zipPath, dataDir, expectedSHA256 string) (string, error) {
+	dataDir = strings.TrimSpace(dataDir)
+	if dataDir == "" {
+		return "", errors.New("plugin data directory is required for offline OCR bundle import")
+	}
+	want := strings.ToLower(strings.TrimSpace(expectedSHA256))
+	if want == "" {
+		return "", errors.New("expected SHA-256 digest is required for offline OCR bundle import")
+	}
+	ok, actual := VerifyFileSHA256(zipPath, want)
+	if !ok {
+		return "", fmt.Errorf("offline bundle SHA-256 mismatch: got %s, want %s", actual, want)
+	}
+
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return "", fmt.Errorf("open zip bundle: %w", err)
+	}
+	defer zr.Close()
+
+	ocrDir := filepath.Join(strings.TrimSpace(dataDir), "ocr")
+	stageDir := ocrDir + ".staging"
+	_ = os.RemoveAll(stageDir)
+	if err := os.MkdirAll(stageDir, 0o755); err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(stageDir)
+
+	allowedFiles := map[string]bool{
+		"RapidOcrOnnx.dll":                    true,
+		"onnxruntime.dll":                     true,
+		"ch_PP-OCRv4_det_infer.onnx":          true,
+		"ch_ppocr_mobile_v2.0_cls_infer.onnx": true,
+		"ch_PP-OCRv4_rec_infer.onnx":          true,
+		"ppocr_keys_v1.txt":                   true,
+		"LICENSE":                             true,
+		"NOTICE":                              true,
+	}
+
+	const maxUncompressed = 128 << 20
+	var totalBytes int64
+	seen := make(map[string]string, len(allowedFiles))
+	extractedHashes := make(map[string]string, len(allowedFiles))
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		if f.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("zip symlink entry is not allowed: %s", f.Name)
+		}
+		if filepath.IsAbs(f.Name) || strings.Contains(f.Name, ":") {
+			return "", fmt.Errorf("zip entry uses absolute path: %s", f.Name)
+		}
+		normalized := strings.ReplaceAll(f.Name, "\\", "/")
+		clean := path.Clean(normalized)
+		if clean == ".." || strings.HasPrefix(clean, "../") || strings.HasPrefix(clean, "/") || strings.Contains(clean, "/../") {
+			return "", fmt.Errorf("zip entry escapes target directory: %s", f.Name)
+		}
+		base := path.Base(clean)
+		if !allowedFiles[base] {
+			continue
+		}
+		if prev, dup := seen[base]; dup {
+			return "", fmt.Errorf("offline bundle contains duplicate entry for %s (%s and %s)", base, prev, f.Name)
+		}
+		seen[base] = f.Name
+		rc, err := f.Open()
+		if err != nil {
+			return "", err
+		}
+		outPath := filepath.Join(stageDir, base)
+		outFile, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		if err != nil {
+			_ = rc.Close()
+			return "", err
+		}
+		fileHash := sha256.New()
+		n, copyErr := io.Copy(io.MultiWriter(outFile, fileHash), io.LimitReader(rc, maxUncompressed-totalBytes+1))
+		closeErr := outFile.Close()
+		_ = rc.Close()
+		totalBytes += n
+		if copyErr != nil {
+			return "", copyErr
+		}
+		if closeErr != nil {
+			return "", closeErr
+		}
+		if totalBytes > maxUncompressed {
+			return "", errors.New("offline OCR bundle exceeds maximum uncompressed size")
+		}
+		extractedHashes[base] = strings.ToLower(hex.EncodeToString(fileHash.Sum(nil)))
+	}
+
+	for _, req := range []string{"RapidOcrOnnx.dll", "ch_PP-OCRv4_det_infer.onnx", "ch_PP-OCRv4_rec_infer.onnx", "ppocr_keys_v1.txt"} {
+		if st, err := os.Stat(filepath.Join(stageDir, req)); err != nil || st.Size() == 0 {
+			return "", fmt.Errorf("offline bundle missing required file %s", req)
+		}
+	}
+	if dllImportsLibrary(filepath.Join(stageDir, "RapidOcrOnnx.dll"), "onnxruntime.dll") {
+		if st, err := os.Stat(filepath.Join(stageDir, "onnxruntime.dll")); err != nil || st.Size() == 0 {
+			return "", errors.New("offline bundle missing required dependency onnxruntime.dll for RapidOcrOnnx.dll")
+		}
+	}
+
+	if err := os.MkdirAll(ocrDir, 0o755); err != nil {
+		return "", err
+	}
+	entries, err := os.ReadDir(stageDir)
+	if err != nil {
+		return "", err
+	}
+	for _, e := range entries {
+		src := filepath.Join(stageDir, e.Name())
+		dst := filepath.Join(ocrDir, e.Name())
+		_ = os.Remove(dst)
+		if err := os.Rename(src, dst); err != nil {
+			return "", err
+		}
+	}
+	// Remove any stale previously imported optional files (e.g. onnxruntime.dll or
+	// cls model from an earlier bundle) not present in this replacement bundle so
+	// manifest verification stays consistent across re-imports.
+	for name := range allowedFiles {
+		if _, kept := extractedHashes[name]; !kept {
+			_ = os.Remove(filepath.Join(ocrDir, name))
+		}
+	}
+	if err := writeRapidOCRManifest(ocrDir, extractedHashes); err != nil {
+		return "", err
+	}
+	return ocrDir, nil
+}
+
+const rapidOCRManifestFilename = "manifest.json"
+
+type rapidOCRManifest struct {
+	Files map[string]string `json:"files"`
+}
+
+func loadRapidOCRManifest(dir string) (rapidOCRManifest, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, rapidOCRManifestFilename))
+	if err != nil {
+		return rapidOCRManifest{}, err
+	}
+	var m rapidOCRManifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return rapidOCRManifest{}, err
+	}
+	if len(m.Files) == 0 {
+		return rapidOCRManifest{}, errors.New("empty RapidOCR integrity manifest")
+	}
+	return m, nil
+}
+
+func writeRapidOCRManifest(dir string, files map[string]string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	normalized := make(map[string]string, len(files))
+	for k, v := range files {
+		if isSafeAssetFilename(k) && strings.TrimSpace(v) != "" {
+			normalized[k] = strings.ToLower(strings.TrimSpace(v))
+		}
+	}
+	raw, err := json.MarshalIndent(rapidOCRManifest{Files: normalized}, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmpPath := filepath.Join(dir, rapidOCRManifestFilename+".tmp")
+	finalPath := filepath.Join(dir, rapidOCRManifestFilename)
+	if err := os.WriteFile(tmpPath, raw, 0o644); err != nil {
+		return err
+	}
+	_ = os.Remove(finalPath)
+	if err := os.Rename(tmpPath, finalPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
+func recordRapidOCRManifestEntry(dir, name, sha256Hex string) error {
+	if !isSafeAssetFilename(name) || strings.TrimSpace(sha256Hex) == "" {
+		return nil
+	}
+	m, err := loadRapidOCRManifest(dir)
+	if err != nil || m.Files == nil {
+		m.Files = map[string]string{}
+	}
+	m.Files[name] = strings.ToLower(strings.TrimSpace(sha256Hex))
+	return writeRapidOCRManifest(dir, m.Files)
+}
+
+// verifyRapidOCRManifest verifies that every required RapidOCR file (and any
+// present optional DLL/model file) matches the SHA-256 recorded at import or
+// verified download time before loading RapidOcrOnnx.dll into the host process.
+func verifyRapidOCRManifest(dir string, requiredFiles, optionalFiles []string) error {
+	m, err := loadRapidOCRManifest(dir)
+	if err != nil {
+		return fmt.Errorf("RapidOCR integrity manifest missing or invalid (re-import bundle): %w", err)
+	}
+	checkFile := func(name string) error {
+		want := strings.ToLower(strings.TrimSpace(m.Files[name]))
+		if want == "" {
+			return fmt.Errorf("RapidOCR file %s is not attested in %s (re-import bundle)", name, rapidOCRManifestFilename)
+		}
+		if ok, actual := VerifyFileSHA256(filepath.Join(dir, name), want); !ok {
+			return fmt.Errorf("RapidOCR file %s failed SHA-256 verification before load (got %s, want %s)", name, actual, want)
+		}
+		return nil
+	}
+	for _, name := range requiredFiles {
+		if err := checkFile(name); err != nil {
+			return err
+		}
+	}
+	for _, name := range optionalFiles {
+		if st, err := os.Stat(filepath.Join(dir, name)); err == nil && !st.IsDir() {
+			if err := checkFile(name); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// VerifyFileSHA256 computes the SHA-256 of path and compares it with wantHex.
+func VerifyFileSHA256(path, wantHex string) (bool, string) {
+	f, err := os.Open(path)
+	if err != nil {
+		return false, ""
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return false, ""
+	}
+	actual := strings.ToLower(hex.EncodeToString(h.Sum(nil)))
+	return actual == strings.ToLower(strings.TrimSpace(wantHex)), actual
+}
+
+func isLoopback(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	return h == "localhost" || h == "127.0.0.1" || h == "::1"
+}

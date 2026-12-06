@@ -16,7 +16,8 @@ import (
 // stopping and every pollSteady otherwise; each tick runs one `reims-ctl list`.
 // Start, stop and delete call wakePoll so their result shows up at once.
 const (
-	pollBusy = 2 * time.Second
+	pollSessionDiscover = 500 * time.Millisecond
+	pollBusy            = 2 * time.Second
 	// Exits are caught at once by watchExits and GUI actions call wakePoll, so
 	// the steady tick only has to notice VMs started or removed elsewhere (CLI).
 	pollSteady = 10 * time.Second
@@ -63,6 +64,11 @@ func (a *App) pollVMs(ctx context.Context) {
 			next = pollBusy
 		}
 		a.mu.Unlock()
+		if a.hasUnboundAgentSession() {
+			next = pollSessionDiscover
+		} else if next > pollBusy && a.hasActiveAgentSessions() {
+			next = pollBusy
+		}
 		timer.Reset(next)
 		// reims-ctl keeps its state in the data folder; leave it alone until
 		// setup has chosen one, and while it is open read-only.
@@ -127,6 +133,8 @@ func (p *vmPoller) tick(ctx context.Context) {
 		svc.SetTargets(targets)
 	}
 	a.syncFullscreenHotkeyTargets()
+	a.trackVMPhaseTransitions(vms)
+	a.syncAgentSessionsOnPoll()
 	if tm != nil {
 		tm.UpdateTooltip(trayTooltip(loc, vms))
 	}
@@ -238,6 +246,8 @@ func (a *App) forgetVM(key string) {
 	a.mu.Lock()
 	delete(a.transitions, key)
 	delete(a.pendingChanges, key)
+	delete(a.guideRecheckVMs, name)
+	delete(a.pendingGuideHandoffs, name)
 	gt := a.guestTools
 	a.mu.Unlock()
 	if !parsed || ref.DriverID == driver.BuiltinReimsMacOSDriverID {

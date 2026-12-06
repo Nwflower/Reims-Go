@@ -737,7 +737,9 @@ func patchQcow2ViaRawWith(ctx context.Context, qcow2Path, qemuImgPath string, en
 			return false, fmt.Errorf("replace opencore image: %w", berr)
 		}
 		if rerr := os.Rename(qcowTmp, qcow2Path); rerr != nil {
-			_ = os.Rename(bak, qcow2Path)
+			if rbErr := os.Rename(bak, qcow2Path); rbErr != nil {
+				return false, fmt.Errorf("replace opencore image: %w (rollback from %s also failed: %v)", rerr, bak, rbErr)
+			}
 			return false, fmt.Errorf("replace opencore image: %w", rerr)
 		}
 		_ = os.Remove(bak)

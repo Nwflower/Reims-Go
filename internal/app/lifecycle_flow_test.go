@@ -1,12 +1,9 @@
 package app
 
 import (
-	"bufio"
 	"context"
 	"errors"
-	"fmt"
 	"io"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,12 +12,10 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
-	"github.com/Nwflower/reims-go/internal/i18n"
 	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
 	"github.com/Nwflower/reims-go/internal/macos/macosdriver"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/plugin"
-	"github.com/Nwflower/reims-go/internal/qmp"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	"github.com/Nwflower/reims-go/internal/tray"
 	"github.com/Nwflower/reims-go/internal/vmstart"
@@ -64,101 +59,6 @@ func TestMacOSLaunchUsesLatestRuntimeSelection(t *testing.T) {
 				t.Fatalf("expected a launch attempt with %q, got %v", want.ControlPath(), err)
 			}
 		}
-	}
-}
-
-func TestPrepareLegacyColdStart(t *testing.T) {
-	log := func(line string) { t.Log(line) }
-	t.Run("recoverable snapshot", func(t *testing.T) {
-		dir := t.TempDir()
-		state := reims.SuspendStatePath(dir) + ".tmp"
-		meta := reims.SuspendMetaPath(dir) + ".tmp"
-		for _, path := range []string{state, meta} {
-			if err := os.WriteFile(path, []byte("snapshot data"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		err := prepareLegacyColdStart(t.Context(), i18n.EnUS, "mac", "", reims.VMDetail{Directory: dir, State: "stopped"}, log)
-		var coded *i18n.CodedError
-		if !errors.As(err, &coded) || coded.Code != "E_VM_SUSPENDED" || coded.Key != "err.suspend.action_blocked" {
-			t.Fatalf("legacy cold start = %v, want E_VM_SUSPENDED", err)
-		}
-		if !reims.HasSuspendState(dir) {
-			t.Fatal("recoverable snapshot was removed")
-		}
-	})
-
-	t.Run("inspection error", func(t *testing.T) {
-		dir := t.TempDir()
-		staged := reims.SuspendStatePath(dir) + ".tmp"
-		if err := os.WriteFile(staged, []byte("snapshot data"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Mkdir(reims.SuspendMetaPath(dir)+".tmp", 0o700); err != nil {
-			t.Fatal(err)
-		}
-		err := prepareLegacyColdStart(t.Context(), i18n.EnUS, "mac", "", reims.VMDetail{Directory: dir, State: "stopped"}, log)
-		if !errors.Is(err, reims.ErrSuspendArtifactsUncertain) {
-			t.Fatalf("legacy cold start = %v, want inspection error", err)
-		}
-		if data, err := os.ReadFile(staged); err != nil || string(data) != "snapshot data" {
-			t.Fatalf("staged state = %q, %v", data, err)
-		}
-	})
-
-	for _, tt := range []struct {
-		name, dir string
-	}{
-		{"postmigrate", "."},
-		{"postmigrate on short socket for long VM directory", strings.Repeat("v", 100)},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Chdir(t.TempDir())
-			const name, tmpDir = "mac", "tmp"
-			if err := os.MkdirAll(tt.dir, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			staged := reims.SuspendStatePath(tt.dir) + ".tmp"
-			if err := os.WriteFile(staged, []byte("snapshot data"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			socket := qmp.SocketPathForVM(tt.dir, name, tmpDir)
-			if err := os.MkdirAll(filepath.Dir(socket), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			ln, err := net.Listen("unix", socket)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = ln.Close() })
-			if tt.dir != "." {
-				if _, err := os.Lstat(qmp.SocketPath(tt.dir)); !os.IsNotExist(err) {
-					t.Fatalf("unexpected VM directory socket: %v", err)
-				}
-			}
-			go func() {
-				conn, err := ln.Accept()
-				if err != nil {
-					return
-				}
-				defer conn.Close()
-				_, _ = fmt.Fprintln(conn, `{"QMP":{}}`)
-				sc := bufio.NewScanner(conn)
-				if sc.Scan() {
-					_, _ = fmt.Fprintln(conn, `{"return":{}}`)
-				}
-				if sc.Scan() {
-					_, _ = fmt.Fprintln(conn, `{"return":{"running":false,"status":"postmigrate"}}`)
-				}
-			}()
-			err = prepareLegacyColdStart(t.Context(), i18n.EnUS, name, tmpDir, reims.VMDetail{Directory: tt.dir, State: "stopped"}, log)
-			if err == nil || !strings.Contains(err.Error(), "QEMU is still active (QMP status: postmigrate)") {
-				t.Fatalf("legacy cold start = %v, want active QEMU error", err)
-			}
-			if data, err := os.ReadFile(staged); err != nil || string(data) != "snapshot data" {
-				t.Fatalf("staged state = %q, %v", data, err)
-			}
-		})
 	}
 }
 
@@ -215,6 +115,41 @@ func (d *appSecondDriver) Delete(context.Context, string, bool, io.Writer, io.Wr
 func (d *appSecondDriver) InvokeAction(_ context.Context, _ string, action string, _ map[string]any) (any, error) {
 	d.actions = append(d.actions, action)
 	return d.actionResults[action], nil
+}
+
+type nativeViewerDriver struct {
+	*appSecondDriver
+	shown string
+}
+
+func (d *nativeViewerDriver) ShowWindow(_ context.Context, name string) error {
+	d.shown = name
+	return nil
+}
+
+func TestHostedViewerIsOpenedThroughTheOwningDriver(t *testing.T) {
+	const id = "test.driver.viewer"
+	drv := &nativeViewerDriver{appSecondDriver: &appSecondDriver{id: id, vms: []driver.VMInfo{{
+		Name: "desktop", State: "running", Capabilities: []string{driver.CapHosted, driver.CapWindow},
+	}}}}
+	reg := plugin.NewRegistry(nil)
+	if err := reg.Register(plugin.PluginDef{Manifest: plugin.Manifest{ID: id, Version: "1.0.0"},
+		Source: plugin.SourceBuiltin, Desired: true, Activate: func(_ context.Context, sc *plugin.Scope) error {
+			reg.RegisterGuestDriver(sc, id, drv)
+			return nil
+		}}); err != nil {
+		t.Fatal(err)
+	}
+	reg.Reconcile(t.Context())
+	router := driver.NewRouter(reg, nil)
+	a := &App{driverRouter: router, lifecycleSvc: vmlifecycle.New(reg, router, nil)}
+	if err := a.FocusVMWindow(id, "desktop"); err != nil || drv.shown != "desktop" {
+		t.Fatalf("focus hosted viewer: shown=%q, err=%v", drv.shown, err)
+	}
+	drv.shown, drv.vms[0].State = "", "stopped"
+	if err := a.FocusVMWindow(id, "desktop"); err == nil || drv.shown != "" {
+		t.Fatalf("focus stopped VM: shown=%q, err=%v", drv.shown, err)
+	}
 }
 
 func TestAppSecondDriverUserEntry(t *testing.T) {
@@ -354,6 +289,48 @@ func TestSameNameVMsAcrossDriversStayIndependent(t *testing.T) {
 	a.trayVMAction(lin.id, "dup", tray.ActRestart)
 	if lin.stops != 1 || lin.starts != 1 || mac.stops != 1 || mac.starts != 1 {
 		t.Fatalf("tray restart: mac stops=%d starts=%d, linux stops=%d starts=%d", mac.stops, mac.starts, lin.stops, lin.starts)
+	}
+}
+
+func TestDeleteVMClearsTelemetryAndAgentSession(t *testing.T) {
+	const driverID = "test.driver.cleanup"
+	drv := &appSecondDriver{
+		id:  driverID,
+		vms: []driver.VMInfo{{Name: "dev", DriverID: driverID, Directory: t.TempDir(), State: "stopped"}},
+	}
+	reg := plugin.NewRegistry(nil)
+	if err := reg.Register(plugin.PluginDef{
+		Manifest: plugin.Manifest{ID: "test.cleanup", Version: "1.0.0"},
+		Source:   plugin.SourceBuiltin, Desired: true,
+		Activate: func(_ context.Context, sc *plugin.Scope) error {
+			reg.RegisterGuestDriver(sc, driverID, drv)
+			return nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reg.Reconcile(context.Background())
+	a := &App{
+		cfg:            &config.Config{DataRoot: t.TempDir()},
+		lifecycleSvc:   vmlifecycle.New(reg, driver.NewRouter(reg, nil), nil),
+		transitions:    map[string]string{},
+		pendingChanges: map[string][]PendingChange{},
+	}
+	key := drv.vms[0].Ref().Key()
+	a.recordTelemetryMilestone(key, "boot")
+	a.beginAgentSession(nil, "test.plugin", drv.vms[0], "Auto", "stage1", "manual", true)
+
+	if err := a.DeleteVM(driverID, "dev", false); err != nil {
+		t.Fatal(err)
+	}
+	if a.hasActiveAgentSession(key) {
+		t.Fatal("agent session remained active after deleting VM")
+	}
+	a.telemetryMu.Lock()
+	_, hasTelemetry := a.vmTelemetry[key]
+	a.telemetryMu.Unlock()
+	if hasTelemetry {
+		t.Fatal("telemetry state remained after deleting VM")
 	}
 }
 

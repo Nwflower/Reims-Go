@@ -10,6 +10,8 @@ Reims-Go 是面向 Windows x86-64 的免编译 macOS 虚拟机桌面启动器与
 
 Reims-Go 发布的便携运行时基于团队独立维护的 `reims-go/reims-vgpu` 和 `reims-go/qemu-reims-vgpu` 构建。运行时维护仓库通过 `vendor/qemu` 固定团队 QEMU 仓库的提交，并负责编译、依赖补丁、打包和预览发布。 [运行时维护仓库](https://github.com/reims-go/reims-vgpu) · [QEMU 维护仓库](https://github.com/reims-go/qemu-reims-vgpu) · [运行时构建流程](https://github.com/reims-go/reims-vgpu/blob/master/.github/workflows/runtime-preview.yml)
 
+Apple 芯片 Mac 的实验性后端使用独立 `nivfold` 仓库中的原生运行器。虚拟设备、安装事务和运行器测试归 Nivfold；此仓库只维护客户端及兼容协议适配。
+
 ## 存储与调试目录纪律
 
 1. 便携运行时、系统镜像、虚拟磁盘与快照只保存在用户本地指定的数据目录，不提交到仓库，也不放入 `.debug/`。
@@ -48,7 +50,7 @@ Reims-Go 发布的便携运行时基于团队独立维护的 `reims-go/reims-vgp
 
 ## 版本变更与开源合规
 
-面向用户或集成方的变化随改动写入 `changes/<slug>.json`，准备正式版时编入 [`CHANGELOG.md`](CHANGELOG.md)，格式与命令见 [`docs/changelog.md`](docs/changelog.md)。
+面向用户或集成方的变化随改动写入 `.github/changes/<slug>.json`，准备正式版时编入 [`CHANGELOG.md`](CHANGELOG.md)，格式与命令见 [`docs/changelog.md`](docs/changelog.md)。
 
 Reims-Go 自身代码采用 [Apache-2.0](LICENSE) 协议。便携运行时以独立子进程和独立压缩包形式集成，公开运行时发布必须同处附带对应源码包、本地补丁与完整许可证文本（见 [`NOTICE.md`](NOTICE.md)）。应用不打包也不托管任何 Apple 系统文件。
 

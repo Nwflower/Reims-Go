@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -141,53 +142,20 @@ func (a *App) ApplyVMSettings(opts reims.SetOpts) (err error) {
 	a.mu.Lock()
 	svc := a.lifecycleSvc
 	a.mu.Unlock()
-	if svc != nil {
-		raw, _ := json.Marshal(opts)
-		var changes map[string]any
-		_ = json.Unmarshal(raw, &changes)
-		if err := svc.Set(ctx, driver.NewVMRef(driver.BuiltinReimsMacOSDriverID, opts.Name), changes, w, w); err != nil {
-			a.emitVMLog(opts.Name, "Set error: "+err.Error())
-			return err
-		}
-	} else {
-		if strings.TrimSpace(opts.DiskCache) != "" {
-			cfg := a.runtimeConfig()
-			active, err := rt.ResolveActive(&cfg)
-			if err != nil {
-				return fmt.Errorf("%s", i18n.T(cfg.Locale, "err.runtime_not_installed"))
-			}
-			if !active.Manifest.HasCapability("win32-native-aio") {
-				return errors.New(i18n.T(i18n.EffectiveLocale(loc), "validate.disk_cache_requires_runtime"))
-			}
-		}
-		c, err := a.client()
-		if err != nil {
-			return err
-		}
-		locked, release, err := startprep.LockMutableVM(a.baseCtx(), c, opts.Name)
-		if err != nil {
-			return err
-		}
-		defer release()
-		if err := macosdriver.ApplyVMOptions(ctx, c, locked, opts, w, w, func(cur reims.VMDetail) error {
-			live := cur.State == "running" || cur.State == "paused"
-			if lang := strings.TrimSpace(opts.GuestLang); lang != "" && lang != cur.GuestLang {
-				prep, err := a.prep(opts.Name)
-				if err == nil {
-					err = prep.ApplyGuestLang(ctx, cur.Directory, opts.GuestLang, live)
-				}
-				return err
-			}
-			if !live && opts.Graphics != "" && opts.Graphics != cur.Graphics {
-				if prep, err := a.prep(opts.Name); err == nil {
-					prep.ReplayGuestLang(ctx, cur.Directory)
-				}
-			}
-			return nil
-		}); err != nil {
-			a.emitVMLog(opts.Name, "Set error: "+err.Error())
-			return err
-		}
+	if svc == nil {
+		return errors.New("driver lifecycle is not initialized")
+	}
+	raw, merr := json.Marshal(opts)
+	if merr != nil {
+		return fmt.Errorf("encode VM settings: %w", merr)
+	}
+	var changes map[string]any
+	if uerr := json.Unmarshal(raw, &changes); uerr != nil {
+		return fmt.Errorf("decode VM settings: %w", uerr)
+	}
+	if err := svc.Set(ctx, driver.NewVMRef(driver.BuiltinReimsMacOSDriverID, opts.Name), changes, w, w); err != nil {
+		a.emitVMLog(opts.Name, "Set error: "+err.Error())
+		return err
 	}
 	if diffs := pendingVMSettingsChanges(outcome, opts); len(diffs) > 0 {
 		a.mu.Lock()
@@ -334,7 +302,9 @@ func clearManagedNetworkLedger(vmDir string) {
 		}
 	}
 	if changed {
-		_ = plugin.SaveArgLedger(vmDir, ledger)
+		if err := plugin.SaveArgLedger(vmDir, ledger); err != nil {
+			log.Printf("[app] save plugin arg ledger failed (%s): %v", vmDir, err)
+		}
 	}
 }
 

@@ -2,10 +2,14 @@ package app
 
 import (
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"strconv"
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/driver"
@@ -97,8 +101,7 @@ func sshTarget(vm driver.VMInfo) (host string, port int, user string, ok bool) {
 	return "", 0, "", false
 }
 
-// OpenSSHTerminal launches an interactive Windows Terminal (falling back to
-// PowerShell) connected to the VM's forwarded SSH port.
+// OpenSSHTerminal opens an interactive SSH session in the host's terminal.
 func (a *App) OpenSSHTerminal(driverID, name, user string) error {
 	d, err := a.resolveVMInfo(driverID, name)
 	if err != nil {
@@ -119,6 +122,17 @@ func (a *App) OpenSSHTerminal(driverID, name, user string) error {
 	if user == "" {
 		user = endpointUser
 	}
+	if runtime.GOOS == "darwin" {
+		spec, err := macSSHTerminalLaunch(sshHost, sshPort, user)
+		if err != nil {
+			return err
+		}
+		if err := exec.Command(spec.exe, spec.args...).Run(); err != nil {
+			return fmt.Errorf("open SSH terminal: %w", err)
+		}
+		a.emitVMLogForDriver(driverID, name, fmt.Sprintf("Opened SSH terminal (%s:%d)", sshHost, sshPort))
+		return nil
+	}
 	target := sshHost
 	if user != "" {
 		target = user + "@" + sshHost
@@ -137,6 +151,22 @@ func (a *App) OpenSSHTerminal(driverID, name, user string) error {
 	}
 	a.emitVMLogForDriver(driverID, name, fmt.Sprintf("Opened SSH terminal (%s -p %s)", target, portStr))
 	return nil
+}
+
+// macSSHTerminalLaunch passes a validated SSH URL to Launch Services, not a shell command.
+func macSSHTerminalLaunch(host string, port int, user string) (launchSpec, error) {
+	ep := driver.VMEndpoint{Kind: driver.EndpointSSH, Host: host, Port: port, User: user}
+	if err := driver.ValidateEndpoint(ep); err != nil {
+		return launchSpec{}, err
+	}
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	target := url.URL{Scheme: "ssh", Host: net.JoinHostPort(host, strconv.Itoa(port))}
+	if user != "" {
+		target.User = url.User(user)
+	}
+	return launchSpec{exe: "/usr/bin/open", args: []string{target.String()}}, nil
 }
 
 // WriteSSHConfig idempotently writes or updates a Host block for the VM in

@@ -1,9 +1,9 @@
 import * as Ctx from '@radix-ui/react-context-menu'
-import { AppWindow, Camera, CopyPlus, Cpu, Download, FolderOpen, Info, Maximize2, Pause, Play, Plus, Power, Puzzle, RotateCw, Settings, Square, Trash } from 'lucide-react'
+import { AppWindow, Bot, Camera, CopyPlus, Cpu, Download, FolderOpen, Info, Maximize2, Pause, Play, Plus, Power, Puzzle, RotateCw, Settings, Square, Trash } from 'lucide-react'
 import React, { useRef } from 'react'
 import { I18nKey, localeDir, t } from '../i18n'
 import { guestFamilyOf, vmFeatures } from '../lib/endpoints'
-import { Locale, VMAction, VMBusyAction, VMListItem } from '../types'
+import { AgentSessionView, Locale, VMAction, VMBusyAction, VMListItem } from '../types'
 import { hasVisibleDialog } from '../lib/dialogState'
 import { vmRefKey } from '../lib/vmRef'
 import { IconButton, StatusShape, Tip, statusKind } from '../ui/controls'
@@ -49,12 +49,14 @@ interface Props {
   updateDot?: boolean
   /** Declared plugin pages shown after the built-in Plugins entry. */
   pluginViews?: { id: string; title: string; badge?: string; icon?: string }[]
+  /** Active remote-control / AI agent sessions across VMs. */
+  agentSessions?: AgentSessionView[]
   /** VMs currently being created (not yet in `vms`). */
   creatingVMs?: { name: string; percent: number }[]
 }
 
 export const Sidebar: React.FC<Props> = ({
-  locale, vms, transitions, busyActions = {}, selected, hostReady, canSuspend, onSelect, displayNames = {}, macosMajors = {}, onActivate, onNew, onVMContextAction, downloading, safeMode, updateCard, updateDot, pluginViews = [], creatingVMs = [],
+  locale, vms, transitions, busyActions = {}, selected, hostReady, canSuspend, onSelect, displayNames = {}, macosMajors = {}, onActivate, onNew, onVMContextAction, downloading, safeMode, updateCard, updateDot, pluginViews = [], agentSessions = [], creatingVMs = [],
 }) => {
   const tr = (k: I18nKey) => t(locale, k)
   const listRef = useRef<HTMLDivElement>(null)
@@ -85,7 +87,7 @@ export const Sidebar: React.FC<Props> = ({
     kind: ReturnType<typeof statusKind> | null,
     onDoubleClick?: () => void,
     dot?: boolean,
-    vm?: { state: string; driver: string; busy: boolean; family: string },
+    vm?: { state: string; driver: string; busy: boolean; family: string; remoteControlled?: boolean; remoteLabel?: string },
     badgeText?: string,
   ) => (
     <button
@@ -99,6 +101,7 @@ export const Sidebar: React.FC<Props> = ({
       data-driver={vm?.driver}
       data-guest-family={vm?.family}
       data-busy={vm ? (vm.busy ? 'true' : 'false') : undefined}
+      data-remote-control={vm?.remoteControlled ? 'true' : undefined}
       aria-selected={selected === id}
       aria-label={stateLabel ? t(locale, 'sidebarItemAria', { label, state: stateLabel }) : label}
       tabIndex={selected === id || (!hasSelectedInList && id === ids[0]) ? 0 : -1}
@@ -107,6 +110,13 @@ export const Sidebar: React.FC<Props> = ({
     >
       <span className={`nav-icon-badge ${badgeClass}`} aria-hidden="true">{icon}</span>
       <span className="nav-label">{label}</span>
+      {vm?.remoteControlled && (
+        <Tip label={vm.remoteLabel || tr('remoteControlActive')} side="right">
+          <span className="hstack" aria-hidden="true">
+            <HostIcon name="remote-control"><Bot size={13} aria-hidden="true" /></HostIcon>
+          </span>
+        </Tip>
+      )}
       {dot && <span className="nav-dot" aria-hidden="true" />}
       {badgeText && <span className="badge rg-p-badge badge-idle">{badgeText}</span>}
       {kind && (
@@ -148,6 +158,10 @@ export const Sidebar: React.FC<Props> = ({
             const family = guestFamilyOf(vm)
             const vmCanSuspend = features.macos ? canSuspend : features.suspend
             const guestArt = hasGuestArt(family)
+            const session = agentSessions.find((s) => s.vm_key === key || (!s.driver_id && s.vm_name === vm.name))
+            const remoteLabel = session
+              ? t(locale, 'remoteControlActive', { plugin: session.plugin_name || session.plugin_id })
+              : undefined
             const trigger = navBtn(
               key,
               label,
@@ -157,7 +171,7 @@ export const Sidebar: React.FC<Props> = ({
               statusKind(st),
               onActivate ? () => onActivate(key) : undefined,
               undefined,
-              { state: st, driver: vm.driver_id ?? '', busy: vmBusy || transitioning, family },
+              { state: st, driver: vm.driver_id ?? '', busy: vmBusy || transitioning, family, remoteControlled: !!session, remoteLabel },
             )
             if (!onVMContextAction) return trigger
             return (

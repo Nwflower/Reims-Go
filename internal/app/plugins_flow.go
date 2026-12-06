@@ -25,6 +25,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/guest"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
+	"github.com/Nwflower/reims-go/internal/plugin/market"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	"github.com/Nwflower/reims-go/internal/version"
 	"github.com/Nwflower/reims-go/internal/vmstart"
@@ -70,23 +71,27 @@ func (a *App) initPlugins() {
 		return
 	}
 	var mgr *plugin.Manager
-	mgr, err := plugin.NewManager(plugin.ManagerOptions{
-		DataRoot:    dataRoot,
-		HostVersion: version.Version,
-		SafeMode:    safeMode,
-		RedactFn:    host.RedactText,
-		LocaleFn:    a.locale,
+	var drvRouter *driver.Router
+	mgr, drvRouter, err := builtin.BootstrapKernel(builtin.KernelBootstrapOptions{
+		DataRoot: dataRoot,
+		DataRootFn: func() string {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			return a.cfg.DataRoot
+		},
+		SafeMode: safeMode,
+		LocaleFn: a.locale,
 		Logger: func(source, line string) {
 			a.emitLog(source, line)
-		},
-		SidecarDriverFactory: func(contrib plugin.GuestDriverContribution, sup *plugin.SidecarSupervisor) any {
-			return driver.NewSidecarDriver(contrib, sup)
 		},
 		HostHandlers: func(pluginID string) map[string]plugin.RPCRequestHandler {
 			a.mu.Lock()
 			current := a.pluginMgr
 			a.mu.Unlock()
-			return a.hostHandlers(current, pluginID)
+			if current == nil {
+				current = mgr
+			}
+			return a.hostAPISvc().Handlers(current, pluginID)
 		},
 		OnSettingsChanged: func(pluginID, vmName string) {
 			a.onPluginSettingsChanged(pluginID, vmName)
@@ -96,23 +101,86 @@ func (a *App) initPlugins() {
 			// longer release it, so the host lifts what it left down.
 			a.releaseHeldForPlugin(pluginID)
 		},
+		VMInventories: guest.VMInventories(),
+		Callbacks: builtin.HostCallbacks{
+			GetConfig: a.runtimeConfig,
+			Log: func(source, line string) {
+				a.emitLog(source, line)
+			},
+			EnsureGuestTools: func() (*guesttools.Server, int, error) {
+				srv, port, created, err := a.startGuestToolsServer()
+				if err == nil && created {
+					// A fresh server knows no VM tokens: at startup and when the
+					// plugin is switched back on, re-register configured VMs.
+					go a.registerVMsWithBridge(context.Background(), srv, port)
+				}
+				return srv, port, err
+			},
+			StopGuestTools: func() {
+				a.mu.Lock()
+				gt := a.guestTools
+				a.guestTools = nil
+				a.mu.Unlock()
+				if gt != nil {
+					shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+					_ = gt.Close(shutCtx)
+					cancel()
+				}
+			},
+			LoadAndRegisterGuestTools: func(srv *guesttools.Server, port int, dir, name string) (guesttools.VMConfig, error) {
+				epoch := a.vmDeleteEpoch(name)
+				// The start hook can receive a directory read before the VM was deleted.
+				if epoch != 0 {
+					vms, err := a.listVMsInternal(context.Background())
+					if err != nil {
+						return guesttools.VMConfig{}, err
+					}
+					if !slices.ContainsFunc(vms, func(vm driver.VMListItem) bool {
+						return strings.EqualFold(vm.Name, name) && filepath.Clean(vm.Dir) == filepath.Clean(dir)
+					}) {
+						return guesttools.VMConfig{}, os.ErrNotExist
+					}
+				}
+				return a.loadAndRegisterNetworkGuestTools(srv, port, dir, name, epoch)
+			},
+			OnIMEText: func(target host.IMETarget, text string) {
+				go a.injectRemoteText(target.VMName, target.VMDir, text)
+			},
+			StartColdReboot: func(vmName, qmpAddr string) {
+				a.watchWin10ColdReboot(vmName, qmpAddr)
+			},
+			CancelColdReboot: func(vmName string) {
+				a.cancelRebootWatcher(vmName)
+			},
+			GuestToolsImg: func(vmName string) string {
+				return a.guestToolsImagePath(vmName)
+			},
+			BuildGuestToolsImage: a.buildGuestToolsImage,
+			OpenAppWindow:        a.openAppWindow,
+			PrepareVMNetwork:     a.prepareManagedVMNetwork,
+			RestorePacketBridges: func(ctx context.Context) func() {
+				return a.startPacketBridgeRestore(ctx, func(ctx context.Context) {
+					if a.dataRootUsable() {
+						a.registerExistingPacketBridges(ctx)
+					}
+				})
+			},
+			StopPacketBridges: a.closePacketBridges,
+			OnInstallGuidesChanged: func() {
+				a.emitStateChanged()
+			},
+			SyncInstallGuides: func() {
+				a.wakePoll()
+			},
+		},
+		RegisterGuest: guest.RegisterForHost,
 	})
 	if err != nil {
-		a.emitLog("plugin", "Plugin state warning: "+err.Error())
-		if mgr == nil {
-			return
-		}
+		a.emitLog("plugin", "Could not initialize plugin manager: "+err.Error())
+		return
 	}
 
 	kindReg := rt.NewKindRegistry()
-	drvRouter := driver.NewRouter(mgr.Registry(), func() string {
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		return a.cfg.DataRoot
-	}, guest.VMInventory())
-
-	mgr.Registry().SetInUseChecker(drvRouter.PluginInUseChecker())
-	mgr.Registry().SetBusyChecker(drvRouter.PluginBusyChecker())
 
 	// Drivers push the state of the VMs they host; the router merges the table
 	// into what the drivers return. A spawned VM's exit wakes the poll at once.
@@ -133,92 +201,6 @@ func (a *App) initPlugins() {
 		a.emitLog("plugin:"+pluginID, title+": "+body)
 	})
 
-	cb := builtin.HostCallbacks{
-		GetConfig: a.runtimeConfig,
-		Log: func(source, line string) {
-			a.emitLog(source, line)
-		},
-		EnsureGuestTools: func() (*guesttools.Server, int, error) {
-			srv, port, created, err := a.startGuestToolsServer()
-			if err == nil && created {
-				// A fresh server knows no VM tokens: at startup and when the
-				// plugin is switched back on, re-register configured VMs.
-				go a.registerVMsWithBridge(context.Background(), srv, port)
-			}
-			return srv, port, err
-		},
-		StopGuestTools: func() {
-			a.mu.Lock()
-			gt := a.guestTools
-			a.guestTools = nil
-			a.mu.Unlock()
-			if gt != nil {
-				shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-				_ = gt.Close(shutCtx)
-				cancel()
-			}
-		},
-		LoadAndRegisterGuestTools: func(srv *guesttools.Server, port int, dir, name string) (guesttools.VMConfig, error) {
-			epoch := a.vmDeleteEpoch(name)
-			// The start hook can receive a directory read before the VM was deleted.
-			if epoch != 0 {
-				vms, err := a.listVMsInternal(context.Background())
-				if err != nil {
-					return guesttools.VMConfig{}, err
-				}
-				if !slices.ContainsFunc(vms, func(vm driver.VMListItem) bool {
-					return strings.EqualFold(vm.Name, name) && filepath.Clean(vm.Dir) == filepath.Clean(dir)
-				}) {
-					return guesttools.VMConfig{}, os.ErrNotExist
-				}
-			}
-			return a.loadAndRegisterNetworkGuestTools(srv, port, dir, name, epoch)
-		},
-		OnIMEText: func(target host.IMETarget, text string) {
-			go a.injectRemoteText(target.VMName, target.VMDir, text)
-		},
-		StartColdReboot: func(vmName, qmpAddr string) {
-			a.watchWin10ColdReboot(vmName, qmpAddr)
-		},
-		CancelColdReboot: func(vmName string) {
-			a.cancelRebootWatcher(vmName)
-		},
-		GuestToolsImg: func(vmName string) string {
-			return a.guestToolsImagePath(vmName)
-		},
-		BuildGuestToolsImage: a.buildGuestToolsImage,
-		OpenAppWindow:        a.openAppWindow,
-		PrepareVMNetwork:     a.prepareManagedVMNetwork,
-		RestorePacketBridges: func(ctx context.Context) func() {
-			return a.startPacketBridgeRestore(ctx, func(ctx context.Context) {
-				if a.dataRootUsable() {
-					a.registerExistingPacketBridges(ctx)
-				}
-			})
-		},
-		StopPacketBridges: a.closePacketBridges,
-		OnInstallGuidesChanged: func() {
-			a.emitStateChanged()
-		},
-		SyncInstallGuides: func() {
-			a.wakePoll()
-		},
-		GetSetting: func(pluginID, vmName, key string) (any, bool) {
-			v, ok := mgr.GetSettings(pluginID, vmName, false)[key]
-			return v, ok
-		},
-	}
-
-	if err := builtin.RegisterAll(mgr.Registry(), cb, mgr.DesiredFor); err != nil {
-		a.emitLog("plugin", "Builtin extension register error: "+err.Error())
-	}
-	if err := guest.Register(mgr.Registry(), cb, mgr.DesiredFor); err != nil {
-		a.emitLog("plugin", "macOS guest plugin register error: "+err.Error())
-	}
-	if err := mgr.LoadExternal(); err != nil {
-		a.emitLog("plugin", "External plugin load warning: "+err.Error())
-	}
-
 	// Sync runtime kinds, input filters, clipboard policies, and locales whenever registry state changes.
 	mgr.Registry().OnChange(func() {
 		active := map[string]bool{}
@@ -230,6 +212,7 @@ func (a *App) initPlugins() {
 		a.syncInputFilters()
 		a.syncClipboardPolicies()
 		a.syncLocales()
+		a.stopAgentSessionsForInactivePlugins(mgr)
 		a.wakePoll()
 		a.emitStateChanged()
 	})
@@ -287,7 +270,7 @@ func (a *App) shutdownPlugins() {
 	}
 }
 
-func (a *App) getPluginMarket() *plugin.MarketClient {
+func (a *App) getPluginMarket() *market.MarketClient {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.needsSetup {
@@ -295,7 +278,7 @@ func (a *App) getPluginMarket() *plugin.MarketClient {
 		// only the default suggestion), so nothing may be cached or
 		// downloaded into it. A throwaway client keeps the index in memory;
 		// the first call after setup builds the real one.
-		return plugin.NewMarketClient(plugin.MarketClientOptions{HostVersion: version.Version})
+		return market.NewMarketClient(market.MarketClientOptions{HostVersion: version.Version})
 	}
 	if a.pluginMarket != nil {
 		return a.pluginMarket
@@ -304,7 +287,7 @@ func (a *App) getPluginMarket() *plugin.MarketClient {
 	if a.cfg != nil {
 		dataRoot = a.cfg.DataRoot
 	}
-	a.pluginMarket = plugin.NewMarketClient(plugin.MarketClientOptions{
+	a.pluginMarket = market.NewMarketClient(market.MarketClientOptions{
 		Layout:      plugin.NewPluginsLayout(dataRoot),
 		HostVersion: version.Version,
 	})
@@ -493,10 +476,35 @@ func (a *App) syncClipboardPolicies() {
 	gt.SetGlobalClipboardPolicy(clipboardPolicyFromMap(globalVals))
 }
 
+func (a *App) normalizeVMKey(vmRef string) string {
+	vmRef = strings.TrimSpace(vmRef)
+	if vmRef == "" {
+		return ""
+	}
+	if vm, err := a.resolveComputerUseVMInfo(vmRef); err == nil {
+		return vm.Ref().Key()
+	}
+	if ref, ok := driver.ParseVMRef(vmRef); ok {
+		return ref.Key()
+	}
+	return vmKeyForDriver("", vmRef)
+}
+
 func (a *App) onPluginSettingsChanged(pluginID, vmName string) {
 	a.syncInputFilters()
 	if pluginID == builtin.IDClipboard {
 		a.syncClipboardPolicies()
+	}
+	if vmName != "" && pluginID != "" {
+		a.mu.Lock()
+		mgr := a.pluginMgr
+		a.mu.Unlock()
+		if mgr != nil {
+			vmKey := a.normalizeVMKey(vmName)
+			if a.hasActiveAgentSessionOwnedBy(vmKey, pluginID) && !a.computerUseVMAccessEnabled(mgr, pluginID, vmKey) {
+				a.handlePluginPermissionDeniedForVM(mgr, pluginID, vmKey, "", "permission_denied")
+			}
+		}
 	}
 	if pluginID == guest.ID && vmName == "" {
 		a.mu.Lock()
@@ -786,9 +794,7 @@ func (a *App) GetPluginUIContributions() PluginUIContributions {
 	if kr != nil {
 		out.RuntimeKinds = kr.List()
 	}
-	if dr != nil {
-		out.Drivers = dr.Summaries()
-	}
+	out.Drivers = desktopDriverSummaries(dr)
 	return out
 }
 
@@ -850,10 +856,39 @@ func (a *App) ListDrivers() []driver.DriverSummary {
 	a.mu.Lock()
 	dr := a.driverRouter
 	a.mu.Unlock()
-	if dr == nil {
+	return desktopDriverSummaries(dr)
+}
+
+func desktopDriverSummaries(router *driver.Router) []driver.DriverSummary {
+	list := router.Summaries()
+	if !guest.UsesAppleVirtualization() {
+		return list
+	}
+	for i := range list {
+		if list[i].ID == guest.AppleDriverID() {
+			list[i].Builtin = true
+			list[0], list[i] = list[i], list[0]
+			break
+		}
+	}
+	return list
+}
+
+func (a *App) nativeVirtualizationStatus() *host.AppleVirtualizationStatus {
+	if !guest.UsesAppleVirtualization() {
 		return nil
 	}
-	return dr.Summaries()
+	a.appleVZProbeOnce.Do(func() {
+		ctx, cancel := context.WithTimeout(a.baseCtx(), 5*time.Second)
+		defer cancel()
+		if err := guest.ProbeAppleVirtualization(ctx); err != nil {
+			a.appleVZProbe.Detail = host.RedactText(err.Error())
+			return
+		}
+		a.appleVZProbe.Ready = true
+	})
+	status := a.appleVZProbe
+	return &status
 }
 
 func (a *App) CreateVMWithDriver(req driver.CreateRequest) error {
@@ -895,8 +930,12 @@ func (a *App) CreateVMWithDriver(req driver.CreateRequest) error {
 	if issues := drv.ValidateCreate(ctx, req); len(issues) > 0 {
 		return errors.New(issues[0].Message)
 	}
-	w := vmstart.LineWriter(func(line string) { a.emitVMLogForDriver(req.DriverID, req.Name, line) })
-	if err := drv.Create(ctx, req, w, w); err != nil {
+	w := vmstart.LineWriter(func(line string) { a.emitVMLogForDriver(drv.ID(), req.Name, line) })
+	if drv.ID() == guest.AppleDriverID() {
+		if err := a.restoreAppleVM(dr, drv, req, w); err != nil {
+			return err
+		}
+	} else if err := drv.Create(ctx, req, w, w); err != nil {
 		return err
 	}
 	if mgr != nil {
@@ -908,6 +947,29 @@ func (a *App) CreateVMWithDriver(req driver.CreateRequest) error {
 	a.wakePoll()
 	a.emitStateChanged()
 	return nil
+}
+
+func (a *App) restoreAppleVM(router *driver.Router, drv driver.Driver, req driver.CreateRequest, w vmstart.LineWriter) error {
+	ctx, cancel := context.WithCancel(a.baseCtx())
+	defer cancel()
+	a.selectionMu.Lock()
+	a.mu.Lock()
+	stillCurrent := a.driverRouter == router && !a.allowQuit && a.quitMode == ""
+	a.mu.Unlock()
+	if !stillCurrent {
+		a.selectionMu.Unlock()
+		return errors.New("virtual machine restore could not start because the workspace changed")
+	}
+	a.ensureTaskEmitter()
+	id := tasks.start("vm-restore", req.Name, driver.NewVMRef(drv.ID(), req.Name).Key(), cancel)
+	a.selectionMu.Unlock()
+	defer func() {
+		a.wakePoll()
+		a.emitStateChanged()
+	}()
+	err := drv.Create(ctx, req, w, w)
+	tasks.finish(id, req.Name, err)
+	return err
 }
 
 // InspectPluginArchive runs the unified static security scanner on a local .zip
@@ -970,7 +1032,7 @@ func (a *App) ScanInstalledPlugin(pluginID string) (plugin.ScanReport, error) {
 
 // BrowsePluginMarket lazily queries the remote/cached/fallback plugin market
 // index (never called at app startup, §8.1, §9).
-func (a *App) BrowsePluginMarket(query, kind string, includeAlpha, forceRefresh bool) plugin.MarketBrowseResult {
+func (a *App) BrowsePluginMarket(query, kind string, includeAlpha, forceRefresh bool) market.MarketBrowseResult {
 	a.mu.Lock()
 	mgr := a.pluginMgr
 	a.mu.Unlock()
@@ -978,7 +1040,7 @@ func (a *App) BrowsePluginMarket(query, kind string, includeAlpha, forceRefresh 
 	if mgr != nil {
 		installed = mgr.Registry().List()
 	}
-	return a.getPluginMarket().Browse(context.Background(), installed, plugin.MarketBrowseOptions{
+	return a.getPluginMarket().Browse(context.Background(), installed, market.MarketBrowseOptions{
 		Query:        query,
 		Kind:         kind,
 		IncludeAlpha: includeAlpha,
@@ -989,7 +1051,7 @@ func (a *App) BrowsePluginMarket(query, kind string, includeAlpha, forceRefresh 
 // PeekPluginMarket returns the market from memory, disk cache or the embedded
 // fallback with no network I/O, so the page can paint before
 // BrowsePluginMarket revalidates.
-func (a *App) PeekPluginMarket(query, kind string) plugin.MarketBrowseResult {
+func (a *App) PeekPluginMarket(query, kind string) market.MarketBrowseResult {
 	a.mu.Lock()
 	mgr := a.pluginMgr
 	a.mu.Unlock()
@@ -997,7 +1059,7 @@ func (a *App) PeekPluginMarket(query, kind string) plugin.MarketBrowseResult {
 	if mgr != nil {
 		installed = mgr.Registry().List()
 	}
-	return a.getPluginMarket().Peek(installed, plugin.MarketBrowseOptions{Query: query, Kind: kind, IncludeAlpha: true})
+	return a.getPluginMarket().Peek(installed, market.MarketBrowseOptions{Query: query, Kind: kind, IncludeAlpha: true})
 }
 
 // SuggestLanguagePack looks up the market once for a language pack matching
@@ -1005,7 +1067,7 @@ func (a *App) PeekPluginMarket(query, kind string) plugin.MarketBrowseResult {
 // request made without the user opening the market (§8.1), and returns nil
 // when a built-in language already covers the OS language, the market is
 // unreachable or turned off, or nothing matches.
-func (a *App) SuggestLanguagePack() *plugin.MarketCatalogItem {
+func (a *App) SuggestLanguagePack() *market.MarketCatalogItem {
 	tag := i18n.DetectOSLocaleTag()
 	if builtinCoversLocale(string(tag)) {
 		return nil
@@ -1066,13 +1128,13 @@ func (a *App) installMarketPlugin(pluginID, ver string, includeAlpha bool) (*plu
 	}
 	var (
 		progMu   sync.Mutex
-		phase    = plugin.MarketPhaseDownload
+		phase    = market.MarketPhaseDownload
 		lastEmit time.Time
 	)
 	emit := func(p MarketInstallProgress) {
 		a.emit("reims:plugin-install", p)
 	}
-	info, err := a.getPluginMarket().InstallFromMarket(context.Background(), mgr, pluginID, plugin.MarketInstallOptions{
+	info, err := a.getPluginMarket().InstallFromMarket(context.Background(), mgr, pluginID, market.MarketInstallOptions{
 		Version:      ver,
 		IncludeAlpha: includeAlpha,
 		OnPhase: func(ph string) {

@@ -33,14 +33,14 @@ type ElevationPrompt struct {
 
 type elevationRunner func(ctx context.Context, action, targetUser string) (host.ElevationResult, error)
 
-func (a *App) elevateHostHandlers(mgr *plugin.Manager, pluginID string) map[string]plugin.RPCRequestHandler {
+func (h *HostAPIService) elevateHostHandlers(mgr *plugin.Manager, pluginID string) map[string]plugin.RPCRequestHandler {
 	if mgr == nil || mgr.Broker() == nil {
 		return nil
 	}
 	broker := mgr.Broker()
 	return map[string]plugin.RPCRequestHandler{
-		"host/elevate.request": a.hostMethod(mgr, pluginID, "host/elevate.request", func(ctx context.Context, raw json.RawMessage) (any, error) {
-			return a.requestElevation(ctx, mgr, broker, mgr.Registry(), pluginID, raw)
+		"host/elevate.request": h.hostMethod(mgr, pluginID, "host/elevate.request", func(ctx context.Context, raw json.RawMessage) (any, error) {
+			return h.app.requestElevation(ctx, mgr, broker, mgr.Registry(), pluginID, raw)
 		}),
 	}
 }
@@ -60,9 +60,6 @@ func (a *App) requestElevation(ctx context.Context, kernel hostMethodHost, broke
 	}
 
 	a.mu.Lock()
-	emit := a.elevateEmit
-	dismiss := a.elevateDismiss
-	runner := a.elevateRunner
 	winCtx := a.ctx
 	hasWindow := winCtx != nil
 	locale := i18n.EffectiveLocale(i18n.Auto)
@@ -70,14 +67,20 @@ func (a *App) requestElevation(ctx context.Context, kernel hostMethodHost, broke
 		locale = i18n.EffectiveLocale(a.cfg.Locale)
 	}
 	a.mu.Unlock()
+	h := a.hostAPISvc()
+	h.elevateMu.Lock()
+	emit := h.elevateEmit
+	dismiss := h.elevateDismiss
+	runner := h.elevateRunner
+	h.elevateMu.Unlock()
 	if emit == nil && !hasWindow {
 		broker.Audit(pluginID, "ELEVATE_UNAVAILABLE", spec.Action)
 		return nil, errors.New("elevation_unavailable: the desktop window is required to confirm elevation")
 	}
 
 	// One confirmation and one servicing run at a time.
-	a.elevatePromptMu.Lock()
-	defer a.elevatePromptMu.Unlock()
+	h.elevatePromptMu.Lock()
+	defer h.elevatePromptMu.Unlock()
 
 	prompt := ElevationPrompt{
 		PluginID: pluginID, PluginName: pluginID, Action: spec.Action,
@@ -92,19 +95,19 @@ func (a *App) requestElevation(ctx context.Context, kernel hostMethodHost, broke
 	}
 
 	ch := make(chan bool, 1)
-	a.elevateMu.Lock()
-	if a.elevatePending == nil {
-		a.elevatePending = map[string]chan bool{}
+	h.elevateMu.Lock()
+	if h.elevatePending == nil {
+		h.elevatePending = map[string]chan bool{}
 	}
-	a.elevateSeq++
-	prompt.ID = fmt.Sprintf("elevate-%d", a.elevateSeq)
-	a.elevatePending[prompt.ID] = ch
-	a.elevateMu.Unlock()
+	h.elevateSeq++
+	prompt.ID = fmt.Sprintf("elevate-%d", h.elevateSeq)
+	h.elevatePending[prompt.ID] = ch
+	h.elevateMu.Unlock()
 	dismissed := false
 	clearPrompt := func() {
-		a.elevateMu.Lock()
-		delete(a.elevatePending, prompt.ID)
-		a.elevateMu.Unlock()
+		h.elevateMu.Lock()
+		delete(h.elevatePending, prompt.ID)
+		h.elevateMu.Unlock()
 		if dismissed {
 			return
 		}
@@ -178,10 +181,11 @@ func (a *App) requestElevation(ctx context.Context, kernel hostMethodHost, broke
 // ResolveElevationRequest delivers the person's answer to a pending plugin
 // elevation request. An expired or answered request is ignored.
 func (a *App) ResolveElevationRequest(id string, approved bool) error {
-	a.elevateMu.Lock()
-	ch, ok := a.elevatePending[id]
-	delete(a.elevatePending, id)
-	a.elevateMu.Unlock()
+	h := a.hostAPISvc()
+	h.elevateMu.Lock()
+	ch, ok := h.elevatePending[id]
+	delete(h.elevatePending, id)
+	h.elevateMu.Unlock()
 	if !ok {
 		return nil
 	}
@@ -195,10 +199,11 @@ func (a *App) ResolveElevationRequest(id string, approved bool) error {
 // cancelPendingElevations answers every waiting request with a no, so
 // shutting down never leaves a plugin waiting on a dialog.
 func (a *App) cancelPendingElevations() {
-	a.elevateMu.Lock()
-	pending := a.elevatePending
-	a.elevatePending = nil
-	a.elevateMu.Unlock()
+	h := a.hostAPISvc()
+	h.elevateMu.Lock()
+	pending := h.elevatePending
+	h.elevatePending = nil
+	h.elevateMu.Unlock()
 	for _, ch := range pending {
 		close(ch)
 	}

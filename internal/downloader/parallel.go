@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -141,6 +142,28 @@ func statePath(destPath string) string {
 	return filepath.Join(filepath.Dir(destPath), "."+filepath.Base(destPath)+".reims-dl.json")
 }
 
+// DiscardPartial removes the checkpoint before deleting the payload it tracks.
+func DiscardPartial(destPath string) error {
+	for _, path := range []string{statePath(destPath), destPath} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("discard download partial: %w", err)
+		}
+	}
+	return nil
+}
+
+// PrepareHTTPResume removes a parallel partial before a sequential client
+// treats the file's length as a contiguous download offset.
+func PrepareHTTPResume(destPath string) error {
+	if _, err := os.Stat(statePath(destPath)); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("check download checkpoint: %w", err)
+	}
+	return DiscardPartial(destPath)
+}
+
 func loadResumeState(destPath, rawURL string, destOffset, totalSize int64, chunkCount int) []bool {
 	raw, err := os.ReadFile(statePath(destPath))
 	if err != nil {
@@ -166,9 +189,12 @@ func saveResumeState(destPath, rawURL string, destOffset, totalSize int64, done 
 	}
 	raw, err := json.Marshal(st)
 	if err != nil {
+		log.Printf("[downloader] marshal resume state failed (%s): %v", destPath, err)
 		return
 	}
-	_ = atomicfile.Write(statePath(destPath), raw, 0o644)
+	if err := atomicfile.Write(statePath(destPath), raw, 0o644); err != nil {
+		log.Printf("[downloader] save resume state failed (%s): %v", destPath, err)
+	}
 }
 
 // Download fetches req.URL into req.DestPath (at req.DestOffset) using concurrent

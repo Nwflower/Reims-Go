@@ -280,10 +280,14 @@ func normalizeModifier(modifier string) (string, error) {
 	switch code {
 	case "cmd", "command", "meta", "super":
 		code = "meta_l"
-	case "ctrl", "control":
+	case "shift_l":
+		code = "shift"
+	case "ctrl", "ctrl_l", "control":
 		code = "ctrl"
-	case "option":
+	case "alt_l", "option", "option_l":
 		code = "alt"
+	case "option_r":
+		code = "alt_r"
 	}
 	switch code {
 	case "shift", "shift_r", "ctrl", "ctrl_r", "alt", "alt_r", "meta_l", "meta_r":

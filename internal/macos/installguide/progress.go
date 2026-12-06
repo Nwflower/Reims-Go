@@ -44,6 +44,97 @@ func (p page) recoveryStep(k Kind) bool {
 	return false
 }
 
+// PostInstallStep identifies a post-install manual guide step that can be
+// seeded when recovery exits outside the manual guide (for example through an
+// auto-install plugin).
+type PostInstallStep string
+
+const (
+	StepSetup    PostInstallStep = PostInstallStep(setup)
+	StepDesktop  PostInstallStep = PostInstallStep(desktop)
+	StepRestored PostInstallStep = PostInstallStep(restored)
+)
+
+func loadCheckpoint(dir, name string) (checkpoint, bool) {
+	if dir == "" || name == "" {
+		return checkpoint{}, false
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, progressFile))
+	var cp checkpoint
+	if err != nil || json.Unmarshal(raw, &cp) != nil || cp.Name != name {
+		return checkpoint{}, false
+	}
+	return cp, true
+}
+
+// HasPostInstallCheckpoint reports whether dir holds a valid post-install
+// manual guide checkpoint for name.
+func HasPostInstallCheckpoint(dir, name string) bool {
+	cp, ok := loadCheckpoint(dir, name)
+	return ok && cp.Step.postInstall()
+}
+
+// SavePostInstallHandoff writes a post-install guide checkpoint into dir so
+// the original manual installation guide resumes at step (or restartPending if
+// restartFrom matches the running boot PID) after recovery exits.
+func SavePostInstallHandoff(dir, name string, kind Kind, media string, step PostInstallStep, restartFrom uint32) error {
+	if dir == "" || name == "" {
+		return nil
+	}
+	p := page(step)
+	if !p.postInstall() {
+		return nil
+	}
+	g := Guide{
+		Name:  name,
+		Kind:  kind,
+		dir:   dir,
+		media: media,
+	}
+	return g.save(p, restartFrom)
+}
+
+// AdvancePostInstallHandoff ensures dir holds a post-install guide checkpoint
+// at least as far as step without downgrading an active desktop or Guest Tools
+// step or losing a pending restartFrom guard.
+func AdvancePostInstallHandoff(dir, name string, fallbackKind Kind, step PostInstallStep) error {
+	if dir == "" || name == "" {
+		return nil
+	}
+	target := page(step)
+	if !target.postInstall() {
+		return nil
+	}
+	kind := fallbackKind
+	media := ""
+	if cp, ok := loadCheckpoint(dir, name); ok {
+		kind = cp.Kind
+		media = cp.Media
+		if cp.Step.postInstall() {
+			// Never regress Guest Tools or an already-reached desktop step.
+			if cp.Step == toolsTerminal || cp.Step == toolsVerify {
+				return nil
+			}
+			if target != desktop {
+				// Already at a post-install step (e.g. setup/restored/desktop); keep
+				// existing step and any pending RestartFrom untouched.
+				return nil
+			}
+			if cp.Step == desktop {
+				// Already at desktop; keep any pending RestartFrom guard intact.
+				return nil
+			}
+		}
+	}
+	g := Guide{
+		Name:  name,
+		Kind:  kind,
+		dir:   dir,
+		media: media,
+	}
+	return g.save(target, 0)
+}
+
 // Resume attaches ordinary boots only when this VM has a pending post-install
 // walkthrough. A restart request never replays an operation on startup.
 func (g *Guide) Resume(dir, media string, recovery bool) bool {
@@ -51,9 +142,8 @@ func (g *Guide) Resume(dir, media string, recovery bool) bool {
 	if dir == "" {
 		return recovery
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, progressFile))
-	var cp checkpoint
-	if err != nil || json.Unmarshal(raw, &cp) != nil || cp.Name != g.Name {
+	cp, ok := loadCheckpoint(dir, g.Name)
+	if !ok {
 		return recovery
 	}
 	if recovery {

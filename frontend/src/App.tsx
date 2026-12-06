@@ -1,14 +1,13 @@
 import { Minus, Moon, Square, Sun, X } from 'lucide-react'
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 import type { WizardDraft } from './components/CreateWizard'
-import { DeleteDialog } from './components/DeleteDialog'
+import { AppDialogs } from './components/AppDialogs'
 import { DiagnosticsExportDialog } from './components/DiagnosticsExportDialog'
-import { ElevationDialog } from './components/ElevationDialog'
-import { CloneDialog } from './components/CloneDialog'
 import { OnlineRecoveryDialog } from './macos/OnlineRecoveryDialog'
-import { SendTextDialog } from './components/SendTextDialog'
 import { LogPanel, LogTab } from './components/LogPanel'
-import { TitleMenus } from './components/TitleMenus'
+import { SidebarToggle, TitleMenus } from './components/TitleMenus'
+import { ApplicationMenu } from './macos/ApplicationMenu'
+import type { TitleMenuProps } from './lib/titleMenu'
 import { UpdateCapsule } from './components/UpdateCapsule'
 import { DataRootReadOnly } from './components/DataRootReadOnly'
 import { ABOUT_ID, HOST_ID, INSTALLERS_ID, PAGE_IDS, PLUGINS_ID, SETTINGS_ID, Sidebar } from './components/Sidebar'
@@ -17,7 +16,8 @@ import { VMPage } from './components/VMPage'
 import { buildFallbackChain, I18nKey, localeDir, locText, parseAppError, resolveActiveLocale, setPluginLocales, t } from './i18n'
 import { defaultGuestLang, recommendedMemoryGB } from './lib/format'
 import { initialWizardResolution } from './lib/displayResolution'
-import { isMacOSDriver, liveVMInfo, splitEndpoints, vmFeatures } from './lib/endpoints'
+import { isMacOSDriver, liveVMInfo, primaryVMAccess, vmFeatures } from './lib/endpoints'
+import { defaultGuestDriver, eligibleGuestDrivers, isAppleSilicon, needsRuntimeSetup } from './lib/guestDrivers'
 import { resolveFullscreenHotkey } from './lib/fullscreenHotkey'
 import { LogLine, appendLog, createLogLine } from './lib/logs'
 import { macOSMajor } from './macos/macosRelease'
@@ -25,7 +25,7 @@ import { creatingVMTasks, currentTask, finishedTaskTTL, isActiveInstallerTask, p
 import { applyActiveLocaleFonts, applyActiveTheme, disposeActiveThemeAndLocaleFonts, notifyInteractiveThemeState } from './lib/themeEngine'
 import type { UIStateSnapshot } from './lib/uiSdk'
 import { hasVisibleDialog } from './lib/dialogState'
-import { latestVMStats, refreshSubscribedVMStats, refreshVMStats } from './lib/vmStats'
+import { refreshSubscribedVMStats, refreshVMStats } from './lib/vmStats'
 import { useAppearance } from './lib/useAppearance'
 import { useAppUpdate } from './lib/useAppUpdate'
 import { useFileDrop } from './lib/useFileDrop'
@@ -35,19 +35,14 @@ import { vmRefKey } from './lib/vmRef'
 import { closePluginDialog, closePluginView, emptyPluginViewState, matchViewCondition, openPluginView, pluginViewKey, prunePluginViews, type PluginViewRoute, type PluginViewState } from './lib/pluginViewRouter'
 import { publishPluginHostEvent } from './lib/pluginViewEvents'
 import { buildSafePluginAssetURL } from './lib/pluginAssets'
-import { ActiveThemePayload, AppState, CachedInstaller, CreateOpts, DiagnosticsExportResult, Locale, PluginUIContributions, Task, VMAction, VMBusyAction, VMDetail, VMInfo, VMListItem, ViewContribution } from './types'
-import { Button, Tip, TooltipProvider } from './ui/controls'
-import { ConfirmDialog, Modal } from './ui/dialog'
+import { ActiveThemePayload, AppState, AutoInstallerProviderView, AutoInstallStartRequest, CachedInstaller, CreateOpts, DiagnosticsExportResult, DriverSummary, Locale, PluginUIContributions, ProvisionRequest, Task, VMAction, VMBusyAction, VMDetail, VMInfo, VMListItem, ViewContribution } from './types'
+import { Tip, TooltipProvider } from './ui/controls'
 import { errorToast, Toaster, type ToastInput, useToasts } from './ui/toast'
 import { BrandMark, ThemeDecorations, ThemeVisualsProvider } from './ui/themeVisuals'
-import { api, DROP_NETWORK_VOLUMES_DENIED, events, WindowMinimise, WindowToggleMaximise, type ElevationPrompt } from './wails'
+import { api, DROP_NETWORK_VOLUMES_DENIED, events, WindowMinimise, WindowToggleMaximise, type ConfirmPrompt, type ConfirmResolvedEvent, type ElevationPrompt } from './wails'
 
 // Opened on demand, so each is its own chunk and stays out of the startup
-// bundle: the wizard, VM settings and affinity dialogs, first-run setup, and
-// the Engine / Installers / Settings pages.
-const CreateWizard = lazy(() => import('./components/CreateWizard').then((m) => ({ default: m.CreateWizard })))
-const SettingsModal = lazy(() => import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })))
-const AffinityDialog = lazy(() => import('./components/AffinityDialog').then((m) => ({ default: m.AffinityDialog })))
+// bundle: first-run setup, and the Engine / Installers / Settings pages.
 const Setup = lazy(() => import('./components/Setup').then((m) => ({ default: m.Setup })))
 const HostView = lazy(() => import('./components/HostView').then((m) => ({ default: m.HostView })))
 const ImagesPage = lazy(() => import('./components/ImagesPage').then((m) => ({ default: m.ImagesPage })))
@@ -56,6 +51,10 @@ const PluginsPage = lazy(() => import('./components/PluginsPage').then((m) => ({
 const PluginViewHost = lazy(() => import('./components/PluginViewHost').then((m) => ({ default: m.PluginViewHost })))
 const AppSettingsPage = lazy(() => import('./components/AppSettingsPage').then((m) => ({ default: m.AppSettingsPage })))
 const AboutPage = lazy(() => import('./components/AboutPage').then((m) => ({ default: m.AboutPage })))
+
+// Detect desktop chrome before GetState resolves, including the loading and setup screens.
+const nativeTitlebar = navigator.platform.startsWith('Mac')
+const titleMenuPages = { installers: INSTALLERS_ID, plugins: PLUGINS_ID, host: HOST_ID, settings: SETTINGS_ID, about: ABOUT_ID }
 
 const errText = (e: unknown) => parseAppError(e).summary
 
@@ -109,12 +108,15 @@ const failKey: Record<VMBusyAction, I18nKey> = {
 
 export const App: React.FC = () => {
   const [state, setState] = useState<AppState | null>(null)
+  const [nativeMenuReady, setNativeMenuReady] = useState(false)
   const [selected, setSelectedPage] = useState<string>(HOST_ID)
   const [detail, setDetail] = useState<VMDetail | null>(null)
   // GetVMInfo for the selected non-macOS VM; macOS VMs use `detail` (GetVMDetail).
   const [vmInfoLoaded, setVMInfoLoaded] = useState<VMInfo | null>(null)
   const [detailRevision, setDetailRevision] = useState(0)
   const [showWizard, setShowWizard] = useState(false)
+  const [wizardDrivers, setWizardDrivers] = useState<DriverSummary[]>([])
+  const loadingWizardDrivers = useRef(false)
   const [wizardDraft, setWizardDraft] = useState<WizardDraft | null>(null)
   const [pendingCreates, setPendingCreates] = useState<string[]>([])
   const [showSettings, setShowSettings] = useState(false)
@@ -124,6 +126,9 @@ export const App: React.FC = () => {
   const [discardSuspendTarget, setDiscardSuspendTarget] = useState<string | null>(null)
   const [closeDownloadsOpen, setCloseDownloadsOpen] = useState(false)
   const [elevationQueue, setElevationQueue] = useState<ElevationPrompt[]>([])
+  const [confirmQueue, setConfirmQueue] = useState<ConfirmPrompt[]>([])
+  const activeConfirmIDsRef = useRef(new Set<string>())
+  const [autoInstallers, setAutoInstallers] = useState<AutoInstallerProviderView[]>([])
   const [cloneSource, setCloneSource] = useState<{ name: string; driverID: string } | null>(null)
   const [onlineRecoveryTarget, setOnlineRecoveryTarget] = useState<string | null>(null)
   const [sendTextTarget, setSendTextTarget] = useState<string | null>(null)
@@ -158,7 +163,7 @@ export const App: React.FC = () => {
 
   // Sidebar can be hidden (Ctrl+B or the title-bar toggle); remembered per user.
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
-    try { return localStorage.getItem('reims-go-sidebar') !== 'hidden' } catch { return true }
+    try { return localStorage.getItem('reims-go-sidebar') !== 'hidden' } catch (e) { console.warn('[app] read sidebar state failed:', e); return true }
   })
   const toggleSidebar = () => setSidebarOpen((open) => {
     try { localStorage.setItem('reims-go-sidebar', open ? 'hidden' : 'shown') } catch (e) { console.warn('[app] persist sidebar state failed:', e) }
@@ -378,7 +383,10 @@ export const App: React.FC = () => {
     let live = true
     api.GetVMDetail(selectedVM.name)
       .then((d) => { if (live) setDetail(d) })
-      .catch(() => { if (live) setDetail(null) })
+      .catch((e) => {
+        console.warn('[app] GetVMDetail failed:', selectedVM.name, e)
+        if (live) setDetail(null)
+      })
     return () => { live = false }
   }, [selectedVM?.name, selectedVM?.driver_id, selectedVM?.state, selectedTransition, selectedIsMacOS, detailRevision, state?.active_runtime?.commit, state?.runtime_capture_supported])
 
@@ -499,7 +507,8 @@ export const App: React.FC = () => {
   const pending = selectedVM ? (state?.pending_changes[vmRefKey(selectedVM)] ?? []) : []
   const fixedModeSupported = state?.active_runtime?.manifest.capabilities?.some((c) => c.trim().toLowerCase() === 'display-fixed-mode') ?? false
   const diskCacheSupported = state?.active_runtime?.manifest.capabilities?.some((c) => c.trim().toLowerCase() === 'win32-native-aio') ?? false
-  const hostReady = !!state && state.host.whpx === 'ready' && !!state.active_runtime
+  const nativeHost = isAppleSilicon(state?.host)
+  const hostReady = !!state && (nativeHost ? !!state.host.apple_virtualization?.ready : state.host.whpx === 'ready' && !!state.active_runtime)
   const canSuspend = state?.can_suspend ?? false
   const fullscreenHotkey = state?.config.fullscreen_hotkey_enabled
     ? resolveFullscreenHotkey(state.config.fullscreen_hotkey)
@@ -603,11 +612,17 @@ export const App: React.FC = () => {
     }
   }
   const folderDone = async () => {
-    const s = await api.GetState().catch(() => null)
-    if (s) setState(s)
-    setSetupStage(s?.active_runtime ? null : 'runtime')
+    try {
+      const s = await api.GetState()
+      setState(s)
+      setSetupStage(needsRuntimeSetup(s.host, !!s.active_runtime) ? 'runtime' : null)
+    } catch (e) {
+      console.warn('[app] GetState after setup failed:', e)
+      fail(tr('failGeneric'), e)
+      setSetupStage(!nativeHost ? 'runtime' : null)
+    }
   }
-  const showSetup = !!state && (state.needs_setup || setupStage === 'runtime')
+  const showSetup = !!state && (state.needs_setup || (!nativeHost && setupStage === 'runtime'))
   // The data folder opened read-only (internal/dataroot): nothing in it may be
   // changed, so the workspace gives way to a screen that explains why.
   const showReadOnly = !!state && !showSetup && !!state.data_root_status?.read_only
@@ -669,8 +684,14 @@ export const App: React.FC = () => {
       console.warn('[app] GetPluginUIContributions failed:', e)
       if (live) setPluginUI((previous) => previous ?? {} as PluginUIContributions)
     })
+    api.ListAutoInstallers('').then((list) => {
+      if (live) setAutoInstallers(list ?? [])
+    }).catch((e) => {
+      console.warn('[app] ListAutoInstallers failed:', e)
+      if (live) setAutoInstallers([])
+    })
     return () => { live = false }
-  }, [themeRevision, state?.safe_mode])
+  }, [themeRevision, state?.safe_mode, locale])
 
   useEffect(() => {
     void applyActiveTheme(
@@ -792,15 +813,6 @@ export const App: React.FC = () => {
     }
   }
 
-  // Hosted VMs have no window: the primary action is their best ready endpoint.
-  const openEndpoint = (vm: VMListItem, kind: string) => {
-    api.OpenVMEndpoint(vm.driver_id ?? '', vm.name, kind, '').catch((e) => fail(tr('failEndpointOpen'), e))
-  }
-  const openPrimaryEndpoint = (vm: VMListItem) => {
-    const { primary } = splitEndpoints(vm.endpoints)
-    if (primary) openEndpoint(vm, primary.kind)
-  }
-
   // Actions that only the macOS driver implements (name-based or macOS guest features).
   const MACOS_ONLY_ACTIONS: readonly VMAction[] = [
     'finishInstall', 'enterRecovery', 'attachInstaller', 'attachGuestTools', 'detachGuestTools',
@@ -815,13 +827,10 @@ export const App: React.FC = () => {
     const features = vmFeatures(actionVM)
     if (!canSuspendVM(actionVM) && (action === 'suspend' || action === 'resume')) return
     if (!features.macos && MACOS_ONLY_ACTIONS.includes(action)) return
+    if (action === 'focus' && !features.window) return
     if (action === 'fullscreen' && !features.fullscreen) return
     if (action === 'screenshot' && !features.screenshot) return
     if ((action === 'type' || action === 'sendText') && !features.sendText) return
-    if (action === 'focus' && !features.window) {
-      if (actionVM) openPrimaryEndpoint(actionVM)
-      return
-    }
     const activeBusy = vmBusy.current(key)
     if (
       activeBusy
@@ -889,9 +898,7 @@ export const App: React.FC = () => {
     onVMActionFor(name, action, st === 'running')
   }
 
-  // The state's own main action (Start, Resume while suspended, or Show Window while running), shared by
-  // Ctrl+Enter and a double-click in the sidebar. A running hosted VM has no window; its action is its
-  // best ready endpoint, and nothing when none is ready.
+  // Ctrl+Enter and sidebar double-click use the same primary action as the VM page.
   const primaryAction = (name: string) => {
     const vm = findVM(name)
     if (!vm) return
@@ -900,7 +907,13 @@ export const App: React.FC = () => {
     const st = state?.transitions[key] ?? vm.state
     if (st === 'stopped') onVMActionFor(key, 'start', false)
     else if (st === 'suspended') onVMActionFor(key, 'resume', false)
-    else if (st === 'running') onVMActionFor(key, 'focus', true)
+    else if (st === 'running') {
+      const access = primaryVMAccess(vmFeatures(vm), vm.endpoints)
+      if (access?.kind === 'window') onVMActionFor(key, 'focus', true)
+      else if (access?.kind === 'endpoint') {
+        api.OpenVMEndpoint(vm.driver_id ?? '', vm.name, access.endpoint.kind, '').catch((e) => fail(tr('failEndpointOpen'), e))
+      }
+    }
   }
 
   const confirmDelete = (keepFiles: boolean) => {
@@ -942,26 +955,44 @@ export const App: React.FC = () => {
     }, tr('toastCloned', { name: cloneName }))
   }
 
-  const openWizard = () => {
-    if (!state?.active_runtime) {
+  const loadWizardDrivers = async (kind?: 'offline' | 'online' | 'ipsw') => {
+    if (!state || loadingWizardDrivers.current) return false
+    loadingWizardDrivers.current = true
+    try {
+      const drivers = eligibleGuestDrivers(await api.ListDrivers() ?? [], !!state.active_runtime)
+      if (defaultGuestDriver(drivers, state.host, kind)) {
+        setWizardDrivers(drivers)
+        return true
+      }
       setSelected(HOST_ID)
-      toasts.push({ kind: 'error', title: tr('noRuntimeAlert') })
-      return
+      toasts.push({ kind: 'error', title: tr(needsRuntimeSetup(state.host, !!state.active_runtime) ? 'noRuntimeAlert' : 'wizardNoDriver') })
+      return false
+    } catch (e) {
+      fail(tr('wizardDriverListFailed'), e)
+      return false
+    } finally {
+      loadingWizardDrivers.current = false
     }
+  }
+
+  const openWizard = async () => {
+    if (!(await loadWizardDrivers())) return
     setWizardDraft(null)
     setShowWizard(true)
   }
 
-  const openWizardWithInstaller = (item: CachedInstaller) => {
-    if (!state?.active_runtime) {
-      setSelected(HOST_ID)
-      toasts.push({ kind: 'error', title: tr('noRuntimeAlert') })
-      return
-    }
+  const openWizardWithInstaller = async (item: CachedInstaller) => {
+    if (!state || item.partial || item.kind === 'other' || !item.path || !(await loadWizardDrivers(item.kind))) return
     const existing = new Set((state.vms ?? []).map((v) => v.name.toLowerCase()))
-    let defaultName = 'macos-tahoe'
+    const baseName = item.kind === 'ipsw' ? 'macos' : 'macos-tahoe'
+    let defaultName = baseName
     for (let i = 2; existing.has(defaultName.toLowerCase()); i++) {
-      defaultName = `macos-tahoe-${i}`
+      defaultName = `${baseName}-${i}`
+    }
+    if (item.kind === 'ipsw') {
+      setWizardDraft({ step: 1, restoreImage: item, name: defaultName })
+      setShowWizard(true)
+      return
     }
     const isOffline = item.kind === 'offline' && !!item.version
     const graphics = state.host.recommended_gpu ? 'reims-vgpu' : 'vmware-svga'
@@ -999,17 +1030,53 @@ export const App: React.FC = () => {
 
   // The wizard closes as soon as the create starts; progress shows in the sidebar,
   // main view, and status bar. On failure or cancel the toast offers returning to the wizard.
-  const submitCreate = (payload: CreateOpts, draft: WizardDraft) => {
+  const submitCreate = (payload: CreateOpts, draft: WizardDraft, autoInstall?: AutoInstallStartRequest, provision?: ProvisionRequest) => {
     setShowWizard(false)
     setWizardDraft(null)
     const name = payload.name
     const hasDownload = payload.source_mode === 'offline' || payload.source_mode === 'apple'
+    const startAfterProvision = !!payload.start
+    const createPayload = (provision || autoInstall) ? { ...payload, start: false } : payload
     setPendingCreates((prev) => (prev.includes(name) ? prev : [...prev, name]))
     setSelected(name)
-    api.CreateVM(payload)
-      .then(() => {
+    api.CreateVM(createPayload)
+      .then(async () => {
         toasts.push({ kind: 'ok', title: tr('toastCreated', { name }) })
         setSelected(name)
+        if (provision) {
+          try {
+            await api.PrepareVMProvision(name, provision)
+          } catch (err) {
+            fail(tr('failProvision'), err)
+            return refresh()
+          }
+        }
+        if (autoInstall) {
+          try {
+            await api.StartAutoInstall({ ...autoInstall, vm_name: name, start_vm_if_stopped: true })
+          } catch (err) {
+            fail(tr('autoInstallStart'), err)
+            if (!/start VM for auto-install/i.test(errText(err))) {
+              try {
+                const latest = await api.GetState()
+                const created = latest?.vms?.find((v) => v.name === name && (!v.driver_id || v.driver_id === 'builtin.driver.reims-macos'))
+                if (!created || created.state === 'stopped') {
+                  await api.StartVM('builtin.driver.reims-macos', name)
+                }
+              } catch (startErr) {
+                fail(tr('failGeneric'), startErr)
+              }
+            }
+          }
+          return refresh()
+        }
+        if (provision && startAfterProvision) {
+          try {
+            await api.StartVM('builtin.driver.reims-macos', name)
+          } catch (err) {
+            fail(tr('failGeneric'), err)
+          }
+        }
         return refresh()
       })
       .catch((e) => {
@@ -1101,7 +1168,7 @@ export const App: React.FC = () => {
   // Global shortcuts (see docs/design-guidelines.md). Dialogs own the keyboard while open.
   const shortcutRef = useRef<(e: KeyboardEvent) => void>(() => {})
   const appDialogOpen = showSetup || showReadOnly || showWizard || showSettings || affinityTarget || deleteTarget ||
-    discardSuspendTarget || sendTextTarget || cloneSource || onlineRecoveryTarget || diagResult || update.confirming || closeDownloadsOpen || elevationQueue.length > 0
+    discardSuspendTarget || sendTextTarget || cloneSource || onlineRecoveryTarget || diagResult || update.confirming || closeDownloadsOpen || elevationQueue.length > 0 || confirmQueue.length > 0
   shortcutRef.current = (e: KeyboardEvent) => {
     if (!e.ctrlKey || e.altKey || e.metaKey) return
     if (appDialogOpen) return
@@ -1143,6 +1210,26 @@ export const App: React.FC = () => {
     )))
     return () => { offRequest(); offResolved() }
   }, [])
+  // #105 protected-phase authorization, host/ui.confirm, and custom mirror confirmation prompts.
+  const onConfirmResolvedRef = useRef<(ev: ConfirmResolvedEvent | string) => void>(() => {})
+  onConfirmResolvedRef.current = (ev) => {
+    const id = typeof ev === 'string' ? ev : ev?.id
+    const reason = typeof ev === 'string' ? '' : (ev?.reason ?? '')
+    if (!id) return
+    const wasPending = activeConfirmIDsRef.current.delete(id)
+    setConfirmQueue((q) => (q.some((item) => item.id === id) ? q.filter((item) => item.id !== id) : q))
+    if (wasPending && reason === 'timeout') {
+      toasts.push({ kind: 'error', title: tr('confirmTimedOut') })
+    }
+  }
+  useEffect(() => {
+    const offRequest = events.onConfirmRequest((req) => {
+      activeConfirmIDsRef.current.add(req.id)
+      setConfirmQueue((q) => (q.some((item) => item.id === req.id) ? q : [...q, req]))
+    })
+    const offResolved = events.onConfirmResolved((ev) => onConfirmResolvedRef.current(ev))
+    return () => { offRequest(); offResolved() }
+  }, [])
 
   // Files dropped on the window go to the selected VM's shared folder.
   const dropping = useFileDrop(!!selectedVM && !!detail && !detail.has_installer && !detail.recovery_mode, (paths) => {
@@ -1156,47 +1243,52 @@ export const App: React.FC = () => {
       .catch((e) => fail(tr('failGuestTools'), e))
   })
 
+  const workspaceReady = !!state && !showSetup && !showReadOnly
+  const titleMenuProps: TitleMenuProps = {
+    locale, sidebarOpen, logsOpen, themeMode, canLight, canDark, fullscreenHotkey,
+    vm: selectedVM ? {
+      name: selectedVM.name,
+      driver_id: selectedVM.driver_id,
+      state: effectiveState,
+      busy: vmRefKey(selectedVM) in vmBusy.busy,
+      graphics: detail?.name === selectedVM.name ? detail.graphics : undefined,
+      canSuspend: canSuspendVM(selectedVM),
+      features: selectedFeatures,
+    } : null,
+    appVersion: state?.app_version,
+    onToggleSidebar: toggleSidebar,
+    onToggleLogs: toggleLogs,
+    onThemeMode: setThemeMode,
+    onNewVM: openWizard,
+    onVMAction,
+    onVMSettings: () => { if (detail && effectiveState !== 'suspended') setShowSettings(true) },
+    onVMDelete: () => { if (selectedVM) setDeleteTarget(vmRefKey(selectedVM)) },
+    onNavigate: (page) => setSelected(titleMenuPages[page]),
+    onOpenURL: (url) => { api.OpenURL(url).catch((e) => fail(tr('failGeneric'), e)) },
+  }
+
   return (
     <ThemeVisualsProvider payload={activeThemePayload}>
     <TooltipProvider>
+      {nativeTitlebar && <ApplicationMenu props={titleMenuProps} onReady={setNativeMenuReady} state={{
+        workspaceReady,
+        dialogOpen: workspaceReady && (!!appDialogOpen || pluginViewState.dialogs.length > 0),
+        selectedVMKey: selectedVM && vmRefKey(selectedVM),
+        vmSettingsReady: !!detail && detail.name === selectedVM?.name,
+      }} />}
       <div className="app-shell rg-p-shell">
         <div className="rg-layer rg-layer-background" data-rg-layer="layer.background" aria-hidden="true" />
-        <header className="titlebar rg-p-titlebar" onDoubleClick={() => WindowToggleMaximise()}>
-          {showSetup || showReadOnly || !state ? (
+        <header className="titlebar rg-p-titlebar" data-native-titlebar={nativeTitlebar || undefined} onDoubleClick={nativeTitlebar ? undefined : WindowToggleMaximise}>
+          {!workspaceReady ? (
             <div className="brand rg-p-brand">
               <BrandMark className="brand-mark" />
               Reims-Go
             </div>
-          ) : (
-            <TitleMenus
-              locale={locale}
-              sidebarOpen={sidebarOpen}
-              onToggleSidebar={toggleSidebar}
-              logsOpen={logsOpen}
-              onToggleLogs={toggleLogs}
-              themeMode={themeMode}
-              canLight={canLight}
-              canDark={canDark}
-              onThemeMode={setThemeMode}
-              vm={selectedVM ? {
-                name: selectedVM.name,
-                driver_id: selectedVM.driver_id,
-                state: effectiveState,
-                busy: vmRefKey(selectedVM) in vmBusy.busy,
-                graphics: detail?.name === selectedVM.name ? detail.graphics : undefined,
-                canSuspend: canSuspendVM(selectedVM),
-                features: selectedFeatures,
-              } : null}
-              fullscreenHotkey={fullscreenHotkey}
-              onNewVM={openWizard}
-              onVMAction={onVMAction}
-              onVMSettings={() => { if (detail && effectiveState !== 'suspended') setShowSettings(true) }}
-              onVMDelete={() => { if (selectedVM) setDeleteTarget(vmRefKey(selectedVM)) }}
-              onNavigate={setSelected}
-              onOpenURL={(url) => { api.OpenURL(url).catch((e) => fail(tr('failGeneric'), e)) }}
-              appVersion={state.app_version}
-            />
-          )}
+          ) : nativeTitlebar && nativeMenuReady ? (
+            <div className="titlebar-left">
+              <SidebarToggle {...titleMenuProps} mac />
+            </div>
+          ) : <TitleMenus {...titleMenuProps} />}
           <div className="rg-slot-anchor titlebar-center" data-rg-slot="titlebar.center" />
           <div className="titlebar-right" onDoubleClick={(e) => e.stopPropagation()}>
             {canLight && canDark && (
@@ -1211,11 +1303,11 @@ export const App: React.FC = () => {
                 </button>
               </Tip>
             )}
-            <div className="win-controls">
+            {!nativeTitlebar && <div className="win-controls">
               <button type="button" className="win-btn" aria-label={tr('minimize')} onClick={() => WindowMinimise()}><Minus size={14} aria-hidden="true" /></button>
               <button type="button" className="win-btn" aria-label={tr('maximize')} onClick={() => WindowToggleMaximise()}><Square size={12} aria-hidden="true" /></button>
               <button type="button" className="win-btn close" aria-label={tr('closeWindow')} onClick={() => api.RequestClose()}><X size={15} aria-hidden="true" /></button>
-            </div>
+            </div>}
           </div>
         </header>
 
@@ -1286,6 +1378,7 @@ export const App: React.FC = () => {
             safeMode={state?.safe_mode}
             updateDot={!!update.info?.has_update}
             pluginViews={sidebarPluginViews}
+            agentSessions={state?.agent_sessions}
             creatingVMs={creatingItems.map((item) => ({ name: item.name, percent: item.task?.percent ?? -1 }))}
             updateCard={update.shown ? (
               <UpdateCapsule
@@ -1414,6 +1507,24 @@ export const App: React.FC = () => {
                   fullscreenHotkey={fullscreenHotkey}
                   dropping={dropping}
                   pluginUI={pluginUI}
+                  agentSession={(state.agent_sessions ?? []).find((s) => s.vm_key === vmRefKey(selectedVM) || (!s.driver_id && s.vm_name === selectedVM.name)) ?? null}
+                  provisionReady={selectedIsMacOS && (state.provision_ready_vms?.includes(vmRefKey(selectedVM)) ?? false)}
+                  autoInstallers={autoInstallers}
+                  onStopAgentSession={() => {
+                    api.StopAgentSession(selectedVM.driver_id ?? '', selectedVM.name)
+                      .then(() => refresh())
+                      .catch((e) => fail(tr('remoteControlStop'), e))
+                  }}
+                  onPauseAgentSession={() => {
+                    api.PauseAgentSession(selectedVM.driver_id ?? '', selectedVM.name)
+                      .then(() => refresh())
+                      .catch((e) => fail(tr('remoteControlPause'), e))
+                  }}
+                  onResumeAgentSession={() => {
+                    api.ResumeAgentSession(selectedVM.driver_id ?? '', selectedVM.name)
+                      .then(() => refresh())
+                      .catch((e) => fail(tr('remoteControlResume'), e))
+                  }}
                   />
                 </>
               ) : selected === SETTINGS_ID ? (
@@ -1455,6 +1566,7 @@ export const App: React.FC = () => {
                   locale={locale}
                   onRefresh={refresh}
                   onNewVM={openWizard}
+                  hostReady={hostReady}
                   onError={fail}
                   onToast={(title) => toasts.push({ kind: 'ok', title })}
                   runtimeTask={runtimeTask}
@@ -1498,149 +1610,93 @@ export const App: React.FC = () => {
           />
         )}
 
-        {showWizard && state && (
-          <Suspense fallback={null}>
-          <CreateWizard
-            locale={locale}
-            host={state.host}
-            fixedModeSupported={fixedModeSupported}
-            captureSupported={state.runtime_capture_supported}
-            tasks={Object.values(taskMap)}
-            draft={wizardDraft}
-            onClose={() => { setShowWizard(false); setWizardDraft(null) }}
-            onSubmit={submitCreate}
-          />
-          </Suspense>
-        )}
-
-        {showSettings && state && detail && (
-          <Suspense fallback={null}>
-          <SettingsModal
-            key={`${selectedVM?.driver_id ?? ''}:${detail.name}`}
-            locale={locale}
-            detail={detail}
-            driverID={selectedVM?.driver_id ?? ''}
-            stats={latestVMStats(selectedVM?.driver_id ?? '', detail.name)}
-            host={state.host}
-            fixedModeSupported={fixedModeSupported}
-            diskCacheSupported={diskCacheSupported}
-            optimizations={state.optimizations}
-            running={effectiveState === 'running'}
-            onCopy={copy}
-            onDiskChanged={refresh}
-            onOpenAffinity={() => setAffinityTarget({ name: detail.name, driverID: selectedVM?.driver_id ?? '' })}
-            affinityVersion={affinityVersion}
-            onHostChanged={refresh}
-            onToast={toasts.push}
-            onClose={() => setShowSettings(false)}
-            onSaved={() => {
-              setShowSettings(false)
-              toasts.push({ kind: 'ok', title: tr(effectiveState === 'running' ? 'toastSavedNextStart' : 'toastSaved') })
-              refresh()
-            }}
-          />
-          </Suspense>
-        )}
-
-        {affinityTarget && state && (
-          <Suspense fallback={null}>
-          <AffinityDialog
-            locale={locale}
-            vmName={affinityTarget.name}
-            driverID={affinityTarget.driverID}
-            vcpus={detail?.name === affinityTarget.name ? detail.cpus : 4}
-            host={state.host}
-            globalAutoPin={state.config.auto_pin_pcores}
-            onClose={() => setAffinityTarget(null)}
-            onApplied={(st) => {
-              setAffinityTarget(null)
-              setAffinityVersion((v) => v + 1)
-              const count = st.effective_cpus?.length ?? 0
-              const mask = st.live_mask_hex || st.effective_mask_hex || '0x0'
-              toasts.push({
-                kind: 'ok',
-                title: st.running
-                  ? tr('toastAffinityApplied', { count, mask })
-                  : tr('toastAffinitySaved'),
-              })
-              refresh()
-            }}
-          />
-          </Suspense>
-        )}
-
-        {update.confirming && (
-          <Modal
-            title={tr('updateConfirmTitle', { v: update.info?.latest ?? '' })}
-            closeLabel={tr('close')}
-            onClose={() => update.cancelInstall()}
-          >
-            <div className="stack-2" style={{ padding: 'var(--sp-4)', fontSize: 'var(--fs-13)', color: 'var(--text-2)' }}>
-              <p style={{ margin: 0 }}>{tr('updateConfirmBody', { n: runningVMCount })}</p>
-              {state?.host.needs_cold_reboot_workaround && <p style={{ margin: 0 }}>{tr('updateConfirmWin10')}</p>}
-            </div>
-            <div className="dialog-foot">
-              <span />
-              <span className="hstack">
-                <Button variant="ghost" onClick={() => update.cancelInstall()}>{tr('cancel')}</Button>
-                <Button variant="primary" onClick={update.confirmInstall}>{tr('updateRestart')}</Button>
-              </span>
-            </div>
-          </Modal>
-        )}
-
-        {deleteTarget && (
-          <DeleteDialog locale={locale} name={findVM(deleteTarget)?.name ?? deleteTarget} onCancel={() => setDeleteTarget(null)} onConfirm={confirmDelete} />
-        )}
-
-        {closeDownloadsOpen && (
-          <ConfirmDialog
-            title={tr('closeDownloadsTitle')}
-            description={tr('closeDownloadsDesc')}
-            cancelLabel={tr('cancel')}
-            confirmLabel={tr('closeDownloadsConfirm')}
-            onCancel={() => setCloseDownloadsOpen(false)}
-            onConfirm={() => { setCloseDownloadsOpen(false); void api.QuitApp() }}
-          />
-        )}
-
-        {elevationQueue.length > 0 && (
-          <ElevationDialog
-            key={elevationQueue[0].id}
-            locale={locale}
-            request={elevationQueue[0]}
-            onResolve={(approved) => {
-              const active = elevationQueue[0]
-              setElevationQueue((q) => q.filter((item) => item.id !== active.id))
-              api.ResolveElevationRequest(active.id, approved).catch((e) => console.warn('[app] ResolveElevationRequest failed:', e))
-            }}
-          />
-        )}
-
-        {discardSuspendTarget && (() => {
-          const targetVM = findVM(discardSuspendTarget)
-          const targetName = targetVM?.name ?? discardSuspendTarget
-          return (
-            <ConfirmDialog
-              title={tr('discardSuspendTitle', { name: displayNames[targetVM ? vmRefKey(targetVM) : targetName] || targetName })}
-              description={tr('discardSuspendDesc')}
-              cancelLabel={tr('cancel')}
-              confirmLabel={tr('discardSuspendConfirm')}
-              onCancel={() => setDiscardSuspendTarget(null)}
-              onConfirm={confirmDiscardSuspend}
-            />
-          )
-        })()}
-
-        {cloneSource && (
-          <CloneDialog
-            locale={locale}
-            sourceName={cloneSource.name}
-            defaultCloneName={`${cloneSource.name}-clone`}
-            onCancel={() => setCloneSource(null)}
-            onConfirm={confirmClone}
-          />
-        )}
+        <AppDialogs
+          locale={locale}
+          state={state}
+          detail={detail}
+          selectedVM={selectedVM}
+          selectedIsMacOS={selectedIsMacOS}
+          effectiveState={effectiveState}
+          fixedModeSupported={fixedModeSupported}
+          diskCacheSupported={diskCacheSupported}
+          runningVMCount={runningVMCount}
+          tasks={Object.values(taskMap)}
+          displayNames={displayNames}
+          showWizard={showWizard}
+          wizardDraft={wizardDraft}
+          autoInstallers={autoInstallers}
+          wizardDrivers={wizardDrivers}
+          onCloseWizard={() => { setShowWizard(false); setWizardDraft(null) }}
+          onDriverCreated={(driverID, name) => {
+            toasts.push({ kind: 'ok', title: tr('toastCreated', { name }) })
+            void refresh().then(() => setSelected(vmRefKey({ driver_id: driverID, name })))
+          }}
+          onSubmitCreate={submitCreate}
+          showSettings={showSettings}
+          onCloseSettings={() => setShowSettings(false)}
+          onSavedSettings={() => {
+            setShowSettings(false)
+            toasts.push({ kind: 'ok', title: tr(effectiveState === 'running' ? 'toastSavedNextStart' : 'toastSaved') })
+            refresh()
+          }}
+          affinityTarget={affinityTarget}
+          affinityVersion={affinityVersion}
+          onOpenAffinity={setAffinityTarget}
+          onCloseAffinity={() => setAffinityTarget(null)}
+          onAffinityApplied={(st) => {
+            setAffinityTarget(null)
+            setAffinityVersion((v) => v + 1)
+            const count = st.effective_cpus?.length ?? 0
+            const mask = st.live_mask_hex || st.effective_mask_hex || '0x0'
+            toasts.push({
+              kind: 'ok',
+              title: st.running
+                ? tr('toastAffinityApplied', { count, mask })
+                : tr('toastAffinitySaved'),
+            })
+            refresh()
+          }}
+          updateConfirming={update.confirming}
+          updateLatest={update.info?.latest ?? ''}
+          onCancelInstallUpdate={() => update.cancelInstall()}
+          onConfirmInstallUpdate={update.confirmInstall}
+          deleteTarget={deleteTarget}
+          onCancelDelete={() => setDeleteTarget(null)}
+          onConfirmDelete={confirmDelete}
+          closeDownloadsOpen={closeDownloadsOpen}
+          onCancelCloseDownloads={() => setCloseDownloadsOpen(false)}
+          elevationQueue={elevationQueue}
+          onResolveElevation={(id, approved) => {
+            setElevationQueue((q) => q.filter((item) => item.id !== id))
+            api.ResolveElevationRequest(id, approved).catch((e) => console.warn('[app] ResolveElevationRequest failed:', e))
+          }}
+          confirmQueue={confirmQueue}
+          onResolveConfirm={(id, approved, durationMinutes, untilPhaseExit) => {
+            activeConfirmIDsRef.current.delete(id)
+            setConfirmQueue((q) => q.filter((item) => item.id !== id))
+            api.ResolveConfirmRequest(id, approved, durationMinutes, untilPhaseExit)
+              .catch((e) => fail(tr('confirmTimedOut'), e))
+          }}
+          discardSuspendTarget={discardSuspendTarget}
+          onCancelDiscardSuspend={() => setDiscardSuspendTarget(null)}
+          onConfirmDiscardSuspend={confirmDiscardSuspend}
+          cloneSource={cloneSource}
+          onCancelClone={() => setCloneSource(null)}
+          onConfirmClone={confirmClone}
+          sendTextTarget={sendTextTarget}
+          onCancelSendText={() => setSendTextTarget(null)}
+          onConfirmSendText={(key, driverID, name, text) => {
+            setSendTextTarget(null)
+            typeInto(key, () => api.TypeText(driverID, name, text))
+          }}
+          pluginDialogs={pluginViewState.dialogs}
+          findRouteView={findRouteView}
+          renderPluginView={renderPluginView}
+          findVM={findVM}
+          onCopy={copy}
+          onRefresh={refresh}
+          onToast={toasts.push}
+        />
 
         {onlineRecoveryTarget && (
           <OnlineRecoveryDialog
@@ -1650,24 +1706,6 @@ export const App: React.FC = () => {
             onConfirm={confirmOnlineRecovery}
           />
         )}
-
-        {sendTextTarget && (() => {
-          const sendVM = findVM(sendTextTarget)
-          const sendName = sendVM?.name ?? sendTextTarget
-          return (
-            <SendTextDialog
-              locale={locale}
-              vmName={sendName}
-              guestToolsConnected={Boolean(latestVMStats(sendVM?.driver_id ?? '', sendName)?.guest_tools_connected ?? (selectedIsMacOS ? detail?.guest_tools_connected : false))}
-              onCancel={() => setSendTextTarget(null)}
-              onConfirm={(text) => {
-                const target = sendTextTarget
-                setSendTextTarget(null)
-                typeInto(sendVM ? vmRefKey(sendVM) : target, () => api.TypeText(sendVM?.driver_id ?? '', sendName, text))
-              }}
-            />
-          )
-        })()}
 
         {diagResult && (
           <DiagnosticsExportDialog
@@ -1681,12 +1719,6 @@ export const App: React.FC = () => {
             onClose={() => setDiagResult(null)}
           />
         )}
-
-        {/* Every open dialog stays mounted so the ones underneath keep their state. */}
-        {pluginViewState.dialogs.map((route) => {
-          const view = findRouteView(route)
-          return view && renderPluginView(route, view, true)
-        })}
 
         <div className="rg-layer rg-layer-overlay" data-rg-layer="layer.overlay" aria-hidden="true" />
       </div>

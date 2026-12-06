@@ -122,6 +122,10 @@ export function DownloadAppUpdate() {
   return window['go']['app']['App']['DownloadAppUpdate']();
 }
 
+export function DownloadAutoInstallOCR(arg1, arg2) {
+  return window['go']['app']['App']['DownloadAutoInstallOCR'](arg1, arg2);
+}
+
 export function DownloadInstaller(arg1) {
   return window['go']['app']['App']['DownloadInstaller'](arg1);
 }
@@ -160,6 +164,14 @@ export function GenerateVMSMBIOS(arg1) {
 
 export function GetActiveTheme() {
   return window['go']['app']['App']['GetActiveTheme']();
+}
+
+export function GetAutoInstallDiagnosticSummary(arg1, arg2, arg3) {
+  return window['go']['app']['App']['GetAutoInstallDiagnosticSummary'](arg1, arg2, arg3);
+}
+
+export function GetAutoInstallStatus(arg1, arg2, arg3) {
+  return window['go']['app']['App']['GetAutoInstallStatus'](arg1, arg2, arg3);
 }
 
 export function GetDefenderExclusionCommand() {
@@ -310,6 +322,10 @@ export function LinkPluginDev(arg1) {
   return window['go']['app']['App']['LinkPluginDev'](arg1);
 }
 
+export function ListAutoInstallers(arg1) {
+  return window['go']['app']['App']['ListAutoInstallers'](arg1);
+}
+
 export function ListDrivers() {
   return window['go']['app']['App']['ListDrivers']();
 }
@@ -386,6 +402,10 @@ export function PanelBridgeCall(arg1, arg2, arg3) {
   return window['go']['app']['App']['PanelBridgeCall'](arg1, arg2, arg3);
 }
 
+export function PauseAgentSession(arg1, arg2) {
+  return window['go']['app']['App']['PauseAgentSession'](arg1, arg2);
+}
+
 export function PeekPluginMarket(arg1, arg2) {
   return window['go']['app']['App']['PeekPluginMarket'](arg1, arg2);
 }
@@ -400,6 +420,14 @@ export function PickFile(arg1, arg2) {
 
 export function PluginAssetHandler() {
   return window['go']['app']['App']['PluginAssetHandler']();
+}
+
+export function PreflightAutoInstall(arg1, arg2, arg3, arg4) {
+  return window['go']['app']['App']['PreflightAutoInstall'](arg1, arg2, arg3, arg4);
+}
+
+export function PrepareVMProvision(arg1, arg2) {
+  return window['go']['app']['App']['PrepareVMProvision'](arg1, arg2);
 }
 
 export function PreviewCreate(arg1) {
@@ -438,6 +466,10 @@ export function ResizeVMDisk(arg1, arg2, arg3) {
   return window['go']['app']['App']['ResizeVMDisk'](arg1, arg2, arg3);
 }
 
+export function ResolveConfirmRequest(arg1, arg2, arg3, arg4) {
+  return window['go']['app']['App']['ResolveConfirmRequest'](arg1, arg2, arg3, arg4);
+}
+
 export function ResolveElevationRequest(arg1, arg2) {
   return window['go']['app']['App']['ResolveElevationRequest'](arg1, arg2);
 }
@@ -448,6 +480,14 @@ export function RestartVM(arg1, arg2) {
 
 export function RestoreSnapshot(arg1, arg2, arg3) {
   return window['go']['app']['App']['RestoreSnapshot'](arg1, arg2, arg3);
+}
+
+export function ResumeAgentSession(arg1, arg2) {
+  return window['go']['app']['App']['ResumeAgentSession'](arg1, arg2);
+}
+
+export function ResumeAutoInstall(arg1, arg2, arg3) {
+  return window['go']['app']['App']['ResumeAutoInstall'](arg1, arg2, arg3);
 }
 
 export function ResumeVM(arg1, arg2) {
@@ -468,6 +508,10 @@ export function ScanInstalledPlugin(arg1) {
 
 export function SetActiveTheme(arg1, arg2) {
   return window['go']['app']['App']['SetActiveTheme'](arg1, arg2);
+}
+
+export function SetAgentTakeoverPauseSec(arg1) {
+  return window['go']['app']['App']['SetAgentTakeoverPauseSec'](arg1);
 }
 
 export function SetAppUpdateChannel(arg1) {
@@ -554,8 +598,20 @@ export function SetVMTimezone(arg1, arg2, arg3) {
   return window['go']['app']['App']['SetVMTimezone'](arg1, arg2, arg3);
 }
 
+export function StartAutoInstall(arg1) {
+  return window['go']['app']['App']['StartAutoInstall'](arg1);
+}
+
 export function StartVM(arg1, arg2) {
   return window['go']['app']['App']['StartVM'](arg1, arg2);
+}
+
+export function StopAgentSession(arg1, arg2) {
+  return window['go']['app']['App']['StopAgentSession'](arg1, arg2);
+}
+
+export function StopAutoInstall(arg1, arg2, arg3) {
+  return window['go']['app']['App']['StopAutoInstall'](arg1, arg2, arg3);
 }
 
 export function StopVM(arg1, arg2, arg3) {
@@ -612,60 +668,4 @@ export function ValidateSet(arg1) {
 
 export function WriteSSHConfig(arg1, arg2, arg3) {
   return window['go']['app']['App']['WriteSSHConfig'](arg1, arg2, arg3);
-}
-
-export function ResolveConfirmRequest(arg1, arg2, arg3, arg4) {
-  return window['go']['app']['App']['ResolveConfirmRequest'](arg1, arg2, arg3, arg4);
-}
-
-export function PauseAgentSession(arg1, arg2) {
-  return window['go']['app']['App']['PauseAgentSession'](arg1, arg2);
-}
-
-export function ResumeAgentSession(arg1, arg2) {
-  return window['go']['app']['App']['ResumeAgentSession'](arg1, arg2);
-}
-
-export function StopAgentSession(arg1, arg2) {
-  return window['go']['app']['App']['StopAgentSession'](arg1, arg2);
-}
-
-export function SetAgentTakeoverPauseSec(arg1) {
-  return window['go']['app']['App']['SetAgentTakeoverPauseSec'](arg1);
-}
-
-export function ListAutoInstallers(arg1) {
-  return window['go']['app']['App']['ListAutoInstallers'](arg1);
-}
-
-export function PreflightAutoInstall(arg1, arg2, arg3, arg4) {
-  return window['go']['app']['App']['PreflightAutoInstall'](arg1, arg2, arg3, arg4);
-}
-
-export function StartAutoInstall(arg1) {
-  return window['go']['app']['App']['StartAutoInstall'](arg1);
-}
-
-export function GetAutoInstallStatus(arg1, arg2, arg3) {
-  return window['go']['app']['App']['GetAutoInstallStatus'](arg1, arg2, arg3);
-}
-
-export function ResumeAutoInstall(arg1, arg2, arg3) {
-  return window['go']['app']['App']['ResumeAutoInstall'](arg1, arg2, arg3);
-}
-
-export function StopAutoInstall(arg1, arg2, arg3) {
-  return window['go']['app']['App']['StopAutoInstall'](arg1, arg2, arg3);
-}
-
-export function GetAutoInstallDiagnosticSummary(arg1, arg2, arg3) {
-  return window['go']['app']['App']['GetAutoInstallDiagnosticSummary'](arg1, arg2, arg3);
-}
-
-export function DownloadAutoInstallOCR(arg1, arg2) {
-  return window['go']['app']['App']['DownloadAutoInstallOCR'](arg1, arg2);
-}
-
-export function PrepareVMProvision(arg1, arg2) {
-  return window['go']['app']['App']['PrepareVMProvision'](arg1, arg2);
 }

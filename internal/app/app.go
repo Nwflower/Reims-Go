@@ -57,6 +57,7 @@ type AppState struct {
 	ActiveRuntime  *rt.Installed              `json:"active_runtime,omitempty"`
 	CanSuspend     bool                       `json:"can_suspend"`
 	VMs            []driver.VMListItem        `json:"vms"`
+	Drivers        []driver.DriverSummary   `json:"drivers,omitempty"`
 	VMListError    string                     `json:"vm_list_error,omitempty"`
 	Transitions    map[string]string          `json:"transitions"`
 	PendingChanges map[string][]PendingChange `json:"pending_changes"`
@@ -448,8 +449,12 @@ func (a *App) GetState() AppState {
 	a.mu.Lock()
 	quitMode := a.quitMode
 	a.mu.Unlock()
+	a.mu.Lock()
+	drvRouter := a.driverRouter
+	a.mu.Unlock()
 	return AppState{
 		QuitMode:            quitMode,
+		Drivers:             desktopDriverSummaries(drvRouter),
 		Config:              &cfgCopy,
 		Host:                rep,
 		Optimizations:       opts,

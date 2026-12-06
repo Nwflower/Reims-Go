@@ -508,7 +508,8 @@ export const App: React.FC = () => {
   const fixedModeSupported = state?.active_runtime?.manifest.capabilities?.some((c) => c.trim().toLowerCase() === 'display-fixed-mode') ?? false
   const diskCacheSupported = state?.active_runtime?.manifest.capabilities?.some((c) => c.trim().toLowerCase() === 'win32-native-aio') ?? false
   const nativeHost = isAppleSilicon(state?.host)
-  const hostReady = !!state && (nativeHost ? !!state.host.apple_virtualization?.ready : state.host.whpx === 'ready' && !!state.active_runtime)
+  const pluginDriverReady = !!state?.drivers?.some((d) => !d.builtin)
+  const hostReady = !!state && (nativeHost ? !!state.host.apple_virtualization?.ready : state.host.whpx === 'ready' && (!!state.active_runtime || pluginDriverReady))
   const canSuspend = state?.can_suspend ?? false
   const fullscreenHotkey = state?.config.fullscreen_hotkey_enabled
     ? resolveFullscreenHotkey(state.config.fullscreen_hotkey)

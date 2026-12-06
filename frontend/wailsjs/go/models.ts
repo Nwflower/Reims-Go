@@ -1,5 +1,55 @@
 export namespace app {
-
+	
+	export class AgentSessionView {
+	    vm_key: string;
+	    driver_id: string;
+	    vm_name: string;
+	    plugin_id: string;
+	    plugin_name: string;
+	    label?: string;
+	    stage?: string;
+	    stage_label?: string;
+	    status?: string;
+	    message?: string;
+	    phase?: string;
+	    auth_until_phase_exit?: boolean;
+	    auth_remaining_sec?: number;
+	    takeover_policy?: string;
+	    input_locked?: boolean;
+	    paused_for_user?: boolean;
+	    takeover_paused?: boolean;
+	    takeover_manual_wait?: boolean;
+	    takeover_remaining_sec?: number;
+	    started_at: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AgentSessionView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.vm_key = source["vm_key"];
+	        this.driver_id = source["driver_id"];
+	        this.vm_name = source["vm_name"];
+	        this.plugin_id = source["plugin_id"];
+	        this.plugin_name = source["plugin_name"];
+	        this.label = source["label"];
+	        this.stage = source["stage"];
+	        this.stage_label = source["stage_label"];
+	        this.status = source["status"];
+	        this.message = source["message"];
+	        this.phase = source["phase"];
+	        this.auth_until_phase_exit = source["auth_until_phase_exit"];
+	        this.auth_remaining_sec = source["auth_remaining_sec"];
+	        this.takeover_policy = source["takeover_policy"];
+	        this.input_locked = source["input_locked"];
+	        this.paused_for_user = source["paused_for_user"];
+	        this.takeover_paused = source["takeover_paused"];
+	        this.takeover_manual_wait = source["takeover_manual_wait"];
+	        this.takeover_remaining_sec = source["takeover_remaining_sec"];
+	        this.started_at = source["started_at"];
+	    }
+	}
 	export class AppState {
 	    quit_mode?: string;
 	    config?: config.Config;
@@ -7,13 +57,15 @@ export namespace app {
 	    optimizations: host.Optimization[];
 	    runtimes: runtime.Installed[];
 	    active_runtime?: runtime.Installed;
-	    runtime_capture_supported: boolean;
 	    can_suspend: boolean;
 	    vms: driver.VMListItem[];
+	    drivers?: driver.DriverSummary[];
 	    vm_list_error?: string;
 	    transitions: Record<string, string>;
 	    pending_changes: Record<string, Array<PendingChange>>;
 	    active_guides?: string[];
+	    agent_sessions?: AgentSessionView[];
+	    provision_ready_vms?: string[];
 	    install_guide_enabled?: boolean;
 	    needs_setup: boolean;
 	    data_root_status: dataroot.Status;
@@ -25,11 +77,12 @@ export namespace app {
 	    detected_locale?: string;
 	    effective_locale?: string;
 	    missing_font_hint?: string;
-
+	    runtime_capture_supported: boolean;
+	
 	    static createFrom(source: any = {}) {
 	        return new AppState(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.quit_mode = source["quit_mode"];
@@ -38,13 +91,15 @@ export namespace app {
 	        this.optimizations = this.convertValues(source["optimizations"], host.Optimization);
 	        this.runtimes = this.convertValues(source["runtimes"], runtime.Installed);
 	        this.active_runtime = this.convertValues(source["active_runtime"], runtime.Installed);
-	        this.runtime_capture_supported = source["runtime_capture_supported"];
 	        this.can_suspend = source["can_suspend"];
 	        this.vms = this.convertValues(source["vms"], driver.VMListItem);
+	        this.drivers = this.convertValues(source["drivers"], driver.DriverSummary);
 	        this.vm_list_error = source["vm_list_error"];
 	        this.transitions = source["transitions"];
 	        this.pending_changes = this.convertValues(source["pending_changes"], Array<PendingChange>, true);
 	        this.active_guides = source["active_guides"];
+	        this.agent_sessions = this.convertValues(source["agent_sessions"], AgentSessionView);
+	        this.provision_ready_vms = source["provision_ready_vms"];
 	        this.install_guide_enabled = source["install_guide_enabled"];
 	        this.needs_setup = source["needs_setup"];
 	        this.data_root_status = this.convertValues(source["data_root_status"], dataroot.Status);
@@ -56,8 +111,9 @@ export namespace app {
 	        this.detected_locale = source["detected_locale"];
 	        this.effective_locale = source["effective_locale"];
 	        this.missing_font_hint = source["missing_font_hint"];
+	        this.runtime_capture_supported = source["runtime_capture_supported"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -76,6 +132,74 @@ export namespace app {
 		    return a;
 		}
 	}
+	export class AutoInstallStartRequest {
+	    plugin_id?: string;
+	    driver_id?: string;
+	    vm_name: string;
+	    mode?: string;
+	    guest_lang?: string;
+	    full_name: string;
+	    account_name: string;
+	    password: string;
+	    region?: string;
+	    appearance?: string;
+	    age_range?: string;
+	    sla_accepted: boolean;
+	    save_unlock_credential?: boolean;
+	    install_guest_tools?: boolean;
+	    ocr_backend?: string;
+	    custom_ocr_mirror?: string;
+	    start_vm_if_stopped?: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new AutoInstallStartRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.plugin_id = source["plugin_id"];
+	        this.driver_id = source["driver_id"];
+	        this.vm_name = source["vm_name"];
+	        this.mode = source["mode"];
+	        this.guest_lang = source["guest_lang"];
+	        this.full_name = source["full_name"];
+	        this.account_name = source["account_name"];
+	        this.password = source["password"];
+	        this.region = source["region"];
+	        this.appearance = source["appearance"];
+	        this.age_range = source["age_range"];
+	        this.sla_accepted = source["sla_accepted"];
+	        this.save_unlock_credential = source["save_unlock_credential"];
+	        this.install_guest_tools = source["install_guest_tools"];
+	        this.ocr_backend = source["ocr_backend"];
+	        this.custom_ocr_mirror = source["custom_ocr_mirror"];
+	        this.start_vm_if_stopped = source["start_vm_if_stopped"];
+	    }
+	}
+	export class AutoInstallerProviderView {
+	    plugin_id: string;
+	    id: string;
+	    title: string;
+	    description?: string;
+	    guest_families: string[];
+	    requires_offline_installer?: boolean;
+	    secret_setting: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AutoInstallerProviderView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.plugin_id = source["plugin_id"];
+	        this.id = source["id"];
+	        this.title = source["title"];
+	        this.description = source["description"];
+	        this.guest_families = source["guest_families"];
+	        this.requires_offline_installer = source["requires_offline_installer"];
+	        this.secret_setting = source["secret_setting"];
+	    }
+	}
 	export class DataRootCheck {
 	    path: string;
 	    free_gb: number;
@@ -83,11 +207,11 @@ export namespace app {
 	    external: boolean;
 	    has_config: boolean;
 	    error?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new DataRootCheck(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.path = source["path"];
@@ -104,11 +228,11 @@ export namespace app {
 	    system: boolean;
 	    external: boolean;
 	    recommended: boolean;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new DataRootChoice(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.path = source["path"];
@@ -127,11 +251,11 @@ export namespace app {
 	    summary_text: string;
 	    findings: host.DiagnosticFinding[];
 	    can_copy_file: boolean;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new DiagnosticsExportResult(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.path = source["path"];
@@ -143,7 +267,7 @@ export namespace app {
 	        this.findings = this.convertValues(source["findings"], host.DiagnosticFinding);
 	        this.can_copy_file = source["can_copy_file"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -167,11 +291,11 @@ export namespace app {
 	    root: string;
 	    selected: boolean;
 	    system: boolean;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new DriveShareInfo(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.drive = source["drive"];
@@ -185,11 +309,11 @@ export namespace app {
 	    read_only: boolean;
 	    required_agent_version: number;
 	    drives: DriveShareInfo[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new DriveShareSettings(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.enabled = source["enabled"];
@@ -197,7 +321,7 @@ export namespace app {
 	        this.required_agent_version = source["required_agent_version"];
 	        this.drives = this.convertValues(source["drives"], DriveShareInfo);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -219,11 +343,11 @@ export namespace app {
 	export class FullscreenHotkeyConfig {
 	    enabled: boolean;
 	    hotkey: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new FullscreenHotkeyConfig(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.enabled = source["enabled"];
@@ -235,11 +359,11 @@ export namespace app {
 	    hotkey: string;
 	    default_hotkey: string;
 	    hook_active: boolean;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new FullscreenHotkeyStatus(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.enabled = source["enabled"];
@@ -253,11 +377,11 @@ export namespace app {
 	    host_dns_active: boolean;
 	    host_dns_reported: boolean;
 	    host_dns_config_stale: boolean;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new GuestToolsHostDNSStatus(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.host_dns_enabled = source["host_dns_enabled"];
@@ -269,11 +393,11 @@ export namespace app {
 	export class LicenseTexts {
 	    license: string;
 	    notice: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new LicenseTexts(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.license = source["license"];
@@ -288,11 +412,11 @@ export namespace app {
 	    status: string;
 	    speed: string;
 	    wireless: boolean;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new NetworkAdapter(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.index = source["index"];
@@ -308,11 +432,11 @@ export namespace app {
 	    field: string;
 	    from: string;
 	    to: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new PendingChange(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.field = source["field"];
@@ -337,11 +461,11 @@ export namespace app {
 	    runtime_kinds?: runtime.KindSpec[];
 	    drivers?: driver.DriverSummary[];
 	    asset_token?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new PluginUIContributions(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.safe_mode = source["safe_mode"];
@@ -361,7 +485,7 @@ export namespace app {
 	        this.drivers = this.convertValues(source["drivers"], driver.DriverSummary);
 	        this.asset_token = source["asset_token"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -380,6 +504,28 @@ export namespace app {
 		    return a;
 		}
 	}
+	export class ProvisionRequest {
+	    full_name: string;
+	    account_name: string;
+	    password: string;
+	    appearance?: string;
+	    sla_accepted: boolean;
+	    install_guest_tools?: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new ProvisionRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.full_name = source["full_name"];
+	        this.account_name = source["account_name"];
+	        this.password = source["password"];
+	        this.appearance = source["appearance"];
+	        this.sla_accepted = source["sla_accepted"];
+	        this.install_guest_tools = source["install_guest_tools"];
+	    }
+	}
 	export class SharedFolderInfo {
 	    id: string;
 	    name: string;
@@ -388,11 +534,11 @@ export namespace app {
 	    enabled: boolean;
 	    available: boolean;
 	    issue?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new SharedFolderInfo(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -407,17 +553,17 @@ export namespace app {
 	export class SharedFolderSettings {
 	    required_agent_version: number;
 	    folders: SharedFolderInfo[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new SharedFolderSettings(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.required_agent_version = source["required_agent_version"];
 	        this.folders = this.convertValues(source["folders"], SharedFolderInfo);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -439,11 +585,11 @@ export namespace app {
 	export class VMStorageItem {
 	    name: string;
 	    bytes: number;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new VMStorageItem(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
@@ -456,11 +602,11 @@ export namespace app {
 	    runtimes_bytes: number;
 	    total_bytes: number;
 	    vms: VMStorageItem[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new StorageBreakdown(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.vms_bytes = source["vms_bytes"];
@@ -469,7 +615,7 @@ export namespace app {
 	        this.total_bytes = source["total_bytes"];
 	        this.vms = this.convertValues(source["vms"], VMStorageItem);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -507,11 +653,11 @@ export namespace app {
 	    cancelable: boolean;
 	    started_at: number;
 	    updated_at: number;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new Task(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -548,11 +694,11 @@ export namespace app {
 	    live_cpus?: number[];
 	    live_mask_hex?: string;
 	    live_read_error?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new VMAffinityStatus(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.mode = source["mode"];
@@ -574,11 +720,11 @@ export namespace app {
 	    mode: string;
 	    cpus?: number[];
 	    disable_eco_qos: boolean;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new VMAffinityUpdate(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.mode = source["mode"];
@@ -598,11 +744,11 @@ export namespace app {
 	    running: boolean;
 	    applied_live: boolean;
 	    move_error?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new VMDisplayStatus(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.target_display = source["target_display"];
@@ -617,7 +763,7 @@ export namespace app {
 	        this.applied_live = source["applied_live"];
 	        this.move_error = source["move_error"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -639,11 +785,11 @@ export namespace app {
 	export class VMNetworkPlan {
 	    npcap_installed: boolean;
 	    running_vms: string[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new VMNetworkPlan(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.npcap_installed = source["npcap_installed"];
@@ -659,11 +805,11 @@ export namespace app {
 	    notes: string[];
 	    mode: string;
 	    running: boolean;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new VMNetworkSettings(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.adapters = this.convertValues(source["adapters"], NetworkAdapter);
@@ -675,7 +821,7 @@ export namespace app {
 	        this.mode = source["mode"];
 	        this.running = source["running"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -716,11 +862,11 @@ export namespace app {
 	    guest_tools_drop_access_denied: boolean;
 	    guest_tools_agent_version?: number;
 	    guest_tools_sleep_guard: boolean;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new VMStats(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
@@ -746,16 +892,16 @@ export namespace app {
 	        this.guest_tools_sleep_guard = source["guest_tools_sleep_guard"];
 	    }
 	}
-
+	
 	export class VMThumbnail {
 	    data_url: string;
 	    captured_at: number;
 	    live: boolean;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new VMThumbnail(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.data_url = source["data_url"];
@@ -775,11 +921,11 @@ export namespace app {
 	    guest_agent_version: number;
 	    required_agent_version: number;
 	    running: boolean;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new VMTimezoneStatus(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.mode = source["mode"];
@@ -799,7 +945,7 @@ export namespace app {
 }
 
 export namespace config {
-
+	
 	export class Config {
 	    data_root: string;
 	    locale: string;
@@ -815,11 +961,12 @@ export namespace config {
 	    enable_hypervisor_switch?: boolean;
 	    fullscreen_hotkey_enabled?: boolean;
 	    fullscreen_hotkey?: string;
-
+	    agent_takeover_pause_sec?: number;
+	
 	    static createFrom(source: any = {}) {
 	        return new Config(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.data_root = source["data_root"];
@@ -836,13 +983,14 @@ export namespace config {
 	        this.enable_hypervisor_switch = source["enable_hypervisor_switch"];
 	        this.fullscreen_hotkey_enabled = source["fullscreen_hotkey_enabled"];
 	        this.fullscreen_hotkey = source["fullscreen_hotkey"];
+	        this.agent_takeover_pause_sec = source["agent_takeover_pause_sec"];
 	    }
 	}
 
 }
 
 export namespace dataroot {
-
+	
 	export class Status {
 	    dir: string;
 	    read_only: boolean;
@@ -851,11 +999,11 @@ export namespace dataroot {
 	    version: number;
 	    known: number;
 	    migrated?: string[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new Status(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.dir = source["dir"];
@@ -871,17 +1019,17 @@ export namespace dataroot {
 }
 
 export namespace driver {
-
+	
 	export class CreateRequest {
 	    driver_id: string;
 	    name: string;
 	    dir?: string;
 	    options?: Record<string, any>;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new CreateRequest(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.driver_id = source["driver_id"];
@@ -896,11 +1044,11 @@ export namespace driver {
 	    before_bytes: number;
 	    after_bytes: number;
 	    reclaimed_bytes: number;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new DiskCompactResult(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.extended_l2_enabled = source["extended_l2_enabled"];
@@ -915,11 +1063,11 @@ export namespace driver {
 	    old_virtual_bytes: number;
 	    new_virtual_bytes: number;
 	    guest_expand_cmd: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new DiskResizeResult(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.path = source["path"];
@@ -933,11 +1081,11 @@ export namespace driver {
 	    name: string;
 	    created_at: number;
 	    vm_state_bytes: number;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new DiskSnapshot(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -958,11 +1106,11 @@ export namespace driver {
 	    console_endpoint?: string;
 	    paste_combo?: string;
 	    keymap?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new DriverSummary(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -977,7 +1125,7 @@ export namespace driver {
 	        this.paste_combo = source["paste_combo"];
 	        this.keymap = source["keymap"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -1001,11 +1149,11 @@ export namespace driver {
 	    distro?: string;
 	    version?: string;
 	    arch?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new GuestOSInfo(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.family = source["family"];
@@ -1023,11 +1171,11 @@ export namespace driver {
 	    vm?: string;
 	    serial?: string;
 	    ready: boolean;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new VMEndpoint(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.kind = source["kind"];
@@ -1060,11 +1208,11 @@ export namespace driver {
 	    phase?: string;
 	    ready?: boolean;
 	    endpoints?: VMEndpoint[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new VMInfo(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
@@ -1087,7 +1235,7 @@ export namespace driver {
 	        this.ready = source["ready"];
 	        this.endpoints = this.convertValues(source["endpoints"], VMEndpoint);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -1117,11 +1265,11 @@ export namespace driver {
 	    phase?: string;
 	    ready?: boolean;
 	    endpoints?: VMEndpoint[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new VMListItem(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
@@ -1135,7 +1283,7 @@ export namespace driver {
 	        this.ready = source["ready"];
 	        this.endpoints = this.convertValues(source["endpoints"], VMEndpoint);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -1158,15 +1306,15 @@ export namespace driver {
 }
 
 export namespace guesttools {
-
+	
 	export class HostDNSConfig {
 	    mode: string;
 	    doh_url: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new HostDNSConfig(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.mode = source["mode"];
@@ -1177,11 +1325,11 @@ export namespace guesttools {
 	    domain: string;
 	    addresses: string[];
 	    elapsed_ms: number;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new HostDNSTestResult(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.domain = source["domain"];
@@ -1193,18 +1341,32 @@ export namespace guesttools {
 }
 
 export namespace host {
-
+	
+	export class AppleVirtualizationStatus {
+	    ready: boolean;
+	    detail?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AppleVirtualizationStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ready = source["ready"];
+	        this.detail = source["detail"];
+	    }
+	}
 	export class AudioInfo {
 	    output_count: number;
 	    input_count: number;
 	    output_devices?: string[];
 	    input_devices?: string[];
 	    default_backend?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new AudioInfo(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.output_count = source["output_count"];
@@ -1219,11 +1381,11 @@ export namespace host {
 	    path: string;
 	    depth: number;
 	    broken?: boolean;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new BackingChainIssue(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.vm_name = source["vm_name"];
@@ -1236,11 +1398,11 @@ export namespace host {
 	    code: string;
 	    severity: string;
 	    detail?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new DiagnosticFinding(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.code = source["code"];
@@ -1260,11 +1422,11 @@ export namespace host {
 	    top?: number;
 	    work_width?: number;
 	    work_height?: number;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new DisplayInfo(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
@@ -1285,11 +1447,11 @@ export namespace host {
 	    label: string;
 	    hidpi: boolean;
 	    recommended?: boolean;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new DisplayPreset(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.resolution = source["resolution"];
@@ -1309,11 +1471,11 @@ export namespace host {
 	    compat?: string;
 	    compat_code?: string;
 	    compat_detail?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new GPUInfo(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
@@ -1332,11 +1494,11 @@ export namespace host {
 	    speed_mhz?: number;
 	    memory_type?: number;
 	    type_name?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new HostMemorySpec(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.speed_mhz = source["speed_mhz"];
@@ -1349,11 +1511,11 @@ export namespace host {
 	    core_index: number;
 	    tier: string;
 	    smt: boolean;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new LogicalCPUInfo(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.index = source["index"];
@@ -1368,11 +1530,11 @@ export namespace host {
 	    supported: boolean;
 	    recommended: boolean;
 	    detail?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new Optimization(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -1389,11 +1551,11 @@ export namespace host {
 	    nested_virt_property: boolean;
 	    nested_vmx: boolean;
 	    nested_virt_probe_error?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new WHPXCapabilities(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.modern_os = source["modern_os"];
@@ -1402,20 +1564,6 @@ export namespace host {
 	        this.nested_virt_property = source["nested_virt_property"];
 	        this.nested_vmx = source["nested_vmx"];
 	        this.nested_virt_probe_error = source["nested_virt_probe_error"];
-	    }
-	}
-	export class AppleVirtualizationStatus {
-	    ready: boolean;
-	    detail?: string;
-
-	    static createFrom(source: any = {}) {
-	        return new AppleVirtualizationStatus(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.ready = source["ready"];
-	        this.detail = source["detail"];
 	    }
 	}
 	export class Report {
@@ -1468,11 +1616,11 @@ export namespace host {
 	    fullscreen_hidpi: boolean;
 	    processor_scheduling?: string;
 	    audio: AudioInfo;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new Report(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.apple_virtualization = this.convertValues(source["apple_virtualization"], AppleVirtualizationStatus);
@@ -1525,7 +1673,7 @@ export namespace host {
 	        this.processor_scheduling = source["processor_scheduling"];
 	        this.audio = this.convertValues(source["audio"], AudioInfo);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -1548,7 +1696,7 @@ export namespace host {
 }
 
 export namespace installer {
-
+	
 	export class Cached {
 	    name: string;
 	    path: string;
@@ -1558,11 +1706,11 @@ export namespace installer {
 	    title?: string;
 	    version?: string;
 	    build?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new Cached(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
@@ -1585,11 +1733,11 @@ export namespace installer {
 	    url?: string;
 	    integrity_url?: string;
 	    digest?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new Release(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.product = source["product"];
@@ -1606,463 +1754,16 @@ export namespace installer {
 
 }
 
-export namespace opencore {
-
-	export class SMBIOSIdentity {
-	    model: string;
-	    serial: string;
-	    mlb: string;
-	    uuid: string;
-	    rom?: string;
-
-	    static createFrom(source: any = {}) {
-	        return new SMBIOSIdentity(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.model = source["model"];
-	        this.serial = source["serial"];
-	        this.mlb = source["mlb"];
-	        this.uuid = source["uuid"];
-	        this.rom = source["rom"];
-	    }
-	}
-
-}
-
-export namespace plugin {
-
-	export class CustomThemeScheme {
-	    id: string;
-	    theme_id: string;
-	    name: string;
-	    appearance?: string;
-	    seeds: Record<string, string>;
-
-	    static createFrom(source: any = {}) {
-	        return new CustomThemeScheme(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.id = source["id"];
-	        this.theme_id = source["theme_id"];
-	        this.name = source["name"];
-	        this.appearance = source["appearance"];
-	        this.seeds = source["seeds"];
-	    }
-	}
-	export class ThemeLayout {
-	    sidebarPosition?: string;
-	    sidebarMode?: string;
-	    density?: string;
-	    titlebar?: string;
-
-	    static createFrom(source: any = {}) {
-	        return new ThemeLayout(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.sidebarPosition = source["sidebarPosition"];
-	        this.sidebarMode = source["sidebarMode"];
-	        this.density = source["density"];
-	        this.titlebar = source["titlebar"];
-	    }
-	}
-	export class ThemeDecorationState {
-	    when: string;
-	    asset?: string;
-	    frames?: string[];
-	    fps?: number;
-
-	    static createFrom(source: any = {}) {
-	        return new ThemeDecorationState(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.when = source["when"];
-	        this.asset = source["asset"];
-	        this.frames = source["frames"];
-	        this.fps = source["fps"];
-	    }
-	}
-	export class ThemeDecoration {
-	    id: string;
-	    slot: string;
-	    width?: number;
-	    height?: number;
-	    alt?: LocalizedText;
-	    states: ThemeDecorationState[];
-
-	    static createFrom(source: any = {}) {
-	        return new ThemeDecoration(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.id = source["id"];
-	        this.slot = source["slot"];
-	        this.width = source["width"];
-	        this.height = source["height"];
-	        this.alt = this.convertValues(source["alt"], LocalizedText);
-	        this.states = this.convertValues(source["states"], ThemeDecorationState);
-	    }
-
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class ThemeFont {
-	    family: string;
-	    file: string;
-	    weight?: string;
-	    style?: string;
-	    unicodeRange?: string;
-
-	    static createFrom(source: any = {}) {
-	        return new ThemeFont(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.family = source["family"];
-	        this.file = source["file"];
-	        this.weight = source["weight"];
-	        this.style = source["style"];
-	        this.unicodeRange = source["unicodeRange"];
-	    }
-	}
-	export class TokenDeriveRule {
-	    token: string;
-	    fromSeed: string;
-	    appearance?: string;
-	    lightness?: number;
-	    chroma?: number;
-	    alpha?: number;
-
-	    static createFrom(source: any = {}) {
-	        return new TokenDeriveRule(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.token = source["token"];
-	        this.fromSeed = source["fromSeed"];
-	        this.appearance = source["appearance"];
-	        this.lightness = source["lightness"];
-	        this.chroma = source["chroma"];
-	        this.alpha = source["alpha"];
-	    }
-	}
-	export class ThemeScheme {
-	    id: string;
-	    name: LocalizedText;
-	    appearance?: string;
-	    seeds: Record<string, string>;
-
-	    static createFrom(source: any = {}) {
-	        return new ThemeScheme(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.id = source["id"];
-	        this.name = this.convertValues(source["name"], LocalizedText);
-	        this.appearance = source["appearance"];
-	        this.seeds = source["seeds"];
-	    }
-
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class LocalizedText {
-	    "zh-CN"?: string;
-	    "en-US"?: string;
-	    extra?: Record<string, string>;
-
-	    static createFrom(source: any = {}) {
-	        return new LocalizedText(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this["zh-CN"] = source["zh-CN"];
-	        this["en-US"] = source["en-US"];
-	        this.extra = source["extra"];
-	    }
-	}
-	export class ThemeContribution {
-	    id: string;
-	    name: LocalizedText;
-	    description?: LocalizedText;
-	    appearance?: string;
-	    seeds?: Record<string, string>;
-	    schemes?: ThemeScheme[];
-	    deriveRules?: TokenDeriveRule[];
-	    tokens?: Record<string, string>;
-	    darkTokens?: Record<string, string>;
-	    fonts?: ThemeFont[];
-	    icons?: Record<string, string>;
-	    brandMark?: string;
-	    background?: string;
-	    stylesheet?: string;
-	    decorations?: ThemeDecoration[];
-	    uiScript?: string;
-	    layout?: ThemeLayout;
-	    pluginId?: string;
-
-	    static createFrom(source: any = {}) {
-	        return new ThemeContribution(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.id = source["id"];
-	        this.name = this.convertValues(source["name"], LocalizedText);
-	        this.description = this.convertValues(source["description"], LocalizedText);
-	        this.appearance = source["appearance"];
-	        this.seeds = source["seeds"];
-	        this.schemes = this.convertValues(source["schemes"], ThemeScheme);
-	        this.deriveRules = this.convertValues(source["deriveRules"], TokenDeriveRule);
-	        this.tokens = source["tokens"];
-	        this.darkTokens = source["darkTokens"];
-	        this.fonts = this.convertValues(source["fonts"], ThemeFont);
-	        this.icons = source["icons"];
-	        this.brandMark = source["brandMark"];
-	        this.background = source["background"];
-	        this.stylesheet = source["stylesheet"];
-	        this.decorations = this.convertValues(source["decorations"], ThemeDecoration);
-	        this.uiScript = source["uiScript"];
-	        this.layout = this.convertValues(source["layout"], ThemeLayout);
-	        this.pluginId = source["pluginId"];
-	    }
-
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class ActiveThemePayload {
-	    theme_id: string;
-	    plugin_id?: string;
-	    active_scheme?: string;
-	    theme?: ThemeContribution;
-	    custom_schemes?: CustomThemeScheme[];
-	    css?: string;
-	    asset_base_url?: string;
-	    ui_script_url?: string;
-	    ui_script_trust?: string;
-
-	    static createFrom(source: any = {}) {
-	        return new ActiveThemePayload(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.theme_id = source["theme_id"];
-	        this.plugin_id = source["plugin_id"];
-	        this.active_scheme = source["active_scheme"];
-	        this.theme = this.convertValues(source["theme"], ThemeContribution);
-	        this.custom_schemes = this.convertValues(source["custom_schemes"], CustomThemeScheme);
-	        this.css = source["css"];
-	        this.asset_base_url = source["asset_base_url"];
-	        this.ui_script_url = source["ui_script_url"];
-	        this.ui_script_trust = source["ui_script_trust"];
-	    }
-
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class CapabilityItem {
-	    id: string;
-	    level: string;
-	    title: LocalizedText;
-	    summary: LocalizedText;
-	    examples?: string[];
-	    extra_count?: number;
-
-	    static createFrom(source: any = {}) {
-	        return new CapabilityItem(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.id = source["id"];
-	        this.level = source["level"];
-	        this.title = this.convertValues(source["title"], LocalizedText);
-	        this.summary = this.convertValues(source["summary"], LocalizedText);
-	        this.examples = source["examples"];
-	        this.extra_count = source["extra_count"];
-	    }
-
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-
-	export class Engines {
-	    "reims-go"?: string;
-	    pluginApi?: string;
-	    uiApi?: string;
-	    bridgeApi?: string;
-
-	    static createFrom(source: any = {}) {
-	        return new Engines(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this["reims-go"] = source["reims-go"];
-	        this.pluginApi = source["pluginApi"];
-	        this.uiApi = source["uiApi"];
-	        this.bridgeApi = source["bridgeApi"];
-	    }
-	}
-	export class ExecutableFile {
-	    path: string;
-	    sha256: string;
-	    declared: boolean;
-	    size_bytes: number;
-
-	    static createFrom(source: any = {}) {
-	        return new ExecutableFile(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.path = source["path"];
-	        this.sha256 = source["sha256"];
-	        this.declared = source["declared"];
-	        this.size_bytes = source["size_bytes"];
-	    }
-	}
-	export class ImageSourceContribution {
-	    id: string;
-	    title: LocalizedText;
-	    description?: LocalizedText;
-	    order?: number;
-	    entry?: string;
-	    height?: number;
-	    native?: string;
-	    pluginId?: string;
-
-	    static createFrom(source: any = {}) {
-	        return new ImageSourceContribution(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.id = source["id"];
-	        this.title = this.convertValues(source["title"], LocalizedText);
-	        this.description = this.convertValues(source["description"], LocalizedText);
-	        this.order = source["order"];
-	        this.entry = source["entry"];
-	        this.height = source["height"];
-	        this.native = source["native"];
-	        this.pluginId = source["pluginId"];
-	    }
-
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-
+export namespace market {
+	
 	export class MarketKindFacet {
 	    kind: string;
 	    count: number;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new MarketKindFacet(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.kind = source["kind"];
@@ -2071,24 +1772,24 @@ export namespace plugin {
 	}
 	export class MarketWithdrawal {
 	    id: string;
-	    reason: LocalizedText;
+	    reason: plugin.LocalizedText;
 	    instead_id?: string;
 	    instead_name?: string;
 	    withdrawn_at?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new MarketWithdrawal(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
-	        this.reason = this.convertValues(source["reason"], LocalizedText);
+	        this.reason = this.convertValues(source["reason"], plugin.LocalizedText);
 	        this.instead_id = source["instead_id"];
 	        this.instead_name = source["instead_name"];
 	        this.withdrawn_at = source["withdrawn_at"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -2114,12 +1815,12 @@ export namespace plugin {
 	    sha256: string;
 	    size_bytes?: number;
 	    published_at?: string;
-	    changelog?: LocalizedText;
-
+	    changelog?: plugin.LocalizedText;
+	
 	    static createFrom(source: any = {}) {
 	        return new MarketRelease(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.version = source["version"];
@@ -2128,9 +1829,9 @@ export namespace plugin {
 	        this.sha256 = source["sha256"];
 	        this.size_bytes = source["size_bytes"];
 	        this.published_at = source["published_at"];
-	        this.changelog = this.convertValues(source["changelog"], LocalizedText);
+	        this.changelog = this.convertValues(source["changelog"], plugin.LocalizedText);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -2152,59 +1853,59 @@ export namespace plugin {
 	export class MarketEntry {
 	    id: string;
 	    version: string;
-	    name: LocalizedText;
-	    description: LocalizedText;
+	    name: plugin.LocalizedText;
+	    description: plugin.LocalizedText;
 	    publisher: string;
 	    license: string;
 	    channel: string;
 	    trust: string;
 	    kind?: string;
 	    tier?: string;
-	    icon?: PluginIcon;
+	    icon?: plugin.PluginIcon;
 	    homepage?: string;
 	    readme_url?: string;
-	    engines: Engines;
+	    engines: plugin.Engines;
 	    platforms?: string[];
 	    permissions?: string[];
 	    download_url: string;
 	    sha256: string;
 	    size_bytes?: number;
 	    signer?: string;
-	    changelog?: LocalizedText;
+	    changelog?: plugin.LocalizedText;
 	    releases?: MarketRelease[];
 	    tags?: string[];
 	    locales?: string[];
 	    stars?: number;
 	    downloads?: number;
 	    updated_at?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new MarketEntry(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
 	        this.version = source["version"];
-	        this.name = this.convertValues(source["name"], LocalizedText);
-	        this.description = this.convertValues(source["description"], LocalizedText);
+	        this.name = this.convertValues(source["name"], plugin.LocalizedText);
+	        this.description = this.convertValues(source["description"], plugin.LocalizedText);
 	        this.publisher = source["publisher"];
 	        this.license = source["license"];
 	        this.channel = source["channel"];
 	        this.trust = source["trust"];
 	        this.kind = source["kind"];
 	        this.tier = source["tier"];
-	        this.icon = this.convertValues(source["icon"], PluginIcon);
+	        this.icon = this.convertValues(source["icon"], plugin.PluginIcon);
 	        this.homepage = source["homepage"];
 	        this.readme_url = source["readme_url"];
-	        this.engines = this.convertValues(source["engines"], Engines);
+	        this.engines = this.convertValues(source["engines"], plugin.Engines);
 	        this.platforms = source["platforms"];
 	        this.permissions = source["permissions"];
 	        this.download_url = source["download_url"];
 	        this.sha256 = source["sha256"];
 	        this.size_bytes = source["size_bytes"];
 	        this.signer = source["signer"];
-	        this.changelog = this.convertValues(source["changelog"], LocalizedText);
+	        this.changelog = this.convertValues(source["changelog"], plugin.LocalizedText);
 	        this.releases = this.convertValues(source["releases"], MarketRelease);
 	        this.tags = source["tags"];
 	        this.locales = source["locales"];
@@ -2212,7 +1913,7 @@ export namespace plugin {
 	        this.downloads = source["downloads"];
 	        this.updated_at = source["updated_at"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -2241,11 +1942,11 @@ export namespace plugin {
 	    withdrawn?: MarketWithdrawal;
 	    high_risk_permissions?: string[];
 	    risks?: string[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new MarketCatalogItem(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.entry = this.convertValues(source["entry"], MarketEntry);
@@ -2258,7 +1959,7 @@ export namespace plugin {
 	        this.high_risk_permissions = source["high_risk_permissions"];
 	        this.risks = source["risks"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -2285,11 +1986,11 @@ export namespace plugin {
 	    items: MarketCatalogItem[];
 	    kinds: MarketKindFacet[];
 	    withdrawn_installed?: MarketWithdrawal[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new MarketBrowseResult(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.source = source["source"];
@@ -2300,7 +2001,7 @@ export namespace plugin {
 	        this.kinds = this.convertValues(source["kinds"], MarketKindFacet);
 	        this.withdrawn_installed = this.convertValues(source["withdrawn_installed"], MarketWithdrawal);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -2319,10 +2020,462 @@ export namespace plugin {
 		    return a;
 		}
 	}
+	
+	
+	
+	
 
+}
 
+export namespace opencore {
+	
+	export class SMBIOSIdentity {
+	    model: string;
+	    serial: string;
+	    mlb: string;
+	    uuid: string;
+	    rom?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SMBIOSIdentity(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.model = source["model"];
+	        this.serial = source["serial"];
+	        this.mlb = source["mlb"];
+	        this.uuid = source["uuid"];
+	        this.rom = source["rom"];
+	    }
+	}
 
+}
 
+export namespace plugin {
+	
+	export class CustomThemeScheme {
+	    id: string;
+	    theme_id: string;
+	    name: string;
+	    appearance?: string;
+	    seeds: Record<string, string>;
+	
+	    static createFrom(source: any = {}) {
+	        return new CustomThemeScheme(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.theme_id = source["theme_id"];
+	        this.name = source["name"];
+	        this.appearance = source["appearance"];
+	        this.seeds = source["seeds"];
+	    }
+	}
+	export class ThemeLayout {
+	    sidebarPosition?: string;
+	    sidebarMode?: string;
+	    density?: string;
+	    titlebar?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ThemeLayout(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sidebarPosition = source["sidebarPosition"];
+	        this.sidebarMode = source["sidebarMode"];
+	        this.density = source["density"];
+	        this.titlebar = source["titlebar"];
+	    }
+	}
+	export class ThemeDecorationState {
+	    when: string;
+	    asset?: string;
+	    frames?: string[];
+	    fps?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ThemeDecorationState(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.when = source["when"];
+	        this.asset = source["asset"];
+	        this.frames = source["frames"];
+	        this.fps = source["fps"];
+	    }
+	}
+	export class ThemeDecoration {
+	    id: string;
+	    slot: string;
+	    width?: number;
+	    height?: number;
+	    alt?: LocalizedText;
+	    states: ThemeDecorationState[];
+	
+	    static createFrom(source: any = {}) {
+	        return new ThemeDecoration(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.slot = source["slot"];
+	        this.width = source["width"];
+	        this.height = source["height"];
+	        this.alt = this.convertValues(source["alt"], LocalizedText);
+	        this.states = this.convertValues(source["states"], ThemeDecorationState);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ThemeFont {
+	    family: string;
+	    file: string;
+	    weight?: string;
+	    style?: string;
+	    unicodeRange?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ThemeFont(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.family = source["family"];
+	        this.file = source["file"];
+	        this.weight = source["weight"];
+	        this.style = source["style"];
+	        this.unicodeRange = source["unicodeRange"];
+	    }
+	}
+	export class TokenDeriveRule {
+	    token: string;
+	    fromSeed: string;
+	    appearance?: string;
+	    lightness?: number;
+	    chroma?: number;
+	    alpha?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new TokenDeriveRule(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.token = source["token"];
+	        this.fromSeed = source["fromSeed"];
+	        this.appearance = source["appearance"];
+	        this.lightness = source["lightness"];
+	        this.chroma = source["chroma"];
+	        this.alpha = source["alpha"];
+	    }
+	}
+	export class ThemeScheme {
+	    id: string;
+	    name: LocalizedText;
+	    appearance?: string;
+	    seeds: Record<string, string>;
+	
+	    static createFrom(source: any = {}) {
+	        return new ThemeScheme(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = this.convertValues(source["name"], LocalizedText);
+	        this.appearance = source["appearance"];
+	        this.seeds = source["seeds"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class LocalizedText {
+	    "zh-CN"?: string;
+	    "en-US"?: string;
+	    extra?: Record<string, string>;
+	
+	    static createFrom(source: any = {}) {
+	        return new LocalizedText(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this["zh-CN"] = source["zh-CN"];
+	        this["en-US"] = source["en-US"];
+	        this.extra = source["extra"];
+	    }
+	}
+	export class ThemeContribution {
+	    id: string;
+	    name: LocalizedText;
+	    description?: LocalizedText;
+	    appearance?: string;
+	    seeds?: Record<string, string>;
+	    schemes?: ThemeScheme[];
+	    deriveRules?: TokenDeriveRule[];
+	    tokens?: Record<string, string>;
+	    darkTokens?: Record<string, string>;
+	    fonts?: ThemeFont[];
+	    icons?: Record<string, string>;
+	    brandMark?: string;
+	    background?: string;
+	    stylesheet?: string;
+	    decorations?: ThemeDecoration[];
+	    uiScript?: string;
+	    layout?: ThemeLayout;
+	    pluginId?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ThemeContribution(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = this.convertValues(source["name"], LocalizedText);
+	        this.description = this.convertValues(source["description"], LocalizedText);
+	        this.appearance = source["appearance"];
+	        this.seeds = source["seeds"];
+	        this.schemes = this.convertValues(source["schemes"], ThemeScheme);
+	        this.deriveRules = this.convertValues(source["deriveRules"], TokenDeriveRule);
+	        this.tokens = source["tokens"];
+	        this.darkTokens = source["darkTokens"];
+	        this.fonts = this.convertValues(source["fonts"], ThemeFont);
+	        this.icons = source["icons"];
+	        this.brandMark = source["brandMark"];
+	        this.background = source["background"];
+	        this.stylesheet = source["stylesheet"];
+	        this.decorations = this.convertValues(source["decorations"], ThemeDecoration);
+	        this.uiScript = source["uiScript"];
+	        this.layout = this.convertValues(source["layout"], ThemeLayout);
+	        this.pluginId = source["pluginId"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ActiveThemePayload {
+	    theme_id: string;
+	    plugin_id?: string;
+	    active_scheme?: string;
+	    theme?: ThemeContribution;
+	    custom_schemes?: CustomThemeScheme[];
+	    css?: string;
+	    asset_base_url?: string;
+	    ui_script_url?: string;
+	    ui_script_trust?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ActiveThemePayload(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.theme_id = source["theme_id"];
+	        this.plugin_id = source["plugin_id"];
+	        this.active_scheme = source["active_scheme"];
+	        this.theme = this.convertValues(source["theme"], ThemeContribution);
+	        this.custom_schemes = this.convertValues(source["custom_schemes"], CustomThemeScheme);
+	        this.css = source["css"];
+	        this.asset_base_url = source["asset_base_url"];
+	        this.ui_script_url = source["ui_script_url"];
+	        this.ui_script_trust = source["ui_script_trust"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class CapabilityItem {
+	    id: string;
+	    level: string;
+	    title: LocalizedText;
+	    summary: LocalizedText;
+	    examples?: string[];
+	    extra_count?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new CapabilityItem(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.level = source["level"];
+	        this.title = this.convertValues(source["title"], LocalizedText);
+	        this.summary = this.convertValues(source["summary"], LocalizedText);
+	        this.examples = source["examples"];
+	        this.extra_count = source["extra_count"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	export class Engines {
+	    "reims-go"?: string;
+	    pluginApi?: string;
+	    uiApi?: string;
+	    bridgeApi?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Engines(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this["reims-go"] = source["reims-go"];
+	        this.pluginApi = source["pluginApi"];
+	        this.uiApi = source["uiApi"];
+	        this.bridgeApi = source["bridgeApi"];
+	    }
+	}
+	export class ExecutableFile {
+	    path: string;
+	    sha256: string;
+	    declared: boolean;
+	    size_bytes: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ExecutableFile(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.sha256 = source["sha256"];
+	        this.declared = source["declared"];
+	        this.size_bytes = source["size_bytes"];
+	    }
+	}
+	export class ImageSourceContribution {
+	    id: string;
+	    title: LocalizedText;
+	    description?: LocalizedText;
+	    order?: number;
+	    entry?: string;
+	    height?: number;
+	    native?: string;
+	    pluginId?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ImageSourceContribution(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.title = this.convertValues(source["title"], LocalizedText);
+	        this.description = this.convertValues(source["description"], LocalizedText);
+	        this.order = source["order"];
+	        this.entry = source["entry"];
+	        this.height = source["height"];
+	        this.native = source["native"];
+	        this.pluginId = source["pluginId"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
 	export class MenuContribution {
 	    id: string;
 	    slot: string;
@@ -2330,11 +2483,11 @@ export namespace plugin {
 	    title: LocalizedText;
 	    when?: string;
 	    pluginId?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new MenuContribution(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -2344,7 +2497,7 @@ export namespace plugin {
 	        this.when = source["when"];
 	        this.pluginId = source["pluginId"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -2370,11 +2523,11 @@ export namespace plugin {
 	    entry: string;
 	    height?: number;
 	    pluginId?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new PanelContribution(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -2384,7 +2537,7 @@ export namespace plugin {
 	        this.height = source["height"];
 	        this.pluginId = source["pluginId"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -2406,15 +2559,29 @@ export namespace plugin {
 	export class PermissionSpec {
 	    name: string;
 	    level: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new PermissionSpec(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
 	        this.level = source["level"];
+	    }
+	}
+	export class PluginIcon {
+	    tone?: string;
+	    svg?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new PluginIcon(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.tone = source["tone"];
+	        this.svg = source["svg"];
 	    }
 	}
 	export class SettingProperty {
@@ -2432,11 +2599,11 @@ export namespace plugin {
 	    "x-scope"?: string;
 	    "x-group"?: string;
 	    required?: boolean;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new SettingProperty(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.type = source["type"];
@@ -2454,7 +2621,7 @@ export namespace plugin {
 	        this["x-group"] = source["x-group"];
 	        this.required = source["required"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -2479,11 +2646,11 @@ export namespace plugin {
 	    "x-scope"?: string;
 	    properties: Record<string, SettingProperty>;
 	    "x-order"?: string[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new SettingsSchema(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.title = this.convertValues(source["title"], LocalizedText);
@@ -2492,7 +2659,7 @@ export namespace plugin {
 	        this.properties = this.convertValues(source["properties"], SettingProperty, true);
 	        this["x-order"] = source["x-order"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -2510,20 +2677,6 @@ export namespace plugin {
 		    }
 		    return a;
 		}
-	}
-	export class PluginIcon {
-	    tone?: string;
-	    svg?: string;
-
-	    static createFrom(source: any = {}) {
-	        return new PluginIcon(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.tone = source["tone"];
-	        this.svg = source["svg"];
-	    }
 	}
 	export class PluginInfo {
 	    id: string;
@@ -2559,11 +2712,11 @@ export namespace plugin {
 	    log_path?: string;
 	    // Go type: time
 	    updated_at?: any;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new PluginInfo(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -2599,7 +2752,7 @@ export namespace plugin {
 	        this.log_path = source["log_path"];
 	        this.updated_at = this.convertValues(source["updated_at"], null);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -2624,11 +2777,11 @@ export namespace plugin {
 	    weight?: string;
 	    style?: string;
 	    unicodeRange?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new ResolvedLocaleFont(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.family = source["family"];
@@ -2647,11 +2800,11 @@ export namespace plugin {
 	    plugin_messages?: Record<string, any>;
 	    fonts?: ResolvedLocaleFont[];
 	    pluginIds?: string[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new ResolvedLocalePack(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.locale = source["locale"];
@@ -2663,7 +2816,7 @@ export namespace plugin {
 	        this.fonts = this.convertValues(source["fonts"], ResolvedLocaleFont);
 	        this.pluginIds = source["pluginIds"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -2691,11 +2844,11 @@ export namespace plugin {
 	    license?: string;
 	    publisher?: string;
 	    pluginId?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new RuntimeSourceContribution(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -2707,7 +2860,7 @@ export namespace plugin {
 	        this.publisher = source["publisher"];
 	        this.pluginId = source["pluginId"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -2732,11 +2885,11 @@ export namespace plugin {
 	    target?: string;
 	    message: string;
 	    localized?: LocalizedText;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new ScanFinding(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.severity = source["severity"];
@@ -2745,7 +2898,7 @@ export namespace plugin {
 	        this.message = source["message"];
 	        this.localized = this.convertValues(source["localized"], LocalizedText);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -2781,11 +2934,11 @@ export namespace plugin {
 	    capabilities?: CapabilityItem[];
 	    pending_findings?: ScanFinding[];
 	    executables?: ExecutableFile[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new ScanReport(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.plugin_id = source["plugin_id"];
@@ -2805,7 +2958,7 @@ export namespace plugin {
 	        this.pending_findings = this.convertValues(source["pending_findings"], ScanFinding);
 	        this.executables = this.convertValues(source["executables"], ExecutableFile);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -2824,18 +2977,18 @@ export namespace plugin {
 		    return a;
 		}
 	}
-
+	
 	export class SettingsPageContribution {
 	    id: string;
 	    title: LocalizedText;
 	    group?: string;
 	    scope?: string;
 	    pluginId?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new SettingsPageContribution(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -2844,7 +2997,7 @@ export namespace plugin {
 	        this.scope = source["scope"];
 	        this.pluginId = source["pluginId"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -2863,7 +3016,7 @@ export namespace plugin {
 		    return a;
 		}
 	}
-
+	
 	export class StatusItemContribution {
 	    id: string;
 	    slot: string;
@@ -2871,11 +3024,11 @@ export namespace plugin {
 	    tooltip?: LocalizedText;
 	    command?: string;
 	    pluginId?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new StatusItemContribution(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -2885,7 +3038,7 @@ export namespace plugin {
 	        this.command = source["command"];
 	        this.pluginId = source["pluginId"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -2904,13 +3057,13 @@ export namespace plugin {
 		    return a;
 		}
 	}
-
-
-
-
-
-
-
+	
+	
+	
+	
+	
+	
+	
 	export class VMCardContribution {
 	    id: string;
 	    title: LocalizedText;
@@ -2918,11 +3071,11 @@ export namespace plugin {
 	    badge?: string;
 	    when?: string;
 	    pluginId?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new VMCardContribution(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -2932,7 +3085,7 @@ export namespace plugin {
 	        this.when = source["when"];
 	        this.pluginId = source["pluginId"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -2958,11 +3111,11 @@ export namespace plugin {
 	    description?: LocalizedText;
 	    defaults?: Record<string, any>;
 	    pluginId?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new VMTemplateContribution(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -2972,7 +3125,7 @@ export namespace plugin {
 	        this.defaults = source["defaults"];
 	        this.pluginId = source["pluginId"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -3001,11 +3154,11 @@ export namespace plugin {
 	    when?: string;
 	    minWidth?: number;
 	    pluginId?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new ViewContribution(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -3018,7 +3171,7 @@ export namespace plugin {
 	        this.minWidth = source["minWidth"];
 	        this.pluginId = source["pluginId"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -3041,7 +3194,7 @@ export namespace plugin {
 }
 
 export namespace reims {
-
+	
 	export class CreateOpts {
 	    name: string;
 	    dir?: string;
@@ -3071,11 +3224,11 @@ export namespace reims {
 	    logs?: boolean;
 	    guest_lang?: string;
 	    start?: boolean;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new CreateOpts(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
@@ -3132,11 +3285,11 @@ export namespace reims {
 	    env?: string[];
 	    guest_lang?: string;
 	    nested_virt?: boolean;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new SetOpts(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
@@ -3184,11 +3337,11 @@ export namespace reims {
 	    suspend_compat_id?: string;
 	    created_at: string;
 	    vmstate_size: number;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new SuspendInfo(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.schema_version = source["schema_version"];
@@ -3261,11 +3414,11 @@ export namespace reims {
 	    nested_virt: boolean;
 	    nested_virt_invalid?: boolean;
 	    suspend_info?: SuspendInfo;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new VMDetail(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
@@ -3317,7 +3470,7 @@ export namespace reims {
 	        this.nested_virt_invalid = source["nested_virt_invalid"];
 	        this.suspend_info = this.convertValues(source["suspend_info"], SuspendInfo);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -3341,11 +3494,11 @@ export namespace reims {
 	    code?: string;
 	    params?: Record<string, any>;
 	    message: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new ValidationIssue(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.field = source["field"];
@@ -3358,16 +3511,16 @@ export namespace reims {
 }
 
 export namespace runtime {
-
+	
 	export class Patch {
 	    name: string;
 	    target: string;
 	    sha256: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new Patch(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
@@ -3402,11 +3555,11 @@ export namespace runtime {
 	    license?: string;
 	    publisher?: string;
 	    origin?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new Manifest(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.schema_version = source["schema_version"];
@@ -3436,7 +3589,7 @@ export namespace runtime {
 	        this.publisher = source["publisher"];
 	        this.origin = source["origin"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -3461,11 +3614,11 @@ export namespace runtime {
 	    dir: string;
 	    active: boolean;
 	    manifest: Manifest;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new Installed(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.kind = source["kind"];
@@ -3474,7 +3627,7 @@ export namespace runtime {
 	        this.active = source["active"];
 	        this.manifest = this.convertValues(source["manifest"], Manifest);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -3505,11 +3658,11 @@ export namespace runtime {
 	    control_qemu_env?: string;
 	    builtin?: boolean;
 	    plugin_id?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new KindSpec(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.kind = source["kind"];
@@ -3524,7 +3677,7 @@ export namespace runtime {
 	        this.builtin = source["builtin"];
 	        this.plugin_id = source["plugin_id"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -3543,8 +3696,8 @@ export namespace runtime {
 		    return a;
 		}
 	}
-
-
+	
+	
 	export class Remote {
 	    commit: string;
 	    tag: string;
@@ -3557,11 +3710,11 @@ export namespace runtime {
 	    sums_url: string;
 	    source_name?: string;
 	    source_url?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new Remote(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.commit = source["commit"];
@@ -3581,7 +3734,7 @@ export namespace runtime {
 }
 
 export namespace version {
-
+	
 	export class UpdateInfo {
 	    current: string;
 	    latest: string;
@@ -3593,11 +3746,11 @@ export namespace version {
 	    asset_size?: number;
 	    asset_sha256?: string;
 	    published_at?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new UpdateInfo(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.current = source["current"];

@@ -951,6 +951,8 @@ func (a *App) RemoveRuntime(commit string) error {
 			return errors.New(i18n.T(loc, "runtime.not_found", commit))
 		case errors.Is(err, rt.ErrRemoveActive):
 			return errors.New(i18n.T(loc, "runtime.remove_active", commit))
+		case errors.Is(err, rt.ErrBundledRuntime):
+			return errors.New(i18n.T(loc, "runtime.remove_bundled"))
 		case errors.Is(err, rt.ErrRuntimeInUse):
 			return errors.New(i18n.T(loc, "runtime.remove_in_use", commit))
 		default:

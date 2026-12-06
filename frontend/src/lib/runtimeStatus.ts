@@ -1,4 +1,4 @@
-import { InstalledRuntime, RemoteRuntime } from '../types'
+import type { InstalledRuntime, RemoteRuntime } from '../types'
 
 export function sameRuntimeId(a: string, b: string): boolean {
   const [baseA, revA = ''] = a.split('-', 2)
@@ -15,11 +15,23 @@ interface RuntimeStatus {
   switchRecommended: boolean
 }
 
-export function describeRuntimeStatus(installed: InstalledRuntime[], latest?: RemoteRuntime): RuntimeStatus {
-  const active = installed.find((i) => i.active) ?? installed[0]
+export function isDefaultRuntime(rt: InstalledRuntime): boolean {
+  return !rt.kind || rt.kind === 'reims-vgpu'
+}
+
+export function runtimePackages(installed: InstalledRuntime[]) {
+  const modes = new Map(installed.filter((rt) => rt.bundled_with).map((rt) => [rt.bundled_with, rt]))
+  return installed.filter((rt) => !rt.bundled_with).map((runtime) => ({
+    runtime, legacy: isDefaultRuntime(runtime) ? modes.get(runtime.commit) : undefined,
+  }))
+}
+
+export function describeRuntimeStatus(runtimes: InstalledRuntime[], latest?: RemoteRuntime): RuntimeStatus {
+  const installed = runtimes.filter(isDefaultRuntime)
+  const active = installed.find((i) => i.active) ?? (installed.length === 1 && !installed[0].bundled_with ? installed[0] : undefined)
   const latestCommit = latest?.commit ?? ''
-  const activeIsLatest = !!active && !!latestCommit && sameRuntimeId(active.commit, latestCommit)
-  const latestInstalled = !!latestCommit && installed.some((i) => sameRuntimeId(i.commit, latestCommit))
+  const activeIsLatest = !!active && !!latestCommit && sameRuntimeId(active.bundled_with || active.commit, latestCommit)
+  const latestInstalled = !!latestCommit && installed.some((i) => !i.bundled_with && sameRuntimeId(i.commit, latestCommit))
   const updatable = !!latestCommit && !latestInstalled
   const switchRecommended = !!active && !!latestCommit && !activeIsLatest && latestInstalled
   return { active, latestCommit, activeIsLatest, latestInstalled, updatable, switchRecommended }

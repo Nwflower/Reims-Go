@@ -2,11 +2,11 @@ import { Download, LoaderCircle, Pause, RefreshCw } from 'lucide-react'
 import React, { useEffect, useState } from 'react'
 import '../i18n/domains/wizard.gen'
 import { I18nKey, t } from '../i18n'
-import { describeRuntimeStatus } from '../lib/runtimeStatus'
+import { describeRuntimeStatus, runtimePackages } from '../lib/runtimeStatus'
 import { taskDetail } from '../lib/tasks'
 import { InstalledRuntime, Locale, RemoteRuntime, Task } from '../types'
 import { Button, IconButton } from '../ui/controls'
-import { Switch } from '../ui/settings'
+import { Segmented, Switch } from '../ui/settings'
 import { api } from '../wails'
 
 interface Props {
@@ -16,20 +16,42 @@ interface Props {
   task: Task | null
   onChannel: (alpha: boolean) => void
   onInstall: (commit: string) => void
+  onActivate: (commit: string) => Promise<void>
   onCancel: (taskId: string) => void
   onLatestCommit?: (commit: string) => void
 }
 
 const gb = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.ceil(b / 1e6)} MB`)
 
-/** "QEMU emulator version 11.1.90" → "QEMU 11.1.90". */
-const shortQemu = (v: string) => v.replace(/^QEMU emulator version\s*/i, 'QEMU ')
+interface ModeProps {
+  locale: Locale
+  provider: InstalledRuntime
+  legacy: InstalledRuntime
+  onActivate: (commit: string) => Promise<void>
+}
+
+export function RuntimeGraphicsModes({ locale, provider, legacy, onActivate }: ModeProps) {
+  const [saving, setSaving] = useState(false)
+  const selected = provider.active ? provider.commit : legacy.active ? legacy.commit : undefined
+  return <Segmented
+    label={t(locale, 'runtimeGraphicsMode')}
+    value={selected}
+    options={[
+      { value: provider.commit, label: t(locale, 'runtimeStandardGraphics'), disabled: saving },
+      { value: legacy.commit, label: t(locale, 'runtimeLegacyGraphicsMode'), disabled: saving },
+    ]}
+    onChange={async (value) => {
+      setSaving(true)
+      try { await onActivate(value) } finally { setSaving(false) }
+    }}
+  />
+}
 
 /**
  * The runtime rows: the active runtime and whether it is current (or, with
  * none installed, the newest release to install), then the alpha switch.
  */
-export const RuntimeOnline: React.FC<Props> = ({ locale, channel, installed, task, onChannel, onInstall, onCancel, onLatestCommit }) => {
+export const RuntimeOnline: React.FC<Props> = ({ locale, channel, installed, task, onChannel, onInstall, onActivate, onCancel, onLatestCommit }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const [remote, setRemote] = useState<RemoteRuntime[] | null>(null)
   const [error, setError] = useState('')
@@ -47,6 +69,8 @@ export const RuntimeOnline: React.FC<Props> = ({ locale, channel, installed, tas
 
   const latest = remote?.[0]
   const { active, latestCommit, activeIsLatest, updatable, switchRecommended } = describeRuntimeStatus(installed, latest)
+  const qemuVersion = active?.manifest.qemu_version?.replace(/^QEMU emulator version\s*/i, 'QEMU ')
+  const activePackage = active && runtimePackages(installed).find(({ runtime, legacy }) => legacy && runtime.commit === (active.bundled_with || active.commit))
   const running = task?.status === 'running'
 
   useEffect(() => {
@@ -69,11 +93,11 @@ export const RuntimeOnline: React.FC<Props> = ({ locale, channel, installed, tas
   } else if (switchRecommended && active && latest) {
     sub = (
       <div className="row-sub">
-        {shortQemu(active.manifest.qemu_version)} · {tr('runtimeRecommendLatest', { v: latest.commit })}
+        {[qemuVersion, tr('runtimeRecommendLatest', { v: latest.commit })].filter(Boolean).join(' · ')}
       </div>
     )
   } else if (active && !updatable) {
-    sub = <div className="row-sub">{shortQemu(active.manifest.qemu_version)}</div>
+    sub = qemuVersion && <div className="row-sub">{qemuVersion}</div>
   } else if (error) {
     const isRateLimit = /rate limit|HTTP 403|HTTP 429/i.test(error)
     const msg = isRateLimit ? tr('runtimeLookupRateLimit') : `${tr('runtimeLookupFailed')}: ${error}`
@@ -97,9 +121,10 @@ export const RuntimeOnline: React.FC<Props> = ({ locale, channel, installed, tas
       <div className="row">
         <div className="row-main">
           <div className="row-title">
-            {active ? <>{tr('runtimeCurrent')} <span className="mono">{active.commit}</span></> : tr('runtimeOnline')}
+            {active ? <>{tr('runtimeCurrent')} <span className="mono">{active.bundled_with || active.commit}</span></> : tr('runtimeOnline')}
           </div>
           {sub}
+          {activePackage?.legacy && <RuntimeGraphicsModes locale={locale} provider={activePackage.runtime} legacy={activePackage.legacy} onActivate={onActivate} />}
         </div>
         <div className="row-right">
           {running && task?.cancelable ? (

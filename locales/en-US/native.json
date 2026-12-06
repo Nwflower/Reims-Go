@@ -217,6 +217,10 @@
       "dir"
     ]
   },
+  "runtime.bundled_legacy_graphics": {
+    "message": "Legacy graphics compatibility mode (included with {provider})",
+    "$params": ["provider"]
+  },
   "runtime.activated": {
     "message": "Active runtime switched to: {commit}",
     "$params": [
@@ -236,6 +240,7 @@
       "commit"
     ]
   },
+  "runtime.remove_bundled": "This compatibility mode is removed with its parent runtime package.",
   "runtime.remove_in_use": {
     "message": "runtime \"{commit}\" is in use by a running VM; stop the VM and try again",
     "$params": [

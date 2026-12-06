@@ -11,8 +11,8 @@ import { AppState, Locale, StorageBreakdown, Task } from '../types'
 import { Button, IconButton } from '../ui/controls'
 import { Switch } from '../ui/settings'
 import { api } from '../wails'
-import { sameRuntimeId } from '../lib/runtimeStatus'
-import { RuntimeOnline } from './RuntimeOnline'
+import { isDefaultRuntime, runtimePackages, sameRuntimeId } from '../lib/runtimeStatus'
+import { RuntimeGraphicsModes, RuntimeOnline } from './RuntimeOnline'
 
 interface Props {
   state: AppState
@@ -62,6 +62,7 @@ export const HostView: React.FC<Props> = ({ state, locale, onRefresh, onNewVM, h
       onError(tr('failGeneric'), e)
     }
   }
+  const activateRuntime = (commit: string) => guard(() => api.UseRuntime(commit))()
 
   const enableWHPX = async () => {
     setEnabling(true)
@@ -229,6 +230,7 @@ export const HostView: React.FC<Props> = ({ state, locale, onRefresh, onNewVM, h
             task={runtimeTask}
             onChannel={onChannel}
             onInstall={onInstallRuntime}
+            onActivate={activateRuntime}
             onCancel={onCancelTask}
             onLatestCommit={setLatestRuntimeCommit}
           />
@@ -241,7 +243,7 @@ export const HostView: React.FC<Props> = ({ state, locale, onRefresh, onNewVM, h
               <Switch label={tr('qemuASLR')} checked={!!config.qemu_aslr} disabled={savingASLR} onChange={setQEMUASLR} />
             </div>
           </div>
-          {(runtimes ?? []).filter((rt) => !rt.active).map((rt) => {
+          {runtimePackages(runtimes ?? []).filter(({ runtime, legacy }) => !runtime.active && !legacy?.active).map(({ runtime: rt, legacy }) => {
             const stambha = rt.kind === STAMBHA_RUNTIME_KIND
             const ref = stambha ? STAMBHA_RUNTIME_KIND + '/' + rt.commit : rt.commit
             return (
@@ -249,13 +251,14 @@ export const HostView: React.FC<Props> = ({ state, locale, onRefresh, onNewVM, h
                 <div className="row-main">
                   <div className="row-title">
                     <span className="mono">{stambha ? rt.manifest.name || rt.commit : rt.commit}</span>
-                    {(stambha || !rt.kind || rt.kind === 'reims-vgpu') &&
+                    {(stambha || isDefaultRuntime(rt)) &&
                       <span className="badge rg-p-badge">{tr(stambha ? 'armRuntimeLabel' : 'x86RuntimeLabel')}</span>}
-                    {!stambha && latestRuntimeCommit && sameRuntimeId(rt.commit, latestRuntimeCommit) && (
+                    {isDefaultRuntime(rt) && latestRuntimeCommit && sameRuntimeId(rt.commit, latestRuntimeCommit) && (
                       <span className="badge rg-p-badge badge-ok">{tr('runtimeLatestBadge')}</span>
                     )}
                   </div>
                   <div className="row-sub">{rt.manifest.qemu_version?.replace(/^QEMU emulator version\s*/i, 'QEMU ')}</div>
+                  {legacy && <RuntimeGraphicsModes locale={locale} provider={rt} legacy={legacy} onActivate={activateRuntime} />}
                 </div>
                 <div className="row-right">
                   {confirmDelete === ref ? (
@@ -269,8 +272,8 @@ export const HostView: React.FC<Props> = ({ state, locale, onRefresh, onNewVM, h
                     </>
                   ) : (
                     <>
-                      {!stambha && (
-                        <Button disabled={removing === ref} onClick={guard(() => api.UseRuntime(rt.commit))}>
+                      {!stambha && !legacy && (
+                        <Button disabled={removing === ref} onClick={() => activateRuntime(rt.commit)}>
                           {tr('activate')}
                         </Button>
                       )}

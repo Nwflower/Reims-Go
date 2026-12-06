@@ -217,6 +217,10 @@
       "dir"
     ]
   },
+  "runtime.bundled_legacy_graphics": {
+    "message": "旧版图形兼容模式（随 {provider} 提供）",
+    "$params": ["provider"]
+  },
   "runtime.activated": {
     "message": "已切换激活运行时：{commit}",
     "$params": [
@@ -236,6 +240,7 @@
       "commit"
     ]
   },
+  "runtime.remove_bundled": "此兼容模式随主运行时包提供，移除主包时会一并移除。",
   "runtime.remove_in_use": {
     "message": "运行时 \"{commit}\" 正被运行中的虚拟机占用，请先停止相关虚拟机后再删除",
     "$params": [

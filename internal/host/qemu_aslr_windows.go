@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 
@@ -76,14 +77,26 @@ func ApplyQEMUASLR(runtimesDir, qemuPath string) error {
 	return reconcileQEMUASLR(registry.LOCAL_MACHINE, qemuIFEO, runtimesDir, qemuPath, windows.GetCurrentProcessToken().IsElevated())
 }
 
+var bundledQEMUProviderID = regexp.MustCompile(`^[0-9a-f]{7,40}(-p[1-9][0-9]*)?$`)
+
 func runtimeQEMUPath(root, path string) bool {
 	rel, err := filepath.Rel(root, path)
 	if err != nil || !filepath.IsLocal(rel) {
 		return false
 	}
 	parts := strings.Split(rel, `\`)
-	return (len(parts) == 4 || len(parts) == 5) &&
-		strings.EqualFold(filepath.Join(parts[len(parts)-3:]...), filepath.Join("qemu", "bin", qemuImage))
+	switch len(parts) {
+	case 4, 5:
+		// Regular runtimes may have an optional kind directory.
+	case 6:
+		if !bundledQEMUProviderID.MatchString(strings.ToLower(parts[0])) ||
+			!strings.EqualFold(parts[1], "compat") || !strings.EqualFold(parts[2], "wire2") {
+			return false
+		}
+	default:
+		return false
+	}
+	return strings.EqualFold(filepath.Join(parts[len(parts)-3:]...), filepath.Join("qemu", "bin", qemuImage))
 }
 
 // Without elevation the same checks run read-only, even if a custom ACL would

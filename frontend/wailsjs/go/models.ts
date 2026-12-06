@@ -3458,6 +3458,7 @@ export namespace runtime {
 	export class Installed {
 	    kind?: string;
 	    commit: string;
+	    bundled_with?: string;
 	    dir: string;
 	    active: boolean;
 	    manifest: Manifest;
@@ -3470,6 +3471,7 @@ export namespace runtime {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.kind = source["kind"];
 	        this.commit = source["commit"];
+	        this.bundled_with = source["bundled_with"];
 	        this.dir = source["dir"];
 	        this.active = source["active"];
 	        this.manifest = this.convertValues(source["manifest"], Manifest);

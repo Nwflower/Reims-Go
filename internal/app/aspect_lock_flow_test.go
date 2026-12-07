@@ -3,6 +3,7 @@ package app
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"testing"
@@ -177,11 +178,13 @@ func TestApplyLockAspectRatioWhileRunning(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, fixture := newDisplayCtlApp(t, displayCtlFixture{State: "running", Resolution: "1280x800"}, true)
+			t.Cleanup(a.aspectLock.Close)
 			dir := fixture().Dir
 			if _, err := vmstart.SaveVMLockAspectRatio(dir, true); err != nil {
 				t.Fatal(err)
 			}
 			key := vmKey(displayFixtureVM)
+			pid := 42
 			var pending []PendingChange
 			if tc.starting {
 				a.beginAspectLockLaunch(key)
@@ -191,6 +194,8 @@ func TestApplyLockAspectRatioWhileRunning(t *testing.T) {
 				}
 				a.aspectLockProcessCreateTime = func(uint32) (int64, bool) { return 100, true }
 				a.nativeAspectLocks = map[string]nativeAspectLock{key: {pid: 42, createdAt: 100}}
+			} else {
+				a.lastVMs = []driver.VMListItem{{Name: displayFixtureVM, Dir: dir, DriverID: driver.BuiltinReimsMacOSDriverID, PID: &pid, State: "running"}}
 			}
 			if tc.native {
 				pending = []PendingChange{{Field: "lock_aspect_ratio", From: "true", To: "false"}}
@@ -203,7 +208,11 @@ func TestApplyLockAspectRatioWhileRunning(t *testing.T) {
 					a.finishAspectLockLaunch(key, driver.StartResult{NativeWindowAspectLock: true}, nil)
 				}
 				if enabled {
-					pending = nil
+					if !tc.native && runtime.GOOS != "windows" {
+						pending = []PendingChange{{Field: "lock_aspect_ratio", From: "false", To: "true"}}
+					} else {
+						pending = nil
+					}
 				}
 				if got := vmstart.ReadVMDisplay(dir).LockAspectRatio; got != enabled || !slices.Equal(a.pendingChanges[key], pending) {
 					t.Fatalf("stored aspect lock = %t, pending = %v, want %t and %v", got, a.pendingChanges[key], enabled, pending)
@@ -213,5 +222,71 @@ func TestApplyLockAspectRatioWhileRunning(t *testing.T) {
 				t.Fatalf("client setting went to reims-ctl: %v", got)
 			}
 		})
+	}
+}
+
+func TestApplyLockAspectRatioPendingWhenClientSnapInactive(t *testing.T) {
+	a, fixture := newDisplayCtlApp(t, displayCtlFixture{State: "running", Resolution: "1280x800"}, true)
+	t.Cleanup(a.aspectLock.Close)
+	dir := fixture().Dir
+	key := vmKey(displayFixtureVM)
+
+	// Without a live PID in lastVMs, client snap cannot attach yet, so enabling records a pending change.
+	enable := true
+	if err := a.ApplyVMSettings(reims.SetOpts{Name: displayFixtureVM, LockAspectRatio: &enable}); err != nil {
+		t.Fatal(err)
+	}
+	want := []PendingChange{{Field: "lock_aspect_ratio", From: "false", To: "true"}}
+	if got := a.pendingChanges[key]; !slices.Equal(got, want) {
+		t.Fatalf("pending after enable without active client snap = %v, want %v", got, want)
+	}
+	// Turning it back off clears the pending change cleanly.
+	disable := false
+	if err := a.ApplyVMSettings(reims.SetOpts{Name: displayFixtureVM, LockAspectRatio: &disable}); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.pendingChanges[key]; len(got) != 0 {
+		t.Fatalf("pending after revert to false = %v, want empty", got)
+	}
+	// Re-enable, then once Windows sync activates the client snap target, the pending enable clears.
+	if err := a.ApplyVMSettings(reims.SetOpts{Name: displayFixtureVM, LockAspectRatio: &enable}); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		pid := 42
+		a.lastVMs = []driver.VMListItem{{Name: displayFixtureVM, Dir: dir, DriverID: driver.BuiltinReimsMacOSDriverID, PID: &pid, State: "running"}}
+		active := a.syncAspectLockTargets()
+		if !active[key] || len(a.pendingChanges[key]) != 0 {
+			t.Fatalf("after client snap activation: active=%t pending=%v, want active=true and empty pending", active[key], a.pendingChanges[key])
+		}
+	}
+}
+
+func TestAspectLockTargetCachesResolutionPerPID(t *testing.T) {
+	a, fixture := newDisplayCtlApp(t, displayCtlFixture{State: "running", Resolution: "1280x800"}, true)
+	dir := fixture().Dir
+	if _, err := vmstart.SaveVMLockAspectRatio(dir, true); err != nil {
+		t.Fatal(err)
+	}
+	pid := 42
+	vm := driver.VMListItem{Name: displayFixtureVM, Dir: dir, DriverID: driver.BuiltinReimsMacOSDriverID, PID: &pid, State: "running"}
+	target, ok := a.aspectLockTarget(vm)
+	if !ok || target.RatioW != 1280 || target.RatioH != 800 {
+		t.Fatalf("first aspectLockTarget = %+v, %t, want 1280x800", target, ok)
+	}
+	// Break runtime resolution lookup: a cached lookup for the same PID must not invoke reims-ctl show again.
+	origRoot := a.cfg.DataRoot
+	a.cfg.DataRoot = t.TempDir()
+	cached, ok := a.aspectLockTarget(vm)
+	if !ok || cached != target {
+		t.Fatalf("cached aspectLockTarget = %+v, %t, want %+v", cached, ok, target)
+	}
+	// A new PID bypasses the old PID's cache and queries reims-ctl again.
+	a.cfg.DataRoot = origRoot
+	nextPID := 43
+	vm.PID = &nextPID
+	refreshed, ok := a.aspectLockTarget(vm)
+	if !ok || refreshed.PID != uint32(nextPID) || refreshed.RatioW != 1280 || refreshed.RatioH != 800 {
+		t.Fatalf("refreshed aspectLockTarget for new PID = %+v, %t", refreshed, ok)
 	}
 }

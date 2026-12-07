@@ -249,6 +249,7 @@ func (a *App) forgetVM(key string) {
 	a.mu.Lock()
 	delete(a.transitions, key)
 	delete(a.pendingChanges, key)
+	delete(a.aspectLockResolutions, key)
 	delete(a.guideRecheckVMs, name)
 	delete(a.pendingGuideHandoffs, name)
 	gt := a.guestTools

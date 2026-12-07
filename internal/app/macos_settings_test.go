@@ -404,7 +404,7 @@ func TestMergePendingChangesKeepsRunningValues(t *testing.T) {
 		Before:  macosdriver.SettingsState{CPUs: 4, Memory: "8G"},
 		After:   macosdriver.SettingsState{CPUs: 4, Memory: "8G"},
 	}
-	diffs := pendingVMSettingsChanges(liveOutcome, reims.SetOpts{Name: displayFixtureVM, CPUs: 4}, false)
+	diffs := pendingVMSettingsChanges(liveOutcome, reims.SetOpts{Name: displayFixtureVM, CPUs: 4}, false, false, false)
 	got := mergePendingChanges([]PendingChange{
 		{Field: "cpus", From: "4", To: "8"},
 		{Field: "memory", From: "8G", To: "12G"},

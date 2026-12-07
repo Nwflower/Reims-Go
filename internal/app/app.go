@@ -163,6 +163,7 @@ type App struct {
 	aspectLockSyncMu            sync.Mutex
 	aspectLockStarting          map[string]*bool
 	nativeAspectLocks           map[string]nativeAspectLock
+	aspectLockResolutions       map[string]cachedAspectLockResolution
 	aspectLockProcessCreateTime func(uint32) (int64, bool)
 
 	// Host-side plugin API service (computer-use, secrets, downloads, elevation, file grants).
@@ -673,6 +674,7 @@ func (a *App) resetDataRootCaches() {
 	a.mu.Lock()
 	a.lastVMs = nil
 	a.nativeAspectLocks = nil
+	a.aspectLockResolutions = nil
 	a.lastVMsAt = time.Time{}
 	a.lastVMListErr = nil
 	a.diskPaths = make(map[string]cachedDiskPath)

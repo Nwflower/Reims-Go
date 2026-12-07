@@ -17,6 +17,14 @@ type nativeAspectLock struct {
 	startedAt time.Time
 }
 
+type cachedAspectLockResolution struct {
+	pid        int
+	ratioW     int
+	ratioH     int
+	ok         bool
+	errMessage string
+}
+
 func (a *App) beginAspectLockLaunch(key string) {
 	a.mu.Lock()
 	if a.aspectLockStarting == nil {
@@ -33,6 +41,7 @@ func (a *App) finishAspectLockLaunch(key string, result driver.StartResult, err 
 	delete(a.aspectLockStarting, key)
 	if err == nil {
 		delete(a.nativeAspectLocks, key)
+		delete(a.aspectLockResolutions, key)
 		if result.NativeWindowAspectLock {
 			if a.nativeAspectLocks == nil {
 				a.nativeAspectLocks = make(map[string]nativeAspectLock)
@@ -168,9 +177,9 @@ func (a *App) setPendingAspectLockLocked(key string, enabled bool) {
 	}
 }
 
-func (a *App) syncAspectLockTargets() {
+func (a *App) syncAspectLockTargets() map[string]bool {
 	if runtime.GOOS != "windows" {
-		return
+		return nil
 	}
 	a.aspectLockSyncMu.Lock()
 	defer a.aspectLockSyncMu.Unlock()
@@ -178,25 +187,57 @@ func (a *App) syncAspectLockTargets() {
 	vms, root := a.lastVMs, a.cfg.DataRoot
 	a.mu.Unlock()
 	targets := make(map[string]host.AspectLockTarget)
+	livePIDs := make(map[string]int, len(vms))
 	for _, vm := range vms {
+		key := vmKeyForDriver(vm.DriverID, vm.Name)
+		if pid := vm.RunningPID(); pid > 0 {
+			livePIDs[key] = pid
+		}
 		if target, ok := a.aspectLockTarget(vm); ok {
-			targets[vmKeyForDriver(vm.DriverID, vm.Name)] = target
+			targets[key] = target
 		}
 	}
 	a.mu.Lock()
 	if root != a.cfg.DataRoot {
 		a.mu.Unlock()
-		return
+		return nil
+	}
+	for key, cached := range a.aspectLockResolutions {
+		if livePIDs[key] != cached.pid {
+			delete(a.aspectLockResolutions, key)
+		}
 	}
 	var active []host.AspectLockTarget
+	activeKeys := make(map[string]bool, len(targets))
 	for _, vm := range a.lastVMs {
 		key := vmKeyForDriver(vm.DriverID, vm.Name)
 		if target, ok := targets[key]; ok && vm.RunningPID() == int(target.PID) && !a.aspectLockSuppressedLocked(key, int(target.PID)) {
 			active = append(active, target)
+			activeKeys[key] = true
+			a.clearPendingAspectLockEnableLocked(key)
 		}
 	}
 	a.mu.Unlock()
 	a.aspectLock.Sync(active)
+	return activeKeys
+}
+
+func (a *App) clearPendingAspectLockEnableLocked(key string) {
+	existing := a.pendingChanges[key]
+	if len(existing) == 0 {
+		return
+	}
+	for _, change := range existing {
+		if change.Field == "lock_aspect_ratio" && change.From == "false" && change.To == "true" {
+			pending := mergePendingChanges(existing, []PendingChange{{Field: "lock_aspect_ratio", From: "false", To: "false"}})
+			if len(pending) == 0 {
+				delete(a.pendingChanges, key)
+			} else {
+				a.pendingChanges[key] = pending
+			}
+			return
+		}
+	}
 }
 
 func (a *App) aspectLockTarget(vm driver.VMListItem) (host.AspectLockTarget, bool) {
@@ -204,18 +245,42 @@ func (a *App) aspectLockTarget(vm driver.VMListItem) (host.AspectLockTarget, boo
 	if vm.DriverID != driver.BuiltinReimsMacOSDriverID || pid == 0 || driver.IsHosted(vm.Capabilities) {
 		return host.AspectLockTarget{}, false
 	}
+	key := vmKeyForDriver(vm.DriverID, vm.Name)
 	a.mu.Lock()
-	suppressed := a.aspectLockSuppressedLocked(vmKeyForDriver(vm.DriverID, vm.Name), pid)
+	suppressed := a.aspectLockSuppressedLocked(key, pid)
+	cached, hasCached := a.aspectLockResolutions[key]
 	a.mu.Unlock()
 	if suppressed || !vmstart.ReadVMDisplay(vm.Dir).LockAspectRatio {
 		return host.AspectLockTarget{}, false
 	}
+	if hasCached && cached.pid == pid && cached.errMessage == "" {
+		if !cached.ok {
+			return host.AspectLockTarget{}, false
+		}
+		return host.AspectLockTarget{PID: uint32(pid), RatioW: cached.ratioW, RatioH: cached.ratioH}, true
+	}
 	resolution, err := a.macOSAspectLockResolution(vm.Name)
 	if err != nil {
-		log.Printf("[app] read %s display settings for aspect lock: %v", vm.Name, err)
+		msg := err.Error()
+		a.mu.Lock()
+		prev := a.aspectLockResolutions[key]
+		if a.aspectLockResolutions == nil {
+			a.aspectLockResolutions = make(map[string]cachedAspectLockResolution)
+		}
+		a.aspectLockResolutions[key] = cachedAspectLockResolution{pid: pid, errMessage: msg}
+		a.mu.Unlock()
+		if prev.pid != pid || prev.errMessage != msg {
+			log.Printf("[app] read %s display settings for aspect lock: %v", vm.Name, err)
+		}
 		return host.AspectLockTarget{}, false
 	}
 	w, h, ok := host.ParseResolution(resolution)
+	a.mu.Lock()
+	if a.aspectLockResolutions == nil {
+		a.aspectLockResolutions = make(map[string]cachedAspectLockResolution)
+	}
+	a.aspectLockResolutions[key] = cachedAspectLockResolution{pid: pid, ratioW: w, ratioH: h, ok: ok}
+	a.mu.Unlock()
 	return host.AspectLockTarget{PID: uint32(pid), RatioW: w, RatioH: h}, ok
 }
 

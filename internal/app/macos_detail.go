@@ -97,7 +97,9 @@ func (a *App) macOSAspectLockResolution(name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	detail, err := c.Show(a.baseCtx(), name)
+	ctx, cancel := context.WithTimeout(a.baseCtx(), 10*time.Second)
+	defer cancel()
+	detail, err := c.Show(ctx, name)
 	if err != nil {
 		return "", err
 	}

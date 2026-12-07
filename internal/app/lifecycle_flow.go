@@ -120,6 +120,46 @@ func (a *App) StartVM(driverID, name string) error {
 	})
 }
 
+func (a *App) startColdRebootVM(watchCtx context.Context, watcherID uint64, name string) (bool, error) {
+	if err := a.beginVMStart(); err != nil {
+		return false, err
+	}
+	defer a.vmStarts.Done()
+	if err := a.requireWritableDataRoot(); err != nil {
+		return false, err
+	}
+	a.mu.Lock()
+	svc := a.lifecycleSvc
+	a.mu.Unlock()
+	if svc == nil {
+		return false, errors.New("driver lifecycle is not initialized")
+	}
+	_, vm, err := svc.Resolve(watchCtx, driver.BuiltinReimsMacOSDriverID, name)
+	if err != nil {
+		return false, err
+	}
+	started := false
+	err = a.withComputerUseVM(watchCtx, vm.Directory, func(context.Context) error {
+		key := vm.Ref().Key()
+		a.mu.Lock()
+		watcher, watching := a.rebootWatchers[key]
+		transition := a.transitions[key]
+		valid := watchCtx.Err() == nil && watching && watcher.id == watcherID && a.stoppingVMs[key] == 0 &&
+			transition != "stopping" && transition != "suspending"
+		a.mu.Unlock()
+		if !valid {
+			return nil
+		}
+		// Starting a new watcher can cancel the old watch context.
+		if err := a.startResolvedVMLocked(context.Background(), svc, vm); err != nil {
+			return err
+		}
+		started = true
+		return nil
+	})
+	return started, err
+}
+
 func (a *App) startResolvedVMLocked(ctx context.Context, svc interface {
 	Start(context.Context, driver.VMRef, io.Writer, io.Writer) (driver.StartResult, error)
 }, vm driver.VMInfo) error {
@@ -187,22 +227,33 @@ func (a *App) stopVM(ctx context.Context, driverID, name string, force bool) err
 	return a.withComputerUseVM(ctx, vm.Directory, func(operationCtx context.Context) error {
 		ref := vm.Ref()
 		key := ref.Key()
-		if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
-			a.cancelRebootWatcher(ref.Name)
-			stopVMMonitor(ref.Name)
-		}
 		a.mu.Lock()
+		if a.stoppingVMs == nil {
+			a.stoppingVMs = make(map[string]int)
+		}
+		a.stoppingVMs[key]++
 		a.transitions[key] = "stopping"
 		a.mu.Unlock()
+		defer func() {
+			a.mu.Lock()
+			a.stoppingVMs[key]--
+			if a.stoppingVMs[key] == 0 {
+				delete(a.stoppingVMs, key)
+			}
+			a.mu.Unlock()
+		}()
 		a.emitStateChanged()
 		w := vmstart.LineWriter(func(line string) { a.emitVMLogForDriver(ref.DriverID, ref.Name, line) })
 		if err := svc.Stop(operationCtx, ref, force, w, w); err != nil {
 			a.mu.Lock()
 			delete(a.transitions, key)
 			a.mu.Unlock()
+			a.emitStateChanged()
 			return err
 		}
 		if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
+			a.cancelRebootWatcher(ref.Name)
+			stopVMMonitor(ref.Name)
 			a.stopPacketBridge(ref.Name)
 		}
 		a.mu.Lock()

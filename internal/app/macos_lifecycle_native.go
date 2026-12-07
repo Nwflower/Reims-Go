@@ -95,8 +95,9 @@ func (a *App) watchWin10ColdReboot(name, qmpAddr string) {
 		}
 		a.mu.Lock()
 		tr := a.transitions[vmKey(name)]
+		stopping := a.stoppingVMs[vmKey(name)] > 0
 		a.mu.Unlock()
-		if tr == "stopping" || tr == "suspending" {
+		if stopping || tr == "stopping" || tr == "suspending" {
 			return
 		}
 
@@ -167,11 +168,11 @@ func (a *App) watchWin10ColdReboot(name, qmpAddr string) {
 		if watchCtx.Err() != nil {
 			return
 		}
-		if err := a.StartVM(driver.BuiltinReimsMacOSDriverID, name); err != nil {
+		started, err := a.startColdRebootVM(watchCtx, myID, name)
+		if err != nil && watchCtx.Err() == nil {
 			a.emitVMLog(name, "Win10 WHPX cold-reboot start failed: "+err.Error())
-		} else {
-			restarted = true
 		}
+		restarted = started
 	}()
 }
 

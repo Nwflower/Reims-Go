@@ -110,6 +110,7 @@ type App struct {
 	selectionMu          sync.Mutex // keeps a GUI selection in its data root across UAC
 	cfg                  *config.Config
 	transitions          map[string]string
+	stoppingVMs          map[string]int
 	pendingChanges       map[string][]PendingChange
 	rebootWatchers       map[string]rebootWatcherEntry
 	nextWatcherID        uint64

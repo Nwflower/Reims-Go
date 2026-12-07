@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"time"
@@ -33,7 +34,7 @@ func dial(ctx context.Context, network, addr string, deadline time.Time) (*Conn,
 
 	stopCancel := context.AfterFunc(ctx, func() { _ = nc.Close() })
 	defer stopCancel()
-	c.setDeadline(5 * time.Second)
+	c.setDeadline(ctx, 5*time.Second)
 	if !c.scanner.Scan() { // greeting
 		nc.Close()
 		if err := c.scanner.Err(); err != nil {
@@ -54,10 +55,13 @@ func dial(ctx context.Context, network, addr string, deadline time.Time) (*Conn,
 
 func (c *Conn) Close() error { return c.nc.Close() }
 
-func (c *Conn) setDeadline(timeout time.Duration) {
+func (c *Conn) setDeadline(ctx context.Context, timeout time.Duration) {
 	deadline := time.Now().Add(timeout)
 	if !c.deadline.IsZero() && c.deadline.Before(deadline) {
 		deadline = c.deadline
+	}
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
 	}
 	_ = c.nc.SetDeadline(deadline)
 }
@@ -75,6 +79,15 @@ type commandError struct {
 
 func (e *commandError) Error() string { return e.Class + ": " + e.Desc }
 
+type unsentCommandError struct{ error }
+
+func (e *unsentCommandError) Unwrap() error { return e.error }
+
+func isUnsentCommandErr(err error) bool {
+	var unsent *unsentCommandError
+	return errors.As(err, &unsent)
+}
+
 // Query runs one command with the default 5-second timeout and waits for its
 // JSON return value, skipping async events.
 func (c *Conn) Query(command string, args any) (json.RawMessage, error) {
@@ -84,6 +97,17 @@ func (c *Conn) Query(command string, args any) (json.RawMessage, error) {
 // QueryWithTimeout runs one command and waits up to timeout for its JSON return
 // value, skipping async events.
 func (c *Conn) QueryWithTimeout(command string, args any, timeout time.Duration) (json.RawMessage, error) {
+	return c.QueryContext(context.Background(), command, args, timeout)
+}
+
+// QueryContext runs one command with cancellation and a per-command timeout.
+func (c *Conn) QueryContext(ctx context.Context, command string, args any, timeout time.Duration) (json.RawMessage, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, &unsentCommandError{fmt.Errorf("QMP %s: %w", command, err)}
+	}
 	req := map[string]any{"execute": command}
 	if args != nil {
 		req["arguments"] = args
@@ -95,9 +119,33 @@ func (c *Conn) QueryWithTimeout(command string, args any, timeout time.Duration)
 	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}
-	c.setDeadline(timeout)
-	if _, err := c.nc.Write(append(b, '\n')); err != nil {
-		return nil, fmt.Errorf("QMP %s: %w", command, err)
+	c.setDeadline(ctx, timeout)
+	cancelDone := make(chan struct{})
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = c.nc.SetDeadline(time.Now())
+		close(cancelDone)
+	})
+	defer func() {
+		if !stopCancel() {
+			<-cancelDone
+		}
+	}()
+	if err := ctx.Err(); err != nil {
+		return nil, &unsentCommandError{fmt.Errorf("QMP %s: %w", command, err)}
+	}
+	transportError := func(err error) error {
+		_ = c.Close()
+		if errors.Is(ctx.Err(), context.Canceled) {
+			err = ctx.Err()
+		}
+		return fmt.Errorf("QMP %s: %w", command, err)
+	}
+	if n, err := c.nc.Write(append(b, '\n')); err != nil {
+		err = transportError(err)
+		if n == 0 {
+			return nil, &unsentCommandError{err}
+		}
+		return nil, err
 	}
 	for c.scanner.Scan() {
 		var r qmpReply
@@ -112,9 +160,9 @@ func (c *Conn) QueryWithTimeout(command string, args any, timeout time.Duration)
 		}
 	}
 	if err := c.scanner.Err(); err != nil {
-		return nil, fmt.Errorf("QMP %s: %w", command, err)
+		return nil, transportError(err)
 	}
-	return nil, fmt.Errorf("QMP %s: connection closed", command)
+	return nil, transportError(errors.New("connection closed"))
 }
 
 // Execute runs one command with the default timeout and waits for its reply,
@@ -127,6 +175,11 @@ func (c *Conn) Execute(command string, args any) error {
 // ExecuteWithTimeout runs one command and waits up to timeout for its reply,
 // skipping async events.
 func (c *Conn) ExecuteWithTimeout(command string, args any, timeout time.Duration) error {
-	_, err := c.QueryWithTimeout(command, args, timeout)
+	return c.ExecuteContext(context.Background(), command, args, timeout)
+}
+
+// ExecuteContext runs one command with cancellation and discards its return value.
+func (c *Conn) ExecuteContext(ctx context.Context, command string, args any, timeout time.Duration) error {
+	_, err := c.QueryContext(ctx, command, args, timeout)
 	return err
 }

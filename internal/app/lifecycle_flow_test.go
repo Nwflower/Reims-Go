@@ -66,6 +66,7 @@ type appSecondDriver struct {
 	id                           string
 	vms                          []driver.VMInfo
 	listErr                      error
+	onStop                       func() error
 	starts, stops, deletes, sets int
 	actions                      []string
 	actionResults                map[string]any
@@ -106,6 +107,9 @@ func (d *appSecondDriver) Start(context.Context, driver.StartRequest) (driver.St
 }
 func (d *appSecondDriver) Stop(context.Context, string, bool, io.Writer, io.Writer) error {
 	d.stops++
+	if d.onStop != nil {
+		return d.onStop()
+	}
 	return nil
 }
 func (d *appSecondDriver) Delete(context.Context, string, bool, io.Writer, io.Writer) error {
@@ -331,6 +335,160 @@ func TestDeleteVMClearsTelemetryAndAgentSession(t *testing.T) {
 	a.telemetryMu.Unlock()
 	if hasTelemetry {
 		t.Fatal("telemetry state remained after deleting VM")
+	}
+}
+
+type coldRebootLockWait struct {
+	context.Context
+	waiting chan struct{}
+}
+
+func (ctx coldRebootLockWait) Done() <-chan struct{} {
+	select {
+	case ctx.waiting <- struct{}{}:
+	default:
+	}
+	return ctx.Context.Done()
+}
+
+func TestStopVMCleansUpWatcherAndMonitorOnlyOnSuccess(t *testing.T) {
+	const driverID = driver.BuiltinReimsMacOSDriverID
+	vm := driver.VMInfo{Name: "stop-lifecycle-test", DriverID: driverID, Directory: t.TempDir(), State: "running"}
+	key := vm.Ref().Key()
+	drv := &appSecondDriver{id: driverID, vms: []driver.VMInfo{vm}}
+	reg := plugin.NewRegistry(nil)
+	if err := reg.Register(plugin.PluginDef{
+		Manifest: plugin.Manifest{ID: "test.stop", Version: "1.0.0"},
+		Source:   plugin.SourceBuiltin, Desired: true,
+		Activate: func(_ context.Context, sc *plugin.Scope) error {
+			reg.RegisterGuestDriver(sc, driverID, drv)
+			return nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reg.Reconcile(t.Context())
+	watchCtx, cancelWatcher := context.WithCancel(t.Context())
+	a := &App{
+		cfg:            &config.Config{DataRoot: t.TempDir()},
+		lifecycleSvc:   vmlifecycle.New(reg, driver.NewRouter(reg, nil), nil),
+		transitions:    map[string]string{},
+		rebootWatchers: map[string]rebootWatcherEntry{key: {id: 1, cancel: cancelWatcher}},
+	}
+	t.Cleanup(func() { a.cancelRebootWatcher(vm.Name) })
+	a.startVMMonitor(vm.Name, vm, time.Now())
+	t.Cleanup(func() { stopVMMonitor(vm.Name) })
+	vmMonitors.mu.Lock()
+	monitor := vmMonitors.entries[vm.Name]
+	vmMonitors.mu.Unlock()
+	if monitor.done == nil {
+		t.Fatal("VM monitor did not start")
+	}
+	assertActive := func(wantTransition string, wantStopping int) {
+		t.Helper()
+		a.mu.Lock()
+		watcher, hasWatcher := a.rebootWatchers[key]
+		transition, hasTransition := a.transitions[key]
+		stopping := a.stoppingVMs[key]
+		a.mu.Unlock()
+		vmMonitors.mu.Lock()
+		currentMonitor, hasMonitor := vmMonitors.entries[vm.Name]
+		vmMonitors.mu.Unlock()
+		if !hasWatcher || watcher.id != 1 || watchCtx.Err() != nil || !hasMonitor || currentMonitor.id != monitor.id {
+			t.Fatal("original reboot watcher or VM monitor was removed")
+		}
+		if transition != wantTransition || hasTransition != (wantTransition != "") {
+			t.Fatalf("transition = %q, present=%t, want %q", transition, hasTransition, wantTransition)
+		}
+		if stopping != wantStopping {
+			t.Fatalf("stopping count = %d, want %d", stopping, wantStopping)
+		}
+	}
+	stopErr := errors.New("driver could not stop VM")
+	drv.onStop = func() error {
+		assertActive("stopping", 1)
+		return stopErr
+	}
+	if err := a.StopVM(driverID, vm.Name, false); !errors.Is(err, stopErr) {
+		t.Fatalf("StopVM = %v, want %v", err, stopErr)
+	}
+	assertActive("", 0)
+
+	stopEntered := make(chan struct{})
+	releaseStop := make(chan struct{})
+	drv.onStop = func() error {
+		close(stopEntered)
+		select {
+		case <-releaseStop:
+			return nil
+		case <-t.Context().Done():
+			return t.Context().Err()
+		}
+	}
+	stopResult := make(chan error, 1)
+	go func() { stopResult <- a.StopVM(driverID, vm.Name, false) }()
+	select {
+	case <-stopEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("StopVM did not reach the driver")
+	}
+	assertActive("stopping", 1)
+	a.recordVMList([]driver.VMListItem{{Name: vm.Name, DriverID: driverID, State: "stopped"}})
+	assertActive("", 1)
+
+	queued := coldRebootLockWait{Context: watchCtx, waiting: make(chan struct{}, 1)}
+	rebootResult := make(chan error, 1)
+	go func() {
+		started, err := a.startColdRebootVM(queued, 1, vm.Name)
+		if started {
+			t.Error("cold reboot started a VM during manual stop")
+		}
+		rebootResult <- err
+	}()
+	select {
+	case <-queued.waiting:
+	case err := <-rebootResult:
+		t.Fatalf("cold reboot returned before waiting for the VM lock: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("cold reboot did not wait for the VM lock")
+	}
+	close(releaseStop)
+	select {
+	case err := <-stopResult:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("StopVM did not finish")
+	}
+	select {
+	case err := <-rebootResult:
+		if err != nil && !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cold reboot did not exit")
+	}
+	if drv.starts != 0 {
+		t.Fatalf("driver start calls = %d, want 0", drv.starts)
+	}
+	a.mu.Lock()
+	_, hasWatcher := a.rebootWatchers[key]
+	_, stillStopping := a.stoppingVMs[key]
+	a.mu.Unlock()
+	if stillStopping {
+		t.Fatal("stop count remained after StopVM succeeded")
+	}
+	vmMonitors.mu.Lock()
+	_, hasMonitor := vmMonitors.entries[vm.Name]
+	vmMonitors.mu.Unlock()
+	if hasWatcher || !errors.Is(watchCtx.Err(), context.Canceled) || hasMonitor {
+		t.Fatal("successful stop did not cancel the reboot watcher and remove the VM monitor")
+	}
+	select {
+	case <-monitor.done:
+	default:
+		t.Fatal("successful stop did not wait for the VM monitor to exit")
 	}
 }
 

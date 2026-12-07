@@ -269,3 +269,37 @@ func TestCleanupSuspendAttempt(t *testing.T) {
 		})
 	}
 }
+
+func TestFinishSnapshotResumePreservesSnapshotOnError(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		err  error
+		stop bool
+	}{
+		{name: "uncertain outcome", err: fmt.Errorf("lost reply: %w", qmp.ErrResumeOutcomeUnknown)},
+		{name: "resume failed", err: errors.New("QMP rejected cont"), stop: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			paths := []string{reims.SuspendStatePath(dir), reims.SuspendMetaPath(dir)}
+			for _, path := range paths {
+				if err := os.WriteFile(path, []byte("saved"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p := &Prep{}
+			stops := 0
+			if err := p.finishSnapshotResume(dir, tt.err, func() { stops++ }); !errors.Is(err, tt.err) {
+				t.Fatalf("finish resume = %v, want %v", err, tt.err)
+			}
+			if stops > 1 || (stops == 1) != tt.stop {
+				t.Fatalf("stop calls = %d, want stop=%t", stops, tt.stop)
+			}
+			for _, path := range paths {
+				if data, err := os.ReadFile(path); err != nil || string(data) != "saved" {
+					t.Fatalf("snapshot artifact %s = %q, %v", path, data, err)
+				}
+			}
+		})
+	}
+}

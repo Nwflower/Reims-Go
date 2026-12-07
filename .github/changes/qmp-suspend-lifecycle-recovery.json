@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 0,
+  "authors": ["reiasu2"],
+  "zh": "修复虚拟机休眠与恢复在 QMP 超时、断连或取消时的状态恢复逻辑，避免恢复后误杀运行中虚拟机或卡在暂停态，并修复停止虚拟机失败时提前撤掉冷重启监听与状态监控的问题。",
+  "en": "Harden VM suspend and resume recovery across QMP timeouts, disconnects, and cancellations to avoid killing a running guest or leaving it paused, and keep the cold-reboot watcher and VM monitor active when stopping a VM fails."
+}

@@ -290,11 +290,17 @@ func (p *Prep) ResumeSnapshot(ctx context.Context, d reims.VMDetail, launchArgs 
 		}
 		return nil
 	})
+	return p.finishSnapshotResume(d.Directory, err, func() { p.stopFailedIncoming(ctx, d) })
+}
+
+func (p *Prep) finishSnapshotResume(vmDir string, err error, stopFailedIncoming func()) error {
 	if err != nil {
-		p.stopFailedIncoming(ctx, d)
+		if !errors.Is(err, qmp.ErrResumeOutcomeUnknown) {
+			stopFailedIncoming()
+		}
 		return err
 	}
-	if err := reims.RemoveSuspendState(d.Directory); err != nil {
+	if err := reims.RemoveSuspendState(vmDir); err != nil {
 		p.log("Warning: could not remove consumed suspend files: " + err.Error())
 	}
 	return nil

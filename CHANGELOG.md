@@ -10,45 +10,77 @@ Client releases are listed newest first. Release notes for portable runtimes (`r
 
 <h3 id="cn-v0.2.16">新增功能</h3>
 
-- **单包内置旧版图形兼容模式与 Windows ARM64 预览支持 (#220)**：Windows 统一运行时包支持在同一安装内无缝切换默认主线图形模式与旧版图形兼容模式（`compat/wire2`），两者分别维护匹配的 QEMU、客体驱动与挂起兼容边界；同步接入 Windows Stambha ARM64 客机驱动、按架构自动匹配运行时与恢复镜像，并支持从 ARM 登录界面优雅关机。 — [@yxc0915](https://github.com/yxc0915)
-- **自动装机、离线预配置与 Agent 受控接管 (#134, #210)**：新增内置 macOS 自动装机插件、灵动岛悬浮状态栏与锁输入接管保护（保留 `Alt+Tab` / `Alt+Esc` / `Win` 等宿主逃生快捷键并支持暂停/恢复）；新增纯 Go 离线 `REIMSPROV` 首次启动预配置镜像（跳过初始设置向导与键盘助手、内存内哈希且不落盘明文密码），支持仅恢复模式与完整自动装机解耦，并加固受保护阶段确认授权、升级默认项、OCR 校验清单与会话生命周期。 — [@icaruszezen](https://github.com/icaruszezen), [@Nwflower](https://github.com/Nwflower)
-- **按显示器自动 HiDPI 分辨率模式 (#189)**：新增自动适配各显示器缩放比的 HiDPI 分辨率模式，并尊重运行时注入的虚拟机屏幕环境变量。 — [@reiasu2](https://github.com/reiasu2), [@Nwflower](https://github.com/Nwflower)
-- **日志栏诊断导出对话框 (#205)**：在应用日志栏新增结构化诊断报告导出对话框，并提供长日志复制引导。 — [@reiasu2](https://github.com/reiasu2), [@Nwflower](https://github.com/Nwflower)
-- **实验性 Apple Silicon macOS 桌面端支持 (#207)**：集成独立 Nivfold 运行器以支持 Apple Silicon 宿主运行，接入原生 macOS 应用菜单栏与本地化菜单，并支持可断点续传的 Apple IPSW 恢复镜像下载。 — [@Nwflower](https://github.com/Nwflower)
+- Apple 芯片 Mac 的实验性源码构建新增原生 macOS 虚拟机后端，可用本地 `.ipsw` 创建虚拟机并在独立窗口启动和关机。 — [@Nwflower](https://github.com/Nwflower)
+- 虚拟机可在冷启动时自动选用当前目标显示器的推荐分辨率。 — [@reiasu2](https://github.com/reiasu2)
+- 新增默认启用的官方内置「macOS 自动装机助手」插件（`builtin.macos.autoinstall`）、AI 受控会话可视化、键鼠接管与画面防误触锁定、受保护阶段确认机制、macOS 离线首启预配置（跳过设置助理）以及自动装机宿主扩展能力。内置自动装机插件采用纯本地 Windows OCR（支持按需下载或离线校验导入 RapidOCR ONNX 备选模型）与声明式规则推进恢复终端安装、跨重启等待、退出恢复并重启与设置助理，截屏与密码均不离开本机，且可在「插件」页随时停用并立即结束会话、零残留隐藏入口。虚拟机处于安装或恢复阶段时，自动化截图与键鼠输入均需经主窗口弹窗授权（支持 10/30/60 分钟或直到离开阶段，仅存内存）；拒绝授权或插件权限不足导致自动化脚本未运行时，自动中止会话、清理临时凭证并兜底展示原版手动安装引导；操作期间在侧栏、详情页、系统托盘与虚拟机窗口浮层显示受控状态并提供暂停与停止按钮，支持物理键鼠接管暂停（可在设置页调整恢复时长）与防误触输入锁定模式。内置 macOS 离线安装新增按虚拟机隔离的只读预配置卷（新建向导与 `vm provision` 命令行均可选启用，与自动恢复安装独立开关、无插件亦可独立使用），仅在内存中派生加盐 PBKDF2 密码哈希（不落盘明文、不启自动登录），经原生 OpenDirectory 接口或离线目录属性表创建管理员、跳过设置助理与键盘设置助理并按需预装 Guest Tools，退出恢复模式或删机时自动覆零清理。插件契约升级为 `pluginApi 1.3.0` 和 `uiApi 2.2.0`，新增 `contributes.autoInstallers` 通用自动装机扩展点、`vm autoinstall` 命令行、归一化区域无损 PNG 截图、`host/vm.finishInstall`、`host/vm.restart`、`host/vm.telemetry`、`host/ui.confirm`、`host/session.*`、`vm/phaseChanged` 以及 `host/download.start` 超时与自定义镜像二次确认（[#103](https://github.com/Nwflower/Reims-Go/issues/103)、[#105](https://github.com/Nwflower/Reims-Go/issues/105)、[#129](https://github.com/Nwflower/Reims-Go/issues/129)）。 — [@icaruszezen](https://github.com/icaruszezen)
+- Apple 芯片 Mac 可在镜像页或新建向导内从 Apple 下载兼容恢复镜像，支持暂停续传，并使用系统原生的红黄绿窗口按钮。 — [@Nwflower](https://github.com/Nwflower)
+- 支持在 Windows x86-64 上使用 Stambha 实验运行时启动 ARM macOS。导入配套运行时后，可从已有的启动介质和虚拟磁盘创建虚拟机。 — [@yxc0915](https://github.com/yxc0915)
 
 ### 体验优化
 
-- 收拢核心启动、镜像与下载管线，强化错误处理与下载断点恢复，限制 PBZX 解码上界并缩减应用更新体积；插件初始化失败时仍保留虚拟机诊断入口 (#200)。 — [@Nwflower](https://github.com/Nwflower)
-- 抽离 `HostAPIService` 并将 `internal/plugin` 拆分为四层无环子包，收敛仓库根目录与脚本布局，停止监视器时等待显示定位协程安全退出 (#202, #203)。 — [@Nwflower](https://github.com/Nwflower)
-- 插件市场卡片点击安装时默认直接安装推荐最新版本，减少多余弹窗步骤 (#195)。 — [@cosimawei](https://github.com/cosimawei)
+- 支持在同一个 Windows 运行时包中切换默认图形模式和 Wire 2 兼容模式。选择原版 2df30ff 时，客户端会校验原包并使用内置的兼容修复。 — [@yxc0915](https://github.com/yxc0915)
+- 日志栏新增「导出排障包」入口，导出后弹出引导窗口展示自动检查结论与环境摘要，支持一键复制 `.zip` 压缩包文件或打开位置；框选多行「活动」日志时自动合并为单行格式，复制大段日志前提示导出排障包避免刷屏。 — [@reiasu2](https://github.com/reiasu2)
+- macOS 的「虚拟机」「视图」和「帮助」移至屏幕顶部的系统菜单栏，Windows 保留窗口内菜单。 — [@Nwflower](https://github.com/Nwflower)
+- 在插件市场点击安装或更新时直接使用市场推荐的最新版本。 — [@cosimawei](https://github.com/cosimawei)
+- Apple 芯片 Mac 的实验版改用独立的 Nivfold 运行器，支持安全取消安装，并在保存时检查宿主和客体的 CPU 与内存要求。 — [@Nwflower](https://github.com/Nwflower)
+- 应用内更新改为优先下载已校验的 `.zip` 压缩包（更新流量减少约 62%），并优化物理桥接转发吞吐与离线安装镜像 PBZX 并发解压速度。 — [@Nwflower](https://github.com/Nwflower)
 
 ### 问题修复
 
-- 修复宿主机 Vulkan ICD 驱动清单失效或变更后显卡匹配失败的问题，自动回退为自动选择显卡 (#194)。 — [@Nwflower](https://github.com/Nwflower)
-- 修复移动硬盘或外接存储更换盘符后，既有虚拟机注册表路径失效的问题，启动时自动恢复对应路径 (#197)。 — [@Nwflower](https://github.com/Nwflower)
-- 移除单虚拟机修饰键重映射与宿主机全局热键拦截，避免宿主快捷键冲突与客体按键异常 (#198)。 — [@Nwflower](https://github.com/Nwflower)
-- 修复滚动开发版构建工作流的提交标题触发判断 (#199)。 — [@Nwflower](https://github.com/Nwflower)
+- Apple 芯片 Mac 的恢复镜像目录查询支持重试与 Apple 官方来源回退，原生红黄绿按钮与标题栏菜单纵向对齐。 — [@Nwflower](https://github.com/Nwflower)
+- 修复 macOS 上的开发构建，并防止关闭窗口时把应用隐藏到不存在的托盘。内置虚拟机运行时仍仅支持 Windows x64。 — [@Nwflower](https://github.com/Nwflower)
+- Mac 客户端使用系统采样显示宿主机内存，不再误报内存满载，并修复无法显示的插件 SVG 图标。 — [@Nwflower](https://github.com/Nwflower)
+- macOS 的应用、编辑和窗口菜单跟随当前界面语言，应用菜单统一显示 Reims-Go。 — [@Nwflower](https://github.com/Nwflower)
+- 在 macOS 上使用本机 QQ 打开交流群邀请；不能直接打开时仍可打开邀请页。虚拟机的 SSH 入口也可在 Mac 的终端中打开。 — [@Nwflower](https://github.com/Nwflower)
+- macOS 恢复镜像校验暂时失败后可继续重试，启动虚拟机时会等待读取状态，宿主机诊断会同时显示原生虚拟化和常规诊断信息。 — [@Nwflower](https://github.com/Nwflower)
+- 移动硬盘换盘符后，即使旧版已保存新的数据目录，客户端启动或重新选择目录时仍会修复默认位置虚拟机的旧路径。([#181](https://github.com/Nwflower/Reims-Go/issues/181)) — [@Nwflower](https://github.com/Nwflower)
+- 虚拟机的 Vulkan 清单丢失或无法枚举显卡时，客户端会保存唯一匹配的新清单，找不到时改为自动选卡，再继续启动。 — [@Nwflower](https://github.com/Nwflower)
+- 修复 ARM macOS 虚拟机在桌面或登录窗口从客户端请求正常关机时可能超时的问题。 — [@yxc0915](https://github.com/yxc0915)
+
+### 移除
+
+- 移除按虚拟机设置的修饰键重映射和「拦截宿主机全局热键」。升级后，原有设置停止生效，虚拟机恢复默认按键处理。 — [@Nwflower](https://github.com/Nwflower)
+
+### 其他变更
+
+- 滚动开发版仅在合入主分支的提交标题包含 `#` 且不包含 `docs` 时自动构建。 — [@Nwflower](https://github.com/Nwflower)
 
 <h3 id="en-v0.2.16">New Features</h3>
 
-- **Single-Package Legacy Graphics Compatibility Mode & Windows ARM64 Preview (#220)**: Unified Windows runtime packages now support switching between the default mainline graphics profile and the bundled legacy compatibility profile (`compat/wire2`) within a single installation, each with matched QEMU, guest drivers, and suspend compatibility boundaries. Also adds the Windows Stambha ARM64 guest driver, per-guest runtime and restore-media matching, and orderly shutdown from the ARM login window. — [@yxc0915](https://github.com/yxc0915)
-- **macOS Auto-Install, Offline Provisioning & Controlled Agent Takeover (#134, #210)**: Adds the built-in macOS auto-install plugin, floating status overlay, and locked-input takeover shield (preserving host escape shortcuts like `Alt+Tab`/`Alt+Esc`/`Win` with Pause/Resume controls); introduces a pure-Go offline `REIMSPROV` first-boot provisioning image (skipping Setup Assistant without persisting plaintext passwords), decoupled recovery-only vs. full auto-install modes, and hardened protected-phase authorization, OCR SHA-256 verification, and session lifecycles. — [@icaruszezen](https://github.com/icaruszezen), [@Nwflower](https://github.com/Nwflower)
-- **Automatic Per-Display HiDPI Resolution Mode (#189)**: Adds automatic per-display HiDPI resolution scaling and honors runtime-provided VM screen environment variables. — [@reiasu2](https://github.com/reiasu2), [@Nwflower](https://github.com/Nwflower)
-- **Log-Bar Diagnostics Export Dialog (#205)**: Adds a diagnostics export dialog directly from the log bar along with guidance for copying long logs. — [@reiasu2](https://github.com/reiasu2), [@Nwflower](https://github.com/Nwflower)
-- **Experimental Apple Silicon macOS Desktop Support (#207)**: Integrates the standalone Nivfold runner on Apple Silicon hosts, adds localized native macOS menu bar items, and supports resumable Apple IPSW restore image downloads. — [@Nwflower](https://github.com/Nwflower)
+- The experimental Apple silicon source build can create macOS VMs from local `.ipsw` restores, start them with a separate viewer, and shut them down. — [@Nwflower](https://github.com/Nwflower)
+- VMs can automatically use the target monitor's recommended resolution on cold start. — [@reiasu2](https://github.com/reiasu2)
+- Add the default-enabled official built-in macOS Auto-Install Assistant plugin (`builtin.macos.autoinstall`), AI remote-control session visibility, physical input takeover and optional VM input lock, protected-phase confirmation, offline macOS first-boot provisioning (Setup Assistant skip), and generic auto-installer host foundations. The built-in auto-install plugin drives Recovery terminal installation, cross-reboot monitoring, exit recovery and restart, and Setup Assistant purely locally via Windows OCR (with optional user-confirmed RapidOCR ONNX fallback or SHA-256-verified offline bundle import) and declarative rules without sending screenshots or secrets off-device, and can be disabled in Plugins with immediate session teardown and zero UI residue. While a VM is in the installer or recovery phase, automated screenshots and input require an in-memory host confirmation grant (10/30/60 minutes or until phase exit); denying confirmation or plugin permissions when automation scripts cannot run aborts the session, wipes temporary credentials, and falls back to showing the original manual installation guide; active sessions appear in the sidebar, VM page, system tray, and a Win32 VM-window overlay with Pause and Stop controls, supporting physical takeover pause (with a configurable resume delay in Settings) and input-locked client shielding. Built-in offline macOS installation adds an opt-in per-VM read-only provisioning disk (independent of recovery auto-install in the Create Wizard and `vm provision` CLI, usable without plugins) that hashes passwords in memory via salted PBKDF2 (never writing plaintext passwords or auto-login), creates the local admin through native OpenDirectory or offline dslocal plists, skips Setup Assistant and Keyboard Setup Assistant, stages Guest Tools, and securely wipes the image on finish_install or VM deletion. The contracts move to `pluginApi 1.3.0` and `uiApi 2.2.0`, adding the generic `contributes.autoInstallers` extension point, `vm autoinstall` CLI subcommands, normalized-region PNG screenshots, `host/vm.finishInstall`, `host/vm.restart`, `host/vm.telemetry`, `host/ui.confirm`, `host/session.*`, `vm/phaseChanged`, and `host/download.start` connect/stall timeouts plus SHA-256-pinned custom mirror confirmation ([#103](https://github.com/Nwflower/Reims-Go/issues/103), [#105](https://github.com/Nwflower/Reims-Go/issues/105), [#129](https://github.com/Nwflower/Reims-Go/issues/129)). — [@icaruszezen](https://github.com/icaruszezen)
+- Download a compatible Apple restore image with pause and resume in Images or New VM on Apple silicon, and use the native macOS window controls. — [@Nwflower](https://github.com/Nwflower)
+- Run ARM macOS on Windows x86-64 with the Stambha preview runtime. Import the matching runtime to create a VM from existing boot media and a virtual disk. — [@yxc0915](https://github.com/yxc0915)
 
 ### Improvements
 
-- Consolidated core launch, image, and download pipelines with stricter error handling, bounded PBZX decoding, preserved download recovery, smaller update payloads, and diagnostics availability even if plugin initialization fails (#200). — [@Nwflower](https://github.com/Nwflower)
-- Extracted `HostAPIService`, split `internal/plugin` into four acyclic subpackages, streamlined root asset/script layout, and waited for display positioning goroutines on monitor stop (#202, #203). — [@Nwflower](https://github.com/Nwflower)
-- Installing from the plugin marketplace now installs the recommended latest version directly (#195). — [@cosimawei](https://github.com/cosimawei)
+- Switch between the default graphics mode and Wire 2 compatibility in one Windows runtime package. Selecting the original 2df30ff runtime verifies that installation and uses the bundled compatibility fixes. — [@yxc0915](https://github.com/yxc0915)
+- Add an Export diagnostics button to the log bar and open a guidance dialog after export with automatic checks, an environment summary, Show in folder, and one-click `.zip` file copy; normalize multi-line Activity log selections into single lines and prompt before copying long log output. — [@reiasu2](https://github.com/reiasu2)
+- Move VM, View, and Help to the macOS system menu bar and keep them in the app window on Windows. — [@Nwflower](https://github.com/Nwflower)
+- Install or update directly to the latest version offered by the plugin market. — [@cosimawei](https://github.com/cosimawei)
+- The experimental Apple silicon build uses the standalone Nivfold runner, supports cooperative installation cancellation, and checks host and guest CPU and memory requirements before saving settings. — [@Nwflower](https://github.com/Nwflower)
+- Download verified `.zip` release archives for in-app updates (~62% smaller update downloads), reduce per-packet allocations in the packet bridge, and parallelize PBZX chunk decompression for offline installer packages. — [@Nwflower](https://github.com/Nwflower)
 
 ### Bug Fixes
 
-- Automatically fall back to auto GPU selection when a previously saved Vulkan ICD manifest becomes stale (#194). — [@Nwflower](https://github.com/Nwflower)
-- Automatically repair VM registry paths after an external or removable drive changes its Windows drive letter (#197). — [@Nwflower](https://github.com/Nwflower)
-- Removed per-VM modifier key remapping and host-wide hotkey interception to prevent host shortcut conflicts and stuck guest keys (#198). — [@Nwflower](https://github.com/Nwflower)
-- Fixed rolling dev-build workflow triggering based on commit titles (#199). — [@Nwflower](https://github.com/Nwflower)
+- Retry Apple silicon restore catalog queries with an official Apple fallback, and vertically align the native window controls with the title bar menus. — [@Nwflower](https://github.com/Nwflower)
+- Fix development builds on macOS and prevent the window from hiding to an unavailable tray. The built-in VM runtime still requires Windows x64. — [@Nwflower](https://github.com/Nwflower)
+- Show sampled host memory on macOS instead of reporting full memory use, and fix plugin SVG icons that failed to render. — [@Nwflower](https://github.com/Nwflower)
+- Match the macOS application, Edit, and Window menus to the selected interface language and show Reims-Go as the application name. — [@Nwflower](https://github.com/Nwflower)
+- Open QQ group invites with the installed QQ app on macOS, with the invite page as a fallback. Open VM SSH sessions in the Mac terminal. — [@Nwflower](https://github.com/Nwflower)
+- Retry temporary macOS restore image verification failures without redownloading, tolerate transient VM startup status errors, and show native virtualization alongside standard host diagnostics. — [@Nwflower](https://github.com/Nwflower)
+- Repair stale paths for VMs in the default location when the client opens or reselects a data folder after an external drive changes letters, even if an older version already saved the new folder. ([#181](https://github.com/Nwflower/Reims-Go/issues/181)) — [@Nwflower](https://github.com/Nwflower)
+- If a VM's Vulkan manifest is missing or cannot enumerate GPUs, the client saves the only matching replacement if one exists, otherwise selects Automatic, then continues startup. — [@Nwflower](https://github.com/Nwflower)
+- Fix graceful shutdown of ARM macOS VMs from the desktop or login window. — [@yxc0915](https://github.com/yxc0915)
+
+### Removals
+
+- Remove per-VM modifier-key remapping and host global shortcut blocking. Existing settings stop taking effect after upgrading, and VMs return to default keyboard handling. — [@Nwflower](https://github.com/Nwflower)
+
+### Chores
+
+- Automatically build rolling Dev releases only when the commit title on the main branch contains `#` and does not contain `docs`. — [@Nwflower](https://github.com/Nwflower)
 
 ## v0.2.15 — 2026-12-05
 

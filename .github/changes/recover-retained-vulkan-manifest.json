@@ -1,7 +1,0 @@
-{
-  "group": "fixes",
-  "order": 0,
-  "authors": ["Nwflower"],
-  "zh": "虚拟机的 Vulkan 清单丢失或无法枚举显卡时，客户端会保存唯一匹配的新清单，找不到时改为自动选卡，再继续启动。",
-  "en": "If a VM's Vulkan manifest is missing or cannot enumerate GPUs, the client saves the only matching replacement if one exists, otherwise selects Automatic, then continues startup."
-}

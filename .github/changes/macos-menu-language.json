@@ -1,7 +1,0 @@
-{
-  "group": "fixes",
-  "order": 0,
-  "authors": ["Nwflower"],
-  "zh": "macOS 的应用、编辑和窗口菜单跟随当前界面语言，应用菜单统一显示 Reims-Go。",
-  "en": "Match the macOS application, Edit, and Window menus to the selected interface language and show Reims-Go as the application name."
-}

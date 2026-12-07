@@ -1,7 +1,0 @@
-{
-  "group": "new",
-  "order": 0,
-  "authors": ["Nwflower"],
-  "zh": "Apple 芯片 Mac 的实验性源码构建新增原生 macOS 虚拟机后端，可用本地 `.ipsw` 创建虚拟机并在独立窗口启动和关机。",
-  "en": "The experimental Apple silicon source build can create macOS VMs from local `.ipsw` restores, start them with a separate viewer, and shut them down."
-}

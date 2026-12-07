@@ -1,7 +1,0 @@
-{
-  "group": "new",
-  "order": 0,
-  "authors": ["reiasu2"],
-  "zh": "虚拟机可在冷启动时自动选用当前目标显示器的推荐分辨率。",
-  "en": "VMs can automatically use the target monitor's recommended resolution on cold start."
-}

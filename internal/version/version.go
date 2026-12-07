@@ -16,8 +16,8 @@ import (
 // Version is the current Reims-Go release version. Release builds may override
 // it at link time with:
 //
-//	-ldflags "-X github.com/Nwflower/reims-go/internal/version.Version=v0.2.15"
-var Version = "v0.2.15"
+//	-ldflags "-X github.com/Nwflower/reims-go/internal/version.Version=v0.2.16"
+var Version = "v0.2.16"
 
 const (
 	DefaultReleasesRepo = "Nwflower/Reims-Go"

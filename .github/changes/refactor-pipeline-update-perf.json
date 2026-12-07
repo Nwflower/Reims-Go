@@ -1,7 +1,0 @@
-{
-  "group": "improvements",
-  "order": 10,
-  "authors": ["Nwflower"],
-  "zh": "应用内更新改为优先下载已校验的 `.zip` 压缩包（更新流量减少约 62%），并优化物理桥接转发吞吐与离线安装镜像 PBZX 并发解压速度。",
-  "en": "Download verified `.zip` release archives for in-app updates (~62% smaller update downloads), reduce per-packet allocations in the packet bridge, and parallelize PBZX chunk decompression for offline installer packages."
-}

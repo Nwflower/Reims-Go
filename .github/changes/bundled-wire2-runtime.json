@@ -1,7 +1,0 @@
-{
-  "group": "improvements",
-  "order": 0,
-  "authors": ["yxc0915"],
-  "zh": "支持在同一个 Windows 运行时包中切换默认图形模式和 Wire 2 兼容模式。选择原版 2df30ff 时，客户端会校验原包并使用内置的兼容修复。",
-  "en": "Switch between the default graphics mode and Wire 2 compatibility in one Windows runtime package. Selecting the original 2df30ff runtime verifies that installation and uses the bundled compatibility fixes."
-}

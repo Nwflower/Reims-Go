@@ -1,7 +1,0 @@
-{
-  "group": "fixes",
-  "order": 0,
-  "authors": ["Nwflower"],
-  "zh": "macOS 恢复镜像校验暂时失败后可继续重试，启动虚拟机时会等待读取状态，宿主机诊断会同时显示原生虚拟化和常规诊断信息。",
-  "en": "Retry temporary macOS restore image verification failures without redownloading, tolerate transient VM startup status errors, and show native virtualization alongside standard host diagnostics."
-}

@@ -1,7 +1,0 @@
-{
-  "group": "fixes",
-  "order": 0,
-  "authors": ["Nwflower"],
-  "zh": "Mac 客户端使用系统采样显示宿主机内存，不再误报内存满载，并修复无法显示的插件 SVG 图标。",
-  "en": "Show sampled host memory on macOS instead of reporting full memory use, and fix plugin SVG icons that failed to render."
-}

@@ -1,7 +1,0 @@
-{
-  "group": "improvements",
-  "order": 0,
-  "authors": ["cosimawei"],
-  "zh": "在插件市场点击安装或更新时直接使用市场推荐的最新版本。",
-  "en": "Install or update directly to the latest version offered by the plugin market."
-}

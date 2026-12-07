@@ -1,7 +1,0 @@
-{
-  "group": "fixes",
-  "order": 0,
-  "authors": ["yxc0915"],
-  "zh": "修复 ARM macOS 虚拟机在桌面或登录窗口从客户端请求正常关机时可能超时的问题。",
-  "en": "Fix graceful shutdown of ARM macOS VMs from the desktop or login window."
-}

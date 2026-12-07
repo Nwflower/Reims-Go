@@ -198,8 +198,11 @@ func (d *ReimsMacOSDriver) CloneCoW(ctx context.Context, sourceName, cloneName s
 	if err := driver.WriteOwnerDriver(cloned.Directory, d.ID()); err != nil {
 		return err
 	}
-	if vmstart.ReadVMDisplay(src.Directory).AutoResolution {
-		if _, err := vmstart.SaveVMAutoResolution(cloned.Directory, true); err != nil {
+	display := vmstart.ReadVMDisplay(src.Directory)
+	if display.AutoResolution || display.LockAspectRatio {
+		if _, err := vmstart.SaveVMDisplay(cloned.Directory, vmstart.VMDisplayConfig{
+			AutoResolution: display.AutoResolution, LockAspectRatio: display.LockAspectRatio,
+		}); err != nil {
 			return err
 		}
 	}

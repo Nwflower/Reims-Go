@@ -710,3 +710,76 @@ test('R3 #3 & #6: turning off auto includes fixed resolution; switching to SVGA 
     },
   )
 })
+
+test('lock_aspect_ratio save diff, vmware-svga clearing, and pendingChangeText formatting', () => {
+  const baseVgpuOff = {
+    name: 'mac',
+    graphics: 'reims-vgpu',
+    auto_resolution: false,
+    lock_aspect_ratio: false,
+    resolution: '2560x1440',
+  }
+  const baseVgpuOn = {
+    ...baseVgpuOff,
+    lock_aspect_ratio: true,
+  }
+
+  // Toggling lock_aspect_ratio on/off under reims-vgpu sends explicit boolean
+  assert.deepEqual(
+    mod.buildSettingsSaveDiff('mac', ['lock_aspect_ratio'], { ...baseVgpuOff, lock_aspect_ratio: true }, baseVgpuOff),
+    { name: 'mac', lock_aspect_ratio: true },
+  )
+  assert.deepEqual(
+    mod.buildSettingsSaveDiff('mac', ['lock_aspect_ratio'], { ...baseVgpuOn, lock_aspect_ratio: false }, baseVgpuOn),
+    { name: 'mac', lock_aspect_ratio: false },
+  )
+
+  // Switching from reims-vgpu (with lock_aspect_ratio enabled) to vmware-svga clears lock_aspect_ratio
+  assert.deepEqual(
+    mod.buildSettingsSaveDiff('mac', ['graphics'], { ...baseVgpuOn, graphics: 'vmware-svga' }, baseVgpuOn),
+    { name: 'mac', graphics: 'vmware-svga', lock_aspect_ratio: false },
+  )
+
+  // Switching to vmware-svga when lock_aspect_ratio was already false only sends graphics
+  assert.deepEqual(
+    mod.buildSettingsSaveDiff('mac', ['graphics'], { ...baseVgpuOff, graphics: 'vmware-svga' }, baseVgpuOff),
+    { name: 'mac', graphics: 'vmware-svga' },
+  )
+
+  // Even if lock_aspect_ratio is toggled true and then graphics switches to vmware-svga, save diff sends false
+  assert.deepEqual(
+    mod.buildSettingsSaveDiff(
+      'mac',
+      ['graphics', 'lock_aspect_ratio'],
+      { ...baseVgpuOff, graphics: 'vmware-svga', lock_aspect_ratio: true },
+      baseVgpuOff,
+    ),
+    { name: 'mac', graphics: 'vmware-svga', lock_aspect_ratio: false },
+  )
+
+  // pendingChangeText formats lock_aspect_ratio in zh-CN and en-US
+  const pendingOffZh = mod.pendingChangeText('zh-CN', { field: 'lock_aspect_ratio', from: 'true', to: 'false' }, host4K150)
+  const pendingOffEn = mod.pendingChangeText('en-US', { field: 'lock_aspect_ratio', from: 'true', to: 'false' }, host4K150)
+  const pendingOnZh = mod.pendingChangeText('zh-CN', { field: 'lock_aspect_ratio', from: 'false', to: 'true' }, host4K150)
+  const pendingOnEn = mod.pendingChangeText('en-US', { field: 'lock_aspect_ratio', from: 'false', to: 'true' }, host4K150)
+  assert.equal(pendingOffZh, '锁定窗口宽高比 开启 → 关闭')
+  assert.equal(pendingOffEn, 'Lock window aspect ratio On → Off')
+  assert.equal(pendingOnZh, '锁定窗口宽高比 关闭 → 开启')
+  assert.equal(pendingOnEn, 'Lock window aspect ratio Off → On')
+  assert.ok(!pendingOffZh.includes('lock_aspect_ratio'))
+  assert.ok(!pendingOffEn.includes('lock_aspect_ratio'))
+
+  // Hint selection reflects the actual running process mode while running, and runtime capability when stopped
+  assert.equal(mod.aspectLockHintKey({ running: false, runtimeSupported: true, nativeActive: false }), 'lockAspectRatioHint')
+  assert.equal(mod.aspectLockHintKey({ running: false, runtimeSupported: false, nativeActive: false }), 'lockAspectRatioFallbackHint')
+  assert.equal(mod.aspectLockHintKey({ running: true, runtimeSupported: true, nativeActive: true }), 'lockAspectRatioHint')
+  assert.equal(mod.aspectLockHintKey({ running: true, runtimeSupported: true, nativeActive: false }), 'lockAspectRatioRunningFallbackHint')
+  assert.equal(mod.aspectLockHintKey({ running: true, runtimeSupported: false, nativeActive: false }), 'lockAspectRatioFallbackHint')
+  assert.equal(mod.aspectLockHintKey({ running: true, runtimeSupported: false, nativeActive: true }), 'lockAspectRatioHint')
+
+  // Saving only lock_aspect_ratio on a running non-native VM applies immediately
+  assert.equal(mod.isImmediateAspectLockOnlySave({ changedFields: ['lock_aspect_ratio'], running: true, nativeActive: false }), true)
+  assert.equal(mod.isImmediateAspectLockOnlySave({ changedFields: ['lock_aspect_ratio'], running: true, nativeActive: true }), false)
+  assert.equal(mod.isImmediateAspectLockOnlySave({ changedFields: ['lock_aspect_ratio', 'cpus'], running: true, nativeActive: false }), false)
+  assert.equal(mod.isImmediateAspectLockOnlySave({ changedFields: ['lock_aspect_ratio'], running: false, nativeActive: false }), false)
+})

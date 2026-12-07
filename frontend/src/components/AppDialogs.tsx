@@ -29,6 +29,7 @@ interface AppDialogsProps {
   effectiveState: string
   fixedModeSupported: boolean
   diskCacheSupported: boolean
+  aspectLockSupported: boolean
   runningVMCount: number
   tasks: Task[]
   displayNames: Record<string, string>
@@ -43,7 +44,7 @@ interface AppDialogsProps {
 
   showSettings: boolean
   onCloseSettings: () => void
-  onSavedSettings: () => void
+  onSavedSettings: (immediate?: boolean) => void
 
   affinityTarget: { name: string; driverID: string } | null
   affinityVersion: number
@@ -94,7 +95,7 @@ interface AppDialogsProps {
 export const AppDialogs: React.FC<AppDialogsProps> = (props) => {
   const {
     locale, state, detail, selectedVM, selectedIsMacOS, effectiveState,
-    fixedModeSupported, diskCacheSupported, runningVMCount, tasks, displayNames,
+    fixedModeSupported, diskCacheSupported, aspectLockSupported, runningVMCount, tasks, displayNames,
     showWizard, wizardDraft, autoInstallers, wizardDrivers, onCloseWizard, onDriverCreated, onSubmitCreate,
     showSettings, onCloseSettings, onSavedSettings,
     affinityTarget, affinityVersion, onOpenAffinity, onCloseAffinity, onAffinityApplied,
@@ -144,6 +145,7 @@ export const AppDialogs: React.FC<AppDialogsProps> = (props) => {
             host={state.host}
             fixedModeSupported={fixedModeSupported}
             diskCacheSupported={diskCacheSupported}
+            aspectLockSupported={aspectLockSupported}
             optimizations={state.optimizations}
             running={effectiveState === 'running'}
             onCopy={onCopy}

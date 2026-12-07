@@ -60,6 +60,7 @@ func (a *App) SuspendVM(driverID, name string) error {
 		a.cancelRebootWatcherKey(key)
 		stopVMMonitor(ref.Name)
 		a.stopPacketBridge(ref.Name)
+		a.syncAspectLockTargets()
 	}
 	if gt != nil {
 		gt.UnregisterVM(key)
@@ -115,8 +116,14 @@ func (a *App) ResumeVM(driverID, name string) error {
 	w := vmstart.LineWriter(func(line string) { a.emitVMLogForDriver(ref.DriverID, ref.Name, line) })
 	var result driver.StartResult
 	err = a.withComputerUseVM(ctx, vm.Directory, func(operationCtx context.Context) error {
+		if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
+			a.beginAspectLockLaunch(key)
+		}
 		var resumeErr error
 		result, resumeErr = svc.Resume(operationCtx, ref, extraEnv, w, w)
+		if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
+			a.finishAspectLockLaunch(key, result, resumeErr)
+		}
 		return resumeErr
 	})
 	if err != nil {

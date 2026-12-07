@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
@@ -28,6 +29,7 @@ func (a *App) loadMacOSVMDetail(name string, epoch uint64) (reims.VMDetail, erro
 	if err != nil {
 		return reims.VMDetail{}, err
 	}
+	sampledAt := time.Now()
 	d, err := c.Show(context.Background(), name)
 	if err != nil {
 		return d, err
@@ -37,7 +39,7 @@ func (a *App) loadMacOSVMDetail(name string, epoch uint64) (reims.VMDetail, erro
 	a.populateGuestLangDetail(&d)
 	populateSuspendDetail(&d)
 	populateNestedVirtDetail(&d)
-	d.AutoResolution = vmstart.SupportsAutoResolution(d.Graphics) && vmstart.ReadVMDisplay(d.Directory).AutoResolution
+	a.populateMacOSDisplaySettings(&d, 0, sampledAt)
 	return d, nil
 }
 
@@ -54,6 +56,7 @@ func (a *App) getVMDetail(name string, epoch uint64) (reims.VMDetail, error) {
 	}
 	// This adapter only serves the built-in macOS driver, so resolve within it:
 	// a same-named VM in another driver must not make the lookup ambiguous.
+	sampledAt := time.Now()
 	vm, err := a.GetVMInfo(driver.BuiltinReimsMacOSDriverID, name)
 	if err != nil {
 		return reims.VMDetail{}, err
@@ -72,8 +75,36 @@ func (a *App) getVMDetail(name string, epoch uint64) (reims.VMDetail, error) {
 	a.populateGuestLangDetail(&d)
 	populateSuspendDetail(&d)
 	populateNestedVirtDetail(&d)
-	d.AutoResolution = vmstart.SupportsAutoResolution(d.Graphics) && vmstart.ReadVMDisplay(d.Directory).AutoResolution
+	pid := 0
+	if vm.PID != nil {
+		pid = *vm.PID
+	}
+	a.populateMacOSDisplaySettings(&d, pid, sampledAt)
 	return d, nil
+}
+
+func (a *App) populateMacOSDisplaySettings(detail *reims.VMDetail, pid int, sampledAt time.Time) {
+	display := vmstart.ReadVMDisplay(detail.Directory)
+	detail.AutoResolution = vmstart.SupportsAutoResolution(detail.Graphics) && display.AutoResolution
+	detail.LockAspectRatio = vmstart.SupportsAspectLock(detail.Graphics) && display.LockAspectRatio
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	detail.NativeWindowAspectLock = a.nativeAspectLockedLocked(vmKey(detail.Name), detail.Directory, detail.State, pid, sampledAt)
+}
+
+func (a *App) macOSAspectLockResolution(name string) (string, error) {
+	c, err := a.client()
+	if err != nil {
+		return "", err
+	}
+	detail, err := c.Show(a.baseCtx(), name)
+	if err != nil {
+		return "", err
+	}
+	if detail.State != "running" || !vmstart.SupportsAspectLock(detail.Graphics) {
+		return "", nil
+	}
+	return detail.Resolution, nil
 }
 
 // populateNestedVirtDetail reads the VM's nested-virtualization switch, which Reims-Go keeps

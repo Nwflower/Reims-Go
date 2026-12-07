@@ -63,6 +63,9 @@ func runFakeCtl(args []string) int {
 			command := strings.Join(args, " ")
 			if args[0] == "start" {
 				command += " fixed=" + os.Getenv("REIMS_VGPU_WINDOW_FIXED_MODE")
+				if aspect := os.Getenv("REIMS_VGPU_WINDOW_LOCK_ASPECT"); aspect != "" {
+					command += " aspect=" + aspect
+				}
 			}
 			log, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
 			if err == nil {

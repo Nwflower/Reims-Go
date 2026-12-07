@@ -1,0 +1,7 @@
+{
+  "group": "new",
+  "order": 0,
+  "authors": ["reiasu2"],
+  "zh": "支持在虚拟机设置中开启「锁定窗口宽高比」，窗口模式下按当前分辨率比例缩放窗口，避免出现黑边。",
+  "en": "Add a Lock window aspect ratio option in VM settings to resize the window proportionally to the current resolution and avoid black bars."
+}

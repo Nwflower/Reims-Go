@@ -3118,6 +3118,7 @@ export namespace reims {
 	    disk_cache?: string;
 	    resolution?: string;
 	    auto_resolution?: boolean;
+	    lock_aspect_ratio?: boolean;
 	    borderless?: boolean;
 	    capture?: boolean;
 	    gpu?: string;
@@ -3148,6 +3149,7 @@ export namespace reims {
 	        this.disk_cache = source["disk_cache"];
 	        this.resolution = source["resolution"];
 	        this.auto_resolution = source["auto_resolution"];
+	        this.lock_aspect_ratio = source["lock_aspect_ratio"];
 	        this.borderless = source["borderless"];
 	        this.capture = source["capture"];
 	        this.gpu = source["gpu"];
@@ -3227,6 +3229,8 @@ export namespace reims {
 	    displays: number;
 	    resolution: string;
 	    auto_resolution: boolean;
+	    lock_aspect_ratio: boolean;
+	    native_window_aspect_lock?: boolean;
 	    gpu: string;
 	    has_opencore: boolean;
 	    has_installer: boolean;
@@ -3282,6 +3286,8 @@ export namespace reims {
 	        this.displays = source["displays"];
 	        this.resolution = source["resolution"];
 	        this.auto_resolution = source["auto_resolution"];
+	        this.lock_aspect_ratio = source["lock_aspect_ratio"];
+	        this.native_window_aspect_lock = source["native_window_aspect_lock"];
 	        this.gpu = source["gpu"];
 	        this.has_opencore = source["has_opencore"];
 	        this.has_installer = source["has_installer"];

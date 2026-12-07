@@ -88,6 +88,35 @@ func TestSaveVMAutoResolution(t *testing.T) {
 	}
 }
 
+func TestSaveVMLockAspectRatio(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, vmDisplayConfigFile)
+	if _, err := SaveVMDisplay(dir, VMDisplayConfig{TargetDisplay: "DISPLAY2", AutoResolution: true}); err != nil {
+		t.Fatal(err)
+	}
+	if ReadVMDisplay(dir).LockAspectRatio {
+		t.Fatal("legacy display config enabled aspect lock")
+	}
+	for _, enabled := range []bool{true, false} {
+		want := VMDisplayConfig{TargetDisplay: "DISPLAY2", AutoResolution: true, LockAspectRatio: enabled}
+		if cfg, err := SaveVMLockAspectRatio(dir, enabled); err != nil || cfg != want || ReadVMDisplay(dir) != want {
+			t.Fatalf("save aspect lock %t = %+v, %v, want %+v", enabled, cfg, err, want)
+		}
+	}
+	if _, err := SaveVMDisplay(dir, VMDisplayConfig{LockAspectRatio: true}); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(path); err != nil || !strings.Contains(string(raw), `"lock_aspect_ratio": true`) {
+		t.Fatalf("lock-only sidecar = %q, %v", raw, err)
+	}
+	if _, err := SaveVMLockAspectRatio(dir, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected removed config, stat error = %v", err)
+	}
+}
+
 func TestResolveAutoResolution(t *testing.T) {
 	dir := t.TempDir()
 	displays := []host.DisplayInfo{

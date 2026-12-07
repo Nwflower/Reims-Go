@@ -10,7 +10,9 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -42,7 +44,7 @@ func newColdDisplayDriver(t *testing.T, resolution, graphics string) (*ReimsMacO
 		t.Fatal(err)
 	}
 	manifest := filepath.Join(cfg.RuntimesDir(), cfg.ActiveRuntime, "manifest.json")
-	if err := os.WriteFile(manifest, []byte(`{"schema_version":2,"commit":"test-rt","kind":"reims-vgpu","runtime_api":"1.0.0","capabilities":["display-fixed-mode","vm-suspend"]}`), 0o600); err != nil {
+	if err := os.WriteFile(manifest, []byte(`{"schema_version":2,"commit":"test-rt","kind":"reims-vgpu","runtime_api":"1.0.0","capabilities":["display-fixed-mode","vm-suspend","window-aspect-lock"]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	registry := filepath.Join(cfg.XDGConfigDir(), "reims-ctl")
@@ -63,6 +65,7 @@ func newColdDisplayDriver(t *testing.T, resolution, graphics string) (*ReimsMacO
 	}
 	t.Setenv("REIMS_TEST_CTL_DISPLAY_LOG", logPath)
 	t.Setenv("REIMS_VGPU_WINDOW_FIXED_MODE", "")
+	t.Setenv("REIMS_VGPU_WINDOW_LOCK_ASPECT", "")
 	t.Setenv("REIMS_VGPU_WINDOW_SCREENS", "")
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	return d, dir, func() string {
@@ -121,6 +124,54 @@ func coldDisplayHost(string) host.Report {
 	}}
 }
 
+func TestDriverColdStartAspectLock(t *testing.T) {
+	for _, tc := range []struct {
+		name, graphics     string
+		capable, requested bool
+		want               bool
+	}{
+		{"borderless", "reims-vgpu", true, true, true},
+		{"disabled", "reims-vgpu", true, false, false},
+		{"legacy runtime", "reims-vgpu", false, true, false},
+		{"SVGA", "vmware-svga", true, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, dir, commands := newColdDisplayDriver(t, "1234x876", tc.graphics)
+			if !tc.capable {
+				cfg := d.getConfig()
+				manifest := filepath.Join(cfg.RuntimesDir(), cfg.ActiveRuntime, "manifest.json")
+				if err := os.WriteFile(manifest, []byte(`{"schema_version":2,"commit":"test-rt","kind":"reims-vgpu","runtime_api":"1.0.0","capabilities":[]}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := vmstart.SaveVMLockAspectRatio(dir, tc.requested); err != nil {
+				t.Fatal(err)
+			}
+			pid := os.Getpid()
+			if err := os.WriteFile(filepath.Join(dir, "qemu.pid"), []byte(strconv.Itoa(pid)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := vmstart.SaveNativeAspectLockRuntime(dir, vmstart.NativeAspectLockRuntime{PID: pid, CreatedAt: 1}); err != nil {
+				t.Fatal(err)
+			}
+			req := driver.StartRequest{Ref: driver.NewVMRef(d.ID(), "normal-vm")}
+			result, err := d.startWithHost(t.Context(), req, coldDisplayHost)
+			if err != nil || result.NativeWindowAspectLock != tc.want || strings.Contains(commands(), " aspect=1") != tc.want {
+				t.Fatalf("launch native aspect lock = %t, commands %q, err %v, want %t", result.NativeWindowAspectLock, commands(), err, tc.want)
+			}
+			record, err := vmstart.ReadNativeAspectLockRuntime(dir)
+			if tc.want {
+				createdAt, ok := host.ProcessCreateTime(uint32(pid))
+				if err != nil || record.PID != pid || record.CreatedAt != createdAt || runtime.GOOS == "windows" && (!ok || createdAt == 0) {
+					t.Fatalf("native launch identity = %+v, %v; want PID %d and creation time %d", record, err, pid, createdAt)
+				}
+			} else if !os.IsNotExist(err) {
+				t.Fatalf("non-native launch retained an old record: %+v, %v", record, err)
+			}
+		})
+	}
+}
+
 func TestDriverColdStartHonorsDirectScreenOverride(t *testing.T) {
 	const primaryStart = "set normal-vm --resolution 5120x2880\nstart normal-vm fixed=1\n"
 	const secondaryStart = "set normal-vm --resolution 3200x2000\nstart normal-vm fixed=\n"
@@ -168,7 +219,7 @@ func TestPrepareColdStartDisplayUsesMatchingConfiguredResolution(t *testing.T) {
 	cur := reims.VMDetail{Directory: dir, Name: "test-vm", State: "stopped", Borderless: true, Resolution: "1920x1080"}
 	c := &reims.Client{DisplayFixedMode: true}
 	displays := []host.DisplayInfo{{Primary: true, Width: 3200, Height: 2000, ScalePct: 200}}
-	if err := PrepareColdStartDisplay(t.Context(), c, &cur, displays, io.Discard); err != nil {
+	if _, err := PrepareColdStartDisplay(t.Context(), c, &cur, displays, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	if cur.Resolution != "3200x2000" || slices.Contains(c.Env, "REIMS_VGPU_WINDOW_FIXED_MODE=1") {
@@ -199,7 +250,7 @@ func TestColdStartSyncsPerDisplayResolutions(t *testing.T) {
 				t.Fatal(err)
 			}
 			cur := reims.VMDetail{Name: "normal-vm", Directory: dir, State: "stopped", Graphics: "reims-vgpu", Resolution: tc.resolution, Borderless: tc.borderless, Displays: 2}
-			if err := PrepareColdStartDisplay(t.Context(), c, &cur, tc.displays, io.Discard); err != nil {
+			if _, err := PrepareColdStartDisplay(t.Context(), c, &cur, tc.displays, io.Discard); err != nil {
 				t.Fatal(err)
 			}
 			if got, want := commands(), "set normal-vm --resolution "+tc.resolution+"\n"; got != want {
@@ -226,7 +277,7 @@ func TestColdStartStopsWhenAutoResolutionSetFails(t *testing.T) {
 
 func TestSuspendResumeDoesNotSyncAutoResolution(t *testing.T) {
 	d, dir, commands := newColdDisplayDriver(t, "1234x876", "reims-vgpu")
-	if _, err := vmstart.SaveVMAutoResolution(dir, true); err != nil {
+	if _, err := vmstart.SaveVMDisplay(dir, vmstart.VMDisplayConfig{AutoResolution: true, LockAspectRatio: true}); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("REIMS_TEST_CTL_FAIL_START", "1")
@@ -265,11 +316,105 @@ func TestSuspendResumeDoesNotSyncAutoResolution(t *testing.T) {
 		t.Fatalf("resume did not reach both incoming launches: %q, start error: %v, resume error: %v", stderr.String(), startErr, resumeErr)
 	}
 	if got := commands(); strings.Contains(got, "--resolution") || strings.Count(got, "start normal-vm ") != 2 ||
-		strings.Count(got, "--extra-args") != 4 {
-		t.Fatalf("resume commands = %q, want two incoming starts with argument setup and restore", got)
+		strings.Count(got, "--extra-args") != 4 || strings.Count(got, " aspect=1") != 2 {
+		t.Fatalf("resume commands = %q, want two aspect-locked incoming starts with argument setup and restore", got)
 	}
 	if after, err := os.ReadFile(vmConfig); err != nil || !bytes.Equal(before, after) {
 		t.Fatalf("resume changed vm.toml: %q, %v", after, err)
+	}
+}
+
+func TestNonNativeResumeClearsAspectLockRecord(t *testing.T) {
+	d, dir, commands := newColdDisplayDriver(t, "1234x876", "reims-vgpu")
+	cfg := d.getConfig()
+	c, active, err := d.startClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	detail, err := c.Show(t.Context(), "normal-vm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	disk := filepath.Join(dir, "system.qcow2")
+	for _, path := range []string{disk, reims.SuspendStatePath(dir) + ".tmp"} {
+		if err := os.WriteFile(path, []byte("fixture"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := reims.SealSuspend(detail, active, []string{disk}); err != nil {
+		t.Fatal(err)
+	}
+	pid := os.Getpid()
+	if err := os.WriteFile(filepath.Join(dir, "qemu.pid"), []byte(strconv.Itoa(pid)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	createdAt, _ := host.ProcessCreateTime(uint32(pid))
+	if err := vmstart.SaveNativeAspectLockRuntime(dir, vmstart.NativeAspectLockRuntime{PID: pid, CreatedAt: createdAt}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Keep the QMP socket address below the Unix socket path limit.
+	t.Chdir(cfg.DataRoot)
+	cfg.DataRoot = "."
+	d.getConfig = func() config.Config { return cfg }
+	socket := qmp.SocketPathForVM(dir, detail.Name, cfg.TempDir())
+	if err := os.MkdirAll(filepath.Dir(socket), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	served := make(chan error, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			served <- err
+			return
+		}
+		defer conn.Close()
+		_, err = io.WriteString(conn, "{\"QMP\":{}}\n")
+		if err != nil {
+			served <- err
+			return
+		}
+		decoder := json.NewDecoder(conn)
+		for _, response := range []struct{ command, value string }{
+			{"qmp_capabilities", "{}"},
+			{"query-block", `[{"inserted":{"image":{"filename":"system.qcow2"}}}]`},
+			{"migrate-set-capabilities", "{}"},
+			{"migrate-set-parameters", "{}"},
+			{"migrate-incoming", "{}"},
+			{"query-migrate", `{"status":"completed"}`},
+			{"cont", "{}"},
+		} {
+			var request struct{ Execute string }
+			if err := decoder.Decode(&request); err != nil {
+				served <- err
+				return
+			}
+			if request.Execute != response.command {
+				served <- fmt.Errorf("QMP command = %q, want %q", request.Execute, response.command)
+				return
+			}
+			if _, err := fmt.Fprintf(conn, "{\"return\":%s}\n", response.value); err != nil {
+				served <- err
+				return
+			}
+		}
+		served <- nil
+	}()
+
+	result, err := d.resumeLocked(t.Context(), c, active, detail, nil, io.Discard, io.Discard, coldDisplayHost)
+	if err != nil || result.NativeWindowAspectLock || strings.Contains(commands(), " aspect=1") {
+		t.Fatalf("non-native resume = %+v, %v, commands %q", result, err, commands())
+	}
+	if err := <-served; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := vmstart.ReadNativeAspectLockRuntime(dir); !os.IsNotExist(err) {
+		t.Fatalf("non-native resume retained an old record: %v", err)
 	}
 }
 

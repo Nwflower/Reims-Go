@@ -53,6 +53,28 @@ export function supportsAutoResolution(graphics: string | undefined): boolean {
   return graphics !== 'vmware-svga'
 }
 
+export function aspectLockHintKey(params: {
+  running: boolean
+  runtimeSupported: boolean
+  nativeActive?: boolean
+}): 'lockAspectRatioHint' | 'lockAspectRatioRunningFallbackHint' | 'lockAspectRatioFallbackHint' {
+  if (!params.running) {
+    return params.runtimeSupported ? 'lockAspectRatioHint' : 'lockAspectRatioFallbackHint'
+  }
+  if (params.nativeActive) {
+    return 'lockAspectRatioHint'
+  }
+  return params.runtimeSupported ? 'lockAspectRatioRunningFallbackHint' : 'lockAspectRatioFallbackHint'
+}
+
+export function isImmediateAspectLockOnlySave(params: {
+  changedFields: readonly string[]
+  running: boolean
+  nativeActive?: boolean
+}): boolean {
+  return params.running && !params.nativeActive && params.changedFields.length === 1 && params.changedFields[0] === 'lock_aspect_ratio'
+}
+
 export function deriveSettingsResolutionState(params: {
   form: Pick<SetOpts, 'graphics' | 'resolution' | 'auto_resolution' | 'borderless'>
   displayProfile: HostReport
@@ -218,11 +240,12 @@ export function buildSettingsSaveDiff(
   name: string,
   changedFields: readonly string[],
   form: SetOpts,
-  base?: Pick<SetOpts, 'auto_resolution'>,
+  base?: Pick<SetOpts, 'auto_resolution' | 'lock_aspect_ratio'>,
 ): SetOpts {
   const diff: SetOpts = { name }
   const vgpu = supportsAutoResolution(form.graphics)
   const effectiveAuto = vgpu && !!form.auto_resolution
+  const effectiveLockAspect = vgpu && !!form.lock_aspect_ratio
   for (const field of changedFields) {
     if (field === 'resolution') {
       if (!vgpu || effectiveAuto) continue
@@ -233,10 +256,17 @@ export function buildSettingsSaveDiff(
       diff.auto_resolution = effectiveAuto
       continue
     }
+    if (field === 'lock_aspect_ratio') {
+      diff.lock_aspect_ratio = effectiveLockAspect
+      continue
+    }
     ;(diff as unknown as Record<string, unknown>)[field] = (form as unknown as Record<string, unknown>)[field]
   }
   if (!vgpu && changedFields.includes('graphics') && base?.auto_resolution) {
     diff.auto_resolution = false
+  }
+  if (!vgpu && changedFields.includes('graphics') && base?.lock_aspect_ratio) {
+    diff.lock_aspect_ratio = false
   }
   if (vgpu && !effectiveAuto && diff.auto_resolution === false && !diff.resolution) {
     const resolved = canonicalResolution(form.resolution)

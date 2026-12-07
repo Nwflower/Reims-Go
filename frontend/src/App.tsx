@@ -507,6 +507,7 @@ export const App: React.FC = () => {
   const pending = selectedVM ? (state?.pending_changes[vmRefKey(selectedVM)] ?? []) : []
   const fixedModeSupported = state?.active_runtime?.manifest.capabilities?.some((c) => c.trim().toLowerCase() === 'display-fixed-mode') ?? false
   const diskCacheSupported = state?.active_runtime?.manifest.capabilities?.some((c) => c.trim().toLowerCase() === 'win32-native-aio') ?? false
+  const aspectLockSupported = state?.active_runtime?.manifest.capabilities?.some((c) => c.trim().toLowerCase() === 'window-aspect-lock') ?? false
   const stambhaAvailable = hasStambhaRuntime(state?.runtimes)
   const nativeHost = isAppleSilicon(state?.host)
   const hostReady = !!state && (nativeHost ? !!state.host.apple_virtualization?.ready : state.host.whpx === 'ready' && (!!state.active_runtime || stambhaAvailable))
@@ -1620,6 +1621,7 @@ export const App: React.FC = () => {
           effectiveState={effectiveState}
           fixedModeSupported={fixedModeSupported}
           diskCacheSupported={diskCacheSupported}
+          aspectLockSupported={aspectLockSupported}
           runningVMCount={runningVMCount}
           tasks={Object.values(taskMap)}
           displayNames={displayNames}
@@ -1635,9 +1637,9 @@ export const App: React.FC = () => {
           onSubmitCreate={submitCreate}
           showSettings={showSettings}
           onCloseSettings={() => setShowSettings(false)}
-          onSavedSettings={() => {
+          onSavedSettings={(immediate) => {
             setShowSettings(false)
-            toasts.push({ kind: 'ok', title: tr(effectiveState === 'running' ? 'toastSavedNextStart' : 'toastSaved') })
+            toasts.push({ kind: 'ok', title: tr(effectiveState === 'running' && !immediate ? 'toastSavedNextStart' : 'toastSaved') })
             refresh()
           }}
           affinityTarget={affinityTarget}

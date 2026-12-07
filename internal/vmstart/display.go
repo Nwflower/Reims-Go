@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,10 +17,56 @@ import (
 )
 
 const vmDisplayConfigFile = ".reims-go-display.json"
+const nativeAspectLockRuntimeFile = ".reims-go-aspect-lock-runtime.json"
+
+const WindowAspectLockEnv = "REIMS_VGPU_WINDOW_LOCK_ASPECT"
 
 type VMDisplayConfig struct {
-	TargetDisplay  string `json:"target_display,omitempty"`
-	AutoResolution bool   `json:"auto_resolution,omitempty"`
+	TargetDisplay   string `json:"target_display,omitempty"`
+	AutoResolution  bool   `json:"auto_resolution,omitempty"`
+	LockAspectRatio bool   `json:"lock_aspect_ratio,omitempty"`
+}
+
+type NativeAspectLockRuntime struct {
+	PID       int   `json:"pid"`
+	CreatedAt int64 `json:"created_at"`
+}
+
+func ReadNativeAspectLockRuntime(vmDir string) (NativeAspectLockRuntime, error) {
+	var record NativeAspectLockRuntime
+	data, err := os.ReadFile(filepath.Join(vmDir, nativeAspectLockRuntimeFile))
+	if err != nil {
+		return record, err
+	}
+	err = json.Unmarshal(data, &record)
+	return record, err
+}
+
+func SaveNativeAspectLockRuntime(vmDir string, record NativeAspectLockRuntime) error {
+	return atomicfile.WriteJSON(filepath.Join(vmDir, nativeAspectLockRuntimeFile), record, 0o600)
+}
+
+func ClearNativeAspectLockRuntime(vmDir string) error {
+	err := os.Remove(filepath.Join(vmDir, nativeAspectLockRuntimeFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+func ReadQEMUPID(vmDir string) (int, error) {
+	data, err := os.ReadFile(filepath.Join(vmDir, "qemu.pid"))
+	if err != nil {
+		return 0, err
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil {
+		return 0, err
+	}
+	if pid <= 0 || uint64(pid) > 1<<32-1 {
+		return 0, fmt.Errorf("invalid QEMU PID %d", pid)
+	}
+	return pid, nil
 }
 
 type primaryDisplayOnlyKey struct{}
@@ -34,6 +81,14 @@ func PrimaryDisplayOnly(ctx context.Context) bool {
 }
 
 func SupportsAutoResolution(graphics string) bool {
+	return supportsReimsDisplaySettings(graphics)
+}
+
+func SupportsAspectLock(graphics string) bool {
+	return supportsReimsDisplaySettings(graphics)
+}
+
+func supportsReimsDisplaySettings(graphics string) bool {
 	return !strings.EqualFold(strings.TrimSpace(graphics), "vmware-svga")
 }
 
@@ -64,7 +119,7 @@ func SaveVMDisplay(vmDir string, cfg VMDisplayConfig) (VMDisplayConfig, error) {
 	}
 	cfg.TargetDisplay = NormalizeTargetDisplay(cfg.TargetDisplay)
 	dst := filepath.Join(vmDir, vmDisplayConfigFile)
-	if cfg.TargetDisplay == "" && !cfg.AutoResolution {
+	if cfg.TargetDisplay == "" && !cfg.AutoResolution && !cfg.LockAspectRatio {
 		if err := os.Remove(dst); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return VMDisplayConfig{}, err
 		}
@@ -80,6 +135,12 @@ func SaveVMDisplay(vmDir string, cfg VMDisplayConfig) (VMDisplayConfig, error) {
 func SaveVMAutoResolution(vmDir string, enabled bool) (VMDisplayConfig, error) {
 	cfg := ReadVMDisplay(vmDir)
 	cfg.AutoResolution = enabled
+	return SaveVMDisplay(vmDir, cfg)
+}
+
+func SaveVMLockAspectRatio(vmDir string, enabled bool) (VMDisplayConfig, error) {
+	cfg := ReadVMDisplay(vmDir)
+	cfg.LockAspectRatio = enabled
 	return SaveVMDisplay(vmDir, cfg)
 }
 

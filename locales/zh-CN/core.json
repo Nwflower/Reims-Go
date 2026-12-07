@@ -215,6 +215,7 @@
   "resAutoValue": "自动（{res}）",
   "displays": "显示器数量",
   "borderless": "无边框全屏",
+  "lockAspectRatio": "锁定窗口宽高比",
   "toastCreated": "{name} 已创建",
   "failCreate": "{name} 创建失败",
   "backToEdit": "返回修改",

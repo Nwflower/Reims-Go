@@ -141,7 +141,13 @@ func (a *App) startResolvedVMLocked(ctx context.Context, svc interface {
 	}
 	w := vmstart.LineWriter(func(line string) { a.emitVMLogForDriver(ref.DriverID, ref.Name, line) })
 	a.emitVMLogForDriver(ref.DriverID, ref.Name, "Starting "+ref.Name+"...")
+	if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
+		a.beginAspectLockLaunch(key)
+	}
 	result, err := svc.Start(ctx, ref, w, w)
+	if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
+		a.finishAspectLockLaunch(key, result, err)
+	}
 	if err != nil {
 		a.mu.Lock()
 		delete(a.transitions, key)
@@ -204,6 +210,7 @@ func (a *App) stopVM(ctx context.Context, driverID, name string, force bool) err
 		}
 		if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
 			a.stopPacketBridge(ref.Name)
+			a.syncAspectLockTargets()
 		}
 		a.mu.Lock()
 		delete(a.pendingChanges, key)

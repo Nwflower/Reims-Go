@@ -204,7 +204,8 @@ type StartRequest struct {
 
 // StartResult contains host-controlled actions to run after a successful start.
 type StartResult struct {
-	PostStart []plugin.PostStartAction
+	PostStart              []plugin.PostStartAction
+	NativeWindowAspectLock bool
 }
 
 // Driver is the core contract implemented by both builtin.driver.reims-macos

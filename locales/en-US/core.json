@@ -215,6 +215,7 @@
   "resAutoValue": "Auto ({res})",
   "displays": "Displays",
   "borderless": "Borderless full screen",
+  "lockAspectRatio": "Lock window aspect ratio",
   "toastCreated": "{name} created",
   "failCreate": "Couldn’t create {name}",
   "backToEdit": "Edit and retry",

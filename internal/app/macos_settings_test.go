@@ -404,7 +404,7 @@ func TestMergePendingChangesKeepsRunningValues(t *testing.T) {
 		Before:  macosdriver.SettingsState{CPUs: 4, Memory: "8G"},
 		After:   macosdriver.SettingsState{CPUs: 4, Memory: "8G"},
 	}
-	diffs := pendingVMSettingsChanges(liveOutcome, reims.SetOpts{Name: displayFixtureVM, CPUs: 4})
+	diffs := pendingVMSettingsChanges(liveOutcome, reims.SetOpts{Name: displayFixtureVM, CPUs: 4}, false)
 	got := mergePendingChanges([]PendingChange{
 		{Field: "cpus", From: "4", To: "8"},
 		{Field: "memory", From: "8G", To: "12G"},
@@ -437,7 +437,7 @@ func TestApplyAutoResolutionTransaction(t *testing.T) {
 				t.Fatal(err)
 			}
 			on := true
-			err := a.ApplyVMSettings(reims.SetOpts{Name: displayFixtureVM, Resolution: "1280x800", AutoResolution: &on, NestedVirt: &on})
+			err := a.ApplyVMSettings(reims.SetOpts{Name: displayFixtureVM, Resolution: "1280x800", AutoResolution: &on, LockAspectRatio: &on, NestedVirt: &on})
 			if tc.failSidecar {
 				if err == nil || len(fixture().Commands) != 0 {
 					t.Fatalf("save = %v, commands = %v, want sidecar error before set", err, fixture().Commands)
@@ -459,6 +459,7 @@ func TestApplyAutoResolutionTransaction(t *testing.T) {
 				return
 			}
 			prev.AutoResolution = true
+			prev.LockAspectRatio = true
 			if err != nil || vm.Resolution != target || vmstart.ReadVMDisplay(dir) != prev {
 				t.Fatalf("save = %v, VM = %+v, display = %+v, want %s and %+v", err, vm, vmstart.ReadVMDisplay(dir), target, prev)
 			}
@@ -472,16 +473,16 @@ func TestApplyAutoResolutionWithSVGA(t *testing.T) {
 			const initial = "1234x876"
 			a, fixture := newDisplayCtlApp(t, displayCtlFixture{State: "stopped", Resolution: initial, Graphics: graphics}, true)
 			dir := fixture().Dir
-			prev := vmstart.VMDisplayConfig{TargetDisplay: "secondary", AutoResolution: true}
+			prev := vmstart.VMDisplayConfig{TargetDisplay: "secondary", AutoResolution: true, LockAspectRatio: true}
 			if _, err := vmstart.SaveVMDisplay(dir, prev); err != nil {
 				t.Fatal(err)
 			}
 			detail, err := a.GetVMDetail(displayFixtureVM)
-			if err != nil || detail.AutoResolution != (graphics == "reims-vgpu") {
+			if err != nil || detail.AutoResolution != (graphics == "reims-vgpu") || detail.LockAspectRatio != (graphics == "reims-vgpu") {
 				t.Fatalf("details = %+v, %v", detail, err)
 			}
 			on := true
-			opts := reims.SetOpts{Name: displayFixtureVM, AutoResolution: &on}
+			opts := reims.SetOpts{Name: displayFixtureVM, AutoResolution: &on, LockAspectRatio: &on}
 			var want []string
 			if graphics != "vmware-svga" {
 				opts.Graphics = "vmware-svga"
@@ -491,6 +492,7 @@ func TestApplyAutoResolutionWithSVGA(t *testing.T) {
 				t.Fatal(err)
 			}
 			prev.AutoResolution = false
+			prev.LockAspectRatio = false
 			if vm := fixture(); vm.Graphics != "vmware-svga" || vm.Resolution != initial ||
 				!slices.Equal(vm.Commands, want) || vmstart.ReadVMDisplay(dir) != prev {
 				t.Fatalf("VM = %+v, display = %+v, want commands %v and display %+v", vm, vmstart.ReadVMDisplay(dir), want, prev)
@@ -650,14 +652,14 @@ func TestCreateVMWithAutoResolutionRefreshesAfterDiskConversion(t *testing.T) {
 func TestClonePreservesAutoResolution(t *testing.T) {
 	a, fixture := newDisplayCtlApp(t, displayCtlFixture{State: "stopped", Resolution: "2880x1800"}, false)
 	source := fixture().Dir
-	if _, err := vmstart.SaveVMDisplay(source, vmstart.VMDisplayConfig{TargetDisplay: "DISPLAY2", AutoResolution: true}); err != nil {
+	if _, err := vmstart.SaveVMDisplay(source, vmstart.VMDisplayConfig{TargetDisplay: "DISPLAY2", AutoResolution: true, LockAspectRatio: true}); err != nil {
 		t.Fatal(err)
 	}
 	d := macosdriver.NewReimsMacOSDriver(func() config.Config { return *a.cfg })
 	if err := d.CloneCoW(t.Context(), displayFixtureVM, displayFixtureClone, io.Discard, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if got := vmstart.ReadVMDisplay(fixture().CloneDir); got != (vmstart.VMDisplayConfig{AutoResolution: true}) {
+	if got := vmstart.ReadVMDisplay(fixture().CloneDir); got != (vmstart.VMDisplayConfig{AutoResolution: true, LockAspectRatio: true}) {
 		t.Fatalf("cloned display preference = %+v", got)
 	}
 }

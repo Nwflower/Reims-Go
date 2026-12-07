@@ -118,6 +118,30 @@ func (windows *fullscreenWindows) lock(hwnd uintptr) func() {
 	}
 }
 
+func (windows *fullscreenWindows) tryLock(hwnd uintptr) (func(), bool) {
+	windows.mu.Lock()
+	lock := windows.locks[hwnd]
+	if lock == nil {
+		lock = &fullscreenWindowLock{}
+		windows.locks[hwnd] = lock
+	}
+	if !lock.mu.TryLock() {
+		windows.mu.Unlock()
+		return nil, false
+	}
+	lock.refs++
+	windows.mu.Unlock()
+	return func() {
+		lock.mu.Unlock()
+		windows.mu.Lock()
+		lock.refs--
+		if lock.refs == 0 {
+			delete(windows.locks, hwnd)
+		}
+		windows.mu.Unlock()
+	}, true
+}
+
 func (windows *fullscreenWindows) lookup(hwnd uintptr, pid uint32) (savedWindowState, bool) {
 	windows.mu.Lock()
 	defer windows.mu.Unlock()

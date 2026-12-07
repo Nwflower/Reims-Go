@@ -191,7 +191,9 @@ func (d *ReimsMacOSDriver) Show(ctx context.Context, name string) (driver.VMInfo
 		return driver.VMInfo{}, err
 	}
 	enrichSuspendDetail(&det)
-	det.AutoResolution = vmstart.SupportsAutoResolution(det.Graphics) && vmstart.ReadVMDisplay(det.Directory).AutoResolution
+	display := vmstart.ReadVMDisplay(det.Directory)
+	det.AutoResolution = vmstart.SupportsAutoResolution(det.Graphics) && display.AutoResolution
+	det.LockAspectRatio = vmstart.SupportsAspectLock(det.Graphics) && display.LockAspectRatio
 	marker := startprep.ReadRecoveryMarker(det.Directory)
 	det.RecoveryMode = marker == "on" || marker == "want"
 	rawBytes, err := json.Marshal(det)
@@ -389,7 +391,7 @@ func autoResolutionAfterSet(cur reims.VMDetail, opts reims.SetOpts) bool {
 type SettingsState struct {
 	CPUs, Displays                                                              int
 	Memory, Resolution, GPU, DiskController, DiskCache, AudioBackend, GuestLang string
-	AutoResolution, Borderless, NestedVirt, Audio                               bool
+	AutoResolution, LockAspectRatio, Borderless, NestedVirt, Audio              bool
 }
 
 type SettingsOutcome struct {
@@ -419,8 +421,14 @@ func ApplyVMOptions(ctx context.Context, c *reims.Client, cur reims.VMDetail, op
 	live := cur.State == "running" || cur.State == "paused"
 	prevDisplay := vmstart.ReadVMDisplay(cur.Directory)
 	cur.AutoResolution = prevDisplay.AutoResolution
+	cur.LockAspectRatio = prevDisplay.LockAspectRatio
 	nextDisplay := prevDisplay
 	nextDisplay.AutoResolution = autoResolutionAfterSet(cur, opts)
+	if !vmstart.SupportsAspectLock(cmp.Or(opts.Graphics, cur.Graphics)) {
+		nextDisplay.LockAspectRatio = false
+	} else if opts.LockAspectRatio != nil {
+		nextDisplay.LockAspectRatio = *opts.LockAspectRatio
+	}
 	cur.Resolution = configuredResolution(cur)
 	syncAutoResolution := nextDisplay.AutoResolution && opts.AutoResolution != nil
 	if syncAutoResolution {
@@ -448,8 +456,14 @@ func ApplyVMOptions(ctx context.Context, c *reims.Client, cur reims.VMDetail, op
 	}
 	ctlCommitted := false
 	if nextDisplay != prevDisplay {
-		if _, err := vmstart.SaveVMDisplay(cur.Directory, nextDisplay); err != nil {
-			return err
+		var saveErr error
+		if nextDisplay.AutoResolution == prevDisplay.AutoResolution {
+			_, saveErr = vmstart.SaveVMLockAspectRatio(cur.Directory, nextDisplay.LockAspectRatio)
+		} else {
+			_, saveErr = vmstart.SaveVMDisplay(cur.Directory, nextDisplay)
+		}
+		if saveErr != nil {
+			return saveErr
 		}
 		defer func() {
 			if err != nil && !ctlCommitted {
@@ -491,27 +505,29 @@ func ApplyVMOptions(ctx context.Context, c *reims.Client, cur reims.VMDetail, op
 	if guestLangAfterSet {
 		if err := applyGuestLang(cur); err != nil {
 			if outcome != nil {
-				*outcome = settingsOutcome(cur, opts, nextDisplay.AutoResolution, live)
+				*outcome = settingsOutcome(cur, opts, nextDisplay, live)
 			}
 			return err
 		}
 	}
 	if outcome != nil {
-		*outcome = settingsOutcome(cur, opts, nextDisplay.AutoResolution, live)
+		*outcome = settingsOutcome(cur, opts, nextDisplay, live)
 	}
 	return nil
 }
 
-func settingsOutcome(cur reims.VMDetail, applied reims.SetOpts, autoResolution, live bool) SettingsOutcome {
+func settingsOutcome(cur reims.VMDetail, applied reims.SetOpts, display vmstart.VMDisplayConfig, live bool) SettingsOutcome {
 	before := SettingsState{
 		CPUs: cur.CPUs, Displays: cur.Displays, Memory: cur.Memory, Resolution: cur.Resolution,
 		GPU: cur.GPU, DiskController: cur.DiskController, DiskCache: cmp.Or(cur.DiskCache, "default"),
 		AudioBackend: cmp.Or(cur.AudioBackend, "auto"), GuestLang: cmp.Or(cur.GuestLang, "en-US:0"),
-		AutoResolution: vmstart.SupportsAutoResolution(cur.Graphics) && cur.AutoResolution,
-		Borderless:     cur.Borderless, NestedVirt: cur.NestedVirt, Audio: cur.Audio,
+		AutoResolution:  vmstart.SupportsAutoResolution(cur.Graphics) && cur.AutoResolution,
+		LockAspectRatio: vmstart.SupportsAspectLock(cur.Graphics) && cur.LockAspectRatio,
+		Borderless:      cur.Borderless, NestedVirt: cur.NestedVirt, Audio: cur.Audio,
 	}
 	after := before
-	after.AutoResolution = autoResolution
+	after.AutoResolution = display.AutoResolution
+	after.LockAspectRatio = display.LockAspectRatio
 	after.Memory = cmp.Or(applied.Memory, before.Memory)
 	after.GPU = cmp.Or(applied.GPU, before.GPU)
 	if dc := strings.ToLower(strings.TrimSpace(applied.DiskController)); dc != "" {

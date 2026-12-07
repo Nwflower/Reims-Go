@@ -129,6 +129,7 @@ func (d *ReimsMacOSDriver) resumeLocked(ctx context.Context, c *reims.Client, ac
 		vmstart.UsesFixedGuestMode(cur.Directory, rep.Displays, cur.Borderless, cur.Resolution) {
 		c.Env = append(c.Env, "REIMS_VGPU_WINDOW_FIXED_MODE=1")
 	}
+	nativeAspectLock := prepareWindowAspectLock(c, cur)
 	if d.opts.ManagedByDesktop && active.Manifest.HasCapability("client-window-close") {
 		c.Env = append(c.Env, vmstart.CloseRequestEnv(cur.Name)...)
 	}
@@ -141,10 +142,18 @@ func (d *ReimsMacOSDriver) resumeLocked(ctx context.Context, c *reims.Client, ac
 	if !d.opts.ManagedByDesktop {
 		launchArgs = qmp.StripLegacyWin10RebootArgs(launchArgs)
 	}
+	if cur.State == "stopped" {
+		if err := vmstart.ClearNativeAspectLockRuntime(cur.Directory); err != nil {
+			return driver.StartResult{}, fmt.Errorf("clear native aspect lock record: %w", err)
+		}
+	}
 	if err := prep.ResumeSnapshot(ctx, cur, launchArgs, rep, stdout, stderr); err != nil {
 		return driver.StartResult{}, err
 	}
-	var res driver.StartResult
+	if nativeAspectLock {
+		recordNativeAspectLock(cur.Directory, stderr)
+	}
+	res := driver.StartResult{NativeWindowAspectLock: nativeAspectLock}
 	if qmpAddr != "" {
 		res.PostStart = append(res.PostStart, plugin.PostStartAction{
 			PluginID: d.opts.OwnerID,

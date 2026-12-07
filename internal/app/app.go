@@ -155,10 +155,15 @@ type App struct {
 
 	displayPlacements sync.Map
 
-	inputShuttingDown bool
-	fullscreenHotkey  host.FullscreenHotkeyService
-	fullscreenSyncMu  sync.Mutex
-	fullscreenTargets fullscreenHotkeyTargetCache
+	inputShuttingDown           bool
+	fullscreenHotkey            host.FullscreenHotkeyService
+	fullscreenSyncMu            sync.Mutex
+	fullscreenTargets           fullscreenHotkeyTargetCache
+	aspectLock                  host.AspectLockService
+	aspectLockSyncMu            sync.Mutex
+	aspectLockStarting          map[string]*bool
+	nativeAspectLocks           map[string]nativeAspectLock
+	aspectLockProcessCreateTime func(uint32) (int64, bool)
 
 	// Host-side plugin API service (computer-use, secrets, downloads, elevation, file grants).
 	hostAPI HostAPIService
@@ -261,6 +266,7 @@ func (a *App) startup(ctx context.Context) {
 	}
 	a.initPlugins()
 	a.syncFullscreenHotkeyTargets()
+	a.syncAspectLockTargets()
 	// Without a plugin manager, run the IME bridge and Guest Tools directly.
 	// With one, their plugins own them, and a plugin switched off stays off.
 	a.mu.Lock()
@@ -334,6 +340,7 @@ func (a *App) shutdown(ctx context.Context) {
 	a.inputShuttingDown = true
 	a.mu.Unlock()
 	a.fullscreenHotkey.Close()
+	a.aspectLock.Close()
 	a.shutdownPlugins()
 	a.mu.Lock()
 	for name, entry := range a.rebootWatchers {
@@ -665,6 +672,7 @@ func (a *App) trayVMAction(driverID, name string, act tray.Action) {
 func (a *App) resetDataRootCaches() {
 	a.mu.Lock()
 	a.lastVMs = nil
+	a.nativeAspectLocks = nil
 	a.lastVMsAt = time.Time{}
 	a.lastVMListErr = nil
 	a.diskPaths = make(map[string]cachedDiskPath)
@@ -836,6 +844,7 @@ func (a *App) setDataRoot(dir string, syncPolicy func(context.Context, string, s
 		a.resetDataRootCaches()
 	}
 	a.syncFullscreenHotkeyTargets()
+	a.syncAspectLockTargets()
 	if rootChanged {
 		a.reloadPlugins()
 		a.wakePoll()

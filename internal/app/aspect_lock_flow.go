@@ -1,0 +1,232 @@
+package app
+
+import (
+	"log"
+	"os"
+	"runtime"
+	"time"
+
+	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/vmstart"
+)
+
+type nativeAspectLock struct {
+	pid       int
+	createdAt int64
+	startedAt time.Time
+}
+
+func (a *App) beginAspectLockLaunch(key string) {
+	a.mu.Lock()
+	if a.aspectLockStarting == nil {
+		a.aspectLockStarting = make(map[string]*bool)
+	}
+	a.aspectLockStarting[key] = nil
+	a.mu.Unlock()
+	a.syncAspectLockTargets()
+}
+
+func (a *App) finishAspectLockLaunch(key string, result driver.StartResult, err error) {
+	a.mu.Lock()
+	changedDuringLaunch := a.aspectLockStarting[key]
+	delete(a.aspectLockStarting, key)
+	if err == nil {
+		delete(a.nativeAspectLocks, key)
+		if result.NativeWindowAspectLock {
+			if a.nativeAspectLocks == nil {
+				a.nativeAspectLocks = make(map[string]nativeAspectLock)
+			}
+			a.nativeAspectLocks[key] = nativeAspectLock{startedAt: time.Now()}
+		}
+		a.setPendingAspectLockLocked(key, !result.NativeWindowAspectLock || changedDuringLaunch == nil || *changedDuringLaunch)
+	}
+	a.mu.Unlock()
+	a.syncAspectLockTargets()
+}
+
+// A list request already in flight when Start returned can still report the
+// old process or the stopped VM. Wait for a fresh list to bind the new PID.
+func (a *App) observeNativeAspectLocks(vms []driver.VMListItem, sampledAt time.Time) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	seen := make(map[string]struct{})
+	for _, vm := range vms {
+		if vm.DriverID != driver.BuiltinReimsMacOSDriverID || driver.IsHosted(vm.Capabilities) {
+			continue
+		}
+		key := vmKeyForDriver(vm.DriverID, vm.Name)
+		seen[key] = struct{}{}
+		pid := 0
+		if vm.PID != nil {
+			pid = *vm.PID
+		}
+		a.nativeAspectLockedLocked(key, vm.Dir, vm.State, pid, sampledAt)
+	}
+	for key, native := range a.nativeAspectLocks {
+		if _, listed := seen[key]; listed {
+			continue
+		}
+		if _, starting := a.aspectLockStarting[key]; !starting && !sampledAt.Before(native.startedAt) {
+			a.clearNativeAspectLockLocked(key, "")
+		}
+	}
+}
+
+// nativeAspectLockedLocked reconciles a fresh VM observation with the identity
+// saved at launch. Some detail and early list responses omit the PID.
+func (a *App) nativeAspectLockedLocked(key, dir, state string, pid int, sampledAt time.Time) bool {
+	native, tracked := a.nativeAspectLocks[key]
+	if _, starting := a.aspectLockStarting[key]; starting || sampledAt.Before(native.startedAt) || dir == "" {
+		return false
+	}
+	if state != "running" && state != "paused" {
+		a.clearNativeAspectLockLocked(key, dir)
+		return false
+	}
+	record, err := vmstart.ReadNativeAspectLockRuntime(dir)
+	missingRecord := os.IsNotExist(err)
+	if missingRecord {
+		if !tracked {
+			return false
+		}
+		record = vmstart.NativeAspectLockRuntime{PID: native.pid, CreatedAt: native.createdAt}
+	} else if err != nil {
+		log.Printf("[app] read native aspect lock record for %s: %v", key, err)
+		a.clearNativeAspectLockLocked(key, dir)
+		return false
+	}
+	if pid == 0 {
+		filePID, pidErr := vmstart.ReadQEMUPID(dir)
+		switch {
+		case pidErr == nil:
+			pid = filePID
+		case os.IsNotExist(pidErr):
+			// A fresh list can identify this launch before qemu.pid appears,
+			// and a reopened client can verify the PID saved in the runtime record.
+			if native.pid > 0 {
+				pid = native.pid
+			} else if !missingRecord && record.PID > 0 {
+				pid = record.PID
+			} else {
+				return tracked && missingRecord
+			}
+		default:
+			log.Printf("[app] read QEMU PID for %s: %v", key, pidErr)
+			a.clearNativeAspectLockLocked(key, dir)
+			return false
+		}
+	}
+	binding := missingRecord && native.pid == 0
+	if pid <= 0 || uint64(pid) > 1<<32-1 || (!binding && record.PID != pid) {
+		a.clearNativeAspectLockLocked(key, dir)
+		return false
+	}
+	lookup := host.ProcessCreateTime
+	if a.aspectLockProcessCreateTime != nil {
+		lookup = a.aspectLockProcessCreateTime
+	}
+	createdAt, ok := lookup(uint32(pid))
+	if (runtime.GOOS == "windows" || a.aspectLockProcessCreateTime != nil) && (!ok || createdAt == 0 || (!binding && record.CreatedAt != createdAt)) {
+		a.clearNativeAspectLockLocked(key, dir)
+		return false
+	}
+	if binding {
+		record = vmstart.NativeAspectLockRuntime{PID: pid, CreatedAt: createdAt}
+		if err := vmstart.SaveNativeAspectLockRuntime(dir, record); err != nil {
+			log.Printf("[app] save native aspect lock record for %s: %v", key, err)
+		}
+	}
+	if a.nativeAspectLocks == nil {
+		a.nativeAspectLocks = make(map[string]nativeAspectLock)
+	}
+	a.nativeAspectLocks[key] = nativeAspectLock{pid: record.PID, createdAt: record.CreatedAt, startedAt: native.startedAt}
+	return true
+}
+
+func (a *App) clearNativeAspectLockLocked(key, dir string) {
+	if dir != "" {
+		if err := vmstart.ClearNativeAspectLockRuntime(dir); err != nil {
+			log.Printf("[app] clear native aspect lock record for %s: %v", key, err)
+		}
+	}
+	if _, tracked := a.nativeAspectLocks[key]; tracked {
+		delete(a.nativeAspectLocks, key)
+		a.setPendingAspectLockLocked(key, true)
+	}
+}
+
+func (a *App) setPendingAspectLockLocked(key string, enabled bool) {
+	if enabled && len(a.pendingChanges[key]) == 0 {
+		return
+	}
+	pending := mergePendingChanges(a.pendingChanges[key], []PendingChange{newPendingAspectLock(enabled)})
+	if len(pending) == 0 {
+		delete(a.pendingChanges, key)
+	} else {
+		a.pendingChanges[key] = pending
+	}
+}
+
+func (a *App) syncAspectLockTargets() {
+	if runtime.GOOS != "windows" {
+		return
+	}
+	a.aspectLockSyncMu.Lock()
+	defer a.aspectLockSyncMu.Unlock()
+	a.mu.Lock()
+	vms, root := a.lastVMs, a.cfg.DataRoot
+	a.mu.Unlock()
+	targets := make(map[string]host.AspectLockTarget)
+	for _, vm := range vms {
+		if target, ok := a.aspectLockTarget(vm); ok {
+			targets[vmKeyForDriver(vm.DriverID, vm.Name)] = target
+		}
+	}
+	a.mu.Lock()
+	if root != a.cfg.DataRoot {
+		a.mu.Unlock()
+		return
+	}
+	var active []host.AspectLockTarget
+	for _, vm := range a.lastVMs {
+		key := vmKeyForDriver(vm.DriverID, vm.Name)
+		if target, ok := targets[key]; ok && vm.RunningPID() == int(target.PID) && !a.aspectLockSuppressedLocked(key, int(target.PID)) {
+			active = append(active, target)
+		}
+	}
+	a.mu.Unlock()
+	a.aspectLock.Sync(active)
+}
+
+func (a *App) aspectLockTarget(vm driver.VMListItem) (host.AspectLockTarget, bool) {
+	pid := vm.RunningPID()
+	if vm.DriverID != driver.BuiltinReimsMacOSDriverID || pid == 0 || driver.IsHosted(vm.Capabilities) {
+		return host.AspectLockTarget{}, false
+	}
+	a.mu.Lock()
+	suppressed := a.aspectLockSuppressedLocked(vmKeyForDriver(vm.DriverID, vm.Name), pid)
+	a.mu.Unlock()
+	if suppressed || !vmstart.ReadVMDisplay(vm.Dir).LockAspectRatio {
+		return host.AspectLockTarget{}, false
+	}
+	resolution, err := a.macOSAspectLockResolution(vm.Name)
+	if err != nil {
+		log.Printf("[app] read %s display settings for aspect lock: %v", vm.Name, err)
+		return host.AspectLockTarget{}, false
+	}
+	w, h, ok := host.ParseResolution(resolution)
+	return host.AspectLockTarget{PID: uint32(pid), RatioW: w, RatioH: h}, ok
+}
+
+func (a *App) aspectLockSuppressedLocked(key string, pid int) bool {
+	if _, starting := a.aspectLockStarting[key]; starting || a.transitions[key] == "stopping" || a.transitions[key] == "suspending" {
+		return true
+	}
+	for vmKey, native := range a.nativeAspectLocks {
+		if vmKey == key || native.pid == pid {
+			return true
+		}
+	}
+	return false
+}

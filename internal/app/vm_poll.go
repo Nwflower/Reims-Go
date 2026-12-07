@@ -81,6 +81,7 @@ func (a *App) pollVMs(ctx context.Context) {
 // tick lists the VMs once and brings everything that follows them up to date.
 func (p *vmPoller) tick(ctx context.Context) {
 	a := p.a
+	sampledAt := time.Now()
 	vms, err := a.listVMsInternal(ctx)
 	if err != nil {
 		if a.recordVMListError(vms, err) {
@@ -100,6 +101,7 @@ func (p *vmPoller) tick(ctx context.Context) {
 	}
 	watchExits(ctx, procVMs, p.exitWatched, a.wakePoll)
 
+	a.observeNativeAspectLocks(vms, sampledAt)
 	change := a.recordVMList(vms)
 	a.mu.Lock()
 	loc := a.cfg.Locale
@@ -133,6 +135,7 @@ func (p *vmPoller) tick(ctx context.Context) {
 		svc.SetTargets(targets)
 	}
 	a.syncFullscreenHotkeyTargets()
+	a.syncAspectLockTargets()
 	a.trackVMPhaseTransitions(vms)
 	a.syncAgentSessionsOnPoll()
 	if tm != nil {

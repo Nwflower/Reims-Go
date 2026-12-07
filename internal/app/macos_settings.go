@@ -157,21 +157,33 @@ func (a *App) ApplyVMSettings(opts reims.SetOpts) (err error) {
 		a.emitVMLog(opts.Name, "Set error: "+err.Error())
 		return err
 	}
-	if diffs := pendingVMSettingsChanges(outcome, opts); len(diffs) > 0 {
-		a.mu.Lock()
-		key := vmKey(opts.Name)
+	a.mu.Lock()
+	key := vmKey(opts.Name)
+	nativeAspectLock := false
+	// A settings save can complete after the VM starts and before the driver
+	// returns its launch result. Use that result to settle the pending change.
+	if outcome.Valid && outcome.Running && outcome.Before.LockAspectRatio != outcome.After.LockAspectRatio {
+		if _, starting := a.aspectLockStarting[key]; starting {
+			a.aspectLockStarting[key] = &outcome.After.LockAspectRatio
+		} else {
+			nativeAspectLock = a.nativeAspectLockedLocked(key, cur.Directory, "running", 0, time.Now())
+		}
+	}
+	if diffs := pendingVMSettingsChanges(outcome, opts, nativeAspectLock); len(diffs) > 0 {
 		a.pendingChanges[key] = mergePendingChanges(a.pendingChanges[key], diffs)
 		if len(a.pendingChanges[key]) == 0 {
 			delete(a.pendingChanges, key)
 		}
-		a.mu.Unlock()
 	}
+	a.mu.Unlock()
+	a.syncAspectLockTargets()
+	a.wakePoll()
 	a.emitVMLog(opts.Name, "Updated VM settings for "+opts.Name)
 	a.emitStateChanged()
 	return nil
 }
 
-func pendingVMSettingsChanges(outcome macosdriver.SettingsOutcome, opts reims.SetOpts) []PendingChange {
+func pendingVMSettingsChanges(outcome macosdriver.SettingsOutcome, opts reims.SetOpts, nativeAspectLock bool) []PendingChange {
 	if !outcome.Valid || !outcome.Running {
 		return nil
 	}
@@ -200,7 +212,14 @@ func pendingVMSettingsChanges(outcome macosdriver.SettingsOutcome, opts reims.Se
 			out = append(out, item.change)
 		}
 	}
+	if nativeAspectLock && before.LockAspectRatio != after.LockAspectRatio {
+		out = append(out, newPendingAspectLock(after.LockAspectRatio))
+	}
 	return out
+}
+
+func newPendingAspectLock(enabled bool) PendingChange {
+	return PendingChange{Field: "lock_aspect_ratio", From: "true", To: strconv.FormatBool(enabled)}
 }
 
 func mergePendingChanges(existing, incoming []PendingChange) []PendingChange {

@@ -23,7 +23,8 @@ const (
 	// StambhaKind is a standalone ARM64 macOS preview runtime.
 	StambhaKind = "stambha-hosted"
 	// DefaultRuntimeAPI is the baseline CLI/output contract version for reims-vgpu.
-	DefaultRuntimeAPI = "1.0.0"
+	DefaultRuntimeAPI          = "1.0.0"
+	WindowAspectLockCapability = "window-aspect-lock"
 )
 
 // KindSpec describes a registered runtime kind (e.g. "reims-vgpu", "qemu-ovmf").

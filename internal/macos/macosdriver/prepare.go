@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/config"
@@ -125,7 +126,8 @@ func (d *ReimsMacOSDriver) startWithHost(ctx context.Context, req driver.StartRe
 		startLog(stderr, "[plugin] "+warning)
 	}
 	c.Env = append(c.Env, reconciled.Env...)
-	if err := PrepareColdStartDisplay(ctx, c, &cur, rep.Displays, vmstart.LineWriter(func(line string) { startLog(stdout, line) })); err != nil {
+	nativeAspectLock, err := PrepareColdStartDisplay(ctx, c, &cur, rep.Displays, vmstart.LineWriter(func(line string) { startLog(stdout, line) }))
+	if err != nil {
 		return driver.StartResult{}, err
 	}
 	if d.opts.ManagedByDesktop && active.Manifest.HasCapability("client-window-close") {
@@ -139,18 +141,45 @@ func (d *ReimsMacOSDriver) startWithHost(ctx context.Context, req driver.StartRe
 	if err := plugin.SaveArgLedger(cur.Directory, ledger); err != nil {
 		return driver.StartResult{}, fmt.Errorf("save start argument ledger: %w", err)
 	}
+	if cur.State == "stopped" {
+		if err := vmstart.ClearNativeAspectLockRuntime(cur.Directory); err != nil {
+			return driver.StartResult{}, fmt.Errorf("clear native aspect lock record: %w", err)
+		}
+	}
 	if err := c.StartWithCompat(ctx, ref.Name, stdout, stderr, func(msg string) { startLog(stderr, msg) }); err != nil {
 		return driver.StartResult{}, err
+	}
+	if nativeAspectLock {
+		recordNativeAspectLock(cur.Directory, stderr)
 	}
 	if consumeProvisionStaged {
 		installer.ClearProvisionStagedMarker(cur.Directory)
 	}
-	return driver.StartResult{PostStart: reconciled.PostStart}, nil
+	return driver.StartResult{PostStart: reconciled.PostStart, NativeWindowAspectLock: nativeAspectLock}, nil
+}
+
+func recordNativeAspectLock(vmDir string, stderr io.Writer) {
+	pid, err := vmstart.ReadQEMUPID(vmDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return // The desktop can bind the PID from the next VM list.
+	}
+	if err != nil {
+		startLog(stderr, fmt.Sprintf("Warning: read QEMU PID for native aspect lock: %v", err))
+		return
+	}
+	createdAt, ok := host.ProcessCreateTime(uint32(pid))
+	if runtime.GOOS == "windows" && (!ok || createdAt == 0) {
+		startLog(stderr, fmt.Sprintf("Warning: read creation time of QEMU process %d for native aspect lock", pid))
+		return
+	}
+	if err := vmstart.SaveNativeAspectLockRuntime(vmDir, vmstart.NativeAspectLockRuntime{PID: pid, CreatedAt: createdAt}); err != nil {
+		startLog(stderr, fmt.Sprintf("Warning: save native aspect lock record: %v", err))
+	}
 }
 
 // PrepareColdStartDisplay applies the monitor's recommendation before deciding
 // whether the guest needs a fixed display mode.
-func PrepareColdStartDisplay(ctx context.Context, c *reims.Client, cur *reims.VMDetail, displays []host.DisplayInfo, log io.Writer) error {
+func PrepareColdStartDisplay(ctx context.Context, c *reims.Client, cur *reims.VMDetail, displays []host.DisplayInfo, log io.Writer) (bool, error) {
 	if vmstart.PrimaryDisplayOnly(ctx) {
 		const key = "REIMS_VGPU_WINDOW_SCREENS"
 		screens, found := reims.ReadConfiguredEnv(cur.Directory, key)
@@ -164,7 +193,7 @@ func PrepareColdStartDisplay(ctx context.Context, c *reims.Client, cur *reims.VM
 		if enabled && resolution != "" {
 			if needsAutoResolutionSync(*cur, configuredResolution(*cur), resolution) {
 				if err := c.Set(ctx, reims.SetOpts{Name: cur.Name, Resolution: resolution}, log, log); err != nil {
-					return fmt.Errorf("apply automatic display resolution: %w", err)
+					return false, fmt.Errorf("apply automatic display resolution: %w", err)
 				}
 				startLog(log, fmt.Sprintf("Auto-adjusted display resolution to %s.", resolution))
 			}
@@ -174,7 +203,33 @@ func PrepareColdStartDisplay(ctx context.Context, c *reims.Client, cur *reims.VM
 	if c.DisplayFixedMode && vmstart.UsesFixedGuestMode(cur.Directory, displays, cur.Borderless, cur.Resolution) {
 		c.Env = append(c.Env, "REIMS_VGPU_WINDOW_FIXED_MODE=1")
 	}
-	return nil
+	return prepareWindowAspectLock(c, *cur), nil
+}
+
+func prepareWindowAspectLock(c *reims.Client, vm reims.VMDetail) bool {
+	if !c.WindowAspectLock || !vmstart.SupportsAspectLock(vm.Graphics) {
+		return false
+	}
+	const key = vmstart.WindowAspectLockEnv
+	if vmstart.ReadVMDisplay(vm.Directory).LockAspectRatio {
+		c.Env = append(c.Env, key+"=1")
+	}
+	// reims-ctl applies the VM's extra_env over the inherited process environment.
+	value, configured := reims.ReadConfiguredEnv(vm.Directory, key)
+	if !configured {
+		for i := len(c.Env) - 1; i >= 0; i-- {
+			name, v, _ := strings.Cut(c.Env[i], "=")
+			if strings.EqualFold(name, key) {
+				value = v
+				break
+			}
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
 }
 
 func prepareColdStart(ctx context.Context, cur reims.VMDetail, tmpDir string, stdout, stderr io.Writer) (bool, error) {

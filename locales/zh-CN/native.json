@@ -120,6 +120,14 @@
       "cpus"
     ]
   },
+  "doctor.lpecores": "LP-E 低功耗核",
+  "doctor.lpecores.detail": {
+    "message": "{count} 核（CPU {cpus}）",
+    "$params": [
+      "count",
+      "cpus"
+    ]
+  },
   "doctor.ram": "宿主机内存",
   "doctor.ram.detail": {
     "message": "共 {total, number, .1} GB / 可用 {avail, number, .1} GB",

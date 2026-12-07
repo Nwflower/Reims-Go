@@ -87,8 +87,16 @@ func assert358HTopology(t *testing.T, topo hybridTopology) {
 	}
 }
 
+func isCoreUltra358HTestHost() bool {
+	if !isIntelProcessor() {
+		return false
+	}
+	name, _ := regReadString(hkeyLocalMachine, `HARDWARE\DESCRIPTION\System\CentralProcessor\0`, "ProcessorNameString")
+	return strings.Contains(name, "Ultra X7") && strings.Contains(name, "358H")
+}
+
 func TestProbeHybridTopology358H(t *testing.T) {
-	if !isCoreUltra358H() || runtime.NumCPU() != 16 {
+	if !isCoreUltra358HTestHost() || runtime.NumCPU() != 16 {
 		t.Skip("requires a Core Ultra X7 358H with all 16 logical CPUs")
 	}
 	topo, ok := probeHybridTopology()
@@ -101,6 +109,37 @@ func TestProbeHybridTopology358H(t *testing.T) {
 	}
 	t.Logf("Windows topology: P=%d E=%d LP-E=%d PCoreMask=0x%04X NonLPEMask=0x%04X",
 		topo.pCount, topo.eCount, topo.lpeCount, topo.pMask, topo.nonLPEMask)
+}
+
+func TestClassifyHybridTopologyIntelThreeTierTwoClass(t *testing.T) {
+	// Intel mobile 3-tier layout (6P/12T + 8E + 2LP-E, e.g. Meteor Lake) when
+	// Windows reports only two EfficiencyClass values and isolates LP-E LLC.
+	var cores []processorCore
+	var cpuSets []cpuSetRecord
+	for p := byte(0); p < 6; p++ {
+		lp0, lp1 := p*2, p*2+1
+		cores = append(cores, processorCore{eff: 1, mask: (uint64(1) << lp0) | (uint64(1) << lp1)})
+		cpuSets = append(cpuSets,
+			cpuSetRecord{lp: lp0, core: lp0, llc: 0, eff: 1},
+			cpuSetRecord{lp: lp1, core: lp0, llc: 0, eff: 1},
+		)
+	}
+	for lp := byte(12); lp < 20; lp++ {
+		cores = append(cores, processorCore{eff: 0, mask: uint64(1) << lp})
+		cpuSets = append(cpuSets, cpuSetRecord{lp: lp, core: lp, llc: 0, eff: 0})
+	}
+	for lp := byte(20); lp < 22; lp++ {
+		cores = append(cores, processorCore{eff: 0, mask: uint64(1) << lp})
+		cpuSets = append(cpuSets, cpuSetRecord{lp: lp, core: lp, llc: 20, eff: 0})
+	}
+	topo := classifyHybridTopology(cores, coreEfficiencyClasses(cores), parseCPUSets(encodeTestCPUSets(cpuSets)))
+	if topo.phys != 16 || topo.pCount != 6 || topo.eCount != 8 || topo.lpeCount != 2 ||
+		topo.pMask != 0x000FFF || topo.nonLPEMask != 0x0FFFFF {
+		t.Fatalf("topology = %+v", topo)
+	}
+	if len(topo.pLPs) != 12 || len(topo.eLPs) != 8 || len(topo.nonLPELPs) != 20 {
+		t.Fatalf("LPs: P=%d E=%d non-LPE=%d", len(topo.pLPs), len(topo.eLPs), len(topo.nonLPELPs))
+	}
 }
 
 func TestClassifyHybridTopologyEfficiencyClasses(t *testing.T) {

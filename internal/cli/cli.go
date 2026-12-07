@@ -183,8 +183,7 @@ func cmdDoctor(cfg *config.Config, loc i18n.Locale, root dataroot.Status, args [
 	fmt.Printf("%-36s: %s/%s\n", i18n.T(loc, "doctor.os"), rep.OS, rep.Arch)
 	fmt.Printf("%-36s: %dC / %dT\n", i18n.T(loc, "doctor.cpu"), rep.PhysicalCores, rep.LogicalCPUs)
 	if rep.HasHybridCores {
-		fmt.Printf("%-36s: %s\n", i18n.T(loc, "doctor.pcores"), i18n.T(loc, "doctor.pcores.detail", rep.PCoreCount, rep.PCoreMaskHex, rep.PCoreLogicalCPUs))
-		fmt.Printf("%-36s: %s\n", i18n.T(loc, "doctor.ecores"), i18n.T(loc, "doctor.ecores.detail", rep.ECoreCount, rep.ECoreLogicalCPUs))
+		writeDoctorHybridCores(os.Stdout, loc, rep)
 	}
 	if rep.TotalRAMGB > 0 {
 		memory := i18n.M(loc, "doctor.ram.total_only", i18n.Vars{"total": rep.TotalRAMGB})
@@ -235,6 +234,29 @@ func cmdDoctor(cfg *config.Config, loc i18n.Locale, root dataroot.Status, args [
 		}
 	}
 	return nil
+}
+
+func writeDoctorHybridCores(w io.Writer, loc i18n.Locale, rep host.Report) {
+	fmt.Fprintf(w, "%-36s: %s\n", i18n.T(loc, "doctor.pcores"), i18n.T(loc, "doctor.pcores.detail", rep.PCoreCount, rep.PCoreMaskHex, rep.PCoreLogicalCPUs))
+	if rep.ECoreCount > 0 || rep.LPECoreCount == 0 {
+		fmt.Fprintf(w, "%-36s: %s\n", i18n.T(loc, "doctor.ecores"), i18n.T(loc, "doctor.ecores.detail", rep.ECoreCount, rep.ECoreLogicalCPUs))
+	}
+	if rep.LPECoreCount > 0 {
+		fmt.Fprintf(w, "%-36s: %s\n", i18n.T(loc, "doctor.lpecores"), i18n.T(loc, "doctor.lpecores.detail", rep.LPECoreCount, lpeLogicalCPUs(rep)))
+	}
+}
+
+func lpeLogicalCPUs(rep host.Report) []int {
+	var cpus []int
+	for _, cpu := range rep.CPUTopology {
+		if cpu.Tier == "lpe" {
+			cpus = append(cpus, cpu.Index)
+		}
+	}
+	if len(cpus) == 0 && rep.NonLPEMask > 0 && rep.LogicalCPUs > 0 {
+		cpus = host.MaskToCPUs(host.AllCPUsMask(rep.LogicalCPUs)&^rep.NonLPEMask, rep.LogicalCPUs)
+	}
+	return cpus
 }
 
 func printDoctorVulkan(loc i18n.Locale, rep host.Report) {

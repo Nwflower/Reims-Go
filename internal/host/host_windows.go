@@ -357,16 +357,19 @@ func probeHybridTopology() (hybridTopology, bool) {
 	}
 	classes := coreEfficiencyClasses(cores)
 	var cpuSets []cpuSetRecord
-	if classes.count == 2 && matchable && isCoreUltra358H() {
+	if classes.count == 2 && matchable && isIntelProcessor() {
 		cpuSets = readCPUSets()
 	}
 	return classifyHybridTopology(cores, classes, cpuSets), true
 }
 
-func isCoreUltra358H() bool {
-	// A separate E-core cache domain alone does not identify LP-E on other SKUs.
-	name, _ := regReadString(hkeyLocalMachine, `HARDWARE\DESCRIPTION\System\CentralProcessor\0`, "ProcessorNameString")
-	return strings.HasSuffix(name, " Ultra X7 358H")
+func isIntelProcessor() bool {
+	// On Intel 3-tier mobile hybrid CPUs (e.g. Meteor Lake, Arrow Lake-H,
+	// Panther Lake), Windows can report only two EfficiencyClass tiers while
+	// placing LP-E cores in a separate low-efficiency-only LLC domain beside
+	// the shared P+E LLC domain.
+	vendor, _ := regReadString(hkeyLocalMachine, `HARDWARE\DESCRIPTION\System\CentralProcessor\0`, "VendorIdentifier")
+	return vendor == "GenuineIntel"
 }
 
 func parseProcessorCores(buf []byte) ([]processorCore, bool) {
@@ -457,8 +460,11 @@ func lowPowerCacheMask(cores []processorCore, cpuSets []cpuSetRecord, maxEff byt
 	// Consume each logical CPU exactly once when matching the physical core masks.
 	var remaining uint64
 	for _, rec := range cpuSets {
+		if rec.group != 0 || rec.numa != numa || rec.lp >= 64 {
+			return 0
+		}
 		bit := uint64(1) << rec.lp
-		if rec.group != 0 || rec.numa != numa || bit == 0 || remaining&bit != 0 {
+		if remaining&bit != 0 {
 			return 0
 		}
 		byLP[rec.lp] = rec

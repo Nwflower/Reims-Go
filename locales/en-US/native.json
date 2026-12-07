@@ -120,6 +120,14 @@
       "cpus"
     ]
   },
+  "doctor.lpecores": "LP-E Cores (Low-Power)",
+  "doctor.lpecores.detail": {
+    "message": "{count, plural, one {# core} other {# cores}} (CPUs {cpus})",
+    "$params": [
+      "count",
+      "cpus"
+    ]
+  },
   "doctor.ram": "Host Memory",
   "doctor.ram.detail": {
     "message": "{total, number, .1} GB total / {avail, number, .1} GB avail",

@@ -89,7 +89,7 @@ async function main(args) {
 
     const go = (targets, flags = []) => run('Go', 'go', ['test', '-timeout=5m', `-p=${jobs}`, ...flags, ...targets], env)
     const front = (script) => run(`Frontend ${script}`, process.execPath, ['--run', script], env, frontend)
-    const tooling = () => run('Tooling', process.execPath, ['--test', 'scripts/debug/debug.test.mjs'], env)
+    const tooling = () => run('Tooling', process.execPath, ['--test', 'scripts/debug/debug.test.mjs', 'scripts/docs/adr-index.test.mjs'], env)
     const automation = () => run('GitHub automation', process.execPath, ['--test', ...ciTests], env)
 
     if (profile === 'webview2') {

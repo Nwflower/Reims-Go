@@ -40,7 +40,8 @@ Apple 芯片 Mac 的实验性后端使用独立 `nivfold` 仓库中的原生运�
 5. 客户端默认只向用户提供通过真机冒烟并经人工确认的 `stable` 通道运行时。
 6. 凡属上游管理的虚拟机配置一律通过 `reims-ctl set` 写入，不直接改写 `vm.toml`。
 7. 捕获异常后必须执行上报错误、记录诊断告警或回退状态等明确处理，前端测试会自动拦截空异常捕获块。
-8. `docs/` 只存放当前生效且删掉会影响编码的文档，采用主谓清晰的简单句说明现状，不写本机路径、排期历史、内部变量函数名或「粗体标题加冒号」的口号句式。
+8. `docs/` 只存放当前生效且删掉会影响编码的文档，采用主谓清晰的简单句说明现状，不写本机路径、排期历史或「粗体标题加冒号」的口号句式；文档与注释均避免出现包名、类名、函数名、内部变量名与伪代码，防止文档随重构腐化。
+9. 手写 Go、前端与脚本源文件以 750 行为停机线（D1）；接近上限时按职责拆分而非继续追加，存量超标文件不得超过基线天花板。方向性决策按 D1 门槛写入 `docs/adr/`，并在代码注释按 `D<n>` 引用。
 
 ## PR 模型与编程工具申报
 
@@ -63,6 +64,8 @@ Reims-Go 自身代码采用 [Apache-2.0](LICENSE) 协议。便携运行时以独
 | 涉及领域 | 文档名称 | 位置 |
 | :--- | :--- | :--- |
 | 核心分层、跨仓归属、运行时契约和数据迁移 | 系统架构 | [docs/architecture.md](docs/architecture.md) |
+| 领域规范术语与禁用近义词 | 领域术语表 | [GLOSSARY.md](GLOSSARY.md) |
+| 方向性架构决策与编号索引 | 架构决策 | [docs/adr/README.md](docs/adr/README.md) |
 | 运行时下载、安装、版本门槛和分发 | 运行时客户端版本兼容规范 | [docs/runtime-client-compatibility.md](docs/runtime-client-compatibility.md) |
 | 界面、状态模型、生产文案和操作反馈 | 产品与界面设计规范 | [docs/design-guidelines.md](docs/design-guidelines.md) |
 | 插件、驱动扩展接口、权限和分发 | 插件系统架构 | [docs/plugin-architecture.md](docs/plugin-architecture.md) |

@@ -1004,6 +1004,15 @@ func extractPluginZip(archivePath, destDir string) error {
 		if totalWritten > maxZipTotalBytes {
 			return errors.New("plugin zip exceeds maximum total extracted size")
 		}
+		// os.Create applies 0666 &^ umask, so an entry that ships as 0755 in the
+		// archive is created without its execute bits. Sidecar drivers have to stay
+		// executable, so restore the archived permission bits for entries that carry
+		// any execute bit. Windows has no such bits and ignores this.
+		if mode := f.Mode(); mode&0o111 != 0 {
+			if err := os.Chmod(target, mode.Perm()); err != nil {
+				return fmt.Errorf("restore permissions for plugin zip entry %s: %w", f.Name, err)
+			}
+		}
 	}
 	return nil
 }

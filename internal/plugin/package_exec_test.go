@@ -8,9 +8,11 @@ import (
 	"testing"
 )
 
-// writeZip builds a zip archive holding the given entries so the extractor can be
-// exercised without going through the package installer.
-func writeZip(t *testing.T, path string, entries map[string]os.FileMode) {
+const testEntryBody = "#!/bin/sh\necho hi\n"
+
+// writeTestZip builds an archive holding payload entries with the given modes so
+// the extractor can be exercised without going through the package installer.
+func writeTestZip(t *testing.T, path string, entries map[string]os.FileMode) {
 	t.Helper()
 	f, err := os.Create(path)
 	if err != nil {
@@ -24,7 +26,7 @@ func writeZip(t *testing.T, path string, entries map[string]os.FileMode) {
 		if err != nil {
 			t.Fatalf("create header %s: %v", name, err)
 		}
-		if _, err := w.Write([]byte("#!/bin/sh\necho hi\n")); err != nil {
+		if _, err := w.Write([]byte(testEntryBody)); err != nil {
 			t.Fatalf("write %s: %v", name, err)
 		}
 	}
@@ -36,14 +38,27 @@ func writeZip(t *testing.T, path string, entries map[string]os.FileMode) {
 	}
 }
 
-func TestExtractPluginZipRestoresExecutableBit(t *testing.T) {
+func TestExtractPluginZipRestoresFileModes(t *testing.T) {
+	cases := []struct {
+		name     string
+		entry    string
+		mode     os.FileMode
+		wantExec bool
+	}{
+		{"sidecar keeps execute bits", "sidecar/reims-ctl-driver", 0o711, true},
+		{"script keeps execute bits", "scripts/install.sh", 0o755, true},
+		{"metadata stays plain", "plugin.json", 0o644, false},
+		{"checksum file stays plain", "SHA256SUMS", 0o600, false},
+	}
+
+	entries := make(map[string]os.FileMode, len(cases))
+	for _, tc := range cases {
+		entries[tc.entry] = tc.mode
+	}
+
 	dir := t.TempDir()
 	archive := filepath.Join(dir, "plugin.zip")
-	// 0o711 mirrors a packaged sidecar: owner rwx, no group/other write.
-	writeZip(t, archive, map[string]os.FileMode{
-		"sidecar/driver": 0o711,
-		"plugin.json":    0o644,
-	})
+	writeTestZip(t, archive, entries)
 
 	dest := filepath.Join(dir, "out")
 	if err := os.MkdirAll(dest, 0o755); err != nil {
@@ -53,23 +68,29 @@ func TestExtractPluginZipRestoresExecutableBit(t *testing.T) {
 		t.Fatalf("extract: %v", err)
 	}
 
-	if runtime.GOOS == "windows" {
-		// Windows has no POSIX execute bit; the extractor is a no-op there.
-		return
-	}
-	info, err := os.Stat(filepath.Join(dest, "sidecar", "driver"))
-	if err != nil {
-		t.Fatalf("stat sidecar: %v", err)
-	}
-	if info.Mode().Perm()&0o111 == 0 {
-		t.Fatalf("sidecar lost its execute bit: mode = %v", info.Mode().Perm())
-	}
-
-	plain, err := os.Stat(filepath.Join(dest, "plugin.json"))
-	if err != nil {
-		t.Fatalf("stat plugin.json: %v", err)
-	}
-	if plain.Mode().Perm()&0o111 != 0 {
-		t.Fatalf("non-executable entry gained execute bits: mode = %v", plain.Mode().Perm())
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			target := filepath.Join(dest, filepath.FromSlash(tc.entry))
+			info, err := os.Stat(target)
+			if err != nil {
+				t.Fatalf("stat %s: %v", tc.entry, err)
+			}
+			body, err := os.ReadFile(target)
+			if err != nil {
+				t.Fatalf("read %s: %v", tc.entry, err)
+			}
+			if string(body) != testEntryBody {
+				t.Fatalf("content of %s = %q, want %q", tc.entry, body, testEntryBody)
+			}
+			if runtime.GOOS == "windows" {
+				// Windows has no POSIX execute bit; restoring modes is a no-op there.
+				return
+			}
+			gotExec := info.Mode().Perm()&0o111 != 0
+			if gotExec != tc.wantExec {
+				t.Fatalf("mode of %s = %v, executable = %v, want %v",
+					tc.entry, info.Mode().Perm(), gotExec, tc.wantExec)
+			}
+		})
 	}
 }

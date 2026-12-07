@@ -83,3 +83,52 @@ func TestVMAffinityRoundTripAndResolve(t *testing.T) {
 		t.Fatalf("explicit all = %+v", rAll)
 	}
 }
+
+func TestResolveVMAffinity358H(t *testing.T) {
+	nonLPE := []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}
+	rep := host.Report{
+		LogicalCPUs:       16,
+		HasHybridCores:    true,
+		PCoreCount:        4,
+		ECoreCount:        8,
+		LPECoreCount:      4,
+		PCoreMask:         0x000F,
+		PCoreLogicalCPUs:  []int{0, 1, 2, 3},
+		NonLPEMask:        0x0FFF,
+		NonLPELogicalCPUs: nonLPE,
+	}
+	ecoOn, ecoOff := false, true
+	for _, tc := range []struct {
+		name       string
+		cfg        VMAffinityConfig
+		globalAuto bool
+		vcpus      int
+		mode       AffinityMode
+		mask       uint64
+		pin        bool
+		skip       bool
+		disableEco bool
+	}{
+		{"auto 3 vCPUs", DefaultVMAffinityConfig(), true, 3, AffinityPCores, 0x000F, true, false, true},
+		{"auto 4 vCPUs", DefaultVMAffinityConfig(), true, 4, AffinityNonLPE, 0x0FFF, true, false, true},
+		{"auto 8 vCPUs", DefaultVMAffinityConfig(), true, 8, AffinityNonLPE, 0x0FFF, true, false, true},
+		{"auto 11 vCPUs", DefaultVMAffinityConfig(), true, 11, AffinityNonLPE, 0x0FFF, true, false, true},
+		{"auto 12 vCPUs", DefaultVMAffinityConfig(), true, 12, AffinityAll, 0xFFFF, false, true, true},
+		{"auto with EcoQoS enabled", VMAffinityConfig{Mode: AffinityAuto, DisableEcoQoS: &ecoOn}, true, 8, AffinityNonLPE, 0x0FFF, true, false, false},
+		{"global auto off", VMAffinityConfig{Mode: AffinityAuto, DisableEcoQoS: &ecoOn}, false, 8, AffinityAll, 0xFFFF, false, false, false},
+		{"explicit non_lpe with EcoQoS disabled", VMAffinityConfig{Mode: AffinityNonLPE, DisableEcoQoS: &ecoOff}, false, 8, AffinityNonLPE, 0x0FFF, true, false, true},
+		{"explicit custom with EcoQoS enabled", VMAffinityConfig{Mode: AffinityCustom, CPUs: nonLPE, DisableEcoQoS: &ecoOn}, false, 8, AffinityCustom, 0x0FFF, true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ResolveVMAffinity(tc.cfg, tc.globalAuto, rep, tc.vcpus)
+			if got.EffectiveMode != tc.mode || got.Mask != tc.mask || got.ShouldPin != tc.pin ||
+				got.AutoSkipped != tc.skip || got.DisableEcoQoS != tc.disableEco {
+				t.Fatalf("affinity = %+v, want mode %s mask 0x%04X pin=%t skip=%t disable EcoQoS=%t",
+					got, tc.mode, tc.mask, tc.pin, tc.skip, tc.disableEco)
+			}
+			if tc.mask == 0x0FFF && !reflect.DeepEqual(got.CPUs, nonLPE) {
+				t.Fatalf("logical CPUs = %v, want %v", got.CPUs, nonLPE)
+			}
+		})
+	}
+}

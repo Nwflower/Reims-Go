@@ -74,6 +74,36 @@ func TestSelectSafeAffinityThreeTierArrowLake(t *testing.T) {
 	}
 }
 
+func TestSelectSafeAffinity358H(t *testing.T) {
+	rep := Report{
+		HasHybridCores:    true,
+		PCoreCount:        4,
+		ECoreCount:        8,
+		LPECoreCount:      4,
+		PCoreMask:         0x000F,
+		PCoreMaskHex:      "0xF",
+		PCoreLogicalCPUs:  []int{0, 1, 2, 3},
+		NonLPEMask:        0x0FFF,
+		NonLPEMaskHex:     "0xFFF",
+		NonLPELogicalCPUs: []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11},
+	}
+	nonLPE := AffinityPlan{Mode: "non_lpe", Mask: 0x0FFF, MaskHex: "0xFFF", CoreCount: 12, ThreadCount: 12, PThreads: 4}
+	for _, tc := range []struct {
+		vcpus int
+		want  AffinityPlan
+	}{
+		{3, AffinityPlan{Mode: "pcores", Mask: 0x000F, MaskHex: "0xF", CoreCount: 4, ThreadCount: 4, PThreads: 4}},
+		{4, nonLPE},
+		{8, nonLPE},
+		{11, nonLPE},
+		{12, AffinityPlan{Mode: "all", PThreads: 4}},
+	} {
+		if got := SelectSafeAffinity(rep, tc.vcpus); got != tc.want {
+			t.Errorf("%d vCPUs: got %+v, want %+v", tc.vcpus, got, tc.want)
+		}
+	}
+}
+
 func TestEvaluateOptimizationsDeepBackingChain(t *testing.T) {
 	rep := Report{
 		DeepBackingChains: []BackingChainIssue{

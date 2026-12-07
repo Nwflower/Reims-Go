@@ -45,10 +45,9 @@ type AffinityPlan struct {
 }
 
 // SelectSafeAffinity chooses P-core-only pinning when P-core logical CPUs have
-// headroom (>= vmCPUs+1). On 3-tier hybrid CPUs (such as Intel Core Ultra 200
-// Arrow Lake: 6P/6T + 8E + 2LP-E) where vmCPUs exceeds P-core threads, it falls
-// back to pinning P+E cores (excluding only the slow SoC LP-E cores) instead of
-// oversubscribing 6 cores or exposing guest vCPUs to LP-E cores.
+// headroom (>= vmCPUs+1). If P-core headroom is insufficient and the host
+// identifies LP-E cores, it tries the P+E mask with the same headroom requirement.
+// Windows can report only two efficiency classes on a host with LP-E cores.
 func SelectSafeAffinity(rep Report, vmCPUs int) AffinityPlan {
 	ok, pThreads := CanSafelyPinPCores(rep, vmCPUs)
 	if ok {

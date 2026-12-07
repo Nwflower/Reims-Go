@@ -18,6 +18,7 @@ import (
 var (
 	kernel32                             = syscall.NewLazyDLL("kernel32.dll")
 	procGetLogicalProcessorInformationEx = kernel32.NewProc("GetLogicalProcessorInformationEx")
+	procGetSystemCpuSetInformation       = kernel32.NewProc("GetSystemCpuSetInformation")
 	procGlobalMemoryStatusEx             = kernel32.NewProc("GlobalMemoryStatusEx")
 	procGetDiskFreeSpaceExW              = kernel32.NewProc("GetDiskFreeSpaceExW")
 	procDeviceIoControl                  = kernel32.NewProc("DeviceIoControl")
@@ -315,11 +316,31 @@ type hybridTopology struct {
 	cpus       []LogicalCPUInfo
 }
 
-func probeHybridTopology() (topo hybridTopology, ok bool) {
+type processorCore struct {
+	eff  byte
+	mask uint64
+}
+
+type cpuSetRecord struct {
+	group uint16
+	lp    byte
+	core  byte
+	llc   byte
+	numa  byte
+	eff   byte
+}
+
+type efficiencyClasses struct {
+	count int
+	min   byte
+	max   byte
+}
+
+func probeHybridTopology() (hybridTopology, bool) {
 	var bufLen uint32
 	procGetLogicalProcessorInformationEx.Call(0, 0, uintptr(unsafe.Pointer(&bufLen)))
 	if bufLen == 0 {
-		return
+		return hybridTopology{}, false
 	}
 	buf := make([]byte, bufLen)
 	r, _, _ := procGetLogicalProcessorInformationEx.Call(
@@ -328,51 +349,190 @@ func probeHybridTopology() (topo hybridTopology, ok bool) {
 		uintptr(unsafe.Pointer(&bufLen)),
 	)
 	if r == 0 {
-		return
+		return hybridTopology{}, false
 	}
-	type coreRec struct {
-		eff  byte
-		mask uint64
-	}
-	var cores []coreRec
-	effSet := make(map[byte]bool)
-	var maxEff byte
-	var minEff byte = 0xFF
-	for off := uint32(0); off+48 <= bufLen; {
-		size := binary.LittleEndian.Uint32(buf[off+4 : off+8])
-		if size < 48 || off+size > bufLen {
-			break
-		}
-		eff := buf[off+9]
-		mask := binary.LittleEndian.Uint64(buf[off+32 : off+40])
-		if eff > maxEff {
-			maxEff = eff
-		}
-		if eff < minEff {
-			minEff = eff
-		}
-		effSet[eff] = true
-		cores = append(cores, coreRec{eff: eff, mask: mask})
-		off += size
-	}
+	cores, matchable := parseProcessorCores(buf[:bufLen])
 	if len(cores) == 0 {
-		return
+		return hybridTopology{}, false
 	}
-	hasThreeTiers := len(effSet) >= 3
-	isHybrid := len(effSet) >= 2
-	topo.phys = len(cores)
+	classes := coreEfficiencyClasses(cores)
+	var cpuSets []cpuSetRecord
+	if classes.count == 2 && matchable && isCoreUltra358H() {
+		cpuSets = readCPUSets()
+	}
+	return classifyHybridTopology(cores, classes, cpuSets), true
+}
+
+func isCoreUltra358H() bool {
+	// A separate E-core cache domain alone does not identify LP-E on other SKUs.
+	name, _ := regReadString(hkeyLocalMachine, `HARDWARE\DESCRIPTION\System\CentralProcessor\0`, "ProcessorNameString")
+	return strings.HasSuffix(name, " Ultra X7 358H")
+}
+
+func parseProcessorCores(buf []byte) ([]processorCore, bool) {
+	var cores []processorCore
+	matchable := true
+	for len(buf) >= 48 {
+		size := binary.LittleEndian.Uint32(buf[4:8])
+		if size < 48 || uint64(size) > uint64(len(buf)) {
+			return cores, false
+		}
+		// Affinity masks in this package address only processor group 0.
+		if binary.LittleEndian.Uint16(buf[30:32]) != 1 || binary.LittleEndian.Uint16(buf[40:42]) != 0 {
+			matchable = false
+		}
+		cores = append(cores, processorCore{eff: buf[9], mask: binary.LittleEndian.Uint64(buf[32:40])})
+		buf = buf[size:]
+	}
+	return cores, matchable && len(buf) == 0
+}
+
+func coreEfficiencyClasses(cores []processorCore) efficiencyClasses {
+	classes := efficiencyClasses{min: 0xFF}
+	var seen [256]bool
+	for _, c := range cores {
+		classes.min = min(classes.min, c.eff)
+		classes.max = max(classes.max, c.eff)
+		if !seen[c.eff] {
+			seen[c.eff] = true
+			classes.count++
+		}
+	}
+	return classes
+}
+
+func readCPUSets() []cpuSetRecord {
+	if procGetSystemCpuSetInformation.Find() != nil {
+		return nil
+	}
+	var bufLen uint32
+	procGetSystemCpuSetInformation.Call(0, 0, uintptr(unsafe.Pointer(&bufLen)), 0, 0)
+	if bufLen == 0 {
+		return nil
+	}
+	buf := make([]byte, bufLen)
+	r, _, _ := procGetSystemCpuSetInformation.Call(
+		uintptr(unsafe.Pointer(&buf[0])), uintptr(bufLen), uintptr(unsafe.Pointer(&bufLen)), 0, 0,
+	)
+	if r == 0 {
+		return nil
+	}
+	return parseCPUSets(buf[:bufLen])
+}
+
+func parseCPUSets(buf []byte) []cpuSetRecord {
+	var records []cpuSetRecord
+	for len(buf) != 0 {
+		if len(buf) < 8 {
+			return nil
+		}
+		size := binary.LittleEndian.Uint32(buf[:4])
+		if size < 8 || uint64(size) > uint64(len(buf)) {
+			return nil
+		}
+		if binary.LittleEndian.Uint32(buf[4:8]) == 0 { // CpuSetInformation
+			if size < 32 {
+				return nil
+			}
+			records = append(records, cpuSetRecord{
+				group: binary.LittleEndian.Uint16(buf[12:14]),
+				lp:    buf[14],
+				core:  buf[15],
+				llc:   buf[16],
+				numa:  buf[17],
+				eff:   buf[18],
+			})
+		}
+		buf = buf[size:]
+	}
+	return records
+}
+
+func lowPowerCacheMask(cores []processorCore, cpuSets []cpuSetRecord, maxEff byte) uint64 {
+	if len(cpuSets) == 0 {
+		return 0
+	}
+	numa := cpuSets[0].numa
+	var byLP [64]cpuSetRecord
+	// Consume each logical CPU exactly once when matching the physical core masks.
+	var remaining uint64
+	for _, rec := range cpuSets {
+		bit := uint64(1) << rec.lp
+		if rec.group != 0 || rec.numa != numa || bit == 0 || remaining&bit != 0 {
+			return 0
+		}
+		byLP[rec.lp] = rec
+		remaining |= bit
+	}
+
+	const (
+		performance = 1 << iota
+		efficient
+	)
+	var seenCore [256]bool
+	var cacheTiers [256]byte
+	var cacheMasks [256]uint64
+	for _, c := range cores {
+		if c.mask == 0 || remaining&c.mask != c.mask {
+			return 0
+		}
+		remaining &^= c.mask
+		first := byLP[bits.TrailingZeros64(c.mask)]
+		if seenCore[first.core] {
+			return 0
+		}
+		seenCore[first.core] = true
+		for mask := c.mask; mask != 0; mask &= mask - 1 {
+			rec := byLP[bits.TrailingZeros64(mask)]
+			if rec.core != first.core || rec.llc != first.llc || rec.eff != c.eff {
+				return 0
+			}
+		}
+		cacheMasks[first.llc] |= c.mask
+		if c.eff == maxEff {
+			cacheTiers[first.llc] |= performance
+		} else {
+			cacheTiers[first.llc] |= efficient
+		}
+	}
+	if remaining != 0 {
+		return 0
+	}
+	// A low-efficiency-only cache is useful evidence only alongside a shared P+E cache.
+	var lpeMask uint64
+	sharedCache := false
+	for index, tiers := range cacheTiers {
+		switch tiers {
+		case performance | efficient:
+			sharedCache = true
+		case efficient:
+			lpeMask |= cacheMasks[index]
+		}
+	}
+	if !sharedCache {
+		return 0
+	}
+	return lpeMask
+}
+
+func classifyHybridTopology(cores []processorCore, classes efficiencyClasses, cpuSets []cpuSetRecord) hybridTopology {
+	var lpeMask uint64
+	if classes.count == 2 {
+		lpeMask = lowPowerCacheMask(cores, cpuSets, classes.max)
+	}
+	topo := hybridTopology{phys: len(cores)}
 	var eMask uint64
 	for coreIdx, c := range cores {
 		tier := "standard"
 		switch {
-		case c.eff == maxEff:
+		case c.eff == classes.max:
 			topo.pCount++
 			topo.pMask |= c.mask
 			topo.nonLPEMask |= c.mask
-			if isHybrid {
+			if classes.count >= 2 {
 				tier = "p"
 			}
-		case hasThreeTiers && c.eff == minEff:
+		case (classes.count >= 3 && c.eff == classes.min) || lpeMask&c.mask != 0:
 			topo.lpeCount++
 			tier = "lpe"
 		default:
@@ -396,7 +556,7 @@ func probeHybridTopology() (topo hybridTopology, ok bool) {
 	sort.Slice(topo.cpus, func(i, j int) bool {
 		return topo.cpus[i].Index < topo.cpus[j].Index
 	})
-	if !hasThreeTiers {
+	if topo.lpeCount == 0 {
 		topo.nonLPEMask = 0
 	}
 	for i := 0; i < 64; i++ {
@@ -411,8 +571,7 @@ func probeHybridTopology() (topo hybridTopology, ok bool) {
 			topo.nonLPELPs = append(topo.nonLPELPs, i)
 		}
 	}
-	ok = true
-	return
+	return topo
 }
 
 func probeMemoryGB() (totalGB, availGB float64, ok bool) {

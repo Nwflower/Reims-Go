@@ -3,13 +3,270 @@
 package host
 
 import (
+	"encoding/binary"
 	"maps"
+	"math/bits"
 	"os"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
 	"golang.org/x/sys/windows"
 )
+
+func encodeTestCPUSets(records []cpuSetRecord) []byte {
+	const size = 32
+	buf := make([]byte, len(records)*size)
+	for i, rec := range records {
+		b := buf[i*size : (i+1)*size]
+		binary.LittleEndian.PutUint32(b[:4], size)
+		binary.LittleEndian.PutUint32(b[8:12], 256+uint32(rec.lp))
+		binary.LittleEndian.PutUint16(b[12:14], rec.group)
+		b[14], b[15], b[16], b[17], b[18] = rec.lp, rec.core, rec.llc, rec.numa, rec.eff
+	}
+	return buf
+}
+
+func TestClassifyHybridTopology358H(t *testing.T) {
+	// Measured on an Intel Core Ultra X7 358H with two efficiency classes.
+	var cores []processorCore
+	var cpuSets []cpuSetRecord
+	for lp := byte(0); lp < 16; lp++ {
+		rec := cpuSetRecord{lp: lp, core: lp}
+		switch {
+		case lp < 4:
+			rec.eff = 1
+		case lp >= 12:
+			rec.llc = 12
+		}
+		cores = append(cores, processorCore{eff: rec.eff, mask: uint64(1) << lp})
+		cpuSets = append(cpuSets, rec)
+	}
+
+	for _, variant := range []string{"measured records", "reordered records and relabeled caches"} {
+		t.Run(variant, func(t *testing.T) {
+			records := slices.Clone(cpuSets)
+			if variant != "measured records" {
+				slices.Reverse(records)
+				for i := range records {
+					records[i].llc ^= 0xAF
+				}
+			}
+			buf := encodeTestCPUSets(records)
+			for i, rec := range records {
+				if (rec.lp >= 4 && rec.lp <= 7) || rec.lp >= 12 {
+					buf[i*32+19] = 1 // Parked
+				}
+			}
+			topo := classifyHybridTopology(cores, coreEfficiencyClasses(cores), parseCPUSets(buf))
+			assert358HTopology(t, topo)
+		})
+	}
+}
+
+func assert358HTopology(t *testing.T, topo hybridTopology) {
+	t.Helper()
+	if topo.phys != 16 || topo.pCount != 4 || topo.eCount != 8 || topo.lpeCount != 4 ||
+		topo.pMask != 0x000F || topo.nonLPEMask != 0x0FFF {
+		t.Fatalf("358H topology = %+v", topo)
+	}
+	if !slices.Equal(topo.pLPs, []int{0, 1, 2, 3}) ||
+		!slices.Equal(topo.eLPs, []int{4, 5, 6, 7, 8, 9, 10, 11}) ||
+		!slices.Equal(topo.nonLPELPs, []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}) {
+		t.Fatalf("358H LPs: P=%v E=%v non-LPE=%v", topo.pLPs, topo.eLPs, topo.nonLPELPs)
+	}
+	wantTiers := []string{"p", "p", "p", "p", "e", "e", "e", "e", "e", "e", "e", "e", "lpe", "lpe", "lpe", "lpe"}
+	if len(topo.cpus) != len(wantTiers) {
+		t.Fatalf("358H logical topology = %+v", topo.cpus)
+	}
+	for lp, cpu := range topo.cpus {
+		if cpu.Index != lp || cpu.Tier != wantTiers[lp] || cpu.SMT {
+			t.Errorf("LP %d = %+v, want tier %s and no SMT", lp, cpu, wantTiers[lp])
+		}
+	}
+}
+
+func TestProbeHybridTopology358H(t *testing.T) {
+	if !isCoreUltra358H() || runtime.NumCPU() != 16 {
+		t.Skip("requires a Core Ultra X7 358H with all 16 logical CPUs")
+	}
+	topo, ok := probeHybridTopology()
+	if !ok {
+		t.Fatal("Windows processor topology unavailable")
+	}
+	if topo.phys != 16 || topo.pCount != 4 || topo.eCount != 8 || topo.lpeCount != 4 ||
+		bits.OnesCount64(topo.pMask) != 4 || bits.OnesCount64(topo.nonLPEMask) != 12 || topo.nonLPEMask&topo.pMask != topo.pMask {
+		t.Fatalf("358H topology = %+v", topo)
+	}
+	t.Logf("Windows topology: P=%d E=%d LP-E=%d PCoreMask=0x%04X NonLPEMask=0x%04X",
+		topo.pCount, topo.eCount, topo.lpeCount, topo.pMask, topo.nonLPEMask)
+}
+
+func TestClassifyHybridTopologyEfficiencyClasses(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		classes    []byte
+		llcs       []byte
+		wantTiers  []string
+		pMask      uint64
+		nonLPEMask uint64
+	}{
+		{"one class", []byte{3, 3, 3, 3}, []byte{0, 0, 2, 2}, []string{"standard", "standard", "standard", "standard"}, 0xF, 0},
+		{"one cache", []byte{3, 2, 2, 2}, []byte{0, 0, 0, 0}, []string{"p", "e", "e", "e"}, 0x1, 0},
+		{"disjoint P and E caches", []byte{3, 2, 2, 2}, []byte{0, 1, 2, 2}, []string{"p", "e", "e", "e"}, 0x1, 0},
+		{"both cache domains are mixed", []byte{3, 2, 3, 2}, []byte{0, 0, 2, 2}, []string{"p", "e", "p", "e"}, 0x5, 0},
+		{"separate low caches beside a shared cache", []byte{3, 2, 2, 2}, []byte{0, 0, 2, 3}, []string{"p", "e", "lpe", "lpe"}, 0x1, 0x3},
+		{"three classes use lowest", []byte{3, 2, 1, 2}, []byte{0, 0, 0, 2}, []string{"p", "e", "lpe", "e"}, 0x1, 0xB},
+		{"four classes use lowest", []byte{3, 2, 1, 0}, []byte{0, 0, 0, 0}, []string{"p", "e", "e", "lpe"}, 0x1, 0x7},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var cores []processorCore
+			var records []cpuSetRecord
+			for lp, eff := range tc.classes {
+				cores = append(cores, processorCore{eff: eff, mask: uint64(1) << lp})
+				records = append(records, cpuSetRecord{lp: byte(lp), core: byte(lp), llc: tc.llcs[lp], eff: eff})
+			}
+			topo := classifyHybridTopology(cores, coreEfficiencyClasses(cores), records)
+			if topo.pMask != tc.pMask || topo.nonLPEMask != tc.nonLPEMask || len(topo.cpus) != len(tc.wantTiers) {
+				t.Fatalf("topology = %+v", topo)
+			}
+			for lp, want := range tc.wantTiers {
+				if topo.cpus[lp].Tier != want {
+					t.Errorf("LP %d = %s, want %s", lp, topo.cpus[lp].Tier, want)
+				}
+			}
+		})
+	}
+}
+
+func TestClassifyHybridTopologyCPUSets(t *testing.T) {
+	cores := []processorCore{{eff: 2, mask: 0x9}, {mask: 0x2}, {mask: 0xC0}}
+	classes := coreEfficiencyClasses(cores)
+	records := []cpuSetRecord{
+		{lp: 0, core: 7, llc: 4, numa: 2, eff: 2},
+		{lp: 3, core: 7, llc: 4, numa: 2, eff: 2},
+		{lp: 1, core: 3, llc: 4, numa: 2},
+		{lp: 6, core: 9, llc: 8, numa: 2},
+		{lp: 7, core: 9, llc: 8, numa: 2},
+	}
+	t.Run("SMT with sparse logical indices", func(t *testing.T) {
+		topo := classifyHybridTopology(cores, classes, records)
+		if topo.phys != 3 || topo.pCount != 1 || topo.eCount != 1 || topo.lpeCount != 1 ||
+			topo.pMask != 0x9 || topo.nonLPEMask != 0xB || !slices.Equal(topo.nonLPELPs, []int{0, 1, 3}) {
+			t.Fatalf("topology = %+v", topo)
+		}
+		want := []LogicalCPUInfo{
+			{Index: 0, CoreIndex: 0, Tier: "p", SMT: true},
+			{Index: 1, CoreIndex: 1, Tier: "e"},
+			{Index: 3, CoreIndex: 0, Tier: "p", SMT: true},
+			{Index: 6, CoreIndex: 2, Tier: "lpe", SMT: true},
+			{Index: 7, CoreIndex: 2, Tier: "lpe", SMT: true},
+		}
+		if !slices.Equal(topo.cpus, want) {
+			t.Fatalf("logical CPUs = %+v, want %+v", topo.cpus, want)
+		}
+	})
+	want := classifyHybridTopology(cores, classes, nil)
+	if want.pCount != 1 || want.eCount != 2 || want.lpeCount != 0 || want.pMask != 0x9 || want.nonLPEMask != 0 {
+		t.Fatalf("topology without CPU Sets = %+v", want)
+	}
+	for _, tc := range []struct {
+		name string
+		edit func([]cpuSetRecord) []cpuSetRecord
+	}{
+		{"missing LP", func(r []cpuSetRecord) []cpuSetRecord { return r[:4] }},
+		{"extra LP", func(r []cpuSetRecord) []cpuSetRecord {
+			return append(r, cpuSetRecord{lp: 4, core: 6, llc: 8, numa: 2})
+		}},
+		{"duplicate LP", func(r []cpuSetRecord) []cpuSetRecord { return append(r, r[0]) }},
+		{"LP outside mask", func(r []cpuSetRecord) []cpuSetRecord { r[4].lp = 64; return r }},
+		{"cross-group caches", func(r []cpuSetRecord) []cpuSetRecord { r[3].group = 1; r[4].group = 1; return r }},
+		{"cross-NUMA caches", func(r []cpuSetRecord) []cpuSetRecord { r[3].numa = 3; r[4].numa = 3; return r }},
+		{"split SMT cache", func(r []cpuSetRecord) []cpuSetRecord { r[4].llc = 9; return r }},
+		{"split SMT efficiency", func(r []cpuSetRecord) []cpuSetRecord { r[4].eff = 2; return r }},
+		{"CPU Set efficiency differs from physical core", func(r []cpuSetRecord) []cpuSetRecord { r[2].eff = 2; return r }},
+		{"split SMT core index", func(r []cpuSetRecord) []cpuSetRecord { r[4].core = 10; return r }},
+		{"core index reused across physical cores", func(r []cpuSetRecord) []cpuSetRecord { r[2].core = 7; return r }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := classifyHybridTopology(cores, classes, tc.edit(slices.Clone(records)))
+			if got.pCount != want.pCount || got.eCount != want.eCount || got.lpeCount != want.lpeCount ||
+				got.pMask != want.pMask || got.nonLPEMask != want.nonLPEMask ||
+				!slices.Equal(got.nonLPELPs, want.nonLPELPs) || !slices.Equal(got.cpus, want.cpus) {
+				t.Fatalf("topology = %+v, want two-class fallback %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestParseCPUSetsSizesAndTypes(t *testing.T) {
+	first := cpuSetRecord{group: 0x105, lp: 17, core: 19, llc: 2, numa: 4, eff: 6}
+	last := cpuSetRecord{lp: 31, core: 29, llc: 3, numa: 1, eff: 7}
+	buf := append(encodeTestCPUSets([]cpuSetRecord{first}), make([]byte, 8)...)
+	binary.LittleEndian.PutUint32(buf[:4], 40)
+	unknown := []byte{12, 0, 0, 0, 1, 0, 0, 0, 9, 9, 9, 9}
+	buf = append(buf, unknown...)
+	buf = append(buf, encodeTestCPUSets([]cpuSetRecord{last})...)
+	if got := parseCPUSets(buf); !slices.Equal(got, []cpuSetRecord{first, last}) {
+		t.Fatalf("CPU Sets = %+v", got)
+	}
+}
+
+func TestMalformedCPUSetsFallback(t *testing.T) {
+	cores := []processorCore{{eff: 1, mask: 1}, {mask: 2}, {mask: 4}}
+	classes := coreEfficiencyClasses(cores)
+	valid := encodeTestCPUSets([]cpuSetRecord{{eff: 1}, {lp: 1, core: 1}, {lp: 2, core: 2, llc: 2}})
+	if topo := classifyHybridTopology(cores, classes, parseCPUSets(valid)); topo.lpeCount != 1 {
+		t.Fatalf("valid fixture does not infer LP-E: %+v", topo)
+	}
+	for _, tc := range []struct {
+		name string
+		tail []byte
+	}{
+		{"truncated header", []byte{32, 0, 0, 0, 0, 0, 0}},
+		{"truncated CPU Set", valid[:31]},
+		{"undersized CPU Set", append([]byte{31}, valid[1:31]...)},
+		{"zero size", make([]byte, 8)},
+		{"size below header", []byte{7, 0, 0, 0, 0, 0, 0, 0}},
+		{"size exceeds buffer", []byte{0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			records := parseCPUSets(append(slices.Clone(valid), tc.tail...))
+			if len(records) != 0 {
+				t.Fatalf("partial CPU Sets accepted: %+v", records)
+			}
+			topo := classifyHybridTopology(cores, classes, records)
+			if topo.pCount != 1 || topo.eCount != 2 || topo.lpeCount != 0 || topo.pMask != 1 || topo.nonLPEMask != 0 {
+				t.Fatalf("topology = %+v, want two-class fallback", topo)
+			}
+		})
+	}
+}
+
+func TestParseProcessorCoresGroupRange(t *testing.T) {
+	buf := make([]byte, 96)
+	for i := 0; i < len(buf); i += 48 {
+		binary.LittleEndian.PutUint32(buf[i+4:i+8], 48)
+		binary.LittleEndian.PutUint16(buf[i+30:i+32], 1)
+	}
+	buf[9], buf[32], buf[48+32] = 1, 1, 2
+	want := []processorCore{{eff: 1, mask: 1}, {mask: 2}}
+	if cores, matchable := parseProcessorCores(buf); !matchable || !slices.Equal(cores, want) {
+		t.Fatalf("group 0: cores=%+v matchable=%t", cores, matchable)
+	}
+	buf[48+40] = 1
+	if cores, matchable := parseProcessorCores(buf); matchable || !slices.Equal(cores, want) {
+		t.Fatalf("group 1: cores=%+v matchable=%t", cores, matchable)
+	}
+	buf[48+40], buf[48+30] = 0, 2
+	if cores, matchable := parseProcessorCores(buf); matchable || !slices.Equal(cores, want) {
+		t.Fatalf("two group masks: cores=%+v matchable=%t", cores, matchable)
+	}
+	if cores, matchable := parseProcessorCores(buf[:95]); matchable || !slices.Equal(cores, want[:1]) {
+		t.Fatalf("truncated record: cores=%+v matchable=%t", cores, matchable)
+	}
+}
 
 func TestIsActiveDevNodeStatus(t *testing.T) {
 	cases := []struct {

@@ -4,6 +4,52 @@
 
 Client releases are listed newest first. Release notes for portable runtimes (`runtime-*`) are available on [GitHub Releases](https://github.com/Nwflower/Reims-Go/releases).
 
+## v0.2.16 — 2026-12-07
+
+[中文](#cn-v0.2.16) | [English](#en-v0.2.16)
+
+<h3 id="cn-v0.2.16">新增功能</h3>
+
+- **单包内置旧版图形兼容模式与 Windows ARM64 预览支持 (#220)**：Windows 统一运行时包支持在同一安装内无缝切换默认主线图形模式与旧版图形兼容模式（`compat/wire2`），两者分别维护匹配的 QEMU、客体驱动与挂起兼容边界；同步接入 Windows Stambha ARM64 客机驱动、按架构自动匹配运行时与恢复镜像，并支持从 ARM 登录界面优雅关机。 — [@yxc0915](https://github.com/yxc0915)
+- **自动装机、离线预配置与 Agent 受控接管 (#134, #210)**：新增内置 macOS 自动装机插件、灵动岛悬浮状态栏与锁输入接管保护（保留 `Alt+Tab` / `Alt+Esc` / `Win` 等宿主逃生快捷键并支持暂停/恢复）；新增纯 Go 离线 `REIMSPROV` 首次启动预配置镜像（跳过初始设置向导与键盘助手、内存内哈希且不落盘明文密码），支持仅恢复模式与完整自动装机解耦，并加固受保护阶段确认授权、升级默认项、OCR 校验清单与会话生命周期。 — [@icaruszezen](https://github.com/icaruszezen), [@Nwflower](https://github.com/Nwflower)
+- **按显示器自动 HiDPI 分辨率模式 (#189)**：新增自动适配各显示器缩放比的 HiDPI 分辨率模式，并尊重运行时注入的虚拟机屏幕环境变量。 — [@reiasu2](https://github.com/reiasu2), [@Nwflower](https://github.com/Nwflower)
+- **日志栏诊断导出对话框 (#205)**：在应用日志栏新增结构化诊断报告导出对话框，并提供长日志复制引导。 — [@reiasu2](https://github.com/reiasu2), [@Nwflower](https://github.com/Nwflower)
+- **实验性 Apple Silicon macOS 桌面端支持 (#207)**：集成独立 Nivfold 运行器以支持 Apple Silicon 宿主运行，接入原生 macOS 应用菜单栏与本地化菜单，并支持可断点续传的 Apple IPSW 恢复镜像下载。 — [@Nwflower](https://github.com/Nwflower)
+
+### 体验优化
+
+- 收拢核心启动、镜像与下载管线，强化错误处理与下载断点恢复，限制 PBZX 解码上界并缩减应用更新体积；插件初始化失败时仍保留虚拟机诊断入口 (#200)。 — [@Nwflower](https://github.com/Nwflower)
+- 抽离 `HostAPIService` 并将 `internal/plugin` 拆分为四层无环子包，收敛仓库根目录与脚本布局，停止监视器时等待显示定位协程安全退出 (#202, #203)。 — [@Nwflower](https://github.com/Nwflower)
+- 插件市场卡片点击安装时默认直接安装推荐最新版本，减少多余弹窗步骤 (#195)。 — [@cosimawei](https://github.com/cosimawei)
+
+### 问题修复
+
+- 修复宿主机 Vulkan ICD 驱动清单失效或变更后显卡匹配失败的问题，自动回退为自动选择显卡 (#194)。 — [@Nwflower](https://github.com/Nwflower)
+- 修复移动硬盘或外接存储更换盘符后，既有虚拟机注册表路径失效的问题，启动时自动恢复对应路径 (#197)。 — [@Nwflower](https://github.com/Nwflower)
+- 移除单虚拟机修饰键重映射与宿主机全局热键拦截，避免宿主快捷键冲突与客体按键异常 (#198)。 — [@Nwflower](https://github.com/Nwflower)
+- 修复滚动开发版构建工作流的提交标题触发判断 (#199)。 — [@Nwflower](https://github.com/Nwflower)
+
+<h3 id="en-v0.2.16">New Features</h3>
+
+- **Single-Package Legacy Graphics Compatibility Mode & Windows ARM64 Preview (#220)**: Unified Windows runtime packages now support switching between the default mainline graphics profile and the bundled legacy compatibility profile (`compat/wire2`) within a single installation, each with matched QEMU, guest drivers, and suspend compatibility boundaries. Also adds the Windows Stambha ARM64 guest driver, per-guest runtime and restore-media matching, and orderly shutdown from the ARM login window. — [@yxc0915](https://github.com/yxc0915)
+- **macOS Auto-Install, Offline Provisioning & Controlled Agent Takeover (#134, #210)**: Adds the built-in macOS auto-install plugin, floating status overlay, and locked-input takeover shield (preserving host escape shortcuts like `Alt+Tab`/`Alt+Esc`/`Win` with Pause/Resume controls); introduces a pure-Go offline `REIMSPROV` first-boot provisioning image (skipping Setup Assistant without persisting plaintext passwords), decoupled recovery-only vs. full auto-install modes, and hardened protected-phase authorization, OCR SHA-256 verification, and session lifecycles. — [@icaruszezen](https://github.com/icaruszezen), [@Nwflower](https://github.com/Nwflower)
+- **Automatic Per-Display HiDPI Resolution Mode (#189)**: Adds automatic per-display HiDPI resolution scaling and honors runtime-provided VM screen environment variables. — [@reiasu2](https://github.com/reiasu2), [@Nwflower](https://github.com/Nwflower)
+- **Log-Bar Diagnostics Export Dialog (#205)**: Adds a diagnostics export dialog directly from the log bar along with guidance for copying long logs. — [@reiasu2](https://github.com/reiasu2), [@Nwflower](https://github.com/Nwflower)
+- **Experimental Apple Silicon macOS Desktop Support (#207)**: Integrates the standalone Nivfold runner on Apple Silicon hosts, adds localized native macOS menu bar items, and supports resumable Apple IPSW restore image downloads. — [@Nwflower](https://github.com/Nwflower)
+
+### Improvements
+
+- Consolidated core launch, image, and download pipelines with stricter error handling, bounded PBZX decoding, preserved download recovery, smaller update payloads, and diagnostics availability even if plugin initialization fails (#200). — [@Nwflower](https://github.com/Nwflower)
+- Extracted `HostAPIService`, split `internal/plugin` into four acyclic subpackages, streamlined root asset/script layout, and waited for display positioning goroutines on monitor stop (#202, #203). — [@Nwflower](https://github.com/Nwflower)
+- Installing from the plugin marketplace now installs the recommended latest version directly (#195). — [@cosimawei](https://github.com/cosimawei)
+
+### Bug Fixes
+
+- Automatically fall back to auto GPU selection when a previously saved Vulkan ICD manifest becomes stale (#194). — [@Nwflower](https://github.com/Nwflower)
+- Automatically repair VM registry paths after an external or removable drive changes its Windows drive letter (#197). — [@Nwflower](https://github.com/Nwflower)
+- Removed per-VM modifier key remapping and host-wide hotkey interception to prevent host shortcut conflicts and stuck guest keys (#198). — [@Nwflower](https://github.com/Nwflower)
+- Fixed rolling dev-build workflow triggering based on commit titles (#199). — [@Nwflower](https://github.com/Nwflower)
+
 ## v0.2.15 — 2026-12-05
 
 [中文](#cn-v0.2.15) | [English](#en-v0.2.15)

@@ -1,0 +1,7 @@
+{
+  "group": "new",
+  "order": 0,
+  "authors": ["ctasse"],
+  "zh": "检测到 NVIDIA Pascal（GTX 10 系列）显卡时，自动为该虚拟机的 vm.toml 打开 reims-vgpu 的回读呈现，绕过驱动在窗口交换链写入时的设备丢失。",
+  "en": "On an NVIDIA Pascal (GTX 10 series) GPU, a VM's vm.toml gets reims-vgpu's read-back presentation switched on, which avoids the driver losing the device at a window's swapchain write."
+}

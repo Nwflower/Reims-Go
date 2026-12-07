@@ -138,6 +138,9 @@ func (a *App) startResolvedVMLocked(ctx context.Context, svc interface {
 	if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
 		rep := host.Inspect(a.currentDataRoot())
 		a.emitStartSummary(ref.Name, detail, rep, "")
+		// Pascal's driver loses the device at a window's swapchain write; the
+		// switches go in before reims-ctl reads them (pascal_compat_windows.go).
+		a.ensurePascalReadback(vm.Directory, ref.Name)
 	}
 	w := vmstart.LineWriter(func(line string) { a.emitVMLogForDriver(ref.DriverID, ref.Name, line) })
 	a.emitVMLogForDriver(ref.DriverID, ref.Name, "Starting "+ref.Name+"...")

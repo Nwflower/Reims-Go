@@ -18,7 +18,7 @@ import (
 // GuestAPFSExpandCommand repairs the GPT backup header moved by `qemu-img resize`
 // and grows the APFS container backing `/` to fill the newly expanded disk,
 // regardless of whether macOS assigned the system disk to disk0, disk1, or disk2.
-const GuestAPFSExpandCommand = `P=$(diskutil info / | awk '/APFS Container:/{print $3}'); S=$(diskutil apfs list "$P" | awk '/APFS Physical Store Disk:/{print $5}'); D=${S%s*}; diskutil repairDisk "$D" && diskutil apfs resizeContainer "$S" 0`
+const GuestAPFSExpandCommand = `P=$(diskutil info / | awk '/APFS Container:/{print $NF}'); S=$(diskutil apfs list "$P" | awk '/APFS Physical Store Disk:/{print $NF}'); D=${S%s*}; [[ $S == disk*s* ]] && sudo diskutil repairDisk "$D" && sudo diskutil apfs resizeContainer "$S" 0`
 
 type DiskResizeResult struct {
 	Path            string `json:"path"`

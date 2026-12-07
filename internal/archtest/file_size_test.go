@@ -14,10 +14,8 @@ const maxFileLines = 750
 // maxFileLines their entry must be removed so the baseline ratchets toward zero.
 var oversizeGoFiles = map[string]int{
 	"internal/app/agent_session_flow.go":                  1841,
-	"internal/app/app.go":                                 1010,
 	"internal/app/computer_use_host.go":                   1341,
 	"internal/app/install_guide_test.go":                  1115,
-	"internal/app/macos_settings.go":                      959,
 	"internal/app/plugins_flow.go":                        1398,
 	"internal/appwindow/viewer_windows.go":                802,
 	"internal/cli/cli.go":                                 835,

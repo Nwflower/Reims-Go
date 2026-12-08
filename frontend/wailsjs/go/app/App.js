@@ -174,6 +174,10 @@ export function GetFullscreenHotkey() {
   return window['go']['app']['App']['GetFullscreenHotkey']();
 }
 
+export function GetGitHubMirrorConfig() {
+  return window['go']['app']['App']['GetGitHubMirrorConfig']();
+}
+
 export function GetGuestToolsHostDNS(arg1) {
   return window['go']['app']['App']['GetGuestToolsHostDNS'](arg1);
 }
@@ -494,6 +498,10 @@ export function SetFullscreenHotkey(arg1) {
   return window['go']['app']['App']['SetFullscreenHotkey'](arg1);
 }
 
+export function SetGitHubMirrorConfig(arg1) {
+  return window['go']['app']['App']['SetGitHubMirrorConfig'](arg1);
+}
+
 export function SetGuestPreventSleep(arg1, arg2) {
   return window['go']['app']['App']['SetGuestPreventSleep'](arg1, arg2);
 }
@@ -580,6 +588,10 @@ export function SuspendVM(arg1, arg2) {
 
 export function SyncApplicationMenu(arg1) {
   return window['go']['app']['App']['SyncApplicationMenu'](arg1);
+}
+
+export function TestGitHubMirror(arg1) {
+  return window['go']['app']['App']['TestGitHubMirror'](arg1);
 }
 
 export function TestHostDNS(arg1) {

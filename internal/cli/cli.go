@@ -17,6 +17,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/lifecycle"
+	"github.com/Nwflower/reims-go/internal/netproxy"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	"github.com/Nwflower/reims-go/internal/version"
@@ -66,6 +67,10 @@ func run(args []string) (i18n.Locale, error) {
 	if *dataRootFlag != "" {
 		cfg.DataRoot = *dataRootFlag
 	}
+	netproxy.SetGitHubMirrorConfig(netproxy.GitHubMirrorConfig{
+		Enabled: cfg.GitHubMirrorEnabled,
+		URL:     cfg.GitHubMirrorURL,
+	})
 	// Same check and upgrade the GUI runs on startup (internal/dataroot).
 	root := dataroot.Open(cfg.DataRoot, version.Version)
 	// Load enabled static language packs from <DataRoot>/plugins before resolving

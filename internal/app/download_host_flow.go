@@ -144,7 +144,7 @@ func safeDownloadClient(initial string, connectTimeout time.Duration, allowLoopb
 			tr.ResponseHeaderTimeout = connectTimeout * 2
 		}
 	}
-	client := &http.Client{Transport: tr}
+	client := &http.Client{Transport: netproxy.WrapRoundTripper(tr)}
 	allowInternal := false
 	if allowLoopbackInternal {
 		if u, err := parseURLHost(initial); err == nil {

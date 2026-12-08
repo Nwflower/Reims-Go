@@ -812,6 +812,8 @@ export namespace config {
 	    minimize_to_tray?: boolean;
 	    host_dns_mode?: string;
 	    host_dns_doh_url?: string;
+	    github_mirror_enabled?: boolean;
+	    github_mirror_url?: string;
 	    enable_hypervisor_switch?: boolean;
 	    fullscreen_hotkey_enabled?: boolean;
 	    fullscreen_hotkey?: string;
@@ -833,6 +835,8 @@ export namespace config {
 	        this.minimize_to_tray = source["minimize_to_tray"];
 	        this.host_dns_mode = source["host_dns_mode"];
 	        this.host_dns_doh_url = source["host_dns_doh_url"];
+	        this.github_mirror_enabled = source["github_mirror_enabled"];
+	        this.github_mirror_url = source["github_mirror_url"];
 	        this.enable_hypervisor_switch = source["enable_hypervisor_switch"];
 	        this.fullscreen_hotkey_enabled = source["fullscreen_hotkey_enabled"];
 	        this.fullscreen_hotkey = source["fullscreen_hotkey"];
@@ -1601,6 +1605,41 @@ export namespace installer {
 	        this.url = source["url"];
 	        this.integrity_url = source["integrity_url"];
 	        this.digest = source["digest"];
+	    }
+	}
+
+}
+
+export namespace netproxy {
+
+	export class GitHubMirrorConfig {
+	    enabled: boolean;
+	    url: string;
+
+	    static createFrom(source: any = {}) {
+	        return new GitHubMirrorConfig(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.enabled = source["enabled"];
+	        this.url = source["url"];
+	    }
+	}
+	export class GitHubMirrorTestResult {
+	    host: string;
+	    status_code: number;
+	    elapsed_ms: number;
+
+	    static createFrom(source: any = {}) {
+	        return new GitHubMirrorTestResult(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.host = source["host"];
+	        this.status_code = source["status_code"];
+	        this.elapsed_ms = source["elapsed_ms"];
 	    }
 	}
 

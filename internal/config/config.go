@@ -28,8 +28,13 @@ type Config struct {
 	// MinimizeToTray keeps Reims-Go running in the Windows system tray when the
 	// main window is closed so Guest Tools bridges stay alive. Defaults to true.
 	MinimizeToTray *bool  `json:"minimize_to_tray,omitempty"`
-	HostDNSMode    string `json:"host_dns_mode,omitempty"`
-	HostDNSDoHURL        string `json:"host_dns_doh_url,omitempty"`
+	HostDNSMode   string `json:"host_dns_mode,omitempty"`
+	HostDNSDoHURL string `json:"host_dns_doh_url,omitempty"`
+	// GitHubMirrorEnabled opts in to accelerating read-only GitHub asset/raw
+	// downloads through a China mirror proxy. Off by default for both fresh
+	// installs and upgrades so existing network paths stay unchanged.
+	GitHubMirrorEnabled bool   `json:"github_mirror_enabled,omitempty"`
+	GitHubMirrorURL     string `json:"github_mirror_url,omitempty"`
 	// EnableHypervisorSwitch unlocks the Hyper-V / WHPX boot launch switch in
 	// Settings for users who alternate with exclusive-mode VMware. Off by
 	// default; toggling this preference alone never alters Windows boot config.
@@ -250,6 +255,8 @@ func LoadExisting(path string) (*Config, error) {
 		*Config
 		FullscreenHotkeyEnabled json.RawMessage `json:"fullscreen_hotkey_enabled"`
 		FullscreenHotkey        json.RawMessage `json:"fullscreen_hotkey"`
+		GitHubMirrorEnabled     json.RawMessage `json:"github_mirror_enabled"`
+		GitHubMirrorURL         json.RawMessage `json:"github_mirror_url"`
 	}{Config: cfg}
 	if err := json.Unmarshal(raw, &disk); err != nil {
 		return nil, err
@@ -261,6 +268,14 @@ func LoadExisting(path string) (*Config, error) {
 	if len(disk.FullscreenHotkey) != 0 {
 		_ = json.Unmarshal(disk.FullscreenHotkey, &cfg.FullscreenHotkey)
 		cfg.FullscreenHotkey = strings.TrimSpace(cfg.FullscreenHotkey)
+	}
+	if len(disk.GitHubMirrorEnabled) != 0 {
+		// Retain the safe default (disabled) if an edited config has a wrong type.
+		_ = json.Unmarshal(disk.GitHubMirrorEnabled, &cfg.GitHubMirrorEnabled)
+	}
+	if len(disk.GitHubMirrorURL) != 0 {
+		_ = json.Unmarshal(disk.GitHubMirrorURL, &cfg.GitHubMirrorURL)
+		cfg.GitHubMirrorURL = strings.TrimSpace(cfg.GitHubMirrorURL)
 	}
 	if cfg.DataRoot == "" {
 		cfg.DataRoot = filepath.Dir(path)

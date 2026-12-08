@@ -242,6 +242,7 @@ func New(trayIcon []byte, launch cli.WindowArgs) (*App, Lifecycle) {
 	}
 	a.hostAPI.app = a
 	a.hostAPI.pluginFiles = make(map[string]pluginFileGrant)
+	a.syncGitHubMirrorLocked()
 	return a, Lifecycle{
 		OnStartup:              a.startup,
 		OnBeforeClose:          a.beforeClose,
@@ -811,6 +812,7 @@ func (a *App) setDataRoot(dir string, syncPolicy func(context.Context, string, s
 		nextCfg.MinimizeToTray = cur.MinimizeToTray
 		nextCfg.EnableHypervisorSwitch = cur.EnableHypervisorSwitch
 		nextCfg.HostDNSMode, nextCfg.HostDNSDoHURL = cur.HostDNSMode, cur.HostDNSDoHURL
+		nextCfg.GitHubMirrorEnabled, nextCfg.GitHubMirrorURL = cur.GitHubMirrorEnabled, cur.GitHubMirrorURL
 		nextCfg.FullscreenHotkeyEnabled = cur.FullscreenHotkeyEnabled
 		nextCfg.FullscreenHotkey = cur.FullscreenHotkey
 	} else {
@@ -829,6 +831,7 @@ func (a *App) setDataRoot(dir string, syncPolicy func(context.Context, string, s
 	}
 	a.mu.Lock()
 	a.cfg = nextCfg
+	a.syncGitHubMirrorLocked()
 	if a.guestTools != nil {
 		a.guestTools.SetHostDNSConfig(a.hostDNSConfigLocked())
 	}

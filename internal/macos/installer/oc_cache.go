@@ -193,5 +193,5 @@ func newIdleHTTPClient(idle time.Duration) *http.Client {
 		TLSHandshakeTimeout:   30 * time.Second,
 		ResponseHeaderTimeout: idle,
 	}
-	return &http.Client{Transport: tr}
+	return &http.Client{Transport: netproxy.WrapRoundTripper(tr)}
 }

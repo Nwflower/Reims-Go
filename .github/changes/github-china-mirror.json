@@ -1,0 +1,7 @@
+{
+  "group": "new",
+  "order": 0,
+  "authors": ["yxc0915"],
+  "zh": "在应用设置中新增默认关闭的「GitHub 中国镜像加速」选项，支持多组国内镜像预设、自定义 HTTPS 代理链接与一键连通性测试。",
+  "en": "Add an opt-in GitHub China mirror acceleration setting with preset mirrors, custom HTTPS proxy URLs, and a one-click connection test."
+}

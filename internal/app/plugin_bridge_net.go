@@ -47,8 +47,12 @@ func authorizePanelNetURL(mgr *plugin.Manager, pluginID, rawURL string) error {
 }
 
 func panelNetFetch(mgr *plugin.Manager, pluginID string, params map[string]any) (any, error) {
-	client := netproxy.NewClient()
-	client.Timeout = 30 * time.Second
+	// Keep plugin panel HTTP fetches strictly bound to plugin-declared net:<host>
+	// origins and headers rather than routing them through a GitHub file mirror.
+	client := &http.Client{
+		Transport: netproxy.NewTransport(),
+		Timeout:   30 * time.Second,
+	}
 	return panelNetFetchWithClient(mgr, pluginID, params, client)
 }
 

@@ -149,6 +149,7 @@ func (a *App) CompleteSetup(dir string) error {
 	st := dataroot.Open(dir, version.Version)
 	a.mu.Lock()
 	a.cfg = cfg
+	a.syncGitHubMirrorLocked()
 	a.needsSetup = false
 	a.root = st
 	a.syncClipboardStagingLocked()

@@ -127,7 +127,7 @@ func buildHTTPClient(o ParallelOptions, rawURL string, directHint bool) *http.Cl
 	// Disable HTTP/2 multiplexing so concurrent range workers open distinct TCP connections.
 	tr.ForceAttemptHTTP2 = false
 	tr.TLSNextProto = make(map[string]func(authority string, c *tls.Conn) http.RoundTripper)
-	return &http.Client{Transport: tr}
+	return &http.Client{Transport: netproxy.WrapRoundTripper(tr)}
 }
 
 type resumeState struct {

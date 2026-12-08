@@ -39,9 +39,10 @@ func NewTransport() *http.Transport {
 	return tr
 }
 
-// NewClient returns an http.Client using NewTransport.
+// NewClient returns an http.Client using NewTransport wrapped with optional
+// GitHub mirror rewriting.
 func NewClient() *http.Client {
-	return &http.Client{Transport: NewTransport()}
+	return &http.Client{Transport: WrapRoundTripper(NewTransport())}
 }
 
 // parseWindowsProxyServer parses Windows Internet Settings ProxyServer values:

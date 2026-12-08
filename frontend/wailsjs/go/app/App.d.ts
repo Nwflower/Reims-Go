@@ -11,6 +11,7 @@ import {runtime} from '../models';
 import {installer} from '../models';
 import {http} from '../models';
 import {dataroot} from '../models';
+import {netproxy} from '../models';
 
 export function AddVMSharedFolder(arg1:string,arg2:string):Promise<app.SharedFolderSettings>;
 
@@ -97,6 +98,8 @@ export function GetActiveTheme():Promise<plugin.ActiveThemePayload>;
 export function GetDefenderExclusionCommand():Promise<string>;
 
 export function GetFullscreenHotkey():Promise<app.FullscreenHotkeyStatus>;
+
+export function GetGitHubMirrorConfig():Promise<netproxy.GitHubMirrorConfig>;
 
 export function GetGuestToolsHostDNS(arg1:string):Promise<app.GuestToolsHostDNSStatus>;
 
@@ -286,6 +289,8 @@ export function SetEnableHypervisorSwitch(arg1:boolean):Promise<void>;
 
 export function SetFullscreenHotkey(arg1:app.FullscreenHotkeyConfig):Promise<app.FullscreenHotkeyStatus>;
 
+export function SetGitHubMirrorConfig(arg1:netproxy.GitHubMirrorConfig):Promise<void>;
+
 export function SetGuestPreventSleep(arg1:string,arg2:boolean):Promise<void>;
 
 export function SetGuestToolsHostDNS(arg1:string,arg2:boolean):Promise<void>;
@@ -329,6 +334,8 @@ export function SuggestLanguagePack():Promise<plugin.MarketCatalogItem>;
 export function SuspendVM(arg1:string,arg2:string):Promise<void>;
 
 export function SyncApplicationMenu(arg1:string):Promise<void>;
+
+export function TestGitHubMirror(arg1:netproxy.GitHubMirrorConfig):Promise<netproxy.GitHubMirrorTestResult>;
 
 export function TestHostDNS(arg1:guesttools.HostDNSConfig):Promise<guesttools.HostDNSTestResult>;
 

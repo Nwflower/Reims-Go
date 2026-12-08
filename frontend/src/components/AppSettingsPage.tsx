@@ -2,6 +2,13 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Check, CircleAlert, Keyboard, PowerOff, RotateCcw } from 'lucide-react'
 import '../i18n/domains/settings.gen'
 import { getLocaleOptions, I18nKey, parseAppError, t } from '../i18n'
+import {
+  CUSTOM_GITHUB_MIRROR_VALUE,
+  GITHUB_MIRROR_PRESETS,
+  isPresetGitHubMirrorURL,
+  isValidGitHubMirrorURL,
+  normalizeGitHubMirrorURL,
+} from '../lib/githubMirror'
 import { buildHypervisorSettingsView, hasHypervisorBlockingWork } from '../lib/hypervisor'
 import {
   captureFullscreenHotkeyEvent,
@@ -247,6 +254,163 @@ export const AppSettingsPage: React.FC<Props> = ({
 
   const dohSelectValue = dohCustom ? CUSTOM_DOH_VALUE : (isPresetDoHURL(dohUrl) ? dohUrl : CUSTOM_DOH_VALUE)
   const showDoHExtra = dohCustom || Boolean(dnsValidationErr) || dnsSavedHint || dnsTestResult !== null
+
+  const [savedMirrorEnabled, setSavedMirrorEnabled] = useState<boolean>(() => Boolean(config.github_mirror_enabled))
+  const [savedMirrorUrl, setSavedMirrorUrl] = useState<string>(() => normalizeGitHubMirrorURL(config.github_mirror_url))
+  const [mirrorEnabled, setMirrorEnabled] = useState<boolean>(() => Boolean(config.github_mirror_enabled))
+  const [mirrorUrl, setMirrorUrl] = useState<string>(() => normalizeGitHubMirrorURL(config.github_mirror_url))
+  const [mirrorCustom, setMirrorCustom] = useState<boolean>(() => !isPresetGitHubMirrorURL(normalizeGitHubMirrorURL(config.github_mirror_url)))
+  const [mirrorDraft, setMirrorDraft] = useState<string>(() => normalizeGitHubMirrorURL(config.github_mirror_url))
+  const [mirrorSaving, setMirrorSaving] = useState(false)
+  const [mirrorSavedHint, setMirrorSavedHint] = useState(false)
+  const [mirrorValidationErr, setMirrorValidationErr] = useState('')
+  const [mirrorTesting, setMirrorTesting] = useState(false)
+  const [mirrorTestResult, setMirrorTestResult] = useState<
+    | { ok: true; host: string; status: number; elapsedMs: number }
+    | { ok: false; reason: string }
+    | null
+  >(null)
+  const mirrorEditSeq = useRef(0)
+  const mirrorTestSeq = useRef(0)
+
+  useEffect(() => {
+    let live = true
+    const seq = ++mirrorEditSeq.current
+    mirrorTestSeq.current += 1
+    setMirrorValidationErr('')
+    setMirrorSavedHint(false)
+    setMirrorTestResult(null)
+    setMirrorTesting(false)
+    setMirrorSaving(false)
+    api.GetGitHubMirrorConfig()
+      .then((cfg) => {
+        if (!live || !cfg || mirrorEditSeq.current !== seq) return
+        const enabled = Boolean(cfg.enabled)
+        const url = normalizeGitHubMirrorURL(cfg.url)
+        setSavedMirrorEnabled(enabled)
+        setSavedMirrorUrl(url)
+        setMirrorEnabled(enabled)
+        setMirrorUrl(url)
+        setMirrorDraft(url)
+        setMirrorCustom(!isPresetGitHubMirrorURL(url))
+      })
+      .catch((e) => console.warn('[settings] GetGitHubMirrorConfig failed:', e))
+    return () => { live = false }
+  }, [config.data_root])
+
+  const resetMirrorTest = () => {
+    mirrorTestSeq.current += 1
+    setMirrorTesting(false)
+    setMirrorTestResult(null)
+  }
+
+  const saveGitHubMirror = async (nextEnabled: boolean, nextUrl: string, nextCustom: boolean) => {
+    const seq = ++mirrorEditSeq.current
+    resetMirrorTest()
+    setMirrorSaving(true)
+    setMirrorValidationErr('')
+    setMirrorSavedHint(false)
+    try {
+      await api.SetGitHubMirrorConfig({ enabled: nextEnabled, url: nextUrl })
+      if (mirrorEditSeq.current !== seq) return
+      setSavedMirrorEnabled(nextEnabled)
+      setSavedMirrorUrl(nextUrl)
+      setMirrorEnabled(nextEnabled)
+      setMirrorUrl(nextUrl)
+      setMirrorDraft(nextUrl)
+      setMirrorCustom(nextCustom)
+      setMirrorSavedHint(true)
+      onRefresh()
+    } catch (e) {
+      if (mirrorEditSeq.current === seq) {
+        onError(tr('failGeneric'), e)
+      }
+    } finally {
+      if (mirrorEditSeq.current === seq) {
+        setMirrorSaving(false)
+      }
+    }
+  }
+
+  const handleMirrorEnabledChange = (checked: boolean) => {
+    if (checked === mirrorEnabled || mirrorSaving) return
+    void saveGitHubMirror(checked, savedMirrorUrl, !isPresetGitHubMirrorURL(savedMirrorUrl))
+  }
+
+  const handleMirrorPresetChange = (val: string) => {
+    if (mirrorSaving) return
+    resetMirrorTest()
+    setMirrorSavedHint(false)
+    if (val === CUSTOM_GITHUB_MIRROR_VALUE) {
+      mirrorEditSeq.current += 1
+      setMirrorCustom(true)
+      setMirrorDraft(mirrorUrl)
+      setMirrorValidationErr('')
+      return
+    }
+    if (val !== savedMirrorUrl || mirrorEnabled !== savedMirrorEnabled) {
+      void saveGitHubMirror(mirrorEnabled, val, false)
+    } else {
+      mirrorEditSeq.current += 1
+      setMirrorCustom(false)
+      setMirrorDraft(val)
+      setMirrorValidationErr('')
+    }
+  }
+
+  const commitCustomMirror = (forceSave: boolean) => {
+    if (mirrorSaving) return
+    const raw = mirrorDraft.trim()
+    if (!isValidGitHubMirrorURL(raw)) {
+      setMirrorValidationErr(tr('githubMirrorInvalidURL'))
+      setMirrorSavedHint(false)
+      return
+    }
+    const nextUrl = normalizeGitHubMirrorURL(raw)
+    setMirrorValidationErr('')
+    if (!forceSave && nextUrl === savedMirrorUrl && mirrorEnabled === savedMirrorEnabled) return
+    setMirrorTestResult(null)
+    void saveGitHubMirror(mirrorEnabled, nextUrl, !isPresetGitHubMirrorURL(nextUrl))
+  }
+
+  const handleTestGitHubMirror = async () => {
+    if (mirrorTesting || mirrorSaving) return
+    const raw = mirrorCustom ? mirrorDraft.trim() : mirrorUrl
+    if (!isValidGitHubMirrorURL(raw)) {
+      setMirrorValidationErr(tr('githubMirrorInvalidURL'))
+      setMirrorTestResult(null)
+      return
+    }
+    const targetUrl = normalizeGitHubMirrorURL(raw)
+    const testSeq = ++mirrorTestSeq.current
+    setMirrorValidationErr('')
+    setMirrorSavedHint(false)
+    setMirrorTesting(true)
+    setMirrorTestResult(null)
+    try {
+      const res = await api.TestGitHubMirror({ enabled: true, url: targetUrl })
+      if (mirrorTestSeq.current !== testSeq) return
+      setMirrorTestResult({
+        ok: true,
+        host: res.host || targetUrl,
+        status: res.status_code ?? 200,
+        elapsedMs: res.elapsed_ms ?? 0,
+      })
+    } catch (e) {
+      if (mirrorTestSeq.current !== testSeq) return
+      const parsed = parseAppError(e)
+      setMirrorTestResult({ ok: false, reason: parsed.summary || String(e) })
+    } finally {
+      if (mirrorTestSeq.current === testSeq) {
+        setMirrorTesting(false)
+      }
+    }
+  }
+
+  const mirrorSelectValue = mirrorCustom
+    ? CUSTOM_GITHUB_MIRROR_VALUE
+    : (isPresetGitHubMirrorURL(mirrorUrl) ? mirrorUrl : CUSTOM_GITHUB_MIRROR_VALUE)
+  const showMirrorExtra = mirrorCustom || Boolean(mirrorValidationErr) || mirrorSavedHint || mirrorTestResult !== null
 
   const forceQuit = async () => {
     try {
@@ -792,6 +956,118 @@ export const AppSettingsPage: React.FC<Props> = ({
               </div>
             )}
           </div>
+          <div className="row">
+            <div className="row-main">
+              <div className="row-title">{tr('githubMirrorTitle')}</div>
+              <div className="row-sub">
+                {tr(mirrorEnabled ? 'githubMirrorOnSub' : 'githubMirrorOffSub')}
+              </div>
+            </div>
+            <div className="row-right">
+              <Switch
+                label={tr('githubMirrorTitle')}
+                disabled={mirrorSaving}
+                checked={mirrorEnabled}
+                onChange={handleMirrorEnabledChange}
+              />
+            </div>
+          </div>
+          {mirrorEnabled && (
+            <div className="row row-stack">
+              <div className="row-head">
+                <div className="row-main">
+                  <div className="row-title">{tr('githubMirrorEndpointTitle')}</div>
+                  <div className="row-sub">{tr('githubMirrorEndpointSub')}</div>
+                </div>
+                <div className="row-right">
+                  <PopupSelect
+                    label={tr('githubMirrorEndpointTitle')}
+                    value={mirrorSelectValue}
+                    onChange={handleMirrorPresetChange}
+                    options={[
+                      ...GITHUB_MIRROR_PRESETS.map((p) => ({
+                        value: p.url,
+                        label: tr(p.labelKey),
+                        detail: p.host,
+                      })),
+                      { value: CUSTOM_GITHUB_MIRROR_VALUE, label: tr('githubMirrorPresetCustom') },
+                    ]}
+                  />
+                  <Button busy={mirrorTesting} disabled={mirrorSaving} onClick={() => void handleTestGitHubMirror()}>
+                    {tr(mirrorTesting ? 'githubMirrorTesting' : 'githubMirrorTest')}
+                  </Button>
+                </div>
+              </div>
+              {showMirrorExtra && (
+                <div className="host-dns-extra">
+                  {mirrorCustom && (
+                    <div className="host-dns-custom">
+                      <input
+                        className="input rg-p-input mono"
+                        type="url"
+                        value={mirrorDraft}
+                        spellCheck={false}
+                        autoComplete="off"
+                        placeholder={tr('githubMirrorCustomPlaceholder')}
+                        aria-label={tr('githubMirrorEndpointTitle')}
+                        aria-invalid={mirrorValidationErr ? true : undefined}
+                        onChange={(e) => {
+                          setMirrorDraft(e.target.value)
+                          setMirrorValidationErr('')
+                          setMirrorSavedHint(false)
+                          resetMirrorTest()
+                        }}
+                        onBlur={() => commitCustomMirror(false)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault()
+                            commitCustomMirror(true)
+                          }
+                        }}
+                      />
+                      <Button
+                        busy={mirrorSaving}
+                        disabled={mirrorSaving || !mirrorDraft.trim()}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => commitCustomMirror(true)}
+                      >
+                        {tr('save')}
+                      </Button>
+                    </div>
+                  )}
+                  {mirrorValidationErr && (
+                    <div className="host-dns-feedback danger-text" role="alert">
+                      <CircleAlert size={13} aria-hidden="true" />
+                      <span>{mirrorValidationErr}</span>
+                    </div>
+                  )}
+                  {!mirrorValidationErr && mirrorSavedHint && (
+                    <div className="host-dns-feedback ok-text" role="status">
+                      <Check size={13} aria-hidden="true" />
+                      <span>{tr('githubMirrorSaved')}</span>
+                    </div>
+                  )}
+                  {mirrorTestResult && (
+                    <div
+                      className={`host-dns-feedback ${mirrorTestResult.ok ? 'ok-text' : 'danger-text'}`}
+                      role={mirrorTestResult.ok ? 'status' : 'alert'}
+                    >
+                      {mirrorTestResult.ok ? <Check size={13} aria-hidden="true" /> : <CircleAlert size={13} aria-hidden="true" />}
+                      <span className={mirrorTestResult.ok ? 'mono' : undefined}>
+                        {mirrorTestResult.ok
+                          ? tr('githubMirrorTestOK', {
+                              host: mirrorTestResult.host,
+                              status: mirrorTestResult.status,
+                              ms: mirrorTestResult.elapsedMs,
+                            })
+                          : tr('githubMirrorTestFailed', { reason: mirrorTestResult.reason })}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
           <div className="row">
             <div className="row-main">
               <div className="row-title">{tr('forceQuitAppTitle')}</div>

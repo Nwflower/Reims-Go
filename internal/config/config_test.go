@@ -177,3 +177,76 @@ func TestHypervisorSwitchDefaultsOffAndRoundTrips(t *testing.T) {
 		t.Fatalf("expected EnableHypervisorSwitch=true after opting in")
 	}
 }
+
+func TestGitHubMirrorUpgradeCompatibilityAndRoundTrip(t *testing.T) {
+	// Fresh install defaults to disabled and empty URL.
+	def := Default()
+	if def.GitHubMirrorEnabled || def.GitHubMirrorURL != "" {
+		t.Fatalf("Default() mirror = (%v, %q), want (false, \"\")", def.GitHubMirrorEnabled, def.GitHubMirrorURL)
+	}
+
+	// Legacy v0.2.16 config without mirror fields must stay disabled on upgrade.
+	legacyDir := t.TempDir()
+	legacyPath := filepath.Join(legacyDir, "reims-go.json")
+	legacyJSON := `{
+  "data_root": "` + filepath.ToSlash(legacyDir) + `",
+  "locale": "zh-CN",
+  "auto_pin_pcores": false,
+  "runtime_channel": "alpha",
+  "host_dns_mode": "doh",
+  "host_dns_doh_url": "https://dns.alidns.com/dns-query"
+}`
+	if err := os.WriteFile(legacyPath, []byte(legacyJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(legacyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.GitHubMirrorEnabled || loaded.GitHubMirrorURL != "" {
+		t.Fatalf("legacy upgrade mirror = (%v, %q), want (false, \"\")", loaded.GitHubMirrorEnabled, loaded.GitHubMirrorURL)
+	}
+	if loaded.HostDNSMode != "doh" || loaded.RuntimeChannel != "alpha" || loaded.AutoPinPCores {
+		t.Fatalf("legacy unrelated fields altered: %+v", loaded)
+	}
+
+	// Explicit opt-in persists and round-trips cleanly.
+	loaded.GitHubMirrorEnabled = true
+	loaded.GitHubMirrorURL = "https://ghfast.top"
+	if err := Save(legacyPath, loaded); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := Load(legacyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reloaded.GitHubMirrorEnabled || reloaded.GitHubMirrorURL != "https://ghfast.top" {
+		t.Fatalf("reloaded mirror = (%v, %q), want (true, https://ghfast.top)", reloaded.GitHubMirrorEnabled, reloaded.GitHubMirrorURL)
+	}
+
+	// Explicit disable preserves the stored mirror URL.
+	reloaded.GitHubMirrorEnabled = false
+	if err := Save(legacyPath, reloaded); err != nil {
+		t.Fatal(err)
+	}
+	disabled, err := Load(legacyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if disabled.GitHubMirrorEnabled || disabled.GitHubMirrorURL != "https://ghfast.top" {
+		t.Fatalf("disabled mirror = (%v, %q), want (false, https://ghfast.top)", disabled.GitHubMirrorEnabled, disabled.GitHubMirrorURL)
+	}
+
+	// Type-mismatched optional fields fall back safely without breaking config load.
+	badPath := filepath.Join(t.TempDir(), "reims-go.json")
+	if err := os.WriteFile(badPath, []byte(`{"auto_pin_pcores":false,"github_mirror_enabled":"yes","github_mirror_url":123}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tol, err := Load(badPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tol.GitHubMirrorEnabled || tol.GitHubMirrorURL != "" || tol.AutoPinPCores {
+		t.Fatalf("tolerant load = %+v", tol)
+	}
+}

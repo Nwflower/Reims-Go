@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 0,
+  "authors": [ "gdufe-GMTech" ],
+  "zh": "桥接模式下客体暂时不接收数据时保持转发通道，不再因写超时断开重连。开机闪退的完全修复还需要包含 QEMU 修复的运行时。[#241](https://github.com/Nwflower/Reims-Go/issues/241)",
+  "en": "Keep the bridge forwarding channel open when the guest is temporarily not receiving instead of dropping it on a write timeout. Fully fixing the boot crash needs a runtime that carries the QEMU fix. [#241](https://github.com/Nwflower/Reims-Go/issues/241)"
+}

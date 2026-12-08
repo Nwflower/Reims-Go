@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -19,6 +20,10 @@ import (
 )
 
 const bridgeSendQueueSize = 512
+
+// writeStallTimeout 是单帧写超时。QEMU 在客体 RX 队列没有可用缓冲时主动停止读取通道，
+// 期间写会阻塞；超时后丢帧而不是关闭通道，等对端恢复读取。
+const writeStallTimeout = 30 * time.Second
 
 type Config struct {
 	AdapterGUID  string
@@ -544,10 +549,17 @@ func (b *Bridge) writeFrame(buf, frame []byte) {
 	}
 	binary.BigEndian.PutUint32(packet, uint32(len(frame)))
 	copy(packet[4:], frame)
-	_ = conn.SetWriteDeadline(time.Now().Add(time.Second))
+	// 客体暂时不接收时 QEMU 会停止读取该通道，这是正常流控而不是链路故障。
+	// 整帧都没有写出去就丢掉这一帧继续，不关闭通道；部分写出后出错会让长度头与
+	// 帧体错位，仍按故障关闭。
+	_ = conn.SetWriteDeadline(time.Now().Add(writeStallTimeout))
 	for len(packet) > 0 {
 		n, err := conn.Write(packet)
 		if err != nil {
+			if n == 0 && errors.Is(err, os.ErrDeadlineExceeded) {
+				b.dropped.Add(1)
+				return
+			}
 			conn.Close()
 			return
 		}

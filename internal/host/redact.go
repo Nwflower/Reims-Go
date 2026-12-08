@@ -9,7 +9,7 @@ import (
 var (
 	reLogMac      = regexp.MustCompile(`(?i)\b(mac(?:_?address)?[\s:=]+)["']?[0-9a-f]{2}(?:[:-][0-9a-f]{2}){5}["']?`)
 	reLogSerialKV = regexp.MustCompile(`(?i)\b((?:system)?serial(?:_?number)?\s*[:=]\s*|mlb\s*[:=]\s*|(?:sm|system[_-]?)?uuid\s*[:=]\s*|rom\s*[:=]\s*)["']?[A-Za-z0-9-]{8,}["']?`)
-	reLogSerialSp = regexp.MustCompile(`(?i)\b(serial\s+)["']?(?-i:[A-Z0-9]{8,})["']?`)
+	reLogSerialSp = regexp.MustCompile(`(?i)\b(serial\s+(?:is\s+)?)["']?(?-i:[A-Z0-9]{8,})["']?`)
 	reLogOSK      = regexp.MustCompile(`(?i)\b(osk\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,"']+)`)
 	reLogBearer   = regexp.MustCompile(`(?i)((?:Bearer|Basic|Authorization:\s*token)\s+)[A-Za-z0-9._~+/=-]{16,}`)
 	reLogTokenKV  = regexp.MustCompile(`(?i)((?:REIMS_TOKEN|GITHUB_TOKEN|access_token|auth_token|token|"token")\s*[:=]\s*["']?)[A-Za-z0-9._~+/-]{16,}(["']?)`)

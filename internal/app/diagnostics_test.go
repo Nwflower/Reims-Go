@@ -252,6 +252,11 @@ func TestRedactDiagnosticsWindowsPathBoundaries(t *testing.T) {
 		{`Could not open 'D:\O'Brien\boot.qcow2': access denied`, `Could not open '[redacted]': access denied`},
 		{`file=D:/vm/backups,other=[E:\Private Backup]; (F:\Runtime)`, "file=[redacted],other=[[redacted]]; ([redacted])"},
 		{"D:\\first\r\nE:\\second", "[redacted]\r\n[redacted]"},
+		{`-serial "file:F:\\VMs\\macos26\\logs\\serial.log"`, `-serial "file:[redacted]"`},
+		{`-qmp "unix:F:\\VMs\\macos26\\qmp.sock,server=on,wait=off"`, `-qmp "unix:[redacted],server=on,wait=off"`},
+		{`-serial file:D:\VM Logs\serial.log -m 8G`, "-serial file:[redacted] -m 8G"},
+		{`-qmp unix:\\server\private-share\qmp.sock,server=on`, "-qmp unix:[redacted],server=on"},
+		{`GET file://example.test/runtime.zip -serial file:D:\logs\serial.log`, `GET file://example.test/runtime.zip -serial file:[redacted]`},
 	} {
 		if got := redact(tc.input); got != tc.want {
 			t.Errorf("redact(%q) = %q, want %q", tc.input, got, tc.want)

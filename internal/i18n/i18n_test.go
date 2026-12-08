@@ -379,6 +379,10 @@ func TestPR10ReviewHardeningRegressions(t *testing.T) {
 	if strings.Contains(ce.RawDetail, "FAKE0000TEST") || strings.Contains(ce.RawDetail, "AA-BB-CC-DD-EE-FF") {
 		t.Fatalf("serial or hyphenated MAC leaked: %q", ce.RawDetail)
 	}
+	serialIs := NewCodedError(EnUS, "E_TEST", "err.clone.source_running", Vars{"name": "VM"}, errors.New("OpenCore presents the VM as an iMac20,1; its serial is C02FDGY9PN5T"))
+	if strings.Contains(serialIs.RawDetail, "C02FDGY9PN5T") || !strings.Contains(serialIs.RawDetail, "its serial is [redacted]") {
+		t.Fatalf("serial after \"is\" leaked: %q", serialIs.RawDetail)
+	}
 
 	// 2. UTF-8-safe truncation of multi-byte CJK raw details.
 	cjkDetail := ce.WithDetail(strings.Repeat("汉", 4000))

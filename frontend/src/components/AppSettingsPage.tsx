@@ -993,7 +993,12 @@ export const AppSettingsPage: React.FC<Props> = ({
                       { value: CUSTOM_GITHUB_MIRROR_VALUE, label: tr('githubMirrorPresetCustom') },
                     ]}
                   />
-                  <Button busy={mirrorTesting} disabled={mirrorSaving} onClick={() => void handleTestGitHubMirror()}>
+                  <Button
+                    busy={mirrorTesting}
+                    disabled={mirrorSaving}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => void handleTestGitHubMirror()}
+                  >
                     {tr(mirrorTesting ? 'githubMirrorTesting' : 'githubMirrorTest')}
                   </Button>
                 </div>

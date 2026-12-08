@@ -25,9 +25,9 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ title, description
   return (
     <Alert.Root open onOpenChange={(open) => { if (!open) onCancel() }}>
       <Alert.Portal>
-        <Alert.Overlay className="overlay" />
+        <Alert.Overlay className="overlay overlay-confirm" />
         <Alert.Content
-          className="dialog rg-p-dialog sm"
+          className="dialog rg-p-dialog sm dialog-confirm"
           data-tone={tone}
           onCloseAutoFocus={(e) => {
             e.preventDefault()

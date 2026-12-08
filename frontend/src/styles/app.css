@@ -933,6 +933,7 @@ button.status-issue + .status-metric { margin-left: 6px; }
    compositing), where per-frame CPU Gaussian blur over modals/overlays stutters
    badly during enter animations and inner scrolling. */
 .overlay { position: fixed; inset: 0; background: var(--scrim); z-index: 40; }
+.overlay-confirm { z-index: 44; }
 .dialog {
   position: fixed; z-index: 41; left: 50%; top: 50%; transform: translate(-50%, -50%);
   width: 720px; max-width: calc(100vw - 48px); max-height: calc(100vh - 80px);
@@ -941,6 +942,8 @@ button.status-issue + .status-metric { margin-left: 6px; }
   border: 1px solid var(--border); border-radius: var(--r-xl);
   box-shadow: var(--shadow-overlay), var(--highlight-top);
 }
+.dialog-confirm { z-index: 45; }
+.sla-dialog-actions { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-2); }
 .dialog.sm { width: 420px; }
 .dialog.md { width: 480px; }
 .dialog-prose { font-size: var(--fs-13); color: var(--text-2); line-height: 1.55; gap: var(--sp-3); }

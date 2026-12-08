@@ -1,0 +1,7 @@
+{
+  "group": "improvements",
+  "order": 0,
+  "authors": ["icaruszezen"],
+  "zh": "启用自动安装或首启预配置时移除表单内协议开关，点击「创建」或「开始自动安装」后改为弹窗确认 Apple 软件许可协议，同意后直接进入后续步骤，同时为预置本地账户字段补充行内校验提示。",
+  "en": "Replace the inline Apple Software License Agreement toggle in the Create VM wizard and VM auto-install panel with a confirmation dialog on Create or Start auto-install that proceeds immediately upon acceptance, and add inline validation feedback for pre-configured local account fields."
+}

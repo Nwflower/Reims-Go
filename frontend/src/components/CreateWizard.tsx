@@ -53,7 +53,8 @@ import { Button, IconButton } from '../ui/controls'
 import { NumberField, OptionCards, PopupSelect, RangeField, ScreenArt, Segmented, SetGroup, SetRow, Switch } from '../ui/settings'
 import { Modal } from '../ui/dialog'
 import { api } from '../wails'
-import { AutoInstallDraftFields, defaultAutoInstallDraft, validateAutoInstallDraft } from '../lib/autoInstallDraft'
+import { AutoInstallDraftFields, defaultAutoInstallDraft, getAutoInstallFieldErrors, requiresAppleSLAConfirmation } from '../lib/autoInstallDraft'
+import { AppleSLAConfirmDialog } from './AppleSLAConfirmDialog'
 import { AutoInstallOCRStatusRow, AutoInstallPreflightFields } from './AutoInstallPanel'
 
 const SchemaForm = lazy(() => import('./SchemaForm').then((m) => ({ default: m.SchemaForm })))
@@ -121,6 +122,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, drivers, fixedMode
   const [dependencyBusy, setDependencyBusy] = useState(false)
   const [dependencyRefresh, setDependencyRefresh] = useState(0)
   const [autoDraft, setAutoDraft] = useState<AutoInstallDraftFields>(() => defaultAutoInstallDraft())
+  const [slaConfirmOpen, setSlaConfirmOpen] = useState(false)
   const [validationRefresh, setValidationRefresh] = useState(0)
 
   const armImageTask = [...tasks].reverse().find((task) => task.installer_kind === 'arm-ipsw')
@@ -290,10 +292,18 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, drivers, fixedMode
   const autoInstallSupported = provisionSupported && !!macAutoInstaller
   const provisionActive = provisionSupported && autoDraft.enabled
   const autoInstallActive = autoInstallSupported && autoDraft.autoInstall
-  const autoInstallValid = (!provisionActive && !autoInstallActive) || validateAutoInstallDraft(autoDraft, true)
+  const provisionErrorCount = provisionActive ? Object.keys(getAutoInstallFieldErrors(autoDraft)).length : 0
+  const provisionFieldsValid = provisionErrorCount === 0
+  const needsSLAConfirm = requiresAppleSLAConfirmation(provisionActive, autoInstallActive)
+  const createBlocked = dependencyBusy || checking || !!err || issues.length > 0 || !cmdPreview || networkBlocked || !provisionFieldsValid
+  const totalIssues = issues.length + provisionErrorCount
 
-  const handleCreate = () => {
-    if (dependencyBusy || networkBlocked || !autoInstallValid) return
+  useEffect(() => {
+    if (step !== REVIEW_STEP || !needsSLAConfirm) setSlaConfirmOpen(false)
+  }, [step, needsSLAConfirm])
+
+  const submitCreate = (slaAccepted: boolean) => {
+    if (createBlocked) return
     const payload = buildPayload()
     const savedDraft: WizardDraft = { opts: effectiveOpts, step: REVIEW_STEP, manualResolution: manualResolutionPicked }
     const provisionReq: ProvisionRequest | undefined = provisionActive
@@ -302,7 +312,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, drivers, fixedMode
           account_name: autoDraft.accountName.trim().toLowerCase(),
           password: autoDraft.password,
           appearance: autoDraft.appearance,
-          sla_accepted: autoDraft.slaAccepted,
+          sla_accepted: slaAccepted,
           install_guest_tools: autoDraft.installGuestTools,
         }
       : undefined
@@ -317,7 +327,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, drivers, fixedMode
         account_name: provisionActive ? autoDraft.accountName.trim().toLowerCase() : '',
         password: provisionActive ? autoDraft.password : '',
         appearance: provisionActive ? autoDraft.appearance : undefined,
-        sla_accepted: autoDraft.slaAccepted,
+        sla_accepted: slaAccepted,
         save_unlock_credential: provisionActive && autoDraft.saveUnlockCredential,
         install_guest_tools: provisionActive ? autoDraft.installGuestTools : undefined,
         start_vm_if_stopped: true,
@@ -326,6 +336,15 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, drivers, fixedMode
       return
     }
     onSubmit(payload, savedDraft, undefined, provisionReq)
+  }
+
+  const handleCreate = () => {
+    if (createBlocked) return
+    if (needsSLAConfirm) {
+      setSlaConfirmOpen(true)
+      return
+    }
+    submitCreate(false)
   }
   const issueSteps = new Set(reviewed ? issues.map(stepOfIssue) : [])
 
@@ -342,7 +361,8 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, drivers, fixedMode
   const restoreTask = driverCreating ? findRunningRestoreTask(tasks, driverID, opts.name) : undefined
 
   return (
-    <Modal className="wizard-dialog" title={tr('wizardTitle')} closeLabel={tr('close')} dismissable={!driverCreating} onClose={onClose}>
+    <>
+    <Modal className="wizard-dialog" title={tr('wizardTitle')} closeLabel={tr('close')} dismissable={!driverCreating && !slaConfirmOpen} onClose={onClose}>
       {legacyDriver && <nav className="wizard-steps" aria-label={tr('wizardTitle')}>
         {steps.map((key, idx) => {
           const n = idx + 1
@@ -859,6 +879,7 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, drivers, fixedMode
             captureSupported={captureSupported}
             networkUplink={networkAdapters?.find((adapter) => adapter.guid === opts.uplink_guid)?.name}
             issues={issues}
+            provisionErrorCount={provisionErrorCount}
             checking={checking}
             command={cmdPreview}
             provisionSupported={provisionSupported}
@@ -920,8 +941,8 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, drivers, fixedMode
         ) : (
           <Button
             variant="primary"
-            disabled={dependencyBusy || checking || !!err || issues.length > 0 || !cmdPreview || networkBlocked || !autoInstallValid}
-            title={!autoInstallValid ? tr('autoInstallSLAConfirm') : tr('createStartedHint')}
+            disabled={createBlocked}
+            title={totalIssues > 0 ? tr('issuesCount', { n: totalIssues }) : tr('createStartedHint')}
             onClick={handleCreate}
           >
             {tr('createNow')}
@@ -929,6 +950,18 @@ export const CreateWizard: React.FC<Props> = ({ locale, host, drivers, fixedMode
         )}
       </div>
     </Modal>
+    {slaConfirmOpen && (
+      <AppleSLAConfirmDialog
+        locale={locale}
+        confirmLabel={tr('appleSLAConfirmCreate')}
+        onCancel={() => setSlaConfirmOpen(false)}
+        onConfirm={() => {
+          setSlaConfirmOpen(false)
+          submitCreate(true)
+        }}
+      />
+    )}
+    </>
   )
 }
 
@@ -939,6 +972,7 @@ interface ReviewProps {
   opts: CreateOpts
   captureSupported: boolean
   issues: ValidationIssue[]
+  provisionErrorCount: number
   checking: boolean
   command: string
   provisionSupported: boolean
@@ -957,7 +991,7 @@ type Row = { label: string; value: string; mono?: boolean }
 const fileName = (p?: string) => (p ?? '').split(/[\\/]/).pop() || (p ?? '')
 
 /** Step ⑤: what will be created, grouped by the step that set it, with the CLI equivalent folded away. */
-const Review: React.FC<ReviewProps> = ({ locale, host, opts, captureSupported, issues, checking, command, provisionSupported, autoInstaller, autoDraft, onAutoDraft, onEdit, onName, onDir, onPickDir, onStartAfter, networkUplink }) => {
+const Review: React.FC<ReviewProps> = ({ locale, host, opts, captureSupported, issues, provisionErrorCount, checking, command, provisionSupported, autoInstaller, autoDraft, onAutoDraft, onEdit, onName, onDir, onPickDir, onStartAfter, networkUplink }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const [copied, setCopied] = useState(false)
   const onOff = (b?: boolean) => tr(b ? 'summaryOn' : 'off')
@@ -1095,7 +1129,7 @@ const Review: React.FC<ReviewProps> = ({ locale, host, opts, captureSupported, i
               />
             }
           />
-          {autoDraft.enabled ? (
+          {autoDraft.enabled && (
             <AutoInstallPreflightFields
               locale={locale}
               provider={autoInstaller}
@@ -1106,27 +1140,14 @@ const Review: React.FC<ReviewProps> = ({ locale, host, opts, captureSupported, i
               draft={autoDraft}
               onChange={onAutoDraft}
             />
-          ) : (
-            !!autoInstaller && autoDraft.autoInstall && (
-              <SetRow
-                title={tr('autoInstallSLAConfirm')}
-                control={
-                  <Switch
-                    label={tr('autoInstallSLAConfirm')}
-                    checked={autoDraft.slaAccepted}
-                    onChange={(slaAccepted) => onAutoDraft({ ...autoDraft, slaAccepted })}
-                  />
-                }
-              />
-            )
           )}
         </SetGroup>
       )}
 
-      {checking && issues.length === 0 ? (
+      {checking && issues.length + provisionErrorCount === 0 ? (
         <div className="review-status">{tr('validationChecking')}</div>
-      ) : issues.length > 0 ? (
-        <div className="review-status bad"><CircleAlert size={14} />{tr('issuesCount', { n: issues.length })}</div>
+      ) : issues.length + provisionErrorCount > 0 ? (
+        <div className="review-status bad"><CircleAlert size={14} />{tr('issuesCount', { n: issues.length + provisionErrorCount })}</div>
       ) : (
         <div className="review-status ok"><CircleCheck size={14} />{tr('validationPassed')}</div>
       )}

@@ -1,11 +1,12 @@
 import { Copy, Pause, Play, RotateCw, Square } from 'lucide-react'
 import React, { useEffect, useState } from 'react'
 import { I18nKey, t } from '../i18n'
-import { AutoInstallDraftFields, defaultAutoInstallDraft, validateAutoInstallDraft } from '../lib/autoInstallDraft'
+import { AutoInstallDraftFields, defaultAutoInstallDraft, getAutoInstallFieldErrors, validateAutoInstallCredentials } from '../lib/autoInstallDraft'
 import { AutoInstallerProviderView, AutoInstallStartRequest, AutoInstallStatus, Locale } from '../types'
 import { Button } from '../ui/controls'
 import { Segmented, SetGroup, SetRow, Switch } from '../ui/settings'
 import { api } from '../wails'
+import { AppleSLAConfirmDialog } from './AppleSLAConfirmDialog'
 
 interface OCRRowProps {
   locale: Locale
@@ -92,7 +93,6 @@ interface FieldsProps {
   showPluginFields?: boolean
   showOCRRow?: boolean
   showGuestToolsOption?: boolean
-  showSLARow?: boolean
   guestLang: string
   draft: AutoInstallDraftFields
   onChange: (next: AutoInstallDraftFields) => void
@@ -100,11 +100,12 @@ interface FieldsProps {
 }
 
 export const AutoInstallPreflightFields: React.FC<FieldsProps> = ({
-  locale, provider, showPluginFields = true, showOCRRow = true, showGuestToolsOption = false, showSLARow = true, guestLang, draft, onChange, onError,
+  locale, provider, showPluginFields = true, showOCRRow = true, showGuestToolsOption = false, guestLang, draft, onChange, onError,
 }) => {
   const tr = (k: I18nKey, vars?: Record<string, string | number>) => t(locale, k, vars)
   const pluginActive = !!provider && showPluginFields
   const set = (patch: Partial<AutoInstallDraftFields>) => onChange({ ...draft, ...patch })
+  const fieldErrors = getAutoInstallFieldErrors(draft)
 
   return (
     <>
@@ -113,6 +114,7 @@ export const AutoInstallPreflightFields: React.FC<FieldsProps> = ({
       )}
       <SetRow
         title={tr('autoInstallFullName')}
+        error={fieldErrors.fullName ? tr(fieldErrors.fullName) : undefined}
         control={
           <input
             className="input rg-p-input"
@@ -125,6 +127,7 @@ export const AutoInstallPreflightFields: React.FC<FieldsProps> = ({
       />
       <SetRow
         title={tr('autoInstallAccountName')}
+        error={fieldErrors.accountName ? tr(fieldErrors.accountName) : undefined}
         control={
           <input
             className="input rg-p-input"
@@ -137,6 +140,7 @@ export const AutoInstallPreflightFields: React.FC<FieldsProps> = ({
       />
       <SetRow
         title={tr('autoInstallPassword')}
+        error={fieldErrors.password ? tr(fieldErrors.password) : undefined}
         control={
           <input
             type="password"
@@ -188,18 +192,6 @@ export const AutoInstallPreflightFields: React.FC<FieldsProps> = ({
           }
         />
       )}
-      {showSLARow && (
-        <SetRow
-          title={tr('autoInstallSLAConfirm')}
-          control={
-            <Switch
-              label={tr('autoInstallSLAConfirm')}
-              checked={draft.slaAccepted}
-              onChange={(slaAccepted) => set({ slaAccepted })}
-            />
-          }
-        />
-      )}
     </>
   )
 }
@@ -223,6 +215,7 @@ export const VMAutoInstallPanel: React.FC<VMCardProps> = ({
   const [status, setStatus] = useState<AutoInstallStatus | null>(null)
   const [expanded, setExpanded] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [slaConfirmOpen, setSlaConfirmOpen] = useState(false)
   const [draft, setDraft] = useState<AutoInstallDraftFields>(() => defaultAutoInstallDraft())
 
   const refreshStatus = async (isAlive?: () => boolean) => {
@@ -237,6 +230,7 @@ export const VMAutoInstallPanel: React.FC<VMCardProps> = ({
 
   useEffect(() => {
     setStatus(null)
+    setSlaConfirmOpen(false)
   }, [provider.plugin_id, driverID, vmName])
 
   const active = status?.status === 'running' || status?.status === 'paused_for_user'
@@ -262,13 +256,20 @@ export const VMAutoInstallPanel: React.FC<VMCardProps> = ({
     }
   }, [active, provider.plugin_id, driverID, vmName])
 
-  const canStart = validateAutoInstallDraft(draft, true)
+  const credentialsValid = validateAutoInstallCredentials(draft)
 
-  const start = async () => {
-    if (!canStart) {
+  const requestStart = () => {
+    if (busy) return
+    if (!credentialsValid) {
       if (!expanded) setExpanded(true)
       return
     }
+    setSlaConfirmOpen(true)
+  }
+
+  const confirmStart = async () => {
+    setSlaConfirmOpen(false)
+    if (busy || !credentialsValid) return
     setBusy(true)
     try {
       const fullMode = draft.enabled
@@ -282,7 +283,7 @@ export const VMAutoInstallPanel: React.FC<VMCardProps> = ({
         account_name: fullMode ? draft.accountName.trim().toLowerCase() : '',
         password: fullMode ? draft.password : '',
         appearance: fullMode ? draft.appearance : undefined,
-        sla_accepted: draft.slaAccepted,
+        sla_accepted: true,
         save_unlock_credential: fullMode && draft.saveUnlockCredential,
         start_vm_if_stopped: true,
       }
@@ -383,7 +384,7 @@ export const VMAutoInstallPanel: React.FC<VMCardProps> = ({
                   {tr(expanded ? 'autoInstallHideOptions' : 'autoInstallOptions')}
                 </Button>
                 {!expanded && (
-                  <Button variant="primary" icon={<Play size={14} />} disabled={busy} onClick={() => void start()}>
+                  <Button variant="primary" icon={<Play size={14} />} disabled={busy} onClick={requestStart}>
                     {tr('autoInstallStart')}
                   </Button>
                 )}
@@ -411,7 +412,6 @@ export const VMAutoInstallPanel: React.FC<VMCardProps> = ({
               locale={locale}
               provider={provider}
               showOCRRow={false}
-              showSLARow={false}
               guestLang={guestLang}
               draft={draft}
               onChange={setDraft}
@@ -419,24 +419,23 @@ export const VMAutoInstallPanel: React.FC<VMCardProps> = ({
             />
           )}
           <SetRow
-            title={tr('autoInstallSLAConfirm')}
-            control={
-              <Switch
-                label={tr('autoInstallSLAConfirm')}
-                checked={draft.slaAccepted}
-                onChange={(slaAccepted) => setDraft((d) => ({ ...d, slaAccepted }))}
-              />
-            }
-          />
-          <SetRow
             title=""
             control={
-              <Button variant="primary" disabled={busy || !canStart} onClick={() => void start()}>
+              <Button variant="primary" disabled={busy || !credentialsValid} onClick={requestStart}>
                 {tr('autoInstallStart')}
               </Button>
             }
           />
         </>
+      )}
+      {slaConfirmOpen && (
+        <AppleSLAConfirmDialog
+          locale={locale}
+          confirmLabel={tr('appleSLAConfirmStart')}
+          onCancel={() => setSlaConfirmOpen(false)}
+          onConfirm={() => { void confirmStart() }}
+          onError={onError}
+        />
       )}
     </SetGroup>
   )

@@ -1,0 +1,7 @@
+{
+  "group": "improvements",
+  "order": 0,
+  "authors": ["luluandpipi"],
+  "zh": "侧边栏的「内核」项在宿主机就绪后不再显示状态圆点，需要处理时仍显示圆点。",
+  "en": "The sidebar Engine entry no longer shows a status dot once the host is ready, and still shows one when attention is needed."
+}

@@ -324,8 +324,8 @@ export const Sidebar: React.FC<Props> = ({
             tr('sidebarHost'),
             <Cpu size={13} />,
             'nav-icon-host',
-            tr(hostReady ? 'hostReady' : 'hostNeedsAction'),
-            hostReady ? 'running' : 'warn',
+            hostReady ? '' : tr('hostNeedsAction'),
+            hostReady ? null : 'warn',
           )}
           {navBtn(
             SETTINGS_ID,

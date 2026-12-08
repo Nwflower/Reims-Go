@@ -149,7 +149,7 @@ export const AppSettingsPage: React.FC<Props> = ({
   const pickDataRoot = (action: 'choose' | 'migrate') => guard(async () => {
     setDataRootAction(action)
     try {
-      const dir = await api.PickDirectory(tr(action === 'choose' ? 'hostDataRoot' : 'dataRootMigrationPick'))
+      const dir = await api.PickDirectory(tr(action === 'choose' ? 'dataRootSwitchAction' : 'dataRootMigrationPick'))
       if (!dir) return
       if (action === 'migrate') setMigrationTarget(dir)
       else await api.SetDataRoot(dir)
@@ -729,11 +729,24 @@ export const AppSettingsPage: React.FC<Props> = ({
             <div className="row-main">
               <div className="row-title">{tr('hostDataRoot')}</div>
               <div className="row-sub mono path-text" title={config.data_root}>{config.data_root}</div>
+              <div className="row-sub" id="data-root-switch-hint">{tr('dataRootSwitchSub')}</div>
+            </div>
+            <div className="row-right">
+              <Button busy={dataRootAction === 'choose'} disabled={hotkeyBusy || migrating} aria-describedby="data-root-switch-hint" onClick={pickDataRoot('choose')}>
+                {tr('dataRootSwitchAction')}
+              </Button>
+            </div>
+          </div>
+          <div className="row">
+            <div className="row-main">
+              <div className="row-title">{tr('dataRootMigrationTitle')}</div>
+              <div className="row-sub" id="data-root-migration-hint">{tr('dataRootMigrationSub')}</div>
               {blockingVM && <div className="row-sub warn-text">{tr('dataRootMigrationStop', { name: blockingVM.name })}</div>}
             </div>
             <div className="row-right">
-              <Button busy={dataRootAction === 'choose'} disabled={hotkeyBusy || migrating} onClick={pickDataRoot('choose')}>{tr('choose')}</Button>
-              <Button busy={migrating} disabled={hotkeyBusy || !!dataRootAction || !!blockingVM} onClick={pickDataRoot('migrate')}>{tr('dataRootMigrationAction')}</Button>
+              <Button busy={migrating} disabled={hotkeyBusy || !!dataRootAction || !!blockingVM} aria-describedby="data-root-migration-hint" onClick={pickDataRoot('migrate')}>
+                {tr('dataRootMigrationAction')}
+              </Button>
             </div>
           </div>
           <div className="row">

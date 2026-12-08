@@ -242,7 +242,10 @@ func isDiagnosticsSensitiveField(key string) bool {
 }
 
 var (
-	diagnosticsPathStart           = regexp.MustCompile(`(?i)(?:^|[\s"'=(,\[])([a-z]:[/\\]|(?:\\\\|//)[^/\\\s"'=,;()\[\]]+[/\\]|\[redacted\][/\\])`)
+	// QEMU puts some paths behind a backend prefix, as in -serial file:D:\... and
+	// -qmp unix:D:\...,server=on. Only a drive, UNC or redacted path may follow the
+	// prefix, so file://host/... URLs are kept.
+	diagnosticsPathStart           = regexp.MustCompile(`(?i)(?:^|[\s"'=(,\[])(?:(?:file|unix):([a-z]:[/\\]|\\\\[^/\\\s"'=,;()\[\]]+[/\\]|\[redacted\][/\\])|([a-z]:[/\\]|(?:\\\\|//)[^/\\\s"'=,;()\[\]]+[/\\]|\[redacted\][/\\]))`)
 	diagnosticsPathEnd             = regexp.MustCompile(`(?i)["'\r\n;,)\]]|:[ \t]|[ \t]+(?:-|Authorization:|[a-z][a-z0-9+.-]*://)`)
 	diagnosticsSingleQuotedPathEnd = regexp.MustCompile(`[\r\n]|'(?:$|[\s:;,)\]"])`)
 )
@@ -255,13 +258,16 @@ func redactDiagnosticsWindowsPaths(content string) string {
 	var out strings.Builder
 	end := 0
 	for _, match := range matches {
-		start := match[2]
+		start, prefixEnd := match[2], match[3]
+		if start < 0 {
+			start, prefixEnd = match[4], match[5]
+		}
 		if start < end {
 			continue
 		}
 		out.WriteString(content[end:start])
 		out.WriteString("[redacted]")
-		end = diagnosticsWindowsPathEnd(content, start, match[3])
+		end = diagnosticsWindowsPathEnd(content, start, prefixEnd)
 	}
 	out.WriteString(content[end:])
 	return out.String()

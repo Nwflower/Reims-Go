@@ -81,10 +81,12 @@ func verifyWire2Tree(dir, want string, strict bool) error {
 		old := state.files[rel]
 		same := old.info != nil && old.info.Size() == info.Size() &&
 			old.info.ModTime().Equal(info.ModTime()) && os.SameFile(old.info, info)
-		// On Windows the file-system change time tracks edits even if a writer
-		// restores LastWriteTime. Without it do a full check for activation
-		// and cold boot rather than relying on the ordinary modification time.
-		if same && old.changed == now.changed && (now.changed != 0 || !strict) {
+		// Strict verification (install, activation, and cold boot) always hashes
+		// file bytes rather than trusting cached digests: Windows NTFS ChangeTime
+		// advances on the coarse system clock tick and can also be written via
+		// FILE_BASIC_INFO. Non-strict checks keep using ChangeTime when available
+		// to invalidate cached digests if LastWriteTime is restored.
+		if !strict && same && old.changed == now.changed {
 			now.sum = old.sum
 		} else {
 			hash := sha256.New()

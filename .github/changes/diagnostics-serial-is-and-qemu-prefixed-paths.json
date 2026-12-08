@@ -1,0 +1,7 @@
+{
+  "group": "security",
+  "order": 0,
+  "authors": ["OpenLucasKaka"],
+  "zh": "排障包和错误详情现在会隐去 OpenCore 日志中 `its serial is` 后的序列号，以及 `qemu.log` 中 `file:`、`unix:` 前缀后的本机 Windows 路径（[#240](https://github.com/Nwflower/Reims-Go/issues/240)）。",
+  "en": "Diagnostics bundles and error details now hide the serial number after `its serial is` in OpenCore logs and the local Windows path after a `file:` or `unix:` prefix in `qemu.log` ([#240](https://github.com/Nwflower/Reims-Go/issues/240))."
+}

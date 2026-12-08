@@ -337,6 +337,44 @@ func TestWire2TreeRejectsExtraFilesAndLinks(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+	t.Run("strict ignores cached change time", func(t *testing.T) {
+		if err := verifyWire2Tree(dir, expected, false); err != nil {
+			t.Fatal(err)
+		}
+		old, err := os.Stat(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte("no"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(file, old.ModTime(), old.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+		// Simulate an in-place edit completed within the same NTFS ChangeTime tick.
+		f, err := os.Open(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nowChanged := wire2ChangeTime(f)
+		f.Close()
+		entry, ok := verifiedWire2Trees.Load(dir)
+		if !ok {
+			t.Fatal("missing wire-2 verification cache entry")
+		}
+		state := entry.(*verifiedWire2Tree)
+		state.mu.Lock()
+		proof := state.files["ctl"]
+		proof.changed = nowChanged
+		state.files["ctl"] = proof
+		state.mu.Unlock()
+		if err := verifyWire2Tree(dir, expected, true); err == nil {
+			t.Fatal("strict verification trusted cached digest with matching change time")
+		}
+		if err := os.WriteFile(file, []byte("ok"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Run("symlink", func(t *testing.T) {
 		if err := os.Symlink(file, extra); err != nil {
 			t.Skipf("symlinks unavailable: %v", err)

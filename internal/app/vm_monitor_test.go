@@ -104,4 +104,11 @@ func TestFormatBootHeartbeatAndRedactLogLine(t *testing.T) {
 	if strings.Contains(redactedSerial, "C02FDGY9PN5T") || !strings.Contains(redactedSerial, "serial [redacted]") {
 		t.Fatalf("serial not redacted: %q", redactedSerial)
 	}
+	redactedSerial = host.RedactLine("macos26: OpenCore presents the VM as an iMac20,1, which runs macOS 10.15.6 to 26; its serial is C02FDGY9PN5T")
+	if strings.Contains(redactedSerial, "C02FDGY9PN5T") || !strings.Contains(redactedSerial, "its serial is [redacted]") {
+		t.Fatalf("serial after \"is\" not redacted: %q", redactedSerial)
+	}
+	if got := host.RedactLine("serial is unavailable"); got != "serial is unavailable" {
+		t.Fatalf("benign serial text was corrupted: %q", got)
+	}
 }

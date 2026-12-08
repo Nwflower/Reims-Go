@@ -71,13 +71,11 @@ func (a *App) SuspendVM(driverID, name string) error {
 
 // ResumeVM restores a suspended VM with its original media and devices.
 func (a *App) ResumeVM(driverID, name string) error {
-	if err := a.beginVMStart(); err != nil {
+	release, err := a.beginVMStart()
+	if err != nil {
 		return err
 	}
-	defer a.vmStarts.Done()
-	if err := a.requireWritableDataRoot(); err != nil {
-		return err
-	}
+	defer release()
 	a.mu.Lock()
 	svc := a.lifecycleSvc
 	a.mu.Unlock()

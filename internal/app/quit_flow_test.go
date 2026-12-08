@@ -77,11 +77,12 @@ func TestStopListedVMs(t *testing.T) {
 
 func TestQuitAppLeavesVMsRunning(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		a := &App{lastVMs: []driver.VMListItem{{Name: "one", State: "running"}}}
-		if err := a.beginVMStart(); err != nil {
+		a := &App{cfg: config.Default(), lastVMs: []driver.VMListItem{{Name: "one", State: "running"}}}
+		release, err := a.beginVMStart()
+		if err != nil {
 			t.Fatal(err)
 		}
-		defer a.vmStarts.Done()
+		defer release()
 		done := make(chan struct{})
 		go func() {
 			a.QuitApp()
@@ -101,7 +102,8 @@ func TestQuitAppLeavesVMsRunning(t *testing.T) {
 
 func TestForceQuitAppWaitsForStartsAndCanRetry(t *testing.T) {
 	a := &App{cfg: &config.Config{DataRoot: t.TempDir(), Locale: i18n.EnUS}}
-	if err := a.beginVMStart(); err != nil {
+	release, err := a.beginVMStart()
+	if err != nil {
 		t.Fatal(err)
 	}
 	quit := make(chan error, 1)
@@ -141,7 +143,7 @@ func TestForceQuitAppWaitsForStartsAndCanRetry(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	a.vmStarts.Done()
+	release()
 	if err := <-quit; err == nil || a.allowQuit || a.quitMode != "" {
 		t.Fatalf("failed shutdown: err=%v allowQuit=%v mode=%q", err, a.allowQuit, a.quitMode)
 	}

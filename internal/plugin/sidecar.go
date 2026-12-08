@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/plugin/sidecarproc"
 	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
@@ -345,6 +346,11 @@ func (s *SidecarSupervisor) reverseHostAPIHandlers() map[string]func(context.Con
 			if err != nil {
 				return nil, err
 			}
+			release, err := config.LockForUse("")
+			if err != nil {
+				return nil, err
+			}
+			defer release()
 			ref := VMRef{Name: req.VMName}
 			if req.Ref != nil {
 				ref = *req.Ref

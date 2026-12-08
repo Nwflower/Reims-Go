@@ -193,6 +193,7 @@
   "toastCreateCanceledPartial": "已下载部分已保留，可继续下载或返回修改",
   "failDownload": "下载失败",
   "taskRuntime": "安装运行时 {v}",
+  "taskDataRootMigration": "正在迁移数据目录",
   "toastRuntimeReady": "运行时 {v} 已安装",
   "failRuntime": "运行时安装失败",
   "runtimeActivationFailed": "运行时激活失败",

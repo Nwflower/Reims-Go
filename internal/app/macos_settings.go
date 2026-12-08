@@ -80,9 +80,11 @@ func runtimeAllowsCapture(active rt.Installed) bool {
 }
 
 func (a *App) CreateVM(opts reims.CreateOpts) error {
-	if err := a.requireWritableDataRoot(); err != nil {
+	release, err := a.beginVMStart()
+	if err != nil {
 		return err
 	}
+	defer release()
 	return a.createVMFlow(opts, host.ConnectedDisplays)
 }
 

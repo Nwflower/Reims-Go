@@ -468,6 +468,42 @@ func readStambhaProfile(dir string) (stambhaProfile, error) {
 	return profile, err
 }
 
+// RelocateProfiles updates the host paths in copies of registered Stambha VMs.
+func RelocateProfiles(ctx context.Context, cfg *config.Config, move func(string) string) error {
+	root := stambhaRoot(*cfg)
+	dirs, err := os.ReadDir(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, entry := range dirs {
+		dir := filepath.Join(root, entry.Name())
+		if !entry.IsDir() || driver.ReadOwnerDriver(dir) != StambhaDriverID {
+			continue
+		}
+		profile, err := readStambhaProfile(dir)
+		if err != nil {
+			return err
+		}
+		next := profile
+		next.Disk, next.USBImage = move(profile.Disk), move(profile.USBImage)
+		next.GPU, next.BootVolume = move(profile.GPU), move(profile.BootVolume)
+		if !reims.IsWindowsRawDevicePath(profile.Disk) && profile.Disk != "" {
+			if err := reims.RelocateBackingChain(ctx, cfg, profile.Disk, next.Disk, move); err != nil {
+				return err
+			}
+		}
+		if next != profile {
+			if err := driver.WriteVMRecord(dir, stambhaProfileName, next); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (d *StambhaDriver) List(ctx context.Context) ([]driver.VMInfo, error) {
 	items, err := os.ReadDir(stambhaRoot(d.config()))
 	if errors.Is(err, os.ErrNotExist) {

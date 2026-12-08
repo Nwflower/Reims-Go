@@ -55,7 +55,7 @@ func (a *App) logDataRoot(st dataroot.Status) {
 func (a *App) dataRootUsable() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return !a.needsSetup && !a.root.ReadOnly
+	return !a.needsSetup && !a.root.ReadOnly && !a.migratingData
 }
 
 // requireWritableDataRoot is the guard for bindings that change the data
@@ -68,10 +68,33 @@ func (a *App) requireWritableDataRoot() error {
 }
 
 func (a *App) requireWritableDataRootLocked() error {
+	if a.migratingData {
+		return config.MigrationBusy(a.cfg.Locale)
+	}
 	if a.needsSetup {
 		return i18n.NewCodedError(i18n.EffectiveLocale(a.cfg.Locale), "E_DATAROOT_SETUP", "err.dataroot.needs_setup", nil, nil)
 	}
 	return dataroot.Error(i18n.EffectiveLocale(a.cfg.Locale), a.root)
+}
+
+func (a *App) publishDataRoot(cfg *config.Config, st dataroot.Status) error {
+	if err := rt.SavePreferences(cfg); err != nil {
+		return err
+	}
+	if err := config.SaveLocation(cfg.DataRoot); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	a.cfg = cfg
+	a.root = st
+	a.syncGitHubMirrorLocked()
+	if a.guestTools != nil {
+		a.guestTools.SetHostDNSConfig(a.hostDNSConfigLocked())
+	}
+	a.syncClipboardStagingLocked()
+	a.mu.Unlock()
+	a.logDataRoot(st)
+	return nil
 }
 
 func (a *App) setPreference(edit func(*config.Config)) error {

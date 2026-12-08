@@ -135,7 +135,7 @@ func relocateRegisteredVMsInDir(registryDir, dataRoot, previousDataRoot string) 
 
 func relocatedVMDir(name, cleanDir, dataRoot, previousDataRoot, defaultVMsDir string) (string, bool) {
 	if previousDataRoot != "" && !samePathString(previousDataRoot, dataRoot) {
-		if rel, ok := relativeSubpath(previousDataRoot, cleanDir); ok {
+		if rel, ok := config.RelativeDataPath(previousDataRoot, cleanDir); ok {
 			candidate := filepath.Join(dataRoot, rel)
 			if hasVMConfig(candidate) || (!hasVMConfig(cleanDir) && isExistingDir(candidate)) {
 				return candidate, true
@@ -182,31 +182,6 @@ func managedDefaultVMLeaf(cleanDir string) (string, bool) {
 		return "", false
 	}
 	return leaf, true
-}
-
-func relativeSubpath(root, target string) (string, bool) {
-	normRoot := filepath.Clean(root)
-	normTarget := filepath.Clean(target)
-	if runtime.GOOS == "windows" {
-		lowRoot := strings.ToLower(normRoot)
-		lowTarget := strings.ToLower(normTarget)
-		if lowTarget == lowRoot {
-			return ".", true
-		}
-		prefix := lowRoot
-		if !strings.HasSuffix(prefix, string(filepath.Separator)) {
-			prefix += string(filepath.Separator)
-		}
-		if !strings.HasPrefix(lowTarget, prefix) {
-			return "", false
-		}
-		return normTarget[len(prefix):], true
-	}
-	rel, err := filepath.Rel(normRoot, normTarget)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", false
-	}
-	return rel, true
 }
 
 func samePathString(a, b string) bool {

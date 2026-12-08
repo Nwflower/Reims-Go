@@ -31,6 +31,11 @@ import (
 // is not refused.
 func (a *App) requireMacOSEnabled() error {
 	a.mu.Lock()
+	if a.migratingData {
+		err := a.requireWritableDataRootLocked()
+		a.mu.Unlock()
+		return err
+	}
 	mgr, loc := a.pluginMgr, a.cfg.Locale
 	a.mu.Unlock()
 	if mgr == nil || mgr.DesiredFor(guest.ID, true) {

@@ -53,6 +53,9 @@ func (a *App) ListOfflineReleases() ([]installer.Release, error) {
 // (whether standalone or driven by VM creation) is returned instead of starting
 // another; CancelTask pauses a standalone download.
 func (a *App) DownloadInstaller(version string) (string, error) {
+	if err := a.requireWritableDataRoot(); err != nil {
+		return "", err
+	}
 	version = strings.TrimSpace(version)
 	if version == "" {
 		return "", fmt.Errorf("no version given")
@@ -168,6 +171,9 @@ func (a *App) ListInstallers() ([]installer.Cached, error) {
 // DeleteInstaller deletes a downloaded installer through reims-ctl, which
 // refuses one a VM boots from or one being downloaded.
 func (a *App) DeleteInstaller(name string) error {
+	if err := a.requireWritableDataRoot(); err != nil {
+		return err
+	}
 	if guest.UsesAppleVirtualization() {
 		a.selectionMu.Lock()
 		defer a.selectionMu.Unlock()

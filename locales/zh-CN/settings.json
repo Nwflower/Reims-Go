@@ -130,6 +130,12 @@
   "hostRAMTotal": "共 {n} GB",
   "hostDisk": "可用空间",
   "hostDataRoot": "数据目录",
+  "dataRootMigrationAction": "迁移数据",
+  "dataRootMigrationTitle": "数据目录迁移",
+  "dataRootMigrationPick": "选择空目录作为迁移目标",
+  "dataRootMigrationConfirm": "将数据迁移到以下目录。迁移期间无法启动虚拟机，切换到新目录后会自动清理原目录中已迁移的数据。",
+  "dataRootMigrationStop": "迁移前先将虚拟机「{name}」关机",
+  "dataRootMigrationDone": "数据目录已迁移",
   "activate": {
     "message": "使用",
     "$comment": "动词按钮：激活选中的便携运行时版本",

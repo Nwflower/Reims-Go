@@ -1,0 +1,7 @@
+{
+  "group": "new",
+  "order": 0,
+  "authors": ["ELDment"],
+  "zh": "所有虚拟机关机后，可在设置中一键迁移数据目录。切换到新目录后自动清理已迁移的数据。",
+  "en": "Move the data folder from Settings once all VMs are shut down. Migrated data is removed from the old folder after the switch."
+}

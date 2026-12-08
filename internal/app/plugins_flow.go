@@ -892,9 +892,11 @@ func (a *App) nativeVirtualizationStatus() *host.AppleVirtualizationStatus {
 }
 
 func (a *App) CreateVMWithDriver(req driver.CreateRequest) error {
-	if err := a.requireWritableDataRoot(); err != nil {
+	release, err := a.beginVMStart()
+	if err != nil {
 		return err
 	}
+	defer release()
 	a.mu.Lock()
 	dr := a.driverRouter
 	mgr := a.pluginMgr

@@ -276,10 +276,11 @@ func (a *App) handleComputerUseVMRestart(ctx context.Context, raw json.RawMessag
 		if req.GracefulTimeoutSec > 0 && req.GracefulTimeoutSec <= 90 {
 			grace = time.Duration(req.GracefulTimeoutSec) * time.Second
 		}
-		if err := a.beginVMStart(); err != nil {
+		release, err := a.beginVMStart()
+		if err != nil {
 			return nil, err
 		}
-		defer a.vmStarts.Done()
+		defer release()
 		if _, err := a.restartMacOSVMWithGrace(callCtx, vm.Name, grace); err != nil {
 			return nil, err
 		}

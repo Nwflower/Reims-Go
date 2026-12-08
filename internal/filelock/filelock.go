@@ -1,4 +1,4 @@
-// Package filelock takes exclusive, cross-process locks on files. The lock is
+// Package filelock takes cross-process locks on files. The lock is
 // LockFileEx over the whole file on Windows and flock elsewhere, which is
 // what Rust's File::try_lock uses, so it also excludes reims-ctl and
 // reims-util where they lock the same file.
@@ -13,9 +13,12 @@ import (
 
 // TryLock takes an exclusive lock on f without waiting. It reports false when
 // another process holds it.
-func TryLock(f *os.File) (bool, error) { return tryLock(f) }
+func TryLock(f *os.File) (bool, error) { return tryLock(f, true) }
 
-// Unlock releases a lock taken with TryLock.
+// TrySharedLock permits concurrent readers and excludes an exclusive lock.
+func TrySharedLock(f *os.File) (bool, error) { return tryLock(f, false) }
+
+// Unlock releases a shared or exclusive lock.
 func Unlock(f *os.File) { unlock(f) }
 
 // Acquire creates path if needed and waits until it holds an exclusive lock
@@ -30,7 +33,7 @@ func Acquire(ctx context.Context, path string, poll time.Duration) (func(), erro
 		poll = 100 * time.Millisecond
 	}
 	for {
-		ok, err := tryLock(f)
+		ok, err := TryLock(f)
 		if err != nil {
 			f.Close()
 			return nil, fmt.Errorf("lock %s: %w", path, err)

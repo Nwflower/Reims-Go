@@ -185,6 +185,8 @@ export function ListRemoteRuntimes():Promise<Array<runtime.Remote>>;
 
 export function ListSnapshots(arg1:string,arg2:string):Promise<Array<driver.DiskSnapshot>>;
 
+export function MigrateDataRoot(arg1:string):Promise<void>;
+
 export function OpenProcessorScheduling():Promise<void>;
 
 export function OpenQQGroup():Promise<void>;

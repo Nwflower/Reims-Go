@@ -207,6 +207,9 @@ func (a *App) InstallAppUpdate() error {
 	if err := a.updateSupported(); err != nil {
 		return err
 	}
+	if err := a.requireWritableDataRoot(); err != nil {
+		return err
+	}
 	appUpdateReady.Lock()
 	ver, path, want := appUpdateReady.version, appUpdateReady.path, appUpdateReady.sha256
 	appUpdateReady.Unlock()

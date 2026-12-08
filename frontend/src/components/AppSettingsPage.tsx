@@ -18,9 +18,10 @@ import {
 } from '../lib/fullscreenHotkey'
 import { findOptimization, optBadgeClass, optStatusLabel } from '../lib/optimizations'
 import type { ThemeMode } from '../lib/useAppearance'
+import { vmRefKey } from '../lib/vmRef'
 import { AppState, Locale, ResolvedLocalePack, Task } from '../types'
 import { Button, Tip } from '../ui/controls'
-import { Modal } from '../ui/dialog'
+import { ConfirmDialog, Modal } from '../ui/dialog'
 import { PopupSelect, Segmented, Switch } from '../ui/settings'
 import { api } from '../wails'
 
@@ -140,10 +141,36 @@ export const AppSettingsPage: React.FC<Props> = ({
     }
   }
 
-  const pickDataRoot = guard(async () => {
-    const dir = await api.PickDirectory(tr('hostDataRoot'))
-    if (dir) await api.SetDataRoot(dir)
+  const [migrationTarget, setMigrationTarget] = useState('')
+  const [dataRootAction, setDataRootAction] = useState<'' | 'choose' | 'migrate'>('')
+  const migrating = dataRootAction === 'migrate' || tasks?.some((task) => task.kind === 'data-root-migrate' && task.status === 'running')
+  const blockingVM = state.vms?.find((vm) => vm.state !== 'stopped' || state.transitions?.[vmRefKey(vm)])
+
+  const pickDataRoot = (action: 'choose' | 'migrate') => guard(async () => {
+    setDataRootAction(action)
+    try {
+      const dir = await api.PickDirectory(tr(action === 'choose' ? 'hostDataRoot' : 'dataRootMigrationPick'))
+      if (!dir) return
+      if (action === 'migrate') setMigrationTarget(dir)
+      else await api.SetDataRoot(dir)
+    } finally {
+      setDataRootAction('')
+    }
   })
+
+  const migrateDataRoot = async () => {
+    setDataRootAction('migrate')
+    setMigrationTarget('')
+    try {
+      await api.MigrateDataRoot(migrationTarget)
+      onToast?.(tr('dataRootMigrationDone'))
+    } catch (e) {
+      onError(tr('dataRootMigrationTitle'), e)
+    } finally {
+      setDataRootAction('')
+      onRefresh()
+    }
+  }
 
   const saveHostDNS = async (nextMode: HostDNSMode, nextUrl: string, nextCustom: boolean) => {
     const seq = ++dnsEditSeq.current
@@ -701,9 +728,13 @@ export const AppSettingsPage: React.FC<Props> = ({
           <div className="row">
             <div className="row-main">
               <div className="row-title">{tr('hostDataRoot')}</div>
-              <div className="row-sub mono">{config.data_root}</div>
+              <div className="row-sub mono path-text" title={config.data_root}>{config.data_root}</div>
+              {blockingVM && <div className="row-sub warn-text">{tr('dataRootMigrationStop', { name: blockingVM.name })}</div>}
             </div>
-            <div className="row-right"><Button disabled={hotkeyBusy} onClick={pickDataRoot}>{tr('choose')}</Button></div>
+            <div className="row-right">
+              <Button busy={dataRootAction === 'choose'} disabled={hotkeyBusy || migrating} onClick={pickDataRoot('choose')}>{tr('choose')}</Button>
+              <Button busy={migrating} disabled={hotkeyBusy || !!dataRootAction || !!blockingVM} onClick={pickDataRoot('migrate')}>{tr('dataRootMigrationAction')}</Button>
+            </div>
           </div>
           <div className="row">
             <div className="row-main">
@@ -1170,6 +1201,19 @@ export const AppSettingsPage: React.FC<Props> = ({
         </section>
       )}
 
+      {migrationTarget && (
+        <ConfirmDialog
+          title={tr('dataRootMigrationTitle')}
+          description={tr('dataRootMigrationConfirm')}
+          cancelLabel={tr('cancel')}
+          confirmLabel={tr('dataRootMigrationAction')}
+          tone="neutral"
+          onCancel={() => setMigrationTarget('')}
+          onConfirm={() => void migrateDataRoot()}
+        >
+          <p className="dialog-desc mono selectable">{migrationTarget}</p>
+        </ConfirmDialog>
+      )}
       {confirmHypervisor && (
         <Modal
           className="md"

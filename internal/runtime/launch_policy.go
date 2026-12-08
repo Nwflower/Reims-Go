@@ -101,6 +101,11 @@ func lockLaunchPolicy(ctx context.Context, root string) (func(), error) {
 	// busy indefinitely, and an install can briefly hold the directory lock.
 	ctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
 	defer cancel()
+	return LockRuntimeTree(ctx, root)
+}
+
+// LockRuntimeTree freezes both the selected runtime and the installed files.
+func LockRuntimeTree(ctx context.Context, root string) (func(), error) {
 	releaseSelection, err := LockSelection(ctx, root)
 	if err != nil {
 		return nil, err

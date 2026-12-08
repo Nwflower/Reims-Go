@@ -95,13 +95,11 @@ func (a *App) GetVMInfo(driverID, name string) (driver.VMInfo, error) {
 }
 
 func (a *App) StartVM(driverID, name string) error {
-	if err := a.beginVMStart(); err != nil {
+	release, err := a.beginVMStart()
+	if err != nil {
 		return err
 	}
-	defer a.vmStarts.Done()
-	if err := a.requireWritableDataRoot(); err != nil {
-		return err
-	}
+	defer release()
 	a.mu.Lock()
 	svc := a.lifecycleSvc
 	a.mu.Unlock()
@@ -121,13 +119,11 @@ func (a *App) StartVM(driverID, name string) error {
 }
 
 func (a *App) startColdRebootVM(watchCtx context.Context, watcherID uint64, name string) (bool, error) {
-	if err := a.beginVMStart(); err != nil {
+	release, err := a.beginVMStart()
+	if err != nil {
 		return false, err
 	}
-	defer a.vmStarts.Done()
-	if err := a.requireWritableDataRoot(); err != nil {
-		return false, err
-	}
+	defer release()
 	a.mu.Lock()
 	svc := a.lifecycleSvc
 	a.mu.Unlock()
@@ -311,10 +307,11 @@ func (a *App) ReadVMLogs(driverID, name string, serial bool) (string, error) {
 }
 
 func (a *App) RestartVM(driverID, name string) error {
-	if err := a.beginVMStart(); err != nil {
+	release, err := a.beginVMStart()
+	if err != nil {
 		return err
 	}
-	defer a.vmStarts.Done()
+	defer release()
 
 	a.mu.Lock()
 	svc := a.lifecycleSvc

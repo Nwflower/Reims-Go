@@ -136,6 +136,7 @@ type App struct {
 	procSamples        map[string]host.ProcessSample
 	recentLogs         []string
 	needsSetup         bool
+	migratingData      bool                     // protected by mu until the old files have been cleaned up
 	root               dataroot.Status          // how the current data folder opened (dataroot_flow.go)
 	launch             cli.WindowArgs           // flags this window was started with (window_launch.go)
 	trayIcon           []byte                   // embedded PNG passed in from package main
@@ -304,7 +305,7 @@ func (a *App) startIMEBridge() {
 func (a *App) beforeClose(ctx context.Context) bool {
 	a.mu.Lock()
 	allow := a.allowQuit
-	quitting := a.quitMode != ""
+	quitting := a.quitMode != "" || a.migratingData
 	toTray := a.cfg.ShouldMinimizeToTray()
 	hasTray := a.trayMgr != nil
 	a.mu.Unlock()
@@ -414,6 +415,11 @@ func (a *App) GetState() AppState {
 		pcCopy[k] = append([]PendingChange(nil), v...)
 	}
 	needsSetup := a.needsSetup
+	migrating := a.migratingData
+	var vms []driver.VMListItem
+	if migrating {
+		vms = append(vms, a.lastVMs...)
+	}
 	rootStatus := a.root
 	a.mu.Unlock()
 
@@ -426,9 +432,8 @@ func (a *App) GetState() AppState {
 	active, _ := rt.ResolveActive(&cfgCopy)
 	// The poller's list (鈮?polledMaxAge old, and invalidated by wakePoll after
 	// start/stop/delete) instead of another `reims-ctl list` per refresh.
-	var vms []driver.VMListItem
 	var listError string
-	if !needsSetup && !rootStatus.ReadOnly {
+	if !needsSetup && !rootStatus.ReadOnly && !migrating {
 		var err error
 		vms, err = a.polledVMs(context.Background())
 		if err != nil {
@@ -485,7 +490,7 @@ func (a *App) GetState() AppState {
 		EffectiveLocale:     string(i18n.EffectiveLocale(cfgCopy.Locale)),
 		MissingFontHint:     host.CheckMissingLocaleFontsForUI(string(i18n.EffectiveLocale(cfgCopy.Locale)), i18n.EffectiveLocale(cfgCopy.Locale)),
 
-		RuntimeCaptureSupported: !needsSetup && !rootStatus.ReadOnly && active != nil && runtimeAllowsCapture(*active),
+		RuntimeCaptureSupported: !needsSetup && !rootStatus.ReadOnly && !migrating && active != nil && runtimeAllowsCapture(*active),
 	}
 }
 
@@ -823,22 +828,9 @@ func (a *App) setDataRoot(dir string, syncPolicy func(context.Context, string, s
 		}
 		nextCfg.DataRoot = dir
 	}
-	if err := rt.SavePreferences(nextCfg); err != nil {
+	if err := a.publishDataRoot(nextCfg, st); err != nil {
 		return err
 	}
-	if err := config.SaveLocation(dir); err != nil {
-		return err
-	}
-	a.mu.Lock()
-	a.cfg = nextCfg
-	a.syncGitHubMirrorLocked()
-	if a.guestTools != nil {
-		a.guestTools.SetHostDNSConfig(a.hostDNSConfigLocked())
-	}
-	a.root = st
-	a.syncClipboardStagingLocked()
-	a.mu.Unlock()
-	a.logDataRoot(st)
 	if st.Writable() {
 		a.relocateRegisteredVMs(dir, recordedOldRoot)
 	}

@@ -193,6 +193,7 @@
   "toastCreateCanceledPartial": "Downloaded progress is kept; resume anytime or edit and retry",
   "failDownload": "Download failed",
   "taskRuntime": "Installing runtime {v}",
+  "taskDataRootMigration": "Moving the data folder",
   "toastRuntimeReady": "Runtime {v} installed",
   "failRuntime": "Runtime install failed",
   "runtimeActivationFailed": "Runtime activation failed",

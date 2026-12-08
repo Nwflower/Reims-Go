@@ -130,6 +130,12 @@
   "hostRAMTotal": "{n} GB total",
   "hostDisk": "Free space",
   "hostDataRoot": "Data folder",
+  "dataRootMigrationAction": "Move data",
+  "dataRootMigrationTitle": "Move data folder",
+  "dataRootMigrationPick": "Choose an empty destination folder",
+  "dataRootMigrationConfirm": "Move the data to the folder below. VMs cannot start during the move. After switching folders, Reims-Go removes the migrated data from the original folder.",
+  "dataRootMigrationStop": "Shut down “{name}” before moving the data",
+  "dataRootMigrationDone": "Data folder moved",
   "activate": {
     "message": "Use",
     "$comment": "动词按钮：激活选中的便携运行时版本",

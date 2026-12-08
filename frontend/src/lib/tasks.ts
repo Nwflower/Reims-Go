@@ -57,6 +57,7 @@ export function taskTitle(locale: Locale, task: Task): string {
     case 'vm-create': return t(locale, 'taskCreate', { name: task.subject })
     case 'vm-restore': return t(locale, 'taskRestoreVM', { name: task.subject })
     case 'runtime-install': return t(locale, 'taskRuntime', { v: task.subject })
+    case 'data-root-migrate': return t(locale, 'taskDataRootMigration')
     case 'app-update': return t(locale, 'taskAppUpdate', { v: task.subject })
     case 'plugin-download': return t(locale, 'taskPluginDownload', { name: task.subject })
     default: return task.subject

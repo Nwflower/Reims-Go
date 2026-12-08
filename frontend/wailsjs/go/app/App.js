@@ -346,6 +346,10 @@ export function ListSnapshots(arg1, arg2) {
   return window['go']['app']['App']['ListSnapshots'](arg1, arg2);
 }
 
+export function MigrateDataRoot(arg1) {
+  return window['go']['app']['App']['MigrateDataRoot'](arg1);
+}
+
 export function OpenProcessorScheduling() {
   return window['go']['app']['App']['OpenProcessorScheduling']();
 }

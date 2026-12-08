@@ -28,8 +28,8 @@ type Config struct {
 	// MinimizeToTray keeps Reims-Go running in the Windows system tray when the
 	// main window is closed so Guest Tools bridges stay alive. Defaults to true.
 	MinimizeToTray *bool  `json:"minimize_to_tray,omitempty"`
-	HostDNSMode   string `json:"host_dns_mode,omitempty"`
-	HostDNSDoHURL string `json:"host_dns_doh_url,omitempty"`
+	HostDNSMode    string `json:"host_dns_mode,omitempty"`
+	HostDNSDoHURL  string `json:"host_dns_doh_url,omitempty"`
 	// GitHubMirrorEnabled opts in to accelerating read-only GitHub asset/raw
 	// downloads through a China mirror proxy. Off by default for both fresh
 	// installs and upgrades so existing network paths stay unchanged.
@@ -120,9 +120,8 @@ func DefaultConfigPath() string {
 	return filepath.Join(CurrentDataRoot(), "reims-go.json")
 }
 
-// LocationPath is the one small file kept outside the data folder: it records
-// which folder was chosen, so the next launch finds it. %APPDATA%\reims-go on
-// Windows. Everything else (runtimes, VMs, installers) lives in the data folder.
+// LocationPath is the file that records the selected data folder for the next
+// launch. It lives alongside its migration lock in %APPDATA%\reims-go on Windows.
 // REIMS_GO_LOCATION_FILE overrides it (testing the first-launch screen without
 // touching the real pointer).
 func LocationPath() string {
@@ -166,11 +165,9 @@ func SaveLocation(dataRoot string) error {
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(location{DataRoot: dataRoot}, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(p, append(data, '\n'), 0o644)
+	return retryFileConflict(func() error {
+		return atomicfile.WriteJSON(p, location{DataRoot: dataRoot}, 0o644)
+	})
 }
 
 // Resolve loads the config for the app and reports whether first-launch setup

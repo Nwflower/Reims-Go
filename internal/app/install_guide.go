@@ -463,6 +463,11 @@ func (a *App) buildInstallGuide(ctx context.Context, g installguide.Guide, d rei
 		if err := checkBoot(); err != nil {
 			return err
 		}
+		release, err := a.beginVMStart()
+		if err != nil {
+			return err
+		}
+		defer release()
 		stopped, err := a.restartMacOSVM(a.baseCtx(), name)
 		if stopped && err != nil {
 			// The guest window has closed, so report start failures via the tray.

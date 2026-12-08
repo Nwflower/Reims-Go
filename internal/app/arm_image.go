@@ -23,6 +23,9 @@ const (
 
 // DownloadARMImage fetches the pinned ARM restore image from Apple into the user data folder.
 func (a *App) DownloadARMImage() (string, error) {
+	if err := a.requireWritableDataRoot(); err != nil {
+		return "", err
+	}
 	cfg := a.runtimeConfig()
 	if err := cfg.EnsureDirs(); err != nil {
 		return "", err

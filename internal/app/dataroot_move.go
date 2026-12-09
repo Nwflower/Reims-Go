@@ -18,7 +18,17 @@ import (
 )
 
 func (a *App) MigrateDataRoot(dir string) error {
-	return a.migrateDataRoot(dir, host.SyncQEMUASLR)
+	err := a.migrateDataRoot(dir, host.SyncQEMUASLR)
+	if err == nil {
+		return nil
+	}
+	a.emitLog("app", "Data folder migration failed: "+err.Error())
+	var coded *i18n.CodedError
+	var pathErr *os.PathError
+	if !errors.As(err, &coded) && (errors.As(err, &pathErr) || errors.Is(err, os.ErrPermission)) {
+		return errors.New(i18n.T(a.locale(), "err.dataroot.move_start"))
+	}
+	return err
 }
 
 func (a *App) migrateDataRoot(dir string, syncPolicy func(context.Context, string, string) error) (err error) {
@@ -45,6 +55,11 @@ func (a *App) migrateDataRoot(dir string, syncPolicy func(context.Context, strin
 		return err
 	}
 	defer release()
+	// Publishing the new location needs to create and rename a file here.
+	// Check the directory before copying potentially large virtual disks.
+	if err := writable(filepath.Dir(config.LocationPath())); err != nil {
+		return err
+	}
 	// Let an already-authorized preference write finish before taking the snapshot.
 	a.configMu.Lock()
 	a.mu.Lock()

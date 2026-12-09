@@ -1157,6 +1157,7 @@
   },
   "err.dataroot.busy_vms": "Stop all running virtual machines before switching the data folder",
   "err.dataroot.in_use": "Wait for the current operation to finish before moving the data folder",
+  "err.dataroot.move_start": "Could not start the move",
   "err.dataroot.migrating": "The data folder is being moved. Try again when the move finishes",
   "err.dataroot.vm_not_stopped": "Confirm that “{name}” is shut down before moving the data folder",
   "err.dataroot.inventory": "Could not verify that all virtual machines are shut down. Check the VM drivers and try again",

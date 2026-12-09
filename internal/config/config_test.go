@@ -51,6 +51,26 @@ func TestFirstLaunchNeedsSetupUntilAFolderIsChosen(t *testing.T) {
 	}
 }
 
+func TestWindowsMigrationUsesReadOnlyLocationLock(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows read-only file attribute")
+	}
+	path := filepath.Join(t.TempDir(), "location.json")
+	t.Setenv("REIMS_GO_LOCATION_FILE", path)
+	if err := os.WriteFile(path+".lock", nil, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	release, err := LockForMigration("en-US")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if unlock, err := LockForUse("en-US"); err == nil {
+		unlock()
+		t.Fatal("shared lock acquired during migration")
+	}
+}
+
 func TestLoadFullscreenHotkeyFields(t *testing.T) {
 	for _, tc := range []struct {
 		name, raw, hotkey string

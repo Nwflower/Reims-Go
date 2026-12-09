@@ -1157,6 +1157,7 @@
   },
   "err.dataroot.busy_vms": "仍有虚拟机正在运行，请先全部关机后再切换数据目录",
   "err.dataroot.in_use": "等待当前操作结束后再迁移数据目录",
+  "err.dataroot.move_start": "无法开始迁移",
   "err.dataroot.migrating": "数据目录正在迁移，完成后重试",
   "err.dataroot.vm_not_stopped": "确认虚拟机「{name}」已关机后再迁移数据目录",
   "err.dataroot.inventory": "无法确认所有虚拟机均已关机，请检查虚拟机驱动后重试",

@@ -5,11 +5,37 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/i18n"
 )
+
+func TestMigrateDataRootLogsPreflightFailure(t *testing.T) {
+	base := t.TempDir()
+	// A file in place of the settings directory prevents creating the location lock.
+	blocker := filepath.Join(base, "settings")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REIMS_GO_LOCATION_FILE", filepath.Join(blocker, "location.json"))
+	for _, key := range []string{"REIMS_GO_DATA_ROOT", "REIMS_CTL_CONFIG_DIR", "REIMS_CTL_DATA_DIR"} {
+		t.Setenv(key, "")
+	}
+	target := folderTestDir(t, base, "new")
+	a := &App{cfg: &config.Config{DataRoot: folderTestDir(t, base, "old"), Locale: i18n.ZhCN}}
+	err := a.MigrateDataRoot(target)
+	if err == nil || err.Error() != "无法开始迁移" {
+		t.Fatalf("unexpected preflight message: %v", err)
+	}
+	if len(a.recentLogs) != 1 || !strings.Contains(a.recentLogs[0], "migration failed") || !strings.Contains(a.recentLogs[0], blocker) {
+		t.Fatalf("missing migration error in activity log: %q", a.recentLogs)
+	}
+	if entries, err := os.ReadDir(target); err != nil || len(entries) != 0 {
+		t.Fatalf("destination after preflight failure: %v, %v", entries, err)
+	}
+}
 
 func TestMigrateDataRoot(t *testing.T) {
 	for _, fail := range []bool{false, true} {
@@ -63,7 +89,8 @@ func TestMigrateDataRoot(t *testing.T) {
 				return nil
 			}
 			if fail {
-				if err := a.migrateDataRoot(target, syncPolicy); !errors.Is(err, policyDenied) {
+				var coded *i18n.CodedError
+				if err := a.migrateDataRoot(target, syncPolicy); !errors.Is(err, policyDenied) || !errors.As(err, &coded) || coded.Code != "E_DATAROOT_MOVE" {
 					t.Fatalf("switch error = %v", err)
 				}
 				root, ok := config.ReadLocation()

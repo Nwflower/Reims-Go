@@ -44,3 +44,43 @@ test('collectAdrIndex rejects duplicate numbers and missing sections', () => {
     files.close(tmp)
   }
 })
+
+test('collectAdrIndex ignores headings inside fenced code blocks and trims trailing spaces', () => {
+  const files = createTemporaryFiles(resolveStorageRoot())
+  const tmp = files.create('adr-index-fence-test', process.pid)
+  try {
+    fs.writeFileSync(
+      path.join(tmp, 'D1-trailing-space.md'),
+      '# D1 尾随空格   \n\n状态：生效\n取代：无\n\n## 背景  \nA\n\n## 决定\t\nB\n\n## 后果 \nC\n\n## 重审条件   \nD\n',
+      'utf8',
+    )
+    fs.writeFileSync(
+      path.join(tmp, 'D2-fenced-only.md'),
+      [
+        '# D2 仅代码块含小节',
+        '',
+        '状态：生效',
+        '取代：无',
+        '',
+        '## 背景',
+        '示例模板：',
+        '```markdown',
+        '## 决定',
+        '## 后果',
+        '```',
+        '~~~markdown',
+        '## 重审条件',
+        '~~~',
+        '',
+      ].join('\n'),
+      'utf8',
+    )
+    const { problems } = collectAdrIndex(tmp)
+    assert.ok(!problems.some((p) => p.startsWith('D1-trailing-space.md')))
+    assert.ok(problems.some((p) => p.includes('D2-fenced-only.md: missing required section "## 决定"')))
+    assert.ok(problems.some((p) => p.includes('D2-fenced-only.md: missing required section "## 后果"')))
+    assert.ok(problems.some((p) => p.includes('D2-fenced-only.md: missing required section "## 重审条件"')))
+  } finally {
+    files.close(tmp)
+  }
+})

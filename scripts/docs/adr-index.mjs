@@ -8,6 +8,26 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(__dirname, '..', '..')
 const REQUIRED_SECTIONS = ['## 背景', '## 决定', '## 后果', '## 重审条件']
 
+function nonFenceLines(raw) {
+  const lines = []
+  let fence = null
+  for (const line of raw.split('\n')) {
+    const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+    if (fence) {
+      if (m && m[1][0] === fence.char && m[1].length >= fence.len && !m[2].trim()) {
+        fence = null
+      }
+      continue
+    }
+    if (m && !(m[1][0] === '`' && m[2].includes('`'))) {
+      fence = { char: m[1][0], len: m[1].length }
+      continue
+    }
+    lines.push(line)
+  }
+  return lines
+}
+
 export function collectAdrIndex(adrDir) {
   const problems = []
   if (!fs.existsSync(adrDir)) {
@@ -30,7 +50,24 @@ export function collectAdrIndex(adrDir) {
 
     const fullPath = path.join(adrDir, name)
     const raw = fs.readFileSync(fullPath, 'utf8').replace(/\r\n/g, '\n')
-    const titleMatch = raw.match(/^#\s+D(\d+)\s+(.+)$/m)
+    const lines = nonFenceLines(raw)
+    let titleMatch = null
+    let replaceLine = null
+    const headings = new Set()
+    for (const line of lines) {
+      const trimmed = line.trimEnd()
+      if (!titleMatch) {
+        const m = /^#\s+D(\d+)\s+(.+)$/.exec(trimmed)
+        if (m) titleMatch = m
+      }
+      if (!replaceLine) {
+        const m = /^取代：(.+)$/.exec(trimmed)
+        if (m) replaceLine = m
+      }
+      if (trimmed.startsWith('## ')) {
+        headings.add(trimmed)
+      }
+    }
     if (!titleMatch) {
       problems.push(`${name}: missing heading "# D${num} <title>"`)
       continue
@@ -40,13 +77,12 @@ export function collectAdrIndex(adrDir) {
     }
 
     for (const sec of REQUIRED_SECTIONS) {
-      if (!raw.includes(`\n${sec}\n`) && !raw.endsWith(`\n${sec}`)) {
+      if (!headings.has(sec)) {
         problems.push(`${name}: missing required section "${sec}"`)
       }
     }
 
     const replaces = []
-    const replaceLine = raw.match(/^取代：(.+)$/m)
     if (replaceLine) {
       const value = replaceLine[1].trim()
       if (value !== '无' && value !== '无。') {

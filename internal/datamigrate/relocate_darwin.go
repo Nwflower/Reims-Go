@@ -84,12 +84,18 @@ func syncMigrationXattrs(root *os.Root, file migrationFile, write bool) error {
 	if len(file.xattrs) == 0 {
 		return nil
 	}
+	// Darwin authorizes directory and symlink xattr writes on the vnode.
+	// O_SYMLINK keeps a link's attributes separate from its target's.
 	f, err := root.OpenFile(file.name, os.O_RDONLY|unix.O_SYMLINK|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	for name, want := range file.xattrs {
+	return syncFileXattrs(f, file.xattrs, write)
+}
+
+func syncFileXattrs(f *os.File, xattrs map[string]string, write bool) error {
+	for name, want := range xattrs {
 		if write {
 			if err := unix.Fsetxattr(int(f.Fd()), name, []byte(want), 0); err != nil {
 				return &os.PathError{Op: "write " + name, Path: f.Name(), Err: err}

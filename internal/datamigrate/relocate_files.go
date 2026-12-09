@@ -125,7 +125,7 @@ func copyMigrationFile(src, dst *os.Root, file *migrationFile, buf []byte, advan
 		return err
 	}
 	digest.Sum(file.hash[:0])
-	if err := syncMigrationXattrs(dst, *file, true); err != nil {
+	if err := syncFileXattrs(out, file.xattrs, true); err != nil {
 		return err
 	}
 	if err := dst.Chtimes(file.name, info.ModTime(), info.ModTime()); err != nil {

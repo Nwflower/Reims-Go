@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
@@ -58,6 +59,13 @@ func (a *App) cancelRebootWatcherKey(key string) {
 }
 
 func (a *App) watchWin10ColdReboot(name, qmpAddr string) {
+	// QEMU can appear stopped before the watcher receives guest-reset. Pin the
+	// folder from registration through the replacement VM's start.
+	release, err := config.LockForUse(a.locale())
+	if err != nil {
+		a.emitVMLog(name, "Win10 WHPX cold-reboot monitor could not start: "+err.Error())
+		return
+	}
 	a.cancelRebootWatcher(name)
 	baseCtx := a.ctx
 	if baseCtx == nil {
@@ -73,6 +81,7 @@ func (a *App) watchWin10ColdReboot(name, qmpAddr string) {
 	go func() {
 		defer func() {
 			cancel()
+			release()
 			a.mu.Lock()
 			if cur, ok := a.rebootWatchers[vmKey(name)]; ok && cur.id == myID {
 				delete(a.rebootWatchers, vmKey(name))

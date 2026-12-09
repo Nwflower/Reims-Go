@@ -191,6 +191,7 @@ func (tools *relocationTools) prepareVM(ctx context.Context, name, oldDir, dir s
 		}
 	}
 	if installer != vm.Q35.Installer {
+		// insert replaces the attached installer in place (reims-vgpu c3f4008, cli.rs:1830-1843).
 		return client.Insert(ctx, name, installer, io.Discard, io.Discard)
 	}
 	return nil
@@ -205,12 +206,7 @@ func resolveVMFile(dir, path string) string {
 
 func (vm relocatedVMConfig) relocatedOptions(name string, move func(string) string) SetOpts {
 	opts := SetOpts{Name: name}
-	argsChanged := false
-	for i, arg := range vm.ExtraArgs {
-		vm.ExtraArgs[i] = relocateArg(arg, move)
-		argsChanged = argsChanged || vm.ExtraArgs[i] != arg
-	}
-	if argsChanged {
+	if RelocateArgs(vm.ExtraArgs, move) {
 		args := JoinShellArgs(vm.ExtraArgs)
 		opts.ExtraArgs = &args
 	}
@@ -224,6 +220,18 @@ func (vm relocatedVMConfig) relocatedOptions(name string, move func(string) stri
 		opts.GPU = path
 	}
 	return opts
+}
+
+// RelocateArgs updates paths in decoded QEMU arguments without changing argument boundaries.
+func RelocateArgs(args []string, move func(string) string) bool {
+	changed := false
+	for i, arg := range args {
+		if next := relocateArg(arg, move); next != arg {
+			args[i] = next
+			changed = true
+		}
+	}
+	return changed
 }
 
 // RelocateArgToken keeps the ledger's shell quoting valid when a moved path

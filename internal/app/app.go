@@ -128,6 +128,8 @@ type App struct {
 	launchPrevDataRoot string
 	quitMode           string
 	vmStarts           sync.WaitGroup
+	vmCreateCtx        context.Context
+	cancelVMCreates    context.CancelFunc
 	lastVMs            []driver.VMListItem
 	lastVMsAt          time.Time // when pollVMs last refreshed lastVMs; zero = stale
 	lastVMListErr      error

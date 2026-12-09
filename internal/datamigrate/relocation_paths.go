@@ -16,8 +16,9 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/macos/stambhadriver"
 	"github.com/Nwflower/reims-go/internal/plugin"
-	"github.com/Nwflower/reims-go/internal/qmp"
 )
+
+type metadataFields map[string]func(string) (string, error)
 
 // PrepareRelocation updates references in the published copy before the data
 // folder pointer changes. Only paths whose counterparts were copied move.
@@ -63,12 +64,13 @@ func PrepareRelocation(ctx context.Context, source string, target *config.Config
 		return err
 	}
 	plugins := plugin.NewPluginsLayout(target.DataRoot)
+	pathField := func(s string) (string, error) { return move(s), nil }
 	for _, path := range []string{plugins.StatePath(), plugins.StatePath() + ".bak"} {
-		if err := relocateMetadata(path, true, map[string]func(string) string{"plugins/*/dev_path": move}); err != nil {
+		if err := relocateMetadata(path, true, metadataFields{"plugins/*/dev_path": pathField}); err != nil {
 			return err
 		}
 	}
-	if err := relocateMetadata(filepath.Join(plugins.Root, "materialized-secrets.json"), true, map[string]func(string) string{"entries/*/path": move}); err != nil {
+	if err := relocateMetadata(filepath.Join(plugins.Root, "materialized-secrets.json"), true, metadataFields{"entries/*/path": pathField}); err != nil {
 		return err
 	}
 	if err := stambhadriver.RelocateProfiles(ctx, target, move); err != nil {
@@ -78,35 +80,30 @@ func PrepareRelocation(ctx context.Context, source string, target *config.Config
 	if err != nil {
 		return err
 	}
-	token := func(s string) string { return reims.RelocateArgToken(s, move) }
-	extra := func(s string) string {
-		args := qmp.SplitArgs(s)
-		changed := false
-		for i, arg := range args {
-			args[i] = token(arg)
-			changed = changed || args[i] != arg
+	token := func(s string) (string, error) { return reims.RelocateArgToken(s, move), nil }
+	extra := func(s string) (string, error) {
+		args, err := reims.ShellArgs(s)
+		if err != nil || !reims.RelocateArgs(args, move) {
+			return s, err
 		}
-		if !changed {
-			return s
-		}
-		return strings.Join(args, " ")
+		return reims.JoinShellArgs(args), nil
 	}
 	for _, vm := range vms {
 		_, copied := config.RelativeDataPath(target.DataRoot, vm.Directory)
-		if err := relocateMetadata(filepath.Join(vm.Directory, guesttools.ConfigFileName), copied, map[string]func(string) string{"shared_dir": move, "management_out_sock": move, "management_in_sock": move}); err != nil {
+		if err := relocateMetadata(filepath.Join(vm.Directory, guesttools.ConfigFileName), copied, metadataFields{"shared_dir": pathField, "management_out_sock": pathField, "management_in_sock": pathField}); err != nil {
 			return err
 		}
-		if err := relocateMetadata(filepath.Join(vm.Directory, reims.NetworkRecordFile), copied, map[string]func(string) string{"socket_path": move, "previous_extra": extra}); err != nil {
+		if err := relocateMetadata(filepath.Join(vm.Directory, reims.NetworkRecordFile), copied, metadataFields{"socket_path": pathField, "previous_extra": extra}); err != nil {
 			return err
 		}
-		if err := relocateMetadata(filepath.Join(vm.Directory, plugin.ArgLedgerFileName), copied, map[string]func(string) string{"owners/*/*/tokens/*": token}); err != nil {
+		if err := relocateMetadata(filepath.Join(vm.Directory, plugin.ArgLedgerFileName), copied, metadataFields{"owners/*/*/tokens/*": token}); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func relocateMetadata(path string, copied bool, fields map[string]func(string) string) error {
+func relocateMetadata(path string, copied bool, fields metadataFields) error {
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -125,7 +122,10 @@ func relocateMetadata(path string, copied bool, fields map[string]func(string) s
 	}
 	changed := false
 	for field, move := range fields {
-		_, updated := relocateField(doc, strings.Split(field, "/"), move)
+		_, updated, err := relocateField(doc, strings.Split(field, "/"), move)
+		if err != nil {
+			return fmt.Errorf("relocate %s in %s: %w", field, path, err)
+		}
 		changed = changed || updated
 	}
 	if !changed {
@@ -141,17 +141,22 @@ func relocateMetadata(path string, copied bool, fields map[string]func(string) s
 	return atomicfile.WriteJSON(path, doc, info.Mode().Perm())
 }
 
-func relocateField(node any, keys []string, move func(string) string) (any, bool) {
+func relocateField(node any, keys []string, move func(string) (string, error)) (any, bool, error) {
 	if len(keys) == 0 {
 		if path, ok := node.(string); ok {
-			next := move(path)
-			return next, next != path
+			next, err := move(path)
+			return next, next != path, err
 		}
-		return node, false
+		return node, false, nil
 	}
 	changed := false
+	var firstErr error
 	rewrite := func(value any) any {
-		next, updated := relocateField(value, keys[1:], move)
+		if firstErr != nil {
+			return value
+		}
+		next, updated, err := relocateField(value, keys[1:], move)
+		firstErr = err
 		changed = changed || updated
 		return next
 	}
@@ -169,5 +174,5 @@ func relocateField(node any, keys []string, move func(string) string) (any, bool
 			}
 		}
 	}
-	return node, changed
+	return node, changed, firstErr
 }

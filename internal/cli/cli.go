@@ -59,21 +59,27 @@ func run(args []string) (i18n.Locale, error) {
 
 	rest := fs.Args()
 	usage := len(rest) == 0 || *helpFlag || *hFlag
-	// Even read-only commands normally upgrade old layouts. Take the lock
-	// before reading the pointer so a write cannot target a stale location.
 	loc := i18n.EffectiveLocale(i18n.ParsePreference(*langFlag))
-	release, err := config.LockForUse(loc)
-	if err != nil {
-		if !usage && (!readOnlySafeCommand(rest[0]) || rest[0] == "doctor") {
-			return loc, err
-		}
-	} else {
-		release = sync.OnceFunc(release)
-		defer release()
-	}
+	safeRead := usage || readOnlySafeCommand(rest[0]) && rest[0] != "doctor"
+	var root dataroot.Status
+	var release func()
+	var err error
 	cfgPath := ""
 	if *dataRootFlag != "" {
 		cfgPath = filepath.Join(*dataRootFlag, "reims-go.json")
+		if !safeRead {
+			root, release, err = dataroot.OpenForUse(*dataRootFlag, version.Version, loc)
+		}
+	} else {
+		// Lock before reading the pointer so the command cannot write to a stale location.
+		release, err = config.LockForUse(loc)
+	}
+	if err != nil && !safeRead {
+		return loc, err
+	}
+	if release != nil {
+		release = sync.OnceFunc(release)
+		defer release()
 	}
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
@@ -87,8 +93,7 @@ func run(args []string) (i18n.Locale, error) {
 		URL:     cfg.GitHubMirrorURL,
 	})
 	// Same check and upgrade the GUI runs on startup (internal/dataroot).
-	var root dataroot.Status
-	if release != nil {
+	if *dataRootFlag == "" && release != nil {
 		root = dataroot.Open(cfg.DataRoot, version.Version)
 	}
 	// Load enabled static language packs from <DataRoot>/plugins before resolving

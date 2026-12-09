@@ -1176,6 +1176,7 @@
   "err.dataroot.override": "环境变量 {name} 指定了存储位置。移除该设置并重新打开应用后再迁移",
   "err.dataroot.overlap": "选择当前数据目录之外的空文件夹，两个目录不能相互包含",
   "err.dataroot.not_empty": "目标目录已有文件，选择空文件夹后再迁移",
+  "err.dataroot.sparse_unsupported": "目标磁盘不支持稀疏文件，请选择 NTFS 等支持稀疏文件的磁盘后重试",
   "err.dataroot.move": "数据迁移未完成，当前仍使用原目录",
   "err.dataroot.cleanup": "已切换到新目录，部分旧文件未能清理",
   "doctor.whpx.hypervisor_off": "未随系统启动（BIOS 虚拟化已开启，Hypervisor 启动已关闭；启用并重启 Windows 后可用）",

@@ -3,6 +3,7 @@ package dataroot
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -58,6 +59,33 @@ func TestNewerFolderOpensReadOnlyAndUntouched(t *testing.T) {
 		t.Fatalf("Open = %+v, want read-only newer v999", st)
 	}
 	assertUntouched(t, dir, before)
+	explicit, release, err := OpenForUse(dir, "0.2.12", "en-US")
+	if err != nil || release != nil || explicit.Reason != ReasonNewer {
+		t.Fatalf("explicit newer layout: %+v, %v", explicit, err)
+	}
+	assertUntouched(t, dir, before)
+}
+
+func TestOpenForUsePinsUpgradedFolder(t *testing.T) {
+	source, target := t.TempDir(), t.TempDir()
+	st, release, err := OpenForUse(source, "0.2.12", "en-US")
+	if err != nil || st.ReadOnly || len(st.Migrated) == 0 {
+		t.Fatalf("open explicit legacy folder: %+v, %v", st, err)
+	}
+	defer release()
+	// A plugin starting a VM within this command can enter the same folder.
+	_, nested, err := OpenForUse(source, "0.2.12", "en-US")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nested()
+	busy := errors.New("CLI is using the folder")
+	if unlock, err := datamigrate.LockFolders(source, target, busy); !errors.Is(err, busy) {
+		if unlock != nil {
+			unlock()
+		}
+		t.Fatalf("move during explicit CLI operation: %v", err)
+	}
 }
 
 func TestDamagedStampOpensReadOnlyUntilRepaired(t *testing.T) {

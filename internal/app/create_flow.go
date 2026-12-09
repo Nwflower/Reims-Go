@@ -23,6 +23,11 @@ import (
 )
 
 func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []host.DisplayInfo) (err error) {
+	createCtx, releaseCreate, err := a.beginVMCreate()
+	if err != nil {
+		return err
+	}
+	defer releaseCreate()
 	defer func() {
 		var coded *i18n.CodedError
 		if errors.As(err, &coded) && strings.HasPrefix(coded.Code, "E_NETWORK_") {
@@ -32,7 +37,7 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 	if err := a.requireMacOSEnabled(); err != nil {
 		return err
 	}
-	if issues := a.ValidateCreate(opts); len(issues) > 0 {
+	if issues := a.validateCreate(createCtx, opts); len(issues) > 0 {
 		return fmt.Errorf("%s", issues[0].Message)
 	}
 	if opts.NetworkMode != "" {
@@ -64,7 +69,7 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 	startAfterCreate := opts.Start
 	opts.Start = false
 
-	ctx, cancel := context.WithCancel(a.baseCtx())
+	ctx, cancel := context.WithCancel(createCtx)
 	defer cancel()
 	taskID, w, finishTask := a.ctlTaskWriter("vm-create", opts.Name, cancel)
 	if opts.NetworkMode == "bridge" {

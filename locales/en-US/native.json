@@ -1176,6 +1176,7 @@
   "err.dataroot.override": "The {name} environment variable sets a storage location. Remove it and reopen the app before moving data",
   "err.dataroot.overlap": "Choose a separate empty folder. Neither data folder can contain the other",
   "err.dataroot.not_empty": "The destination already contains files. Choose an empty folder",
+  "err.dataroot.sparse_unsupported": "The destination cannot store sparse files. Choose a folder on a drive that supports them, such as NTFS",
   "err.dataroot.move": "The move did not finish. The original data folder is still in use",
   "err.dataroot.cleanup": "Switched to the new data folder. Some old files could not be removed",
   "doctor.whpx.hypervisor_off": "Turned off on boot (BIOS virtualization is on, hypervisor launch is off; enable and restart Windows)",

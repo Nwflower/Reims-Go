@@ -6,40 +6,33 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 
+	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/macos/applevz"
 )
 
 var (
-	ErrOverlappingRoots = errors.New("the data folders overlap")
-	ErrTargetNotEmpty   = errors.New("the destination data folder is not empty")
+	ErrOverlappingRoots  = errors.New("the data folders overlap")
+	ErrTargetNotEmpty    = errors.New("the destination data folder is not empty")
+	ErrSparseUnsupported = errors.New("the destination does not support sparse files")
 )
 
 // Relocate copies the managed files before activate publishes the new location.
 // The caller holds the migration lock through cleanup. A true result means the
 // new folder is active even if some originals could not be removed.
 func Relocate(source, target string, activate func() error, progress func(done, total int64), extraRoots ...string) (switched bool, err error) {
-	src, err := os.OpenRoot(source)
+	src, dst, err := openMigrationFolders(source, target)
 	if err != nil {
 		return false, err
 	}
 	defer src.Close()
-	dst, err := os.OpenRoot(target)
-	if err != nil {
-		return false, err
-	}
 	defer dst.Close()
-	if err := independentRoots(src, dst); err != nil {
-		return false, err
-	}
-	if err := emptyDestination(dst, ""); err != nil {
-		return false, err
-	}
 	roots := []string{"reims-go.json", StampFile, "runtimes", "config", "data", "cache", "images", "shared", "downloads", "plugins", "reports", "logs", applevz.VMRoot}
 	for _, path := range extraRoots {
 		if !filepath.IsLocal(path) || filepath.Clean(path) == "." {
@@ -86,6 +79,51 @@ func Relocate(source, target string, activate func() error, progress func(done, 
 		return false, err
 	}
 	return true, cleanMigration(src, dst, files, advance)
+}
+
+// LockFolders excludes commands using either explicit data root while the
+// caller checks the VM inventory, copies files and cleans the original.
+func LockFolders(source, target string, busy error) (func(), error) {
+	src, dst, err := openMigrationFolders(source, target)
+	if err != nil {
+		return nil, err
+	}
+	defer src.Close()
+	defer dst.Close()
+	releaseSrc, err := config.LockDataFolder(src, true, busy)
+	if err != nil {
+		return nil, err
+	}
+	releaseDst, err := config.LockDataFolder(dst, true, busy)
+	if err != nil {
+		releaseSrc()
+		return nil, err
+	}
+	return func() {
+		releaseDst()
+		releaseSrc()
+	}, nil
+}
+
+func openMigrationFolders(source, target string) (*os.Root, *os.Root, error) {
+	src, err := os.OpenRoot(source)
+	if err != nil {
+		return nil, nil, err
+	}
+	dst, err := os.OpenRoot(target)
+	if err != nil {
+		src.Close()
+		return nil, nil, err
+	}
+	if err = independentRoots(src, dst); err == nil {
+		err = emptyDestination(dst, "")
+	}
+	if err != nil {
+		src.Close()
+		dst.Close()
+		return nil, nil, err
+	}
+	return src, dst, nil
 }
 
 func independentRoots(src, dst *os.Root) error {
@@ -137,7 +175,7 @@ func emptyDestination(dst *os.Root, stage string) error {
 			return fs.SkipDir
 		case name == ".", name == "runtimes" && entry.IsDir():
 			return nil
-		case (name == ".reims-go.lock" || runtimeLock(name)) && entry.Type().IsRegular():
+		case (name == config.DataRootLockFile || runtimeLock(name)) && entry.Type().IsRegular():
 			return nil
 		default:
 			return fmt.Errorf("%w: %s", ErrTargetNotEmpty, name)
@@ -146,11 +184,12 @@ func emptyDestination(dst *os.Root, stage string) error {
 }
 
 type migrationFile struct {
-	name  string
-	info  fs.FileInfo
-	owned bool
-	link  string
-	hash  [sha256.Size]byte
+	name   string
+	info   fs.FileInfo
+	owned  bool
+	link   string
+	xattrs map[string]string
+	hash   [sha256.Size]byte
 }
 
 func migrationFiles(src *os.Root, roots []string) ([]migrationFile, error) {
@@ -176,9 +215,6 @@ func migrationFiles(src *os.Root, roots []string) ([]migrationFile, error) {
 			return err
 		}
 		file := migrationFile{name: name, info: info, owned: owned}
-		if err := checkMigrationMetadata(src, file); err != nil {
-			return err
-		}
 		switch {
 		case info.IsDir(), info.Mode().IsRegular():
 		case info.Mode()&os.ModeSymlink != 0:
@@ -195,6 +231,9 @@ func migrationFiles(src *os.Root, roots []string) ([]migrationFile, error) {
 		default:
 			return fmt.Errorf("cannot migrate special file %s", name)
 		}
+		if err := readMigrationMetadata(src, &file); err != nil {
+			return err
+		}
 		files = append(files, file)
 		return nil
 	})
@@ -202,7 +241,7 @@ func migrationFiles(src *os.Root, roots []string) ([]migrationFile, error) {
 }
 
 func sameMigrationFile(a, b migrationFile) bool {
-	return a.name == b.name && a.link == b.link && sameMigrationInfo(a.info, b.info)
+	return a.name == b.name && a.link == b.link && sameMigrationInfo(a.info, b.info) && maps.Equal(a.xattrs, b.xattrs)
 }
 
 func sameMigrationInfo(a, b fs.FileInfo) bool {

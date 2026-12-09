@@ -892,7 +892,7 @@ func (a *App) nativeVirtualizationStatus() *host.AppleVirtualizationStatus {
 }
 
 func (a *App) CreateVMWithDriver(req driver.CreateRequest) error {
-	release, err := a.beginVMStart()
+	ctx, release, err := a.beginVMCreate()
 	if err != nil {
 		return err
 	}
@@ -908,7 +908,6 @@ func (a *App) CreateVMWithDriver(req driver.CreateRequest) error {
 	if err != nil {
 		return err
 	}
-	ctx := context.Background()
 	if mgr != nil {
 		res := mgr.Registry().Hooks().DispatchBeforeCreate(ctx, plugin.BeforeCreatePayload{
 			VMName:   req.Name,
@@ -934,7 +933,7 @@ func (a *App) CreateVMWithDriver(req driver.CreateRequest) error {
 	}
 	w := vmstart.LineWriter(func(line string) { a.emitVMLogForDriver(drv.ID(), req.Name, line) })
 	if drv.ID() == guest.AppleDriverID() {
-		if err := a.restoreAppleVM(dr, drv, req, w); err != nil {
+		if err := a.restoreAppleVM(ctx, dr, drv, req, w); err != nil {
 			return err
 		}
 	} else if err := drv.Create(ctx, req, w, w); err != nil {
@@ -951,8 +950,8 @@ func (a *App) CreateVMWithDriver(req driver.CreateRequest) error {
 	return nil
 }
 
-func (a *App) restoreAppleVM(router *driver.Router, drv driver.Driver, req driver.CreateRequest, w vmstart.LineWriter) error {
-	ctx, cancel := context.WithCancel(a.baseCtx())
+func (a *App) restoreAppleVM(ctx context.Context, router *driver.Router, drv driver.Driver, req driver.CreateRequest, w vmstart.LineWriter) error {
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	a.selectionMu.Lock()
 	a.mu.Lock()

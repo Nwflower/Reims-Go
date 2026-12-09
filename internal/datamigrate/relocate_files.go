@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,6 +21,9 @@ func copyMigration(src, dst *os.Root, stage string, files []migrationFile, advan
 		return err
 	}
 	defer work.Close()
+	if err := checkMigrationDestination(work, files); err != nil {
+		return err
+	}
 	buf := make([]byte, 1024*1024)
 	bySizeAndTime := make(map[[2]int64][]*migrationFile)
 	for i := range files {
@@ -72,6 +76,21 @@ func copyMigration(src, dst *os.Root, stage string, files []migrationFile, advan
 		return err
 	}
 	for _, file := range slices.Backward(files) {
+		if !file.info.Mode().IsRegular() {
+			if err := syncMigrationXattrs(work, file, true); err != nil {
+				return err
+			}
+		}
+		// Publishing merges children into a pre-existing runtime lock directory.
+		if len(file.xattrs) > 0 && file.name == "runtimes" {
+			if _, err := dst.Lstat(file.name); err == nil {
+				if err := syncMigrationXattrs(dst, file, false); err != nil {
+					return err
+				}
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
 		if file.info.IsDir() {
 			if err := work.Chmod(file.name, file.info.Mode()); err != nil {
 				return err
@@ -106,6 +125,9 @@ func copyMigrationFile(src, dst *os.Root, file *migrationFile, buf []byte, advan
 		return err
 	}
 	digest.Sum(file.hash[:0])
+	if err := syncMigrationXattrs(dst, *file, true); err != nil {
+		return err
+	}
 	if err := dst.Chtimes(file.name, info.ModTime(), info.ModTime()); err != nil {
 		return err
 	}
@@ -170,7 +192,14 @@ func cleanMigrationFile(src, dst *os.Root, file migrationFile, buf []byte, advan
 		}
 	}
 	file.info = current
-	if err := checkMigrationMetadata(src, file); err != nil {
+	originalAttrs := file.xattrs
+	if err := readMigrationMetadata(src, &file); err != nil {
+		return err
+	}
+	if !maps.Equal(originalAttrs, file.xattrs) {
+		return fmt.Errorf("retained source with changed extended attributes: %s", file.name)
+	}
+	if err := syncMigrationXattrs(dst, file, false); err != nil {
 		return err
 	}
 	return src.Remove(file.name)

@@ -16,6 +16,24 @@ import (
 func (a *App) beginVMStart() (func(), error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return a.beginVMStartLocked()
+}
+
+func (a *App) beginVMCreate() (context.Context, func(), error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	release, err := a.beginVMStartLocked()
+	if err != nil {
+		return nil, nil, err
+	}
+	// Register before unlocking so quit can cancel even a create still in validation.
+	if a.vmCreateCtx == nil {
+		a.vmCreateCtx, a.cancelVMCreates = context.WithCancel(a.baseCtx())
+	}
+	return a.vmCreateCtx, release, nil
+}
+
+func (a *App) beginVMStartLocked() (func(), error) {
 	if a.quitMode != "" || a.allowQuit {
 		return nil, errors.New(i18n.T(a.cfg.Locale, "quitInProgress"))
 	}
@@ -53,6 +71,10 @@ func (a *App) quitApp(force bool) error {
 	if a.allowQuit || a.quitMode != "" {
 		a.mu.Unlock()
 		return nil
+	}
+	if a.cancelVMCreates != nil {
+		a.cancelVMCreates()
+		a.vmCreateCtx, a.cancelVMCreates = nil, nil
 	}
 	if force {
 		a.quitMode = "force"

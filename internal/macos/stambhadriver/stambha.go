@@ -469,6 +469,7 @@ func readStambhaProfile(dir string) (stambhaProfile, error) {
 }
 
 // RelocateProfiles updates the host paths in copies of registered Stambha VMs.
+// StelaArgs is guest firmware input written to EFI/stela/stela.cfg.
 func RelocateProfiles(ctx context.Context, cfg *config.Config, move func(string) string) error {
 	root := stambhaRoot(*cfg)
 	dirs, err := os.ReadDir(root)

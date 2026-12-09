@@ -11,6 +11,8 @@ import (
 func migrationReader(file *os.File) io.ReadCloser  { return io.NopCloser(file) }
 func migrationWriter(file *os.File) io.WriteCloser { return sparseWriter{file} }
 
+func checkMigrationDestination(*os.Root, []migrationFile) error { return nil }
+
 type sparseWriter struct{ file *os.File }
 
 var zeroBlock [1024 * 1024]byte

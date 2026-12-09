@@ -171,7 +171,7 @@ export const App: React.FC = () => {
   })
 
   const [logsOpen, setLogsOpen] = useState(false)
-  const [logPanelKey, setLogPanelKey] = useState(0)
+  const [logResetRequest, setLogResetRequest] = useState(0)
   const [logTab, setLogTab] = useState<LogTab>('app')
   const [logLines, setLogLines] = useState<LogLine[]>([])
   const [serialLog, setSerialLog] = useState('')
@@ -747,8 +747,7 @@ export const App: React.FC = () => {
       ...toast,
       title: toast.errorCode === 'E_RUNTIME_ACTIVATION' ? tr('runtimeActivationFailed') : title,
       action: { label: tr('viewLogs'), onClick: () => {
-        // Clear the panel's filters and scroll to the latest activity.
-        setLogPanelKey((key) => key + 1)
+        setLogResetRequest((request) => request + 1)
         openLogs('app')
       } },
     })
@@ -1591,7 +1590,7 @@ export const App: React.FC = () => {
 
         {!showSetup && (
           <LogPanel
-            key={logPanelKey}
+            resetRequest={logResetRequest}
             locale={locale}
             open={logsOpen}
             onToggle={toggleLogs}

@@ -1,6 +1,7 @@
 package datamigrate
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -8,6 +9,18 @@ import (
 
 	"golang.org/x/sys/windows"
 )
+
+func TestMigrationSparseProbeReportsUnsupportedDevice(t *testing.T) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	defer writer.Close()
+	if err := markMigrationFileSparse(writer); !errors.Is(err, ErrSparseUnsupported) {
+		t.Fatalf("sparse probe: %v", err)
+	}
+}
 
 func TestRelocateNTFSStreamsAndSparseDisks(t *testing.T) {
 	src, dst := t.TempDir(), t.TempDir()

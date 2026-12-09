@@ -2,17 +2,38 @@ package app
 
 import (
 	"context"
+	"errors"
+	"path/filepath"
 
 	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/datamigrate"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
 )
 
-func (a *App) beginDataRootMigration() ([]driver.VMInfo, func(), error) {
+func (a *App) beginDataRootMigration(target string) ([]driver.VMInfo, func(), error) {
 	loc := a.locale()
-	release, err := config.LockForMigration(loc)
+	releaseLocation, err := config.LockForMigration(loc)
 	if err != nil {
 		return nil, nil, err
+	}
+	// Verify the pointer can be published before touching the destination.
+	if err := writable(filepath.Dir(config.LocationPath())); err != nil {
+		releaseLocation()
+		return nil, nil, err
+	}
+	busy := i18n.NewCodedError(loc, "E_DATAROOT_BUSY", "err.dataroot.in_use", nil, nil)
+	releaseFolders, err := datamigrate.LockFolders(a.currentDataRoot(), target, busy)
+	if err != nil {
+		releaseLocation()
+		if errors.Is(err, datamigrate.ErrOverlappingRoots) || errors.Is(err, datamigrate.ErrTargetNotEmpty) {
+			err = dataRootMoveError(loc, false, err)
+		}
+		return nil, nil, err
+	}
+	release := func() {
+		releaseFolders()
+		releaseLocation()
 	}
 	if err := a.checkDataRootSwitch(loc); err != nil {
 		release()

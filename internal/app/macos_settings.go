@@ -29,6 +29,10 @@ import (
 )
 
 func (a *App) ValidateCreate(opts reims.CreateOpts) []reims.ValidationIssue {
+	return a.validateCreate(a.baseCtx(), opts)
+}
+
+func (a *App) validateCreate(ctx context.Context, opts reims.CreateOpts) []reims.ValidationIssue {
 	a.mu.Lock()
 	root := a.cfg.DataRoot
 	xdgDataDir := ""
@@ -41,7 +45,7 @@ func (a *App) ValidateCreate(opts reims.CreateOpts) []reims.ValidationIssue {
 	// reims-ctl refuses a name already registered; say so before the create runs.
 	var registered []reims.VMListItem
 	nameTaken := false
-	if vms, err := a.listVMsInternal(context.Background()); err == nil {
+	if vms, err := a.listVMsInternal(ctx); err == nil {
 		for _, vm := range vms {
 			registered = append(registered, reims.VMListItem{Name: vm.Name, Dir: vm.Dir})
 			if !nameTaken && strings.EqualFold(vm.Name, strings.TrimSpace(opts.Name)) {
@@ -80,11 +84,6 @@ func runtimeAllowsCapture(active rt.Installed) bool {
 }
 
 func (a *App) CreateVM(opts reims.CreateOpts) error {
-	release, err := a.beginVMStart()
-	if err != nil {
-		return err
-	}
-	defer release()
 	return a.createVMFlow(opts, host.ConnectedDisplays)
 }
 

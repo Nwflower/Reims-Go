@@ -1,5 +1,5 @@
 import { AlertTriangle, Archive, ArrowDown, ChevronDown, ChevronUp, Copy, Eraser, LoaderCircle, Pause, RefreshCw, X } from 'lucide-react'
-import React, { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { t } from '../i18n'
 import { LogLine, countLogLines, formatLogLines, formatSelectedLogRows, isLargeLogPayload } from '../lib/logs'
 import { taskDetail, taskInstallerPhase, taskStopAction, taskTitle } from '../lib/tasks'
@@ -12,6 +12,7 @@ export type LogTab = 'app' | 'serial' | 'qemu'
 
 interface Props {
   locale: Locale
+  resetRequest: number
   open: boolean
   onToggle: () => void
   tab: LogTab
@@ -52,11 +53,11 @@ function useStickToBottom(dep: unknown, active: boolean) {
     if (!el) return
     setStuck(el.scrollHeight - el.scrollTop - el.clientHeight < 24)
   }
-  const jump = () => {
+  const jump = useCallback(() => {
     const el = ref.current
     if (el) el.scrollTop = el.scrollHeight
     setStuck(true)
-  }
+  }, [])
   return { ref, stuck, onScroll, jump }
 }
 
@@ -75,7 +76,7 @@ const MIN_LOG_HEIGHT = 120
 const MAX_LOG_HEIGHT = 520
 
 export const LogPanel: React.FC<Props> = ({
-  locale, open, onToggle, tab, onTab, lines, unseenErrors, onClear, serialText, qemuText, showSerial, onRefreshSerial, onRefreshQemu,
+  locale, resetRequest, open, onToggle, tab, onTab, lines, unseenErrors, onClear, serialText, qemuText, showSerial, onRefreshSerial, onRefreshQemu,
   task, runningTasks, onCancelTask, host, runningVMs = 0, onCopy, onExportDiagnostics, exportingDiagnostics = false, hostReady = true, onOpenHost,
 }) => {
   const tr = (k: Parameters<typeof t>[1], v?: Record<string, string | number>) => t(locale, k, v)
@@ -160,6 +161,12 @@ export const LogPanel: React.FC<Props> = ({
 
   const content = tab === 'app' ? filteredLines : filteredText
   const { ref, stuck, onScroll, jump } = useStickToBottom(content, open)
+  useLayoutEffect(() => {
+    if (!resetRequest) return
+    setQuery('')
+    setErrorsOnly(false)
+    jump()
+  }, [resetRequest, jump])
 
   const memPct = Math.max(0, Math.min(100, host?.memory_load_pct ?? 0))
   const usedMemGB = host && host.total_ram_gb > 0 ? Math.max(0, host.total_ram_gb - host.avail_ram_gb) : 0

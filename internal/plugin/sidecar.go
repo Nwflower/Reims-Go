@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -346,7 +347,12 @@ func (s *SidecarSupervisor) reverseHostAPIHandlers() map[string]func(context.Con
 			if err != nil {
 				return nil, err
 			}
-			release, err := config.LockForUse("")
+			root, err := os.OpenRoot(filepath.Dir(broker.layout.Root))
+			if err != nil {
+				return nil, err
+			}
+			defer root.Close()
+			release, err := config.LockDataFolder(root, false, config.MigrationBusy(""))
 			if err != nil {
 				return nil, err
 			}

@@ -321,6 +321,35 @@ func TestStambhaApplyEnv(t *testing.T) {
 	assertEnvVal(t, headless, "VK_DRIVER_FILES", `C:\nv-vk64.json`)
 }
 
+func TestRelocateProfilesKeepsGuestBootArguments(t *testing.T) {
+	cfg := &config.Config{DataRoot: t.TempDir()}
+	vmDir := filepath.Join(stambhaRoot(*cfg), "guest")
+	if err := os.MkdirAll(vmDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.WriteOwnerDriver(vmDir, StambhaDriverID); err != nil {
+		t.Fatal(err)
+	}
+	oldBoot, newBoot := "/media/arm", "/new/media/arm"
+	profile := stambhaProfile{BootVolume: oldBoot, StelaArgs: "--storage " + oldBoot}
+	if err := driver.WriteVMRecord(vmDir, stambhaProfileName, profile); err != nil {
+		t.Fatal(err)
+	}
+	move := func(path string) string {
+		if path == oldBoot {
+			return newBoot
+		}
+		return path
+	}
+	if err := RelocateProfiles(t.Context(), cfg, move); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readStambhaProfile(vmDir)
+	if err != nil || got.BootVolume != newBoot || got.StelaArgs != profile.StelaArgs {
+		t.Fatalf("relocated profile = %+v, err = %v", got, err)
+	}
+}
+
 func TestStageStambhaBootVolumeDoesNotMutateSource(t *testing.T) {
 	src := t.TempDir()
 	vmDir := t.TempDir()

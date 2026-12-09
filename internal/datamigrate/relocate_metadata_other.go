@@ -4,4 +4,4 @@ package datamigrate
 
 import "os"
 
-func checkMigrationMetadata(*os.Root, migrationFile) error { return nil }
+func readMigrationMetadata(*os.Root, *migrationFile) error { return nil }

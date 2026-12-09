@@ -50,16 +50,11 @@ func (a *App) migrateDataRoot(dir string, syncPolicy func(context.Context, strin
 			return i18n.NewCodedError(loc, "E_DATAROOT_OVERRIDE", "err.dataroot.override", i18n.Vars{"name": key}, nil)
 		}
 	}
-	vms, release, err := a.beginDataRootMigration()
+	vms, release, err := a.beginDataRootMigration(dir)
 	if err != nil {
 		return err
 	}
 	defer release()
-	// Publishing the new location needs to create and rename a file here.
-	// Check the directory before copying potentially large virtual disks.
-	if err := writable(filepath.Dir(config.LocationPath())); err != nil {
-		return err
-	}
 	// Let an already-authorized preference write finish before taking the snapshot.
 	a.configMu.Lock()
 	a.mu.Lock()
@@ -143,7 +138,7 @@ func (a *App) migrationVMRoots(source string, vms []driver.VMInfo) []string {
 func (a *App) activateMigratedDataRoot(ctx context.Context, prev *config.Config, dir string, syncPolicy func(context.Context, string, string) error) error {
 	next := *prev
 	next.DataRoot = dir
-	st := dataroot.Open(dir, version.Version)
+	st := dataroot.OpenLocked(dir, version.Version)
 	if st.ReadOnly {
 		return dataroot.Error(i18n.EffectiveLocale(prev.Locale), st)
 	}
@@ -181,6 +176,8 @@ func dataRootMoveError(loc i18n.Locale, switched bool, err error) error {
 		return i18n.NewCodedError(loc, "E_DATAROOT_OVERLAP", "err.dataroot.overlap", nil, nil)
 	case errors.Is(err, datamigrate.ErrTargetNotEmpty):
 		return i18n.NewCodedError(loc, "E_DATAROOT_NOT_EMPTY", "err.dataroot.not_empty", nil, nil)
+	case errors.Is(err, datamigrate.ErrSparseUnsupported):
+		return i18n.NewCodedError(loc, "E_DATAROOT_SPARSE_UNSUPPORTED", "err.dataroot.sparse_unsupported", nil, err)
 	case errors.As(err, &coded):
 		return err
 	default:

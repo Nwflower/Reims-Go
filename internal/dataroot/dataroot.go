@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/datamigrate"
 	"github.com/Nwflower/reims-go/internal/filelock"
 	"github.com/Nwflower/reims-go/internal/i18n"
@@ -22,7 +23,7 @@ import (
 
 // LockFile is taken while a folder is migrated, so two processes opening the
 // same folder at once do not both migrate it.
-const LockFile = ".reims-go.lock"
+const LockFile = config.DataRootLockFile
 
 // lockWait bounds how long Open waits for another process to finish
 // migrating the same folder.
@@ -70,28 +71,10 @@ func Repair(dir, appVersion string) Status {
 }
 
 func open(dir, appVersion string, repair bool) Status {
-	st := Status{Dir: dir, Version: -1, Known: datamigrate.CurrentVersion}
-	if dir == "" {
+	st, upgrade := inspect(dir, repair)
+	if !upgrade {
 		return st
 	}
-	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-		return st
-	}
-
-	// Decide without the lock first: a folder this build must not touch is
-	// left exactly as it is, and an up-to-date folder needs no lock at all.
-	stamp, err := datamigrate.ReadStamp(dir)
-	switch {
-	case err != nil && !repair:
-		return readOnly(st, ReasonDamaged, err.Error())
-	case err == nil && stamp.DataVersion > datamigrate.CurrentVersion:
-		st.Version = stamp.DataVersion
-		return readOnly(st, ReasonNewer, "")
-	case err == nil && stamp.DataVersion == datamigrate.CurrentVersion && datamigrate.HasStamp(dir):
-		st.Version = stamp.DataVersion
-		return st
-	}
-
 	ctx, cancel := context.WithTimeout(context.Background(), lockWait)
 	defer cancel()
 	release, err := filelock.Acquire(ctx, filepath.Join(dir, LockFile), 100*time.Millisecond)
@@ -99,14 +82,90 @@ func open(dir, appVersion string, repair bool) Status {
 		return readOnly(st, ReasonBusy, err.Error())
 	}
 	defer release()
+	return migrateLocked(st, appVersion, repair)
+}
 
+// OpenForUse opens an explicitly selected CLI folder and keeps it in place
+// until the command completes. Read-only layouts are left untouched.
+func OpenForUse(dir, appVersion string, loc i18n.Locale) (Status, func(), error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return Status{}, nil, err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return Status{}, nil, err
+	}
+	defer root.Close()
+	busy := config.MigrationBusy(loc)
+	st, upgrade := inspect(dir, false)
+	if upgrade {
+		release, err := config.LockDataFolder(root, true, busy)
+		if err != nil {
+			return st, nil, err
+		}
+		st = OpenLocked(dir, appVersion)
+		release()
+	}
+	if st.ReadOnly {
+		return st, nil, nil
+	}
+	// A driver may take another shared lock to spawn its VM. Recheck the
+	// folder under that same lock mode before handing it to the command.
+	release, err := config.LockDataFolder(root, false, busy)
+	if err != nil {
+		return st, nil, err
+	}
+	current, upgrade := inspect(dir, false)
+	if upgrade {
+		release()
+		return current, nil, busy
+	}
+	current.Migrated = st.Migrated
+	return current, release, nil
+}
+
+// OpenLocked checks the destination while a move owns its exclusive folder lock.
+func OpenLocked(dir, appVersion string) Status {
+	st, upgrade := inspect(dir, false)
+	if upgrade {
+		return migrateLocked(st, appVersion, false)
+	}
+	return st
+}
+
+func inspect(dir string, repair bool) (Status, bool) {
+	st := Status{Dir: dir, Version: -1, Known: datamigrate.CurrentVersion}
+	if dir == "" {
+		return st, false
+	}
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return st, false
+	}
+
+	// Decide without the lock first: a folder this build must not touch is
+	// left exactly as it is, and an up-to-date folder needs no lock at all.
+	stamp, err := datamigrate.ReadStamp(dir)
+	switch {
+	case err != nil && !repair:
+		return readOnly(st, ReasonDamaged, err.Error()), false
+	case err == nil && stamp.DataVersion > datamigrate.CurrentVersion:
+		st.Version = stamp.DataVersion
+		return readOnly(st, ReasonNewer, ""), false
+	case err == nil && stamp.DataVersion == datamigrate.CurrentVersion && datamigrate.HasStamp(dir):
+		st.Version = stamp.DataVersion
+		return st, false
+	}
+	return st, true
+}
+
+func migrateLocked(st Status, appVersion string, repair bool) Status {
 	// The migrator reads the stamp again under the lock, so a folder another
 	// process finished migrating meanwhile is left as it is.
 	migrate := datamigrate.Run
 	if repair {
 		migrate = datamigrate.Repair
 	}
-	res, err := migrate(dir, appVersion)
+	res, err := migrate(st.Dir, appVersion)
 	st.Version = res.To
 	switch {
 	case errors.Is(err, datamigrate.ErrDamagedStamp):

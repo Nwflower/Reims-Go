@@ -266,6 +266,7 @@ func (s *SidecarSupervisor) spawnInstance(ctx context.Context) (*sidecarInstance
 		err := cmd.Wait()
 		rpcConn.Close()
 		job.Close()
+		<-rpcConn.WriterDone()
 		close(inst.exited)
 		s.onInstanceExit(inst, err)
 	}()
@@ -611,40 +612,32 @@ func (s *SidecarSupervisor) terminateInstance(inst *sidecarInstance) {
 	if inst == nil {
 		return
 	}
-	notifyCtx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	_ = inst.rpc.Notify(notifyCtx, "plugin/shutdown", nil)
-	cancel()
-	// Close stdin asynchronously: on Windows (Go issue #64482) closing an
-	// exec.Cmd StdinPipe while writeLoop is blocked in WriteFile against a
-	// non-reading child can block synchronously until the child terminates.
-	// Decoupling stdin.Close() ensures the 800ms Job Object kill deadline
-	// always fires and unblocks both writeLoop and stdin.Close().
-	stdinClosed := make(chan struct{})
-	if inst.stdin != nil {
-		go func(w io.Closer) {
-			_ = w.Close()
-			close(stdinClosed)
-		}(inst.stdin)
-	} else {
-		close(stdinClosed)
-	}
-	select {
-	case <-inst.exited:
-	case <-time.After(800 * time.Millisecond):
-		inst.job.Close()
-		if inst.job == nil && inst.cmd != nil && inst.cmd.Process != nil {
-			_ = inst.cmd.Process.Kill()
+	const gracePeriod = 800 * time.Millisecond
+	const reapReserve = time.Second
+	end := time.Now().Add(gracePeriod + reapReserve)
+	total, cancelTotal := context.WithDeadline(context.Background(), end)
+	defer cancelTotal()
+	grace, cancelGrace := context.WithDeadline(total, end.Add(-reapReserve))
+	defer cancelGrace()
+
+	if err := inst.rpc.Notify(grace, "plugin/shutdown", nil); err == nil && inst.rpc.FinishWrites(grace) == nil {
+		if inst.stdin != nil {
+			_ = inst.stdin.Close()
 		}
 		select {
 		case <-inst.exited:
-		case <-time.After(1 * time.Second):
+			return
+		case <-grace.Done():
 		}
 	}
-	inst.job.Close()
 	inst.rpc.Close()
+	inst.job.Close()
+	if inst.job == nil && inst.cmd != nil && inst.cmd.Process != nil {
+		_ = inst.cmd.Process.Kill()
+	}
 	select {
-	case <-stdinClosed:
-	case <-time.After(250 * time.Millisecond):
+	case <-inst.exited:
+	case <-total.Done():
 	}
 }
 

@@ -51,6 +51,7 @@ type RPCConn struct {
 	r         *bufio.Reader
 	w         io.Writer
 	writeCh   chan []byte
+	writeDone chan struct{}
 	closeCh   chan struct{}
 	closeOnce sync.Once
 
@@ -69,6 +70,7 @@ func NewRPCConn(r io.Reader, w io.Writer) *RPCConn {
 		r:          bufio.NewReaderSize(r, 64*1024),
 		w:          w,
 		writeCh:    make(chan []byte, 64),
+		writeDone:  make(chan struct{}),
 		closeCh:    make(chan struct{}),
 		pending:    make(map[string]chan rpcEnvelope),
 		handlers:   make(map[string]RPCRequestHandler),
@@ -188,10 +190,31 @@ func (c *RPCConn) enqueue(ctx context.Context, payload []byte) error {
 	}
 }
 
+// FinishWrites drains frames queued before the end marker and stops the writer.
+// It is only used when retiring the connection.
+func (c *RPCConn) FinishWrites(ctx context.Context) error {
+	if err := c.enqueue(ctx, nil); err != nil {
+		return err
+	}
+	select {
+	case <-c.writeDone:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// WriterDone closes when the writer returns from its last pipe operation.
+func (c *RPCConn) WriterDone() <-chan struct{} { return c.writeDone }
+
 func (c *RPCConn) writeLoop() {
+	defer close(c.writeDone)
 	for {
 		select {
 		case payload := <-c.writeCh:
+			if payload == nil {
+				return
+			}
 			header := fmt.Sprintf("Content-Length: %d\r\n\r\n", len(payload))
 			if _, err := io.WriteString(c.w, header); err != nil {
 				c.Close()

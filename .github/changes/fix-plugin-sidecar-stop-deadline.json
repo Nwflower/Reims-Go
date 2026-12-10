@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 0,
+  "authors": ["reiasu2"],
+  "zh": "修复插件 Sidecar 无响应时可能卡住应用关闭的问题。",
+  "en": "Fix an unresponsive plugin Sidecar potentially hanging the app during shutdown."
+}

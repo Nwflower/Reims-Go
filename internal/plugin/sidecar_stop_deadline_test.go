@@ -62,7 +62,7 @@ func TestSidecarStopChild(t *testing.T) {
 	}
 	writeFrame(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"pluginApi":"1.0.0"}}`, init.ID))
 
-	if mode == "blocked-write" {
+	if strings.HasPrefix(mode, "blocked-write") {
 		if length := readLength(); length < 2<<20 {
 			t.Fatalf("expected a frame larger than the pipe buffer, got %d bytes", length)
 		}
@@ -92,7 +92,7 @@ func TestSidecarStopDeadline(t *testing.T) {
 	}
 	// The race runtime's default exit delay exceeds the graceful shutdown window.
 	t.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0"))
-	for _, mode := range []string{"blocked-write", "blocked-exit", "graceful"} {
+	for _, mode := range []string{"blocked-write", "blocked-write-queue", "blocked-exit", "graceful"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("REIMS_TEST_SIDECAR_STOP_MODE", mode)
 			blocked := make(chan struct{})
@@ -134,7 +134,32 @@ func TestSidecarStopDeadline(t *testing.T) {
 					t.Fatal("Sidecar did not begin reading the large frame")
 				}
 			}
+			if mode == "blocked-write-queue" {
+				if err := inst.rpc.Notify(t.Context(), "test/largeFrame", strings.Repeat("x", 2<<20)); err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case <-blocked:
+				case <-time.After(time.Second):
+					t.Fatal("Sidecar did not begin reading the large frame")
+				}
+				for range 64 {
+					ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+					err := inst.rpc.Notify(ctx, "test/queued", nil)
+					cancel()
+					if err != nil {
+						t.Fatalf("filling the send queue: %v", err)
+					}
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+				err := inst.rpc.Notify(ctx, "test/blockedQueue", nil)
+				cancel()
+				if err != context.DeadlineExceeded {
+					t.Fatalf("Notify with a full send queue returned %v, want deadline exceeded", err)
+				}
+			}
 
+			stopStarted := time.Now()
 			stopped := make(chan struct{})
 			go func() {
 				sup.Stop()
@@ -144,6 +169,9 @@ func TestSidecarStopDeadline(t *testing.T) {
 			case <-stopped:
 			case <-time.After(2300 * time.Millisecond):
 				t.Fatal("Stop exceeded the 1.8s budget plus 500ms scheduling allowance")
+			}
+			if elapsed := time.Since(stopStarted); elapsed > 2300*time.Millisecond {
+				t.Fatalf("Stop took %s, want at most 2.3s", elapsed)
 			}
 			select {
 			case <-inst.exited:

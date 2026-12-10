@@ -4,10 +4,22 @@ import (
 	"context"
 	"errors"
 	"io"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 )
+
+type startedWriter struct {
+	writer  io.Writer
+	started chan struct{}
+	once    sync.Once
+}
+
+func (w *startedWriter) Write(p []byte) (int, error) {
+	w.once.Do(func() { close(w.started) })
+	return w.writer.Write(p)
+}
 
 func TestFinishWritesDeadline(t *testing.T) {
 	for _, stage := range []string{"enqueue", "drain"} {
@@ -38,5 +50,125 @@ func TestFinishWritesDeadline(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestFinishWritesReportsWriteFailure(t *testing.T) {
+	stdout, childOut := io.Pipe()
+	defer childOut.Close()
+	childIn, stdin := io.Pipe()
+	defer childIn.Close()
+	defer stdin.Close()
+	writer := &startedWriter{writer: stdin, started: make(chan struct{})}
+	conn := NewRPCConn(stdout, writer)
+	defer conn.Close()
+
+	if err := conn.Notify(t.Context(), "test/block", nil); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-writer.started:
+	case <-time.After(time.Second):
+		t.Fatal("writer did not begin the queued frame")
+	}
+
+	finishResult := make(chan error, 1)
+	finishCtx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	go func() { finishResult <- conn.FinishWrites(finishCtx) }()
+	deadline := time.NewTimer(time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for len(conn.writeCh) != 1 {
+		select {
+		case err := <-finishResult:
+			t.Fatalf("FinishWrites returned before the queued end marker failed: %v", err)
+		case <-deadline.C:
+			t.Fatal("FinishWrites did not queue its end marker")
+		case <-ticker.C:
+		}
+	}
+
+	if err := childIn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-finishResult:
+		if !errors.Is(err, io.ErrClosedPipe) {
+			t.Fatalf("FinishWrites returned %v, want a pipe write error", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("FinishWrites did not return after the pipe write failed")
+	}
+	select {
+	case <-conn.WriterDone():
+	case <-time.After(time.Second):
+		t.Fatal("writer did not exit after the pipe write failed")
+	}
+}
+
+func TestFinishWritesRejectsSendsAfterSeal(t *testing.T) {
+	stdout, childOut := io.Pipe()
+	defer childOut.Close()
+	childIn, stdin := io.Pipe()
+	defer childIn.Close()
+	defer stdin.Close()
+	writer := &startedWriter{writer: stdin, started: make(chan struct{})}
+	conn := NewRPCConn(stdout, writer)
+	defer conn.Close()
+
+	if err := conn.Notify(t.Context(), "test/block", nil); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-writer.started:
+	case <-time.After(time.Second):
+		t.Fatal("writer did not begin the queued frame")
+	}
+
+	finishResult := make(chan error, 1)
+	go func() { finishResult <- conn.FinishWrites(t.Context()) }()
+	<-conn.writeSealed
+
+	assertRejected := func(stage string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer cancel()
+		if err := conn.Notify(ctx, "test/late", nil); !errors.Is(err, errRPCWriteClosed) {
+			t.Fatalf("Notify during %s returned %v, want write side closed", stage, err)
+		}
+		if err := conn.Call(ctx, "test/late", nil, nil); !errors.Is(err, errRPCWriteClosed) {
+			t.Fatalf("Call during %s returned %v, want write side closed", stage, err)
+		}
+	}
+	assertRejected("FinishWrites")
+
+	readerDone := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, childIn)
+		close(readerDone)
+	}()
+	select {
+	case err := <-finishResult:
+		if err != nil {
+			t.Fatalf("FinishWrites returned %v, want success", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("FinishWrites did not complete after the pipe was drained")
+	}
+	assertRejected("completed FinishWrites")
+	select {
+	case <-conn.WriterDone():
+	case <-time.After(time.Second):
+		t.Fatal("writer did not exit after FinishWrites")
+	}
+	if err := stdin.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-readerDone:
+	case <-time.After(time.Second):
+		t.Fatal("pipe reader did not exit after closing the writer")
 	}
 }

@@ -200,7 +200,53 @@ func secureRemoveProvisionImageOS(vmDir string, expected *provisionWipeState) er
 	return finishWinProvisionWipe(dir, path)
 }
 
+func lockWinProvisionState(dir windows.Handle) (func(), error) {
+	h, err := openProvisionFileAt(dir, provisionStateLockFilename,
+		windows.GENERIC_READ|windows.GENERIC_WRITE|windows.FILE_READ_ATTRIBUTES,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, windows.FILE_OPEN_IF)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := verifyExclusiveDiskFileHandle(h, provisionStateLockFilename, nil); err != nil {
+		windows.CloseHandle(h)
+		return nil, err
+	}
+	if err := windows.LockFileEx(h, windows.LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, new(windows.Overlapped)); err != nil {
+		windows.CloseHandle(h)
+		return nil, err
+	}
+	return func() {
+		_ = windows.UnlockFileEx(h, 0, 1, 0, new(windows.Overlapped))
+		_ = windows.CloseHandle(h)
+	}, nil
+}
+
+func withProvisionStateLock(vmDir string, fn func() error) error {
+	dir, err := openProvisionDir(vmDir, nil)
+	if err != nil {
+		return err
+	}
+	if dir == 0 {
+		return fmt.Errorf("VM directory %s does not exist", vmDir)
+	}
+	defer windows.CloseHandle(dir)
+	unlock, err := lockWinProvisionState(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return fn()
+}
+
 func finishWinProvisionWipe(dir windows.Handle, path string) error {
+	if beforeFinishProvisionWipe != nil {
+		beforeFinishProvisionWipe()
+	}
+	unlock, err := lockWinProvisionState(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	h, err := openProvisionFileAt(dir, ProvisionImageFilename, windows.FILE_READ_ATTRIBUTES,
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, windows.FILE_OPEN)
 	if isWinNotExist(err) {

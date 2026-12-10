@@ -365,6 +365,7 @@ func canonicalPath(path string) string {
 			path = resolveVMConfigPath(wd, path)
 		}
 	}
+	path = prepareCanonicalPath(path)
 	// Find the existing prefix without cleaning away a symlink followed by '..'.
 	rootEnd := len(filepath.VolumeName(path))
 	if rootEnd < len(path) && os.IsPathSeparator(path[rootEnd]) {

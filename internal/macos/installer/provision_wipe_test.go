@@ -2,6 +2,7 @@ package installer
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -128,5 +129,45 @@ func TestSecureRemoveProvisionImageRemovesZeroByteExclusiveFile(t *testing.T) {
 	}
 	if HasProvisionStagedMarker(vmDir) || HasProvisionReadyMarker(vmDir) || HasProvisionWipePending(vmDir) {
 		t.Fatal("expected all markers cleared after removing exclusive 0-byte provisioning image")
+	}
+}
+
+func TestSecureRemoveProvisionImagePreservesRepublishedImageAndStagedMarker(t *testing.T) {
+	vmDir := t.TempDir()
+	imgPath := ProvisionImagePath(vmDir)
+	if err := os.WriteFile(imgPath, []byte("old-provision-payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeProvisionMarker(vmDir, provisionStagedMarkerFilename)
+	writeProvisionMarker(vmDir, provisionReadyMarkerFilename)
+
+	republishErr := make(chan error, 1)
+	prevHook := beforeFinishProvisionWipe
+	t.Cleanup(func() { beforeFinishProvisionWipe = prevHook })
+	beforeFinishProvisionWipe = func() {
+		_, err := BuildProvisionDiskImage(vmDir, ProvisionConfig{
+			AccountName: "reims",
+			FullName:    "Reims User",
+			Password:    "test-password-123",
+			SLAAccepted: true,
+		})
+		republishErr <- err
+	}
+
+	err := SecureRemoveProvisionImage(vmDir)
+	if err == nil || !errors.Is(err, errProvisionChanged) {
+		t.Fatalf("SecureRemoveProvisionImage with concurrent republish = %v, want %v", err, errProvisionChanged)
+	}
+	if pubErr := <-republishErr; pubErr != nil {
+		t.Fatalf("concurrent BuildProvisionDiskImage failed: %v", pubErr)
+	}
+	if !HasProvisionImage(vmDir) {
+		t.Fatal("newly published provisioning image was removed by stale wipe")
+	}
+	if !HasProvisionStagedMarker(vmDir) {
+		t.Fatal("newly published staged marker was removed by stale wipe")
+	}
+	if HasProvisionWipePending(vmDir) {
+		t.Fatal("unexpected wipe-pending marker after concurrent republish")
 	}
 }

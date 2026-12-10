@@ -149,16 +149,25 @@ func TestDeletePreservesSharedInstallerAndFirmwareDirectory(t *testing.T) {
 				return filepath.Join(targetDir, "shared.img")
 			},
 			setupOther: func(t *testing.T, targetDir, otherDir string) string {
+				if runtime.GOOS == "windows" {
+					// On Windows, ordinary Win32 paths (and reims-ctl) collapse
+					// "link\.." lexically before evaluating junctions.
+					elsewhere := filepath.Join(filepath.Dir(targetDir), "elsewhere", "sub")
+					if err := os.MkdirAll(elsewhere, 0o700); err != nil {
+						t.Fatal(err)
+					}
+					link := filepath.Join(otherDir, "link")
+					if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, elsewhere).CombinedOutput(); err != nil {
+						t.Fatalf("mklink /J: %v (%s)", err, out)
+					}
+					return `link\..\..\target\shared.img`
+				}
 				child := filepath.Join(targetDir, "child")
 				if err := os.Mkdir(child, 0o700); err != nil {
 					t.Fatal(err)
 				}
 				link := filepath.Join(otherDir, "link")
-				if runtime.GOOS == "windows" {
-					if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, child).CombinedOutput(); err != nil {
-						t.Fatalf("mklink /J: %v (%s)", err, out)
-					}
-				} else if err := os.Symlink(child, link); err != nil {
+				if err := os.Symlink(child, link); err != nil {
 					t.Fatal(err)
 				}
 				return "link/../shared.img"

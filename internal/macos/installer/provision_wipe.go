@@ -11,6 +11,10 @@ import (
 var (
 	errProvisionUnsafeFile = errors.New("unsafe provisioning file")
 	errProvisionChanged    = errors.New("provisioning file identity changed")
+
+	// beforeFinishProvisionWipe is a test hook invoked after the old image has
+	// been removed and before finish*ProvisionWipe acquires the state lock.
+	beforeFinishProvisionWipe func()
 )
 
 // ProvisionFileState records the presence and filesystem identity of a path.

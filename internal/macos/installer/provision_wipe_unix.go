@@ -163,7 +163,57 @@ func takeAndWipeUnixProvisionImage(dirfd int, vmDir, path string, identity Provi
 	return finishUnixProvisionWipe(dirfd, path)
 }
 
+func lockUnixProvisionState(dirfd int) (func(), error) {
+	fd, err := unix.Openat(dirfd, provisionStateLockFilename, unix.O_RDWR|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := verifyExclusiveUnixFD(fd, provisionStateLockFilename, nil); err != nil {
+		unix.Close(fd)
+		return nil, err
+	}
+	for {
+		err = unix.Flock(fd, unix.LOCK_EX)
+		if !errors.Is(err, unix.EINTR) {
+			break
+		}
+	}
+	if err != nil {
+		unix.Close(fd)
+		return nil, err
+	}
+	return func() {
+		_ = unix.Flock(fd, unix.LOCK_UN)
+		_ = unix.Close(fd)
+	}, nil
+}
+
+func withProvisionStateLock(vmDir string, fn func() error) error {
+	dirfd, err := openProvisionDirFD(vmDir, nil)
+	if err != nil {
+		return err
+	}
+	if dirfd < 0 {
+		return fmt.Errorf("VM directory %s does not exist", vmDir)
+	}
+	defer unix.Close(dirfd)
+	unlock, err := lockUnixProvisionState(dirfd)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return fn()
+}
+
 func finishUnixProvisionWipe(dirfd int, path string) error {
+	if beforeFinishProvisionWipe != nil {
+		beforeFinishProvisionWipe()
+	}
+	unlock, err := lockUnixProvisionState(dirfd)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	var published unix.Stat_t
 	if err := unix.Fstatat(dirfd, ProvisionImageFilename, &published, unix.AT_SYMLINK_NOFOLLOW); !errors.Is(err, unix.ENOENT) {
 		if err != nil {

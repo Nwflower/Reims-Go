@@ -24,6 +24,7 @@ const (
 	provisionStagedMarkerFilename = ".reims-go-provision-staged"
 	provisionWipePendingFilename  = ".reims-go-provision-wipe"
 	provisionReadyMarkerFilename  = ".reims-go-provision-ready"
+	provisionStateLockFilename    = ".reims-go-provision.lock"
 	// ProvisionSerialReadyMarker is written to the serial console on first boot
 	// of the installed macOS system by a self-deleting one-shot LaunchDaemon.
 	ProvisionSerialReadyMarker = "REIMS_PROVISION_BOOT_OK"
@@ -162,8 +163,6 @@ func renderProvisionScript(cfg ProvisionConfig, shadowB64, userUUID string, isPo
 	return b.String()
 }
 
-// buildDistributionPkg constructs a pure-Go Apple XAR v1 payload-free
-// Distribution flat package compatible with `installer` / `startosinstall --installpackage`.
 const provisionScriptStart = `log() { echo "reims-provision: $*"; }
 
 # Locate the writable macOS Data volume without touching the Sealed System Volume.

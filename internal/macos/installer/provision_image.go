@@ -202,13 +202,22 @@ func BuildProvisionDiskImage(vmDir string, cfg ProvisionConfig) (string, error) 
 		})
 	}
 
-	outPath := ProvisionImagePath(vmDir)
-	if err := BuildHFSPlusDiskImage(outPath, ProvisionVolumeName, files); err != nil {
-		return "", fmt.Errorf("build REIMSPROV image: %w", err)
+	if err := os.MkdirAll(vmDir, 0o755); err != nil {
+		return "", fmt.Errorf("create VM directory for provisioning image: %w", err)
 	}
-	removeProvisionMarker(vmDir, provisionWipePendingFilename)
-	ClearProvisionReadyMarker(vmDir)
-	writeProvisionMarker(vmDir, provisionStagedMarkerFilename)
+	outPath := ProvisionImagePath(vmDir)
+	err = withProvisionStateLock(vmDir, func() error {
+		if err := BuildHFSPlusDiskImage(outPath, ProvisionVolumeName, files); err != nil {
+			return fmt.Errorf("build REIMSPROV image: %w", err)
+		}
+		removeProvisionMarker(vmDir, provisionWipePendingFilename)
+		ClearProvisionReadyMarker(vmDir)
+		writeProvisionMarker(vmDir, provisionStagedMarkerFilename)
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
 	return outPath, nil
 }
 

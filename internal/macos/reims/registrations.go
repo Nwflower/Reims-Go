@@ -229,6 +229,12 @@ func resolveVMConfigPath(dir, raw string) string {
 	if filepath.IsAbs(p) {
 		return p
 	}
+	if filepath.Separator == '\\' && strings.HasPrefix(p, `\`) {
+		if vol := filepath.VolumeName(dir); vol != "" {
+			return vol + p
+		}
+		return p
+	}
 	return strings.TrimRight(dir, string(filepath.Separator)) + string(filepath.Separator) + p
 }
 

@@ -5,33 +5,19 @@ package reims
 import (
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"golang.org/x/sys/windows"
 )
 
+// prepareCanonicalPath matches reims-ctl's Windows path handling: ordinary
+// Win32 paths collapse ".." lexically before evaluating junctions/reparse points.
+func prepareCanonicalPath(path string) string {
+	return filepath.Clean(path)
+}
+
 func evalVMPathSymlinks(path string) (string, error) {
-	volume := filepath.VolumeName(path)
-	resolved := volume + `\`
-	components := strings.Split(path[len(volume):], `\`)
-	if !slices.Contains(components, "..") {
-		return finalVMPath(path)
-	}
-	for _, component := range components {
-		switch component {
-		case "", ".":
-		case "..":
-			real, err := finalVMPath(resolved)
-			if err != nil {
-				return "", err
-			}
-			resolved = filepath.Dir(real)
-		default:
-			resolved = resolveVMConfigPath(resolved, component)
-		}
-	}
-	return finalVMPath(resolved)
+	return finalVMPath(path)
 }
 
 func finalVMPath(path string) (string, error) {

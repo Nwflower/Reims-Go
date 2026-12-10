@@ -291,6 +291,55 @@ func TestReplacementAllowsAuxiliaryManifests(t *testing.T) {
 	}
 }
 
+func TestReplacementProtectsLegacyNestedKindContainers(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		manifest1 string
+		manifest2 string
+	}{
+		{"omitted kind", `{"commit":"v1"}`, `{"commit":"v2"}`},
+		{"omitted commit", `{"kind":"plugin-demo"}`, `{"kind":"plugin-demo"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const container = "plugin-demo"
+			cfg := config.Config{DataRoot: t.TempDir()}
+			v1Dir := filepath.Join(cfg.RuntimesDir(), container, "v1")
+			v2Dir := filepath.Join(cfg.RuntimesDir(), container, "v2")
+			for _, item := range []struct {
+				dir, manifest, payload string
+			}{
+				{v1Dir, tc.manifest1, "legacy-v1"},
+				{v2Dir, tc.manifest2, "legacy-v2"},
+			} {
+				if err := os.MkdirAll(filepath.Join(item.dir, "bin"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(item.dir, "manifest.json"), []byte(item.manifest), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(item.dir, "bin", "payload"), []byte(item.payload), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			listed, err := List(&cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(listed) != 2 {
+				t.Fatalf("List returned %d runtimes, want 2", len(listed))
+			}
+
+			archive := filepath.Join(t.TempDir(), "default.tar.zst")
+			writeReplacementArchive(t, archive, DefaultKind, container)
+			if _, err := InstallFromArchive(&cfg, archive, nil); err == nil || !strings.Contains(err.Error(), "nested versions") {
+				t.Fatalf("InstallFromArchive into legacy nested container = %v, want nested versions error", err)
+			}
+			assertRuntimeMarker(t, filepath.Join(v1Dir, "bin", "payload"), "legacy-v1")
+			assertRuntimeMarker(t, filepath.Join(v2Dir, "bin", "payload"), "legacy-v2")
+		})
+	}
+}
+
 func TestReplacementRejectsTemporaryNamesBeforePublishing(t *testing.T) {
 	for _, tc := range []struct {
 		kind, id, final, message string

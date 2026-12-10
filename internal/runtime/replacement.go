@@ -147,7 +147,7 @@ func checkReplacementTarget(dir, kind, id string) ([]byte, error) {
 				continue
 			}
 			if receipt, err := runtimeReceiptPath(childDir); err == nil {
-				if m, err := readManifest(receipt); err == nil && m.EffectiveKind() == id && m.Commit == child.Name() {
+				if m, err := readManifest(receipt); err == nil && isNestedRuntimeReceipt(m, id, child.Name()) {
 					return nil, fmt.Errorf("runtime destination contains nested versions: %s", dir)
 				}
 			}
@@ -185,6 +185,23 @@ func checkReplacementTarget(dir, kind, id string) ([]byte, error) {
 		return data, nil
 	}
 	return nil, nil
+}
+
+// isNestedRuntimeReceipt reports whether a nested manifest identifies an
+// installed version inside parentKind/childID, including legacy receipts that
+// omit either kind or commit (which List infers from the directory names) while
+// ignoring unrelated auxiliary manifests such as "{}".
+func isNestedRuntimeReceipt(m Manifest, parentKind, childID string) bool {
+	if m.Kind == "" && m.Commit == "" {
+		return false
+	}
+	if m.Kind != "" && m.EffectiveKind() != parentKind {
+		return false
+	}
+	if m.Commit != "" && m.Commit != childID {
+		return false
+	}
+	return true
 }
 
 // Older tar installs could publish a relative manifest link. Only a link to

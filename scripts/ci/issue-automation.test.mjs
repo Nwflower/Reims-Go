@@ -66,7 +66,7 @@ test("only complete bug reports are pointed to the upstream engine", async () =>
 test("feature requests that fit a plugin are pointed to the plugin documentation", async () => {
   const target = issue({ title: "[Feature]: new theme", body: "Please add a theme" });
   const result = await triageIssue(10, { ...fakeGitHub(target), publish: false, ask: async () => ({ kind: "feature", target: "plugin" }) });
-  assert.match(result.body, /plugin-architecture\.md/);
+  assert.match(result.body, /reims\.dev\/plugins/);
 });
 
 test("nothing is published for complete issues, repeats, or dry runs", async () => {

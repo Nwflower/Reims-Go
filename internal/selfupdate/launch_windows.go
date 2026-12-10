@@ -10,14 +10,14 @@ import (
 
 const detachedProcess = 0x00000008
 
-// Launch starts exe with args detached from this process, so it outlives the
+// launch starts exe with args detached from this process, so it outlives the
 // quit that follows.
-func Launch(exe string, args []string) error {
+func launch(exe string, args []string) (bool, error) {
 	process, err := startDetached(exe, args)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return process.Release()
+	return true, process.Release()
 }
 
 func startDetached(exe string, args []string) (*os.Process, error) {

@@ -11,8 +11,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"strconv"
-	"time"
 )
 
 // releaseName matches the file name release assets carry, such as
@@ -70,36 +68,96 @@ func Writable(dir string) error {
 	return os.Remove(name)
 }
 
-// Swap installs newExe at target (see Target; usually exe itself) and moves
-// the running exe aside to "<exe>.old", or to a timestamped name when an
-// earlier backup is still locked or keepOld asks to preserve it. A file already
-// at target is replaced. On any failure the original executable stays in place.
-func Swap(exe, target, newExe string, keepOld bool) error {
+// Install starts the downloaded client. Once started, any returned error is
+// diagnostic only: the caller must still exit for --wait-pid.
+func Install(exe, target, newExe string, keepOld bool, args []string) (bool, error) {
+	return install(exe, target, newExe, keepOld, func() (bool, error) {
+		return launch(target, args)
+	})
+}
+
+// moveAside reserves a unique sibling before moving a file onto it.
+func moveAside(path string) (string, error) {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".old-*")
+	if err != nil {
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		return "", errors.Join(err, os.Remove(f.Name()))
+	}
+	if err := os.Rename(path, f.Name()); err != nil {
+		return "", errors.Join(err, os.Remove(f.Name()))
+	}
+	return f.Name(), nil
+}
+
+func install(exe, target, newExe string, keepOld bool, start func() (bool, error)) (bool, error) {
 	staged := target + ".new"
+	defer os.Remove(staged)
 	if err := copyFile(newExe, staged); err != nil {
-		os.Remove(staged)
-		return fmt.Errorf("stage new executable: %w", err)
+		return false, fmt.Errorf("stage new executable: %w", err)
 	}
 	old := exe + ".old"
-	if keepOld {
-		if _, err := os.Stat(old); err == nil {
-			old = exe + ".old-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	_, err := os.Lstat(old)
+	switch {
+	case err == nil:
+		old, err = moveAside(exe)
+	case errors.Is(err, os.ErrNotExist):
+		err = os.Rename(exe, old)
+	}
+	if err != nil {
+		return false, fmt.Errorf("back up running executable: %w", err)
+	}
+
+	// Probe after moving exe: even a case-only alias now has no entry.
+	var previous string
+	info, err := os.Lstat(target)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		err = nil
+	case err == nil && info.Mode().IsRegular():
+		previous, err = moveAside(target)
+	case err == nil:
+		err = fmt.Errorf("cannot replace non-regular target %s", target)
+	}
+	if err == nil {
+		err = os.Rename(staged, target)
+	}
+	installed := err == nil
+	if installed {
+		var started bool
+		started, err = start()
+		if started {
+			if previous != "" {
+				err = errors.Join(err, os.Remove(previous))
+			}
+			if !keepOld && old != exe+".old" {
+				// A locked historical backup leaves this backup at its unique path.
+				err = errors.Join(err, os.Rename(old, exe+".old"))
+			}
+			return true, err
 		}
-	} else if err := os.Remove(old); err != nil && !errors.Is(err, os.ErrNotExist) {
-		old = exe + ".old-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+		err = fmt.Errorf("start updated client %s: %w", target, err)
+	} else {
+		err = fmt.Errorf("install updated client at %s: %w", target, err)
 	}
-	if err := os.Rename(exe, old); err != nil {
-		os.Remove(staged)
-		return fmt.Errorf("move running executable aside: %w", err)
-	}
-	if err := os.Rename(staged, target); err != nil {
-		if rerr := os.Rename(old, exe); rerr != nil {
-			return fmt.Errorf("install new executable: %w (restoring the old one also failed: %v; it is at %s)", err, rerr, old)
+	var rollbackErr error
+	if previous != "" {
+		if restoreErr := os.Rename(previous, target); restoreErr != nil {
+			rollbackErr = fmt.Errorf("restore %s from %s: %w", target, previous, restoreErr)
 		}
-		os.Remove(staged)
-		return fmt.Errorf("install new executable: %w", err)
+	} else if installed && target != exe {
+		if removeErr := os.Remove(target); removeErr != nil {
+			rollbackErr = fmt.Errorf("remove failed update at %s: %w", target, removeErr)
+		}
 	}
-	return nil
+	if restoreErr := os.Rename(old, exe); restoreErr != nil {
+		rollbackErr = errors.Join(rollbackErr, fmt.Errorf("restore %s from %s: %w", exe, old, restoreErr))
+	}
+	if rollbackErr != nil {
+		return false, errors.Join(err, rollbackErr)
+	}
+	return false, fmt.Errorf("previous client restored at %s: %w", exe, err)
 }
 
 // CleanupStaging removes only an aborted "<exe>.new" staging file, preserving
@@ -108,7 +166,7 @@ func CleanupStaging(exe string) {
 	_ = os.Remove(exe + ".new")
 }
 
-// Cleanup removes what Swap leaves behind next to exe, including the moved
+// Cleanup removes what Install leaves behind next to exe, including the moved
 // aside file of an earlier release name. Files still locked by an exiting
 // process are left for the next start.
 func Cleanup(exe string) {

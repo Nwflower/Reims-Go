@@ -214,16 +214,14 @@ func (a *App) InstallAppUpdate() error {
 		return err
 	}
 	a.updates.ready.Lock()
+	defer a.updates.ready.Unlock()
 	ver, path, want := a.updates.ready.version, a.updates.ready.path, a.updates.ready.sha256
-	a.updates.ready.Unlock()
 	if path == "" {
 		return a.updateErr("err.update_not_ready")
 	}
 	// The file sat in the data folder since the download: check it again.
 	if got, err := fetch.FileSHA256(path); err != nil || !strings.EqualFold(got, want) {
-		a.updates.ready.Lock()
 		a.updates.ready.path = ""
-		a.updates.ready.Unlock()
 		return a.updateErr("err.update_changed")
 	}
 
@@ -242,19 +240,19 @@ func (a *App) InstallAppUpdate() error {
 	}
 	a.mu.Unlock()
 	target := selfupdate.Target(exe, filepath.Base(path))
-	if err := selfupdate.Swap(exe, target, path, version.KeepsPreviousInstall(channel)); err != nil {
-		return err
-	}
-	a.emitLog("app", fmt.Sprintf("Installed update %s at %s; restarting", ver, target))
-
 	a.shell.uiHealth.mu.Lock()
 	hidden := a.shell.uiHealth.windowHidden
 	a.shell.uiHealth.mu.Unlock()
 	args := cli.WindowArgs{Background: hidden, WaitPID: uint32(os.Getpid())}.Args()
-	if err := selfupdate.Launch(target, args); err != nil {
-		a.emitLog("app", "Could not start the updated Reims-Go: "+err.Error())
-		return a.updateErr("err.update_relaunch")
+	started, err := selfupdate.Install(exe, target, path, version.KeepsPreviousInstall(channel), args)
+	if err != nil {
+		a.emitLog("app", "Update: "+err.Error())
 	}
+	if !started {
+		return err
+	}
+	a.updates.ready.path = ""
+	a.emitLog("app", fmt.Sprintf("Started update %s at %s", ver, target))
 	// Return to the frontend first, then quit for real (not to the tray).
 	go func() {
 		time.Sleep(300 * time.Millisecond)

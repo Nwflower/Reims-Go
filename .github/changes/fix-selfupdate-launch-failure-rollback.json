@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 0,
+  "authors": ["reiasu2"],
+  "zh": "客户端自更新后若新版无法启动，会自动恢复原有程序文件，并在恢复失败时报告原因。",
+  "en": "Automatically restore the original application files when the updated client fails to launch, and report any restoration failure."
+}

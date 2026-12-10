@@ -37,7 +37,7 @@ func TestFinishWritesDeadline(t *testing.T) {
 				}
 				synctest.Wait()
 				if stage == "enqueue" {
-					for range cap(conn.writeCh) {
+					for range cap(conn.writeSlots) {
 						if err := conn.Notify(t.Context(), "test/queued", nil); err != nil {
 							t.Fatal(err)
 						}
@@ -171,4 +171,99 @@ func TestFinishWritesRejectsSendsAfterSeal(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("pipe reader did not exit after closing the writer")
 	}
+}
+
+func TestFinishWritesReturnsOnCloseDuringBlockedWrite(t *testing.T) {
+	for _, stage := range []string{"drain", "full-queue"} {
+		t.Run(stage, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				stdout, childOut := io.Pipe()
+				defer childOut.Close()
+				childIn, stdin := io.Pipe()
+				defer stdin.Close()
+				defer childIn.Close()
+				conn := NewRPCConn(stdout, stdin)
+				defer conn.Close()
+
+				if err := conn.Notify(t.Context(), "test/block", nil); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				if stage == "full-queue" {
+					for range cap(conn.writeSlots) {
+						if err := conn.Notify(t.Context(), "test/queued", nil); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+
+				done := make(chan error, 1)
+				go func() { done <- conn.FinishWrites(t.Context()) }()
+				synctest.Wait()
+
+				if err := childOut.Close(); err != nil {
+					t.Fatal(err)
+				}
+				<-conn.Done()
+				synctest.Wait()
+
+				select {
+				case err := <-done:
+					if !errors.Is(err, errRPCWriteClosed) {
+						t.Fatalf("FinishWrites returned %v, want write side closed", err)
+					}
+				default:
+					t.Fatal("FinishWrites stayed blocked after peer closed stdout")
+				}
+
+				// Unblock the writer pipe so the writer goroutine exits cleanly.
+				_ = childIn.Close()
+				<-conn.WriterDone()
+			})
+		})
+	}
+}
+
+func TestFinishWritesRetryAfterFullQueueCancel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stdout, childOut := io.Pipe()
+		defer childOut.Close()
+		childIn, stdin := io.Pipe()
+		defer stdin.Close()
+		defer childIn.Close()
+		conn := NewRPCConn(stdout, stdin)
+		defer conn.Close()
+
+		if err := conn.Notify(t.Context(), "test/block", nil); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		for range cap(conn.writeSlots) {
+			if err := conn.Notify(t.Context(), "test/queued", nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- conn.FinishWrites(ctx) }()
+		synctest.Wait()
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatalf("first FinishWrites returned %v, want context canceled", err)
+		}
+
+		readerDone := make(chan struct{})
+		go func() {
+			_, _ = io.Copy(io.Discard, childIn)
+			close(readerDone)
+		}()
+		if err := conn.FinishWrites(t.Context()); err != nil {
+			t.Fatalf("retry FinishWrites returned %v, want nil", err)
+		}
+		<-conn.WriterDone()
+
+		_ = stdin.Close()
+		<-readerDone
+	})
 }

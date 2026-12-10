@@ -76,7 +76,7 @@ func NewRPCConn(r io.Reader, w io.Writer) *RPCConn {
 	c := &RPCConn{
 		r:           bufio.NewReaderSize(r, 64*1024),
 		w:           w,
-		writeCh:     make(chan []byte, writeQueueCapacity),
+		writeCh:     make(chan []byte, writeQueueCapacity+1), // 64 normal frames + 1 reserved end marker
 		writeSlots:  make(chan struct{}, writeQueueCapacity),
 		writeDone:   make(chan struct{}),
 		writeSealed: make(chan struct{}),
@@ -229,25 +229,10 @@ func (c *RPCConn) enqueue(ctx context.Context, payload []byte) error {
 // It is only used when retiring the connection.
 func (c *RPCConn) FinishWrites(ctx context.Context) error {
 	c.writeMu.Lock()
-	if c.writesSealed() {
-		c.writeMu.Unlock()
-		return errRPCWriteClosed
-	}
-	close(c.writeSealed)
-	c.writeMu.Unlock()
-
-	select {
-	case c.writeSlots <- struct{}{}:
-	case <-c.writeDone:
-		return c.writeErr
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	c.writeMu.Lock()
-	select {
-	case <-c.closeCh:
-		<-c.writeSlots
-	default:
+	if !c.writesSealed() {
+		close(c.writeSealed)
+		// The extra slot in writeCh lets the end marker be published while
+		// holding writeMu even when all 64 normal frame slots are full.
 		c.writeCh <- nil
 	}
 	c.writeMu.Unlock()
@@ -255,6 +240,18 @@ func (c *RPCConn) FinishWrites(ctx context.Context) error {
 	select {
 	case <-c.writeDone:
 		return c.writeErr
+	default:
+	}
+	select {
+	case <-c.writeDone:
+		return c.writeErr
+	case <-c.closeCh:
+		select {
+		case <-c.writeDone:
+			return c.writeErr
+		default:
+			return errRPCWriteClosed
+		}
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -265,10 +262,10 @@ func (c *RPCConn) WriterDone() <-chan struct{} { return c.writeDone }
 
 func (c *RPCConn) writeLoop() {
 	c.writeErr = c.writeFrames()
+	close(c.writeDone)
 	if c.writeErr != nil {
 		c.Close()
 	}
-	close(c.writeDone)
 }
 
 func (c *RPCConn) writeFrames() error {
@@ -276,7 +273,9 @@ func (c *RPCConn) writeFrames() error {
 		var payload []byte
 		select {
 		case payload = <-c.writeCh:
-			<-c.writeSlots
+			if payload != nil {
+				<-c.writeSlots
+			}
 		case <-c.closeCh:
 			return errRPCWriteClosed
 		}

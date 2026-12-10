@@ -166,8 +166,7 @@ export function graphicsParts(locale: Locale, d: VMDetail, host: HostReport): { 
   const gpu = gpuLabel(locale, d.gpu, host)
   const tr: Tr = (k, v) => t(locale, k, v)
   const isAuto = d.graphics !== 'vmware-svga' && !!d.auto_resolution
-  const rawRes = (d.resolution ?? '').trim().replace(/\s*[x×]\s*/i, '×')
-  const res = isAuto ? (rawRes || tr('resAuto')) : resolutionLabel(d.resolution)
+  const res = isAuto ? formatResolutionLabel(d.resolution, true, tr) : resolutionLabel(d.resolution)
   const screens = d.displays > 1 && res ? `${d.displays}×${res}` : res
   return { primary: gpu, secondary: screens }
 }

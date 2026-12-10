@@ -84,6 +84,7 @@ export const App: React.FC = () => {
     })
   }, [])
   const [detail, setDetail] = useState<VMDetail | null>(null)
+  const [detailStale, setDetailStale] = useState(false)
   const [vmInfoLoaded, setVMInfoLoaded] = useState<VMInfo | null>(null)
   const [detailRevision, setDetailRevision] = useState(0)
   const vmBusy = useVMBusy()
@@ -208,14 +209,14 @@ export const App: React.FC = () => {
   if (nextAppearanceCap !== themeAppearanceCap) setThemeAppearanceCap(nextAppearanceCap)
 
   useEffect(() => {
-    if (!selectedVM || !selectedIsMacOS) { setDetail(null); return }
-    setDetail((prev) => (prev?.name === selectedVM.name ? prev : null))
+    if (!selectedVM || !selectedIsMacOS) { setDetail(null); setDetailStale(false); return }
+    setDetail((prev) => { if (prev?.name !== selectedVM.name) setDetailStale(false); return prev?.name === selectedVM.name ? prev : null })
     let live = true
     api.GetVMDetail(selectedVM.name)
-      .then((d) => { if (live) setDetail(d) })
+      .then((d) => { if (live) { setDetail(d); setDetailStale(false) } })
       .catch((e) => {
         console.warn('[app] GetVMDetail failed:', selectedVM.name, e)
-        if (live) setDetail((prev) => (prev?.name === selectedVM.name ? prev : null))
+        if (live) { setDetail((prev) => (prev?.name === selectedVM.name ? prev : null)); setDetailStale(true) }
       })
     return () => { live = false }
   }, [selectedVM?.name, selectedVM?.driver_id, selectedVM?.state, selectedTransition, selectedIsMacOS, detailRevision, state?.active_runtime?.commit, state?.runtime_capture_supported])
@@ -231,6 +232,7 @@ export const App: React.FC = () => {
   }, [selectedVM?.name, selectedVM?.driver_id, selectedVM?.state, selectedTransition, selectedIsMacOS, detailRevision])
 
   const matchedDetail = detail && selectedVM && selectedIsMacOS && detail.name === selectedVM.name ? detail : null
+  const freshDetail = !detailStale ? matchedDetail : null
   const vmInfo = selectedVM && !selectedIsMacOS ? liveVMInfo(selectedVM, vmInfoLoaded) : null
   const selectedFeatures = vmFeatures(selectedVM)
   const fixedModeSupported = state?.active_runtime?.manifest.capabilities?.some((c) => c.trim().toLowerCase() === 'display-fixed-mode') ?? false
@@ -483,7 +485,7 @@ export const App: React.FC = () => {
     appVersion: state?.app_version,
     onToggleSidebar: toggleSidebar, onToggleLogs: streams.toggleLogs, onThemeMode: setThemeMode,
     onNewVM: wizard.openWizard, onVMAction: actions.onVMAction,
-    onVMSettings: () => { if (matchedDetail && effectiveState !== 'suspended') actions.setShowSettings(true) },
+    onVMSettings: () => { if (freshDetail && effectiveState !== 'suspended') actions.setShowSettings(true) },
     onVMDelete: () => { if (selectedVM) actions.setDeleteTarget(vmRefKey(selectedVM)) },
     onNavigate: (page) => setSelected(titleMenuPages[page]),
     onOpenURL: (url) => { api.OpenURL(url).catch((e) => fail(tr('failGeneric'), e)) },
@@ -514,7 +516,7 @@ export const App: React.FC = () => {
     <TooltipProvider>
       {nativeTitlebar && <ApplicationMenu props={titleMenuProps} onReady={setNativeMenuReady} state={{
         workspaceReady, dialogOpen: workspaceReady && (!!appDialogOpen || pv.pluginViewState.dialogs.length > 0),
-        selectedVMKey: selectedVM && vmRefKey(selectedVM), vmSettingsReady: !!matchedDetail,
+        selectedVMKey: selectedVM && vmRefKey(selectedVM), vmSettingsReady: !!freshDetail,
       }} />}
       <div className="app-shell rg-p-shell">
         <div className="rg-layer rg-layer-background" data-rg-layer="layer.background" aria-hidden="true" />
@@ -582,7 +584,7 @@ export const App: React.FC = () => {
               state={state} loadError={loadError} locale={locale} theme={theme} themeMode={themeMode}
               canLight={canLight} canDark={canDark} selected={selected} vms={vms} selectedVM={selectedVM}
               selectedIsMacOS={selectedIsMacOS} selectedCreating={selectedCreating}
-              effectiveState={effectiveState} detail={matchedDetail} vmInfo={vmInfo} pending={pending}
+              effectiveState={effectiveState} detail={matchedDetail} detailStale={detailStale} vmInfo={vmInfo} pending={pending}
               fixedModeSupported={fixedModeSupported} hostReady={hostReady} canSuspendVM={canSuspendVM}
               busyActions={vmBusy.busy} diagExporting={actions.diagExporting}
               displayNames={displayNames} macosMajors={macosMajors} vmIcons={vmIcons}
@@ -623,7 +625,8 @@ export const App: React.FC = () => {
                   await api.InvokePluginCommand(pluginID, command, { vm: selectedVM.name })
                 }, title)
               }}
-              onOpenSettings={() => actions.setShowSettings(true)}
+              onOpenSettings={() => { if (freshDetail && effectiveState !== 'suspended') actions.setShowSettings(true) }}
+              onRetryDetail={() => setDetailRevision((r) => r + 1)}
               onOpenAffinity={actions.setAffinityTarget} onDeleteVM={actions.setDeleteTarget}
               onCopy={copy}
               onTypeText={(refKey, driverID, name, text) => { void actions.typeInto(refKey, () => api.TypeText(driverID, name, text)) }}
@@ -635,7 +638,7 @@ export const App: React.FC = () => {
           </div>
         )}
 
-        {!showSetup && !isEmptyOverview && (
+        {!showSetup && (!isEmptyOverview || streams.logsOpen) && (
           <LogPanel
             resetRequest={streams.logResetRequest} locale={locale} open={streams.logsOpen} onToggle={streams.toggleLogs}
             tab={selectedVM ? streams.logTab : 'app'}
@@ -721,7 +724,7 @@ export const App: React.FC = () => {
           renderVMIcon={renderVMIconNode}
           onSelectOverview={() => setSelected(OVERVIEW_ID)} onSelectVM={(key) => setSelected(key)}
           onPrimaryVM={actions.primaryAction}
-          onOpenVMSettings={() => { if (matchedDetail && effectiveState !== 'suspended') actions.setShowSettings(true) }}
+          onOpenVMSettings={() => { if (freshDetail && effectiveState !== 'suspended') actions.setShowSettings(true) }}
           onNewVM={() => void wizard.openWizard()} onOpenImages={() => setSelected(INSTALLERS_ID)}
           onOpenPlugins={() => setSelected(PLUGINS_ID)} onOpenHost={() => setSelected(HOST_ID)}
           onOpenTroubleshoot={() => setSelected(TROUBLESHOOT_ID)} onOpenPreferences={() => setSelected(SETTINGS_ID)}

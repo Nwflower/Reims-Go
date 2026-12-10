@@ -389,7 +389,7 @@ func createMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, in 
 		return err
 	}
 	if err := persistCLIAutoResolution(createdDir, opts); err != nil {
-		return err
+		fmt.Fprintf(os.Stderr, "Warning: could not save auto-resolution setting: %v\n", err)
 	}
 	if postSet, ok := reims.PostCreateSetOptsWithCapture(opts, client.AllowsSetCapture()); ok {
 		if err := client.Set(ctx, postSet, os.Stdout, os.Stderr); err != nil {

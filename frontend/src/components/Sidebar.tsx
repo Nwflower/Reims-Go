@@ -114,11 +114,13 @@ export const Sidebar: React.FC<Props> = ({
     SETTINGS_ID,
   ]
 
+  const effectiveSelected = selected === TROUBLESHOOT_ID ? HOST_ID : selected === ABOUT_ID ? SETTINGS_ID : selected
+
   const onKeyDown = (e: React.KeyboardEvent) => {
-    const idx = ids.indexOf(selected)
+    const idx = ids.indexOf(effectiveSelected)
     let next = -1
-    if (e.key === 'ArrowDown') next = Math.min(ids.length - 1, idx + 1)
-    else if (e.key === 'ArrowUp') next = Math.max(0, idx - 1)
+    if (e.key === 'ArrowDown') next = idx < 0 ? 0 : Math.min(ids.length - 1, idx + 1)
+    else if (e.key === 'ArrowUp') next = idx < 0 ? ids.length - 1 : Math.max(0, idx - 1)
     else if (e.key === 'Home') next = 0
     else if (e.key === 'End') next = ids.length - 1
     if (next < 0) return
@@ -127,9 +129,9 @@ export const Sidebar: React.FC<Props> = ({
     listRef.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(ids[next])}"]`)?.focus()
   }
 
-  const hasSelectedInList = ids.includes(selected)
-  const isHostActive = selected === HOST_ID || selected === TROUBLESHOOT_ID
-  const isPrefsActive = selected === SETTINGS_ID || selected === ABOUT_ID
+  const hasSelectedInList = ids.includes(effectiveSelected)
+  const isHostActive = effectiveSelected === HOST_ID
+  const isPrefsActive = effectiveSelected === SETTINGS_ID
 
   const navBtn = (
     id: string,

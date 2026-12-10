@@ -17,8 +17,8 @@ import { I18nKey, t } from '../i18n'
 import { STAMBHA_RUNTIME_KIND } from '../lib/endpoints'
 import { formatBytes, gpuCompatHint, gpuKey, gpuMetaLine, sameGPU } from '../lib/format'
 import { isAppleSilicon } from '../lib/guestDrivers'
+import { getHostAdviceFlags } from '../lib/hostAdvice'
 import { describeHostWHPX, hasHypervisorBlockingWork } from '../lib/hypervisor'
-import { findOptimization } from '../lib/optimizations'
 import { isDefaultRuntime, runtimePackages, sameRuntimeId } from '../lib/runtimeStatus'
 import { AppState, Locale, StorageBreakdown, Task } from '../types'
 import { Button, IconButton } from '../ui/controls'
@@ -149,17 +149,12 @@ export const HostView: React.FC<Props> = ({
   const realGPUs = (host.gpus ?? []).filter((g) => g.kind !== 'virtual')
   const blockingWork = hasHypervisorBlockingWork(state.vms, state.transitions)
 
-  // Only flag Defender exclusion advice if realtime protection is active and not already marked ok/excluded.
-  const defenderOpt = findOptimization(state.optimizations, 'defender_exclusion')
-    ?? findOptimization(state.optimizations, 'defender')
-  const defenderExcluded = defenderOpt
-    ? (defenderOpt.status === 'auto' || defenderOpt.status === 'unavailable' || !defenderOpt.supported)
-    : false
-  const dataRootPath = config?.data_root || host.data_root || ''
+  const adviceFlags = getHostAdviceFlags(state, hostReady)
+  const dataRootPath = adviceFlags.dataRootPath
 
   // Build actionable advice items
   const advices: { id: string; icon: 'sparkles' | 'shield'; title: string; desc: string; actionLabel?: string; busy?: boolean; onAction?: () => void }[] = []
-  if (virtualization.tone !== 'ok') {
+  if (adviceFlags.virtualization) {
     advices.push({
       id: 'whpx',
       icon: 'shield',
@@ -170,7 +165,7 @@ export const HostView: React.FC<Props> = ({
       onAction: virtualization.canEnable ? () => setConfirmHypervisorEnable(true) : undefined,
     })
   }
-  if (!nativeHost && host.os === 'windows' && host.processor_scheduling && host.processor_scheduling !== 'background') {
+  if (adviceFlags.processorScheduling) {
     advices.push({
       id: 'sched',
       icon: 'sparkles',
@@ -180,7 +175,7 @@ export const HostView: React.FC<Props> = ({
       onAction: () => { api.OpenProcessorScheduling().catch((e) => onError(tr('failGeneric'), e)) },
     })
   }
-  if (!nativeHost && host.os === 'windows' && host.defender_realtime_active && !defenderExcluded && dataRootPath) {
+  if (adviceFlags.defenderExclusion) {
     advices.push({
       id: 'defender',
       icon: 'shield',

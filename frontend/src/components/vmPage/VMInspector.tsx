@@ -21,6 +21,7 @@ interface Props {
   shownName: string
   isMacOSDriver: boolean
   detail: VMDetail | null
+  detailStale?: boolean
   stats: VMStats | null
   vmInfo?: VMInfo | null
   host: HostReport
@@ -48,6 +49,7 @@ interface Props {
   onTypeText: (text: string) => void
   onTogglePreventSleep: (enabled: boolean) => Promise<void> | void
   onOpenAdvancedSettings: () => void
+  onRetryDetail?: () => void
   onSaved: () => void
   onRestart: () => void
   onExportDiagnostics: () => void
@@ -63,6 +65,7 @@ export const VMInspector: React.FC<Props> = ({
   shownName,
   isMacOSDriver,
   detail,
+  detailStale = false,
   stats,
   host,
   running,
@@ -89,6 +92,7 @@ export const VMInspector: React.FC<Props> = ({
   onTypeText,
   onTogglePreventSleep,
   onOpenAdvancedSettings,
+  onRetryDetail,
   onSaved,
   onRestart,
   onExportDiagnostics,
@@ -203,6 +207,7 @@ export const VMInspector: React.FC<Props> = ({
                 driverID={driverID}
                 vmName={vmName}
                 detail={detail}
+                detailStale={detailStale}
                 stats={stats}
                 host={host}
                 running={running}
@@ -219,6 +224,7 @@ export const VMInspector: React.FC<Props> = ({
                 onTypeText={onTypeText}
                 onTogglePreventSleep={onTogglePreventSleep}
                 onOpenAdvancedSettings={onOpenAdvancedSettings}
+                onRetryDetail={onRetryDetail}
                 onSaved={onSaved}
                 onRestart={onRestart}
                 onToast={onToast}

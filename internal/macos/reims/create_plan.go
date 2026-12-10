@@ -200,10 +200,41 @@ func recommendCreateCPUs(logicalCPUs int) int {
 	return rec
 }
 
+func macOSVersionNameSlug(macOSVersion string) string {
+	v := strings.ToLower(strings.TrimSpace(macOSVersion))
+	if v == "" || v == "latest" {
+		return ""
+	}
+	parts := strings.Split(v, ".")
+	major, err := strconv.Atoi(parts[0])
+	if err != nil {
+		return v
+	}
+	switch major {
+	case 26:
+		return "tahoe"
+	case 15:
+		return "sequoia"
+	case 14:
+		return "sonoma"
+	case 13:
+		return "ventura"
+	case 12:
+		return "monterey"
+	case 11:
+		return "big-sur"
+	case 10:
+		if len(parts) >= 2 && parts[1] == "15" {
+			return "catalina"
+		}
+	}
+	return v
+}
+
 func recommendCreateVMName(macOSVersion string, existing []string) string {
 	base := "macos"
-	if macOSVersion != "" && macOSVersion != "latest" {
-		base = "macos-" + macOSVersion
+	if slug := macOSVersionNameSlug(macOSVersion); slug != "" {
+		base = "macos-" + slug
 	}
 	taken := make(map[string]bool, len(existing))
 	for _, name := range existing {

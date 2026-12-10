@@ -57,6 +57,7 @@ interface AppMainViewProps {
   selectedCreating: { name: string; task?: Task } | undefined
   effectiveState: string
   detail: VMDetail | null
+  detailStale?: boolean
   vmInfo: VMInfo | null
   pending: { field: string; from: string; to: string }[]
   fixedModeSupported: boolean
@@ -109,6 +110,7 @@ interface AppMainViewProps {
   onVMAction: (action: VMAction) => void
   onPluginCommand: (pluginID: string, command: string, title?: string) => void
   onOpenSettings: () => void
+  onRetryDetail?: () => void
   onOpenAffinity: (target: { name: string; driverID: string }) => void
   onDeleteVM: (refKey: string) => void
   onCopy: (text: string) => Promise<void>
@@ -128,7 +130,7 @@ export const AppMainView: React.FC<AppMainViewProps> = (props) => {
   const {
     state, loadError, locale, theme, themeMode, canLight, canDark,
     selected, vms, selectedVM, selectedIsMacOS, selectedCreating,
-    effectiveState, detail, vmInfo, pending, fixedModeSupported,
+    effectiveState, detail, detailStale = false, vmInfo, pending, fixedModeSupported,
     hostReady, canSuspendVM, busyActions, diagExporting,
     displayNames, macosMajors, vmIcons, logLines, tasks, runtimeTask,
     pluginUI, activePluginRoute, activePluginView, pluginViewMeta,
@@ -140,7 +142,7 @@ export const AppMainView: React.FC<AppMainViewProps> = (props) => {
     onRefresh, onThemeChanged, onThemeMode, onSetLocale, onCancelTask,
     onOpenLogs, onPrimaryVM, onSidebarContextAction, onNewVM,
     onExportDiagnostics, onDisplayNameSaved, onVMIconChange, onVMAction,
-    onPluginCommand, onOpenSettings, onOpenAffinity, onDeleteVM,
+    onPluginCommand, onOpenSettings, onRetryDetail, onOpenAffinity, onDeleteVM,
     onCopy, onTypeText, onAppUpdateChannel, onAppUpdate,
     onDownloadUpdate, onInstallUpdate, onChannel, onInstallRuntime,
     onImportRuntime, onToast, onError,
@@ -260,6 +262,7 @@ export const AppMainView: React.FC<AppMainViewProps> = (props) => {
                 guideActive={selectedIsMacOS && (state.active_guides?.includes(selectedVM.name) ?? false)}
                 installGuideEnabled={!!state.install_guide_enabled}
                 detail={detail}
+                detailStale={detailStale}
                 vmInfo={vmInfo}
                 host={state.host}
                 pending={pending}
@@ -271,6 +274,7 @@ export const AppMainView: React.FC<AppMainViewProps> = (props) => {
                 onAction={onVMAction}
                 onPluginCommand={onPluginCommand}
                 onSettings={onOpenSettings}
+                onRetryDetail={onRetryDetail}
                 onOpenAffinity={() => onOpenAffinity({ name: selectedVM.name, driverID: selectedVM.driver_id ?? '' })}
                 onDelete={() => onDeleteVM(vmRefKey(selectedVM))}
                 onViewLogs={() => onOpenLogs('serial')}

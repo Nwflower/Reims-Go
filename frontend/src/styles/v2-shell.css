@@ -299,10 +299,31 @@
   box-shadow: none;
 }
 
-.nav-corner-dot.is-running { background: var(--status-running); }
-.nav-corner-dot.is-suspended,
-.nav-corner-dot.is-busy { background: var(--status-busy); }
-.nav-corner-dot.is-error { background: var(--status-error); }
+.nav-corner-dot.is-running {
+  background: var(--status-running);
+}
+
+.nav-corner-dot.is-suspended {
+  background: transparent;
+  border: 1.75px solid var(--status-busy);
+}
+
+.nav-corner-dot.is-busy {
+  background: conic-gradient(var(--status-busy) 0 65%, transparent 65% 100%);
+  animation: spin 0.9s linear infinite;
+}
+
+.nav-corner-dot.is-error {
+  background: var(--status-error);
+  border-radius: 1.5px;
+  transform: rotate(45deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nav-corner-dot.is-busy {
+    animation: none;
+  }
+}
 
 .sidebar .nav-new-vm-ghost {
   margin-top: 4px;

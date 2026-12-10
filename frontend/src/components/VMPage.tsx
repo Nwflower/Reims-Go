@@ -77,6 +77,7 @@ interface Props {
   guideActive?: boolean
   installGuideEnabled?: boolean
   detail: VMDetail | null
+  detailStale?: boolean
   vmInfo?: VMInfo | null
   host: HostReport
   pending: PendingChange[]
@@ -88,6 +89,7 @@ interface Props {
   onAction?: (action: VMAction) => void
   onPluginCommand?: (pluginID: string, command: string, title: string) => void
   onSettings?: () => void
+  onRetryDetail?: () => void
   onOpenAffinity?: () => void
   onDelete?: () => void
   onViewLogs?: () => void
@@ -125,6 +127,7 @@ export const VMPage: React.FC<Props> = ({
   guideActive = false,
   installGuideEnabled = false,
   detail,
+  detailStale = false,
   vmInfo,
   host,
   pending,
@@ -136,6 +139,7 @@ export const VMPage: React.FC<Props> = ({
   onAction = noop,
   onPluginCommand = noop,
   onSettings = noop,
+  onRetryDetail = noop,
   onOpenAffinity = noop,
   onDelete = noop,
   onViewLogs = noop,
@@ -651,6 +655,7 @@ export const VMPage: React.FC<Props> = ({
           shownName={shownName}
           isMacOSDriver={isMacOSDriver}
           detail={detail}
+          detailStale={detailStale}
           stats={stats}
           vmInfo={vmInfo}
           host={host}
@@ -678,6 +683,7 @@ export const VMPage: React.FC<Props> = ({
           onTypeText={onTypeText}
           onTogglePreventSleep={onTogglePreventSleep}
           onOpenAdvancedSettings={onSettings}
+          onRetryDetail={onRetryDetail}
           onSaved={onSavedConfig}
           onRestart={() => onAction('restart')}
           onExportDiagnostics={() => onAction('exportDiagnostics')}

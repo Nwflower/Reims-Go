@@ -6,7 +6,7 @@ import {
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import '../i18n/domains/plugins.gen'
 import '../i18n/domains/settings.gen'
-import { I18nKey, locText, t } from '../i18n'
+import { I18nKey, locText, parseAppError, t } from '../i18n'
 import {
   ActiveThemePayload, CustomThemeScheme, Locale, PluginInfo, PluginUIContributions, ScanReport, ViewContribution,
 } from '../types'
@@ -79,6 +79,7 @@ export const PluginsPage: React.FC<Props> = ({
   const [permTarget, setPermTarget] = useState<PluginInfo | null>(null)
   const [permReport, setPermReport] = useState<ScanReport | null>(null)
   const [permLoading, setPermLoading] = useState(false)
+  const [permError, setPermError] = useState('')
   const permTargetIDRef = useRef('')
   const [scanBusy, setScanBusy] = useState(false)
 
@@ -250,10 +251,14 @@ export const PluginsPage: React.FC<Props> = ({
     permTargetIDRef.current = p.id
     setPermTarget(p)
     setPermReport(null)
+    setPermError('')
     setPermLoading(true)
     void api.ScanInstalledPlugin(p.id)
       .then((rep) => { if (permTargetIDRef.current === p.id) setPermReport(rep) })
-      .catch((e) => console.warn('[plugins] ScanInstalledPlugin failed:', p.id, e))
+      .catch((e) => {
+        console.warn('[plugins] ScanInstalledPlugin failed:', p.id, e)
+        if (permTargetIDRef.current === p.id) setPermError(parseAppError(e).summary || tr('pluginFailScan'))
+      })
       .finally(() => { if (permTargetIDRef.current === p.id) setPermLoading(false) })
   }
 
@@ -261,6 +266,7 @@ export const PluginsPage: React.FC<Props> = ({
     permTargetIDRef.current = ''
     setPermTarget(null)
     setPermReport(null)
+    setPermError('')
     setPermLoading(false)
   }
 
@@ -642,34 +648,37 @@ export const PluginsPage: React.FC<Props> = ({
             </section>
           )}
 
-          {(loading || filteredBuiltins.length > 0) && (
-            <div className="plugin-builtin-fold">
-              <button type="button" className="plugin-builtin-fold-head" aria-expanded={builtinExpanded} onClick={() => setBuiltinExpanded((v) => !v)}>
-                <span className="plugin-theme-row-left">
-                  <span className="tile-badge tile-badge-lg is-slate" aria-hidden="true"><Blocks size={17} /></span>
-                  <span className="plugin-theme-row-title">{tr('pluginBuiltinSection')}</span>
-                  {!loading && <span className="row-sub">{filteredBuiltins.length}</span>}
-                </span>
-                <ChevronRight size={14} className={`muted health-chev${builtinExpanded ? ' is-open' : ''}`} aria-hidden="true" />
-              </button>
-              {builtinExpanded && (
-                <div className="plugin-builtin-fold-body">
-                  {loading ? (
-                    <div className="skeleton-list" role="status" aria-label={tr('sidebarPlugins')}>
-                      {[0, 1, 2].map((i) => (
-                        <div className="skeleton-row" key={i} aria-hidden="true">
-                          <div className="skeleton-stack"><div className="skeleton-bar w-title" /><div className="skeleton-bar w-sub" /></div>
-                          <div className="skeleton-bar w-btn" />
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="list plugin-builtin-inner-list">{filteredBuiltins.map(renderRow)}</div>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
+          {(loading || filteredBuiltins.length > 0) && (() => {
+            const showBuiltins = builtinExpanded || q.length > 0
+            return (
+              <div className="plugin-builtin-fold">
+                <button type="button" className="plugin-builtin-fold-head" aria-expanded={showBuiltins} onClick={() => setBuiltinExpanded((v) => !v)}>
+                  <span className="plugin-theme-row-left">
+                    <span className="tile-badge tile-badge-lg is-slate" aria-hidden="true"><Blocks size={17} /></span>
+                    <span className="plugin-theme-row-title">{tr('pluginBuiltinSection')}</span>
+                    {!loading && <span className="row-sub">{filteredBuiltins.length}</span>}
+                  </span>
+                  <ChevronRight size={14} className={`muted health-chev${showBuiltins ? ' is-open' : ''}`} aria-hidden="true" />
+                </button>
+                {showBuiltins && (
+                  <div className="plugin-builtin-fold-body">
+                    {loading ? (
+                      <div className="skeleton-list" role="status" aria-label={tr('sidebarPlugins')}>
+                        {[0, 1, 2].map((i) => (
+                          <div className="skeleton-row" key={i} aria-hidden="true">
+                            <div className="skeleton-stack"><div className="skeleton-bar w-title" /><div className="skeleton-bar w-sub" /></div>
+                            <div className="skeleton-bar w-btn" />
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="list plugin-builtin-inner-list">{filteredBuiltins.map(renderRow)}</div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )
+          })()}
 
           <div className="rg-slot-anchor" data-rg-slot="settings.plugin" />
         </>
@@ -705,6 +714,18 @@ export const PluginsPage: React.FC<Props> = ({
           onClose={closePermDialog}
         >
           <div className="dialog-body">
+            {permError && (
+              <div className="notice notice-error" role="alert">
+                <span className="notice-main">
+                  <ShieldAlert size={15} className="notice-icon" aria-hidden="true" />
+                  <span className="notice-text">
+                    <span className="notice-title">{tr('pluginFailScan')}</span>
+                    {permError !== tr('pluginFailScan') && <span className="notice-sub">{permError}</span>}
+                  </span>
+                </span>
+                <Button variant="ghost" onClick={() => openPermDialog(permTarget)}>{tr('refresh')}</Button>
+              </div>
+            )}
             {permReport?.headline && (
               <div className={`notice ${permReport.hard_blocked ? 'notice-error' : permReport.needs_approval ? 'notice-warn' : 'notice-ok'}`}>
                 <span className="notice-main">

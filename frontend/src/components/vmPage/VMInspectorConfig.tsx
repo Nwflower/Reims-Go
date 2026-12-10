@@ -20,6 +20,7 @@ interface Props {
   driverID: string
   vmName: string
   detail: VMDetail | null
+  detailStale?: boolean
   stats: VMStats | null
   host: HostReport
   running: boolean
@@ -36,6 +37,7 @@ interface Props {
   onTypeText: (text: string) => void
   onTogglePreventSleep: (enabled: boolean) => Promise<void> | void
   onOpenAdvancedSettings: () => void
+  onRetryDetail?: () => void
   onSaved: () => void
   onRestart: () => void
   onToast: (toast: ToastInput) => void
@@ -54,6 +56,7 @@ export const VMInspectorConfig: React.FC<Props> = ({
   driverID,
   vmName,
   detail,
+  detailStale = false,
   stats,
   host,
   running,
@@ -70,6 +73,7 @@ export const VMInspectorConfig: React.FC<Props> = ({
   onTypeText,
   onTogglePreventSleep,
   onOpenAdvancedSettings,
+  onRetryDetail,
   onSaved,
   onRestart,
   onToast,
@@ -145,7 +149,7 @@ export const VMInspectorConfig: React.FC<Props> = ({
     host,
     shown: detailMatches,
     onToast,
-    isBlocked: () => !detailMatches || saving || suspended,
+    isBlocked: () => !detailMatches || detailStale || saving || suspended,
   })
 
   // Network state (independent transaction domain)
@@ -229,7 +233,7 @@ export const VMInspectorConfig: React.FC<Props> = ({
   const netDirty = !!matchedDetail && !!netInfo && !netIsCustom && (
     netMode !== baseNetMode || (netMode === 'bridge' && netUplink !== baseNetUplink)
   )
-  const netLocked = !matchedDetail || suspended || netApplying || !netInfo || netIsCustom
+  const netLocked = !matchedDetail || detailStale || suspended || netApplying || !netInfo || netIsCustom
   const netModeDisabled = netLocked || netActive
   const netUplinkDisabled = netLocked || (netActive && !canSwitchUplink)
   const canRepairNet = !netLocked && !netActive && !!netInfo?.recovery_pending
@@ -271,7 +275,7 @@ export const VMInspectorConfig: React.FC<Props> = ({
   const pendingCPU = pending.find((p) => p.field === 'cpus')
   const pCores = host.p_core_count > 0 ? host.p_core_count : 0
   const exceedsPCores = pCores > 0 && cpus > pCores
-  const formDisabled = !matchedDetail || suspended || saving
+  const formDisabled = !matchedDetail || detailStale || suspended || saving
 
   const resetStaged = () => {
     setCpus(matchedDetail?.cpus || 4)
@@ -281,7 +285,7 @@ export const VMInspectorConfig: React.FC<Props> = ({
   }
 
   const commitStaged = async (andRestart: boolean) => {
-    if (!matchedDetail || matchedDetail.name !== vmName || saving || suspended || dirtyCount === 0) return
+    if (!matchedDetail || matchedDetail.name !== vmName || detailStale || saving || suspended || dirtyCount === 0) return
     setSaving(true)
     try {
       const opts = {
@@ -356,6 +360,14 @@ export const VMInspectorConfig: React.FC<Props> = ({
 
   return (
     <div ref={rootRef} className="insp-config-stack">
+      {detailStale && (
+        <div className="notice notice-warn" role="alert">
+          <span className="notice-main">
+            <span>{tr('failGeneric')}</span>
+          </span>
+          {onRetryDetail && <Button variant="ghost" onClick={onRetryDetail}>{tr('refresh')}</Button>}
+        </div>
+      )}
       <section className="insp-group">
         <div className="insp-group-title">{tr('inspectorGroupComputeDisplay')}</div>
         <div className="insp-card">
@@ -470,7 +482,7 @@ export const VMInspectorConfig: React.FC<Props> = ({
               label={tr('inspectorTargetDisplay')}
               value={display.selectedDisplayValue}
               options={display.displayOptions}
-              disabled={!matchedDetail || suspended || display.displayBusy || display.displayStatus === null}
+              disabled={!matchedDetail || detailStale || suspended || display.displayBusy || display.displayStatus === null}
               onChange={(v) => void display.handleTargetDisplayChange(v)}
             />
           </div>
@@ -485,7 +497,7 @@ export const VMInspectorConfig: React.FC<Props> = ({
               <Switch
                 label={tr('inspectorPreventSleep')}
                 checked={!!matchedDetail.guest_tools_prevent_sleep}
-                disabled={suspended || preventSleepBusy || busyAction !== undefined}
+                disabled={detailStale || suspended || preventSleepBusy || busyAction !== undefined}
                 onChange={(enabled) => {
                   void onTogglePreventSleep(enabled)
                 }}
@@ -595,7 +607,7 @@ export const VMInspectorConfig: React.FC<Props> = ({
         </div>
       </section>
 
-      <button type="button" className="insp-advanced-entry" disabled={!matchedDetail || suspended} onClick={onOpenAdvancedSettings}>
+      <button type="button" className="insp-advanced-entry" disabled={!matchedDetail || detailStale || suspended} onClick={onOpenAdvancedSettings}>
         <span className="insp-advanced-left">
           <SlidersHorizontal size={14} aria-hidden="true" />
           <span>{tr('inspectorAdvancedEntry')}</span>

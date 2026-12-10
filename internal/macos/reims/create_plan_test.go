@@ -113,14 +113,14 @@ func TestBuildCreatePlanSourceModesAndNameCollision(t *testing.T) {
 	verPlan, err := BuildCreatePlan(CreatePlanInput{
 		SourceMode:    "offline",
 		MacOSVersion:  "26.7.3",
-		ExistingNames: []string{"macos-26.7.3"},
+		ExistingNames: []string{"macos-tahoe"},
 		Host:          host.Report{LogicalCPUs: 12, TotalRAMGB: 32},
 	})
 	if err != nil {
 		t.Fatalf("numeric version plan: %v", err)
 	}
-	if verPlan.RecommendedName != "macos-26.7.3-2" || verPlan.CPUs != 8 {
-		t.Fatalf("got name=%q cpus=%d, want macos-26.7.3-2 and 8", verPlan.RecommendedName, verPlan.CPUs)
+	if verPlan.MacOSVersion != "26.7.3" || verPlan.RecommendedName != "macos-tahoe-2" || verPlan.CPUs != 8 {
+		t.Fatalf("got version=%q name=%q cpus=%d, want 26.7.3, macos-tahoe-2 and 8", verPlan.MacOSVersion, verPlan.RecommendedName, verPlan.CPUs)
 	}
 }
 

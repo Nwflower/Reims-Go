@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { I18nKey, parseAppError, t } from '../i18n'
 import { isMacOSDriver, primaryVMAccess, vmFeatures } from './endpoints'
 import type { useVMBusy } from './useVMBusy'
 import { vmRefKey } from './vmRef'
 import { refreshVMStats } from './vmStats'
-import type { AppState, DiagnosticsExportResult, Locale, VMAction, VMBusyAction, VMDetail, VMListItem } from '../types'
+import type { AppState, DiagnosticsExportResult, Locale, VMAction, VMBusyAction, VMListItem } from '../types'
 import type { ToastInput } from '../ui/toast'
 import { api } from '../wails'
 
@@ -46,8 +46,6 @@ const MACOS_ONLY_ACTIONS: readonly VMAction[] = [
 
 export function useVMActions(opts: {
   state: AppState | null
-  vms: VMListItem[]
-  selected: string
   selectedVM: VMListItem | undefined
   locale: Locale
   showReadOnly: boolean
@@ -55,30 +53,17 @@ export function useVMActions(opts: {
   canSuspendVM: (vm: VMListItem | undefined) => boolean
   findVM: (ref: string | null | undefined) => VMListItem | undefined
   setSelected: (id: string) => void
-  setDetail: (detail: VMDetail | null) => void
+  requestVMSettings: (key: string) => void
   refresh: (reloadDetail?: boolean) => Promise<void>
   pushToast: (toast: ToastInput) => void
   fail: (title: string, error: unknown) => void
 }) {
   const {
-    state, vms, selected, selectedVM, locale, showReadOnly, vmBusy,
-    canSuspendVM, findVM, setSelected, setDetail, refresh, pushToast, fail,
+    state, selectedVM, locale, showReadOnly, vmBusy,
+    canSuspendVM, findVM, setSelected, requestVMSettings, refresh, pushToast, fail,
   } = opts
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
 
-  const stateRef = useRef(state)
-  stateRef.current = state
-  const vmsRef = useRef(vms)
-  vmsRef.current = vms
-  const settingsReqRef = useRef(0)
-  const expectedSettingsVMRef = useRef<string | null>(null)
-  useEffect(() => {
-    if (expectedSettingsVMRef.current && selected !== expectedSettingsVMRef.current) {
-      expectedSettingsVMRef.current = null
-    }
-  }, [selected])
-
-  const [showSettings, setShowSettings] = useState(false)
   const [affinityTarget, setAffinityTarget] = useState<{ name: string; driverID: string } | null>(null)
   const [affinityVersion, setAffinityVersion] = useState(0)
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null)
@@ -258,31 +243,11 @@ export function useVMActions(opts: {
   }
 
   const onSidebarContextAction = (name: string, action: VMAction | 'settings') => {
-    const vm = vms.find((v) => vmRefKey(v) === name) ?? vms.find((v) => v.name === name)
+    const vm = findVM(name)
     const st = state?.transitions[vm ? vmRefKey(vm) : name] ?? vm?.state ?? 'stopped'
     if (action === 'settings') {
       if (st === 'suspended' || st === 'suspending' || st === 'resuming') return
-      if (vm && !isMacOSDriver(vm.driver_id)) return
-      const targetName = vm?.name ?? name
-      const targetKey = vm ? vmRefKey(vm) : name
-      const req = ++settingsReqRef.current
-      expectedSettingsVMRef.current = targetKey
-      setSelected(targetKey)
-      api.GetVMDetail(targetName)
-        .then((d) => {
-          if (req !== settingsReqRef.current || expectedSettingsVMRef.current !== targetKey) return
-          const currentVM = vmsRef.current.find((v) => vmRefKey(v) === targetKey || v.name === targetName)
-          if (!currentVM || !isMacOSDriver(currentVM.driver_id)) return
-          const curState = stateRef.current?.transitions[vmRefKey(currentVM)] ?? currentVM.state
-          if (curState === 'suspended' || curState === 'suspending' || curState === 'resuming') return
-          if (!d || d.name !== currentVM.name) return
-          expectedSettingsVMRef.current = null
-          setDetail(d)
-          setShowSettings(true)
-        })
-        .catch((e) => {
-          if (req === settingsReqRef.current) fail(tr('failGeneric'), e)
-        })
+      if (vm && isMacOSDriver(vm.driver_id)) requestVMSettings(vmRefKey(vm))
       return
     }
     onVMActionFor(name, action, st === 'running')
@@ -345,7 +310,6 @@ export function useVMActions(opts: {
   }
 
   return {
-    showSettings, setShowSettings,
     affinityTarget, setAffinityTarget,
     affinityVersion, setAffinityVersion,
     deleteTarget, setDeleteTarget,

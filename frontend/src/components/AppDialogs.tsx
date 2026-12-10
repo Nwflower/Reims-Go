@@ -134,13 +134,14 @@ export const AppDialogs: React.FC<AppDialogsProps> = (props) => {
         </Suspense>
       )}
 
-      {showSettings && state && detail && (
+      {showSettings && state && selectedIsMacOS && selectedVM && detail?.name === selectedVM.name && (
         <Suspense fallback={null}>
           <SettingsModal
-            key={`${selectedVM?.driver_id ?? ''}:${detail.name}`}
+            key={vmRefKey(selectedVM)}
+            targetName={selectedVM.name}
             locale={locale}
             detail={detail}
-            driverID={selectedVM?.driver_id ?? ''}
+            driverID={selectedVM.driver_id ?? ''}
             stats={latestVMStats(selectedVM?.driver_id ?? '', detail.name)}
             host={state.host}
             fixedModeSupported={fixedModeSupported}

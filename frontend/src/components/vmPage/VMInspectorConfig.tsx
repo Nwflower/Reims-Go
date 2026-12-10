@@ -1,5 +1,5 @@
 import { Activity, ChevronRight, SlidersHorizontal, Wifi } from 'lucide-react'
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import '../../i18n/domains/settings.gen'
 import { I18nKey, parseAppError, type ParsedAppError, t } from '../../i18n'
 import { deriveSettingsResolutionState, normalizeResolution } from '../../lib/displayResolution'
@@ -282,8 +282,12 @@ export const VMInspectorConfig: React.FC<Props> = ({
     setDisplays(baseDisplays)
   }
 
+  const session = useRef(0)
+  useLayoutEffect(() => () => { ++session.current }, [driverID, vmName])
+
   const commitStaged = async (andRestart: boolean) => {
     if (!matchedDetail || matchedDetail.name !== vmName || detailStale || saving || suspended || dirtyCount === 0) return
+    const generation = session.current
     setSaving(true)
     try {
       const opts = {
@@ -294,28 +298,32 @@ export const VMInspectorConfig: React.FC<Props> = ({
         ...(dispDirty ? { displays } : {}),
       } as SetOpts
       const issues = await api.ValidateSet(opts)
+      if (generation !== session.current) return
       if (issues && issues.length > 0) {
         onError(tr('failGeneric'), issues[0].message)
         return
       }
       await api.ApplyVMSettings(opts)
+      if (generation !== session.current) return
       onSaved()
       if (andRestart && running) {
         onRestart()
       }
     } catch (e) {
-      onError(tr('failGeneric'), e)
+      if (generation === session.current) onError(tr('failGeneric'), e)
     } finally {
-      setSaving(false)
+      if (generation === session.current) setSaving(false)
     }
   }
 
   const applyNetwork = async () => {
     if (!matchedDetail || matchedDetail.name !== vmName || !canApplyNet || (!netDirty && !canRepairNet)) return
+    const generation = session.current
     setNetApplying(true)
     setNetError(null)
     try {
       const updated = await api.ApplyVMNetwork(matchedDetail.name, netMode, netMode === 'bridge' ? netUplink : '')
+      if (generation !== session.current) return
       setNetInfo(updated)
       setNetDepRefresh((v) => v + 1)
       const nextMode: 'off' | 'nat' | 'bridge' = updated.mode === 'bridge' ? 'bridge' : updated.mode === 'off' ? 'off' : 'nat'
@@ -324,18 +332,20 @@ export const VMInspectorConfig: React.FC<Props> = ({
       prevNetBaseRef.current = { vmKey: `${driverID}:${vmName}`, mode: nextMode, uplink: updated.uplink_guid || '' }
       onSaved()
     } catch (e) {
+      if (generation !== session.current) return
       setNetError(parseAppError(e))
       try {
         const actual = await api.GetVMNetworkSettings(matchedDetail.name)
+        if (generation !== session.current) return
         setNetInfo(actual)
         if (actual.mode !== 'custom') setNetMode(actual.mode === 'bridge' ? 'bridge' : actual.mode === 'off' ? 'off' : 'nat')
         setNetUplink(actual.uplink_guid || '')
         setNetDepRefresh((v) => v + 1)
       } catch (refreshErr) {
-        console.warn('[inspector] refresh network settings after apply failure:', refreshErr)
+        if (generation === session.current) console.warn('[inspector] refresh network settings after apply failure:', refreshErr)
       }
     } finally {
-      setNetApplying(false)
+      if (generation === session.current) setNetApplying(false)
     }
   }
 

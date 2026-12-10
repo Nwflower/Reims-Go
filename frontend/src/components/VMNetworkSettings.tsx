@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import '../i18n/domains/settings.gen'
 import { parseAppError, t } from '../i18n'
 import type { I18nKey, ParsedAppError } from '../i18n'
@@ -45,33 +45,42 @@ export function VMNetworkSettings({ name, locale, running, disabled, stagedDirty
   }, [name, running, locale])
 
 
+  const session = useRef(0)
+  useLayoutEffect(() => () => { ++session.current }, [name])
+
   const apply = async () => {
     if (!state || busy || disabled || stagedDirty || planning || planError || (active && !canSwitchUplink)) return
+    const generation = session.current
     setBusy(true)
     onBusy(true)
     setError(null)
     try {
       const next = await api.ApplyVMNetwork(name, mode, uplink)
+      if (generation !== session.current) return
       setState(next)
       setDependencyRefresh((value) => value + 1)
       if (next.mode !== 'custom') setMode(next.mode as Mode)
       setUplink(next.uplink_guid)
       onSaved()
     } catch (err) {
+      if (generation !== session.current) return
       setError(parseAppError(err))
       // 失败后读取实际状态；回滚未完成时保留修复入口。
       try {
         const actual = await api.GetVMNetworkSettings(name)
+        if (generation !== session.current) return
         setState(actual)
         if (actual.mode !== 'custom') setMode(actual.mode as Mode)
         setUplink(actual.uplink_guid)
         setDependencyRefresh((value) => value + 1)
       } catch (refreshError) {
-        console.warn('[network] refresh settings after apply failure:', refreshError)
+        if (generation === session.current) console.warn('[network] refresh settings after apply failure:', refreshError)
       }
     } finally {
-      setBusy(false)
-      onBusy(false)
+      if (generation === session.current) {
+        setBusy(false)
+        onBusy(false)
+      }
     }
   }
 

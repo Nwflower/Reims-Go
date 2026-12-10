@@ -1,5 +1,5 @@
 import { CircleAlert, Cpu, HardDrive, Info, Keyboard, LucideIcon, Monitor, Wrench } from 'lucide-react'
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import '../i18n/domains/settings.gen'
 import '../i18n/domains/vm.gen'
 import { I18nKey, parseAppError, t } from '../i18n'
@@ -9,14 +9,12 @@ import {
   deriveSettingsResolutionState,
   expandTouchedSettingsFields,
   isImmediateAspectLockOnlySave,
-  normalizeResolution,
   reconcileSettingsFormOnBaseChange,
 } from '../lib/displayResolution'
-import { GUEST_LANG_PRESETS, guestLangOptions, parseMemoryGB } from '../lib/format'
+import { GUEST_LANG_PRESETS, guestLangOptions } from '../lib/format'
 import { findOptimization } from '../lib/optimizations'
 import { useVMStats } from '../lib/vmStats'
 import {
-  DiskCache,
   HostReport,
   Locale,
   Optimization,
@@ -34,6 +32,7 @@ import { api } from '../wails'
 import { ComputeSettingsPane } from './vmSettings/ComputeSettingsPane'
 import { DisplaySettingsPane } from './vmSettings/DisplaySettingsPane'
 import { useDiskMaintenance } from './vmSettings/disk'
+import { sameSettingsField, settingsBaseline, type SettingsField as Field } from './vmSettings/formBaseline'
 import { useVMPluginSettings, VMPluginGroup } from './vmSettings/plugins'
 import { useDriveShares, useSharedFolders, WritableFolderDialog } from './vmSettings/sharing'
 import { SMBIOSDialog, SMBIOSSection, useSMBIOS } from './vmSettings/smbios'
@@ -55,8 +54,6 @@ const CATS: { id: Cat; label: I18nKey; icon: LucideIcon; hasLiveControls?: boole
   { id: 'input', label: 'catInputAudio', icon: Keyboard },
   { id: 'advanced', label: 'catAdvanced', icon: Wrench },
 ]
-
-type Field = Exclude<keyof SetOpts, 'name' | 'env'>
 
 const FIELD_CAT: Record<Field, Cat> = {
   guest_lang: 'general',
@@ -85,54 +82,10 @@ const FIELD_CAT: Record<Field, Cat> = {
 const FIELDS = Object.keys(FIELD_CAT) as Field[]
 const LOG_LEVELS = ['error', 'warn', 'info', 'debug', 'trace'] as const
 
-const normPath = (s: string | undefined) => (s ?? '').replace(/\//g, '\\').toLowerCase()
-
-function same(field: Field, a: SetOpts[Field], b: SetOpts[Field]): boolean {
-  switch (field) {
-    case 'memory': return parseMemoryGB(a as string) === parseMemoryGB(b as string)
-    case 'gpu': return normPath(a as string) === normPath(b as string)
-    case 'resolution': return normalizeResolution(a as string) === normalizeResolution(b as string)
-    case 'log_level':
-    case 'extra_args':
-    case 'audio_backend':
-    case 'disk_cache':
-    case 'guest_lang': return String(a ?? '').trim() === String(b ?? '').trim()
-    default: return a === b
-  }
-}
-
-function baseline(detail: VMDetail, host: HostReport): SetOpts {
-  const icd = (host.gpus ?? []).find((g) => normPath(g.vulkan_icd) === normPath(detail.gpu))?.vulkan_icd
-  return {
-    name: detail.name,
-    cpus: detail.cpus,
-    memory: detail.memory,
-    nested_virt: detail.nested_virt,
-    graphics: detail.graphics,
-    displays: detail.displays || 1,
-    disk_controller: detail.disk_controller,
-    disk_cache: (detail.disk_cache as DiskCache) || 'default',
-    resolution: detail.resolution,
-    auto_resolution: !!detail.auto_resolution,
-    borderless: detail.borderless,
-    lock_aspect_ratio: !!detail.lock_aspect_ratio,
-    ...(detail.capture_supported ? { capture: detail.capture } : {}),
-    gpu: icd ?? (detail.gpu || 'auto'),
-    logs: detail.logs,
-    log_level: detail.log_level,
-    audio: detail.audio,
-    audio_backend: detail.audio_backend || 'auto',
-    network: detail.network,
-    ssh_port: detail.ssh_port,
-    stop_timeout: detail.stop_timeout,
-    extra_args: detail.extra_args,
-    guest_lang: detail.guest_lang || 'en-US:0',
-  }
-}
-
 interface Props {
   locale: Locale
   detail: VMDetail
+  targetName: string
   driverID: string
   stats?: VMStats | null
   host: HostReport
@@ -155,6 +108,7 @@ interface Props {
 export const SettingsModal: React.FC<Props> = ({
   locale,
   detail,
+  targetName,
   driverID,
   stats,
   host,
@@ -174,7 +128,7 @@ export const SettingsModal: React.FC<Props> = ({
 }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const irqOpt = findOptimization(optimizations, 'kernel_irqchip')
-  const base = useMemo(() => baseline(detail, host), [detail, host])
+  const base = useMemo(() => settingsBaseline(detail, host), [detail, host])
 
   const [cat, setCat] = useState<Cat>('compute')
   const [busy, setBusy] = useState(false)
@@ -255,7 +209,7 @@ export const SettingsModal: React.FC<Props> = ({
     setIssues((list) => list.filter((i) => !touched.includes(i.field as Field)))
   }
 
-  const dirty = (f: Field) => (f === 'capture' && !detail.capture_supported ? false : !same(f, form[f], base[f]))
+  const dirty = (f: Field) => (f === 'capture' && !detail.capture_supported ? false : !sameSettingsField(f, form[f], base[f]))
 
   const reset = (f: Field) => () => {
     const toClear = expandTouchedSettingsFields([f]) as Field[]
@@ -314,14 +268,19 @@ export const SettingsModal: React.FC<Props> = ({
     }
   }
 
+  const session = useRef(0)
+  useLayoutEffect(() => () => { ++session.current }, [targetName, driverID])
   const handleSave = async () => {
+    if (targetName !== detail.name) return
+    const generation = session.current
     if (busy || display.isBusy() || timezone.isWriting() || changed.length === 0 || localBlock) return
     setErr('')
     setIssues([])
     setBusy(true)
     try {
-      const diff = buildSettingsSaveDiff(detail.name, changed, form, base)
+      const diff = buildSettingsSaveDiff(targetName, changed, form, base)
       const iss = await api.ValidateSet(diff)
+      if (generation !== session.current) return
       if (iss && iss.length > 0) {
         setIssues(iss)
         const first = iss.map((i) => FIELD_CAT[i.field as Field]).find(Boolean)
@@ -329,15 +288,16 @@ export const SettingsModal: React.FC<Props> = ({
         return
       }
       await api.ApplyVMSettings(diff)
+      if (generation !== session.current) return
       onSaved(isImmediateAspectLockOnlySave({
         changedFields: changed,
         running,
         nativeActive: detail.native_window_aspect_lock,
       }))
     } catch (e) {
-      setErr(parseAppError(e).summary)
+      if (generation === session.current) setErr(parseAppError(e).summary)
     } finally {
-      setBusy(false)
+      if (generation === session.current) setBusy(false)
     }
   }
 

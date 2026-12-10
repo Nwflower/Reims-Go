@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 0,
+  "authors": ["reiasu2"],
+  "zh": "修复快速切换虚拟机时设置可能保存到上一台虚拟机、旧状态可能覆盖当前列表和选中项的问题。",
+  "en": "Keep settings saves tied to the correct VM and prevent older status updates from restoring an outdated VM list or selection."
+}

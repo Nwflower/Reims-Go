@@ -18,7 +18,7 @@ import { OnlineRecoveryDialog } from './macos/OnlineRecoveryDialog'
 import { VersionArt } from './macos/VersionArt'
 import { buildFallbackChain, I18nKey, localeDir, parseAppError, resolveActiveLocale, setPluginLocales, t } from './i18n'
 import { hasVisibleDialog } from './lib/dialogState'
-import { guestFamilyOf, hasStambhaRuntime, isMacOSDriver, liveVMInfo, vmFeatures } from './lib/endpoints'
+import { BUILTIN_MACOS_DRIVER, guestFamilyOf, hasStambhaRuntime, isMacOSDriver, liveVMInfo, vmFeatures } from './lib/endpoints'
 import { resolveFullscreenHotkey } from './lib/fullscreenHotkey'
 import { isAppleSilicon, needsRuntimeSetup } from './lib/guestDrivers'
 import { countHostAdvice } from './lib/hostAdvice'
@@ -28,17 +28,19 @@ import { applyActiveLocaleFonts, applyActiveTheme, disposeActiveThemeAndLocaleFo
 import type { TitleMenuProps } from './lib/titleMenu'
 import type { UIStateSnapshot } from './lib/uiSdk'
 import { useAppearance } from './lib/useAppearance'
+import { useAppStateRefresh } from './lib/useAppStateRefresh'
 import { useAppUpdate } from './lib/useAppUpdate'
 import { useCreateVMFlow } from './lib/useCreateVMFlow'
 import { useFileDrop } from './lib/useFileDrop'
 import { useHostStreams } from './lib/useHostStreams'
 import { usePluginViews } from './lib/usePluginViews'
+import { useSelectedVMSettings } from './lib/useSelectedVMSettings'
 import { useThemeEvents } from './lib/useThemeEvents'
 import { useVMActions } from './lib/useVMActions'
 import { useVMBusy } from './lib/useVMBusy'
 import { readVMIconPrefs, type VMIconChoice, type VMIconsMap, writeVMIconPrefs } from './lib/vmIconPrefs'
 import { vmRefKey } from './lib/vmRef'
-import { AppState, Locale, Task, VMDetail, VMInfo, VMListItem, ViewContribution } from './types'
+import { Locale, Task, VMInfo, VMListItem, ViewContribution } from './types'
 import { TooltipProvider } from './ui/controls'
 import { ThemeDecorations, ThemeVisualsProvider } from './ui/themeVisuals'
 import { Toaster, type ToastInput, useToasts } from './ui/toast'
@@ -50,7 +52,6 @@ const PluginViewHost = lazy(() => import('./components/PluginViewHost').then((m)
 
 const nativeTitlebar = navigator.platform.startsWith('Mac')
 const titleMenuPages = { installers: INSTALLERS_ID, plugins: PLUGINS_ID, host: HOST_ID, settings: SETTINGS_ID, about: ABOUT_ID }
-const errText = (e: unknown) => parseAppError(e).summary
 
 type HostDropAck = { status: string; error?: string }
 
@@ -69,7 +70,6 @@ export function showHostDropAck(
 }
 
 export const App: React.FC = () => {
-  const [state, setState] = useState<AppState | null>(null)
   const [nativeMenuReady, setNativeMenuReady] = useState(false)
   const [selected, setSelectedPage] = useState<string>(OVERVIEW_ID)
   const [cmdPaletteOpen, setCmdPaletteOpen] = useState(false)
@@ -83,13 +83,8 @@ export const App: React.FC = () => {
       return next
     })
   }, [])
-  const [detail, setDetail] = useState<VMDetail | null>(null)
-  const [detailStale, setDetailStale] = useState(false)
-  const setFreshDetail = useCallback((d: VMDetail | null) => { setDetail(d); setDetailStale(false) }, [])
   const [vmInfoLoaded, setVMInfoLoaded] = useState<VMInfo | null>(null)
-  const [detailRevision, setDetailRevision] = useState(0)
   const vmBusy = useVMBusy()
-  const [loadError, setLoadError] = useState('')
   const [setupStage, setSetupStage] = useState<'folder' | 'runtime' | null>(null)
 
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
@@ -103,49 +98,10 @@ export const App: React.FC = () => {
   const toasts = useToasts()
   const pushToast = toasts.push
   const creatingNamesRef = useRef<Set<string>>(new Set())
-  const stateReqSeqRef = useRef(0)
-  const pendingSetupAdvanceRef = useRef(false)
   const setupDismissedRef = useRef(false)
-  const pendingDetailReloadRef = useRef(false)
-  const failGenericLabelRef = useRef('')
-  const nativeHostRef = useRef(false)
 
-  const refresh = useCallback(async (reloadDetail = false) => {
-    if (reloadDetail) pendingDetailReloadRef.current = true
-    const seq = ++stateReqSeqRef.current
-    try {
-      const s = await api.GetState()
-      if (seq !== stateReqSeqRef.current) return
-      setState(s)
-      setLoadError('')
-      setSelectedPage((cur) => {
-        if (PAGE_IDS.includes(cur)) return cur
-        if ((s.vms ?? []).some((v) => vmRefKey(v) === cur || v.name === cur)) return cur
-        if (creatingNamesRef.current.has(cur)) return cur
-        return OVERVIEW_ID
-      })
-      if (s.needs_setup) setupDismissedRef.current = false
-      if (pendingSetupAdvanceRef.current) {
-        pendingSetupAdvanceRef.current = false
-        if (!setupDismissedRef.current) {
-          setSetupStage(needsRuntimeSetup(s.host, !!s.active_runtime || hasStambhaRuntime(s.runtimes)) ? 'runtime' : null)
-        }
-      }
-      if (pendingDetailReloadRef.current) {
-        pendingDetailReloadRef.current = false
-        setDetailRevision((revision) => revision + 1)
-      }
-    } catch (e) {
-      if (seq !== stateReqSeqRef.current) return
-      setLoadError(errText(e))
-      if (pendingSetupAdvanceRef.current) {
-        pendingSetupAdvanceRef.current = false
-        console.warn('[app] GetState after setup failed:', e)
-        failRef.current(failGenericLabelRef.current, e)
-        if (!setupDismissedRef.current) setSetupStage(!nativeHostRef.current ? 'runtime' : null)
-      }
-    }
-  }, [])
+  const { state, setState, loadError, refresh, detailRevision, invalidateDetail, refreshAfterFolderSetup } =
+    useAppStateRefresh(setSelectedPage, creatingNamesRef, setupDismissedRef)
 
   const vms = state?.vms ?? []
   const vmsRef = useRef(vms)
@@ -157,7 +113,6 @@ export const App: React.FC = () => {
   const selectedVM = !PAGE_IDS.includes(selected) ? findVM(selected) : undefined
   const selectedIsMacOS = !!selectedVM && isMacOSDriver(selectedVM.driver_id)
   const selectedTransition = state?.transitions[selectedVM ? vmRefKey(selectedVM) : '']
-  const effectiveState = selectedVM ? (state?.transitions[vmRefKey(selectedVM)] ?? selectedVM.state) : ''
   const pending = selectedVM ? (state?.pending_changes[vmRefKey(selectedVM)] ?? []) : []
 
   const [themeAppearanceCap, setThemeAppearanceCap] = useState<'light' | 'dark' | 'both'>('both')
@@ -166,7 +121,6 @@ export const App: React.FC = () => {
   const locale = resolvedLocale
   const dir = localeDir(locale)
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
-  failGenericLabelRef.current = tr('failGeneric')
 
   const bumpThemeRevisionRef = useRef<() => void>(() => {})
   const failRef = useRef<(title: string, error: unknown) => void>(() => {})
@@ -209,18 +163,15 @@ export const App: React.FC = () => {
       : 'light'
   if (nextAppearanceCap !== themeAppearanceCap) setThemeAppearanceCap(nextAppearanceCap)
 
-  useEffect(() => {
-    if (!selectedVM || !selectedIsMacOS) { setDetail(null); setDetailStale(false); return }
-    setDetail((prev) => { if (prev?.name !== selectedVM.name) setDetailStale(false); return prev?.name === selectedVM.name ? prev : null })
-    let live = true
-    api.GetVMDetail(selectedVM.name)
-      .then((d) => { if (live) { setDetail(d); setDetailStale(false) } })
-      .catch((e) => {
-        console.warn('[app] GetVMDetail failed:', selectedVM.name, e)
-        if (live) { setDetail((prev) => (prev?.name === selectedVM.name ? prev : null)); setDetailStale(true) }
-      })
-    return () => { live = false }
-  }, [selectedVM?.name, selectedVM?.driver_id, selectedVM?.state, selectedTransition, selectedIsMacOS, detailRevision, state?.active_runtime?.commit, state?.runtime_capture_supported])
+  const settings = useSelectedVMSettings(
+    selected, selectedVM, selectedTransition, detailRevision, state, (error) => fail(tr('failGeneric'), error),
+  )
+  const { detail: matchedDetail, detailStale, effectiveState } = settings
+  const requestVMSettings = (key: string) => {
+    setSelected(key)
+    settings.requestSettings(key)
+    invalidateDetail()
+  }
 
   useEffect(() => {
     if (!selectedVM || selectedIsMacOS) { setVMInfoLoaded(null); return }
@@ -232,7 +183,6 @@ export const App: React.FC = () => {
     return () => { live = false }
   }, [selectedVM?.name, selectedVM?.driver_id, selectedVM?.state, selectedTransition, selectedIsMacOS, detailRevision])
 
-  const matchedDetail = detail && selectedVM && selectedIsMacOS && detail.name === selectedVM.name ? detail : null
   const freshDetail = !detailStale ? matchedDetail : null
   const vmInfo = selectedVM && !selectedIsMacOS ? liveVMInfo(selectedVM, vmInfoLoaded) : null
   const selectedFeatures = vmFeatures(selectedVM)
@@ -241,7 +191,6 @@ export const App: React.FC = () => {
   const aspectLockSupported = state?.active_runtime?.manifest.capabilities?.some((c) => c.trim().toLowerCase() === 'window-aspect-lock') ?? false
   const stambhaAvailable = hasStambhaRuntime(state?.runtimes)
   const nativeHost = isAppleSilicon(state?.host)
-  nativeHostRef.current = nativeHost
   const hostReady = !!state && (nativeHost ? !!state.host.apple_virtualization?.ready : state.host.whpx === 'ready' && (!!state.active_runtime || stambhaAvailable))
   const canSuspend = state?.can_suspend ?? false
   const canSuspendVM = (vm: VMListItem | undefined) => {
@@ -253,12 +202,15 @@ export const App: React.FC = () => {
   const showReadOnly = !!state && !showSetup && !!state.data_root_status?.read_only
 
   const actions = useVMActions({
-    state, vms, selected, selectedVM, locale, showReadOnly, vmBusy,
-    canSuspendVM, findVM, setSelected, setDetail: setFreshDetail, refresh, pushToast, fail,
+    state, selectedVM, locale, showReadOnly, vmBusy,
+    canSuspendVM, findVM, setSelected, requestVMSettings, refresh, pushToast, fail,
   })
   const wizard = useCreateVMFlow({
     state, locale, selected, hostPageID: HOST_ID, stambhaAvailable, fixedModeSupported,
-    setSelected, setDetail: setFreshDetail, setShowSettings: actions.setShowSettings,
+    setSelected, onOpenCreatedSettings: (name) => {
+      const vm = vmsRef.current.find((item) => item.name === name && isMacOSDriver(item.driver_id))
+      requestVMSettings(vmRefKey(vm ?? { driver_id: BUILTIN_MACOS_DRIVER, name }))
+    },
     onTrackPendingCreate: (name) => { creatingNamesRef.current.add(name) },
     refresh, pushToast, fail,
   })
@@ -363,10 +315,16 @@ export const App: React.FC = () => {
       fail(tr('failRuntime'), e)
     }
   }
-  const folderDone = async () => {
-    if (!setupDismissedRef.current) pendingSetupAdvanceRef.current = true
-    await refresh()
-  }
+  const folderDone = () => refreshAfterFolderSetup((snapshot, error) => {
+    if (setupDismissedRef.current) return
+    if (snapshot) {
+      setSetupStage(needsRuntimeSetup(snapshot.host, !!snapshot.active_runtime || hasStambhaRuntime(snapshot.runtimes)) ? 'runtime' : null)
+    } else {
+      console.warn('[app] GetState after setup failed:', error)
+      fail(tr('failGeneric'), error)
+      setSetupStage(nativeHost ? null : 'runtime')
+    }
+  })
 
   const currentView = showSetup ? 'setup' : pv.activePluginRoute?.location === 'sidebar' ? 'plugins' : pv.activePluginRoute?.location === 'settings' ? 'settings' : pv.activePluginRoute?.location === 'vm.tab' ? 'vm' : selected === HOST_ID ? 'host' : selected === INSTALLERS_ID ? 'installers' : selected === PLUGINS_ID ? 'plugins' : selected === SETTINGS_ID ? 'settings' : selected === ABOUT_ID ? 'about' : 'vm'
   const isBusyAny = Object.keys(vmBusy.busy).length > 0 || streams.runningTasks > 0
@@ -435,7 +393,7 @@ export const App: React.FC = () => {
   )
 
   const shortcutRef = useRef<(e: KeyboardEvent) => void>(() => {})
-  const appDialogOpen = showSetup || showReadOnly || wizard.showWizard || actions.showSettings || cmdPaletteOpen || actions.affinityTarget || actions.deleteTarget ||
+  const appDialogOpen = showSetup || showReadOnly || wizard.showWizard || settings.showSettings || cmdPaletteOpen || actions.affinityTarget || actions.deleteTarget ||
     actions.discardSuspendTarget || actions.sendTextTarget || actions.cloneSource || actions.onlineRecoveryTarget || actions.diagResult || update.confirming ||
     streams.closeDownloadsOpen || streams.elevationQueue.length > 0 || streams.confirmQueue.length > 0
   shortcutRef.current = (e: KeyboardEvent) => {
@@ -477,9 +435,9 @@ export const App: React.FC = () => {
 
   const workspaceReady = !!state && !showSetup && !showReadOnly
   const openVMSettings = () => {
-    if (effectiveState === 'suspended') return
-    if (freshDetail) { actions.setShowSettings(true); return }
-    if (detailStale) { setDetailRevision((r) => r + 1); pushToast({ kind: 'error', title: tr('failGeneric') }) }
+    if (effectiveState === 'suspended' || effectiveState === 'suspending' || effectiveState === 'resuming') return
+    if (settings.openSettings()) return
+    if (detailStale) { invalidateDetail(); pushToast({ kind: 'error', title: tr('failGeneric') }) }
   }
   const titleMenuProps: TitleMenuProps = {
     locale, sidebarOpen, logsOpen: streams.logsOpen, themeMode, canLight, canDark, fullscreenHotkey,
@@ -549,7 +507,7 @@ export const App: React.FC = () => {
               locale={locale} locales={pluginUI?.locales} state={state}
               stage={state.needs_setup ? 'folder' : 'runtime'} runtimeTask={streams.runtimeTask}
               onLocale={setLang} onPluginsChanged={bumpThemeRevision} onFolderDone={folderDone}
-              onFinish={() => { setupDismissedRef.current = true; pendingSetupAdvanceRef.current = false; setSetupStage(null) }} onError={fail} onChannel={setChannel}
+              onFinish={() => { setupDismissedRef.current = true; setSetupStage(null) }} onError={fail} onChannel={setChannel}
               onInstallRuntime={installRuntime} onCancelTask={cancelTask} onImportRuntime={importRuntime}
             />
           </Suspense>
@@ -632,7 +590,7 @@ export const App: React.FC = () => {
                 }, title)
               }}
               onOpenSettings={openVMSettings}
-              onRetryDetail={() => setDetailRevision((r) => r + 1)}
+              onRetryDetail={() => invalidateDetail()}
               onOpenAffinity={actions.setAffinityTarget} onDeleteVM={actions.setDeleteTarget}
               onCopy={copy}
               onTypeText={(refKey, driverID, name, text) => { void actions.typeInto(refKey, () => api.TypeText(driverID, name, text)) }}
@@ -673,9 +631,9 @@ export const App: React.FC = () => {
             void refresh().then(() => setSelected(vmRefKey({ driver_id: driverID, name })))
           }}
           onSubmitCreate={wizard.submitCreate}
-          showSettings={actions.showSettings} onCloseSettings={() => actions.setShowSettings(false)}
+          showSettings={settings.showSettings} onCloseSettings={() => settings.closeSettings()}
           onSavedSettings={(immediate) => {
-            actions.setShowSettings(false)
+            settings.closeSettings()
             pushToast({ kind: 'ok', title: tr(effectiveState === 'running' && !immediate ? 'toastSavedNextStart' : 'toastSaved') })
             void refresh()
           }}

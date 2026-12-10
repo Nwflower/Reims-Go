@@ -85,6 +85,7 @@ export const App: React.FC = () => {
   }, [])
   const [detail, setDetail] = useState<VMDetail | null>(null)
   const [detailStale, setDetailStale] = useState(false)
+  const setFreshDetail = useCallback((d: VMDetail | null) => { setDetail(d); setDetailStale(false) }, [])
   const [vmInfoLoaded, setVMInfoLoaded] = useState<VMInfo | null>(null)
   const [detailRevision, setDetailRevision] = useState(0)
   const vmBusy = useVMBusy()
@@ -253,11 +254,11 @@ export const App: React.FC = () => {
 
   const actions = useVMActions({
     state, vms, selected, selectedVM, locale, showReadOnly, vmBusy,
-    canSuspendVM, findVM, setSelected, setDetail, refresh, pushToast, fail,
+    canSuspendVM, findVM, setSelected, setDetail: setFreshDetail, refresh, pushToast, fail,
   })
   const wizard = useCreateVMFlow({
     state, locale, selected, hostPageID: HOST_ID, stambhaAvailable, fixedModeSupported,
-    setSelected, setDetail, setShowSettings: actions.setShowSettings,
+    setSelected, setDetail: setFreshDetail, setShowSettings: actions.setShowSettings,
     onTrackPendingCreate: (name) => { creatingNamesRef.current.add(name) },
     refresh, pushToast, fail,
   })
@@ -475,6 +476,11 @@ export const App: React.FC = () => {
   })
 
   const workspaceReady = !!state && !showSetup && !showReadOnly
+  const openVMSettings = () => {
+    if (effectiveState === 'suspended') return
+    if (freshDetail) { actions.setShowSettings(true); return }
+    if (detailStale) { setDetailRevision((r) => r + 1); pushToast({ kind: 'error', title: tr('failGeneric') }) }
+  }
   const titleMenuProps: TitleMenuProps = {
     locale, sidebarOpen, logsOpen: streams.logsOpen, themeMode, canLight, canDark, fullscreenHotkey,
     vm: selectedVM ? {
@@ -485,7 +491,7 @@ export const App: React.FC = () => {
     appVersion: state?.app_version,
     onToggleSidebar: toggleSidebar, onToggleLogs: streams.toggleLogs, onThemeMode: setThemeMode,
     onNewVM: wizard.openWizard, onVMAction: actions.onVMAction,
-    onVMSettings: () => { if (freshDetail && effectiveState !== 'suspended') actions.setShowSettings(true) },
+    onVMSettings: openVMSettings,
     onVMDelete: () => { if (selectedVM) actions.setDeleteTarget(vmRefKey(selectedVM)) },
     onNavigate: (page) => setSelected(titleMenuPages[page]),
     onOpenURL: (url) => { api.OpenURL(url).catch((e) => fail(tr('failGeneric'), e)) },
@@ -625,7 +631,7 @@ export const App: React.FC = () => {
                   await api.InvokePluginCommand(pluginID, command, { vm: selectedVM.name })
                 }, title)
               }}
-              onOpenSettings={() => { if (freshDetail && effectiveState !== 'suspended') actions.setShowSettings(true) }}
+              onOpenSettings={openVMSettings}
               onRetryDetail={() => setDetailRevision((r) => r + 1)}
               onOpenAffinity={actions.setAffinityTarget} onDeleteVM={actions.setDeleteTarget}
               onCopy={copy}
@@ -724,7 +730,7 @@ export const App: React.FC = () => {
           renderVMIcon={renderVMIconNode}
           onSelectOverview={() => setSelected(OVERVIEW_ID)} onSelectVM={(key) => setSelected(key)}
           onPrimaryVM={actions.primaryAction}
-          onOpenVMSettings={() => { if (freshDetail && effectiveState !== 'suspended') actions.setShowSettings(true) }}
+          onOpenVMSettings={openVMSettings}
           onNewVM={() => void wizard.openWizard()} onOpenImages={() => setSelected(INSTALLERS_ID)}
           onOpenPlugins={() => setSelected(PLUGINS_ID)} onOpenHost={() => setSelected(HOST_ID)}
           onOpenTroubleshoot={() => setSelected(TROUBLESHOOT_ID)} onOpenPreferences={() => setSelected(SETTINGS_ID)}

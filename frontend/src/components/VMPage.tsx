@@ -467,6 +467,7 @@ export const VMPage: React.FC<Props> = ({
               exportingDiagnostics={exportingDiagnostics}
               fullscreenHotkey={fullscreenHotkey}
               detail={detail}
+              detailStale={detailStale}
               stats={stats}
               features={features}
               toolbarMenus={toolbarMenus}

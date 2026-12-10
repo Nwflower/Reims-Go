@@ -37,7 +37,6 @@ interface Props {
   onTypeText: (text: string) => void
   onTogglePreventSleep: (enabled: boolean) => Promise<void> | void
   onOpenAdvancedSettings: () => void
-  onRetryDetail?: () => void
   onSaved: () => void
   onRestart: () => void
   onToast: (toast: ToastInput) => void
@@ -73,7 +72,6 @@ export const VMInspectorConfig: React.FC<Props> = ({
   onTypeText,
   onTogglePreventSleep,
   onOpenAdvancedSettings,
-  onRetryDetail,
   onSaved,
   onRestart,
   onToast,
@@ -360,14 +358,6 @@ export const VMInspectorConfig: React.FC<Props> = ({
 
   return (
     <div ref={rootRef} className="insp-config-stack">
-      {detailStale && (
-        <div className="notice notice-warn" role="alert">
-          <span className="notice-main">
-            <span>{tr('failGeneric')}</span>
-          </span>
-          {onRetryDetail && <Button variant="ghost" onClick={onRetryDetail}>{tr('refresh')}</Button>}
-        </div>
-      )}
       <section className="insp-group">
         <div className="insp-group-title">{tr('inspectorGroupComputeDisplay')}</div>
         <div className="insp-card">

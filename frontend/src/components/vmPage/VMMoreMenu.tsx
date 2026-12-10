@@ -97,6 +97,7 @@ interface MoreMenuProps {
   exportingDiagnostics: boolean
   fullscreenHotkey?: string
   detail: VMDetail | null
+  detailStale?: boolean
   stats: VMStats | null
   features: {
     fullscreen: boolean
@@ -130,6 +131,7 @@ export const VMMoreMenu: React.FC<MoreMenuProps> = ({
   exportingDiagnostics,
   fullscreenHotkey,
   detail,
+  detailStale = false,
   stats,
   features,
   toolbarMenus,
@@ -184,7 +186,7 @@ export const VMMoreMenu: React.FC<MoreMenuProps> = ({
         </>
       )}
       {isMacOSDriver && (
-        <Menu.Item className="menu-item rg-p-menu-item" disabled={!detail || suspended || transitioning} onSelect={onSettings}>
+        <Menu.Item className="menu-item rg-p-menu-item" disabled={!detail || detailStale || suspended || transitioning} onSelect={onSettings}>
           <Settings size={14} /> {tr('inspectorAdvancedEntry')}
         </Menu.Item>
       )}

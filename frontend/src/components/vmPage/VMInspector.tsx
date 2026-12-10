@@ -5,7 +5,7 @@ import { I18nKey, t } from '../../i18n'
 import { hasVisibleDialog } from '../../lib/dialogState'
 import type { LogLine } from '../../lib/logs'
 import type { HostReport, Locale, PendingChange, VMBusyAction, VMDetail, VMInfo, VMStats } from '../../types'
-import { IconButton } from '../../ui/controls'
+import { Button, IconButton } from '../../ui/controls'
 import { Segmented } from '../../ui/settings'
 import type { ToastInput } from '../../ui/toast'
 import type { useHostDNS } from './hostDNS'
@@ -199,6 +199,14 @@ export const VMInspector: React.FC<Props> = ({
         </div>
 
         <div className="insp-scroll">
+          {isMacOSDriver && detailStale && (
+            <div className="notice notice-warn" role="alert" style={{ marginBottom: 10 }}>
+              <span className="notice-main">
+                <span>{tr('failGeneric')}</span>
+              </span>
+              {onRetryDetail && <Button variant="ghost" onClick={onRetryDetail}>{tr('refresh')}</Button>}
+            </div>
+          )}
           {isMacOSDriver && (
             <div hidden={effectiveTab !== 'config'}>
               <VMInspectorConfig
@@ -224,7 +232,6 @@ export const VMInspector: React.FC<Props> = ({
                 onTypeText={onTypeText}
                 onTogglePreventSleep={onTogglePreventSleep}
                 onOpenAdvancedSettings={onOpenAdvancedSettings}
-                onRetryDetail={onRetryDetail}
                 onSaved={onSaved}
                 onRestart={onRestart}
                 onToast={onToast}

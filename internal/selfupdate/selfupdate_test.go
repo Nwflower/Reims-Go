@@ -109,8 +109,12 @@ func TestSwapRenamesReleaseFile(t *testing.T) {
 	write(t, exe, "v0.2.5")
 	write(t, newExe, "v0.2.6")
 	target := Target(exe, filepath.Base(newExe))
+	write(t, target, "previous v0.2.6 download")
 
-	if _, err := install(exe, target, newExe, false, startOK); err != nil {
+	if _, err := install(exe, target, newExe, false, func() (bool, error) {
+		Cleanup(exe)
+		return startOK()
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if got := read(t, target); got != "v0.2.6" {
@@ -130,6 +134,9 @@ func TestSwapRenamesReleaseFile(t *testing.T) {
 	}
 	if got := read(t, target); got != "v0.2.6" {
 		t.Fatal("Cleanup must not touch the running executable")
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
+		t.Fatalf("unexpected files after cleanup: %v, %v", files, err)
 	}
 }
 
@@ -250,10 +257,10 @@ func TestInstallReportsRestoreFailure(t *testing.T) {
 	})
 	var renameErr *os.LinkError
 	if started || !errors.Is(err, rejected) || !errors.As(err, &renameErr) ||
-		renameErr.Old != exe+".old" || renameErr.New != exe || !strings.Contains(err.Error(), exe+".old") {
+		!strings.HasPrefix(renameErr.Old, exe+rollbackSuffix) || renameErr.New != exe || !strings.Contains(err.Error(), renameErr.Old) {
 		t.Fatalf("missing launch or restoration detail: started=%v err=%v", started, err)
 	}
-	if read(t, exe+".old") != "running" {
+	if read(t, renameErr.Old) != "running" {
 		t.Fatal("lost recovery copy")
 	}
 }
@@ -280,17 +287,87 @@ func TestInstallReportsBothVersionedRestoreFailures(t *testing.T) {
 		}
 		return false, rejected
 	})
-	previous, globErr := filepath.Glob(target + ".old-*")
+	previous, globErr := filepath.Glob(target + rollbackSuffix + "*")
 	if globErr != nil || len(previous) != 1 {
 		t.Fatalf("previous target backup: %v, %v", previous, globErr)
 	}
+	running, globErr := filepath.Glob(exe + rollbackSuffix + "*")
+	if globErr != nil || len(running) != 1 {
+		t.Fatalf("running executable backup: %v, %v", running, globErr)
+	}
 	if started || !errors.Is(err, rejected) ||
 		!strings.Contains(err.Error(), "restore "+target+" from "+previous[0]) ||
-		!strings.Contains(err.Error(), "restore "+exe+" from "+exe+".old") {
+		!strings.Contains(err.Error(), "restore "+exe+" from "+running[0]) {
 		t.Fatalf("missing launch or restoration detail: started=%v err=%v", started, err)
 	}
-	if read(t, exe+".old") != "running" || read(t, previous[0]) != "previous target" {
+	if read(t, running[0]) != "running" || read(t, previous[0]) != "previous target" {
 		t.Fatal("lost recovery copies")
+	}
+}
+
+func TestInstallKeepsFailedTargetRestoreBackupAfterCleanup(t *testing.T) {
+	const release = "reims-go-v1.1.0-windows-amd64.exe"
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "reims-go-v1.0.0-windows-amd64.exe")
+	target := Target(exe, release)
+	download := filepath.Join(t.TempDir(), release)
+	write(t, exe, "running")
+	write(t, target, "previous target")
+	write(t, download, "candidate")
+	rejected := errors.New("start failed")
+	started, err := install(exe, target, download, false, func() (bool, error) {
+		if err := os.Remove(target); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(target, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(target, "block-restore"), "keep")
+		return false, rejected
+	})
+	var restoreErr *os.LinkError
+	if started || !errors.Is(err, rejected) || !errors.As(err, &restoreErr) || restoreErr.New != target ||
+		!strings.Contains(err.Error(), "restore "+target+" from "+restoreErr.Old) {
+		t.Fatalf("missing target restoration detail: started=%v err=%v", started, err)
+	}
+	if read(t, exe) != "running" {
+		t.Fatal("running executable was not restored")
+	}
+	Cleanup(exe)
+	if got := read(t, restoreErr.Old); got != "previous target" {
+		t.Fatalf("recovery copy after startup cleanup = %q", got)
+	}
+}
+
+func TestInstallLeavesNewStagingFileWrittenAfterMove(t *testing.T) {
+	exe := filepath.Join(t.TempDir(), "portable.exe")
+	download := filepath.Join(t.TempDir(), "candidate.exe")
+	write(t, exe, "running")
+	write(t, download, "candidate")
+	started, err := install(exe, exe, download, false, func() (bool, error) {
+		write(t, exe+".new", "another update")
+		return startOK()
+	})
+	if !started || err != nil {
+		t.Fatalf("started=%v err=%v", started, err)
+	}
+	if got := read(t, exe+".new"); got != "another update" {
+		t.Fatalf("replacement staging file = %q", got)
+	}
+}
+
+func TestInstallLeavesExistingStagingFile(t *testing.T) {
+	exe := filepath.Join(t.TempDir(), "portable.exe")
+	download := filepath.Join(t.TempDir(), "candidate.exe")
+	write(t, exe, "running")
+	write(t, exe+".new", "another update")
+	write(t, download, "candidate")
+	started, err := install(exe, exe, download, false, startOK)
+	if started || !errors.Is(err, os.ErrExist) {
+		t.Fatalf("started=%v err=%v", started, err)
+	}
+	if got := read(t, exe+".new"); got != "another update" {
+		t.Fatalf("existing staging file = %q", got)
 	}
 }
 

@@ -1,6 +1,6 @@
-// Package selfupdate replaces the running Windows executable by renaming it to
-// "<exe>.old", moving the verified update into place, and relaunching with
-// --wait-pid so the new process waits before acquiring the single-instance lock.
+// Package selfupdate backs up the running Windows executable, moves the verified
+// update into place, and relaunches with --wait-pid. The new process waits before
+// acquiring the single-instance lock.
 package selfupdate
 
 import (
@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strings"
 )
 
 // releaseName matches the file name release assets carry, such as
@@ -76,9 +77,12 @@ func Install(exe, target, newExe string, keepOld bool, args []string) (bool, err
 	})
 }
 
+// Startup cleanup must leave recovery copies alone until the child starts.
+const rollbackSuffix = ".rollback-"
+
 // moveAside reserves a unique sibling before moving a file onto it.
 func moveAside(path string) (string, error) {
-	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".old-*")
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+rollbackSuffix+"*")
 	if err != nil {
 		return "", err
 	}
@@ -91,20 +95,53 @@ func moveAside(path string) (string, error) {
 	return f.Name(), nil
 }
 
+func retiredBackupPath(path, backup string) string {
+	return path + ".old-" + strings.TrimPrefix(filepath.Base(backup), filepath.Base(path)+rollbackSuffix)
+}
+
+func retireRunningBackup(exe, backup string, keepOld bool) error {
+	old := exe + ".old"
+	if keepOld {
+		_, err := os.Lstat(old)
+		if err == nil {
+			return os.Rename(backup, retiredBackupPath(exe, backup))
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	err := os.Rename(backup, old)
+	if err != nil && !keepOld {
+		// A locked historical backup can still be removed by a later startup.
+		return errors.Join(err, os.Rename(backup, retiredBackupPath(exe, backup)))
+	}
+	return err
+}
+
 func install(exe, target, newExe string, keepOld bool, start func() (bool, error)) (bool, error) {
+	return installWithStageWriter(exe, target, newExe, keepOld, writeExecutable, start)
+}
+
+func installWithStageWriter(exe, target, newExe string, keepOld bool, writeStage func(string, *os.File) error, start func() (bool, error)) (_ bool, err error) {
 	staged := target + ".new"
-	defer os.Remove(staged)
-	if err := copyFile(newExe, staged); err != nil {
+	out, err := os.OpenFile(staged, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o755)
+	if err != nil {
 		return false, fmt.Errorf("stage new executable: %w", err)
 	}
-	old := exe + ".old"
-	_, err := os.Lstat(old)
-	switch {
-	case err == nil:
-		old, err = moveAside(exe)
-	case errors.Is(err, os.ErrNotExist):
-		err = os.Rename(exe, old)
+	stagePending := true
+	defer func() {
+		if !stagePending {
+			return
+		}
+		if removeErr := os.Remove(staged); removeErr != nil {
+			err = errors.Join(err, fmt.Errorf("clean up staged executable %s: %w", staged, removeErr))
+		}
+	}()
+	writeErr := writeStage(newExe, out)
+	if err := errors.Join(writeErr, out.Close()); err != nil {
+		return false, fmt.Errorf("stage new executable: %w", err)
 	}
+	old, err := moveAside(exe)
 	if err != nil {
 		return false, fmt.Errorf("back up running executable: %w", err)
 	}
@@ -122,6 +159,7 @@ func install(exe, target, newExe string, keepOld bool, start func() (bool, error
 	}
 	if err == nil {
 		err = os.Rename(staged, target)
+		stagePending = err != nil
 	}
 	installed := err == nil
 	if installed {
@@ -129,13 +167,11 @@ func install(exe, target, newExe string, keepOld bool, start func() (bool, error
 		started, err = start()
 		if started {
 			if previous != "" {
-				err = errors.Join(err, os.Remove(previous))
+				if removeErr := os.Remove(previous); removeErr != nil {
+					err = errors.Join(err, removeErr, os.Rename(previous, retiredBackupPath(target, previous)))
+				}
 			}
-			if !keepOld && old != exe+".old" {
-				// A locked historical backup leaves this backup at its unique path.
-				err = errors.Join(err, os.Rename(old, exe+".old"))
-			}
-			return true, err
+			return true, errors.Join(err, retireRunningBackup(exe, old, keepOld))
 		}
 		err = fmt.Errorf("start updated client %s: %w", target, err)
 	} else {
@@ -184,15 +220,6 @@ func Cleanup(exe string) {
 			}
 		}
 	}
-}
-
-func copyFile(src, dst string) error {
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
-	if err != nil {
-		return err
-	}
-	err = writeExecutable(src, out)
-	return errors.Join(err, out.Close())
 }
 
 func writeExecutable(src string, out *os.File) error {

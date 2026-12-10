@@ -207,6 +207,10 @@ func extractAppUpdateZip(zipPath, dir string) (string, string, error) {
 // starts it, and quits this window. The new window waits for this process to
 // exit before it opens. Running VMs are not touched.
 func (a *App) InstallAppUpdate() error {
+	return a.installAppUpdate(selfupdate.Install)
+}
+
+func (a *App) installAppUpdate(install func(exe, target, newExe string, keepOld bool, args []string) (bool, error)) error {
 	if err := a.updateSupported(); err != nil {
 		return err
 	}
@@ -244,14 +248,14 @@ func (a *App) InstallAppUpdate() error {
 	hidden := a.shell.uiHealth.windowHidden
 	a.shell.uiHealth.mu.Unlock()
 	args := cli.WindowArgs{Background: hidden, WaitPID: uint32(os.Getpid())}.Args()
-	started, err := selfupdate.Install(exe, target, path, version.KeepsPreviousInstall(channel), args)
+	started, err := install(exe, target, path, version.KeepsPreviousInstall(channel), args)
 	if err != nil {
 		a.emitLog("app", "Update: "+err.Error())
 	}
 	if !started {
 		return err
 	}
-	a.updates.ready.path = ""
+	a.updates.ready.version, a.updates.ready.path, a.updates.ready.sha256 = "", "", ""
 	a.emitLog("app", fmt.Sprintf("Started update %s at %s", ver, target))
 	// Return to the frontend first, then quit for real (not to the tray).
 	go func() {

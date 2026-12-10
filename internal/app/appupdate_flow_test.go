@@ -6,12 +6,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/cli"
 	"github.com/Nwflower/reims-go/internal/config"
@@ -141,6 +144,73 @@ func TestInstallAppUpdateGuards(t *testing.T) {
 	a.updates.ready.Unlock()
 	if !cleared {
 		t.Fatal("a changed download must be forgotten")
+	}
+}
+
+func TestInstallAppUpdateReadyStateFollowsProcessStart(t *testing.T) {
+	startErr := errors.New("process creation denied")
+	releaseErr := errors.New("release handle failed")
+	for _, tc := range []struct {
+		name    string
+		started bool
+		err     error
+	}{
+		{"start_failure", false, startErr},
+		{"started", true, nil},
+		{"started_with_release_error", true, releaseErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const ver = "v9.9.9"
+			cfg := config.Default()
+			cfg.Locale = i18n.EnUS
+			a := &App{cfg: cfg}
+			candidate := filepath.Join(t.TempDir(), "reims-go-v9.9.9-windows-amd64.exe")
+			body := []byte("verified update")
+			if err := os.WriteFile(candidate, body, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			digest := sha256.Sum256(body)
+			sum := hex.EncodeToString(digest[:])
+			a.updates.ready.Lock()
+			a.updates.ready.version, a.updates.ready.path, a.updates.ready.sha256 = ver, candidate, sum
+			a.updates.ready.Unlock()
+
+			synctest.Test(t, func(t *testing.T) {
+				calls := 0
+				install := func(_, _, path string, _ bool, _ []string) (bool, error) {
+					calls++
+					if path != candidate {
+						t.Fatalf("install path = %q, want %q", path, candidate)
+					}
+					return tc.started, tc.err
+				}
+				err := a.installAppUpdate(install)
+				a.updates.ready.Lock()
+				gotVersion, gotPath, gotSum := a.updates.ready.version, a.updates.ready.path, a.updates.ready.sha256
+				a.updates.ready.Unlock()
+				if tc.started {
+					if err != nil || gotVersion != "" || gotPath != "" || gotSum != "" {
+						t.Fatalf("started update: err=%v, ready state=%q, %q, %q", err, gotVersion, gotPath, gotSum)
+					}
+					if err := a.installAppUpdate(install); err == nil || !strings.Contains(err.Error(), "Download the update first") || calls != 1 {
+						t.Fatalf("consumed update: err=%v, install calls=%d", err, calls)
+					}
+					synctest.Wait()
+					time.Sleep(300 * time.Millisecond)
+					synctest.Wait()
+					return
+				}
+				if !errors.Is(err, startErr) || gotVersion != ver || gotPath != candidate || gotSum != sum {
+					t.Fatalf("failed start: err=%v, ready state=%q, %q, %q", err, gotVersion, gotPath, gotSum)
+				}
+				if err := a.installAppUpdate(install); !errors.Is(err, startErr) || calls != 2 {
+					t.Fatalf("retry: err=%v, install calls=%d", err, calls)
+				}
+			})
+			if a.shell.allowQuit != tc.started {
+				t.Fatalf("quit requested = %v, started=%v", a.shell.allowQuit, tc.started)
+			}
+		})
 	}
 }
 

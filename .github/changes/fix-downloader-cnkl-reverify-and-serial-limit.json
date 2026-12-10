@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 0,
+  "authors": ["reiasu2"],
+  "zh": "离线安装包断点续传时重新下载损坏的数据块，串行下载会拒绝长度不符的响应，避免覆盖相邻数据。",
+  "en": "Redownload damaged blocks when resuming offline installer downloads and reject serial responses of the wrong length to prevent overwriting adjacent data."
+}

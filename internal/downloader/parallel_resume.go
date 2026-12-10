@@ -83,11 +83,14 @@ func saveResumeState(destPath, rawURL string, destOffset, totalSize int64, done 
 	}
 }
 
-func scanVerifiedPrefix(ctx context.Context, f *os.File, destOffset int64, chunks []ChunkSpec, doneMask []bool) {
+func scanVerifiedChunks(ctx context.Context, f *os.File, destOffset int64, chunks []ChunkSpec, doneMask []bool, prefixOnly bool) {
 	buf := make([]byte, 0)
 	for i, ch := range chunks {
-		if ctx.Err() != nil || !ch.HasHash {
+		if ctx.Err() != nil {
 			return
+		}
+		if !prefixOnly && !doneMask[i] {
+			continue
 		}
 		if int64(cap(buf)) < ch.Size {
 			buf = make([]byte, ch.Size)
@@ -95,14 +98,10 @@ func scanVerifiedPrefix(ctx context.Context, f *os.File, destOffset int64, chunk
 			buf = buf[:ch.Size]
 		}
 		n, err := f.ReadAt(buf, destOffset+ch.Offset)
-		if err != nil || int64(n) != ch.Size {
+		doneMask[i] = err == nil && int64(n) == ch.Size && sha256.Sum256(buf) == ch.SHA256
+		if prefixOnly && !doneMask[i] {
 			return
 		}
-		if sha256.Sum256(buf) != ch.SHA256 {
-			// Stop at first unverified chunk for prefix scan (matches reims-util sequential layout).
-			return
-		}
-		doneMask[i] = true
 	}
 }
 

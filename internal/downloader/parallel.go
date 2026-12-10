@@ -175,14 +175,14 @@ func (p *ParallelDownloader) Download(ctx context.Context, req Request, onProgre
 		if err != nil {
 			return err
 		}
-		if req.ExpectedSize > 0 && sz > 0 && sz != req.ExpectedSize {
+		if req.ExpectedSize > 0 && sz >= 0 && sz != req.ExpectedSize {
 			return fmt.Errorf("remote size %d != expected size %d", sz, req.ExpectedSize)
 		}
-		if sz <= 0 {
+		if sz < 0 && req.ExpectedSize > 0 {
 			sz = req.ExpectedSize
 		}
 		if !rangeOK || sz <= opts.ChunkSize || opts.Connections <= 1 {
-			return p.downloadSerial(ctx, client, req, sz, onProgress)
+			return downloadSerial(ctx, client, req, sz, onProgress)
 		}
 		totalSize = sz
 		chunks = splitEqualChunks(totalSize, opts.ChunkSize)
@@ -198,20 +198,24 @@ func (p *ParallelDownloader) Download(ctx context.Context, req Request, onProgre
 	}
 	defer f.Close()
 
-	// Ensure file is large enough for WriteAt across all offsets.
-	if st, err := f.Stat(); err == nil && st.Size() < req.DestOffset+totalSize {
-		if err := f.Truncate(req.DestOffset + totalSize); err != nil {
-			return err
+	doneMask := make([]bool, len(chunks))
+	if req.Resume {
+		loaded := loadResumeState(req.DestPath, req.URL, req.DestOffset, totalSize, len(chunks))
+		if loaded != nil {
+			doneMask = loaded
+		}
+		if len(chunks) > 0 && chunks[0].HasHash {
+			scanVerifiedChunks(ctx, f, req.DestOffset, chunks, doneMask, loaded == nil)
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 		}
 	}
 
-	doneMask := make([]bool, len(chunks))
-	if req.Resume {
-		if loaded := loadResumeState(req.DestPath, req.URL, req.DestOffset, totalSize, len(chunks)); loaded != nil {
-			doneMask = loaded
-		} else if len(chunks) > 0 && chunks[0].HasHash {
-			// Scan existing sequential verified prefix (e.g. a .img.part started by reims-util).
-			scanVerifiedPrefix(ctx, f, req.DestOffset, chunks, doneMask)
+	// Verify existing bytes before extending a truncated partial with zeros.
+	if st, err := f.Stat(); err == nil && st.Size() < req.DestOffset+totalSize {
+		if err := f.Truncate(req.DestOffset + totalSize); err != nil {
+			return err
 		}
 	}
 

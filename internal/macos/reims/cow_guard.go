@@ -19,6 +19,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/filelock"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/macos/installer"
 )
 
 const cowImagePrefix = "cow-"
@@ -54,54 +55,82 @@ func (c *Client) lockCoWRegistry(ctx context.Context) (func(), error) {
 	return release, err
 }
 
-func cowDiskLockKeys(paths ...string) ([]string, error) {
-	var keys []string
-	for _, path := range paths {
-		if path == "" {
-			continue
-		}
-		if !IsWindowsRawDevicePath(path) {
-			path = absoluteDiskPath(path)
-		}
-		keys = append(keys, fmt.Sprintf("path-%x", sha256.Sum256([]byte(diskPathKey(path)))))
-		if !IsWindowsRawDevicePath(path) {
-			if info, err := os.Stat(path); err == nil {
-				if !info.IsDir() {
-					volume, id, err := mediaFileID(path, info)
-					if err != nil {
-						return nil, err
-					}
-					keys = append(keys, fmt.Sprintf("file-%x-%x", volume, id))
-				}
-			} else if !errors.Is(err, os.ErrNotExist) {
-				return nil, err
-			}
-		}
+type cowDiskState struct {
+	pathKey string
+	file    installer.ProvisionFileState
+}
+
+func captureFileState(path string) (installer.ProvisionFileState, error) {
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return installer.ProvisionFileState{}, nil
 	}
-	slices.Sort(keys)
-	return slices.Compact(keys), nil
+	if err != nil {
+		return installer.ProvisionFileState{}, err
+	}
+	volume, file, err := mediaFileID(path, info)
+	return installer.ProvisionFileState{Exists: true, Volume: volume, File: file}, err
+}
+
+func captureCoWDiskState(path string) (cowDiskState, error) {
+	if IsWindowsRawDevicePath(path) {
+		return cowDiskState{pathKey: diskPathKey(path)}, nil
+	}
+	path = absoluteDiskPath(path)
+	file, err := captureFileState(path)
+	return cowDiskState{pathKey: diskPathKey(path), file: file}, err
+}
+
+func verifyLockedDisk(states map[string]cowDiskState, path string) error {
+	if path == "" {
+		return nil
+	}
+	current, err := captureCoWDiskState(path)
+	if err != nil {
+		return err
+	}
+	if expected, ok := states[path]; !ok || current != expected {
+		return fmt.Errorf("disk identity changed for %s", path)
+	}
+	return nil
 }
 
 // LockCoWDisks holds cross-process locks for specific disks. The path key
 // survives file replacement, while the file ID also unifies hard-linked disks.
 func (c *Client) LockCoWDisks(ctx context.Context, paths ...string) (func(), error) {
-	release, _, err := c.lockCoWDisksWithKeys(ctx, paths...)
+	if c.imagesDir == "" {
+		return func() {}, nil
+	}
+	release, _, err := c.lockCoWDisksWithStates(ctx, paths...)
 	return release, err
 }
 
-func (c *Client) lockCoWDisksWithKeys(ctx context.Context, paths ...string) (func(), map[string]bool, error) {
+func (c *Client) lockCoWDisksWithStates(ctx context.Context, paths ...string) (func(), map[string]cowDiskState, error) {
+	states := make(map[string]cowDiskState, len(paths))
+	var keys []string
+	for _, path := range paths {
+		if path == "" {
+			continue
+		}
+		state, err := captureCoWDiskState(path)
+		if err != nil {
+			return nil, nil, err
+		}
+		states[path] = state
+		keys = append(keys, fmt.Sprintf("path-%x", sha256.Sum256([]byte(state.pathKey))))
+		if state.file.Exists {
+			keys = append(keys, fmt.Sprintf("file-%x-%x", state.file.Volume, state.file.File))
+		}
+	}
 	if c.imagesDir == "" {
-		return func() {}, nil, nil
+		return func() {}, states, nil
 	}
 	lockDir := filepath.Join(c.imagesDir, ".reims-go-disk-locks")
 	if err := os.MkdirAll(lockDir, 0o755); err != nil {
 		return nil, nil, err
 	}
-	keys, err := cowDiskLockKeys(paths...)
-	if err != nil {
-		return nil, nil, err
-	}
 
+	slices.Sort(keys)
 	var held []func()
 	release := func() {
 		for _, unlock := range slices.Backward(held) {
@@ -110,8 +139,7 @@ func (c *Client) lockCoWDisksWithKeys(ctx context.Context, paths ...string) (fun
 	}
 	wait, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	locked := make(map[string]bool, len(keys))
-	for _, key := range keys {
+	for _, key := range slices.Compact(keys) {
 		unlock, err := filelock.Acquire(wait, filepath.Join(lockDir, key), 0)
 		if err != nil {
 			release()
@@ -121,9 +149,8 @@ func (c *Client) lockCoWDisksWithKeys(ctx context.Context, paths ...string) (fun
 			return nil, nil, err
 		}
 		held = append(held, unlock)
-		locked[key] = true
 	}
-	return release, locked, nil
+	return release, states, nil
 }
 
 func (c *Client) LockDiskForWrite(ctx context.Context, vmName, diskPath string) (func(), error) {
@@ -295,7 +322,11 @@ func (c *Client) deletionDisk(vm driver.VMInfo) (disk, managedPath string) {
 	if vm.Directory == "" {
 		return "", ""
 	}
-	if disk, err := vmSystemDisk(vm.Directory); err == nil {
+	disk, err := vmSystemDisk(vm.Directory)
+	if c.imagesDir == "" {
+		return disk, ""
+	}
+	if err == nil {
 		return disk, c.managedCloneDisk(vm.Name, disk)
 	}
 	path := c.recordedCloneDisk(vm)
@@ -447,13 +478,7 @@ func absoluteDiskPath(path string) string {
 	if IsWindowsRawDevicePath(path) {
 		return strings.ReplaceAll(strings.TrimSpace(path), "/", `\`)
 	}
-	if abs, err := filepath.Abs(path); err == nil {
-		path = abs
-	}
-	if real, err := filepath.EvalSymlinks(path); err == nil {
-		path = real
-	}
-	return path
+	return canonicalPath(path)
 }
 
 func diskPathKey(path string) string {

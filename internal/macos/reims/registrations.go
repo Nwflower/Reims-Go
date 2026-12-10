@@ -219,7 +219,6 @@ type vmOwnedFilesConfig struct {
 }
 
 func resolveVMConfigPath(dir, raw string) string {
-	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return ""
 	}
@@ -228,9 +227,9 @@ func resolveVMConfigPath(dir, raw string) string {
 	}
 	p := filepath.FromSlash(raw)
 	if filepath.IsAbs(p) {
-		return filepath.Clean(p)
+		return p
 	}
-	return filepath.Clean(filepath.Join(dir, p))
+	return strings.TrimRight(dir, string(filepath.Separator)) + string(filepath.Separator) + p
 }
 
 // vmSystemDisk mirrors reims-ctl's Vm::disk, which resolves relative paths
@@ -246,10 +245,10 @@ func vmSystemDisk(dir string) (string, error) {
 	if err := toml.Unmarshal(raw, &vm); err != nil {
 		return "", err
 	}
-	if strings.TrimSpace(vm.Disk) == "" {
+	if vm.Disk == "" {
 		return "", fmt.Errorf("VM config in %s has no system disk", dir)
 	}
-	return resolveVMConfigPath(dir, vm.Disk), nil
+	return canonicalPath(resolveVMConfigPath(dir, vm.Disk)), nil
 }
 
 // vmOwnedFiles mirrors reims-ctl's Vm::files (crates/reims-ctl/src/vm.rs),
@@ -282,13 +281,14 @@ func vmOwnedFiles(dir string) []string {
 		add(cfg.Q35.Installer)
 	}
 	if cfg.Vmapple != nil {
-		auxRaw := strings.TrimSpace(cfg.Vmapple.Aux)
+		auxRaw := cfg.Vmapple.Aux
 		if auxRaw == "" {
 			auxRaw = "aux.img"
 		}
 		if aux := resolveVMConfigPath(dir, auxRaw); aux != "" {
 			trimmed := aux + ".trimmed"
-			files = append(files, aux, trimmed, filepath.Join(filepath.Dir(trimmed), "config.cpio"))
+			parentEnd := strings.LastIndexByte(trimmed, filepath.Separator)
+			files = append(files, aux, trimmed, trimmed[:parentEnd+1]+"config.cpio")
 		}
 	}
 	return files

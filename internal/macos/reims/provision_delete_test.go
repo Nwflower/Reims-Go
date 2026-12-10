@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -106,9 +108,11 @@ func assertProvisionAndMarkersUnchanged(t *testing.T, vmDir string, wantImg []by
 
 func TestDeletePreservesSharedInstallerAndFirmwareDirectory(t *testing.T) {
 	cases := []struct {
-		name      string
-		otherTOML func(targetDir string) string
-		setupFile func(targetDir string) string
+		name          string
+		otherTOML     func(targetDir string) string
+		setupFile     func(targetDir string) string
+		setupOther    func(t *testing.T, targetDir, otherDir string) string
+		targetInOther bool
 	}{
 		{
 			name: "other_vm_installer_absolute",
@@ -127,6 +131,37 @@ func TestDeletePreservesSharedInstallerAndFirmwareDirectory(t *testing.T) {
 			},
 			otherTOML: func(_ string) string {
 				return "disk = 'disk.qcow2'\n[q35]\nopencore = 'opencore.qcow2'\nfirmware_code = 'OVMF_CODE.fd'\nfirmware_vars = 'OVMF_VARS.fd'\ninstaller = '../target/shared-installer.img'\n"
+			},
+		},
+		{
+			name:          "relative_path_with_leading_space",
+			targetInOther: true,
+			setupFile: func(targetDir string) string {
+				return filepath.Join(targetDir, "shared.img")
+			},
+			otherTOML: func(_ string) string {
+				return "disk = 'disk.qcow2'\n[q35]\ninstaller = ' target/shared.img'\n"
+			},
+		},
+		{
+			name: "symlink_before_parent",
+			setupFile: func(targetDir string) string {
+				return filepath.Join(targetDir, "shared.img")
+			},
+			setupOther: func(t *testing.T, targetDir, otherDir string) string {
+				child := filepath.Join(targetDir, "child")
+				if err := os.Mkdir(child, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				link := filepath.Join(otherDir, "link")
+				if runtime.GOOS == "windows" {
+					if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, child).CombinedOutput(); err != nil {
+						t.Fatalf("mklink /J: %v (%s)", err, out)
+					}
+				} else if err := os.Symlink(child, link); err != nil {
+					t.Fatal(err)
+				}
+				return "link/../shared.img"
 			},
 		},
 		{
@@ -157,12 +192,20 @@ func TestDeletePreservesSharedInstallerAndFirmwareDirectory(t *testing.T) {
 			c := &Client{imagesDir: filepath.Join(root, "images"), registryDir: filepath.Join(root, "registry")}
 			targetDir := filepath.Join(root, "vms", "target")
 			otherDir := filepath.Join(root, "vms", "other")
+			if tc.targetInOther {
+				targetDir = filepath.Join(otherDir, " target")
+			}
 			target := testDiskVM(t, "target", targetDir, filepath.Join(targetDir, "disk.qcow2"))
 			writeTestCoWFile(t, filepath.Join(targetDir, "disk.qcow2"), nil)
 			writeTestCoWFile(t, tc.setupFile(targetDir), []byte("shared-media"))
 
 			writeTestCoWFile(t, filepath.Join(otherDir, "disk.qcow2"), nil)
-			writeTestCoWFile(t, filepath.Join(otherDir, "vm.toml"), []byte(tc.otherTOML(targetDir)))
+			if tc.setupOther != nil {
+				path := tc.setupOther(t, targetDir, otherDir)
+				writeTestCoWFile(t, filepath.Join(otherDir, "vm.toml"), []byte(fmt.Sprintf("disk = 'disk.qcow2'\n[q35]\ninstaller = %q\n", path)))
+			} else {
+				writeTestCoWFile(t, filepath.Join(otherDir, "vm.toml"), []byte(tc.otherTOML(targetDir)))
+			}
 			other := driver.VMInfo{Name: "other", Directory: otherDir}
 			writeTestRegistrations(t, c, target, other)
 
@@ -197,6 +240,9 @@ func TestDeletePreservesSharedInstallerAndFirmwareDirectory(t *testing.T) {
 				t.Fatal("keep-files delete did not unregister target")
 			}
 			assertProvisionAndMarkersUnchanged(t, targetDir, payload, markers)
+			if got, err := os.ReadFile(tc.setupFile(targetDir)); err != nil || string(got) != "shared-media" {
+				t.Fatalf("shared media after unregister = %q, %v", got, err)
+			}
 		})
 	}
 }
@@ -362,67 +408,6 @@ func TestDeleteWaitsForProvisionDiskLockAndKeepsSystemDiskCloneUnregisterable(t 
 		}
 	})
 
-	t.Run("detects_provision_image_replaced_while_waiting_for_lock", func(t *testing.T) {
-		root := t.TempDir()
-		c := &Client{imagesDir: filepath.Join(root, "images"), registryDir: filepath.Join(root, "registry")}
-		vmDir := filepath.Join(root, "vms", "swap-prov")
-		vm := testDiskVM(t, "swap-prov", vmDir, filepath.Join(vmDir, "disk.qcow2"))
-		writeTestCoWFile(t, filepath.Join(vmDir, "disk.qcow2"), nil)
-		provPath := installer.ProvisionImagePath(vmDir)
-		writeTestCoWFile(t, provPath, bytes.Repeat([]byte{0x11}, 4096))
-		writeTestRegistrations(t, c, vm)
-
-		unlockReg, err := c.lockDeleteRegistry(context.Background())
-		if err != nil {
-			t.Fatal(err)
-		}
-		done := make(chan error, 1)
-		go func() {
-			done <- c.deleteWithCoW(context.Background(), vm.Name, true, nil, func() error {
-				return errors.New("removeVM must not run after provision image identity changed")
-			})
-		}()
-
-		// Wait deterministically until deleteWithCoW has acquired the provision disk lock
-		// and is blocked on the registry lock.
-		waitDeadline := time.Now().Add(3 * time.Second)
-		for {
-			probeCtx, probeCancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-			probeRelease, probeErr := c.LockCoWDisks(probeCtx, provPath)
-			probeCancel()
-			if probeErr != nil {
-				break
-			}
-			probeRelease()
-			if time.Now().After(waitDeadline) {
-				unlockReg()
-				t.Fatal("timed out waiting for deleteWithCoW to acquire provision disk lock")
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-
-		replacement := bytes.Repeat([]byte{0x99}, 4096)
-		tmp := filepath.Join(root, "replacement.img")
-		writeTestCoWFile(t, tmp, replacement)
-		if err := os.Remove(provPath); err != nil {
-			unlockReg()
-			t.Fatal(err)
-		}
-		if err := os.Rename(tmp, provPath); err != nil {
-			unlockReg()
-			t.Fatal(err)
-		}
-		unlockReg()
-
-		err = <-done
-		if err == nil || !strings.Contains(err.Error(), "provisioning media changed") {
-			t.Fatalf("err = %v, want provisioning media changed error", err)
-		}
-		got, readErr := os.ReadFile(provPath)
-		if readErr != nil || !bytes.Equal(got, replacement) {
-			t.Fatalf("replacement provisioning image should not be wiped: err=%v equal=%v", readErr, bytes.Equal(got, replacement))
-		}
-	})
 }
 
 func TestKeepFilesRejectsZeroByteProvisionBackedByChild(t *testing.T) {

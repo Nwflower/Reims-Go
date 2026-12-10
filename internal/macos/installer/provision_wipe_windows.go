@@ -13,10 +13,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-type winFileDispositionInfo struct {
-	DeleteFile uint8
-}
-
 type winFileBasicInfo struct {
 	CreationTime   int64
 	LastAccessTime int64
@@ -42,277 +38,241 @@ func isWinNotExist(err error) bool {
 	return errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND)
 }
 
-func validateProvisionDir(vmDir string) (bool, error) {
+func winFileState(info windows.ByHandleFileInformation) ProvisionFileState {
+	return ProvisionFileState{Exists: true, Volume: uint64(info.VolumeSerialNumber), File: uint64(info.FileIndexHigh)<<32 | uint64(info.FileIndexLow)}
+}
+
+func openProvisionDir(vmDir string, expected *ProvisionFileState) (windows.Handle, error) {
 	ptr, err := winUTF16Path(vmDir)
 	if err != nil {
-		return false, err
+		return 0, err
 	}
-	h, err := windows.CreateFile(
-		ptr,
-		windows.FILE_READ_ATTRIBUTES,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
-		nil,
-		windows.OPEN_EXISTING,
-		windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS,
-		0,
-	)
-	if err != nil {
-		if isWinNotExist(err) {
-			return false, nil
+	dir, err := windows.CreateFile(ptr, windows.FILE_READ_ATTRIBUTES|windows.FILE_TRAVERSE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if isWinNotExist(err) {
+		if expected != nil && expected.Exists {
+			return 0, fmt.Errorf("%w: %s", errProvisionChanged, vmDir)
 		}
-		return false, err
+		return 0, nil
 	}
-	defer windows.CloseHandle(h)
-
+	if err != nil {
+		return 0, err
+	}
 	var info windows.ByHandleFileInformation
-	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
-		return false, err
+	err = windows.GetFileInformationByHandle(dir, &info)
+	if err == nil && (info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0) {
+		err = fmt.Errorf("%w: VM directory %s is not a real directory", errProvisionUnsafeFile, vmDir)
 	}
-	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-		return false, fmt.Errorf("%w: VM directory %s is a symlink or reparse point", errProvisionUnsafeFile, vmDir)
+	if err == nil && expected != nil && winFileState(info) != *expected {
+		err = fmt.Errorf("%w: %s", errProvisionChanged, vmDir)
 	}
-	if info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
-		return false, fmt.Errorf("%w: VM directory %s is not a directory", errProvisionUnsafeFile, vmDir)
+	if err != nil {
+		windows.CloseHandle(dir)
+		return 0, err
 	}
-	return true, nil
+	return dir, nil
 }
 
-func verifyExclusiveDiskFileHandle(h windows.Handle, path string) (int64, uint32, error) {
+func openProvisionFileAt(dir windows.Handle, name string, access, share, disposition uint32) (windows.Handle, error) {
+	ntName, err := windows.NewNTUnicodeString(name)
+	if err != nil {
+		return 0, err
+	}
+	attrs := windows.OBJECT_ATTRIBUTES{RootDirectory: dir, ObjectName: ntName, Attributes: windows.OBJ_CASE_INSENSITIVE}
+	attrs.Length = uint32(unsafe.Sizeof(attrs))
+	var h windows.Handle
+	var status windows.IO_STATUS_BLOCK
+	err = windows.NtCreateFile(&h, access|windows.SYNCHRONIZE, &attrs, &status, nil,
+		windows.FILE_ATTRIBUTE_NORMAL, share, disposition, windows.FILE_OPEN_REPARSE_POINT|windows.FILE_SYNCHRONOUS_IO_NONALERT, 0, 0)
+	if ntErr, ok := err.(windows.NTStatus); ok {
+		return 0, ntErr.Errno()
+	}
+	return h, err
+}
+
+func verifyExclusiveDiskFileHandle(h windows.Handle, path string, expected *ProvisionFileState) (windows.ByHandleFileInformation, error) {
 	var info windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
-		return 0, 0, fmt.Errorf("inspect provisioning file %s: %w", path, err)
+		return info, fmt.Errorf("inspect provisioning file %s: %w", path, err)
 	}
-	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-		return 0, 0, fmt.Errorf("%w: %s is a symlink or reparse point", errProvisionUnsafeFile, path)
-	}
-	if info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0 {
-		return 0, 0, fmt.Errorf("%w: %s is a directory", errProvisionUnsafeFile, path)
+	if expected != nil && winFileState(info) != *expected {
+		return info, fmt.Errorf("%w: %s", errProvisionChanged, path)
 	}
 	ft, err := windows.GetFileType(h)
-	if err != nil || ft != windows.FILE_TYPE_DISK {
-		return 0, 0, fmt.Errorf("%w: %s is not a regular disk file", errProvisionUnsafeFile, path)
+	if err != nil || ft != windows.FILE_TYPE_DISK || info.FileAttributes&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY) != 0 {
+		return info, fmt.Errorf("%w: %s is not a regular disk file", errProvisionUnsafeFile, path)
 	}
 	if info.NumberOfLinks != 1 {
-		return 0, 0, fmt.Errorf("%w: %s has %d hard links", errProvisionUnsafeFile, path, info.NumberOfLinks)
+		return info, fmt.Errorf("%w: %s has %d hard links", errProvisionUnsafeFile, path, info.NumberOfLinks)
 	}
-	size := int64(info.FileSizeHigh)<<32 | int64(info.FileSizeLow)
-	return size, info.FileAttributes, nil
+	return info, nil
 }
 
-func clearWinReadOnlyIfExclusive(ptr *uint16, path string) error {
-	h, err := windows.CreateFile(
-		ptr,
-		windows.FILE_READ_ATTRIBUTES|windows.FILE_WRITE_ATTRIBUTES,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
-		nil,
-		windows.OPEN_EXISTING,
-		windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS,
-		0,
-	)
+func clearWinReadOnlyIfExclusive(dir windows.Handle, path string, expected ProvisionFileState) error {
+	h, err := openProvisionFileAt(dir, ProvisionImageFilename, windows.FILE_READ_ATTRIBUTES|windows.FILE_WRITE_ATTRIBUTES,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, windows.FILE_OPEN)
 	if err != nil {
 		return err
 	}
 	defer windows.CloseHandle(h)
-
-	_, attrs, err := verifyExclusiveDiskFileHandle(h, path)
+	info, err := verifyExclusiveDiskFileHandle(h, path, &expected)
 	if err != nil {
 		return err
 	}
-	if attrs&windows.FILE_ATTRIBUTE_READONLY == 0 {
-		return nil
+	attrs := info.FileAttributes &^ windows.FILE_ATTRIBUTE_READONLY
+	if attrs == 0 {
+		attrs = windows.FILE_ATTRIBUTE_NORMAL
 	}
-	newAttrs := attrs &^ windows.FILE_ATTRIBUTE_READONLY
-	if newAttrs == 0 {
-		newAttrs = windows.FILE_ATTRIBUTE_NORMAL
-	}
-	basic := winFileBasicInfo{FileAttributes: newAttrs}
-	return windows.SetFileInformationByHandle(
-		h,
-		windows.FileBasicInfo,
-		(*byte)(unsafe.Pointer(&basic)),
-		uint32(unsafe.Sizeof(basic)),
-	)
+	basic := winFileBasicInfo{FileAttributes: attrs}
+	return windows.SetFileInformationByHandle(h, windows.FileBasicInfo, (*byte)(unsafe.Pointer(&basic)), uint32(unsafe.Sizeof(basic)))
 }
 
-func secureRemoveProvisionImageOS(vmDir string) error {
-	exists, err := validateProvisionDir(vmDir)
-	if err != nil {
+func secureRemoveProvisionImageOS(vmDir string, expected *provisionWipeState) error {
+	var directory, image *ProvisionFileState
+	if expected != nil {
+		directory, image = &expected.directory, &expected.image
+	}
+	dir, err := openProvisionDir(vmDir, directory)
+	if err != nil || dir == 0 {
 		return err
 	}
-	if !exists {
-		return nil
-	}
+	defer windows.CloseHandle(dir)
 
-	p := ProvisionImagePath(vmDir)
-	ptr, err := winUTF16Path(p)
-	if err != nil {
-		return err
+	path := ProvisionImagePath(vmDir)
+	inspect := func(share uint32) (windows.Handle, error) {
+		return openProvisionFileAt(dir, ProvisionImageFilename, windows.FILE_READ_ATTRIBUTES, share, windows.FILE_OPEN)
 	}
-
-	inspectH, err := windows.CreateFile(
-		ptr,
-		windows.FILE_READ_ATTRIBUTES,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
-		nil,
-		windows.OPEN_EXISTING,
-		windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS,
-		0,
-	)
-	if err != nil {
-		if isWinNotExist(err) {
-			ClearProvisionStagedMarker(vmDir)
-			ClearProvisionReadyMarker(vmDir)
-			removeProvisionMarker(vmDir, provisionWipePendingFilename)
-			return nil
+	const shareAll = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE
+	h, err := inspect(shareAll)
+	if isWinNotExist(err) {
+		if image != nil && image.Exists {
+			return fmt.Errorf("%w: %s", errProvisionChanged, path)
 		}
+		return finishWinProvisionWipe(dir, path)
+	}
+	if err != nil {
 		return err
 	}
-	_, attrs, verifyErr := verifyExclusiveDiskFileHandle(inspectH, p)
-	_ = windows.CloseHandle(inspectH)
-	if verifyErr != nil {
-		return verifyErr
+	info, err := verifyExclusiveDiskFileHandle(h, path, image)
+	windows.CloseHandle(h)
+	if err != nil {
+		return err
 	}
-
-	if attrs&windows.FILE_ATTRIBUTE_READONLY != 0 {
-		if err := clearWinReadOnlyIfExclusive(ptr, p); err != nil {
-			if errors.Is(err, errProvisionUnsafeFile) {
+	identity := winFileState(info)
+	markPending := func(wipeErr error) error {
+		h, err := inspect(windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE)
+		if err != nil {
+			return errors.Join(wipeErr, err)
+		}
+		defer windows.CloseHandle(h)
+		if _, err := verifyExclusiveDiskFileHandle(h, path, &identity); err != nil {
+			return errors.Join(wipeErr, err)
+		}
+		return errors.Join(wipeErr, clearWinProvisionMarkers(dir, true))
+	}
+	if info.FileAttributes&windows.FILE_ATTRIBUTE_READONLY != 0 {
+		if err := clearWinReadOnlyIfExclusive(dir, path, identity); err != nil {
+			if errors.Is(err, errProvisionUnsafeFile) || errors.Is(err, errProvisionChanged) {
 				return err
 			}
-			ClearProvisionStagedMarker(vmDir)
-			ClearProvisionReadyMarker(vmDir)
-			writeProvisionMarker(vmDir, provisionWipePendingFilename)
-			return fmt.Errorf("clear read-only attribute on provisioning image: %w", err)
+			return markPending(fmt.Errorf("clear read-only attribute on provisioning image: %w", err))
 		}
 	}
-
-	h, err := windows.CreateFile(
-		ptr,
-		windows.GENERIC_WRITE|windows.FILE_READ_ATTRIBUTES|windows.DELETE,
-		0,
-		nil,
-		windows.OPEN_EXISTING,
-		windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS,
-		0,
-	)
+	h, err = openProvisionFileAt(dir, ProvisionImageFilename, windows.GENERIC_WRITE|windows.FILE_READ_ATTRIBUTES|windows.DELETE, 0, windows.FILE_OPEN)
 	if err != nil {
-		if isWinNotExist(err) {
-			ClearProvisionStagedMarker(vmDir)
-			ClearProvisionReadyMarker(vmDir)
-			removeProvisionMarker(vmDir, provisionWipePendingFilename)
-			return nil
-		}
-		ClearProvisionStagedMarker(vmDir)
-		ClearProvisionReadyMarker(vmDir)
-		writeProvisionMarker(vmDir, provisionWipePendingFilename)
-		return fmt.Errorf("open provisioning image for secure wipe: %w", err)
+		return markPending(fmt.Errorf("open provisioning image for secure wipe: %w", err))
 	}
-
-	size, _, verifyErr := verifyExclusiveDiskFileHandle(h, p)
-	if verifyErr != nil {
-		_ = windows.CloseHandle(h)
-		return verifyErr
-	}
-
-	f := os.NewFile(uintptr(h), p)
-	if err := zeroFillFile(f, size); err != nil {
-		_ = f.Close()
-		ClearProvisionStagedMarker(vmDir)
-		ClearProvisionReadyMarker(vmDir)
-		writeProvisionMarker(vmDir, provisionWipePendingFilename)
+	info, err = verifyExclusiveDiskFileHandle(h, path, &identity)
+	if err != nil {
+		windows.CloseHandle(h)
 		return err
 	}
-
-	disp := winFileDispositionInfo{DeleteFile: 1}
-	delErr := windows.SetFileInformationByHandle(
-		windows.Handle(f.Fd()),
-		windows.FileDispositionInfo,
-		&disp.DeleteFile,
-		uint32(unsafe.Sizeof(disp)),
-	)
-	closeErr := f.Close()
-	if delErr != nil {
-		ClearProvisionStagedMarker(vmDir)
-		ClearProvisionReadyMarker(vmDir)
-		writeProvisionMarker(vmDir, provisionWipePendingFilename)
-		return fmt.Errorf("remove provisioning image: %w", delErr)
+	f := os.NewFile(uintptr(h), path)
+	size := int64(info.FileSizeHigh)<<32 | int64(info.FileSizeLow)
+	wipeErr := zeroFillFile(f, size)
+	if wipeErr == nil {
+		wipeErr = deleteWinProvisionHandle(h)
 	}
-	if closeErr != nil {
-		ClearProvisionStagedMarker(vmDir)
-		ClearProvisionReadyMarker(vmDir)
-		writeProvisionMarker(vmDir, provisionWipePendingFilename)
-		return fmt.Errorf("close wiped provisioning image: %w", closeErr)
+	if err := errors.Join(wipeErr, f.Close()); err != nil {
+		return markPending(err)
 	}
+	return finishWinProvisionWipe(dir, path)
+}
 
-	ClearProvisionStagedMarker(vmDir)
-	ClearProvisionReadyMarker(vmDir)
-	removeProvisionMarker(vmDir, provisionWipePendingFilename)
-	return nil
+func finishWinProvisionWipe(dir windows.Handle, path string) error {
+	h, err := openProvisionFileAt(dir, ProvisionImageFilename, windows.FILE_READ_ATTRIBUTES,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, windows.FILE_OPEN)
+	if isWinNotExist(err) {
+		return clearWinProvisionMarkers(dir, false)
+	}
+	if err != nil {
+		return err
+	}
+	windows.CloseHandle(h)
+	return fmt.Errorf("%w: %s was republished during secure wipe", errProvisionChanged, path)
+}
+
+func deleteWinProvisionHandle(h windows.Handle) error {
+	deleteFile := byte(1)
+	return windows.SetFileInformationByHandle(h, windows.FileDispositionInfo, &deleteFile, 1)
+}
+
+func clearWinProvisionMarkers(dir windows.Handle, pending bool) error {
+	err := errors.Join(removeWinProvisionMarkerAt(dir, provisionStagedMarkerFilename), removeWinProvisionMarkerAt(dir, provisionReadyMarkerFilename))
+	if pending {
+		return errors.Join(err, writeWinProvisionMarkerAt(dir, provisionWipePendingFilename))
+	}
+	return errors.Join(err, removeWinProvisionMarkerAt(dir, provisionWipePendingFilename))
+}
+
+func writeWinProvisionMarkerAt(dir windows.Handle, name string) error {
+	h, err := openProvisionFileAt(dir, name, windows.GENERIC_WRITE|windows.FILE_READ_ATTRIBUTES, 0, windows.FILE_OPEN_IF)
+	if err != nil {
+		return err
+	}
+	if _, err := verifyExclusiveDiskFileHandle(h, name, nil); err != nil {
+		windows.CloseHandle(h)
+		return err
+	}
+	f := os.NewFile(uintptr(h), name)
+	if err := f.Truncate(0); err != nil {
+		f.Close()
+		return err
+	}
+	_, err = f.Write([]byte("1\n"))
+	return errors.Join(err, f.Close())
+}
+
+func removeWinProvisionMarkerAt(dir windows.Handle, name string) error {
+	h, err := openProvisionFileAt(dir, name, windows.DELETE|windows.FILE_READ_ATTRIBUTES, 0, windows.FILE_OPEN)
+	if isWinNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(h)
+	if _, err := verifyExclusiveDiskFileHandle(h, name, nil); err != nil {
+		return err
+	}
+	return deleteWinProvisionHandle(h)
 }
 
 func writeSafeProvisionMarker(vmDir, name string) error {
-	exists, err := validateProvisionDir(vmDir)
-	if err != nil || !exists {
+	dir, err := openProvisionDir(vmDir, nil)
+	if err != nil || dir == 0 {
 		return err
 	}
-	p := filepath.Join(vmDir, name)
-	ptr, err := winUTF16Path(p)
-	if err != nil {
-		return err
-	}
-	existing := false
-	h, err := windows.CreateFile(
-		ptr,
-		windows.GENERIC_WRITE|windows.FILE_READ_ATTRIBUTES,
-		0,
-		nil,
-		windows.CREATE_NEW,
-		windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT,
-		0,
-	)
-	if err != nil {
-		if !errors.Is(err, windows.ERROR_FILE_EXISTS) {
-			return err
-		}
-		existing = true
-		h, err = windows.CreateFile(
-			ptr,
-			windows.GENERIC_WRITE|windows.FILE_READ_ATTRIBUTES,
-			0,
-			nil,
-			windows.OPEN_EXISTING,
-			windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS,
-			0,
-		)
-		if err != nil {
-			return err
-		}
-		if _, _, verifyErr := verifyExclusiveDiskFileHandle(h, p); verifyErr != nil {
-			_ = windows.CloseHandle(h)
-			return verifyErr
-		}
-	}
-	f := os.NewFile(uintptr(h), p)
-	if existing {
-		if err := f.Truncate(0); err != nil {
-			_ = f.Close()
-			return err
-		}
-	}
-	if _, err := f.Write([]byte("1\n")); err != nil {
-		_ = f.Close()
-		return err
-	}
-	return f.Close()
+	defer windows.CloseHandle(dir)
+	return writeWinProvisionMarkerAt(dir, name)
 }
 
 func removeSafeProvisionMarker(vmDir, name string) error {
-	exists, err := validateProvisionDir(vmDir)
-	if err != nil || !exists {
+	dir, err := openProvisionDir(vmDir, nil)
+	if err != nil || dir == 0 {
 		return err
 	}
-	err = os.Remove(filepath.Join(vmDir, name))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	return err
+	defer windows.CloseHandle(dir)
+	return removeWinProvisionMarkerAt(dir, name)
 }

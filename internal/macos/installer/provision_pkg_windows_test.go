@@ -4,6 +4,7 @@ package installer
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -152,5 +153,65 @@ func TestSecureRemoveProvisionImageRejectsJunctionDirOnWindows(t *testing.T) {
 	}
 	if string(gotStaged) != wantStaged {
 		t.Fatalf("junction target staged marker changed: got %q, want %q", gotStaged, wantStaged)
+	}
+}
+
+func TestProvisionWipePinsVerifiedDirectoryOnWindows(t *testing.T) {
+	vmDir := filepath.Join(t.TempDir(), "vm")
+	if err := os.Mkdir(vmDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := openProvisionDir(vmDir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := vmDir + "-moved"
+	renameErr := os.Rename(vmDir, moved)
+	windows.CloseHandle(dir)
+	if renameErr == nil {
+		t.Fatal("renamed a directory while its verified handle was pinned")
+	}
+	if err := os.Rename(vmDir, moved); err != nil {
+		t.Fatalf("rename after releasing the verified handle: %v", err)
+	}
+}
+
+func TestWindowsReadonlyWipeChecksExpectedFileBeforeClearingAttribute(t *testing.T) {
+	vmDir := t.TempDir()
+	path := ProvisionImagePath(vmDir)
+	const payload = "readonly provision image"
+	if err := os.WriteFile(path, []byte(payload), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := openProvisionDir(vmDir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := openProvisionFileAt(dir, ProvisionImageFilename, windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ, windows.FILE_OPEN)
+	if err != nil {
+		windows.CloseHandle(dir)
+		t.Fatal(err)
+	}
+	info, err := verifyExclusiveDiskFileHandle(h, path, nil)
+	windows.CloseHandle(h)
+	if err != nil {
+		windows.CloseHandle(dir)
+		t.Fatal(err)
+	}
+	expected := winFileState(info)
+	expected.File ^= 1
+	clearErr := clearWinReadOnlyIfExclusive(dir, path, expected)
+	windows.CloseHandle(dir)
+	if !errors.Is(clearErr, errProvisionChanged) {
+		t.Fatalf("clear read-only with mismatched identity = %v", clearErr)
+	}
+	if current, err := os.Stat(path); err != nil || current.Mode().Perm()&0o200 != 0 {
+		t.Fatalf("read-only attribute changed: %v, %v", current, err)
+	}
+	if err := SecureRemoveProvisionImage(vmDir); err != nil {
+		t.Fatalf("wipe verified read-only file: %v", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("provisioning image still present: %v", err)
 	}
 }

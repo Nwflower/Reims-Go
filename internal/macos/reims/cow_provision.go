@@ -8,7 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
+	"strings"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/driver"
@@ -90,79 +90,68 @@ func (c *Client) deleteWithCoW(ctx context.Context, name string, keepFiles bool,
 }
 
 func (c *Client) deleteKeepFiles(ctx context.Context, name string, removeVM func() error) error {
-	if c.registryDir == "" {
-		if c.imagesDir != "" {
-			registry, err := c.lockDeleteRegistry(ctx)
-			if err != nil {
-				return err
-			}
-			defer registry()
-		}
-		return removeVM()
-	}
-
-	vms, err := readRegisteredVMs(c.registryDir)
-	if err != nil {
-		return err
-	}
-	vm := findRegisteredVM(vms, name)
-	var lockedKeys map[string]bool
-	if c.imagesDir != "" && vm.Directory != "" {
-		if provPath := installer.ProvisionImagePath(vm.Directory); provPath != "" {
-			release, keys, err := c.lockCoWDisksWithKeys(ctx, provPath)
-			if err != nil {
-				return err
-			}
-			defer release()
-			lockedKeys = keys
-		}
-	}
-
 	registry, err := c.lockDeleteRegistry(ctx)
 	if err != nil {
 		return err
 	}
-	defer registry()
+	if c.registryDir == "" {
+		defer registry()
+		return removeVM()
+	}
+	vms, err := readRegisteredVMs(c.registryDir)
+	if err != nil {
+		registry()
+		return err
+	}
+	vm := findRegisteredVM(vms, name)
+	if vm.Directory == "" || c.dirUsedByOtherVM(vms, name, vm.Directory) {
+		defer registry()
+		return removeVM()
+	}
+	directory, err := captureFileState(vm.Directory)
+	registry()
+	if err != nil {
+		return err
+	}
 
+	provisionPath := installer.ProvisionImagePath(vm.Directory)
+	release, states, err := c.lockCoWDisksWithStates(ctx, provisionPath)
+	if err != nil {
+		return err
+	}
+	defer release()
+	registry, err = c.lockDeleteRegistry(ctx)
+	if err != nil {
+		return err
+	}
+	defer registry()
 	vms, err = readRegisteredVMs(c.registryDir)
 	if err != nil {
 		return err
 	}
-	current := findRegisteredVM(vms, name)
-	if vm.Directory != current.Directory {
+	if vm.Directory != findRegisteredVM(vms, name).Directory {
 		return fmt.Errorf("VM %s changed while waiting to delete it", name)
 	}
-	if vm.Directory == "" || c.dirUsedByOtherVM(vms, name, vm.Directory) {
+	if c.dirUsedByOtherVM(vms, name, vm.Directory) {
 		return removeVM()
 	}
 
-	provisionPath := installer.ProvisionImagePath(vm.Directory)
-	_, provErr := os.Lstat(provisionPath)
-	if provErr != nil && !errors.Is(provErr, os.ErrNotExist) {
-		return fmt.Errorf("inspect provisioning media %s: %w", provisionPath, provErr)
+	if err := verifyDeleteDirectory(vm.Directory, directory); err != nil {
+		return err
 	}
-	if provErr == nil && c.imagesDir != "" {
-		if err := verifyLockedDiskKeys(lockedKeys, provisionPath); err != nil {
-			return fmt.Errorf("VM %s provisioning media changed while waiting to delete it: %w", name, err)
-		}
-		image := newDiskMatch(provisionPath)
-		if err := c.checkCoWBackingUse(vms, name, image.matches); err != nil {
+	if err := verifyLockedDisk(states, provisionPath); err != nil {
+		return fmt.Errorf("VM %s provisioning media changed while waiting to delete it: %w", name, err)
+	}
+	image := states[provisionPath].file
+	if image.Exists && c.imagesDir != "" {
+		if err := c.checkCoWBackingUse(vms, name, newDiskMatch(provisionPath).matches); err != nil {
 			return err
 		}
 	}
-
 	if err := removeVM(); err != nil {
 		return err
 	}
-	if c.imagesDir != "" {
-		if err := verifyLockedDiskKeys(lockedKeys, provisionPath); err != nil {
-			return &DeleteCleanupError{
-				Message: fmt.Sprintf("VM %s unregistered, failed to wipe provisioning media", name),
-				Err:     err,
-			}
-		}
-	}
-	if err := installer.SecureRemoveProvisionImage(vm.Directory); err != nil {
+	if err := installer.SecureRemoveCheckedProvisionImage(vm.Directory, directory, image); err != nil {
 		return &DeleteCleanupError{
 			Message: fmt.Sprintf("VM %s unregistered, failed to wipe provisioning media", name),
 			Err:     err,
@@ -181,26 +170,21 @@ func (c *Client) deleteFull(ctx context.Context, name string, stdout io.Writer, 
 		return err
 	}
 	vm := findRegisteredVM(vms, name)
-	var disk, managedPath string
-	var lockedKeys map[string]bool
-	if c.imagesDir != "" {
-		disk, managedPath = c.deletionDisk(vm)
-		var lockPaths []string
-		if disk != "" {
-			lockPaths = append(lockPaths, disk)
-		}
-		if vm.Directory != "" {
-			if provPath := installer.ProvisionImagePath(vm.Directory); provPath != "" {
-				lockPaths = append(lockPaths, provPath)
-			}
-		}
-		release, keys, err := c.lockCoWDisksWithKeys(ctx, lockPaths...)
+	disk, managedPath := c.deletionDisk(vm)
+	var provisionPath string
+	var directory installer.ProvisionFileState
+	if vm.Directory != "" {
+		provisionPath = installer.ProvisionImagePath(vm.Directory)
+		directory, err = captureFileState(vm.Directory)
 		if err != nil {
 			return err
 		}
-		defer release()
-		lockedKeys = keys
 	}
+	release, states, err := c.lockCoWDisksWithStates(ctx, disk, provisionPath)
+	if err != nil {
+		return err
+	}
+	defer release()
 
 	registry, err := c.lockDeleteRegistry(ctx)
 	if err != nil {
@@ -218,10 +202,8 @@ func (c *Client) deleteFull(ctx context.Context, name string, stdout io.Writer, 
 	if vm.Directory == "" {
 		return removeVM()
 	}
-	if c.imagesDir != "" {
-		if currentDisk, currentManaged := c.deletionDisk(current); currentDisk != disk || currentManaged != managedPath {
-			return fmt.Errorf("VM %s changed its disk while waiting to delete it", name)
-		}
+	if currentDisk, currentManaged := c.deletionDisk(current); currentDisk != disk || currentManaged != managedPath {
+		return fmt.Errorf("VM %s changed its disk while waiting to delete it", name)
 	}
 
 	// The upstream tool only removes a directory containing vm.toml. A
@@ -231,7 +213,9 @@ func (c *Client) deleteFull(ctx context.Context, name string, stdout io.Writer, 
 		return cfgErr
 	}
 	hadConfig := cfgErr == nil
-	provisionPath := installer.ProvisionImagePath(vm.Directory)
+	if err := verifyDeleteDirectory(vm.Directory, directory); err != nil {
+		return err
+	}
 	var overlay diskMatch
 	if c.imagesDir != "" {
 		overlay = newDiskMatch(managedPath)
@@ -254,13 +238,14 @@ func (c *Client) deleteFull(ctx context.Context, name string, stdout io.Writer, 
 	if hadConfig && c.dirUsedByOtherVM(vms, name, vm.Directory) {
 		return fmt.Errorf("VM directory %s is used by another registered VM", vm.Directory)
 	}
+	if err := verifyLockedDisk(states, disk); err != nil {
+		return fmt.Errorf("VM %s system disk changed while waiting to delete it: %w", name, err)
+	}
 	if hadConfig {
-		if c.imagesDir != "" {
-			if err := verifyLockedDiskKeys(lockedKeys, provisionPath); err != nil {
-				return fmt.Errorf("VM %s provisioning media changed while waiting to delete it: %w", name, err)
-			}
+		if err := verifyLockedDisk(states, provisionPath); err != nil {
+			return fmt.Errorf("VM %s provisioning media changed while waiting to delete it: %w", name, err)
 		}
-		if err := installer.SecureRemoveProvisionImage(vm.Directory); err != nil {
+		if err := installer.SecureRemoveCheckedProvisionImage(vm.Directory, directory, states[provisionPath].file); err != nil {
 			return fmt.Errorf("wipe provisioning media for %s: %w", name, err)
 		}
 	}
@@ -331,22 +316,33 @@ func (c *Client) deleteFull(ctx context.Context, name string, stdout io.Writer, 
 	return nil
 }
 
+func verifyDeleteDirectory(path string, expected installer.ProvisionFileState) error {
+	current, err := captureFileState(path)
+	if err != nil {
+		return err
+	}
+	if current != expected {
+		return fmt.Errorf("VM directory %s changed while waiting to delete it", path)
+	}
+	return nil
+}
+
 func (c *Client) dirUsedByOtherVM(vms []driver.VMInfo, excludeName, dir string) bool {
-	absDir := canonicalPath(dir)
+	resolvedDir := canonicalPath(dir)
 	for _, vm := range vms {
 		if vm.Name == excludeName {
 			continue
 		}
-		if pathOwnedInside(dir, absDir, vm.Directory) {
+		if pathOwnedInside(resolvedDir, vm.Directory) {
 			return true
 		}
 		for _, owned := range vmOwnedFiles(vm.Directory) {
-			if pathOwnedInside(dir, absDir, owned) {
+			if pathOwnedInside(resolvedDir, owned) {
 				return true
 			}
 		}
 		if c.imagesDir != "" {
-			if disk := c.registeredDisk(vm); disk != "" && pathOwnedInside(dir, absDir, disk) {
+			if disk := c.registeredDisk(vm); disk != "" && pathOwnedInside(resolvedDir, disk) {
 				return true
 			}
 		}
@@ -354,65 +350,36 @@ func (c *Client) dirUsedByOtherVM(vms []driver.VMInfo, excludeName, dir string) 
 	return false
 }
 
-func pathOwnedInside(dir, canonicalDir, candidate string) bool {
-	if candidate == "" || IsWindowsRawDevicePath(candidate) {
-		return false
-	}
-	absDir := dir
-	if abs, err := filepath.Abs(dir); err == nil {
-		absDir = abs
-	}
-	absCandidate := candidate
-	if abs, err := filepath.Abs(candidate); err == nil {
-		absCandidate = abs
-	}
-	canonCandidate := canonicalPath(candidate)
-	return sameDiskPath(absCandidate, absDir) ||
-		sameDiskPath(canonCandidate, canonicalDir) ||
-		pathInDirectory(absDir, absCandidate) ||
-		pathInDirectory(canonicalDir, canonCandidate)
+func pathOwnedInside(resolvedDir, candidate string) bool {
+	return candidate != "" && !IsWindowsRawDevicePath(candidate) &&
+		pathInDirectory(resolvedDir, canonicalPath(candidate))
 }
 
 func canonicalPath(path string) string {
 	if path == "" || IsWindowsRawDevicePath(path) {
-		return absoluteDiskPath(path)
+		return path
 	}
-	if abs, err := filepath.Abs(path); err == nil {
-		path = abs
-	}
-	if real, err := filepath.EvalSymlinks(path); err == nil {
-		return real
-	}
-	cur := path
-	var tail []string
-	for {
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return path
-		}
-		tail = append(tail, filepath.Base(cur))
-		cur = parent
-		if real, err := filepath.EvalSymlinks(cur); err == nil {
-			slices.Reverse(tail)
-			return filepath.Join(append([]string{real}, tail...)...)
+	path = filepath.FromSlash(path)
+	if !filepath.IsAbs(path) {
+		if wd, err := os.Getwd(); err == nil {
+			path = resolveVMConfigPath(wd, path)
 		}
 	}
-}
-
-func verifyLockedDiskKeys(locked map[string]bool, path string) error {
-	if path == "" {
-		return nil
+	// Find the existing prefix without cleaning away a symlink followed by '..'.
+	rootEnd := len(filepath.VolumeName(path))
+	if rootEnd < len(path) && os.IsPathSeparator(path[rootEnd]) {
+		rootEnd++
 	}
-	keys, err := cowDiskLockKeys(path)
-	if err != nil {
-		return err
-	}
-	for _, key := range keys {
-		if !locked[key] {
-			return fmt.Errorf("disk lock key changed for %s", path)
+	for end := len(path); end >= rootEnd && end > 0; {
+		if real, err := evalVMPathSymlinks(path[:end]); err == nil {
+			return filepath.Join(real, strings.TrimLeft(path[end:], string(filepath.Separator)))
 		}
+		if end == rootEnd {
+			break
+		}
+		end = max(rootEnd, strings.LastIndexByte(path[:end], filepath.Separator))
 	}
-	return nil
+	return filepath.Clean(path)
 }
 
 func removeVMDirWithRetry(ctx context.Context, dir string) error {

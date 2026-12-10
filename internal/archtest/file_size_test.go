@@ -34,7 +34,6 @@ var oversizeGoFiles = map[string]int{
 	"internal/macos/autoinstall/runner/runner_test.go":    2111,
 	"internal/macos/installguide/appearance_windows.go":   1427,
 	"internal/macos/installer/hfs_image.go":               981,
-	"internal/macos/installer/provision_pkg.go":           1035,
 	"internal/macos/opencore/image.go":                    761,
 	"internal/macos/reims/compat_test.go":                 870,
 	"internal/macos/reims/reims.go":                       996,

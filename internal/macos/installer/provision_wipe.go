@@ -8,7 +8,22 @@ import (
 	"strings"
 )
 
-var errProvisionUnsafeFile = errors.New("unsafe provisioning file")
+var (
+	errProvisionUnsafeFile = errors.New("unsafe provisioning file")
+	errProvisionChanged    = errors.New("provisioning file identity changed")
+)
+
+// ProvisionFileState records the presence and filesystem identity of a path.
+type ProvisionFileState struct {
+	Exists bool
+	Volume uint64
+	File   uint64
+}
+
+type provisionWipeState struct {
+	directory ProvisionFileState
+	image     ProvisionFileState
+}
 
 func provisionMarkerExists(vmDir, name string) bool {
 	if strings.TrimSpace(vmDir) == "" {
@@ -73,5 +88,11 @@ func SecureRemoveProvisionImage(vmDir string) error {
 	if strings.TrimSpace(vmDir) == "" {
 		return nil
 	}
-	return secureRemoveProvisionImageOS(vmDir)
+	return secureRemoveProvisionImageOS(vmDir, nil)
+}
+
+// SecureRemoveCheckedProvisionImage binds cleanup to the directory and image
+// observed by the caller while holding the deletion locks.
+func SecureRemoveCheckedProvisionImage(vmDir string, directory, image ProvisionFileState) error {
+	return secureRemoveProvisionImageOS(vmDir, &provisionWipeState{directory: directory, image: image})
 }

@@ -18,7 +18,7 @@ func (a *App) InstallRuntimeArchive(archivePath string) (*rt.Installed, error) {
 		return nil, err
 	}
 	a.emitLog("runtime", "Installing portable runtime: "+archivePath)
-	inst, err := rt.InstallFromArchive(&cfg, archivePath)
+	inst, err := rt.InstallFromArchive(&cfg, archivePath, a.runtimeRequirements)
 	if err != nil {
 		a.emitLog("runtime", "Install failed: "+err.Error())
 		if errors.Is(err, rt.ErrRuntimeInUse) {

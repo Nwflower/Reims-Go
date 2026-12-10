@@ -157,7 +157,7 @@ func (a *App) installRuntime(ctx context.Context, cfg *config.Config, commit, ta
 			return "", err
 		}
 		step("Installing runtime " + r.Commit)
-		inst, err := rt.InstallFromArchive(cfg, path)
+		inst, err := rt.InstallFromArchive(cfg, path, a.runtimeRequirements)
 		if err != nil {
 			return "", err
 		}

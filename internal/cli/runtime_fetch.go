@@ -83,7 +83,7 @@ func cmdRuntimeFetch(cfg *config.Config, loc i18n.Locale, args []string) error {
 		if err != nil {
 			return err
 		}
-		inst, err := rt.InstallFromArchive(cfg, path)
+		inst, err := installRuntimeArchive(cfg, path)
 		if err != nil {
 			return err
 		}

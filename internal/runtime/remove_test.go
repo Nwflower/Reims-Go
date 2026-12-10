@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
 )
@@ -188,15 +190,69 @@ func TestReplaceRuntimeRecoversBackupAndRollsBack(t *testing.T) {
 	root := t.TempDir()
 	finalDir := filepath.Join(root, "installed")
 	backup := finalDir + ".replace.tmp"
-	writeFakeRuntime(t, backup, Manifest{SchemaVersion: 2, Commit: "original"})
+	writeFakeRuntime(t, backup, Manifest{SchemaVersion: 2, Commit: "installed"})
+	if err := recoverReplacement(finalDir, DefaultKind); err != nil {
+		t.Fatal(err)
+	}
 	if err := replaceRuntimeDirectory(filepath.Join(root, "missing-bundle"), finalDir); err == nil {
 		t.Fatal("activation with a missing bundle succeeded")
 	}
 	manifest, err := readManifest(filepath.Join(finalDir, "manifest.json"))
-	if err != nil || manifest.Commit != "original" {
+	if err != nil || manifest.Commit != "installed" {
 		t.Fatalf("previous runtime was not restored: %+v, %v", manifest, err)
 	}
 	if _, err := os.Stat(backup); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("rollback left a backup in place: %v", err)
+	}
+}
+
+func TestRecoverReplacementsWaitsForDirectoryLock(t *testing.T) {
+	root := t.TempDir()
+	final := filepath.Join(root, "installed")
+	backup := final + replaceSuffix
+	writeFakeRuntime(t, backup, Manifest{Commit: "installed", BuiltAt: "old"})
+	release, err := lockRuntimeDirectories(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock := sync.OnceFunc(release)
+	defer unlock()
+
+	done := make(chan error, 1)
+	go func() { done <- RecoverReplacements(root) }()
+	select {
+	case err := <-done:
+		t.Fatalf("recovery finished while the directory lock was held: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	// Finish the publication under the lock before allowing recovery to proceed.
+	writeFakeRuntime(t, final, Manifest{Commit: "installed", BuiltAt: "new"})
+	unlock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	m, err := readManifest(filepath.Join(final, "manifest.json"))
+	if err != nil || m.BuiltAt != "new" {
+		t.Fatalf("published manifest = %+v, %v", m, err)
+	}
+	if _, err := os.Lstat(backup); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("backup after recovery: %v", err)
+	}
+}
+
+func TestRecoverReplacementsPreservesConflictingDirectories(t *testing.T) {
+	root := t.TempDir()
+	final := filepath.Join(root, "installed")
+	backup := final + replaceSuffix
+	writeFakeRuntime(t, backup, Manifest{Commit: "installed"})
+	writeFakeRuntime(t, final, Manifest{Commit: "installed", Kind: "another-kind"})
+	if err := RecoverReplacements(root); err != nil {
+		t.Fatal(err)
+	}
+	for dir, want := range map[string]string{final: "another-kind", backup: ""} {
+		m, err := readManifest(filepath.Join(dir, "manifest.json"))
+		if err != nil || m.Kind != want {
+			t.Fatalf("%s manifest = %+v, %v", dir, m, err)
+		}
 	}
 }

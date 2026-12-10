@@ -178,9 +178,15 @@ func TestUnavailableBundledSelectionNeverFallsBackToMain(t *testing.T) {
 		t.Fatalf("removed parent of selected mode: %v", err)
 	}
 	plain := filepath.Join(t.TempDir(), "parent.tar.zst")
-	writeTestTarZst(t, plain, []tarEntry{{name: "manifest.json", body: `{"commit":"1234abc"}`}})
-	if _, err := InstallFromArchive(&cfg, plain); !errors.Is(err, ErrRemoveActive) {
+	writeCandidateArchive(t, plain, "1234abc", "fixture", "")
+	if _, err := InstallFromArchive(&cfg, plain, nil); !errors.Is(err, ErrRemoveActive) {
 		t.Fatalf("replaced the active compatibility provider with a package lacking the mode: %v", err)
+	}
+	if err := os.Rename(dir, dir+replaceSuffix); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InstallFromArchive(&cfg, plain, nil); !errors.Is(err, ErrRemoveActive) {
+		t.Fatalf("replaced the recovered provider of the active compatibility mode: %v", err)
 	}
 	cfg.ActiveRuntime = ""
 	got, err := ResolveActive(&cfg)
@@ -193,7 +199,7 @@ func TestWire2ReservedSelectionCannotBeInstalledAsAPackage(t *testing.T) {
 	cfg := config.Config{DataRoot: t.TempDir()}
 	archive := filepath.Join(t.TempDir(), "standalone.tar.zst")
 	writeTestTarZst(t, archive, []tarEntry{{name: "manifest.json", body: `{"commit":"1234abc-wire2"}`}})
-	if _, err := InstallFromArchive(&cfg, archive); err == nil {
+	if _, err := InstallFromArchive(&cfg, archive, nil); err == nil {
 		t.Fatal("accepted a physical package under a reserved compatibility ID")
 	}
 }
@@ -235,9 +241,9 @@ func TestOrdinaryArchiveInstallAndReplaceDoNotNeedAReadableSelection(t *testing.
 		t.Fatal(err)
 	}
 	archive := filepath.Join(t.TempDir(), "ordinary.tar.zst")
-	writeTestTarZst(t, archive, []tarEntry{{name: "manifest.json", body: `{"commit":"candidate"}`}})
+	writeCandidateArchive(t, archive, "candidate", "fixture", "")
 	for range 2 {
-		got, err := InstallFromArchive(&cfg, archive)
+		got, err := InstallFromArchive(&cfg, archive, nil)
 		if err != nil || got.Commit != "candidate" {
 			t.Fatalf("archive installation should succeed before activation: %v, %v", got, err)
 		}
@@ -263,13 +269,13 @@ func TestReplacementUsesSavedModeWhenExistingReceiptIsMissingOrBroken(t *testing
 				t.Fatal(err)
 			}
 			archive := filepath.Join(t.TempDir(), "replacement.tar.zst")
-			writeTestTarZst(t, archive, []tarEntry{{name: "manifest.json", body: `{"commit":"1234abc"}`}})
+			writeCandidateArchive(t, archive, "1234abc", "fixture", "")
 			saved := cfg
 			saved.ActiveRuntime = DefaultKind + "/" + id + wire2Suffix
 			if err := config.Save("", &saved); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := InstallFromArchive(&cfg, archive); !errors.Is(err, ErrRemoveActive) {
+			if _, err := InstallFromArchive(&cfg, archive, nil); !errors.Is(err, ErrRemoveActive) {
 				t.Fatalf("overwrote disk-selected provider: %v", err)
 			}
 			if _, err := os.Stat(marker); err != nil {
@@ -278,7 +284,7 @@ func TestReplacementUsesSavedModeWhenExistingReceiptIsMissingOrBroken(t *testing
 			if err := os.WriteFile(filepath.Join(cfg.DataRoot, "reims-go.json"), []byte("{"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := InstallFromArchive(&cfg, archive); err == nil {
+			if _, err := InstallFromArchive(&cfg, archive, nil); err == nil {
 				t.Fatal("ambiguous existing installation was replaced without a readable selection")
 			}
 			if _, err := os.Stat(marker); err != nil {
@@ -289,7 +295,7 @@ func TestReplacementUsesSavedModeWhenExistingReceiptIsMissingOrBroken(t *testing
 			if err := config.Save("", &saved); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := InstallFromArchive(&cfg, archive); err != nil {
+			if _, err := InstallFromArchive(&cfg, archive, nil); err != nil {
 				t.Fatalf("old in-memory selection blocked repair: %v", err)
 			}
 		})

@@ -48,7 +48,6 @@ var oversizeGoFiles = map[string]int{
 	"internal/plugin/scanner.go":                          1045,
 	"internal/plugin/types.go":                            836,
 	"internal/qmp/migrate_test.go":                        1114,
-	"internal/runtime/runtime.go":                         873,
 	"pkg/pluginsdk/sdk.go":                                878,
 }
 

@@ -12,11 +12,32 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/macos/guest"
+	"github.com/Nwflower/reims-go/internal/macos/stambhadriver"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	"github.com/Nwflower/reims-go/internal/plugin/market"
+	rt "github.com/Nwflower/reims-go/internal/runtime"
 	"github.com/Nwflower/reims-go/internal/version"
 )
+
+func installRuntimeArchive(cfg *config.Config, path string) (*rt.Installed, error) {
+	return rt.InstallFromArchive(cfg, path, func(kind string) ([]string, error) {
+		if kind == rt.StambhaKind {
+			return stambhadriver.StambhaRuntimeFiles(), nil
+		}
+		mgr, _, err := openCLIPluginManager(cfg, false)
+		if err != nil {
+			return nil, err
+		}
+		defer mgr.Close()
+		for _, contribution := range mgr.Registry().RuntimeKinds() {
+			if contribution.Kind == kind {
+				return contribution.RequiredFiles, nil
+			}
+		}
+		return nil, nil
+	})
+}
 
 func openCLIPluginManager(cfg *config.Config, safeMode bool) (*plugin.Manager, *driver.Router, error) {
 	if err := guest.MigrateFiles(cfg.DataRoot); err != nil {

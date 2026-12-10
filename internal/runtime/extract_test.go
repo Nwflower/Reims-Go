@@ -113,7 +113,7 @@ func TestInstallFromArchiveTarZstPureGo(t *testing.T) {
 	// Isolate PATH so the test proves no external tar or zstd binary is invoked.
 	t.Setenv("PATH", "")
 
-	inst, err := InstallFromArchive(cfg, archivePath)
+	inst, err := InstallFromArchive(cfg, archivePath, nil)
 	if err != nil {
 		t.Fatalf("InstallFromArchive failed: %v", err)
 	}
@@ -230,5 +230,88 @@ func TestExtractTarZstHardlinkWithinDest(t *testing.T) {
 	}
 	if string(got) != "hello" {
 		t.Fatalf("hardlink content = %q, want hello", string(got))
+	}
+}
+
+func writeCandidateArchive(t *testing.T, archive, id, generation, missing string) {
+	t.Helper()
+	m := Manifest{Commit: id, SHA256: map[string]string{}}
+	var entries []tarEntry
+	for _, name := range []string{"bin/reims-ctl.exe", "qemu/bin/qemu-system-x86_64.exe"} {
+		if name == missing {
+			continue
+		}
+		body := generation + "/" + name
+		entries = append(entries, tarEntry{name: name, body: body})
+		m.SHA256[name] = sha256Hex(body)
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestTarZst(t, archive, append(entries, tarEntry{name: "manifest.json", body: string(raw)}))
+}
+
+func TestIncompleteSameIDArchivePreservesRuntime(t *testing.T) {
+	const id = "1234abc"
+	for _, missing := range []string{"bin/reims-ctl.exe", "qemu/bin/qemu-system-x86_64.exe"} {
+		t.Run(missing, func(t *testing.T) {
+			cfg := config.Config{DataRoot: t.TempDir()}
+			archive := filepath.Join(t.TempDir(), "candidate.tar.zst")
+			writeCandidateArchive(t, archive, id, "old", "")
+			old, err := InstallFromArchive(&cfg, archive, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := Activate(t.Context(), &cfg, id, nil); err != nil {
+				t.Fatal(err)
+			}
+			writeCandidateArchive(t, archive, id, "new", missing)
+			if got, err := InstallFromArchive(&cfg, archive, nil); got != nil || err == nil || !strings.Contains(err.Error(), missing) {
+				t.Fatalf("install missing %s = %+v, %v", missing, got, err)
+			}
+			for rel, expected := range old.Manifest.SHA256 {
+				hash, err := fileSHA256(filepath.Join(old.Dir, filepath.FromSlash(rel)))
+				if err != nil || hash != expected {
+					t.Fatalf("%s = %s, %v; want %s", rel, hash, err, expected)
+				}
+			}
+			reopened, err := config.LoadExisting(filepath.Join(cfg.DataRoot, "reims-go.json"))
+			if err != nil || reopened.ActiveRuntime != id {
+				t.Fatalf("saved selection = %+v, %v", reopened, err)
+			}
+			active, err := ResolveActive(reopened)
+			if err != nil || active.Dir != old.Dir || !active.Active {
+				t.Fatalf("active = %+v, %v", active, err)
+			}
+			if _, err := os.Lstat(old.Dir + replaceSuffix); !os.IsNotExist(err) {
+				t.Fatalf("unexpected backup after rejection: %v", err)
+			}
+		})
+	}
+}
+
+func TestInstallRejectsInvalidRequiredFiles(t *testing.T) {
+	const name = "bin/reims-ctl.exe"
+	for _, tc := range []struct {
+		label string
+		entry tarEntry
+	}{
+		{label: "empty", entry: tarEntry{name: name}},
+		{label: "directory", entry: tarEntry{name: name, typeflag: tar.TypeDir}},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			cfg := config.Config{DataRoot: t.TempDir()}
+			archive := filepath.Join(t.TempDir(), "candidate.tar.zst")
+			writeTestTarZst(t, archive, []tarEntry{
+				{name: "manifest.json", body: `{"commit":"candidate"}`},
+				{name: "qemu/bin/qemu-system-x86_64.exe", body: "qemu"},
+				{name: "bin/", typeflag: tar.TypeDir},
+				tc.entry,
+			})
+			if _, err := InstallFromArchive(&cfg, archive, nil); err == nil || !strings.Contains(err.Error(), "invalid required file "+name) {
+				t.Fatalf("install = %v, want invalid required file %s", err, name)
+			}
+		})
 	}
 }

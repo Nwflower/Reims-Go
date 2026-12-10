@@ -380,7 +380,7 @@ func cmdRuntime(cfg *config.Config, loc i18n.Locale, args []string) error {
 		if len(args) < 2 {
 			return fmt.Errorf("usage: reims-go runtime install <archive.tar.zst|zip>")
 		}
-		inst, err := rt.InstallFromArchive(cfg, args[1])
+		inst, err := installRuntimeArchive(cfg, args[1])
 		if err != nil {
 			if errors.Is(err, rt.ErrRuntimeInUse) {
 				return i18n.NewCodedError(loc, "E_RUNTIME_IN_USE", "runtime.install_in_use", nil, err)

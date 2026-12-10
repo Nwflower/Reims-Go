@@ -18,12 +18,27 @@ import (
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/macos/guest"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
+	"github.com/Nwflower/reims-go/internal/macos/stambhadriver"
 	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/packetbridge"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 )
+
+func (a *App) runtimeRequirements(kind string) ([]string, error) {
+	if kind == rt.StambhaKind {
+		return stambhadriver.StambhaRuntimeFiles(), nil
+	}
+	a.mu.Lock()
+	registry := a.runtimeKinds
+	a.mu.Unlock()
+	if registry == nil {
+		return nil, nil
+	}
+	spec, _ := registry.Get(kind)
+	return spec.RequiredFiles, nil
+}
 
 // requireMacOSEnabled refuses native macOS flows while the user has disabled
 // macOS VM Support: its VMs then show as driver_unavailable, and the native

@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 0,
+  "authors": ["reiasu2"],
+  "zh": "导入运行时前检查必需文件，替换中断后重新打开数据目录时自动恢复运行时。",
+  "en": "Check required files before importing a runtime and recover interrupted replacements when the data folder reopens."
+}

@@ -11,8 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/datamigrate"
 	"github.com/Nwflower/reims-go/internal/filelock"
+	rt "github.com/Nwflower/reims-go/internal/runtime"
 )
 
 func writeStamp(t *testing.T, dir string, raw string) {
@@ -52,6 +54,7 @@ func assertUntouched(t *testing.T, dir string, before map[string]string) {
 func TestNewerFolderOpensReadOnlyAndUntouched(t *testing.T) {
 	dir := t.TempDir()
 	writeStamp(t, dir, `{"data_version": 999}`)
+	writeRuntimeBackup(t, dir)
 	before := snapshot(t, dir)
 
 	st := Open(dir, "0.2.12")
@@ -187,4 +190,180 @@ func TestHeldLockOpensReadOnlyBusy(t *testing.T) {
 	if st := Open(dir, "0.2.12"); !st.ReadOnly || st.Reason != ReasonBusy {
 		t.Fatalf("Open = %+v, want read-only busy", st)
 	}
+}
+
+func TestOpenRecoversRuntimeAtRenameBoundaries(t *testing.T) {
+	const id = "1234abc"
+	for _, kind := range []string{rt.DefaultKind, "plugin-demo"} {
+		for _, boundary := range []string{"before-first", "after-first", "after-second", "after-cleanup"} {
+			t.Run(kind+"/"+boundary, func(t *testing.T) {
+				cfg := config.Config{DataRoot: t.TempDir(), ActiveRuntime: id}
+				parent := cfg.RuntimesDir()
+				if kind != rt.DefaultKind {
+					parent = filepath.Join(parent, kind)
+					cfg.ActiveRuntime = kind + "/" + id
+				}
+				if st := Open(cfg.DataRoot, "1.0.0"); st.ReadOnly {
+					t.Fatal(st)
+				}
+				if err := config.Save("", &cfg); err != nil {
+					t.Fatal(err)
+				}
+				final := filepath.Join(parent, id)
+				backup := final + ".replace.tmp"
+				staged := filepath.Join(cfg.RuntimesDir(), "install-123.tmp", "bundle")
+				write := func(dir, commit, generation string) {
+					t.Helper()
+					data, err := json.Marshal(rt.Manifest{Kind: kind, Commit: commit, BuiltAt: generation})
+					if err != nil {
+						t.Fatal(err)
+					}
+					for rel, body := range map[string]string{
+						"manifest.json": string(data), "bin/reims-ctl.exe": generation,
+						"qemu/bin/qemu-system-x86_64.exe": generation,
+					} {
+						path := filepath.Join(dir, filepath.FromSlash(rel))
+						if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				write(final, id, "old")
+				write(staged, id, "new")
+				unrelated := filepath.Join(parent, "stray.replace.tmp")
+				write(unrelated, "different", "keep")
+				if boundary != "before-first" {
+					if err := os.Rename(final, backup); err != nil {
+						t.Fatal(err)
+					}
+				}
+				want := "old"
+				if boundary == "after-second" || boundary == "after-cleanup" {
+					if err := os.Rename(staged, final); err != nil {
+						t.Fatal(err)
+					}
+					want = "new"
+				}
+				if boundary == "after-cleanup" {
+					if err := os.RemoveAll(backup); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for range 2 {
+					if st := Open(cfg.DataRoot, "1.0.0"); st.ReadOnly {
+						t.Fatal(st)
+					}
+					current, err := config.LoadExisting(filepath.Join(cfg.DataRoot, "reims-go.json"))
+					if err != nil || current.ActiveRuntime != cfg.ActiveRuntime {
+						t.Fatalf("saved selection = %+v, %v", current, err)
+					}
+					list, err := rt.List(current)
+					if err != nil || len(list) != 1 || list[0].Dir != final || !list[0].Active {
+						t.Fatalf("inventory = %+v, %v", list, err)
+					}
+					active, err := rt.ResolveForKind(current, kind)
+					if err != nil || active.Dir != final || active.Manifest.BuiltAt != want {
+						t.Fatalf("active = %+v, %v; want generation %s", active, err, want)
+					}
+					for _, rel := range []string{"bin/reims-ctl.exe", "qemu/bin/qemu-system-x86_64.exe"} {
+						data, err := os.ReadFile(filepath.Join(final, filepath.FromSlash(rel)))
+						if err != nil || string(data) != want {
+							t.Fatalf("%s = %q, %v; want %s", rel, data, err, want)
+						}
+					}
+					if _, err := os.Lstat(backup); !os.IsNotExist(err) {
+						t.Fatalf("backup after discovery: %v", err)
+					}
+					if _, err := os.Stat(filepath.Join(unrelated, "manifest.json")); err != nil {
+						t.Fatal(err)
+					}
+					if want == "old" {
+						if _, err := os.Stat(filepath.Join(staged, "manifest.json")); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestRecoverRuntimeDuringMigrationAndExplicitOpen(t *testing.T) {
+	for _, entry := range []string{"migration", "explicit", "move"} {
+		t.Run(entry, func(t *testing.T) {
+			dir := t.TempDir()
+			if entry != "migration" {
+				if st := Open(dir, "1.0.0"); st.ReadOnly {
+					t.Fatal(st)
+				}
+			}
+			final := writeRuntimeBackup(t, dir)
+			var st Status
+			switch entry {
+			case "migration":
+				st = Open(dir, "1.0.0")
+				if len(st.Migrated) == 0 {
+					t.Fatal("folder was not migrated")
+				}
+			case "explicit":
+				status, release, err := OpenForUse(dir, "1.0.0", "en-US")
+				if err != nil || release == nil {
+					t.Fatalf("explicit open = %+v, %v", status, err)
+				}
+				defer release()
+				st = status
+			case "move":
+				root, err := os.OpenRoot(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer root.Close()
+				release, err := config.LockDataFolder(root, true, config.MigrationBusy("en-US"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer release()
+				st = OpenLocked(dir, "1.0.0")
+			}
+			if st.ReadOnly {
+				t.Fatal(st)
+			}
+			if _, err := os.Stat(filepath.Join(final, "manifest.json")); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestOpenReportsRuntimeRecoveryLockError(t *testing.T) {
+	dir := t.TempDir()
+	if st := Open(dir, "1.0.0"); st.ReadOnly {
+		t.Fatal(st)
+	}
+	final := writeRuntimeBackup(t, dir)
+	if err := os.Mkdir(filepath.Join(filepath.Dir(final), ".reims-go-runtime.lock"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshot(t, dir)
+	st := Open(dir, "1.0.0")
+	if !st.ReadOnly || st.Reason != ReasonMigrationFailed || st.Detail == "" {
+		t.Fatalf("open = %+v, want runtime lock failure", st)
+	}
+	assertUntouched(t, dir, before)
+}
+
+func writeRuntimeBackup(t *testing.T, dir string) string {
+	t.Helper()
+	final := filepath.Join(dir, "runtimes", "candidate")
+	backup := final + ".replace.tmp"
+	if err := os.MkdirAll(backup, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(backup, "manifest.json"), []byte(`{"commit":"candidate"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return final
 }

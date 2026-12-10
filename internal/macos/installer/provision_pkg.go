@@ -128,28 +128,6 @@ func HasProvisionImage(vmDir string) bool {
 	return err == nil && !st.IsDir() && st.Size() > 0
 }
 
-func provisionMarkerExists(vmDir, name string) bool {
-	if strings.TrimSpace(vmDir) == "" {
-		return false
-	}
-	st, err := os.Stat(filepath.Join(vmDir, name))
-	return err == nil && !st.IsDir()
-}
-
-func writeProvisionMarker(vmDir, name string) {
-	if strings.TrimSpace(vmDir) == "" {
-		return
-	}
-	_ = os.WriteFile(filepath.Join(vmDir, name), []byte("1\n"), 0o600)
-}
-
-func removeProvisionMarker(vmDir, name string) {
-	if strings.TrimSpace(vmDir) == "" {
-		return
-	}
-	_ = os.Remove(filepath.Join(vmDir, name))
-}
-
 // HasProvisionStagedMarker reports whether a freshly staged REIMSPROV image is
 // waiting for its first boot (even when the VM has no installer or recovery
 // marker yet).
@@ -185,72 +163,6 @@ func HasProvisionReadyMarker(vmDir string) bool {
 // ClearProvisionReadyMarker removes any persisted provision-ready marker.
 func ClearProvisionReadyMarker(vmDir string) {
 	removeProvisionMarker(vmDir, provisionReadyMarkerFilename)
-}
-
-// SecureRemoveProvisionImage overwrites <vmDir>/.reims-go-provision.img with
-// zeros and removes it so password hashes and per-VM tokens do not linger after
-// finish_install or VM deletion. If removal fails (for example while QEMU holds
-// the file open on Windows), a pending-wipe marker is written so the next cold
-// start retries wiping and never re-attaches the image.
-func SecureRemoveProvisionImage(vmDir string) error {
-	ClearProvisionStagedMarker(vmDir)
-	ClearProvisionReadyMarker(vmDir)
-	p := ProvisionImagePath(vmDir)
-	if p == "" {
-		return nil
-	}
-	st, err := os.Stat(p)
-	if err != nil {
-		if os.IsNotExist(err) {
-			removeProvisionMarker(vmDir, provisionWipePendingFilename)
-			return nil
-		}
-		writeProvisionMarker(vmDir, provisionWipePendingFilename)
-		return err
-	}
-	if !st.IsDir() && st.Size() > 0 {
-		_ = os.Chmod(p, 0o600)
-		f, err := os.OpenFile(p, os.O_WRONLY, 0)
-		if err != nil {
-			writeProvisionMarker(vmDir, provisionWipePendingFilename)
-			return fmt.Errorf("open provisioning image for secure wipe: %w", err)
-		}
-		zeros := make([]byte, 64*1024)
-		rem := st.Size()
-		var wipeErr error
-		for rem > 0 {
-			n := int64(len(zeros))
-			if rem < n {
-				n = rem
-			}
-			written, werr := f.Write(zeros[:n])
-			if werr != nil {
-				wipeErr = fmt.Errorf("overwrite provisioning image: %w", werr)
-				break
-			}
-			rem -= int64(written)
-		}
-		if wipeErr == nil {
-			if serr := f.Sync(); serr != nil {
-				wipeErr = fmt.Errorf("sync wiped provisioning image: %w", serr)
-			}
-		}
-		if cerr := f.Close(); cerr != nil && wipeErr == nil {
-			wipeErr = fmt.Errorf("close wiped provisioning image: %w", cerr)
-		}
-		if wipeErr != nil {
-			// Refuse to unlink an unwiped credential image; mark wipe-pending
-			// so the next cold start retries full overwrite before deletion.
-			writeProvisionMarker(vmDir, provisionWipePendingFilename)
-			return wipeErr
-		}
-	}
-	if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
-		writeProvisionMarker(vmDir, provisionWipePendingFilename)
-		return err
-	}
-	removeProvisionMarker(vmDir, provisionWipePendingFilename)
-	return nil
 }
 
 // BuildProvisionDiskImage validates cfg, derives the macOS SALTED-SHA512-PBKDF2

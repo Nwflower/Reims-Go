@@ -201,6 +201,38 @@ func isExistingDir(dir string) bool {
 	return err == nil && info.IsDir()
 }
 
+type vmOwnedFilesConfig struct {
+	Disk         string `toml:"disk"`
+	OpenCore     string `toml:"opencore"`
+	FirmwareCode string `toml:"firmware_code"`
+	FirmwareVars string `toml:"firmware_vars"`
+	Installer    string `toml:"installer"`
+	Q35          *struct {
+		OpenCore     string `toml:"opencore"`
+		FirmwareCode string `toml:"firmware_code"`
+		FirmwareVars string `toml:"firmware_vars"`
+		Installer    string `toml:"installer"`
+	} `toml:"q35"`
+	Vmapple *struct {
+		Aux string `toml:"aux"`
+	} `toml:"vmapple"`
+}
+
+func resolveVMConfigPath(dir, raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if IsWindowsRawDevicePath(raw) {
+		return strings.TrimRight(strings.ReplaceAll(raw, "/", `\`), `\`)
+	}
+	p := filepath.FromSlash(raw)
+	if filepath.IsAbs(p) {
+		return filepath.Clean(p)
+	}
+	return filepath.Clean(filepath.Join(dir, p))
+}
+
 // vmSystemDisk mirrors reims-ctl's Vm::disk, which resolves relative paths
 // against the registered VM directory.
 func vmSystemDisk(dir string) (string, error) {
@@ -217,8 +249,47 @@ func vmSystemDisk(dir string) (string, error) {
 	if strings.TrimSpace(vm.Disk) == "" {
 		return "", fmt.Errorf("VM config in %s has no system disk", dir)
 	}
-	if filepath.IsAbs(vm.Disk) {
-		return filepath.Clean(vm.Disk), nil
+	return resolveVMConfigPath(dir, vm.Disk), nil
+}
+
+// vmOwnedFiles mirrors reims-ctl's Vm::files (crates/reims-ctl/src/vm.rs),
+// returning all configured paths used by the VM (system disk, OpenCore,
+// firmware code/vars, installer media, and vmapple auxiliary files).
+func vmOwnedFiles(dir string) []string {
+	raw, err := readVMMetadata(filepath.Join(dir, "vm.toml"))
+	if err != nil {
+		return nil
 	}
-	return filepath.Join(dir, vm.Disk), nil
+	var cfg vmOwnedFilesConfig
+	if err := toml.Unmarshal(raw, &cfg); err != nil {
+		return nil
+	}
+	var files []string
+	add := func(rawPath string) {
+		if resolved := resolveVMConfigPath(dir, rawPath); resolved != "" {
+			files = append(files, resolved)
+		}
+	}
+	add(cfg.Disk)
+	add(cfg.OpenCore)
+	add(cfg.FirmwareCode)
+	add(cfg.FirmwareVars)
+	add(cfg.Installer)
+	if cfg.Q35 != nil {
+		add(cfg.Q35.OpenCore)
+		add(cfg.Q35.FirmwareCode)
+		add(cfg.Q35.FirmwareVars)
+		add(cfg.Q35.Installer)
+	}
+	if cfg.Vmapple != nil {
+		auxRaw := strings.TrimSpace(cfg.Vmapple.Aux)
+		if auxRaw == "" {
+			auxRaw = "aux.img"
+		}
+		if aux := resolveVMConfigPath(dir, auxRaw); aux != "" {
+			trimmed := aux + ".trimmed"
+			files = append(files, aux, trimmed, filepath.Join(filepath.Dir(trimmed), "config.cpio"))
+		}
+	}
+	return files
 }

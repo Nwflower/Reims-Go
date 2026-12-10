@@ -3,6 +3,7 @@ package lifecycle
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 
@@ -157,15 +158,25 @@ func (s *Service) Delete(ctx context.Context, ref driver.VMRef, keepFiles bool, 
 	return s.DeleteResolved(ctx, d, vm, keepFiles, stdout, stderr)
 }
 
+type vmDeletedError interface {
+	error
+	VMDeleted() bool
+}
+
+func isDeletedDespiteError(err error) bool {
+	var deletedErr vmDeletedError
+	return errors.As(err, &deletedErr) && deletedErr.VMDeleted()
+}
+
 // DeleteResolved uses the VM resolved for the caller's deletion flow.
 func (s *Service) DeleteResolved(ctx context.Context, d driver.Driver, vm driver.VMInfo, keepFiles bool, stdout, stderr io.Writer) error {
-	if err := d.Delete(ctx, vm.Name, keepFiles, stdout, stderr); err != nil {
-		return err
+	err := d.Delete(ctx, vm.Name, keepFiles, stdout, stderr)
+	if err == nil || isDeletedDespiteError(err) {
+		if s.reg != nil {
+			s.reg.Hooks().DispatchObserve(plugin.EventVMDeleted, plugin.VMEventPayload{VMName: vm.Name, VMDir: vm.Directory, DriverID: d.ID()})
+		}
 	}
-	if s.reg != nil {
-		s.reg.Hooks().DispatchObserve(plugin.EventVMDeleted, plugin.VMEventPayload{VMName: vm.Name, VMDir: vm.Directory, DriverID: d.ID()})
-	}
-	return nil
+	return err
 }
 
 func (s *Service) Stop(ctx context.Context, ref driver.VMRef, force bool, stdout, stderr io.Writer) error {

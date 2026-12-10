@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -23,6 +24,7 @@ type testDriver struct {
 	lastResumeEnv                      []string
 	storageCalls                       []string
 	deletedName                        string
+	deleteFn                           func(ctx context.Context, name string, keepFiles bool) error
 }
 
 func (d *testDriver) ID() string                                    { return d.id }
@@ -62,8 +64,11 @@ func (d *testDriver) Stop(context.Context, string, bool, io.Writer, io.Writer) e
 	d.stops++
 	return nil
 }
-func (d *testDriver) Delete(_ context.Context, name string, _ bool, _, _ io.Writer) error {
+func (d *testDriver) Delete(ctx context.Context, name string, keepFiles bool, _, _ io.Writer) error {
 	d.deletedName = name
+	if d.deleteFn != nil {
+		return d.deleteFn(ctx, name, keepFiles)
+	}
 	return nil
 }
 
@@ -277,4 +282,127 @@ func TestSuspendResumeDiscardRouting(t *testing.T) {
 	if !seen[plugin.EventVMBeforeStop] || !seen[plugin.EventVMAfterStop] || !seen[plugin.EventVMAfterStart] || seenQMP != "unix:/tmp/reboot.sock" {
 		t.Fatalf("events=%v qmp=%q", seen, seenQMP)
 	}
+}
+
+type testPostUnregisterWipeError struct {
+	err error
+}
+
+func (e *testPostUnregisterWipeError) Error() string   { return e.err.Error() }
+func (e *testPostUnregisterWipeError) Unwrap() error   { return e.err }
+func (e *testPostUnregisterWipeError) VMDeleted() bool { return e != nil }
+
+func TestDeleteEventOnPreUnregisterRejectVsPostUnregisterCleanupFailure(t *testing.T) {
+	t.Run("rejected_before_unregister_emits_no_event", func(t *testing.T) {
+		reg := plugin.NewRegistry(nil)
+		vmDir := t.TempDir()
+		wantErr := errors.New("backing disk in use by child")
+		drv := &testDriver{
+			id:  "test.driver.macos",
+			vms: []driver.VMInfo{{Name: "parent", DriverID: "test.driver.macos", Directory: vmDir, State: "stopped"}},
+			deleteFn: func(context.Context, string, bool) error {
+				return wantErr
+			},
+		}
+		registerTestDriver(t, reg, drv)
+
+		deletedCh := make(chan plugin.VMEventPayload, 2)
+		if err := reg.Register(plugin.PluginDef{
+			Manifest: plugin.Manifest{ID: "vendor.delete.observer", Version: "1.0.0"}, Desired: true,
+			Activate: func(_ context.Context, sc *plugin.Scope) error {
+				sc.Registry().Hooks().Subscribe(sc, plugin.HookRegistration{
+					Event: plugin.EventVMDeleted,
+					Handler: func(_ context.Context, payload any) (any, error) {
+						if p, ok := payload.(plugin.VMEventPayload); ok {
+							deletedCh <- p
+						}
+						return nil, nil
+					},
+				})
+				return nil
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		reg.Reconcile(context.Background())
+
+		svc := New(reg, driver.NewRouter(reg, nil), nil)
+		err := svc.Delete(context.Background(), driver.NewVMRef(drv.id, "parent"), true, io.Discard, io.Discard)
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("Delete err = %v, want %v", err, wantErr)
+		}
+		select {
+		case ev := <-deletedCh:
+			t.Fatalf("unexpected vm.deleted event on pre-unregister rejection: %+v", ev)
+		case <-time.After(100 * time.Millisecond):
+		}
+		vms, listErr := svc.List(context.Background())
+		if listErr != nil || len(vms) != 1 || vms[0].Name != "parent" {
+			t.Fatalf("VM should remain registered after rejection: vms=%+v err=%v", vms, listErr)
+		}
+	})
+
+	t.Run("wipe_failed_after_unregister_emits_vm_deleted_and_returns_error", func(t *testing.T) {
+		reg := plugin.NewRegistry(nil)
+		vmDir := t.TempDir()
+		wipeErr := errors.New("sharing violation wiping provisioning media")
+		var drv *testDriver
+		drv = &testDriver{
+			id:  "test.driver.macos",
+			vms: []driver.VMInfo{{Name: "parent", DriverID: "test.driver.macos", Directory: vmDir, State: "stopped"}},
+			deleteFn: func(_ context.Context, name string, keepFiles bool) error {
+				if !keepFiles {
+					t.Fatal("expected keepFiles=true")
+				}
+				drv.vms = nil
+				return &testPostUnregisterWipeError{err: wipeErr}
+			},
+		}
+		registerTestDriver(t, reg, drv)
+
+		deletedCh := make(chan plugin.VMEventPayload, 2)
+		if err := reg.Register(plugin.PluginDef{
+			Manifest: plugin.Manifest{ID: "vendor.delete.observer", Version: "1.0.0"}, Desired: true,
+			Activate: func(_ context.Context, sc *plugin.Scope) error {
+				sc.Registry().Hooks().Subscribe(sc, plugin.HookRegistration{
+					Event: plugin.EventVMDeleted,
+					Handler: func(_ context.Context, payload any) (any, error) {
+						if p, ok := payload.(plugin.VMEventPayload); ok {
+							deletedCh <- p
+						}
+						return nil, nil
+					},
+				})
+				return nil
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		reg.Reconcile(context.Background())
+
+		svc := New(reg, driver.NewRouter(reg, nil), nil)
+		err := svc.Delete(context.Background(), driver.NewVMRef(drv.id, "parent"), true, io.Discard, io.Discard)
+		if !errors.Is(err, wipeErr) {
+			t.Fatalf("Delete err = %v, want %v", err, wipeErr)
+		}
+
+		select {
+		case ev := <-deletedCh:
+			if ev.VMName != "parent" || ev.VMDir != vmDir || ev.DriverID != drv.id {
+				t.Fatalf("unexpected vm.deleted payload: %+v", ev)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for vm.deleted event after post-unregister wipe failure")
+		}
+		select {
+		case extra := <-deletedCh:
+			t.Fatalf("expected exactly 1 vm.deleted event, got extra: %+v", extra)
+		case <-time.After(100 * time.Millisecond):
+		}
+
+		vms, listErr := svc.List(context.Background())
+		if listErr != nil || len(vms) != 0 {
+			t.Fatalf("VM should be unregistered after post-unregister wipe failure: vms=%+v err=%v", vms, listErr)
+		}
+	})
 }

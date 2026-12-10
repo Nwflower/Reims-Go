@@ -267,3 +267,38 @@ func TestFinishWritesRetryAfterFullQueueCancel(t *testing.T) {
 		<-readerDone
 	})
 }
+
+func TestWriteFailureSealsBeforeWriterDone(t *testing.T) {
+	for range 64 {
+		stdout, childOut := io.Pipe()
+		childIn, stdin := io.Pipe()
+		conn := NewRPCConn(stdout, stdin)
+
+		if err := conn.Notify(t.Context(), "test/first", nil); err != nil {
+			t.Fatal(err)
+		}
+
+		resCh := make(chan error, 2)
+		go func() {
+			<-conn.WriterDone()
+			resCh <- conn.Notify(t.Context(), "test/late", nil)
+			resCh <- conn.FinishWrites(t.Context())
+		}()
+
+		if err := childIn.Close(); err != nil {
+			t.Fatal(err)
+		}
+		notifyErr := <-resCh
+		finishErr := <-resCh
+		_ = childOut.Close()
+		<-conn.Done()
+		_ = stdin.Close()
+
+		if !errors.Is(notifyErr, errRPCWriteClosed) {
+			t.Fatalf("Notify after WriterDone returned %v, want write side closed", notifyErr)
+		}
+		if !errors.Is(finishErr, io.ErrClosedPipe) {
+			t.Fatalf("FinishWrites after write failure returned %v, want pipe error", finishErr)
+		}
+	}
+}

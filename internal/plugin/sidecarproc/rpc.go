@@ -261,9 +261,15 @@ func (c *RPCConn) FinishWrites(ctx context.Context) error {
 func (c *RPCConn) WriterDone() <-chan struct{} { return c.writeDone }
 
 func (c *RPCConn) writeLoop() {
-	c.writeErr = c.writeFrames()
+	err := c.writeFrames()
+	c.writeMu.Lock()
+	if !c.writesSealed() {
+		close(c.writeSealed)
+	}
+	c.writeErr = err
 	close(c.writeDone)
-	if c.writeErr != nil {
+	c.writeMu.Unlock()
+	if err != nil {
 		c.Close()
 	}
 }

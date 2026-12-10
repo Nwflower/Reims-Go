@@ -191,7 +191,7 @@ func TestReplaceRuntimeRecoversBackupAndRollsBack(t *testing.T) {
 	finalDir := filepath.Join(root, "installed")
 	backup := finalDir + ".replace.tmp"
 	writeFakeRuntime(t, backup, Manifest{SchemaVersion: 2, Commit: "installed"})
-	if err := recoverReplacement(finalDir, DefaultKind); err != nil {
+	if err := recoverReplacement(root, finalDir, DefaultKind); err != nil {
 		t.Fatal(err)
 	}
 	if err := replaceRuntimeDirectory(filepath.Join(root, "missing-bundle"), finalDir); err == nil {

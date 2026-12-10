@@ -20,6 +20,10 @@ import (
 // InstallFromArchive verifies and atomically extracts a .tar.zst or .zip runtime archive.
 // The host supplies additional required files for runtime kinds it owns.
 func InstallFromArchive(cfg *config.Config, archivePath string, requirements func(string) ([]string, error)) (*Installed, error) {
+	root := cfg.RuntimesDir()
+	if err := checkRuntimeDirectory(root); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
 	if err := cfg.EnsureDirs(); err != nil {
 		return nil, err
 	}
@@ -27,16 +31,17 @@ func InstallFromArchive(cfg *config.Config, archivePath string, requirements fun
 		return nil, err
 	}
 
-	tmpDir, err := os.MkdirTemp(cfg.RuntimesDir(), "install-*.tmp")
+	tmpDir, err := os.MkdirTemp(root, "install-*.tmp")
 	if err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(tmpDir)
 
+	links := make(map[string]struct{})
 	low := strings.ToLower(archivePath)
 	switch {
 	case strings.HasSuffix(low, ".tar.zst"):
-		if err := extractTarZst(archivePath, tmpDir); err != nil {
+		if err := extractTarZst(archivePath, tmpDir, links); err != nil {
 			return nil, err
 		}
 	case strings.HasSuffix(low, ".zip"):
@@ -51,46 +56,41 @@ func InstallFromArchive(cfg *config.Config, archivePath string, requirements fun
 	if err != nil {
 		return nil, err
 	}
-	m, err := readManifest(filepath.Join(bundleDir, "manifest.json"))
-	if err != nil {
-		return nil, fmt.Errorf("read manifest.json: %w", err)
-	}
-	if m.Commit == "" {
-		return nil, errors.New("manifest.json missing commit")
-	}
 	realBundle, err := filepath.EvalSymlinks(bundleDir)
 	if err != nil {
 		return nil, err
 	}
-	for rel, expected := range m.SHA256 {
-		fp, isRoot, err := safeExtractPath(realBundle, rel)
-		if err != nil || isRoot {
-			return nil, fmt.Errorf("invalid manifest hash path %q", rel)
-		}
-		fp, err = evalWithinDest(realBundle, fp, rel)
-		if err != nil {
-			return nil, err
-		}
-		got, err := fileSHA256(fp)
-		if err != nil {
-			return nil, fmt.Errorf("hash %s: %w", rel, err)
-		}
-		if !strings.EqualFold(got, expected) {
-			return nil, fmt.Errorf("SHA256 mismatch for %s: expected %s, got %s", rel, expected, got)
-		}
+	manifestPath, err := plainArchiveFile(realBundle, "manifest.json", links, true)
+	if err != nil {
+		return nil, err
 	}
-
+	m, err := readManifest(manifestPath)
+	if err != nil {
+		return nil, fmt.Errorf("read manifest.json: %w", err)
+	}
 	kind := m.EffectiveKind()
-	if !isSafeRuntimeSegment(kind) {
+	if !isSafeRuntimeSegment(kind) || !reRuntimeKind.MatchString(kind) {
 		return nil, fmt.Errorf("invalid runtime kind %q in manifest.json", kind)
+	}
+	if m.Commit == "" {
+		return nil, errors.New("manifest.json missing commit")
 	}
 	if !isSafeRuntimeSegment(m.Commit) {
 		return nil, fmt.Errorf("invalid runtime commit %q in manifest.json", m.Commit)
+	}
+	if err := verifyArchiveHashes(realBundle, m.SHA256); err != nil {
+		return nil, err
 	}
 	if kind == DefaultKind && isBundledSelection(m.Commit) {
 		return nil, fmt.Errorf("runtime identifier %q is reserved for a bundled mode", m.Commit)
 	}
 	if m.HasCapability(wire2Capability) {
+		wire2Dir := archivePathKey(filepath.Join(realBundle, "compat", "wire2"))
+		for link := range links {
+			if isWithinDir(wire2Dir, link) {
+				return nil, fmt.Errorf("archive declares a link in the required wire-2 tree: %s", link)
+			}
+		}
 		defer verifiedWire2Trees.Delete(filepath.Join(bundleDir, "compat", "wire2"))
 		if err := releasedWire2().verifyPackage(bundleDir, m); err != nil {
 			return nil, err
@@ -111,40 +111,36 @@ func InstallFromArchive(cfg *config.Config, archivePath string, requirements fun
 	}
 	requireNonempty := kind == StambhaKind || kind == DefaultKind
 	for _, rel := range files {
-		fp, root, err := safeExtractPath(realBundle, rel)
-		if err != nil || root {
-			return nil, fmt.Errorf("invalid required file %q for %s", rel, kind)
-		}
-		resolved, err := evalWithinDest(realBundle, fp, rel)
-		if err != nil {
-			return nil, fmt.Errorf("required file %s: %w", rel, err)
-		}
-		info, err := os.Lstat(fp)
-		if err != nil {
-			return nil, fmt.Errorf("required file %s: %w", rel, err)
-		}
-		if !samePath(resolved, fp) || !info.Mode().IsRegular() || wire2Redirect(info) || requireNonempty && info.Size() == 0 {
-			return nil, fmt.Errorf("invalid required file %s for %s", rel, kind)
-		}
-	}
-	finalDir := filepath.Join(cfg.RuntimesDir(), m.Commit)
-	if !spec.Builtin {
-		kindDir := filepath.Join(cfg.RuntimesDir(), kind)
-		if err := os.MkdirAll(kindDir, 0o755); err != nil {
+		if _, err := plainArchiveFile(realBundle, rel, links, requireNonempty); err != nil {
 			return nil, err
 		}
-		finalDir = filepath.Join(kindDir, m.Commit)
 	}
-	release, err := lockRuntimeDirectories(cfg.RuntimesDir())
+	finalDir := filepath.Join(root, m.Commit)
+	if !spec.Builtin {
+		finalDir = filepath.Join(root, kind, m.Commit)
+	}
+	release, err := lockRuntimeDirectories(root)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-	if err := recoverReplacement(finalDir, kind); err != nil {
+	if err := prepareRuntimeParent(root, finalDir); err != nil {
+		return nil, err
+	}
+	if err := recoverReplacement(root, finalDir, kind); err != nil {
+		return nil, err
+	}
+	linkedReceipt, err := checkReplacementTarget(finalDir, kind, m.Commit)
+	if err != nil {
 		return nil, err
 	}
 	if !m.HasCapability(wire2Capability) && kind == DefaultKind {
 		if err := protectWire2Replacement(cfg, finalDir, m.Commit); err != nil {
+			return nil, err
+		}
+	}
+	if linkedReceipt != nil {
+		if err := materializeRuntimeReceipt(finalDir, linkedReceipt); err != nil {
 			return nil, err
 		}
 	}
@@ -162,25 +158,6 @@ func InstallFromArchive(cfg *config.Config, archivePath string, requirements fun
 		Manifest: m,
 		Spec:     spec,
 	}, nil
-}
-
-func findBundleRoot(dir string) (string, error) {
-	if _, err := os.Stat(filepath.Join(dir, "manifest.json")); err == nil {
-		return dir, nil
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return "", err
-	}
-	for _, e := range entries {
-		if e.IsDir() {
-			sub := filepath.Join(dir, e.Name())
-			if _, err := os.Stat(filepath.Join(sub, "manifest.json")); err == nil {
-				return sub, nil
-			}
-		}
-	}
-	return "", errors.New("manifest.json not found in extracted runtime archive")
 }
 
 func verifySidecarSHA256(archivePath string) error {
@@ -212,7 +189,7 @@ func fileSHA256(path string) (string, error) {
 
 // extractTarZst decompresses and extracts a .tar.zst runtime archive in pure Go
 // (no dependency on Windows tar.exe libzstd support or an external zstd binary).
-func extractTarZst(archivePath, destDir string) error {
+func extractTarZst(archivePath, destDir string, links map[string]struct{}) error {
 	f, err := os.Open(archivePath)
 	if err != nil {
 		return fmt.Errorf("open archive: %w", err)
@@ -228,7 +205,7 @@ func extractTarZst(archivePath, destDir string) error {
 	cleanDest := filepath.Clean(destDir)
 	realDest, err := filepath.EvalSymlinks(cleanDest)
 	if err != nil {
-		realDest = cleanDest
+		return err
 	}
 
 	tr := tar.NewReader(zr)
@@ -286,9 +263,11 @@ func extractTarZst(archivePath, destDir string) error {
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return err
 			}
-			if err := ensureWithinDest(realDest, filepath.Dir(target), hdr.Name); err != nil {
+			realParent, err := evalWithinDest(realDest, filepath.Dir(target), hdr.Name)
+			if err != nil {
 				return err
 			}
+			links[archivePathKey(filepath.Join(realParent, filepath.Base(target)))] = struct{}{}
 			if err := ensureWithinDest(realDest, filepath.Dir(linkTarget), hdr.Linkname); err != nil {
 				return err
 			}
@@ -311,6 +290,7 @@ func extractTarZst(archivePath, destDir string) error {
 			if err != nil {
 				return err
 			}
+			links[archivePathKey(filepath.Join(realParent, filepath.Base(target)))] = struct{}{}
 			resolved := filepath.Clean(filepath.Join(realParent, filepath.FromSlash(normLink)))
 			if !isWithinDir(realDest, resolved) {
 				return fmt.Errorf("illegal tar symlink target %q for %s", hdr.Linkname, hdr.Name)
@@ -342,8 +322,15 @@ func safeExtractPath(cleanDest, rawName string) (target string, isRoot bool, err
 	if clean == "." {
 		return cleanDest, true, nil
 	}
-	if clean == ".." || strings.HasPrefix(clean, "../") {
+	if !filepath.IsLocal(filepath.FromSlash(clean)) {
 		return "", false, fmt.Errorf("illegal tar path: %s", rawName)
+	}
+	if runtime.GOOS == "windows" {
+		for _, part := range strings.Split(clean, "/") {
+			if strings.TrimRight(part, ". ") != part {
+				return "", false, fmt.Errorf("illegal tar path: %s", rawName)
+			}
+		}
 	}
 	target = filepath.Join(cleanDest, filepath.FromSlash(clean))
 	if !isWithinDir(cleanDest, filepath.Clean(target)) {
@@ -411,11 +398,15 @@ func extractZip(archivePath, destDir string) error {
 	}
 	defer r.Close()
 	for _, f := range r.File {
-		target := filepath.Join(destDir, f.Name)
-		if !strings.HasPrefix(filepath.Clean(target), filepath.Clean(destDir)+string(os.PathSeparator)) {
+		mode := f.Mode()
+		if mode.Type() != 0 && mode.Type() != os.ModeDir {
+			return fmt.Errorf("unsupported zip entry type %s for %s", mode.Type(), f.Name)
+		}
+		target, root, err := safeExtractPath(destDir, f.Name)
+		if err != nil || root && !mode.IsDir() {
 			return fmt.Errorf("illegal zip path: %s", f.Name)
 		}
-		if f.FileInfo().IsDir() {
+		if mode.IsDir() {
 			if err := os.MkdirAll(target, 0o755); err != nil {
 				return err
 			}

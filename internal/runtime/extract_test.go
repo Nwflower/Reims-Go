@@ -193,7 +193,7 @@ func TestExtractTarZstRejectsTraversalAndEscapes(t *testing.T) {
 			if err := os.MkdirAll(destDir, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			err := extractTarZst(archivePath, destDir)
+			err := extractTarZst(archivePath, destDir, make(map[string]struct{}))
 			if err == nil {
 				t.Fatalf("expected error for %s, got nil", tc.name)
 			}
@@ -209,7 +209,7 @@ func TestExtractTarZstCorruptArchive(t *testing.T) {
 	if err := os.WriteFile(archivePath, []byte("not a valid zstd stream"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := extractTarZst(archivePath, t.TempDir()); err == nil {
+	if err := extractTarZst(archivePath, t.TempDir(), make(map[string]struct{})); err == nil {
 		t.Fatal("expected error for corrupt archive, got nil")
 	}
 }
@@ -221,7 +221,7 @@ func TestExtractTarZstHardlinkWithinDest(t *testing.T) {
 		{name: "bundle/b.txt", typeflag: tar.TypeLink, linkname: "bundle/a.txt"},
 	})
 	destDir := t.TempDir()
-	if err := extractTarZst(archivePath, destDir); err != nil {
+	if err := extractTarZst(archivePath, destDir, make(map[string]struct{})); err != nil {
 		t.Fatalf("extractTarZst failed: %v", err)
 	}
 	got, err := os.ReadFile(filepath.Join(destDir, "bundle", "b.txt"))

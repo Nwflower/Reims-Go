@@ -288,7 +288,7 @@ func Remove(cfg *config.Config, commit string) (*Installed, error) {
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return nil, fmt.Errorf("refusing to remove directory outside runtimes root: %s", match.Dir)
 	}
-	if err := recoverReplacement(dirAbs, match.Kind); err != nil {
+	if err := recoverReplacement(baseAbs, dirAbs, match.Kind); err != nil {
 		return nil, err
 	}
 	staging := fmt.Sprintf("%s.%d.tmp", dirAbs, time.Now().UnixNano())
@@ -379,6 +379,9 @@ func lockRuntimeDirectories(runtimesDir string) (func(), error) {
 }
 
 func lockRuntimeDirectoriesContext(ctx context.Context, runtimesDir string) (func(), error) {
+	if err := checkRuntimeDirectory(runtimesDir); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
 	if err := os.MkdirAll(runtimesDir, 0o755); err != nil {
 		return nil, err
 	}
@@ -387,110 +390,41 @@ func lockRuntimeDirectoriesContext(ctx context.Context, runtimesDir string) (fun
 	return filelock.Acquire(ctx, filepath.Join(runtimesDir, ".reims-go-runtime.lock"), 0)
 }
 
-const replaceSuffix = ".replace.tmp"
-
-var errUnknownBackup = errors.New("unrecognized runtime replacement backup")
-
 // recoverReplacement runs under the directory lock.
-func recoverReplacement(final, kind string) error {
-	backup := final + replaceSuffix
-	info, err := os.Lstat(backup)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
+func recoverReplacement(root, final, kind string) error {
+	if err := checkRuntimeDirectoryPath(root, filepath.Dir(final)); err != nil {
 		return err
 	}
-	id := filepath.Base(final)
-	matches := func(dir string, info os.FileInfo) bool {
-		if !info.IsDir() || wire2Redirect(info) {
-			return false
-		}
-		receipt := filepath.Join(dir, "manifest.json")
-		fi, err := os.Lstat(receipt)
-		if err != nil || !fi.Mode().IsRegular() || wire2Redirect(fi) {
-			return false
-		}
-		m, err := readManifest(receipt)
-		return err == nil && m.Commit == id && (m.Kind == "" || m.EffectiveKind() == kind)
+	backup := final + replaceSuffix
+	if err := checkRuntimeDirectory(backup); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("%w: %w", errUnknownBackup, err)
 	}
-	if !isSafeRuntimeSegment(id) || !matches(backup, info) {
+	id := filepath.Base(final)
+	receipt, ok := matchingRuntimeReceipt(backup, kind, id)
+	if !isSafeRuntimeSegment(id) || !ok {
 		return fmt.Errorf("%w: %s", errUnknownBackup, backup)
 	}
-	info, err = os.Lstat(final)
+	err := checkRuntimeDirectory(final)
 	if errors.Is(err, os.ErrNotExist) {
+		if receipt != nil {
+			if err := materializeRuntimeReceipt(backup, receipt); err != nil {
+				return err
+			}
+		}
 		return os.Rename(backup, final)
 	}
 	if err != nil {
 		return err
 	}
-	if !matches(final, info) {
+	if err := checkRuntimeDirectoryName(final, "identifier"); err != nil {
+		return fmt.Errorf("%w: %w", errUnknownBackup, err)
+	}
+	if _, ok := matchingRuntimeReceipt(final, kind, id); !ok {
 		return fmt.Errorf("%w: conflicting destination %s", errUnknownBackup, final)
 	}
 	return os.RemoveAll(backup)
-}
-
-// RecoverReplacements runs at writable discovery, before resolving the active selection.
-func RecoverReplacements(root string) error {
-	visit := func(apply func(string, string) error) error {
-		entries, err := os.ReadDir(root)
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		check := func(parent, kind string, e os.DirEntry) error {
-			id, ok := strings.CutSuffix(e.Name(), replaceSuffix)
-			if !ok || !e.IsDir() || id == "." || !isSafeRuntimeSegment(id) {
-				return nil
-			}
-			return apply(filepath.Join(parent, id), kind)
-		}
-		for _, e := range entries {
-			if err := check(root, DefaultKind, e); err != nil {
-				return err
-			}
-			if !e.IsDir() || strings.HasSuffix(e.Name(), ".tmp") || !isSafeRuntimeSegment(e.Name()) {
-				continue
-			}
-			dir := filepath.Join(root, e.Name())
-			info, err := e.Info()
-			if err != nil || wire2Redirect(info) {
-				continue
-			}
-			if _, err := os.Lstat(filepath.Join(dir, "manifest.json")); !errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			children, err := os.ReadDir(dir)
-			if err != nil {
-				continue
-			}
-			for _, child := range children {
-				if err := check(dir, e.Name(), child); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	}
-	pending := errors.New("replacement backup present")
-	err := visit(func(string, string) error { return pending })
-	if err != pending {
-		return err
-	}
-	release, err := lockRuntimeDirectories(root)
-	if err != nil {
-		return err
-	}
-	defer release()
-	return visit(func(final, kind string) error {
-		err := recoverReplacement(final, kind)
-		if errors.Is(err, errUnknownBackup) {
-			return nil
-		}
-		return err
-	})
 }
 
 // replaceRuntimeDirectory publishes an already verified bundle. The caller
@@ -523,35 +457,23 @@ func replaceRuntimeDirectory(bundleDir, finalDir string) error {
 	return nil
 }
 
-// isSafeRuntimeSegment guards filepath.Join + os.RemoveAll against manifest
-// path traversal in kind or commit.
-func isSafeRuntimeSegment(s string) bool {
-	if len(s) == 0 || len(s) > 64 || strings.Contains(s, "..") {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'
-		if !ok {
-			return false
-		}
-	}
-	return true
-}
-
 func readManifest(path string) (Manifest, error) {
-	var m Manifest
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return m, err
+		return Manifest{}, err
 	}
+	return parseManifest(raw)
+}
+
+func parseManifest(raw []byte) (Manifest, error) {
+	var m Manifest
 	// Strip UTF-8 BOM if written by Windows PowerShell Set-Content -Encoding utf8.
 	raw = []byte(strings.TrimPrefix(string(raw), "\uFEFF"))
-	if err = json.Unmarshal(raw, &m); err != nil {
+	if err := json.Unmarshal(raw, &m); err != nil {
 		return m, err
 	}
 	var keys map[string]json.RawMessage
-	if err = json.Unmarshal(raw, &keys); err != nil {
+	if err := json.Unmarshal(raw, &keys); err != nil {
 		return m, err
 	}
 	if _, declared := keys["capabilities"]; !declared {

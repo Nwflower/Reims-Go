@@ -14,11 +14,15 @@ const replaceSuffix = ".replace.tmp"
 
 var errUnknownBackup = errors.New("unrecognized runtime replacement backup")
 
+func isTemporaryRuntimeDirectory(name string) bool {
+	return strings.HasSuffix(strings.ToLower(name), ".tmp")
+}
+
 // isSafeRuntimeSegment guards filepath.Join + os.RemoveAll against manifest
 // path traversal in kind or commit.
 func isSafeRuntimeSegment(s string) bool {
 	if len(s) == 0 || len(s) > 64 || strings.Contains(s, "..") || strings.HasSuffix(s, ".") ||
-		strings.HasSuffix(strings.ToLower(s), replaceSuffix) || !filepath.IsLocal(s) {
+		isTemporaryRuntimeDirectory(s) || !filepath.IsLocal(s) {
 		return false
 	}
 	for i := 0; i < len(s); i++ {
@@ -45,6 +49,18 @@ func checkRuntimeDirectory(dir string) error {
 	return nil
 }
 
+// The configured root may be redirected. Its descendants are checked in the resolved tree.
+func resolveRuntimeRoot(root string) (string, error) {
+	resolved, err := runtimeRootPath(root)
+	if err != nil {
+		return "", err
+	}
+	if err := checkRuntimeDirectory(resolved); err != nil {
+		return "", err
+	}
+	return resolved, nil
+}
+
 func checkRuntimeDirectoryPath(root, dir string) error {
 	rel, err := filepath.Rel(root, dir)
 	if err != nil || !filepath.IsLocal(rel) {
@@ -67,13 +83,17 @@ func checkRuntimeDirectoryPath(root, dir string) error {
 
 func prepareRuntimeParent(root, final string) error {
 	parent := filepath.Dir(final)
-	if err := checkRuntimeDirectoryPath(root, parent); errors.Is(err, os.ErrNotExist) && parent != root {
+	if parent == root {
+		return nil
+	}
+	// A flat installation may be absent while its previous version sits in the backup slot.
+	if err := recoverReplacement(root, parent, DefaultKind); err != nil {
+		return err
+	}
+	if err := checkRuntimeDirectoryPath(root, parent); errors.Is(err, os.ErrNotExist) {
 		return os.Mkdir(parent, 0o755)
 	} else if err != nil {
 		return err
-	}
-	if parent == root {
-		return nil
 	}
 	if err := checkRuntimeDirectoryName(parent, "kind"); err != nil {
 		return err
@@ -108,23 +128,26 @@ func checkReplacementTarget(dir, kind, id string) ([]byte, error) {
 		return nil, err
 	}
 	if kind == DefaultKind {
+		if receipt, ok := matchingRuntimeReceipt(dir, kind, id); ok {
+			return receipt, nil
+		}
 		children, err := os.ReadDir(dir)
 		if err != nil {
 			return nil, err
 		}
 		for _, child := range children {
-			if !child.IsDir() {
-				continue
-			}
 			if strings.HasSuffix(strings.ToLower(child.Name()), replaceSuffix) {
 				return nil, fmt.Errorf("runtime destination contains a nested replacement backup: %s", dir)
+			}
+			if !child.IsDir() || !isSafeRuntimeSegment(child.Name()) || !reRuntimeKind.MatchString(id) {
+				continue
 			}
 			childDir := filepath.Join(dir, child.Name())
 			if err := checkRuntimeDirectory(childDir); err != nil {
 				continue
 			}
 			if receipt, err := runtimeReceiptPath(childDir); err == nil {
-				if _, err := readManifest(receipt); err == nil {
+				if m, err := readManifest(receipt); err == nil && m.EffectiveKind() == id && m.Commit == child.Name() {
 					return nil, fmt.Errorf("runtime destination contains nested versions: %s", dir)
 				}
 			}

@@ -149,10 +149,13 @@ func List(cfg *config.Config) ([]Installed, error) {
 	}
 	var out []Installed
 	for _, e := range entries {
-		if !e.IsDir() || strings.HasSuffix(e.Name(), ".tmp") {
+		if !e.IsDir() || isTemporaryRuntimeDirectory(e.Name()) {
 			continue
 		}
 		dir := filepath.Join(cfg.RuntimesDir(), e.Name())
+		if err := checkRuntimeDirectory(dir); err != nil {
+			continue
+		}
 		if m, err := readManifest(filepath.Join(dir, "manifest.json")); err == nil {
 			commit := m.Commit
 			if commit == "" {
@@ -175,10 +178,13 @@ func List(cfg *config.Config) ([]Installed, error) {
 			continue
 		}
 		for _, sub := range subEntries {
-			if !sub.IsDir() || strings.HasSuffix(sub.Name(), ".tmp") {
+			if !sub.IsDir() || isTemporaryRuntimeDirectory(sub.Name()) {
 				continue
 			}
 			subDir := filepath.Join(dir, sub.Name())
+			if err := checkRuntimeDirectory(subDir); err != nil {
+				continue
+			}
 			m, err := readManifest(filepath.Join(subDir, "manifest.json"))
 			if err != nil {
 				continue
@@ -288,7 +294,11 @@ func Remove(cfg *config.Config, commit string) (*Installed, error) {
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return nil, fmt.Errorf("refusing to remove directory outside runtimes root: %s", match.Dir)
 	}
-	if err := recoverReplacement(baseAbs, dirAbs, match.Kind); err != nil {
+	root, err := resolveRuntimeRoot(baseAbs)
+	if err != nil {
+		return nil, err
+	}
+	if err := recoverReplacement(root, filepath.Join(root, rel), match.Kind); err != nil {
 		return nil, err
 	}
 	staging := fmt.Sprintf("%s.%d.tmp", dirAbs, time.Now().UnixNano())
@@ -379,15 +389,16 @@ func lockRuntimeDirectories(runtimesDir string) (func(), error) {
 }
 
 func lockRuntimeDirectoriesContext(ctx context.Context, runtimesDir string) (func(), error) {
-	if err := checkRuntimeDirectory(runtimesDir); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := os.MkdirAll(runtimesDir, 0o755); err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(runtimesDir, 0o755); err != nil {
+	root, err := resolveRuntimeRoot(runtimesDir)
+	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	return filelock.Acquire(ctx, filepath.Join(runtimesDir, ".reims-go-runtime.lock"), 0)
+	return filelock.Acquire(ctx, filepath.Join(root, ".reims-go-runtime.lock"), 0)
 }
 
 // recoverReplacement runs under the directory lock.

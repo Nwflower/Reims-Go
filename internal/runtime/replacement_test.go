@@ -190,29 +190,21 @@ func TestReplacementRejectsRedirectedRuntimeParent(t *testing.T) {
 	for _, rootRedirect := range []bool{false, true} {
 		name := "kind directory"
 		if rootRedirect {
-			name = "runtime root"
+			name = "kind directory under redirected root"
 		}
 		t.Run(name, func(t *testing.T) {
 			cfg := config.Config{DataRoot: t.TempDir()}
 			const kind, id = "plugin-demo", "v1"
 			target := t.TempDir()
-			link := cfg.RuntimesDir()
-			final := filepath.Join(target, kind, id)
-			if !rootRedirect {
-				if err := cfg.EnsureDirs(); err != nil {
-					t.Fatal(err)
-				}
-				link = filepath.Join(link, kind)
-				final = filepath.Join(target, id)
-			}
-			writeFakeRuntime(t, final+replaceSuffix, Manifest{Kind: kind, Commit: id})
-			if runtime.GOOS == "windows" {
-				if out, err := exec.Command("cmd.exe", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
-					t.Fatalf("create junction: %v (%s)", err, out)
-				}
-			} else if err := os.Symlink(target, link); err != nil {
+			if rootRedirect {
+				linkRuntimeDirectory(t, cfg.RuntimesDir(), t.TempDir())
+			} else if err := cfg.EnsureDirs(); err != nil {
 				t.Fatal(err)
 			}
+			link := filepath.Join(cfg.RuntimesDir(), kind)
+			final := filepath.Join(target, id)
+			writeFakeRuntime(t, final+replaceSuffix, Manifest{Kind: kind, Commit: id})
+			linkRuntimeDirectory(t, link, target)
 			archive := filepath.Join(t.TempDir(), "incoming.tar.zst")
 			writeReplacementArchive(t, archive, kind, id)
 			if _, err := InstallFromArchive(&cfg, archive, nil); err == nil || !strings.Contains(err.Error(), "redirected") {
@@ -229,6 +221,156 @@ func TestReplacementRejectsRedirectedRuntimeParent(t *testing.T) {
 				t.Fatalf("unexpected runtime lock in redirect target: %v", err)
 			}
 		})
+	}
+}
+
+func linkRuntimeDirectory(t *testing.T, link, target string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		if out, err := exec.Command("cmd.exe", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
+			t.Fatalf("create junction: %v (%s)", err, out)
+		}
+	} else if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReplacementRecoversDefaultBeforePreparingSameNamedKind(t *testing.T) {
+	const kind = "plugin-demo"
+	cfg := config.Config{DataRoot: t.TempDir()}
+	archive := filepath.Join(t.TempDir(), "candidate.tar.zst")
+	old := installSelectedFixture(t, &cfg, archive, kind)
+	backup := old.Dir + replaceSuffix
+	if err := os.Rename(old.Dir, backup); err != nil {
+		t.Fatal(err)
+	}
+	writeReplacementArchive(t, archive, kind, "v1")
+	if _, err := InstallFromArchive(&cfg, archive, nil); err == nil || !strings.Contains(err.Error(), "occupied by an installed runtime") {
+		t.Fatalf("install into an interrupted default runtime = %v", err)
+	}
+	assertSelectedFixture(t, &cfg, old)
+	for _, path := range []string{backup, filepath.Join(old.Dir, "v1")} {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("unexpected path %s: %v", path, err)
+		}
+	}
+}
+
+func TestReplacementAllowsAuxiliaryManifests(t *testing.T) {
+	for _, damage := range []bool{false, true} {
+		name := "verified receipt"
+		if damage {
+			name = "damaged receipt"
+		}
+		t.Run(name, func(t *testing.T) {
+			const id = "candidate"
+			cfg := config.Config{DataRoot: t.TempDir()}
+			archive := filepath.Join(t.TempDir(), "candidate.tar.zst")
+			for _, marker := range []string{"first", "second"} {
+				writeTestTarZst(t, archive, []tarEntry{
+					{name: "manifest.json", body: `{"commit":"candidate"}`},
+					{name: "docs/manifest.json", body: `{}`},
+					{name: "notes/manifest.json", body: `{"kind":"candidate","commit":"different"}`},
+					{name: "assets/manifest.json", body: `{"kind":"unrelated","commit":"assets"}`},
+					{name: "bin/reims-ctl.exe", body: marker},
+					{name: "qemu/bin/qemu-system-x86_64.exe", body: "qemu"},
+				})
+				installed, err := InstallFromArchive(&cfg, archive, nil)
+				if err != nil || installed.Commit != id {
+					t.Fatalf("install %s = %+v, %v", marker, installed, err)
+				}
+				assertRuntimeMarker(t, filepath.Join(installed.Dir, "bin", "reims-ctl.exe"), marker)
+				assertRuntimeMarker(t, filepath.Join(installed.Dir, "docs", "manifest.json"), "{}")
+				if damage && marker == "first" {
+					if err := os.WriteFile(filepath.Join(installed.Dir, "manifest.json"), []byte("{"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestReplacementRejectsTemporaryNamesBeforePublishing(t *testing.T) {
+	for _, tc := range []struct {
+		kind, id, final, message string
+	}{
+		{"preview.tmp", "v1", "preview.tmp", "invalid runtime kind"},
+		{DefaultKind, "v1.tmp", "v1.tmp", "invalid runtime commit"},
+		{"plugin-demo", "v1.TMP", "plugin-demo", "invalid runtime commit"},
+	} {
+		t.Run(tc.kind+"/"+tc.id, func(t *testing.T) {
+			cfg := config.Config{DataRoot: t.TempDir()}
+			archive := filepath.Join(t.TempDir(), "incoming.tar.zst")
+			writeReplacementArchive(t, archive, tc.kind, tc.id)
+			if _, err := InstallFromArchive(&cfg, archive, nil); err == nil || !strings.Contains(err.Error(), tc.message) {
+				t.Fatalf("install = %v, want %s", err, tc.message)
+			}
+			if _, err := os.Lstat(filepath.Join(cfg.RuntimesDir(), tc.final)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("reserved name was published: %v", err)
+			}
+		})
+	}
+}
+
+func TestRecoveryRescansWhenDirectoryDisappears(t *testing.T) {
+	for _, disappearBefore := range []string{"Lstat", "ReadDir"} {
+		t.Run(disappearBefore, func(t *testing.T) {
+			cfg := config.Config{DataRoot: t.TempDir()}
+			root := cfg.RuntimesDir()
+			dir := filepath.Join(root, "candidate")
+			backup := dir + replaceSuffix
+			if disappearBefore == "Lstat" {
+				writeFakeRuntime(t, dir, Manifest{Commit: "candidate"})
+			} else {
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				writeFakeRuntime(t, filepath.Join(root, "staged.tmp"), Manifest{Commit: "candidate"})
+			}
+			readDir := func(path string) ([]os.DirEntry, error) {
+				if disappearBefore == "ReadDir" && samePath(path, dir) {
+					if err := os.Remove(dir); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Rename(filepath.Join(root, "staged.tmp"), backup); err != nil {
+						t.Fatal(err)
+					}
+				}
+				entries, err := os.ReadDir(path)
+				if disappearBefore == "Lstat" && samePath(path, root) {
+					if err := os.Rename(dir, backup); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return entries, err
+			}
+			if err := recoverReplacements(root, readDir); err != nil {
+				t.Fatal(err)
+			}
+			assertRuntimeMarker(t, filepath.Join(dir, "bin", "reims-ctl.exe"), "dummy")
+			if _, err := os.Lstat(backup); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("backup was not recovered: %v", err)
+			}
+		})
+	}
+}
+
+func TestListAndRecoveryIgnoreTemporaryNamesRegardlessOfCase(t *testing.T) {
+	cfg := config.Config{DataRoot: t.TempDir()}
+	root := cfg.RuntimesDir()
+	writeFakeRuntime(t, filepath.Join(root, "legacy.TMP"), Manifest{Commit: "legacy.TMP"})
+	writeFakeRuntime(t, filepath.Join(root, "external", "preview.Tmp"), Manifest{Kind: "external", Commit: "preview.Tmp"})
+	writeFakeRuntime(t, filepath.Join(root, "external.TMP", "v1"), Manifest{Kind: "external.TMP", Commit: "v1"})
+	writeFakeRuntime(t, filepath.Join(root, "external", "v1"), Manifest{Kind: "external", Commit: "v1"})
+	backup := filepath.Join(root, "external", "staged.TMP"+replaceSuffix)
+	writeFakeRuntime(t, backup, Manifest{Kind: "external", Commit: "staged.TMP"})
+	if err := RecoverReplacements(root); err != nil {
+		t.Fatal(err)
+	}
+	assertRuntimeMarker(t, filepath.Join(backup, "bin", "reims-ctl.exe"), "dummy")
+	if installed, err := List(&cfg); err != nil || len(installed) != 1 || installed[0].Kind != "external" || installed[0].Commit != "v1" {
+		t.Fatalf("installed runtimes = %+v, %v", installed, err)
 	}
 }
 

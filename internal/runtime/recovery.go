@@ -29,22 +29,41 @@ func matchingRuntimeReceipt(dir, kind, id string) ([]byte, bool) {
 
 // RecoverReplacements runs at writable discovery, before resolving the active selection.
 func RecoverReplacements(root string) error {
-	pending := errors.New("replacement backup present")
-	if err := visitRuntimeReplacements(root, func(string, string) error { return pending }); err != pending {
+	return recoverReplacements(root, os.ReadDir)
+}
+
+func recoverReplacements(root string, readDir func(string) ([]os.DirEntry, error)) error {
+	resolved, err := resolveRuntimeRoot(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	release, err := lockRuntimeDirectories(root)
+	pending := errors.New("replacement backup present")
+	// A child can disappear between listing and inspection while another process holds the lock.
+	if err := visitRuntimeReplacements(resolved, readDir, func(string, string) error { return pending }); err == nil {
+		return nil
+	}
+	release, err := lockRuntimeDirectories(resolved)
 	if err != nil {
 		return err
 	}
 	defer release()
-	return RecoverReplacementsLocked(root)
+	return RecoverReplacementsLocked(resolved)
 }
 
 // RecoverReplacementsLocked reconciles the runtime tree while the caller owns its directory lock.
 func RecoverReplacementsLocked(root string) error {
-	return visitRuntimeReplacements(root, func(final, kind string) error {
-		err := recoverReplacement(root, final, kind)
+	resolved, err := resolveRuntimeRoot(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return visitRuntimeReplacements(resolved, os.ReadDir, func(final, kind string) error {
+		err := recoverReplacement(resolved, final, kind)
 		if errors.Is(err, errUnknownBackup) {
 			return nil
 		}
@@ -52,13 +71,8 @@ func RecoverReplacementsLocked(root string) error {
 	})
 }
 
-func visitRuntimeReplacements(root string, apply func(string, string) error) error {
-	if err := checkRuntimeDirectory(root); errors.Is(err, os.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	entries, err := os.ReadDir(root)
+func visitRuntimeReplacements(root string, readDir func(string) ([]os.DirEntry, error), apply func(string, string) error) error {
+	entries, err := readDir(root)
 	if err != nil {
 		return err
 	}
@@ -74,11 +88,11 @@ func visitRuntimeReplacements(root string, apply func(string, string) error) err
 			return err
 		}
 		kind := entry.Name()
-		if strings.HasSuffix(strings.ToLower(kind), ".tmp") || !isSafeRuntimeSegment(kind) || entry.Type().IsRegular() {
+		if !isSafeRuntimeSegment(kind) || entry.Type().IsRegular() {
 			continue
 		}
 		dir := filepath.Join(root, kind)
-		info, err := entry.Info()
+		info, err := os.Lstat(dir)
 		if err != nil {
 			return err
 		}
@@ -88,10 +102,12 @@ func visitRuntimeReplacements(root string, apply func(string, string) error) err
 		if !info.IsDir() {
 			continue
 		}
-		if _, err := os.Lstat(filepath.Join(dir, "manifest.json")); !errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Lstat(filepath.Join(dir, "manifest.json")); err == nil {
 			continue
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
 		}
-		children, err := os.ReadDir(dir)
+		children, err := readDir(dir)
 		if err != nil {
 			return err
 		}

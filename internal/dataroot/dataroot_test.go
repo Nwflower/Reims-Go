@@ -1,12 +1,15 @@
 package dataroot
 
 import (
+	"archive/zip"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -335,6 +338,67 @@ func TestRecoverRuntimeDuringMigrationAndExplicitOpen(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestOpenRecoversAndInstallsWithRuntimeRootJunction(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("requires Windows junctions")
+	}
+	cfg := config.Config{DataRoot: t.TempDir(), ActiveRuntime: "candidate"}
+	target := t.TempDir()
+	final := writeRuntimeBackup(t, target)
+	if out, err := exec.Command("cmd.exe", "/c", "mklink", "/J", cfg.RuntimesDir(), filepath.Dir(final)).CombinedOutput(); err != nil {
+		t.Fatalf("create runtime root junction: %v (%s)", err, out)
+	}
+	if st := Open(cfg.DataRoot, "1.0.0"); st.ReadOnly {
+		t.Fatal(st)
+	}
+	backup := final + ".replace.tmp"
+	if err := os.Rename(final, backup); err != nil {
+		t.Fatalf("recovery did not restore the runtime through its junction: %v", err)
+	}
+	if err := rt.RecoverReplacements(cfg.RuntimesDir()); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(t.TempDir(), "candidate.zip")
+	f, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	w := zip.NewWriter(f)
+	for name, body := range map[string]string{
+		"manifest.json":                   `{"commit":"candidate"}`,
+		"bin/reims-ctl.exe":               "updated control",
+		"qemu/bin/qemu-system-x86_64.exe": "updated qemu",
+	} {
+		entry, err := w.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fmt.Fprint(entry, body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	installed, err := rt.InstallFromArchive(&cfg, archive, nil)
+	if err != nil || installed.Dir != filepath.Join(cfg.RuntimesDir(), "candidate") {
+		t.Fatalf("install through runtime root junction = %+v, %v", installed, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(final, "bin", "reims-ctl.exe")); err != nil || string(data) != "updated control" {
+		t.Fatalf("updated executable in the resolved root = %q, %v", data, err)
+	}
+	if st := Open(cfg.DataRoot, "1.0.0"); st.ReadOnly {
+		t.Fatal(st)
+	}
+	if active, err := rt.ResolveActive(&cfg); err != nil || active.Dir != installed.Dir || !active.Active {
+		t.Fatalf("active runtime through its junction = %+v, %v", active, err)
 	}
 }
 

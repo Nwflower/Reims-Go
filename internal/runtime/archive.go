@@ -20,11 +20,11 @@ import (
 // InstallFromArchive verifies and atomically extracts a .tar.zst or .zip runtime archive.
 // The host supplies additional required files for runtime kinds it owns.
 func InstallFromArchive(cfg *config.Config, archivePath string, requirements func(string) ([]string, error)) (*Installed, error) {
-	root := cfg.RuntimesDir()
-	if err := checkRuntimeDirectory(root); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := cfg.EnsureDirs(); err != nil {
 		return nil, err
 	}
-	if err := cfg.EnsureDirs(); err != nil {
+	root, err := resolveRuntimeRoot(cfg.RuntimesDir())
+	if err != nil {
 		return nil, err
 	}
 	if err := verifySidecarSHA256(archivePath); err != nil {
@@ -115,10 +115,11 @@ func InstallFromArchive(cfg *config.Config, archivePath string, requirements fun
 			return nil, err
 		}
 	}
-	finalDir := filepath.Join(root, m.Commit)
+	relativeDir := m.Commit
 	if !spec.Builtin {
-		finalDir = filepath.Join(root, kind, m.Commit)
+		relativeDir = filepath.Join(kind, m.Commit)
 	}
+	finalDir := filepath.Join(root, relativeDir)
 	release, err := lockRuntimeDirectories(root)
 	if err != nil {
 		return nil, err
@@ -147,13 +148,14 @@ func InstallFromArchive(cfg *config.Config, archivePath string, requirements fun
 	if err := replaceRuntimeDirectory(bundleDir, finalDir); err != nil {
 		return nil, err
 	}
+	installedDir := filepath.Join(cfg.RuntimesDir(), relativeDir)
 	if proof, ok := verifiedWire2Trees.Load(filepath.Join(bundleDir, "compat", "wire2")); ok {
-		verifiedWire2Trees.Store(filepath.Join(finalDir, "compat", "wire2"), proof)
+		verifiedWire2Trees.Store(filepath.Join(installedDir, "compat", "wire2"), proof)
 	}
 	return &Installed{
 		Kind:     kind,
 		Commit:   m.Commit,
-		Dir:      finalDir,
+		Dir:      installedDir,
 		Active:   spec.Builtin,
 		Manifest: m,
 		Spec:     spec,

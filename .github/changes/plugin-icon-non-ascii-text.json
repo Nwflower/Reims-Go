@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 0,
+  "authors": ["imssurya"],
+  "zh": "插件图标的 SVG 文本含有小写后字节长度会变化的字符（如 İ、K）时，安装或扫描插件不再崩溃，图标也不再被截断。",
+  "en": "Installing or scanning a plugin no longer crashes, and its icon is no longer cut off, when the icon's SVG text has characters whose lowercase form has a different byte length (such as İ or K)."
+}

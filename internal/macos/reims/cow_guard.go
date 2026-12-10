@@ -20,6 +20,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/filelock"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/macos/installer"
 )
 
 const cowImagePrefix = "cow-"
@@ -313,7 +314,30 @@ func (c *Client) deleteWithCoW(ctx context.Context, name string, keepFiles bool,
 			}
 			defer registry()
 		}
-		return removeVM()
+		if c.registryDir == "" {
+			return removeVM()
+		}
+		vms, err := readRegisteredVMs(c.registryDir)
+		if err != nil {
+			return err
+		}
+		vm := findRegisteredVM(vms, name)
+		if vm.Directory == "" || c.dirUsedByOtherVM(vms, name, vm.Directory) {
+			return removeVM()
+		}
+		if c.imagesDir != "" && installer.HasProvisionImage(vm.Directory) {
+			image := newDiskMatch(installer.ProvisionImagePath(vm.Directory))
+			if err := c.checkCoWBackingUse(vms, name, image.matches); err != nil {
+				return err
+			}
+		}
+		if err := removeVM(); err != nil {
+			return err
+		}
+		if err := installer.SecureRemoveProvisionImage(vm.Directory); err != nil {
+			return fmt.Errorf("VM %s unregistered, failed to wipe provisioning media: %w", name, err)
+		}
+		return nil
 	}
 	if c.registryDir == "" {
 		return removeVM()
@@ -378,6 +402,11 @@ func (c *Client) deleteWithCoW(ctx context.Context, name string, keepFiles bool,
 
 	if hadConfig && c.dirUsedByOtherVM(vms, name, vm.Directory) {
 		return fmt.Errorf("VM directory %s is used by another registered VM", vm.Directory)
+	}
+	if hadConfig {
+		if err := installer.SecureRemoveProvisionImage(vm.Directory); err != nil {
+			return fmt.Errorf("wipe provisioning media for %s: %w", name, err)
+		}
 	}
 	removeErr := removeVM()
 	// Upstream `reims-ctl delete` writes vms.toml before calling remove_dir_all

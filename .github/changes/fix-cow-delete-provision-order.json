@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 0,
+  "authors": ["reiasu2"],
+  "zh": "修复删除虚拟机时在 CoW 保护拒绝前擦除配置介质的问题。",
+  "en": "Fix VM deletion from wiping provisioning media before CoW protection can reject the operation."
+}

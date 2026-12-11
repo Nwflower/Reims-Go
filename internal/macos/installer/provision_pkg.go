@@ -137,16 +137,20 @@ func provisionMarkerExists(vmDir, name string) bool {
 	return err == nil && st.Mode().IsRegular()
 }
 
-func writeProvisionMarkerInRoot(root *os.Root, vmDir, name string) {
+func writeProvisionMarkerInRoot(root *os.Root, vmDir, name string) error {
 	if root == nil {
-		return
+		return errors.New("root handle is nil")
 	}
 	f, err := openProvisionMarkerWrite(root, vmDir, name)
 	if err != nil {
-		return
+		return err
 	}
-	_, _ = f.Write([]byte("1\n"))
-	_ = f.Close()
+	_, werr := f.Write([]byte("1\n"))
+	cerr := f.Close()
+	if werr != nil {
+		return werr
+	}
+	return cerr
 }
 
 func removeProvisionMarkerInRoot(root *os.Root, name string) {
@@ -165,7 +169,7 @@ func writeProvisionMarker(vmDir, name string) {
 		return
 	}
 	defer func() { _ = root.Close() }()
-	writeProvisionMarkerInRoot(root, vmDir, name)
+	_ = writeProvisionMarkerInRoot(root, vmDir, name)
 }
 
 func removeProvisionMarker(vmDir, name string) {

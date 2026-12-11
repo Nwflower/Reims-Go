@@ -97,7 +97,9 @@ func openProvisionRegularForWipe(root *os.Root, vmDir, name string) (*os.File, o
 	// Persist the wipe-pending marker BEFORE renaming the image so an abrupt
 	// crash/SIGKILL during overwrite leaves a durable signal for cold-start
 	// recovery to finish wiping any leftover ".reims-go-provision-wiping-*" file.
-	writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
+	if err := writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename); err != nil {
+		return nil, nil, "", fmt.Errorf("persist wipe-pending marker before staging: %w", err)
+	}
 
 	// Atomically move the provisioning image to a unique private sibling name
 	// before wiping so cleanup can never unlink a replacement image published
@@ -153,6 +155,11 @@ func wipeStaleStagedProvisionFiles(root *os.Root, vmDir string) error {
 			if uerr := unix.Unlinkat(dirFD, name, 0); uerr != nil && !errors.Is(uerr, unix.ENOENT) {
 				errs = append(errs, uerr)
 			}
+			continue
+		}
+		if errors.Is(oerr, errProvisionNotRegular) {
+			// Not a regular credential image (e.g. directory/FIFO); skip so it
+			// cannot permanently wedge finish_install or VM deletion.
 			continue
 		}
 		if oerr != nil {

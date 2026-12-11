@@ -566,6 +566,8 @@ func replaceRuntimeDirectory(bundleDir, finalDir, wantCommit, wantKind string) e
 			if (wantCommit != "" && tCommit != wantCommit) || (wantKind != "" && !strings.EqualFold(tKind, wantKind)) {
 				return fmt.Errorf("refusing to replace runtime target %s belonging to %s/%s while installing %s/%s", finalDir, tKind, tCommit, wantKind, wantCommit)
 			}
+		} else if mInfo, merr := os.Lstat(filepath.Join(finalDir, "manifest.json")); merr == nil && mInfo.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to replace runtime target %s with linked manifest.json", finalDir)
 		}
 	}
 

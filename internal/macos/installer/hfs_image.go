@@ -45,7 +45,68 @@ func BuildHFSPlusDiskImage(destPath, label string, files []HFSFile) error {
 	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
 		return err
 	}
+	tmpPath := destPath + ".tmp"
+	out, err := os.Create(tmpPath)
+	if err != nil {
+		return err
+	}
+	if err := writeHFSPlusDiskImageToFile(out, label, files); err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	_ = os.Remove(destPath)
+	if err := os.Rename(tmpPath, destPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
 
+// BuildHFSPlusDiskImageInRoot builds and atomically publishes an HFS+ disk
+// image strictly inside the caller's verified directory handle without
+// recreating or re-resolving the directory path.
+func BuildHFSPlusDiskImageInRoot(root *os.Root, filename, label string, files []HFSFile) error {
+	if root == nil {
+		return fmt.Errorf("HFS+ image root handle is nil")
+	}
+	if len(files) == 0 {
+		return fmt.Errorf("HFS+ image requires at least one file")
+	}
+	var out *os.File
+	var tmpName string
+	var err error
+	for attempt := 0; attempt < 8; attempt++ {
+		tmpName = fmt.Sprintf("%s.%d.tmp", filename, time.Now().UnixNano()+int64(attempt))
+		out, err = root.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			break
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if err := writeHFSPlusDiskImageToFile(out, label, files); err != nil {
+		_ = out.Close()
+		_ = root.Remove(tmpName)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		_ = root.Remove(tmpName)
+		return err
+	}
+	if err := root.Rename(tmpName, filename); err != nil {
+		_ = root.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
+func writeHFSPlusDiskImageToFile(out *os.File, label string, files []HFSFile) error {
 	// Calculate required HFS+ blocks:
 	// block 0 (header), allocation bitmap, extents, attributes, catalog, files, last block (alt header).
 	var fileBlocks uint64
@@ -71,17 +132,7 @@ func BuildHFSPlusDiskImage(destPath, label string, files []HFSFile) error {
 	totalSectors = ((totalSectors + 2047) / 2048) * 2048
 	diskBytes := int64(totalSectors * hfsSector)
 
-	tmpPath := destPath + ".tmp"
-	out, err := os.Create(tmpPath)
-	if err != nil {
-		return err
-	}
-	cleanup := func() {
-		_ = out.Close()
-		_ = os.Remove(tmpPath)
-	}
 	if err := out.Truncate(diskBytes); err != nil {
-		cleanup()
 		return err
 	}
 
@@ -101,7 +152,6 @@ func BuildHFSPlusDiskImage(destPath, label string, files []HFSFile) error {
 	partGUID[8] = (partGUID[8] & 0x3f) | 0x80
 
 	if err := writeGPT(out, totalSectors, diskGUID, partGUID, hfsFirstLBA, hfsFirstLBA+partSectors-1, label); err != nil {
-		cleanup()
 		return err
 	}
 
@@ -109,23 +159,9 @@ func BuildHFSPlusDiskImage(destPath, label string, files []HFSFile) error {
 	var volID [8]byte
 	copy(volID[:], seed[0:8])
 	if err := writeHFSPlusVolume(out, partOffset, totalBlocks, label, volID, files); err != nil {
-		cleanup()
 		return err
 	}
-	if err := out.Sync(); err != nil {
-		cleanup()
-		return err
-	}
-	if err := out.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	_ = os.Remove(destPath)
-	if err := os.Rename(tmpPath, destPath); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	return nil
+	return out.Sync()
 }
 
 func writeGPT(out *os.File, sectors uint64, diskGUID, partGUID [16]byte, firstLBA, lastLBA uint64, name string) error {

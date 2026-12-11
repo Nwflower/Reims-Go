@@ -138,6 +138,104 @@ func ReadVMConfigStrict(vmDir string) (VMConfig, bool, error) {
 	return cfg, true, nil
 }
 
+// LoadOrCreateVMConfigInRoot loads or creates the per-VM Guest Tools config
+// strictly through the caller's verified directory handle.
+func LoadOrCreateVMConfigInRoot(root *os.Root, vmName, sharedDir string, port int) (VMConfig, error) {
+	if root == nil {
+		return VMConfig{}, errors.New("VM directory root is nil")
+	}
+	cfg, configured, err := readVMConfigStrictInRoot(root)
+	if err != nil {
+		return VMConfig{}, err
+	}
+	if configured {
+		oldName, oldDir, oldPort := cfg.VMName, cfg.SharedDir, cfg.Port
+		cfg.VMName = vmName
+		if sharedDir != "" {
+			cfg.SharedDir = sharedDir
+		}
+		if port > 0 {
+			cfg.Port = port
+		}
+		if oldName != cfg.VMName || oldDir != cfg.SharedDir || oldPort != cfg.Port {
+			if err := saveVMConfigInRoot(root, cfg); err != nil {
+				return VMConfig{}, err
+			}
+		}
+		return cfg, nil
+	}
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return VMConfig{}, fmt.Errorf("generate guest tools token: %w", err)
+	}
+	if port <= 0 {
+		port = DefaultPort
+	}
+	cfg = VMConfig{
+		VMName:       vmName,
+		Token:        hex.EncodeToString(raw[:]),
+		Port:         port,
+		SharedDir:    sharedDir,
+		PreventSleep: true,
+	}
+	if err := saveVMConfigInRoot(root, cfg); err != nil {
+		return VMConfig{}, err
+	}
+	return cfg, nil
+}
+
+func readVMConfigStrictInRoot(root *os.Root) (VMConfig, bool, error) {
+	b, err := root.ReadFile(ConfigFileName)
+	if errors.Is(err, os.ErrNotExist) {
+		return VMConfig{}, false, nil
+	}
+	if err != nil {
+		return VMConfig{}, false, fmt.Errorf("read Guest Tools config: %w", err)
+	}
+	var cfg VMConfig
+	if err := json.Unmarshal(b, &cfg); err != nil {
+		return VMConfig{}, false, fmt.Errorf("decode Guest Tools config: %w", err)
+	}
+	if len(cfg.Token) < 32 {
+		return VMConfig{}, false, errors.New("Guest Tools config is missing a valid token")
+	}
+	return cfg, true, nil
+}
+
+func saveVMConfigInRoot(root *os.Root, cfg VMConfig) error {
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	var randBuf [8]byte
+	_, _ = rand.Read(randBuf[:])
+	tmpName := fmt.Sprintf("%s.%s.tmp", ConfigFileName, hex.EncodeToString(randBuf[:]))
+	f, err := root.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = root.Remove(tmpName)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = root.Remove(tmpName)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = root.Remove(tmpName)
+		return err
+	}
+	if err := root.Rename(tmpName, ConfigFileName); err != nil {
+		_ = root.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
 // SaveVMConfig persists cfg with restricted permissions.
 func SaveVMConfig(vmDir string, cfg VMConfig) error {
 	if _, err := os.Stat(vmDir); err != nil {

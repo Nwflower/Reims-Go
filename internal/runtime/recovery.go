@@ -167,8 +167,9 @@ func isWindowsReservedDeviceName(name string) bool {
 }
 
 func stageRuntimeDir(src, tag string) (staging, marker string, err error) {
+	basePath := strings.TrimSuffix(src, replaceBackupSuffix)
 	for attempt := 0; attempt < 8; attempt++ {
-		staging = fmt.Sprintf("%s.%s-%d.tmp", src, tag, time.Now().UnixNano()+int64(attempt))
+		staging = fmt.Sprintf("%s.%s-%d.tmp", basePath, tag, time.Now().UnixNano()+int64(attempt))
 		marker = staging + runtimeStagingMarkerSuffix
 		f, ferr := os.OpenFile(marker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if errors.Is(ferr, os.ErrExist) {
@@ -315,7 +316,24 @@ func readRegularRuntimeManifest(dir string) (Manifest, bool) {
 	}
 	mPath := filepath.Join(dir, "manifest.json")
 	mInfo, err := os.Lstat(mPath)
-	if err != nil || !mInfo.Mode().IsRegular() {
+	if err != nil {
+		return Manifest{}, false
+	}
+	if mInfo.Mode()&os.ModeSymlink != 0 {
+		realDir, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			return Manifest{}, false
+		}
+		resolved, err := resolveContainedPath(realDir, "manifest.json")
+		if err != nil {
+			return Manifest{}, false
+		}
+		rInfo, err := os.Lstat(resolved)
+		if err != nil || !rInfo.Mode().IsRegular() {
+			return Manifest{}, false
+		}
+		mPath = resolved
+	} else if !mInfo.Mode().IsRegular() {
 		return Manifest{}, false
 	}
 	m, err := readManifest(mPath)

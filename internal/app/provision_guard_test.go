@@ -107,4 +107,51 @@ func TestPrepareVMProvisionForDriverRejectsReplacedVM(t *testing.T) {
 			t.Fatal("provisioning image must not be staged into externally recreated VM dir")
 		}
 	})
+
+	t.Run("does_not_recreate_deleted_vm_dir", func(t *testing.T) {
+		vmDir := filepath.Join(t.TempDir(), "mac-gone")
+		if err := os.MkdirAll(vmDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		vm := driver.VMInfo{DriverID: "test.plugin.driver", Name: "mac-gone", State: "stopped", Directory: vmDir}
+		a, mgr := makeApp(t, "test.plugin.driver", vm)
+
+		epoch := a.vmDeleteEpoch(vm.Name)
+		guard := newAutoInstallVMGuard(mgr, a.shell.controlGen, a.shell.dataRootGen, epoch, vm)
+
+		if err := os.RemoveAll(vmDir); err != nil {
+			t.Fatal(err)
+		}
+		err := a.prepareVMProvisionForDriver(vm.DriverID, vm.Name, guard, req)
+		if !errors.Is(err, control.ErrHostNotReady) {
+			t.Fatalf("expected ErrHostNotReady when VM dir is absent, got %v", err)
+		}
+		if _, statErr := os.Stat(vmDir); !os.IsNotExist(statErr) {
+			t.Fatalf("provisioning must not recreate deleted VM directory, stat err: %v", statErr)
+		}
+	})
+
+	t.Run("succeeds_and_overwrites_existing_image_in_verified_root", func(t *testing.T) {
+		vmDir := filepath.Join(t.TempDir(), "mac-ok")
+		if err := os.MkdirAll(vmDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		vm := driver.VMInfo{DriverID: "test.plugin.driver", Name: "mac-ok", State: "stopped", Directory: vmDir}
+		a, mgr := makeApp(t, "test.plugin.driver", vm)
+
+		epoch := a.vmDeleteEpoch(vm.Name)
+		guard := newAutoInstallVMGuard(mgr, a.shell.controlGen, a.shell.dataRootGen, epoch, vm)
+		noTools := false
+		r := req
+		r.InstallGuestTools = &noTools
+		if err := a.prepareVMProvisionForDriver(vm.DriverID, vm.Name, guard, r); err != nil {
+			t.Fatalf("first prepareVMProvisionForDriver failed: %v", err)
+		}
+		if err := a.prepareVMProvisionForDriver(vm.DriverID, vm.Name, guard, r); err != nil {
+			t.Fatalf("overwrite prepareVMProvisionForDriver failed: %v", err)
+		}
+		if !installer.HasProvisionImage(vmDir) {
+			t.Fatal("expected REIMSPROV image to exist in verified VM root")
+		}
+	})
 }

@@ -371,10 +371,28 @@ func BuildProvisionDiskImage(vmDir string, cfg ProvisionConfig) (string, error) 
 	if strings.TrimSpace(vmDir) == "" {
 		return "", errors.New("VM directory is required")
 	}
-	if err := ValidateProvisionConfig(&cfg); err != nil {
+	if err := os.MkdirAll(vmDir, 0o755); err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(vmDir, 0o755); err != nil {
+	root, err := os.OpenRoot(vmDir)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = root.Close() }()
+	return BuildProvisionDiskImageInRoot(root, vmDir, cfg)
+}
+
+// BuildProvisionDiskImageInRoot builds and publishes REIMSPROV strictly through
+// the caller's already-verified directory handle without recreating or
+// re-resolving vmDir by path.
+func BuildProvisionDiskImageInRoot(root *os.Root, vmDir string, cfg ProvisionConfig) (string, error) {
+	if root == nil {
+		return "", errors.New("VM directory root handle is nil")
+	}
+	if strings.TrimSpace(vmDir) == "" {
+		return "", errors.New("VM directory is required")
+	}
+	if err := ValidateProvisionConfig(&cfg); err != nil {
 		return "", err
 	}
 
@@ -431,11 +449,11 @@ func BuildProvisionDiskImage(vmDir string, cfg ProvisionConfig) (string, error) 
 	outPath := ProvisionImagePath(vmDir)
 	unlock := lockProvisionDir(vmDir)
 	defer unlock()
-	if err := BuildHFSPlusDiskImage(outPath, ProvisionVolumeName, files); err != nil {
+	if err := BuildHFSPlusDiskImageInRoot(root, ProvisionImageFilename, ProvisionVolumeName, files); err != nil {
 		return "", fmt.Errorf("build REIMSPROV image: %w", err)
 	}
-	removeProvisionMarker(vmDir, provisionWipePendingFilename)
-	removeProvisionMarker(vmDir, provisionReadyMarkerFilename)
-	writeProvisionMarker(vmDir, provisionStagedMarkerFilename)
+	removeProvisionMarkerInRoot(root, provisionWipePendingFilename)
+	removeProvisionMarkerInRoot(root, provisionReadyMarkerFilename)
+	_ = writeProvisionMarkerInRoot(root, vmDir, provisionStagedMarkerFilename)
 	return outPath, nil
 }

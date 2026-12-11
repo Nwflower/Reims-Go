@@ -295,7 +295,9 @@ func TestRecoverReplacementsPreservesAmbiguousAndIgnoresUnidentifiedBackups(t *t
 			t.Fatalf("unregistered external kind backup was deleted prematurely: %v", statErr)
 		}
 	})
+}
 
+func TestRecoverReplacementsIdentityAndStagingHardening(t *testing.T) {
 	t.Run("remove_preserves_backup_with_different_layout_identity", func(t *testing.T) {
 		cfg := &config.Config{DataRoot: t.TempDir(), ActiveRuntime: "active1"}
 		root := cfg.RuntimesDir()
@@ -414,6 +416,59 @@ func TestRecoverReplacementsPreservesAmbiguousAndIgnoresUnidentifiedBackups(t *t
 		}
 		if _, err := os.Lstat(loneMarker); !os.IsNotExist(err) {
 			t.Fatalf("lone staging marker was not cleaned: %v", err)
+		}
+
+		// Recovery must also clean backup staging produced directly by stageRuntimeDir(backupDir, "backup").
+		backupSrc := filepath.Join(root, "ghi9012"+replaceBackupSuffix)
+		writeCompleteFakeRuntime(t, backupSrc, Manifest{Commit: "ghi9012"})
+		stagedBackup, stagedMarker, err := stageRuntimeDir(backupSrc, "backup")
+		if err != nil {
+			t.Fatalf("stageRuntimeDir(backup) failed: %v", err)
+		}
+		if err := RecoverReplacements(root); err != nil {
+			t.Fatalf("RecoverReplacements after stageRuntimeDir(backup) failed: %v", err)
+		}
+		if _, err := os.Lstat(stagedBackup); !os.IsNotExist(err) {
+			t.Fatalf("staged backup dir %s was not cleaned by recovery: %v", stagedBackup, err)
+		}
+		if _, err := os.Lstat(stagedMarker); !os.IsNotExist(err) {
+			t.Fatalf("staged backup marker %s was not cleaned by recovery: %v", stagedMarker, err)
+		}
+	})
+
+	t.Run("reinstall_refuses_to_overwrite_target_with_symlinked_manifest", func(t *testing.T) {
+		cfg := &config.Config{DataRoot: t.TempDir()}
+		root := cfg.RuntimesDir()
+
+		target := filepath.Join(root, StambhaKind, "arm2")
+		metaDir := filepath.Join(target, "meta")
+		if err := os.MkdirAll(metaDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// Contained symlink pointing to a manifest that List identifies as DefaultKind.
+		realManifest := filepath.Join(metaDir, "manifest.json")
+		if err := os.WriteFile(realManifest, []byte(`{"commit":"arm2","kind":" "}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join("meta", "manifest.json"), filepath.Join(target, "manifest.json")); err != nil {
+			t.Skipf("symlink creation unavailable on this host: %v", err)
+		}
+
+		good := filepath.Join(t.TempDir(), "stambha-arm2.tar.zst")
+		writeTestTarZst(t, good, []tarEntry{
+			{name: "manifest.json", body: `{"commit":"arm2","kind":"stambha-hosted","license":"GPL-2.0","source_package":"https://example.com/src.tar.gz"}`},
+			{name: "bin/stambha-engine.exe", body: "eng"},
+			{name: "qemu/bin/qemu-system-x86_64.exe", body: "qemu"},
+			{name: "qemu/bin/qemu-img.exe", body: "img"},
+			{name: "firmware/stambha.efi", body: "efi"},
+			{name: "firmware/edk2-code.fd", body: "code"},
+			{name: "firmware/edk2-vars.fd", body: "vars"},
+		})
+		if _, err := InstallFromArchive(cfg, good); err == nil || !strings.Contains(err.Error(), "refusing to replace runtime target") {
+			t.Fatalf("expected refusal to replace target with contained symlinked manifest of another kind, got %v", err)
+		}
+		if _, err := os.Stat(realManifest); err != nil {
+			t.Fatalf("target with contained symlinked manifest was deleted: %v", err)
 		}
 	})
 }

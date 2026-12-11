@@ -7,14 +7,20 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"golang.org/x/sys/unix"
 )
 
-const unixWipeStagingPrefix = ".reims-go-provision-wiping-"
+const (
+	unixWipeStagingPrefix       = ".reims-go-provision-wiping-"
+	unixWipeStagingRecordSuffix = ".record"
+	unixWipeStagingRecordMagic  = "reims-go-provision-wipe-v1"
+)
 
 func openDirFD(root *os.Root) (*os.File, error) {
 	return root.Open(".")
@@ -43,6 +49,101 @@ func uniqueWipeStagingName() string {
 	var b [8]byte
 	_, _ = rand.Read(b[:])
 	return unixWipeStagingPrefix + hex.EncodeToString(b[:])
+}
+
+func isUnixWipeStagingName(name string) bool {
+	if !strings.HasPrefix(name, unixWipeStagingPrefix) {
+		return false
+	}
+	hexPart := strings.TrimPrefix(name, unixWipeStagingPrefix)
+	if len(hexPart) != 16 {
+		return false
+	}
+	for i := 0; i < len(hexPart); i++ {
+		c := hexPart[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func formatUnixWipeRecord(staged string, dev, ino uint64) string {
+	return fmt.Sprintf("%s\n%s\n%d:%d\n", unixWipeStagingRecordMagic, staged, dev, ino)
+}
+
+func writeUnixWipeRecord(dirFD int, vmDir, staged string, dev, ino uint64, exclusive bool) error {
+	recordName := staged + unixWipeStagingRecordSuffix
+	flags := unix.O_CREAT | unix.O_WRONLY
+	if exclusive {
+		flags |= unix.O_EXCL
+	}
+	f, err := openAtNoFollow(dirFD, vmDir, recordName, flags, 0o600)
+	if err != nil {
+		return err
+	}
+	st, serr := f.Stat()
+	if serr != nil || !st.Mode().IsRegular() {
+		_ = f.Close()
+		if serr != nil {
+			return serr
+		}
+		return errProvisionNotRegular
+	}
+	if !exclusive {
+		if err := f.Truncate(0); err != nil {
+			_ = f.Close()
+			return err
+		}
+	}
+	if _, err := f.WriteString(formatUnixWipeRecord(staged, dev, ino)); err != nil {
+		_ = f.Close()
+		if exclusive {
+			_ = unix.Unlinkat(dirFD, recordName, 0)
+		}
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		if exclusive {
+			_ = unix.Unlinkat(dirFD, recordName, 0)
+		}
+		return err
+	}
+	return f.Close()
+}
+
+func readUnixWipeRecord(dirFD int, vmDir, staged string) (dev, ino uint64, ok bool) {
+	if !isUnixWipeStagingName(staged) {
+		return 0, 0, false
+	}
+	f, err := openAtNoFollow(dirFD, vmDir, staged+unixWipeStagingRecordSuffix, unix.O_RDONLY, 0)
+	if err != nil {
+		return 0, 0, false
+	}
+	defer func() { _ = f.Close() }()
+	st, serr := f.Stat()
+	if serr != nil || !st.Mode().IsRegular() || st.Size() <= 0 || st.Size() > 512 {
+		return 0, 0, false
+	}
+	raw, rerr := io.ReadAll(io.LimitReader(f, 513))
+	if rerr != nil {
+		return 0, 0, false
+	}
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	if len(lines) != 3 || lines[0] != unixWipeStagingRecordMagic || lines[1] != staged {
+		return 0, 0, false
+	}
+	devStr, inoStr, hasSep := strings.Cut(lines[2], ":")
+	if !hasSep {
+		return 0, 0, false
+	}
+	d, err1 := strconv.ParseUint(devStr, 10, 64)
+	i, err2 := strconv.ParseUint(inoStr, 10, 64)
+	if err1 != nil || err2 != nil {
+		return 0, 0, false
+	}
+	return d, i, true
 }
 
 func openStagedRegularNoFollow(dirFD int, vmDir, staged string) (*os.File, os.FileInfo, error) {
@@ -83,30 +184,44 @@ func openProvisionRegularForWipe(root *os.Root, vmDir, name string) (*os.File, o
 	defer func() { _ = dirFile.Close() }()
 	dirFD := int(dirFile.Fd())
 
-	linfo, lerr := root.Lstat(name)
-	if lerr != nil {
-		return nil, nil, "", lerr
+	var lstat unix.Stat_t
+	if err := unix.Fstatat(dirFD, name, &lstat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return nil, nil, "", os.ErrNotExist
+		}
+		return nil, nil, "", err
 	}
-	isSymlink := linfo.Mode()&os.ModeSymlink != 0
-	if !isSymlink && !linfo.Mode().IsRegular() {
+	mode := lstat.Mode & unix.S_IFMT
+	isSymlink := mode == unix.S_IFLNK
+	if !isSymlink && mode != unix.S_IFREG {
 		return nil, nil, "", errProvisionNotRegular
 	}
 
 	if !isSymlink {
-		// Best-effort write the wipe-pending marker before renaming; even if the
-		// marker cannot be written (e.g. disk full or occupied path), the staged
-		// ".reims-go-provision-wiping-*" file itself is detected by
-		// HasProvisionWipePending so cold start always resumes wiping it.
 		_ = writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
 	}
 
-	// Atomically move the provisioning image (or symlink) to a unique private
-	// sibling name before wiping/unlinking so cleanup can never unlink a
-	// replacement image published concurrently under the original name. If
-	// wiping fails, leave the entry staged (never Renameat back over the
-	// original name) so cold-start recovery finishes wiping it safely.
-	staged := uniqueWipeStagingName()
+	// Atomically bind a staging record to the staged filename and file identity
+	// before renaming so crash recovery only wipes files created by Reims.
+	var staged string
+	var recErr error
+	for attempt := 0; attempt < 8; attempt++ {
+		staged = uniqueWipeStagingName()
+		recErr = writeUnixWipeRecord(dirFD, vmDir, staged, uint64(lstat.Dev), uint64(lstat.Ino), true)
+		if recErr == nil {
+			break
+		}
+		if !errors.Is(recErr, unix.EEXIST) && !errors.Is(recErr, os.ErrExist) {
+			return nil, nil, "", recErr
+		}
+	}
+	if recErr != nil {
+		return nil, nil, "", recErr
+	}
+	recordName := staged + unixWipeStagingRecordSuffix
+
 	if err := unix.Renameat(dirFD, name, dirFD, staged); err != nil {
+		_ = unix.Unlinkat(dirFD, recordName, 0)
 		if errors.Is(err, unix.ENOENT) {
 			return nil, nil, "", os.ErrNotExist
 		}
@@ -116,14 +231,23 @@ func openProvisionRegularForWipe(root *os.Root, vmDir, name string) (*os.File, o
 	f, st, err := openStagedRegularNoFollow(dirFD, vmDir, staged)
 	if err != nil {
 		if errors.Is(err, errProvisionSymlink) {
-			if uerr := unix.Unlinkat(dirFD, staged, 0); uerr != nil && !errors.Is(uerr, unix.ENOENT) {
+			uerr := unix.Unlinkat(dirFD, staged, 0)
+			_ = unix.Unlinkat(dirFD, recordName, 0)
+			if uerr != nil && !errors.Is(uerr, unix.ENOENT) {
 				return nil, nil, "", uerr
 			}
-			// Staged symlink was already unlinked; never touch whatever may
-			// now occupy the original filename.
 			return nil, nil, "", errProvisionStagedHandled
 		}
+		if errors.Is(err, errProvisionNotRegular) {
+			_ = unix.Unlinkat(dirFD, recordName, 0)
+		}
 		return nil, nil, "", err
+	}
+	var fstat unix.Stat_t
+	if ferr := unix.Fstat(int(f.Fd()), &fstat); ferr == nil {
+		if uint64(fstat.Dev) != uint64(lstat.Dev) || uint64(fstat.Ino) != uint64(lstat.Ino) {
+			_ = writeUnixWipeRecord(dirFD, vmDir, staged, uint64(fstat.Dev), uint64(fstat.Ino), false)
+		}
 	}
 	return f, st, staged, nil
 }
@@ -142,16 +266,22 @@ func hasStaleStagedProvisionFiles(vmDir string) bool {
 		return false
 	}
 	defer func() { _ = dirFile.Close() }()
+	dirFD := int(dirFile.Fd())
 	entries, err := dirFile.ReadDir(-1)
 	if err != nil {
 		return false
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if !strings.HasPrefix(name, unixWipeStagingPrefix) {
+		recDev, recIno, ok := readUnixWipeRecord(dirFD, vmDir, name)
+		if !ok {
 			continue
 		}
-		if st, err := root.Lstat(name); err == nil && st.Mode().IsRegular() {
+		var st unix.Stat_t
+		if err := unix.Fstatat(dirFD, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			continue
+		}
+		if st.Mode&unix.S_IFMT == unix.S_IFREG && uint64(st.Dev) == recDev && uint64(st.Ino) == recIno {
 			return true
 		}
 	}
@@ -173,44 +303,45 @@ func wipeStaleStagedProvisionFiles(root *os.Root, vmDir string) error {
 	var errs []error
 	for _, entry := range entries {
 		name := entry.Name()
-		if !strings.HasPrefix(name, unixWipeStagingPrefix) {
-			continue
-		}
-		// Pre-check entry type without following links so a mode-000 non-regular
-		// entry (e.g. unreadable FIFO) does not fail with EACCES on open and
-		// wedge cleanup; openStagedRegularNoFollow still enforces handle checks.
-		linfo, lerr := root.Lstat(name)
-		if errors.Is(lerr, os.ErrNotExist) {
-			continue
-		}
-		if lerr == nil {
-			if linfo.Mode()&os.ModeSymlink != 0 {
-				if uerr := unix.Unlinkat(dirFD, name, 0); uerr != nil && !errors.Is(uerr, unix.ENOENT) {
-					errs = append(errs, uerr)
+		if strings.HasSuffix(name, unixWipeStagingRecordSuffix) {
+			staged := strings.TrimSuffix(name, unixWipeStagingRecordSuffix)
+			if _, _, ok := readUnixWipeRecord(dirFD, vmDir, staged); ok {
+				var st unix.Stat_t
+				if ferr := unix.Fstatat(dirFD, staged, &st, unix.AT_SYMLINK_NOFOLLOW); errors.Is(ferr, unix.ENOENT) {
+					_ = unix.Unlinkat(dirFD, name, 0)
 				}
-				continue
 			}
-			if !linfo.Mode().IsRegular() {
-				continue
+			continue
+		}
+		recDev, recIno, ok := readUnixWipeRecord(dirFD, vmDir, name)
+		if !ok {
+			continue
+		}
+		var lstat unix.Stat_t
+		if lerr := unix.Fstatat(dirFD, name, &lstat, unix.AT_SYMLINK_NOFOLLOW); lerr != nil {
+			if errors.Is(lerr, unix.ENOENT) {
+				_ = unix.Unlinkat(dirFD, name+unixWipeStagingRecordSuffix, 0)
 			}
+			continue
+		}
+		if lstat.Mode&unix.S_IFMT != unix.S_IFREG || uint64(lstat.Dev) != recDev || uint64(lstat.Ino) != recIno {
+			continue
 		}
 		f, st, oerr := openStagedRegularNoFollow(dirFD, vmDir, name)
 		if errors.Is(oerr, os.ErrNotExist) {
+			_ = unix.Unlinkat(dirFD, name+unixWipeStagingRecordSuffix, 0)
 			continue
 		}
-		if errors.Is(oerr, errProvisionSymlink) {
-			if uerr := unix.Unlinkat(dirFD, name, 0); uerr != nil && !errors.Is(uerr, unix.ENOENT) {
-				errs = append(errs, uerr)
-			}
-			continue
-		}
-		if errors.Is(oerr, errProvisionNotRegular) {
-			// Not a regular credential image (e.g. directory/FIFO); skip so it
-			// cannot permanently wedge finish_install or VM deletion.
+		if errors.Is(oerr, errProvisionSymlink) || errors.Is(oerr, errProvisionNotRegular) {
 			continue
 		}
 		if oerr != nil {
 			errs = append(errs, fmt.Errorf("open leftover staged provisioning image %s: %w", name, oerr))
+			continue
+		}
+		var fstat unix.Stat_t
+		if ferr := unix.Fstat(int(f.Fd()), &fstat); ferr != nil || uint64(fstat.Dev) != recDev || uint64(fstat.Ino) != recIno {
+			_ = f.Close()
 			continue
 		}
 		werr := overwriteFileZeros(f, st.Size())
@@ -227,9 +358,9 @@ func wipeStaleStagedProvisionFiles(root *os.Root, vmDir string) error {
 }
 
 func abortWipeProvisionFile(_ *os.Root, f *os.File, _, _ string) {
-	// Leave the staged file in place rather than renaming back over the
-	// original filename; HasProvisionWipePending and wipeStaleStagedProvisionFiles
-	// will finish wiping it on retry without risking overwriting a newer image.
+	// Leave the staged file and its record in place rather than renaming back
+	// over the original filename; HasProvisionWipePending and
+	// wipeStaleStagedProvisionFiles will finish wiping it on retry.
 	if f != nil {
 		_ = f.Close()
 	}
@@ -243,7 +374,11 @@ func removeWipedProvisionFile(root *os.Root, f *os.File, _ os.FileInfo, stagedNa
 	}
 	defer func() { _ = dirFile.Close() }()
 
-	unlinkErr := unix.Unlinkat(int(dirFile.Fd()), stagedName, 0)
+	dirFD := int(dirFile.Fd())
+	unlinkErr := unix.Unlinkat(dirFD, stagedName, 0)
+	if unlinkErr == nil || errors.Is(unlinkErr, unix.ENOENT) {
+		_ = unix.Unlinkat(dirFD, stagedName+unixWipeStagingRecordSuffix, 0)
+	}
 	closeErr := f.Close()
 	if unlinkErr != nil && !errors.Is(unlinkErr, unix.ENOENT) {
 		return unlinkErr

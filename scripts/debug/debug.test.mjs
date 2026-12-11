@@ -173,3 +173,11 @@ test('tmp.mjs run CLI: cleans up on success and preserves evidence on failure', 
   execFileSync(process.execPath, [tmpCli, 'close', keptDir])
   assert.equal(fs.existsSync(keptDir), false)
 })
+
+test('docs-hygiene workflow paths cover all root durable docs checked by check.mjs', () => {
+  const wf = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'docs-hygiene.yml'), 'utf8')
+  for (const required of ["'AGENTS.md'", "'CHANGELOG.md'", "'NOTICE.md'", "'README.md'", "'docs/**'"]) {
+    const matches = wf.split(required).length - 1
+    assert.ok(matches >= 2, `docs-hygiene.yml must list ${required} under both push and pull_request`)
+  }
+})

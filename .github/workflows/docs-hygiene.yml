@@ -5,7 +5,9 @@ on:
     branches: [main]
     paths:
       - 'AGENTS.md'
+      - 'CHANGELOG.md'
       - 'GLOSSARY.md'
+      - 'NOTICE.md'
       - 'README.md'
       - 'README.*.md'
       - 'docs/**'
@@ -15,7 +17,9 @@ on:
     branches: [main]
     paths:
       - 'AGENTS.md'
+      - 'CHANGELOG.md'
       - 'GLOSSARY.md'
+      - 'NOTICE.md'
       - 'README.md'
       - 'README.*.md'
       - 'docs/**'

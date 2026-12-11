@@ -2,7 +2,6 @@ package netproxy
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -12,10 +11,7 @@ import (
 	"time"
 )
 
-// ErrProxyDisallowedForRestrictedTarget is returned when an outbound request
-// with target IP restrictions would be sent through an HTTP/SOCKS proxy whose
-// remote DNS resolution and destination IP cannot be verified by the host.
-var ErrProxyDisallowedForRestrictedTarget = errors.New("proxy cannot enforce target IP restrictions")
+const defaultFallbackDelay = 300 * time.Millisecond
 
 var (
 	ipv4CurrentNet    = netip.MustParsePrefix("0.0.0.0/8")
@@ -198,11 +194,12 @@ func SafeDialContext(base *net.Dialer, allowedLoopback *LoopbackEndpoint, lookup
 	// Use a dialer with no per-attempt Timeout so dialCtx enforces one shared
 	// deadline across DNS lookup and all candidate address dials.
 	stepDialer := &net.Dialer{KeepAlive: keepAlive}
-	return safeDialContextWith(totalTimeout, allowedLoopback, lookup, stepDialer.DialContext)
+	return safeDialContextWith(totalTimeout, defaultFallbackDelay, allowedLoopback, lookup, stepDialer.DialContext)
 }
 
 func safeDialContextWith(
 	totalTimeout time.Duration,
+	fallbackDelay time.Duration,
 	allowedLoopback *LoopbackEndpoint,
 	lookup LookupHostFunc,
 	dialStep func(ctx context.Context, network, addr string) (net.Conn, error),
@@ -219,18 +216,7 @@ func safeDialContextWith(
 		defer cancel()
 
 		if allowedLoopback != nil && allowedLoopback.MatchesHostPort(host, port) {
-			var lastErr error
-			for _, pinned := range allowedLoopback.Addrs {
-				conn, dialErr := dialStep(dialCtx, network, net.JoinHostPort(pinned.String(), port))
-				if dialErr == nil {
-					return conn, nil
-				}
-				lastErr = dialErr
-				if dialCtx.Err() != nil {
-					return nil, dialCtx.Err()
-				}
-			}
-			return nil, lastErr
+			return dialValidatedAddrs(dialCtx, network, port, allowedLoopback.Addrs, fallbackDelay, dialStep)
 		}
 
 		if ip := net.ParseIP(host); ip != nil {
@@ -246,40 +232,161 @@ func safeDialContextWith(
 		if len(ips) == 0 {
 			return nil, fmt.Errorf("resolve host %q: no addresses returned", host)
 		}
+		addrs := make([]netip.Addr, 0, len(ips))
 		for _, ipAddr := range ips {
 			if IsDisallowedPublicIP(ipAddr.IP) {
 				return nil, fmt.Errorf("connection to internal address %s (%s) is not allowed", ipAddr.IP, host)
 			}
-		}
-		var lastErr error
-		for _, ipAddr := range ips {
-			conn, dialErr := dialStep(dialCtx, network, net.JoinHostPort(ipAddr.IP.String(), port))
-			if dialErr == nil {
-				return conn, nil
-			}
-			lastErr = dialErr
-			if dialCtx.Err() != nil {
-				return nil, dialCtx.Err()
+			if parsed, ok := netip.AddrFromSlice(ipAddr.IP); ok {
+				addrs = append(addrs, parsed.Unmap())
 			}
 		}
-		return nil, lastErr
+		if len(addrs) == 0 {
+			return nil, fmt.Errorf("resolve host %q: no valid addresses returned", host)
+		}
+		return dialValidatedAddrs(dialCtx, network, port, interleaveAddrFamilies(addrs), fallbackDelay, dialStep)
 	}
 }
 
-// SafeTransport returns an http.Transport that enforces dial-time public IP
-// validation and fails closed when a proxy would handle a restricted target.
-// If allowedLoopback is non-nil, only that pinned loopback endpoint bypasses
-// the proxy and internal-IP restriction.
-func SafeTransport(connectTimeout time.Duration, allowedLoopback *LoopbackEndpoint) *http.Transport {
-	return safeTransportWith(connectTimeout, allowedLoopback, ProxyFromEnvOrSystem, nil)
+func interleaveAddrFamilies(addrs []netip.Addr) []netip.Addr {
+	if len(addrs) <= 1 {
+		return addrs
+	}
+	var primary, secondary []netip.Addr
+	firstIs4 := addrs[0].Is4()
+	for _, a := range addrs {
+		if a.Is4() == firstIs4 {
+			primary = append(primary, a)
+		} else {
+			secondary = append(secondary, a)
+		}
+	}
+	if len(secondary) == 0 {
+		return primary
+	}
+	out := make([]netip.Addr, 0, len(addrs))
+	for i := 0; i < len(primary) || i < len(secondary); i++ {
+		if i < len(primary) {
+			out = append(out, primary[i])
+		}
+		if i < len(secondary) {
+			out = append(out, secondary[i])
+		}
+	}
+	return out
 }
 
-func safeTransportWith(
-	connectTimeout time.Duration,
-	allowedLoopback *LoopbackEndpoint,
-	proxyFn func(*http.Request) (*url.URL, error),
-	lookup LookupHostFunc,
-) *http.Transport {
+func dialValidatedAddrs(
+	ctx context.Context,
+	network, port string,
+	addrs []netip.Addr,
+	fallbackDelay time.Duration,
+	dialStep func(ctx context.Context, network, addr string) (net.Conn, error),
+) (net.Conn, error) {
+	if len(addrs) == 1 {
+		return dialStep(ctx, network, net.JoinHostPort(addrs[0].String(), port))
+	}
+	if fallbackDelay <= 0 {
+		fallbackDelay = defaultFallbackDelay
+	}
+	attemptCtx, cancelAll := context.WithCancel(ctx)
+	defer cancelAll()
+
+	type dialResult struct {
+		conn net.Conn
+		err  error
+	}
+	results := make(chan dialResult, len(addrs))
+	startAttempt := func(addr netip.Addr) {
+		target := net.JoinHostPort(addr.String(), port)
+		go func() {
+			conn, err := dialStep(attemptCtx, network, target)
+			if err == nil && attemptCtx.Err() != nil {
+				_ = conn.Close()
+				err = attemptCtx.Err()
+				conn = nil
+			}
+			results <- dialResult{conn: conn, err: err}
+		}()
+	}
+
+	next := 0
+	inFlight := 0
+	var lastErr error
+
+	startAttempt(addrs[next])
+	next++
+	inFlight++
+
+	timer := time.NewTimer(fallbackDelay)
+	defer timer.Stop()
+
+	for inFlight > 0 {
+		if next < len(addrs) {
+			select {
+			case res := <-results:
+				inFlight--
+				if res.err == nil {
+					cancelAll()
+					return res.conn, nil
+				}
+				lastErr = res.err
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				startAttempt(addrs[next])
+				next++
+				inFlight++
+				if next < len(addrs) {
+					timer.Reset(fallbackDelay)
+				}
+			case <-timer.C:
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				startAttempt(addrs[next])
+				next++
+				inFlight++
+				if next < len(addrs) {
+					timer.Reset(fallbackDelay)
+				}
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			continue
+		}
+
+		select {
+		case res := <-results:
+			inFlight--
+			if res.err == nil {
+				cancelAll()
+				return res.conn, nil
+			}
+			lastErr = res.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return nil, lastErr
+}
+
+// SafeTransport returns an http.Transport that dials directly through
+// SafeDialContext (never delegating unverified destination DNS/IPs to an
+// HTTP/SOCKS proxy) so restricted plugin and panel requests enforce dial-time
+// public IP checks without failing merely because a system proxy is configured.
+// If allowedLoopback is non-nil, only that pinned loopback host:port may dial
+// its pinned loopback addresses.
+func SafeTransport(connectTimeout time.Duration, allowedLoopback *LoopbackEndpoint) *http.Transport {
 	tr := NewTransport()
 	dialer := &net.Dialer{
 		Timeout:   20 * time.Second,
@@ -292,22 +399,7 @@ func safeTransportWith(
 			tr.ResponseHeaderTimeout = connectTimeout * 2
 		}
 	}
-	tr.DialContext = SafeDialContext(dialer, allowedLoopback, lookup)
-	if proxyFn == nil {
-		proxyFn = ProxyFromEnvOrSystem
-	}
-	tr.Proxy = func(req *http.Request) (*url.URL, error) {
-		if allowedLoopback != nil && req != nil && allowedLoopback.MatchesURL(req.URL) {
-			return nil, nil
-		}
-		u, err := proxyFn(req)
-		if err != nil {
-			return nil, err
-		}
-		if u != nil && strings.TrimSpace(u.Host) != "" {
-			return nil, fmt.Errorf("%w (%s)", ErrProxyDisallowedForRestrictedTarget, u.Host)
-		}
-		return nil, nil
-	}
+	tr.DialContext = SafeDialContext(dialer, allowedLoopback, nil)
+	tr.Proxy = nil
 	return tr
 }

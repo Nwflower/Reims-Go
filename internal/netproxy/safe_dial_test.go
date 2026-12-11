@@ -4,10 +4,9 @@ import (
 	"context"
 	"errors"
 	"net"
-	"net/http"
 	"net/netip"
-	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -135,13 +134,13 @@ func TestSafeDialContextSharesOverallDeadlineAcrossDNS(t *testing.T) {
 	}
 
 	// 2. Time spent in DNS lookup reduces the remaining budget for subsequent dial attempts.
-	var remainingAtDial time.Duration
-	dialWithBudget := safeDialContextWith(120*time.Millisecond, nil, func(ctx context.Context, _ string) ([]net.IPAddr, error) {
+	var remainingAtDial atomic.Int64
+	dialWithBudget := safeDialContextWith(120*time.Millisecond, 25*time.Millisecond, nil, func(ctx context.Context, _ string) ([]net.IPAddr, error) {
 		time.Sleep(60 * time.Millisecond)
 		return []net.IPAddr{{IP: net.ParseIP("1.1.1.1")}, {IP: net.ParseIP("8.8.8.8")}}, nil
 	}, func(ctx context.Context, _, _ string) (net.Conn, error) {
 		if dl, ok := ctx.Deadline(); ok {
-			remainingAtDial = time.Until(dl)
+			remainingAtDial.CompareAndSwap(0, int64(time.Until(dl)))
 		}
 		<-ctx.Done()
 		return nil, ctx.Err()
@@ -150,40 +149,47 @@ func TestSafeDialContextSharesOverallDeadlineAcrossDNS(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("budget dial err = %v, want context.DeadlineExceeded", err)
 	}
-	if remainingAtDial <= 0 || remainingAtDial > 80*time.Millisecond {
-		t.Fatalf("remaining budget at dial = %v, want (0, 80ms] after 60ms DNS lookup out of 120ms total", remainingAtDial)
+	rem := time.Duration(remainingAtDial.Load())
+	if rem <= 0 || rem > 80*time.Millisecond {
+		t.Fatalf("remaining budget at dial = %v, want (0, 80ms] after 60ms DNS lookup out of 120ms total", rem)
 	}
 }
 
-func TestSafeTransportFailsClosedWhenProxyConfigured(t *testing.T) {
-	proxyURL, _ := url.Parse("http://127.0.0.1:7890")
-	pinned := &LoopbackEndpoint{
-		Host:  "127.0.0.1",
-		Port:  "8080",
-		Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")},
-	}
-	tr := safeTransportWith(0, pinned, func(*http.Request) (*url.URL, error) {
-		return proxyURL, nil
-	}, nil)
-	reqPublic, _ := http.NewRequest(http.MethodGet, "https://example.com/data", nil)
-	if _, err := tr.Proxy(reqPublic); !errors.Is(err, ErrProxyDisallowedForRestrictedTarget) {
-		t.Fatalf("Proxy(public) err = %v, want ErrProxyDisallowedForRestrictedTarget", err)
-	}
-	// Only the pinned loopback endpoint bypasses proxy; other loopback ports still fail closed.
-	reqPinned, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:8080/file", nil)
-	if u, err := tr.Proxy(reqPinned); err != nil || u != nil {
-		t.Fatalf("Proxy(pinned) = (%v, %v), want (nil, nil)", u, err)
-	}
-	reqOtherPort, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:9999/file", nil)
-	if _, err := tr.Proxy(reqOtherPort); !errors.Is(err, ErrProxyDisallowedForRestrictedTarget) {
-		t.Fatalf("Proxy(other loopback port) err = %v, want ErrProxyDisallowedForRestrictedTarget", err)
-	}
+func TestSafeDialContextDualStackFallback(t *testing.T) {
+	c1, c2 := net.Pipe()
+	defer c2.Close()
 
-	// When no proxy is configured, Proxy returns nil, nil.
-	trNoProxy := safeTransportWith(0, nil, func(*http.Request) (*url.URL, error) {
-		return nil, nil
-	}, nil)
-	if u, err := trNoProxy.Proxy(reqPublic); err != nil || u != nil {
-		t.Fatalf("no-proxy result = (%v, %v), want (nil, nil)", u, err)
+	dial := safeDialContextWith(2*time.Second, 20*time.Millisecond, nil, func(_ context.Context, _ string) ([]net.IPAddr, error) {
+		// Blackholed IPv6 first, healthy IPv4 second.
+		return []net.IPAddr{
+			{IP: net.ParseIP("2606:4700:4700::1111")},
+			{IP: net.ParseIP("1.1.1.1")},
+		}, nil
+	}, func(ctx context.Context, _, addr string) (net.Conn, error) {
+		if strings.HasPrefix(addr, "[2606:") {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return c1, nil
+	})
+
+	start := time.Now()
+	conn, err := dial(context.Background(), "tcp", "dual.example:443")
+	if err != nil {
+		t.Fatalf("dual-stack fallback failed: %v", err)
+	}
+	_ = conn.Close()
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("dual-stack fallback took %v, expected fast IPv4 fallback", elapsed)
+	}
+}
+
+func TestSafeTransportBypassesProxy(t *testing.T) {
+	tr := SafeTransport(5*time.Second, nil)
+	if tr.Proxy != nil {
+		t.Fatal("SafeTransport must dial directly through SafeDialContext instead of delegating to an unverified proxy")
+	}
+	if tr.DialContext == nil {
+		t.Fatal("SafeTransport must install SafeDialContext")
 	}
 }

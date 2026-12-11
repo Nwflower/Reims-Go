@@ -68,6 +68,37 @@ func TestL4EntriesScannerAndRisksCoverViewsImageSourcesAndFSPick(t *testing.T) {
 	if title.EnUS == "fs:pick" || detail.ZhCN == "" {
 		t.Fatalf("describePermission(fs:pick) fell back to default: %+v / %+v", title, detail)
 	}
+
+	// Default "index.html" entries for panels and non-native imageSources must be recognized.
+	defaultManifest := Manifest{
+		ID:      "vendor.defaultentry",
+		Version: "1.0.0",
+		Name:    LocalizedText{EnUS: "Default Entry"},
+		Contributes: Contributes{
+			Panels:       []PanelContribution{{ID: "p1", Slot: "sidebar", Title: LocalizedText{EnUS: "P1"}}},
+			ImageSources: []ImageSourceContribution{{ID: "i1", Title: LocalizedText{EnUS: "I1"}}},
+		},
+	}
+	entries := ManifestL4Entries(defaultManifest)
+	if len(entries) != 2 || entries[0].Entry != "index.html" || entries[1].Entry != "index.html" {
+		t.Fatalf("ManifestL4Entries default entry = %+v, want two index.html entries", entries)
+	}
+	reg := NewRegistry(nil)
+	if err := reg.Register(PluginDef{
+		Manifest: defaultManifest,
+		Source:   SourceBuiltin,
+		Desired:  true,
+		Activate: func(_ context.Context, sc *Scope) error {
+			reg.RegisterImageSource(sc, ImageSourceContribution{ID: "i1", Title: LocalizedText{EnUS: "I1"}})
+			return nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reg.Reconcile(context.Background())
+	if !reg.HasActiveL4Surface(defaultManifest.ID) {
+		t.Fatal("HasActiveL4Surface returned false for iframe imageSource with default index.html entry")
+	}
 }
 
 func TestAuthorizeAllChargesRateLimitOnceForMultiPermAndSupervisorRPC(t *testing.T) {

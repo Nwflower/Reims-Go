@@ -15,9 +15,11 @@ type L4Entry struct {
 func ManifestL4Entries(m Manifest) []L4Entry {
 	var out []L4Entry
 	for _, panel := range m.Contributes.Panels {
-		if entry := strings.TrimSpace(panel.Entry); entry != "" {
-			out = append(out, L4Entry{Kind: "panel", ID: panel.ID, Entry: entry})
+		entry := strings.TrimSpace(panel.Entry)
+		if entry == "" {
+			entry = "index.html"
 		}
+		out = append(out, L4Entry{Kind: "panel", ID: panel.ID, Entry: entry})
 	}
 	for _, view := range m.Contributes.Views {
 		if entry := strings.TrimSpace(view.Entry); entry != "" {
@@ -28,9 +30,11 @@ func ManifestL4Entries(m Manifest) []L4Entry {
 		if strings.TrimSpace(src.Native) != "" {
 			continue
 		}
-		if entry := strings.TrimSpace(src.Entry); entry != "" {
-			out = append(out, L4Entry{Kind: "imageSource", ID: src.ID, Entry: entry})
+		entry := strings.TrimSpace(src.Entry)
+		if entry == "" {
+			entry = "index.html"
 		}
+		out = append(out, L4Entry{Kind: "imageSource", ID: src.ID, Entry: entry})
 	}
 	return out
 }
@@ -49,7 +53,7 @@ func (r *Registry) HasActiveL4Surface(pluginID string) bool {
 		}
 	}
 	for _, src := range r.ImageSources() {
-		if src.PluginID == pluginID && strings.TrimSpace(src.Native) == "" && strings.TrimSpace(src.Entry) != "" {
+		if src.PluginID == pluginID && strings.TrimSpace(src.Native) == "" {
 			return true
 		}
 	}

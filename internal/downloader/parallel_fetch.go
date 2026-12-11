@@ -100,6 +100,7 @@ func fetchChunkOnce(
 		return err
 	}
 	hreq.Header.Set("User-Agent", "reims-go")
+	hreq.Header.Set("Accept-Encoding", "identity")
 	for k, v := range headers {
 		hreq.Header.Set(k, v)
 	}

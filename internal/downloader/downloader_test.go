@@ -398,8 +398,11 @@ func TestSerialDownloadUsesConsistentIdentityEncoding(t *testing.T) {
 	}
 	compressed := gzBuf.Bytes()
 
+	var encodings []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.Contains(strings.ToLower(r.Header.Get("Accept-Encoding")), "gzip") {
+		ae := r.Header.Get("Accept-Encoding")
+		encodings = append(encodings, ae)
+		if !strings.EqualFold(strings.TrimSpace(ae), "identity") {
 			w.Header().Set("Content-Encoding", "gzip")
 			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(compressed)))
 			_, _ = w.Write(compressed)
@@ -416,6 +419,9 @@ func TestSerialDownloadUsesConsistentIdentityEncoding(t *testing.T) {
 	})
 	if err := dl.Download(context.Background(), Request{URL: srv.URL, DestPath: dest}, nil); err != nil {
 		t.Fatalf("Download failed: %v", err)
+	}
+	if len(encodings) != 2 || encodings[0] != "identity" || encodings[1] != "identity" {
+		t.Fatalf("Accept-Encoding headers = %v, want [identity identity]", encodings)
 	}
 	got, err := os.ReadFile(dest)
 	if err != nil || !bytes.Equal(got, plain) {

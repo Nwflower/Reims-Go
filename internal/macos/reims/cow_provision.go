@@ -439,6 +439,9 @@ func (c *Client) deleteFullWithoutRegistry(ctx context.Context, name string, rem
 					if preWipeErr != nil && cleanupErr == nil {
 						cleanupErr = &DeleteCleanupError{Message: "VM unregistered, failed to wipe provisioning media before delete", Err: preWipeErr}
 					}
+					if usedKeepFilesFallback && vmDir == "" && cleanupErr == nil {
+						cleanupErr = &DeleteCleanupError{Message: fmt.Sprintf("VM %s unregistered, could not resolve VM directory to wipe provisioning media and remove files", name)}
+					}
 					return wrapPostUnregisterError(errors.Join(removeErr, cleanupErr))
 				}
 			}
@@ -447,6 +450,9 @@ func (c *Client) deleteFullWithoutRegistry(ctx context.Context, name string, rem
 			return fmt.Errorf("%w (provisioning media already wiped)", removeErr)
 		}
 		return removeErr
+	}
+	if vmDir == "" && usedKeepFilesFallback {
+		return &DeleteCleanupError{Message: fmt.Sprintf("VM %s unregistered, could not resolve VM directory to wipe provisioning media and remove files", name)}
 	}
 	if vmDir != "" && (hasProvisionArtifacts(vmDir) || usedKeepFilesFallback) {
 		if c.Binary == "" {

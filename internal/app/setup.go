@@ -102,65 +102,70 @@ func (a *App) CheckDataRoot(dir string) DataRootCheck {
 // existing reims-go config there (its runtimes and VMs), records the choice for
 // the next launch and leaves first-launch setup.
 func (a *App) CompleteSetup(dir string) error {
-	a.selectionMu.Lock()
-	defer a.selectionMu.Unlock()
-	a.configMu.Lock()
-	defer a.configMu.Unlock()
-	a.mu.Lock()
-	locale := a.cfg.Locale
-	a.mu.Unlock()
-	dir = filepath.Clean(strings.TrimSpace(dir))
-	if err := validateDataRoot(dir, locale); err != nil {
-		return err
-	}
-	// Check the folder before writing anything into it: one written by a
-	// newer release, or with a damaged version record, is refused untouched.
-	if st := dataroot.Open(dir, version.Version); st.ReadOnly {
-		return dataroot.Error(i18n.EffectiveLocale(locale), st)
-	}
+	if err := func() error {
+		a.selectionMu.Lock()
+		defer a.selectionMu.Unlock()
+		a.configMu.Lock()
+		defer a.configMu.Unlock()
+		a.mu.Lock()
+		locale := a.cfg.Locale
+		a.mu.Unlock()
+		dir = filepath.Clean(strings.TrimSpace(dir))
+		if err := validateDataRoot(dir, locale); err != nil {
+			return err
+		}
+		// Check the folder before writing anything into it: one written by a
+		// newer release, or with a damaged version record, is refused untouched.
+		if st := dataroot.Open(dir, version.Version); st.ReadOnly {
+			return dataroot.Error(i18n.EffectiveLocale(locale), st)
+		}
 
-	cfgPath := filepath.Join(dir, "reims-go.json")
-	_, existingCfgErr := os.Stat(cfgPath)
-	cfg, err := config.Load(cfgPath)
-	if err != nil {
-		return fmt.Errorf("read %s: %w", cfgPath, err)
-	}
-	recordedOldRoot := ""
-	if existingCfgErr == nil {
-		recordedOldRoot = cfg.DataRoot
-	}
-	cfg.DataRoot = dir
-	if existingCfgErr != nil {
-		cfg.Locale = locale // a new folder keeps the language picked on this screen
-	}
-	if err := cfg.EnsureDirs(); err != nil {
+		cfgPath := filepath.Join(dir, "reims-go.json")
+		_, existingCfgErr := os.Stat(cfgPath)
+		cfg, err := config.Load(cfgPath)
+		if err != nil {
+			return fmt.Errorf("read %s: %w", cfgPath, err)
+		}
+		recordedOldRoot := ""
+		if existingCfgErr == nil {
+			recordedOldRoot = cfg.DataRoot
+		}
+		cfg.DataRoot = dir
+		if existingCfgErr != nil {
+			cfg.Locale = locale // a new folder keeps the language picked on this screen
+		}
+		if err := cfg.EnsureDirs(); err != nil {
+			return err
+		}
+		if err := writable(dir); err != nil {
+			return err
+		}
+		if err := rt.SavePreferences(cfg); err != nil {
+			return err
+		}
+		if err := config.SaveLocation(dir); err != nil {
+			return err
+		}
+		// A folder created just now gets its version stamp here.
+		st := dataroot.Open(dir, version.Version)
+		a.mu.Lock()
+		a.cfg = cfg
+		a.syncGitHubMirrorLocked()
+		a.needsSetup = false
+		a.root = st
+		a.syncClipboardStagingLocked()
+		a.mu.Unlock()
+		a.logDataRoot(st)
+		if st.Writable() {
+			a.relocateRegisteredVMs(dir, recordedOldRoot)
+		}
+		a.resetDataRootCaches()
+		return nil
+	}(); err != nil {
 		return err
-	}
-	if err := writable(dir); err != nil {
-		return err
-	}
-	if err := rt.SavePreferences(cfg); err != nil {
-		return err
-	}
-	if err := config.SaveLocation(dir); err != nil {
-		return err
-	}
-	// A folder created just now gets its version stamp here.
-	st := dataroot.Open(dir, version.Version)
-	a.mu.Lock()
-	a.cfg = cfg
-	a.syncGitHubMirrorLocked()
-	a.needsSetup = false
-	a.root = st
-	a.syncClipboardStagingLocked()
-	a.mu.Unlock()
-	a.logDataRoot(st)
-	if st.Writable() {
-		a.relocateRegisteredVMs(dir, recordedOldRoot)
 	}
 	// Nothing touching the data folder ran before setup (startup), so plugins
-	// start now whichever folder was chosen.
-	a.resetDataRootCaches()
+	// start now outside selectionMu and configMu.
 	a.reloadPlugins()
 	a.wakePoll()
 	a.emitStateChanged()

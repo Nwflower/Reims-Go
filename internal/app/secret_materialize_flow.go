@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"unicode/utf16"
 
 	"github.com/Nwflower/reims-go/internal/atomicfile"
@@ -39,8 +38,6 @@ type materializedSecret struct {
 type materializedSecretsFile struct {
 	Entries []materializedSecret `json:"entries"`
 }
-
-var materializedMu sync.Mutex
 
 // secretSource returns the decrypted value of one secret setting. Only the
 // host calls it; the value never goes back to a plugin.
@@ -215,8 +212,8 @@ func (a *App) trackMaterializedSecret(entry materializedSecret) error {
 	if path == "" {
 		return errors.New("data folder is unavailable")
 	}
-	materializedMu.Lock()
-	defer materializedMu.Unlock()
+	a.hostAPI.materializedMu.Lock()
+	defer a.hostAPI.materializedMu.Unlock()
 	doc, err := loadMaterializedSecrets(path)
 	if err != nil {
 		return err
@@ -269,8 +266,8 @@ func (a *App) removeMaterialized(match func(materializedSecret) bool) (int, erro
 	if path == "" {
 		return 0, nil
 	}
-	materializedMu.Lock()
-	defer materializedMu.Unlock()
+	a.hostAPI.materializedMu.Lock()
+	defer a.hostAPI.materializedMu.Unlock()
 	doc, err := loadMaterializedSecrets(path)
 	if err != nil {
 		return 0, err

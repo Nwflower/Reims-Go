@@ -20,4 +20,6 @@ func Dial(context.Context) (net.Conn, error) {
 	return nil, errors.ErrUnsupported
 }
 
+func (*Server) Drain(context.Context) error { return nil }
+
 func (*Server) Close() error { return nil }

@@ -246,19 +246,9 @@ func (a *App) handleComputerUseVMFinishInstall(ctx context.Context, raw json.Raw
 	if polled, ok := a.polledVMForDriver(vm.DriverID, vm.Name); ok && polled.State == "running" && polled.PID != nil && *polled.PID > 0 {
 		livePID = *polled.PID
 	}
-	a.mu.Lock()
-	svc := a.lifecycleSvc
-	a.mu.Unlock()
-	if svc == nil {
-		if err := a.FinishInstall(vm.Name); err != nil {
-			return nil, err
-		}
-		commitGuideHandoff(livePID > 0, livePID)
-		a.markAgentSessionFinishInstallDone(vm.Ref().Key())
-		if !a.hasActiveAgentSession(vm.Ref().Key()) {
-			a.markInstallGuideRecheck(vm.Name)
-		}
-		return map[string]any{"ok": true, "vm": vm.Ref().Key()}, nil
+	svc, err := a.requireLifecycleService()
+	if err != nil {
+		return nil, err
 	}
 	var out any
 	err = a.withComputerUseVM(callCtx, vm.Directory, func(opCtx context.Context) error {
@@ -323,8 +313,8 @@ func (a *App) handleComputerUseVMTelemetry(_ context.Context, raw json.RawMessag
 	coldReboots := 0
 	var updatedAt string
 
-	a.telemetryMu.Lock()
-	if st := a.vmTelemetry[key]; st != nil {
+	a.obs.telemetryMu.Lock()
+	if st := a.obs.vmTelemetry[key]; st != nil {
 		milestones = make([]telemetryMilestone, 0, len(st.milestones))
 		for _, m := range st.milestones {
 			milestones = append(milestones, m)
@@ -342,7 +332,7 @@ func (a *App) handleComputerUseVMTelemetry(_ context.Context, raw json.RawMessag
 			updatedAt = st.updatedAt.UTC().Format(time.RFC3339)
 		}
 	}
-	a.telemetryMu.Unlock()
+	a.obs.telemetryMu.Unlock()
 
 	if vm.Directory != "" && a.hasProvisionReadyMarker(vm.Directory) {
 		hasReady := false

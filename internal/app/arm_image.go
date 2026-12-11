@@ -37,9 +37,9 @@ func (a *App) DownloadARMImage() (string, error) {
 	a.ensureTaskEmitter()
 	var ctx context.Context
 	var cancel context.CancelFunc
-	run, id, owned := installerDownloads.reserveOrFind("arm-ipsw", armImageBuild, "installer-download", func(initialPhase string) string {
+	run, id, owned := a.tasks.installers.reserveOrFind("arm-ipsw", armImageBuild, "installer-download", func(initialPhase string) string {
 		ctx, cancel = context.WithCancel(a.baseCtx())
-		return tasks.startWithInstaller("installer-download", "macOS 27.2.1 路 ARM64", "", "arm-ipsw", armImageBuild, initialPhase, cancel)
+		return a.tasks.mgr.startWithInstaller("installer-download", "macOS 27.2.1 路 ARM64", "", "arm-ipsw", armImageBuild, initialPhase, cancel)
 	})
 	if !owned {
 		return id, nil
@@ -56,7 +56,7 @@ func (a *App) DownloadARMImage() (string, error) {
 		}
 		path, err := fetch.ResumeDirect(ctx, client, armImageURL, final, armImageSize, armImageSHA, func(done, total int64) {
 			update := host.Update{Kind: host.KindProgress, Done: done, Total: total, Percent: percent(done, total)}
-			tasks.update(id, update)
+			a.tasks.mgr.update(id, update)
 			run.publish(update)
 		}, fetch.ResumeOptions{MaxBytes: armImageSize, StallTimeout: 45 * time.Second})
 		if err == nil {
@@ -72,8 +72,8 @@ func (a *App) DownloadARMImage() (string, error) {
 		if err != nil {
 			path = ""
 		}
-		installerDownloads.completeImage(run, path, err)
-		tasks.finish(id, path, err)
+		a.tasks.installers.completeImage(run, path, err)
+		a.tasks.mgr.finish(id, path, err)
 	}()
 	return id, nil
 }

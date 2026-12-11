@@ -16,19 +16,20 @@ import (
 
 func TestReleaseVMThumbnailRemovesLock(t *testing.T) {
 	const name = "thumbnail-release-test"
-	t.Cleanup(func() { releaseVMThumbnail(name) })
-	first := vmThumbLock("", name)
-	if got := vmThumbLock("", name); got != first {
+	a := &App{}
+	t.Cleanup(func() { a.releaseVMThumbnail(name) })
+	first := a.vmThumbLock("", name)
+	if got := a.vmThumbLock("", name); got != first {
 		t.Fatal("same VM should share a thumbnail lock")
 	}
-	releaseVMThumbnail(name)
-	thumbLocks.mu.Lock()
-	remaining := len(thumbLocks.locks)
-	thumbLocks.mu.Unlock()
+	a.releaseVMThumbnail(name)
+	a.vm.thumbLocks.mu.Lock()
+	remaining := len(a.vm.thumbLocks.locks)
+	a.vm.thumbLocks.mu.Unlock()
 	if remaining != 0 {
 		t.Fatalf("thumbnail locks remain after release: %d", remaining)
 	}
-	if got := vmThumbLock("", name); got == first {
+	if got := a.vmThumbLock("", name); got == first {
 		t.Fatal("released lock was reused")
 	}
 }
@@ -71,9 +72,14 @@ func TestToggleVMFullscreenLocalizesErrors(t *testing.T) {
 					t.Fatal(err)
 				}
 				reg.Reconcile(t.Context())
-				a := &App{cfg: &config.Config{DataRoot: t.TempDir(), Locale: i18n.Locale(locale)},
+				a := &App{
+					cfg:          &config.Config{DataRoot: t.TempDir(), Locale: i18n.Locale(locale)},
 					lifecycleSvc: vmlifecycle.New(reg, driver.NewRouter(reg, nil), nil),
-					transitions:  map[string]string{}, pendingChanges: map[string][]PendingChange{}}
+					vm: vmInventoryController{
+						transitions:    map[string]string{},
+						pendingChanges: map[string][]PendingChange{},
+					},
+				}
 				got, err := a.ToggleVMFullscreen("", "Tahoe")
 				if got || err == nil {
 					t.Fatalf("toggle = (%v, %v), want an error", got, err)

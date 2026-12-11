@@ -16,8 +16,8 @@ const pluginTaskKindPrefix = "plugin:"
 func pluginTaskKind(pluginID string) string { return pluginTaskKindPrefix + pluginID }
 
 // hostTaskRunning reports whether a task owned by the host itself is running.
-func hostTaskRunning() bool {
-	for _, task := range tasks.list() {
+func (a *App) hostTaskRunning() bool {
+	for _, task := range a.tasks.mgr.list() {
 		if task.Status == TaskRunning && !strings.HasPrefix(task.Kind, pluginTaskKindPrefix) {
 			return true
 		}
@@ -40,8 +40,8 @@ func panelNumberParam(params map[string]any, key string, required bool, min, max
 	return value, true, nil
 }
 
-func pluginTaskFor(pluginID, taskID string) (Task, error) {
-	task, ok := tasks.get(taskID)
+func (a *App) pluginTaskFor(pluginID, taskID string) (Task, error) {
+	task, ok := a.tasks.mgr.get(taskID)
 	if !ok || task.Kind != pluginTaskKind(pluginID) {
 		return Task{}, fmt.Errorf("task %q is not owned by plugin %q", taskID, pluginID)
 	}
@@ -81,20 +81,20 @@ func (a *App) panelTaskCall(mgr *plugin.Manager, pluginID, method string, params
 			}
 			cancelable = value
 		}
-		id := tasks.startWithCancelFactory(pluginTaskKind(pluginID), subject, vm, "", "", "", func(id string) context.CancelFunc {
+		id := a.tasks.mgr.startWithCancelFactory(pluginTaskKind(pluginID), subject, vm, "", "", "", func(id string) context.CancelFunc {
 			if !cancelable {
 				return nil
 			}
-			return func() { tasks.finish(id, "", context.Canceled) }
+			return func() { a.tasks.mgr.finish(id, "", context.Canceled) }
 		})
-		task, _ := tasks.get(id)
+		task, _ := a.tasks.mgr.get(id)
 		return task, nil
 	case "task.update":
 		taskID, err := panelTextParam(params, "id", true, 200, false)
 		if err != nil {
 			return nil, err
 		}
-		current, err := pluginTaskFor(pluginID, taskID)
+		current, err := a.pluginTaskFor(pluginID, taskID)
 		if err != nil {
 			return nil, err
 		}
@@ -118,7 +118,7 @@ func (a *App) panelTaskCall(mgr *plugin.Manager, pluginID, method string, params
 			return nil, err
 		}
 		if !hasDone && !hasTotal && !hasPercent {
-			tasks.update(taskID, host.Update{Kind: host.KindStep, Message: step, Percent: -1})
+			a.tasks.mgr.update(taskID, host.Update{Kind: host.KindStep, Message: step, Percent: -1})
 		} else {
 			if !hasDone {
 				done = float64(current.Done)
@@ -132,16 +132,16 @@ func (a *App) panelTaskCall(mgr *plugin.Manager, pluginID, method string, params
 					percent = done * 100 / total
 				}
 			}
-			tasks.update(taskID, host.Update{Kind: host.KindProgress, Step: step, Done: int64(done), Total: int64(total), Percent: percent})
+			a.tasks.mgr.update(taskID, host.Update{Kind: host.KindProgress, Step: step, Done: int64(done), Total: int64(total), Percent: percent})
 		}
-		updated, _ := tasks.get(taskID)
+		updated, _ := a.tasks.mgr.get(taskID)
 		return updated, nil
 	case "task.finish":
 		taskID, err := panelTextParam(params, "id", true, 200, false)
 		if err != nil {
 			return nil, err
 		}
-		current, err := pluginTaskFor(pluginID, taskID)
+		current, err := a.pluginTaskFor(pluginID, taskID)
 		if err != nil {
 			return nil, err
 		}
@@ -162,34 +162,34 @@ func (a *App) panelTaskCall(mgr *plugin.Manager, pluginID, method string, params
 		}
 		switch status {
 		case "", TaskDone:
-			tasks.finish(taskID, result, nil)
+			a.tasks.mgr.finish(taskID, result, nil)
 		case TaskFailed:
 			if message == "" {
 				message = "plugin task failed"
 			}
-			tasks.finish(taskID, result, errors.New(message))
+			a.tasks.mgr.finish(taskID, result, errors.New(message))
 		case TaskCanceled:
-			tasks.finish(taskID, result, context.Canceled)
+			a.tasks.mgr.finish(taskID, result, context.Canceled)
 		default:
 			return nil, fmt.Errorf("invalid task status %q", status)
 		}
-		finished, _ := tasks.get(taskID)
+		finished, _ := a.tasks.mgr.get(taskID)
 		return finished, nil
 	default:
 		return nil, fmt.Errorf("unsupported plugin task method %q", method)
 	}
 }
 
-func cancelPluginTasks(pluginID string) {
-	for _, task := range tasks.list() {
+func (a *App) cancelPluginTasks(pluginID string) {
+	for _, task := range a.tasks.mgr.list() {
 		if task.Status != TaskRunning || !strings.HasPrefix(task.Kind, pluginTaskKindPrefix) {
 			continue
 		}
 		if pluginID != "" && task.Kind != pluginTaskKind(pluginID) {
 			continue
 		}
-		if err := tasks.cancel(task.ID); err != nil {
-			tasks.finish(task.ID, "", context.Canceled)
+		if err := a.tasks.mgr.cancel(task.ID); err != nil {
+			a.tasks.mgr.finish(task.ID, "", context.Canceled)
 		}
 	}
 }

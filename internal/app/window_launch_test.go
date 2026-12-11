@@ -20,7 +20,7 @@ func TestLogCaptureKeepsLastLinesOfItsSource(t *testing.T) {
 		t.Fatalf("captured %q", lines)
 	}
 	a.emitLog("m0", "after release")
-	if len(c.lines) != logCaptureMax || len(a.logCaptures) != 0 {
+	if len(c.lines) != logCaptureMax || len(a.obs.logCaptures) != 0 {
 		t.Fatal("a released capture must stop collecting")
 	}
 }

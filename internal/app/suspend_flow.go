@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -18,12 +17,13 @@ func (a *App) SuspendVM(driverID, name string) error {
 	if err := a.requireWritableDataRoot(); err != nil {
 		return err
 	}
-	a.mu.Lock()
-	svc, gt := a.lifecycleSvc, a.guestTools
-	a.mu.Unlock()
-	if svc == nil {
-		return errors.New("driver lifecycle is not initialized")
+	svc, err := a.requireLifecycleService()
+	if err != nil {
+		return err
 	}
+	a.mu.Lock()
+	gt := a.guestTools
+	a.mu.Unlock()
 	ctx := a.baseCtx()
 	_, vm, err := svc.Resolve(ctx, driverID, name)
 	if err != nil {
@@ -58,7 +58,7 @@ func (a *App) SuspendVM(driverID, name string) error {
 	}
 	if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
 		a.cancelRebootWatcherKey(key)
-		stopVMMonitor(ref.Name)
+		a.stopVMMonitor(ref.Name)
 		a.stopPacketBridge(ref.Name)
 		a.syncAspectLockTargets()
 	}
@@ -76,11 +76,9 @@ func (a *App) ResumeVM(driverID, name string) error {
 		return err
 	}
 	defer release()
-	a.mu.Lock()
-	svc := a.lifecycleSvc
-	a.mu.Unlock()
-	if svc == nil {
-		return errors.New("driver lifecycle is not initialized")
+	svc, err := a.requireLifecycleService()
+	if err != nil {
+		return err
 	}
 	ctx := a.baseCtx()
 	_, vm, err := svc.Resolve(ctx, driverID, name)
@@ -225,11 +223,9 @@ func (a *App) DiscardSuspend(driverID, name string) error {
 	if err := a.requireWritableDataRoot(); err != nil {
 		return err
 	}
-	a.mu.Lock()
-	svc := a.lifecycleSvc
-	a.mu.Unlock()
-	if svc == nil {
-		return errors.New("driver lifecycle is not initialized")
+	svc, err := a.requireLifecycleService()
+	if err != nil {
+		return err
 	}
 	ctx := a.baseCtx()
 	_, vm, err := svc.Resolve(ctx, driverID, name)
@@ -249,16 +245,16 @@ func (a *App) DiscardSuspend(driverID, name string) error {
 func (a *App) beginSuspendTransition(key, displayName, state string) (func(), error) {
 	a.mu.Lock()
 	loc := a.cfg.Locale
-	if a.transitions[key] != "" {
+	if a.vm.transitions[key] != "" {
 		a.mu.Unlock()
 		return nil, i18n.NewCodedError(loc, "E_SUSPEND_BUSY", "err.suspend.busy", i18n.Vars{"name": displayName}, nil)
 	}
-	a.transitions[key] = state
+	a.vm.transitions[key] = state
 	a.mu.Unlock()
 	a.emitStateChanged()
 	return func() {
 		a.mu.Lock()
-		delete(a.transitions, key)
+		delete(a.vm.transitions, key)
 		a.mu.Unlock()
 		a.wakePoll()
 		a.emitStateChanged()

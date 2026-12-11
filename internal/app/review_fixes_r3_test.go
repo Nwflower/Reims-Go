@@ -73,8 +73,8 @@ func TestSessionUpdateCannotClearHostTakeoverOrUserPause(t *testing.T) {
 	const pluginID = "builtin.macos.autoinstall"
 	key := vm.Ref().Key()
 	a.grantEphemeralVMAccess(pluginID, key)
-	a.lastVMs = []driver.VMListItem{{DriverID: vm.DriverID, Name: vm.Name, State: "running"}}
-	a.lastVMsAt = time.Now()
+	a.vm.lastVMs = []driver.VMListItem{{DriverID: vm.DriverID, Name: vm.Name, State: "running"}}
+	a.vm.lastVMsAt = time.Now()
 	a.beginAgentSession(mgr, pluginID, vm, "AutoInstall", "stage2", "auto", true)
 
 	// 1. Physical user takeover (manual policy / pauseSec=0) must not be cleared
@@ -189,7 +189,7 @@ func TestHasUnboundAgentSessionExpiresRunningGraceWindow(t *testing.T) {
 	}
 	vm := driver.VMInfo{DriverID: driver.BuiltinReimsMacOSDriverID, Name: "tahoe-unbound", State: "running"}
 	key := vm.Ref().Key()
-	a.lastVMs = []driver.VMListItem{{DriverID: vm.DriverID, Name: vm.Name, State: "running"}}
+	a.vm.lastVMs = []driver.VMListItem{{DriverID: vm.DriverID, Name: vm.Name, State: "running"}}
 	a.beginAgentSession(mgr, "builtin.macos.autoinstall", vm, "AutoInstall", "stage1", "lock", true)
 
 	if !a.hasUnboundAgentSession() {
@@ -197,17 +197,17 @@ func TestHasUnboundAgentSessionExpiresRunningGraceWindow(t *testing.T) {
 	}
 
 	// Once unboundSince passes sessionDiscoverGraceWindow, fast 500ms polling stops.
-	a.sessionMu.Lock()
-	a.agentSessions[key].unboundSince = time.Now().Add(-sessionDiscoverGraceWindow - time.Second)
-	a.sessionMu.Unlock()
+	a.sessions.mu.Lock()
+	a.sessions.active[key].unboundSince = time.Now().Add(-sessionDiscoverGraceWindow - time.Second)
+	a.sessions.mu.Unlock()
 	if a.hasUnboundAgentSession() {
 		t.Fatal("running session with permanently missing PID must exit 500ms fast polling after grace window")
 	}
 
 	// Restarting / rebinding refreshes unboundSince so fast discovery resumes.
-	a.sessionMu.Lock()
-	a.agentSessions[key].unboundSince = time.Now()
-	a.sessionMu.Unlock()
+	a.sessions.mu.Lock()
+	a.sessions.active[key].unboundSince = time.Now()
+	a.sessions.mu.Unlock()
 	if !a.hasUnboundAgentSession() {
 		t.Fatal("refreshed unboundSince should re-enable fast discovery")
 	}
@@ -216,10 +216,10 @@ func TestHasUnboundAgentSessionExpiresRunningGraceWindow(t *testing.T) {
 func TestResolveConfirmRequestConcurrentWithCancelNeverPanics(t *testing.T) {
 	for i := 0; i < 100; i++ {
 		a := &App{
-			confirmPending: map[string]chan ConfirmResolution{},
+			confirm: confirmController{pending: map[string]chan ConfirmResolution{}},
 		}
 		ch := make(chan ConfirmResolution, 1)
-		a.confirmPending["confirm-1"] = ch
+		a.confirm.pending["confirm-1"] = ch
 
 		var wg sync.WaitGroup
 		wg.Add(2)
@@ -246,11 +246,11 @@ func TestClearTelemetryColdRebootPreservePreventsStaleReuse(t *testing.T) {
 	// Subsequent normal manual boot must reset stale milestones and errors.
 	a.resetTelemetryForBoot(key, t.TempDir())
 
-	a.telemetryMu.Lock()
-	st := a.vmTelemetry[key]
+	a.obs.telemetryMu.Lock()
+	st := a.obs.vmTelemetry[key]
 	milestones := len(st.milestones)
 	qemuErrs := len(st.qemuErrors)
-	a.telemetryMu.Unlock()
+	a.obs.telemetryMu.Unlock()
 	if milestones != 0 || qemuErrs != 0 {
 		t.Fatalf("expected cleared preserve flag to reset telemetry on next boot, got milestones=%d errors=%d", milestones, qemuErrs)
 	}

@@ -92,7 +92,7 @@ func TestHostUIConfirmCannotSpoofProtectedPhasePromptOrCrossPhase(t *testing.T) 
 	registerTestPluginWithPerms(t, mgr, pid, []string{"ui:notify", "vm:read", "vm:screen"}, false)
 
 	var seen ConfirmPrompt
-	a.confirmEmit = func(p ConfirmPrompt) {
+	a.confirm.emit = func(p ConfirmPrompt) {
 		seen = p
 		go func() { _ = a.ResolveConfirmRequest(p.ID, true, 30, false) }()
 	}
@@ -120,7 +120,7 @@ func TestHostUIConfirmCannotSpoofProtectedPhasePromptOrCrossPhase(t *testing.T) 
 	if err := a.authorizeProtectedPhase(context.Background(), mgr, pid, vm, driver.PhaseInstaller, false, false); err != nil {
 		t.Fatalf("installer grant should be active for installer phase: %v", err)
 	}
-	a.confirmEmit = func(p ConfirmPrompt) {
+	a.confirm.emit = func(p ConfirmPrompt) {
 		go func() { _ = a.ResolveConfirmRequest(p.ID, false, 0, false) }()
 	}
 	if err := a.authorizeProtectedPhase(context.Background(), mgr, pid, vm, driver.PhaseRecovery, false, false); err == nil || !strings.Contains(err.Error(), "confirmation_required") {
@@ -157,7 +157,7 @@ func TestControlAutoInstallRejectsMissingDataRootAndRequiresConfirmForResume(t *
 		t.Fatal(err)
 	}
 	prompted := false
-	a.confirmEmit = func(p ConfirmPrompt) {
+	a.confirm.emit = func(p ConfirmPrompt) {
 		prompted = true
 		go func() { _ = a.ResolveConfirmRequest(p.ID, false, 0, false) }()
 	}
@@ -177,10 +177,10 @@ func TestControlAutoInstallRejectsMissingDataRootAndRequiresConfirmForResume(t *
 	if _, ok := a.lookupProtectedPhaseGrant(pid, vm.Ref().Key()); ok {
 		t.Fatal("denied control resume must not mint protected-phase grant")
 	}
-	a.sessionMu.Lock()
-	sess := a.agentSessions[vm.Ref().Key()]
+	a.sessions.mu.Lock()
+	sess := a.sessions.active[vm.Ref().Key()]
 	stillHostPaused := sess != nil && sess.hostPaused && sess.pausedForUser
-	a.sessionMu.Unlock()
+	a.sessions.mu.Unlock()
 	if !stillHostPaused {
 		t.Fatal("denied control resume must preserve hostPaused state")
 	}
@@ -254,7 +254,7 @@ func TestVMRestartAndFinishInstallEnforceTakeoverAndProtectedPhase(t *testing.T)
 	a.grantEphemeralVMAccess(pid, vm.Ref().Key())
 
 	prompted := make(chan struct{}, 1)
-	a.confirmEmit = func(p ConfirmPrompt) {
+	a.confirm.emit = func(p ConfirmPrompt) {
 		select {
 		case prompted <- struct{}{}:
 		default:
@@ -271,9 +271,9 @@ func TestVMRestartAndFinishInstallEnforceTakeoverAndProtectedPhase(t *testing.T)
 	// Wait for the async denial goroutine to settle before step 2.
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		a.confirmMu.Lock()
-		inFlight := a.protectedPhaseInFlight[phaseGrantKey{pluginID: pid, vmKey: vm.Ref().Key()}]
-		a.confirmMu.Unlock()
+		a.confirm.mu.Lock()
+		inFlight := a.confirm.protectedPhaseInFlight[phaseGrantKey{pluginID: pid, vmKey: vm.Ref().Key()}]
+		a.confirm.mu.Unlock()
 		if !inFlight {
 			break
 		}
@@ -284,10 +284,10 @@ func TestVMRestartAndFinishInstallEnforceTakeoverAndProtectedPhase(t *testing.T)
 	a.grantEphemeralVMAccess(pid, vm.Ref().Key())
 	a.grantProtectedPhase(pid, vm.Ref().Key(), driver.PhaseInstaller, 30, false)
 	a.beginAgentSession(mgr, pid, vm, "Test", "stage1", "auto", false)
-	a.sessionMu.Lock()
-	a.agentSessions[vm.Ref().Key()].takeoverPaused = true
-	a.agentSessions[vm.Ref().Key()].takeoverUntil = time.Now().Add(30 * time.Second)
-	a.sessionMu.Unlock()
+	a.sessions.mu.Lock()
+	a.sessions.active[vm.Ref().Key()].takeoverPaused = true
+	a.sessions.active[vm.Ref().Key()].takeoverUntil = time.Now().Add(30 * time.Second)
+	a.sessions.mu.Unlock()
 
 	if _, err := a.handleComputerUseVMRestart(context.Background(), rawVM, mgr, pid); err == nil || !strings.Contains(err.Error(), "user_takeover") {
 		t.Fatalf("expected user_takeover on host/vm.restart during takeover, got %v", err)
@@ -329,7 +329,7 @@ func TestStambhaAutomationRequiresSupportedConsoleAndKnownPhase(t *testing.T) {
 	a.driverRouter = driver.NewRouter(reg, func() string { return dataRoot })
 	a.driverRouter.SetStateTable(a.vmStateTable)
 	a.lifecycleSvc = vmlifecycle.New(reg, a.driverRouter, nil)
-	a.confirmEmit = func(p ConfirmPrompt) {
+	a.confirm.emit = func(p ConfirmPrompt) {
 		t.Error("unsupported auto-install requested confirmation")
 		go func() { _ = a.ResolveConfirmRequest(p.ID, false, 0, false) }()
 	}

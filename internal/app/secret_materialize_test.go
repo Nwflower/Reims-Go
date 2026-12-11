@@ -46,15 +46,17 @@ func newSecretTestEnv(t *testing.T) *secretTestEnv {
 	}
 	svc := lifecycle.New(h.Registry, h.Router, nil)
 	e.app = &App{
-		cfg:            &config.Config{DataRoot: h.DataRoot},
-		transitions:    map[string]string{},
-		pendingChanges: map[string][]PendingChange{},
-		pollWake:       make(chan struct{}, 1),
-		diskPaths:      map[string]cachedDiskPath{},
-		procSamples:    map[string]host.ProcessSample{},
-		driverRouter:   h.Router,
-		vmStateTable:   h.States,
-		lifecycleSvc:   svc,
+		cfg:          &config.Config{DataRoot: h.DataRoot},
+		pollWake:     make(chan struct{}, 1),
+		driverRouter: h.Router,
+		vmStateTable: h.States,
+		lifecycleSvc: svc,
+		vm: vmInventoryController{
+			transitions:    map[string]string{},
+			pendingChanges: map[string][]PendingChange{},
+			diskPaths:      map[string]cachedDiskPath{},
+			procSamples:    map[string]host.ProcessSample{},
+		},
 	}
 	_, vm, err := h.Router.ResolveRef(ctx, driver.NewVMRef(e.ownerDriver.ID(), "dev"))
 	if err != nil {

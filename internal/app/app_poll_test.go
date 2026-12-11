@@ -15,15 +15,15 @@ import (
 func TestPolledVMsReusesFreshPoll(t *testing.T) {
 	pid := 42
 	a := &App{pollWake: make(chan struct{}, 1)}
-	a.lastVMs = []reims.VMListItem{{Name: "m0", Dir: `D:\vms\m0`, PID: &pid, State: "running"}}
-	a.lastVMsAt = time.Now()
+	a.vm.lastVMs = []reims.VMListItem{{Name: "m0", Dir: `D:\vms\m0`, PID: &pid, State: "running"}}
+	a.vm.lastVMsAt = time.Now()
 
 	vms, err := a.polledVMs(context.Background())
 	if err != nil || len(vms) != 1 || vms[0].Name != "m0" {
 		t.Fatalf("polledVMs = %+v, %v", vms, err)
 	}
 	vms[0].State = "stopped"
-	if a.lastVMs[0].State != "running" {
+	if a.vm.lastVMs[0].State != "running" {
 		t.Fatal("polledVMs must return a copy, not the cached slice")
 	}
 }
@@ -78,34 +78,34 @@ func TestReleaseVMTypingDrainsAndRemovesQueue(t *testing.T) {
 	const name = "typing-release-test"
 	done := make(chan struct{})
 	a := &App{}
-	typing.mu.Lock()
+	a.vm.typing.mu.Lock()
 	ch := make(chan remoteTextItem)
-	typing.remoteQueues[vmKey(name)] = ch
-	typing.lastHintAt[vmKey(name)] = time.Now()
-	typing.mu.Unlock()
+	a.vm.typing.remoteQueues = map[string]chan remoteTextItem{vmKey(name): ch}
+	a.vm.typing.lastHintAt = map[string]time.Time{vmKey(name): time.Now()}
+	a.vm.typing.mu.Unlock()
 	go func() {
 		a.runRemoteTextQueue(vmKey(name), name, ch)
 		close(done)
 	}()
-	releaseVMTyping(name)
+	a.releaseVMTyping(name)
 	select {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("remote typing worker did not exit")
 	}
-	typing.mu.Lock()
-	defer typing.mu.Unlock()
-	if len(typing.remoteQueues) != 0 || len(typing.lastHintAt) != 0 || len(typing.closing) != 0 {
+	a.vm.typing.mu.Lock()
+	defer a.vm.typing.mu.Unlock()
+	if len(a.vm.typing.remoteQueues) != 0 || len(a.vm.typing.lastHintAt) != 0 || len(a.vm.typing.closing) != 0 {
 		t.Fatal("typing state remains after VM release")
 	}
 }
 
 func TestWakePollMarksStaleAndWakesOnce(t *testing.T) {
 	a := &App{pollWake: make(chan struct{}, 1)}
-	a.lastVMsAt = time.Now()
+	a.vm.lastVMsAt = time.Now()
 	a.wakePoll()
 	a.wakePoll() // a second wake while one is pending must not block
-	if !a.lastVMsAt.IsZero() {
+	if !a.vm.lastVMsAt.IsZero() {
 		t.Fatal("wakePoll should mark the polled list stale")
 	}
 	select {
@@ -123,10 +123,10 @@ func TestWakePollMarksStaleAndWakesOnce(t *testing.T) {
 func TestCachedVMPID(t *testing.T) {
 	runningPID, stoppedPID := 4784, 9244
 	a := &App{
-		lastVMs: []reims.VMListItem{
+		vm: vmInventoryController{lastVMs: []reims.VMListItem{
 			{Name: "running-vm", State: "running", PID: &runningPID},
 			{Name: "stopped-vm", State: "stopped", PID: &stoppedPID},
-		},
+		}},
 	}
 	if got := a.cachedVMPID("running-vm"); got != runningPID {
 		t.Fatalf("cachedVMPID(running-vm) = %d, want %d", got, runningPID)
@@ -146,31 +146,33 @@ func TestRecordVMListReportsWhatChanged(t *testing.T) {
 	}
 	key := func(name string) string { return vmKeyForDriver(mac, name) }
 	a := &App{
-		lastVMs:        []driver.VMListItem{item("gone", "running"), item("crashed", "running"), item("rebooting", "running"), item("kept", "running")},
-		lastVMListErr:  errors.New("reims-ctl failed"),
-		transitions:    map[string]string{key("rebooting"): "starting", key("new"): "starting"},
-		pendingChanges: map[string][]PendingChange{},
-		diskPaths:      map[string]cachedDiskPath{key("old-disk"): {}, key("kept"): {}},
+		vm: vmInventoryController{
+			lastVMs:        []driver.VMListItem{item("gone", "running"), item("crashed", "running"), item("rebooting", "running"), item("kept", "running")},
+			lastVMListErr:  errors.New("reims-ctl failed"),
+			transitions:    map[string]string{key("rebooting"): "starting", key("new"): "starting"},
+			pendingChanges: map[string][]PendingChange{},
+			diskPaths:      map[string]cachedDiskPath{key("old-disk"): {}, key("kept"): {}},
+		},
 	}
 	change := a.recordVMList([]driver.VMListItem{item("crashed", "stopped"), item("rebooting", "stopped"), item("kept", "running"), item("new", "running")})
 
-	if !change.recovered || a.lastVMListErr != nil {
+	if !change.recovered || a.vm.lastVMListErr != nil {
 		t.Error("a good listing after a failed one must count as recovered")
 	}
 	if len(change.removed) != 2 {
 		t.Errorf("removed = %v, want gone and old-disk", change.removed)
 	}
-	if _, ok := a.diskPaths[key("old-disk")]; ok || len(a.diskPaths) != 1 {
-		t.Errorf("diskPaths = %v, want only kept", a.diskPaths)
+	if _, ok := a.vm.diskPaths[key("old-disk")]; ok || len(a.vm.diskPaths) != 1 {
+		t.Errorf("diskPaths = %v, want only kept", a.vm.diskPaths)
 	}
 	// "rebooting" is down only because it is being started again.
 	if !slices.Equal(change.stoppedBridges, []string{"crashed"}) {
 		t.Errorf("stoppedBridges = %v, want crashed", change.stoppedBridges)
 	}
-	if _, ok := a.transitions[key("new")]; ok {
+	if _, ok := a.vm.transitions[key("new")]; ok {
 		t.Error("a running VM must not stay in the starting transition")
 	}
-	if a.transitions[key("rebooting")] != "starting" {
+	if a.vm.transitions[key("rebooting")] != "starting" {
 		t.Error("an unfinished transition must be kept")
 	}
 }

@@ -28,8 +28,8 @@ import (
 // appUpdateTaskKind is the task kind the frontend watches for update host.
 const appUpdateTaskKind = "app-update"
 
-// appUpdateReady is the verified download InstallAppUpdate swaps in.
-var appUpdateReady struct {
+// appUpdateReadyState holds the verified download InstallAppUpdate swaps in.
+type appUpdateReadyState struct {
 	sync.Mutex
 	version string
 	path    string
@@ -88,7 +88,7 @@ func (a *App) DownloadAppUpdate() (string, error) {
 	case info.AssetSHA256 == "":
 		return "", a.updateErr("err.update_no_sums")
 	}
-	for _, t := range tasks.list() {
+	for _, t := range a.tasks.mgr.list() {
 		if t.Kind == appUpdateTaskKind && t.Status == TaskRunning {
 			return t.ID, nil
 		}
@@ -96,27 +96,27 @@ func (a *App) DownloadAppUpdate() (string, error) {
 
 	a.ensureTaskEmitter()
 	ctx, cancel := context.WithCancel(a.baseCtx())
-	id := tasks.start(appUpdateTaskKind, info.Latest, "", cancel)
+	id := a.tasks.mgr.start(appUpdateTaskKind, info.Latest, "", cancel)
 	go func() {
 		defer cancel()
 		path, sum, err := downloadAppUpdate(ctx, info, appUpdateDir(dataRoot), func(done, total int64) {
-			tasks.update(id, host.Update{
+			a.tasks.mgr.update(id, host.Update{
 				Kind: host.KindProgress, Step: "downloading " + info.AssetName,
 				Done: done, Total: total, Percent: percent(done, total),
 			})
 		})
 		switch {
 		case err == nil:
-			appUpdateReady.Lock()
-			appUpdateReady.version, appUpdateReady.path, appUpdateReady.sha256 = info.Latest, path, sum
-			appUpdateReady.Unlock()
+			a.updates.ready.Lock()
+			a.updates.ready.version, a.updates.ready.path, a.updates.ready.sha256 = info.Latest, path, sum
+			a.updates.ready.Unlock()
 			a.emitLog("app", fmt.Sprintf("Update %s downloaded and verified (SHA-256 %s)", info.Latest, sum))
-			tasks.finish(id, info.Latest, nil)
+			a.tasks.mgr.finish(id, info.Latest, nil)
 		case ctx.Err() != nil:
-			tasks.finish(id, "", context.Canceled)
+			a.tasks.mgr.finish(id, "", context.Canceled)
 		default:
 			a.emitLog("app", "Update download error: "+err.Error())
-			tasks.finish(id, "", err)
+			a.tasks.mgr.finish(id, "", err)
 		}
 	}()
 	return id, nil
@@ -213,17 +213,17 @@ func (a *App) InstallAppUpdate() error {
 	if err := a.requireWritableDataRoot(); err != nil {
 		return err
 	}
-	appUpdateReady.Lock()
-	ver, path, want := appUpdateReady.version, appUpdateReady.path, appUpdateReady.sha256
-	appUpdateReady.Unlock()
+	a.updates.ready.Lock()
+	ver, path, want := a.updates.ready.version, a.updates.ready.path, a.updates.ready.sha256
+	a.updates.ready.Unlock()
 	if path == "" {
 		return a.updateErr("err.update_not_ready")
 	}
 	// The file sat in the data folder since the download: check it again.
 	if got, err := fetch.FileSHA256(path); err != nil || !strings.EqualFold(got, want) {
-		appUpdateReady.Lock()
-		appUpdateReady.path = ""
-		appUpdateReady.Unlock()
+		a.updates.ready.Lock()
+		a.updates.ready.path = ""
+		a.updates.ready.Unlock()
 		return a.updateErr("err.update_changed")
 	}
 
@@ -247,9 +247,9 @@ func (a *App) InstallAppUpdate() error {
 	}
 	a.emitLog("app", fmt.Sprintf("Installed update %s at %s; restarting", ver, target))
 
-	a.uiHealth.mu.Lock()
-	hidden := a.uiHealth.windowHidden
-	a.uiHealth.mu.Unlock()
+	a.shell.uiHealth.mu.Lock()
+	hidden := a.shell.uiHealth.windowHidden
+	a.shell.uiHealth.mu.Unlock()
 	args := cli.WindowArgs{Background: hidden, WaitPID: uint32(os.Getpid())}.Args()
 	if err := selfupdate.Launch(target, args); err != nil {
 		a.emitLog("app", "Could not start the updated Reims-Go: "+err.Error())
@@ -291,7 +291,7 @@ func (a *App) finishAppUpdateWithExe(exe string) {
 	} else {
 		selfupdate.Cleanup(exe)
 	}
-	if a.launch.WaitPID == 0 {
+	if a.shell.launch.WaitPID == 0 {
 		return
 	}
 	if !keepOld && dataRoot != "" && a.dataRootUsable() {

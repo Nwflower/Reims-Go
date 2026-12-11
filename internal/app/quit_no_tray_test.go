@@ -12,7 +12,7 @@ import (
 func TestClosingDesktopWithoutSystemTray(t *testing.T) {
 	a := &App{cfg: config.Default()}
 	a.startTray()
-	if a.trayMgr != nil {
+	if a.shell.trayMgr != nil {
 		t.Fatal("host without a system tray must not register a tray manager")
 	}
 	if a.beforeClose(context.Background()) {

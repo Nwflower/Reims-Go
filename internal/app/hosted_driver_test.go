@@ -44,21 +44,23 @@ func newTwoDriverApp(t *testing.T) *twoDriverApp {
 		}
 	}
 	svc := lifecycle.New(h.Registry, h.Router, nil)
-	t.Cleanup(func() {
-		releaseVMThumbnailForDriver(hosted.ID(), "dev")
-		releaseVMThumbnailForDriver(process.ID(), "dev")
-	})
 	a := &App{
-		cfg:            &config.Config{DataRoot: h.DataRoot},
-		transitions:    map[string]string{},
-		pendingChanges: map[string][]PendingChange{},
-		pollWake:       make(chan struct{}, 1),
-		diskPaths:      map[string]cachedDiskPath{},
-		procSamples:    map[string]host.ProcessSample{},
-		driverRouter:   h.Router,
-		vmStateTable:   h.States,
-		lifecycleSvc:   svc,
+		cfg:          &config.Config{DataRoot: h.DataRoot},
+		pollWake:     make(chan struct{}, 1),
+		driverRouter: h.Router,
+		vmStateTable: h.States,
+		lifecycleSvc: svc,
+		vm: vmInventoryController{
+			transitions:    map[string]string{},
+			pendingChanges: map[string][]PendingChange{},
+			diskPaths:      map[string]cachedDiskPath{},
+			procSamples:    map[string]host.ProcessSample{},
+		},
 	}
+	t.Cleanup(func() {
+		a.releaseVMThumbnailForDriver(hosted.ID(), "dev")
+		a.releaseVMThumbnailForDriver(process.ID(), "dev")
+	})
 	tw := &twoDriverApp{
 		app: a, hosted: hosted, process: process, harness: h, svc: svc,
 		hostedRef: driver.NewVMRef(hosted.ID(), "dev"), processRef: driver.NewVMRef(process.ID(), "dev"),

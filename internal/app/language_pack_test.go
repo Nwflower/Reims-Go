@@ -10,11 +10,11 @@ import (
 // not cache into it, nor keep a client bound to it past setup.
 func TestPluginMarketBeforeSetupIsThrowaway(t *testing.T) {
 	a := &App{cfg: &config.Config{DataRoot: t.TempDir()}, needsSetup: true}
-	if a.getPluginMarket() == a.getPluginMarket() || a.pluginMarket != nil {
+	if a.getPluginMarket() == a.getPluginMarket() || a.shell.pluginMarket != nil {
 		t.Fatal("market client was kept before setup")
 	}
 	a.needsSetup = false
-	if c := a.getPluginMarket(); c == nil || c != a.pluginMarket || c != a.getPluginMarket() {
+	if c := a.getPluginMarket(); c == nil || c != a.shell.pluginMarket || c != a.getPluginMarket() {
 		t.Fatal("market client is not cached after setup")
 	}
 }

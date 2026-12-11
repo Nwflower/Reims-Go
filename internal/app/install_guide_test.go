@@ -63,8 +63,8 @@ func TestInstallGuideFollowsPluginSwitch(t *testing.T) {
 	a := &App{
 		cfg:       cfg,
 		pluginMgr: mgr,
-		themeMode: "dark",
 		pollWake:  make(chan struct{}, 1),
+		shell:     desktopShellController{themeMode: "dark"},
 	}
 
 	if loc, th := a.guidePreferences(); loc != i18n.ZhCN || th != installguide.ThemeDark {
@@ -123,9 +123,9 @@ func newInstallGuideTestApp(t *testing.T) (*App, *plugin.Manager) {
 	cfg.DataRoot = dataRoot
 	cfg.Locale = i18n.ZhCN
 	a := &App{
-		cfg:       cfg,
-		themeMode: "dark",
-		pollWake:  make(chan struct{}, 1),
+		cfg:      cfg,
+		pollWake: make(chan struct{}, 1),
+		shell:    desktopShellController{themeMode: "dark"},
 	}
 	var mgr *plugin.Manager
 	var err error
@@ -264,9 +264,9 @@ func TestAutoInstallManualExitRestoresInstallGuide(t *testing.T) {
 	if gm.HasActive(vmName, pid) {
 		t.Fatal("second auto-install run must suppress manual guide")
 	}
-	a.sessionMu.Lock()
-	a.agentSessions[vmKey].status = "failed"
-	a.sessionMu.Unlock()
+	a.sessions.mu.Lock()
+	a.sessions.active[vmKey].status = "failed"
+	a.sessions.mu.Unlock()
 	a.endAgentSession(mgr, guest.IDAutoInstall, vmKey, "session_ended")
 	if !drainWake(a.pollWake) {
 		t.Fatal("failed endAgentSession must wake pollVMs to restore manual install guide")
@@ -330,11 +330,11 @@ func TestAutoInstallCompletionRestoresManualGuideAcrossModes(t *testing.T) {
 		}
 
 		// Stage 5: recovery_only completes and ends session.
-		a.sessionMu.Lock()
-		a.agentSessions[vmKey].stage = "stage6_desktop_ready"
-		a.agentSessions[vmKey].status = "completed"
-		a.agentSessions[vmKey].message = "已完成恢复模式安装并进入 macOS，画面输入已解锁"
-		a.sessionMu.Unlock()
+		a.sessions.mu.Lock()
+		a.sessions.active[vmKey].stage = "stage6_desktop_ready"
+		a.sessions.active[vmKey].status = "completed"
+		a.sessions.active[vmKey].message = "已完成恢复模式安装并进入 macOS，画面输入已解锁"
+		a.sessions.mu.Unlock()
 		a.endAgentSession(mgr, guest.IDAutoInstall, vmKey, "session_ended")
 
 		if a.isCompletedOverlay(vmKey) {
@@ -387,11 +387,11 @@ func TestAutoInstallCompletionRestoresManualGuideAcrossModes(t *testing.T) {
 		a.markAgentSessionFinishInstallDone(vmKey)
 
 		postItem, postDet := macOSRecoveryVM(vmName, vmDir, newPID, "")
-		a.sessionMu.Lock()
-		a.agentSessions[vmKey].stage = "stage6_desktop_ready"
-		a.agentSessions[vmKey].status = "completed"
-		a.agentSessions[vmKey].sawSetupAssistant = true
-		a.sessionMu.Unlock()
+		a.sessions.mu.Lock()
+		a.sessions.active[vmKey].stage = "stage6_desktop_ready"
+		a.sessions.active[vmKey].status = "completed"
+		a.sessions.active[vmKey].sawSetupAssistant = true
+		a.sessions.mu.Unlock()
 		drainWake(a.pollWake)
 		a.endAgentSession(mgr, guest.IDAutoInstall, vmKey, "session_ended")
 
@@ -468,9 +468,9 @@ func TestAutoInstallCompletionRestoresManualGuideAcrossModes(t *testing.T) {
 		checked := map[int]bool{}
 
 		a.beginAgentSession(mgr, "reims.agent", det, "MCP Agent", "working", "auto", false)
-		a.sessionMu.Lock()
-		a.agentSessions[vmKey].status = "completed"
-		a.sessionMu.Unlock()
+		a.sessions.mu.Lock()
+		a.sessions.active[vmKey].status = "completed"
+		a.sessions.mu.Unlock()
 		a.endAgentSession(mgr, "reims.agent", vmKey, "session_ended")
 
 		if !a.isCompletedOverlay(vmKey) {
@@ -495,9 +495,9 @@ func TestAutoInstallCompletionRestoresManualGuideAcrossModes(t *testing.T) {
 		vmKey := det.Ref().Key()
 		a.beginAgentSession(mgr, guest.IDAutoInstall, det, "macOS 自动装机助手", "stage6_desktop_ready", "lock", true)
 		a.setAgentSessionAutoInstallConfig(vmKey, guest.IDAutoInstall, "recovery_only", "", false)
-		a.sessionMu.Lock()
-		a.agentSessions[vmKey].status = "completed"
-		a.sessionMu.Unlock()
+		a.sessions.mu.Lock()
+		a.sessions.active[vmKey].status = "completed"
+		a.sessions.mu.Unlock()
 		a.endAgentSession(mgr, guest.IDAutoInstall, vmKey, "session_ended")
 		if !a.isCompletedOverlay(vmKey) {
 			t.Fatal("expected completed overlay retained when VM-window manual install guide is disabled")
@@ -517,9 +517,9 @@ func TestAutoInstallCompletionRestoresManualGuideAcrossModes(t *testing.T) {
 		vmKey := noDirDet.Ref().Key()
 		a.beginAgentSession(mgr, guest.IDAutoInstall, noDirDet, "macOS 自动装机助手", "stage5_wait_reboot", "lock", true)
 		a.setAgentSessionAutoInstallConfig(vmKey, guest.IDAutoInstall, "recovery_only", "", false)
-		a.sessionMu.Lock()
-		a.agentSessions[vmKey].status = "completed"
-		a.sessionMu.Unlock()
+		a.sessions.mu.Lock()
+		a.sessions.active[vmKey].status = "completed"
+		a.sessions.mu.Unlock()
 		a.endAgentSession(mgr, guest.IDAutoInstall, vmKey, "session_ended")
 		if a.isCompletedOverlay(vmKey) {
 			t.Fatal("must hand off to manual guide even when vmDir is resolved on poll")

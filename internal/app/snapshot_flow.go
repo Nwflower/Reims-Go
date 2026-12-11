@@ -1,7 +1,6 @@
 package app
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 
@@ -12,11 +11,9 @@ import (
 
 // ListSnapshots returns all driver-owned restore points for a VM, newest first.
 func (a *App) ListSnapshots(driverID, name string) ([]driver.DiskSnapshot, error) {
-	a.mu.Lock()
-	svc := a.lifecycleSvc
-	a.mu.Unlock()
-	if svc == nil {
-		return nil, errors.New("driver lifecycle is not initialized")
+	svc, err := a.requireLifecycleService()
+	if err != nil {
+		return nil, err
 	}
 	return svc.ListSnapshots(a.baseCtx(), driver.VMRef{DriverID: driverID, Name: name})
 }
@@ -43,11 +40,9 @@ func (a *App) runSnapshotOp(driverID, name, operation, snapName, verb string) er
 	if _, err := driver.ValidateSnapshotName(cleanSnap); err != nil {
 		return i18n.NewCodedError(loc, "E_SNAPSHOT_NAME_INVALID", "err.snapshot.name_invalid", nil, err)
 	}
-	a.mu.Lock()
-	svc := a.lifecycleSvc
-	a.mu.Unlock()
-	if svc == nil {
-		return errors.New("driver lifecycle is not initialized")
+	svc, err := a.requireLifecycleService()
+	if err != nil {
+		return err
 	}
 	ref := driver.VMRef{DriverID: driverID, Name: name}
 	w := vmstart.LineWriter(func(line string) { a.emitVMLogForDriver(driverID, name, line) })

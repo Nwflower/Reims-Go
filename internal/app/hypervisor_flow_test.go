@@ -41,9 +41,11 @@ func TestHypervisorSwitchGateAndBootGuards(t *testing.T) {
 	cfg.DataRoot = dir
 	cfg.Locale = i18n.ZhCN
 	a := &App{
-		cfg:            cfg,
-		transitions:    make(map[string]string),
-		pendingChanges: make(map[string][]PendingChange),
+		cfg: cfg,
+		vm: vmInventoryController{
+			transitions:    make(map[string]string),
+			pendingChanges: make(map[string][]PendingChange),
+		},
 	}
 
 	var elevatedCalls int
@@ -81,8 +83,8 @@ func TestHypervisorSwitchGateAndBootGuards(t *testing.T) {
 	}
 
 	// 2. Running VM blocks disabling Hyper-V before UAC is even requested.
-	a.lastVMs = []driver.VMListItem{{Name: "mac", State: "running"}}
-	a.lastVMsAt = time.Now()
+	a.vm.lastVMs = []driver.VMListItem{{Name: "mac", State: "running"}}
+	a.vm.lastVMsAt = time.Now()
 	if changed, err := a.SetHypervisorBoot(false); err == nil || changed {
 		t.Fatalf("expected busy VM error, got changed=%v err=%v", changed, err)
 	} else {
@@ -96,20 +98,20 @@ func TestHypervisorSwitchGateAndBootGuards(t *testing.T) {
 	}
 
 	// 3. Stopped VM + active vm-create task also blocks disabling Hyper-V.
-	a.lastVMs = []driver.VMListItem{{Name: "mac", State: "stopped"}}
-	taskID := tasks.start("vm-create", "new-mac", "new-mac", func() {})
+	a.vm.lastVMs = []driver.VMListItem{{Name: "mac", State: "stopped"}}
+	taskID := a.tasks.mgr.start("vm-create", "new-mac", "new-mac", func() {})
 	if changed, err := a.SetHypervisorBoot(false); err == nil || changed {
-		tasks.finish(taskID, "", context.Canceled)
+		a.tasks.mgr.finish(taskID, "", context.Canceled)
 		t.Fatalf("expected busy task error, got changed=%v err=%v", changed, err)
 	} else {
 		var coded *i18n.CodedError
 		if !errors.As(err, &coded) || coded.Code != "E_HOST_HYPERVISOR_BUSY_TASKS" {
-			tasks.finish(taskID, "", context.Canceled)
+			a.tasks.mgr.finish(taskID, "", context.Canceled)
 			t.Fatalf("unexpected task coded error: %#v (%v)", coded, err)
 		}
 	}
-	tasks.finish(taskID, "", context.Canceled)
-	tasks.dismiss(taskID)
+	a.tasks.mgr.finish(taskID, "", context.Canceled)
+	a.tasks.mgr.dismiss(taskID)
 
 	// 4. Declining UAC returns (false, nil) and leaves pending state untouched.
 	mockSetErr = host.ErrElevationDeclined
@@ -193,10 +195,12 @@ func TestHypervisorReadOnlyAndFirstRunIsolation(t *testing.T) {
 	roCfg.DataRoot = dir
 	roCfg.Locale = i18n.EnUS
 	roApp := &App{
-		cfg:            roCfg,
-		transitions:    make(map[string]string),
-		pendingChanges: make(map[string][]PendingChange),
-		root:           datarootStatusBusyForTest(dir),
+		cfg:  roCfg,
+		root: datarootStatusBusyForTest(dir),
+		vm: vmInventoryController{
+			transitions:    make(map[string]string),
+			pendingChanges: make(map[string][]PendingChange),
+		},
 	}
 	if err := roApp.SetEnableHypervisorSwitch(true); err == nil {
 		t.Fatal("expected SetEnableHypervisorSwitch to fail in read-only mode")
@@ -220,10 +224,12 @@ func TestHypervisorReadOnlyAndFirstRunIsolation(t *testing.T) {
 	firstCfg.DataRoot = dir
 	firstCfg.Locale = i18n.ZhCN
 	firstApp := &App{
-		cfg:            firstCfg,
-		needsSetup:     true,
-		transitions:    make(map[string]string),
-		pendingChanges: make(map[string][]PendingChange),
+		cfg:        firstCfg,
+		needsSetup: true,
+		vm: vmInventoryController{
+			transitions:    make(map[string]string),
+			pendingChanges: make(map[string][]PendingChange),
+		},
 	}
 	if _, err := firstApp.SetHypervisorBoot(true); err != nil {
 		t.Fatalf("SetHypervisorBoot(true) during first-run setup: %v", err)

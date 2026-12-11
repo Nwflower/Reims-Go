@@ -22,9 +22,9 @@ func (a *App) hasUnboundAgentSession() bool {
 		startedAt    time.Time
 		unboundSince time.Time
 	}
-	a.sessionMu.Lock()
+	a.sessions.mu.Lock()
 	var unbound []unboundRef
-	for key, s := range a.agentSessions {
+	for key, s := range a.sessions.active {
 		if s != nil && s.lastOverlayPID == 0 {
 			unbound = append(unbound, unboundRef{
 				vmKey:        key,
@@ -35,7 +35,7 @@ func (a *App) hasUnboundAgentSession() bool {
 			})
 		}
 	}
-	a.sessionMu.Unlock()
+	a.sessions.mu.Unlock()
 	if len(unbound) == 0 {
 		return false
 	}
@@ -43,16 +43,16 @@ func (a *App) hasUnboundAgentSession() bool {
 	now := time.Now()
 	a.mu.Lock()
 	var activeTransitions map[string]string
-	if len(a.transitions) > 0 {
-		activeTransitions = make(map[string]string, len(a.transitions))
-		for k, v := range a.transitions {
+	if len(a.vm.transitions) > 0 {
+		activeTransitions = make(map[string]string, len(a.vm.transitions))
+		for k, v := range a.vm.transitions {
 			activeTransitions[k] = v
 		}
 	}
 	var cachedStates map[string]string
-	if len(a.lastVMs) > 0 {
-		cachedStates = make(map[string]string, len(a.lastVMs))
-		for _, vm := range a.lastVMs {
+	if len(a.vm.lastVMs) > 0 {
+		cachedStates = make(map[string]string, len(a.vm.lastVMs))
+		for _, vm := range a.vm.lastVMs {
 			cachedStates[vmKeyForDriver(vm.DriverID, vm.Name)] = vm.State
 		}
 	}
@@ -86,15 +86,15 @@ func (a *App) bindAgentSessionPID(vmKey string, pid uint32) {
 	if vmKey == "" || pid == 0 {
 		return
 	}
-	a.sessionMu.Lock()
-	sess := a.agentSessions[vmKey]
+	a.sessions.mu.Lock()
+	sess := a.sessions.active[vmKey]
 	if sess == nil || sess.lastOverlayPID == pid {
-		a.sessionMu.Unlock()
+		a.sessions.mu.Unlock()
 		return
 	}
 	sess.lastOverlayPID = pid
 	sess.unboundSince = time.Time{}
-	a.sessionMu.Unlock()
+	a.sessions.mu.Unlock()
 	a.refreshAgentSessionVisualsWithPID(vmKey, pid)
 	a.syncTakeoverTargets()
 }
@@ -113,10 +113,10 @@ func (a *App) refreshActiveAgentSessionAfterStart(vmKey string) {
 // active session, probes the freshly launched VM PID, and rebinds the overlay
 // and input lock to the new VM window immediately.
 func (a *App) rebindAgentSessionAfterRestart(vmKey string) uint32 {
-	a.sessionMu.Lock()
-	sess := a.agentSessions[vmKey]
+	a.sessions.mu.Lock()
+	sess := a.sessions.active[vmKey]
 	if sess == nil {
-		a.sessionMu.Unlock()
+		a.sessions.mu.Unlock()
 		return 0
 	}
 	sess.lastOverlayPID = 0
@@ -124,7 +124,7 @@ func (a *App) rebindAgentSessionAfterRestart(vmKey string) uint32 {
 	sess.lastPIDProbeAt = time.Time{}
 	driverID := sess.driverID
 	vmName := sess.vmName
-	a.sessionMu.Unlock()
+	a.sessions.mu.Unlock()
 
 	pid, _ := a.probeFreshVMPID(vmKey, driverID, vmName)
 	if pid > 0 {
@@ -136,9 +136,9 @@ func (a *App) rebindAgentSessionAfterRestart(vmKey string) uint32 {
 }
 
 func (a *App) isCompletedOverlay(vmKey string) bool {
-	a.sessionMu.Lock()
-	defer a.sessionMu.Unlock()
-	_, ok := a.completedOverlays[vmKey]
+	a.sessions.mu.Lock()
+	defer a.sessions.mu.Unlock()
+	_, ok := a.sessions.completedOverlays[vmKey]
 	return ok
 }
 
@@ -146,10 +146,10 @@ func (a *App) dismissCompletedOverlay(vmKey string) {
 	if vmKey == "" {
 		return
 	}
-	a.sessionMu.Lock()
-	delete(a.completedOverlays, vmKey)
-	ov := a.sessionOverlay
-	a.sessionMu.Unlock()
+	a.sessions.mu.Lock()
+	delete(a.sessions.completedOverlays, vmKey)
+	ov := a.sessions.overlay
+	a.sessions.mu.Unlock()
 	if ov != nil {
 		ov.Remove(vmKey)
 	}
@@ -159,11 +159,11 @@ func (a *App) dismissCompletedOverlayByUser(vmKey string) {
 	if vmKey == "" {
 		return
 	}
-	a.sessionMu.Lock()
-	ent, had := a.completedOverlays[vmKey]
-	delete(a.completedOverlays, vmKey)
-	ov := a.sessionOverlay
-	a.sessionMu.Unlock()
+	a.sessions.mu.Lock()
+	ent, had := a.sessions.completedOverlays[vmKey]
+	delete(a.sessions.completedOverlays, vmKey)
+	ov := a.sessions.overlay
+	a.sessions.mu.Unlock()
 	if ov != nil {
 		ov.Remove(vmKey)
 	}
@@ -206,7 +206,7 @@ func (a *App) showCompletedSessionOverlay(sess *agentSession) {
 	}
 	a.mu.Lock()
 	hasWindow := a.ctx != nil
-	dark := a.themeMode != "light"
+	dark := a.shell.themeMode != "light"
 	a.mu.Unlock()
 	if !hasWindow {
 		return
@@ -223,12 +223,12 @@ func (a *App) showCompletedSessionOverlay(sess *agentSession) {
 		a.dismissCompletedOverlay(sess.vmKey)
 		return
 	}
-	a.sessionMu.Lock()
-	if ent, ok := a.completedOverlays[sess.vmKey]; ok {
+	a.sessions.mu.Lock()
+	if ent, ok := a.sessions.completedOverlays[sess.vmKey]; ok {
 		ent.pid = pid
-		a.completedOverlays[sess.vmKey] = ent
+		a.sessions.completedOverlays[sess.vmKey] = ent
 	}
-	a.sessionMu.Unlock()
+	a.sessions.mu.Unlock()
 
 	loc := a.computerUseLocale()
 	if ov := a.ensureSessionOverlay(); ov != nil {
@@ -433,10 +433,10 @@ func (a *App) sessionBannerText(loc i18n.Locale, view AgentSessionView) (title, 
 }
 
 func (a *App) ensureSessionOverlay() *sessionoverlay.Manager {
-	a.sessionMu.Lock()
-	defer a.sessionMu.Unlock()
-	if a.sessionOverlay == nil && !a.sessionShuttingDown {
-		a.sessionOverlay = sessionoverlay.NewManager(sessionoverlay.Callbacks{
+	a.sessions.mu.Lock()
+	defer a.sessions.mu.Unlock()
+	if a.sessions.overlay == nil && !a.sessions.shuttingDown {
+		a.sessions.overlay = sessionoverlay.NewManager(sessionoverlay.Callbacks{
 			OnStop: func(vmKey string) {
 				if ref, ok := driver.ParseVMRef(vmKey); ok {
 					_ = a.StopAgentSession(ref.DriverID, ref.Name)
@@ -463,7 +463,7 @@ func (a *App) ensureSessionOverlay() *sessionoverlay.Manager {
 			},
 		})
 	}
-	return a.sessionOverlay
+	return a.sessions.overlay
 }
 
 func (a *App) refreshAgentSessionVisuals(vmKey string) {
@@ -472,14 +472,14 @@ func (a *App) refreshAgentSessionVisuals(vmKey string) {
 
 func (a *App) probeFreshVMPID(vmKey, driverID, vmName string) (uint32, bool) {
 	now := time.Now()
-	a.sessionMu.Lock()
-	sess := a.agentSessions[vmKey]
+	a.sessions.mu.Lock()
+	sess := a.sessions.active[vmKey]
 	if sess == nil || (!sess.lastPIDProbeAt.IsZero() && now.Sub(sess.lastPIDProbeAt) < 300*time.Millisecond) {
-		a.sessionMu.Unlock()
+		a.sessions.mu.Unlock()
 		return 0, false
 	}
 	sess.lastPIDProbeAt = now
-	a.sessionMu.Unlock()
+	a.sessions.mu.Unlock()
 
 	pctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	vms, err := a.listVMsInternal(pctx)
@@ -494,8 +494,8 @@ func (a *App) probeFreshVMPID(vmKey, driverID, vmName string) (uint32, bool) {
 	for _, vm := range vms {
 		if vm.Name == vmName && driver.CanonicalDriverID(vm.DriverID) == wantDriver && vm.State == "running" && vm.PID != nil && *vm.PID > 0 {
 			a.mu.Lock()
-			a.lastVMs = append([]driver.VMListItem(nil), vms...)
-			a.lastVMsAt = time.Now()
+			a.vm.lastVMs = append([]driver.VMListItem(nil), vms...)
+			a.vm.lastVMsAt = time.Now()
 			a.mu.Unlock()
 			return uint32(*vm.PID), true
 		}
@@ -506,7 +506,7 @@ func (a *App) probeFreshVMPID(vmKey, driverID, vmName string) (uint32, bool) {
 func (a *App) refreshAgentSessionVisualsWithPID(vmKey string, pidHint uint32) {
 	a.mu.Lock()
 	hasWindow := a.ctx != nil
-	dark := a.themeMode != "light"
+	dark := a.shell.themeMode != "light"
 	a.mu.Unlock()
 	if !hasWindow {
 		return
@@ -520,9 +520,9 @@ func (a *App) refreshAgentSessionVisualsWithPID(vmKey string, pidHint uint32) {
 		}
 	}
 	if target == nil {
-		a.sessionMu.Lock()
-		ov := a.sessionOverlay
-		a.sessionMu.Unlock()
+		a.sessions.mu.Lock()
+		ov := a.sessions.overlay
+		a.sessions.mu.Unlock()
 		if ov != nil && !a.isCompletedOverlay(vmKey) {
 			ov.Remove(vmKey)
 		}
@@ -545,8 +545,8 @@ func (a *App) refreshAgentSessionVisualsWithPID(vmKey string, pidHint uint32) {
 		// floating island attaches to the QEMU window immediately.
 		pid, probed = a.probeFreshVMPID(vmKey, target.DriverID, target.VMName)
 	}
-	a.sessionMu.Lock()
-	if sess := a.agentSessions[vmKey]; sess != nil {
+	a.sessions.mu.Lock()
+	if sess := a.sessions.active[vmKey]; sess != nil {
 		if pid > 0 {
 			sess.lastOverlayPID = pid
 			sess.unboundSince = time.Time{}
@@ -561,7 +561,7 @@ func (a *App) refreshAgentSessionVisualsWithPID(vmKey string, pidHint uint32) {
 			pid = sess.lastOverlayPID
 		}
 	}
-	a.sessionMu.Unlock()
+	a.sessions.mu.Unlock()
 
 	loc := a.computerUseLocale()
 	completed := strings.EqualFold(strings.TrimSpace(target.Status), "completed")
@@ -612,16 +612,16 @@ func (a *App) syncAgentSessionsOnPoll() {
 }
 
 func (a *App) cleanupStaleCompletedOverlays() {
-	a.sessionMu.Lock()
-	if len(a.completedOverlays) == 0 {
-		a.sessionMu.Unlock()
+	a.sessions.mu.Lock()
+	if len(a.sessions.completedOverlays) == 0 {
+		a.sessions.mu.Unlock()
 		return
 	}
-	snapshot := make(map[string]completedOverlayEntry, len(a.completedOverlays))
-	for k, v := range a.completedOverlays {
+	snapshot := make(map[string]completedOverlayEntry, len(a.sessions.completedOverlays))
+	for k, v := range a.sessions.completedOverlays {
 		snapshot[k] = v
 	}
-	a.sessionMu.Unlock()
+	a.sessions.mu.Unlock()
 
 	for key, ent := range snapshot {
 		polled, ok := a.polledVMForDriver(ent.driverID, ent.vmName)

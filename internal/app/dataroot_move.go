@@ -31,50 +31,90 @@ func (a *App) MigrateDataRoot(dir string) error {
 	return err
 }
 
-func (a *App) migrateDataRoot(dir string, syncPolicy func(context.Context, string, string) error) (err error) {
+func (a *App) migrateDataRoot(dir string, syncPolicy func(context.Context, string, string) error) error {
 	loc := a.locale()
-	if !a.selectionMu.TryLock() {
-		return i18n.NewCodedError(loc, "E_DATAROOT_IN_USE", "err.dataroot.in_use", nil, nil)
-	}
-	defer a.selectionMu.Unlock()
-	if err := a.requireWritableDataRoot(); err != nil {
-		return err
-	}
-	dir = strings.TrimSpace(dir)
-	if err := validateDataRoot(dir, loc); err != nil {
-		return err
-	}
-	dir = filepath.Clean(dir)
-	for _, key := range []string{"REIMS_GO_DATA_ROOT", "REIMS_CTL_CONFIG_DIR", "REIMS_CTL_DATA_DIR"} {
-		if os.Getenv(key) != "" {
-			return i18n.NewCodedError(loc, "E_DATAROOT_OVERRIDE", "err.dataroot.override", i18n.Vars{"name": key}, nil)
+	var (
+		taskID   string
+		switched bool
+	)
+	err := func() error {
+		if !a.selectionMu.TryLock() {
+			return i18n.NewCodedError(loc, "E_DATAROOT_IN_USE", "err.dataroot.in_use", nil, nil)
 		}
-	}
-	vms, release, err := a.beginDataRootMigration(dir)
-	if err != nil {
-		return err
-	}
-	defer release()
-	// Let an already-authorized preference write finish before taking the snapshot.
-	a.configMu.Lock()
-	a.mu.Lock()
-	prev := *a.cfg
-	quitting := a.allowQuit || a.quitMode != ""
-	a.migratingData = !quitting
-	a.mu.Unlock()
-	a.configMu.Unlock()
-	if quitting {
-		return errors.New(i18n.T(loc, "quitInProgress"))
-	}
-	var taskID string
-	var switched bool
-	defer func() {
+		defer a.selectionMu.Unlock()
+		if err := a.requireWritableDataRoot(); err != nil {
+			return err
+		}
+		dir = strings.TrimSpace(dir)
+		if err := validateDataRoot(dir, loc); err != nil {
+			return err
+		}
+		dir = filepath.Clean(dir)
+		for _, key := range []string{"REIMS_GO_DATA_ROOT", "REIMS_CTL_CONFIG_DIR", "REIMS_CTL_DATA_DIR"} {
+			if os.Getenv(key) != "" {
+				return i18n.NewCodedError(loc, "E_DATAROOT_OVERRIDE", "err.dataroot.override", i18n.Vars{"name": key}, nil)
+			}
+		}
+		vms, release, err := a.beginDataRootMigration(dir)
+		if err != nil {
+			return err
+		}
+		// Keep migratingData=true until location.lock and folder locks are
+		// released (LIFO: unlockRuntime -> release -> clear migratingData ->
+		// unlock selectionMu), then reload plugins outside all locks.
+		defer func() {
+			a.mu.Lock()
+			a.shell.migratingData = false
+			a.mu.Unlock()
+		}()
+		defer release()
+		// Let an already-authorized preference write finish before taking the snapshot.
+		a.configMu.Lock()
 		a.mu.Lock()
-		a.migratingData = false
+		prev := *a.cfg
+		quitting := a.shell.allowQuit || a.shell.quitMode != ""
+		a.shell.migratingData = !quitting
 		a.mu.Unlock()
-		if taskID == "" {
-			return
+		a.configMu.Unlock()
+		if quitting {
+			return errors.New(i18n.T(loc, "quitInProgress"))
 		}
+		ctx := a.baseCtx()
+		unlockRuntime, err := rt.LockRuntimeTree(ctx, prev.RuntimesDir())
+		if err != nil {
+			return err
+		}
+		defer unlockRuntime()
+		if err := rt.RefreshSelection(&prev); err != nil {
+			return err
+		}
+		roots := a.migrationVMRoots(prev.DataRoot, vms)
+		for _, task := range a.tasks.mgr.list() {
+			if task.Status == TaskRunning {
+				return i18n.NewCodedError(loc, "E_DATAROOT_BUSY_TASKS", "err.dataroot.busy_tasks", nil, nil)
+			}
+		}
+		a.ensureTaskEmitter()
+		taskID = a.tasks.mgr.start("data-root-migrate", dir, "", nil)
+		// Sidecars can keep files open or write settings even with every guest stopped.
+		a.mu.Lock()
+		hasPlugins := a.pluginMgr != nil
+		a.mu.Unlock()
+		if hasPlugins {
+			a.shutdownPlugins()
+		}
+		var moveErr error
+		switched, moveErr = datamigrate.Relocate(prev.DataRoot, dir, func() error {
+			return a.activateMigratedDataRoot(ctx, &prev, dir, syncPolicy)
+		}, func(done, total int64) {
+			a.tasks.mgr.update(taskID, host.Update{Kind: host.KindProgress, Done: done, Total: total, Percent: percent(done, total)})
+		}, roots...)
+		return dataRootMoveError(loc, switched, moveErr)
+	}()
+
+	// Post-migration cache reset, plugin reload, and UI hooks run strictly after
+	// selectionMu, location.lock, folder locks, and migratingData have cleared.
+	if taskID != "" {
 		if switched {
 			a.resetDataRootCaches()
 		}
@@ -82,39 +122,10 @@ func (a *App) migrateDataRoot(dir string, syncPolicy func(context.Context, strin
 		a.syncFullscreenHotkeyTargets()
 		a.syncAspectLockTargets()
 		a.wakePoll()
-		tasks.finish(taskID, "", err)
+		a.tasks.mgr.finish(taskID, "", err)
 		a.emitStateChanged()
-	}()
-	ctx := a.baseCtx()
-	unlockRuntime, err := rt.LockRuntimeTree(ctx, prev.RuntimesDir())
-	if err != nil {
-		return err
 	}
-	defer unlockRuntime()
-	if err := rt.RefreshSelection(&prev); err != nil {
-		return err
-	}
-	roots := a.migrationVMRoots(prev.DataRoot, vms)
-	for _, task := range tasks.list() {
-		if task.Status == TaskRunning {
-			return i18n.NewCodedError(loc, "E_DATAROOT_BUSY_TASKS", "err.dataroot.busy_tasks", nil, nil)
-		}
-	}
-	a.ensureTaskEmitter()
-	taskID = tasks.start("data-root-migrate", dir, "", nil)
-	// Sidecars can keep files open or write settings even with every guest stopped.
-	a.mu.Lock()
-	hasPlugins := a.pluginMgr != nil
-	a.mu.Unlock()
-	if hasPlugins {
-		a.shutdownPlugins()
-	}
-	switched, err = datamigrate.Relocate(prev.DataRoot, dir, func() error {
-		return a.activateMigratedDataRoot(ctx, &prev, dir, syncPolicy)
-	}, func(done, total int64) {
-		tasks.update(taskID, host.Update{Kind: host.KindProgress, Done: done, Total: total, Percent: percent(done, total)})
-	}, roots...)
-	return dataRootMoveError(loc, switched, err)
+	return err
 }
 
 func (a *App) migrationVMRoots(source string, vms []driver.VMInfo) []string {
@@ -157,11 +168,11 @@ func (a *App) activateMigratedDataRoot(ctx context.Context, prev *config.Config,
 	if err := a.publishDataRoot(&next, st); err != nil {
 		return errors.Join(err, restore())
 	}
-	appUpdateReady.Lock()
-	if rel, ok := config.RelativeDataPath(prev.DataRoot, appUpdateReady.path); ok {
-		appUpdateReady.path = filepath.Join(dir, rel)
+	a.updates.ready.Lock()
+	if rel, ok := config.RelativeDataPath(prev.DataRoot, a.updates.ready.path); ok {
+		a.updates.ready.path = filepath.Join(dir, rel)
 	}
-	appUpdateReady.Unlock()
+	a.updates.ready.Unlock()
 	return nil
 }
 

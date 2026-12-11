@@ -29,8 +29,8 @@ func TestMigrateDataRootLogsPreflightFailure(t *testing.T) {
 	if err == nil || err.Error() != "无法开始迁移" {
 		t.Fatalf("unexpected preflight message: %v", err)
 	}
-	if len(a.recentLogs) != 1 || !strings.Contains(a.recentLogs[0], "migration failed") || !strings.Contains(a.recentLogs[0], blocker) {
-		t.Fatalf("missing migration error in activity log: %q", a.recentLogs)
+	if len(a.obs.recentLogs) != 1 || !strings.Contains(a.obs.recentLogs[0], "migration failed") || !strings.Contains(a.obs.recentLogs[0], blocker) {
+		t.Fatalf("missing migration error in activity log: %q", a.obs.recentLogs)
 	}
 	if entries, err := os.ReadDir(target); err != nil || len(entries) != 0 {
 		t.Fatalf("destination after preflight failure: %v, %v", entries, err)
@@ -94,7 +94,7 @@ func TestMigrateDataRoot(t *testing.T) {
 					t.Fatalf("switch error = %v", err)
 				}
 				root, ok := config.ReadLocation()
-				if !ok || root != source || a.currentDataRoot() != source || a.migratingData {
+				if !ok || root != source || a.currentDataRoot() != source || a.shell.migratingData {
 					t.Fatalf("source not restored: pointer %q, app %q", root, a.currentDataRoot())
 				}
 				assertMoveFile(t, source, image)
@@ -104,7 +104,7 @@ func TestMigrateDataRoot(t *testing.T) {
 				t.Fatal(err)
 			}
 			resolved, setup, err := config.Resolve()
-			if err != nil || setup || resolved.DataRoot != target || resolved.FullscreenHotkey != "F9" || a.currentDataRoot() != target || a.migratingData {
+			if err != nil || setup || resolved.DataRoot != target || resolved.FullscreenHotkey != "F9" || a.currentDataRoot() != target || a.shell.migratingData {
 				t.Fatalf("after migration: cfg=%+v, setup=%t, app=%q, err=%v", resolved, setup, a.currentDataRoot(), err)
 			}
 			assertMoveFile(t, target, image)

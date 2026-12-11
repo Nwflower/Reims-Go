@@ -16,13 +16,12 @@ import (
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
-// vmMonitors holds per-VM background log tailers & boot/install heartbeats.
-var vmMonitors = struct {
+// vmMonitorStore holds per-VM background log tailers & boot/install heartbeats.
+// Zero-value safe.
+type vmMonitorStore struct {
 	mu      sync.Mutex
 	seq     uint64
 	entries map[string]vmMonitorEntry
-}{
-	entries: map[string]vmMonitorEntry{},
 }
 
 type vmMonitorEntry struct {
@@ -71,16 +70,16 @@ type vmTelemetryState struct {
 }
 
 func (a *App) ensureTelemetryLocked(key string) *vmTelemetryState {
-	if a.vmTelemetry == nil {
-		a.vmTelemetry = map[string]*vmTelemetryState{}
+	if a.obs.vmTelemetry == nil {
+		a.obs.vmTelemetry = map[string]*vmTelemetryState{}
 	}
-	st := a.vmTelemetry[key]
+	st := a.obs.vmTelemetry[key]
 	if st == nil {
 		st = &vmTelemetryState{
 			milestones: map[string]telemetryMilestone{},
 			cpuPercent: -1,
 		}
-		a.vmTelemetry[key] = st
+		a.obs.vmTelemetry[key] = st
 	}
 	return st
 }
@@ -90,7 +89,7 @@ func (a *App) recordTelemetryMilestone(key, milestoneKey string) {
 		return
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
-	a.telemetryMu.Lock()
+	a.obs.telemetryMu.Lock()
 	st := a.ensureTelemetryLocked(key)
 	prev := st.milestones[milestoneKey]
 	prev.Key = milestoneKey
@@ -98,7 +97,7 @@ func (a *App) recordTelemetryMilestone(key, milestoneKey string) {
 	prev.At = now
 	st.milestones[milestoneKey] = prev
 	st.updatedAt = time.Now()
-	a.telemetryMu.Unlock()
+	a.obs.telemetryMu.Unlock()
 }
 
 func (a *App) recordTelemetryQemuError(key, line string) {
@@ -106,69 +105,69 @@ func (a *App) recordTelemetryQemuError(key, line string) {
 		return
 	}
 	redacted := host.RedactText(strings.TrimSpace(line))
-	a.telemetryMu.Lock()
+	a.obs.telemetryMu.Lock()
 	st := a.ensureTelemetryLocked(key)
 	st.qemuErrors = append(st.qemuErrors, redacted)
 	if len(st.qemuErrors) > 32 {
 		st.qemuErrors = st.qemuErrors[len(st.qemuErrors)-32:]
 	}
 	st.updatedAt = time.Now()
-	a.telemetryMu.Unlock()
+	a.obs.telemetryMu.Unlock()
 }
 
 func (a *App) recordTelemetrySample(key string, diskBytes, diskDelta int64, cpuPct float64) {
 	if key == "" {
 		return
 	}
-	a.telemetryMu.Lock()
+	a.obs.telemetryMu.Lock()
 	st := a.ensureTelemetryLocked(key)
 	st.diskBytes = diskBytes
 	st.diskDeltaBytes = diskDelta
 	st.cpuPercent = cpuPct
 	st.updatedAt = time.Now()
-	a.telemetryMu.Unlock()
+	a.obs.telemetryMu.Unlock()
 }
 
 func (a *App) recordTelemetryColdReboot(key string) {
 	if key == "" {
 		return
 	}
-	a.telemetryMu.Lock()
+	a.obs.telemetryMu.Lock()
 	st := a.ensureTelemetryLocked(key)
 	st.coldRebootCount++
 	st.preserveNextBoot = true
 	st.updatedAt = time.Now()
-	a.telemetryMu.Unlock()
+	a.obs.telemetryMu.Unlock()
 }
 
 func (a *App) clearTelemetryColdRebootPreserve(key string) {
 	if key == "" {
 		return
 	}
-	a.telemetryMu.Lock()
-	if st := a.vmTelemetry[key]; st != nil {
+	a.obs.telemetryMu.Lock()
+	if st := a.obs.vmTelemetry[key]; st != nil {
 		st.preserveNextBoot = false
 	}
-	a.telemetryMu.Unlock()
+	a.obs.telemetryMu.Unlock()
 }
 
 func (a *App) clearTelemetryMilestone(key, milestoneKey string) {
 	if key == "" || milestoneKey == "" {
 		return
 	}
-	a.telemetryMu.Lock()
-	if st := a.vmTelemetry[key]; st != nil && st.milestones != nil {
+	a.obs.telemetryMu.Lock()
+	if st := a.obs.vmTelemetry[key]; st != nil && st.milestones != nil {
 		delete(st.milestones, milestoneKey)
 		st.updatedAt = time.Now()
 	}
-	a.telemetryMu.Unlock()
+	a.obs.telemetryMu.Unlock()
 }
 
 func (a *App) resetTelemetryForBoot(key, vmDir string) {
 	if key == "" {
 		return
 	}
-	a.telemetryMu.Lock()
+	a.obs.telemetryMu.Lock()
 	st := a.ensureTelemetryLocked(key)
 	preserve := st.preserveNextBoot
 	st.preserveNextBoot = false
@@ -198,14 +197,14 @@ func (a *App) resetTelemetryForBoot(key, vmDir string) {
 	st.diskDeltaBytes = 0
 	st.cpuPercent = -1
 	st.updatedAt = time.Now()
-	a.telemetryMu.Unlock()
+	a.obs.telemetryMu.Unlock()
 }
 
 func (a *App) preserveTelemetryForResume(key, vmDir string) {
 	if key == "" {
 		return
 	}
-	a.telemetryMu.Lock()
+	a.obs.telemetryMu.Lock()
 	st := a.ensureTelemetryLocked(key)
 	st.preserveNextBoot = false
 	if a.hasProvisionReadyMarker(vmDir) {
@@ -220,31 +219,31 @@ func (a *App) preserveTelemetryForResume(key, vmDir string) {
 	st.diskDeltaBytes = 0
 	st.cpuPercent = -1
 	st.updatedAt = time.Now()
-	a.telemetryMu.Unlock()
+	a.obs.telemetryMu.Unlock()
 }
 
-func stopVMMonitor(name string) {
-	vmMonitors.mu.Lock()
-	cur, ok := vmMonitors.entries[name]
+func (a *App) stopVMMonitor(name string) {
+	a.obs.vmMonitors.mu.Lock()
+	cur, ok := a.obs.vmMonitors.entries[name]
 	if ok {
 		cur.cancel()
 	}
-	vmMonitors.mu.Unlock()
+	a.obs.vmMonitors.mu.Unlock()
 	if ok {
 		waitVMMonitorDone(cur.done)
 	}
 }
 
-func stopAllVMMonitors() {
-	vmMonitors.mu.Lock()
-	waiters := make([]chan struct{}, 0, len(vmMonitors.entries))
-	for _, cur := range vmMonitors.entries {
+func (a *App) stopAllVMMonitors() {
+	a.obs.vmMonitors.mu.Lock()
+	waiters := make([]chan struct{}, 0, len(a.obs.vmMonitors.entries))
+	for _, cur := range a.obs.vmMonitors.entries {
 		cur.cancel()
 		if cur.done != nil {
 			waiters = append(waiters, cur.done)
 		}
 	}
-	vmMonitors.mu.Unlock()
+	a.obs.vmMonitors.mu.Unlock()
 	timeout := vmMonitorStopTimeout
 	if timeout <= 0 {
 		for _, done := range waiters {
@@ -273,7 +272,7 @@ func (a *App) resumeVMMonitor(name string, detail driver.VMInfo, startAt time.Ti
 
 func (a *App) startVMMonitorWithReset(name string, detail driver.VMInfo, startAt time.Time, resetTelemetry bool) {
 	if detail.Directory == "" {
-		stopVMMonitor(name)
+		a.stopVMMonitor(name)
 		return
 	}
 	ctx, cancel := context.WithCancel(a.baseCtx())
@@ -284,15 +283,18 @@ func (a *App) startVMMonitorWithReset(name string, detail driver.VMInfo, startAt
 	if needsDisplayPosition {
 		displayWG.Add(1)
 	}
-	vmMonitors.mu.Lock()
-	if cur, ok := vmMonitors.entries[name]; ok {
+	a.obs.vmMonitors.mu.Lock()
+	if cur, ok := a.obs.vmMonitors.entries[name]; ok {
 		cur.cancel()
 		prevDone = cur.done
 	}
-	vmMonitors.seq++
-	myID := vmMonitors.seq
-	vmMonitors.entries[name] = vmMonitorEntry{id: myID, cancel: cancel, done: done}
-	vmMonitors.mu.Unlock()
+	a.obs.vmMonitors.seq++
+	myID := a.obs.vmMonitors.seq
+	if a.obs.vmMonitors.entries == nil {
+		a.obs.vmMonitors.entries = make(map[string]vmMonitorEntry)
+	}
+	a.obs.vmMonitors.entries[name] = vmMonitorEntry{id: myID, cancel: cancel, done: done}
+	a.obs.vmMonitors.mu.Unlock()
 	if prevDone != nil {
 		waitVMMonitorDone(prevDone)
 	}
@@ -314,12 +316,12 @@ func (a *App) startVMMonitorWithReset(name string, detail driver.VMInfo, startAt
 		defer func() {
 			cancel()
 			displayWG.Wait()
-			vmMonitors.mu.Lock()
+			a.obs.vmMonitors.mu.Lock()
 			close(done)
-			if cur, ok := vmMonitors.entries[name]; ok && cur.id == myID {
-				delete(vmMonitors.entries, name)
+			if cur, ok := a.obs.vmMonitors.entries[name]; ok && cur.id == myID {
+				delete(a.obs.vmMonitors.entries, name)
 			}
-			vmMonitors.mu.Unlock()
+			a.obs.vmMonitors.mu.Unlock()
 		}()
 
 		serialPath := filepath.Join(detail.Directory, "logs", "serial.log")
@@ -553,8 +555,8 @@ func (t *logTail) read(path string) []string {
 func (a *App) provisionReadyVMKeys() []string {
 	seen := map[string]bool{}
 	var out []string
-	a.telemetryMu.Lock()
-	for k, st := range a.vmTelemetry {
+	a.obs.telemetryMu.Lock()
+	for k, st := range a.obs.vmTelemetry {
 		if st == nil {
 			continue
 		}
@@ -563,10 +565,10 @@ func (a *App) provisionReadyVMKeys() []string {
 			out = append(out, k)
 		}
 	}
-	a.telemetryMu.Unlock()
+	a.obs.telemetryMu.Unlock()
 
 	a.mu.Lock()
-	vms := append([]driver.VMListItem(nil), a.lastVMs...)
+	vms := append([]driver.VMListItem(nil), a.vm.lastVMs...)
 	a.mu.Unlock()
 	for _, vm := range vms {
 		if vm.Dir == "" {

@@ -20,7 +20,7 @@ func TestColdRebootWatcherPinsLocationUntilShutdown(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer qmp.Close()
-	a := &App{cfg: config.Default(), rebootWatchers: make(map[string]rebootWatcherEntry)}
+	a := &App{cfg: config.Default(), vm: vmInventoryController{rebootWatchers: make(map[string]rebootWatcherEntry)}}
 	a.watchWin10ColdReboot("guest", qmp.Addr().String())
 	defer a.cancelRebootWatcher("guest")
 	lock := func() error {
@@ -58,7 +58,7 @@ func TestDataRootMigrationChecksLivePowerState(t *testing.T) {
 	if _, _, err := (&App{cfg: a.cfg}).beginDataRootMigration(target); err == nil {
 		t.Fatal("migration with no driver inventory")
 	}
-	a.lastVMs = []driver.VMListItem{{Name: "guest", State: "stopped"}}
+	a.vm.lastVMs = []driver.VMListItem{{Name: "guest", State: "stopped"}}
 	for _, state := range []string{"running", "starting", "stopping", "suspended", "broken", "driver_unavailable"} {
 		drv.vms[0].State = state
 		_, _, err := a.beginDataRootMigration(target)

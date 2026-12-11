@@ -184,11 +184,11 @@ func TestBuiltinAutoInstallDefaultEnabledAndDisableCleansSession(t *testing.T) {
 	}
 
 	// Disabling the plugin must also clear any retained completed overlay (zero residue).
-	a.sessionMu.Lock()
-	a.completedOverlays = map[string]completedOverlayEntry{
+	a.sessions.mu.Lock()
+	a.sessions.completedOverlays = map[string]completedOverlayEntry{
 		vmKey: {pluginID: guest.IDAutoInstall, driverID: driver.BuiltinReimsMacOSDriverID, vmName: "demo", pid: 4242},
 	}
-	a.sessionMu.Unlock()
+	a.sessions.mu.Unlock()
 	if err := mgr.Disable(context.Background(), guest.IDAutoInstall); err != nil {
 		t.Fatalf("Disable builtin auto-install (completed overlay cleanup): %v", err)
 	}

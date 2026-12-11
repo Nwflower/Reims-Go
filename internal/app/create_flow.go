@@ -73,7 +73,7 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 	defer cancel()
 	taskID, w, finishTask := a.ctlTaskWriter("vm-create", opts.Name, cancel)
 	if opts.NetworkMode == "bridge" {
-		tasks.update(taskID, installer.Update{Kind: installer.KindStep, Message: networkmsg.Text(a.locale(), "log.create_network_prepare"), Percent: -1})
+		a.tasks.mgr.update(taskID, installer.Update{Kind: installer.KindStep, Message: networkmsg.Text(a.locale(), "log.create_network_prepare"), Percent: -1})
 	}
 	if err := a.prepareCreateNetwork(ctx, c, opts); err != nil {
 		finishTask(err)
@@ -113,7 +113,7 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 		ic := installer.NewClient(&cfgCopy, *active)
 		ic.Downloader = a.activeDownloader
 		cached, _ := ic.ListCached()
-		if installerDownloads.hasActive(dlKind, dlVersion) || !hasCompleteCachedInstaller(cached, dlKind, dlVersion) {
+		if a.tasks.installers.hasActive(dlKind, dlVersion) || !hasCompleteCachedInstaller(cached, dlKind, dlVersion) {
 			res, derr := a.ensureInstallerForTask(ctx, taskID, "vm-create", opts.Name, dlKind, dlVersion, func(dlCtx context.Context, onUpdate func(installer.Update)) (*installer.Result, error) {
 				if dlKind == "offline" {
 					return ic.DownloadOffline(dlCtx, dlVersion, onUpdate)
@@ -145,7 +145,7 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 				loggedPrefetch = true
 				a.emitVMLog(opts.Name, opts.Name+": "+u.Message)
 			}
-			tasks.update(taskID, u)
+			a.tasks.mgr.update(taskID, u)
 		})
 		if perr != nil {
 			if errors.Is(perr, context.Canceled) || ctx.Err() != nil {

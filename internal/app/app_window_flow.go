@@ -32,16 +32,16 @@ func (a *App) openAppWindow(command context.Context, sessions *appwindow.Session
 	err := sessions.Start(command, func(ctx context.Context) (func(), error) {
 		// A previous activation may still be clearing its input when Windows
 		// takes longer than the plugin's shutdown deadline.
-		if !a.appWindowGate.TryLock() {
+		if !a.display.appWindowGate.TryLock() {
 			return nil, appwindow.ErrWindowOpen
 		}
 		run, err := a.prepareAppWindow(ctx, bridge, service, vm, tmp, locale, coded)
 		if err != nil {
-			a.appWindowGate.Unlock()
+			a.display.appWindowGate.Unlock()
 			return nil, err
 		}
 		return func() {
-			defer a.appWindowGate.Unlock()
+			defer a.display.appWindowGate.Unlock()
 			run()
 		}, nil
 	})
@@ -95,7 +95,7 @@ func (a *App) prepareAppWindow(ctx context.Context, bridge *guesttools.Server, s
 		OnClipboardError: func(err error) {
 			a.emitVMLogForDriver(vm.DriverID, name, "App window paste: "+err.Error())
 			a.mu.Lock()
-			manager := a.trayMgr
+			manager := a.shell.trayMgr
 			a.mu.Unlock()
 			if manager != nil {
 				manager.Notify(i18n.T(locale, "tray.notify.app_window_paste_retry"), name, true)

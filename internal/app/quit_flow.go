@@ -27,14 +27,14 @@ func (a *App) beginVMCreate() (context.Context, func(), error) {
 		return nil, nil, err
 	}
 	// Register before unlocking so quit can cancel even a create still in validation.
-	if a.vmCreateCtx == nil {
-		a.vmCreateCtx, a.cancelVMCreates = context.WithCancel(a.baseCtx())
+	if a.vm.createCtx == nil {
+		a.vm.createCtx, a.vm.cancelCreates = context.WithCancel(a.baseCtx())
 	}
-	return a.vmCreateCtx, release, nil
+	return a.vm.createCtx, release, nil
 }
 
 func (a *App) beginVMStartLocked() (func(), error) {
-	if a.quitMode != "" || a.allowQuit {
+	if a.shell.quitMode != "" || a.shell.allowQuit {
 		return nil, errors.New(i18n.T(a.cfg.Locale, "quitInProgress"))
 	}
 	if err := a.requireWritableDataRootLocked(); err != nil {
@@ -44,10 +44,10 @@ func (a *App) beginVMStartLocked() (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	a.vmStarts.Add(1)
+	a.vm.starts.Add(1)
 	return func() {
 		release()
-		a.vmStarts.Done()
+		a.vm.starts.Done()
 	}, nil
 }
 
@@ -63,34 +63,34 @@ func (a *App) ForceQuitApp() error {
 
 func (a *App) quitApp(force bool) error {
 	a.mu.Lock()
-	if a.migratingData {
+	if a.shell.migratingData {
 		err := a.requireWritableDataRootLocked()
 		a.mu.Unlock()
 		return err
 	}
-	if a.allowQuit || a.quitMode != "" {
+	if a.shell.allowQuit || a.shell.quitMode != "" {
 		a.mu.Unlock()
 		return nil
 	}
-	if a.cancelVMCreates != nil {
-		a.cancelVMCreates()
-		a.vmCreateCtx, a.cancelVMCreates = nil, nil
+	if a.vm.cancelCreates != nil {
+		a.vm.cancelCreates()
+		a.vm.createCtx, a.vm.cancelCreates = nil, nil
 	}
 	if force {
-		a.quitMode = "force"
+		a.shell.quitMode = "force"
 		a.mu.Unlock()
 		a.emitStateChanged()
-		a.vmStarts.Wait()
+		a.vm.starts.Wait()
 		err := a.forceStopRunningVMs(a.baseCtx())
 		a.mu.Lock()
 		if err != nil {
-			a.quitMode = ""
+			a.shell.quitMode = ""
 			a.mu.Unlock()
 			a.emitStateChanged()
 			return err
 		}
 	}
-	a.allowQuit = true
+	a.shell.allowQuit = true
 	a.mu.Unlock()
 	if a.ctx != nil {
 		wailsRuntime.Quit(a.ctx)
@@ -101,12 +101,11 @@ func (a *App) quitApp(force bool) error {
 func (a *App) forceStopRunningVMs(ctx context.Context) error {
 	a.mu.Lock()
 	cfg := *a.cfg
-	svc := a.lifecycleSvc
 	a.mu.Unlock()
 	loc := i18n.EffectiveLocale(cfg.Locale)
 	list := func(ctx context.Context) ([]driver.VMListItem, error) {
 		vms, err := a.listVMsInternal(ctx)
-		if err != nil && svc == nil {
+		if errors.Is(err, ErrServiceUnavailable) {
 			// A fresh installation can quit before its first runtime is installed.
 			_, registryErr := os.Stat(filepath.Join(cfg.XDGConfigDir(), "reims-ctl", "vms.toml"))
 			dirs, dirErr := os.ReadDir(filepath.Join(cfg.XDGDataDir(), "reims-ctl", "vms"))

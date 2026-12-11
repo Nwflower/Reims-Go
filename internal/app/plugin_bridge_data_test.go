@@ -122,7 +122,7 @@ func TestPanelBridgeSettings(t *testing.T) {
 
 func TestPanelBridgeTaskLifecycleAndOwnership(t *testing.T) {
 	a := newPanelBridgeTestApp(t, "task:progress")
-	t.Cleanup(func() { cancelPluginTasks("vendor.panel") })
+	t.Cleanup(func() { a.cancelPluginTasks("vendor.panel") })
 	result, err := a.PanelBridgeCall("vendor.panel", "task.start", map[string]any{"title": "Convert document", "cancelable": true})
 	if err != nil {
 		t.Fatal(err)
@@ -138,7 +138,7 @@ func TestPanelBridgeTaskLifecycleAndOwnership(t *testing.T) {
 	if updated := result.(Task); updated.Percent != 20 {
 		t.Fatalf("task percent = %v", updated.Percent)
 	}
-	if _, err := pluginTaskFor("other.plugin", task.ID); err == nil {
+	if _, err := a.pluginTaskFor("other.plugin", task.ID); err == nil {
 		t.Fatal("another plugin passed the task ownership check")
 	}
 	result, err = a.PanelBridgeCall("vendor.panel", "task.finish", map[string]any{"id": task.ID, "status": "done", "result": "ready"})
@@ -157,7 +157,7 @@ func TestPanelBridgeTaskLifecycleAndOwnership(t *testing.T) {
 	if err := a.CancelTask(cancelable.ID); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := tasks.get(cancelable.ID); got.Status != TaskCanceled {
+	if got, _ := a.tasks.mgr.get(cancelable.ID); got.Status != TaskCanceled {
 		t.Fatalf("canceled task = %+v", got)
 	}
 }
@@ -397,17 +397,17 @@ func TestPanelBridgeCannotGrantAIAccess(t *testing.T) {
 
 func TestPluginTasksDoNotBlockDataRootSwitch(t *testing.T) {
 	a := newPanelBridgeTestApp(t, "task:progress")
-	t.Cleanup(func() { cancelPluginTasks("vendor.panel") })
+	t.Cleanup(func() { a.cancelPluginTasks("vendor.panel") })
 	if _, err := a.PanelBridgeCall("vendor.panel", "task.start", map[string]any{"title": "Index files"}); err != nil {
 		t.Fatal(err)
 	}
-	if hostTaskRunning() {
+	if a.hostTaskRunning() {
 		t.Fatal("a plugin task counts as host work")
 	}
-	id := tasks.start("vm-create", "mac", "mac", nil)
-	t.Cleanup(func() { tasks.dismiss(id) })
-	if !hostTaskRunning() {
+	id := a.tasks.mgr.start("vm-create", "mac", "mac", nil)
+	t.Cleanup(func() { a.tasks.mgr.dismiss(id) })
+	if !a.hostTaskRunning() {
 		t.Fatal("a VM creation task no longer blocks the switch")
 	}
-	tasks.finish(id, "", nil)
+	a.tasks.mgr.finish(id, "", nil)
 }

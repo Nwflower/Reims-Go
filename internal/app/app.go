@@ -10,19 +10,14 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/cli"
 	"github.com/Nwflower/reims-go/internal/config"
-	"github.com/Nwflower/reims-go/internal/control"
 	"github.com/Nwflower/reims-go/internal/dataroot"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/host"
-	"github.com/Nwflower/reims-go/internal/host/sessionoverlay"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
-	"github.com/Nwflower/reims-go/internal/packetbridge"
 	"github.com/Nwflower/reims-go/internal/plugin"
-	"github.com/Nwflower/reims-go/internal/plugin/market"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
-	"github.com/Nwflower/reims-go/internal/tray"
 	"github.com/Nwflower/reims-go/internal/version"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
@@ -97,111 +92,30 @@ func vmNameFromKey(key string) string {
 }
 
 type App struct {
-	packetMu             sync.Mutex
-	packetBridges        map[string]*packetbridge.Bridge
-	packetBridgesStopped bool
-	vmNetworkLocks       sync.Map
-	vmNetworkLocksMu     sync.Mutex
-	ctx                  context.Context
-	mu                   sync.Mutex
-	configMu             sync.Mutex // serializes config writes and data root changes
-	selectionMu          sync.Mutex // keeps a GUI selection in its data root across UAC
-	cfg                  *config.Config
-	transitions          map[string]string
-	stoppingVMs          map[string]int
-	pendingChanges       map[string][]PendingChange
-	rebootWatchers       map[string]rebootWatcherEntry
-	nextWatcherID        uint64
+	ctx          context.Context
+	mu           sync.Mutex
+	configMu     sync.Mutex // serializes config writes and data root changes
+	selectionMu  sync.Mutex // keeps a GUI selection in its data root across UAC
+	cfg          *config.Config
+	root         dataroot.Status
+	needsSetup   bool
+	pluginMgr    *plugin.Manager
+	driverRouter *driver.Router
+	vmStateTable *driver.StateTable
+	lifecycleSvc *vmlifecycle.Service
+	guestTools   *guesttools.Server
+	pollWake     chan struct{} // wakePoll: run pollVMs now instead of at its next tick
 
-	stopPoll              context.CancelFunc
-	guestTools            *guesttools.Server
-	guestToolsConfigLocks sync.Map
-	appWindowGate         sync.Mutex
-	vmDeleteEpochs        map[string]uint64
-	resolveFolderVolume   func(string) (host.DirectoryVolume, error)
-	imeBridge             *host.IMEBridge
-
-	trayMgr            *tray.Manager
-	allowQuit          bool
-	launchPrevDataRoot string
-	quitMode           string
-	vmStarts           sync.WaitGroup
-	vmCreateCtx        context.Context
-	cancelVMCreates    context.CancelFunc
-	lastVMs            []driver.VMListItem
-	lastVMsAt          time.Time // when pollVMs last refreshed lastVMs; zero = stale
-	lastVMListErr      error
-	pollWake           chan struct{} // wakePoll: run pollVMs now instead of at its next tick
-	diskPaths          map[string]cachedDiskPath
-	procSamples        map[string]host.ProcessSample
-	recentLogs         []string
-	needsSetup         bool
-	migratingData      bool                     // protected by mu until the old files have been cleaned up
-	root               dataroot.Status          // how the current data folder opened (dataroot_flow.go)
-	launch             cli.WindowArgs           // flags this window was started with (window_launch.go)
-	trayIcon           []byte                   // embedded PNG passed in from package main
-	logCaptures        map[string][]*logCapture // emitLog source → captures (window_launch.go)
-	pluginMgr          *plugin.Manager
-	pluginMarket       *market.MarketClient
-	controlServer      *control.Server
-	driverRouter       *driver.Router
-	vmStateTable       *driver.StateTable
-	lifecycleSvc       *vmlifecycle.Service
-	runtimeKinds       *rt.KindRegistry
-	uiHealth           uiHealthState
-	appleVZProbeOnce   sync.Once
-	appleVZProbe       host.AppleVirtualizationStatus
-	themeMode          string
-	vmClosePrompts     sync.Map
-	displayHost        vmDisplayHost
-
-	displayPlacements sync.Map
-
-	inputShuttingDown           bool
-	fullscreenHotkey            host.FullscreenHotkeyService
-	fullscreenSyncMu            sync.Mutex
-	fullscreenTargets           fullscreenHotkeyTargetCache
-	aspectLock                  host.AspectLockService
-	aspectLockSyncMu            sync.Mutex
-	aspectLockStarting          map[string]*bool
-	nativeAspectLocks           map[string]nativeAspectLock
-	aspectLockResolutions       map[string]cachedAspectLockResolution
-	aspectLockProcessCreateTime func(uint32) (int64, bool)
-
-	// Host-side plugin API service (computer-use, secrets, downloads, elevation, file grants).
-	hostAPI HostAPIService
-
-	// #105 host confirmation & protected-phase grants (confirm_flow.go).
-	confirmMu              sync.Mutex
-	confirmPending         map[string]chan ConfirmResolution
-	confirmSeq             uint64
-	confirmEmit            func(ConfirmPrompt)
-	confirmDismiss         func(id, reason string)
-	protectedPhaseGrants   map[phaseGrantKey]protectedPhaseGrant
-	protectedPhaseInFlight map[phaseGrantKey]bool
-	lastVMPhases           map[string]string
-
-	// #103 Agent sessions, physical input takeover, and Win32 overlay (agent_session_flow.go).
-	sessionMu           sync.Mutex
-	agentSessions       map[string]*agentSession
-	completedOverlays   map[string]completedOverlayEntry
-	ephemeralVMAccess   map[string]map[string]bool
-	takeoverMon         *host.TakeoverMonitor
-	sessionOverlay      *sessionoverlay.Manager
-	sessionShuttingDown bool
-
-	// Install guide recheck & post-install handoff state (install_guide.go, guarded by mu).
-	guideRecheckVMs      map[string]bool
-	pendingGuideHandoffs map[string]string
-
-	// Read-only VM runtime telemetry snapshots (vm_monitor.go / computer_use_host.go).
-	telemetryMu sync.Mutex
-	vmTelemetry map[string]*vmTelemetryState
-
-	// Per-session structured VM activity timeline (activity_store.go).
-	activityMu       sync.Mutex
-	activity         *vmActivityStore
-	activityEmitHook func(string)
+	hostAPI  HostAPIService
+	tasks    taskController
+	updates  updateCacheController
+	vm       vmInventoryController
+	net      vmNetworkController
+	display  displayInputController
+	confirm  confirmController
+	sessions agentSessionController
+	obs      observabilityController
+	shell    desktopShellController
 }
 
 // Lifecycle exposes Wails lifecycle callbacks without exporting them as
@@ -232,19 +146,25 @@ func New(trayIcon []byte, launch cli.WindowArgs) (*App, Lifecycle) {
 		cfg = config.Default()
 	}
 	a := &App{
-		cfg:                cfg,
-		needsSetup:         needsSetup,
-		launch:             launch,
-		launchPrevDataRoot: launchPrevDataRoot,
-		trayIcon:           trayIcon,
-		transitions:        make(map[string]string),
-		pendingChanges:     make(map[string][]PendingChange),
-		rebootWatchers:     make(map[string]rebootWatcherEntry),
-		pollWake:           make(chan struct{}, 1),
-		diskPaths:          make(map[string]cachedDiskPath),
-		procSamples:        make(map[string]host.ProcessSample),
-		uiHealth:           uiHealthState{windowHidden: launch.Background},
-		displayHost:        vmDisplayHost{displays: host.ConnectedDisplays, move: host.MoveProcessWindowToDisplay},
+		cfg:        cfg,
+		needsSetup: needsSetup,
+		pollWake:   make(chan struct{}, 1),
+		vm: vmInventoryController{
+			transitions:    make(map[string]string),
+			pendingChanges: make(map[string][]PendingChange),
+			rebootWatchers: make(map[string]rebootWatcherEntry),
+			diskPaths:      make(map[string]cachedDiskPath),
+			procSamples:    make(map[string]host.ProcessSample),
+		},
+		display: displayInputController{
+			displayHost: vmDisplayHost{displays: host.ConnectedDisplays, move: host.MoveProcessWindowToDisplay},
+		},
+		shell: desktopShellController{
+			launch:             launch,
+			launchPrevDataRoot: launchPrevDataRoot,
+			trayIcon:           trayIcon,
+			uiHealth:           uiHealthState{windowHidden: launch.Background},
+		},
 	}
 	a.hostAPI.app = a
 	a.hostAPI.pluginFiles = make(map[string]pluginFileGrant)
@@ -262,12 +182,12 @@ func New(trayIcon []byte, launch cli.WindowArgs) (*App, Lifecycle) {
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 	pollCtx, cancel := context.WithCancel(ctx)
-	a.stopPoll = cancel
-	a.bindGuideEvents(ctx)
-	a.startTray()
 	a.mu.Lock()
+	a.vm.stopPoll = cancel
 	needsSetup := a.needsSetup
 	a.mu.Unlock()
+	a.bindGuideEvents(ctx)
+	a.startTray()
 	// Before first-run setup there is no chosen folder to open; CompleteSetup
 	// opens the one the user picks and starts plugins then.
 	if !needsSetup {
@@ -303,16 +223,16 @@ func (a *App) startIMEBridge() {
 		return
 	}
 	a.mu.Lock()
-	a.imeBridge = bridge
+	a.shell.imeBridge = bridge
 	a.mu.Unlock()
 }
 
 func (a *App) beforeClose(ctx context.Context) bool {
 	a.mu.Lock()
-	allow := a.allowQuit
-	quitting := a.quitMode != "" || a.migratingData
+	allow := a.shell.allowQuit
+	quitting := a.shell.quitMode != "" || a.shell.migratingData
 	toTray := a.cfg.ShouldMinimizeToTray()
-	hasTray := a.trayMgr != nil
+	hasTray := a.shell.trayMgr != nil
 	a.mu.Unlock()
 	if allow {
 		return false
@@ -325,7 +245,7 @@ func (a *App) beforeClose(ctx context.Context) bool {
 		wailsRuntime.WindowHide(ctx)
 		return true
 	}
-	if tasks.hasRunningDownload() || tasks.hasRunningRestore() {
+	if a.tasks.mgr.hasRunningDownload() || a.tasks.mgr.hasRunningRestore() {
 		// Closing now would abort a download or restore: ask first. The window's
 		// confirmation calls QuitApp, which lets the next close through.
 		a.emit("reims:confirm-close-downloads", true)
@@ -335,32 +255,47 @@ func (a *App) beforeClose(ctx context.Context) bool {
 }
 
 func (a *App) shutdown(ctx context.Context) {
-	a.closePacketBridges()
-	if a.stopPoll != nil {
-		a.stopPoll()
+	// Step 1: Stop intake and mark shutting down before draining connections or
+	// tearing down subsystems so concurrent reloads cannot resurrect services.
+	a.mu.Lock()
+	a.shell.shuttingDown = true
+	a.display.inputShuttingDown = true
+	stopPoll := a.vm.stopPoll
+	a.vm.stopPoll = nil
+	a.mu.Unlock()
+	if stopPoll != nil {
+		stopPoll()
 	}
-	tasks.cancelAll()
+
+	// Step 2: Drain and close the control server before shutting down plugins
+	// (without holding App.mu or configMu).
+	a.stopPluginControlServer()
+
+	// Step 3: Cancel pending tasks, confirmations, agent sessions, and watchers.
+	a.tasks.mgr.cancelAll()
 	a.cancelPendingElevations()
 	a.cancelPendingConfirmations()
 	a.closeAgentSessions()
-	stopAllVMMonitors()
-	a.stopPluginControlServer()
+	a.stopAllVMMonitors()
 	a.mu.Lock()
-	a.inputShuttingDown = true
-	a.mu.Unlock()
-	a.fullscreenHotkey.Close()
-	a.aspectLock.Close()
-	a.shutdownPlugins()
-	a.mu.Lock()
-	for name, entry := range a.rebootWatchers {
+	for key, entry := range a.vm.rebootWatchers {
 		entry.cancel()
-		delete(a.rebootWatchers, vmKey(name))
+		delete(a.vm.rebootWatchers, key)
 	}
+	a.mu.Unlock()
+
+	// Step 4: Tear down host infrastructure cleanly.
+	a.display.fullscreenHotkey.Close()
+	a.display.aspectLock.Close()
+	a.shutdownPlugins()
+	a.closePacketBridges()
+	a.mu.Lock()
 	gt := a.guestTools
-	ib := a.imeBridge
-	tm := a.trayMgr
-	a.imeBridge = nil
-	a.trayMgr = nil
+	ib := a.shell.imeBridge
+	tm := a.shell.trayMgr
+	a.guestTools = nil
+	a.shell.imeBridge = nil
+	a.shell.trayMgr = nil
 	a.mu.Unlock()
 	if ib != nil {
 		ib.Close()
@@ -373,7 +308,7 @@ func (a *App) shutdown(ctx context.Context) {
 		_ = gt.Close(shutCtx)
 		cancel()
 	}
-	releaseVMTyping("")
+	a.releaseVMTyping("")
 }
 
 // cachedDiskPath is one VM's disk path from `reims-ctl show`, kept for
@@ -389,11 +324,11 @@ func (a *App) emitLog(source, line string) {
 	redacted := host.RedactLine(line)
 	ts := time.Now().Format("15:04:05")
 	a.mu.Lock()
-	a.recentLogs = append(a.recentLogs, fmt.Sprintf("%s [%s] %s", ts, source, redacted))
-	if len(a.recentLogs) > 1000 {
-		a.recentLogs = a.recentLogs[len(a.recentLogs)-1000:]
+	a.obs.recentLogs = append(a.obs.recentLogs, fmt.Sprintf("%s [%s] %s", ts, source, redacted))
+	if len(a.obs.recentLogs) > 1000 {
+		a.obs.recentLogs = a.obs.recentLogs[len(a.obs.recentLogs)-1000:]
 	}
-	for _, c := range a.logCaptures[source] {
+	for _, c := range a.obs.logCaptures[source] {
 		c.add(redacted)
 	}
 	a.mu.Unlock()
@@ -411,19 +346,19 @@ func (a *App) GetState() AppState {
 	a.noteUIAlive()
 	cfgCopy := a.runtimeConfig()
 	a.mu.Lock()
-	trCopy := make(map[string]string, len(a.transitions))
-	for k, v := range a.transitions {
+	trCopy := make(map[string]string, len(a.vm.transitions))
+	for k, v := range a.vm.transitions {
 		trCopy[k] = v
 	}
-	pcCopy := make(map[string][]PendingChange, len(a.pendingChanges))
-	for k, v := range a.pendingChanges {
+	pcCopy := make(map[string][]PendingChange, len(a.vm.pendingChanges))
+	for k, v := range a.vm.pendingChanges {
 		pcCopy[k] = append([]PendingChange(nil), v...)
 	}
 	needsSetup := a.needsSetup
-	migrating := a.migratingData
+	migrating := a.shell.migratingData
 	var vms []driver.VMListItem
 	if migrating {
-		vms = append(vms, a.lastVMs...)
+		vms = append(vms, a.vm.lastVMs...)
 	}
 	rootStatus := a.root
 	a.mu.Unlock()
@@ -451,7 +386,7 @@ func (a *App) GetState() AppState {
 	a.mu.Lock()
 	mgr := a.pluginMgr
 	a.mu.Unlock()
-	safeMode := a.launch.SafeMode
+	safeMode := a.shell.launch.SafeMode
 	crashDetected := false
 	if mgr != nil {
 		safeMode = mgr.SafeMode()
@@ -466,7 +401,7 @@ func (a *App) GetState() AppState {
 	}
 
 	a.mu.Lock()
-	quitMode := a.quitMode
+	quitMode := a.shell.quitMode
 	a.mu.Unlock()
 	return AppState{
 		QuitMode:            quitMode,

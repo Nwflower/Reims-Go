@@ -36,12 +36,12 @@ type VMThumbnail struct {
 
 const thumbWidth = 640
 
-// thumbLocks keeps one capture per VM in flight: QMP serves a single client
-// and the page polls on a timer.
-var thumbLocks = struct {
+// thumbLockStore keeps one capture per VM in flight: QMP serves a single client
+// and the page polls on a timer. Zero-value safe.
+type thumbLockStore struct {
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex
-}{locks: make(map[string]*sync.Mutex)}
+}
 
 func (a *App) thumbPath(driverID, name string) string {
 	a.mu.Lock()
@@ -59,31 +59,34 @@ func (a *App) thumbPath(driverID, name string) string {
 	return filepath.Join(dir, "thumbs", prefix+name+".jpg")
 }
 
-func vmThumbLock(driverID, name string) *sync.Mutex {
+func (a *App) vmThumbLock(driverID, name string) *sync.Mutex {
 	key := vmKeyForDriver(driverID, name)
-	thumbLocks.mu.Lock()
-	defer thumbLocks.mu.Unlock()
-	mu := thumbLocks.locks[key]
+	a.vm.thumbLocks.mu.Lock()
+	defer a.vm.thumbLocks.mu.Unlock()
+	mu := a.vm.thumbLocks.locks[key]
 	if mu == nil {
 		mu = &sync.Mutex{}
-		thumbLocks.locks[key] = mu
+		if a.vm.thumbLocks.locks == nil {
+			a.vm.thumbLocks.locks = make(map[string]*sync.Mutex)
+		}
+		a.vm.thumbLocks.locks[key] = mu
 	}
 	return mu
 }
 
 // releaseVMThumbnail waits for an in-flight capture before releasing its lock,
 // so an old request cannot install a new lock after the VM has been deleted.
-func releaseVMThumbnail(name string) { releaseVMThumbnailForDriver("", name) }
+func (a *App) releaseVMThumbnail(name string) { a.releaseVMThumbnailForDriver("", name) }
 
-func releaseVMThumbnailForDriver(driverID, name string) {
+func (a *App) releaseVMThumbnailForDriver(driverID, name string) {
 	key := vmKeyForDriver(driverID, name)
-	mu := vmThumbLock(driverID, name)
+	mu := a.vmThumbLock(driverID, name)
 	mu.Lock()
-	thumbLocks.mu.Lock()
-	if thumbLocks.locks[key] == mu {
-		delete(thumbLocks.locks, key)
+	a.vm.thumbLocks.mu.Lock()
+	if a.vm.thumbLocks.locks[key] == mu {
+		delete(a.vm.thumbLocks.locks, key)
 	}
-	thumbLocks.mu.Unlock()
+	a.vm.thumbLocks.mu.Unlock()
 	mu.Unlock()
 }
 
@@ -91,7 +94,7 @@ func releaseVMThumbnailForDriver(driverID, name string) {
 // the last one saved. An empty DataURL means there is no frame to show.
 func (a *App) GetVMThumbnail(driverID, name string) (VMThumbnail, error) {
 	path := a.thumbPath(driverID, name)
-	mu := vmThumbLock(driverID, name)
+	mu := a.vmThumbLock(driverID, name)
 	if mu.TryLock() {
 		defer mu.Unlock()
 		if t, ok := a.captureThumb(driverID, name, path); ok {
@@ -224,7 +227,7 @@ func (a *App) CopyVMScreenshot(driverID, name string) error {
 	if route.kind == consoleRouteQMP && route.vm.Directory == "" {
 		return fmt.Errorf("VM %s is not running", name)
 	}
-	mu := vmThumbLock(driverID, name)
+	mu := a.vmThumbLock(driverID, name)
 	mu.Lock()
 	defer mu.Unlock()
 
@@ -251,9 +254,9 @@ func (a *App) CopyVMScreenshot(driverID, name string) error {
 }
 
 func (a *App) captureThumb(driverID, name, path string) (VMThumbnail, bool) {
-	typing.mu.Lock()
-	busy := typing.busy[vmKeyForDriver(driverID, name)]
-	typing.mu.Unlock()
+	a.vm.typing.mu.Lock()
+	busy := a.vm.typing.busy[vmKeyForDriver(driverID, name)]
+	a.vm.typing.mu.Unlock()
 	if busy {
 		return VMThumbnail{}, false
 	}

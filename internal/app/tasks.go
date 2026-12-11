@@ -64,10 +64,6 @@ type taskManager struct {
 	emit  func(Task)
 }
 
-// tasks is the process-wide manager; App methods below use it. Kept out of the
-// App struct so this file stays self-contained.
-var tasks = &taskManager{tasks: map[string]*taskEntry{}}
-
 // emitInterval caps progress events per task; step and status changes always go out.
 const emitInterval = 200 * time.Millisecond
 
@@ -100,6 +96,9 @@ func (m *taskManager) startWithCancelFactory(kind, subject, vm, installerKind, i
 			StartedAt: now, UpdatedAt: now,
 		},
 		cancel: cancel,
+	}
+	if m.tasks == nil {
+		m.tasks = make(map[string]*taskEntry)
 	}
 	m.tasks[id] = e
 	m.pruneLocked()
@@ -376,18 +375,18 @@ func (a *App) taskEmitter() func(Task) {
 // GetTasks lists running tasks and ones finished in the last few minutes.
 func (a *App) GetTasks() []Task {
 	a.ensureTaskEmitter()
-	return tasks.list()
+	return a.tasks.mgr.list()
 }
 
 // CancelTask stops a cancelable task (a download pauses; rerunning resumes it).
-func (a *App) CancelTask(id string) error { return tasks.cancel(id) }
+func (a *App) CancelTask(id string) error { return a.tasks.mgr.cancel(id) }
 
 func (a *App) ensureTaskEmitter() {
-	tasks.mu.Lock()
-	if tasks.emit == nil {
-		tasks.emit = a.taskEmitter()
+	a.tasks.mgr.mu.Lock()
+	if a.tasks.mgr.emit == nil {
+		a.tasks.mgr.emit = a.taskEmitter()
 	}
-	tasks.mu.Unlock()
+	a.tasks.mgr.mu.Unlock()
 }
 
 // ctlTaskWriter returns a writer for reims-ctl output that routes progress
@@ -398,7 +397,7 @@ func (a *App) ensureTaskEmitter() {
 // finish closes the task with the command's error.
 func (a *App) ctlTaskWriter(kind, vm string, cancel context.CancelFunc) (id string, w io.Writer, finish func(error)) {
 	a.ensureTaskEmitter()
-	id = tasks.start(kind, vm, vm, cancel)
+	id = a.tasks.mgr.start(kind, vm, vm, cancel)
 	lastStep := ""
 	lastLogAt := time.Now()
 	// vm is a VM name or a VM key.
@@ -427,14 +426,14 @@ func (a *App) ctlTaskWriter(kind, vm string, cancel context.CancelFunc) (id stri
 					a.emitLog(source, fmt.Sprintf("%s: %.1f MB", u.Step, float64(u.Done)/1e6))
 				}
 			}
-			tasks.update(id, u)
+			a.tasks.mgr.update(id, u)
 			return
 		}
 		a.emitLog(source, line)
 		step := trim(u.Message)
 		lastStep = step
 		lastLogAt = time.Now()
-		tasks.update(id, host.Update{Kind: host.KindStep, Message: step, Percent: -1})
+		a.tasks.mgr.update(id, host.Update{Kind: host.KindStep, Message: step, Percent: -1})
 	})
-	return id, w, func(err error) { tasks.finish(id, "", err) }
+	return id, w, func(err error) { a.tasks.mgr.finish(id, "", err) }
 }

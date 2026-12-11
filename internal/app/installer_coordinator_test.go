@@ -12,60 +12,54 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 )
 
-func newTestCoordinator(t *testing.T) {
-	t.Helper()
-	old := installerDownloads
-	installerDownloads = newInstallerCoordinator()
-	t.Cleanup(func() { installerDownloads = old })
-}
-
 func TestTaskInstallerPhaseTransitions(t *testing.T) {
-	sent := newTestTasks(t)
-	id := tasks.startWithInstaller("installer-download", "15.8.3", "", "offline", "15.8.3", TaskPhaseQueued, func() {})
+	a := &App{}
+	sent := captureTestTasks(a)
+	id := a.tasks.mgr.startWithInstaller("installer-download", "15.8.3", "", "offline", "15.8.3", TaskPhaseQueued, func() {})
 	if got := (*sent)[len(*sent)-1]; got.InstallerPhase != TaskPhaseQueued || got.Step != installer.WaitingNote || got.InstallerKind != "offline" || got.InstallerVersion != "15.8.3" {
 		t.Fatalf("initial queued task = %+v", got)
 	}
 
-	tasks.update(id, installer.Update{Kind: installer.KindStep, Message: "downloading macOS 15.8.3", Percent: -1})
+	a.tasks.mgr.update(id, installer.Update{Kind: installer.KindStep, Message: "downloading macOS 15.8.3", Percent: -1})
 	if got := (*sent)[len(*sent)-1]; got.InstallerPhase != TaskPhaseDownloading || got.Step != "downloading macOS 15.8.3" {
 		t.Fatalf("after step = %+v", got)
 	}
 
-	tasks.update(id, installer.Update{Kind: installer.KindProgress, Done: 50, Total: 100, Percent: 50})
-	tasks.update(id, installer.Update{Kind: installer.KindNote, Message: installer.WaitingNote, Percent: -1})
+	a.tasks.mgr.update(id, installer.Update{Kind: installer.KindProgress, Done: 50, Total: 100, Percent: 50})
+	a.tasks.mgr.update(id, installer.Update{Kind: installer.KindNote, Message: installer.WaitingNote, Percent: -1})
 	if got := (*sent)[len(*sent)-1]; got.InstallerPhase != TaskPhaseQueued || got.Percent != -1 || got.Done != 0 {
 		t.Fatalf("after waiting note = %+v", got)
 	}
 
-	tasks.update(id, installer.Update{Kind: installer.KindProgress, Done: 60, Total: 100, Percent: 60})
+	a.tasks.mgr.update(id, installer.Update{Kind: installer.KindProgress, Done: 60, Total: 100, Percent: 60})
 	if got := (*sent)[len(*sent)-1]; got.InstallerPhase != TaskPhaseDownloading || got.Percent != 60 {
 		t.Fatalf("resumed progress = %+v", got)
 	}
 
-	tasks.clearInstallerPhase(id)
+	a.tasks.mgr.clearInstallerPhase(id)
 	if got := (*sent)[len(*sent)-1]; got.Status != TaskRunning || got.InstallerPhase != "" || got.Percent != -1 {
 		t.Fatalf("after clearInstallerPhase = %+v", got)
 	}
 
-	tasks.finish(id, "", nil)
+	a.tasks.mgr.finish(id, "", nil)
 	if got := (*sent)[len(*sent)-1]; got.Status != TaskDone || got.InstallerPhase != "" {
 		t.Fatalf("final task = %+v", got)
 	}
 }
 
 func TestInstallerCoordinatorForwardDedupAndQueueing(t *testing.T) {
-	newTestTasks(t)
-	newTestCoordinator(t)
+	a := &App{}
+	captureTestTasks(a)
 
-	vmTaskID := tasks.start("vm-create", "macos-tahoe", "macos-tahoe", func() {})
-	run1, owned1 := installerDownloads.acquireOrJoin("offline", "26.7.3", vmTaskID, "vm-create")
+	vmTaskID := a.tasks.mgr.start("vm-create", "macos-tahoe", "macos-tahoe", func() {})
+	run1, owned1 := a.tasks.installers.acquireOrJoin("offline", "26.7.3", vmTaskID, "vm-create")
 	if !owned1 || run1.currentPhase() != TaskPhaseDownloading {
 		t.Fatalf("run1 owned=%v phase=%q", owned1, run1.currentPhase())
 	}
 
 	// Duplicate DownloadInstaller for the same version returns the vm-create task ID.
 	startedDup := false
-	_, dupID, dupOwned := installerDownloads.reserveOrFind("offline", "26.7.3", "installer-download", func(string) string {
+	_, dupID, dupOwned := a.tasks.installers.reserveOrFind("offline", "26.7.3", "installer-download", func(string) string {
 		startedDup = true
 		return "should-not-create"
 	})
@@ -75,16 +69,16 @@ func TestInstallerCoordinatorForwardDedupAndQueueing(t *testing.T) {
 
 	// A different version starts queued because another download is already active.
 	var secondPhase string
-	run2, id2, owned2 := installerDownloads.reserveOrFind("offline", "15.8.3", "installer-download", func(phase string) string {
+	run2, id2, owned2 := a.tasks.installers.reserveOrFind("offline", "15.8.3", "installer-download", func(phase string) string {
 		secondPhase = phase
-		return tasks.startWithInstaller("installer-download", "15.8.3", "", "offline", "15.8.3", phase, func() {})
+		return a.tasks.mgr.startWithInstaller("installer-download", "15.8.3", "", "offline", "15.8.3", phase, func() {})
 	})
 	if !owned2 || secondPhase != TaskPhaseQueued || run2.currentPhase() != TaskPhaseQueued || id2 == "" {
 		t.Fatalf("second run owned=%v phase=%q id=%q", owned2, secondPhase, id2)
 	}
 
-	installerDownloads.complete(run1, &installer.Result{Version: "26.7.3"}, nil)
-	installerDownloads.complete(run2, &installer.Result{Version: "15.8.3"}, nil)
+	a.tasks.installers.complete(run1, &installer.Result{Version: "26.7.3"}, nil)
+	a.tasks.installers.complete(run2, &installer.Result{Version: "15.8.3"}, nil)
 }
 
 func TestInstallerCoordinatorReverseJoinAndIndependentVMCancel(t *testing.T) {
@@ -92,23 +86,22 @@ func TestInstallerCoordinatorReverseJoinAndIndependentVMCancel(t *testing.T) {
 }
 
 func testInstallerCoordinatorJoinAndCancel(t *testing.T) {
-	sent := newTestTasks(t)
-	newTestCoordinator(t)
 	a := &App{}
+	sent := captureTestTasks(a)
 
 	// Standalone manual download is already running at 40%.
-	dlID := tasks.startWithInstaller("installer-download", "26.7.3", "", "offline", "26.7.3", TaskPhaseDownloading, func() {})
-	dlRun, owned := installerDownloads.acquireOrJoin("offline", "26.7.3", dlID, "installer-download")
+	dlID := a.tasks.mgr.startWithInstaller("installer-download", "26.7.3", "", "offline", "26.7.3", TaskPhaseDownloading, func() {})
+	dlRun, owned := a.tasks.installers.acquireOrJoin("offline", "26.7.3", dlID, "installer-download")
 	if !owned {
 		t.Fatal("expected standalone download to own run")
 	}
 	u40 := installer.Update{Kind: installer.KindProgress, Step: "downloading macOS Tahoe 26.7.3", Done: 400, Total: 1000, Percent: 40}
-	tasks.update(dlID, u40)
+	a.tasks.mgr.update(dlID, u40)
 	dlRun.publish(u40)
 
 	// VM creation joins the in-progress download and mirrors 40% immediately.
 	vmCtx, vmCancel := context.WithCancel(context.Background())
-	vmID := tasks.start("vm-create", "macos-tahoe", "macos-tahoe", vmCancel)
+	vmID := a.tasks.mgr.start("vm-create", "macos-tahoe", "macos-tahoe", vmCancel)
 	var downloadCalls atomic.Int32
 	done := make(chan error, 1)
 	go func() {
@@ -122,7 +115,7 @@ func testInstallerCoordinatorJoinAndCancel(t *testing.T) {
 	// Wait until vm-create mirrors progress.
 	synctest.Wait()
 	mirrored := false
-	for _, task := range tasks.list() {
+	for _, task := range a.tasks.mgr.list() {
 		if task.ID == vmID && task.InstallerVersion == "26.7.3" && task.Percent == 40 {
 			mirrored = true
 			break
@@ -145,12 +138,12 @@ func testInstallerCoordinatorJoinAndCancel(t *testing.T) {
 	if downloadCalls.Load() != 0 {
 		t.Fatalf("joiner invoked download func %d times", downloadCalls.Load())
 	}
-	if !installerDownloads.hasActive("offline", "26.7.3") {
+	if !a.tasks.installers.hasActive("offline", "26.7.3") {
 		t.Fatal("standalone download was unexpectedly cleared when vm-create canceled")
 	}
 
 	// A second VM creation joins and receives completion cleanly when standalone finishes.
-	vm2ID := tasks.start("vm-create", "macos-tahoe-2", "macos-tahoe-2", func() {})
+	vm2ID := a.tasks.mgr.start("vm-create", "macos-tahoe-2", "macos-tahoe-2", func() {})
 	done2 := make(chan error, 1)
 	go func() {
 		res, err := a.ensureInstallerForTask(context.Background(), vm2ID, "vm-create", "macos-tahoe-2", "offline", "26.7.3", func(context.Context, func(installer.Update)) (*installer.Result, error) {
@@ -163,7 +156,7 @@ func testInstallerCoordinatorJoinAndCancel(t *testing.T) {
 		done2 <- err
 	}()
 	synctest.Wait()
-	installerDownloads.complete(dlRun, &installer.Result{Version: "26.7.3", Image: "C:/ok.img"}, nil)
+	a.tasks.installers.complete(dlRun, &installer.Result{Version: "26.7.3", Image: "C:/ok.img"}, nil)
 	select {
 	case err := <-done2:
 		if err != nil {
@@ -172,7 +165,7 @@ func testInstallerCoordinatorJoinAndCancel(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("vm2 did not finish after standalone completed")
 	}
-	for _, task := range tasks.list() {
+	for _, task := range a.tasks.mgr.list() {
 		if task.ID == vm2ID && task.InstallerPhase != "" {
 			t.Fatalf("vm2 installer_phase was not cleared: %+v", task)
 		}
@@ -184,14 +177,13 @@ func TestInstallerCoordinatorPauseStandaloneCancelsWaitingVMAndTakeoverOnVMCance
 }
 
 func testInstallerCoordinatorPauseAndTakeover(t *testing.T) {
-	newTestTasks(t)
-	newTestCoordinator(t)
 	a := &App{}
+	captureTestTasks(a)
 
 	// Case 1: Pausing a standalone download cancels a VM creation waiting on it.
-	dlID := tasks.startWithInstaller("installer-download", "26.7.3", "", "offline", "26.7.3", TaskPhaseDownloading, func() {})
-	dlRun, _ := installerDownloads.acquireOrJoin("offline", "26.7.3", dlID, "installer-download")
-	vm1ID := tasks.start("vm-create", "vm-1", "vm-1", func() {})
+	dlID := a.tasks.mgr.startWithInstaller("installer-download", "26.7.3", "", "offline", "26.7.3", TaskPhaseDownloading, func() {})
+	dlRun, _ := a.tasks.installers.acquireOrJoin("offline", "26.7.3", dlID, "installer-download")
+	vm1ID := a.tasks.mgr.start("vm-create", "vm-1", "vm-1", func() {})
 	done1 := make(chan error, 1)
 	go func() {
 		_, err := a.ensureInstallerForTask(context.Background(), vm1ID, "vm-create", "vm-1", "offline", "26.7.3", func(context.Context, func(installer.Update)) (*installer.Result, error) {
@@ -200,15 +192,15 @@ func testInstallerCoordinatorPauseAndTakeover(t *testing.T) {
 		done1 <- err
 	}()
 	synctest.Wait()
-	installerDownloads.complete(dlRun, nil, context.Canceled)
+	a.tasks.installers.complete(dlRun, nil, context.Canceled)
 	if err := <-done1; !errors.Is(err, context.Canceled) {
 		t.Fatalf("waiting vm err = %v, want context.Canceled", err)
 	}
 
 	// Case 2: If VM A owns the download and is canceled, waiting VM B takes over.
-	vmAID := tasks.start("vm-create", "vm-a", "vm-a", func() {})
-	vmARun, _ := installerDownloads.acquireOrJoin("offline", "26.7.3", vmAID, "vm-create")
-	vmBID := tasks.start("vm-create", "vm-b", "vm-b", func() {})
+	vmAID := a.tasks.mgr.start("vm-create", "vm-a", "vm-a", func() {})
+	vmARun, _ := a.tasks.installers.acquireOrJoin("offline", "26.7.3", vmAID, "vm-create")
+	vmBID := a.tasks.mgr.start("vm-create", "vm-b", "vm-b", func() {})
 	var takeoverCalls atomic.Int32
 	doneB := make(chan error, 1)
 	go func() {
@@ -223,7 +215,7 @@ func testInstallerCoordinatorPauseAndTakeover(t *testing.T) {
 		doneB <- err
 	}()
 	synctest.Wait()
-	installerDownloads.complete(vmARun, nil, context.Canceled)
+	a.tasks.installers.complete(vmARun, nil, context.Canceled)
 	select {
 	case err := <-doneB:
 		if err != nil {

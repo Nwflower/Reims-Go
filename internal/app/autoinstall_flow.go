@@ -402,14 +402,14 @@ func (a *App) watchAutoInstallSession(watchCtx context.Context, watchGen uint64,
 					if err != nil || status == "" || status == "idle" {
 						status = "failed"
 					}
-					a.sessionMu.Lock()
-					if sess := a.agentSessions[vmKeyStr]; sess != nil && sess.pluginID == pluginID && sess.watchGen == watchGen {
+					a.sessions.mu.Lock()
+					if sess := a.sessions.active[vmKeyStr]; sess != nil && sess.pluginID == pluginID && sess.watchGen == watchGen {
 						sess.status = status
 						if strings.TrimSpace(st.Message) != "" {
 							sess.message = strings.TrimSpace(st.Message)
 						}
 					}
-					a.sessionMu.Unlock()
+					a.sessions.mu.Unlock()
 					a.endAgentSession(mgr, pluginID, vmKeyStr, "autoinstall_"+status)
 				}
 				return

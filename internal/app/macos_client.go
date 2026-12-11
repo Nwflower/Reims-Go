@@ -13,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/macos/guest"
@@ -32,7 +31,7 @@ import (
 // is not refused.
 func (a *App) requireMacOSEnabled() error {
 	a.mu.Lock()
-	if a.migratingData {
+	if a.shell.migratingData {
 		err := a.requireWritableDataRootLocked()
 		a.mu.Unlock()
 		return err
@@ -68,14 +67,6 @@ func (a *App) relocateRegisteredVMs(dataRoot, previousDataRoot string) {
 	}
 }
 
-func enrichMacOSVMListStates(vms []driver.VMListItem) {
-	for i := range vms {
-		if vms[i].State == "stopped" && reims.HasSuspendState(vms[i].Dir) {
-			vms[i].State = "suspended"
-		}
-	}
-}
-
 type vmNetworkLock struct {
 	mu   sync.Mutex
 	refs int
@@ -83,21 +74,21 @@ type vmNetworkLock struct {
 
 func (a *App) lockVMNetwork(name string) func() {
 	key := strings.ToLower(strings.TrimSpace(name))
-	a.vmNetworkLocksMu.Lock()
-	entry, _ := a.vmNetworkLocks.LoadOrStore(key, &vmNetworkLock{})
+	a.net.vmNetworkLocksMu.Lock()
+	entry, _ := a.net.vmNetworkLocks.LoadOrStore(key, &vmNetworkLock{})
 	lock := entry.(*vmNetworkLock)
 	// 等待者先取得引用，避免当前持有者退出时把同一 VM 拆成两把锁。
 	lock.refs++
-	a.vmNetworkLocksMu.Unlock()
+	a.net.vmNetworkLocksMu.Unlock()
 	lock.mu.Lock()
 	return func() {
 		lock.mu.Unlock()
-		a.vmNetworkLocksMu.Lock()
+		a.net.vmNetworkLocksMu.Lock()
 		lock.refs--
 		if lock.refs == 0 {
-			a.vmNetworkLocks.Delete(key)
+			a.net.vmNetworkLocks.Delete(key)
 		}
-		a.vmNetworkLocksMu.Unlock()
+		a.net.vmNetworkLocksMu.Unlock()
 	}
 }
 
@@ -192,7 +183,7 @@ func (a *App) ensureNpcap(ctx context.Context, c networkControlClient, heldDirs 
 	}
 	defer release()
 	checkIdle := func() error {
-		running, err := a.networkRunningVMs(ctx, c)
+		running, err := a.networkRunningVMs(ctx)
 		if err != nil {
 			return err
 		}
@@ -361,50 +352,23 @@ func networkVMRunning(item reims.VMListItem, detail reims.VMDetail, transition s
 }
 
 // 安装驱动前核对所有虚拟机；切换单台网络无需中断其他虚拟机。
-func (a *App) networkRunningVMs(ctx context.Context, c networkControlClient) ([]string, error) {
-	a.mu.Lock()
-	svc := a.lifecycleSvc
-	a.mu.Unlock()
-	if svc != nil {
-		list, err := svc.List(ctx)
-		if err != nil {
-			return nil, networkmsg.Error("vm_list_check", err)
-		}
-		running := []string{}
-		a.mu.Lock()
-		for _, vm := range list {
-			if networkVMRunning(reims.VMListItem{State: vm.State, PID: vm.PID}, reims.VMDetail{Directory: vm.Directory}, a.transitions[vm.Ref().Key()]) {
-				running = append(running, vm.Name)
-			}
-		}
-		a.mu.Unlock()
-		sort.Strings(running)
-		return running, nil
-	}
-	list, err := c.List(ctx)
+func (a *App) networkRunningVMs(ctx context.Context) ([]string, error) {
+	svc, err := a.requireLifecycleService()
 	if err != nil {
 		return nil, networkmsg.Error("vm_list_check", err)
 	}
+	list, err := svc.List(ctx)
+	if err != nil {
+		return nil, networkmsg.Error("vm_list_check", err)
+	}
+	running := []string{}
 	a.mu.Lock()
-	transitions := make(map[string]string, len(a.transitions))
-	for name, value := range a.transitions {
-		transitions[name] = value
+	for _, vm := range list {
+		if networkVMRunning(reims.VMListItem{State: vm.State, PID: vm.PID}, reims.VMDetail{Directory: vm.Directory}, a.vm.transitions[vm.Ref().Key()]) {
+			running = append(running, vm.Name)
+		}
 	}
 	a.mu.Unlock()
-	running := make([]string, 0)
-	for _, item := range list {
-		detail := reims.VMDetail{Directory: item.Dir}
-		if detail.Directory == "" {
-			var showErr error
-			detail, showErr = c.Show(ctx, item.Name)
-			if showErr != nil {
-				return nil, networkmsg.Error("vm_network_check", showErr, "name", item.Name)
-			}
-		}
-		if networkVMRunning(item, detail, transitions[vmKey(item.Name)]) {
-			running = append(running, item.Name)
-		}
-	}
 	sort.Strings(running)
 	return running, nil
 }
@@ -428,14 +392,13 @@ func (a *App) GetVMNetworkPlan(name, mode, uplink string) (result VMNetworkPlan,
 			return result, err
 		}
 	}
-	c, err := a.client()
-	if err != nil {
+	if _, err := a.client(); err != nil {
 		return result, err
 	}
 	result.NpcapInstalled = packetbridge.Available() == nil
 	result.RunningVMs = []string{}
 	if !result.NpcapInstalled {
-		result.RunningVMs, err = a.networkRunningVMs(ctx, c)
+		result.RunningVMs, err = a.networkRunningVMs(ctx)
 	}
 	return result, err
 }
@@ -521,16 +484,16 @@ func (a *App) ensurePacketBridge(d reims.VMDetail, adapter packetbridge.Adapter,
 		return nil, err
 	}
 	name := d.Name
-	a.packetMu.Lock()
-	defer a.packetMu.Unlock()
-	if a.packetBridgesStopped {
+	a.net.packetMu.Lock()
+	defer a.net.packetMu.Unlock()
+	if a.net.packetBridgesStopped {
 		return nil, networkmsg.Error("plugin_disabled", nil)
 	}
-	if a.packetBridges == nil {
-		a.packetBridges = map[string]*packetbridge.Bridge{}
+	if a.net.packetBridges == nil {
+		a.net.packetBridges = map[string]*packetbridge.Bridge{}
 	}
 	socketPath = normalizeSocketPath(socketPath)
-	if existing := a.packetBridges[name]; existing != nil {
+	if existing := a.net.packetBridges[name]; existing != nil {
 		cfg := existing.Config()
 		sameWireless := cfg.Wireless != nil && *cfg.Wireless == adapter.Wireless
 		if adapterGUIDKey(cfg.AdapterGUID) == adapterGUIDKey(adapter.GUID) &&
@@ -543,7 +506,7 @@ func (a *App) ensurePacketBridge(d reims.VMDetail, adapter packetbridge.Adapter,
 			return existing, nil
 		}
 		existing.Close()
-		delete(a.packetBridges, name)
+		delete(a.net.packetBridges, name)
 	}
 	wireless := adapter.Wireless
 	bridge, err := packetbridge.Open(packetbridge.Config{
@@ -559,26 +522,26 @@ func (a *App) ensurePacketBridge(d reims.VMDetail, adapter packetbridge.Adapter,
 	if err != nil {
 		return nil, err
 	}
-	a.packetBridges[name] = bridge
+	a.net.packetBridges[name] = bridge
 	return bridge, nil
 }
 
 func (a *App) stopPacketBridge(name string) {
-	a.packetMu.Lock()
-	defer a.packetMu.Unlock()
-	bridge := a.packetBridges[name]
-	delete(a.packetBridges, name)
+	a.net.packetMu.Lock()
+	defer a.net.packetMu.Unlock()
+	bridge := a.net.packetBridges[name]
+	delete(a.net.packetBridges, name)
 	if bridge != nil {
 		bridge.Close()
 	}
 }
 
 func (a *App) closePacketBridges() {
-	a.packetMu.Lock()
-	defer a.packetMu.Unlock()
-	a.packetBridgesStopped = true
-	bridges := a.packetBridges
-	a.packetBridges = nil
+	a.net.packetMu.Lock()
+	defer a.net.packetMu.Unlock()
+	a.net.packetBridgesStopped = true
+	bridges := a.net.packetBridges
+	a.net.packetBridges = nil
 	for _, bridge := range bridges {
 		bridge.Close()
 	}
@@ -589,9 +552,9 @@ func (a *App) closePacketBridges() {
 func (a *App) startPacketBridgeRestore(parent context.Context, restore func(context.Context)) func() {
 	ctx, cancel := context.WithCancel(parent)
 	done := make(chan struct{})
-	a.packetMu.Lock()
-	a.packetBridgesStopped = false
-	a.packetMu.Unlock()
+	a.net.packetMu.Lock()
+	a.net.packetBridgesStopped = false
+	a.net.packetMu.Unlock()
 	go func() {
 		defer close(done)
 		restore(ctx)

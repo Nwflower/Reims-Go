@@ -49,18 +49,18 @@ func (a *App) getPluginMarket() *market.MarketClient {
 		// the first call after setup builds the real one.
 		return market.NewMarketClient(market.MarketClientOptions{HostVersion: version.Version})
 	}
-	if a.pluginMarket != nil {
-		return a.pluginMarket
+	if a.shell.pluginMarket != nil {
+		return a.shell.pluginMarket
 	}
 	dataRoot := ""
 	if a.cfg != nil {
 		dataRoot = a.cfg.DataRoot
 	}
-	a.pluginMarket = market.NewMarketClient(market.MarketClientOptions{
+	a.shell.pluginMarket = market.NewMarketClient(market.MarketClientOptions{
 		Layout:      plugin.NewPluginsLayout(dataRoot),
 		HostVersion: version.Version,
 	})
-	return a.pluginMarket
+	return a.shell.pluginMarket
 }
 
 func (a *App) emitPluginLogLine(vmName, source, line string) {
@@ -192,7 +192,7 @@ func (a *App) DisablePlugin(id string) error {
 		return err
 	}
 	a.revokePluginFiles(id)
-	cancelPluginTasks(id)
+	a.cancelPluginTasks(id)
 	return nil
 }
 
@@ -207,7 +207,7 @@ func (a *App) RemovePlugin(id string, purgeData bool) error {
 		return err
 	}
 	a.revokePluginFiles(id)
-	cancelPluginTasks(id)
+	a.cancelPluginTasks(id)
 	return nil
 }
 
@@ -244,7 +244,7 @@ func (a *App) GetVMPluginSettings(vmKey string) map[string]map[string]any {
 func (a *App) GetPluginUIContributions() PluginUIContributions {
 	a.mu.Lock()
 	mgr := a.pluginMgr
-	kr := a.runtimeKinds
+	kr := a.shell.runtimeKinds
 	dr := a.driverRouter
 	a.mu.Unlock()
 	if mgr == nil {

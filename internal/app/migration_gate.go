@@ -39,12 +39,10 @@ func (a *App) beginDataRootMigration(target string) ([]driver.VMInfo, func(), er
 		release()
 		return nil, nil, err
 	}
-	a.mu.Lock()
-	svc := a.lifecycleSvc
-	a.mu.Unlock()
-	if svc == nil {
+	svc, err := a.requireLifecycleService()
+	if err != nil {
 		release()
-		return nil, nil, i18n.NewCodedError(loc, "E_DATAROOT_VM_INVENTORY", "err.dataroot.inventory", nil, nil)
+		return nil, nil, i18n.NewCodedError(loc, "E_DATAROOT_VM_INVENTORY", "err.dataroot.inventory", nil, err)
 	}
 	ctx, cancel := context.WithTimeout(a.baseCtx(), quitVMTimeout)
 	defer cancel()

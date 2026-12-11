@@ -48,7 +48,7 @@ type vmDisplayPlacement struct {
 }
 
 func (a *App) vmDisplayPlacement(ref driver.VMRef) *vmDisplayPlacement {
-	placement, _ := a.displayPlacements.LoadOrStore(ref.Key(), &vmDisplayPlacement{})
+	placement, _ := a.display.displayPlacements.LoadOrStore(ref.Key(), &vmDisplayPlacement{})
 	return placement.(*vmDisplayPlacement)
 }
 
@@ -79,7 +79,7 @@ func (a *App) GetVMDisplay(driverID, name string) (VMDisplayStatus, error) {
 	if err != nil {
 		return VMDisplayStatus{}, err
 	}
-	return buildVMDisplayStatus(vm, vmstart.ReadVMDisplay(vm.Directory), a.displayHost.displays()), nil
+	return buildVMDisplayStatus(vm, vmstart.ReadVMDisplay(vm.Directory), a.display.displayHost.displays()), nil
 }
 
 func (a *App) SetVMDisplay(driverID, name, targetDisplay string) (VMDisplayStatus, error) {
@@ -94,7 +94,7 @@ func (a *App) SetVMDisplay(driverID, name, targetDisplay string) (VMDisplayStatu
 	placement.Lock()
 	defer placement.Unlock()
 
-	status, err := saveVMTargetDisplay(vm, targetDisplay, a.displayHost.displays())
+	status, err := saveVMTargetDisplay(vm, targetDisplay, a.display.displayHost.displays())
 	if err != nil {
 		return VMDisplayStatus{}, err
 	}
@@ -134,9 +134,9 @@ func (a *App) SetVMDisplay(driverID, name, targetDisplay string) (VMDisplayStatu
 	// Use the window's current mode, which the user may have toggled since startup.
 	var moved bool
 	if pids := a.vmProcessPIDs(vm.Ref(), pid); managed || len(pids) > 1 {
-		moved, err = a.displayHost.moveProcessTree(pids, status.EffectiveDisplay, false)
+		moved, err = a.display.displayHost.moveProcessTree(pids, status.EffectiveDisplay, false)
 	} else {
-		moved, err = a.displayHost.move(uint32(pid), status.EffectiveDisplay, false)
+		moved, err = a.display.displayHost.move(uint32(pid), status.EffectiveDisplay, false)
 	}
 	switch {
 	case errors.Is(err, host.ErrDisplayWindowNotFound):
@@ -263,12 +263,12 @@ func (a *App) positionVMDisplayOnStart(ctx context.Context, vm driver.VMInfo, ti
 			placement.Unlock()
 			return
 		}
-		target, fallback := vmstart.ResolveTargetDisplay(cfg, a.displayHost.displays())
+		target, fallback := vmstart.ResolveTargetDisplay(cfg, a.display.displayHost.displays())
 		if target == nil {
 			placement.Unlock()
 			return
 		}
-		moved, err := a.displayHost.move(uint32(pid), target.Name, borderless)
+		moved, err := a.display.displayHost.move(uint32(pid), target.Name, borderless)
 		placement.Unlock()
 		switch {
 		case errors.Is(err, host.ErrDisplayWindowNotFound), errors.Is(err, host.ErrDisplayNotFound):

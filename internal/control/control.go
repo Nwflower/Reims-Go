@@ -17,6 +17,15 @@ import (
 
 const MaxFrameBytes = 8 << 20
 
+var (
+	// ErrHostShuttingDown is returned to control clients when the host has begun
+	// draining or shutting down and no longer accepts new requests.
+	ErrHostShuttingDown = errors.New("host_shutting_down")
+	// ErrHostNotReady is returned while the host is reloading plugins or has no
+	// active plugin runtime ready to serve the request.
+	ErrHostNotReady = errors.New("not_ready")
+)
+
 // HostPluginID and ChannelAutoInstall identify the internal desktop-host
 // control channel used by CLI subcommands (such as `vm autoinstall status`,
 // `resume`, `stop`, and `diagnostic`) to operate on the running desktop app's

@@ -408,7 +408,7 @@ func (a *App) ExportDiagnostics(driverID, name string) (DiagnosticsExportResult,
 	}
 	cfgCopy := a.runtimeConfig()
 	a.mu.Lock()
-	appLogs := append([]string(nil), a.recentLogs...)
+	appLogs := append([]string(nil), a.obs.recentLogs...)
 	a.mu.Unlock()
 	rep := host.Inspect(cfgCopy.DataRoot)
 	active, _ := rt.ResolveActive(&cfgCopy)

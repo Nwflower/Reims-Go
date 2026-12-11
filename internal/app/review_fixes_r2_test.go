@@ -11,20 +11,24 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
+	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
 	"github.com/Nwflower/reims-go/internal/macos/installer"
 	"github.com/Nwflower/reims-go/internal/plugin"
-	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
 )
 
 type stubMultiVMMacOSDriver struct {
 	vms []driver.VMInfo
 }
 
-func (d *stubMultiVMMacOSDriver) ID() string                          { return driver.BuiltinReimsMacOSDriverID }
-func (d *stubMultiVMMacOSDriver) DisplayName() plugin.LocalizedText   { return plugin.LocalizedText{EnUS: "macOS Stub"} }
-func (d *stubMultiVMMacOSDriver) RuntimeKind() string                 { return "reims-vgpu" }
-func (d *stubMultiVMMacOSDriver) RuntimeAPIRange() string             { return ">=1.0.0" }
-func (d *stubMultiVMMacOSDriver) Capabilities() []string              { return []string{driver.CapOpenCore, driver.CapQMP} }
+func (d *stubMultiVMMacOSDriver) ID() string { return driver.BuiltinReimsMacOSDriverID }
+func (d *stubMultiVMMacOSDriver) DisplayName() plugin.LocalizedText {
+	return plugin.LocalizedText{EnUS: "macOS Stub"}
+}
+func (d *stubMultiVMMacOSDriver) RuntimeKind() string     { return "reims-vgpu" }
+func (d *stubMultiVMMacOSDriver) RuntimeAPIRange() string { return ">=1.0.0" }
+func (d *stubMultiVMMacOSDriver) Capabilities() []string {
+	return []string{driver.CapOpenCore, driver.CapQMP}
+}
 func (d *stubMultiVMMacOSDriver) CreateSchema() *plugin.SettingsSchema   { return nil }
 func (d *stubMultiVMMacOSDriver) SettingsSchema() *plugin.SettingsSchema { return nil }
 func (d *stubMultiVMMacOSDriver) List(context.Context) ([]driver.VMInfo, error) {
@@ -126,11 +130,11 @@ func TestSingleVMNotAuthorizedDoesNotAbortOtherVMSession(t *testing.T) {
 	a.lifecycleSvc = vmlifecycle.New(drvReg, router, nil)
 
 	a.mu.Lock()
-	a.lastVMs = []driver.VMListItem{
+	a.vm.lastVMs = []driver.VMListItem{
 		{DriverID: vmA.DriverID, Name: vmA.Name, State: "running"},
 		{DriverID: vmB.DriverID, Name: vmB.Name, State: "running"},
 	}
-	a.lastVMsAt = time.Now()
+	a.vm.lastVMsAt = time.Now()
 	a.mu.Unlock()
 
 	// Authorize VM A only; leave VM B unauthorized.
@@ -212,16 +216,18 @@ func TestHasUnboundAgentSessionIgnoresStoppedAndSuspendedVMs(t *testing.T) {
 	vmRunning := driver.VMInfo{DriverID: driver.BuiltinReimsMacOSDriverID, Name: "vm-running", State: "running"}
 
 	a := &App{
-		transitions: map[string]string{},
-		lastVMs: []driver.VMListItem{
-			{DriverID: vmStopped.DriverID, Name: vmStopped.Name, State: "stopped"},
-			{DriverID: vmSuspended.DriverID, Name: vmSuspended.Name, State: "suspended"},
-			{DriverID: vmRunning.DriverID, Name: vmRunning.Name, State: "running"},
+		vm: vmInventoryController{
+			transitions: map[string]string{},
+			lastVMs: []driver.VMListItem{
+				{DriverID: vmStopped.DriverID, Name: vmStopped.Name, State: "stopped"},
+				{DriverID: vmSuspended.DriverID, Name: vmSuspended.Name, State: "suspended"},
+				{DriverID: vmRunning.DriverID, Name: vmRunning.Name, State: "running"},
+			},
 		},
-		agentSessions: map[string]*agentSession{
+		sessions: agentSessionController{active: map[string]*agentSession{
 			vmStopped.Ref().Key():   {vmKey: vmStopped.Ref().Key(), driverID: vmStopped.DriverID, vmName: vmStopped.Name, startedAt: time.Now()},
 			vmSuspended.Ref().Key(): {vmKey: vmSuspended.Ref().Key(), driverID: vmSuspended.DriverID, vmName: vmSuspended.Name, startedAt: time.Now()},
-		},
+		}},
 	}
 
 	if a.hasUnboundAgentSession() {
@@ -229,20 +235,20 @@ func TestHasUnboundAgentSessionIgnoresStoppedAndSuspendedVMs(t *testing.T) {
 	}
 
 	// Transitioning to starting must re-enable fast discovery.
-	a.transitions[vmStopped.Ref().Key()] = "starting"
+	a.vm.transitions[vmStopped.Ref().Key()] = "starting"
 	if !a.hasUnboundAgentSession() {
 		t.Fatal("starting VM with unbound overlay PID should enable fast discovery")
 	}
-	delete(a.transitions, vmStopped.Ref().Key())
+	delete(a.vm.transitions, vmStopped.Ref().Key())
 
 	// Running VM with unbound overlay PID must enable fast discovery until PID binds.
-	a.agentSessions[vmRunning.Ref().Key()] = &agentSession{
+	a.sessions.active[vmRunning.Ref().Key()] = &agentSession{
 		vmKey: vmRunning.Ref().Key(), driverID: vmRunning.DriverID, vmName: vmRunning.Name, startedAt: time.Now(),
 	}
 	if !a.hasUnboundAgentSession() {
 		t.Fatal("running VM with lastOverlayPID==0 should enable fast discovery")
 	}
-	a.agentSessions[vmRunning.Ref().Key()].lastOverlayPID = 4321
+	a.sessions.active[vmRunning.Ref().Key()].lastOverlayPID = 4321
 	if a.hasUnboundAgentSession() {
 		t.Fatal("once running VM PID is bound and other sessions are stopped/suspended, fast polling must stop")
 	}
@@ -259,10 +265,10 @@ func TestTelemetryPreservedOnResumeAndColdRebootButResetOnFreshBoot(t *testing.T
 
 	// 1. Resume from suspended state must preserve milestones & errors.
 	a.preserveTelemetryForResume(vmKey, vmDir)
-	a.telemetryMu.Lock()
-	xnuAfterResume := a.vmTelemetry[vmKey].milestones["serial:xnu"].Count
-	errsAfterResume := len(a.vmTelemetry[vmKey].qemuErrors)
-	a.telemetryMu.Unlock()
+	a.obs.telemetryMu.Lock()
+	xnuAfterResume := a.obs.vmTelemetry[vmKey].milestones["serial:xnu"].Count
+	errsAfterResume := len(a.obs.vmTelemetry[vmKey].qemuErrors)
+	a.obs.telemetryMu.Unlock()
 	if xnuAfterResume != 2 || errsAfterResume != 1 {
 		t.Fatalf("preserveTelemetryForResume lost telemetry: xnu=%d errs=%d", xnuAfterResume, errsAfterResume)
 	}
@@ -270,10 +276,10 @@ func TestTelemetryPreservedOnResumeAndColdRebootButResetOnFreshBoot(t *testing.T
 	// 2. Win10 cold-reboot restart must preserve milestones & errors across StartVM.
 	a.recordTelemetryColdReboot(vmKey)
 	a.resetTelemetryForBoot(vmKey, vmDir)
-	a.telemetryMu.Lock()
-	xnuAfterCold := a.vmTelemetry[vmKey].milestones["serial:xnu"].Count
-	errsAfterCold := len(a.vmTelemetry[vmKey].qemuErrors)
-	a.telemetryMu.Unlock()
+	a.obs.telemetryMu.Lock()
+	xnuAfterCold := a.obs.vmTelemetry[vmKey].milestones["serial:xnu"].Count
+	errsAfterCold := len(a.obs.vmTelemetry[vmKey].qemuErrors)
+	a.obs.telemetryMu.Unlock()
 	if xnuAfterCold != 2 || errsAfterCold != 1 {
 		t.Fatalf("cold-reboot resetTelemetryForBoot lost telemetry: xnu=%d errs=%d", xnuAfterCold, errsAfterCold)
 	}
@@ -282,11 +288,11 @@ func TestTelemetryPreservedOnResumeAndColdRebootButResetOnFreshBoot(t *testing.T
 	//    while preserving the persisted .reims-go-provision-ready marker.
 	installer.WriteProvisionReadyMarker(vmDir)
 	a.resetTelemetryForBoot(vmKey, vmDir)
-	a.telemetryMu.Lock()
-	_, hasXNU := a.vmTelemetry[vmKey].milestones["serial:xnu"]
-	_, hasReady := a.vmTelemetry[vmKey].milestones["serial:provision_ready"]
-	errsAfterFresh := len(a.vmTelemetry[vmKey].qemuErrors)
-	a.telemetryMu.Unlock()
+	a.obs.telemetryMu.Lock()
+	_, hasXNU := a.obs.vmTelemetry[vmKey].milestones["serial:xnu"]
+	_, hasReady := a.obs.vmTelemetry[vmKey].milestones["serial:provision_ready"]
+	errsAfterFresh := len(a.obs.vmTelemetry[vmKey].qemuErrors)
+	a.obs.telemetryMu.Unlock()
 	if hasXNU || errsAfterFresh != 0 || !hasReady {
 		t.Fatalf("fresh cold boot reset unexpected state: hasXNU=%v errs=%d hasReady=%v", hasXNU, errsAfterFresh, hasReady)
 	}
@@ -318,7 +324,7 @@ func TestPrepareVMProvisionLogsWarningWhenGuestToolsBridgeDisabled(t *testing.T)
 		t.Fatalf("prepareVMProvisionForDir failed: %v", err)
 	}
 	a.mu.Lock()
-	joined := strings.Join(a.recentLogs, "\n")
+	joined := strings.Join(a.obs.recentLogs, "\n")
 	a.mu.Unlock()
 	if !strings.Contains(joined, "Warning: skipped Guest Tools in REIMSPROV") {
 		t.Fatalf("expected warning log when Guest Tools bridge unavailable, got logs=%q", joined)
@@ -393,12 +399,12 @@ func TestStartAutoInstallRejectsNonSecretPasswordSetting(t *testing.T) {
 
 	vmKey := vmKeyForDriver(driver.BuiltinReimsMacOSDriverID, "secret-check-vm")
 	a.mu.Lock()
-	a.lastVMs = []driver.VMListItem{{
+	a.vm.lastVMs = []driver.VMListItem{{
 		DriverID: driver.BuiltinReimsMacOSDriverID,
 		Name:     "secret-check-vm",
 		State:    "stopped",
 	}}
-	a.lastVMsAt = time.Now()
+	a.vm.lastVMsAt = time.Now()
 	a.mu.Unlock()
 
 	if err := validatePluginSecretSetting(mgr, pid, "plain_password"); err == nil || !strings.Contains(err.Error(), "not declared as secret") {

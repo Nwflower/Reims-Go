@@ -42,13 +42,13 @@ func (a *App) SetHypervisorBoot(enable bool) (bool, error) {
 		return false, dataroot.Error(loc, rootStatus)
 	}
 	if !enable {
-		for _, v := range a.lastVMs {
+		for _, v := range a.vm.lastVMs {
 			if isHypervisorBlockingVMState(v.State) {
 				a.mu.Unlock()
 				return false, i18n.NewCodedError(loc, "E_HOST_HYPERVISOR_BUSY_VMS", "err.hypervisor.busy_vms", nil, nil)
 			}
 		}
-		for _, tr := range a.transitions {
+		for _, tr := range a.vm.transitions {
 			if tr != "" {
 				a.mu.Unlock()
 				return false, i18n.NewCodedError(loc, "E_HOST_HYPERVISOR_BUSY_VMS", "err.hypervisor.busy_vms", nil, nil)
@@ -67,7 +67,7 @@ func (a *App) SetHypervisorBoot(enable bool) (bool, error) {
 				}
 			}
 		}
-		for _, t := range tasks.list() {
+		for _, t := range a.tasks.mgr.list() {
 			if t.Status == TaskRunning && t.Kind == "vm-create" {
 				return false, i18n.NewCodedError(loc, "E_HOST_HYPERVISOR_BUSY_TASKS", "err.hypervisor.busy_tasks", nil, nil)
 			}

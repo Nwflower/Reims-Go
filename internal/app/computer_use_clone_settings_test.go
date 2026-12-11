@@ -58,16 +58,18 @@ func newCloneSettingsEnv(t *testing.T) (*App, *plugin.Manager, driver.Driver) {
 	drv := h.Add("hosted", "test.clone.driver", "test.driver.clone")
 
 	app := &App{
-		cfg:            cfg,
-		pluginMgr:      mgr,
-		transitions:    map[string]string{},
-		pendingChanges: map[string][]PendingChange{},
-		pollWake:       make(chan struct{}, 1),
-		diskPaths:      map[string]cachedDiskPath{},
-		procSamples:    map[string]host.ProcessSample{},
-		driverRouter:   h.Router,
-		vmStateTable:   h.States,
-		lifecycleSvc:   lifecycle.New(h.Registry, h.Router, nil),
+		cfg:          cfg,
+		pluginMgr:    mgr,
+		pollWake:     make(chan struct{}, 1),
+		driverRouter: h.Router,
+		vmStateTable: h.States,
+		lifecycleSvc: lifecycle.New(h.Registry, h.Router, nil),
+		vm: vmInventoryController{
+			transitions:    map[string]string{},
+			pendingChanges: map[string][]PendingChange{},
+			diskPaths:      map[string]cachedDiskPath{},
+			procSamples:    map[string]host.ProcessSample{},
+		},
 	}
 	return app, mgr, drv
 }

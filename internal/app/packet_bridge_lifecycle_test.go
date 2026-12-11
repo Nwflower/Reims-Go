@@ -55,9 +55,9 @@ func TestStoppedPacketBridgesRejectLateOpenAndActivationReopensGate(t *testing.T
 	}
 	stop := a.startPacketBridgeRestore(context.Background(), func(context.Context) {})
 	stop()
-	a.packetMu.Lock()
-	stopped := a.packetBridgesStopped
-	a.packetMu.Unlock()
+	a.net.packetMu.Lock()
+	stopped := a.net.packetBridgesStopped
+	a.net.packetMu.Unlock()
 	if stopped {
 		t.Fatal("重新激活插件没有开放桥接入口")
 	}

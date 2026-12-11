@@ -92,9 +92,9 @@ func newPermissionDenialGuideTestEnv(t *testing.T, vmName string, pid int, insta
 	cfg.DataRoot = dataRoot
 	cfg.Locale = i18n.ZhCN
 	a := &App{
-		cfg:       cfg,
-		themeMode: "dark",
-		pollWake:  make(chan struct{}, 1),
+		cfg:      cfg,
+		pollWake: make(chan struct{}, 1),
+		shell:    desktopShellController{themeMode: "dark"},
 	}
 	var mgr *plugin.Manager
 	var err error
@@ -169,7 +169,7 @@ func newPermissionDenialGuideTestEnv(t *testing.T, vmName string, pid int, insta
 	a.driverRouter = router
 	a.vmStateTable = stateTable
 	a.lifecycleSvc = vmlifecycle.New(drvReg, router, nil)
-	a.lastVMs = []driver.VMListItem{item}
+	a.vm.lastVMs = []driver.VMListItem{item}
 
 	gm := a.getInstallGuideManager()
 	if gm == nil {
@@ -199,7 +199,7 @@ func TestPermissionDenialRestoresOriginalManualInstallGuide(t *testing.T) {
 		drainWake(a.pollWake)
 
 		promptCount := 0
-		a.confirmEmit = func(p ConfirmPrompt) {
+		a.confirm.emit = func(p ConfirmPrompt) {
 			promptCount++
 			go func() { _ = a.ResolveConfirmRequest(p.ID, false, 0, false) }()
 		}
@@ -265,7 +265,7 @@ func TestPermissionDenialRestoresOriginalManualInstallGuide(t *testing.T) {
 		drainWake(a.pollWake)
 
 		prompts := make(chan ConfirmPrompt, 2)
-		a.confirmEmit = func(p ConfirmPrompt) { prompts <- p }
+		a.confirm.emit = func(p ConfirmPrompt) { prompts <- p }
 
 		_, _, err := a.resolveComputerUseVM(context.Background(), mgr, extPlugin, vmKey, false)
 		if err == nil || !strings.Contains(err.Error(), "confirmation_required") {
@@ -311,7 +311,7 @@ func TestPermissionDenialRestoresOriginalManualInstallGuide(t *testing.T) {
 		checked := map[int]bool{pid: true}
 		shown := map[string]driver.VMInfo{vmKey: det}
 
-		a.confirmEmit = func(p ConfirmPrompt) {
+		a.confirm.emit = func(p ConfirmPrompt) {
 			go func() { _ = a.ResolveConfirmRequest(p.ID, false, 0, false) }()
 		}
 		rawReq, _ := json.Marshal(map[string]any{
@@ -449,7 +449,7 @@ func TestBrokerAndHeadlessPermissionDenialRestoresOriginalManualInstallGuide(t *
 		checked := map[int]bool{pid: true}
 		shown := map[string]driver.VMInfo{vmKey: det}
 
-		a.confirmEmit = nil
+		a.confirm.emit = nil
 		a.ctx = nil
 		a.grantEphemeralVMAccess(guest.IDAutoInstall, vmKey)
 		a.beginAgentSession(mgr, guest.IDAutoInstall, det, "macOS 自动装机助手", "stage0_preflight", "lock", true)

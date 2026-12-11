@@ -169,8 +169,14 @@ func TestAppSecondDriverUserEntry(t *testing.T) {
 	}
 	reg.Reconcile(context.Background())
 	router := driver.NewRouter(reg, nil)
-	a := &App{cfg: &config.Config{DataRoot: t.TempDir()}, lifecycleSvc: vmlifecycle.New(reg, router, nil),
-		transitions: map[string]string{}, pendingChanges: map[string][]PendingChange{}}
+	a := &App{
+		cfg:          &config.Config{DataRoot: t.TempDir()},
+		lifecycleSvc: vmlifecycle.New(reg, router, nil),
+		vm: vmInventoryController{
+			transitions:    map[string]string{},
+			pendingChanges: map[string][]PendingChange{},
+		},
+	}
 	info, err := a.GetVMInfo(driverID, "ubuntu")
 	if err != nil || info.DriverID != driverID {
 		t.Fatalf("GetVMInfo = %+v, %v", info, err)
@@ -222,8 +228,8 @@ func TestForceQuitWithUnreachableVMDriver(t *testing.T) {
 		cfg:          &config.Config{DataRoot: t.TempDir()},
 		lifecycleSvc: vmlifecycle.New(reg, driver.NewRouter(reg, nil), nil),
 	}
-	if err := a.ForceQuitApp(); !errors.Is(err, listErr) || a.allowQuit {
-		t.Fatalf("force quit: err=%v, allowQuit=%v", err, a.allowQuit)
+	if err := a.ForceQuitApp(); !errors.Is(err, listErr) || a.shell.allowQuit {
+		t.Fatalf("force quit: err=%v, allowQuit=%v", err, a.shell.allowQuit)
 	}
 }
 
@@ -241,18 +247,18 @@ func TestAppRecoveryActionsUseLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	reg.Reconcile(context.Background())
-	a := &App{cfg: &config.Config{DataRoot: t.TempDir()}, lifecycleSvc: vmlifecycle.New(reg, driver.NewRouter(reg, nil), nil), transitions: map[string]string{}, pendingChanges: map[string][]PendingChange{}}
+	a := &App{cfg: &config.Config{DataRoot: t.TempDir()}, lifecycleSvc: vmlifecycle.New(reg, driver.NewRouter(reg, nil), nil), vm: vmInventoryController{transitions: map[string]string{}, pendingChanges: map[string][]PendingChange{}}}
 	if err := a.EnterRecovery("ubuntu"); err != nil {
 		t.Fatal(err)
 	}
-	if got := a.pendingChanges[vmKey("ubuntu")]; len(got) != 1 || got[0].Field != "recovery" {
+	if got := a.vm.pendingChanges[vmKey("ubuntu")]; len(got) != 1 || got[0].Field != "recovery" {
 		t.Fatalf("enter pending = %+v", got)
 	}
-	a.pendingChanges = map[string][]PendingChange{}
+	a.vm.pendingChanges = map[string][]PendingChange{}
 	if err := a.FinishInstall("ubuntu"); err != nil {
 		t.Fatal(err)
 	}
-	if got := a.pendingChanges[vmKey("ubuntu")]; len(got) != 4 {
+	if got := a.vm.pendingChanges[vmKey("ubuntu")]; len(got) != 4 {
 		t.Fatalf("finish pending = %+v", got)
 	}
 	if len(drv.actions) != 2 || drv.actions[0] != "enter_recovery" || drv.actions[1] != "finish_install" {
@@ -274,8 +280,14 @@ func TestSameNameVMsAcrossDriversStayIndependent(t *testing.T) {
 		}
 	}
 	reg.Reconcile(context.Background())
-	a := &App{cfg: &config.Config{DataRoot: t.TempDir()}, lifecycleSvc: vmlifecycle.New(reg, driver.NewRouter(reg, nil), nil),
-		transitions: map[string]string{}, pendingChanges: map[string][]PendingChange{}}
+	a := &App{
+		cfg:          &config.Config{DataRoot: t.TempDir()},
+		lifecycleSvc: vmlifecycle.New(reg, driver.NewRouter(reg, nil), nil),
+		vm: vmInventoryController{
+			transitions:    map[string]string{},
+			pendingChanges: map[string][]PendingChange{},
+		},
+	}
 
 	if err := a.StopVM("", "dup", false); err == nil {
 		t.Fatal("bare-name stop must stay ambiguous")
@@ -315,10 +327,12 @@ func TestDeleteVMClearsTelemetryAndAgentSession(t *testing.T) {
 	}
 	reg.Reconcile(context.Background())
 	a := &App{
-		cfg:            &config.Config{DataRoot: t.TempDir()},
-		lifecycleSvc:   vmlifecycle.New(reg, driver.NewRouter(reg, nil), nil),
-		transitions:    map[string]string{},
-		pendingChanges: map[string][]PendingChange{},
+		cfg:          &config.Config{DataRoot: t.TempDir()},
+		lifecycleSvc: vmlifecycle.New(reg, driver.NewRouter(reg, nil), nil),
+		vm: vmInventoryController{
+			transitions:    map[string]string{},
+			pendingChanges: map[string][]PendingChange{},
+		},
 	}
 	key := drv.vms[0].Ref().Key()
 	a.recordTelemetryMilestone(key, "boot")
@@ -330,9 +344,9 @@ func TestDeleteVMClearsTelemetryAndAgentSession(t *testing.T) {
 	if a.hasActiveAgentSession(key) {
 		t.Fatal("agent session remained active after deleting VM")
 	}
-	a.telemetryMu.Lock()
-	_, hasTelemetry := a.vmTelemetry[key]
-	a.telemetryMu.Unlock()
+	a.obs.telemetryMu.Lock()
+	_, hasTelemetry := a.obs.vmTelemetry[key]
+	a.obs.telemetryMu.Unlock()
 	if hasTelemetry {
 		t.Fatal("telemetry state remained after deleting VM")
 	}
@@ -370,30 +384,32 @@ func TestStopVMCleansUpWatcherAndMonitorOnlyOnSuccess(t *testing.T) {
 	reg.Reconcile(t.Context())
 	watchCtx, cancelWatcher := context.WithCancel(t.Context())
 	a := &App{
-		cfg:            &config.Config{DataRoot: t.TempDir()},
-		lifecycleSvc:   vmlifecycle.New(reg, driver.NewRouter(reg, nil), nil),
-		transitions:    map[string]string{},
-		rebootWatchers: map[string]rebootWatcherEntry{key: {id: 1, cancel: cancelWatcher}},
+		cfg:          &config.Config{DataRoot: t.TempDir()},
+		lifecycleSvc: vmlifecycle.New(reg, driver.NewRouter(reg, nil), nil),
+		vm: vmInventoryController{
+			transitions:    map[string]string{},
+			rebootWatchers: map[string]rebootWatcherEntry{key: {id: 1, cancel: cancelWatcher}},
+		},
 	}
 	t.Cleanup(func() { a.cancelRebootWatcher(vm.Name) })
 	a.startVMMonitor(vm.Name, vm, time.Now())
-	t.Cleanup(func() { stopVMMonitor(vm.Name) })
-	vmMonitors.mu.Lock()
-	monitor := vmMonitors.entries[vm.Name]
-	vmMonitors.mu.Unlock()
+	t.Cleanup(func() { a.stopVMMonitor(vm.Name) })
+	a.obs.vmMonitors.mu.Lock()
+	monitor := a.obs.vmMonitors.entries[vm.Name]
+	a.obs.vmMonitors.mu.Unlock()
 	if monitor.done == nil {
 		t.Fatal("VM monitor did not start")
 	}
 	assertActive := func(wantTransition string, wantStopping int) {
 		t.Helper()
 		a.mu.Lock()
-		watcher, hasWatcher := a.rebootWatchers[key]
-		transition, hasTransition := a.transitions[key]
-		stopping := a.stoppingVMs[key]
+		watcher, hasWatcher := a.vm.rebootWatchers[key]
+		transition, hasTransition := a.vm.transitions[key]
+		stopping := a.vm.stoppingVMs[key]
 		a.mu.Unlock()
-		vmMonitors.mu.Lock()
-		currentMonitor, hasMonitor := vmMonitors.entries[vm.Name]
-		vmMonitors.mu.Unlock()
+		a.obs.vmMonitors.mu.Lock()
+		currentMonitor, hasMonitor := a.obs.vmMonitors.entries[vm.Name]
+		a.obs.vmMonitors.mu.Unlock()
 		if !hasWatcher || watcher.id != 1 || watchCtx.Err() != nil || !hasMonitor || currentMonitor.id != monitor.id {
 			t.Fatal("original reboot watcher or VM monitor was removed")
 		}
@@ -473,15 +489,15 @@ func TestStopVMCleansUpWatcherAndMonitorOnlyOnSuccess(t *testing.T) {
 		t.Fatalf("driver start calls = %d, want 0", drv.starts)
 	}
 	a.mu.Lock()
-	_, hasWatcher := a.rebootWatchers[key]
-	_, stillStopping := a.stoppingVMs[key]
+	_, hasWatcher := a.vm.rebootWatchers[key]
+	_, stillStopping := a.vm.stoppingVMs[key]
 	a.mu.Unlock()
 	if stillStopping {
 		t.Fatal("stop count remained after StopVM succeeded")
 	}
-	vmMonitors.mu.Lock()
-	_, hasMonitor := vmMonitors.entries[vm.Name]
-	vmMonitors.mu.Unlock()
+	a.obs.vmMonitors.mu.Lock()
+	_, hasMonitor := a.obs.vmMonitors.entries[vm.Name]
+	a.obs.vmMonitors.mu.Unlock()
 	if hasWatcher || !errors.Is(watchCtx.Err(), context.Canceled) || hasMonitor {
 		t.Fatal("successful stop did not cancel the reboot watcher and remove the VM monitor")
 	}
@@ -511,11 +527,11 @@ func TestStopVMMonitorWaitsForExitAndAllowsDirRemoval(t *testing.T) {
 		DriverID:  driver.BuiltinReimsMacOSDriverID,
 		Directory: vmDir,
 	}, time.Now())
-	stopVMMonitor(vmName)
+	a.stopVMMonitor(vmName)
 
-	vmMonitors.mu.Lock()
-	_, stillRegistered := vmMonitors.entries[vmName]
-	vmMonitors.mu.Unlock()
+	a.obs.vmMonitors.mu.Lock()
+	_, stillRegistered := a.obs.vmMonitors.entries[vmName]
+	a.obs.vmMonitors.mu.Unlock()
 	if stillRegistered {
 		t.Fatal("monitor entry still registered after stopVMMonitor")
 	}
@@ -526,20 +542,16 @@ func TestStopVMMonitorWaitsForExitAndAllowsDirRemoval(t *testing.T) {
 
 func TestStoppingVMMonitorStaysRegisteredUntilExit(t *testing.T) {
 	const name = "monitor-concurrent-stop-test"
+	a := &App{}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
-	vmMonitors.mu.Lock()
-	vmMonitors.entries[name] = vmMonitorEntry{cancel: cancel, done: done}
-	vmMonitors.mu.Unlock()
-	t.Cleanup(func() {
-		vmMonitors.mu.Lock()
-		delete(vmMonitors.entries, name)
-		vmMonitors.mu.Unlock()
-	})
+	a.obs.vmMonitors.mu.Lock()
+	a.obs.vmMonitors.entries = map[string]vmMonitorEntry{name: {cancel: cancel, done: done}}
+	a.obs.vmMonitors.mu.Unlock()
 
 	stopped := make(chan struct{})
 	go func() {
-		stopVMMonitor(name)
+		a.stopVMMonitor(name)
 		close(stopped)
 	}()
 	defer func() {
@@ -551,9 +563,9 @@ func TestStoppingVMMonitorStaysRegisteredUntilExit(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("stop did not cancel the monitor")
 	}
-	vmMonitors.mu.Lock()
-	entry, ok := vmMonitors.entries[name]
-	vmMonitors.mu.Unlock()
+	a.obs.vmMonitors.mu.Lock()
+	entry, ok := a.obs.vmMonitors.entries[name]
+	a.obs.vmMonitors.mu.Unlock()
 	if !ok || entry.done != done {
 		t.Fatal("concurrent callers lost the monitor completion channel before exit")
 	}
@@ -565,21 +577,19 @@ func TestStopVMMonitorRespectsTimeoutWhenStuck(t *testing.T) {
 	t.Cleanup(func() { vmMonitorStopTimeout = origTimeout })
 
 	const name = "monitor-stuck-timeout-test"
+	a := &App{}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
-	vmMonitors.mu.Lock()
-	vmMonitors.entries[name] = vmMonitorEntry{cancel: cancel, done: done}
-	vmMonitors.mu.Unlock()
+	a.obs.vmMonitors.mu.Lock()
+	a.obs.vmMonitors.entries = map[string]vmMonitorEntry{name: {cancel: cancel, done: done}}
+	a.obs.vmMonitors.mu.Unlock()
 	t.Cleanup(func() {
-		vmMonitors.mu.Lock()
-		delete(vmMonitors.entries, name)
-		vmMonitors.mu.Unlock()
 		close(done)
 	})
 
 	finished := make(chan struct{})
 	go func() {
-		stopVMMonitor(name)
+		a.stopVMMonitor(name)
 		close(finished)
 	}()
 	select {
@@ -593,7 +603,7 @@ func TestStopVMMonitorRespectsTimeoutWhenStuck(t *testing.T) {
 
 	allFinished := make(chan struct{})
 	go func() {
-		stopAllVMMonitors()
+		a.stopAllVMMonitors()
 		close(allFinished)
 	}()
 	select {

@@ -20,9 +20,8 @@ func TestAppUpdateCache_PerChannelFiveMinuteTTL(t *testing.T) {
 		root: dataroot.Status{Dir: dir},
 	}
 
-	appUpdateCache.Lock()
-	orig := appUpdateCache.entries
-	appUpdateCache.entries = map[string]appUpdateCacheEntry{
+	a.updates.appUpdate.Lock()
+	a.updates.appUpdate.entries = map[string]appUpdateCacheEntry{
 		version.ChannelStable: {
 			at:   time.Now(),
 			info: version.UpdateInfo{Channel: version.ChannelStable, Current: "v0.2.13", Latest: "v0.2.13", HasUpdate: false},
@@ -32,12 +31,7 @@ func TestAppUpdateCache_PerChannelFiveMinuteTTL(t *testing.T) {
 			info: version.UpdateInfo{Channel: version.ChannelAlpha, Current: "v0.2.13", Latest: "v0.2.14-alpha.1", HasUpdate: true},
 		},
 	}
-	appUpdateCache.Unlock()
-	t.Cleanup(func() {
-		appUpdateCache.Lock()
-		appUpdateCache.entries = orig
-		appUpdateCache.Unlock()
-	})
+	a.updates.appUpdate.Unlock()
 
 	// Stable channel returns cached result immediately.
 	got, err := a.CheckAppUpdate(false)

@@ -118,9 +118,9 @@ func TestInstallAppUpdateGuards(t *testing.T) {
 	cfg.Locale = i18n.EnUS
 	a := &App{cfg: cfg}
 
-	appUpdateReady.Lock()
-	appUpdateReady.version, appUpdateReady.path, appUpdateReady.sha256 = "", "", ""
-	appUpdateReady.Unlock()
+	a.updates.ready.Lock()
+	a.updates.ready.version, a.updates.ready.path, a.updates.ready.sha256 = "", "", ""
+	a.updates.ready.Unlock()
 	if err := a.InstallAppUpdate(); err == nil || !strings.Contains(err.Error(), "Download the update first") {
 		t.Fatalf("nothing downloaded: got %v", err)
 	}
@@ -130,15 +130,15 @@ func TestInstallAppUpdateGuards(t *testing.T) {
 	if err := os.WriteFile(f, []byte("swapped after download"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	appUpdateReady.Lock()
-	appUpdateReady.version, appUpdateReady.path, appUpdateReady.sha256 = "v9.9.9", f, strings.Repeat("a", 64)
-	appUpdateReady.Unlock()
+	a.updates.ready.Lock()
+	a.updates.ready.version, a.updates.ready.path, a.updates.ready.sha256 = "v9.9.9", f, strings.Repeat("a", 64)
+	a.updates.ready.Unlock()
 	if err := a.InstallAppUpdate(); err == nil || !strings.Contains(err.Error(), "changed on disk") {
 		t.Fatalf("changed file: got %v", err)
 	}
-	appUpdateReady.Lock()
-	cleared := appUpdateReady.path == ""
-	appUpdateReady.Unlock()
+	a.updates.ready.Lock()
+	cleared := a.updates.ready.path == ""
+	a.updates.ready.Unlock()
 	if !cleared {
 		t.Fatal("a changed download must be forgotten")
 	}
@@ -146,8 +146,8 @@ func TestInstallAppUpdateGuards(t *testing.T) {
 
 func TestFinishAppUpdatePreservesOldOnAlphaAndDev(t *testing.T) {
 	for _, tc := range []struct {
-		channel    string
-		wantKept   bool
+		channel  string
+		wantKept bool
 	}{
 		{version.ChannelStable, false},
 		{version.ChannelAlpha, true},
@@ -177,7 +177,7 @@ func TestFinishAppUpdatePreservesOldOnAlphaAndDev(t *testing.T) {
 			cfg := config.Default()
 			cfg.DataRoot = dataRoot
 			cfg.AppUpdateChannel = tc.channel
-			a := &App{cfg: cfg, launch: cli.WindowArgs{WaitPID: 12345}}
+			a := &App{cfg: cfg, shell: desktopShellController{launch: cli.WindowArgs{WaitPID: 12345}}}
 			a.finishAppUpdateWithExe(exe)
 
 			// Aborted staging .new is always cleaned up.

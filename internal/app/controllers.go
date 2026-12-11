@@ -1,0 +1,158 @@
+package app
+
+import (
+	"context"
+	"sync"
+	"time"
+
+	"github.com/Nwflower/reims-go/internal/cli"
+	"github.com/Nwflower/reims-go/internal/control"
+	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/host/sessionoverlay"
+	"github.com/Nwflower/reims-go/internal/packetbridge"
+	"github.com/Nwflower/reims-go/internal/plugin/market"
+	rt "github.com/Nwflower/reims-go/internal/runtime"
+	"github.com/Nwflower/reims-go/internal/tray"
+)
+
+// taskController owns background task tracking and in-process installer
+// download deduplication/queueing. Zero-value safe.
+type taskController struct {
+	mgr        taskManager
+	installers installerCoordinator
+}
+
+// updateCacheController owns in-app update download state and short-lived
+// network lookup caches (app releases, remote runtimes, QQ group invite auth).
+// Zero-value safe.
+type updateCacheController struct {
+	ready     appUpdateReadyState
+	appUpdate appUpdateCacheState
+	remote    remoteRuntimeCacheState
+	qqGroup   qqGroupAuthCacheState
+}
+
+// vmInventoryController owns per-VM runtime state, polling cache, lifecycle
+// transitions, reboot watchers, thumbnail capture locks, and typing queues.
+// Zero-value safe (maps are initialized lazily on write).
+type vmInventoryController struct {
+	transitions          map[string]string
+	stoppingVMs          map[string]int
+	pendingChanges       map[string][]PendingChange
+	rebootWatchers       map[string]rebootWatcherEntry
+	nextWatcherID        uint64
+	deleteEpochs         map[string]uint64
+	starts               sync.WaitGroup
+	createCtx            context.Context
+	cancelCreates        context.CancelFunc
+	lastVMs              []driver.VMListItem
+	lastVMsAt            time.Time // when pollVMs last refreshed lastVMs; zero = stale
+	lastVMListErr        error
+	stopPoll             context.CancelFunc
+	diskPaths            map[string]cachedDiskPath
+	procSamples          map[string]host.ProcessSample
+	guideRecheckVMs      map[string]bool
+	pendingGuideHandoffs map[string]string
+	thumbLocks           thumbLockStore
+	typing               typingState
+}
+
+// vmNetworkController owns per-VM packet bridges, network/guest-tools
+// serialization locks, host drop publishing lock, and folder volume resolution.
+// Zero-value safe.
+type vmNetworkController struct {
+	packetMu              sync.Mutex
+	packetBridges         map[string]*packetbridge.Bridge
+	packetBridgesStopped  bool
+	vmNetworkLocks        sync.Map
+	vmNetworkLocksMu      sync.Mutex
+	guestToolsConfigLocks sync.Map
+	hostDropPublishMu     sync.Mutex
+	resolveFolderVolume   func(string) (host.DirectoryVolume, error)
+}
+
+// displayInputController owns VM display placement, fullscreen hotkey hooks,
+// aspect-ratio locking, and window gating state. Zero-value safe.
+type displayInputController struct {
+	displayHost                 vmDisplayHost
+	displayPlacements           sync.Map
+	appWindowGate               sync.Mutex
+	inputShuttingDown           bool
+	fullscreenHotkey            host.FullscreenHotkeyService
+	fullscreenSyncMu            sync.Mutex
+	fullscreenTargets           fullscreenHotkeyTargetCache
+	aspectLock                  host.AspectLockService
+	aspectLockSyncMu            sync.Mutex
+	aspectLockStarting          map[string]*bool
+	nativeAspectLocks           map[string]nativeAspectLock
+	aspectLockResolutions       map[string]cachedAspectLockResolution
+	aspectLockProcessCreateTime func(uint32) (int64, bool)
+}
+
+// confirmController owns host confirmation prompts and protected-phase grants
+// (confirm_flow.go). Zero-value safe.
+type confirmController struct {
+	mu                     sync.Mutex
+	pending                map[string]chan ConfirmResolution
+	seq                    uint64
+	emit                   func(ConfirmPrompt)
+	dismiss                func(id, reason string)
+	protectedPhaseGrants   map[phaseGrantKey]protectedPhaseGrant
+	protectedPhaseInFlight map[phaseGrantKey]bool
+	lastVMPhases           map[string]string
+}
+
+// agentSessionController owns active AI agent sessions, physical input takeover
+// monitoring, and the Win32 session overlay (agent_session_flow.go).
+// Zero-value safe.
+type agentSessionController struct {
+	mu                sync.Mutex
+	active            map[string]*agentSession
+	completedOverlays map[string]completedOverlayEntry
+	ephemeralVMAccess map[string]map[string]bool
+	takeoverMon       *host.TakeoverMonitor
+	overlay           *sessionoverlay.Manager
+	shuttingDown      bool
+}
+
+// observabilityController owns read-only VM telemetry snapshots, background VM
+// log/heartbeat monitors, structured activity timelines, and recent log buffers.
+// Zero-value safe.
+type observabilityController struct {
+	telemetryMu      sync.Mutex
+	vmTelemetry      map[string]*vmTelemetryState
+	vmMonitors       vmMonitorStore
+	activityMu       sync.Mutex
+	activity         *vmActivityStore
+	activityEmitHook func(string)
+	recentLogs       []string
+	logCaptures      map[string][]*logCapture // emitLog source → captures (window_launch.go)
+}
+
+// desktopShellController owns desktop window lifecycle, system tray, IME
+// bridge, UI health watchdog, theme/close-prompt state, plugin market/control
+// server handles, and host capability probes. Zero-value safe.
+type desktopShellController struct {
+	pluginLifecycleMu  sync.Mutex
+	shuttingDown       bool
+	migratingData      bool // protected by mu until the old files have been cleaned up
+	pluginsReloading   bool
+	controlGen         uint64
+	controlSessionGens map[string]uint64
+	launch             cli.WindowArgs // flags this window was started with (window_launch.go)
+	launchPrevDataRoot string
+	trayIcon           []byte // embedded PNG passed in from package main
+	trayMgr            *tray.Manager
+	allowQuit          bool
+	quitMode           string
+	imeBridge          *host.IMEBridge
+	uiHealth           uiHealthState
+	themeMode          string
+	vmClosePrompts     sync.Map
+	pluginMarket       *market.MarketClient
+	controlServer      *control.Server
+	runtimeKinds       *rt.KindRegistry
+	appleVZProbeOnce   sync.Once
+	appleVZProbe       host.AppleVirtualizationStatus
+}

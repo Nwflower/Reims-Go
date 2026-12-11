@@ -85,12 +85,6 @@ type installerCoordinator struct {
 	active map[string]*installerDownloadRun
 }
 
-func newInstallerCoordinator() *installerCoordinator {
-	return &installerCoordinator{active: map[string]*installerDownloadRun{}}
-}
-
-var installerDownloads = newInstallerCoordinator()
-
 func installerDownloadKey(kind, version string) string {
 	k := strings.ToLower(strings.TrimSpace(kind))
 	v := strings.ToLower(strings.TrimSpace(version))
@@ -123,6 +117,9 @@ func (c *installerCoordinator) reserveOrFind(kind, version, ownerKind string, st
 		done:      make(chan struct{}),
 		phase:     phase,
 		subs:      map[int]func(installer.Update){},
+	}
+	if c.active == nil {
+		c.active = make(map[string]*installerDownloadRun)
 	}
 	c.active[key] = run
 	return run, taskID, true
@@ -172,9 +169,9 @@ func (a *App) ensureInstallerForTask(
 	download installerDownloadFunc,
 ) (*installer.Result, error) {
 	for {
-		run, owned := installerDownloads.acquireOrJoin(kind, version, taskID, ownerKind)
+		run, owned := a.tasks.installers.acquireOrJoin(kind, version, taskID, ownerKind)
 		if owned {
-			tasks.setInstaller(taskID, kind, version, run.currentPhase())
+			a.tasks.mgr.setInstaller(taskID, kind, version, run.currentPhase())
 			var (
 				res *installer.Result
 				err error
@@ -182,7 +179,7 @@ func (a *App) ensureInstallerForTask(
 			completed := false
 			defer func() {
 				if !completed {
-					installerDownloads.complete(run, nil, errors.New("installer download aborted unexpectedly"))
+					a.tasks.installers.complete(run, nil, errors.New("installer download aborted unexpectedly"))
 				}
 			}()
 			res, err = download(ctx, func(u installer.Update) {
@@ -190,16 +187,16 @@ func (a *App) ensureInstallerForTask(
 				case installer.KindStep, installer.KindNote:
 					a.emitLog(logSource, u.Message)
 				}
-				tasks.update(taskID, u)
+				a.tasks.mgr.update(taskID, u)
 				run.publish(u)
 			})
 			if ctx.Err() != nil && err != nil {
 				err = context.Canceled
 			}
 			completed = true
-			installerDownloads.complete(run, res, err)
+			a.tasks.installers.complete(run, res, err)
 			if err == nil {
-				tasks.clearInstallerPhase(taskID)
+				a.tasks.mgr.clearInstallerPhase(taskID)
 			}
 			return res, err
 		}
@@ -211,11 +208,11 @@ func (a *App) ensureInstallerForTask(
 		phase, last, unsub := run.subscribe(func(u installer.Update) {
 			subMu.Lock()
 			defer subMu.Unlock()
-			tasks.update(taskID, u)
+			a.tasks.mgr.update(taskID, u)
 		})
-		tasks.setInstaller(taskID, kind, version, phase)
+		a.tasks.mgr.setInstaller(taskID, kind, version, phase)
 		if last != nil {
-			tasks.update(taskID, *last)
+			a.tasks.mgr.update(taskID, *last)
 		}
 		subMu.Unlock()
 		a.emitLog(logSource, fmt.Sprintf("Waiting for in-progress %s installer download (%s)...", kind, version))
@@ -227,7 +224,7 @@ func (a *App) ensureInstallerForTask(
 		case <-run.done:
 			unsub()
 			if run.err == nil {
-				tasks.clearInstallerPhase(taskID)
+				a.tasks.mgr.clearInstallerPhase(taskID)
 				return run.res, nil
 			}
 			if errors.Is(run.err, context.Canceled) {

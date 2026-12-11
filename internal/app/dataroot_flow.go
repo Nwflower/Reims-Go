@@ -43,9 +43,9 @@ func (a *App) OpenDataRootFolder() error {
 func (a *App) openDataRoot() dataroot.Status {
 	a.mu.Lock()
 	dir := a.cfg.DataRoot
-	explicitLaunch := a.launch.DataRoot != ""
-	prevRoot := a.launchPrevDataRoot
-	a.launchPrevDataRoot = ""
+	explicitLaunch := a.shell.launch.DataRoot != ""
+	prevRoot := a.shell.launchPrevDataRoot
+	a.shell.launchPrevDataRoot = ""
 	a.mu.Unlock()
 	st := dataroot.Open(dir, version.Version)
 	a.mu.Lock()
@@ -80,7 +80,7 @@ func (a *App) logDataRoot(st dataroot.Status) {
 func (a *App) dataRootUsable() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return !a.needsSetup && !a.root.ReadOnly && !a.migratingData
+	return !a.needsSetup && !a.root.ReadOnly && !a.shell.migratingData
 }
 
 // requireWritableDataRoot is the guard for bindings that change the data
@@ -93,7 +93,7 @@ func (a *App) requireWritableDataRoot() error {
 }
 
 func (a *App) requireWritableDataRootLocked() error {
-	if a.migratingData {
+	if a.shell.migratingData {
 		return config.MigrationBusy(a.cfg.Locale)
 	}
 	if a.needsSetup {
@@ -193,34 +193,43 @@ func (a *App) runtimeConfig() config.Config {
 // a damaged version record on the user's request. When the folder becomes
 // writable, the parts that were held back start.
 func (a *App) ReopenDataRoot(repair bool) (dataroot.Status, error) {
-	a.selectionMu.Lock()
-	defer a.selectionMu.Unlock()
-	a.configMu.Lock()
-	defer a.configMu.Unlock()
-	a.mu.Lock()
-	if a.needsSetup {
-		st := a.root
+	st, needReload := func() (dataroot.Status, bool) {
+		a.selectionMu.Lock()
+		defer a.selectionMu.Unlock()
+		a.configMu.Lock()
+		defer a.configMu.Unlock()
+		a.mu.Lock()
+		if a.needsSetup {
+			st := a.root
+			a.mu.Unlock()
+			return st, false
+		}
+		dir := a.cfg.DataRoot
+		wasReadOnly := a.root.ReadOnly
 		a.mu.Unlock()
-		return st, nil
-	}
-	dir := a.cfg.DataRoot
-	wasReadOnly := a.root.ReadOnly
-	a.mu.Unlock()
 
-	var st dataroot.Status
-	if repair {
-		st = dataroot.Repair(dir, version.Version)
-	} else {
-		st = dataroot.Open(dir, version.Version)
-	}
-	a.mu.Lock()
-	a.root = st
-	a.syncClipboardStagingLocked()
-	a.mu.Unlock()
-	a.logDataRoot(st)
+		var st dataroot.Status
+		if repair {
+			st = dataroot.Repair(dir, version.Version)
+		} else {
+			st = dataroot.Open(dir, version.Version)
+		}
+		a.mu.Lock()
+		a.root = st
+		a.syncClipboardStagingLocked()
+		a.mu.Unlock()
+		a.logDataRoot(st)
 
-	if wasReadOnly && st.Writable() {
-		a.resetDataRootCaches()
+		if wasReadOnly && st.Writable() {
+			a.resetDataRootCaches()
+			return st, true
+		}
+		return st, false
+	}()
+
+	// Reload plugins and notify listeners only after selectionMu and configMu
+	// are released so plugin activation callbacks can never deadlock on them.
+	if needReload {
 		a.reloadPlugins()
 		a.wakePoll()
 	}
@@ -240,19 +249,19 @@ func dataRootMessage(loc i18n.Locale, st dataroot.Status) string {
 
 func (a *App) resetDataRootCaches() {
 	a.mu.Lock()
-	a.lastVMs = nil
-	a.nativeAspectLocks = nil
-	a.aspectLockResolutions = nil
-	a.lastVMsAt = time.Time{}
-	a.lastVMListErr = nil
-	a.diskPaths = make(map[string]cachedDiskPath)
-	a.procSamples = make(map[string]host.ProcessSample)
-	a.guideRecheckVMs = nil
-	a.pendingGuideHandoffs = nil
+	a.vm.lastVMs = nil
+	a.display.nativeAspectLocks = nil
+	a.display.aspectLockResolutions = nil
+	a.vm.lastVMsAt = time.Time{}
+	a.vm.lastVMListErr = nil
+	a.vm.diskPaths = make(map[string]cachedDiskPath)
+	a.vm.procSamples = make(map[string]host.ProcessSample)
+	a.vm.guideRecheckVMs = nil
+	a.vm.pendingGuideHandoffs = nil
 	a.mu.Unlock()
 	a.hostAPISvc().ResetPluginFiles()
 	a.resetVMActivity()
-	cancelPluginTasks("")
+	a.cancelPluginTasks("")
 }
 
 // copyUserPreferences carries every non-folder-scoped user setting into a fresh
@@ -274,138 +283,147 @@ func (a *App) SetDataRoot(dir string) error {
 func (a *App) checkDataRootSwitch(loc i18n.Locale) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	for _, v := range a.lastVMs {
+	for _, v := range a.vm.lastVMs {
 		if v.State == "running" || v.State == "starting" || v.State == "stopping" || v.State == "suspending" || v.State == "resuming" {
 			return i18n.NewCodedError(loc, "E_DATAROOT_BUSY_VMS", "err.dataroot.busy_vms", nil, nil)
 		}
 	}
-	for _, tr := range a.transitions {
+	for _, tr := range a.vm.transitions {
 		if tr != "" {
 			return i18n.NewCodedError(loc, "E_DATAROOT_BUSY_VMS", "err.dataroot.busy_vms", nil, nil)
 		}
 	}
 	// Plugin tasks do not block the switch; caches reset cancels them.
-	if hostTaskRunning() {
+	if a.hostTaskRunning() {
 		return i18n.NewCodedError(loc, "E_DATAROOT_BUSY_TASKS", "err.dataroot.busy_tasks", nil, nil)
 	}
 	return nil
 }
 
-func (a *App) setDataRoot(dir string, syncPolicy func(context.Context, string, string) error) (err error) {
-	a.selectionMu.Lock()
-	defer a.selectionMu.Unlock()
-	a.mu.Lock()
-	prev := *a.cfg
-	wasReadOnly, setup := a.root.ReadOnly, a.needsSetup
-	a.mu.Unlock()
-	loc := i18n.EffectiveLocale(prev.Locale)
-	if err := a.checkDataRootSwitch(loc); err != nil {
-		return err
-	}
-	dir = strings.TrimSpace(dir)
-	if dir != "" {
-		dir = filepath.Clean(dir)
-	}
-	if err := validateDataRoot(dir, loc); err != nil {
-		return err
-	}
-	// Check (and if needed upgrade) the target before writing anything into it.
-	if st := dataroot.Open(dir, version.Version); st.ReadOnly {
-		return dataroot.Error(loc, st)
-	}
-
-	target := config.Config{DataRoot: dir}
-	if err := target.EnsureDirs(); err != nil {
-		return err
-	}
-	if err := writable(dir); err != nil {
-		return err
-	}
-	st := dataroot.Open(dir, version.Version)
-	if st.ReadOnly {
-		return dataroot.Error(loc, st)
-	}
-	ctx := a.baseCtx()
-	changed := !sameDataFolder(prev.DataRoot, dir)
-	source := ""
-	if changed && !setup && !wasReadOnly {
-		if _, err := os.Stat(prev.DataRoot); err == nil {
-			source = prev.RuntimesDir()
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
+func (a *App) setDataRoot(dir string, syncPolicy func(context.Context, string, string) error) error {
+	rootChanged, err := func() (rootChanged bool, err error) {
+		a.selectionMu.Lock()
+		defer a.selectionMu.Unlock()
+		a.mu.Lock()
+		prev := *a.cfg
+		wasReadOnly, setup := a.root.ReadOnly, a.needsSetup
+		a.mu.Unlock()
+		loc := i18n.EffectiveLocale(prev.Locale)
+		if err := a.checkDataRootSwitch(loc); err != nil {
+			return false, err
 		}
-	}
-	release, err := lockDataRootSelections(ctx, source, target.RuntimesDir())
+		dir = strings.TrimSpace(dir)
+		if dir != "" {
+			dir = filepath.Clean(dir)
+		}
+		if err := validateDataRoot(dir, loc); err != nil {
+			return false, err
+		}
+		// Check (and if needed upgrade) the target before writing anything into it.
+		if st := dataroot.Open(dir, version.Version); st.ReadOnly {
+			return false, dataroot.Error(loc, st)
+		}
+
+		target := config.Config{DataRoot: dir}
+		if err := target.EnsureDirs(); err != nil {
+			return false, err
+		}
+		if err := writable(dir); err != nil {
+			return false, err
+		}
+		st := dataroot.Open(dir, version.Version)
+		if st.ReadOnly {
+			return false, dataroot.Error(loc, st)
+		}
+		ctx := a.baseCtx()
+		changed := !sameDataFolder(prev.DataRoot, dir)
+		source := ""
+		if changed && !setup && !wasReadOnly {
+			if _, err := os.Stat(prev.DataRoot); err == nil {
+				source = prev.RuntimesDir()
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return false, err
+			}
+		}
+		release, err := lockDataRootSelections(ctx, source, target.RuntimesDir())
+		if err != nil {
+			return false, err
+		}
+		defer release()
+		if changed && !setup && !wasReadOnly {
+			if err := rt.RefreshSelection(&prev); err != nil {
+				// A damaged source config must still allow switching to a healthy folder.
+				a.emitLog("runtime", "Read previous runtime selection: "+err.Error())
+			}
+		}
+		cfgPath := filepath.Join(dir, "reims-go.json")
+		nextCfg, err := config.LoadExisting(cfgPath)
+		fresh := errors.Is(err, os.ErrNotExist)
+		recordedOldRoot := ""
+		if fresh {
+			nextCfg = config.Default()
+			nextCfg.Locale = prev.Locale
+			nextCfg.QEMUASLR = prev.QEMUASLR
+		} else if err != nil {
+			return false, fmt.Errorf("read %s: %w", cfgPath, err)
+		} else {
+			recordedOldRoot = nextCfg.DataRoot
+		}
+		if recordedOldRoot == "" || sameDataFolder(recordedOldRoot, dir) {
+			recordedOldRoot = prev.DataRoot
+		}
+		nextCfg.DataRoot = dir
+		if changed && !setup {
+			restore, policyErr := a.moveDataRootASLR(ctx, &prev, nextCfg, fresh, syncPolicy)
+			if policyErr != nil {
+				return false, policyErr
+			}
+			defer func() {
+				if err != nil {
+					err = errors.Join(err, restore())
+				}
+			}()
+		}
+		a.configMu.Lock()
+		defer a.configMu.Unlock()
+		if err := a.checkDataRootSwitch(loc); err != nil {
+			return false, err
+		}
+		if fresh {
+			// Keep preference edits made while Windows was asking for consent.
+			a.mu.Lock()
+			cur := *a.cfg
+			a.mu.Unlock()
+			copyUserPreferences(nextCfg, cur)
+		} else {
+			// Preserve independent preference saves in the destination during UAC.
+			nextCfg, err = config.LoadExisting(cfgPath)
+			if err != nil {
+				return false, err
+			}
+			nextCfg.DataRoot = dir
+		}
+		if err := a.publishDataRoot(nextCfg, st); err != nil {
+			return false, err
+		}
+		if st.Writable() {
+			a.relocateRegisteredVMs(dir, recordedOldRoot)
+		}
+
+		// Leaving a read-only folder starts the plugins and polling it held back,
+		// even when the user picked the same folder again after fixing it.
+		rootChanged = changed || wasReadOnly
+		if rootChanged {
+			a.resetDataRootCaches()
+		}
+		return rootChanged, nil
+	}()
 	if err != nil {
 		return err
 	}
-	defer release()
-	if changed && !setup && !wasReadOnly {
-		if err := rt.RefreshSelection(&prev); err != nil {
-			// A damaged source config must still allow switching to a healthy folder.
-			a.emitLog("runtime", "Read previous runtime selection: "+err.Error())
-		}
-	}
-	cfgPath := filepath.Join(dir, "reims-go.json")
-	nextCfg, err := config.LoadExisting(cfgPath)
-	fresh := errors.Is(err, os.ErrNotExist)
-	recordedOldRoot := ""
-	if fresh {
-		nextCfg = config.Default()
-		nextCfg.Locale = prev.Locale
-		nextCfg.QEMUASLR = prev.QEMUASLR
-	} else if err != nil {
-		return fmt.Errorf("read %s: %w", cfgPath, err)
-	} else {
-		recordedOldRoot = nextCfg.DataRoot
-	}
-	if recordedOldRoot == "" || sameDataFolder(recordedOldRoot, dir) {
-		recordedOldRoot = prev.DataRoot
-	}
-	nextCfg.DataRoot = dir
-	if changed && !setup {
-		restore, policyErr := a.moveDataRootASLR(ctx, &prev, nextCfg, fresh, syncPolicy)
-		if policyErr != nil {
-			return policyErr
-		}
-		defer func() {
-			if err != nil {
-				err = errors.Join(err, restore())
-			}
-		}()
-	}
-	a.configMu.Lock()
-	defer a.configMu.Unlock()
-	if err := a.checkDataRootSwitch(loc); err != nil {
-		return err
-	}
-	if fresh {
-		// Keep preference edits made while Windows was asking for consent.
-		a.mu.Lock()
-		cur := *a.cfg
-		a.mu.Unlock()
-		copyUserPreferences(nextCfg, cur)
-	} else {
-		// Preserve independent preference saves in the destination during UAC.
-		nextCfg, err = config.LoadExisting(cfgPath)
-		if err != nil {
-			return err
-		}
-		nextCfg.DataRoot = dir
-	}
-	if err := a.publishDataRoot(nextCfg, st); err != nil {
-		return err
-	}
-	if st.Writable() {
-		a.relocateRegisteredVMs(dir, recordedOldRoot)
-	}
 
-	// Leaving a read-only folder starts the plugins and polling it held back,
-	// even when the user picked the same folder again after fixing it.
-	rootChanged := changed || wasReadOnly
-	if rootChanged {
-		a.resetDataRootCaches()
-	}
+	// Sync input hooks and reload plugins after selectionMu, configMu, and OS
+	// selection file locks have all been released.
 	a.syncFullscreenHotkeyTargets()
 	a.syncAspectLockTargets()
 	if rootChanged {

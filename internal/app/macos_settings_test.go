@@ -271,8 +271,8 @@ func newDisplayCtlApp(t *testing.T, vm displayCtlFixture, useDriver bool) (*App,
 		a = newDisplayTestApp(t, macosdriver.NewReimsMacOSDriver(func() config.Config { return cfg }))
 	}
 	a.cfg = &cfg
-	a.transitions = map[string]string{}
-	a.pendingChanges = map[string][]PendingChange{}
+	a.vm.transitions = map[string]string{}
+	a.vm.pendingChanges = map[string][]PendingChange{}
 	return a, func() displayCtlFixture {
 		t.Helper()
 		raw, err := os.ReadFile(fixturePath)
@@ -300,8 +300,8 @@ func TestApplyAutoResolutionWhileRunning(t *testing.T) {
 			want := []PendingChange{
 				{Field: "auto_resolution", From: "false", To: "true"},
 			}
-			if vm.Resolution != initial || len(vm.Commands) != 0 || !vmstart.ReadVMDisplay(vm.Dir).AutoResolution || !slices.Equal(a.pendingChanges[vmKey(displayFixtureVM)], want) {
-				t.Fatalf("enable auto: VM %+v, changes %+v, want %+v", vm, a.pendingChanges, want)
+			if vm.Resolution != initial || len(vm.Commands) != 0 || !vmstart.ReadVMDisplay(vm.Dir).AutoResolution || !slices.Equal(a.vm.pendingChanges[vmKey(displayFixtureVM)], want) {
+				t.Fatalf("enable auto: VM %+v, changes %+v, want %+v", vm, a.vm.pendingChanges, want)
 			}
 			if raw, found := reims.ReadConfiguredResolution(vm.Dir); !found || raw != initial {
 				t.Fatalf("configured resolution = %q, found = %t, want %q", raw, found, initial)
@@ -310,15 +310,15 @@ func TestApplyAutoResolutionWhileRunning(t *testing.T) {
 				t.Fatal(err)
 			}
 			vm = fixture()
-			if vm.Resolution != initial || vmstart.ReadVMDisplay(vm.Dir).AutoResolution || len(a.pendingChanges) != 0 {
-				t.Fatalf("manual resolution: VM %+v, want initial resolution and no pending changes, got %+v", vm, a.pendingChanges)
+			if vm.Resolution != initial || vmstart.ReadVMDisplay(vm.Dir).AutoResolution || len(a.vm.pendingChanges) != 0 {
+				t.Fatalf("manual resolution: VM %+v, want initial resolution and no pending changes, got %+v", vm, a.vm.pendingChanges)
 			}
 			if err := a.ApplyVMSettings(reims.SetOpts{Name: displayFixtureVM, Resolution: "1280x800"}); err != nil {
 				t.Fatal(err)
 			}
 			want = []PendingChange{{Field: "resolution", From: initial, To: "1280x800"}}
-			if vm = fixture(); vm.Resolution != "1280x800" || !slices.Equal(a.pendingChanges[vmKey(displayFixtureVM)], want) {
-				t.Fatalf("changed fixed resolution: VM %+v, changes %+v, want %+v", vm, a.pendingChanges, want)
+			if vm = fixture(); vm.Resolution != "1280x800" || !slices.Equal(a.vm.pendingChanges[vmKey(displayFixtureVM)], want) {
+				t.Fatalf("changed fixed resolution: VM %+v, changes %+v, want %+v", vm, a.vm.pendingChanges, want)
 			}
 		})
 	}
@@ -345,7 +345,7 @@ func TestApplyAutoResolutionDoesNotReadBackSettings(t *testing.T) {
 				{Field: "cpus", From: "0", To: "1"},
 				{Field: "auto_resolution", From: "false", To: "true"},
 			}
-			if got := a.pendingChanges[vmKey(displayFixtureVM)]; !slices.Equal(got, want) {
+			if got := a.vm.pendingChanges[vmKey(displayFixtureVM)]; !slices.Equal(got, want) {
 				t.Fatalf("pending changes = %+v, want %+v", got, want)
 			}
 			if got := fixture().Commands; !slices.Equal(got, []string{"set test-vm --cpus 1"}) {
@@ -370,7 +370,7 @@ func TestApplyAutoResolutionUsesLockedSettingsForPendingChanges(t *testing.T) {
 		t.Fatalf("saved VM = %+v, display = %+v", vm, vmstart.ReadVMDisplay(vm.Dir))
 	}
 	want := []PendingChange{{Field: "memory", From: "2G", To: "3G"}}
-	if got := a.pendingChanges[vmKey(displayFixtureVM)]; !slices.Equal(got, want) {
+	if got := a.vm.pendingChanges[vmKey(displayFixtureVM)]; !slices.Equal(got, want) {
 		t.Fatalf("pending changes = %+v, want %+v", got, want)
 	}
 }
@@ -532,8 +532,8 @@ func TestApplyAutoResolutionRollsBackDisplayOnLaterFailure(t *testing.T) {
 			if commands := fixture().Commands; len(commands) != 0 {
 				t.Fatalf("commands = %v, want no reims-ctl set call before local failures", commands)
 			}
-			if got := vmstart.ReadVMDisplay(dir); got != prev || len(a.pendingChanges) != 0 {
-				t.Fatalf("display = %+v, want %+v; pending = %+v", got, prev, a.pendingChanges)
+			if got := vmstart.ReadVMDisplay(dir); got != prev || len(a.vm.pendingChanges) != 0 {
+				t.Fatalf("display = %+v, want %+v; pending = %+v", got, prev, a.vm.pendingChanges)
 			}
 			if raw, found := reims.ReadConfiguredResolution(dir); !found || raw != initial {
 				t.Fatalf("configured resolution = %q, found = %t, want %q", raw, found, initial)

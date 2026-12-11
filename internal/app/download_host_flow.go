@@ -36,11 +36,11 @@ type pluginDownload struct {
 	cancel   context.CancelFunc
 }
 
-var pluginDownloads = struct {
+type pluginDownloadStore struct {
 	mu  sync.Mutex
 	seq int
 	m   map[string]*pluginDownload
-}{m: map[string]*pluginDownload{}}
+}
 
 type downloadNotifier func(method string, params any)
 
@@ -62,7 +62,7 @@ func (a *App) downloadHostHandlers(mgr *plugin.Manager, pluginID string) map[str
 			return a.startPluginDownload(ctx, mgr, broker, mgr.Registry(), notify, pluginID, roots, raw)
 		}),
 		"host/download.cancel": a.hostAPISvc().hostMethod(mgr, pluginID, "host/download.cancel", func(_ context.Context, raw json.RawMessage) (any, error) {
-			return cancelPluginDownload(mgr, pluginID, raw)
+			return a.cancelPluginDownload(mgr, pluginID, raw)
 		}),
 	}
 }
@@ -269,12 +269,15 @@ func (a *App) startPluginDownload(reqCtx context.Context, kernel hostMethodHost,
 	if label == "" {
 		label = filepath.Base(dest)
 	}
-	taskID := tasks.start(taskKindPluginDownload, label, "", cancel)
-	pluginDownloads.mu.Lock()
-	pluginDownloads.seq++
-	id := fmt.Sprintf("download-%d", pluginDownloads.seq)
-	pluginDownloads.m[id] = &pluginDownload{pluginID: pluginID, taskID: taskID, cancel: cancel}
-	pluginDownloads.mu.Unlock()
+	taskID := a.tasks.mgr.start(taskKindPluginDownload, label, "", cancel)
+	a.hostAPI.pluginDownloads.mu.Lock()
+	a.hostAPI.pluginDownloads.seq++
+	id := fmt.Sprintf("download-%d", a.hostAPI.pluginDownloads.seq)
+	if a.hostAPI.pluginDownloads.m == nil {
+		a.hostAPI.pluginDownloads.m = make(map[string]*pluginDownload)
+	}
+	a.hostAPI.pluginDownloads.m[id] = &pluginDownload{pluginID: pluginID, taskID: taskID, cancel: cancel}
+	a.hostAPI.pluginDownloads.mu.Unlock()
 
 	go func() {
 		// Each URL gets its own scoped transport & redirect policy so a
@@ -286,7 +289,7 @@ func (a *App) startPluginDownload(reqCtx context.Context, kernel hostMethodHost,
 			if total > 0 {
 				percent = float64(done) * 100 / float64(total)
 			}
-			tasks.update(taskID, host.Update{Kind: host.KindProgress, Done: done, Total: total, Percent: percent})
+			a.tasks.mgr.update(taskID, host.Update{Kind: host.KindProgress, Done: done, Total: total, Percent: percent})
 			now := time.Now().UnixMilli()
 			if prev := lastNotify.Load(); now-prev >= 250 && lastNotify.CompareAndSwap(prev, now) {
 				notify("download/progress", downloadEvent{ID: id, Status: "running", Done: done, Total: total, Percent: percent})
@@ -301,9 +304,9 @@ func (a *App) startPluginDownload(reqCtx context.Context, kernel hostMethodHost,
 			_, err = fetch.ResumeDirect(ctx, fileClient, req.URL, dest, req.Size, want, progress,
 				fetch.ResumeOptions{MaxBytes: downloadMaxBytes, StallTimeout: stallTimeout})
 		}
-		pluginDownloads.mu.Lock()
-		delete(pluginDownloads.m, id)
-		pluginDownloads.mu.Unlock()
+		a.hostAPI.pluginDownloads.mu.Lock()
+		delete(a.hostAPI.pluginDownloads.m, id)
+		a.hostAPI.pluginDownloads.mu.Unlock()
 		cancel()
 		ev := downloadEvent{ID: id, Status: "done", Path: dest, Percent: 100}
 		switch {
@@ -313,7 +316,7 @@ func (a *App) startPluginDownload(reqCtx context.Context, kernel hostMethodHost,
 		default:
 			ev = downloadEvent{ID: id, Status: "failed", Error: host.RedactText(err.Error())}
 		}
-		tasks.finish(taskID, dest, err)
+		a.tasks.mgr.finish(taskID, dest, err)
 		notify("download/progress", ev)
 		broker.Audit(pluginID, "DOWNLOAD_"+strings.ToUpper(ev.Status), id)
 	}()
@@ -321,14 +324,14 @@ func (a *App) startPluginDownload(reqCtx context.Context, kernel hostMethodHost,
 }
 
 // cancelPluginDownload stops one of pluginID's own downloads.
-func cancelPluginDownload(kernel hostMethodHost, pluginID string, raw json.RawMessage) (any, error) {
+func (a *App) cancelPluginDownload(kernel hostMethodHost, pluginID string, raw json.RawMessage) (any, error) {
 	req, err := decodeHostParams[pluginproto.DownloadCancelParams](kernel, pluginID, "host/download.cancel", raw)
 	if err != nil {
 		return nil, err
 	}
-	pluginDownloads.mu.Lock()
-	d := pluginDownloads.m[req.ID]
-	pluginDownloads.mu.Unlock()
+	a.hostAPI.pluginDownloads.mu.Lock()
+	d := a.hostAPI.pluginDownloads.m[req.ID]
+	a.hostAPI.pluginDownloads.mu.Unlock()
 	if d == nil || d.pluginID != pluginID {
 		return nil, fmt.Errorf("no download %q of this plugin is running", req.ID)
 	}

@@ -22,7 +22,7 @@ const (
 func (a *App) cachedVMPID(name string) int {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return runningPIDByName(a.lastVMs, name)
+	return runningPIDByName(a.vm.lastVMs, name)
 }
 
 func (a *App) waitForVMProcessExit(ctx context.Context, pid int, timeout time.Duration) {
@@ -51,9 +51,9 @@ func (a *App) cancelRebootWatcher(name string) { a.cancelRebootWatcherKey(vmKey(
 
 func (a *App) cancelRebootWatcherKey(key string) {
 	a.mu.Lock()
-	if entry, ok := a.rebootWatchers[key]; ok {
+	if entry, ok := a.vm.rebootWatchers[key]; ok {
 		entry.cancel()
-		delete(a.rebootWatchers, key)
+		delete(a.vm.rebootWatchers, key)
 	}
 	a.mu.Unlock()
 }
@@ -73,9 +73,9 @@ func (a *App) watchWin10ColdReboot(name, qmpAddr string) {
 	}
 	watchCtx, cancel := context.WithCancel(baseCtx)
 	a.mu.Lock()
-	a.nextWatcherID++
-	myID := a.nextWatcherID
-	a.rebootWatchers[vmKey(name)] = rebootWatcherEntry{id: myID, cancel: cancel}
+	a.vm.nextWatcherID++
+	myID := a.vm.nextWatcherID
+	a.vm.rebootWatchers[vmKey(name)] = rebootWatcherEntry{id: myID, cancel: cancel}
 	a.mu.Unlock()
 
 	go func() {
@@ -83,8 +83,8 @@ func (a *App) watchWin10ColdReboot(name, qmpAddr string) {
 			cancel()
 			release()
 			a.mu.Lock()
-			if cur, ok := a.rebootWatchers[vmKey(name)]; ok && cur.id == myID {
-				delete(a.rebootWatchers, vmKey(name))
+			if cur, ok := a.vm.rebootWatchers[vmKey(name)]; ok && cur.id == myID {
+				delete(a.vm.rebootWatchers, vmKey(name))
 			}
 			a.mu.Unlock()
 		}()
@@ -103,8 +103,8 @@ func (a *App) watchWin10ColdReboot(name, qmpAddr string) {
 			return
 		}
 		a.mu.Lock()
-		tr := a.transitions[vmKey(name)]
-		stopping := a.stoppingVMs[vmKey(name)] > 0
+		tr := a.vm.transitions[vmKey(name)]
+		stopping := a.vm.stoppingVMs[vmKey(name)] > 0
 		a.mu.Unlock()
 		if stopping || tr == "stopping" || tr == "suspending" {
 			return
@@ -238,11 +238,9 @@ func (a *App) restartMacOSVMLocked(ctx context.Context, name string, gracefulTim
 	if err := ctx.Err(); err != nil {
 		return true, err
 	}
-	a.mu.Lock()
-	svc := a.lifecycleSvc
-	a.mu.Unlock()
-	if svc == nil {
-		return true, errors.New("driver lifecycle is not initialized")
+	svc, err := a.requireLifecycleService()
+	if err != nil {
+		return true, err
 	}
 	_, vm, err := svc.Resolve(ctx, driver.BuiltinReimsMacOSDriverID, name)
 	if err != nil {

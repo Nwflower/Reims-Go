@@ -18,8 +18,8 @@ import (
 
 func TestNativeAspectLockTracksLaunchPID(t *testing.T) {
 	a := &App{
-		cfg:                         &config.Config{},
-		aspectLockProcessCreateTime: func(uint32) (int64, bool) { return 100, true },
+		cfg:     &config.Config{},
+		display: displayInputController{aspectLockProcessCreateTime: func(uint32) (int64, bool) { return 100, true }},
 	}
 	key := vmKey("mac")
 	a.beginAspectLockLaunch(key)
@@ -35,7 +35,7 @@ func TestNativeAspectLockTracksLaunchPID(t *testing.T) {
 	pid := 42
 	vm := driver.VMListItem{Name: "mac", Dir: t.TempDir(), DriverID: driver.BuiltinReimsMacOSDriverID, PID: &pid, State: "running"}
 	a.observeNativeAspectLocks([]driver.VMListItem{vm}, time.Now())
-	if got := a.nativeAspectLocks[key].pid; got != pid || !a.aspectLockSuppressedLocked(key, pid) {
+	if got := a.display.nativeAspectLocks[key].pid; got != pid || !a.aspectLockSuppressedLocked(key, pid) {
 		t.Fatalf("protected native PID = %d, want %d", got, pid)
 	}
 	if record, err := vmstart.ReadNativeAspectLockRuntime(vm.Dir); err != nil || record.PID != pid || record.CreatedAt != 100 {
@@ -44,7 +44,7 @@ func TestNativeAspectLockTracksLaunchPID(t *testing.T) {
 	nextPID := 43
 	vm.PID = &nextPID
 	a.observeNativeAspectLocks([]driver.VMListItem{vm}, time.Now())
-	if a.aspectLockSuppressedLocked(key, nextPID) || len(a.nativeAspectLocks) != 0 {
+	if a.aspectLockSuppressedLocked(key, nextPID) || len(a.display.nativeAspectLocks) != 0 {
 		t.Fatal("the previous launch suppressed a replacement process")
 	}
 	if _, err := vmstart.ReadNativeAspectLockRuntime(vm.Dir); !os.IsNotExist(err) {
@@ -63,7 +63,7 @@ func TestNativeAspectLockRestoredAfterClientRestart(t *testing.T) {
 	if _, err := vmstart.SaveVMLockAspectRatio(dir, true); err != nil {
 		t.Fatal(err)
 	}
-	original.aspectLockProcessCreateTime = lookup
+	original.display.aspectLockProcessCreateTime = lookup
 	original.beginAspectLockLaunch(key)
 	original.finishAspectLockLaunch(key, driver.StartResult{NativeWindowAspectLock: true}, nil)
 	original.observeNativeAspectLocks([]driver.VMListItem{vm}, time.Now())
@@ -74,8 +74,8 @@ func TestNativeAspectLockRestoredAfterClientRestart(t *testing.T) {
 	reopen := func() *App {
 		a := newDisplayTestApp(t, macosdriver.NewReimsMacOSDriver(func() config.Config { return *original.cfg }))
 		a.cfg = original.cfg
-		a.pendingChanges = make(map[string][]PendingChange)
-		a.aspectLockProcessCreateTime = lookup
+		a.vm.pendingChanges = make(map[string][]PendingChange)
+		a.display.aspectLockProcessCreateTime = lookup
 		return a
 	}
 	// Before qemu.pid appears, a reopened client still verifies the persisted record.
@@ -88,11 +88,11 @@ func TestNativeAspectLockRestoredAfterClientRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []PendingChange{{Field: "lock_aspect_ratio", From: "true", To: "false"}}
-	if got := beforePIDFile.pendingChanges[key]; !slices.Equal(got, want) {
+	if got := beforePIDFile.vm.pendingChanges[key]; !slices.Equal(got, want) {
 		t.Fatalf("pending changes before qemu.pid and first poll = %v, want %v", got, want)
 	}
 	beforePIDFile.observeNativeAspectLocks([]driver.VMListItem{vm}, time.Now())
-	if got := beforePIDFile.pendingChanges[key]; !slices.Equal(got, want) {
+	if got := beforePIDFile.vm.pendingChanges[key]; !slices.Equal(got, want) {
 		t.Fatalf("pending changes after first poll = %v, want %v", got, want)
 	}
 	if _, err := vmstart.SaveVMLockAspectRatio(dir, true); err != nil {
@@ -116,7 +116,7 @@ func TestNativeAspectLockRestoredAfterClientRestart(t *testing.T) {
 	if err := a.ApplyVMSettings(reims.SetOpts{Name: displayFixtureVM, LockAspectRatio: &enabled}); err != nil {
 		t.Fatal(err)
 	}
-	if got := a.pendingChanges[key]; !slices.Equal(got, want) {
+	if got := a.vm.pendingChanges[key]; !slices.Equal(got, want) {
 		t.Fatalf("pending changes before the first poll = %v, want %v", got, want)
 	}
 	detail, err = a.GetVMDetail(displayFixtureVM)
@@ -149,9 +149,9 @@ func TestNativeAspectLockRejectsStaleRuntimeRecord(t *testing.T) {
 			if _, err := vmstart.SaveVMLockAspectRatio(dir, true); err != nil {
 				t.Fatal(err)
 			}
-			a.aspectLockProcessCreateTime = func(uint32) (int64, bool) { return tc.creation, tc.known }
+			a.display.aspectLockProcessCreateTime = func(uint32) (int64, bool) { return tc.creation, tc.known }
 			detail, err := a.GetVMDetail(displayFixtureVM)
-			if err != nil || detail.NativeWindowAspectLock || len(a.nativeAspectLocks) != 0 {
+			if err != nil || detail.NativeWindowAspectLock || len(a.display.nativeAspectLocks) != 0 {
 				t.Fatalf("stale record enabled native lock: %+v, %v", detail, err)
 			}
 			if _, err := vmstart.ReadNativeAspectLockRuntime(dir); !os.IsNotExist(err) {
@@ -178,7 +178,7 @@ func TestApplyLockAspectRatioWhileRunning(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, fixture := newDisplayCtlApp(t, displayCtlFixture{State: "running", Resolution: "1280x800"}, true)
-			t.Cleanup(a.aspectLock.Close)
+			t.Cleanup(a.display.aspectLock.Close)
 			dir := fixture().Dir
 			if _, err := vmstart.SaveVMLockAspectRatio(dir, true); err != nil {
 				t.Fatal(err)
@@ -192,10 +192,10 @@ func TestApplyLockAspectRatioWhileRunning(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(dir, "qemu.pid"), []byte("42"), 0o600); err != nil {
 					t.Fatal(err)
 				}
-				a.aspectLockProcessCreateTime = func(uint32) (int64, bool) { return 100, true }
-				a.nativeAspectLocks = map[string]nativeAspectLock{key: {pid: 42, createdAt: 100}}
+				a.display.aspectLockProcessCreateTime = func(uint32) (int64, bool) { return 100, true }
+				a.display.nativeAspectLocks = map[string]nativeAspectLock{key: {pid: 42, createdAt: 100}}
 			} else {
-				a.lastVMs = []driver.VMListItem{{Name: displayFixtureVM, Dir: dir, DriverID: driver.BuiltinReimsMacOSDriverID, PID: &pid, State: "running"}}
+				a.vm.lastVMs = []driver.VMListItem{{Name: displayFixtureVM, Dir: dir, DriverID: driver.BuiltinReimsMacOSDriverID, PID: &pid, State: "running"}}
 			}
 			if tc.native {
 				pending = []PendingChange{{Field: "lock_aspect_ratio", From: "true", To: "false"}}
@@ -214,8 +214,8 @@ func TestApplyLockAspectRatioWhileRunning(t *testing.T) {
 						pending = nil
 					}
 				}
-				if got := vmstart.ReadVMDisplay(dir).LockAspectRatio; got != enabled || !slices.Equal(a.pendingChanges[key], pending) {
-					t.Fatalf("stored aspect lock = %t, pending = %v, want %t and %v", got, a.pendingChanges[key], enabled, pending)
+				if got := vmstart.ReadVMDisplay(dir).LockAspectRatio; got != enabled || !slices.Equal(a.vm.pendingChanges[key], pending) {
+					t.Fatalf("stored aspect lock = %t, pending = %v, want %t and %v", got, a.vm.pendingChanges[key], enabled, pending)
 				}
 			}
 			if got := fixture().Commands; len(got) != 0 {
@@ -227,7 +227,7 @@ func TestApplyLockAspectRatioWhileRunning(t *testing.T) {
 
 func TestApplyLockAspectRatioPendingWhenClientSnapInactive(t *testing.T) {
 	a, fixture := newDisplayCtlApp(t, displayCtlFixture{State: "running", Resolution: "1280x800"}, true)
-	t.Cleanup(a.aspectLock.Close)
+	t.Cleanup(a.display.aspectLock.Close)
 	dir := fixture().Dir
 	key := vmKey(displayFixtureVM)
 
@@ -237,7 +237,7 @@ func TestApplyLockAspectRatioPendingWhenClientSnapInactive(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []PendingChange{{Field: "lock_aspect_ratio", From: "false", To: "true"}}
-	if got := a.pendingChanges[key]; !slices.Equal(got, want) {
+	if got := a.vm.pendingChanges[key]; !slices.Equal(got, want) {
 		t.Fatalf("pending after enable without active client snap = %v, want %v", got, want)
 	}
 	// Turning it back off clears the pending change cleanly.
@@ -245,7 +245,7 @@ func TestApplyLockAspectRatioPendingWhenClientSnapInactive(t *testing.T) {
 	if err := a.ApplyVMSettings(reims.SetOpts{Name: displayFixtureVM, LockAspectRatio: &disable}); err != nil {
 		t.Fatal(err)
 	}
-	if got := a.pendingChanges[key]; len(got) != 0 {
+	if got := a.vm.pendingChanges[key]; len(got) != 0 {
 		t.Fatalf("pending after revert to false = %v, want empty", got)
 	}
 	// Re-enable, then once Windows sync activates the client snap target, the pending enable clears.
@@ -254,10 +254,10 @@ func TestApplyLockAspectRatioPendingWhenClientSnapInactive(t *testing.T) {
 	}
 	if runtime.GOOS == "windows" {
 		pid := 42
-		a.lastVMs = []driver.VMListItem{{Name: displayFixtureVM, Dir: dir, DriverID: driver.BuiltinReimsMacOSDriverID, PID: &pid, State: "running"}}
+		a.vm.lastVMs = []driver.VMListItem{{Name: displayFixtureVM, Dir: dir, DriverID: driver.BuiltinReimsMacOSDriverID, PID: &pid, State: "running"}}
 		active := a.syncAspectLockTargets()
-		if !active[key] || len(a.pendingChanges[key]) != 0 {
-			t.Fatalf("after client snap activation: active=%t pending=%v, want active=true and empty pending", active[key], a.pendingChanges[key])
+		if !active[key] || len(a.vm.pendingChanges[key]) != 0 {
+			t.Fatalf("after client snap activation: active=%t pending=%v, want active=true and empty pending", active[key], a.vm.pendingChanges[key])
 		}
 	}
 }

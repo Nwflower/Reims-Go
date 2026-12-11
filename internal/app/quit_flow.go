@@ -19,6 +19,17 @@ func (a *App) beginVMStart() (func(), error) {
 	return a.beginVMStartLocked()
 }
 
+func (a *App) beginVMStartGuarded(guard *controlResumeGuard) (func(), error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if guard != nil {
+		if err := a.verifyControlResumeGuardLocked(guard); err != nil {
+			return nil, err
+		}
+	}
+	return a.beginVMStartLocked()
+}
+
 func (a *App) beginVMCreate() (context.Context, func(), error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()

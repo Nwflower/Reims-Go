@@ -117,7 +117,8 @@ type Registry struct {
 	vmTemplates        []VMTemplateContribution
 	runtimeSources     []RuntimeSourceContribution
 	runtimeKinds       map[string]RuntimeKindContribution
-	guestDrivers       map[string]any // holds driver.Driver without circular imports
+	guestDrivers       map[string]any    // holds driver.Driver without circular imports
+	guestDriverOwners  map[string]string // driverID -> registering pluginID
 	downloaders        map[string]RegisteredDownloader
 	hooks              *HookBus
 	commands           map[string]RegisteredCommand
@@ -144,6 +145,7 @@ func NewRegistry(logger func(source, line string)) *Registry {
 		locales:            make(map[string][]LocaleContribution),
 		runtimeKinds:       make(map[string]RuntimeKindContribution),
 		guestDrivers:       make(map[string]any),
+		guestDriverOwners:  make(map[string]string),
 		downloaders:        make(map[string]RegisteredDownloader),
 		commands:           make(map[string]RegisteredCommand),
 		inProcessEndpoints: make(map[string]InProcessEndpoint),

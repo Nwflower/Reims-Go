@@ -492,3 +492,13 @@ func (a *App) beginAutoInstallSessionGuarded(
 	a.emitStateChangedEvent()
 	return watchCtx, watchGen, watchCtx != nil, nil
 }
+
+func (a *App) rollbackAutoInstallStart(mgr *plugin.Manager, pluginID string, vm driver.VMInfo, secretSetting string, ephemeralToken, phaseToken uint64, reason string, guard *controlResumeGuard) {
+	vmKeyStr := vm.Ref().Key()
+	if secretSetting != "" && a.verifyControlResumeGuard(guard) == nil {
+		_ = mgr.SetSettings(pluginID, vmKeyStr, map[string]any{secretSetting: ""})
+	}
+	_ = a.stopAgentSessionGuarded(mgr, vm.DriverID, vm.Name, guard)
+	a.revokeEphemeralVMAccessGuarded(pluginID, vmKeyStr, ephemeralToken, guard)
+	a.revokeProtectedPhaseGuarded(mgr, pluginID, vmKeyStr, reason, phaseToken, guard)
+}

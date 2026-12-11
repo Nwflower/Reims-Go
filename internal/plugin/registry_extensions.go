@@ -314,12 +314,23 @@ func (r *Registry) RegisterGuestDriver(sc *Scope, driverID string, drv any) {
 	if driverID == "" || drv == nil {
 		return
 	}
+	owner := ""
+	if sc != nil {
+		owner = sc.PluginID()
+	}
 	r.mu.Lock()
 	r.guestDrivers[driverID] = drv
+	if r.guestDriverOwners == nil {
+		r.guestDriverOwners = make(map[string]string)
+	}
+	r.guestDriverOwners[driverID] = owner
 	r.mu.Unlock()
 	sc.OnDispose(func() {
 		r.mu.Lock()
-		delete(r.guestDrivers, driverID)
+		if r.guestDriverOwners[driverID] == owner {
+			delete(r.guestDrivers, driverID)
+			delete(r.guestDriverOwners, driverID)
+		}
 		r.mu.Unlock()
 	})
 }
@@ -329,6 +340,15 @@ func (r *Registry) GuestDriver(driverID string) (any, bool) {
 	drv, ok := r.guestDrivers[driverID]
 	r.mu.RUnlock()
 	return drv, ok
+}
+
+// GuestDriverOwner returns the plugin ID that currently owns the registered
+// guest driver for driverID.
+func (r *Registry) GuestDriverOwner(driverID string) (string, bool) {
+	r.mu.RLock()
+	owner, ok := r.guestDriverOwners[driverID]
+	r.mu.RUnlock()
+	return owner, ok
 }
 
 func (r *Registry) GuestDrivers() map[string]any {

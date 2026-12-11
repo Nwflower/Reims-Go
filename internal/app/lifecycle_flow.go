@@ -115,7 +115,7 @@ func (a *App) startVMGuarded(driverID, name string, guard *controlResumeGuard) e
 		}
 	}
 	if vm.State == "suspended" {
-		return a.ResumeVM(vm.DriverID, vm.Name)
+		return a.resumeVMGuarded(vm.DriverID, vm.Name, guard)
 	}
 	return a.withComputerUseVM(context.Background(), vm.Directory, func(ctx context.Context) error {
 		if err := a.verifyControlResumeGuard(guard); err != nil {

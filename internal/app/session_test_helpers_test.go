@@ -43,3 +43,24 @@ func (a *App) setAgentSessionAutoInstallConfig(vmKey, pluginID, mode, secretSett
 func (a *App) startAutoInstallSessionWatch(vmKey, pluginID string) (context.Context, uint64, bool) {
 	return a.startAutoInstallSessionWatchGuarded(vmKey, pluginID, nil)
 }
+
+func (a *App) beginAgentSession(mgr *plugin.Manager, pluginID string, vm driver.VMInfo, label, stage, takeoverPolicy string, ephemeral bool) {
+	_ = a.beginAgentSessionGuarded(mgr, pluginID, vm, label, stage, takeoverPolicy, ephemeral, nil)
+}
+
+func (a *App) endAgentSession(mgr *plugin.Manager, pluginID, vmKey, reason string) {
+	a.sessions.mu.Lock()
+	sess := a.sessions.active[vmKey]
+	if sess == nil || (pluginID != "" && sess.pluginID != pluginID) {
+		a.sessions.mu.Unlock()
+		return
+	}
+	delete(a.sessions.active, vmKey)
+	completed := strings.EqualFold(strings.TrimSpace(sess.status), "completed")
+	if sess.ephemeralGrant {
+		a.deleteEphemeralVMAccessTokenLocked(sess.pluginID, vmKey, sess.ephemeralToken)
+	}
+	a.sessions.mu.Unlock()
+
+	a.finalizeEndedAgentSession(mgr, sess, vmKey, reason, completed)
+}

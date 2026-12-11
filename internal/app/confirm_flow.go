@@ -196,12 +196,14 @@ func (a *App) requestHostConfirmGuarded(ctx context.Context, broker *plugin.Brok
 	}
 
 	ch := make(chan ConfirmResolution, 1)
+	a.confirm.dispatchMu.Lock()
 	a.confirm.mu.Lock()
 	if guard != nil {
 		a.mu.Lock()
 		if gerr := a.verifyControlResumeGuardLocked(guard); gerr != nil {
 			a.mu.Unlock()
 			a.confirm.mu.Unlock()
+			a.confirm.dispatchMu.Unlock()
 			return ConfirmResolution{}, gerr
 		}
 		if a.confirm.pending == nil {
@@ -221,6 +223,14 @@ func (a *App) requestHostConfirmGuarded(ctx context.Context, broker *plugin.Brok
 	}
 	a.confirm.mu.Unlock()
 
+	if emit != nil {
+		emit(prompt)
+	} else {
+		a.showMainWindow()
+		a.emit("reims:confirm-request", prompt)
+	}
+	a.confirm.dispatchMu.Unlock()
+
 	dismissed := false
 	clearPrompt := func(reason string) {
 		a.confirm.mu.Lock()
@@ -237,13 +247,6 @@ func (a *App) requestHostConfirmGuarded(ctx context.Context, broker *plugin.Brok
 		}
 	}
 	defer clearPrompt("canceled")
-
-	if emit != nil {
-		emit(prompt)
-	} else {
-		a.showMainWindow()
-		a.emit("reims:confirm-request", prompt)
-	}
 
 	timer := time.NewTimer(confirmPromptTimeout)
 	defer timer.Stop()
@@ -300,6 +303,8 @@ func (a *App) ResolveConfirmRequest(id string, approved bool, durationMinutes in
 }
 
 func (a *App) cancelPendingConfirmations() {
+	a.confirm.dispatchMu.Lock()
+	defer a.confirm.dispatchMu.Unlock()
 	a.confirm.mu.Lock()
 	pending := a.confirm.pending
 	a.confirm.pending = nil
@@ -483,6 +488,7 @@ func (a *App) authorizeProtectedPhase(ctx context.Context, mgr *plugin.Manager, 
 		reg = mgr.Registry()
 	}
 
+	guard := a.capturePluginGenGuard(mgr)
 	now := time.Now()
 	key := phaseGrantKey{pluginID: pluginID, vmKey: vmKeyStr}
 	a.confirm.mu.Lock()
@@ -510,12 +516,11 @@ func (a *App) authorizeProtectedPhase(ctx context.Context, mgr *plugin.Manager, 
 	}
 	if exists && g.denied && !blocking {
 		if a.hasActiveAgentSessionOwnedBy(vmKeyStr, pluginID) {
-			a.handlePluginPermissionDeniedForVM(mgr, pluginID, vmKeyStr, vm.Name, "confirmation_denied")
+			a.handlePluginPermissionDeniedForVMGuarded(mgr, pluginID, vmKeyStr, vm.Name, "confirmation_denied", guard)
 		}
 		return a.computerUseHostError("confirmation_denied", "err.computer_use.phase_denied", i18n.Vars{"name": vm.Name})
 	}
 
-	guard := a.capturePluginGenGuard(mgr)
 	prompt := a.buildProtectedPhasePrompt(pluginID, vm, phase, preferUntilExit)
 	if blocking {
 		res, err := a.requestHostConfirmGuarded(ctx, broker, reg, pluginID, prompt, guard)

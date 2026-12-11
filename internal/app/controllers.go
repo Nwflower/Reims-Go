@@ -125,6 +125,7 @@ type displayInputController struct {
 // confirmController owns host confirmation prompts and protected-phase grants
 // (confirm_flow.go). Zero-value safe.
 type confirmController struct {
+	dispatchMu             sync.Mutex
 	mu                     sync.Mutex
 	pending                map[string]chan ConfirmResolution
 	seq                    uint64

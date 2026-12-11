@@ -374,14 +374,17 @@ func (m *Manager) StopSupervisors() {
 }
 
 // Close shuts down all active plugins and Sidecar supervisors cleanly and
-// fences off any further state.json writes from stale callers.
+// fences off any further state.json writes from stale callers. DisposeAll runs
+// before marking m.closed=true so plugin teardown callbacks (such as clearing
+// temporary auto-install credentials) can still persist their cleanup while
+// this manager remains the sole owner of plugins/state.json.
 func (m *Manager) Close() {
 	if m == nil {
 		return
 	}
+	m.registry.DisposeAll()
+	m.StopSupervisors()
 	m.mu.Lock()
 	m.closed = true
 	m.mu.Unlock()
-	m.registry.DisposeAll()
-	m.StopSupervisors()
 }

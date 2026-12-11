@@ -400,7 +400,62 @@ func main() {
 		t.Fatalf("checkExternalDriversStopped with missing Phase 1 driver ID err = %v, want E_DATAROOT_VM_INVENTORY", err)
 	}
 
-	// Part 2b: Corrupt the driver's plugin.json; Phase 3 must fail closed with
+	// Part 2b: Restore the original driver manifest and register a SECOND
+	// external plugin claiming the exact same guestDriver ID; Phase 3 must fail
+	// closed with E_DATAROOT_VM_INVENTORY on driver ownership collision.
+	if err := os.WriteFile(drvManifestPath, drvManifest, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dupDir := filepath.Join(base, "ext-driver-dup")
+	if err := os.MkdirAll(filepath.Join(dupDir, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dupDir, "bin", binName), binBytes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dupManifest, _ := json.MarshalIndent(map[string]any{
+		"schema":      1,
+		"id":          "community.test.dupdriver",
+		"version":     "1.0.0",
+		"name":        map[string]string{"en-US": "Duplicate Driver"},
+		"description": map[string]string{"en-US": "Claims same driver ID"},
+		"tier":        "sidecar",
+		"entry":       map[string]string{"sidecar": "bin/" + binName},
+		"permissions": []string{"driver:vm", "process:spawn"},
+		"contributes": map[string]any{
+			"guestDrivers": []map[string]any{{
+				"id":           "community.test.corruptdriver.vm",
+				"name":         map[string]string{"en-US": "Shadowed VM"},
+				"runtimeKind":  "external",
+				"capabilities": []string{"lifecycle"},
+			}},
+		},
+	}, "", "  ")
+	if err := os.WriteFile(filepath.Join(dupDir, "plugin.json"), dupManifest, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dupMgr, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: source, HostVersion: "0.3.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dupMgr.LinkDev(context.Background(), dupDir); err != nil {
+		dupMgr.Close()
+		t.Fatal(err)
+	}
+	if err := dupMgr.Enable(context.Background(), "community.test.dupdriver", true); err != nil {
+		dupMgr.Close()
+		t.Fatal(err)
+	}
+	dupMgr.MarkBootComplete()
+	dupMgr.Close()
+
+	err = a.checkExternalDriversStopped(context.Background(), i18n.EnUS, cfg, reqDrivers, false)
+	coded = nil
+	if !errors.As(err, &coded) || coded.Code != "E_DATAROOT_VM_INVENTORY" {
+		t.Fatalf("checkExternalDriversStopped with duplicate driver ID err = %v, want E_DATAROOT_VM_INVENTORY", err)
+	}
+
+	// Part 2c: Corrupt the driver's plugin.json; Phase 3 must fail closed with
 	// E_DATAROOT_VM_INVENTORY and still never start the non-driver plugin.
 	if err := os.WriteFile(drvManifestPath, []byte("{corrupt"), 0o600); err != nil {
 		t.Fatal(err)

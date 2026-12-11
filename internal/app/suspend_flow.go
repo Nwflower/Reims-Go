@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/control"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/i18n"
@@ -71,11 +72,18 @@ func (a *App) SuspendVM(driverID, name string) error {
 
 // ResumeVM restores a suspended VM with its original media and devices.
 func (a *App) ResumeVM(driverID, name string) error {
-	release, err := a.beginVMStart()
+	return a.resumeVMGuarded(driverID, name, nil)
+}
+
+func (a *App) resumeVMGuarded(driverID, name string, guard *controlResumeGuard) error {
+	release, err := a.beginVMStartGuarded(guard)
 	if err != nil {
 		return err
 	}
 	defer release()
+	if err := a.verifyControlResumeGuard(guard); err != nil {
+		return err
+	}
 	svc, err := a.requireLifecycleService()
 	if err != nil {
 		return err
@@ -84,6 +92,14 @@ func (a *App) ResumeVM(driverID, name string) error {
 	_, vm, err := svc.Resolve(ctx, driverID, name)
 	if err != nil {
 		return err
+	}
+	if guard != nil {
+		if (guard.vmRef.Name != "" && vm.Ref() != guard.vmRef) || (guard.vmDir != "" && !sameDataRoot(vm.Directory, guard.vmDir)) {
+			return control.ErrHostNotReady
+		}
+		if err := a.verifyControlResumeGuard(guard); err != nil {
+			return err
+		}
 	}
 	ref := vm.Ref()
 	key := ref.Key()
@@ -112,6 +128,9 @@ func (a *App) ResumeVM(driverID, name string) error {
 	w := vmstart.LineWriter(func(line string) { a.emitVMLogForDriver(ref.DriverID, ref.Name, line) })
 	var result driver.StartResult
 	err = a.withComputerUseVM(ctx, vm.Directory, func(operationCtx context.Context) error {
+		if err := a.verifyControlResumeGuard(guard); err != nil {
+			return err
+		}
 		if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
 			a.beginAspectLockLaunch(key)
 		}

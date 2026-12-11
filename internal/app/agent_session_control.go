@@ -203,23 +203,6 @@ func (a *App) abortAgentSessionsForPluginPermissionDenial(mgr *plugin.Manager, p
 	}
 }
 
-func (a *App) endAgentSession(mgr *plugin.Manager, pluginID, vmKey, reason string) {
-	a.sessions.mu.Lock()
-	sess := a.sessions.active[vmKey]
-	if sess == nil || (pluginID != "" && sess.pluginID != pluginID) {
-		a.sessions.mu.Unlock()
-		return
-	}
-	delete(a.sessions.active, vmKey)
-	completed := strings.EqualFold(strings.TrimSpace(sess.status), "completed")
-	if sess.ephemeralGrant {
-		a.deleteEphemeralVMAccessTokenLocked(sess.pluginID, vmKey, sess.ephemeralToken)
-	}
-	a.sessions.mu.Unlock()
-
-	a.finalizeEndedAgentSession(mgr, sess, vmKey, reason, completed)
-}
-
 func (a *App) finalizeEndedAgentSession(mgr *plugin.Manager, sess *agentSession, vmKey, reason string, completed bool) {
 	sess.cancel()
 	if mgr == nil {

@@ -165,6 +165,18 @@ func (a *App) checkExternalDriversStopped(ctx context.Context, loc i18n.Locale, 
 	if len(extDrivers) == 0 {
 		return nil
 	}
+	// Fail closed before Reconcile if two enabled external plugins declare the
+	// same guestDriver ID (registration collision could shadow an active driver).
+	declaredOwner := make(map[string]string)
+	for pid, driverIDs := range extDrivers {
+		for _, did := range driverIDs {
+			if prevOwner, dup := declaredOwner[did]; dup && prevOwner != pid {
+				return i18n.NewCodedError(loc, "E_DATAROOT_VM_INVENTORY", "err.dataroot.inventory", nil,
+					errors.New("external guest driver "+did+" claimed by multiple plugins ("+prevOwner+", "+pid+") during Phase 3 migration verification"))
+			}
+			declaredOwner[did] = pid
+		}
+	}
 	tmpMgr.Registry().Reconcile(ctx)
 	for pid, driverIDs := range extDrivers {
 		if st := tmpMgr.Registry().StateOf(pid); st != plugin.StateActive {
@@ -172,9 +184,10 @@ func (a *App) checkExternalDriversStopped(ctx context.Context, loc i18n.Locale, 
 				errors.New("external guest driver "+pid+" could not be verified (state: "+string(st)+")"))
 		}
 		for _, did := range driverIDs {
-			if _, ok := tmpMgr.Registry().GuestDriver(did); !ok {
+			owner, ok := tmpMgr.Registry().GuestDriverOwner(did)
+			if !ok || owner != pid {
 				return i18n.NewCodedError(loc, "E_DATAROOT_VM_INVENTORY", "err.dataroot.inventory", nil,
-					errors.New("external guest driver "+did+" (plugin "+pid+") did not register in Phase 3"))
+					errors.New("external guest driver "+did+" registration owner mismatch in Phase 3 (got "+owner+", want "+pid+")"))
 			}
 		}
 	}

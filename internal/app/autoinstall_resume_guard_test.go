@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/control"
@@ -469,8 +471,158 @@ func TestStaleDenialAndLateConfirmEnqueueCannotAffectNewGeneration(t *testing.T)
 		t.Fatalf("gen-2 phase grant corrupted by stale denial: (%+v, %v)", g, ok)
 	}
 
-	// Stale Gen 1 cold-start must be rejected before starting a VM in Gen 2.
+	// Stale Gen 1 cold-start, REIMSPROV lock, resume, and reverse-RPC session begin must all be rejected.
 	if err := a.startVMGuarded(vm.DriverID, vm.Name, guard1); !errors.Is(err, control.ErrHostNotReady) {
 		t.Fatalf("stale gen-1 startVMGuarded err = %v, want ErrHostNotReady", err)
+	}
+	if _, err := a.beginVMStartGuarded(guard1); !errors.Is(err, control.ErrHostNotReady) {
+		t.Fatalf("stale gen-1 beginVMStartGuarded err = %v, want ErrHostNotReady", err)
+	}
+	if err := a.resumeVMGuarded(vm.DriverID, vm.Name, guard1); !errors.Is(err, control.ErrHostNotReady) {
+		t.Fatalf("stale gen-1 resumeVMGuarded err = %v, want ErrHostNotReady", err)
+	}
+	if err := a.beginAgentSessionGuarded(mgr1, "test.auto", vm, "Gen1", "stage1", "lock", true, guard1); !errors.Is(err, control.ErrHostNotReady) {
+		t.Fatalf("stale gen-1 beginAgentSessionGuarded err = %v, want ErrHostNotReady", err)
+	}
+	a.sessions.mu.Lock()
+	sessLabel := a.sessions.active[vmKeyStr].label
+	a.sessions.mu.Unlock()
+	if sessLabel != "Gen2" {
+		t.Fatalf("gen-2 session label = %q after stale gen-1 beginAgentSessionGuarded, want Gen2", sessLabel)
+	}
+}
+
+// TestManagerCloseWipesTempSecretBeforeFencingStateWrites proves that
+// Manager.Close() runs DisposeAll (allowing stopAgentSessionsForInactivePlugins
+// to erase temporary DPAPI passwords to plugins/state.json) BEFORE marking the
+// manager closed and rejecting any later stale SetSettings writes.
+func TestManagerCloseWipesTempSecretBeforeFencingStateWrites(t *testing.T) {
+	root := t.TempDir()
+	mgr1, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: root, HostVersion: "0.3.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const pid = "test.autoinstall.secret"
+	if err := mgr1.Registry().Register(plugin.PluginDef{
+		Manifest: plugin.Manifest{
+			Schema:  1,
+			ID:      pid,
+			Version: "1.0.0",
+			Name:    plugin.LocalizedText{EnUS: "Temp Secret Plugin"},
+			Settings: &plugin.SettingsSchema{
+				Scope: "vm",
+				Properties: map[string]plugin.SettingProperty{
+					"account_password": {Type: "string", Secret: true},
+				},
+			},
+		},
+		Source:  plugin.SourceBuiltin,
+		Trust:   plugin.TrustOfficial,
+		Desired: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mgr1.Registry().Reconcile(context.Background())
+
+	a := &App{
+		cfg:       &config.Config{DataRoot: root, Locale: i18n.EnUS},
+		pluginMgr: mgr1,
+	}
+	mgr1.Registry().OnChange(func() {
+		a.stopAgentSessionsForInactivePlugins(mgr1)
+	})
+
+	vm := driver.VMInfo{DriverID: driver.BuiltinReimsMacOSDriverID, Name: "tahoe", Directory: t.TempDir()}
+	vmKeyStr := vm.Ref().Key()
+	if err := mgr1.SetSettings(pid, vmKeyStr, map[string]any{"account_password": "TempPass123!"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.beginAutoInstallStartedSessionGuarded(mgr1, pid, vm, "Auto", "stage1", "full", "account_password", false, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Close mgr1 (as shutdownPluginsLocked does during reload) and open mgr2 on the same root.
+	mgr1.Close()
+
+	mgr2, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: root, HostVersion: "0.3.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr2.Close()
+	if got := mgr2.GetSettings(pid, vmKeyStr, false)["account_password"]; got != "" && got != nil {
+		t.Fatalf("temporary password survived Manager.Close reload: got %v, want empty", got)
+	}
+	if err := mgr1.SetSettings(pid, vmKeyStr, map[string]any{"account_password": "stale"}); !errors.Is(err, plugin.ErrManagerClosed) {
+		t.Fatalf("post-Close mgr1.SetSettings err = %v, want ErrManagerClosed", err)
+	}
+}
+
+// TestConfirmEmitAndCancelPendingConfirmationsNeverReorder proves that
+// cancelPendingConfirmations is strictly serialized with prompt emission via
+// confirm.dispatchMu so a dismiss event can never overtake its request event.
+func TestConfirmEmitAndCancelPendingConfirmationsNeverReorder(t *testing.T) {
+	a := &App{cfg: &config.Config{DataRoot: t.TempDir(), Locale: i18n.EnUS}}
+	var (
+		mu      sync.Mutex
+		events  []string
+		emitHit = make(chan struct{})
+		release = make(chan struct{})
+	)
+	a.confirm.emit = func(p ConfirmPrompt) {
+		close(emitHit)
+		<-release
+		mu.Lock()
+		events = append(events, "emit:"+p.ID)
+		mu.Unlock()
+	}
+	a.confirm.dismiss = func(id, reason string) {
+		mu.Lock()
+		events = append(events, "dismiss:"+id+":"+reason)
+		mu.Unlock()
+	}
+
+	reqDone := make(chan ConfirmResolution, 1)
+	go func() {
+		res, _ := a.requestHostConfirm(context.Background(), nil, nil, "test.auto", ConfirmPrompt{Kind: "protected_phase"})
+		reqDone <- res
+	}()
+
+	select {
+	case <-emitHit:
+	case <-time.After(2 * time.Second):
+		t.Fatal("confirm emit did not start")
+	}
+
+	cancelDone := make(chan struct{})
+	go func() {
+		a.cancelPendingConfirmations()
+		close(cancelDone)
+	}()
+
+	// Give cancelPendingConfirmations a moment to block on dispatchMu, then release emit.
+	time.Sleep(30 * time.Millisecond)
+	close(release)
+
+	select {
+	case <-cancelDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancelPendingConfirmations did not finish")
+	}
+	select {
+	case res := <-reqDone:
+		if res.Approved || res.Reason != "canceled" {
+			t.Fatalf("requestHostConfirm res = %+v, want canceled", res)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("requestHostConfirm did not exit after cancel")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(events) < 2 {
+		t.Fatalf("expected emit followed by dismiss, got %v", events)
+	}
+	if events[0] != "emit:confirm-1" || events[1] != "dismiss:confirm-1:canceled" {
+		t.Fatalf("confirm events reordered: got %v, want [emit:confirm-1 dismiss:confirm-1:canceled ...]", events)
 	}
 }

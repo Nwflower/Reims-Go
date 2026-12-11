@@ -255,16 +255,27 @@ func (a *App) beforeClose(ctx context.Context) bool {
 }
 
 func (a *App) shutdown(ctx context.Context) {
-	// Step 1: Stop intake and mark shutting down before draining connections or
-	// tearing down subsystems so concurrent reloads cannot resurrect services.
+	// Step 1: Stop intake, mark shutting down, and cancel any in-flight plugin
+	// initialization BEFORE acquiring pluginLifecycleMu so a stuck driver RPC
+	// during init can never wedge shutdown.
 	a.mu.Lock()
 	a.shell.shuttingDown = true
 	a.display.inputShuttingDown = true
 	stopPoll := a.vm.stopPoll
 	a.vm.stopPoll = nil
+	initCancel := a.shell.initCancel
+	a.shell.initCancel = nil
+	initMgr := a.shell.initPluginMgr
+	a.shell.initPluginMgr = nil
 	a.mu.Unlock()
 	if stopPoll != nil {
 		stopPoll()
+	}
+	if initCancel != nil {
+		initCancel()
+	}
+	if initMgr != nil {
+		initMgr.Close()
 	}
 
 	// Step 2: Drain and close the control server before shutting down plugins

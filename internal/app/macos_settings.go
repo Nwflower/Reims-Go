@@ -170,10 +170,7 @@ func (a *App) ApplyVMSettings(opts reims.SetOpts) (err error) {
 	clientSnapActive := activeAspectLocks[key]
 	a.mu.Lock()
 	if diffs := pendingVMSettingsChanges(outcome, opts, nativeAspectLock, aspectLockStarting, clientSnapActive); len(diffs) > 0 {
-		a.vm.pendingChanges[key] = mergePendingChanges(a.vm.pendingChanges[key], diffs)
-		if len(a.vm.pendingChanges[key]) == 0 {
-			delete(a.vm.pendingChanges, key)
-		}
+		a.vm.setPendingChanges(key, mergePendingChanges(a.vm.pendingChanges[key], diffs))
 	}
 	pendingCount := len(a.vm.pendingChanges[key])
 	a.mu.Unlock()

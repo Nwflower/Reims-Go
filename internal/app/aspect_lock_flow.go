@@ -170,11 +170,7 @@ func (a *App) setPendingAspectLockLocked(key string, enabled bool) {
 		return
 	}
 	pending := mergePendingChanges(a.vm.pendingChanges[key], []PendingChange{newPendingAspectLock(enabled)})
-	if len(pending) == 0 {
-		delete(a.vm.pendingChanges, key)
-	} else {
-		a.vm.pendingChanges[key] = pending
-	}
+	a.vm.setPendingChanges(key, pending)
 }
 
 func (a *App) syncAspectLockTargets() map[string]bool {
@@ -230,11 +226,7 @@ func (a *App) clearPendingAspectLockEnableLocked(key string) {
 	for _, change := range existing {
 		if change.Field == "lock_aspect_ratio" && change.From == "false" && change.To == "true" {
 			pending := mergePendingChanges(existing, []PendingChange{{Field: "lock_aspect_ratio", From: "false", To: "false"}})
-			if len(pending) == 0 {
-				delete(a.vm.pendingChanges, key)
-			} else {
-				a.vm.pendingChanges[key] = pending
-			}
+			a.vm.setPendingChanges(key, pending)
 			return
 		}
 	}

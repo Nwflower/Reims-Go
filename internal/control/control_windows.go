@@ -36,6 +36,11 @@ type connState struct {
 	draining bool
 }
 
+type serverHooks struct {
+	afterAccept       func()
+	afterDrainClosing func()
+}
+
 type Server struct {
 	listener net.Listener
 	handler  Handler
@@ -50,15 +55,15 @@ type Server struct {
 	connWG      sync.WaitGroup
 	listenerEnd sync.Once
 	listenerErr error
-	closeOnce   sync.Once
-	afterAccept func() // unexported test seam for Accept-vs-Close races
+	transportOp sync.Once
+	hooks       serverHooks
 }
 
 func ListenWithOptions(pipeName string, handler Handler, options Options) (*Server, error) {
-	return listenWithOptions(pipeName, handler, options, nil)
+	return listenWithHooks(pipeName, handler, options, serverHooks{})
 }
 
-func listenWithOptions(pipeName string, handler Handler, options Options, afterAccept func()) (*Server, error) {
+func listenWithHooks(pipeName string, handler Handler, options Options, hooks serverHooks) (*Server, error) {
 	if handler == nil {
 		return nil, errors.New("control handler is required")
 	}
@@ -78,12 +83,12 @@ func listenWithOptions(pipeName string, handler Handler, options Options, afterA
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
-		listener:    listener,
-		handler:     handler,
-		options:     options,
-		cancel:      cancel,
-		conns:       make(map[net.Conn]*connState),
-		afterAccept: afterAccept,
+		listener: listener,
+		handler:  handler,
+		options:  options,
+		cancel:   cancel,
+		conns:    make(map[net.Conn]*connState),
+		hooks:    hooks,
 	}
 	s.acceptWG.Add(1)
 	go s.acceptLoop(ctx)
@@ -108,8 +113,8 @@ func (s *Server) acceptLoop(ctx context.Context) {
 		if err != nil {
 			return
 		}
-		if hook := s.afterAccept; hook != nil {
-			hook()
+		if s.hooks.afterAccept != nil {
+			s.hooks.afterAccept()
 		}
 		s.mu.Lock()
 		if s.closing || s.closed {
@@ -136,10 +141,18 @@ func (s *Server) serveConn(serverCtx context.Context, cs *connState) {
 	}()
 
 	session := newSessionID()
+	if s.options.OnSessionStart != nil && session != "" {
+		s.options.OnSessionStart(session)
+	}
+	defer func() {
+		if s.options.OnSessionClose != nil && session != "" {
+			s.options.OnSessionClose(session)
+		}
+	}()
 	connCtx, cancel := context.WithCancel(WithSession(serverCtx, session))
 	defer cancel()
 	// Only the read loop below writes targets; the deferred report runs after
-	// every handler has returned.
+	// every handler has returned and before OnSessionClose.
 	targets := make(map[Target]struct{})
 	defer func() {
 		if s.options.OnSessionEnd == nil || session == "" || len(targets) == 0 {
@@ -261,10 +274,48 @@ func writeResponse(writer *bufio.Writer, response Response) error {
 	return writer.Flush()
 }
 
+// forceCloseTransport stops accepting connections, cancels all handler
+// contexts, and closes every registered pipe without waiting for stuck
+// handlers that ignore context cancellation.
+func (s *Server) forceCloseTransport() {
+	s.transportOp.Do(func() {
+		s.mu.Lock()
+		s.closing = true
+		s.closed = true
+		s.mu.Unlock()
+
+		s.cancel()
+		_ = s.closeListener()
+		// Wait for acceptLoop to finish so s.conns is frozen and no new
+		// connWG.Add can race with connWG.Wait.
+		s.acceptWG.Wait()
+
+		s.mu.Lock()
+		conns := make([]net.Conn, 0, len(s.conns))
+		for conn := range s.conns {
+			conns = append(conns, conn)
+		}
+		s.mu.Unlock()
+		for _, conn := range conns {
+			_ = conn.Close()
+		}
+	})
+}
+
 // Drain stops accepting new connections and new requests on existing
 // connections, immediately wakes idle connection read loops, and waits for
-// already-accepted handlers to finish until ctx expires. If ctx expires before
-// handlers finish, Drain escalates to a hard Close and returns ctx.Err().
+// already-accepted handlers to finish until ctx expires.
+//
+// Client contract once Drain begins:
+//   - Any request already read by the server's read loop before the read
+//     deadline fires receives an explicit ErrHostShuttingDown error response.
+//   - Idle connections are closed immediately; active connections exit their
+//     read loop via read deadline so unread follow-up requests observe pipe
+//     closure/EOF while already-accepted handlers flush their responses.
+//   - If ctx expires before all handlers finish, Drain force-closes the
+//     transport (canceling handler contexts and closing all pipes) and returns
+//     ctx.Err() promptly without blocking indefinitely on a handler that
+//     ignores cancellation.
 func (s *Server) Drain(ctx context.Context) error {
 	if s == nil {
 		return nil
@@ -272,6 +323,10 @@ func (s *Server) Drain(ctx context.Context) error {
 	s.mu.Lock()
 	s.closing = true
 	s.mu.Unlock()
+
+	if s.hooks.afterDrainClosing != nil {
+		s.hooks.afterDrainClosing()
+	}
 
 	listenerErr := s.closeListener()
 	// Wait for acceptLoop to stop before inspecting conns so no newly accepted
@@ -309,41 +364,21 @@ func (s *Server) Drain(ctx context.Context) error {
 
 	select {
 	case <-done:
-		_ = s.Close()
+		s.forceCloseTransport()
 		return listenerErr
 	case <-ctx.Done():
-		_ = s.Close()
-		<-done
+		s.forceCloseTransport()
 		return ctx.Err()
 	}
 }
 
+// Close force-closes the transport and waits for all connection goroutines and
+// OnSessionEnd/OnSessionClose callbacks to exit.
 func (s *Server) Close() error {
 	if s == nil {
 		return nil
 	}
-	s.closeOnce.Do(func() {
-		s.mu.Lock()
-		s.closing = true
-		s.closed = true
-		s.mu.Unlock()
-
-		s.cancel()
-		_ = s.closeListener()
-		// Wait for acceptLoop to finish so s.conns is frozen and no new
-		// connWG.Add can race with connWG.Wait below.
-		s.acceptWG.Wait()
-
-		s.mu.Lock()
-		conns := make([]net.Conn, 0, len(s.conns))
-		for conn := range s.conns {
-			conns = append(conns, conn)
-		}
-		s.mu.Unlock()
-		for _, conn := range conns {
-			_ = conn.Close()
-		}
-		s.connWG.Wait()
-	})
+	s.forceCloseTransport()
+	s.connWG.Wait()
 	return s.listenerErr
 }

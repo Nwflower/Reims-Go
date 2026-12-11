@@ -466,7 +466,11 @@ func (a *App) GetAutoInstallStatus(pluginID, driverID, vmName string) (map[strin
 }
 
 func (a *App) autoInstallResumeVM(driverID, vmName string) (driver.VMInfo, error) {
-	vm, err := a.resolveVMInfo(driverID, vmName)
+	return a.autoInstallResumeVMContext(context.Background(), driverID, vmName)
+}
+
+func (a *App) autoInstallResumeVMContext(ctx context.Context, driverID, vmName string) (driver.VMInfo, error) {
+	vm, err := a.resolveVMInfoContext(ctx, driverID, vmName)
 	if err != nil {
 		// An explicit driver can resume from its saved checkpoint. A bare
 		// name must resolve before granting access to any particular VM.
@@ -497,7 +501,7 @@ func (a *App) resumeAutoInstallFromControl(ctx context.Context, pluginID, driver
 			}
 		}
 	}
-	vmInfo, err := a.autoInstallResumeVM(driverID, vmName)
+	vmInfo, err := a.autoInstallResumeVMContext(ctx, driverID, vmName)
 	if err != nil {
 		return nil, err
 	}

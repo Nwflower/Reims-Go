@@ -4,12 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/control"
 	"github.com/Nwflower/reims-go/internal/dataroot"
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/i18n"
+	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
 	"github.com/Nwflower/reims-go/internal/plugin"
 )
 
@@ -123,15 +129,17 @@ func TestControlSessionGenerationIsolationAcrossReload(t *testing.T) {
 	}
 	a.shell.controlGen = 1
 
-	// Bind an existing control session to generation 1.
+	// Bind two sessions at accept time (one active, one completely idle before reload).
+	a.handleControlSessionStart("sess-gen-1")
+	a.handleControlSessionStart("sess-idle-gen-1")
 	sessCtx := control.WithSession(context.Background(), "sess-gen-1")
-	_, _ = a.handleControlRequest(sessCtx, "test.plugin", "mcp", json.RawMessage(`{}`))
+	idleCtx := control.WithSession(context.Background(), "sess-idle-gen-1")
 
 	a.mu.Lock()
-	boundGen, ok := a.shell.controlSessionGens["sess-gen-1"]
+	boundGen, ok := a.shell.controlSessionGens["sess-idle-gen-1"]
 	a.mu.Unlock()
 	if !ok || boundGen != 1 {
-		t.Fatalf("session boundGen = (%d, %v), want (1, true)", boundGen, ok)
+		t.Fatalf("idle session boundGen = (%d, %v), want (1, true)", boundGen, ok)
 	}
 
 	// While reloading, both host and plugin channels return ErrHostNotReady.
@@ -146,7 +154,7 @@ func TestControlSessionGenerationIsolationAcrossReload(t *testing.T) {
 	}
 
 	// Reload via shutdownPlugins() -> controlGen bumps while preserving old
-	// session bindings so stale connections are rejected instead of re-bound.
+	// accept-time session bindings so stale connections cannot attach to gen 2.
 	a.shutdownPlugins()
 	a.mu.Lock()
 	a.pluginMgr = mgr2
@@ -154,19 +162,26 @@ func TestControlSessionGenerationIsolationAcrossReload(t *testing.T) {
 	a.shell.pluginsReloading = false
 	a.mu.Unlock()
 
-	// Stale generation-1 session must be rejected by handleControlRequest instead
-	// of dispatching onto generation 2.
-	if _, err := a.handleControlRequest(sessCtx, "test.plugin", "mcp", json.RawMessage(`{}`)); !errors.Is(err, control.ErrHostNotReady) {
-		t.Fatalf("stale session request after reload err = %v, want ErrHostNotReady", err)
+	// Both active and previously-idle gen-1 connections must be rejected on BOTH
+	// plugin channels AND host channels.
+	for _, ctx := range []context.Context{sessCtx, idleCtx} {
+		if _, err := a.handleControlRequest(ctx, "test.plugin", "mcp", json.RawMessage(`{}`)); !errors.Is(err, control.ErrHostNotReady) {
+			t.Fatalf("stale session plugin request err = %v, want ErrHostNotReady", err)
+		}
+		if _, err := a.handleControlRequest(ctx, control.HostPluginID, control.ChannelAutoInstall, json.RawMessage(`{"action":"status"}`)); !errors.Is(err, control.ErrHostNotReady) {
+			t.Fatalf("stale session host request err = %v, want ErrHostNotReady", err)
+		}
 	}
 
-	// Ending the old session must drop its tracking entry without dispatching to mgr2.
+	// OnSessionEnd followed by OnSessionClose drops tracking cleanly without touching mgr2.
 	a.handleControlSessionEnd("sess-gen-1", []control.Target{{PluginID: "test.plugin", Channel: "mcp"}})
+	a.handleControlSessionClose("sess-gen-1")
+	a.handleControlSessionClose("sess-idle-gen-1")
 	a.mu.Lock()
-	_, stillTracked := a.shell.controlSessionGens["sess-gen-1"]
+	remaining := len(a.shell.controlSessionGens)
 	a.mu.Unlock()
-	if stillTracked {
-		t.Fatal("stale session tracking entry was not cleaned up on OnSessionEnd")
+	if remaining != 0 {
+		t.Fatalf("remaining controlSessionGens = %d, want 0", remaining)
 	}
 }
 
@@ -222,6 +237,110 @@ func TestShutdownPreventsResurrectionAndCleansRebootWatchers(t *testing.T) {
 	}
 }
 
+// TestShutdownCancelsInFlightPluginInitAndDoesNotDeadlock verifies that if
+// plugin initialization is blocked while holding pluginLifecycleMu, shutdown()
+// cancels initCtx and closes the in-flight manager BEFORE waiting on
+// pluginLifecycleMu so desktop shutdown never deadlocks.
+func TestShutdownCancelsInFlightPluginInitAndDoesNotDeadlock(t *testing.T) {
+	root := t.TempDir()
+	mgr, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: root, HostVersion: "0.3.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var disposed bool
+	if err := mgr.Registry().Register(plugin.PluginDef{
+		Manifest: plugin.Manifest{
+			Schema:  1,
+			ID:      "test.inflight.init",
+			Version: "1.0.0",
+			Name:    plugin.LocalizedText{EnUS: "InFlight Init"},
+		},
+		Source:  plugin.SourceBuiltin,
+		Trust:   plugin.TrustOfficial,
+		Desired: true,
+		Activate: func(_ context.Context, sc *plugin.Scope) error {
+			sc.OnDispose(func() { disposed = true })
+			return nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mgr.Registry().Reconcile(context.Background())
+
+	a := &App{cfg: &config.Config{DataRoot: root}}
+	initCtx, initCancel := context.WithCancel(context.Background())
+	initEntered := make(chan struct{})
+	initExited := make(chan struct{})
+
+	go func() {
+		defer close(initExited)
+		a.shell.pluginLifecycleMu.Lock()
+		defer a.shell.pluginLifecycleMu.Unlock()
+		a.mu.Lock()
+		a.shell.initCancel = initCancel
+		a.shell.initPluginMgr = mgr
+		a.mu.Unlock()
+		close(initEntered)
+		<-initCtx.Done()
+	}()
+
+	<-initEntered
+
+	shutdownDone := make(chan struct{})
+	go func() {
+		a.shutdown(context.Background())
+		close(shutdownDone)
+	}()
+
+	select {
+	case <-shutdownDone:
+	case <-time.After(3 * time.Second):
+		initCancel()
+		t.Fatal("shutdown deadlocked waiting on pluginLifecycleMu held by in-flight init")
+	}
+	<-initExited
+	if !disposed {
+		t.Fatal("expected shutdown to close in-flight initPluginMgr")
+	}
+}
+
+// TestPublishDataRootAtomicallyFencesOldGeneration verifies that publishing a
+// new data root immediately bumps dataRootGen/controlGen and marks
+// pluginsReloading=true before reloadPlugins runs, closing any cross-root window.
+func TestPublishDataRootAtomicallyFencesOldGeneration(t *testing.T) {
+	t.Setenv("REIMS_GO_LOCATION_FILE", filepath.Join(t.TempDir(), "location.json"))
+	root1 := t.TempDir()
+	root2 := t.TempDir()
+	cfg1 := config.Default()
+	cfg1.DataRoot = root1
+	cfg2 := config.Default()
+	cfg2.DataRoot = root2
+	if err := cfg2.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+
+	a := &App{cfg: cfg1}
+	a.shell.controlGen = 1
+	a.handleControlSessionStart("sess-root1")
+
+	if err := a.publishDataRoot(cfg2, dataroot.Status{Dir: root2}); err != nil {
+		t.Fatalf("publishDataRoot failed: %v", err)
+	}
+
+	if _, err := a.requireLifecycleService(); !errors.Is(err, ErrServiceUnavailable) {
+		t.Fatalf("requireLifecycleService after publishDataRoot = %v, want ErrServiceUnavailable", err)
+	} else {
+		var uerr *ServiceUnavailableError
+		if !errors.As(err, &uerr) || uerr.Reason != "reloading" {
+			t.Fatalf("unavailable reason = %+v, want reloading", uerr)
+		}
+	}
+	sessCtx := control.WithSession(context.Background(), "sess-root1")
+	if _, err := a.handleControlRequest(sessCtx, control.HostPluginID, control.ChannelAutoInstall, json.RawMessage(`{"action":"status"}`)); !errors.Is(err, control.ErrHostNotReady) {
+		t.Fatalf("control request immediately after publishDataRoot = %v, want ErrHostNotReady", err)
+	}
+}
+
 func TestCompleteSetupAndReopenReleaseLocksBeforeReload(t *testing.T) {
 	t.Setenv("APPDATA", t.TempDir())
 	root := t.TempDir()
@@ -245,8 +364,6 @@ func TestCompleteSetupAndReopenReleaseLocksBeforeReload(t *testing.T) {
 	}
 	a.configMu.Unlock()
 
-	// Install a plugin with a Deactivate hook that verifies selectionMu,
-	// configMu, and location.lock are all unlocked DURING reloadPlugins().
 	mgr, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: root, HostVersion: "0.3.0"})
 	if err != nil {
 		t.Fatal(err)
@@ -259,8 +376,7 @@ func TestCompleteSetupAndReopenReleaseLocksBeforeReload(t *testing.T) {
 			cur.Close()
 		}
 	})
-	var hookRan bool
-	var selectionFree, configFree, locationFree bool
+	var hookRan, selectionFree, configFree, locationFree bool
 	if err := mgr.Registry().Register(plugin.PluginDef{
 		Manifest: plugin.Manifest{
 			Schema:  1,
@@ -306,6 +422,206 @@ func TestCompleteSetupAndReopenReleaseLocksBeforeReload(t *testing.T) {
 		t.Fatal("expected plugin OnDispose hook to run during ReopenDataRoot reload")
 	}
 	if !selectionFree || !configFree || !locationFree {
-		t.Fatalf("locks held during reloadPlugins: selectionFree=%v configFree=%v locationFree=%v", selectionFree, configFree, locationFree)
+		t.Fatalf("locks held during ReopenDataRoot reloadPlugins: selectionFree=%v configFree=%v locationFree=%v", selectionFree, configFree, locationFree)
+	}
+}
+
+// TestMigrateDataRootReleasesLocksBeforePluginShutdown verifies that
+// migrateDataRoot runs shutdownPlugins() strictly outside selectionMu,
+// configMu, and location.lock so plugin OnDispose hooks cannot deadlock.
+func TestMigrateDataRootReleasesLocksBeforePluginShutdown(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("REIMS_GO_LOCATION_FILE", filepath.Join(base, "location.json"))
+	for _, key := range []string{"REIMS_GO_DATA_ROOT", "REIMS_CTL_CONFIG_DIR", "REIMS_CTL_DATA_DIR"} {
+		t.Setenv(key, "")
+	}
+	source := folderTestDir(t, base, "old")
+	target := folderTestDir(t, base, "new")
+	cfg := &config.Config{DataRoot: source, Locale: i18n.ZhCN}
+	if err := cfg.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.Save("", cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SaveLocation(source); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "images", "test.img"), []byte("img"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	a := newDisplayTestApp(t, &appSecondDriver{id: "test-driver"})
+	a.cfg = cfg
+	a.openDataRoot()
+
+	mgr, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: source, HostVersion: "0.3.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		a.mu.Lock()
+		cur := a.pluginMgr
+		a.mu.Unlock()
+		if cur != nil {
+			cur.Close()
+		}
+	})
+	var hookRan, selectionFree, configFree, locationFree, migratingFenced bool
+	if err := mgr.Registry().Register(plugin.PluginDef{
+		Manifest: plugin.Manifest{
+			Schema:  1,
+			ID:      "test.migrate.lockorder.probe",
+			Version: "1.0.0",
+			Name:    plugin.LocalizedText{EnUS: "Migrate Lock Order Probe"},
+		},
+		Source:  plugin.SourceBuiltin,
+		Trust:   plugin.TrustOfficial,
+		Desired: true,
+		Activate: func(_ context.Context, sc *plugin.Scope) error {
+			sc.OnDispose(func() {
+				hookRan = true
+				a.mu.Lock()
+				migratingFenced = a.shell.migratingData
+				a.mu.Unlock()
+				if a.selectionMu.TryLock() {
+					selectionFree = true
+					a.selectionMu.Unlock()
+				}
+				if a.configMu.TryLock() {
+					configFree = true
+					a.configMu.Unlock()
+				}
+				if release, lErr := config.LockForUse(a.locale()); lErr == nil {
+					locationFree = true
+					release()
+				}
+			})
+			return nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mgr.Registry().Reconcile(context.Background())
+	a.mu.Lock()
+	a.pluginMgr = mgr
+	a.mu.Unlock()
+
+	if err := a.migrateDataRoot(target, func(context.Context, string, string) error { return nil }); err != nil {
+		t.Fatalf("migrateDataRoot failed: %v", err)
+	}
+	if !hookRan {
+		t.Fatal("expected plugin OnDispose hook to run during migrateDataRoot")
+	}
+	if !migratingFenced {
+		t.Fatal("expected migratingData=true to fence new operations while shutting down plugins")
+	}
+	if !selectionFree || !configFree || !locationFree {
+		t.Fatalf("locks held during migrateDataRoot shutdownPlugins: selectionFree=%v configFree=%v locationFree=%v", selectionFree, configFree, locationFree)
+	}
+}
+
+type zeroMapTestDriver struct {
+	vm driver.VMInfo
+}
+
+func (d *zeroMapTestDriver) ID() string { return driver.BuiltinReimsMacOSDriverID }
+func (d *zeroMapTestDriver) DisplayName() plugin.LocalizedText {
+	return plugin.LocalizedText{EnUS: "ZeroMap"}
+}
+func (d *zeroMapTestDriver) RuntimeKind() string                    { return "reims-vgpu" }
+func (d *zeroMapTestDriver) RuntimeAPIRange() string                { return ">=1.0.0" }
+func (d *zeroMapTestDriver) Capabilities() []string                 { return []string{driver.CapOpenCore} }
+func (d *zeroMapTestDriver) CreateSchema() *plugin.SettingsSchema   { return nil }
+func (d *zeroMapTestDriver) SettingsSchema() *plugin.SettingsSchema { return nil }
+func (d *zeroMapTestDriver) List(context.Context) ([]driver.VMInfo, error) {
+	return []driver.VMInfo{d.vm}, nil
+}
+func (d *zeroMapTestDriver) Show(context.Context, string) (driver.VMInfo, error) { return d.vm, nil }
+func (d *zeroMapTestDriver) ValidateCreate(context.Context, driver.CreateRequest) []driver.ValidationIssue {
+	return nil
+}
+func (d *zeroMapTestDriver) Create(context.Context, driver.CreateRequest, io.Writer, io.Writer) error {
+	return nil
+}
+func (d *zeroMapTestDriver) ValidateSet(context.Context, driver.SetRequest) []driver.ValidationIssue {
+	return nil
+}
+func (d *zeroMapTestDriver) Set(context.Context, driver.SetRequest, io.Writer, io.Writer) error {
+	return nil
+}
+func (d *zeroMapTestDriver) Start(context.Context, driver.StartRequest) (driver.StartResult, error) {
+	return driver.StartResult{}, nil
+}
+func (d *zeroMapTestDriver) Stop(context.Context, string, bool, io.Writer, io.Writer) error {
+	return nil
+}
+func (d *zeroMapTestDriver) Delete(context.Context, string, bool, io.Writer, io.Writer) error {
+	return nil
+}
+func (d *zeroMapTestDriver) InvokeAction(_ context.Context, _ string, action string, _ map[string]any) (any, error) {
+	if action == "enter_recovery" {
+		return map[string]any{"running": true, "scheduled": true}, nil
+	}
+	return nil, nil
+}
+
+// TestZeroValueAppVMInventoryLazyMapsDoNotPanic verifies that a bare &App{}
+// with uninitialized transitions/pendingChanges maps handles StartVM, StopVM,
+// and EnterRecovery without panicking on nil map assignment.
+func TestZeroValueAppVMInventoryLazyMapsDoNotPanic(t *testing.T) {
+	t.Setenv("REIMS_GO_LOCATION_FILE", filepath.Join(t.TempDir(), "location.json"))
+	root := t.TempDir()
+	vmDir := t.TempDir()
+	reg := plugin.NewRegistry(nil)
+	drv := &zeroMapTestDriver{
+		vm: driver.VMInfo{
+			DriverID:  driver.BuiltinReimsMacOSDriverID,
+			Name:      "zero-map-vm",
+			Directory: vmDir,
+			State:     "stopped",
+		},
+	}
+	if err := reg.Register(plugin.PluginDef{
+		Manifest: plugin.Manifest{
+			Schema:  1,
+			ID:      "test.zeromap.driver",
+			Version: "1.0.0",
+			Name:    plugin.LocalizedText{EnUS: "ZeroMap"},
+		},
+		Source:  plugin.SourceBuiltin,
+		Trust:   plugin.TrustOfficial,
+		Desired: true,
+		Activate: func(_ context.Context, sc *plugin.Scope) error {
+			sc.Registry().RegisterGuestDriver(sc, driver.BuiltinReimsMacOSDriverID, drv)
+			return nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reg.Reconcile(context.Background())
+	router := driver.NewRouter(reg, func() string { return root })
+	svc := vmlifecycle.New(reg, router, nil)
+
+	// Intentionally leave a.vm.transitions and a.vm.pendingChanges nil.
+	a := &App{
+		cfg:          &config.Config{DataRoot: root, Locale: i18n.EnUS},
+		lifecycleSvc: svc,
+	}
+	if err := a.StartVM(driver.BuiltinReimsMacOSDriverID, "zero-map-vm"); err != nil {
+		t.Fatalf("StartVM on zero-value App failed: %v", err)
+	}
+	if err := a.StopVM(driver.BuiltinReimsMacOSDriverID, "zero-map-vm", true); err != nil {
+		t.Fatalf("StopVM on zero-value App failed: %v", err)
+	}
+	if err := a.EnterRecovery("zero-map-vm"); err != nil {
+		t.Fatalf("EnterRecovery on zero-value App failed: %v", err)
+	}
+	key := driver.NewVMRef(driver.BuiltinReimsMacOSDriverID, "zero-map-vm").Key()
+	a.mu.Lock()
+	gotPending := len(a.vm.pendingChanges[key])
+	a.mu.Unlock()
+	if gotPending != 1 {
+		t.Fatalf("pendingChanges[%q] len = %d, want 1", key, gotPending)
 	}
 }

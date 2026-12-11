@@ -24,6 +24,8 @@ import (
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
+const pluginInitTimeout = 30 * time.Second
+
 func (a *App) initPlugins() {
 	a.shell.pluginLifecycleMu.Lock()
 	defer a.shell.pluginLifecycleMu.Unlock()
@@ -35,15 +37,27 @@ func (a *App) initPluginsLocked() {
 	// chosen folder, and a read-only folder must not be written; the app runs
 	// without a plugin manager then (see startup).
 	a.mu.Lock()
-	shuttingDown := a.shell.shuttingDown
-	a.mu.Unlock()
-	if shuttingDown || !a.dataRootUsable() {
+	if a.shell.shuttingDown || a.shell.migratingData || a.needsSetup || a.root.ReadOnly || a.cfg == nil {
+		a.mu.Unlock()
 		return
 	}
-	a.mu.Lock()
 	dataRoot := a.cfg.DataRoot
 	safeMode := a.shell.launch.SafeMode
+	rootGen := a.shell.dataRootGen
+	initCtx, initCancel := context.WithTimeout(a.baseCtx(), pluginInitTimeout)
+	a.shell.initCancel = initCancel
 	a.mu.Unlock()
+
+	var initMgr *plugin.Manager
+	defer func() {
+		a.mu.Lock()
+		if a.shell.initPluginMgr == initMgr {
+			a.shell.initPluginMgr = nil
+		}
+		a.shell.initCancel = nil
+		a.mu.Unlock()
+		initCancel()
+	}()
 
 	// Idempotent fallback for tests or embedders that construct a Manager directly;
 	// normal startup already ran this as data layout v3 in dataroot.Open.
@@ -55,13 +69,11 @@ func (a *App) initPluginsLocked() {
 	var drvRouter *driver.Router
 	mgr, drvRouter, err := builtin.BootstrapKernel(builtin.KernelBootstrapOptions{
 		DataRoot: dataRoot,
-		DataRootFn: func() string {
-			a.mu.Lock()
-			defer a.mu.Unlock()
-			return a.cfg.DataRoot
-		},
-		SafeMode: safeMode,
-		LocaleFn: a.locale,
+		// Pin DataRootFn to this generation's snapshot so an outgoing manager
+		// can never read files from a newly published data folder.
+		DataRootFn: func() string { return dataRoot },
+		SafeMode:   safeMode,
+		LocaleFn:   a.locale,
 		Logger: func(source, line string) {
 			a.emitLog(source, line)
 		},
@@ -189,7 +201,21 @@ func (a *App) initPluginsLocked() {
 	})
 
 	a.mu.Lock()
-	if a.shell.shuttingDown {
+	if a.shell.shuttingDown || a.shell.migratingData || a.needsSetup || a.root.ReadOnly || a.shell.dataRootGen != rootGen || initCtx.Err() != nil {
+		a.mu.Unlock()
+		mgr.Close()
+		return
+	}
+	initMgr = mgr
+	a.shell.initPluginMgr = mgr
+	a.mu.Unlock()
+
+	// Reconcile drivers/plugins BEFORE publishing pluginMgr and lifecycleSvc
+	// so external requests never observe a half-reconciled generation.
+	mgr.Registry().Reconcile(initCtx)
+
+	a.mu.Lock()
+	if a.shell.shuttingDown || a.shell.migratingData || a.needsSetup || a.root.ReadOnly || a.shell.dataRootGen != rootGen || initCtx.Err() != nil {
 		a.mu.Unlock()
 		mgr.Close()
 		return
@@ -205,9 +231,11 @@ func (a *App) initPluginsLocked() {
 
 	fetch.SetDefaultDownloader(a.activeDownloader)
 
-	mgr.Registry().Reconcile(context.Background())
-	if err := a.restoreComputerUseOwnedVMs(context.Background()); err != nil {
+	if err := a.restoreComputerUseOwnedVMs(initCtx); err != nil {
 		a.emitLog("plugin", "Could not restore temporary computer-use VM ownership: "+err.Error())
+	}
+	if initCtx.Err() != nil {
+		return
 	}
 	mgr.MarkBootComplete()
 	a.syncInputFilters()

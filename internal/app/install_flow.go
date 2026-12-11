@@ -71,7 +71,7 @@ func (a *App) EnterRecovery(name string) error {
 		scheduled, _ := result["scheduled"].(bool)
 		if scheduled {
 			a.mu.Lock()
-			a.vm.pendingChanges[vmKey(name)] = append(a.vm.pendingChanges[vmKey(name)], PendingChange{Field: "recovery", From: "off", To: "on"})
+			a.vm.appendPendingChanges(vmKey(name), PendingChange{Field: "recovery", From: "off", To: "on"})
 			a.mu.Unlock()
 		}
 		a.emitVMLog(name, "Recovery mode scheduled for "+name+": OpenCore boot picker will open on next start")
@@ -123,7 +123,7 @@ func (a *App) AttachInstaller(name, installerPath string) (string, error) {
 	}
 	if c.IsRunning(ctx, d) {
 		a.mu.Lock()
-		a.vm.pendingChanges[vmKey(name)] = append(a.vm.pendingChanges[vmKey(name)], PendingChange{
+		a.vm.appendPendingChanges(vmKey(name), PendingChange{
 			Field: "installer",
 			From:  "ejected",
 			To:    "attached",
@@ -220,7 +220,7 @@ func (a *App) applyFinishInstallResult(driverID, name string, result map[string]
 		}
 		if len(diffs) > 0 {
 			a.mu.Lock()
-			a.vm.pendingChanges[vmKeyForDriver(driverID, name)] = append(a.vm.pendingChanges[vmKeyForDriver(driverID, name)], diffs...)
+			a.vm.appendPendingChanges(vmKeyForDriver(driverID, name), diffs...)
 			a.mu.Unlock()
 		}
 	}
@@ -288,7 +288,7 @@ func (a *App) UpgradeDiskToNVMe(name string) error {
 	}
 	if c.IsRunning(ctx, d) {
 		a.mu.Lock()
-		a.vm.pendingChanges[vmKey(name)] = append(a.vm.pendingChanges[vmKey(name)], PendingChange{
+		a.vm.appendPendingChanges(vmKey(name), PendingChange{
 			Field: "disk_controller",
 			From:  d.DiskController,
 			To:    "nvme",

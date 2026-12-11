@@ -415,7 +415,7 @@ func (a *App) AttachGuestTools(name string) error {
 	}
 	if c.IsRunning(ctx, d) {
 		a.mu.Lock()
-		a.vm.pendingChanges[vmKey(name)] = append(a.vm.pendingChanges[vmKey(name)], PendingChange{
+		a.vm.appendPendingChanges(vmKey(name), PendingChange{
 			Field: "guest_tools",
 			From:  "detached",
 			To:    "attached",
@@ -448,7 +448,7 @@ func (a *App) DetachGuestTools(name string) error {
 		}
 		if c.IsRunning(ctx, d) {
 			a.mu.Lock()
-			a.vm.pendingChanges[vmKey(name)] = append(a.vm.pendingChanges[vmKey(name)], PendingChange{
+			a.vm.appendPendingChanges(vmKey(name), PendingChange{
 				Field: "guest_tools",
 				From:  "attached",
 				To:    "ejected",

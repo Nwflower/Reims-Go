@@ -11,6 +11,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/host/sessionoverlay"
 	"github.com/Nwflower/reims-go/internal/packetbridge"
+	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/market"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	"github.com/Nwflower/reims-go/internal/tray"
@@ -56,6 +57,37 @@ type vmInventoryController struct {
 	pendingGuideHandoffs map[string]string
 	thumbLocks           thumbLockStore
 	typing               typingState
+}
+
+// setTransition records a VM's in-flight transition state; caller must hold App.mu.
+func (v *vmInventoryController) setTransition(key, state string) {
+	if v.transitions == nil {
+		v.transitions = make(map[string]string)
+	}
+	v.transitions[key] = state
+}
+
+// setPendingChanges replaces a VM's pending-change list; caller must hold App.mu.
+func (v *vmInventoryController) setPendingChanges(key string, changes []PendingChange) {
+	if len(changes) == 0 {
+		delete(v.pendingChanges, key)
+		return
+	}
+	if v.pendingChanges == nil {
+		v.pendingChanges = make(map[string][]PendingChange)
+	}
+	v.pendingChanges[key] = changes
+}
+
+// appendPendingChanges appends pending changes for a VM; caller must hold App.mu.
+func (v *vmInventoryController) appendPendingChanges(key string, changes ...PendingChange) {
+	if len(changes) == 0 {
+		return
+	}
+	if v.pendingChanges == nil {
+		v.pendingChanges = make(map[string][]PendingChange)
+	}
+	v.pendingChanges[key] = append(v.pendingChanges[key], changes...)
 }
 
 // vmNetworkController owns per-VM packet bridges, network/guest-tools
@@ -138,8 +170,11 @@ type desktopShellController struct {
 	shuttingDown       bool
 	migratingData      bool // protected by mu until the old files have been cleaned up
 	pluginsReloading   bool
+	dataRootGen        uint64
 	controlGen         uint64
 	controlSessionGens map[string]uint64
+	initCancel         context.CancelFunc
+	initPluginMgr      *plugin.Manager
 	launch             cli.WindowArgs // flags this window was started with (window_launch.go)
 	launchPrevDataRoot string
 	trayIcon           []byte // embedded PNG passed in from package main

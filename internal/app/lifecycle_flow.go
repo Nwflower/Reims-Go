@@ -60,11 +60,15 @@ func (a *App) evaluateOptimizations(rep host.Report) []host.Optimization {
 }
 
 func (a *App) resolveVMInfo(driverID, name string) (driver.VMInfo, error) {
+	return a.resolveVMInfoContext(context.Background(), driverID, name)
+}
+
+func (a *App) resolveVMInfoContext(ctx context.Context, driverID, name string) (driver.VMInfo, error) {
 	svc, err := a.requireLifecycleService()
 	if err != nil {
 		return driver.VMInfo{}, err
 	}
-	_, vm, err := svc.Resolve(context.Background(), driverID, name)
+	_, vm, err := svc.Resolve(ctx, driverID, name)
 	return vm, err
 }
 
@@ -145,7 +149,7 @@ func (a *App) startResolvedVMLocked(ctx context.Context, svc interface {
 	key := ref.Key()
 	detail := vm
 	a.mu.Lock()
-	a.vm.transitions[key] = "starting"
+	a.vm.setTransition(key, "starting")
 	delete(a.vm.pendingChanges, key)
 	a.mu.Unlock()
 	a.resetVMActivityBootWarnings(key)
@@ -230,7 +234,7 @@ func (a *App) stopVM(ctx context.Context, driverID, name string, force bool) err
 			a.vm.stoppingVMs = make(map[string]int)
 		}
 		a.vm.stoppingVMs[key]++
-		a.vm.transitions[key] = "stopping"
+		a.vm.setTransition(key, "stopping")
 		a.mu.Unlock()
 		defer func() {
 			a.mu.Lock()

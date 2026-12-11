@@ -110,8 +110,16 @@ func (a *App) publishDataRoot(cfg *config.Config, st dataroot.Status) error {
 		return err
 	}
 	a.mu.Lock()
+	rootSwitched := a.cfg == nil || !sameDataFolder(a.cfg.DataRoot, cfg.DataRoot) || (a.root.ReadOnly && st.Writable())
 	a.cfg = cfg
 	a.root = st
+	if rootSwitched {
+		// Atomically fence the outgoing plugin generation before callers can
+		// observe the new DataRoot while the old pluginMgr is still tearing down.
+		a.shell.dataRootGen++
+		a.shell.controlGen++
+		a.shell.pluginsReloading = true
+	}
 	a.syncGitHubMirrorLocked()
 	if a.guestTools != nil {
 		a.guestTools.SetHostDNSConfig(a.hostDNSConfigLocked())
@@ -216,6 +224,11 @@ func (a *App) ReopenDataRoot(repair bool) (dataroot.Status, error) {
 		}
 		a.mu.Lock()
 		a.root = st
+		if wasReadOnly && st.Writable() {
+			a.shell.dataRootGen++
+			a.shell.controlGen++
+			a.shell.pluginsReloading = true
+		}
 		a.syncClipboardStagingLocked()
 		a.mu.Unlock()
 		a.logDataRoot(st)

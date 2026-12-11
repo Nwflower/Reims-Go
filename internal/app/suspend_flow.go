@@ -249,7 +249,7 @@ func (a *App) beginSuspendTransition(key, displayName, state string) (func(), er
 		a.mu.Unlock()
 		return nil, i18n.NewCodedError(loc, "E_SUSPEND_BUSY", "err.suspend.busy", i18n.Vars{"name": displayName}, nil)
 	}
-	a.vm.transitions[key] = state
+	a.vm.setTransition(key, state)
 	a.mu.Unlock()
 	a.emitStateChanged()
 	return func() {

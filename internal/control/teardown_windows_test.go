@@ -21,12 +21,14 @@ func TestCloseHandlesAcceptedConnNotYetRegistered(t *testing.T) {
 	releaseAccept := make(chan struct{})
 	var handlerCalled atomic.Bool
 
-	server, err := listenWithOptions(pipe, func(ctx context.Context, pluginID, channel string, message json.RawMessage) (json.RawMessage, error) {
+	server, err := listenWithHooks(pipe, func(ctx context.Context, pluginID, channel string, message json.RawMessage) (json.RawMessage, error) {
 		handlerCalled.Store(true)
 		return json.RawMessage(`{"ok":true}`), nil
-	}, Options{}, func() {
-		close(accepted)
-		<-releaseAccept
+	}, Options{}, serverHooks{
+		afterAccept: func() {
+			close(accepted)
+			<-releaseAccept
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -74,9 +76,14 @@ func TestCloseHandlesAcceptedConnNotYetRegistered(t *testing.T) {
 
 func TestDrainAndCloseWakeIdleConnectionPromptly(t *testing.T) {
 	pipe := fmt.Sprintf(`\\.\pipe\reims-go-control-idle-%d`, time.Now().UnixNano())
+	started := make(chan string, 1)
+	closed := make(chan string, 1)
 	server, err := ListenWithOptions(pipe, func(ctx context.Context, pluginID, channel string, message json.RawMessage) (json.RawMessage, error) {
 		return json.RawMessage(`{"ok":true}`), nil
-	}, Options{})
+	}, Options{
+		OnSessionStart: func(session string) { started <- session },
+		OnSessionClose: func(session string) { closed <- session },
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,8 +96,12 @@ func TestDrainAndCloseWakeIdleConnectionPromptly(t *testing.T) {
 	}
 	defer idleConn.Close()
 
-	// Wait briefly so serveConn is parked in scanner.Scan() on the idle pipe.
-	time.Sleep(40 * time.Millisecond)
+	var sid string
+	select {
+	case sid = <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("OnSessionStart did not fire for idle connection")
+	}
 
 	drainCtx, drainCancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer drainCancel()
@@ -101,21 +112,34 @@ func TestDrainAndCloseWakeIdleConnectionPromptly(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Fatalf("Drain took too long (%v) with only an idle connection", elapsed)
 	}
+	select {
+	case got := <-closed:
+		if got != sid {
+			t.Fatalf("OnSessionClose session = %q, want %q", got, sid)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("OnSessionClose did not fire for 0-request idle connection")
+	}
 }
 
-func TestDrainFinishesAcceptedHandlerAndRejectsNewRequests(t *testing.T) {
-	pipe := fmt.Sprintf(`\\.\pipe\reims-go-control-drain-%d`, time.Now().UnixNano())
-	started := make(chan struct{})
-	release := make(chan struct{})
+// TestDrainRejectsAlreadyReadRequestWithHostShuttingDown verifies that a
+// follow-up request already read by the server after Drain marks closing=true
+// receives an explicit ErrHostShuttingDown error frame, while the previously
+// accepted handler still completes cleanly.
+func TestDrainRejectsAlreadyReadRequestWithHostShuttingDown(t *testing.T) {
+	pipe := fmt.Sprintf(`\\.\pipe\reims-go-control-drain-read-%d`, time.Now().UnixNano())
+	firstStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	drainClosing := make(chan struct{})
+	releaseDrainSweep := make(chan struct{})
 	var calls atomic.Int32
 	ended := make(chan []Target, 1)
 
-	server, err := ListenWithOptions(pipe, func(ctx context.Context, pluginID, channel string, message json.RawMessage) (json.RawMessage, error) {
-		n := calls.Add(1)
-		if n == 1 {
-			close(started)
+	server, err := listenWithHooks(pipe, func(ctx context.Context, pluginID, channel string, message json.RawMessage) (json.RawMessage, error) {
+		if calls.Add(1) == 1 {
+			close(firstStarted)
 			select {
-			case <-release:
+			case <-releaseFirst:
 				return json.RawMessage(`{"done":1}`), nil
 			case <-ctx.Done():
 				return nil, ctx.Err()
@@ -125,6 +149,11 @@ func TestDrainFinishesAcceptedHandlerAndRejectsNewRequests(t *testing.T) {
 	}, Options{
 		OnSessionEnd: func(session string, targets []Target) {
 			ended <- targets
+		},
+	}, serverHooks{
+		afterDrainClosing: func() {
+			close(drainClosing)
+			<-releaseDrainSweep
 		},
 	})
 	if err != nil {
@@ -148,9 +177,8 @@ func TestDrainFinishesAcceptedHandlerAndRejectsNewRequests(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-
 	select {
-	case <-started:
+	case <-firstStarted:
 	case <-time.After(3 * time.Second):
 		t.Fatal("first handler did not start")
 	}
@@ -162,43 +190,47 @@ func TestDrainFinishesAcceptedHandlerAndRejectsNewRequests(t *testing.T) {
 		drainDone <- server.Drain(drainCtx)
 	}()
 
-	// Give Drain time to enter closing state and set the read deadline.
-	time.Sleep(50 * time.Millisecond)
+	select {
+	case <-drainClosing:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Drain did not enter closing state")
+	}
 
-	// Attempt to send a second request on the already-open connection; it must
-	// never invoke the handler (either read loop already stopped or it receives
-	// ErrHostShuttingDown).
-	_ = enc.Encode(Request{
+	// Send request #2 while s.closing=true and before Drain sets the read deadline,
+	// guaranteeing serveConn reads request #2 and must reply with ErrHostShuttingDown.
+	if err := enc.Encode(Request{
 		PluginID:  "p",
 		Channel:   "mcp",
 		Message:   json.RawMessage(`{"op":"second"}`),
 		RequestID: json.RawMessage("2"),
-	})
-
-	// Allow the first already-accepted handler to complete cleanly.
-	close(release)
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	sc := bufio.NewScanner(conn)
-	gotFirst := false
-	for sc.Scan() {
-		var resp Response
-		if err := json.Unmarshal(sc.Bytes(), &resp); err != nil {
-			t.Fatalf("unmarshal response: %v", err)
-		}
-		switch string(resp.RequestID) {
-		case "1":
-			if resp.Error != "" || string(resp.Message) != `{"done":1}` {
-				t.Fatalf("unexpected first response: %+v", resp)
-			}
-			gotFirst = true
-		case "2":
-			if resp.Error != ErrHostShuttingDown.Error() {
-				t.Fatalf("second request error = %q, want %q", resp.Error, ErrHostShuttingDown.Error())
-			}
-		}
+	if !sc.Scan() {
+		t.Fatalf("expected ErrHostShuttingDown frame for request 2, got err=%v", sc.Err())
 	}
-	if !gotFirst {
-		t.Fatal("already-accepted first handler response was lost during Drain")
+	var resp2 Response
+	if err := json.Unmarshal(sc.Bytes(), &resp2); err != nil {
+		t.Fatalf("unmarshal response 2: %v", err)
+	}
+	if string(resp2.RequestID) != "2" || resp2.Error != ErrHostShuttingDown.Error() {
+		t.Fatalf("response 2 = %+v, want id=2 error=%q", resp2, ErrHostShuttingDown.Error())
+	}
+
+	close(releaseDrainSweep)
+	close(releaseFirst)
+
+	if !sc.Scan() {
+		t.Fatalf("expected completion frame for accepted request 1, got err=%v", sc.Err())
+	}
+	var resp1 Response
+	if err := json.Unmarshal(sc.Bytes(), &resp1); err != nil {
+		t.Fatalf("unmarshal response 1: %v", err)
+	}
+	if string(resp1.RequestID) != "1" || resp1.Error != "" || string(resp1.Message) != `{"done":1}` {
+		t.Fatalf("response 1 = %+v, want id=1 done=1", resp1)
 	}
 
 	select {
@@ -209,7 +241,6 @@ func TestDrainFinishesAcceptedHandlerAndRejectsNewRequests(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("Drain did not finish after accepted handler completed")
 	}
-
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("handler call count = %d, want 1", got)
 	}
@@ -220,6 +251,96 @@ func TestDrainFinishesAcceptedHandlerAndRejectsNewRequests(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("OnSessionEnd did not fire after Drain")
+	}
+}
+
+// TestDrainClosesUnreadRequestsAfterReadLoopExits verifies that once Drain's
+// read deadline has ended the server read loop, unread follow-up requests never
+// invoke a handler and the client observes EOF after the in-flight response.
+func TestDrainClosesUnreadRequestsAfterReadLoopExits(t *testing.T) {
+	pipe := fmt.Sprintf(`\\.\pipe\reims-go-control-drain-eof-%d`, time.Now().UnixNano())
+	firstStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	var calls atomic.Int32
+
+	server, err := ListenWithOptions(pipe, func(ctx context.Context, pluginID, channel string, message json.RawMessage) (json.RawMessage, error) {
+		if calls.Add(1) == 1 {
+			close(firstStarted)
+			<-releaseFirst
+			return json.RawMessage(`{"done":1}`), nil
+		}
+		return json.RawMessage(`{"unexpected":true}`), nil
+	}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dialCtx, dialCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer dialCancel()
+	conn, err := winio.DialPipeContext(dialCtx, pipe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	enc := json.NewEncoder(conn)
+	if err := enc.Encode(Request{
+		PluginID:  "p",
+		Channel:   "mcp",
+		Message:   json.RawMessage(`{"op":"first"}`),
+		RequestID: json.RawMessage("1"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-firstStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first handler did not start")
+	}
+
+	drainDone := make(chan error, 1)
+	go func() {
+		drainCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		drainDone <- server.Drain(drainCtx)
+	}()
+
+	// Wait for Drain to apply the read deadline and exit serveConn's read loop.
+	time.Sleep(60 * time.Millisecond)
+	_ = enc.Encode(Request{
+		PluginID:  "p",
+		Channel:   "mcp",
+		Message:   json.RawMessage(`{"op":"unread"}`),
+		RequestID: json.RawMessage("2"),
+	})
+
+	close(releaseFirst)
+
+	sc := bufio.NewScanner(conn)
+	if !sc.Scan() {
+		t.Fatalf("expected response for accepted request 1, got err=%v", sc.Err())
+	}
+	var resp1 Response
+	if err := json.Unmarshal(sc.Bytes(), &resp1); err != nil {
+		t.Fatalf("unmarshal response 1: %v", err)
+	}
+	if string(resp1.RequestID) != "1" || resp1.Error != "" || string(resp1.Message) != `{"done":1}` {
+		t.Fatalf("response 1 = %+v, want id=1 done=1", resp1)
+	}
+	// After the accepted response, the pipe must close (EOF / no unread reply).
+	if sc.Scan() {
+		t.Fatalf("unexpected extra response frame after read loop exited: %s", sc.Text())
+	}
+	select {
+	case err := <-drainDone:
+		if err != nil {
+			t.Fatalf("Drain returned error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Drain did not complete")
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("handler call count = %d, want 1", got)
 	}
 }
 
@@ -271,4 +392,60 @@ func TestDrainEscalatesToCloseOnTimeout(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed-out Drain did not cancel stuck handler")
 	}
+	_ = server.Close()
+}
+
+// TestDrainReturnsPromptlyWhenStuckHandlerIgnoresCancel verifies that even if a
+// handler completely ignores context cancellation, Drain(ctx) force-closes the
+// transport and returns context.DeadlineExceeded promptly rather than hanging
+// desktop shutdown indefinitely.
+func TestDrainReturnsPromptlyWhenStuckHandlerIgnoresCancel(t *testing.T) {
+	pipe := fmt.Sprintf(`\\.\pipe\reims-go-control-stuck-%d`, time.Now().UnixNano())
+	started := make(chan struct{})
+	unblock := make(chan struct{})
+
+	server, err := ListenWithOptions(pipe, func(ctx context.Context, pluginID, channel string, message json.RawMessage) (json.RawMessage, error) {
+		close(started)
+		<-unblock // deliberately ignores ctx.Done()
+		return nil, errors.New("unblocked")
+	}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dialCtx, dialCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer dialCancel()
+	conn, err := winio.DialPipeContext(dialCtx, pipe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	if err := json.NewEncoder(conn).Encode(Request{
+		PluginID:  "p",
+		Channel:   "mcp",
+		Message:   json.RawMessage(`{"op":"ignore-cancel"}`),
+		RequestID: json.RawMessage("1"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("stuck handler did not start")
+	}
+
+	start := time.Now()
+	drainCtx, drainCancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer drainCancel()
+	if err := server.Drain(drainCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Drain err = %v, want context.DeadlineExceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("Drain blocked for %v on handler ignoring cancel", elapsed)
+	}
+	// Release the stuck handler and ensure Close finishes cleanly afterwards.
+	close(unblock)
+	_ = server.Close()
 }

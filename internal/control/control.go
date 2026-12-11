@@ -128,10 +128,16 @@ type Target struct {
 	Channel  string
 }
 
-// Options configures a control server. OnSessionEnd runs once per connection
-// after its last in-flight call returns, with the channels it reached.
+// Options configures a control server.
+//   - OnSessionStart runs once per accepted connection before any request is read.
+//   - OnSessionEnd runs once per connection after its last in-flight call
+//     returns, with the channels it reached (only when at least one channel was used).
+//   - OnSessionClose runs unconditionally once per connection after OnSessionEnd
+//     so per-connection metadata never leaks on idle connections.
 type Options struct {
-	OnSessionEnd func(session string, targets []Target)
+	OnSessionStart func(session string)
+	OnSessionEnd   func(session string, targets []Target)
+	OnSessionClose func(session string)
 }
 
 type sessionKey struct{}

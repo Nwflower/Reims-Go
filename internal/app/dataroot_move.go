@@ -34,10 +34,18 @@ func (a *App) MigrateDataRoot(dir string) error {
 func (a *App) migrateDataRoot(dir string, syncPolicy func(context.Context, string, string) error) error {
 	loc := a.locale()
 	var (
-		taskID   string
-		switched bool
+		taskID      string
+		switched    bool
+		prev        config.Config
+		roots       []string
+		hadPlugins  bool
+		needsReload bool
 	)
-	err := func() error {
+
+	// Phase 1: Validate preconditions and fence new operations by setting
+	// migratingData=true BEFORE releasing selectionMu so plugin shutdown in
+	// Phase 2 runs completely outside selectionMu, configMu, and OS file locks.
+	preflightErr := func() error {
 		if !a.selectionMu.TryLock() {
 			return i18n.NewCodedError(loc, "E_DATAROOT_IN_USE", "err.dataroot.in_use", nil, nil)
 		}
@@ -55,29 +63,72 @@ func (a *App) migrateDataRoot(dir string, syncPolicy func(context.Context, strin
 				return i18n.NewCodedError(loc, "E_DATAROOT_OVERRIDE", "err.dataroot.override", i18n.Vars{"name": key}, nil)
 			}
 		}
-		vms, release, err := a.beginDataRootMigration(dir)
+		if err := a.checkDataRootSwitch(loc); err != nil {
+			return err
+		}
+		for _, task := range a.tasks.mgr.list() {
+			if task.Status == TaskRunning {
+				return i18n.NewCodedError(loc, "E_DATAROOT_BUSY_TASKS", "err.dataroot.busy_tasks", nil, nil)
+			}
+		}
+		// Probe location/folder locks and live VM inventory before tearing down
+		// plugins so preflight failures fail fast without disrupting plugins.
+		vms, releaseProbe, err := a.beginDataRootMigration(dir)
 		if err != nil {
 			return err
 		}
-		// Keep migratingData=true until location.lock and folder locks are
-		// released (LIFO: unlockRuntime -> release -> clear migratingData ->
-		// unlock selectionMu), then reload plugins outside all locks.
+		releaseProbe()
+		// Let an already-authorized preference write finish before taking the snapshot.
+		a.configMu.Lock()
+		a.mu.Lock()
+		prev = *a.cfg
+		quitting := a.shell.allowQuit || a.shell.quitMode != ""
+		if !quitting {
+			a.shell.migratingData = true
+			a.shell.pluginsReloading = true
+			a.shell.controlGen++
+			hadPlugins = a.pluginMgr != nil
+		}
+		a.mu.Unlock()
+		a.configMu.Unlock()
+		if quitting {
+			return errors.New(i18n.T(loc, "quitInProgress"))
+		}
+		roots = a.migrationVMRoots(prev.DataRoot, vms)
+		a.ensureTaskEmitter()
+		taskID = a.tasks.mgr.start("data-root-migrate", dir, "", nil)
+		return nil
+	}()
+	if preflightErr != nil {
+		return preflightErr
+	}
+
+	// Phase 2: Shut down plugins strictly OUTSIDE selectionMu, configMu, and OS
+	// file locks so plugin OnDispose callbacks can never deadlock on them.
+	if hadPlugins {
+		needsReload = true
+		a.shutdownPlugins()
+	}
+
+	// Phase 3: Re-acquire selectionMu and OS locks, re-verify migration
+	// preconditions, relocate files, and release all locks before clearing
+	// migratingData.
+	err := func() error {
+		a.selectionMu.Lock()
+		defer a.selectionMu.Unlock()
 		defer func() {
 			a.mu.Lock()
 			a.shell.migratingData = false
 			a.mu.Unlock()
 		}()
+
+		release, err := a.lockMigrationTargets(loc, prev.DataRoot, dir)
+		if err != nil {
+			return err
+		}
 		defer release()
-		// Let an already-authorized preference write finish before taking the snapshot.
-		a.configMu.Lock()
-		a.mu.Lock()
-		prev := *a.cfg
-		quitting := a.shell.allowQuit || a.shell.quitMode != ""
-		a.shell.migratingData = !quitting
-		a.mu.Unlock()
-		a.configMu.Unlock()
-		if quitting {
-			return errors.New(i18n.T(loc, "quitInProgress"))
+		if err := a.checkDataRootSwitchIgnoringTask(loc, taskID); err != nil {
+			return err
 		}
 		ctx := a.baseCtx()
 		unlockRuntime, err := rt.LockRuntimeTree(ctx, prev.RuntimesDir())
@@ -88,21 +139,6 @@ func (a *App) migrateDataRoot(dir string, syncPolicy func(context.Context, strin
 		if err := rt.RefreshSelection(&prev); err != nil {
 			return err
 		}
-		roots := a.migrationVMRoots(prev.DataRoot, vms)
-		for _, task := range a.tasks.mgr.list() {
-			if task.Status == TaskRunning {
-				return i18n.NewCodedError(loc, "E_DATAROOT_BUSY_TASKS", "err.dataroot.busy_tasks", nil, nil)
-			}
-		}
-		a.ensureTaskEmitter()
-		taskID = a.tasks.mgr.start("data-root-migrate", dir, "", nil)
-		// Sidecars can keep files open or write settings even with every guest stopped.
-		a.mu.Lock()
-		hasPlugins := a.pluginMgr != nil
-		a.mu.Unlock()
-		if hasPlugins {
-			a.shutdownPlugins()
-		}
 		var moveErr error
 		switched, moveErr = datamigrate.Relocate(prev.DataRoot, dir, func() error {
 			return a.activateMigratedDataRoot(ctx, &prev, dir, syncPolicy)
@@ -112,20 +148,48 @@ func (a *App) migrateDataRoot(dir string, syncPolicy func(context.Context, strin
 		return dataRootMoveError(loc, switched, moveErr)
 	}()
 
-	// Post-migration cache reset, plugin reload, and UI hooks run strictly after
-	// selectionMu, location.lock, folder locks, and migratingData have cleared.
-	if taskID != "" {
-		if switched {
-			a.resetDataRootCaches()
-		}
-		a.reloadPlugins()
-		a.syncFullscreenHotkeyTargets()
-		a.syncAspectLockTargets()
-		a.wakePoll()
-		a.tasks.mgr.finish(taskID, "", err)
-		a.emitStateChanged()
+	// Phase 4: Post-migration cache reset, plugin reload, and UI hooks run
+	// strictly after selectionMu, location.lock, folder locks, and migratingData
+	// have all been released.
+	if switched {
+		a.resetDataRootCaches()
 	}
+	if needsReload || switched {
+		a.reloadPlugins()
+	} else {
+		a.mu.Lock()
+		a.shell.pluginsReloading = false
+		a.mu.Unlock()
+	}
+	a.syncFullscreenHotkeyTargets()
+	a.syncAspectLockTargets()
+	a.wakePoll()
+	a.tasks.mgr.finish(taskID, "", err)
+	a.emitStateChanged()
 	return err
+}
+
+func (a *App) checkDataRootSwitchIgnoringTask(loc i18n.Locale, ignoreTaskID string) error {
+	a.mu.Lock()
+	for _, v := range a.vm.lastVMs {
+		if v.State == "running" || v.State == "starting" || v.State == "stopping" || v.State == "suspending" || v.State == "resuming" {
+			a.mu.Unlock()
+			return i18n.NewCodedError(loc, "E_DATAROOT_BUSY_VMS", "err.dataroot.busy_vms", nil, nil)
+		}
+	}
+	for _, tr := range a.vm.transitions {
+		if tr != "" {
+			a.mu.Unlock()
+			return i18n.NewCodedError(loc, "E_DATAROOT_BUSY_VMS", "err.dataroot.busy_vms", nil, nil)
+		}
+	}
+	a.mu.Unlock()
+	for _, task := range a.tasks.mgr.list() {
+		if task.Status == TaskRunning && task.ID != ignoreTaskID && task.Kind != "plugin" {
+			return i18n.NewCodedError(loc, "E_DATAROOT_BUSY_TASKS", "err.dataroot.busy_tasks", nil, nil)
+		}
+	}
+	return nil
 }
 
 func (a *App) migrationVMRoots(source string, vms []driver.VMInfo) []string {

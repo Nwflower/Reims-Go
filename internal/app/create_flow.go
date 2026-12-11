@@ -371,9 +371,50 @@ func (a *App) PrepareVMProvision(name string, req ProvisionRequest) error {
 	return a.prepareVMProvisionForDir(det.Name, det.Directory, req)
 }
 
-func (a *App) prepareVMProvisionForDriver(driverID, name string, req ProvisionRequest) error {
+func (a *App) prepareVMProvisionForDriver(driverID, name, expectedDir string, req ProvisionRequest) error {
+	matchExpectedDir := func(actual string) error {
+		if strings.TrimSpace(expectedDir) == "" {
+			return nil
+		}
+		if sameVMDirPath(expectedDir, actual) {
+			return nil
+		}
+		return fmt.Errorf("VM %q directory changed while staging provisioning media", name)
+	}
 	if driverID == "" || driverID == driver.BuiltinReimsMacOSDriverID {
-		return a.PrepareVMProvision(name, req)
+		password := req.Password
+		req.Password = ""
+		defer func() { password = "" }()
+		if err := a.requireMacOSEnabled(); err != nil {
+			return err
+		}
+		c, err := a.client()
+		if err != nil {
+			return err
+		}
+		ctx := a.baseCtx()
+		unlockGT := a.lockGuestToolsVM(name)
+		defer unlockGT()
+		unlockReg, err := c.LockDeleteRegistry(ctx)
+		if err != nil {
+			return err
+		}
+		defer unlockReg()
+		det, err := c.Show(ctx, name)
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(det.Directory) == "" {
+			return fmt.Errorf("VM %q directory is unavailable", name)
+		}
+		if err := matchExpectedDir(det.Directory); err != nil {
+			return err
+		}
+		if (det.State == "running" || det.State == "paused") && installer.HasProvisionImage(det.Directory) {
+			return fmt.Errorf("cannot overwrite existing REIMSPROV while VM %q is %s; stop the VM first", det.Name, det.State)
+		}
+		req.Password = password
+		return a.prepareVMProvisionForDir(det.Name, det.Directory, req)
 	}
 	unlockGT := a.lockGuestToolsVM(name)
 	defer unlockGT()
@@ -384,10 +425,23 @@ func (a *App) prepareVMProvisionForDriver(driverID, name string, req ProvisionRe
 	if strings.TrimSpace(fresh.Directory) == "" {
 		return fmt.Errorf("VM %q directory is unavailable", name)
 	}
+	if err := matchExpectedDir(fresh.Directory); err != nil {
+		return err
+	}
 	if (fresh.State == "running" || fresh.State == "paused") && installer.HasProvisionImage(fresh.Directory) {
 		return fmt.Errorf("cannot overwrite existing REIMSPROV while VM %q is %s; stop the VM first", fresh.Name, fresh.State)
 	}
 	return a.prepareVMProvisionForDir(fresh.Name, fresh.Directory, req)
+}
+
+func sameVMDirPath(a, b string) bool {
+	ca, cb := filepath.Clean(a), filepath.Clean(b)
+	if strings.EqualFold(ca, cb) {
+		return true
+	}
+	ia, ea := os.Stat(ca)
+	ib, eb := os.Stat(cb)
+	return ea == nil && eb == nil && os.SameFile(ia, ib)
 }
 
 func (a *App) hasVMProvisionDir(vmDir string) bool {

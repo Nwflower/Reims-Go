@@ -200,11 +200,34 @@ func isIdentifiedBackupEntry(parent, name, expectedKind string) bool {
 	if !isSafeRuntimeSegment(base) {
 		return false
 	}
-	m, ok := validateRuntimeDirForCommit(filepath.Join(parent, name), base)
-	return ok && strings.EqualFold(m.EffectiveKind(), expectedKind)
+	subdirKind := ""
+	if !strings.EqualFold(expectedKind, DefaultKind) {
+		subdirKind = expectedKind
+	}
+	m, ok := validateRuntimeDirForIdentity(filepath.Join(parent, name), base, subdirKind)
+	if !ok {
+		return false
+	}
+	_, mKind := manifestIdentity(m, base, subdirKind)
+	return strings.EqualFold(mKind, expectedKind)
 }
 
-func hasValidRuntimeManifest(dir string) (Manifest, bool) {
+// manifestIdentity resolves a manifest's commit and kind using the exact rules
+// List uses: an empty commit falls back to dirCommit, and a literally empty
+// kind inside a kind subdirectory falls back to subdirKind.
+func manifestIdentity(m Manifest, dirCommit, subdirKind string) (commit, kind string) {
+	commit = m.Commit
+	if commit == "" {
+		commit = dirCommit
+	}
+	kind = m.EffectiveKind()
+	if subdirKind != "" && m.Kind == "" {
+		kind = subdirKind
+	}
+	return commit, kind
+}
+
+func readRegularRuntimeManifest(dir string) (Manifest, bool) {
 	info, err := os.Lstat(dir)
 	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return Manifest{}, false
@@ -215,27 +238,31 @@ func hasValidRuntimeManifest(dir string) (Manifest, bool) {
 		return Manifest{}, false
 	}
 	m, err := readManifest(mPath)
-	if err != nil || strings.TrimSpace(m.Commit) == "" {
+	if err != nil {
 		return Manifest{}, false
 	}
 	return m, true
 }
 
-func validateRuntimeDirForCommit(dir, commit string) (Manifest, bool) {
-	m, ok := hasValidRuntimeManifest(dir)
-	if !ok || m.Commit != commit {
+func validateRuntimeDirForIdentity(dir, commit, subdirKind string) (Manifest, bool) {
+	m, ok := readRegularRuntimeManifest(dir)
+	if !ok {
+		return Manifest{}, false
+	}
+	mCommit, _ := manifestIdentity(m, commit, subdirKind)
+	if mCommit != commit {
 		return Manifest{}, false
 	}
 	return m, true
 }
 
-func isValidActivatedRuntimeDir(dir, commit string) (Manifest, bool) {
-	m, ok := validateRuntimeDirForCommit(dir, commit)
+func isValidActivatedRuntimeDir(dir, commit, subdirKind string) (Manifest, bool) {
+	m, ok := validateRuntimeDirForIdentity(dir, commit, subdirKind)
 	if !ok {
 		return Manifest{}, false
 	}
 	snap := DefaultKindRegistry().Snapshot()
-	kind := m.EffectiveKind()
+	_, kind := manifestIdentity(m, commit, subdirKind)
 	_, registered := snap.Get(kind)
 	spec := specForKindWith(snap, kind)
 	if !spec.Builtin && kind != StambhaKind && !registered {
@@ -286,14 +313,23 @@ func recoverReplacementsInDir(parent, expectedKind string, ignoreReadDirErr bool
 		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 			continue
 		}
-		backupManifest, ok := validateRuntimeDirForCommit(backupDir, base)
-		if !ok || !strings.EqualFold(backupManifest.EffectiveKind(), expectedKind) {
+		subdirKind := ""
+		if !strings.EqualFold(expectedKind, DefaultKind) {
+			subdirKind = expectedKind
+		}
+		backupManifest, ok := validateRuntimeDirForIdentity(backupDir, base, subdirKind)
+		if !ok {
+			continue
+		}
+		_, backupKind := manifestIdentity(backupManifest, base, subdirKind)
+		if !strings.EqualFold(backupKind, expectedKind) {
 			continue
 		}
 		finalDir := filepath.Join(parent, base)
 		if _, err := os.Lstat(finalDir); err == nil {
-			finalManifest, validFinal := isValidActivatedRuntimeDir(finalDir, base)
-			if !validFinal || finalManifest.EffectiveKind() != backupManifest.EffectiveKind() {
+			finalManifest, validFinal := isValidActivatedRuntimeDir(finalDir, base, subdirKind)
+			_, finalKind := manifestIdentity(finalManifest, base, subdirKind)
+			if !validFinal || !strings.EqualFold(finalKind, backupKind) {
 				errs = append(errs, fmt.Errorf("%w for %s: target %s is not a valid activated runtime; preserving backup %s", ErrAmbiguousReplacement, base, finalDir, backupDir))
 				continue
 			}
@@ -343,13 +379,17 @@ func removeAmbiguousRuntime(cfg, current *config.Config, want string) (*Installe
 			return nil, false, nil
 		}
 	}
+	subdirKind := ""
+	if hasKind && !strings.EqualFold(kind, DefaultKind) {
+		subdirKind = kind
+	}
 	targetDir := filepath.Join(parentDir, commit)
 	backupDir := targetDir + replaceBackupSuffix
-	bm, ok := validateRuntimeDirForCommit(backupDir, commit)
+	bm, ok := validateRuntimeDirForIdentity(backupDir, commit, subdirKind)
 	if !ok {
 		return nil, false, nil
 	}
-	effKind := bm.EffectiveKind()
+	_, effKind := manifestIdentity(bm, commit, subdirKind)
 	if hasKind {
 		if !strings.EqualFold(effKind, kind) {
 			return nil, false, nil
@@ -362,17 +402,9 @@ func removeAmbiguousRuntime(cfg, current *config.Config, want string) (*Installe
 		return nil, false, nil
 	}
 	if tm, merr := readManifest(filepath.Join(targetDir, "manifest.json")); merr == nil {
-		// Apply List's identity rules (empty commit defaults to dir name;
-		// empty kind in a kind subdir defaults to the subdir name) so an
-		// active runtime whose manifest omits commit is never deleted here.
-		tCommit := strings.TrimSpace(tm.Commit)
-		if tCommit == "" {
-			tCommit = commit
-		}
-		tKind := tm.EffectiveKind()
-		if hasKind && !strings.EqualFold(kind, DefaultKind) && strings.TrimSpace(tm.Kind) == "" {
-			tKind = kind
-		}
+		// Apply List's exact identity rules so an active runtime under another
+		// kind or commit can never be removed through this ambiguous path.
+		tCommit, tKind := manifestIdentity(tm, commit, subdirKind)
 		if tCommit != commit || !strings.EqualFold(tKind, effKind) {
 			return nil, false, nil
 		}

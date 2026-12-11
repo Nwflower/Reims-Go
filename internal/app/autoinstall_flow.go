@@ -301,7 +301,7 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 			a.rollbackAutoInstallStart(mgr, provider.PluginID, vm, secretSetting, ephemeralToken, phaseToken, "start_aborted", guard)
 			return nil, uerr
 		}
-		perr := a.prepareVMProvisionForDriver(vm.DriverID, vm.Name, ProvisionRequest{
+		perr := a.prepareVMProvisionForDriver(vm.DriverID, vm.Name, vm.Directory, ProvisionRequest{
 			FullName:          strings.TrimSpace(req.FullName),
 			AccountName:       strings.TrimSpace(req.AccountName),
 			Password:          password,

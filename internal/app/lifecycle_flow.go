@@ -382,8 +382,13 @@ func (a *App) deleteVMContext(ctx context.Context, driverID, name string, keepFi
 				return delErr
 			}
 			deleteErr = delErr
-		} else if err := svc.DeleteResolved(opCtx, d, vm, keepFiles, w, w); err != nil {
-			return err
+		} else {
+			unlockGT := a.lockGuestToolsVM(ref.Name)
+			delErr := svc.DeleteResolved(opCtx, d, vm, keepFiles, w, w)
+			unlockGT()
+			if delErr != nil {
+				return delErr
+			}
 		}
 		removedVM = true
 		if ref.DriverID == driver.BuiltinReimsMacOSDriverID {

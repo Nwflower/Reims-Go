@@ -135,6 +135,14 @@ func HasProvisionImage(vmDir string) bool {
 	return err == nil && st.Mode().IsRegular() && st.Size() > 0
 }
 
+func provisionMarkerExistsInRoot(root *os.Root, name string) bool {
+	if root == nil {
+		return false
+	}
+	st, err := root.Lstat(name)
+	return err == nil && st.Mode().IsRegular()
+}
+
 func provisionMarkerExists(vmDir, name string) bool {
 	if strings.TrimSpace(vmDir) == "" {
 		return false
@@ -144,8 +152,7 @@ func provisionMarkerExists(vmDir, name string) bool {
 		return false
 	}
 	defer func() { _ = root.Close() }()
-	st, err := root.Lstat(name)
-	return err == nil && st.Mode().IsRegular()
+	return provisionMarkerExistsInRoot(root, name)
 }
 
 func writeProvisionMarkerInRoot(root *os.Root, vmDir, name string) error {
@@ -244,8 +251,12 @@ func WipeStagedProvisionMedia(vmDir string) error {
 		return err
 	}
 	defer unlockRoot()
-	err = wipeStaleStagedProvisionFiles(root, vmDir)
-	if err == nil {
+	return wipeStagedProvisionMediaLocked(root, vmDir)
+}
+
+func wipeStagedProvisionMediaLocked(root *os.Root, vmDir string) error {
+	err := wipeStaleStagedProvisionFiles(root, vmDir)
+	if err == nil && checkUnverifiedStagedProvisionFilesInRoot(root, vmDir) == nil {
 		if st, serr := root.Lstat(ProvisionImageFilename); errors.Is(serr, os.ErrNotExist) || (serr == nil && (!st.Mode().IsRegular() || st.Size() == 0)) {
 			removeProvisionMarkerInRoot(root, provisionWipePendingFilename)
 		}
@@ -253,28 +264,41 @@ func WipeStagedProvisionMedia(vmDir string) error {
 	return err
 }
 
-// FinishPendingProvisionWipe completes any interrupted provisioning wipe in
-// vmDir before relocating or copying the directory. When a pending-wipe marker
-// is present it securely wipes both staged files and the main provisioning
-// image; when only staged Unix wipe files remain it wipes only those staged
-// files. Returns (true, nil) when a pending wipe was found and completed.
-func FinishPendingProvisionWipe(vmDir string) (bool, error) {
-	if strings.TrimSpace(vmDir) == "" {
-		return false, nil
+// FinishPendingProvisionWipeInRoot completes any interrupted provisioning wipe
+// strictly through the caller's verified directory handle before relocating or
+// copying the directory. It refuses to proceed if any staged file has a
+// recognized staging record whose identity cannot be verified.
+func FinishPendingProvisionWipeInRoot(root *os.Root, vmDir string) (bool, error) {
+	if root == nil {
+		return false, errors.New("VM directory root handle is nil")
 	}
-	hasMarker := provisionMarkerExists(vmDir, provisionWipePendingFilename)
-	hasStaged := hasStaleStagedProvisionFiles(vmDir)
+	unlock := lockProvisionDir(vmDir)
+	defer unlock()
+	unlockRoot, err := lockProvisionRoot(root)
+	if err != nil {
+		return false, err
+	}
+	defer unlockRoot()
+
+	if err := checkUnverifiedStagedProvisionFilesInRoot(root, vmDir); err != nil {
+		return false, err
+	}
+	hasMarker := provisionMarkerExistsInRoot(root, provisionWipePendingFilename)
+	hasStaged := hasStaleStagedProvisionFilesInRoot(root, vmDir)
 	if !hasMarker && !hasStaged {
 		return false, nil
 	}
 	if hasMarker {
-		if err := SecureRemoveProvisionImage(vmDir); err != nil {
+		if err := secureRemoveProvisionImageLocked(root, vmDir); err != nil {
 			return false, err
 		}
-	} else if err := WipeStagedProvisionMedia(vmDir); err != nil {
+	} else if err := wipeStagedProvisionMediaLocked(root, vmDir); err != nil {
 		return false, err
 	}
-	if HasProvisionWipePending(vmDir) {
+	if err := checkUnverifiedStagedProvisionFilesInRoot(root, vmDir); err != nil {
+		return false, err
+	}
+	if provisionMarkerExistsInRoot(root, provisionWipePendingFilename) || hasStaleStagedProvisionFilesInRoot(root, vmDir) {
 		return false, fmt.Errorf("pending provisioning wipe still remains in %s", vmDir)
 	}
 	return true, nil
@@ -345,11 +369,16 @@ func SecureRemoveProvisionImage(vmDir string) error {
 		return err
 	}
 	defer unlockRoot()
+	return secureRemoveProvisionImageLocked(root, vmDir)
+}
 
+func secureRemoveProvisionImageLocked(root *os.Root, vmDir string) error {
+	p := ProvisionImagePath(vmDir)
 	removeProvisionMarkerInRoot(root, provisionStagedMarkerFilename)
 	removeProvisionMarkerInRoot(root, provisionReadyMarkerFilename)
 
 	staleErr := wipeStaleStagedProvisionFiles(root, vmDir)
+	unverifiedErr := checkUnverifiedStagedProvisionFilesInRoot(root, vmDir)
 
 	f, st, stagedName, err := openProvisionRegularForWipe(root, vmDir, ProvisionImageFilename)
 	if err != nil {
@@ -358,7 +387,9 @@ func SecureRemoveProvisionImage(vmDir string) error {
 				_ = writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
 				return staleErr
 			}
-			removeProvisionMarkerInRoot(root, provisionWipePendingFilename)
+			if unverifiedErr == nil {
+				removeProvisionMarkerInRoot(root, provisionWipePendingFilename)
+			}
 			return nil
 		}
 		if errors.Is(err, errProvisionSymlink) {
@@ -371,7 +402,9 @@ func SecureRemoveProvisionImage(vmDir string) error {
 				_ = writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
 				return staleErr
 			}
-			removeProvisionMarkerInRoot(root, provisionWipePendingFilename)
+			if unverifiedErr == nil {
+				removeProvisionMarkerInRoot(root, provisionWipePendingFilename)
+			}
 			return nil
 		}
 		_ = writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
@@ -397,7 +430,9 @@ func SecureRemoveProvisionImage(vmDir string) error {
 		_ = writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
 		return staleErr
 	}
-	removeProvisionMarkerInRoot(root, provisionWipePendingFilename)
+	if unverifiedErr == nil {
+		removeProvisionMarkerInRoot(root, provisionWipePendingFilename)
+	}
 	return nil
 }
 

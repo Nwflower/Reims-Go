@@ -292,6 +292,13 @@ func hasStaleStagedProvisionFiles(vmDir string) bool {
 		return false
 	}
 	defer func() { _ = root.Close() }()
+	return hasStaleStagedProvisionFilesInRoot(root, vmDir)
+}
+
+func hasStaleStagedProvisionFilesInRoot(root *os.Root, vmDir string) bool {
+	if root == nil {
+		return false
+	}
 	dirFile, err := openDirFD(root)
 	if err != nil {
 		return false
@@ -317,6 +324,43 @@ func hasStaleStagedProvisionFiles(vmDir string) bool {
 		}
 	}
 	return false
+}
+
+// checkUnverifiedStagedProvisionFilesInRoot fails if any entry has a recognized
+// Reims staging record while the staged file itself cannot be verified against
+// the recorded (dev, ino) (for example after a file-level backup restore).
+func checkUnverifiedStagedProvisionFilesInRoot(root *os.Root, vmDir string) error {
+	if root == nil {
+		return nil
+	}
+	dirFile, err := openDirFD(root)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dirFile.Close() }()
+	dirFD := int(dirFile.Fd())
+	entries, err := dirFile.ReadDir(-1)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		recDev, recIno, ok := readUnixWipeRecord(dirFD, vmDir, name)
+		if !ok {
+			continue
+		}
+		var st unix.Stat_t
+		if err := unix.Fstatat(dirFD, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			if errors.Is(err, unix.ENOENT) {
+				continue
+			}
+			return fmt.Errorf("inspect staged provisioning file %s: %w", name, err)
+		}
+		if st.Mode&unix.S_IFMT != unix.S_IFREG || uint64(st.Dev) != recDev || uint64(st.Ino) != recIno {
+			return fmt.Errorf("staged provisioning file %s does not match its staging record identity; refusing to skip or relocate unwiped media", name)
+		}
+	}
+	return nil
 }
 
 func wipeStaleStagedProvisionFiles(root *os.Root, vmDir string) error {

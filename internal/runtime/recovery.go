@@ -310,25 +310,26 @@ func manifestIdentity(m Manifest, dirCommit, subdirKind string) (commit, kind st
 }
 
 func hasNonRelocatableManifestSymlink(dir string) bool {
-	cur := filepath.Join(dir, "manifest.json")
-	for hops := 0; hops < 40; hops++ {
-		info, err := os.Lstat(cur)
-		if err != nil {
-			return false
-		}
-		if info.Mode()&os.ModeSymlink == 0 {
-			return false
-		}
-		target, err := os.Readlink(cur)
-		if err != nil {
-			return true
-		}
-		if filepath.IsAbs(target) || filepath.VolumeName(target) != "" {
-			return true
-		}
-		cur = filepath.Join(filepath.Dir(cur), target)
+	mPath := filepath.Join(dir, "manifest.json")
+	info, err := os.Lstat(mPath)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		return false
 	}
-	return true
+	// os.Root resolves manifest.json and every intermediate symlink strictly
+	// beneath dir at every step, rejecting absolute links and relative links
+	// that escape and re-enter the runtime (e.g. "../release/meta/manifest.json").
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return true
+	}
+	defer func() { _ = root.Close() }()
+	f, err := root.Open("manifest.json")
+	if err != nil {
+		return true
+	}
+	st, serr := f.Stat()
+	_ = f.Close()
+	return serr != nil || !st.Mode().IsRegular()
 }
 
 func readRegularRuntimeManifest(dir string) (Manifest, bool) {
@@ -342,6 +343,9 @@ func readRegularRuntimeManifest(dir string) (Manifest, bool) {
 		return Manifest{}, false
 	}
 	if mInfo.Mode()&os.ModeSymlink != 0 {
+		if hasNonRelocatableManifestSymlink(dir) {
+			return Manifest{}, false
+		}
 		realDir, err := filepath.EvalSymlinks(dir)
 		if err != nil {
 			return Manifest{}, false

@@ -505,4 +505,37 @@ func TestRecoverReplacementsIdentityAndStagingHardening(t *testing.T) {
 			t.Fatalf("original target manifest was damaged: %v", err)
 		}
 	})
+
+	t.Run("reinstall_refuses_relative_escaping_reentering_manifest_symlink", func(t *testing.T) {
+		cfg := &config.Config{DataRoot: t.TempDir()}
+		root := cfg.RuntimesDir()
+
+		target := filepath.Join(root, "rel1")
+		metaDir := filepath.Join(target, "meta")
+		if err := os.MkdirAll(metaDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		realManifest := filepath.Join(metaDir, "manifest.json")
+		if err := os.WriteFile(realManifest, []byte(`{"commit":"rel1"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Relative link that steps out of rel1 and re-enters it; moving rel1 to
+		// rel1.replace.tmp would make this link dangle and strand recovery.
+		if err := os.Symlink(filepath.Join("..", "rel1", "meta", "manifest.json"), filepath.Join(target, "manifest.json")); err != nil {
+			t.Skipf("symlink creation unavailable on this host: %v", err)
+		}
+
+		good := filepath.Join(t.TempDir(), "rel1.tar.zst")
+		writeTestTarZst(t, good, []tarEntry{
+			{name: "manifest.json", body: `{"commit":"rel1"}`},
+			{name: "bin/reims-ctl.exe", body: "ctl"},
+			{name: "qemu/bin/qemu-system-x86_64.exe", body: "qemu"},
+		})
+		if _, err := InstallFromArchive(cfg, good); err == nil || !strings.Contains(err.Error(), "non-relocatable manifest.json symlink") {
+			t.Fatalf("expected non-relocatable manifest symlink refusal for ../rel1/..., got %v", err)
+		}
+		if _, err := os.Lstat(target + replaceBackupSuffix); !os.IsNotExist(err) {
+			t.Fatalf("target should not have been moved to backup: %v", err)
+		}
+	})
 }

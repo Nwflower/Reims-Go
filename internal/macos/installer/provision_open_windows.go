@@ -29,6 +29,14 @@ func lockProvisionRoot(_ *os.Root) (func(), error) {
 	return func() {}, nil
 }
 
+func hasStaleStagedProvisionFilesInRoot(_ *os.Root, _ string) bool {
+	return false
+}
+
+func checkUnverifiedStagedProvisionFilesInRoot(_ *os.Root, _ string) error {
+	return nil
+}
+
 func validateWindowsRegularHandle(h windows.Handle, f *os.File) (os.FileInfo, error) {
 	var info windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(h, &info); err != nil {

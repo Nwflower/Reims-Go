@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -46,7 +47,7 @@ func Relocate(source, target string, activate func() error, progress func(done, 
 	if err != nil {
 		return false, err
 	}
-	wiped, err := finishPendingProvisionWipes(source, files)
+	wiped, err := finishPendingProvisionWipes(src, source, files)
 	if err != nil {
 		return false, err
 	}
@@ -93,16 +94,17 @@ func Relocate(source, target string, activate func() error, progress func(done, 
 	return true, cleanMigration(src, dst, files, advance)
 }
 
-func finishPendingProvisionWipes(source string, files []migrationFile) (bool, error) {
+func finishPendingProvisionWipes(src *os.Root, source string, files []migrationFile) (bool, error) {
+	dirInfos := map[string]fs.FileInfo{}
 	dirs := map[string]struct{}{}
 	for _, f := range files {
 		if f.info.IsDir() {
+			dirInfos[f.name] = f.info
 			continue
 		}
-		base := filepath.Base(filepath.FromSlash(f.name))
+		base := path.Base(f.name)
 		if base == ".reims-go-provision-wipe" || strings.HasPrefix(base, ".reims-go-provision-wiping-") {
-			dirRel := filepath.Dir(filepath.FromSlash(f.name))
-			dirs[dirRel] = struct{}{}
+			dirs[path.Dir(f.name)] = struct{}{}
 		}
 	}
 	if len(dirs) == 0 {
@@ -115,8 +117,37 @@ func finishPendingProvisionWipes(source string, files []migrationFile) (bool, er
 	slices.Sort(ordered)
 	anyWiped := false
 	for _, dirRel := range ordered {
-		dirAbs := filepath.Join(source, dirRel)
-		didWipe, err := installer.FinishPendingProvisionWipe(dirAbs)
+		vmRoot := src
+		closeRoot := false
+		if dirRel != "." {
+			var err error
+			vmRoot, err = src.OpenRoot(dirRel)
+			if err != nil {
+				return false, fmt.Errorf("open source directory %s for provisioning wipe: %w", dirRel, err)
+			}
+			closeRoot = true
+		}
+		if invInfo, ok := dirInfos[dirRel]; ok {
+			dirFile, derr := vmRoot.Open(".")
+			if derr != nil {
+				if closeRoot {
+					_ = vmRoot.Close()
+				}
+				return false, fmt.Errorf("inspect source directory %s for provisioning wipe: %w", dirRel, derr)
+			}
+			curInfo, serr := dirFile.Stat()
+			_ = dirFile.Close()
+			if serr != nil || !sameMigrationInfo(invInfo, curInfo) {
+				if closeRoot {
+					_ = vmRoot.Close()
+				}
+				return false, fmt.Errorf("source directory changed before provisioning wipe: %s", dirRel)
+			}
+		}
+		didWipe, err := installer.FinishPendingProvisionWipeInRoot(vmRoot, filepath.Join(source, filepath.FromSlash(dirRel)))
+		if closeRoot {
+			_ = vmRoot.Close()
+		}
 		if err != nil {
 			return false, fmt.Errorf("finish pending provisioning wipe in %s: %w", dirRel, err)
 		}

@@ -74,6 +74,18 @@ func TestUnixStagedWipeRequiresMatchingRecord(t *testing.T) {
 	if HasProvisionWipePending(vmDir) {
 		t.Fatal("expected HasProvisionWipePending=false once recorded staged file is wiped")
 	}
+
+	// Relocation preflight (FinishPendingProvisionWipeInRoot) must abort when a
+	// staged file has a recognized record whose (dev, ino) cannot be verified
+	// (e.g. after a file-level backup restore).
+	root, err := os.OpenRoot(vmDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	if wiped, ferr := FinishPendingProvisionWipeInRoot(root, vmDir); ferr == nil || wiped {
+		t.Fatalf("expected FinishPendingProvisionWipeInRoot to abort on mismatched staging record, got wiped=%v err=%v", wiped, ferr)
+	}
 }
 
 func TestUnixLockProvisionRootSerializesIndependentHandles(t *testing.T) {

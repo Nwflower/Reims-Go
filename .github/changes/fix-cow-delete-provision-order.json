@@ -2,6 +2,6 @@
   "group": "fixes",
   "order": 0,
   "authors": ["reiasu2"],
-  "zh": "修复删除虚拟机时在 CoW 保护拒绝前擦除配置介质的问题。",
-  "en": "Fix VM deletion from wiping provisioning media before CoW protection can reject the operation."
+  "zh": "删除虚拟机前先检查 CoW 保护。支持使用目录联接或符号链接的虚拟机目录，并在配置介质已擦除但注销失败时提示。",
+  "en": "Check CoW protection before deleting a VM, support provisioning media in VM directories reached through junctions or symlinks, and report when provisioning media was already wiped if unregistration fails."
 }

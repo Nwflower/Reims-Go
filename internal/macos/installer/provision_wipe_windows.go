@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -22,7 +23,7 @@ type winFileBasicInfo struct {
 	_              uint32
 }
 
-func winUTF16Path(path string) (*uint16, error) {
+func winProvisionPath(path string) string {
 	clean := filepath.Clean(path)
 	if len(clean) >= 248 && filepath.IsAbs(clean) && !strings.HasPrefix(clean, `\\?\`) {
 		if strings.HasPrefix(clean, `\\`) {
@@ -31,7 +32,7 @@ func winUTF16Path(path string) (*uint16, error) {
 			clean = `\\?\` + clean
 		}
 	}
-	return windows.UTF16PtrFromString(clean)
+	return clean
 }
 
 func isWinNotExist(err error) bool {
@@ -42,15 +43,58 @@ func winFileState(info windows.ByHandleFileInformation) ProvisionFileState {
 	return ProvisionFileState{Exists: true, Volume: uint64(info.VolumeSerialNumber), File: uint64(info.FileIndexHigh)<<32 | uint64(info.FileIndexLow)}
 }
 
-func openProvisionDir(vmDir string, expected *ProvisionFileState) (windows.Handle, error) {
-	ptr, err := winUTF16Path(vmDir)
-	if err != nil {
-		return 0, err
+// ResolveProvisionDirectory returns the filesystem path of the VM directory target.
+func ResolveProvisionDirectory(vmDir string) (string, error) {
+	clean := winProvisionPath(vmDir)
+	resolved, err := filepath.EvalSymlinks(clean)
+	// The Go path walk classifies an intermediate junction as a non-directory.
+	if errors.Is(err, syscall.ENOTDIR) {
+		resolved, err = clean, nil
 	}
-	dir, err := windows.CreateFile(ptr, windows.FILE_READ_ATTRIBUTES|windows.FILE_TRAVERSE,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING,
-		windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
-	if isWinNotExist(err) {
+	if err != nil {
+		return "", err
+	}
+	// Go's EvalSymlinks leaves junctions in the path. Query the target from an open handle.
+	ptr, err := windows.UTF16PtrFromString(winProvisionPath(resolved))
+	if err != nil {
+		return "", err
+	}
+	h, err := windows.CreateFile(ptr, windows.FILE_READ_ATTRIBUTES, shareAllProvisionFile, nil,
+		windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return "", &os.PathError{Op: "open", Path: resolved, Err: err}
+	}
+	defer windows.CloseHandle(h)
+	buf := make([]uint16, windows.MAX_PATH)
+	for {
+		n, err := windows.GetFinalPathNameByHandle(h, &buf[0], uint32(len(buf)), 0)
+		if err != nil {
+			return "", &os.PathError{Op: "resolve", Path: resolved, Err: err}
+		}
+		if n < uint32(len(buf)) {
+			name := windows.UTF16ToString(buf[:n])
+			if unc, ok := strings.CutPrefix(name, `\\?\UNC\`); ok {
+				return `\\` + unc, nil
+			}
+			return strings.TrimPrefix(name, `\\?\`), nil
+		}
+		buf = make([]uint16, n)
+	}
+}
+
+func openProvisionDir(vmDir string, expected *ProvisionFileState) (windows.Handle, error) {
+	resolved, err := ResolveProvisionDirectory(vmDir)
+	var dir windows.Handle
+	if err == nil {
+		ptr, pathErr := windows.UTF16PtrFromString(winProvisionPath(resolved))
+		if pathErr != nil {
+			return 0, pathErr
+		}
+		dir, err = windows.CreateFile(ptr, windows.FILE_READ_ATTRIBUTES|windows.FILE_TRAVERSE,
+			windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING,
+			windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	}
+	if errors.Is(err, os.ErrNotExist) {
 		if expected != nil && expected.Exists {
 			return 0, fmt.Errorf("%w: %s", errProvisionChanged, vmDir)
 		}
@@ -109,6 +153,26 @@ func verifyExclusiveDiskFileHandle(h windows.Handle, path string, expected *Prov
 	return info, nil
 }
 
+const shareAllProvisionFile = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE
+
+func provisionFileSize(vmDir, name string) int64 {
+	dir, err := openProvisionDir(vmDir, nil)
+	if err != nil || dir == 0 {
+		return -1
+	}
+	defer windows.CloseHandle(dir)
+	h, err := openProvisionFileAt(dir, name, windows.FILE_READ_ATTRIBUTES, shareAllProvisionFile, windows.FILE_OPEN)
+	if err != nil {
+		return -1
+	}
+	defer windows.CloseHandle(h)
+	info, err := verifyExclusiveDiskFileHandle(h, name, nil)
+	if err != nil {
+		return -1
+	}
+	return int64(info.FileSizeHigh)<<32 | int64(info.FileSizeLow)
+}
+
 func clearWinReadOnlyIfExclusive(dir windows.Handle, path string, expected ProvisionFileState) error {
 	h, err := openProvisionFileAt(dir, ProvisionImageFilename, windows.FILE_READ_ATTRIBUTES|windows.FILE_WRITE_ATTRIBUTES,
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, windows.FILE_OPEN)
@@ -128,14 +192,14 @@ func clearWinReadOnlyIfExclusive(dir windows.Handle, path string, expected Provi
 	return windows.SetFileInformationByHandle(h, windows.FileBasicInfo, (*byte)(unsafe.Pointer(&basic)), uint32(unsafe.Sizeof(basic)))
 }
 
-func secureRemoveProvisionImageOS(vmDir string, expected *provisionWipeState) error {
+func secureRemoveProvisionImageOS(vmDir string, expected *provisionWipeState) (bool, error) {
 	var directory, image *ProvisionFileState
 	if expected != nil {
 		directory, image = &expected.directory, &expected.image
 	}
 	dir, err := openProvisionDir(vmDir, directory)
 	if err != nil || dir == 0 {
-		return err
+		return false, err
 	}
 	defer windows.CloseHandle(dir)
 
@@ -143,21 +207,20 @@ func secureRemoveProvisionImageOS(vmDir string, expected *provisionWipeState) er
 	inspect := func(share uint32) (windows.Handle, error) {
 		return openProvisionFileAt(dir, ProvisionImageFilename, windows.FILE_READ_ATTRIBUTES, share, windows.FILE_OPEN)
 	}
-	const shareAll = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE
-	h, err := inspect(shareAll)
+	h, err := inspect(shareAllProvisionFile)
 	if isWinNotExist(err) {
 		if image != nil && image.Exists {
-			return fmt.Errorf("%w: %s", errProvisionChanged, path)
+			return false, fmt.Errorf("%w: %s", errProvisionChanged, path)
 		}
 		return finishWinProvisionWipe(dir, path)
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	info, err := verifyExclusiveDiskFileHandle(h, path, image)
 	windows.CloseHandle(h)
 	if err != nil {
-		return err
+		return false, err
 	}
 	identity := winFileState(info)
 	markPending := func(wipeErr error) error {
@@ -169,24 +232,25 @@ func secureRemoveProvisionImageOS(vmDir string, expected *provisionWipeState) er
 		if _, err := verifyExclusiveDiskFileHandle(h, path, &identity); err != nil {
 			return errors.Join(wipeErr, err)
 		}
-		return errors.Join(wipeErr, clearWinProvisionMarkers(dir, true))
+		_, err = clearWinProvisionMarkers(dir, true)
+		return errors.Join(wipeErr, err)
 	}
 	if info.FileAttributes&windows.FILE_ATTRIBUTE_READONLY != 0 {
 		if err := clearWinReadOnlyIfExclusive(dir, path, identity); err != nil {
 			if errors.Is(err, errProvisionUnsafeFile) || errors.Is(err, errProvisionChanged) {
-				return err
+				return false, err
 			}
-			return markPending(fmt.Errorf("clear read-only attribute on provisioning image: %w", err))
+			return false, markPending(fmt.Errorf("clear read-only attribute on provisioning image: %w", err))
 		}
 	}
 	h, err = openProvisionFileAt(dir, ProvisionImageFilename, windows.GENERIC_WRITE|windows.FILE_READ_ATTRIBUTES|windows.DELETE, 0, windows.FILE_OPEN)
 	if err != nil {
-		return markPending(fmt.Errorf("open provisioning image for secure wipe: %w", err))
+		return false, markPending(fmt.Errorf("open provisioning image for secure wipe: %w", err))
 	}
 	info, err = verifyExclusiveDiskFileHandle(h, path, &identity)
 	if err != nil {
 		windows.CloseHandle(h)
-		return err
+		return false, err
 	}
 	f := os.NewFile(uintptr(h), path)
 	size := int64(info.FileSizeHigh)<<32 | int64(info.FileSizeLow)
@@ -195,9 +259,10 @@ func secureRemoveProvisionImageOS(vmDir string, expected *provisionWipeState) er
 		wipeErr = deleteWinProvisionHandle(h)
 	}
 	if err := errors.Join(wipeErr, f.Close()); err != nil {
-		return markPending(err)
+		return false, markPending(err)
 	}
-	return finishWinProvisionWipe(dir, path)
+	_, err = finishWinProvisionWipe(dir, path)
+	return err == nil, err
 }
 
 func lockWinProvisionState(dir windows.Handle) (func(), error) {
@@ -238,13 +303,13 @@ func withProvisionStateLock(vmDir string, fn func() error) error {
 	return fn()
 }
 
-func finishWinProvisionWipe(dir windows.Handle, path string) error {
+func finishWinProvisionWipe(dir windows.Handle, path string) (bool, error) {
 	if beforeFinishProvisionWipe != nil {
 		beforeFinishProvisionWipe()
 	}
 	unlock, err := lockWinProvisionState(dir)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer unlock()
 	h, err := openProvisionFileAt(dir, ProvisionImageFilename, windows.FILE_READ_ATTRIBUTES,
@@ -253,10 +318,10 @@ func finishWinProvisionWipe(dir windows.Handle, path string) error {
 		return clearWinProvisionMarkers(dir, false)
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	windows.CloseHandle(h)
-	return fmt.Errorf("%w: %s was republished during secure wipe", errProvisionChanged, path)
+	return false, fmt.Errorf("%w: %s was republished during secure wipe", errProvisionChanged, path)
 }
 
 func deleteWinProvisionHandle(h windows.Handle) error {
@@ -264,12 +329,14 @@ func deleteWinProvisionHandle(h windows.Handle) error {
 	return windows.SetFileInformationByHandle(h, windows.FileDispositionInfo, &deleteFile, 1)
 }
 
-func clearWinProvisionMarkers(dir windows.Handle, pending bool) error {
-	err := errors.Join(removeWinProvisionMarkerAt(dir, provisionStagedMarkerFilename), removeWinProvisionMarkerAt(dir, provisionReadyMarkerFilename))
+func clearWinProvisionMarkers(dir windows.Handle, pending bool) (bool, error) {
+	staged, stagedErr := removeWinProvisionMarkerAt(dir, provisionStagedMarkerFilename)
+	ready, readyErr := removeWinProvisionMarkerAt(dir, provisionReadyMarkerFilename)
 	if pending {
-		return errors.Join(err, writeWinProvisionMarkerAt(dir, provisionWipePendingFilename))
+		return staged || ready, errors.Join(stagedErr, readyErr, writeWinProvisionMarkerAt(dir, provisionWipePendingFilename))
 	}
-	return errors.Join(err, removeWinProvisionMarkerAt(dir, provisionWipePendingFilename))
+	wipe, wipeErr := removeWinProvisionMarkerAt(dir, provisionWipePendingFilename)
+	return staged || ready || wipe, errors.Join(stagedErr, readyErr, wipeErr)
 }
 
 func writeWinProvisionMarkerAt(dir windows.Handle, name string) error {
@@ -290,19 +357,20 @@ func writeWinProvisionMarkerAt(dir windows.Handle, name string) error {
 	return errors.Join(err, f.Close())
 }
 
-func removeWinProvisionMarkerAt(dir windows.Handle, name string) error {
+func removeWinProvisionMarkerAt(dir windows.Handle, name string) (bool, error) {
 	h, err := openProvisionFileAt(dir, name, windows.DELETE|windows.FILE_READ_ATTRIBUTES, 0, windows.FILE_OPEN)
 	if isWinNotExist(err) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer windows.CloseHandle(h)
 	if _, err := verifyExclusiveDiskFileHandle(h, name, nil); err != nil {
-		return err
+		return false, err
 	}
-	return deleteWinProvisionHandle(h)
+	err = deleteWinProvisionHandle(h)
+	return err == nil, err
 }
 
 func writeSafeProvisionMarker(vmDir, name string) error {
@@ -320,5 +388,6 @@ func removeSafeProvisionMarker(vmDir, name string) error {
 		return err
 	}
 	defer windows.CloseHandle(dir)
-	return removeWinProvisionMarkerAt(dir, name)
+	_, err = removeWinProvisionMarkerAt(dir, name)
+	return err
 }

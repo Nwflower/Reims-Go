@@ -91,12 +91,7 @@ func ProvisionImagePath(vmDir string) string {
 
 // HasProvisionImage reports whether vmDir currently holds a non-empty REIMSPROV image.
 func HasProvisionImage(vmDir string) bool {
-	p := ProvisionImagePath(vmDir)
-	if p == "" {
-		return false
-	}
-	st, err := os.Stat(p)
-	return err == nil && !st.IsDir() && st.Size() > 0
+	return strings.TrimSpace(vmDir) != "" && provisionFileSize(vmDir, ProvisionImageFilename) > 0
 }
 
 // HasProvisionStagedMarker reports whether a freshly staged REIMSPROV image is
@@ -202,23 +197,23 @@ func BuildProvisionDiskImage(vmDir string, cfg ProvisionConfig) (string, error) 
 		})
 	}
 
-	if err := os.MkdirAll(vmDir, 0o755); err != nil {
-		return "", fmt.Errorf("create VM directory for provisioning image: %w", err)
+	resolvedDir, err := ResolveProvisionDirectory(vmDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve VM directory for provisioning image: %w", err)
 	}
-	outPath := ProvisionImagePath(vmDir)
-	err = withProvisionStateLock(vmDir, func() error {
-		if err := BuildHFSPlusDiskImage(outPath, ProvisionVolumeName, files); err != nil {
+	err = withProvisionStateLock(resolvedDir, func() error {
+		if err := BuildHFSPlusDiskImage(ProvisionImagePath(resolvedDir), ProvisionVolumeName, files); err != nil {
 			return fmt.Errorf("build REIMSPROV image: %w", err)
 		}
-		removeProvisionMarker(vmDir, provisionWipePendingFilename)
-		ClearProvisionReadyMarker(vmDir)
-		writeProvisionMarker(vmDir, provisionStagedMarkerFilename)
+		removeProvisionMarker(resolvedDir, provisionWipePendingFilename)
+		ClearProvisionReadyMarker(resolvedDir)
+		writeProvisionMarker(resolvedDir, provisionStagedMarkerFilename)
 		return nil
 	})
 	if err != nil {
 		return "", err
 	}
-	return outPath, nil
+	return ProvisionImagePath(vmDir), nil
 }
 
 // deriveMacOSShadowHashBPlist derives Apple's SALTED-SHA512-PBKDF2 ShadowHashData

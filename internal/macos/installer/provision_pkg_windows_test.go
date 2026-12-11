@@ -114,54 +114,166 @@ func TestSecureRemoveProvisionImageDoesNotOverwriteLinkedPendingMarkerOnWindows(
 	}
 }
 
-func TestSecureRemoveProvisionImageRejectsJunctionDirOnWindows(t *testing.T) {
+func TestProvisionWipeFollowsVMDirectoryJunctionOnWindows(t *testing.T) {
 	root := t.TempDir()
-	realDir := filepath.Join(root, "real-vm")
+	storageDir := filepath.Join(root, "storage")
+	realDir := filepath.Join(storageDir, "real-vm")
 	if err := os.MkdirAll(realDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	imgPath := ProvisionImagePath(realDir)
-	payload := bytes.Repeat([]byte("JUNCTION_TARGET_SECRET"), 128)
-	if err := os.WriteFile(imgPath, payload, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	stagedPath := filepath.Join(realDir, provisionStagedMarkerFilename)
-	const wantStaged = "real-staged\n"
-	if err := os.WriteFile(stagedPath, []byte(wantStaged), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
 	junctionDir := filepath.Join(root, "junction-vm")
-	out, err := exec.Command("cmd", "/c", "mklink", "/J", junctionDir, realDir).CombinedOutput()
-	if err != nil {
-		t.Fatalf("mklink /J failed: %v (%s)", err, out)
+	makeProvisionJunction(t, junctionDir, realDir)
+	if _, err := BuildProvisionDiskImage(junctionDir, ProvisionConfig{
+		AccountName: "reims",
+		FullName:    "Reims User",
+		Password:    "test-password-123",
+		SLAAccepted: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	WriteProvisionReadyMarker(junctionDir)
+	if err := writeSafeProvisionMarker(junctionDir, provisionWipePendingFilename); err != nil {
+		t.Fatal(err)
+	}
+	if !HasProvisionImage(junctionDir) || !HasProvisionStagedMarker(junctionDir) ||
+		!HasProvisionReadyMarker(junctionDir) || !HasProvisionWipePending(junctionDir) {
+		t.Fatal("provisioning image and markers must be visible through the VM directory junction")
+	}
+	storageLink := filepath.Join(root, "linked-storage")
+	makeProvisionJunction(t, storageLink, storageDir)
+	nestedDir := filepath.Join(storageLink, "real-vm")
+	if !HasProvisionImage(nestedDir) || !HasProvisionReadyMarker(nestedDir) {
+		t.Fatal("provisioning image and ready marker must be visible through a junction in a parent path")
+	}
+	if err := SecureRemoveProvisionImage(nestedDir); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{ProvisionImageFilename, provisionStagedMarkerFilename, provisionReadyMarkerFilename, provisionWipePendingFilename} {
+		if _, err := os.Lstat(filepath.Join(realDir, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s still present in junction target after wipe: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(junctionDir); err != nil {
+		t.Fatalf("junction was damaged: %v", err)
+	}
+}
+
+func TestProvisionWipeRejectsLinksInsideVMDirectoryJunctionOnWindows(t *testing.T) {
+	root := t.TempDir()
+	realDir := filepath.Join(root, "real-vm")
+	outsideDir := filepath.Join(root, "outside")
+	for _, dir := range []string{realDir, outsideDir} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	junctionDir := filepath.Join(root, "junction-vm")
+	makeProvisionJunction(t, junctionDir, realDir)
+	const payload = "outside target"
+	outside := filepath.Join(outsideDir, "sentinel")
+	if err := os.WriteFile(outside, []byte(payload), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	image := ProvisionImagePath(realDir)
+	if err := os.Link(outside, image); err != nil {
+		t.Fatal(err)
+	}
+	if HasProvisionImage(junctionDir) {
+		t.Fatal("hard-linked image reported as present")
+	}
+	if err := SecureRemoveProvisionImage(junctionDir); !errors.Is(err, errProvisionUnsafeFile) {
+		t.Fatalf("wipe with hard-linked image = %v", err)
+	}
+	if _, err := os.Lstat(image); err != nil {
+		t.Fatalf("refused image was removed: %v", err)
+	}
+	if err := os.Remove(image); err != nil {
+		t.Fatal(err)
 	}
 
-	if err := SecureRemoveProvisionImage(junctionDir); err == nil {
-		t.Fatal("SecureRemoveProvisionImage must reject a directory junction")
+	stagedPath := filepath.Join(realDir, provisionStagedMarkerFilename)
+	readyPath := filepath.Join(realDir, provisionReadyMarkerFilename)
+	if err := os.Link(outside, stagedPath); err != nil {
+		t.Fatal(err)
 	}
-	gotImg, err := os.ReadFile(imgPath)
+	makeProvisionJunction(t, readyPath, outsideDir)
+	if HasProvisionStagedMarker(junctionDir) || HasProvisionReadyMarker(junctionDir) {
+		t.Fatal("linked markers reported as present")
+	}
+	for _, marker := range []string{provisionStagedMarkerFilename, provisionReadyMarkerFilename} {
+		if err := writeSafeProvisionMarker(junctionDir, marker); !errors.Is(err, errProvisionUnsafeFile) {
+			t.Fatalf("write linked marker %s = %v", marker, err)
+		}
+	}
+	if err := SecureRemoveProvisionImage(junctionDir); !errors.Is(err, errProvisionUnsafeFile) {
+		t.Fatalf("wipe with linked markers = %v", err)
+	}
+	for _, marker := range []string{stagedPath, readyPath} {
+		if _, err := os.Lstat(marker); err != nil {
+			t.Fatalf("refused marker %s was removed: %v", marker, err)
+		}
+	}
+	if got, err := os.ReadFile(outside); err != nil || string(got) != payload {
+		t.Fatalf("outside target = %q, %v", got, err)
+	}
+}
+
+func TestCheckedProvisionWipeRejectsChangedVMDirectoryJunctionOnWindows(t *testing.T) {
+	root := t.TempDir()
+	oldDir := filepath.Join(root, "old-vm")
+	newDir := filepath.Join(root, "new-vm")
+	const payload = "provisioning image"
+	for _, dir := range []string{oldDir, newDir} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(ProvisionImagePath(dir), []byte(payload), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	junctionDir := filepath.Join(root, "junction-vm")
+	makeProvisionJunction(t, junctionDir, oldDir)
+	dir, err := openProvisionDir(junctionDir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(gotImg, payload) {
-		t.Fatal("junction target provisioning image was modified")
-	}
-	gotStaged, err := os.ReadFile(stagedPath)
+	var directoryInfo windows.ByHandleFileInformation
+	err = windows.GetFileInformationByHandle(dir, &directoryInfo)
+	windows.CloseHandle(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(gotStaged) != wantStaged {
-		t.Fatalf("junction target staged marker changed: got %q, want %q", gotStaged, wantStaged)
+	if err := os.Remove(junctionDir); err != nil {
+		t.Fatal(err)
+	}
+	makeProvisionJunction(t, junctionDir, newDir)
+	if err := SecureRemoveCheckedProvisionImage(junctionDir, winFileState(directoryInfo), ProvisionFileState{}); !errors.Is(err, errProvisionChanged) ||
+		err.Error() != errProvisionChanged.Error()+": "+junctionDir {
+		t.Fatalf("wipe after changing junction target = %v, want directory identity error", err)
+	}
+	for _, dir := range []string{oldDir, newDir} {
+		if got, err := os.ReadFile(ProvisionImagePath(dir)); err != nil || string(got) != payload {
+			t.Fatalf("image in %s = %q, %v", dir, got, err)
+		}
+	}
+}
+
+func makeProvisionJunction(t *testing.T, link, target string) {
+	t.Helper()
+	if out, err := exec.Command("cmd.exe", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
+		t.Fatalf("mklink /J failed: %v (%s)", err, out)
 	}
 }
 
 func TestProvisionWipePinsVerifiedDirectoryOnWindows(t *testing.T) {
-	vmDir := filepath.Join(t.TempDir(), "vm")
+	root := t.TempDir()
+	vmDir := filepath.Join(root, "vm")
 	if err := os.Mkdir(vmDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	dir, err := openProvisionDir(vmDir, nil)
+	junctionDir := filepath.Join(root, "junction-vm")
+	makeProvisionJunction(t, junctionDir, vmDir)
+	dir, err := openProvisionDir(junctionDir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

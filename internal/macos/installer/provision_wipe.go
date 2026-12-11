@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 )
 
@@ -30,15 +29,7 @@ type provisionWipeState struct {
 }
 
 func provisionMarkerExists(vmDir, name string) bool {
-	if strings.TrimSpace(vmDir) == "" {
-		return false
-	}
-	dirInfo, err := os.Lstat(filepath.Clean(vmDir))
-	if err != nil || !dirInfo.IsDir() || dirInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-		return false
-	}
-	st, err := os.Lstat(filepath.Join(vmDir, name))
-	return err == nil && st.Mode().IsRegular()
+	return strings.TrimSpace(vmDir) != "" && provisionFileSize(vmDir, name) >= 0
 }
 
 func writeProvisionMarker(vmDir, name string) {
@@ -84,19 +75,26 @@ func zeroFillFile(f *os.File, size int64) error {
 // SecureRemoveProvisionImage overwrites <vmDir>/.reims-go-provision.img with
 // zeros and removes it so password hashes and per-VM tokens do not linger after
 // finish_install or VM deletion. Before touching any marker or file data, it
-// verifies that vmDir and the image are not symlinks/reparse points and that
-// the image is an exclusive regular file (link count == 1). If wiping an
+// pins the resolved VM directory and verifies the image is an exclusive
+// regular file (link count == 1) without following links inside it. If wiping an
 // exclusive image fails (for example while QEMU holds the file open on
 // Windows), a pending-wipe marker is written safely without following links.
 func SecureRemoveProvisionImage(vmDir string) error {
 	if strings.TrimSpace(vmDir) == "" {
 		return nil
 	}
-	return secureRemoveProvisionImageOS(vmDir, nil)
+	_, err := secureRemoveProvisionImageOS(vmDir, nil)
+	return err
 }
 
 // SecureRemoveCheckedProvisionImage binds cleanup to the directory and image
 // observed by the caller while holding the deletion locks.
 func SecureRemoveCheckedProvisionImage(vmDir string, directory, image ProvisionFileState) error {
+	_, err := WipeCheckedProvisionMedia(vmDir, directory, image)
+	return err
+}
+
+// WipeCheckedProvisionMedia reports whether it removed the checked image or any markers on success.
+func WipeCheckedProvisionMedia(vmDir string, directory, image ProvisionFileState) (bool, error) {
 	return secureRemoveProvisionImageOS(vmDir, &provisionWipeState{directory: directory, image: image})
 }

@@ -12,9 +12,18 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// ResolveProvisionDirectory returns the filesystem path of the VM directory target.
+func ResolveProvisionDirectory(vmDir string) (string, error) {
+	return filepath.EvalSymlinks(vmDir)
+}
+
 func openProvisionDirFD(vmDir string, expected *ProvisionFileState) (int, error) {
-	dirfd, err := unix.Open(filepath.Clean(vmDir), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if errors.Is(err, unix.ENOENT) {
+	resolved, err := ResolveProvisionDirectory(vmDir)
+	var dirfd int
+	if err == nil {
+		dirfd, err = unix.Open(resolved, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	}
+	if errors.Is(err, os.ErrNotExist) {
 		if expected != nil && expected.Exists {
 			return -1, fmt.Errorf("%w: %s", errProvisionChanged, vmDir)
 		}
@@ -65,6 +74,24 @@ func verifyExclusiveUnixFD(fd int, path string, expected *ProvisionFileState) (u
 	return st, verifyExclusiveUnixFile(st, path, expected)
 }
 
+func provisionFileSize(vmDir, name string) int64 {
+	dirfd, err := openProvisionDirFD(vmDir, nil)
+	if err != nil || dirfd < 0 {
+		return -1
+	}
+	defer unix.Close(dirfd)
+	fd, err := unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return -1
+	}
+	defer unix.Close(fd)
+	st, err := verifyExclusiveUnixFD(fd, name, nil)
+	if err != nil {
+		return -1
+	}
+	return st.Size
+}
+
 func clearUnixReadOnlyIfExclusive(dirfd int, name, path string, expected ProvisionFileState) error {
 	rofd, err := unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -93,14 +120,14 @@ func writeProvisionMarkerAt(dirfd int, name string) error {
 	return err
 }
 
-func secureRemoveProvisionImageOS(vmDir string, expected *provisionWipeState) error {
+func secureRemoveProvisionImageOS(vmDir string, expected *provisionWipeState) (bool, error) {
 	var directory, image *ProvisionFileState
 	if expected != nil {
 		directory, image = &expected.directory, &expected.image
 	}
 	dirfd, err := openProvisionDirFD(vmDir, directory)
 	if err != nil || dirfd < 0 {
-		return err
+		return false, err
 	}
 	defer unix.Close(dirfd)
 
@@ -109,17 +136,18 @@ func secureRemoveProvisionImageOS(vmDir string, expected *provisionWipeState) er
 	err = unix.Fstatat(dirfd, ProvisionImageFilename, &st, unix.AT_SYMLINK_NOFOLLOW)
 	if errors.Is(err, unix.ENOENT) {
 		if image != nil && image.Exists {
-			return fmt.Errorf("%w: %s", errProvisionChanged, path)
+			return false, fmt.Errorf("%w: %s", errProvisionChanged, path)
 		}
 		return finishUnixProvisionWipe(dirfd, path)
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := verifyExclusiveUnixFile(st, path, image); err != nil {
-		return err
+		return false, err
 	}
-	return takeAndWipeUnixProvisionImage(dirfd, vmDir, path, unixFileState(st))
+	err = takeAndWipeUnixProvisionImage(dirfd, vmDir, path, unixFileState(st))
+	return err == nil, err
 }
 
 func takeAndWipeUnixProvisionImage(dirfd int, vmDir, path string, identity ProvisionFileState) error {
@@ -140,27 +168,36 @@ func takeAndWipeUnixProvisionImage(dirfd int, vmDir, path string, identity Provi
 	}
 
 	if wipeErr := wipeStagedUnixProvisionImage(stagedFD, path, identity); wipeErr != nil {
-		// Link back only when the original name is still free. If it was
-		// republished, leave the staged entry available for recovery.
-		if err := unix.Linkat(stagedFD, ProvisionImageFilename, dirfd, ProvisionImageFilename, 0); err != nil {
-			return errors.Join(wipeErr, fmt.Errorf("restore provisioning entry from %s: %w", filepath.Join(vmDir, stage), err))
-		}
-		if err := unix.Unlinkat(stagedFD, ProvisionImageFilename, 0); err != nil {
-			return errors.Join(wipeErr, err)
-		}
-		if errors.Is(wipeErr, errProvisionChanged) || errors.Is(wipeErr, errProvisionUnsafeFile) {
-			return wipeErr
-		}
-		var restored unix.Stat_t
-		if err := unix.Fstatat(dirfd, ProvisionImageFilename, &restored, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-			return errors.Join(wipeErr, err)
-		}
-		if err := verifyExclusiveUnixFile(restored, path, &identity); err != nil {
-			return errors.Join(wipeErr, err)
-		}
-		return errors.Join(wipeErr, clearUnixProvisionMarkers(dirfd, true))
+		return restoreStagedUnixProvisionImage(dirfd, stagedFD, ProvisionImagePath(filepath.Join(vmDir, stage)), path, identity, wipeErr)
 	}
-	return finishUnixProvisionWipe(dirfd, path)
+	_, err = finishUnixProvisionWipe(dirfd, path)
+	return err
+}
+
+func restoreStagedUnixProvisionImage(dirfd, stagedFD int, stagedPath, path string, identity ProvisionFileState, wipeErr error) error {
+	if err := unix.Linkat(stagedFD, ProvisionImageFilename, dirfd, ProvisionImageFilename, 0); err != nil {
+		restoreErr := fmt.Errorf("restore provisioning entry from %s: %w", stagedPath, err)
+		overwriteErr := overwriteStagedUnixProvisionImage(stagedFD, stagedPath, identity)
+		if err := unix.Unlinkat(stagedFD, ProvisionImageFilename, 0); err != nil && !errors.Is(err, unix.ENOENT) {
+			return errors.Join(wipeErr, restoreErr, overwriteErr, fmt.Errorf("remove private provisioning image %s: %w", stagedPath, err))
+		}
+		return errors.Join(wipeErr, restoreErr, overwriteErr)
+	}
+	if err := unix.Unlinkat(stagedFD, ProvisionImageFilename, 0); err != nil {
+		return errors.Join(wipeErr, fmt.Errorf("remove private provisioning image %s: %w", stagedPath, err))
+	}
+	if errors.Is(wipeErr, errProvisionChanged) || errors.Is(wipeErr, errProvisionUnsafeFile) {
+		return wipeErr
+	}
+	var restored unix.Stat_t
+	if err := unix.Fstatat(dirfd, ProvisionImageFilename, &restored, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return errors.Join(wipeErr, err)
+	}
+	if err := verifyExclusiveUnixFile(restored, path, &identity); err != nil {
+		return errors.Join(wipeErr, err)
+	}
+	_, err := clearUnixProvisionMarkers(dirfd, true)
+	return errors.Join(wipeErr, err)
 }
 
 func lockUnixProvisionState(dirfd int) (func(), error) {
@@ -205,26 +242,33 @@ func withProvisionStateLock(vmDir string, fn func() error) error {
 	return fn()
 }
 
-func finishUnixProvisionWipe(dirfd int, path string) error {
+func finishUnixProvisionWipe(dirfd int, path string) (bool, error) {
 	if beforeFinishProvisionWipe != nil {
 		beforeFinishProvisionWipe()
 	}
 	unlock, err := lockUnixProvisionState(dirfd)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer unlock()
 	var published unix.Stat_t
 	if err := unix.Fstatat(dirfd, ProvisionImageFilename, &published, unix.AT_SYMLINK_NOFOLLOW); !errors.Is(err, unix.ENOENT) {
 		if err != nil {
-			return err
+			return false, err
 		}
-		return fmt.Errorf("%w: %s was republished during secure wipe", errProvisionChanged, path)
+		return false, fmt.Errorf("%w: %s was republished during secure wipe", errProvisionChanged, path)
 	}
 	return clearUnixProvisionMarkers(dirfd, false)
 }
 
 func wipeStagedUnixProvisionImage(dirfd int, path string, identity ProvisionFileState) error {
+	if err := overwriteStagedUnixProvisionImage(dirfd, path, identity); err != nil {
+		return err
+	}
+	return unix.Unlinkat(dirfd, ProvisionImageFilename, 0)
+}
+
+func overwriteStagedUnixProvisionImage(dirfd int, path string, identity ProvisionFileState) error {
 	openForWrite := func() (int, error) {
 		return unix.Openat(dirfd, ProvisionImageFilename, unix.O_WRONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	}
@@ -247,26 +291,36 @@ func wipeStagedUnixProvisionImage(dirfd int, path string, identity ProvisionFile
 		f.Close()
 		return err
 	}
-	if err := errors.Join(zeroFillFile(f, st.Size), f.Close()); err != nil {
-		return err
-	}
-	return unix.Unlinkat(dirfd, ProvisionImageFilename, 0)
+	return errors.Join(zeroFillFile(f, st.Size), f.Close())
 }
 
-func clearUnixProvisionMarkers(dirfd int, pending bool) error {
-	err := errors.Join(removeUnixProvisionMarkerAt(dirfd, provisionStagedMarkerFilename), removeUnixProvisionMarkerAt(dirfd, provisionReadyMarkerFilename))
+func clearUnixProvisionMarkers(dirfd int, pending bool) (bool, error) {
+	staged, stagedErr := removeUnixProvisionMarkerAt(dirfd, provisionStagedMarkerFilename)
+	ready, readyErr := removeUnixProvisionMarkerAt(dirfd, provisionReadyMarkerFilename)
 	if pending {
-		return errors.Join(err, writeProvisionMarkerAt(dirfd, provisionWipePendingFilename))
+		return staged || ready, errors.Join(stagedErr, readyErr, writeProvisionMarkerAt(dirfd, provisionWipePendingFilename))
 	}
-	return errors.Join(err, removeUnixProvisionMarkerAt(dirfd, provisionWipePendingFilename))
+	wipe, wipeErr := removeUnixProvisionMarkerAt(dirfd, provisionWipePendingFilename)
+	return staged || ready || wipe, errors.Join(stagedErr, readyErr, wipeErr)
 }
 
-func removeUnixProvisionMarkerAt(dirfd int, name string) error {
-	err := unix.Unlinkat(dirfd, name, 0)
+func removeUnixProvisionMarkerAt(dirfd int, name string) (bool, error) {
+	fd, err := unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if errors.Is(err, unix.ENOENT) {
-		return nil
+		return false, nil
 	}
-	return err
+	if err != nil {
+		return false, err
+	}
+	defer unix.Close(fd)
+	if _, err := verifyExclusiveUnixFD(fd, name, nil); err != nil {
+		return false, err
+	}
+	err = unix.Unlinkat(dirfd, name, 0)
+	if errors.Is(err, unix.ENOENT) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func writeSafeProvisionMarker(vmDir, name string) error {
@@ -284,5 +338,6 @@ func removeSafeProvisionMarker(vmDir, name string) error {
 		return err
 	}
 	defer unix.Close(dirfd)
-	return removeUnixProvisionMarkerAt(dirfd, name)
+	_, err = removeUnixProvisionMarkerAt(dirfd, name)
+	return err
 }

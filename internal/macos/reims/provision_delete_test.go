@@ -46,6 +46,74 @@ func TestDeleteWipesProvisionBeforeRemovingVM(t *testing.T) {
 		t.Fatalf("provisioning image remains after delete, stat err=%v", err)
 	}
 }
+
+func TestFullDeleteReportsWipedProvisionWhenVMRemainsRegistered(t *testing.T) {
+	cases := []struct {
+		name   string
+		image  bool
+		marker bool
+		linked bool
+	}{
+		{name: "image", image: true},
+		{name: "marker only", marker: true},
+		{name: "nothing to wipe"},
+		{name: "linked VM directory", image: true, marker: true, linked: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			c := &Client{imagesDir: filepath.Join(root, "images"), registryDir: filepath.Join(root, "registry")}
+			vmDir := filepath.Join(root, "vm")
+			if tc.linked {
+				realDir := filepath.Join(root, "real-vm")
+				if err := os.Mkdir(realDir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if runtime.GOOS == "windows" {
+					if out, err := exec.Command("cmd.exe", "/c", "mklink", "/J", vmDir, realDir).CombinedOutput(); err != nil {
+						t.Fatalf("create VM junction: %v (%s)", err, out)
+					}
+				} else if err := os.Symlink(realDir, vmDir); err != nil {
+					t.Fatal(err)
+				}
+			}
+			vm := testDiskVM(t, "vm", vmDir, filepath.Join(vmDir, "disk.qcow2"))
+			writeTestRegistrations(t, c, vm)
+			image := installer.ProvisionImagePath(vmDir)
+			if tc.image {
+				writeTestCoWFile(t, image, []byte("provision image"))
+			}
+			if tc.marker {
+				installer.WriteProvisionReadyMarker(vmDir)
+				if !installer.HasProvisionReadyMarker(vmDir) {
+					t.Fatal("fixture ready marker is missing")
+				}
+			}
+			removeErr := errors.New("reims-ctl refused to remove VM")
+			err := c.deleteFull(context.Background(), vm.Name, nil, func() error {
+				if _, err := os.Lstat(image); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("image was not removed before removeVM: %v", err)
+				}
+				if installer.HasProvisionReadyMarker(vmDir) {
+					t.Fatal("ready marker was not cleared before removeVM")
+				}
+				return removeErr
+			})
+			if !errors.Is(err, removeErr) || strings.Contains(err.Error(), "provisioning media was already wiped") != (tc.image || tc.marker) {
+				t.Fatalf("deleteFull = %v, want removeVM error and wiped notice only if media was removed", err)
+			}
+			var cleanupErr *DeleteCleanupError
+			if errors.As(err, &cleanupErr) {
+				t.Fatal("deleteFull reported that the VM was unregistered")
+			}
+			vms, err := readRegisteredVMs(c.registryDir)
+			if err != nil || findRegisteredVM(vms, vm.Name).Directory != vmDir {
+				t.Fatalf("VM registration changed: %+v, %v", vms, err)
+			}
+		})
+	}
+}
+
 func TestKeepFilesWipesProvisionAfterUnregister(t *testing.T) {
 	root := t.TempDir()
 	c := &Client{imagesDir: filepath.Join(root, "images"), registryDir: filepath.Join(root, "registry")}

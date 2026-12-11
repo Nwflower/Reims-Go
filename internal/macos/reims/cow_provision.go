@@ -108,7 +108,7 @@ func (c *Client) deleteKeepFiles(ctx context.Context, name string, removeVM func
 		defer registry()
 		return removeVM()
 	}
-	directory, err := captureFileState(vm.Directory)
+	directory, err := captureDeleteDirectory(vm.Directory)
 	registry()
 	if err != nil {
 		return err
@@ -175,7 +175,7 @@ func (c *Client) deleteFull(ctx context.Context, name string, stdout io.Writer, 
 	var directory installer.ProvisionFileState
 	if vm.Directory != "" {
 		provisionPath = installer.ProvisionImagePath(vm.Directory)
-		directory, err = captureFileState(vm.Directory)
+		directory, err = captureDeleteDirectory(vm.Directory)
 		if err != nil {
 			return err
 		}
@@ -241,11 +241,13 @@ func (c *Client) deleteFull(ctx context.Context, name string, stdout io.Writer, 
 	if err := verifyLockedDisk(states, disk); err != nil {
 		return fmt.Errorf("VM %s system disk changed while waiting to delete it: %w", name, err)
 	}
+	var provisionWiped bool
 	if hadConfig {
 		if err := verifyLockedDisk(states, provisionPath); err != nil {
 			return fmt.Errorf("VM %s provisioning media changed while waiting to delete it: %w", name, err)
 		}
-		if err := installer.SecureRemoveCheckedProvisionImage(vm.Directory, directory, states[provisionPath].file); err != nil {
+		provisionWiped, err = installer.WipeCheckedProvisionMedia(vm.Directory, directory, states[provisionPath].file)
+		if err != nil {
 			return fmt.Errorf("wipe provisioning media for %s: %w", name, err)
 		}
 	}
@@ -262,6 +264,9 @@ func (c *Client) deleteFull(ctx context.Context, name string, stdout io.Writer, 
 			afterVMs, regErr := readRegisteredVMs(c.registryDir)
 			unregistered := regErr == nil && findRegisteredVM(afterVMs, name).Directory == ""
 			if !unregistered {
+				if removeErr != nil && provisionWiped {
+					return fmt.Errorf("%w (provisioning media was already wiped)", removeErr)
+				}
 				if removeErr != nil {
 					return removeErr
 				}
@@ -316,8 +321,19 @@ func (c *Client) deleteFull(ctx context.Context, name string, stdout io.Writer, 
 	return nil
 }
 
+func captureDeleteDirectory(path string) (installer.ProvisionFileState, error) {
+	resolved, err := installer.ResolveProvisionDirectory(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return installer.ProvisionFileState{}, nil
+	}
+	if err != nil {
+		return installer.ProvisionFileState{}, err
+	}
+	return captureFileState(resolved)
+}
+
 func verifyDeleteDirectory(path string, expected installer.ProvisionFileState) error {
-	current, err := captureFileState(path)
+	current, err := captureDeleteDirectory(path)
 	if err != nil {
 		return err
 	}

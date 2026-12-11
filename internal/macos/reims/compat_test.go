@@ -87,6 +87,7 @@ func TestStartWithCompatStaleGPUICD(t *testing.T) {
 	const newPath = "C:/Windows/System32/DriverStore/FileRepository/iigd_dch.inf_amd64_413e993a06fd9302/ICD manifests/igvk64.json"
 	const oldPath = "C:/Windows/System32/DriverStore/FileRepository/iigd_dch.inf_amd64_010a7b33a54cb65d/ICD manifests/igvk64.json"
 	const customPath = "C:/custom/igvk64.JSON"
+	const missingDriver = "reims-vgpu: MTLCreateSystemDefaultDevice: metal2vulkan-runtime refused it (vkCreateInstance failed: Unable to find a Vulkan driver); refused (rt-refused-vulkan), the first of its kind"
 	const enumerationError = "reims-vgpu: MTLCreateSystemDefaultDevice: metal2vulkan-runtime refused it (vkEnumeratePhysicalDevices failed: Initialization of an object has failed); refused (rt-refused-vulkan), the first of its kind"
 	intel := host.GPUInfo{Kind: host.GPUIntegrated, VulkanICD: newPath, VulkanVersion: "1.4.0", Compat: host.GPUCompatSupported}
 	show := "show\t" + name
@@ -120,6 +121,12 @@ func TestStartWithCompatStaleGPUICD(t *testing.T) {
 		wantExit  bool
 	}{
 		{name: "existing file", gpu: oldPath, wantCalls: []string{show, start}, wantStats: []string{oldPath}},
+		{name: "old driver exists but cannot create Vulkan instance", gpu: oldPath, startLog: missingDriver, gpus: []host.GPUInfo{intel}, twice: true, wantCalls: []string{show, start, show, set, start, show, start}, wantStats: []string{oldPath, oldPath, newPath}, wantProbe: 1, wantNote: rebound},
+		{name: "missing driver with ambiguous replacement", gpu: oldPath, startLog: missingDriver, gpus: []host.GPUInfo{intel, intel}, wantCalls: []string{show, start, show}, wantStats: []string{oldPath, oldPath}, wantProbe: 1, wantExit: true},
+		{name: "missing driver with custom manifest", gpu: customPath, startLog: missingDriver, wantCalls: []string{show, start, show}, wantStats: []string{customPath, customPath}, wantExit: true},
+		{name: "missing driver with current manifest", gpu: newPath, startLog: missingDriver, gpus: []host.GPUInfo{intel}, wantCalls: []string{show, start, show}, wantStats: []string{newPath, newPath}, wantProbe: 1, wantExit: true},
+		{name: "unrelated Vulkan instance failure", gpu: oldPath, startLog: "vkCreateInstance failed: Out of host memory (rt-refused-vulkan)", wantCalls: []string{show, start}, wantStats: []string{oldPath}, wantExit: true},
+		{name: "unrelated log without runtime refusal", gpu: oldPath, startLog: "vkCreateInstance failed: Unable to find a Vulkan driver", wantCalls: []string{show, start}, wantStats: []string{oldPath}, wantExit: true},
 		{name: "old file still exists after driver update", gpu: oldPath, startLog: enumerationError, gpus: []host.GPUInfo{intel}, twice: true, wantCalls: []string{show, start, show, set, start, show, start}, wantStats: []string{oldPath, oldPath, newPath}, wantProbe: 1, wantNote: rebound},
 		{name: "enumeration failed for current manifest", gpu: newPath, startLog: enumerationError, gpus: []host.GPUInfo{intel}, wantCalls: []string{show, start, show, setAuto, start}, wantStats: []string{newPath, newPath}, wantProbe: 1, wantNote: "Vulkan 清单不可用（" + newPath + "），已将显卡选择改为自动"},
 		{name: "enumeration failed for custom manifest", gpu: customPath, startLog: enumerationError, wantCalls: []string{show, start, show, setAuto, start}, wantStats: []string{customPath, customPath}, wantNote: autoCustom},

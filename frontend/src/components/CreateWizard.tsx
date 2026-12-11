@@ -58,7 +58,8 @@ export const CreateWizard: React.FC<Props> = ({
     return defaultGuestDriver(drivers, host, source)?.id ?? ''
   })
   const [armMode, setArmMode] = useState<'ipsw' | 'manual'>('ipsw')
-  const [driverOpts, setDriverOpts] = useState<Record<string, unknown>>({})
+  const [driverOpts, setDriverOpts] = useState<Record<string, unknown>>(() =>
+    driverID === STAMBHA_DRIVER_ID && draft?.restoreImage ? { restore_ipsw: draft.restoreImage.path } : {})
   const [restorePath, setRestorePath] = useState('')
   const [driverCreating, setDriverCreating] = useState(false)
   const [canceling, setCanceling] = useState(false)

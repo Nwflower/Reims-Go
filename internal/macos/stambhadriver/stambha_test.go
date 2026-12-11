@@ -385,6 +385,10 @@ func TestStageStambhaBootVolumeDoesNotMutateSource(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	choices := filepath.Join(filepath.Dir(cfgPath), "Choices.cfg")
+	if err := os.WriteFile(choices, []byte("original choices"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	runtimeEFI := filepath.Join(t.TempDir(), "stambha.efi")
 	if err := os.WriteFile(runtimeEFI, []byte("RUNTIME-EFI"), 0o644); err != nil {
 		t.Fatal(err)
@@ -396,6 +400,12 @@ func TestStageStambhaBootVolumeDoesNotMutateSource(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(staged, "EFI", "stela", "Choices.cfg")); !os.IsNotExist(err) {
+		t.Fatalf("conflicting boot menu was staged: %v", err)
+	}
+	if b, err := os.ReadFile(choices); err != nil || string(b) != "original choices" {
+		t.Fatalf("source choices changed: %v", err)
 	}
 	gotCfg, err := os.ReadFile(filepath.Join(staged, "EFI", "stela", "stela.cfg"))
 	if err != nil {

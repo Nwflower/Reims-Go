@@ -48,7 +48,7 @@ export const VMNotices: React.FC<Props> = ({ locale, state, canSuspend, resumeHi
   const isRestoreUnfinished = installErrorRaw !== '' && RESTORE_UNFINISHED_RE.test(installErrorRaw)
   const stockMatch = !isRestoreUnfinished && installErrorRaw ? STOCK_REFUSED_RE.exec(installErrorRaw) : null
   const installErrorTitle = isRestoreUnfinished ? tr('armInstallUnfinishedTitle') : tr('armInstallErrorTitle')
-  const installErrorText = isRestoreUnfinished
+  const installErrorText = dd?.install_error_kind === 'transfer_incomplete' ? tr('armInstallTransferIncomplete') : isRestoreUnfinished
     ? tr('armInstallUnfinishedDesc')
     : stockMatch
       ? (stockMatch[1] ? tr('armInstallErrorStockRefused', { code: stockMatch[1] }) : tr('armInstallErrorStockRefusedNoCode'))

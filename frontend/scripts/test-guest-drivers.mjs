@@ -12,6 +12,13 @@ const native = { id: 'example.native', runtime_kind: 'external', builtin: true, 
 const thirdParty = { id: 'example.additional', runtime_kind: 'external', create_schema }
 const legacy = { id: 'builtin.driver.reims-macos', runtime_kind: 'reims-vgpu', builtin: true }
 
+test('Windows IPSW requires the built-in ARM installer and never selects x86', () => {
+  const arm = { id: 'builtin.driver.stambha', builtin: true, create_schema: { properties: { restore_ipsw: restore } } }
+  assert.equal(defaultGuestDriver([legacy, arm], win, 'ipsw'), arm)
+  assert.equal(defaultGuestDriver([legacy, { ...arm, create_schema: {} }], win, 'ipsw'), undefined)
+  assert.equal(defaultGuestDriver([{ ...arm, builtin: false }], win, 'ipsw'), undefined)
+})
+
 test('Apple Silicon skips portable runtime setup, but Windows still offers it when missing', () => {
   assert.equal(needsRuntimeSetup(mac, false), false)
   assert.equal(needsRuntimeSetup(win, false), true)

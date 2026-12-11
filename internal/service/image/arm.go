@@ -17,7 +17,7 @@ const (
 	ARMImageName  = "UniversalMac_27.2.1_26B131_Restore.ipsw"
 	armImageURL   = "https://updates.cdn-apple.com/2026FallFCS/c202a724-db7e-4d56-917b-110aa0226507/" + ARMImageName
 	armImageSHA   = "233e85a09887579d47d0b195e7db72be7f204261059c6946f719acf6b300814f"
-	armImageSize  = int64(25595954706)
+	ARMImageSize  = int64(25595954706)
 )
 
 // DownloadARMImage fetches the pinned ARM restore image from Apple into
@@ -35,14 +35,14 @@ func DownloadARMImage(ctx context.Context, imagesDir string, onProgress func(don
 		}
 		return nil
 	}
-	path, err := fetch.ResumeDirect(ctx, client, armImageURL, final, armImageSize, armImageSHA, onProgress, fetch.ResumeOptions{
-		MaxBytes:     armImageSize,
+	path, err := fetch.ResumeDirect(ctx, client, armImageURL, final, ARMImageSize, armImageSHA, onProgress, fetch.ResumeOptions{
+		MaxBytes:     ARMImageSize,
 		StallTimeout: 45 * time.Second,
 	})
 	if err == nil {
 		if info, statErr := os.Stat(path); statErr != nil {
 			err = statErr
-		} else if info.Size() != armImageSize {
+		} else if info.Size() != ARMImageSize {
 			err = errors.New("ARM restore image size does not match the pinned build")
 		}
 	}

@@ -271,6 +271,7 @@
   "armInstallErrorStockRefusedNoCode": "Apple's restore service refused this virtual device; the standard restore did not complete in the measured setup — create the VM again with development restore mode on",
   "armInstallUnfinishedTitle": "System restore did not finish (the process exited or was reset while writing)",
   "armInstallUnfinishedDesc": "Starting the VM again runs the restore from the beginning and takes about 35 minutes; if it happened on a mechanical hard drive, move the data folder to a solid-state drive first.",
+  "armInstallTransferIncomplete": "The SystemOS image transfer was interrupted. Check available disk space and start the VM again to restart the restore. You can keep this VM.",
   "armInstallSlowDiskWarn": "The data folder is not on a solid-state drive: keep this disk idle during restore, or the guest watchdog may interrupt the installation.",
   "remoteControlActive": "AI controlling · {plugin}",
   "remoteControlPause": "Pause",

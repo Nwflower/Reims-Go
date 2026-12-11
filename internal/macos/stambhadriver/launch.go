@@ -358,7 +358,9 @@ func stageStambhaBootVolume(srcDir, vmDir, runtimeEFI string, profile stambhaPro
 		if err != nil {
 			return err
 		}
-		if strings.EqualFold(rel, efiRel) {
+		// Stela reads choices.cfg before stela.cfg. Only the staged copy must
+		// use the VM-specific arguments; do not touch the original boot folder.
+		if strings.EqualFold(rel, efiRel) || strings.EqualFold(rel, filepath.Join("EFI", "stela", "choices.cfg")) {
 			if entry.IsDir() {
 				return filepath.SkipDir
 			}

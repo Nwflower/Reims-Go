@@ -267,7 +267,7 @@ func (s *superviseSession) stepRestore(ctx context.Context, profile stambhaProfi
 		return true, false, nil
 	}
 	if profile.Restore.LastError != "" && s.observeOnly {
-		return false, false, errors.New(profile.Restore.LastError)
+		return false, false, errors.New(conciseInstallError(profile.Restore.LastError))
 	}
 	if s.observeOnly {
 		s.observerExitPolls++
@@ -379,7 +379,7 @@ func (s *superviseSession) stepFirstBoot(ctx context.Context, prog InstallProgre
 		return true, false, nil
 	}
 	if profile.InstallState.LastError != "" && s.observeOnly {
-		return false, false, errors.New(profile.InstallState.LastError)
+		return false, false, errors.New(conciseInstallError(profile.InstallState.LastError))
 	}
 	if s.observeOnly {
 		s.observerExitPolls++

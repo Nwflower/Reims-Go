@@ -263,7 +263,7 @@ func checkStambhaDiskOwners(name, disk string, vms []driver.VMInfo) error {
 func prepareStartProfile(dir string, profile *stambhaProfile) (stambhaProfile, error) {
 	wasRestoring := profile.Restore != nil && profile.Restore.Started
 	if err := completeRestore(dir, profile); err != nil {
-		if !errors.Is(err, errRestoreUnfinished) {
+		if !errors.Is(err, errRestoreUnfinished) && !errors.Is(err, errRestoreTransfer) {
 			return stambhaProfile{}, err
 		}
 		if err := resetUnfinishedRestore(dir, profile); err != nil {

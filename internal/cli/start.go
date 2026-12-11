@@ -281,6 +281,9 @@ func spawnWatchInstall(dataRoot, driverID, name string) error {
 }
 
 func localizeCLIInstallError(loc i18n.Locale, reason string) string {
+	if strings.HasPrefix(reason, "ARM macOS SystemOS transfer incomplete") {
+		return i18n.M(loc, "cli.start.install_transfer_incomplete", nil)
+	}
 	if reRestoreUnfinished.MatchString(reason) {
 		return i18n.M(loc, "cli.start.install_restore_unfinished", nil)
 	}

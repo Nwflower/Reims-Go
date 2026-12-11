@@ -6,6 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/i18n"
@@ -13,6 +16,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/guest"
 	"github.com/Nwflower/reims-go/internal/macos/installer"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
+	imagesvc "github.com/Nwflower/reims-go/internal/service/image"
 )
 
 func (a *App) installerClient() (*installer.Client, error) {
@@ -161,11 +165,30 @@ func (a *App) ListInstallers() ([]installer.Cached, error) {
 		cfg := a.runtimeConfig()
 		return (installer.RestoreCache{Dir: installer.RestoreDir(&cfg)}).List()
 	}
+	armHost := runtime.GOOS == "windows" && runtime.GOARCH == "amd64" && a.dataRootUsable()
 	c, err := a.installerClient()
 	if err != nil {
+		if armHost && errors.Is(err, rt.ErrNoActiveRuntime) {
+			cfg := a.runtimeConfig()
+			return appendARMImage(nil, cfg.ImagesDir()), nil
+		}
 		return nil, err
 	}
-	return c.ListCached()
+	items, err := c.ListCached()
+	if armHost && err == nil {
+		cfg := a.runtimeConfig()
+		items = appendARMImage(items, cfg.ImagesDir())
+	}
+	return items, err
+}
+
+func appendARMImage(items []installer.Cached, dir string) []installer.Cached {
+	path := filepath.Join(dir, "arm64", imagesvc.ARMImageName)
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() != imagesvc.ARMImageSize {
+		return items
+	}
+	return append(items, installer.Cached{Name: imagesvc.ARMImageName, Path: path, Bytes: info.Size(), Kind: "ipsw", Version: "27.2.1", Build: imagesvc.ARMImageBuild})
 }
 
 // DeleteInstaller deletes a downloaded installer through reims-ctl, which

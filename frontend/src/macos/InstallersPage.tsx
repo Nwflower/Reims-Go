@@ -245,7 +245,15 @@ export const InstallersPage: React.FC<Props> = ({
   }
 
   const matchedTaskIDs = new Set<string>()
-  const cachedRows: DownloadedRow[] = (cached ?? []).filter((item) => releaseKind !== 'ipsw' || item.kind === 'ipsw').map((c) => {
+  const armHost = host.os === 'windows' && host.arch === 'amd64'
+  const armImage = armHost && cached?.find((item) => item.kind === 'ipsw' && !item.partial && item.path)
+  const pickARMImage = async () => {
+    try {
+      const path = await api.PickFile(tr('srcIPSWLocalTitle'), '*.ipsw')
+      if (path) onCreateWithInstaller({ path, name: path, bytes: 0, partial: false, kind: 'ipsw' })
+    } catch (e) { onError(tr('failGeneric'), e) }
+  }
+  const cachedRows: DownloadedRow[] = (cached ?? []).filter((item) => releaseKind === 'ipsw' ? item.kind === 'ipsw' : !armHost || item.kind !== 'ipsw').map((c) => {
     const active = findActiveCachedTask(activeInstallerTasks, c)
     if (active) {
       for (const id of active.matchedIDs) matchedTaskIDs.add(id)
@@ -485,6 +493,23 @@ export const InstallersPage: React.FC<Props> = ({
 
       <section className="section">
         <div className="section-title">{tr('installersAvailable')}</div>
+        {armHost && (
+          <article className="release-card v2-release-card">
+            <div className="v2-rel-row">
+              <div className="v2-rel-copy">
+                <strong>{tr('armRestoreGroup')}</strong>
+                <div className="v2-rel-ver">{tr('armRestoreVersion')}</div>
+              </div>
+              <div className="v2-rel-right">
+                <Button variant="soft" onClick={pickARMImage}>{tr('srcIPSWLocalTitle')}</Button>
+                {armImage
+                  ? <Button icon={<Plus size={14} />} onClick={() => onCreateWithInstaller(armImage)}>{tr('installersCreateVM')}</Button>
+                  : <Button icon={<Download size={14} />} busy={activeInstallerTasks.some((task) => taskInstallerKind(task) === 'arm-ipsw')}
+                      onClick={() => void api.DownloadARMImage().catch((e) => onError(tr('failDownload'), e))}>{tr('armRestoreDownload')}</Button>}
+              </div>
+            </div>
+          </article>
+        )}
         {releasesErr ? (
           <div className="notice notice-error" role="alert">
             <span className="notice-main">

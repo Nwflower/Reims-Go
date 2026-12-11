@@ -1,5 +1,5 @@
 import type { DriverSummary, HostReport, InstallerKind, SettingProperty } from '../types'
-import { isMacOSDriver, STAMBHA_RUNTIME_KIND } from './endpoints'
+import { isMacOSDriver, STAMBHA_DRIVER_ID, STAMBHA_RUNTIME_KIND } from './endpoints'
 
 type HostPlatform = Pick<HostReport, 'os' | 'arch'>
 
@@ -20,6 +20,9 @@ export function eligibleGuestDrivers(drivers: DriverSummary[], hasRuntime: boole
 
 export function defaultGuestDriver(drivers: DriverSummary[], host: HostPlatform, installerKind?: InstallerKind): DriverSummary | undefined {
   const legacy = drivers.find((driver) => isMacOSDriver(driver.id))
+  if (installerKind === 'ipsw' && host.os === 'windows' && host.arch === 'amd64') {
+    return drivers.find((driver) => driver.builtin && driver.id === STAMBHA_DRIVER_ID && !!driver.create_schema?.properties?.restore_ipsw)
+  }
   if (installerKind === 'ipsw') return drivers.find((driver) => !!restoreImageField(driver, host))
   if (installerKind) return legacy
   return isAppleSilicon(host) ? drivers[0] : legacy ?? drivers[0]

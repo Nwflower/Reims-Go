@@ -95,6 +95,7 @@ export type I18nKey =
   | "armInstallSlowDiskWarn"
   | "armInstallStopTip"
   | "armInstallTitle"
+  | "armInstallTransferIncomplete"
   | "armInstallUnfinishedDesc"
   | "armInstallUnfinishedTitle"
   | "armInstallWatchdogNotice"

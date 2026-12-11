@@ -1,7 +1,6 @@
 package stambhadriver
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -165,61 +164,17 @@ func completeRestore(dir string, profile *stambhaProfile) error {
 	if _, err := log.Seek(profile.Restore.LogOffset, io.SeekStart); err != nil {
 		return err
 	}
-	scanner := bufio.NewScanner(log)
-	scanner.Buffer(make([]byte, 64<<10), 4<<20)
-	expectedMarker := stockRestoreCompleteMarker
-	if profile.Restore.DevelopmentRestore {
-		expectedMarker = developmentRestoreCompleteMarker
-	}
-	fdrDenied := false
-	installRefused := false
-	amrError := ""
-	checkpointFail := ""
-	markerSeen := false
-	var hardFatal string
-	for scanner.Scan() {
-		line := cleanSerialLine(scanner.Text())
-		if strings.Contains(line, "DeviceAuth get SCRT failed") {
-			fdrDenied = true
-		}
-		if code := parseNonZeroAMRError(line); code != "" {
-			amrError = code
-		}
-		if checkpointFail == "" {
-			if code := parseCheckpointFailureCode(line); code != "" {
-				checkpointFail = code
-			}
-		}
-		if strings.HasPrefix(line, "STELA FATAL") || strings.Contains(line, "STELA FATAL") {
-			hardFatal = "ARM firmware fatal error: " + line
-		}
-		if strings.HasPrefix(line, "INSTALL REFUSED") || strings.Contains(line, "INSTALL REFUSED") {
-			installRefused = true
-			hardFatal = "ARM macOS restore refused: " + line
-		}
-		if line == expectedMarker {
-			markerSeen = true
-		}
-	}
-	if err := scanner.Err(); err != nil {
+	prog, err := ParseInstallSerial(log, true, profile.Restore.DevelopmentRestore, InstallStageRestoring)
+	if err != nil {
 		return err
 	}
-	if !profile.Restore.DevelopmentRestore && !markerSeen {
-		if fdrDenied {
-			return errors.New(fdrDeniedErrorText)
+	if prog.FailureReason != "" {
+		if prog.FailureReason == transferFailure && !prog.CompleteMarkerSeen {
+			return errRestoreTransfer
 		}
-		if installRefused || amrError != "" {
-			code := amrError
-			if code == "" {
-				code = checkpointFail
-			}
-			return errors.New(formatStockRestoreRefusedError(code))
-		}
+		return errors.New(prog.FailureReason)
 	}
-	if hardFatal != "" {
-		return errors.New(hardFatal)
-	}
-	if markerSeen {
+	if prog.CompleteMarkerSeen {
 		profile.BootVolume = profile.Restore.BootVolume
 		profile.USBImage = ""
 		profile.Restore = nil

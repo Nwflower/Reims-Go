@@ -196,6 +196,16 @@ func waitSupervisorRegisteredCount(t *testing.T, a *App, want int) {
 	t.Fatalf("registered install supervisors = %d, want %d", got, want)
 }
 
+func TestStambhaWizardRecognizesBuiltInDriver(t *testing.T) {
+	a, _ := newFakeInstallSupervisorApp(t, &fakeInstallSupervisorDriver{id: driver.BuiltinStambhaDriverID})
+	for _, d := range a.ListDrivers() {
+		if d.ID == driver.BuiltinStambhaDriverID && d.Builtin {
+			return
+		}
+	}
+	t.Fatal("ARM driver unavailable to the IPSW picker")
+}
+
 func TestInstallSupervisorSingleInstanceAcrossPollsAndStopCancels(t *testing.T) {
 	pid := os.Getpid()
 	started := make(chan struct{}, 4)

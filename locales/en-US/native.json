@@ -1213,6 +1213,7 @@
   "cli.start.install_stock_refused_nocode": "Apple's restore service refused this virtual device; the standard restore did not complete in the measured setup — create the VM again with development restore mode on",
   "cli.start.install_restore_retry": "{name}: the earlier restore did not finish; starting it again from the beginning",
   "cli.start.install_restore_unfinished": "System restore did not finish (the process exited or was reset while writing). Starting the VM again runs the restore from the beginning and takes about 35 minutes; if it happened on a mechanical hard drive, move the data folder to a solid-state drive first.",
+  "cli.start.install_transfer_incomplete": "The SystemOS image transfer was interrupted. Check available disk space and start the VM again to restart the restore. You can keep this VM.",
   "tray.menu.stop_remote_control": "Stop AI control",
   "tray.state.remote_control": "AI controlling",
   "err.computer_use.phase_denied": {

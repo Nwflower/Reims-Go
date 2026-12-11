@@ -1213,6 +1213,7 @@
   "cli.start.install_stock_refused_nocode": "Apple 恢复服务拒绝了这台虚拟设备；标准恢复在实测环境中未能完成，重新创建虚拟机时打开开发恢复模式",
   "cli.start.install_restore_retry": "{name}：上次系统恢复未完成，正在从头重新恢复",
   "cli.start.install_restore_unfinished": "系统恢复未完成（进程在写入过程中退出或被复位）。再次启动虚拟机会从头重新恢复，约需 35 分钟；若它发生在机械硬盘上，请先把数据目录移到固态硬盘。",
+  "cli.start.install_transfer_incomplete": "SystemOS 镜像未传输完整。请先确认磁盘空间充足，再点击「启动」重新恢复，无需删除虚拟机。",
   "tray.menu.stop_remote_control": "停止 AI 控制",
   "tray.state.remote_control": "AI 操作中",
   "err.computer_use.phase_denied": {

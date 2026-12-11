@@ -343,6 +343,7 @@ func ParseInstallSerial(r io.Reader, restorePending bool, devRestore bool, curre
 	imagePct := -1
 	fdrDenied := false
 	installRefused := false
+	var transfer transferEvidence
 	amrError := ""
 	checkpointFail := ""
 	var hardFatal string
@@ -362,6 +363,7 @@ func ParseInstallSerial(r io.Reader, restorePending bool, devRestore bool, curre
 		}
 
 		if restorePending {
+			transfer.observe(line)
 			if code := parseNonZeroAMRError(line); code != "" {
 				amrError = code
 			}
@@ -494,7 +496,10 @@ func ParseInstallSerial(r io.Reader, restorePending bool, devRestore bool, curre
 		p.Percent = pct
 	}
 
-	if restorePending && !devRestore && !p.CompleteMarkerSeen {
+	if restorePending && !p.CompleteMarkerSeen && installRefused && !fdrDenied &&
+		(amrError == "" || amrError == "100") && transfer.incomplete && transfer.splat && strings.HasPrefix(hardFatal, "ARM macOS restore refused:") {
+		p.FailureReason = transferFailure
+	} else if restorePending && !devRestore && !p.CompleteMarkerSeen {
 		if fdrDenied {
 			p.FailureReason = fdrDeniedErrorText
 		} else if installRefused || amrError != "" {
@@ -512,6 +517,7 @@ func ParseInstallSerial(r io.Reader, restorePending bool, devRestore bool, curre
 		p.FailureReason = fdrDeniedErrorText
 	}
 
+	p.FailureReason = conciseInstallError(p.FailureReason)
 	if !restorePending && p.DesktopOrLoginReady {
 		p.Stage = InstallStageReady
 	}
@@ -607,7 +613,7 @@ func inspectStambhaInstallState(dir string, profile stambhaProfile, running bool
 		fields["install_step_en"] = prog.Summary.EnUS
 		fields["headless_restore"] = true
 		if profile.Restore.LastError != "" {
-			fields["install_error"] = profile.Restore.LastError
+			setInstallError(fields, profile.Restore.LastError)
 		}
 		return phase, nil, fields
 
@@ -636,10 +642,13 @@ func inspectStambhaInstallState(dir string, profile stambhaProfile, running bool
 		// An attempt counts as unfinished only when its process wrote to the log: right after
 		// Start, before anything was written, there is nothing to run again.
 		wrote := currentSerialSize(dir) > profile.Restore.LogOffset
-		if !running && wrote && !prog.CompleteMarkerSeen && prog.FailureReason == "" {
+		if !running && wrote && !prog.CompleteMarkerSeen && (prog.FailureReason == "" || prog.FailureReason == transferFailure) {
 			fields["restore_retry_pending"] = true
 		}
 		errMsg := profile.Restore.LastError
+		if prog.FailureReason == transferFailure {
+			errMsg = transferFailure
+		}
 		if errMsg == "" && !running && wrote && !prog.CompleteMarkerSeen && !profile.Restore.UserStopped {
 			if prog.FailureReason != "" {
 				errMsg = prog.FailureReason
@@ -648,7 +657,7 @@ func inspectStambhaInstallState(dir string, profile stambhaProfile, running bool
 			}
 		}
 		if errMsg != "" {
-			fields["install_error"] = errMsg
+			setInstallError(fields, errMsg)
 		}
 		return phase, ready, fields
 
@@ -671,7 +680,7 @@ func inspectStambhaInstallState(dir string, profile stambhaProfile, running bool
 		fields["install_step_zh"] = prog.Summary.ZhCN
 		fields["install_step_en"] = prog.Summary.EnUS
 		if st.LastError != "" {
-			fields["install_error"] = st.LastError
+			setInstallError(fields, st.LastError)
 		}
 		if st.LastNotice != "" {
 			fields["install_notice"] = st.LastNotice

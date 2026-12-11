@@ -460,6 +460,29 @@ func TestCleanupDoesNotUnicodeFoldDistinctCustomExecutableNames(t *testing.T) {
 	}
 }
 
+func TestCleanupHandlesCustomExecutableContainingRollbackSubstring(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "portable.rollback-build.exe")
+	write(t, exe, "running")
+	write(t, exe+".new", "legacy stage")
+	write(t, exe+".new-abc", "unique stage")
+	write(t, exe+".old", "old backup")
+	write(t, exe+".old-123", "archived backup")
+	recovery := exe + rollbackSuffix + "456"
+	write(t, recovery, "recovery copy")
+
+	Cleanup(exe)
+
+	for _, gone := range []string{exe + ".new", exe + ".new-abc", exe + ".old", exe + ".old-123"} {
+		if _, err := os.Lstat(gone); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected %s to be removed, got %v", gone, err)
+		}
+	}
+	if got := read(t, recovery); got != "recovery copy" {
+		t.Fatalf("recovery copy deleted or modified: %q", got)
+	}
+}
+
 func TestInstallKeepsStartedReplacementOnReleaseError(t *testing.T) {
 	exe := filepath.Join(t.TempDir(), "portable.exe")
 	download := filepath.Join(t.TempDir(), "candidate.exe")

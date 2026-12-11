@@ -244,14 +244,17 @@ func removeMatchingEntries(dir string, match func(name string) bool) {
 }
 
 func isOwnedArtifact(name, base, exactSuffix, prefixSuffix string) bool {
-	if name == base || strings.Contains(name, rollbackSuffix) {
+	if name == base {
 		return false
 	}
 	if owner, ok := strings.CutSuffix(name, exactSuffix); ok {
 		return owner == base || releaseName.MatchString(owner)
 	}
 	if idx := strings.LastIndex(name, prefixSuffix); idx > 0 {
-		owner := name[:idx]
+		owner, suffix := name[:idx], name[idx+len(prefixSuffix):]
+		if suffix == "" || strings.Contains(suffix, rollbackSuffix) {
+			return false
+		}
 		return owner == base || releaseName.MatchString(owner)
 	}
 	return false

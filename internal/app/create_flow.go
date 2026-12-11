@@ -348,11 +348,15 @@ func (a *App) PrepareVMProvision(name string, req ProvisionRequest) error {
 		return err
 	}
 	ctx := a.baseCtx()
-	unlock, err := c.LockDeleteRegistry(ctx)
+	// Acquire per-VM Guest Tools lock BEFORE the delete registry lock to match
+	// deleteVMWithGuestTools's lock order and prevent lock-order inversion.
+	unlockGT := a.lockGuestToolsVM(name)
+	defer unlockGT()
+	unlockReg, err := c.LockDeleteRegistry(ctx)
 	if err != nil {
 		return err
 	}
-	defer unlock()
+	defer unlockReg()
 	det, err := c.Show(ctx, name)
 	if err != nil {
 		return err
@@ -398,13 +402,11 @@ func (a *App) prepareVMProvisionForDir(vmName, vmDir string, req ProvisionReques
 	installTools := req.InstallGuestTools == nil || *req.InstallGuestTools
 	if installTools {
 		if srv, port, gerr := a.ensureGuestToolsBridge(); gerr == nil && port > 0 {
-			unlock := a.lockGuestToolsVM(vmName)
 			gtCfg, cfgErr := guesttools.LoadOrCreateVMConfig(vmDir, vmName, a.vmSharedDir(vmName), port)
 			if cfgErr == nil && srv != nil {
 				validated, _ := a.validatedShareConfig(gtCfg)
 				srv.RegisterVM(validated)
 			}
-			unlock()
 			if cfgErr == nil {
 				for _, pf := range guesttools.ToolsProvisionFiles(gtCfg) {
 					cfg.GuestTools = append(cfg.GuestTools, installer.ProvisionGuestToolFile{

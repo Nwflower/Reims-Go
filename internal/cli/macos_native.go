@@ -487,21 +487,47 @@ func cmdVMMacOSProvision(ctx context.Context, cfg *config.Config, loc i18n.Local
 	if err != nil {
 		return err
 	}
-	det, err := prep.Client.Show(ctx, vmName)
-	if err != nil {
-		return err
-	}
-	if strings.TrimSpace(det.Directory) == "" {
-		return fmt.Errorf("VM %q directory is unavailable", vmName)
-	}
 
 	if *statusOnly {
+		det, err := prep.Client.Show(ctx, vmName)
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(det.Directory) == "" {
+			return fmt.Errorf("VM %q directory is unavailable", vmName)
+		}
 		if installer.HasProvisionImage(det.Directory) {
 			fmt.Printf("REIMSPROV staged: %s\n", installer.ProvisionImagePath(det.Directory))
 		} else {
 			fmt.Printf("REIMSPROV not staged for %s\n", det.Name)
 		}
 		return nil
+	}
+
+	pw := *password
+	if !*clearImg && *passwordStdin {
+		raw, rerr := io.ReadAll(os.Stdin)
+		if rerr != nil {
+			return rerr
+		}
+		pw = strings.TrimRight(string(raw), "\r\n")
+	}
+	defer func() { pw = "" }()
+
+	// Serialize CLI provisioning mutations with concurrent VM deletion so
+	// REIMSPROV cannot be written after a delete wipe or recreate a deleted dir.
+	unlockReg, err := prep.Client.LockDeleteRegistry(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlockReg()
+
+	det, err := prep.Client.Show(ctx, vmName)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(det.Directory) == "" {
+		return fmt.Errorf("VM %q directory is unavailable", vmName)
 	}
 	if *clearImg {
 		if det.State == "running" || det.State == "paused" {
@@ -519,16 +545,6 @@ func cmdVMMacOSProvision(ctx context.Context, cfg *config.Config, loc i18n.Local
 	if (det.State == "running" || det.State == "paused") && installer.HasProvisionImage(det.Directory) {
 		return fmt.Errorf("cannot overwrite existing REIMSPROV while VM %q is %s; stop the VM first", det.Name, det.State)
 	}
-
-	pw := *password
-	if *passwordStdin {
-		raw, rerr := io.ReadAll(os.Stdin)
-		if rerr != nil {
-			return rerr
-		}
-		pw = strings.TrimRight(string(raw), "\r\n")
-	}
-	defer func() { pw = "" }()
 
 	pCfg := installer.ProvisionConfig{
 		FullName:    *fullName,

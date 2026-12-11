@@ -361,6 +361,13 @@ func removeAmbiguousRuntime(cfg, current *config.Config, want string) (*Installe
 	if tErr != nil || !tInfo.IsDir() || tInfo.Mode()&os.ModeSymlink != 0 {
 		return nil, false, nil
 	}
+	if tm, ok := hasValidRuntimeManifest(targetDir); ok {
+		if tm.Commit != commit || !strings.EqualFold(tm.EffectiveKind(), effKind) {
+			// Target holds a readable manifest identifying a different runtime
+			// (which may be active under another kind); never delete it here.
+			return nil, false, nil
+		}
+	}
 	realBackup, rbErr := filepath.EvalSymlinks(backupDir)
 	if rbErr != nil {
 		return nil, false, nil

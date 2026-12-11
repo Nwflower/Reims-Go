@@ -19,6 +19,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/lifecycle"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 	"github.com/Nwflower/reims-go/internal/macos/guest"
 	"github.com/Nwflower/reims-go/internal/macos/installer"
 	"github.com/Nwflower/reims-go/internal/macos/opencore"
@@ -139,17 +140,18 @@ func createAppleVM(ctx context.Context, cfg *config.Config, id, name, dir, ipsw 
 		return err
 	}
 	defer mgr.Close()
-	drv, err := router.DriverByID(id)
-	if err != nil {
-		return err
-	}
 	ctx, cancel := signal.NotifyContext(ctx, os.Interrupt)
 	defer cancel()
-	req := driver.CreateRequest{DriverID: drv.ID(), Name: name, Options: options}
-	if err := drv.Create(ctx, req, os.Stdout, os.Stderr); err != nil || !start {
-		return err
+	req := driver.CreateRequest{DriverID: id, Name: name, Options: options}
+	var lc *lifecycle.Service
+	if start {
+		lc = lifecycle.New(mgr.Registry(), router, nil)
 	}
-	_, err = lifecycle.New(mgr.Registry(), router, nil).Start(ctx, driver.NewVMRef(drv.ID(), name), os.Stdout, os.Stderr)
+	_, err = vmsvc.CreateWithDriver(ctx, mgr.Registry(), router, lc, req, vmsvc.CreateOptions{
+		Stdout: os.Stdout,
+		Stderr: os.Stderr,
+		Start:  start,
+	})
 	return err
 }
 

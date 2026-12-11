@@ -7,11 +7,14 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/control"
+	"github.com/Nwflower/reims-go/internal/dataroot"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
 	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
+	hostsvc "github.com/Nwflower/reims-go/internal/service/host"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
@@ -42,23 +45,14 @@ func (a *App) currentDataRoot() string {
 }
 
 func (a *App) evaluateOptimizations(rep host.Report) []host.Optimization {
-	core := host.EvaluateCoreOptimizations(rep)
 	a.mu.Lock()
 	router := a.driverRouter
 	a.mu.Unlock()
-	var extra []host.Optimization
+	var drivers []driver.Driver
 	if router != nil {
-		for _, drv := range router.Drivers() {
-			if advisor, ok := drv.(driver.OptimizationAdvisor); ok {
-				extra = append(extra, advisor.EvaluateOptimizations(context.Background(), rep)...)
-			}
-		}
+		drivers = router.Drivers()
 	}
-	if len(core) == 0 {
-		return extra
-	}
-	out := append([]host.Optimization{core[0]}, extra...)
-	return append(out, core[1:]...)
+	return hostsvc.EvaluateOptimizations(context.Background(), rep, drivers)
 }
 
 func (a *App) resolveVMInfo(driverID, name string) (driver.VMInfo, error) {
@@ -108,7 +102,7 @@ func (a *App) startVMGuarded(driverID, name string, guard *controlResumeGuard) e
 		return err
 	}
 	if guard != nil {
-		if (guard.vmRef.Name != "" && vm.Ref() != guard.vmRef) || (guard.vmDir != "" && !sameDataRoot(vm.Directory, guard.vmDir)) {
+		if (guard.vmRef.Name != "" && vm.Ref() != guard.vmRef) || (guard.vmDir != "" && !dataroot.SamePath(vm.Directory, guard.vmDir)) {
 			return control.ErrHostNotReady
 		}
 		if err := a.verifyControlResumeGuard(guard); err != nil {
@@ -218,13 +212,8 @@ func (a *App) startResolvedVMLocked(ctx context.Context, svc interface {
 		return err
 	}
 	if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
-		for _, action := range result.PostStart {
-			if action.Kind != "qmp.watch_cold_reboot" {
-				continue
-			}
-			if addr, _ := action.Params["qmp_addr"].(string); addr != "" {
-				a.watchWin10ColdReboot(ref.Name, addr)
-			}
+		for _, addr := range vmsvc.ColdRebootQMPAddrs(result) {
+			a.watchWin10ColdReboot(ref.Name, addr)
 		}
 		a.startVMMonitor(ref.Name, detail, startAt)
 	}

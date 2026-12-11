@@ -131,7 +131,7 @@ func (a *App) startInstallerDownload(kind, version string, download installerDow
 				a.emitLog("installer", u.Message)
 			}
 			a.tasks.mgr.update(id, u)
-			run.publish(u)
+			run.Publish(u)
 		})
 		if ctx.Err() != nil && err != nil {
 			err = context.Canceled

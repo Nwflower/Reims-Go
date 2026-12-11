@@ -14,6 +14,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
+	hostsvc "github.com/Nwflower/reims-go/internal/service/host"
 	"github.com/Nwflower/reims-go/internal/version"
 )
 
@@ -110,7 +111,7 @@ func (a *App) publishDataRoot(cfg *config.Config, st dataroot.Status) error {
 		return err
 	}
 	a.mu.Lock()
-	rootSwitched := a.cfg == nil || !sameDataFolder(a.cfg.DataRoot, cfg.DataRoot) || (a.root.ReadOnly && st.Writable())
+	rootSwitched := a.cfg == nil || !dataroot.SamePath(a.cfg.DataRoot, cfg.DataRoot) || (a.root.ReadOnly && st.Writable())
 	a.cfg = cfg
 	a.root = st
 	if rootSwitched {
@@ -329,7 +330,7 @@ func (a *App) setDataRoot(dir string, syncPolicy func(context.Context, string, s
 		if dir != "" {
 			dir = filepath.Clean(dir)
 		}
-		if err := validateDataRoot(dir, loc); err != nil {
+		if err := hostsvc.ValidateDataRoot(dir, loc); err != nil {
 			return false, err
 		}
 		// Check (and if needed upgrade) the target before writing anything into it.
@@ -341,7 +342,7 @@ func (a *App) setDataRoot(dir string, syncPolicy func(context.Context, string, s
 		if err := target.EnsureDirs(); err != nil {
 			return false, err
 		}
-		if err := writable(dir); err != nil {
+		if err := hostsvc.CheckWritable(dir); err != nil {
 			return false, err
 		}
 		st := dataroot.Open(dir, version.Version)
@@ -349,7 +350,7 @@ func (a *App) setDataRoot(dir string, syncPolicy func(context.Context, string, s
 			return false, dataroot.Error(loc, st)
 		}
 		ctx := a.baseCtx()
-		changed := !sameDataFolder(prev.DataRoot, dir)
+		changed := !dataroot.SamePath(prev.DataRoot, dir)
 		source := ""
 		if changed && !setup && !wasReadOnly {
 			if _, err := os.Stat(prev.DataRoot); err == nil {
@@ -358,7 +359,7 @@ func (a *App) setDataRoot(dir string, syncPolicy func(context.Context, string, s
 				return false, err
 			}
 		}
-		release, err := lockDataRootSelections(ctx, source, target.RuntimesDir())
+		release, err := hostsvc.LockDataRootSelections(ctx, source, target.RuntimesDir())
 		if err != nil {
 			return false, err
 		}
@@ -382,7 +383,7 @@ func (a *App) setDataRoot(dir string, syncPolicy func(context.Context, string, s
 		} else {
 			recordedOldRoot = nextCfg.DataRoot
 		}
-		if recordedOldRoot == "" || sameDataFolder(recordedOldRoot, dir) {
+		if recordedOldRoot == "" || dataroot.SamePath(recordedOldRoot, dir) {
 			recordedOldRoot = prev.DataRoot
 		}
 		nextCfg.DataRoot = dir

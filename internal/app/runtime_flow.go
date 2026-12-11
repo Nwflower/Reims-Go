@@ -1,12 +1,14 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
+	runtimesvc "github.com/Nwflower/reims-go/internal/service/runtime"
 )
 
 func (a *App) InstallRuntimeArchive(archivePath string) (*rt.Installed, error) {
@@ -18,25 +20,21 @@ func (a *App) InstallRuntimeArchive(archivePath string) (*rt.Installed, error) {
 		return nil, err
 	}
 	a.emitLog("runtime", "Installing portable runtime: "+archivePath)
-	inst, err := rt.InstallFromArchive(&cfg, archivePath)
+	inst, active, err := a.updates.remote.InstallArchive(a.baseCtx(), &cfg, loc, archivePath, func(_ context.Context, cfg *config.Config, commit string) (string, error) {
+		return a.activateInstalledRuntime(cfg, commit)
+	})
 	if err != nil {
-		a.emitLog("runtime", "Install failed: "+err.Error())
-		if errors.Is(err, rt.ErrRuntimeInUse) {
-			return nil, i18n.NewCodedError(loc, "E_RUNTIME_IN_USE", "runtime.install_in_use", nil, err)
+		if inst == nil {
+			a.emitLog("runtime", "Install failed: "+err.Error())
+		} else {
+			a.emitLog("runtime", err.Error())
 		}
-		return nil, err
+		return inst, err
 	}
 	if inst.Kind == rt.StambhaKind {
 		a.emitLog("runtime", fmt.Sprintf("Runtime %s installed -> %s", inst.Commit, inst.Dir))
 		return inst, nil
 	}
-	active, err := a.activateInstalledRuntime(&cfg, inst.Commit)
-	if err != nil {
-		inst.Active = false
-		a.emitLog("runtime", err.Error())
-		return inst, err
-	}
-	inst.Active = active == inst.Commit
 	a.emitLog("runtime", fmt.Sprintf("Installed runtime %s (%s), active runtime %s", inst.Commit, inst.Dir, active))
 	return inst, nil
 }
@@ -92,20 +90,9 @@ func (a *App) RemoveRuntime(commit string) error {
 	loc := i18n.EffectiveLocale(cfg.Locale)
 	a.mu.Unlock()
 
-	inst, err := rt.Remove(&cfg, commit)
+	inst, err := runtimesvc.Remove(&cfg, loc, commit)
 	if err != nil {
-		switch {
-		case errors.Is(err, rt.ErrNotFound):
-			return errors.New(i18n.T(loc, "runtime.not_found", commit))
-		case errors.Is(err, rt.ErrRemoveActive):
-			return errors.New(i18n.T(loc, "runtime.remove_active", commit))
-		case errors.Is(err, rt.ErrBundledRuntime):
-			return errors.New(i18n.T(loc, "runtime.remove_bundled"))
-		case errors.Is(err, rt.ErrRuntimeInUse):
-			return errors.New(i18n.T(loc, "runtime.remove_in_use", commit))
-		default:
-			return err
-		}
+		return err
 	}
 	a.emitLog("runtime", fmt.Sprintf("Removed runtime %s (%s)", inst.Commit, inst.Dir))
 	a.emitStateChanged()

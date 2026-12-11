@@ -9,7 +9,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
-	"github.com/Nwflower/reims-go/internal/vmstart"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 )
 
 func suspendVM(ctx context.Context, cfg *config.Config, driverID, name string) error {
@@ -54,19 +54,8 @@ func resumeVM(ctx context.Context, cfg *config.Config, driverID, name string, vi
 		return err
 	}
 	rep := host.Inspect(cfg.DataRoot)
-	if list, err := svc.List(ctx); err == nil {
-		for _, item := range list {
-			if item.Ref() != ref || item.State != "running" || item.PID == nil || *item.PID <= 0 {
-				continue
-			}
-			vmDir := item.Directory
-			if vmDir == "" {
-				vmDir = vm.Directory
-			}
-			if line, _ := vmstart.ApplyVMAffinity(cfg.Locale, rep, vmDir, cfg.AutoPinPCores, *item.PID, vm.CPUs, false); line != "" {
-				fmt.Fprintln(os.Stderr, line)
-			}
-		}
+	if line := vmsvc.ApplyResumedAffinity(ctx, svc, cfg, rep, ref, vm); line != "" {
+		fmt.Fprintln(os.Stderr, line)
 	}
 	fmt.Printf("Resumed %s in %.1fs\n", ref.Name, time.Since(startAt).Seconds())
 	return nil

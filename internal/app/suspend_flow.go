@@ -6,10 +6,12 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/control"
+	"github.com/Nwflower/reims-go/internal/dataroot"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
@@ -94,7 +96,7 @@ func (a *App) resumeVMGuarded(driverID, name string, guard *controlResumeGuard) 
 		return err
 	}
 	if guard != nil {
-		if (guard.vmRef.Name != "" && vm.Ref() != guard.vmRef) || (guard.vmDir != "" && !sameDataRoot(vm.Directory, guard.vmDir)) {
+		if (guard.vmRef.Name != "" && vm.Ref() != guard.vmRef) || (guard.vmDir != "" && !dataroot.SamePath(vm.Directory, guard.vmDir)) {
 			return control.ErrHostNotReady
 		}
 		if err := a.verifyControlResumeGuard(guard); err != nil {
@@ -153,13 +155,8 @@ func (a *App) resumeVMGuarded(driverID, name string, guard *controlResumeGuard) 
 		return err
 	}
 	if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
-		for _, action := range result.PostStart {
-			if action.Kind != "qmp.watch_cold_reboot" {
-				continue
-			}
-			if addr, _ := action.Params["qmp_addr"].(string); addr != "" {
-				a.watchWin10ColdReboot(ref.Name, addr)
-			}
+		for _, addr := range vmsvc.ColdRebootQMPAddrs(result) {
+			a.watchWin10ColdReboot(ref.Name, addr)
 		}
 		a.resumeVMMonitor(ref.Name, vm, startAt)
 	}

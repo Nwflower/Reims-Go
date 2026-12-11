@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/control"
+	"github.com/Nwflower/reims-go/internal/dataroot"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/plugin"
 )
@@ -598,7 +599,7 @@ func (a *App) resumeAutoInstall(ctx context.Context, pluginID, driverID, vmName 
 		return nil, err
 	}
 	if guard != nil {
-		if resumeVM.Ref() != guard.vmRef || (guard.vmDir != "" && !sameDataRoot(resumeVM.Directory, guard.vmDir)) {
+		if resumeVM.Ref() != guard.vmRef || (guard.vmDir != "" && !dataroot.SamePath(resumeVM.Directory, guard.vmDir)) {
 			return nil, control.ErrHostNotReady
 		}
 		if err := a.verifyControlResumeGuard(guard); err != nil {

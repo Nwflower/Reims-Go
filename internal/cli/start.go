@@ -12,6 +12,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/atomicfile"
 	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/dataroot"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/lifecycle"
@@ -122,7 +123,7 @@ func runInWindow(ctx context.Context, cfg *config.Config, driverID, name string,
 		prefix = "cli.resume."
 	}
 	// 使用管理器的规范目录，避免同目录的大小写或 Junction 别名使结果路径被拒绝。
-	if desktop, err := config.Load(""); err == nil && sameDataRoot(cfg.DataRoot, desktop.DataRoot) {
+	if desktop, err := config.Load(""); err == nil && dataroot.SamePath(cfg.DataRoot, desktop.DataRoot) {
 		copy := *cfg
 		copy.DataRoot = desktop.DataRoot
 		cfg = &copy

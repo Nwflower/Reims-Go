@@ -12,6 +12,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
+	runtimesvc "github.com/Nwflower/reims-go/internal/service/runtime"
 )
 
 // runtime available [--alpha]: published runtimes.
@@ -21,7 +22,7 @@ func cmdRuntimeAvailable(cfg *config.Config, loc i18n.Locale, args []string) err
 	if err := fs.Parse(flagsFirst(args)); err != nil {
 		return err
 	}
-	list, err := rt.DefaultSource().ListRemote(context.Background(), *alpha)
+	list, err := runtimesvc.New(nil).ListRemote(context.Background(), *alpha, false)
 	if err != nil {
 		return err
 	}
@@ -52,48 +53,45 @@ func cmdRuntimeFetch(cfg *config.Config, loc i18n.Locale, args []string) error {
 		return err
 	}
 	want := fs.Arg(0)
-	explicit := want != "" && want != "latest"
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	src := rt.DefaultSource()
-	list, err := src.ListRemote(ctx, *alpha || explicit)
-	if err != nil {
-		return err
-	}
-	r, err := rt.Pick(list, want)
-	if err != nil {
-		return err
-	}
-	if !rt.IsInstalled(cfg, r.Commit) {
-		fmt.Println(i18n.T(loc, "runtime.remote.downloading", r.Commit, r.Channel, humanBytes(r.ArchiveSize)))
-		bar := newProgressLine()
-		path, err := src.Download(ctx, *r, rt.DownloadsDir(cfg), func(done, total int64) {
+	var bar *progressLine
+	res, err := runtimesvc.New(nil).FetchAndInstall(ctx, cfg, want, *alpha, runtimesvc.FetchOptions{
+		OnDownloadStart: func(r rt.Remote) {
+			fmt.Println(i18n.T(loc, "runtime.remote.downloading", r.Commit, r.Channel, humanBytes(r.ArchiveSize)))
+			bar = newProgressLine()
+		},
+		OnProgress: func(_ rt.Remote, done, total int64) {
+			if bar == nil {
+				return
+			}
 			p := -1.0
 			if total > 0 {
 				p = float64(done) * 100 / float64(total)
 			}
 			bar.update(host.Update{Kind: host.KindProgress, Done: done, Total: total, Percent: p})
-		})
-		bar.finish()
-		if errors.Is(err, context.Canceled) {
-			fmt.Println(i18n.T(loc, "runtime.remote.paused"))
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		inst, err := rt.InstallFromArchive(cfg, path)
-		if err != nil {
-			return err
-		}
-		_ = os.Remove(path)
-		r.Commit = inst.Commit
+		},
+		OnDownloadDone: func() {
+			if bar != nil {
+				bar.finish()
+			}
+		},
+		Activate: func(ctx context.Context, cfg *config.Config, commit string) (string, error) {
+			if err := activateRuntime(ctx, cfg, loc, commit); err != nil {
+				return "", err
+			}
+			return cfg.ActiveRuntime, nil
+		},
+	})
+	if errors.Is(err, context.Canceled) {
+		fmt.Println(i18n.T(loc, "runtime.remote.paused"))
+		return nil
 	}
-	if err := activateRuntime(ctx, cfg, loc, r.Commit); err != nil {
+	if err != nil {
 		return err
 	}
-	fmt.Println(i18n.T(loc, "runtime.activated", r.Commit))
+	fmt.Println(i18n.T(loc, "runtime.activated", res.Commit))
 	return nil
 }
 

@@ -5,12 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/control"
+	"github.com/Nwflower/reims-go/internal/dataroot"
 )
 
 const controlDrainTimeout = 2 * time.Second
@@ -120,15 +119,6 @@ func (a *App) handleControlSessionEnd(session string, targets []control.Target) 
 	}
 }
 
-func sameDataRoot(aPath, bPath string) bool {
-	aClean := filepath.Clean(strings.TrimSpace(aPath))
-	bClean := filepath.Clean(strings.TrimSpace(bPath))
-	if runtime.GOOS == "windows" {
-		return strings.EqualFold(aClean, bClean)
-	}
-	return aClean == bClean
-}
-
 func (a *App) handleControlAutoInstall(ctx context.Context, message json.RawMessage) (json.RawMessage, error) {
 	var req control.AutoInstallRequest
 	if err := json.Unmarshal(message, &req); err != nil {
@@ -143,7 +133,7 @@ func (a *App) handleControlAutoInstall(ctx context.Context, message json.RawMess
 	a.mu.Unlock()
 	reqRoot := strings.TrimSpace(req.DataRoot)
 	mutating := action == "resume" || action == "stop"
-	if appRoot != "" && ((mutating && reqRoot == "") || (reqRoot != "" && !sameDataRoot(reqRoot, appRoot))) {
+	if appRoot != "" && ((mutating && reqRoot == "") || (reqRoot != "" && !dataroot.SamePath(reqRoot, appRoot))) {
 		return nil, errors.New("data_root_mismatch: running desktop app uses a different data directory")
 	}
 	var (

@@ -2,10 +2,9 @@ package app
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/Nwflower/reims-go/internal/driver"
-	"github.com/Nwflower/reims-go/internal/i18n"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
@@ -29,16 +28,9 @@ func (a *App) DeleteSnapshot(driverID, name, snapName string) error {
 }
 
 func (a *App) runSnapshotOp(driverID, name, operation, snapName, verb string) error {
-	loc := a.locale()
-	cleanSnap := strings.TrimSpace(snapName)
-	if cleanSnap == "" {
-		return i18n.NewCodedError(loc, "E_SNAPSHOT_NAME_EMPTY", "err.snapshot.name_empty", nil, nil)
-	}
-	if len([]rune(cleanSnap)) > 64 {
-		return i18n.NewCodedError(loc, "E_SNAPSHOT_NAME_TOO_LONG", "err.snapshot.name_too_long", nil, nil)
-	}
-	if _, err := driver.ValidateSnapshotName(cleanSnap); err != nil {
-		return i18n.NewCodedError(loc, "E_SNAPSHOT_NAME_INVALID", "err.snapshot.name_invalid", nil, err)
+	cleanSnap, err := vmsvc.ValidateSnapshotName(a.locale(), snapName)
+	if err != nil {
+		return err
 	}
 	svc, err := a.requireLifecycleService()
 	if err != nil {

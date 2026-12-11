@@ -12,6 +12,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/lifecycle"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 )
 
 func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) error {
@@ -210,18 +211,16 @@ func vmCreate(ctx context.Context, cfg *config.Config, loc i18n.Locale, args []s
 				req.Options[key] = value
 			}
 		}
-		if issues := drv.ValidateCreate(ctx, req); len(issues) > 0 {
-			return fmt.Errorf("%s", issues[0].Message)
-		}
-		if err := drv.Create(ctx, req, os.Stdout, os.Stderr); err != nil {
-			return err
-		}
+		var lc *lifecycle.Service
 		if *start {
-			svc := lifecycle.New(mgr.Registry(), router, nil)
-			_, err := svc.Start(ctx, driver.NewVMRef(drv.ID(), name), os.Stdout, os.Stderr)
-			return err
+			lc = lifecycle.New(mgr.Registry(), router, nil)
 		}
-		return nil
+		_, err = vmsvc.CreateWithDriver(ctx, mgr.Registry(), router, lc, req, vmsvc.CreateOptions{
+			Stdout: os.Stdout,
+			Stderr: os.Stderr,
+			Start:  *start,
+		})
+		return err
 	}
 	return createMacOSVM(ctx, cfg, loc, macFlags.options(fs, name, *dir, *cpus, *mem, *diskSize, *disk, *gpu), *start, viaWindow)
 }

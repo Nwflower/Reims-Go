@@ -14,6 +14,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
+	hostsvc "github.com/Nwflower/reims-go/internal/service/host"
 	"github.com/Nwflower/reims-go/internal/version"
 )
 
@@ -57,7 +58,7 @@ func (a *App) migrateDataRoot(dir string, syncPolicy func(context.Context, strin
 			return err
 		}
 		dir = strings.TrimSpace(dir)
-		if err := validateDataRoot(dir, loc); err != nil {
+		if err := hostsvc.ValidateDataRoot(dir, loc); err != nil {
 			return err
 		}
 		dir = filepath.Clean(dir)

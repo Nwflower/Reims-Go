@@ -53,8 +53,8 @@ func TestInstallerCoordinatorForwardDedupAndQueueing(t *testing.T) {
 
 	vmTaskID := a.tasks.mgr.start("vm-create", "macos-tahoe", "macos-tahoe", func() {})
 	run1, owned1 := a.tasks.installers.acquireOrJoin("offline", "26.7.3", vmTaskID, "vm-create")
-	if !owned1 || run1.currentPhase() != TaskPhaseDownloading {
-		t.Fatalf("run1 owned=%v phase=%q", owned1, run1.currentPhase())
+	if !owned1 || run1.CurrentPhase() != TaskPhaseDownloading {
+		t.Fatalf("run1 owned=%v phase=%q", owned1, run1.CurrentPhase())
 	}
 
 	// Duplicate DownloadInstaller for the same version returns the vm-create task ID.
@@ -73,7 +73,7 @@ func TestInstallerCoordinatorForwardDedupAndQueueing(t *testing.T) {
 		secondPhase = phase
 		return a.tasks.mgr.startWithInstaller("installer-download", "15.8.3", "", "offline", "15.8.3", phase, func() {})
 	})
-	if !owned2 || secondPhase != TaskPhaseQueued || run2.currentPhase() != TaskPhaseQueued || id2 == "" {
+	if !owned2 || secondPhase != TaskPhaseQueued || run2.CurrentPhase() != TaskPhaseQueued || id2 == "" {
 		t.Fatalf("second run owned=%v phase=%q id=%q", owned2, secondPhase, id2)
 	}
 
@@ -97,7 +97,7 @@ func testInstallerCoordinatorJoinAndCancel(t *testing.T) {
 	}
 	u40 := installer.Update{Kind: installer.KindProgress, Step: "downloading macOS Tahoe 26.7.3", Done: 400, Total: 1000, Percent: 40}
 	a.tasks.mgr.update(dlID, u40)
-	dlRun.publish(u40)
+	dlRun.Publish(u40)
 
 	// VM creation joins the in-progress download and mirrors 40% immediately.
 	vmCtx, vmCancel := context.WithCancel(context.Background())

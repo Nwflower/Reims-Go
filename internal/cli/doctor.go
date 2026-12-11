@@ -12,7 +12,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/dataroot"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
-	rt "github.com/Nwflower/reims-go/internal/runtime"
+	hostsvc "github.com/Nwflower/reims-go/internal/service/host"
 )
 
 func cmdDoctor(cfg *config.Config, loc i18n.Locale, root dataroot.Status, args []string) error {
@@ -21,14 +21,19 @@ func cmdDoctor(cfg *config.Config, loc i18n.Locale, root dataroot.Status, args [
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	rep := host.Inspect(cfg.DataRoot)
-	if native, err := nativeVirtualizationStatus(context.Background()); native {
-		rep.AppleVirtualization = &host.AppleVirtualizationStatus{Ready: err == nil}
-		if err != nil {
-			rep.AppleVirtualization.Detail = i18n.FormatCLIError(loc, err)
+	snap := hostsvc.InspectDoctor(context.Background(), cfg, root, func(ctx context.Context) *host.AppleVirtualizationStatus {
+		native, err := nativeVirtualizationStatus(ctx)
+		if !native {
+			return nil
 		}
-	}
-	active, _ := rt.ResolveActive(cfg)
+		st := &host.AppleVirtualizationStatus{Ready: err == nil}
+		if err != nil {
+			st.Detail = i18n.FormatCLIError(loc, err)
+		}
+		return st
+	})
+	rep := snap.Host
+	active := snap.ActiveRuntime
 
 	if *asJSON {
 		payload := map[string]any{

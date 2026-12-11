@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -10,6 +9,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
+	runtimesvc "github.com/Nwflower/reims-go/internal/service/runtime"
 )
 
 func activateRuntime(ctx context.Context, cfg *config.Config, loc i18n.Locale, commit string) error {
@@ -27,17 +27,14 @@ func cmdRuntime(cfg *config.Config, loc i18n.Locale, args []string) error {
 		if len(args) < 2 {
 			return fmt.Errorf("usage: reims-go runtime install <archive.tar.zst|zip>")
 		}
-		inst, err := rt.InstallFromArchive(cfg, args[1])
+		inst, _, err := runtimesvc.New(nil).InstallArchive(context.Background(), cfg, loc, args[1], func(ctx context.Context, cfg *config.Config, commit string) (string, error) {
+			if err := activateRuntime(ctx, cfg, loc, commit); err != nil {
+				return "", err
+			}
+			return cfg.ActiveRuntime, nil
+		})
 		if err != nil {
-			if errors.Is(err, rt.ErrRuntimeInUse) {
-				return i18n.NewCodedError(loc, "E_RUNTIME_IN_USE", "runtime.install_in_use", nil, err)
-			}
 			return err
-		}
-		if inst.Kind != rt.StambhaKind {
-			if err := activateRuntime(context.Background(), cfg, loc, inst.Commit); err != nil {
-				return err
-			}
 		}
 		fmt.Println(i18n.T(loc, "runtime.installed", inst.Commit, inst.Dir))
 		return nil
@@ -88,10 +85,7 @@ func cmdRuntime(cfg *config.Config, loc i18n.Locale, args []string) error {
 			return fmt.Errorf("usage: reims-go runtime use <commit>")
 		}
 		if err := activateRuntime(context.Background(), cfg, loc, args[1]); err != nil {
-			if errors.Is(err, rt.ErrNotFound) {
-				return errors.New(i18n.T(loc, "runtime.not_found", args[1]))
-			}
-			return err
+			return runtimesvc.TranslateActivateError(loc, args[1], err)
 		}
 		fmt.Println(i18n.T(loc, "runtime.activated", cfg.ActiveRuntime))
 		return nil
@@ -99,20 +93,9 @@ func cmdRuntime(cfg *config.Config, loc i18n.Locale, args []string) error {
 		if len(args) < 2 {
 			return fmt.Errorf("usage: reims-go runtime remove <commit>")
 		}
-		inst, err := rt.Remove(cfg, args[1])
+		inst, err := runtimesvc.Remove(cfg, loc, args[1])
 		if err != nil {
-			switch {
-			case errors.Is(err, rt.ErrNotFound):
-				return fmt.Errorf("%s", i18n.T(loc, "runtime.not_found", args[1]))
-			case errors.Is(err, rt.ErrRemoveActive):
-				return fmt.Errorf("%s", i18n.T(loc, "runtime.remove_active", args[1]))
-			case errors.Is(err, rt.ErrBundledRuntime):
-				return errors.New(i18n.T(loc, "runtime.remove_bundled"))
-			case errors.Is(err, rt.ErrRuntimeInUse):
-				return fmt.Errorf("%s", i18n.T(loc, "runtime.remove_in_use", args[1]))
-			default:
-				return err
-			}
+			return err
 		}
 		fmt.Println(i18n.T(loc, "runtime.removed", inst.Commit, inst.Dir))
 		return nil

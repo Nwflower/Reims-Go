@@ -21,6 +21,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
@@ -668,49 +669,21 @@ func (a *App) CreateVMWithDriver(req driver.CreateRequest) error {
 	dr := a.driverRouter
 	mgr := a.pluginMgr
 	a.mu.Unlock()
-	if dr == nil {
-		return errors.New("driver router not initialized")
+	var reg *plugin.Registry
+	if mgr != nil {
+		reg = mgr.Registry()
 	}
-	drv, err := dr.DriverByID(req.DriverID)
+	_, err = vmsvc.CreateWithDriver(ctx, reg, dr, nil, req, vmsvc.CreateOptions{
+		RunCreate: func(ctx context.Context, drv driver.Driver, req driver.CreateRequest) error {
+			w := vmstart.LineWriter(func(line string) { a.emitVMLogForDriver(drv.ID(), req.Name, line) })
+			if drv.ID() == guest.AppleDriverID() {
+				return a.restoreAppleVM(ctx, dr, drv, req, w)
+			}
+			return drv.Create(ctx, req, w, w)
+		},
+	})
 	if err != nil {
 		return err
-	}
-	if mgr != nil {
-		res := mgr.Registry().Hooks().DispatchBeforeCreate(ctx, plugin.BeforeCreatePayload{
-			VMName:   req.Name,
-			DriverID: drv.ID(),
-			Options:  req.Options,
-		})
-		if len(res.Errors) > 0 {
-			return errors.New(res.Errors[0])
-		}
-		if len(res.Patches) > 0 {
-			if req.Options == nil {
-				req.Options = map[string]any{}
-			}
-			for k, v := range res.Patches {
-				if _, exists := req.Options[k]; !exists {
-					req.Options[k] = v
-				}
-			}
-		}
-	}
-	if issues := drv.ValidateCreate(ctx, req); len(issues) > 0 {
-		return errors.New(issues[0].Message)
-	}
-	w := vmstart.LineWriter(func(line string) { a.emitVMLogForDriver(drv.ID(), req.Name, line) })
-	if drv.ID() == guest.AppleDriverID() {
-		if err := a.restoreAppleVM(ctx, dr, drv, req, w); err != nil {
-			return err
-		}
-	} else if err := drv.Create(ctx, req, w, w); err != nil {
-		return err
-	}
-	if mgr != nil {
-		mgr.Registry().Hooks().DispatchObserve(plugin.EventVMAfterCreate, plugin.VMEventPayload{
-			VMName:   req.Name,
-			DriverID: drv.ID(),
-		})
 	}
 	a.wakePoll()
 	a.emitStateChanged()

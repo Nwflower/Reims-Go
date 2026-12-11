@@ -15,6 +15,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	"github.com/Nwflower/reims-go/internal/plugin/market"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
+	hostsvc "github.com/Nwflower/reims-go/internal/service/host"
 	"github.com/Nwflower/reims-go/internal/version"
 )
 
@@ -83,27 +84,7 @@ func (a *App) collectPluginDiagnostics(ctx context.Context, vmName string) []plu
 }
 
 func buildHostFacts(rep host.Report, rtCaps []string) map[string]any {
-	gpuKind := "unknown"
-	if rep.RecommendedGPU != nil {
-		gpuKind = string(rep.RecommendedGPU.Kind)
-	}
-	facts := map[string]any{
-		"host.os":                rep.OS,
-		"host.arch":              rep.Arch,
-		"host.whpx":              string(rep.WHPX),
-		"host.whpx_irqchip":      rep.WHPXCaps.KernelIrqchipAvailable,
-		"host.whpx_nested_virt":  rep.WHPXCaps.NestedVirtProperty,
-		"host.needs_cold_reboot": rep.NeedsColdRebootWorkaround,
-		"host.gpu_kind":          gpuKind,
-		"runtime.capabilities":   rtCaps,
-	}
-	if rep.MemorySpec != nil && rep.MemorySpec.SpeedMHz > 0 {
-		facts["host.memory_speed_mhz"] = rep.MemorySpec.SpeedMHz
-		if rep.MemorySpec.MemoryType > 0 {
-			facts["host.memory_type"] = rep.MemorySpec.MemoryType
-		}
-	}
-	return facts
+	return hostsvc.BuildHostFacts(rep, rtCaps)
 }
 
 // --- Wails-bound Plugin & Driver APIs (§10) ---

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/Nwflower/reims-go/internal/config"
+	hostsvc "github.com/Nwflower/reims-go/internal/service/host"
 	"github.com/Nwflower/reims-go/internal/datamigrate"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
@@ -21,7 +22,7 @@ func (a *App) lockMigrationTargets(loc i18n.Locale, source, target string) (func
 		return nil, err
 	}
 	// Verify the pointer can be published before touching the destination.
-	if err := writable(filepath.Dir(config.LocationPath())); err != nil {
+	if err := hostsvc.CheckWritable(filepath.Dir(config.LocationPath())); err != nil {
 		releaseLocation()
 		return nil, err
 	}

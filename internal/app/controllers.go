@@ -14,6 +14,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/market"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
+	runtimesvc "github.com/Nwflower/reims-go/internal/service/runtime"
 	"github.com/Nwflower/reims-go/internal/tray"
 )
 
@@ -30,7 +31,7 @@ type taskController struct {
 type updateCacheController struct {
 	ready     appUpdateReadyState
 	appUpdate appUpdateCacheState
-	remote    remoteRuntimeCacheState
+	remote    runtimesvc.Service
 	qqGroup   qqGroupAuthCacheState
 }
 

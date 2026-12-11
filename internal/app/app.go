@@ -137,7 +137,7 @@ func New(trayIcon []byte, launch cli.WindowArgs) (*App, Lifecycle) {
 		cfg, err = config.Load(filepath.Join(launch.DataRoot, "reims-go.json"))
 		if err != nil {
 			cfg = config.Default()
-		} else if cfg.DataRoot != "" && !sameDataFolder(cfg.DataRoot, launch.DataRoot) {
+		} else if cfg.DataRoot != "" && !dataroot.SamePath(cfg.DataRoot, launch.DataRoot) {
 			launchPrevDataRoot = cfg.DataRoot
 		}
 		cfg.DataRoot = launch.DataRoot

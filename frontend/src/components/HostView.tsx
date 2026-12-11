@@ -14,7 +14,7 @@ import React, { useEffect, useState } from 'react'
 import '../i18n/domains/settings.gen'
 import '../i18n/domains/wizard.gen'
 import { I18nKey, t } from '../i18n'
-import { STAMBHA_RUNTIME_KIND } from '../lib/endpoints'
+import { hasStambhaRuntime, STAMBHA_RUNTIME_KIND } from '../lib/endpoints'
 import { formatBytes, gpuCompatHint, gpuKey, gpuMetaLine, sameGPU } from '../lib/format'
 import { isAppleSilicon } from '../lib/guestDrivers'
 import { getHostAdviceFlags } from '../lib/hostAdvice'
@@ -24,7 +24,7 @@ import { AppState, Locale, StorageBreakdown, Task } from '../types'
 import { Button, IconButton } from '../ui/controls'
 import { api } from '../wails'
 import { HypervisorConfirmModal } from './appSettings/HypervisorSettingsSection'
-import { formatQemuVersion, RuntimeOnline } from './RuntimeOnline'
+import { ArmRuntime, formatQemuVersion, RuntimeOnline } from './RuntimeOnline'
 
 interface Props {
   state: AppState
@@ -187,7 +187,8 @@ export const HostView: React.FC<Props> = ({
   }
 
   // Compute dynamic environment checks instead of static "healthy" badge
-  const hasUsableRuntime = nativeHost || Boolean(state.active_runtime)
+  const armReady = hasStambhaRuntime(runtimes)
+  const hasUsableRuntime = nativeHost || Boolean(state.active_runtime) || armReady
   const checks: EnvCheckItem[] = [
     {
       id: 'virt',
@@ -200,8 +201,8 @@ export const HostView: React.FC<Props> = ({
     checks.push({
       id: 'runtime',
       label: tr('hostRuntime'),
-      value: state.active_runtime?.commit ? state.active_runtime.commit.slice(0, 10) : tr('hostNeedsAction'),
-      ok: Boolean(state.active_runtime),
+      value: state.active_runtime?.commit.slice(0, 10) || (armReady ? tr('armRuntimeLabel') : tr('hostNeedsAction')),
+      ok: hasUsableRuntime,
     })
   }
   if (host.recommended_gpu?.name) {
@@ -238,13 +239,24 @@ export const HostView: React.FC<Props> = ({
   const envParts: string[] = []
   if (virtualization.tone === 'ok') envParts.push(tr(nativeHost ? 'appleVirtualizationTitle' : 'whpxTitle'))
   if (state.active_runtime?.commit) envParts.push(state.active_runtime.commit.slice(0, 10))
+  if (armReady) envParts.push(tr('armRuntimeLabel'))
   if (host.recommended_gpu?.name) envParts.push(host.recommended_gpu.name)
   if (host.p_core_count > 0 && host.e_core_count > 0) envParts.push(`${host.p_core_count}P+${host.e_core_count}E`)
   else if (host.logical_cpus > 0) envParts.push(tr('hostCoresThreads', { c: host.physical_cores, t: host.logical_cpus }))
   if (host.memory_usage_known) envParts.push(tr('hostRAMAvail', { n: host.avail_ram_gb.toFixed(1) }))
   else if (host.total_ram_gb > 0) envParts.push(tr('hostRAMTotal', { n: host.total_ram_gb.toFixed(1) }))
 
-  const otherRuntimePackages = runtimePackages(runtimes ?? []).filter(({ runtime, legacy }) => !runtime.active && !legacy?.active)
+  const packages = runtimePackages(runtimes ?? [])
+  const otherRuntimePackages = packages.filter(({ runtime, legacy }) =>
+    runtime.kind !== STAMBHA_RUNTIME_KIND && !runtime.active && !legacy?.active)
+  const deleteControl = (ref: string) => confirmDelete === ref ? (
+    <>
+      <Button variant="ghost" disabled={!!removing} onClick={() => setConfirmDelete('')}>{tr('cancel')}</Button>
+      <Button variant="danger" busy={removing === ref} onClick={() => removeRuntime(ref)}>{tr('runtimeDeleteConfirm')}</Button>
+    </>
+  ) : (
+    <IconButton label={tr('runtimeDelete')} icon={<Trash size={15} />} disabled={!!removing} onClick={() => setConfirmDelete(ref)} />
+  )
 
   const runtimeSection = !nativeHost ? (
     <section className="section">
@@ -254,7 +266,7 @@ export const HostView: React.FC<Props> = ({
           {tr('importRuntime')}
         </Button>
       </div>
-      <div className="list">
+      <section className="list runtime-card" aria-label={tr('x86RuntimeLabel')}>
         <RuntimeOnline
           locale={locale}
           channel={config?.runtime_channel === 'alpha' ? 'alpha' : 'stable'}
@@ -266,63 +278,38 @@ export const HostView: React.FC<Props> = ({
           onCancel={onCancelTask}
           onLatestCommit={setLatestRuntimeCommit}
         />
-      </div>
-      {otherRuntimePackages.length > 0 && (
-        <>
-          <div className="runtime-sub-head">
-            <span>{tr('runtimeOtherInstalled')}</span>
-            <span className="section-count">{otherRuntimePackages.length}</span>
-          </div>
-          <div className="list">
-            {otherRuntimePackages.map(({ runtime: rt }) => {
-              const stambha = rt.kind === STAMBHA_RUNTIME_KIND
-              const ref = stambha ? STAMBHA_RUNTIME_KIND + '/' + rt.commit : rt.commit
-              return (
-                <div className="row" key={ref}>
-                  <div className="row-main">
-                    <div className="row-title">
-                      <span className="mono">{stambha ? rt.manifest.name || rt.commit : rt.commit}</span>
-                      {(stambha || isDefaultRuntime(rt)) && (
-                        <span className="badge rg-p-badge">{tr(stambha ? 'armRuntimeLabel' : 'x86RuntimeLabel')}</span>
-                      )}
-                      {isDefaultRuntime(rt) && latestRuntimeCommit && sameRuntimeId(rt.commit, latestRuntimeCommit) && (
-                        <span className="badge rg-p-badge badge-ok">{tr('runtimeLatestBadge')}</span>
-                      )}
-                    </div>
-                    <div className="row-sub">{formatQemuVersion(rt.manifest.qemu_version)}</div>
-                  </div>
-                  <div className="row-right">
-                    {confirmDelete === ref ? (
-                      <>
-                        <Button variant="ghost" disabled={removing === ref} onClick={() => setConfirmDelete('')}>
-                          {tr('cancel')}
-                        </Button>
-                        <Button variant="danger" busy={removing === ref} onClick={() => removeRuntime(ref)}>
-                          {tr('runtimeDeleteConfirm')}
-                        </Button>
-                      </>
-                    ) : (
-                      <>
-                        {!stambha && (
-                          <Button disabled={removing === ref} onClick={() => activateRuntime(rt.commit)}>
-                            {tr('activate')}
-                          </Button>
-                        )}
-                        <IconButton
-                          label={tr('runtimeDelete')}
-                          icon={<Trash size={15} />}
-                          disabled={removing !== ''}
-                          onClick={() => setConfirmDelete(ref)}
-                        />
-                      </>
+        {otherRuntimePackages.length > 0 && (
+          <details className="runtime-history" open={otherRuntimePackages.some(({ runtime }) =>
+            latestRuntimeCommit && isDefaultRuntime(runtime) && sameRuntimeId(runtime.commit, latestRuntimeCommit)) || undefined}>
+            <summary>
+              <ChevronRight size={14} aria-hidden="true" />
+              {tr('runtimeOtherInstalled')}
+              <span className="section-count">{otherRuntimePackages.length}</span>
+            </summary>
+            {otherRuntimePackages.map(({ runtime: rt }) => (
+              <div className="row" key={rt.commit}>
+                <div className="row-main">
+                  <div className="row-title">
+                    <span className="mono">{rt.commit}</span>
+                    {isDefaultRuntime(rt) && latestRuntimeCommit && sameRuntimeId(rt.commit, latestRuntimeCommit) && (
+                      <span className="badge rg-p-badge badge-ok">{tr('runtimeLatestBadge')}</span>
                     )}
                   </div>
+                  <div className="row-sub">{formatQemuVersion(rt.manifest.qemu_version)}</div>
                 </div>
-              )
-            })}
-          </div>
-        </>
-      )}
+                <div className="row-right">
+                  {confirmDelete !== rt.commit && (
+                    <Button disabled={!!removing} onClick={() => activateRuntime(rt.commit)}>{tr('activate')}</Button>
+                  )}
+                  {deleteControl(rt.commit)}
+                </div>
+              </div>
+            ))}
+          </details>
+        )}
+      </section>
+      <ArmRuntime locale={locale} installed={runtimes ?? []} onImport={importRuntime} importing={importing}
+        onError={onError} deleteControl={deleteControl} />
     </section>
   ) : null
 

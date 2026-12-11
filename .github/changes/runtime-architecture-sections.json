@@ -1,0 +1,7 @@
+{
+  "group": "improvements",
+  "order": 0,
+  "authors": ["yxc0915"],
+  "zh": "「本机」和首次安装向导分开显示 x86-64 与 ARM64 运行时。未安装 ARM64 运行时也能找到下载和导入入口。",
+  "en": "The host page and setup wizard now show separate x86-64 and ARM64 runtime sections, with ARM64 download and import actions available before installation."
+}

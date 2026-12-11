@@ -547,6 +547,7 @@ func TestDrainSendsHostShuttingDownToAlreadyReadIdleConnRequest(t *testing.T) {
 	pipe := fmt.Sprintf(`\\.\pipe\reims-go-control-scan-race-%d`, time.Now().UnixNano())
 	scanned := make(chan struct{})
 	releaseScan := make(chan struct{})
+	swept := make(chan struct{})
 	var calls atomic.Int32
 
 	server, err := listenWithHooks(pipe, func(ctx context.Context, pluginID, channel string, message json.RawMessage) (json.RawMessage, error) {
@@ -556,6 +557,9 @@ func TestDrainSendsHostShuttingDownToAlreadyReadIdleConnRequest(t *testing.T) {
 		afterScan: func() {
 			close(scanned)
 			<-releaseScan
+		},
+		afterDrainSweep: func() {
+			close(swept)
 		},
 	})
 	if err != nil {
@@ -591,8 +595,13 @@ func TestDrainSendsHostShuttingDownToAlreadyReadIdleConnRequest(t *testing.T) {
 		drainDone <- server.Drain(drainCtx)
 	}()
 
-	// Wait for Drain to set closing=true and apply SetReadDeadline while active==0.
-	time.Sleep(50 * time.Millisecond)
+	// Wait deterministically for Drain to finish setting closing=true and
+	// applying SetReadDeadline to every registered connection while active==0.
+	select {
+	case <-swept:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Drain did not complete connection sweep")
+	}
 	close(releaseScan)
 
 	sc := bufio.NewScanner(conn)

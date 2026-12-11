@@ -13,6 +13,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
+	"github.com/Nwflower/reims-go/internal/macos/applevz"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/plugin"
 )
@@ -314,5 +315,127 @@ func TestMigrateDataRootPhase3RechecksLiveSourceState(t *testing.T) {
 	var coded *i18n.CodedError
 	if !errors.As(err, &coded) || coded.Code != "E_DATAROOT_BUSY_VMS" {
 		t.Fatalf("migrateDataRoot err = %v, want E_DATAROOT_BUSY_VMS", err)
+	}
+}
+
+// TestMigrateDataRootPhase3RechecksAppleVZLiveState proves that if an Apple VZ
+// instance appears in source/apple-vz in a non-stopped state between Phase 1
+// and Phase 3 (after plugins were shut down), Phase 3 aborts before Relocate.
+func TestMigrateDataRootPhase3RechecksAppleVZLiveState(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("REIMS_GO_LOCATION_FILE", filepath.Join(base, "location.json"))
+	for _, key := range []string{"REIMS_GO_DATA_ROOT", "REIMS_CTL_CONFIG_DIR", "REIMS_CTL_DATA_DIR"} {
+		t.Setenv(key, "")
+	}
+	source := folderTestDir(t, base, "old")
+	target := folderTestDir(t, base, "new")
+	cfg := &config.Config{DataRoot: source, Locale: i18n.EnUS}
+	if err := cfg.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.Save("", cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SaveLocation(source); err != nil {
+		t.Fatal(err)
+	}
+
+	drv := &appSecondDriver{id: "test-driver"}
+	a := newDisplayTestApp(t, drv)
+	a.cfg = cfg
+	a.openDataRoot()
+
+	mgr, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: source, HostVersion: "0.3.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.Registry().Register(plugin.PluginDef{
+		Manifest: plugin.Manifest{Schema: 1, ID: "test.migrate.applevz", Version: "1.0.0", Name: plugin.LocalizedText{EnUS: "AppleVZ Race"}},
+		Source:   plugin.SourceBuiltin,
+		Trust:    plugin.TrustOfficial,
+		Desired:  true,
+		Activate: func(_ context.Context, sc *plugin.Scope) error {
+			sc.OnDispose(func() {
+				// Simulate a native apple-vz VM created/started between Phase 1 and Phase 3.
+				avzDir := filepath.Join(source, applevz.VMRoot, "arm-guest")
+				_ = os.MkdirAll(avzDir, 0o755)
+				_ = os.WriteFile(filepath.Join(avzDir, driver.OwnerMarkerFile), []byte(applevz.ID+"\n"), 0o600)
+			})
+			return nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mgr.Registry().Reconcile(context.Background())
+	a.mu.Lock()
+	a.pluginMgr = mgr
+	a.mu.Unlock()
+
+	err = a.migrateDataRoot(target, func(context.Context, string, string) error {
+		t.Fatal("Relocate must not run when apple-vz inventory reports a non-stopped VM in Phase 3")
+		return nil
+	})
+	var coded *i18n.CodedError
+	if !errors.As(err, &coded) || coded.Code != "E_DATAROOT_BUSY_VMS" {
+		t.Fatalf("migrateDataRoot err = %v, want E_DATAROOT_BUSY_VMS", err)
+	}
+}
+
+// TestGuardedAutoInstallGrantsRejectStaleGenerationAtomically proves that once
+// dataRootGen/controlGen advances, every guarded grant/session mutation rejects
+// the stale guard atomically under its own lock without mutating shared maps.
+func TestGuardedAutoInstallGrantsRejectStaleGenerationAtomically(t *testing.T) {
+	root := t.TempDir()
+	mgr1, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: root, HostVersion: "0.3.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr1.Close()
+
+	a := &App{
+		cfg:       &config.Config{DataRoot: root, Locale: i18n.EnUS},
+		pluginMgr: mgr1,
+	}
+	a.shell.controlGen = 1
+	a.shell.dataRootGen = 1
+	a.handleControlSessionStart("sess-g1")
+
+	vm := driver.VMInfo{DriverID: driver.BuiltinReimsMacOSDriverID, Name: "tahoe", Directory: t.TempDir()}
+	vmKeyStr := vm.Ref().Key()
+	guard := &controlResumeGuard{
+		mgr:         mgr1,
+		controlGen:  1,
+		dataRootGen: 1,
+		session:     "sess-g1",
+		vmRef:       vm.Ref(),
+		vmDir:       vm.Directory,
+	}
+
+	// Simulate generation advancing right before each guarded write commits.
+	a.mu.Lock()
+	a.shell.dataRootGen = 2
+	a.shell.controlGen = 2
+	a.mu.Unlock()
+
+	if err := a.grantEphemeralVMAccessGuarded("test.auto", vmKeyStr, guard); !errors.Is(err, control.ErrHostNotReady) {
+		t.Fatalf("grantEphemeralVMAccessGuarded err = %v, want ErrHostNotReady", err)
+	}
+	if a.hasEphemeralVMAccess("test.auto", vmKeyStr) {
+		t.Fatal("stale guard mutated ephemeralVMAccess")
+	}
+	if err := a.grantProtectedPhaseGuarded(mgr1, "test.auto", vmKeyStr, driver.PhaseInstaller, 0, true, guard); !errors.Is(err, control.ErrHostNotReady) {
+		t.Fatalf("grantProtectedPhaseGuarded err = %v, want ErrHostNotReady", err)
+	}
+	if _, ok := a.lookupProtectedPhaseGrant("test.auto", vmKeyStr); ok {
+		t.Fatal("stale guard mutated protectedPhaseGrants")
+	}
+	if err := a.resumeAgentSessionGuarded(mgr1, vm.DriverID, vm.Name, guard); !errors.Is(err, control.ErrHostNotReady) {
+		t.Fatalf("resumeAgentSessionGuarded err = %v, want ErrHostNotReady", err)
+	}
+	if err := a.beginAgentSessionGuarded(mgr1, "test.auto", vm, "Auto", "stage1", "lock", true, guard); !errors.Is(err, control.ErrHostNotReady) {
+		t.Fatalf("beginAgentSessionGuarded err = %v, want ErrHostNotReady", err)
+	}
+	if a.hasActiveAgentSession(vmKeyStr) {
+		t.Fatal("stale guard created an active agent session")
 	}
 }

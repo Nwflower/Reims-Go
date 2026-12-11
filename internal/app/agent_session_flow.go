@@ -332,6 +332,10 @@ func (a *App) markAgentSessionFinishInstallDone(vmKey string) {
 }
 
 func (a *App) beginAgentSession(mgr *plugin.Manager, pluginID string, vm driver.VMInfo, label, stage, takeoverPolicy string, ephemeral bool) {
+	_ = a.beginAgentSessionGuarded(mgr, pluginID, vm, label, stage, takeoverPolicy, ephemeral, nil)
+}
+
+func (a *App) beginAgentSessionGuarded(mgr *plugin.Manager, pluginID string, vm driver.VMInfo, label, stage, takeoverPolicy string, ephemeral bool, guard *controlResumeGuard) error {
 	key := vm.Ref().Key()
 	pName := a.pluginDisplayName(mgr, pluginID)
 	isAuto := a.isAutoInstallerPlugin(mgr, pluginID)
@@ -347,6 +351,16 @@ func (a *App) beginAgentSession(mgr *plugin.Manager, pluginID string, vm driver.
 	}
 	var prevSnap *replacedSessionSnapshot
 	a.sessions.mu.Lock()
+	if guard != nil {
+		a.mu.Lock()
+		gerr := a.verifyControlResumeGuardLocked(guard)
+		a.mu.Unlock()
+		if gerr != nil {
+			a.sessions.mu.Unlock()
+			cancel()
+			return gerr
+		}
+	}
 	if a.sessions.ephemeralVMAccess != nil && a.sessions.ephemeralVMAccess[pluginID] != nil && a.sessions.ephemeralVMAccess[pluginID][key] {
 		ephemeral = true
 	}
@@ -394,7 +408,7 @@ func (a *App) beginAgentSession(mgr *plugin.Manager, pluginID string, vm driver.
 				a.wakePoll()
 			}
 			a.emitStateChangedEvent()
-			return
+			return nil
 		}
 		prevSnap = &replacedSessionSnapshot{
 			pluginID:       existing.pluginID,
@@ -467,6 +481,7 @@ func (a *App) beginAgentSession(mgr *plugin.Manager, pluginID string, vm driver.
 	a.syncTakeoverTargets()
 	a.wakePoll()
 	a.emitStateChangedEvent()
+	return nil
 }
 
 func (a *App) ensureAgentSessionForWrite(mgr *plugin.Manager, pluginID string, vm driver.VMInfo) {

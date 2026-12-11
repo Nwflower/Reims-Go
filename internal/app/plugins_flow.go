@@ -29,15 +29,19 @@ const pluginInitTimeout = 30 * time.Second
 func (a *App) initPlugins() {
 	a.shell.pluginLifecycleMu.Lock()
 	defer a.shell.pluginLifecycleMu.Unlock()
-	a.initPluginsLocked()
+	a.initPluginsLocked(nil)
 }
 
-func (a *App) initPluginsLocked() {
+func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 	// Plugins keep their state in the data folder. Before setup there is no
 	// chosen folder, and a read-only folder must not be written; the app runs
 	// without a plugin manager then (see startup).
 	a.mu.Lock()
 	if a.shell.shuttingDown || a.shell.migratingData || a.needsSetup || a.root.ReadOnly || a.cfg == nil {
+		a.mu.Unlock()
+		return
+	}
+	if expectedRootGen != nil && a.shell.dataRootGen != *expectedRootGen {
 		a.mu.Unlock()
 		return
 	}
@@ -328,13 +332,7 @@ func (a *App) reloadPlugins() {
 		return
 	}
 	a.shutdownPluginsLocked()
-	a.mu.Lock()
-	superseded := a.shell.dataRootGen != reloadRootGen
-	a.mu.Unlock()
-	if superseded {
-		return
-	}
-	a.initPluginsLocked()
+	a.initPluginsLocked(&reloadRootGen)
 }
 
 func (a *App) syncLocales() {

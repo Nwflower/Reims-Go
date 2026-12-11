@@ -611,7 +611,9 @@ func (s *SidecarSupervisor) terminateInstance(inst *sidecarInstance) {
 	if inst == nil {
 		return
 	}
-	_ = inst.rpc.Notify(context.Background(), "plugin/shutdown", nil)
+	notifyCtx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	_ = inst.rpc.Notify(notifyCtx, "plugin/shutdown", nil)
+	cancel()
 	_ = inst.stdin.Close()
 	select {
 	case <-inst.exited:

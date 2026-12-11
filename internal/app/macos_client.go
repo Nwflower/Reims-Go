@@ -658,26 +658,43 @@ func (a *App) registerExistingPacketBridges(ctx context.Context) {
 
 // checkLiveMacOSVMsStopped re-verifies live VM power/suspend state directly
 // against the source data folder while holding the final cross-process
-// migration locks (after plugins were shut down in Phase 2).
+// migration locks (after plugins were shut down in Phase 2), covering both
+// Reims vGPU and native Apple VZ inventories.
 func (a *App) checkLiveMacOSVMsStopped(ctx context.Context, loc i18n.Locale, cfg *config.Config, prevVMs []driver.VMInfo) error {
 	for _, vm := range prevVMs {
 		if vm.Directory != "" && reims.HasSuspendState(vm.Directory) {
 			return i18n.NewCodedError(loc, "E_DATAROOT_BUSY_VMS", "err.dataroot.vm_not_stopped", i18n.Vars{"name": vm.Name}, nil)
 		}
 	}
-	active, err := rt.ResolveActive(cfg)
-	if err != nil || active == nil {
-		return nil
-	}
-	listCtx, cancel := context.WithTimeout(ctx, quitVMTimeout)
-	defer cancel()
-	vms, err := reims.NewClient(cfg, *active).List(listCtx)
-	if err != nil {
-		return i18n.NewCodedError(loc, "E_DATAROOT_VM_INVENTORY", "err.dataroot.inventory", nil, err)
-	}
-	for _, vm := range vms {
-		if vm.State != "stopped" || (vm.PID != nil && *vm.PID > 0) || (vm.Dir != "" && reims.HasSuspendState(vm.Dir)) {
-			return i18n.NewCodedError(loc, "E_DATAROOT_BUSY_VMS", "err.dataroot.vm_not_stopped", i18n.Vars{"name": vm.Name}, nil)
+	// Check every built-in VM inventory (including native apple-vz) so VMs
+	// started directly by CLI between Phase 1 and Phase 3 cannot be relocated
+	// while running or in an unverified state.
+	for _, inv := range guest.VMInventories() {
+		if inv.DriverID == guest.IDDriver {
+			active, err := rt.ResolveActive(cfg)
+			if err == nil && active != nil {
+				listCtx, cancel := context.WithTimeout(ctx, quitVMTimeout)
+				vms, lerr := reims.NewClient(cfg, *active).List(listCtx)
+				cancel()
+				if lerr != nil {
+					return i18n.NewCodedError(loc, "E_DATAROOT_VM_INVENTORY", "err.dataroot.inventory", nil, lerr)
+				}
+				for _, vm := range vms {
+					if vm.State != "stopped" || (vm.PID != nil && *vm.PID > 0) || (vm.Dir != "" && reims.HasSuspendState(vm.Dir)) {
+						return i18n.NewCodedError(loc, "E_DATAROOT_BUSY_VMS", "err.dataroot.vm_not_stopped", i18n.Vars{"name": vm.Name}, nil)
+					}
+				}
+				continue
+			}
+		}
+		vms, err := inv.List(cfg.DataRoot)
+		if err != nil {
+			return i18n.NewCodedError(loc, "E_DATAROOT_VM_INVENTORY", "err.dataroot.inventory", nil, err)
+		}
+		for _, vm := range vms {
+			if vm.State != "stopped" || (vm.PID != nil && *vm.PID > 0) || (vm.Directory != "" && reims.HasSuspendState(vm.Directory)) {
+				return i18n.NewCodedError(loc, "E_DATAROOT_BUSY_VMS", "err.dataroot.vm_not_stopped", i18n.Vars{"name": vm.Name}, nil)
+			}
 		}
 	}
 	return nil

@@ -41,6 +41,7 @@ type serverHooks struct {
 	beforeServeConn   func(session string)
 	afterScan         func()
 	afterDrainClosing func()
+	afterDrainSweep   func()
 }
 
 type Server struct {
@@ -118,6 +119,7 @@ func (s *Server) acceptLoop(ctx context.Context) {
 		if s.hooks.afterAccept != nil {
 			s.hooks.afterAccept()
 		}
+		session := newSessionID()
 		s.mu.Lock()
 		if s.closing || s.closed {
 			s.mu.Unlock()
@@ -127,15 +129,13 @@ func (s *Server) acceptLoop(ctx context.Context) {
 		cs := &connState{conn: conn}
 		s.conns[conn] = cs
 		s.connWG.Add(1)
-		s.mu.Unlock()
-
-		// Bind the session generation synchronously on the accept path before
-		// spawning serveConn so an idle accepted connection cannot drift into a
-		// later host generation if a reload runs before serveConn is scheduled.
-		session := newSessionID()
+		// Bind session generation atomically inside the same accept critical
+		// section as registering s.conns[conn] so no reload can slip between
+		// connection registration and generation binding.
 		if s.options.OnSessionStart != nil && session != "" {
 			s.options.OnSessionStart(session)
 		}
+		s.mu.Unlock()
 		go s.serveConn(ctx, cs, session)
 	}
 }
@@ -364,6 +364,9 @@ func (s *Server) Drain(ctx context.Context) error {
 		// already-read request (even with active==0) can still flush its
 		// ErrHostShuttingDown frame and active handlers can flush responses.
 		_ = cs.conn.SetReadDeadline(now)
+	}
+	if s.hooks.afterDrainSweep != nil {
+		s.hooks.afterDrainSweep()
 	}
 
 	done := make(chan struct{})

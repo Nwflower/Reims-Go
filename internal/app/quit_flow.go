@@ -68,6 +68,28 @@ func (a *App) QuitApp() {
 	_ = a.quitApp(false)
 }
 
+// finishUpdateQuit atomically transitions a reserved "update" quit into a real
+// app exit so a data-root migration cannot start in between and block shutdown.
+func (a *App) finishUpdateQuit() {
+	a.mu.Lock()
+	if a.shell.quitMode == "update" {
+		a.shell.quitMode = ""
+	}
+	if a.shell.allowQuit || a.shell.quitMode != "" {
+		a.mu.Unlock()
+		return
+	}
+	if a.vm.cancelCreates != nil {
+		a.vm.cancelCreates()
+		a.vm.createCtx, a.vm.cancelCreates = nil, nil
+	}
+	a.shell.allowQuit = true
+	a.mu.Unlock()
+	if a.ctx != nil {
+		wailsRuntime.Quit(a.ctx)
+	}
+}
+
 // ForceQuitApp powers off all running guests before exiting.
 func (a *App) ForceQuitApp() error {
 	return a.quitApp(true)

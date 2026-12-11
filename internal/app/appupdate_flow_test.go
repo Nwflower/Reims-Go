@@ -210,7 +210,69 @@ func TestInstallAppUpdateReadyStateFollowsProcessStart(t *testing.T) {
 			if a.shell.allowQuit != tc.started {
 				t.Fatalf("quit requested = %v, started=%v", a.shell.allowQuit, tc.started)
 			}
+			if a.shell.quitMode != "" {
+				t.Fatalf("quitMode = %q, want empty", a.shell.quitMode)
+			}
 		})
+	}
+}
+
+func TestInstallAppUpdateRefusesDuringDataMigrationAndReservesQuit(t *testing.T) {
+	cfg := config.Default()
+	cfg.Locale = i18n.EnUS
+	a := &App{cfg: cfg}
+	candidate := filepath.Join(t.TempDir(), "reims-go-v9.9.9-windows-amd64.exe")
+	body := []byte("verified update")
+	if err := os.WriteFile(candidate, body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(body)
+	sum := hex.EncodeToString(digest[:])
+	a.updates.ready.Lock()
+	a.updates.ready.version, a.updates.ready.path, a.updates.ready.sha256 = "v9.9.9", candidate, sum
+	a.updates.ready.Unlock()
+
+	a.mu.Lock()
+	a.shell.migratingData = true
+	a.mu.Unlock()
+	called := false
+	err := a.installAppUpdate(func(_, _, _ string, _ bool, _ []string) (bool, error) {
+		called = true
+		return true, nil
+	})
+	if err == nil || called {
+		t.Fatalf("expected refusal during migration, got err=%v called=%v", err, called)
+	}
+	a.mu.Lock()
+	a.shell.migratingData = false
+	a.mu.Unlock()
+
+	synctest.Test(t, func(t *testing.T) {
+		var modeDuringInstall string
+		err := a.installAppUpdate(func(_, _, _ string, _ bool, _ []string) (bool, error) {
+			a.mu.Lock()
+			modeDuringInstall = a.shell.quitMode
+			a.mu.Unlock()
+			return true, nil
+		})
+		if err != nil {
+			t.Fatalf("install failed: %v", err)
+		}
+		if modeDuringInstall != "update" {
+			t.Fatalf("quitMode during install = %q, want update", modeDuringInstall)
+		}
+		a.mu.Lock()
+		modeBeforeQuit := a.shell.quitMode
+		a.mu.Unlock()
+		if modeBeforeQuit != "update" {
+			t.Fatalf("quitMode before delayed quit = %q, want update", modeBeforeQuit)
+		}
+		synctest.Wait()
+		time.Sleep(300 * time.Millisecond)
+		synctest.Wait()
+	})
+	if !a.shell.allowQuit || a.shell.quitMode != "" {
+		t.Fatalf("post-quit state: allowQuit=%v quitMode=%q", a.shell.allowQuit, a.shell.quitMode)
 	}
 }
 

@@ -363,11 +363,33 @@ func TestInstallLeavesExistingStagingFile(t *testing.T) {
 	write(t, exe+".new", "another update")
 	write(t, download, "candidate")
 	started, err := install(exe, exe, download, false, startOK)
-	if started || !errors.Is(err, os.ErrExist) {
-		t.Fatalf("started=%v err=%v", started, err)
+	if !started || err != nil {
+		t.Fatalf("install blocked by pre-existing staging file: started=%v err=%v", started, err)
+	}
+	if got := read(t, exe); got != "candidate" {
+		t.Fatalf("exe = %q, want candidate", got)
 	}
 	if got := read(t, exe+".new"); got != "another update" {
 		t.Fatalf("existing staging file = %q", got)
+	}
+}
+
+func TestCleanupPreservesRollbackMatchingOldGlobAndClearsVersionedStaging(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "reims-go-v1.1.0-windows-amd64.exe")
+	write(t, exe, "running")
+	recovery := filepath.Join(dir, "reims-go-v1.0.0-windows-amd64.exe.old.exe"+rollbackSuffix+"123")
+	write(t, recovery, "recovery copy")
+	abandonedTargetStage := filepath.Join(dir, "reims-go-v1.2.0-windows-amd64.exe.new-abc")
+	write(t, abandonedTargetStage, "abandoned stage")
+
+	Cleanup(exe)
+
+	if got := read(t, recovery); got != "recovery copy" {
+		t.Fatalf("recovery copy deleted or modified: %q", got)
+	}
+	if _, err := os.Lstat(abandonedTargetStage); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("abandoned versioned staging remained: %v", err)
 	}
 }
 

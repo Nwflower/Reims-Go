@@ -12,11 +12,12 @@ import (
 
 func TestInstallReportsLockedStagingCleanupFailure(t *testing.T) {
 	exe := filepath.Join(t.TempDir(), "portable.exe")
-	staged := exe + ".new"
 	download := filepath.Join(t.TempDir(), "candidate.exe")
 	write(t, exe, "running")
 	write(t, download, "candidate")
+	var staged string
 	started, err := installWithStageWriter(exe, exe, download, false, func(src string, out *os.File) error {
+		staged = out.Name()
 		if err := writeExecutable(src, out); err != nil {
 			t.Fatal(err)
 		}
@@ -44,6 +45,14 @@ func TestInstallReportsLockedStagingCleanupFailure(t *testing.T) {
 	}
 	if read(t, exe) != "running" || read(t, staged) != "candidate" {
 		t.Fatal("failed installation changed the original executable or staged bytes")
+	}
+	// A locked abandoned staging file must not block a subsequent retry.
+	retried, retryErr := install(exe, exe, download, false, startOK)
+	if !retried || retryErr != nil {
+		t.Fatalf("retry with locked abandoned staging failed: started=%v err=%v", retried, retryErr)
+	}
+	if read(t, exe) != "candidate" {
+		t.Fatalf("exe after retry = %q, want candidate", read(t, exe))
 	}
 }
 

@@ -135,11 +135,12 @@ func install(exe, target, newExe string, keepOld bool, start func() (bool, error
 }
 
 func installWithStageWriter(exe, target, newExe string, keepOld bool, writeStage func(string, *os.File) error, start func() (bool, error)) (_ bool, err error) {
-	staged := target + ".new"
-	out, err := os.OpenFile(staged, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o755)
+	out, err := os.CreateTemp(filepath.Dir(target), filepath.Base(target)+".new-*")
 	if err != nil {
 		return false, fmt.Errorf("stage new executable: %w", err)
 	}
+	staged := out.Name()
+	_ = out.Chmod(0o755)
 	stagePending := true
 	defer func() {
 		if !stagePending {
@@ -223,7 +224,24 @@ func CleanupStaging(exe string) {
 }
 
 func cleanupStaging(exe string, keepOld bool) {
-	_ = os.Remove(exe + ".new")
+	dir := filepath.Dir(exe)
+	patterns := []string{
+		exe + ".new",
+		exe + ".new-*",
+		filepath.Join(dir, "reims-go-v*-windows-amd64.exe.new"),
+		filepath.Join(dir, "reims-go-v*-windows-amd64.exe.new-*"),
+	}
+	for _, pat := range patterns {
+		matches, err := filepath.Glob(pat)
+		if err != nil {
+			continue
+		}
+		for _, p := range matches {
+			if p != exe && !strings.Contains(filepath.Base(p), rollbackSuffix) {
+				_ = os.Remove(p)
+			}
+		}
+	}
 	finishPendingBackups(exe, keepOld)
 }
 
@@ -288,7 +306,7 @@ func Cleanup(exe string) {
 			continue
 		}
 		for _, p := range matches {
-			if p != exe {
+			if p != exe && !strings.Contains(filepath.Base(p), rollbackSuffix) {
 				_ = os.Remove(p)
 			}
 		}

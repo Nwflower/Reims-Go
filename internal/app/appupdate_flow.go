@@ -238,6 +238,20 @@ func (a *App) installAppUpdate(install func(exe, target, newExe string, keepOld 
 	}
 	// A file still named after a release takes the new release's name.
 	a.mu.Lock()
+	if a.shell.migratingData {
+		err := a.requireWritableDataRootLocked()
+		a.mu.Unlock()
+		return err
+	}
+	if a.shell.allowQuit || a.shell.quitMode != "" {
+		loc := i18n.EnUS
+		if a.cfg != nil && a.cfg.Locale != "" {
+			loc = a.cfg.Locale
+		}
+		a.mu.Unlock()
+		return errors.New(i18n.T(loc, "quitInProgress"))
+	}
+	a.shell.quitMode = "update"
 	channel := version.ChannelStable
 	if a.cfg != nil {
 		channel = version.NormalizeChannel(a.cfg.AppUpdateChannel)
@@ -253,6 +267,11 @@ func (a *App) installAppUpdate(install func(exe, target, newExe string, keepOld 
 		a.emitLog("app", "Update: "+err.Error())
 	}
 	if !started {
+		a.mu.Lock()
+		if a.shell.quitMode == "update" {
+			a.shell.quitMode = ""
+		}
+		a.mu.Unlock()
 		return err
 	}
 	a.updates.ready.version, a.updates.ready.path, a.updates.ready.sha256 = "", "", ""
@@ -260,7 +279,7 @@ func (a *App) installAppUpdate(install func(exe, target, newExe string, keepOld 
 	// Return to the frontend first, then quit for real (not to the tray).
 	go func() {
 		time.Sleep(300 * time.Millisecond)
-		a.QuitApp()
+		a.finishUpdateQuit()
 	}()
 	return nil
 }

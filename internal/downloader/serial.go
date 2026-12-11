@@ -16,6 +16,7 @@ func downloadSerial(ctx context.Context, client *http.Client, req Request, total
 		return err
 	}
 	hreq.Header.Set("User-Agent", "reims-go")
+	hreq.Header.Set("Accept-Encoding", "identity")
 	for k, v := range req.Headers {
 		hreq.Header.Set(k, v)
 	}
@@ -29,6 +30,9 @@ func downloadSerial(ctx context.Context, client *http.Client, req Request, total
 	}
 	if total < 0 {
 		total = resp.ContentLength
+	}
+	if req.DestOffset > 0 && total < 0 {
+		return errors.New("serial download to non-zero offset requires known length")
 	}
 	var body io.Reader = resp.Body
 	if total >= 0 {

@@ -22,7 +22,6 @@ func cloneHeaders(m map[string]string) map[string]string {
 	}
 	return out
 }
-
 func fetchChunkWithRetry(
 	ctx context.Context,
 	client *http.Client,
@@ -179,6 +178,7 @@ func probeRangeSupport(ctx context.Context, client *http.Client, rawURL string, 
 		return 0, false, err
 	}
 	hreq.Header.Set("User-Agent", "reims-go")
+	hreq.Header.Set("Accept-Encoding", "identity")
 	hreq.Header.Set("Range", "bytes=0-0")
 	for k, v := range headers {
 		hreq.Header.Set(k, v)
@@ -197,6 +197,9 @@ func probeRangeSupport(ctx context.Context, client *http.Client, rawURL string, 
 		}
 		return -1, false, nil
 	case http.StatusOK:
+		if ce := strings.TrimSpace(resp.Header.Get("Content-Encoding")); ce != "" && !strings.EqualFold(ce, "identity") {
+			return -1, false, nil
+		}
 		return resp.ContentLength, false, nil
 	default:
 		return 0, false, fmt.Errorf("probe %s: HTTP %d", rawURL, resp.StatusCode)
@@ -228,4 +231,3 @@ func splitEqualChunks(total, chunkSize int64) []ChunkSpec {
 	}
 	return out
 }
-

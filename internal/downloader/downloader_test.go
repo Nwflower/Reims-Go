@@ -2,6 +2,7 @@ package downloader
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -332,6 +333,7 @@ func TestSerialFallbackRegionLength(t *testing.T) {
 		{name: "expected nonempty", probeSize: "0", expected: 4, offset: 1, wantFile: "L....R", wantError: "remote size 0 != expected size 4"},
 		{name: "caller size", body: "abcde", expected: 4, offset: 1, wantFile: "LabcdR", wantError: "download exceeds 4 bytes"},
 		{name: "unknown", probeSize: "*", body: "abcde", wantFile: "abcde"},
+		{name: "unknown at offset rejected", probeSize: "*", body: "abcde", offset: 1, wantFile: "L....R", wantError: "requires known length"},
 		{name: "GET supplies length", body: "abcd", contentLength: "4", offset: 1, wantFile: "LabcdR"},
 		{name: "GET ends early", body: "abc", contentLength: "4", offset: 1, wantFile: "Labc.R", wantError: "unexpected EOF"},
 		{name: "whole file", probeSize: "4", body: "abcd", wantFile: "abcd"},
@@ -381,5 +383,42 @@ func TestSerialFallbackRegionLength(t *testing.T) {
 				t.Fatalf("file %q, want %q (err=%v)", got, tc.wantFile, err)
 			}
 		})
+	}
+}
+
+func TestSerialDownloadUsesConsistentIdentityEncoding(t *testing.T) {
+	plain := bytes.Repeat([]byte("reims-go-serial-payload-"), 64)
+	var gzBuf bytes.Buffer
+	gw := gzip.NewWriter(&gzBuf)
+	if _, err := gw.Write(plain); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	compressed := gzBuf.Bytes()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(strings.ToLower(r.Header.Get("Accept-Encoding")), "gzip") {
+			w.Header().Set("Content-Encoding", "gzip")
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(compressed)))
+			_, _ = w.Write(compressed)
+			return
+		}
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(plain)))
+		_, _ = w.Write(plain)
+	}))
+	defer srv.Close()
+
+	dest := filepath.Join(t.TempDir(), "payload.bin")
+	dl := NewParallelDownloader(func() ParallelOptions {
+		return ParallelOptions{Connections: 1}
+	})
+	if err := dl.Download(context.Background(), Request{URL: srv.URL, DestPath: dest}, nil); err != nil {
+		t.Fatalf("Download failed: %v", err)
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil || !bytes.Equal(got, plain) {
+		t.Fatalf("downloaded %d bytes (err=%v), want %d plain bytes", len(got), err, len(plain))
 	}
 }

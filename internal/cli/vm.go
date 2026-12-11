@@ -326,10 +326,18 @@ func vmSet(ctx context.Context, cfg *config.Config, args []string) error {
 			}
 		}
 	})
+	if len(extraOpts.entries) > 0 && strings.TrimSpace(*driverID) != "" && !driverSupportsOptFlag(*driverID) {
+		return fmt.Errorf("--opt is not supported by the %s driver; use its dedicated flags instead", driver.CanonicalDriverID(strings.TrimSpace(*driverID)))
+	}
 	if err := mergeOptFlags(changes, explicitTop, &extraOpts); err != nil {
 		return err
 	}
-	return setVM(ctx, cfg, *driverID, fs.Arg(0), changes)
+	return setVM(ctx, cfg, *driverID, fs.Arg(0), changes, len(extraOpts.entries) > 0)
+}
+
+func driverSupportsOptFlag(driverID string) bool {
+	canon := driver.CanonicalDriverID(strings.TrimSpace(driverID))
+	return canon != driver.BuiltinReimsMacOSDriverID && !isAppleCreateDriver(canon)
 }
 
 type stambhaVMFlag struct {

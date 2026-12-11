@@ -146,15 +146,15 @@ func SaveMultiKindState(cfg *config.Config, state MultiKindState) error {
 	return atomicfile.Write(path, raw, 0o644)
 }
 
-func syncDefaultKindStateLocked(cfg *config.Config, activeDefault string) error {
+func syncDefaultKindStateLocked(cfg *config.Config, activeDefault string) (error, error) {
 	state, err := LoadMultiKindState(cfg)
 	if err != nil {
-		// If the sidecar state file is damaged, preserve the default selection
-		// without failing legacy activation.
-		state = MultiKindState{Version: multiKindStateVersion, ActiveByKind: map[string]string{}}
+		// Preserve unreadable/corrupt runtimes-state.json untouched rather than
+		// silently wiping other kinds' selections; surface a warning to callers.
+		return fmt.Errorf("preserve unreadable %s: %w", MultiKindStateFile, err), nil
 	}
 	state.SetActiveForKind(DefaultKind, activeDefault)
-	return SaveMultiKindState(cfg, state)
+	return nil, SaveMultiKindState(cfg, state)
 }
 
 // ActivateForKind selects commit as the active runtime for kind.

@@ -144,3 +144,38 @@ func TestKindRegistryEndToEndWithListAndControlPath(t *testing.T) {
 		t.Fatalf("ResolveForKindWithRegistry = (%+v, %v)", resolved, err)
 	}
 }
+
+func TestActivatePreservesCorruptMultiKindStateWithWarning(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{DataRoot: dir, ActiveRuntime: "intel-a"}
+	writeFakeRuntime(t, filepath.Join(cfg.RuntimesDir(), "intel-a"), Manifest{Commit: "intel-a", BuiltAt: "2026-01-01T00:00:00Z"})
+	writeFakeRuntime(t, filepath.Join(cfg.RuntimesDir(), "intel-b"), Manifest{Commit: "intel-b", BuiltAt: "2026-01-02T00:00:00Z"})
+	if err := config.Save("", cfg); err != nil {
+		t.Fatal(err)
+	}
+	statePath := filepath.Join(dir, MultiKindStateFile)
+	corruptPayload := []byte("{corrupt-user-state")
+	if err := os.WriteFile(statePath, corruptPayload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var warnings []error
+	if err := Activate(context.Background(), cfg, "intel-b", func(err error) {
+		warnings = append(warnings, err)
+	}); err != nil {
+		t.Fatalf("Activate default runtime with corrupt %s failed: %v", MultiKindStateFile, err)
+	}
+	if cfg.ActiveRuntime != "intel-b" {
+		t.Fatalf("ActiveRuntime = %q, want intel-b", cfg.ActiveRuntime)
+	}
+	if len(warnings) == 0 {
+		t.Fatalf("expected warning callback when preserving corrupt %s", MultiKindStateFile)
+	}
+	gotRaw, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotRaw) != string(corruptPayload) {
+		t.Fatalf("corrupt %s was overwritten: got %q, want %q", MultiKindStateFile, string(gotRaw), string(corruptPayload))
+	}
+}

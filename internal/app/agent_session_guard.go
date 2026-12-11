@@ -159,15 +159,18 @@ func (a *App) stopAutoInstallFromControl(ctx context.Context, pluginID, driverID
 	if err != nil {
 		return err
 	}
+	if strings.TrimSpace(pluginID) == "" {
+		pluginID = a.activeAgentSessionPluginID(driverID, vmName)
+	}
 	if err := a.stopAgentSessionGuarded(guard.mgr, driverID, vmName, guard); err != nil {
 		return err
 	}
 	if err := a.verifyControlResumeGuard(guard); err != nil {
 		return err
 	}
-	provider, perr := a.resolveAutoInstallerProviderFrom(guard.mgr, pluginID, "macos")
+	provider, perr := a.resolveAutoInstallerProviderFrom(guard.mgr, pluginID, a.autoInstallGuestFamilyForVM(ctx, driverID, vmName))
 	if perr != nil {
-		return nil
+		return perr
 	}
 	vmKeyStr := vmKeyForDriver(driverID, vmName)
 	secretSetting := strings.TrimSpace(provider.SecretSetting)

@@ -102,7 +102,8 @@ func specForKindWith(kr *KindRegistry, kind string) KindSpec {
 }
 
 func executablePath(dir, subdir, name string) string {
-	if name == "" {
+	name = strings.TrimSpace(name)
+	if !isSafeRuntimeExecutableName(name) {
 		return ""
 	}
 	if runtime.GOOS == "windows" && !strings.HasSuffix(strings.ToLower(name), ".exe") {

@@ -1,8 +1,14 @@
 package cli
 
 import (
+	"context"
 	"flag"
+	"strings"
 	"testing"
+
+	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/macos/guest"
 )
 
 func TestOptFlagsParsingAndConflicts(t *testing.T) {
@@ -37,5 +43,16 @@ func TestOptFlagsParsingAndConflicts(t *testing.T) {
 	// Missing '=' fails.
 	if err := dup.Set("invalid"); err == nil {
 		t.Fatal("expected malformed --opt error")
+	}
+}
+
+func TestVMSetRejectsOptOnUnsupportedBuiltinDrivers(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataRoot = t.TempDir()
+	for _, driverID := range []string{driver.BuiltinReimsMacOSDriverID, guest.AppleDriverID()} {
+		err := vmSet(context.Background(), cfg, []string{"--driver", driverID, "--opt", "foo=bar", "demo"})
+		if err == nil || !strings.Contains(err.Error(), "--opt is not supported") {
+			t.Fatalf("vmSet(--driver %s --opt foo=bar) = %v, want --opt rejection", driverID, err)
+		}
 	}
 }

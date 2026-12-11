@@ -99,10 +99,70 @@ func (v SemVer) Compare(other SemVer) int {
 	if other.Pre == "" {
 		return -1
 	}
-	if v.Pre < other.Pre {
+	return comparePreRelease(v.Pre, other.Pre)
+}
+
+func comparePreRelease(a, b string) int {
+	aParts := strings.Split(a, ".")
+	bParts := strings.Split(b, ".")
+	for i := 0; i < len(aParts) && i < len(bParts); i++ {
+		ai, bi := aParts[i], bParts[i]
+		if ai == bi {
+			continue
+		}
+		aNum, bNum := isAllASCIIDigits(ai), isAllASCIIDigits(bi)
+		switch {
+		case aNum && bNum:
+			if cmp := compareNumericIdent(ai, bi); cmp != 0 {
+				return cmp
+			}
+		case aNum:
+			return -1
+		case bNum:
+			return 1
+		case ai < bi:
+			return -1
+		default:
+			return 1
+		}
+	}
+	if len(aParts) < len(bParts) {
 		return -1
 	}
-	return 1
+	if len(aParts) > len(bParts) {
+		return 1
+	}
+	return 0
+}
+
+func isAllASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func compareNumericIdent(a, b string) int {
+	ta := strings.TrimLeft(a, "0")
+	tb := strings.TrimLeft(b, "0")
+	if len(ta) != len(tb) {
+		if len(ta) < len(tb) {
+			return -1
+		}
+		return 1
+	}
+	if ta < tb {
+		return -1
+	}
+	if ta > tb {
+		return 1
+	}
+	return 0
 }
 
 // MatchesRange evaluates whether version satisfies a SemVer range expression.

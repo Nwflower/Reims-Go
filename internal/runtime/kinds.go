@@ -3,6 +3,7 @@ package runtime
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -14,7 +15,10 @@ import (
 	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
-var reRuntimeKind = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
+var (
+	reRuntimeKind    = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
+	reRuntimeEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+)
 
 var ErrNoActiveRuntime = errors.New("no active runtime installed")
 
@@ -114,6 +118,36 @@ func NewKindRegistry() *KindRegistry {
 	return kr
 }
 
+func isSafeRuntimeExecutableName(name string) bool {
+	if name == "" || name == "." || name == ".." || strings.TrimSpace(name) != name {
+		return false
+	}
+	if strings.ContainsAny(name, `/\:`+"\x00") || strings.Contains(name, "..") {
+		return false
+	}
+	return filepath.Base(name) == name && !filepath.IsAbs(name) && filepath.VolumeName(name) == ""
+}
+
+func isSafeRuntimeRelPath(rel string) bool {
+	rel = strings.TrimSpace(rel)
+	if rel == "" {
+		return true
+	}
+	if strings.ContainsAny(rel, `:`+"\x00") {
+		return false
+	}
+	norm := strings.ReplaceAll(rel, `\`, "/")
+	if strings.HasPrefix(norm, "/") {
+		return false
+	}
+	for _, seg := range strings.Split(norm, "/") {
+		if seg == ".." {
+			return false
+		}
+	}
+	return filepath.IsLocal(filepath.FromSlash(norm))
+}
+
 // Register adds or updates a runtime kind.
 func (kr *KindRegistry) Register(spec KindSpec) error {
 	spec.Kind = strings.TrimSpace(spec.Kind)
@@ -122,6 +156,23 @@ func (kr *KindRegistry) Register(spec KindSpec) error {
 	}
 	if !reRuntimeKind.MatchString(spec.Kind) || strings.Contains(spec.Kind, "..") {
 		return fmt.Errorf("invalid runtime kind %q", spec.Kind)
+	}
+	spec.ControlExecutable = strings.TrimSpace(spec.ControlExecutable)
+	spec.UtilityExecutable = strings.TrimSpace(spec.UtilityExecutable)
+	spec.ControlQemuEnv = strings.TrimSpace(spec.ControlQemuEnv)
+	if spec.ControlExecutable != "" && !isSafeRuntimeExecutableName(spec.ControlExecutable) {
+		return fmt.Errorf("invalid runtime kind %q control_executable %q", spec.Kind, spec.ControlExecutable)
+	}
+	if spec.UtilityExecutable != "" && !isSafeRuntimeExecutableName(spec.UtilityExecutable) {
+		return fmt.Errorf("invalid runtime kind %q utility_executable %q", spec.Kind, spec.UtilityExecutable)
+	}
+	if spec.ControlQemuEnv != "" && !reRuntimeEnvName.MatchString(spec.ControlQemuEnv) {
+		return fmt.Errorf("invalid runtime kind %q control_qemu_env %q", spec.Kind, spec.ControlQemuEnv)
+	}
+	for _, rel := range spec.RequiredFiles {
+		if !isSafeRuntimeRelPath(rel) {
+			return fmt.Errorf("invalid runtime kind %q required_file %q", spec.Kind, rel)
+		}
 	}
 	kr.mu.Lock()
 	defer kr.mu.Unlock()

@@ -3,6 +3,8 @@ package plugin
 import (
 	"context"
 	"fmt"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -282,8 +284,62 @@ func (r *Registry) RuntimeSources() []RuntimeSourceContribution {
 	return listScoped(r, &r.runtimeSources)
 }
 
+var rePluginRuntimeEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+func isSafeRuntimeKindExecutable(name string) bool {
+	if name == "" || name == "." || name == ".." || strings.TrimSpace(name) != name {
+		return false
+	}
+	if strings.ContainsAny(name, `/\:`+"\x00") || strings.Contains(name, "..") {
+		return false
+	}
+	return filepath.Base(name) == name && !filepath.IsAbs(name) && filepath.VolumeName(name) == ""
+}
+
+func isSafeRuntimeKindRelPath(rel string) bool {
+	rel = strings.TrimSpace(rel)
+	if rel == "" {
+		return true
+	}
+	if strings.ContainsAny(rel, `:`+"\x00") {
+		return false
+	}
+	norm := strings.ReplaceAll(rel, `\`, "/")
+	if strings.HasPrefix(norm, "/") {
+		return false
+	}
+	for _, seg := range strings.Split(norm, "/") {
+		if seg == ".." {
+			return false
+		}
+	}
+	return filepath.IsLocal(filepath.FromSlash(norm))
+}
+
+func validRuntimeKindContribution(rk RuntimeKindContribution) bool {
+	if rk.ControlExecutable != "" && !isSafeRuntimeKindExecutable(rk.ControlExecutable) {
+		return false
+	}
+	if rk.UtilityExecutable != "" && !isSafeRuntimeKindExecutable(rk.UtilityExecutable) {
+		return false
+	}
+	if rk.ControlQemuEnv != "" && !rePluginRuntimeEnvName.MatchString(rk.ControlQemuEnv) {
+		return false
+	}
+	for _, rel := range rk.RequiredFiles {
+		if !isSafeRuntimeKindRelPath(rel) {
+			return false
+		}
+	}
+	return true
+}
+
 func (r *Registry) RegisterRuntimeKind(sc *Scope, rk RuntimeKindContribution) {
-	if rk.Kind == "" {
+	rk.Kind = strings.TrimSpace(rk.Kind)
+	rk.ControlExecutable = strings.TrimSpace(rk.ControlExecutable)
+	rk.UtilityExecutable = strings.TrimSpace(rk.UtilityExecutable)
+	rk.ControlQemuEnv = strings.TrimSpace(rk.ControlQemuEnv)
+	if rk.Kind == "" || !validRuntimeKindContribution(rk) {
 		return
 	}
 	rk.PluginID = sc.PluginID()

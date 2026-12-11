@@ -68,12 +68,22 @@ func actionVM(ctx context.Context, cfg *config.Config, driverID, name, action st
 	return err
 }
 
-func setVM(ctx context.Context, cfg *config.Config, driverID, name string, changes map[string]any) error {
+func setVM(ctx context.Context, cfg *config.Config, driverID, name string, changes map[string]any, hasExtraOpts bool) error {
 	svc, closeService, err := openCLILifecycle(cfg)
 	if err != nil {
 		return err
 	}
 	defer closeService()
+	if hasExtraOpts {
+		drv, vm, err := svc.Resolve(ctx, driverID, name)
+		if err != nil {
+			return err
+		}
+		if !driverSupportsOptFlag(drv.ID()) {
+			return fmt.Errorf("--opt is not supported by the %s driver; use its dedicated flags instead", drv.ID())
+		}
+		return svc.Set(ctx, vm.Ref(), changes, os.Stdout, os.Stderr)
+	}
 	return svc.Set(ctx, driver.VMRef{DriverID: driverID, Name: name}, changes, os.Stdout, os.Stderr)
 }
 

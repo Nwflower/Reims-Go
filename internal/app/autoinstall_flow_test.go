@@ -2,13 +2,17 @@ package app
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/control"
 	"github.com/Nwflower/reims-go/internal/driver"
+	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
 	"github.com/Nwflower/reims-go/internal/macos/guest"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
+	rt "github.com/Nwflower/reims-go/internal/runtime"
 )
 
 func TestListAutoInstallersZeroResidueWhenDisabled(t *testing.T) {
@@ -194,5 +198,214 @@ func TestBuiltinAutoInstallDefaultEnabledAndDisableCleansSession(t *testing.T) {
 	}
 	if a.isCompletedOverlay(vmKey) {
 		t.Fatal("expected completed overlay to be cleared when owning plugin is disabled")
+	}
+}
+
+func TestSyncRuntimeKindsHandoffOnOwnerDeactivation(t *testing.T) {
+	a := &App{cfg: &config.Config{DataRoot: t.TempDir()}}
+	mgr, err := plugin.NewManager(plugin.ManagerOptions{
+		DataRoot:    a.cfg.DataRoot,
+		HostVersion: "0.3.0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	kr := rt.NewKindRegistry()
+	defer rt.SetDefaultKindRegistry(nil)
+
+	registerKindPlugin := func(pluginID, ctl string) {
+		t.Helper()
+		if err := mgr.Registry().Register(plugin.PluginDef{
+			Manifest: plugin.Manifest{
+				Schema:  1,
+				ID:      pluginID,
+				Version: "1.0.0",
+				Name:    plugin.LocalizedText{EnUS: pluginID},
+				Contributes: plugin.Contributes{
+					RuntimeKinds: []plugin.RuntimeKindContribution{{
+						Kind:              "shared-kind",
+						Name:              plugin.LocalizedText{EnUS: pluginID},
+						ControlExecutable: ctl,
+					}},
+				},
+			},
+			Source:  plugin.SourceDevLink,
+			Trust:   plugin.TrustDev,
+			Desired: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	registerKindPlugin("plugin.a", "a-ctl")
+	mgr.Registry().Reconcile(t.Context())
+	a.syncRuntimeKinds(kr, mgr.Registry())
+	spec, ok := kr.Get("shared-kind")
+	if !ok || spec.PluginID != "plugin.a" || spec.ControlExecutable != "a-ctl" {
+		t.Fatalf("expected plugin.a to own shared-kind, got (%+v, %v)", spec, ok)
+	}
+
+	// Register competing plugin.b and deactivate plugin.a; syncRuntimeKinds must
+	// unregister stale plugin.a first so plugin.b takes ownership cleanly.
+	registerKindPlugin("plugin.b", "b-ctl")
+	if err := mgr.Registry().SetDesired(t.Context(), "plugin.a", false); err != nil {
+		t.Fatal(err)
+	}
+	mgr.Registry().Reconcile(t.Context())
+	a.syncRuntimeKinds(kr, mgr.Registry())
+	spec, ok = kr.Get("shared-kind")
+	if !ok || spec.PluginID != "plugin.b" || spec.ControlExecutable != "b-ctl" {
+		t.Fatalf("expected plugin.b to take over shared-kind after plugin.a deactivation, got (%+v, %v)", spec, ok)
+	}
+}
+
+type stubCommunityQEMUDriver struct{ stubMultiVMMacOSDriver }
+
+func (d *stubCommunityQEMUDriver) ID() string { return "community.qemu" }
+
+func TestAutoInstallResolutionRespectsGuestFamilyAndActiveSession(t *testing.T) {
+	dataRoot := t.TempDir()
+	vmDir := t.TempDir()
+	cfg := config.Default()
+	cfg.DataRoot = dataRoot
+	a := &App{cfg: cfg, pollWake: make(chan struct{}, 4)}
+
+	mgr, err := plugin.NewManager(plugin.ManagerOptions{
+		DataRoot:    dataRoot,
+		HostVersion: "0.3.0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	a.pluginMgr = mgr
+
+	var macCalls, linuxCalls []string
+	makeEP := func(log *[]string) *stubInProcessAutoInstallEndpoint {
+		return &stubInProcessAutoInstallEndpoint{
+			onCall: func(method string, _ any) (any, error) {
+				*log = append(*log, method)
+				if method == "autoinstall/resume" {
+					return map[string]any{"status": "running", "stage": "stage2"}, nil
+				}
+				return map[string]any{"status": "idle"}, nil
+			},
+		}
+	}
+	macEP := makeEP(&macCalls)
+	linuxEP := makeEP(&linuxCalls)
+
+	registerAuto := func(pluginID, family string, ep *stubInProcessAutoInstallEndpoint) {
+		t.Helper()
+		if err := mgr.Registry().Register(plugin.PluginDef{
+			Manifest: plugin.Manifest{
+				Schema:      1,
+				ID:          pluginID,
+				Version:     "1.0.0",
+				Name:        plugin.LocalizedText{EnUS: pluginID},
+				Permissions: []string{"vm:read", "vm:screen", "qmp:write", "vm:control"},
+				Contributes: plugin.Contributes{
+					AutoInstallers: []plugin.AutoInstallerContribution{{
+						ID:            family + "-auto",
+						Title:         plugin.LocalizedText{EnUS: pluginID},
+						GuestFamilies: []string{family},
+					}},
+				},
+			},
+			Source:  plugin.SourceBuiltin,
+			Trust:   plugin.TrustOfficial,
+			Desired: true,
+			Activate: func(_ context.Context, sc *plugin.Scope) error {
+				sc.Registry().RegisterInProcessEndpoint(sc, ep)
+				return nil
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	registerAuto("test.macos.auto", "macos", macEP)
+	registerAuto("test.linux.auto", "linux", linuxEP)
+
+	// Register a non-macOS driver whose VM declares GuestOS.Family = "linux",
+	// plus an untagged VM to test ambiguity rejection.
+	linuxVM := driver.VMInfo{
+		DriverID:  "community.qemu",
+		Name:      "ubuntu",
+		Directory: vmDir,
+		State:     "running",
+		Phase:     driver.PhaseInstaller,
+		GuestOS:   &driver.GuestOSInfo{Family: "linux"},
+	}
+	untaggedVM := driver.VMInfo{
+		DriverID:  "community.qemu",
+		Name:      "unknown-os",
+		Directory: vmDir,
+		State:     "running",
+		Phase:     driver.PhaseInstaller,
+	}
+	if err := mgr.Registry().Register(plugin.PluginDef{
+		Manifest: plugin.Manifest{Schema: 1, ID: "test.driver.qemu", Version: "1.0.0", Name: plugin.LocalizedText{EnUS: "QEMU"}},
+		Source:   plugin.SourceBuiltin,
+		Trust:    plugin.TrustOfficial,
+		Desired:  true,
+		Activate: func(_ context.Context, sc *plugin.Scope) error {
+			sc.Registry().RegisterGuestDriver(sc, "community.qemu", &stubCommunityQEMUDriver{
+				stubMultiVMMacOSDriver{vms: []driver.VMInfo{linuxVM, untaggedVM}},
+			})
+			return nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mgr.Registry().Reconcile(t.Context())
+
+	router := driver.NewRouter(mgr.Registry(), func() string { return dataRoot })
+	a.driverRouter = router
+	a.lifecycleSvc = vmlifecycle.New(mgr.Registry(), router, nil)
+	a.shell.controlGen = 1
+	a.shell.dataRootGen = 1
+	a.confirm.emit = func(p ConfirmPrompt) {
+		go func() { _ = a.ResolveConfirmRequest(p.ID, true, 0, false) }()
+	}
+
+	// Status, Resume, Control-Resume, and Stop on linuxVM must all target test.linux.auto (never test.macos.auto).
+	if _, err := a.GetAutoInstallStatus("", "community.qemu", "ubuntu"); err != nil {
+		t.Fatalf("GetAutoInstallStatus(linux): %v", err)
+	}
+	if _, err := a.ResumeAutoInstall("", "community.qemu", "ubuntu"); err != nil {
+		t.Fatalf("ResumeAutoInstall(linux): %v", err)
+	}
+	ctx := control.WithSessionGen(control.WithSession(t.Context(), "sess-linux"), 1)
+	if _, err := a.resumeAutoInstallFromControl(ctx, "", "community.qemu", "ubuntu"); err != nil {
+		t.Fatalf("resumeAutoInstallFromControl(linux): %v", err)
+	}
+	if err := a.StopAutoInstall("", "community.qemu", "ubuntu"); err != nil {
+		t.Fatalf("StopAutoInstall(linux): %v", err)
+	}
+	if len(macCalls) != 0 {
+		t.Fatalf("macOS auto-installer should not be invoked for linux VM, got calls %v", macCalls)
+	}
+	if len(linuxCalls) < 4 {
+		t.Fatalf("expected status/resume/control-resume/stop on linux auto-installer, got %v", linuxCalls)
+	}
+
+	// Ambiguous non-macOS VM without GuestOS.Family or active session must return an error on Stop & list.
+	if err := a.StopAutoInstall("", "community.qemu", "unknown-os"); err == nil || !strings.Contains(err.Error(), "specify plugin_id") {
+		t.Fatalf("StopAutoInstall(ambiguous) = %v, want ambiguity error", err)
+	}
+	if _, err := a.listAutoInstallStatuses(""); err == nil || !strings.Contains(err.Error(), "specify plugin_id") {
+		t.Fatalf("listAutoInstallStatuses(\"\") with multiple providers = %v, want ambiguity error", err)
+	}
+
+	// When an active session exists on untaggedVM, StopAutoInstall resolves its owning plugin automatically.
+	linuxBefore := len(linuxCalls)
+	a.beginAgentSession(mgr, "test.linux.auto", untaggedVM, "Linux", "stage1", "lock", true)
+	if err := a.StopAutoInstall("", "community.qemu", "unknown-os"); err != nil {
+		t.Fatalf("StopAutoInstall with active session failed: %v", err)
+	}
+	if len(linuxCalls) != linuxBefore+1 || linuxCalls[len(linuxCalls)-1] != "autoinstall/stop" {
+		t.Fatalf("expected autoinstall/stop on session owner test.linux.auto, got %v", linuxCalls)
 	}
 }

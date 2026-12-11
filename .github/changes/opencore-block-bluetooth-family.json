@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 0,
+  "authors": ["reiasu2"],
+  "zh": "新建虚拟机的 OpenCore 镜像默认将蓝牙驱动从内核缓存中排除，避免 bluetoothd 因不存在的蓝牙串口反复重启并在高 vCPU 数下触发内核 panic（五国）。",
+  "en": "Fresh VM OpenCore images now exclude the Bluetooth kext from the kernel cache so bluetoothd no longer respawns on a missing Bluetooth UART and trips a kernel panic at high vCPU counts."
+}

@@ -38,6 +38,8 @@ type connState struct {
 
 type serverHooks struct {
 	afterAccept       func()
+	beforeServeConn   func(session string)
+	afterScan         func()
 	afterDrainClosing func()
 }
 
@@ -126,11 +128,19 @@ func (s *Server) acceptLoop(ctx context.Context) {
 		s.conns[conn] = cs
 		s.connWG.Add(1)
 		s.mu.Unlock()
-		go s.serveConn(ctx, cs)
+
+		// Bind the session generation synchronously on the accept path before
+		// spawning serveConn so an idle accepted connection cannot drift into a
+		// later host generation if a reload runs before serveConn is scheduled.
+		session := newSessionID()
+		if s.options.OnSessionStart != nil && session != "" {
+			s.options.OnSessionStart(session)
+		}
+		go s.serveConn(ctx, cs, session)
 	}
 }
 
-func (s *Server) serveConn(serverCtx context.Context, cs *connState) {
+func (s *Server) serveConn(serverCtx context.Context, cs *connState, session string) {
 	conn := cs.conn
 	defer s.connWG.Done()
 	defer func() {
@@ -139,16 +149,14 @@ func (s *Server) serveConn(serverCtx context.Context, cs *connState) {
 		s.mu.Unlock()
 		_ = conn.Close()
 	}()
-
-	session := newSessionID()
-	if s.options.OnSessionStart != nil && session != "" {
-		s.options.OnSessionStart(session)
-	}
 	defer func() {
 		if s.options.OnSessionClose != nil && session != "" {
 			s.options.OnSessionClose(session)
 		}
 	}()
+	if s.hooks.beforeServeConn != nil {
+		s.hooks.beforeServeConn(session)
+	}
 	connCtx, cancel := context.WithCancel(WithSession(serverCtx, session))
 	defer cancel()
 	// Only the read loop below writes targets; the deferred report runs after
@@ -178,6 +186,9 @@ func (s *Server) serveConn(serverCtx context.Context, cs *connState) {
 	inputClosed := false
 	hostStoppedRead := false
 	for scanner.Scan() {
+		if s.hooks.afterScan != nil {
+			s.hooks.afterScan()
+		}
 		var req Request
 		if err := json.Unmarshal(scanner.Bytes(), &req); err != nil {
 			if writeErr := write(Response{Error: "invalid control request"}); writeErr != nil {
@@ -303,14 +314,17 @@ func (s *Server) forceCloseTransport() {
 }
 
 // Drain stops accepting new connections and new requests on existing
-// connections, immediately wakes idle connection read loops, and waits for
+// connections, immediately wakes all connection read loops, and waits for
 // already-accepted handlers to finish until ctx expires.
 //
 // Client contract once Drain begins:
-//   - Any request already read by the server's read loop before the read
-//     deadline fires receives an explicit ErrHostShuttingDown error response.
-//   - Idle connections are closed immediately; active connections exit their
-//     read loop via read deadline so unread follow-up requests observe pipe
+//   - Any request already read by the server's read loop (whether the
+//     connection has active handlers or was previously idle) receives an
+//     explicit ErrHostShuttingDown error response because Drain wakes read loops
+//     via SetReadDeadline without prematurely tearing down the write half.
+//   - Truly idle connections wake immediately from Read with a timeout and
+//     close cleanly without waiting for the client to disconnect.
+//   - Unread follow-up requests sent after the read loop exits observe pipe
 //     closure/EOF while already-accepted handlers flush their responses.
 //   - If ctx expires before all handlers finish, Drain force-closes the
 //     transport (canceling handler contexts and closing all pipes) and returns
@@ -344,16 +358,12 @@ func (s *Server) Drain(ctx context.Context) error {
 	for _, cs := range conns {
 		cs.mu.Lock()
 		cs.draining = true
-		active := cs.active
 		cs.mu.Unlock()
-		if active == 0 {
-			// Idle connections never block drain.
-			_ = cs.conn.Close()
-		} else {
-			// Wake the read loop without breaking the write half so accepted
-			// handlers can still flush their final response.
-			_ = cs.conn.SetReadDeadline(now)
-		}
+		// Wake every read loop via read deadline without breaking the write
+		// half: idle connections exit Read immediately and close, while any
+		// already-read request (even with active==0) can still flush its
+		// ErrHostShuttingDown frame and active handlers can flush responses.
+		_ = cs.conn.SetReadDeadline(now)
 	}
 
 	done := make(chan struct{})

@@ -300,12 +300,17 @@ func (a *App) reloadPlugins() {
 	hasCtx := a.ctx != nil
 	ib := a.shell.imeBridge
 	a.shell.imeBridge = nil
+	reloadRootGen := a.shell.dataRootGen
 	a.shell.pluginsReloading = true
 	a.shell.controlGen++
 	a.mu.Unlock()
 	defer func() {
 		a.mu.Lock()
-		a.shell.pluginsReloading = false
+		// Only release the reload fence if no newer data-root publication has
+		// already superseded this generation and is queued behind pluginLifecycleMu.
+		if a.shell.dataRootGen == reloadRootGen {
+			a.shell.pluginsReloading = false
+		}
 		a.mu.Unlock()
 	}()
 	if ib != nil {
@@ -323,6 +328,12 @@ func (a *App) reloadPlugins() {
 		return
 	}
 	a.shutdownPluginsLocked()
+	a.mu.Lock()
+	superseded := a.shell.dataRootGen != reloadRootGen
+	a.mu.Unlock()
+	if superseded {
+		return
+	}
 	a.initPluginsLocked()
 }
 

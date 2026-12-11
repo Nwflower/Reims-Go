@@ -13,6 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/macos/guest"
@@ -652,4 +654,31 @@ func (a *App) registerExistingPacketBridges(ctx context.Context) {
 			a.emitVMLog(vm.Name, networkmsg.Text(a.locale(), "log.packet_restore_failed")+" "+networkmsg.Localize(err, a.locale()).Error())
 		}
 	}
+}
+
+// checkLiveMacOSVMsStopped re-verifies live VM power/suspend state directly
+// against the source data folder while holding the final cross-process
+// migration locks (after plugins were shut down in Phase 2).
+func (a *App) checkLiveMacOSVMsStopped(ctx context.Context, loc i18n.Locale, cfg *config.Config, prevVMs []driver.VMInfo) error {
+	for _, vm := range prevVMs {
+		if vm.Directory != "" && reims.HasSuspendState(vm.Directory) {
+			return i18n.NewCodedError(loc, "E_DATAROOT_BUSY_VMS", "err.dataroot.vm_not_stopped", i18n.Vars{"name": vm.Name}, nil)
+		}
+	}
+	active, err := rt.ResolveActive(cfg)
+	if err != nil || active == nil {
+		return nil
+	}
+	listCtx, cancel := context.WithTimeout(ctx, quitVMTimeout)
+	defer cancel()
+	vms, err := reims.NewClient(cfg, *active).List(listCtx)
+	if err != nil {
+		return i18n.NewCodedError(loc, "E_DATAROOT_VM_INVENTORY", "err.dataroot.inventory", nil, err)
+	}
+	for _, vm := range vms {
+		if vm.State != "stopped" || (vm.PID != nil && *vm.PID > 0) || (vm.Dir != "" && reims.HasSuspendState(vm.Dir)) {
+			return i18n.NewCodedError(loc, "E_DATAROOT_BUSY_VMS", "err.dataroot.vm_not_stopped", i18n.Vars{"name": vm.Name}, nil)
+		}
+	}
+	return nil
 }

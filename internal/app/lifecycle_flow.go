@@ -324,17 +324,21 @@ func (a *App) RestartVM(driverID, name string) error {
 }
 
 func (a *App) DeleteVM(driverID, name string, keepFiles bool) error {
+	return a.deleteVMContext(context.Background(), driverID, name, keepFiles)
+}
+
+func (a *App) deleteVMContext(ctx context.Context, driverID, name string, keepFiles bool) error {
 	svc, err := a.requireLifecycleService()
 	if err != nil {
 		return err
 	}
-	d, vm, err := svc.ResolveForDelete(context.Background(), driverID, name)
+	d, vm, err := svc.ResolveForDelete(ctx, driverID, name)
 	if err != nil {
 		return err
 	}
 	ref := vm.Ref()
 	removedVM := false
-	err = a.withComputerUseVM(context.Background(), vm.Directory, func(ctx context.Context) error {
+	err = a.withComputerUseVM(ctx, vm.Directory, func(opCtx context.Context) error {
 		key := ref.Key()
 		if vm.State != "running" && ref.DriverID == driver.BuiltinReimsMacOSDriverID {
 			a.cancelRebootWatcher(ref.Name)
@@ -345,9 +349,9 @@ func (a *App) DeleteVM(driverID, name string, keepFiles bool) error {
 		var deleteErr error
 		if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
 			removed, delErr := a.deleteVMWithGuestTools(ref.Name, func() error {
-				return svc.DeleteResolved(ctx, d, vm, keepFiles, w, w)
+				return svc.DeleteResolved(opCtx, d, vm, keepFiles, w, w)
 			}, func() (bool, error) {
-				vms, lerr := a.listVMsInternal(ctx)
+				vms, lerr := a.listVMsInternal(opCtx)
 				if lerr != nil {
 					return false, lerr
 				}
@@ -362,7 +366,7 @@ func (a *App) DeleteVM(driverID, name string, keepFiles bool) error {
 				return delErr
 			}
 			deleteErr = delErr
-		} else if err := svc.DeleteResolved(ctx, d, vm, keepFiles, w, w); err != nil {
+		} else if err := svc.DeleteResolved(opCtx, d, vm, keepFiles, w, w); err != nil {
 			return err
 		}
 		removedVM = true

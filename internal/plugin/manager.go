@@ -333,9 +333,13 @@ func (m *Manager) stateNotLoadedErr() error {
 	return errors.New("plugin state not loaded")
 }
 
-// Close shuts down all active plugins and Sidecar supervisors cleanly.
-func (m *Manager) Close() {
-	m.registry.DisposeAll()
+// StopSupervisors terminates all running Sidecar supervisors without acquiring
+// the registry reconcile lock. Used during shutdown to unblock any sidecar RPC
+// stuck inside an in-flight Reconcile or startup recovery path.
+func (m *Manager) StopSupervisors() {
+	if m == nil {
+		return
+	}
 	m.mu.Lock()
 	sups := make([]*SidecarSupervisor, 0, len(m.supervisors))
 	for id, sup := range m.supervisors {
@@ -346,4 +350,10 @@ func (m *Manager) Close() {
 	for _, sup := range sups {
 		sup.Stop()
 	}
+}
+
+// Close shuts down all active plugins and Sidecar supervisors cleanly.
+func (m *Manager) Close() {
+	m.registry.DisposeAll()
+	m.StopSupervisors()
 }

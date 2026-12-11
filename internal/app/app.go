@@ -275,7 +275,10 @@ func (a *App) shutdown(ctx context.Context) {
 		initCancel()
 	}
 	if initMgr != nil {
-		initMgr.Close()
+		// Stop sidecar supervisors without taking registry.reconcileMu so a
+		// sidecar RPC blocked inside Reconcile/startup recovery unblocks
+		// immediately instead of deadlocking shutdown.
+		initMgr.StopSupervisors()
 	}
 
 	// Step 2: Drain and close the control server before shutting down plugins

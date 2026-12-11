@@ -449,3 +449,172 @@ func TestDrainReturnsPromptlyWhenStuckHandlerIgnoresCancel(t *testing.T) {
 	close(unblock)
 	_ = server.Close()
 }
+
+// TestOnSessionStartBindsAtAcceptBeforeServeConn proves that OnSessionStart
+// fires synchronously on the accept path before serveConn is even scheduled,
+// so a generation bump occurring in the scheduling gap between Accept and
+// serveConn cannot silently bind the old connection to the new generation.
+func TestOnSessionStartBindsAtAcceptBeforeServeConn(t *testing.T) {
+	pipe := fmt.Sprintf(`\\.\pipe\reims-go-control-accept-gen-%d`, time.Now().UnixNano())
+	var currentGen atomic.Uint64
+	currentGen.Store(1)
+
+	boundGen := make(chan uint64, 1)
+	serveEntered := make(chan struct{})
+	releaseServe := make(chan struct{})
+	seenGenInHandler := make(chan uint64, 1)
+	var sessionGen atomic.Uint64
+
+	server, err := listenWithHooks(pipe, func(ctx context.Context, pluginID, channel string, message json.RawMessage) (json.RawMessage, error) {
+		seenGenInHandler <- sessionGen.Load()
+		if sessionGen.Load() != currentGen.Load() {
+			return nil, ErrHostNotReady
+		}
+		return json.RawMessage(`{"ok":true}`), nil
+	}, Options{
+		OnSessionStart: func(session string) {
+			g := currentGen.Load()
+			sessionGen.Store(g)
+			boundGen <- g
+		},
+	}, serverHooks{
+		beforeServeConn: func(session string) {
+			close(serveEntered)
+			<-releaseServe
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+
+	dialCtx, dialCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer dialCancel()
+	conn, err := winio.DialPipeContext(dialCtx, pipe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	select {
+	case g := <-boundGen:
+		if g != 1 {
+			t.Fatalf("OnSessionStart bound generation %d, want 1", g)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("OnSessionStart did not run on accept path")
+	}
+	select {
+	case <-serveEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("serveConn did not start")
+	}
+
+	// Simulate a reload bumping the host generation BEFORE serveConn begins reading.
+	currentGen.Store(2)
+	close(releaseServe)
+
+	if err := json.NewEncoder(conn).Encode(Request{
+		PluginID:  "p",
+		Channel:   "mcp",
+		Message:   json.RawMessage(`{}`),
+		RequestID: json.RawMessage("1"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sc := bufio.NewScanner(conn)
+	if !sc.Scan() {
+		t.Fatalf("expected ErrHostNotReady response, got err=%v", sc.Err())
+	}
+	var resp Response
+	if err := json.Unmarshal(sc.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Error != ErrHostNotReady.Error() {
+		t.Fatalf("response error = %q, want %q", resp.Error, ErrHostNotReady.Error())
+	}
+	if g := <-seenGenInHandler; g != 1 {
+		t.Fatalf("handler observed bound generation %d, want 1", g)
+	}
+}
+
+// TestDrainSendsHostShuttingDownToAlreadyReadIdleConnRequest verifies the race
+// where serveConn has already scanned a full request on a connection with
+// active==0 when Drain runs: because Drain uses SetReadDeadline instead of
+// closing the write half prematurely, serveConn flushes ErrHostShuttingDown
+// rather than dropping the frame to EOF.
+func TestDrainSendsHostShuttingDownToAlreadyReadIdleConnRequest(t *testing.T) {
+	pipe := fmt.Sprintf(`\\.\pipe\reims-go-control-scan-race-%d`, time.Now().UnixNano())
+	scanned := make(chan struct{})
+	releaseScan := make(chan struct{})
+	var calls atomic.Int32
+
+	server, err := listenWithHooks(pipe, func(ctx context.Context, pluginID, channel string, message json.RawMessage) (json.RawMessage, error) {
+		calls.Add(1)
+		return json.RawMessage(`{"unexpected":true}`), nil
+	}, Options{}, serverHooks{
+		afterScan: func() {
+			close(scanned)
+			<-releaseScan
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dialCtx, dialCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer dialCancel()
+	conn, err := winio.DialPipeContext(dialCtx, pipe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	if err := json.NewEncoder(conn).Encode(Request{
+		PluginID:  "p",
+		Channel:   "mcp",
+		Message:   json.RawMessage(`{"op":"raced"}`),
+		RequestID: json.RawMessage("1"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-scanned:
+	case <-time.After(3 * time.Second):
+		t.Fatal("serveConn did not scan request")
+	}
+
+	drainDone := make(chan error, 1)
+	go func() {
+		drainCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		drainDone <- server.Drain(drainCtx)
+	}()
+
+	// Wait for Drain to set closing=true and apply SetReadDeadline while active==0.
+	time.Sleep(50 * time.Millisecond)
+	close(releaseScan)
+
+	sc := bufio.NewScanner(conn)
+	if !sc.Scan() {
+		t.Fatalf("expected ErrHostShuttingDown frame instead of EOF, err=%v", sc.Err())
+	}
+	var resp Response
+	if err := json.Unmarshal(sc.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if string(resp.RequestID) != "1" || resp.Error != ErrHostShuttingDown.Error() {
+		t.Fatalf("response = %+v, want id=1 error=%q", resp, ErrHostShuttingDown.Error())
+	}
+	select {
+	case err := <-drainDone:
+		if err != nil {
+			t.Fatalf("Drain returned error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Drain did not complete")
+	}
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("handler calls = %d, want 0", got)
+	}
+}

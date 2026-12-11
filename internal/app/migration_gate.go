@@ -9,6 +9,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/datamigrate"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
 )
 
 func (a *App) lockMigrationTargets(loc i18n.Locale, source, target string) (func(), error) {
@@ -36,14 +37,13 @@ func (a *App) lockMigrationTargets(loc i18n.Locale, source, target string) (func
 	}, nil
 }
 
-func (a *App) verifyStoppedVMsForMigration(loc i18n.Locale) ([]driver.VMInfo, error) {
-	svc, err := a.requireLifecycleService()
-	if err != nil {
-		return nil, i18n.NewCodedError(loc, "E_DATAROOT_VM_INVENTORY", "err.dataroot.inventory", nil, err)
+func (a *App) verifyStoppedVMsWithService(ctx context.Context, loc i18n.Locale, svc *vmlifecycle.Service) ([]driver.VMInfo, error) {
+	if svc == nil {
+		return nil, i18n.NewCodedError(loc, "E_DATAROOT_VM_INVENTORY", "err.dataroot.inventory", nil, nil)
 	}
-	ctx, cancel := context.WithTimeout(a.baseCtx(), quitVMTimeout)
+	listCtx, cancel := context.WithTimeout(ctx, quitVMTimeout)
 	defer cancel()
-	vms, err := svc.List(ctx)
+	vms, err := svc.List(listCtx)
 	if err != nil {
 		return nil, i18n.NewCodedError(loc, "E_DATAROOT_VM_INVENTORY", "err.dataroot.inventory", nil, err)
 	}
@@ -53,6 +53,14 @@ func (a *App) verifyStoppedVMsForMigration(loc i18n.Locale) ([]driver.VMInfo, er
 		}
 	}
 	return vms, nil
+}
+
+func (a *App) verifyStoppedVMsForMigration(loc i18n.Locale) ([]driver.VMInfo, error) {
+	svc, err := a.requireLifecycleService()
+	if err != nil {
+		return nil, i18n.NewCodedError(loc, "E_DATAROOT_VM_INVENTORY", "err.dataroot.inventory", nil, err)
+	}
+	return a.verifyStoppedVMsWithService(a.baseCtx(), loc, svc)
 }
 
 func (a *App) beginDataRootMigration(target string) ([]driver.VMInfo, func(), error) {

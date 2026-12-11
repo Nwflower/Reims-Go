@@ -37,6 +37,7 @@ func (a *App) migrateDataRoot(dir string, syncPolicy func(context.Context, strin
 		taskID      string
 		switched    bool
 		prev        config.Config
+		phase1VMs   []driver.VMInfo
 		roots       []string
 		hadPlugins  bool
 		needsReload bool
@@ -94,6 +95,7 @@ func (a *App) migrateDataRoot(dir string, syncPolicy func(context.Context, strin
 		if quitting {
 			return errors.New(i18n.T(loc, "quitInProgress"))
 		}
+		phase1VMs = vms
 		roots = a.migrationVMRoots(prev.DataRoot, vms)
 		a.ensureTaskEmitter()
 		taskID = a.tasks.mgr.start("data-root-migrate", dir, "", nil)
@@ -137,6 +139,20 @@ func (a *App) migrateDataRoot(dir string, syncPolicy func(context.Context, strin
 		}
 		defer unlockRuntime()
 		if err := rt.RefreshSelection(&prev); err != nil {
+			return err
+		}
+		// Re-verify live source VM power state while holding the final
+		// cross-process location/folder/runtime locks so a direct-start CLI
+		// that ran during Phase 2 plugin shutdown cannot leave a running VM
+		// behind during relocation.
+		a.mu.Lock()
+		svc := a.lifecycleSvc
+		a.mu.Unlock()
+		if svc != nil {
+			if _, err := a.verifyStoppedVMsWithService(ctx, loc, svc); err != nil {
+				return err
+			}
+		} else if err := a.checkLiveMacOSVMsStopped(ctx, loc, &prev, phase1VMs); err != nil {
 			return err
 		}
 		var moveErr error

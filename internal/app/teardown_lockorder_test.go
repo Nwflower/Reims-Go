@@ -282,6 +282,7 @@ func TestShutdownCancelsInFlightPluginInitAndDoesNotDeadlock(t *testing.T) {
 		a.mu.Unlock()
 		close(initEntered)
 		<-initCtx.Done()
+		mgr.Close()
 	}()
 
 	<-initEntered

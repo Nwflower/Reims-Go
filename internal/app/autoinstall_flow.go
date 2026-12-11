@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/control"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/plugin"
 )
@@ -465,10 +466,6 @@ func (a *App) GetAutoInstallStatus(pluginID, driverID, vmName string) (map[strin
 	return resp, err
 }
 
-func (a *App) autoInstallResumeVM(driverID, vmName string) (driver.VMInfo, error) {
-	return a.autoInstallResumeVMContext(context.Background(), driverID, vmName)
-}
-
 func (a *App) autoInstallResumeVMContext(ctx context.Context, driverID, vmName string) (driver.VMInfo, error) {
 	vm, err := a.resolveVMInfoContext(ctx, driverID, vmName)
 	if err != nil {
@@ -483,13 +480,51 @@ func (a *App) autoInstallResumeVMContext(ctx context.Context, driverID, vmName s
 	return vm, validateAutoInstallDriver(vm.DriverID)
 }
 
+type controlResumeGuard struct {
+	mgr         *plugin.Manager
+	controlGen  uint64
+	dataRootGen uint64
+	session     string
+	vmRef       driver.VMRef
+	vmDir       string
+}
+
+func (a *App) verifyControlResumeGuard(guard *controlResumeGuard) error {
+	if guard == nil {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.shell.shuttingDown {
+		return control.ErrHostShuttingDown
+	}
+	if a.shell.pluginsReloading || a.shell.migratingData {
+		return control.ErrHostNotReady
+	}
+	if a.pluginMgr == nil || a.pluginMgr != guard.mgr || a.shell.controlGen != guard.controlGen || a.shell.dataRootGen != guard.dataRootGen {
+		return control.ErrHostNotReady
+	}
+	if guard.session != "" {
+		if boundGen, ok := a.shell.controlSessionGens[guard.session]; !ok || boundGen != guard.controlGen {
+			return control.ErrHostNotReady
+		}
+	}
+	return nil
+}
+
 // resumeAutoInstallFromControl handles `resume` requests arriving over the
 // local named-pipe control channel (e.g. `reims-go vm autoinstall resume`).
 // Because any same-user process (including an L3 sidecar plugin) can connect to
 // the named pipe, this path requires explicit desktop UI confirmation before
 // granting ephemeral VM access, protected-phase authorization, or clearing
-// host-initiated pauses.
+// host-initiated pauses. Approval is bound to the exact plugin/data-root
+// generation and VM target active when the confirmation was requested.
 func (a *App) resumeAutoInstallFromControl(ctx context.Context, pluginID, driverID, vmName string) (map[string]any, error) {
+	a.mu.Lock()
+	controlGen := a.shell.controlGen
+	dataRootGen := a.shell.dataRootGen
+	a.mu.Unlock()
+
 	mgr, provider, err := a.resolveAutoInstallerProvider(pluginID, "macos")
 	if err != nil {
 		return nil, err
@@ -505,6 +540,17 @@ func (a *App) resumeAutoInstallFromControl(ctx context.Context, pluginID, driver
 	if err != nil {
 		return nil, err
 	}
+	guard := &controlResumeGuard{
+		mgr:         mgr,
+		controlGen:  controlGen,
+		dataRootGen: dataRootGen,
+		session:     control.SessionFrom(ctx),
+		vmRef:       vmInfo.Ref(),
+		vmDir:       vmInfo.Directory,
+	}
+	if err := a.verifyControlResumeGuard(guard); err != nil {
+		return nil, err
+	}
 	phase := a.effectiveVMPhase(vmInfo)
 	if phase != driver.PhaseInstaller && phase != driver.PhaseRecovery {
 		phase = driver.PhaseInstaller
@@ -517,19 +563,37 @@ func (a *App) resumeAutoInstallFromControl(ctx context.Context, pluginID, driver
 	if !res.Approved {
 		return nil, errors.New("confirmation_denied: user declined auto-install resume")
 	}
-	return a.ResumeAutoInstall(provider.PluginID, vmInfo.DriverID, vmInfo.Name)
+	return a.resumeAutoInstall(ctx, provider.PluginID, vmInfo.DriverID, vmInfo.Name, guard)
 }
 
 // ResumeAutoInstall resumes a paused_for_user or takeover-paused installation.
 func (a *App) ResumeAutoInstall(pluginID, driverID, vmName string) (map[string]any, error) {
+	return a.resumeAutoInstall(context.Background(), pluginID, driverID, vmName, nil)
+}
+
+func (a *App) resumeAutoInstall(ctx context.Context, pluginID, driverID, vmName string, guard *controlResumeGuard) (map[string]any, error) {
+	if err := a.verifyControlResumeGuard(guard); err != nil {
+		return nil, err
+	}
 	mgr, provider, err := a.resolveAutoInstallerProvider(pluginID, "macos")
 	if err != nil {
 		a.restoreManualInstallGuideFallback(driverID, vmName)
 		return nil, err
 	}
-	resumeVM, err := a.autoInstallResumeVM(driverID, vmName)
+	if guard != nil && mgr != guard.mgr {
+		return nil, control.ErrHostNotReady
+	}
+	resumeVM, err := a.autoInstallResumeVMContext(ctx, driverID, vmName)
 	if err != nil {
 		return nil, err
+	}
+	if guard != nil {
+		if resumeVM.Ref() != guard.vmRef || (guard.vmDir != "" && !sameDataRoot(resumeVM.Directory, guard.vmDir)) {
+			return nil, control.ErrHostNotReady
+		}
+		if err := a.verifyControlResumeGuard(guard); err != nil {
+			return nil, err
+		}
 	}
 	driverID, vmName = resumeVM.DriverID, resumeVM.Name
 	vmKeyStr := resumeVM.Ref().Key()
@@ -541,6 +605,9 @@ func (a *App) ResumeAutoInstall(pluginID, driverID, vmName string) (map[string]a
 			}
 		}
 	}
+	if err := a.verifyControlResumeGuard(guard); err != nil {
+		return nil, err
+	}
 	hadSession := a.hasActiveAgentSessionOwnedBy(vmKeyStr, provider.PluginID)
 	a.grantEphemeralVMAccess(provider.PluginID, vmKeyStr)
 	if !hadSession {
@@ -551,10 +618,10 @@ func (a *App) ResumeAutoInstall(pluginID, driverID, vmName string) (map[string]a
 		a.grantProtectedPhase(provider.PluginID, vmKeyStr, phase, 0, true)
 	}
 	_ = a.ResumeAgentSession(driverID, vmName)
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	var resp map[string]any
-	err = mgr.CallSidecar(ctx, provider.PluginID, "autoinstall/resume", map[string]any{
+	err = mgr.CallSidecar(callCtx, provider.PluginID, "autoinstall/resume", map[string]any{
 		"vm": vmKeyStr,
 	}, &resp)
 	if err != nil {

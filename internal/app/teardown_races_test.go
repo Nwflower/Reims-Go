@@ -1,0 +1,318 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/control"
+	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/i18n"
+	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
+	"github.com/Nwflower/reims-go/internal/macos/reims"
+	"github.com/Nwflower/reims-go/internal/plugin"
+)
+
+// TestShutdownUnblocksInFlightReconcileWithoutDeadlockingOnReconcileMu proves
+// that when plugin Reconcile(initCtx) holds registry.reconcileMu, shutdown()
+// cancels initCtx and calls StopSupervisors() without blocking on reconcileMu.
+func TestShutdownUnblocksInFlightReconcileWithoutDeadlockingOnReconcileMu(t *testing.T) {
+	root := t.TempDir()
+	mgr, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: root, HostVersion: "0.3.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	activateEntered := make(chan struct{})
+	if err := mgr.Registry().Register(plugin.PluginDef{
+		Manifest: plugin.Manifest{
+			Schema:  1,
+			ID:      "test.blocking.reconcile",
+			Version: "1.0.0",
+			Name:    plugin.LocalizedText{EnUS: "Blocking Reconcile"},
+		},
+		Source:  plugin.SourceBuiltin,
+		Trust:   plugin.TrustOfficial,
+		Desired: true,
+		Activate: func(ctx context.Context, sc *plugin.Scope) error {
+			close(activateEntered)
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	a := &App{cfg: &config.Config{DataRoot: root}}
+	initCtx, initCancel := context.WithCancel(context.Background())
+	reconcileExited := make(chan struct{})
+	go func() {
+		defer close(reconcileExited)
+		a.shell.pluginLifecycleMu.Lock()
+		defer a.shell.pluginLifecycleMu.Unlock()
+		a.mu.Lock()
+		a.shell.initCancel = initCancel
+		a.shell.initPluginMgr = mgr
+		a.mu.Unlock()
+		mgr.Registry().Reconcile(initCtx)
+		mgr.Close()
+	}()
+
+	select {
+	case <-activateEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Reconcile did not enter plugin Activate")
+	}
+
+	shutdownDone := make(chan struct{})
+	go func() {
+		a.shutdown(context.Background())
+		close(shutdownDone)
+	}()
+
+	select {
+	case <-shutdownDone:
+	case <-time.After(3 * time.Second):
+		initCancel()
+		t.Fatal("shutdown deadlocked on registry.reconcileMu during active Reconcile")
+	}
+	<-reconcileExited
+}
+
+// TestRestoreComputerUseOwnedVMsHonorsContextCancel verifies that orphaned
+// temporary VM cleanup respects cancellation of ctx instead of bypassing it via
+// context.WithoutCancel.
+func TestRestoreComputerUseOwnedVMsHonorsContextCancel(t *testing.T) {
+	root := t.TempDir()
+	vmDir := t.TempDir()
+	ref := driver.NewVMRef(driver.BuiltinReimsMacOSDriverID, "temp-owned")
+	if err := writeComputerUseOwnership(vmDir, "test.plugin", ref.Key(), "base"); err != nil {
+		t.Fatal(err)
+	}
+	reg := plugin.NewRegistry(nil)
+	drv := &zeroMapTestDriver{
+		vm: driver.VMInfo{
+			DriverID:  driver.BuiltinReimsMacOSDriverID,
+			Name:      "temp-owned",
+			Directory: vmDir,
+			State:     "running",
+		},
+	}
+	if err := reg.Register(plugin.PluginDef{
+		Manifest: plugin.Manifest{Schema: 1, ID: "test.owned.drv", Version: "1.0.0", Name: plugin.LocalizedText{EnUS: "Owned"}},
+		Source:   plugin.SourceBuiltin,
+		Trust:    plugin.TrustOfficial,
+		Desired:  true,
+		Activate: func(_ context.Context, sc *plugin.Scope) error {
+			sc.Registry().RegisterGuestDriver(sc, driver.BuiltinReimsMacOSDriverID, drv)
+			return nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reg.Reconcile(context.Background())
+	a := &App{
+		cfg:          &config.Config{DataRoot: root, Locale: i18n.EnUS},
+		lifecycleSvc: vmlifecycle.New(reg, driver.NewRouter(reg, func() string { return root }), nil),
+	}
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := a.restoreComputerUseOwnedVMs(canceledCtx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("restoreComputerUseOwnedVMs(canceled) = %v, want context.Canceled", err)
+	}
+}
+
+// TestReloadDeferDoesNotClearNewerDataRootFence verifies that if a newer data
+// root is published while an earlier reloadPlugins() is unwinding, the earlier
+// reload's defer does NOT clear pluginsReloading=true owned by the newer root.
+func TestReloadDeferDoesNotClearNewerDataRootFence(t *testing.T) {
+	root1 := t.TempDir()
+	root2 := t.TempDir()
+	mgr, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: root1, HostVersion: "0.3.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &App{
+		cfg:       &config.Config{DataRoot: root1},
+		pluginMgr: mgr,
+	}
+	a.shell.dataRootGen = 1
+	if err := mgr.Registry().Register(plugin.PluginDef{
+		Manifest: plugin.Manifest{Schema: 1, ID: "test.fence.probe", Version: "1.0.0", Name: plugin.LocalizedText{EnUS: "Fence"}},
+		Source:   plugin.SourceBuiltin,
+		Trust:    plugin.TrustOfficial,
+		Desired:  true,
+		Activate: func(_ context.Context, sc *plugin.Scope) error {
+			sc.OnDispose(func() {
+				// Simulate a newer data-root publication advancing dataRootGen
+				// and setting pluginsReloading=true while round 1 is unwinding.
+				a.mu.Lock()
+				a.cfg = &config.Config{DataRoot: root2}
+				a.shell.dataRootGen++
+				a.shell.controlGen++
+				a.shell.pluginsReloading = true
+				a.mu.Unlock()
+			})
+			return nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mgr.Registry().Reconcile(context.Background())
+
+	a.reloadPlugins()
+
+	a.mu.Lock()
+	stillReloading := a.shell.pluginsReloading
+	a.mu.Unlock()
+	if !stillReloading {
+		t.Fatal("earlier reloadPlugins defer cleared pluginsReloading owned by a newer dataRootGen")
+	}
+}
+
+// TestControlAutoInstallResumeRejectsCrossGenerationApproval proves that if a
+// data root reload occurs while waiting for confirmation in
+// resumeAutoInstallFromControl, the approval is rejected with ErrHostNotReady
+// instead of granting permissions or calling autoinstall/resume on the new gen.
+func TestControlAutoInstallResumeRejectsCrossGenerationApproval(t *testing.T) {
+	root := t.TempDir()
+	vmDir := t.TempDir()
+	mgr, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: root, HostVersion: "0.3.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	ep := &stubFailingAutoInstallEndpoint{status: "paused_for_user"}
+	if err := mgr.Registry().Register(plugin.PluginDef{
+		Manifest: plugin.Manifest{
+			Schema:      1,
+			ID:          "community.test.autoinstall",
+			Version:     "1.0.0",
+			Name:        plugin.LocalizedText{EnUS: "AutoInstall"},
+			Permissions: []string{"vm:read", "vm:screen", "qmp:write", "vm:control"},
+			Contributes: plugin.Contributes{
+				AutoInstallers: []plugin.AutoInstallerContribution{{
+					ID:            "test-macos",
+					Title:         plugin.LocalizedText{EnUS: "AutoInstall"},
+					GuestFamilies: []string{"macos"},
+				}},
+			},
+		},
+		Source:  plugin.SourceBuiltin,
+		Trust:   plugin.TrustOfficial,
+		Desired: true,
+		Activate: func(_ context.Context, sc *plugin.Scope) error {
+			sc.Registry().RegisterInProcessEndpoint(sc, ep)
+			sc.Registry().RegisterGuestDriver(sc, driver.BuiltinReimsMacOSDriverID, &zeroMapTestDriver{
+				vm: driver.VMInfo{DriverID: driver.BuiltinReimsMacOSDriverID, Name: "tahoe", Directory: vmDir, State: "running", Phase: driver.PhaseInstaller},
+			})
+			return nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mgr.Registry().Reconcile(context.Background())
+
+	router := driver.NewRouter(mgr.Registry(), func() string { return root })
+	a := &App{
+		cfg:          &config.Config{DataRoot: root, Locale: i18n.EnUS},
+		pluginMgr:    mgr,
+		driverRouter: router,
+		lifecycleSvc: vmlifecycle.New(mgr.Registry(), router, nil),
+	}
+	a.shell.controlGen = 1
+	a.shell.dataRootGen = 1
+	a.handleControlSessionStart("sess-ai")
+
+	a.confirm.emit = func(p ConfirmPrompt) {
+		go func() {
+			// Simulate a data-root/plugin reload happening BEFORE the user clicks approve.
+			a.mu.Lock()
+			a.shell.dataRootGen++
+			a.shell.controlGen++
+			a.mu.Unlock()
+			_ = a.ResolveConfirmRequest(p.ID, true, 0, false)
+		}()
+	}
+
+	ctx := control.WithSession(context.Background(), "sess-ai")
+	_, err = a.resumeAutoInstallFromControl(ctx, "community.test.autoinstall", driver.BuiltinReimsMacOSDriverID, "tahoe")
+	if !errors.Is(err, control.ErrHostNotReady) {
+		t.Fatalf("resumeAutoInstallFromControl after cross-gen reload err = %v, want ErrHostNotReady", err)
+	}
+	vmKeyStr := driver.NewVMRef(driver.BuiltinReimsMacOSDriverID, "tahoe").Key()
+	if a.hasEphemeralVMAccess("community.test.autoinstall", vmKeyStr) {
+		t.Fatal("ephemeral VM access must not be granted after cross-generation reload")
+	}
+}
+
+// TestMigrateDataRootPhase3RechecksLiveSourceState proves that if a VM becomes
+// non-stopped between Phase 1 preflight and Phase 3 relocation, Phase 3 aborts
+// with E_DATAROOT_BUSY_VMS before Relocate moves any files.
+func TestMigrateDataRootPhase3RechecksLiveSourceState(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("REIMS_GO_LOCATION_FILE", filepath.Join(base, "location.json"))
+	for _, key := range []string{"REIMS_GO_DATA_ROOT", "REIMS_CTL_CONFIG_DIR", "REIMS_CTL_DATA_DIR"} {
+		t.Setenv(key, "")
+	}
+	source := folderTestDir(t, base, "old")
+	target := folderTestDir(t, base, "new")
+	cfg := &config.Config{DataRoot: source, Locale: i18n.EnUS}
+	if err := cfg.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.Save("", cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SaveLocation(source); err != nil {
+		t.Fatal(err)
+	}
+	vmDir := filepath.Join(source, "vms", "tahoe")
+	if err := os.MkdirAll(vmDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	drv := &appSecondDriver{id: "test-driver", vms: []driver.VMInfo{{Name: "tahoe", Directory: vmDir, State: "stopped"}}}
+	a := newDisplayTestApp(t, drv)
+	a.cfg = cfg
+	a.openDataRoot()
+
+	// Install a plugin whose OnDispose simulates an external CLI suspending
+	// the VM in the Phase 1 -> Phase 3 window by writing valid suspend files.
+	mgr, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: source, HostVersion: "0.3.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.Registry().Register(plugin.PluginDef{
+		Manifest: plugin.Manifest{Schema: 1, ID: "test.migrate.race", Version: "1.0.0", Name: plugin.LocalizedText{EnUS: "Race"}},
+		Source:   plugin.SourceBuiltin,
+		Trust:    plugin.TrustOfficial,
+		Desired:  true,
+		Activate: func(_ context.Context, sc *plugin.Scope) error {
+			sc.OnDispose(func() {
+				_ = os.WriteFile(reims.SuspendStatePath(vmDir), []byte("state"), 0o600)
+				_ = os.WriteFile(reims.SuspendMetaPath(vmDir), []byte(`{}`), 0o600)
+			})
+			return nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mgr.Registry().Reconcile(context.Background())
+	a.mu.Lock()
+	a.pluginMgr = mgr
+	a.mu.Unlock()
+
+	err = a.migrateDataRoot(target, func(context.Context, string, string) error {
+		t.Fatal("syncPolicy/Relocate must not execute when source VM is no longer stopped in Phase 3")
+		return nil
+	})
+	var coded *i18n.CodedError
+	if !errors.As(err, &coded) || coded.Code != "E_DATAROOT_BUSY_VMS" {
+		t.Fatalf("migrateDataRoot err = %v, want E_DATAROOT_BUSY_VMS", err)
+	}
+}

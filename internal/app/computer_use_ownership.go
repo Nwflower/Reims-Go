@@ -245,17 +245,23 @@ func (a *App) restoreComputerUseOwnedVMs(ctx context.Context) error {
 	}
 	var cleanupErrors []error
 	for _, item := range vms {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		vm := driver.VMInfo{Name: item.Name, DriverID: item.DriverID, Directory: item.Dir}
 		marker, ok := readComputerUseOwnership(vm)
 		if !ok {
 			continue
 		}
 		if item.State == "running" {
-			stopCtx, stopCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			stopCtx, stopCancel := context.WithTimeout(ctx, 30*time.Second)
 			err := a.stopVM(stopCtx, item.DriverID, item.Name, false)
 			stopCancel()
 			if err != nil {
-				forceCtx, forceCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				forceCtx, forceCancel := context.WithTimeout(ctx, 30*time.Second)
 				forceErr := a.stopVM(forceCtx, item.DriverID, item.Name, true)
 				forceCancel()
 				if forceErr != nil {
@@ -267,7 +273,10 @@ func (a *App) restoreComputerUseOwnedVMs(ctx context.Context) error {
 				}
 			}
 		}
-		if err := a.DeleteVM(item.DriverID, item.Name, false); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err := a.deleteVMContext(ctx, item.DriverID, item.Name, false); err != nil {
 			cleanupErrors = append(cleanupErrors, fmt.Errorf("delete orphaned temporary VM %q: %w", item.Name, err))
 			continue
 		}

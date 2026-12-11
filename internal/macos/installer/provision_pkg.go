@@ -108,14 +108,14 @@ func ProvisionImagePath(vmDir string) string {
 	return filepath.Join(vmDir, ProvisionImageFilename)
 }
 
-// HasProvisionImage reports whether vmDir currently holds a non-empty REIMSPROV image.
+// HasProvisionImage reports whether vmDir currently holds a non-empty regular REIMSPROV image.
 func HasProvisionImage(vmDir string) bool {
 	p := ProvisionImagePath(vmDir)
 	if p == "" {
 		return false
 	}
-	st, err := os.Stat(p)
-	return err == nil && !st.IsDir() && st.Size() > 0
+	st, err := os.Lstat(p)
+	return err == nil && st.Mode().IsRegular() && st.Size() > 0
 }
 
 func provisionMarkerExists(vmDir, name string) bool {
@@ -189,7 +189,7 @@ func SecureRemoveProvisionImage(vmDir string) error {
 	if p == "" {
 		return nil
 	}
-	st, err := os.Stat(p)
+	st, err := os.Lstat(p)
 	if err != nil {
 		if os.IsNotExist(err) {
 			removeProvisionMarker(vmDir, provisionWipePendingFilename)
@@ -198,7 +198,11 @@ func SecureRemoveProvisionImage(vmDir string) error {
 		writeProvisionMarker(vmDir, provisionWipePendingFilename)
 		return err
 	}
-	if !st.IsDir() && st.Size() > 0 {
+	if !st.Mode().IsRegular() {
+		writeProvisionMarker(vmDir, provisionWipePendingFilename)
+		return fmt.Errorf("refusing to wipe non-regular provisioning image %s", p)
+	}
+	if st.Size() > 0 {
 		_ = os.Chmod(p, 0o600)
 		f, err := os.OpenFile(p, os.O_WRONLY, 0)
 		if err != nil {

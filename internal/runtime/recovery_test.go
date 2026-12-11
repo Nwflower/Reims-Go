@@ -1,0 +1,137 @@
+package runtime
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/Nwflower/reims-go/internal/config"
+)
+
+func TestInstallFromArchiveValidatesRequiredFilesBeforeReplace(t *testing.T) {
+	t.Run("default_kind_missing_or_empty_preserves_existing", func(t *testing.T) {
+		cfg := &config.Config{DataRoot: t.TempDir()}
+		existingDir := filepath.Join(cfg.RuntimesDir(), "abc1234")
+		writeFakeRuntime(t, existingDir, Manifest{Commit: "abc1234"})
+		sentinel := filepath.Join(existingDir, "sentinel.txt")
+		if err := os.WriteFile(sentinel, []byte("keep"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		missingArchive := filepath.Join(t.TempDir(), "missing.tar.zst")
+		writeTestTarZst(t, missingArchive, []tarEntry{
+			{name: "manifest.json", body: `{"commit":"abc1234"}`},
+			{name: "bin/reims-ctl.exe", body: "ctl"},
+		})
+		if _, err := InstallFromArchive(cfg, missingArchive); err == nil || !strings.Contains(err.Error(), "qemu-system-x86_64.exe") {
+			t.Fatalf("expected missing qemu error, got %v", err)
+		}
+
+		emptyArchive := filepath.Join(t.TempDir(), "empty.tar.zst")
+		writeTestTarZst(t, emptyArchive, []tarEntry{
+			{name: "manifest.json", body: `{"commit":"abc1234"}`},
+			{name: "bin/reims-ctl.exe", body: "ctl"},
+			{name: "qemu/bin/qemu-system-x86_64.exe", body: ""},
+		})
+		if _, err := InstallFromArchive(cfg, emptyArchive); err == nil || !strings.Contains(err.Error(), "is empty") {
+			t.Fatalf("expected empty required file error, got %v", err)
+		}
+
+		if got, err := os.ReadFile(sentinel); err != nil || string(got) != "keep" {
+			t.Fatalf("existing runtime was overwritten by invalid archive: %q, %v", got, err)
+		}
+	})
+
+	t.Run("stambha_kind_requires_all_six_files", func(t *testing.T) {
+		cfg := &config.Config{DataRoot: t.TempDir()}
+		bad := filepath.Join(t.TempDir(), "stambha-bad.tar.zst")
+		writeTestTarZst(t, bad, []tarEntry{
+			{name: "manifest.json", body: `{"commit":"arm1","kind":"stambha-hosted","license":"GPL-2.0","source_package":"https://example.com/src.tar.gz"}`},
+			{name: "bin/stambha-engine.exe", body: "eng"},
+		})
+		if _, err := InstallFromArchive(cfg, bad); err == nil || !strings.Contains(err.Error(), "stambha-hosted") {
+			t.Fatalf("expected stambha missing required file error, got %v", err)
+		}
+
+		good := filepath.Join(t.TempDir(), "stambha-good.tar.zst")
+		writeTestTarZst(t, good, []tarEntry{
+			{name: "manifest.json", body: `{"commit":"arm1","kind":"stambha-hosted","license":"GPL-2.0","source_package":"https://example.com/src.tar.gz"}`},
+			{name: "bin/stambha-engine.exe", body: "eng"},
+			{name: "qemu/bin/qemu-system-x86_64.exe", body: "qemu"},
+			{name: "qemu/bin/qemu-img.exe", body: "img"},
+			{name: "firmware/stambha.efi", body: "efi"},
+			{name: "firmware/edk2-code.fd", body: "code"},
+			{name: "firmware/edk2-vars.fd", body: "vars"},
+		})
+		inst, err := InstallFromArchive(cfg, good)
+		if err != nil || inst.Commit != "arm1" || inst.Kind != StambhaKind {
+			t.Fatalf("valid stambha archive failed: %+v, %v", inst, err)
+		}
+	})
+
+	t.Run("unregistered_external_kind_fails_closed", func(t *testing.T) {
+		cfg := &config.Config{DataRoot: t.TempDir()}
+		archive := filepath.Join(t.TempDir(), "unknown.tar.zst")
+		writeTestTarZst(t, archive, []tarEntry{
+			{name: "manifest.json", body: `{"commit":"ext1","kind":"unregistered-kind","license":"MIT","source_package":"https://example.com/src.tar.gz"}`},
+		})
+		if _, err := InstallFromArchive(cfg, archive); err == nil || !strings.Contains(err.Error(), "not registered") {
+			t.Fatalf("expected fail-closed error for unregistered kind, got %v", err)
+		}
+	})
+
+	t.Run("unsafe_commit_segments_rejected", func(t *testing.T) {
+		for _, seg := range []string{".", "abc.", "abc.tmp", "abc.replace.tmp"} {
+			if isSafeRuntimeSegment(seg) {
+				t.Errorf("isSafeRuntimeSegment(%q) = true, want false", seg)
+			}
+		}
+	})
+}
+
+func TestRecoverReplacementsRestoresInterruptedAndCleansStaleBackups(t *testing.T) {
+	root := t.TempDir()
+	// 1. Default-kind interrupted replacement (target missing -> restored).
+	interrupted := filepath.Join(root, "abc1234"+replaceBackupSuffix)
+	writeFakeRuntime(t, interrupted, Manifest{Commit: "abc1234"})
+
+	// 2. Default-kind stale backup (target already exists -> backup removed).
+	active := filepath.Join(root, "def5678")
+	writeFakeRuntime(t, active, Manifest{Commit: "def5678"})
+	stale := active + replaceBackupSuffix
+	writeFakeRuntime(t, stale, Manifest{Commit: "def5678"})
+
+	// 3. External kind interrupted replacement.
+	extInterrupted := filepath.Join(root, StambhaKind, "arm1"+replaceBackupSuffix)
+	writeFakeRuntime(t, extInterrupted, Manifest{Commit: "arm1", Kind: StambhaKind})
+
+	// 4. Unrelated install-*.tmp directory is ignored cleanly.
+	tmpStage := filepath.Join(root, "install-xyz.tmp")
+	if err := os.MkdirAll(tmpStage, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := RecoverReplacements(root); err != nil {
+		t.Fatalf("RecoverReplacements failed: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(root, "abc1234", "manifest.json")); err != nil {
+		t.Fatalf("interrupted default backup was not restored: %v", err)
+	}
+	if _, err := os.Lstat(interrupted); !os.IsNotExist(err) {
+		t.Fatalf("interrupted backup dir still present: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(active, "manifest.json")); err != nil {
+		t.Fatalf("active runtime damaged: %v", err)
+	}
+	if _, err := os.Lstat(stale); !os.IsNotExist(err) {
+		t.Fatalf("stale backup was not cleaned: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, StambhaKind, "arm1", "manifest.json")); err != nil {
+		t.Fatalf("external kind interrupted backup was not restored: %v", err)
+	}
+	if _, err := os.Stat(tmpStage); err != nil {
+		t.Fatalf("install-*.tmp should not be deleted by replacement recovery: %v", err)
+	}
+}

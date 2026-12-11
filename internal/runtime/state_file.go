@@ -251,15 +251,31 @@ func ActivateForKind(ctx context.Context, cfg *config.Config, kind, commit strin
 	return SaveMultiKindState(&current, state)
 }
 
-func validateKindRequiredFiles(bundleDir string, spec KindSpec) error {
-	if spec.Builtin || len(spec.RequiredFiles) == 0 {
+var stambhaRequiredFiles = []string{
+	"bin/stambha-engine.exe",
+	"qemu/bin/qemu-system-x86_64.exe",
+	"qemu/bin/qemu-img.exe",
+	"firmware/stambha.efi",
+	"firmware/edk2-code.fd",
+	"firmware/edk2-vars.fd",
+}
+
+func validateKindRequiredFiles(bundleDir string, spec KindSpec, registered bool) error {
+	required := spec.RequiredFiles
+	if spec.Kind == StambhaKind && len(required) == 0 {
+		required = stambhaRequiredFiles
+	}
+	if !spec.Builtin && spec.Kind != StambhaKind && !registered {
+		return fmt.Errorf("runtime kind %q is not registered; enable its plugin before importing", spec.Kind)
+	}
+	if len(required) == 0 {
 		return nil
 	}
 	realBundle, err := filepath.EvalSymlinks(bundleDir)
 	if err != nil {
 		return err
 	}
-	for _, rel := range spec.RequiredFiles {
+	for _, rel := range required {
 		rel = strings.TrimSpace(rel)
 		if rel == "" {
 			continue
@@ -268,8 +284,20 @@ func validateKindRequiredFiles(bundleDir string, spec KindSpec) error {
 		if err != nil {
 			return fmt.Errorf("runtime kind %q required file %q: %w", spec.Kind, rel, err)
 		}
-		if info, err := os.Stat(fp); err != nil || info.IsDir() {
+		direct := filepath.Join(realBundle, filepath.FromSlash(strings.ReplaceAll(rel, "\\", "/")))
+		linfo, lerr := os.Lstat(direct)
+		if lerr != nil {
 			return fmt.Errorf("runtime kind %q missing required file %q", spec.Kind, rel)
+		}
+		if !linfo.Mode().IsRegular() {
+			return fmt.Errorf("runtime kind %q required file %q must be a regular file", spec.Kind, rel)
+		}
+		info, err := os.Stat(fp)
+		if err != nil || !info.Mode().IsRegular() {
+			return fmt.Errorf("runtime kind %q missing required file %q", spec.Kind, rel)
+		}
+		if info.Size() == 0 {
+			return fmt.Errorf("runtime kind %q required file %q is empty", spec.Kind, rel)
 		}
 	}
 	return nil

@@ -257,32 +257,41 @@ export function useVMActions(opts: {
     return onVMActionFor(vmRefKey(selectedVM), action, selectedVM.state === 'running')
   }
 
+  const openVMSettings = (ref: string) => {
+    const vm = vmsRef.current.find((v) => vmRefKey(v) === ref) ?? vmsRef.current.find((v) => v.name === ref)
+    const st = stateRef.current?.transitions[vm ? vmRefKey(vm) : ref] ?? vm?.state ?? 'stopped'
+    if (st === 'suspended' || st === 'suspending' || st === 'resuming') return
+    if (vm && !isMacOSDriver(vm.driver_id)) return
+    const targetName = vm?.name ?? ref
+    const targetKey = vm ? vmRefKey(vm) : ref
+    const req = ++settingsReqRef.current
+    expectedSettingsVMRef.current = targetKey
+    setSelected(targetKey)
+    api.GetVMDetail(targetName)
+      .then((d) => {
+        if (req !== settingsReqRef.current || expectedSettingsVMRef.current !== targetKey) return
+        const currentVM = vmsRef.current.find((v) => vmRefKey(v) === targetKey || v.name === targetName)
+        if (!currentVM || !isMacOSDriver(currentVM.driver_id)) return
+        const curState = stateRef.current?.transitions[vmRefKey(currentVM)] ?? currentVM.state
+        if (curState === 'suspended' || curState === 'suspending' || curState === 'resuming') return
+        if (!d || d.name !== currentVM.name) return
+        expectedSettingsVMRef.current = null
+        setDetail(d)
+        setShowSettings(true)
+      })
+      .catch((e) => {
+        if (req === settingsReqRef.current && expectedSettingsVMRef.current === targetKey) {
+          expectedSettingsVMRef.current = null
+          fail(tr('failGeneric'), e)
+        }
+      })
+  }
+
   const onSidebarContextAction = (name: string, action: VMAction | 'settings') => {
     const vm = vms.find((v) => vmRefKey(v) === name) ?? vms.find((v) => v.name === name)
     const st = state?.transitions[vm ? vmRefKey(vm) : name] ?? vm?.state ?? 'stopped'
     if (action === 'settings') {
-      if (st === 'suspended' || st === 'suspending' || st === 'resuming') return
-      if (vm && !isMacOSDriver(vm.driver_id)) return
-      const targetName = vm?.name ?? name
-      const targetKey = vm ? vmRefKey(vm) : name
-      const req = ++settingsReqRef.current
-      expectedSettingsVMRef.current = targetKey
-      setSelected(targetKey)
-      api.GetVMDetail(targetName)
-        .then((d) => {
-          if (req !== settingsReqRef.current || expectedSettingsVMRef.current !== targetKey) return
-          const currentVM = vmsRef.current.find((v) => vmRefKey(v) === targetKey || v.name === targetName)
-          if (!currentVM || !isMacOSDriver(currentVM.driver_id)) return
-          const curState = stateRef.current?.transitions[vmRefKey(currentVM)] ?? currentVM.state
-          if (curState === 'suspended' || curState === 'suspending' || curState === 'resuming') return
-          if (!d || d.name !== currentVM.name) return
-          expectedSettingsVMRef.current = null
-          setDetail(d)
-          setShowSettings(true)
-        })
-        .catch((e) => {
-          if (req === settingsReqRef.current) fail(tr('failGeneric'), e)
-        })
+      openVMSettings(name)
       return
     }
     onVMActionFor(name, action, st === 'running')
@@ -346,6 +355,7 @@ export function useVMActions(opts: {
 
   return {
     showSettings, setShowSettings,
+    openVMSettings,
     affinityTarget, setAffinityTarget,
     affinityVersion, setAffinityVersion,
     deleteTarget, setDeleteTarget,

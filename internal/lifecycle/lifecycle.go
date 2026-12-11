@@ -3,6 +3,7 @@ package lifecycle
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 
@@ -164,13 +165,18 @@ func (s *Service) Delete(ctx context.Context, ref driver.VMRef, keepFiles bool, 
 
 // DeleteResolved uses the VM resolved for the caller's deletion flow.
 func (s *Service) DeleteResolved(ctx context.Context, d driver.Driver, vm driver.VMInfo, keepFiles bool, stdout, stderr io.Writer) error {
-	if err := d.Delete(ctx, vm.Name, keepFiles, stdout, stderr); err != nil {
-		return err
+	err := d.Delete(ctx, vm.Name, keepFiles, stdout, stderr)
+	unregistered := err == nil
+	if err != nil {
+		var postDelete interface{ VMUnregistered() bool }
+		if errors.As(err, &postDelete) && postDelete.VMUnregistered() {
+			unregistered = true
+		}
 	}
-	if s.reg != nil {
+	if unregistered && s.reg != nil {
 		s.reg.Hooks().DispatchObserve(plugin.EventVMDeleted, plugin.VMEventPayload{VMName: vm.Name, VMDir: vm.Directory, DriverID: d.ID()})
 	}
-	return nil
+	return err
 }
 
 func (s *Service) Stop(ctx context.Context, ref driver.VMRef, force bool, stdout, stderr io.Writer) error {

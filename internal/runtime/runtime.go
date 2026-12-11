@@ -266,6 +266,9 @@ func Remove(cfg *config.Config, commit string) (*Installed, error) {
 		return nil, err
 	}
 	defer release()
+	if err := RecoverReplacementsLocked(cfg.RuntimesDir()); err != nil {
+		return nil, err
+	}
 	// Activation takes the same directory lock. Include any selection published
 	// while this process waited, and leave both runtimes intact upon read errors.
 	current := *cfg
@@ -452,13 +455,15 @@ func InstallFromArchive(cfg *config.Config, archivePath string) (*Installed, err
 			return nil, err
 		}
 	}
-	spec := specForKindWith(DefaultKindRegistry().Snapshot(), kind)
+	snap := DefaultKindRegistry().Snapshot()
+	_, registered := snap.Get(kind)
+	spec := specForKindWith(snap, kind)
 	if !spec.Builtin || m.Origin == "third-party" {
 		if err := ValidateThirdPartyProvenance(m); err != nil {
 			return nil, err
 		}
 	}
-	if err := validateKindRequiredFiles(bundleDir, spec); err != nil {
+	if err := validateKindRequiredFiles(bundleDir, spec, registered); err != nil {
 		return nil, err
 	}
 	finalDir := filepath.Join(cfg.RuntimesDir(), m.Commit)
@@ -474,6 +479,9 @@ func InstallFromArchive(cfg *config.Config, archivePath string) (*Installed, err
 		return nil, err
 	}
 	defer release()
+	if err := RecoverReplacementsLocked(cfg.RuntimesDir()); err != nil {
+		return nil, err
+	}
 	if !m.HasCapability(wire2Capability) && kind == DefaultKind {
 		if err := protectWire2Replacement(cfg, finalDir, m.Commit); err != nil {
 			return nil, err
@@ -553,10 +561,17 @@ func replaceRuntimeDirectory(bundleDir, finalDir string) error {
 	return nil
 }
 
+func renameRuntimeDir(src, dst string) error {
+	return os.Rename(src, dst)
+}
+
 // isSafeRuntimeSegment guards filepath.Join + os.RemoveAll against manifest
-// path traversal in kind or commit.
+// path traversal, Windows trailing-dot aliasing, and temporary backup suffixes.
 func isSafeRuntimeSegment(s string) bool {
-	if len(s) == 0 || len(s) > 64 || strings.Contains(s, "..") {
+	if len(s) == 0 || len(s) > 64 || s == "." || strings.Contains(s, "..") || strings.HasSuffix(s, ".") {
+		return false
+	}
+	if strings.HasSuffix(strings.ToLower(s), ".tmp") {
 		return false
 	}
 	for i := 0; i < len(s); i++ {

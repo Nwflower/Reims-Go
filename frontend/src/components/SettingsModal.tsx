@@ -1,5 +1,5 @@
 import { CircleAlert, Cpu, HardDrive, Info, Keyboard, LucideIcon, Monitor, Wrench } from 'lucide-react'
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import '../i18n/domains/settings.gen'
 import '../i18n/domains/vm.gen'
 import { I18nKey, parseAppError, t } from '../i18n'
@@ -314,7 +314,11 @@ export const SettingsModal: React.FC<Props> = ({
     }
   }
 
+  const saveSessionRef = useRef(0)
+  useLayoutEffect(() => () => { ++saveSessionRef.current }, [vmIdentity])
+
   const handleSave = async () => {
+    const generation = saveSessionRef.current
     if (busy || display.isBusy() || timezone.isWriting() || changed.length === 0 || localBlock) return
     setErr('')
     setIssues([])
@@ -322,6 +326,7 @@ export const SettingsModal: React.FC<Props> = ({
     try {
       const diff = buildSettingsSaveDiff(detail.name, changed, form, base)
       const iss = await api.ValidateSet(diff)
+      if (generation !== saveSessionRef.current) return
       if (iss && iss.length > 0) {
         setIssues(iss)
         const first = iss.map((i) => FIELD_CAT[i.field as Field]).find(Boolean)
@@ -329,15 +334,16 @@ export const SettingsModal: React.FC<Props> = ({
         return
       }
       await api.ApplyVMSettings(diff)
+      if (generation !== saveSessionRef.current) return
       onSaved(isImmediateAspectLockOnlySave({
         changedFields: changed,
         running,
         nativeActive: detail.native_window_aspect_lock,
       }))
     } catch (e) {
-      setErr(parseAppError(e).summary)
+      if (generation === saveSessionRef.current) setErr(parseAppError(e).summary)
     } finally {
-      setBusy(false)
+      if (generation === saveSessionRef.current) setBusy(false)
     }
   }
 

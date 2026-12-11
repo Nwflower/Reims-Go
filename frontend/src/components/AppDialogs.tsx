@@ -134,14 +134,14 @@ export const AppDialogs: React.FC<AppDialogsProps> = (props) => {
         </Suspense>
       )}
 
-      {showSettings && state && detail && (
+      {showSettings && state && selectedIsMacOS && selectedVM && detail?.name === selectedVM.name && (
         <Suspense fallback={null}>
           <SettingsModal
-            key={`${selectedVM?.driver_id ?? ''}:${detail.name}`}
+            key={vmRefKey(selectedVM)}
             locale={locale}
             detail={detail}
-            driverID={selectedVM?.driver_id ?? ''}
-            stats={latestVMStats(selectedVM?.driver_id ?? '', detail.name)}
+            driverID={selectedVM.driver_id ?? ''}
+            stats={latestVMStats(selectedVM.driver_id ?? '', detail.name)}
             host={state.host}
             fixedModeSupported={fixedModeSupported}
             diskCacheSupported={diskCacheSupported}
@@ -150,7 +150,7 @@ export const AppDialogs: React.FC<AppDialogsProps> = (props) => {
             running={effectiveState === 'running'}
             onCopy={onCopy}
             onDiskChanged={onRefresh}
-            onOpenAffinity={() => onOpenAffinity({ name: detail.name, driverID: selectedVM?.driver_id ?? '' })}
+            onOpenAffinity={() => onOpenAffinity({ name: detail.name, driverID: selectedVM.driver_id ?? '' })}
             affinityVersion={affinityVersion}
             onHostChanged={onRefresh}
             onToast={onToast}

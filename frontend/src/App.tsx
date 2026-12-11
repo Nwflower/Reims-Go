@@ -258,7 +258,7 @@ export const App: React.FC = () => {
   })
   const wizard = useCreateVMFlow({
     state, locale, selected, hostPageID: HOST_ID, stambhaAvailable, fixedModeSupported,
-    setSelected, setDetail: setFreshDetail, setShowSettings: actions.setShowSettings,
+    setSelected, openVMSettings: actions.openVMSettings,
     onTrackPendingCreate: (name) => { creatingNamesRef.current.add(name) },
     refresh, pushToast, fail,
   })

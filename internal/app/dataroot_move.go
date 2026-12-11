@@ -143,6 +143,9 @@ func (a *App) migrateDataRoot(dir string, syncPolicy func(context.Context, strin
 			return err
 		}
 		defer unlockRuntime()
+		if err := rt.RecoverReplacementsLocked(prev.RuntimesDir()); err != nil {
+			return err
+		}
 		if err := rt.RefreshSelection(&prev); err != nil {
 			return err
 		}

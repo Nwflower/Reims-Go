@@ -306,17 +306,10 @@ func (c *Client) lockDeleteRegistry(ctx context.Context) (func(), error) {
 
 func (c *Client) deleteWithCoW(ctx context.Context, name string, keepFiles bool, stdout io.Writer, removeVM func() error) error {
 	if keepFiles {
-		if c.imagesDir != "" || c.registryDir != "" {
-			registry, err := c.lockDeleteRegistry(ctx)
-			if err != nil {
-				return err
-			}
-			defer registry()
-		}
-		return removeVM()
+		return c.deleteKeepFilesWithCoW(ctx, name, removeVM)
 	}
 	if c.registryDir == "" {
-		return removeVM()
+		return c.deleteFullWithoutRegistry(removeVM)
 	}
 
 	vms, err := readRegisteredVMs(c.registryDir)
@@ -376,8 +369,16 @@ func (c *Client) deleteWithCoW(ctx context.Context, name string, keepFiles bool,
 		}
 	}
 
-	if hadConfig && c.dirUsedByOtherVM(vms, name, vm.Directory) {
+	sharedDir := c.dirUsedByOtherVM(vms, name, vm.Directory)
+	if hadConfig && sharedDir {
 		return fmt.Errorf("VM directory %s is used by another registered VM", vm.Directory)
+	}
+	wipedProvision := false
+	if !sharedDir {
+		wipedProvision, err = c.wipeProvisionBeforeFullDelete(vm.Directory)
+		if err != nil {
+			return err
+		}
 	}
 	removeErr := removeVM()
 	// Upstream `reims-ctl delete` writes vms.toml before calling remove_dir_all
@@ -392,6 +393,9 @@ func (c *Client) deleteWithCoW(ctx context.Context, name string, keepFiles bool,
 			unregistered := regErr == nil && findRegisteredVM(afterVMs, name).Directory == ""
 			if !unregistered {
 				if removeErr != nil {
+					if wipedProvision {
+						return fmt.Errorf("%w (provisioning media already wiped)", removeErr)
+					}
 					return removeErr
 				}
 				return nil
@@ -399,7 +403,7 @@ func (c *Client) deleteWithCoW(ctx context.Context, name string, keepFiles bool,
 			if dirExists {
 				if c.dirUsedByOtherVM(afterVMs, name, vm.Directory) {
 					if removeErr != nil {
-						return removeErr
+						return wrapPostUnregisterError(removeErr)
 					}
 				} else if cleanupErr := removeVMDirWithRetry(ctx, vm.Directory); cleanupErr == nil {
 					if removeErr != nil && stdout != nil {
@@ -425,15 +429,18 @@ func (c *Client) deleteWithCoW(ctx context.Context, name string, keepFiles bool,
 					removeErr = errors.Join(removeErr, fmt.Errorf("remove clone disk %s: %w", managedPath, err))
 				}
 			}
-			return removeErr
+			return wrapPostUnregisterError(removeErr)
 		}
 	} else if removeErr != nil {
+		if wipedProvision {
+			return fmt.Errorf("%w (provisioning media already wiped)", removeErr)
+		}
 		return removeErr
 	}
 
 	if managedPath != "" && !c.hasOtherDiskOwner(vms, name, overlay) {
 		if err := os.Remove(managedPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("remove clone disk %s: %w", managedPath, err)
+			return wrapPostUnregisterError(fmt.Errorf("remove clone disk %s: %w", managedPath, err))
 		}
 	}
 	return nil

@@ -284,3 +284,19 @@ func TestForceQuitStopsRunningVMDuringReloadOrReadOnly(t *testing.T) {
 		})
 	}
 }
+
+func TestLifecycleServiceForForceQuitRespectsContextDuringStalledReload(t *testing.T) {
+	a := &App{cfg: &config.Config{DataRoot: t.TempDir(), Locale: i18n.EnUS}}
+	a.shell.pluginLifecycleMu.Lock()
+	defer a.shell.pluginLifecycleMu.Unlock()
+	a.mu.Lock()
+	a.shell.pluginsReloading = true
+	a.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	svc, err := a.lifecycleServiceForForceQuit(ctx)
+	if svc != nil || !errors.Is(err, ErrServiceUnavailable) {
+		t.Fatalf("lifecycleServiceForForceQuit during stalled reload = (%v, %v), want nil and ErrServiceUnavailable", svc, err)
+	}
+}

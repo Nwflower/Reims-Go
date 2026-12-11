@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"maps"
 	"os"
-	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -16,7 +15,6 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/macos/applevz"
-	"github.com/Nwflower/reims-go/internal/macos/installer"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 )
 
@@ -46,16 +44,6 @@ func Relocate(source, target string, activate func() error, progress func(done, 
 	files, err := migrationFiles(src, roots)
 	if err != nil {
 		return false, err
-	}
-	wiped, err := finishPendingProvisionWipes(src, source, files)
-	if err != nil {
-		return false, err
-	}
-	if wiped {
-		files, err = migrationFiles(src, roots)
-		if err != nil {
-			return false, err
-		}
 	}
 	stage := ".reims-move-" + rand.Text()
 	if err := dst.Mkdir(stage, 0o700); err != nil {
@@ -92,70 +80,6 @@ func Relocate(source, target string, activate func() error, progress func(done, 
 		return false, err
 	}
 	return true, cleanMigration(src, dst, files, advance)
-}
-
-func finishPendingProvisionWipes(src *os.Root, source string, files []migrationFile) (bool, error) {
-	dirInfos := map[string]fs.FileInfo{}
-	dirs := map[string]struct{}{}
-	for _, f := range files {
-		if f.info.IsDir() {
-			dirInfos[f.name] = f.info
-			continue
-		}
-		base := path.Base(f.name)
-		if base == ".reims-go-provision-wipe" || strings.HasPrefix(base, ".reims-go-provision-wiping-") {
-			dirs[path.Dir(f.name)] = struct{}{}
-		}
-	}
-	if len(dirs) == 0 {
-		return false, nil
-	}
-	ordered := make([]string, 0, len(dirs))
-	for d := range dirs {
-		ordered = append(ordered, d)
-	}
-	slices.Sort(ordered)
-	anyWiped := false
-	for _, dirRel := range ordered {
-		vmRoot := src
-		closeRoot := false
-		if dirRel != "." {
-			var err error
-			vmRoot, err = src.OpenRoot(dirRel)
-			if err != nil {
-				return false, fmt.Errorf("open source directory %s for provisioning wipe: %w", dirRel, err)
-			}
-			closeRoot = true
-		}
-		if invInfo, ok := dirInfos[dirRel]; ok {
-			dirFile, derr := vmRoot.Open(".")
-			if derr != nil {
-				if closeRoot {
-					_ = vmRoot.Close()
-				}
-				return false, fmt.Errorf("inspect source directory %s for provisioning wipe: %w", dirRel, derr)
-			}
-			curInfo, serr := dirFile.Stat()
-			_ = dirFile.Close()
-			if serr != nil || !sameMigrationInfo(invInfo, curInfo) {
-				if closeRoot {
-					_ = vmRoot.Close()
-				}
-				return false, fmt.Errorf("source directory changed before provisioning wipe: %s", dirRel)
-			}
-		}
-		didWipe, err := installer.FinishPendingProvisionWipeInRoot(vmRoot, filepath.Join(source, filepath.FromSlash(dirRel)))
-		if closeRoot {
-			_ = vmRoot.Close()
-		}
-		if err != nil {
-			return false, fmt.Errorf("finish pending provisioning wipe in %s: %w", dirRel, err)
-		}
-		if didWipe {
-			anyWiped = true
-		}
-	}
-	return anyWiped, nil
 }
 
 // LockFolders excludes commands using either explicit data root while the

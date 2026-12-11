@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -157,34 +156,14 @@ func (g protectedPhaseGrant) isDeniedActive(now time.Time) bool {
 // host confirmation operation to the exact plugin manager, control generation,
 // data-root generation, control session, and VM identity active when admitted.
 type controlResumeGuard struct {
-	mgr            *plugin.Manager
-	controlGen     uint64
-	dataRootGen    uint64
-	session        string
-	sessionGen     uint64
-	sessionGenOK   bool
-	vmRef          driver.VMRef
-	vmDir          string
-	vmDirInfo      os.FileInfo
-	deleteEpoch    uint64
-	deleteEpochSet bool
-}
-
-func newAutoInstallVMGuard(mgr *plugin.Manager, controlGen, dataRootGen, deleteEpoch uint64, vm driver.VMInfo) *controlResumeGuard {
-	var dirInfo os.FileInfo
-	if strings.TrimSpace(vm.Directory) != "" {
-		dirInfo = statDirIdentity(vm.Directory)
-	}
-	return &controlResumeGuard{
-		mgr:            mgr,
-		controlGen:     controlGen,
-		dataRootGen:    dataRootGen,
-		vmRef:          vm.Ref(),
-		vmDir:          vm.Directory,
-		vmDirInfo:      dirInfo,
-		deleteEpoch:    deleteEpoch,
-		deleteEpochSet: true,
-	}
+	mgr          *plugin.Manager
+	controlGen   uint64
+	dataRootGen  uint64
+	session      string
+	sessionGen   uint64
+	sessionGenOK bool
+	vmRef        driver.VMRef
+	vmDir        string
 }
 
 // capturePluginGenGuard snapshots the active plugin manager and host
@@ -218,11 +197,6 @@ func (a *App) verifyControlResumeGuardLocked(guard *controlResumeGuard) error {
 	}
 	if a.pluginMgr == nil || a.pluginMgr != guard.mgr || a.shell.controlGen != guard.controlGen || a.shell.dataRootGen != guard.dataRootGen {
 		return control.ErrHostNotReady
-	}
-	if guard.deleteEpochSet && guard.vmRef.Name != "" {
-		if a.vm.deleteEpochs[strings.ToLower(guard.vmRef.Name)] != guard.deleteEpoch {
-			return control.ErrHostNotReady
-		}
 	}
 	if guard.sessionGenOK {
 		if guard.sessionGen != a.shell.controlGen {

@@ -37,11 +37,10 @@ const (
 )
 
 var (
-	provisionAccountRE        = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
-	errProvisionSymlink       = errors.New("provisioning entry is a symbolic link")
-	errProvisionStagedHandled = errors.New("staged provisioning entry already handled")
-	errProvisionNotRegular    = errors.New("provisioning entry is not a regular file")
-	provisionDirLocks         sync.Map
+	provisionAccountRE     = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+	errProvisionSymlink    = errors.New("provisioning entry is a symbolic link")
+	errProvisionNotRegular = errors.New("provisioning entry is not a regular file")
+	provisionDirLocks      sync.Map
 )
 
 func lockProvisionDir(vmDir string) func() {
@@ -135,14 +134,6 @@ func HasProvisionImage(vmDir string) bool {
 	return err == nil && st.Mode().IsRegular() && st.Size() > 0
 }
 
-func provisionMarkerExistsInRoot(root *os.Root, name string) bool {
-	if root == nil {
-		return false
-	}
-	st, err := root.Lstat(name)
-	return err == nil && st.Mode().IsRegular()
-}
-
 func provisionMarkerExists(vmDir, name string) bool {
 	if strings.TrimSpace(vmDir) == "" {
 		return false
@@ -152,7 +143,8 @@ func provisionMarkerExists(vmDir, name string) bool {
 		return false
 	}
 	defer func() { _ = root.Close() }()
-	return provisionMarkerExistsInRoot(root, name)
+	st, err := root.Lstat(name)
+	return err == nil && st.Mode().IsRegular()
 }
 
 func writeProvisionMarkerInRoot(root *os.Root, vmDir, name string) error {
@@ -217,91 +209,9 @@ func ClearProvisionStagedMarker(vmDir string) {
 
 // HasProvisionWipePending reports whether a previous SecureRemoveProvisionImage
 // could not delete the image (for example because QEMU still held it open on
-// Windows or a Unix staged wipe was interrupted) and the next cold start must
-// securely wipe it without re-attaching.
+// Windows) and the next cold start must securely wipe it without re-attaching.
 func HasProvisionWipePending(vmDir string) bool {
-	return provisionMarkerExists(vmDir, provisionWipePendingFilename) || hasStaleStagedProvisionFiles(vmDir)
-}
-
-// HasUnwipedProvisionMedia reports whether vmDir still holds any regular
-// provisioning image file (either the original filename or an interrupted Unix
-// staged wipe file) that must not be unlinked without zero-overwriting first.
-func HasUnwipedProvisionMedia(vmDir string) bool {
-	return HasProvisionImage(vmDir) || hasStaleStagedProvisionFiles(vmDir)
-}
-
-// WipeStagedProvisionMedia finishes overwriting and removing any leftover Unix
-// staged wipe files inside vmDir without touching ProvisionImageFilename.
-func WipeStagedProvisionMedia(vmDir string) error {
-	if strings.TrimSpace(vmDir) == "" {
-		return nil
-	}
-	unlock := lockProvisionDir(vmDir)
-	defer unlock()
-	root, err := os.OpenRoot(vmDir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	defer func() { _ = root.Close() }()
-	unlockRoot, err := lockProvisionRoot(root)
-	if err != nil {
-		return err
-	}
-	defer unlockRoot()
-	return wipeStagedProvisionMediaLocked(root, vmDir)
-}
-
-func wipeStagedProvisionMediaLocked(root *os.Root, vmDir string) error {
-	err := wipeStaleStagedProvisionFiles(root, vmDir)
-	if err == nil && checkUnverifiedStagedProvisionFilesInRoot(root, vmDir) == nil {
-		if st, serr := root.Lstat(ProvisionImageFilename); errors.Is(serr, os.ErrNotExist) || (serr == nil && (!st.Mode().IsRegular() || st.Size() == 0)) {
-			removeProvisionMarkerInRoot(root, provisionWipePendingFilename)
-		}
-	}
-	return err
-}
-
-// FinishPendingProvisionWipeInRoot completes any interrupted provisioning wipe
-// strictly through the caller's verified directory handle before relocating or
-// copying the directory. It refuses to proceed if any staged file has a
-// recognized staging record whose identity cannot be verified.
-func FinishPendingProvisionWipeInRoot(root *os.Root, vmDir string) (bool, error) {
-	if root == nil {
-		return false, errors.New("VM directory root handle is nil")
-	}
-	unlock := lockProvisionDir(vmDir)
-	defer unlock()
-	unlockRoot, err := lockProvisionRoot(root)
-	if err != nil {
-		return false, err
-	}
-	defer unlockRoot()
-
-	if err := checkUnverifiedStagedProvisionFilesInRoot(root, vmDir); err != nil {
-		return false, err
-	}
-	hasMarker := provisionMarkerExistsInRoot(root, provisionWipePendingFilename)
-	hasStaged := hasStaleStagedProvisionFilesInRoot(root, vmDir)
-	if !hasMarker && !hasStaged {
-		return false, nil
-	}
-	if hasMarker {
-		if err := secureRemoveProvisionImageLocked(root, vmDir); err != nil {
-			return false, err
-		}
-	} else if err := wipeStagedProvisionMediaLocked(root, vmDir); err != nil {
-		return false, err
-	}
-	if err := checkUnverifiedStagedProvisionFilesInRoot(root, vmDir); err != nil {
-		return false, err
-	}
-	if provisionMarkerExistsInRoot(root, provisionWipePendingFilename) || hasStaleStagedProvisionFilesInRoot(root, vmDir) {
-		return false, fmt.Errorf("pending provisioning wipe still remains in %s", vmDir)
-	}
-	return true, nil
+	return provisionMarkerExists(vmDir, provisionWipePendingFilename)
 }
 
 // WriteProvisionReadyMarker records that REIMS_PROVISION_BOOT_OK was observed
@@ -364,75 +274,41 @@ func SecureRemoveProvisionImage(vmDir string) error {
 		return err
 	}
 	defer func() { _ = root.Close() }()
-	unlockRoot, err := lockProvisionRoot(root)
-	if err != nil {
-		return err
-	}
-	defer unlockRoot()
-	return secureRemoveProvisionImageLocked(root, vmDir)
-}
 
-func secureRemoveProvisionImageLocked(root *os.Root, vmDir string) error {
-	p := ProvisionImagePath(vmDir)
 	removeProvisionMarkerInRoot(root, provisionStagedMarkerFilename)
 	removeProvisionMarkerInRoot(root, provisionReadyMarkerFilename)
 
-	staleErr := wipeStaleStagedProvisionFiles(root, vmDir)
-	unverifiedErr := checkUnverifiedStagedProvisionFilesInRoot(root, vmDir)
-
-	f, st, stagedName, err := openProvisionRegularForWipe(root, vmDir, ProvisionImageFilename)
+	f, st, err := openProvisionRegularForWipe(root, vmDir, ProvisionImageFilename)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) || errors.Is(err, errProvisionStagedHandled) {
-			if staleErr != nil {
-				_ = writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
-				return staleErr
-			}
-			if unverifiedErr == nil {
-				removeProvisionMarkerInRoot(root, provisionWipePendingFilename)
-			}
+		if errors.Is(err, os.ErrNotExist) {
+			removeProvisionMarkerInRoot(root, provisionWipePendingFilename)
 			return nil
 		}
 		if errors.Is(err, errProvisionSymlink) {
-			// Unlink symlinked provision image entries without following them.
 			if rerr := root.Remove(ProvisionImageFilename); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
 				_ = writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
-				return errors.Join(staleErr, rerr)
+				return rerr
 			}
-			if staleErr != nil {
-				_ = writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
-				return staleErr
-			}
-			if unverifiedErr == nil {
-				removeProvisionMarkerInRoot(root, provisionWipePendingFilename)
-			}
+			removeProvisionMarkerInRoot(root, provisionWipePendingFilename)
 			return nil
 		}
 		_ = writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
 		if errors.Is(err, errProvisionNotRegular) {
-			return errors.Join(staleErr, fmt.Errorf("refusing to wipe non-regular provisioning image %s", p))
+			return fmt.Errorf("refusing to wipe non-regular provisioning image %s", p)
 		}
-		return errors.Join(staleErr, fmt.Errorf("open provisioning image for secure wipe: %w", err))
+		return fmt.Errorf("open provisioning image for secure wipe: %w", err)
 	}
 
-	wipeErr := overwriteFileZeros(f, st.Size())
-	if wipeErr != nil {
-		abortWipeProvisionFile(root, f, stagedName, ProvisionImageFilename)
-		// Refuse to unlink an unwiped credential image; mark wipe-pending
-		// so the next cold start retries full overwrite before deletion.
+	if wipeErr := overwriteFileZeros(f, st.Size()); wipeErr != nil {
+		_ = f.Close()
 		_ = writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
-		return errors.Join(staleErr, wipeErr)
+		return wipeErr
 	}
-	if err := removeWipedProvisionFile(root, f, st, stagedName); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := removeWipedProvisionFile(root, f, ProvisionImageFilename); err != nil && !errors.Is(err, os.ErrNotExist) {
 		_ = writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
-		return errors.Join(staleErr, err)
+		return err
 	}
-	if staleErr != nil {
-		_ = writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
-		return staleErr
-	}
-	if unverifiedErr == nil {
-		removeProvisionMarkerInRoot(root, provisionWipePendingFilename)
-	}
+	removeProvisionMarkerInRoot(root, provisionWipePendingFilename)
 	return nil
 }
 
@@ -445,28 +321,10 @@ func BuildProvisionDiskImage(vmDir string, cfg ProvisionConfig) (string, error) 
 	if strings.TrimSpace(vmDir) == "" {
 		return "", errors.New("VM directory is required")
 	}
-	if err := os.MkdirAll(vmDir, 0o755); err != nil {
-		return "", err
-	}
-	root, err := os.OpenRoot(vmDir)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = root.Close() }()
-	return BuildProvisionDiskImageInRoot(root, vmDir, cfg)
-}
-
-// BuildProvisionDiskImageInRoot builds and publishes REIMSPROV strictly through
-// the caller's already-verified directory handle without recreating or
-// re-resolving vmDir by path.
-func BuildProvisionDiskImageInRoot(root *os.Root, vmDir string, cfg ProvisionConfig) (string, error) {
-	if root == nil {
-		return "", errors.New("VM directory root handle is nil")
-	}
-	if strings.TrimSpace(vmDir) == "" {
-		return "", errors.New("VM directory is required")
-	}
 	if err := ValidateProvisionConfig(&cfg); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(vmDir, 0o755); err != nil {
 		return "", err
 	}
 
@@ -523,16 +381,11 @@ func BuildProvisionDiskImageInRoot(root *os.Root, vmDir string, cfg ProvisionCon
 	outPath := ProvisionImagePath(vmDir)
 	unlock := lockProvisionDir(vmDir)
 	defer unlock()
-	unlockRoot, err := lockProvisionRoot(root)
-	if err != nil {
-		return "", err
-	}
-	defer unlockRoot()
-	if err := BuildHFSPlusDiskImageInRoot(root, ProvisionImageFilename, ProvisionVolumeName, files); err != nil {
+	if err := BuildHFSPlusDiskImage(outPath, ProvisionVolumeName, files); err != nil {
 		return "", fmt.Errorf("build REIMSPROV image: %w", err)
 	}
-	removeProvisionMarkerInRoot(root, provisionWipePendingFilename)
-	removeProvisionMarkerInRoot(root, provisionReadyMarkerFilename)
-	_ = writeProvisionMarkerInRoot(root, vmDir, provisionStagedMarkerFilename)
+	removeProvisionMarker(vmDir, provisionWipePendingFilename)
+	removeProvisionMarker(vmDir, provisionReadyMarkerFilename)
+	writeProvisionMarker(vmDir, provisionStagedMarkerFilename)
 	return outPath, nil
 }

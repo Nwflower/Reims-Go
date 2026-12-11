@@ -198,19 +198,14 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 	if mode == "full" && !isPrintableASCIIPassword(password) {
 		return nil, errors.New("password must be 4–256 printable ASCII characters")
 	}
-	lookupName := vmNameFromKey(strings.TrimSpace(req.VMName))
 	a.mu.Lock()
 	startControlGen := a.shell.controlGen
 	startDataRootGen := a.shell.dataRootGen
 	startMgr := a.pluginMgr
-	startDeleteEpoch := a.vm.deleteEpochs[strings.ToLower(lookupName)]
 	a.mu.Unlock()
 	vm, err := a.resolveVMInfo(req.DriverID, req.VMName)
 	if err != nil {
 		return nil, err
-	}
-	if !strings.EqualFold(lookupName, vm.Name) {
-		startDeleteEpoch = a.vmDeleteEpoch(vm.Name)
 	}
 	if err := a.validateAutoInstallDriver(vm.DriverID); err != nil {
 		return nil, err
@@ -226,7 +221,13 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 	if startMgr != nil && mgr != startMgr {
 		return nil, control.ErrHostNotReady
 	}
-	guard := newAutoInstallVMGuard(mgr, startControlGen, startDataRootGen, startDeleteEpoch, vm)
+	guard := &controlResumeGuard{
+		mgr:         mgr,
+		controlGen:  startControlGen,
+		dataRootGen: startDataRootGen,
+		vmRef:       vm.Ref(),
+		vmDir:       vm.Directory,
+	}
 	if err := a.verifyControlResumeGuard(guard); err != nil {
 		return nil, err
 	}
@@ -300,20 +301,22 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 			a.rollbackAutoInstallStart(mgr, provider.PluginID, vm, secretSetting, ephemeralToken, phaseToken, "start_aborted", guard)
 			return nil, uerr
 		}
-		perr := a.prepareVMProvisionForDriver(vm.DriverID, vm.Name, guard, ProvisionRequest{
+		provReq := ProvisionRequest{
 			FullName:          strings.TrimSpace(req.FullName),
 			AccountName:       strings.TrimSpace(req.AccountName),
 			Password:          password,
 			Appearance:        strings.TrimSpace(req.Appearance),
 			SLAAccepted:       req.SLAAccepted,
 			InstallGuestTools: req.InstallGuestTools,
-		})
+		}
+		var perr error
+		if vm.DriverID == "" || vm.DriverID == driver.BuiltinReimsMacOSDriverID {
+			perr = a.PrepareVMProvision(vm.Name, provReq)
+		} else {
+			perr = a.prepareVMProvisionForDir(vm.Name, vm.Directory, provReq)
+		}
 		releaseUse()
 		if perr != nil {
-			if errors.Is(perr, control.ErrHostNotReady) {
-				a.rollbackAutoInstallStart(mgr, provider.PluginID, vm, secretSetting, ephemeralToken, phaseToken, "start_aborted", guard)
-				return nil, perr
-			}
 			a.emitVMLog(vm.Name, "Warning: REIMSPROV provisioning skipped (continuing with OCR fallback): "+perr.Error())
 		}
 	}

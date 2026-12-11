@@ -323,17 +323,9 @@ func (c *Client) wipeProvisionBeforeFullDelete(vmDir string) (bool, error) {
 		return false, nil
 	}
 	if st, err := os.Lstat(installer.ProvisionImagePath(vmDir)); err == nil && st.IsDir() {
-		// Not a regular credential image at the primary filename; clear markers
-		// and still wipe any leftover staged Unix wipe files before letting
-		// removeVM delete the VM directory.
+		// Not a regular credential image; clear markers so removeVM can delete the directory.
 		installer.ClearProvisionStagedMarker(vmDir)
 		installer.ClearProvisionReadyMarker(vmDir)
-		if installer.HasUnwipedProvisionMedia(vmDir) {
-			if err := installer.WipeStagedProvisionMedia(vmDir); err != nil {
-				return false, fmt.Errorf("wipe staged provisioning image before delete: %w", err)
-			}
-			return true, nil
-		}
 		return false, nil
 	}
 	if err := installer.SecureRemoveProvisionImage(vmDir); err != nil {
@@ -347,7 +339,7 @@ func retryWipeProvision(vmDir string) error {
 }
 
 func hasRegularProvisionImage(vmDir string) bool {
-	return installer.HasUnwipedProvisionMedia(vmDir)
+	return installer.HasProvisionImage(vmDir)
 }
 
 func wrapPostUnregisterError(err error) error {

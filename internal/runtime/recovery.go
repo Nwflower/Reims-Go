@@ -6,16 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
-
-	"github.com/Nwflower/reims-go/internal/config"
 )
 
-const (
-	replaceBackupSuffix         = ".replace.tmp"
-	runtimeStagingMarkerSuffix  = ".reims-staging"
-	runtimeStagingMarkerContent = "reims-go-runtime-staging\n"
-)
+const replaceBackupSuffix = ".replace.tmp"
 
 // ErrAmbiguousReplacement indicates that a runtime backup directory exists
 // alongside a non-valid or mismatched target entry. Recovery preserves both
@@ -68,12 +61,7 @@ func RecoverReplacementsLocked(runtimesDir string) error {
 		}
 		sub := filepath.Join(runtimesDir, name)
 		info, err := os.Lstat(sub)
-		if err != nil {
-			continue
-		}
-		// Never traverse symlinked/junctioned kind directories during automatic
-		// recovery; matches List's safety posture for custom user layouts.
-		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 			continue
 		}
 		if _, err := os.Lstat(filepath.Join(sub, "manifest.json")); err == nil {
@@ -97,7 +85,7 @@ func hasPendingReplacementBackups(runtimesDir string) (bool, error) {
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if isIdentifiedBackupEntry(runtimesDir, name, "") || isOrphanRemoveStagingEntry(runtimesDir, name) || isOrphanStagingMarkerEntry(runtimesDir, name) {
+		if isIdentifiedBackupEntry(runtimesDir, name, "") {
 			return true, nil
 		}
 		if shouldSkipKindScanEntry(name, entry) {
@@ -116,7 +104,7 @@ func hasPendingReplacementBackups(runtimesDir string) (bool, error) {
 			continue
 		}
 		for _, child := range children {
-			if isIdentifiedBackupEntry(sub, child.Name(), name) || isOrphanRemoveStagingEntry(sub, child.Name()) || isOrphanStagingMarkerEntry(sub, child.Name()) {
+			if isIdentifiedBackupEntry(sub, child.Name(), name) {
 				return true, nil
 			}
 		}
@@ -149,10 +137,7 @@ func isSafeRuntimeSegment(s string) bool {
 		}
 	}
 	stem, _, _ := strings.Cut(s, ".")
-	if isWindowsReservedDeviceName(stem) {
-		return false
-	}
-	return true
+	return !isWindowsReservedDeviceName(stem)
 }
 
 func isWindowsReservedDeviceName(name string) bool {
@@ -164,118 +149,6 @@ func isWindowsReservedDeviceName(name string) bool {
 	default:
 		return false
 	}
-}
-
-func stageRuntimeDir(src, tag string) (staging, marker string, err error) {
-	basePath := strings.TrimSuffix(src, replaceBackupSuffix)
-	for attempt := 0; attempt < 8; attempt++ {
-		staging = fmt.Sprintf("%s.%s-%d.tmp", basePath, tag, time.Now().UnixNano()+int64(attempt))
-		marker = staging + runtimeStagingMarkerSuffix
-		f, ferr := os.OpenFile(marker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if errors.Is(ferr, os.ErrExist) {
-			continue
-		}
-		if ferr != nil {
-			return "", "", ferr
-		}
-		_, werr := f.WriteString(runtimeStagingMarkerContent)
-		cerr := f.Close()
-		if werr != nil || cerr != nil {
-			_ = os.Remove(marker)
-			if werr != nil {
-				return "", "", werr
-			}
-			return "", "", cerr
-		}
-		if rerr := renameRuntimeDir(src, staging); rerr != nil {
-			_ = os.Remove(marker)
-			return "", "", rerr
-		}
-		return staging, marker, nil
-	}
-	return "", "", fmt.Errorf("create runtime staging marker for %s: %w", src, os.ErrExist)
-}
-
-func rollbackStagedRuntimeDir(staging, marker, orig string) error {
-	if err := renameRuntimeDir(staging, orig); err != nil {
-		return err
-	}
-	_ = os.Remove(marker)
-	return nil
-}
-
-func cleanupStagedRuntimeDir(staging, marker string) error {
-	if err := os.RemoveAll(staging); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	_ = os.Remove(marker)
-	return nil
-}
-
-func isOrphanStagingDirName(name string) bool {
-	if !strings.HasSuffix(name, ".tmp") {
-		return false
-	}
-	trimmed := strings.TrimSuffix(name, ".tmp")
-	for _, marker := range []string{".remove-", ".backup-", ".broken-"} {
-		idx := strings.LastIndex(trimmed, marker)
-		if idx <= 0 {
-			continue
-		}
-		base, stamp := trimmed[:idx], trimmed[idx+len(marker):]
-		if !isSafeRuntimeSegment(base) || len(stamp) == 0 {
-			continue
-		}
-		allDigits := true
-		for i := 0; i < len(stamp); i++ {
-			if stamp[i] < '0' || stamp[i] > '9' {
-				allDigits = false
-				break
-			}
-		}
-		if allDigits {
-			return true
-		}
-	}
-	return false
-}
-
-func hasValidStagingMarker(stagingPath string) bool {
-	markerPath := stagingPath + runtimeStagingMarkerSuffix
-	info, err := os.Lstat(markerPath)
-	if err != nil || !info.Mode().IsRegular() || info.Size() != int64(len(runtimeStagingMarkerContent)) {
-		return false
-	}
-	raw, err := os.ReadFile(markerPath)
-	return err == nil && string(raw) == runtimeStagingMarkerContent
-}
-
-func isOrphanRemoveStagingEntry(parent, name string) bool {
-	if !isOrphanStagingDirName(name) {
-		return false
-	}
-	p := filepath.Join(parent, name)
-	info, err := os.Lstat(p)
-	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return false
-	}
-	return hasValidStagingMarker(p)
-}
-
-func isOrphanStagingMarkerEntry(parent, name string) bool {
-	if !strings.HasSuffix(name, runtimeStagingMarkerSuffix) {
-		return false
-	}
-	dirName := strings.TrimSuffix(name, runtimeStagingMarkerSuffix)
-	if !isOrphanStagingDirName(dirName) {
-		return false
-	}
-	stagingPath := filepath.Join(parent, dirName)
-	if !hasValidStagingMarker(stagingPath) {
-		return false
-	}
-	_, err := os.Lstat(stagingPath)
-	return errors.Is(err, os.ErrNotExist)
 }
 
 func isIdentifiedBackupEntry(parent, name, subdirKind string) bool {
@@ -309,29 +182,6 @@ func manifestIdentity(m Manifest, dirCommit, subdirKind string) (commit, kind st
 	return commit, kind
 }
 
-func hasNonRelocatableManifestSymlink(dir string) bool {
-	mPath := filepath.Join(dir, "manifest.json")
-	info, err := os.Lstat(mPath)
-	if err != nil || info.Mode()&os.ModeSymlink == 0 {
-		return false
-	}
-	// os.Root resolves manifest.json and every intermediate symlink strictly
-	// beneath dir at every step, rejecting absolute links and relative links
-	// that escape and re-enter the runtime (e.g. "../release/meta/manifest.json").
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return true
-	}
-	defer func() { _ = root.Close() }()
-	f, err := root.Open("manifest.json")
-	if err != nil {
-		return true
-	}
-	st, serr := f.Stat()
-	_ = f.Close()
-	return serr != nil || !st.Mode().IsRegular()
-}
-
 func readRegularRuntimeManifest(dir string) (Manifest, bool) {
 	info, err := os.Lstat(dir)
 	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
@@ -339,27 +189,7 @@ func readRegularRuntimeManifest(dir string) (Manifest, bool) {
 	}
 	mPath := filepath.Join(dir, "manifest.json")
 	mInfo, err := os.Lstat(mPath)
-	if err != nil {
-		return Manifest{}, false
-	}
-	if mInfo.Mode()&os.ModeSymlink != 0 {
-		if hasNonRelocatableManifestSymlink(dir) {
-			return Manifest{}, false
-		}
-		realDir, err := filepath.EvalSymlinks(dir)
-		if err != nil {
-			return Manifest{}, false
-		}
-		resolved, err := resolveContainedPath(realDir, "manifest.json")
-		if err != nil {
-			return Manifest{}, false
-		}
-		rInfo, err := os.Lstat(resolved)
-		if err != nil || !rInfo.Mode().IsRegular() {
-			return Manifest{}, false
-		}
-		mPath = resolved
-	} else if !mInfo.Mode().IsRegular() {
+	if err != nil || !mInfo.Mode().IsRegular() {
 		return Manifest{}, false
 	}
 	m, err := readManifest(mPath)
@@ -412,20 +242,6 @@ func recoverReplacementsInDir(parent, subdirKind string, ignoreReadDirErr bool) 
 	var errs []error
 	for _, entry := range entries {
 		name := entry.Name()
-		if isOrphanRemoveStagingEntry(parent, name) {
-			orphan := filepath.Join(parent, name)
-			if rmErr := cleanupStagedRuntimeDir(orphan, orphan+runtimeStagingMarkerSuffix); rmErr != nil {
-				errs = append(errs, fmt.Errorf("clean orphaned runtime staging %s: %w", orphan, rmErr))
-			}
-			continue
-		}
-		if isOrphanStagingMarkerEntry(parent, name) {
-			marker := filepath.Join(parent, name)
-			if rmErr := os.Remove(marker); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
-				errs = append(errs, fmt.Errorf("clean orphaned runtime staging marker %s: %w", marker, rmErr))
-			}
-			continue
-		}
 		if !strings.HasSuffix(name, replaceBackupSuffix) {
 			continue
 		}
@@ -473,120 +289,4 @@ func recoverReplacementsInDir(parent, subdirKind string, ignoreReadDirErr bool) 
 		}
 	}
 	return errors.Join(errs...)
-}
-
-// removeAmbiguousRuntime handles removing a damaged runtime directory whose
-// manifest is unreadable (so List omits it) while its .replace.tmp backup
-// identifies the commit. Caller holds the runtime directory lock.
-func removeAmbiguousRuntime(cfg, current *config.Config, want string) (*Installed, bool, error) {
-	kind, commit, hasKind := strings.Cut(want, "/")
-	if !hasKind {
-		commit = want
-		kind = DefaultKind
-	}
-	if !isSafeRuntimeSegment(commit) || (hasKind && !isSafeRuntimeSegment(kind)) {
-		return nil, false, nil
-	}
-	realRoot, err := filepath.EvalSymlinks(cfg.RuntimesDir())
-	if err != nil {
-		return nil, false, nil
-	}
-	parentDir := cfg.RuntimesDir()
-	if hasKind && !strings.EqualFold(kind, DefaultKind) {
-		parentDir = filepath.Join(cfg.RuntimesDir(), kind)
-		pInfo, pErr := os.Lstat(parentDir)
-		if pErr != nil || !pInfo.IsDir() || pInfo.Mode()&os.ModeSymlink != 0 {
-			return nil, false, nil
-		}
-		realParent, rpErr := filepath.EvalSymlinks(parentDir)
-		if rpErr != nil {
-			return nil, false, nil
-		}
-		rel, rErr := filepath.Rel(realRoot, realParent)
-		if rErr != nil || !filepath.IsLocal(rel) || rel == "." {
-			return nil, false, nil
-		}
-	}
-	subdirKind := ""
-	if hasKind && !strings.EqualFold(kind, DefaultKind) {
-		subdirKind = kind
-	}
-	targetDir := filepath.Join(parentDir, commit)
-	backupDir := targetDir + replaceBackupSuffix
-	bm, ok := validateRuntimeDirForIdentity(backupDir, commit, subdirKind)
-	if !ok {
-		return nil, false, nil
-	}
-	_, effKind := manifestIdentity(bm, commit, subdirKind)
-	if hasKind {
-		if !strings.EqualFold(effKind, kind) {
-			return nil, false, nil
-		}
-	} else if effKind != DefaultKind {
-		return nil, false, nil
-	}
-	tInfo, tErr := os.Lstat(targetDir)
-	if tErr != nil || !tInfo.IsDir() || tInfo.Mode()&os.ModeSymlink != 0 {
-		return nil, false, nil
-	}
-	if tm, merr := readManifest(filepath.Join(targetDir, "manifest.json")); merr == nil {
-		// Apply List's exact identity rules so an active runtime under another
-		// kind or commit can never be removed through this ambiguous path.
-		tCommit, tKind := manifestIdentity(tm, commit, subdirKind)
-		if tCommit != commit || !strings.EqualFold(tKind, effKind) {
-			return nil, false, nil
-		}
-	}
-	realBackup, rbErr := filepath.EvalSymlinks(backupDir)
-	if rbErr != nil {
-		return nil, false, nil
-	}
-	if rel, rErr := filepath.Rel(realRoot, realBackup); rErr != nil || !filepath.IsLocal(rel) || rel == "." {
-		return nil, false, nil
-	}
-	realTarget, rtErr := filepath.EvalSymlinks(targetDir)
-	if rtErr != nil {
-		return nil, false, nil
-	}
-	if rel, rErr := filepath.Rel(realRoot, realTarget); rErr != nil || !filepath.IsLocal(rel) || rel == "." {
-		return nil, false, nil
-	}
-
-	selected := strings.TrimPrefix(current.ActiveRuntime, DefaultKind+"/")
-	multiState, err := LoadMultiKindState(current)
-	if err != nil {
-		return nil, true, err
-	}
-	kindSelected := multiState.ActiveForKind(effKind)
-	if (kindSelected != "" && (kindSelected == commit || kindSelected == effKind+"/"+commit)) ||
-		(effKind == DefaultKind && (selected == commit || selected == commit+wire2Suffix)) {
-		return nil, true, fmt.Errorf("%w: %s", ErrRemoveActive, commit)
-	}
-	// Stage backup out of the .replace.tmp recovery namespace BEFORE staging
-	// targetDir so a crash between the two renames can never resurrect it.
-	backupStage, backupMarker, err := stageRuntimeDir(backupDir, "backup")
-	if err != nil {
-		return nil, true, fmt.Errorf("%w: %v", ErrRuntimeInUse, err)
-	}
-	targetStage, targetMarker, err := stageRuntimeDir(targetDir, "remove")
-	if err != nil {
-		rbErr := rollbackStagedRuntimeDir(backupStage, backupMarker, backupDir)
-		return nil, true, errors.Join(fmt.Errorf("%w: %v", ErrRuntimeInUse, err), rbErr)
-	}
-	if err := cleanupStagedRuntimeDir(targetStage, targetMarker); err != nil {
-		rb1 := rollbackStagedRuntimeDir(targetStage, targetMarker, targetDir)
-		rb2 := rollbackStagedRuntimeDir(backupStage, backupMarker, backupDir)
-		return nil, true, errors.Join(fmt.Errorf("%w: %v", ErrRuntimeInUse, err), rb1, rb2)
-	}
-	if err := cleanupStagedRuntimeDir(backupStage, backupMarker); err != nil {
-		return nil, true, fmt.Errorf("%w: %v", ErrRuntimeInUse, err)
-	}
-	snap := DefaultKindRegistry().Snapshot()
-	return &Installed{
-		Kind:     effKind,
-		Commit:   commit,
-		Dir:      targetDir,
-		Manifest: bm,
-		Spec:     specForKindWith(snap, effKind),
-	}, true, nil
 }

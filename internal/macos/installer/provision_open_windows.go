@@ -25,18 +25,6 @@ type winFileDispositionInfo struct {
 	DeleteFile byte
 }
 
-func lockProvisionRoot(_ *os.Root) (func(), error) {
-	return func() {}, nil
-}
-
-func hasStaleStagedProvisionFilesInRoot(_ *os.Root, _ string) bool {
-	return false
-}
-
-func checkUnverifiedStagedProvisionFilesInRoot(_ *os.Root, _ string) error {
-	return nil
-}
-
 func validateWindowsRegularHandle(h windows.Handle, f *os.File) (os.FileInfo, error) {
 	var info windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
@@ -117,11 +105,11 @@ func clearReadOnlyNoFollowWindows(fullPath string) error {
 	)
 }
 
-func openProvisionRegularForWipe(root *os.Root, vmDir, name string) (*os.File, os.FileInfo, string, error) {
+func openProvisionRegularForWipe(root *os.Root, vmDir, name string) (*os.File, os.FileInfo, error) {
 	fullPath := filepath.Join(pinnedDirPathWindows(root, vmDir), name)
 	p16, err := windows.UTF16PtrFromString(fullPath)
 	if err != nil {
-		return nil, nil, "", err
+		return nil, nil, err
 	}
 	openExclusive := func() (windows.Handle, error) {
 		// Open exclusively with DELETE access and FILE_FLAG_OPEN_REPARSE_POINT
@@ -141,7 +129,7 @@ func openProvisionRegularForWipe(root *os.Root, vmDir, name string) (*os.File, o
 	if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 		if cerr := clearReadOnlyNoFollowWindows(fullPath); cerr != nil {
 			if errors.Is(cerr, errProvisionSymlink) || errors.Is(cerr, errProvisionNotRegular) {
-				return nil, nil, "", cerr
+				return nil, nil, cerr
 			}
 		} else {
 			h, err = openExclusive()
@@ -150,45 +138,27 @@ func openProvisionRegularForWipe(root *os.Root, vmDir, name string) (*os.File, o
 	if err != nil {
 		if st, lerr := root.Lstat(name); lerr == nil {
 			if st.Mode()&os.ModeSymlink != 0 {
-				return nil, nil, "", errProvisionSymlink
+				return nil, nil, errProvisionSymlink
 			}
 			if !st.Mode().IsRegular() {
-				return nil, nil, "", errProvisionNotRegular
+				return nil, nil, errProvisionNotRegular
 			}
-			// The entry still exists in the pinned root handle (for example if
-			// vmDir was concurrently renamed after resolving its path); return
-			// an error that does NOT unwrap to os.ErrNotExist so the caller
-			// preserves the wipe-pending marker instead of treating it as gone.
-			return nil, nil, "", fmt.Errorf("provisioning image exists in pinned directory but path open failed: %v", err)
+			return nil, nil, fmt.Errorf("provisioning image exists in pinned directory but path open failed: %v", err)
 		} else if errors.Is(lerr, os.ErrNotExist) {
-			return nil, nil, "", os.ErrNotExist
+			return nil, nil, os.ErrNotExist
 		}
-		return nil, nil, "", err
+		return nil, nil, err
 	}
 	f := os.NewFile(uintptr(h), fullPath)
 	st, verr := validateWindowsRegularHandle(h, f)
 	if verr != nil {
 		_ = f.Close()
-		return nil, nil, "", verr
+		return nil, nil, verr
 	}
-	return f, st, name, nil
+	return f, st, nil
 }
 
-func abortWipeProvisionFile(_ *os.Root, f *os.File, _, _ string) {
-	if f != nil {
-		_ = f.Close()
-	}
-}
-
-func wipeStaleStagedProvisionFiles(_ *os.Root, _ string) error {
-	return nil
-}
-
-func hasStaleStagedProvisionFiles(_ string) bool {
-	return false
-}
-
-func removeWipedProvisionFile(_ *os.Root, f *os.File, _ os.FileInfo, _ string) error {
+func removeWipedProvisionFile(_ *os.Root, f *os.File, _ string) error {
 	disp := winFileDispositionInfo{DeleteFile: 1}
 	if err := windows.SetFileInformationByHandle(
 		windows.Handle(f.Fd()),

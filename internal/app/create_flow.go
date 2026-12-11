@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/control"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/host"
@@ -349,8 +348,6 @@ func (a *App) PrepareVMProvision(name string, req ProvisionRequest) error {
 		return err
 	}
 	ctx := a.baseCtx()
-	// Acquire per-VM Guest Tools lock BEFORE the delete registry lock to match
-	// deleteVMWithGuestTools's lock order and prevent lock-order inversion.
 	unlockGT := a.lockGuestToolsVM(name)
 	defer unlockGT()
 	unlockReg, err := c.LockDeleteRegistry(ctx)
@@ -369,131 +366,7 @@ func (a *App) PrepareVMProvision(name string, req ProvisionRequest) error {
 		return fmt.Errorf("cannot overwrite existing REIMSPROV while VM %q is %s; stop the VM first", det.Name, det.State)
 	}
 	req.Password = password
-	return a.prepareVMProvisionForDir(det.Name, det.Directory, req)
-}
-
-func (a *App) prepareVMProvisionForDriver(driverID, name string, guard *controlResumeGuard, req ProvisionRequest) error {
-	openVerifiedRoot := func(actual string) (*os.Root, error) {
-		root, err := os.OpenRoot(actual)
-		if err != nil {
-			if guard != nil && strings.TrimSpace(guard.vmDir) != "" {
-				return nil, fmt.Errorf("%w: open VM %q directory: %v", control.ErrHostNotReady, name, err)
-			}
-			return nil, err
-		}
-		if guard != nil && strings.TrimSpace(guard.vmDir) != "" {
-			if !sameVMRootIdentity(guard.vmDirInfo, root) {
-				_ = root.Close()
-				return nil, fmt.Errorf("%w: VM %q directory changed while staging provisioning media", control.ErrHostNotReady, name)
-			}
-		}
-		return root, nil
-	}
-	if driverID == "" || driverID == driver.BuiltinReimsMacOSDriverID {
-		password := req.Password
-		req.Password = ""
-		defer func() { password = "" }()
-		if err := a.requireMacOSEnabled(); err != nil {
-			return err
-		}
-		c, err := a.client()
-		if err != nil {
-			return err
-		}
-		ctx := a.baseCtx()
-		unlockGT := a.lockGuestToolsVM(name)
-		defer unlockGT()
-		unlockReg, err := c.LockDeleteRegistry(ctx)
-		if err != nil {
-			return err
-		}
-		defer unlockReg()
-		if err := a.verifyControlResumeGuard(guard); err != nil {
-			return err
-		}
-		det, err := c.Show(ctx, name)
-		if err != nil {
-			return err
-		}
-		if strings.TrimSpace(det.Directory) == "" {
-			return fmt.Errorf("VM %q directory is unavailable", name)
-		}
-		root, err := openVerifiedRoot(det.Directory)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = root.Close() }()
-		if (det.State == "running" || det.State == "paused") && installer.HasProvisionImage(det.Directory) {
-			return fmt.Errorf("cannot overwrite existing REIMSPROV while VM %q is %s; stop the VM first", det.Name, det.State)
-		}
-		req.Password = password
-		return a.prepareVMProvisionForRoot(root, det.Name, det.Directory, req)
-	}
-	unlockGT := a.lockGuestToolsVM(name)
-	defer unlockGT()
-	if err := a.verifyControlResumeGuard(guard); err != nil {
-		return err
-	}
-	fresh, err := a.resolveVMInfoContext(a.baseCtx(), driverID, name)
-	if err != nil {
-		return err
-	}
-	if strings.TrimSpace(fresh.Directory) == "" {
-		return fmt.Errorf("VM %q directory is unavailable", name)
-	}
-	root, err := openVerifiedRoot(fresh.Directory)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = root.Close() }()
-	if (fresh.State == "running" || fresh.State == "paused") && installer.HasProvisionImage(fresh.Directory) {
-		return fmt.Errorf("cannot overwrite existing REIMSPROV while VM %q is %s; stop the VM first", fresh.Name, fresh.State)
-	}
-	return a.prepareVMProvisionForRoot(root, fresh.Name, fresh.Directory, req)
-}
-
-func statDirIdentity(dir string) os.FileInfo {
-	f, err := os.Open(dir)
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return nil
-	}
-	// Materialize OS file ID eagerly so later os.SameFile calls compare the
-	// original directory incarnation rather than re-opening the path.
-	_ = os.SameFile(info, info)
-	return info
-}
-
-func sameVMDirIdentity(expected os.FileInfo, actualDir string) bool {
-	if expected == nil {
-		return false
-	}
-	actual := statDirIdentity(actualDir)
-	if actual == nil {
-		return false
-	}
-	return os.SameFile(expected, actual)
-}
-
-func sameVMRootIdentity(expected os.FileInfo, root *os.Root) bool {
-	if expected == nil || root == nil {
-		return false
-	}
-	dirFile, err := root.Open(".")
-	if err != nil {
-		return false
-	}
-	defer dirFile.Close()
-	actual, err := dirFile.Stat()
-	if err != nil {
-		return false
-	}
-	_ = os.SameFile(actual, actual)
-	return os.SameFile(expected, actual)
+	return a.prepareVMProvisionForDirLocked(det.Name, det.Directory, req)
 }
 
 func (a *App) hasVMProvisionDir(vmDir string) bool {
@@ -509,15 +382,12 @@ func (a *App) writeProvisionReadyMarker(vmDir string) {
 }
 
 func (a *App) prepareVMProvisionForDir(vmName, vmDir string, req ProvisionRequest) error {
-	root, err := os.OpenRoot(vmDir)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = root.Close() }()
-	return a.prepareVMProvisionForRoot(root, vmName, vmDir, req)
+	unlock := a.lockGuestToolsVM(vmName)
+	defer unlock()
+	return a.prepareVMProvisionForDirLocked(vmName, vmDir, req)
 }
 
-func (a *App) prepareVMProvisionForRoot(root *os.Root, vmName, vmDir string, req ProvisionRequest) error {
+func (a *App) prepareVMProvisionForDirLocked(vmName, vmDir string, req ProvisionRequest) error {
 	password := req.Password
 	req.Password = ""
 	defer func() { password = "" }()
@@ -536,7 +406,7 @@ func (a *App) prepareVMProvisionForRoot(root *os.Root, vmName, vmDir string, req
 	installTools := req.InstallGuestTools == nil || *req.InstallGuestTools
 	if installTools {
 		if srv, port, gerr := a.ensureGuestToolsBridge(); gerr == nil && port > 0 {
-			gtCfg, cfgErr := guesttools.LoadOrCreateVMConfigInRoot(root, vmName, a.vmSharedDir(vmName), port)
+			gtCfg, cfgErr := guesttools.LoadOrCreateVMConfig(vmDir, vmName, a.vmSharedDir(vmName), port)
 			if cfgErr == nil && srv != nil {
 				validated, _ := a.validatedShareConfig(gtCfg)
 				srv.RegisterVM(validated)
@@ -559,7 +429,7 @@ func (a *App) prepareVMProvisionForRoot(root *os.Root, vmName, vmDir string, req
 		}
 	}
 
-	if _, err := installer.BuildProvisionDiskImageInRoot(root, vmDir, cfg); err != nil {
+	if _, err := installer.BuildProvisionDiskImage(vmDir, cfg); err != nil {
 		return err
 	}
 	a.emitVMLog(vmName, "Prepared offline macOS provisioning disk (REIMSPROV) for "+vmName+".")

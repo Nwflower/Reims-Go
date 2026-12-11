@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 0,
+  "authors": ["Forensax"],
+  "zh": "修复 Intel macOS 虚拟机的 QCOW2 磁盘信息带有格式和控制器时，恢复点入口不显示的问题。",
+  "en": "Show restore points for Intel macOS VMs when the QCOW2 disk description includes the format and controller."
+}

@@ -1,6 +1,6 @@
-import type { InstalledRuntime, VMEndpoint, VMInfo, VMListItem } from '../types'
+import type { InstalledRuntime, VMDetail, VMEndpoint, VMInfo, VMListItem } from '../types'
 
-// Guest family, driver capabilities and endpoint ordering for non-macOS guests.
+// Guest family, driver capabilities and endpoint ordering.
 // Everything here is pure so node:test can load it (scripts/test-endpoints.mjs).
 
 const BUILTIN_MACOS_DRIVER = 'builtin.driver.reims-macos'
@@ -18,6 +18,13 @@ const GUEST_FAMILIES: readonly string[] = ['macos', 'linux', 'windows', 'android
 /** The builtin macOS driver (or a legacy VM entry without a driver id). */
 export function isMacOSDriver(driverID?: string | null): boolean {
   return !driverID || driverID === BUILTIN_MACOS_DRIVER
+}
+
+export function canShowMacOSRestorePoints(detail: Pick<VMDetail, 'disk' | 'has_installer' | 'recovery_mode'> | null): boolean {
+  if (!detail || detail.has_installer || detail.recovery_mode) return false
+  // reims-ctl appends the format and controller to the disk path for display.
+  const diskPath = (detail.disk ?? '').trim().replace(/ \([^()]*\)$/, '').trim()
+  return /\.qcow2$/i.test(diskPath)
 }
 
 interface GuestRef {

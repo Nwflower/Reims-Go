@@ -13,6 +13,7 @@ import React, { Suspense, lazy, useEffect, useId, useRef, useState } from 'react
 import { I18nKey, t } from '../i18n'
 import { hasVisibleDialog } from '../lib/dialogState'
 import {
+  canShowMacOSRestorePoints,
   defaultEndpointAction,
   endpointKey,
   guestFamilyOf,
@@ -258,9 +259,8 @@ export const VMPage: React.FC<Props> = ({
 
   const ssh = useSSHAccess({ locale, driverID, name, enabled: isMacOSDriver, onToast, onError })
 
-  const isQcow2 = !!detail && /\.qcow2$/i.test(detail.disk ?? '')
   const showSnapshots = isMacOSDriver
-    ? !!detail && !detail.has_installer && !detail.recovery_mode && isQcow2
+    ? canShowMacOSRestorePoints(detail)
     : features.snapshot && state !== 'broken' && state !== 'driver_unavailable'
 
   const gtConnected = !!(stats?.guest_tools_connected ?? detail?.guest_tools_connected)

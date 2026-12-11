@@ -23,6 +23,20 @@ test('capability helpers read the capability list only', () => {
   assert.equal(lib.isHosted(['qmp']), false)
 })
 
+test('macOS restore points are available for decorated and plain QCOW2 disk paths', () => {
+  const vm = { disk: 'disk.qcow2 (qcow2, NVMe)', has_installer: false, recovery_mode: false }
+  assert.equal(lib.canShowMacOSRestorePoints(vm), true)
+  assert.equal(lib.canShowMacOSRestorePoints({ ...vm, disk: 'Test Disk (Mac).QCOW2' }), true)
+  assert.equal(lib.canShowMacOSRestorePoints({ ...vm, disk: 'disk.raw (raw, NVMe)' }), false)
+})
+
+test('macOS restore points require details, no attached installer, and no recovery mode', () => {
+  const vm = { disk: 'disk.qcow2 (qcow2, NVMe)', has_installer: false, recovery_mode: false }
+  assert.equal(lib.canShowMacOSRestorePoints(null), false)
+  assert.equal(lib.canShowMacOSRestorePoints({ ...vm, has_installer: true }), false)
+  assert.equal(lib.canShowMacOSRestorePoints({ ...vm, recovery_mode: true }), false)
+})
+
 test('the primary endpoint is the highest-priority ready one', () => {
   assert.deepEqual([...lib.ENDPOINT_PRIORITY], ['vmconnect', 'rdp', 'wsl', 'ssh', 'adb'])
   const all = [ep('adb'), ep('ssh'), ep('wsl'), ep('rdp'), ep('vmconnect')]

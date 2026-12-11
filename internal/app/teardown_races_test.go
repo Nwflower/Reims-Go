@@ -556,3 +556,19 @@ func TestGuardedRollbackPreservesNewGenerationSameKeyGrants(t *testing.T) {
 	default:
 	}
 }
+
+func TestStartGuestToolsServerRejectedAfterShutdown(t *testing.T) {
+	a := &App{cfg: &config.Config{DataRoot: t.TempDir()}}
+	a.shutdown(context.Background())
+
+	srv, port, created, err := a.startGuestToolsServer()
+	if err == nil || srv != nil || port != 0 || created {
+		t.Fatalf("startGuestToolsServer after shutdown = (%v, %d, %v, %v), want error and nil server", srv, port, created, err)
+	}
+	a.mu.Lock()
+	published := a.guestTools
+	a.mu.Unlock()
+	if published != nil {
+		t.Fatal("guestTools server was published after shutdown")
+	}
+}

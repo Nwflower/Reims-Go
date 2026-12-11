@@ -198,30 +198,19 @@ func (a *App) requestHostConfirmGuarded(ctx context.Context, broker *plugin.Brok
 	ch := make(chan ConfirmResolution, 1)
 	a.confirm.dispatchMu.Lock()
 	a.confirm.mu.Lock()
-	if guard != nil {
-		a.mu.Lock()
-		if gerr := a.verifyControlResumeGuardLocked(guard); gerr != nil {
-			a.mu.Unlock()
-			a.confirm.mu.Unlock()
-			a.confirm.dispatchMu.Unlock()
-			return ConfirmResolution{}, gerr
-		}
+	gerr := a.withControlGuardLocked(guard, func() {
 		if a.confirm.pending == nil {
 			a.confirm.pending = map[string]chan ConfirmResolution{}
 		}
 		a.confirm.seq++
 		prompt.ID = fmt.Sprintf("confirm-%d", a.confirm.seq)
 		a.confirm.pending[prompt.ID] = ch
-		a.mu.Unlock()
-	} else {
-		if a.confirm.pending == nil {
-			a.confirm.pending = map[string]chan ConfirmResolution{}
-		}
-		a.confirm.seq++
-		prompt.ID = fmt.Sprintf("confirm-%d", a.confirm.seq)
-		a.confirm.pending[prompt.ID] = ch
-	}
+	})
 	a.confirm.mu.Unlock()
+	if gerr != nil {
+		a.confirm.dispatchMu.Unlock()
+		return ConfirmResolution{}, gerr
+	}
 
 	if emit != nil {
 		emit(prompt)
@@ -541,13 +530,7 @@ func (a *App) authorizeProtectedPhase(ctx context.Context, mgr *plugin.Manager, 
 	// Non-blocking path: trigger at most one in-flight confirmation dialog per (plugin, VM).
 	var inFlightTok uint64
 	a.confirm.mu.Lock()
-	if guard != nil {
-		a.mu.Lock()
-		if gerr := a.verifyControlResumeGuardLocked(guard); gerr != nil {
-			a.mu.Unlock()
-			a.confirm.mu.Unlock()
-			return gerr
-		}
+	gerr := a.withControlGuardLocked(guard, func() {
 		if a.confirm.protectedPhaseInFlight == nil {
 			a.confirm.protectedPhaseInFlight = map[phaseGrantKey]uint64{}
 		}
@@ -556,18 +539,11 @@ func (a *App) authorizeProtectedPhase(ctx context.Context, mgr *plugin.Manager, 
 			inFlightTok = a.confirm.inFlightSeq
 			a.confirm.protectedPhaseInFlight[key] = inFlightTok
 		}
-		a.mu.Unlock()
-	} else {
-		if a.confirm.protectedPhaseInFlight == nil {
-			a.confirm.protectedPhaseInFlight = map[phaseGrantKey]uint64{}
-		}
-		if a.confirm.protectedPhaseInFlight[key] == 0 {
-			a.confirm.inFlightSeq++
-			inFlightTok = a.confirm.inFlightSeq
-			a.confirm.protectedPhaseInFlight[key] = inFlightTok
-		}
-	}
+	})
 	a.confirm.mu.Unlock()
+	if gerr != nil {
+		return gerr
+	}
 
 	if inFlightTok != 0 {
 		go func(tok uint64) {

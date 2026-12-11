@@ -283,9 +283,9 @@ func TestPermissionDenialRestoresOriginalManualInstallGuide(t *testing.T) {
 		waitFor(t, "active session aborted on async denial", func() bool {
 			return !a.hasActiveAgentSession(vmKey)
 		})
-		if !drainWake(a.pollWake) {
-			t.Fatal("async permission denial must wake pollVMs")
-		}
+		waitFor(t, "async permission denial to wake pollVMs", func() bool {
+			return drainWake(a.pollWake)
+		})
 		if !syncGuidesForTest(t.Context(), a, gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) || !gm.HasActive(vmName, pid) {
 			t.Fatal("expected manual install guide restored after async denial")
 		}

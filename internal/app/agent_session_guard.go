@@ -18,25 +18,17 @@ func (a *App) resumeAgentSessionGuarded(pinnedMgr *plugin.Manager, driverID, nam
 	var pluginID string
 	found := false
 	a.sessions.mu.Lock()
-	if guard != nil {
-		a.mu.Lock()
-		if gerr := a.verifyControlResumeGuardLocked(guard); gerr != nil {
-			a.mu.Unlock()
-			a.sessions.mu.Unlock()
-			return gerr
-		}
+	gerr := a.withControlGuardLocked(guard, func() {
 		if sess := a.sessions.active[key]; sess != nil {
 			clearAgentSessionPauseLocked(sess)
 			pluginID = sess.pluginID
 			found = true
 		}
-		a.mu.Unlock()
-	} else if sess := a.sessions.active[key]; sess != nil {
-		clearAgentSessionPauseLocked(sess)
-		pluginID = sess.pluginID
-		found = true
-	}
+	})
 	a.sessions.mu.Unlock()
+	if gerr != nil {
+		return gerr
+	}
 	if !found {
 		return nil
 	}
@@ -83,13 +75,7 @@ func (a *App) stopAgentSessionGuarded(pinnedMgr *plugin.Manager, driverID, name 
 		ov           interface{ Remove(string) }
 	)
 	a.sessions.mu.Lock()
-	if guard != nil {
-		a.mu.Lock()
-		if gerr := a.verifyControlResumeGuardLocked(guard); gerr != nil {
-			a.mu.Unlock()
-			a.sessions.mu.Unlock()
-			return gerr
-		}
+	gerr := a.withControlGuardLocked(guard, func() {
 		sess = a.sessions.active[key]
 		if sess != nil {
 			delete(a.sessions.active, key)
@@ -102,22 +88,11 @@ func (a *App) stopAgentSessionGuarded(pinnedMgr *plugin.Manager, driverID, name 
 		if a.sessions.overlay != nil {
 			ov = a.sessions.overlay
 		}
-		a.mu.Unlock()
-	} else {
-		sess = a.sessions.active[key]
-		if sess != nil {
-			delete(a.sessions.active, key)
-			if sess.ephemeralGrant {
-				a.deleteEphemeralVMAccessTokenLocked(sess.pluginID, key, sess.ephemeralToken)
-			}
-		}
-		completedEnt, hadCompleted = a.sessions.completedOverlays[key]
-		delete(a.sessions.completedOverlays, key)
-		if a.sessions.overlay != nil {
-			ov = a.sessions.overlay
-		}
-	}
+	})
 	a.sessions.mu.Unlock()
+	if gerr != nil {
+		return gerr
+	}
 
 	if sess != nil && sess.phaseToken != 0 {
 		a.revokeProtectedPhaseGuarded(pinnedMgr, sess.pluginID, key, "user_stopped", sess.phaseToken, guard)

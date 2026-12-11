@@ -171,6 +171,10 @@ func (a *App) buildGuestToolsImage(vmName, vmDir string) error {
 // reports whether this call made a new server.
 func (a *App) startGuestToolsServer() (srv *guesttools.Server, port int, created bool, err error) {
 	a.mu.Lock()
+	if a.shell.shuttingDown {
+		a.mu.Unlock()
+		return nil, 0, false, errors.New("host is shutting down")
+	}
 	srv = a.guestTools
 	if srv == nil {
 		if a.pluginMgr != nil {
@@ -200,6 +204,18 @@ func (a *App) startGuestToolsServer() (srv *guesttools.Server, port int, created
 	port, err = srv.Start(guesttools.DefaultPort)
 	if err != nil {
 		return nil, 0, created, err
+	}
+	a.mu.Lock()
+	shuttingDown := a.shell.shuttingDown
+	if shuttingDown && a.guestTools == srv {
+		a.guestTools = nil
+	}
+	a.mu.Unlock()
+	if shuttingDown {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = srv.Close(shutCtx)
+		cancel()
+		return nil, 0, false, errors.New("host is shutting down")
 	}
 	return srv, port, created, nil
 }

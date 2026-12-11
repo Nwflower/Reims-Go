@@ -110,6 +110,24 @@ func (a *App) verifyControlResumeGuard(guard *controlResumeGuard) error {
 	return a.verifyControlResumeGuardLocked(guard)
 }
 
+// withControlGuardLocked runs fn directly when guard is nil, or verifies guard
+// under App.mu before running fn while App.mu remains held. Callers that
+// already hold sessions.mu and/or confirm.mu preserve the global lock order
+// (sessions.mu -> confirm.mu -> App.mu).
+func (a *App) withControlGuardLocked(guard *controlResumeGuard, fn func()) error {
+	if guard == nil {
+		fn()
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := a.verifyControlResumeGuardLocked(guard); err != nil {
+		return err
+	}
+	fn()
+	return nil
+}
+
 // grantEphemeralVMAccessGuarded atomically verifies guard, writes a
 // generation-pinned ephemeral VM access grant, and updates any active session
 // owned by pluginID on vmKey inside the same sessions.mu -> App.mu critical
@@ -157,17 +175,13 @@ func (a *App) writeEphemeralVMAccessLocked(pluginID, vmKey string, controlGen ui
 func (a *App) revokeEphemeralVMAccessGuarded(pluginID, vmKey string, token uint64, guard *controlResumeGuard) {
 	a.sessions.mu.Lock()
 	defer a.sessions.mu.Unlock()
-	if token == 0 && guard != nil {
-		a.mu.Lock()
-		if a.verifyControlResumeGuardLocked(guard) != nil {
-			a.mu.Unlock()
-			return
-		}
-		a.deleteEphemeralVMAccessTokenLocked(pluginID, vmKey, 0)
-		a.mu.Unlock()
-		return
+	var effectiveGuard *controlResumeGuard
+	if token == 0 {
+		effectiveGuard = guard
 	}
-	a.deleteEphemeralVMAccessTokenLocked(pluginID, vmKey, token)
+	_ = a.withControlGuardLocked(effectiveGuard, func() {
+		a.deleteEphemeralVMAccessTokenLocked(pluginID, vmKey, token)
+	})
 }
 
 func (a *App) deleteEphemeralVMAccessTokenLocked(pluginID, vmKey string, token uint64) {
@@ -365,16 +379,11 @@ func (a *App) revokeProtectedPhaseGuarded(pinnedMgr *plugin.Manager, pluginID, v
 	}
 	revoked := false
 	a.confirm.mu.Lock()
-	if token == 0 && guard != nil {
-		a.mu.Lock()
-		if a.verifyControlResumeGuardLocked(guard) == nil {
-			if g, ok := a.confirm.protectedPhaseGrants[key]; ok {
-				delete(a.confirm.protectedPhaseGrants, key)
-				revoked = !g.denied
-			}
-		}
-		a.mu.Unlock()
-	} else {
+	var effectiveGuard *controlResumeGuard
+	if token == 0 {
+		effectiveGuard = guard
+	}
+	_ = a.withControlGuardLocked(effectiveGuard, func() {
 		if broker == nil && guard == nil {
 			a.mu.Lock()
 			if a.pluginMgr != nil {
@@ -386,7 +395,7 @@ func (a *App) revokeProtectedPhaseGuarded(pinnedMgr *plugin.Manager, pluginID, v
 			delete(a.confirm.protectedPhaseGrants, key)
 			revoked = !g.denied
 		}
-	}
+	})
 	a.confirm.mu.Unlock()
 	if revoked && broker != nil {
 		broker.Audit(pluginID, "PHASE_AUTH_REVOKED", vmKey+" "+reason)
@@ -400,27 +409,8 @@ func (a *App) revokeProtectedPhaseForVMGuarded(pinnedMgr *plugin.Manager, vmKey,
 	}
 	var revoked []protectedPhaseGrant
 	a.confirm.mu.Lock()
-	if guard != nil {
-		a.mu.Lock()
-		if a.verifyControlResumeGuardLocked(guard) != nil {
-			a.mu.Unlock()
-			a.confirm.mu.Unlock()
-			return
-		}
-		for k, g := range a.confirm.protectedPhaseGrants {
-			if k.vmKey == vmKey {
-				revoked = append(revoked, g)
-				delete(a.confirm.protectedPhaseGrants, k)
-			}
-		}
-		for k := range a.confirm.protectedPhaseInFlight {
-			if k.vmKey == vmKey {
-				delete(a.confirm.protectedPhaseInFlight, k)
-			}
-		}
-		a.mu.Unlock()
-	} else {
-		if broker == nil {
+	err := a.withControlGuardLocked(guard, func() {
+		if broker == nil && guard == nil {
 			a.mu.Lock()
 			if a.pluginMgr != nil {
 				broker = a.pluginMgr.Broker()
@@ -438,8 +428,11 @@ func (a *App) revokeProtectedPhaseForVMGuarded(pinnedMgr *plugin.Manager, vmKey,
 				delete(a.confirm.protectedPhaseInFlight, k)
 			}
 		}
-	}
+	})
 	a.confirm.mu.Unlock()
+	if err != nil {
+		return
+	}
 	if broker != nil {
 		for _, g := range revoked {
 			if !g.denied {

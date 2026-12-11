@@ -420,6 +420,12 @@ func TestHostDownloadProductionWrapperChargesSingleRateToken(t *testing.T) {
 	if _, err := startHandler(context.Background(), rawOK); err != nil {
 		t.Fatalf("120th call with url + sha256_url failed (double-charged?): %v", err)
 	}
+	t.Cleanup(func() {
+		a.tasks.mgr.cancelAll()
+		waitFor(t, "background download to stop before TempDir cleanup", func() bool {
+			return !a.tasks.mgr.hasRunningDownload()
+		})
+	})
 	prompted := false
 	a.confirm.emit = func(p ConfirmPrompt) {
 		prompted = true

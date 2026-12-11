@@ -322,46 +322,31 @@ func (a *App) hasActiveAgentSessionOwnedBy(vmKey, pluginID string) bool {
 }
 
 func (a *App) startAutoInstallSessionWatchGuarded(vmKey, pluginID string, guard *controlResumeGuard) (context.Context, uint64, bool) {
-	var prevCancel context.CancelFunc
+	var (
+		prevCancel context.CancelFunc
+		wctx       context.Context
+		gen        uint64
+		ok         bool
+	)
 	a.sessions.mu.Lock()
-	if guard != nil {
-		a.mu.Lock()
-		if a.verifyControlResumeGuardLocked(guard) != nil {
-			a.mu.Unlock()
-			a.sessions.mu.Unlock()
-			return nil, 0, false
-		}
+	gerr := a.withControlGuardLocked(guard, func() {
 		sess := a.sessions.active[vmKey]
 		if sess == nil || (pluginID != "" && sess.pluginID != pluginID) {
-			a.mu.Unlock()
-			a.sessions.mu.Unlock()
-			return nil, 0, false
+			return
 		}
 		prevCancel = sess.watchCancel
 		a.sessions.nextWatchID++
-		gen := a.sessions.nextWatchID
+		gen = a.sessions.nextWatchID
 		sess.watchGen = gen
-		wctx, wcancel := context.WithCancel(sess.ctx)
+		var wcancel context.CancelFunc
+		wctx, wcancel = context.WithCancel(sess.ctx)
 		sess.watchCancel = wcancel
-		a.mu.Unlock()
-		a.sessions.mu.Unlock()
-		if prevCancel != nil {
-			prevCancel()
-		}
-		return wctx, gen, true
-	}
-	sess := a.sessions.active[vmKey]
-	if sess == nil || (pluginID != "" && sess.pluginID != pluginID) {
-		a.sessions.mu.Unlock()
+		ok = true
+	})
+	a.sessions.mu.Unlock()
+	if gerr != nil || !ok {
 		return nil, 0, false
 	}
-	prevCancel = sess.watchCancel
-	a.sessions.nextWatchID++
-	gen := a.sessions.nextWatchID
-	sess.watchGen = gen
-	wctx, wcancel := context.WithCancel(sess.ctx)
-	sess.watchCancel = wcancel
-	a.sessions.mu.Unlock()
 	if prevCancel != nil {
 		prevCancel()
 	}

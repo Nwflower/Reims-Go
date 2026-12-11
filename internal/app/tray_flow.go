@@ -12,6 +12,12 @@ import (
 )
 
 func (a *App) startTray() {
+	a.mu.Lock()
+	shuttingDown := a.shell.shuttingDown
+	a.mu.Unlock()
+	if shuttingDown {
+		return
+	}
 	mgr, err := tray.Start(a.shell.trayIcon, "Reims-Go", tray.Callbacks{
 		OnShow: func() {
 			a.showMainWindow()
@@ -81,8 +87,17 @@ func (a *App) startTray() {
 		return
 	}
 	a.mu.Lock()
+	if a.shell.shuttingDown {
+		a.mu.Unlock()
+		mgr.Close()
+		return
+	}
+	prev := a.shell.trayMgr
 	a.shell.trayMgr = mgr
 	a.mu.Unlock()
+	if prev != nil && prev != mgr {
+		prev.Close()
+	}
 }
 
 // Runs a command picked from the tray menu. Because the main window may be

@@ -34,19 +34,13 @@ func (a *App) handlePluginPermissionDeniedForVMGuarded(mgr *plugin.Manager, plug
 		ov             interface{ Remove(string) }
 	)
 	a.sessions.mu.Lock()
-	if guard != nil {
-		a.mu.Lock()
-		if a.verifyControlResumeGuardLocked(guard) != nil {
-			a.mu.Unlock()
-			a.sessions.mu.Unlock()
-			return
-		}
+	gerr := a.withControlGuardLocked(guard, func() {
 		sess, otherActive, otherCompleted, ov = a.detachDeniedSessionLocked(pluginID, vmKey)
-		a.mu.Unlock()
-	} else {
-		sess, otherActive, otherCompleted, ov = a.detachDeniedSessionLocked(pluginID, vmKey)
-	}
+	})
 	a.sessions.mu.Unlock()
+	if gerr != nil {
+		return
+	}
 
 	a.finalizePermissionDeniedSession(mgr, sess, ov, vmKey, driverID, vmName, reason, otherActive, otherCompleted, true, guard)
 }

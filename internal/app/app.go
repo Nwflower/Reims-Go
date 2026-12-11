@@ -215,6 +215,12 @@ func (a *App) startup(ctx context.Context) {
 }
 
 func (a *App) startIMEBridge() {
+	a.mu.Lock()
+	shuttingDown := a.shell.shuttingDown
+	a.mu.Unlock()
+	if shuttingDown {
+		return
+	}
 	bridge, err := host.StartIMEBridge(func(target host.IMETarget, text string) {
 		go a.injectRemoteText(target.VMName, target.VMDir, text)
 	})
@@ -223,8 +229,17 @@ func (a *App) startIMEBridge() {
 		return
 	}
 	a.mu.Lock()
+	if a.shell.shuttingDown {
+		a.mu.Unlock()
+		bridge.Close()
+		return
+	}
+	prev := a.shell.imeBridge
 	a.shell.imeBridge = bridge
 	a.mu.Unlock()
+	if prev != nil && prev != bridge {
+		prev.Close()
+	}
 }
 
 func (a *App) beforeClose(ctx context.Context) bool {

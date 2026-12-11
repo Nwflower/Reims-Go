@@ -128,7 +128,13 @@ func LockDataRootSelections(ctx context.Context, source, target string) (func(),
 	if source == "" || dataroot.SamePath(source, target) {
 		return rt.LockSelection(ctx, target)
 	}
-	if strings.ToLower(source) > strings.ToLower(target) {
+	norm := func(p string) string {
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+		return strings.ToLower(filepath.Clean(p))
+	}
+	if norm(source) > norm(target) {
 		source, target = target, source
 	}
 	first, err := rt.LockSelection(ctx, source)

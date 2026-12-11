@@ -11,7 +11,7 @@ export const AREAS = [
   "internal/guesttools",
   "internal/plugin",
   "internal/macos",
-  "internal/host,internal/driver,internal/vmstart,internal/lifecycle,internal/envutil,internal/executil,internal/syncutil",
+  "internal/host,internal/driver,internal/vmstart,internal/lifecycle,internal/service,internal/envutil,internal/executil,internal/syncutil",
   "internal/packetbridge,internal/netproxy,internal/networkmsg,internal/qmp,internal/console,internal/control",
   "internal/runtime,internal/selfupdate,internal/fetch,internal/downloader,internal/datamigrate,internal/cli",
   "frontend/src",

@@ -145,11 +145,12 @@ func TestKindRegistryEndToEndWithListAndControlPath(t *testing.T) {
 	}
 }
 
-func TestActivatePreservesCorruptMultiKindStateWithWarning(t *testing.T) {
+func TestActivateQuarantinesCorruptMultiKindStateAndSelfHeals(t *testing.T) {
 	dir := t.TempDir()
 	cfg := &config.Config{DataRoot: dir, ActiveRuntime: "intel-a"}
 	writeFakeRuntime(t, filepath.Join(cfg.RuntimesDir(), "intel-a"), Manifest{Commit: "intel-a", BuiltAt: "2026-01-01T00:00:00Z"})
 	writeFakeRuntime(t, filepath.Join(cfg.RuntimesDir(), "intel-b"), Manifest{Commit: "intel-b", BuiltAt: "2026-01-02T00:00:00Z"})
+	writeFakeRuntime(t, filepath.Join(cfg.RuntimesDir(), StambhaKind, "arm-1"), Manifest{Commit: "arm-1", Kind: StambhaKind, BuiltAt: "2026-01-02T00:00:00Z"})
 	if err := config.Save("", cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -169,13 +170,31 @@ func TestActivatePreservesCorruptMultiKindStateWithWarning(t *testing.T) {
 		t.Fatalf("ActiveRuntime = %q, want intel-b", cfg.ActiveRuntime)
 	}
 	if len(warnings) == 0 {
-		t.Fatalf("expected warning callback when preserving corrupt %s", MultiKindStateFile)
+		t.Fatalf("expected warning callback when backing up corrupt %s", MultiKindStateFile)
 	}
-	gotRaw, err := os.ReadFile(statePath)
+
+	// Original corrupt bytes must be preserved in a .corrupt-* backup file.
+	backups, err := filepath.Glob(filepath.Join(dir, MultiKindStateFile+".corrupt-*"))
+	if err != nil || len(backups) != 1 {
+		t.Fatalf("expected 1 corrupt backup file, got %v (err=%v)", backups, err)
+	}
+	backupRaw, err := os.ReadFile(backups[0])
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(gotRaw) != string(corruptPayload) {
-		t.Fatalf("corrupt %s was overwritten: got %q, want %q", MultiKindStateFile, string(gotRaw), string(corruptPayload))
+	if string(backupRaw) != string(corruptPayload) {
+		t.Fatalf("corrupt backup mismatch: got %q, want %q", string(backupRaw), string(corruptPayload))
+	}
+
+	// Rebuilt live runtimes-state.json must be healthy so non-default ActivateForKind works again.
+	if err := ActivateForKind(context.Background(), cfg, StambhaKind, "arm-1", nil); err != nil {
+		t.Fatalf("ActivateForKind after self-heal failed: %v", err)
+	}
+	state, err := LoadMultiKindState(cfg)
+	if err != nil {
+		t.Fatalf("LoadMultiKindState after self-heal failed: %v", err)
+	}
+	if state.ActiveForKind(DefaultKind) != "intel-b" || state.ActiveForKind(StambhaKind) != "arm-1" {
+		t.Fatalf("unexpected healed state: %+v", state)
 	}
 }

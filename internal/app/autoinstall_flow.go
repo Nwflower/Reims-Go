@@ -80,6 +80,19 @@ func (a *App) ListAutoInstallers(guestFamily string) []AutoInstallerProviderView
 	return a.listAutoInstallersFrom(mgr, guestFamily)
 }
 
+func providerSupportsGuestFamily(p AutoInstallerProviderView, guestFamily string) bool {
+	if guestFamily == "" || len(p.GuestFamilies) == 0 {
+		return true
+	}
+	for _, fam := range p.GuestFamilies {
+		fam = strings.TrimSpace(fam)
+		if fam == "*" || strings.EqualFold(fam, guestFamily) {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *App) resolveAutoInstallerProviderFrom(mgr *plugin.Manager, pluginID, guestFamily string) (AutoInstallerProviderView, error) {
 	if mgr == nil || mgr.Registry() == nil {
 		return AutoInstallerProviderView{}, errors.New("plugin manager is unavailable")
@@ -88,6 +101,9 @@ func (a *App) resolveAutoInstallerProviderFrom(mgr *plugin.Manager, pluginID, gu
 	if pid != "" {
 		for _, p := range a.listAutoInstallersFrom(mgr, "") {
 			if p.PluginID == pid {
+				if !providerSupportsGuestFamily(p, guestFamily) {
+					return AutoInstallerProviderView{}, fmt.Errorf("auto-installer plugin %q does not support guest family %q", pid, guestFamily)
+				}
 				return p, nil
 			}
 		}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/pkg/atomicfile"
@@ -20,6 +21,8 @@ import (
 const MultiKindStateFile = "runtimes-state.json"
 
 const multiKindStateVersion = 1
+
+var errCorruptMultiKindState = errors.New("corrupt " + MultiKindStateFile)
 
 // MultiKindState records the active runtime commit per kind alongside the last
 // legacy reims-go.json ActiveRuntime scalar observed when saving.
@@ -105,7 +108,7 @@ func LoadMultiKindState(cfg *config.Config) (MultiKindState, error) {
 	}
 	var disk MultiKindState
 	if err := json.Unmarshal(raw, &disk); err != nil {
-		return state, fmt.Errorf("parse %s: %w", MultiKindStateFile, err)
+		return state, fmt.Errorf("%w: %v", errCorruptMultiKindState, err)
 	}
 	state.ActiveByKind = make(map[string]string, len(disk.ActiveByKind)+1)
 	maps.Copy(state.ActiveByKind, disk.ActiveByKind)
@@ -146,15 +149,51 @@ func SaveMultiKindState(cfg *config.Config, state MultiKindState) error {
 	return atomicfile.Write(path, raw, 0o644)
 }
 
-func syncDefaultKindStateLocked(cfg *config.Config, activeDefault string) (error, error) {
+func quarantineCorruptMultiKindState(path string) (string, error) {
+	stamp := time.Now().UTC().Format("20060102T150405Z")
+	base := fmt.Sprintf("%s.corrupt-%s", path, stamp)
+	for i := 0; i < 100; i++ {
+		candidate := base
+		if i > 0 {
+			candidate = fmt.Sprintf("%s-%d", base, i)
+		}
+		if _, err := os.Stat(candidate); errors.Is(err, os.ErrNotExist) {
+			if err := os.Rename(path, candidate); err != nil {
+				return "", err
+			}
+			return candidate, nil
+		}
+	}
+	return "", fmt.Errorf("unable to allocate backup name for %s", path)
+}
+
+// syncDefaultKindStateLocked updates runtimes-state.json after reims-go.json
+// has been committed. Any failure or corrupt-file recovery is returned as a
+// non-fatal warning so legacy activation stays committed while LoadMultiKindState
+// arbitrates against reims-go.json on subsequent reads.
+func syncDefaultKindStateLocked(cfg *config.Config, activeDefault string) error {
 	state, err := LoadMultiKindState(cfg)
 	if err != nil {
-		// Preserve unreadable/corrupt runtimes-state.json untouched rather than
-		// silently wiping other kinds' selections; surface a warning to callers.
-		return fmt.Errorf("preserve unreadable %s: %w", MultiKindStateFile, err), nil
+		if !errors.Is(err, errCorruptMultiKindState) {
+			return fmt.Errorf("preserve unreadable %s: %w", MultiKindStateFile, err)
+		}
+		path := multiKindStatePath(cfg)
+		backupPath, rerr := quarantineCorruptMultiKindState(path)
+		if rerr != nil {
+			return fmt.Errorf("preserve corrupt %s (backup failed: %v): %w", MultiKindStateFile, rerr, err)
+		}
+		rebuilt := MultiKindState{Version: multiKindStateVersion, ActiveByKind: map[string]string{}}
+		rebuilt.SetActiveForKind(DefaultKind, activeDefault)
+		if serr := SaveMultiKindState(cfg, rebuilt); serr != nil {
+			return fmt.Errorf("corrupt %s backed up to %s, but rebuild failed: %w", MultiKindStateFile, filepath.Base(backupPath), serr)
+		}
+		return fmt.Errorf("corrupt %s backed up to %s and rebuilt for default runtime", MultiKindStateFile, filepath.Base(backupPath))
 	}
 	state.SetActiveForKind(DefaultKind, activeDefault)
-	return nil, SaveMultiKindState(cfg, state)
+	if err := SaveMultiKindState(cfg, state); err != nil {
+		return fmt.Errorf("sync %s: %w", MultiKindStateFile, err)
+	}
+	return nil
 }
 
 // ActivateForKind selects commit as the active runtime for kind.

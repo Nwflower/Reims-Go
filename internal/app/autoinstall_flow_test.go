@@ -391,6 +391,14 @@ func TestAutoInstallResolutionRespectsGuestFamilyAndActiveSession(t *testing.T) 
 		t.Fatalf("expected status/resume/control-resume/stop on linux auto-installer, got %v", linuxCalls)
 	}
 
+	// Explicit pluginID declaring an incompatible guest family must be rejected.
+	if _, err := a.GetAutoInstallStatus("test.macos.auto", "community.qemu", "ubuntu"); err == nil || !strings.Contains(err.Error(), "does not support guest family") {
+		t.Fatalf("GetAutoInstallStatus(mismatched pluginID) = %v, want guest family mismatch error", err)
+	}
+	if _, err := a.ResumeAutoInstall("test.macos.auto", "community.qemu", "ubuntu"); err == nil || !strings.Contains(err.Error(), "does not support guest family") {
+		t.Fatalf("ResumeAutoInstall(mismatched pluginID) = %v, want guest family mismatch error", err)
+	}
+
 	// Ambiguous non-macOS VM without GuestOS.Family or active session must return an error on Stop & list.
 	if err := a.StopAutoInstall("", "community.qemu", "unknown-os"); err == nil || !strings.Contains(err.Error(), "specify plugin_id") {
 		t.Fatalf("StopAutoInstall(ambiguous) = %v, want ambiguity error", err)

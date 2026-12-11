@@ -31,6 +31,8 @@ func currentUserScope() string {
 
 type connState struct {
 	conn     net.Conn
+	session  string
+	gen      uint64
 	mu       sync.Mutex
 	active   int
 	draining bool
@@ -38,6 +40,7 @@ type connState struct {
 
 type serverHooks struct {
 	afterAccept       func()
+	afterRegister     func(session string)
 	beforeServeConn   func(session string)
 	afterScan         func()
 	afterDrainClosing func()
@@ -50,10 +53,15 @@ type Server struct {
 	options  Options
 	cancel   context.CancelFunc
 
+	// mu is a strict leaf lock (aside from connState.mu): never invoke user
+	// callbacks while holding mu so callers such as App may safely synchronize
+	// host generations under App.mu -> Server.mu.
 	mu          sync.Mutex
+	gen         uint64
 	closing     bool
 	closed      bool
 	conns       map[net.Conn]*connState
+	sessions    map[string]*connState
 	acceptWG    sync.WaitGroup
 	connWG      sync.WaitGroup
 	listenerEnd sync.Once
@@ -90,7 +98,9 @@ func listenWithHooks(pipeName string, handler Handler, options Options, hooks se
 		handler:  handler,
 		options:  options,
 		cancel:   cancel,
+		gen:      options.InitialGeneration,
 		conns:    make(map[net.Conn]*connState),
+		sessions: make(map[string]*connState),
 		hooks:    hooks,
 	}
 	s.acceptWG.Add(1)
@@ -100,6 +110,34 @@ func listenWithHooks(pipeName string, handler Handler, options Options, hooks se
 
 func Dial(ctx context.Context) (net.Conn, error) {
 	return winio.DialPipeContext(ctx, PipeName())
+}
+
+// SetGeneration updates the active host generation atomically with accept
+// registration. Connections accepted before SetGeneration keep their original
+// generation even if serveConn has not been scheduled yet.
+func (s *Server) SetGeneration(gen uint64) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.gen = gen
+	s.mu.Unlock()
+}
+
+// SessionGeneration returns the host generation stamped on session when it was
+// registered in acceptLoop.
+func (s *Server) SessionGeneration(session string) (uint64, bool) {
+	if s == nil || session == "" {
+		return 0, false
+	}
+	s.mu.Lock()
+	cs, ok := s.sessions[session]
+	var gen uint64
+	if ok {
+		gen = cs.gen
+	}
+	s.mu.Unlock()
+	return gen, ok
 }
 
 func (s *Server) closeListener() error {
@@ -126,16 +164,22 @@ func (s *Server) acceptLoop(ctx context.Context) {
 			_ = conn.Close()
 			continue
 		}
-		cs := &connState{conn: conn}
-		s.conns[conn] = cs
-		s.connWG.Add(1)
-		// Bind session generation atomically inside the same accept critical
-		// section as registering s.conns[conn] so no reload can slip between
+		// Stamp cs.gen atomically inside the same s.mu critical section as
+		// registering s.conns[conn] so SetGeneration can never race between
 		// connection registration and generation binding.
+		cs := &connState{conn: conn, session: session, gen: s.gen}
+		s.conns[conn] = cs
+		if session != "" {
+			s.sessions[session] = cs
+		}
+		s.connWG.Add(1)
+		s.mu.Unlock()
+		if s.hooks.afterRegister != nil {
+			s.hooks.afterRegister(session)
+		}
 		if s.options.OnSessionStart != nil && session != "" {
 			s.options.OnSessionStart(session)
 		}
-		s.mu.Unlock()
 		go s.serveConn(ctx, cs, session)
 	}
 }
@@ -146,6 +190,9 @@ func (s *Server) serveConn(serverCtx context.Context, cs *connState, session str
 	defer func() {
 		s.mu.Lock()
 		delete(s.conns, conn)
+		if session != "" {
+			delete(s.sessions, session)
+		}
 		s.mu.Unlock()
 		_ = conn.Close()
 	}()
@@ -157,13 +204,19 @@ func (s *Server) serveConn(serverCtx context.Context, cs *connState, session str
 	if s.hooks.beforeServeConn != nil {
 		s.hooks.beforeServeConn(session)
 	}
-	connCtx, cancel := context.WithCancel(WithSession(serverCtx, session))
+	connCtx, cancel := context.WithCancel(WithSessionGen(WithSession(serverCtx, session), cs.gen))
 	defer cancel()
 	// Only the read loop below writes targets; the deferred report runs after
 	// every handler has returned and before OnSessionClose.
 	targets := make(map[Target]struct{})
 	defer func() {
 		if s.options.OnSessionEnd == nil || session == "" || len(targets) == 0 {
+			return
+		}
+		s.mu.Lock()
+		staleGen := cs.gen != s.gen
+		s.mu.Unlock()
+		if staleGen {
 			return
 		}
 		list := make([]Target, 0, len(targets))
@@ -213,20 +266,28 @@ func (s *Server) serveConn(serverCtx context.Context, cs *connState, session str
 			continue
 		}
 
-		// Atomically check closing state and admit the handler so Drain/Close
-		// can never miss an in-flight call or admit new calls after stopping intake.
+		// Atomically check closing/generation state and admit the handler so
+		// Drain/Close and SetGeneration can never miss an in-flight call or
+		// admit calls on stale generations.
 		s.mu.Lock()
-		reject := s.closing || s.closed
-		if !reject {
+		shuttingDown := s.closing || s.closed
+		staleGen := cs.gen != s.gen
+		if !shuttingDown && !staleGen {
 			cs.mu.Lock()
 			cs.active++
 			cs.mu.Unlock()
 		}
 		s.mu.Unlock()
-		if reject {
+		if shuttingDown {
 			hostStoppedRead = true
 			_ = write(Response{RequestID: req.RequestID, Error: ErrHostShuttingDown.Error()})
 			break
+		}
+		if staleGen {
+			if err := write(Response{RequestID: req.RequestID, Error: ErrHostNotReady.Error()}); err != nil {
+				break
+			}
+			continue
 		}
 
 		targets[Target{PluginID: req.PluginID, Channel: req.Channel}] = struct{}{}

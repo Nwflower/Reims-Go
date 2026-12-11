@@ -317,6 +317,18 @@ func (d *StambhaDriver) List(ctx context.Context) ([]driver.VMInfo, error) {
 	return found, nil
 }
 
+// Inventory lists registered Stambha VMs under dataRoot (including their live
+// process state) even when the Stambha driver plugin is inactive.
+func Inventory(dataRoot string) ([]driver.VMInfo, error) {
+	if strings.TrimSpace(dataRoot) == "" {
+		return nil, nil
+	}
+	d := NewStambhaDriver(func() config.Config {
+		return config.Config{DataRoot: dataRoot}
+	}, driver.ConsoleFrameImages{})
+	return d.List(context.Background())
+}
+
 func (d *StambhaDriver) Show(_ context.Context, name string) (driver.VMInfo, error) {
 	dir, err := d.directory(name)
 	if err != nil {

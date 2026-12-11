@@ -129,18 +129,9 @@ func TestControlSessionGenerationIsolationAcrossReload(t *testing.T) {
 	}
 	a.shell.controlGen = 1
 
-	// Bind two sessions at accept time (one active, one completely idle before reload).
-	a.handleControlSessionStart("sess-gen-1")
-	a.handleControlSessionStart("sess-idle-gen-1")
-	sessCtx := control.WithSession(context.Background(), "sess-gen-1")
-	idleCtx := control.WithSession(context.Background(), "sess-idle-gen-1")
-
-	a.mu.Lock()
-	boundGen, ok := a.shell.controlSessionGens["sess-idle-gen-1"]
-	a.mu.Unlock()
-	if !ok || boundGen != 1 {
-		t.Fatalf("idle session boundGen = (%d, %v), want (1, true)", boundGen, ok)
-	}
+	// Tag two connections with accept-time generation 1 (one active, one idle before reload).
+	sessCtx := control.WithSessionGen(control.WithSession(context.Background(), "sess-gen-1"), 1)
+	idleCtx := control.WithSessionGen(control.WithSession(context.Background(), "sess-idle-gen-1"), 1)
 
 	// While reloading, both host and plugin channels return ErrHostNotReady.
 	a.mu.Lock()
@@ -153,12 +144,12 @@ func TestControlSessionGenerationIsolationAcrossReload(t *testing.T) {
 		t.Fatalf("plugin request during reload err = %v, want ErrHostNotReady", err)
 	}
 
-	// Reload via shutdownPlugins() -> controlGen bumps while preserving old
-	// accept-time session bindings so stale connections cannot attach to gen 2.
+	// Reload via shutdownPlugins() -> controlGen bumps so stale gen-1
+	// connections cannot attach to gen 2.
 	a.shutdownPlugins()
 	a.mu.Lock()
 	a.pluginMgr = mgr2
-	a.shell.controlGen++
+	a.bumpControlGenLocked()
 	a.shell.pluginsReloading = false
 	a.mu.Unlock()
 
@@ -173,16 +164,8 @@ func TestControlSessionGenerationIsolationAcrossReload(t *testing.T) {
 		}
 	}
 
-	// OnSessionEnd followed by OnSessionClose drops tracking cleanly without touching mgr2.
+	// OnSessionEnd from a stale generation must be ignored without touching mgr2.
 	a.handleControlSessionEnd("sess-gen-1", []control.Target{{PluginID: "test.plugin", Channel: "mcp"}})
-	a.handleControlSessionClose("sess-gen-1")
-	a.handleControlSessionClose("sess-idle-gen-1")
-	a.mu.Lock()
-	remaining := len(a.shell.controlSessionGens)
-	a.mu.Unlock()
-	if remaining != 0 {
-		t.Fatalf("remaining controlSessionGens = %d, want 0", remaining)
-	}
 }
 
 func TestShutdownPreventsResurrectionAndCleansRebootWatchers(t *testing.T) {
@@ -322,7 +305,6 @@ func TestPublishDataRootAtomicallyFencesOldGeneration(t *testing.T) {
 
 	a := &App{cfg: cfg1}
 	a.shell.controlGen = 1
-	a.handleControlSessionStart("sess-root1")
 
 	if err := a.publishDataRoot(cfg2, dataroot.Status{Dir: root2}); err != nil {
 		t.Fatalf("publishDataRoot failed: %v", err)
@@ -336,7 +318,7 @@ func TestPublishDataRootAtomicallyFencesOldGeneration(t *testing.T) {
 			t.Fatalf("unavailable reason = %+v, want reloading", uerr)
 		}
 	}
-	sessCtx := control.WithSession(context.Background(), "sess-root1")
+	sessCtx := control.WithSessionGen(control.WithSession(context.Background(), "sess-root1"), 1)
 	if _, err := a.handleControlRequest(sessCtx, control.HostPluginID, control.ChannelAutoInstall, json.RawMessage(`{"action":"status"}`)); !errors.Is(err, control.ErrHostNotReady) {
 		t.Fatalf("control request immediately after publishDataRoot = %v, want ErrHostNotReady", err)
 	}

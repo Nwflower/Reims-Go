@@ -154,7 +154,7 @@ func (a *App) CompleteSetup(dir string) error {
 		a.needsSetup = false
 		a.root = st
 		a.shell.dataRootGen++
-		a.shell.controlGen++
+		a.bumpControlGenLocked()
 		a.shell.pluginsReloading = true
 		a.syncClipboardStagingLocked()
 		a.mu.Unlock()

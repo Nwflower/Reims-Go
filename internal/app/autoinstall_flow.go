@@ -480,45 +480,6 @@ func (a *App) autoInstallResumeVMContext(ctx context.Context, driverID, vmName s
 	return vm, validateAutoInstallDriver(vm.DriverID)
 }
 
-type controlResumeGuard struct {
-	mgr         *plugin.Manager
-	controlGen  uint64
-	dataRootGen uint64
-	session     string
-	vmRef       driver.VMRef
-	vmDir       string
-}
-
-func (a *App) verifyControlResumeGuardLocked(guard *controlResumeGuard) error {
-	if guard == nil {
-		return nil
-	}
-	if a.shell.shuttingDown {
-		return control.ErrHostShuttingDown
-	}
-	if a.shell.pluginsReloading || a.shell.migratingData {
-		return control.ErrHostNotReady
-	}
-	if a.pluginMgr == nil || a.pluginMgr != guard.mgr || a.shell.controlGen != guard.controlGen || a.shell.dataRootGen != guard.dataRootGen {
-		return control.ErrHostNotReady
-	}
-	if guard.session != "" {
-		if boundGen, ok := a.shell.controlSessionGens[guard.session]; !ok || boundGen != guard.controlGen {
-			return control.ErrHostNotReady
-		}
-	}
-	return nil
-}
-
-func (a *App) verifyControlResumeGuard(guard *controlResumeGuard) error {
-	if guard == nil {
-		return nil
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.verifyControlResumeGuardLocked(guard)
-}
-
 // resumeAutoInstallFromControl handles `resume` requests arriving over the
 // local named-pipe control channel (e.g. `reims-go vm autoinstall resume`).
 // Because any same-user process (including an L3 sidecar plugin) can connect to
@@ -547,13 +508,16 @@ func (a *App) resumeAutoInstallFromControl(ctx context.Context, pluginID, driver
 	if err != nil {
 		return nil, err
 	}
+	sessionGen, sessionGenOK := control.SessionGenFrom(ctx)
 	guard := &controlResumeGuard{
-		mgr:         mgr,
-		controlGen:  controlGen,
-		dataRootGen: dataRootGen,
-		session:     control.SessionFrom(ctx),
-		vmRef:       vmInfo.Ref(),
-		vmDir:       vmInfo.Directory,
+		mgr:          mgr,
+		controlGen:   controlGen,
+		dataRootGen:  dataRootGen,
+		session:      control.SessionFrom(ctx),
+		sessionGen:   sessionGen,
+		sessionGenOK: sessionGenOK,
+		vmRef:        vmInfo.Ref(),
+		vmDir:        vmInfo.Directory,
 	}
 	if err := a.verifyControlResumeGuard(guard); err != nil {
 		return nil, err
@@ -613,25 +577,26 @@ func (a *App) resumeAutoInstall(ctx context.Context, pluginID, driverID, vmName 
 		}
 	}
 	hadSession := a.hasActiveAgentSessionOwnedBy(vmKeyStr, provider.PluginID)
-	if err := a.grantEphemeralVMAccessGuarded(provider.PluginID, vmKeyStr, guard); err != nil {
+	ephemeralToken, err := a.grantEphemeralVMAccessGuarded(provider.PluginID, vmKeyStr, guard)
+	if err != nil {
 		return nil, err
 	}
+	var phaseToken uint64
 	if !hadSession {
 		phase := a.effectiveVMPhase(resumeVM)
 		if phase == driver.PhaseNormal {
 			phase = driver.PhaseInstaller
 		}
-		if err := a.grantProtectedPhaseGuarded(mgr, provider.PluginID, vmKeyStr, phase, 0, true, guard); err != nil {
-			if a.verifyControlResumeGuard(guard) == nil {
-				a.revokeEphemeralVMAccess(provider.PluginID, vmKeyStr)
-			}
+		phaseToken, err = a.grantProtectedPhaseGuarded(mgr, provider.PluginID, vmKeyStr, phase, 0, true, guard)
+		if err != nil {
+			a.revokeEphemeralVMAccessGuarded(provider.PluginID, vmKeyStr, ephemeralToken, guard)
 			return nil, err
 		}
 	}
 	if err := a.resumeAgentSessionGuarded(mgr, driverID, vmName, guard); err != nil {
-		if !hadSession && a.verifyControlResumeGuard(guard) == nil {
-			a.revokeEphemeralVMAccess(provider.PluginID, vmKeyStr)
-			a.revokeProtectedPhaseForPluginVM(provider.PluginID, vmKeyStr, "resume_aborted")
+		if !hadSession {
+			a.revokeEphemeralVMAccessGuarded(provider.PluginID, vmKeyStr, ephemeralToken, guard)
+			a.revokeProtectedPhaseGuarded(mgr, provider.PluginID, vmKeyStr, "resume_aborted", phaseToken, guard)
 		}
 		return nil, err
 	}
@@ -642,14 +607,12 @@ func (a *App) resumeAutoInstall(ctx context.Context, pluginID, driverID, vmName 
 		"vm": vmKeyStr,
 	}, &resp)
 	if err != nil {
-		if a.verifyControlResumeGuard(guard) == nil {
-			if !hadSession {
-				a.revokeEphemeralVMAccess(provider.PluginID, vmKeyStr)
-				a.revokeProtectedPhaseForPluginVM(provider.PluginID, vmKeyStr, "resume_failed")
-			}
-			if !a.hasActiveAgentSession(vmKeyStr) {
-				a.restoreManualInstallGuideFallback(driverID, vmName)
-			}
+		if !hadSession {
+			a.revokeEphemeralVMAccessGuarded(provider.PluginID, vmKeyStr, ephemeralToken, guard)
+			a.revokeProtectedPhaseGuarded(mgr, provider.PluginID, vmKeyStr, "resume_failed", phaseToken, guard)
+		}
+		if a.verifyControlResumeGuard(guard) == nil && !a.hasActiveAgentSession(vmKeyStr) {
+			a.restoreManualInstallGuideFallback(driverID, vmName)
 		}
 		return resp, err
 	}
@@ -657,9 +620,10 @@ func (a *App) resumeAutoInstall(ctx context.Context, pluginID, driverID, vmName 
 		return nil, err
 	}
 	// If resuming restarted a runner from a persisted checkpoint (no prior live
-	// session in memory), establish the host session with input-lock policy and
-	// start the session watcher so temporary credentials and grants are always
-	// cleaned up on completion.
+	// session in memory), establish the host session with input-lock policy,
+	// credential settings, and watcher atomically under sessions.mu -> App.mu
+	// so temporary credentials and grants are cleaned up on completion and a
+	// stale generation can never mutate or watch a newer generation's session.
 	if !hadSession {
 		saveUnlock, _ := resp["save_unlock_credential"].(bool)
 		stage, _ := resp["stage"].(string)
@@ -667,16 +631,11 @@ func (a *App) resumeAutoInstall(ctx context.Context, pluginID, driverID, vmName 
 		if validatePluginSecretSetting(mgr, provider.PluginID, secretKey) != nil {
 			secretKey = ""
 		}
-		if !a.hasActiveAgentSessionOwnedBy(vmKeyStr, provider.PluginID) {
-			if err := a.beginAgentSessionGuarded(mgr, provider.PluginID, resumeVM, provider.Title, stage, "lock", true, guard); err != nil {
-				return nil, err
-			}
+		watchCtx, watchGen, ok, berr := a.beginAutoInstallResumedSessionGuarded(mgr, provider.PluginID, resumeVM, provider.Title, stage, secretKey, saveUnlock, guard)
+		if berr != nil {
+			return nil, berr
 		}
-		if err := a.verifyControlResumeGuard(guard); err != nil {
-			return nil, err
-		}
-		a.setAgentSessionAutoInstallConfig(vmKeyStr, provider.PluginID, "", secretKey, saveUnlock)
-		if watchCtx, watchGen, ok := a.startAutoInstallSessionWatch(vmKeyStr, provider.PluginID); ok {
+		if ok {
 			go a.watchAutoInstallSession(watchCtx, watchGen, mgr, provider.PluginID, vmKeyStr, secretKey, !saveUnlock)
 		}
 	}

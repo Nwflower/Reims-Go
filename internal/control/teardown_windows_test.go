@@ -627,3 +627,95 @@ func TestDrainSendsHostShuttingDownToAlreadyReadIdleConnRequest(t *testing.T) {
 		t.Fatalf("handler calls = %d, want 0", got)
 	}
 }
+
+// TestSetGenerationAtomicWithAcceptRegistration proves that Server.SetGeneration
+// coordinates under the same s.mu lock as acceptLoop's s.conns[conn] = cs
+// registration: bumping the generation immediately after registration (before
+// OnSessionStart or serveConn runs) keeps the old connection pinned to gen 1,
+// rejects its requests with ErrHostNotReady without calling the handler, and
+// suppresses OnSessionEnd when the stale connection closes.
+func TestSetGenerationAtomicWithAcceptRegistration(t *testing.T) {
+	pipe := fmt.Sprintf(`\\.\pipe\reims-go-control-setgen-%d`, time.Now().UnixNano())
+	registered := make(chan string, 1)
+	releaseRegister := make(chan struct{})
+	var handlerCalls atomic.Int32
+	var sessionEndCalls atomic.Int32
+
+	server, err := listenWithHooks(pipe, func(ctx context.Context, pluginID, channel string, message json.RawMessage) (json.RawMessage, error) {
+		handlerCalls.Add(1)
+		return json.RawMessage(`{"ok":true}`), nil
+	}, Options{
+		InitialGeneration: 1,
+		OnSessionEnd: func(session string, targets []Target) {
+			sessionEndCalls.Add(1)
+		},
+	}, serverHooks{
+		afterRegister: func(session string) {
+			registered <- session
+			<-releaseRegister
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+
+	dialCtx, dialCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer dialCancel()
+	conn, err := winio.DialPipeContext(dialCtx, pipe)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var sid string
+	select {
+	case sid = <-registered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("acceptLoop did not register connection")
+	}
+
+	// Simulate a reload calling SetGeneration(2) right after s.conns[conn] = cs
+	// and before OnSessionStart or serveConn can run.
+	server.SetGeneration(2)
+	if boundGen, ok := server.SessionGeneration(sid); !ok || boundGen != 1 {
+		t.Fatalf("SessionGeneration(%q) = (%d, %v), want (1, true)", sid, boundGen, ok)
+	}
+	close(releaseRegister)
+
+	enc := json.NewEncoder(conn)
+	if err := enc.Encode(Request{
+		PluginID:  "p",
+		Channel:   "mcp",
+		Message:   json.RawMessage(`{}`),
+		RequestID: json.RawMessage("1"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := enc.Encode(Request{CloseInput: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	sc := bufio.NewScanner(conn)
+	if !sc.Scan() {
+		t.Fatalf("expected ErrHostNotReady frame, got err=%v", sc.Err())
+	}
+	var resp Response
+	if err := json.Unmarshal(sc.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Error != ErrHostNotReady.Error() {
+		t.Fatalf("response error = %q, want %q", resp.Error, ErrHostNotReady.Error())
+	}
+	_ = conn.Close()
+	_ = server.Close()
+
+	if got := handlerCalls.Load(); got != 0 {
+		t.Fatalf("handlerCalls = %d, want 0", got)
+	}
+	if got := sessionEndCalls.Load(); got != 0 {
+		t.Fatalf("sessionEndCalls = %d, want 0", got)
+	}
+	if _, ok := server.SessionGeneration(sid); ok {
+		t.Fatal("SessionGeneration must be cleaned up after connection exit")
+	}
+}

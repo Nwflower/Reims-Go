@@ -332,10 +332,6 @@ func (a *App) markAgentSessionFinishInstallDone(vmKey string) {
 }
 
 func (a *App) beginAgentSession(mgr *plugin.Manager, pluginID string, vm driver.VMInfo, label, stage, takeoverPolicy string, ephemeral bool) {
-	_ = a.beginAgentSessionGuarded(mgr, pluginID, vm, label, stage, takeoverPolicy, ephemeral, nil)
-}
-
-func (a *App) beginAgentSessionGuarded(mgr *plugin.Manager, pluginID string, vm driver.VMInfo, label, stage, takeoverPolicy string, ephemeral bool, guard *controlResumeGuard) error {
 	key := vm.Ref().Key()
 	pName := a.pluginDisplayName(mgr, pluginID)
 	isAuto := a.isAutoInstallerPlugin(mgr, pluginID)
@@ -351,17 +347,7 @@ func (a *App) beginAgentSessionGuarded(mgr *plugin.Manager, pluginID string, vm 
 	}
 	var prevSnap *replacedSessionSnapshot
 	a.sessions.mu.Lock()
-	if guard != nil {
-		a.mu.Lock()
-		gerr := a.verifyControlResumeGuardLocked(guard)
-		a.mu.Unlock()
-		if gerr != nil {
-			a.sessions.mu.Unlock()
-			cancel()
-			return gerr
-		}
-	}
-	if a.sessions.ephemeralVMAccess != nil && a.sessions.ephemeralVMAccess[pluginID] != nil && a.sessions.ephemeralVMAccess[pluginID][key] {
+	if a.sessions.ephemeralVMAccess != nil && a.sessions.ephemeralVMAccess[pluginID][key] != 0 {
 		ephemeral = true
 	}
 	if a.sessions.active == nil {
@@ -408,7 +394,7 @@ func (a *App) beginAgentSessionGuarded(mgr *plugin.Manager, pluginID string, vm 
 				a.wakePoll()
 			}
 			a.emitStateChangedEvent()
-			return nil
+			return
 		}
 		prevSnap = &replacedSessionSnapshot{
 			pluginID:       existing.pluginID,
@@ -481,7 +467,6 @@ func (a *App) beginAgentSessionGuarded(mgr *plugin.Manager, pluginID string, vm 
 	a.syncTakeoverTargets()
 	a.wakePoll()
 	a.emitStateChangedEvent()
-	return nil
 }
 
 func (a *App) ensureAgentSessionForWrite(mgr *plugin.Manager, pluginID string, vm driver.VMInfo) {
@@ -530,31 +515,20 @@ func (a *App) hasActiveAgentSession(vmKey string) bool {
 
 func (a *App) grantEphemeralVMAccess(pluginID, vmKey string) {
 	a.sessions.mu.Lock()
-	if a.sessions.ephemeralVMAccess == nil {
-		a.sessions.ephemeralVMAccess = map[string]map[string]bool{}
-	}
-	if a.sessions.ephemeralVMAccess[pluginID] == nil {
-		a.sessions.ephemeralVMAccess[pluginID] = map[string]bool{}
-	}
-	a.sessions.ephemeralVMAccess[pluginID][vmKey] = true
+	a.writeEphemeralVMAccessLocked(pluginID, vmKey)
 	a.sessions.mu.Unlock()
 }
 
 func (a *App) revokeEphemeralVMAccess(pluginID, vmKey string) {
 	a.sessions.mu.Lock()
-	if m := a.sessions.ephemeralVMAccess[pluginID]; m != nil {
-		delete(m, vmKey)
-		if len(m) == 0 {
-			delete(a.sessions.ephemeralVMAccess, pluginID)
-		}
-	}
+	a.deleteEphemeralVMAccessTokenLocked(pluginID, vmKey, 0)
 	a.sessions.mu.Unlock()
 }
 
 func (a *App) hasEphemeralVMAccess(pluginID, vmKey string) bool {
 	a.sessions.mu.Lock()
 	defer a.sessions.mu.Unlock()
-	return a.sessions.ephemeralVMAccess != nil && a.sessions.ephemeralVMAccess[pluginID] != nil && a.sessions.ephemeralVMAccess[pluginID][vmKey]
+	return a.sessions.ephemeralVMAccess != nil && a.sessions.ephemeralVMAccess[pluginID][vmKey] != 0
 }
 
 // syncAutoInstallSessionProgress mirrors stage/message updates returned by

@@ -128,6 +128,7 @@ type confirmController struct {
 	mu                     sync.Mutex
 	pending                map[string]chan ConfirmResolution
 	seq                    uint64
+	grantSeq               uint64
 	emit                   func(ConfirmPrompt)
 	dismiss                func(id, reason string)
 	protectedPhaseGrants   map[phaseGrantKey]protectedPhaseGrant
@@ -142,7 +143,8 @@ type agentSessionController struct {
 	mu                sync.Mutex
 	active            map[string]*agentSession
 	completedOverlays map[string]completedOverlayEntry
-	ephemeralVMAccess map[string]map[string]bool
+	ephemeralSeq      uint64
+	ephemeralVMAccess map[string]map[string]uint64
 	takeoverMon       *host.TakeoverMonitor
 	overlay           *sessionoverlay.Manager
 	shuttingDown      bool
@@ -172,7 +174,6 @@ type desktopShellController struct {
 	pluginsReloading   bool
 	dataRootGen        uint64
 	controlGen         uint64
-	controlSessionGens map[string]uint64
 	initCancel         context.CancelFunc
 	initPluginMgr      *plugin.Manager
 	launch             cli.WindowArgs // flags this window was started with (window_launch.go)

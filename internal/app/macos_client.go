@@ -658,8 +658,8 @@ func (a *App) registerExistingPacketBridges(ctx context.Context) {
 
 // checkLiveMacOSVMsStopped re-verifies live VM power/suspend state directly
 // against the source data folder while holding the final cross-process
-// migration locks (after plugins were shut down in Phase 2), covering both
-// Reims vGPU and native Apple VZ inventories.
+// migration locks (after plugins were shut down in Phase 2), covering Reims
+// vGPU, built-in Stambha, and native Apple VZ inventories.
 func (a *App) checkLiveMacOSVMsStopped(ctx context.Context, loc i18n.Locale, cfg *config.Config, prevVMs []driver.VMInfo) error {
 	for _, vm := range prevVMs {
 		if vm.Directory != "" && reims.HasSuspendState(vm.Directory) {

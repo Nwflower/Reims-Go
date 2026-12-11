@@ -87,7 +87,7 @@ func (a *App) migrateDataRoot(dir string, syncPolicy func(context.Context, strin
 		if !quitting {
 			a.shell.migratingData = true
 			a.shell.pluginsReloading = true
-			a.shell.controlGen++
+			a.bumpControlGenLocked()
 			hadPlugins = a.pluginMgr != nil
 		}
 		a.mu.Unlock()

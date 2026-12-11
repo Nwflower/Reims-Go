@@ -227,20 +227,19 @@ func TestControlAutoInstallResumeRejectsCrossGenerationApproval(t *testing.T) {
 	}
 	a.shell.controlGen = 1
 	a.shell.dataRootGen = 1
-	a.handleControlSessionStart("sess-ai")
 
 	a.confirm.emit = func(p ConfirmPrompt) {
 		go func() {
 			// Simulate a data-root/plugin reload happening BEFORE the user clicks approve.
 			a.mu.Lock()
 			a.shell.dataRootGen++
-			a.shell.controlGen++
+			a.bumpControlGenLocked()
 			a.mu.Unlock()
 			_ = a.ResolveConfirmRequest(p.ID, true, 0, false)
 		}()
 	}
 
-	ctx := control.WithSession(context.Background(), "sess-ai")
+	ctx := control.WithSessionGen(control.WithSession(context.Background(), "sess-ai"), 1)
 	_, err = a.resumeAutoInstallFromControl(ctx, "community.test.autoinstall", driver.BuiltinReimsMacOSDriverID, "tahoe")
 	if !errors.Is(err, control.ErrHostNotReady) {
 		t.Fatalf("resumeAutoInstallFromControl after cross-gen reload err = %v, want ErrHostNotReady", err)
@@ -398,17 +397,18 @@ func TestGuardedAutoInstallGrantsRejectStaleGenerationAtomically(t *testing.T) {
 	}
 	a.shell.controlGen = 1
 	a.shell.dataRootGen = 1
-	a.handleControlSessionStart("sess-g1")
 
 	vm := driver.VMInfo{DriverID: driver.BuiltinReimsMacOSDriverID, Name: "tahoe", Directory: t.TempDir()}
 	vmKeyStr := vm.Ref().Key()
 	guard := &controlResumeGuard{
-		mgr:         mgr1,
-		controlGen:  1,
-		dataRootGen: 1,
-		session:     "sess-g1",
-		vmRef:       vm.Ref(),
-		vmDir:       vm.Directory,
+		mgr:          mgr1,
+		controlGen:   1,
+		dataRootGen:  1,
+		session:      "sess-g1",
+		sessionGen:   1,
+		sessionGenOK: true,
+		vmRef:        vm.Ref(),
+		vmDir:        vm.Directory,
 	}
 
 	// Simulate generation advancing right before each guarded write commits.
@@ -417,13 +417,13 @@ func TestGuardedAutoInstallGrantsRejectStaleGenerationAtomically(t *testing.T) {
 	a.shell.controlGen = 2
 	a.mu.Unlock()
 
-	if err := a.grantEphemeralVMAccessGuarded("test.auto", vmKeyStr, guard); !errors.Is(err, control.ErrHostNotReady) {
+	if _, err := a.grantEphemeralVMAccessGuarded("test.auto", vmKeyStr, guard); !errors.Is(err, control.ErrHostNotReady) {
 		t.Fatalf("grantEphemeralVMAccessGuarded err = %v, want ErrHostNotReady", err)
 	}
 	if a.hasEphemeralVMAccess("test.auto", vmKeyStr) {
 		t.Fatal("stale guard mutated ephemeralVMAccess")
 	}
-	if err := a.grantProtectedPhaseGuarded(mgr1, "test.auto", vmKeyStr, driver.PhaseInstaller, 0, true, guard); !errors.Is(err, control.ErrHostNotReady) {
+	if _, err := a.grantProtectedPhaseGuarded(mgr1, "test.auto", vmKeyStr, driver.PhaseInstaller, 0, true, guard); !errors.Is(err, control.ErrHostNotReady) {
 		t.Fatalf("grantProtectedPhaseGuarded err = %v, want ErrHostNotReady", err)
 	}
 	if _, ok := a.lookupProtectedPhaseGrant("test.auto", vmKeyStr); ok {
@@ -432,10 +432,127 @@ func TestGuardedAutoInstallGrantsRejectStaleGenerationAtomically(t *testing.T) {
 	if err := a.resumeAgentSessionGuarded(mgr1, vm.DriverID, vm.Name, guard); !errors.Is(err, control.ErrHostNotReady) {
 		t.Fatalf("resumeAgentSessionGuarded err = %v, want ErrHostNotReady", err)
 	}
-	if err := a.beginAgentSessionGuarded(mgr1, "test.auto", vm, "Auto", "stage1", "lock", true, guard); !errors.Is(err, control.ErrHostNotReady) {
-		t.Fatalf("beginAgentSessionGuarded err = %v, want ErrHostNotReady", err)
+	if _, _, _, err := a.beginAutoInstallResumedSessionGuarded(mgr1, "test.auto", vm, "Auto", "stage1", "secret_key", true, guard); !errors.Is(err, control.ErrHostNotReady) {
+		t.Fatalf("beginAutoInstallResumedSessionGuarded err = %v, want ErrHostNotReady", err)
 	}
 	if a.hasActiveAgentSession(vmKeyStr) {
 		t.Fatal("stale guard created an active agent session")
+	}
+}
+
+// TestGuardedRollbackPreservesNewGenerationSameKeyGrants proves that:
+//  1. A stale gen-1 rollback (after gen-2 writes same-key ephemeral and
+//     protected-phase grants) cannot delete gen-2's grants — neither via guard
+//     check nor via exact token matching.
+//  2. A stale gen-1 post-RPC beginAutoInstallResumedSessionGuarded cannot
+//     overwrite gen-2's active session config or attach a watcher to it.
+func TestGuardedRollbackPreservesNewGenerationSameKeyGrants(t *testing.T) {
+	root1 := t.TempDir()
+	root2 := t.TempDir()
+	mgr1, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: root1, HostVersion: "0.3.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr1.Close()
+	mgr2, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: root2, HostVersion: "0.3.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr2.Close()
+
+	a := &App{
+		cfg:       &config.Config{DataRoot: root1, Locale: i18n.EnUS},
+		pluginMgr: mgr1,
+	}
+	a.shell.controlGen = 1
+	a.shell.dataRootGen = 1
+
+	vm := driver.VMInfo{DriverID: driver.BuiltinReimsMacOSDriverID, Name: "tahoe", Directory: t.TempDir()}
+	vmKeyStr := vm.Ref().Key()
+	guard1 := &controlResumeGuard{
+		mgr:          mgr1,
+		controlGen:   1,
+		dataRootGen:  1,
+		session:      "sess-g1",
+		sessionGen:   1,
+		sessionGenOK: true,
+		vmRef:        vm.Ref(),
+		vmDir:        vm.Directory,
+	}
+
+	// Gen 1 writes its ephemeral and protected-phase grants before RPC starts.
+	ephTok1, err := a.grantEphemeralVMAccessGuarded("test.auto", vmKeyStr, guard1)
+	if err != nil || ephTok1 == 0 {
+		t.Fatalf("gen1 grantEphemeralVMAccessGuarded = (%d, %v)", ephTok1, err)
+	}
+	phaseTok1, err := a.grantProtectedPhaseGuarded(mgr1, "test.auto", vmKeyStr, driver.PhaseInstaller, 0, true, guard1)
+	if err != nil || phaseTok1 == 0 {
+		t.Fatalf("gen1 grantProtectedPhaseGuarded = (%d, %v)", phaseTok1, err)
+	}
+
+	// Host reloads into Gen 2 and Gen 2 establishes its own same-key grants & session.
+	a.mu.Lock()
+	a.cfg = &config.Config{DataRoot: root2, Locale: i18n.EnUS}
+	a.pluginMgr = mgr2
+	a.shell.dataRootGen = 2
+	a.shell.controlGen = 2
+	a.mu.Unlock()
+
+	guard2 := &controlResumeGuard{
+		mgr:          mgr2,
+		controlGen:   2,
+		dataRootGen:  2,
+		session:      "sess-g2",
+		sessionGen:   2,
+		sessionGenOK: true,
+		vmRef:        vm.Ref(),
+		vmDir:        vm.Directory,
+	}
+	ephTok2, err := a.grantEphemeralVMAccessGuarded("test.auto", vmKeyStr, guard2)
+	if err != nil || ephTok2 == ephTok1 {
+		t.Fatalf("gen2 grantEphemeralVMAccessGuarded = (%d, %v), want distinct token", ephTok2, err)
+	}
+	phaseTok2, err := a.grantProtectedPhaseGuarded(mgr2, "test.auto", vmKeyStr, driver.PhaseRecovery, 0, true, guard2)
+	if err != nil || phaseTok2 == phaseTok1 {
+		t.Fatalf("gen2 grantProtectedPhaseGuarded = (%d, %v), want distinct token", phaseTok2, err)
+	}
+	wctx2, wgen2, ok, err := a.beginAutoInstallResumedSessionGuarded(mgr2, "test.auto", vm, "Gen2", "stage2", "gen2_secret", true, guard2)
+	if err != nil || !ok || wctx2 == nil || wgen2 == 0 {
+		t.Fatalf("gen2 beginAutoInstallResumedSessionGuarded = (%v, %d, %v, %v)", wctx2, wgen2, ok, err)
+	}
+
+	// Stale Gen 1 RPC failure rollback must NOT touch Gen 2's same-key grants
+	// (tested both with guard1 and even with nil guard using stale tokens).
+	a.revokeEphemeralVMAccessGuarded("test.auto", vmKeyStr, ephTok1, guard1)
+	a.revokeProtectedPhaseGuarded(mgr1, "test.auto", vmKeyStr, "resume_failed", phaseTok1, guard1)
+	a.revokeEphemeralVMAccessGuarded("test.auto", vmKeyStr, ephTok1, nil)
+	a.revokeProtectedPhaseGuarded(mgr1, "test.auto", vmKeyStr, "resume_failed", phaseTok1, nil)
+
+	if !a.hasEphemeralVMAccess("test.auto", vmKeyStr) {
+		t.Fatal("stale gen-1 rollback deleted gen-2 ephemeralVMAccess grant")
+	}
+	g, ok := a.lookupProtectedPhaseGrant("test.auto", vmKeyStr)
+	if !ok || g.phase != driver.PhaseRecovery || g.token != phaseTok2 {
+		t.Fatalf("gen-2 protectedPhaseGrant corrupted: (%+v, %v)", g, ok)
+	}
+
+	// Stale Gen 1 post-RPC session/config/watcher setup must reject atomically
+	// without overwriting Gen 2's session config or cancelling Gen 2's watcher.
+	if _, _, _, err := a.beginAutoInstallResumedSessionGuarded(mgr1, "test.auto", vm, "Gen1", "stage1", "gen1_secret", false, guard1); !errors.Is(err, control.ErrHostNotReady) {
+		t.Fatalf("stale gen-1 beginAutoInstallResumedSessionGuarded err = %v, want ErrHostNotReady", err)
+	}
+	a.sessions.mu.Lock()
+	sess := a.sessions.active[vmKeyStr]
+	secret := sess.secretSetting
+	saveUnlock := sess.saveUnlockCredential
+	curWatchGen := sess.watchGen
+	a.sessions.mu.Unlock()
+	if secret != "gen2_secret" || !saveUnlock || curWatchGen != wgen2 {
+		t.Fatalf("gen-2 session mutated by stale gen-1 commit: secret=%q saveUnlock=%v watchGen=%d (want gen2_secret, true, %d)", secret, saveUnlock, curWatchGen, wgen2)
+	}
+	select {
+	case <-wctx2.Done():
+		t.Fatal("gen-2 watcher context was canceled by stale gen-1 commit")
+	default:
 	}
 }

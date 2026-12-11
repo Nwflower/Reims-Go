@@ -614,11 +614,27 @@ func (s *SidecarSupervisor) terminateInstance(inst *sidecarInstance) {
 	notifyCtx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	_ = inst.rpc.Notify(notifyCtx, "plugin/shutdown", nil)
 	cancel()
-	_ = inst.stdin.Close()
+	// Close stdin asynchronously: on Windows (Go issue #64482) closing an
+	// exec.Cmd StdinPipe while writeLoop is blocked in WriteFile against a
+	// non-reading child can block synchronously until the child terminates.
+	// Decoupling stdin.Close() ensures the 800ms Job Object kill deadline
+	// always fires and unblocks both writeLoop and stdin.Close().
+	stdinClosed := make(chan struct{})
+	if inst.stdin != nil {
+		go func(w io.Closer) {
+			_ = w.Close()
+			close(stdinClosed)
+		}(inst.stdin)
+	} else {
+		close(stdinClosed)
+	}
 	select {
 	case <-inst.exited:
 	case <-time.After(800 * time.Millisecond):
 		inst.job.Close()
+		if inst.job == nil && inst.cmd != nil && inst.cmd.Process != nil {
+			_ = inst.cmd.Process.Kill()
+		}
 		select {
 		case <-inst.exited:
 		case <-time.After(1 * time.Second):
@@ -626,6 +642,10 @@ func (s *SidecarSupervisor) terminateInstance(inst *sidecarInstance) {
 	}
 	inst.job.Close()
 	inst.rpc.Close()
+	select {
+	case <-stdinClosed:
+	case <-time.After(250 * time.Millisecond):
+	}
 }
 
 // NotifyIfRunning sends a fire-and-forget JSON-RPC notification only when the

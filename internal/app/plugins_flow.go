@@ -229,7 +229,7 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 	a.vmStateTable = stateTable
 	a.lifecycleSvc = vmlifecycle.New(mgr.Registry(), drvRouter, a.startHookPayload)
 	a.shell.runtimeKinds = kindReg
-	a.shell.controlGen++
+	a.bumpControlGenLocked()
 	a.shell.pluginsReloading = false
 	a.mu.Unlock()
 
@@ -280,7 +280,7 @@ func (a *App) shutdownPluginsLocked() {
 	a.driverRouter = nil
 	a.vmStateTable = nil
 	a.shell.runtimeKinds = nil
-	a.shell.controlGen++
+	a.bumpControlGenLocked()
 	a.mu.Unlock()
 	i18n.SetPluginCatalogs(nil)
 	if mgr != nil {
@@ -306,7 +306,7 @@ func (a *App) reloadPlugins() {
 	a.shell.imeBridge = nil
 	reloadRootGen := a.shell.dataRootGen
 	a.shell.pluginsReloading = true
-	a.shell.controlGen++
+	a.bumpControlGenLocked()
 	a.mu.Unlock()
 	defer func() {
 		a.mu.Lock()

@@ -1,7 +1,6 @@
 package app
 
 import (
-	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -382,131 +381,6 @@ func (a *App) PauseAgentSession(driverID, name string) error {
 // restores any session input lock, and notifies the owning Sidecar (`session/resumed`).
 func (a *App) ResumeAgentSession(driverID, name string) error {
 	return a.resumeAgentSessionGuarded(nil, driverID, name, nil)
-}
-
-// resumeAgentSessionGuarded atomically verifies guard (under sessions.mu ->
-// App.mu) before resuming an agent session and notifies the guard-pinned
-// plugin manager so a stale control approval can never mutate a new generation.
-func (a *App) resumeAgentSessionGuarded(pinnedMgr *plugin.Manager, driverID, name string, guard *controlResumeGuard) error {
-	key := vmKeyForDriver(driverID, name)
-	a.sessions.mu.Lock()
-	if guard != nil {
-		a.mu.Lock()
-		gerr := a.verifyControlResumeGuardLocked(guard)
-		a.mu.Unlock()
-		if gerr != nil {
-			a.sessions.mu.Unlock()
-			return gerr
-		}
-	}
-	sess := a.sessions.active[key]
-	if sess == nil {
-		a.sessions.mu.Unlock()
-		return nil
-	}
-	sess.takeoverPaused = false
-	sess.takeoverUntil = time.Time{}
-	sess.pausedForUser = false
-	sess.hostPaused = false
-	if sess.status == "paused_for_user" {
-		sess.status = "running"
-		sess.message = ""
-	}
-	pluginID := sess.pluginID
-	a.sessions.mu.Unlock()
-
-	a.syncTakeoverTargets()
-	mgr := pinnedMgr
-	if mgr == nil && guard == nil {
-		a.mu.Lock()
-		mgr = a.pluginMgr
-		a.mu.Unlock()
-	}
-	if mgr != nil {
-		mgr.NotifySidecar(pluginID, "session/resumed", map[string]any{"vm": key})
-		if mgr.Broker() != nil {
-			mgr.Broker().Audit(pluginID, "SESSION_RESUME", key)
-		}
-	}
-	a.refreshAgentSessionVisuals(key)
-	a.emitStateChangedEvent()
-	return nil
-}
-
-// grantEphemeralVMAccessGuarded atomically verifies guard (under sessions.mu ->
-// App.mu) before recording an ephemeral VM access grant.
-func (a *App) grantEphemeralVMAccessGuarded(pluginID, vmKey string, guard *controlResumeGuard) error {
-	a.sessions.mu.Lock()
-	defer a.sessions.mu.Unlock()
-	if guard != nil {
-		a.mu.Lock()
-		gerr := a.verifyControlResumeGuardLocked(guard)
-		a.mu.Unlock()
-		if gerr != nil {
-			return gerr
-		}
-	}
-	if a.sessions.ephemeralVMAccess == nil {
-		a.sessions.ephemeralVMAccess = map[string]map[string]bool{}
-	}
-	if a.sessions.ephemeralVMAccess[pluginID] == nil {
-		a.sessions.ephemeralVMAccess[pluginID] = map[string]bool{}
-	}
-	a.sessions.ephemeralVMAccess[pluginID][vmKey] = true
-	return nil
-}
-
-// grantProtectedPhaseGuarded atomically verifies guard (under confirm.mu ->
-// App.mu) before recording a protected-phase grant against the pinned manager.
-func (a *App) grantProtectedPhaseGuarded(pinnedMgr *plugin.Manager, pluginID, vmKey, phase string, durationMinutes int, untilPhaseExit bool, guard *controlResumeGuard) error {
-	if phase == "" {
-		phase = driver.PhaseInstaller
-	}
-	now := time.Now()
-	grant := protectedPhaseGrant{
-		pluginID:       pluginID,
-		vmKey:          vmKey,
-		phase:          phase,
-		grantedAt:      now,
-		untilPhaseExit: untilPhaseExit,
-	}
-	if !untilPhaseExit {
-		grant.expiresAt = now.Add(normalizeGrantDuration(durationMinutes))
-	}
-	var broker *plugin.Broker
-	if pinnedMgr != nil {
-		broker = pinnedMgr.Broker()
-	}
-	a.confirm.mu.Lock()
-	if guard != nil {
-		a.mu.Lock()
-		gerr := a.verifyControlResumeGuardLocked(guard)
-		a.mu.Unlock()
-		if gerr != nil {
-			a.confirm.mu.Unlock()
-			return gerr
-		}
-	} else if broker == nil {
-		a.mu.Lock()
-		if a.pluginMgr != nil {
-			broker = a.pluginMgr.Broker()
-		}
-		a.mu.Unlock()
-	}
-	if a.confirm.protectedPhaseGrants == nil {
-		a.confirm.protectedPhaseGrants = map[phaseGrantKey]protectedPhaseGrant{}
-	}
-	a.confirm.protectedPhaseGrants[phaseGrantKey{pluginID: pluginID, vmKey: vmKey}] = grant
-	a.confirm.mu.Unlock()
-	if broker != nil {
-		scope := fmt.Sprintf("%s:%dm", phase, durationMinutes)
-		if untilPhaseExit {
-			scope = phase + ":until_phase_exit"
-		}
-		broker.Audit(pluginID, "PHASE_AUTH_GRANTED", vmKey+" "+scope)
-	}
-	a.refreshAgentSessionVisuals(vmKey)
-	return nil
 }
 
 func (a *App) handlePhysicalUserTakeover(vmKey, reason string) {

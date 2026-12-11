@@ -117,7 +117,7 @@ func (a *App) publishDataRoot(cfg *config.Config, st dataroot.Status) error {
 		// Atomically fence the outgoing plugin generation before callers can
 		// observe the new DataRoot while the old pluginMgr is still tearing down.
 		a.shell.dataRootGen++
-		a.shell.controlGen++
+		a.bumpControlGenLocked()
 		a.shell.pluginsReloading = true
 	}
 	a.syncGitHubMirrorLocked()
@@ -226,7 +226,7 @@ func (a *App) ReopenDataRoot(repair bool) (dataroot.Status, error) {
 		a.root = st
 		if wasReadOnly && st.Writable() {
 			a.shell.dataRootGen++
-			a.shell.controlGen++
+			a.bumpControlGenLocked()
 			a.shell.pluginsReloading = true
 		}
 		a.syncClipboardStagingLocked()

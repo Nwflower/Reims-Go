@@ -15,18 +15,28 @@ import (
 
 const controlDrainTimeout = 2 * time.Second
 
+// bumpControlGenLocked advances the host control generation and atomically
+// synchronizes the live control.Server under App.mu -> Server.mu.
+// Caller must hold App.mu.
+func (a *App) bumpControlGenLocked() {
+	a.shell.controlGen++
+	if a.shell.controlServer != nil {
+		a.shell.controlServer.SetGeneration(a.shell.controlGen)
+	}
+}
+
 func (a *App) startPluginControlServer() {
 	a.mu.Lock()
 	if a.ctx == nil || a.pluginMgr == nil || a.shell.shuttingDown || a.shell.controlServer != nil {
 		a.mu.Unlock()
 		return
 	}
+	initialGen := a.shell.controlGen
 	a.mu.Unlock()
 
 	server, err := control.ListenWithOptions(control.PipeName(), a.handleControlRequest, control.Options{
-		OnSessionStart: a.handleControlSessionStart,
-		OnSessionEnd:   a.handleControlSessionEnd,
-		OnSessionClose: a.handleControlSessionClose,
+		InitialGeneration: initialGen,
+		OnSessionEnd:      a.handleControlSessionEnd,
 	})
 	if err != nil {
 		a.emitLog("plugin", "Could not open local plugin control channel: "+err.Error())
@@ -39,37 +49,29 @@ func (a *App) startPluginControlServer() {
 		_ = server.Close()
 		return
 	}
+	// Sync server generation to current controlGen in case a reload happened
+	// while ListenWithOptions was opening the named pipe.
+	server.SetGeneration(a.shell.controlGen)
 	a.shell.controlServer = server
-	a.mu.Unlock()
-}
-
-// handleControlSessionStart binds a newly accepted control connection to the
-// current host generation immediately at accept time (before any request is
-// read), so an idle connection opened before a plugin/data-root reload cannot
-// later attach to the new generation.
-func (a *App) handleControlSessionStart(session string) {
-	if session == "" {
-		return
-	}
-	a.mu.Lock()
-	if a.shell.controlSessionGens == nil {
-		a.shell.controlSessionGens = make(map[string]uint64)
-	}
-	a.shell.controlSessionGens[session] = a.shell.controlGen
 	a.mu.Unlock()
 }
 
 func (a *App) handleControlRequest(ctx context.Context, pluginID, channel string, message json.RawMessage) (json.RawMessage, error) {
 	session := control.SessionFrom(ctx)
+	sessionGen, hasSessionGen := control.SessionGenFrom(ctx)
 	a.mu.Lock()
 	shuttingDown := a.shell.shuttingDown
 	reloading := a.shell.pluginsReloading
 	mgr := a.pluginMgr
 	curGen := a.shell.controlGen
 	staleSession := false
-	if session != "" {
-		boundGen, ok := a.shell.controlSessionGens[session]
-		if !ok || boundGen != curGen {
+	if hasSessionGen {
+		staleSession = sessionGen != curGen
+	} else if session != "" {
+		if a.shell.controlServer != nil {
+			boundGen, ok := a.shell.controlServer.SessionGeneration(session)
+			staleSession = !ok || boundGen != curGen
+		} else {
 			staleSession = true
 		}
 	}
@@ -96,8 +98,8 @@ func (a *App) handleControlSessionEnd(session string, targets []control.Target) 
 		boundGen uint64
 		boundOK  bool
 	)
-	if a.shell.controlSessionGens != nil {
-		boundGen, boundOK = a.shell.controlSessionGens[session]
+	if a.shell.controlServer != nil {
+		boundGen, boundOK = a.shell.controlServer.SessionGeneration(session)
 	}
 	curGen := a.shell.controlGen
 	reloading := a.shell.pluginsReloading
@@ -116,15 +118,6 @@ func (a *App) handleControlSessionEnd(session string, targets []control.Target) 
 		}
 		mgr.ChannelSessionClosed(target.PluginID, target.Channel, session)
 	}
-}
-
-func (a *App) handleControlSessionClose(session string) {
-	if session == "" {
-		return
-	}
-	a.mu.Lock()
-	delete(a.shell.controlSessionGens, session)
-	a.mu.Unlock()
 }
 
 func sameDataRoot(aPath, bPath string) bool {
@@ -195,13 +188,13 @@ func (a *App) stopPluginControlServer() {
 	server := a.shell.controlServer
 	a.shell.controlServer = nil
 	a.shell.controlGen++
+	if server != nil {
+		server.SetGeneration(a.shell.controlGen)
+	}
 	a.mu.Unlock()
 	if server != nil {
 		drainCtx, cancel := context.WithTimeout(context.Background(), controlDrainTimeout)
 		_ = server.Drain(drainCtx)
 		cancel()
 	}
-	a.mu.Lock()
-	clear(a.shell.controlSessionGens)
-	a.mu.Unlock()
 }

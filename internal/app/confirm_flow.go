@@ -63,6 +63,7 @@ type phaseGrantKey struct {
 }
 
 type protectedPhaseGrant struct {
+	token          uint64
 	pluginID       string
 	vmKey          string
 	phase          string
@@ -350,6 +351,8 @@ func (a *App) recordProtectedPhaseGrant(broker *plugin.Broker, pluginID, vmKey, 
 		grant.expiresAt = now.Add(normalizeGrantDuration(durationMinutes))
 	}
 	a.confirm.mu.Lock()
+	a.confirm.grantSeq++
+	grant.token = a.confirm.grantSeq
 	if a.confirm.protectedPhaseGrants == nil {
 		a.confirm.protectedPhaseGrants = map[phaseGrantKey]protectedPhaseGrant{}
 	}

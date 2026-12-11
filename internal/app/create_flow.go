@@ -371,6 +371,25 @@ func (a *App) PrepareVMProvision(name string, req ProvisionRequest) error {
 	return a.prepareVMProvisionForDir(det.Name, det.Directory, req)
 }
 
+func (a *App) prepareVMProvisionForDriver(driverID, name string, req ProvisionRequest) error {
+	if driverID == "" || driverID == driver.BuiltinReimsMacOSDriverID {
+		return a.PrepareVMProvision(name, req)
+	}
+	unlockGT := a.lockGuestToolsVM(name)
+	defer unlockGT()
+	fresh, err := a.resolveVMInfoContext(a.baseCtx(), driverID, name)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(fresh.Directory) == "" {
+		return fmt.Errorf("VM %q directory is unavailable", name)
+	}
+	if (fresh.State == "running" || fresh.State == "paused") && installer.HasProvisionImage(fresh.Directory) {
+		return fmt.Errorf("cannot overwrite existing REIMSPROV while VM %q is %s; stop the VM first", fresh.Name, fresh.State)
+	}
+	return a.prepareVMProvisionForDir(fresh.Name, fresh.Directory, req)
+}
+
 func (a *App) hasVMProvisionDir(vmDir string) bool {
 	return installer.HasProvisionImage(vmDir)
 }

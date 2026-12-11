@@ -361,10 +361,19 @@ func removeAmbiguousRuntime(cfg, current *config.Config, want string) (*Installe
 	if tErr != nil || !tInfo.IsDir() || tInfo.Mode()&os.ModeSymlink != 0 {
 		return nil, false, nil
 	}
-	if tm, ok := hasValidRuntimeManifest(targetDir); ok {
-		if tm.Commit != commit || !strings.EqualFold(tm.EffectiveKind(), effKind) {
-			// Target holds a readable manifest identifying a different runtime
-			// (which may be active under another kind); never delete it here.
+	if tm, merr := readManifest(filepath.Join(targetDir, "manifest.json")); merr == nil {
+		// Apply List's identity rules (empty commit defaults to dir name;
+		// empty kind in a kind subdir defaults to the subdir name) so an
+		// active runtime whose manifest omits commit is never deleted here.
+		tCommit := strings.TrimSpace(tm.Commit)
+		if tCommit == "" {
+			tCommit = commit
+		}
+		tKind := tm.EffectiveKind()
+		if hasKind && !strings.EqualFold(kind, DefaultKind) && strings.TrimSpace(tm.Kind) == "" {
+			tKind = kind
+		}
+		if tCommit != commit || !strings.EqualFold(tKind, effKind) {
 			return nil, false, nil
 		}
 	}

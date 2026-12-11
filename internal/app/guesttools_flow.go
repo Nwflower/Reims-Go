@@ -49,6 +49,15 @@ func (a *App) vmDeleteEpoch(name string) uint64 {
 	return a.vm.deleteEpochs[strings.ToLower(name)]
 }
 
+func (a *App) bumpVMDeleteEpoch(name string) {
+	a.mu.Lock()
+	if a.vm.deleteEpochs == nil {
+		a.vm.deleteEpochs = make(map[string]uint64)
+	}
+	a.vm.deleteEpochs[strings.ToLower(name)]++
+	a.mu.Unlock()
+}
+
 func requireGuestToolsVM(vmDir string) error {
 	// reims-ctl can leave the directory and disks behind when deleting a VM.
 	_, err := os.Stat(filepath.Join(vmDir, "vm.toml"))

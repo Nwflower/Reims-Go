@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/control"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/host"
@@ -371,15 +372,15 @@ func (a *App) PrepareVMProvision(name string, req ProvisionRequest) error {
 	return a.prepareVMProvisionForDir(det.Name, det.Directory, req)
 }
 
-func (a *App) prepareVMProvisionForDriver(driverID, name, expectedDir string, req ProvisionRequest) error {
+func (a *App) prepareVMProvisionForDriver(driverID, name string, guard *controlResumeGuard, req ProvisionRequest) error {
 	matchExpectedDir := func(actual string) error {
-		if strings.TrimSpace(expectedDir) == "" {
+		if guard == nil || strings.TrimSpace(guard.vmDir) == "" {
 			return nil
 		}
-		if sameVMDirPath(expectedDir, actual) {
+		if sameVMDirIdentity(guard.vmDirInfo, actual) {
 			return nil
 		}
-		return fmt.Errorf("VM %q directory changed while staging provisioning media", name)
+		return fmt.Errorf("%w: VM %q directory changed while staging provisioning media", control.ErrHostNotReady, name)
 	}
 	if driverID == "" || driverID == driver.BuiltinReimsMacOSDriverID {
 		password := req.Password
@@ -400,6 +401,9 @@ func (a *App) prepareVMProvisionForDriver(driverID, name, expectedDir string, re
 			return err
 		}
 		defer unlockReg()
+		if err := a.verifyControlResumeGuard(guard); err != nil {
+			return err
+		}
 		det, err := c.Show(ctx, name)
 		if err != nil {
 			return err
@@ -418,6 +422,9 @@ func (a *App) prepareVMProvisionForDriver(driverID, name, expectedDir string, re
 	}
 	unlockGT := a.lockGuestToolsVM(name)
 	defer unlockGT()
+	if err := a.verifyControlResumeGuard(guard); err != nil {
+		return err
+	}
 	fresh, err := a.resolveVMInfoContext(a.baseCtx(), driverID, name)
 	if err != nil {
 		return err
@@ -434,14 +441,31 @@ func (a *App) prepareVMProvisionForDriver(driverID, name, expectedDir string, re
 	return a.prepareVMProvisionForDir(fresh.Name, fresh.Directory, req)
 }
 
-func sameVMDirPath(a, b string) bool {
-	ca, cb := filepath.Clean(a), filepath.Clean(b)
-	if strings.EqualFold(ca, cb) {
-		return true
+func statDirIdentity(dir string) os.FileInfo {
+	f, err := os.Open(dir)
+	if err != nil {
+		return nil
 	}
-	ia, ea := os.Stat(ca)
-	ib, eb := os.Stat(cb)
-	return ea == nil && eb == nil && os.SameFile(ia, ib)
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil
+	}
+	// Materialize OS file ID eagerly so later os.SameFile calls compare the
+	// original directory incarnation rather than re-opening the path.
+	_ = os.SameFile(info, info)
+	return info
+}
+
+func sameVMDirIdentity(expected os.FileInfo, actualDir string) bool {
+	if expected == nil {
+		return false
+	}
+	actual := statDirIdentity(actualDir)
+	if actual == nil {
+		return false
+	}
+	return os.SameFile(expected, actual)
 }
 
 func (a *App) hasVMProvisionDir(vmDir string) bool {

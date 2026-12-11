@@ -295,4 +295,125 @@ func TestRecoverReplacementsPreservesAmbiguousAndIgnoresUnidentifiedBackups(t *t
 			t.Fatalf("unregistered external kind backup was deleted prematurely: %v", statErr)
 		}
 	})
+
+	t.Run("remove_preserves_backup_with_different_layout_identity", func(t *testing.T) {
+		cfg := &config.Config{DataRoot: t.TempDir(), ActiveRuntime: "active1"}
+		root := cfg.RuntimesDir()
+		writeCompleteFakeRuntime(t, filepath.Join(root, "active1"), Manifest{Commit: "active1"})
+
+		// Case A: runtimes/abc declares commit "def", while abc.replace.tmp omits commit (identifies as "abc").
+		targetA := filepath.Join(root, "abc")
+		backupA := targetA + replaceBackupSuffix
+		writeCompleteFakeRuntime(t, targetA, Manifest{Commit: "def"})
+		writeCompleteFakeRuntime(t, backupA, Manifest{})
+
+		if _, err := Remove(cfg, "def"); err != nil {
+			t.Fatalf("Remove(def) failed: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(backupA, "manifest.json")); err != nil {
+			t.Fatalf("backup belonging to commit abc was deleted while removing def: %v", err)
+		}
+
+		// Case B: runtimes/custom/v1 declares kind " " (identifies as reims-vgpu/v1), while v1.replace.tmp omits kind (identifies as custom/v1).
+		targetB := filepath.Join(root, "custom", "v1")
+		backupB := targetB + replaceBackupSuffix
+		writeCompleteFakeRuntime(t, targetB, Manifest{Commit: "v1", Kind: " "})
+		writeCompleteFakeRuntime(t, backupB, Manifest{Commit: "v1"})
+
+		if _, err := Remove(cfg, DefaultKind+"/v1"); err != nil {
+			t.Fatalf("Remove(reims-vgpu/v1) failed: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(backupB, "manifest.json")); err != nil {
+			t.Fatalf("custom/v1 backup was deleted while removing reims-vgpu/v1: %v", err)
+		}
+	})
+
+	t.Run("reinstall_refuses_to_overwrite_readable_target_of_another_kind", func(t *testing.T) {
+		cfg := &config.Config{DataRoot: t.TempDir()}
+		root := cfg.RuntimesDir()
+
+		target := filepath.Join(root, StambhaKind, "arm1")
+		backup := target + replaceBackupSuffix
+		// Target has kind " " -> List identifies it as reims-vgpu/arm1.
+		writeCompleteFakeRuntime(t, target, Manifest{Commit: "arm1", Kind: " "})
+		writeFakeRuntime(t, backup, Manifest{Commit: "arm1", Kind: StambhaKind})
+
+		good := filepath.Join(t.TempDir(), "stambha-arm1.tar.zst")
+		writeTestTarZst(t, good, []tarEntry{
+			{name: "manifest.json", body: `{"commit":"arm1","kind":"stambha-hosted","license":"GPL-2.0","source_package":"https://example.com/src.tar.gz"}`},
+			{name: "bin/stambha-engine.exe", body: "eng"},
+			{name: "qemu/bin/qemu-system-x86_64.exe", body: "qemu"},
+			{name: "qemu/bin/qemu-img.exe", body: "img"},
+			{name: "firmware/stambha.efi", body: "efi"},
+			{name: "firmware/edk2-code.fd", body: "code"},
+			{name: "firmware/edk2-vars.fd", body: "vars"},
+		})
+		if _, err := InstallFromArchive(cfg, good); err == nil || !strings.Contains(err.Error(), "refusing to replace runtime target") {
+			t.Fatalf("expected refusal to replace different-kind target, got %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(target, "manifest.json")); err != nil {
+			t.Fatalf("different-kind target was deleted: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(backup, "manifest.json")); err != nil {
+			t.Fatalf("backup was deleted despite target refusal: %v", err)
+		}
+	})
+
+	t.Run("recovery_restores_nested_backup_with_whitespace_kind_as_default", func(t *testing.T) {
+		root := t.TempDir()
+		backup := filepath.Join(root, "custom", "ws1"+replaceBackupSuffix)
+		writeCompleteFakeRuntime(t, backup, Manifest{Commit: "ws1", Kind: " "})
+
+		if err := RecoverReplacements(root); err != nil {
+			t.Fatalf("RecoverReplacements failed: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(root, "custom", "ws1", "manifest.json")); err != nil {
+			t.Fatalf("nested backup with whitespace kind was left stranded: %v", err)
+		}
+		if _, err := os.Lstat(backup); !os.IsNotExist(err) {
+			t.Fatalf("restored backup still exists: %v", err)
+		}
+	})
+
+	t.Run("orphan_staging_cleanup_requires_reims_marker", func(t *testing.T) {
+		root := t.TempDir()
+		// Unrelated user directory matching the timestamp naming pattern must NEVER be deleted.
+		userDir := filepath.Join(root, "notes.backup-20261211.tmp")
+		if err := os.MkdirAll(userDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		userFile := filepath.Join(userDir, "important.txt")
+		if err := os.WriteFile(userFile, []byte("keep-me"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Genuine Reims-marked orphan staging directory and a lone leftover marker must be cleaned.
+		staged := filepath.Join(root, "abc1234.remove-123456.tmp")
+		if err := os.MkdirAll(staged, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(staged+runtimeStagingMarkerSuffix, []byte(runtimeStagingMarkerContent), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		loneMarker := filepath.Join(root, "def5678.backup-789012.tmp"+runtimeStagingMarkerSuffix)
+		if err := os.WriteFile(loneMarker, []byte(runtimeStagingMarkerContent), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := RecoverReplacements(root); err != nil {
+			t.Fatalf("RecoverReplacements failed: %v", err)
+		}
+		if got, err := os.ReadFile(userFile); err != nil || string(got) != "keep-me" {
+			t.Fatalf("unmarked user directory was deleted or modified: %q, %v", got, err)
+		}
+		if _, err := os.Lstat(staged); !os.IsNotExist(err) {
+			t.Fatalf("marked orphan staging dir was not cleaned: %v", err)
+		}
+		if _, err := os.Lstat(staged + runtimeStagingMarkerSuffix); !os.IsNotExist(err) {
+			t.Fatalf("staging marker was not cleaned: %v", err)
+		}
+		if _, err := os.Lstat(loneMarker); !os.IsNotExist(err) {
+			t.Fatalf("lone staging marker was not cleaned: %v", err)
+		}
+	})
 }

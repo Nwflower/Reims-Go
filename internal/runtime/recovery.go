@@ -11,7 +11,11 @@ import (
 	"github.com/Nwflower/reims-go/internal/config"
 )
 
-const replaceBackupSuffix = ".replace.tmp"
+const (
+	replaceBackupSuffix         = ".replace.tmp"
+	runtimeStagingMarkerSuffix  = ".reims-staging"
+	runtimeStagingMarkerContent = "reims-go-runtime-staging\n"
+)
 
 // ErrAmbiguousReplacement indicates that a runtime backup directory exists
 // alongside a non-valid or mismatched target entry. Recovery preserves both
@@ -46,7 +50,7 @@ func RecoverReplacementsLocked(runtimesDir string) error {
 		return err
 	}
 	var errs []error
-	if err := recoverReplacementsInDir(runtimesDir, DefaultKind, false); err != nil {
+	if err := recoverReplacementsInDir(runtimesDir, "", false); err != nil {
 		errs = append(errs, err)
 	}
 	entries, err := os.ReadDir(runtimesDir)
@@ -93,7 +97,7 @@ func hasPendingReplacementBackups(runtimesDir string) (bool, error) {
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if isIdentifiedBackupEntry(runtimesDir, name, DefaultKind) || isOrphanRemoveStagingEntry(runtimesDir, name) {
+		if isIdentifiedBackupEntry(runtimesDir, name, "") || isOrphanRemoveStagingEntry(runtimesDir, name) || isOrphanStagingMarkerEntry(runtimesDir, name) {
 			return true, nil
 		}
 		if shouldSkipKindScanEntry(name, entry) {
@@ -112,7 +116,7 @@ func hasPendingReplacementBackups(runtimesDir string) (bool, error) {
 			continue
 		}
 		for _, child := range children {
-			if isIdentifiedBackupEntry(sub, child.Name(), name) || isOrphanRemoveStagingEntry(sub, child.Name()) {
+			if isIdentifiedBackupEntry(sub, child.Name(), name) || isOrphanRemoveStagingEntry(sub, child.Name()) || isOrphanStagingMarkerEntry(sub, child.Name()) {
 				return true, nil
 			}
 		}
@@ -162,7 +166,52 @@ func isWindowsReservedDeviceName(name string) bool {
 	}
 }
 
-func isOrphanRemoveStagingEntry(parent, name string) bool {
+func stageRuntimeDir(src, tag string) (staging, marker string, err error) {
+	for attempt := 0; attempt < 8; attempt++ {
+		staging = fmt.Sprintf("%s.%s-%d.tmp", src, tag, time.Now().UnixNano()+int64(attempt))
+		marker = staging + runtimeStagingMarkerSuffix
+		f, ferr := os.OpenFile(marker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if errors.Is(ferr, os.ErrExist) {
+			continue
+		}
+		if ferr != nil {
+			return "", "", ferr
+		}
+		_, werr := f.WriteString(runtimeStagingMarkerContent)
+		cerr := f.Close()
+		if werr != nil || cerr != nil {
+			_ = os.Remove(marker)
+			if werr != nil {
+				return "", "", werr
+			}
+			return "", "", cerr
+		}
+		if rerr := renameRuntimeDir(src, staging); rerr != nil {
+			_ = os.Remove(marker)
+			return "", "", rerr
+		}
+		return staging, marker, nil
+	}
+	return "", "", fmt.Errorf("create runtime staging marker for %s: %w", src, os.ErrExist)
+}
+
+func rollbackStagedRuntimeDir(staging, marker, orig string) error {
+	if err := renameRuntimeDir(staging, orig); err != nil {
+		return err
+	}
+	_ = os.Remove(marker)
+	return nil
+}
+
+func cleanupStagedRuntimeDir(staging, marker string) error {
+	if err := os.RemoveAll(staging); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	_ = os.Remove(marker)
+	return nil
+}
+
+func isOrphanStagingDirName(name string) bool {
 	if !strings.HasSuffix(name, ".tmp") {
 		return false
 	}
@@ -183,16 +232,52 @@ func isOrphanRemoveStagingEntry(parent, name string) bool {
 				break
 			}
 		}
-		if !allDigits {
-			continue
+		if allDigits {
+			return true
 		}
-		info, err := os.Lstat(filepath.Join(parent, name))
-		return err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0
 	}
 	return false
 }
 
-func isIdentifiedBackupEntry(parent, name, expectedKind string) bool {
+func hasValidStagingMarker(stagingPath string) bool {
+	markerPath := stagingPath + runtimeStagingMarkerSuffix
+	info, err := os.Lstat(markerPath)
+	if err != nil || !info.Mode().IsRegular() || info.Size() != int64(len(runtimeStagingMarkerContent)) {
+		return false
+	}
+	raw, err := os.ReadFile(markerPath)
+	return err == nil && string(raw) == runtimeStagingMarkerContent
+}
+
+func isOrphanRemoveStagingEntry(parent, name string) bool {
+	if !isOrphanStagingDirName(name) {
+		return false
+	}
+	p := filepath.Join(parent, name)
+	info, err := os.Lstat(p)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return false
+	}
+	return hasValidStagingMarker(p)
+}
+
+func isOrphanStagingMarkerEntry(parent, name string) bool {
+	if !strings.HasSuffix(name, runtimeStagingMarkerSuffix) {
+		return false
+	}
+	dirName := strings.TrimSuffix(name, runtimeStagingMarkerSuffix)
+	if !isOrphanStagingDirName(dirName) {
+		return false
+	}
+	stagingPath := filepath.Join(parent, dirName)
+	if !hasValidStagingMarker(stagingPath) {
+		return false
+	}
+	_, err := os.Lstat(stagingPath)
+	return errors.Is(err, os.ErrNotExist)
+}
+
+func isIdentifiedBackupEntry(parent, name, subdirKind string) bool {
 	if !strings.HasSuffix(name, replaceBackupSuffix) {
 		return false
 	}
@@ -200,16 +285,12 @@ func isIdentifiedBackupEntry(parent, name, expectedKind string) bool {
 	if !isSafeRuntimeSegment(base) {
 		return false
 	}
-	subdirKind := ""
-	if !strings.EqualFold(expectedKind, DefaultKind) {
-		subdirKind = expectedKind
-	}
 	m, ok := validateRuntimeDirForIdentity(filepath.Join(parent, name), base, subdirKind)
 	if !ok {
 		return false
 	}
 	_, mKind := manifestIdentity(m, base, subdirKind)
-	return strings.EqualFold(mKind, expectedKind)
+	return isSafeRuntimeSegment(mKind)
 }
 
 // manifestIdentity resolves a manifest's commit and kind using the exact rules
@@ -276,7 +357,7 @@ func isValidActivatedRuntimeDir(dir, commit, subdirKind string) (Manifest, bool)
 	return m, true
 }
 
-func recoverReplacementsInDir(parent, expectedKind string, ignoreReadDirErr bool) error {
+func recoverReplacementsInDir(parent, subdirKind string, ignoreReadDirErr bool) error {
 	entries, err := os.ReadDir(parent)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) || ignoreReadDirErr {
@@ -289,8 +370,15 @@ func recoverReplacementsInDir(parent, expectedKind string, ignoreReadDirErr bool
 		name := entry.Name()
 		if isOrphanRemoveStagingEntry(parent, name) {
 			orphan := filepath.Join(parent, name)
-			if rmErr := os.RemoveAll(orphan); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			if rmErr := cleanupStagedRuntimeDir(orphan, orphan+runtimeStagingMarkerSuffix); rmErr != nil {
 				errs = append(errs, fmt.Errorf("clean orphaned runtime staging %s: %w", orphan, rmErr))
+			}
+			continue
+		}
+		if isOrphanStagingMarkerEntry(parent, name) {
+			marker := filepath.Join(parent, name)
+			if rmErr := os.Remove(marker); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+				errs = append(errs, fmt.Errorf("clean orphaned runtime staging marker %s: %w", marker, rmErr))
 			}
 			continue
 		}
@@ -313,16 +401,12 @@ func recoverReplacementsInDir(parent, expectedKind string, ignoreReadDirErr bool
 		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 			continue
 		}
-		subdirKind := ""
-		if !strings.EqualFold(expectedKind, DefaultKind) {
-			subdirKind = expectedKind
-		}
 		backupManifest, ok := validateRuntimeDirForIdentity(backupDir, base, subdirKind)
 		if !ok {
 			continue
 		}
 		_, backupKind := manifestIdentity(backupManifest, base, subdirKind)
-		if !strings.EqualFold(backupKind, expectedKind) {
+		if !isSafeRuntimeSegment(backupKind) {
 			continue
 		}
 		finalDir := filepath.Join(parent, base)
@@ -434,24 +518,23 @@ func removeAmbiguousRuntime(cfg, current *config.Config, want string) (*Installe
 		(effKind == DefaultKind && (selected == commit || selected == commit+wire2Suffix)) {
 		return nil, true, fmt.Errorf("%w: %s", ErrRemoveActive, commit)
 	}
-	stamp := time.Now().UnixNano()
-	targetStage := fmt.Sprintf("%s.remove-%d.tmp", targetDir, stamp)
-	backupStage := fmt.Sprintf("%s.backup-%d.tmp", targetDir, stamp)
 	// Stage backup out of the .replace.tmp recovery namespace BEFORE staging
 	// targetDir so a crash between the two renames can never resurrect it.
-	if err := renameRuntimeDir(backupDir, backupStage); err != nil {
+	backupStage, backupMarker, err := stageRuntimeDir(backupDir, "backup")
+	if err != nil {
 		return nil, true, fmt.Errorf("%w: %v", ErrRuntimeInUse, err)
 	}
-	if err := renameRuntimeDir(targetDir, targetStage); err != nil {
-		rbErr := renameRuntimeDir(backupStage, backupDir)
+	targetStage, targetMarker, err := stageRuntimeDir(targetDir, "remove")
+	if err != nil {
+		rbErr := rollbackStagedRuntimeDir(backupStage, backupMarker, backupDir)
 		return nil, true, errors.Join(fmt.Errorf("%w: %v", ErrRuntimeInUse, err), rbErr)
 	}
-	if err := os.RemoveAll(targetStage); err != nil {
-		rb1 := renameRuntimeDir(targetStage, targetDir)
-		rb2 := renameRuntimeDir(backupStage, backupDir)
+	if err := cleanupStagedRuntimeDir(targetStage, targetMarker); err != nil {
+		rb1 := rollbackStagedRuntimeDir(targetStage, targetMarker, targetDir)
+		rb2 := rollbackStagedRuntimeDir(backupStage, backupMarker, backupDir)
 		return nil, true, errors.Join(fmt.Errorf("%w: %v", ErrRuntimeInUse, err), rb1, rb2)
 	}
-	if err := os.RemoveAll(backupStage); err != nil {
+	if err := cleanupStagedRuntimeDir(backupStage, backupMarker); err != nil {
 		return nil, true, fmt.Errorf("%w: %v", ErrRuntimeInUse, err)
 	}
 	snap := DefaultKindRegistry().Snapshot()

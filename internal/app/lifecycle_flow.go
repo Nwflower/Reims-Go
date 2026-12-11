@@ -102,7 +102,15 @@ func (a *App) startVMGuarded(driverID, name string, guard *controlResumeGuard) e
 		return err
 	}
 	if guard != nil {
-		if (guard.vmRef.Name != "" && vm.Ref() != guard.vmRef) || (guard.vmDir != "" && !dataroot.SamePath(vm.Directory, guard.vmDir)) {
+		dirChanged := false
+		if guard.vmDir != "" {
+			if guard.vmDirInfo != nil {
+				dirChanged = !sameVMDirIdentity(guard.vmDirInfo, vm.Directory)
+			} else {
+				dirChanged = !dataroot.SamePath(vm.Directory, guard.vmDir)
+			}
+		}
+		if (guard.vmRef.Name != "" && vm.Ref() != guard.vmRef) || dirChanged {
 			return control.ErrHostNotReady
 		}
 		if err := a.verifyControlResumeGuard(guard); err != nil {
@@ -385,6 +393,20 @@ func (a *App) deleteVMContext(ctx context.Context, driverID, name string, keepFi
 		} else {
 			unlockGT := a.lockGuestToolsVM(ref.Name)
 			delErr := svc.DeleteResolved(opCtx, d, vm, keepFiles, w, w)
+			stillRegistered := false
+			if delErr != nil {
+				if vms, lerr := a.listVMsInternal(opCtx); lerr == nil {
+					for _, item := range vms {
+						if item.Name == ref.Name && driver.CanonicalDriverID(item.DriverID) == ref.DriverID {
+							stillRegistered = true
+							break
+						}
+					}
+				}
+			}
+			if delErr == nil || !stillRegistered {
+				a.bumpVMDeleteEpoch(ref.Name)
+			}
 			unlockGT()
 			if delErr != nil {
 				return delErr

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -24,6 +25,36 @@ const (
 
 func openDirFD(root *os.Root) (*os.File, error) {
 	return root.Open(".")
+}
+
+func lockProvisionRoot(root *os.Root) (func(), error) {
+	dirFile, err := openDirFD(root)
+	if err != nil {
+		return nil, err
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		err := unix.Flock(int(dirFile.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EAGAIN) {
+			_ = dirFile.Close()
+			return nil, err
+		}
+		if time.Now().After(deadline) {
+			_ = dirFile.Close()
+			return nil, fmt.Errorf("timeout acquiring provisioning directory lock: %w", err)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	return func() {
+		_ = unix.Flock(int(dirFile.Fd()), unix.LOCK_UN)
+		_ = dirFile.Close()
+	}, nil
 }
 
 func openAtNoFollow(dirFD int, vmDir, name string, flags int, mode uint32) (*os.File, error) {

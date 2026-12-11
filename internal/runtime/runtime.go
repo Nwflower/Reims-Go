@@ -561,6 +561,9 @@ func replaceRuntimeDirectory(bundleDir, finalDir, wantCommit, wantKind string) e
 		return fmt.Errorf("inspect installed runtime: %w", finalErr)
 	}
 	if hadRuntime {
+		if hasNonRelocatableManifestSymlink(finalDir) {
+			return fmt.Errorf("refusing to replace runtime target %s with non-relocatable manifest.json symlink", finalDir)
+		}
 		if tm, ok := readRegularRuntimeManifest(finalDir); ok {
 			tCommit, tKind := manifestIdentity(tm, dirCommit, subdirKind)
 			if (wantCommit != "" && tCommit != wantCommit) || (wantKind != "" && !strings.EqualFold(tKind, wantKind)) {

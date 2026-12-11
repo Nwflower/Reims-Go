@@ -25,6 +25,10 @@ type winFileDispositionInfo struct {
 	DeleteFile byte
 }
 
+func lockProvisionRoot(_ *os.Root) (func(), error) {
+	return func() {}, nil
+}
+
 func validateWindowsRegularHandle(h windows.Handle, f *os.File) (os.FileInfo, error) {
 	var info windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(h, &info); err != nil {

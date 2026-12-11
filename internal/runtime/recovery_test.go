@@ -471,4 +471,38 @@ func TestRecoverReplacementsIdentityAndStagingHardening(t *testing.T) {
 			t.Fatalf("target with contained symlinked manifest was deleted: %v", err)
 		}
 	})
+
+	t.Run("reinstall_refuses_contained_absolute_manifest_symlink", func(t *testing.T) {
+		cfg := &config.Config{DataRoot: t.TempDir()}
+		root := cfg.RuntimesDir()
+
+		target := filepath.Join(root, "abs1")
+		metaDir := filepath.Join(target, "meta")
+		if err := os.MkdirAll(metaDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		realManifest := filepath.Join(metaDir, "manifest.json")
+		if err := os.WriteFile(realManifest, []byte(`{"commit":"abs1"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(realManifest, filepath.Join(target, "manifest.json")); err != nil {
+			t.Skipf("symlink creation unavailable on this host: %v", err)
+		}
+
+		good := filepath.Join(t.TempDir(), "abs1.tar.zst")
+		writeTestTarZst(t, good, []tarEntry{
+			{name: "manifest.json", body: `{"commit":"abs1"}`},
+			{name: "bin/reims-ctl.exe", body: "ctl"},
+			{name: "qemu/bin/qemu-system-x86_64.exe", body: "qemu"},
+		})
+		if _, err := InstallFromArchive(cfg, good); err == nil || !strings.Contains(err.Error(), "non-relocatable manifest.json symlink") {
+			t.Fatalf("expected non-relocatable manifest symlink refusal, got %v", err)
+		}
+		if _, err := os.Lstat(target + replaceBackupSuffix); !os.IsNotExist(err) {
+			t.Fatalf("target should not have been moved to backup: %v", err)
+		}
+		if _, err := os.Stat(realManifest); err != nil {
+			t.Fatalf("original target manifest was damaged: %v", err)
+		}
+	})
 }

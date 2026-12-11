@@ -75,3 +75,40 @@ func TestUnixStagedWipeRequiresMatchingRecord(t *testing.T) {
 		t.Fatal("expected HasProvisionWipePending=false once recorded staged file is wiped")
 	}
 }
+
+func TestUnixLockProvisionRootSerializesIndependentHandles(t *testing.T) {
+	vmDir := t.TempDir()
+	root1, err := os.OpenRoot(vmDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root1.Close() }()
+	root2, err := os.OpenRoot(vmDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root2.Close() }()
+
+	unlock1, err := lockProvisionRoot(root1)
+	if err != nil {
+		t.Fatalf("lockProvisionRoot(root1) failed: %v", err)
+	}
+	acquired2 := make(chan struct{})
+	errCh := make(chan error, 1)
+	go func() {
+		unlock2, lerr := lockProvisionRoot(root2)
+		if lerr != nil {
+			errCh <- lerr
+			return
+		}
+		close(acquired2)
+		unlock2()
+	}()
+	// Release root1; root2 must acquire cleanly afterwards.
+	unlock1()
+	select {
+	case lerr := <-errCh:
+		t.Fatalf("lockProvisionRoot(root2) failed: %v", lerr)
+	case <-acquired2:
+	}
+}

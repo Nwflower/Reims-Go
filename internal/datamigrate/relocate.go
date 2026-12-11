@@ -15,6 +15,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/macos/applevz"
+	"github.com/Nwflower/reims-go/internal/macos/installer"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 )
 
@@ -44,6 +45,16 @@ func Relocate(source, target string, activate func() error, progress func(done, 
 	files, err := migrationFiles(src, roots)
 	if err != nil {
 		return false, err
+	}
+	wiped, err := finishPendingProvisionWipes(source, files)
+	if err != nil {
+		return false, err
+	}
+	if wiped {
+		files, err = migrationFiles(src, roots)
+		if err != nil {
+			return false, err
+		}
 	}
 	stage := ".reims-move-" + rand.Text()
 	if err := dst.Mkdir(stage, 0o700); err != nil {
@@ -80,6 +91,40 @@ func Relocate(source, target string, activate func() error, progress func(done, 
 		return false, err
 	}
 	return true, cleanMigration(src, dst, files, advance)
+}
+
+func finishPendingProvisionWipes(source string, files []migrationFile) (bool, error) {
+	dirs := map[string]struct{}{}
+	for _, f := range files {
+		if f.info.IsDir() {
+			continue
+		}
+		base := filepath.Base(filepath.FromSlash(f.name))
+		if base == ".reims-go-provision-wipe" || strings.HasPrefix(base, ".reims-go-provision-wiping-") {
+			dirRel := filepath.Dir(filepath.FromSlash(f.name))
+			dirs[dirRel] = struct{}{}
+		}
+	}
+	if len(dirs) == 0 {
+		return false, nil
+	}
+	ordered := make([]string, 0, len(dirs))
+	for d := range dirs {
+		ordered = append(ordered, d)
+	}
+	slices.Sort(ordered)
+	anyWiped := false
+	for _, dirRel := range ordered {
+		dirAbs := filepath.Join(source, dirRel)
+		didWipe, err := installer.FinishPendingProvisionWipe(dirAbs)
+		if err != nil {
+			return false, fmt.Errorf("finish pending provisioning wipe in %s: %w", dirRel, err)
+		}
+		if didWipe {
+			anyWiped = true
+		}
+	}
+	return anyWiped, nil
 }
 
 // LockFolders excludes commands using either explicit data root while the

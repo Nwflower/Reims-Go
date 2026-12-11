@@ -309,6 +309,28 @@ func manifestIdentity(m Manifest, dirCommit, subdirKind string) (commit, kind st
 	return commit, kind
 }
 
+func hasNonRelocatableManifestSymlink(dir string) bool {
+	cur := filepath.Join(dir, "manifest.json")
+	for hops := 0; hops < 40; hops++ {
+		info, err := os.Lstat(cur)
+		if err != nil {
+			return false
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			return false
+		}
+		target, err := os.Readlink(cur)
+		if err != nil {
+			return true
+		}
+		if filepath.IsAbs(target) || filepath.VolumeName(target) != "" {
+			return true
+		}
+		cur = filepath.Join(filepath.Dir(cur), target)
+	}
+	return true
+}
+
 func readRegularRuntimeManifest(dir string) (Manifest, bool) {
 	info, err := os.Lstat(dir)
 	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {

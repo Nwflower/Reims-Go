@@ -152,7 +152,7 @@ func (a *App) showHostedVMWindow(info driver.VMInfo) error {
 	if err != nil {
 		return err
 	}
-	window, ok := drv.(driver.WindowDriver)
+	window, ok := driver.WindowDriverOf(drv)
 	if !ok {
 		return fmt.Errorf("driver %q does not provide a viewer", info.DriverID)
 	}

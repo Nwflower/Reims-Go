@@ -10,7 +10,8 @@ import (
 	"sync"
 
 	"github.com/Nwflower/reims-go/internal/config"
-	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
 var reRuntimeKind = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
@@ -29,23 +30,67 @@ const (
 
 // KindSpec describes a registered runtime kind (e.g. "reims-vgpu", "qemu-ovmf").
 type KindSpec struct {
-	Kind              string               `json:"kind"`
-	Name              plugin.LocalizedText `json:"name,omitempty"`
-	NameZh            string               `json:"name_zh"`
-	NameEn            string               `json:"name_en"`
-	RequiredFiles     []string             `json:"required_files,omitempty"`
-	DefaultAPIVersion string               `json:"default_api_version,omitempty"`
-	ControlExecutable string               `json:"control_executable,omitempty"`
-	UtilityExecutable string               `json:"utility_executable,omitempty"`
-	ControlQemuEnv    string               `json:"control_qemu_env,omitempty"`
-	Builtin           bool                 `json:"builtin,omitempty"`
-	PluginID          string               `json:"plugin_id,omitempty"`
+	Kind              string             `json:"kind"`
+	Name              i18n.LocalizedText `json:"name,omitempty"`
+	NameZh            string             `json:"name_zh"`
+	NameEn            string             `json:"name_en"`
+	RequiredFiles     []string           `json:"required_files,omitempty"`
+	DefaultAPIVersion string             `json:"default_api_version,omitempty"`
+	ControlExecutable string             `json:"control_executable,omitempty"`
+	UtilityExecutable string             `json:"utility_executable,omitempty"`
+	ControlQemuEnv    string             `json:"control_qemu_env,omitempty"`
+	Builtin           bool               `json:"builtin,omitempty"`
+	PluginID          string             `json:"plugin_id,omitempty"`
 }
 
 // KindRegistry holds all registered runtime kinds (§5.2).
 type KindRegistry struct {
 	mu    sync.RWMutex
 	kinds map[string]KindSpec
+}
+
+var (
+	defaultKindRegMu sync.RWMutex
+	defaultKindReg   = NewKindRegistry()
+)
+
+// DefaultKindRegistry returns the process-wide KindRegistry synchronized by the
+// active plugin registry (or a built-in-only registry before plugins initialize).
+func DefaultKindRegistry() *KindRegistry {
+	defaultKindRegMu.RLock()
+	kr := defaultKindReg
+	defaultKindRegMu.RUnlock()
+	if kr == nil {
+		return NewKindRegistry()
+	}
+	return kr
+}
+
+// SetDefaultKindRegistry installs kr as the active process-wide KindRegistry.
+// Passing nil resets it to a fresh built-in-only registry.
+func SetDefaultKindRegistry(kr *KindRegistry) {
+	if kr == nil {
+		kr = NewKindRegistry()
+	}
+	defaultKindRegMu.Lock()
+	defaultKindReg = kr
+	defaultKindRegMu.Unlock()
+}
+
+// Snapshot returns a point-in-time copy of kr so a single runtime list/resolve/
+// install operation reads a consistent set of KindSpecs.
+func (kr *KindRegistry) Snapshot() *KindRegistry {
+	if kr == nil {
+		return DefaultKindRegistry().Snapshot()
+	}
+	kr.mu.RLock()
+	cp := make(map[string]KindSpec, len(kr.kinds))
+	for k, v := range kr.kinds {
+		v.RequiredFiles = append([]string(nil), v.RequiredFiles...)
+		cp[k] = v
+	}
+	kr.mu.RUnlock()
+	return &KindRegistry{kinds: cp}
 }
 
 // NewKindRegistry creates a registry pre-populated with the built-in reims-vgpu kind.
@@ -55,7 +100,7 @@ func NewKindRegistry() *KindRegistry {
 	}
 	kr.kinds[DefaultKind] = KindSpec{
 		Kind:              DefaultKind,
-		Name:              plugin.LocalizedText{ZhCN: "Reims vGPU 运行时", EnUS: "Reims vGPU Runtime"},
+		Name:              i18n.LocalizedText{ZhCN: "Reims vGPU 运行时", EnUS: "Reims vGPU Runtime"},
 		NameZh:            "Reims vGPU 运行时",
 		NameEn:            "Reims vGPU Runtime",
 		RequiredFiles:     []string{"bin/reims-ctl.exe", "qemu/bin/qemu-system-x86_64.exe"},
@@ -236,7 +281,7 @@ func CheckCompatibility(requiredKind, requiredAPIRange string, inst Installed) e
 	}
 	if strings.TrimSpace(requiredAPIRange) != "" {
 		gotAPI := inst.Manifest.EffectiveRuntimeAPI()
-		if !plugin.MatchesRange(gotAPI, requiredAPIRange) {
+		if !pluginproto.MatchesRange(gotAPI, requiredAPIRange) {
 			return fmt.Errorf("incompatible runtime_api: driver requires %s, runtime %s (%s) provides %s", requiredAPIRange, inst.Commit, gotKind, gotAPI)
 		}
 	}
@@ -261,7 +306,11 @@ func ValidateThirdPartyProvenance(m Manifest) error {
 
 // ListByKind returns installed runtimes matching kind.
 func ListByKind(cfg *config.Config, kind string) ([]Installed, error) {
-	all, err := List(cfg)
+	return listByKindWithRegistry(cfg, kind, nil)
+}
+
+func listByKindWithRegistry(cfg *config.Config, kind string, kr *KindRegistry) ([]Installed, error) {
+	all, err := ListWithRegistry(cfg, kr)
 	if err != nil {
 		return nil, err
 	}
@@ -284,22 +333,42 @@ func ListByKind(cfg *config.Config, kind string) ([]Installed, error) {
 // ResolveForKind returns the active runtime for kind, falling back to the
 // newest installed runtime of that kind when only one exists (or for non-default kinds).
 func ResolveForKind(cfg *config.Config, kind string) (*Installed, error) {
-	return resolveForKind(cfg, kind, false)
+	return ResolveForKindWithRegistry(cfg, kind, nil)
 }
 
-func resolveForKind(cfg *config.Config, kind string, strict bool) (*Installed, error) {
+// ResolveForKindWithRegistry resolves the active runtime for kind using kr's
+// point-in-time KindSpec snapshot.
+func ResolveForKindWithRegistry(cfg *config.Config, kind string, kr *KindRegistry) (*Installed, error) {
+	return resolveForKind(cfg, kind, false, kr)
+}
+
+func resolveForKind(cfg *config.Config, kind string, strict bool, kr *KindRegistry) (*Installed, error) {
 	if kind == "" {
 		kind = DefaultKind
 	}
-	list, err := ListByKind(cfg, kind)
+	list, err := listByKindWithRegistry(cfg, kind, kr)
 	if err != nil {
 		return nil, err
 	}
-	target, err := releasedWire2().storedTarget(list, cfg.ActiveRuntime, strict)
-	if err != nil || target != nil {
-		return target, err
+	state, _ := LoadMultiKindState(cfg)
+	selected := state.ActiveForKind(kind)
+	if strings.EqualFold(kind, DefaultKind) {
+		if selected == "" {
+			selected = cfg.ActiveRuntime
+		}
+		target, err := releasedWire2().storedTarget(list, selected, strict)
+		if err != nil || target != nil {
+			return target, err
+		}
+	} else if selected != "" {
+		for i := range list {
+			if list[i].Commit == selected || strings.EqualFold(list[i].Kind+"/"+list[i].Commit, selected) {
+				cp := list[i]
+				return &cp, nil
+			}
+		}
 	}
-	if fallback := fallbackRuntime(list, kind, cfg.ActiveRuntime); fallback != nil {
+	if fallback := fallbackRuntime(list, kind, selected); fallback != nil {
 		return fallback, nil
 	}
 	return nil, fmt.Errorf("%s: %w", kind, ErrNoActiveRuntime)

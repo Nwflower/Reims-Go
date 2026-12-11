@@ -77,11 +77,34 @@ func (d *ReimsMacOSDriver) Capabilities() []string {
 }
 
 func (d *ReimsMacOSDriver) CreateSchema() *plugin.SettingsSchema {
-	return nil // Uses the native macOS CreateWizard UI
+	return &plugin.SettingsSchema{
+		Scope: "vm",
+		Properties: map[string]plugin.SettingProperty{
+			"cpus":         {Type: "integer", Title: plugin.LocalizedText{ZhCN: "CPU 核心数", EnUS: "vCPU Count"}, Default: 8},
+			"memory":       {Type: "string", Title: plugin.LocalizedText{ZhCN: "内存大小", EnUS: "Memory"}, Default: "16G"},
+			"disk_size":    {Type: "string", Title: plugin.LocalizedText{ZhCN: "磁盘容量", EnUS: "Disk Size"}, Default: "128G"},
+			"disk_cache":   {Type: "string", Title: plugin.LocalizedText{ZhCN: "磁盘缓存模式", EnUS: "Disk Cache"}, Default: "default", Enum: []string{"default", "writeback", "none", "unsafe"}},
+			"gpu":          {Type: "string", Title: plugin.LocalizedText{ZhCN: "图形设备", EnUS: "GPU"}, Default: "auto"},
+			"guest_lang":   {Type: "string", Title: plugin.LocalizedText{ZhCN: "系统语言", EnUS: "Guest Language"}},
+			"audio_backend": {Type: "string", Title: plugin.LocalizedText{ZhCN: "音频后端", EnUS: "Audio Backend"}, Default: "auto", Enum: []string{"auto", "dsound", "none", "wav"}},
+		},
+	}
 }
 
 func (d *ReimsMacOSDriver) SettingsSchema() *plugin.SettingsSchema {
-	return nil // Uses the native macOS SettingsModal UI
+	return &plugin.SettingsSchema{
+		Scope: "vm",
+		Properties: map[string]plugin.SettingProperty{
+			"cpus":          {Type: "integer", Title: plugin.LocalizedText{ZhCN: "CPU 核心数", EnUS: "vCPU Count"}},
+			"memory":        {Type: "string", Title: plugin.LocalizedText{ZhCN: "内存大小", EnUS: "Memory"}},
+			"disk_cache":    {Type: "string", Title: plugin.LocalizedText{ZhCN: "磁盘缓存模式", EnUS: "Disk Cache"}, Enum: []string{"default", "writeback", "none", "unsafe"}},
+			"gpu":           {Type: "string", Title: plugin.LocalizedText{ZhCN: "图形设备", EnUS: "GPU"}},
+			"resolution":    {Type: "string", Title: plugin.LocalizedText{ZhCN: "分辨率", EnUS: "Resolution"}},
+			"audio_backend": {Type: "string", Title: plugin.LocalizedText{ZhCN: "音频后端", EnUS: "Audio Backend"}, Enum: []string{"auto", "dsound", "none", "wav"}},
+			"guest_lang":    {Type: "string", Title: plugin.LocalizedText{ZhCN: "系统语言", EnUS: "Guest Language"}},
+			"nested_virt":   {Type: "boolean", Title: plugin.LocalizedText{ZhCN: "嵌套虚拟化", EnUS: "Nested Virtualization"}},
+		},
+	}
 }
 
 func (d *ReimsMacOSDriver) client() (*reims.Client, error) {

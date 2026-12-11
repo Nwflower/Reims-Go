@@ -57,7 +57,7 @@ func EvaluateOptimizations(ctx context.Context, rep host.Report, drivers []drive
 	core := host.EvaluateCoreOptimizations(rep)
 	var extra []host.Optimization
 	for _, drv := range drivers {
-		if advisor, ok := drv.(driver.OptimizationAdvisor); ok {
+		if advisor, ok := driver.OptimizationAdvisorOf(drv); ok {
 			extra = append(extra, advisor.EvaluateOptimizations(ctx, rep)...)
 		}
 	}

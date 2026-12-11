@@ -9,7 +9,6 @@ import (
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
-	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/qmp"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
@@ -34,15 +33,19 @@ func (a *App) waitForVMProcessExit(ctx context.Context, pid int, timeout time.Du
 	_ = host.WaitProcessExit(waitCtx, uint32(pid), qemuImage)
 }
 
-func (a *App) waitForCommitMemoryReclaim(ctx context.Context, c *reims.Client, name, logPrefix string) {
-	if ctx.Err() != nil || c == nil {
+func (a *App) waitForCommitMemoryReclaim(ctx context.Context, driverID, name, logPrefix string) {
+	if ctx.Err() != nil {
 		return
 	}
-	detail, err := c.Show(ctx, name)
-	if err != nil || detail.Memory == "" {
+	svc, err := a.requireLifecycleService()
+	if err != nil {
 		return
 	}
-	vmstart.WaitForCommitMemory(ctx, detail.Memory, vmMemoryReclaimWaitTimeout, func(availGB, neededGB float64) {
+	_, vm, err := svc.Resolve(ctx, driverID, name)
+	if err != nil || vm.Memory == "" {
+		return
+	}
+	vmstart.WaitForCommitMemory(ctx, vm.Memory, vmMemoryReclaimWaitTimeout, func(availGB, neededGB float64) {
 		a.emitVMLog(name, fmt.Sprintf("%s: waiting for Windows to release VM memory (available %.1f GB, need %.1f GB)...", logPrefix, availGB, neededGB))
 	})
 }
@@ -119,14 +122,14 @@ func (a *App) watchWin10ColdReboot(name, qmpAddr string) {
 			}
 		}()
 		oldPID := a.cachedVMPID(name)
-		c, err := a.client()
+		svc, err := a.requireLifecycleService()
 		if err != nil {
 			a.emitVMLog(name, "Win10 WHPX cold-reboot aborted: "+err.Error())
 			return
 		}
 		// Wait for QEMU to finish exiting cleanly under -no-reboot. Wait on the
 		// OS process handle when known so we don't race against QEMU teardown
-		// even if `reims-ctl list` reports stopped early.
+		// even if the driver list reports stopped early.
 		deadline := time.Now().Add(vmExitWaitTimeout)
 		waitedPID := 0
 		if oldPID > 0 {
@@ -137,11 +140,11 @@ func (a *App) watchWin10ColdReboot(name, qmpAddr string) {
 			if watchCtx.Err() != nil {
 				return
 			}
-			vms, err := c.List(watchCtx)
+			vms, err := svc.List(watchCtx)
 			if err == nil {
 				stopped := false
 				for _, vm := range vms {
-					if vm.Name != name {
+					if vm.DriverID != driver.BuiltinReimsMacOSDriverID || vm.Name != name {
 						continue
 					}
 					if vm.PID != nil && *vm.PID > 0 && oldPID == 0 {
@@ -173,7 +176,7 @@ func (a *App) watchWin10ColdReboot(name, qmpAddr string) {
 		if watchCtx.Err() != nil {
 			return
 		}
-		a.waitForCommitMemoryReclaim(watchCtx, c, name, "Win10 WHPX cold-reboot")
+		a.waitForCommitMemoryReclaim(watchCtx, driver.BuiltinReimsMacOSDriverID, name, "Win10 WHPX cold-reboot")
 		if watchCtx.Err() != nil {
 			return
 		}
@@ -232,9 +235,7 @@ func (a *App) restartMacOSVMLocked(ctx context.Context, name string, gracefulTim
 		}
 	}
 	a.waitForVMProcessExit(ctx, oldPID, vmExitWaitTimeout)
-	if c, err := a.client(); err == nil {
-		a.waitForCommitMemoryReclaim(ctx, c, name, "Restart")
-	}
+	a.waitForCommitMemoryReclaim(ctx, driver.BuiltinReimsMacOSDriverID, name, "Restart")
 	if err := ctx.Err(); err != nil {
 		return true, err
 	}

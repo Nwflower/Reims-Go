@@ -7,9 +7,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-
-	"github.com/Nwflower/reims-go/internal/macos/guest"
-	"github.com/Nwflower/reims-go/internal/macos/installer"
 )
 
 const vmNoteFileName = ".reims-go-note"
@@ -91,11 +88,8 @@ func (a *App) GetStorageBreakdown() StorageBreakdown {
 	a.mu.Lock()
 	cfgCopy := *a.cfg
 	a.mu.Unlock()
-	vmsDir := filepath.Join(cfgCopy.XDGDataDir(), "reims-ctl", "vms")
-	if guest.UsesAppleVirtualization() {
-		return computeStorageBreakdown(cfgCopy.DataRoot, guest.AppleVMRoot(cfgCopy.DataRoot), installer.RestoreDir(&cfgCopy), "")
-	}
-	return computeStorageBreakdown(cfgCopy.DataRoot, vmsDir, installer.Dir(&cfgCopy), cfgCopy.ImagesDir())
+	vmsDir, installersDir, imagesDir := storageBreakdownDirs(cfgCopy)
+	return computeStorageBreakdown(cfgCopy.DataRoot, vmsDir, installersDir, imagesDir)
 }
 
 func computeStorageBreakdown(dataRoot, vmsDir, installersDir, imagesDir string) StorageBreakdown {

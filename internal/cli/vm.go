@@ -154,6 +154,8 @@ func vmCreate(ctx context.Context, cfg *config.Config, loc i18n.Locale, args []s
 	disk := fs.String("disk", "", "Existing disk image or Windows raw partition path")
 	gpu := fs.String("gpu", "auto", "GPU selector or Vulkan ICD JSON path")
 	start := fs.Bool("start", false, "Start VM immediately after creation")
+	var extraOpts optFlagList
+	fs.Var(&extraOpts, "opt", "Driver-specific option as key=value (repeatable)")
 	macFlags := registerMacOSCreateFlags(fs, loc)
 	stambhaFlags := registerStambhaVMFlags(fs, disk)
 	if err := fs.Parse(args); err != nil {
@@ -211,6 +213,28 @@ func vmCreate(ctx context.Context, cfg *config.Config, loc i18n.Locale, args []s
 				req.Options[key] = value
 			}
 		}
+		explicitTop := map[string]bool{}
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "cpus":
+				explicitTop["cpus"] = true
+			case "memory":
+				explicitTop["memory"] = true
+			case "disk-size":
+				explicitTop["disk_size"] = true
+			case "gpu":
+				explicitTop["gpu"] = true
+			case "disk", "raw-disk":
+				explicitTop["raw_disk"] = true
+			default:
+				if sf, ok := stambhaFlags[f.Name]; ok {
+					explicitTop[sf.option] = true
+				}
+			}
+		})
+		if err := mergeOptFlags(req.Options, explicitTop, &extraOpts); err != nil {
+			return err
+		}
 		var lc *lifecycle.Service
 		if *start {
 			lc = lifecycle.New(mgr.Registry(), router, nil)
@@ -236,6 +260,8 @@ func vmSet(ctx context.Context, cfg *config.Config, args []string) error {
 	audioBackend := fs.String("audio-backend", "", "Audio backend (auto, dsound, none, wav)")
 	guestLang := fs.String("guest-lang", "", "macOS boot/recovery language prev-lang:kbd")
 	nestedVirt := fs.Bool("nested-virt", false, "Enable nested virtualization on the next cold start (macOS only)")
+	var extraOpts optFlagList
+	fs.Var(&extraOpts, "opt", "Driver-specific option as key=value (repeatable)")
 	stambhaFlags := registerStambhaVMFlags(fs, nil)
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -268,11 +294,35 @@ func vmSet(ctx context.Context, cfg *config.Config, args []string) error {
 	if *guestLang != "" {
 		changes["guest_lang"] = *guestLang
 	}
+	explicitTop := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "nested-virt" {
+		switch f.Name {
+		case "cpus":
+			explicitTop["cpus"] = true
+		case "memory":
+			explicitTop["memory"] = true
+		case "disk-cache":
+			explicitTop["disk_cache"] = true
+		case "gpu":
+			explicitTop["gpu"] = true
+		case "resolution":
+			explicitTop["resolution"] = true
+		case "audio-backend":
+			explicitTop["audio_backend"] = true
+		case "guest-lang":
+			explicitTop["guest_lang"] = true
+		case "nested-virt":
 			changes["nested_virt"] = *nestedVirt
+			explicitTop["nested_virt"] = true
+		default:
+			if sf, ok := stambhaFlags[f.Name]; ok {
+				explicitTop[sf.option] = true
+			}
 		}
 	})
+	if err := mergeOptFlags(changes, explicitTop, &extraOpts); err != nil {
+		return err
+	}
 	return setVM(ctx, cfg, *driverID, fs.Arg(0), changes)
 }
 

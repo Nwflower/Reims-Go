@@ -1,13 +1,52 @@
 package app
 
 import (
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/control"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/plugin"
 )
+
+// validateAutoInstallDriver verifies that driverID can drive unattended
+// installation via console/QMP capabilities (with Stambha fallback before init).
+func (a *App) validateAutoInstallDriver(driverID string) error {
+	canon := driver.CanonicalDriverID(strings.TrimSpace(driverID))
+	if canon == driver.BuiltinStambhaDriverID {
+		return errors.New("automatic installation is unavailable for Stambha VMs")
+	}
+	if canon == "" || canon == driver.BuiltinReimsMacOSDriverID {
+		return nil
+	}
+	a.mu.Lock()
+	router := a.driverRouter
+	a.mu.Unlock()
+	if router != nil {
+		if drv, err := router.DriverByID(canon); err == nil {
+			caps := drv.Capabilities()
+			if len(caps) > 0 &&
+				!driver.HasCapability(caps, driver.CapQMP) &&
+				!driver.HasCapability(caps, driver.CapConsole) &&
+				!driver.HasCapability(caps, driver.CapUnattended) {
+				return fmt.Errorf("automatic installation is unavailable for driver %q", canon)
+			}
+		}
+	}
+	return nil
+}
+
+// autoInstallGuestFamily resolves the guest family for driverID (defaulting to
+// "macos" for built-in macOS drivers and unspecified legacy calls).
+func (a *App) autoInstallGuestFamily(driverID string) string {
+	canon := strings.ToLower(driver.CanonicalDriverID(strings.TrimSpace(driverID)))
+	if canon == "" || canon == driver.BuiltinReimsMacOSDriverID || strings.Contains(canon, "macos") || strings.Contains(canon, "apple") {
+		return "macos"
+	}
+	return ""
+}
 
 type phaseGrantKey struct {
 	pluginID string

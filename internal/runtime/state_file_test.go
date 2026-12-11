@@ -1,0 +1,107 @@
+package runtime
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"testing"
+
+	"github.com/Nwflower/reims-go/internal/config"
+)
+
+func TestMultiKindStateDowngradeRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{DataRoot: dir, ActiveRuntime: "intel-a"}
+	writeFakeRuntime(t, filepath.Join(cfg.RuntimesDir(), "intel-a"), Manifest{Commit: "intel-a", BuiltAt: "2026-01-01T00:00:00Z"})
+	writeFakeRuntime(t, filepath.Join(cfg.RuntimesDir(), "intel-b"), Manifest{Commit: "intel-b", BuiltAt: "2026-01-02T00:00:00Z"})
+	writeFakeRuntime(t, filepath.Join(cfg.RuntimesDir(), StambhaKind, "arm-1"), Manifest{Commit: "arm-1", Kind: StambhaKind, BuiltAt: "2026-01-01T00:00:00Z"})
+	writeFakeRuntime(t, filepath.Join(cfg.RuntimesDir(), StambhaKind, "arm-2"), Manifest{Commit: "arm-2", Kind: StambhaKind, BuiltAt: "2026-01-02T00:00:00Z"})
+	if err := config.Save("", cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	// Select non-default kind arm-1; legacy ActiveRuntime must remain intel-a.
+	if err := ActivateForKind(context.Background(), cfg, StambhaKind, "arm-1", nil); err != nil {
+		t.Fatalf("ActivateForKind(stambha) failed: %v", err)
+	}
+	if cfg.ActiveRuntime != "intel-a" {
+		t.Fatalf("legacy ActiveRuntime polluted: got %q, want intel-a", cfg.ActiveRuntime)
+	}
+	gotArm, err := ResolveForKind(cfg, StambhaKind)
+	if err != nil || gotArm.Commit != "arm-1" {
+		t.Fatalf("ResolveForKind(stambha) = (%+v, %v), want arm-1", gotArm, err)
+	}
+
+	// Active non-default runtime must be protected from Remove.
+	if _, err := Remove(cfg, StambhaKind+"/arm-1"); !errors.Is(err, ErrRemoveActive) {
+		t.Fatalf("Remove active non-default runtime = %v, want ErrRemoveActive", err)
+	}
+
+	// Case 1: Older client writes unrelated setting into reims-go.json without
+	// changing active_runtime -> multi-kind selection must survive.
+	oldCfg := *cfg
+	oldCfg.RuntimeChannel = ChannelAlpha
+	if err := config.Save("", &oldCfg); err != nil {
+		t.Fatal(err)
+	}
+	state, err := LoadMultiKindState(&oldCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.ActiveForKind(DefaultKind) != "intel-a" || state.ActiveForKind(StambhaKind) != "arm-1" {
+		t.Fatalf("unrelated old-client save lost multi-kind state: %+v", state)
+	}
+
+	// Case 2: Older client switches default runtime in reims-go.json to intel-b ->
+	// DefaultKind must follow intel-b while StambhaKind keeps arm-1.
+	oldCfg.ActiveRuntime = "intel-b"
+	if err := config.Save("", &oldCfg); err != nil {
+		t.Fatal(err)
+	}
+	state, err = LoadMultiKindState(&oldCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.ActiveForKind(DefaultKind) != "intel-b" || state.ActiveForKind(StambhaKind) != "arm-1" {
+		t.Fatalf("legacy default switch arbitration failed: %+v", state)
+	}
+}
+
+func TestKindRegistryEndToEndWithListAndControlPath(t *testing.T) {
+	kr := NewKindRegistry()
+	if err := kr.Register(KindSpec{
+		Kind:              "qemu-ovmf",
+		NameEn:            "QEMU OVMF",
+		ControlExecutable: "ovmf-ctl",
+		UtilityExecutable: "ovmf-util",
+		RequiredFiles:     []string{"bin/ovmf-ctl.exe"},
+		PluginID:          "plugin.linux",
+	}); err != nil {
+		t.Fatalf("Register custom kind failed: %v", err)
+	}
+
+	dir := t.TempDir()
+	cfg := &config.Config{DataRoot: dir}
+	writeFakeRuntime(t, filepath.Join(cfg.RuntimesDir(), "qemu-ovmf", "v1"), Manifest{
+		Commit:     "v1",
+		Kind:       "qemu-ovmf",
+		RuntimeAPI: "1.2.0",
+		BuiltAt:    "2026-02-01T00:00:00Z",
+	})
+
+	list, err := ListWithRegistry(cfg, kr)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("ListWithRegistry = (%+v, %v)", list, err)
+	}
+	if list[0].Spec.ControlExecutable != "ovmf-ctl" {
+		t.Fatalf("expected custom ControlExecutable from KindRegistry, got %+v", list[0].Spec)
+	}
+	if list[0].ControlPath() == "" {
+		t.Fatal("expected non-empty ControlPath for registered custom kind")
+	}
+
+	resolved, err := ResolveForKindWithRegistry(cfg, "qemu-ovmf", kr)
+	if err != nil || resolved.Spec.UtilityExecutable != "ovmf-util" {
+		t.Fatalf("ResolveForKindWithRegistry = (%+v, %v)", resolved, err)
+	}
+}

@@ -6,14 +6,103 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 
+	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/macos/applevz"
 	"github.com/Nwflower/reims-go/internal/macos/guest"
 	"github.com/Nwflower/reims-go/internal/macos/installer"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
+	imagesvc "github.com/Nwflower/reims-go/internal/service/image"
 )
+
+const builtinMacOSImageSourceID = "builtin.images.macos"
+
+func storageBreakdownDirs(cfg config.Config) (vmsDir, installersDir, imagesDir string) {
+	if guest.UsesAppleVirtualization() {
+		return guest.AppleVMRoot(cfg.DataRoot), installer.RestoreDir(&cfg), ""
+	}
+	return filepath.Join(cfg.XDGDataDir(), "reims-ctl", "vms"), installer.Dir(&cfg), cfg.ImagesDir()
+}
+
+type builtinMacOSImageProvider struct{ a *App }
+
+func (p builtinMacOSImageProvider) ID() string { return builtinMacOSImageSourceID }
+
+func (p builtinMacOSImageProvider) ListReleases(context.Context) ([]imagesvc.Release, error) {
+	items, err := p.a.ListOfflineReleases()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]imagesvc.Release, len(items))
+	for i, it := range items {
+		out[i] = imagesvc.Release{
+			ProviderID: builtinMacOSImageSourceID,
+			ID:         imagesvc.QualifiedID(builtinMacOSImageSourceID, it.Version),
+			Title:      it.Title,
+			Version:    it.Version,
+			SizeBytes:  it.Size,
+		}
+	}
+	return out, nil
+}
+
+func (p builtinMacOSImageProvider) ListCached(context.Context) ([]imagesvc.CachedItem, error) {
+	items, err := p.a.ListInstallers()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]imagesvc.CachedItem, len(items))
+	for i, it := range items {
+		out[i] = imagesvc.CachedItem{Kind: it.Kind, Version: it.Version, Title: it.Title, Partial: it.Partial}
+	}
+	return out, nil
+}
+
+func (p builtinMacOSImageProvider) DeleteCached(ctx context.Context, name string) error {
+	if guest.UsesAppleVirtualization() {
+		p.a.selectionMu.Lock()
+		defer p.a.selectionMu.Unlock()
+		if err := p.a.requireWritableDataRoot(); err != nil {
+			return err
+		}
+		if p.a.tasks.mgr.hasRunningRestore() {
+			return errors.New("cannot delete a restore image while a macOS installation is running")
+		}
+		cfg := p.a.runtimeConfig()
+		return (installer.RestoreCache{Dir: installer.RestoreDir(&cfg)}).Delete(ctx, name)
+	}
+	c, err := p.a.installerClient()
+	if err != nil {
+		return err
+	}
+	if err := c.DeleteCached(ctx, name, nil); err != nil {
+		return err
+	}
+	p.a.emitLog("installer", "Deleted "+name)
+	return nil
+}
+
+func (p builtinMacOSImageProvider) Download(ctx context.Context, version string, onUpdate func(host.Update)) (string, error) {
+	c, err := p.a.installerClient()
+	if err != nil {
+		return "", err
+	}
+	res, err := c.DownloadOffline(ctx, version, onUpdate)
+	if err != nil {
+		return "", err
+	}
+	return res.Image, nil
+}
+
+func (a *App) imageSourceRegistry() *imagesvc.SourceRegistry {
+	reg := &imagesvc.SourceRegistry{}
+	_ = reg.Register(builtinMacOSImageProvider{a: a})
+	return reg
+}
 
 func (a *App) installerClient() (*installer.Client, error) {
 	cfg := a.runtimeConfig()
@@ -168,31 +257,19 @@ func (a *App) ListInstallers() ([]installer.Cached, error) {
 	return c.ListCached()
 }
 
-// DeleteInstaller deletes a downloaded installer through reims-ctl, which
-// refuses one a VM boots from or one being downloaded.
+// DeleteInstaller deletes a downloaded installer through its ImageSourceProvider,
+// refusing one a VM boots from or one being downloaded.
 func (a *App) DeleteInstaller(name string) error {
 	if err := a.requireWritableDataRoot(); err != nil {
 		return err
 	}
-	if guest.UsesAppleVirtualization() {
-		a.selectionMu.Lock()
-		defer a.selectionMu.Unlock()
-		if err := a.requireWritableDataRoot(); err != nil {
-			return err
-		}
-		if a.tasks.mgr.hasRunningRestore() {
-			return errors.New("cannot delete a restore image while a macOS installation is running")
-		}
-		cfg := a.runtimeConfig()
-		return (installer.RestoreCache{Dir: installer.RestoreDir(&cfg)}).Delete(a.baseCtx(), name)
-	}
-	c, err := a.installerClient()
+	prov, itemID, err := a.imageSourceRegistry().Resolve(name, builtinMacOSImageSourceID)
 	if err != nil {
 		return err
 	}
-	if err := c.DeleteCached(context.Background(), name, nil); err != nil {
-		return err
+	ctx := a.baseCtx()
+	if !guest.UsesAppleVirtualization() {
+		ctx = context.Background()
 	}
-	a.emitLog("installer", "Deleted "+name)
-	return nil
+	return prov.DeleteCached(ctx, itemID)
 }

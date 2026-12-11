@@ -413,21 +413,27 @@ func (a *App) syncRuntimeKinds(kr *rt.KindRegistry, reg *plugin.Registry) {
 	activeKinds := map[string]bool{rt.DefaultKind: true}
 	for _, rk := range reg.RuntimeKinds() {
 		activeKinds[rk.Kind] = true
-		_ = kr.Register(rt.KindSpec{
+		if err := kr.Register(rt.KindSpec{
 			Kind:              rk.Kind,
 			Name:              rk.Name,
 			NameZh:            rk.Name.ZhCN,
 			NameEn:            rk.Name.EnUS,
 			RequiredFiles:     rk.RequiredFiles,
 			DefaultAPIVersion: rk.DefaultAPIVer,
+			ControlExecutable: rk.ControlExecutable,
+			UtilityExecutable: rk.UtilityExecutable,
+			ControlQemuEnv:    rk.ControlQemuEnv,
 			PluginID:          rk.PluginID,
-		})
+		}); err != nil {
+			a.emitLog("plugin", "Runtime kind registration skipped ("+rk.Kind+"): "+err.Error())
+		}
 	}
 	for _, existing := range kr.List() {
 		if !existing.Builtin && !activeKinds[existing.Kind] {
 			kr.Unregister(existing.Kind, "")
 		}
 	}
+	rt.SetDefaultKindRegistry(kr)
 }
 
 func (a *App) getInputService() *host.InputService {

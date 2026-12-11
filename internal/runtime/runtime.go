@@ -87,7 +87,14 @@ type Installed struct {
 }
 
 func specForKind(kind string) KindSpec {
-	spec, _ := NewKindRegistry().Get(kind)
+	return specForKindWith(DefaultKindRegistry(), kind)
+}
+
+func specForKindWith(kr *KindRegistry, kind string) KindSpec {
+	if kr == nil {
+		kr = DefaultKindRegistry()
+	}
+	spec, _ := kr.Get(kind)
 	if spec.Kind == "" {
 		spec.Kind = kind
 	}
@@ -145,6 +152,22 @@ func (r Installed) QemuImgPath() string {
 // Legacy layout `runtimes/<commit>/` is treated as kind "reims-vgpu" (zero
 // migration); additional runtime kinds live under `runtimes/<kind>/<version>/`.
 func List(cfg *config.Config) ([]Installed, error) {
+	return ListWithRegistry(cfg, nil)
+}
+
+// ListWithRegistry lists installed runtimes using a single point-in-time
+// KindRegistry snapshot and multi-kind active selection state.
+func ListWithRegistry(cfg *config.Config, kr *KindRegistry) ([]Installed, error) {
+	snap := kr.Snapshot()
+	state, _ := LoadMultiKindState(cfg)
+	isActive := func(kind, commit string, spec KindSpec) bool {
+		if sel := state.ActiveForKind(kind); sel != "" {
+			if sel == commit || sel == kind+"/"+commit {
+				return true
+			}
+		}
+		return (spec.Builtin && commit == cfg.ActiveRuntime) || (kind+"/"+commit) == cfg.ActiveRuntime
+	}
 	entries, err := os.ReadDir(cfg.RuntimesDir())
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -164,13 +187,14 @@ func List(cfg *config.Config) ([]Installed, error) {
 				commit = e.Name()
 			}
 			kind := m.EffectiveKind()
+			spec := specForKindWith(snap, kind)
 			out = append(out, Installed{
 				Kind:     kind,
 				Commit:   commit,
 				Dir:      dir,
-				Active:   (specForKind(kind).Builtin && commit == cfg.ActiveRuntime) || kind+"/"+commit == cfg.ActiveRuntime,
+				Active:   isActive(kind, commit, spec),
 				Manifest: m,
-				Spec:     specForKind(kind),
+				Spec:     spec,
 			})
 			continue
 		}
@@ -197,13 +221,14 @@ func List(cfg *config.Config) ([]Installed, error) {
 				kind = e.Name()
 				m.Kind = kind
 			}
+			spec := specForKindWith(snap, kind)
 			out = append(out, Installed{
 				Kind:     kind,
 				Commit:   commit,
 				Dir:      subDir,
-				Active:   (specForKind(kind).Builtin && commit == cfg.ActiveRuntime) || (kind+"/"+commit) == cfg.ActiveRuntime,
+				Active:   isActive(kind, commit, spec),
 				Manifest: m,
-				Spec:     specForKind(kind),
+				Spec:     spec,
 			})
 		}
 	}
@@ -269,7 +294,11 @@ func Remove(cfg *config.Config, commit string) (*Installed, error) {
 		return nil, fmt.Errorf("%w: %s", ErrBundledRuntime, match.BundledWith)
 	}
 	selected := strings.TrimPrefix(current.ActiveRuntime, DefaultKind+"/")
-	if match.Active || (match.Kind == DefaultKind && (selected == match.Commit || selected == match.Commit+wire2Suffix)) {
+	multiState, _ := LoadMultiKindState(&current)
+	kindSelected := multiState.ActiveForKind(match.Kind)
+	if match.Active ||
+		(kindSelected != "" && (kindSelected == match.Commit || kindSelected == match.Kind+"/"+match.Commit)) ||
+		(match.Kind == DefaultKind && (selected == match.Commit || selected == match.Commit+wire2Suffix)) {
 		return nil, fmt.Errorf("%w: %s", ErrRemoveActive, match.Commit)
 	}
 	// Removing files does not execute a runtime. Use the inventory and saved
@@ -421,11 +450,14 @@ func InstallFromArchive(cfg *config.Config, archivePath string) (*Installed, err
 			return nil, err
 		}
 	}
-	spec := specForKind(kind)
+	spec := specForKindWith(DefaultKindRegistry().Snapshot(), kind)
 	if !spec.Builtin || m.Origin == "third-party" {
 		if err := ValidateThirdPartyProvenance(m); err != nil {
 			return nil, err
 		}
+	}
+	if err := validateKindRequiredFiles(bundleDir, spec); err != nil {
+		return nil, err
 	}
 	finalDir := filepath.Join(cfg.RuntimesDir(), m.Commit)
 	if !spec.Builtin {

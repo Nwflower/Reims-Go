@@ -215,12 +215,15 @@ type RuntimeSourceContribution struct {
 
 // RuntimeKindContribution registers a new runtime kind (e.g. "qemu-ovmf").
 type RuntimeKindContribution struct {
-	Kind          string        `json:"kind"`
-	Name          LocalizedText `json:"name"`
-	Description   LocalizedText `json:"description,omitempty"`
-	RequiredFiles []string      `json:"requiredFiles,omitempty"`
-	DefaultAPIVer string        `json:"defaultApiVersion,omitempty"`
-	PluginID      string        `json:"pluginId,omitempty"`
+	Kind              string        `json:"kind"`
+	Name              LocalizedText `json:"name"`
+	Description       LocalizedText `json:"description,omitempty"`
+	RequiredFiles     []string      `json:"requiredFiles,omitempty"`
+	DefaultAPIVer     string        `json:"defaultApiVersion,omitempty"`
+	ControlExecutable string        `json:"controlExecutable,omitempty"`
+	UtilityExecutable string        `json:"utilityExecutable,omitempty"`
+	ControlQemuEnv    string        `json:"controlQemuEnv,omitempty"`
+	PluginID          string        `json:"pluginId,omitempty"`
 }
 
 // RuntimePackContribution declares an archive/binary runtime package inside a plugin.

@@ -28,7 +28,6 @@ var macosImporters = map[string]macosImporter{
 var macosSourceFiles = map[string][]string{
 	"internal/app": {
 		"internal/app/create_flow.go",
-		"internal/app/extras_flow.go",
 		"internal/app/guesttools_flow.go",
 		"internal/app/install_flow.go",
 		"internal/app/install_guide.go",
@@ -36,7 +35,6 @@ var macosSourceFiles = map[string][]string{
 		"internal/app/installer_coordinator.go",
 		"internal/app/macos_client.go",
 		"internal/app/macos_detail.go",
-		"internal/app/macos_lifecycle_native.go",
 		"internal/app/macos_settings.go",
 		"internal/app/opencore_flow.go",
 		"internal/app/plugins_flow.go",

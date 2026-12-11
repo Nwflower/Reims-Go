@@ -195,7 +195,7 @@ func (s *Service) Suspend(ctx context.Context, ref driver.VMRef, progress func(d
 	if err != nil {
 		return driver.SuspendResult{}, err
 	}
-	sd, ok := d.(driver.SuspendDriver)
+	sd, ok := driver.SuspendDriverOf(d)
 	if !ok {
 		return driver.SuspendResult{}, fmt.Errorf("driver %q does not support suspend", d.ID())
 	}
@@ -219,7 +219,7 @@ func (s *Service) Resume(ctx context.Context, ref driver.VMRef, extraEnv []strin
 	if err != nil {
 		return driver.StartResult{}, err
 	}
-	sd, ok := d.(driver.SuspendDriver)
+	sd, ok := driver.SuspendDriverOf(d)
 	if !ok {
 		return driver.StartResult{}, fmt.Errorf("driver %q does not support resume", d.ID())
 	}
@@ -237,7 +237,7 @@ func (s *Service) DiscardSuspend(ctx context.Context, ref driver.VMRef) error {
 	if err != nil {
 		return err
 	}
-	sd, ok := d.(driver.SuspendDriver)
+	sd, ok := driver.SuspendDriverOf(d)
 	if !ok {
 		return fmt.Errorf("driver %q does not support suspend", d.ID())
 	}

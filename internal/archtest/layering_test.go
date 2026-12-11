@@ -42,10 +42,8 @@ func packageTier(dir string) int {
 }
 
 // legacyCrossTierEdges records exact pre-existing production import edges that
-// cross a stricter boundary (shrink-only ratchet).
-var legacyCrossTierEdges = map[string]string{
-	"internal/runtime->internal/plugin": "runtime manifest/kind metadata still references plugin helpers; decouple in Batch 4",
-}
+// cross a stricter boundary (shrink-only ratchet; now empty).
+var legacyCrossTierEdges = map[string]string{}
 
 func moduleImportPaths(s source) []string {
 	var out []string

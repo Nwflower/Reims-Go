@@ -20,7 +20,7 @@ func CheckLaunch(ctx context.Context, cfg config.Config, installed Installed, wa
 		if err := RefreshSelection(&cfg); err != nil {
 			return err
 		}
-		active, err := resolveForKind(&cfg, DefaultKind, true)
+		active, err := resolveForKind(&cfg, DefaultKind, true, nil)
 		if err != nil {
 			return err
 		}

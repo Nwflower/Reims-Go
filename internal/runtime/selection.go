@@ -192,7 +192,10 @@ func saveSelection(ctx context.Context, cfg *config.Config, commit string, aslr 
 				return i18n.NewCodedError(i18n.EffectiveLocale(current.Locale), "E_RUNTIME_CHANGED", "err.runtime_changed", nil, nil)
 			}
 		}
-		return config.Save("", &next)
+		if err := config.Save("", &next); err != nil {
+			return err
+		}
+		return syncDefaultKindStateLocked(&next, next.ActiveRuntime)
 	}()
 	if err != nil {
 		if managePolicy && warning == nil {

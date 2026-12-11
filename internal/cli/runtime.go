@@ -82,10 +82,18 @@ func cmdRuntime(cfg *config.Config, loc i18n.Locale, args []string) error {
 		return nil
 	case "use":
 		if len(args) < 2 {
-			return fmt.Errorf("usage: reims-go runtime use <commit>")
+			return fmt.Errorf("usage: reims-go runtime use <commit|kind/commit>")
 		}
-		if err := activateRuntime(context.Background(), cfg, loc, args[1]); err != nil {
-			return runtimesvc.TranslateActivateError(loc, args[1], err)
+		target := args[1]
+		if kind, commit, hasKind := strings.Cut(target, "/"); hasKind && kind != "" && !strings.EqualFold(kind, rt.DefaultKind) {
+			if err := rt.ActivateForKind(context.Background(), cfg, kind, commit, nil); err != nil {
+				return runtimesvc.TranslateActivateError(loc, target, err)
+			}
+			fmt.Println(i18n.T(loc, "runtime.activated", target))
+			return nil
+		}
+		if err := activateRuntime(context.Background(), cfg, loc, target); err != nil {
+			return runtimesvc.TranslateActivateError(loc, target, err)
 		}
 		fmt.Println(i18n.T(loc, "runtime.activated", cfg.ActiveRuntime))
 		return nil

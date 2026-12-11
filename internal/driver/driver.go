@@ -227,6 +227,25 @@ type Driver interface {
 	Delete(ctx context.Context, name string, keepFiles bool, stdout, stderr io.Writer) error
 }
 
+// SetResult summarizes the outcome of a Set call, including fields that will
+// take effect on the next cold start.
+type SetResult struct {
+	PendingChanges  []string `json:"pending_changes,omitempty"`
+	RestartRequired bool     `json:"restart_required,omitempty"`
+}
+
+// SetWithResultDriver is an optional interface for drivers that report whether
+// applied settings require a restart or left pending fields on a running VM.
+type SetWithResultDriver interface {
+	SetWithResult(ctx context.Context, req SetRequest, stdout, stderr io.Writer) (SetResult, error)
+}
+
+// CreatePlanner is an optional interface for drivers that compute deterministic
+// read-only creation defaults before a user creates a VM.
+type CreatePlanner interface {
+	PlanCreate(ctx context.Context, options map[string]any) (map[string]any, error)
+}
+
 // OptimizationAdvisor lets a driver add guest/runtime-specific recommendations
 // to the host's generic facts. Startup preparation remains in the same driver.
 type OptimizationAdvisor interface {

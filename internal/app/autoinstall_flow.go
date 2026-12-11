@@ -136,14 +136,6 @@ func validatePluginSecretSetting(mgr *plugin.Manager, pluginID, settingKey strin
 	return nil
 }
 
-// Stambha can boot macOS, but cannot supply the guest console or installation phase.
-func validateAutoInstallDriver(driverID string) error {
-	if driver.CanonicalDriverID(strings.TrimSpace(driverID)) == driver.BuiltinStambhaDriverID {
-		return errors.New("automatic installation is unavailable for Stambha VMs")
-	}
-	return nil
-}
-
 func isPrintableASCIIPassword(s string) bool {
 	if len(s) < 4 || len(s) > 256 {
 		return false
@@ -159,10 +151,10 @@ func isPrintableASCIIPassword(s string) bool {
 // PreflightAutoInstall queries the enabled auto-installer plugin for local OCR
 // readiness and resumable checkpoint status.
 func (a *App) PreflightAutoInstall(pluginID, driverID, vmName, guestLang string) (map[string]any, error) {
-	if err := validateAutoInstallDriver(driverID); err != nil {
+	if err := a.validateAutoInstallDriver(driverID); err != nil {
 		return nil, err
 	}
-	mgr, provider, err := a.resolveAutoInstallerProvider(pluginID, "macos")
+	mgr, provider, err := a.resolveAutoInstallerProvider(pluginID, a.autoInstallGuestFamily(driverID))
 	if err != nil {
 		return nil, err
 	}
@@ -207,7 +199,10 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 		return nil, fmt.Errorf("unsupported auto-install mode %q", mode)
 	}
 	if !req.SLAAccepted {
-		return nil, errors.New("explicit Apple SLA confirmation is required before starting auto-install")
+		if a.autoInstallGuestFamily(req.DriverID) == "macos" {
+			return nil, errors.New("explicit Apple SLA confirmation is required before starting auto-install")
+		}
+		return nil, errors.New("explicit OS license confirmation is required before starting auto-install")
 	}
 	if mode == "full" && !isPrintableASCIIPassword(password) {
 		return nil, errors.New("password must be 4–256 printable ASCII characters")
@@ -221,10 +216,10 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 	if err != nil {
 		return nil, err
 	}
-	if err := validateAutoInstallDriver(vm.DriverID); err != nil {
+	if err := a.validateAutoInstallDriver(vm.DriverID); err != nil {
 		return nil, err
 	}
-	family := "macos"
+	family := a.autoInstallGuestFamily(vm.DriverID)
 	if vm.GuestOS != nil && vm.GuestOS.Family != "" {
 		family = vm.GuestOS.Family
 	}
@@ -480,7 +475,7 @@ func (a *App) listAutoInstallStatuses(pluginID string) (map[string]any, error) {
 
 // GetAutoInstallStatus queries the auto-installer plugin for one VM's progress.
 func (a *App) GetAutoInstallStatus(pluginID, driverID, vmName string) (map[string]any, error) {
-	mgr, provider, err := a.resolveAutoInstallerProvider(pluginID, "macos")
+	mgr, provider, err := a.resolveAutoInstallerProvider(pluginID, a.autoInstallGuestFamily(driverID))
 	if err != nil {
 		return nil, err
 	}
@@ -517,7 +512,7 @@ func (a *App) autoInstallResumeVMContext(ctx context.Context, driverID, vmName s
 		ref := driver.NewVMRef(driverID, vmName)
 		vm = driver.VMInfo{DriverID: ref.DriverID, Name: ref.Name}
 	}
-	return vm, validateAutoInstallDriver(vm.DriverID)
+	return vm, a.validateAutoInstallDriver(vm.DriverID)
 }
 
 // resumeAutoInstallFromControl handles `resume` requests arriving over the
@@ -533,7 +528,7 @@ func (a *App) resumeAutoInstallFromControl(ctx context.Context, pluginID, driver
 	dataRootGen := a.shell.dataRootGen
 	a.mu.Unlock()
 
-	mgr, provider, err := a.resolveAutoInstallerProvider(pluginID, "macos")
+	mgr, provider, err := a.resolveAutoInstallerProvider(pluginID, a.autoInstallGuestFamily(driverID))
 	if err != nil {
 		return nil, err
 	}
@@ -686,7 +681,7 @@ func (a *App) resumeAutoInstall(ctx context.Context, pluginID, driverID, vmName 
 // and clears the temporary DPAPI password setting.
 func (a *App) StopAutoInstall(pluginID, driverID, vmName string) error {
 	_ = a.StopAgentSession(driverID, vmName)
-	mgr, provider, err := a.resolveAutoInstallerProvider(pluginID, "macos")
+	mgr, provider, err := a.resolveAutoInstallerProvider(pluginID, a.autoInstallGuestFamily(driverID))
 	if err != nil {
 		return nil
 	}
@@ -704,7 +699,7 @@ func (a *App) StopAutoInstall(pluginID, driverID, vmName string) error {
 // GetAutoInstallDiagnosticSummary returns a redacted unknown-page/error summary
 // safe for the user to copy and share without exposing names, passwords, or images.
 func (a *App) GetAutoInstallDiagnosticSummary(pluginID, driverID, vmName string) (map[string]any, error) {
-	mgr, provider, err := a.resolveAutoInstallerProvider(pluginID, "macos")
+	mgr, provider, err := a.resolveAutoInstallerProvider(pluginID, a.autoInstallGuestFamily(driverID))
 	if err != nil {
 		return nil, err
 	}

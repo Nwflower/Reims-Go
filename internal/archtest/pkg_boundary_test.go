@@ -14,7 +14,9 @@ var zeroDepPrimitives = map[string]struct {
 	allowedPrefixes []string
 }{
 	"pkg/pluginproto": {required: true},
-	"pkg/atomicfile":  {required: false, allowedPrefixes: []string{"golang.org/x/sys/"}},
+	"pkg/atomicfile":  {required: true, allowedPrefixes: []string{"golang.org/x/sys/"}},
+	"pkg/archive":     {required: true, allowedPrefixes: []string{"golang.org/x/sys/"}},
+	"pkg/winui":       {required: true, allowedPrefixes: []string{"golang.org/x/sys/"}},
 }
 
 func TestPublicPackagesNeverImportInternal(t *testing.T) {

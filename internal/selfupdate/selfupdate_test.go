@@ -436,6 +436,10 @@ func TestCleanupDoesNotUnicodeFoldDistinctCustomExecutableNames(t *testing.T) {
 	write(t, exeKelvin, "kelvin running")
 	write(t, exeKelvin+".old", "kelvin old")
 	write(t, exeKelvin+".new-1", "kelvin stage")
+	kelvinPendingBackup := exeKelvin + rollbackSuffix + "123"
+	kelvinPendingMarker := kelvinPendingBackup + pendingRunningSuffix
+	write(t, kelvinPendingBackup, "kelvin pending backup")
+	write(t, kelvinPendingMarker, "")
 
 	Cleanup(exeASCII)
 
@@ -447,6 +451,12 @@ func TestCleanupDoesNotUnicodeFoldDistinctCustomExecutableNames(t *testing.T) {
 	}
 	if got := read(t, exeKelvin+".new-1"); got != "kelvin stage" {
 		t.Fatalf("distinct executable .new deleted or modified: %q", got)
+	}
+	if got := read(t, kelvinPendingBackup); got != "kelvin pending backup" {
+		t.Fatalf("distinct executable pending backup deleted or modified: %q", got)
+	}
+	if _, err := os.Lstat(kelvinPendingMarker); err != nil {
+		t.Fatalf("distinct executable pending marker removed: %v", err)
 	}
 }
 

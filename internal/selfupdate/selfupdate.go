@@ -295,7 +295,7 @@ func finishPendingBackups(exe string, keepOld bool) {
 			continue
 		}
 		owner := backupName[:index]
-		if !strings.EqualFold(owner, base) && !releaseName.MatchString(owner) {
+		if owner != base && !releaseName.MatchString(owner) {
 			continue
 		}
 		backup := filepath.Join(dir, backupName)

@@ -199,9 +199,10 @@ func ClearProvisionStagedMarker(vmDir string) {
 
 // HasProvisionWipePending reports whether a previous SecureRemoveProvisionImage
 // could not delete the image (for example because QEMU still held it open on
-// Windows) and the next cold start must securely wipe it without re-attaching.
+// Windows or a Unix staged wipe was interrupted) and the next cold start must
+// securely wipe it without re-attaching.
 func HasProvisionWipePending(vmDir string) bool {
-	return provisionMarkerExists(vmDir, provisionWipePendingFilename)
+	return provisionMarkerExists(vmDir, provisionWipePendingFilename) || hasStaleStagedProvisionFiles(vmDir)
 }
 
 // WriteProvisionReadyMarker records that REIMS_PROVISION_BOOT_OK was observed

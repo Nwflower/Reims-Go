@@ -94,12 +94,11 @@ func openProvisionRegularForWipe(root *os.Root, vmDir, name string) (*os.File, o
 		return nil, nil, "", errProvisionNotRegular
 	}
 
-	// Persist the wipe-pending marker BEFORE renaming the image so an abrupt
-	// crash/SIGKILL during overwrite leaves a durable signal for cold-start
-	// recovery to finish wiping any leftover ".reims-go-provision-wiping-*" file.
-	if err := writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename); err != nil {
-		return nil, nil, "", fmt.Errorf("persist wipe-pending marker before staging: %w", err)
-	}
+	// Best-effort write the wipe-pending marker before renaming; even if the
+	// marker cannot be written (e.g. disk full or occupied path), the staged
+	// ".reims-go-provision-wiping-*" file itself is detected by
+	// HasProvisionWipePending so cold start always resumes wiping it.
+	_ = writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
 
 	// Atomically move the provisioning image to a unique private sibling name
 	// before wiping so cleanup can never unlink a replacement image published
@@ -127,6 +126,36 @@ func openProvisionRegularForWipe(root *os.Root, vmDir, name string) (*os.File, o
 		return nil, nil, "", err
 	}
 	return f, st, staged, nil
+}
+
+func hasStaleStagedProvisionFiles(vmDir string) bool {
+	if strings.TrimSpace(vmDir) == "" {
+		return false
+	}
+	root, err := os.OpenRoot(vmDir)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = root.Close() }()
+	dirFile, err := openDirFD(root)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = dirFile.Close() }()
+	entries, err := dirFile.ReadDir(-1)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, unixWipeStagingPrefix) {
+			continue
+		}
+		if st, err := root.Lstat(name); err == nil && st.Mode().IsRegular() {
+			return true
+		}
+	}
+	return false
 }
 
 func wipeStaleStagedProvisionFiles(root *os.Root, vmDir string) error {

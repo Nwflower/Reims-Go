@@ -150,6 +150,10 @@ func SaveMultiKindState(cfg *config.Config, state MultiKindState) error {
 }
 
 func quarantineCorruptMultiKindState(path string) (string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
 	stamp := time.Now().UTC().Format("20060102T150405Z")
 	base := fmt.Sprintf("%s.corrupt-%s", path, stamp)
 	for i := 0; i < 100; i++ {
@@ -158,7 +162,7 @@ func quarantineCorruptMultiKindState(path string) (string, error) {
 			candidate = fmt.Sprintf("%s-%d", base, i)
 		}
 		if _, err := os.Stat(candidate); errors.Is(err, os.ErrNotExist) {
-			if err := os.Rename(path, candidate); err != nil {
+			if err := atomicfile.Write(candidate, raw, 0o644); err != nil {
 				return "", err
 			}
 			return candidate, nil

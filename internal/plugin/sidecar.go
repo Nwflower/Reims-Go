@@ -620,7 +620,10 @@ func (s *SidecarSupervisor) terminateInstance(inst *sidecarInstance) {
 	grace, cancelGrace := context.WithDeadline(total, end.Add(-reapReserve))
 	defer cancelGrace()
 
-	if err := inst.rpc.Notify(grace, "plugin/shutdown", nil); err == nil && inst.rpc.FinishWrites(grace) == nil {
+	_ = inst.rpc.Notify(grace, "plugin/shutdown", nil)
+	_ = inst.rpc.FinishWrites(grace)
+	select {
+	case <-inst.rpc.WriterDone():
 		if inst.stdin != nil {
 			_ = inst.stdin.Close()
 		}
@@ -629,6 +632,7 @@ func (s *SidecarSupervisor) terminateInstance(inst *sidecarInstance) {
 			return
 		case <-grace.Done():
 		}
+	case <-grace.Done():
 	}
 	inst.rpc.Close()
 	inst.job.Close()

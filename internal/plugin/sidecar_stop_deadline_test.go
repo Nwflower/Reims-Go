@@ -62,6 +62,15 @@ func TestSidecarStopChild(t *testing.T) {
 	}
 	writeFrame(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"pluginApi":"1.0.0"}}`, init.ID))
 
+	if mode == "closed-stdout-graceful" {
+		if err := os.Stdout.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := reader.ReadByte(); err != io.EOF {
+			t.Fatalf("expected EOF after closing stdout, got %v", err)
+		}
+		os.Exit(0)
+	}
 	if strings.HasPrefix(mode, "blocked-write") {
 		if length := readLength(); length < 2<<20 {
 			t.Fatalf("expected a frame larger than the pipe buffer, got %d bytes", length)
@@ -92,7 +101,7 @@ func TestSidecarStopDeadline(t *testing.T) {
 	}
 	// The race runtime's default exit delay exceeds the graceful shutdown window.
 	t.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0"))
-	for _, mode := range []string{"blocked-write", "blocked-write-queue", "blocked-exit", "graceful"} {
+	for _, mode := range []string{"blocked-write", "blocked-write-no-job", "blocked-write-queue", "blocked-exit", "graceful", "closed-stdout-graceful"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("REIMS_TEST_SIDECAR_STOP_MODE", mode)
 			blocked := make(chan struct{})
@@ -116,15 +125,23 @@ func TestSidecarStopDeadline(t *testing.T) {
 			sup.mu.Lock()
 			inst := sup.cur
 			sup.mu.Unlock()
+			origJob := inst.job
 			t.Cleanup(func() {
-				inst.job.Close()
+				origJob.Close()
 				select {
 				case <-inst.exited:
 				case <-time.After(time.Second):
 					t.Error("Sidecar did not exit after closing the job")
 				}
 			})
-			if mode == "blocked-write" {
+			if mode == "closed-stdout-graceful" {
+				select {
+				case <-inst.rpc.Done():
+				case <-time.After(time.Second):
+					t.Fatal("Sidecar did not observe closed stdout before Stop")
+				}
+			}
+			if mode == "blocked-write" || mode == "blocked-write-no-job" {
 				if err := inst.rpc.Notify(t.Context(), "test/largeFrame", strings.Repeat("x", 2<<20)); err != nil {
 					t.Fatal(err)
 				}
@@ -132,6 +149,9 @@ func TestSidecarStopDeadline(t *testing.T) {
 				case <-blocked:
 				case <-time.After(time.Second):
 					t.Fatal("Sidecar did not begin reading the large frame")
+				}
+				if mode == "blocked-write-no-job" {
+					inst.job = nil
 				}
 			}
 			if mode == "blocked-write-queue" {
@@ -183,7 +203,8 @@ func TestSidecarStopDeadline(t *testing.T) {
 			default:
 				t.Fatal("Stop returned with the writer still running")
 			}
-			if state := inst.cmd.ProcessState; state == nil || state.Success() != (mode == "graceful") {
+			wantSuccess := mode == "graceful" || mode == "closed-stdout-graceful"
+			if state := inst.cmd.ProcessState; state == nil || state.Success() != wantSuccess {
 				t.Fatalf("unexpected Sidecar exit status: %v", state)
 			}
 			if mode == "blocked-exit" {

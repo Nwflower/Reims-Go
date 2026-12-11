@@ -583,8 +583,8 @@ func replaceRuntimeDirectory(bundleDir, finalDir, wantCommit, wantKind string) e
 			if bm.Commit != commit {
 				return fmt.Errorf("refusing to overwrite runtime backup %s belonging to commit %q while installing %q", backupDir, bm.Commit, commit)
 			}
-			_, validFinal := isValidActivatedRuntimeDir(finalDir, commit)
-			if !validFinal {
+			finalMan, validFinal := isValidActivatedRuntimeDir(finalDir, commit)
+			if !validFinal || (wantKind != "" && !strings.EqualFold(finalMan.EffectiveKind(), wantKind)) {
 				// Preserve the valid rollback backup until the new bundle is
 				// safely activated; move the damaged target to a unique sibling path.
 				brokenAside = fmt.Sprintf("%s.broken-%d.tmp", finalDir, time.Now().UnixNano())

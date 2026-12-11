@@ -347,7 +347,13 @@ func (a *App) PrepareVMProvision(name string, req ProvisionRequest) error {
 	if err != nil {
 		return err
 	}
-	det, err := c.Show(a.baseCtx(), name)
+	ctx := a.baseCtx()
+	unlock, err := c.LockDeleteRegistry(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	det, err := c.Show(ctx, name)
 	if err != nil {
 		return err
 	}

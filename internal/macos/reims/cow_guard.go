@@ -285,6 +285,13 @@ var deleteDirRetryDelays = []time.Duration{
 	800 * time.Millisecond,
 }
 
+// LockDeleteRegistry acquires the cross-process lock that serializes VM
+// deletion (including provisioning wipe and directory removal) with operations
+// that publish per-VM provisioning media into a VM directory.
+func (c *Client) LockDeleteRegistry(ctx context.Context) (func(), error) {
+	return c.lockDeleteRegistry(ctx)
+}
+
 func (c *Client) lockDeleteRegistry(ctx context.Context) (func(), error) {
 	if c.imagesDir != "" {
 		return c.lockCoWRegistry(ctx)

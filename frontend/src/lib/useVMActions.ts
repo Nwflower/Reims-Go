@@ -73,8 +73,9 @@ export function useVMActions(opts: {
   const settingsReqRef = useRef(0)
   const expectedSettingsVMRef = useRef<string | null>(null)
   useEffect(() => {
-    if (expectedSettingsVMRef.current && selected !== expectedSettingsVMRef.current) {
+    if (expectedSettingsVMRef.current !== selected) {
       expectedSettingsVMRef.current = null
+      ++settingsReqRef.current
     }
     setShowSettings(false)
   }, [selected])

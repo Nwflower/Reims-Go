@@ -399,6 +399,30 @@ func TestAutoInstallResolutionRespectsGuestFamilyAndActiveSession(t *testing.T) 
 		t.Fatalf("ResumeAutoInstall(mismatched pluginID) = %v, want guest family mismatch error", err)
 	}
 
+	// A single plugin contributing multiple family-specific auto-installers must
+	// match its second contribution rather than failing on the first mismatch.
+	if err := mgr.Registry().Register(plugin.PluginDef{
+		Manifest: plugin.Manifest{
+			Schema:  1,
+			ID:      "test.multi.auto",
+			Version: "1.0.0",
+			Name:    plugin.LocalizedText{EnUS: "Multi Auto"},
+			Contributes: plugin.Contributes{
+				AutoInstallers: []plugin.AutoInstallerContribution{
+					{ID: "a-macos", Title: plugin.LocalizedText{EnUS: "macOS"}, GuestFamilies: []string{"macos"}},
+					{ID: "b-linux", Title: plugin.LocalizedText{EnUS: "Linux"}, GuestFamilies: []string{"linux"}},
+				},
+			},
+		},
+		Source: plugin.SourceBuiltin, Trust: plugin.TrustOfficial, Desired: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mgr.Registry().Reconcile(t.Context())
+	if _, got, err := a.resolveAutoInstallerProvider("test.multi.auto", "linux"); err != nil || got.ID != "b-linux" {
+		t.Fatalf("resolveAutoInstallerProvider(multi, linux) = (%+v, %v), want b-linux", got, err)
+	}
+
 	// Ambiguous non-macOS VM without GuestOS.Family or active session must return an error on Stop & list.
 	if err := a.StopAutoInstall("", "community.qemu", "unknown-os"); err == nil || !strings.Contains(err.Error(), "specify plugin_id") {
 		t.Fatalf("StopAutoInstall(ambiguous) = %v, want ambiguity error", err)

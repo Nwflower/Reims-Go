@@ -99,13 +99,18 @@ func (a *App) resolveAutoInstallerProviderFrom(mgr *plugin.Manager, pluginID, gu
 	}
 	pid := strings.TrimSpace(pluginID)
 	if pid != "" {
+		foundPlugin := false
 		for _, p := range a.listAutoInstallersFrom(mgr, "") {
-			if p.PluginID == pid {
-				if !providerSupportsGuestFamily(p, guestFamily) {
-					return AutoInstallerProviderView{}, fmt.Errorf("auto-installer plugin %q does not support guest family %q", pid, guestFamily)
-				}
+			if p.PluginID != pid {
+				continue
+			}
+			foundPlugin = true
+			if providerSupportsGuestFamily(p, guestFamily) {
 				return p, nil
 			}
+		}
+		if foundPlugin {
+			return AutoInstallerProviderView{}, fmt.Errorf("auto-installer plugin %q does not support guest family %q", pid, guestFamily)
 		}
 		return AutoInstallerProviderView{}, fmt.Errorf("auto-installer plugin %q is not enabled", pid)
 	}

@@ -10,6 +10,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
 )
 
 // pollVMs refreshes the VM list every pollBusy while a VM is starting or
@@ -335,6 +336,10 @@ func (a *App) listVMsInternal(ctx context.Context) ([]driver.VMListItem, error) 
 	if err != nil {
 		return nil, err
 	}
+	return listVMsWithService(ctx, svc)
+}
+
+func listVMsWithService(ctx context.Context, svc *vmlifecycle.Service) ([]driver.VMListItem, error) {
 	vms, err := svc.List(ctx)
 	out := make([]driver.VMListItem, 0, len(vms))
 	for _, vm := range vms {

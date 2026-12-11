@@ -9,6 +9,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/control"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
+	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	"github.com/Nwflower/reims-go/internal/vmstart"
@@ -244,6 +245,10 @@ func (a *App) stopVM(ctx context.Context, driverID, name string, force bool) err
 	if err != nil {
 		return err
 	}
+	return a.stopVMWithService(ctx, svc, driverID, name, force)
+}
+
+func (a *App) stopVMWithService(ctx context.Context, svc *vmlifecycle.Service, driverID, name string, force bool) error {
 	_, vm, err := svc.Resolve(ctx, driverID, name)
 	if err != nil {
 		return err

@@ -248,3 +248,39 @@ func TestForceQuitAppWaitsForStartsAndCanRetry(t *testing.T) {
 		t.Fatalf("retry with empty library: err=%v allowQuit=%v", err, a.shell.allowQuit)
 	}
 }
+
+func TestForceQuitStopsRunningVMDuringReloadOrReadOnly(t *testing.T) {
+	for _, mode := range []string{"reloading", "read_only"} {
+		t.Run(mode, func(t *testing.T) {
+			var drv *appSecondDriver
+			drv = &appSecondDriver{
+				id: "test-driver",
+				vms: []driver.VMInfo{
+					{DriverID: "test-driver", Name: "guest", State: "running"},
+				},
+				onStop: func() error {
+					drv.vms[0].State = "stopped"
+					return nil
+				},
+			}
+			a := newDisplayTestApp(t, drv)
+			a.mu.Lock()
+			if mode == "reloading" {
+				a.shell.pluginsReloading = true
+			} else {
+				a.root.ReadOnly = true
+			}
+			a.mu.Unlock()
+
+			if err := a.ForceQuitApp(); err != nil {
+				t.Fatalf("ForceQuitApp during %s failed: %v", mode, err)
+			}
+			if !a.shell.allowQuit {
+				t.Fatalf("allowQuit = false after ForceQuitApp during %s", mode)
+			}
+			if drv.stops != 1 || drv.vms[0].State != "stopped" {
+				t.Fatalf("stops=%d state=%q, want stops=1 state=stopped", drv.stops, drv.vms[0].State)
+			}
+		})
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
@@ -109,13 +110,39 @@ func (a *App) quitApp(force bool) error {
 	return nil
 }
 
+// lifecycleServiceForForceQuit returns an active lifecycle service for force
+// quit even while plugins are reloading or the data folder is marked read-only.
+// If a plugin reload is currently tearing down and rebuilding the service, it
+// waits for pluginLifecycleMu so force quit can still stop running guests.
+func (a *App) lifecycleServiceForForceQuit() (*vmlifecycle.Service, error) {
+	a.mu.Lock()
+	svc := a.lifecycleSvc
+	reloading := a.shell.pluginsReloading
+	shuttingDown := a.shell.shuttingDown
+	a.mu.Unlock()
+	if svc != nil {
+		return svc, nil
+	}
+	if reloading && !shuttingDown {
+		a.shell.pluginLifecycleMu.Lock()
+		a.shell.pluginLifecycleMu.Unlock()
+		a.mu.Lock()
+		svc = a.lifecycleSvc
+		a.mu.Unlock()
+		if svc != nil {
+			return svc, nil
+		}
+	}
+	return a.requireLifecycleService()
+}
+
 func (a *App) forceStopRunningVMs(ctx context.Context) error {
 	a.mu.Lock()
 	cfg := *a.cfg
 	a.mu.Unlock()
 	loc := i18n.EffectiveLocale(cfg.Locale)
 	list := func(ctx context.Context) ([]driver.VMListItem, error) {
-		vms, err := a.listVMsInternal(ctx)
+		svc, err := a.lifecycleServiceForForceQuit()
 		if errors.Is(err, ErrServiceUnavailable) {
 			// A fresh installation can quit before its first runtime is installed.
 			_, registryErr := os.Stat(filepath.Join(cfg.XDGConfigDir(), "reims-ctl", "vms.toml"))
@@ -124,10 +151,17 @@ func (a *App) forceStopRunningVMs(ctx context.Context) error {
 				return nil, nil
 			}
 		}
-		return vms, err
+		if err != nil {
+			return nil, err
+		}
+		return listVMsWithService(ctx, svc)
 	}
 	return stopListedVMs(ctx, loc, list, func(ctx context.Context, vm driver.VMListItem) error {
-		return a.stopVM(ctx, vm.DriverID, vm.Name, true)
+		svc, err := a.lifecycleServiceForForceQuit()
+		if err != nil {
+			return err
+		}
+		return a.stopVMWithService(ctx, svc, vm.DriverID, vm.Name, true)
 	})
 }
 

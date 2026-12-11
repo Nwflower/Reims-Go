@@ -48,7 +48,7 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 	dataRoot := a.cfg.DataRoot
 	safeMode := a.shell.launch.SafeMode
 	rootGen := a.shell.dataRootGen
-	initCtx, initCancel := context.WithTimeout(a.baseCtx(), pluginInitTimeout)
+	initLifeCtx, initCancel := context.WithCancel(a.baseCtx())
 	a.shell.initCancel = initCancel
 	a.mu.Unlock()
 
@@ -204,9 +204,13 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 		a.emitStateChanged()
 	})
 
+	reconcileCtx, reconcileCancel := context.WithTimeout(initLifeCtx, pluginInitTimeout)
+	defer reconcileCancel()
+
 	a.mu.Lock()
-	if a.shell.shuttingDown || a.shell.migratingData || a.needsSetup || a.root.ReadOnly || a.shell.dataRootGen != rootGen || initCtx.Err() != nil {
+	if reason := a.pluginInitAbortReasonLocked(rootGen, reconcileCtx.Err()); reason != "" {
 		a.mu.Unlock()
+		a.emitLog("plugin", "Plugin initialization aborted before reconcile ("+reason+")")
 		mgr.Close()
 		return
 	}
@@ -216,11 +220,12 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 
 	// Reconcile drivers/plugins BEFORE publishing pluginMgr and lifecycleSvc
 	// so external requests never observe a half-reconciled generation.
-	mgr.Registry().Reconcile(initCtx)
+	mgr.Registry().Reconcile(reconcileCtx)
 
 	a.mu.Lock()
-	if a.shell.shuttingDown || a.shell.migratingData || a.needsSetup || a.root.ReadOnly || a.shell.dataRootGen != rootGen || initCtx.Err() != nil {
+	if reason := a.pluginInitAbortReasonLocked(rootGen, reconcileCtx.Err()); reason != "" {
 		a.mu.Unlock()
+		a.emitLog("plugin", "Plugin initialization aborted after reconcile ("+reason+")")
 		mgr.Close()
 		return
 	}
@@ -235,10 +240,20 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 
 	fetch.SetDefaultDownloader(a.activeDownloader)
 
-	if err := a.restoreComputerUseOwnedVMs(initCtx); err != nil {
+	restoreCtx, restoreCancel := context.WithTimeout(initLifeCtx, pluginInitTimeout)
+	if err := a.restoreComputerUseOwnedVMs(restoreCtx); err != nil {
 		a.emitLog("plugin", "Could not restore temporary computer-use VM ownership: "+err.Error())
 	}
-	if initCtx.Err() != nil {
+	restoreCancel()
+
+	a.mu.Lock()
+	abortedReason := a.pluginInitAbortReasonLocked(rootGen, initLifeCtx.Err())
+	if abortedReason == "" && a.pluginMgr != mgr {
+		abortedReason = "superseded"
+	}
+	a.mu.Unlock()
+	if abortedReason != "" {
+		a.emitLog("plugin", "Plugin post-init skipped ("+abortedReason+")")
 		return
 	}
 	mgr.MarkBootComplete()
@@ -246,6 +261,25 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 	a.syncClipboardPolicies()
 	a.syncLocales()
 	a.startPluginControlServer()
+}
+
+func (a *App) pluginInitAbortReasonLocked(rootGen uint64, ctxErr error) string {
+	switch {
+	case a.shell.shuttingDown:
+		return "shutting_down"
+	case a.shell.migratingData:
+		return "migrating"
+	case a.needsSetup:
+		return "setup_required"
+	case a.root.ReadOnly:
+		return "read_only"
+	case a.shell.dataRootGen != rootGen:
+		return "data_root_changed"
+	case ctxErr != nil:
+		return ctxErr.Error()
+	default:
+		return ""
+	}
 }
 
 // activeDownloader returns the highest-priority active downloader plugin provider,

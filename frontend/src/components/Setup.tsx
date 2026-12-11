@@ -2,7 +2,7 @@ import { FolderOpen, HardDrive } from 'lucide-react'
 import React, { useEffect, useState } from 'react'
 import '../i18n/domains/wizard.gen'
 import '../i18n/domains/settings.gen'
-import { getLocaleOptions, I18nKey, joinNotices, locText, t } from '../i18n'
+import { getLocaleOptions, I18nKey, joinNotices, locText, parseAppError, t } from '../i18n'
 import { AppState, DataRootChoice, Locale, MarketCatalogItem, ResolvedLocalePack, Task } from '../types'
 import { Button } from '../ui/controls'
 import { PopupSelect } from '../ui/settings'
@@ -11,9 +11,11 @@ import { describeHostWHPX } from '../lib/hypervisor'
 import { hasStambhaRuntime } from '../lib/endpoints'
 import { isDefaultRuntime, runtimePackages } from '../lib/runtimeStatus'
 import {
+  canSubmitDataRoot,
   DATA_ROOT_CHECK_DEBOUNCE_MS,
   DataRootCheckState,
   DataRootSelection,
+  nextDataRootSelection,
   resolveVisibleDataRootCheck,
   shouldShowCustomFreeHint,
 } from '../lib/setupFolder'
@@ -67,7 +69,7 @@ const FolderStep: React.FC<StepProps> = ({ locale, locales, state, tr, onLocale,
   const [langPackOn, setLangPackOn] = useState(true)
 
   const selectPath = (path: string, source: DataRootSelection['source'], immediate: boolean) => {
-    setSelection((prev) => (prev.path === path && prev.source === source ? prev : { path, source, immediate }))
+    setSelection((prev) => nextDataRootSelection(prev, path, source, immediate))
   }
 
   useEffect(() => {
@@ -85,9 +87,15 @@ const FolderStep: React.FC<StepProps> = ({ locale, locales, state, tr, onLocale,
     let live = true
     const run = () => {
       api.CheckDataRoot(selection.path)
-        .then((c) => { if (live) setCheck({ result: c, source: selection.source }) })
+        .then((c) => { if (live) setCheck({ path: selection.path, result: c, source: selection.source }) })
         .catch((e) => {
-          if (live) setCheck(null)
+          if (live) {
+            setCheck({
+              path: selection.path,
+              source: selection.source,
+              result: { path: selection.path, free_gb: 0, system: false, external: false, has_config: false, error: parseAppError(e).summary },
+            })
+          }
           console.warn('[setup] CheckDataRoot failed:', e)
         })
     }
@@ -101,6 +109,7 @@ const FolderStep: React.FC<StepProps> = ({ locale, locales, state, tr, onLocale,
 
   const selected = selection.path
   const visibleCheck = resolveVisibleDataRootCheck(selection, check)
+  const canContinue = canSubmitDataRoot(selection, check)
   const showCustomFree = shouldShowCustomFreeHint(selection, visibleCheck)
 
   const browse = async () => {
@@ -143,7 +152,12 @@ const FolderStep: React.FC<StepProps> = ({ locale, locales, state, tr, onLocale,
   const option = (path: string, meta: React.ReactNode) => {
     const isSelected = selection.source === 'preset' && selected === path
     return (
-      <label key={path} className="choice-card v2-setup-choice" data-selected={isSelected}>
+      <label
+        key={path}
+        className="choice-card v2-setup-choice"
+        data-selected={isSelected}
+        onClick={() => { if (isSelected && !canContinue) selectPath(path, 'preset', true) }}
+      >
         <input type="radio" name="data-root" checked={isSelected} onChange={() => selectPath(path, 'preset', true)} />
         <span className="tile-badge is-sky v2-setup-choice-ic" aria-hidden="true">
           <HardDrive size={16} />
@@ -234,7 +248,7 @@ const FolderStep: React.FC<StepProps> = ({ locale, locales, state, tr, onLocale,
           onChange={onLocale}
           options={getLocaleOptions(locales, locale, state.detected_locale)}
         />
-        <Button variant="primary" busy={busy} disabled={!selected || !!visibleCheck?.error} onClick={next}>{tr('setupContinue')}</Button>
+        <Button variant="primary" busy={busy} disabled={!canContinue} onClick={next}>{tr('setupContinue')}</Button>
       </div>
     </>
   )

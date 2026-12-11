@@ -104,46 +104,48 @@ export const App: React.FC = () => {
   const pushToast = toasts.push
   const creatingNamesRef = useRef<Set<string>>(new Set())
   const stateReqSeqRef = useRef(0)
+  const latestRefreshRef = useRef<Promise<AppState | null>>(Promise.resolve(null))
   const pendingSetupAdvanceRef = useRef(false)
   const setupDismissedRef = useRef(false)
   const pendingDetailReloadRef = useRef(false)
   const failGenericLabelRef = useRef('')
   const nativeHostRef = useRef(false)
 
-  const refresh = useCallback(async (reloadDetail = false): Promise<AppState | null> => {
+  const refresh = useCallback((reloadDetail = false): Promise<AppState | null> => {
     if (reloadDetail) pendingDetailReloadRef.current = true
     const seq = ++stateReqSeqRef.current
-    try {
-      const s = await api.GetState()
-      if (seq !== stateReqSeqRef.current) return null
-      setState(s)
-      setLoadError('')
-      setSelectedPage((cur) => {
-        if (PAGE_IDS.includes(cur)) return cur
-        if ((s.vms ?? []).some((v) => vmRefKey(v) === cur || v.name === cur)) return cur
-        if (creatingNamesRef.current.has(cur)) return cur
-        return OVERVIEW_ID
-      })
-      if (s.needs_setup) setupDismissedRef.current = false
-      if (pendingSetupAdvanceRef.current) {
-        pendingSetupAdvanceRef.current = false
-        if (!setupDismissedRef.current) {
-          setSetupStage(needsRuntimeSetup(s.host, !!s.active_runtime || hasStambhaRuntime(s.runtimes)) ? 'runtime' : null)
+    const req = (async (): Promise<AppState | null> => {
+      try {
+        const s = await api.GetState()
+        if (seq !== stateReqSeqRef.current) return latestRefreshRef.current
+        setState(s)
+        setLoadError('')
+        setSelectedPage((cur) => {
+          if (PAGE_IDS.includes(cur)) return cur
+          if ((s.vms ?? []).some((v) => vmRefKey(v) === cur || v.name === cur)) return cur
+          if (creatingNamesRef.current.has(cur)) return cur
+          return OVERVIEW_ID
+        })
+        if (s.needs_setup) setupDismissedRef.current = false
+        if (pendingSetupAdvanceRef.current) {
+          pendingSetupAdvanceRef.current = false
+          if (!setupDismissedRef.current) setSetupStage(needsRuntimeSetup(s.host, !!s.active_runtime || hasStambhaRuntime(s.runtimes)) ? 'runtime' : null)
         }
+        if (pendingDetailReloadRef.current) { pendingDetailReloadRef.current = false; setDetailRevision((r) => r + 1) }
+        return s
+      } catch (e) {
+        if (seq !== stateReqSeqRef.current) return latestRefreshRef.current
+        setLoadError(errText(e))
+        if (pendingSetupAdvanceRef.current) {
+          pendingSetupAdvanceRef.current = false
+          console.warn('[app] GetState after setup failed:', e)
+          failRef.current(failGenericLabelRef.current, e)
+          if (!setupDismissedRef.current) setSetupStage(!nativeHostRef.current ? 'runtime' : null)
+        }
+        return null
       }
-      if (pendingDetailReloadRef.current) { pendingDetailReloadRef.current = false; setDetailRevision((r) => r + 1) }
-      return s
-    } catch (e) {
-      if (seq !== stateReqSeqRef.current) return null
-      setLoadError(errText(e))
-      if (pendingSetupAdvanceRef.current) {
-        pendingSetupAdvanceRef.current = false
-        console.warn('[app] GetState after setup failed:', e)
-        failRef.current(failGenericLabelRef.current, e)
-        if (!setupDismissedRef.current) setSetupStage(!nativeHostRef.current ? 'runtime' : null)
-      }
-      return null
-    }
+    })()
+    return (latestRefreshRef.current = req)
   }, [])
 
   const vms = state?.vms ?? []

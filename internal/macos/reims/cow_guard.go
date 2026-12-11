@@ -375,6 +375,7 @@ func (c *Client) deleteWithCoW(ctx context.Context, name string, keepFiles bool,
 	}
 	wipedProvision := false
 	var preWipeErr error
+	activeRemove := removeVM
 	if hadConfig && !sharedDir && hasProvisionArtifacts(vm.Directory) {
 		canPreWipe, runErr := c.checkCanPreWipeBeforeFullDelete(ctx, name, vm.Directory)
 		if runErr != nil {
@@ -382,9 +383,26 @@ func (c *Client) deleteWithCoW(ctx context.Context, name string, keepFiles bool,
 		}
 		if canPreWipe {
 			wipedProvision, preWipeErr = c.wipeProvisionBeforeFullDelete(vm.Directory)
+			if preWipeErr != nil && hasRegularProvisionImage(vm.Directory) {
+				// Refuse to let upstream remove_dir_all unlink an unwiped regular
+				// credential image before secure overwrite succeeds.
+				return preWipeErr
+			}
+		} else if hasRegularProvisionImage(vm.Directory) {
+			if c.Binary != "" {
+				// Unregister with --keep-files so upstream performs its authoritative
+				// running-VM check without calling remove_dir_all before Go wipes
+				// the credential image; post-unregister cleanup then wipes and removes
+				// the directory.
+				activeRemove = func() error {
+					return c.run(ctx, stdout, nil, BuildDeleteArgs(name, true)...)
+				}
+			} else {
+				return fmt.Errorf("cannot safely delete VM %s while status is uncertain and unwiped provisioning media remains", name)
+			}
 		}
 	}
-	removeErr := removeVM()
+	removeErr := activeRemove()
 	// Upstream `reims-ctl delete` writes vms.toml before calling remove_dir_all
 	// without retries (reims-vgpu 2df30ff cli.rs:1049-1060). On Windows, a brief
 	// sharing violation or NTFS delete-pending state can leave the directory behind
@@ -466,36 +484,6 @@ func (c *Client) deleteWithCoW(ctx context.Context, name string, keepFiles bool,
 		}
 	}
 	return nil
-}
-
-func (c *Client) dirUsedByOtherVM(vms []driver.VMInfo, excludeName, dir string) bool {
-	absDir := absoluteDiskPath(dir)
-	dirInfo, _ := os.Stat(dir)
-	for _, vm := range vms {
-		if vm.Name == excludeName {
-			continue
-		}
-		if pathMatchesOrInsideDir(dir, absDir, dirInfo, vm.Directory) {
-			return true
-		}
-		var disk string
-		if c.imagesDir != "" {
-			disk = c.registeredDisk(vm)
-		} else if d, err := vmSystemDisk(vm.Directory); err == nil {
-			disk = d
-		}
-		if disk != "" && pathMatchesOrInsideDir(dir, absDir, dirInfo, disk) {
-			return true
-		}
-		if doc, err := ReadVMToml(vm.Directory); err == nil {
-			for _, aux := range doc.AuxiliaryFilePaths(vm.Directory) {
-				if pathMatchesOrInsideDir(dir, absDir, dirInfo, aux) {
-					return true
-				}
-			}
-		}
-	}
-	return false
 }
 
 func removeVMDirWithRetry(ctx context.Context, dir string) error {

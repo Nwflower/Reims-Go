@@ -46,7 +46,7 @@ func RecoverReplacementsLocked(runtimesDir string) error {
 		return err
 	}
 	var errs []error
-	if err := recoverReplacementsInDir(runtimesDir, false); err != nil {
+	if err := recoverReplacementsInDir(runtimesDir, DefaultKind, false); err != nil {
 		errs = append(errs, err)
 	}
 	entries, err := os.ReadDir(runtimesDir)
@@ -76,7 +76,7 @@ func RecoverReplacementsLocked(runtimesDir string) error {
 			// Default-kind runtime directory, not an external kind container.
 			continue
 		}
-		if err := recoverReplacementsInDir(sub, true); err != nil {
+		if err := recoverReplacementsInDir(sub, name, true); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -93,7 +93,7 @@ func hasPendingReplacementBackups(runtimesDir string) (bool, error) {
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if isIdentifiedBackupEntry(runtimesDir, name) {
+		if isIdentifiedBackupEntry(runtimesDir, name, DefaultKind) || isOrphanRemoveStagingEntry(runtimesDir, name) {
 			return true, nil
 		}
 		if shouldSkipKindScanEntry(name, entry) {
@@ -112,7 +112,7 @@ func hasPendingReplacementBackups(runtimesDir string) (bool, error) {
 			continue
 		}
 		for _, child := range children {
-			if isIdentifiedBackupEntry(sub, child.Name()) {
+			if isIdentifiedBackupEntry(sub, child.Name(), name) || isOrphanRemoveStagingEntry(sub, child.Name()) {
 				return true, nil
 			}
 		}
@@ -162,7 +162,33 @@ func isWindowsReservedDeviceName(name string) bool {
 	}
 }
 
-func isIdentifiedBackupEntry(parent, name string) bool {
+func isOrphanRemoveStagingEntry(parent, name string) bool {
+	if !strings.HasSuffix(name, ".tmp") {
+		return false
+	}
+	trimmed := strings.TrimSuffix(name, ".tmp")
+	for _, marker := range []string{".remove-", ".backup-", ".broken-"} {
+		base, stamp, ok := strings.Cut(trimmed, marker)
+		if !ok || !isSafeRuntimeSegment(base) || len(stamp) == 0 {
+			continue
+		}
+		allDigits := true
+		for i := 0; i < len(stamp); i++ {
+			if stamp[i] < '0' || stamp[i] > '9' {
+				allDigits = false
+				break
+			}
+		}
+		if !allDigits {
+			continue
+		}
+		info, err := os.Lstat(filepath.Join(parent, name))
+		return err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0
+	}
+	return false
+}
+
+func isIdentifiedBackupEntry(parent, name, expectedKind string) bool {
 	if !strings.HasSuffix(name, replaceBackupSuffix) {
 		return false
 	}
@@ -170,8 +196,8 @@ func isIdentifiedBackupEntry(parent, name string) bool {
 	if !isSafeRuntimeSegment(base) {
 		return false
 	}
-	_, ok := validateRuntimeDirForCommit(filepath.Join(parent, name), base)
-	return ok
+	m, ok := validateRuntimeDirForCommit(filepath.Join(parent, name), base)
+	return ok && strings.EqualFold(m.EffectiveKind(), expectedKind)
 }
 
 func hasValidRuntimeManifest(dir string) (Manifest, bool) {
@@ -219,7 +245,7 @@ func isValidActivatedRuntimeDir(dir, commit string) (Manifest, bool) {
 	return m, true
 }
 
-func recoverReplacementsInDir(parent string, ignoreReadDirErr bool) error {
+func recoverReplacementsInDir(parent, expectedKind string, ignoreReadDirErr bool) error {
 	entries, err := os.ReadDir(parent)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) || ignoreReadDirErr {
@@ -230,6 +256,13 @@ func recoverReplacementsInDir(parent string, ignoreReadDirErr bool) error {
 	var errs []error
 	for _, entry := range entries {
 		name := entry.Name()
+		if isOrphanRemoveStagingEntry(parent, name) {
+			orphan := filepath.Join(parent, name)
+			if rmErr := os.RemoveAll(orphan); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+				errs = append(errs, fmt.Errorf("clean orphaned runtime staging %s: %w", orphan, rmErr))
+			}
+			continue
+		}
 		if !strings.HasSuffix(name, replaceBackupSuffix) {
 			continue
 		}
@@ -250,7 +283,7 @@ func recoverReplacementsInDir(parent string, ignoreReadDirErr bool) error {
 			continue
 		}
 		backupManifest, ok := validateRuntimeDirForCommit(backupDir, base)
-		if !ok {
+		if !ok || !strings.EqualFold(backupManifest.EffectiveKind(), expectedKind) {
 			continue
 		}
 		finalDir := filepath.Join(parent, base)
@@ -321,7 +354,7 @@ func removeAmbiguousRuntime(cfg, current *config.Config, want string) (*Installe
 		return nil, false, nil
 	}
 	tInfo, tErr := os.Lstat(targetDir)
-	if tErr != nil || tInfo.Mode()&os.ModeSymlink != 0 {
+	if tErr != nil || !tInfo.IsDir() || tInfo.Mode()&os.ModeSymlink != 0 {
 		return nil, false, nil
 	}
 	realBackup, rbErr := filepath.EvalSymlinks(backupDir)
@@ -356,13 +389,13 @@ func removeAmbiguousRuntime(cfg, current *config.Config, want string) (*Installe
 		return nil, true, fmt.Errorf("%w: %v", ErrRuntimeInUse, err)
 	}
 	if err := renameRuntimeDir(backupDir, backupStage); err != nil {
-		_ = renameRuntimeDir(targetStage, targetDir)
-		return nil, true, fmt.Errorf("%w: %v", ErrRuntimeInUse, err)
+		rbErr := renameRuntimeDir(targetStage, targetDir)
+		return nil, true, errors.Join(fmt.Errorf("%w: %v", ErrRuntimeInUse, err), rbErr)
 	}
 	if err := os.RemoveAll(targetStage); err != nil {
-		_ = renameRuntimeDir(targetStage, targetDir)
-		_ = renameRuntimeDir(backupStage, backupDir)
-		return nil, true, fmt.Errorf("%w: %v", ErrRuntimeInUse, err)
+		rb1 := renameRuntimeDir(targetStage, targetDir)
+		rb2 := renameRuntimeDir(backupStage, backupDir)
+		return nil, true, errors.Join(fmt.Errorf("%w: %v", ErrRuntimeInUse, err), rb1, rb2)
 	}
 	if err := os.RemoveAll(backupStage); err != nil {
 		return nil, true, fmt.Errorf("%w: %v", ErrRuntimeInUse, err)

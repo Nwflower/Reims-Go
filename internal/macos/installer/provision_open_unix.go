@@ -87,24 +87,24 @@ func openProvisionRegularForWipe(root *os.Root, vmDir, name string) (*os.File, o
 	if lerr != nil {
 		return nil, nil, "", lerr
 	}
-	if linfo.Mode()&os.ModeSymlink != 0 {
-		return nil, nil, "", errProvisionSymlink
-	}
-	if !linfo.Mode().IsRegular() {
+	isSymlink := linfo.Mode()&os.ModeSymlink != 0
+	if !isSymlink && !linfo.Mode().IsRegular() {
 		return nil, nil, "", errProvisionNotRegular
 	}
 
-	// Best-effort write the wipe-pending marker before renaming; even if the
-	// marker cannot be written (e.g. disk full or occupied path), the staged
-	// ".reims-go-provision-wiping-*" file itself is detected by
-	// HasProvisionWipePending so cold start always resumes wiping it.
-	_ = writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
+	if !isSymlink {
+		// Best-effort write the wipe-pending marker before renaming; even if the
+		// marker cannot be written (e.g. disk full or occupied path), the staged
+		// ".reims-go-provision-wiping-*" file itself is detected by
+		// HasProvisionWipePending so cold start always resumes wiping it.
+		_ = writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
+	}
 
-	// Atomically move the provisioning image to a unique private sibling name
-	// before wiping so cleanup can never unlink a replacement image published
-	// concurrently under the original name. If wiping fails, leave the entry
-	// staged (never Renameat back over the original name) so cold-start
-	// recovery finishes wiping it without risking overwriting a newer image.
+	// Atomically move the provisioning image (or symlink) to a unique private
+	// sibling name before wiping/unlinking so cleanup can never unlink a
+	// replacement image published concurrently under the original name. If
+	// wiping fails, leave the entry staged (never Renameat back over the
+	// original name) so cold-start recovery finishes wiping it safely.
 	staged := uniqueWipeStagingName()
 	if err := unix.Renameat(dirFD, name, dirFD, staged); err != nil {
 		if errors.Is(err, unix.ENOENT) {

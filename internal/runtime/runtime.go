@@ -343,16 +343,17 @@ func Remove(cfg *config.Config, commit string) (*Installed, error) {
 	if bm, ok := validateRuntimeDirForCommit(backupDir, match.Commit); ok && bm.EffectiveKind() == match.Kind {
 		backupStaging = fmt.Sprintf("%s.backup-%d.tmp", dirAbs, time.Now().UnixNano())
 		if err := os.Rename(backupDir, backupStaging); err != nil {
-			_ = os.Rename(staging, dirAbs)
-			return nil, fmt.Errorf("%w: %v", ErrRuntimeInUse, err)
+			rbErr := os.Rename(staging, dirAbs)
+			return nil, errors.Join(fmt.Errorf("%w: %v", ErrRuntimeInUse, err), rbErr)
 		}
 	}
 	if err := os.RemoveAll(staging); err != nil {
-		_ = os.Rename(staging, dirAbs)
+		rb1 := os.Rename(staging, dirAbs)
+		var rb2 error
 		if backupStaging != "" {
-			_ = os.Rename(backupStaging, backupDir)
+			rb2 = os.Rename(backupStaging, backupDir)
 		}
-		return nil, fmt.Errorf("%w: %v", ErrRuntimeInUse, err)
+		return nil, errors.Join(fmt.Errorf("%w: %v", ErrRuntimeInUse, err), rb1, rb2)
 	}
 	if backupStaging != "" {
 		if err := os.RemoveAll(backupStaging); err != nil {
@@ -558,6 +559,10 @@ func replaceRuntimeDirectory(bundleDir, finalDir string) error {
 		if !validBackup {
 			return fmt.Errorf("refusing to overwrite unidentified runtime backup path %s", backupDir)
 		}
+		newMan, hasNew := hasValidRuntimeManifest(bundleDir)
+		if hasNew && !strings.EqualFold(bm.EffectiveKind(), newMan.EffectiveKind()) {
+			return fmt.Errorf("refusing to touch runtime backup %s of kind %q while installing kind %q", backupDir, bm.EffectiveKind(), newMan.EffectiveKind())
+		}
 		if hadRuntime {
 			if bm.Commit != commit {
 				return fmt.Errorf("refusing to overwrite runtime backup %s belonging to commit %q while installing %q", backupDir, bm.Commit, commit)
@@ -576,7 +581,7 @@ func replaceRuntimeDirectory(bundleDir, finalDir string) error {
 				return fmt.Errorf("clean previous runtime backup: %w", err)
 			}
 		} else {
-			if newMan, ok := hasValidRuntimeManifest(bundleDir); ok && bm.Commit != newMan.Commit {
+			if hasNew && bm.Commit != newMan.Commit {
 				return fmt.Errorf("refusing to restore runtime backup %s belonging to commit %q while installing %q", backupDir, bm.Commit, newMan.Commit)
 			}
 			if err := os.Rename(backupDir, finalDir); err != nil {

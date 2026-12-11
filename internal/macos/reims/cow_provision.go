@@ -63,6 +63,36 @@ func hasProvisionArtifacts(vmDir string) bool {
 		installer.HasProvisionWipePending(vmDir)
 }
 
+func (c *Client) dirUsedByOtherVM(vms []driver.VMInfo, excludeName, dir string) bool {
+	absDir := absoluteDiskPath(dir)
+	dirInfo, _ := os.Stat(dir)
+	for _, vm := range vms {
+		if vm.Name == excludeName {
+			continue
+		}
+		if pathMatchesOrInsideDir(dir, absDir, dirInfo, vm.Directory) {
+			return true
+		}
+		var disk string
+		if c.imagesDir != "" {
+			disk = c.registeredDisk(vm)
+		} else if d, err := vmSystemDisk(vm.Directory); err == nil {
+			disk = d
+		}
+		if disk != "" && pathMatchesOrInsideDir(dir, absDir, dirInfo, disk) {
+			return true
+		}
+		if doc, err := ReadVMToml(vm.Directory); err == nil {
+			for _, aux := range doc.AuxiliaryFilePaths(vm.Directory) {
+				if pathMatchesOrInsideDir(dir, absDir, dirInfo, aux) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func pathMatchesOrInsideDir(dir, absDir string, dirInfo os.FileInfo, target string) bool {
 	if target == "" || IsWindowsRawDevicePath(target) {
 		return false
@@ -347,10 +377,24 @@ func (c *Client) deleteFullWithoutRegistry(ctx context.Context, name string, rem
 		}
 	}
 	var preWipeErr error
+	activeRemove := removeVM
+	usedKeepFilesFallback := false
 	if canPreWipe {
 		wipedProvision, preWipeErr = c.wipeProvisionBeforeFullDelete(vmDir)
+		if preWipeErr != nil && hasRegularProvisionImage(vmDir) {
+			return preWipeErr
+		}
+	} else if hadConfig && vmDir != "" && hasRegularProvisionImage(vmDir) {
+		if c.Binary != "" {
+			usedKeepFilesFallback = true
+			activeRemove = func() error {
+				return c.run(ctx, nil, nil, BuildDeleteArgs(name, true)...)
+			}
+		} else {
+			return fmt.Errorf("cannot safely delete VM %s without registry while unwiped provisioning media remains", name)
+		}
 	}
-	removeErr := removeVM()
+	removeErr := activeRemove()
 	if removeErr != nil {
 		if c.Binary != "" {
 			if list, listErr := c.List(ctx); listErr == nil {
@@ -364,11 +408,18 @@ func (c *Client) deleteFullWithoutRegistry(ctx context.Context, name string, rem
 				}
 				if !stillRegistered {
 					var cleanupErr error
-					if vmDir != "" && hasProvisionArtifacts(vmDir) && !c.dirUsedByOtherVM(vms, name, vmDir) {
-						if err := installer.SecureRemoveProvisionImage(vmDir); err != nil {
-							cleanupErr = &DeleteCleanupError{Message: "VM unregistered, failed to wipe provisioning media", Err: err}
-						} else {
-							preWipeErr = nil
+					if vmDir != "" && !c.dirUsedByOtherVM(vms, name, vmDir) {
+						if hasProvisionArtifacts(vmDir) {
+							if err := installer.SecureRemoveProvisionImage(vmDir); err != nil {
+								cleanupErr = &DeleteCleanupError{Message: "VM unregistered, failed to wipe provisioning media", Err: err}
+							} else {
+								preWipeErr = nil
+							}
+						}
+						if usedKeepFilesFallback && !hasRegularProvisionImage(vmDir) {
+							if rmErr := removeVMDirWithRetry(ctx, vmDir); rmErr != nil {
+								cleanupErr = errors.Join(cleanupErr, fmt.Errorf("remove %s: %w", vmDir, rmErr))
+							}
 						}
 					}
 					if preWipeErr != nil && cleanupErr == nil {
@@ -383,7 +434,7 @@ func (c *Client) deleteFullWithoutRegistry(ctx context.Context, name string, rem
 		}
 		return removeErr
 	}
-	if vmDir != "" && hasProvisionArtifacts(vmDir) {
+	if vmDir != "" && (hasProvisionArtifacts(vmDir) || usedKeepFilesFallback) {
 		if c.Binary == "" {
 			return &DeleteCleanupError{Message: "VM unregistered, cannot verify directory exclusivity without registry or binary before wiping provisioning media"}
 		}
@@ -401,8 +452,18 @@ func (c *Client) deleteFullWithoutRegistry(ctx context.Context, name string, rem
 		if c.dirUsedByOtherVM(vms, name, vmDir) {
 			return nil
 		}
-		if err := installer.SecureRemoveProvisionImage(vmDir); err != nil {
-			return &DeleteCleanupError{Message: "VM unregistered, failed to wipe provisioning media", Err: err}
+		if hasProvisionArtifacts(vmDir) {
+			if err := installer.SecureRemoveProvisionImage(vmDir); err != nil {
+				return &DeleteCleanupError{Message: "VM unregistered, failed to wipe provisioning media", Err: err}
+			}
+		}
+		if usedKeepFilesFallback {
+			if hasRegularProvisionImage(vmDir) {
+				return &DeleteCleanupError{Message: "VM unregistered, unwiped provisioning media remains"}
+			}
+			if rmErr := removeVMDirWithRetry(ctx, vmDir); rmErr != nil {
+				return &DeleteCleanupError{Message: "VM unregistered, failed to remove VM directory", Err: rmErr}
+			}
 		}
 		return nil
 	}

@@ -21,7 +21,7 @@ import {
 } from '../lib/setupFolder'
 import { api } from '../wails'
 import { PluginAppIcon } from './PluginAppIcon'
-import { RuntimeGraphicsModes, RuntimeOnline } from './RuntimeOnline'
+import { ArmRuntime, RuntimeGraphicsModes, RuntimeOnline } from './RuntimeOnline'
 
 interface Props {
   locale: Locale
@@ -353,7 +353,7 @@ const RuntimeStep: React.FC<StepProps> = ({ locale, tr, state, runtimeTask, onCh
           </div>
         </div>
       </section>
-      <div className="list v2-setup-list">
+      <section className="list runtime-card v2-setup-list" aria-label={tr('x86RuntimeLabel')}>
         <RuntimeOnline
           locale={locale}
           channel={state.config.runtime_channel === 'alpha' ? 'alpha' : 'stable'}
@@ -377,7 +377,8 @@ const RuntimeStep: React.FC<StepProps> = ({ locale, tr, state, runtimeTask, onCh
             </div>}
           </div>
         ))}
-      </div>
+      </section>
+      <ArmRuntime locale={locale} installed={state.runtimes ?? []} onImport={onImportRuntime} onError={onError} />
       <div className="setup-foot v2-setup-foot">
         <Button variant="ghost" onClick={onImportRuntime}>{tr('setupImport')}</Button>
         <Button variant={ready ? 'primary' : 'secondary'} disabled={runtimeTask?.status === 'running'} onClick={onFinish}>

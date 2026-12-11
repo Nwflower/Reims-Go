@@ -17,7 +17,7 @@
   "setupGPU": "Graphics (Vulkan)",
   "setupNoGPU": "No Vulkan GPU found; only software rendering will work",
   "setupRecMem": "{n} GB recommended",
-  "setupRuntimeDesc": "QEMU and reims-ctl, downloaded from GitHub and verified",
+  "setupRuntimeDesc": "Install the x86-64 runtime, the ARM64 runtime, or both.",
   "setupLater": "Later",
   "setupDone": "Done",
   "setupImport": "Import a local package…",
@@ -38,7 +38,7 @@
   "runtimeNewer": "New version: {v}",
   "runtimeInstall": "Install",
   "runtimeAlpha": "Receive alpha builds",
-  "runtimeAlphaHint": "Built daily from upstream by CI; not smoke-tested on a real host",
+  "runtimeAlphaHint": "Only affects x86-64 updates. Alpha builds may be unstable.",
   "runtimeChannel_alpha": "Alpha",
   "runtimeChannel_stable": "Stable",
   "runtimeLookupFailed": "Couldn’t read the runtime list",
@@ -94,6 +94,11 @@
   "armRestoreMediaHint": "Download the IPSW from Apple. To create a VM, select prepared Stambha boot media and a writable virtual disk below.",
   "armRestoreDownload": "Download IPSW",
   "armRestoreDownloaded": "Downloaded IPSW",
-  "armRuntimeLabel": "ARM64 guest",
-  "x86RuntimeLabel": "x86-64 guest"
+  "armRuntimeMissing": "Not installed",
+  "armRuntimeHelp": "Install to create and run ARM macOS VMs.",
+  "armRuntimeGet": "Get ARM64 runtime",
+  "armRuntimeImport": "Import ARM64 package",
+  "armRuntimeIncompatible": "Incompatible with this client",
+  "armRuntimeLabel": "ARM64 runtime",
+  "x86RuntimeLabel": "x86-64 runtime"
 }

@@ -17,7 +17,7 @@
   "setupGPU": "显卡（Vulkan）",
   "setupNoGPU": "没有检测到 Vulkan 显卡，只能用软件渲染",
   "setupRecMem": "推荐 {n} GB",
-  "setupRuntimeDesc": "运行虚拟机所需的 QEMU 与 reims-ctl，从 GitHub 下载并校验",
+  "setupRuntimeDesc": "按需安装 x86-64 或 ARM64 运行时，两者可以共存。",
   "setupLater": "稍后",
   "setupDone": "完成",
   "setupImport": "导入本地包…",
@@ -38,7 +38,7 @@
   "runtimeNewer": "有新版本：{v}",
   "runtimeInstall": "安装",
   "runtimeAlpha": "接收 Alpha 版",
-  "runtimeAlphaHint": "Alpha 版由 CI 每天从上游自动构建，未经真实宿主冒烟测试",
+  "runtimeAlphaHint": "仅影响 x86-64 运行时的更新，测试版本可能不稳定。",
   "runtimeChannel_alpha": "Alpha 版",
   "runtimeChannel_stable": "稳定版",
   "runtimeLookupFailed": "无法读取运行时列表",
@@ -94,6 +94,11 @@
   "armRestoreMediaHint": "从 Apple 下载 IPSW。创建虚拟机时，请在下方选择已制作的 Stambha 启动介质和可写虚拟磁盘。",
   "armRestoreDownload": "下载 IPSW",
   "armRestoreDownloaded": "已下载的 IPSW",
-  "armRuntimeLabel": "ARM64 来宾",
-  "x86RuntimeLabel": "x86-64 来宾"
+  "armRuntimeMissing": "未安装",
+  "armRuntimeHelp": "安装后可创建和运行 ARM 版 macOS 虚拟机。",
+  "armRuntimeGet": "下载 ARM64 运行时",
+  "armRuntimeImport": "导入 ARM64 包",
+  "armRuntimeIncompatible": "与当前客户端不兼容",
+  "armRuntimeLabel": "ARM64 运行时",
+  "x86RuntimeLabel": "x86-64 运行时"
 }

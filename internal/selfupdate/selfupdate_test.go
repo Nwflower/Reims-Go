@@ -427,6 +427,29 @@ func TestCleanupHandlesGlobMetacharactersInExecutableDir(t *testing.T) {
 	}
 }
 
+func TestCleanupDoesNotUnicodeFoldDistinctCustomExecutableNames(t *testing.T) {
+	dir := t.TempDir()
+	exeASCII := filepath.Join(dir, "portableK.exe")
+	exeKelvin := filepath.Join(dir, "portable\u212a.exe")
+	write(t, exeASCII, "ascii running")
+	write(t, exeASCII+".old", "ascii old")
+	write(t, exeKelvin, "kelvin running")
+	write(t, exeKelvin+".old", "kelvin old")
+	write(t, exeKelvin+".new-1", "kelvin stage")
+
+	Cleanup(exeASCII)
+
+	if _, err := os.Lstat(exeASCII + ".old"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected own .old to be removed, got %v", err)
+	}
+	if got := read(t, exeKelvin+".old"); got != "kelvin old" {
+		t.Fatalf("distinct executable .old deleted or modified: %q", got)
+	}
+	if got := read(t, exeKelvin+".new-1"); got != "kelvin stage" {
+		t.Fatalf("distinct executable .new deleted or modified: %q", got)
+	}
+}
+
 func TestInstallKeepsStartedReplacementOnReleaseError(t *testing.T) {
 	exe := filepath.Join(t.TempDir(), "portable.exe")
 	download := filepath.Join(t.TempDir(), "candidate.exe")

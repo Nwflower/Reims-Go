@@ -76,6 +76,7 @@ export function useVMActions(opts: {
     if (expectedSettingsVMRef.current && selected !== expectedSettingsVMRef.current) {
       expectedSettingsVMRef.current = null
     }
+    setShowSettings(false)
   }, [selected])
 
   const [showSettings, setShowSettings] = useState(false)
@@ -258,11 +259,15 @@ export function useVMActions(opts: {
   }
 
   const openVMSettings = (ref: string) => {
-    const vm = vmsRef.current.find((v) => vmRefKey(v) === ref) ?? vmsRef.current.find((v) => v.name === ref)
+    const hasDriverPrefix = ref.includes(':')
+    const vm = vmsRef.current.find((v) => vmRefKey(v) === ref)
+      ?? (hasDriverPrefix ? undefined : vmsRef.current.find((v) => v.name === ref))
     const st = stateRef.current?.transitions[vm ? vmRefKey(vm) : ref] ?? vm?.state ?? 'stopped'
     if (st === 'suspended' || st === 'suspending' || st === 'resuming') return
-    if (vm && !isMacOSDriver(vm.driver_id)) return
-    const targetName = vm?.name ?? ref
+    const bareName = hasDriverPrefix ? ref.slice(ref.indexOf(':') + 1) : ref
+    const targetDriverID = vm?.driver_id ?? (hasDriverPrefix ? ref.slice(0, ref.indexOf(':')) : undefined)
+    if (targetDriverID && !isMacOSDriver(targetDriverID)) return
+    const targetName = vm?.name ?? bareName
     const targetKey = vm ? vmRefKey(vm) : ref
     const req = ++settingsReqRef.current
     expectedSettingsVMRef.current = targetKey
@@ -270,11 +275,16 @@ export function useVMActions(opts: {
     api.GetVMDetail(targetName)
       .then((d) => {
         if (req !== settingsReqRef.current || expectedSettingsVMRef.current !== targetKey) return
-        const currentVM = vmsRef.current.find((v) => vmRefKey(v) === targetKey || v.name === targetName)
-        if (!currentVM || !isMacOSDriver(currentVM.driver_id)) return
-        const curState = stateRef.current?.transitions[vmRefKey(currentVM)] ?? currentVM.state
-        if (curState === 'suspended' || curState === 'suspending' || curState === 'resuming') return
-        if (!d || d.name !== currentVM.name) return
+        const currentVM = vmsRef.current.find((v) => vmRefKey(v) === targetKey)
+          ?? (hasDriverPrefix ? undefined : vmsRef.current.find((v) => v.name === targetName))
+        if (currentVM) {
+          if (!isMacOSDriver(currentVM.driver_id)) return
+          const curState = stateRef.current?.transitions[vmRefKey(currentVM)] ?? currentVM.state
+          if (curState === 'suspended' || curState === 'suspending' || curState === 'resuming') return
+          if (!d || d.name !== currentVM.name) return
+        } else if (!d || d.name !== targetName) {
+          return
+        }
         expectedSettingsVMRef.current = null
         setDetail(d)
         setShowSettings(true)

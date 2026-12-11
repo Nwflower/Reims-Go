@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -110,4 +111,51 @@ func (d VMTomlDoc) ExtraEnv(key string) (string, bool) {
 	}
 	v, ok := env[key].(string)
 	return v, ok
+}
+
+// AuxiliaryFilePaths returns the resolved non-disk files that upstream
+// reims-ctl considers owned by a VM during delete's used_inside guard
+// (reims-ctl/src/vm.rs: Vm::files).
+func (d VMTomlDoc) AuxiliaryFilePaths(vmDir string) []string {
+	resolve := func(raw string) string {
+		raw = strings.TrimSpace(raw)
+		if raw == "" || IsWindowsRawDevicePath(raw) {
+			return ""
+		}
+		raw = config.ExpandHomePath(raw)
+		if filepath.IsAbs(raw) {
+			return raw
+		}
+		if strings.TrimSpace(vmDir) == "" {
+			return ""
+		}
+		return filepath.Join(vmDir, raw)
+	}
+	var out []string
+	add := func(raw string) {
+		if p := resolve(raw); p != "" {
+			out = append(out, p)
+		}
+	}
+	if q35 := d.section("q35"); q35 != nil {
+		for _, key := range []string{"opencore", "firmware_code", "firmware_vars", "installer"} {
+			if v, ok := lookupCaseInsensitive(q35, key); ok {
+				if s, ok := v.(string); ok {
+					add(s)
+				}
+			}
+		}
+	}
+	if vmapple := d.section("vmapple"); vmapple != nil {
+		aux := "aux.img"
+		if v, ok := lookupCaseInsensitive(vmapple, "aux"); ok {
+			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+				aux = s
+			}
+		}
+		if auxPath := resolve(aux); auxPath != "" {
+			out = append(out, auxPath, auxPath+".trimmed", filepath.Join(filepath.Dir(auxPath), "config.cpio"))
+		}
+	}
+	return out
 }

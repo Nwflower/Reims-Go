@@ -309,7 +309,7 @@ func (c *Client) deleteWithCoW(ctx context.Context, name string, keepFiles bool,
 		return c.deleteKeepFilesWithCoW(ctx, name, removeVM)
 	}
 	if c.registryDir == "" {
-		return c.deleteFullWithoutRegistry(removeVM)
+		return c.deleteFullWithoutRegistry(ctx, name, removeVM)
 	}
 
 	vms, err := readRegisteredVMs(c.registryDir)
@@ -374,7 +374,10 @@ func (c *Client) deleteWithCoW(ctx context.Context, name string, keepFiles bool,
 		return fmt.Errorf("VM directory %s is used by another registered VM", vm.Directory)
 	}
 	wipedProvision := false
-	if !sharedDir {
+	if hadConfig && !sharedDir && hasProvisionArtifacts(vm.Directory) {
+		if err := c.checkNotRunningBeforeDelete(ctx, name); err != nil {
+			return err
+		}
 		wipedProvision, err = c.wipeProvisionBeforeFullDelete(vm.Directory)
 		if err != nil {
 			return err
@@ -431,11 +434,8 @@ func (c *Client) deleteWithCoW(ctx context.Context, name string, keepFiles bool,
 			}
 			return wrapPostUnregisterError(removeErr)
 		}
-	} else if removeErr != nil {
-		if wipedProvision {
-			return fmt.Errorf("%w (provisioning media already wiped)", removeErr)
-		}
-		return removeErr
+	} else {
+		return c.finishNoConfigDelete(name, vm.Directory, managedPath, overlay, removeErr)
 	}
 
 	if managedPath != "" && !c.hasOtherDiskOwner(vms, name, overlay) {
@@ -448,12 +448,12 @@ func (c *Client) deleteWithCoW(ctx context.Context, name string, keepFiles bool,
 
 func (c *Client) dirUsedByOtherVM(vms []driver.VMInfo, excludeName, dir string) bool {
 	absDir := absoluteDiskPath(dir)
+	dirInfo, _ := os.Stat(dir)
 	for _, vm := range vms {
 		if vm.Name == excludeName {
 			continue
 		}
-		if sameDiskPath(vm.Directory, dir) || sameDiskPath(absoluteDiskPath(vm.Directory), absDir) ||
-			pathInDirectory(dir, vm.Directory) || pathInDirectory(absDir, absoluteDiskPath(vm.Directory)) {
+		if pathMatchesOrInsideDir(dir, absDir, dirInfo, vm.Directory) {
 			return true
 		}
 		var disk string
@@ -462,8 +462,15 @@ func (c *Client) dirUsedByOtherVM(vms []driver.VMInfo, excludeName, dir string) 
 		} else if d, err := vmSystemDisk(vm.Directory); err == nil {
 			disk = d
 		}
-		if disk != "" && (pathInDirectory(dir, disk) || pathInDirectory(absDir, absoluteDiskPath(disk))) {
+		if disk != "" && pathMatchesOrInsideDir(dir, absDir, dirInfo, disk) {
 			return true
+		}
+		if doc, err := ReadVMToml(vm.Directory); err == nil {
+			for _, aux := range doc.AuxiliaryFilePaths(vm.Directory) {
+				if pathMatchesOrInsideDir(dir, absDir, dirInfo, aux) {
+					return true
+				}
+			}
 		}
 	}
 	return false

@@ -37,7 +37,7 @@ func RecoverReplacementsLocked(runtimesDir string) error {
 	} else if err != nil {
 		return err
 	}
-	if err := recoverReplacementsInDir(runtimesDir); err != nil {
+	if err := recoverReplacementsInDir(runtimesDir, false); err != nil {
 		return err
 	}
 	entries, err := os.ReadDir(runtimesDir)
@@ -55,9 +55,6 @@ func RecoverReplacementsLocked(runtimesDir string) error {
 		sub := filepath.Join(runtimesDir, name)
 		info, err := os.Lstat(sub)
 		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
 			continue
 		}
 		// Never traverse symlinked/junctioned kind directories during automatic
@@ -69,7 +66,7 @@ func RecoverReplacementsLocked(runtimesDir string) error {
 			// Default-kind runtime directory, not an external kind container.
 			continue
 		}
-		if err := recoverReplacementsInDir(sub); err != nil {
+		if err := recoverReplacementsInDir(sub, true); err != nil {
 			return err
 		}
 	}
@@ -82,11 +79,11 @@ func hasPendingReplacementBackups(runtimesDir string) (bool, error) {
 		if errors.Is(err, os.ErrNotExist) {
 			return false, nil
 		}
-		return false, nil
+		return false, err
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if strings.HasSuffix(name, replaceBackupSuffix) {
+		if isIdentifiedBackupEntry(runtimesDir, name) {
 			return true, nil
 		}
 		if shouldSkipKindScanEntry(name, entry) {
@@ -105,7 +102,7 @@ func hasPendingReplacementBackups(runtimesDir string) (bool, error) {
 			continue
 		}
 		for _, child := range children {
-			if strings.HasSuffix(child.Name(), replaceBackupSuffix) {
+			if isIdentifiedBackupEntry(sub, child.Name()) {
 				return true, nil
 			}
 		}
@@ -121,10 +118,39 @@ func shouldSkipKindScanEntry(name string, entry os.DirEntry) bool {
 	return strings.HasPrefix(name, ".") || strings.HasSuffix(low, ".tmp")
 }
 
-func recoverReplacementsInDir(parent string) error {
+func isIdentifiedBackupEntry(parent, name string) bool {
+	if !strings.HasSuffix(name, replaceBackupSuffix) {
+		return false
+	}
+	base := strings.TrimSuffix(name, replaceBackupSuffix)
+	if !isSafeRuntimeSegment(base) {
+		return false
+	}
+	_, ok := validateRuntimeDirForCommit(filepath.Join(parent, name), base)
+	return ok
+}
+
+func validateRuntimeDirForCommit(dir, commit string) (Manifest, bool) {
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return Manifest{}, false
+	}
+	mPath := filepath.Join(dir, "manifest.json")
+	mInfo, err := os.Lstat(mPath)
+	if err != nil || !mInfo.Mode().IsRegular() {
+		return Manifest{}, false
+	}
+	m, err := readManifest(mPath)
+	if err != nil || m.Commit != commit {
+		return Manifest{}, false
+	}
+	return m, true
+}
+
+func recoverReplacementsInDir(parent string, ignoreReadDirErr bool) error {
 	entries, err := os.ReadDir(parent)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, os.ErrNotExist) || ignoreReadDirErr {
 			return nil
 		}
 		return err
@@ -149,8 +175,16 @@ func recoverReplacementsInDir(parent string) error {
 		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 			continue
 		}
+		backupManifest, ok := validateRuntimeDirForCommit(backupDir, base)
+		if !ok {
+			continue
+		}
 		finalDir := filepath.Join(parent, base)
 		if _, err := os.Lstat(finalDir); err == nil {
+			finalManifest, validFinal := validateRuntimeDirForCommit(finalDir, base)
+			if !validFinal || finalManifest.EffectiveKind() != backupManifest.EffectiveKind() {
+				return fmt.Errorf("ambiguous runtime replacement for %s: target %s is not a valid activated runtime; preserving backup %s", base, finalDir, backupDir)
+			}
 			if rmErr := os.RemoveAll(backupDir); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
 				return fmt.Errorf("clean stale runtime backup %s: %w", backupDir, rmErr)
 			}

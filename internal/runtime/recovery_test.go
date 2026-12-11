@@ -82,7 +82,7 @@ func TestInstallFromArchiveValidatesRequiredFilesBeforeReplace(t *testing.T) {
 	})
 
 	t.Run("unsafe_commit_segments_rejected", func(t *testing.T) {
-		for _, seg := range []string{".", "abc.", "abc.tmp", "abc.replace.tmp"} {
+		for _, seg := range []string{".", "abc.", "abc.tmp", "abc.replace.tmp", "CON", "nul", "NUL.txt", "COM1", "lpt9.json"} {
 			if isSafeRuntimeSegment(seg) {
 				t.Errorf("isSafeRuntimeSegment(%q) = true, want false", seg)
 			}
@@ -134,4 +134,61 @@ func TestRecoverReplacementsRestoresInterruptedAndCleansStaleBackups(t *testing.
 	if _, err := os.Stat(tmpStage); err != nil {
 		t.Fatalf("install-*.tmp should not be deleted by replacement recovery: %v", err)
 	}
+}
+
+func TestRecoverReplacementsPreservesAmbiguousAndIgnoresUnidentifiedBackups(t *testing.T) {
+	t.Run("stray_file_at_target_preserves_backup", func(t *testing.T) {
+		root := t.TempDir()
+		backup := filepath.Join(root, "abc1234"+replaceBackupSuffix)
+		writeFakeRuntime(t, backup, Manifest{Commit: "abc1234"})
+		stray := filepath.Join(root, "abc1234")
+		if err := os.WriteFile(stray, []byte("not-a-dir"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err := RecoverReplacements(root)
+		if err == nil || !strings.Contains(err.Error(), "ambiguous runtime replacement") {
+			t.Fatalf("expected ambiguous replacement error, got %v", err)
+		}
+		if _, statErr := os.Stat(filepath.Join(backup, "manifest.json")); statErr != nil {
+			t.Fatalf("backup was deleted despite invalid target: %v", statErr)
+		}
+		if got, rerr := os.ReadFile(stray); rerr != nil || string(got) != "not-a-dir" {
+			t.Fatalf("stray target modified: %q, %v", got, rerr)
+		}
+	})
+
+	t.Run("empty_dir_at_target_preserves_backup", func(t *testing.T) {
+		root := t.TempDir()
+		backup := filepath.Join(root, "abc1234"+replaceBackupSuffix)
+		writeFakeRuntime(t, backup, Manifest{Commit: "abc1234"})
+		emptyTarget := filepath.Join(root, "abc1234")
+		if err := os.MkdirAll(emptyTarget, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		err := RecoverReplacements(root)
+		if err == nil || !strings.Contains(err.Error(), "ambiguous runtime replacement") {
+			t.Fatalf("expected ambiguous replacement error for empty target dir, got %v", err)
+		}
+		if _, statErr := os.Stat(filepath.Join(backup, "manifest.json")); statErr != nil {
+			t.Fatalf("backup was deleted despite empty target dir: %v", statErr)
+		}
+	})
+
+	t.Run("unidentified_replace_tmp_without_manifest_ignored", func(t *testing.T) {
+		root := t.TempDir()
+		randomDir := filepath.Join(root, "notes"+replaceBackupSuffix)
+		if err := os.MkdirAll(randomDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		sentinel := filepath.Join(randomDir, "user.txt")
+		if err := os.WriteFile(sentinel, []byte("keep"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := RecoverReplacements(root); err != nil {
+			t.Fatalf("RecoverReplacements failed on unidentified dir: %v", err)
+		}
+		if got, err := os.ReadFile(sentinel); err != nil || string(got) != "keep" {
+			t.Fatalf("unidentified .replace.tmp directory was modified: %q, %v", got, err)
+		}
+	})
 }

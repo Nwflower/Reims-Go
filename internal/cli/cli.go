@@ -90,9 +90,10 @@ func run(args []string) (i18n.Locale, error) {
 	if *dataRootFlag == "" && release != nil {
 		root = dataroot.Open(cfg.DataRoot, version.Version)
 	}
-	// Load enabled static language packs from <DataRoot>/plugins before resolving
-	// effective locale so "auto" and custom --lang tags (e.g. ja-JP, zh-TW) work in CLI.
+	// Load enabled static language packs and runtime kinds from <DataRoot>/plugins
+	// before resolving effective locale or running runtime commands.
 	plugin.LoadStaticLocalePacks(cfg.DataRoot)
+	syncStaticRuntimeKinds(cfg.DataRoot)
 
 	if *langFlag != "" {
 		cfg.Locale = i18n.ParsePreference(*langFlag)

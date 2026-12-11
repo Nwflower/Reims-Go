@@ -334,7 +334,12 @@ export const SettingsModal: React.FC<Props> = ({
         return
       }
       await api.ApplyVMSettings(diff)
-      if (generation !== saveSessionRef.current) return
+      if (generation !== saveSessionRef.current) {
+        // The write already committed on the backend; refresh state without
+        // closing a modal that may now belong to another VM.
+        onHostChanged?.()
+        return
+      }
       onSaved(isImmediateAspectLockOnlySave({
         changedFields: changed,
         running,

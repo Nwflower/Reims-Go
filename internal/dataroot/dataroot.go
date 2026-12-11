@@ -11,6 +11,7 @@ package dataroot
 import (
 	"context"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"time"
@@ -145,10 +146,10 @@ func recoverRuntimeIfWritable(st Status) Status {
 	}
 	cfg := config.Config{DataRoot: st.Dir}
 	if err := rt.RecoverReplacements(cfg.RuntimesDir()); err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return readOnly(st, ReasonBusy, err.Error())
-		}
-		return readOnly(st, ReasonMigrationFailed, err.Error())
+		// Recovery is best-effort on startup/open: a concurrent install holding the
+		// runtime lock or a single locked backup must not degrade the whole data
+		// folder to read-only. Install/Remove retry recovery under the runtime lock.
+		log.Printf("[dataroot] runtime replacement recovery deferred (%s): %v", st.Dir, err)
 	}
 	return st
 }

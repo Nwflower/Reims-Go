@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -144,7 +145,7 @@ func (a *App) migrateDataRoot(dir string, syncPolicy func(context.Context, strin
 		}
 		defer unlockRuntime()
 		if err := rt.RecoverReplacementsLocked(prev.RuntimesDir()); err != nil {
-			return err
+			a.emitLog("app", fmt.Sprintf("Runtime replacement recovery warning before data migration: %v", err))
 		}
 		if err := rt.RefreshSelection(&prev); err != nil {
 			return err

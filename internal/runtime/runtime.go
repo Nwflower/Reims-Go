@@ -566,7 +566,7 @@ func renameRuntimeDir(src, dst string) error {
 }
 
 // isSafeRuntimeSegment guards filepath.Join + os.RemoveAll against manifest
-// path traversal, Windows trailing-dot aliasing, and temporary backup suffixes.
+// path traversal, Windows trailing-dot/device-name aliasing, and temporary backup suffixes.
 func isSafeRuntimeSegment(s string) bool {
 	if len(s) == 0 || len(s) > 64 || s == "." || strings.Contains(s, "..") || strings.HasSuffix(s, ".") {
 		return false
@@ -581,7 +581,22 @@ func isSafeRuntimeSegment(s string) bool {
 			return false
 		}
 	}
+	stem, _, _ := strings.Cut(s, ".")
+	if isWindowsReservedDeviceName(stem) {
+		return false
+	}
 	return true
+}
+
+func isWindowsReservedDeviceName(name string) bool {
+	switch strings.ToUpper(name) {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return true
+	default:
+		return false
+	}
 }
 
 func readManifest(path string) (Manifest, error) {

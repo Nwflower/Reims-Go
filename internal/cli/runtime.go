@@ -8,9 +8,29 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/plugin"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	runtimesvc "github.com/Nwflower/reims-go/internal/service/runtime"
 )
+
+func syncStaticRuntimeKinds(dataRoot string) {
+	kr := rt.NewKindRegistry()
+	for _, rk := range plugin.LoadStaticRuntimeKinds(dataRoot) {
+		_ = kr.Register(rt.KindSpec{
+			Kind:              rk.Kind,
+			Name:              rk.Name,
+			NameZh:            rk.Name.ZhCN,
+			NameEn:            rk.Name.EnUS,
+			RequiredFiles:     rk.RequiredFiles,
+			DefaultAPIVersion: rk.DefaultAPIVer,
+			ControlExecutable: rk.ControlExecutable,
+			UtilityExecutable: rk.UtilityExecutable,
+			ControlQemuEnv:    rk.ControlQemuEnv,
+			PluginID:          rk.PluginID,
+		})
+	}
+	rt.SetDefaultKindRegistry(kr)
+}
 
 func activateRuntime(ctx context.Context, cfg *config.Config, loc i18n.Locale, commit string) error {
 	return rt.Activate(ctx, cfg, commit, func(warning error) {
@@ -21,6 +41,9 @@ func activateRuntime(ctx context.Context, cfg *config.Config, loc i18n.Locale, c
 func cmdRuntime(cfg *config.Config, loc i18n.Locale, args []string) error {
 	if len(args) == 0 {
 		return fmt.Errorf("usage: reims-go runtime <available|fetch|install|list|use|remove>")
+	}
+	if cfg != nil {
+		syncStaticRuntimeKinds(cfg.DataRoot)
 	}
 	switch args[0] {
 	case "install":

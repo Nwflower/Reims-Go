@@ -21,7 +21,11 @@ func TestArchiveActivationCanRetryWithoutImport(t *testing.T) {
 	a := &App{cfg: &config.Config{DataRoot: dir}}
 	var archive bytes.Buffer
 	w := zip.NewWriter(&archive)
-	if err := w.AddFS(fstest.MapFS{"manifest.json": {Data: []byte(`{"commit":"candidate"}`)}}); err != nil {
+	if err := w.AddFS(fstest.MapFS{
+		"manifest.json":                   {Data: []byte(`{"commit":"candidate"}`)},
+		"bin/reims-ctl.exe":               {Data: []byte("ctl")},
+		"qemu/bin/qemu-system-x86_64.exe": {Data: []byte("qemu")},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := w.Close(); err != nil {

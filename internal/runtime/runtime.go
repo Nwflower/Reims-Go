@@ -266,7 +266,7 @@ func Remove(cfg *config.Config, commit string) (*Installed, error) {
 		return nil, err
 	}
 	defer release()
-	if err := RecoverReplacementsLocked(cfg.RuntimesDir()); err != nil {
+	if err := RecoverReplacementsLocked(cfg.RuntimesDir()); err != nil && !errors.Is(err, ErrAmbiguousReplacement) {
 		return nil, err
 	}
 	// Activation takes the same directory lock. Include any selection published
@@ -479,7 +479,7 @@ func InstallFromArchive(cfg *config.Config, archivePath string) (*Installed, err
 		return nil, err
 	}
 	defer release()
-	if err := RecoverReplacementsLocked(cfg.RuntimesDir()); err != nil {
+	if err := RecoverReplacementsLocked(cfg.RuntimesDir()); err != nil && !errors.Is(err, ErrAmbiguousReplacement) {
 		return nil, err
 	}
 	if !m.HasCapability(wire2Capability) && kind == DefaultKind {
@@ -520,15 +520,33 @@ func lockRuntimeDirectoriesContext(ctx context.Context, runtimesDir string) (fun
 // holds the runtime directory lock. List ignores the backup's .tmp suffix.
 func replaceRuntimeDirectory(bundleDir, finalDir string) error {
 	backupDir := finalDir + ".replace.tmp"
+	commit := filepath.Base(finalDir)
 	_, finalErr := os.Lstat(finalDir)
 	hadRuntime := finalErr == nil
 	if !hadRuntime && !errors.Is(finalErr, os.ErrNotExist) {
 		return fmt.Errorf("inspect installed runtime: %w", finalErr)
 	}
 
+	preservedBackup := false
+	brokenAside := ""
 	if _, err := os.Lstat(backupDir); err == nil {
+		_, validBackup := hasValidRuntimeManifest(backupDir)
+		if !validBackup {
+			return fmt.Errorf("refusing to overwrite unidentified runtime backup path %s", backupDir)
+		}
 		if hadRuntime {
-			if err := os.RemoveAll(backupDir); err != nil {
+			_, validFinal := isValidActivatedRuntimeDir(finalDir, commit)
+			if !validFinal {
+				// Preserve the valid rollback backup until the new bundle is
+				// safely activated; move the damaged target aside instead.
+				brokenAside = finalDir + ".broken.tmp"
+				_ = os.RemoveAll(brokenAside)
+				if err := os.Rename(finalDir, brokenAside); err != nil {
+					return fmt.Errorf("move damaged runtime target aside: %w", err)
+				}
+				preservedBackup = true
+				hadRuntime = false
+			} else if err := os.RemoveAll(backupDir); err != nil {
 				return fmt.Errorf("clean previous runtime backup: %w", err)
 			}
 		} else {
@@ -552,11 +570,16 @@ func replaceRuntimeDirectory(bundleDir, finalDir string) error {
 			if restoreErr := os.Rename(backupDir, finalDir); restoreErr != nil {
 				return errors.Join(activateErr, fmt.Errorf("restore previous runtime from %s: %w", backupDir, restoreErr))
 			}
+		} else if brokenAside != "" {
+			_ = os.Rename(brokenAside, finalDir)
 		}
 		return activateErr
 	}
-	if hadRuntime {
+	if hadRuntime || preservedBackup {
 		_ = os.RemoveAll(backupDir)
+	}
+	if brokenAside != "" {
+		_ = os.RemoveAll(brokenAside)
 	}
 	return nil
 }

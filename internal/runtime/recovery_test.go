@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +9,18 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/config"
 )
+
+func writeCompleteFakeRuntime(t *testing.T, dir string, m Manifest) {
+	t.Helper()
+	writeFakeRuntime(t, dir, m)
+	qemu := filepath.Join(dir, "qemu", "bin", "qemu-system-x86_64.exe")
+	if err := os.MkdirAll(filepath.Dir(qemu), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(qemu, []byte("qemu"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestInstallFromArchiveValidatesRequiredFilesBeforeReplace(t *testing.T) {
 	t.Run("default_kind_missing_or_empty_preserves_existing", func(t *testing.T) {
@@ -96,11 +109,11 @@ func TestRecoverReplacementsRestoresInterruptedAndCleansStaleBackups(t *testing.
 	interrupted := filepath.Join(root, "abc1234"+replaceBackupSuffix)
 	writeFakeRuntime(t, interrupted, Manifest{Commit: "abc1234"})
 
-	// 2. Default-kind stale backup (target already exists -> backup removed).
+	// 2. Default-kind stale backup (complete valid target already exists -> backup removed).
 	active := filepath.Join(root, "def5678")
-	writeFakeRuntime(t, active, Manifest{Commit: "def5678"})
+	writeCompleteFakeRuntime(t, active, Manifest{Commit: "def5678"})
 	stale := active + replaceBackupSuffix
-	writeFakeRuntime(t, stale, Manifest{Commit: "def5678"})
+	writeCompleteFakeRuntime(t, stale, Manifest{Commit: "def5678"})
 
 	// 3. External kind interrupted replacement.
 	extInterrupted := filepath.Join(root, StambhaKind, "arm1"+replaceBackupSuffix)
@@ -171,6 +184,41 @@ func TestRecoverReplacementsPreservesAmbiguousAndIgnoresUnidentifiedBackups(t *t
 		}
 		if _, statErr := os.Stat(filepath.Join(backup, "manifest.json")); statErr != nil {
 			t.Fatalf("backup was deleted despite empty target dir: %v", statErr)
+		}
+	})
+
+	t.Run("incomplete_target_missing_required_exe_preserves_backup_and_reinstall_heals", func(t *testing.T) {
+		cfg := &config.Config{DataRoot: t.TempDir()}
+		root := cfg.RuntimesDir()
+		backup := filepath.Join(root, "abc1234"+replaceBackupSuffix)
+		writeCompleteFakeRuntime(t, backup, Manifest{Commit: "abc1234"})
+		// Target has manifest.json and reims-ctl.exe, but lacks qemu-system-x86_64.exe.
+		incompleteTarget := filepath.Join(root, "abc1234")
+		writeFakeRuntime(t, incompleteTarget, Manifest{Commit: "abc1234"})
+
+		err := RecoverReplacements(root)
+		if !errors.Is(err, ErrAmbiguousReplacement) {
+			t.Fatalf("expected ErrAmbiguousReplacement for incomplete target, got %v", err)
+		}
+		if _, statErr := os.Stat(filepath.Join(backup, "qemu", "bin", "qemu-system-x86_64.exe")); statErr != nil {
+			t.Fatalf("usable backup was deleted despite incomplete target: %v", statErr)
+		}
+
+		// Reinstalling a valid archive for the same commit must self-heal rather than stay bricked.
+		good := filepath.Join(t.TempDir(), "abc1234.tar.zst")
+		writeTestTarZst(t, good, []tarEntry{
+			{name: "manifest.json", body: `{"commit":"abc1234"}`},
+			{name: "bin/reims-ctl.exe", body: "ctl-new"},
+			{name: "qemu/bin/qemu-system-x86_64.exe", body: "qemu-new"},
+		})
+		if _, err := InstallFromArchive(cfg, good); err != nil {
+			t.Fatalf("reinstall over ambiguous pair failed: %v", err)
+		}
+		if got, err := os.ReadFile(filepath.Join(incompleteTarget, "qemu", "bin", "qemu-system-x86_64.exe")); err != nil || string(got) != "qemu-new" {
+			t.Fatalf("reinstalled runtime missing new qemu binary: %q, %v", got, err)
+		}
+		if _, err := os.Lstat(backup); !os.IsNotExist(err) {
+			t.Fatalf("stale backup should be cleaned after successful reinstall, got %v", err)
 		}
 	})
 

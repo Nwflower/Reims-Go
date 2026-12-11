@@ -137,11 +137,11 @@ func provisionMarkerExists(vmDir, name string) bool {
 	return err == nil && st.Mode().IsRegular()
 }
 
-func writeProvisionMarkerInRoot(root *os.Root, name string) {
+func writeProvisionMarkerInRoot(root *os.Root, vmDir, name string) {
 	if root == nil {
 		return
 	}
-	f, err := openProvisionMarkerWrite(root, name)
+	f, err := openProvisionMarkerWrite(root, vmDir, name)
 	if err != nil {
 		return
 	}
@@ -165,7 +165,7 @@ func writeProvisionMarker(vmDir, name string) {
 		return
 	}
 	defer func() { _ = root.Close() }()
-	writeProvisionMarkerInRoot(root, name)
+	writeProvisionMarkerInRoot(root, vmDir, name)
 }
 
 func removeProvisionMarker(vmDir, name string) {
@@ -239,7 +239,7 @@ func SecureRemoveProvisionImage(vmDir string) error {
 	removeProvisionMarkerInRoot(root, provisionStagedMarkerFilename)
 	removeProvisionMarkerInRoot(root, provisionReadyMarkerFilename)
 
-	f, st, err := openProvisionRegularWrite(root, vmDir, ProvisionImageFilename)
+	f, st, err := openProvisionRegularForWipe(root, vmDir, ProvisionImageFilename)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			removeProvisionMarkerInRoot(root, provisionWipePendingFilename)
@@ -248,13 +248,13 @@ func SecureRemoveProvisionImage(vmDir string) error {
 		if errors.Is(err, errProvisionSymlink) {
 			// Unlink symlinked provision image entries without following them.
 			if rerr := root.Remove(ProvisionImageFilename); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
-				writeProvisionMarkerInRoot(root, provisionWipePendingFilename)
+				writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
 				return rerr
 			}
 			removeProvisionMarkerInRoot(root, provisionWipePendingFilename)
 			return nil
 		}
-		writeProvisionMarkerInRoot(root, provisionWipePendingFilename)
+		writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
 		if errors.Is(err, errProvisionNotRegular) {
 			return fmt.Errorf("refusing to wipe non-regular provisioning image %s", p)
 		}
@@ -283,17 +283,15 @@ func SecureRemoveProvisionImage(vmDir string) error {
 			}
 		}
 	}
-	if cerr := f.Close(); cerr != nil && wipeErr == nil {
-		wipeErr = fmt.Errorf("close wiped provisioning image: %w", cerr)
-	}
 	if wipeErr != nil {
+		_ = f.Close()
 		// Refuse to unlink an unwiped credential image; mark wipe-pending
 		// so the next cold start retries full overwrite before deletion.
-		writeProvisionMarkerInRoot(root, provisionWipePendingFilename)
+		writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
 		return wipeErr
 	}
-	if err := root.Remove(ProvisionImageFilename); err != nil && !errors.Is(err, os.ErrNotExist) {
-		writeProvisionMarkerInRoot(root, provisionWipePendingFilename)
+	if err := removeWipedProvisionFile(root, f, st, ProvisionImageFilename); err != nil && !errors.Is(err, os.ErrNotExist) {
+		writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
 		return err
 	}
 	removeProvisionMarkerInRoot(root, provisionWipePendingFilename)

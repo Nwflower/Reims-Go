@@ -260,23 +260,28 @@ export function useVMActions(opts: {
 
   const openVMSettings = (ref: string) => {
     const hasDriverPrefix = ref.includes(':')
-    const vm = vmsRef.current.find((v) => vmRefKey(v) === ref)
-      ?? (hasDriverPrefix ? undefined : vmsRef.current.find((v) => v.name === ref))
+    const bareName = hasDriverPrefix ? ref.slice(ref.indexOf(':') + 1) : ref
+    const prefixDriver = hasDriverPrefix ? ref.slice(0, ref.indexOf(':')) : undefined
+    const findTargetVM = (list: VMListItem[]) =>
+      list.find((v) => vmRefKey(v) === ref)
+      ?? (hasDriverPrefix
+        ? (isMacOSDriver(prefixDriver) ? list.find((v) => !v.driver_id && v.name === bareName) : undefined)
+        : list.find((v) => v.name === bareName))
+    const vm = findTargetVM(vmsRef.current)
     const st = stateRef.current?.transitions[vm ? vmRefKey(vm) : ref] ?? vm?.state ?? 'stopped'
     if (st === 'suspended' || st === 'suspending' || st === 'resuming') return
-    const bareName = hasDriverPrefix ? ref.slice(ref.indexOf(':') + 1) : ref
-    const targetDriverID = vm?.driver_id ?? (hasDriverPrefix ? ref.slice(0, ref.indexOf(':')) : undefined)
+    const targetDriverID = vm?.driver_id ?? prefixDriver
     if (targetDriverID && !isMacOSDriver(targetDriverID)) return
     const targetName = vm?.name ?? bareName
     const targetKey = vm ? vmRefKey(vm) : ref
+    if (!vm) void refresh()
     const req = ++settingsReqRef.current
     expectedSettingsVMRef.current = targetKey
     setSelected(targetKey)
     api.GetVMDetail(targetName)
       .then((d) => {
         if (req !== settingsReqRef.current || expectedSettingsVMRef.current !== targetKey) return
-        const currentVM = vmsRef.current.find((v) => vmRefKey(v) === targetKey)
-          ?? (hasDriverPrefix ? undefined : vmsRef.current.find((v) => v.name === targetName))
+        const currentVM = findTargetVM(vmsRef.current)
         if (currentVM) {
           if (!isMacOSDriver(currentVM.driver_id)) return
           const curState = stateRef.current?.transitions[vmRefKey(currentVM)] ?? currentVM.state

@@ -10,6 +10,11 @@ import (
 
 const replaceBackupSuffix = ".replace.tmp"
 
+// ErrAmbiguousReplacement indicates that a runtime backup directory exists
+// alongside a non-valid or mismatched target entry. Recovery preserves both
+// entries rather than deleting the only usable runtime copy.
+var ErrAmbiguousReplacement = errors.New("ambiguous runtime replacement")
+
 // RecoverReplacements restores any interrupted ".replace.tmp" runtime backup
 // directories (or cleans stale backups whose replacement already activated).
 // It performs a lock-free pre-scan so clean directories neither acquire locks
@@ -130,7 +135,7 @@ func isIdentifiedBackupEntry(parent, name string) bool {
 	return ok
 }
 
-func validateRuntimeDirForCommit(dir, commit string) (Manifest, bool) {
+func hasValidRuntimeManifest(dir string) (Manifest, bool) {
 	info, err := os.Lstat(dir)
 	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return Manifest{}, false
@@ -141,8 +146,33 @@ func validateRuntimeDirForCommit(dir, commit string) (Manifest, bool) {
 		return Manifest{}, false
 	}
 	m, err := readManifest(mPath)
-	if err != nil || m.Commit != commit {
+	if err != nil || strings.TrimSpace(m.Commit) == "" {
 		return Manifest{}, false
+	}
+	return m, true
+}
+
+func validateRuntimeDirForCommit(dir, commit string) (Manifest, bool) {
+	m, ok := hasValidRuntimeManifest(dir)
+	if !ok || m.Commit != commit {
+		return Manifest{}, false
+	}
+	return m, true
+}
+
+func isValidActivatedRuntimeDir(dir, commit string) (Manifest, bool) {
+	m, ok := validateRuntimeDirForCommit(dir, commit)
+	if !ok {
+		return Manifest{}, false
+	}
+	snap := DefaultKindRegistry().Snapshot()
+	kind := m.EffectiveKind()
+	_, registered := snap.Get(kind)
+	spec := specForKindWith(snap, kind)
+	if spec.Builtin || kind == StambhaKind || registered {
+		if err := validateKindRequiredFiles(dir, spec, registered); err != nil {
+			return Manifest{}, false
+		}
 	}
 	return m, true
 }
@@ -181,9 +211,9 @@ func recoverReplacementsInDir(parent string, ignoreReadDirErr bool) error {
 		}
 		finalDir := filepath.Join(parent, base)
 		if _, err := os.Lstat(finalDir); err == nil {
-			finalManifest, validFinal := validateRuntimeDirForCommit(finalDir, base)
+			finalManifest, validFinal := isValidActivatedRuntimeDir(finalDir, base)
 			if !validFinal || finalManifest.EffectiveKind() != backupManifest.EffectiveKind() {
-				return fmt.Errorf("ambiguous runtime replacement for %s: target %s is not a valid activated runtime; preserving backup %s", base, finalDir, backupDir)
+				return fmt.Errorf("%w for %s: target %s is not a valid activated runtime; preserving backup %s", ErrAmbiguousReplacement, base, finalDir, backupDir)
 			}
 			if rmErr := os.RemoveAll(backupDir); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
 				return fmt.Errorf("clean stale runtime backup %s: %w", backupDir, rmErr)

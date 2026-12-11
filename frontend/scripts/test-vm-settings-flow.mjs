@@ -7,21 +7,20 @@ import { dirname, join } from 'node:path'
 const dir = dirname(fileURLToPath(import.meta.url))
 const srcDir = join(dir, '..', 'src')
 
-test('SettingsModal notifies host when ApplyVMSettings commits after a stale generation', () => {
+test('SettingsModal notifies host and shows toast when ApplyVMSettings commits after a stale generation', () => {
   const src = readFileSync(join(srcDir, 'components', 'SettingsModal.tsx'), 'utf8')
   const start = src.indexOf('await api.ApplyVMSettings(diff)')
   assert.ok(start > 0, 'ApplyVMSettings call missing')
-  const block = src.slice(start, start + 320)
-  assert.match(block, /if \(generation !== saveSessionRef\.current\)\s*\{[\s\S]*?onHostChanged\?\.\(\)[\s\S]*?return\s*\}/)
+  const block = src.slice(start, start + 480)
+  assert.match(block, /if \(generation !== saveSessionRef\.current\)\s*\{[\s\S]*?onToast\(\{ kind: 'ok', title: tr\(running && !immediate \? 'toastSavedNextStart' : 'toastSaved'\) \}\)[\s\S]*?onHostChanged\?\.\(\)[\s\S]*?return\s*\}/)
 })
 
-test('useCreateVMFlow refreshes on E_NETWORK_CREATE_BRIDGE_PENDING before opening settings', () => {
+test('useCreateVMFlow awaits refresh before pushing E_NETWORK_CREATE_BRIDGE_PENDING toast', () => {
   const src = readFileSync(join(srcDir, 'lib', 'useCreateVMFlow.ts'), 'utf8')
   const catchIdx = src.indexOf("parseAppError(e).code === 'E_NETWORK_CREATE_BRIDGE_PENDING'")
   assert.ok(catchIdx > 0, 'E_NETWORK_CREATE_BRIDGE_PENDING handler missing')
-  const preBlock = src.slice(Math.max(0, catchIdx - 120), catchIdx + 300)
-  assert.match(preBlock, /void refresh\(\)/)
-  assert.match(preBlock, /openVMSettings\(`builtin\.driver\.reims-macos:\$\{name\}`\)/)
+  const block = src.slice(catchIdx, catchIdx + 360)
+  assert.match(block, /await refresh\(\)[\s\S]*?openVMSettings\(`builtin\.driver\.reims-macos:\$\{name\}`\)/)
 })
 
 test('useVMActions.openVMSettings separates driver key from name and prioritizes exact key match', () => {
@@ -34,5 +33,6 @@ test('useVMActions.openVMSettings separates driver key from name and prioritizes
   assert.match(fn, /const bareName = hasDriverPrefix \? ref\.slice\(ref\.indexOf\(':'\) \+ 1\) : ref/)
   assert.match(fn, /if \(targetDriverID && !isMacOSDriver\(targetDriverID\)\) return/)
   assert.match(fn, /api\.GetVMDetail\(targetName\)/)
-  assert.match(fn, /vmsRef\.current\.find\(\(v\) => vmRefKey\(v\) === targetKey\)\s*\?\?\s*\(hasDriverPrefix \? undefined : vmsRef\.current\.find\(\(v\) => v\.name === targetName\)\)/)
+  assert.match(fn, /list\.find\(\(v\) => vmRefKey\(v\) === ref\)/)
+  assert.match(fn, /isMacOSDriver\(prefixDriver\) \? list\.find\(\(v\) => !v\.driver_id && v\.name === bareName\) : undefined/)
 })

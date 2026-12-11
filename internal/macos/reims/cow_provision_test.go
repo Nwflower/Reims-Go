@@ -315,4 +315,48 @@ func TestDeleteGuardsAuxiliaryFilesRunningAndNoConfig(t *testing.T) {
 			t.Fatalf("expected full delete to proceed when provision path is a directory, called=%v err=%v", called, err)
 		}
 	})
+
+	t.Run("live_qemu_pid_blocks_before_wipe", func(t *testing.T) {
+		root := t.TempDir()
+		c := &Client{registryDir: filepath.Join(root, "reg")}
+		vmDir := filepath.Join(root, "vms", "running")
+		disk := filepath.Join(vmDir, "disk.qcow2")
+		writeTestCoWFile(t, disk, []byte("disk"))
+		vm := testDiskVM(t, "running", vmDir, disk)
+		img := seedProvisionArtifacts(t, vmDir)
+		if err := os.WriteFile(filepath.Join(vmDir, "qemu.pid"), []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		writeTestRegistrations(t, c, vm)
+
+		err := c.deleteWithCoW(context.Background(), "running", false, nil, func() error {
+			t.Fatal("removeVM must not run when qemu.pid points to a live process")
+			return nil
+		})
+		if err == nil || !strings.Contains(err.Error(), "is running") {
+			t.Fatalf("expected running-VM rejection, got %v", err)
+		}
+		if got, rerr := os.ReadFile(img); rerr != nil || string(got) != "secret-provision-payload" {
+			t.Fatalf("provision image damaged despite live qemu.pid: %q, %v", got, rerr)
+		}
+	})
+
+	t.Run("unconfirmed_unregistration_after_wipe_returns_error", func(t *testing.T) {
+		root := t.TempDir()
+		c := &Client{registryDir: filepath.Join(root, "reg")}
+		vmDir := filepath.Join(root, "vms", "stuck")
+		disk := filepath.Join(vmDir, "disk.qcow2")
+		writeTestCoWFile(t, disk, []byte("disk"))
+		vm := testDiskVM(t, "stuck", vmDir, disk)
+		seedProvisionArtifacts(t, vmDir)
+		writeTestRegistrations(t, c, vm)
+
+		// removeVM returns nil, but neither removes vmDir nor unregisters the VM.
+		err := c.deleteWithCoW(context.Background(), "stuck", false, nil, func() error {
+			return nil
+		})
+		if err == nil || !strings.Contains(err.Error(), "still registered") {
+			t.Fatalf("expected error when VM stays registered after provisioning wipe, got %v", err)
+		}
+	})
 }

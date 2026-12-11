@@ -207,9 +207,9 @@ export function useCreateVMFlow(opts: {
         }
         return refresh()
       })
-      .catch((e) => {
-        void refresh()
+      .catch(async (e) => {
         if (parseAppError(e).code === 'E_NETWORK_CREATE_BRIDGE_PENDING') {
+          await refresh()
           pushToast({
             ...errorToast(locale, tr('toastCreated', { name }), e),
             action: {
@@ -219,6 +219,7 @@ export function useCreateVMFlow(opts: {
           })
           return
         }
+        void refresh()
         setPendingCreates((prev) => prev.filter((item) => item !== name))
         if (/\bcontext canceled\b/i.test(errText(e))) {
           pushToast({

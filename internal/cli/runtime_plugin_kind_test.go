@@ -106,4 +106,18 @@ func TestCLIRuntimeInstallSupportsEnabledPluginKindAndRejectsDisabled(t *testing
 	if err == nil || !strings.Contains(err.Error(), "not registered") {
 		t.Fatalf("expected fail-closed error when plugin is disabled, got %v", err)
 	}
+
+	// Re-enabling with an incompatible engines.reims-go requirement must also fail closed.
+	state.Plugins["dev.example.custom-runtime"].Enabled = true
+	if err := store.Save(state); err != nil {
+		t.Fatal(err)
+	}
+	incompatManifest := strings.Replace(manifest, `"apiVersion": "1.0",`, `"apiVersion": "1.0", "engines": {"reims-go": ">=99.0.0"},`, 1)
+	if err := os.WriteFile(filepath.Join(pluginDir, "plugin.json"), []byte(incompatManifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = cmdRuntime(cfg, i18n.EnUS, []string{"install", archive})
+	if err == nil || !strings.Contains(err.Error(), "not registered") {
+		t.Fatalf("expected fail-closed error for incompatible engines.reims-go plugin, got %v", err)
+	}
 }

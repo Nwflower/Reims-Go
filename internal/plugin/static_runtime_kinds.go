@@ -8,10 +8,10 @@ import (
 	"strings"
 )
 
-// LoadStaticRuntimeKinds performs a fast, side-effect-free scan of enabled and
-// approved plugins under dataRoot to collect declared runtime kinds for CLI
-// commands without starting sidecars or the desktop plugin manager.
-func LoadStaticRuntimeKinds(dataRoot string) []RuntimeKindContribution {
+// LoadStaticRuntimeKinds performs a fast, side-effect-free scan of enabled,
+// compatible, and approved plugins under dataRoot to collect declared runtime
+// kinds for CLI commands without starting sidecars or the desktop plugin manager.
+func LoadStaticRuntimeKinds(dataRoot, hostVersion string) []RuntimeKindContribution {
 	if strings.TrimSpace(dataRoot) == "" {
 		return nil
 	}
@@ -79,6 +79,9 @@ func LoadStaticRuntimeKinds(dataRoot string) []RuntimeKindContribution {
 			continue
 		}
 		if c.id != "" && man.ID != c.id {
+			continue
+		}
+		if err := ValidateManifest(man, hostVersion, false); err != nil {
 			continue
 		}
 		trust := c.rec.Trust

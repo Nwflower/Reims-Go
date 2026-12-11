@@ -333,18 +333,21 @@ export const SettingsModal: React.FC<Props> = ({
         if (first) setCat(first)
         return
       }
-      await api.ApplyVMSettings(diff)
-      if (generation !== saveSessionRef.current) {
-        // The write already committed on the backend; refresh state without
-        // closing a modal that may now belong to another VM.
-        onHostChanged?.()
-        return
-      }
-      onSaved(isImmediateAspectLockOnlySave({
+      const immediate = isImmediateAspectLockOnlySave({
         changedFields: changed,
         running,
         nativeActive: detail.native_window_aspect_lock,
-      }))
+      })
+      await api.ApplyVMSettings(diff)
+      if (generation !== saveSessionRef.current) {
+        // The write already committed on the backend; show confirmation using
+        // the saved VM's running/immediate state and refresh without closing a
+        // modal that may now belong to another VM.
+        onToast({ kind: 'ok', title: tr(running && !immediate ? 'toastSavedNextStart' : 'toastSaved') })
+        onHostChanged?.()
+        return
+      }
+      onSaved(immediate)
     } catch (e) {
       if (generation === saveSessionRef.current) setErr(parseAppError(e).summary)
     } finally {

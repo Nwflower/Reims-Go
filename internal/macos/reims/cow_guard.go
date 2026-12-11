@@ -374,13 +374,14 @@ func (c *Client) deleteWithCoW(ctx context.Context, name string, keepFiles bool,
 		return fmt.Errorf("VM directory %s is used by another registered VM", vm.Directory)
 	}
 	wipedProvision := false
+	var preWipeErr error
 	if hadConfig && !sharedDir && hasProvisionArtifacts(vm.Directory) {
-		if err := c.checkNotRunningBeforeDelete(ctx, name); err != nil {
-			return err
+		canPreWipe, runErr := c.checkCanPreWipeBeforeFullDelete(ctx, name, vm.Directory)
+		if runErr != nil {
+			return runErr
 		}
-		wipedProvision, err = c.wipeProvisionBeforeFullDelete(vm.Directory)
-		if err != nil {
-			return err
+		if canPreWipe {
+			wipedProvision, preWipeErr = c.wipeProvisionBeforeFullDelete(vm.Directory)
 		}
 	}
 	removeErr := removeVM()
@@ -401,6 +402,12 @@ func (c *Client) deleteWithCoW(ctx context.Context, name string, keepFiles bool,
 					}
 					return removeErr
 				}
+				if regErr != nil {
+					return fmt.Errorf("verify VM %s unregistration while %s remains: %w", name, vm.Directory, regErr)
+				}
+				if wipedProvision {
+					return fmt.Errorf("VM %s is still registered after delete (provisioning media already wiped)", name)
+				}
 				return nil
 			}
 			if dirExists {
@@ -408,21 +415,30 @@ func (c *Client) deleteWithCoW(ctx context.Context, name string, keepFiles bool,
 					if removeErr != nil {
 						return wrapPostUnregisterError(removeErr)
 					}
-				} else if cleanupErr := removeVMDirWithRetry(ctx, vm.Directory); cleanupErr == nil {
-					if removeErr != nil && stdout != nil {
-						_, _ = fmt.Fprintf(stdout, "Removed remaining VM directory %s after retry\n", vm.Directory)
-					}
-					// In upstream reims-vgpu 2df30ff cli.rs:1049-1060, remove_dir_all is
-					// the only step after vms.toml is saved; once the leftover directory
-					// is cleanly removed, the transient remove_dir_all error is recovered
-					// unless the caller canceled ctx.
-					if ctx.Err() == nil {
-						removeErr = nil
-					}
-				} else if removeErr != nil {
-					removeErr = fmt.Errorf("%w (VM unregistered, failed to remove %s: %v)", removeErr, vm.Directory, cleanupErr)
 				} else {
-					removeErr = fmt.Errorf("remove %s: %w", vm.Directory, cleanupErr)
+					if preWipeErr != nil && hasProvisionArtifacts(vm.Directory) {
+						preWipeErr = retryWipeProvision(vm.Directory)
+					}
+					if cleanupErr := removeVMDirWithRetry(ctx, vm.Directory); cleanupErr == nil {
+						if removeErr != nil && stdout != nil {
+							_, _ = fmt.Fprintf(stdout, "Removed remaining VM directory %s after retry\n", vm.Directory)
+						}
+						// In upstream reims-vgpu 2df30ff cli.rs:1049-1060, remove_dir_all is
+						// the only step after vms.toml is saved; once the leftover directory
+						// is cleanly removed, the transient remove_dir_all error is recovered
+						// unless the caller canceled ctx.
+						if ctx.Err() == nil {
+							removeErr = nil
+						}
+						preWipeErr = nil
+					} else if removeErr != nil {
+						removeErr = fmt.Errorf("%w (VM unregistered, failed to remove %s: %v)", removeErr, vm.Directory, cleanupErr)
+					} else {
+						removeErr = fmt.Errorf("remove %s: %w", vm.Directory, cleanupErr)
+					}
+					if preWipeErr != nil {
+						removeErr = errors.Join(removeErr, fmt.Errorf("wipe provisioning image: %w", preWipeErr))
+					}
 				}
 			}
 			// If !dirExists && removeErr != nil, preserve removeErr instead of

@@ -11,11 +11,12 @@ import (
 	"github.com/Nwflower/reims-go/internal/plugin"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	runtimesvc "github.com/Nwflower/reims-go/internal/service/runtime"
+	"github.com/Nwflower/reims-go/internal/version"
 )
 
 func syncStaticRuntimeKinds(dataRoot string) {
 	kr := rt.NewKindRegistry()
-	for _, rk := range plugin.LoadStaticRuntimeKinds(dataRoot) {
+	for _, rk := range plugin.LoadStaticRuntimeKinds(dataRoot, version.Version) {
 		_ = kr.Register(rt.KindSpec{
 			Kind:              rk.Kind,
 			Name:              rk.Name,

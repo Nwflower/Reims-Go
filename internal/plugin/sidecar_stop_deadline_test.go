@@ -63,6 +63,10 @@ func TestSidecarStopChild(t *testing.T) {
 	writeFrame(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"pluginApi":"1.0.0"}}`, init.ID))
 
 	if mode == "closed-stdout-graceful" {
+		req := readRequest()
+		if req.Method != "test/close-stdout" {
+			t.Fatalf("got %q, want test/close-stdout", req.Method)
+		}
 		if err := os.Stdout.Close(); err != nil {
 			t.Fatal(err)
 		}
@@ -135,6 +139,9 @@ func TestSidecarStopDeadline(t *testing.T) {
 				}
 			})
 			if mode == "closed-stdout-graceful" {
+				if err := inst.rpc.Notify(t.Context(), "test/close-stdout", nil); err != nil {
+					t.Fatal(err)
+				}
 				select {
 				case <-inst.rpc.Done():
 				case <-time.After(time.Second):

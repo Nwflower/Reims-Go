@@ -392,7 +392,7 @@ func (c *Client) deleteWithCoW(ctx context.Context, name string, keepFiles bool,
 	if hadConfig {
 		_, statErr := os.Stat(vm.Directory)
 		dirExists := !errors.Is(statErr, os.ErrNotExist)
-		if removeErr != nil || dirExists {
+		if removeErr != nil || dirExists || preWipeErr != nil {
 			afterVMs, regErr := readRegisteredVMs(c.registryDir)
 			unregistered := regErr == nil && findRegisteredVM(afterVMs, name).Directory == ""
 			if !unregistered {
@@ -408,7 +408,7 @@ func (c *Client) deleteWithCoW(ctx context.Context, name string, keepFiles bool,
 				if wipedProvision {
 					return fmt.Errorf("VM %s is still registered after delete (provisioning media already wiped)", name)
 				}
-				return nil
+				return preWipeErr
 			}
 			if dirExists {
 				if c.dirUsedByOtherVM(afterVMs, name, vm.Directory) {
@@ -444,6 +444,8 @@ func (c *Client) deleteWithCoW(ctx context.Context, name string, keepFiles bool,
 						removeErr = errors.Join(removeErr, fmt.Errorf("wipe provisioning image: %w", preWipeErr))
 					}
 				}
+			} else if preWipeErr != nil {
+				removeErr = errors.Join(removeErr, fmt.Errorf("wipe provisioning image before delete: %w", preWipeErr))
 			}
 			// If !dirExists && removeErr != nil, preserve removeErr instead of
 			// masking a failure that happened after the directory was already gone.

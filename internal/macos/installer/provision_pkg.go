@@ -217,6 +217,29 @@ func ClearProvisionReadyMarker(vmDir string) {
 	removeProvisionMarker(vmDir, provisionReadyMarkerFilename)
 }
 
+func overwriteFileZeros(f *os.File, size int64) error {
+	if size <= 0 {
+		return nil
+	}
+	zeros := make([]byte, 64*1024)
+	rem := size
+	for rem > 0 {
+		n := int64(len(zeros))
+		if rem < n {
+			n = rem
+		}
+		written, werr := f.Write(zeros[:n])
+		if werr != nil {
+			return fmt.Errorf("overwrite provisioning image: %w", werr)
+		}
+		rem -= int64(written)
+	}
+	if serr := f.Sync(); serr != nil {
+		return fmt.Errorf("sync wiped provisioning image: %w", serr)
+	}
+	return nil
+}
+
 // SecureRemoveProvisionImage overwrites <vmDir>/.reims-go-provision.img with
 // zeros and removes it so password hashes and per-VM tokens do not linger after
 // finish_install or VM deletion. If removal fails (for example while QEMU holds
@@ -239,9 +262,15 @@ func SecureRemoveProvisionImage(vmDir string) error {
 	removeProvisionMarkerInRoot(root, provisionStagedMarkerFilename)
 	removeProvisionMarkerInRoot(root, provisionReadyMarkerFilename)
 
+	staleErr := wipeStaleStagedProvisionFiles(root, vmDir)
+
 	f, st, stagedName, err := openProvisionRegularForWipe(root, vmDir, ProvisionImageFilename)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
+			if staleErr != nil {
+				writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
+				return staleErr
+			}
 			removeProvisionMarkerInRoot(root, provisionWipePendingFilename)
 			return nil
 		}
@@ -249,50 +278,37 @@ func SecureRemoveProvisionImage(vmDir string) error {
 			// Unlink symlinked provision image entries without following them.
 			if rerr := root.Remove(ProvisionImageFilename); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
 				writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
-				return rerr
+				return errors.Join(staleErr, rerr)
+			}
+			if staleErr != nil {
+				writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
+				return staleErr
 			}
 			removeProvisionMarkerInRoot(root, provisionWipePendingFilename)
 			return nil
 		}
 		writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
 		if errors.Is(err, errProvisionNotRegular) {
-			return fmt.Errorf("refusing to wipe non-regular provisioning image %s", p)
+			return errors.Join(staleErr, fmt.Errorf("refusing to wipe non-regular provisioning image %s", p))
 		}
-		return fmt.Errorf("open provisioning image for secure wipe: %w", err)
+		return errors.Join(staleErr, fmt.Errorf("open provisioning image for secure wipe: %w", err))
 	}
 
-	var wipeErr error
-	if st.Size() > 0 {
-		zeros := make([]byte, 64*1024)
-		rem := st.Size()
-		for rem > 0 {
-			n := int64(len(zeros))
-			if rem < n {
-				n = rem
-			}
-			written, werr := f.Write(zeros[:n])
-			if werr != nil {
-				wipeErr = fmt.Errorf("overwrite provisioning image: %w", werr)
-				break
-			}
-			rem -= int64(written)
-		}
-		if wipeErr == nil {
-			if serr := f.Sync(); serr != nil {
-				wipeErr = fmt.Errorf("sync wiped provisioning image: %w", serr)
-			}
-		}
-	}
+	wipeErr := overwriteFileZeros(f, st.Size())
 	if wipeErr != nil {
 		abortWipeProvisionFile(root, f, stagedName, ProvisionImageFilename)
 		// Refuse to unlink an unwiped credential image; mark wipe-pending
 		// so the next cold start retries full overwrite before deletion.
 		writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
-		return wipeErr
+		return errors.Join(staleErr, wipeErr)
 	}
 	if err := removeWipedProvisionFile(root, f, st, stagedName); err != nil && !errors.Is(err, os.ErrNotExist) {
 		writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
-		return err
+		return errors.Join(staleErr, err)
+	}
+	if staleErr != nil {
+		writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
+		return staleErr
 	}
 	removeProvisionMarkerInRoot(root, provisionWipePendingFilename)
 	return nil

@@ -308,8 +308,9 @@ func (c *Client) deleteFullWithoutRegistry(ctx context.Context, name string, rem
 			}
 		}
 	}
+	var preWipeErr error
 	if canPreWipe {
-		wipedProvision, _ = c.wipeProvisionBeforeFullDelete(vmDir)
+		wipedProvision, preWipeErr = c.wipeProvisionBeforeFullDelete(vmDir)
 	}
 	removeErr := removeVM()
 	if removeErr != nil {
@@ -328,7 +329,12 @@ func (c *Client) deleteFullWithoutRegistry(ctx context.Context, name string, rem
 					if vmDir != "" && hasProvisionArtifacts(vmDir) && !c.dirUsedByOtherVM(vms, name, vmDir) {
 						if err := installer.SecureRemoveProvisionImage(vmDir); err != nil {
 							cleanupErr = &DeleteCleanupError{Message: "VM unregistered, failed to wipe provisioning media", Err: err}
+						} else {
+							preWipeErr = nil
 						}
+					}
+					if preWipeErr != nil && cleanupErr == nil {
+						cleanupErr = &DeleteCleanupError{Message: "VM unregistered, failed to wipe provisioning media before delete", Err: preWipeErr}
 					}
 					return wrapPostUnregisterError(errors.Join(removeErr, cleanupErr))
 				}
@@ -360,6 +366,10 @@ func (c *Client) deleteFullWithoutRegistry(ctx context.Context, name string, rem
 		if err := installer.SecureRemoveProvisionImage(vmDir); err != nil {
 			return &DeleteCleanupError{Message: "VM unregistered, failed to wipe provisioning media", Err: err}
 		}
+		return nil
+	}
+	if preWipeErr != nil {
+		return &DeleteCleanupError{Message: "VM unregistered, failed to wipe provisioning media before directory removal", Err: preWipeErr}
 	}
 	return nil
 }

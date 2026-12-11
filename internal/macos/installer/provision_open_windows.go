@@ -166,6 +166,10 @@ func abortWipeProvisionFile(_ *os.Root, f *os.File, _, _ string) {
 	}
 }
 
+func wipeStaleStagedProvisionFiles(_ *os.Root, _ string) error {
+	return nil
+}
+
 func removeWipedProvisionFile(_ *os.Root, f *os.File, _ os.FileInfo, _ string) error {
 	disp := winFileDispositionInfo{DeleteFile: 1}
 	if err := windows.SetFileInformationByHandle(

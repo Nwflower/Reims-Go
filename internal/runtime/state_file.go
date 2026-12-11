@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"time"
 
@@ -281,16 +282,13 @@ func validateKindRequiredFiles(bundleDir string, spec KindSpec, registered bool)
 			continue
 		}
 		fp, err := resolveContainedPath(realBundle, rel)
+		if err != nil && goruntime.GOOS != "windows" && strings.HasSuffix(strings.ToLower(rel), ".exe") {
+			if alt, altErr := resolveContainedPath(realBundle, rel[:len(rel)-4]); altErr == nil {
+				fp, err = alt, nil
+			}
+		}
 		if err != nil {
 			return fmt.Errorf("runtime kind %q required file %q: %w", spec.Kind, rel, err)
-		}
-		direct := filepath.Join(realBundle, filepath.FromSlash(strings.ReplaceAll(rel, "\\", "/")))
-		linfo, lerr := os.Lstat(direct)
-		if lerr != nil {
-			return fmt.Errorf("runtime kind %q missing required file %q", spec.Kind, rel)
-		}
-		if !linfo.Mode().IsRegular() {
-			return fmt.Errorf("runtime kind %q required file %q must be a regular file", spec.Kind, rel)
 		}
 		info, err := os.Stat(fp)
 		if err != nil || !info.Mode().IsRegular() {

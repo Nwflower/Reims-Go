@@ -10,41 +10,9 @@ import (
 const maxFileLines = 750
 
 // oversizeGoFiles records pre-existing files above maxFileLines at their exact
-// ceiling. They may not grow past their recorded ceiling, and once split below
-// maxFileLines their entry must be removed so the baseline ratchets toward zero.
-var oversizeGoFiles = map[string]int{
-	"internal/app/agent_session_flow.go":                  1841,
-	"internal/app/computer_use_host.go":                   1341,
-	"internal/app/install_guide_test.go":                  1115,
-	"internal/app/plugins_flow.go":                        1398,
-	"internal/appwindow/viewer_windows.go":                802,
-	"internal/cli/cli.go":                                 835,
-	"internal/downloader/parallel.go":                     819,
-	"internal/driver/driver.go":                           790,
-	"internal/guesttools/clipboard_agent_test.go":         1618,
-	"internal/guesttools/guesttools_test.go":              871,
-	"internal/guesttools/server.go":                       1634,
-	"internal/host/host_windows.go":                       771,
-	"internal/host/sessionoverlay/island_model.go":        883,
-	"internal/host/sessionoverlay/overlay_windows.go":     1482,
-	"internal/host/sessionoverlay/overlay_windows_test.go": 917,
-	"internal/host/sessionoverlay/render_windows.go":      1443,
-	"internal/macos/autoinstall/runner/runner.go":         2224,
-	"internal/macos/autoinstall/runner/runner_test.go":    2111,
-	"internal/macos/installguide/appearance_windows.go":   1427,
-	"internal/macos/reims/compat_test.go":                 870,
-	"internal/macos/reims/reims.go":                       996,
-	"internal/macos/stambhadriver/stambha.go":             1320,
-	"internal/plugin/manager.go":                          1592,
-	"internal/plugin/manager_locale.go":                   844,
-	"internal/plugin/market/market.go":                    927,
-	"internal/plugin/package.go":                          1167,
-	"internal/plugin/registry.go":                         1768,
-	"internal/plugin/scanner.go":                          1045,
-	"internal/plugin/types.go":                            836,
-	"internal/qmp/migrate_test.go":                        1114,
-	"pkg/pluginsdk/sdk.go":                                878,
-}
+// ceiling. The baseline has been ratcheted down to zero; keep this map empty
+// and split any file approaching maxFileLines by responsibility.
+var oversizeGoFiles = map[string]int{}
 
 func isGeneratedGoSource(src source) bool {
 	if strings.HasSuffix(src.rel, "_gen.go") {

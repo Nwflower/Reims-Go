@@ -312,8 +312,22 @@ export function useVMActions(opts: {
     void refresh()
       .then((freshState) => {
         if (req !== settingsReqRef.current) return
-        const refreshed = findTargetVM(freshState?.vms ?? vmsRef.current)
-        openForResolved(refreshed, req)
+        if (freshState) {
+          openForResolved(findTargetVM(freshState.vms ?? []), req)
+          return
+        }
+        // The refresh (or a newer overlapping refresh) failed; retry once
+        // through the app's refresh path before reporting a refresh failure
+        // rather than falsely claiming the VM does not exist.
+        return refresh().then((retried) => {
+          if (req !== settingsReqRef.current) return
+          if (!retried) {
+            expectedSettingsVMRef.current = null
+            fail(tr('failGeneric'), new Error('Failed to refresh VM state'))
+            return
+          }
+          openForResolved(findTargetVM(retried.vms ?? []), req)
+        })
       })
       .catch((e) => {
         if (req === settingsReqRef.current) {

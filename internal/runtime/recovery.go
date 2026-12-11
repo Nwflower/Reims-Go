@@ -168,8 +168,12 @@ func isOrphanRemoveStagingEntry(parent, name string) bool {
 	}
 	trimmed := strings.TrimSuffix(name, ".tmp")
 	for _, marker := range []string{".remove-", ".backup-", ".broken-"} {
-		base, stamp, ok := strings.Cut(trimmed, marker)
-		if !ok || !isSafeRuntimeSegment(base) || len(stamp) == 0 {
+		idx := strings.LastIndex(trimmed, marker)
+		if idx <= 0 {
+			continue
+		}
+		base, stamp := trimmed[:idx], trimmed[idx+len(marker):]
+		if !isSafeRuntimeSegment(base) || len(stamp) == 0 {
 			continue
 		}
 		allDigits := true
@@ -385,11 +389,13 @@ func removeAmbiguousRuntime(cfg, current *config.Config, want string) (*Installe
 	stamp := time.Now().UnixNano()
 	targetStage := fmt.Sprintf("%s.remove-%d.tmp", targetDir, stamp)
 	backupStage := fmt.Sprintf("%s.backup-%d.tmp", targetDir, stamp)
-	if err := renameRuntimeDir(targetDir, targetStage); err != nil {
+	// Stage backup out of the .replace.tmp recovery namespace BEFORE staging
+	// targetDir so a crash between the two renames can never resurrect it.
+	if err := renameRuntimeDir(backupDir, backupStage); err != nil {
 		return nil, true, fmt.Errorf("%w: %v", ErrRuntimeInUse, err)
 	}
-	if err := renameRuntimeDir(backupDir, backupStage); err != nil {
-		rbErr := renameRuntimeDir(targetStage, targetDir)
+	if err := renameRuntimeDir(targetDir, targetStage); err != nil {
+		rbErr := renameRuntimeDir(backupStage, backupDir)
 		return nil, true, errors.Join(fmt.Errorf("%w: %v", ErrRuntimeInUse, err), rbErr)
 	}
 	if err := os.RemoveAll(targetStage); err != nil {

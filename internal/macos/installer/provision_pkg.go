@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 )
 
 const (
@@ -40,7 +41,16 @@ var (
 	errProvisionSymlink       = errors.New("provisioning entry is a symbolic link")
 	errProvisionStagedHandled = errors.New("staged provisioning entry already handled")
 	errProvisionNotRegular    = errors.New("provisioning entry is not a regular file")
+	provisionDirLocks         sync.Map
 )
+
+func lockProvisionDir(vmDir string) func() {
+	key := filepath.Clean(strings.TrimSpace(vmDir))
+	v, _ := provisionDirLocks.LoadOrStore(key, &sync.Mutex{})
+	mu := v.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
 
 // ProvisionGuestToolFile holds one Guest Tools file bundled into REIMSPROV and
 // self-contained inside provision.pkg's Scripts archive so first-boot login
@@ -213,6 +223,29 @@ func HasUnwipedProvisionMedia(vmDir string) bool {
 	return HasProvisionImage(vmDir) || hasStaleStagedProvisionFiles(vmDir)
 }
 
+// WipeStagedProvisionMedia finishes overwriting and removing any leftover Unix
+// staged wipe files inside vmDir without touching ProvisionImageFilename.
+func WipeStagedProvisionMedia(vmDir string) error {
+	if strings.TrimSpace(vmDir) == "" {
+		return nil
+	}
+	unlock := lockProvisionDir(vmDir)
+	defer unlock()
+	root, err := os.OpenRoot(vmDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	err = wipeStaleStagedProvisionFiles(root, vmDir)
+	if err == nil && !HasProvisionImage(vmDir) {
+		removeProvisionMarkerInRoot(root, provisionWipePendingFilename)
+	}
+	return err
+}
+
 // WriteProvisionReadyMarker records that REIMS_PROVISION_BOOT_OK was observed
 // on the serial console so the status persists across reboots and app restarts
 // until finish_install completes.
@@ -263,6 +296,8 @@ func SecureRemoveProvisionImage(vmDir string) error {
 	if p == "" {
 		return nil
 	}
+	unlock := lockProvisionDir(vmDir)
+	defer unlock()
 	root, err := os.OpenRoot(vmDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -394,6 +429,8 @@ func BuildProvisionDiskImage(vmDir string, cfg ProvisionConfig) (string, error) 
 	}
 
 	outPath := ProvisionImagePath(vmDir)
+	unlock := lockProvisionDir(vmDir)
+	defer unlock()
 	if err := BuildHFSPlusDiskImage(outPath, ProvisionVolumeName, files); err != nil {
 		return "", fmt.Errorf("build REIMSPROV image: %w", err)
 	}

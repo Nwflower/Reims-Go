@@ -194,6 +194,13 @@ func (c *Client) resolveVMDirForProvisionCleanup(ctx context.Context, name strin
 		if det, err := c.Show(ctx, name); err == nil && det.Directory != "" {
 			return det.Directory
 		}
+		if list, err := c.List(ctx); err == nil {
+			for _, item := range list {
+				if item.Name == name && item.Dir != "" {
+					return item.Dir
+				}
+			}
+		}
 	}
 	return ""
 }
@@ -316,10 +323,17 @@ func (c *Client) wipeProvisionBeforeFullDelete(vmDir string) (bool, error) {
 		return false, nil
 	}
 	if st, err := os.Lstat(installer.ProvisionImagePath(vmDir)); err == nil && st.IsDir() {
-		// Not a regular credential image; clear markers and let removeVM remove
-		// the VM directory rather than permanently blocking full deletion.
+		// Not a regular credential image at the primary filename; clear markers
+		// and still wipe any leftover staged Unix wipe files before letting
+		// removeVM delete the VM directory.
 		installer.ClearProvisionStagedMarker(vmDir)
 		installer.ClearProvisionReadyMarker(vmDir)
+		if installer.HasUnwipedProvisionMedia(vmDir) {
+			if err := installer.WipeStagedProvisionMedia(vmDir); err != nil {
+				return false, fmt.Errorf("wipe staged provisioning image before delete: %w", err)
+			}
+			return true, nil
+		}
 		return false, nil
 	}
 	if err := installer.SecureRemoveProvisionImage(vmDir); err != nil {
@@ -384,7 +398,7 @@ func (c *Client) deleteFullWithoutRegistry(ctx context.Context, name string, rem
 		if preWipeErr != nil && hasRegularProvisionImage(vmDir) {
 			return preWipeErr
 		}
-	} else if hadConfig && vmDir != "" && hasRegularProvisionImage(vmDir) {
+	} else if (hadConfig && vmDir != "" && hasRegularProvisionImage(vmDir)) || (vmDir == "" && c.Binary != "") {
 		if c.Binary != "" {
 			usedKeepFilesFallback = true
 			activeRemove = func() error {

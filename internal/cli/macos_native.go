@@ -19,7 +19,6 @@ import (
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/lifecycle"
-	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 	"github.com/Nwflower/reims-go/internal/macos/guest"
 	"github.com/Nwflower/reims-go/internal/macos/installer"
 	"github.com/Nwflower/reims-go/internal/macos/opencore"
@@ -27,6 +26,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
 	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
@@ -332,7 +332,7 @@ func persistCLIAutoResolution(createdDir string, opts reims.CreateOpts) error {
 	return err
 }
 
-func createMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, in macOSCreateOptions, startAfterCreate, viaWindow bool) error {
+func createMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, in macOSCreateOptions, startAfterCreate, waitAfterStart, viaWindow bool) error {
 	if err := requireCLIMacOSEnabled(cfg, loc); err != nil {
 		return err
 	}
@@ -410,7 +410,7 @@ func createMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, in 
 		}
 	}
 	if startAfterCreate {
-		if err := startVM(ctx, cfg, driver.BuiltinReimsMacOSDriverID, in.Name, viaWindow); err != nil {
+		if err := startVMWithWait(ctx, cfg, driver.BuiltinReimsMacOSDriverID, in.Name, viaWindow, waitAfterStart); err != nil {
 			return err
 		}
 	}

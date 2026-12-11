@@ -31,14 +31,14 @@ const (
 	CapDiskOptimize  = "disk_optimize"
 	CapOptimizations = "optimizations"
 	CapQMP           = "qmp"
-	CapSSH        = "ssh"
-	CapGuestTools = "guest_tools"
-	CapAffinity   = "affinity"
-	CapOpenCore   = "opencore"
-	CapRecovery   = "recovery"
-	CapCloudInit  = "cloud_init"
-	CapUEFIISO    = "uefi_iso"
-	CapSuspend    = "suspend"
+	CapSSH           = "ssh"
+	CapGuestTools    = "guest_tools"
+	CapAffinity      = "affinity"
+	CapOpenCore      = "opencore"
+	CapRecovery      = "recovery"
+	CapCloudInit     = "cloud_init"
+	CapUEFIISO       = "uefi_iso"
+	CapSuspend       = "suspend"
 
 	// CapHosted marks VMs the driver runs itself: the host does not spawn,
 	// watch, pin or window-manage a process for them.
@@ -97,6 +97,14 @@ const (
 // VM is in its normal, installer or recovery phase.
 type PhaseReporter interface {
 	Phase(ctx context.Context, name string) (string, error)
+}
+
+// InstallSupervisor is an optional interface for drivers that supervise
+// multi-boot guest installations across process restarts.
+type InstallSupervisor interface {
+	NeedsContinuation(name string) (bool, error)
+	NeedsAutoContinue(name string) (bool, error)
+	SuperviseInstall(ctx context.Context, name string, opts SuperviseOptions) error
 }
 
 // DriverMetadata is an optional interface exposing manifest-level console

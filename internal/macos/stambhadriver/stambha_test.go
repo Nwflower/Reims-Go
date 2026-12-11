@@ -48,6 +48,22 @@ func TestResolveStambhaRuntimeUsesCompleteCompatiblePackage(t *testing.T) {
 	if err != nil || got.Commit != "working" {
 		t.Fatalf("selected runtime = %q, err = %v", got.Commit, err)
 	}
+	d := NewStambhaDriver(func() config.Config { return cfg }, driver.ConsoleFrameImages{})
+	if _, ok := d.CreateSchema().Properties["restore_ipsw"]; ok {
+		t.Fatal("offered IPSW creation without an installer")
+	}
+	if err := os.WriteFile(filepath.Join(got.Dir, stambhaInstallTool), []byte("fixture"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	schema := d.CreateSchema()
+	for _, field := range []string{"restore_ipsw", "development_restore", "boot_volume", "raw_disk"} {
+		if _, ok := schema.Properties[field]; !ok {
+			t.Fatalf("missing creation field %q after importing the installer", field)
+		}
+	}
+	if _, ok := d.SettingsSchema().Properties["restore_ipsw"]; ok {
+		t.Fatal("installer must not be offered when editing an existing VM")
+	}
 }
 
 func TestResolveStambhaRuntimeReportsNewestRejection(t *testing.T) {

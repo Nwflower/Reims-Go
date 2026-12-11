@@ -307,6 +307,10 @@ func (a *App) shutdown(ctx context.Context) {
 	a.closeAgentSessions()
 	a.stopAllVMMonitors()
 	a.mu.Lock()
+	for key, entry := range a.vm.installSupervisors {
+		entry.cancel()
+		delete(a.vm.installSupervisors, key)
+	}
 	for key, entry := range a.vm.rebootWatchers {
 		entry.cancel()
 		delete(a.vm.rebootWatchers, key)

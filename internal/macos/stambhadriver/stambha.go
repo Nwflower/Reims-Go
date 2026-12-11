@@ -40,6 +40,10 @@ const (
 	stambhaEFIPath         = "firmware/stambha.efi"
 	stambhaFirmwareCode    = "firmware/edk2-code.fd"
 	stambhaFirmwareVars    = "firmware/edk2-vars.fd"
+
+	stambhaMinMemoryGB     = 8
+	stambhaMinIPSWMemoryGB = 12
+	stambhaMaxMemoryGB     = 256
 )
 
 var (
@@ -53,8 +57,10 @@ type StambhaDriver struct {
 }
 
 var (
-	_ driver.Driver    = (*StambhaDriver)(nil)
-	_ driver.LogDriver = (*StambhaDriver)(nil)
+	_ driver.Driver            = (*StambhaDriver)(nil)
+	_ driver.LogDriver         = (*StambhaDriver)(nil)
+	_ driver.PhaseReporter     = (*StambhaDriver)(nil)
+	_ driver.InstallSupervisor = (*StambhaDriver)(nil)
 )
 
 func StambhaRuntimeFiles() []string {
@@ -62,17 +68,22 @@ func StambhaRuntimeFiles() []string {
 }
 
 type stambhaProfile struct {
-	BootVolume string `json:"boot_volume,omitempty"`
-	USBImage   string `json:"usb_image,omitempty"`
-	Disk       string `json:"raw_disk,omitempty"`
-	MemoryMiB  int    `json:"memory_mib"`
-	CPUs       int    `json:"cpus"`
-	Display    bool   `json:"display"`
-	Accel      string `json:"accelerator,omitempty"`
-	MediaBus   string `json:"media_bus,omitempty"`
-	HostedGPU  bool   `json:"hosted_gpu,omitempty"`
-	GPU        string `json:"gpu,omitempty"`
-	StelaArgs  string `json:"stela_args,omitempty"`
+	RestoreIPSW        string               `json:"restore_ipsw,omitempty"`
+	DevelopmentRestore bool                 `json:"development_restore,omitempty"`
+	Restore            *stambhaInstall      `json:"restore,omitempty"`
+	InstallState       *stambhaInstallState `json:"install_state,omitempty"`
+	GuestNet           bool                 `json:"restore_guest_network,omitempty"`
+	BootVolume         string               `json:"boot_volume,omitempty"`
+	USBImage           string               `json:"usb_image,omitempty"`
+	Disk               string               `json:"raw_disk,omitempty"`
+	MemoryMiB          int                  `json:"memory_mib"`
+	CPUs               int                  `json:"cpus"`
+	Display            bool                 `json:"display"`
+	Accel              string               `json:"accelerator,omitempty"`
+	MediaBus           string               `json:"media_bus,omitempty"`
+	HostedGPU          bool                 `json:"hosted_gpu,omitempty"`
+	GPU                string               `json:"gpu,omitempty"`
+	StelaArgs          string               `json:"stela_args,omitempty"`
 }
 
 type stambhaPlan struct {
@@ -101,7 +112,7 @@ func (*StambhaDriver) Capabilities() []string {
 	return []string{"guest.arm64", "serial_log", driver.CapAffinity}
 }
 
-func (d *StambhaDriver) CreateSchema() *plugin.SettingsSchema {
+func (d *StambhaDriver) SettingsSchema() *plugin.SettingsSchema {
 	minCPUs, maxCPUs := float64(1), float64(64)
 	return &plugin.SettingsSchema{Scope: "vm", Order: []string{"boot_volume", "usb_image", "media_bus", "raw_disk", "memory", "cpus", "accelerator", "hosted_gpu", "gpu", "display", "stela_args"},
 		Properties: map[string]plugin.SettingProperty{
@@ -109,7 +120,15 @@ func (d *StambhaDriver) CreateSchema() *plugin.SettingsSchema {
 			"usb_image":   {Type: "string", Title: plugin.LocalizedText{ZhCN: "USB 镜像（RAW）", EnUS: "USB image (RAW)"}},
 			"media_bus":   {Type: "string", Title: plugin.LocalizedText{ZhCN: "启动镜像总线", EnUS: "Boot image bus"}, Default: "usb", Enum: []string{"usb", "nvme"}},
 			"raw_disk":    {Type: "string", Title: plugin.LocalizedText{ZhCN: "可写虚拟磁盘（RAW / QCOW2）", EnUS: "Writable virtual disk (RAW / QCOW2)"}},
-			"memory":      {Type: "string", Title: plugin.LocalizedText{ZhCN: "内存", EnUS: "Memory"}, Default: "16G"},
+			"memory": {
+				Type:  "string",
+				Title: plugin.LocalizedText{ZhCN: "虚拟机总内存", EnUS: "VM total memory"},
+				Description: plugin.LocalizedText{
+					ZhCN: "Stambha 运行时从中划分转译堆与代码池；配置 16G 时 macOS 可用约 9.6 GiB（最低 8G，IPSW 安装至少 12G，推荐 16G 及以上）",
+					EnUS: "Shared with Stambha’s translation heap and code pool; 16G leaves macOS about 9.6 GiB (minimum 8G, 12G+ for IPSW install, 16G+ recommended)",
+				},
+				Default: "16G",
+			},
 			"cpus":        {Type: "integer", Title: plugin.LocalizedText{ZhCN: "执行核心数", EnUS: "CPU cores"}, Default: 8, Minimum: &minCPUs, Maximum: &maxCPUs},
 			"accelerator": {Type: "string", Title: plugin.LocalizedText{ZhCN: "CPU 加速后端", EnUS: "CPU accelerator"}, Default: "whpx", Enum: []string{"tcg", "whpx"}},
 			"hosted_gpu":  {Type: "boolean", Title: plugin.LocalizedText{ZhCN: "托管 Reims Metal 显卡加速", EnUS: "Hosted Reims Metal GPU acceleration"}, Default: true},
@@ -120,7 +139,30 @@ func (d *StambhaDriver) CreateSchema() *plugin.SettingsSchema {
 	}
 }
 
-func (d *StambhaDriver) SettingsSchema() *plugin.SettingsSchema { return d.CreateSchema() }
+func (d *StambhaDriver) CreateSchema() *plugin.SettingsSchema {
+	schema := d.SettingsSchema()
+	if _, err := d.installRuntime(); err == nil {
+		schema.Order = append([]string{"restore_ipsw", "development_restore"}, schema.Order...)
+		schema.Properties["restore_ipsw"] = plugin.SettingProperty{
+			Type:  "string",
+			Title: plugin.LocalizedText{ZhCN: "IPSW 安装镜像", EnUS: "IPSW installer image"},
+			Description: plugin.LocalizedText{
+				ZhCN: "选择 macOS 27.2.1 (26B131) IPSW 以准备全新系统盘，创建约需 10–15 分钟，需连接 Apple 签名服务并预留至少 86 GiB 可用空间",
+				EnUS: "Select a macOS 27.2.1 (26B131) IPSW to prepare a blank system disk; takes about 10–15 minutes, contacts Apple’s signing service, and needs at least 86 GiB free",
+			},
+		}
+		schema.Properties["development_restore"] = plugin.SettingProperty{
+			Type:  "boolean",
+			Title: plugin.LocalizedText{ZhCN: "开发恢复模式（无 Apple FDR 设备配置）", EnUS: "Development restore mode (no Apple FDR device provisioning)"},
+			Description: plugin.LocalizedText{
+				ZhCN: "通过 Apple 签名服务获取启动票据，跳过 FDR 设备配置；安装后的 macOS 保持无 FDR 设备配置与设备激活记录。关闭此项将执行标准恢复，若 Apple 拒绝虚拟设备配置则安装中止。",
+				EnUS: "Requests boot tickets from Apple’s signing service and skips FDR device provisioning; the installed macOS remains without FDR provisioning or an activation record. Turning this off runs a standard restore, which stops if Apple denies virtual device provisioning.",
+			},
+			Default: true,
+		}
+	}
+	return schema
+}
 
 func stambhaRoot(cfg config.Config) string { return filepath.Join(cfg.XDGDataDir(), "stambha", "vms") }
 
@@ -218,6 +260,28 @@ func checkStambhaDiskOwners(name, disk string, vms []driver.VMInfo) error {
 	return nil
 }
 
+func prepareStartProfile(dir string, profile *stambhaProfile) (stambhaProfile, error) {
+	wasRestoring := profile.Restore != nil && profile.Restore.Started
+	if err := completeRestore(dir, profile); err != nil {
+		if !errors.Is(err, errRestoreUnfinished) {
+			return stambhaProfile{}, err
+		}
+		if err := resetUnfinishedRestore(dir, profile); err != nil {
+			return stambhaProfile{}, err
+		}
+		wasRestoring = false
+	}
+	if err := preparePostRestoreBoot(dir, profile, wasRestoring && profile.Restore == nil); err != nil {
+		return stambhaProfile{}, err
+	}
+	launchProfile := *profile
+	if profile.Restore != nil {
+		launchProfile.HostedGPU = false
+		launchProfile.Display = false
+	}
+	return launchProfile, nil
+}
+
 func (d *StambhaDriver) Start(ctx context.Context, req driver.StartRequest) (driver.StartResult, error) {
 	name, stdout := req.Ref.Name, req.Stdout
 	err := d.withVM(name, func(dir string, proc stambhaProcess) error {
@@ -225,6 +289,10 @@ func (d *StambhaDriver) Start(ctx context.Context, req driver.StartRequest) (dri
 			return fmt.Errorf("%s is already running", name)
 		}
 		profile, err := readStambhaProfile(dir)
+		if err != nil {
+			return err
+		}
+		launchProfile, err := prepareStartProfile(dir, &profile)
 		if err != nil {
 			return err
 		}
@@ -251,7 +319,7 @@ func (d *StambhaDriver) Start(ctx context.Context, req driver.StartRequest) (dri
 		if err := checkStambhaDiskOwners(name, profile.Disk, vms); err != nil {
 			return err
 		}
-		plan, env, qemuBinDir, qemuShareDir, err := d.launchPlan(ctx, dir, profile)
+		plan, env, qemuBinDir, qemuShareDir, err := d.launchPlan(ctx, dir, launchProfile)
 		if err != nil {
 			return err
 		}
@@ -279,7 +347,7 @@ func (d *StambhaDriver) Start(ctx context.Context, req driver.StartRequest) (dri
 				return errors.New("the boot image must be RAW")
 			}
 		}
-		args := rewriteStambhaArgs(plan.Args, profile, qemuShareDir, diskFormat == "qcow2", sock)
+		args := rewriteStambhaArgs(plan.Args, launchProfile, qemuShareDir, diskFormat == "qcow2", sock)
 		cfg := d.config()
 		rep := host.Inspect(cfg.DataRoot)
 		if profile.Accel == "whpx" && rep.WHPX != host.WHPXReady {
@@ -291,7 +359,7 @@ func (d *StambhaDriver) Start(ctx context.Context, req driver.StartRequest) (dri
 				recommendedICD = rec.VulkanICD
 			}
 		}
-		env = applyStambhaEnv(env, qemuBinDir, profile, recommendedICD)
+		env = applyStambhaEnv(env, qemuBinDir, launchProfile, recommendedICD)
 		cmd := exec.Command(plan.Exe, args...)
 		cmd.Dir, cmd.Env = plan.Dir, env
 		log, err := os.OpenFile(filepath.Join(dir, "qemu.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
@@ -300,8 +368,17 @@ func (d *StambhaDriver) Start(ctx context.Context, req driver.StartRequest) (dri
 		}
 		defer log.Close()
 		cmd.Stdout, cmd.Stderr = log, log
+		if profile.Restore != nil {
+			if err := beginRestore(dir, &profile); err != nil {
+				return err
+			}
+		}
 		pid, err := stambhaStartProcess(cmd, dir)
 		if err != nil {
+			if profile.Restore != nil {
+				profile.Restore.Started = false
+				err = errors.Join(err, driver.WriteVMRecord(dir, stambhaProfileName, profile))
+			}
 			return err
 		}
 		if line, _ := vmstart.ApplyVMAffinity(cfg.Locale, rep, dir, cfg.AutoPinPCores, pid, profile.CPUs, false); line != "" && stdout != nil {
@@ -346,56 +423,204 @@ func waitStambhaQMP(ctx context.Context, dir, socket string, pid int) error {
 	}
 }
 
-func (d *StambhaDriver) Stop(ctx context.Context, name string, force bool, _, _ io.Writer) error {
+const (
+	stambhaQuitWait        = 5 * time.Second
+	stambhaSetupStopWait   = 20 * time.Second
+	stambhaNormalStopWait  = 90 * time.Second
+	stambhaPowerPulseGuard = 4 * time.Second
+)
+
+type stambhaQMPConn interface {
+	qmp.Executor
+	io.Closer
+}
+
+type stambhaStopOps struct {
+	pid             int
+	quitWait        time.Duration
+	setupGraceWait  time.Duration
+	normalGraceWait time.Duration
+	pulseGuard      time.Duration
+	resolveSocket   func() error
+	dial            func(context.Context) (stambhaQMPConn, error)
+	loginShutdown   func(context.Context, stambhaQMPConn) (bool, error)
+	powerShutdown   func(context.Context, qmp.Executor) error
+	waitExit        func(context.Context, time.Duration) error
+	kill            func() error
+	isStopped       func() bool
+}
+
+func stopInstallStage(dir string, profile stambhaProfile) string {
+	if profile.Restore != nil {
+		return InstallStageRestoring
+	}
+	if profile.InstallState == nil {
+		return ""
+	}
+	switch profile.InstallState.Stage {
+	case InstallStageFirstBoot, InstallStageSetupAssistant:
+		if prog, err := readInstallSerialFrom(dir, profile.InstallState.LogOffset, false, false, profile.InstallState.Stage); err == nil && prog.DesktopOrLoginReady {
+			return ""
+		}
+		return profile.InstallState.Stage
+	default:
+		return ""
+	}
+}
+
+func (d *StambhaDriver) Stop(ctx context.Context, name string, force bool, _, stderr io.Writer) error {
 	return d.withVM(name, func(dir string, proc stambhaProcess) error {
-		if proc.PID == 0 {
-			return nil
-		}
-		socket, err := d.socketPath(dir)
-		if err != nil {
-			return err
-		}
-		if force {
-			if conn, err := qmp.Dial(ctx, "unix", socket); err == nil {
-				_ = conn.Execute("quit", nil)
-				_ = conn.Close()
-				wait, cancel := context.WithTimeout(ctx, 5*time.Second)
-				err = host.WaitProcessExit(wait, uint32(proc.PID), "qemu-system-x86_64.exe")
-				cancel()
-				if err == nil {
-					return nil
+		var socket string
+		return stopStambhaVM(ctx, dir, name, force, stderr, stambhaStopOps{
+			pid:             proc.PID,
+			quitWait:        stambhaQuitWait,
+			setupGraceWait:  stambhaSetupStopWait,
+			normalGraceWait: stambhaNormalStopWait,
+			pulseGuard:      stambhaPowerPulseGuard,
+			resolveSocket: func() error {
+				var err error
+				socket, err = d.socketPath(dir)
+				return err
+			},
+			dial: func(dialCtx context.Context) (stambhaQMPConn, error) {
+				return qmp.Dial(dialCtx, "unix", socket)
+			},
+			loginShutdown: func(shutCtx context.Context, conn stambhaQMPConn) (bool, error) {
+				raw, ok := conn.(*qmp.Conn)
+				if !ok {
+					return false, nil
 				}
-			}
-			return proc.kill()
-		}
-		conn, err := qmp.Dial(ctx, "unix", socket)
-		if err != nil {
+				return d.requestLoginWindowShutdown(shutCtx, raw)
+			},
+			powerShutdown: requestStambhaShutdown,
+			waitExit: func(waitCtx context.Context, timeout time.Duration) error {
+				wait, cancel := context.WithTimeout(waitCtx, timeout)
+				defer cancel()
+				return host.WaitProcessExit(wait, uint32(proc.PID), "qemu-system-x86_64.exe")
+			},
+			kill: proc.kill,
+			isStopped: func() bool {
+				live, err := stambhaLiveProcess(dir)
+				return err == nil && live.PID == 0
+			},
+		})
+	})
+}
+
+func stopStambhaVM(ctx context.Context, dir, name string, force bool, stderr io.Writer, ops stambhaStopOps) error {
+	if err := markStambhaUserStopped(dir); err != nil && stderr != nil {
+		fmt.Fprintf(stderr, "record user stop for %s: %v\n", name, err)
+	}
+	if ops.pid == 0 {
+		return nil
+	}
+	if ops.resolveSocket != nil {
+		if err := ops.resolveSocket(); err != nil {
 			return err
 		}
-		menuHandled, err := d.requestLoginWindowShutdown(ctx, conn)
-		if err == nil && !menuHandled {
-			err = requestStambhaShutdown(ctx, conn)
-		}
-		_ = conn.Close()
-		// Stela interprets two power-button pulses within three seconds as a
-		// held hardware button. Keep the VM lock across that interval even
-		// if the caller cancels or QMP cannot confirm delivery.
-		retryAfter := time.Now().Add(4 * time.Second)
-		defer func() { time.Sleep(time.Until(retryAfter)) }()
-		if err != nil {
-			if live, checkErr := stambhaLiveProcess(dir); checkErr == nil && live.PID == 0 {
+	}
+	if ops.quitWait <= 0 {
+		ops.quitWait = stambhaQuitWait
+	}
+	if ops.setupGraceWait <= 0 {
+		ops.setupGraceWait = stambhaSetupStopWait
+	}
+	if ops.normalGraceWait <= 0 {
+		ops.normalGraceWait = stambhaNormalStopWait
+	}
+	if ops.powerShutdown == nil {
+		ops.powerShutdown = requestStambhaShutdown
+	}
+
+	quitEngine := func() error {
+		if conn, err := ops.dial(ctx); err == nil {
+			_ = conn.Execute("quit", nil)
+			_ = conn.Close()
+			if err := ops.waitExit(ctx, ops.quitWait); err == nil {
 				return nil
 			}
+		}
+		if ops.kill != nil {
+			return ops.kill()
+		}
+		return nil
+	}
+
+	if force {
+		return quitEngine()
+	}
+
+	var stage string
+	if profile, err := readStambhaProfile(dir); err == nil {
+		stage = stopInstallStage(dir, profile)
+	}
+	switch stage {
+	case InstallStageRestoring:
+		if err := quitEngine(); err != nil {
 			return err
 		}
-		wait, cancel := context.WithTimeout(ctx, 90*time.Second)
-		defer cancel()
-		err = host.WaitProcessExit(wait, uint32(proc.PID), "qemu-system-x86_64.exe")
-		if errors.Is(err, context.DeadlineExceeded) {
-			return fmt.Errorf("macOS did not finish shutting down. Check the VM for apps that need attention or shut down from the Apple menu (%w)", err)
+		if stderr != nil {
+			fmt.Fprintf(stderr, "%s: installation stopped before the restore finished; start the VM again to retry\n", name)
+		}
+		return nil
+	case InstallStageFirstBoot:
+		if err := quitEngine(); err != nil {
+			return err
+		}
+		if stderr != nil {
+			fmt.Fprintf(stderr, "%s: installation stopped during the first boot\n", name)
+		}
+		return nil
+	}
+
+	conn, err := ops.dial(ctx)
+	if err != nil {
+		return err
+	}
+	menuHandled := false
+	if ops.loginShutdown != nil {
+		menuHandled, err = ops.loginShutdown(ctx, conn)
+	}
+	if err == nil && !menuHandled {
+		err = ops.powerShutdown(ctx, conn)
+	}
+	_ = conn.Close()
+	// Stela interprets two power-button pulses within three seconds as a
+	// held hardware button. Keep the VM lock across that interval even
+	// if the caller cancels or QMP cannot confirm delivery.
+	if ops.pulseGuard > 0 {
+		retryAfter := time.Now().Add(ops.pulseGuard)
+		defer func() { time.Sleep(time.Until(retryAfter)) }()
+	}
+	if err != nil {
+		if ops.isStopped != nil && ops.isStopped() {
+			return nil
 		}
 		return err
-	})
+	}
+
+	if stage == InstallStageSetupAssistant {
+		err = ops.waitExit(ctx, ops.setupGraceWait)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+			return err
+		}
+		if err := quitEngine(); err != nil {
+			return err
+		}
+		if stderr != nil {
+			fmt.Fprintf(stderr, "%s: macOS did not react during Setup Assistant; the machine was switched off\n", name)
+		}
+		return nil
+	}
+
+	err = ops.waitExit(ctx, ops.normalGraceWait)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("macOS did not finish shutting down. Check the VM for apps that need attention or shut down from the Apple menu (%w)", err)
+	}
+	return err
 }
 
 func requestStambhaShutdown(ctx context.Context, conn qmp.Executor) (err error) {

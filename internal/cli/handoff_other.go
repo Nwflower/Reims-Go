@@ -18,3 +18,5 @@ func DesktopWindowPID() uint32 { return 0 }
 func sendToWindow(uintptr, []string, uint32) error { return errors.ErrUnsupported }
 
 func spawnWindow([]string) error { return errors.ErrUnsupported }
+
+func spawnDetachedCLI([]string) error { return errors.ErrUnsupported }

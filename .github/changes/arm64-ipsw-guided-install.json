@@ -1,0 +1,7 @@
+{
+  "group": "new",
+  "order": 0,
+  "authors": ["yxc0915"],
+  "zh": "支持在桌面界面与命令行中从 Apple IPSW 创建 ARM macOS 虚拟机，并在启动后自动完成无窗口系统恢复与两次重启直至打开设置助理窗口。",
+  "en": "Create ARM macOS VMs from an Apple IPSW and carry the first start automatically through headless disk restore and both restarts to the Setup Assistant window in the desktop app and CLI."
+}

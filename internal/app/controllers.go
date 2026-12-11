@@ -39,25 +39,28 @@ type updateCacheController struct {
 // transitions, reboot watchers, thumbnail capture locks, and typing queues.
 // Zero-value safe (maps are initialized lazily on write).
 type vmInventoryController struct {
-	transitions          map[string]string
-	stoppingVMs          map[string]int
-	pendingChanges       map[string][]PendingChange
-	rebootWatchers       map[string]rebootWatcherEntry
-	nextWatcherID        uint64
-	deleteEpochs         map[string]uint64
-	starts               sync.WaitGroup
-	createCtx            context.Context
-	cancelCreates        context.CancelFunc
-	lastVMs              []driver.VMListItem
-	lastVMsAt            time.Time // when pollVMs last refreshed lastVMs; zero = stale
-	lastVMListErr        error
-	stopPoll             context.CancelFunc
-	diskPaths            map[string]cachedDiskPath
-	procSamples          map[string]host.ProcessSample
-	guideRecheckVMs      map[string]bool
-	pendingGuideHandoffs map[string]string
-	thumbLocks           thumbLockStore
-	typing               typingState
+	transitions                map[string]string
+	stoppingVMs                map[string]int
+	pendingChanges             map[string][]PendingChange
+	rebootWatchers             map[string]rebootWatcherEntry
+	installClock               func() time.Time
+	installSupervisors         map[string]rebootWatcherEntry
+	installSupervisedElsewhere map[string]time.Time
+	nextWatcherID              uint64
+	deleteEpochs               map[string]uint64
+	starts                     sync.WaitGroup
+	createCtx                  context.Context
+	cancelCreates              context.CancelFunc
+	lastVMs                    []driver.VMListItem
+	lastVMsAt                  time.Time // when pollVMs last refreshed lastVMs; zero = stale
+	lastVMListErr              error
+	stopPoll                   context.CancelFunc
+	diskPaths                  map[string]cachedDiskPath
+	procSamples                map[string]host.ProcessSample
+	guideRecheckVMs            map[string]bool
+	pendingGuideHandoffs       map[string]string
+	thumbLocks                 thumbLockStore
+	typing                     typingState
 }
 
 // setTransition records a VM's in-flight transition state; caller must hold App.mu.

@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/atomicfile"
@@ -31,31 +34,352 @@ func openCLILifecycle(cfg *config.Config) (*lifecycle.Service, func(), error) {
 	return lifecycle.New(mgr.Registry(), router, nil), mgr.Close, nil
 }
 
-// startVM resolves the VM, then hands it to the desktop window: the
+var (
+	spawnWatchInstallProcess = spawnDetachedCLI
+	reStockRefusedCode       = regexp.MustCompile(`Apple's restore service refused this virtual device(?: \(restore error (-?\d+)\))?; the standard restore did not complete in the measured setup`)
+	reRestoreUnfinished      = regexp.MustCompile(`^ARM macOS (?:system restore|installation) did not finish\b`)
+)
+
+// startVMWithWait resolves the VM, then hands it to the desktop window: the
 // one already running, or a new one in the tray (`--background`). The window
 // runs the GUI's StartVM, so a VM started from the command line gets Guest
 // Tools and the Win10 cold-reboot watcher too; both need a process that stays
 // up after this command exits.
 //
 // 显式传入管理器当前数据目录仍交给管理器；其他目录的桥接禁止直接启动。
-func startVM(ctx context.Context, cfg *config.Config, driverID, name string, viaWindow bool) error {
+func startVMWithWait(ctx context.Context, cfg *config.Config, driverID, name string, viaWindow, wait bool) error {
 	svc, closeService, err := openCLILifecycle(cfg)
 	if err != nil {
 		return err
 	}
 	defer closeService()
-	_, vm, err := svc.Resolve(ctx, driverID, name)
+	d, vm, err := svc.Resolve(ctx, driverID, name)
 	if err != nil {
 		return err
 	}
 	if viaWindow && windowHandoffWorks {
-		return startInWindow(ctx, cfg, vm.DriverID, vm.Name)
+		if err := startInWindow(ctx, cfg, vm.DriverID, vm.Name); err != nil {
+			return err
+		}
+		printRestoreRetryNotice(cfg.Locale, vm, os.Stdout)
+		if !wait {
+			return nil
+		}
+		sup, ok := d.(driver.InstallSupervisor)
+		if !ok || sup == nil {
+			return nil
+		}
+		needs, err := sup.NeedsContinuation(vm.Name)
+		if err != nil || !needs {
+			return err
+		}
+		return waitWindowVMReady(ctx, svc, sup, cfg.Locale, vm.Ref(), 2*time.Second, os.Stdout)
 	}
 	if err := requireDirectNetwork(vm); err != nil {
 		return err
 	}
-	_, err = svc.Start(vmstart.WithPrimaryDisplayOnly(ctx), vm.Ref(), os.Stdout, os.Stderr)
-	return err
+	if _, err := svc.Start(vmstart.WithPrimaryDisplayOnly(ctx), vm.Ref(), os.Stdout, os.Stderr); err != nil {
+		return err
+	}
+	printRestoreRetryNotice(cfg.Locale, vm, os.Stdout)
+	sup, ok := d.(driver.InstallSupervisor)
+	if !ok || sup == nil {
+		return nil
+	}
+	if wait {
+		needs, err := sup.NeedsContinuation(vm.Name)
+		if err != nil || !needs {
+			return err
+		}
+		waitCtx, stop := signal.NotifyContext(ctx, os.Interrupt)
+		defer stop()
+		printer := newInstallMilestonePrinter(cfg.Locale, os.Stdout)
+		err = sup.SuperviseInstall(waitCtx, vm.Name, driver.SuperviseOptions{
+			StopAtFirstFrame: true,
+			StartNext: func(nextCtx context.Context) error {
+				_, startErr := svc.Start(vmstart.WithPrimaryDisplayOnly(nextCtx), vm.Ref(), os.Stdout, os.Stderr)
+				return startErr
+			},
+			OnUpdate: printer.Print,
+		})
+		if err != nil {
+			if errors.Is(err, context.Canceled) {
+				return fmt.Errorf("%s", i18n.M(cfg.Locale, "cli.start.install_canceled", i18n.Vars{"name": vm.Name}))
+			}
+			return errors.New(localizeCLIInstallError(cfg.Locale, err.Error()))
+		}
+		return nil
+	}
+	autoCont, err := sup.NeedsAutoContinue(vm.Name)
+	if err != nil {
+		return err
+	}
+	if autoCont {
+		if err := spawnWatchInstall(cfg.DataRoot, vm.DriverID, vm.Name); err != nil {
+			return err
+		}
+		fmt.Fprintln(os.Stdout, i18n.M(cfg.Locale, "cli.start.install_following", i18n.Vars{"name": vm.Name}))
+	}
+	return nil
+}
+
+func printRestoreRetryNotice(loc i18n.Locale, info driver.VMInfo, out io.Writer) {
+	if out == nil || info.State == "running" || info.DriverData == nil {
+		return
+	}
+	if retry, _ := info.DriverData["restore_retry_pending"].(bool); retry {
+		fmt.Fprintln(out, i18n.M(loc, "cli.start.install_restore_retry", i18n.Vars{"name": info.Name}))
+	}
+}
+
+func vmWindowReady(info driver.VMInfo) bool {
+	if info.Ready != nil && *info.Ready {
+		return true
+	}
+	if info.DriverData == nil {
+		return false
+	}
+	stage, _ := info.DriverData["install_stage"].(string)
+	setupReady, _ := info.DriverData["setup_window_ready"].(bool)
+	return setupReady && (stage == driver.InstallStageFirstBoot || stage == driver.InstallStageSetupAssistant)
+}
+
+func waitWindowVMReady(ctx context.Context, svc *lifecycle.Service, sup driver.InstallSupervisor, loc i18n.Locale, ref driver.VMRef, interval time.Duration, out io.Writer) error {
+	waitCtx, stop := signal.NotifyContext(ctx, os.Interrupt)
+	defer stop()
+	if interval <= 0 {
+		interval = 2 * time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	seenLines := make(map[string]bool)
+
+	for {
+		_, _ = svc.Phase(waitCtx, ref)
+		_, info, err := svc.Resolve(waitCtx, ref.DriverID, ref.Name)
+		if err != nil {
+			if errors.Is(err, context.Canceled) {
+				return fmt.Errorf("%s", i18n.M(loc, "cli.start.install_canceled", i18n.Vars{"name": ref.Name}))
+			}
+			return err
+		}
+		if line := formatDriverDataMilestone(loc, info.DriverData); line != "" && !seenLines[line] && out != nil {
+			seenLines[line] = true
+			fmt.Fprintln(out, line)
+		}
+		if vmWindowReady(info) {
+			return nil
+		}
+		installErr, _ := info.DriverData["install_error"].(string)
+		if installErr != "" && info.State != "running" {
+			return errors.New(localizeCLIInstallError(loc, installErr))
+		}
+		if needs, nerr := sup.NeedsContinuation(info.Name); nerr == nil && !needs {
+			if info.State == "running" {
+				return nil
+			}
+			if installErr != "" {
+				return errors.New(localizeCLIInstallError(loc, installErr))
+			}
+			return fmt.Errorf("%s", i18n.M(loc, "cli.start.install_stopped", i18n.Vars{"name": ref.Name}))
+		}
+		select {
+		case <-waitCtx.Done():
+			return fmt.Errorf("%s", i18n.M(loc, "cli.start.install_canceled", i18n.Vars{"name": ref.Name}))
+		case <-ticker.C:
+		}
+	}
+}
+
+func formatDriverDataMilestone(loc i18n.Locale, data map[string]any) string {
+	if len(data) == 0 {
+		return ""
+	}
+	step, _ := data["install_step_en"].(string)
+	if loc == i18n.ZhCN {
+		if zh, _ := data["install_step_zh"].(string); strings.TrimSpace(zh) != "" {
+			step = zh
+		}
+	}
+	step = strings.TrimSpace(step)
+	if step == "" {
+		return ""
+	}
+	if pct, ok := data["install_percent"].(int); ok && pct >= 0 && pct <= 100 {
+		return i18n.M(loc, "cli.start.install_progress", i18n.Vars{"percent": pct, "step": step})
+	}
+	if pctF, ok := data["install_percent"].(float64); ok && pctF >= 0 && pctF <= 100 {
+		return i18n.M(loc, "cli.start.install_progress", i18n.Vars{"percent": int(pctF), "step": step})
+	}
+	return i18n.M(loc, "cli.start.install_status", i18n.Vars{"step": step})
+}
+
+func watchInstallVM(ctx context.Context, cfg *config.Config, driverID, name string) error {
+	svc, closeService, err := openCLILifecycle(cfg)
+	if err != nil {
+		return err
+	}
+	defer closeService()
+	d, vm, err := svc.Resolve(ctx, driverID, name)
+	if err != nil {
+		return err
+	}
+	sup, ok := d.(driver.InstallSupervisor)
+	if !ok || sup == nil {
+		fmt.Fprintln(os.Stdout, i18n.M(cfg.Locale, "cli.start.install_nothing", i18n.Vars{"name": vm.Name}))
+		return nil
+	}
+	needs, err := sup.NeedsContinuation(vm.Name)
+	if err != nil {
+		return err
+	}
+	if !needs {
+		fmt.Fprintln(os.Stdout, i18n.M(cfg.Locale, "cli.start.install_nothing", i18n.Vars{"name": vm.Name}))
+		return nil
+	}
+
+	watchCtx, stop := signal.NotifyContext(ctx, os.Interrupt)
+	defer stop()
+	outW := vmstart.LineWriter(func(line string) { fmt.Fprintln(os.Stdout, line) })
+	errW := vmstart.LineWriter(func(line string) { fmt.Fprintln(os.Stderr, line) })
+	printer := newInstallMilestonePrinter(cfg.Locale, os.Stdout)
+	err = sup.SuperviseInstall(watchCtx, vm.Name, driver.SuperviseOptions{
+		StartNext: func(nextCtx context.Context) error {
+			_, startErr := svc.Start(vmstart.WithPrimaryDisplayOnly(nextCtx), vm.Ref(), outW, errW)
+			return startErr
+		},
+		OnUpdate: printer.Print,
+	})
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, driver.ErrAlreadySupervised):
+		fmt.Fprintln(os.Stdout, i18n.M(cfg.Locale, "cli.start.install_already_supervised", i18n.Vars{"name": vm.Name}))
+		return nil
+	case errors.Is(err, context.Canceled):
+		return fmt.Errorf("%s", i18n.M(cfg.Locale, "cli.start.install_canceled", i18n.Vars{"name": vm.Name}))
+	default:
+		return errors.New(localizeCLIInstallError(cfg.Locale, err.Error()))
+	}
+}
+
+func buildWatchInstallArgs(dataRoot, driverID, name string) []string {
+	var args []string
+	if strings.TrimSpace(dataRoot) != "" {
+		args = append(args, "--data-root", dataRoot)
+	}
+	args = append(args, "vm", "watch-install")
+	if strings.TrimSpace(driverID) != "" {
+		args = append(args, "--driver", driverID)
+	}
+	args = append(args, name)
+	return args
+}
+
+func spawnWatchInstall(dataRoot, driverID, name string) error {
+	return spawnWatchInstallProcess(buildWatchInstallArgs(dataRoot, driverID, name))
+}
+
+func localizeCLIInstallError(loc i18n.Locale, reason string) string {
+	if reRestoreUnfinished.MatchString(reason) {
+		return i18n.M(loc, "cli.start.install_restore_unfinished", nil)
+	}
+	if m := reStockRefusedCode.FindStringSubmatch(reason); len(m) == 2 {
+		if strings.TrimSpace(m[1]) != "" {
+			return i18n.M(loc, "cli.start.install_stock_refused", i18n.Vars{"code": strings.TrimSpace(m[1])})
+		}
+		return i18n.M(loc, "cli.start.install_stock_refused_nocode", nil)
+	}
+	return reason
+}
+
+type installMilestonePrinter struct {
+	loc  i18n.Locale
+	out  io.Writer
+	seen map[string]bool
+}
+
+func newInstallMilestonePrinter(loc i18n.Locale, out io.Writer) *installMilestonePrinter {
+	return &installMilestonePrinter{
+		loc:  i18n.EffectiveLocale(loc),
+		out:  out,
+		seen: make(map[string]bool),
+	}
+}
+
+func (p *installMilestonePrinter) Print(u driver.InstallUpdate) {
+	if p == nil || p.out == nil {
+		return
+	}
+	line := strings.TrimSpace(p.format(u))
+	if line == "" || p.seen[line] {
+		return
+	}
+	p.seen[line] = true
+	fmt.Fprintln(p.out, line)
+}
+
+func (p *installMilestonePrinter) format(u driver.InstallUpdate) string {
+	step := strings.TrimSpace(installMilestoneStepText(p.loc, u.Progress))
+	if step == "" {
+		return ""
+	}
+	if u.Progress.Percent >= 0 && u.Progress.Percent <= 100 && u.Progress.Stage != driver.InstallStageReady {
+		return i18n.M(p.loc, "cli.start.install_progress", i18n.Vars{
+			"percent": u.Progress.Percent,
+			"step":    step,
+		})
+	}
+	return i18n.M(p.loc, "cli.start.install_status", i18n.Vars{"step": step})
+}
+
+func installMilestoneStepText(loc i18n.Locale, prog driver.InstallProgress) string {
+	switch prog.Stage {
+	case driver.InstallStageRestorePending:
+		return i18n.M(loc, "cli.start.install_phase_pending", nil)
+	case driver.InstallStageRestoring:
+		if prog.CompleteMarkerSeen {
+			return i18n.M(loc, "cli.start.install_phase_restore_done", nil)
+		}
+		switch prog.PhaseKey {
+		case "formatting":
+			return i18n.M(loc, "cli.start.install_phase_formatting", nil)
+		case "writing_image":
+			if prog.ImageTotalMiB > 0 {
+				return i18n.M(loc, "cli.start.install_phase_writing_mib", i18n.Vars{
+					"done":  prog.ImageDoneMiB,
+					"total": prog.ImageTotalMiB,
+				})
+			}
+			return i18n.M(loc, "cli.start.install_phase_writing", nil)
+		case "boot_policy":
+			return i18n.M(loc, "cli.start.install_phase_boot_policy", nil)
+		case "sealing":
+			return i18n.M(loc, "cli.start.install_phase_sealing", nil)
+		default:
+			return i18n.M(loc, "cli.start.install_phase_booting", nil)
+		}
+	case driver.InstallStageFirstBoot:
+		if prog.BundleRepairRestart {
+			return i18n.M(loc, "cli.start.install_phase_first_boot_done", nil)
+		}
+		return i18n.M(loc, "cli.start.install_phase_first_boot", nil)
+	case driver.InstallStageSetupAssistant:
+		if prog.FrameReady {
+			return i18n.M(loc, "cli.start.install_phase_setup_ready", nil)
+		}
+		return i18n.M(loc, "cli.start.install_phase_opening_window", nil)
+	case driver.InstallStageReady:
+		return i18n.M(loc, "cli.start.install_phase_system_ready", nil)
+	default:
+		if loc == i18n.ZhCN && strings.TrimSpace(prog.Summary.ZhCN) != "" {
+			return strings.TrimSpace(prog.Summary.ZhCN)
+		}
+		if strings.TrimSpace(prog.Summary.EnUS) != "" {
+			return strings.TrimSpace(prog.Summary.EnUS)
+		}
+		return strings.TrimSpace(prog.Stage)
+	}
 }
 
 func actionVM(ctx context.Context, cfg *config.Config, driverID, name, action string, params map[string]any) error {

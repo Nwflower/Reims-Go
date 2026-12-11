@@ -91,9 +91,15 @@
   "setupLangPackFailed": "Could not install the language pack; you can retry from the Plugins page",
   "armRestoreGroup": "ARM restore image",
   "armRestoreVersion": "macOS 27.2.1 (26B131) · 25.6 GB",
-  "armRestoreMediaHint": "Download the IPSW from Apple. To create a VM, select prepared Stambha boot media and a writable virtual disk below.",
+  "armRestoreMediaHint": "Download the macOS restore image from Apple. Import an ARM64 runtime with IPSW installation support to create a VM from this image.",
   "armRestoreDownload": "Download IPSW",
   "armRestoreDownloaded": "Downloaded IPSW",
   "armRuntimeLabel": "ARM64 guest",
-  "x86RuntimeLabel": "x86-64 guest"
+  "x86RuntimeLabel": "x86-64 guest",
+  "armInstallMode": "Installation mode",
+  "armInstallModeIPSW": "Fresh install from IPSW",
+  "armInstallModeManual": "Existing boot media and disk",
+  "armInstallModeIPSWDesc": "Preparing media takes about 13–15 minutes on an SSD; the first start runs a headless restore for about 35 minutes without a window, then opens Setup Assistant in the VM window.",
+  "armInstallModeManualDesc": "Attach an existing Stambha boot directory or RAW boot image and a matching writable virtual disk.",
+  "armRestoreSlowDiskWarn": "The data folder is not on a solid-state drive: keep this disk idle during restore, or the guest watchdog may interrupt the installation."
 }

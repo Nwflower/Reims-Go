@@ -27,9 +27,24 @@ func stambhaOptions(options map[string]any) (stambhaProfile, error) {
 	if err := json.Unmarshal(raw, &input); err != nil {
 		return stambhaProfile{}, err
 	}
+	input.Restore = nil
+	input.InstallState = nil
+	input.GuestNet = false
+	input.RestoreIPSW = strings.TrimSpace(input.RestoreIPSW)
+	if input.RestoreIPSW != "" {
+		if _, explicit := options["development_restore"]; !explicit {
+			input.DevelopmentRestore = true
+		}
+	}
+	if input.DevelopmentRestore && input.RestoreIPSW == "" {
+		return stambhaProfile{}, errors.New("development restore requires an IPSW installer image")
+	}
 	size, ok := reims.ParseSizeGB(input.Memory)
-	if !ok || size < 1 || size > 256 || input.CPUs < 1 || input.CPUs > 64 {
-		return stambhaProfile{}, errors.New("Stambha requires 1–256 GB of memory and 1–64 cores")
+	if !ok || size < stambhaMinMemoryGB || size > stambhaMaxMemoryGB || input.CPUs < 1 || input.CPUs > 64 {
+		return stambhaProfile{}, errors.New("Stambha requires 8–256 GB of VM memory and 1–64 cores")
+	}
+	if input.RestoreIPSW != "" && size < stambhaMinIPSWMemoryGB {
+		return stambhaProfile{}, errors.New("ARM macOS IPSW installation requires at least 12 GB of VM memory (16 GB or more recommended; Stela reserves about 6.4 GiB)")
 	}
 	input.MemoryMiB = int(size * 1024)
 	switch input.Accel {
@@ -207,23 +222,30 @@ func (d *StambhaDriver) ValidateCreate(_ context.Context, req driver.CreateReque
 	}
 	profile, err := stambhaOptions(req.Options)
 	if err == nil {
+		if profile.RestoreIPSW != "" {
+			if err := d.validateRestoreSource(profile); err != nil {
+				return []driver.ValidationIssue{{Field: "restore_ipsw", Message: err.Error()}}
+			}
+			return nil
+		}
 		err = stambhaValidateMedia(dir, &profile)
 	}
 	if err != nil {
-		return []driver.ValidationIssue{{Field: "boot_volume", Message: err.Error()}}
+		field := "boot_volume"
+		if strings.Contains(strings.ToLower(err.Error()), "memory") {
+			field = "memory"
+		}
+		return []driver.ValidationIssue{{Field: field, Message: err.Error()}}
 	}
 	return nil
 }
 
-func (d *StambhaDriver) Create(ctx context.Context, req driver.CreateRequest, stdout, _ io.Writer) error {
+func (d *StambhaDriver) Create(ctx context.Context, req driver.CreateRequest, stdout, stderr io.Writer) error {
 	if issues := d.ValidateCreate(ctx, req); len(issues) > 0 {
 		return errors.New(issues[0].Message)
 	}
 	profile, _ := stambhaOptions(req.Options)
 	dir, _ := d.directory(req.Name)
-	if err := stambhaValidateMedia(dir, &profile); err != nil {
-		return err
-	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
@@ -235,6 +257,14 @@ func (d *StambhaDriver) Create(ctx context.Context, req driver.CreateRequest, st
 	if _, err := os.Lstat(filepath.Join(dir, stambhaProfileName)); err == nil {
 		return fmt.Errorf("Stambha VM %q already exists", req.Name)
 	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if profile.RestoreIPSW != "" {
+		if err := d.prepareRestore(ctx, dir, &profile, stdout, stderr); err != nil {
+			return err
+		}
+	}
+	if err := stambhaValidateMedia(dir, &profile); err != nil {
 		return err
 	}
 	if err := driver.WriteOwnerDriver(dir, d.ID()); err != nil {
@@ -294,6 +324,17 @@ func RelocateProfiles(ctx context.Context, cfg *config.Config, move func(string)
 		}
 	}
 	return nil
+}
+
+func (d *StambhaDriver) Phase(ctx context.Context, name string) (string, error) {
+	info, err := d.Show(ctx, name)
+	if err != nil {
+		return "", err
+	}
+	if info.Phase != "" {
+		return info.Phase, nil
+	}
+	return driver.PhaseNormal, nil
 }
 
 func (d *StambhaDriver) List(ctx context.Context) ([]driver.VMInfo, error) {
@@ -398,23 +439,30 @@ func (d *StambhaDriver) Show(_ context.Context, name string) (driver.VMInfo, err
 		state = "running"
 		pid = &proc.PID
 	}
+	phase, ready, installData := inspectStambhaInstallState(dir, profile, state == "running")
+	driverData := map[string]any{
+		"boot_volume": profile.BootVolume,
+		"usb_image":   profile.USBImage,
+		"media_bus":   profile.MediaBus,
+		"raw_disk":    profile.Disk,
+		"memory":      fmt.Sprintf("%dM", profile.MemoryMiB),
+		"cpus":        profile.CPUs,
+		"display":     profile.Display,
+		"accelerator": profile.Accel,
+		"hosted_gpu":  profile.HostedGPU,
+		"gpu":         profile.GPU,
+		"stela_args":  profile.StelaArgs,
+		"serial_log":  filepath.Join(dir, "serial.log"),
+	}
+	for k, v := range installData {
+		driverData[k] = v
+	}
 	return driver.VMInfo{Name: name, DriverID: d.ID(), State: state, PID: pid, CPUs: profile.CPUs,
 		Memory: fmt.Sprintf("%dM", profile.MemoryMiB), DiskSummary: profile.Disk, DiskPath: profile.Disk, Directory: dir,
 		GuestOS:      &driver.GuestOSInfo{Family: driver.GuestFamilyMacOS, Arch: "arm64"},
-		Capabilities: d.Capabilities(), DriverData: map[string]any{
-			"boot_volume": profile.BootVolume,
-			"usb_image":   profile.USBImage,
-			"media_bus":   profile.MediaBus,
-			"raw_disk":    profile.Disk,
-			"memory":      fmt.Sprintf("%dM", profile.MemoryMiB),
-			"cpus":        profile.CPUs,
-			"display":     profile.Display,
-			"accelerator": profile.Accel,
-			"hosted_gpu":  profile.HostedGPU,
-			"gpu":         profile.GPU,
-			"stela_args":  profile.StelaArgs,
-			"serial_log":  filepath.Join(dir, "serial.log"),
-		}}, nil
+		Phase:        phase,
+		Ready:        ready,
+		Capabilities: d.Capabilities(), DriverData: driverData}, nil
 }
 
 func (d *StambhaDriver) ValidateSet(ctx context.Context, req driver.SetRequest) []driver.ValidationIssue {
@@ -453,13 +501,20 @@ func (d *StambhaDriver) updatedProfile(dir string, changes map[string]any) (stam
 		if _, ok := options[key]; !ok {
 			return profile, fmt.Errorf("unknown Stambha setting %q", key)
 		}
+		if profile.Restore != nil && (key == "boot_volume" || key == "usb_image" || key == "raw_disk" || key == "media_bus") {
+			return profile, errors.New("installation media cannot be changed while ARM macOS installation is pending")
+		}
 		options[key] = value
 	}
-	profile, err = stambhaOptions(options)
-	if err == nil {
-		err = stambhaValidateMedia(dir, &profile)
+	updated, err := stambhaOptions(options)
+	if err == nil && profile.Restore != nil && updated.MemoryMiB < stambhaMinIPSWMemoryGB*1024 {
+		err = errors.New("ARM macOS IPSW installation requires at least 12 GB of VM memory")
 	}
-	return profile, err
+	if err == nil {
+		updated.Restore, updated.InstallState, updated.GuestNet = profile.Restore, profile.InstallState, profile.GuestNet
+		err = stambhaValidateMedia(dir, &updated)
+	}
+	return updated, err
 }
 
 func (d *StambhaDriver) Set(_ context.Context, req driver.SetRequest, _, _ io.Writer) error {

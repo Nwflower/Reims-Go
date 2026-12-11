@@ -104,6 +104,11 @@ func (p *vmPoller) tick(ctx context.Context) {
 
 	a.observeNativeAspectLocks(vms, sampledAt)
 	change := a.recordVMList(vms)
+	for _, vm := range vms {
+		if vm.RunningPID() > 0 {
+			a.ensureInstallSupervisor(driver.VMInfo{DriverID: vm.DriverID, Name: vm.Name, Directory: vm.Dir, State: vm.State, PID: vm.PID})
+		}
+	}
 	a.mu.Lock()
 	loc := a.cfg.Locale
 	autoPin := a.cfg.AutoPinPCores
@@ -203,6 +208,12 @@ func (a *App) recordVMList(vms []driver.VMListItem) vmListChange {
 		change.removed[key] = struct{}{}
 		return true
 	}
+	for key := range a.vm.installSupervisors {
+		gone(key)
+	}
+	for key := range a.vm.installSupervisedElsewhere {
+		gone(key)
+	}
 	for key := range a.vm.rebootWatchers {
 		gone(key)
 	}
@@ -270,6 +281,7 @@ func (a *App) forgetVM(key string) {
 		a.stateTable().Delete(ref)
 	}
 	a.cancelRebootWatcherKey(key)
+	a.cancelInstallSupervisor(key)
 	if gt != nil {
 		gt.UnregisterVM(key)
 	}

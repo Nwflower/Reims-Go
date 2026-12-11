@@ -2,10 +2,16 @@
 import { registerBuiltinDomain } from '../runtime'
 
 export const wizardZh: Record<string, string> = {
+  "armInstallMode": "安装方式",
+  "armInstallModeIPSW": "从 IPSW 全新安装",
+  "armInstallModeIPSWDesc": "在固态硬盘上准备安装介质约需 13–15 分钟；首次启动先在无窗口模式下执行约 35 分钟系统恢复，完成后自动重启并在虚拟机窗口中打开设置助理。",
+  "armInstallModeManual": "现有启动介质与磁盘",
+  "armInstallModeManualDesc": "挂载已准备好的 Stambha 启动目录或 RAW 启动镜像，以及分区标识匹配的可写虚拟磁盘。",
   "armRestoreDownload": "下载 IPSW",
   "armRestoreDownloaded": "已下载的 IPSW",
   "armRestoreGroup": "ARM 恢复镜像",
-  "armRestoreMediaHint": "从 Apple 下载 IPSW。创建虚拟机时，请在下方选择已制作的 Stambha 启动介质和可写虚拟磁盘。",
+  "armRestoreMediaHint": "从 Apple 下载 macOS 恢复镜像。导入支持从 IPSW 安装的 ARM64 运行时后，可选择该镜像创建虚拟机。",
+  "armRestoreSlowDiskWarn": "数据目录不在固态硬盘上：恢复期间请让这块盘保持空闲，否则来宾系统的看门狗可能使安装中断。",
   "armRestoreVersion": "macOS 27.2.1 (26B131) · 25.6 GB",
   "armRuntimeLabel": "ARM64 来宾",
   "commandToggle": "等效命令",
@@ -99,10 +105,16 @@ export const wizardZh: Record<string, string> = {
 }
 
 export const wizardEn: Record<string, string> = {
+  "armInstallMode": "Installation mode",
+  "armInstallModeIPSW": "Fresh install from IPSW",
+  "armInstallModeIPSWDesc": "Preparing media takes about 13–15 minutes on an SSD; the first start runs a headless restore for about 35 minutes without a window, then opens Setup Assistant in the VM window.",
+  "armInstallModeManual": "Existing boot media and disk",
+  "armInstallModeManualDesc": "Attach an existing Stambha boot directory or RAW boot image and a matching writable virtual disk.",
   "armRestoreDownload": "Download IPSW",
   "armRestoreDownloaded": "Downloaded IPSW",
   "armRestoreGroup": "ARM restore image",
-  "armRestoreMediaHint": "Download the IPSW from Apple. To create a VM, select prepared Stambha boot media and a writable virtual disk below.",
+  "armRestoreMediaHint": "Download the macOS restore image from Apple. Import an ARM64 runtime with IPSW installation support to create a VM from this image.",
+  "armRestoreSlowDiskWarn": "The data folder is not on a solid-state drive: keep this disk idle during restore, or the guest watchdog may interrupt the installation.",
   "armRestoreVersion": "macOS 27.2.1 (26B131) · 25.6 GB",
   "armRuntimeLabel": "ARM64 guest",
   "commandToggle": "Equivalent command",

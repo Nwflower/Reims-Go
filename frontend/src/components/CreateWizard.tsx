@@ -57,6 +57,7 @@ export const CreateWizard: React.FC<Props> = ({
     const source = draft?.restoreImage ? 'ipsw' : draft?.opts ? 'offline' : undefined
     return defaultGuestDriver(drivers, host, source)?.id ?? ''
   })
+  const [armMode, setArmMode] = useState<'ipsw' | 'manual'>('ipsw')
   const [driverOpts, setDriverOpts] = useState<Record<string, unknown>>({})
   const [restorePath, setRestorePath] = useState('')
   const [driverCreating, setDriverCreating] = useState(false)
@@ -70,6 +71,11 @@ export const CreateWizard: React.FC<Props> = ({
   const armImageTask = [...tasks].reverse().find((task) => task.installer_kind === 'arm-ipsw')
   const activeDriver = drivers.find((d) => d.id === driverID)
   const legacyDriver = !!activeDriver && isMacOSDriver(activeDriver.id)
+  const armInstall = driverID === STAMBHA_DRIVER_ID && activeDriver?.create_schema?.properties?.restore_ipsw
+    ? armMode : undefined
+  const hiddenFields = armInstall === 'ipsw'
+    ? ['boot_volume', 'usb_image', 'media_bus', 'raw_disk', 'stela_args']
+    : armInstall === 'manual' ? ['restore_ipsw', 'development_restore'] : []
   const restoreField = activeDriver && restoreImageField(activeDriver, host)
   const updateRestorePath = useCallback((path: string) => setRestorePath(path), [])
 
@@ -284,7 +290,9 @@ export const CreateWizard: React.FC<Props> = ({
     setDriverCreating(true)
     setErr('')
     try {
-      const options = restoreField ? { ...driverOpts, [restoreField]: restorePath.trim() } : driverOpts
+      const options = { ...driverOpts }
+      for (const key of hiddenFields) delete options[key]
+      if (restoreField) options[restoreField] = restorePath.trim()
       await api.CreateVMWithDriver({ driver_id: driverID, name, dir: driverID === STAMBHA_DRIVER_ID ? '' : opts.dir, options })
       onDriverCreated(driverID, name)
       onClose()
@@ -327,7 +335,9 @@ export const CreateWizard: React.FC<Props> = ({
                 restorePath={restorePath} driverOpts={driverOpts} driverCreating={driverCreating}
                 tasks={tasks} draft={draft} opts={opts} releases={releases} releasesErr={releasesErr}
                 needGB={needGB} armImageTask={armImageTask} isCached={isCached} activeRelease={activeRelease}
-                onSelectDriver={(id) => { setDriverID(id); setDriverOpts({}); setRestorePath(''); setStep(1); setErr('') }}
+                onSelectDriver={(id) => { setDriverID(id); setArmMode('ipsw'); setDriverOpts({}); setRestorePath(''); setStep(1); setErr('') }}
+                armMode={armInstall} hiddenFields={hiddenFields}
+                onArmMode={(mode) => { setArmMode(mode); setErr('') }}
                 onDriverOpts={setDriverOpts} onRestorePath={updateRestorePath} onCancelTask={onCancelTask}
                 onErr={setErr} onSelectSource={handleSelectSource} onPatchOpts={set} onPickFile={pickFile}
               />
@@ -375,7 +385,8 @@ export const CreateWizard: React.FC<Props> = ({
             <Button
               variant="primary"
               busy={driverCreating}
-              disabled={!activeDriver || !opts.name.trim() || driverCreating || (!!restoreField && !restorePath.trim())}
+              disabled={!activeDriver || !opts.name.trim() || driverCreating || (!!restoreField && !restorePath.trim()) ||
+                (armInstall === 'ipsw' && !String(driverOpts.restore_ipsw ?? '').trim())}
               onClick={() => void createWithDriver()}
             >
               {tr('createNow')}

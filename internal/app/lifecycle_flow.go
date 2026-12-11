@@ -121,6 +121,12 @@ func (a *App) startVMGuarded(driverID, name string, guard *controlResumeGuard) e
 }
 
 func (a *App) startColdRebootVM(watchCtx context.Context, watcherID uint64, name string) (bool, error) {
+	return a.startWatchedVM(watchCtx, watcherID, driver.NewVMRef(driver.BuiltinReimsMacOSDriverID, name), false)
+}
+
+// Check watcher ownership under the VM operation lock so a queued restart
+// cannot undo an explicit stop or deletion.
+func (a *App) startWatchedVM(watchCtx context.Context, watcherID uint64, ref driver.VMRef, install bool) (bool, error) {
 	release, err := a.beginVMStart()
 	if err != nil {
 		return false, err
@@ -130,7 +136,7 @@ func (a *App) startColdRebootVM(watchCtx context.Context, watcherID uint64, name
 	if err != nil {
 		return false, err
 	}
-	_, vm, err := svc.Resolve(watchCtx, driver.BuiltinReimsMacOSDriverID, name)
+	_, vm, err := svc.Resolve(watchCtx, ref.DriverID, ref.Name)
 	if err != nil {
 		return false, err
 	}
@@ -139,6 +145,9 @@ func (a *App) startColdRebootVM(watchCtx context.Context, watcherID uint64, name
 		key := vm.Ref().Key()
 		a.mu.Lock()
 		watcher, watching := a.vm.rebootWatchers[key]
+		if install {
+			watcher, watching = a.vm.installSupervisors[key]
+		}
 		transition := a.vm.transitions[key]
 		valid := watchCtx.Err() == nil && watching && watcher.id == watcherID && a.vm.stoppingVMs[key] == 0 &&
 			transition != "stopping" && transition != "suspending"
@@ -217,6 +226,9 @@ func (a *App) startResolvedVMLocked(ctx context.Context, svc interface {
 		}
 		a.startVMMonitor(ref.Name, detail, startAt)
 	}
+	if _, ok := a.driverFor(detail).(driver.InstallSupervisor); ok {
+		a.ensureInstallSupervisor(detail)
+	}
 	a.wakePoll()
 	if a.hasActiveAgentSession(key) {
 		go a.refreshActiveAgentSessionAfterStart(key)
@@ -245,6 +257,7 @@ func (a *App) stopVMWithService(ctx context.Context, svc *vmlifecycle.Service, d
 	return a.withComputerUseVM(ctx, vm.Directory, func(operationCtx context.Context) error {
 		ref := vm.Ref()
 		key := ref.Key()
+		a.cancelInstallSupervisor(key)
 		a.mu.Lock()
 		if a.vm.stoppingVMs == nil {
 			a.vm.stoppingVMs = make(map[string]int)
@@ -356,6 +369,7 @@ func (a *App) deleteVMContext(ctx context.Context, driverID, name string, keepFi
 	removedVM := false
 	err = a.withComputerUseVM(ctx, vm.Directory, func(opCtx context.Context) error {
 		key := ref.Key()
+		a.cancelInstallSupervisor(key)
 		if vm.State != "running" && ref.DriverID == driver.BuiltinReimsMacOSDriverID {
 			a.cancelRebootWatcher(ref.Name)
 			a.stopVMMonitor(ref.Name)

@@ -393,6 +393,40 @@ func TestCleanupPreservesRollbackMatchingOldGlobAndClearsVersionedStaging(t *tes
 	}
 }
 
+func TestCleanupHandlesGlobMetacharactersInExecutableDir(t *testing.T) {
+	root := t.TempDir()
+	bracketDir := filepath.Join(root, "Reims [1]")
+	siblingDir := filepath.Join(root, "Reims 1")
+	if err := os.MkdirAll(bracketDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(siblingDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(bracketDir, "portable.exe")
+	write(t, exe, "running")
+	write(t, exe+".new-abc", "abandoned stage")
+	write(t, exe+".old", "old backup")
+	siblingStage := filepath.Join(siblingDir, "portable.exe.new-abc")
+	siblingOld := filepath.Join(siblingDir, "portable.exe.old")
+	write(t, siblingStage, "other install stage")
+	write(t, siblingOld, "other install old")
+
+	Cleanup(exe)
+
+	for _, gone := range []string{exe + ".new-abc", exe + ".old"} {
+		if _, err := os.Lstat(gone); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected %s to be removed, got %v", gone, err)
+		}
+	}
+	if got := read(t, siblingStage); got != "other install stage" {
+		t.Fatalf("sibling stage modified: %q", got)
+	}
+	if got := read(t, siblingOld); got != "other install old" {
+		t.Fatalf("sibling old modified: %q", got)
+	}
+}
+
 func TestInstallKeepsStartedReplacementOnReleaseError(t *testing.T) {
 	exe := filepath.Join(t.TempDir(), "portable.exe")
 	download := filepath.Join(t.TempDir(), "candidate.exe")

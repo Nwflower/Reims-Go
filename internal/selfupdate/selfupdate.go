@@ -224,25 +224,45 @@ func CleanupStaging(exe string) {
 }
 
 func cleanupStaging(exe string, keepOld bool) {
-	dir := filepath.Dir(exe)
-	patterns := []string{
-		exe + ".new",
-		exe + ".new-*",
-		filepath.Join(dir, "reims-go-v*-windows-amd64.exe.new"),
-		filepath.Join(dir, "reims-go-v*-windows-amd64.exe.new-*"),
-	}
-	for _, pat := range patterns {
-		matches, err := filepath.Glob(pat)
-		if err != nil {
-			continue
-		}
-		for _, p := range matches {
-			if p != exe && !strings.Contains(filepath.Base(p), rollbackSuffix) {
-				_ = os.Remove(p)
-			}
-		}
-	}
+	removeMatchingEntries(filepath.Dir(exe), func(name string) bool {
+		return isStagingArtifact(name, filepath.Base(exe))
+	})
 	finishPendingBackups(exe, keepOld)
+}
+
+func removeMatchingEntries(dir string, match func(name string) bool) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() && match(name) {
+			_ = os.Remove(filepath.Join(dir, name))
+		}
+	}
+}
+
+func isOwnedArtifact(name, base, exactSuffix, prefixSuffix string) bool {
+	if strings.EqualFold(name, base) || strings.Contains(name, rollbackSuffix) {
+		return false
+	}
+	if owner, ok := strings.CutSuffix(name, exactSuffix); ok {
+		return strings.EqualFold(owner, base) || releaseName.MatchString(owner)
+	}
+	if idx := strings.LastIndex(name, prefixSuffix); idx > 0 {
+		owner := name[:idx]
+		return strings.EqualFold(owner, base) || releaseName.MatchString(owner)
+	}
+	return false
+}
+
+func isStagingArtifact(name, base string) bool {
+	return isOwnedArtifact(name, base, ".new", ".new-")
+}
+
+func isRetiredOldArtifact(name, base string) bool {
+	return isOwnedArtifact(name, base, ".old", ".old-")
 }
 
 // finishPendingBackups completes the post-start backup handling that a file
@@ -298,19 +318,9 @@ func finishPendingBackups(exe string, keepOld bool) {
 // process are left for the next start.
 func Cleanup(exe string) {
 	cleanupStaging(exe, false)
-	dir := filepath.Dir(exe)
-	patterns := []string{exe + ".old", exe + ".old-*", filepath.Join(dir, "reims-go-v*-windows-amd64.exe.old*")}
-	for _, pat := range patterns {
-		matches, err := filepath.Glob(pat)
-		if err != nil {
-			continue
-		}
-		for _, p := range matches {
-			if p != exe && !strings.Contains(filepath.Base(p), rollbackSuffix) {
-				_ = os.Remove(p)
-			}
-		}
-	}
+	removeMatchingEntries(filepath.Dir(exe), func(name string) bool {
+		return isRetiredOldArtifact(name, filepath.Base(exe))
+	})
 }
 
 func writeExecutable(src string, out *os.File) error {

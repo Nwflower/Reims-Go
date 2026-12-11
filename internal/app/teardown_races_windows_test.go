@@ -101,3 +101,67 @@ func TestMigrateDataRootPhase3RechecksStambhaLiveState(t *testing.T) {
 		t.Fatalf("migrateDataRoot err = %v, want E_DATAROOT_BUSY_VMS", err)
 	}
 }
+
+// TestMigrateDataRootPhase3FailsClosedOnCorruptStambhaProfile proves that even
+// if a registered Stambha VM's stambha.json is corrupted/unreadable, Phase 3
+// still inspects stambha-process.json and fails closed with E_DATAROOT_BUSY_VMS
+// rather than silently skipping the VM.
+func TestMigrateDataRootPhase3FailsClosedOnCorruptStambhaProfile(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("REIMS_GO_LOCATION_FILE", filepath.Join(base, "location.json"))
+	for _, key := range []string{"REIMS_GO_DATA_ROOT", "REIMS_CTL_CONFIG_DIR", "REIMS_CTL_DATA_DIR"} {
+		t.Setenv(key, "")
+	}
+	source := folderTestDir(t, base, "old")
+	target := folderTestDir(t, base, "new")
+	cfg := &config.Config{DataRoot: source, Locale: i18n.EnUS}
+	if err := cfg.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.Save("", cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SaveLocation(source); err != nil {
+		t.Fatal(err)
+	}
+
+	drv := &appSecondDriver{id: "test-driver"}
+	a := newDisplayTestApp(t, drv)
+	a.cfg = cfg
+	a.openDataRoot()
+
+	mgr, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: source, HostVersion: "0.3.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.Registry().Register(plugin.PluginDef{
+		Manifest: plugin.Manifest{Schema: 1, ID: "test.migrate.stambha.corrupt", Version: "1.0.0", Name: plugin.LocalizedText{EnUS: "Stambha Corrupt"}},
+		Source:   plugin.SourceBuiltin,
+		Trust:    plugin.TrustOfficial,
+		Desired:  true,
+		Activate: func(_ context.Context, sc *plugin.Scope) error {
+			sc.OnDispose(func() {
+				// Corrupt stambha.json without even needing a process record must fail closed.
+				stambhaDir := filepath.Join(cfg.XDGDataDir(), "stambha", "vms", "corrupt-stambha")
+				_ = os.MkdirAll(stambhaDir, 0o755)
+				_ = os.WriteFile(filepath.Join(stambhaDir, "stambha.json"), []byte("{corrupt"), 0o600)
+			})
+			return nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mgr.Registry().Reconcile(context.Background())
+	a.mu.Lock()
+	a.pluginMgr = mgr
+	a.mu.Unlock()
+
+	err = a.migrateDataRoot(target, func(context.Context, string, string) error {
+		t.Fatal("Relocate must not run when a Stambha VM profile is unreadable/corrupt in Phase 3")
+		return nil
+	})
+	var coded *i18n.CodedError
+	if !errors.As(err, &coded) || coded.Code != "E_DATAROOT_BUSY_VMS" {
+		t.Fatalf("migrateDataRoot err = %v, want E_DATAROOT_BUSY_VMS", err)
+	}
+}

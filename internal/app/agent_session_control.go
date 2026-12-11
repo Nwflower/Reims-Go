@@ -154,24 +154,32 @@ func (a *App) endAgentSession(mgr *plugin.Manager, pluginID, vmKey, reason strin
 	}
 	delete(a.sessions.active, vmKey)
 	completed := strings.EqualFold(strings.TrimSpace(sess.status), "completed")
+	if sess.ephemeralGrant {
+		a.deleteEphemeralVMAccessTokenLocked(sess.pluginID, vmKey, sess.ephemeralToken)
+	}
 	a.sessions.mu.Unlock()
 
+	a.finalizeEndedAgentSession(mgr, sess, vmKey, reason, completed)
+}
+
+func (a *App) finalizeEndedAgentSession(mgr *plugin.Manager, sess *agentSession, vmKey, reason string, completed bool) {
 	sess.cancel()
-	if sess.ephemeralGrant {
-		a.revokeEphemeralVMAccess(sess.pluginID, vmKey)
-	}
 	if mgr == nil {
 		a.mu.Lock()
 		mgr = a.pluginMgr
 		a.mu.Unlock()
 	}
-	if mgr != nil && sess.secretSetting != "" && (!completed || !sess.saveUnlockCredential) {
+	if mgr != nil && sess.secretSetting != "" && (!completed || !sess.saveUnlockCredential) && !a.hasActiveAgentSession(vmKey) {
 		_ = mgr.SetSettings(sess.pluginID, vmKey, map[string]any{sess.secretSetting: ""})
 	}
-	if reason == "confirmation_denied" || reason == "permission_denied" {
-		a.revokeApprovedProtectedPhaseForPluginVM(sess.pluginID, vmKey, reason)
-	} else {
-		a.revokeProtectedPhaseForPluginVM(sess.pluginID, vmKey, reason)
+	if sess.phaseToken != 0 {
+		a.revokeProtectedPhaseGuarded(mgr, sess.pluginID, vmKey, reason, sess.phaseToken, nil)
+	} else if !a.hasActiveAgentSessionOwnedBy(vmKey, sess.pluginID) {
+		if reason == "confirmation_denied" || reason == "permission_denied" {
+			a.revokeApprovedProtectedPhaseForPluginVM(sess.pluginID, vmKey, reason)
+		} else {
+			a.revokeProtectedPhaseForPluginVM(sess.pluginID, vmKey, reason)
+		}
 	}
 	handOffToGuide := a.prepareInstallGuideRestoreAfterSession(sess, completed)
 
@@ -287,57 +295,7 @@ func (a *App) stopAgentSessionsForInactivePlugins(mgr *plugin.Manager) {
 // the VM, revokes protected-phase authorization, notifies the plugin via
 // `session/stopped`, and tears down the VM-window overlay.
 func (a *App) StopAgentSession(driverID, name string) error {
-	key := vmKeyForDriver(driverID, name)
-	a.sessions.mu.Lock()
-	sess := a.sessions.active[key]
-	if sess != nil {
-		delete(a.sessions.active, key)
-	}
-	completedEnt, hadCompleted := a.sessions.completedOverlays[key]
-	delete(a.sessions.completedOverlays, key)
-	ov := a.sessions.overlay
-	a.sessions.mu.Unlock()
-
-	a.revokeProtectedPhaseForVM(key, "user_stopped")
-	if ov != nil {
-		ov.Remove(key)
-	}
-	a.syncTakeoverTargets()
-
-	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
-
-	restoreGuide := false
-	if sess != nil {
-		sess.cancel()
-		if sess.ephemeralGrant {
-			a.revokeEphemeralVMAccess(sess.pluginID, key)
-		}
-		if mgr != nil {
-			if sess.secretSetting != "" {
-				_ = mgr.SetSettings(sess.pluginID, key, map[string]any{sess.secretSetting: ""})
-			}
-			mgr.NotifySidecar(sess.pluginID, "session/stopped", map[string]any{
-				"vm":     key,
-				"reason": "user_stopped",
-			})
-			if mgr.Broker() != nil {
-				mgr.Broker().Audit(sess.pluginID, "SESSION_STOP", key)
-			}
-		}
-		if a.prepareInstallGuideRestoreAfterSession(sess, false) || isMacOSDriverID(sess.driverID) {
-			restoreGuide = true
-		}
-	} else if hadCompleted && completedEnt.vmName != "" && isMacOSDriverID(completedEnt.driverID) {
-		a.markInstallGuideRecheck(completedEnt.vmName)
-		restoreGuide = true
-	}
-	if restoreGuide {
-		a.wakePoll()
-	}
-	a.emitStateChangedEvent()
-	return nil
+	return a.stopAgentSessionGuarded(nil, driverID, name, nil)
 }
 
 // PauseAgentSession pauses an active Agent/auto-install session on the VM,

@@ -166,7 +166,7 @@ func (a *App) handleControlAutoInstall(ctx context.Context, message json.RawMess
 		if strings.TrimSpace(req.VMName) == "" {
 			return nil, errors.New("vm name is required for auto-install stop")
 		}
-		if err = a.StopAutoInstall(req.PluginID, req.DriverID, req.VMName); err == nil {
+		if err = a.stopAutoInstallFromControl(ctx, req.PluginID, req.DriverID, req.VMName); err == nil {
 			res = map[string]any{"ok": true}
 		}
 	case "diagnostic":

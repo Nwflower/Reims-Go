@@ -57,39 +57,6 @@ type ConfirmResolution struct {
 	Reason          string `json:"reason,omitempty"`
 }
 
-type phaseGrantKey struct {
-	pluginID string
-	vmKey    string
-}
-
-type protectedPhaseGrant struct {
-	token          uint64
-	pluginID       string
-	vmKey          string
-	phase          string
-	grantedAt      time.Time
-	expiresAt      time.Time
-	untilPhaseExit bool
-	denied         bool
-}
-
-func (g protectedPhaseGrant) isActive(now time.Time) bool {
-	if g.denied {
-		return false
-	}
-	if g.untilPhaseExit {
-		return true
-	}
-	return !g.expiresAt.IsZero() && now.Before(g.expiresAt)
-}
-
-func (g protectedPhaseGrant) isDeniedActive(now time.Time) bool {
-	if !g.denied {
-		return false
-	}
-	return g.expiresAt.IsZero() || now.Before(g.expiresAt)
-}
-
 func (g protectedPhaseGrant) remainingSeconds(now time.Time) int {
 	if !g.isActive(now) || g.untilPhaseExit {
 		return 0
@@ -351,12 +318,15 @@ func (a *App) recordProtectedPhaseGrant(broker *plugin.Broker, pluginID, vmKey, 
 		grant.expiresAt = now.Add(normalizeGrantDuration(durationMinutes))
 	}
 	a.confirm.mu.Lock()
+	a.mu.Lock()
+	grant.controlGen = a.shell.controlGen
 	a.confirm.grantSeq++
 	grant.token = a.confirm.grantSeq
 	if a.confirm.protectedPhaseGrants == nil {
 		a.confirm.protectedPhaseGrants = map[phaseGrantKey]protectedPhaseGrant{}
 	}
 	a.confirm.protectedPhaseGrants[phaseGrantKey{pluginID: pluginID, vmKey: vmKey}] = grant
+	a.mu.Unlock()
 	a.confirm.mu.Unlock()
 	if broker != nil {
 		scope := fmt.Sprintf("%s:%dm", phase, durationMinutes)
@@ -371,17 +341,23 @@ func (a *App) recordProtectedPhaseGrant(broker *plugin.Broker, pluginID, vmKey, 
 func (a *App) recordProtectedPhaseDenial(mgr *plugin.Manager, broker *plugin.Broker, pluginID, vmKey, vmName, phase string) {
 	now := time.Now()
 	a.confirm.mu.Lock()
+	a.mu.Lock()
+	curGen := a.shell.controlGen
+	a.confirm.grantSeq++
 	if a.confirm.protectedPhaseGrants == nil {
 		a.confirm.protectedPhaseGrants = map[phaseGrantKey]protectedPhaseGrant{}
 	}
 	a.confirm.protectedPhaseGrants[phaseGrantKey{pluginID: pluginID, vmKey: vmKey}] = protectedPhaseGrant{
-		pluginID:  pluginID,
-		vmKey:     vmKey,
-		phase:     phase,
-		grantedAt: now,
-		expiresAt: now.Add(protectedPhaseDenialCooldown),
-		denied:    true,
+		token:      a.confirm.grantSeq,
+		controlGen: curGen,
+		pluginID:   pluginID,
+		vmKey:      vmKey,
+		phase:      phase,
+		grantedAt:  now,
+		expiresAt:  now.Add(protectedPhaseDenialCooldown),
+		denied:     true,
 	}
+	a.mu.Unlock()
 	a.confirm.mu.Unlock()
 	if broker != nil {
 		broker.Audit(pluginID, "PHASE_AUTH_DENIED", vmKey+" "+phase)
@@ -409,8 +385,15 @@ func (a *App) lookupProtectedPhaseGrant(pluginID, vmKey string) (protectedPhaseG
 	key := phaseGrantKey{pluginID: pluginID, vmKey: vmKey}
 	a.confirm.mu.Lock()
 	defer a.confirm.mu.Unlock()
+	a.mu.Lock()
+	curGen := a.shell.controlGen
+	a.mu.Unlock()
 	g, ok := a.confirm.protectedPhaseGrants[key]
 	if !ok {
+		return protectedPhaseGrant{}, false
+	}
+	if g.controlGen != curGen {
+		delete(a.confirm.protectedPhaseGrants, key)
 		return protectedPhaseGrant{}, false
 	}
 	if g.denied && !g.isDeniedActive(now) {
@@ -548,8 +531,14 @@ func (a *App) authorizeProtectedPhase(ctx context.Context, mgr *plugin.Manager, 
 	now := time.Now()
 	key := phaseGrantKey{pluginID: pluginID, vmKey: vmKeyStr}
 	a.confirm.mu.Lock()
+	a.mu.Lock()
+	curGen := a.shell.controlGen
+	a.mu.Unlock()
 	g, exists := a.confirm.protectedPhaseGrants[key]
-	if exists && g.denied && !g.isDeniedActive(now) {
+	if exists && g.controlGen != curGen {
+		delete(a.confirm.protectedPhaseGrants, key)
+		exists = false
+	} else if exists && g.denied && !g.isDeniedActive(now) {
 		delete(a.confirm.protectedPhaseGrants, key)
 		exists = false
 	} else if exists && !g.denied && !g.isActive(now) {

@@ -318,15 +318,66 @@ func (d *StambhaDriver) List(ctx context.Context) ([]driver.VMInfo, error) {
 }
 
 // Inventory lists registered Stambha VMs under dataRoot (including their live
-// process state) even when the Stambha driver plugin is inactive.
+// process state) even when the Stambha driver plugin is inactive. Unlike List,
+// a registered directory whose profile cannot be read still inspects
+// stambha-process.json and reports running/broken so safety checks (such as
+// data-root migration) fail closed rather than silently skipping the VM.
 func Inventory(dataRoot string) ([]driver.VMInfo, error) {
 	if strings.TrimSpace(dataRoot) == "" {
 		return nil, nil
 	}
-	d := NewStambhaDriver(func() config.Config {
-		return config.Config{DataRoot: dataRoot}
-	}, driver.ConsoleFrameImages{})
-	return d.List(context.Background())
+	cfg := config.Config{DataRoot: dataRoot}
+	root := stambhaRoot(cfg)
+	items, err := os.ReadDir(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	d := NewStambhaDriver(func() config.Config { return cfg }, driver.ConsoleFrameImages{})
+	ctx := context.Background()
+	var found []driver.VMInfo
+	for _, item := range items {
+		if !item.IsDir() {
+			continue
+		}
+		if info, showErr := d.Show(ctx, item.Name()); showErr == nil {
+			found = append(found, info)
+			continue
+		}
+		dir := filepath.Join(root, item.Name())
+		proc, procErr := stambhaLiveProcess(dir)
+		if procErr == nil && proc.PID != 0 {
+			pid := proc.PID
+			found = append(found, driver.VMInfo{
+				Name:      item.Name(),
+				DriverID:  StambhaDriverID,
+				State:     "running",
+				PID:       &pid,
+				Directory: dir,
+			})
+			continue
+		}
+		if procErr != nil || stambhaHasMarkerFile(dir) {
+			found = append(found, driver.VMInfo{
+				Name:      item.Name(),
+				DriverID:  StambhaDriverID,
+				State:     "broken",
+				Directory: dir,
+			})
+		}
+	}
+	return found, nil
+}
+
+func stambhaHasMarkerFile(dir string) bool {
+	for _, name := range []string{stambhaProfileName, stambhaProcessRecord} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err == nil || !errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+	}
+	return false
 }
 
 func (d *StambhaDriver) Show(_ context.Context, name string) (driver.VMInfo, error) {

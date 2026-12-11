@@ -29,6 +29,7 @@ const (
 	StambhaRuntimeKind     = rt.StambhaKind
 	stambhaAPI             = "0.1.0"
 	stambhaProfileName     = "stambha.json"
+	stambhaProcessRecord   = "stambha-process.json"
 	stambhaHostedReimsBase = "0x300000000"
 	stambhaHostedReimsIRQ  = "auto"
 	stambhaHostedIRQMode   = "poll"

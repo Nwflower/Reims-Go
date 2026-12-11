@@ -152,8 +152,13 @@ func (a *App) migrateDataRoot(dir string, syncPolicy func(context.Context, strin
 			if _, err := a.verifyStoppedVMsWithService(ctx, loc, svc); err != nil {
 				return err
 			}
-		} else if err := a.checkLiveMacOSVMsStopped(ctx, loc, &prev, phase1VMs); err != nil {
-			return err
+		} else {
+			if err := a.checkLiveMacOSVMsStopped(ctx, loc, &prev, phase1VMs); err != nil {
+				return err
+			}
+			if err := a.checkExternalDriversStopped(ctx, loc, &prev); err != nil {
+				return err
+			}
 		}
 		var moveErr error
 		switched, moveErr = datamigrate.Relocate(prev.DataRoot, dir, func() error {

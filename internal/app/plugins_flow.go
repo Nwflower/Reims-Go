@@ -282,6 +282,15 @@ func (a *App) shutdownPluginsLocked() {
 	a.shell.runtimeKinds = nil
 	a.bumpControlGenLocked()
 	a.mu.Unlock()
+	// Wipe in-memory ephemeral and protected-phase grants belonging to the
+	// outgoing plugin generation so orphaned pre-session grants never leak
+	// across a plugin/data-root reload.
+	a.sessions.mu.Lock()
+	a.sessions.ephemeralVMAccess = nil
+	a.sessions.mu.Unlock()
+	a.confirm.mu.Lock()
+	a.confirm.protectedPhaseGrants = nil
+	a.confirm.mu.Unlock()
 	i18n.SetPluginCatalogs(nil)
 	if mgr != nil {
 		mgr.Close()

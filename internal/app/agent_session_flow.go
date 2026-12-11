@@ -37,7 +37,10 @@ type agentSession struct {
 	takeoverUntil          time.Time
 	startedAt              time.Time
 	unboundSince           time.Time
+	controlGen             uint64
 	ephemeralGrant         bool
+	ephemeralToken         uint64
+	phaseToken             uint64
 	isAutoInstall          bool
 	autoInstallMode        string
 	secretSetting          string
@@ -302,8 +305,9 @@ func (a *App) startAutoInstallSessionWatch(vmKey, pluginID string) (context.Cont
 		return nil, 0, false
 	}
 	prevCancel = sess.watchCancel
-	sess.watchGen++
-	gen := sess.watchGen
+	a.sessions.nextWatchID++
+	gen := a.sessions.nextWatchID
+	sess.watchGen = gen
 	wctx, wcancel := context.WithCancel(sess.ctx)
 	sess.watchCancel = wcancel
 	a.sessions.mu.Unlock()
@@ -345,10 +349,21 @@ func (a *App) beginAgentSession(mgr *plugin.Manager, pluginID string, vm driver.
 		ephemeralGrant bool
 		secretSetting  string
 	}
+	var phaseToken uint64
+	if g, ok := a.lookupProtectedPhaseGrant(pluginID, key); ok {
+		phaseToken = g.token
+	}
 	var prevSnap *replacedSessionSnapshot
 	a.sessions.mu.Lock()
-	if a.sessions.ephemeralVMAccess != nil && a.sessions.ephemeralVMAccess[pluginID][key] != 0 {
-		ephemeral = true
+	a.mu.Lock()
+	curGen := a.shell.controlGen
+	a.mu.Unlock()
+	var ephemeralToken uint64
+	if a.sessions.ephemeralVMAccess != nil {
+		if g, ok := a.sessions.ephemeralVMAccess[pluginID][key]; ok && g.controlGen == curGen {
+			ephemeral = true
+			ephemeralToken = g.token
+		}
 	}
 	if a.sessions.active == nil {
 		a.sessions.active = map[string]*agentSession{}
@@ -368,6 +383,13 @@ func (a *App) beginAgentSession(mgr *plugin.Manager, pluginID string, vm driver.
 			if ephemeral {
 				existing.ephemeralGrant = true
 			}
+			if ephemeralToken != 0 {
+				existing.ephemeralToken = ephemeralToken
+			}
+			if phaseToken != 0 {
+				existing.phaseToken = phaseToken
+			}
+			existing.controlGen = curGen
 			if vm.Directory != "" && existing.vmDir == "" {
 				existing.vmDir = vm.Directory
 			}
@@ -419,7 +441,10 @@ func (a *App) beginAgentSession(mgr *plugin.Manager, pluginID string, vm driver.
 		takeoverPolicy: takeoverPolicy,
 		startedAt:      now,
 		unboundSince:   now,
+		controlGen:     curGen,
 		ephemeralGrant: ephemeral,
+		ephemeralToken: ephemeralToken,
+		phaseToken:     phaseToken,
 		isAutoInstall:  isAuto,
 		ctx:            sctx,
 		cancel:         cancel,
@@ -515,7 +540,10 @@ func (a *App) hasActiveAgentSession(vmKey string) bool {
 
 func (a *App) grantEphemeralVMAccess(pluginID, vmKey string) {
 	a.sessions.mu.Lock()
-	a.writeEphemeralVMAccessLocked(pluginID, vmKey)
+	a.mu.Lock()
+	curGen := a.shell.controlGen
+	a.writeEphemeralVMAccessLocked(pluginID, vmKey, curGen)
+	a.mu.Unlock()
 	a.sessions.mu.Unlock()
 }
 
@@ -528,22 +556,49 @@ func (a *App) revokeEphemeralVMAccess(pluginID, vmKey string) {
 func (a *App) hasEphemeralVMAccess(pluginID, vmKey string) bool {
 	a.sessions.mu.Lock()
 	defer a.sessions.mu.Unlock()
-	return a.sessions.ephemeralVMAccess != nil && a.sessions.ephemeralVMAccess[pluginID][vmKey] != 0
+	m := a.sessions.ephemeralVMAccess[pluginID]
+	if m == nil {
+		return false
+	}
+	g, ok := m[vmKey]
+	if !ok {
+		return false
+	}
+	a.mu.Lock()
+	curGen := a.shell.controlGen
+	a.mu.Unlock()
+	if g.controlGen != curGen {
+		delete(m, vmKey)
+		if len(m) == 0 {
+			delete(a.sessions.ephemeralVMAccess, pluginID)
+		}
+		return false
+	}
+	return true
 }
 
 // syncAutoInstallSessionProgress mirrors stage/message updates returned by
 // autoinstall/status into the live Agent session so the VM overlay always
 // reflects the latest step even if the plugin did not emit a separate push.
 func (a *App) syncAutoInstallSessionProgress(vmKey, pluginID, stage, message string) {
+	a.syncAutoInstallSessionProgressForWatch(vmKey, pluginID, 0, stage, message)
+}
+
+// syncAutoInstallSessionProgressForWatch atomically verifies watchID (when
+// non-zero) and updates stage/message inside the same sessions.mu critical
+// section so a stale watcher can never overwrite a replacement session.
+func (a *App) syncAutoInstallSessionProgressForWatch(vmKey, pluginID string, watchID uint64, stage, message string) bool {
 	stage = strings.TrimSpace(stage)
 	message = strings.TrimSpace(message)
 	if vmKey == "" || (stage == "" && message == "") {
-		return
+		return false
 	}
+	matched := false
 	changed := false
 	a.sessions.mu.Lock()
 	sess := a.sessions.active[vmKey]
-	if sess != nil && (pluginID == "" || sess.pluginID == pluginID) {
+	if sess != nil && (pluginID == "" || sess.pluginID == pluginID) && (watchID == 0 || sess.watchGen == watchID) {
+		matched = true
 		if sess.isAutoInstall && sess.autoInstallMode == "recovery_only" && stage == "stage5_setup_assistant" {
 			stage = "stage5_wait_reboot"
 		}
@@ -560,6 +615,7 @@ func (a *App) syncAutoInstallSessionProgress(vmKey, pluginID, stage, message str
 	if changed {
 		a.refreshAgentSessionVisuals(vmKey)
 	}
+	return matched
 }
 
 func (a *App) emitStateChangedEvent() {

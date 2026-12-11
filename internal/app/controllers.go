@@ -136,6 +136,11 @@ type confirmController struct {
 	lastVMPhases           map[string]string
 }
 
+type ephemeralAccessGrant struct {
+	token      uint64
+	controlGen uint64
+}
+
 // agentSessionController owns active AI agent sessions, physical input takeover
 // monitoring, and the Win32 session overlay (agent_session_flow.go).
 // Zero-value safe.
@@ -143,8 +148,9 @@ type agentSessionController struct {
 	mu                sync.Mutex
 	active            map[string]*agentSession
 	completedOverlays map[string]completedOverlayEntry
+	nextWatchID       uint64
 	ephemeralSeq      uint64
-	ephemeralVMAccess map[string]map[string]uint64
+	ephemeralVMAccess map[string]map[string]ephemeralAccessGrant
 	takeoverMon       *host.TakeoverMonitor
 	overlay           *sessionoverlay.Manager
 	shuttingDown      bool

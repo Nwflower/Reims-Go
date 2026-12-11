@@ -50,10 +50,7 @@ type AutoInstallStartRequest struct {
 // ListAutoInstallers returns enabled auto-installer plugins matching guestFamily
 // (or all enabled providers when guestFamily is empty). Disabling a plugin
 // immediately removes it from this list so the UI leaves zero residue.
-func (a *App) ListAutoInstallers(guestFamily string) []AutoInstallerProviderView {
-	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
+func (a *App) listAutoInstallersFrom(mgr *plugin.Manager, guestFamily string) []AutoInstallerProviderView {
 	if mgr == nil || mgr.Registry() == nil {
 		return nil
 	}
@@ -75,30 +72,45 @@ func (a *App) ListAutoInstallers(guestFamily string) []AutoInstallerProviderView
 	return out
 }
 
+func (a *App) ListAutoInstallers(guestFamily string) []AutoInstallerProviderView {
+	a.mu.Lock()
+	mgr := a.pluginMgr
+	a.mu.Unlock()
+	return a.listAutoInstallersFrom(mgr, guestFamily)
+}
+
+func (a *App) resolveAutoInstallerProviderFrom(mgr *plugin.Manager, pluginID, guestFamily string) (AutoInstallerProviderView, error) {
+	if mgr == nil || mgr.Registry() == nil {
+		return AutoInstallerProviderView{}, errors.New("plugin manager is unavailable")
+	}
+	providers := a.listAutoInstallersFrom(mgr, guestFamily)
+	if len(providers) == 0 && guestFamily != "" {
+		providers = a.listAutoInstallersFrom(mgr, "")
+	}
+	if len(providers) == 0 {
+		return AutoInstallerProviderView{}, errors.New("no enabled auto-installer plugin is available")
+	}
+	pid := strings.TrimSpace(pluginID)
+	if pid == "" {
+		return providers[0], nil
+	}
+	for _, p := range providers {
+		if p.PluginID == pid {
+			return p, nil
+		}
+	}
+	return AutoInstallerProviderView{}, fmt.Errorf("auto-installer plugin %q is not enabled", pid)
+}
+
 func (a *App) resolveAutoInstallerProvider(pluginID, guestFamily string) (*plugin.Manager, AutoInstallerProviderView, error) {
 	a.mu.Lock()
 	mgr := a.pluginMgr
 	a.mu.Unlock()
-	if mgr == nil || mgr.Registry() == nil {
-		return nil, AutoInstallerProviderView{}, errors.New("plugin manager is unavailable")
+	p, err := a.resolveAutoInstallerProviderFrom(mgr, pluginID, guestFamily)
+	if err != nil {
+		return nil, AutoInstallerProviderView{}, err
 	}
-	providers := a.ListAutoInstallers(guestFamily)
-	if len(providers) == 0 && guestFamily != "" {
-		providers = a.ListAutoInstallers("")
-	}
-	if len(providers) == 0 {
-		return nil, AutoInstallerProviderView{}, errors.New("no enabled auto-installer plugin is available")
-	}
-	pid := strings.TrimSpace(pluginID)
-	if pid == "" {
-		return mgr, providers[0], nil
-	}
-	for _, p := range providers {
-		if p.PluginID == pid {
-			return mgr, p, nil
-		}
-	}
-	return nil, AutoInstallerProviderView{}, fmt.Errorf("auto-installer plugin %q is not enabled", pid)
+	return mgr, p, nil
 }
 
 func validatePluginSecretSetting(mgr *plugin.Manager, pluginID, settingKey string) error {
@@ -345,25 +357,13 @@ func (a *App) watchAutoInstallSession(watchCtx context.Context, watchGen uint64,
 	if watchCtx != nil {
 		watchDone = watchCtx.Done()
 	}
-	cleanupSecret := func(completed bool) {
-		if secretSetting != "" && (clearSecret || !completed) {
-			_ = mgr.SetSettings(pluginID, vmKeyStr, map[string]any{secretSetting: ""})
-		}
-	}
 	consecutiveErrs := 0
 	for {
 		select {
 		case <-watchDone:
 			return
 		case <-timeout.C:
-			if !a.isCurrentAutoInstallSessionWatch(vmKeyStr, pluginID, watchGen) {
-				return
-			}
-			cleanupSecret(false)
-			a.revokeEphemeralVMAccess(pluginID, vmKeyStr)
-			if a.isCurrentAutoInstallSessionWatch(vmKeyStr, pluginID, watchGen) {
-				a.endAgentSession(mgr, pluginID, vmKeyStr, "timeout")
-			}
+			a.finishAutoInstallSessionForWatch(mgr, pluginID, vmKeyStr, watchGen, secretSetting, clearSecret, "", "", "timeout", false)
 			return
 		case <-ticker.C:
 			if !a.isCurrentAutoInstallSessionWatch(vmKeyStr, pluginID, watchGen) {
@@ -388,31 +388,18 @@ func (a *App) watchAutoInstallSession(watchCtx context.Context, watchGen uint64,
 			} else {
 				consecutiveErrs = 0
 				if st.Stage != "" || st.Message != "" {
-					a.syncAutoInstallSessionProgress(vmKeyStr, pluginID, st.Stage, st.Message)
+					if !a.syncAutoInstallSessionProgressForWatch(vmKeyStr, pluginID, watchGen, st.Stage, st.Message) {
+						return
+					}
 				}
 			}
 			if err != nil || st.Status == "completed" || st.Status == "stopped" || st.Status == "failed" || st.Status == "idle" {
-				if !a.isCurrentAutoInstallSessionWatch(vmKeyStr, pluginID, watchGen) {
-					return
-				}
 				completed := err == nil && st.Status == "completed"
-				cleanupSecret(completed)
-				a.revokeEphemeralVMAccess(pluginID, vmKeyStr)
-				if a.isCurrentAutoInstallSessionWatch(vmKeyStr, pluginID, watchGen) {
-					status := strings.TrimSpace(st.Status)
-					if err != nil || status == "" || status == "idle" {
-						status = "failed"
-					}
-					a.sessions.mu.Lock()
-					if sess := a.sessions.active[vmKeyStr]; sess != nil && sess.pluginID == pluginID && sess.watchGen == watchGen {
-						sess.status = status
-						if strings.TrimSpace(st.Message) != "" {
-							sess.message = strings.TrimSpace(st.Message)
-						}
-					}
-					a.sessions.mu.Unlock()
-					a.endAgentSession(mgr, pluginID, vmKeyStr, "autoinstall_"+status)
+				status := strings.TrimSpace(st.Status)
+				if err != nil || status == "" || status == "idle" {
+					status = "failed"
 				}
+				a.finishAutoInstallSessionForWatch(mgr, pluginID, vmKeyStr, watchGen, secretSetting, clearSecret, status, st.Message, "autoinstall_"+status, completed)
 				return
 			}
 		}
@@ -631,7 +618,7 @@ func (a *App) resumeAutoInstall(ctx context.Context, pluginID, driverID, vmName 
 		if validatePluginSecretSetting(mgr, provider.PluginID, secretKey) != nil {
 			secretKey = ""
 		}
-		watchCtx, watchGen, ok, berr := a.beginAutoInstallResumedSessionGuarded(mgr, provider.PluginID, resumeVM, provider.Title, stage, secretKey, saveUnlock, guard)
+		watchCtx, watchGen, ok, berr := a.beginAutoInstallResumedSessionGuarded(mgr, provider.PluginID, resumeVM, provider.Title, stage, secretKey, saveUnlock, ephemeralToken, phaseToken, guard)
 		if berr != nil {
 			return nil, berr
 		}

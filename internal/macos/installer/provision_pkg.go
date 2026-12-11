@@ -36,9 +36,10 @@ const (
 )
 
 var (
-	provisionAccountRE     = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
-	errProvisionSymlink    = errors.New("provisioning entry is a symbolic link")
-	errProvisionNotRegular = errors.New("provisioning entry is not a regular file")
+	provisionAccountRE        = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+	errProvisionSymlink       = errors.New("provisioning entry is a symbolic link")
+	errProvisionStagedHandled = errors.New("staged provisioning entry already handled")
+	errProvisionNotRegular    = errors.New("provisioning entry is not a regular file")
 )
 
 // ProvisionGuestToolFile holds one Guest Tools file bundled into REIMSPROV and
@@ -205,6 +206,13 @@ func HasProvisionWipePending(vmDir string) bool {
 	return provisionMarkerExists(vmDir, provisionWipePendingFilename) || hasStaleStagedProvisionFiles(vmDir)
 }
 
+// HasUnwipedProvisionMedia reports whether vmDir still holds any regular
+// provisioning image file (either the original filename or an interrupted Unix
+// staged wipe file) that must not be unlinked without zero-overwriting first.
+func HasUnwipedProvisionMedia(vmDir string) bool {
+	return HasProvisionImage(vmDir) || hasStaleStagedProvisionFiles(vmDir)
+}
+
 // WriteProvisionReadyMarker records that REIMS_PROVISION_BOOT_OK was observed
 // on the serial console so the status persists across reboots and app restarts
 // until finish_install completes.
@@ -271,9 +279,9 @@ func SecureRemoveProvisionImage(vmDir string) error {
 
 	f, st, stagedName, err := openProvisionRegularForWipe(root, vmDir, ProvisionImageFilename)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, errProvisionStagedHandled) {
 			if staleErr != nil {
-				writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
+				_ = writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
 				return staleErr
 			}
 			removeProvisionMarkerInRoot(root, provisionWipePendingFilename)
@@ -282,17 +290,17 @@ func SecureRemoveProvisionImage(vmDir string) error {
 		if errors.Is(err, errProvisionSymlink) {
 			// Unlink symlinked provision image entries without following them.
 			if rerr := root.Remove(ProvisionImageFilename); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
-				writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
+				_ = writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
 				return errors.Join(staleErr, rerr)
 			}
 			if staleErr != nil {
-				writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
+				_ = writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
 				return staleErr
 			}
 			removeProvisionMarkerInRoot(root, provisionWipePendingFilename)
 			return nil
 		}
-		writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
+		_ = writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
 		if errors.Is(err, errProvisionNotRegular) {
 			return errors.Join(staleErr, fmt.Errorf("refusing to wipe non-regular provisioning image %s", p))
 		}
@@ -304,15 +312,15 @@ func SecureRemoveProvisionImage(vmDir string) error {
 		abortWipeProvisionFile(root, f, stagedName, ProvisionImageFilename)
 		// Refuse to unlink an unwiped credential image; mark wipe-pending
 		// so the next cold start retries full overwrite before deletion.
-		writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
+		_ = writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
 		return errors.Join(staleErr, wipeErr)
 	}
 	if err := removeWipedProvisionFile(root, f, st, stagedName); err != nil && !errors.Is(err, os.ErrNotExist) {
-		writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
+		_ = writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
 		return errors.Join(staleErr, err)
 	}
 	if staleErr != nil {
-		writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
+		_ = writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
 		return staleErr
 	}
 	removeProvisionMarkerInRoot(root, provisionWipePendingFilename)

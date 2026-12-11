@@ -4,6 +4,7 @@ package installer
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"unsafe"
@@ -143,9 +144,10 @@ func openProvisionRegularForWipe(root *os.Root, vmDir, name string) (*os.File, o
 				return nil, nil, "", errProvisionNotRegular
 			}
 			// The entry still exists in the pinned root handle (for example if
-			// vmDir was concurrently renamed after resolving its path); never
-			// map CreateFile's path-not-found error to os.ErrNotExist.
-			return nil, nil, "", err
+			// vmDir was concurrently renamed after resolving its path); return
+			// an error that does NOT unwrap to os.ErrNotExist so the caller
+			// preserves the wipe-pending marker instead of treating it as gone.
+			return nil, nil, "", fmt.Errorf("provisioning image exists in pinned directory but path open failed: %v", err)
 		} else if errors.Is(lerr, os.ErrNotExist) {
 			return nil, nil, "", os.ErrNotExist
 		}

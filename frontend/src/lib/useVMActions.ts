@@ -56,7 +56,7 @@ export function useVMActions(opts: {
   findVM: (ref: string | null | undefined) => VMListItem | undefined
   setSelected: (id: string) => void
   setDetail: (detail: VMDetail | null) => void
-  refresh: (reloadDetail?: boolean) => Promise<void>
+  refresh: (reloadDetail?: boolean) => Promise<AppState | null | void>
   pushToast: (toast: ToastInput) => void
   fail: (title: string, error: unknown) => void
 }) {
@@ -310,17 +310,10 @@ export function useVMActions(opts: {
       return
     }
     void refresh()
-      .then(() => {
+      .then((freshState) => {
         if (req !== settingsReqRef.current) return
-        const refreshed = findTargetVM(vmsRef.current)
-        if (refreshed) {
-          openForResolved(refreshed, req)
-          return
-        }
-        return api.GetState().then((s) => {
-          if (req !== settingsReqRef.current) return
-          openForResolved(findTargetVM(s?.vms ?? []), req)
-        })
+        const refreshed = findTargetVM(freshState?.vms ?? vmsRef.current)
+        openForResolved(refreshed, req)
       })
       .catch((e) => {
         if (req === settingsReqRef.current) {

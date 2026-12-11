@@ -29,7 +29,7 @@ export function useCreateVMFlow(opts: {
   setSelected: (id: string) => void
   openVMSettings: (ref: string) => void
   onTrackPendingCreate?: (name: string) => void
-  refresh: (reloadDetail?: boolean) => Promise<void>
+  refresh: (reloadDetail?: boolean) => Promise<unknown>
   pushToast: (toast: ToastInput) => void
   fail: (title: string, error: unknown) => void
 }) {

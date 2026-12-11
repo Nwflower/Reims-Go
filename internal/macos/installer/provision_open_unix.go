@@ -102,7 +102,9 @@ func openProvisionRegularForWipe(root *os.Root, vmDir, name string) (*os.File, o
 
 	// Atomically move the provisioning image to a unique private sibling name
 	// before wiping so cleanup can never unlink a replacement image published
-	// concurrently under the original name.
+	// concurrently under the original name. If wiping fails, leave the entry
+	// staged (never Renameat back over the original name) so cold-start
+	// recovery finishes wiping it without risking overwriting a newer image.
 	staged := uniqueWipeStagingName()
 	if err := unix.Renameat(dirFD, name, dirFD, staged); err != nil {
 		if errors.Is(err, unix.ENOENT) {
@@ -110,19 +112,17 @@ func openProvisionRegularForWipe(root *os.Root, vmDir, name string) (*os.File, o
 		}
 		return nil, nil, "", err
 	}
-	restoreIfAbsent := func() {
-		if _, err := root.Lstat(name); errors.Is(err, os.ErrNotExist) {
-			_ = unix.Renameat(dirFD, staged, dirFD, name)
-		}
-	}
 
 	f, st, err := openStagedRegularNoFollow(dirFD, vmDir, staged)
 	if err != nil {
 		if errors.Is(err, errProvisionSymlink) {
-			_ = unix.Unlinkat(dirFD, staged, 0)
-			return nil, nil, "", errProvisionSymlink
+			if uerr := unix.Unlinkat(dirFD, staged, 0); uerr != nil && !errors.Is(uerr, unix.ENOENT) {
+				return nil, nil, "", uerr
+			}
+			// Staged symlink was already unlinked; never touch whatever may
+			// now occupy the original filename.
+			return nil, nil, "", errProvisionStagedHandled
 		}
-		restoreIfAbsent()
 		return nil, nil, "", err
 	}
 	return f, st, staged, nil
@@ -176,6 +176,24 @@ func wipeStaleStagedProvisionFiles(root *os.Root, vmDir string) error {
 		if !strings.HasPrefix(name, unixWipeStagingPrefix) {
 			continue
 		}
+		// Pre-check entry type without following links so a mode-000 non-regular
+		// entry (e.g. unreadable FIFO) does not fail with EACCES on open and
+		// wedge cleanup; openStagedRegularNoFollow still enforces handle checks.
+		linfo, lerr := root.Lstat(name)
+		if errors.Is(lerr, os.ErrNotExist) {
+			continue
+		}
+		if lerr == nil {
+			if linfo.Mode()&os.ModeSymlink != 0 {
+				if uerr := unix.Unlinkat(dirFD, name, 0); uerr != nil && !errors.Is(uerr, unix.ENOENT) {
+					errs = append(errs, uerr)
+				}
+				continue
+			}
+			if !linfo.Mode().IsRegular() {
+				continue
+			}
+		}
 		f, st, oerr := openStagedRegularNoFollow(dirFD, vmDir, name)
 		if errors.Is(oerr, os.ErrNotExist) {
 			continue
@@ -208,20 +226,12 @@ func wipeStaleStagedProvisionFiles(root *os.Root, vmDir string) error {
 	return errors.Join(errs...)
 }
 
-func abortWipeProvisionFile(root *os.Root, f *os.File, stagedName, origName string) {
+func abortWipeProvisionFile(_ *os.Root, f *os.File, _, _ string) {
+	// Leave the staged file in place rather than renaming back over the
+	// original filename; HasProvisionWipePending and wipeStaleStagedProvisionFiles
+	// will finish wiping it on retry without risking overwriting a newer image.
 	if f != nil {
 		_ = f.Close()
-	}
-	if stagedName == "" || stagedName == origName {
-		return
-	}
-	dirFile, err := openDirFD(root)
-	if err != nil {
-		return
-	}
-	defer func() { _ = dirFile.Close() }()
-	if _, err := root.Lstat(origName); errors.Is(err, os.ErrNotExist) {
-		_ = unix.Renameat(int(dirFile.Fd()), stagedName, int(dirFile.Fd()), origName)
 	}
 }
 

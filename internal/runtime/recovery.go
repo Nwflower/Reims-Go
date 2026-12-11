@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
 )
@@ -285,19 +286,59 @@ func removeAmbiguousRuntime(cfg, current *config.Config, want string) (*Installe
 	if !isSafeRuntimeSegment(commit) || (hasKind && !isSafeRuntimeSegment(kind)) {
 		return nil, false, nil
 	}
-	targetDir := filepath.Join(cfg.RuntimesDir(), commit)
-	if hasKind && !strings.EqualFold(kind, DefaultKind) {
-		targetDir = filepath.Join(cfg.RuntimesDir(), kind, commit)
+	realRoot, err := filepath.EvalSymlinks(cfg.RuntimesDir())
+	if err != nil {
+		return nil, false, nil
 	}
+	parentDir := cfg.RuntimesDir()
+	if hasKind && !strings.EqualFold(kind, DefaultKind) {
+		parentDir = filepath.Join(cfg.RuntimesDir(), kind)
+		pInfo, pErr := os.Lstat(parentDir)
+		if pErr != nil || !pInfo.IsDir() || pInfo.Mode()&os.ModeSymlink != 0 {
+			return nil, false, nil
+		}
+		realParent, rpErr := filepath.EvalSymlinks(parentDir)
+		if rpErr != nil {
+			return nil, false, nil
+		}
+		rel, rErr := filepath.Rel(realRoot, realParent)
+		if rErr != nil || !filepath.IsLocal(rel) || rel == "." {
+			return nil, false, nil
+		}
+	}
+	targetDir := filepath.Join(parentDir, commit)
 	backupDir := targetDir + replaceBackupSuffix
 	bm, ok := validateRuntimeDirForCommit(backupDir, commit)
 	if !ok {
 		return nil, false, nil
 	}
-	if _, err := os.Lstat(targetDir); errors.Is(err, os.ErrNotExist) {
+	effKind := bm.EffectiveKind()
+	if hasKind {
+		if !strings.EqualFold(effKind, kind) {
+			return nil, false, nil
+		}
+	} else if effKind != DefaultKind {
 		return nil, false, nil
 	}
-	effKind := bm.EffectiveKind()
+	tInfo, tErr := os.Lstat(targetDir)
+	if tErr != nil || tInfo.Mode()&os.ModeSymlink != 0 {
+		return nil, false, nil
+	}
+	realBackup, rbErr := filepath.EvalSymlinks(backupDir)
+	if rbErr != nil {
+		return nil, false, nil
+	}
+	if rel, rErr := filepath.Rel(realRoot, realBackup); rErr != nil || !filepath.IsLocal(rel) || rel == "." {
+		return nil, false, nil
+	}
+	realTarget, rtErr := filepath.EvalSymlinks(targetDir)
+	if rtErr != nil {
+		return nil, false, nil
+	}
+	if rel, rErr := filepath.Rel(realRoot, realTarget); rErr != nil || !filepath.IsLocal(rel) || rel == "." {
+		return nil, false, nil
+	}
+
 	selected := strings.TrimPrefix(current.ActiveRuntime, DefaultKind+"/")
 	multiState, err := LoadMultiKindState(current)
 	if err != nil {
@@ -308,10 +349,22 @@ func removeAmbiguousRuntime(cfg, current *config.Config, want string) (*Installe
 		(effKind == DefaultKind && (selected == commit || selected == commit+wire2Suffix)) {
 		return nil, true, fmt.Errorf("%w: %s", ErrRemoveActive, commit)
 	}
-	if err := os.RemoveAll(targetDir); err != nil {
+	stamp := time.Now().UnixNano()
+	targetStage := fmt.Sprintf("%s.remove-%d.tmp", targetDir, stamp)
+	backupStage := fmt.Sprintf("%s.backup-%d.tmp", targetDir, stamp)
+	if err := renameRuntimeDir(targetDir, targetStage); err != nil {
 		return nil, true, fmt.Errorf("%w: %v", ErrRuntimeInUse, err)
 	}
-	if err := os.RemoveAll(backupDir); err != nil {
+	if err := renameRuntimeDir(backupDir, backupStage); err != nil {
+		_ = renameRuntimeDir(targetStage, targetDir)
+		return nil, true, fmt.Errorf("%w: %v", ErrRuntimeInUse, err)
+	}
+	if err := os.RemoveAll(targetStage); err != nil {
+		_ = renameRuntimeDir(targetStage, targetDir)
+		_ = renameRuntimeDir(backupStage, backupDir)
+		return nil, true, fmt.Errorf("%w: %v", ErrRuntimeInUse, err)
+	}
+	if err := os.RemoveAll(backupStage); err != nil {
 		return nil, true, fmt.Errorf("%w: %v", ErrRuntimeInUse, err)
 	}
 	snap := DefaultKindRegistry().Snapshot()

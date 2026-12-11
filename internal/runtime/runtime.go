@@ -338,16 +338,26 @@ func Remove(cfg *config.Config, commit string) (*Installed, error) {
 	if err := os.Rename(dirAbs, staging); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrRuntimeInUse, err)
 	}
+	backupDir := dirAbs + replaceBackupSuffix
+	var backupStaging string
+	if bm, ok := validateRuntimeDirForCommit(backupDir, match.Commit); ok && bm.EffectiveKind() == match.Kind {
+		backupStaging = fmt.Sprintf("%s.backup-%d.tmp", dirAbs, time.Now().UnixNano())
+		if err := os.Rename(backupDir, backupStaging); err != nil {
+			_ = os.Rename(staging, dirAbs)
+			return nil, fmt.Errorf("%w: %v", ErrRuntimeInUse, err)
+		}
+	}
 	if err := os.RemoveAll(staging); err != nil {
 		_ = os.Rename(staging, dirAbs)
+		if backupStaging != "" {
+			_ = os.Rename(backupStaging, backupDir)
+		}
 		return nil, fmt.Errorf("%w: %v", ErrRuntimeInUse, err)
 	}
-	// If an ambiguous .replace.tmp backup for this exact removed runtime was
-	// preserved earlier, clean it up so subsequent recovery does not resurrect
-	// the runtime the user just removed.
-	backupDir := dirAbs + replaceBackupSuffix
-	if _, validBackup := hasValidRuntimeManifest(backupDir); validBackup {
-		_ = os.RemoveAll(backupDir)
+	if backupStaging != "" {
+		if err := os.RemoveAll(backupStaging); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrRuntimeInUse, err)
+		}
 	}
 	verifiedWire2Trees.Delete(dirAbs)
 	verifiedWire2Trees.Delete(filepath.Join(dirAbs, "compat", "wire2"))

@@ -110,12 +110,12 @@ export const App: React.FC = () => {
   const failGenericLabelRef = useRef('')
   const nativeHostRef = useRef(false)
 
-  const refresh = useCallback(async (reloadDetail = false) => {
+  const refresh = useCallback(async (reloadDetail = false): Promise<AppState | null> => {
     if (reloadDetail) pendingDetailReloadRef.current = true
     const seq = ++stateReqSeqRef.current
     try {
       const s = await api.GetState()
-      if (seq !== stateReqSeqRef.current) return
+      if (seq !== stateReqSeqRef.current) return null
       setState(s)
       setLoadError('')
       setSelectedPage((cur) => {
@@ -131,12 +131,10 @@ export const App: React.FC = () => {
           setSetupStage(needsRuntimeSetup(s.host, !!s.active_runtime || hasStambhaRuntime(s.runtimes)) ? 'runtime' : null)
         }
       }
-      if (pendingDetailReloadRef.current) {
-        pendingDetailReloadRef.current = false
-        setDetailRevision((revision) => revision + 1)
-      }
+      if (pendingDetailReloadRef.current) { pendingDetailReloadRef.current = false; setDetailRevision((r) => r + 1) }
+      return s
     } catch (e) {
-      if (seq !== stateReqSeqRef.current) return
+      if (seq !== stateReqSeqRef.current) return null
       setLoadError(errText(e))
       if (pendingSetupAdvanceRef.current) {
         pendingSetupAdvanceRef.current = false
@@ -144,6 +142,7 @@ export const App: React.FC = () => {
         failRef.current(failGenericLabelRef.current, e)
         if (!setupDismissedRef.current) setSetupStage(!nativeHostRef.current ? 'runtime' : null)
       }
+      return null
     }
   }, [])
 
@@ -618,7 +617,7 @@ export const App: React.FC = () => {
               renderPluginView={renderPluginView}
               onSelect={setSelected} onOpenView={pv.openView} onOpenViewFromClick={pv.openViewFromClick}
               onCloseView={pv.closeView} onNavigateHost={navigateHost}
-              onRefresh={refresh} onThemeChanged={bumpThemeRevision} onThemeMode={setThemeMode}
+              onRefresh={async (reload) => { await refresh(reload) }} onThemeChanged={bumpThemeRevision} onThemeMode={setThemeMode}
               onSetLocale={setLang} onCancelTask={cancelTask}
               onOpenLogs={(tab) => { streams.openLogs(tab); if (tab === 'serial') void streams.loadVMLog(true) }}
               onPrimaryVM={actions.primaryAction} onSidebarContextAction={actions.onSidebarContextAction}

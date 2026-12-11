@@ -201,9 +201,47 @@ func (c *Client) deleteKeepFilesWithCoW(ctx context.Context, name string, remove
 		return nil
 	}
 	if removeErr != nil {
+		if c.Binary != "" {
+			if list, listErr := c.List(ctx); listErr == nil {
+				stillRegistered := false
+				vms := make([]driver.VMInfo, 0, len(list))
+				for _, item := range list {
+					if item.Name == name {
+						stillRegistered = true
+					}
+					vms = append(vms, driver.VMInfo{Name: item.Name, Directory: item.Dir})
+				}
+				if !stillRegistered {
+					var cleanupErr error
+					if vmDir != "" && hasProvisionArtifacts(vmDir) && !c.dirUsedByOtherVM(vms, name, vmDir) {
+						if err := installer.SecureRemoveProvisionImage(vmDir); err != nil {
+							cleanupErr = &DeleteCleanupError{Message: "VM unregistered, failed to wipe provisioning media", Err: err}
+						}
+					}
+					return wrapPostUnregisterError(errors.Join(removeErr, cleanupErr))
+				}
+			}
+		}
 		return removeErr
 	}
 	if vmDir == "" || !hasProvisionArtifacts(vmDir) {
+		return nil
+	}
+	if c.Binary == "" {
+		return &DeleteCleanupError{Message: "VM unregistered, cannot verify directory exclusivity without registry or binary before wiping provisioning media"}
+	}
+	list, err := c.List(ctx)
+	if err != nil {
+		return &DeleteCleanupError{Message: "VM unregistered, failed to verify directory exclusivity before wiping provisioning media", Err: err}
+	}
+	vms := make([]driver.VMInfo, 0, len(list))
+	for _, item := range list {
+		if item.Name == name {
+			return fmt.Errorf("VM %s is still registered after delete", name)
+		}
+		vms = append(vms, driver.VMInfo{Name: item.Name, Directory: item.Dir})
+	}
+	if c.dirUsedByOtherVM(vms, name, vmDir) {
 		return nil
 	}
 	if err := installer.SecureRemoveProvisionImage(vmDir); err != nil {
@@ -265,7 +303,7 @@ func retryWipeProvision(vmDir string) error {
 }
 
 func hasRegularProvisionImage(vmDir string) bool {
-	return installer.HasProvisionImage(vmDir)
+	return installer.HasUnwipedProvisionMedia(vmDir)
 }
 
 func wrapPostUnregisterError(err error) error {

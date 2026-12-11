@@ -15,7 +15,7 @@ export function useHostStreams(opts: {
   locale: Locale
   vms: VMListItem[]
   selectedVM: VMListItem | undefined
-  refresh: (reloadDetail?: boolean) => Promise<void>
+  refresh: (reloadDetail?: boolean) => Promise<unknown>
   bumpThemeRevision: () => void
   pushToast: (toast: ToastInput) => void
   onHostDropAck: (ack: { status: string; error?: string }) => void

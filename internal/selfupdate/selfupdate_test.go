@@ -380,7 +380,7 @@ func TestCleanupPreservesRollbackMatchingOldGlobAndClearsVersionedStaging(t *tes
 	write(t, exe, "running")
 	recovery := filepath.Join(dir, "reims-go-v1.0.0-windows-amd64.exe.old.exe"+rollbackSuffix+"123")
 	write(t, recovery, "recovery copy")
-	abandonedTargetStage := filepath.Join(dir, "reims-go-v1.2.0-windows-amd64.exe.new-abc")
+	abandonedTargetStage := filepath.Join(dir, "reims-go-v1.2.0-windows-amd64.exe.new-987654")
 	write(t, abandonedTargetStage, "abandoned stage")
 
 	Cleanup(exe)
@@ -405,16 +405,16 @@ func TestCleanupHandlesGlobMetacharactersInExecutableDir(t *testing.T) {
 	}
 	exe := filepath.Join(bracketDir, "portable.exe")
 	write(t, exe, "running")
-	write(t, exe+".new-abc", "abandoned stage")
+	write(t, exe+".new-987654", "abandoned stage")
 	write(t, exe+".old", "old backup")
-	siblingStage := filepath.Join(siblingDir, "portable.exe.new-abc")
+	siblingStage := filepath.Join(siblingDir, "portable.exe.new-987654")
 	siblingOld := filepath.Join(siblingDir, "portable.exe.old")
 	write(t, siblingStage, "other install stage")
 	write(t, siblingOld, "other install old")
 
 	Cleanup(exe)
 
-	for _, gone := range []string{exe + ".new-abc", exe + ".old"} {
+	for _, gone := range []string{exe + ".new-987654", exe + ".old"} {
 		if _, err := os.Lstat(gone); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("expected %s to be removed, got %v", gone, err)
 		}
@@ -465,21 +465,26 @@ func TestCleanupHandlesCustomExecutableContainingRollbackSubstring(t *testing.T)
 	exe := filepath.Join(dir, "portable.rollback-build.exe")
 	write(t, exe, "running")
 	write(t, exe+".new", "legacy stage")
-	write(t, exe+".new-abc", "unique stage")
+	write(t, exe+".new-987654", "unique stage")
 	write(t, exe+".old", "old backup")
 	write(t, exe+".old-123", "archived backup")
 	recovery := exe + rollbackSuffix + "456"
 	write(t, recovery, "recovery copy")
+	neighbor := exe + ".new-preview.exe"
+	write(t, neighbor, "neighbor executable")
 
 	Cleanup(exe)
 
-	for _, gone := range []string{exe + ".new", exe + ".new-abc", exe + ".old", exe + ".old-123"} {
+	for _, gone := range []string{exe + ".new", exe + ".new-987654", exe + ".old", exe + ".old-123"} {
 		if _, err := os.Lstat(gone); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("expected %s to be removed, got %v", gone, err)
 		}
 	}
 	if got := read(t, recovery); got != "recovery copy" {
 		t.Fatalf("recovery copy deleted or modified: %q", got)
+	}
+	if got := read(t, neighbor); got != "neighbor executable" {
+		t.Fatalf("neighbor executable deleted or modified: %q", got)
 	}
 }
 

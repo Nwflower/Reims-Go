@@ -252,12 +252,24 @@ func isOwnedArtifact(name, base, exactSuffix, prefixSuffix string) bool {
 	}
 	if idx := strings.LastIndex(name, prefixSuffix); idx > 0 {
 		owner, suffix := name[:idx], name[idx+len(prefixSuffix):]
-		if suffix == "" || strings.Contains(suffix, rollbackSuffix) {
+		if !isASCIIDigits(suffix) {
 			return false
 		}
 		return owner == base || releaseName.MatchString(owner)
 	}
 	return false
+}
+
+func isASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func isStagingArtifact(name, base string) bool {

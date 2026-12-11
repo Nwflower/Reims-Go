@@ -10,8 +10,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/i18n"
+	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
+	"github.com/Nwflower/reims-go/internal/macos/guest"
+	"github.com/Nwflower/reims-go/internal/macos/installguide"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
@@ -78,23 +84,118 @@ func (e *stubFailingAutoInstallEndpoint) Call(_ context.Context, method string, 
 }
 func (e *stubFailingAutoInstallEndpoint) Notify(string, any) {}
 
+func newPermissionDenialGuideTestEnv(t *testing.T, vmName string, pid int, installerPath string) (*App, *plugin.Manager, *installguide.Manager, driver.VMListItem, driver.VMInfo, string) {
+	t.Helper()
+	dataRoot := t.TempDir()
+	vmDir := t.TempDir()
+	cfg := config.Default()
+	cfg.DataRoot = dataRoot
+	cfg.Locale = i18n.ZhCN
+	a := &App{
+		cfg:       cfg,
+		themeMode: "dark",
+		pollWake:  make(chan struct{}, 1),
+	}
+	var mgr *plugin.Manager
+	var err error
+	mgr, err = plugin.NewManager(plugin.ManagerOptions{
+		DataRoot:    dataRoot,
+		HostVersion: "0.3.0",
+		HostHandlers: func(pluginID string) map[string]plugin.RPCRequestHandler {
+			return a.hostAPISvc().Handlers(mgr, pluginID)
+		},
+		OnSettingsChanged: func(pluginID, vmName string) {
+			a.onPluginSettingsChanged(pluginID, vmName)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { mgr.Close() })
+	a.pluginMgr = mgr
+
+	cb := builtin.HostCallbacks{
+		GetConfig:         func() config.Config { return *cfg },
+		SyncInstallGuides: a.wakePoll,
+		GetSetting: func(pluginID, vmName, key string) (any, bool) {
+			v, ok := mgr.GetSettings(pluginID, vmName, false)[key]
+			return v, ok
+		},
+		PluginDataDir: mgr.Layout().DataDir,
+		PluginLogPath: mgr.Layout().LogPath,
+		CallHostAPI:   mgr.CallHostAPI,
+	}
+	if err := builtin.RegisterAll(mgr.Registry(), cb, mgr.DesiredFor); err != nil {
+		t.Fatal(err)
+	}
+	if err := guest.Register(mgr.Registry(), cb, mgr.DesiredFor); err != nil {
+		t.Fatal(err)
+	}
+	mgr.Registry().OnChange(func() {
+		a.stopAgentSessionsForInactivePlugins(mgr)
+	})
+	mgr.Registry().Reconcile(context.Background())
+
+	item, det := macOSRecoveryVM(vmName, vmDir, pid, installerPath)
+	p := pid
+	det.PID = &p
+	det.Phase = driver.PhaseInstaller
+	det.Capabilities = []string{driver.CapOpenCore, driver.CapQMP}
+	det.GuestOS = &driver.GuestOSInfo{Family: "macos"}
+
+	drvReg := plugin.NewRegistry(nil)
+	stubDrv := &stubMacOSRecoveryDriver{vm: det}
+	if err := drvReg.Register(plugin.PluginDef{
+		Manifest: plugin.Manifest{
+			Schema:  1,
+			ID:      "test.macos.driver",
+			Version: "1.0.0",
+			Name:    plugin.LocalizedText{EnUS: "macOS Stub"},
+		},
+		Source:  plugin.SourceBuiltin,
+		Trust:   plugin.TrustOfficial,
+		Desired: true,
+		Activate: func(_ context.Context, sc *plugin.Scope) error {
+			sc.Registry().RegisterGuestDriver(sc, driver.BuiltinReimsMacOSDriverID, stubDrv)
+			return nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	drvReg.Reconcile(context.Background())
+	router := driver.NewRouter(drvReg, func() string { return dataRoot })
+	stateTable := driver.NewStateTable()
+	router.SetStateTable(stateTable)
+	a.driverRouter = router
+	a.vmStateTable = stateTable
+	a.lifecycleSvc = vmlifecycle.New(drvReg, router, nil)
+	a.lastVMs = []driver.VMListItem{item}
+
+	gm := a.getInstallGuideManager()
+	if gm == nil {
+		t.Fatal("expected install guide manager active")
+	}
+	t.Cleanup(func() { gm.Close() })
+	drainWake(a.pollWake)
+	return a, mgr, gm, item, det, vmDir
+}
+
 func TestPermissionDenialRestoresOriginalManualInstallGuide(t *testing.T) {
 	t.Run("blocking session.begin protected_phase denial restores guide and clears secret without session.end", func(t *testing.T) {
 		const vmName = "tahoe-deny-begin"
 		const pid = 61001
-		env := newPermissionDenialGuideTestEnv(t, vmName, pid, "offline-installer-tahoe.img")
-		a, mgr, det, vmDir := env.a, env.mgr, env.det, env.vmDir
+		a, mgr, gm, item, det, vmDir := newPermissionDenialGuideTestEnv(t, vmName, pid, "offline-installer-tahoe.img")
 		vmKey := det.Ref().Key()
 		checked := map[int]bool{pid: true}
 		shown := map[string]driver.VMInfo{vmKey: det}
 
 		// Simulate StartAutoInstall opening a session with DPAPI secret & ephemeral grant.
-		if err := mgr.SetSettings(testAutoInstallPluginID, vmKey, map[string]any{"account_password": "TempPass123!"}); err != nil {
+		if err := mgr.SetSettings(guest.IDAutoInstall, vmKey, map[string]any{"account_password": "TempPass123!"}); err != nil {
 			t.Fatalf("store temp secret: %v", err)
 		}
-		a.grantEphemeralVMAccess(testAutoInstallPluginID, vmKey)
-		a.beginAgentSession(mgr, testAutoInstallPluginID, det, "macOS 自动装机助手", "stage0_preflight", "lock", true)
-		a.setAgentSessionAutoInstallConfig(vmKey, testAutoInstallPluginID, "full", "account_password", false)
+		a.grantEphemeralVMAccess(guest.IDAutoInstall, vmKey)
+		a.beginAgentSession(mgr, guest.IDAutoInstall, det, "macOS 自动装机助手", "stage0_preflight", "lock", true)
+		a.setAgentSessionAutoInstallConfig(vmKey, guest.IDAutoInstall, "full", "account_password", false)
 		drainWake(a.pollWake)
 
 		promptCount := 0
@@ -112,7 +213,7 @@ func TestPermissionDenialRestoresOriginalManualInstallGuide(t *testing.T) {
 			"request_protected_phase_auth": true,
 			"prefer_until_phase_exit":      true,
 		})
-		handlers := a.hostAPISvc().Handlers(mgr, testAutoInstallPluginID)
+		handlers := a.hostAPISvc().Handlers(mgr, guest.IDAutoInstall)
 		_, err := handlers["host/session.begin"](context.Background(), rawReq)
 		if err == nil || !strings.Contains(err.Error(), "confirmation_denied") {
 			t.Fatalf("session.begin err = %v, want confirmation_denied", err)
@@ -123,17 +224,17 @@ func TestPermissionDenialRestoresOriginalManualInstallGuide(t *testing.T) {
 		if a.hasActiveAgentSession(vmKey) {
 			t.Fatal("active agent session must be torn down immediately on permission denial")
 		}
-		if a.hasEphemeralVMAccess(testAutoInstallPluginID, vmKey) {
+		if a.hasEphemeralVMAccess(guest.IDAutoInstall, vmKey) {
 			t.Fatal("ephemeral VM access must be revoked when denied session is torn down")
 		}
-		if sec, sErr := mgr.SecretSetting(testAutoInstallPluginID, vmKey, "account_password"); sErr == nil && sec != "" {
+		if sec, sErr := mgr.SecretSetting(guest.IDAutoInstall, vmKey, "account_password"); sErr == nil && sec != "" {
 			t.Fatalf("temporary DPAPI secret must be wiped on denial, got non-empty secret")
 		}
 		if !drainWake(a.pollWake) {
 			t.Fatal("permission denial must wake pollVMs to restore original manual guide")
 		}
 		// Denial record must be preserved so a follow-up non-blocking check returns confirmation_denied without re-prompting.
-		if err := a.authorizeProtectedPhase(context.Background(), mgr, testAutoInstallPluginID, det, driver.PhaseInstaller, false, false); err == nil || !strings.Contains(err.Error(), "confirmation_denied") {
+		if err := a.authorizeProtectedPhase(context.Background(), mgr, guest.IDAutoInstall, det, driver.PhaseInstaller, false, false); err == nil || !strings.Contains(err.Error(), "confirmation_denied") {
 			t.Fatalf("subsequent protected phase check err = %v, want confirmation_denied", err)
 		}
 		if promptCount != 1 {
@@ -141,7 +242,7 @@ func TestPermissionDenialRestoresOriginalManualInstallGuide(t *testing.T) {
 		}
 
 		// Even with checked[pid]=true, poll restores the original offline manual install guide.
-		if !env.syncAndActive(t.Context(), shown, checked, vmName, pid) {
+		if !syncGuidesForTest(t.Context(), a, gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) || !gm.HasActive(vmName, pid) {
 			t.Fatal("expected original manual install guide restored after blocking permission denial")
 		}
 		// Ensure no spurious post-install checkpoint was persisted (installer never ran).
@@ -153,8 +254,7 @@ func TestPermissionDenialRestoresOriginalManualInstallGuide(t *testing.T) {
 	t.Run("async protected_phase denial during console call aborts session and restores guide", func(t *testing.T) {
 		const vmName = "tahoe-deny-async"
 		const pid = 61002
-		env := newPermissionDenialGuideTestEnv(t, vmName, pid, "offline-installer-tahoe.img")
-		a, mgr, det := env.a, env.mgr, env.det
+		a, mgr, gm, item, det, _ := newPermissionDenialGuideTestEnv(t, vmName, pid, "offline-installer-tahoe.img")
 		vmKey := det.Ref().Key()
 		checked := map[int]bool{pid: true}
 		shown := map[string]driver.VMInfo{vmKey: det}
@@ -186,7 +286,7 @@ func TestPermissionDenialRestoresOriginalManualInstallGuide(t *testing.T) {
 		if !drainWake(a.pollWake) {
 			t.Fatal("async permission denial must wake pollVMs")
 		}
-		if !env.syncAndActive(t.Context(), shown, checked, vmName, pid) {
+		if !syncGuidesForTest(t.Context(), a, gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) || !gm.HasActive(vmName, pid) {
 			t.Fatal("expected manual install guide restored after async denial")
 		}
 
@@ -206,8 +306,7 @@ func TestPermissionDenialRestoresOriginalManualInstallGuide(t *testing.T) {
 	t.Run("host/ui.confirm protected_phase denial without prior session restores manual guide", func(t *testing.T) {
 		const vmName = "tahoe-deny-confirm"
 		const pid = 61003
-		env := newPermissionDenialGuideTestEnv(t, vmName, pid, "offline-installer-tahoe.img")
-		a, mgr, det := env.a, env.mgr, env.det
+		a, mgr, gm, item, det, _ := newPermissionDenialGuideTestEnv(t, vmName, pid, "offline-installer-tahoe.img")
 		vmKey := det.Ref().Key()
 		checked := map[int]bool{pid: true}
 		shown := map[string]driver.VMInfo{vmKey: det}
@@ -221,7 +320,7 @@ func TestPermissionDenialRestoresOriginalManualInstallGuide(t *testing.T) {
 			"title":           "Allow installer automation",
 			"message":         "Plugin wants to run install.sh",
 		})
-		handlers := a.hostAPISvc().Handlers(mgr, testAutoInstallPluginID)
+		handlers := a.hostAPISvc().Handlers(mgr, guest.IDAutoInstall)
 		res, err := handlers["host/ui.confirm"](context.Background(), rawReq)
 		if err != nil {
 			t.Fatalf("host/ui.confirm returned unexpected error: %v", err)
@@ -232,7 +331,7 @@ func TestPermissionDenialRestoresOriginalManualInstallGuide(t *testing.T) {
 		if !drainWake(a.pollWake) {
 			t.Fatal("host/ui.confirm protected_phase denial must wake pollVMs")
 		}
-		if !env.syncAndActive(t.Context(), shown, checked, vmName, pid) {
+		if !syncGuidesForTest(t.Context(), a, gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) || !gm.HasActive(vmName, pid) {
 			t.Fatal("expected manual install guide restored after host/ui.confirm denial")
 		}
 	})
@@ -242,8 +341,7 @@ func TestBrokerAndHeadlessPermissionDenialRestoresOriginalManualInstallGuide(t *
 	t.Run("broker permission denial in StartAutoInstall, ResumeAutoInstall, and session.begin restores manual guide", func(t *testing.T) {
 		const vmName = "tahoe-deny-broker"
 		const pid = 61004
-		env := newPermissionDenialGuideTestEnv(t, vmName, pid, "offline-installer-tahoe.img")
-		a, mgr, det := env.a, env.mgr, env.det
+		a, mgr, gm, item, det, _ := newPermissionDenialGuideTestEnv(t, vmName, pid, "offline-installer-tahoe.img")
 		vmKey := det.Ref().Key()
 		shown := map[string]driver.VMInfo{vmKey: det}
 
@@ -306,12 +404,12 @@ func TestBrokerAndHeadlessPermissionDenialRestoresOriginalManualInstallGuide(t *
 		if !drainWake(a.pollWake) {
 			t.Fatal("StartAutoInstall permission denial must wake pollVMs")
 		}
-		if !env.syncAndActive(t.Context(), shown, checked, vmName, pid) {
+		if !syncGuidesForTest(t.Context(), a, gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) || !gm.HasActive(vmName, pid) {
 			t.Fatal("expected manual install guide restored after StartAutoInstall broker denial")
 		}
 
 		// Part B: ResumeAutoInstall also fails broker precheck and restores manual guide.
-		env.cancelGuide(vmName)
+		gm.Cancel(vmName)
 		checked[pid] = true
 		drainWake(a.pollWake)
 		if _, err := a.ResumeAutoInstall(lackingPlugin, det.DriverID, vmName); err == nil {
@@ -320,7 +418,7 @@ func TestBrokerAndHeadlessPermissionDenialRestoresOriginalManualInstallGuide(t *
 		if !drainWake(a.pollWake) {
 			t.Fatal("ResumeAutoInstall permission denial must wake pollVMs")
 		}
-		if !env.syncAndActive(t.Context(), shown, checked, vmName, pid) {
+		if !syncGuidesForTest(t.Context(), a, gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) || !gm.HasActive(vmName, pid) {
 			t.Fatal("expected manual install guide restored after ResumeAutoInstall broker denial")
 		}
 
@@ -338,7 +436,7 @@ func TestBrokerAndHeadlessPermissionDenialRestoresOriginalManualInstallGuide(t *
 		if !drainWake(a.pollWake) {
 			t.Fatal("unapproved plugin broker denial must wake pollVMs")
 		}
-		if !env.syncAndActive(t.Context(), shown, checked, vmName, pid) {
+		if !syncGuidesForTest(t.Context(), a, gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) || !gm.HasActive(vmName, pid) {
 			t.Fatal("expected manual install guide restored after unapproved plugin broker denial")
 		}
 	})
@@ -346,23 +444,22 @@ func TestBrokerAndHeadlessPermissionDenialRestoresOriginalManualInstallGuide(t *
 	t.Run("headless confirmation_unavailable aborts session and restores manual guide", func(t *testing.T) {
 		const vmName = "tahoe-deny-headless"
 		const pid = 61005
-		env := newPermissionDenialGuideTestEnv(t, vmName, pid, "offline-installer-tahoe.img")
-		a, mgr, det := env.a, env.mgr, env.det
+		a, mgr, gm, item, det, _ := newPermissionDenialGuideTestEnv(t, vmName, pid, "offline-installer-tahoe.img")
 		vmKey := det.Ref().Key()
 		checked := map[int]bool{pid: true}
 		shown := map[string]driver.VMInfo{vmKey: det}
 
 		a.confirmEmit = nil
 		a.ctx = nil
-		a.grantEphemeralVMAccess(testAutoInstallPluginID, vmKey)
-		a.beginAgentSession(mgr, testAutoInstallPluginID, det, "macOS 自动装机助手", "stage0_preflight", "lock", true)
+		a.grantEphemeralVMAccess(guest.IDAutoInstall, vmKey)
+		a.beginAgentSession(mgr, guest.IDAutoInstall, det, "macOS 自动装机助手", "stage0_preflight", "lock", true)
 		drainWake(a.pollWake)
 
 		rawBegin, _ := json.Marshal(map[string]any{
 			"vm":                           vmKey,
 			"request_protected_phase_auth": true,
 		})
-		_, err := a.hostAPISvc().Handlers(mgr, testAutoInstallPluginID)["host/session.begin"](context.Background(), rawBegin)
+		_, err := a.hostAPISvc().Handlers(mgr, guest.IDAutoInstall)["host/session.begin"](context.Background(), rawBegin)
 		if err == nil || !strings.Contains(err.Error(), "confirmation_unavailable") {
 			t.Fatalf("headless session.begin err = %v, want confirmation_unavailable", err)
 		}
@@ -372,7 +469,7 @@ func TestBrokerAndHeadlessPermissionDenialRestoresOriginalManualInstallGuide(t *
 		if !drainWake(a.pollWake) {
 			t.Fatal("headless confirmation_unavailable must wake pollVMs")
 		}
-		if !env.syncAndActive(t.Context(), shown, checked, vmName, pid) {
+		if !syncGuidesForTest(t.Context(), a, gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) || !gm.HasActive(vmName, pid) {
 			t.Fatal("expected manual install guide restored on headless confirmation_unavailable")
 		}
 	})
@@ -380,8 +477,7 @@ func TestBrokerAndHeadlessPermissionDenialRestoresOriginalManualInstallGuide(t *
 	t.Run("revoking per-VM allow_ai_access immediately aborts session and restores manual guide", func(t *testing.T) {
 		const vmName = "tahoe-revoke-access"
 		const pid = 61006
-		env := newPermissionDenialGuideTestEnv(t, vmName, pid, "offline-installer-tahoe.img")
-		a, mgr, det := env.a, env.mgr, env.det
+		a, mgr, gm, item, det, _ := newPermissionDenialGuideTestEnv(t, vmName, pid, "offline-installer-tahoe.img")
 		vmKey := det.Ref().Key()
 		checked := map[int]bool{pid: true}
 		shown := map[string]driver.VMInfo{vmKey: det}
@@ -425,7 +521,7 @@ func TestBrokerAndHeadlessPermissionDenialRestoresOriginalManualInstallGuide(t *
 		if !drainWake(a.pollWake) {
 			t.Fatal("revoking per-VM allow_ai_access must wake pollVMs")
 		}
-		if !env.syncAndActive(t.Context(), shown, checked, vmName, pid) {
+		if !syncGuidesForTest(t.Context(), a, gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) || !gm.HasActive(vmName, pid) {
 			t.Fatal("expected manual install guide restored after revoking allow_ai_access")
 		}
 	})
@@ -433,8 +529,7 @@ func TestBrokerAndHeadlessPermissionDenialRestoresOriginalManualInstallGuide(t *
 	t.Run("watchAutoInstallSession ends lingering session when plugin fails without calling session.end", func(t *testing.T) {
 		const vmName = "tahoe-watch-fallback"
 		const pid = 61007
-		env := newPermissionDenialGuideTestEnv(t, vmName, pid, "offline-installer-tahoe.img")
-		a, mgr, det := env.a, env.mgr, env.det
+		a, mgr, gm, item, det, _ := newPermissionDenialGuideTestEnv(t, vmName, pid, "offline-installer-tahoe.img")
 		vmKey := det.Ref().Key()
 		checked := map[int]bool{pid: true}
 		shown := map[string]driver.VMInfo{vmKey: det}
@@ -497,7 +592,7 @@ func TestBrokerAndHeadlessPermissionDenialRestoresOriginalManualInstallGuide(t *
 		if !drainWake(a.pollWake) {
 			t.Fatal("watchAutoInstallSession cleanup must wake pollVMs")
 		}
-		if !env.syncAndActive(t.Context(), shown, checked, vmName, pid) {
+		if !syncGuidesForTest(t.Context(), a, gm, []driver.VMListItem{item}, shown, checked, i18n.ZhCN) || !gm.HasActive(vmName, pid) {
 			t.Fatal("expected manual install guide restored after watchAutoInstallSession cleanup")
 		}
 	})

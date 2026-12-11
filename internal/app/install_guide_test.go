@@ -10,7 +10,6 @@ import (
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
-	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
 	"github.com/Nwflower/reims-go/internal/macos/guest"
 	"github.com/Nwflower/reims-go/internal/macos/installguide"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
@@ -18,8 +17,6 @@ import (
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 )
-
-const testAutoInstallPluginID = guest.IDAutoInstall
 
 func syncGuidesForTest(
 	ctx context.Context,
@@ -537,117 +534,4 @@ func TestAutoInstallCompletionRestoresManualGuideAcrossModes(t *testing.T) {
 			t.Fatal("expected pending handoff persisted to vmDir on poll")
 		}
 	})
-}
-
-type permissionDenialGuideEnv struct {
-	a     *App
-	mgr   *plugin.Manager
-	gm    *installguide.Manager
-	item  driver.VMListItem
-	det   driver.VMInfo
-	vmDir string
-}
-
-func (e *permissionDenialGuideEnv) syncAndActive(ctx context.Context, shown map[string]driver.VMInfo, checked map[int]bool, vmName string, pid int) bool {
-	return syncGuidesForTest(ctx, e.a, e.gm, []driver.VMListItem{e.item}, shown, checked, i18n.ZhCN) && e.gm.HasActive(vmName, pid)
-}
-
-func (e *permissionDenialGuideEnv) cancelGuide(vmName string) {
-	e.gm.Cancel(vmName)
-}
-
-func newPermissionDenialGuideTestEnv(t *testing.T, vmName string, pid int, installerPath string) *permissionDenialGuideEnv {
-	t.Helper()
-	dataRoot := t.TempDir()
-	vmDir := t.TempDir()
-	cfg := config.Default()
-	cfg.DataRoot = dataRoot
-	cfg.Locale = i18n.ZhCN
-	a := &App{
-		cfg:       cfg,
-		themeMode: "dark",
-		pollWake:  make(chan struct{}, 1),
-	}
-	var mgr *plugin.Manager
-	var err error
-	mgr, err = plugin.NewManager(plugin.ManagerOptions{
-		DataRoot:    dataRoot,
-		HostVersion: "0.3.0",
-		HostHandlers: func(pluginID string) map[string]plugin.RPCRequestHandler {
-			return a.hostAPISvc().Handlers(mgr, pluginID)
-		},
-		OnSettingsChanged: func(pluginID, vmName string) {
-			a.onPluginSettingsChanged(pluginID, vmName)
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { mgr.Close() })
-	a.pluginMgr = mgr
-
-	cb := builtin.HostCallbacks{
-		GetConfig:         func() config.Config { return *cfg },
-		SyncInstallGuides: a.wakePoll,
-		GetSetting: func(pluginID, vmName, key string) (any, bool) {
-			v, ok := mgr.GetSettings(pluginID, vmName, false)[key]
-			return v, ok
-		},
-		PluginDataDir: mgr.Layout().DataDir,
-		PluginLogPath: mgr.Layout().LogPath,
-		CallHostAPI:   mgr.CallHostAPI,
-	}
-	if err := builtin.RegisterAll(mgr.Registry(), cb, mgr.DesiredFor); err != nil {
-		t.Fatal(err)
-	}
-	if err := guest.Register(mgr.Registry(), cb, mgr.DesiredFor); err != nil {
-		t.Fatal(err)
-	}
-	mgr.Registry().OnChange(func() {
-		a.stopAgentSessionsForInactivePlugins(mgr)
-	})
-	mgr.Registry().Reconcile(context.Background())
-
-	item, det := macOSRecoveryVM(vmName, vmDir, pid, installerPath)
-	p := pid
-	det.PID = &p
-	det.Phase = driver.PhaseInstaller
-	det.Capabilities = []string{driver.CapOpenCore, driver.CapQMP}
-	det.GuestOS = &driver.GuestOSInfo{Family: "macos"}
-
-	drvReg := plugin.NewRegistry(nil)
-	stubDrv := &stubMacOSRecoveryDriver{vm: det}
-	if err := drvReg.Register(plugin.PluginDef{
-		Manifest: plugin.Manifest{
-			Schema:  1,
-			ID:      "test.macos.driver",
-			Version: "1.0.0",
-			Name:    plugin.LocalizedText{EnUS: "macOS Stub"},
-		},
-		Source:  plugin.SourceBuiltin,
-		Trust:   plugin.TrustOfficial,
-		Desired: true,
-		Activate: func(_ context.Context, sc *plugin.Scope) error {
-			sc.Registry().RegisterGuestDriver(sc, driver.BuiltinReimsMacOSDriverID, stubDrv)
-			return nil
-		},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	drvReg.Reconcile(context.Background())
-	router := driver.NewRouter(drvReg, func() string { return dataRoot })
-	stateTable := driver.NewStateTable()
-	router.SetStateTable(stateTable)
-	a.driverRouter = router
-	a.vmStateTable = stateTable
-	a.lifecycleSvc = vmlifecycle.New(drvReg, router, nil)
-	a.lastVMs = []driver.VMListItem{item}
-
-	gm := a.getInstallGuideManager()
-	if gm == nil {
-		t.Fatal("expected install guide manager active")
-	}
-	t.Cleanup(func() { gm.Close() })
-	drainWake(a.pollWake)
-	return &permissionDenialGuideEnv{a: a, mgr: mgr, gm: gm, item: item, det: det, vmDir: vmDir}
 }

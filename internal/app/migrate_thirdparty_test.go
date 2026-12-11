@@ -182,3 +182,188 @@ func main() {
 		t.Fatalf("migrateDataRoot err = %v, want E_DATAROOT_BUSY_VMS", err)
 	}
 }
+
+// TestMigrateDataRootPhase3FailsClosedWhenExternalDriverUnreadableAndSkipsNonDriverStartup
+// proves two Phase 3 external-driver safety invariants:
+//  1. Unrelated enabled external plugins (even with activation=["onStartup"])
+//     are filtered out via ExternalFilter before the first Reconcile and never
+//     spawn while holding final migration locks.
+//  2. If an external guest-driver plugin observed in Phase 1 becomes unreadable
+//     (corrupt plugin.json) before Phase 3 reloads it, Phase 3 fails closed
+//     with E_DATAROOT_VM_INVENTORY instead of silently proceeding to Relocate.
+func TestMigrateDataRootPhase3FailsClosedWhenExternalDriverUnreadableAndSkipsNonDriverStartup(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("REIMS_GO_LOCATION_FILE", filepath.Join(base, "location.json"))
+	for _, key := range []string{"REIMS_GO_DATA_ROOT", "REIMS_CTL_CONFIG_DIR", "REIMS_CTL_DATA_DIR"} {
+		t.Setenv(key, "")
+	}
+	source := folderTestDir(t, base, "old")
+	target := folderTestDir(t, base, "new")
+	cfg := &config.Config{DataRoot: source, Locale: i18n.EnUS}
+	if err := cfg.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.Save("", cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SaveLocation(source); err != nil {
+		t.Fatal(err)
+	}
+
+	binName := "helper"
+	if runtime.GOOS == "windows" {
+		binName += ".exe"
+	}
+
+	// Build a minimal sidecar that records a marker file whenever started.
+	startupMarker := filepath.Join(base, "nondriver-started.txt")
+	markerJSON, _ := json.Marshal(startupMarker)
+	nonDriverSrcDir := filepath.Join(base, "nondriver-src")
+	if err := os.MkdirAll(nonDriverSrcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	nonDriverSrc := `package main
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"strings"
+
+	"github.com/Nwflower/reims-go/pkg/pluginsdk"
+)
+
+func main() {
+	if strings.Contains(strings.ToLower(os.Args[0]), "nondriver") {
+		_ = os.WriteFile(` + string(markerJSON) + `, []byte("started"), 0o600)
+	}
+	srv := pluginsdk.New()
+	srv.Handle("driver/list", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"vms": []any{}}, nil
+	})
+	_ = srv.Serve(context.Background())
+}
+`
+	if err := os.WriteFile(filepath.Join(nonDriverSrcDir, "main.go"), []byte(nonDriverSrc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nonDriverDir := filepath.Join(base, "nondriver-plugin")
+	if err := os.MkdirAll(filepath.Join(nonDriverDir, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	nonDriverBin := filepath.Join(nonDriverDir, "bin", binName)
+	if out, err := exec.Command("go", "build", "-o", nonDriverBin, filepath.Join(nonDriverSrcDir, "main.go")).CombinedOutput(); err != nil {
+		t.Fatalf("build non-driver sidecar: %v\n%s", err, string(out))
+	}
+	nonDriverManifest, _ := json.MarshalIndent(map[string]any{
+		"schema":      1,
+		"id":          "community.test.nondriver",
+		"version":     "1.0.0",
+		"name":        map[string]string{"en-US": "Non-Driver Startup Plugin"},
+		"description": map[string]string{"en-US": "Should not start during migration"},
+		"tier":        "sidecar",
+		"activation":  []string{"onStartup"},
+		"entry":       map[string]string{"sidecar": "bin/" + binName},
+		"permissions": []string{"vm:read"},
+	}, "", "  ")
+	if err := os.WriteFile(filepath.Join(nonDriverDir, "plugin.json"), nonDriverManifest, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Build a second external guest-driver plugin whose plugin.json will be
+	// corrupted in Phase 2 after Phase 1 records it.
+	drvDir := filepath.Join(base, "ext-driver-corrupt")
+	if err := os.MkdirAll(filepath.Join(drvDir, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	drvBin := filepath.Join(drvDir, "bin", binName)
+	// Reuse the already-compiled binary bytes as a valid PE/ELF sidecar entry.
+	binBytes, err := os.ReadFile(nonDriverBin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(drvBin, binBytes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	drvManifest, _ := json.MarshalIndent(map[string]any{
+		"schema":      1,
+		"id":          "community.test.corruptdriver",
+		"version":     "1.0.0",
+		"name":        map[string]string{"en-US": "Corrupt Driver"},
+		"description": map[string]string{"en-US": "Becomes unreadable in Phase 2"},
+		"tier":        "sidecar",
+		"entry":       map[string]string{"sidecar": "bin/" + binName},
+		"permissions": []string{"driver:vm", "process:spawn"},
+		"contributes": map[string]any{
+			"guestDrivers": []map[string]any{{
+				"id":           "community.test.corruptdriver.vm",
+				"name":         map[string]string{"en-US": "Corrupt VM"},
+				"runtimeKind":  "external",
+				"capabilities": []string{"lifecycle"},
+			}},
+		},
+	}, "", "  ")
+	drvManifestPath := filepath.Join(drvDir, "plugin.json")
+	if err := os.WriteFile(drvManifestPath, drvManifest, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	setupMgr, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: source, HostVersion: "0.3.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range []struct{ dir, id string }{
+		{nonDriverDir, "community.test.nondriver"},
+		{drvDir, "community.test.corruptdriver"},
+	} {
+		if _, err := setupMgr.LinkDev(context.Background(), item.dir); err != nil {
+			setupMgr.Close()
+			t.Fatal(err)
+		}
+		if err := setupMgr.Enable(context.Background(), item.id, true); err != nil {
+			setupMgr.Close()
+			t.Fatal(err)
+		}
+	}
+	setupMgr.MarkBootComplete()
+	setupMgr.Close()
+	// Remove any marker created during LinkDev/Enable before testing Phase 3.
+	_ = os.Remove(startupMarker)
+
+	// Part 1: Verify Phase 3 skips the unrelated onStartup non-driver plugin
+	// even when another external plugin is present and safeMode=false, and that
+	// safeMode=true skips external activation cleanly.
+	a := &App{cfg: cfg}
+	if err := a.checkExternalDriversStopped(context.Background(), i18n.EnUS, cfg, nil, true); err != nil {
+		t.Fatalf("checkExternalDriversStopped in safeMode err = %v, want nil", err)
+	}
+	if _, statErr := os.Stat(startupMarker); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("unrelated onStartup non-driver plugin spawned in safeMode (statErr=%v)", statErr)
+	}
+
+	// Part 1b: With safeMode=false and a valid external driver, Reconcile runs
+	// for the guest driver while ExternalFilter prevents the unrelated onStartup
+	// non-driver plugin from ever being activated or spawned.
+	if err := a.checkExternalDriversStopped(context.Background(), i18n.EnUS, cfg, []string{"community.test.corruptdriver"}, false); err != nil {
+		t.Fatalf("checkExternalDriversStopped with stopped driver err = %v, want nil", err)
+	}
+	if _, statErr := os.Stat(startupMarker); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("unrelated onStartup non-driver plugin spawned during Reconcile (statErr=%v)", statErr)
+	}
+
+	// Part 2: Corrupt the driver's plugin.json before calling checkExternalDriversStopped
+	// with requiredPluginIDs containing the Phase 1 driver ID; Phase 3 must fail
+	// closed with E_DATAROOT_VM_INVENTORY and still never start the non-driver plugin.
+	if err := os.WriteFile(drvManifestPath, []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = a.checkExternalDriversStopped(context.Background(), i18n.EnUS, cfg, []string{"community.test.corruptdriver"}, false)
+	var coded *i18n.CodedError
+	if !errors.As(err, &coded) || coded.Code != "E_DATAROOT_VM_INVENTORY" {
+		t.Fatalf("checkExternalDriversStopped with unreadable Phase 1 driver err = %v, want E_DATAROOT_VM_INVENTORY", err)
+	}
+	if _, statErr := os.Stat(startupMarker); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("unrelated onStartup non-driver plugin was spawned during Phase 3 migration check (statErr=%v)", statErr)
+	}
+	_ = target
+}

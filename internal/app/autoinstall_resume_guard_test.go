@@ -215,3 +215,175 @@ func TestStaleControlStopCannotCancelNewGenerationSession(t *testing.T) {
 		t.Fatalf("gen-2 phase grant was revoked by stale gen-1 stop: (%+v, %v)", g, ok)
 	}
 }
+
+// TestPendingNonBlockingConfirmCannotGrantAfterReload proves that a non-blocking
+// protected-phase confirmation dialog opened before a plugin/data-root reload
+// cannot commit a grant under the new generation if resolved late.
+func TestPendingNonBlockingConfirmCannotGrantAfterReload(t *testing.T) {
+	root1 := t.TempDir()
+	root2 := t.TempDir()
+	mgr1, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: root1, HostVersion: "0.3.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr1.Close()
+	mgr2, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: root2, HostVersion: "0.3.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr2.Close()
+
+	a := &App{
+		cfg:       &config.Config{DataRoot: root1, Locale: i18n.EnUS},
+		pluginMgr: mgr1,
+	}
+	a.shell.controlGen = 1
+	a.shell.dataRootGen = 1
+
+	promptCh := make(chan ConfirmPrompt, 1)
+	a.confirm.emit = func(p ConfirmPrompt) {
+		promptCh <- p
+	}
+
+	vm := driver.VMInfo{
+		DriverID:  driver.BuiltinReimsMacOSDriverID,
+		Name:      "tahoe",
+		Directory: t.TempDir(),
+		Phase:     driver.PhaseInstaller,
+	}
+	vmKeyStr := vm.Ref().Key()
+	err = a.authorizeProtectedPhase(context.Background(), mgr1, "test.auto", vm, driver.PhaseInstaller, false, true)
+	if err == nil {
+		t.Fatal("expected confirmation_required on non-blocking protected-phase prompt")
+	}
+	p := <-promptCh
+
+	// Reload into Gen 2 before the user clicks approve on the Gen 1 dialog.
+	a.mu.Lock()
+	a.cfg = &config.Config{DataRoot: root2, Locale: i18n.EnUS}
+	a.pluginMgr = mgr2
+	a.shell.controlGen = 2
+	a.shell.dataRootGen = 2
+	a.mu.Unlock()
+
+	if err := a.ResolveConfirmRequest(p.ID, true, 30, true); err != nil {
+		t.Fatalf("ResolveConfirmRequest: %v", err)
+	}
+	// Wait briefly for the non-blocking goroutine to finish handling the resolution.
+	for i := 0; i < 40; i++ {
+		a.confirm.mu.Lock()
+		_, inFlight := a.confirm.protectedPhaseInFlight[phaseGrantKey{pluginID: "test.auto", vmKey: vmKeyStr}]
+		a.confirm.mu.Unlock()
+		if !inFlight {
+			break
+		}
+		select {
+		case <-t.Context().Done():
+			t.Fatal("test canceled")
+		default:
+		}
+	}
+	if g, ok := a.lookupProtectedPhaseGrant("test.auto", vmKeyStr); ok {
+		t.Fatalf("stale gen-1 confirm dialog granted phase auth under gen-2: %+v", g)
+	}
+}
+
+// TestReissuedGrantsSyncActiveSessionTokensAndRevokeOnEnd proves that
+// re-issuing ephemeral or protected-phase grants while a session is already
+// active atomically updates the session's tokens so ending or stopping the
+// session revokes the latest grants cleanly.
+func TestReissuedGrantsSyncActiveSessionTokensAndRevokeOnEnd(t *testing.T) {
+	root := t.TempDir()
+	mgr, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: root, HostVersion: "0.3.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	a := &App{
+		cfg:       &config.Config{DataRoot: root, Locale: i18n.EnUS},
+		pluginMgr: mgr,
+	}
+	a.shell.controlGen = 1
+	vm := driver.VMInfo{DriverID: driver.BuiltinReimsMacOSDriverID, Name: "tahoe", Directory: t.TempDir()}
+	vmKeyStr := vm.Ref().Key()
+
+	eph1, err := a.grantEphemeralVMAccessGuarded("test.auto", vmKeyStr, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	phase1, err := a.grantProtectedPhaseGuarded(mgr, "test.auto", vmKeyStr, driver.PhaseInstaller, 0, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok, err := a.beginAutoInstallResumedSessionGuarded(mgr, "test.auto", vm, "Run", "stage1", "", false, eph1, phase1, nil); err != nil || !ok {
+		t.Fatalf("begin session failed: ok=%v err=%v", ok, err)
+	}
+
+	// Re-issue both ephemeral (hadSession=true resume) and phase (cold-start) grants.
+	eph2, err := a.grantEphemeralVMAccessGuarded("test.auto", vmKeyStr, nil)
+	if err != nil || eph2 == eph1 {
+		t.Fatalf("re-issued ephemeral token = (%d, %v), want distinct from %d", eph2, err, eph1)
+	}
+	a.grantProtectedPhase("test.auto", vmKeyStr, driver.PhaseInstaller, 0, true)
+
+	a.sessions.mu.Lock()
+	sess := a.sessions.active[vmKeyStr]
+	gotEphTok := sess.ephemeralToken
+	gotPhaseTok := sess.phaseToken
+	a.sessions.mu.Unlock()
+	if gotEphTok != eph2 || gotPhaseTok <= phase1 {
+		t.Fatalf("active session tokens not synced: eph=%d (want %d), phase=%d (want > %d)", gotEphTok, eph2, gotPhaseTok, phase1)
+	}
+
+	a.endAgentSession(mgr, "test.auto", vmKeyStr, "session_ended")
+	if a.hasEphemeralVMAccess("test.auto", vmKeyStr) {
+		t.Fatal("re-issued ephemeral grant leaked after endAgentSession")
+	}
+	if g, ok := a.lookupProtectedPhaseGrant("test.auto", vmKeyStr); ok {
+		t.Fatalf("re-issued phase grant leaked after endAgentSession: %+v", g)
+	}
+}
+
+// TestClosedPluginManagerRefusesStaleStateOverwriteAfterSameDirReload proves
+// that once an outgoing plugin.Manager is closed during a same-directory reload,
+// a late SetSettings call on the old manager returns ErrManagerClosed and
+// cannot overwrite settings persisted by the new manager in plugins/state.json.
+func TestClosedPluginManagerRefusesStaleStateOverwriteAfterSameDirReload(t *testing.T) {
+	root := t.TempDir()
+	mgr1, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: root, HostVersion: "0.3.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr1.SetSettings("test.auto", "vm1", map[string]any{"k": "v1"}); err != nil {
+		mgr1.Close()
+		t.Fatal(err)
+	}
+	// Same-directory reload closes mgr1 before constructing mgr2.
+	mgr1.Close()
+
+	mgr2, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: root, HostVersion: "0.3.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr2.Close()
+	if err := mgr2.SetSettings("test.auto", "vm1", map[string]any{"k": "v2"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Late stale-manager write (e.g. post-detach secret clear) must fail closed.
+	if err := mgr1.SetSettings("test.auto", "vm1", map[string]any{"k": ""}); !errors.Is(err, plugin.ErrManagerClosed) {
+		t.Fatalf("closed mgr1.SetSettings err = %v, want ErrManagerClosed", err)
+	}
+
+	// Re-read state.json via a fresh manager to confirm disk state still has "v2".
+	verifyMgr, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: root, HostVersion: "0.3.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer verifyMgr.Close()
+	got := verifyMgr.GetSettings("test.auto", "vm1", false)["k"]
+	if got != "v2" {
+		t.Fatalf("persisted setting k = %v, want v2", got)
+	}
+}

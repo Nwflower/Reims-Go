@@ -129,18 +129,21 @@ func (a *App) confirmHostHandlers(mgr *plugin.Manager, pluginID string) map[stri
 					PreferUntilPhaseExit: req.PreferUntilPhaseExit,
 				}
 			}
+			guard := a.capturePluginGenGuard(mgr)
 			res, err := a.requestHostConfirm(ctx, broker, mgr.Registry(), pluginID, prompt)
 			if err != nil {
-				if kind == "protected_phase" && vmKeyStr != "" {
+				if kind == "protected_phase" && vmKeyStr != "" && a.verifyControlResumeGuard(guard) == nil {
 					a.handlePluginPermissionDeniedForVM(mgr, pluginID, vmKeyStr, vmName, "confirmation_denied")
 				}
 				return nil, err
 			}
 			if kind == "protected_phase" && vmKeyStr != "" {
 				if res.Approved {
-					a.recordProtectedPhaseGrant(broker, pluginID, vmKeyStr, phase, res.DurationMinutes, res.UntilPhaseExit)
+					if !a.recordProtectedPhaseGrantGuarded(broker, pluginID, vmKeyStr, phase, res.DurationMinutes, res.UntilPhaseExit, guard) {
+						return pluginproto.ConfirmResult{Approved: false, Reason: "reloading"}, nil
+					}
 				} else {
-					a.recordProtectedPhaseDenial(mgr, broker, pluginID, vmKeyStr, vmName, phase)
+					a.recordProtectedPhaseDenialGuarded(mgr, broker, pluginID, vmKeyStr, vmName, phase, guard)
 				}
 			}
 			return pluginproto.ConfirmResult{
@@ -306,63 +309,7 @@ func normalizeGrantDuration(minutes int) time.Duration {
 }
 
 func (a *App) recordProtectedPhaseGrant(broker *plugin.Broker, pluginID, vmKey, phase string, durationMinutes int, untilPhaseExit bool) {
-	now := time.Now()
-	grant := protectedPhaseGrant{
-		pluginID:       pluginID,
-		vmKey:          vmKey,
-		phase:          phase,
-		grantedAt:      now,
-		untilPhaseExit: untilPhaseExit,
-	}
-	if !untilPhaseExit {
-		grant.expiresAt = now.Add(normalizeGrantDuration(durationMinutes))
-	}
-	a.confirm.mu.Lock()
-	a.mu.Lock()
-	grant.controlGen = a.shell.controlGen
-	a.confirm.grantSeq++
-	grant.token = a.confirm.grantSeq
-	if a.confirm.protectedPhaseGrants == nil {
-		a.confirm.protectedPhaseGrants = map[phaseGrantKey]protectedPhaseGrant{}
-	}
-	a.confirm.protectedPhaseGrants[phaseGrantKey{pluginID: pluginID, vmKey: vmKey}] = grant
-	a.mu.Unlock()
-	a.confirm.mu.Unlock()
-	if broker != nil {
-		scope := fmt.Sprintf("%s:%dm", phase, durationMinutes)
-		if untilPhaseExit {
-			scope = phase + ":until_phase_exit"
-		}
-		broker.Audit(pluginID, "PHASE_AUTH_GRANTED", vmKey+" "+scope)
-	}
-	a.refreshAgentSessionVisuals(vmKey)
-}
-
-func (a *App) recordProtectedPhaseDenial(mgr *plugin.Manager, broker *plugin.Broker, pluginID, vmKey, vmName, phase string) {
-	now := time.Now()
-	a.confirm.mu.Lock()
-	a.mu.Lock()
-	curGen := a.shell.controlGen
-	a.confirm.grantSeq++
-	if a.confirm.protectedPhaseGrants == nil {
-		a.confirm.protectedPhaseGrants = map[phaseGrantKey]protectedPhaseGrant{}
-	}
-	a.confirm.protectedPhaseGrants[phaseGrantKey{pluginID: pluginID, vmKey: vmKey}] = protectedPhaseGrant{
-		token:      a.confirm.grantSeq,
-		controlGen: curGen,
-		pluginID:   pluginID,
-		vmKey:      vmKey,
-		phase:      phase,
-		grantedAt:  now,
-		expiresAt:  now.Add(protectedPhaseDenialCooldown),
-		denied:     true,
-	}
-	a.mu.Unlock()
-	a.confirm.mu.Unlock()
-	if broker != nil {
-		broker.Audit(pluginID, "PHASE_AUTH_DENIED", vmKey+" "+phase)
-	}
-	a.handlePluginPermissionDeniedForVM(mgr, pluginID, vmKey, vmName, "confirmation_denied")
+	a.recordProtectedPhaseGrantGuarded(broker, pluginID, vmKey, phase, durationMinutes, untilPhaseExit, nil)
 }
 
 // grantProtectedPhase records an in-memory #105 authorization directly from a
@@ -560,50 +507,62 @@ func (a *App) authorizeProtectedPhase(ctx context.Context, mgr *plugin.Manager, 
 		return a.computerUseHostError("confirmation_denied", "err.computer_use.phase_denied", i18n.Vars{"name": vm.Name})
 	}
 
+	guard := a.capturePluginGenGuard(mgr)
 	prompt := a.buildProtectedPhasePrompt(pluginID, vm, phase, preferUntilExit)
 	if blocking {
 		res, err := a.requestHostConfirm(ctx, broker, reg, pluginID, prompt)
 		if err != nil {
-			a.handlePluginPermissionDeniedForVM(mgr, pluginID, vmKeyStr, vm.Name, "confirmation_denied")
+			if a.verifyControlResumeGuard(guard) == nil {
+				a.handlePluginPermissionDeniedForVM(mgr, pluginID, vmKeyStr, vm.Name, "confirmation_denied")
+			}
 			return err
 		}
 		if res.Approved {
-			a.recordProtectedPhaseGrant(broker, pluginID, vmKeyStr, phase, res.DurationMinutes, res.UntilPhaseExit)
+			if !a.recordProtectedPhaseGrantGuarded(broker, pluginID, vmKeyStr, phase, res.DurationMinutes, res.UntilPhaseExit, guard) {
+				return a.computerUseHostError("confirmation_denied", "err.computer_use.phase_denied", i18n.Vars{"name": vm.Name})
+			}
 			return nil
 		}
-		a.recordProtectedPhaseDenial(mgr, broker, pluginID, vmKeyStr, vm.Name, phase)
+		a.recordProtectedPhaseDenialGuarded(mgr, broker, pluginID, vmKeyStr, vm.Name, phase, guard)
 		return a.computerUseHostError("confirmation_denied", "err.computer_use.phase_denied", i18n.Vars{"name": vm.Name})
 	}
 
 	// Non-blocking path: trigger at most one in-flight confirmation dialog per (plugin, VM).
+	var inFlightTok uint64
 	a.confirm.mu.Lock()
 	if a.confirm.protectedPhaseInFlight == nil {
-		a.confirm.protectedPhaseInFlight = map[phaseGrantKey]bool{}
+		a.confirm.protectedPhaseInFlight = map[phaseGrantKey]uint64{}
 	}
-	alreadyInFlight := a.confirm.protectedPhaseInFlight[key]
+	alreadyInFlight := a.confirm.protectedPhaseInFlight[key] != 0
 	if !alreadyInFlight {
-		a.confirm.protectedPhaseInFlight[key] = true
+		a.confirm.inFlightSeq++
+		inFlightTok = a.confirm.inFlightSeq
+		a.confirm.protectedPhaseInFlight[key] = inFlightTok
 	}
 	a.confirm.mu.Unlock()
 
 	if !alreadyInFlight {
-		go func() {
+		go func(tok uint64) {
 			defer func() {
 				a.confirm.mu.Lock()
-				delete(a.confirm.protectedPhaseInFlight, key)
+				if a.confirm.protectedPhaseInFlight[key] == tok {
+					delete(a.confirm.protectedPhaseInFlight, key)
+				}
 				a.confirm.mu.Unlock()
 			}()
 			res, err := a.requestHostConfirm(context.Background(), broker, reg, pluginID, prompt)
 			if err != nil {
-				a.handlePluginPermissionDeniedForVM(mgr, pluginID, vmKeyStr, vm.Name, "confirmation_denied")
+				if a.verifyControlResumeGuard(guard) == nil {
+					a.handlePluginPermissionDeniedForVM(mgr, pluginID, vmKeyStr, vm.Name, "confirmation_denied")
+				}
 				return
 			}
 			if res.Approved {
-				a.recordProtectedPhaseGrant(broker, pluginID, vmKeyStr, phase, res.DurationMinutes, res.UntilPhaseExit)
+				a.recordProtectedPhaseGrantGuarded(broker, pluginID, vmKeyStr, phase, res.DurationMinutes, res.UntilPhaseExit, guard)
 			} else {
-				a.recordProtectedPhaseDenial(mgr, broker, pluginID, vmKeyStr, vm.Name, phase)
+				a.recordProtectedPhaseDenialGuarded(mgr, broker, pluginID, vmKeyStr, vm.Name, phase, guard)
 			}
-		}()
+		}(inFlightTok)
 	}
 
 	phaseLabel := i18n.M(a.computerUseLocale(), "err.computer_use.phase."+phase, nil)

@@ -14,7 +14,7 @@ import (
 //  2. App.selectionMu (serializes data-root switches, setup, and runtime selection)
 //  3. App.configMu (serializes preference writes and data-root publication)
 //  4. App.shell.pluginLifecycleMu (serializes initPlugins/shutdownPlugins/reloadPlugins)
-//  5. Domain/sub-controller mutexes (confirm.mu, sessions.mu, obs.telemetryMu,
+//  5. Domain/sub-controller mutexes (sessions.mu -> confirm.mu, obs.telemetryMu,
 //     obs.activityMu, display.fullscreenSyncMu, display.aspectLockSyncMu,
 //     net.packetMu, vm/hostAPI/tasks/updates internal locks)
 //  6. App.mu (leaf memory-only snapshot lock)

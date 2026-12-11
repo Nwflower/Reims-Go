@@ -274,7 +274,7 @@ func TestVMRestartAndFinishInstallEnforceTakeoverAndProtectedPhase(t *testing.T)
 		a.confirm.mu.Lock()
 		inFlight := a.confirm.protectedPhaseInFlight[phaseGrantKey{pluginID: pid, vmKey: vm.Ref().Key()}]
 		a.confirm.mu.Unlock()
-		if !inFlight {
+		if inFlight == 0 {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)

@@ -168,6 +168,10 @@ func (m *Manager) SetSettings(pluginID, vmName string, values map[string]any) er
 		prepared[key] = value
 	}
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return ErrManagerClosed
+	}
 	if m.state == nil {
 		m.mu.Unlock()
 		return m.stateNotLoadedErr()
@@ -201,7 +205,7 @@ func (m *Manager) SetSettings(pluginID, vmName string, values map[string]any) er
 		}
 	}
 	rec.UpdatedAt = time.Now()
-	err := m.store.Save(m.state)
+	err := m.saveStateLocked()
 	cb := m.opts.OnSettingsChanged
 	m.mu.Unlock()
 	if err == nil && cb != nil {

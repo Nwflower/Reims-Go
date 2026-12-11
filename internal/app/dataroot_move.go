@@ -34,13 +34,15 @@ func (a *App) MigrateDataRoot(dir string) error {
 func (a *App) migrateDataRoot(dir string, syncPolicy func(context.Context, string, string) error) error {
 	loc := a.locale()
 	var (
-		taskID      string
-		switched    bool
-		prev        config.Config
-		phase1VMs   []driver.VMInfo
-		roots       []string
-		hadPlugins  bool
-		needsReload bool
+		taskID           string
+		switched         bool
+		prev             config.Config
+		phase1VMs        []driver.VMInfo
+		phase1ExtDrivers []string
+		safeMode         bool
+		roots            []string
+		hadPlugins       bool
+		needsReload      bool
 	)
 
 	// Phase 1: Validate preconditions and fence new operations by setting
@@ -83,6 +85,7 @@ func (a *App) migrateDataRoot(dir string, syncPolicy func(context.Context, strin
 		a.configMu.Lock()
 		a.mu.Lock()
 		prev = *a.cfg
+		safeMode = a.shell.launch.SafeMode
 		quitting := a.shell.allowQuit || a.shell.quitMode != ""
 		if !quitting {
 			a.shell.migratingData = true
@@ -96,6 +99,7 @@ func (a *App) migrateDataRoot(dir string, syncPolicy func(context.Context, strin
 			return errors.New(i18n.T(loc, "quitInProgress"))
 		}
 		phase1VMs = vms
+		phase1ExtDrivers = a.activeExternalGuestDriverPluginIDs()
 		roots = a.migrationVMRoots(prev.DataRoot, vms)
 		a.ensureTaskEmitter()
 		taskID = a.tasks.mgr.start("data-root-migrate", dir, "", nil)
@@ -156,7 +160,7 @@ func (a *App) migrateDataRoot(dir string, syncPolicy func(context.Context, strin
 			if err := a.checkLiveMacOSVMsStopped(ctx, loc, &prev, phase1VMs); err != nil {
 				return err
 			}
-			if err := a.checkExternalDriversStopped(ctx, loc, &prev); err != nil {
+			if err := a.checkExternalDriversStopped(ctx, loc, &prev, phase1ExtDrivers, safeMode); err != nil {
 				return err
 			}
 		}

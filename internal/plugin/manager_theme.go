@@ -65,7 +65,7 @@ func (m *Manager) SetActiveTheme(themeID, schemeID string) error {
 	m.state.ActiveThemeID = themeID
 	m.state.ActiveThemePluginID = activePluginID
 	m.state.ActiveSchemeID = schemeID
-	err := m.store.Save(m.state)
+	err := m.saveStateLocked()
 	m.mu.Unlock()
 	return err
 }
@@ -95,7 +95,7 @@ func (m *Manager) SaveCustomThemeScheme(scheme CustomThemeScheme) error {
 	if !updated {
 		m.state.CustomSchemes = append(m.state.CustomSchemes, scheme)
 	}
-	err := m.store.Save(m.state)
+	err := m.saveStateLocked()
 	m.mu.Unlock()
 	return err
 }
@@ -116,7 +116,7 @@ func (m *Manager) DeleteCustomThemeScheme(schemeID string) error {
 	if m.state.ActiveSchemeID == schemeID {
 		m.state.ActiveSchemeID = ""
 	}
-	err := m.store.Save(m.state)
+	err := m.saveStateLocked()
 	m.mu.Unlock()
 	return err
 }

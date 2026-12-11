@@ -114,7 +114,7 @@ func TestProtectedPhaseDenialCooldownAndCrossPluginIsolation(t *testing.T) {
 	prompts := make(chan ConfirmPrompt, 4)
 	a.confirm.emit = func(p ConfirmPrompt) { prompts <- p }
 	vmInfo := driver.VMInfo{DriverID: ct.ref.DriverID, Name: ct.ref.Name, Phase: driver.PhaseInstaller}
-	a.recordProtectedPhaseDenial(nil, nil, "plugin.a", vmKey, ct.ref.Name, driver.PhaseInstaller)
+	a.recordProtectedPhaseDenialGuarded(nil, nil, "plugin.a", vmKey, ct.ref.Name, driver.PhaseInstaller, nil)
 	if err := a.authorizeProtectedPhase(context.Background(), nil, "plugin.a", vmInfo, driver.PhaseInstaller, false, false); err == nil || !strings.Contains(err.Error(), "confirmation_denied") {
 		t.Fatalf("expected confirmation_denied during cooldown, got %v", err)
 	}

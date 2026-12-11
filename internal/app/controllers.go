@@ -129,10 +129,11 @@ type confirmController struct {
 	pending                map[string]chan ConfirmResolution
 	seq                    uint64
 	grantSeq               uint64
+	inFlightSeq            uint64
 	emit                   func(ConfirmPrompt)
 	dismiss                func(id, reason string)
 	protectedPhaseGrants   map[phaseGrantKey]protectedPhaseGrant
-	protectedPhaseInFlight map[phaseGrantKey]bool
+	protectedPhaseInFlight map[phaseGrantKey]uint64
 	lastVMPhases           map[string]string
 }
 

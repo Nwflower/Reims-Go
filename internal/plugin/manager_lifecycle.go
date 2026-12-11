@@ -70,7 +70,7 @@ func (m *Manager) InstallArchiveWithSource(ctx context.Context, archivePath stri
 	if computeNeedsApproval(installed.Manifest, installed.Trust, rec.ApprovedPermissions, rec.ApprovedEntryHash, installed.EntryHash) {
 		rec.Enabled = false
 	}
-	if err := m.store.Save(m.state); err != nil {
+	if err := m.saveStateLocked(); err != nil {
 		m.mu.Unlock()
 		return nil, err
 	}
@@ -124,7 +124,7 @@ func (m *Manager) LinkDev(ctx context.Context, dir string) (*PluginInfo, error) 
 	rec.DevPath = absDir
 	rec.Enabled = false
 	rec.UpdatedAt = time.Now()
-	if err := m.store.Save(m.state); err != nil {
+	if err := m.saveStateLocked(); err != nil {
 		m.mu.Unlock()
 		return nil, err
 	}
@@ -201,7 +201,7 @@ func (m *Manager) Enable(ctx context.Context, id string, approveHighRisk bool) e
 	}
 	m.SyncActiveTheme()
 	m.mu.Lock()
-	err := m.store.Save(m.state)
+	err := m.saveStateLocked()
 	m.mu.Unlock()
 	return err
 }
@@ -239,7 +239,7 @@ func (m *Manager) Disable(ctx context.Context, id string) error {
 		m.state.ActiveThemePluginID = ""
 		m.state.ActiveSchemeID = ""
 	}
-	err := m.store.Save(m.state)
+	err := m.saveStateLocked()
 	m.mu.Unlock()
 	return err
 }
@@ -287,7 +287,7 @@ func (m *Manager) Remove(ctx context.Context, id string, purgeData bool) error {
 		m.state.ActiveThemePluginID = ""
 		m.state.ActiveSchemeID = ""
 	}
-	err := m.store.Save(m.state)
+	err := m.saveStateLocked()
 	m.mu.Unlock()
 	if err != nil {
 		return err
@@ -347,7 +347,7 @@ func (m *Manager) RetireRecordsInto(ids []string, target string, carry func(remo
 		}
 		rec.UpdatedAt = time.Now()
 	}
-	err := m.store.Save(m.state)
+	err := m.saveStateLocked()
 	cb := m.opts.OnSettingsChanged
 	m.mu.Unlock()
 	if err == nil && len(carried) > 0 && cb != nil {

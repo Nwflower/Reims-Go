@@ -96,33 +96,30 @@ func pathMatchesOrInsideDir(dir, absDir string, dirInfo os.FileInfo, target stri
 	return false
 }
 
-func checkVMNotRunningByPIDFile(vmDir, name string) error {
+func hasLivePIDFile(vmDir string) bool {
 	if vmDir == "" {
-		return nil
+		return false
 	}
 	raw, err := os.ReadFile(filepath.Join(vmDir, "qemu.pid"))
 	if err != nil {
-		return nil
+		return false
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
 	if err != nil || pid <= 0 {
-		return nil
+		return false
 	}
-	if isProcessAlive(pid) {
-		return fmt.Errorf("VM %s is running (pid %d): stop it first", name, pid)
-	}
-	return nil
+	return isProcessAlive(pid)
 }
 
 // checkCanPreWipeBeforeFullDelete verifies that the target VM is not running
-// (including via qemu.pid for broken vm.toml entries) and reports whether it is
-// safe to wipe provisioning media before invoking reims-ctl delete.
+// and reports whether it is safe to wipe provisioning media before invoking
+// reims-ctl delete. When qemu.pid points to a live (or inaccessible) process
+// without authoritative reims-ctl confirmation, pre-wipe is skipped rather than
+// rejecting outright so a stale reused PID never blocks deleting a stopped VM.
 func (c *Client) checkCanPreWipeBeforeFullDelete(ctx context.Context, name, vmDir string) (bool, error) {
-	if err := checkVMNotRunningByPIDFile(vmDir, name); err != nil {
-		return false, err
-	}
+	pidLive := hasLivePIDFile(vmDir)
 	if c.Binary == "" {
-		return true, nil
+		return !pidLive, nil
 	}
 	list, err := c.List(ctx)
 	if err != nil {
@@ -135,7 +132,10 @@ func (c *Client) checkCanPreWipeBeforeFullDelete(ctx context.Context, name, vmDi
 		if det.State == "running" {
 			return false, fmt.Errorf("VM %s is running: stop it first", name)
 		}
-		return det.State != "broken", nil
+		if det.State == "broken" || pidLive {
+			return false, nil
+		}
+		return true, nil
 	}
 	for _, vm := range list {
 		if vm.Name != name {
@@ -144,7 +144,7 @@ func (c *Client) checkCanPreWipeBeforeFullDelete(ctx context.Context, name, vmDi
 		if vm.State == "running" || vm.PID != nil {
 			return false, fmt.Errorf("VM %s is running: stop it first", name)
 		}
-		if vm.State == "broken" {
+		if vm.State == "broken" || pidLive {
 			return false, nil
 		}
 		return true, nil
@@ -264,6 +264,10 @@ func retryWipeProvision(vmDir string) error {
 	return installer.SecureRemoveProvisionImage(vmDir)
 }
 
+func hasRegularProvisionImage(vmDir string) bool {
+	return installer.HasProvisionImage(vmDir)
+}
+
 func wrapPostUnregisterError(err error) error {
 	if err == nil {
 		return nil
@@ -286,9 +290,7 @@ func (c *Client) deleteFullWithoutRegistry(ctx context.Context, name string, rem
 	wipedProvision := false
 	canPreWipe := false
 	if hadConfig && vmDir != "" && hasProvisionArtifacts(vmDir) && c.Binary != "" {
-		if err := checkVMNotRunningByPIDFile(vmDir, name); err != nil {
-			return err
-		}
+		pidLive := hasLivePIDFile(vmDir)
 		if list, err := c.List(ctx); err == nil {
 			vms := make([]driver.VMInfo, 0, len(list))
 			targetOK := false
@@ -297,7 +299,7 @@ func (c *Client) deleteFullWithoutRegistry(ctx context.Context, name string, rem
 					if item.State == "running" || item.PID != nil {
 						return fmt.Errorf("VM %s is running: stop it first", name)
 					}
-					targetOK = item.State != "broken"
+					targetOK = item.State != "broken" && !pidLive
 				}
 				vms = append(vms, driver.VMInfo{Name: item.Name, Directory: item.Dir})
 			}
@@ -309,23 +311,51 @@ func (c *Client) deleteFullWithoutRegistry(ctx context.Context, name string, rem
 	if canPreWipe {
 		wipedProvision, _ = c.wipeProvisionBeforeFullDelete(vmDir)
 	}
-	if err := removeVM(); err != nil {
-		if wipedProvision {
-			return fmt.Errorf("%w (provisioning media already wiped)", err)
-		}
-		return err
-	}
-	if vmDir != "" && hasProvisionArtifacts(vmDir) {
+	removeErr := removeVM()
+	if removeErr != nil {
 		if c.Binary != "" {
-			if list, err := c.List(ctx); err == nil {
+			if list, listErr := c.List(ctx); listErr == nil {
+				stillRegistered := false
 				vms := make([]driver.VMInfo, 0, len(list))
 				for _, item := range list {
+					if item.Name == name {
+						stillRegistered = true
+					}
 					vms = append(vms, driver.VMInfo{Name: item.Name, Directory: item.Dir})
 				}
-				if c.dirUsedByOtherVM(vms, name, vmDir) {
-					return nil
+				if !stillRegistered {
+					var cleanupErr error
+					if vmDir != "" && hasProvisionArtifacts(vmDir) && !c.dirUsedByOtherVM(vms, name, vmDir) {
+						if err := installer.SecureRemoveProvisionImage(vmDir); err != nil {
+							cleanupErr = &DeleteCleanupError{Message: "VM unregistered, failed to wipe provisioning media", Err: err}
+						}
+					}
+					return wrapPostUnregisterError(errors.Join(removeErr, cleanupErr))
 				}
 			}
+		}
+		if wipedProvision {
+			return fmt.Errorf("%w (provisioning media already wiped)", removeErr)
+		}
+		return removeErr
+	}
+	if vmDir != "" && hasProvisionArtifacts(vmDir) {
+		if c.Binary == "" {
+			return &DeleteCleanupError{Message: "VM unregistered, cannot verify directory exclusivity without registry or binary before wiping provisioning media"}
+		}
+		list, err := c.List(ctx)
+		if err != nil {
+			return &DeleteCleanupError{Message: "VM unregistered, failed to verify directory exclusivity before wiping provisioning media", Err: err}
+		}
+		vms := make([]driver.VMInfo, 0, len(list))
+		for _, item := range list {
+			if item.Name == name {
+				return fmt.Errorf("VM %s is still registered after delete", name)
+			}
+			vms = append(vms, driver.VMInfo{Name: item.Name, Directory: item.Dir})
+		}
+		if c.dirUsedByOtherVM(vms, name, vmDir) {
+			return nil
 		}
 		if err := installer.SecureRemoveProvisionImage(vmDir); err != nil {
 			return &DeleteCleanupError{Message: "VM unregistered, failed to wipe provisioning media", Err: err}

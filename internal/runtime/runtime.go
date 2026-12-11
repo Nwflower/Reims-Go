@@ -290,6 +290,13 @@ func Remove(cfg *config.Config, commit string) (*Installed, error) {
 		}
 	}
 	if match == nil {
+		// If the target runtime directory was damaged (unreadable/missing manifest)
+		// alongside a valid .replace.tmp backup, List will not report it; remove
+		// both the damaged target and its retained backup so uninstall works and
+		// recovery cannot resurrect the runtime later.
+		if removed, ok, rerr := removeAmbiguousRuntime(cfg, &current, want); ok {
+			return removed, rerr
+		}
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, want)
 	}
 	if match.BundledWith != "" {
@@ -334,6 +341,13 @@ func Remove(cfg *config.Config, commit string) (*Installed, error) {
 	if err := os.RemoveAll(staging); err != nil {
 		_ = os.Rename(staging, dirAbs)
 		return nil, fmt.Errorf("%w: %v", ErrRuntimeInUse, err)
+	}
+	// If an ambiguous .replace.tmp backup for this exact removed runtime was
+	// preserved earlier, clean it up so subsequent recovery does not resurrect
+	// the runtime the user just removed.
+	backupDir := dirAbs + replaceBackupSuffix
+	if _, validBackup := hasValidRuntimeManifest(backupDir); validBackup {
+		_ = os.RemoveAll(backupDir)
 	}
 	verifiedWire2Trees.Delete(dirAbs)
 	verifiedWire2Trees.Delete(filepath.Join(dirAbs, "compat", "wire2"))
@@ -530,17 +544,19 @@ func replaceRuntimeDirectory(bundleDir, finalDir string) error {
 	preservedBackup := false
 	brokenAside := ""
 	if _, err := os.Lstat(backupDir); err == nil {
-		_, validBackup := hasValidRuntimeManifest(backupDir)
+		bm, validBackup := hasValidRuntimeManifest(backupDir)
 		if !validBackup {
 			return fmt.Errorf("refusing to overwrite unidentified runtime backup path %s", backupDir)
 		}
 		if hadRuntime {
+			if bm.Commit != commit {
+				return fmt.Errorf("refusing to overwrite runtime backup %s belonging to commit %q while installing %q", backupDir, bm.Commit, commit)
+			}
 			_, validFinal := isValidActivatedRuntimeDir(finalDir, commit)
 			if !validFinal {
 				// Preserve the valid rollback backup until the new bundle is
-				// safely activated; move the damaged target aside instead.
-				brokenAside = finalDir + ".broken.tmp"
-				_ = os.RemoveAll(brokenAside)
+				// safely activated; move the damaged target to a unique sibling path.
+				brokenAside = fmt.Sprintf("%s.broken-%d.tmp", finalDir, time.Now().UnixNano())
 				if err := os.Rename(finalDir, brokenAside); err != nil {
 					return fmt.Errorf("move damaged runtime target aside: %w", err)
 				}
@@ -550,6 +566,9 @@ func replaceRuntimeDirectory(bundleDir, finalDir string) error {
 				return fmt.Errorf("clean previous runtime backup: %w", err)
 			}
 		} else {
+			if newMan, ok := hasValidRuntimeManifest(bundleDir); ok && bm.Commit != newMan.Commit {
+				return fmt.Errorf("refusing to restore runtime backup %s belonging to commit %q while installing %q", backupDir, bm.Commit, newMan.Commit)
+			}
 			if err := os.Rename(backupDir, finalDir); err != nil {
 				return fmt.Errorf("recover previous runtime from %s: %w", backupDir, err)
 			}
@@ -586,40 +605,6 @@ func replaceRuntimeDirectory(bundleDir, finalDir string) error {
 
 func renameRuntimeDir(src, dst string) error {
 	return os.Rename(src, dst)
-}
-
-// isSafeRuntimeSegment guards filepath.Join + os.RemoveAll against manifest
-// path traversal, Windows trailing-dot/device-name aliasing, and temporary backup suffixes.
-func isSafeRuntimeSegment(s string) bool {
-	if len(s) == 0 || len(s) > 64 || s == "." || strings.Contains(s, "..") || strings.HasSuffix(s, ".") {
-		return false
-	}
-	if strings.HasSuffix(strings.ToLower(s), ".tmp") {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'
-		if !ok {
-			return false
-		}
-	}
-	stem, _, _ := strings.Cut(s, ".")
-	if isWindowsReservedDeviceName(stem) {
-		return false
-	}
-	return true
-}
-
-func isWindowsReservedDeviceName(name string) bool {
-	switch strings.ToUpper(name) {
-	case "CON", "PRN", "AUX", "NUL",
-		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
-		return true
-	default:
-		return false
-	}
 }
 
 func readManifest(path string) (Manifest, error) {

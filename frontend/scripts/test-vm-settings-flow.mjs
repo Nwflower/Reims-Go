@@ -23,7 +23,7 @@ test('useCreateVMFlow awaits refresh before pushing E_NETWORK_CREATE_BRIDGE_PEND
   assert.match(block, /await refresh\(\)[\s\S]*?openVMSettings\(`builtin\.driver\.reims-macos:\$\{name\}`\)/)
 })
 
-test('useVMActions.openVMSettings separates driver key from name and prioritizes exact key match', () => {
+test('useVMActions.openVMSettings resolves refreshed entry before selecting and prioritizes exact key match', () => {
   const src = readFileSync(join(srcDir, 'lib', 'useVMActions.ts'), 'utf8')
   const start = src.indexOf('const openVMSettings = (ref: string) => {')
   assert.ok(start > 0, 'openVMSettings missing')
@@ -31,8 +31,9 @@ test('useVMActions.openVMSettings separates driver key from name and prioritizes
   const fn = src.slice(start, end)
   assert.match(fn, /const hasDriverPrefix = ref\.includes\(':'\)/)
   assert.match(fn, /const bareName = hasDriverPrefix \? ref\.slice\(ref\.indexOf\(':'\) \+ 1\) : ref/)
-  assert.match(fn, /if \(targetDriverID && !isMacOSDriver\(targetDriverID\)\) return/)
-  assert.match(fn, /api\.GetVMDetail\(targetName\)/)
+  assert.match(fn, /if \(prefixDriver && !isMacOSDriver\(prefixDriver\)\) return/)
+  assert.match(fn, /api\.GetVMDetail\(vm\.name\)/)
   assert.match(fn, /list\.find\(\(v\) => vmRefKey\(v\) === ref\)/)
   assert.match(fn, /isMacOSDriver\(prefixDriver\) \? list\.find\(\(v\) => !v\.driver_id && v\.name === bareName\) : undefined/)
+  assert.match(fn, /void refresh\(\)\s*\.then\(/)
 })

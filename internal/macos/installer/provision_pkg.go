@@ -239,7 +239,7 @@ func SecureRemoveProvisionImage(vmDir string) error {
 	removeProvisionMarkerInRoot(root, provisionStagedMarkerFilename)
 	removeProvisionMarkerInRoot(root, provisionReadyMarkerFilename)
 
-	f, st, err := openProvisionRegularForWipe(root, vmDir, ProvisionImageFilename)
+	f, st, stagedName, err := openProvisionRegularForWipe(root, vmDir, ProvisionImageFilename)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			removeProvisionMarkerInRoot(root, provisionWipePendingFilename)
@@ -284,13 +284,13 @@ func SecureRemoveProvisionImage(vmDir string) error {
 		}
 	}
 	if wipeErr != nil {
-		_ = f.Close()
+		abortWipeProvisionFile(root, f, stagedName, ProvisionImageFilename)
 		// Refuse to unlink an unwiped credential image; mark wipe-pending
 		// so the next cold start retries full overwrite before deletion.
 		writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
 		return wipeErr
 	}
-	if err := removeWipedProvisionFile(root, f, st, ProvisionImageFilename); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := removeWipedProvisionFile(root, f, st, stagedName); err != nil && !errors.Is(err, os.ErrNotExist) {
 		writeProvisionMarkerInRoot(root, vmDir, provisionWipePendingFilename)
 		return err
 	}

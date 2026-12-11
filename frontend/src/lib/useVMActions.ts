@@ -267,35 +267,63 @@ export function useVMActions(opts: {
       ?? (hasDriverPrefix
         ? (isMacOSDriver(prefixDriver) ? list.find((v) => !v.driver_id && v.name === bareName) : undefined)
         : list.find((v) => v.name === bareName))
-    const vm = findTargetVM(vmsRef.current)
-    const st = stateRef.current?.transitions[vm ? vmRefKey(vm) : ref] ?? vm?.state ?? 'stopped'
-    if (st === 'suspended' || st === 'suspending' || st === 'resuming') return
-    const targetDriverID = vm?.driver_id ?? prefixDriver
-    if (targetDriverID && !isMacOSDriver(targetDriverID)) return
-    const targetName = vm?.name ?? bareName
-    const targetKey = vm ? vmRefKey(vm) : ref
-    if (!vm) void refresh()
-    const req = ++settingsReqRef.current
-    expectedSettingsVMRef.current = targetKey
-    setSelected(targetKey)
-    api.GetVMDetail(targetName)
-      .then((d) => {
-        if (req !== settingsReqRef.current || expectedSettingsVMRef.current !== targetKey) return
-        const currentVM = findTargetVM(vmsRef.current)
-        if (currentVM) {
+
+    const openForResolved = (vm: VMListItem | undefined, req: number) => {
+      if (!vm) {
+        if (req === settingsReqRef.current) {
+          expectedSettingsVMRef.current = null
+          fail(tr('failGeneric'), new Error(`VM not found: ${bareName}`))
+        }
+        return
+      }
+      const targetKey = vmRefKey(vm)
+      const st = stateRef.current?.transitions[targetKey] ?? vm.state ?? 'stopped'
+      if (st === 'suspended' || st === 'suspending' || st === 'resuming') return
+      if (!isMacOSDriver(vm.driver_id)) return
+      expectedSettingsVMRef.current = targetKey
+      setSelected(targetKey)
+      api.GetVMDetail(vm.name)
+        .then((d) => {
+          if (req !== settingsReqRef.current || expectedSettingsVMRef.current !== targetKey) return
+          const currentVM = findTargetVM(vmsRef.current) ?? vm
           if (!isMacOSDriver(currentVM.driver_id)) return
           const curState = stateRef.current?.transitions[vmRefKey(currentVM)] ?? currentVM.state
           if (curState === 'suspended' || curState === 'suspending' || curState === 'resuming') return
           if (!d || d.name !== currentVM.name) return
-        } else if (!d || d.name !== targetName) {
+          expectedSettingsVMRef.current = null
+          setDetail(d)
+          setShowSettings(true)
+        })
+        .catch((e) => {
+          if (req === settingsReqRef.current && expectedSettingsVMRef.current === targetKey) {
+            expectedSettingsVMRef.current = null
+            fail(tr('failGeneric'), e)
+          }
+        })
+    }
+
+    const req = ++settingsReqRef.current
+    if (prefixDriver && !isMacOSDriver(prefixDriver)) return
+    const existing = findTargetVM(vmsRef.current)
+    if (existing) {
+      openForResolved(existing, req)
+      return
+    }
+    void refresh()
+      .then(() => {
+        if (req !== settingsReqRef.current) return
+        const refreshed = findTargetVM(vmsRef.current)
+        if (refreshed) {
+          openForResolved(refreshed, req)
           return
         }
-        expectedSettingsVMRef.current = null
-        setDetail(d)
-        setShowSettings(true)
+        return api.GetState().then((s) => {
+          if (req !== settingsReqRef.current) return
+          openForResolved(findTargetVM(s?.vms ?? []), req)
+        })
       })
       .catch((e) => {
-        if (req === settingsReqRef.current && expectedSettingsVMRef.current === targetKey) {
+        if (req === settingsReqRef.current) {
           expectedSettingsVMRef.current = null
           fail(tr('failGeneric'), e)
         }

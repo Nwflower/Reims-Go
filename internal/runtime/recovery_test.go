@@ -239,4 +239,60 @@ func TestRecoverReplacementsPreservesAmbiguousAndIgnoresUnidentifiedBackups(t *t
 			t.Fatalf("unidentified .replace.tmp directory was modified: %q, %v", got, err)
 		}
 	})
+
+	t.Run("ambiguous_pair_does_not_block_other_recoveries_and_remove_cleans_backup", func(t *testing.T) {
+		cfg := &config.Config{DataRoot: t.TempDir()}
+		root := cfg.RuntimesDir()
+
+		// Ambiguous commit "aaa1111" (damaged target + valid backup).
+		ambBackup := filepath.Join(root, "aaa1111"+replaceBackupSuffix)
+		writeCompleteFakeRuntime(t, ambBackup, Manifest{Commit: "aaa1111"})
+		ambTarget := filepath.Join(root, "aaa1111")
+		if err := os.MkdirAll(ambTarget, 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		// Healthy interrupted commit "zzz9999" (missing target + valid backup).
+		okBackup := filepath.Join(root, "zzz9999"+replaceBackupSuffix)
+		writeCompleteFakeRuntime(t, okBackup, Manifest{Commit: "zzz9999"})
+
+		err := RecoverReplacements(root)
+		if !errors.Is(err, ErrAmbiguousReplacement) {
+			t.Fatalf("expected ErrAmbiguousReplacement, got %v", err)
+		}
+		if _, statErr := os.Stat(filepath.Join(root, "zzz9999", "manifest.json")); statErr != nil {
+			t.Fatalf("healthy runtime zzz9999 was not recovered despite earlier ambiguous pair: %v", statErr)
+		}
+
+		// Removing ambiguous commit "aaa1111" must delete both target and backup so it never resurrects.
+		if _, rerr := Remove(cfg, "aaa1111"); rerr != nil {
+			t.Fatalf("Remove on ambiguous runtime failed: %v", rerr)
+		}
+		if err := RecoverReplacements(root); err != nil {
+			t.Fatalf("RecoverReplacements after removing ambiguous runtime failed: %v", err)
+		}
+		if _, statErr := os.Lstat(ambTarget); !os.IsNotExist(statErr) {
+			t.Fatalf("removed ambiguous runtime resurrected at %s: %v", ambTarget, statErr)
+		}
+		if _, statErr := os.Lstat(ambBackup); !os.IsNotExist(statErr) {
+			t.Fatalf("removed ambiguous backup lingered at %s: %v", ambBackup, statErr)
+		}
+	})
+
+	t.Run("unregistered_external_kind_defers_backup_deletion", func(t *testing.T) {
+		root := t.TempDir()
+		kindDir := filepath.Join(root, "unregistered-ext")
+		backup := filepath.Join(kindDir, "ext1"+replaceBackupSuffix)
+		target := filepath.Join(kindDir, "ext1")
+		writeFakeRuntime(t, backup, Manifest{Commit: "ext1", Kind: "unregistered-ext"})
+		writeFakeRuntime(t, target, Manifest{Commit: "ext1", Kind: "unregistered-ext"})
+
+		err := RecoverReplacements(root)
+		if !errors.Is(err, ErrAmbiguousReplacement) {
+			t.Fatalf("expected ErrAmbiguousReplacement for unregistered external kind, got %v", err)
+		}
+		if _, statErr := os.Stat(filepath.Join(backup, "manifest.json")); statErr != nil {
+			t.Fatalf("unregistered external kind backup was deleted prematurely: %v", statErr)
+		}
+	})
 }

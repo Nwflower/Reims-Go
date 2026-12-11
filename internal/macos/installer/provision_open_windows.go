@@ -104,11 +104,11 @@ func clearReadOnlyNoFollowWindows(fullPath string) error {
 	)
 }
 
-func openProvisionRegularForWipe(root *os.Root, vmDir, name string) (*os.File, os.FileInfo, error) {
+func openProvisionRegularForWipe(root *os.Root, vmDir, name string) (*os.File, os.FileInfo, string, error) {
 	fullPath := filepath.Join(pinnedDirPathWindows(root, vmDir), name)
 	p16, err := windows.UTF16PtrFromString(fullPath)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	openExclusive := func() (windows.Handle, error) {
 		// Open exclusively with DELETE access and FILE_FLAG_OPEN_REPARSE_POINT
@@ -128,33 +128,42 @@ func openProvisionRegularForWipe(root *os.Root, vmDir, name string) (*os.File, o
 	if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 		if cerr := clearReadOnlyNoFollowWindows(fullPath); cerr != nil {
 			if errors.Is(cerr, errProvisionSymlink) || errors.Is(cerr, errProvisionNotRegular) {
-				return nil, nil, cerr
+				return nil, nil, "", cerr
 			}
 		} else {
 			h, err = openExclusive()
 		}
 	}
 	if err != nil {
-		if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
-			return nil, nil, os.ErrNotExist
-		}
 		if st, lerr := root.Lstat(name); lerr == nil {
 			if st.Mode()&os.ModeSymlink != 0 {
-				return nil, nil, errProvisionSymlink
+				return nil, nil, "", errProvisionSymlink
 			}
 			if !st.Mode().IsRegular() {
-				return nil, nil, errProvisionNotRegular
+				return nil, nil, "", errProvisionNotRegular
 			}
+			// The entry still exists in the pinned root handle (for example if
+			// vmDir was concurrently renamed after resolving its path); never
+			// map CreateFile's path-not-found error to os.ErrNotExist.
+			return nil, nil, "", err
+		} else if errors.Is(lerr, os.ErrNotExist) {
+			return nil, nil, "", os.ErrNotExist
 		}
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	f := os.NewFile(uintptr(h), fullPath)
 	st, verr := validateWindowsRegularHandle(h, f)
 	if verr != nil {
 		_ = f.Close()
-		return nil, nil, verr
+		return nil, nil, "", verr
 	}
-	return f, st, nil
+	return f, st, name, nil
+}
+
+func abortWipeProvisionFile(_ *os.Root, f *os.File, _, _ string) {
+	if f != nil {
+		_ = f.Close()
+	}
 }
 
 func removeWipedProvisionFile(_ *os.Root, f *os.File, _ os.FileInfo, _ string) error {

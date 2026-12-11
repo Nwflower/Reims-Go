@@ -416,10 +416,14 @@ func (c *Client) deleteWithCoW(ctx context.Context, name string, keepFiles bool,
 						return wrapPostUnregisterError(removeErr)
 					}
 				} else {
-					if preWipeErr != nil && hasProvisionArtifacts(vm.Directory) {
+					if (preWipeErr != nil || !wipedProvision) && hasProvisionArtifacts(vm.Directory) {
 						preWipeErr = retryWipeProvision(vm.Directory)
 					}
-					if cleanupErr := removeVMDirWithRetry(ctx, vm.Directory); cleanupErr == nil {
+					if preWipeErr != nil && hasRegularProvisionImage(vm.Directory) {
+						// Refuse to unlink an unwiped credential image via RemoveAll;
+						// preserve the wipe-pending marker so cleanup can be retried.
+						removeErr = errors.Join(removeErr, fmt.Errorf("wipe provisioning image: %w", preWipeErr))
+					} else if cleanupErr := removeVMDirWithRetry(ctx, vm.Directory); cleanupErr == nil {
 						if removeErr != nil && stdout != nil {
 							_, _ = fmt.Fprintf(stdout, "Removed remaining VM directory %s after retry\n", vm.Directory)
 						}
@@ -436,7 +440,7 @@ func (c *Client) deleteWithCoW(ctx context.Context, name string, keepFiles bool,
 					} else {
 						removeErr = fmt.Errorf("remove %s: %w", vm.Directory, cleanupErr)
 					}
-					if preWipeErr != nil {
+					if preWipeErr != nil && !hasRegularProvisionImage(vm.Directory) {
 						removeErr = errors.Join(removeErr, fmt.Errorf("wipe provisioning image: %w", preWipeErr))
 					}
 				}

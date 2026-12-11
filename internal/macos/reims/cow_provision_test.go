@@ -316,7 +316,7 @@ func TestDeleteGuardsAuxiliaryFilesRunningAndNoConfig(t *testing.T) {
 		}
 	})
 
-	t.Run("live_qemu_pid_blocks_before_wipe", func(t *testing.T) {
+	t.Run("live_qemu_pid_skips_pre_wipe_without_blocking_stopped_vm", func(t *testing.T) {
 		root := t.TempDir()
 		c := &Client{registryDir: filepath.Join(root, "reg")}
 		vmDir := filepath.Join(root, "vms", "running")
@@ -329,15 +329,20 @@ func TestDeleteGuardsAuxiliaryFilesRunningAndNoConfig(t *testing.T) {
 		}
 		writeTestRegistrations(t, c, vm)
 
+		runningErr := errors.New("reims-ctl: running is running: stop it first")
 		err := c.deleteWithCoW(context.Background(), "running", false, nil, func() error {
-			t.Fatal("removeVM must not run when qemu.pid points to a live process")
-			return nil
+			// Provision image must still exist when removeVM is invoked so
+			// reims-ctl's running-VM rejection never destroys provisioning media.
+			if got, rerr := os.ReadFile(img); rerr != nil || string(got) != "secret-provision-payload" {
+				t.Fatalf("provision image damaged before removeVM despite live qemu.pid: %q, %v", got, rerr)
+			}
+			return runningErr
 		})
-		if err == nil || !strings.Contains(err.Error(), "is running") {
-			t.Fatalf("expected running-VM rejection, got %v", err)
+		if !errors.Is(err, runningErr) {
+			t.Fatalf("expected removeVM running error, got %v", err)
 		}
 		if got, rerr := os.ReadFile(img); rerr != nil || string(got) != "secret-provision-payload" {
-			t.Fatalf("provision image damaged despite live qemu.pid: %q, %v", got, rerr)
+			t.Fatalf("provision image damaged after rejected delete: %q, %v", got, rerr)
 		}
 	})
 

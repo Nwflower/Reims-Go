@@ -60,6 +60,7 @@ type StepProps = Props & { tr: (k: I18nKey, v?: Record<string, string | number>)
 const FolderStep: React.FC<StepProps> = ({ locale, locales, state, tr, onLocale, onPluginsChanged, onFolderDone, onError }) => {
   const [choices, setChoices] = useState<DataRootChoice[]>([])
   const [custom, setCustom] = useState('')
+  const [pickedCustom, setPickedCustom] = useState('')
   const [customMode, setCustomMode] = useState(false)
   const [selection, setSelection] = useState<DataRootSelection>({ path: '', source: 'preset', immediate: true })
   const [check, setCheck] = useState<DataRootCheckState | null>(null)
@@ -93,7 +94,7 @@ const FolderStep: React.FC<StepProps> = ({ locale, locales, state, tr, onLocale,
             setCheck({
               path: selection.path,
               source: selection.source,
-              result: { path: selection.path, free_gb: 0, system: false, external: false, has_config: false, error: parseAppError(e).summary },
+              result: { path: selection.path, free_gb: 0, system: false, external: false, has_config: false, error: parseAppError(e).summary.trim() || tr('failGeneric') },
             })
           }
           console.warn('[setup] CheckDataRoot failed:', e)
@@ -115,7 +116,7 @@ const FolderStep: React.FC<StepProps> = ({ locale, locales, state, tr, onLocale,
   const browse = async () => {
     try {
       const dir = await api.PickDirectory(tr('setupTitle'))
-      if (dir) { setCustom(dir); setCustomMode(true); selectPath(dir.trim(), 'custom', true) }
+      if (dir) { setCustom(dir); setPickedCustom(dir); setCustomMode(true); selectPath(dir, 'custom', true) }
     } catch (e) {
       console.warn('[setup] PickDirectory failed:', e)
       onError(tr('failGeneric'), e)
@@ -205,8 +206,8 @@ const FolderStep: React.FC<StepProps> = ({ locale, locales, state, tr, onLocale,
                 spellCheck={false}
                 autoComplete="off"
                 autoFocus
-                onFocus={() => { const v = custom.trim(); if (v) selectPath(v, 'custom', true) }}
-                onChange={(e) => { const v = e.target.value; setCustom(v); selectPath(v.trim(), 'custom', false) }}
+                onFocus={() => { const v = custom === pickedCustom ? custom : custom.trim(); if (v) selectPath(v, 'custom', true) }}
+                onChange={(e) => { const v = e.target.value; setPickedCustom(''); setCustom(v); selectPath(v.trim(), 'custom', false) }}
               />
               <Button icon={<FolderOpen size={14} />} onClick={browse}>{tr('choose')}</Button>
             </div>

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"github.com/Nwflower/reims-go/internal/config"
@@ -101,30 +102,27 @@ func TestStaleWatcherCannotRevokeOrEndReplacementSession(t *testing.T) {
 	vm := driver.VMInfo{DriverID: driver.BuiltinReimsMacOSDriverID, Name: "tahoe", Directory: t.TempDir()}
 	vmKeyStr := vm.Ref().Key()
 
-	eph1, err := a.grantEphemeralVMAccessGuarded("test.auto", vmKeyStr, nil)
-	if err != nil {
+	if _, err := a.grantEphemeralVMAccessGuarded("test.auto", vmKeyStr, nil); err != nil {
 		t.Fatal(err)
 	}
-	phase1, err := a.grantProtectedPhaseGuarded(mgr, "test.auto", vmKeyStr, driver.PhaseInstaller, 0, true, nil)
-	if err != nil {
+	if _, err := a.grantProtectedPhaseGuarded(mgr, "test.auto", vmKeyStr, driver.PhaseInstaller, 0, true, nil); err != nil {
 		t.Fatal(err)
 	}
-	_, watch1, ok, err := a.beginAutoInstallResumedSessionGuarded(mgr, "test.auto", vm, "Run1", "stage1", "sec", false, eph1, phase1, nil)
+	_, watch1, ok, err := a.beginAutoInstallResumedSessionGuarded(mgr, "test.auto", vm, "Run1", "stage1", "sec", false, nil)
 	if err != nil || !ok {
 		t.Fatalf("session 1 setup failed: ok=%v err=%v", ok, err)
 	}
 
 	// End session 1 and create a brand-new session 2 on the same vmKey.
 	a.endAgentSession(mgr, "test.auto", vmKeyStr, "session_ended")
-	eph2, err := a.grantEphemeralVMAccessGuarded("test.auto", vmKeyStr, nil)
-	if err != nil {
+	if _, err := a.grantEphemeralVMAccessGuarded("test.auto", vmKeyStr, nil); err != nil {
 		t.Fatal(err)
 	}
 	phase2, err := a.grantProtectedPhaseGuarded(mgr, "test.auto", vmKeyStr, driver.PhaseInstaller, 0, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, watch2, ok, err := a.beginAutoInstallResumedSessionGuarded(mgr, "test.auto", vm, "Run2", "stage2", "sec", false, eph2, phase2, nil)
+	_, watch2, ok, err := a.beginAutoInstallResumedSessionGuarded(mgr, "test.auto", vm, "Run2", "stage2", "sec", false, nil)
 	if err != nil || !ok {
 		t.Fatalf("session 2 setup failed: ok=%v err=%v", ok, err)
 	}
@@ -176,15 +174,14 @@ func TestStaleControlStopCannotCancelNewGenerationSession(t *testing.T) {
 	vm := driver.VMInfo{DriverID: driver.BuiltinReimsMacOSDriverID, Name: "tahoe", Directory: t.TempDir()}
 	vmKeyStr := vm.Ref().Key()
 
-	eph2, err := a.grantEphemeralVMAccessGuarded("test.auto", vmKeyStr, nil)
-	if err != nil {
+	if _, err := a.grantEphemeralVMAccessGuarded("test.auto", vmKeyStr, nil); err != nil {
 		t.Fatal(err)
 	}
 	phase2, err := a.grantProtectedPhaseGuarded(mgr2, "test.auto", vmKeyStr, driver.PhaseInstaller, 0, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, ok, err := a.beginAutoInstallResumedSessionGuarded(mgr2, "test.auto", vm, "Gen2", "stage2", "sec", false, eph2, phase2, nil); err != nil || !ok {
+	if _, _, ok, err := a.beginAutoInstallResumedSessionGuarded(mgr2, "test.auto", vm, "Gen2", "stage2", "sec", false, nil); err != nil || !ok {
 		t.Fatalf("gen2 session setup failed: ok=%v err=%v", ok, err)
 	}
 
@@ -316,7 +313,7 @@ func TestReissuedGrantsSyncActiveSessionTokensAndRevokeOnEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, ok, err := a.beginAutoInstallResumedSessionGuarded(mgr, "test.auto", vm, "Run", "stage1", "", false, eph1, phase1, nil); err != nil || !ok {
+	if _, _, ok, err := a.beginAutoInstallResumedSessionGuarded(mgr, "test.auto", vm, "Run", "stage1", "", false, nil); err != nil || !ok {
 		t.Fatalf("begin session failed: ok=%v err=%v", ok, err)
 	}
 
@@ -385,5 +382,95 @@ func TestClosedPluginManagerRefusesStaleStateOverwriteAfterSameDirReload(t *test
 	got := verifyMgr.GetSettings("test.auto", "vm1", false)["k"]
 	if got != "v2" {
 		t.Fatalf("persisted setting k = %v, want v2", got)
+	}
+}
+
+// TestStaleDenialAndLateConfirmEnqueueCannotAffectNewGeneration proves that:
+//  1. A stale gen-1 denial/error cannot detach or revoke a gen-2 session.
+//  2. After shutdownPlugins/cancelPendingConfirmations clears the confirm
+//     queue, a stale gen-1 requestHostConfirmGuarded cannot re-enqueue into
+//     pending or emit a stale dialog.
+//  3. startVMGuarded rejects a stale gen-1 guard after reload.
+func TestStaleDenialAndLateConfirmEnqueueCannotAffectNewGeneration(t *testing.T) {
+	root1 := t.TempDir()
+	root2 := t.TempDir()
+	mgr1, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: root1, HostVersion: "0.3.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr1.Close()
+	mgr2, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: root2, HostVersion: "0.3.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr2.Close()
+
+	a := &App{
+		cfg:       &config.Config{DataRoot: root1, Locale: i18n.EnUS},
+		pluginMgr: mgr1,
+	}
+	a.shell.controlGen = 1
+	a.shell.dataRootGen = 1
+
+	vm := driver.VMInfo{DriverID: driver.BuiltinReimsMacOSDriverID, Name: "tahoe", Directory: filepath.Join(root1, "vms", "tahoe")}
+	vmKeyStr := vm.Ref().Key()
+	guard1 := a.capturePluginGenGuard(mgr1)
+	guard1.vmRef = vm.Ref()
+	guard1.vmDir = vm.Directory
+
+	// Shut down Gen 1 plugins (clears pending confirmations + bumps controlGen) and install Gen 2.
+	a.shutdownPlugins()
+	a.mu.Lock()
+	a.cfg = &config.Config{DataRoot: root2, Locale: i18n.EnUS}
+	a.pluginMgr = mgr2
+	a.shell.dataRootGen = 2
+	a.bumpControlGenLocked()
+	a.mu.Unlock()
+
+	emitted := 0
+	a.confirm.emit = func(ConfirmPrompt) { emitted++ }
+
+	// Late gen-1 confirm must refuse to enqueue into pending or emit UI dialog.
+	if _, err := a.requestHostConfirmGuarded(context.Background(), mgr1.Broker(), mgr1.Registry(), "test.auto", ConfirmPrompt{Kind: "protected_phase"}, guard1); !errors.Is(err, control.ErrHostNotReady) {
+		t.Fatalf("late gen-1 requestHostConfirmGuarded err = %v, want ErrHostNotReady", err)
+	}
+	a.confirm.mu.Lock()
+	pendingCount := len(a.confirm.pending)
+	inFlightCount := len(a.confirm.protectedPhaseInFlight)
+	a.confirm.mu.Unlock()
+	if emitted != 0 || pendingCount != 0 || inFlightCount != 0 {
+		t.Fatalf("stale confirm leaked after cancelPendingConfirmations: emitted=%d pending=%d inFlight=%d", emitted, pendingCount, inFlightCount)
+	}
+
+	// Establish a live Gen 2 session + grants on the same vmKey.
+	if _, err := a.grantEphemeralVMAccessGuarded("test.auto", vmKeyStr, nil); err != nil {
+		t.Fatal(err)
+	}
+	phase2, err := a.grantProtectedPhaseGuarded(mgr2, "test.auto", vmKeyStr, driver.PhaseInstaller, 0, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok, err := a.beginAutoInstallResumedSessionGuarded(mgr2, "test.auto", vm, "Gen2", "stage1", "sec", false, nil); err != nil || !ok {
+		t.Fatalf("gen2 session setup failed: ok=%v err=%v", ok, err)
+	}
+
+	// Stale Gen 1 denial and permission-denied cleanup must not touch Gen 2's session or grants.
+	if a.recordProtectedPhaseDenialGuarded(mgr1, mgr1.Broker(), "test.auto", vmKeyStr, vm.Name, driver.PhaseInstaller, guard1) {
+		t.Fatal("stale gen-1 denial committed under gen-2")
+	}
+	a.handlePluginPermissionDeniedForVMGuarded(mgr1, "test.auto", vmKeyStr, vm.Name, "confirmation_denied", guard1)
+	if !a.hasActiveAgentSessionOwnedBy(vmKeyStr, "test.auto") {
+		t.Fatal("stale gen-1 denial terminated gen-2 session")
+	}
+	if !a.hasEphemeralVMAccess("test.auto", vmKeyStr) {
+		t.Fatal("stale gen-1 denial revoked gen-2 ephemeral grant")
+	}
+	if g, ok := a.lookupProtectedPhaseGrant("test.auto", vmKeyStr); !ok || g.denied || g.token != phase2 {
+		t.Fatalf("gen-2 phase grant corrupted by stale denial: (%+v, %v)", g, ok)
+	}
+
+	// Stale Gen 1 cold-start must be rejected before starting a VM in Gen 2.
+	if err := a.startVMGuarded(vm.DriverID, vm.Name, guard1); !errors.Is(err, control.ErrHostNotReady) {
+		t.Fatalf("stale gen-1 startVMGuarded err = %v, want ErrHostNotReady", err)
 	}
 }

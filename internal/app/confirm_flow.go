@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/control"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/plugin"
@@ -130,10 +131,10 @@ func (a *App) confirmHostHandlers(mgr *plugin.Manager, pluginID string) map[stri
 				}
 			}
 			guard := a.capturePluginGenGuard(mgr)
-			res, err := a.requestHostConfirm(ctx, broker, mgr.Registry(), pluginID, prompt)
+			res, err := a.requestHostConfirmGuarded(ctx, broker, mgr.Registry(), pluginID, prompt, guard)
 			if err != nil {
-				if kind == "protected_phase" && vmKeyStr != "" && a.verifyControlResumeGuard(guard) == nil {
-					a.handlePluginPermissionDeniedForVM(mgr, pluginID, vmKeyStr, vmName, "confirmation_denied")
+				if kind == "protected_phase" && vmKeyStr != "" {
+					a.handlePluginPermissionDeniedForVMGuarded(mgr, pluginID, vmKeyStr, vmName, "confirmation_denied", guard)
 				}
 				return nil, err
 			}
@@ -157,7 +158,17 @@ func (a *App) confirmHostHandlers(mgr *plugin.Manager, pluginID string) map[stri
 }
 
 func (a *App) requestHostConfirm(ctx context.Context, broker *plugin.Broker, reg *plugin.Registry, pluginID string, prompt ConfirmPrompt) (ConfirmResolution, error) {
+	return a.requestHostConfirmGuarded(ctx, broker, reg, pluginID, prompt, nil)
+}
+
+func (a *App) requestHostConfirmGuarded(ctx context.Context, broker *plugin.Broker, reg *plugin.Registry, pluginID string, prompt ConfirmPrompt, guard *controlResumeGuard) (ConfirmResolution, error) {
 	a.mu.Lock()
+	if guard != nil {
+		if gerr := a.verifyControlResumeGuardLocked(guard); gerr != nil {
+			a.mu.Unlock()
+			return ConfirmResolution{}, gerr
+		}
+	}
 	emit := a.confirm.emit
 	dismiss := a.confirm.dismiss
 	hasWindow := a.ctx != nil
@@ -186,12 +197,28 @@ func (a *App) requestHostConfirm(ctx context.Context, broker *plugin.Broker, reg
 
 	ch := make(chan ConfirmResolution, 1)
 	a.confirm.mu.Lock()
-	if a.confirm.pending == nil {
-		a.confirm.pending = map[string]chan ConfirmResolution{}
+	if guard != nil {
+		a.mu.Lock()
+		if gerr := a.verifyControlResumeGuardLocked(guard); gerr != nil {
+			a.mu.Unlock()
+			a.confirm.mu.Unlock()
+			return ConfirmResolution{}, gerr
+		}
+		if a.confirm.pending == nil {
+			a.confirm.pending = map[string]chan ConfirmResolution{}
+		}
+		a.confirm.seq++
+		prompt.ID = fmt.Sprintf("confirm-%d", a.confirm.seq)
+		a.confirm.pending[prompt.ID] = ch
+		a.mu.Unlock()
+	} else {
+		if a.confirm.pending == nil {
+			a.confirm.pending = map[string]chan ConfirmResolution{}
+		}
+		a.confirm.seq++
+		prompt.ID = fmt.Sprintf("confirm-%d", a.confirm.seq)
+		a.confirm.pending[prompt.ID] = ch
 	}
-	a.confirm.seq++
-	prompt.ID = fmt.Sprintf("confirm-%d", a.confirm.seq)
-	a.confirm.pending[prompt.ID] = ch
 	a.confirm.mu.Unlock()
 
 	dismissed := false
@@ -306,25 +333,6 @@ func normalizeGrantDuration(minutes int) time.Duration {
 		}
 		return time.Duration(minutes) * time.Minute
 	}
-}
-
-func (a *App) recordProtectedPhaseGrant(broker *plugin.Broker, pluginID, vmKey, phase string, durationMinutes int, untilPhaseExit bool) {
-	a.recordProtectedPhaseGrantGuarded(broker, pluginID, vmKey, phase, durationMinutes, untilPhaseExit, nil)
-}
-
-// grantProtectedPhase records an in-memory #105 authorization directly from a
-// host-owned confirmation UI (for example the auto-install preflight flow).
-func (a *App) grantProtectedPhase(pluginID, vmKey, phase string, durationMinutes int, untilPhaseExit bool) {
-	var broker *plugin.Broker
-	a.mu.Lock()
-	if a.pluginMgr != nil {
-		broker = a.pluginMgr.Broker()
-	}
-	a.mu.Unlock()
-	if phase == "" {
-		phase = driver.PhaseInstaller
-	}
-	a.recordProtectedPhaseGrant(broker, pluginID, vmKey, phase, durationMinutes, untilPhaseExit)
 }
 
 func (a *App) lookupProtectedPhaseGrant(pluginID, vmKey string) (protectedPhaseGrant, bool) {
@@ -510,11 +518,9 @@ func (a *App) authorizeProtectedPhase(ctx context.Context, mgr *plugin.Manager, 
 	guard := a.capturePluginGenGuard(mgr)
 	prompt := a.buildProtectedPhasePrompt(pluginID, vm, phase, preferUntilExit)
 	if blocking {
-		res, err := a.requestHostConfirm(ctx, broker, reg, pluginID, prompt)
+		res, err := a.requestHostConfirmGuarded(ctx, broker, reg, pluginID, prompt, guard)
 		if err != nil {
-			if a.verifyControlResumeGuard(guard) == nil {
-				a.handlePluginPermissionDeniedForVM(mgr, pluginID, vmKeyStr, vm.Name, "confirmation_denied")
-			}
+			a.handlePluginPermissionDeniedForVMGuarded(mgr, pluginID, vmKeyStr, vm.Name, "confirmation_denied", guard)
 			return err
 		}
 		if res.Approved {
@@ -530,18 +536,35 @@ func (a *App) authorizeProtectedPhase(ctx context.Context, mgr *plugin.Manager, 
 	// Non-blocking path: trigger at most one in-flight confirmation dialog per (plugin, VM).
 	var inFlightTok uint64
 	a.confirm.mu.Lock()
-	if a.confirm.protectedPhaseInFlight == nil {
-		a.confirm.protectedPhaseInFlight = map[phaseGrantKey]uint64{}
-	}
-	alreadyInFlight := a.confirm.protectedPhaseInFlight[key] != 0
-	if !alreadyInFlight {
-		a.confirm.inFlightSeq++
-		inFlightTok = a.confirm.inFlightSeq
-		a.confirm.protectedPhaseInFlight[key] = inFlightTok
+	if guard != nil {
+		a.mu.Lock()
+		if gerr := a.verifyControlResumeGuardLocked(guard); gerr != nil {
+			a.mu.Unlock()
+			a.confirm.mu.Unlock()
+			return gerr
+		}
+		if a.confirm.protectedPhaseInFlight == nil {
+			a.confirm.protectedPhaseInFlight = map[phaseGrantKey]uint64{}
+		}
+		if a.confirm.protectedPhaseInFlight[key] == 0 {
+			a.confirm.inFlightSeq++
+			inFlightTok = a.confirm.inFlightSeq
+			a.confirm.protectedPhaseInFlight[key] = inFlightTok
+		}
+		a.mu.Unlock()
+	} else {
+		if a.confirm.protectedPhaseInFlight == nil {
+			a.confirm.protectedPhaseInFlight = map[phaseGrantKey]uint64{}
+		}
+		if a.confirm.protectedPhaseInFlight[key] == 0 {
+			a.confirm.inFlightSeq++
+			inFlightTok = a.confirm.inFlightSeq
+			a.confirm.protectedPhaseInFlight[key] = inFlightTok
+		}
 	}
 	a.confirm.mu.Unlock()
 
-	if !alreadyInFlight {
+	if inFlightTok != 0 {
 		go func(tok uint64) {
 			defer func() {
 				a.confirm.mu.Lock()
@@ -550,10 +573,10 @@ func (a *App) authorizeProtectedPhase(ctx context.Context, mgr *plugin.Manager, 
 				}
 				a.confirm.mu.Unlock()
 			}()
-			res, err := a.requestHostConfirm(context.Background(), broker, reg, pluginID, prompt)
+			res, err := a.requestHostConfirmGuarded(context.Background(), broker, reg, pluginID, prompt, guard)
 			if err != nil {
-				if a.verifyControlResumeGuard(guard) == nil {
-					a.handlePluginPermissionDeniedForVM(mgr, pluginID, vmKeyStr, vm.Name, "confirmation_denied")
+				if !errors.Is(err, control.ErrHostNotReady) && !errors.Is(err, control.ErrHostShuttingDown) {
+					a.handlePluginPermissionDeniedForVMGuarded(mgr, pluginID, vmKeyStr, vm.Name, "confirmation_denied", guard)
 				}
 				return
 			}

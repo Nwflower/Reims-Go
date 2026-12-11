@@ -248,21 +248,50 @@ func (a *App) finishAutoInstallSessionForWatch(
 }
 
 // beginAutoInstallResumedSessionGuarded atomically verifies guard, establishes
-// (or updates) the resumed auto-install session, applies its secret/credential
-// settings, and arms a globally unique session watcher under a single
-// sessions.mu -> App.mu critical section so a stale resume can never mutate or
-// watch a newer generation's session.
+// (or updates) the resumed auto-install session, syncs live ephemeral/phase
+// grant tokens, applies its secret/credential settings, and arms a globally
+// unique session watcher under a single sessions.mu -> confirm.mu -> App.mu
+// critical section so a stale resume can never mutate or watch a newer
+// generation's session or overwrite re-issued grant tokens.
 func (a *App) beginAutoInstallResumedSessionGuarded(
 	mgr *plugin.Manager,
 	pluginID string,
 	vm driver.VMInfo,
 	label, stage, secretKey string,
 	saveUnlock bool,
-	ephemeralToken, phaseToken uint64,
+	guard *controlResumeGuard,
+) (context.Context, uint64, bool, error) {
+	return a.beginAutoInstallSessionGuarded(mgr, pluginID, vm, label, stage, "", secretKey, saveUnlock, true, guard)
+}
+
+// beginAutoInstallStartedSessionGuarded atomically verifies guard, establishes
+// (or updates) the started auto-install session, syncs live ephemeral/phase
+// grant tokens, and applies mode/secret settings under a single
+// sessions.mu -> confirm.mu -> App.mu critical section.
+func (a *App) beginAutoInstallStartedSessionGuarded(
+	mgr *plugin.Manager,
+	pluginID string,
+	vm driver.VMInfo,
+	label, stage, mode, secretKey string,
+	saveUnlock bool,
+	guard *controlResumeGuard,
+) error {
+	_, _, _, err := a.beginAutoInstallSessionGuarded(mgr, pluginID, vm, label, stage, mode, secretKey, saveUnlock, false, guard)
+	return err
+}
+
+func (a *App) beginAutoInstallSessionGuarded(
+	mgr *plugin.Manager,
+	pluginID string,
+	vm driver.VMInfo,
+	label, stage, mode, secretKey string,
+	saveUnlock bool,
+	armWatch bool,
 	guard *controlResumeGuard,
 ) (context.Context, uint64, bool, error) {
 	key := vm.Ref().Key()
 	pName := a.pluginDisplayName(mgr, pluginID)
+	mode = strings.ToLower(strings.TrimSpace(mode))
 	secretKey = strings.TrimSpace(secretKey)
 	sctx, cancel := context.WithCancel(context.Background())
 
@@ -286,7 +315,7 @@ func (a *App) beginAutoInstallResumedSessionGuarded(
 		watchGen        uint64
 	)
 
-	applyLocked := func(curGen uint64) {
+	applyLocked := func(curGen, liveEphToken, livePhaseToken uint64) {
 		if a.sessions.active == nil {
 			a.sessions.active = map[string]*agentSession{}
 		}
@@ -300,30 +329,35 @@ func (a *App) beginAutoInstallResumedSessionGuarded(
 			}
 			existing.takeoverPolicy = "lock"
 			existing.ephemeralGrant = true
-			if ephemeralToken != 0 {
-				existing.ephemeralToken = ephemeralToken
+			if liveEphToken != 0 {
+				existing.ephemeralToken = liveEphToken
 			}
-			if phaseToken != 0 {
-				existing.phaseToken = phaseToken
+			if livePhaseToken != 0 {
+				existing.phaseToken = livePhaseToken
 			}
 			existing.controlGen = curGen
 			if vm.Directory != "" && existing.vmDir == "" {
 				existing.vmDir = vm.Directory
 			}
 			existing.isAutoInstall = true
+			if mode != "" {
+				existing.autoInstallMode = mode
+			}
 			existing.secretSetting = secretKey
 			existing.saveUnlockCredential = saveUnlock
 			unbound = existing.lastOverlayPID == 0
 			if unbound && existing.unboundSince.IsZero() {
 				existing.unboundSince = time.Now()
 			}
-			prevWatchCancel = existing.watchCancel
-			a.sessions.nextWatchID++
-			watchGen = a.sessions.nextWatchID
-			existing.watchGen = watchGen
-			var wcancel context.CancelFunc
-			watchCtx, wcancel = context.WithCancel(existing.ctx)
-			existing.watchCancel = wcancel
+			if armWatch {
+				prevWatchCancel = existing.watchCancel
+				a.sessions.nextWatchID++
+				watchGen = a.sessions.nextWatchID
+				existing.watchGen = watchGen
+				var wcancel context.CancelFunc
+				watchCtx, wcancel = context.WithCancel(existing.ctx)
+				existing.watchCancel = wcancel
+			}
 			target = existing
 			return
 		} else if existing != nil {
@@ -339,8 +373,6 @@ func (a *App) beginAutoInstallResumedSessionGuarded(
 			}
 		}
 		now := time.Now()
-		a.sessions.nextWatchID++
-		watchGen = a.sessions.nextWatchID
 		sess := &agentSession{
 			vmKey:                key,
 			driverID:             vm.DriverID,
@@ -356,18 +388,23 @@ func (a *App) beginAutoInstallResumedSessionGuarded(
 			unboundSince:         now,
 			controlGen:           curGen,
 			ephemeralGrant:       true,
-			ephemeralToken:       ephemeralToken,
-			phaseToken:           phaseToken,
+			ephemeralToken:       liveEphToken,
+			phaseToken:           livePhaseToken,
 			isAutoInstall:        true,
+			autoInstallMode:      mode,
 			secretSetting:        secretKey,
 			saveUnlockCredential: saveUnlock,
 			ctx:                  sctx,
 			cancel:               cancel,
-			watchGen:             watchGen,
 		}
-		var wcancel context.CancelFunc
-		watchCtx, wcancel = context.WithCancel(sess.ctx)
-		sess.watchCancel = wcancel
+		if armWatch {
+			a.sessions.nextWatchID++
+			watchGen = a.sessions.nextWatchID
+			sess.watchGen = watchGen
+			var wcancel context.CancelFunc
+			watchCtx, wcancel = context.WithCancel(sess.ctx)
+			sess.watchCancel = wcancel
+		}
 		a.sessions.active[key] = sess
 		target = sess
 		created = true
@@ -375,17 +412,31 @@ func (a *App) beginAutoInstallResumedSessionGuarded(
 	}
 
 	a.sessions.mu.Lock()
+	a.confirm.mu.Lock()
 	a.mu.Lock()
 	if guard != nil {
 		if gerr := a.verifyControlResumeGuardLocked(guard); gerr != nil {
 			a.mu.Unlock()
+			a.confirm.mu.Unlock()
 			a.sessions.mu.Unlock()
 			cancel()
 			return nil, 0, false, gerr
 		}
 	}
-	applyLocked(a.shell.controlGen)
+	curGen := a.shell.controlGen
+	var liveEphToken uint64
+	if a.sessions.ephemeralVMAccess != nil {
+		if g, ok := a.sessions.ephemeralVMAccess[pluginID][key]; ok && g.controlGen == curGen {
+			liveEphToken = g.token
+		}
+	}
+	var livePhaseToken uint64
+	if g, ok := a.confirm.protectedPhaseGrants[phaseGrantKey{pluginID: pluginID, vmKey: key}]; ok && !g.denied && g.controlGen == curGen {
+		livePhaseToken = g.token
+	}
+	applyLocked(curGen, liveEphToken, livePhaseToken)
 	a.mu.Unlock()
+	a.confirm.mu.Unlock()
 	a.sessions.mu.Unlock()
 
 	if !created {

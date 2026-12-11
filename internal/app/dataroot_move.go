@@ -38,7 +38,7 @@ func (a *App) migrateDataRoot(dir string, syncPolicy func(context.Context, strin
 		switched         bool
 		prev             config.Config
 		phase1VMs        []driver.VMInfo
-		phase1ExtDrivers []string
+		phase1ExtDrivers map[string][]string
 		safeMode         bool
 		roots            []string
 		hadPlugins       bool
@@ -99,7 +99,7 @@ func (a *App) migrateDataRoot(dir string, syncPolicy func(context.Context, strin
 			return errors.New(i18n.T(loc, "quitInProgress"))
 		}
 		phase1VMs = vms
-		phase1ExtDrivers = a.activeExternalGuestDriverPluginIDs()
+		phase1ExtDrivers = a.activeExternalGuestDrivers()
 		roots = a.migrationVMRoots(prev.DataRoot, vms)
 		a.ensureTaskEmitter()
 		taskID = a.tasks.mgr.start("data-root-migrate", dir, "", nil)

@@ -84,26 +84,18 @@ func (a *App) beginDataRootMigration(target string) ([]driver.VMInfo, func(), er
 	return vms, release, nil
 }
 
-// activeExternalGuestDriverPluginIDs snapshots every enabled external plugin
-// that declares at least one guest driver before Phase 2 tears down plugins,
-// so Phase 3 fails closed if any of those drivers cannot be reloaded later.
-func (a *App) activeExternalGuestDriverPluginIDs() []string {
+// activeExternalGuestDrivers snapshots every enabled external plugin ID and
+// its declared guest driver IDs purely from in-memory registry metadata (no
+// sidecar RPCs, safe to call while holding selectionMu) before Phase 2 tears
+// down plugins, so Phase 3 fails closed if any plugin or driver ID disappears.
+func (a *App) activeExternalGuestDrivers() map[string][]string {
 	a.mu.Lock()
 	mgr := a.pluginMgr
 	a.mu.Unlock()
 	if mgr == nil || mgr.Registry() == nil {
 		return nil
 	}
-	var ids []string
-	for _, info := range mgr.Registry().List() {
-		if info.Source == plugin.SourceBuiltin || info.Source == plugin.SourceBundled {
-			continue
-		}
-		if info.Enabled && len(mgr.Registry().DeclaredDriverIDs(info.ID)) > 0 {
-			ids = append(ids, info.ID)
-		}
-	}
-	return ids
+	return mgr.Registry().ExternalGuestDriverSnapshot()
 }
 
 // checkExternalDriversStopped re-verifies live VM power state for installed
@@ -111,19 +103,19 @@ func (a *App) activeExternalGuestDriverPluginIDs() []string {
 // cross-process migration locks. It boots an isolated ephemeral plugin manager
 // with no App callbacks (so no App locks can ever be acquired), filters out
 // non-driver external plugins before the first Reconcile via ExternalFilter,
-// verifies every required/enabled external driver reloads and activates cleanly,
-// checks that every VM is stopped, and closes all ephemeral sidecars before
-// returning so no file handles linger during Relocate.
-func (a *App) checkExternalDriversStopped(ctx context.Context, loc i18n.Locale, cfg *config.Config, requiredPluginIDs []string, safeMode bool) error {
+// verifies every required (pluginID, driverID) pair from Phase 1 reloads and
+// activates cleanly, checks that every VM is stopped, and closes all ephemeral
+// sidecars before returning so no file handles linger during Relocate.
+func (a *App) checkExternalDriversStopped(ctx context.Context, loc i18n.Locale, cfg *config.Config, requiredDrivers map[string][]string, safeMode bool) error {
 	if cfg == nil || cfg.DataRoot == "" {
 		return nil
 	}
-	if safeMode && len(requiredPluginIDs) == 0 {
+	if safeMode && len(requiredDrivers) == 0 {
 		return nil
 	}
 	layout := plugin.NewPluginsLayout(cfg.DataRoot)
 	if _, err := os.Stat(layout.StatePath()); errors.Is(err, os.ErrNotExist) {
-		if len(requiredPluginIDs) > 0 {
+		if len(requiredDrivers) > 0 {
 			return i18n.NewCodedError(loc, "E_DATAROOT_VM_INVENTORY", "err.dataroot.inventory", nil,
 				errors.New("external guest driver state missing during Phase 3 migration verification"))
 		}
@@ -150,31 +142,40 @@ func (a *App) checkExternalDriversStopped(ctx context.Context, loc i18n.Locale, 
 		tmpMgr.Close()
 	}()
 
-	extDriverSet := make(map[string]bool)
-	for _, info := range tmpMgr.Registry().List() {
-		if info.Source == plugin.SourceBuiltin || info.Source == plugin.SourceBundled {
-			continue
-		}
-		if info.Enabled && len(tmpMgr.Registry().DeclaredDriverIDs(info.ID)) > 0 {
-			extDriverSet[info.ID] = true
-		}
-	}
-	// Fail closed if any external guest driver observed in Phase 1 disappeared
-	// or was skipped by LoadExternal (e.g. corrupt manifest or unreadable binary).
-	for _, pid := range requiredPluginIDs {
-		if !extDriverSet[pid] {
+	extDrivers := tmpMgr.Registry().ExternalGuestDriverSnapshot()
+	// Fail closed if any (pluginID, driverID) observed in Phase 1 disappeared,
+	// was skipped by LoadExternal, or had its guestDrivers manifest altered.
+	for pid, reqDriverIDs := range requiredDrivers {
+		loadedDriverIDs, ok := extDrivers[pid]
+		if !ok {
 			return i18n.NewCodedError(loc, "E_DATAROOT_VM_INVENTORY", "err.dataroot.inventory", nil,
-				errors.New("external guest driver "+pid+" could not be reloaded during Phase 3 migration verification"))
+				errors.New("external guest driver plugin "+pid+" could not be reloaded during Phase 3 migration verification"))
+		}
+		loadedSet := make(map[string]bool, len(loadedDriverIDs))
+		for _, did := range loadedDriverIDs {
+			loadedSet[did] = true
+		}
+		for _, did := range reqDriverIDs {
+			if !loadedSet[did] {
+				return i18n.NewCodedError(loc, "E_DATAROOT_VM_INVENTORY", "err.dataroot.inventory", nil,
+					errors.New("external guest driver "+did+" (plugin "+pid+") missing during Phase 3 migration verification"))
+			}
 		}
 	}
-	if len(extDriverSet) == 0 {
+	if len(extDrivers) == 0 {
 		return nil
 	}
 	tmpMgr.Registry().Reconcile(ctx)
-	for pid := range extDriverSet {
+	for pid, driverIDs := range extDrivers {
 		if st := tmpMgr.Registry().StateOf(pid); st != plugin.StateActive {
 			return i18n.NewCodedError(loc, "E_DATAROOT_VM_INVENTORY", "err.dataroot.inventory", nil,
 				errors.New("external guest driver "+pid+" could not be verified (state: "+string(st)+")"))
+		}
+		for _, did := range driverIDs {
+			if _, ok := tmpMgr.Registry().GuestDriver(did); !ok {
+				return i18n.NewCodedError(loc, "E_DATAROOT_VM_INVENTORY", "err.dataroot.inventory", nil,
+					errors.New("external guest driver "+did+" (plugin "+pid+") did not register in Phase 3"))
+			}
 		}
 	}
 	svc := vmlifecycle.New(tmpMgr.Registry(), router, nil)

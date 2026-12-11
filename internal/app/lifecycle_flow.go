@@ -6,6 +6,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/control"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/plugin"
@@ -82,11 +83,21 @@ func (a *App) GetVMInfo(driverID, name string) (driver.VMInfo, error) {
 }
 
 func (a *App) StartVM(driverID, name string) error {
+	return a.startVMGuarded(driverID, name, nil)
+}
+
+func (a *App) startVMGuarded(driverID, name string, guard *controlResumeGuard) error {
+	if err := a.verifyControlResumeGuard(guard); err != nil {
+		return err
+	}
 	release, err := a.beginVMStart()
 	if err != nil {
 		return err
 	}
 	defer release()
+	if err := a.verifyControlResumeGuard(guard); err != nil {
+		return err
+	}
 	svc, err := a.requireLifecycleService()
 	if err != nil {
 		return err
@@ -95,10 +106,21 @@ func (a *App) StartVM(driverID, name string) error {
 	if err != nil {
 		return err
 	}
+	if guard != nil {
+		if (guard.vmRef.Name != "" && vm.Ref() != guard.vmRef) || (guard.vmDir != "" && !sameDataRoot(vm.Directory, guard.vmDir)) {
+			return control.ErrHostNotReady
+		}
+		if err := a.verifyControlResumeGuard(guard); err != nil {
+			return err
+		}
+	}
 	if vm.State == "suspended" {
 		return a.ResumeVM(vm.DriverID, vm.Name)
 	}
 	return a.withComputerUseVM(context.Background(), vm.Directory, func(ctx context.Context) error {
+		if err := a.verifyControlResumeGuard(guard); err != nil {
+			return err
+		}
 		return a.startResolvedVMLocked(ctx, svc, vm)
 	})
 }

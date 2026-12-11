@@ -330,10 +330,29 @@ func main() {
 	// Remove any marker created during LinkDev/Enable before testing Phase 3.
 	_ = os.Remove(startupMarker)
 
-	// Part 1: Verify Phase 3 skips the unrelated onStartup non-driver plugin
-	// even when another external plugin is present and safeMode=false, and that
-	// safeMode=true skips external activation cleanly.
-	a := &App{cfg: cfg}
+	// Part 1: Verify activeExternalGuestDrivers reads purely from in-memory
+	// registry metadata without ever invoking inUseChecker (no unbounded RPCs).
+	snapMgr, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: source, HostVersion: "0.3.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := snapMgr.LoadExternal(); err != nil {
+		snapMgr.Close()
+		t.Fatal(err)
+	}
+	snapMgr.Registry().SetInUseChecker(func(string) (bool, string, error) {
+		panic("activeExternalGuestDrivers must not invoke inUseChecker / driver RPCs")
+	})
+	a := &App{cfg: cfg, pluginMgr: snapMgr}
+	reqDrivers := a.activeExternalGuestDrivers()
+	snapMgr.MarkBootComplete()
+	snapMgr.Close()
+	a.pluginMgr = nil
+	if got := reqDrivers["community.test.corruptdriver"]; len(got) != 1 || got[0] != "community.test.corruptdriver.vm" {
+		t.Fatalf("activeExternalGuestDrivers = %+v, want community.test.corruptdriver -> [community.test.corruptdriver.vm]", reqDrivers)
+	}
+
+	// Part 1a: safeMode=true skips external activation cleanly.
 	if err := a.checkExternalDriversStopped(context.Background(), i18n.EnUS, cfg, nil, true); err != nil {
 		t.Fatalf("checkExternalDriversStopped in safeMode err = %v, want nil", err)
 	}
@@ -344,21 +363,50 @@ func main() {
 	// Part 1b: With safeMode=false and a valid external driver, Reconcile runs
 	// for the guest driver while ExternalFilter prevents the unrelated onStartup
 	// non-driver plugin from ever being activated or spawned.
-	if err := a.checkExternalDriversStopped(context.Background(), i18n.EnUS, cfg, []string{"community.test.corruptdriver"}, false); err != nil {
+	if err := a.checkExternalDriversStopped(context.Background(), i18n.EnUS, cfg, reqDrivers, false); err != nil {
 		t.Fatalf("checkExternalDriversStopped with stopped driver err = %v, want nil", err)
 	}
 	if _, statErr := os.Stat(startupMarker); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("unrelated onStartup non-driver plugin spawned during Reconcile (statErr=%v)", statErr)
 	}
 
-	// Part 2: Corrupt the driver's plugin.json before calling checkExternalDriversStopped
-	// with requiredPluginIDs containing the Phase 1 driver ID; Phase 3 must fail
-	// closed with E_DATAROOT_VM_INVENTORY and still never start the non-driver plugin.
+	// Part 2a: Replace the dev-linked driver's plugin.json with a VALID manifest
+	// that renames/drops the original guestDriver ID; Phase 3 must fail closed
+	// with E_DATAROOT_VM_INVENTORY because the Phase 1 driver ID disappeared.
+	renamedManifest, _ := json.MarshalIndent(map[string]any{
+		"schema":      1,
+		"id":          "community.test.corruptdriver",
+		"version":     "1.0.0",
+		"name":        map[string]string{"en-US": "Renamed Driver"},
+		"description": map[string]string{"en-US": "Drops original driver ID"},
+		"tier":        "sidecar",
+		"entry":       map[string]string{"sidecar": "bin/" + binName},
+		"permissions": []string{"driver:vm", "process:spawn"},
+		"contributes": map[string]any{
+			"guestDrivers": []map[string]any{{
+				"id":           "community.test.corruptdriver.other",
+				"name":         map[string]string{"en-US": "Other VM"},
+				"runtimeKind":  "external",
+				"capabilities": []string{"lifecycle"},
+			}},
+		},
+	}, "", "  ")
+	if err := os.WriteFile(drvManifestPath, renamedManifest, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = a.checkExternalDriversStopped(context.Background(), i18n.EnUS, cfg, reqDrivers, false)
+	var coded *i18n.CodedError
+	if !errors.As(err, &coded) || coded.Code != "E_DATAROOT_VM_INVENTORY" {
+		t.Fatalf("checkExternalDriversStopped with missing Phase 1 driver ID err = %v, want E_DATAROOT_VM_INVENTORY", err)
+	}
+
+	// Part 2b: Corrupt the driver's plugin.json; Phase 3 must fail closed with
+	// E_DATAROOT_VM_INVENTORY and still never start the non-driver plugin.
 	if err := os.WriteFile(drvManifestPath, []byte("{corrupt"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err = a.checkExternalDriversStopped(context.Background(), i18n.EnUS, cfg, []string{"community.test.corruptdriver"}, false)
-	var coded *i18n.CodedError
+	err = a.checkExternalDriversStopped(context.Background(), i18n.EnUS, cfg, reqDrivers, false)
+	coded = nil
 	if !errors.As(err, &coded) || coded.Code != "E_DATAROOT_VM_INVENTORY" {
 		t.Fatalf("checkExternalDriversStopped with unreadable Phase 1 driver err = %v, want E_DATAROOT_VM_INVENTORY", err)
 	}

@@ -274,21 +274,6 @@ func (a *App) isAutoInstallerPlugin(mgr *plugin.Manager, pluginID string) bool {
 	return false
 }
 
-func (a *App) setAgentSessionAutoInstallConfig(vmKey, pluginID, mode, secretSetting string, saveUnlockCredential bool) {
-	mode = strings.ToLower(strings.TrimSpace(mode))
-	secretSetting = strings.TrimSpace(secretSetting)
-	a.sessions.mu.Lock()
-	if sess := a.sessions.active[vmKey]; sess != nil && (pluginID == "" || sess.pluginID == pluginID) {
-		sess.isAutoInstall = true
-		if mode != "" {
-			sess.autoInstallMode = mode
-		}
-		sess.secretSetting = secretSetting
-		sess.saveUnlockCredential = saveUnlockCredential
-	}
-	a.sessions.mu.Unlock()
-}
-
 func (a *App) hasActiveAgentSessionOwnedBy(vmKey, pluginID string) bool {
 	a.sessions.mu.Lock()
 	defer a.sessions.mu.Unlock()
@@ -296,9 +281,35 @@ func (a *App) hasActiveAgentSessionOwnedBy(vmKey, pluginID string) bool {
 	return sess != nil && (pluginID == "" || sess.pluginID == pluginID)
 }
 
-func (a *App) startAutoInstallSessionWatch(vmKey, pluginID string) (context.Context, uint64, bool) {
+func (a *App) startAutoInstallSessionWatchGuarded(vmKey, pluginID string, guard *controlResumeGuard) (context.Context, uint64, bool) {
 	var prevCancel context.CancelFunc
 	a.sessions.mu.Lock()
+	if guard != nil {
+		a.mu.Lock()
+		if a.verifyControlResumeGuardLocked(guard) != nil {
+			a.mu.Unlock()
+			a.sessions.mu.Unlock()
+			return nil, 0, false
+		}
+		sess := a.sessions.active[vmKey]
+		if sess == nil || (pluginID != "" && sess.pluginID != pluginID) {
+			a.mu.Unlock()
+			a.sessions.mu.Unlock()
+			return nil, 0, false
+		}
+		prevCancel = sess.watchCancel
+		a.sessions.nextWatchID++
+		gen := a.sessions.nextWatchID
+		sess.watchGen = gen
+		wctx, wcancel := context.WithCancel(sess.ctx)
+		sess.watchCancel = wcancel
+		a.mu.Unlock()
+		a.sessions.mu.Unlock()
+		if prevCancel != nil {
+			prevCancel()
+		}
+		return wctx, gen, true
+	}
 	sess := a.sessions.active[vmKey]
 	if sess == nil || (pluginID != "" && sess.pluginID != pluginID) {
 		a.sessions.mu.Unlock()
@@ -349,15 +360,11 @@ func (a *App) beginAgentSession(mgr *plugin.Manager, pluginID string, vm driver.
 		ephemeralGrant bool
 		secretSetting  string
 	}
-	var phaseToken uint64
-	if g, ok := a.lookupProtectedPhaseGrant(pluginID, key); ok {
-		phaseToken = g.token
-	}
 	var prevSnap *replacedSessionSnapshot
 	a.sessions.mu.Lock()
+	a.confirm.mu.Lock()
 	a.mu.Lock()
 	curGen := a.shell.controlGen
-	a.mu.Unlock()
 	var ephemeralToken uint64
 	if a.sessions.ephemeralVMAccess != nil {
 		if g, ok := a.sessions.ephemeralVMAccess[pluginID][key]; ok && g.controlGen == curGen {
@@ -365,6 +372,12 @@ func (a *App) beginAgentSession(mgr *plugin.Manager, pluginID string, vm driver.
 			ephemeralToken = g.token
 		}
 	}
+	var phaseToken uint64
+	if g, ok := a.confirm.protectedPhaseGrants[phaseGrantKey{pluginID: pluginID, vmKey: key}]; ok && !g.denied && g.controlGen == curGen {
+		phaseToken = g.token
+	}
+	a.mu.Unlock()
+	a.confirm.mu.Unlock()
 	if a.sessions.active == nil {
 		a.sessions.active = map[string]*agentSession{}
 	}
@@ -536,15 +549,6 @@ func (a *App) hasActiveAgentSession(vmKey string) bool {
 	a.sessions.mu.Lock()
 	defer a.sessions.mu.Unlock()
 	return a.sessions.active[vmKey] != nil
-}
-
-func (a *App) grantEphemeralVMAccess(pluginID, vmKey string) {
-	a.sessions.mu.Lock()
-	a.mu.Lock()
-	curGen := a.shell.controlGen
-	a.writeEphemeralVMAccessLocked(pluginID, vmKey, curGen)
-	a.mu.Unlock()
-	a.sessions.mu.Unlock()
 }
 
 func (a *App) revokeEphemeralVMAccess(pluginID, vmKey string) {

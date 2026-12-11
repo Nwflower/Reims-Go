@@ -432,7 +432,7 @@ func TestGuardedAutoInstallGrantsRejectStaleGenerationAtomically(t *testing.T) {
 	if err := a.resumeAgentSessionGuarded(mgr1, vm.DriverID, vm.Name, guard); !errors.Is(err, control.ErrHostNotReady) {
 		t.Fatalf("resumeAgentSessionGuarded err = %v, want ErrHostNotReady", err)
 	}
-	if _, _, _, err := a.beginAutoInstallResumedSessionGuarded(mgr1, "test.auto", vm, "Auto", "stage1", "secret_key", true, 0, 0, guard); !errors.Is(err, control.ErrHostNotReady) {
+	if _, _, _, err := a.beginAutoInstallResumedSessionGuarded(mgr1, "test.auto", vm, "Auto", "stage1", "secret_key", true, guard); !errors.Is(err, control.ErrHostNotReady) {
 		t.Fatalf("beginAutoInstallResumedSessionGuarded err = %v, want ErrHostNotReady", err)
 	}
 	if a.hasActiveAgentSession(vmKeyStr) {
@@ -516,7 +516,7 @@ func TestGuardedRollbackPreservesNewGenerationSameKeyGrants(t *testing.T) {
 	if err != nil || phaseTok2 == phaseTok1 {
 		t.Fatalf("gen2 grantProtectedPhaseGuarded = (%d, %v), want distinct token", phaseTok2, err)
 	}
-	wctx2, wgen2, ok, err := a.beginAutoInstallResumedSessionGuarded(mgr2, "test.auto", vm, "Gen2", "stage2", "gen2_secret", true, ephTok2, phaseTok2, guard2)
+	wctx2, wgen2, ok, err := a.beginAutoInstallResumedSessionGuarded(mgr2, "test.auto", vm, "Gen2", "stage2", "gen2_secret", true, guard2)
 	if err != nil || !ok || wctx2 == nil || wgen2 == 0 {
 		t.Fatalf("gen2 beginAutoInstallResumedSessionGuarded = (%v, %d, %v, %v)", wctx2, wgen2, ok, err)
 	}
@@ -538,7 +538,7 @@ func TestGuardedRollbackPreservesNewGenerationSameKeyGrants(t *testing.T) {
 
 	// Stale Gen 1 post-RPC session/config/watcher setup must reject atomically
 	// without overwriting Gen 2's session config or cancelling Gen 2's watcher.
-	if _, _, _, err := a.beginAutoInstallResumedSessionGuarded(mgr1, "test.auto", vm, "Gen1", "stage1", "gen1_secret", false, ephTok1, phaseTok1, guard1); !errors.Is(err, control.ErrHostNotReady) {
+	if _, _, _, err := a.beginAutoInstallResumedSessionGuarded(mgr1, "test.auto", vm, "Gen1", "stage1", "gen1_secret", false, guard1); !errors.Is(err, control.ErrHostNotReady) {
 		t.Fatalf("stale gen-1 beginAutoInstallResumedSessionGuarded err = %v, want ErrHostNotReady", err)
 	}
 	a.sessions.mu.Lock()

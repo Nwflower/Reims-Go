@@ -385,6 +385,34 @@ func (r *Registry) Info(pluginID string) (PluginInfo, bool) {
 	return info, true
 }
 
+// ExternalGuestDriverSnapshot returns a map of enabled external plugin ID ->
+// declared guest driver IDs strictly from in-memory registry metadata without
+// invoking inUseChecker or any sidecar RPC.
+func (r *Registry) ExternalGuestDriverSnapshot() map[string][]string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make(map[string][]string)
+	for _, e := range r.entries {
+		if e.def.Source == SourceBuiltin || e.def.Source == SourceBundled || !e.def.Desired {
+			continue
+		}
+		gds := e.def.Manifest.Contributes.GuestDrivers
+		if len(gds) == 0 {
+			continue
+		}
+		ids := make([]string, 0, len(gds))
+		for _, gd := range gds {
+			if id := strings.TrimSpace(gd.ID); id != "" {
+				ids = append(ids, id)
+			}
+		}
+		if len(ids) > 0 {
+			out[e.def.Manifest.ID] = ids
+		}
+	}
+	return out
+}
+
 // List returns PluginInfo for all registered plugins (builtins first, then sorted by ID).
 func (r *Registry) List() []PluginInfo {
 	r.mu.RLock()

@@ -297,17 +297,32 @@ func (a *App) recordProtectedPhaseGrantGuarded(broker *plugin.Broker, pluginID, 
 	return true
 }
 
-// recordProtectedPhaseDenialGuarded atomically commits a protected-phase denial
-// under confirm.mu -> App.mu only if guard is still current.
+// recordProtectedPhaseDenialGuarded atomically verifies guard, writes the
+// denial cooldown record, and detaches any owning active session (plus its
+// ephemeral access token) inside a single sessions.mu -> confirm.mu -> App.mu
+// critical section so a stale denial can never terminate a new generation's
+// session after a reload.
 func (a *App) recordProtectedPhaseDenialGuarded(mgr *plugin.Manager, broker *plugin.Broker, pluginID, vmKey, vmName, phase string, guard *controlResumeGuard) bool {
 	now := time.Now()
-	key := phaseGrantKey{pluginID: pluginID, vmKey: vmKey}
+	normKey, driverID, normName, reason := normalizeDeniedVMTarget(vmKey, vmName, "confirmation_denied")
+	key := phaseGrantKey{pluginID: pluginID, vmKey: normKey}
+	var (
+		sess           *agentSession
+		otherActive    bool
+		otherCompleted bool
+		ov             interface{ Remove(string) }
+	)
+	a.sessions.mu.Lock()
 	a.confirm.mu.Lock()
 	a.mu.Lock()
 	if guard != nil && a.verifyControlResumeGuardLocked(guard) != nil {
 		a.mu.Unlock()
 		a.confirm.mu.Unlock()
+		a.sessions.mu.Unlock()
 		return false
+	}
+	if mgr == nil && guard == nil {
+		mgr = a.pluginMgr
 	}
 	curGen := a.shell.controlGen
 	a.confirm.grantSeq++
@@ -318,18 +333,22 @@ func (a *App) recordProtectedPhaseDenialGuarded(mgr *plugin.Manager, broker *plu
 		token:      a.confirm.grantSeq,
 		controlGen: curGen,
 		pluginID:   pluginID,
-		vmKey:      vmKey,
+		vmKey:      normKey,
 		phase:      phase,
 		grantedAt:  now,
 		expiresAt:  now.Add(protectedPhaseDenialCooldown),
 		denied:     true,
 	}
+	sess, otherActive, otherCompleted, ov = a.detachDeniedSessionLocked(pluginID, normKey)
 	a.mu.Unlock()
 	a.confirm.mu.Unlock()
+	a.sessions.mu.Unlock()
 	if broker != nil {
-		broker.Audit(pluginID, "PHASE_AUTH_DENIED", vmKey+" "+phase)
+		broker.Audit(pluginID, "PHASE_AUTH_DENIED", normKey+" "+phase)
 	}
-	a.handlePluginPermissionDeniedForVM(mgr, pluginID, vmKey, vmName, "confirmation_denied")
+	// Denial record already replaced any approved grant on key, so do not
+	// revoke it while finalizing the already-detached session.
+	a.finalizePermissionDeniedSession(mgr, sess, ov, normKey, driverID, normName, reason, otherActive, otherCompleted, false, guard)
 	return true
 }
 

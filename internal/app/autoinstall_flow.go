@@ -211,6 +211,11 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 	if mode == "full" && !isPrintableASCIIPassword(password) {
 		return nil, errors.New("password must be 4–256 printable ASCII characters")
 	}
+	a.mu.Lock()
+	startControlGen := a.shell.controlGen
+	startDataRootGen := a.shell.dataRootGen
+	startMgr := a.pluginMgr
+	a.mu.Unlock()
 	vm, err := a.resolveVMInfo(req.DriverID, req.VMName)
 	if err != nil {
 		return nil, err
@@ -229,10 +234,23 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 		}
 		return nil, err
 	}
+	if startMgr != nil && mgr != startMgr {
+		return nil, control.ErrHostNotReady
+	}
+	guard := &controlResumeGuard{
+		mgr:         mgr,
+		controlGen:  startControlGen,
+		dataRootGen: startDataRootGen,
+		vmRef:       vm.Ref(),
+		vmDir:       vm.Directory,
+	}
+	if err := a.verifyControlResumeGuard(guard); err != nil {
+		return nil, err
+	}
 	if broker := mgr.Broker(); broker != nil {
 		for _, perm := range []string{"vm:read", "vm:screen", "qmp:write", "vm:control"} {
 			if perr := broker.Authorize(provider.PluginID, perm); perr != nil {
-				if vm.State == "running" {
+				if vm.State == "running" && a.verifyControlResumeGuard(guard) == nil {
 					a.restoreManualInstallGuideFallback(vm.DriverID, vm.Name)
 				}
 				return nil, perr
@@ -246,6 +264,9 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 		if err := validatePluginSecretSetting(mgr, provider.PluginID, secretSetting); err != nil {
 			return nil, err
 		}
+		if err := a.verifyControlResumeGuard(guard); err != nil {
+			return nil, err
+		}
 		// Encrypt password straight into host DPAPI storage (never passed in RPC payload).
 		if err := mgr.SetSettings(provider.PluginID, vmKeyStr, map[string]any{
 			secretSetting: password,
@@ -257,14 +278,33 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 	// Grant ephemeral per-VM console access and #105 protected-phase authorization
 	// backed by the user's explicit host preflight confirmation, and lock VM input
 	// against accidental physical mouse/keyboard interference while running.
-	a.grantEphemeralVMAccess(provider.PluginID, vmKeyStr)
+	ephemeralToken, err := a.grantEphemeralVMAccessGuarded(provider.PluginID, vmKeyStr, guard)
+	if err != nil {
+		if secretSetting != "" && a.verifyControlResumeGuard(guard) == nil {
+			_ = mgr.SetSettings(provider.PluginID, vmKeyStr, map[string]any{secretSetting: ""})
+		}
+		return nil, err
+	}
 	phase := a.effectiveVMPhase(vm)
 	if phase == driver.PhaseNormal {
 		phase = driver.PhaseInstaller
 	}
-	a.grantProtectedPhase(provider.PluginID, vmKeyStr, phase, 0, true)
-	a.beginAgentSession(mgr, provider.PluginID, vm, provider.Title, "stage0_preflight", "lock", true)
-	a.setAgentSessionAutoInstallConfig(vmKeyStr, provider.PluginID, mode, secretSetting, mode == "full" && req.SaveUnlockCredential)
+	phaseToken, err := a.grantProtectedPhaseGuarded(mgr, provider.PluginID, vmKeyStr, phase, 0, true, guard)
+	if err != nil {
+		a.revokeEphemeralVMAccessGuarded(provider.PluginID, vmKeyStr, ephemeralToken, guard)
+		if secretSetting != "" && a.verifyControlResumeGuard(guard) == nil {
+			_ = mgr.SetSettings(provider.PluginID, vmKeyStr, map[string]any{secretSetting: ""})
+		}
+		return nil, err
+	}
+	if err := a.beginAutoInstallStartedSessionGuarded(mgr, provider.PluginID, vm, provider.Title, "stage0_preflight", mode, secretSetting, mode == "full" && req.SaveUnlockCredential, guard); err != nil {
+		a.revokeEphemeralVMAccessGuarded(provider.PluginID, vmKeyStr, ephemeralToken, guard)
+		a.revokeProtectedPhaseGuarded(mgr, provider.PluginID, vmKeyStr, "start_aborted", phaseToken, guard)
+		if secretSetting != "" && a.verifyControlResumeGuard(guard) == nil {
+			_ = mgr.SetSettings(provider.PluginID, vmKeyStr, map[string]any{secretSetting: ""})
+		}
+		return nil, err
+	}
 
 	// Stage (or rebuild) per-VM REIMSPROV (hash-only offline provisioning disk)
 	// before cold start in full mode so offline install always matches the latest
@@ -284,18 +324,34 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 	}
 
 	if req.StartVMIfStopped && vm.State != "running" {
-		if err := a.StartVM(vm.DriverID, vm.Name); err != nil {
-			if secretSetting != "" {
+		if err := a.startVMGuarded(vm.DriverID, vm.Name, guard); err != nil {
+			if secretSetting != "" && a.verifyControlResumeGuard(guard) == nil {
 				_ = mgr.SetSettings(provider.PluginID, vmKeyStr, map[string]any{secretSetting: ""})
 			}
-			_ = a.StopAgentSession(vm.DriverID, vm.Name)
+			_ = a.stopAgentSessionGuarded(mgr, vm.DriverID, vm.Name, guard)
+			a.revokeEphemeralVMAccessGuarded(provider.PluginID, vmKeyStr, ephemeralToken, guard)
+			a.revokeProtectedPhaseGuarded(mgr, provider.PluginID, vmKeyStr, "start_failed", phaseToken, guard)
 			return nil, fmt.Errorf("start VM for auto-install: %w", err)
 		}
 		// Ensure the protected-phase grant stays active after cold start even if
 		// an early poll tick observed the VM stopped before QEMU launched.
-		a.grantProtectedPhase(provider.PluginID, vmKeyStr, phase, 0, true)
+		newPhaseToken, gerr := a.grantProtectedPhaseGuarded(mgr, provider.PluginID, vmKeyStr, phase, 0, true, guard)
+		if gerr != nil {
+			_ = a.stopAgentSessionGuarded(mgr, vm.DriverID, vm.Name, guard)
+			a.revokeEphemeralVMAccessGuarded(provider.PluginID, vmKeyStr, ephemeralToken, guard)
+			a.revokeProtectedPhaseGuarded(mgr, provider.PluginID, vmKeyStr, "start_aborted", phaseToken, guard)
+			return nil, gerr
+		}
+		phaseToken = newPhaseToken
 		// Immediately bind the newly launched VM PID to the floating island and input shield.
 		a.refreshActiveAgentSessionAfterStart(vmKeyStr)
+	}
+
+	if err := a.verifyControlResumeGuard(guard); err != nil {
+		_ = a.stopAgentSessionGuarded(mgr, vm.DriverID, vm.Name, guard)
+		a.revokeEphemeralVMAccessGuarded(provider.PluginID, vmKeyStr, ephemeralToken, guard)
+		a.revokeProtectedPhaseGuarded(mgr, provider.PluginID, vmKeyStr, "start_aborted", phaseToken, guard)
+		return nil, err
 	}
 
 	guestLang := strings.TrimSpace(req.GuestLang)
@@ -326,13 +382,15 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 	defer cancel()
 	var resp map[string]any
 	if err := mgr.CallSidecar(ctx, provider.PluginID, "autoinstall/start", payload, &resp); err != nil {
-		if secretSetting != "" {
+		if secretSetting != "" && a.verifyControlResumeGuard(guard) == nil {
 			_ = mgr.SetSettings(provider.PluginID, vmKeyStr, map[string]any{secretSetting: ""})
 		}
-		_ = a.StopAgentSession(vm.DriverID, vm.Name)
+		_ = a.stopAgentSessionGuarded(mgr, vm.DriverID, vm.Name, guard)
+		a.revokeEphemeralVMAccessGuarded(provider.PluginID, vmKeyStr, ephemeralToken, guard)
+		a.revokeProtectedPhaseGuarded(mgr, provider.PluginID, vmKeyStr, "start_failed", phaseToken, guard)
 		return nil, err
 	}
-	if watchCtx, watchGen, ok := a.startAutoInstallSessionWatch(vmKeyStr, provider.PluginID); ok {
+	if watchCtx, watchGen, ok := a.startAutoInstallSessionWatchGuarded(vmKeyStr, provider.PluginID, guard); ok {
 		go a.watchAutoInstallSession(watchCtx, watchGen, mgr, provider.PluginID, vmKeyStr, secretSetting, secretSetting != "" && !req.SaveUnlockCredential)
 	}
 	if resp == nil {
@@ -514,7 +572,7 @@ func (a *App) resumeAutoInstallFromControl(ctx context.Context, pluginID, driver
 		phase = driver.PhaseInstaller
 	}
 	prompt := a.buildProtectedPhasePrompt(provider.PluginID, vmInfo, phase, true)
-	res, err := a.requestHostConfirm(ctx, mgr.Broker(), mgr.Registry(), provider.PluginID, prompt)
+	res, err := a.requestHostConfirmGuarded(ctx, mgr.Broker(), mgr.Registry(), provider.PluginID, prompt, guard)
 	if err != nil {
 		return nil, err
 	}
@@ -618,7 +676,7 @@ func (a *App) resumeAutoInstall(ctx context.Context, pluginID, driverID, vmName 
 		if validatePluginSecretSetting(mgr, provider.PluginID, secretKey) != nil {
 			secretKey = ""
 		}
-		watchCtx, watchGen, ok, berr := a.beginAutoInstallResumedSessionGuarded(mgr, provider.PluginID, resumeVM, provider.Title, stage, secretKey, saveUnlock, ephemeralToken, phaseToken, guard)
+		watchCtx, watchGen, ok, berr := a.beginAutoInstallResumedSessionGuarded(mgr, provider.PluginID, resumeVM, provider.Title, stage, secretKey, saveUnlock, guard)
 		if berr != nil {
 			return nil, berr
 		}

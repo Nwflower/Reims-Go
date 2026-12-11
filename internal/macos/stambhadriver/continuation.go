@@ -497,7 +497,7 @@ func ParseInstallSerial(r io.Reader, restorePending bool, devRestore bool, curre
 	}
 
 	if restorePending && !p.CompleteMarkerSeen && installRefused && !fdrDenied &&
-		(amrError == "" || amrError == "100") && transfer.incomplete && transfer.splat && strings.HasPrefix(hardFatal, "ARM macOS restore refused:") {
+		transfer.matchesRefusal(amrError, hardFatal) {
 		p.FailureReason = transferFailure
 	} else if restorePending && !devRestore && !p.CompleteMarkerSeen {
 		if fdrDenied {

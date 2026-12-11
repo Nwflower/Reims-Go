@@ -16,6 +16,13 @@ func TestSystemOSTransferRetry(t *testing.T) {
 			t.Fatalf("unexpected refusal classification: %.250s %v", p.FailureReason, err)
 		}
 	}
+	for _, suffix := range []string{"", "STELA FATAL the install failed: device final status is failure\n"} {
+		p, err := ParseInstallSerial(strings.NewReader(strings.TrimPrefix(log, "DEVELOPMENT ")+suffix), true, false, "")
+		if err != nil || p.FailureReason != transferFailure {
+			t.Fatalf("stock restore after summary: %.250s %v", p.FailureReason, err)
+		}
+	}
+	log += "STELA FATAL the development install failed: device final status is failure\n"
 	dir := t.TempDir()
 	profile := stambhaProfile{Restore: &stambhaInstall{Started: true, DevelopmentRestore: true, LastError: refusal}}
 	if err := os.WriteFile(filepath.Join(dir, "serial.log"), []byte(log), 0600); err != nil {

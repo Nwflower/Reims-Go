@@ -53,7 +53,6 @@ func (d *SidecarDriver) Keymap() string     { return d.contrib.Keymap }
 
 var (
 	_ Driver              = (*SidecarDriver)(nil)
-	_ SetWithResultDriver = (*SidecarDriver)(nil)
 	_ ActionDriver        = (*SidecarDriver)(nil)
 	_ LogDriver           = (*SidecarDriver)(nil)
 	_ PhaseReporter       = (*SidecarDriver)(nil)
@@ -266,7 +265,7 @@ func (d *SidecarDriver) CompactDisk(ctx context.Context, name string, stdout, _ 
 }
 
 func (d *SidecarDriver) OptimizeDisk(ctx context.Context, name string, stdout, _ io.Writer) (DiskCompactResult, error) {
-	if !HasCapability(d.contrib.Capabilities, CapResize) {
+	if !HasCapability(d.contrib.Capabilities, CapDiskOptimize) {
 		return DiskCompactResult{}, fmt.Errorf("driver %q does not support disk optimization", d.contrib.ID)
 	}
 	var resp struct {
@@ -328,6 +327,9 @@ func (d *SidecarDriver) ShowWindow(ctx context.Context, name string) error {
 }
 
 func (d *SidecarDriver) EvaluateOptimizations(ctx context.Context, rep host.Report) []host.Optimization {
+	if !HasCapability(d.contrib.Capabilities, CapOptimizations) {
+		return nil
+	}
 	var resp struct {
 		Optimizations []host.Optimization `json:"optimizations"`
 	}
@@ -400,25 +402,15 @@ func (d *SidecarDriver) ValidateSet(ctx context.Context, req SetRequest) []Valid
 	return resp.Issues
 }
 
-func (d *SidecarDriver) Set(ctx context.Context, req SetRequest, stdout, stderr io.Writer) error {
-	_, err := d.SetWithResult(ctx, req, stdout, stderr)
-	return err
-}
-
-func (d *SidecarDriver) SetWithResult(ctx context.Context, req SetRequest, stdout, _ io.Writer) (SetResult, error) {
+func (d *SidecarDriver) Set(ctx context.Context, req SetRequest, stdout, _ io.Writer) error {
 	var resp struct {
-		Logs            []string `json:"logs"`
-		PendingChanges  []string `json:"pending_changes,omitempty"`
-		RestartRequired bool     `json:"restart_required,omitempty"`
+		Logs []string `json:"logs"`
 	}
 	if err := d.sup.Call(ctx, "driver/set", req, &resp); err != nil {
-		return SetResult{}, err
+		return err
 	}
 	writeLogs(stdout, resp.Logs)
-	return SetResult{
-		PendingChanges:  resp.PendingChanges,
-		RestartRequired: resp.RestartRequired,
-	}, nil
+	return nil
 }
 
 func (d *SidecarDriver) Start(ctx context.Context, req StartRequest) (StartResult, error) {

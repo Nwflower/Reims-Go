@@ -196,3 +196,21 @@ func TestRelocateWindowsFolderCasing(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRelocateCopiesMultiKindRuntimeState(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	want := `{"version":1,"active_by_kind":{"reims-vgpu":"intel-a","stambha":"arm-1"},"last_legacy_active":"intel-a"}`
+	putMigrationFile(t, src, "reims-go.json", `{"active_runtime":"intel-a"}`)
+	putMigrationFile(t, src, "runtimes-state.json", want)
+	switched, err := Relocate(src, dst, func() error { return nil }, nil)
+	if !switched || err != nil {
+		t.Fatalf("relocate: %t, %v", switched, err)
+	}
+	got, err := os.ReadFile(filepath.Join(dst, "runtimes-state.json"))
+	if err != nil {
+		t.Fatalf("read migrated runtimes-state.json: %v", err)
+	}
+	if string(got) != want {
+		t.Fatalf("migrated runtimes-state.json = %q, want %q", string(got), want)
+	}
+}

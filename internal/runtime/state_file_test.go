@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -64,6 +65,44 @@ func TestMultiKindStateDowngradeRoundTrip(t *testing.T) {
 	}
 	if state.ActiveForKind(DefaultKind) != "intel-b" || state.ActiveForKind(StambhaKind) != "arm-1" {
 		t.Fatalf("legacy default switch arbitration failed: %+v", state)
+	}
+
+	// Case 3: A process holding a stale cfg.ActiveRuntime ("intel-a") activating
+	// a non-default kind must refresh from disk first so it never overwrites
+	// DefaultKind ("intel-b") or LastLegacyActive in runtimes-state.json.
+	if err := ActivateForKind(context.Background(), cfg, StambhaKind, "arm-2", nil); err != nil {
+		t.Fatalf("ActivateForKind with stale cfg failed: %v", err)
+	}
+	state, err = LoadMultiKindState(&oldCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.ActiveForKind(DefaultKind) != "intel-b" || state.LastLegacyActive != "intel-b" || state.ActiveForKind(StambhaKind) != "arm-2" {
+		t.Fatalf("stale cfg clobbered default selection: %+v", state)
+	}
+
+	// Case 4: Explicitly clearing DefaultKind must not resurrect stale cfg.ActiveRuntime.
+	state.SetActiveForKind(DefaultKind, "")
+	if err := SaveMultiKindState(&oldCfg, state); err != nil {
+		t.Fatal(err)
+	}
+	clearedCfg := oldCfg
+	clearedCfg.ActiveRuntime = ""
+	reloaded, err := LoadMultiKindState(&clearedCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.ActiveForKind(DefaultKind) != "" || reloaded.LastLegacyActive != "" || reloaded.ActiveForKind(StambhaKind) != "arm-2" {
+		t.Fatalf("cleared DefaultKind resurrected stale ActiveRuntime: %+v", reloaded)
+	}
+
+	// Case 5: Corrupted runtimes-state.json must make Remove fail closed instead
+	// of allowing deletion of an active non-default runtime.
+	if err := os.WriteFile(filepath.Join(dir, MultiKindStateFile), []byte("{corrupt"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Remove(&oldCfg, StambhaKind+"/arm-2"); err == nil {
+		t.Fatal("Remove succeeded despite corrupt runtimes-state.json")
 	}
 }
 

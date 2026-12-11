@@ -54,10 +54,20 @@ func DiskDriverOf(d Driver) (DiskDriver, bool) {
 }
 
 // DiskOptimizerOf returns d as a DiskOptimizer only when d implements the
-// interface and declares CapResize.
+// interface and declares the required capability (CapDiskOptimize for sidecar
+// drivers, or CapResize for built-in drivers).
 func DiskOptimizerOf(d Driver) (DiskOptimizer, bool) {
 	opt, ok := d.(DiskOptimizer)
-	if !ok || !driverSupportsCapability(d, CapResize) {
+	if !ok {
+		return nil, false
+	}
+	if _, isSidecar := d.(*SidecarDriver); isSidecar {
+		if !HasCapability(d.Capabilities(), CapDiskOptimize) {
+			return nil, false
+		}
+		return opt, true
+	}
+	if !driverSupportsCapability(d, CapResize) {
 		return nil, false
 	}
 	return opt, true
@@ -89,10 +99,15 @@ func WindowDriverOf(d Driver) (WindowDriver, bool) {
 	return wd, true
 }
 
-// OptimizationAdvisorOf returns d as an OptimizationAdvisor when implemented.
+// OptimizationAdvisorOf returns d as an OptimizationAdvisor only when d
+// implements the interface and (for sidecar drivers) explicitly declares
+// CapOptimizations.
 func OptimizationAdvisorOf(d Driver) (OptimizationAdvisor, bool) {
 	adv, ok := d.(OptimizationAdvisor)
 	if !ok {
+		return nil, false
+	}
+	if _, isSidecar := d.(*SidecarDriver); isSidecar && !HasCapability(d.Capabilities(), CapOptimizations) {
 		return nil, false
 	}
 	return adv, true

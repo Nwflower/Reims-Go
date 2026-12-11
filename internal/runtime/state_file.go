@@ -138,9 +138,6 @@ func SaveMultiKindState(cfg *config.Config, state MultiKindState) error {
 			out.ActiveByKind[strings.TrimSpace(k)] = strings.TrimSpace(v)
 		}
 	}
-	if out.LastLegacyActive == "" && cfg != nil {
-		out.LastLegacyActive = strings.TrimSpace(cfg.ActiveRuntime)
-	}
 	raw, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {
 		return err
@@ -185,7 +182,11 @@ func ActivateForKind(ctx context.Context, cfg *config.Config, kind, commit strin
 	}
 	defer release()
 
-	list, err := ListByKind(cfg, kind)
+	current := *cfg
+	if err := RefreshSelection(&current); err != nil {
+		return err
+	}
+	list, err := ListByKind(&current, kind)
 	if err != nil {
 		return err
 	}
@@ -199,12 +200,12 @@ func ActivateForKind(ctx context.Context, cfg *config.Config, kind, commit strin
 	if matched == "" {
 		return fmt.Errorf("%w: %s/%s", ErrNotFound, kind, commit)
 	}
-	state, err := LoadMultiKindState(cfg)
+	state, err := LoadMultiKindState(&current)
 	if err != nil {
 		return err
 	}
 	state.SetActiveForKind(kind, matched)
-	return SaveMultiKindState(cfg, state)
+	return SaveMultiKindState(&current, state)
 }
 
 func validateKindRequiredFiles(bundleDir string, spec KindSpec) error {

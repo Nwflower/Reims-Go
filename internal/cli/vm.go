@@ -173,6 +173,9 @@ func vmCreate(ctx context.Context, cfg *config.Config, loc i18n.Locale, args []s
 		return fmt.Errorf("--ipsw is only supported by the Apple Virtualization driver")
 	}
 	if isAppleCreateDriver(*driverID) {
+		if len(extraOpts.entries) > 0 {
+			return fmt.Errorf("--opt is not supported by the %s driver; use its dedicated flags instead", *driverID)
+		}
 		return createAppleVM(ctx, cfg, *driverID, name, *dir, *ipsw, *cpus, *mem, *diskSize, *start, fs)
 	}
 	// Route non-reims guest drivers through the plugin Driver Router (§5.3, §10).
@@ -245,6 +248,9 @@ func vmCreate(ctx context.Context, cfg *config.Config, loc i18n.Locale, args []s
 			Start:  *start,
 		})
 		return err
+	}
+	if len(extraOpts.entries) > 0 {
+		return fmt.Errorf("--opt is not supported by the %s driver; use its dedicated flags instead", driver.BuiltinReimsMacOSDriverID)
 	}
 	return createMacOSVM(ctx, cfg, loc, macFlags.options(fs, name, *dir, *cpus, *mem, *diskSize, *disk, *gpu), *start, viaWindow)
 }

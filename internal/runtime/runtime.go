@@ -162,9 +162,7 @@ func ListWithRegistry(cfg *config.Config, kr *KindRegistry) ([]Installed, error)
 	state, _ := LoadMultiKindState(cfg)
 	isActive := func(kind, commit string, spec KindSpec) bool {
 		if sel := state.ActiveForKind(kind); sel != "" {
-			if sel == commit || sel == kind+"/"+commit {
-				return true
-			}
+			return sel == commit || sel == kind+"/"+commit
 		}
 		return (spec.Builtin && commit == cfg.ActiveRuntime) || (kind+"/"+commit) == cfg.ActiveRuntime
 	}
@@ -294,7 +292,10 @@ func Remove(cfg *config.Config, commit string) (*Installed, error) {
 		return nil, fmt.Errorf("%w: %s", ErrBundledRuntime, match.BundledWith)
 	}
 	selected := strings.TrimPrefix(current.ActiveRuntime, DefaultKind+"/")
-	multiState, _ := LoadMultiKindState(&current)
+	multiState, err := LoadMultiKindState(&current)
+	if err != nil {
+		return nil, err
+	}
 	kindSelected := multiState.ActiveForKind(match.Kind)
 	if match.Active ||
 		(kindSelected != "" && (kindSelected == match.Commit || kindSelected == match.Kind+"/"+match.Commit)) ||

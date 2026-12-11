@@ -25,10 +25,12 @@ const (
 
 // Standard VM capability bits (§5.3). UI and CLI gate actions by these bits.
 const (
-	CapSnapshot   = "snapshot"
-	CapCowClone   = "cow_clone"
-	CapResize     = "resize"
-	CapQMP        = "qmp"
+	CapSnapshot      = "snapshot"
+	CapCowClone      = "cow_clone"
+	CapResize        = "resize"
+	CapDiskOptimize  = "disk_optimize"
+	CapOptimizations = "optimizations"
+	CapQMP           = "qmp"
 	CapSSH        = "ssh"
 	CapGuestTools = "guest_tools"
 	CapAffinity   = "affinity"
@@ -225,25 +227,6 @@ type Driver interface {
 	Start(ctx context.Context, req StartRequest) (StartResult, error)
 	Stop(ctx context.Context, name string, force bool, stdout, stderr io.Writer) error
 	Delete(ctx context.Context, name string, keepFiles bool, stdout, stderr io.Writer) error
-}
-
-// SetResult summarizes the outcome of a Set call, including fields that will
-// take effect on the next cold start.
-type SetResult struct {
-	PendingChanges  []string `json:"pending_changes,omitempty"`
-	RestartRequired bool     `json:"restart_required,omitempty"`
-}
-
-// SetWithResultDriver is an optional interface for drivers that report whether
-// applied settings require a restart or left pending fields on a running VM.
-type SetWithResultDriver interface {
-	SetWithResult(ctx context.Context, req SetRequest, stdout, stderr io.Writer) (SetResult, error)
-}
-
-// CreatePlanner is an optional interface for drivers that compute deterministic
-// read-only creation defaults before a user creates a VM.
-type CreatePlanner interface {
-	PlanCreate(ctx context.Context, options map[string]any) (map[string]any, error)
 }
 
 // OptimizationAdvisor lets a driver add guest/runtime-specific recommendations

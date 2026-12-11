@@ -224,10 +224,12 @@ func TestNewSidecarDriverImplementsStorageExactlyForDeclaredCapabilities(t *test
 		_, snap := driver.SnapshotDriverOf(d)
 		_, clone := driver.CloneDriverOf(d)
 		_, disk := driver.DiskDriverOf(d)
+		_, diskOpt := driver.DiskOptimizerOf(d)
 		_, suspend := driver.SuspendDriverOf(d)
 		_, window := driver.WindowDriverOf(d)
-		if snap != tc.snap || clone != tc.clone || disk != tc.resize || suspend || window {
-			t.Errorf("caps %v: snapshot=%v clone=%v disk=%v suspend=%v window=%v, want %v %v %v false false", tc.caps, snap, clone, disk, suspend, window, tc.snap, tc.clone, tc.resize)
+		_, advisor := driver.OptimizationAdvisorOf(d)
+		if snap != tc.snap || clone != tc.clone || disk != tc.resize || diskOpt || suspend || window || advisor {
+			t.Errorf("caps %v: snapshot=%v clone=%v disk=%v diskOpt=%v suspend=%v window=%v advisor=%v, want %v %v %v false false false false", tc.caps, snap, clone, disk, diskOpt, suspend, window, advisor, tc.snap, tc.clone, tc.resize)
 		}
 		if _, ok := d.(driver.LogDriver); !ok {
 			t.Errorf("caps %v: sidecar driver lost LogDriver", tc.caps)
@@ -241,13 +243,19 @@ func TestNewSidecarDriverImplementsStorageExactlyForDeclaredCapabilities(t *test
 	}
 	full := driver.NewSidecarDriver(plugin.GuestDriverContribution{
 		ID:           "test.driver.full",
-		Capabilities: []string{driver.CapSuspend, driver.CapWindow},
+		Capabilities: []string{driver.CapSuspend, driver.CapWindow, driver.CapDiskOptimize, driver.CapOptimizations},
 	}, nil)
 	if _, ok := driver.SuspendDriverOf(full); !ok {
 		t.Error("expected SuspendDriverOf=true when CapSuspend declared")
 	}
 	if _, ok := driver.WindowDriverOf(full); !ok {
 		t.Error("expected WindowDriverOf=true when CapWindow declared")
+	}
+	if _, ok := driver.DiskOptimizerOf(full); !ok {
+		t.Error("expected DiskOptimizerOf=true when CapDiskOptimize declared")
+	}
+	if _, ok := driver.OptimizationAdvisorOf(full); !ok {
+		t.Error("expected OptimizationAdvisorOf=true when CapOptimizations declared")
 	}
 }
 

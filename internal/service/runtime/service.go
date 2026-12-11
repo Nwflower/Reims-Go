@@ -99,6 +99,14 @@ func (s *Service) InstallArchive(ctx context.Context, cfg *config.Config, loc i1
 	if inst.Kind == rt.StambhaKind {
 		return inst, "", nil
 	}
+	if inst.Kind != "" && inst.Kind != rt.DefaultKind {
+		if err := rt.ActivateForKind(ctx, cfg, inst.Kind, inst.Commit, nil); err != nil {
+			inst.Active = false
+			return inst, "", err
+		}
+		inst.Active = true
+		return inst, inst.Kind + "/" + inst.Commit, nil
+	}
 	active, err := runActivate(ctx, cfg, inst.Commit, activate)
 	if err != nil {
 		inst.Active = false

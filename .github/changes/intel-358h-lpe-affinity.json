@@ -1,7 +1,0 @@
-{
-  "group": "fixes",
-  "order": 0,
-  "authors": ["reiasu2"],
-  "zh": "修复 Windows 仅报告两档效率档时对 Intel 混合处理器（如 Core Ultra X7 358H 及同类机型）低功耗 E 核的识别，使自动亲和性可以避开低功耗 E 核，并在 `doctor` 文本输出中展示低功耗 E 核。",
-  "en": "Fix low-power E-core detection on Windows for Intel hybrid CPUs (such as the Core Ultra X7 358H and similar SKUs) when Windows reports only two efficiency classes, allowing automatic CPU affinity to avoid LP-E cores and showing LP-E cores in `doctor` text output."
-}

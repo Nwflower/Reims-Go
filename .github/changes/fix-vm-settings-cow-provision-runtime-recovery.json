@@ -1,7 +1,0 @@
-{
-  "group": "fixes",
-  "order": 0,
-  "authors": ["reiasu2", "Nwflower"],
-  "zh": "修复设置保存切换竞态、删除虚拟机时过早擦除配置盘以及运行时替换前缺少必需文件校验与中断恢复的问题。",
-  "en": "Fix VM settings save races on VM switch, defer provisioning image wipes until CoW and shared-directory delete checks pass, and validate required runtime files and recover interrupted replacement backups."
-}

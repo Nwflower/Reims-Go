@@ -1,7 +1,0 @@
-{
-  "group": "fixes",
-  "order": 0,
-  "authors": ["yxc0915"],
-  "zh": "Windows 更新显卡驱动后，如果旧驱动文件仍在却无法加载，启动虚拟机时会尝试匹配同一驱动包的新路径，并在匹配唯一时自动重试一次。",
-  "en": "When a Windows graphics update leaves an unusable Vulkan manifest behind, VM startup retries once if it finds a unique replacement in the same driver package."
-}

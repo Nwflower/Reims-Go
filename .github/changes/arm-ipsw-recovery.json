@@ -1,7 +1,0 @@
-{
-  "group": "fixes",
-  "order": 0,
-  "authors": ["yxc0915"],
-  "zh": "Windows 镜像页支持下载或选择本地 ARM 恢复镜像。首次恢复期间如果 SystemOS 传输中断，可再次启动虚拟机重试。",
-  "en": "On Windows, download or select an ARM restore image from Images. If the SystemOS transfer is interrupted during restore, start the VM again to retry."
-}

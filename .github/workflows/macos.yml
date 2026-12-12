@@ -28,8 +28,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: pnpm
-          cache-dependency-path: frontend/pnpm-lock.yaml
+      - uses: actions/cache@v4
+        with:
+          path: .debug/cache/pnpm-store
+          key: ${{ runner.os }}-${{ runner.arch }}-pnpm10-${{ hashFiles('frontend/pnpm-lock.yaml') }}
       - run: node scripts/debug/check.mjs
       - run: pnpm --dir frontend --store-dir "$GITHUB_WORKSPACE/.debug/cache/pnpm-store" install --frozen-lockfile
       - name: Go, frontend and TypeScript tests

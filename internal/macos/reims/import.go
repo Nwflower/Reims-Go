@@ -39,14 +39,16 @@ func RegisterVMDirectory(dataRoot, dir string) (driver.VMInfo, error) {
 	if err != nil {
 		return driver.VMInfo{}, fmt.Errorf("read %s: %w", filepath.Join(abs, "vm.toml"), err)
 	}
-	name, _ := lookupCaseInsensitive(doc.root, "name")
-	vmName, _ := name.(string)
-	vmName = strings.TrimSpace(vmName)
+	nameValue, _ := lookupCaseInsensitive(doc.root, "name")
+	vmName, _ := nameValue.(string)
 	if vmName == "" {
 		return driver.VMInfo{}, fmt.Errorf("%s names no VM in vm.toml", filepath.Join(abs, "vm.toml"))
 	}
-	if vmName == "." || vmName == ".." || strings.ContainsAny(vmName, `/\`) {
-		return driver.VMInfo{}, fmt.Errorf("vm.toml names the VM %q, which cannot be a VM name", vmName)
+	// The create path trims and then matches reVMName; a vm.toml holding
+	// anything else could not have come from this tool and its name would not
+	// survive a round trip through reims-ctl's positional arguments.
+	if !reVMName.MatchString(vmName) {
+		return driver.VMInfo{}, fmt.Errorf("vm.toml names the VM %q, which cannot be a VM name: use 1-64 letters, digits, '.', '_' or '-', starting with a letter or digit", vmName)
 	}
 	if disk, err := vmSystemDisk(abs); err == nil && disk != "" && !IsWindowsRawDevicePath(disk) {
 		if _, statErr := os.Stat(disk); statErr != nil {
@@ -84,8 +86,8 @@ func RegisterVMDirectory(dataRoot, dir string) (driver.VMInfo, error) {
 		}
 		registeredName, _ := fields["name"].(string)
 		registeredDir, _ := fields["dir"].(string)
-		if registeredName == vmName {
-			return driver.VMInfo{}, fmt.Errorf("a VM named %q is already registered", vmName)
+		if strings.EqualFold(registeredName, vmName) {
+			return driver.VMInfo{}, fmt.Errorf("a VM named %q is already registered", registeredName)
 		}
 		if registeredDir != "" && samePathString(registeredDir, abs) {
 			return driver.VMInfo{}, fmt.Errorf("%s is already registered as %q", abs, registeredName)

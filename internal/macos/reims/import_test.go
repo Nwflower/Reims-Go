@@ -140,11 +140,27 @@ func TestRegisterVMDirectory_RejectsBadDirectories(t *testing.T) {
 		}
 	})
 
+	t.Run("duplicate name ignoring case", func(t *testing.T) {
+		dataRoot := t.TempDir()
+		first := filepath.Join(base, "case-first")
+		writeImportableVM(t, first, "foo", "disk.qcow2")
+		if _, err := RegisterVMDirectory(dataRoot, first); err != nil {
+			t.Fatalf("first import: %v", err)
+		}
+		second := filepath.Join(base, "case-second")
+		writeImportableVM(t, second, "Foo", "disk.qcow2")
+		if _, err := RegisterVMDirectory(dataRoot, second); err == nil || !strings.Contains(err.Error(), "already registered") {
+			t.Fatalf("want case-insensitive duplicate error, got %v", err)
+		}
+	})
+
 	t.Run("unusable name", func(t *testing.T) {
-		dir := filepath.Join(base, "bad-name")
-		writeImportableVM(t, dir, "a/b", "disk.qcow2")
-		if _, err := RegisterVMDirectory(t.TempDir(), dir); err == nil || !strings.Contains(err.Error(), "cannot be a VM name") {
-			t.Fatalf("want name error, got %v", err)
+		for i, name := range []string{"a/b", "-f", "a b", "名字", strings.Repeat("x", 65)} {
+			dir := filepath.Join(base, fmt.Sprintf("bad-name-%d", i))
+			writeImportableVM(t, dir, name, "disk.qcow2")
+			if _, err := RegisterVMDirectory(t.TempDir(), dir); err == nil || !strings.Contains(err.Error(), "cannot be a VM name") {
+				t.Fatalf("name %q: want name error, got %v", name, err)
+			}
 		}
 	})
 }

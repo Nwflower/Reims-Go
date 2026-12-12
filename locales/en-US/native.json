@@ -977,6 +977,7 @@
   "cli.usage.cmd_rt_remove": "  runtime remove <commit>    Remove an inactive installed runtime version",
   "cli.usage.cmd_vm_list": "  vm list                    List virtual machines",
   "cli.usage.cmd_vm_create": "  vm create [options] <name> Create a macOS VM (custom dir, CPUs, RAM, disk size, GPU)",
+  "cli.usage.cmd_vm_import": "  vm import <directory>      Register an existing reims-ctl VM folder in this data root",
   "cli.usage.cmd_vm_set": "  vm set [options] <name>    Update VM settings (applies on next start)",
   "cli.usage.cmd_vm_resize": "  vm resize <name> <size>    Expand stopped VM disk (e.g. 256G or +64G)",
   "cli.usage.cmd_vm_compact": "  vm compact <name>          Compact stopped .qcow2 disk to reclaim unused space",

@@ -160,6 +160,7 @@ func printUsage(loc i18n.Locale) {
 		"cli.usage.cmd_rt_remove",
 		"cli.usage.cmd_vm_list",
 		"cli.usage.cmd_vm_create",
+		"cli.usage.cmd_vm_import",
 		"cli.usage.cmd_vm_set",
 		"cli.usage.cmd_vm_resize",
 		"cli.usage.cmd_vm_compact",

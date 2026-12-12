@@ -153,7 +153,8 @@ func VMUnixSocketPath(vmDir, tmpDir, vmName, fileName string) string {
 	return filepath.Join(vmDir, name)
 }
 
-func escapeQEMUOptPath(path string) string {
+// EscapeQEMUOptPath normalizes Windows separators and escapes commas in QEMU option values.
+func EscapeQEMUOptPath(path string) string {
 	escaped := strings.ReplaceAll(path, `\`, `/`)
 	return strings.ReplaceAll(escaped, ",", ",,")
 }

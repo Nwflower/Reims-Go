@@ -19,6 +19,7 @@ import {
   guestFamilyOf,
   isMacOSDriver as isMacOSDriverID,
   primaryVMAccess,
+  STAMBHA_DRIVER_ID,
   vmFeatures,
 } from '../lib/endpoints'
 import { formatUptime } from '../lib/format'
@@ -59,6 +60,7 @@ import type { InspectorTab } from './vmPage/VMInspector'
 import { ShutdownButton, VMMoreMenu } from './vmPage/VMMoreMenu'
 
 const VMInspector = lazy(() => import('./vmPage/VMInspector').then((m) => ({ default: m.VMInspector })))
+const ARMNetwork = lazy(() => import('./ARMNetwork').then((m) => ({ default: m.ARMNetwork })))
 
 const PRIMARY_SHORTCUT = 'Ctrl+Enter'
 const noop = () => {}
@@ -113,6 +115,7 @@ interface Props {
   onResumeAgentSession?: () => void
 }
 
+/** Bind the network editor to the selected driver's profile, never to a same-named guest. */
 export const VMPage: React.FC<Props> = ({
   locale,
   name,
@@ -609,6 +612,12 @@ export const VMPage: React.FC<Props> = ({
 
         {!isMacOSDriver && (
           <div className="vm-stage-conn">
+            {driverID === STAMBHA_DRIVER_ID && vmInfo?.driver_id === driverID && vmInfo.name === name && typeof vmInfo.driver_data?.bridge_uplink === 'string' && (
+              <Suspense fallback={null}>
+                <ARMNetwork key={`${vmKey}:${vmInfo.driver_data.bridge_uplink}:${state}`} name={name} locale={locale}
+                  saved={vmInfo.driver_data.bridge_uplink} disabled={busy || state !== 'stopped'} onSaved={onSavedConfig} />
+              </Suspense>
+            )}
             <EndpointSection locale={locale} endpoints={vmInfo?.endpoints} promotedEndpoint={promotedEndpoint} state={endpoints} />
           </div>
         )}

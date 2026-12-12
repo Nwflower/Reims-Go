@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -12,6 +13,21 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
 )
+
+// Omitting an uplink preserves the current bridge; explicitly clearing it selects NAT.
+func TestStambhaCLIUplink(t *testing.T) {
+	for _, args := range [][]string{nil, {"--bridge-uplink="}, {"--bridge-uplink=selected"}} {
+		flags := flag.NewFlagSet("test", flag.ContinueOnError)
+		declared := registerStambhaVMFlags(flags, nil)
+		if err := flags.Parse(args); err != nil {
+			t.Fatal(err)
+		}
+		value, changed := collectStambhaVMFlags(flags, declared)["bridge_uplink"]
+		if changed != (len(args) != 0) || (changed && "--bridge-uplink="+value.(string) != args[0]) {
+			t.Fatalf("uplink for %v: %v, changed %t", args, value, changed)
+		}
+	}
+}
 
 func TestStambhaCLIUsesPreviewMediaWithoutAnIntelRuntime(t *testing.T) {
 	if runtime.GOOS != "windows" || runtime.GOARCH != "amd64" {

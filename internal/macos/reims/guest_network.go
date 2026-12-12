@@ -46,8 +46,8 @@ func GuestToolsNetworkUnixArgs(vmDir, outSock, inSock string) ([]string, error) 
 	return []string{
 		"-netdev", "user,id=reimstools-net,ipv6=off",
 		"-device", "virtio-net-pci,id=reimstools-nic,netdev=reimstools-net,mac=" + mac,
-		"-chardev", quoteQEMUArgIfNeeded(fmt.Sprintf("socket,id=reimstools-out,path=%s,reconnect-ms=1000", escapeQEMUOptPath(outSock))),
-		"-chardev", quoteQEMUArgIfNeeded(fmt.Sprintf("socket,id=reimstools-in,path=%s,reconnect-ms=1000", escapeQEMUOptPath(inSock))),
+		"-chardev", quoteQEMUArgIfNeeded(fmt.Sprintf("socket,id=reimstools-out,path=%s,reconnect-ms=1000", EscapeQEMUOptPath(outSock))),
+		"-chardev", quoteQEMUArgIfNeeded(fmt.Sprintf("socket,id=reimstools-in,path=%s,reconnect-ms=1000", EscapeQEMUOptPath(inSock))),
 		"-object", "filter-redirector,id=reimstools-filter,netdev=reimstools-net,queue=tx,outdev=reimstools-out,indev=reimstools-in",
 	}, nil
 }

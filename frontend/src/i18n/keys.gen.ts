@@ -99,6 +99,8 @@ export type I18nKey =
   | "armInstallUnfinishedDesc"
   | "armInstallUnfinishedTitle"
   | "armInstallWatchdogNotice"
+  | "armNetworkLocked"
+  | "armNetworkRestore"
   | "armRestoreDownload"
   | "armRestoreDownloaded"
   | "armRestoreGroup"

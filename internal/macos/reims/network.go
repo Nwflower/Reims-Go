@@ -415,7 +415,7 @@ func PacketBridgeUnixTokens(mac, socketPath string) ([]string, error) {
 	if socketPath == "" {
 		return nil, networkError("packet_loopback", nil)
 	}
-	netdevVal := fmt.Sprintf("stream,id=%s,server=off,addr.type=unix,addr.path=%s,reconnect-ms=1000", PacketBridgeID, escapeQEMUOptPath(socketPath))
+	netdevVal := fmt.Sprintf("stream,id=%s,server=off,addr.type=unix,addr.path=%s,reconnect-ms=1000", PacketBridgeID, EscapeQEMUOptPath(socketPath))
 	if strings.ContainsAny(netdevVal, " \t") {
 		netdevVal = `"` + strings.ReplaceAll(netdevVal, `"`, `\"`) + `"`
 	}

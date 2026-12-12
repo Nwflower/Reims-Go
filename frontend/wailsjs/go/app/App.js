@@ -6,6 +6,10 @@ export function AddVMSharedFolder(arg1, arg2) {
   return window['go']['app']['App']['AddVMSharedFolder'](arg1, arg2);
 }
 
+export function ApplyARMNetwork(arg1, arg2) {
+  return window['go']['app']['App']['ApplyARMNetwork'](arg1, arg2);
+}
+
 export function ApplyVMNetwork(arg1, arg2, arg3) {
   return window['go']['app']['App']['ApplyVMNetwork'](arg1, arg2, arg3);
 }

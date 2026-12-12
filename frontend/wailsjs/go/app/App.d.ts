@@ -16,6 +16,8 @@ import {dataroot} from '../models';
 
 export function AddVMSharedFolder(arg1:string,arg2:string):Promise<app.SharedFolderSettings>;
 
+export function ApplyARMNetwork(arg1:string,arg2:string):Promise<void>;
+
 export function ApplyVMNetwork(arg1:string,arg2:string,arg3:string):Promise<app.VMNetworkSettings>;
 
 export function ApplyVMSMBIOS(arg1:string,arg2:opencore.SMBIOSIdentity):Promise<opencore.SMBIOSIdentity>;

@@ -52,8 +52,9 @@ var (
 )
 
 type StambhaDriver struct {
-	config func() config.Config
-	images driver.ConsoleFrameImages
+	config        func() config.Config
+	images        driver.ConsoleFrameImages
+	BridgeEnabled func() bool
 }
 
 var (
@@ -73,6 +74,8 @@ type stambhaProfile struct {
 	Restore            *stambhaInstall      `json:"restore,omitempty"`
 	InstallState       *stambhaInstallState `json:"install_state,omitempty"`
 	GuestNet           bool                 `json:"restore_guest_network,omitempty"`
+	BridgeUplink       string               `json:"bridge_uplink,omitempty"`
+	BridgeMAC          string               `json:"bridge_mac,omitempty"`
 	BootVolume         string               `json:"boot_volume,omitempty"`
 	USBImage           string               `json:"usb_image,omitempty"`
 	Disk               string               `json:"raw_disk,omitempty"`
@@ -282,6 +285,7 @@ func prepareStartProfile(dir string, profile *stambhaProfile) (stambhaProfile, e
 	return launchProfile, nil
 }
 
+// Start only publishes a running bridged VM after QMP and the authenticated data channel are ready.
 func (d *StambhaDriver) Start(ctx context.Context, req driver.StartRequest) (driver.StartResult, error) {
 	name, stdout := req.Ref.Name, req.Stdout
 	err := d.withVM(name, func(dir string, proc stambhaProcess) error {
@@ -347,7 +351,11 @@ func (d *StambhaDriver) Start(ctx context.Context, req driver.StartRequest) (dri
 				return errors.New("the boot image must be RAW")
 			}
 		}
-		args := rewriteStambhaArgs(plan.Args, launchProfile, qemuShareDir, diskFormat == "qcow2", sock)
+		bridge, err := d.planBridge(ctx, launchProfile, plan, env, sock)
+		if err != nil {
+			return err
+		}
+		args := rewriteStambhaArgs(plan.Args, launchProfile, qemuShareDir, diskFormat == "qcow2", sock, bridge)
 		cfg := d.config()
 		rep := host.Inspect(cfg.DataRoot)
 		if profile.Accel == "whpx" && rep.WHPX != host.WHPXReady {
@@ -384,9 +392,14 @@ func (d *StambhaDriver) Start(ctx context.Context, req driver.StartRequest) (dri
 		if line, _ := vmstart.ApplyVMAffinity(cfg.Locale, rep, dir, cfg.AutoPinPCores, pid, profile.CPUs, false); line != "" && stdout != nil {
 			fmt.Fprintln(stdout, line)
 		}
-		if err := waitStambhaQMP(ctx, dir, sock, pid); err != nil {
+		err = waitStambhaQMP(ctx, dir, sock, pid)
+		if err == nil && bridge != nil {
+			bridge.PID = uint32(pid)
+			err = vmstart.StartBridge(ctx, *bridge)
+		}
+		if err != nil {
 			if proc, probeErr := stambhaLiveProcess(dir); probeErr == nil && proc.PID == pid {
-				_ = proc.kill()
+				err = errors.Join(err, proc.kill())
 			}
 			return fmt.Errorf("Stambha QEMU did not start: %w (see %s)", err, filepath.Join(dir, "qemu.log"))
 		}

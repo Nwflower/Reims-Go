@@ -152,6 +152,7 @@ export const api = {
   GetVMNetworkSettings: boundGo.GetVMNetworkSettings as (name: string) => Promise<VMNetworkSettings>,
   GetVMNetworkPlan: boundGo.GetVMNetworkPlan as (name: string, mode: string, uplink: string) => Promise<VMNetworkPlan>,
 	ListNetworkAdapters: boundGo.ListNetworkAdapters as () => Promise<VMNetworkSettings['adapters']>,
+  ApplyARMNetwork: boundGo.ApplyARMNetwork,
   ApplyVMNetwork: boundGo.ApplyVMNetwork as (name: string, mode: string, uplink: string) => Promise<VMNetworkSettings>,
   InstallNpcap: boundGo.InstallNpcap as () => Promise<void>,
   GetState: boundGo.GetState as () => Promise<AppState>,

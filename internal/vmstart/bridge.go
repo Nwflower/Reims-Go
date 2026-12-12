@@ -8,10 +8,10 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/host"
@@ -46,7 +46,7 @@ func CheckBridge(ctx context.Context, enabled bool, guid string) (packetbridge.A
 
 // StartBridge waits for an authenticated QEMU connection before reporting start success.
 // The worker outlives the CLI; only its handshake belongs to the start context.
-func StartBridge(ctx context.Context, req BridgeRequest) error {
+func StartBridge(ctx context.Context, req BridgeRequest, qemuAttrs *syscall.SysProcAttr) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -55,8 +55,7 @@ func StartBridge(ctx context.Context, req BridgeRequest) error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(exe, BridgeWorkerArg)
-	host.HideConsole(cmd)
+	cmd := bridgeCommand(exe, qemuAttrs)
 	cmd.Stdin = bytes.NewReader(payload)
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {

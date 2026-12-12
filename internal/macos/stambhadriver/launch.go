@@ -14,6 +14,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/macos/reims"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
@@ -229,7 +230,7 @@ func rewriteStambhaArgs(rawArgs []string, profile stambhaProfile, qemuShareDir s
 		out = append(out, "-device", "VGA")
 	}
 	if bridge != nil && profile.Restore == nil && profile.GuestNet {
-		out = append(out, "-netdev", "stream,id=stela-net,server=off,addr.type=unix,addr.path="+strings.ReplaceAll(bridge.SocketPath, ",", ",,")+",reconnect-ms=1000",
+		out = append(out, "-netdev", "stream,id=stela-net,server=off,addr.type=unix,addr.path="+reims.EscapeQEMUOptPath(bridge.SocketPath)+",reconnect-ms=1000",
 			"-device", "virtio-net-pci,netdev=stela-net,romfile=,mac="+bridge.GuestMAC,
 			"-pidfile", filepath.Join(bridge.VMDir, "qemu.pid"))
 	} else if profile.Restore != nil || profile.GuestNet {

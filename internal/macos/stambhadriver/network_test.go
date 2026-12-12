@@ -34,7 +34,7 @@ func TestARMNetworkSocketFallback(t *testing.T) {
 
 // A restore must never expose the installer on the LAN, even with a saved uplink.
 func TestARMNetworkLaunch(t *testing.T) {
-	bridge := &vmstart.BridgeRequest{VMDir: "vm dir", GuestMAC: "02:00:00:00:00:01", SocketPath: "vm dir/a,b.net"}
+	bridge := &vmstart.BridgeRequest{VMDir: "vm dir", GuestMAC: "02:00:00:00:00:01", SocketPath: `C:\vm dir\a,b.net`}
 	for _, test := range []struct {
 		name    string
 		profile stambhaProfile
@@ -59,7 +59,7 @@ func TestARMNetworkLaunch(t *testing.T) {
 				t.Fatal(line)
 			}
 			if test.backend == "stream" {
-				if !strings.Contains(line, "addr.path=vm dir/a,,b.net,") || !strings.Contains(line, "mac="+bridge.GuestMAC) || !slices.Contains(args, filepath.Join(bridge.VMDir, "qemu.pid")) {
+				if !strings.Contains(line, "addr.path=C:/vm dir/a,,b.net,") || !strings.Contains(line, "mac="+bridge.GuestMAC) || !slices.Contains(args, filepath.Join(bridge.VMDir, "qemu.pid")) {
 					t.Fatal(line)
 				}
 			} else if strings.Contains(line, "-pidfile") || strings.Contains(line, "stream,") {

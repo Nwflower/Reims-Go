@@ -395,7 +395,7 @@ func (d *StambhaDriver) Start(ctx context.Context, req driver.StartRequest) (dri
 		err = waitStambhaQMP(ctx, dir, sock, pid)
 		if err == nil && bridge != nil {
 			bridge.PID = uint32(pid)
-			err = vmstart.StartBridge(ctx, *bridge)
+			err = vmstart.StartBridge(ctx, *bridge, cmd.SysProcAttr)
 		}
 		if err != nil {
 			if proc, probeErr := stambhaLiveProcess(dir); probeErr == nil && proc.PID == pid {

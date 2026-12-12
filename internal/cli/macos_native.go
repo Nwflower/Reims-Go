@@ -584,3 +584,15 @@ func cmdVMMacOSProvision(ctx context.Context, cfg *config.Config, loc i18n.Local
 	}
 	return nil
 }
+
+// vmImport registers an existing reims-ctl VM directory in this data root.
+func vmImport(cfg *config.Config, args []string) error {
+	if len(args) != 1 {
+		return fmt.Errorf("usage: reims-go vm import <directory>")
+	}
+	vm, err := reims.RegisterVMDirectory(cfg.DataRoot, args[0])
+	if err != nil {
+		return err
+	}
+	return printJSON(vm)
+}

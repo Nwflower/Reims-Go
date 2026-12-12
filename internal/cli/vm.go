@@ -17,7 +17,7 @@ import (
 
 func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: reims-go vm <list|create|set|start|watch-install|stop|suspend|resume|discard-suspend|delete|eject|type|resize|compact|provision|autoinstall>")
+		return fmt.Errorf("usage: reims-go vm <list|create|import|set|start|watch-install|stop|suspend|resume|discard-suspend|delete|eject|type|resize|compact|provision|autoinstall>")
 	}
 	ctx := context.Background()
 
@@ -43,6 +43,8 @@ func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) e
 		return errors.Join(printJSON(vms), err)
 	case "create":
 		return vmCreate(ctx, cfg, loc, args[1:], viaWindow)
+	case "import":
+		return vmImport(cfg, args[1:])
 	case "set":
 		return vmSet(ctx, cfg, args[1:])
 	case "start":

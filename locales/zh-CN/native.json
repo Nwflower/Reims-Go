@@ -977,6 +977,7 @@
   "cli.usage.cmd_rt_remove": "  runtime remove <commit>    删除未激活的旧运行时",
   "cli.usage.cmd_vm_list": "  vm list                    列出已创建的虚拟机",
   "cli.usage.cmd_vm_create": "  vm create [options] <name> 创建 macOS 虚拟机（可指定目录/核数/内存/硬盘/显卡）",
+  "cli.usage.cmd_vm_import": "  vm import <目录>            把已有的 reims-ctl 虚拟机目录注册进当前数据根",
   "cli.usage.cmd_vm_set": "  vm set [options] <name>    修改虚拟机配置（下次启动生效）",
   "cli.usage.cmd_vm_resize": "  vm resize <name> <大小>    停机扩容虚拟磁盘（如 256G 或 +64G）",
   "cli.usage.cmd_vm_compact": "  vm compact <name>          停机回收 .qcow2 磁盘未用空间",

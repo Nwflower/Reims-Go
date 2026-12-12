@@ -75,6 +75,9 @@ func ListDiskSnapshots(ctx context.Context, qemuImgPath string, env []string, di
 	if format != "qcow2" {
 		return nil, nil
 	}
+	if err := recoverSnapshotNames(diskPath, snaps); err != nil {
+		return nil, fmt.Errorf("read snapshot names from %s: %w", filepath.Base(diskPath), err)
+	}
 	return snaps, nil
 }
 

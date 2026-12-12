@@ -108,7 +108,23 @@ func TestProbeIgnoresLateAnswerAfterFileReplacement(t *testing.T) {
 	if err := os.WriteFile(path, []byte("old"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	identify := func() os.FileInfo { info, _ := os.Stat(path); return info }
+	// On Windows os.Stat may resolve the file ID by path only when SameFile
+	// runs, after the replacement. Capture the ID from the original handle.
+	identify := func() os.FileInfo {
+		f, err := os.Open(path)
+		if err != nil {
+			t.Error(err)
+			return nil
+		}
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil {
+			t.Error(err)
+		}
+		return info
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
 	started, finish := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
 	probe := func(context.Context, *host.AppleVirtualizationStatus) error {
@@ -120,8 +136,13 @@ func TestProbeIgnoresLateAnswerAfterFileReplacement(t *testing.T) {
 		return nil
 	}
 	first := make(chan *host.AppleVirtualizationStatus, 1)
-	go func() { first <- p.Check(t.Context(), identify, probe) }()
-	<-started
+	go func() { first <- p.Check(ctx, identify, probe) }()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		close(finish)
+		t.Fatal("initial probe did not start")
+	}
 	if err := os.Rename(path, path+".old"); err != nil {
 		close(finish)
 		t.Fatal(err)
@@ -130,9 +151,10 @@ func TestProbeIgnoresLateAnswerAfterFileReplacement(t *testing.T) {
 		close(finish)
 		t.Fatal(err)
 	}
-	latest := p.Check(t.Context(), identify, probe)
+	latest := p.Check(ctx, identify, probe)
 	close(finish)
-	if !latest.Ready || !(<-first).Ready || !p.Check(t.Context(), identify, probe).Ready || calls.Load() != 2 {
+	original := <-first
+	if !latest.Ready || !original.Ready || !p.Check(ctx, identify, probe).Ready || calls.Load() != 2 {
 		t.Fatal("stale helper result")
 	}
 }

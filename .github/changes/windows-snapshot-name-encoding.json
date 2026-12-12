@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 0,
+  "authors": ["Forensax"],
+  "zh": "修复 Windows 上带中文名称的恢复点显示乱码及无法删除的问题。",
+  "en": "Display existing localized restore-point names correctly and allow them to be deleted on Windows."
+}

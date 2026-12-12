@@ -21,6 +21,13 @@ var (
 // Hyper-V / WHPX boot switch in Settings. Toggling this flag alone never runs
 // any system virtualization or boot configuration command.
 func (a *App) SetEnableHypervisorSwitch(enabled bool) error {
+	if !host.Platform().HypervisorBoot {
+		return errors.ErrUnsupported
+	}
+	return a.setHypervisorPreference(enabled)
+}
+
+func (a *App) setHypervisorPreference(enabled bool) error {
 	if err := a.setPreference(func(cfg *config.Config) { cfg.EnableHypervisorSwitch = enabled }); err != nil {
 		return err
 	}

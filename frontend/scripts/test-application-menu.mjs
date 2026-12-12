@@ -25,7 +25,7 @@ test('the native bar localizes three menus and reflects view state and Command s
   assert.equal(find(menu, 'theme:dark'), undefined)
   assert.equal(find(menu, 'theme:system'), undefined)
   assert.deepEqual(['new', 'sidebar', 'logs', 'settings', 'vm:start'].map((command) => find(menu, command).key), ['n', 'b', 'l', ',', '\r'])
-  assert.equal(buildTitleMenus(props).vm.rows[0].shortcut, 'Ctrl+N')
+  assert.equal(buildTitleMenus(props).vm.rows[0].shortcut, navigator.platform.startsWith('Mac') ? '⌘N' : 'Ctrl+N')
 })
 
 test('standard macOS menus use the same locale as the app-defined menus', () => {

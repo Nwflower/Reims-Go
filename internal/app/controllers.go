@@ -14,6 +14,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/market"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
+	hostsvc "github.com/Nwflower/reims-go/internal/service/host"
 	runtimesvc "github.com/Nwflower/reims-go/internal/service/runtime"
 	"github.com/Nwflower/reims-go/internal/tray"
 )
@@ -201,6 +202,5 @@ type desktopShellController struct {
 	pluginMarket       *market.MarketClient
 	controlServer      *control.Server
 	runtimeKinds       *rt.KindRegistry
-	appleVZProbeOnce   sync.Once
-	appleVZProbe       host.AppleVirtualizationStatus
+	appleVZProbe       hostsvc.ProbeCache
 }

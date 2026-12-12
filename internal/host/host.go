@@ -65,11 +65,15 @@ type LogicalCPUInfo struct {
 }
 
 type AppleVirtualizationStatus struct {
-	Ready  bool   `json:"ready"`
-	Detail string `json:"detail,omitempty"`
+	RecommendedCPUs      int    `json:"-"`
+	RecommendedMemoryMiB int    `json:"-"`
+	State                string `json:"state,omitempty"`
+	Ready                bool   `json:"ready"`
+	Detail               string `json:"detail,omitempty"`
 }
 
 type Report struct {
+	Capabilities           Capabilities               `json:"capabilities"`
 	AppleVirtualization    *AppleVirtualizationStatus `json:"apple_virtualization,omitempty"`
 	DefenderRealtimeActive bool                       `json:"defender_realtime_active,omitempty"`
 	OS                     string                     `json:"os"`

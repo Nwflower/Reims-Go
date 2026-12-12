@@ -432,7 +432,13 @@ func TestCleanupDoesNotUnicodeFoldDistinctCustomExecutableNames(t *testing.T) {
 	exeASCII := filepath.Join(dir, "portableK.exe")
 	exeKelvin := filepath.Join(dir, "portable\u212a.exe")
 	write(t, exeASCII, "ascii running")
+	// Case-folding volumes may alias both names. Exercise the two
+	// cleanup passes sequentially so the second fixture cannot overwrite the first.
 	write(t, exeASCII+".old", "ascii old")
+	Cleanup(exeASCII)
+	if _, err := os.Lstat(exeASCII + ".old"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected own .old to be removed, got %v", err)
+	}
 	write(t, exeKelvin, "kelvin running")
 	write(t, exeKelvin+".old", "kelvin old")
 	write(t, exeKelvin+".new-1", "kelvin stage")
@@ -442,10 +448,6 @@ func TestCleanupDoesNotUnicodeFoldDistinctCustomExecutableNames(t *testing.T) {
 	write(t, kelvinPendingMarker, "")
 
 	Cleanup(exeASCII)
-
-	if _, err := os.Lstat(exeASCII + ".old"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected own .old to be removed, got %v", err)
-	}
 	if got := read(t, exeKelvin+".old"); got != "kelvin old" {
 		t.Fatalf("distinct executable .old deleted or modified: %q", got)
 	}

@@ -27,7 +27,7 @@ type AutoInstallerProviderView struct {
 
 // AutoInstallStartRequest carries Stage 0 preflight parameters submitted by the
 // host Create Wizard or VM Detail Page. Password is encrypted directly into
-// host DPAPI storage and never sent to the plugin or written to logs.
+// host credential storage and never sent to the plugin or written to logs.
 type AutoInstallStartRequest struct {
 	PluginID             string `json:"plugin_id,omitempty"`
 	DriverID             string `json:"driver_id,omitempty"`
@@ -170,7 +170,7 @@ func (a *App) PreflightAutoInstall(pluginID, driverID, vmName, guestLang string)
 	return resp, nil
 }
 
-// StartAutoInstall configures host session & authorization (plus optional DPAPI
+// StartAutoInstall configures host session & authorization (plus optional host-protected
 // account credentials and REIMSPROV provisioning in "full" mode), starts the VM
 // if requested, and launches the auto-installer's state machine with screen input lock.
 func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, error) {
@@ -251,11 +251,9 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 		if err := a.verifyControlResumeGuard(guard); err != nil {
 			return nil, err
 		}
-		// Encrypt password straight into host DPAPI storage (never passed in RPC payload).
-		if err := mgr.SetSettings(provider.PluginID, vmKeyStr, map[string]any{
-			secretSetting: password,
-		}); err != nil {
-			return nil, fmt.Errorf("store DPAPI password: %w", err)
+		// Encrypt password straight into host credential storage (never passed in RPC payload).
+		if err := mgr.SetSecretSetting(provider.PluginID, vmKeyStr, secretSetting, password); err != nil {
+			return nil, fmt.Errorf("store host-protected password: %w", err)
 		}
 	}
 
@@ -265,7 +263,7 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 	ephemeralToken, err := a.grantEphemeralVMAccessGuarded(provider.PluginID, vmKeyStr, guard)
 	if err != nil {
 		if secretSetting != "" && a.verifyControlResumeGuard(guard) == nil {
-			_ = mgr.SetSettings(provider.PluginID, vmKeyStr, map[string]any{secretSetting: ""})
+			_ = mgr.SetSecretSetting(provider.PluginID, vmKeyStr, secretSetting, "")
 		}
 		return nil, err
 	}
@@ -277,7 +275,7 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 	if err != nil {
 		a.revokeEphemeralVMAccessGuarded(provider.PluginID, vmKeyStr, ephemeralToken, guard)
 		if secretSetting != "" && a.verifyControlResumeGuard(guard) == nil {
-			_ = mgr.SetSettings(provider.PluginID, vmKeyStr, map[string]any{secretSetting: ""})
+			_ = mgr.SetSecretSetting(provider.PluginID, vmKeyStr, secretSetting, "")
 		}
 		return nil, err
 	}
@@ -285,7 +283,7 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 		a.revokeEphemeralVMAccessGuarded(provider.PluginID, vmKeyStr, ephemeralToken, guard)
 		a.revokeProtectedPhaseGuarded(mgr, provider.PluginID, vmKeyStr, "start_aborted", phaseToken, guard)
 		if secretSetting != "" && a.verifyControlResumeGuard(guard) == nil {
-			_ = mgr.SetSettings(provider.PluginID, vmKeyStr, map[string]any{secretSetting: ""})
+			_ = mgr.SetSecretSetting(provider.PluginID, vmKeyStr, secretSetting, "")
 		}
 		return nil, err
 	}
@@ -386,7 +384,7 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 
 var autoInstallWatchInterval = 3 * time.Second
 
-// watchAutoInstallSession monitors an auto-install run so temporary DPAPI
+// watchAutoInstallSession monitors an auto-install run so temporary host-protected
 // credentials are cleared and any lingering host session (for example if an
 // external plugin exits or fails after permission denial without calling
 // host/session.end) is ended cleanly to restore the manual installation guide.
@@ -687,7 +685,7 @@ func (a *App) resumeAutoInstall(ctx context.Context, pluginID, driverID, vmName 
 }
 
 // StopAutoInstall aborts the active auto-install session, revokes authorization,
-// and clears the temporary DPAPI password setting.
+// and clears the temporary host-protected password setting.
 func (a *App) StopAutoInstall(pluginID, driverID, vmName string) error {
 	if strings.TrimSpace(pluginID) == "" {
 		pluginID = a.activeAgentSessionPluginID(driverID, vmName)
@@ -702,10 +700,10 @@ func (a *App) StopAutoInstall(pluginID, driverID, vmName string) error {
 	vmKeyStr := vmKeyForDriver(driverID, vmName)
 	secretSetting := strings.TrimSpace(provider.SecretSetting)
 	if validatePluginSecretSetting(mgr, provider.PluginID, secretSetting) == nil {
-		_ = mgr.SetSettings(provider.PluginID, vmKeyStr, map[string]any{secretSetting: ""})
+		err = mgr.SetSecretSetting(provider.PluginID, vmKeyStr, secretSetting, "")
 	}
 	_ = mgr.CallSidecar(ctx, provider.PluginID, "autoinstall/stop", map[string]any{"vm": vmKeyStr}, nil)
-	return nil
+	return err
 }
 
 // GetAutoInstallDiagnosticSummary returns a redacted unknown-page/error summary

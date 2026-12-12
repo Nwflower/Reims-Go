@@ -17,6 +17,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
+	"github.com/Nwflower/reims-go/internal/macos/applevz"
 	"github.com/Nwflower/reims-go/internal/macos/guest"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
@@ -636,10 +637,10 @@ func (a *App) ListDrivers() []driver.DriverSummary {
 	a.mu.Lock()
 	dr := a.driverRouter
 	a.mu.Unlock()
-	return desktopDriverSummaries(dr)
+	return a.desktopDriverSummaries(dr)
 }
 
-func desktopDriverSummaries(router *driver.Router) []driver.DriverSummary {
+func (a *App) desktopDriverSummaries(router *driver.Router) []driver.DriverSummary {
 	list := router.Summaries()
 	if !guest.UsesAppleVirtualization() {
 		return list
@@ -647,6 +648,9 @@ func desktopDriverSummaries(router *driver.Router) []driver.DriverSummary {
 	for i := range list {
 		if list[i].ID == guest.AppleDriverID() {
 			list[i].Builtin = true
+			if st := a.nativeVirtualizationStatus(a.baseCtx()); st != nil && st.Ready {
+				list[i].CreateSchema = applevz.RecommendedSchema(st.RecommendedCPUs, st.RecommendedMemoryMiB)
+			}
 			list[0], list[i] = list[i], list[0]
 			break
 		}
@@ -654,21 +658,11 @@ func desktopDriverSummaries(router *driver.Router) []driver.DriverSummary {
 	return list
 }
 
-func (a *App) nativeVirtualizationStatus() *host.AppleVirtualizationStatus {
+func (a *App) nativeVirtualizationStatus(ctx context.Context) *host.AppleVirtualizationStatus {
 	if !guest.UsesAppleVirtualization() {
 		return nil
 	}
-	a.shell.appleVZProbeOnce.Do(func() {
-		ctx, cancel := context.WithTimeout(a.baseCtx(), 5*time.Second)
-		defer cancel()
-		if err := guest.ProbeAppleVirtualization(ctx); err != nil {
-			a.shell.appleVZProbe.Detail = host.RedactText(err.Error())
-			return
-		}
-		a.shell.appleVZProbe.Ready = true
-	})
-	status := a.shell.appleVZProbe
-	return &status
+	return a.shell.appleVZProbe.Check(ctx, applevz.RunnerFile, guest.ProbeAppleVirtualization)
 }
 
 func (a *App) CreateVMWithDriver(req driver.CreateRequest) error {

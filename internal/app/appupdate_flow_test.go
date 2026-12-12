@@ -120,11 +120,15 @@ func TestInstallAppUpdateGuards(t *testing.T) {
 	cfg := config.Default()
 	cfg.Locale = i18n.EnUS
 	a := &App{cfg: cfg}
+	refuseSwap := func(_, _, _ string, _ bool, _ []string) (bool, error) {
+		t.Fatal("invalid update reached swap")
+		return false, nil
+	}
 
 	a.updates.ready.Lock()
 	a.updates.ready.version, a.updates.ready.path, a.updates.ready.sha256 = "", "", ""
 	a.updates.ready.Unlock()
-	if err := a.InstallAppUpdate(); err == nil || !strings.Contains(err.Error(), "Download the update first") {
+	if err := a.installAppUpdate(refuseSwap); err == nil || !strings.Contains(err.Error(), "Download the update first") {
 		t.Fatalf("nothing downloaded: got %v", err)
 	}
 
@@ -136,7 +140,7 @@ func TestInstallAppUpdateGuards(t *testing.T) {
 	a.updates.ready.Lock()
 	a.updates.ready.version, a.updates.ready.path, a.updates.ready.sha256 = "v9.9.9", f, strings.Repeat("a", 64)
 	a.updates.ready.Unlock()
-	if err := a.InstallAppUpdate(); err == nil || !strings.Contains(err.Error(), "changed on disk") {
+	if err := a.installAppUpdate(refuseSwap); err == nil || !strings.Contains(err.Error(), "changed on disk") {
 		t.Fatalf("changed file: got %v", err)
 	}
 	a.updates.ready.Lock()

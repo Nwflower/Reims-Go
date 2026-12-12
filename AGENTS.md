@@ -7,3 +7,4 @@
 3. 跨仓改动按归属拆分（客户端归本仓，显卡/QEMU/运行时打包归对应运行时仓库）；依赖新运行时能力必须探测能力并在旧版或缺失运行时下干净降级。
 4. 涉及默认配置、迁移、DNS/DoH/代理或插件启停时，必须区分全新安装与已有用户升级，禁止静默覆盖既有用户选择。
 5. 面向用户或集成方的变化写入 `.github/changes/<slug>.json`；新 PR 按 [PR 模板](.github/PULL_REQUEST_TEMPLATE.md) 如实申报模型与工具。
+6. 扩展宿主设施与驱动能力时参阅 [D6](docs/adr/D6-host-capabilities.md) 和 [D3](docs/adr/D3-driver-image-runtime-generalization.md)。

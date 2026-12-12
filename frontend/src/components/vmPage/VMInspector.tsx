@@ -102,20 +102,13 @@ export const VMInspector: React.FC<Props> = ({
 }) => {
   const tr = (k: I18nKey) => t(locale, k)
 
-  const tabs = isMacOSDriver
-    ? [
-        { value: 'config', label: tr('inspectorTabConfig') },
-        { value: 'snaps', label: tr('inspectorTabSnapshots') },
-        { value: 'activity', label: tr('inspectorTabActivity') },
-        { value: 'details', label: tr('inspectorTabDetails') },
-      ]
-    : [
-        { value: 'snaps', label: tr('inspectorTabSnapshots') },
-        { value: 'activity', label: tr('inspectorTabActivity') },
-        { value: 'details', label: tr('inspectorTabDetails') },
-      ]
-
-  const effectiveTab: InspectorTab = !isMacOSDriver && tab === 'config' ? 'details' : tab
+  const tabs = [
+    ...(isMacOSDriver ? [{ value: 'config', label: tr('inspectorTabConfig') }] : []),
+    ...(snapshotsContent ? [{ value: 'snaps', label: tr('inspectorTabSnapshots') }] : []),
+    { value: 'activity', label: tr('inspectorTabActivity') },
+    { value: 'details', label: tr('inspectorTabDetails') },
+  ]
+  const effectiveTab: InspectorTab = tabs.some(({ value }) => value === tab) ? tab : 'details'
   const asideRef = useRef<HTMLElement>(null)
   const prevFocusRef = useRef<HTMLElement | null>(null)
   const wasOpenRef = useRef(false)

@@ -79,6 +79,7 @@ func TestBuiltinAutoInstallDefaultEnabledAndDisableCleansSession(t *testing.T) {
 	var mgr *plugin.Manager
 	var err error
 	mgr, err = plugin.NewManager(plugin.ManagerOptions{
+		Secrets:     testSecretStore(),
 		DataRoot:    dataRoot,
 		HostVersion: "0.3.0",
 		HostHandlers: func(pluginID string) map[string]plugin.RPCRequestHandler {
@@ -150,7 +151,7 @@ func TestBuiltinAutoInstallDefaultEnabledAndDisableCleansSession(t *testing.T) {
 	}
 	secret, err := mgr.SecretSetting(guest.IDAutoInstall, vmKey, "account_password")
 	if err != nil || secret != "TestPass123" {
-		t.Fatalf("SecretSetting = %q, %v", secret, err)
+		t.Fatalf("SecretSetting round trip failed: %v", err)
 	}
 
 	// Simulate an active session owned by the built-in auto-install plugin and

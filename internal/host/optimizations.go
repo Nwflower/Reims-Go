@@ -89,6 +89,9 @@ func SelectSafeAffinity(rep Report, vmCPUs int) AffinityPlan {
 // EvaluateCoreOptimizations evaluates driver-independent host capabilities.
 func EvaluateCoreOptimizations(rep Report) []Optimization {
 
+	if rep.Capabilities.Provider != "" && !rep.Capabilities.WindowsRuntime {
+		return nil
+	}
 	var out []Optimization
 
 	// P-Core affinity pinning (hybrid Intel CPUs)

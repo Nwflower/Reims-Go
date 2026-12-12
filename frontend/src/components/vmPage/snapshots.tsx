@@ -13,8 +13,6 @@ interface Props {
   driverID: string
   name: string
   state: string
-  /** False while the VM has no restore points to manage. */
-  shown: boolean
   /** Restore points only change while the VM is stopped. */
   locked: boolean
   onToast: (title: string) => void
@@ -22,7 +20,7 @@ interface Props {
 }
 
 /** The VM's offline restore points (snapshot_flow.go). */
-export const SnapshotSection: React.FC<Props> = ({ locale, driverID, name, state, shown, locked, onToast, onError }) => {
+export const SnapshotSection: React.FC<Props> = ({ locale, driverID, name, state, locked, onToast, onError }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const [snapshots, setSnapshots] = useState<DiskSnapshot[]>([])
   const [creatingSnap, setCreatingSnap] = useState(false)
@@ -31,7 +29,6 @@ export const SnapshotSection: React.FC<Props> = ({ locale, driverID, name, state
   const [restoreTarget, setRestoreTarget] = useState<string | null>(null)
 
   const loadSnapshots = () => {
-    if (!shown) { setSnapshots([]); return }
     api.ListSnapshots(driverID, name)
       .then((list) => setSnapshots(list ?? []))
       .catch((e) => {
@@ -45,7 +42,7 @@ export const SnapshotSection: React.FC<Props> = ({ locale, driverID, name, state
     setRestoreTarget(null)
     loadSnapshots()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [driverID, name, shown, state])
+  }, [driverID, name, state])
 
   const handleCreateSnapshot = async () => {
     const label = snapDraft.trim()
@@ -89,7 +86,6 @@ export const SnapshotSection: React.FC<Props> = ({ locale, driverID, name, state
     }
   }
 
-  if (!shown) return null
   return (
     <>
       <section className="section">

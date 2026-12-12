@@ -15,7 +15,7 @@ import (
 )
 
 // Stage 5: In recovery_only mode, confirm macOS booted post-restart and release
-// input cleanly. In full mode, unlock Login Screen via DPAPI TypeSecret and run
+// input cleanly. In full mode, unlock Login Screen via TypeSecret and run
 // the declarative JSON rule loop for any remaining Setup Assistant pages.
 func (r *Runner) stepSetupAssistant(ctx context.Context, wd *Watchdog) error {
 	lastRuleID := ""
@@ -160,7 +160,7 @@ func (r *Runner) stepSetupAssistant(ctx context.Context, wd *Watchdog) error {
 
 		rule, matched := r.rules.MatchScreen("setup_assistant", roiTexts)
 		if !matched {
-			// Provisioned macOS lands directly on the macOS Login Screen (bottom login_band on Sonoma/Sequoia/Tahoe): unlock via DPAPI TypeSecret.
+			// Provisioned macOS lands directly on the macOS Login Screen (bottom login_band on Sonoma/Sequoia/Tahoe): unlock via TypeSecret.
 			loginScan, _ := r.locator.ScanROI(ctx, img, "login_band", nil)
 			if loginPt, confident, isLogin := r.detectLoginScreen(menuScan, titleScan, bodyScan, modalScan, loginScan); isLogin {
 				unknownStreak = 0
@@ -450,7 +450,7 @@ func findFormFieldLabel(lines []ocr.Line, labels []string) (ocr.Line, bool) {
 func (r *Runner) tryUnlockLoginScreen(ctx context.Context, img image.Image, loginPt image.Point, confident bool, fullText string, loginAttempts *int, clockWakeAttempted *bool) error {
 	if !confident {
 		// Clock-header-only frames can resemble screensavers or non-password overlays.
-		// Never inject a DPAPI secret blindly without an explicit password prompt or
+		// Never inject a secret blindly without an explicit password prompt or
 		// confirmed user login chrome: send one harmless Shift key to wake the login
 		// pill, and if still unconfirmed pause for the user.
 		if !*clockWakeAttempted {
@@ -469,7 +469,7 @@ func (r *Runner) tryUnlockLoginScreen(ctx context.Context, img image.Image, logi
 		*loginAttempts = 0
 		return r.pauseAndWaitResume(ctx, "login_unlock_failed", "macOS 登录界面未能自动解锁，手动输入密码后点击继续", fullText)
 	}
-	r.setState(ctx, StageSetupAssistant, StatusRunning, "Unlocking provisioned macOS login screen via DPAPI credential", "")
+	r.setState(ctx, StageSetupAssistant, StatusRunning, "Unlocking the macOS login screen with the saved credential", "")
 	if loginPt != (image.Point{}) {
 		if err := r.clickOnImage(ctx, img, loginPt); err != nil {
 			return err
@@ -546,7 +546,7 @@ func (r *Runner) fillAccountForm(ctx context.Context, img image.Image, _ hostcli
 			}
 		}
 	}
-	// 3. Password & Verify strictly via DPAPI host/console.typeSecret (never OCR password fields).
+	// 3. Password & Verify strictly via host/console.typeSecret (never OCR password fields).
 	passwordFieldsFilled := 0
 	for _, labels := range [][]string{
 		{"Password", "密码", "密碼"},

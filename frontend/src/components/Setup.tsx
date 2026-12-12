@@ -8,6 +8,7 @@ import { Button } from '../ui/controls'
 import { PopupSelect } from '../ui/settings'
 import { gpuCompatHint, recommendedMemoryGB, shortGPUName } from '../lib/format'
 import { describeHostWHPX } from '../lib/hypervisor'
+import { hostCapabilities } from '../lib/hostCapabilities'
 import { hasStambhaRuntime } from '../lib/endpoints'
 import { isDefaultRuntime, runtimePackages } from '../lib/runtimeStatus'
 import {
@@ -171,6 +172,7 @@ const FolderStep: React.FC<StepProps> = ({ locale, locales, state, tr, onLocale,
     )
   }
 
+  const caps = hostCapabilities(state.host)
   const notices: string[] = []
   if (visibleCheck?.error) notices.push(visibleCheck.error)
   else if (visibleCheck) {
@@ -182,7 +184,7 @@ const FolderStep: React.FC<StepProps> = ({ locale, locales, state, tr, onLocale,
   return (
     <>
       <div className="setup-head v2-setup-head">
-        <span className="v2-setup-step-pill mono">1 / 2</span>
+        {caps.windows_runtime && <span className="v2-setup-step-pill mono">1 / 2</span>}
         <h1>{tr('setupTitle')}</h1>
         <p>{tr('setupDesc')}</p>
       </div>
@@ -202,7 +204,7 @@ const FolderStep: React.FC<StepProps> = ({ locale, locales, state, tr, onLocale,
                 className="input rg-p-input mono"
                 aria-label={tr('setupOther')}
                 value={custom}
-                placeholder="D:\VMs\reims-go"
+                placeholder={choices[0]?.path || tr('setupOther')}
                 spellCheck={false}
                 autoComplete="off"
                 autoFocus

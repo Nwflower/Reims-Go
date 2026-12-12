@@ -22,7 +22,9 @@ import {
 import React, { useRef } from 'react'
 import { I18nKey, localeDir, t } from '../i18n'
 import { hasVisibleDialog } from '../lib/dialogState'
-import { guestFamilyOf, vmFeatures } from '../lib/endpoints'
+import { shortcut } from '../lib/shortcuts'
+import type { HostPlatform } from '../lib/hostCapabilities'
+import { guestFamilyOf, vmFeatures, type VMFeatures } from '../lib/endpoints'
 import type { VMIconsMap } from '../lib/vmIconPrefs'
 import { vmRefKey } from '../lib/vmRef'
 import { VersionArt } from '../macos/VersionArt'
@@ -57,6 +59,8 @@ interface Props {
   transitions: Record<string, string>
   busyActions?: Record<string, VMBusyAction>
   selected: string
+  selectedFeatures: VMFeatures
+  host?: HostPlatform
   hostReady: boolean
   hostAdviceCount?: number
   canSuspend: boolean
@@ -82,6 +86,8 @@ export const Sidebar: React.FC<Props> = ({
   transitions,
   busyActions = {},
   selected,
+  selectedFeatures,
+  host,
   hostReady,
   hostAdviceCount = 0,
   canSuspend,
@@ -227,7 +233,7 @@ export const Sidebar: React.FC<Props> = ({
               const busyAction = Object.prototype.hasOwnProperty.call(busyActions, key) ? busyActions[key] : undefined
               const vmBusy = !!busyAction
               const label = displayNames[key] || vm.name
-              const features = vmFeatures(vm)
+              const features = selected === key ? selectedFeatures : vmFeatures(vm, host)
               const family = guestFamilyOf(vm)
               const vmCanSuspend = features.macos ? canSuspend : features.suspend
               const guestArt = hasGuestArt(family)
@@ -262,7 +268,7 @@ export const Sidebar: React.FC<Props> = ({
                 vm: { state: st, driver: vm.driver_id ?? '', busy: vmBusy || transitioning, family, remoteControlled: !!session, remoteLabel },
               })
 
-              if (!onVMContextAction) return trigger
+              if (!onVMContextAction || st === 'driver_unavailable') return trigger
               return (
                 <Ctx.Root key={key} dir={localeDir(locale)}>
                   <Ctx.Trigger
@@ -280,7 +286,7 @@ export const Sidebar: React.FC<Props> = ({
                         if (ctxOpenedByPointerRef.current || hasVisibleDialog()) e.preventDefault()
                       }}
                     >
-                      {stopped && (
+                      {stopped && features.runnerReady && (
                         <Ctx.Item className="menu-item rg-p-menu-item" disabled={vmBusy} onSelect={() => onVMContextAction(key, 'start')}>
                           <HostIcon name="start"><Play size={14} /></HostIcon> {tr('start')}
                         </Ctx.Item>
@@ -321,9 +327,9 @@ export const Sidebar: React.FC<Props> = ({
                           <Ctx.Item className="menu-item rg-p-menu-item" disabled={vmBusy} onSelect={() => onVMContextAction(key, 'stop')}>
                             <HostIcon name="stop"><Square size={14} /></HostIcon> {tr('stop')}
                           </Ctx.Item>
-                          <Ctx.Item className="menu-item rg-p-menu-item" disabled={vmBusy} onSelect={() => onVMContextAction(key, 'restart')}>
+                          {features.runnerReady && <Ctx.Item className="menu-item rg-p-menu-item" disabled={vmBusy} onSelect={() => onVMContextAction(key, 'restart')}>
                             <HostIcon name="restart"><RotateCw size={14} /></HostIcon> {tr('restart')}
-                          </Ctx.Item>
+                          </Ctx.Item>}
                         </>
                       )}
                       {(running || transitioning) && (
@@ -331,7 +337,7 @@ export const Sidebar: React.FC<Props> = ({
                           <HostIcon name="force-stop"><Power size={14} /></HostIcon> {tr('forceStop')}
                         </Ctx.Item>
                       )}
-                      <Ctx.Separator className="menu-sep" />
+                      {(running || (stopped && features.runnerReady) || suspended || transitioning) && <Ctx.Separator className="menu-sep" />}
                       {features.macos && (
                         <>
                           <Ctx.Item className="menu-item rg-p-menu-item" disabled={suspended || transitioning} onSelect={() => onVMContextAction(key, 'settings')}>
@@ -352,7 +358,7 @@ export const Sidebar: React.FC<Props> = ({
                           <HostIcon name="folder"><FolderOpen size={14} /></HostIcon> {tr('openFolder')}
                         </Ctx.Item>
                       )}
-                      <Ctx.Separator className="menu-sep" />
+                      {(features.macos || (stopped && features.clone)) && <Ctx.Separator className="menu-sep" />}
                       <Ctx.Item className="menu-item rg-p-menu-item danger" disabled={vmBusy || running || suspended || transitioning} onSelect={() => onVMContextAction(key, 'delete')}>
                         <HostIcon name="delete"><Trash size={14} /></HostIcon> {tr('delete')}
                       </Ctx.Item>
@@ -376,7 +382,7 @@ export const Sidebar: React.FC<Props> = ({
             ))}
 
             {(vms.length > 0 || creatingVMs.length > 0) && (
-              <Tip label={tr('newVM')} shortcut="Ctrl+N" side="right">
+              <Tip label={tr('newVM')} shortcut={shortcut('N')} side="right">
                 <button type="button" className="nav-item nav-new-vm-ghost" onClick={onNew}>
                   <span className="nav-icon-slot" aria-hidden="true">
                     <HostIcon name="new-vm"><Plus size={15} aria-hidden="true" /></HostIcon>

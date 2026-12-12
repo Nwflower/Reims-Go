@@ -56,6 +56,12 @@ func (s *Service) Set(ctx context.Context, ref driver.VMRef, changes map[string]
 	if err != nil {
 		return err
 	}
+	return SetResolved(ctx, d, vm, changes, stdout, stderr)
+}
+
+// SetResolved validates and writes using the same driver instance whose schema
+// the caller just checked, even if a plugin reload races with the request.
+func SetResolved(ctx context.Context, d driver.Driver, vm driver.VMInfo, changes map[string]any, stdout, stderr io.Writer) error {
 	req := driver.SetRequest{Name: vm.Name, Changes: changes}
 	if issues := d.ValidateSet(ctx, req); len(issues) > 0 {
 		return fmt.Errorf("%s", issues[0].Message)

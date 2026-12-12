@@ -53,6 +53,12 @@ func (a *App) handleComputerUseTypeSecret(ctx context.Context, raw json.RawMessa
 		return nil, err
 	}
 	defer func() { secret = "" }()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !a.computerUseVMAccessEnabled(mgr, pluginID, vm.Ref().Key()) {
+		return nil, a.computerUseHostError("not_authorized", "err.computer_use.access_disabled", i18n.Vars{"name": vm.Name})
+	}
 	runeCount := utf8.RuneCountInString(secret)
 	if len(secret) == 0 || runeCount > computerUseMaxTextRunes {
 		return nil, errors.New("secret must contain between 1 and 4000 characters")

@@ -10,7 +10,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/console"
@@ -26,6 +25,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
 	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	hostsvc "github.com/Nwflower/reims-go/internal/service/host"
 	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
@@ -41,13 +41,13 @@ func defaultCreateDriver() string {
 
 func isAppleCreateDriver(id string) bool { return id == guest.AppleDriverID() }
 
-func nativeVirtualizationStatus(ctx context.Context) (bool, error) {
+func nativeVirtualizationStatus(ctx context.Context) *host.AppleVirtualizationStatus {
 	if !guest.UsesAppleVirtualization() {
-		return false, nil
+		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	return true, guest.ProbeAppleVirtualization(ctx)
+	var cache hostsvc.ProbeCache
+	defer cache.Invalidate(true)
+	return cache.Check(ctx, nil, guest.ProbeAppleVirtualization)
 }
 
 func printAppleUsage(loc i18n.Locale) {

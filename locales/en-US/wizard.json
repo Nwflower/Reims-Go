@@ -8,7 +8,7 @@
   "setupExternal": "External",
   "setupWarnExternal": "Unplugging an external drive corrupts running VMs",
   "setupRecommended": "Recommended",
-  "setupWarnSystem": "On the system drive, low space can affect Windows",
+  "setupWarnSystem": "Low space on the system drive can affect the host",
   "setupWarnSpace": "Under 60 GB free: an offline installer is about 20 GB and virtual disks grow with use",
   "setupReuse": "This folder already has Reims-Go data; it will be reused",
   "setupContinue": "Continue",

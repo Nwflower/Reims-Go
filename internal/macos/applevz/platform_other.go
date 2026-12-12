@@ -3,6 +3,8 @@
 package applevz
 
 import (
+	"context"
+	"errors"
 	"os"
 	"os/exec"
 
@@ -20,3 +22,5 @@ func detachRunner(*exec.Cmd) {}
 func interruptInstaller(process *os.Process) error { return process.Kill() }
 
 func sharedFile(os.FileInfo) bool { return false }
+
+func verifySignature(context.Context, string) error { return errors.New("Nivfold requires macOS") }

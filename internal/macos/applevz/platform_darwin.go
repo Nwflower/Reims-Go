@@ -1,10 +1,25 @@
 package applevz
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"syscall"
+	"time"
 )
+
+func verifySignature(ctx context.Context, path string) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/usr/bin/codesign", "--verify", "--strict", path)
+	var stderr outputTail
+	cmd.Stderr = &stderr
+	cmd.WaitDelay = time.Second
+	if err := cmd.Run(); err != nil {
+		return commandError(ctx, err, &stderr)
+	}
+	return nil
+}
 
 const safeOpenFlags = syscall.O_NOFOLLOW | syscall.O_NONBLOCK
 

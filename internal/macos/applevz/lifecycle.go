@@ -8,8 +8,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/Nwflower/reims-go/pkg/atomicfile"
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/pkg/atomicfile"
 )
 
 func (d *Driver) Create(ctx context.Context, req driver.CreateRequest, stdout, stderr io.Writer) error {
@@ -21,6 +21,7 @@ func (d *Driver) Create(ctx context.Context, req driver.CreateRequest, stdout, s
 	if err != nil {
 		return err
 	}
+	bounds.recommend(&cfg, req.Options)
 	if err := bounds.validate(cfg); err != nil {
 		return err
 	}

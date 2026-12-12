@@ -3,8 +3,8 @@ package plugin
 import (
 	"fmt"
 	"sort"
-	"strings"
-	"time"
+
+	"github.com/Nwflower/reims-go/internal/secretstore"
 )
 
 // --- Settings store (app-scoped & vm-scoped, hiding x-secret on readback) ---
@@ -25,7 +25,7 @@ func inheritsAppSetting(schema *SettingsSchema, key string) bool {
 
 func (m *Manager) GetSettings(pluginID, vmName string, maskSecrets bool) map[string]any {
 	var schema *SettingsSchema
-	if info, ok := m.registry.Info(pluginID); ok {
+	if info, ok := m.registry.ManifestOf(pluginID); ok {
 		schema = info.Settings
 	}
 	m.mu.RLock()
@@ -53,12 +53,18 @@ func (m *Manager) GetSettings(pluginID, vmName string, maskSecrets bool) map[str
 			}
 		}
 	}
-	if maskSecrets && schema != nil {
-		for k, prop := range schema.Properties {
-			if prop.Secret {
-				if _, exists := out[k]; exists && out[k] != "" {
-					out[k] = "••••••••"
-				}
+	if maskSecrets {
+		if schema == nil {
+			return map[string]any{}
+		}
+		for k, v := range out {
+			prop, ok := schema.Properties[k]
+			if !ok {
+				delete(out, k)
+				continue
+			}
+			if (prop.Secret || secretstore.IsEnvelope(v)) && v != "" {
+				out[k] = "••••••••"
 			}
 		}
 	}
@@ -72,19 +78,19 @@ func (m *Manager) DownloaderSettings(pluginID string) (map[string]any, error) {
 	if !ok {
 		return nil, fmt.Errorf("plugin %q is unavailable", pluginID)
 	}
-	settings := m.GetSettings(pluginID, "", false)
-	if info.Settings == nil {
-		return settings, nil
-	}
-	for key, property := range info.Settings.Properties {
-		if !property.Secret {
+	settings := m.GetSettings(pluginID, "", true)
+	for key, value := range settings {
+		if info.Settings == nil || !info.Settings.Properties[key].Secret {
 			continue
 		}
-		text, ok := settings[key].(string)
-		if !ok || !strings.HasPrefix(text, protectedSecretPrefix) {
+		if value == "" {
 			continue
 		}
-		plain, err := unprotectSettingSecret(text)
+		if !m.SettingConfigured(pluginID, "", key) {
+			delete(settings, key)
+			continue
+		}
+		plain, err := m.SecretSetting(pluginID, "", key)
 		if err != nil {
 			return nil, fmt.Errorf("decrypt downloader setting %q: %w", key, err)
 		}
@@ -109,7 +115,7 @@ func (m *Manager) SettingConfigured(pluginID, vmName, key string) bool {
 			return true
 		}
 		var schema *SettingsSchema
-		if info, ok := m.registry.Info(pluginID); ok {
+		if info, ok := m.registry.ManifestOf(pluginID); ok {
 			schema = info.Settings
 		}
 		if !inheritsAppSetting(schema, key) {
@@ -141,117 +147,72 @@ func (m *Manager) SavedBoolSetting(pluginID, vmName, key string) bool {
 }
 
 func (m *Manager) SetSettings(pluginID, vmName string, values map[string]any) error {
-	info, hasInfo := m.registry.Info(pluginID)
-	prepared := make(map[string]any, len(values))
-	for key, value := range values {
-		if hasInfo && info.Settings != nil {
-			if property, ok := info.Settings.Properties[key]; ok && property.Secret {
-				if value == "••••••••" {
-					continue
-				}
-				text, ok := value.(string)
-				if !ok {
-					return fmt.Errorf("secret setting %q must be a string", key)
-				}
-				if text == "" {
-					prepared[key] = ""
-					continue
-				}
-				protected, err := protectSettingSecret(text)
-				if err != nil {
-					return fmt.Errorf("protect secret setting %q: %w", key, err)
-				}
-				prepared[key] = protected
-				continue
-			}
-		}
-		prepared[key] = value
-	}
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		return ErrManagerClosed
-	}
-	if m.state == nil {
-		m.mu.Unlock()
-		return m.stateNotLoadedErr()
-	}
-	rec := m.state.Plugins[pluginID]
-	if rec == nil {
-		rec = &PluginRecord{ID: pluginID}
-		if hasInfo {
-			rec.Source = info.Source
-			rec.Trust = info.Trust
-			rec.Enabled = info.Enabled
-		}
-		m.state.Plugins[pluginID] = rec
-	}
-	if vmName == "" {
-		if rec.AppSettings == nil {
-			rec.AppSettings = map[string]any{}
-		}
-		for k, v := range prepared {
-			rec.AppSettings[k] = v
-		}
-	} else {
-		if rec.VMSettings == nil {
-			rec.VMSettings = map[string]map[string]any{}
-		}
-		if rec.VMSettings[vmName] == nil {
-			rec.VMSettings[vmName] = map[string]any{}
-		}
-		for k, v := range prepared {
-			rec.VMSettings[vmName][k] = v
-		}
-	}
-	rec.UpdatedAt = time.Now()
-	err := m.saveStateLocked()
-	cb := m.opts.OnSettingsChanged
-	m.mu.Unlock()
-	if err == nil && cb != nil {
-		cb(pluginID, vmName)
+	return m.setSettings(pluginID, vmName, values, internalSettings)
+}
+
+type settingPolicy int
+
+const (
+	internalSettings settingPolicy = iota
+	declaredSettings
+	secretOnly
+)
+
+// SetDeclaredSettings fences user input against stale or missing plugin schemas.
+func (m *Manager) SetDeclaredSettings(pluginID, vmName string, values map[string]any) error {
+	return m.setSettings(pluginID, vmName, values, declaredSettings)
+}
+
+// SetSecretSetting prevents a session from passing a password through a
+// setting that lost its secret declaration during a plugin reload.
+func (m *Manager) SetSecretSetting(pluginID, vmName, key, value string) error {
+	err := m.setSettings(pluginID, vmName, map[string]any{key: value}, secretOnly)
+	if err != nil && value == "" && m.opts.Logger != nil {
+		m.opts.Logger("plugin", "Could not clear a protected setting. Check credential access and data folder permissions.")
 	}
 	return err
 }
 
-// SecretSetting decrypts a DPAPI-protected setting only for host-owned use.
-// The caller must never return the plaintext to a plugin or frontend.
-func (m *Manager) SecretSetting(pluginID, vmName, key string) (string, error) {
-	info, ok := m.registry.Info(pluginID)
-	if !ok || info.Settings == nil {
-		return "", fmt.Errorf("plugin %q has no settings schema", pluginID)
+func (m *Manager) setSettings(pluginID, vmName string, values map[string]any, policy settingPolicy) error {
+	info, _ := m.registry.ManifestOf(pluginID)
+	prior, err := m.settingsSnapshot(pluginID, vmName)
+	if err != nil {
+		return err
 	}
-	property, ok := info.Settings.Properties[key]
-	if !ok || !property.Secret {
-		return "", fmt.Errorf("setting %q is not a secret", key)
-	}
-	m.mu.RLock()
-	if m.state == nil {
-		m.mu.RUnlock()
-		return "", m.stateNotLoadedErr()
-	}
-	values := map[string]any(nil)
-	if record := m.state.Plugins[pluginID]; record != nil {
-		if vmName == "" {
-			values = record.AppSettings
-		} else {
-			values = record.VMSettings[vmName]
+	tx := settingsChange{pluginID: pluginID, vm: vmName, schema: info.Settings, prior: prior, changes: make(map[string]any, len(values))}
+	for key, value := range values {
+		if policy != internalSettings {
+			if info.Settings == nil {
+				return fmt.Errorf("plugin %q has no settings schema", pluginID)
+			}
+			if _, ok := info.Settings.Properties[key]; !ok {
+				return fmt.Errorf("unknown setting %q", key)
+			}
 		}
+		if info.Settings == nil || !info.Settings.Properties[key].Secret {
+			if policy == secretOnly || secretstore.IsEnvelope(prior[key]) {
+				return fmt.Errorf("setting %q requires a secret schema", key)
+			}
+			tx.changes[key] = value
+			continue
+		}
+		if policy != secretOnly && value == "••••••••" {
+			continue
+		}
+		if old, exists := prior[key]; exists && old == nil {
+			return secretstore.ErrCorrupt
+		}
+		scope := secretstore.Scope{Plugin: pluginID, VM: vmName, Setting: key}
+		protected, err := m.prepareSecret(scope, &tx, value)
+		if err != nil {
+			return fmt.Errorf("protect secret setting %q: %w", key, err)
+		}
+		tx.changes[key] = protected
 	}
-	text, _ := values[key].(string)
-	m.mu.RUnlock()
-	if text == "" {
-		return "", ErrSecretEmpty
+	if len(tx.changes) == 0 {
+		return nil
 	}
-	if strings.HasPrefix(text, protectedSecretPrefix) {
-		return unprotectSettingSecret(text)
-	}
-	// Versions before DPAPI protection stored secret settings as plain text.
-	// Re-save the legacy value through SetSettings so the next read is protected.
-	if err := m.SetSettings(pluginID, vmName, map[string]any{key: text}); err != nil {
-		return "", fmt.Errorf("migrate legacy secret setting %q: %w", key, err)
-	}
-	return text, nil
+	return m.saveSettings(tx)
 }
 
 // SavedVMSettingsForPlugin returns a copy of all saved per-VM setting maps for pluginID.

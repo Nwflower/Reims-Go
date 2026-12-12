@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"runtime"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/app"
@@ -51,6 +50,10 @@ func main() {
 		os.Exit(cli.Main(args))
 	}
 	launch, _ := cli.ParseWindowArgs(args)
+	facilities := host.Platform()
+	if !facilities.Tray {
+		launch.Background = false
+	}
 	if launch.CloseVM != "" {
 		if !cli.ForwardVMClose(launch.CloseVM) {
 			os.Exit(1)
@@ -114,7 +117,7 @@ func main() {
 		MinHeight:          640,
 		// macOS extends content behind a titled native window; a frameless
 		// window would also remove the system traffic-light controls.
-		Frameless: runtime.GOOS != "darwin",
+		Frameless: !facilities.NativeMenu,
 		Mac: &mac.Options{
 			TitleBar: mac.TitleBarHidden(),
 		},

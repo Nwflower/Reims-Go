@@ -85,14 +85,14 @@ func buildVMAffinityStatus(detail driver.VMInfo, rep host.Report, globalAutoPin 
 // GetVMAffinity returns the per-VM processor affinity configuration, resolved
 // effective CPU set, and live QEMU process affinity mask when running.
 func (a *App) GetVMAffinity(driverID, name string) (VMAffinityStatus, error) {
+	if !host.Platform().CPUAffinity {
+		return VMAffinityStatus{}, fmt.Errorf("CPU affinity is unavailable on this host")
+	}
 	vm, err := a.resolveVMInfo(driverID, name)
 	if err != nil {
 		return VMAffinityStatus{}, err
 	}
 	detail := vm
-	if err != nil {
-		return VMAffinityStatus{}, err
-	}
 	a.mu.Lock()
 	root := a.cfg.DataRoot
 	globalAutoPin := a.cfg.AutoPinPCores
@@ -113,14 +113,14 @@ func (a *App) GetVMAffinity(driverID, name string) (VMAffinityStatus, error) {
 // SetVMAffinity saves a VM's processor affinity mapping and immediately applies
 // it (plus EcoQoS power-throttling control) to the running QEMU process if active.
 func (a *App) SetVMAffinity(driverID, name string, req VMAffinityUpdate) (VMAffinityStatus, error) {
+	if !host.Platform().CPUAffinity {
+		return VMAffinityStatus{}, fmt.Errorf("CPU affinity is unavailable on this host")
+	}
 	vm, err := a.resolveVMInfo(driverID, name)
 	if err != nil {
 		return VMAffinityStatus{}, err
 	}
 	detail := vm
-	if err != nil {
-		return VMAffinityStatus{}, err
-	}
 	if driver.IsHosted(vm.Capabilities) || !driver.SupportsCapability(vm.Capabilities, driver.CapAffinity) {
 		return VMAffinityStatus{}, fmt.Errorf("CPU affinity is not available for %s", name)
 	}

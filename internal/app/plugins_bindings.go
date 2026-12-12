@@ -209,7 +209,7 @@ func (a *App) SetPluginSettings(pluginID, vmKey string, values map[string]any) e
 	if mgr == nil {
 		return errors.New("plugin manager not initialized")
 	}
-	return mgr.SetSettings(pluginID, vmKey, values)
+	return mgr.SetDeclaredSettings(pluginID, vmKey, values)
 }
 
 func (a *App) GetVMPluginSettings(vmKey string) map[string]map[string]any {
@@ -252,7 +252,7 @@ func (a *App) GetPluginUIContributions() PluginUIContributions {
 	if kr != nil {
 		out.RuntimeKinds = kr.List()
 	}
-	out.Drivers = desktopDriverSummaries(dr)
+	out.Drivers = a.desktopDriverSummaries(dr)
 	return out
 }
 

@@ -8,7 +8,7 @@
   "setupExternal": "外置盘",
   "setupWarnExternal": "外置盘拔出时，正在运行的虚拟机会损坏",
   "setupRecommended": "推荐",
-  "setupWarnSystem": "放在系统盘，空间紧张时会影响 Windows",
+  "setupWarnSystem": "系统盘可用空间不足时可能影响宿主运行",
   "setupWarnSpace": "可用空间不足 60 GB：一个离线安装包约 20 GB，虚拟磁盘会随使用增长",
   "setupReuse": "这里已有 Reims-Go 数据，会直接沿用",
   "setupContinue": "继续",

@@ -122,7 +122,7 @@ func getCachedWHPXCapabilities() WHPXCapabilities {
 }
 
 // Inspect collects Windows host capabilities without requiring administrator privileges.
-func Inspect(dataRoot string) Report {
+func inspectHardware(dataRoot string) Report {
 	st := getStaticHostSnapshot()
 	gpusCopy := append([]GPUInfo(nil), st.gpus...)
 	var recGPUCopy *GPUInfo

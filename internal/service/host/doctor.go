@@ -4,6 +4,7 @@ package host
 
 import (
 	"context"
+	"errors"
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/dataroot"
@@ -35,13 +36,24 @@ func InspectDoctor(
 	}
 	rep := host.Inspect(dataRoot)
 	if probeNativeVirt != nil {
-		if status := probeNativeVirt(ctx); status != nil {
-			rep.AppleVirtualization = status
-		}
+		rep.SetVirtualization(probeNativeVirt(ctx))
 	}
 	var active *rt.Installed
+	// Keep the selected runtime visible for read-only and migrated folders.
+	// Only WHPX hosts depend on its readiness for their default driver.
+	var err error
 	if cfg != nil {
-		active, _ = rt.ResolveActive(cfg)
+		active, err = rt.ResolveActive(cfg)
+	}
+	if rep.Capabilities.WindowsRuntime {
+		switch {
+		case active != nil:
+			rep.Capabilities.Runner = host.Ready
+		case err == nil || errors.Is(err, rt.ErrNoActiveRuntime):
+			rep.Capabilities.Runner = host.NotReady
+		default:
+			rep.Capabilities.Runner = host.Failed
+		}
 	}
 	return DoctorSnapshot{
 		Host:          rep,

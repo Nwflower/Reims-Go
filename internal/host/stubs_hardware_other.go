@@ -13,7 +13,7 @@ import (
 )
 
 // Inspect returns basic host facts on non-Windows dev machines (e.g., macOS).
-func Inspect(dataRoot string) Report {
+func inspectHardware(dataRoot string) Report {
 	displays := probeDisplays()
 	primary := PrimaryDisplayOf(displays)
 	presets, rec := RecommendDisplayPresets(primary)

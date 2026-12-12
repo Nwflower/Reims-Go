@@ -9,7 +9,7 @@ import { configureOCR, parseOCRJSON, plainMarkdown, required, reviewEvidence, ru
 export const AREAS = [
   "internal/app",
   "internal/guesttools",
-  "internal/plugin",
+  "internal/plugin,internal/secretstore",
   "internal/macos",
   "internal/host,internal/driver,internal/vmstart,internal/lifecycle,internal/service,internal/envutil,internal/executil,internal/syncutil",
   "internal/packetbridge,internal/netproxy,internal/networkmsg,internal/qmp,internal/console,internal/control",

@@ -78,6 +78,13 @@ func writeDiagnosticsZip(reportsDir, label string, generatedAt time.Time, b diag
 	return result, nil
 }
 
+func (b diagnosticsBundle) driverLogName() string {
+	if b.VMInfo != nil && driver.IsHosted(b.VMInfo.Capabilities) {
+		return "driver.log"
+	}
+	return "qemu.log"
+}
+
 func writeDiagnosticsEntries(zw *zip.Writer, label string, generatedAt time.Time, b diagnosticsBundle) (DiagnosticsExportResult, error) {
 	appLogs := b.AppLogs
 	if b.VMInfo != nil {
@@ -168,7 +175,7 @@ func writeDiagnosticsEntries(zw *zip.Writer, label string, generatedAt time.Time
 		}
 	}
 	if strings.TrimSpace(b.QEMULog) != "" {
-		if err := addFile("qemu.log", redact(b.QEMULog)); err != nil {
+		if err := addFile(b.driverLogName(), redact(b.QEMULog)); err != nil {
 			return DiagnosticsExportResult{}, err
 		}
 	}
@@ -353,18 +360,25 @@ func diagnosticsSummary(b diagnosticsBundle, generatedAt time.Time, result Diagn
 	rep := b.HostReport
 	fmt.Fprintf(&summary, "Reims-Go diagnostics\nGenerated (UTC): %s\nApplication version: %s\nTarget: %s\n",
 		generatedAt.UTC().Format(time.RFC3339), version.Version, result.TargetLabel)
-	fmt.Fprintf(&summary, "\nHost\nSystem: %s %s\nCPU: %d logical, %d physical\nMemory: %.1f GB available / %.1f GB total\nData disk: %.1f GB free (%s)\nWHPX: %s\n",
-		rep.OS, rep.Arch, rep.LogicalCPUs, rep.PhysicalCores, rep.AvailRAMGB, rep.TotalRAMGB, rep.FreeDiskGB, rep.DataRootDriveType, rep.WHPX)
-	if len(rep.GPUs) == 0 {
+	fmt.Fprintf(&summary, "\nHost\nSystem: %s %s\nCPU: %d logical, %d physical\nMemory: %.1f GB available / %.1f GB total\nData disk: %.1f GB free (%s)\n",
+		rep.OS, rep.Arch, rep.LogicalCPUs, rep.PhysicalCores, rep.AvailRAMGB, rep.TotalRAMGB, rep.FreeDiskGB, rep.DataRootDriveType)
+	if rep.AppleVirtualization != nil {
+		fmt.Fprintf(&summary, "Apple Virtualization / Nivfold: %s %s\n", rep.Capabilities.Runner, rep.AppleVirtualization.Detail)
+	} else if rep.WHPX != host.WHPXUnsupported {
+		fmt.Fprintf(&summary, "WHPX: %s\n", rep.WHPX)
+	}
+	if rep.AppleVirtualization == nil && len(rep.GPUs) == 0 {
 		summary.WriteString("GPU: unavailable\n")
 	}
 	for _, gpu := range rep.GPUs {
 		fmt.Fprintf(&summary, "GPU: %s (driver %s, Vulkan %s)\n", gpu.Name, gpu.DriverVersion, gpu.VulkanVersion)
 	}
-	summary.WriteString("\nActive runtime\n")
-	if b.Runtime == nil {
+	if rep.AppleVirtualization == nil {
+		summary.WriteString("\nActive runtime\n")
+	}
+	if b.Runtime == nil && rep.AppleVirtualization == nil {
 		summary.WriteString("None\n")
-	} else {
+	} else if b.Runtime != nil {
 		m := b.Runtime.Manifest
 		fmt.Fprintf(&summary, "%s (commit %s, channel %s, QEMU %s)\n", m.Name, b.Runtime.Commit, m.Channel, m.QemuVersion)
 	}
@@ -388,7 +402,7 @@ func diagnosticsSummary(b diagnosticsBundle, generatedAt time.Time, result Diagn
 		summary.WriteString("serial.log truncated: first 1 MiB and last 4 MiB retained\n")
 	}
 	if b.QEMUTruncated {
-		summary.WriteString("qemu.log truncated: first 1 MiB and last 4 MiB retained\n")
+		summary.WriteString(b.driverLogName() + " truncated: first 1 MiB and last 4 MiB retained\n")
 	}
 	return summary.String()
 }
@@ -401,7 +415,7 @@ func (a *App) ExportDiagnostics(driverID, name string) (DiagnosticsExportResult,
 	var vm driver.VMInfo
 	var err error
 	if strings.TrimSpace(name) != "" {
-		vm, err = a.resolveVMInfo(driverID, name)
+		vm, err = a.GetVMInfo(driverID, name)
 		if err != nil {
 			return DiagnosticsExportResult{}, err
 		}
@@ -409,9 +423,13 @@ func (a *App) ExportDiagnostics(driverID, name string) (DiagnosticsExportResult,
 	cfgCopy := a.runtimeConfig()
 	a.mu.Lock()
 	appLogs := append([]string(nil), a.obs.recentLogs...)
+	root := a.root
 	a.mu.Unlock()
-	rep := host.Inspect(cfgCopy.DataRoot)
-	active, _ := rt.ResolveActive(&cfgCopy)
+	snapshot := a.inspectHost(&cfgCopy, root)
+	rep, active := snapshot.Host, snapshot.ActiveRuntime
+	if !rep.Capabilities.WindowsRuntime {
+		active = nil
+	}
 	bundle := diagnosticsBundle{}
 	label := "host"
 	pluginKey := ""
@@ -424,7 +442,9 @@ func (a *App) ExportDiagnostics(driverID, name string) (DiagnosticsExportResult,
 		if ref.DriverID != driver.BuiltinReimsMacOSDriverID {
 			label = sshHostAlias(ref.DriverID, vm.Name)
 		}
-		bundle.SerialLog, bundle.SerialTruncated = a.readDiagnosticsLog(vm, true)
+		if vm.DriverData["serial_log"] != false {
+			bundle.SerialLog, bundle.SerialTruncated = a.readDiagnosticsLog(vm, true)
+		}
 		bundle.QEMULog, bundle.QEMUTruncated = a.readDiagnosticsLog(vm, false)
 	}
 	bundle.HostReport, bundle.Optimizations, bundle.Runtime, bundle.AppLogs = rep, a.evaluateOptimizations(rep), active, appLogs

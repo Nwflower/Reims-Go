@@ -93,7 +93,7 @@ func TestPanelBridgeSettings(t *testing.T) {
 	}
 	secret := result.(map[string]any)
 	if secret["value"] != "••••••••" || secret["secret"] != true {
-		t.Fatalf("secret was not masked: %#v", secret)
+		t.Fatal("secret was not masked")
 	}
 	if _, err := a.PanelBridgeCall("vendor.panel", "settings.set", map[string]any{"values": map[string]any{
 		"enabled": false, "count": 4.0, "mode": "prod",

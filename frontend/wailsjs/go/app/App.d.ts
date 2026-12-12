@@ -5,6 +5,7 @@ import {opencore} from '../models';
 import {reims} from '../models';
 import {market} from '../models';
 import {version} from '../models';
+import {host} from '../models';
 import {driver} from '../models';
 import {plugin} from '../models';
 import {netproxy} from '../models';
@@ -34,7 +35,7 @@ export function CancelTask(arg1:string):Promise<void>;
 
 export function CheckAppUpdate(arg1:boolean):Promise<version.UpdateInfo>;
 
-export function CheckDataRoot(arg1:string):Promise<app.DataRootCheck>;
+export function CheckDataRoot(arg1:string):Promise<host.DataRootCheck>;
 
 export function CloneVMCoW(arg1:string,arg2:string,arg3:string):Promise<void>;
 
@@ -246,6 +247,8 @@ export function QuitApp():Promise<void>;
 
 export function ReadVMLogs(arg1:string,arg2:string,arg3:boolean):Promise<string>;
 
+export function RefreshHost():Promise<void>;
+
 export function RemovePlugin(arg1:string,arg2:boolean):Promise<void>;
 
 export function RemoveRuntime(arg1:string):Promise<void>;
@@ -287,6 +290,8 @@ export function SetAppUpdateChannel(arg1:string):Promise<void>;
 export function SetAutoPinPCores(arg1:boolean):Promise<void>;
 
 export function SetDataRoot(arg1:string):Promise<void>;
+
+export function SetDriverOptions(arg1:string,arg2:string,arg3:Record<string, any>):Promise<void>;
 
 export function SetEnableHypervisorSwitch(arg1:boolean):Promise<void>;
 
@@ -336,7 +341,7 @@ export function StopAutoInstall(arg1:string,arg2:string,arg3:string):Promise<voi
 
 export function StopVM(arg1:string,arg2:string,arg3:boolean):Promise<void>;
 
-export function SuggestDataRoots():Promise<Array<app.DataRootChoice>>;
+export function SuggestDataRoots():Promise<Array<host.DataRootChoice>>;
 
 export function SuggestLanguagePack():Promise<market.MarketCatalogItem>;
 

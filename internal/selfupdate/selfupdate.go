@@ -39,8 +39,8 @@ func Supported() error {
 	if devBuild {
 		return ErrDevBuild
 	}
-	if runtime.GOOS != "windows" {
-		return fmt.Errorf("in-app update is only supported on Windows")
+	if runtime.GOOS != "windows" || runtime.GOARCH != "amd64" {
+		return fmt.Errorf("in-app update is only supported on Windows AMD64")
 	}
 	return nil
 }

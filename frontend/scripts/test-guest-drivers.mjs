@@ -23,7 +23,7 @@ test('Apple Silicon skips portable runtime setup, but Windows still offers it wh
   assert.equal(needsRuntimeSetup(mac, false), false)
   assert.equal(needsRuntimeSetup(win, false), true)
   assert.equal(needsRuntimeSetup(win, true), false)
-  assert.equal(needsRuntimeSetup({ os: 'darwin', arch: 'amd64' }, false), true)
+  assert.equal(needsRuntimeSetup({ os: 'darwin', arch: 'amd64' }, false), false)
 })
 
 test('a host-provided external driver can create without a portable runtime', () => {

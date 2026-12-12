@@ -71,7 +71,7 @@ func TestHypervisorSwitchGateAndBootGuards(t *testing.T) {
 	if a.cfg.EnableHypervisorSwitch {
 		t.Fatal("EnableHypervisorSwitch must default to false")
 	}
-	if err := a.SetEnableHypervisorSwitch(true); err != nil {
+	if err := a.setHypervisorPreference(true); err != nil {
 		t.Fatalf("SetEnableHypervisorSwitch(true): %v", err)
 	}
 	if elevatedCalls != 0 {
@@ -202,7 +202,7 @@ func TestHypervisorReadOnlyAndFirstRunIsolation(t *testing.T) {
 			pendingChanges: make(map[string][]PendingChange),
 		},
 	}
-	if err := roApp.SetEnableHypervisorSwitch(true); err == nil {
+	if err := roApp.setHypervisorPreference(true); err == nil {
 		t.Fatal("expected SetEnableHypervisorSwitch to fail in read-only mode")
 	}
 	if roApp.cfg.EnableHypervisorSwitch {

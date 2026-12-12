@@ -3,15 +3,15 @@ package guest
 import (
 	"context"
 	"path/filepath"
-	"runtime"
 
 	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/macos/applevz"
 	"github.com/Nwflower/reims-go/internal/plugin"
 )
 
 // UsesAppleVirtualization identifies hosts for the native Apple Silicon driver.
-func UsesAppleVirtualization() bool { return runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" }
+func UsesAppleVirtualization() bool { return host.Platform().Provider == host.ProviderApple }
 
 // AppleDriverID identifies the native driver in CLI creation requests.
 func AppleDriverID() string { return applevz.ID }
@@ -20,8 +20,10 @@ func AppleDriverID() string { return applevz.ID }
 func AppleVMRoot(dataRoot string) string { return filepath.Join(dataRoot, applevz.VMRoot) }
 
 // ProbeAppleVirtualization checks the installed native helper without opening a VM.
-func ProbeAppleVirtualization(ctx context.Context) error {
-	return applevz.New(applevz.Options{}).Probe(ctx)
+func ProbeAppleVirtualization(ctx context.Context, status *host.AppleVirtualizationStatus) error {
+	cpus, ram, err := applevz.New(applevz.Options{}).Recommendations(ctx)
+	status.RecommendedCPUs, status.RecommendedMemoryMiB = cpus, ram
+	return err
 }
 
 func appleDefinition(ver string, getConfig func() config.Config, desired bool) plugin.PluginDef {

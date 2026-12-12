@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -145,7 +146,11 @@ func TestClearManagedNetworkLedgerPreservesOtherFragments(t *testing.T) {
 }
 
 func TestSameSocketPathNormalizesSlashesAndCase(t *testing.T) {
-	if !sameSocketPath(`E:/Data/vms/mac/bridge.sock`, `e:\Data\vms\mac\bridge.sock`) {
+	if filepath.Separator == '/' {
+		if sameSocketPath("/Dir/a.sock", "/dir/a.sock") || sameSocketPath("/Dir/a.sock", `/Dir\a.sock`) || !sameSocketPath("/dir/./a.sock", "/dir/a.sock") {
+			t.Fatal("Unix socket identity must preserve case and backslashes")
+		}
+	} else if !sameSocketPath(`E:/Data/vms/mac/bridge.sock`, `e:\Data\vms\mac\bridge.sock`) {
 		t.Fatal("expected forward-slash QEMU path and Windows path to match")
 	}
 	if sameSocketPath(`E:/Data/vms/a/bridge.sock`, `E:/Data/vms/b/bridge.sock`) {

@@ -249,6 +249,9 @@ umount() {
 ls() {
     if [ "$hung" = 1 ] && [ "$1" = "$SHARE_MOUNT" ]; then
         printf 'probe\n' >>probes
+        # Let the fixture exit normally on cancellation. Darwin sh otherwise
+        # appends its own asynchronous job notification to the agent log.
+        trap 'exit 0' TERM
         while :; do command sleep 0.2; done
     fi
     if [ "$unresponsive" = 1 ] && [ "$1" = "$SHARE_MOUNT" ]; then return 1; fi

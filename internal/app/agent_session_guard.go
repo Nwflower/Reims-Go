@@ -116,7 +116,7 @@ func (a *App) stopAgentSessionGuarded(pinnedMgr *plugin.Manager, driverID, name 
 		sess.cancel()
 		if mgr != nil && a.verifyControlResumeGuard(guard) == nil {
 			if sess.secretSetting != "" && !a.hasActiveAgentSession(key) {
-				_ = mgr.SetSettings(sess.pluginID, key, map[string]any{sess.secretSetting: ""})
+				_ = mgr.SetSecretSetting(sess.pluginID, key, sess.secretSetting, "")
 			}
 			mgr.NotifySidecar(sess.pluginID, "session/stopped", map[string]any{
 				"vm":     key,
@@ -176,7 +176,7 @@ func (a *App) stopAutoInstallFromControl(ctx context.Context, pluginID, driverID
 	secretSetting := strings.TrimSpace(provider.SecretSetting)
 	if validatePluginSecretSetting(guard.mgr, provider.PluginID, secretSetting) == nil {
 		if a.verifyControlResumeGuard(guard) == nil && !a.hasActiveAgentSession(vmKeyStr) {
-			_ = guard.mgr.SetSettings(provider.PluginID, vmKeyStr, map[string]any{secretSetting: ""})
+			_ = guard.mgr.SetSecretSetting(provider.PluginID, vmKeyStr, secretSetting, "")
 		}
 	}
 	if err := a.verifyControlResumeGuard(guard); err != nil {
@@ -219,7 +219,7 @@ func (a *App) finishAutoInstallSessionForWatch(
 	a.sessions.mu.Unlock()
 
 	if mgr != nil && secretSetting != "" && (clearSecret || !completed) && !a.hasActiveAgentSession(vmKey) {
-		_ = mgr.SetSettings(sess.pluginID, vmKey, map[string]any{secretSetting: ""})
+		_ = mgr.SetSecretSetting(sess.pluginID, vmKey, secretSetting, "")
 	}
 	a.finalizeEndedAgentSession(mgr, sess, vmKey, reason, completed)
 	return true
@@ -440,7 +440,7 @@ func (a *App) beginAutoInstallSessionGuarded(
 		}
 		if mgr != nil {
 			if prevSnap.secretSetting != "" {
-				_ = mgr.SetSettings(prevSnap.pluginID, prevSnap.vmKey, map[string]any{prevSnap.secretSetting: ""})
+				_ = mgr.SetSecretSetting(prevSnap.pluginID, prevSnap.vmKey, prevSnap.secretSetting, "")
 			}
 			mgr.NotifySidecar(prevSnap.pluginID, "session/stopped", map[string]any{
 				"vm":     prevSnap.vmKey,
@@ -474,7 +474,7 @@ func (a *App) beginAutoInstallSessionGuarded(
 func (a *App) rollbackAutoInstallStart(mgr *plugin.Manager, pluginID string, vm driver.VMInfo, secretSetting string, ephemeralToken, phaseToken uint64, reason string, guard *controlResumeGuard) {
 	vmKeyStr := vm.Ref().Key()
 	if secretSetting != "" && a.verifyControlResumeGuard(guard) == nil {
-		_ = mgr.SetSettings(pluginID, vmKeyStr, map[string]any{secretSetting: ""})
+		_ = mgr.SetSecretSetting(pluginID, vmKeyStr, secretSetting, "")
 	}
 	_ = a.stopAgentSessionGuarded(mgr, vm.DriverID, vm.Name, guard)
 	a.revokeEphemeralVMAccessGuarded(pluginID, vmKeyStr, ephemeralToken, guard)

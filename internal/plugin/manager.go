@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/secretstore"
 )
 
 // SidecarDriverFactory builds a guest driver proxy from a Sidecar contribution
@@ -25,6 +26,7 @@ var ErrManagerClosed = errors.New("plugin manager is closed")
 
 // ManagerOptions configures the high-level Plugin Manager.
 type ManagerOptions struct {
+	Secrets              secretstore.Store
 	DataRoot             string
 	HostVersion          string
 	SafeMode             bool
@@ -71,6 +73,9 @@ type Manager struct {
 // NewManager initializes the Plugin Manager for DataRoot. If state.json is
 // corrupt, stateLoadErr is recorded and returned on load rather than wiping state (§6.1).
 func NewManager(opts ManagerOptions) (*Manager, error) {
+	if opts.Secrets == nil {
+		opts.Secrets = secretstore.Native()
+	}
 	if len(opts.Keyring) == 0 {
 		opts.Keyring = DefaultKeyring()
 	}

@@ -22,6 +22,7 @@ const FINDING_COPY: Record<DiagnosticFinding['code'], { title: I18nKey; desc: I1
   gpu_device_lost: { title: 'diagFindingGpuDeviceLostTitle', desc: 'diagFindingGpuDeviceLostDesc' },
   gpu_vulkan_floor: { title: 'diagFindingGpuVulkanFloorTitle', desc: 'diagFindingGpuVulkanFloorDesc' },
   whpx_unavailable: { title: 'diagFindingWhpxUnavailableTitle', desc: 'diagFindingWhpxUnavailableDesc' },
+  nivfold_unavailable: { title: 'diagFindingNivfoldTitle', desc: 'diagFindingNivfoldDesc' },
   low_memory: { title: 'diagFindingLowMemoryTitle', desc: 'diagFindingLowMemoryDesc' },
   low_disk: { title: 'diagFindingLowDiskTitle', desc: 'diagFindingLowDiskDesc' },
 }

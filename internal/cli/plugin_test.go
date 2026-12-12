@@ -11,6 +11,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/macos/guest"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 )
 
@@ -122,7 +123,16 @@ func TestCLIPluginListEnableDisableAndDoctor(t *testing.T) {
 	}
 }
 
+// The unattended installer belongs to the vGPU guest. Exercise its real
+// registration on every test host without enabling it on Apple VZ.
+func useVGPUInstaller(t *testing.T) {
+	old := registerCLIGuest
+	registerCLIGuest = guest.Register
+	t.Cleanup(func() { registerCLIGuest = old })
+}
+
 func TestCLIAutoInstallBuiltinDefaultEnabledAndToggle(t *testing.T) {
+	useVGPUInstaller(t)
 	dataRoot := t.TempDir()
 	// Official built-in auto-install plugin is enabled by default and serves CLI preflight/status.
 	if code := Main([]string{"--data-root", dataRoot, "vm", "autoinstall", "list"}); code != 0 {

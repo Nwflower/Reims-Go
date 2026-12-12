@@ -524,7 +524,7 @@ func (a *App) beginAgentSessionGuarded(mgr *plugin.Manager, pluginID string, vm 
 		}
 		if mgr != nil {
 			if prevSnap.secretSetting != "" {
-				_ = mgr.SetSettings(prevSnap.pluginID, prevSnap.vmKey, map[string]any{prevSnap.secretSetting: ""})
+				_ = mgr.SetSecretSetting(prevSnap.pluginID, prevSnap.vmKey, prevSnap.secretSetting, "")
 			}
 			mgr.NotifySidecar(prevSnap.pluginID, "session/stopped", map[string]any{
 				"vm":     prevSnap.vmKey,

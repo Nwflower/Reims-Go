@@ -9,6 +9,7 @@
 | [D1](D1-adr-and-file-stop-line.md) | 架构决策门槛与 750 行文件停机线 |  |
 | [D3](D3-driver-image-runtime-generalization.md) | 客体驱动、自动装机与多类型运行时的泛化边界 |  |
 | [D5](D5-public-zero-dep-primitives.md) | 零业务依赖基础原语的公开包边界 |  |
+| [D6](D6-host-capabilities.md) | 宿主能力、虚拟机操作与客体行为分层 |  |
 
 ## 作废的编号
 

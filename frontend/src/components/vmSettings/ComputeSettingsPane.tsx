@@ -9,6 +9,7 @@ import {
   recommendedMemoryGB,
 } from '../../lib/format'
 import { applyKernelIrqchip, kernelIrqchipHint, parseKernelIrqchip } from '../../lib/optimizations'
+import { hostCapabilities } from '../../lib/hostCapabilities'
 import type { HostReport, Locale, Optimization, SetOpts, VMAffinityStatus, VMDetail } from '../../types'
 import { Button } from '../../ui/controls'
 import { RangeField, Segmented, SetGroup, SetRow, Switch } from '../../ui/settings'
@@ -65,7 +66,8 @@ export const ComputeSettingsPane: React.FC<Props> = ({
   const irqMode = parseKernelIrqchip(form.extra_args)
   const cpuOver = (form.cpus ?? 0) > threads - 2 && threads > 2
   const memOver = memGB > memSafe
-  const nestedVirtAvailable = host.whpx === 'ready' && host.whpx_caps?.nested_vmx && !host.needs_cold_reboot_workaround
+  const caps = hostCapabilities(host)
+  const nestedVirtAvailable = caps.provider === 'whpx' && caps.virtualization === 'ready' && host.whpx_caps?.nested_vmx && !host.needs_cold_reboot_workaround
 
   return (
     <>
@@ -124,7 +126,7 @@ export const ComputeSettingsPane: React.FC<Props> = ({
           }
         />
       </SetGroup>
-      <SetGroup title={tr('groupPerformance')}>
+      {caps.provider === 'whpx' && <SetGroup title={tr('groupPerformance')}>
         <SetRow
           {...rowProps('extra_args')}
           dirty={parseKernelIrqchip(form.extra_args) !== parseKernelIrqchip(base.extra_args)}
@@ -160,7 +162,7 @@ export const ComputeSettingsPane: React.FC<Props> = ({
             />
           }
         />
-        <SetRow
+        {caps.processor_scheduling && <SetRow
           title={tr('optSchedTitle')}
           desc={
             host.processor_scheduling === 'background'
@@ -170,8 +172,8 @@ export const ComputeSettingsPane: React.FC<Props> = ({
                 : tr('optSchedSub')
           }
           control={<Button variant="secondary" busy={openingSched} onClick={onOpenScheduling}>{tr('optSchedOpen')}</Button>}
-        />
-      </SetGroup>
+        />}
+      </SetGroup>}
     </>
   )
 }

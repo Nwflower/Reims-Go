@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { I18nKey, parseAppError, t } from '../i18n'
-import { isMacOSDriver, primaryVMAccess, vmFeatures } from './endpoints'
+import { isMacOSDriver, primaryVMAccess, vmFeatures, type VMFeatures } from './endpoints'
 import type { useVMBusy } from './useVMBusy'
 import { vmRefKey } from './vmRef'
 import { refreshVMStats } from './vmStats'
@@ -49,6 +49,7 @@ export function useVMActions(opts: {
   vms: VMListItem[]
   selected: string
   selectedVM: VMListItem | undefined
+  selectedFeatures: VMFeatures
   locale: Locale
   showReadOnly: boolean
   vmBusy: ReturnType<typeof useVMBusy>
@@ -203,7 +204,8 @@ export function useVMActions(opts: {
     const actionDriverID = actionVM?.driver_id ?? ''
     const key = actionVM ? vmRefKey(actionVM) : ref
     const name = actionVM?.name ?? ref
-    const features = vmFeatures(actionVM)
+    const features = actionVM && actionVM === selectedVM ? opts.selectedFeatures : vmFeatures(actionVM, state?.host)
+    if (actionVM?.state === 'driver_unavailable' || (!features.runnerReady && (action === 'start' || action === 'restart'))) return
     if (!canSuspendVM(actionVM) && (action === 'suspend' || action === 'resume')) return
     if (!features.macos && MACOS_ONLY_ACTIONS.includes(action)) return
     if (action === 'focus' && !features.window) return
@@ -357,7 +359,7 @@ export function useVMActions(opts: {
     if (st === 'stopped') onVMActionFor(key, 'start', false)
     else if (st === 'suspended') onVMActionFor(key, 'resume', false)
     else if (st === 'running') {
-      const access = primaryVMAccess(vmFeatures(vm), vm.endpoints)
+      const access = primaryVMAccess(vm === selectedVM ? opts.selectedFeatures : vmFeatures(vm, state?.host), vm.endpoints)
       if (access?.kind === 'window') onVMActionFor(key, 'focus', true)
       else if (access?.kind === 'endpoint') {
         api.OpenVMEndpoint(vm.driver_id ?? '', vm.name, access.endpoint.kind, '').catch((e) => fail(tr('failEndpointOpen'), e))

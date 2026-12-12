@@ -76,13 +76,13 @@ func copyMigration(src, dst *os.Root, stage string, files []migrationFile, advan
 		return err
 	}
 	for _, file := range slices.Backward(files) {
-		if !file.info.Mode().IsRegular() {
-			if err := syncMigrationXattrs(work, file, true); err != nil {
-				return err
-			}
+		// Regular files already received their attributes before chmod. Check
+		// them again after streaming verification, before publishing the tree.
+		if err := syncMigrationXattrs(work, file, !file.info.Mode().IsRegular()); err != nil {
+			return err
 		}
 		// Publishing merges children into a pre-existing runtime lock directory.
-		if len(file.xattrs) > 0 && file.name == "runtimes" {
+		if file.name == "runtimes" {
 			if _, err := dst.Lstat(file.name); err == nil {
 				if err := syncMigrationXattrs(dst, file, false); err != nil {
 					return err
@@ -118,7 +118,7 @@ func copyMigrationFile(src, dst *os.Root, file *migrationFile, buf []byte, advan
 		return err
 	}
 	defer func() { err = errors.Join(err, out.Close()) }()
-	writer := migrationWriter(out)
+	writer := migrationWriter(out, info)
 	digest := sha256.New()
 	err = streamMigrationFile(in, io.MultiWriter(writer, digest), info.Size(), buf, advance)
 	if err = errors.Join(err, writer.Close()); err != nil {

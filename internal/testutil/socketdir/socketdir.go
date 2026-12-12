@@ -30,5 +30,16 @@ func New(t testing.TB) string {
 			t.Errorf("清理套接字测试目录: %v", err)
 		}
 	})
+	// A checkout's absolute prefix can exceed Darwin's 104-byte sun_path.
+	// Keep cleanup anchored at the absolute path even when binding relatively.
+	if len(dir) > 86 && os.PathSeparator == '/' {
+		cwd, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rel, err := filepath.Rel(cwd, dir); err == nil && len(rel) < len(dir) {
+			return rel
+		}
+	}
 	return dir
 }

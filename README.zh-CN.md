@@ -127,6 +127,14 @@ node scripts/build-macos.mjs --runtime ../nivfold/.debug/runs/nivfold/nivfold
 .debug/runs/macos-client/reims-go
 ```
 
+仅构建客户端可运行 `node scripts/build-macos.mjs`，脚本核对 ARM64 架构、版本和本地代码签名。构建不会删除输出目录中已有的运行器。只使用可信来源的 Nivfold，签名完整性检查不能证明发布者身份。补齐运行器后在宿主页刷新即可重试。Mac 可查看发布说明，只有匹配当前版本的 Mac ARM64 安装包才提供下载，安装由用户手动完成。
+
+`node scripts/test.mjs ci` 包含前端、Go、Darwin 文件系统和模拟驱动测试。设置 `REIMS_TEST_KEYCHAIN=1` 可在该测试中启用随机专用凭据的钥匙串读写和清理。安装运行器后可运行 `node scripts/test.mjs applevz .debug/runs/macos-client/nivfold` 检查签名、协议和空目录状态，不启动虚拟机。
+
+插件机密在 Windows 继续使用 `dpapi:v1:`。Mac 在当前用户钥匙串的 `io.github.Nwflower.Reims-Go.plugin-secrets` 服务中首次写入时创建持久的 `master-v1` 主密钥。配置中的 `$secret` 对象保存 `keychain:v1:` 密文，AES-256-GCM 使用随机 nonce，并认证版本、插件、虚拟机引用和字段名。清空单个字段或写入失败不会删除共享主密钥。旧客户端无法解密新格式。升级保留既有选择，读取历史明文时才迁移该字段。跨系统、授权拒绝或密钥遗失时，须恢复原账户的凭据保护环境才能读取或替换原值。
+
+迁移在切换前验证扩展属性和源文件变化，包括符号链接自身。系统为目标生成 `com.apple.provenance`，隔离标记与普通属性须逐字节保留。若遇到 ACL、资源分支、不可变或压缩文件、不支持空洞的目标卷等无法可靠复制的情况，迁移会中止并保留源目录。
+
 在「新建虚拟机」中下载 Apple 为当前宿主提供的兼容恢复镜像，或选择已有的本地 `.ipsw`。「镜像」页也可下载和管理缓存。应用只在你点击下载后传输镜像，下载好的镜像可重复使用。创建会把系统安装到新虚拟磁盘；完成后点击「启动」，在独立窗口里手动完成客体的设置助理。命令行创建使用本地镜像的绝对路径：
 
 ```sh

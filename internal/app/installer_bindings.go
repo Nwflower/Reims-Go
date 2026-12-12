@@ -8,9 +8,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 
+	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/macos/applevz"
 	"github.com/Nwflower/reims-go/internal/macos/guest"
@@ -165,7 +165,7 @@ func (a *App) ListInstallers() ([]installer.Cached, error) {
 		cfg := a.runtimeConfig()
 		return (installer.RestoreCache{Dir: installer.RestoreDir(&cfg)}).List()
 	}
-	armHost := runtime.GOOS == "windows" && runtime.GOARCH == "amd64" && a.dataRootUsable()
+	armHost := host.Platform().HostedIPSW && a.dataRootUsable()
 	c, err := a.installerClient()
 	if err != nil {
 		if armHost && errors.Is(err, rt.ErrNoActiveRuntime) {

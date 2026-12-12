@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/control"
@@ -73,8 +74,19 @@ func (a *App) GetVMInfo(driverID, name string) (driver.VMInfo, error) {
 	if err != nil {
 		return driver.VMInfo{}, err
 	}
-	_, vm, err := svc.Resolve(context.Background(), driverID, name)
-	return vm, err
+	d, vm, err := svc.Resolve(a.baseCtx(), driverID, name)
+	if err != nil {
+		return driver.VMInfo{}, err
+	}
+	if schema := d.SettingsSchema(); schema != nil {
+		vm.DriverData = maps.Clone(vm.DriverData)
+		for key, prop := range schema.Properties {
+			if prop.Secret {
+				delete(vm.DriverData, key)
+			}
+		}
+	}
+	return vm, nil
 }
 
 func (a *App) StartVM(driverID, name string) error {

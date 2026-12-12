@@ -1,8 +1,10 @@
+import { hostCapabilities, type HostPlatform } from './hostCapabilities'
 import type { InstalledRuntime, VMDetail, VMEndpoint, VMInfo, VMListItem } from '../types'
 
 // Guest family, driver capabilities and endpoint ordering.
 // Everything here is pure so node:test can load it (scripts/test-endpoints.mjs).
 
+const APPLE_VZ_DRIVER = 'builtin.driver.apple-vz'
 const BUILTIN_MACOS_DRIVER = 'builtin.driver.reims-macos'
 export const STAMBHA_DRIVER_ID = 'builtin.driver.stambha'
 export const STAMBHA_RUNTIME_KIND = 'stambha-hosted'
@@ -52,7 +54,13 @@ export function isHosted(caps: readonly string[] | null | undefined): boolean {
   return hasCap(caps, 'hosted')
 }
 
+/** Only the native Apple driver depends on the host's Nivfold probe. */
+export function driverRunnerReady(driverID?: string, host?: HostPlatform): boolean {
+  return driverID !== APPLE_VZ_DRIVER || hostCapabilities(host).runner === 'ready'
+}
+
 export interface VMFeatures {
+  runnerReady: boolean
   macos: boolean
   hosted: boolean
   snapshot: boolean
@@ -71,27 +79,29 @@ export interface VMFeatures {
  * What the UI may offer for a VM. macOS VMs keep every action they always had;
  * every other VM is gated strictly by its driver capabilities.
  */
-export function vmFeatures(vm?: { driver_id?: string; capabilities?: readonly string[] | null } | null): VMFeatures {
+export function vmFeatures(vm?: { driver_id?: string; capabilities?: readonly string[] | null; driver_data?: Record<string, unknown> } | null, host?: HostPlatform): VMFeatures {
   const caps = vm?.capabilities
   if (isMacOSDriver(vm?.driver_id)) {
     return {
-      macos: true, hosted: false, snapshot: true, clone: true, resize: true, affinity: true,
+      runnerReady: true, macos: true, hosted: false, snapshot: true, clone: true, resize: true, affinity: true,
       fullscreen: true, screenshot: true, sendText: true, suspend: true, window: true,
     }
   }
   const hosted = isHosted(caps)
+  const runnerReady = driverRunnerReady(vm?.driver_id, host)
+  const headless = vm?.driver_data?.headless_restore === true
   return {
-    macos: false,
+    runnerReady, macos: false,
     hosted,
     snapshot: hasCap(caps, 'snapshot'),
     clone: hasCap(caps, 'cow_clone'),
     resize: hasCap(caps, 'resize'),
     affinity: hasCap(caps, 'affinity') && !hosted,
-    fullscreen: !hosted,
-    screenshot: hasCap(caps, 'console') || (hasCap(caps, 'qmp') && !hosted),
+    fullscreen: !headless && !hosted,
+    screenshot: !headless && (hasCap(caps, 'console') || (hasCap(caps, 'qmp') && !hosted)),
     sendText: hasCap(caps, 'console') || (hasCap(caps, 'qmp') && !hosted),
     suspend: hasCap(caps, 'suspend'),
-    window: !hosted || hasCap(caps, 'window'),
+    window: runnerReady && !headless && (!hosted || hasCap(caps, 'window')),
   }
 }
 

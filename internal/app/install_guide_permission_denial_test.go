@@ -99,6 +99,7 @@ func newPermissionDenialGuideTestEnv(t *testing.T, vmName string, pid int, insta
 	var mgr *plugin.Manager
 	var err error
 	mgr, err = plugin.NewManager(plugin.ManagerOptions{
+		Secrets:     testSecretStore(),
 		DataRoot:    dataRoot,
 		HostVersion: "0.3.0",
 		HostHandlers: func(pluginID string) map[string]plugin.RPCRequestHandler {

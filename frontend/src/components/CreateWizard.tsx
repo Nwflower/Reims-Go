@@ -6,7 +6,7 @@ import type { ParsedAppError } from '../i18n'
 import { I18nKey, parseAppError, t } from '../i18n'
 import { AutoInstallDraftFields, defaultAutoInstallDraft, getAutoInstallFieldErrors, requiresAppleSLAConfirmation } from '../lib/autoInstallDraft'
 import { AUTO_RESOLUTION_OPTION, initialWizardManualResolution, resolveEffectiveWizardOpts, selectWizardResolution, switchWizardGraphics, toggleWizardBorderless } from '../lib/displayResolution'
-import { isMacOSDriver, STAMBHA_DRIVER_ID } from '../lib/endpoints'
+import { driverRunnerReady, isMacOSDriver, STAMBHA_DRIVER_ID } from '../lib/endpoints'
 import { FullscreenDisplayPreset, fullscreenDisplayPresets, resolveAutoDisplayPreset, windowDisplayPresets } from '../lib/format'
 import { defaultGuestDriver, restoreImageField } from '../lib/guestDrivers'
 import { findActiveInstallerTask, findRunningRestoreTask, taskStopAction, taskTitle } from '../lib/tasks'
@@ -71,6 +71,7 @@ export const CreateWizard: React.FC<Props> = ({
 
   const armImageTask = [...tasks].reverse().find((task) => task.installer_kind === 'arm-ipsw')
   const activeDriver = drivers.find((d) => d.id === driverID)
+  const runnerReady = driverRunnerReady(driverID, host)
   const legacyDriver = !!activeDriver && isMacOSDriver(activeDriver.id)
   const armInstall = driverID === STAMBHA_DRIVER_ID && activeDriver?.create_schema?.properties?.restore_ipsw
     ? armMode : undefined
@@ -320,6 +321,7 @@ export const CreateWizard: React.FC<Props> = ({
         onClose={onClose}
       >
         <div className="dialog-body v2-wiz-body">
+          {!runnerReady && !driverCreating && <div className="notice notice-warn" role="status">{tr('diagFindingNivfoldDesc')}</div>}
           {err && <div className="notice notice-error" role="alert">{err}</div>}
           {restoreTask && (
             <div role="status" className="hstack">
@@ -386,7 +388,7 @@ export const CreateWizard: React.FC<Props> = ({
             <Button
               variant="primary"
               busy={driverCreating}
-              disabled={!activeDriver || !opts.name.trim() || driverCreating || (!!restoreField && !restorePath.trim()) ||
+              disabled={!runnerReady || !activeDriver || !opts.name.trim() || driverCreating || (!!restoreField && !restorePath.trim()) ||
                 (armInstall === 'ipsw' && !String(driverOpts.restore_ipsw ?? '').trim())}
               onClick={() => void createWithDriver()}
             >

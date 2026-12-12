@@ -15,7 +15,9 @@ import { I18nKey, locText, t } from '../i18n'
 import type { LogLine } from '../lib/logs'
 import { pluginViewKey, type PluginViewRoute } from '../lib/pluginViewRouter'
 import type { PluginViewMeta } from '../lib/usePluginViews'
-import type { UpdatePhase } from '../lib/useAppUpdate'
+import type { UpdatePhase } from '../lib/updatePolicy'
+import { Button } from '../ui/controls'
+import { hostCapabilities } from '../lib/hostCapabilities'
 import type { VMIconChoice, VMIconsMap } from '../lib/vmIconPrefs'
 import { vmRefKey } from '../lib/vmRef'
 import type {
@@ -109,14 +111,14 @@ interface AppMainViewProps {
   onVMIconChange: (refKey: string, choice: VMIconChoice | undefined) => void
   onVMAction: (action: VMAction) => void
   onPluginCommand: (pluginID: string, command: string, title?: string) => void
-  onOpenSettings: () => void
+  onOpenSettings?: () => void
   onRetryDetail?: () => void
   onOpenAffinity: (target: { name: string; driverID: string }) => void
   onDeleteVM: (refKey: string) => void
   onCopy: (text: string) => Promise<void>
   onTypeText: (refKey: string, driverID: string, name: string, text: string) => void
   onAppUpdateChannel: (ch: 'stable' | 'alpha' | 'dev') => Promise<void>
-  onAppUpdate: (info: AppUpdateInfo | null) => void
+  onCheckUpdate: (force: boolean) => Promise<void>
   onDownloadUpdate: () => void
   onInstallUpdate: () => void
   onChannel: (alpha: boolean) => void
@@ -143,7 +145,7 @@ export const AppMainView: React.FC<AppMainViewProps> = (props) => {
     onOpenLogs, onPrimaryVM, onSidebarContextAction, onNewVM,
     onExportDiagnostics, onDisplayNameSaved, onVMIconChange, onVMAction,
     onPluginCommand, onOpenSettings, onRetryDetail, onOpenAffinity, onDeleteVM,
-    onCopy, onTypeText, onAppUpdateChannel, onAppUpdate,
+    onCopy, onTypeText, onAppUpdateChannel, onCheckUpdate,
     onDownloadUpdate, onInstallUpdate, onChannel, onInstallRuntime,
     onImportRuntime, onToast, onError,
   } = props
@@ -219,7 +221,7 @@ export const AppMainView: React.FC<AppMainViewProps> = (props) => {
             />
           ) : selected === OVERVIEW_ID ? (
             <VMOverviewPage
-              locale={locale}
+              host={state.host} locale={locale}
               vms={vms}
               transitions={state.transitions ?? {}}
               busyActions={busyActions}
@@ -244,6 +246,15 @@ export const AppMainView: React.FC<AppMainViewProps> = (props) => {
               onRefresh={onRefresh}
               onError={onError}
             />
+          ) : selectedVM?.state === 'driver_unavailable' ? (
+            <div className="page">
+              <h1>{displayNames[vmRefKey(selectedVM)] || selectedVM.name}</h1>
+              <div className="notice notice-warn" role="status">
+                <span>{tr('missingDriverHint', { id: selectedVM.driver_id ?? '—' })}</span>
+                <Button onClick={() => onSelect(PLUGINS_ID)}>{tr('sidebarPlugins')}</Button>
+                <Button onClick={() => void onRefresh(true)}>{tr('refresh')}</Button>
+              </div>
+            </div>
           ) : selectedVM ? (
             <>
               {renderVMTabs()}
@@ -273,6 +284,7 @@ export const AppMainView: React.FC<AppMainViewProps> = (props) => {
                 exportingDiagnostics={diagExporting}
                 onAction={onVMAction}
                 onPluginCommand={onPluginCommand}
+                onOpenHost={() => onSelect(HOST_ID)}
                 onSettings={onOpenSettings}
                 onRetryDetail={onRetryDetail}
                 onOpenAffinity={() => onOpenAffinity({ name: selectedVM.name, driverID: selectedVM.driver_id ?? '' })}
@@ -360,7 +372,8 @@ export const AppMainView: React.FC<AppMainViewProps> = (props) => {
                     appUpdateChannel={appUpdateChannel}
                     onAppUpdateChannel={onAppUpdateChannel}
                     appUpdate={updateInfo}
-                    onAppUpdate={onAppUpdate}
+                    onCheckUpdate={onCheckUpdate}
+                    updateMode={hostCapabilities(state.host).update}
                     updatePhase={updatePhase}
                     updateTask={updateTask}
                     installing={updateInstalling}

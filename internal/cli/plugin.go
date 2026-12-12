@@ -18,6 +18,8 @@ import (
 	"github.com/Nwflower/reims-go/internal/version"
 )
 
+var registerCLIGuest = guest.RegisterForHost
+
 func openCLIPluginManager(cfg *config.Config, safeMode bool) (*plugin.Manager, *driver.Router, error) {
 	if err := guest.MigrateFiles(cfg.DataRoot); err != nil {
 		return nil, nil, err
@@ -40,7 +42,7 @@ func openCLIPluginManager(cfg *config.Config, safeMode bool) (*plugin.Manager, *
 			},
 			Log: logf,
 		},
-		RegisterGuest:  guest.RegisterForHost,
+		RegisterGuest:  registerCLIGuest,
 		StrictRegister: true,
 	})
 	if err != nil {

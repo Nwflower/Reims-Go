@@ -21,6 +21,7 @@ import {
   primaryVMAccess,
   vmFeatures,
 } from '../lib/endpoints'
+import type { HostPlatform } from '../lib/hostCapabilities'
 import { formatMemory } from '../lib/format'
 import { vmRefKey } from '../lib/vmRef'
 import type { Locale, VMAction, VMBusyAction, VMListItem } from '../types'
@@ -54,6 +55,7 @@ function overviewEndpointLabel(locale: Locale, kind: string, action?: EndpointAc
 }
 
 interface CardProps {
+  host: HostPlatform
   locale: Locale
   vm: VMListItem
   state: string
@@ -68,6 +70,7 @@ interface CardProps {
 }
 
 const VMOverviewCard: React.FC<CardProps> = ({
+  host,
   locale,
   vm,
   state,
@@ -86,15 +89,18 @@ const VMOverviewCard: React.FC<CardProps> = ({
   const suspended = state === 'suspended'
   const transitioning = state === 'starting' || state === 'stopping' || state === 'suspending' || state === 'resuming'
   const vmBusy = !!busyAction
-  const features = vmFeatures(vm)
+  const features = vmFeatures(vm, host)
   const thumb = useVMThumbnail(vm.driver_id ?? '', vm.name, running, features.screenshot)
   const family = guestFamilyOf(vm)
   const access = running ? primaryVMAccess(features, vm.endpoints) : undefined
   const promotedEndpoint = access?.kind === 'endpoint' ? access.endpoint : undefined
 
-  const badgeTone = running ? 'badge-ok' : suspended ? 'badge-warn' : state === 'broken' ? 'badge-danger' : ''
+  const missingDriver = state === 'driver_unavailable'
+  const unavailable = state === 'broken' || missingDriver || !features.runnerReady
+  const badgeTone = running ? 'badge-ok' : suspended ? 'badge-warn' : unavailable ? 'badge-danger' : ''
   const [specs, setSpecs] = useState<{ cpus?: number; memory?: string } | null>(null)
   useEffect(() => {
+    if (missingDriver) { setSpecs(null); return }
     let live = true
     const req = isMacOSDriver(vm.driver_id)
       ? api.GetVMDetail(vm.name).then((d) => ({ cpus: d?.cpus, memory: d?.memory }))
@@ -103,7 +109,7 @@ const VMOverviewCard: React.FC<CardProps> = ({
       .then((res) => { if (live) setSpecs(res) })
       .catch((e) => console.warn('[overview] load VM specs failed:', vm.name, e))
     return () => { live = false }
-  }, [vm.driver_id, vm.name])
+  }, [vm.driver_id, vm.name, missingDriver])
 
   const specsParts: string[] = []
   if ((specs?.cpus ?? 0) > 0) specsParts.push(tr('cores', { n: specs?.cpus ?? 0 }))
@@ -119,12 +125,12 @@ const VMOverviewCard: React.FC<CardProps> = ({
       ? tr('resume')
       : transitioning
         ? tr(`state_${state}` as I18nKey)
-        : tr('start')
+        : tr(unavailable ? 'open' : 'start')
   const ctaIcon = running
     ? (promotedEndpoint ? endpointIcon(promotedEndpoint.kind, 14) : <AppWindow size={14} aria-hidden="true" />)
     : <Play size={13} aria-hidden="true" />
   const ctaDisabled = vmBusy || transitioning || (suspended && !canSuspend)
-  const onPrimaryClick = running && !access ? onOpen : onPrimary
+  const onPrimaryClick = unavailable || (running && !access) ? onOpen : onPrimary
 
   return (
     <article
@@ -166,8 +172,8 @@ const VMOverviewCard: React.FC<CardProps> = ({
         >
           {ctaLabel}
         </Button>
-        <ActionMenu locale={locale} label={tr('more')} small>
-          {stopped && (
+        {!missingDriver && <ActionMenu locale={locale} label={tr('more')} small>
+          {stopped && features.runnerReady && (
             <Menu.Item className="menu-item rg-p-menu-item" disabled={vmBusy} onSelect={() => onAction('start')}>
               <HostIcon name="start"><Play size={14} /></HostIcon> {tr('start')}
             </Menu.Item>
@@ -199,9 +205,9 @@ const VMOverviewCard: React.FC<CardProps> = ({
                   <HostIcon name="suspend"><Pause size={14} /></HostIcon> {tr('suspend')}
                 </Menu.Item>
               )}
-              <Menu.Item className="menu-item rg-p-menu-item" disabled={vmBusy} onSelect={() => onAction('restart')}>
+              {features.runnerReady && <Menu.Item className="menu-item rg-p-menu-item" disabled={vmBusy} onSelect={() => onAction('restart')}>
                 <HostIcon name="restart"><RotateCw size={14} /></HostIcon> {tr('restart')}
-              </Menu.Item>
+              </Menu.Item>}
               <Menu.Item className="menu-item rg-p-menu-item" disabled={vmBusy} onSelect={() => onAction('stop')}>
                 <HostIcon name="stop"><Square size={14} /></HostIcon> {tr('stop')}
               </Menu.Item>
@@ -209,7 +215,7 @@ const VMOverviewCard: React.FC<CardProps> = ({
           )}
           {features.macos && (
             <>
-              <Menu.Separator className="menu-sep" />
+              {(running || suspended || stopped) && <Menu.Separator className="menu-sep" />}
               {!suspended && !transitioning && (
                 <Menu.Item className="menu-item rg-p-menu-item" onSelect={() => onAction('settings')}>
                   <HostIcon name="settings"><Settings size={14} /></HostIcon> {tr('settingsEllipsis')}
@@ -220,17 +226,18 @@ const VMOverviewCard: React.FC<CardProps> = ({
               </Menu.Item>
             </>
           )}
-          <Menu.Separator className="menu-sep" />
+          {(features.macos || running || suspended || (stopped && features.runnerReady)) && <Menu.Separator className="menu-sep" />}
           <Menu.Item className="menu-item rg-p-menu-item danger" disabled={vmBusy || running || suspended || transitioning} onSelect={() => onAction('delete')}>
             <HostIcon name="delete"><Trash size={14} /></HostIcon> {tr('delete')}
           </Menu.Item>
-        </ActionMenu>
+        </ActionMenu>}
       </div>
     </article>
   )
 }
 
 interface Props {
+  host: HostPlatform
   locale: Locale
   vms: VMListItem[]
   transitions: Record<string, string>
@@ -248,6 +255,7 @@ interface Props {
 }
 
 export const VMOverviewPage: React.FC<Props> = ({
+  host,
   locale,
   vms,
   transitions,
@@ -301,7 +309,7 @@ export const VMOverviewPage: React.FC<Props> = ({
             <VMOverviewCard
               key={key}
               locale={locale}
-              vm={vm}
+              host={host} vm={vm}
               state={st}
               displayName={name}
               busyAction={busyActions[key]}

@@ -25,7 +25,7 @@ func newCloneSettingsEnv(t *testing.T) (*App, *plugin.Manager, driver.Driver) {
 	t.Helper()
 	cfg := config.Default()
 	cfg.DataRoot = t.TempDir()
-	mgr, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: cfg.DataRoot, HostVersion: "0.0.0"})
+	mgr, err := plugin.NewManager(plugin.ManagerOptions{Secrets: testSecretStore(), DataRoot: cfg.DataRoot, HostVersion: "0.0.0"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestCloneSecretFallsBackToAuthorizedSource(t *testing.T) {
 		t.Fatalf("clone should borrow the source password: %v", err)
 	}
 	if got != "secret-from-source" {
-		t.Fatalf("clone secret = %q, want the source value", got)
+		t.Fatal("clone did not receive the source secret")
 	}
 	if user := app.computerUseSSHUser(mgr, cloneSourceSettingPlugin, cloneVM); user != "macuser" {
 		t.Fatalf("clone SSH user = %q, want the source user", user)
@@ -126,7 +126,7 @@ func TestCloneSecretFallsBackToAuthorizedSource(t *testing.T) {
 	}
 	got, err = app.computerUseSecretSetting(mgr, cloneSourceSettingPlugin, cloneVM, "login_password")
 	if err != nil || got != "clone-own-password" {
-		t.Fatalf("clone own secret = %q (%v), want its own value", got, err)
+		t.Fatalf("clone did not receive its own secret: %v", err)
 	}
 	if user := app.computerUseSSHUser(mgr, cloneSourceSettingPlugin, cloneVM); user != "cloneuser" {
 		t.Fatalf("clone SSH user = %q, want its own value", user)

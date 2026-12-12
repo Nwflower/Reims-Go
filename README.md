@@ -131,6 +131,14 @@ node scripts/build-macos.mjs --runtime ../nivfold/.debug/runs/nivfold/nivfold
 .debug/runs/macos-client/reims-go
 ```
 
+Run `node scripts/build-macos.mjs` for the client alone. It verifies the ARM64 architecture, version and local code signature and leaves any existing runner in place. Use only trusted Nivfold builds. Refresh the host view after installing one. Mac updates are manual. The app links to official release notes and offers a download only for a matching ARM64 Mac asset.
+
+Run `node scripts/test.mjs ci` for frontend, Go, Darwin filesystem and simulated driver tests. Set `REIMS_TEST_KEYCHAIN=1` to include a temporary, randomly named Keychain entry that the test removes. With a runner installed, `node scripts/test.mjs applevz .debug/runs/macos-client/nivfold` checks the signature, protocol and empty inventory without starting a VM.
+
+Windows retains the existing DPAPI format. Mac encrypts plugin secrets with AES-256-GCM under a persistent per-user Keychain key. Authentication binds the format, plugin, VM scope and setting. Older clients cannot decrypt this format. Moving the data folder does not transfer the key. Restore the original account and key to access existing credentials. A failed authorization or decryption prevents replacement.
+
+Migration checks source changes and verifies copied attributes, including quarantine and symlink metadata. macOS manages destination provenance. Unsupported metadata such as ACLs and resource forks or a destination unable to preserve sparse disks stops migration with the source intact.
+
 In New VM, download the compatible macOS restore image offered by Apple for the current host, or choose an existing local `.ipsw`. The Images page can also download and manage cached images. Transfer only starts when you click Download, and downloaded images can be reused. Creation installs macOS onto a new virtual disk. When it finishes, start the VM and complete Setup Assistant manually in the separate guest window. CLI creation takes the absolute path to a local restore image:
 
 ```sh

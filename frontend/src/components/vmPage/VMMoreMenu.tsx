@@ -104,12 +104,13 @@ interface MoreMenuProps {
     sendText: boolean
     screenshot: boolean
     clone: boolean
+    runnerReady: boolean
     affinity: boolean
   }
   toolbarMenus: NonNullable<PluginUIContributions['menus']>
   onCloseFocus: () => boolean
   onStartRename: () => void
-  onSettings: () => void
+  onSettings?: () => void
   onOpenAffinity: () => void
   onViewLogs: () => void
   onDelete: () => void
@@ -164,9 +165,9 @@ export const VMMoreMenu: React.FC<MoreMenuProps> = ({
               {fullscreenHotkey && <kbd className="menu-shortcut">{fullscreenHotkey}</kbd>}
             </Menu.Item>
           )}
-          <Menu.Item className="menu-item rg-p-menu-item" disabled={busy} onSelect={() => onAction('restart')}>
+          {features.runnerReady && <Menu.Item className="menu-item rg-p-menu-item" disabled={busy} onSelect={() => onAction('restart')}>
             <HostIcon name="restart"><RotateCw size={14} /></HostIcon> {tr('restart')}
-          </Menu.Item>
+          </Menu.Item>}
           {features.sendText && (
             <>
               <Menu.Item className="menu-item rg-p-menu-item" disabled={busy} onSelect={() => onAction('sendText')}>
@@ -182,12 +183,12 @@ export const VMMoreMenu: React.FC<MoreMenuProps> = ({
               <HostIcon name="screenshot"><Camera size={14} /></HostIcon> {tr('copyScreenshot')}
             </Menu.Item>
           )}
-          <Menu.Separator className="menu-sep" />
+          {features.runnerReady && <Menu.Separator className="menu-sep" />}
         </>
       )}
-      {isMacOSDriver && (
-        <Menu.Item className="menu-item rg-p-menu-item" disabled={!detail || detailStale || suspended || transitioning} onSelect={onSettings}>
-          <Settings size={14} /> {tr('inspectorAdvancedEntry')}
+      {onSettings && (
+        <Menu.Item className="menu-item rg-p-menu-item" disabled={(isMacOSDriver && (!detail || detailStale)) || suspended || transitioning} onSelect={onSettings}>
+          <Settings size={14} /> {tr(isMacOSDriver ? 'inspectorAdvancedEntry' : 'settingsEllipsis')}
         </Menu.Item>
       )}
       {detail && (
@@ -206,9 +207,6 @@ export const VMMoreMenu: React.FC<MoreMenuProps> = ({
               </Menu.Item>
             </>
           )}
-          <Menu.Item className="menu-item rg-p-menu-item" onSelect={onOpenAffinity}>
-            <Cpu size={14} /> {tr('affinityMenu')}
-          </Menu.Item>
         </>
       )}
       {!isMacOSDriver && features.clone && (
@@ -216,7 +214,7 @@ export const VMMoreMenu: React.FC<MoreMenuProps> = ({
           <HostIcon name="clone"><CopyPlus size={14} /></HostIcon> {tr('cloneVM')}
         </Menu.Item>
       )}
-      {!isMacOSDriver && features.affinity && (
+      {features.affinity && (
         <Menu.Item className="menu-item rg-p-menu-item" onSelect={onOpenAffinity}>
           <Cpu size={14} /> {tr('affinityMenu')}
         </Menu.Item>

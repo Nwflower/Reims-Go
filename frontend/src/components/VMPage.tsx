@@ -47,6 +47,8 @@ import { GuestArt, hasGuestArt } from './GuestIcon'
 import { CustomVMIconsBadge, IconCustomizerPopover } from './IconCustomizerPopover'
 import { ConnectionSection } from './vmPage/connections'
 import { endpointIcon, EndpointSection, useEndpointActions } from './vmPage/endpoints'
+import { hostCapabilities } from '../lib/hostCapabilities'
+import { shortcut, isShortcut } from '../lib/shortcuts'
 import { useHostDNS } from './vmPage/hostDNS'
 import { InstallCard } from './vmPage/installCard'
 import { VMNotices } from './vmPage/notices'
@@ -60,7 +62,7 @@ import { ShutdownButton, VMMoreMenu } from './vmPage/VMMoreMenu'
 
 const VMInspector = lazy(() => import('./vmPage/VMInspector').then((m) => ({ default: m.VMInspector })))
 
-const PRIMARY_SHORTCUT = 'Ctrl+Enter'
+const PRIMARY_SHORTCUT = shortcut('Enter')
 const noop = () => {}
 
 interface Props {
@@ -89,6 +91,7 @@ interface Props {
   exportingDiagnostics?: boolean
   onAction?: (action: VMAction) => void
   onPluginCommand?: (pluginID: string, command: string, title: string) => void
+  onOpenHost: () => void
   onSettings?: () => void
   onRetryDetail?: () => void
   onOpenAffinity?: () => void
@@ -139,7 +142,8 @@ export const VMPage: React.FC<Props> = ({
   exportingDiagnostics = false,
   onAction = noop,
   onPluginCommand = noop,
-  onSettings = noop,
+  onSettings,
+  onOpenHost,
   onRetryDetail = noop,
   onOpenAffinity = noop,
   onDelete = noop,
@@ -198,7 +202,7 @@ export const VMPage: React.FC<Props> = ({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || e.key.toLowerCase() !== 'i') return
+      if (!isShortcut(e) || e.key.toLowerCase() !== 'i') return
       if (hasVisibleDialog()) return
       e.preventDefault()
       toggleInspector()
@@ -223,8 +227,12 @@ export const VMPage: React.FC<Props> = ({
   const headlessRestore = vmInfo?.driver_data?.headless_restore === true
   const installStage = vmInfo?.driver_data?.install_stage
   const installingARM = installStage === 'restoring' || installStage === 'first_boot' || installStage === 'setup_assistant'
-  const available = vmFeatures({ driver_id: driverID, capabilities: vmInfo?.capabilities })
-  const features = headlessRestore ? { ...available, fullscreen: false, screenshot: false } : available
+  const available = vmFeatures(vmInfo ?? { driver_id: driverID }, host)
+  const caps = hostCapabilities(host)
+  const features = {
+    ...available,
+    affinity: available.affinity && caps.cpu_affinity,
+  }
   const guestFamily = guestFamilyOf({ driver_id: driverID, guest_os: vmInfo?.guest_os })
   const guestArt = !isMacOSDriver && hasGuestArt(guestFamily)
   const phase = vmInfo?.phase
@@ -271,7 +279,7 @@ export const VMPage: React.FC<Props> = ({
 
   let primary: React.ReactNode = null
   let secondary: React.ReactNode = null
-  if (state === 'stopped') {
+  if (state === 'stopped' && features.runnerReady) {
     primary = (
       <Tip label={tr('start')} shortcut={PRIMARY_SHORTCUT}>
         <Button variant="primary" icon={<Play size={14} aria-hidden="true" />} busy={busyAction === 'start'} disabled={busy} onClick={() => onAction('start')}>
@@ -360,13 +368,12 @@ export const VMPage: React.FC<Props> = ({
     <TechInfo locale={locale} name={name} driverID={driverID} detail={detail} vmInfo={vmInfo} onCopy={onCopy} />
   )
 
-  const snapshotsContent = (
-    <SnapshotSection
+  const snapshotsContent = showSnapshots && (
+    <SnapshotSection key={vmKey}
       locale={locale}
       driverID={driverID}
       name={name}
       state={state}
-      shown={showSnapshots}
       locked={running || suspended || transitioning}
       onToast={onToast}
       onError={onError}
@@ -459,7 +466,7 @@ export const VMPage: React.FC<Props> = ({
             <IconButton
               className={`vm-insp-toggle-btn${inspectorCollapsed ? ' is-visible' : ''}`}
               label={tr('inspectorToggle')}
-              shortcut="Ctrl+I"
+              shortcut={shortcut('I')}
               aria-expanded={drawerOpen}
               icon={<SlidersHorizontal size={14} aria-hidden="true" />}
               onClick={toggleInspector}
@@ -572,6 +579,13 @@ export const VMPage: React.FC<Props> = ({
           </div>
         )}
 
+        {!features.runnerReady && (
+          <div className="notice notice-warn" role="status">
+            <span>{tr('diagFindingNivfoldDesc')}</span>
+            <Button onClick={onOpenHost}>{tr('hostHealthTitle')}</Button>
+          </div>
+        )}
+
         <VMNotices
           vmInfo={vmInfo}
           onViewLogs={onViewLogs}
@@ -607,13 +621,13 @@ export const VMPage: React.FC<Props> = ({
           />
         )}
 
-        {!isMacOSDriver && (
+        {!isMacOSDriver && !!vmInfo?.endpoints?.length && (
           <div className="vm-stage-conn">
             <EndpointSection locale={locale} endpoints={vmInfo?.endpoints} promotedEndpoint={promotedEndpoint} state={endpoints} />
           </div>
         )}
 
-        {running && isMacOSDriver && (
+        {running && isMacOSDriver && caps.windows_runtime && (
           <div className="vm-shortcut-foot" aria-hidden="true">
             <span className="vm-shortcut-item">
               <kbd className="vm-shortcut-kbd">Ctrl+Alt+Win</kbd>
@@ -696,7 +710,7 @@ export const VMPage: React.FC<Props> = ({
           onCopy={onCopy}
           onTypeText={onTypeText}
           onTogglePreventSleep={onTogglePreventSleep}
-          onOpenAdvancedSettings={onSettings}
+          onOpenAdvancedSettings={onSettings ?? noop}
           onRetryDetail={onRetryDetail}
           onSaved={onSavedConfig}
           onRestart={() => onAction('restart')}

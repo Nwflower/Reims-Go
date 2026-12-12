@@ -13,8 +13,10 @@ import (
 
 // BackupRead/BackupWrite include NTFS named streams and sparse extents.
 // Ordinary access checks apply; ownership and ACLs inherit from the new folder.
-func migrationReader(file *os.File) io.ReadCloser  { return winio.NewBackupFileReader(file, false) }
-func migrationWriter(file *os.File) io.WriteCloser { return winio.NewBackupFileWriter(file, false) }
+func migrationReader(file *os.File) io.ReadCloser { return winio.NewBackupFileReader(file, false) }
+func migrationWriter(file *os.File, _ os.FileInfo) io.WriteCloser {
+	return winio.NewBackupFileWriter(file, false)
+}
 
 func checkMigrationDestination(stage *os.Root, files []migrationFile) error {
 	for _, file := range files {

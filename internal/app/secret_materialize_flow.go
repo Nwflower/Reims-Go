@@ -50,11 +50,9 @@ func (a *App) secretHostHandlers(mgr *plugin.Manager, pluginID string) map[strin
 	broker := mgr.Broker()
 	source := func(pid, vmKey, setting string) (string, error) {
 		value, err := mgr.SecretSetting(pid, vmKey, setting)
-		if err != nil {
+		if errors.Is(err, plugin.ErrSecretEmpty) {
 			// A secret declared at app scope serves every VM.
-			if appValue, appErr := mgr.SecretSetting(pid, "", setting); appErr == nil {
-				return appValue, nil
-			}
+			return mgr.SecretSetting(pid, "", setting)
 		}
 		return value, err
 	}

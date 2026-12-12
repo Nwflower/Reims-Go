@@ -498,7 +498,7 @@ func TestStaleDenialAndLateConfirmEnqueueCannotAffectNewGeneration(t *testing.T)
 // manager closed and rejecting any later stale SetSettings writes.
 func TestManagerCloseWipesTempSecretBeforeFencingStateWrites(t *testing.T) {
 	root := t.TempDir()
-	mgr1, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: root, HostVersion: "0.3.0"})
+	mgr1, err := plugin.NewManager(plugin.ManagerOptions{Secrets: testSecretStore(), DataRoot: root, HostVersion: "0.3.0"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -550,7 +550,7 @@ func TestManagerCloseWipesTempSecretBeforeFencingStateWrites(t *testing.T) {
 	}
 	defer mgr2.Close()
 	if got := mgr2.GetSettings(pid, vmKeyStr, false)["account_password"]; got != "" && got != nil {
-		t.Fatalf("temporary password survived Manager.Close reload: got %v, want empty", got)
+		t.Fatal("temporary password survived Manager.Close reload")
 	}
 	if err := mgr1.SetSettings(pid, vmKeyStr, map[string]any{"account_password": "stale"}); !errors.Is(err, plugin.ErrManagerClosed) {
 		t.Fatalf("post-Close mgr1.SetSettings err = %v, want ErrManagerClosed", err)

@@ -21,7 +21,24 @@ if (input.length !== 0 && (input.length !== 2 || input[0] !== '--runtime')) {
 }
 const external = input.length ? path.resolve(input[1]) : null
 const directory = temps.create('build-macos', process.pid)
-const env = { ...process.env, TMPDIR: directory, GOTMPDIR: directory, GOCACHE: goCache, CGO_ENABLED: '1' }
+const env = {
+  ...process.env, TMPDIR: directory, GOTMPDIR: directory, GOCACHE: goCache,
+  CGO_ENABLED: '1', GOOS: 'darwin', GOARCH: 'arm64',
+  REIMS_GO_DATA_ROOT: path.join(directory, 'data'), REIMS_GO_LOCATION_FILE: path.join(directory, 'location.json'),
+  REIMS_GO_FIRST_RUN: '', REIMS_CTL_CONFIG_DIR: path.join(directory, 'ctl-config'),
+  REIMS_CTL_DATA_DIR: path.join(directory, 'ctl-data'),
+}
+const read = (command, args) => execFileSync(command, args, { cwd: REPO_ROOT, env, encoding: 'utf8', timeout: 30000 }).trim()
+
+function verifyClient(client) {
+  const arch = read('lipo', ['-archs', client])
+  if (arch !== 'arm64') throw new Error(`Expected ARM64 client, found ${arch}`)
+  run('codesign', ['--verify', '--strict', '--verbose=2', client])
+  const version = fs.readFileSync(path.join(REPO_ROOT, 'internal/version/version.go'), 'utf8').match(/var Version = "(v[^"]+)"/)?.[1]
+  const actual = read(client, ['version'])
+  if (!version || actual !== `reims-go ${version}`) throw new Error(`Unexpected version: ${actual}, expected ${version}`)
+  console.log(`Verified ${actual} (${arch})`)
+}
 const run = (command, args) => execFileSync(command, args, { cwd: REPO_ROOT, env, stdio: 'inherit' })
 
 function stageRuntime(source) {
@@ -30,7 +47,7 @@ function stageRuntime(source) {
   fs.accessSync(staged, fs.constants.X_OK)
   run('codesign', ['--verify', '--strict', staged])
   const report = JSON.parse(execFileSync(staged, ['probe'], { cwd: REPO_ROOT, env, timeout: 5000, encoding: 'utf8' }))
-  if (report.runtime !== 'nivfold' || report.protocol_version !== 1 || report.supported !== true) {
+  if (report.runtime !== 'nivfold' || report.protocol_version !== 1 || report.supported !== true || report.entitled !== true) {
     throw new Error('expected a compatible Nivfold runtime (protocol 1)')
   }
   return staged
@@ -38,11 +55,16 @@ function stageRuntime(source) {
 
 try {
   for (const dir of [output, goCache]) fs.mkdirSync(dir, { recursive: true })
+  for (const [tool, args] of [['go', ['version']], ['pnpm', ['--version']], ['xcrun', ['--find', 'clang']]]) {
+    try { console.log(tool, read(tool, args)) }
+    catch (err) { throw new Error(`Check ${tool} and the Xcode command line tools: ${err.message}`) }
+  }
   const helper = external ? stageRuntime(external) : null
   run('pnpm', ['--dir', 'frontend', '--store-dir', cachePath(root, 'pnpm-store'), 'install', '--frozen-lockfile'])
   run('pnpm', ['--dir', 'frontend', 'run', 'build'])
   const client = path.join(directory, 'reims-go')
   run('go', ['build', '-trimpath', '-tags', 'desktop,production', '-o', client, '.'])
+  verifyClient(client)
   if (helper) fs.renameSync(helper, path.join(output, 'nivfold'))
   fs.renameSync(client, path.join(output, 'reims-go'))
   temps.close(directory)

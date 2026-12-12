@@ -126,6 +126,24 @@ func TestHostUIConfirmCannotSpoofProtectedPhasePromptOrCrossPhase(t *testing.T) 
 	if err := a.authorizeProtectedPhase(context.Background(), mgr, pid, vm, driver.PhaseRecovery, false, false); err == nil || !strings.Contains(err.Error(), "confirmation_required") {
 		t.Fatalf("installer grant must not authorize recovery phase; got err=%v", err)
 	}
+	waitForPhaseDecision(t, a, pid, vm.Ref().Key())
+}
+
+// The non-blocking confirmation returns before its audit log is flushed.
+// Wait for the worker's deferred removal before tearing down the temp root.
+func waitForPhaseDecision(t *testing.T, a *App, pid, key string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		a.confirm.mu.Lock()
+		pending := a.confirm.protectedPhaseInFlight[phaseGrantKey{pluginID: pid, vmKey: key}]
+		a.confirm.mu.Unlock()
+		if pending == 0 {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("confirmation did not finish")
 }
 
 func TestControlAutoInstallRejectsMissingDataRootAndRequiresConfirmForResume(t *testing.T) {
@@ -268,17 +286,7 @@ func TestVMRestartAndFinishInstallEnforceTakeoverAndProtectedPhase(t *testing.T)
 		t.Fatalf("expected confirmation_required on host/vm.restart in installer phase, got %v", err)
 	}
 	<-prompted
-	// Wait for the async denial goroutine to settle before step 2.
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		a.confirm.mu.Lock()
-		inFlight := a.confirm.protectedPhaseInFlight[phaseGrantKey{pluginID: pid, vmKey: vm.Ref().Key()}]
-		a.confirm.mu.Unlock()
-		if inFlight == 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitForPhaseDecision(t, a, pid, vm.Ref().Key())
 
 	// 2. While host-paused/taken over, both restart and finishInstall must be blocked.
 	a.grantEphemeralVMAccess(pid, vm.Ref().Key())

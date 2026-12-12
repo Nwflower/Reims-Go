@@ -4,6 +4,7 @@ import { formatBytes, sshCommand } from '../../lib/format'
 import type { DiskCache, HostReport, Locale, SetOpts, VMDetail, VMStats } from '../../types'
 import { NumberField, Segmented, SetGroup, SetRow, SetValue, Switch } from '../../ui/settings'
 import { VMNetworkSettings } from '../VMNetworkSettings'
+import { hostCapabilities } from '../../lib/hostCapabilities'
 import { DefenderExclusionRow, DiskMaintenanceRows, useDiskMaintenance } from './disk'
 import { DiskCacheRow } from './diskCache'
 import { useVMPluginSettings, VMPluginGroup } from './plugins'
@@ -136,7 +137,7 @@ export const StorageSettingsPane: React.FC<StoragePaneProps> = ({
           onChange={(disk_cache) => set({ disk_cache })}
         />
         <DiskMaintenanceRows locale={locale} running={running} state={disk} onCopy={onCopy} />
-        {host.defender_realtime_active && (
+        {hostCapabilities(host).defender && host.defender_realtime_active && (
           <DefenderExclusionRow locale={locale} dataRoot={host.data_root} onCopy={onCopy} onError={setErr} />
         )}
       </SetGroup>

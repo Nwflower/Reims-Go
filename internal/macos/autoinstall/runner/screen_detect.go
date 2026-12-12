@@ -189,7 +189,7 @@ func looksLikeMacOSLockClockHeader(menuText, titleText, bodyText string) bool {
 // skipped by REIMSPROV, including Sonoma/Sequoia/Tahoe's bottom-anchored login
 // pill in login_band and large centered date+clock header in title_band) and
 // returns an optional click point, whether the match has explicit password/user
-// confidence (safe for DPAPI password injection), and whether a login screen
+// confidence (safe for host password injection), and whether a login screen
 // was detected.
 func (r *Runner) detectLoginScreen(menuScan, titleScan, bodyScan, modalScan, loginScan vision.ROIScan) (image.Point, bool, bool) {
 	if isRecoveryOrTerminalScreen(menuScan.Text, titleScan.Text, bodyScan.Text) {

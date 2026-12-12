@@ -19,8 +19,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/Nwflower/reims-go/pkg/atomicfile"
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/pkg/atomicfile"
 )
 
 func TestNativeDriverLifecycle(t *testing.T) {
@@ -78,6 +78,15 @@ func TestNativeDriverLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := driver.StartRequest{Ref: driver.NewVMRef(ID, "Tahoe")}
+	if err := os.WriteFile(vm.path(machineDirectory, "requirements.json"), []byte(`{"version":1,"minimum_cpu_count":8,"minimum_memory_mib":8192}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Start(ctx, start); err == nil || !strings.Contains(err.Error(), "vCPUs") {
+		t.Fatalf("start ignored changed guest minimum: %v", err)
+	}
+	if err := os.Remove(vm.path(machineDirectory, "requirements.json")); err != nil {
+		t.Fatal(err)
+	}
 	defer func() { _ = d.Stop(context.Background(), "Tahoe", true, nil, nil) }()
 	startCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -337,7 +346,7 @@ func newTestDriver(t *testing.T) (*Driver, string) {
 	if err := os.WriteFile(restore, []byte("not an Apple image"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return New(Options{DataRoot: func() string { return filepath.Join(dir, "data") }, RunnerPath: path}), restore
+	return New(Options{DataRoot: func() string { return filepath.Join(dir, "data") }, RunnerPath: path, verify: func(context.Context, string) error { return nil }}), restore
 }
 
 func until(t *testing.T, ready func() bool) {

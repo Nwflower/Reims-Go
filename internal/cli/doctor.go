@@ -21,17 +21,7 @@ func cmdDoctor(cfg *config.Config, loc i18n.Locale, root dataroot.Status, args [
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	snap := hostsvc.InspectDoctor(context.Background(), cfg, root, func(ctx context.Context) *host.AppleVirtualizationStatus {
-		native, err := nativeVirtualizationStatus(ctx)
-		if !native {
-			return nil
-		}
-		st := &host.AppleVirtualizationStatus{Ready: err == nil}
-		if err != nil {
-			st.Detail = i18n.FormatCLIError(loc, err)
-		}
-		return st
-	})
+	snap := hostsvc.InspectDoctor(context.Background(), cfg, root, nativeVirtualizationStatus)
 	rep := snap.Host
 	active := snap.ActiveRuntime
 
@@ -68,7 +58,7 @@ func cmdDoctor(cfg *config.Config, loc i18n.Locale, root dataroot.Status, args [
 		fmt.Fprintln(os.Stderr, i18n.FormatCLIError(loc, err))
 	}
 
-	if rep.AppleVirtualization == nil {
+	if rep.Capabilities.Provider == host.ProviderWHPX {
 		whpxKey := "doctor.whpx.unsupported"
 		switch rep.WHPX {
 		case host.WHPXReady:
@@ -84,9 +74,9 @@ func cmdDoctor(cfg *config.Config, loc i18n.Locale, root dataroot.Status, args [
 	}
 
 	printDoctorVulkan(loc, rep)
-	if active == nil {
+	if active == nil && rep.Capabilities.WindowsRuntime {
 		fmt.Printf("%-36s: %s\n", i18n.T(loc, "doctor.runtime"), i18n.T(loc, "doctor.runtime.none"))
-	} else {
+	} else if active != nil && rep.Capabilities.WindowsRuntime {
 		fmt.Printf("%-36s: %s\n", i18n.T(loc, "doctor.runtime"), i18n.T(loc, "doctor.runtime.active", active.Commit, active.Dir))
 	}
 	if len(rep.DeepBackingChains) > 0 {
@@ -126,7 +116,7 @@ func lpeLogicalCPUs(rep host.Report) []int {
 }
 
 func printDoctorVulkan(loc i18n.Locale, rep host.Report) {
-	if rep.AppleVirtualization != nil && rep.VulkanProbeError == "" && len(rep.GPUs) == 0 {
+	if !rep.Capabilities.Vulkan {
 		return // The native host does not use or probe Vulkan.
 	}
 	if rep.VulkanProbeError != "" {

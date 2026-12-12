@@ -108,6 +108,8 @@ func TestUserHUDPauseAndResumeFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.PauseByUser("user_paused")
+	// Force the interleaving where preflight reports progress after Pause.
+	r.setState(context.Background(), "", StatusRunning, "preflight", "")
 	if st := r.Status(); st.Status != StatusPausedForUser || st.PauseReason != "user_paused" {
 		t.Fatalf("expected immediate paused_for_user status, got %+v", st)
 	}

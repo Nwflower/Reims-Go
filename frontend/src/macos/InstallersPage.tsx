@@ -5,7 +5,7 @@ import '../i18n/domains/wizard.gen'
 import { WordmarkLoader } from '../components/WordmarkLoader'
 import { I18nKey, parseAppError, t } from '../i18n'
 import { macOSMajor } from './macosRelease'
-import { isAppleSilicon } from '../lib/guestDrivers'
+import { hostCapabilities } from '../lib/hostCapabilities'
 import { matchesRestoreImage, restoreImagePathMissing } from '../lib/restoreImages'
 import {
   ActiveInstallerMatch,
@@ -95,7 +95,7 @@ export const InstallersPage: React.FC<Props> = ({
     setExpandedGroups((prev) => ({ ...prev, [key]: !prev[key] }))
   }
 
-  const releaseKind = isAppleSilicon(host) ? 'ipsw' : 'offline'
+  const releaseKind = hostCapabilities(host).provider === 'apple_vz' ? 'ipsw' : 'offline'
   const installerTasks = tasks.filter((task) => isInstallerTask(task) && (releaseKind === 'ipsw') === (taskInstallerKind(task) === 'ipsw'))
   const activeInstallerTasks = installerTasks.filter(isActiveInstallerTask)
   const installerTasksSig = installerTasks
@@ -245,7 +245,7 @@ export const InstallersPage: React.FC<Props> = ({
   }
 
   const matchedTaskIDs = new Set<string>()
-  const armHost = host.os === 'windows' && host.arch === 'amd64'
+  const armHost = hostCapabilities(host).hosted_ipsw
   const armImage = armHost && cached?.find((item) => item.kind === 'ipsw' && !item.partial && item.path)
   const pickARMImage = async () => {
     try {

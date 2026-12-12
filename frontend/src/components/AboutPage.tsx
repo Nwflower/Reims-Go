@@ -9,7 +9,8 @@ import { Modal } from '../ui/dialog'
 import { Segmented } from '../ui/settings'
 import { api } from '../wails'
 import { REPO_URL, siteURL } from '../lib/titleMenu'
-import type { UpdatePhase } from '../lib/useAppUpdate'
+import type { UpdatePhase } from '../lib/updatePolicy'
+import type { UpdateMode } from '../lib/hostCapabilities'
 import { BrandMark } from '../ui/themeVisuals'
 
 const DISCORD_INVITE_URL = 'https://discord.gg/Tj682rW5rS'
@@ -25,7 +26,8 @@ interface Props {
   onAppUpdateChannel: (channel: AppUpdateChannel) => Promise<void> | void
   /** Latest update check, shared with the sidebar's update button. */
   appUpdate: AppUpdateInfo | null
-  onAppUpdate: (info: AppUpdateInfo) => void
+  onCheckUpdate: (force: boolean) => Promise<void>
+  updateMode: UpdateMode
   updatePhase: UpdatePhase
   updateTask: Task | null
   /** The swap has started and the app is about to restart. */
@@ -40,7 +42,7 @@ interface Props {
 
 /** About page: version and updates, project links and community channels. */
 export const AboutPage: React.FC<Props> = ({
-  locale, appVersion, appUpdateChannel, onAppUpdateChannel, appUpdate, onAppUpdate, updatePhase, updateTask, installing,
+  locale, appVersion, appUpdateChannel, onAppUpdateChannel, appUpdate, onCheckUpdate, updateMode, updatePhase, updateTask, installing,
   onDownloadUpdate, onCancelUpdate, onInstallUpdate, onCopy, onError, embedded = false,
 }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
@@ -86,7 +88,7 @@ export const AboutPage: React.FC<Props> = ({
     setCheckingUpdate(true)
     setUpdateErr('')
     try {
-      onAppUpdate(await api.CheckAppUpdate(force))
+      await onCheckUpdate(force)
     } catch (e) {
       setUpdateErr(String(e).replace(/^Error:\s*/, ''))
     } finally {
@@ -96,7 +98,7 @@ export const AboutPage: React.FC<Props> = ({
 
   useEffect(() => {
     mountedRef.current = true
-    if (!appUpdate) void runUpdateCheck(false)
+    if (updateMode !== 'unavailable' && !appUpdate) void runUpdateCheck(false)
     let cancelled = false
     api.CanOpenQQGroup()
       .then((ok) => { if (!cancelled) setQQInstalled(!!ok) })
@@ -141,7 +143,7 @@ export const AboutPage: React.FC<Props> = ({
     }
   }
 
-  const visibleUpdate = appUpdate && (!appUpdate.channel || appUpdate.channel === appUpdateChannel) ? appUpdate : null
+  const visibleUpdate = appUpdate
   const visiblePhase: UpdatePhase = visibleUpdate ? updatePhase : 'none'
   const version = appVersion ?? visibleUpdate?.current ?? ''
   const pct = updateTask && updateTask.percent >= 0 ? Math.round(updateTask.percent) : null
@@ -166,13 +168,18 @@ export const AboutPage: React.FC<Props> = ({
   } else if (visiblePhase === 'failed') {
     updateSub = <div className="row-sub warn-text" title={updateTask?.error}>{tr('updateFailedSub')}</div>
   } else if (visibleUpdate?.has_update) {
-    updateSub = <div className="row-sub">{tr(updateAvailableKey, { v: visibleUpdate.latest })}</div>
+    updateSub = <div className="row-sub">
+      {tr(updateAvailableKey, { v: visibleUpdate.latest })}
+      {visiblePhase === 'manual' && !visibleUpdate.download_url && ' · ' + tr('updateNoMacAsset')}
+    </div>
   } else if (updateErr) {
     updateSub = <div className="row-sub" title={updateErr}>{tr('appUpdateLookupFailed')}</div>
   }
 
   let updateAction: React.ReactNode
-  if (visiblePhase === 'downloading') {
+  if (visiblePhase === 'manual') {
+    updateAction = visibleUpdate?.download_url && <Button variant="primary" icon={<ExternalLink size={14} aria-hidden="true" />} onClick={onDownloadUpdate}>{tr('updateDownload')}</Button>
+  } else if (visiblePhase === 'downloading') {
     updateAction = <Button onClick={onCancelUpdate}>{tr('updateCancel')}</Button>
   } else if (visiblePhase === 'ready') {
     updateAction = <Button variant="primary" busy={installing} onClick={onInstallUpdate}>{tr('updateRestart')}</Button>
@@ -193,11 +200,11 @@ export const AboutPage: React.FC<Props> = ({
             <h1>Reims-Go</h1>
             {version && <span className="badge rg-p-badge mono v2-about-ver-pill">{version}</span>}
           </div>
-          <p>{tr('aboutTagline')}</p>
+          <p>{tr(updateMode === 'manual' ? 'aboutMacTagline' : 'aboutTagline')}</p>
         </div>
       </header>
 
-      <section className="section">
+      {updateMode !== 'unavailable' && <section className="section">
         <div className="list v2-about-list">
           <div className="row">
             <div className="row-main">
@@ -222,7 +229,7 @@ export const AboutPage: React.FC<Props> = ({
             <div className="row-main">
               <div className="row-title">{tr('appUpdateChannelTitle')}</div>
               <div className="row-sub">
-                {appUpdateChannel === 'stable'
+                {updateMode === 'manual' ? tr('manualUpdateSub') : appUpdateChannel === 'stable'
                   ? tr('appUpdateChannelSubStable')
                   : tr('appUpdateChannelSubKeepOld', {
                       channel: appUpdateChannel === 'dev' ? tr('appUpdateChannelDev') : tr('appUpdateChannelAlpha'),
@@ -243,7 +250,7 @@ export const AboutPage: React.FC<Props> = ({
             </div>
           </div>
         </div>
-      </section>
+      </section>}
 
       <section className="section">
         <div className="section-title">{tr('aboutCommunity')}</div>

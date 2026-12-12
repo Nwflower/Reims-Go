@@ -16,7 +16,7 @@ import '../i18n/domains/wizard.gen'
 import { I18nKey, t } from '../i18n'
 import { hasStambhaRuntime, STAMBHA_RUNTIME_KIND } from '../lib/endpoints'
 import { formatBytes, gpuCompatHint, gpuKey, gpuMetaLine, sameGPU } from '../lib/format'
-import { isAppleSilicon } from '../lib/guestDrivers'
+import { hostCapabilities } from '../lib/hostCapabilities'
 import { getHostAdviceFlags } from '../lib/hostAdvice'
 import { describeHostWHPX, hasHypervisorBlockingWork } from '../lib/hypervisor'
 import { isDefaultRuntime, runtimePackages, sameRuntimeId } from '../lib/runtimeStatus'
@@ -82,13 +82,27 @@ export const HostView: React.FC<Props> = ({
     return () => { live = false }
   }, [config?.data_root, state.vms?.length, state.runtimes?.length])
 
-  const nativeHost = isAppleSilicon(host)
-  const virtualization = nativeHost ? {
-    short: tr(hostReady ? 'hostReady' : 'hostNeedsAction'),
-    hint: host.apple_virtualization?.detail,
+  const caps = hostCapabilities(host)
+  const nativeHost = caps.provider === 'apple_vz'
+  const providerLabel = tr(nativeHost ? 'appleVirtualizationTitle' : caps.provider === 'whpx' ? 'whpxTitle' : 'hostVirtualization')
+  const virtualization = caps.provider === 'whpx' ? describeHostWHPX(locale, host) : {
+    short: tr(hostReady ? 'hostReady' : caps.runner === 'probing' ? 'hostProbing' : 'hostNeedsAction'),
+    hint: [tr('diagFindingNivfoldDesc'), host.apple_virtualization?.detail].filter(Boolean).join(' '),
     tone: hostReady ? 'ok' : 'warn',
     canEnable: false,
-  } : describeHostWHPX(locale, host)
+  }
+  const [rechecking, setRechecking] = useState(false)
+  const recheck = async () => {
+    setRechecking(true)
+    try {
+      await api.RefreshHost()
+      await onRefresh()
+    } catch (e) {
+      onError(tr('failGeneric'), e)
+    } finally {
+      setRechecking(false)
+    }
+  }
 
   const guard = (fn: () => Promise<unknown>) => async () => {
     try {
@@ -156,13 +170,13 @@ export const HostView: React.FC<Props> = ({
   const advices: { id: string; icon: 'sparkles' | 'shield'; title: string; desc: string; actionLabel?: string; busy?: boolean; onAction?: () => void }[] = []
   if (adviceFlags.virtualization) {
     advices.push({
-      id: 'whpx',
+      id: 'virtualization',
       icon: 'shield',
-      title: `${tr(nativeHost ? 'appleVirtualizationTitle' : 'whpxTitle')}：${virtualization.short}`,
+      title: `${providerLabel}：${virtualization.short}`,
       desc: virtualization.hint || tr('hostNeedsAction'),
-      actionLabel: virtualization.canEnable ? tr('enableWHPX') : undefined,
+      actionLabel: caps.hypervisor_boot && virtualization.canEnable ? tr('enableWHPX') : undefined,
       busy: enabling,
-      onAction: virtualization.canEnable ? () => setConfirmHypervisorEnable(true) : undefined,
+      onAction: caps.hypervisor_boot && virtualization.canEnable ? () => setConfirmHypervisorEnable(true) : undefined,
     })
   }
   if (adviceFlags.processorScheduling) {
@@ -188,16 +202,19 @@ export const HostView: React.FC<Props> = ({
 
   // Compute dynamic environment checks instead of static "healthy" badge
   const armReady = hasStambhaRuntime(runtimes)
-  const hasUsableRuntime = nativeHost || Boolean(state.active_runtime) || armReady
+  const hasUsableRuntime = !caps.windows_runtime || Boolean(state.active_runtime) || armReady
   const checks: EnvCheckItem[] = [
     {
       id: 'virt',
-      label: tr(nativeHost ? 'appleVirtualizationTitle' : 'whpxTitle'),
+      label: providerLabel,
       value: virtualization.short,
       ok: virtualization.tone === 'ok',
     },
   ]
-  if (!nativeHost) {
+  if (nativeHost) {
+    checks.push({ id: 'runner', label: 'Nivfold', value: virtualization.short, ok: caps.runner === 'ready' })
+  }
+  if (caps.windows_runtime) {
     checks.push({
       id: 'runtime',
       label: tr('hostRuntime'),
@@ -237,9 +254,10 @@ export const HostView: React.FC<Props> = ({
   const envHealthy = failedChecks === 0 && virtualization.tone === 'ok'
 
   const envParts: string[] = []
-  if (virtualization.tone === 'ok') envParts.push(tr(nativeHost ? 'appleVirtualizationTitle' : 'whpxTitle'))
-  if (state.active_runtime?.commit) envParts.push(state.active_runtime.commit.slice(0, 10))
-  if (armReady) envParts.push(tr('armRuntimeLabel'))
+  if (virtualization.tone === 'ok') envParts.push(providerLabel)
+  if (nativeHost && caps.runner === 'ready') envParts.push('Nivfold')
+  if (caps.windows_runtime && state.active_runtime?.commit) envParts.push(state.active_runtime.commit.slice(0, 10))
+  if (caps.windows_runtime && armReady) envParts.push(tr('armRuntimeLabel'))
   if (host.recommended_gpu?.name) envParts.push(host.recommended_gpu.name)
   if (host.p_core_count > 0 && host.e_core_count > 0) envParts.push(`${host.p_core_count}P+${host.e_core_count}E`)
   else if (host.logical_cpus > 0) envParts.push(tr('hostCoresThreads', { c: host.physical_cores, t: host.logical_cpus }))
@@ -258,7 +276,7 @@ export const HostView: React.FC<Props> = ({
     <IconButton label={tr('runtimeDelete')} icon={<Trash size={15} />} disabled={!!removing} onClick={() => setConfirmDelete(ref)} />
   )
 
-  const runtimeSection = !nativeHost ? (
+  const runtimeSection = caps.windows_runtime ? (
     <section className="section">
       <div className="section-title">
         <span>{tr('hostRuntime')}</span>
@@ -321,7 +339,7 @@ export const HostView: React.FC<Props> = ({
           {onOpenTroubleshoot && (
             <Button variant="ghost" onClick={onOpenTroubleshoot}>{tr('troubleshootTitle')}</Button>
           )}
-          <Button variant="secondary" icon={<RefreshCw size={13} aria-hidden="true" />} onClick={() => void onRefresh()}>
+          <Button variant="secondary" icon={<RefreshCw size={13} aria-hidden="true" />} busy={rechecking} onClick={() => void recheck()}>
             {tr('hostRecheck')}
           </Button>
         </div>
@@ -412,7 +430,7 @@ export const HostView: React.FC<Props> = ({
 
         {hwExpanded && (
           <div className="health-hw-body">
-            {!nativeHost && realGPUs.length > 0 && (
+            {caps.vulkan && realGPUs.length > 0 && (
               <div className="health-hw-block">
                 <div className="health-hw-sub">{tr('hostGPUs')}</div>
                 {realGPUs.map((g, idx) => {

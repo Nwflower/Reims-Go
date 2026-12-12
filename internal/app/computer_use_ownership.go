@@ -398,7 +398,15 @@ func (a *App) computerUseSecretSetting(mgr *plugin.Manager, pluginID string, vm 
 	if !ok {
 		return "", err
 	}
-	return mgr.SecretSetting(pluginID, sourceVM.Ref().Key(), key)
+	value, err = mgr.SecretSetting(pluginID, sourceVM.Ref().Key(), key)
+	if err != nil {
+		return "", err
+	}
+	// A system credential prompt can outlive the clone's grant or source.
+	if latest, ok := a.computerUseAuthorizedSource(mgr, pluginID, vm); !ok || latest.Ref() != sourceVM.Ref() || latest.Directory != sourceVM.Directory {
+		return "", plugin.ErrSecretEmpty
+	}
+	return value, nil
 }
 
 // computerUseAuthorizedSource resolves a clone's source VM and confirms the

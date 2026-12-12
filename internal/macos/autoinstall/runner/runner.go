@@ -216,6 +216,17 @@ func (r *Runner) Status() RunStatusView {
 
 func (r *Runner) setState(ctx context.Context, stage, status, message, pauseReason string) {
 	r.mu.Lock()
+	// A progress update can race a host pause after the last control check.
+	// Remember completed stage transitions, but only Resume may lift a pause.
+	if status == StatusRunning {
+		if r.stopped {
+			r.mu.Unlock()
+			return
+		}
+		if r.cp.Status == StatusPausedForUser {
+			status, message, pauseReason = r.cp.Status, r.cp.Message, r.cp.PauseReason
+		}
+	}
 	if stage != "" {
 		r.cp.Stage = stage
 	}

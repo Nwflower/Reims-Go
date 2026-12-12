@@ -1,0 +1,50 @@
+name: macOS client
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  arm64:
+    runs-on: macos-15
+    timeout-minutes: 35
+    env:
+      GOCACHE: ${{ github.workspace }}/.debug/cache/go-build
+      GOTMPDIR: ${{ github.workspace }}/.debug/runs/ci
+    steps:
+      - uses: actions/checkout@v4
+      - run: mkdir -p "$GOTMPDIR" "$GOCACHE"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - run: node scripts/debug/check.mjs
+      - run: pnpm --dir frontend --store-dir "$GITHUB_WORKSPACE/.debug/cache/pnpm-store" install --frozen-lockfile
+      - name: Go, frontend and TypeScript tests
+        run: node scripts/test.mjs ci
+      - name: Darwin filesystem, Keychain and probe races
+        env:
+          REIMS_TEST_KEYCHAIN: "1"
+        run: |
+          keychain="$GOTMPDIR/test.keychain-db"
+          previous=$(security default-keychain -d user | cut -d '"' -f 2)
+          trap 'security default-keychain -d user -s "$previous"; security delete-keychain "$keychain"' EXIT
+          security create-keychain -p "" "$keychain"
+          security default-keychain -d user -s "$keychain"
+          security unlock-keychain -p "" "$keychain"
+          TMPDIR="$GOTMPDIR" go test -race -count=1 ./internal/datamigrate ./internal/secretstore ./internal/service/host
+      - name: Production frontend and signed ARM64 client without VM runner
+        run: node scripts/build-macos.mjs
+      - run: go vet -tags desktop,production ./...

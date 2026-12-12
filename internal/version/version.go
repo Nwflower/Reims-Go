@@ -52,13 +52,14 @@ func KeepsPreviousInstall(channel string) bool {
 }
 
 var (
-	reDevAssetVer = regexp.MustCompile(`(?i)^reims-go-(v\d+\.\d+\.\d+-dev-[0-9a-z.-]+)-windows-amd64\.exe$`)
+	reDevAssetVer = regexp.MustCompile(`(?i)^reims-go-(v\d+\.\d+\.\d+-dev-[0-9a-z.-]+)-(?:windows-amd64\.exe|(?:darwin|macos)-arm64\.(?:zip|dmg))$`)
 	reDevTitleVer = regexp.MustCompile(`(?i)\b(v\d+\.\d+\.\d+-dev-[0-9a-z.-]+)\b`)
 )
 
 // Source configures where app releases are checked. REIMS_GO_RELEASES_REPO
 // overrides the repository (for forks and testing).
 type Source struct {
+	target  string
 	APIBase string
 	WebBase string
 	Repo    string
@@ -237,7 +238,7 @@ type releaseCandidate struct {
 	rolling bool
 }
 
-func classifyRelease(r *ghRelease) (releaseCandidate, bool) {
+func (s Source) classifyRelease(r *ghRelease) (releaseCandidate, bool) {
 	if r == nil || r.Draft {
 		return releaseCandidate{}, false
 	}
@@ -245,8 +246,14 @@ func classifyRelease(r *ghRelease) (releaseCandidate, bool) {
 		ver := ""
 		for _, a := range r.Assets {
 			if m := reDevAssetVer.FindStringSubmatch(a.Name); len(m) == 2 {
-				ver = m[1]
-				break
+				if ver == "" {
+					ver = m[1]
+				}
+				target := strings.Replace(strings.ToLower(a.Name), "-macos-arm64.", "-darwin-arm64.", 1)
+				if strings.Contains(target, "-"+s.platformTarget()+".") {
+					ver = m[1]
+					break
+				}
 			}
 		}
 		if ver == "" {
@@ -326,7 +333,7 @@ func (s Source) CheckUpdate(ctx context.Context, current, channel string) (Updat
 
 	var best *releaseCandidate
 	for i := range rels {
-		cand, ok := classifyRelease(&rels[i])
+		cand, ok := s.classifyRelease(&rels[i])
 		if !ok || !channelAccepts(ch, cand.channel) {
 			continue
 		}
@@ -366,36 +373,7 @@ func (s Source) CheckUpdate(ctx context.Context, current, channel string) (Updat
 	if info.PublishedAt == "" {
 		info.PublishedAt = best.rel.CreatedAt
 	}
-	// Prefer the compressed .zip release archive when it carries a verified
-	// SHA-256 digest (~62% smaller download than the raw .exe); fall back to
-	// the raw .exe asset when no verified .zip is published.
-	for _, a := range best.rel.Assets {
-		lower := strings.ToLower(a.Name)
-		if strings.Contains(lower, "-cli-") {
-			continue
-		}
-		if strings.HasSuffix(lower, ".zip") {
-			if digest := parseSHA256Digest(a.Digest); digest != "" {
-				info.AssetName = a.Name
-				info.AssetSize = a.Size
-				info.DownloadURL = a.URL
-				info.AssetSHA256 = digest
-				break
-			}
-		}
-	}
-	if info.DownloadURL == "" {
-		for _, a := range best.rel.Assets {
-			lower := strings.ToLower(a.Name)
-			if strings.HasSuffix(lower, ".exe") && !strings.Contains(lower, "-cli-") {
-				info.AssetName = a.Name
-				info.AssetSize = a.Size
-				info.DownloadURL = a.URL
-				info.AssetSHA256 = parseSHA256Digest(a.Digest)
-				break
-			}
-		}
-	}
+	s.selectAsset(&info, *best)
 	if best.rolling && isSameBaseDevBuild(current, best.ver) {
 		// Rolling dev builds carry non-monotonic short commit SHAs; any different SHA on the
 		// same base version is a newer rolling build.

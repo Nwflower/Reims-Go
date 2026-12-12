@@ -19,6 +19,16 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 )
 
+// RunnerFile identifies the installed helper without launching it.
+func RunnerFile() os.FileInfo {
+	path, err := New(Options{}).runnerPath()
+	if err != nil {
+		return nil
+	}
+	info, _ := os.Stat(path)
+	return info
+}
+
 const runnerName = "nivfold"
 
 func (d *Driver) runnerPath() (string, error) {
@@ -36,7 +46,7 @@ func (d *Driver) runnerPath() (string, error) {
 	if !filepath.IsAbs(path) {
 		return "", errors.New("the Apple virtualization helper path must be absolute")
 	}
-	info, err := os.Stat(path)
+	info, err := os.Lstat(path)
 	if err != nil {
 		return "", fmt.Errorf("find Apple virtualization helper %q: %w", path, err)
 	}
@@ -46,19 +56,41 @@ func (d *Driver) runnerPath() (string, error) {
 	return path, nil
 }
 
+// Verify integrity before every execution, including control and restore
+// commands that do not otherwise run a full protocol probe. Ad-hoc signatures
+// do not identify a publisher. The installation directory must still be trusted.
+func (d *Driver) verifiedRunner(ctx context.Context) (string, error) {
+	path, err := d.runnerPath()
+	if err != nil {
+		return "", err
+	}
+	verify := d.opts.verify
+	if verify == nil {
+		verify = verifySignature
+	}
+	if err := verify(ctx, path); err != nil {
+		return "", fmt.Errorf("verify Nivfold signature (reinstall a trusted signed build): %w", err)
+	}
+	return path, nil
+}
+
 type resourceBounds struct {
-	MinCPU int    `json:"minimum_cpu_count"`
-	MaxCPU int    `json:"maximum_cpu_count"`
-	MinRAM uint64 `json:"minimum_memory_mib"`
-	MaxRAM uint64 `json:"maximum_memory_mib"`
+	PreferredCPUs int    `json:"recommended_cpu_count"`
+	PreferredRAM  uint64 `json:"recommended_memory_mib"`
+	MinCPU        int    `json:"minimum_cpu_count"`
+	MaxCPU        int    `json:"maximum_cpu_count"`
+	MinRAM        uint64 `json:"minimum_memory_mib"`
+	MaxRAM        uint64 `json:"maximum_memory_mib"`
 }
 
 type runnerProbe struct {
-	Runtime      string         `json:"runtime"`
-	Version      int            `json:"protocol_version"`
-	Supported    bool           `json:"supported"`
-	Resources    resourceBounds `json:"resources"`
-	Capabilities []string       `json:"capabilities"`
+	Runtime                 string         `json:"runtime"`
+	Version                 int            `json:"protocol_version"`
+	Supported               bool           `json:"supported"`
+	Entitled                *bool          `json:"entitled"`
+	VirtualizationSupported *bool          `json:"virtualization_supported"`
+	Resources               resourceBounds `json:"resources"`
+	Capabilities            []string       `json:"capabilities"`
 }
 
 // Probe checks both local platform support and the runner's protocol version.
@@ -74,7 +106,7 @@ func (d *Driver) probe(ctx context.Context) (resourceBounds, error) {
 
 func (d *Driver) runProbe(ctx context.Context) (runnerProbe, error) {
 	var empty runnerProbe
-	path, err := d.runnerPath()
+	path, err := d.verifiedRunner(ctx)
 	if err != nil {
 		return empty, err
 	}
@@ -87,22 +119,36 @@ func (d *Driver) runProbe(ctx context.Context) (runnerProbe, error) {
 	if err := cmd.Run(); err != nil {
 		return empty, fmt.Errorf("check Nivfold: %w", commandError(ctx, err, &stderr))
 	}
-	var probe runnerProbe
-	if err := json.Unmarshal(stdout.Bytes(), &probe); err != nil || probe.Runtime != runnerName || probe.Version != 1 {
+	return decodeProbe(stdout.Bytes())
+}
+
+func decodeProbe(raw []byte) (runnerProbe, error) {
+	var empty, probe runnerProbe
+	if err := json.Unmarshal(raw, &probe); err != nil || probe.Runtime != runnerName || probe.Version != 1 {
 		return empty, errors.New("expected a compatible Nivfold runtime (protocol 1)")
 	}
-	if !probe.Supported {
+	// Older protocol 1 runners only expose the aggregate supported bit.
+	if probe.Entitled != nil && !*probe.Entitled {
+		return empty, fmt.Errorf("Nivfold needs the virtualization entitlement: %w", os.ErrPermission)
+	}
+	if !probe.Supported || probe.VirtualizationSupported != nil && !*probe.VirtualizationSupported {
 		return empty, errors.New("Nivfold reports this Mac is unsupported")
 	}
 	b := probe.Resources
 	if b.MinCPU < 1 || b.MaxCPU < b.MinCPU || b.MinRAM < 1 || b.MaxRAM < b.MinRAM {
 		return empty, errors.New("Nivfold did not report valid CPU and memory limits")
 	}
+	b.MinCPU, b.MaxCPU = max(b.MinCPU, minCPUs), min(b.MaxCPU, maxCPUs)
+	b.MinRAM, b.MaxRAM = max(b.MinRAM, minMemoryMiB), min(b.MaxRAM, maxMemoryMiB)
+	if b.MinCPU > b.MaxCPU || b.MinRAM > b.MaxRAM {
+		return empty, errors.New("Nivfold resource limits cannot satisfy macOS guest requirements")
+	}
+	probe.Resources = b
 	return probe, nil
 }
 
 func (d *Driver) invoke(ctx context.Context, vm instance, stdout, stderr io.Writer, action string, tail ...string) error {
-	path, err := d.runnerPath()
+	path, err := d.verifiedRunner(ctx)
 	if err != nil {
 		return err
 	}
@@ -177,10 +223,11 @@ func (d *Driver) Start(ctx context.Context, req driver.StartRequest) (driver.Sta
 	if err := startIntents(req); err != nil {
 		return driver.StartResult{}, err
 	}
-	if err := d.Probe(ctx); err != nil {
+	bounds, err := d.probe(ctx)
+	if err != nil {
 		return driver.StartResult{}, err
 	}
-	return driver.StartResult{}, d.start(ctx, req.Ref.Name)
+	return driver.StartResult{}, d.start(ctx, req.Ref.Name, bounds)
 }
 
 func startIntents(req driver.StartRequest) error {
@@ -200,7 +247,7 @@ func startIntents(req driver.StartRequest) error {
 	return nil
 }
 
-func (d *Driver) start(ctx context.Context, name string) error {
+func (d *Driver) start(ctx context.Context, name string, bounds resourceBounds) error {
 	root, err := d.root(false)
 	if err != nil {
 		return err
@@ -214,10 +261,18 @@ func (d *Driver) start(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := vm.config(); err != nil {
+	cfg, err := vm.config()
+	if err != nil {
 		return err
 	}
 	if err := vm.installed(); err != nil {
+		return err
+	}
+	bounds, err = vm.applyGuestMinimum(bounds)
+	if err != nil {
+		return err
+	}
+	if err := bounds.validate(cfg); err != nil {
 		return err
 	}
 	// The native owner takes the runtime lock. Probing it here would race
@@ -229,7 +284,7 @@ func (d *Driver) launch(ctx context.Context, vm instance) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	path, err := d.runnerPath()
+	path, err := d.verifiedRunner(ctx)
 	if err != nil {
 		return err
 	}
@@ -351,20 +406,23 @@ func commandError(ctx context.Context, err error, stderr *outputTail) error {
 }
 
 // outputTail bounds short protocol responses and diagnostic output in memory.
-type outputTail struct{ bytes.Buffer }
+type outputTail struct{ buf bytes.Buffer }
+
+func (w *outputTail) Bytes() []byte  { return w.buf.Bytes() }
+func (w *outputTail) String() string { return w.buf.String() }
 
 func (w *outputTail) Write(b []byte) (int, error) {
 	const limit = 8 << 10
 	if len(b) >= limit {
-		w.Reset()
-		_, err := w.Buffer.Write(b[len(b)-limit:])
+		w.buf.Reset()
+		_, err := w.buf.Write(b[len(b)-limit:])
 		return len(b), err
 	}
-	if drop := w.Len() + len(b) - limit; drop > 0 {
+	if drop := w.buf.Len() + len(b) - limit; drop > 0 {
 		// Release consumed space instead of keeping a buffer that grows with
 		// consecutive writes.
 		copy(w.Bytes(), w.Bytes()[drop:])
-		w.Truncate(w.Len() - drop)
+		w.buf.Truncate(w.buf.Len() - drop)
 	}
-	return w.Buffer.Write(b)
+	return w.buf.Write(b)
 }

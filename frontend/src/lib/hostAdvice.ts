@@ -1,5 +1,5 @@
 import type { AppState } from '../types'
-import { isAppleSilicon } from './guestDrivers'
+import { hostCapabilities } from './hostCapabilities'
 
 interface HostAdviceFlags {
   virtualization: boolean
@@ -14,10 +14,10 @@ export function getHostAdviceFlags(state: AppState | null | undefined, hostReady
     return { virtualization: false, processorScheduling: false, defenderExclusion: false, dataRootPath: '' }
   }
   const { host, config } = state
-  const nativeHost = isAppleSilicon(host)
-  const virtIssue = nativeHost
-    ? !hostReady
-    : host.pending_hypervisor_boot === 'auto' || host.pending_hypervisor_boot === 'off' || host.whpx !== 'ready'
+  const caps = hostCapabilities(host)
+  const virtIssue = caps.provider === 'apple_vz'
+    ? !hostReady && caps.runner !== 'probing'
+    : caps.provider === 'whpx' && (host.pending_hypervisor_boot === 'auto' || host.pending_hypervisor_boot === 'off' || caps.virtualization !== 'ready')
   const opts = state.optimizations ?? []
   const defenderOpt = opts.find((o) => o.id === 'defender_exclusion')
     ?? opts.find((o) => o.id === 'defender')
@@ -27,8 +27,8 @@ export function getHostAdviceFlags(state: AppState | null | undefined, hostReady
   const dataRootPath = config?.data_root || host.data_root || ''
   return {
     virtualization: virtIssue,
-    processorScheduling: !nativeHost && host.os === 'windows' && !!host.processor_scheduling && host.processor_scheduling !== 'background',
-    defenderExclusion: !nativeHost && host.os === 'windows' && !!host.defender_realtime_active && !defenderExcluded && !!dataRootPath,
+    processorScheduling: caps.processor_scheduling && !!host.processor_scheduling && host.processor_scheduling !== 'background',
+    defenderExclusion: caps.defender && !!host.defender_realtime_active && !defenderExcluded && !!dataRootPath,
     dataRootPath,
   }
 }

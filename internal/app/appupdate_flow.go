@@ -207,13 +207,14 @@ func extractAppUpdateZip(zipPath, dir string) (string, string, error) {
 // starts it, and quits this window. The new window waits for this process to
 // exit before it opens. Running VMs are not touched.
 func (a *App) InstallAppUpdate() error {
+	if err := a.updateSupported(); err != nil {
+		return err
+	}
 	return a.installAppUpdate(selfupdate.Install)
 }
 
 func (a *App) installAppUpdate(install func(exe, target, newExe string, keepOld bool, args []string) (bool, error)) error {
-	if err := a.updateSupported(); err != nil {
-		return err
-	}
+
 	if err := a.requireWritableDataRoot(); err != nil {
 		return err
 	}
@@ -289,6 +290,9 @@ func (a *App) installAppUpdate(install func(exe, target, newExe string, keepOld 
 // downloaded installer files. On alpha/dev channels those old executables and
 // downloaded installers are preserved for safe manual rollback.
 func (a *App) finishAppUpdate() {
+	if selfupdate.Supported() != nil {
+		return
+	}
 	exe, err := selfupdate.Executable()
 	if err != nil {
 		return

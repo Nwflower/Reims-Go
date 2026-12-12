@@ -13,22 +13,24 @@ const errText = (e: unknown) => parseAppError(e).summary
 
 export function useHostStreams(opts: {
   locale: Locale
-  vms: VMListItem[]
+  vmLogMode: 'app' | 'serial' | 'driver'
   selectedVM: VMListItem | undefined
   refresh: (reloadDetail?: boolean) => Promise<unknown>
   bumpThemeRevision: () => void
   pushToast: (toast: ToastInput) => void
   onHostDropAck: (ack: { status: string; error?: string }) => void
 }) {
-  const { locale, vms, selectedVM, refresh, bumpThemeRevision, pushToast, onHostDropAck } = opts
+  const { locale, vmLogMode, selectedVM, refresh, bumpThemeRevision, pushToast, onHostDropAck } = opts
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
 
   const [logsOpen, setLogsOpen] = useState(false)
   const [logResetRequest, setLogResetRequest] = useState(0)
-  const [logTab, setLogTab] = useState<LogTab>('app')
+  const [preferredTab, setLogTab] = useState<LogTab>('app')
+  const logTab: LogTab = vmLogMode === 'app' || preferredTab === 'app' ? 'app'
+    : vmLogMode === 'driver' ? 'qemu' : preferredTab
   const [logLines, setLogLines] = useState<LogLine[]>([])
-  const [serialLog, setSerialLog] = useState('')
-  const [qemuLog, setQemuLog] = useState('')
+  const [log, setLog] = useState<{ key: string; text: string }>()
+  const logSeq = useRef(0)
   const [unseenErrors, setUnseenErrors] = useState(0)
   const logsOpenRef = useRef(logsOpen)
   logsOpenRef.current = logsOpen
@@ -193,18 +195,20 @@ export function useHostStreams(opts: {
     setTaskMap((prev) => upsertTask(prev, task))
   }
 
-  const loadVMLog = async (serial: boolean, name = selectedVM?.name) => {
-    if (!name) return
-    try {
-      const logVM = name === selectedVM?.name ? selectedVM : vms.find((v) => v.name === name)
-      const text = await api.ReadVMLogs(logVM?.driver_id ?? '', name, serial)
-      if (serial) setSerialLog(text)
-      else setQemuLog(text)
-    } catch (e) {
-      if (serial) setSerialLog(errText(e))
-      else setQemuLog(errText(e))
-    }
-  }
+  const driverID = selectedVM?.driver_id ?? ''
+  const name = selectedVM?.name
+  const logKey = JSON.stringify([driverID, name, logTab])
+  const loadVMLog = useCallback(async () => {
+    if (!name || logTab === 'app') return
+    const seq = ++logSeq.current
+    const text = await api.ReadVMLogs(driverID, name, logTab === 'serial').catch(errText)
+    if (seq === logSeq.current) setLog({ key: logKey, text })
+  }, [driverID, name, logTab, logKey])
+
+  useEffect(() => {
+    if (logsOpen) void loadVMLog()
+    return () => { ++logSeq.current }
+  }, [logsOpen, loadVMLog])
 
   const resolveElevation = (id: string, approved: boolean) => {
     setElevationQueue((q) => q.filter((item) => item.id !== id))
@@ -226,8 +230,7 @@ export function useHostStreams(opts: {
     logTab,
     setLogTab,
     logLines,
-    serialLog,
-    qemuLog,
+    vmLog: log?.key === logKey ? log.text : '',
     unseenErrors,
     openLogs,
     toggleLogs,

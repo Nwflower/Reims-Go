@@ -107,6 +107,11 @@
   "aboutCopyQQGroup": "复制群号",
   "aboutJoinQQGroup": "加入群聊",
   "whpxTitle": "WHPX",
+  "aboutMacTagline": "通过 Apple 虚拟化和 Nivfold 创建与管理 macOS 虚拟机。",
+  "manualUpdateSub": "检查所选通道的版本。下载和安装需手动完成。",
+  "updateNoMacAsset": "此版本未提供匹配的 Mac 安装包",
+  "hostVirtualization": "虚拟化",
+  "hostProbing": "正在检查",
   "appleVirtualizationTitle": "Apple 虚拟化",
   "whpxReady": "就绪",
   "whpxNoHvShort": "未激活",
@@ -438,7 +443,7 @@
   "hostDNSModeTitle": "虚拟机 DNS 代理模式",
   "hostDNSModeSystem": "宿主机系统解析",
   "hostDNSModeDoH": "DoH 加密上游",
-  "hostDNSModeSystemSub": "优先走 Windows 系统解析与本地网络，非常规记录回退 DoH",
+  "hostDNSModeSystemSub": "优先走系统解析与本地网络，非常规记录回退 DoH",
   "hostDNSModeDoHSub": "全部经 DoH 上游解析，并继承宿主机代理",
   "hostDNSDoHTitle": "DoH 上游地址",
   "hostDNSDoHSub": "DoH 模式下处理全部查询，系统模式下用于非常规记录回退",
@@ -551,6 +556,6 @@
   "agentTakeoverPauseManual": "直到手动恢复",
   "agentTakeoverPauseSeconds": "{seconds} 秒",
   "settingsWindowHotkeySection": "窗口与快捷键",
-  "settingsTroubleshootSub": "导出排障包、兼容性开关与强制退出",
+  "settingsTroubleshootSub": "导出排障包、查看日志与强制退出",
   "settingsTabAbout": "关于"
 }

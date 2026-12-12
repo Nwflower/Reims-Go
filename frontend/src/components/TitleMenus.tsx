@@ -2,6 +2,7 @@ import * as Menu from '@radix-ui/react-dropdown-menu'
 import { Check, PanelLeft } from 'lucide-react'
 import React, { useRef, useState } from 'react'
 import { localeDir, t } from '../i18n'
+import { shortcut } from '../lib/shortcuts'
 import { hasVisibleDialog } from '../lib/dialogState'
 import { buildTitleMenus, MENU_IDS, runMenuCommand, type MenuId, type MenuRow, type TitleMenuProps } from '../lib/titleMenu'
 import { useVMStats } from '../lib/vmStats'
@@ -9,10 +10,10 @@ import { Tip } from '../ui/controls'
 
 const HOVER_CLICK_GUARD_MS = 300
 
-export function SidebarToggle({ locale, sidebarOpen, onToggleSidebar, mac, disabled }: Pick<TitleMenuProps, 'locale' | 'sidebarOpen' | 'onToggleSidebar'> & { mac?: boolean; disabled?: boolean }) {
+export function SidebarToggle({ locale, sidebarOpen, onToggleSidebar, disabled }: Pick<TitleMenuProps, 'locale' | 'sidebarOpen' | 'onToggleSidebar'> & { disabled?: boolean }) {
   const label = t(locale, sidebarOpen ? 'hideSidebar' : 'showSidebar')
   return (
-    <Tip label={label} shortcut={mac ? '⌘B' : 'Ctrl+B'} disabled={disabled}>
+    <Tip label={label} shortcut={shortcut('B')} disabled={disabled}>
       <button type="button" className="titlebar-icon" aria-label={label} aria-pressed={sidebarOpen} onClick={onToggleSidebar}>
         <PanelLeft size={16} aria-hidden="true" />
       </button>

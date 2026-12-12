@@ -23,6 +23,7 @@ const (
 type Options struct {
 	DataRoot   func() string
 	RunnerPath string
+	verify     func(context.Context, string) error
 }
 
 // Driver is independent of the Windows runtime and owns no host-side VM process API.
@@ -98,6 +99,7 @@ func (d *Driver) info(vm instance) driver.VMInfo {
 		Directory: vm.dir, Capabilities: d.Capabilities(), Network: true,
 		GuestOS: &driver.GuestOSInfo{Family: driver.GuestFamilyMacOS, Arch: "arm64"},
 		State:   "broken", Phase: driver.PhaseNormal,
+		DriverData: map[string]any{"serial_log": false},
 	}
 	cfg, err := vm.config()
 	if err != nil {
@@ -105,7 +107,7 @@ func (d *Driver) info(vm instance) driver.VMInfo {
 	}
 	info.Name, info.CPUs, info.Memory = cfg.Name, cfg.CPUs, formatMemory(cfg.MemoryMiB)
 	info.DiskSummary = fmt.Sprintf("%d GiB", cfg.DiskGiB)
-	info.DriverData = map[string]any{"cpus": cfg.CPUs, "memory": info.Memory}
+	info.DriverData["cpus"], info.DriverData["memory"] = cfg.CPUs, info.Memory
 	if vm.installed() == nil {
 		info.DiskPath = vm.path(machineDirectory, "disk.img")
 		info.State = "stopped"

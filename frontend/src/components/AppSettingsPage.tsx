@@ -4,6 +4,7 @@ import '../i18n/domains/settings.gen'
 import { getLocaleOptions, I18nKey, t } from '../i18n'
 import { findOptimization, optBadgeClass, optStatusLabel } from '../lib/optimizations'
 import type { ThemeMode } from '../lib/useAppearance'
+import { hostCapabilities } from '../lib/hostCapabilities'
 import { vmRefKey } from '../lib/vmRef'
 import { AppState, Locale, ResolvedLocalePack, Task } from '../types'
 import { Button } from '../ui/controls'
@@ -71,6 +72,7 @@ export const AppSettingsPage: React.FC<Props> = ({
   const [migrationTarget, setMigrationTarget] = useState('')
   const [dataRootAction, setDataRootAction] = useState<'' | 'choose' | 'migrate'>('')
 
+  const caps = hostCapabilities(host)
   const pcoreOpt = findOptimization(optimizations, 'pcore_pin')
   const missingFontScript = state.missing_font_hint || ''
   const migrating = dataRootAction === 'migrate'
@@ -184,7 +186,7 @@ export const AppSettingsPage: React.FC<Props> = ({
           <section className="section">
             <div className="section-title">{tr('settingsWindowHotkeySection')}</div>
             <div className="list">
-              <div className="row">
+              {caps.tray && <div className="row">
                 <div className="row-main">
                   <div className="row-title">{tr('minimizeToTray')}</div>
                   <div className="row-sub">{tr('minimizeToTraySub')}</div>
@@ -196,14 +198,14 @@ export const AppSettingsPage: React.FC<Props> = ({
                     onChange={(checked) => guard(() => api.SetMinimizeToTray(checked))()}
                   />
                 </div>
-              </div>
-              <HotkeySettingRow
+              </div>}
+              {caps.fullscreen_hotkey && <HotkeySettingRow
                 config={config}
                 locale={locale}
                 onBusyChange={setHotkeyBusy}
                 onRefresh={onRefresh}
                 onError={onError}
-              />
+              />}
               <div className="row">
                 <div className="row-main">
                   <div className="row-title">{tr('agentTakeoverPauseTitle')}</div>
@@ -274,7 +276,7 @@ export const AppSettingsPage: React.FC<Props> = ({
 
       {activeTab === 'advanced' && (
         <>
-          <section className="section">
+          {caps.performance_cores && <section className="section">
             <div className="section-title">{tr('groupPerformance')}</div>
             <div className="list">
               <div className="row">
@@ -301,9 +303,9 @@ export const AppSettingsPage: React.FC<Props> = ({
                 </div>
               </div>
             </div>
-          </section>
+          </section>}
 
-          <HypervisorSettingsSection
+          {caps.hypervisor_boot && <HypervisorSettingsSection
             state={state}
             locale={locale}
             tasks={tasks}
@@ -311,7 +313,7 @@ export const AppSettingsPage: React.FC<Props> = ({
             onRefresh={onRefresh}
             onToast={onToast}
             onError={onError}
-          />
+          />}
 
           {pluginViews.length > 0 && (
             <section className="section">

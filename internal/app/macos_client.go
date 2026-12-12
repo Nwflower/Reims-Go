@@ -410,7 +410,10 @@ func sameSocketPath(a, b string) bool {
 	if a == "" || b == "" {
 		return a == b
 	}
-	return strings.EqualFold(filepath.Clean(filepath.FromSlash(a)), filepath.Clean(filepath.FromSlash(b)))
+	if filepath.Separator == '\\' {
+		return strings.EqualFold(normalizeSocketPath(a), normalizeSocketPath(b))
+	}
+	return normalizeSocketPath(a) == normalizeSocketPath(b)
 }
 
 func normalizeSocketPath(p string) string {

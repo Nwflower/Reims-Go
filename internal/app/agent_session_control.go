@@ -108,7 +108,7 @@ func (a *App) finalizePermissionDeniedSession(
 
 	sess.cancel()
 	if mgr != nil && sess.secretSetting != "" && a.verifyControlResumeGuard(guard) == nil && !a.hasActiveAgentSession(vmKey) {
-		_ = mgr.SetSettings(sess.pluginID, vmKey, map[string]any{sess.secretSetting: ""})
+		_ = mgr.SetSecretSetting(sess.pluginID, vmKey, sess.secretSetting, "")
 	}
 	if revokeApprovedPhase {
 		if sess.phaseToken != 0 {
@@ -205,7 +205,7 @@ func (a *App) finalizeEndedAgentSession(mgr *plugin.Manager, sess *agentSession,
 		a.mu.Unlock()
 	}
 	if mgr != nil && sess.secretSetting != "" && (!completed || !sess.saveUnlockCredential) && !a.hasActiveAgentSession(vmKey) {
-		_ = mgr.SetSettings(sess.pluginID, vmKey, map[string]any{sess.secretSetting: ""})
+		_ = mgr.SetSecretSetting(sess.pluginID, vmKey, sess.secretSetting, "")
 	}
 	if sess.phaseToken != 0 {
 		a.revokeProtectedPhaseGuarded(mgr, sess.pluginID, vmKey, reason, sess.phaseToken, nil)
@@ -307,7 +307,7 @@ func (a *App) stopAgentSessionsForInactivePlugins(mgr *plugin.Manager) {
 			a.revokeEphemeralVMAccess(sess.pluginID, sess.vmKey)
 		}
 		if sess.secretSetting != "" {
-			_ = mgr.SetSettings(sess.pluginID, sess.vmKey, map[string]any{sess.secretSetting: ""})
+			_ = mgr.SetSecretSetting(sess.pluginID, sess.vmKey, sess.secretSetting, "")
 		}
 		if ov != nil {
 			ov.Remove(sess.vmKey)

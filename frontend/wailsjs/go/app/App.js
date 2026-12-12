@@ -466,6 +466,10 @@ export function ReadVMLogs(arg1, arg2, arg3) {
   return window['go']['app']['App']['ReadVMLogs'](arg1, arg2, arg3);
 }
 
+export function RefreshHost() {
+  return window['go']['app']['App']['RefreshHost']();
+}
+
 export function RemovePlugin(arg1, arg2) {
   return window['go']['app']['App']['RemovePlugin'](arg1, arg2);
 }
@@ -548,6 +552,10 @@ export function SetAutoPinPCores(arg1) {
 
 export function SetDataRoot(arg1) {
   return window['go']['app']['App']['SetDataRoot'](arg1);
+}
+
+export function SetDriverOptions(arg1, arg2, arg3) {
+  return window['go']['app']['App']['SetDriverOptions'](arg1, arg2, arg3);
 }
 
 export function SetEnableHypervisorSwitch(arg1) {

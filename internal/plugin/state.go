@@ -106,6 +106,10 @@ func (s *StateStore) Load() (*StateFile, error) {
 
 // Save atomically persists state.json via temp file + .bak backup + rename (§6.1).
 func (s *StateStore) Save(st *StateFile) error {
+	return s.save(st, nil)
+}
+
+func (s *StateStore) save(st *StateFile, protectBackup func([]byte) ([]byte, error)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if st == nil {
@@ -122,13 +126,19 @@ func (s *StateStore) Save(st *StateFile) error {
 	// Preserve the previous valid file as .bak before the swap. A failed backup
 	// aborts the migration/save instead of silently destroying the only fallback.
 	if prev, err := os.ReadFile(target); err == nil {
-		if err := os.WriteFile(target+".bak", prev, 0o644); err != nil {
+		if protectBackup != nil {
+			prev, err = protectBackup(prev)
+			if err != nil {
+				return fmt.Errorf("protect plugin state backup: %w", err)
+			}
+		}
+		if err := atomicfile.Write(target+".bak", prev, 0o600); err != nil {
 			return fmt.Errorf("backup plugin state: %w", err)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("read plugin state before backup: %w", err)
 	}
-	if err := atomicfile.WriteJSON(target, st, 0o644); err != nil {
+	if err := atomicfile.WriteJSON(target, st, 0o600); err != nil {
 		return err
 	}
 	s.data = st

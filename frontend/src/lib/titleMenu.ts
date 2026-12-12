@@ -1,3 +1,5 @@
+import { shortcut } from './shortcuts'
+import type { UpdateMode } from './hostCapabilities'
 import { t } from '../i18n'
 import type { Locale, VMAction } from '../types'
 import { vmFeatures, type VMFeatures } from './endpoints'
@@ -28,9 +30,10 @@ export interface TitleMenuState {
   themeMode: ThemeMode
   canLight: boolean
   canDark: boolean
-  vm: { name: string; driver_id?: string; state: string; busy: boolean; graphics?: string; canSuspend: boolean; features: VMFeatures } | null
+  vm: { name: string; driver_id?: string; state: string; busy: boolean; graphics?: string; canSuspend: boolean; driverSettings?: boolean; features: VMFeatures } | null
   fullscreenHotkey?: string
   appVersion?: string
+  updateMode?: UpdateMode
 }
 
 export interface TitleMenuProps extends TitleMenuState {
@@ -57,26 +60,26 @@ export function buildTitleMenus(state: TitleMenuState, fullscreen: boolean | und
   const canFullscreen = running && features.fullscreen && vm?.graphics !== 'vmware-svga'
   const fullscreenLabel = !canFullscreen || fullscreen === undefined ? tr('toggleFullscreen') : fullscreen ? tr('exitFullscreen') : tr('enterFullscreen')
   const sep = { kind: 'separator' } as const
-  const vmRows: MenuRow[] = [{ kind: 'action', command: 'new', label: tr('newVMEllipsis'), shortcut: 'Ctrl+N', macKey: 'n' }, sep]
+  const vmRows: MenuRow[] = [{ kind: 'action', command: 'new', label: tr('newVMEllipsis'), shortcut: shortcut('N'), macKey: 'n' }, sep]
   if (running) {
-    if (features.window) vmRows.push({ kind: 'action', command: 'vm:focus', label: tr('showWindow'), shortcut: 'Ctrl+Enter', macKey: '\r', disabled: busy })
+    if (features.window) vmRows.push({ kind: 'action', command: 'vm:focus', label: tr('showWindow'), shortcut: shortcut('Enter'), macKey: '\r', disabled: busy })
   } else if (suspended) {
-    vmRows.push({ kind: 'action', command: 'vm:resume', label: tr('resume'), shortcut: vm.canSuspend ? 'Ctrl+Enter' : undefined, macKey: vm.canSuspend ? '\r' : undefined, disabled: busy || !vm.canSuspend })
+    vmRows.push({ kind: 'action', command: 'vm:resume', label: tr('resume'), shortcut: vm.canSuspend ? shortcut('Enter') : undefined, macKey: vm.canSuspend ? '\r' : undefined, disabled: busy || !vm.canSuspend })
     if (!vm.canSuspend) vmRows.push({ kind: 'label', label: tr('resumeUnavailable') })
-  } else {
-    vmRows.push({ kind: 'action', command: 'vm:start', label: tr('start'), shortcut: 'Ctrl+Enter', macKey: '\r', disabled: busy || !stopped })
+  } else if (features.runnerReady) {
+    vmRows.push({ kind: 'action', command: 'vm:start', label: tr('start'), shortcut: shortcut('Enter'), macKey: '\r', disabled: busy || !stopped })
   }
   if (features.fullscreen) vmRows.push({ kind: 'action', command: 'vm:fullscreen', label: fullscreenLabel, shortcut: fullscreenHotkey, disabled: busy || !canFullscreen })
   if (features.suspend) vmRows.push({ kind: 'action', command: 'vm:suspend', label: tr('suspend'), disabled: busy || !running || !vm?.canSuspend })
   vmRows.push(
     { kind: 'action', command: 'vm:stop', label: tr('stop'), disabled: busy || !running },
-    { kind: 'action', command: 'vm:restart', label: tr('restart'), disabled: busy || !running },
   )
+  if (features.runnerReady) vmRows.push({ kind: 'action', command: 'vm:restart', label: tr('restart'), disabled: busy || !running })
   if (features.screenshot) vmRows.push({ kind: 'action', command: 'vm:screenshot', label: tr('copyScreenshot'), disabled: busy || !running })
-  if (features.macos) vmRows.push(sep,
-    { kind: 'action', command: 'vmSettings', label: tr('settingsEllipsis'), shortcut: 'Ctrl+,', disabled: !vm || suspended || transitioning },
-    { kind: 'action', command: 'vm:openFolder', label: tr('openFolder'), disabled: !vm },
+  if (features.macos || vm?.driverSettings) vmRows.push(sep,
+    { kind: 'action', command: 'vmSettings', label: tr('settingsEllipsis'), disabled: !vm || suspended || transitioning },
   )
+  if (features.macos) vmRows.push({ kind: 'action', command: 'vm:openFolder', label: tr('openFolder'), disabled: !vm })
   vmRows.push(sep)
   if (suspended) vmRows.push({ kind: 'action', command: 'vm:discardSuspend', label: tr('discardSuspend'), danger: true, disabled: busy })
   vmRows.push(
@@ -84,8 +87,8 @@ export function buildTitleMenus(state: TitleMenuState, fullscreen: boolean | und
     { kind: 'action', command: 'vm:delete', label: tr('deleteEllipsis'), danger: true, disabled: busy || running || suspended || transitioning },
   )
   const viewRows: MenuRow[] = [
-    { kind: 'check', command: 'sidebar', label: tr('sidebarLabel'), checked: sidebarOpen, shortcut: 'Ctrl+B', macKey: 'b' },
-    { kind: 'check', command: 'logs', label: tr('logButton'), checked: logsOpen, shortcut: 'Ctrl+L', macKey: 'l' },
+    { kind: 'check', command: 'sidebar', label: tr('sidebarLabel'), checked: sidebarOpen, shortcut: shortcut('B'), macKey: 'b' },
+    { kind: 'check', command: 'logs', label: tr('logButton'), checked: logsOpen, shortcut: shortcut('L'), macKey: 'l' },
     sep,
     { kind: 'label', label: tr('appearance') },
     ...(['light', 'dark', 'system'] as const).map((mode): MenuRow => ({
@@ -97,19 +100,19 @@ export function buildTitleMenus(state: TitleMenuState, fullscreen: boolean | und
     { kind: 'action', command: 'installers', label: tr('sidebarInstallers') },
     { kind: 'action', command: 'plugins', label: tr('sidebarPlugins') },
     { kind: 'action', command: 'host', label: tr('sidebarHost') },
-    { kind: 'action', command: 'settings', label: tr('sidebarSettings'), macKey: ',' },
+    { kind: 'action', command: 'settings', label: tr('sidebarSettings'), shortcut: shortcut(','), macKey: ',' },
   ]
   const helpRows: MenuRow[] = [
     { kind: 'action', command: 'website', label: tr('helpWebsite') },
     { kind: 'action', command: 'docs', label: tr('helpDocs') },
     { kind: 'action', command: 'project', label: tr('helpProjectPage') },
     { kind: 'action', command: 'report', label: tr('helpReportIssue') },
-    { kind: 'action', command: 'update', label: tr('helpCheckUpdate') },
+    ...(state.updateMode === 'unavailable' ? [] : [{ kind: 'action', command: 'update', label: tr('helpCheckUpdate') } as const]),
     { kind: 'action', command: 'about', label: tr('helpAbout') },
   ]
   if (appVersion) helpRows.push(sep, { kind: 'label', label: `Reims-Go ${appVersion}` })
   return {
-    vm: { label: tr('menuVM'), rows: vmRows },
+    vm: { label: tr('menuVM'), rows: vm ? vmRows : vmRows.slice(0, 1) },
     view: { label: tr('menuView'), rows: viewRows },
     help: { label: tr('menuHelp'), rows: helpRows },
   }

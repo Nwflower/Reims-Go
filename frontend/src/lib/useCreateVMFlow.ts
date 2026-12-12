@@ -3,6 +3,7 @@ import type { WizardDraft } from '../components/CreateWizard'
 import { I18nKey, parseAppError, t } from '../i18n'
 import { initialWizardResolution } from './displayResolution'
 import { defaultGuestLang, recommendedMemoryGB } from './format'
+import { hostCapabilities } from './hostCapabilities'
 import { defaultGuestDriver, eligibleGuestDrivers, needsRuntimeSetup } from './guestDrivers'
 import type {
   AppState,
@@ -59,13 +60,16 @@ export function useCreateVMFlow(opts: {
     if (!state || loadingWizardDrivers.current) return false
     loadingWizardDrivers.current = true
     try {
-      const drivers = eligibleGuestDrivers(await api.ListDrivers() ?? [], !!state.active_runtime, stambhaAvailable)
+      const drivers = eligibleGuestDrivers(await api.ListDrivers() ?? [], !!state.active_runtime, stambhaAvailable, state.host)
       if (defaultGuestDriver(drivers, state.host, kind)) {
         setWizardDrivers(drivers)
         return true
       }
       setSelected(hostPageID)
-      pushToast({ kind: 'error', title: tr(needsRuntimeSetup(state.host, !!state.active_runtime || stambhaAvailable) ? 'noRuntimeAlert' : 'wizardNoDriver') })
+      const caps = hostCapabilities(state.host)
+      const needsRunner = caps.provider === 'apple_vz' && caps.runner !== 'ready'
+      const missingRuntime = needsRuntimeSetup(state.host, !!state.active_runtime || stambhaAvailable)
+      pushToast({ kind: 'error', title: tr(needsRunner ? 'diagFindingNivfoldTitle' : missingRuntime ? 'noRuntimeAlert' : 'wizardNoDriver') })
       return false
     } catch (e) {
       fail(tr('wizardDriverListFailed'), e)

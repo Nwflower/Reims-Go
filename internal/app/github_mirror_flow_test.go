@@ -51,7 +51,7 @@ func TestAppGitHubMirrorConfigAndUpgradeCompatibility(t *testing.T) {
 	}
 
 	// Saving an unrelated preference must not enable the mirror.
-	if err := a.SetAutoPinPCores(false); err != nil {
+	if err := a.SetAgentTakeoverPauseSec(15); err != nil {
 		t.Fatal(err)
 	}
 	if active := netproxy.GetGitHubMirrorConfig(); active.Enabled {

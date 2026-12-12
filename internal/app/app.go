@@ -29,6 +29,9 @@ func (a *App) OpenWindowsSecurityExclusions() error {
 }
 
 func (a *App) GetDefenderExclusionCommand() string {
+	if !host.Platform().Defender {
+		return ""
+	}
 	a.mu.Lock()
 	dataRoot := a.cfg.DataRoot
 	a.mu.Unlock()
@@ -283,6 +286,7 @@ func (a *App) shutdown(ctx context.Context) {
 	initMgr := a.shell.initPluginMgr
 	a.shell.initPluginMgr = nil
 	a.mu.Unlock()
+	a.shell.appleVZProbe.Invalidate(true)
 	if stopPoll != nil {
 		stopPoll()
 	}
@@ -396,14 +400,14 @@ func (a *App) GetState() AppState {
 	rootStatus := a.root
 	a.mu.Unlock()
 
-	rep := host.Inspect(cfgCopy.DataRoot)
-	rep.AppleVirtualization = a.nativeVirtualizationStatus()
-	if needsSetup || rootStatus.ReadOnly {
+	snapshot := a.inspectHost(&cfgCopy, rootStatus)
+	rep := snapshot.Host
+	if rep.Capabilities.HypervisorBoot && (needsSetup || rootStatus.ReadOnly) {
 		rep.PendingHypervisorBoot = host.ReadPendingHypervisorBoot("", rep.WHPX)
 	}
 	runtimes, _ := rt.List(&cfgCopy)
-	active, _ := rt.ResolveActive(&cfgCopy)
-	// The poller's list (鈮?polledMaxAge old, and invalidated by wakePoll after
+	active := snapshot.ActiveRuntime
+	// The poller's list (at most polledMaxAge old, and invalidated by wakePoll after
 	// start/stop/delete) instead of another `reims-ctl list` per refresh.
 	var listError string
 	if !needsSetup && !rootStatus.ReadOnly && !migrating {
@@ -443,7 +447,7 @@ func (a *App) GetState() AppState {
 		Optimizations:       opts,
 		Runtimes:            runtimes,
 		ActiveRuntime:       active,
-		CanSuspend:          active != nil && active.Manifest.HasCapability("vm-suspend"),
+		CanSuspend:          rep.Capabilities.WindowsRuntime && active != nil && active.Manifest.HasCapability("vm-suspend"),
 		VMs:                 vms,
 		VMListError:         listError,
 		Transitions:         trCopy,
@@ -463,7 +467,7 @@ func (a *App) GetState() AppState {
 		EffectiveLocale:     string(i18n.EffectiveLocale(cfgCopy.Locale)),
 		MissingFontHint:     host.CheckMissingLocaleFontsForUI(string(i18n.EffectiveLocale(cfgCopy.Locale)), i18n.EffectiveLocale(cfgCopy.Locale)),
 
-		RuntimeCaptureSupported: !needsSetup && !rootStatus.ReadOnly && !migrating && active != nil && runtimeAllowsCapture(*active),
+		RuntimeCaptureSupported: rep.Capabilities.WindowsRuntime && !needsSetup && !rootStatus.ReadOnly && !migrating && active != nil && runtimeAllowsCapture(*active),
 	}
 }
 
@@ -483,6 +487,9 @@ func (a *App) SetLocale(raw string) error {
 }
 
 func (a *App) SetAutoPinPCores(enabled bool) error {
+	if !host.Platform().PerformanceCores {
+		return errors.ErrUnsupported
+	}
 	return a.setPreference(func(cfg *config.Config) { cfg.AutoPinPCores = enabled })
 }
 

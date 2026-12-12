@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 10,
+  "authors": ["reiasu2"],
+  "zh": "支持一次性恢复参数的运行时现在可以在保持 VM 配置文件原样的情况下恢复挂起快照。",
+  "en": "Resuming a suspended VM preserves its configuration file on runtimes with one-shot incoming support."
+}

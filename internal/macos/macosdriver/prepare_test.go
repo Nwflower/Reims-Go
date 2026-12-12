@@ -277,6 +277,7 @@ func TestColdStartStopsWhenAutoResolutionSetFails(t *testing.T) {
 
 func TestSuspendResumeDoesNotSyncAutoResolution(t *testing.T) {
 	d, dir, commands := newColdDisplayDriver(t, "1234x876", "reims-vgpu")
+	t.Setenv("REIMS_TEST_CTL_START_HELP", "    --incoming")
 	if _, err := vmstart.SaveVMDisplay(dir, vmstart.VMDisplayConfig{AutoResolution: true, LockAspectRatio: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -315,9 +316,8 @@ func TestSuspendResumeDoesNotSyncAutoResolution(t *testing.T) {
 	if strings.Count(stderr.String(), "fixture stopped at incoming launch") != 2 {
 		t.Fatalf("resume did not reach both incoming launches: %q, start error: %v, resume error: %v", stderr.String(), startErr, resumeErr)
 	}
-	if got := commands(); strings.Contains(got, "--resolution") || strings.Count(got, "start normal-vm ") != 2 ||
-		strings.Count(got, "--extra-args") != 4 || strings.Count(got, " aspect=1") != 2 {
-		t.Fatalf("resume commands = %q, want two aspect-locked incoming starts with argument setup and restore", got)
+	if got := commands(); got != strings.Repeat("start normal-vm --incoming fixed=1 aspect=1\n", 2) {
+		t.Fatalf("resume commands = %q, want two aspect-locked incoming starts", got)
 	}
 	if after, err := os.ReadFile(vmConfig); err != nil || !bytes.Equal(before, after) {
 		t.Fatalf("resume changed vm.toml: %q, %v", after, err)
@@ -326,6 +326,7 @@ func TestSuspendResumeDoesNotSyncAutoResolution(t *testing.T) {
 
 func TestNonNativeResumeClearsAspectLockRecord(t *testing.T) {
 	d, dir, commands := newColdDisplayDriver(t, "1234x876", "reims-vgpu")
+	t.Setenv("REIMS_TEST_CTL_START_HELP", "--incoming")
 	cfg := d.getConfig()
 	c, active, err := d.startClient()
 	if err != nil {
@@ -412,6 +413,9 @@ func TestNonNativeResumeClearsAspectLockRecord(t *testing.T) {
 	}
 	if err := <-served; err != nil {
 		t.Fatal(err)
+	}
+	if reims.HasSuspendState(dir) || commands() != "start normal-vm --incoming fixed=1\n" {
+		t.Fatalf("snapshot consumption or launch commands after successful resume: %q", commands())
 	}
 	if _, err := vmstart.ReadNativeAspectLockRuntime(dir); !os.IsNotExist(err) {
 		t.Fatalf("non-native resume retained an old record: %v", err)

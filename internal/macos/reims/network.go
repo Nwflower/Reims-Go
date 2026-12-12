@@ -109,11 +109,13 @@ func qemuFields(s string) []string {
 
 func qemuField(s, key string) string {
 	var value string
+	found := false
 	for _, part := range qemuFields(s) {
 		if strings.HasPrefix(part, key+"=") {
-			if value != "" {
+			if found {
 				return "\x00duplicate"
 			}
+			found = true
 			value = strings.ReplaceAll(strings.TrimPrefix(part, key+"="), "\x00", ",")
 		}
 	}
@@ -387,6 +389,28 @@ func hasQEMUField(value string, keys ...string) bool {
 		}
 	}
 	return false
+}
+
+// SavedBridgeMAC reads the address of the device attached to reimsbridge0.
+// QEMU assigns an address at runtime when the saved MAC is all zeros.
+func SavedBridgeMAC(extra string) (string, error) {
+	args, err := ShellArgs(extra)
+	if err != nil {
+		return "", err
+	}
+	main, err := findMainNetwork(args)
+	if err != nil {
+		return "", err
+	}
+	value := qemuField(main.device, "mac")
+	if qemuField(main.device, "netdev") != PacketBridgeID || value == "" || value == "\x00duplicate" {
+		return "", networkError("args_mac_missing", nil)
+	}
+	hw, err := net.ParseMAC(value)
+	if err != nil || len(hw) != 6 || hw[0]&1 != 0 || hw.String() == "00:00:00:00:00:00" {
+		return "", networkError("mac_invalid", err)
+	}
+	return hw.String(), nil
 }
 
 func MainNetworkMAC(command string) (string, error) {

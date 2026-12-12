@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
@@ -228,9 +229,19 @@ var (
 )
 
 func (c *Client) run(ctx context.Context, stdout, stderr io.Writer, args ...string) error {
+	return c.runWithEnv(ctx, "", stdout, stderr, args...)
+}
+
+func (c *Client) runWithEnv(ctx context.Context, env string, stdout, stderr io.Writer, args ...string) error {
 	cmd := exec.CommandContext(ctx, c.Binary, args...)
 	host.HideConsole(cmd)
 	cmd.Env = c.Env
+	if env != "" {
+		if cmd.Env == nil {
+			cmd.Env = os.Environ()
+		}
+		cmd.Env = append(slices.Clip(cmd.Env), env)
+	}
 	if stdout != nil {
 		cmd.Stdout = stdout
 	}
@@ -242,7 +253,7 @@ func (c *Client) run(ctx context.Context, stdout, stderr io.Writer, args ...stri
 
 func (c *Client) List(ctx context.Context) ([]VMListItem, error) {
 	var out, errBuf bytes.Buffer
-	if err := c.run(ctx, &out, &errBuf, "list", "--json"); err != nil {
+	if err := c.runWithEnv(ctx, "REIMS_CTL_INSPECT_ONLY=1", &out, &errBuf, "list", "--json"); err != nil {
 		return nil, fmt.Errorf("reims-ctl list: %w (%s)", err, strings.TrimSpace(errBuf.String()))
 	}
 	var list []VMListItem
@@ -254,7 +265,7 @@ func (c *Client) List(ctx context.Context) ([]VMListItem, error) {
 
 func (c *Client) ListRaw(ctx context.Context) ([]map[string]any, error) {
 	var out, errBuf bytes.Buffer
-	if err := c.run(ctx, &out, &errBuf, "list", "--json"); err != nil {
+	if err := c.runWithEnv(ctx, "REIMS_CTL_INSPECT_ONLY=1", &out, &errBuf, "list", "--json"); err != nil {
 		return nil, fmt.Errorf("reims-ctl list: %w (%s)", err, strings.TrimSpace(errBuf.String()))
 	}
 	var list []map[string]any
@@ -266,7 +277,7 @@ func (c *Client) ListRaw(ctx context.Context) ([]map[string]any, error) {
 
 func (c *Client) Show(ctx context.Context, name string) (VMDetail, error) {
 	var out, errBuf bytes.Buffer
-	if err := c.run(ctx, &out, &errBuf, "show", name); err != nil {
+	if err := c.runWithEnv(ctx, "REIMS_CTL_INSPECT_ONLY=1", &out, &errBuf, "show", name); err != nil {
 		return VMDetail{}, fmt.Errorf("reims-ctl show %s: %w (%s)", name, err, strings.TrimSpace(errBuf.String()))
 	}
 	d := ParseShow(name, out.String())
@@ -317,7 +328,86 @@ func (c *Client) Set(ctx context.Context, o SetOpts, stdout, stderr io.Writer) e
 	return c.run(ctx, stdout, stderr, args...)
 }
 
+// SupportsIncoming probes the selected runtime each time. Only a successful
+// help response can establish that the legacy launch is needed.
+func (c *Client) SupportsIncoming(ctx context.Context, needExtraArgs bool) (bool, error) {
+	probe, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	var out bytes.Buffer
+	err := c.runWithEnv(probe, "NO_COLOR=1", &out, &out, "start", "--help")
+	if probe.Err() != nil {
+		return false, probe.Err()
+	}
+	if err != nil {
+		return false, fmt.Errorf("reims-ctl start --help: %w (%s)", err, strings.TrimSpace(out.String()))
+	}
+	return parseStartHelp(out.String(), needExtraArgs), nil
+}
+
+var (
+	ansiCSI           = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
+	optionsHeading    = regexp.MustCompile(`(?m)^Options:[ \t\r]*$`)
+	optionDeclaration = regexp.MustCompile(`^([ \t]*)(?:(-[a-zA-Z0-9])(?:,[ \t]*(--[a-zA-Z0-9-]+))?|(--[a-zA-Z0-9-]+))(?:[= \t]|$)`)
+)
+
+func parseStartHelp(help string, needExtraArgs bool) bool {
+	help = ansiCSI.ReplaceAllString(help, "")
+	heading := optionsHeading.FindStringIndex(help)
+	if heading != nil {
+		help = help[heading[1]:]
+	}
+	shortCol, longCol := -1, -1
+	var incoming, extraArgs bool
+	for line := range strings.SplitSeq(help, "\n") {
+		line = strings.TrimRight(line, "\r \t")
+		if line == "" {
+			continue
+		}
+		if line[0] != ' ' && line[0] != '\t' && line[0] != '-' {
+			if heading != nil || longCol >= 0 || line == "Examples:" {
+				break
+			}
+			continue
+		}
+		fields := optionDeclaration.FindStringSubmatch(line)
+		if fields == nil {
+			continue
+		}
+		col := len(fields[1])
+		if longCol >= 0 && col > longCol {
+			continue // Wrapped descriptions sometimes start with an option name.
+		}
+		option := fields[4]
+		if fields[2] != "" {
+			if shortCol >= 0 && col > shortCol {
+				continue
+			}
+			shortCol = col
+			// clap reserves "-x, " before aligned long-only declarations.
+			option = fields[3]
+			longCol = max(longCol, col+4, strings.Index(line, option))
+		} else if longCol < 0 {
+			longCol = col
+		}
+		incoming = incoming || option == "--incoming"
+		extraArgs = extraArgs || option == "--extra-args"
+	}
+	return incoming && (!needExtraArgs || extraArgs)
+}
+
 func (c *Client) Start(ctx context.Context, name string, stdout, stderr io.Writer) error {
+	return c.start(ctx, name, stdout, stderr)
+}
+
+func (c *Client) StartIncoming(ctx context.Context, d VMDetail, launchArgs string, stdout, stderr io.Writer) error {
+	flags := []string{"--incoming"}
+	if launchArgs != d.ExtraArgs {
+		flags = append(flags, "--extra-args="+launchArgs)
+	}
+	return c.start(ctx, d.Name, stdout, stderr, flags...)
+}
+
+func (c *Client) start(ctx context.Context, name string, stdout, stderr io.Writer, flags ...string) error {
 	release, err := c.LockDiskForWrite(ctx, name, "")
 	if err != nil {
 		return err
@@ -328,7 +418,7 @@ func (c *Client) Start(ctx context.Context, name string, stdout, stderr io.Write
 			return err
 		}
 	}
-	return c.run(ctx, stdout, stderr, "start", name)
+	return c.run(ctx, stdout, stderr, append([]string{"start", name}, flags...)...)
 }
 
 func (c *Client) Stop(ctx context.Context, name string, stdout, stderr io.Writer, flags ...string) error {

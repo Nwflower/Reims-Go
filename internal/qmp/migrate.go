@@ -317,6 +317,27 @@ func QuitVM(ctx context.Context, addr string) error {
 		return err
 	}
 	defer c.Close()
+	return quitVM(ctx, c)
+}
+
+// QuitIncomingVM checks the migration state on the same connection used to quit.
+func QuitIncomingVM(ctx context.Context, addr string) error {
+	c, err := Dial(ctx, "unix", addr)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	status, err := queryVMStatusContext(ctx, c)
+	if err != nil {
+		return err
+	}
+	if status.Running || status.Status != "inmigrate" {
+		return fmt.Errorf("VM is not waiting for incoming migration (status %s)", status.Status)
+	}
+	return quitVM(ctx, c)
+}
+
+func quitVM(ctx context.Context, c *Conn) error {
 	if err := c.ExecuteContext(ctx, "quit", nil, 10*time.Second); err != nil && !isConnClosedErr(err) {
 		return err
 	}

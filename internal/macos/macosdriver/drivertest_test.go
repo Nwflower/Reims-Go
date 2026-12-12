@@ -9,11 +9,14 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
+	"github.com/pelletier/go-toml/v2"
 )
 
 // The driver talks to `reims-ctl` as a subprocess. These tests install a copy
@@ -45,7 +48,32 @@ func runFakeCtl(args []string) int {
 		fmt.Fprintln(os.Stderr, "fake reims-ctl:", err)
 		return 2
 	}
+	inspect := args[0] == "list" || args[0] == "show"
+	if (os.Getenv("REIMS_CTL_INSPECT_ONLY") == "1") != inspect {
+		fmt.Fprintln(os.Stderr, "unexpected inspect-only environment for", args)
+		return 2
+	}
 	switch {
+	case slices.Equal(args, []string{"start", "--help"}):
+		if os.Getenv("NO_COLOR") != "1" {
+			fmt.Fprintln(os.Stderr, "missing NO_COLOR")
+			return 2
+		}
+		if os.Getenv("REIMS_TEST_CTL_SLOW_HELP") == "1" {
+			time.Sleep(time.Minute)
+		}
+		if path := os.Getenv("REIMS_TEST_CHANGE_MEDIA_ON_HELP"); path != "" {
+			if err := os.WriteFile(path, []byte("changed during probe"), 0o600); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 2
+			}
+		}
+		if os.Getenv("REIMS_TEST_CTL_FAIL_HELP") == "1" {
+			fmt.Fprintln(os.Stderr, "fixture refused help")
+			return 1
+		}
+		fmt.Println(os.Getenv("REIMS_TEST_CTL_START_HELP"))
+		return 0
 	case len(args) == 2 && args[0] == "list" && args[1] == "--json":
 		out, _ := json.Marshal(data.List)
 		fmt.Println(string(out))
@@ -53,15 +81,31 @@ func runFakeCtl(args []string) int {
 	case len(args) == 2 && args[0] == "show":
 		if text, ok := data.Show[args[1]]; ok {
 			fmt.Print(text)
+			if path := os.Getenv("REIMS_TEST_VM_CONFIG"); path != "" {
+				raw, err := os.ReadFile(path)
+				var cfg struct {
+					Args []string `toml:"extra_args"`
+				}
+				if err != nil || toml.Unmarshal(raw, &cfg) != nil {
+					return 2
+				}
+				fmt.Println("extra args  " + reims.JoinShellArgs(cfg.Args))
+			}
 			return 0
 		}
 		fmt.Fprintf(os.Stderr, "VM %q not found\n", args[1])
 		return 1
-	case (len(args) == 4 && args[0] == "set" && (args[2] == "--resolution" || args[2] == "--extra-args")) || (len(args) == 2 && args[0] == "start"):
+	case (len(args) == 4 && args[0] == "set" && (args[2] == "--resolution" || args[2] == "--extra-args")) || (len(args) >= 2 && (args[0] == "start" || args[0] == "stop")):
 		path := os.Getenv("REIMS_TEST_CTL_DISPLAY_LOG")
 		if path != "" {
 			command := strings.Join(args, " ")
 			if args[0] == "start" {
+				if path := os.Getenv("REIMS_TEST_START_ARGV"); path != "" {
+					raw, _ := json.Marshal(args)
+					if err := os.WriteFile(path, raw, 0o600); err != nil {
+						return 2
+					}
+				}
 				command += " fixed=" + os.Getenv("REIMS_VGPU_WINDOW_FIXED_MODE")
 				if aspect := os.Getenv("REIMS_VGPU_WINDOW_LOCK_ASPECT"); aspect != "" {
 					command += " aspect=" + aspect

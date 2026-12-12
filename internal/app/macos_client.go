@@ -577,6 +577,8 @@ func (a *App) preparePacketNetwork(ctx context.Context, c networkControlClient, 
 	var (
 		sockPath string
 		port     int
+		mac      string
+		err      error
 	)
 	if preserveExisting {
 		if err := requireExistingUnixNetwork(d); err != nil {
@@ -586,6 +588,10 @@ func (a *App) preparePacketNetwork(ctx context.Context, c networkControlClient, 
 		port = reims.PacketBridgePort(d.ExtraArgs)
 		if sockPath == "" && port == 0 {
 			return networkmsg.Error("packet_pending", nil)
+		}
+		mac, err = reims.SavedBridgeMAC(d.ExtraArgs)
+		if err != nil {
+			return err
 		}
 	} else {
 		sockPath = normalizeSocketPath(record.SocketPath)
@@ -612,9 +618,11 @@ func (a *App) preparePacketNetwork(ctx context.Context, c networkControlClient, 
 	if err != nil {
 		return err
 	}
-	mac, err := resolveVMNetworkMAC(ctx, c, d)
-	if err != nil {
-		return err
+	if !preserveExisting {
+		mac, err = resolveVMNetworkMAC(ctx, c, d)
+		if err != nil {
+			return err
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err

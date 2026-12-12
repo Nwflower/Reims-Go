@@ -111,3 +111,38 @@ func TestLegacyNetworkRejectedBeforeRestoreAndHotSwitch(t *testing.T) {
 		t.Fatal("接受了旧主通道")
 	}
 }
+
+func TestBridgeResumeMACLocalOnly(t *testing.T) {
+	dir := t.TempDir()
+	config := "[network]\nenabled = false\nmac = '52:54:00:11:22:33'\n"
+	path := filepath.Join(dir, "vm.toml")
+	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{reims.SuspendStatePath(dir), reims.SuspendMetaPath(dir)} {
+		if err := os.WriteFile(p, []byte("snapshot"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const backend = "-netdev stream,id=reimsbridge0,server=off,addr.type=unix,addr.path=bridge.sock -device virtio-net-pci,"
+	for _, tc := range []struct{ device, code string }{
+		{"netdev=reimsbridge0", "E_NETWORK_ARGS_MAC_MISSING"},
+		{"netdev=net0,mac=52:54:00:11:22:33", "E_NETWORK_ARGS_MAC_MISSING"},
+		{"netdev=reimsbridge0,mac=00:00:00:00:00:00", "E_NETWORK_MAC_INVALID"},
+		{"netdev=reimsbridge0,mac=01:00:5e:00:00:01", "E_NETWORK_MAC_INVALID"},
+		{"netdev=reimsbridge0,mac=,mac=52:54:00:11:22:33", "E_NETWORK_ARGS_MAC_MISSING"},
+	} {
+		d := reims.VMDetail{Name: "bridge-vm", Directory: dir, ExtraArgs: backend + tc.device}
+		// A nil ctl client makes an accidental command fallback fail the test.
+		err := (&App{}).preparePacketNetwork(t.Context(), nil, d, reims.NetworkRecord{}, true)
+		if coded, ok := err.(*i18n.CodedError); !ok || coded.Code != tc.code {
+			t.Fatalf("saved bridge %q: %v, want %s", tc.device, err, tc.code)
+		}
+	}
+	if mac, err := reims.SavedBridgeMAC(backend + "netdev=reimsbridge0,mac=52:54:00:AA:BB:CC"); err != nil || mac != "52:54:00:aa:bb:cc" {
+		t.Fatalf("saved bridge MAC %q, %v", mac, err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != config || !reims.HasSuspendState(dir) {
+		t.Fatalf("failed bridge resume changed configuration or snapshot: %v", err)
+	}
+}

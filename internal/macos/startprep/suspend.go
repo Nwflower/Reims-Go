@@ -253,9 +253,16 @@ func (p *Prep) ResumeSnapshot(ctx context.Context, d reims.VMDetail, launchArgs 
 	if !reims.HasSuspendState(d.Directory) {
 		return i18n.NewCodedError(p.Client.Locale, "E_SUSPEND_NOT_FOUND", "err.suspend.not_found", i18n.Vars{"name": d.Name}, nil)
 	}
-	state, paths, err := reims.ValidateSuspendFiles(d, p.Runtime)
+	validate := func() (string, []string, error) {
+		state, paths, err := reims.ValidateSuspendFiles(d, p.Runtime)
+		if err != nil {
+			return "", nil, i18n.NewCodedError(p.Client.Locale, "E_SUSPEND_INCOMPATIBLE", "err.suspend.incompatible", i18n.Vars{"diffs": err.Error()}, err)
+		}
+		return state, paths, nil
+	}
+	state, paths, err := validate()
 	if err != nil {
-		return i18n.NewCodedError(p.Client.Locale, "E_SUSPEND_INCOMPATIBLE", "err.suspend.incompatible", i18n.Vars{"diffs": err.Error()}, err)
+		return err
 	}
 	if err := p.CheckWHPX(rep); err != nil {
 		return err
@@ -263,6 +270,44 @@ func (p *Prep) ResumeSnapshot(ctx context.Context, d reims.VMDetail, launchArgs 
 	if err := p.CheckMemory(d.Memory, rep); err != nil {
 		return err
 	}
+	modern, err := p.Client.SupportsIncoming(ctx, launchArgs != d.ExtraArgs)
+	if err != nil {
+		return err
+	}
+	if modern {
+		state, paths, err = validate()
+		if err != nil {
+			return err
+		}
+		if err := p.Client.StartIncoming(ctx, d, launchArgs, out, stderr); err != nil {
+			return err
+		}
+	} else if err := p.startLegacyIncoming(ctx, d, launchArgs, out, stderr); err != nil {
+		return err
+	}
+	socket := qmp.SocketPathForVM(d.Directory, d.Name, p.cfg.TempDir())
+	err = qmp.ResumeFromFile(ctx, socket, state, nil, func(conn *qmp.Conn) error {
+		attached, err := conn.AttachedFiles(d.Directory)
+		if err != nil {
+			return err
+		}
+		if !slices.Equal(paths, attached) {
+			return fmt.Errorf("incoming QEMU opened different media from the saved VM")
+		}
+		return nil
+	})
+	return p.finishSnapshotResume(d.Directory, err, func() {
+		if modern {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+			defer cancel()
+			_ = qmp.QuitIncomingVM(cleanup, socket)
+			return
+		}
+		p.stopFailedIncoming(ctx, d)
+	})
+}
+
+func (p *Prep) startLegacyIncoming(ctx context.Context, d reims.VMDetail, launchArgs string, out, stderr io.Writer) error {
 	c := p.Client
 	incoming := reims.MergeIncomingDeferArgs(launchArgs)
 	if err := c.Set(ctx, reims.SetOpts{Name: d.Name, ExtraArgs: &incoming}, out, stderr); err != nil {
@@ -279,18 +324,7 @@ func (p *Prep) ResumeSnapshot(ctx context.Context, d reims.VMDetail, launchArgs 
 		p.stopFailedIncoming(ctx, d)
 		return err
 	}
-	socket := qmp.SocketPathForVM(d.Directory, d.Name, p.cfg.TempDir())
-	err = qmp.ResumeFromFile(ctx, socket, state, nil, func(conn *qmp.Conn) error {
-		attached, err := conn.AttachedFiles(d.Directory)
-		if err != nil {
-			return err
-		}
-		if !slices.Equal(paths, attached) {
-			return fmt.Errorf("incoming QEMU opened different media from the saved VM")
-		}
-		return nil
-	})
-	return p.finishSnapshotResume(d.Directory, err, func() { p.stopFailedIncoming(ctx, d) })
+	return nil
 }
 
 func (p *Prep) finishSnapshotResume(vmDir string, err error, stopFailedIncoming func()) error {

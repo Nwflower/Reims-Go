@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { cachePath, REPO_ROOT, resolveStorageRoot, runsPath } from './debug/paths.mjs'
 import { createTemporaryFiles } from './debug/temporary-files.mjs'
+import { checkNivfoldProbe } from './nivfold-probe.mjs'
 
 if (process.platform !== 'darwin' || process.arch !== 'arm64') {
   console.error('This build requires an Apple silicon Mac and the Xcode toolchain.')
@@ -47,9 +48,7 @@ function stageRuntime(source) {
   fs.accessSync(staged, fs.constants.X_OK)
   run('codesign', ['--verify', '--strict', staged])
   const report = JSON.parse(execFileSync(staged, ['probe'], { cwd: REPO_ROOT, env, timeout: 5000, encoding: 'utf8' }))
-  if (report.runtime !== 'nivfold' || report.protocol_version !== 1 || report.supported !== true || report.entitled !== true) {
-    throw new Error('expected a compatible Nivfold runtime (protocol 1)')
-  }
+  checkNivfoldProbe(report)
   return staged
 }
 

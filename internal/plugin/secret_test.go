@@ -27,7 +27,7 @@ func newSecretManager(t *testing.T, root string, store secretstore.Store) *Manag
 			ID: secretPlugin, Version: "1.0.0",
 			Settings: &SettingsSchema{
 				Scope:      "both",
-				Properties: map[string]SettingProperty{"token": {Type: "string", Secret: true}},
+				Properties: map[string]SettingProperty{"token": {Type: "string", Secret: true}, "device": {Type: "string"}},
 			},
 		},
 		Source: SourceBuiltin, Desired: true,
@@ -142,6 +142,18 @@ func TestSecretDeniedPreventsCleanupAndLogsNoValues(t *testing.T) {
 	}
 	if log.Len() == 0 || bytes.Contains(log.Bytes(), []byte(text)) {
 		t.Fatal("missing or unsafe cleanup diagnostic")
+	}
+}
+
+func TestVersionedDeviceIdentifierIsNotSecret(t *testing.T) {
+	mgr := newSecretManager(t, t.TempDir(), fixtureVault())
+	for _, id := range []string{"qxl:v1:display", "qxl:v2:display"} {
+		if err := mgr.SetSettings(secretPlugin, "", map[string]any{"device": id}); err != nil {
+			t.Fatal(err)
+		}
+		if mgr.GetSettings(secretPlugin, "", true)["device"] != id {
+			t.Fatal("ordinary identifier was masked")
+		}
 	}
 }
 

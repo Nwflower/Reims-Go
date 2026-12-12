@@ -373,7 +373,7 @@ func diagnosticsSummary(b diagnosticsBundle, generatedAt time.Time, result Diagn
 	for _, gpu := range rep.GPUs {
 		fmt.Fprintf(&summary, "GPU: %s (driver %s, Vulkan %s)\n", gpu.Name, gpu.DriverVersion, gpu.VulkanVersion)
 	}
-	if rep.AppleVirtualization == nil {
+	if b.Runtime != nil || rep.AppleVirtualization == nil {
 		summary.WriteString("\nActive runtime\n")
 	}
 	if b.Runtime == nil && rep.AppleVirtualization == nil {
@@ -427,9 +427,6 @@ func (a *App) ExportDiagnostics(driverID, name string) (DiagnosticsExportResult,
 	a.mu.Unlock()
 	snapshot := a.inspectHost(&cfgCopy, root)
 	rep, active := snapshot.Host, snapshot.ActiveRuntime
-	if !rep.Capabilities.WindowsRuntime {
-		active = nil
-	}
 	bundle := diagnosticsBundle{}
 	label := "host"
 	pluginKey := ""

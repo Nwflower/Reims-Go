@@ -35,11 +35,13 @@ const (
 
 var versioned = regexp.MustCompile("(?i)^[a-z0-9_.-]+:v[0-9]+:")
 
-// IsEnvelope also recognizes unsupported versions, including after a schema change.
+// IsEnvelope recognizes reserved formats even after a schema change. Ordinary
+// plugin settings may use their own versioned identifiers.
 func IsEnvelope(value any) bool {
 	switch v := value.(type) {
 	case string:
-		return strings.HasPrefix(v, "dpapi:") || strings.HasPrefix(v, "keychain:") || versioned.MatchString(v)
+		name, _, ok := strings.Cut(v, ":")
+		return ok && (strings.EqualFold(name, "dpapi") || strings.EqualFold(name, "keychain"))
 	case map[string]any:
 		_, ok := v[marker]
 		return ok
@@ -78,7 +80,8 @@ func (p provider) Open(scope Scope, value any) (string, error) {
 	var encoded string
 	switch v := value.(type) {
 	case string:
-		if !IsEnvelope(v) {
+		// Within a secret field, never migrate an unknown provider as plaintext.
+		if !IsEnvelope(v) && !versioned.MatchString(v) {
 			return "", ErrLegacy
 		}
 		if !strings.HasPrefix(v, dpapiPrefix) {
@@ -90,7 +93,7 @@ func (p provider) Open(scope Scope, value any) (string, error) {
 			return "", ErrCorrupt
 		}
 		text, ok := v[marker].(string)
-		if !ok || !IsEnvelope(text) {
+		if !ok || (!IsEnvelope(text) && !versioned.MatchString(text)) {
 			return "", ErrCorrupt
 		}
 		if !strings.HasPrefix(text, keychainPrefix) {

@@ -3,6 +3,7 @@ package opencore
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"os"
 	"path/filepath"
@@ -413,5 +414,119 @@ func TestPatchRealOpenCoreCopy(t *testing.T) {
 		if !strings.Contains(string(cfg), "<key>PlatformInfo</key>") || !strings.Contains(string(cfg), "<key>Kernel</key>") {
 			t.Fatalf("patched plist missing PlatformInfo/Kernel after %s", target)
 		}
+	}
+}
+
+// bluetoothBlockRule is the Kernel > Block entry patchKernelBlockBluetooth must
+// leave behind, with the indentation of the template's own placeholder rule.
+const bluetoothBlockRule = "\t\t\t<dict>\n" +
+	"\t\t\t\t<key>Arch</key>\n\t\t\t\t<string>Any</string>\n" +
+	"\t\t\t\t<key>Comment</key>\n\t\t\t\t<string>Block Bluetooth: none in VM</string>\n" +
+	"\t\t\t\t<key>Enabled</key>\n\t\t\t\t<true/>\n" +
+	"\t\t\t\t<key>Identifier</key>\n\t\t\t\t<string>com.apple.iokit.IOBluetoothFamily</string>\n" +
+	"\t\t\t\t<key>Strategy</key>\n\t\t\t\t<string>Exclude</string>\n" +
+	"\t\t\t</dict>\n"
+
+func TestPatchKernelBlockBluetoothPreservesBytes(t *testing.T) {
+	// A fresh VM's template gains exactly one rule; every other byte (the
+	// placeholder rule, Quirks, NVRAM, PlatformInfo) stays identical, with LF.
+	want := strings.Replace(freshVMConfigPlist, "\t\t\t</dict>\n\t\t</array>", "\t\t\t</dict>\n"+bluetoothBlockRule+"\t\t</array>", 1)
+	patched, changed, err := patchKernelBlockBluetooth([]byte(freshVMConfigPlist))
+	if err != nil || !changed {
+		t.Fatalf("patchKernelBlockBluetooth(fresh) = (%v, %v), want changed", changed, err)
+	}
+	if string(patched) != want {
+		t.Fatalf("patched config.plist differs from the expected byte layout:\n%s", patched)
+	}
+	if !excludesBluetoothFamily(kernelBlockRules(t, patched)) {
+		t.Fatalf("patched config.plist lacks the Bluetooth Exclude rule:\n%s", patched)
+	}
+
+	// Replaying on an in-effect rule is a no-op.
+	if again, changed, err := patchKernelBlockBluetooth(patched); err != nil || changed || again != nil {
+		t.Fatalf("replayed patchKernelBlockBluetooth = (%v, %v, %v), want (nil, false, nil)", again, changed, err)
+	}
+
+	// CRLF templates keep CRLF, including inside the inserted rule.
+	crlf := strings.ReplaceAll(freshVMConfigPlist, "\n", "\r\n")
+	patchedCRLF, changed, err := patchKernelBlockBluetooth([]byte(crlf))
+	if err != nil || !changed {
+		t.Fatalf("patchKernelBlockBluetooth(CRLF) = (%v, %v), want changed", changed, err)
+	}
+	if string(patchedCRLF) != strings.ReplaceAll(want, "\n", "\r\n") {
+		t.Fatalf("CRLF config.plist patched with mixed line endings:\n%s", patchedCRLF)
+	}
+
+	// A self-closing <array/> is expanded with the same layout.
+	blockStart := strings.Index(freshVMConfigPlist, "\t\t<key>Block</key>\n") + len("\t\t<key>Block</key>\n")
+	blockEnd := blockStart + strings.Index(freshVMConfigPlist[blockStart:], "\t\t</array>\n") + len("\t\t</array>\n")
+	selfClosed := freshVMConfigPlist[:blockStart] + "\t\t<array/>\n" + freshVMConfigPlist[blockEnd:]
+	expanded, changed, err := patchKernelBlockBluetooth([]byte(selfClosed))
+	if err != nil || !changed {
+		t.Fatalf("patchKernelBlockBluetooth(<array/>) = (%v, %v), want changed", changed, err)
+	}
+	if want := strings.Replace(selfClosed, "\t\t<key>Block</key>\n\t\t<array/>", "\t\t<key>Block</key>\n\t\t<array>\n"+bluetoothBlockRule+"\t\t</array>", 1); string(expanded) != want {
+		t.Fatalf("self-closing Kernel > Block expanded unexpectedly:\n%s", expanded)
+	}
+
+	// A same-Identifier rule (e.g. the default Disable strategy) is normalized
+	// in place instead of duplicated, keeping Arch/Comment/MaxKernel intact.
+	existing := strings.Replace(freshVMConfigPlist, "<string></string>\n\t\t\t\t<key>MaxKernel</key>",
+		"<string>com.apple.iokit.IOBluetoothFamily</string>\n\t\t\t\t<key>MaxKernel</key>", 1)
+	existing = strings.Replace(existing, "<key>Arch</key>\n\t\t\t\t<string>Any</string>", "<key>Arch</key>\n\t\t\t\t<string>x86_64</string>", 1)
+	normalized, changed, err := patchKernelBlockBluetooth([]byte(existing))
+	if err != nil || !changed {
+		t.Fatalf("patchKernelBlockBluetooth(existing Disable rule) = (%v, %v), want changed", changed, err)
+	}
+	wantNormalized := strings.Replace(existing, "<string>x86_64</string>", "<string>Any</string>", 1)
+	wantNormalized = strings.Replace(wantNormalized, "<key>Enabled</key>\n\t\t\t\t<false/>", "<key>Enabled</key>\n\t\t\t\t<true/>", 1)
+	wantNormalized = strings.Replace(wantNormalized, "<string>Disable</string>", "<string>Exclude</string>", 1)
+	if string(normalized) != wantNormalized {
+		t.Fatalf("existing Bluetooth rule not normalized in place:\n%s", normalized)
+	}
+	if rules := kernelBlockRules(t, normalized); len(rules) != 1 {
+		t.Fatalf("Kernel > Block = %+v, want the single existing rule without a duplicate", rules)
+	}
+
+	// Missing keys are inserted with the rule's own indentation: start from the
+	// normalized rule and drop Strategy, so only an insertion is needed.
+	bare := strings.Replace(wantNormalized, "\t\t\t\t<key>Strategy</key>\n\t\t\t\t<string>Exclude</string>\n", "", 1)
+	inserted, changed, err := patchKernelBlockBluetooth([]byte(bare))
+	if err != nil || !changed {
+		t.Fatalf("patchKernelBlockBluetooth(rule without Strategy) = (%v, %v), want changed", changed, err)
+	}
+	if string(inserted) != wantNormalized {
+		t.Fatalf("missing Strategy not inserted before </dict>:\n%s", inserted)
+	}
+
+	// A plist without Kernel > Block is left alone rather than invented.
+	if out, changed, err := patchKernelBlockBluetooth([]byte(sampleConfigPlist)); err != nil || changed || out != nil {
+		t.Fatalf("patchKernelBlockBluetooth(no Kernel > Block) = (%v, %v, %v), want (nil, false, nil)", out, changed, err)
+	}
+
+	// The composed PatchImagePrevLang also carries the rule through the qcow2
+	// in-place path when normalization keeps the plist within its cluster chain
+	// (a longer plist takes the existing qemu-img convert fallback instead).
+	inPlace := strings.Replace(existing, "\t\t\t\t<key>MinKernel</key>\n\t\t\t\t<string></string>\n", "", 1)
+	inPlace = strings.Replace(inPlace, "ZW4tVVM6MA==", base64.StdEncoding.EncodeToString([]byte("zh-Hans:0")), 1)
+	qcowPath := filepath.Join(t.TempDir(), "opencore.qcow2")
+	if err := os.WriteFile(qcowPath, wrapRawAsQcow2(buildSyntheticRawOpenCore(t, []byte(inPlace))), 0o644); err != nil {
+		t.Fatalf("write qcow2: %v", err)
+	}
+	if changed, err := PatchImagePrevLang(context.Background(), qcowPath, "zh-Hans:0", "", nil); err != nil || !changed {
+		t.Fatalf("PatchImagePrevLang(qcow2) = (%v, %v), want (true, nil)", changed, err)
+	}
+	cfg, err := ReadConfigPlist(qcowPath)
+	if err != nil {
+		t.Fatalf("read patched qcow2 config.plist: %v", err)
+	}
+	if got, ok := ReadPrevLang(cfg); !ok || got != "zh-Hans:0" {
+		t.Fatalf("qcow2 prev-lang:kbd = (%q, %v), want (zh-Hans:0, true)", got, ok)
+	}
+	if rules := kernelBlockRules(t, cfg); len(rules) != 1 || !excludesBluetoothFamily(rules) {
+		t.Fatalf("qcow2 Kernel > Block = %+v, want the single Bluetooth rule normalized to Exclude", rules)
+	}
+	if changed, err := PatchImagePrevLang(context.Background(), qcowPath, "zh-Hans:0", "", nil); err != nil || changed {
+		t.Fatalf("replayed PatchImagePrevLang(qcow2) = (%v, %v), want (false, nil)", changed, err)
 	}
 }

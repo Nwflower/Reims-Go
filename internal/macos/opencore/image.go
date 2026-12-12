@@ -480,10 +480,12 @@ func patchImageConfigPlist(ctx context.Context, imagePath, qemuImgPath string, e
 }
 
 // PatchImagePrevLang updates NVRAM > Add > 7C436110-... > prev-lang:kbd inside
-// imagePath (opencore.qcow2 or opencore.img). Fast in-place pure-Go patching is
-// used whenever clusters are directly writable; if a qcow2 image needs cluster
-// allocation or decompression and qemuImgPath is provided, it safely falls back
-// to an atomic qemu-img raw round-trip.
+// imagePath (opencore.qcow2 or opencore.img) and makes sure Kernel > Block
+// excludes the Bluetooth family, which every fresh VM otherwise lacks
+// (Reims-Go#299). Fast in-place pure-Go patching is used whenever clusters are
+// directly writable; if a qcow2 image needs cluster allocation or
+// decompression and qemuImgPath is provided, it safely falls back to an atomic
+// qemu-img raw round-trip.
 func PatchImagePrevLang(ctx context.Context, imagePath, lang, qemuImgPath string, env []string) (bool, error) {
 	norm, err := NormalizeGuestLang(lang)
 	if err != nil {
@@ -493,14 +495,27 @@ func PatchImagePrevLang(ctx context.Context, imagePath, lang, qemuImgPath string
 		return false, nil
 	}
 	return patchImageConfigPlist(ctx, imagePath, qemuImgPath, env, func(orig []byte) ([]byte, bool, error) {
-		if cur, ok := ReadPrevLang(orig); ok && cur == norm {
-			return nil, false, nil
+		// The Bluetooth rule must land even when the language already matches, so
+		// there is no early return for an unchanged prev-lang:kbd.
+		cur, langChanged := orig, false
+		if curLang, ok := ReadPrevLang(cur); !ok || curLang != norm {
+			patched, err := PatchPrevLang(cur, norm)
+			if err != nil {
+				return nil, false, err
+			}
+			cur, langChanged = patched, true
 		}
-		patched, err := PatchPrevLang(orig, norm)
+		patched, blockChanged, err := patchKernelBlockBluetooth(cur)
 		if err != nil {
 			return nil, false, err
 		}
-		return patched, true, nil
+		if blockChanged {
+			cur = patched
+		}
+		if langChanged || blockChanged {
+			return cur, true, nil
+		}
+		return nil, false, nil
 	})
 }
 

@@ -12,6 +12,7 @@ import {netproxy} from '../models';
 import {guesttools} from '../models';
 import {runtime} from '../models';
 import {installer} from '../models';
+import {usb} from '../models';
 import {http} from '../models';
 import {dataroot} from '../models';
 
@@ -26,6 +27,8 @@ export function ApplyVMSettings(arg1:reims.SetOpts):Promise<void>;
 export function AttachGuestTools(arg1:string):Promise<void>;
 
 export function AttachInstaller(arg1:string,arg2:string):Promise<string>;
+
+export function AttachUSBDevice(arg1:string,arg2:string,arg3:string,arg4:string,arg5:boolean):Promise<void>;
 
 export function BrowsePluginMarket(arg1:string,arg2:string,arg3:boolean,arg4:boolean):Promise<market.MarketBrowseResult>;
 
@@ -66,6 +69,8 @@ export function DeliverFileToGuest(arg1:string):Promise<string>;
 export function DeliverPathsToGuest(arg1:string,arg2:Array<string>):Promise<Array<string>>;
 
 export function DetachGuestTools(arg1:string):Promise<void>;
+
+export function DetachUSBDevice(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function DisablePlugin(arg1:string):Promise<void>;
 
@@ -199,6 +204,8 @@ export function ListRemoteRuntimes():Promise<Array<runtime.Remote>>;
 
 export function ListSnapshots(arg1:string,arg2:string):Promise<Array<driver.DiskSnapshot>>;
 
+export function ListUSBDevices(arg1:string,arg2:string):Promise<usb.StateView>;
+
 export function MigrateDataRoot(arg1:string):Promise<void>;
 
 export function OpenDataRootFolder():Promise<void>;
@@ -256,6 +263,8 @@ export function RemoveRuntime(arg1:string):Promise<void>;
 export function RemoveVMSharedFolder(arg1:string,arg2:string):Promise<app.SharedFolderSettings>;
 
 export function ReopenDataRoot(arg1:boolean):Promise<dataroot.Status>;
+
+export function RepairUSBDevices():Promise<void>;
 
 export function RequestClose():Promise<void>;
 

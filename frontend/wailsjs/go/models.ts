@@ -3940,6 +3940,179 @@ export namespace runtime {
 
 }
 
+export namespace usb {
+
+	export class Device {
+	    instance_id: string;
+	    vendor: number;
+	    product: number;
+	    name: string;
+	    manufacturer?: string;
+	    service?: string;
+	    location?: string;
+	    classes?: string[];
+	    interface_classes?: number[];
+	    has_serial: boolean;
+	    removable: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new Device(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.instance_id = source["instance_id"];
+	        this.vendor = source["vendor"];
+	        this.product = source["product"];
+	        this.name = source["name"];
+	        this.manufacturer = source["manufacturer"];
+	        this.service = source["service"];
+	        this.location = source["location"];
+	        this.classes = source["classes"];
+	        this.interface_classes = source["interface_classes"];
+	        this.has_serial = source["has_serial"];
+	        this.removable = source["removable"];
+	    }
+	}
+	export class SessionState {
+	    port: number;
+	    device: string;
+	    ids?: string;
+	    name?: string;
+	    pid: number;
+	    state: string;
+	    reason?: string;
+	    message?: string;
+	    mode?: string;
+	    // Go type: time
+	    updated: any;
+
+	    static createFrom(source: any = {}) {
+	        return new SessionState(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.port = source["port"];
+	        this.device = source["device"];
+	        this.ids = source["ids"];
+	        this.name = source["name"];
+	        this.pid = source["pid"];
+	        this.state = source["state"];
+	        this.reason = source["reason"];
+	        this.message = source["message"];
+	        this.mode = source["mode"];
+	        this.updated = this.convertValues(source["updated"], null);
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class DeviceView {
+	    device: Device;
+	    kind: string;
+	    refusal?: string;
+	    disk_refusal?: string;
+	    offered: boolean;
+	    default_mode: string;
+	    port: number;
+	    session?: SessionState;
+
+	    static createFrom(source: any = {}) {
+	        return new DeviceView(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.device = this.convertValues(source["device"], Device);
+	        this.kind = source["kind"];
+	        this.refusal = source["refusal"];
+	        this.disk_refusal = source["disk_refusal"];
+	        this.offered = source["offered"];
+	        this.default_mode = source["default_mode"];
+	        this.port = source["port"];
+	        this.session = this.convertValues(source["session"], SessionState);
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+
+	export class StateView {
+	    supported: boolean;
+	    supported_reason?: string;
+	    running: boolean;
+	    ports: number;
+	    used_ports: number;
+	    devices: DeviceView[];
+	    sessions: SessionState[];
+
+	    static createFrom(source: any = {}) {
+	        return new StateView(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.supported = source["supported"];
+	        this.supported_reason = source["supported_reason"];
+	        this.running = source["running"];
+	        this.ports = source["ports"];
+	        this.used_ports = source["used_ports"];
+	        this.devices = this.convertValues(source["devices"], DeviceView);
+	        this.sessions = this.convertValues(source["sessions"], SessionState);
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+
+}
+
 export namespace version {
 
 	export class UpdateInfo {

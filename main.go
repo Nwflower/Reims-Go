@@ -13,6 +13,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/selfupdate"
+	"github.com/Nwflower/reims-go/internal/usb"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -44,6 +45,19 @@ func main() {
 			os.Exit(1)
 		}
 		return
+	}
+	if len(args) > 0 {
+		switch args[0] {
+		case usb.SessionCommand:
+			// A session that has a device is its own process: it outlives the
+			// window or command that gave the device, and it must not be taken
+			// for one of the commands below.
+			os.Exit(usb.SessionMain(args[1:]))
+		case usb.HelperCommand:
+			// The helper runs with the administrator's rights to put a driver
+			// under one device, or to serve one disk.
+			os.Exit(usb.HelperMain(args[1:]))
+		}
 	}
 	if cli.IsCommand(args) {
 		cli.AttachConsole()

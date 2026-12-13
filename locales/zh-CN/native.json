@@ -986,6 +986,7 @@
   "cli.usage.cmd_vm_resume": "  vm resume <name>           从磁盘挂起状态恢复虚拟机",
   "cli.usage.cmd_vm_discard_suspend": "  vm discard-suspend <name>  放弃已保存的挂起状态并回到关机状态",
   "cli.usage.cmd_vm_type": "  vm type <name> [文本]      把文本按美式键盘敲进运行中的虚拟机（不给文本则读标准输入）",
+  "cli.usage.cmd_usb": "  usb list|attach|detach|repair\n                             把本机的 iPhone、iPad、U 盘或移动硬盘交给虚拟机（先 usb list <name>）",
   "cli.usage.cmd_inst_list": "  installer list             列出 Apple 提供的离线安装包版本（需联网）",
   "cli.usage.cmd_inst_dl": "  installer download <版本>  下载离线安装包（如 26.7.1、tahoe、latest；Ctrl+C 暂停，再次运行续传）",
   "cli.usage.cmd_inst_cached": "  installer cached           查看已下载的安装包及占用空间",

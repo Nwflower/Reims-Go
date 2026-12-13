@@ -26,6 +26,10 @@ export function AttachInstaller(arg1, arg2) {
   return window['go']['app']['App']['AttachInstaller'](arg1, arg2);
 }
 
+export function AttachUSBDevice(arg1, arg2, arg3, arg4, arg5) {
+  return window['go']['app']['App']['AttachUSBDevice'](arg1, arg2, arg3, arg4, arg5);
+}
+
 export function BrowsePluginMarket(arg1, arg2, arg3, arg4) {
   return window['go']['app']['App']['BrowsePluginMarket'](arg1, arg2, arg3, arg4);
 }
@@ -104,6 +108,10 @@ export function DeliverPathsToGuest(arg1, arg2) {
 
 export function DetachGuestTools(arg1) {
   return window['go']['app']['App']['DetachGuestTools'](arg1);
+}
+
+export function DetachUSBDevice(arg1, arg2, arg3) {
+  return window['go']['app']['App']['DetachUSBDevice'](arg1, arg2, arg3);
 }
 
 export function DisablePlugin(arg1) {
@@ -370,6 +378,10 @@ export function ListSnapshots(arg1, arg2) {
   return window['go']['app']['App']['ListSnapshots'](arg1, arg2);
 }
 
+export function ListUSBDevices(arg1, arg2) {
+  return window['go']['app']['App']['ListUSBDevices'](arg1, arg2);
+}
+
 export function MigrateDataRoot(arg1) {
   return window['go']['app']['App']['MigrateDataRoot'](arg1);
 }
@@ -484,6 +496,10 @@ export function RemoveVMSharedFolder(arg1, arg2) {
 
 export function ReopenDataRoot(arg1) {
   return window['go']['app']['App']['ReopenDataRoot'](arg1);
+}
+
+export function RepairUSBDevices() {
+  return window['go']['app']['App']['RepairUSBDevices']();
 }
 
 export function RequestClose() {

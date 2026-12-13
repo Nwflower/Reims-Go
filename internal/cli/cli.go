@@ -128,6 +128,8 @@ func run(args []string) (i18n.Locale, error) {
 		return loc, cmdPlugin(cfg, loc, rest[1:])
 	case "host":
 		return loc, cmdHost(cfg, rest[1:])
+	case "usb":
+		return loc, cmdUSB(cfg, rest[1:])
 	case "version", "-v", "--version":
 		fmt.Printf("reims-go %s\n", version.Version)
 		return loc, nil
@@ -169,6 +171,7 @@ func printUsage(loc i18n.Locale) {
 		"cli.usage.cmd_vm_resume",
 		"cli.usage.cmd_vm_discard_suspend",
 		"cli.usage.cmd_vm_type",
+		"cli.usage.cmd_usb",
 		"cli.usage.cmd_inst_list",
 		"cli.usage.cmd_inst_dl",
 		"cli.usage.cmd_inst_cached",

@@ -54,6 +54,7 @@ import { InstallCard } from './vmPage/installCard'
 import { VMNotices } from './vmPage/notices'
 import { useVMThumbnail, VMScreen } from './vmPage/screen'
 import { SnapshotSection } from './vmPage/snapshots'
+import { USBSection } from './vmPage/usb'
 import { SSHUserDialog, useSSHAccess } from './vmPage/ssh'
 import { type MetricField, VMSummary } from './vmPage/summary'
 import { TechInfo } from './vmPage/techInfo'
@@ -620,6 +621,8 @@ export const VMPage: React.FC<Props> = ({
             onDeliverFile={onDeliverFile}
           />
         )}
+
+        <USBSection locale={locale} driverID={driverID} name={name} state={state} onError={onError} onToast={onToast} />
 
         {!isMacOSDriver && !!vmInfo?.endpoints?.length && (
           <div className="vm-stage-conn">

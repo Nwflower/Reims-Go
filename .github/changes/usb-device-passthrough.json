@@ -1,0 +1,9 @@
+{
+  "group": "new",
+  "order": 5,
+  "authors": [
+    "Mahjon"
+  ],
+  "zh": "运行中的虚拟机可以接上本机的 iPhone、iPad、U 盘和移动硬盘。手机交给访达同步备份、交给 Xcode 安装调试应用，U 盘和移动硬盘（含 USB 3 硬盘盒）作为磁盘挂进虚拟机。每个虚拟机最多同时接 4 个设备，设备交接由独立进程完成，关掉窗口后仍然有效。命令行用 usb list、usb attach、usb detach 完成同样的事，usb repair 还原被强制结束后留下的驱动状态。",
+  "en": "A running VM can take this computer's iPhone, iPad, USB stick or drive. A phone reaches Finder for syncing and backups and Xcode for installing and debugging apps, and a stick or drive is given as a disk, USB 3 enclosures included. Each VM takes up to four devices at once, and a device is carried by its own process so it stays with the VM after the window closes. The command line does the same with usb list, usb attach and usb detach, and usb repair puts back what a session ended by force left behind."
+}

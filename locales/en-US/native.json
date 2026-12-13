@@ -986,6 +986,7 @@
   "cli.usage.cmd_vm_resume": "  vm resume <name>           Resume a suspended VM from disk",
   "cli.usage.cmd_vm_discard_suspend": "  vm discard-suspend <name>  Discard a saved suspend state and return the VM to powered off",
   "cli.usage.cmd_vm_type": "  vm type <name> [text]      Type text into a running VM as US-keyboard keys (stdin if no text)",
+  "cli.usage.cmd_usb": "  usb list|attach|detach|repair\n                             Give this computer's iPhone, iPad, USB stick or drive to a VM (usb list <name> first)",
   "cli.usage.cmd_inst_list": "  installer list             List offline macOS installers Apple offers (needs network)",
   "cli.usage.cmd_inst_dl": "  installer download <ver>   Download an offline installer (26.7.1, tahoe, latest; Ctrl+C pauses, rerun resumes)",
   "cli.usage.cmd_inst_cached": "  installer cached           List downloaded installers and the space they take",

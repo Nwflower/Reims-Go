@@ -108,6 +108,29 @@ authorization of the copyright holder.
 
 SPDX-License-Identifier: Unicode-3.0
 
+## USB device passthrough (Windows host)
+
+`internal/usb` carries this computer's iPhone, iPad, USB stick and drive into a
+running VM. Parts of it are a Go rewrite of the USB forwarding, driver helper,
+usbredir host and disk-serving code of **weims-vgpu**
+(<https://github.com/H0yeR404/weims-vgpu>), which is licensed under
+`GPL-2.0-or-later`. Those files carry an
+`SPDX-License-Identifier: GPL-2.0-or-later` header and are distributed under the
+same terms; the rest of Reims-Go remains under the Apache License, Version 2.0.
+
+The same folder embeds `internal/usb/libusb-win32/libusb0.sys`, the **libusb-win32
+1.4.0.2** kernel driver (<https://sourceforge.net/projects/libusb-win32/>,
+<https://github.com/pbatard/libwdi/wiki/libusb-win32>), licensed under the GNU
+General Public License, version 2 or later. Its full text ships beside the driver
+as `internal/usb/libusb-win32/COPYING_GPL.txt` and is installed under
+`%ProgramData%\ReimsGo\usb` only when the person gives a device to a VM, after
+the administrator's confirmation.
+
+The usbredir wire protocol spoken over QEMU's `usb-redir` device follows the
+**usbredir** project (<https://gitlab.freedesktop.org/spice/usbredir>), licensed
+under `LGPL-2.1-or-later`; no usbredir code is linked or bundled, only the
+protocol it documents.
+
 ## Optional local OCR fallback (built-in macOS Auto-Install Assistant)
 
 When the Windows host lacks the required `Windows.Media.Ocr` language pack and

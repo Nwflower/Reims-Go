@@ -624,14 +624,14 @@ export const VMPage: React.FC<Props> = ({
           />
         )}
 
+        {driverID === STAMBHA_DRIVER_ID && vmInfo?.name === name && typeof vmInfo.driver_data?.bridge_uplink === 'string' && (
+          <div className="vm-stage-conn"><Suspense fallback={null}>
+            <SavedARMNetwork key={`${vmKey}:${state}`} vm={vmInfo} name={name} locale={locale}
+              disabled={busy || state !== 'stopped'} onSaved={onSavedConfig} />
+          </Suspense></div>
+        )}
         {!isMacOSDriver && !!vmInfo?.endpoints?.length && (
-          <div className="vm-stage-conn">
-            {driverID === STAMBHA_DRIVER_ID && <Suspense fallback={null}>
-              <SavedARMNetwork key={`${vmKey}:${state}`} vm={vmInfo} name={name} locale={locale}
-                disabled={busy || state !== 'stopped'} onSaved={onSavedConfig} />
-            </Suspense>}
-            <EndpointSection locale={locale} endpoints={vmInfo?.endpoints} promotedEndpoint={promotedEndpoint} state={endpoints} />
-          </div>
+          <div className="vm-stage-conn"><EndpointSection locale={locale} endpoints={vmInfo?.endpoints} promotedEndpoint={promotedEndpoint} state={endpoints} /></div>
         )}
 
         {running && isMacOSDriver && caps.windows_runtime && (

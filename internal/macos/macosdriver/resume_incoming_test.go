@@ -25,6 +25,58 @@ import (
 	"github.com/pelletier/go-toml/v2"
 )
 
+func TestLegacyJournalDoesNotBlockInspection(t *testing.T) {
+	d := newFakeRuntimeDriver(t)
+	cfg := d.getConfig()
+	registry := filepath.Join(cfg.XDGConfigDir(), "reims-ctl")
+	t.Setenv("REIMS_CTL_CONFIG_DIR", registry)
+	t.Setenv("GORACE", "atexit_sleep_ms=0")
+	dir := filepath.Join(cfg.DataRoot, "vms", "installer-vm")
+	if err := os.MkdirAll(registry, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(registry, "vms.toml"), []byte(fmt.Sprintf("[[vm]]\nname='installer-vm'\ndir='%s'\n", dir)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := d.client()
+	if err != nil {
+		t.Fatal(err)
+	}
+	inspect := func() {
+		t.Helper()
+		if list, err := c.List(t.Context()); err != nil || len(list) != 3 {
+			t.Fatalf("list: %d VMs, %v", len(list), err)
+		}
+		if list, err := c.ListRaw(t.Context()); err != nil || len(list) != 3 {
+			t.Fatalf("raw list: %d VMs, %v", len(list), err)
+		}
+		if detail, err := c.Show(t.Context(), "installer-vm"); err != nil || detail.Directory != dir {
+			t.Fatalf("show: %q, %v", detail.Directory, err)
+		}
+	}
+	func() {
+		release, err := reims.LockVMOperation(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		if err := os.WriteFile(filepath.Join(dir, ".reims-go-resume.json"), []byte("{"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		inspect()
+	}()
+	inspect()
+	if runtime.GOOS == "windows" {
+		var syntax *json.SyntaxError
+		if release, err := reims.LockVMOperation(dir); err == nil {
+			release()
+			t.Fatal("a corrupt restore journal allowed a VM operation")
+		} else if !errors.As(err, &syntax) {
+			t.Fatalf("expected the journal error, got %v", err)
+		}
+	}
+}
+
 func TestSupportsIncomingProbe(t *testing.T) {
 	d, _, commands := newColdDisplayDriver(t, "1920x1080", "reims-vgpu")
 	t.Setenv("REIMS_CTL_INSPECT_ONLY", "0")

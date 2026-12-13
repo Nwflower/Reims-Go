@@ -257,9 +257,7 @@ func (c *Client) runWithEnv(ctx context.Context, env string, stdout, stderr io.W
 }
 
 func (c *Client) List(ctx context.Context) ([]VMListItem, error) {
-	if err := c.recoverIncoming(""); err != nil {
-		return nil, err
-	}
+	c.recoverForInspection("")
 	var out, errBuf bytes.Buffer
 	if err := c.runWithEnv(ctx, "REIMS_CTL_INSPECT_ONLY=1", &out, &errBuf, "list", "--json"); err != nil {
 		return nil, fmt.Errorf("reims-ctl list: %w (%s)", err, strings.TrimSpace(errBuf.String()))
@@ -272,9 +270,7 @@ func (c *Client) List(ctx context.Context) ([]VMListItem, error) {
 }
 
 func (c *Client) ListRaw(ctx context.Context) ([]map[string]any, error) {
-	if err := c.recoverIncoming(""); err != nil {
-		return nil, err
-	}
+	c.recoverForInspection("")
 	var out, errBuf bytes.Buffer
 	if err := c.runWithEnv(ctx, "REIMS_CTL_INSPECT_ONLY=1", &out, &errBuf, "list", "--json"); err != nil {
 		return nil, fmt.Errorf("reims-ctl list: %w (%s)", err, strings.TrimSpace(errBuf.String()))
@@ -287,9 +283,7 @@ func (c *Client) ListRaw(ctx context.Context) ([]map[string]any, error) {
 }
 
 func (c *Client) Show(ctx context.Context, name string) (VMDetail, error) {
-	if err := c.recoverIncoming(name); err != nil {
-		return VMDetail{}, err
-	}
+	c.recoverForInspection(name)
 	var out, errBuf bytes.Buffer
 	if err := c.runWithEnv(ctx, "REIMS_CTL_INSPECT_ONLY=1", &out, &errBuf, "show", name); err != nil {
 		return VMDetail{}, fmt.Errorf("reims-ctl show %s: %w (%s)", name, err, strings.TrimSpace(errBuf.String()))

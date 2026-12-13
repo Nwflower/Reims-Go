@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,34 +26,36 @@ type resumeJournal struct {
 const resumeMarker = ".reims-go-resume.json"
 const resumeBackup = ".reims-go-resume.original"
 
-func (c *Client) recoverIncoming(name string) error {
+// Give older ctl builds the original settings before they inspect a VM.
+// A busy or damaged journal belongs to one VM, never the whole inventory.
+func (c *Client) recoverForInspection(name string) {
 	if c.registryDir == "" {
-		return nil
+		return
 	}
 	vms, err := readRegisteredVMs(c.registryDir)
 	if err != nil {
-		return err
+		slog.Warn("Cannot inspect VM registry for interrupted restores", "error", err)
+		return
 	}
 	for _, vm := range vms {
 		if name != "" && vm.Name != name {
 			continue
 		}
-		if _, err := os.Lstat(filepath.Join(vm.Directory, resumeMarker)); errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Lstat(filepath.Join(vm.Directory, resumeMarker)); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				slog.Warn("Cannot inspect resume journal", "vm", vm.Name, "error", err)
+			}
 			continue
-		} else if err != nil {
-			return err
 		}
 		release, err := LockVMOperation(vm.Directory)
 		if err != nil {
-			return err
+			if !errors.Is(err, ErrVMOperationBusy) {
+				slog.Warn("Cannot recover VM configuration", "vm", vm.Name, "error", err)
+			}
+			continue
 		}
-		err = restoreLegacyConfig(vm.Directory)
 		release()
-		if err != nil {
-			return err
-		}
 	}
-	return nil
 }
 
 func stageLegacyConfig(dir, launchArgs, original string) (string, error) {

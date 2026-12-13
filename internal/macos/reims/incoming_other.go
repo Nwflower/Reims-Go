@@ -12,7 +12,9 @@ import (
 
 // The Intel suspend runtime needs WHPX and Windows process jobs. Native
 // Apple VMs use their own driver and never create a legacy resume journal.
-func (c *Client) recoverIncoming(string) error { return nil }
+func (c *Client) recoverForInspection(string) {}
+
+func restoreLegacyConfig(string) error { return nil }
 
 func ControlSockets(dir, name, tmp string) []string {
 	return []string{qmp.SocketPathForVM(dir, name, tmp), qmp.SocketPath(dir)}

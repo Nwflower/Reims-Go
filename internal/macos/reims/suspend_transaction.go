@@ -30,6 +30,12 @@ func LockVMOperation(vmDir string) (func(), error) {
 		_ = f.Close()
 		return nil, err
 	}
+	// Inspection can proceed during a recovery, but a new operation must
+	// never use the previous launcher's temporary configuration.
+	if err := restoreLegacyConfig(vmDir); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("recover VM configuration: %w", err)
+	}
 	return func() { _ = f.Close() }, nil
 }
 

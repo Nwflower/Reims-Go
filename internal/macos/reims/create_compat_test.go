@@ -121,6 +121,14 @@ func TestWHPXNestedVirtCompat(t *testing.T) {
 	if IsWHPXNestedVirtError("some unrelated error") {
 		t.Fatalf("unexpected match on unrelated error")
 	}
+	for _, benign := range []string{
+		"2026-12-13T09:21:10.050439Z qemu-system-x86_64.exe: -accel whpx: warning: WHPX: Failed to enable nested virtualization, hr=80370302: going on without it\r\nqemu: some unrelated start failure\n",
+		"qemu-system-x86_64.exe: -accel whpx: warning: WHPX: Failed to enable nested virtualization, hr=80370302; continuing without nested virt\n",
+	} {
+		if IsWHPXNestedVirtError(benign) {
+			t.Fatalf("non-fatal WHPX nested-virt advisory must not match IsWHPXNestedVirtError: %q", benign)
+		}
+	}
 
 	if got := MergeKernelIrqchipOffArgs(""); got != "-machine kernel-irqchip=off" {
 		t.Fatalf("MergeKernelIrqchipOffArgs(empty) = %q", got)

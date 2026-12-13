@@ -195,9 +195,31 @@ func IsWHPXNoAcceleratorError(output string) bool {
 // enable nested virtualization (e.g. hr=80370302 WHV_E_UNKNOWN_PROPERTY on
 // Windows 11 builds that advertise Bank1.NestedVirtSupport but reject
 // WHvPartitionPropertyCodeNestedVirtualization; qemu-reims-vgpu 4571bc5
-// target/i386/whpx/whpx-all.c:3471-3484).
+// target/i386/whpx/whpx-all.c:3471-3484). Non-fatal advisories emitted by
+// nested-virt-nonfatal runtimes ("going on without it" / "continuing without
+// nested virt") are excluded so unrelated start failures do not permanently
+// inject `-machine kernel-irqchip=off`.
 func IsWHPXNestedVirtError(output string) bool {
-	return strings.Contains(output, "WHPX: Failed to enable nested virtualization")
+	for line := range strings.SplitSeq(output, "\n") {
+		if !strings.Contains(line, "WHPX: Failed to enable nested virtualization") {
+			continue
+		}
+		if IsBenignWHPXNestedVirtAdvisory(line) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// IsBenignWHPXNestedVirtAdvisory reports whether a QEMU log line is the
+// non-fatal WHPX warning emitted by nested-virt-nonfatal runtimes when the host
+// rejects WHvPartitionPropertyCodeNestedVirtualization and QEMU continues with
+// kernel-irqchip=on instead of aborting.
+func IsBenignWHPXNestedVirtAdvisory(line string) bool {
+	low := strings.ToLower(line)
+	return strings.Contains(low, "failed to enable nested virtualization") &&
+		(strings.Contains(low, "going on without it") || strings.Contains(low, "continuing without nested virt"))
 }
 
 // HasKernelIrqchipArg reports whether extra-args already specifies a

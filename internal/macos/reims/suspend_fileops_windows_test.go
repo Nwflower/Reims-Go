@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -14,6 +15,55 @@ import (
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	"golang.org/x/sys/windows"
 )
+
+func TestLegacyResumeRollback(t *testing.T) {
+	for _, edit := range []bool{false, true} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "vm.toml")
+		raw := []byte("# sealed\r\nextra_args = [\r\n  '-no-reboot', # original\r\n]\r\n[future]\r\nextra_args = ['unchanged']\r\n")
+		if err := os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		hash, err := suspendConfigHash(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := stageLegacyConfig(dir, "", hash); err != nil {
+			t.Fatal(err)
+		}
+		staged, err := os.ReadFile(path)
+		if err != nil || !strings.Contains(string(staged), "-incoming") || !strings.Contains(string(staged), "['unchanged']") {
+			t.Fatalf("staged %q: %v", staged, err)
+		}
+		pin, err := pinConfig(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, raw, 0600); err == nil {
+			t.Fatal("sealed config replaced while ctl was reading")
+		}
+		pin.Close()
+		if edit {
+			if err := os.WriteFile(path, []byte("# user's replacement"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := restoreLegacyConfig(dir); err == nil {
+				t.Fatal("edited configuration overwritten")
+			}
+			data, err := os.ReadFile(path)
+			if err != nil || string(data) != "# user's replacement" {
+				t.Fatalf("edit lost: %q: %v", data, err)
+			}
+			path = filepath.Join(dir, resumeBackup)
+		} else if err := restoreLegacyConfig(dir); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil || string(data) != string(raw) {
+			t.Fatalf("original changed: %q: %v", data, err)
+		}
+	}
+}
 
 func TestSuspendFileOperationsRetrySharingViolation(t *testing.T) {
 	for _, action := range []string{"seal", "rename", "remove"} {
@@ -87,8 +137,8 @@ func TestSuspendFileOperationsRetrySharingViolation(t *testing.T) {
 				if err != nil || info.VMStateSize != int64(len(contents)+len(tail)) || !HasSuspendState(dir) {
 					t.Fatalf("seal = %+v, %v", info, err)
 				}
-				if path, _, err := ValidateSuspendFiles(detail, rt.Installed{}); err != nil || path != state {
-					t.Fatalf("validate sealed snapshot = %q, %v", path, err)
+				if files, err := ValidateSuspendFiles(detail, rt.Installed{}); err != nil || files.State != state {
+					t.Fatalf("validate sealed snapshot = %q, %v", files.State, err)
 				}
 			case "rename":
 				if err := renameSuspendFile(staged, state); err != nil {

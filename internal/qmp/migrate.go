@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"path/filepath"
 	"strings"
 	"time"
@@ -81,6 +82,29 @@ func (e *unknownSuspendOutcome) Unwrap() error { return e.error }
 
 type unknownResumeOutcome struct{ error }
 
+// A failed load may already have reached paused, but cont was never accepted.
+type stoppedRestore struct{ error }
+
+func (e *stoppedRestore) Unwrap() error { return e.error }
+
+// VMEndpoint binds every connection, including a reconnect, to the original VM.
+type VMEndpoint struct {
+	Socket string
+	Verify func(net.Conn) error
+}
+
+func (e VMEndpoint) dial(ctx context.Context, wait time.Duration) (*Conn, error) {
+	c, err := dialMigrateConnWithRetry(ctx, "unix", e.Socket, wait)
+	if err != nil {
+		return nil, err
+	}
+	if err := e.Verify(c.nc); err != nil {
+		c.Close()
+		return nil, err
+	}
+	return c, nil
+}
+
 func (e *unknownResumeOutcome) Unwrap() error { return e.error }
 
 type pausedRollbackNeeded struct{ error }
@@ -94,11 +118,11 @@ func (e *pausedRollbackNeeded) Unwrap() error { return e.error }
 // If migration fails before reaching completion while the VM is merely paused
 // (not postmigrate), SuspendToFile attempts to resume the guest with `cont` so
 // the running VM is not left frozen.
-func SuspendToFile(ctx context.Context, addr, vmDir, vmstatePath string, onProgress func(MigrateProgress), seal func([]string) error) error {
+func SuspendToFile(ctx context.Context, target VMEndpoint, vmDir, vmstatePath string, onProgress func(MigrateProgress), seal func([]string) error) error {
 	if seal == nil {
 		return errors.New("suspend snapshot requires a seal callback")
 	}
-	c, err := Dial(ctx, "unix", addr)
+	c, err := target.dial(ctx, 0)
 	if err != nil {
 		return err
 	}
@@ -128,7 +152,7 @@ func SuspendToFile(ctx context.Context, addr, vmDir, vmstatePath string, onProgr
 	}
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
 	defer cancel()
-	fresh, dialErr := dialMigrateConnWithRetry(cleanup, "unix", addr, 3*time.Second)
+	fresh, dialErr := target.dial(cleanup, 3*time.Second)
 	if dialErr != nil {
 		return errors.Join(err, fmt.Errorf("reconnect QMP after suspend failure: %w", dialErr))
 	}
@@ -246,8 +270,8 @@ func finishSuspend(ctx context.Context, c *Conn, seal func(*Conn) error) error {
 // completion, and resumes execution with `cont`.
 //
 // On any error, vmstatePath is left untouched so the caller can retry.
-func ResumeFromFile(ctx context.Context, addr, vmstatePath string, onProgress func(MigrateProgress), checkMedia func(*Conn) error) error {
-	c, err := dialMigrateConnWithRetry(ctx, "unix", addr, 10*time.Second)
+func ResumeFromFile(ctx context.Context, target VMEndpoint, vmstatePath string, onProgress func(MigrateProgress), checkMedia func(*Conn) error) error {
+	c, err := target.dial(ctx, 10*time.Second)
 	if err != nil {
 		return err
 	}
@@ -265,7 +289,7 @@ func ResumeFromFile(ctx context.Context, addr, vmstatePath string, onProgress fu
 	_ = c.Close()
 	probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
 	defer cancel()
-	fresh, dialErr := dialMigrateConnWithRetry(probeCtx, "unix", addr, 3*time.Second)
+	fresh, dialErr := target.dial(probeCtx, 3*time.Second)
 	if dialErr == nil {
 		defer fresh.Close()
 		if st, statusErr := queryVMStatusContext(probeCtx, fresh); statusErr == nil {
@@ -291,38 +315,46 @@ func resumeFromFileConn(ctx context.Context, c *Conn, vmstatePath string, onProg
 		"exit-on-error": false,
 	}
 	if err := c.ExecuteContext(ctx, "migrate-incoming", args, migrateCmdTimeout); err != nil {
-		return fmt.Errorf("start snapshot restore: %w", err)
+		cause := fmt.Errorf("start snapshot restore: %w", err)
+		var rejected *commandError
+		if errors.As(err, &rejected) || isUnsentCommandErr(err) {
+			return cause
+		}
+		return &stoppedRestore{cause}
 	}
 	if err := waitMigrateDone(ctx, c, onProgress); err != nil {
-		return fmt.Errorf("restore snapshot: %w", err)
+		return &stoppedRestore{fmt.Errorf("restore snapshot: %w", err)}
 	}
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("resume VM execution after restore: %w", err)
+		return &stoppedRestore{fmt.Errorf("resume VM execution after restore: %w", err)}
 	}
 	if err := c.ExecuteContext(ctx, "cont", nil, 30*time.Second); err != nil {
 		var rejected *commandError
 		if errors.As(err, &rejected) || isUnsentCommandErr(err) {
-			return fmt.Errorf("resume VM execution after restore: %w", err)
+			return &stoppedRestore{fmt.Errorf("resume VM execution after restore: %w", err)}
 		}
 		return &unknownResumeOutcome{fmt.Errorf("resume VM execution after restore: %w", err)}
 	}
 	return nil
 }
 
-// QuitVM sends QMP `quit` to the VM's QMP socket (best-effort cleanup for a
-// failed incoming-resume QEMU process).
-func QuitVM(ctx context.Context, addr string) error {
-	c, err := Dial(ctx, "unix", addr)
+func (c *Conn) CheckIncoming(ctx context.Context) error {
+	st, err := queryVMStatusContext(ctx, c)
 	if err != nil {
 		return err
 	}
-	defer c.Close()
-	return quitVM(ctx, c)
+	if st.Running || st.Status != "inmigrate" {
+		return fmt.Errorf("expected an incoming QEMU, got %q", st.Status)
+	}
+	return nil
 }
 
-// QuitIncomingVM checks the migration state on the same connection used to quit.
-func QuitIncomingVM(ctx context.Context, addr string) error {
-	c, err := Dial(ctx, "unix", addr)
+// QuitIncomingVM uses one verified connection for the state checks and quit.
+func QuitIncomingVM(ctx context.Context, target VMEndpoint, cause error) error {
+	if errors.Is(cause, ErrResumeOutcomeUnknown) {
+		return cause
+	}
+	c, err := target.dial(ctx, 3*time.Second)
 	if err != nil {
 		return err
 	}
@@ -331,10 +363,20 @@ func QuitIncomingVM(ctx context.Context, addr string) error {
 	if err != nil {
 		return err
 	}
-	if status.Running || status.Status != "inmigrate" {
-		return fmt.Errorf("VM is not waiting for incoming migration (status %s)", status.Status)
+	if !status.Running && status.Status == "inmigrate" {
+		return quitVM(ctx, c)
 	}
-	return quitVM(ctx, c)
+	var stopped *stoppedRestore
+	if !status.Running && status.Status == "paused" && errors.As(cause, &stopped) {
+		info, err := queryMigration(ctx, c, 2*time.Second)
+		if err != nil {
+			return err
+		}
+		if info.Status == "completed" {
+			return quitVM(ctx, c)
+		}
+	}
+	return fmt.Errorf("cannot clean up incoming QEMU in state %q", status.Status)
 }
 
 func quitVM(ctx context.Context, c *Conn) error {

@@ -72,6 +72,8 @@ func ParseShow(name, text string) VMDetail {
 			d.Kind = v
 		case "directory":
 			d.Directory = config.ExpandHomePath(v)
+		case "qmp socket":
+			d.QMPSocket = v
 		case "cpus":
 			d.CPUs, _ = strconv.Atoi(v)
 		case "memory":

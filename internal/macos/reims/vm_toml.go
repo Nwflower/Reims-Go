@@ -12,7 +12,7 @@ import (
 
 // VMTomlDoc holds a loosely-typed read-only representation of upstream
 // reims-ctl's vm.toml so an unexpected type in one unrelated section never
-// masks valid fields in another section. Reims-Go never writes vm.toml directly.
+// masks valid fields in another section. This decoded view is never written back.
 type VMTomlDoc struct {
 	root map[string]any
 }

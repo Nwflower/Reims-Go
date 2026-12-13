@@ -86,7 +86,7 @@ func TestSuspendToFileUsesShortQMPSocket(t *testing.T) {
 	_, recorded := startMockQMPOn(t, "unix", addr, func(req mockQMPReq) (map[string]any, bool) {
 		return map[string]any{"error": map[string]string{"class": "GenericError", "desc": probeError}}, false
 	})
-	err := SuspendToFile(t.Context(), addr, vmDir, "state.tmp", nil, func([]string) error {
+	err := SuspendToFile(t.Context(), mockEndpoint(addr), vmDir, "state.tmp", nil, func([]string) error {
 		t.Fatal("seal called after query-block failed")
 		return nil
 	})
@@ -99,7 +99,7 @@ func TestSuspendToFileUsesShortQMPSocket(t *testing.T) {
 }
 
 func TestSuspendToFileRequiresSeal(t *testing.T) {
-	if err := SuspendToFile(context.Background(), "unused.sock", t.TempDir(), "state", nil, nil); err == nil ||
+	if err := SuspendToFile(context.Background(), mockEndpoint("unused.sock"), t.TempDir(), "state", nil, nil); err == nil ||
 		!strings.Contains(err.Error(), "seal callback") {
 		t.Fatalf("suspend without a seal callback: %v", err)
 	}

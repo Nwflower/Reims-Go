@@ -40,6 +40,21 @@ func TestShellArgsAndJoin(t *testing.T) {
 	}
 }
 
+func TestSavedBridgeMACUsesFinalDeviceOverride(t *testing.T) {
+	const args = "-netdev stream,id=reimsbridge0,server=off,addr.type=unix,addr.path=bridge.sock -device virtio-net-pci,id=net0,netdev=reimsbridge0,mac=52:54:00:00:00:01"
+	for _, tc := range []struct{ extra, want string }{
+		{" -set device.net0.mac=52:54:00:aa:bb:cc", "52:54:00:aa:bb:cc"},
+		{" -set device.other.mac=52:54:00:aa:bb:cc", "52:54:00:00:00:01"},
+		{" -set device.net0.mac=52:54:00:aa:bb:cc -set device.net0.mac=52:54:00:11:22:33", "52:54:00:11:22:33"},
+		{" -set device.net0.mac=01:00:5e:00:00:01", ""},
+	} {
+		got, err := SavedBridgeMAC(args + tc.extra)
+		if got != tc.want || (err != nil) != (tc.want == "") {
+			t.Errorf("%s: got %q, %v", tc.extra, got, err)
+		}
+	}
+}
+
 func TestNetworkModesAndUnixTokens(t *testing.T) {
 	mac := "52:54:00:aa:bb:cc"
 	sock := `E:\Data\vm\bridge.sock`

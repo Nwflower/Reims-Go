@@ -140,7 +140,13 @@ func (d *ReimsMacOSDriver) resumeLocked(ctx context.Context, c *reims.Client, ac
 	prep.Client, prep.Runtime = c, active
 	launchArgs := cur.ExtraArgs
 	if !d.opts.ManagedByDesktop {
-		launchArgs = qmp.StripLegacyWin10RebootArgs(launchArgs)
+		args, err := reims.ShellArgs(cur.ExtraArgs)
+		if err != nil {
+			return driver.StartResult{}, err
+		}
+		if kept, removed := qmp.StripVMRebootArgs(args, qmp.RebootSocketPath(cur.Directory, cfg.TempDir(), cur.Name)); removed {
+			launchArgs = reims.JoinShellArgs(kept)
+		}
 	}
 	if cur.State == "stopped" {
 		if err := vmstart.ClearNativeAspectLockRuntime(cur.Directory); err != nil {

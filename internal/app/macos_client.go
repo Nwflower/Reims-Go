@@ -150,6 +150,9 @@ func (a *App) prepareManagedVMNetwork(ctx context.Context, name string, resume b
 	if record.Pending {
 		return nil, networkmsg.Error("packet_pending", nil)
 	}
+	if err := record.CheckManagedBridge(d.ExtraArgs); err != nil {
+		return nil, err
+	}
 	if d.NetworkMode != "bridge" {
 		if !resume {
 			a.stopPacketBridge(d.Name)
@@ -651,10 +654,16 @@ func (a *App) registerExistingPacketBridges(ctx context.Context) {
 			continue
 		}
 		d, err := c.Show(ctx, vm.Name)
-		if err != nil || (reims.PacketBridgeSocket(d.ExtraArgs) == "" && reims.PacketBridgePort(d.ExtraArgs) == 0) {
+		if err != nil {
 			continue
 		}
 		record, err := reims.ReadNetworkRecord(d.Directory)
+		if err == nil {
+			err = record.CheckManagedBridge(d.ExtraArgs)
+		}
+		if err == nil && reims.PacketBridgeSocket(d.ExtraArgs) == "" && reims.PacketBridgePort(d.ExtraArgs) == 0 {
+			continue
+		}
 		if err == nil {
 			err = a.preparePacketNetwork(ctx, c, d, record, true)
 		}

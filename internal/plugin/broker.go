@@ -338,6 +338,31 @@ func (b *Broker) SpawnManagedVMProcessWithRef(ctx context.Context, pluginID stri
 	return b.spawnManagedVMProcessChecked(ctx, pluginID, ref, exePath, args, workDir, env)
 }
 
+// RunVMStarter confines a short-lived launcher and its descendants to a new job.
+// The caller owns the job even if the launcher fails after spawning a child.
+func RunVMStarter(cmd *exec.Cmd) (*sidecarproc.VMJob, error) {
+	job, err := sidecarproc.NewVMJob()
+	if err != nil {
+		return nil, err
+	}
+	sidecarproc.ConfigureNestedVMProcess(cmd)
+	if err := cmd.Start(); err != nil {
+		job.Close()
+		return nil, err
+	}
+	pid := cmd.Process.Pid
+	if err = job.Assign(pid); err == nil {
+		err = sidecarproc.ResumeVMProcess(pid)
+	}
+	if err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		job.Close()
+		return nil, err
+	}
+	return job, cmd.Wait()
+}
+
 func (b *Broker) spawnManagedVMProcessChecked(ctx context.Context, pluginID string, ref VMRef, exePath string, args []string, workDir string, env []string) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err

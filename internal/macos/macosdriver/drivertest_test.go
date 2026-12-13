@@ -31,6 +31,9 @@ type fakeCtlData struct {
 }
 
 func TestMain(m *testing.M) {
+	if os.Getenv("REIMS_TEST_QEMU_CHILD") == "1" {
+		os.Exit(runIncomingQEMU())
+	}
 	if strings.HasPrefix(strings.ToLower(filepath.Base(os.Args[0])), "reims-ctl") {
 		os.Exit(runFakeCtl(os.Args[1:]))
 	}
@@ -100,6 +103,12 @@ func runFakeCtl(args []string) int {
 		if path != "" {
 			command := strings.Join(args, " ")
 			if args[0] == "start" {
+				if path := os.Getenv("REIMS_TEST_CAPTURE_LEGACY"); path != "" {
+					data, err := os.ReadFile(os.Getenv("REIMS_TEST_VM_CONFIG"))
+					if err != nil || os.WriteFile(path, data, 0600) != nil {
+						return 2
+					}
+				}
 				if path := os.Getenv("REIMS_TEST_START_ARGV"); path != "" {
 					raw, _ := json.Marshal(args)
 					if err := os.WriteFile(path, raw, 0o600); err != nil {
@@ -129,6 +138,9 @@ func runFakeCtl(args []string) int {
 			if args[0] == "start" && os.Getenv("REIMS_TEST_CTL_FAIL_START") == "1" {
 				fmt.Fprintln(os.Stderr, "fixture stopped at incoming launch")
 				return 1
+			}
+			if args[0] == "start" && os.Getenv("REIMS_TEST_QMP_SCENARIO") != "" {
+				return startIncomingQEMU(args)
 			}
 			return 0
 		}

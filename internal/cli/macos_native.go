@@ -80,10 +80,21 @@ func requireDirectNetwork(vm driver.VMInfo) error {
 	}
 	mode, _ := vm.DriverData["network_mode"].(string)
 	extra, _ := vm.DriverData["extra_args"].(string)
+	return checkDirectBridge(vm.Directory, mode, extra)
+}
+
+func checkDirectBridge(dir, mode, extra string) error {
 	if mode == "bridge" || reims.PacketBridgeSocket(extra) != "" || reims.PacketBridgePort(extra) > 0 {
 		return networkmsg.Error("cli_managed_required", nil)
 	}
-	return nil
+	if !strings.Contains(extra, reims.PacketBridgeID) {
+		return nil
+	}
+	record, err := reims.ReadNetworkRecord(dir)
+	if err != nil {
+		return err
+	}
+	return record.CheckManagedBridge(extra)
 }
 
 // checkDirectMacOSNetwork 由驱动在持有操作锁时再次检查，避免配置在解析后被切换。
@@ -96,10 +107,7 @@ func checkDirectMacOSNetwork(ctx context.Context, cfg *config.Config, name strin
 	if err != nil {
 		return err
 	}
-	if d.NetworkMode == "bridge" || reims.PacketBridgeSocket(d.ExtraArgs) != "" || reims.PacketBridgePort(d.ExtraArgs) > 0 {
-		return networkmsg.Error("cli_managed_required", nil)
-	}
-	return nil
+	return checkDirectBridge(d.Directory, d.NetworkMode, d.ExtraArgs)
 }
 
 func requireCLIMacOSEnabled(cfg *config.Config, loc i18n.Locale) error {

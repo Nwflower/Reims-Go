@@ -156,7 +156,7 @@ func TestResumeFromFileReconcilesLostContReply(t *testing.T) {
 				ctx, cancel = context.WithTimeout(ctx, 2*time.Second)
 				defer cancel()
 			}
-			err = ResumeFromFile(ctx, socket, "state", nil, nil)
+			err = ResumeFromFile(ctx, mockEndpoint(socket), "state", nil, nil)
 			if (err == nil) != tt.status.Running || errors.Is(err, ErrResumeOutcomeUnknown) != tt.unknown {
 				t.Fatalf("resume = %v, want running=%t, unknown=%t", err, tt.status.Running, tt.unknown)
 			}
@@ -174,9 +174,43 @@ func TestResumeFromFileReconcilesLostContReply(t *testing.T) {
 	}
 }
 
+func mockEndpoint(socket string) VMEndpoint {
+	return VMEndpoint{Socket: socket, Verify: func(net.Conn) error { return nil }}
+}
+
+func TestResumeRejectsReplacedPeerAfterCont(t *testing.T) {
+	t.Chdir(t.TempDir())
+	addr, recorded := startMockQMPOn(t, "unix", SocketPath("."), func(req mockQMPReq) (map[string]any, bool) {
+		switch req.Execute {
+		case "query-migrate":
+			return map[string]any{"return": migrateInfo{Status: "completed"}}, false
+		case "cont":
+			return nil, true
+		case "query-status":
+			return map[string]any{"return": VMStatus{Status: "running", Running: true}}, false
+		}
+		return map[string]any{"return": struct{}{}}, false
+	})
+	connections := 0
+	target := VMEndpoint{Socket: addr, Verify: func(net.Conn) error {
+		connections++
+		if connections > 1 {
+			return errors.New("different QEMU")
+		}
+		return nil
+	}}
+	if err := ResumeFromFile(t.Context(), target, "state", nil, nil); !errors.Is(err, ErrResumeOutcomeUnknown) || connections != 2 {
+		t.Fatalf("resume = %v, checks = %d", err, connections)
+	}
+	assertMockQMPCommands(t, recorded(), 2, "")
+}
+
 func TestResumeFromFileCanceledBeforeCont(t *testing.T) {
 	t.Chdir(t.TempDir())
 	addr, recorded := startMockQMPOn(t, "unix", SocketPath("."), func(req mockQMPReq) (map[string]any, bool) {
+		if req.Execute == "query-status" {
+			return map[string]any{"return": VMStatus{Status: "paused"}}, false
+		}
 		if req.Execute == "query-migrate" {
 			return map[string]any{"return": migrateInfo{Status: "completed"}}, false
 		}
@@ -184,12 +218,15 @@ func TestResumeFromFileCanceledBeforeCont(t *testing.T) {
 	})
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	err := ResumeFromFile(ctx, addr, "state", func(MigrateProgress) { cancel() }, nil)
+	err := ResumeFromFile(ctx, mockEndpoint(addr), "state", func(MigrateProgress) { cancel() }, nil)
 	if !errors.Is(err, context.Canceled) || errors.Is(err, ErrResumeOutcomeUnknown) {
 		t.Fatalf("resume = %v, want cancellation before cont", err)
 	}
 	assertMockQMPCommands(t, recorded(), 1, "migrate-set-capabilities,migrate-set-parameters,migrate-incoming,query-migrate")
-	assertMockQMPCommands(t, recorded(), 2, "")
+	if err := QuitIncomingVM(t.Context(), mockEndpoint(addr), err); err != nil {
+		t.Fatal(err)
+	}
+	assertMockQMPCommands(t, recorded(), 2, "query-status,query-migrate,quit")
 }
 
 type cancelOnCommandDeadline struct {
@@ -423,7 +460,7 @@ func TestSuspendToFileReconcilesLostMigrationReply(t *testing.T) {
 			})
 			vmDir := t.TempDir()
 			sealCalls := 0
-			err := SuspendToFile(ctx, addr, vmDir, "state.tmp", nil, func(paths []string) error {
+			err := SuspendToFile(ctx, mockEndpoint(addr), vmDir, "state.tmp", nil, func(paths []string) error {
 				sealCalls++
 				if !slices.Equal(paths, []string{filepath.Join(vmDir, "disk.qcow2")}) {
 					t.Errorf("seal paths = %v", paths)
@@ -506,7 +543,7 @@ func TestSuspendToFileReconnectsForPausedRollback(t *testing.T) {
 				ctx, cancel = context.WithTimeout(ctx, 2*time.Second)
 				defer cancel()
 			}
-			err := SuspendToFile(ctx, addr, t.TempDir(), "state.tmp", nil, func([]string) error {
+			err := SuspendToFile(ctx, mockEndpoint(addr), t.TempDir(), "state.tmp", nil, func([]string) error {
 				t.Fatal("seal called before migration completed")
 				return nil
 			})

@@ -289,7 +289,7 @@ func TestFinishSnapshotResumePreservesSnapshotOnError(t *testing.T) {
 			}
 			p := &Prep{}
 			stops := 0
-			if err := p.finishSnapshotResume(dir, tt.err, func() { stops++ }); !errors.Is(err, tt.err) {
+			if err := p.finishSnapshotResume(dir, tt.err, func() error { stops++; return nil }); !errors.Is(err, tt.err) {
 				t.Fatalf("finish resume = %v, want %v", err, tt.err)
 			}
 			if stops > 1 || (stops == 1) != tt.stop {

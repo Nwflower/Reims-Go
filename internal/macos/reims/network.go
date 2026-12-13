@@ -391,6 +391,33 @@ func hasQEMUField(value string, keys ...string) bool {
 	return false
 }
 
+// CheckManagedBridge preserves topology errors that NetworkMode represents as
+// "custom". An unrelated custom backend can still be managed by the user.
+func (r NetworkRecord) CheckManagedBridge(extra string) error {
+	if r.Mode != "bridge" || !strings.Contains(extra, PacketBridgeID) {
+		return nil
+	}
+	args, err := ShellArgs(extra)
+	if err != nil {
+		return err
+	}
+	for i, arg := range args {
+		value, inline := strings.CutPrefix(arg, "-netdev=")
+		if arg == "-netdev" && i+1 < len(args) {
+			value = args[i+1]
+		} else if !inline {
+			continue
+		}
+		for _, field := range qemuFields(value) {
+			if field == "id="+PacketBridgeID {
+				_, err := findMainNetwork(args)
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // SavedBridgeMAC reads the address of the device attached to reimsbridge0.
 // QEMU assigns an address at runtime when the saved MAC is all zeros.
 func SavedBridgeMAC(extra string) (string, error) {
@@ -403,7 +430,34 @@ func SavedBridgeMAC(extra string) (string, error) {
 		return "", err
 	}
 	value := qemuField(main.device, "mac")
-	if qemuField(main.device, "netdev") != PacketBridgeID || value == "" || value == "\x00duplicate" {
+	if qemuField(main.device, "netdev") != PacketBridgeID || value == "\x00duplicate" {
+		return "", networkError("args_mac_missing", nil)
+	}
+	id := qemuField(main.device, "id")
+	for i := 0; i < len(args); i++ {
+		option, assignment, inline := strings.Cut(args[i], "=")
+		if option != "-set" && option != "--set" {
+			continue
+		}
+		if !inline {
+			i++
+			if i == len(args) {
+				return "", networkError("args_value", nil)
+			}
+			assignment = args[i]
+		}
+		key, mac, ok := strings.Cut(assignment, "=")
+		if !strings.HasPrefix(key, "device.") || !strings.HasSuffix(key, ".mac") {
+			continue
+		}
+		if !ok || id == "" {
+			return "", networkError("args_mac_missing", nil)
+		}
+		if key == "device."+id+".mac" {
+			value = mac
+		}
+	}
+	if value == "" {
 		return "", networkError("args_mac_missing", nil)
 	}
 	hw, err := net.ParseMAC(value)

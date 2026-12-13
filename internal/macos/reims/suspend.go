@@ -305,12 +305,3 @@ func StripIncomingDeferArgs(existing string) string {
 	}
 	return strings.Join(cleaned, " ")
 }
-
-// MergeIncomingDeferArgs idempotently appends `-incoming defer` to extra-args.
-func MergeIncomingDeferArgs(existing string) string {
-	base := StripIncomingDeferArgs(existing)
-	if base == "" {
-		return "-incoming defer"
-	}
-	return base + " -incoming defer"
-}

@@ -136,35 +136,43 @@ func stageSuspendRecord(path string, record suspendRecord) error {
 	return errors.Join(err, f.Close())
 }
 
+// SuspendFiles retains the sealed identities until the running QEMU has opened its media.
+type SuspendFiles struct {
+	State      string
+	Paths      []string
+	ConfigHash string
+	media      []mediaFingerprint
+}
+
 // ValidateSuspendFiles checks contents and identities before starting incoming
 // QEMU and returns the expected media paths for validation before load.
-func ValidateSuspendFiles(d VMDetail, active rt.Installed) (string, []string, error) {
+func ValidateSuspendFiles(d VMDetail, active rt.Installed) (SuspendFiles, error) {
 	state, meta := suspendFiles(d.Directory)
 	if state == "" {
-		return "", nil, os.ErrNotExist
+		return SuspendFiles{}, os.ErrNotExist
 	}
 	data, err := os.ReadFile(meta)
 	if err != nil {
-		return "", nil, err
+		return SuspendFiles{}, err
 	}
 	var record suspendRecord
 	if err := json.Unmarshal(data, &record); err != nil {
-		return "", nil, err
+		return SuspendFiles{}, err
 	}
 	if record.SchemaVersion != SuspendSchemaVersion || record.ConfigHash == "" || len(record.Media) == 0 {
-		return "", nil, fmt.Errorf("snapshot has no supported VM and media fingerprint")
+		return SuspendFiles{}, fmt.Errorf("snapshot has no supported VM and media fingerprint")
 	}
 	st, err := os.Stat(state)
 	if err != nil {
-		return "", nil, err
+		return SuspendFiles{}, err
 	}
 	if !st.Mode().IsRegular() || st.Size() <= 0 || st.Size() != record.VMStateSize {
-		return "", nil, fmt.Errorf("snapshot file size changed")
+		return SuspendFiles{}, fmt.Errorf("snapshot file size changed")
 	}
 	diffs := ValidateSuspendCompatibility(record.SuspendInfo, d, active)
 	configHash, err := suspendConfigHash(d.Directory)
 	if err != nil {
-		return "", nil, err
+		return SuspendFiles{}, err
 	}
 	if configHash != record.ConfigHash {
 		diffs = append(diffs, "VM configuration changed")
@@ -178,8 +186,8 @@ func ValidateSuspendFiles(d VMDetail, active rt.Installed) (string, []string, er
 		paths = append(paths, expected.Path)
 	}
 	if len(diffs) > 0 {
-		return "", nil, errors.New(strings.Join(diffs, ", "))
+		return SuspendFiles{}, errors.New(strings.Join(diffs, ", "))
 	}
 	slices.Sort(paths)
-	return state, paths, nil
+	return SuspendFiles{state, paths, record.ConfigHash, record.Media}, nil
 }

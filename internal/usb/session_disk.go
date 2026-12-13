@@ -240,6 +240,13 @@ func SessionMain(args []string) int {
 		opts.Port < 0 || opts.Port >= qmp.USBPorts {
 		return 1
 	}
+	// The port was reserved by whoever asked for this session. A claim that is
+	// gone means the port is no longer this session's: someone took it over, and
+	// touching its device would unplug that session's disk.
+	if !ClaimHeld(opts.VMDir, opts.Port) {
+		return 1
+	}
+	defer ReleaseClaim(opts.VMDir, opts.Port)
 	truncateLog(opts.VMDir, opts.Port)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

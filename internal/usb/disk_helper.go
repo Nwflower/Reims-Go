@@ -63,7 +63,11 @@ func (h *diskHelper) status(state, message string) {
 
 func (h *diskHelper) save() { _ = writeJournal(h.journalPath, h.journal) }
 
-func (h *diskHelper) run() int {
+// run serves the disk and answers the process exit code. The code is named so
+// that the deferred hand-back decides it: the journal is still there while
+// serve returns, so the hand-back, not this function, knows whether Windows got
+// the disk again.
+func (h *diskHelper) run() (code int) {
 	parentStart, ok := processStart(h.parentPID)
 	if !ok {
 		h.log("the disk session has gone already")
@@ -122,7 +126,7 @@ func (h *diskHelper) run() int {
 		Started:      time.Now().UTC(),
 	}
 	h.save()
-	code := -1
+	code = -1
 	defer func() {
 		// Whatever ended the serving, the disk is Windows' again before the
 		// journal goes. A refusal keeps its own message in the status, for the
@@ -132,14 +136,15 @@ func (h *diskHelper) run() int {
 			if code == ExitOK || code == ExitGone {
 				h.status(helperDone, "Windows has the disk again.")
 			}
-		} else {
-			h.save()
+			return
 		}
+		// The disk is still not Windows'. Keep the journal so that a repair can
+		// finish the hand-back, and say so instead of reporting the serving's own
+		// reason: the session shows a disk that needs repair, not a clean end.
+		h.save()
+		code = ExitNotRestored
 	}()
 	code = h.serve(disk, choice.Volumes, parentStart)
-	if _, err := os.Stat(h.journalPath); err == nil {
-		return ExitNotRestored
-	}
 	return code
 }
 

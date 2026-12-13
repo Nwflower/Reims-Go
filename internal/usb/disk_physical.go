@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"sync/atomic"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -40,7 +41,11 @@ type physicalDisk struct {
 	length   int64
 	sector   int
 	readOnly bool
-	gone     bool
+	// gone is set by any transfer that finds the disk no longer there and read
+	// by the helper's polling loop, so it is atomic: the transfers of several
+	// requests run at once, and the loop must see the write to end the session
+	// without waiting for its own next poll.
+	gone atomic.Bool
 }
 
 // openPhysicalDisk opens one whole disk.
@@ -107,7 +112,7 @@ func sectorOf(h windows.Handle) (int, error) {
 func (d *physicalDisk) Length() int64   { return d.length }
 func (d *physicalDisk) SectorSize() int { return d.sector }
 func (d *physicalDisk) ReadOnly() bool  { return d.readOnly }
-func (d *physicalDisk) Gone() bool      { return d.gone }
+func (d *physicalDisk) Gone() bool      { return d.gone.Load() }
 
 func (d *physicalDisk) ReadAt(offset int64, buf []byte) error {
 	if err := d.transfer(offset, buf, false); err != nil {
@@ -142,7 +147,7 @@ func (d *physicalDisk) Close() error {
 
 func (d *physicalDisk) translate(err error, what string, offset int64) error {
 	if diskGone(err) {
-		d.gone = true
+		d.gone.Store(true)
 		return &diskGoneError{message: fmt.Sprintf("%s at %d: %v", what, offset, err)}
 	}
 	return fmt.Errorf("%s at %d: %w", what, offset, err)

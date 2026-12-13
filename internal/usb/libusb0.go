@@ -56,7 +56,14 @@ func libusbCode(function, method int) uint32 {
 }
 
 // libusbRequest builds a libusb_request: a timeout, then the union's fields.
+//
+// The request is 24 bytes: four of timeout and five fields. A sixth field would
+// be written past its end, so it is a programming error and panics here rather
+// than corrupting whatever follows the buffer.
 func libusbRequest(timeout int, fields ...uint32) []byte {
+	if len(fields) > (libusbRequestLength-4)/4 {
+		panic("usb: a libusb_request holds at most 5 fields")
+	}
 	r := make([]byte, libusbRequestLength)
 	putU32(r, 0, uint32(timeout))
 	for i, f := range fields {

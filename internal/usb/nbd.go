@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -114,7 +115,10 @@ type nbdServer struct {
 	log    func(string)
 	export string
 
-	reads, writes, flushes, readBytes, writtenBytes, errors int64
+	// The counters are atomic: the requests of a connection run side by side, so
+	// several of them add to these at once, and the closing log reads them after
+	// the last one has finished.
+	reads, writes, flushes, readBytes, writtenBytes, errors atomic.Int64
 }
 
 func newNBDServer(store blockStore, log func(string)) *nbdServer {
@@ -179,8 +183,10 @@ func (s *nbdServer) serveConnection(conn net.Conn) nbdEnd {
 		end = s.transmit(conn)
 	}
 	s.log("connection ended (" + end.String() + "): " +
-		itoa(int(s.reads)) + " reads, " + itoa(int(s.writes)) + " writes, " +
-		itoa(int(s.flushes)) + " flushes, " + itoa(int(s.errors)) + " errors")
+		itoa(int(s.reads.Load())) + " reads, " + itoa(int(s.writes.Load())) + " writes, " +
+		itoa(int(s.flushes.Load())) + " flushes, " + itoa(int(s.errors.Load())) + " errors, " +
+		itoa(int(s.readBytes.Load()>>20)) + " MiB read, " +
+		itoa(int(s.writtenBytes.Load()>>20)) + " MiB written")
 	return end
 }
 
@@ -422,7 +428,7 @@ func (s *nbdServer) transmit(conn net.Conn) nbdEnd {
 		binary.BigEndian.PutUint32(header[4:], errCode)
 		binary.BigEndian.PutUint64(header[8:], handle)
 		if errCode != 0 {
-			s.errors++
+			s.errors.Add(1)
 		}
 		// Not cancelled half way: a reply cut short would leave the stream out of
 		// step. Closing the connection ends a stuck write.
@@ -470,8 +476,8 @@ func (s *nbdServer) transmit(conn net.Conn) nbdEnd {
 					goneMu.Unlock()
 				}
 			} else {
-				s.reads++
-				s.readBytes += int64(len(buf))
+				s.reads.Add(1)
+				s.readBytes.Add(int64(len(buf)))
 				out = buf
 			}
 		case nbdCmdWrite:
@@ -484,14 +490,14 @@ func (s *nbdServer) transmit(conn net.Conn) nbdEnd {
 						errCode = nbdEIO
 					}
 				}
-				s.writes++
-				s.writtenBytes += int64(len(buf))
+				s.writes.Add(1)
+				s.writtenBytes.Add(int64(len(buf)))
 			}
 		case nbdCmdFlush:
 			if err := s.store.Flush(); err != nil {
 				errCode = nbdEIO
 			}
-			s.flushes++
+			s.flushes.Add(1)
 		}
 		_ = reply(req.handle, errCode, out)
 		goneMu.Lock()

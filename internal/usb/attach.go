@@ -51,11 +51,18 @@ func Prepare(ctx context.Context, o AttachOptions) (SessionOptions, error) {
 	if port := PortOfDevice(o.VMDir, o.Device, now); port >= 0 {
 		return SessionOptions{}, fmt.Errorf("usb: the device is given already, on port %d", port)
 	}
-	port := FreePort(o.VMDir, now)
-	if port < 0 {
+	// A claim is a device being given whose session has not written its state
+	// yet: the same device asked for twice in that window must not take two
+	// ports, and its second session would unplug the first one's disk.
+	if port := ClaimOfDevice(o.VMDir, o.Device); port >= 0 {
+		return SessionOptions{}, fmt.Errorf("usb: the device is being given, on port %d", port)
+	}
+	port, release, ok := ClaimPort(o.VMDir, o.Device, now)
+	if !ok {
 		return SessionOptions{}, fmt.Errorf("usb: the VM takes at most %d USB devices at once", Ports)
 	}
 	if ok, reason := RedirSupported(ctx, o.QMPPath); !ok {
+		release()
 		return SessionOptions{}, fmt.Errorf("usb: this runtime cannot give a device to a VM (%s)", reason)
 	}
 	return SessionOptions{

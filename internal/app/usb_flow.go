@@ -82,6 +82,9 @@ func (a *App) AttachUSBDevice(driverID, name, instanceID, mode string, readOnly 
 	}
 	a.emitLog("usb", fmt.Sprintf("Giving %s to %s on port %d...", label, name, opts.Port))
 	if err := usb.Spawn(usb.SessionKind(opts.Mode), opts); err != nil {
+		// The port was reserved for this session; it never started, so give the
+		// reservation back instead of leaving the port out of use for a while.
+		usb.ReleaseClaim(opts.VMDir, opts.Port)
 		return err
 	}
 	a.emitStateChanged()

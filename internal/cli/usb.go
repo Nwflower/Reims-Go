@@ -139,6 +139,7 @@ func cmdUSBAttach(cfg *config.Config, args []string) error {
 		return err
 	}
 	if err := usb.Spawn(usb.SessionKind(opts.Mode), opts); err != nil {
+		usb.ReleaseClaim(opts.VMDir, opts.Port)
 		return err
 	}
 	fmt.Printf("Giving the device to %s on port %d (%s).\n", info.Name, opts.Port, opts.Mode)

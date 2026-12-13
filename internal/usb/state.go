@@ -6,6 +6,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/atomicfile"
 
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -147,21 +148,6 @@ func Active(vmDir string, now time.Time) []SessionState {
 	return out
 }
 
-// FreePort is the lowest port no live session holds, or -1 when all are taken.
-func FreePort(vmDir string, now time.Time) int {
-	active := Active(vmDir, now)
-	used := make(map[int]bool, len(active))
-	for _, s := range active {
-		used[s.Port] = true
-	}
-	for port := 0; port < Ports; port++ {
-		if !used[port] {
-			return port
-		}
-	}
-	return -1
-}
-
 // PortOfDevice returns the live port that has this device, or -1.
 func PortOfDevice(vmDir, instanceID string, now time.Time) int {
 	for _, s := range Active(vmDir, now) {
@@ -170,6 +156,118 @@ func PortOfDevice(vmDir, instanceID string, now time.Time) int {
 		}
 	}
 	return -1
+}
+
+// claimStale is how long a claim may stand with no session behind it. A claim is
+// made just before the session starts; the session writes its first state within
+// seconds of that, or it never starts and the port is free again.
+const claimStale = 30 * time.Second
+
+// claimPath is the file that reserves a port before its session exists.
+//
+// The window and the command line take ports in different processes, and neither
+// sees the other's session until that session writes its first state. Reading
+// the state files alone therefore lets both take the same port, and the second
+// session to start would unplug the first one's disk. The reservation is the
+// file itself: only one process can create it.
+func claimPath(vmDir string, port int) string {
+	return filepath.Join(StateDir(vmDir), "claim-"+strconv.Itoa(port))
+}
+
+// ClaimOfDevice returns the port reserved for a device whose session has not
+// written its state yet, or -1. It closes the same window for one device: two
+// attaches of it would otherwise both see no live session and take two ports.
+func ClaimOfDevice(vmDir, instanceID string) int {
+	if instanceID == "" {
+		return -1
+	}
+	for port := 0; port < Ports; port++ {
+		raw, err := os.ReadFile(claimPath(vmDir, port))
+		if err != nil {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(string(raw)), instanceID) {
+			return port
+		}
+	}
+	return -1
+}
+
+// ClaimPort reserves the lowest port that neither a live session nor another
+// claim holds, for this device alone. The returned function gives it up: a caller
+// that fails after claiming must call it, and so must a session when it ends.
+func ClaimPort(vmDir, instanceID string, now time.Time) (int, func(), bool) {
+	if err := os.MkdirAll(StateDir(vmDir), 0o755); err != nil {
+		return -1, nil, false
+	}
+	used := make(map[int]bool, Ports)
+	for _, s := range Active(vmDir, now) {
+		used[s.Port] = true
+	}
+	for port := 0; port < Ports; port++ {
+		if used[port] {
+			continue
+		}
+		if release, ok := takeClaim(vmDir, port, instanceID, now); ok {
+			return port, release, true
+		}
+	}
+	return -1, nil, false
+}
+
+// takeClaim creates one port's claim file, which only one caller can do. A claim
+// whose caller never started a session is taken over once it is old enough.
+func takeClaim(vmDir string, port int, instanceID string, now time.Time) (func(), bool) {
+	path := claimPath(vmDir, port)
+	create := func() error {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if err != nil {
+			return err
+		}
+		_, werr := f.WriteString(instanceID)
+		cerr := f.Close()
+		if werr != nil {
+			return werr
+		}
+		return cerr
+	}
+	err := create()
+	if err == nil {
+		return func() { _ = os.Remove(path) }, true
+	}
+	if !errors.Is(err, os.ErrExist) {
+		return nil, false
+	}
+	info, serr := os.Stat(path)
+	if serr != nil || now.Sub(info.ModTime()) < claimStale {
+		return nil, false
+	}
+	if rerr := os.Remove(path); rerr != nil {
+		return nil, false
+	}
+	if err := create(); err != nil {
+		return nil, false
+	}
+	return func() { _ = os.Remove(path) }, true
+}
+
+// ReleaseClaim gives a port up after its session ended or never started.
+func ReleaseClaim(vmDir string, port int) {
+	if port < 0 || port >= Ports {
+		return
+	}
+	_ = os.Remove(claimPath(vmDir, port))
+}
+
+// ClaimHeld reports whether a port's claim is still there. A session checks it
+// at its start: a claim taken over by someone else means this session lost the
+// port, and it must not touch the port's device.
+func ClaimHeld(vmDir string, port int) bool {
+	if port < 0 || port >= Ports {
+		return false
+	}
+	_, err := os.Stat(claimPath(vmDir, port))
+	return err == nil
 }
 
 // AskStop asks a port's session to give its device back: the session polls the

@@ -78,7 +78,9 @@ h1, h2, h3, p { margin: 0; }
   width: 24px; height: 24px; margin: -2px;
   display: block; flex-shrink: 0;
 }
-.titlebar-right { display: flex; align-items: center; height: 100%; gap: var(--sp-1); --wails-draggable: no-drag; }
+/* The right zone spans a full grid column, so it must stay draggable: only the
+   controls inside it opt out, the way the left menu bar does. */
+.titlebar-right { display: flex; align-items: center; height: 100%; gap: var(--sp-1); }
 
 /* Left of the title bar: sidebar toggle + a small menu bar. Controls and the
    menu bar group opt out of window dragging so sweeping across menus stays smooth. */
@@ -113,6 +115,7 @@ h1, h2, h3, p { margin: 0; }
   border: 1px solid var(--border); border-radius: var(--r-md);
   background: var(--surface-1); color: var(--text-2);
   display: grid; place-items: center; cursor: pointer;
+  --wails-draggable: no-drag;
   transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform var(--dur-press) var(--ease-out);
 }
 .theme-toggle:hover { background: var(--surface-hover); color: var(--text); }

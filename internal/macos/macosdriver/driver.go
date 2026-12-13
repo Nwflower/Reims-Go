@@ -117,8 +117,11 @@ func (d *ReimsMacOSDriver) prefetchPinnedAssets(ctx context.Context, cfg config.
 		return nil
 	}
 	if err := installer.EnsureCachedAssets(ctx, cfg.XDGCacheDir(), assets, nil, nil); err != nil {
-		if errors.Is(err, context.Canceled) || ctx.Err() != nil {
-			return context.Canceled
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		if errors.Is(err, context.Canceled) {
+			return err
 		}
 		if log != nil {
 			_, _ = fmt.Fprintf(log, "Boot asset pre-fetch skipped (reims-ctl will retry): %v\n", err)

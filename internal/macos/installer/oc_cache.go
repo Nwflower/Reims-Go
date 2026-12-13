@@ -147,7 +147,10 @@ func EnsureCachedAssets(ctx context.Context, xdgCacheDir string, assets []Pinned
 	var errs []error
 	for _, asset := range assets {
 		if err := EnsureCachedAsset(ctx, xdgCacheDir, asset, client, onUpdate); err != nil {
-			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
+			if errors.Is(err, context.Canceled) {
 				return err
 			}
 			errs = append(errs, fmt.Errorf("%s: %w", asset.Name, err))
@@ -189,7 +192,10 @@ func EnsureCachedAsset(ctx context.Context, xdgCacheDir string, asset PinnedAsse
 		if err == nil {
 			return nil
 		}
-		if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		if errors.Is(err, context.Canceled) {
 			return err
 		}
 		errs = append(errs, err)
@@ -271,9 +277,16 @@ func downloadPinnedURL(ctx context.Context, client *http.Client, rawURL, cacheDi
 		_ = os.Remove(part)
 		return fmt.Errorf("%s SHA-256 mismatch: got %s, want %s", asset.Name, got, asset.SHA256)
 	}
+	if ok, _ := fileMatchesSHA256(dest, asset.SHA256); ok {
+		_ = os.Remove(part)
+		return nil
+	}
 	_ = os.Remove(dest)
 	if err := os.Rename(part, dest); err != nil {
 		_ = os.Remove(part)
+		if ok, _ := fileMatchesSHA256(dest, asset.SHA256); ok {
+			return nil
+		}
 		return err
 	}
 	_ = os.Remove(dest + ".part")

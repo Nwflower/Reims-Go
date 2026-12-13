@@ -14,6 +14,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/macos/installer"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
@@ -182,6 +183,9 @@ func (d *ReimsMacOSDriver) CloneCoW(ctx context.Context, sourceName, cloneName s
 		network = true
 	}
 	createOpts := reims.CreateOpts{Name: cloneName, SourceMode: "disk", Disk: overlayPath, DiskMode: "in-place", DiskController: src.DiskController, CPUs: src.CPUs, Memory: src.Memory, Graphics: src.Graphics, GPU: src.GPU, Resolution: src.Resolution, Displays: src.Displays, Capture: &src.Capture, Audio: &audio, Network: &network, SSHPort: clonePort, Logs: &logs, Start: false}
+	if err := d.prefetchPinnedAssets(ctx, cfg, active, installer.PinnedBootAssets, stderr); err != nil {
+		return err
+	}
 	if err := c.RegisterCoWClone(ctx, createOpts, stdout, stderr); err != nil {
 		return err
 	}

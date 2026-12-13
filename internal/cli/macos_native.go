@@ -374,8 +374,11 @@ func createMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, in 
 	}
 	if installer.ShouldPrefetchBootAssets(prep.Runtime.Manifest.UtilCommit, prep.Runtime.Manifest.UtilVersion) {
 		if err := installer.EnsureCachedAssets(ctx, cfg.XDGCacheDir(), installer.PinnedBootAssets, nil, nil); err != nil {
-			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
-				return context.Canceled
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
+			if errors.Is(err, context.Canceled) {
+				return err
 			}
 			fmt.Fprintf(os.Stderr, "Boot asset pre-fetch skipped (reims-ctl will retry): %v\n", err)
 		}

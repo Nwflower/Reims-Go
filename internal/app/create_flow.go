@@ -150,10 +150,15 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 			a.tasks.mgr.update(taskID, u)
 		})
 		if perr != nil {
-			if errors.Is(perr, context.Canceled) || ctx.Err() != nil {
+			if errors.Is(perr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 				finishTask(context.Canceled)
 				a.emitVMLog(opts.Name, "Create canceled.")
 				return context.Canceled
+			}
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				finishTask(ctxErr)
+				a.emitVMLog(opts.Name, "Create error: "+ctxErr.Error())
+				return ctxErr
 			}
 			a.emitVMLog(opts.Name, "Pre-fetch boot assets skipped (reims-ctl will retry): "+perr.Error())
 		}

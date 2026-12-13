@@ -10,8 +10,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/netproxy"
 )
@@ -259,5 +261,87 @@ func TestPinnedBootAssetsMetadataAndMirrorCompatibility(t *testing.T) {
 				t.Fatalf("GitHub asset %s did not rewrite through mirror: %s", asset.Name, rewritten)
 			}
 		}
+	}
+}
+
+func TestEnsureCachedAssetStopsFailoverOnDeadlineExceeded(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+
+	var mirrorHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/primary" {
+			<-r.Context().Done()
+			return
+		}
+		mirrorHits.Add(1)
+		_, _ = w.Write([]byte("mirror"))
+	}))
+	defer srv.Close()
+
+	asset := PinnedAsset{
+		Name:   "deadline-test.zip",
+		URLs:   []string{srv.URL + "/primary", srv.URL + "/mirror"},
+		SHA256: sha256HexBytes([]byte("mirror")),
+		Step:   "downloading",
+	}
+	err := EnsureCachedAsset(ctx, t.TempDir(), asset, srv.Client(), nil)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+	}
+	if errors.Is(err, context.Canceled) {
+		t.Fatalf("deadline error must not be reported as context.Canceled: %v", err)
+	}
+	if mirrorHits.Load() != 0 {
+		t.Fatalf("mirror must not be queried after deadline exceeded, hits=%d", mirrorHits.Load())
+	}
+}
+
+func TestEnsureCachedAssetConcurrentPrefetchSucceeds(t *testing.T) {
+	payload := []byte(strings.Repeat("concurrent-boot-asset-", 256))
+	wantHash := sha256HexBytes(payload)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(15 * time.Millisecond)
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	cacheRoot := t.TempDir()
+	asset := PinnedAsset{
+		Name:   "OpenCore-concurrent.zip",
+		URL:    srv.URL + "/oc.zip",
+		SHA256: wantHash,
+		Step:   "downloading OpenCore",
+	}
+
+	const workers = 4
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := range workers {
+		go func(idx int) {
+			defer wg.Done()
+			errs[idx] = EnsureCachedAsset(context.Background(), cacheRoot, asset, srv.Client(), nil)
+		}(i)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("worker %d failed: %v", i, err)
+		}
+	}
+
+	cacheDir := filepath.Join(cacheRoot, "reims-util")
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		t.Fatalf("read cache dir: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != asset.Name {
+		t.Fatalf("expected only %s in cache dir, got %v", asset.Name, entries)
+	}
+	got, err := os.ReadFile(filepath.Join(cacheDir, asset.Name))
+	if err != nil || string(got) != string(payload) {
+		t.Fatalf("cached file mismatch: err=%v len=%d", err, len(got))
 	}
 }

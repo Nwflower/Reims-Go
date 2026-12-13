@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -148,6 +149,15 @@ func sealIncomingFixture(t *testing.T, d *ReimsMacOSDriver, dir string, args []s
 	return original
 }
 
+// The fixture reports WHPX ready on every host. Only Windows can put the
+// launcher in a job and authenticate its QEMU process.
+func assertUnsupportedIncoming(t *testing.T, dir string, commands func() string, err error) {
+	t.Helper()
+	if !errors.Is(err, errors.ErrUnsupported) || !reims.HasSuspendState(dir) || commands() != "" {
+		t.Fatalf("unsupported resume = %v, snapshot present = %t, commands = %q", err, reims.HasSuspendState(dir), commands())
+	}
+}
+
 const managedReboot = "unix:/tmp/qmp-reboot.sock,server=on,wait=off"
 
 func TestResumeIncomingModernPath(t *testing.T) {
@@ -207,6 +217,17 @@ func TestResumeIncomingModernPath(t *testing.T) {
 			if err == nil || !reims.HasSuspendState(dir) {
 				t.Fatalf("failed resume should keep snapshot: %v", err)
 			}
+			after, statErr := os.Stat(path)
+			if statErr != nil || !before.ModTime().Equal(after.ModTime()) {
+				t.Fatalf("configuration timestamp changed: %v", statErr)
+			}
+			if raw, err := os.ReadFile(path); err != nil || !bytes.Equal(raw, original) {
+				t.Fatalf("configuration bytes changed: %q, %v", raw, err)
+			}
+			if runtime.GOOS != "windows" && tc.flags != nil {
+				assertUnsupportedIncoming(t, dir, commands, err)
+				return
+			}
 			if tc.failHelp && !strings.Contains(err.Error(), "fixture refused help") ||
 				tc.changeMedia && !strings.Contains(err.Error(), "attached media changed") ||
 				tc.qmpStatus == "wrong-file" && !strings.Contains(err.Error(), "sealed file is not open") ||
@@ -253,13 +274,6 @@ func TestResumeIncomingModernPath(t *testing.T) {
 					t.Fatalf("unexpected QMP access: %v", err)
 				}
 			}
-			after, err := os.Stat(path)
-			if err != nil || !before.ModTime().Equal(after.ModTime()) {
-				t.Fatalf("configuration timestamp changed: %v", err)
-			}
-			if raw, err := os.ReadFile(path); err != nil || !bytes.Equal(raw, original) {
-				t.Fatalf("configuration bytes changed: %q, %v", raw, err)
-			}
 		})
 	}
 }
@@ -268,6 +282,9 @@ func TestResumeIncomingModernPath(t *testing.T) {
 // The test process must not impersonate a QEMU started by the fake ctl.
 func serveIncoming(t *testing.T, d *ReimsMacOSDriver, dir, scenario string) {
 	t.Helper()
+	if runtime.GOOS != "windows" || scenario == "" {
+		return
+	}
 	cfg := d.getConfig()
 	socket := qmp.SocketPathForVM(dir, "normal-vm", cfg.TempDir())
 	if err := os.MkdirAll(filepath.Dir(socket), 0700); err != nil {
@@ -276,9 +293,6 @@ func serveIncoming(t *testing.T, d *ReimsMacOSDriver, dir, scenario string) {
 	t.Setenv("REIMS_TEST_QMP_SOCKET", socket)
 	t.Setenv("REIMS_TEST_QMP_SCENARIO", scenario)
 	t.Setenv("REIMS_TEST_QEMU_DIR", dir)
-	if scenario == "" {
-		return
-	}
 	c, active, err := d.startClient()
 	if err != nil {
 		t.Fatal(err)
@@ -407,6 +421,10 @@ func TestResumeIncomingLegacyFallback(t *testing.T) {
 			}
 			if raw, err := os.ReadFile(filepath.Join(dir, "vm.toml")); err != nil || !bytes.Equal(original, raw) {
 				t.Fatalf("legacy config was not restored: %q, %v", raw, err)
+			}
+			if runtime.GOOS != "windows" {
+				assertUnsupportedIncoming(t, dir, commands, err)
+				return
 			}
 			during, err := os.ReadFile(filepath.Join(dir, "during.toml"))
 			var conf struct {

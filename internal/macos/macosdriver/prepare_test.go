@@ -313,14 +313,19 @@ func TestSuspendResumeDoesNotSyncAutoResolution(t *testing.T) {
 			t.Fatalf("resume = %v, want incoming launch error after fingerprint validation", err)
 		}
 	}
+	if after, err := os.ReadFile(vmConfig); err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("resume changed vm.toml: %q, %v", after, err)
+	}
+	if runtime.GOOS != "windows" {
+		assertUnsupportedIncoming(t, dir, commands, startErr)
+		assertUnsupportedIncoming(t, dir, commands, resumeErr)
+		return
+	}
 	if strings.Count(stderr.String(), "fixture stopped at incoming launch") != 2 {
 		t.Fatalf("resume did not reach both incoming launches: %q, start error: %v, resume error: %v", stderr.String(), startErr, resumeErr)
 	}
 	if got := commands(); got != strings.Repeat("start normal-vm --incoming fixed=1 aspect=1\n", 2) {
 		t.Fatalf("resume commands = %q, want two aspect-locked incoming starts", got)
-	}
-	if after, err := os.ReadFile(vmConfig); err != nil || !bytes.Equal(before, after) {
-		t.Fatalf("resume changed vm.toml: %q, %v", after, err)
 	}
 }
 
@@ -359,15 +364,19 @@ func TestNonNativeResumeClearsAspectLockRecord(t *testing.T) {
 	}
 
 	result, err := d.resumeLocked(t.Context(), c, active, detail, nil, io.Discard, io.Discard, coldDisplayHost)
+	if _, err := vmstart.ReadNativeAspectLockRuntime(dir); !os.IsNotExist(err) {
+		t.Fatalf("non-native resume retained an old record: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		assertUnsupportedIncoming(t, dir, commands, err)
+		return
+	}
 	if err != nil || result.NativeWindowAspectLock || strings.Contains(commands(), " aspect=1") {
 		t.Fatalf("non-native resume = %+v, %v, commands %q", result, err, commands())
 	}
 	checkIncomingCommands(t, dir, "qmp_capabilities query-status query-block migrate-set-capabilities migrate-set-parameters migrate-incoming query-migrate cont")
 	if reims.HasSuspendState(dir) || commands() != "start normal-vm --incoming fixed=1\n" {
 		t.Fatalf("snapshot consumption or launch commands after successful resume: %q", commands())
-	}
-	if _, err := vmstart.ReadNativeAspectLockRuntime(dir); !os.IsNotExist(err) {
-		t.Fatalf("non-native resume retained an old record: %v", err)
 	}
 }
 

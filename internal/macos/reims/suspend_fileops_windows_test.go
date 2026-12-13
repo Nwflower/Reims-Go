@@ -208,3 +208,60 @@ func TestSuspendFileRetryBoundsLockViolation(t *testing.T) {
 		}
 	})
 }
+
+func TestLegacyJournalDiagnosticsAndDirectoryLockIsolation(t *testing.T) {
+	t.Run("missing backup names backup and journal", func(t *testing.T) {
+		for _, edited := range []bool{false, true} {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "vm.toml")
+			raw := []byte("extra_args = ['-no-reboot']\n")
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			hash, err := suspendConfigHash(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := stageLegacyConfig(dir, "", hash); err != nil {
+				t.Fatal(err)
+			}
+			backup := filepath.Join(dir, resumeBackup)
+			if err := os.Remove(backup); err != nil {
+				t.Fatal(err)
+			}
+			if edited {
+				if err := os.WriteFile(path, []byte("extra_args = ['-v']\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err = restoreLegacyConfig(dir)
+			if err == nil || errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), resumeBackup) || !strings.Contains(err.Error(), resumeMarker) {
+				t.Fatalf("restoreLegacyConfig(edited=%v) = %v, want diagnostic naming backup and journal", edited, err)
+			}
+			// Pure directory locking stays available so unrelated inventory barriers are not poisoned.
+			release, lockErr := LockVMDirectory(dir)
+			if lockErr != nil {
+				t.Fatalf("LockVMDirectory failed on damaged journal: %v", lockErr)
+			}
+			release()
+			if _, opErr := LockVMOperation(dir); opErr == nil {
+				t.Fatal("LockVMOperation succeeded despite missing backup")
+			}
+		}
+	})
+
+	t.Run("corrupt journal names marker and allows directory lock", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, resumeMarker), []byte("{corrupt"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LockVMOperation(dir); err == nil || !strings.Contains(err.Error(), resumeMarker) {
+			t.Fatalf("LockVMOperation = %v, want corrupt journal diagnostic naming %s", err, resumeMarker)
+		}
+		release, err := LockVMDirectory(dir)
+		if err != nil {
+			t.Fatalf("LockVMDirectory = %v", err)
+		}
+		release()
+	})
+}

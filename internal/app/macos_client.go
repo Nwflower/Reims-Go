@@ -295,7 +295,7 @@ func lockNetworkVMs(ctx context.Context, c networkControlClient, heldDirs ...str
 		}
 		if err == nil && !held[key(d.Directory)] {
 			var unlock func()
-			unlock, err = reims.LockVMOperation(d.Directory)
+			unlock, err = reims.LockVMDirectory(d.Directory)
 			if err == nil {
 				releases = append(releases, unlock)
 				held[key(d.Directory)] = true

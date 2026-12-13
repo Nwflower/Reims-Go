@@ -147,22 +147,27 @@ func restoreLegacyConfig(dir string) error {
 	}
 	var journal resumeJournal
 	if err := json.Unmarshal(data, &journal); err != nil {
-		return err
+		return fmt.Errorf("corrupt resume journal %s: %w", marker, err)
 	}
 	path := filepath.Join(dir, "vm.toml")
 	backup := filepath.Join(dir, resumeBackup)
 	raw, err := os.ReadFile(backup)
 	if errors.Is(err, os.ErrNotExist) {
+		sum, sumErr := suspendConfigHash(dir)
 		// Interrupted before staging, or after putting the original back.
-		if sum, err := suspendConfigHash(dir); err == nil && sum == journal.Original {
+		if sumErr == nil && sum == journal.Original {
 			return RemoveSuspendFile(marker)
 		}
+		if sumErr == nil && sum == journal.Temporary {
+			return fmt.Errorf("missing resume backup %s while vm.toml still has temporary resume settings (journal %s)", backup, marker)
+		}
+		return fmt.Errorf("missing resume backup %s and vm.toml differs from recorded original (journal %s)", backup, marker)
 	}
 	if err != nil {
 		return err
 	}
 	if fmt.Sprintf("%x", sha256.Sum256(raw)) != journal.Original {
-		return fmt.Errorf("original VM configuration changed, retained %s", backup)
+		return fmt.Errorf("original VM configuration changed, retained %s (journal %s)", backup, marker)
 	}
 	if err := removeTemporaryConfig(path, journal.Temporary); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("cannot restore vm.toml, retained %s: %w", backup, err)

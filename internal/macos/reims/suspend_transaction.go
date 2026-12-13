@@ -16,9 +16,11 @@ import (
 
 var ErrVMOperationBusy = errors.New("another operation holds the VM lock")
 
-// LockVMOperation serializes GUI and CLI operations on the same VM directory.
-// The lock file stays in place so contenders always lock the same inode.
-func LockVMOperation(vmDir string) (func(), error) {
+// LockVMDirectory acquires the VM directory's mutual-exclusion lock without
+// modifying its configuration. Callers that do not launch or edit this VM
+// (such as inventory-wide network barriers) use it so a damaged resume journal
+// in one VM cannot block operations on unrelated VMs.
+func LockVMDirectory(vmDir string) (func(), error) {
 	if strings.TrimSpace(vmDir) == "" {
 		return nil, fmt.Errorf("VM directory is required")
 	}
@@ -30,13 +32,24 @@ func LockVMOperation(vmDir string) (func(), error) {
 		_ = f.Close()
 		return nil, err
 	}
+	return func() { _ = f.Close() }, nil
+}
+
+// LockVMOperation serializes GUI and CLI operations on the same VM directory
+// and ensures any interrupted legacy resume configuration is restored first.
+// The lock file stays in place so contenders always lock the same inode.
+func LockVMOperation(vmDir string) (func(), error) {
+	release, err := LockVMDirectory(vmDir)
+	if err != nil {
+		return nil, err
+	}
 	// Inspection can proceed during a recovery, but a new operation must
 	// never use the previous launcher's temporary configuration.
 	if err := restoreLegacyConfig(vmDir); err != nil {
-		_ = f.Close()
+		release()
 		return nil, fmt.Errorf("recover VM configuration: %w", err)
 	}
-	return func() { _ = f.Close() }, nil
+	return release, nil
 }
 
 type mediaFingerprint struct {

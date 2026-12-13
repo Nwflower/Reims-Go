@@ -372,9 +372,12 @@ func createMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, in 
 	} else if removed != "" {
 		fmt.Fprintf(os.Stderr, "Removed unfinished directory from earlier interrupted create: %s\n", removed)
 	}
-	if installer.ShouldPrefetchOcBinaryData(prep.Runtime.Manifest.UtilCommit, prep.Runtime.Manifest.UtilVersion) {
-		if err := installer.EnsureCachedAsset(ctx, cfg.XDGCacheDir(), installer.OcBinaryDataAsset, nil, nil); err != nil {
-			fmt.Fprintf(os.Stderr, "OpenCore resource pre-fetch skipped (reims-ctl will retry): %v\n", err)
+	if installer.ShouldPrefetchBootAssets(prep.Runtime.Manifest.UtilCommit, prep.Runtime.Manifest.UtilVersion) {
+		if err := installer.EnsureCachedAssets(ctx, cfg.XDGCacheDir(), installer.PinnedBootAssets, nil, nil); err != nil {
+			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+				return context.Canceled
+			}
+			fmt.Fprintf(os.Stderr, "Boot asset pre-fetch skipped (reims-ctl will retry): %v\n", err)
 		}
 	}
 	if err := client.Create(ctx, opts, os.Stdout, os.Stderr); err != nil {

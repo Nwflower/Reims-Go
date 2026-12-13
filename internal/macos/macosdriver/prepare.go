@@ -255,7 +255,7 @@ func (d *ReimsMacOSDriver) prepareStart(ctx context.Context, cfg config.Config, 
 	if err != nil {
 		return in, false, err
 	}
-	if err := d.prepareRecoveryBoot(ctx, c, name, cur.Directory, log); err != nil {
+	if err := d.prepareRecoveryBoot(ctx, cfg, active, c, name, cur.Directory, log); err != nil {
 		return in, false, err
 	}
 	if err := d.prepareGuestLang(ctx, cfg, active, cur.Directory); err != nil {
@@ -318,7 +318,7 @@ func (d *ReimsMacOSDriver) prepareOfflineHelper(cfg config.Config, cur reims.VMD
 	return consumeStaged, nil
 }
 
-func (d *ReimsMacOSDriver) prepareRecoveryBoot(ctx context.Context, c *reims.Client, name, vmDir string, log io.Writer) error {
+func (d *ReimsMacOSDriver) prepareRecoveryBoot(ctx context.Context, cfg config.Config, active rt.Installed, c *reims.Client, name, vmDir string, log io.Writer) error {
 	marker := startprep.ReadRecoveryMarker(vmDir)
 	if marker != "want" && marker != "restore" {
 		return nil
@@ -326,6 +326,9 @@ func (d *ReimsMacOSDriver) prepareRecoveryBoot(ctx context.Context, c *reims.Cli
 	show, next := marker == "want", ""
 	if show {
 		next = "on"
+	}
+	if err := d.prefetchPinnedAssets(ctx, cfg, active, installer.PinnedOpenCoreAssets, log); err != nil {
+		return err
 	}
 	w := vmstart.LineWriter(func(line string) { startLog(log, line) })
 	if err := c.UpdateOpenCore(ctx, name, show, w, w); err != nil {

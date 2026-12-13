@@ -4,6 +4,7 @@ package startprep
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -180,6 +181,14 @@ func (p *Prep) syncRecoveryBootPicker(ctx context.Context, name string, cur *rei
 		show, done = false, ""
 	default:
 		return
+	}
+	if installer.ShouldPrefetchBootAssets(p.Runtime.Manifest.UtilCommit, p.Runtime.Manifest.UtilVersion) {
+		if err := installer.EnsureCachedAssets(ctx, p.cfg.XDGCacheDir(), installer.PinnedOpenCoreAssets, nil, nil); err != nil {
+			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+				return
+			}
+			p.log("Boot asset pre-fetch skipped (reims-ctl will retry): " + err.Error())
+		}
 	}
 	w := vmstart.LineWriter(p.log)
 	if err := p.Client.UpdateOpenCore(ctx, name, show, w, w); err != nil {

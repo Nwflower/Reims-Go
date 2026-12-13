@@ -136,13 +136,15 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 		}
 	}
 
-	// Pre-fetch OcBinaryData with an idle-read timeout so slow GitHub links do
-	// not trigger reims-util's 180s HTTP-200 truncate-and-restart loop.
-	if installer.ShouldPrefetchOcBinaryData(active.Manifest.UtilCommit, active.Manifest.UtilVersion) {
-		loggedPrefetch := false
-		perr := installer.EnsureCachedAsset(ctx, cfgCopy.XDGCacheDir(), installer.OcBinaryDataAsset, nil, func(u installer.Update) {
-			if !loggedPrefetch && u.Kind == installer.KindStep {
-				loggedPrefetch = true
+	// Pre-fetch reims-util's SHA-256 pinned boot assets (OpenCore, OcBinaryData,
+	// and OVMF) via Go's netproxy client so downloads honor Windows system root
+	// certificates, OS proxy settings, GitHub China mirror acceleration, and an
+	// idle-read timeout instead of falling back to reims-util's webpki-roots.
+	if installer.ShouldPrefetchBootAssets(active.Manifest.UtilCommit, active.Manifest.UtilVersion) {
+		lastStep := ""
+		perr := installer.EnsureCachedAssets(ctx, cfgCopy.XDGCacheDir(), installer.PinnedBootAssets, nil, func(u installer.Update) {
+			if u.Kind == installer.KindStep && u.Message != "" && u.Message != lastStep {
+				lastStep = u.Message
 				a.emitVMLog(opts.Name, opts.Name+": "+u.Message)
 			}
 			a.tasks.mgr.update(taskID, u)
@@ -153,7 +155,7 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 				a.emitVMLog(opts.Name, "Create canceled.")
 				return context.Canceled
 			}
-			a.emitVMLog(opts.Name, "Pre-fetch OpenCore resources skipped (reims-ctl will retry): "+perr.Error())
+			a.emitVMLog(opts.Name, "Pre-fetch boot assets skipped (reims-ctl will retry): "+perr.Error())
 		}
 	}
 

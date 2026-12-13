@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,21 +18,51 @@ import (
 
 // PinnedAsset describes a file that upstream `reims-util` caches under
 // `$XDG_CACHE_HOME/reims-util/<Name>` and verifies by SHA-256 before
-// downloading (reims-util 7867384 src/cache.rs:20-51).
+// downloading (reims-util 3c6d7c49 / 7867384 src/cache.rs:20-51).
 type PinnedAsset struct {
 	Name   string
 	URL    string
+	URLs   []string
 	SHA256 string
 	Step   string
 }
 
-// OcBinaryDataAsset matches upstream reims-util 7867384
-// (src/opencore/mod.rs:31-38). GitHub's `/archive/<commit>.zip` ignores Range
+func (a PinnedAsset) sourceURLs() []string {
+	if len(a.URLs) > 0 {
+		out := make([]string, 0, len(a.URLs))
+		for _, raw := range a.URLs {
+			if u := strings.TrimSpace(raw); u != "" {
+				out = append(out, u)
+			}
+		}
+		return out
+	}
+	if u := strings.TrimSpace(a.URL); u != "" {
+		return []string{u}
+	}
+	return nil
+}
+
+// OpenCoreReleaseAsset matches upstream reims-util 0.1.0 (7867384..3c6d7c49,
+// src/opencore/mod.rs:20-27). Pre-fetching it through Go's netproxy honors
+// Windows system root certificates, OS proxy settings, and optional GitHub
+// China mirror acceleration instead of relying on reims-util's bundled
+// webpki-roots.
+var OpenCoreReleaseAsset = PinnedAsset{
+	Name:   "OpenCore-1.0.8-RELEASE.zip",
+	URL:    "https://github.com/acidanthera/OpenCorePkg/releases/download/1.0.8/OpenCore-1.0.8-RELEASE.zip",
+	SHA256: "2011e8b7216ecb2645d97ea710df965947edd406846e92050b9bc4190be6d27b",
+	Step:   "downloading OpenCore 1.0.8",
+}
+
+// OcBinaryDataAsset matches upstream reims-util 0.1.0 (7867384..3c6d7c49,
+// src/opencore/mod.rs:30-37). GitHub's `/archive/<commit>.zip` ignores Range
 // requests (always answering HTTP 200 without Content-Length), which interacts
-// with reims-util's 180s SEGMENT_BUDGET (src/http.rs:25, 291-297, 342-346) to
-// silently truncate and restart from 0 every 3 minutes on slow connections.
-// Pre-fetching it with an idle-read timeout avoids that loop while keeping
-// exact SHA-256 verification.
+// with reims-util's 180s SEGMENT_BUDGET (src/http.rs:27) to silently truncate
+// and restart from 0 every 3 minutes on slow connections. Pre-fetching it via
+// Go's netproxy also honors Windows system root certificates, OS proxy
+// settings, and optional GitHub China mirror acceleration while keeping exact
+// SHA-256 verification.
 var OcBinaryDataAsset = PinnedAsset{
 	Name:   "OcBinaryData-32500d5e3313f11cad00351ba1c6f9a4aa6cb0f7.zip",
 	URL:    "https://github.com/acidanthera/OcBinaryData/archive/32500d5e3313f11cad00351ba1c6f9a4aa6cb0f7.zip",
@@ -39,15 +70,90 @@ var OcBinaryDataAsset = PinnedAsset{
 	Step:   "downloading OpenCore's picker icons and boot chime",
 }
 
-// ShouldPrefetchOcBinaryData returns true when the installed runtime uses the
-// reims-util commit (7867384 / 0.1.0) whose pinned OcBinaryData matches
-// OcBinaryDataAsset.
-func ShouldPrefetchOcBinaryData(utilCommit, utilVersion string) bool {
-	c := strings.ToLower(strings.TrimSpace(utilCommit))
-	if c != "" {
-		return strings.HasPrefix(c, "7867384")
+// OVMFPackageAsset matches upstream reims-util 0.1.0 (7867384..3c6d7c49,
+// src/ovmf.rs:19-28) with the same primary archive and Umea mirror fallback.
+var OVMFPackageAsset = PinnedAsset{
+	Name: "edk2-ovmf-202608-1-any.pkg.tar.zst",
+	URLs: []string{
+		"https://archive.archlinux.org/packages/e/edk2-ovmf/edk2-ovmf-202608-1-any.pkg.tar.zst",
+		"https://umea.archive.pkgbuild.com/packages/e/edk2-ovmf/edk2-ovmf-202608-1-any.pkg.tar.zst",
+	},
+	SHA256: "bee34c6036ebd0e96562b7330d2d3ddf75e240cfc44a6d506a5ccb6390eafb91",
+	Step:   "downloading OVMF (Arch Linux's edk2-ovmf 202608-1)",
+}
+
+// PinnedOpenCoreAssets are the cached files reims-util reads when building or
+// rebuilding an OpenCore boot image without rewriting OVMF (`update-opencore` /
+// graphics switch).
+var PinnedOpenCoreAssets = []PinnedAsset{
+	OpenCoreReleaseAsset,
+	OcBinaryDataAsset,
+}
+
+// PinnedBootAssets are all cached files reims-util fetches when creating an
+// x86-64 macOS VM (OpenCore release, OcBinaryData resources, and OVMF).
+var PinnedBootAssets = []PinnedAsset{
+	OpenCoreReleaseAsset,
+	OcBinaryDataAsset,
+	OVMFPackageAsset,
+}
+
+// knownPinnedUtilCommits are reims-util 0.1.0 commits verified to use the
+// pinned assets above when a manifest omits util_version.
+var knownPinnedUtilCommits = []string{
+	"7867384",
+	"3c6d7c4",
+	"92ec95f",
+}
+
+// ShouldPrefetchBootAssets returns true when the installed runtime uses
+// reims-util 0.1.0 (whose pinned OpenCore, OcBinaryData, and OVMF archives
+// match PinnedBootAssets). When utilVersion is present it takes precedence so
+// newer 0.1.0 commits (such as 3c6d7c49) keep pre-fetching while future 0.2.0+
+// releases opt out automatically.
+func ShouldPrefetchBootAssets(utilCommit, utilVersion string) bool {
+	if v := strings.TrimSpace(utilVersion); v != "" {
+		return hasExactVersionToken(v, "0.1.0")
 	}
-	return strings.Contains(utilVersion, "0.1.0")
+	c := strings.ToLower(strings.TrimSpace(utilCommit))
+	for _, prefix := range knownPinnedUtilCommits {
+		if strings.HasPrefix(c, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasExactVersionToken(raw, want string) bool {
+	for _, tok := range strings.Fields(raw) {
+		if tok == want || strings.EqualFold(tok, "v"+want) {
+			return true
+		}
+	}
+	return false
+}
+
+// EnsureCachedAssets ensures every pinned asset in assets is present under
+// `<xdgCacheDir>/reims-util/` with matching SHA-256. A non-cancellation error
+// on one asset does not block caching the remaining assets.
+func EnsureCachedAssets(ctx context.Context, xdgCacheDir string, assets []PinnedAsset, client *http.Client, onUpdate func(Update)) error {
+	if strings.TrimSpace(xdgCacheDir) == "" || len(assets) == 0 {
+		return nil
+	}
+	if client == nil {
+		client = netproxy.NewIdleHTTPClient(60 * time.Second)
+		defer client.CloseIdleConnections()
+	}
+	var errs []error
+	for _, asset := range assets {
+		if err := EnsureCachedAsset(ctx, xdgCacheDir, asset, client, onUpdate); err != nil {
+			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+				return err
+			}
+			errs = append(errs, fmt.Errorf("%s: %w", asset.Name, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // EnsureCachedAsset verifies that `<xdgCacheDir>/reims-util/<asset.Name>`
@@ -62,17 +168,37 @@ func EnsureCachedAsset(ctx context.Context, xdgCacheDir string, asset PinnedAsse
 	if ok, _ := fileMatchesSHA256(dest, asset.SHA256); ok {
 		return nil
 	}
+	urls := asset.sourceURLs()
+	if len(urls) == 0 {
+		return fmt.Errorf("%s has no download URL", asset.Name)
+	}
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
 		return err
 	}
 	if client == nil {
 		client = netproxy.NewIdleHTTPClient(60 * time.Second)
+		defer client.CloseIdleConnections()
 	}
 	if onUpdate != nil {
 		onUpdate(Update{Kind: KindStep, Message: asset.Step, Percent: -1})
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, asset.URL, nil)
+	var errs []error
+	for _, rawURL := range urls {
+		err := downloadPinnedURL(ctx, client, rawURL, cacheDir, dest, asset, onUpdate)
+		if err == nil {
+			return nil
+		}
+		if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+			return err
+		}
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+func downloadPinnedURL(ctx context.Context, client *http.Client, rawURL, cacheDir, dest string, asset PinnedAsset, onUpdate func(Update)) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return err
 	}
@@ -84,14 +210,19 @@ func EnsureCachedAsset(ctx context.Context, xdgCacheDir string, asset PinnedAsse
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s answered HTTP %d", asset.URL, resp.StatusCode)
+		return fmt.Errorf("%s answered HTTP %d", rawURL, resp.StatusCode)
 	}
 
-	part := dest + ".part"
-	f, err := os.Create(part)
+	f, err := os.CreateTemp(cacheDir, asset.Name+".*.part")
 	if err != nil {
 		return err
 	}
+	part := f.Name()
+	cleanup := func() {
+		_ = f.Close()
+		_ = os.Remove(part)
+	}
+
 	h := sha256.New()
 	total := resp.ContentLength
 	if total < 0 {
@@ -101,15 +232,13 @@ func EnsureCachedAsset(ctx context.Context, xdgCacheDir string, asset PinnedAsse
 	var done int64
 	for {
 		if err := ctx.Err(); err != nil {
-			f.Close()
-			_ = os.Remove(part)
+			cleanup()
 			return err
 		}
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
 			if _, werr := f.Write(buf[:n]); werr != nil {
-				f.Close()
-				_ = os.Remove(part)
+				cleanup()
 				return werr
 			}
 			_, _ = h.Write(buf[:n])
@@ -128,8 +257,7 @@ func EnsureCachedAsset(ctx context.Context, xdgCacheDir string, asset PinnedAsse
 			break
 		}
 		if rerr != nil {
-			f.Close()
-			_ = os.Remove(part)
+			cleanup()
 			return rerr
 		}
 	}
@@ -148,6 +276,7 @@ func EnsureCachedAsset(ctx context.Context, xdgCacheDir string, asset PinnedAsse
 		_ = os.Remove(part)
 		return err
 	}
+	_ = os.Remove(dest + ".part")
 	return nil
 }
 

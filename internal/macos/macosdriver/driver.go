@@ -14,6 +14,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/macos/installer"
 	"github.com/Nwflower/reims-go/internal/macos/opencore"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
@@ -109,6 +110,21 @@ func (d *ReimsMacOSDriver) SettingsSchema() *plugin.SettingsSchema {
 func (d *ReimsMacOSDriver) client() (*reims.Client, error) {
 	c, _, err := d.startClient()
 	return c, err
+}
+
+func (d *ReimsMacOSDriver) prefetchPinnedAssets(ctx context.Context, cfg config.Config, active rt.Installed, assets []installer.PinnedAsset, log io.Writer) error {
+	if !installer.ShouldPrefetchBootAssets(active.Manifest.UtilCommit, active.Manifest.UtilVersion) {
+		return nil
+	}
+	if err := installer.EnsureCachedAssets(ctx, cfg.XDGCacheDir(), assets, nil, nil); err != nil {
+		if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+			return context.Canceled
+		}
+		if log != nil {
+			_, _ = fmt.Fprintf(log, "Boot asset pre-fetch skipped (reims-ctl will retry): %v\n", err)
+		}
+	}
+	return nil
 }
 
 func (d *ReimsMacOSDriver) startClient() (*reims.Client, rt.Installed, error) {
@@ -313,6 +329,9 @@ func (d *ReimsMacOSDriver) Create(ctx context.Context, req driver.CreateRequest,
 	if startAfterCreate {
 		opts.Start = false
 	}
+	if err := d.prefetchPinnedAssets(ctx, d.getConfig(), active, installer.PinnedBootAssets, stderr); err != nil {
+		return err
+	}
 	if err := c.Create(ctx, opts, stdout, stderr); err != nil {
 		return err
 	}
@@ -379,6 +398,11 @@ func (d *ReimsMacOSDriver) Set(ctx context.Context, req driver.SetRequest, stdou
 		return err
 	}
 	defer release()
+	if cur.State != "running" && cur.State != "paused" && opts.Graphics != "" && opts.Graphics != cur.Graphics {
+		if err := d.prefetchPinnedAssets(ctx, d.getConfig(), active, installer.PinnedOpenCoreAssets, stderr); err != nil {
+			return err
+		}
+	}
 	return ApplyVMOptions(ctx, c, cur, opts, stdout, stderr, func(cur reims.VMDetail) error {
 		live := cur.State == "running" || cur.State == "paused"
 		if opts.GuestLang == "" && (live || opts.Graphics == "" || opts.Graphics == cur.Graphics) {

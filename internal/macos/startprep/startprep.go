@@ -201,13 +201,10 @@ func (p *Prep) syncRecoveryBootPicker(ctx context.Context, name string, cur *rei
 
 // applyProbedWHPXCompat pre-applies `-machine kernel-irqchip=off` on Windows 11
 // builds where WHvPartitionPropertyCodeNestedVirtualization is probed as
-// unsupported (e.g. hr=0x80370302) and the active runtime lacks
-// qemu-whpx-nested-virt-nonfatal.patch, avoiding a first-start crash and retry.
+// unsupported (e.g. hr=0x80370302) and the active runtime lacks the
+// nested-virt-nonfatal capability, avoiding a first-start crash and retry.
 func (p *Prep) applyProbedWHPXCompat(ctx context.Context, name string, rep host.Report, cur *reims.VMDetail) {
-	if rep.NeedsColdRebootWorkaround || !rep.WHPXCaps.KernelIrqchipAvailable || rep.WHPXCaps.NestedVirtProperty {
-		return
-	}
-	if p.RuntimeHasPatch("nested-virt-nonfatal") || reims.HasKernelIrqchipArg(cur.ExtraArgs) {
+	if !p.needsProbedWHPXCompat(rep, *cur) {
 		return
 	}
 	merged := reims.MergeKernelIrqchipOffArgs(cur.ExtraArgs)
@@ -220,6 +217,13 @@ func (p *Prep) applyProbedWHPXCompat(ctx context.Context, name string, rep host.
 		code = "unsupported"
 	}
 	p.log(i18n.M(p.cfg.Locale, "vmstart.compat.nested_virt", i18n.Vars{"code": code}))
+}
+
+func (p *Prep) needsProbedWHPXCompat(rep host.Report, cur reims.VMDetail) bool {
+	if rep.NeedsColdRebootWorkaround || !rep.WHPXCaps.KernelIrqchipAvailable || rep.WHPXCaps.NestedVirtProperty {
+		return false
+	}
+	return !p.Runtime.Manifest.HasCapability("nested-virt-nonfatal") && !reims.HasKernelIrqchipArg(cur.ExtraArgs)
 }
 
 // RuntimeHasPatch reports whether the active runtime was built with a patch

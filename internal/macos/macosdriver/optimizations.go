@@ -9,10 +9,10 @@ import (
 
 // DriverOptimizations returns only macOS/WHPX recommendations. The host adds
 // its driver-independent facts once; startup uses the same runtime capabilities.
-func DriverOptimizations(rep host.Report, runtimePatches []string) []host.Optimization {
-	hasPatch := func(substr string) bool {
-		for _, p := range runtimePatches {
-			if strings.Contains(strings.ToLower(p), strings.ToLower(substr)) {
+func DriverOptimizations(rep host.Report, runtimeCapabilities []string) []host.Optimization {
+	hasCapability := func(substr string) bool {
+		for _, c := range runtimeCapabilities {
+			if strings.Contains(strings.ToLower(c), strings.ToLower(substr)) {
 				return true
 			}
 		}
@@ -23,7 +23,7 @@ func DriverOptimizations(rep host.Report, runtimePatches []string) []host.Optimi
 	case rep.WHPX != host.WHPXReady || !rep.WHPXCaps.KernelIrqchipAvailable:
 		out = append(out, host.Optimization{ID: "kernel_irqchip", Status: "unavailable", Supported: false})
 	case !rep.NeedsColdRebootWorkaround:
-		if rep.WHPXCaps.NestedVirtProperty || hasPatch("nested-virt-nonfatal") {
+		if rep.WHPXCaps.NestedVirtProperty || hasCapability("nested-virt-nonfatal") {
 			detail := ""
 			if !rep.WHPXCaps.NestedVirtProperty {
 				detail = "win11-nested-virt-nonfatal"
@@ -33,7 +33,7 @@ func DriverOptimizations(rep host.Report, runtimePatches []string) []host.Optimi
 			out = append(out, host.Optimization{ID: "kernel_irqchip", Status: "unavailable", Supported: false, Detail: rep.WHPXCaps.NestedVirtProbeError})
 		}
 	default:
-		if hasPatch("startup-ipis") {
+		if hasCapability("startup-ipis") {
 			out = append(out, host.Optimization{ID: "kernel_irqchip", Status: "experimental", Supported: true, Detail: "win10-startup-ipis"})
 		} else {
 			out = append(out, host.Optimization{ID: "kernel_irqchip", Status: "unavailable", Supported: false, Detail: "win10-needs-patch"})
@@ -48,11 +48,9 @@ func DriverOptimizations(rep host.Report, runtimePatches []string) []host.Optimi
 }
 
 func (d *ReimsMacOSDriver) EvaluateOptimizations(_ context.Context, rep host.Report) []host.Optimization {
-	var patches []string
+	var capabilities []string
 	if _, active, err := d.startClient(); err == nil {
-		for _, p := range active.Manifest.Patches {
-			patches = append(patches, p.Name)
-		}
+		capabilities = active.Manifest.EffectiveCapabilities()
 	}
-	return DriverOptimizations(rep, patches)
+	return DriverOptimizations(rep, capabilities)
 }

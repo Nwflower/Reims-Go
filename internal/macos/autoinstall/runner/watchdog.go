@@ -118,6 +118,9 @@ func (w *Watchdog) Check(now time.Time, tel pluginsdk.VMTelemetry, stage string,
 			continue
 		}
 		low := strings.ToLower(line)
+		if isBenignQemuAdvisory(low) {
+			continue
+		}
 		if strings.Contains(low, "fatal:") || strings.Contains(low, "failed to ") || strings.Contains(low, "the device was reset") {
 			w.lastTrippedQemuErr = line
 			return "qemu_fatal_error", line, true
@@ -197,4 +200,12 @@ func (w *Watchdog) Check(now time.Time, tel pluginsdk.VMTelemetry, stage string,
 		return "stage3_stalled", fmt.Sprintf("no disk growth or visual progress for %v", w.cfg.Stage3StallTimeout), true
 	}
 	return "", "", false
+}
+
+// isBenignQemuAdvisory filters non-fatal WHPX warnings that contain "failed to "
+// (such as nested-virt-nonfatal runtimes continuing without nested virt) so
+// they never false-trip qemu_fatal_error even if surfaced in tel.QemuErrors.
+func isBenignQemuAdvisory(low string) bool {
+	return strings.Contains(low, "failed to enable nested virtualization") &&
+		(strings.Contains(low, "going on without it") || strings.Contains(low, "continuing without nested virt"))
 }

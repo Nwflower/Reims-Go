@@ -40,6 +40,25 @@ func TestWatchdogCatchesBootLoopAndQemuFatal(t *testing.T) {
 		t.Fatalf("expected qemu_fatal_error, got tripped=%v reason=%q", tripped, reason)
 	}
 
+	// 2b. Non-fatal WHPX nested-virt advisories must NOT false-trip qemu_fatal_error,
+	// while a hard failure without the continuation suffix must still trip.
+	wdNested := NewWatchdog(defaultWatchdogConfig(), t0)
+	if reason, detail, tripped := wdNested.Check(t0.Add(10*time.Second), pluginsdk.VMTelemetry{
+		QemuErrors: []string{
+			"2026-12-13T09:21:10.050439Z qemu-system-x86_64.exe: -accel whpx: warning: WHPX: Failed to enable nested virtualization, hr=80370302: going on without it",
+			"qemu-system-x86_64.exe: -accel whpx: warning: WHPX: Failed to enable nested virtualization, hr=80370302; continuing without nested virt",
+		},
+	}, StageBootRecovery, false); tripped {
+		t.Fatalf("non-fatal WHPX nested-virt advisory must not trip watchdog, got reason=%q detail=%q", reason, detail)
+	}
+	if reason, _, tripped := wdNested.Check(t0.Add(15*time.Second), pluginsdk.VMTelemetry{
+		QemuErrors: []string{
+			"qemu-system-x86_64.exe: -accel whpx: WHPX: Failed to enable nested virtualization, hr=80370302",
+		},
+	}, StageBootRecovery, false); !tripped || reason != "qemu_fatal_error" {
+		t.Fatalf("fatal WHPX nested-virt error must still trip qemu_fatal_error, got tripped=%v reason=%q", tripped, reason)
+	}
+
 	// 3. Stage 3 zero disk growth + frozen screen > 15m trips stage3_stalled.
 	wd3 := NewWatchdog(defaultWatchdogConfig(), t0)
 	if reason, _, tripped := wd3.Check(t0.Add(16*time.Minute), pluginsdk.VMTelemetry{DiskBytes: 1 << 30, CPUPercent: 0.5}, StageInstallWait, false); !tripped || reason != "stage3_stalled" {

@@ -15,6 +15,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 )
 
+// Treat persisted bridge identity and restore state as driver-owned, not user options.
 func stambhaOptions(options map[string]any) (stambhaProfile, error) {
 	raw, err := json.Marshal(options)
 	if err != nil {
@@ -30,6 +31,8 @@ func stambhaOptions(options map[string]any) (stambhaProfile, error) {
 	input.Restore = nil
 	input.InstallState = nil
 	input.GuestNet = false
+	input.BridgeMAC = ""
+	input.BridgeUplink = strings.TrimSpace(input.BridgeUplink)
 	input.RestoreIPSW = strings.TrimSpace(input.RestoreIPSW)
 	if input.RestoreIPSW != "" {
 		if _, explicit := options["development_restore"]; !explicit {
@@ -212,7 +215,8 @@ func ensureStambhaMediaOutsideStage(vmDir string, profile stambhaProfile) error 
 	return nil
 }
 
-func (d *StambhaDriver) ValidateCreate(_ context.Context, req driver.CreateRequest) []driver.ValidationIssue {
+// Reject an unavailable uplink before an expensive restore is prepared.
+func (d *StambhaDriver) ValidateCreate(ctx context.Context, req driver.CreateRequest) []driver.ValidationIssue {
 	dir, err := d.directory(req.Name)
 	if err != nil {
 		return []driver.ValidationIssue{{Field: "name", Message: err.Error()}}
@@ -222,6 +226,9 @@ func (d *StambhaDriver) ValidateCreate(_ context.Context, req driver.CreateReque
 	}
 	profile, err := stambhaOptions(req.Options)
 	if err == nil {
+		if err := d.checkUplink(ctx, profile); err != nil {
+			return []driver.ValidationIssue{{Field: "bridge_uplink", Message: err.Error()}}
+		}
 		if profile.RestoreIPSW != "" {
 			if err := d.validateRestoreSource(profile); err != nil {
 				return []driver.ValidationIssue{{Field: "restore_ipsw", Message: err.Error()}}
@@ -240,11 +247,13 @@ func (d *StambhaDriver) ValidateCreate(_ context.Context, req driver.CreateReque
 	return nil
 }
 
+// Save the NIC identity with the profile so restore continuations use the same MAC.
 func (d *StambhaDriver) Create(ctx context.Context, req driver.CreateRequest, stdout, stderr io.Writer) error {
 	if issues := d.ValidateCreate(ctx, req); len(issues) > 0 {
 		return errors.New(issues[0].Message)
 	}
 	profile, _ := stambhaOptions(req.Options)
+	profile.ensureBridgeMAC()
 	dir, _ := d.directory(req.Name)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -421,6 +430,7 @@ func stambhaHasMarkerFile(dir string) bool {
 	return false
 }
 
+// Expose bridge selection only for guests with a managed network device.
 func (d *StambhaDriver) Show(_ context.Context, name string) (driver.VMInfo, error) {
 	dir, err := d.directory(name)
 	if err != nil {
@@ -454,6 +464,9 @@ func (d *StambhaDriver) Show(_ context.Context, name string) (driver.VMInfo, err
 		"stela_args":  profile.StelaArgs,
 		"serial_log":  filepath.Join(dir, "serial.log"),
 	}
+	if profile.GuestNet || profile.Restore != nil {
+		driverData["bridge_uplink"] = profile.BridgeUplink
+	}
 	for k, v := range installData {
 		driverData[k] = v
 	}
@@ -479,23 +492,25 @@ func (d *StambhaDriver) ValidateSet(ctx context.Context, req driver.SetRequest) 
 	return nil
 }
 
+// Preserve bridge settings on unrelated edits, even if the pinned adapter is offline.
 func (d *StambhaDriver) updatedProfile(dir string, changes map[string]any) (stambhaProfile, error) {
 	profile, err := readStambhaProfile(dir)
 	if err != nil {
 		return profile, err
 	}
 	options := map[string]any{
-		"boot_volume": profile.BootVolume,
-		"usb_image":   profile.USBImage,
-		"raw_disk":    profile.Disk,
-		"memory":      fmt.Sprintf("%dM", profile.MemoryMiB),
-		"cpus":        profile.CPUs,
-		"display":     profile.Display,
-		"accelerator": profile.Accel,
-		"media_bus":   profile.MediaBus,
-		"hosted_gpu":  profile.HostedGPU,
-		"gpu":         profile.GPU,
-		"stela_args":  profile.StelaArgs,
+		"bridge_uplink": profile.BridgeUplink,
+		"boot_volume":   profile.BootVolume,
+		"usb_image":     profile.USBImage,
+		"raw_disk":      profile.Disk,
+		"memory":        fmt.Sprintf("%dM", profile.MemoryMiB),
+		"cpus":          profile.CPUs,
+		"display":       profile.Display,
+		"accelerator":   profile.Accel,
+		"media_bus":     profile.MediaBus,
+		"hosted_gpu":    profile.HostedGPU,
+		"gpu":           profile.GPU,
+		"stela_args":    profile.StelaArgs,
 	}
 	for key, value := range changes {
 		if _, ok := options[key]; !ok {
@@ -512,12 +527,15 @@ func (d *StambhaDriver) updatedProfile(dir string, changes map[string]any) (stam
 	}
 	if err == nil {
 		updated.Restore, updated.InstallState, updated.GuestNet = profile.Restore, profile.InstallState, profile.GuestNet
+		updated.BridgeMAC = profile.BridgeMAC
+		updated.ensureBridgeMAC()
 		err = stambhaValidateMedia(dir, &updated)
 	}
 	return updated, err
 }
 
-func (d *StambhaDriver) Set(_ context.Context, req driver.SetRequest, _, _ io.Writer) error {
+// Recheck a changed uplink while holding the VM lock, before replacing the profile.
+func (d *StambhaDriver) Set(ctx context.Context, req driver.SetRequest, _, _ io.Writer) error {
 	return d.withVM(req.Name, func(dir string, proc stambhaProcess) error {
 		if proc.PID != 0 {
 			return errors.New("stop the Stambha VM before editing it")
@@ -525,6 +543,11 @@ func (d *StambhaDriver) Set(_ context.Context, req driver.SetRequest, _, _ io.Wr
 		profile, err := d.updatedProfile(dir, req.Changes)
 		if err != nil {
 			return err
+		}
+		if _, changed := req.Changes["bridge_uplink"]; changed {
+			if err := d.checkUplink(ctx, profile); err != nil {
+				return err
+			}
 		}
 		return driver.WriteVMRecord(dir, stambhaProfileName, profile)
 	})

@@ -14,6 +14,8 @@
   "bridgeCustom": "自定义网络",
   "bridgeCurrent": "当前配置",
   "bridgeModeDesc": "NAT 共享宿主网络；桥接直接接入局域网",
+  "armNetworkRestore": "恢复期间使用 NAT，首次启动 macOS 时启用所选网络",
+  "armNetworkLocked": "请先关闭虚拟机再更改网络或网卡",
   "bridgeStopFirst": "先关闭此虚拟机再切换网络模式；桥接出口可在运行中更换",
   "bridgeSaveOther": "先保存或重置其他修改，再切换网络",
   "bridgeUplink": "出口网卡",

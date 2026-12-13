@@ -238,7 +238,7 @@ func TestStambhaRewriteArgsHostedGPUAndQcow2(t *testing.T) {
 		HostedGPU: true,
 		MemoryMiB: 16384,
 	}
-	got := rewriteStambhaArgs(rawArgs, profile, `D:\rt\qemu\share`, true, `D:\vm\qmp.sock`)
+	got := rewriteStambhaArgs(rawArgs, profile, `D:\rt\qemu\share`, true, `D:\vm\qmp.sock`, nil)
 
 	assertArgPair(t, got, "-accel", "whpx,kernel-irqchip=off")
 	assertArgPair(t, got, "-cpu", "host")
@@ -282,7 +282,7 @@ func TestStambhaRewriteArgsLegacyPreserved(t *testing.T) {
 		Display:   false,
 		HostedGPU: false,
 	}
-	got := rewriteStambhaArgs(rawArgs, profile, `D:\rt\qemu\share`, false, `D:\vm\qmp.sock`)
+	got := rewriteStambhaArgs(rawArgs, profile, `D:\rt\qemu\share`, false, `D:\vm\qmp.sock`, nil)
 
 	assertArgPair(t, got, "-accel", "tcg,thread=multi")
 	assertArgPair(t, got, "-cpu", "max,vendor=GenuineIntel")
@@ -299,7 +299,7 @@ func TestStambhaRewriteArgsLegacyPreserved(t *testing.T) {
 }
 
 func TestStambhaNonHostedDisplayUsesPackagedGTK(t *testing.T) {
-	args := rewriteStambhaArgs([]string{"-display", "sdl"}, stambhaProfile{Display: true}, "", false, "")
+	args := rewriteStambhaArgs([]string{"-display", "sdl"}, stambhaProfile{Display: true}, "", false, "", nil)
 	assertArgPair(t, args, "-display", "gtk")
 }
 

@@ -14,7 +14,9 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/macos/reims"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
+	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
 func resolveStambhaRuntime(cfg *config.Config) (rt.Installed, error) {
@@ -147,7 +149,8 @@ func parseStambhaImageInfo(raw []byte) (string, error) {
 	return image.Format, nil
 }
 
-func rewriteStambhaArgs(rawArgs []string, profile stambhaProfile, qemuShareDir string, diskIsQcow2 bool, qmpSock string) []string {
+// Build the primary NIC once so a bridge never leaves a second NAT route behind.
+func rewriteStambhaArgs(rawArgs []string, profile stambhaProfile, qemuShareDir string, diskIsQcow2 bool, qmpSock string, bridge *vmstart.BridgeRequest) []string {
 	out := make([]string, 0, len(rawArgs)+16)
 	for i := 0; i < len(rawArgs); i++ {
 		flag := rawArgs[i]
@@ -226,7 +229,11 @@ func rewriteStambhaArgs(rawArgs []string, profile stambhaProfile, qemuShareDir s
 	} else if !profile.Display {
 		out = append(out, "-device", "VGA")
 	}
-	if profile.Restore != nil || profile.GuestNet {
+	if bridge != nil && profile.Restore == nil && profile.GuestNet {
+		out = append(out, "-netdev", "stream,id=stela-net,server=off,addr.type=unix,addr.path="+reims.EscapeQEMUOptPath(bridge.SocketPath)+",reconnect-ms=1000",
+			"-device", "virtio-net-pci,netdev=stela-net,romfile=,mac="+bridge.GuestMAC,
+			"-pidfile", filepath.Join(bridge.VMDir, "qemu.pid"))
+	} else if profile.Restore != nil || profile.GuestNet {
 		out = append(out, "-netdev", "user,id=stela-net", "-device", "virtio-net-pci,netdev=stela-net,romfile=")
 	}
 	if profile.Restore != nil {

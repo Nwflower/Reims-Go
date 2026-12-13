@@ -175,15 +175,19 @@ func (a *App) prepareManagedVMNetwork(ctx context.Context, name string, resume b
 	return releaseGuard, nil
 }
 
+// ARM-only installations have no reims-ctl. Always check the full driver inventory,
+// and additionally lock reims-ctl VMs whenever that runtime is installed.
 func (a *App) ensureNpcap(ctx context.Context, c networkControlClient, heldDirs ...string) error {
 	if packetbridge.Available() == nil {
 		return nil
 	}
-	release, _, err := lockNetworkVMs(ctx, c, heldDirs...)
-	if err != nil {
-		return err
+	if c != nil {
+		release, _, err := lockNetworkVMs(ctx, c, heldDirs...)
+		if err != nil {
+			return err
+		}
+		defer release()
 	}
-	defer release()
 	checkIdle := func() error {
 		running, err := a.networkRunningVMs(ctx)
 		if err != nil {
@@ -256,12 +260,16 @@ func (a *App) InstallNpcap() (err error) {
 	if err := a.requireWritableDataRoot(); err != nil {
 		return err
 	}
+	ctx, cancel := context.WithTimeout(a.baseCtx(), 20*time.Minute)
+	defer cancel()
+	cfg := a.runtimeConfig()
+	if _, err := rt.ResolveActive(&cfg); errors.Is(err, rt.ErrNoActiveRuntime) {
+		return a.ensureNpcap(ctx, nil)
+	}
 	c, err := a.client()
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(a.baseCtx(), 20*time.Minute)
-	defer cancel()
 	return a.ensureNpcap(ctx, c)
 }
 
@@ -375,6 +383,7 @@ func (a *App) networkRunningVMs(ctx context.Context) ([]string, error) {
 	return running, nil
 }
 
+// This preflight queries host resources, not a particular guest runtime.
 func (a *App) GetVMNetworkPlan(name, mode, uplink string) (result VMNetworkPlan, err error) {
 	defer a.localizeNetworkError(&err)
 	if mode != "bridge" && mode != "nat" && mode != "off" {
@@ -394,8 +403,8 @@ func (a *App) GetVMNetworkPlan(name, mode, uplink string) (result VMNetworkPlan,
 			return result, err
 		}
 	}
-	if _, err := a.client(); err != nil {
-		return result, err
+	if mode == "bridge" && !a.npcapPluginEnabled() {
+		return result, networkmsg.Error("plugin_disabled", nil)
 	}
 	result.NpcapInstalled = packetbridge.Available() == nil
 	result.RunningVMs = []string{}

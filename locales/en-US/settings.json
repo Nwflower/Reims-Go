@@ -14,6 +14,8 @@
   "bridgeCustom": "Custom network",
   "bridgeCurrent": "Current configuration",
   "bridgeModeDesc": "NAT shares the host connection; bridging joins the local network",
+  "armNetworkRestore": "Restore uses NAT. The selected network takes effect when macOS first boots.",
+  "armNetworkLocked": "Shut down the VM to change its network or adapter.",
   "bridgeStopFirst": "Shut down this VM to change network mode. Bridged uplinks can change while running",
   "bridgeSaveOther": "Save or reset other changes before switching networks",
   "bridgeUplink": "Uplink adapter",

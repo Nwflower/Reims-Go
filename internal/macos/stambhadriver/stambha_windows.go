@@ -19,6 +19,7 @@ type stambhaProcess struct {
 	Created windows.Filetime `json:"created"`
 }
 
+// Retain the successful job policy on cmd so the companion bridge shares QEMU's lifetime.
 func stambhaStartProcess(cmd *exec.Cmd, dir string) (int, error) {
 	// Use CREATE_NO_WINDOW without HideWindow (STARTF_USESHOWWINDOW/SW_HIDE) so
 	// QEMU opens no console window while reims-vgpu's first ShowWindow(SW_SHOW)
@@ -43,6 +44,7 @@ func stambhaStartProcess(cmd *exec.Cmd, dir string) (int, error) {
 			return 0, err2
 		}
 		active = retry
+		cmd.SysProcAttr = retry.SysProcAttr
 	}
 	pid := active.Process.Pid
 	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))

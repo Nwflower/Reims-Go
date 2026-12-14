@@ -155,6 +155,8 @@ The native backend cannot open Windows x86-64 VMs or their snapshots. This exper
 
 ## FAQ
 
+[Pair a Magic Trackpad via USB Bluetooth passthrough (CSR8510 A10)](scripts/bluetooth-passthrough/README.en.md)
+
 <details>
 <summary><b>Is it legal to run macOS on a non-Apple PC?</b></summary>
 <br>

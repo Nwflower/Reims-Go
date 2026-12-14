@@ -151,6 +151,8 @@ Windows 上创建的 x86-64 虚拟机和快照不能在原生后端打开。实�
 
 ## 常见问题
 
+[用 USB 蓝牙直通连接 Magic Trackpad（CSR8510 A10）](scripts/bluetooth-passthrough/README.md)
+
 <details>
 <summary><b>在非 Apple 电脑上运行 macOS 合法吗？</b></summary>
 <br>

@@ -138,7 +138,7 @@ export const WizardSummaryStep: React.FC<Props> = ({
 
   const totalIssues = issues.length + provisionErrorCount
   const startLocked = !!autoInstaller && autoDraft.autoInstall
-  const provisionActive = autoDraft.enabled || (!!autoInstaller && autoDraft.autoInstall)
+  const provisionActive = (provisionSupported && autoDraft.enabled) || (!!autoInstaller && autoDraft.autoInstall)
 
   return (
     <div className="v2-wiz-stack">
@@ -275,7 +275,7 @@ export const WizardSummaryStep: React.FC<Props> = ({
       )}
 
       {/* Collapsible Auto-install & Unattended Provisioning */}
-      {provisionSupported && (
+      {(provisionSupported || !!autoInstaller) && (
         <section className={`v2-wiz-provision-card${provisionErrorCount > 0 ? ' has-issue' : ''}`}>
           <button
             type="button"
@@ -319,28 +319,32 @@ export const WizardSummaryStep: React.FC<Props> = ({
                   )}
                 </>
               )}
-              <SetRow
-                title={tr('provisionToggle')}
-                desc={tr('provisionDesc')}
-                control={
-                  <Switch
-                    label={tr('provisionToggle')}
-                    checked={autoDraft.enabled}
-                    onChange={(enabled) => onAutoDraft({ ...autoDraft, enabled })}
+              {provisionSupported && (
+                <>
+                  <SetRow
+                    title={tr('provisionToggle')}
+                    desc={tr('provisionDesc')}
+                    control={
+                      <Switch
+                        label={tr('provisionToggle')}
+                        checked={autoDraft.enabled}
+                        onChange={(enabled) => onAutoDraft({ ...autoDraft, enabled })}
+                      />
+                    }
                   />
-                }
-              />
-              {autoDraft.enabled && (
-                <AutoInstallPreflightFields
-                  locale={locale}
-                  provider={autoInstaller}
-                  showPluginFields={!!autoInstaller && autoDraft.autoInstall}
-                  showOCRRow={false}
-                  showGuestToolsOption={true}
-                  guestLang={opts.guest_lang || 'zh-Hans:0'}
-                  draft={autoDraft}
-                  onChange={onAutoDraft}
-                />
+                  {autoDraft.enabled && (
+                    <AutoInstallPreflightFields
+                      locale={locale}
+                      provider={autoInstaller}
+                      showPluginFields={!!autoInstaller && autoDraft.autoInstall}
+                      showOCRRow={false}
+                      showGuestToolsOption={true}
+                      guestLang={opts.guest_lang || 'zh-Hans:0'}
+                      draft={autoDraft}
+                      onChange={onAutoDraft}
+                    />
+                  )}
+                </>
               )}
             </div>
           )}

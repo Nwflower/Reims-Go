@@ -48,6 +48,33 @@ func (a *App) validateAutoInstallDriver(driverID string) error {
 	return nil
 }
 
+func isOfflineInstallerPath(path string) bool {
+	lower := strings.ToLower(strings.TrimSpace(path))
+	return strings.Contains(lower, "offline-installer") && !strings.HasSuffix(lower, ".dmg")
+}
+
+// validateAutoInstallInstallerRequirement enforces provider.RequiresOfflineInstaller
+// before granting permissions, storing secrets, or launching the state machine.
+func validateAutoInstallInstallerRequirement(provider AutoInstallerProviderView, vm driver.VMInfo) error {
+	if !provider.RequiresOfflineInstaller {
+		return nil
+	}
+	if !vmInfoBool(vm, "has_installer") || !isOfflineInstallerPath(vmInfoString(vm, "installer_path")) {
+		return errors.New("auto-install requires an official Reims-Go offline installer image (*-offline-installer.img); local DMG or online recovery media must be installed manually in macOS Recovery")
+	}
+	return nil
+}
+
+func (a *App) enforceAutoInstallStartRequirements(provider AutoInstallerProviderView, vm driver.VMInfo, guard *controlResumeGuard) error {
+	if err := validateAutoInstallInstallerRequirement(provider, vm); err != nil {
+		if vm.State == "running" && a.verifyControlResumeGuard(guard) == nil {
+			a.restoreManualInstallGuideFallback(vm.DriverID, vm.Name)
+		}
+		return err
+	}
+	return nil
+}
+
 // autoInstallGuestFamily resolves the guest family for driverID (defaulting to
 // "macos" for built-in macOS drivers and unspecified legacy calls).
 func (a *App) autoInstallGuestFamily(driverID string) string {

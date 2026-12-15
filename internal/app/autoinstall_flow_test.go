@@ -442,3 +442,171 @@ func TestAutoInstallResolutionRespectsGuestFamilyAndActiveSession(t *testing.T) 
 		t.Fatalf("expected autoinstall/stop on session owner test.linux.auto, got %v", linuxCalls)
 	}
 }
+
+func TestStartAutoInstallEnforcesRequiresOfflineInstaller(t *testing.T) {
+	dataRoot := t.TempDir()
+	cfg := config.Default()
+	cfg.DataRoot = dataRoot
+	a := &App{cfg: cfg, pollWake: make(chan struct{}, 4)}
+
+	mgr, err := plugin.NewManager(plugin.ManagerOptions{
+		Secrets:     testSecretStore(),
+		DataRoot:    dataRoot,
+		HostVersion: "0.3.0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	a.pluginMgr = mgr
+
+	var startedVMs []string
+	ep := &stubInProcessAutoInstallEndpoint{
+		onCall: func(method string, params any) (any, error) {
+			if method == "autoinstall/start" {
+				if m, ok := params.(map[string]any); ok {
+					if vmKey, _ := m["vm"].(string); vmKey != "" {
+						startedVMs = append(startedVMs, vmKey)
+					}
+				}
+			}
+			return map[string]any{"status": "running", "stage": "stage1_boot_recovery"}, nil
+		},
+	}
+
+	registerProvider := func(id string, requiresOffline bool) {
+		t.Helper()
+		if err := mgr.Registry().Register(plugin.PluginDef{
+			Manifest: plugin.Manifest{
+				Schema:      1,
+				ID:          id,
+				Version:     "1.0.0",
+				Name:        plugin.LocalizedText{EnUS: id},
+				Permissions: []string{"vm:read", "vm:screen", "qmp:write", "vm:control"},
+				Contributes: plugin.Contributes{
+					AutoInstallers: []plugin.AutoInstallerContribution{{
+						ID:                       id,
+						Title:                    plugin.LocalizedText{EnUS: id},
+						GuestFamilies:            []string{"macos"},
+						RequiresOfflineInstaller: requiresOffline,
+						SecretSetting:            "account_password",
+					}},
+				},
+			},
+			Source:  plugin.SourceBuiltin,
+			Trust:   plugin.TrustOfficial,
+			Desired: true,
+			Activate: func(_ context.Context, sc *plugin.Scope) error {
+				sc.Registry().RegisterInProcessEndpoint(sc, ep)
+				return nil
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	registerProvider("test.macos.offline", true)
+	registerProvider("test.macos.any", false)
+
+	vms := []driver.VMInfo{
+		{
+			DriverID:  driver.BuiltinReimsMacOSDriverID,
+			Name:      "local-dmg",
+			State:     "running",
+			Directory: t.TempDir(),
+			DriverData: map[string]any{
+				"has_installer":  true,
+				"installer_path": `D:\Images\Install_macOS_Sequoia_15.8.3(24H241).dmg`,
+			},
+		},
+		{
+			DriverID:  driver.BuiltinReimsMacOSDriverID,
+			Name:      "misnamed-dmg",
+			State:     "running",
+			Directory: t.TempDir(),
+			DriverData: map[string]any{
+				"has_installer":  true,
+				"installer_path": `D:\Images\macOS-Sequoia-offline-installer.dmg`,
+			},
+		},
+		{
+			DriverID:   driver.BuiltinReimsMacOSDriverID,
+			Name:       "no-installer",
+			State:      "running",
+			Directory:  t.TempDir(),
+			DriverData: map[string]any{"has_installer": false},
+		},
+		{
+			DriverID:  driver.BuiltinReimsMacOSDriverID,
+			Name:      "official-offline",
+			State:     "running",
+			Directory: t.TempDir(),
+			DriverData: map[string]any{
+				"has_installer":  true,
+				"installer_path": `D:\ReimsData\installers\macOS-Sequoia-15.8.4-24H326-offline-installer.img`,
+			},
+		},
+	}
+	if err := mgr.Registry().Register(plugin.PluginDef{
+		Manifest: plugin.Manifest{Schema: 1, ID: "test.driver.macos", Version: "1.0.0", Name: plugin.LocalizedText{EnUS: "macOS"}},
+		Source:   plugin.SourceBuiltin,
+		Trust:    plugin.TrustOfficial,
+		Desired:  true,
+		Activate: func(_ context.Context, sc *plugin.Scope) error {
+			sc.Registry().RegisterGuestDriver(sc, driver.BuiltinReimsMacOSDriverID, &stubMultiVMMacOSDriver{vms: vms})
+			return nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mgr.Registry().Reconcile(t.Context())
+
+	router := driver.NewRouter(mgr.Registry(), func() string { return dataRoot })
+	a.driverRouter = router
+	a.lifecycleSvc = vmlifecycle.New(mgr.Registry(), router, nil)
+
+	// Providers declaring RequiresOfflineInstaller must reject local DMG, misnamed DMG, and missing installer.
+	for _, vmName := range []string{"local-dmg", "misnamed-dmg", "no-installer"} {
+		_, err := a.StartAutoInstall(AutoInstallStartRequest{
+			PluginID:    "test.macos.offline",
+			DriverID:    driver.BuiltinReimsMacOSDriverID,
+			VMName:      vmName,
+			Mode:        "recovery_only",
+			SLAAccepted: true,
+		})
+		if err == nil || !strings.Contains(err.Error(), "offline installer") {
+			t.Fatalf("StartAutoInstall(%s) = %v, want offline installer requirement error", vmName, err)
+		}
+		vmKey := vmKeyForDriver(driver.BuiltinReimsMacOSDriverID, vmName)
+		if a.hasEphemeralVMAccess("test.macos.offline", vmKey) || a.hasActiveAgentSession(vmKey) {
+			t.Fatalf("rejected StartAutoInstall(%s) must not grant access or start session", vmName)
+		}
+	}
+	if len(startedVMs) != 0 {
+		t.Fatalf("rejected VMs must not invoke autoinstall/start, got %v", startedVMs)
+	}
+
+	// Official offline-installer .img passes and starts normally.
+	if _, err := a.StartAutoInstall(AutoInstallStartRequest{
+		PluginID:    "test.macos.offline",
+		DriverID:    driver.BuiltinReimsMacOSDriverID,
+		VMName:      "official-offline",
+		Mode:        "recovery_only",
+		SLAAccepted: true,
+	}); err != nil {
+		t.Fatalf("StartAutoInstall(official-offline) failed: %v", err)
+	}
+
+	// Providers with RequiresOfflineInstaller=false are not blocked for local DMG media.
+	if _, err := a.StartAutoInstall(AutoInstallStartRequest{
+		PluginID:    "test.macos.any",
+		DriverID:    driver.BuiltinReimsMacOSDriverID,
+		VMName:      "local-dmg",
+		Mode:        "recovery_only",
+		SLAAccepted: true,
+	}); err != nil {
+		t.Fatalf("StartAutoInstall(RequiresOfflineInstaller=false) failed: %v", err)
+	}
+	if len(startedVMs) != 2 {
+		t.Fatalf("expected 2 allowed autoinstall/start calls, got %v", startedVMs)
+	}
+}

@@ -11,6 +11,7 @@ import {
 } from 'lucide-react'
 import React, { Suspense, lazy, useEffect, useId, useRef, useState } from 'react'
 import { I18nKey, t } from '../i18n'
+import { supportsAutoInstallerForVM } from '../lib/autoInstallDraft'
 import { hasVisibleDialog } from '../lib/dialogState'
 import { isWindowsRawDevicePath } from '../lib/diskPaths'
 import {
@@ -359,9 +360,8 @@ export const VMPage: React.FC<Props> = ({
     ? ({ '--wails-drop-target': 'drop' } as React.CSSProperties)
     : undefined
   const matchedAutoInstaller = (autoInstallers ?? []).find((p) => !p.guest_families?.length || p.guest_families.includes(guestFamily))
-  const showAutoInstaller = !rawSystemDisk && !!matchedAutoInstaller && (
-    installing || phase === 'installer' || phase === 'recovery' || agentSession?.plugin_id === matchedAutoInstaller.plugin_id
-  )
+  const autoInstallSession = !!matchedAutoInstaller && agentSession?.plugin_id === matchedAutoInstaller.plugin_id
+  const showAutoInstaller = !rawSystemDisk && (installing || phase === 'installer' || phase === 'recovery' || autoInstallSession) && supportsAutoInstallerForVM(matchedAutoInstaller, detail, autoInstallSession)
 
   const defaultTileArt = guestArt
     ? <GuestArt family={guestFamily} shape="tile" />

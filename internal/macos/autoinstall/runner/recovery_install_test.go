@@ -617,3 +617,45 @@ func TestTerminalPromptRecognizesSh32AndBoundsUnreadyForegroundLoop(t *testing.T
 		t.Fatalf("expected foreground Terminal without prompt to pause with terminal_not_ready, got %+v", st)
 	}
 }
+
+func TestStepOfflineTerminalMissingREIMSHELPPausesWithClearReason(t *testing.T) {
+	eng, err := rules.LoadEngine(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mh := &mockHost{
+		screens: []mockScreen{{
+			rois: map[string]vision.ROIScan{
+				"menu_bar": scanText("终端 Shell 编辑", image.Rect(40, 4, 260, 28)),
+				"terminal": scanText("-bash-3.2# sh /Volumes/REIMSHELP/install.sh\nsh: /Volumes/REIMSHELP/install.sh: No such file or directory\n-bash-3.2#", image.Rect(100, 100, 600, 220)),
+			},
+		}},
+	}
+	cfg := RunConfig{
+		VM: "builtin.driver.reims-macos:missing-reimshelp", Mode: ModeRecoveryOnly,
+		GuestLang: "zh-Hans:0", SLAAccepted: true,
+	}
+	r, err := New(mh, &mockLocator{host: mh}, eng, t.TempDir(), cfg, Options{DisableSleep: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		for i := 0; i < 100; i++ {
+			if r.Status().Status == StatusPausedForUser {
+				cancel()
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		cancel()
+	}()
+	_ = r.stepOfflineTerminal(ctx, NewWatchdog(WatchdogConfig{}, time.Now()))
+	st := r.Status()
+	if st.Status != StatusPausedForUser || st.PauseReason != "offline_helper_missing" {
+		t.Fatalf("expected offline_helper_missing pause, got %+v", st)
+	}
+	if !strings.Contains(st.Message, "REIMSHELP") || !strings.Contains(st.Message, ".dmg") {
+		t.Fatalf("expected actionable REIMSHELP/.dmg pause message, got %q", st.Message)
+	}
+}

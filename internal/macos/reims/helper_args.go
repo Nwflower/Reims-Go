@@ -10,9 +10,10 @@ import (
 )
 
 // IsOfflineInstallerPath reports whether an attached installer path is a
-// reims-util offline installer image.
+// reims-util offline installer raw image (not a UDIF .dmg).
 func IsOfflineInstallerPath(path string) bool {
-	return strings.Contains(strings.ToLower(path), "offline-installer")
+	lower := strings.ToLower(strings.TrimSpace(path))
+	return strings.Contains(lower, "offline-installer") && !strings.HasSuffix(lower, ".dmg")
 }
 
 // StripOfflineHelperArgs removes any reims-go managed offline helper USB disk

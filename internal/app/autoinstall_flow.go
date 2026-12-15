@@ -237,6 +237,9 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 	if err := a.verifyControlResumeGuard(guard); err != nil {
 		return nil, err
 	}
+	if err := a.enforceAutoInstallStartRequirements(provider, vm, guard); err != nil {
+		return nil, err
+	}
 	if broker := mgr.Broker(); broker != nil {
 		for _, perm := range []string{"vm:read", "vm:screen", "qmp:write", "vm:control"} {
 			if perr := broker.Authorize(provider.PluginID, perm); perr != nil {

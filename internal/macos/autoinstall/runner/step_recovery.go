@@ -139,6 +139,13 @@ func (r *Runner) waitForTerminalReady(ctx context.Context, maxChecks int) (bool,
 	return opened, false, nil
 }
 
+func terminalPauseForRisk(kw, termText string) (string, string) {
+	if kw == "no such file or directory" && strings.Contains(strings.ToLower(termText), "reimshelp") {
+		return "offline_helper_missing", "未找到离线安装辅助盘（/Volumes/REIMSHELP/install.sh）。请确认挂载的是官方离线安装镜像（*-offline-installer.img）；本地 .dmg 或在线恢复镜像请点击「停止」后在恢复界面手动安装。"
+	}
+	return "terminal_safety_stop:" + kw, "恢复终端安全暂停（" + kw + "）"
+}
+
 // Stage 2A: Detect Recovery ready -> Shift+Cmd+T (fallback: Utilities -> Terminal) -> sh /Volumes/REIMSHELP/install.sh
 func (r *Runner) stepOfflineTerminal(ctx context.Context, wd *Watchdog) error {
 	if err := r.waitIfPaused(ctx); err != nil {
@@ -172,7 +179,8 @@ func (r *Runner) stepOfflineTerminal(ctx context.Context, wd *Watchdog) error {
 			}
 			if kw, danger := rules.DetectTerminalHighRiskKeyword(termScan.Text); danger {
 				r.terminalNotReadyPolls = 0
-				return r.pauseAndWaitResume(ctx, "terminal_safety_stop:"+kw, "恢复终端安全暂停（"+kw+"）", termScan.Text)
+				reason, msg := terminalPauseForRisk(kw, termScan.Text)
+				return r.pauseAndWaitResume(ctx, reason, msg, termScan.Text)
 			}
 			if terminalShowsInstallProgress(termScan.Text) {
 				r.terminalNotReadyPolls = 0
@@ -350,7 +358,8 @@ func (r *Runner) stepOfflineTerminal(ctx context.Context, wd *Watchdog) error {
 			r.markProvisionFallbackNeeded()
 		}
 		if kw, danger := rules.DetectTerminalHighRiskKeyword(termScan.Text); danger {
-			return r.pauseAndWaitResume(ctx, "terminal_safety_stop:"+kw, "恢复终端安全暂停（"+kw+"）", termScan.Text)
+			reason, msg := terminalPauseForRisk(kw, termScan.Text)
+			return r.pauseAndWaitResume(ctx, reason, msg, termScan.Text)
 		}
 		if terminalShowsInstallProgress(termScan.Text) {
 			r.setState(ctx, StageInstallWait, StatusRunning, "正在写入 macOS 安装文件（自动监测跨重启进度）", "")

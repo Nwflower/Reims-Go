@@ -1,3 +1,5 @@
+import type { AutoInstallerProviderView, VMDetail } from '../types'
+
 export interface AutoInstallDraftFields {
   enabled: boolean
   autoInstall: boolean
@@ -58,4 +60,38 @@ export function validateAutoInstallCredentials(d: AutoInstallDraftFields): boole
 
 export function requiresAppleSLAConfirmation(provisionActive: boolean, autoInstallActive: boolean): boolean {
   return provisionActive || autoInstallActive
+}
+
+export function isOfflineInstallerPath(path?: string | null): boolean {
+  const lower = (path ?? '').trim().toLowerCase()
+  return lower.includes('offline-installer') && !lower.endsWith('.dmg')
+}
+
+export function supportsOfflineProvisioningSource(sourceMode?: string, installerPath?: string): boolean {
+  if (sourceMode === 'offline') return true
+  if (sourceMode === 'installer') return isOfflineInstallerPath(installerPath)
+  return false
+}
+
+export function supportsAutoInstallerForSource(
+  provider: Pick<AutoInstallerProviderView, 'requires_offline_installer'> | undefined,
+  sourceMode?: string,
+  installerPath?: string,
+): boolean {
+  if (!provider) return false
+  if (provider.requires_offline_installer) {
+    return supportsOfflineProvisioningSource(sourceMode, installerPath)
+  }
+  return sourceMode === 'offline' || sourceMode === 'installer' || sourceMode === 'apple'
+}
+
+export function supportsAutoInstallerForVM(
+  provider: Pick<AutoInstallerProviderView, 'requires_offline_installer'> | undefined,
+  detail: Pick<VMDetail, 'has_installer' | 'installer_path'> | null | undefined,
+  hasActiveSession: boolean,
+): boolean {
+  if (!provider) return false
+  if (hasActiveSession) return true
+  if (!provider.requires_offline_installer) return true
+  return !!detail?.has_installer && isOfflineInstallerPath(detail.installer_path)
 }

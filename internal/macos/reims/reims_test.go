@@ -248,3 +248,22 @@ func TestFixedDriverStoreICDShowAndSetArgs(t *testing.T) {
 		})
 	}
 }
+
+func TestIsOfflineInstallerPath(t *testing.T) {
+	cases := []struct {
+		path string
+		want bool
+	}{
+		{`D:\ReimsData\installers\macOS-Sequoia-15.8.4-24H326-offline-installer.img`, true},
+		{`offline-installer-tahoe.img`, true},
+		{`D:\Images\Install_macOS_Sequoia_15.8.3(24H241).dmg`, false},
+		{`D:\Images\macOS-Sequoia-offline-installer.dmg`, false},
+		{`D:\ReimsData\vms\macos\installer.img`, false},
+		{"", false},
+	}
+	for _, tc := range cases {
+		if got := IsOfflineInstallerPath(tc.path); got != tc.want {
+			t.Errorf("IsOfflineInstallerPath(%q) = %v, want %v", tc.path, got, tc.want)
+		}
+	}
+}

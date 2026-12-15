@@ -269,14 +269,19 @@ func (r *Registry) registerManifestContributions(sc *Scope, m Manifest) {
 	}
 	for _, pnl := range m.Contributes.Panels {
 		pnl.PluginID = pid
+		pnl.Entry = m.l4EntryPath(pnl.Entry)
 		r.RegisterPanel(sc, pnl)
 	}
 	for _, view := range m.Contributes.Views {
 		view.PluginID = pid
+		view.Entry = m.l4EntryPath(view.Entry)
 		r.RegisterView(sc, view)
 	}
 	for _, src := range m.Contributes.ImageSources {
 		src.PluginID = pid
+		if strings.TrimSpace(src.Native) == "" {
+			src.Entry = m.l4EntryPath(src.Entry)
+		}
 		r.RegisterImageSource(sc, src)
 	}
 	for _, ai := range m.Contributes.AutoInstallers {

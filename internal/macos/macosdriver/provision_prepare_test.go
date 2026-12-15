@@ -9,6 +9,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	rt "github.com/Nwflower/reims-go/internal/runtime"
 )
 
 func TestPrepareOfflineHelperProvisionLifecycle(t *testing.T) {
@@ -35,7 +36,7 @@ func TestPrepareOfflineHelperProvisionLifecycle(t *testing.T) {
 	cur := reims.VMDetail{Name: "norm-prov", Directory: vmDir, HasInstaller: false}
 
 	var firstBoot plugin.StartIntent
-	consumeStaged, err := drv.prepareOfflineHelper(cfg, cur, &firstBoot)
+	consumeStaged, err := drv.prepareOfflineHelper(t.Context(), cfg, rt.Installed{}, cur, &firstBoot)
 	if err != nil {
 		t.Fatalf("prepareOfflineHelper first boot: %v", err)
 	}
@@ -64,7 +65,7 @@ func TestPrepareOfflineHelperProvisionLifecycle(t *testing.T) {
 
 	// Subsequent normal-phase start wipes the consumed REIMSPROV image.
 	var secondBoot plugin.StartIntent
-	consumeSecond, err := drv.prepareOfflineHelper(cfg, cur, &secondBoot)
+	consumeSecond, err := drv.prepareOfflineHelper(t.Context(), cfg, rt.Installed{}, cur, &secondBoot)
 	if err != nil {
 		t.Fatalf("prepareOfflineHelper second boot: %v", err)
 	}
@@ -87,7 +88,7 @@ func TestPrepareOfflineHelperProvisionLifecycle(t *testing.T) {
 	startprep.WriteRecoveryMarker(vmDirRestore, "restore")
 
 	var restoreBoot plugin.StartIntent
-	consumeRestore, err := drv.prepareOfflineHelper(cfg, reims.VMDetail{Name: "restore-prov", Directory: vmDirRestore}, &restoreBoot)
+	consumeRestore, err := drv.prepareOfflineHelper(t.Context(), cfg, rt.Installed{}, reims.VMDetail{Name: "restore-prov", Directory: vmDirRestore}, &restoreBoot)
 	if err != nil {
 		t.Fatalf("prepareOfflineHelper restore boot: %v", err)
 	}

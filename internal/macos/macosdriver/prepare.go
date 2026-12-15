@@ -258,7 +258,7 @@ func prepareColdStart(ctx context.Context, cur reims.VMDetail, tmpDir string, st
 
 func (d *ReimsMacOSDriver) prepareStart(ctx context.Context, cfg config.Config, c *reims.Client, active rt.Installed, name string, cur reims.VMDetail, rep host.Report, userExtraArgs string, log io.Writer) (plugin.StartIntent, bool, error) {
 	in := plugin.StartIntent{PluginID: d.opts.OwnerID}
-	consumeProvisionStaged, err := d.prepareOfflineHelper(cfg, cur, &in)
+	consumeProvisionStaged, err := d.prepareOfflineHelper(ctx, cfg, active, cur, &in)
 	if err != nil {
 		return in, false, err
 	}
@@ -284,7 +284,7 @@ func (d *ReimsMacOSDriver) prepareStart(ctx context.Context, cfg config.Config, 
 	return in, consumeProvisionStaged, nil
 }
 
-func (d *ReimsMacOSDriver) prepareOfflineHelper(cfg config.Config, cur reims.VMDetail, in *plugin.StartIntent) (bool, error) {
+func (d *ReimsMacOSDriver) prepareOfflineHelper(ctx context.Context, cfg config.Config, active rt.Installed, cur reims.VMDetail, in *plugin.StartIntent) (bool, error) {
 	// Per-VM REIMSPROV disk stays attached while installer, active recovery mode,
 	// or a freshly staged pre-boot provisioning marker is present, and is securely
 	// wiped + cleared once finish_install schedules removal or the VM leaves install.
@@ -316,7 +316,8 @@ func (d *ReimsMacOSDriver) prepareOfflineHelper(cfg config.Config, cur reims.VMD
 		in.ClearKeys = append(in.ClearKeys, keyOfflineHelper)
 		return consumeStaged, nil
 	}
-	helperPath, err := installer.EnsureOfflineHelperImage(cfg.XDGCacheDir(), cur.InstallerPath)
+	blankBytes := installer.BlankDiskBytes(ctx, active.QemuImgPath(), rt.BuildChildEnv(&cfg, active), cur.DiskPath())
+	helperPath, err := installer.EnsureOfflineHelperImage(cfg.XDGCacheDir(), cur.InstallerPath, blankBytes)
 	if err != nil {
 		return false, fmt.Errorf("prepare offline install helper disk: %w", err)
 	}

@@ -109,15 +109,20 @@ func TestEnsureOfflineHelperImageRoundTrip(t *testing.T) {
 	}
 
 	cacheDir := filepath.Join(tmp, "cache")
-	helperPath, err := EnsureOfflineHelperImage(cacheDir, offlineImg)
+	helperPath, err := EnsureOfflineHelperImage(cacheDir, offlineImg, 137438953472)
 	if err != nil {
 		t.Fatalf("EnsureOfflineHelperImage: %v", err)
 	}
 
 	// Second call must hit cache cleanly.
-	helperPath2, err := EnsureOfflineHelperImage(cacheDir, offlineImg)
+	helperPath2, err := EnsureOfflineHelperImage(cacheDir, offlineImg, 137438953472)
 	if err != nil || helperPath2 != helperPath {
 		t.Fatalf("cache reuse mismatch: %q vs %q (err=%v)", helperPath2, helperPath, err)
+	}
+
+	manualPath, err := EnsureOfflineHelperImage(cacheDir, offlineImg, 0)
+	if err != nil || manualPath == helperPath {
+		t.Fatalf("unverified disk reused blank-disk helper: %q (err=%v)", manualPath, err)
 	}
 
 	// Verify both install.sh and InstallApp.tar inside generated REIMSHELP HFS+ image.
@@ -137,7 +142,8 @@ func TestEnsureOfflineHelperImageRoundTrip(t *testing.T) {
 	}
 	shText := string(shBytes)
 	for _, want := range []string{
-		"tar -xf /Volumes/REIMSHELP/InstallApp.tar",
+		"BLANK_BYTES=137438953472",
+		`tar -xf "$archive"`,
 		"can_write()",
 		"is_reserved_vol()",
 		"diskutil list physical",
@@ -199,6 +205,34 @@ func findPOSIXSh() string {
 	return ""
 }
 
+func TestBlankDiskBytes(t *testing.T) {
+	qemu, err := exec.LookPath("qemu-img")
+	if err != nil {
+		t.Skip("qemu-img not on PATH")
+	}
+	dir := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command(qemu, args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("qemu-img %v: %v\n%s", args, err, out)
+		}
+	}
+	run("create", "-f", "qcow2", "new.qcow2", "128G")
+	run("create", "-f", "qcow2", "-b", "new.qcow2", "-F", "qcow2", "linked.qcow2")
+	if err := os.WriteFile(filepath.Join(dir, "raw"), []byte("unpartitioned user data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run("convert", "-f", "raw", "-O", "qcow2", "raw", "used.qcow2")
+	run("resize", "used.qcow2", "128G")
+	for file, want := range map[string]uint64{"new.qcow2": 128 << 30, "linked.qcow2": 0, "used.qcow2": 0} {
+		if got := BlankDiskBytes(t.Context(), qemu, nil, filepath.Join(dir, file)); got != want {
+			t.Errorf("%s: got %d, want %d", file, got, want)
+		}
+	}
+}
+
 func TestHelperInstallScriptSyntaxAndDiskInspection(t *testing.T) {
 	shBin := findPOSIXSh()
 	if shBin == "" {
@@ -223,10 +257,15 @@ func TestHelperInstallScriptSyntaxAndDiskInspection(t *testing.T) {
 	if cut < 0 {
 		t.Fatal("could not locate erase_mode=0 boundary in install.sh")
 	}
-	harness := script[:cut] + `
+	stub := script[:cut] + `
 diskutil() {
     case "$1 $2" in
         "list physical")
+            if [ -n "$SCENARIO" ]; then
+                echo "/dev/disk0 (internal, physical):"
+                [ "$SCENARIO" != enumeration ] || return 1
+                return 0
+            fi
             cat <<'EOF'
 /dev/disk0 (internal, physical):
    #:                       TYPE NAME                    SIZE       IDENTIFIER
@@ -270,12 +309,17 @@ EOF
    Device / Media Name:       QEMU HARDDISK
    Virtual:                   No
    Protocol:                  SATA
-   Read-Only Media:           No
+   Media Read-Only:           No
    Content (IOContent):       None
    Disk Size:                 137.4 GB (137438953472 Bytes) (exactly 268435456 512-Byte-Units)
 EOF
             ;;
         "list /dev/disk0")
+            [ "$SCENARIO" != list ] || return 1
+            if [ "$SCENARIO" = short ]; then
+                echo "/dev/disk0 (internal, physical):"
+                return 0
+            fi
             cat <<'EOF'
 /dev/disk0 (internal, physical):
    #:                       TYPE NAME                    SIZE       IDENTIFIER
@@ -332,6 +376,7 @@ EOF
             ;;
         "info /dev/disk5")
             cat <<'EOF'
+   Device Identifier:         disk5
    Whole:                     Yes
    Device / Media Name:       QEMU HARDDISK
    Virtual:                   No
@@ -343,6 +388,7 @@ EOF
             ;;
         "list /dev/disk5")
             cat <<'EOF'
+/dev/disk5 (internal, physical):
    0:      GUID_partition_scheme                        *137.4 GB   disk5
    1:                        EFI EFI                     209.7 MB   disk5s1
    2:                 Apple_APFS Container disk6         137.2 GB   disk5s2
@@ -350,6 +396,7 @@ EOF
             ;;
         "info /dev/disk7")
             cat <<'EOF'
+   Device Identifier:         disk7
    Whole:                     Yes
    Virtual:                   No
    Protocol:                  SATA
@@ -364,10 +411,12 @@ EOF
    1:                  Apple_HFS Installer               64.0 GB    disk7s1
 EOF
             ;;
+        "eraseDisk APFS") echo "ERASE $5"; exit 0 ;;
         *) return 1 ;;
     esac
 }
-
+`
+	harness := stub + `
 echo "MB1=$(bytes_to_mb 137438953472)"
 echo "MB2=$(bytes_to_mb 500000)"
 echo "MB3=$(bytes_to_mb invalid)"
@@ -402,5 +451,69 @@ done
 	}
 	if strings.Contains(out, "DISK=/dev/disk4") {
 		t.Errorf("disk image /dev/disk4 should have been filtered out by list_physical_disks\nfull output:\n%s", out)
+	}
+
+	// Run the real selection and erase branches in an isolated volume tree.
+	// The stub exits as soon as the script attempts a format.
+	isolated := strings.ReplaceAll(stub+script[cut:], "/Volumes", "./Volumes")
+	for _, dir := range []string{"Installer", "REIMSHELP"} {
+		if err := os.MkdirAll(filepath.Join(tmp, "Volumes", dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "Volumes", "Installer", "InstallAssistant.pkg"), []byte("pkg"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var archive bytes.Buffer
+	tw := tar.NewWriter(&archive)
+	if err := tw.WriteHeader(&tar.Header{Name: "Applications/Install macOS Tahoe.app/Contents/Resources/startosinstall", Mode: 0755}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "Volumes", "REIMSHELP", "InstallApp.tar"), archive.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, path string
+		size       uint64
+		manual     bool
+		erase      bool
+	}{
+		{name: "blank", size: 128 << 30, erase: true},
+		{name: "enumeration", size: 128 << 30},
+		{name: "list", size: 128 << 30},
+		{name: "short", size: 128 << 30},
+		{name: "unverified"},
+		{name: "size mismatch", size: 64 << 30},
+		{name: "missing package", size: 128 << 30, path: "InstallAssistant.pkg"},
+		{name: "manual without archive", manual: true, path: "InstallApp.tar"},
+		{name: "explicit", manual: true, erase: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testScript := strings.Replace(isolated, "BLANK_BYTES=0", fmt.Sprintf("BLANK_BYTES=%d", tc.size), 1)
+			if tc.path != "" {
+				testScript = strings.Replace(testScript, tc.path, "missing", 1)
+			}
+			if err := os.WriteFile(harnessPath, []byte(testScript), 0755); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(shBin, harnessPath)
+			if tc.manual {
+				cmd.Args = append(cmd.Args, "--erase", "disk0")
+			}
+			cmd.Env = append(os.Environ(), "SCENARIO="+tc.name)
+			cmd.Dir = tmp
+			out, err := cmd.CombinedOutput()
+			if tc.erase {
+				if err != nil || !strings.Contains(string(out), "ERASE /dev/disk0") {
+					t.Fatalf("expected erase of disk0, got %v\n%s", err, out)
+				}
+			} else if err == nil || strings.Contains(string(out), "ERASE ") ||
+				(!strings.Contains(string(out), "Refusing to erase") && !strings.Contains(string(out), "Offline installer package not found")) {
+				t.Fatalf("expected erase=%t, got %v\n%s", tc.erase, err, out)
+			}
+		})
 	}
 }

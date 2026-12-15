@@ -143,8 +143,10 @@ func (p *Prep) syncOfflineHelper(ctx context.Context, name string, cur *reims.VM
 	}
 	if cur.HasInstaller && reims.IsOfflineInstallerPath(cur.InstallerPath) {
 		p.log("Preparing offline install helper disk (REIMSHELP)...")
-		helperPath, err := installer.EnsureOfflineHelperImage(p.cfg.XDGCacheDir(), cur.InstallerPath)
+		blankBytes := installer.BlankDiskBytes(ctx, p.Runtime.QemuImgPath(), p.Client.Env, cur.DiskPath())
+		helperPath, err := installer.EnsureOfflineHelperImage(p.cfg.XDGCacheDir(), cur.InstallerPath, blankBytes)
 		if err != nil {
+			extra = reims.StripOfflineHelperArgs(extra)
 			p.log("Warning: offline install helper disk skipped: " + err.Error())
 		} else {
 			extra = reims.MergeOfflineHelperArgs(extra, helperPath)

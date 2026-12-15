@@ -2,8 +2,10 @@ package reims
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 
+	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/qmp"
 )
 
@@ -92,6 +94,51 @@ func MergeProvisionArgs(existing, provImgPath string) string {
 // HasGuestToolsArgs reports whether the REIMSTOOLS virtual USB disk is attached.
 func HasGuestToolsArgs(existing string) bool {
 	return strings.Contains(existing, "id=reimstools,")
+}
+
+// CheckSuspendGuestTools compares the live REIMSTOOLS drive with the one a
+// fresh QEMU would open. A running VM can have changes pending until restart.
+func (c *Client) CheckSuspendGuestTools(d VMDetail, live string) error {
+	args, err := ShellArgs(d.ExtraArgs)
+	if err != nil {
+		return err
+	}
+	var image string
+	var device bool
+	for i := 0; i < len(args); i++ {
+		option, value, inline := strings.Cut(args[i], "=")
+		if option != "-drive" && option != "-device" {
+			continue
+		}
+		if !inline {
+			i++
+			if i == len(args) {
+				return fmt.Errorf("missing argument for %s", option)
+			}
+			value = args[i]
+		}
+		id := qemuField(value, "id")
+		if option == "-drive" && id == "reimstools" {
+			file := qemuField(value, "file")
+			if image != "" || file == "" || file == "\x00duplicate" {
+				return fmt.Errorf("invalid Guest Tools disk configuration")
+			}
+			if !filepath.IsAbs(file) {
+				file = filepath.Join(d.Directory, file)
+			}
+			image = filepath.Clean(file)
+		}
+		if option == "-device" && id == "reimstools-dev" {
+			device = qemuField(value, "drive") == "reimstools"
+		}
+	}
+	if device != (image != "") {
+		return fmt.Errorf("incomplete Guest Tools USB disk configuration")
+	}
+	if image != live {
+		return i18n.NewCodedError(c.Locale, "E_SUSPEND_GUEST_TOOLS_PENDING", "err.suspend.guest_tools_pending", nil, nil)
+	}
+	return nil
 }
 
 // StripGuestToolsArgs removes any reims-go managed REIMSTOOLS USB disk args.

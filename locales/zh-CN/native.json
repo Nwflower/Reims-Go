@@ -1138,6 +1138,14 @@
       "avail"
     ]
   },
+  "err.suspend.guest_tools_pending": "运行中的 Guest Tools 工具盘与下次启动配置不一致，无法挂起。请撤销工具盘变更，或关闭虚拟机后重新启动再挂起。",
+  "err.suspend.media_mismatch": {
+    "message": "恢复时挂载的磁盘与挂起记录不符，缺少 {missing}，新增 {extra}。请保留挂起文件，核对原磁盘和 Guest Tools 工具盘配置。",
+    "$params": [
+      "missing",
+      "extra"
+    ]
+  },
   "err.suspend.not_found": {
     "message": "未找到「{name}」的完整挂起状态文件",
     "$params": [

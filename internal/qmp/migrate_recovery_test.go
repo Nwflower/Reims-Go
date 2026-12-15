@@ -460,7 +460,7 @@ func TestSuspendToFileReconcilesLostMigrationReply(t *testing.T) {
 			})
 			vmDir := t.TempDir()
 			sealCalls := 0
-			err := SuspendToFile(ctx, mockEndpoint(addr), vmDir, "state.tmp", nil, func(paths []string) error {
+			err := SuspendToFile(ctx, mockEndpoint(addr), vmDir, "state.tmp", nil, nil, func(paths []string) error {
 				sealCalls++
 				if !slices.Equal(paths, []string{filepath.Join(vmDir, "disk.qcow2")}) {
 					t.Errorf("seal paths = %v", paths)
@@ -543,7 +543,7 @@ func TestSuspendToFileReconnectsForPausedRollback(t *testing.T) {
 				ctx, cancel = context.WithTimeout(ctx, 2*time.Second)
 				defer cancel()
 			}
-			err := SuspendToFile(ctx, mockEndpoint(addr), t.TempDir(), "state.tmp", nil, func([]string) error {
+			err := SuspendToFile(ctx, mockEndpoint(addr), t.TempDir(), "state.tmp", nil, nil, func([]string) error {
 				t.Fatal("seal called before migration completed")
 				return nil
 			})

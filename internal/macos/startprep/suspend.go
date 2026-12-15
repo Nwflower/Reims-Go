@@ -160,8 +160,11 @@ func (p *Prep) SuspendSnapshot(ctx context.Context, d reims.VMDetail, progress f
 	if err := p.prepareSuspendArtifacts(ctx, d.Directory, target.Socket, qmp.QueryStatusAt); err != nil {
 		return info, err
 	}
+	checkDrives := func(drives map[string]string) error {
+		return p.Client.CheckSuspendGuestTools(d, drives["reimstools"])
+	}
 	tmp := reims.SuspendStatePath(d.Directory) + ".tmp"
-	err = qmp.SuspendToFile(ctx, target, d.Directory, tmp, progress, func(paths []string) error {
+	err = qmp.SuspendToFile(ctx, target, d.Directory, tmp, progress, checkDrives, func(paths []string) error {
 		var err error
 		info, err = reims.SealSuspend(d, p.Runtime, paths)
 		return err
@@ -300,7 +303,10 @@ func (p *Prep) ResumeSnapshot(ctx context.Context, d reims.VMDetail, launchArgs 
 			return err
 		}
 		if !slices.Equal(files.Paths, attached) {
-			return fmt.Errorf("incoming QEMU opened different media from the saved VM")
+			return i18n.NewCodedError(p.Client.Locale, "E_RESUME_MEDIA_MISMATCH", "err.suspend.media_mismatch", i18n.Vars{
+				"missing": mediaDifference(files.Paths, attached),
+				"extra":   mediaDifference(attached, files.Paths),
+			}, nil)
 		}
 		return files.VerifyOpenMedia(vm.PID)
 	})
@@ -309,6 +315,16 @@ func (p *Prep) ResumeSnapshot(ctx context.Context, d reims.VMDetail, launchArgs 
 		defer cancel()
 		return vm.Quit(cleanup, err)
 	})
+}
+
+func mediaDifference(paths, other []string) string {
+	var diff []string
+	for _, path := range paths {
+		if !slices.Contains(other, path) {
+			diff = append(diff, path)
+		}
+	}
+	return fmt.Sprintf("%q", diff)
 }
 
 func (p *Prep) finishSnapshotResume(vmDir string, err error, stopFailedIncoming func() error) error {

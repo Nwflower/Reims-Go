@@ -258,6 +258,32 @@ func TestMergeAndStripGuestToolsArgs(t *testing.T) {
 	}
 }
 
+func TestCheckSuspendGuestTools(t *testing.T) {
+	dir := t.TempDir()
+	image := filepath.Join(dir, "Guest Tools, mac.img")
+	base := "-netdev user,id=reimstools-net,ipv6=off -device virtio-net-pci,id=reimstools-nic,netdev=reimstools-net"
+	attached := MergeGuestToolsArgs(base, image)
+	c := &Client{Locale: i18n.EnUS}
+	for _, tt := range []struct {
+		name, extra, live, wantErr string
+	}{
+		{"no disk", base, "", ""},
+		{"attached", attached, image, ""},
+		{"pending ejection", StripGuestToolsArgs(attached), image, "Cannot suspend"},
+		{"pending attachment", attached, "", "Cannot suspend"},
+		{"different disk", attached, filepath.Join(dir, "other.img"), "Cannot suspend"},
+		{"relative path", MergeGuestToolsArgs(base, filepath.Base(image)), image, ""},
+		{"missing device", "-drive id=reimstools,file=disk.img", "", "incomplete"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			err := c.CheckSuspendGuestTools(VMDetail{Directory: dir, ExtraArgs: tt.extra}, tt.live)
+			if tt.wantErr == "" && err != nil || tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
+				t.Fatalf("check Guest Tools disk = %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
 func TestDiskImportAndCoWArgs(t *testing.T) {
 	if !NeedsDiskConversion(`D:\vms\mac.vmdk`) || !NeedsDiskConversion(`D:\vms\mac.RAW`) {
 		t.Fatalf("expected .vmdk and .raw to need conversion")

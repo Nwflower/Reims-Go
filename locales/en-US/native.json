@@ -1138,6 +1138,14 @@
       "avail"
     ]
   },
+  "err.suspend.guest_tools_pending": "Cannot suspend because the live Guest Tools disk differs from the next startup configuration. Undo the disk change or shut down the VM and start it again before suspending.",
+  "err.suspend.media_mismatch": {
+    "message": "The disks opened for resume differ from those saved at suspend. Missing {missing}, added {extra}. Keep the snapshot and check the original disks and Guest Tools settings.",
+    "$params": [
+      "missing",
+      "extra"
+    ]
+  },
   "err.suspend.not_found": {
     "message": "No complete suspend state found for “{name}”",
     "$params": [

@@ -437,8 +437,10 @@ func (a *App) AttachGuestTools(name string) error {
 			To:    "attached",
 		})
 		a.mu.Unlock()
+		a.emitVMLog(name, "Guest Tools disk (REIMSTOOLS) will be attached on the next start")
+	} else {
+		a.emitVMLog(name, fmt.Sprintf("Guest Tools disk (REIMSTOOLS) attached on 127.0.0.1:%d; shared folder: %s", port, sharedDir))
 	}
-	a.emitVMLog(name, fmt.Sprintf("Guest Tools disk (REIMSTOOLS) attached on 127.0.0.1:%d; shared folder: %s", port, sharedDir))
 	a.emitStateChanged()
 	return nil
 }
@@ -470,9 +472,11 @@ func (a *App) DetachGuestTools(name string) error {
 				To:    "ejected",
 			})
 			a.mu.Unlock()
+			a.emitVMLog(name, "Guest Tools disk (REIMSTOOLS) will be ejected on the next start")
+		} else {
+			a.emitVMLog(name, "Guest Tools disk (REIMSTOOLS) ejected; clipboard & shared folder bridge remains active")
 		}
 	}
-	a.emitVMLog(name, "Guest Tools disk (REIMSTOOLS) ejected; clipboard & shared folder bridge remains active")
 	a.emitStateChanged()
 	return nil
 }

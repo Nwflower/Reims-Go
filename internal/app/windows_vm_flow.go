@@ -88,6 +88,74 @@ func windowsPEISOPath(cfg config.Config) string {
 	return filepath.Join(cfg.DataRoot, "downloads", "windows", "FirPE-V1.9.2.iso")
 }
 
+// windowsInstallFirmware prepares a stock (distro-provided) OVMF pair for the
+// installation phase. The custom reims-vgpu firmware cannot boot FirPE: that
+// ISO's El Torito table only carries a legacy BIOS (platform 0x00) entry with
+// no UEFI (0xEF) entry, and the custom firmware's fallback from "starting
+// Boot0002 DVD-ROM" to \EFI\BOOT\BOOTX64.EFI stalls forever at the TianoCore
+// splash. Stock OVMF handles that fallback and drops into the PE desktop.
+//
+// Files are copied once into the VM directory so a running VM never writes the
+// shared system templates, and so a rebuilt deb does not depend on the system
+// ovmf package being present at boot time. Returns (codePath, varsPath, error).
+func windowsInstallFirmware(vmDir string) (string, string, error) {
+	codeSrc := ""
+	varsSrc := ""
+	for _, p := range []string{
+		"/usr/share/OVMF/OVMF_CODE_4M.fd",
+		"/usr/share/edk2/ovmf/OVMF_CODE.fd",
+		"/usr/share/ovmf/OVMF.fd",
+	} {
+		if st, err := os.Stat(p); err == nil && st.Size() > 0 {
+			codeSrc = p
+			break
+		}
+	}
+	for _, p := range []string{
+		"/usr/share/OVMF/OVMF_VARS_4M.fd",
+		"/usr/share/edk2/ovmf/OVMF_VARS.fd",
+		"/usr/share/ovmf/OVMF_VARS.fd",
+	} {
+		if st, err := os.Stat(p); err == nil && st.Size() > 0 {
+			varsSrc = p
+			break
+		}
+	}
+	if codeSrc == "" || varsSrc == "" {
+		return "", "", fmt.Errorf("找不到系统标准 OVMF（需要 /usr/share/OVMF/OVMF_CODE_4M.fd 与 OVMF_VARS_4M.fd）")
+	}
+	codeDst := filepath.Join(vmDir, "OVMF_CODE-std.fd")
+	varsDst := filepath.Join(vmDir, "OVMF_VARS-std.fd")
+	if err := copyFileIfChanged(codeSrc, codeDst); err != nil {
+		return "", "", err
+	}
+	// VARS is writable by the guest; always start from a clean template so boot
+	// options are regenerated from bootindex each launch.
+	if err := copyFileForce(varsSrc, varsDst); err != nil {
+		return "", "", err
+	}
+	return codeDst, varsDst, nil
+}
+
+func copyFileIfChanged(src, dst string) error {
+	if s, err := os.Stat(dst); err == nil && s.Size() > 0 {
+		if a, e1 := os.ReadFile(src); e1 == nil {
+			if b, e2 := os.ReadFile(dst); e2 == nil && string(a) == string(b) {
+				return nil
+			}
+		}
+	}
+	return copyFileForce(src, dst)
+}
+
+func copyFileForce(src, dst string) error {
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(dst, data, 0o644)
+}
+
 func windowsImageByID(id string) (WindowsImage, bool) {
 	for _, image := range builtinWindowsImages {
 		if image.ID == id {
@@ -549,6 +617,20 @@ func (a *App) startWindowsVM(vmDir string) error {
 	if conf.MemoryMiB < 2048 {
 		conf.MemoryMiB = 4096
 	}
+	// Firmware selection: the installation phase boots FirPE, whose ISO only has
+	// a legacy-BIOS El Torito entry. Stock OVMF falls back to the ISO's
+	// \EFI\BOOT\BOOTX64.EFI and reaches the PE desktop; the custom reims-vgpu
+	// firmware stalls at TianoCore on that fallback. Once Windows is installed,
+	// switch back to the custom firmware so reims-vgpu can render the desktop.
+	firmwareCode := filepath.Join(vmDir, "OVMF_CODE.fd")
+	firmwareVars := filepath.Join(vmDir, "OVMF_VARS.fd")
+	if !conf.Installed {
+		stdCode, stdVars, err := windowsInstallFirmware(vmDir)
+		if err != nil {
+			return err
+		}
+		firmwareCode, firmwareVars = stdCode, stdVars
+	}
 	name := filepath.Base(vmDir)
 	pidFile := filepath.Join(vmDir, "qemu.pid")
 	if data, err := os.ReadFile(pidFile); err == nil {
@@ -562,27 +644,46 @@ func (a *App) startWindowsVM(vmDir string) error {
 	}
 	qmpSock := filepath.Join(vmDir, "qmp.sock")
 	_ = os.Remove(qmpSock)
+
+	// Installation uses stock OVMF to boot FirPE. That firmware + the FirPE
+	// bootloader stalls at TianoCore with the custom Skylake CPU model
+	// (specifically +invtsc/check) and the memfd memory backend, so use a plain
+	// q35 machine and qemu64 CPU for installation. Once Windows is installed we
+	// restore the tuned machine/CPU for the reims-vgpu accelerated desktop.
+	machineArg := "q35,accel=kvm,vmport=off,dump-guest-core=off,memory-backend=ram,max-ram-below-4g=1G"
+	cpuArg := "Skylake-Client-noTSX-IBRS,kvm=on,vendor=GenuineIntel,+invtsc,+ssse3,+sse4.2,+popcnt,+avx,+aes,+xsave,+xsaveopt,check"
+	memObj := []string{
+		"-object", fmt.Sprintf("memory-backend-memfd,id=ram,size=%dM,share=on,prealloc=on,prealloc-threads=%d", conf.MemoryMiB, min(conf.CPUs, 8)),
+	}
+	if !conf.Installed {
+		machineArg = "q35,accel=kvm"
+		cpuArg = "qemu64"
+		memObj = nil
+	}
+
 	args := []string{
 		"-name", name,
 		// Windows keeps the ICH9 IDE bus enabled (unlike the macOS flow which
 		// sets sata=off). The FirPE boot CD is attached to ide.0; disabling the
 		// bus would make "Bus 'ide.0' not found" and leave a black screen.
-		"-machine", "q35,accel=kvm,vmport=off,dump-guest-core=off,memory-backend=ram,max-ram-below-4g=1G",
+		"-machine", machineArg,
+	}
+	args = append(args, memObj...)
+	args = append(args,
+		"-cpu", cpuArg,
 		"-global", "ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off",
 		"-global", "ICH9-LPC.disable_s3=1",
-		"-object", fmt.Sprintf("memory-backend-memfd,id=ram,size=%dM,share=on,prealloc=on,prealloc-threads=%d", conf.MemoryMiB, min(conf.CPUs, 8)),
 		"-m", fmt.Sprintf("%dM", conf.MemoryMiB),
-		"-cpu", "Skylake-Client-noTSX-IBRS,kvm=on,vendor=GenuineIntel,+invtsc,+ssse3,+sse4.2,+popcnt,+avx,+aes,+xsave,+xsaveopt,check",
 		"-smp", fmt.Sprintf("%d,sockets=1,cores=%d,threads=1", conf.CPUs, conf.CPUs),
 		"-rtc", "base=localtime",
 		// NOTE: pcie-root-port at addr=0x1/slot=1 is only added in the installed
 		// branch below (with -vga none + reims-vgpu). During installation we use
 		// -vga std, which occupies PCIe slot 1 itself; keeping the root port here
 		// made QEMU abort with "slot 1 in use by VGA" and no VM window appeared.
-		"-drive", "if=pflash,format=raw,readonly=on,file=" + filepath.Join(vmDir, "OVMF_CODE.fd"),
-		"-drive", "if=pflash,format=raw,file=" + filepath.Join(vmDir, "OVMF_VARS.fd"),
+		"-drive", "if=pflash,format=raw,readonly=on,file=" + firmwareCode,
+		"-drive", "if=pflash,format=raw,file=" + firmwareVars,
 		"-drive", "id=disk,if=none,format=qcow2,file=" + filepath.Join(vmDir, "disk.qcow2"),
-	}
+	)
 	if conf.Installed {
 		args = append(args, "-device", "nvme,drive=disk,serial=reims-winvm,addr=0xa,bootindex=0")
 	} else {

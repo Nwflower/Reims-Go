@@ -261,6 +261,7 @@
   "armInstallPreparing": "Preparing the macOS installation environment",
   "armInstallHeadlessHint": "No VM window opens during disk restore; the VM restarts twice automatically when done",
   "armInstallNoWindowTip": "Disk restore runs in the background without opening a VM window",
+  "vmHeadlessNoWindowTip": "This VM is running headless in the background without a display window",
   "armInstallStopTip": "Stopping the VM ends the macOS installation",
   "armInstallSetupTitle": "Finish Setup Assistant in the VM window",
   "armInstallSetupDesc": "The VM window opens in about 1–4 minutes; finish setup in the VM window, and allow 3–5 minutes for the first login",

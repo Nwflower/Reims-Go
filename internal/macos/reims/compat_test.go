@@ -418,7 +418,9 @@ func TestHelperProcess(t *testing.T) {
 		t.Fatalf("expected ctl command and VM name, got %q", args)
 	}
 	helpMode := os.Getenv("REIMS_TEST_CTL_CAPTURE_HELP")
+	headlessHelpMode := os.Getenv("REIMS_TEST_CTL_HEADLESS_HELP")
 	isSetHelp := slices.Equal(args, []string{"set", "--help"})
+	isStartHelp := slices.Equal(args, []string{"start", "--help"})
 	if isSetHelp && helpMode == "" {
 		return
 	}
@@ -432,6 +434,33 @@ func TestHelperProcess(t *testing.T) {
 	}
 	if args[0] == os.Getenv("REIMS_TEST_CTL_FAIL") {
 		os.Exit(7)
+	}
+	if headlessHelpMode != "" {
+		switch {
+		case isStartHelp:
+			switch headlessHelpMode {
+			case "slow-stdout":
+				time.Sleep(150 * time.Millisecond)
+				fallthrough
+			case "stdout":
+				fmt.Println("      --headless\n          Open no window for this start")
+			case "stderr":
+				fmt.Fprintln(os.Stderr, "  --headless  Open no window")
+			case "absent":
+				fmt.Println("Usage: reims-ctl start <NAME>\n  --headless-other")
+			case "error":
+				fmt.Println("  --headless")
+				os.Exit(2)
+			default:
+				t.Fatalf("unexpected headless help mode %q", headlessHelpMode)
+			}
+		case slices.Equal(args, []string{"show", "test"}):
+			fmt.Println("test\n  state  stopped\n  graphics  reims-vgpu\n  gpu  auto")
+		case args[0] == "start":
+		default:
+			t.Fatalf("unexpected headless test command %q", args)
+		}
+		return
 	}
 	if helpMode != "" {
 		switch {

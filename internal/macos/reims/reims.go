@@ -100,6 +100,7 @@ type VMListItem = driver.VMListItem
 type VMDetail struct {
 	Name                   string `json:"name"`
 	State                  string `json:"state"`
+	Headless               bool   `json:"headless,omitempty"`
 	Kind                   string `json:"kind"`
 	Directory              string `json:"directory"`
 	QMPSocket              string `json:"-"`
@@ -426,13 +427,30 @@ func parseStartHelp(help string, needExtraArgs bool) IncomingSupport {
 	return IncomingSupport{OneShot: oneShot, Checked: oneShot && digest && dir && receipt}
 }
 
+// StartOpts configures a single `reims-ctl start` invocation.
+type StartOpts struct {
+	Headless bool
+}
+
 func (c *Client) Start(ctx context.Context, name string, stdout, stderr io.Writer) error {
+	return c.StartWithOptions(ctx, name, StartOpts{}, stdout, stderr)
+}
+
+func (c *Client) StartWithOptions(ctx context.Context, name string, opts StartOpts, stdout, stderr io.Writer) error {
+	if opts.Headless && !c.SupportsStartHeadless() {
+		return i18n.NewCodedError(c.Locale, "E_HEADLESS_UNSUPPORTED_RUNTIME", "err.headless.unsupported_runtime", nil, nil)
+	}
 	release, err := c.LockLaunch(ctx, name, stderr)
 	if err != nil {
 		return err
 	}
 	defer release()
-	return c.run(ctx, stdout, stderr, "start", name)
+	args := []string{"start"}
+	if opts.Headless {
+		args = append(args, "--headless")
+	}
+	args = append(args, name)
+	return c.run(ctx, stdout, stderr, args...)
 }
 
 // LockLaunch completes the blocking preflight before the final snapshot validation.

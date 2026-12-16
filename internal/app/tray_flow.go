@@ -67,7 +67,7 @@ func (a *App) startTray() {
 						label = sanitizeVMNote(string(b))
 					}
 				}
-				item := tray.VMItem{DriverID: vm.DriverID, Name: vm.Name, Label: label, State: state}
+				item := tray.VMItem{DriverID: vm.DriverID, Name: vm.Name, Label: label, State: state, Headless: vm.Headless}
 				if sess, ok := activeSessions[key]; ok {
 					item.HasRemoteControl = true
 					title, _ := a.sessionBannerText(effLoc, sess)

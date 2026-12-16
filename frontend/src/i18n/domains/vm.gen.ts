@@ -370,6 +370,7 @@ export const vmZh: Record<string, string> = {
   "vmActivityVMRunning": "{name} 已启动",
   "vmActivityVMStopped": "{name} 已停止",
   "vmActivityVMSuspended": "{name} 已挂起",
+  "vmHeadlessNoWindowTip": "虚拟机当前以无头模式在后台运行，未打开显示窗口",
 }
 
 export const vmEn: Record<string, string> = {
@@ -742,4 +743,5 @@ export const vmEn: Record<string, string> = {
   "vmActivityVMRunning": "{name} started",
   "vmActivityVMStopped": "{name} stopped",
   "vmActivityVMSuspended": "{name} suspended",
+  "vmHeadlessNoWindowTip": "This VM is running headless in the background without a display window",
 }

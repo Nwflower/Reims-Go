@@ -340,7 +340,7 @@ func persistCLIAutoResolution(createdDir string, opts reims.CreateOpts) error {
 	return err
 }
 
-func createMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, in macOSCreateOptions, startAfterCreate, waitAfterStart, viaWindow bool) error {
+func createMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, in macOSCreateOptions, startAfterCreate, waitAfterStart, headlessStart, viaWindow bool) error {
 	if err := requireCLIMacOSEnabled(cfg, loc); err != nil {
 		return err
 	}
@@ -424,7 +424,7 @@ func createMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, in 
 		}
 	}
 	if startAfterCreate {
-		if err := startVMWithWait(ctx, cfg, driver.BuiltinReimsMacOSDriverID, in.Name, viaWindow, waitAfterStart); err != nil {
+		if err := startVMWithWait(ctx, cfg, driver.BuiltinReimsMacOSDriverID, in.Name, viaWindow, waitAfterStart, headlessStart); err != nil {
 			return err
 		}
 	}

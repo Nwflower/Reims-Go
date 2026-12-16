@@ -261,6 +261,7 @@
   "armInstallPreparing": "正在准备 macOS 安装环境",
   "armInstallHeadlessHint": "恢复写入期间不打开虚拟机窗口，完成后自动重启两次",
   "armInstallNoWindowTip": "系统恢复阶段在后台运行，不打开虚拟机窗口",
+  "vmHeadlessNoWindowTip": "虚拟机当前以无头模式在后台运行，未打开显示窗口",
   "armInstallStopTip": "停止虚拟机将结束本次 macOS 安装",
   "armInstallSetupTitle": "在虚拟机窗口中完成设置助理",
   "armInstallSetupDesc": "虚拟机窗口约在 1–4 分钟内打开；在窗口中完成设置助理，首次登录进入桌面约需 3–5 分钟",

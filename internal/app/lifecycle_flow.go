@@ -94,6 +94,10 @@ func (a *App) StartVM(driverID, name string) error {
 }
 
 func (a *App) startVMGuarded(driverID, name string, guard *controlResumeGuard) error {
+	return a.startVMWithMode(driverID, name, false, guard)
+}
+
+func (a *App) startVMWithMode(driverID, name string, headless bool, guard *controlResumeGuard) error {
 	if err := a.verifyControlResumeGuard(guard); err != nil {
 		return err
 	}
@@ -122,23 +126,30 @@ func (a *App) startVMGuarded(driverID, name string, guard *controlResumeGuard) e
 		}
 	}
 	if vm.State == "suspended" {
-		return a.resumeVMGuarded(vm.DriverID, vm.Name, guard)
+		return a.resumeVMWithMode(vm.DriverID, vm.Name, headless, guard)
 	}
 	return a.withComputerUseVM(context.Background(), vm.Directory, func(ctx context.Context) error {
 		if err := a.verifyControlResumeGuard(guard); err != nil {
 			return err
 		}
+		if headless {
+			ctx = vmstart.WithHeadless(ctx)
+		}
 		return a.startResolvedVMLocked(ctx, svc, vm)
 	})
 }
 
-func (a *App) startColdRebootVM(watchCtx context.Context, watcherID uint64, name string) (bool, error) {
-	return a.startWatchedVM(watchCtx, watcherID, driver.NewVMRef(driver.BuiltinReimsMacOSDriverID, name), false)
+func (a *App) startColdRebootVM(watchCtx context.Context, watcherID uint64, name string, headless bool) (bool, error) {
+	return a.startWatchedVMWithMode(watchCtx, watcherID, driver.NewVMRef(driver.BuiltinReimsMacOSDriverID, name), false, headless)
 }
 
 // Check watcher ownership under the VM operation lock so a queued restart
 // cannot undo an explicit stop or deletion.
 func (a *App) startWatchedVM(watchCtx context.Context, watcherID uint64, ref driver.VMRef, install bool) (bool, error) {
+	return a.startWatchedVMWithMode(watchCtx, watcherID, ref, install, false)
+}
+
+func (a *App) startWatchedVMWithMode(watchCtx context.Context, watcherID uint64, ref driver.VMRef, install, headless bool) (bool, error) {
 	release, err := a.beginVMStart()
 	if err != nil {
 		return false, err
@@ -168,7 +179,11 @@ func (a *App) startWatchedVM(watchCtx context.Context, watcherID uint64, ref dri
 			return nil
 		}
 		// Starting a new watcher can cancel the old watch context.
-		if err := a.startResolvedVMLocked(context.Background(), svc, vm); err != nil {
+		startCtx := context.Background()
+		if headless {
+			startCtx = vmstart.WithHeadless(startCtx)
+		}
+		if err := a.startResolvedVMLocked(startCtx, svc, vm); err != nil {
 			return err
 		}
 		started = true
@@ -234,7 +249,7 @@ func (a *App) startResolvedVMLocked(ctx context.Context, svc interface {
 	}
 	if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
 		for _, addr := range vmsvc.ColdRebootQMPAddrs(result) {
-			a.watchWin10ColdReboot(ref.Name, addr)
+			a.watchWin10ColdRebootWithMode(ref.Name, addr, vmstart.Headless(ctx))
 		}
 		a.startVMMonitor(ref.Name, detail, startAt)
 	}

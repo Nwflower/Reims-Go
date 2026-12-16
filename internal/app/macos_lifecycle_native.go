@@ -62,6 +62,10 @@ func (a *App) cancelRebootWatcherKey(key string) {
 }
 
 func (a *App) watchWin10ColdReboot(name, qmpAddr string) {
+	a.watchWin10ColdRebootWithMode(name, qmpAddr, false)
+}
+
+func (a *App) watchWin10ColdRebootWithMode(name, qmpAddr string, headless bool) {
 	// QEMU can appear stopped before the watcher receives guest-reset. Pin the
 	// folder from registration through the replacement VM's start.
 	release, err := config.LockForUse(a.locale())
@@ -180,7 +184,7 @@ func (a *App) watchWin10ColdReboot(name, qmpAddr string) {
 		if watchCtx.Err() != nil {
 			return
 		}
-		started, err := a.startColdRebootVM(watchCtx, myID, name)
+		started, err := a.startColdRebootVM(watchCtx, myID, name, headless)
 		if err != nil && watchCtx.Err() == nil {
 			a.emitVMLog(name, "Win10 WHPX cold-reboot start failed: "+err.Error())
 		}

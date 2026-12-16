@@ -342,6 +342,7 @@
   "err.app_window_capture": "Could not capture the app window in {name}",
   "tray.notify.app_window_paste_retry": "Clipboard is still syncing. Try pasting again",
   "err.vm_window_not_found": "Couldn’t find the display window for {name}",
+  "err.vm_headless": "VM “{name}” is running headless with no display window",
   "err.fullscreen_failed": "Couldn’t toggle full screen for {name}",
   "err.guest_tools_disabled": "Guest Tools Transport is turned off on the Plugins page; turn it on to use clipboard, shared folders and keep-awake",
   "err.update_dev_build": "In-app update is disabled in development builds",
@@ -981,10 +982,10 @@
   "cli.usage.cmd_vm_set": "  vm set [options] <name>    Update VM settings (applies on next start)",
   "cli.usage.cmd_vm_resize": "  vm resize <name> <size>    Expand stopped VM disk (e.g. 256G or +64G)",
   "cli.usage.cmd_vm_compact": "  vm compact <name>          Compact stopped .qcow2 disk to reclaim unused space",
-  "cli.usage.cmd_vm_start": "  vm start <name>            Start a VM in the Reims-Go window process (launched in the tray if needed),\n                             with clipboard and shared folders; with --data-root it starts in this process",
+  "cli.usage.cmd_vm_start": "  vm start [--headless] <name> Start a VM (--headless runs without a display window); handed to the window\n                             process by default, or starts in this process with --data-root",
   "cli.usage.cmd_vm_stop": "  vm stop|eject <name>       Stop / eject installer",
   "cli.usage.cmd_vm_suspend": "  vm suspend <name>          Suspend a running VM to disk for fast resume across restarts",
-  "cli.usage.cmd_vm_resume": "  vm resume <name>           Resume a suspended VM from disk",
+  "cli.usage.cmd_vm_resume": "  vm resume [--headless] <name> Resume a suspended VM from disk (--headless resumes without a window)",
   "cli.usage.cmd_vm_discard_suspend": "  vm discard-suspend <name>  Discard a saved suspend state and return the VM to powered off",
   "cli.usage.cmd_vm_type": "  vm type <name> [text]      Type text into a running VM as US-keyboard keys (stdin if no text)",
   "cli.usage.cmd_inst_list": "  installer list             List offline macOS installers Apple offers (needs network)",
@@ -1117,6 +1118,7 @@
   "validate.invalid_guest_lang": "Invalid guest language code (expected format like zh-Hans:0 or en-US:0)",
   "validate.vm_suspended": "Resume or discard the VM's suspended state before changing its settings",
   "err.suspend.unsupported_runtime": "The active portable runtime does not support VM suspend/resume; update to a runtime built with suspend support",
+  "err.headless.unsupported_runtime": "The active portable runtime does not support --headless starts; update to a newer runtime version",
   "err.suspend.busy": {
     "message": "VM “{name}” is busy transitioning; try again in a moment",
     "$params": [

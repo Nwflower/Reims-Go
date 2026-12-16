@@ -11,6 +11,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
 // SidecarDriver adapts an L3 Sidecar guest driver plugin into the unified
@@ -299,6 +300,9 @@ func (d *SidecarDriver) Resume(ctx context.Context, req ResumeRequest) (StartRes
 	if !HasCapability(d.contrib.Capabilities, CapSuspend) {
 		return StartResult{}, fmt.Errorf("driver %q does not support resume", d.contrib.ID)
 	}
+	if vmstart.Headless(ctx) {
+		return StartResult{}, fmt.Errorf("headless mode is not supported by driver %q", d.contrib.ID)
+	}
 	var resp struct {
 		Logs      []string                 `json:"logs"`
 		PostStart []plugin.PostStartAction `json:"post_start"`
@@ -414,6 +418,9 @@ func (d *SidecarDriver) Set(ctx context.Context, req SetRequest, stdout, _ io.Wr
 }
 
 func (d *SidecarDriver) Start(ctx context.Context, req StartRequest) (StartResult, error) {
+	if vmstart.Headless(ctx) {
+		return StartResult{}, fmt.Errorf("headless mode is not supported by driver %q", d.contrib.ID)
+	}
 	var resp struct {
 		Logs      []string                 `json:"logs"`
 		PostStart []plugin.PostStartAction `json:"post_start"`

@@ -130,6 +130,7 @@ type VMListItem struct {
 	Dir          string       `json:"dir"`
 	PID          *int         `json:"pid"`
 	State        string       `json:"state"`
+	Headless     bool         `json:"headless,omitempty"`
 	Capabilities []string     `json:"capabilities,omitempty"`
 	GuestOS      *GuestOSInfo `json:"guest_os,omitempty"`
 	Phase        string       `json:"phase,omitempty"`
@@ -152,6 +153,7 @@ type VMInfo struct {
 	DriverID          string         `json:"driver_id"`
 	DriverName        string         `json:"driver_name,omitempty"`
 	State             string         `json:"state"` // "stopped" | "running" | "broken" | "driver_unavailable"
+	Headless          bool           `json:"headless,omitempty"`
 	PID               *int           `json:"pid,omitempty"`
 	CPUs              int            `json:"cpus,omitempty"`
 	Memory            string         `json:"memory,omitempty"`

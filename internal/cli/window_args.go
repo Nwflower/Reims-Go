@@ -16,6 +16,7 @@ const (
 	flagStartDriver = "--start-driver="
 	flagResumeVM    = "--resume-vm="
 	flagStartResult = "--start-result="
+	flagHeadless    = "--headless"
 	flagCloseVM     = "--close-vm="
 	flagWaitPID     = "--wait-pid="
 	flagDataRoot    = "--data-root="
@@ -41,6 +42,8 @@ type WindowArgs struct {
 	// StartResult is a file the window writes a StartResult to once StartVM
 	// has returned, so the command that asked can report it.
 	StartResult string
+	// Headless starts or resumes the handed-off VM without opening a display window.
+	Headless bool
 	// CloseVM asks the running client to show a confirmation over the VM display.
 	CloseVM string
 	// WaitPID is a Reims-Go process that is quitting after installing an
@@ -80,6 +83,8 @@ func ParseWindowArgs(args []string) (w WindowArgs, ok bool) {
 			w.StartDriver = strings.TrimPrefix(a, flagStartDriver)
 		case strings.HasPrefix(a, flagStartResult):
 			w.StartResult = strings.TrimPrefix(a, flagStartResult)
+		case a == flagHeadless:
+			w.Headless = true
 		case strings.HasPrefix(a, flagCloseVM):
 			w.CloseVM = strings.TrimPrefix(a, flagCloseVM)
 			if w.CloseVM == "" {
@@ -95,7 +100,7 @@ func ParseWindowArgs(args []string) (w WindowArgs, ok bool) {
 			return WindowArgs{}, false
 		}
 	}
-	return w, w.StartVM == "" || w.ResumeVM == ""
+	return w, (w.StartVM == "" || w.ResumeVM == "") && (!w.Headless || w.StartVM != "" || w.ResumeVM != "")
 }
 
 // Args is the inverse of ParseWindowArgs.
@@ -121,6 +126,9 @@ func (w WindowArgs) Args() []string {
 	}
 	if w.StartResult != "" {
 		out = append(out, flagStartResult+w.StartResult)
+	}
+	if w.Headless {
+		out = append(out, flagHeadless)
 	}
 	if w.CloseVM != "" {
 		out = append(out, flagCloseVM+w.CloseVM)

@@ -68,6 +68,7 @@ func ParseShow(name, text string) VMDetail {
 		switch k {
 		case "state":
 			d.State = showState(v)
+			d.Headless = d.State == "running" && strings.Contains(strings.ToLower(v), "headless")
 		case "kind":
 			d.Kind = v
 		case "directory":

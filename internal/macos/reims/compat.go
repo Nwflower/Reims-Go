@@ -388,13 +388,21 @@ func failedICDCheck(output string) icdCheck {
 // StartWithCompat recovers from stale Windows Vulkan manifests and the WHPX
 // nested-virtualization property error (hr=80370302).
 func (c *Client) StartWithCompat(ctx context.Context, name string, stdout, stderr io.Writer, onNote func(string)) error {
+	return c.StartWithCompatOptions(ctx, name, StartOpts{}, stdout, stderr, onNote)
+}
+
+// StartWithCompatOptions runs StartWithCompat with single-start options such as Headless.
+func (c *Client) StartWithCompatOptions(ctx context.Context, name string, opts StartOpts, stdout, stderr io.Writer, onNote func(string)) error {
+	if opts.Headless && !c.SupportsStartHeadless() {
+		return i18n.NewCodedError(c.Locale, "E_HEADLESS_UNSUPPORTED_RUNTIME", "err.headless.unsupported_runtime", nil, nil)
+	}
 	if _, err := c.reconcileStaleGPUICD(ctx, name, icdPreflight, stderr, onNote); err != nil {
 		return err
 	}
 	start := func() (string, error) {
 		outCap := &captureWriter{dst: stdout}
 		errCap := &captureWriter{dst: stderr}
-		err := c.Start(ctx, name, outCap, errCap)
+		err := c.StartWithOptions(ctx, name, opts, outCap, errCap)
 		return outCap.String() + "\n" + errCap.String(), err
 	}
 	combined, err := start()
@@ -441,5 +449,5 @@ func (c *Client) StartWithCompat(ctx context.Context, name string, stdout, stder
 	if onNote != nil {
 		onNote("WHPX host rejected nested virtualization property (hr=80370302); applied -machine kernel-irqchip=off and retrying start...")
 	}
-	return c.Start(ctx, name, stdout, stderr)
+	return c.StartWithOptions(ctx, name, opts, stdout, stderr)
 }

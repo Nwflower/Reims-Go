@@ -65,9 +65,9 @@ func (a *App) handleWindowArgs(w cli.WindowArgs, secondLaunch bool) {
 		capture := a.captureLogs(key)
 		var err error
 		if w.ResumeVM != "" {
-			err = a.ResumeVM(w.StartDriver, name)
+			err = a.resumeHandedVM(w.StartDriver, name, w.Headless)
 		} else {
-			err = a.startHandedVM(w.StartDriver, name)
+			err = a.startHandedVM(w.StartDriver, name, w.Headless)
 		}
 		lines := a.releaseLogs(key, capture)
 		if err != nil && len(lines) > 0 {
@@ -83,8 +83,12 @@ func (a *App) handleWindowArgs(w cli.WindowArgs, secondLaunch bool) {
 	}()
 }
 
-func (a *App) startHandedVM(driverID, name string) error {
-	return a.StartVM(driverID, name)
+func (a *App) startHandedVM(driverID, name string, headless bool) error {
+	return a.startVMWithMode(driverID, name, headless, nil)
+}
+
+func (a *App) resumeHandedVM(driverID, name string, headless bool) error {
+	return a.resumeVMWithMode(driverID, name, headless, nil)
 }
 
 // logCapture keeps the last few log lines one source emits while it is

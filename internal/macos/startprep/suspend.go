@@ -17,6 +17,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/qmp"
+	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
 // LockVM reads the VM again after locking its directory so that another
@@ -268,6 +269,9 @@ func (p *Prep) ResumeSnapshot(ctx context.Context, d reims.VMDetail, launchArgs 
 	}
 	if err := p.CheckMemory(d.Memory, rep); err != nil {
 		return err
+	}
+	if vmstart.Headless(ctx) && !p.Client.SupportsStartHeadless() {
+		return i18n.NewCodedError(p.Client.Locale, "E_HEADLESS_UNSUPPORTED_RUNTIME", "err.headless.unsupported_runtime", nil, nil)
 	}
 	support, err := p.Client.SupportsIncoming(ctx, launchArgs != d.ExtraArgs)
 	if err != nil {

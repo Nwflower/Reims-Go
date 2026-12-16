@@ -47,7 +47,7 @@ var (
 // up after this command exits.
 //
 // 显式传入管理器当前数据目录仍交给管理器；其他目录的桥接禁止直接启动。
-func startVMWithWait(ctx context.Context, cfg *config.Config, driverID, name string, viaWindow, wait bool) error {
+func startVMWithWait(ctx context.Context, cfg *config.Config, driverID, name string, viaWindow, wait, headless bool) error {
 	svc, closeService, err := openCLILifecycle(cfg)
 	if err != nil {
 		return err
@@ -58,7 +58,7 @@ func startVMWithWait(ctx context.Context, cfg *config.Config, driverID, name str
 		return err
 	}
 	if viaWindow && windowHandoffWorks {
-		if err := startInWindow(ctx, cfg, vm.DriverID, vm.Name); err != nil {
+		if err := startInWindow(ctx, cfg, vm.DriverID, vm.Name, headless); err != nil {
 			return err
 		}
 		printRestoreRetryNotice(cfg.Locale, vm, os.Stdout)
@@ -78,7 +78,11 @@ func startVMWithWait(ctx context.Context, cfg *config.Config, driverID, name str
 	if err := requireDirectNetwork(vm); err != nil {
 		return err
 	}
-	if _, err := svc.Start(vmstart.WithPrimaryDisplayOnly(ctx), vm.Ref(), os.Stdout, os.Stderr); err != nil {
+	startCtx := vmstart.WithPrimaryDisplayOnly(ctx)
+	if headless {
+		startCtx = vmstart.WithHeadless(startCtx)
+	}
+	if _, err := svc.Start(startCtx, vm.Ref(), os.Stdout, os.Stderr); err != nil {
 		return err
 	}
 	printRestoreRetryNotice(cfg.Locale, vm, os.Stdout)
@@ -97,7 +101,11 @@ func startVMWithWait(ctx context.Context, cfg *config.Config, driverID, name str
 		err = sup.SuperviseInstall(waitCtx, vm.Name, driver.SuperviseOptions{
 			StopAtFirstFrame: true,
 			StartNext: func(nextCtx context.Context) error {
-				_, startErr := svc.Start(vmstart.WithPrimaryDisplayOnly(nextCtx), vm.Ref(), os.Stdout, os.Stderr)
+				nextStartCtx := vmstart.WithPrimaryDisplayOnly(nextCtx)
+				if headless {
+					nextStartCtx = vmstart.WithHeadless(nextStartCtx)
+				}
+				_, startErr := svc.Start(nextStartCtx, vm.Ref(), os.Stdout, os.Stderr)
 				return startErr
 			},
 			OnUpdate: printer.Print,
@@ -450,11 +458,11 @@ func stopVM(ctx context.Context, cfg *config.Config, driverID, name string, forc
 	return svc.Stop(ctx, driver.VMRef{DriverID: driverID, Name: name}, force, os.Stdout, os.Stderr)
 }
 
-func startInWindow(ctx context.Context, cfg *config.Config, driverID, name string) error {
-	return runInWindow(ctx, cfg, driverID, name, false)
+func startInWindow(ctx context.Context, cfg *config.Config, driverID, name string, headless bool) error {
+	return runInWindow(ctx, cfg, driverID, name, false, headless)
 }
 
-func runInWindow(ctx context.Context, cfg *config.Config, driverID, name string, resume bool) error {
+func runInWindow(ctx context.Context, cfg *config.Config, driverID, name string, resume, headless bool) error {
 	prefix := "cli.start."
 	if resume {
 		prefix = "cli.resume."
@@ -469,7 +477,7 @@ func runInWindow(ctx context.Context, cfg *config.Config, driverID, name string,
 		return err
 	}
 	result := filepath.Join(cfg.TempDir(), fmt.Sprintf("cli-start-%d.json", time.Now().UnixNano()))
-	w := WindowArgs{StartVM: name, StartDriver: driverID, StartResult: result}
+	w := WindowArgs{StartVM: name, StartDriver: driverID, StartResult: result, Headless: headless}
 	if resume {
 		w.StartVM, w.ResumeVM = "", name
 	}

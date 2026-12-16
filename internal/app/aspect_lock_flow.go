@@ -234,7 +234,7 @@ func (a *App) clearPendingAspectLockEnableLocked(key string) {
 
 func (a *App) aspectLockTarget(vm driver.VMListItem) (host.AspectLockTarget, bool) {
 	pid := vm.RunningPID()
-	if vm.DriverID != driver.BuiltinReimsMacOSDriverID || pid == 0 || driver.IsHosted(vm.Capabilities) {
+	if vm.DriverID != driver.BuiltinReimsMacOSDriverID || pid == 0 || vm.Headless || driver.IsHosted(vm.Capabilities) {
 		return host.AspectLockTarget{}, false
 	}
 	key := vmKeyForDriver(vm.DriverID, vm.Name)

@@ -84,6 +84,10 @@ func (d *ReimsMacOSDriver) startWithHost(ctx context.Context, req driver.StartRe
 	if cur.State == "running" {
 		return driver.StartResult{}, errors.New(i18n.T(cfg.Locale, "vm.already_running", ref.Name))
 	}
+	headless := vmstart.Headless(ctx)
+	if headless && !c.SupportsStartHeadless() {
+		return driver.StartResult{}, i18n.NewCodedError(c.Locale, "E_HEADLESS_UNSUPPORTED_RUNTIME", "err.headless.unsupported_runtime", nil, nil)
+	}
 	if d.opts.PrepareNetwork != nil {
 		releaseNet, err := d.opts.PrepareNetwork(ctx, ref.Name, false)
 		if err != nil {
@@ -126,12 +130,15 @@ func (d *ReimsMacOSDriver) startWithHost(ctx context.Context, req driver.StartRe
 		startLog(stderr, "[plugin] "+warning)
 	}
 	c.Env = append(c.Env, reconciled.Env...)
-	nativeAspectLock, err := PrepareColdStartDisplay(ctx, c, &cur, rep.Displays, vmstart.LineWriter(func(line string) { startLog(stdout, line) }))
-	if err != nil {
-		return driver.StartResult{}, err
-	}
-	if d.opts.ManagedByDesktop && active.Manifest.HasCapability("client-window-close") {
-		c.Env = append(c.Env, vmstart.CloseRequestEnv(ref.Name)...)
+	var nativeAspectLock bool
+	if !headless {
+		nativeAspectLock, err = PrepareColdStartDisplay(ctx, c, &cur, rep.Displays, vmstart.LineWriter(func(line string) { startLog(stdout, line) }))
+		if err != nil {
+			return driver.StartResult{}, err
+		}
+		if d.opts.ManagedByDesktop && active.Manifest.HasCapability("client-window-close") {
+			c.Env = append(c.Env, vmstart.CloseRequestEnv(ref.Name)...)
+		}
 	}
 	if reconciled.Changed {
 		if err := c.Set(ctx, reims.SetOpts{Name: ref.Name, ExtraArgs: &reconciled.ExtraArgs}, io.Discard, io.Discard); err != nil {
@@ -146,7 +153,7 @@ func (d *ReimsMacOSDriver) startWithHost(ctx context.Context, req driver.StartRe
 			return driver.StartResult{}, fmt.Errorf("clear native aspect lock record: %w", err)
 		}
 	}
-	if err := c.StartWithCompat(ctx, ref.Name, stdout, stderr, func(msg string) { startLog(stderr, msg) }); err != nil {
+	if err := c.StartWithCompatOptions(ctx, ref.Name, reims.StartOpts{Headless: headless}, stdout, stderr, func(msg string) { startLog(stderr, msg) }); err != nil {
 		return driver.StartResult{}, err
 	}
 	if nativeAspectLock {

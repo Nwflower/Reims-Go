@@ -13,19 +13,19 @@ import (
 )
 
 func TestParseVMStartAndCreateWaitFlags(t *testing.T) {
-	drv, name, wait, err := parseVMStartArgs([]string{"start", "zero1"})
-	if err != nil || drv != "" || name != "zero1" || wait {
-		t.Fatalf("plain start = (%q, %q, %v, %v)", drv, name, wait, err)
+	drv, name, wait, headless, err := parseVMStartArgs([]string{"start", "zero1"})
+	if err != nil || drv != "" || name != "zero1" || wait || headless {
+		t.Fatalf("plain start = (%q, %q, %v, %v, %v)", drv, name, wait, headless, err)
 	}
 
-	drv, name, wait, err = parseVMStartArgs([]string{"start", "--driver", driver.BuiltinStambhaDriverID, "--wait", "zero1"})
-	if err != nil || drv != driver.BuiltinStambhaDriverID || name != "zero1" || !wait {
-		t.Fatalf("start --driver --wait = (%q, %q, %v, %v)", drv, name, wait, err)
+	drv, name, wait, headless, err = parseVMStartArgs([]string{"start", "--driver", driver.BuiltinStambhaDriverID, "--wait", "zero1"})
+	if err != nil || drv != driver.BuiltinStambhaDriverID || name != "zero1" || !wait || headless {
+		t.Fatalf("start --driver --wait = (%q, %q, %v, %v, %v)", drv, name, wait, headless, err)
 	}
 
-	drv, name, wait, err = parseVMStartArgs([]string{"start", "--wait", "zero1"})
-	if err != nil || drv != "" || name != "zero1" || !wait {
-		t.Fatalf("start --wait = (%q, %q, %v, %v)", drv, name, wait, err)
+	drv, name, wait, headless, err = parseVMStartArgs([]string{"start", "--wait", "zero1"})
+	if err != nil || drv != "" || name != "zero1" || !wait || headless {
+		t.Fatalf("start --wait = (%q, %q, %v, %v, %v)", drv, name, wait, headless, err)
 	}
 
 	cfg := &config.Config{DataRoot: t.TempDir()}

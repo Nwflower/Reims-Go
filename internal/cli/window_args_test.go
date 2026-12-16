@@ -32,6 +32,10 @@ func TestParseWindowArgs(t *testing.T) {
 		{[]string{"--wait-pid=0"}, WindowArgs{}, false},
 		{[]string{"--wait-pid=abc"}, WindowArgs{}, false},
 		{[]string{"--background", "--resume-vm=m0", "--start-result=result.json"}, WindowArgs{Background: true, ResumeVM: "m0", StartResult: "result.json"}, true},
+		{[]string{"--background", "--start-vm=m0", "--headless", "--start-result=result.json"}, WindowArgs{Background: true, StartVM: "m0", StartResult: "result.json", Headless: true}, true},
+		{[]string{"--background", "--resume-vm=m0", "--headless"}, WindowArgs{Background: true, ResumeVM: "m0", Headless: true}, true},
+		{[]string{"--headless"}, WindowArgs{Headless: true}, false},
+		{[]string{"--background", "--headless"}, WindowArgs{Background: true, Headless: true}, false},
 		{[]string{"--resume-vm="}, WindowArgs{}, false},
 		{[]string{"--resume-vm=m0", "--start-vm=m0"}, WindowArgs{ResumeVM: "m0", StartVM: "m0"}, false},
 	}
@@ -62,7 +66,7 @@ func TestWindowArgsRoundTrip(t *testing.T) {
 }
 
 func TestResumeWindowArgsRoundTrip(t *testing.T) {
-	w := WindowArgs{Background: true, ResumeVM: "mac os", StartResult: "cli-start-42.json"}
+	w := WindowArgs{Background: true, ResumeVM: "mac os", StartResult: "cli-start-42.json", Headless: true}
 	if got, ok := ParseWindowArgs(w.Args()); !ok || got != w {
 		t.Fatalf("恢复请求往返解析 = %+v, %v", got, ok)
 	}

@@ -342,6 +342,7 @@
   "err.app_window_capture": "无法获取 {name} 的应用画面",
   "tray.notify.app_window_paste_retry": "剪贴板尚未同步，再试一次",
   "err.vm_window_not_found": "找不到 {name} 的显示窗口",
+  "err.vm_headless": "虚拟机「{name}」当前以无头模式运行，没有显示窗口",
   "err.fullscreen_failed": "无法切换 {name} 的全屏状态",
   "err.guest_tools_disabled": "Guest Tools 传输服务已在插件页停用，启用后才能使用剪贴板、共享文件夹与防休眠",
   "err.update_dev_build": "开发版本不支持应用内更新",
@@ -981,10 +982,10 @@
   "cli.usage.cmd_vm_set": "  vm set [options] <name>    修改虚拟机配置（下次启动生效）",
   "cli.usage.cmd_vm_resize": "  vm resize <name> <大小>    停机扩容虚拟磁盘（如 256G 或 +64G）",
   "cli.usage.cmd_vm_compact": "  vm compact <name>          停机回收 .qcow2 磁盘未用空间",
-  "cli.usage.cmd_vm_start": "  vm start <name>            启动虚拟机：交给界面进程（未运行则在托盘拉起），带剪贴板与共享目录；指定 --data-root 时在本进程内启动",
+  "cli.usage.cmd_vm_start": "  vm start [--headless] <name> 启动虚拟机（--headless 无头运行，不打开显示窗口）；默认交给界面进程托管，指定 --data-root 时在本进程内启动",
   "cli.usage.cmd_vm_stop": "  vm stop|eject <name>       停止 / 弹出安装盘",
   "cli.usage.cmd_vm_suspend": "  vm suspend <name>          挂起运行中的虚拟机至磁盘（退出后或重启宿主可秒级恢复）",
-  "cli.usage.cmd_vm_resume": "  vm resume <name>           从磁盘挂起状态恢复虚拟机",
+  "cli.usage.cmd_vm_resume": "  vm resume [--headless] <name> 从磁盘挂起状态恢复虚拟机（--headless 无头恢复）",
   "cli.usage.cmd_vm_discard_suspend": "  vm discard-suspend <name>  放弃已保存的挂起状态并回到关机状态",
   "cli.usage.cmd_vm_type": "  vm type <name> [文本]      把文本按美式键盘敲进运行中的虚拟机（不给文本则读标准输入）",
   "cli.usage.cmd_inst_list": "  installer list             列出 Apple 提供的离线安装包版本（需联网）",
@@ -1117,6 +1118,7 @@
   "validate.invalid_guest_lang": "客户机系统语言标识格式无效（如 zh-Hans:0、en-US:0）",
   "validate.vm_suspended": "虚拟机当前处于挂起状态，请先恢复或放弃挂起状态后再修改配置",
   "err.suspend.unsupported_runtime": "当前激活的便携运行时尚未包含虚拟机挂起/恢复支持，请更新至包含挂起补丁的运行时版本",
+  "err.headless.unsupported_runtime": "当前激活的便携运行时不支持 --headless 无头启动，请更新至较新的运行时版本",
   "err.suspend.busy": {
     "message": "虚拟机「{name}」正在执行状态切换，请稍后再试",
     "$params": [

@@ -109,6 +109,10 @@ func (a *App) SetVMDisplay(driverID, name, targetDisplay string) (VMDisplayStatu
 		// The driver owns a hosted VM's display; only the choice is saved.
 		return status, nil
 	}
+	if vm.Headless {
+		a.emitVMLogForDriver(vm.DriverID, vm.Name, "VM is running headless without a window. The display selection will apply on next windowed start.")
+		return status, nil
+	}
 
 	pid := 0
 	if vm.PID != nil {

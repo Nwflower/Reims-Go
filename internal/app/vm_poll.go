@@ -135,6 +135,9 @@ func (p *vmPoller) tick(ctx context.Context) {
 	if svc := a.getInputService(); svc != nil {
 		var targets []host.IMETarget
 		for _, vm := range vms {
+			if vm.Headless {
+				continue
+			}
 			if pid := vm.RunningPID(); pid > 0 {
 				targets = append(targets, host.IMETarget{VMName: vm.Name, VMDir: vm.Dir, PID: uint32(pid)})
 			}
@@ -196,7 +199,7 @@ func (a *App) recordVMList(vms []driver.VMListItem) vmListChange {
 				delete(a.vm.pendingChanges, key)
 			}
 		}
-		fmt.Fprintf(&sig, "%s:%s:%s:%s:%s:%s;", key, vm.State, a.vm.transitions[key], vm.Phase, readyToken(vm.Ready), endpointSignature(vm.Endpoints))
+		fmt.Fprintf(&sig, "%s:%s:%t:%s:%s:%s:%s;", key, vm.State, vm.Headless, a.vm.transitions[key], vm.Phase, readyToken(vm.Ready), endpointSignature(vm.Endpoints))
 	}
 	change.signature = sig.String()
 
@@ -292,6 +295,9 @@ func (a *App) forgetVM(key string) {
 func imeTargets(vms []driver.VMListItem) []host.IMETarget {
 	var targets []host.IMETarget
 	for _, vm := range vms {
+		if vm.Headless {
+			continue
+		}
 		if pid := vm.RunningPID(); pid > 0 && driver.SupportsCapability(vm.Capabilities, driver.CapGuestTools) {
 			targets = append(targets, host.IMETarget{VMName: vm.Name, VMDir: vm.Dir, PID: uint32(pid)})
 		}
@@ -356,7 +362,7 @@ func listVMsWithService(ctx context.Context, svc *vmlifecycle.Service) ([]driver
 	out := make([]driver.VMListItem, 0, len(vms))
 	for _, vm := range vms {
 		out = append(out, driver.VMListItem{
-			Name: vm.Name, DriverID: vm.DriverID, Dir: vm.Directory, PID: vm.PID, State: vm.State,
+			Name: vm.Name, DriverID: vm.DriverID, Dir: vm.Directory, PID: vm.PID, State: vm.State, Headless: vm.Headless,
 			Capabilities: vm.Capabilities, GuestOS: vm.GuestOS, Phase: vm.Phase, Ready: vm.Ready, Endpoints: vm.Endpoints,
 		})
 	}

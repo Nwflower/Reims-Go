@@ -1420,6 +1420,7 @@ export type I18nKey =
   | "vmActivityVMStopped"
   | "vmActivityVMSuspended"
   | "vmDir"
+  | "vmHeadlessNoWindowTip"
   | "vmName"
   | "vulkanProbeFailed"
   | "whpxHvOff"

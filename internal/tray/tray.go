@@ -15,6 +15,7 @@ type VMItem struct {
 	Name               string // VM name within DriverID, passed back to callbacks
 	Label              string // display name (the VM's note); empty shows Name
 	State              string // running | stopped | starting | stopping | broken
+	Headless           bool   // true while running without a display window
 	HasRemoteControl   bool   // true while an Agent/auto-install session is active
 	RemoteControlLabel string // localized status banner shown inside the VM submenu
 }
@@ -190,18 +191,28 @@ func buildMenu(snap Snapshot) []menuEntry {
 		switch vm.State {
 		case "running":
 			dot, state = dotRunning, t.running
-			show := cmd(ActShowWindow, t.showWindow)
-			show.Default = true
-			sub = []menuEntry{
-				show, cmd(ActToggleFullscreen, t.toggleFullscreen),
-				cmd(ActScreenshot, t.shot), cmd(ActSharedFolder, t.shared), sep,
+			if vm.Headless {
+				sub = []menuEntry{
+					cmd(ActScreenshot, t.shot), cmd(ActSharedFolder, t.shared), sep,
+				}
+			} else {
+				show := cmd(ActShowWindow, t.showWindow)
+				show.Default = true
+				sub = []menuEntry{
+					show, cmd(ActToggleFullscreen, t.toggleFullscreen),
+					cmd(ActScreenshot, t.shot), cmd(ActSharedFolder, t.shared), sep,
+				}
 			}
 			if snap.CanSuspend {
 				sub = append(sub, cmd(ActSuspend, t.suspend))
 			}
+			openInApp := cmd(ActOpenInApp, t.openInApp)
+			if vm.Headless {
+				openInApp.Default = true
+			}
 			sub = append(sub,
 				cmd(ActRestart, t.restart), cmd(ActStop, t.stop), cmd(ActForceStop, t.forceStop), sep,
-				cmd(ActOpenInApp, t.openInApp),
+				openInApp,
 			)
 		case "suspended":
 			dot, state = dotSuspended, t.suspended

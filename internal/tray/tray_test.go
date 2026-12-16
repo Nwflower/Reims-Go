@@ -74,6 +74,30 @@ func TestBuildMenuPerState(t *testing.T) {
 	}
 }
 
+func TestHeadlessRunningTrayMenuHidesWindowActions(t *testing.T) {
+	menu := buildMenu(Snapshot{
+		Locale:     i18n.ZhCN,
+		CanSuspend: true,
+		VMs:        []VMItem{{Name: "ci-mac", State: "running", Headless: true}},
+	})
+	vm := findEntry(menu, "ci-mac\t运行中")
+	if vm == nil || vm.Dot != dotRunning {
+		t.Fatalf("headless running VM missing from menu: %+v", menu)
+	}
+	var openInAppDefault bool
+	for _, e := range vm.Sub {
+		if e.ID == vmCmd(0, ActShowWindow) || e.ID == vmCmd(0, ActToggleFullscreen) {
+			t.Fatalf("headless running VM must not offer window action %+v", e)
+		}
+		if e.ID == vmCmd(0, ActOpenInApp) && e.Default {
+			openInAppDefault = true
+		}
+	}
+	if !openInAppDefault {
+		t.Fatalf("headless running VM should default to Open in App: %+v", vm.Sub)
+	}
+}
+
 func TestSuspendedVMWithoutCompatibleRuntime(t *testing.T) {
 	menu := buildMenu(Snapshot{Locale: i18n.ZhCN, VMs: []VMItem{{Name: "macos-sleep", State: "suspended"}}})
 	vm := findEntry(menu, "macos-sleep\t已挂起")

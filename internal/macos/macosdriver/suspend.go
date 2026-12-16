@@ -125,13 +125,17 @@ func (d *ReimsMacOSDriver) resumeLocked(ctx context.Context, c *reims.Client, ac
 	if len(extraEnv) > 0 {
 		c.Env = append(c.Env, extraEnv...)
 	}
-	if active.Manifest.HasCapability("display-fixed-mode") &&
-		vmstart.UsesFixedGuestMode(cur.Directory, rep.Displays, cur.Borderless, cur.Resolution) {
-		c.Env = append(c.Env, "REIMS_VGPU_WINDOW_FIXED_MODE=1")
-	}
-	nativeAspectLock := prepareWindowAspectLock(c, cur)
-	if d.opts.ManagedByDesktop && active.Manifest.HasCapability("client-window-close") {
-		c.Env = append(c.Env, vmstart.CloseRequestEnv(cur.Name)...)
+	headless := vmstart.Headless(ctx)
+	var nativeAspectLock bool
+	if !headless {
+		if active.Manifest.HasCapability("display-fixed-mode") &&
+			vmstart.UsesFixedGuestMode(cur.Directory, rep.Displays, cur.Borderless, cur.Resolution) {
+			c.Env = append(c.Env, "REIMS_VGPU_WINDOW_FIXED_MODE=1")
+		}
+		nativeAspectLock = prepareWindowAspectLock(c, cur)
+		if d.opts.ManagedByDesktop && active.Manifest.HasCapability("client-window-close") {
+			c.Env = append(c.Env, vmstart.CloseRequestEnv(cur.Name)...)
+		}
 	}
 	prep, err := startprep.New(cfg, func(line string) { startLog(stdout, line) })
 	if err != nil {

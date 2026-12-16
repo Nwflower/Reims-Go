@@ -1213,6 +1213,7 @@ export namespace driver {
 	    driver_id: string;
 	    driver_name?: string;
 	    state: string;
+	    headless?: boolean;
 	    pid?: number;
 	    cpus?: number;
 	    memory?: string;
@@ -1239,6 +1240,7 @@ export namespace driver {
 	        this.driver_id = source["driver_id"];
 	        this.driver_name = source["driver_name"];
 	        this.state = source["state"];
+	        this.headless = source["headless"];
 	        this.pid = source["pid"];
 	        this.cpus = source["cpus"];
 	        this.memory = source["memory"];
@@ -1280,6 +1282,7 @@ export namespace driver {
 	    dir: string;
 	    pid?: number;
 	    state: string;
+	    headless?: boolean;
 	    capabilities?: string[];
 	    guest_os?: GuestOSInfo;
 	    phase?: string;
@@ -1297,6 +1300,7 @@ export namespace driver {
 	        this.dir = source["dir"];
 	        this.pid = source["pid"];
 	        this.state = source["state"];
+	        this.headless = source["headless"];
 	        this.capabilities = source["capabilities"];
 	        this.guest_os = this.convertValues(source["guest_os"], GuestOSInfo);
 	        this.phase = source["phase"];
@@ -3569,6 +3573,7 @@ export namespace reims {
 	export class VMDetail {
 	    name: string;
 	    state: string;
+	    headless?: boolean;
 	    kind: string;
 	    directory: string;
 	    cpus: number;
@@ -3626,6 +3631,7 @@ export namespace reims {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
 	        this.state = source["state"];
+	        this.headless = source["headless"];
 	        this.kind = source["kind"];
 	        this.directory = source["directory"];
 	        this.cpus = source["cpus"];

@@ -737,7 +737,13 @@ func (a *App) startWindowsVM(vmDir string) error {
 			"-device", fmt.Sprintf("reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4,romfile=%s,displays=4,connected=1", romPath),
 		)
 	} else {
-		args = append(args, "-vga", "std", "-k", "en-us")
+		// Use an explicit VGA device with a capped 1280x720 framebuffer: plain
+		// "-vga std" lets FirPE's bootloader pick 2048x2048, which overflows a
+		// 1920x1080 desktop and makes the GTK window too large to use.
+		args = append(args,
+			"-device", "VGA,xres=1280,yres=720,xmax=1280,ymax=720",
+			"-k", "en-us",
+		)
 		displayMode = "gtk"
 	}
 	args = append(args,

@@ -114,6 +114,7 @@ type Report struct {
 	HVCIEnabled               bool                `json:"hvci_enabled,omitempty"`
 	VBSRunning                bool                `json:"vbs_running,omitempty"`
 	PendingHypervisorBoot     string              `json:"pending_hypervisor_boot,omitempty"`
+	HypervisorBootLaunch      string              `json:"hypervisor_boot_launch,omitempty"`
 	NeedsColdRebootWorkaround bool                `json:"needs_cold_reboot_workaround"`
 	GPUs                      []GPUInfo           `json:"gpus"`
 	VulkanProbeError          string              `json:"vulkan_probe_error,omitempty"`

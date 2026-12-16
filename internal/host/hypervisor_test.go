@@ -194,3 +194,172 @@ func TestPendingHypervisorBootFastRebootAndSleepResilience(t *testing.T) {
 		t.Fatalf("fallback fast reboot with reset TickMs must expire pending state, got %q", got)
 	}
 }
+
+func TestHypervisorBootStatePersistsAcrossRestarts(t *testing.T) {
+	hypervisorBootStateMu.Lock()
+	hypervisorBootStateMem = nil
+	hypervisorBootStatePath = ""
+	hypervisorBootStateMu.Unlock()
+	t.Cleanup(func() {
+		hypervisorBootStateMu.Lock()
+		hypervisorBootStateMem = nil
+		hypervisorBootStatePath = ""
+		hypervisorBootStateMu.Unlock()
+	})
+
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "tmp"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := ReadHypervisorBootState(root); got != "" {
+		t.Fatalf("unknown boot state = %q, want empty", got)
+	}
+	if got := RecordHypervisorBootState(root, HypervisorBootOff); got != HypervisorBootOff {
+		t.Fatalf("record off = %q, want %q", got, HypervisorBootOff)
+	}
+
+	// Simulate restarting Windows and the app: unlike the pending marker, this
+	// record must survive so the UI can still offer the reverse action.
+	hypervisorBootStateMu.Lock()
+	hypervisorBootStateMem = nil
+	hypervisorBootStatePath = ""
+	hypervisorBootStateMu.Unlock()
+	if got := ReadHypervisorBootState(root); got != HypervisorBootOff {
+		t.Fatalf("boot state after restart = %q, want %q", got, HypervisorBootOff)
+	}
+
+	// Re-enabling overwrites the stored target so the button flips back.
+	if got := RecordHypervisorBootState(root, HypervisorBootAuto); got != HypervisorBootAuto {
+		t.Fatalf("record auto = %q, want %q", got, HypervisorBootAuto)
+	}
+	hypervisorBootStateMu.Lock()
+	hypervisorBootStateMem = nil
+	hypervisorBootStatePath = ""
+	hypervisorBootStateMu.Unlock()
+	if got := ReadHypervisorBootState(root); got != HypervisorBootAuto {
+		t.Fatalf("boot state after re-enable = %q, want %q", got, HypervisorBootAuto)
+	}
+
+	// A root without <dataRoot>/tmp must never be created by a state write.
+	root2 := t.TempDir()
+	if got := RecordHypervisorBootState(root2, HypervisorBootOff); got != HypervisorBootOff {
+		t.Fatalf("record off without tmp = %q, want %q", got, HypervisorBootOff)
+	}
+	if _, err := os.Stat(filepath.Join(root2, "tmp")); !os.IsNotExist(err) {
+		t.Fatalf("must not create <dataRoot>/tmp, stat err=%v", err)
+	}
+
+	// Invalid targets are ignored rather than persisted as a bogus state.
+	if got := RecordHypervisorBootState(root, "bogus"); got != "" {
+		t.Fatalf("invalid target = %q, want empty", got)
+	}
+}
+
+// A malformed, empty, foreign or hand-edited record must read as "unknown"
+// instead of producing a bogus boot target that would flip the action button.
+func TestReadHypervisorBootStateEdgeCases(t *testing.T) {
+	reset := func() {
+		hypervisorBootStateMu.Lock()
+		hypervisorBootStateMem = nil
+		hypervisorBootStatePath = ""
+		hypervisorBootStateMu.Unlock()
+	}
+	reset()
+	defer reset()
+
+	if got := ReadHypervisorBootState(""); got != "" {
+		t.Fatalf("empty dataRoot = %q, want empty", got)
+	}
+
+	cases := []struct {
+		name      string
+		raw       string
+		writeFile bool
+		mkdirTmp  bool
+	}{
+		{"missing tmp dir", "", false, false},
+		{"missing file", "", false, true},
+		{"malformed json", "{", true, true},
+		{"empty file", "", true, true},
+		{"non-string target", `{"target":1}`, true, true},
+		{"invalid target", `{"target":"on","data_root":"x"}`, true, true},
+		{"wrong case target", `{"target":"Auto"}`, true, true},
+	}
+	for _, tc := range cases {
+		root := t.TempDir()
+		if tc.mkdirTmp {
+			if err := os.MkdirAll(filepath.Join(root, "tmp"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if tc.writeFile {
+			if err := os.WriteFile(hypervisorBootStateFilePath(root), []byte(tc.raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		reset()
+		if got := ReadHypervisorBootState(root); got != "" {
+			t.Fatalf("%s: got %q, want empty", tc.name, got)
+		}
+	}
+}
+
+// Each data root keeps its own record; switching roots and restarting the app
+// must not leak the other root's value into the current one.
+func TestHypervisorBootStatePerDataRoot(t *testing.T) {
+	reset := func() {
+		hypervisorBootStateMu.Lock()
+		hypervisorBootStateMem = nil
+		hypervisorBootStatePath = ""
+		hypervisorBootStateMu.Unlock()
+	}
+	reset()
+	defer reset()
+
+	rootA, rootB := t.TempDir(), t.TempDir()
+	for _, r := range []string{rootA, rootB} {
+		if err := os.MkdirAll(filepath.Join(r, "tmp"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if got := RecordHypervisorBootState(rootA, HypervisorBootOff); got != HypervisorBootOff {
+		t.Fatalf("record rootA = %q, want %q", got, HypervisorBootOff)
+	}
+	reset()
+	if got := ReadHypervisorBootState(rootA); got != HypervisorBootOff {
+		t.Fatalf("rootA after restart = %q, want %q", got, HypervisorBootOff)
+	}
+
+	if got := RecordHypervisorBootState(rootB, HypervisorBootAuto); got != HypervisorBootAuto {
+		t.Fatalf("record rootB = %q, want %q", got, HypervisorBootAuto)
+	}
+	reset()
+	if got := ReadHypervisorBootState(rootB); got != HypervisorBootAuto {
+		t.Fatalf("rootB after restart = %q, want %q", got, HypervisorBootAuto)
+	}
+}
+
+// Whether a pending marker is written must depend on the live state that the
+// WHv capability probe now reports correctly (no more permanent "ready").
+func TestResolvePendingHypervisorTargetCombinations(t *testing.T) {
+	cases := []struct {
+		live   WHPXState
+		enable bool
+		want   string
+	}{
+		{WHPXReady, true, ""},
+		{WHPXReady, false, HypervisorBootOff},
+		{WHPXHypervisorOff, true, HypervisorBootAuto},
+		{WHPXHypervisorOff, false, ""},
+		{WHPXNoHypervisor, true, HypervisorBootAuto},
+		{WHPXNoHypervisor, false, ""},
+		{WHPXMissing, true, HypervisorBootAuto},
+		{WHPXMissing, false, ""},
+	}
+	for _, tc := range cases {
+		if got := ResolvePendingHypervisorTarget(tc.live, tc.enable); got != tc.want {
+			t.Errorf("ResolvePendingHypervisorTarget(%s, %v) = %q, want %q", tc.live, tc.enable, got, tc.want)
+		}
+	}
+}

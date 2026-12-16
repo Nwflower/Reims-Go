@@ -10,6 +10,7 @@ interface HypervisorSettingsView {
   badgeClass: 'badge-ok' | 'badge-warn' | 'badge-accent'
   badgeLabel: string
   subLabel: string
+  stateLine: string
   actionLabel: string
   actionVariant: 'primary' | 'secondary'
   targetEnable: boolean
@@ -49,18 +50,32 @@ export function hasHypervisorBlockingWork(
 
 export function buildHypervisorSettingsView(
   locale: Locale,
-  host: Pick<HostReport, 'whpx' | 'pending_hypervisor_boot' | 'hvci_enabled' | 'vbs_running'>,
+  host: Pick<HostReport, 'whpx' | 'pending_hypervisor_boot' | 'hypervisor_boot_launch' | 'hvci_enabled' | 'vbs_running'>,
   config: Pick<Config, 'enable_hypervisor_switch'>,
   hasBlockingWork: boolean,
 ): HypervisorSettingsView {
-  const tr = (k: I18nKey) => t(locale, k)
+  const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const supported = host.whpx !== 'unsupported'
   const gateEnabled = supported && Boolean(config.enable_hypervisor_switch)
   const pending = host.pending_hypervisor_boot === 'auto' || host.pending_hypervisor_boot === 'off'
     ? host.pending_hypervisor_boot
     : ''
+  // The persisted value only records what this app last wrote. A script, a
+  // command line or another tool can change hypervisorlaunchtype behind our
+  // back, so the record must never decide whether a hypervisor is running:
+  // runtime WHPX is the source of truth for the current state, and the record
+  // only explains a disagreement (for example VBS/HVCI keeping it loaded).
+  const bootLaunch = host.hypervisor_boot_launch === 'auto' || host.hypervisor_boot_launch === 'off'
+    ? host.hypervisor_boot_launch
+    : ''
+  const running = host.whpx === 'ready'
+  // The button follows what makes sense next rather than the raw record:
+  // nothing running -> only "enable" is actionable (a stale "auto" record must
+  // not offer "disable" again); running while the record says "off" (VBS/HVCI
+  // kept the hypervisor loaded) -> keep the reverse action so there is a way back.
+  const configuredOn = running && bootLaunch !== 'off'
   const isUndo = pending !== ''
-  const effectiveOn = pending === 'auto' ? true : pending === 'off' ? false : host.whpx === 'ready'
+  const effectiveOn = pending === 'auto' ? true : pending === 'off' ? false : configuredOn
   const targetEnable = !effectiveOn
 
   let badgeClass: HypervisorSettingsView['badgeClass'] = 'badge-warn'
@@ -75,14 +90,14 @@ export function buildHypervisorSettingsView(
     badgeClass = 'badge-accent'
     badgeKey = 'hypervisorBadgePendingOn'
     subKey = 'hypervisorSubPendingOn'
-  } else if (host.whpx === 'ready') {
+  } else if (running) {
     badgeClass = 'badge-ok'
     badgeKey = 'hypervisorBadgeActive'
-    subKey = 'hypervisorSubActive'
+    subKey = bootLaunch === 'off' ? 'hypervisorSubOffStillRunning' : 'hypervisorSubActive'
   } else if (host.whpx === 'hypervisor_off') {
     badgeClass = 'badge-warn'
     badgeKey = 'hypervisorBadgeOff'
-    subKey = 'hypervisorSubOff'
+    subKey = bootLaunch === 'auto' ? 'hypervisorSubOffRecordedOn' : 'hypervisorSubOff'
   } else if (host.whpx === 'missing') {
     badgeClass = 'badge-warn'
     badgeKey = 'whpxMissingShort'
@@ -96,7 +111,18 @@ export function buildHypervisorSettingsView(
       : 'hypervisorActionEnable'
   const actionVariant: 'primary' | 'secondary' = !isUndo && !effectiveOn ? 'primary' : 'secondary'
   const disableBlockedByVMs = !targetEnable && hasBlockingWork
-  const showHVCINotice = Boolean(host.hvci_enabled || host.vbs_running) && (pending === 'off' || host.whpx === 'ready')
+  const showHVCINotice = Boolean(host.hvci_enabled || host.vbs_running) && (pending === 'off' || running)
+
+  // Show both dimensions explicitly. They can legitimately disagree (VBS/HVCI
+  // keeps a hypervisor loaded while BCD says off) — exactly the case that used
+  // to leave the button stuck on "disable" with no way back.
+  const bootStale = (bootLaunch === 'auto' && !running) || (bootLaunch === 'off' && running)
+  const stateLine = bootLaunch === ''
+    ? ''
+    : tr(bootStale ? 'hypervisorStateLineStale' : 'hypervisorStateLine', {
+        boot: tr(bootLaunch === 'auto' ? 'hypervisorBadgeActive' : 'hypervisorBadgeOff'),
+        run: tr(running ? 'hypervisorBadgeActive' : 'hypervisorBadgeOff'),
+      })
 
   return {
     supported,
@@ -105,6 +131,7 @@ export function buildHypervisorSettingsView(
     badgeClass,
     badgeLabel: tr(badgeKey),
     subLabel: tr(subKey),
+    stateLine,
     actionLabel: tr(actionKey),
     actionVariant,
     targetEnable,

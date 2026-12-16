@@ -110,6 +110,9 @@ func (a *App) StartVM(driverID, name string) error {
 	if err != nil {
 		return err
 	}
+	if isWindowsVM(vm.Directory) {
+		return a.startWindowsVM(vm.Directory)
+	}
 	if vm.State == "suspended" {
 		return a.ResumeVM(vm.DriverID, vm.Name)
 	}

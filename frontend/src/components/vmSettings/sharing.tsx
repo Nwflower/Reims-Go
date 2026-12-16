@@ -1,7 +1,7 @@
 import * as Alert from '@radix-ui/react-alert-dialog'
 import { FolderPlus, Trash2 } from 'lucide-react'
 import React, { useEffect, useRef, useState } from 'react'
-import { I18nKey, parseAppError, t } from '../../i18n'
+import { I18nKey, isLinuxHost, parseAppError, t } from '../../i18n'
 import { DriveShareSettings, Locale, SharedFolderInfo, SharedFolderMode, SharedFolderSettings, VMDetail } from '../../types'
 import { Button, IconButton } from '../../ui/controls'
 import { Segmented, SetGroup, SetRow, SetValue, Switch } from '../../ui/settings'
@@ -169,7 +169,8 @@ export const DriveShareSection: React.FC<SectionProps<ReturnType<typeof useDrive
         )}
       {/* Drives are only worth choosing once sharing is on. */}
       {driveSettings?.enabled && driveSettings.drives.map((drive) => {
-        const title = `Windows (${drive.drive}:)`
+        const hostLabel = isLinuxHost() ? (locale === 'zh-CN' ? '宿主磁盘' : 'Host disk') : 'Windows'
+        const title = `${hostLabel} (${drive.drive}:)`
         return (
           <SetRow
             key={drive.drive}

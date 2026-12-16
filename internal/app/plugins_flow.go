@@ -633,7 +633,7 @@ func (a *App) ListPlugins() []plugin.PluginInfo {
 	infos := mgr.LocalizePluginInfos(reg.ListVisible())
 	active, _ := rt.ResolveActive(&cfg)
 	if active == nil {
-		return infos
+		return linuxizePluginInfos(infos)
 	}
 	caps := active.Manifest.EffectiveCapabilities()
 	locale := i18n.EffectiveLocale(cfg.Locale)
@@ -653,7 +653,7 @@ func (a *App) ListPlugins() []plugin.PluginInfo {
 			})
 		}
 	}
-	return infos
+	return linuxizePluginInfos(infos)
 }
 
 func (a *App) InstallPluginArchive(archivePath string) (*plugin.PluginInfo, error) {
@@ -667,7 +667,7 @@ func (a *App) InstallPluginArchive(archivePath string) (*plugin.PluginInfo, erro
 	if err == nil {
 		a.emitStateChanged()
 	}
-	return info, err
+	return linuxizeForHost(info), err
 }
 
 func (a *App) LinkPluginDev(dir string) (*plugin.PluginInfo, error) {
@@ -681,7 +681,7 @@ func (a *App) LinkPluginDev(dir string) (*plugin.PluginInfo, error) {
 	if err == nil {
 		a.emitStateChanged()
 	}
-	return info, err
+	return linuxizeForHost(info), err
 }
 
 func (a *App) EnablePlugin(id string, approveHighRisk bool) error {
@@ -1031,12 +1031,13 @@ func (a *App) BrowsePluginMarket(query, kind string, includeAlpha, forceRefresh 
 	if mgr != nil {
 		installed = mgr.Registry().List()
 	}
-	return a.getPluginMarket().Browse(context.Background(), installed, market.MarketBrowseOptions{
+	result := a.getPluginMarket().Browse(context.Background(), installed, market.MarketBrowseOptions{
 		Query:        query,
 		Kind:         kind,
 		IncludeAlpha: includeAlpha,
 		ForceRefresh: forceRefresh,
 	})
+	return linuxizeForHost(result)
 }
 
 // PeekPluginMarket returns the market from memory, disk cache or the embedded
@@ -1050,7 +1051,8 @@ func (a *App) PeekPluginMarket(query, kind string) market.MarketBrowseResult {
 	if mgr != nil {
 		installed = mgr.Registry().List()
 	}
-	return a.getPluginMarket().Peek(installed, market.MarketBrowseOptions{Query: query, Kind: kind, IncludeAlpha: true})
+	result := a.getPluginMarket().Peek(installed, market.MarketBrowseOptions{Query: query, Kind: kind, IncludeAlpha: true})
+	return linuxizeForHost(result)
 }
 
 // SuggestLanguagePack looks up the market once for a language pack matching
@@ -1151,7 +1153,7 @@ func (a *App) installMarketPlugin(pluginID, ver string, includeAlpha bool) (*plu
 	if err == nil {
 		a.emitStateChanged()
 	}
-	return info, err
+	return linuxizeForHost(info), err
 }
 
 type panelConfirmRequest struct {

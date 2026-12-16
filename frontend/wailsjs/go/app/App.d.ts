@@ -363,3 +363,33 @@ export function ValidateCreate(arg1:reims.CreateOpts):Promise<Array<reims.Valida
 export function ValidateSet(arg1:reims.SetOpts):Promise<Array<reims.ValidationIssue>>;
 
 export function WriteSSHConfig(arg1:string,arg2:string,arg3:string):Promise<string>;
+
+export function GetLinuxHostStatus():Promise<app.LinuxHostStatus>;
+
+export function RunLinuxDoctor():Promise<string>;
+
+export function ListApfsPartitions():Promise<Array<app.ApfsPartition>>;
+
+export function MountApfsPartition(arg1:string,arg2:string):Promise<app.ApfsMountResult>;
+
+export function UnmountApfsPartition(arg1:string):Promise<app.ApfsMountResult>;
+
+export function OpenApfsPartitionFolder(arg1:string):Promise<void>;
+
+export function BootApfsPartition(arg1:string,arg2:string,arg3:boolean):Promise<app.ApfsBootResult>;
+
+export function ListWindowsDisks():Promise<Array<app.WindowsDisk>>;
+
+export function BootWindowsDisk(arg1:string,arg2:string):Promise<app.WindowsBootResult>;
+
+export function ListWindowsImages():Promise<Array<app.WindowsImage>>;
+
+export function DownloadWindowsImage(arg1:string):Promise<string>;
+
+export function DeleteWindowsImage(arg1:string):Promise<void>;
+
+export function CreateWindowsVM(arg1:string,arg2:string,arg3:number,arg4:number,arg5:number):Promise<void>;
+
+export function EjectWindowsImage(arg1:string):Promise<void>;
+
+export function ListWindowsVMs():Promise<Array<app.WindowsVMInfo>>;

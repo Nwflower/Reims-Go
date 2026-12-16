@@ -15,9 +15,10 @@ import {
   WindowToggleMaximise as RawWindowToggleMaximise,
 } from '../wailsjs/runtime/runtime'
 import type {
-  ActiveThemePayload, AppState, AutoInstallerProviderView, AutoInstallStartRequest, AutoInstallStatus, CachedInstaller, CreatePlan, CreatePlanRequest, DataRootChoice, DiagnosticsExportResult, DriverSummary,
+  ActiveThemePayload, ApfsBootResult, ApfsMountResult, ApfsPartition, AppState, AutoInstallerProviderView, AutoInstallStartRequest, AutoInstallStatus, CachedInstaller, CreatePlan, CreatePlanRequest, DataRootChoice, DiagnosticsExportResult, DriverSummary,
   LogEntry, MarketBrowseResult, PluginInfo, PluginUIContributions, ProvisionRequest, RemoteRuntime,
   ScanReport, Task, VMActivityEvent, VMActivityQuery, VMAffinityStatus, VMAffinityUpdate, VMInfo, VMNetworkSettings, VMNetworkPlan,
+  WindowsBootResult, WindowsDisk, WindowsImage, WindowsVMInfo,
 } from './types'
 
 type AnyFn = (...args: never[]) => unknown
@@ -189,6 +190,19 @@ export const api = {
   GetAutoInstallDiagnosticSummary: boundGo.GetAutoInstallDiagnosticSummary as (pluginID: string, driverID: string, vmName: string) => Promise<Record<string, unknown>>,
   DownloadAutoInstallOCR: boundGo.DownloadAutoInstallOCR as (pluginID: string, customMirror: string) => Promise<Record<string, unknown>>,
   PrepareVMProvision: boundGo.PrepareVMProvision as (name: string, req: ProvisionRequest) => Promise<void>,
+  ListApfsPartitions: boundGo.ListApfsPartitions as () => Promise<ApfsPartition[] | null>,
+  MountApfsPartition: boundGo.MountApfsPartition as (partPath: string, fstype: string) => Promise<ApfsMountResult>,
+  UnmountApfsPartition: boundGo.UnmountApfsPartition as (partPath: string) => Promise<ApfsMountResult>,
+  OpenApfsPartitionFolder: boundGo.OpenApfsPartitionFolder as (partPath: string) => Promise<void>,
+  BootApfsPartition: boundGo.BootApfsPartition as (partPath: string, efiPath: string, attachEFI: boolean) => Promise<ApfsBootResult>,
+  ListWindowsDisks: boundGo.ListWindowsDisks as () => Promise<WindowsDisk[] | null>,
+  BootWindowsDisk: boundGo.BootWindowsDisk as (diskPath: string, systemPartition: string) => Promise<WindowsBootResult>,
+  ListWindowsImages: boundGo.ListWindowsImages as () => Promise<WindowsImage[] | null>,
+  DownloadWindowsImage: boundGo.DownloadWindowsImage as (id: string) => Promise<string>,
+  DeleteWindowsImage: boundGo.DeleteWindowsImage as (id: string) => Promise<void>,
+  CreateWindowsVM: boundGo.CreateWindowsVM as (name: string, imageID: string, cpus: number, memoryMiB: number, diskGB: number) => Promise<void>,
+  EjectWindowsImage: boundGo.EjectWindowsImage as (name: string) => Promise<void>,
+  ListWindowsVMs: boundGo.ListWindowsVMs as () => Promise<WindowsVMInfo[] | null>,
 }
 
 export interface ConfirmPrompt {

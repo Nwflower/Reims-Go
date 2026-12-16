@@ -31,7 +31,7 @@ func defAppWindow(ver string, cb HostCallbacks, desiredFn func(string, bool) boo
 			Publisher: "Reims-Go",
 			License:   "Apache-2.0",
 			Icon:      iconAppWindow,
-			Platforms: []string{"windows-x64"},
+			Platforms: []string{"windows-x64", "linux-x64"},
 			Requires: []plugin.ServiceRequirement{
 				{Service: ServiceGuestToolsTransport, Version: "^1.0.0"},
 				{Service: ServiceComputerUse, Version: "^1.0.0"},
@@ -44,7 +44,8 @@ func defAppWindow(ver string, cb HostCallbacks, desiredFn func(string, bool) boo
 		Activate: func(_ context.Context, sc *plugin.Scope) error {
 			// The CLI uses this definition to manage plugin state. Only the
 			// supported desktop host can expose the native window command.
-			if cb.OpenAppWindow == nil || runtime.GOOS != "windows" || runtime.GOARCH != "amd64" {
+			supportedHost := (runtime.GOOS == "windows" || runtime.GOOS == "linux") && runtime.GOARCH == "amd64"
+			if cb.OpenAppWindow == nil || !supportedHost {
 				return nil
 			}
 			rawTools, _ := sc.Lookup(ServiceGuestToolsTransport)

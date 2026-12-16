@@ -22,7 +22,7 @@ func (a *App) openAppWindow(command context.Context, sessions *appwindow.Session
 	coded := func(code, key string, cause error) error {
 		return i18n.NewCodedError(locale, code, key, i18n.Vars{"name": name}, cause)
 	}
-	if runtime.GOOS != "windows" {
+	if runtime.GOOS != "windows" && runtime.GOOS != "linux" {
 		return coded("E_APP_WINDOW_UNAVAILABLE", "err.app_window_unavailable", nil)
 	}
 	vm, ok := a.polledVMForDriver(driver.BuiltinReimsMacOSDriverID, name)

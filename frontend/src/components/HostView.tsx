@@ -24,6 +24,7 @@ import { AppState, Locale, StorageBreakdown, Task } from '../types'
 import { Button, IconButton } from '../ui/controls'
 import { api } from '../wails'
 import { HypervisorConfirmModal } from './appSettings/HypervisorSettingsSection'
+import { LinuxHostSection } from './LinuxHostSection'
 import { formatQemuVersion, RuntimeOnline } from './RuntimeOnline'
 
 interface Props {
@@ -158,7 +159,7 @@ export const HostView: React.FC<Props> = ({
     advices.push({
       id: 'whpx',
       icon: 'shield',
-      title: `${tr(nativeHost ? 'appleVirtualizationTitle' : 'whpxTitle')}：${virtualization.short}`,
+      title: `${host.os === 'linux' ? 'KVM' : tr(nativeHost ? 'appleVirtualizationTitle' : 'whpxTitle')}：${virtualization.short}`,
       desc: virtualization.hint || tr('hostNeedsAction'),
       actionLabel: virtualization.canEnable ? tr('enableWHPX') : undefined,
       busy: enabling,
@@ -191,7 +192,7 @@ export const HostView: React.FC<Props> = ({
   const checks: EnvCheckItem[] = [
     {
       id: 'virt',
-      label: tr(nativeHost ? 'appleVirtualizationTitle' : 'whpxTitle'),
+      label: host.os === 'linux' ? 'KVM' : tr(nativeHost ? 'appleVirtualizationTitle' : 'whpxTitle'),
       value: virtualization.short,
       ok: virtualization.tone === 'ok',
     },
@@ -339,6 +340,8 @@ export const HostView: React.FC<Props> = ({
           </Button>
         </div>
       </header>
+
+      <LinuxHostSection locale={locale} onError={onError} />
 
       {advices.length > 0 && (
         <section className="section">

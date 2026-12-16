@@ -1,5 +1,237 @@
 export namespace app {
-	
+
+	export class ApfsPartition {
+	    name: string;
+	    path: string;
+	    size: string;
+	    fstype: string;
+	    label: string;
+	    mountpoint: string;
+	    model: string;
+	    is_apfs: boolean;
+	    is_efi: boolean;
+	    mounted_by_gui: boolean;
+	    has_opencore: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new ApfsPartition(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.path = source["path"];
+	        this.size = source["size"];
+	        this.fstype = source["fstype"];
+	        this.label = source["label"];
+	        this.mountpoint = source["mountpoint"];
+	        this.model = source["model"];
+	        this.is_apfs = source["is_apfs"];
+	        this.is_efi = source["is_efi"];
+	        this.mounted_by_gui = source["mounted_by_gui"];
+	        this.has_opencore = source["has_opencore"];
+	    }
+	}
+
+	export class ApfsMountResult {
+	    ok: boolean;
+	    message: string;
+	    mountpoint: string;
+	    partition: string;
+
+	    static createFrom(source: any = {}) {
+	        return new ApfsMountResult(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.message = source["message"];
+	        this.mountpoint = source["mountpoint"];
+	        this.partition = source["partition"];
+	    }
+	}
+
+	export class ApfsBootResult {
+	    ok: boolean;
+	    message: string;
+	    partition: string;
+	    log?: string;
+	    pidfile?: string;
+	    pid?: number;
+
+	    static createFrom(source: any = {}) {
+	        return new ApfsBootResult(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.message = source["message"];
+	        this.partition = source["partition"];
+	        this.log = source["log"];
+	        this.pidfile = source["pidfile"];
+	        this.pid = source["pid"];
+	    }
+	}
+
+	export class WindowsDisk {
+	    name: string;
+	    path: string;
+	    size: string;
+	    model: string;
+	    disk_uuid?: string;
+	    system_partition: string;
+	    system_partuuid?: string;
+	    system_label: string;
+	    system_size: string;
+	    system_mountpoint: string;
+	    efi_partition: string;
+	    efi_label: string;
+	    has_efi: boolean;
+	    host_disk: boolean;
+	    can_boot: boolean;
+	    readable: boolean;
+	    writable: boolean;
+	    reason?: string;
+	    partitions?: string[];
+
+	    static createFrom(source: any = {}) {
+	        return new WindowsDisk(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.path = source["path"];
+	        this.size = source["size"];
+	        this.model = source["model"];
+	        this.disk_uuid = source["disk_uuid"];
+	        this.system_partition = source["system_partition"];
+	        this.system_partuuid = source["system_partuuid"];
+	        this.system_label = source["system_label"];
+	        this.system_size = source["system_size"];
+	        this.system_mountpoint = source["system_mountpoint"];
+	        this.efi_partition = source["efi_partition"];
+	        this.efi_label = source["efi_label"];
+	        this.has_efi = source["has_efi"];
+	        this.host_disk = source["host_disk"];
+	        this.can_boot = source["can_boot"];
+	        this.readable = source["readable"];
+	        this.writable = source["writable"];
+	        this.reason = source["reason"];
+	        this.partitions = source["partitions"];
+	    }
+	}
+
+	export class WindowsImage {
+	    id: string;
+	    name: string;
+	    version: string;
+	    arch: string;
+	    language: string;
+	    filename: string;
+	    size: string;
+	    url?: string;
+	    cached: boolean;
+	    path?: string;
+
+	    static createFrom(source: any = {}) {
+	        return new WindowsImage(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.version = source["version"];
+	        this.arch = source["arch"];
+	        this.language = source["language"];
+	        this.filename = source["filename"];
+	        this.size = source["size"];
+	        this.url = source["url"];
+	        this.cached = source["cached"];
+	        this.path = source["path"];
+	    }
+	}
+
+	export class WindowsVMInfo {
+	    name: string;
+	    image: string;
+	    installed: boolean;
+	    cpus: number;
+	    memory_mib: number;
+	    disk_gib: number;
+
+	    static createFrom(source: any = {}) {
+	        return new WindowsVMInfo(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.image = source["image"];
+	        this.installed = source["installed"];
+	        this.cpus = source["cpus"];
+	        this.memory_mib = source["memory_mib"];
+	        this.disk_gib = source["disk_gib"];
+	    }
+	}
+
+	export class WindowsBootResult {
+	    ok: boolean;
+	    message: string;
+	    disk: string;
+	    partition?: string;
+	    log?: string;
+	    pidfile?: string;
+	    pid?: number;
+
+	    static createFrom(source: any = {}) {
+	        return new WindowsBootResult(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.message = source["message"];
+	        this.disk = source["disk"];
+	        this.partition = source["partition"];
+	        this.log = source["log"];
+	        this.pidfile = source["pidfile"];
+	        this.pid = source["pid"];
+	    }
+	}
+
+	export class LinuxHostStatus {
+	    is_linux: boolean;
+	    kvm: boolean;
+	    udmabuf: boolean;
+	    tun: boolean;
+	    max_map_count: number;
+	    vulkan_icds: string[];
+	    reims_ctl_path: string;
+	    qemu_path: string;
+	    doctor_available: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new LinuxHostStatus(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.is_linux = source["is_linux"];
+	        this.kvm = source["kvm"];
+	        this.udmabuf = source["udmabuf"];
+	        this.tun = source["tun"];
+	        this.max_map_count = source["max_map_count"];
+	        this.vulkan_icds = source["vulkan_icds"];
+	        this.reims_ctl_path = source["reims_ctl_path"];
+	        this.qemu_path = source["qemu_path"];
+	        this.doctor_available = source["doctor_available"];
+	    }
+	}
+
 	export class AgentSessionView {
 	    vm_key: string;
 	    driver_id: string;
@@ -841,6 +1073,7 @@ export namespace app {
 		}
 	}
 	export class VMNetworkPlan {
+	    host_os: string;
 	    npcap_installed: boolean;
 	    running_vms: string[];
 	
@@ -850,6 +1083,7 @@ export namespace app {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.host_os = source["host_os"];
 	        this.npcap_installed = source["npcap_installed"];
 	        this.running_vms = source["running_vms"];
 	    }

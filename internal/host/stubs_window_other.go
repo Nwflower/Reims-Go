@@ -35,18 +35,8 @@ func MoveProcessTreeWindowToDisplay(pids []uint32, displayName string, borderles
 func ForegroundPID() uint32 { return 0 }
 
 // FocusProcessTreeWindow is not implemented off Windows.
-func FocusProcessTreeWindow([]uint32) bool { return false }
-
 // ForegroundInPIDs is not implemented off Windows and always reports false.
 func ForegroundInPIDs([]uint32) bool { return false }
-
-// IsProcessTreeWindowFullscreen is not implemented off Windows.
-func IsProcessTreeWindowFullscreen([]uint32) bool { return false }
-
-// ToggleProcessTreeWindowFullscreen is not implemented off Windows.
-func ToggleProcessTreeWindowFullscreen([]uint32) (bool, error) {
-	return false, errors.New("toggling a VM window's full screen mode is only supported on Windows")
-}
 
 type fullscreenHotkeyHook struct{}
 

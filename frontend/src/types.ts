@@ -33,6 +33,15 @@ export type Optimization = Model<host.Optimization> & {
   status: OptimizationStatus
 }
 
+export type LinuxHostStatus = Model<app.LinuxHostStatus>
+export type ApfsPartition = Model<app.ApfsPartition>
+export type ApfsMountResult = Model<app.ApfsMountResult>
+export type ApfsBootResult = Model<app.ApfsBootResult>
+export type WindowsDisk = Model<app.WindowsDisk>
+export type WindowsBootResult = Model<app.WindowsBootResult>
+export type WindowsImage = Model<app.WindowsImage>
+export type WindowsVMInfo = Model<app.WindowsVMInfo>
+
 export type HostReport = Omit<Model<host.Report>, 'gpus' | 'recommended_gpu'> & {
   whpx: 'ready' | 'hypervisor_off' | 'no_hypervisor' | 'missing' | 'unsupported'
   pending_hypervisor_boot?: 'auto' | 'off' | ''

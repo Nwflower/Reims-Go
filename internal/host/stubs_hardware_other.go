@@ -3,7 +3,6 @@
 package host
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -12,11 +11,22 @@ import (
 	"github.com/Nwflower/reims-go/internal/i18n"
 )
 
-// Inspect returns basic host facts on non-Windows dev machines (e.g., macOS).
+// Inspect returns basic host facts on non-Windows machines.
+// On Linux the KVM device stands in for the Windows WHPX readiness flag so the
+// frontend's host-readiness check reflects the actual acceleration available
+// to the reims-vgpu/QEMU runtime.
 func Inspect(dataRoot string) Report {
 	displays := probeDisplays()
 	primary := PrimaryDisplayOf(displays)
 	presets, rec := RecommendDisplayPresets(primary)
+	hypervisor := WHPXUnsupported
+	if runtime.GOOS == "linux" {
+		if st, err := os.Stat("/dev/kvm"); err == nil && (st.Mode()&os.ModeCharDevice) != 0 {
+			hypervisor = WHPXReady
+		} else {
+			hypervisor = WHPXNoHypervisor
+		}
+	}
 	report := Report{
 		OS:                    runtime.GOOS,
 		Arch:                  runtime.GOARCH,
@@ -25,7 +35,7 @@ func Inspect(dataRoot string) Report {
 		DataRoot:              dataRoot,
 		Timezone:              DetectHostTimezone(),
 		DeepBackingChains:     InspectVMDiskChains(dataRoot),
-		WHPX:                  WHPXUnsupported,
+		WHPX:                  hypervisor,
 		Displays:              displays,
 		PrimaryDisplay:        primary,
 		RecommendedResolution: rec,
@@ -34,24 +44,24 @@ func Inspect(dataRoot string) Report {
 		Audio:                 ProbeAudio(),
 	}
 	inspectPlatformResources(&report)
+	if runtime.GOOS == "linux" {
+		report.GPUs = linuxProbeVulkanGPUs()
+		if len(report.GPUs) > 0 {
+			best := report.GPUs[0]
+			report.RecommendedGPU = &best
+		}
+	}
 	return report
 }
 
 func ConfigureVulkanDrivers() {}
 
-// ProbeVulkanGPUs returns no adapters on hosts without Windows Vulkan probing.
-func ProbeVulkanGPUs() []GPUInfo { return nil }
-
-func SetProcessAffinityMask(pid uint32, mask uint64) error {
-	return fmt.Errorf("process CPU affinity is only supported on Windows (current OS: %s)", runtime.GOOS)
-}
-
-func GetProcessAffinityMask(pid uint32) (uint64, uint64, error) {
-	return 0, 0, fmt.Errorf("process CPU affinity is only supported on Windows (current OS: %s)", runtime.GOOS)
-}
-
-func DisableProcessPowerThrottling(pid uint32) error {
-	return fmt.Errorf("process power throttling control is only supported on Windows (current OS: %s)", runtime.GOOS)
+// ProbeVulkanGPUs returns no adapters on hosts without Vulkan probing.
+func ProbeVulkanGPUs() []GPUInfo {
+	if runtime.GOOS == "linux" {
+		return linuxProbeVulkanGPUs()
+	}
+	return nil
 }
 
 // ProbeAudio returns a non-Windows stub audio report for dev/test hosts.
@@ -63,8 +73,14 @@ func ProbeAudio() AudioInfo {
 	return AudioInfo{OutputCount: 1, InputCount: 1, DefaultBackend: def}
 }
 
-// FreeDiskBytesAt returns (0, false) on non-Windows stubs.
-func FreeDiskBytesAt(_ string) (uint64, bool) { return 0, false }
+// FreeDiskBytesAt reports free bytes for the volume holding path.
+func FreeDiskBytesAt(path string) (uint64, bool) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(path, &st); err != nil {
+		return 0, false
+	}
+	return uint64(st.Bavail) * uint64(st.Bsize), true
+}
 
 // CommitAvailGB is unknown on dev/preview hosts.
 func CommitAvailGB() (float64, bool) { return 0, false }
@@ -72,10 +88,6 @@ func CommitAvailGB() (float64, bool) { return 0, false }
 func probeHostMemorySpec() *HostMemorySpec { return nil }
 
 func CheckMissingLocaleFontsForUI(targetLocale string, uiLocale i18n.Locale) string { return "" }
-
-func SampleProcessStats(pid int) (ProcessSample, error) {
-	return ProcessSample{}, fmt.Errorf("process stats sampling is only supported on Windows")
-}
 
 func fileActualSize(_ string, fallback uint64) uint64 { return fallback }
 

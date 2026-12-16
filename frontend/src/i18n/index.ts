@@ -250,7 +250,61 @@ export function getLocaleOptions(
   return out
 }
 
-export function t(locale: Locale, key: I18nKey, vars?: ICUVars): string {
+let activeHostOS = ''
+
+/** Set once from AppState.host.os so Windows-only wording can be adapted at runtime. */
+export function setHostPlatform(os: string | undefined): void {
+  activeHostOS = (os || '').toLowerCase()
+}
+
+export function isLinuxHost(): boolean {
+  return activeHostOS === 'linux'
+}
+
+const ZH_HOST_SWAPS: ReadonlyArray<readonly [string, string]> = [
+  ['Windows 虚拟机监控程序平台', 'KVM'],
+  ['Windows Hypervisor Platform', 'KVM'],
+  ['Windows Hypervisor', 'KVM'],
+  ['Windows Defender', '系统实时防护'],
+  ['Windows 安全中心', '系统安全设置'],
+  ['Windows 10', 'Linux 宿主机'],
+  ['Windows 11', 'Linux 宿主机'],
+  ['Hyper-V', 'KVM'],
+  ['WHPX', 'KVM'],
+  ['Npcap', '内核网桥'],
+  ['UAC', '管理员授权'],
+  ['Win 键', 'Super 键'],
+  ['重启 Windows', '重启宿主机'],
+  ['Windows', 'Linux'],
+]
+
+const EN_HOST_SWAPS: ReadonlyArray<readonly [string, string]> = [
+  ['Windows Hypervisor Platform', 'KVM'],
+  ['Windows Defender', 'system real-time protection'],
+  ['Windows Security', 'system security settings'],
+  ['Windows 10', 'Linux host'],
+  ['Windows 11', 'Linux host'],
+  ['Hyper-V', 'KVM'],
+  ['WHPX', 'KVM'],
+  ['Npcap', 'kernel bridge'],
+  ['UAC', 'administrator approval'],
+  ['Windows key', 'Super key'],
+  ['restart Windows', 'restart the host'],
+  ['reboot Windows', 'reboot the host'],
+  ['Windows', 'Linux'],
+]
+
+function adaptHostText(text: string, locale: Locale): string {
+  if (activeHostOS !== 'linux' || !text) return text
+  const swaps = isZhLocale(locale) ? ZH_HOST_SWAPS : EN_HOST_SWAPS
+  let out = text
+  for (const [from, to] of swaps) {
+    out = out.split(from).join(to)
+  }
+  return out
+}
+
+function tRaw(locale: Locale, key: I18nKey, vars?: ICUVars): string {
   const chain = buildFallbackChain(locale)
   const hasVars = Boolean(vars && Object.keys(vars).length > 0)
 
@@ -279,6 +333,10 @@ export function t(locale: Locale, key: I18nKey, vars?: ICUVars): string {
     }
   }
   return key
+}
+
+export function t(locale: Locale, key: I18nKey, vars?: ICUVars): string {
+  return adaptHostText(tRaw(locale, key, vars), locale)
 }
 
 /** Looks up a message in a specific plugin's private namespace (`plugin:<id>:<key>`). */

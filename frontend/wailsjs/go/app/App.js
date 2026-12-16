@@ -701,3 +701,63 @@ export function ValidateSet(arg1) {
 export function WriteSSHConfig(arg1, arg2, arg3) {
   return window['go']['app']['App']['WriteSSHConfig'](arg1, arg2, arg3);
 }
+
+export function GetLinuxHostStatus() {
+  return window['go']['app']['App']['GetLinuxHostStatus']();
+}
+
+export function RunLinuxDoctor() {
+  return window['go']['app']['App']['RunLinuxDoctor']();
+}
+
+export function ListApfsPartitions() {
+  return window['go']['app']['App']['ListApfsPartitions']();
+}
+
+export function MountApfsPartition(arg1, arg2) {
+  return window['go']['app']['App']['MountApfsPartition'](arg1, arg2);
+}
+
+export function UnmountApfsPartition(arg1) {
+  return window['go']['app']['App']['UnmountApfsPartition'](arg1);
+}
+
+export function OpenApfsPartitionFolder(arg1) {
+  return window['go']['app']['App']['OpenApfsPartitionFolder'](arg1);
+}
+
+export function BootApfsPartition(arg1, arg2, arg3) {
+  return window['go']['app']['App']['BootApfsPartition'](arg1, arg2, arg3);
+}
+
+export function ListWindowsDisks() {
+  return window['go']['app']['App']['ListWindowsDisks']();
+}
+
+export function BootWindowsDisk(arg1, arg2) {
+  return window['go']['app']['App']['BootWindowsDisk'](arg1, arg2);
+}
+
+export function ListWindowsImages() {
+  return window['go']['app']['App']['ListWindowsImages']();
+}
+
+export function DownloadWindowsImage(arg1) {
+  return window['go']['app']['App']['DownloadWindowsImage'](arg1);
+}
+
+export function DeleteWindowsImage(arg1) {
+  return window['go']['app']['App']['DeleteWindowsImage'](arg1);
+}
+
+export function CreateWindowsVM(arg1, arg2, arg3, arg4, arg5) {
+  return window['go']['app']['App']['CreateWindowsVM'](arg1, arg2, arg3, arg4, arg5);
+}
+
+export function EjectWindowsImage(arg1) {
+  return window['go']['app']['App']['EjectWindowsImage'](arg1);
+}
+
+export function ListWindowsVMs() {
+  return window['go']['app']['App']['ListWindowsVMs']();
+}

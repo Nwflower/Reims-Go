@@ -3,6 +3,7 @@ package ocr
 import (
 	"context"
 	"image"
+	goruntime "runtime"
 	"strings"
 )
 
@@ -100,6 +101,9 @@ func LanguageListSupports(available []string, targetPrefix string) (string, bool
 
 // Probe inspects Windows.Media.Ocr and any installed RapidOCR ONNX bundle in dataDir.
 func Probe(guestLang, dataDir, preferredBackend string) ProbeReport {
+	if goruntime.GOOS == "linux" {
+		return probeTesseract(guestLang, preferredBackend)
+	}
 	req := RequiredLangPrefix(guestLang)
 	langs, maxDim, winErr := ListWinOCRLanguages()
 	winOK := winErr == nil && len(langs) > 0
@@ -156,6 +160,14 @@ var (
 
 // Open selects and initializes the best available local OCR engine for guestLang.
 func Open(guestLang, dataDir, preferredBackend string) (Engine, ProbeReport, error) {
+	if goruntime.GOOS == "linux" {
+		rep := probeTesseract(guestLang, preferredBackend)
+		if rep.ActiveBackend != "tesseract" {
+			return nil, rep, ErrLanguagePackMissing{Required: rep.RequiredLanguage, Available: rep.WinOCRLanguages}
+		}
+		eng, err := openTesseractEngine(guestLang)
+		return eng, rep, err
+	}
 	rep := Probe(guestLang, dataDir, preferredBackend)
 	switch rep.ActiveBackend {
 	case "winocr":

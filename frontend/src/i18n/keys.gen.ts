@@ -1127,6 +1127,8 @@ export type I18nKey =
   | "shutdownMode"
   | "sidebarHost"
   | "sidebarInstallers"
+  | "sidebarApfs"
+  | "sidebarWindows"
   | "sidebarItemAria"
   | "sidebarLabel"
   | "sidebarPlugins"

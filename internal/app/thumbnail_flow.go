@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/appwindow"
 	"github.com/Nwflower/reims-go/internal/atomicfile"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/guesttools"
@@ -129,6 +130,12 @@ func (a *App) FocusVMWindow(driverID, name string) error {
 	if len(pids) == 0 {
 		return fmt.Errorf("VM %s is not running", name)
 	}
+	// On Linux the VM display is rendered inside the main application window
+	// (QEMU runs with -display none and has no window of its own), so focusing
+	// the Wails window is what "locate the VM window" means.
+	if a.focusAppWindow() {
+		return nil
+	}
 	if !host.FocusProcessTreeWindow(pids) {
 		return fmt.Errorf("could not locate display window for %s", name)
 	}
@@ -191,6 +198,20 @@ func (a *App) ToggleVMFullscreen(driverID, name string) (bool, error) {
 	if len(pids) == 0 {
 		return false, i18n.NewCodedError(loc, "E_VM_NOT_RUNNING", "err.vm_not_running", vars, nil)
 	}
+	// On Linux the VM display is rendered inside the main application window
+	// (QEMU runs with -display none and has no window of its own), so toggling
+	// the Wails window is what the user expects from "full screen".
+	if state, handled := a.toggleAppWindowFullscreen(); handled {
+		a.emitVMLogForDriver(vm.DriverID, name, fmt.Sprintf("VM window full screen: %t", state))
+		a.emitStateChanged()
+		return state, nil
+	}
+	if state, found, viewErr := appwindow.ToggleViewerFullscreen(name); found && viewErr == nil {
+		a.emitVMLogForDriver(vm.DriverID, name, fmt.Sprintf("VM window full screen: %t", state))
+		a.emitStateChanged()
+		return state, nil
+	}
+
 	fullscreen, err := host.ToggleProcessTreeWindowFullscreen(pids)
 	if errors.Is(err, host.ErrDisplayWindowNotFound) {
 		return false, i18n.NewCodedError(loc, "E_VM_WINDOW_NOT_FOUND", "err.vm_window_not_found", vars, err)

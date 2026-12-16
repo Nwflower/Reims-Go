@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"path/filepath"
+	goruntime "runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -345,6 +346,7 @@ type networkControlClient interface {
 }
 
 type VMNetworkPlan struct {
+	HostOS         string   `json:"host_os"`
 	NpcapInstalled bool     `json:"npcap_installed"`
 	RunningVMs     []string `json:"running_vms"`
 }
@@ -432,6 +434,7 @@ func (a *App) GetVMNetworkPlan(name, mode, uplink string) (result VMNetworkPlan,
 	if err != nil {
 		return result, err
 	}
+	result.HostOS = goruntime.GOOS
 	result.NpcapInstalled = packetbridge.Available() == nil
 	result.RunningVMs = []string{}
 	if !result.NpcapInstalled {

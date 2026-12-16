@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"time"
@@ -219,6 +220,12 @@ func (a *App) CheckAppUpdate(force bool) (version.UpdateInfo, error) {
 		ch = version.NormalizeChannel(a.cfg.AppUpdateChannel)
 	}
 	a.mu.Unlock()
+
+	// On Linux the GUI is installed as a distribution package; the Windows
+	// self-updater cannot replace it and must not surface an update banner.
+	if goruntime.GOOS != "windows" {
+		return version.UpdateInfo{Current: version.Version, Channel: ch}, nil
+	}
 
 	if !force {
 		appUpdateCache.Lock()

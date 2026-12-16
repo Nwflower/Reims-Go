@@ -2,12 +2,14 @@ import React, { Suspense, lazy, useRef, useState } from 'react'
 import { CreatingVMView } from './CreatingVMView'
 import {
   ABOUT_ID,
+  APFS_ID,
   HOST_ID,
   INSTALLERS_ID,
   OVERVIEW_ID,
   PLUGINS_ID,
   SETTINGS_ID,
   TROUBLESHOOT_ID,
+  WINDOWS_ID,
 } from './Sidebar'
 import { VMOverviewPage } from './VMOverviewPage'
 import { VMPage } from './VMPage'
@@ -38,6 +40,8 @@ import { api } from '../wails'
 const HostView = lazy(() => import('./HostView').then((m) => ({ default: m.HostView })))
 const TroubleshootPage = lazy(() => import('./TroubleshootPage').then((m) => ({ default: m.TroubleshootPage })))
 const ImagesPage = lazy(() => import('./ImagesPage').then((m) => ({ default: m.ImagesPage })))
+const ApfsPage = lazy(() => import('./ApfsPage').then((m) => ({ default: m.ApfsPage })))
+const WindowsPage = lazy(() => import('./WindowsPage').then((m) => ({ default: m.WindowsPage })))
 const PluginsPage = lazy(() => import('./PluginsPage').then((m) => ({ default: m.PluginsPage })))
 const AppSettingsPage = lazy(() => import('./AppSettingsPage').then((m) => ({ default: m.AppSettingsPage })))
 const AboutPage = lazy(() => import('./AboutPage').then((m) => ({ default: m.AboutPage })))
@@ -187,6 +191,18 @@ export const AppMainView: React.FC<AppMainViewProps> = (props) => {
               {activePluginRoute.location === 'vm.tab' && renderVMTabs()}
               {renderPluginView(activePluginRoute, activePluginView)}
             </>
+          ) : selected === APFS_ID ? (
+            <ApfsPage
+              locale={locale}
+              onError={onError}
+              onToast={(title) => onToast({ kind: 'ok', title })}
+            />
+          ) : selected === WINDOWS_ID ? (
+            <WindowsPage
+              locale={locale}
+              onError={onError}
+              onToast={(title) => onToast({ kind: 'ok', title })}
+            />
           ) : selected === INSTALLERS_ID ? (
             <ImagesPage
               locale={locale}

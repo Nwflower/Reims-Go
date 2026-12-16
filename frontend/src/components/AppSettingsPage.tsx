@@ -303,15 +303,17 @@ export const AppSettingsPage: React.FC<Props> = ({
             </div>
           </section>
 
-          <HypervisorSettingsSection
-            state={state}
-            locale={locale}
-            tasks={tasks}
-            onOpenHost={onOpenHost}
-            onRefresh={onRefresh}
-            onToast={onToast}
-            onError={onError}
-          />
+          {host.os === 'windows' && (
+            <HypervisorSettingsSection
+              state={state}
+              locale={locale}
+              tasks={tasks}
+              onOpenHost={onOpenHost}
+              onRefresh={onRefresh}
+              onToast={onToast}
+              onError={onError}
+            />
+          )}
 
           {pluginViews.length > 0 && (
             <section className="section">

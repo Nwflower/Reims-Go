@@ -27,7 +27,6 @@ type fullscreenHotkeyVM struct {
 
 type fullscreenHotkeyTargetCache struct {
 	root      string
-	legacy    bool
 	supported map[fullscreenHotkeyVM]bool
 }
 
@@ -38,7 +37,7 @@ func (a *App) GetFullscreenHotkey() FullscreenHotkeyStatus {
 		Enabled:       a.cfg.FullscreenHotkeyEnabled,
 		Hotkey:        effectiveFullscreenHotkey(a.cfg.FullscreenHotkey),
 		DefaultHotkey: host.DefaultFullscreenHotkey,
-		HookActive:    a.fullscreenHotkey.HookActive(),
+		HookActive:    a.display.fullscreenHotkey.HookActive(),
 	}
 }
 
@@ -74,11 +73,11 @@ func effectiveFullscreenHotkey(raw string) string {
 }
 
 func (a *App) syncFullscreenHotkeyTargets() {
-	a.fullscreenSyncMu.Lock()
-	defer a.fullscreenSyncMu.Unlock()
+	a.display.fullscreenSyncMu.Lock()
+	defer a.display.fullscreenSyncMu.Unlock()
 	a.mu.Lock()
 	enabled, raw, root := a.cfg.FullscreenHotkeyEnabled, a.cfg.FullscreenHotkey, a.cfg.DataRoot
-	vms, legacy := a.lastVMs, a.lifecycleSvc == nil
+	vms := a.vm.lastVMs
 	a.mu.Unlock()
 	hotkey, _, err := host.ParseFullscreenHotkey(raw)
 	if err != nil {
@@ -87,21 +86,21 @@ func (a *App) syncFullscreenHotkeyTargets() {
 	var targets []host.IMETarget
 	var cache fullscreenHotkeyTargetCache
 	if enabled {
-		cache = a.fullscreenTargets
-		if cache.root != root || cache.legacy != legacy {
-			cache = fullscreenHotkeyTargetCache{root: root, legacy: legacy}
+		cache = a.display.fullscreenTargets
+		if cache.root != root {
+			cache = fullscreenHotkeyTargetCache{root: root}
 		}
-		targets, cache.supported = a.fullscreenHotkeyTargets(vms, legacy, cache.supported)
+		targets, cache.supported = a.fullscreenHotkeyTargets(vms, cache.supported)
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.cfg.DataRoot == root && a.cfg.FullscreenHotkeyEnabled == enabled && a.cfg.FullscreenHotkey == raw {
-		a.fullscreenTargets = cache
-		a.fullscreenHotkey.Sync(enabled, hotkey, targets, a.onFullscreenHotkey)
+		a.display.fullscreenTargets = cache
+		a.display.fullscreenHotkey.Sync(enabled, hotkey, targets, a.onFullscreenHotkey)
 	}
 }
 
-func (a *App) fullscreenHotkeyTargets(vms []driver.VMListItem, legacy bool, cached map[fullscreenHotkeyVM]bool) ([]host.IMETarget, map[fullscreenHotkeyVM]bool) {
+func (a *App) fullscreenHotkeyTargets(vms []driver.VMListItem, cached map[fullscreenHotkeyVM]bool) ([]host.IMETarget, map[fullscreenHotkeyVM]bool) {
 	var targets []host.IMETarget
 	support := make(map[fullscreenHotkeyVM]bool, len(cached))
 	for _, vm := range vms {
@@ -113,7 +112,7 @@ func (a *App) fullscreenHotkeyTargets(vms []driver.VMListItem, legacy bool, cach
 		key := fullscreenHotkeyVM{driverID: vm.DriverID, target: target}
 		supported, known := cached[key]
 		if !known {
-			supported, known = a.fullscreenHotkeySupported(vm, legacy)
+			supported, known = a.fullscreenHotkeySupported(vm)
 			if !known {
 				continue
 			}
@@ -126,23 +125,19 @@ func (a *App) fullscreenHotkeyTargets(vms []driver.VMListItem, legacy bool, cach
 	return targets, support
 }
 
-func (a *App) fullscreenHotkeySupported(vm driver.VMListItem, legacy bool) (supported, known bool) {
+func (a *App) fullscreenHotkeySupported(vm driver.VMListItem) (supported, known bool) {
 	// Only cache running details so a lookup that races startup can be retried.
-	if legacy {
-		detail, err := a.GetVMDetail(vm.Name)
-		return detail.Graphics != "vmware-svga", err == nil && detail.State == "running"
-	}
 	detail, err := a.resolveVMInfo(vm.DriverID, vm.Name)
 	return detail.DriverData["graphics"] != "vmware-svga", err == nil && detail.State == "running"
 }
 
 func (a *App) onFullscreenHotkey(target host.IMETarget, hwnd uintptr) {
 	a.mu.Lock()
-	if a.inputShuttingDown || !a.cfg.FullscreenHotkeyEnabled {
+	if a.display.inputShuttingDown || !a.cfg.FullscreenHotkeyEnabled {
 		a.mu.Unlock()
 		return
 	}
-	for _, vm := range a.lastVMs {
+	for _, vm := range a.vm.lastVMs {
 		if vm.Name != target.VMName || vm.Dir != target.VMDir || vm.RunningPID() == 0 || vm.RunningPID() != int(target.PID) {
 			continue
 		}

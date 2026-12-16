@@ -17,6 +17,15 @@ import (
 
 const MaxFrameBytes = 8 << 20
 
+var (
+	// ErrHostShuttingDown is returned to control clients when the host has begun
+	// draining or shutting down and no longer accepts new requests.
+	ErrHostShuttingDown = errors.New("host_shutting_down")
+	// ErrHostNotReady is returned while the host is reloading plugins or has no
+	// active plugin runtime ready to serve the request.
+	ErrHostNotReady = errors.New("not_ready")
+)
+
 // HostPluginID and ChannelAutoInstall identify the internal desktop-host
 // control channel used by CLI subcommands (such as `vm autoinstall status`,
 // `resume`, `stop`, and `diagnostic`) to operate on the running desktop app's
@@ -119,13 +128,24 @@ type Target struct {
 	Channel  string
 }
 
-// Options configures a control server. OnSessionEnd runs once per connection
-// after its last in-flight call returns, with the channels it reached.
+// Options configures a control server.
+//   - InitialGeneration stamps the initial host generation on newly accepted
+//     connections atomically inside accept registration (updated via SetGeneration).
+//   - OnSessionStart runs once per accepted connection before serveConn begins.
+//   - OnSessionEnd runs once per connection after its last in-flight call
+//     returns, with the channels it reached (only when at least one channel was
+//     used and the connection's generation is still current).
+//   - OnSessionClose runs unconditionally once per connection after OnSessionEnd
+//     so per-connection metadata never leaks on idle connections.
 type Options struct {
-	OnSessionEnd func(session string, targets []Target)
+	InitialGeneration uint64
+	OnSessionStart    func(session string)
+	OnSessionEnd      func(session string, targets []Target)
+	OnSessionClose    func(session string)
 }
 
 type sessionKey struct{}
+type sessionGenKey struct{}
 
 // WithSession tags ctx with the control connection that issued a call.
 func WithSession(ctx context.Context, session string) context.Context {
@@ -139,6 +159,21 @@ func SessionFrom(ctx context.Context) string {
 	}
 	session, _ := ctx.Value(sessionKey{}).(string)
 	return session
+}
+
+// WithSessionGen tags ctx with the host generation stamped on the connection
+// atomically when it was accepted by the control server.
+func WithSessionGen(ctx context.Context, gen uint64) context.Context {
+	return context.WithValue(ctx, sessionGenKey{}, gen)
+}
+
+// SessionGenFrom returns the host generation carried by ctx, if any.
+func SessionGenFrom(ctx context.Context) (uint64, bool) {
+	if ctx == nil {
+		return 0, false
+	}
+	gen, ok := ctx.Value(sessionGenKey{}).(uint64)
+	return gen, ok
 }
 
 func newSessionID() string {

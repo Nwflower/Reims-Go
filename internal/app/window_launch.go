@@ -17,8 +17,8 @@ import (
 // hidden launch with no tray to reopen it from shows the window after all.
 func (a *App) afterStartup() {
 	a.mu.Lock()
-	launch := a.launch
-	noTray := a.trayMgr == nil
+	launch := a.shell.launch
+	noTray := a.shell.trayMgr == nil
 	a.mu.Unlock()
 	if launch.Background && noTray {
 		a.showMainWindow()
@@ -104,10 +104,10 @@ func (c *logCapture) add(line string) {
 func (a *App) captureLogs(source string) *logCapture {
 	c := &logCapture{}
 	a.mu.Lock()
-	if a.logCaptures == nil {
-		a.logCaptures = make(map[string][]*logCapture)
+	if a.obs.logCaptures == nil {
+		a.obs.logCaptures = make(map[string][]*logCapture)
 	}
-	a.logCaptures[source] = append(a.logCaptures[source], c)
+	a.obs.logCaptures[source] = append(a.obs.logCaptures[source], c)
 	a.mu.Unlock()
 	return c
 }
@@ -116,7 +116,7 @@ func (a *App) captureLogs(source string) *logCapture {
 func (a *App) releaseLogs(source string, c *logCapture) []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	list := a.logCaptures[source]
+	list := a.obs.logCaptures[source]
 	for i, cur := range list {
 		if cur == c {
 			list = append(list[:i], list[i+1:]...)
@@ -124,9 +124,9 @@ func (a *App) releaseLogs(source string, c *logCapture) []string {
 		}
 	}
 	if len(list) == 0 {
-		delete(a.logCaptures, source)
+		delete(a.obs.logCaptures, source)
 	} else {
-		a.logCaptures[source] = list
+		a.obs.logCaptures[source] = list
 	}
 	return c.lines
 }

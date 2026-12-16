@@ -1,0 +1,9 @@
+{
+  "group": "improvements",
+  "order": 10,
+  "authors": [
+    "Nwflower"
+  ],
+  "zh": "Apple 芯片 Mac 的宿主体检、命令行和诊断统一显示虚拟化状态，补齐 Nivfold 后可刷新恢复。支持修改已关机虚拟机的配置、使用钥匙串保护插件机密和手动查看更新，修复了迁移扩展属性时的权限错误。",
+  "en": "Apple silicon Macs now show consistent virtualization status in the app, CLI and diagnostics. Refresh after installing Nivfold, edit stopped VM settings, protect plugin secrets with Keychain and check for updates manually. Data migration now handles system-managed file attributes."
+}

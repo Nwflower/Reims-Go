@@ -2,7 +2,7 @@ import { Archive, FileSearch, FolderOpen } from 'lucide-react'
 import React, { useState } from 'react'
 import '../i18n/domains/settings.gen'
 import { I18nKey, t } from '../i18n'
-import { isAppleSilicon } from '../lib/guestDrivers'
+import { hostCapabilities } from '../lib/hostCapabilities'
 import type { AppState, Locale } from '../types'
 import { Button } from '../ui/controls'
 import { ConfirmDialog } from '../ui/dialog'
@@ -33,7 +33,7 @@ export const TroubleshootPage: React.FC<Props> = ({
   const [savingASLR, setSavingASLR] = useState(false)
   const [quitting, setQuitting] = useState(false)
   const [confirmForceQuit, setConfirmForceQuit] = useState(false)
-  const nativeHost = isAppleSilicon(state.host)
+  const caps = hostCapabilities(state.host)
   const dataRoot = state.config.data_root || state.host.data_root || ''
 
   const openDataRoot = () => {
@@ -107,7 +107,7 @@ export const TroubleshootPage: React.FC<Props> = ({
         </div>
       </section>
 
-      {!nativeHost && (
+      {caps.windows_runtime && (
         <section className="section">
           <div className="section-title">{tr('troubleshootCompatSection')}</div>
           <div className="list">

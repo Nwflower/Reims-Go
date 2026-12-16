@@ -83,8 +83,8 @@ func AutoInstallDefinition(ver string, cb builtin.HostCallbacks, desired bool) p
 						Type:  "string",
 						Title: plugin.LocalizedText{ZhCN: "新建账户密码（装机专用）", EnUS: "Account password (install only)"},
 						Description: plugin.LocalizedText{
-							ZhCN: "由 Windows DPAPI 加密保护，仅经宿主密文键入账户表单，默认进桌面后自动清除",
-							EnUS: "Protected by Windows DPAPI, typed only through host secret injection, and cleared after desktop arrival by default",
+							ZhCN: "由宿主系统加密保护，仅由宿主键入账户表单，默认进入桌面后自动清除",
+							EnUS: "Encrypted by the host, typed only into the account form, and cleared by default when the desktop appears",
 						},
 						Secret: true,
 						Scope:  "vm",

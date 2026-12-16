@@ -1,0 +1,292 @@
+package runtime
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+const replaceBackupSuffix = ".replace.tmp"
+
+// ErrAmbiguousReplacement indicates that a runtime backup directory exists
+// alongside a non-valid or mismatched target entry. Recovery preserves both
+// entries rather than deleting the only usable runtime copy.
+var ErrAmbiguousReplacement = errors.New("ambiguous runtime replacement")
+
+// RecoverReplacements restores any interrupted ".replace.tmp" runtime backup
+// directories (or cleans stale backups whose replacement already activated).
+// It performs a lock-free pre-scan so clean directories neither acquire locks
+// nor touch the filesystem. Unreadable or symlinked/junctioned kind
+// subdirectories are skipped cleanly (matching List) so existing user layouts
+// are never disrupted.
+func RecoverReplacements(runtimesDir string) error {
+	pending, err := hasPendingReplacementBackups(runtimesDir)
+	if err != nil || !pending {
+		return err
+	}
+	release, err := lockRuntimeDirectories(runtimesDir)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return RecoverReplacementsLocked(runtimesDir)
+}
+
+// RecoverReplacementsLocked finishes any interrupted runtime directory
+// replacements while the caller already holds the runtime directory lock.
+func RecoverReplacementsLocked(runtimesDir string) error {
+	if _, err := os.Stat(runtimesDir); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	var errs []error
+	if err := recoverReplacementsInDir(runtimesDir, "", false); err != nil {
+		errs = append(errs, err)
+	}
+	entries, err := os.ReadDir(runtimesDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return errors.Join(errs...)
+		}
+		errs = append(errs, err)
+		return errors.Join(errs...)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if shouldSkipKindScanEntry(name, entry) {
+			continue
+		}
+		sub := filepath.Join(runtimesDir, name)
+		info, err := os.Lstat(sub)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(sub, "manifest.json")); err == nil {
+			// Default-kind runtime directory, not an external kind container.
+			continue
+		}
+		if err := recoverReplacementsInDir(sub, name, true); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func hasPendingReplacementBackups(runtimesDir string) (bool, error) {
+	entries, err := os.ReadDir(runtimesDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if isIdentifiedBackupEntry(runtimesDir, name, "") {
+			return true, nil
+		}
+		if shouldSkipKindScanEntry(name, entry) {
+			continue
+		}
+		sub := filepath.Join(runtimesDir, name)
+		info, err := os.Lstat(sub)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(sub, "manifest.json")); err == nil {
+			continue
+		}
+		children, err := os.ReadDir(sub)
+		if err != nil {
+			continue
+		}
+		for _, child := range children {
+			if isIdentifiedBackupEntry(sub, child.Name(), name) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func shouldSkipKindScanEntry(name string, entry os.DirEntry) bool {
+	if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+		return true
+	}
+	low := strings.ToLower(name)
+	return strings.HasPrefix(name, ".") || strings.HasSuffix(low, ".tmp")
+}
+
+// isSafeRuntimeSegment guards filepath.Join + os.RemoveAll against manifest
+// path traversal, Windows trailing-dot/device-name aliasing, and temporary backup suffixes.
+func isSafeRuntimeSegment(s string) bool {
+	if len(s) == 0 || len(s) > 64 || s == "." || strings.Contains(s, "..") || strings.HasSuffix(s, ".") {
+		return false
+	}
+	if strings.HasSuffix(strings.ToLower(s), ".tmp") {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'
+		if !ok {
+			return false
+		}
+	}
+	stem, _, _ := strings.Cut(s, ".")
+	return !isWindowsReservedDeviceName(stem)
+}
+
+func isWindowsReservedDeviceName(name string) bool {
+	switch strings.ToUpper(name) {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return true
+	default:
+		return false
+	}
+}
+
+func isIdentifiedBackupEntry(parent, name, subdirKind string) bool {
+	if !strings.HasSuffix(name, replaceBackupSuffix) {
+		return false
+	}
+	base := strings.TrimSuffix(name, replaceBackupSuffix)
+	if !isSafeRuntimeSegment(base) {
+		return false
+	}
+	m, ok := validateRuntimeDirForIdentity(filepath.Join(parent, name), base, subdirKind)
+	if !ok {
+		return false
+	}
+	_, mKind := manifestIdentity(m, base, subdirKind)
+	return isSafeRuntimeSegment(mKind)
+}
+
+// manifestIdentity resolves a manifest's commit and kind using the exact rules
+// List uses: an empty commit falls back to dirCommit, and a literally empty
+// kind inside a kind subdirectory falls back to subdirKind.
+func manifestIdentity(m Manifest, dirCommit, subdirKind string) (commit, kind string) {
+	commit = m.Commit
+	if commit == "" {
+		commit = dirCommit
+	}
+	kind = m.EffectiveKind()
+	if subdirKind != "" && m.Kind == "" {
+		kind = subdirKind
+	}
+	return commit, kind
+}
+
+func readRegularRuntimeManifest(dir string) (Manifest, bool) {
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return Manifest{}, false
+	}
+	mPath := filepath.Join(dir, "manifest.json")
+	mInfo, err := os.Lstat(mPath)
+	if err != nil || !mInfo.Mode().IsRegular() {
+		return Manifest{}, false
+	}
+	m, err := readManifest(mPath)
+	if err != nil {
+		return Manifest{}, false
+	}
+	return m, true
+}
+
+func validateRuntimeDirForIdentity(dir, commit, subdirKind string) (Manifest, bool) {
+	m, ok := readRegularRuntimeManifest(dir)
+	if !ok {
+		return Manifest{}, false
+	}
+	mCommit, _ := manifestIdentity(m, commit, subdirKind)
+	if mCommit != commit {
+		return Manifest{}, false
+	}
+	return m, true
+}
+
+func isValidActivatedRuntimeDir(dir, commit, subdirKind string) (Manifest, bool) {
+	m, ok := validateRuntimeDirForIdentity(dir, commit, subdirKind)
+	if !ok {
+		return Manifest{}, false
+	}
+	snap := DefaultKindRegistry().Snapshot()
+	_, kind := manifestIdentity(m, commit, subdirKind)
+	_, registered := snap.Get(kind)
+	spec := specForKindWith(snap, kind)
+	if !spec.Builtin && kind != StambhaKind && !registered {
+		// Plugin kind requirements are not loaded yet (e.g. during startup
+		// recovery); defer deleting backups until the kind can be validated.
+		return Manifest{}, false
+	}
+	if err := validateKindRequiredFiles(dir, spec, registered); err != nil {
+		return Manifest{}, false
+	}
+	return m, true
+}
+
+func recoverReplacementsInDir(parent, subdirKind string, ignoreReadDirErr bool) error {
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || ignoreReadDirErr {
+			return nil
+		}
+		return err
+	}
+	var errs []error
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasSuffix(name, replaceBackupSuffix) {
+			continue
+		}
+		base := strings.TrimSuffix(name, replaceBackupSuffix)
+		if !isSafeRuntimeSegment(base) {
+			continue
+		}
+		backupDir := filepath.Join(parent, name)
+		info, err := os.Lstat(backupDir)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			errs = append(errs, fmt.Errorf("inspect runtime backup %s: %w", backupDir, err))
+			continue
+		}
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		backupManifest, ok := validateRuntimeDirForIdentity(backupDir, base, subdirKind)
+		if !ok {
+			continue
+		}
+		_, backupKind := manifestIdentity(backupManifest, base, subdirKind)
+		if !isSafeRuntimeSegment(backupKind) {
+			continue
+		}
+		finalDir := filepath.Join(parent, base)
+		if _, err := os.Lstat(finalDir); err == nil {
+			finalManifest, validFinal := isValidActivatedRuntimeDir(finalDir, base, subdirKind)
+			_, finalKind := manifestIdentity(finalManifest, base, subdirKind)
+			if !validFinal || !strings.EqualFold(finalKind, backupKind) {
+				errs = append(errs, fmt.Errorf("%w for %s: target %s is not a valid activated runtime; preserving backup %s", ErrAmbiguousReplacement, base, finalDir, backupDir))
+				continue
+			}
+			if rmErr := os.RemoveAll(backupDir); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+				errs = append(errs, fmt.Errorf("clean stale runtime backup %s: %w", backupDir, rmErr))
+			}
+		} else if errors.Is(err, os.ErrNotExist) {
+			if renErr := renameRuntimeDir(backupDir, finalDir); renErr != nil {
+				errs = append(errs, fmt.Errorf("restore interrupted runtime backup %s: %w", backupDir, renErr))
+			}
+		} else {
+			errs = append(errs, fmt.Errorf("inspect runtime target %s: %w", finalDir, err))
+		}
+	}
+	return errors.Join(errs...)
+}

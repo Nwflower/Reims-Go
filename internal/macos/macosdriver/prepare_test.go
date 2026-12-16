@@ -277,6 +277,7 @@ func TestColdStartStopsWhenAutoResolutionSetFails(t *testing.T) {
 
 func TestSuspendResumeDoesNotSyncAutoResolution(t *testing.T) {
 	d, dir, commands := newColdDisplayDriver(t, "1234x876", "reims-vgpu")
+	t.Setenv("REIMS_TEST_CTL_START_HELP", "    --incoming")
 	if _, err := vmstart.SaveVMDisplay(dir, vmstart.VMDisplayConfig{AutoResolution: true, LockAspectRatio: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -312,21 +313,30 @@ func TestSuspendResumeDoesNotSyncAutoResolution(t *testing.T) {
 			t.Fatalf("resume = %v, want incoming launch error after fingerprint validation", err)
 		}
 	}
+	if after, err := os.ReadFile(vmConfig); err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("resume changed vm.toml: %q, %v", after, err)
+	}
+	if runtime.GOOS != "windows" {
+		assertUnsupportedIncoming(t, dir, commands, startErr)
+		assertUnsupportedIncoming(t, dir, commands, resumeErr)
+		return
+	}
 	if strings.Count(stderr.String(), "fixture stopped at incoming launch") != 2 {
 		t.Fatalf("resume did not reach both incoming launches: %q, start error: %v, resume error: %v", stderr.String(), startErr, resumeErr)
 	}
-	if got := commands(); strings.Contains(got, "--resolution") || strings.Count(got, "start normal-vm ") != 2 ||
-		strings.Count(got, "--extra-args") != 4 || strings.Count(got, " aspect=1") != 2 {
-		t.Fatalf("resume commands = %q, want two aspect-locked incoming starts with argument setup and restore", got)
-	}
-	if after, err := os.ReadFile(vmConfig); err != nil || !bytes.Equal(before, after) {
-		t.Fatalf("resume changed vm.toml: %q, %v", after, err)
+	if got := commands(); got != strings.Repeat("start normal-vm --incoming fixed=1 aspect=1\n", 2) {
+		t.Fatalf("resume commands = %q, want two aspect-locked incoming starts", got)
 	}
 }
 
 func TestNonNativeResumeClearsAspectLockRecord(t *testing.T) {
 	d, dir, commands := newColdDisplayDriver(t, "1234x876", "reims-vgpu")
+	t.Setenv("REIMS_TEST_CTL_START_HELP", "--incoming")
 	cfg := d.getConfig()
+	t.Chdir(cfg.DataRoot)
+	cfg.DataRoot = "."
+	d.getConfig = func() config.Config { return cfg }
+	serveIncoming(t, d, dir, "success")
 	c, active, err := d.startClient()
 	if err != nil {
 		t.Fatal(err)
@@ -353,68 +363,20 @@ func TestNonNativeResumeClearsAspectLockRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Keep the QMP socket address below the Unix socket path limit.
-	t.Chdir(cfg.DataRoot)
-	cfg.DataRoot = "."
-	d.getConfig = func() config.Config { return cfg }
-	socket := qmp.SocketPathForVM(dir, detail.Name, cfg.TempDir())
-	if err := os.MkdirAll(filepath.Dir(socket), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	listener, err := net.Listen("unix", socket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
-	served := make(chan error, 1)
-	go func() {
-		conn, err := listener.Accept()
-		if err != nil {
-			served <- err
-			return
-		}
-		defer conn.Close()
-		_, err = io.WriteString(conn, "{\"QMP\":{}}\n")
-		if err != nil {
-			served <- err
-			return
-		}
-		decoder := json.NewDecoder(conn)
-		for _, response := range []struct{ command, value string }{
-			{"qmp_capabilities", "{}"},
-			{"query-block", `[{"inserted":{"image":{"filename":"system.qcow2"}}}]`},
-			{"migrate-set-capabilities", "{}"},
-			{"migrate-set-parameters", "{}"},
-			{"migrate-incoming", "{}"},
-			{"query-migrate", `{"status":"completed"}`},
-			{"cont", "{}"},
-		} {
-			var request struct{ Execute string }
-			if err := decoder.Decode(&request); err != nil {
-				served <- err
-				return
-			}
-			if request.Execute != response.command {
-				served <- fmt.Errorf("QMP command = %q, want %q", request.Execute, response.command)
-				return
-			}
-			if _, err := fmt.Fprintf(conn, "{\"return\":%s}\n", response.value); err != nil {
-				served <- err
-				return
-			}
-		}
-		served <- nil
-	}()
-
 	result, err := d.resumeLocked(t.Context(), c, active, detail, nil, io.Discard, io.Discard, coldDisplayHost)
+	if _, err := vmstart.ReadNativeAspectLockRuntime(dir); !os.IsNotExist(err) {
+		t.Fatalf("non-native resume retained an old record: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		assertUnsupportedIncoming(t, dir, commands, err)
+		return
+	}
 	if err != nil || result.NativeWindowAspectLock || strings.Contains(commands(), " aspect=1") {
 		t.Fatalf("non-native resume = %+v, %v, commands %q", result, err, commands())
 	}
-	if err := <-served; err != nil {
-		t.Fatal(err)
-	}
-	if _, err := vmstart.ReadNativeAspectLockRuntime(dir); !os.IsNotExist(err) {
-		t.Fatalf("non-native resume retained an old record: %v", err)
+	checkIncomingCommands(t, dir, "qmp_capabilities query-status query-block migrate-set-capabilities migrate-set-parameters migrate-incoming query-migrate cont")
+	if reims.HasSuspendState(dir) || commands() != "start normal-vm --incoming fixed=1\n" {
+		t.Fatalf("snapshot consumption or launch commands after successful resume: %q", commands())
 	}
 }
 

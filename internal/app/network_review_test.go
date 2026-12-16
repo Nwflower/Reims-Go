@@ -11,7 +11,7 @@ import (
 
 func networkLockCount(a *App) int {
 	count := 0
-	a.vmNetworkLocks.Range(func(_, _ any) bool { count++; return true })
+	a.net.vmNetworkLocks.Range(func(_, _ any) bool { count++; return true })
 	return count
 }
 
@@ -68,10 +68,10 @@ func TestVMNetworkLockReferenceIncludesWaiters(t *testing.T) {
 	}()
 	deadline := time.Now().Add(time.Second)
 	for {
-		a.vmNetworkLocksMu.Lock()
-		entry, _ := a.vmNetworkLocks.Load("fake-vm")
+		a.net.vmNetworkLocksMu.Lock()
+		entry, _ := a.net.vmNetworkLocks.Load("fake-vm")
 		refs := entry.(*vmNetworkLock).refs
-		a.vmNetworkLocksMu.Unlock()
+		a.net.vmNetworkLocksMu.Unlock()
 		if refs == 2 {
 			break
 		}

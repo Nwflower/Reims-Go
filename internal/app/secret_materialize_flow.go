@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"unicode/utf16"
 
 	"github.com/Nwflower/reims-go/internal/atomicfile"
@@ -40,8 +39,6 @@ type materializedSecretsFile struct {
 	Entries []materializedSecret `json:"entries"`
 }
 
-var materializedMu sync.Mutex
-
 // secretSource returns the decrypted value of one secret setting. Only the
 // host calls it; the value never goes back to a plugin.
 type secretSource func(pluginID, vmKey, setting string) (string, error)
@@ -53,11 +50,9 @@ func (a *App) secretHostHandlers(mgr *plugin.Manager, pluginID string) map[strin
 	broker := mgr.Broker()
 	source := func(pid, vmKey, setting string) (string, error) {
 		value, err := mgr.SecretSetting(pid, vmKey, setting)
-		if err != nil {
+		if errors.Is(err, plugin.ErrSecretEmpty) {
 			// A secret declared at app scope serves every VM.
-			if appValue, appErr := mgr.SecretSetting(pid, "", setting); appErr == nil {
-				return appValue, nil
-			}
+			return mgr.SecretSetting(pid, "", setting)
 		}
 		return value, err
 	}
@@ -215,8 +210,8 @@ func (a *App) trackMaterializedSecret(entry materializedSecret) error {
 	if path == "" {
 		return errors.New("data folder is unavailable")
 	}
-	materializedMu.Lock()
-	defer materializedMu.Unlock()
+	a.hostAPI.materializedMu.Lock()
+	defer a.hostAPI.materializedMu.Unlock()
 	doc, err := loadMaterializedSecrets(path)
 	if err != nil {
 		return err
@@ -269,8 +264,8 @@ func (a *App) removeMaterialized(match func(materializedSecret) bool) (int, erro
 	if path == "" {
 		return 0, nil
 	}
-	materializedMu.Lock()
-	defer materializedMu.Unlock()
+	a.hostAPI.materializedMu.Lock()
+	defer a.hostAPI.materializedMu.Unlock()
 	doc, err := loadMaterializedSecrets(path)
 	if err != nil {
 		return 0, err

@@ -158,12 +158,12 @@ func TestAgentSessionUnboundDiscoveryAndImmediatePIDBind(t *testing.T) {
 	// must NOT wipe the already-bound PID back to 0.
 	a.mu.Lock()
 	a.ctx = context.Background()
-	a.lastVMs = nil
-	a.lastVMsAt = time.Now()
+	a.vm.lastVMs = nil
+	a.vm.lastVMsAt = time.Now()
 	a.mu.Unlock()
-	a.sessionMu.Lock()
-	a.agentSessions[vmKey].lastPIDProbeAt = time.Now()
-	a.sessionMu.Unlock()
+	a.sessions.mu.Lock()
+	a.sessions.active[vmKey].lastPIDProbeAt = time.Now()
+	a.sessions.mu.Unlock()
 	a.refreshAgentSessionVisuals(vmKey)
 	if a.hasUnboundAgentSession() {
 		t.Fatal("rate-limited refresh clobbered bound lastOverlayPID back to 0")
@@ -201,12 +201,12 @@ func TestCompletedSessionRetainsCompletedOverlayAndUnlocksInput(t *testing.T) {
 	a.bindAgentSessionPID(vmKey, 31337)
 
 	// Mark completed (as runner.completeRecoveryOnly does right before EndSession).
-	a.sessionMu.Lock()
-	sess := a.agentSessions[vmKey]
+	a.sessions.mu.Lock()
+	sess := a.sessions.active[vmKey]
 	sess.stage = "stage6_desktop_ready"
 	sess.status = "completed"
 	sess.message = "已完成恢复模式安装并进入 macOS，画面输入已解锁"
-	a.sessionMu.Unlock()
+	a.sessions.mu.Unlock()
 
 	if step := a.sessionOverlayStep(i18n.ZhCN, a.activeAgentSessions()[0]); step != "已完成" {
 		t.Fatalf("sessionOverlayStep for completed = %q, want 已完成", step)
@@ -236,8 +236,8 @@ func TestCompletedSessionRetainsCompletedOverlayAndUnlocksInput(t *testing.T) {
 
 	// Polling while VM is stopped cleans up the completed overlay automatically.
 	a.mu.Lock()
-	a.lastVMs = []driver.VMListItem{{DriverID: vm.DriverID, Name: vm.Name, State: "stopped"}}
-	a.lastVMsAt = time.Now()
+	a.vm.lastVMs = []driver.VMListItem{{DriverID: vm.DriverID, Name: vm.Name, State: "stopped"}}
+	a.vm.lastVMsAt = time.Now()
 	a.mu.Unlock()
 	a.cleanupStaleCompletedOverlays()
 	if a.isCompletedOverlay(vmKey) {

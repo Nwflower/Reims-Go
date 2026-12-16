@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/guesttools"
@@ -26,7 +25,6 @@ func dropSegment(s string) bool {
 		!strings.ContainsAny(s, "/\\\x00:\u003c\u003e|\"?*\r\n")
 }
 
-var hostDropPublishMu sync.Mutex
 var errDropSize = errors.New("host drop size limit exceeded")
 
 func validateHostDropPath(raw string) (string, error) {
@@ -152,7 +150,7 @@ func (a *App) handleHostDrop(vmKey, name string, req guesttools.HostDropRequest)
 			continue
 		}
 		if st.IsDir() {
-			folder, nested, size, err := stageDropFolder(sharedDir, path, MaxHostDropFolderFiles-fileCount, MaxHostDropTotalBytes-total)
+			folder, nested, size, err := a.net.stageDropFolder(sharedDir, path, MaxHostDropFolderFiles-fileCount, MaxHostDropTotalBytes-total)
 			if err != nil {
 				return result, err
 			}
@@ -222,9 +220,9 @@ func (a *App) handleHostDropAck(vmKey, name string, ack guesttools.DropEventAck)
 	}
 }
 
-func allocUniqueDir(parent, base string) (string, error) {
-	hostDropPublishMu.Lock()
-	defer hostDropPublishMu.Unlock()
+func (n *vmNetworkController) allocUniqueDir(parent, base string) (string, error) {
+	n.hostDropPublishMu.Lock()
+	defer n.hostDropPublishMu.Unlock()
 	return allocUniqueDropName(base, false, func(candidate string) (bool, error) {
 		err := os.Mkdir(filepath.Join(parent, candidate), 0o755)
 		if errors.Is(err, os.ErrExist) {
@@ -234,7 +232,7 @@ func allocUniqueDir(parent, base string) (string, error) {
 	})
 }
 
-func stageDropFolder(shared, src string, count int, limit int64) (string, []string, int64, error) {
+func (n *vmNetworkController) stageDropFolder(shared, src string, count int, limit int64) (string, []string, int64, error) {
 	type entry struct {
 		rel string
 		st  os.FileInfo
@@ -281,7 +279,7 @@ func stageDropFolder(shared, src string, count int, limit int64) (string, []stri
 	if err := os.MkdirAll(shared, 0o755); err != nil {
 		return "", nil, 0, err
 	}
-	folder, err := allocUniqueDir(shared, filepath.Base(src))
+	folder, err := n.allocUniqueDir(shared, filepath.Base(src))
 	if err != nil {
 		return "", nil, 0, err
 	}
@@ -290,7 +288,7 @@ func stageDropFolder(shared, src string, count int, limit int64) (string, []stri
 	var total int64
 	for _, f := range files {
 		parent := filepath.Dir(filepath.Join(dest, f.rel))
-		base, size, err := deliverHostFileLimited(parent, filepath.Join(src, f.rel), f.st, min(MaxHostDropFileBytes, limit-total))
+		base, size, err := n.deliverHostFileLimited(parent, filepath.Join(src, f.rel), f.st, min(MaxHostDropFileBytes, limit-total))
 		if err != nil {
 			return "", nil, 0, errors.Join(err, os.RemoveAll(dest))
 		}
@@ -301,10 +299,10 @@ func stageDropFolder(shared, src string, count int, limit int64) (string, []stri
 }
 
 func (a *App) deliverHostFileLimited(name, path string, expected os.FileInfo, limit int64) (string, int64, error) {
-	return deliverHostFileLimited(a.vmSharedDir(name), path, expected, limit)
+	return a.net.deliverHostFileLimited(a.vmSharedDir(name), path, expected, limit)
 }
 
-func deliverHostFileLimited(dir, path string, expected os.FileInfo, limit int64) (string, int64, error) {
+func (n *vmNetworkController) deliverHostFileLimited(dir, path string, expected os.FileInfo, limit int64) (string, int64, error) {
 	if expected.Size() > limit {
 		return "", 0, errDropSize
 	}
@@ -336,15 +334,15 @@ func deliverHostFileLimited(dir, path string, expected os.FileInfo, limit int64)
 	if size > limit {
 		return "", 0, errDropSize
 	}
-	base, err := deliverHostFileUnique(dir, filepath.Base(path), tmp.Name())
+	base, err := n.deliverHostFileUnique(dir, filepath.Base(path), tmp.Name())
 	return base, size, err
 }
 
 // Link publishes the completed file atomically and fails if another writer
 // already owns the name, including writers outside this process.
-func deliverHostFileUnique(dir, base, tmp string) (string, error) {
-	hostDropPublishMu.Lock()
-	defer hostDropPublishMu.Unlock()
+func (n *vmNetworkController) deliverHostFileUnique(dir, base, tmp string) (string, error) {
+	n.hostDropPublishMu.Lock()
+	defer n.hostDropPublishMu.Unlock()
 	return allocUniqueDropName(base, true, func(candidate string) (bool, error) {
 		err := os.Link(tmp, filepath.Join(dir, candidate))
 		if errors.Is(err, os.ErrExist) {

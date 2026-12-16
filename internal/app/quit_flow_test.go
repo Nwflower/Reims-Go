@@ -81,7 +81,7 @@ func TestStopListedVMs(t *testing.T) {
 
 func TestQuitAppLeavesVMsRunning(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		a := &App{cfg: config.Default(), lastVMs: []driver.VMListItem{{Name: "one", State: "running"}}}
+		a := &App{cfg: config.Default(), vm: vmInventoryController{lastVMs: []driver.VMListItem{{Name: "one", State: "running"}}}}
 		release, err := a.beginVMStart()
 		if err != nil {
 			t.Fatal(err)
@@ -95,8 +95,8 @@ func TestQuitAppLeavesVMsRunning(t *testing.T) {
 		synctest.Wait()
 		select {
 		case <-done:
-			if !a.allowQuit || a.quitMode != "" {
-				t.Fatalf("tray exit: allowQuit=%v mode=%q", a.allowQuit, a.quitMode)
+			if !a.shell.allowQuit || a.shell.quitMode != "" {
+				t.Fatalf("tray exit: allowQuit=%v mode=%q", a.shell.allowQuit, a.shell.quitMode)
 			}
 		default:
 			t.Fatal("tray exit waited for VM operations")
@@ -123,7 +123,6 @@ func TestForceQuitCancelsDriverCreateBeforeWaiting(t *testing.T) {
 	for _, id := range []string{"test-driver", guest.AppleDriverID()} {
 		t.Run(id, func(t *testing.T) {
 			t.Setenv("REIMS_GO_LOCATION_FILE", filepath.Join(t.TempDir(), "location.json"))
-			newTestTasks(t)
 			synctest.Test(t, func(t *testing.T) {
 				drv := &pendingCreateDriver{
 					appSecondDriver: &appSecondDriver{id: id},
@@ -141,7 +140,7 @@ func TestForceQuitCancelsDriverCreateBeforeWaiting(t *testing.T) {
 					t.Error("migration overlapped driver cleanup")
 				}
 				synctest.Wait()
-				if a.allowQuit {
+				if a.shell.allowQuit {
 					t.Error("force quit completed before driver cleanup")
 				}
 				close(drv.finish)
@@ -158,15 +157,13 @@ func TestForceQuitCancelsDriverCreateBeforeWaiting(t *testing.T) {
 
 func TestForceQuitCancelsCreateWaitingForInstaller(t *testing.T) {
 	t.Setenv("REIMS_GO_LOCATION_FILE", filepath.Join(t.TempDir(), "location.json"))
-	newTestCoordinator(t)
-	newTestTasks(t)
 	a, _ := newDisplayCtlApp(t, displayCtlFixture{}, false)
 	const version = "26.7.3"
-	run, _ := installerDownloads.acquireOrJoin("offline", version, "existing-download", "installer-download")
-	defer installerDownloads.complete(run, nil, context.Canceled)
+	run, _ := a.tasks.installers.acquireOrJoin("offline", version, "existing-download", "installer-download")
+	defer a.tasks.installers.complete(run, nil, context.Canceled)
 	waiting := make(chan struct{})
 	notify := sync.OnceFunc(func() { close(waiting) })
-	tasks.emit = func(task Task) {
+	a.tasks.mgr.emit = func(task Task) {
 		if task.Kind == "vm-create" && task.Status == TaskRunning && task.InstallerVersion == version {
 			notify()
 		}
@@ -208,7 +205,7 @@ func TestForceQuitAppWaitsForStartsAndCanRetry(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		a.mu.Lock()
-		quitting := a.quitMode != ""
+		quitting := a.shell.quitMode != ""
 		a.mu.Unlock()
 		if quitting {
 			break
@@ -230,8 +227,8 @@ func TestForceQuitAppWaitsForStartsAndCanRetry(t *testing.T) {
 	if err := a.ForceQuitApp(); err != nil {
 		t.Fatal(err)
 	}
-	if a.quitMode != "force" || a.allowQuit {
-		t.Fatalf("duplicate quit: mode=%q allowQuit=%v", a.quitMode, a.allowQuit)
+	if a.shell.quitMode != "force" || a.shell.allowQuit {
+		t.Fatalf("duplicate quit: mode=%q allowQuit=%v", a.shell.quitMode, a.shell.allowQuit)
 	}
 
 	// The in-flight start creates a VM entry after the quit request. Without
@@ -241,13 +238,65 @@ func TestForceQuitAppWaitsForStartsAndCanRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	release()
-	if err := <-quit; err == nil || a.allowQuit || a.quitMode != "" {
-		t.Fatalf("failed shutdown: err=%v allowQuit=%v mode=%q", err, a.allowQuit, a.quitMode)
+	if err := <-quit; err == nil || a.shell.allowQuit || a.shell.quitMode != "" {
+		t.Fatalf("failed shutdown: err=%v allowQuit=%v mode=%q", err, a.shell.allowQuit, a.shell.quitMode)
 	}
 	if err := os.Remove(dir); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.ForceQuitApp(); err != nil || !a.allowQuit || a.beforeClose(context.Background()) {
-		t.Fatalf("retry with empty library: err=%v allowQuit=%v", err, a.allowQuit)
+	if err := a.ForceQuitApp(); err != nil || !a.shell.allowQuit || a.beforeClose(context.Background()) {
+		t.Fatalf("retry with empty library: err=%v allowQuit=%v", err, a.shell.allowQuit)
+	}
+}
+
+func TestForceQuitStopsRunningVMDuringReloadOrReadOnly(t *testing.T) {
+	for _, mode := range []string{"reloading", "read_only"} {
+		t.Run(mode, func(t *testing.T) {
+			var drv *appSecondDriver
+			drv = &appSecondDriver{
+				id: "test-driver",
+				vms: []driver.VMInfo{
+					{DriverID: "test-driver", Name: "guest", State: "running"},
+				},
+				onStop: func() error {
+					drv.vms[0].State = "stopped"
+					return nil
+				},
+			}
+			a := newDisplayTestApp(t, drv)
+			a.mu.Lock()
+			if mode == "reloading" {
+				a.shell.pluginsReloading = true
+			} else {
+				a.root.ReadOnly = true
+			}
+			a.mu.Unlock()
+
+			if err := a.ForceQuitApp(); err != nil {
+				t.Fatalf("ForceQuitApp during %s failed: %v", mode, err)
+			}
+			if !a.shell.allowQuit {
+				t.Fatalf("allowQuit = false after ForceQuitApp during %s", mode)
+			}
+			if drv.stops != 1 || drv.vms[0].State != "stopped" {
+				t.Fatalf("stops=%d state=%q, want stops=1 state=stopped", drv.stops, drv.vms[0].State)
+			}
+		})
+	}
+}
+
+func TestLifecycleServiceForForceQuitRespectsContextDuringStalledReload(t *testing.T) {
+	a := &App{cfg: &config.Config{DataRoot: t.TempDir(), Locale: i18n.EnUS}}
+	a.shell.pluginLifecycleMu.Lock()
+	defer a.shell.pluginLifecycleMu.Unlock()
+	a.mu.Lock()
+	a.shell.pluginsReloading = true
+	a.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	svc, err := a.lifecycleServiceForForceQuit(ctx)
+	if svc != nil || !errors.Is(err, ErrServiceUnavailable) {
+		t.Fatalf("lifecycleServiceForForceQuit during stalled reload = (%v, %v), want nil and ErrServiceUnavailable", svc, err)
 	}
 }

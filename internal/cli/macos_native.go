@@ -10,7 +10,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/console"
@@ -26,6 +25,8 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
 	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	hostsvc "github.com/Nwflower/reims-go/internal/service/host"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
@@ -40,13 +41,13 @@ func defaultCreateDriver() string {
 
 func isAppleCreateDriver(id string) bool { return id == guest.AppleDriverID() }
 
-func nativeVirtualizationStatus(ctx context.Context) (bool, error) {
+func nativeVirtualizationStatus(ctx context.Context) *host.AppleVirtualizationStatus {
 	if !guest.UsesAppleVirtualization() {
-		return false, nil
+		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	return true, guest.ProbeAppleVirtualization(ctx)
+	var cache hostsvc.ProbeCache
+	defer cache.Invalidate(true)
+	return cache.Check(ctx, nil, guest.ProbeAppleVirtualization)
 }
 
 func printAppleUsage(loc i18n.Locale) {
@@ -79,10 +80,21 @@ func requireDirectNetwork(vm driver.VMInfo) error {
 	}
 	mode, _ := vm.DriverData["network_mode"].(string)
 	extra, _ := vm.DriverData["extra_args"].(string)
+	return checkDirectBridge(vm.Directory, mode, extra)
+}
+
+func checkDirectBridge(dir, mode, extra string) error {
 	if mode == "bridge" || reims.PacketBridgeSocket(extra) != "" || reims.PacketBridgePort(extra) > 0 {
 		return networkmsg.Error("cli_managed_required", nil)
 	}
-	return nil
+	if !strings.Contains(extra, reims.PacketBridgeID) {
+		return nil
+	}
+	record, err := reims.ReadNetworkRecord(dir)
+	if err != nil {
+		return err
+	}
+	return record.CheckManagedBridge(extra)
 }
 
 // checkDirectMacOSNetwork 由驱动在持有操作锁时再次检查，避免配置在解析后被切换。
@@ -95,10 +107,7 @@ func checkDirectMacOSNetwork(ctx context.Context, cfg *config.Config, name strin
 	if err != nil {
 		return err
 	}
-	if d.NetworkMode == "bridge" || reims.PacketBridgeSocket(d.ExtraArgs) != "" || reims.PacketBridgePort(d.ExtraArgs) > 0 {
-		return networkmsg.Error("cli_managed_required", nil)
-	}
-	return nil
+	return checkDirectBridge(d.Directory, d.NetworkMode, d.ExtraArgs)
 }
 
 func requireCLIMacOSEnabled(cfg *config.Config, loc i18n.Locale) error {
@@ -139,17 +148,18 @@ func createAppleVM(ctx context.Context, cfg *config.Config, id, name, dir, ipsw 
 		return err
 	}
 	defer mgr.Close()
-	drv, err := router.DriverByID(id)
-	if err != nil {
-		return err
-	}
 	ctx, cancel := signal.NotifyContext(ctx, os.Interrupt)
 	defer cancel()
-	req := driver.CreateRequest{DriverID: drv.ID(), Name: name, Options: options}
-	if err := drv.Create(ctx, req, os.Stdout, os.Stderr); err != nil || !start {
-		return err
+	req := driver.CreateRequest{DriverID: id, Name: name, Options: options}
+	var lc *lifecycle.Service
+	if start {
+		lc = lifecycle.New(mgr.Registry(), router, nil)
 	}
-	_, err = lifecycle.New(mgr.Registry(), router, nil).Start(ctx, driver.NewVMRef(drv.ID(), name), os.Stdout, os.Stderr)
+	_, err = vmsvc.CreateWithDriver(ctx, mgr.Registry(), router, lc, req, vmsvc.CreateOptions{
+		Stdout: os.Stdout,
+		Stderr: os.Stderr,
+		Start:  start,
+	})
 	return err
 }
 
@@ -330,7 +340,7 @@ func persistCLIAutoResolution(createdDir string, opts reims.CreateOpts) error {
 	return err
 }
 
-func createMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, in macOSCreateOptions, startAfterCreate, viaWindow bool) error {
+func createMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, in macOSCreateOptions, startAfterCreate, waitAfterStart, viaWindow bool) error {
 	if err := requireCLIMacOSEnabled(cfg, loc); err != nil {
 		return err
 	}
@@ -370,9 +380,15 @@ func createMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, in 
 	} else if removed != "" {
 		fmt.Fprintf(os.Stderr, "Removed unfinished directory from earlier interrupted create: %s\n", removed)
 	}
-	if installer.ShouldPrefetchOcBinaryData(prep.Runtime.Manifest.UtilCommit, prep.Runtime.Manifest.UtilVersion) {
-		if err := installer.EnsureCachedAsset(ctx, cfg.XDGCacheDir(), installer.OcBinaryDataAsset, nil, nil); err != nil {
-			fmt.Fprintf(os.Stderr, "OpenCore resource pre-fetch skipped (reims-ctl will retry): %v\n", err)
+	if installer.ShouldPrefetchBootAssets(prep.Runtime.Manifest.UtilCommit, prep.Runtime.Manifest.UtilVersion) {
+		if err := installer.EnsureCachedAssets(ctx, cfg.XDGCacheDir(), installer.PinnedBootAssets, nil, nil); err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
+			if errors.Is(err, context.Canceled) {
+				return err
+			}
+			fmt.Fprintf(os.Stderr, "Boot asset pre-fetch skipped (reims-ctl will retry): %v\n", err)
 		}
 	}
 	if err := client.Create(ctx, opts, os.Stdout, os.Stderr); err != nil {
@@ -408,7 +424,7 @@ func createMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, in 
 		}
 	}
 	if startAfterCreate {
-		if err := startVM(ctx, cfg, driver.BuiltinReimsMacOSDriverID, in.Name, viaWindow); err != nil {
+		if err := startVMWithWait(ctx, cfg, driver.BuiltinReimsMacOSDriverID, in.Name, viaWindow, waitAfterStart); err != nil {
 			return err
 		}
 	}
@@ -485,21 +501,47 @@ func cmdVMMacOSProvision(ctx context.Context, cfg *config.Config, loc i18n.Local
 	if err != nil {
 		return err
 	}
-	det, err := prep.Client.Show(ctx, vmName)
-	if err != nil {
-		return err
-	}
-	if strings.TrimSpace(det.Directory) == "" {
-		return fmt.Errorf("VM %q directory is unavailable", vmName)
-	}
 
 	if *statusOnly {
+		det, err := prep.Client.Show(ctx, vmName)
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(det.Directory) == "" {
+			return fmt.Errorf("VM %q directory is unavailable", vmName)
+		}
 		if installer.HasProvisionImage(det.Directory) {
 			fmt.Printf("REIMSPROV staged: %s\n", installer.ProvisionImagePath(det.Directory))
 		} else {
 			fmt.Printf("REIMSPROV not staged for %s\n", det.Name)
 		}
 		return nil
+	}
+
+	pw := *password
+	if !*clearImg && *passwordStdin {
+		raw, rerr := io.ReadAll(os.Stdin)
+		if rerr != nil {
+			return rerr
+		}
+		pw = strings.TrimRight(string(raw), "\r\n")
+	}
+	defer func() { pw = "" }()
+
+	// Serialize CLI provisioning mutations with concurrent VM deletion so
+	// REIMSPROV cannot be written after a delete wipe or recreate a deleted dir.
+	unlockReg, err := prep.Client.LockDeleteRegistry(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlockReg()
+
+	det, err := prep.Client.Show(ctx, vmName)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(det.Directory) == "" {
+		return fmt.Errorf("VM %q directory is unavailable", vmName)
 	}
 	if *clearImg {
 		if det.State == "running" || det.State == "paused" {
@@ -517,16 +559,6 @@ func cmdVMMacOSProvision(ctx context.Context, cfg *config.Config, loc i18n.Local
 	if (det.State == "running" || det.State == "paused") && installer.HasProvisionImage(det.Directory) {
 		return fmt.Errorf("cannot overwrite existing REIMSPROV while VM %q is %s; stop the VM first", det.Name, det.State)
 	}
-
-	pw := *password
-	if *passwordStdin {
-		raw, rerr := io.ReadAll(os.Stdin)
-		if rerr != nil {
-			return rerr
-		}
-		pw = strings.TrimRight(string(raw), "\r\n")
-	}
-	defer func() { pw = "" }()
 
 	pCfg := installer.ProvisionConfig{
 		FullName:    *fullName,
@@ -565,4 +597,16 @@ func cmdVMMacOSProvision(ctx context.Context, cfg *config.Config, loc i18n.Local
 		fmt.Printf("Next: start %s into Recovery and run `sh /Volumes/REIMSHELP/install.sh` (auto-detects /Volumes/REIMSPROV/provision.pkg).\n", det.Name)
 	}
 	return nil
+}
+
+// vmImport registers an existing reims-ctl VM directory in this data root.
+func vmImport(cfg *config.Config, args []string) error {
+	if len(args) != 1 {
+		return fmt.Errorf("usage: reims-go vm import <directory>")
+	}
+	vm, err := reims.RegisterVMDirectory(cfg.DataRoot, args[0])
+	if err != nil {
+		return err
+	}
+	return printJSON(vm)
 }

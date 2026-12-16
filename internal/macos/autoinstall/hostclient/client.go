@@ -10,6 +10,7 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"sync"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/macos/autoinstall/ocr"
 	"github.com/Nwflower/reims-go/pkg/pluginsdk"
@@ -267,7 +268,17 @@ func (c *InProcessClient) DownloadAndWait(ctx context.Context, opts ocr.Download
 		}
 		return "", fmt.Errorf("download ended with status %s", ev.Status)
 	case <-ctx.Done():
-		_ = c.call(context.Background(), "host/download.cancel", map[string]any{"id": id}, nil)
+		// Dispatch cancel asynchronously under the same 2-second deadline so a
+		// slow cancel RPC/audit write cannot delay entering the terminal-event wait.
+		cancelCtx, cancelTimeout := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancelTimeout()
+		go func() {
+			_ = c.call(cancelCtx, "host/download.cancel", map[string]any{"id": id}, nil)
+		}()
+		select {
+		case <-ch:
+		case <-cancelCtx.Done():
+		}
 		return "", ctx.Err()
 	}
 }

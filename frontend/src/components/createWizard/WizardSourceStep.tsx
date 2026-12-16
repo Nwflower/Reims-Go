@@ -5,7 +5,7 @@ import { hasRestoreImagePicker } from '../../lib/guestDrivers'
 import { ActiveInstallerMatch, taskInstallerPhase } from '../../lib/tasks'
 import type { CreateOpts, DriverSummary, HostReport, Locale, Release, Task } from '../../types'
 import { Button } from '../../ui/controls'
-import { PopupSelect, SetGroup, SetRow } from '../../ui/settings'
+import { PopupSelect, Segmented, SetGroup, SetRow } from '../../ui/settings'
 import { api } from '../../wails'
 import { RestoreImageSource } from '../RestoreImageSource'
 import { SOURCES, type WizardDraft, WizardSourceMode } from './wizardDefaults'
@@ -30,6 +30,9 @@ interface Props {
   releasesErr: string
   needGB: number
   armImageTask?: Task
+  armMode?: 'ipsw' | 'manual'
+  hiddenFields: string[]
+  onArmMode: (mode: 'ipsw' | 'manual') => void
   isCached: (v: string) => boolean
   activeRelease: (v: string) => ActiveInstallerMatch | null
   onSelectDriver: (id: string) => void
@@ -60,6 +63,9 @@ export const WizardSourceStep: React.FC<Props> = ({
   releasesErr,
   needGB,
   armImageTask,
+  armMode,
+  hiddenFields,
+  onArmMode,
   isCached,
   activeRelease,
   onSelectDriver,
@@ -125,9 +131,22 @@ export const WizardSourceStep: React.FC<Props> = ({
                 />
               }
             />
+            {armMode && (
+              <SetRow
+                title={tr('armInstallMode')}
+                desc={armMode === 'ipsw' ? tr('armInstallModeIPSWDesc') : tr('armInstallModeManualDesc')}
+                block={<Segmented wide label={tr('armInstallMode')} value={armMode} onChange={onArmMode} options={[
+                  { value: 'ipsw', label: tr('armInstallModeIPSW'), disabled: driverCreating },
+                  { value: 'manual', label: tr('armInstallModeManual'), disabled: driverCreating },
+                ]} />}
+              />
+            )}
           </SetGroup>
-          {driverID === STAMBHA_DRIVER_ID && (
-            <SetGroup title={tr('armRestoreGroup')}>
+          {driverID === STAMBHA_DRIVER_ID && armMode !== 'manual' && (
+            <SetGroup title={tr('armRestoreGroup')} note={
+              ['hdd', 'usb', 'removable', 'network'].includes(host.data_root_drive_type ?? '')
+                ? <span className="warn-text">{tr('armRestoreSlowDiskWarn')}</span> : undefined
+            }>
               <SetRow
                 title={tr('armRestoreVersion')}
                 desc={tr('armRestoreMediaHint')}
@@ -147,6 +166,12 @@ export const WizardSourceStep: React.FC<Props> = ({
                 <SetRow
                   title={tr('armRestoreDownloaded')}
                   desc={<span className="mono path-text">{armImageTask.result}</span>}
+                  control={armMode === 'ipsw' && (
+                    <Button disabled={driverCreating || driverOpts.restore_ipsw === armImageTask.result}
+                      onClick={() => onDriverOpts({ ...driverOpts, restore_ipsw: armImageTask.result })}>
+                      {tr('activate')}
+                    </Button>
+                  )}
                 />
               )}
             </SetGroup>
@@ -159,9 +184,10 @@ export const WizardSourceStep: React.FC<Props> = ({
                 schema={activeDriver.create_schema}
                 values={driverOpts}
                 disabled={driverCreating}
-                hideFields={restoreField ? [restoreField] : undefined}
+                hideFields={restoreField ? [restoreField] : hiddenFields}
                 onChange={onDriverOpts}
                 pathFields={driverID === STAMBHA_DRIVER_ID ? {
+                  restore_ipsw: '*.ipsw',
                   boot_volume: true,
                   raw_disk: '*.qcow2;*.raw;*.img',
                   usb_image: '*.raw;*.img;*.bin',

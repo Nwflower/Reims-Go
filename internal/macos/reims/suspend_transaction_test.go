@@ -41,7 +41,7 @@ func TestSuspendTransactionRejectsChangedBackingFile(t *testing.T) {
 	if _, err := SealSuspend(d, runtime, []string{top, base}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := ValidateSuspendFiles(d, runtime); err != nil {
+	if _, err := ValidateSuspendFiles(d, runtime); err != nil {
 		t.Fatal(err)
 	}
 	st, err := os.Stat(base)
@@ -57,7 +57,7 @@ func TestSuspendTransactionRejectsChangedBackingFile(t *testing.T) {
 	if err := os.Chtimes(base, st.ModTime(), st.ModTime()); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := ValidateSuspendFiles(d, runtime); err == nil || !strings.Contains(err.Error(), "base.qcow2") {
+	if _, err := ValidateSuspendFiles(d, runtime); err == nil || !strings.Contains(err.Error(), "base.qcow2") {
 		t.Fatalf("replaced backing file not detected: %v", err)
 	}
 }
@@ -82,9 +82,9 @@ func TestSuspendTransactionKeepsSealedFilesWhenPublicationFails(t *testing.T) {
 	if !HasSuspendState(dir) {
 		t.Fatal("published state and staged metadata should be recoverable")
 	}
-	state, paths, err := ValidateSuspendFiles(d, runtime)
-	if err != nil || state != SuspendStatePath(dir) || len(paths) != 1 || paths[0] != media {
-		t.Fatalf("recoverable snapshot = %q, %v, %v", state, paths, err)
+	files, err := ValidateSuspendFiles(d, runtime)
+	if err != nil || files.State != SuspendStatePath(dir) || len(files.Paths) != 1 || files.Paths[0] != media {
+		t.Fatalf("recoverable snapshot = %q, %v, %v", files.State, files.Paths, err)
 	}
 }
 
@@ -110,14 +110,14 @@ func TestSuspendTransactionChecksRuntimeCompatibilityFamily(t *testing.T) {
 	candidate := rt.Installed{Commit: "a1b2c3d-p2", Manifest: rt.Manifest{
 		SuspendCompatID: "a1b2c3d", VendorQemuCommit: strings.Repeat("b", 40),
 	}}
-	if _, _, err := ValidateSuspendFiles(d, candidate); err != nil {
+	if _, err := ValidateSuspendFiles(d, candidate); err != nil {
 		t.Fatalf("compatible revision rejected: %v", err)
 	}
 
 	otherFamily := candidate
 	otherFamily.Commit = "d4e5f6a"
 	otherFamily.Manifest.SuspendCompatID = "d4e5f6a"
-	if _, _, err := ValidateSuspendFiles(d, otherFamily); err == nil || !strings.Contains(err.Error(), "Suspend compatibility") {
+	if _, err := ValidateSuspendFiles(d, otherFamily); err == nil || !strings.Contains(err.Error(), "Suspend compatibility") {
 		t.Fatalf("different family was not rejected: %v", err)
 	}
 	if !HasSuspendState(dir) {
@@ -127,7 +127,7 @@ func TestSuspendTransactionChecksRuntimeCompatibilityFamily(t *testing.T) {
 	if err := os.WriteFile(media, []byte("changed disk content"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := ValidateSuspendFiles(d, candidate); err == nil || !strings.Contains(err.Error(), "disk.qcow2") {
+	if _, err := ValidateSuspendFiles(d, candidate); err == nil || !strings.Contains(err.Error(), "disk.qcow2") {
 		t.Fatalf("compatible revision bypassed media verification: %v", err)
 	}
 }

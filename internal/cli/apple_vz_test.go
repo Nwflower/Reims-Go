@@ -27,6 +27,9 @@ func TestAppleNativeCLIUsesItsOwnDriverWithoutWindowsRuntime(t *testing.T) {
 	if !wantApple {
 		return
 	}
+	if len(mgr.Registry().AutoInstallers()) != 0 {
+		t.Fatal("Apple VZ must not register the vGPU auto-installer")
+	}
 	apple, err := router.DriverByID(defaultCreateDriver())
 	if err != nil {
 		t.Fatal(err)

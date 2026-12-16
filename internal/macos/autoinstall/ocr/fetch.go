@@ -1,7 +1,6 @@
 package ocr
 
 import (
-	"archive/zip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -14,6 +13,11 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
+
+	"github.com/Nwflower/reims-go/pkg/archive"
+	"github.com/Nwflower/reims-go/pkg/atomicfile"
 )
 
 func isSafeAssetFilename(name string) bool {
@@ -162,20 +166,44 @@ func FetchAssetWithFallback(ctx context.Context, dl HostDownloader, destDir stri
 		return "", err
 	}
 	finalDest := filepath.Join(destDir, spec.Name)
-	if ok, _ := VerifyFileSHA256(finalDest, wantHash); ok {
-		if err := recordRapidOCRManifestEntry(destDir, spec.Name, wantHash); err != nil {
-			return "", err
+	var fastHit bool
+	var fastErr error
+	func() {
+		unlockDir := lockRapidOCRDir(destDir)
+		defer unlockDir()
+		if ok, _ := VerifyFileSHA256(finalDest, wantHash); ok {
+			fastHit = true
+			fastErr = recordRapidOCRManifestEntryLocked(destDir, spec.Name, wantHash)
+		}
+	}()
+	if fastHit {
+		if fastErr != nil {
+			return "", fastErr
 		}
 		return finalDest, nil
 	}
 
-	var errs []string
+	var (
+		errs        []string
+		cleanupErrs []error
+	)
 	for _, cand := range candidates {
 		if err := ctx.Err(); err != nil {
+			if len(cleanupErrs) > 0 {
+				return "", errors.Join(append([]error{err}, cleanupErrs...)...)
+			}
 			return "", err
 		}
-		partDest := filepath.Join(destDir, spec.Name+".dl")
-		_ = os.Remove(partDest)
+		// Isolate each attempt in its own same-volume temp directory so timeouts,
+		// cancellations, or hash mismatches never accumulate orphaned .part/.aria2 files.
+		attemptDir, err := os.MkdirTemp(destDir, "."+spec.Name+".attempt-*")
+		if err != nil {
+			if len(cleanupErrs) > 0 {
+				return "", errors.Join(append([]error{err}, cleanupErrs...)...)
+			}
+			return "", err
+		}
+		partDest := filepath.Join(attemptDir, spec.Name)
 		gotPath, err := dl.DownloadAndWait(ctx, DownloadOptions{
 			URL:               cand.url,
 			SHA256:            wantHash,
@@ -187,8 +215,12 @@ func FetchAssetWithFallback(ctx context.Context, dl HostDownloader, destDir stri
 			AllowCustomMirror: cand.custom,
 		})
 		if err != nil {
-			_ = os.Remove(partDest)
-			errs = append(errs, fmt.Sprintf("%s: %v", cand.url, err))
+			if rmErr := removeAttemptDirWithRetry(attemptDir); rmErr != nil {
+				cleanupErrs = append(cleanupErrs, fmt.Errorf("cleanup %s: %w", attemptDir, rmErr))
+				errs = append(errs, fmt.Sprintf("%s: %v (cleanup failed: %v)", cand.url, err, rmErr))
+			} else {
+				errs = append(errs, fmt.Sprintf("%s: %v", cand.url, err))
+			}
 			continue
 		}
 		if gotPath == "" {
@@ -196,20 +228,131 @@ func FetchAssetWithFallback(ctx context.Context, dl HostDownloader, destDir stri
 		}
 		ok, actual := VerifyFileSHA256(gotPath, wantHash)
 		if !ok {
-			_ = os.Remove(gotPath)
-			errs = append(errs, fmt.Sprintf("%s: sha256 mismatch (got %s, want %s)", cand.url, actual, wantHash))
+			if gotPath != partDest {
+				if rmErr := os.Remove(gotPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+					cleanupErrs = append(cleanupErrs, fmt.Errorf("cleanup %s: %w", gotPath, rmErr))
+				}
+			}
+			if rmErr := removeAttemptDirWithRetry(attemptDir); rmErr != nil {
+				cleanupErrs = append(cleanupErrs, fmt.Errorf("cleanup %s: %w", attemptDir, rmErr))
+				errs = append(errs, fmt.Sprintf("%s: sha256 mismatch (got %s, want %s; cleanup failed: %v)", cand.url, actual, wantHash, rmErr))
+			} else {
+				errs = append(errs, fmt.Sprintf("%s: sha256 mismatch (got %s, want %s)", cand.url, actual, wantHash))
+			}
 			continue
 		}
-		if err := os.Rename(gotPath, finalDest); err != nil {
-			_ = os.Remove(gotPath)
-			return "", err
+		pubErr := publishRapidOCRAsset(destDir, spec.Name, gotPath, wantHash)
+		if rmErr := removeAttemptDirWithRetry(attemptDir); rmErr != nil {
+			cleanupErrs = append(cleanupErrs, fmt.Errorf("cleanup %s: %w", attemptDir, rmErr))
 		}
-		if err := recordRapidOCRManifestEntry(destDir, spec.Name, wantHash); err != nil {
-			return "", err
+		if pubErr != nil {
+			if gotPath != partDest {
+				if rmErr := os.Remove(gotPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+					cleanupErrs = append(cleanupErrs, fmt.Errorf("cleanup %s: %w", gotPath, rmErr))
+				}
+			}
+			if len(cleanupErrs) > 0 {
+				return "", errors.Join(append([]error{pubErr}, cleanupErrs...)...)
+			}
+			return "", pubErr
+		}
+		if len(cleanupErrs) > 0 {
+			return "", fmt.Errorf("published %s but failed to remove temporary attempt files: %w", spec.Name, errors.Join(cleanupErrs...))
 		}
 		return finalDest, nil
 	}
-	return "", fmt.Errorf("all RapidOCR mirrors failed for %s: %s", spec.Name, strings.Join(errs, "; "))
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		if len(cleanupErrs) > 0 {
+			return "", errors.Join(append([]error{ctxErr}, cleanupErrs...)...)
+		}
+		return "", ctxErr
+	}
+	baseErr := fmt.Errorf("all RapidOCR mirrors failed for %s: %s", spec.Name, strings.Join(errs, "; "))
+	if len(cleanupErrs) > 0 {
+		return "", errors.Join(append([]error{baseErr}, cleanupErrs...)...)
+	}
+	return "", baseErr
+}
+
+// attemptCleanupRetries and attemptCleanupBaseDelay are package-internal knobs
+// for tests exercising retry exhaustion without waiting seconds.
+var (
+	attemptCleanupRetries   = 12
+	attemptCleanupBaseDelay = 15 * time.Millisecond
+)
+
+// removeAttemptDirWithRetry removes a per-attempt staging directory, retrying
+// briefly to tolerate Windows async-cancel races where the host download
+// goroutine finishes closing its .part file handle a few milliseconds after cancel.
+func removeAttemptDirWithRetry(dir string) error {
+	var lastErr error
+	delay := attemptCleanupBaseDelay
+	maxDelay := delay * 10
+	for attempt := 0; attempt < attemptCleanupRetries; attempt++ {
+		lastErr = os.RemoveAll(dir)
+		if lastErr == nil {
+			return nil
+		}
+		if _, statErr := os.Stat(dir); errors.Is(statErr, os.ErrNotExist) {
+			return nil
+		}
+		time.Sleep(delay)
+		if delay < maxDelay {
+			delay += attemptCleanupBaseDelay
+		}
+	}
+	return lastErr
+}
+
+func publishRapidOCRAsset(destDir, name, stagedPath, sha256Hex string) error {
+	unlockDir := lockRapidOCRDir(destDir)
+	defer unlockDir()
+
+	finalDest := filepath.Join(destDir, name)
+	var backupPath string
+	if st, err := os.Lstat(finalDest); err == nil {
+		if st.IsDir() {
+			return fmt.Errorf("cannot replace existing directory %s with OCR asset", finalDest)
+		}
+		bf, berr := os.CreateTemp(destDir, "."+name+".*.bak")
+		if berr != nil {
+			return berr
+		}
+		backupPath = bf.Name()
+		_ = bf.Close()
+		if rmErr := os.Remove(backupPath); rmErr != nil {
+			return fmt.Errorf("clear backup placeholder %s: %w", backupPath, rmErr)
+		}
+		if err := os.Rename(finalDest, backupPath); err != nil {
+			return err
+		}
+	}
+	if err := os.Rename(stagedPath, finalDest); err != nil {
+		if backupPath != "" {
+			if rbErr := os.Rename(backupPath, finalDest); rbErr != nil {
+				return errors.Join(err, fmt.Errorf("rollback %s (backup preserved at %s): %w", name, backupPath, rbErr))
+			}
+		}
+		return err
+	}
+	if err := recordRapidOCRManifestEntryLocked(destDir, name, sha256Hex); err != nil {
+		rmErr := os.Remove(finalDest)
+		if backupPath != "" {
+			if rbErr := os.Rename(backupPath, finalDest); rbErr != nil {
+				return errors.Join(err, rmErr, fmt.Errorf("rollback %s (backup preserved at %s): %w", name, backupPath, rbErr))
+			}
+		}
+		if rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			return errors.Join(err, rmErr)
+		}
+		return err
+	}
+	if backupPath != "" {
+		if rmErr := os.Remove(backupPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			return fmt.Errorf("published %s but failed to remove backup %s: %w", name, backupPath, rmErr)
+		}
+	}
+	return nil
 }
 
 // ImportOfflineBundle verifies a locally downloaded RapidOCR .zip archive against
@@ -229,16 +372,12 @@ func ImportOfflineBundle(zipPath, dataDir, expectedSHA256 string) (string, error
 		return "", fmt.Errorf("offline bundle SHA-256 mismatch: got %s, want %s", actual, want)
 	}
 
-	zr, err := zip.OpenReader(zipPath)
-	if err != nil {
-		return "", fmt.Errorf("open zip bundle: %w", err)
+	ocrDir := filepath.Join(dataDir, "ocr")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		return "", err
 	}
-	defer zr.Close()
-
-	ocrDir := filepath.Join(strings.TrimSpace(dataDir), "ocr")
-	stageDir := ocrDir + ".staging"
-	_ = os.RemoveAll(stageDir)
-	if err := os.MkdirAll(stageDir, 0o755); err != nil {
+	stageDir, err := os.MkdirTemp(dataDir, ".ocr-staging-*")
+	if err != nil {
 		return "", err
 	}
 	defer os.RemoveAll(stageDir)
@@ -255,57 +394,30 @@ func ImportOfflineBundle(zipPath, dataDir, expectedSHA256 string) (string, error
 	}
 
 	const maxUncompressed = 128 << 20
-	var totalBytes int64
 	seen := make(map[string]string, len(allowedFiles))
 	extractedHashes := make(map[string]string, len(allowedFiles))
-	for _, f := range zr.File {
-		if f.FileInfo().IsDir() {
-			continue
-		}
-		if f.Mode()&os.ModeSymlink != 0 {
-			return "", fmt.Errorf("zip symlink entry is not allowed: %s", f.Name)
-		}
-		if filepath.IsAbs(f.Name) || strings.Contains(f.Name, ":") {
-			return "", fmt.Errorf("zip entry uses absolute path: %s", f.Name)
-		}
-		normalized := strings.ReplaceAll(f.Name, "\\", "/")
-		clean := path.Clean(normalized)
-		if clean == ".." || strings.HasPrefix(clean, "../") || strings.HasPrefix(clean, "/") || strings.Contains(clean, "/../") {
-			return "", fmt.Errorf("zip entry escapes target directory: %s", f.Name)
-		}
-		base := path.Base(clean)
-		if !allowedFiles[base] {
-			continue
-		}
-		if prev, dup := seen[base]; dup {
-			return "", fmt.Errorf("offline bundle contains duplicate entry for %s (%s and %s)", base, prev, f.Name)
-		}
-		seen[base] = f.Name
-		rc, err := f.Open()
-		if err != nil {
-			return "", err
-		}
-		outPath := filepath.Join(stageDir, base)
-		outFile, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-		if err != nil {
-			_ = rc.Close()
-			return "", err
-		}
-		fileHash := sha256.New()
-		n, copyErr := io.Copy(io.MultiWriter(outFile, fileHash), io.LimitReader(rc, maxUncompressed-totalBytes+1))
-		closeErr := outFile.Close()
-		_ = rc.Close()
-		totalBytes += n
-		if copyErr != nil {
-			return "", copyErr
-		}
-		if closeErr != nil {
-			return "", closeErr
-		}
-		if totalBytes > maxUncompressed {
-			return "", errors.New("offline OCR bundle exceeds maximum uncompressed size")
-		}
-		extractedHashes[base] = strings.ToLower(hex.EncodeToString(fileHash.Sum(nil)))
+	if err := archive.ExtractZip(zipPath, stageDir, archive.Options{
+		MaxFiles:      len(allowedFiles),
+		MaxFileBytes:  maxUncompressed,
+		MaxTotalBytes: maxUncompressed,
+		FileMode:      0o644,
+		Filter: func(cleanName string, _ os.FileInfo) (string, bool, error) {
+			base := path.Base(cleanName)
+			if !allowedFiles[base] {
+				return "", false, nil
+			}
+			if prev, dup := seen[base]; dup {
+				return "", false, fmt.Errorf("offline bundle contains duplicate entry for %s (%s and %s)", base, prev, cleanName)
+			}
+			seen[base] = cleanName
+			return base, true, nil
+		},
+		OnFile: func(relPath, _ string, _ int64, sha256Hex string) error {
+			extractedHashes[relPath] = strings.ToLower(sha256Hex)
+			return nil
+		},
+	}); err != nil {
+		return "", err
 	}
 
 	for _, req := range []string{"RapidOcrOnnx.dll", "ch_PP-OCRv4_det_infer.onnx", "ch_PP-OCRv4_rec_infer.onnx", "ppocr_keys_v1.txt"} {
@@ -322,28 +434,85 @@ func ImportOfflineBundle(zipPath, dataDir, expectedSHA256 string) (string, error
 	if err := os.MkdirAll(ocrDir, 0o755); err != nil {
 		return "", err
 	}
+	unlockDir := lockRapidOCRDir(ocrDir)
+	defer unlockDir()
 	entries, err := os.ReadDir(stageDir)
 	if err != nil {
 		return "", err
 	}
-	for _, e := range entries {
-		src := filepath.Join(stageDir, e.Name())
-		dst := filepath.Join(ocrDir, e.Name())
-		_ = os.Remove(dst)
-		if err := os.Rename(src, dst); err != nil {
-			return "", err
-		}
+	backupDir, err := os.MkdirTemp(dataDir, ".ocr-backup-*")
+	if err != nil {
+		return "", err
 	}
-	// Remove any stale previously imported optional files (e.g. onnxruntime.dll or
-	// cls model from an earlier bundle) not present in this replacement bundle so
-	// manifest verification stays consistent across re-imports.
+	preserveBackup := false
+	defer func() {
+		if !preserveBackup {
+			_ = os.RemoveAll(backupDir)
+		}
+	}()
+
+	var (
+		installed []string
+		backedUp  []string
+	)
+	rollback := func(primaryErr error) error {
+		var rbErrs []error
+		for _, name := range installed {
+			if rmErr := os.Remove(filepath.Join(ocrDir, name)); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+				rbErrs = append(rbErrs, fmt.Errorf("remove staged %s: %w", name, rmErr))
+			}
+		}
+		for _, name := range backedUp {
+			if mvErr := os.Rename(filepath.Join(backupDir, name), filepath.Join(ocrDir, name)); mvErr != nil {
+				preserveBackup = true
+				rbErrs = append(rbErrs, fmt.Errorf("restore %s (backup preserved at %s): %w", name, backupDir, mvErr))
+			}
+		}
+		if len(rbErrs) > 0 {
+			return errors.Join(append([]error{primaryErr}, rbErrs...)...)
+		}
+		return primaryErr
+	}
+	backupIfExists := func(name string) error {
+		dst := filepath.Join(ocrDir, name)
+		st, err := os.Lstat(dst)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		if st.IsDir() {
+			return fmt.Errorf("cannot replace existing directory %s with OCR asset", dst)
+		}
+		if err := os.Rename(dst, filepath.Join(backupDir, name)); err != nil {
+			return err
+		}
+		backedUp = append(backedUp, name)
+		return nil
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if err := backupIfExists(name); err != nil {
+			return "", rollback(err)
+		}
+		if err := os.Rename(filepath.Join(stageDir, name), filepath.Join(ocrDir, name)); err != nil {
+			return "", rollback(err)
+		}
+		installed = append(installed, name)
+	}
+	// Back up and remove any stale previously imported optional files not
+	// present in this replacement bundle so manifest verification stays
+	// consistent across re-imports and can roll back cleanly on failure.
 	for name := range allowedFiles {
 		if _, kept := extractedHashes[name]; !kept {
-			_ = os.Remove(filepath.Join(ocrDir, name))
+			if err := backupIfExists(name); err != nil {
+				return "", rollback(err)
+			}
 		}
 	}
 	if err := writeRapidOCRManifest(ocrDir, extractedHashes); err != nil {
-		return "", err
+		return "", rollback(err)
 	}
 	return ocrDir, nil
 }
@@ -369,6 +538,41 @@ func loadRapidOCRManifest(dir string) (rapidOCRManifest, error) {
 	return m, nil
 }
 
+type ocrDirLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+var (
+	ocrDirLocksMu sync.Mutex
+	ocrDirLocks   = map[string]*ocrDirLockEntry{}
+)
+
+// lockRapidOCRDir serializes manifest read-modify-write and offline bundle
+// commits per normalized OCR directory, reclaiming entries once idle.
+func lockRapidOCRDir(dir string) func() {
+	key := strings.ToLower(filepath.Clean(dir))
+	ocrDirLocksMu.Lock()
+	entry := ocrDirLocks[key]
+	if entry == nil {
+		entry = &ocrDirLockEntry{}
+		ocrDirLocks[key] = entry
+	}
+	entry.refs++
+	ocrDirLocksMu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		ocrDirLocksMu.Lock()
+		entry.refs--
+		if entry.refs == 0 && ocrDirLocks[key] == entry {
+			delete(ocrDirLocks, key)
+		}
+		ocrDirLocksMu.Unlock()
+	}
+}
+
 func writeRapidOCRManifest(dir string, files map[string]string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -379,24 +583,10 @@ func writeRapidOCRManifest(dir string, files map[string]string) error {
 			normalized[k] = strings.ToLower(strings.TrimSpace(v))
 		}
 	}
-	raw, err := json.MarshalIndent(rapidOCRManifest{Files: normalized}, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmpPath := filepath.Join(dir, rapidOCRManifestFilename+".tmp")
-	finalPath := filepath.Join(dir, rapidOCRManifestFilename)
-	if err := os.WriteFile(tmpPath, raw, 0o644); err != nil {
-		return err
-	}
-	_ = os.Remove(finalPath)
-	if err := os.Rename(tmpPath, finalPath); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	return nil
+	return atomicfile.WriteJSON(filepath.Join(dir, rapidOCRManifestFilename), rapidOCRManifest{Files: normalized}, 0o644)
 }
 
-func recordRapidOCRManifestEntry(dir, name, sha256Hex string) error {
+func recordRapidOCRManifestEntryLocked(dir, name, sha256Hex string) error {
 	if !isSafeAssetFilename(name) || strings.TrimSpace(sha256Hex) == "" {
 		return nil
 	}

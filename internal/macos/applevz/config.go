@@ -42,8 +42,15 @@ func defaultConfig(name string) vmConfig {
 	return vmConfig{Name: name, CPUs: 4, MemoryMiB: 8192, DiskGiB: 64}
 }
 
-func (*Driver) CreateSchema() *plugin.SettingsSchema {
-	defaults := defaultConfig("")
+func (*Driver) CreateSchema() *plugin.SettingsSchema { return createSchema(defaultConfig("")) }
+
+func RecommendedSchema(cpus, memoryMiB int) *plugin.SettingsSchema {
+	cfg := defaultConfig("")
+	cfg.CPUs, cfg.MemoryMiB = cpus, memoryMiB
+	return createSchema(cfg)
+}
+
+func createSchema(defaults vmConfig) *plugin.SettingsSchema {
 	return &plugin.SettingsSchema{
 		Order: []string{"restore_path", "cpus", "memory", "disk_size"},
 		Properties: map[string]plugin.SettingProperty{

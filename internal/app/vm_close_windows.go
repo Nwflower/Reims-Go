@@ -13,10 +13,10 @@ import (
 )
 
 func (a *App) confirmVMWindowClose(name string) {
-	if _, pending := a.vmClosePrompts.LoadOrStore(name, struct{}{}); pending {
+	if _, pending := a.shell.vmClosePrompts.LoadOrStore(name, struct{}{}); pending {
 		return
 	}
-	defer a.vmClosePrompts.Delete(name)
+	defer a.shell.vmClosePrompts.Delete(name)
 	ctx := a.baseCtx()
 	pid := a.cachedVMPID(name)
 	owner := host.ProcessDisplayWindow(uint32(pid))
@@ -30,7 +30,7 @@ func (a *App) confirmVMWindowClose(name string) {
 	}
 	a.mu.Lock()
 	loc := i18n.EffectiveLocale(a.cfg.Locale)
-	theme := a.themeMode
+	theme := a.shell.themeMode
 	a.mu.Unlock()
 
 	ref := driver.NewVMRef("", name)

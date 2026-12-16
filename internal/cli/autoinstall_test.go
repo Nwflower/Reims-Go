@@ -119,6 +119,7 @@ func TestVMAutoInstallResumeAndStopOfflineSafety(t *testing.T) {
 }
 
 func TestVMAutoInstallStatusOfflineReadsPersistedCheckpoints(t *testing.T) {
+	useVGPUInstaller(t)
 	origCall := callDesktopAutoInstall
 	origPID := desktopPIDForAutoInstall
 	t.Cleanup(func() {

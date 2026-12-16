@@ -131,7 +131,7 @@ func TestSharedFolderFlowAlignsMovedSharedDirAndNilCfg(t *testing.T) {
 	srv := guesttools.NewTransportServer(nil)
 	t.Cleanup(func() { _ = srv.Close(context.Background()) })
 	a := &App{cfg: &config.Config{DataRoot: filepath.Dir(vm.Directory)}, guestTools: srv}
-	a.resolveFolderVolume = func(path string) (host.DirectoryVolume, error) {
+	a.net.resolveFolderVolume = func(path string) (host.DirectoryVolume, error) {
 		return host.DirectoryVolume{CanonicalPath: path, VolumeGUID: "vol-1", FixedInternal: true}, nil
 	}
 	wantDir := a.vmSharedDir(vm.Name)

@@ -195,9 +195,31 @@ func IsWHPXNoAcceleratorError(output string) bool {
 // enable nested virtualization (e.g. hr=80370302 WHV_E_UNKNOWN_PROPERTY on
 // Windows 11 builds that advertise Bank1.NestedVirtSupport but reject
 // WHvPartitionPropertyCodeNestedVirtualization; qemu-reims-vgpu 4571bc5
-// target/i386/whpx/whpx-all.c:3471-3484).
+// target/i386/whpx/whpx-all.c:3471-3484). Non-fatal advisories emitted by
+// nested-virt-nonfatal runtimes ("going on without it" / "continuing without
+// nested virt") are excluded so unrelated start failures do not permanently
+// inject `-machine kernel-irqchip=off`.
 func IsWHPXNestedVirtError(output string) bool {
-	return strings.Contains(output, "WHPX: Failed to enable nested virtualization")
+	for line := range strings.SplitSeq(output, "\n") {
+		if !strings.Contains(line, "WHPX: Failed to enable nested virtualization") {
+			continue
+		}
+		if IsBenignWHPXNestedVirtAdvisory(line) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// IsBenignWHPXNestedVirtAdvisory reports whether a QEMU log line is the
+// non-fatal WHPX warning emitted by nested-virt-nonfatal runtimes when the host
+// rejects WHvPartitionPropertyCodeNestedVirtualization and QEMU continues with
+// kernel-irqchip=on instead of aborting.
+func IsBenignWHPXNestedVirtAdvisory(line string) bool {
+	low := strings.ToLower(line)
+	return strings.Contains(low, "failed to enable nested virtualization") &&
+		(strings.Contains(low, "going on without it") || strings.Contains(low, "continuing without nested virt"))
 }
 
 // HasKernelIrqchipArg reports whether extra-args already specifies a
@@ -283,7 +305,15 @@ func ResolveStaleDriverStoreICD(oldPath string, gpus []host.GPUInfo) (newPath st
 	return gpu.VulkanICD, false
 }
 
-func (c *Client) reconcileStaleGPUICD(ctx context.Context, name string, enumerationFailed bool, stderr io.Writer, onNote func(string)) (bool, error) {
+type icdCheck uint8
+
+const (
+	icdPreflight icdCheck = iota
+	icdEnumerationFailed
+	icdDriverNotFound
+)
+
+func (c *Client) reconcileStaleGPUICD(ctx context.Context, name string, check icdCheck, stderr io.Writer, onNote func(string)) (bool, error) {
 	detail, err := c.Show(ctx, name)
 	if err != nil || detail.Graphics != "reims-vgpu" || detail.State == "running" {
 		return false, nil
@@ -297,7 +327,7 @@ func (c *Client) reconcileStaleGPUICD(ctx context.Context, name string, enumerat
 		stat = os.Stat
 	}
 	_, statErr := stat(oldPath)
-	if !errors.Is(statErr, os.ErrNotExist) && !(enumerationFailed && statErr == nil) {
+	if !errors.Is(statErr, os.ErrNotExist) && !(check != icdPreflight && statErr == nil) {
 		return false, nil
 	}
 
@@ -311,6 +341,11 @@ func (c *Client) reconcileStaleGPUICD(ctx context.Context, name string, enumerat
 	}
 	selection := newPath
 	if selection == "" {
+		// A loader failure alone doesn't prove the selected GPU is gone. Only
+		// replace its path when the same driver package has a unique successor.
+		if check == icdDriverNotFound {
+			return false, nil
+		}
 		selection = "auto"
 	}
 	var setErrBuf bytes.Buffer
@@ -334,19 +369,26 @@ func (c *Client) reconcileStaleGPUICD(ctx context.Context, name string, enumerat
 	return true, nil
 }
 
-func isVulkanDeviceEnumerationError(output string) bool {
+func failedICDCheck(output string) icdCheck {
 	for line := range strings.SplitSeq(output, "\n") {
-		if strings.Contains(line, "rt-refused-vulkan") && strings.Contains(line, "vkEnumeratePhysicalDevices failed") {
-			return true
+		if !strings.Contains(line, "rt-refused-vulkan") {
+			continue
+		}
+		switch {
+		case strings.Contains(line, "vkEnumeratePhysicalDevices failed"):
+			return icdEnumerationFailed
+		case strings.Contains(line, "vkCreateInstance failed: Unable to find a Vulkan driver"):
+			// Windows may keep the old manifest after replacing its driver.
+			return icdDriverNotFound
 		}
 	}
-	return false
+	return icdPreflight
 }
 
 // StartWithCompat recovers from stale Windows Vulkan manifests and the WHPX
 // nested-virtualization property error (hr=80370302).
 func (c *Client) StartWithCompat(ctx context.Context, name string, stdout, stderr io.Writer, onNote func(string)) error {
-	if _, err := c.reconcileStaleGPUICD(ctx, name, false, stderr, onNote); err != nil {
+	if _, err := c.reconcileStaleGPUICD(ctx, name, icdPreflight, stderr, onNote); err != nil {
 		return err
 	}
 	start := func() (string, error) {
@@ -356,17 +398,20 @@ func (c *Client) StartWithCompat(ctx context.Context, name string, stdout, stder
 		return outCap.String() + "\n" + errCap.String(), err
 	}
 	combined, err := start()
-	if err != nil && isVulkanDeviceEnumerationError(combined) {
-		updated, repairErr := c.reconcileStaleGPUICD(ctx, name, true, stderr, onNote)
+	if err == nil {
+		return nil
+	}
+	if check := failedICDCheck(combined); check != icdPreflight {
+		updated, repairErr := c.reconcileStaleGPUICD(ctx, name, check, stderr, onNote)
 		if repairErr != nil {
 			return errors.Join(err, repairErr)
 		}
 		if updated {
 			combined, err = start()
+			if err == nil {
+				return nil
+			}
 		}
-	}
-	if err == nil {
-		return nil
 	}
 	if IsWHPXNoAcceleratorError(combined) {
 		msg := i18n.T(c.Locale, "err.whpx_no_hypervisor")

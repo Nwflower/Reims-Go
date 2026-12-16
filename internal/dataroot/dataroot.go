@@ -11,6 +11,7 @@ package dataroot
 import (
 	"context"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/datamigrate"
 	"github.com/Nwflower/reims-go/internal/filelock"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	rt "github.com/Nwflower/reims-go/internal/runtime"
 )
 
 // LockFile is taken while a folder is migrated, so two processes opening the
@@ -73,7 +75,7 @@ func Repair(dir, appVersion string) Status {
 func open(dir, appVersion string, repair bool) Status {
 	st, upgrade := inspect(dir, repair)
 	if !upgrade {
-		return st
+		return recoverRuntimeIfWritable(st)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), lockWait)
 	defer cancel()
@@ -82,7 +84,7 @@ func open(dir, appVersion string, repair bool) Status {
 		return readOnly(st, ReasonBusy, err.Error())
 	}
 	defer release()
-	return migrateLocked(st, appVersion, repair)
+	return recoverRuntimeIfWritable(migrateLocked(st, appVersion, repair))
 }
 
 // OpenForUse opens an explicitly selected CLI folder and keeps it in place
@@ -121,6 +123,11 @@ func OpenForUse(dir, appVersion string, loc i18n.Locale) (Status, func(), error)
 		return current, nil, busy
 	}
 	current.Migrated = st.Migrated
+	current = recoverRuntimeIfWritable(current)
+	if current.ReadOnly {
+		release()
+		return current, nil, nil
+	}
 	return current, release, nil
 }
 
@@ -128,7 +135,21 @@ func OpenForUse(dir, appVersion string, loc i18n.Locale) (Status, func(), error)
 func OpenLocked(dir, appVersion string) Status {
 	st, upgrade := inspect(dir, false)
 	if upgrade {
-		return migrateLocked(st, appVersion, false)
+		st = migrateLocked(st, appVersion, false)
+	}
+	return recoverRuntimeIfWritable(st)
+}
+
+func recoverRuntimeIfWritable(st Status) Status {
+	if st.ReadOnly || st.Dir == "" {
+		return st
+	}
+	cfg := config.Config{DataRoot: st.Dir}
+	if err := rt.RecoverReplacements(cfg.RuntimesDir()); err != nil {
+		// Recovery is best-effort on startup/open: a concurrent install holding the
+		// runtime lock or a single locked backup must not degrade the whole data
+		// folder to read-only. Install/Remove retry recovery under the runtime lock.
+		log.Printf("[dataroot] runtime replacement recovery deferred (%s): %v", st.Dir, err)
 	}
 	return st
 }

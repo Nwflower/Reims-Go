@@ -212,7 +212,7 @@ func TestHostDownloadCancelIsPerPlugin(t *testing.T) {
 	}
 	cancelBy := func(plugin string) error {
 		raw, _ := json.Marshal(map[string]any{"id": id})
-		_, err := cancelPluginDownload(nil, plugin, raw)
+		_, err := e.app.cancelPluginDownload(nil, plugin, raw)
 		return err
 	}
 	if err := cancelBy(e.other); err == nil {
@@ -267,7 +267,7 @@ func TestDownloadRedirectsNeverDowngradeOrReachInternalHosts(t *testing.T) {
 		t.Errorf("a same-endpoint loopback redirect from a declared loopback origin was refused: %v", err)
 	}
 	for name, target := range map[string]string{
-		"private LAN from loopback":        "http://192.168.1.1/secret",
+		"private LAN from loopback":         "http://192.168.1.1/secret",
 		"other loopback port from loopback": "http://127.0.0.1:9999/other",
 	} {
 		if err := local.CheckRedirect(req(target), []*http.Request{req("http://127.0.0.1:1/f")}); err == nil {
@@ -294,7 +294,7 @@ func TestHostDownloadRateLimitEnforcedBeforeCustomMirrorPrompt(t *testing.T) {
 	defer srv.Close()
 	e := newDownloadTestEnv(t, srv.URL)
 	prompted := false
-	e.app.confirmEmit = func(p ConfirmPrompt) {
+	e.app.confirm.emit = func(p ConfirmPrompt) {
 		prompted = true
 		go func() { _ = e.app.ResolveConfirmRequest(p.ID, true, 0, false) }()
 	}
@@ -341,7 +341,7 @@ func TestRequestHostConfirmDoesNotInvokeInUseProbe(t *testing.T) {
 		probeCalls.Add(1)
 		return false, "", nil
 	})
-	e.app.confirmEmit = func(p ConfirmPrompt) {
+	e.app.confirm.emit = func(p ConfirmPrompt) {
 		go func() { _ = e.app.ResolveConfirmRequest(p.ID, false, 0, false) }()
 	}
 
@@ -420,8 +420,14 @@ func TestHostDownloadProductionWrapperChargesSingleRateToken(t *testing.T) {
 	if _, err := startHandler(context.Background(), rawOK); err != nil {
 		t.Fatalf("120th call with url + sha256_url failed (double-charged?): %v", err)
 	}
+	t.Cleanup(func() {
+		a.tasks.mgr.cancelAll()
+		waitFor(t, "background download to stop before TempDir cleanup", func() bool {
+			return !a.tasks.mgr.hasRunningDownload()
+		})
+	})
 	prompted := false
-	a.confirmEmit = func(p ConfirmPrompt) {
+	a.confirm.emit = func(p ConfirmPrompt) {
 		prompted = true
 		go func() { _ = a.ResolveConfirmRequest(p.ID, true, 0, false) }()
 	}

@@ -106,3 +106,37 @@ func TestMultiKindCoexistenceAndCompatibility(t *testing.T) {
 		t.Fatalf("valid third-party provenance rejected: %v", err)
 	}
 }
+
+func TestKindRegistryRejectsUnsafeExecutablesAndRequiredFiles(t *testing.T) {
+	kr := NewKindRegistry()
+	badSpecs := []KindSpec{
+		{Kind: "bad-ctl-rel", ControlExecutable: `..\..\Windows\System32\cmd.exe`, PluginID: "plugin.bad"},
+		{Kind: "bad-ctl-slash", ControlExecutable: "sub/tool", PluginID: "plugin.bad"},
+		{Kind: "bad-ctl-drive", ControlExecutable: "C:evil.exe", PluginID: "plugin.bad"},
+		{Kind: "bad-util-dots", UtilityExecutable: "..", PluginID: "plugin.bad"},
+		{Kind: "bad-env", ControlExecutable: "ok-ctl", ControlQemuEnv: "BAD=ENV", PluginID: "plugin.bad"},
+		{Kind: "bad-req-traversal", ControlExecutable: "ok-ctl", RequiredFiles: []string{"bin/../../outside.exe"}, PluginID: "plugin.bad"},
+		{Kind: "bad-req-abs", ControlExecutable: "ok-ctl", RequiredFiles: []string{`/etc/passwd`}, PluginID: "plugin.bad"},
+	}
+	for _, spec := range badSpecs {
+		if err := kr.Register(spec); err == nil {
+			t.Fatalf("expected KindRegistry.Register to reject %+v", spec)
+		}
+	}
+
+	// Defense-in-depth: even bypassing Register, executablePath must refuse traversal names.
+	inst := Installed{
+		Dir: t.TempDir(),
+		Spec: KindSpec{
+			Kind:              "bypass",
+			ControlExecutable: `..\..\cmd.exe`,
+			UtilityExecutable: "../util",
+		},
+	}
+	if inst.ControlPath() != "" {
+		t.Fatalf("ControlPath must reject traversal executable, got %q", inst.ControlPath())
+	}
+	if inst.UtilityPath() != "" {
+		t.Fatalf("UtilityPath must reject traversal executable, got %q", inst.UtilityPath())
+	}
+}

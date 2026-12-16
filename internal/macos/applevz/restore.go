@@ -39,7 +39,7 @@ func (d *Driver) InspectRestoreImage(ctx context.Context, path string) (RestoreI
 
 func (d *Driver) queryRestoreImage(ctx context.Context, limit time.Duration, command string, args ...string) (RestoreImage, error) {
 	var result RestoreImage
-	path, err := d.runnerPath()
+	path, err := d.verifiedRunner(ctx)
 	if err != nil {
 		return result, err
 	}

@@ -1,8 +1,12 @@
 package macosdriver
 
 import (
-	"github.com/Nwflower/reims-go/internal/host"
+	"context"
+	"os"
+	"path/filepath"
 	"testing"
+
+	"github.com/Nwflower/reims-go/internal/host"
 )
 
 func findOpt(t *testing.T, opts []host.Optimization, id string) host.Optimization {
@@ -52,5 +56,50 @@ func TestEvaluateOptimizationsWin10AndWin11(t *testing.T) {
 	opts = DriverOptimizations(win11, nil)
 	if o := findOpt(t, opts, "kernel_irqchip"); o.Status != "recommended" || !o.Supported {
 		t.Fatalf("win11 full support = %+v", o)
+	}
+}
+
+func TestDriverEvaluateOptimizationsReadsRuntimeCapabilities(t *testing.T) {
+	d := newFakeRuntimeDriver(t)
+	cfg := d.getConfig()
+	manifestPath := filepath.Join(cfg.RuntimesDir(), cfg.ActiveRuntime, "manifest.json")
+
+	win11 := host.Report{
+		WHPX: host.WHPXReady,
+		WHPXCaps: host.WHPXCapabilities{
+			ModernOS:               true,
+			APICEmulation:          true,
+			KernelIrqchipAvailable: true,
+			NestedVirtProperty:     false,
+			NestedVirtProbeError:   "0x80370302",
+		},
+	}
+
+	// Forked runtimes declare capabilities directly with no local patches array.
+	if err := os.WriteFile(manifestPath, []byte(`{"schema_version":2,"commit":"c3f4008","kind":"reims-vgpu","runtime_api":"1.0.0","capabilities":["nested-virt-nonfatal","win10-startup-ipis"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opts := d.EvaluateOptimizations(context.Background(), win11)
+	if o := findOpt(t, opts, "kernel_irqchip"); o.Status != "recommended" || !o.Supported || o.Detail != "win11-nested-virt-nonfatal" {
+		t.Fatalf("win11 capability manifest kernel_irqchip = %+v", o)
+	}
+
+	win10 := host.Report{
+		WHPX:                      host.WHPXReady,
+		NeedsColdRebootWorkaround: true,
+		WHPXCaps:                  host.WHPXCapabilities{APICEmulation: true, KernelIrqchipAvailable: true},
+	}
+	opts = d.EvaluateOptimizations(context.Background(), win10)
+	if o := findOpt(t, opts, "kernel_irqchip"); o.Status != "experimental" || !o.Supported || o.Detail != "win10-startup-ipis" {
+		t.Fatalf("win10 capability manifest kernel_irqchip = %+v", o)
+	}
+
+	// Explicit empty capabilities must win even if legacy patch metadata is present.
+	if err := os.WriteFile(manifestPath, []byte(`{"schema_version":2,"commit":"test","kind":"reims-vgpu","runtime_api":"1.0.0","capabilities":[],"patches":[{"name":"qemu-whpx-nested-virt-nonfatal.patch"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opts = d.EvaluateOptimizations(context.Background(), win11)
+	if o := findOpt(t, opts, "kernel_irqchip"); o.Status != "unavailable" || o.Supported || o.Detail != "0x80370302" {
+		t.Fatalf("explicit empty capabilities kernel_irqchip = %+v", o)
 	}
 }

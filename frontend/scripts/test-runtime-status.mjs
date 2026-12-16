@@ -102,7 +102,7 @@ test('multiple unselected x86 runtimes require an explicit choice', () => {
   assert.equal(s.latestInstalled, true)
 })
 
-test('setup and the host runtime page render an ARM-only installation without x86 controls', async () => {
+test('setup and host keep both architecture sections independent before and after import', async () => {
   globalThis.window = {}
   try {
     const { render } = await loadTestModule(`
@@ -124,11 +124,30 @@ test('setup and the host runtime page render an ARM-only installation without x8
     const setup = render('setup', state)
     assert.match(setup, /Online install/)
     assert.match(setup, />Done</)
-    assert.doesNotMatch(setup, /arm-preview-revision|Current runtime|>Activate</)
+    assert.match(setup, /ARM Preview/)
+    assert.doesNotMatch(setup, /Current runtime|>Activate</)
     const host = render('host', state)
     assert.match(host, /Online install/)
     assert.match(host, /ARM Preview/)
     assert.doesNotMatch(host, /Current runtime|>Activate</)
+    for (const page of ['setup', 'host']) {
+      const empty = render(page, { ...state, runtimes: [] })
+      assert.match(empty, /aria-label="x86-64 runtime"/)
+      assert.match(empty, /aria-label="ARM64 runtime"/)
+      assert.match(empty, /Not installed/)
+      assert.match(empty, /Get ARM64 runtime/)
+      assert.match(empty, /Import ARM64 package/)
+      const arm = { ...rt('stambha-arm64-preview.3'), kind: 'stambha-hosted',
+        manifest: { runtime_api: '0.1.0', capabilities: ['stambha.hosted-install'] } }
+      const mixed = render(page, { ...state, runtimes: [rt('7165872', true), rt('c3f4008'), arm] })
+      const [intel, stambha] = mixed.split('aria-label="ARM64 runtime"')
+      assert.match(intel, /7165872/)
+      assert.match(intel, /c3f4008/)
+      assert.doesNotMatch(intel, /stambha-arm64-preview/)
+      assert.match(stambha, /Stambha Preview 3/)
+      assert.doesNotMatch(stambha, /Not installed|Incompatible with this client/)
+      assert.doesNotMatch(stambha, /Receive alpha builds|>Activate<|Graphics mode|Not installed/)
+    }
   } finally {
     delete globalThis.window
   }

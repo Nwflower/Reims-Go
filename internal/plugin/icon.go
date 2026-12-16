@@ -91,7 +91,13 @@ func SanitizePluginIconSVG(raw []byte) (string, error) {
 		return "", fmt.Errorf("svg contains forbidden active content (%s)", reason)
 	}
 	cleaned := strings.TrimSpace(string(SanitizeSVG(raw)))
-	low := strings.ToLower(cleaned)
+	lowBytes := []byte(cleaned)
+	for i, c := range lowBytes {
+		if 'A' <= c && c <= 'Z' {
+			lowBytes[i] = c + 'a' - 'A'
+		}
+	}
+	low := string(lowBytes)
 	start := strings.Index(low, "<svg")
 	end := strings.LastIndex(low, "</svg>")
 	if start < 0 || end < start {

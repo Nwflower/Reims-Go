@@ -6,13 +6,9 @@ package app
 // running; Guest Tools reconnects once the new window is up.
 
 import (
-	"archive/zip"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,13 +22,14 @@ import (
 	"github.com/Nwflower/reims-go/internal/netproxy"
 	"github.com/Nwflower/reims-go/internal/selfupdate"
 	"github.com/Nwflower/reims-go/internal/version"
+	"github.com/Nwflower/reims-go/pkg/archive"
 )
 
 // appUpdateTaskKind is the task kind the frontend watches for update host.
 const appUpdateTaskKind = "app-update"
 
-// appUpdateReady is the verified download InstallAppUpdate swaps in.
-var appUpdateReady struct {
+// appUpdateReadyState holds the verified download InstallAppUpdate swaps in.
+type appUpdateReadyState struct {
 	sync.Mutex
 	version string
 	path    string
@@ -91,7 +88,7 @@ func (a *App) DownloadAppUpdate() (string, error) {
 	case info.AssetSHA256 == "":
 		return "", a.updateErr("err.update_no_sums")
 	}
-	for _, t := range tasks.list() {
+	for _, t := range a.tasks.mgr.list() {
 		if t.Kind == appUpdateTaskKind && t.Status == TaskRunning {
 			return t.ID, nil
 		}
@@ -99,27 +96,27 @@ func (a *App) DownloadAppUpdate() (string, error) {
 
 	a.ensureTaskEmitter()
 	ctx, cancel := context.WithCancel(a.baseCtx())
-	id := tasks.start(appUpdateTaskKind, info.Latest, "", cancel)
+	id := a.tasks.mgr.start(appUpdateTaskKind, info.Latest, "", cancel)
 	go func() {
 		defer cancel()
 		path, sum, err := downloadAppUpdate(ctx, info, appUpdateDir(dataRoot), func(done, total int64) {
-			tasks.update(id, host.Update{
+			a.tasks.mgr.update(id, host.Update{
 				Kind: host.KindProgress, Step: "downloading " + info.AssetName,
 				Done: done, Total: total, Percent: percent(done, total),
 			})
 		})
 		switch {
 		case err == nil:
-			appUpdateReady.Lock()
-			appUpdateReady.version, appUpdateReady.path, appUpdateReady.sha256 = info.Latest, path, sum
-			appUpdateReady.Unlock()
+			a.updates.ready.Lock()
+			a.updates.ready.version, a.updates.ready.path, a.updates.ready.sha256 = info.Latest, path, sum
+			a.updates.ready.Unlock()
 			a.emitLog("app", fmt.Sprintf("Update %s downloaded and verified (SHA-256 %s)", info.Latest, sum))
-			tasks.finish(id, info.Latest, nil)
+			a.tasks.mgr.finish(id, info.Latest, nil)
 		case ctx.Err() != nil:
-			tasks.finish(id, "", context.Canceled)
+			a.tasks.mgr.finish(id, "", context.Canceled)
 		default:
 			a.emitLog("app", "Update download error: "+err.Error())
-			tasks.finish(id, "", err)
+			a.tasks.mgr.finish(id, "", err)
 		}
 	}()
 	return id, nil
@@ -153,51 +150,57 @@ func downloadAppUpdate(ctx context.Context, info version.UpdateInfo, dir string,
 }
 
 // extractAppUpdateZip extracts the single Windows executable from a verified
-// release .zip into dir and returns its path and SHA-256 digest.
+// release .zip into an exclusive staging directory and moves it into dir only
+// after extraction succeeds, returning its path and SHA-256 digest.
 func extractAppUpdateZip(zipPath, dir string) (string, string, error) {
-	zr, err := zip.OpenReader(zipPath)
-	if err != nil {
-		return "", "", fmt.Errorf("open update archive: %w", err)
-	}
-	defer zr.Close()
-
 	const maxUpdateExeBytes = 256 << 20 // 256 MiB safety cap against zip bombs
-	for _, f := range zr.File {
-		if f.FileInfo().IsDir() {
-			continue
-		}
-		base := filepath.Base(f.Name)
-		if base == "." || base == ".." || strings.ContainsAny(f.Name, `/\`) {
-			continue
-		}
-		lower := strings.ToLower(base)
-		if !strings.HasSuffix(lower, ".exe") || strings.Contains(lower, "-cli-") {
-			continue
-		}
-		rc, err := f.Open()
-		if err != nil {
-			return "", "", fmt.Errorf("read %s from update archive: %w", base, err)
-		}
-		dest := filepath.Join(dir, base)
-		out, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
-		if err != nil {
-			_ = rc.Close()
-			return "", "", fmt.Errorf("create extracted update %s: %w", base, err)
-		}
-		h := sha256.New()
-		n, copyErr := io.Copy(io.MultiWriter(out, h), io.LimitReader(rc, maxUpdateExeBytes+1))
-		closeErr := errors.Join(rc.Close(), out.Close())
-		if copyErr != nil || closeErr != nil {
-			_ = os.Remove(dest)
-			return "", "", fmt.Errorf("extract %s from update archive: %w", base, errors.Join(copyErr, closeErr))
-		}
-		if n > maxUpdateExeBytes {
-			_ = os.Remove(dest)
-			return "", "", fmt.Errorf("extracted update %s exceeds %d byte limit", base, maxUpdateExeBytes)
-		}
-		return dest, hex.EncodeToString(h.Sum(nil)), nil
+	stageDir, err := os.MkdirTemp(dir, ".update-extract-*")
+	if err != nil {
+		return "", "", fmt.Errorf("create update staging dir: %w", err)
 	}
-	return "", "", errors.New("update archive does not contain a Windows executable")
+	defer os.RemoveAll(stageDir)
+
+	var (
+		picked   bool
+		staged   string
+		baseName string
+		destHash string
+	)
+	err = archive.ExtractZip(zipPath, stageDir, archive.Options{
+		MaxEntries:    256,
+		MaxFiles:      1,
+		MaxFileBytes:  maxUpdateExeBytes,
+		MaxTotalBytes: maxUpdateExeBytes,
+		FileMode:      0o755,
+		Filter: func(cleanName string, _ os.FileInfo) (string, bool, error) {
+			if picked || strings.Contains(cleanName, "/") {
+				return "", false, nil
+			}
+			lower := strings.ToLower(cleanName)
+			if !strings.HasSuffix(lower, ".exe") || strings.Contains(lower, "-cli-") {
+				return "", false, nil
+			}
+			picked = true
+			return cleanName, true, nil
+		},
+		OnFile: func(relPath string, absPath string, _ int64, sha256Hex string) error {
+			baseName = relPath
+			staged = absPath
+			destHash = sha256Hex
+			return nil
+		},
+	})
+	if err != nil {
+		return "", "", fmt.Errorf("extract update archive: %w", err)
+	}
+	if staged == "" {
+		return "", "", errors.New("update archive does not contain a Windows executable")
+	}
+	destPath := filepath.Join(dir, baseName)
+	if err := os.Rename(staged, destPath); err != nil {
+		return "", "", fmt.Errorf("publish extracted update %s: %w", baseName, err)
+	}
+	return destPath, destHash, nil
 }
 
 // InstallAppUpdate swaps the downloaded update in for the running executable,
@@ -207,20 +210,23 @@ func (a *App) InstallAppUpdate() error {
 	if err := a.updateSupported(); err != nil {
 		return err
 	}
+	return a.installAppUpdate(selfupdate.Install)
+}
+
+func (a *App) installAppUpdate(install func(exe, target, newExe string, keepOld bool, args []string) (bool, error)) error {
+
 	if err := a.requireWritableDataRoot(); err != nil {
 		return err
 	}
-	appUpdateReady.Lock()
-	ver, path, want := appUpdateReady.version, appUpdateReady.path, appUpdateReady.sha256
-	appUpdateReady.Unlock()
+	a.updates.ready.Lock()
+	defer a.updates.ready.Unlock()
+	ver, path, want := a.updates.ready.version, a.updates.ready.path, a.updates.ready.sha256
 	if path == "" {
 		return a.updateErr("err.update_not_ready")
 	}
 	// The file sat in the data folder since the download: check it again.
 	if got, err := fetch.FileSHA256(path); err != nil || !strings.EqualFold(got, want) {
-		appUpdateReady.Lock()
-		appUpdateReady.path = ""
-		appUpdateReady.Unlock()
+		a.updates.ready.path = ""
 		return a.updateErr("err.update_changed")
 	}
 
@@ -233,29 +239,48 @@ func (a *App) InstallAppUpdate() error {
 	}
 	// A file still named after a release takes the new release's name.
 	a.mu.Lock()
+	if a.shell.migratingData {
+		err := a.requireWritableDataRootLocked()
+		a.mu.Unlock()
+		return err
+	}
+	if a.shell.allowQuit || a.shell.quitMode != "" {
+		loc := i18n.EnUS
+		if a.cfg != nil && a.cfg.Locale != "" {
+			loc = a.cfg.Locale
+		}
+		a.mu.Unlock()
+		return errors.New(i18n.T(loc, "quitInProgress"))
+	}
+	a.shell.quitMode = "update"
 	channel := version.ChannelStable
 	if a.cfg != nil {
 		channel = version.NormalizeChannel(a.cfg.AppUpdateChannel)
 	}
 	a.mu.Unlock()
 	target := selfupdate.Target(exe, filepath.Base(path))
-	if err := selfupdate.Swap(exe, target, path, version.KeepsPreviousInstall(channel)); err != nil {
+	a.shell.uiHealth.mu.Lock()
+	hidden := a.shell.uiHealth.windowHidden
+	a.shell.uiHealth.mu.Unlock()
+	args := cli.WindowArgs{Background: hidden, WaitPID: uint32(os.Getpid())}.Args()
+	started, err := install(exe, target, path, version.KeepsPreviousInstall(channel), args)
+	if err != nil {
+		a.emitLog("app", "Update: "+err.Error())
+	}
+	if !started {
+		a.mu.Lock()
+		if a.shell.quitMode == "update" {
+			a.shell.quitMode = ""
+		}
+		a.mu.Unlock()
 		return err
 	}
-	a.emitLog("app", fmt.Sprintf("Installed update %s at %s; restarting", ver, target))
-
-	a.uiHealth.mu.Lock()
-	hidden := a.uiHealth.windowHidden
-	a.uiHealth.mu.Unlock()
-	args := cli.WindowArgs{Background: hidden, WaitPID: uint32(os.Getpid())}.Args()
-	if err := selfupdate.Launch(target, args); err != nil {
-		a.emitLog("app", "Could not start the updated Reims-Go: "+err.Error())
-		return a.updateErr("err.update_relaunch")
-	}
+	a.updates.ready.version, a.updates.ready.path, a.updates.ready.sha256 = "", "", ""
+	a.emitLog("app", fmt.Sprintf("Started update %s at %s", ver, target))
 	// Return to the frontend first, then quit for real (not to the tray).
 	go func() {
 		time.Sleep(300 * time.Millisecond)
-		a.QuitApp()
+		a.finishUpdateQuit()
 	}()
 	return nil
 }
@@ -265,6 +290,9 @@ func (a *App) InstallAppUpdate() error {
 // downloaded installer files. On alpha/dev channels those old executables and
 // downloaded installers are preserved for safe manual rollback.
 func (a *App) finishAppUpdate() {
+	if selfupdate.Supported() != nil {
+		return
+	}
 	exe, err := selfupdate.Executable()
 	if err != nil {
 		return
@@ -288,7 +316,7 @@ func (a *App) finishAppUpdateWithExe(exe string) {
 	} else {
 		selfupdate.Cleanup(exe)
 	}
-	if a.launch.WaitPID == 0 {
+	if a.shell.launch.WaitPID == 0 {
 		return
 	}
 	if !keepOld && dataRoot != "" && a.dataRootUsable() {

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/testutil/socketdir"
 )
@@ -103,7 +104,7 @@ func TestPeerRejectsWrongExecutable(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	pid, err := unixPeerPID(conn.(*net.UnixConn))
+	pid, err := host.UnixPeerPID(conn.(*net.UnixConn))
 	if err != nil || pid != uint32(os.Getpid()) {
 		t.Fatalf("连接所属 PID = %d, %v", pid, err)
 	}

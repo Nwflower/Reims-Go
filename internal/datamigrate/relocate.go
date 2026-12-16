@@ -15,6 +15,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/macos/applevz"
+	rt "github.com/Nwflower/reims-go/internal/runtime"
 )
 
 var (
@@ -33,7 +34,7 @@ func Relocate(source, target string, activate func() error, progress func(done, 
 	}
 	defer src.Close()
 	defer dst.Close()
-	roots := []string{"reims-go.json", StampFile, "runtimes", "config", "data", "cache", "images", "shared", "downloads", "plugins", "reports", "logs", applevz.VMRoot}
+	roots := []string{"reims-go.json", rt.MultiKindStateFile, StampFile, "runtimes", "config", "data", "cache", "images", "shared", "downloads", "plugins", "reports", "logs", applevz.VMRoot}
 	for _, path := range extraRoots {
 		if !filepath.IsLocal(path) || filepath.Clean(path) == "." {
 			return false, fmt.Errorf("invalid VM root %q", path)

@@ -1,6 +1,7 @@
 import * as Alert from '@radix-ui/react-alert-dialog'
 import React, { useState } from 'react'
 import { t } from '../i18n'
+import { shortcut, isShortcut } from '../lib/shortcuts'
 import { Locale } from '../types'
 
 interface Props {
@@ -23,7 +24,7 @@ export const SendTextDialog: React.FC<Props> = ({ locale, vmName, guestToolsConn
           <div className="dialog-body">
             <Alert.Title className="dialog-title">{t(locale, 'sendTextTitle', { name: vmName })}</Alert.Title>
             <Alert.Description className="dialog-desc">
-              {t(locale, guestToolsConnected ? 'sendTextDesc' : 'sendTextDescNoGT')}
+              {t(locale, guestToolsConnected ? 'sendTextDesc' : 'sendTextDescNoGT', { shortcut: shortcut('Enter') })}
             </Alert.Description>
             <div className="field field-spaced">
               <textarea
@@ -33,7 +34,7 @@ export const SendTextDialog: React.FC<Props> = ({ locale, vmName, guestToolsConn
                 value={text}
                 onChange={(e) => setText(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && canSend) {
+                  if (e.key === 'Enter' && isShortcut(e.nativeEvent) && canSend) {
                     e.preventDefault()
                     onConfirm(text)
                   }
@@ -48,7 +49,7 @@ export const SendTextDialog: React.FC<Props> = ({ locale, vmName, guestToolsConn
             </Alert.Cancel>
             <Alert.Action asChild>
               <button type="button" className="btn rg-p-button btn-primary" disabled={!canSend} onClick={() => onConfirm(text)}>
-                {t(locale, 'sendTextConfirm')}
+                {t(locale, 'sendTextConfirm', { shortcut: shortcut('Enter') })}
               </button>
             </Alert.Action>
           </div>

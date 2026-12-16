@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/control"
+	"github.com/Nwflower/reims-go/internal/dataroot"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/plugin"
 )
@@ -25,7 +27,7 @@ type AutoInstallerProviderView struct {
 
 // AutoInstallStartRequest carries Stage 0 preflight parameters submitted by the
 // host Create Wizard or VM Detail Page. Password is encrypted directly into
-// host DPAPI storage and never sent to the plugin or written to logs.
+// host credential storage and never sent to the plugin or written to logs.
 type AutoInstallStartRequest struct {
 	PluginID             string `json:"plugin_id,omitempty"`
 	DriverID             string `json:"driver_id,omitempty"`
@@ -49,10 +51,7 @@ type AutoInstallStartRequest struct {
 // ListAutoInstallers returns enabled auto-installer plugins matching guestFamily
 // (or all enabled providers when guestFamily is empty). Disabling a plugin
 // immediately removes it from this list so the UI leaves zero residue.
-func (a *App) ListAutoInstallers(guestFamily string) []AutoInstallerProviderView {
-	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
+func (a *App) listAutoInstallersFrom(mgr *plugin.Manager, guestFamily string) []AutoInstallerProviderView {
 	if mgr == nil || mgr.Registry() == nil {
 		return nil
 	}
@@ -74,81 +73,79 @@ func (a *App) ListAutoInstallers(guestFamily string) []AutoInstallerProviderView
 	return out
 }
 
+func (a *App) ListAutoInstallers(guestFamily string) []AutoInstallerProviderView {
+	a.mu.Lock()
+	mgr := a.pluginMgr
+	a.mu.Unlock()
+	return a.listAutoInstallersFrom(mgr, guestFamily)
+}
+
+func providerSupportsGuestFamily(p AutoInstallerProviderView, guestFamily string) bool {
+	if guestFamily == "" || len(p.GuestFamilies) == 0 {
+		return true
+	}
+	for _, fam := range p.GuestFamilies {
+		fam = strings.TrimSpace(fam)
+		if fam == "*" || strings.EqualFold(fam, guestFamily) {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) resolveAutoInstallerProviderFrom(mgr *plugin.Manager, pluginID, guestFamily string) (AutoInstallerProviderView, error) {
+	if mgr == nil || mgr.Registry() == nil {
+		return AutoInstallerProviderView{}, errors.New("plugin manager is unavailable")
+	}
+	pid := strings.TrimSpace(pluginID)
+	if pid != "" {
+		foundPlugin := false
+		for _, p := range a.listAutoInstallersFrom(mgr, "") {
+			if p.PluginID != pid {
+				continue
+			}
+			foundPlugin = true
+			if providerSupportsGuestFamily(p, guestFamily) {
+				return p, nil
+			}
+		}
+		if foundPlugin {
+			return AutoInstallerProviderView{}, fmt.Errorf("auto-installer plugin %q does not support guest family %q", pid, guestFamily)
+		}
+		return AutoInstallerProviderView{}, fmt.Errorf("auto-installer plugin %q is not enabled", pid)
+	}
+	providers := a.listAutoInstallersFrom(mgr, guestFamily)
+	filtered := guestFamily != "" && len(providers) > 0
+	if !filtered && guestFamily != "" {
+		providers = a.listAutoInstallersFrom(mgr, "")
+	}
+	if len(providers) == 0 {
+		return AutoInstallerProviderView{}, errors.New("no enabled auto-installer plugin is available")
+	}
+	if !filtered && len(providers) > 1 {
+		return AutoInstallerProviderView{}, errors.New("multiple auto-installer plugins are enabled; specify plugin_id")
+	}
+	return providers[0], nil
+}
+
 func (a *App) resolveAutoInstallerProvider(pluginID, guestFamily string) (*plugin.Manager, AutoInstallerProviderView, error) {
 	a.mu.Lock()
 	mgr := a.pluginMgr
 	a.mu.Unlock()
-	if mgr == nil || mgr.Registry() == nil {
-		return nil, AutoInstallerProviderView{}, errors.New("plugin manager is unavailable")
+	p, err := a.resolveAutoInstallerProviderFrom(mgr, pluginID, guestFamily)
+	if err != nil {
+		return nil, AutoInstallerProviderView{}, err
 	}
-	providers := a.ListAutoInstallers(guestFamily)
-	if len(providers) == 0 && guestFamily != "" {
-		providers = a.ListAutoInstallers("")
-	}
-	if len(providers) == 0 {
-		return nil, AutoInstallerProviderView{}, errors.New("no enabled auto-installer plugin is available")
-	}
-	pid := strings.TrimSpace(pluginID)
-	if pid == "" {
-		return mgr, providers[0], nil
-	}
-	for _, p := range providers {
-		if p.PluginID == pid {
-			return mgr, p, nil
-		}
-	}
-	return nil, AutoInstallerProviderView{}, fmt.Errorf("auto-installer plugin %q is not enabled", pid)
-}
-
-func validatePluginSecretSetting(mgr *plugin.Manager, pluginID, settingKey string) error {
-	settingKey = strings.TrimSpace(settingKey)
-	if settingKey == "" {
-		return fmt.Errorf("auto-installer plugin %q does not declare a secret_setting for password storage", pluginID)
-	}
-	if mgr == nil || mgr.Registry() == nil {
-		return errors.New("plugin manager is unavailable")
-	}
-	info, ok := mgr.Registry().Info(pluginID)
-	if !ok {
-		return fmt.Errorf("auto-installer plugin %q is not registered", pluginID)
-	}
-	if info.Settings == nil {
-		return fmt.Errorf("auto-installer plugin %q does not declare secret setting %q in its manifest", pluginID, settingKey)
-	}
-	prop, exists := info.Settings.Properties[settingKey]
-	if !exists || !prop.Secret {
-		return fmt.Errorf("auto-installer plugin %q setting %q is not declared as secret", pluginID, settingKey)
-	}
-	return nil
-}
-
-// Stambha can boot macOS, but cannot supply the guest console or installation phase.
-func validateAutoInstallDriver(driverID string) error {
-	if driver.CanonicalDriverID(strings.TrimSpace(driverID)) == driver.BuiltinStambhaDriverID {
-		return errors.New("automatic installation is unavailable for Stambha VMs")
-	}
-	return nil
-}
-
-func isPrintableASCIIPassword(s string) bool {
-	if len(s) < 4 || len(s) > 256 {
-		return false
-	}
-	for _, r := range s {
-		if r < 0x20 || r > 0x7E {
-			return false
-		}
-	}
-	return true
+	return mgr, p, nil
 }
 
 // PreflightAutoInstall queries the enabled auto-installer plugin for local OCR
 // readiness and resumable checkpoint status.
 func (a *App) PreflightAutoInstall(pluginID, driverID, vmName, guestLang string) (map[string]any, error) {
-	if err := validateAutoInstallDriver(driverID); err != nil {
+	if err := a.validateAutoInstallDriver(driverID); err != nil {
 		return nil, err
 	}
-	mgr, provider, err := a.resolveAutoInstallerProvider(pluginID, "macos")
+	mgr, provider, err := a.resolveAutoInstallerProvider(pluginID, a.autoInstallGuestFamilyForVM(context.Background(), driverID, vmName))
 	if err != nil {
 		return nil, err
 	}
@@ -173,7 +170,7 @@ func (a *App) PreflightAutoInstall(pluginID, driverID, vmName, guestLang string)
 	return resp, nil
 }
 
-// StartAutoInstall configures host session & authorization (plus optional DPAPI
+// StartAutoInstall configures host session & authorization (plus optional host-protected
 // account credentials and REIMSPROV provisioning in "full" mode), starts the VM
 // if requested, and launches the auto-installer's state machine with screen input lock.
 func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, error) {
@@ -193,22 +190,27 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 		return nil, fmt.Errorf("unsupported auto-install mode %q", mode)
 	}
 	if !req.SLAAccepted {
-		return nil, errors.New("explicit Apple SLA confirmation is required before starting auto-install")
+		if a.autoInstallGuestFamily(req.DriverID) == "macos" {
+			return nil, errors.New("explicit Apple SLA confirmation is required before starting auto-install")
+		}
+		return nil, errors.New("explicit OS license confirmation is required before starting auto-install")
 	}
 	if mode == "full" && !isPrintableASCIIPassword(password) {
 		return nil, errors.New("password must be 4–256 printable ASCII characters")
 	}
+	a.mu.Lock()
+	startControlGen := a.shell.controlGen
+	startDataRootGen := a.shell.dataRootGen
+	startMgr := a.pluginMgr
+	a.mu.Unlock()
 	vm, err := a.resolveVMInfo(req.DriverID, req.VMName)
 	if err != nil {
 		return nil, err
 	}
-	if err := validateAutoInstallDriver(vm.DriverID); err != nil {
+	if err := a.validateAutoInstallDriver(vm.DriverID); err != nil {
 		return nil, err
 	}
-	family := "macos"
-	if vm.GuestOS != nil && vm.GuestOS.Family != "" {
-		family = vm.GuestOS.Family
-	}
+	family := a.guestFamilyForVMInfo(vm)
 	mgr, provider, err := a.resolveAutoInstallerProvider(req.PluginID, family)
 	if err != nil {
 		if vm.State == "running" {
@@ -216,10 +218,23 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 		}
 		return nil, err
 	}
+	if startMgr != nil && mgr != startMgr {
+		return nil, control.ErrHostNotReady
+	}
+	guard := &controlResumeGuard{
+		mgr:         mgr,
+		controlGen:  startControlGen,
+		dataRootGen: startDataRootGen,
+		vmRef:       vm.Ref(),
+		vmDir:       vm.Directory,
+	}
+	if err := a.verifyControlResumeGuard(guard); err != nil {
+		return nil, err
+	}
 	if broker := mgr.Broker(); broker != nil {
 		for _, perm := range []string{"vm:read", "vm:screen", "qmp:write", "vm:control"} {
 			if perr := broker.Authorize(provider.PluginID, perm); perr != nil {
-				if vm.State == "running" {
+				if vm.State == "running" && a.verifyControlResumeGuard(guard) == nil {
 					a.restoreManualInstallGuideFallback(vm.DriverID, vm.Name)
 				}
 				return nil, perr
@@ -233,56 +248,97 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 		if err := validatePluginSecretSetting(mgr, provider.PluginID, secretSetting); err != nil {
 			return nil, err
 		}
-		// Encrypt password straight into host DPAPI storage (never passed in RPC payload).
-		if err := mgr.SetSettings(provider.PluginID, vmKeyStr, map[string]any{
-			secretSetting: password,
-		}); err != nil {
-			return nil, fmt.Errorf("store DPAPI password: %w", err)
+		if err := a.verifyControlResumeGuard(guard); err != nil {
+			return nil, err
+		}
+		// Encrypt password straight into host credential storage (never passed in RPC payload).
+		if err := mgr.SetSecretSetting(provider.PluginID, vmKeyStr, secretSetting, password); err != nil {
+			return nil, fmt.Errorf("store host-protected password: %w", err)
 		}
 	}
 
 	// Grant ephemeral per-VM console access and #105 protected-phase authorization
 	// backed by the user's explicit host preflight confirmation, and lock VM input
 	// against accidental physical mouse/keyboard interference while running.
-	a.grantEphemeralVMAccess(provider.PluginID, vmKeyStr)
+	ephemeralToken, err := a.grantEphemeralVMAccessGuarded(provider.PluginID, vmKeyStr, guard)
+	if err != nil {
+		if secretSetting != "" && a.verifyControlResumeGuard(guard) == nil {
+			_ = mgr.SetSecretSetting(provider.PluginID, vmKeyStr, secretSetting, "")
+		}
+		return nil, err
+	}
 	phase := a.effectiveVMPhase(vm)
 	if phase == driver.PhaseNormal {
 		phase = driver.PhaseInstaller
 	}
-	a.grantProtectedPhase(provider.PluginID, vmKeyStr, phase, 0, true)
-	a.beginAgentSession(mgr, provider.PluginID, vm, provider.Title, "stage0_preflight", "lock", true)
-	a.setAgentSessionAutoInstallConfig(vmKeyStr, provider.PluginID, mode, secretSetting, mode == "full" && req.SaveUnlockCredential)
+	phaseToken, err := a.grantProtectedPhaseGuarded(mgr, provider.PluginID, vmKeyStr, phase, 0, true, guard)
+	if err != nil {
+		a.revokeEphemeralVMAccessGuarded(provider.PluginID, vmKeyStr, ephemeralToken, guard)
+		if secretSetting != "" && a.verifyControlResumeGuard(guard) == nil {
+			_ = mgr.SetSecretSetting(provider.PluginID, vmKeyStr, secretSetting, "")
+		}
+		return nil, err
+	}
+	if err := a.beginAutoInstallStartedSessionGuarded(mgr, provider.PluginID, vm, provider.Title, "stage0_preflight", mode, secretSetting, mode == "full" && req.SaveUnlockCredential, guard); err != nil {
+		a.revokeEphemeralVMAccessGuarded(provider.PluginID, vmKeyStr, ephemeralToken, guard)
+		a.revokeProtectedPhaseGuarded(mgr, provider.PluginID, vmKeyStr, "start_aborted", phaseToken, guard)
+		if secretSetting != "" && a.verifyControlResumeGuard(guard) == nil {
+			_ = mgr.SetSecretSetting(provider.PluginID, vmKeyStr, secretSetting, "")
+		}
+		return nil, err
+	}
 
 	// Stage (or rebuild) per-VM REIMSPROV (hash-only offline provisioning disk)
-	// before cold start in full mode so offline install always matches the latest
-	// requested credentials and skips Setup Assistant & Keyboard Setup Assistant.
+	// before cold start in full mode under the shared migration-use lock and
+	// generation guard so a concurrent data-root migration can never race with
+	// writing into the source VM directory.
 	if mode == "full" && family == "macos" && vm.Directory != "" && vm.State != "running" &&
 		strings.TrimSpace(req.FullName) != "" && strings.TrimSpace(req.AccountName) != "" {
-		if perr := a.prepareVMProvisionForDir(vm.Name, vm.Directory, ProvisionRequest{
+		releaseUse, uerr := a.beginVMStartGuarded(guard)
+		if uerr != nil {
+			a.rollbackAutoInstallStart(mgr, provider.PluginID, vm, secretSetting, ephemeralToken, phaseToken, "start_aborted", guard)
+			return nil, uerr
+		}
+		provReq := ProvisionRequest{
 			FullName:          strings.TrimSpace(req.FullName),
 			AccountName:       strings.TrimSpace(req.AccountName),
 			Password:          password,
 			Appearance:        strings.TrimSpace(req.Appearance),
 			SLAAccepted:       req.SLAAccepted,
 			InstallGuestTools: req.InstallGuestTools,
-		}); perr != nil {
+		}
+		var perr error
+		if vm.DriverID == "" || vm.DriverID == driver.BuiltinReimsMacOSDriverID {
+			perr = a.PrepareVMProvision(vm.Name, provReq)
+		} else {
+			perr = a.prepareVMProvisionForDir(vm.Name, vm.Directory, provReq)
+		}
+		releaseUse()
+		if perr != nil {
 			a.emitVMLog(vm.Name, "Warning: REIMSPROV provisioning skipped (continuing with OCR fallback): "+perr.Error())
 		}
 	}
 
 	if req.StartVMIfStopped && vm.State != "running" {
-		if err := a.StartVM(vm.DriverID, vm.Name); err != nil {
-			if secretSetting != "" {
-				_ = mgr.SetSettings(provider.PluginID, vmKeyStr, map[string]any{secretSetting: ""})
-			}
-			_ = a.StopAgentSession(vm.DriverID, vm.Name)
+		if err := a.startVMGuarded(vm.DriverID, vm.Name, guard); err != nil {
+			a.rollbackAutoInstallStart(mgr, provider.PluginID, vm, secretSetting, ephemeralToken, phaseToken, "start_failed", guard)
 			return nil, fmt.Errorf("start VM for auto-install: %w", err)
 		}
 		// Ensure the protected-phase grant stays active after cold start even if
 		// an early poll tick observed the VM stopped before QEMU launched.
-		a.grantProtectedPhase(provider.PluginID, vmKeyStr, phase, 0, true)
+		newPhaseToken, gerr := a.grantProtectedPhaseGuarded(mgr, provider.PluginID, vmKeyStr, phase, 0, true, guard)
+		if gerr != nil {
+			a.rollbackAutoInstallStart(mgr, provider.PluginID, vm, secretSetting, ephemeralToken, phaseToken, "start_aborted", guard)
+			return nil, gerr
+		}
+		phaseToken = newPhaseToken
 		// Immediately bind the newly launched VM PID to the floating island and input shield.
 		a.refreshActiveAgentSessionAfterStart(vmKeyStr)
+	}
+
+	if err := a.verifyControlResumeGuard(guard); err != nil {
+		a.rollbackAutoInstallStart(mgr, provider.PluginID, vm, secretSetting, ephemeralToken, phaseToken, "start_aborted", guard)
+		return nil, err
 	}
 
 	guestLang := strings.TrimSpace(req.GuestLang)
@@ -313,13 +369,10 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 	defer cancel()
 	var resp map[string]any
 	if err := mgr.CallSidecar(ctx, provider.PluginID, "autoinstall/start", payload, &resp); err != nil {
-		if secretSetting != "" {
-			_ = mgr.SetSettings(provider.PluginID, vmKeyStr, map[string]any{secretSetting: ""})
-		}
-		_ = a.StopAgentSession(vm.DriverID, vm.Name)
+		a.rollbackAutoInstallStart(mgr, provider.PluginID, vm, secretSetting, ephemeralToken, phaseToken, "start_failed", guard)
 		return nil, err
 	}
-	if watchCtx, watchGen, ok := a.startAutoInstallSessionWatch(vmKeyStr, provider.PluginID); ok {
+	if watchCtx, watchGen, ok := a.startAutoInstallSessionWatchGuarded(vmKeyStr, provider.PluginID, guard); ok {
 		go a.watchAutoInstallSession(watchCtx, watchGen, mgr, provider.PluginID, vmKeyStr, secretSetting, secretSetting != "" && !req.SaveUnlockCredential)
 	}
 	if resp == nil {
@@ -331,7 +384,7 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 
 var autoInstallWatchInterval = 3 * time.Second
 
-// watchAutoInstallSession monitors an auto-install run so temporary DPAPI
+// watchAutoInstallSession monitors an auto-install run so temporary host-protected
 // credentials are cleared and any lingering host session (for example if an
 // external plugin exits or fails after permission denial without calling
 // host/session.end) is ended cleanly to restore the manual installation guide.
@@ -344,25 +397,13 @@ func (a *App) watchAutoInstallSession(watchCtx context.Context, watchGen uint64,
 	if watchCtx != nil {
 		watchDone = watchCtx.Done()
 	}
-	cleanupSecret := func(completed bool) {
-		if secretSetting != "" && (clearSecret || !completed) {
-			_ = mgr.SetSettings(pluginID, vmKeyStr, map[string]any{secretSetting: ""})
-		}
-	}
 	consecutiveErrs := 0
 	for {
 		select {
 		case <-watchDone:
 			return
 		case <-timeout.C:
-			if !a.isCurrentAutoInstallSessionWatch(vmKeyStr, pluginID, watchGen) {
-				return
-			}
-			cleanupSecret(false)
-			a.revokeEphemeralVMAccess(pluginID, vmKeyStr)
-			if a.isCurrentAutoInstallSessionWatch(vmKeyStr, pluginID, watchGen) {
-				a.endAgentSession(mgr, pluginID, vmKeyStr, "timeout")
-			}
+			a.finishAutoInstallSessionForWatch(mgr, pluginID, vmKeyStr, watchGen, secretSetting, clearSecret, "", "", "timeout", false)
 			return
 		case <-ticker.C:
 			if !a.isCurrentAutoInstallSessionWatch(vmKeyStr, pluginID, watchGen) {
@@ -387,31 +428,18 @@ func (a *App) watchAutoInstallSession(watchCtx context.Context, watchGen uint64,
 			} else {
 				consecutiveErrs = 0
 				if st.Stage != "" || st.Message != "" {
-					a.syncAutoInstallSessionProgress(vmKeyStr, pluginID, st.Stage, st.Message)
+					if !a.syncAutoInstallSessionProgressForWatch(vmKeyStr, pluginID, watchGen, st.Stage, st.Message) {
+						return
+					}
 				}
 			}
 			if err != nil || st.Status == "completed" || st.Status == "stopped" || st.Status == "failed" || st.Status == "idle" {
-				if !a.isCurrentAutoInstallSessionWatch(vmKeyStr, pluginID, watchGen) {
-					return
-				}
 				completed := err == nil && st.Status == "completed"
-				cleanupSecret(completed)
-				a.revokeEphemeralVMAccess(pluginID, vmKeyStr)
-				if a.isCurrentAutoInstallSessionWatch(vmKeyStr, pluginID, watchGen) {
-					status := strings.TrimSpace(st.Status)
-					if err != nil || status == "" || status == "idle" {
-						status = "failed"
-					}
-					a.sessionMu.Lock()
-					if sess := a.agentSessions[vmKeyStr]; sess != nil && sess.pluginID == pluginID && sess.watchGen == watchGen {
-						sess.status = status
-						if strings.TrimSpace(st.Message) != "" {
-							sess.message = strings.TrimSpace(st.Message)
-						}
-					}
-					a.sessionMu.Unlock()
-					a.endAgentSession(mgr, pluginID, vmKeyStr, "autoinstall_"+status)
+				status := strings.TrimSpace(st.Status)
+				if err != nil || status == "" || status == "idle" {
+					status = "failed"
 				}
+				a.finishAutoInstallSessionForWatch(mgr, pluginID, vmKeyStr, watchGen, secretSetting, clearSecret, status, st.Message, "autoinstall_"+status, completed)
 				return
 			}
 		}
@@ -421,7 +449,7 @@ func (a *App) watchAutoInstallSession(watchCtx context.Context, watchGen uint64,
 // listAutoInstallStatuses returns all live and persisted auto-install runs for
 // the selected provider (used by CLI control-pipe status queries without a VM).
 func (a *App) listAutoInstallStatuses(pluginID string) (map[string]any, error) {
-	mgr, provider, err := a.resolveAutoInstallerProvider(pluginID, "macos")
+	mgr, provider, err := a.resolveAutoInstallerProvider(pluginID, "")
 	if err != nil {
 		return nil, err
 	}
@@ -439,12 +467,15 @@ func (a *App) listAutoInstallStatuses(pluginID string) (map[string]any, error) {
 
 // GetAutoInstallStatus queries the auto-installer plugin for one VM's progress.
 func (a *App) GetAutoInstallStatus(pluginID, driverID, vmName string) (map[string]any, error) {
-	mgr, provider, err := a.resolveAutoInstallerProvider(pluginID, "macos")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if strings.TrimSpace(pluginID) == "" {
+		pluginID = a.activeAgentSessionPluginID(driverID, vmName)
+	}
+	mgr, provider, err := a.resolveAutoInstallerProvider(pluginID, a.autoInstallGuestFamilyForVM(ctx, driverID, vmName))
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	vmKeyStr := vmKeyForDriver(driverID, vmName)
 	var resp map[string]any
 	err = mgr.CallSidecar(ctx, provider.PluginID, "autoinstall/status", map[string]any{
@@ -465,8 +496,8 @@ func (a *App) GetAutoInstallStatus(pluginID, driverID, vmName string) (map[strin
 	return resp, err
 }
 
-func (a *App) autoInstallResumeVM(driverID, vmName string) (driver.VMInfo, error) {
-	vm, err := a.resolveVMInfo(driverID, vmName)
+func (a *App) autoInstallResumeVMContext(ctx context.Context, driverID, vmName string) (driver.VMInfo, error) {
+	vm, err := a.resolveVMInfoContext(ctx, driverID, vmName)
 	if err != nil {
 		// An explicit driver can resume from its saved checkpoint. A bare
 		// name must resolve before granting access to any particular VM.
@@ -476,7 +507,7 @@ func (a *App) autoInstallResumeVM(driverID, vmName string) (driver.VMInfo, error
 		ref := driver.NewVMRef(driverID, vmName)
 		vm = driver.VMInfo{DriverID: ref.DriverID, Name: ref.Name}
 	}
-	return vm, validateAutoInstallDriver(vm.DriverID)
+	return vm, a.validateAutoInstallDriver(vm.DriverID)
 }
 
 // resumeAutoInstallFromControl handles `resume` requests arriving over the
@@ -484,9 +515,22 @@ func (a *App) autoInstallResumeVM(driverID, vmName string) (driver.VMInfo, error
 // Because any same-user process (including an L3 sidecar plugin) can connect to
 // the named pipe, this path requires explicit desktop UI confirmation before
 // granting ephemeral VM access, protected-phase authorization, or clearing
-// host-initiated pauses.
+// host-initiated pauses. Approval is bound to the exact plugin/data-root
+// generation and VM target active when the confirmation was requested.
 func (a *App) resumeAutoInstallFromControl(ctx context.Context, pluginID, driverID, vmName string) (map[string]any, error) {
-	mgr, provider, err := a.resolveAutoInstallerProvider(pluginID, "macos")
+	a.mu.Lock()
+	controlGen := a.shell.controlGen
+	dataRootGen := a.shell.dataRootGen
+	a.mu.Unlock()
+
+	vmInfo, err := a.autoInstallResumeVMContext(ctx, driverID, vmName)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(pluginID) == "" {
+		pluginID = a.activeAgentSessionPluginID(vmInfo.DriverID, vmInfo.Name)
+	}
+	mgr, provider, err := a.resolveAutoInstallerProvider(pluginID, a.guestFamilyForVMInfo(vmInfo))
 	if err != nil {
 		return nil, err
 	}
@@ -497,8 +541,18 @@ func (a *App) resumeAutoInstallFromControl(ctx context.Context, pluginID, driver
 			}
 		}
 	}
-	vmInfo, err := a.autoInstallResumeVM(driverID, vmName)
-	if err != nil {
+	sessionGen, sessionGenOK := control.SessionGenFrom(ctx)
+	guard := &controlResumeGuard{
+		mgr:          mgr,
+		controlGen:   controlGen,
+		dataRootGen:  dataRootGen,
+		session:      control.SessionFrom(ctx),
+		sessionGen:   sessionGen,
+		sessionGenOK: sessionGenOK,
+		vmRef:        vmInfo.Ref(),
+		vmDir:        vmInfo.Directory,
+	}
+	if err := a.verifyControlResumeGuard(guard); err != nil {
 		return nil, err
 	}
 	phase := a.effectiveVMPhase(vmInfo)
@@ -506,25 +560,52 @@ func (a *App) resumeAutoInstallFromControl(ctx context.Context, pluginID, driver
 		phase = driver.PhaseInstaller
 	}
 	prompt := a.buildProtectedPhasePrompt(provider.PluginID, vmInfo, phase, true)
-	res, err := a.requestHostConfirm(ctx, mgr.Broker(), mgr.Registry(), provider.PluginID, prompt)
+	res, err := a.requestHostConfirmGuarded(ctx, mgr.Broker(), mgr.Registry(), provider.PluginID, prompt, guard)
 	if err != nil {
 		return nil, err
 	}
 	if !res.Approved {
 		return nil, errors.New("confirmation_denied: user declined auto-install resume")
 	}
-	return a.ResumeAutoInstall(provider.PluginID, vmInfo.DriverID, vmInfo.Name)
+	return a.resumeAutoInstall(ctx, provider.PluginID, vmInfo.DriverID, vmInfo.Name, guard)
 }
 
 // ResumeAutoInstall resumes a paused_for_user or takeover-paused installation.
 func (a *App) ResumeAutoInstall(pluginID, driverID, vmName string) (map[string]any, error) {
-	mgr, provider, err := a.resolveAutoInstallerProvider(pluginID, "macos")
-	if err != nil {
-		a.restoreManualInstallGuideFallback(driverID, vmName)
+	return a.resumeAutoInstall(context.Background(), pluginID, driverID, vmName, nil)
+}
+
+func (a *App) resumeAutoInstall(ctx context.Context, pluginID, driverID, vmName string, guard *controlResumeGuard) (map[string]any, error) {
+	if err := a.verifyControlResumeGuard(guard); err != nil {
 		return nil, err
 	}
-	resumeVM, err := a.autoInstallResumeVM(driverID, vmName)
+	resumeVM, err := a.autoInstallResumeVMContext(ctx, driverID, vmName)
 	if err != nil {
+		return nil, err
+	}
+	if guard != nil {
+		if resumeVM.Ref() != guard.vmRef || (guard.vmDir != "" && !dataroot.SamePath(resumeVM.Directory, guard.vmDir)) {
+			return nil, control.ErrHostNotReady
+		}
+		if err := a.verifyControlResumeGuard(guard); err != nil {
+			return nil, err
+		}
+	}
+	var (
+		mgr      *plugin.Manager
+		provider AutoInstallerProviderView
+	)
+	if guard != nil {
+		mgr = guard.mgr
+		provider, err = a.resolveAutoInstallerProviderFrom(mgr, pluginID, "")
+	} else {
+		if strings.TrimSpace(pluginID) == "" {
+			pluginID = a.activeAgentSessionPluginID(resumeVM.DriverID, resumeVM.Name)
+		}
+		mgr, provider, err = a.resolveAutoInstallerProvider(pluginID, a.guestFamilyForVMInfo(resumeVM))
+	}
+	if err != nil {
+		a.restoreManualInstallGuideFallback(resumeVM.DriverID, resumeVM.Name)
 		return nil, err
 	}
 	driverID, vmName = resumeVM.DriverID, resumeVM.Name
@@ -532,41 +613,59 @@ func (a *App) ResumeAutoInstall(pluginID, driverID, vmName string) (map[string]a
 	if broker := mgr.Broker(); broker != nil {
 		for _, perm := range []string{"vm:read", "vm:screen", "qmp:write", "vm:control"} {
 			if perr := broker.Authorize(provider.PluginID, perm); perr != nil {
-				a.handlePluginPermissionDeniedForVM(mgr, provider.PluginID, vmKeyStr, vmName, "permission_denied")
+				a.handlePluginPermissionDeniedForVMGuarded(mgr, provider.PluginID, vmKeyStr, vmName, "permission_denied", guard)
 				return nil, perr
 			}
 		}
 	}
 	hadSession := a.hasActiveAgentSessionOwnedBy(vmKeyStr, provider.PluginID)
-	a.grantEphemeralVMAccess(provider.PluginID, vmKeyStr)
+	ephemeralToken, err := a.grantEphemeralVMAccessGuarded(provider.PluginID, vmKeyStr, guard)
+	if err != nil {
+		return nil, err
+	}
+	var phaseToken uint64
 	if !hadSession {
 		phase := a.effectiveVMPhase(resumeVM)
 		if phase == driver.PhaseNormal {
 			phase = driver.PhaseInstaller
 		}
-		a.grantProtectedPhase(provider.PluginID, vmKeyStr, phase, 0, true)
+		phaseToken, err = a.grantProtectedPhaseGuarded(mgr, provider.PluginID, vmKeyStr, phase, 0, true, guard)
+		if err != nil {
+			a.revokeEphemeralVMAccessGuarded(provider.PluginID, vmKeyStr, ephemeralToken, guard)
+			return nil, err
+		}
 	}
-	_ = a.ResumeAgentSession(driverID, vmName)
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	if err := a.resumeAgentSessionGuarded(mgr, driverID, vmName, guard); err != nil {
+		if !hadSession {
+			a.revokeEphemeralVMAccessGuarded(provider.PluginID, vmKeyStr, ephemeralToken, guard)
+			a.revokeProtectedPhaseGuarded(mgr, provider.PluginID, vmKeyStr, "resume_aborted", phaseToken, guard)
+		}
+		return nil, err
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	var resp map[string]any
-	err = mgr.CallSidecar(ctx, provider.PluginID, "autoinstall/resume", map[string]any{
+	err = mgr.CallSidecar(callCtx, provider.PluginID, "autoinstall/resume", map[string]any{
 		"vm": vmKeyStr,
 	}, &resp)
 	if err != nil {
 		if !hadSession {
-			a.revokeEphemeralVMAccess(provider.PluginID, vmKeyStr)
-			a.revokeProtectedPhaseForPluginVM(provider.PluginID, vmKeyStr, "resume_failed")
+			a.revokeEphemeralVMAccessGuarded(provider.PluginID, vmKeyStr, ephemeralToken, guard)
+			a.revokeProtectedPhaseGuarded(mgr, provider.PluginID, vmKeyStr, "resume_failed", phaseToken, guard)
 		}
-		if !a.hasActiveAgentSession(vmKeyStr) {
+		if a.verifyControlResumeGuard(guard) == nil && !a.hasActiveAgentSession(vmKeyStr) {
 			a.restoreManualInstallGuideFallback(driverID, vmName)
 		}
 		return resp, err
 	}
+	if err := a.verifyControlResumeGuard(guard); err != nil {
+		return nil, err
+	}
 	// If resuming restarted a runner from a persisted checkpoint (no prior live
-	// session in memory), establish the host session with input-lock policy and
-	// start the session watcher so temporary credentials and grants are always
-	// cleaned up on completion.
+	// session in memory), establish the host session with input-lock policy,
+	// credential settings, and watcher atomically under sessions.mu -> App.mu
+	// so temporary credentials and grants are cleaned up on completion and a
+	// stale generation can never mutate or watch a newer generation's session.
 	if !hadSession {
 		saveUnlock, _ := resp["save_unlock_credential"].(bool)
 		stage, _ := resp["stage"].(string)
@@ -574,11 +673,11 @@ func (a *App) ResumeAutoInstall(pluginID, driverID, vmName string) (map[string]a
 		if validatePluginSecretSetting(mgr, provider.PluginID, secretKey) != nil {
 			secretKey = ""
 		}
-		if !a.hasActiveAgentSessionOwnedBy(vmKeyStr, provider.PluginID) {
-			a.beginAgentSession(mgr, provider.PluginID, resumeVM, provider.Title, stage, "lock", true)
+		watchCtx, watchGen, ok, berr := a.beginAutoInstallResumedSessionGuarded(mgr, provider.PluginID, resumeVM, provider.Title, stage, secretKey, saveUnlock, guard)
+		if berr != nil {
+			return nil, berr
 		}
-		a.setAgentSessionAutoInstallConfig(vmKeyStr, provider.PluginID, "", secretKey, saveUnlock)
-		if watchCtx, watchGen, ok := a.startAutoInstallSessionWatch(vmKeyStr, provider.PluginID); ok {
+		if ok {
 			go a.watchAutoInstallSession(watchCtx, watchGen, mgr, provider.PluginID, vmKeyStr, secretKey, !saveUnlock)
 		}
 	}
@@ -586,33 +685,39 @@ func (a *App) ResumeAutoInstall(pluginID, driverID, vmName string) (map[string]a
 }
 
 // StopAutoInstall aborts the active auto-install session, revokes authorization,
-// and clears the temporary DPAPI password setting.
+// and clears the temporary host-protected password setting.
 func (a *App) StopAutoInstall(pluginID, driverID, vmName string) error {
+	if strings.TrimSpace(pluginID) == "" {
+		pluginID = a.activeAgentSessionPluginID(driverID, vmName)
+	}
 	_ = a.StopAgentSession(driverID, vmName)
-	mgr, provider, err := a.resolveAutoInstallerProvider(pluginID, "macos")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	mgr, provider, err := a.resolveAutoInstallerProvider(pluginID, a.autoInstallGuestFamilyForVM(ctx, driverID, vmName))
 	if err != nil {
-		return nil
+		return err
 	}
 	vmKeyStr := vmKeyForDriver(driverID, vmName)
 	secretSetting := strings.TrimSpace(provider.SecretSetting)
 	if validatePluginSecretSetting(mgr, provider.PluginID, secretSetting) == nil {
-		_ = mgr.SetSettings(provider.PluginID, vmKeyStr, map[string]any{secretSetting: ""})
+		err = mgr.SetSecretSetting(provider.PluginID, vmKeyStr, secretSetting, "")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	_ = mgr.CallSidecar(ctx, provider.PluginID, "autoinstall/stop", map[string]any{"vm": vmKeyStr}, nil)
-	return nil
+	return err
 }
 
 // GetAutoInstallDiagnosticSummary returns a redacted unknown-page/error summary
 // safe for the user to copy and share without exposing names, passwords, or images.
 func (a *App) GetAutoInstallDiagnosticSummary(pluginID, driverID, vmName string) (map[string]any, error) {
-	mgr, provider, err := a.resolveAutoInstallerProvider(pluginID, "macos")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if strings.TrimSpace(pluginID) == "" {
+		pluginID = a.activeAgentSessionPluginID(driverID, vmName)
+	}
+	mgr, provider, err := a.resolveAutoInstallerProvider(pluginID, a.autoInstallGuestFamilyForVM(ctx, driverID, vmName))
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	var resp map[string]any
 	err = mgr.CallSidecar(ctx, provider.PluginID, "autoinstall/diagnosticSummary", map[string]any{
 		"vm": vmKeyForDriver(driverID, vmName),
@@ -622,7 +727,7 @@ func (a *App) GetAutoInstallDiagnosticSummary(pluginID, driverID, vmName string)
 
 // DownloadAutoInstallOCR asks the auto-installer plugin to download RapidOCR ONNX fallback assets.
 func (a *App) DownloadAutoInstallOCR(pluginID, customMirror string) (map[string]any, error) {
-	mgr, provider, err := a.resolveAutoInstallerProvider(pluginID, "macos")
+	mgr, provider, err := a.resolveAutoInstallerProvider(pluginID, "")
 	if err != nil {
 		return nil, err
 	}

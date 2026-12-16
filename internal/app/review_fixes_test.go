@@ -27,8 +27,8 @@ func TestConfirmPromptEmitsResolvedOnTimeoutAndRejectsExpiredID(t *testing.T) {
 	a := &App{cfg: &config.Config{DataRoot: t.TempDir()}}
 	var emittedID string
 	dismissed := make(chan ConfirmResolvedEvent, 2)
-	a.confirmEmit = func(p ConfirmPrompt) { emittedID = p.ID }
-	a.confirmDismiss = func(id, reason string) {
+	a.confirm.emit = func(p ConfirmPrompt) { emittedID = p.ID }
+	a.confirm.dismiss = func(id, reason string) {
 		dismissed <- ConfirmResolvedEvent{ID: id, Reason: reason}
 	}
 
@@ -75,9 +75,9 @@ func TestEndAgentSessionRevokesProtectedPhaseOnNonCompletedExit(t *testing.T) {
 	}
 
 	// Ending with non-completed status (e.g. failed/stopped) must still revoke grant.
-	a.sessionMu.Lock()
-	a.agentSessions[vmKey].status = "failed"
-	a.sessionMu.Unlock()
+	a.sessions.mu.Lock()
+	a.sessions.active[vmKey].status = "failed"
+	a.sessions.mu.Unlock()
 	a.endAgentSession(nil, pid, vmKey, "session_ended")
 
 	if _, ok := a.lookupProtectedPhaseGrant(pid, vmKey); ok {
@@ -98,11 +98,11 @@ func TestProtectedPhaseDenialCooldownAndCrossPluginIsolation(t *testing.T) {
 	}
 
 	// Plugin B owns a completed overlay on this VM.
-	a.sessionMu.Lock()
-	a.completedOverlays = map[string]completedOverlayEntry{
+	a.sessions.mu.Lock()
+	a.sessions.completedOverlays = map[string]completedOverlayEntry{
 		vmKey: {pluginID: "plugin.b", driverID: ct.ref.DriverID, vmName: ct.ref.Name, pid: 1234},
 	}
-	a.sessionMu.Unlock()
+	a.sessions.mu.Unlock()
 
 	// Plugin A denial must NOT wipe Plugin B's completed overlay.
 	a.handlePluginPermissionDeniedForVM(nil, "plugin.a", vmKey, ct.ref.Name, "permission_denied")
@@ -112,9 +112,9 @@ func TestProtectedPhaseDenialCooldownAndCrossPluginIsolation(t *testing.T) {
 
 	// Denial cooldown blocks immediate retry spam, then expires so user can re-approve.
 	prompts := make(chan ConfirmPrompt, 4)
-	a.confirmEmit = func(p ConfirmPrompt) { prompts <- p }
+	a.confirm.emit = func(p ConfirmPrompt) { prompts <- p }
 	vmInfo := driver.VMInfo{DriverID: ct.ref.DriverID, Name: ct.ref.Name, Phase: driver.PhaseInstaller}
-	a.recordProtectedPhaseDenial(nil, nil, "plugin.a", vmKey, ct.ref.Name, driver.PhaseInstaller)
+	a.recordProtectedPhaseDenialGuarded(nil, nil, "plugin.a", vmKey, ct.ref.Name, driver.PhaseInstaller, nil)
 	if err := a.authorizeProtectedPhase(context.Background(), nil, "plugin.a", vmInfo, driver.PhaseInstaller, false, false); err == nil || !strings.Contains(err.Error(), "confirmation_denied") {
 		t.Fatalf("expected confirmation_denied during cooldown, got %v", err)
 	}
@@ -292,13 +292,15 @@ func TestProvisionReadyMarkerPersistsAcrossResetAndClearsOnFinishInstall(t *test
 	vmDir := t.TempDir()
 	vmKey := vmKeyForDriver(driver.BuiltinReimsMacOSDriverID, "persist-ready")
 	a := &App{
-		pendingChanges: map[string][]PendingChange{},
-		lastVMs: []driver.VMListItem{{
-			DriverID: driver.BuiltinReimsMacOSDriverID,
-			Name:     "persist-ready",
-			Dir:      vmDir,
-			State:    "running",
-		}},
+		vm: vmInventoryController{
+			pendingChanges: map[string][]PendingChange{},
+			lastVMs: []driver.VMListItem{{
+				DriverID: driver.BuiltinReimsMacOSDriverID,
+				Name:     "persist-ready",
+				Dir:      vmDir,
+				State:    "running",
+			}},
+		},
 	}
 
 	installer.WriteProvisionReadyMarker(vmDir)
@@ -316,9 +318,9 @@ func TestProvisionReadyMarkerPersistsAcrossResetAndClearsOnFinishInstall(t *test
 	}
 
 	// Even with empty in-memory telemetry (after app restart), provisionReadyVMKeys finds persisted marker.
-	a.telemetryMu.Lock()
-	a.vmTelemetry = nil
-	a.telemetryMu.Unlock()
+	a.obs.telemetryMu.Lock()
+	a.obs.vmTelemetry = nil
+	a.obs.telemetryMu.Unlock()
 	keys = a.provisionReadyVMKeys()
 	found = false
 	for _, k := range keys {
@@ -341,7 +343,7 @@ func TestProvisionReadyMarkerPersistsAcrossResetAndClearsOnFinishInstall(t *test
 		"recovery_pending":  true,
 	})
 	a.mu.Lock()
-	pending := a.pendingChanges[vmKey]
+	pending := a.vm.pendingChanges[vmKey]
 	a.mu.Unlock()
 	if len(pending) != 4 {
 		t.Fatalf("expected 4 pendingChanges mirrored from finish_install result, got %+v", pending)

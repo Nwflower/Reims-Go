@@ -29,6 +29,18 @@ import (
 	"github.com/Nwflower/reims-go/internal/version"
 )
 
+func TestAppleDiagnosticsSelectedRuntime(t *testing.T) {
+	b := diagnosticsBundle{HostReport: host.Report{AppleVirtualization: &host.AppleVirtualizationStatus{}}}
+	if strings.Contains(diagnosticsSummary(b, time.Time{}, DiagnosticsExportResult{}, nil), "Active runtime") {
+		t.Fatal("empty Windows runtime section on Mac")
+	}
+	b.Runtime = &rt.Installed{Manifest: rt.Manifest{Name: "Selected runtime"}}
+	summary := diagnosticsSummary(b, time.Time{}, DiagnosticsExportResult{}, nil)
+	if !strings.Contains(summary, "Active runtime\nSelected runtime") || strings.Contains(summary, "WHPX") {
+		t.Fatal("selected runtime missing or unrelated WHPX diagnostic")
+	}
+}
+
 func TestWriteDiagnosticsZipRedactsSensitiveData(t *testing.T) {
 	dataRoot := t.TempDir()
 	generatedAt := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)

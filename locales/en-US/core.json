@@ -119,6 +119,9 @@
   "diagFindingGpuDeviceLostDesc": "Update the GPU driver, choose another discrete GPU, or switch to VMware SVGA (software rendering) for now",
   "diagFindingGpuVulkanFloorTitle": "Vulkan requirements not met",
   "diagFindingGpuVulkanFloorDesc": "Update the GPU driver for Vulkan 1.3 and required extensions, or switch to VMware SVGA (software rendering)",
+  "missingDriverHint": "Driver {id} is unavailable. Enable it on a supported host, then refresh the list.",
+  "diagFindingNivfoldTitle": "Apple Virtualization is not ready",
+  "diagFindingNivfoldDesc": "Check that a compatible, signed Nivfold runner is installed, then recheck host health.",
   "diagFindingWhpxUnavailableTitle": "WHPX virtualization unavailable",
   "diagFindingWhpxUnavailableDesc": "Open the Engine page to check Windows Hypervisor Platform status and enable virtualization",
   "diagFindingLowMemoryTitle": "Low available host memory",
@@ -169,6 +172,7 @@
     "$maxLength": 12
   },
   "logActivity": "Activity",
+  "logDriver": "VM log",
   "logSerial": "Serial",
   "logQemu": "QEMU",
   "logsEmpty": "No logs yet",
@@ -373,7 +377,7 @@
   "iconCustomSub": "Stored in client UI only, never modifies the VM",
   "iconCustomReset": "Reset default",
   "troubleshootLogsTitle": "View app and device logs",
-  "troubleshootLogsDesc": "Open the live log drawer to inspect or copy app, serial, and QEMU logs",
+  "troubleshootLogsDesc": "Open the live log drawer to inspect or copy app and VM logs",
   "troubleshootDataDirTitle": "Open data and logs folder",
   "troubleshootDataDirAction": "Open folder"
 }

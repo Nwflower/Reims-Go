@@ -6,13 +6,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
+	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/macos/applevz"
 	"github.com/Nwflower/reims-go/internal/macos/guest"
 	"github.com/Nwflower/reims-go/internal/macos/installer"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
+	imagesvc "github.com/Nwflower/reims-go/internal/service/image"
 )
 
 func (a *App) installerClient() (*installer.Client, error) {
@@ -115,9 +119,9 @@ func (a *App) startInstallerDownload(kind, version string, download installerDow
 		ctx    context.Context
 		cancel context.CancelFunc
 	)
-	run, id, owned := installerDownloads.reserveOrFind(kind, version, "installer-download", func(initialPhase string) string {
+	run, id, owned := a.tasks.installers.reserveOrFind(kind, version, "installer-download", func(initialPhase string) string {
 		ctx, cancel = context.WithCancel(base)
-		return tasks.startWithInstaller("installer-download", version, "", kind, version, initialPhase, cancel)
+		return a.tasks.mgr.startWithInstaller("installer-download", version, "", kind, version, initialPhase, cancel)
 	})
 	if !owned {
 		return id
@@ -130,23 +134,23 @@ func (a *App) startInstallerDownload(kind, version string, download installerDow
 			case installer.KindStep, installer.KindNote:
 				a.emitLog("installer", u.Message)
 			}
-			tasks.update(id, u)
-			run.publish(u)
+			a.tasks.mgr.update(id, u)
+			run.Publish(u)
 		})
 		if ctx.Err() != nil && err != nil {
 			err = context.Canceled
 		}
-		installerDownloads.complete(run, res, err)
+		a.tasks.installers.complete(run, res, err)
 		switch {
 		case err == nil:
 			a.emitLog("installer", "Installer ready: "+res.Image)
-			tasks.finish(id, res.Image, nil)
+			a.tasks.mgr.finish(id, res.Image, nil)
 		case errors.Is(err, context.Canceled):
 			a.emitLog("installer", "Download paused; starting it again continues where it stopped")
-			tasks.finish(id, "", context.Canceled)
+			a.tasks.mgr.finish(id, "", context.Canceled)
 		default:
 			a.emitLog("installer", "Download error: "+err.Error())
-			tasks.finish(id, "", err)
+			a.tasks.mgr.finish(id, "", err)
 		}
 	}()
 	return id
@@ -161,11 +165,30 @@ func (a *App) ListInstallers() ([]installer.Cached, error) {
 		cfg := a.runtimeConfig()
 		return (installer.RestoreCache{Dir: installer.RestoreDir(&cfg)}).List()
 	}
+	armHost := host.Platform().HostedIPSW && a.dataRootUsable()
 	c, err := a.installerClient()
 	if err != nil {
+		if armHost && errors.Is(err, rt.ErrNoActiveRuntime) {
+			cfg := a.runtimeConfig()
+			return appendARMImage(nil, cfg.ImagesDir()), nil
+		}
 		return nil, err
 	}
-	return c.ListCached()
+	items, err := c.ListCached()
+	if armHost && err == nil {
+		cfg := a.runtimeConfig()
+		items = appendARMImage(items, cfg.ImagesDir())
+	}
+	return items, err
+}
+
+func appendARMImage(items []installer.Cached, dir string) []installer.Cached {
+	path := filepath.Join(dir, "arm64", imagesvc.ARMImageName)
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() != imagesvc.ARMImageSize {
+		return items
+	}
+	return append(items, installer.Cached{Name: imagesvc.ARMImageName, Path: path, Bytes: info.Size(), Kind: "ipsw", Version: "27.2.1", Build: imagesvc.ARMImageBuild})
 }
 
 // DeleteInstaller deletes a downloaded installer through reims-ctl, which
@@ -180,7 +203,7 @@ func (a *App) DeleteInstaller(name string) error {
 		if err := a.requireWritableDataRoot(); err != nil {
 			return err
 		}
-		if tasks.hasRunningRestore() {
+		if a.tasks.mgr.hasRunningRestore() {
 			return errors.New("cannot delete a restore image while a macOS installation is running")
 		}
 		cfg := a.runtimeConfig()

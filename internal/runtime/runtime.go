@@ -1,13 +1,10 @@
 package runtime
 
 import (
-	"archive/tar"
-	"archive/zip"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -17,9 +14,11 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/envutil"
 	"github.com/Nwflower/reims-go/internal/fetch"
 	"github.com/Nwflower/reims-go/internal/filelock"
 	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/pkg/archive"
 	"github.com/klauspost/compress/zstd"
 )
 
@@ -88,7 +87,14 @@ type Installed struct {
 }
 
 func specForKind(kind string) KindSpec {
-	spec, _ := NewKindRegistry().Get(kind)
+	return specForKindWith(DefaultKindRegistry(), kind)
+}
+
+func specForKindWith(kr *KindRegistry, kind string) KindSpec {
+	if kr == nil {
+		kr = DefaultKindRegistry()
+	}
+	spec, _ := kr.Get(kind)
 	if spec.Kind == "" {
 		spec.Kind = kind
 	}
@@ -96,7 +102,8 @@ func specForKind(kind string) KindSpec {
 }
 
 func executablePath(dir, subdir, name string) string {
-	if name == "" {
+	name = strings.TrimSpace(name)
+	if !isSafeRuntimeExecutableName(name) {
 		return ""
 	}
 	if runtime.GOOS == "windows" && !strings.HasSuffix(strings.ToLower(name), ".exe") {
@@ -146,6 +153,20 @@ func (r Installed) QemuImgPath() string {
 // Legacy layout `runtimes/<commit>/` is treated as kind "reims-vgpu" (zero
 // migration); additional runtime kinds live under `runtimes/<kind>/<version>/`.
 func List(cfg *config.Config) ([]Installed, error) {
+	return ListWithRegistry(cfg, nil)
+}
+
+// ListWithRegistry lists installed runtimes using a single point-in-time
+// KindRegistry snapshot and multi-kind active selection state.
+func ListWithRegistry(cfg *config.Config, kr *KindRegistry) ([]Installed, error) {
+	snap := kr.Snapshot()
+	state, _ := LoadMultiKindState(cfg)
+	isActive := func(kind, commit string, spec KindSpec) bool {
+		if sel := state.ActiveForKind(kind); sel != "" {
+			return sel == commit || sel == kind+"/"+commit
+		}
+		return (spec.Builtin && commit == cfg.ActiveRuntime) || (kind+"/"+commit) == cfg.ActiveRuntime
+	}
 	entries, err := os.ReadDir(cfg.RuntimesDir())
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -160,18 +181,15 @@ func List(cfg *config.Config) ([]Installed, error) {
 		}
 		dir := filepath.Join(cfg.RuntimesDir(), e.Name())
 		if m, err := readManifest(filepath.Join(dir, "manifest.json")); err == nil {
-			commit := m.Commit
-			if commit == "" {
-				commit = e.Name()
-			}
-			kind := m.EffectiveKind()
+			commit, kind := manifestIdentity(m, e.Name(), "")
+			spec := specForKindWith(snap, kind)
 			out = append(out, Installed{
 				Kind:     kind,
 				Commit:   commit,
 				Dir:      dir,
-				Active:   (specForKind(kind).Builtin && commit == cfg.ActiveRuntime) || kind+"/"+commit == cfg.ActiveRuntime,
+				Active:   isActive(kind, commit, spec),
 				Manifest: m,
-				Spec:     specForKind(kind),
+				Spec:     spec,
 			})
 			continue
 		}
@@ -189,22 +207,18 @@ func List(cfg *config.Config) ([]Installed, error) {
 			if err != nil {
 				continue
 			}
-			commit := m.Commit
-			if commit == "" {
-				commit = sub.Name()
-			}
-			kind := m.EffectiveKind()
+			commit, kind := manifestIdentity(m, sub.Name(), e.Name())
 			if m.Kind == "" {
-				kind = e.Name()
 				m.Kind = kind
 			}
+			spec := specForKindWith(snap, kind)
 			out = append(out, Installed{
 				Kind:     kind,
 				Commit:   commit,
 				Dir:      subDir,
-				Active:   (specForKind(kind).Builtin && commit == cfg.ActiveRuntime) || (kind+"/"+commit) == cfg.ActiveRuntime,
+				Active:   isActive(kind, commit, spec),
 				Manifest: m,
-				Spec:     specForKind(kind),
+				Spec:     spec,
 			})
 		}
 	}
@@ -243,6 +257,9 @@ func Remove(cfg *config.Config, commit string) (*Installed, error) {
 		return nil, err
 	}
 	defer release()
+	if err := RecoverReplacementsLocked(cfg.RuntimesDir()); err != nil && !errors.Is(err, ErrAmbiguousReplacement) {
+		return nil, err
+	}
 	// Activation takes the same directory lock. Include any selection published
 	// while this process waited, and leave both runtimes intact upon read errors.
 	current := *cfg
@@ -270,7 +287,14 @@ func Remove(cfg *config.Config, commit string) (*Installed, error) {
 		return nil, fmt.Errorf("%w: %s", ErrBundledRuntime, match.BundledWith)
 	}
 	selected := strings.TrimPrefix(current.ActiveRuntime, DefaultKind+"/")
-	if match.Active || (match.Kind == DefaultKind && (selected == match.Commit || selected == match.Commit+wire2Suffix)) {
+	multiState, err := LoadMultiKindState(&current)
+	if err != nil {
+		return nil, err
+	}
+	kindSelected := multiState.ActiveForKind(match.Kind)
+	if match.Active ||
+		(kindSelected != "" && (kindSelected == match.Commit || kindSelected == match.Kind+"/"+match.Commit)) ||
+		(match.Kind == DefaultKind && (selected == match.Commit || selected == match.Commit+wire2Suffix)) {
 		return nil, fmt.Errorf("%w: %s", ErrRemoveActive, match.Commit)
 	}
 	// Removing files does not execute a runtime. Use the inventory and saved
@@ -294,13 +318,42 @@ func Remove(cfg *config.Config, commit string) (*Installed, error) {
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return nil, fmt.Errorf("refusing to remove directory outside runtimes root: %s", match.Dir)
 	}
-	staging := fmt.Sprintf("%s.%d.tmp", dirAbs, time.Now().UnixNano())
+	backupDir := dirAbs + replaceBackupSuffix
+	var backupStaging string
+	dirCommit := filepath.Base(dirAbs)
+	subdirKind := ""
+	if parentRel := filepath.Dir(rel); parentRel != "." {
+		subdirKind = filepath.Base(parentRel)
+	}
+	if bm, ok := readRegularRuntimeManifest(backupDir); ok {
+		bCommit, bKind := manifestIdentity(bm, dirCommit, subdirKind)
+		if bCommit == match.Commit && strings.EqualFold(bKind, match.Kind) {
+			backupStaging = fmt.Sprintf("%s.backup-%d.tmp", dirAbs, time.Now().UnixNano())
+			if err := os.Rename(backupDir, backupStaging); err != nil {
+				return nil, fmt.Errorf("%w: %v", ErrRuntimeInUse, err)
+			}
+		}
+	}
+	staging := fmt.Sprintf("%s.remove-%d.tmp", dirAbs, time.Now().UnixNano())
 	if err := os.Rename(dirAbs, staging); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrRuntimeInUse, err)
+		var rbErr error
+		if backupStaging != "" {
+			rbErr = os.Rename(backupStaging, backupDir)
+		}
+		return nil, errors.Join(fmt.Errorf("%w: %v", ErrRuntimeInUse, err), rbErr)
 	}
 	if err := os.RemoveAll(staging); err != nil {
-		_ = os.Rename(staging, dirAbs)
-		return nil, fmt.Errorf("%w: %v", ErrRuntimeInUse, err)
+		rb1 := os.Rename(staging, dirAbs)
+		var rb2 error
+		if backupStaging != "" {
+			rb2 = os.Rename(backupStaging, backupDir)
+		}
+		return nil, errors.Join(fmt.Errorf("%w: %v", ErrRuntimeInUse, err), rb1, rb2)
+	}
+	if backupStaging != "" {
+		if err := os.RemoveAll(backupStaging); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrRuntimeInUse, err)
+		}
 	}
 	verifiedWire2Trees.Delete(dirAbs)
 	verifiedWire2Trees.Delete(filepath.Join(dirAbs, "compat", "wire2"))
@@ -342,39 +395,7 @@ func BuildChildEnv(cfg *config.Config, rt Installed) []string {
 		overrides["REIMS_CTL_UTIL"] = rt.ReimsUtilPath()
 	}
 	host.ConfigureVulkanDrivers()
-	env := os.Environ()
-	out := make([]string, 0, len(env)+len(overrides))
-	seenPath := false
-	for _, kv := range env {
-		idx := strings.IndexByte(kv, '=')
-		if idx <= 0 {
-			continue
-		}
-		k := kv[:idx]
-		v := kv[idx+1:]
-		if strings.EqualFold(k, "PATH") {
-			out = append(out, k+"="+binDir+string(os.PathListSeparator)+v)
-			seenPath = true
-			continue
-		}
-		skip := false
-		for ok := range overrides {
-			if strings.EqualFold(k, ok) {
-				skip = true
-				break
-			}
-		}
-		if !skip {
-			out = append(out, kv)
-		}
-	}
-	if !seenPath {
-		out = append(out, "PATH="+binDir)
-	}
-	for k, v := range overrides {
-		out = append(out, k+"="+v)
-	}
-	return out
+	return envutil.MergeEnv(os.Environ(), overrides, binDir)
 }
 
 // InstallFromArchive verifies and atomically extracts a .tar.zst or .zip runtime archive.
@@ -410,6 +431,9 @@ func InstallFromArchive(cfg *config.Config, archivePath string) (*Installed, err
 	if err != nil {
 		return nil, err
 	}
+	if err := archive.VerifyContainedSymlinks(bundleDir); err != nil {
+		return nil, fmt.Errorf("unsafe symlink in runtime bundle: %w", err)
+	}
 	m, err := readManifest(filepath.Join(bundleDir, "manifest.json"))
 	if err != nil {
 		return nil, fmt.Errorf("read manifest.json: %w", err)
@@ -422,13 +446,9 @@ func InstallFromArchive(cfg *config.Config, archivePath string) (*Installed, err
 		return nil, err
 	}
 	for rel, expected := range m.SHA256 {
-		fp, isRoot, err := safeExtractPath(realBundle, rel)
-		if err != nil || isRoot {
-			return nil, fmt.Errorf("invalid manifest hash path %q", rel)
-		}
-		fp, err = evalWithinDest(realBundle, fp, rel)
+		fp, err := resolveContainedPath(realBundle, rel)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("invalid manifest hash path %q: %w", rel, err)
 		}
 		got, err := fileSHA256(fp)
 		if err != nil {
@@ -455,11 +475,16 @@ func InstallFromArchive(cfg *config.Config, archivePath string) (*Installed, err
 			return nil, err
 		}
 	}
-	spec := specForKind(kind)
+	snap := DefaultKindRegistry().Snapshot()
+	_, registered := snap.Get(kind)
+	spec := specForKindWith(snap, kind)
 	if !spec.Builtin || m.Origin == "third-party" {
 		if err := ValidateThirdPartyProvenance(m); err != nil {
 			return nil, err
 		}
+	}
+	if err := validateKindRequiredFiles(bundleDir, spec, registered); err != nil {
+		return nil, err
 	}
 	finalDir := filepath.Join(cfg.RuntimesDir(), m.Commit)
 	if !spec.Builtin {
@@ -474,12 +499,15 @@ func InstallFromArchive(cfg *config.Config, archivePath string) (*Installed, err
 		return nil, err
 	}
 	defer release()
+	if err := RecoverReplacementsLocked(cfg.RuntimesDir()); err != nil && !errors.Is(err, ErrAmbiguousReplacement) {
+		return nil, err
+	}
 	if !m.HasCapability(wire2Capability) && kind == DefaultKind {
 		if err := protectWire2Replacement(cfg, finalDir, m.Commit); err != nil {
 			return nil, err
 		}
 	}
-	if err := replaceRuntimeDirectory(bundleDir, finalDir); err != nil {
+	if err := replaceRuntimeDirectory(bundleDir, finalDir, m.Commit, kind); err != nil {
 		return nil, err
 	}
 	if proof, ok := verifiedWire2Trees.Load(filepath.Join(bundleDir, "compat", "wire2")); ok {
@@ -510,17 +538,51 @@ func lockRuntimeDirectoriesContext(ctx context.Context, runtimesDir string) (fun
 
 // replaceRuntimeDirectory publishes an already verified bundle. The caller
 // holds the runtime directory lock. List ignores the backup's .tmp suffix.
-func replaceRuntimeDirectory(bundleDir, finalDir string) error {
-	backupDir := finalDir + ".replace.tmp"
+func replaceRuntimeDirectory(bundleDir, finalDir, wantCommit, wantKind string) error {
+	backupDir := finalDir + replaceBackupSuffix
+	dirCommit := filepath.Base(finalDir)
+	subdirKind := ""
+	if wantKind != "" && !strings.EqualFold(wantKind, DefaultKind) {
+		subdirKind = filepath.Base(filepath.Dir(finalDir))
+	}
 	_, finalErr := os.Lstat(finalDir)
 	hadRuntime := finalErr == nil
 	if !hadRuntime && !errors.Is(finalErr, os.ErrNotExist) {
 		return fmt.Errorf("inspect installed runtime: %w", finalErr)
 	}
+	if hadRuntime {
+		if tm, ok := readRegularRuntimeManifest(finalDir); ok {
+			tCommit, tKind := manifestIdentity(tm, dirCommit, subdirKind)
+			if (wantCommit != "" && tCommit != wantCommit) || (wantKind != "" && !strings.EqualFold(tKind, wantKind)) {
+				return fmt.Errorf("refusing to replace runtime target %s belonging to %s/%s while installing %s/%s", finalDir, tKind, tCommit, wantKind, wantCommit)
+			}
+		}
+	}
 
+	preservedBackup := false
+	brokenAside := ""
 	if _, err := os.Lstat(backupDir); err == nil {
+		bm, validBackup := readRegularRuntimeManifest(backupDir)
+		if !validBackup {
+			return fmt.Errorf("refusing to overwrite unidentified runtime backup path %s", backupDir)
+		}
+		bCommit, bKind := manifestIdentity(bm, dirCommit, subdirKind)
+		if (wantCommit != "" && bCommit != wantCommit) || (wantKind != "" && !strings.EqualFold(bKind, wantKind)) {
+			return fmt.Errorf("refusing to overwrite runtime backup %s belonging to %s/%s while installing %s/%s", backupDir, bKind, bCommit, wantKind, wantCommit)
+		}
 		if hadRuntime {
-			if err := os.RemoveAll(backupDir); err != nil {
+			finalMan, validFinal := isValidActivatedRuntimeDir(finalDir, dirCommit, subdirKind)
+			fCommit, fKind := manifestIdentity(finalMan, dirCommit, subdirKind)
+			if !validFinal || (wantCommit != "" && fCommit != wantCommit) || (wantKind != "" && !strings.EqualFold(fKind, wantKind)) {
+				// Preserve the valid rollback backup until the new bundle is
+				// safely activated; move the damaged target to a unique sibling path.
+				brokenAside = fmt.Sprintf("%s.broken-%d.tmp", finalDir, time.Now().UnixNano())
+				if err := os.Rename(finalDir, brokenAside); err != nil {
+					return fmt.Errorf("move damaged runtime target aside: %w", err)
+				}
+				preservedBackup = true
+				hadRuntime = false
+			} else if err := os.RemoveAll(backupDir); err != nil {
 				return fmt.Errorf("clean previous runtime backup: %w", err)
 			}
 		} else {
@@ -544,50 +606,22 @@ func replaceRuntimeDirectory(bundleDir, finalDir string) error {
 			if restoreErr := os.Rename(backupDir, finalDir); restoreErr != nil {
 				return errors.Join(activateErr, fmt.Errorf("restore previous runtime from %s: %w", backupDir, restoreErr))
 			}
+		} else if brokenAside != "" {
+			_ = os.Rename(brokenAside, finalDir)
 		}
 		return activateErr
 	}
-	if hadRuntime {
+	if hadRuntime || preservedBackup {
 		_ = os.RemoveAll(backupDir)
+	}
+	if brokenAside != "" {
+		_ = os.RemoveAll(brokenAside)
 	}
 	return nil
 }
 
-// isSafeRuntimeSegment guards filepath.Join + os.RemoveAll against manifest
-// path traversal in kind or commit.
-func isSafeRuntimeSegment(s string) bool {
-	if len(s) == 0 || len(s) > 64 || strings.Contains(s, "..") {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'
-		if !ok {
-			return false
-		}
-	}
-	return true
-}
-
-func readManifest(path string) (Manifest, error) {
-	var m Manifest
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return m, err
-	}
-	// Strip UTF-8 BOM if written by Windows PowerShell Set-Content -Encoding utf8.
-	raw = []byte(strings.TrimPrefix(string(raw), "\uFEFF"))
-	if err = json.Unmarshal(raw, &m); err != nil {
-		return m, err
-	}
-	var keys map[string]json.RawMessage
-	if err = json.Unmarshal(raw, &keys); err != nil {
-		return m, err
-	}
-	if _, declared := keys["capabilities"]; !declared {
-		m.Capabilities = legacyCapabilities(m)
-	}
-	return m, nil
+func renameRuntimeDir(src, dst string) error {
+	return os.Rename(src, dst)
 }
 
 func findBundleRoot(dir string) (string, error) {
@@ -651,223 +685,37 @@ func extractTarZst(archivePath, destDir string) error {
 	}
 	defer zr.Close()
 
-	cleanDest := filepath.Clean(destDir)
-	realDest, err := filepath.EvalSymlinks(cleanDest)
-	if err != nil {
-		realDest = cleanDest
-	}
-
-	tr := tar.NewReader(zr)
-	for {
-		hdr, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return fmt.Errorf("read tar.zst entry: %w", err)
-		}
-		switch hdr.Typeflag {
-		case tar.TypeXHeader, tar.TypeXGlobalHeader, tar.TypeGNULongName, tar.TypeGNULongLink:
-			continue
-		}
-
-		target, isRoot, err := safeExtractPath(cleanDest, hdr.Name)
-		if err != nil {
-			return err
-		}
-
-		switch hdr.Typeflag {
-		case tar.TypeDir:
-			if isRoot {
-				continue
-			}
-			if err := ensureWithinDest(realDest, filepath.Dir(target), hdr.Name); err != nil {
-				return err
-			}
-			if err := os.MkdirAll(target, 0o755); err != nil {
-				return err
-			}
-		case tar.TypeReg, tar.TypeRegA:
-			if isRoot {
-				return fmt.Errorf("illegal tar file path: %s", hdr.Name)
-			}
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-				return err
-			}
-			if err := ensureWithinDest(realDest, filepath.Dir(target), hdr.Name); err != nil {
-				return err
-			}
-			mode := (os.FileMode(hdr.Mode) & 0o777) | 0o600
-			if err := writeTarFile(target, tr, mode); err != nil {
-				return err
-			}
-		case tar.TypeLink:
-			if isRoot {
-				return fmt.Errorf("illegal tar hardlink path: %s", hdr.Name)
-			}
-			linkTarget, linkIsRoot, err := safeExtractPath(cleanDest, hdr.Linkname)
-			if err != nil || linkIsRoot {
-				return fmt.Errorf("illegal tar hardlink target %q for %s", hdr.Linkname, hdr.Name)
-			}
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-				return err
-			}
-			if err := ensureWithinDest(realDest, filepath.Dir(target), hdr.Name); err != nil {
-				return err
-			}
-			if err := ensureWithinDest(realDest, filepath.Dir(linkTarget), hdr.Linkname); err != nil {
-				return err
-			}
-			_ = os.Remove(target)
-			if err := os.Link(linkTarget, target); err != nil {
-				return fmt.Errorf("create hardlink %s -> %s: %w", hdr.Name, hdr.Linkname, err)
-			}
-		case tar.TypeSymlink:
-			if isRoot {
-				return fmt.Errorf("illegal tar symlink path: %s", hdr.Name)
-			}
-			normLink := strings.ReplaceAll(hdr.Linkname, "\\", "/")
-			if normLink == "" || strings.HasPrefix(normLink, "/") || filepath.IsAbs(hdr.Linkname) || filepath.VolumeName(hdr.Linkname) != "" || filepath.VolumeName(normLink) != "" {
-				return fmt.Errorf("illegal tar symlink target %q for %s", hdr.Linkname, hdr.Name)
-			}
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-				return err
-			}
-			realParent, err := evalWithinDest(realDest, filepath.Dir(target), hdr.Name)
-			if err != nil {
-				return err
-			}
-			resolved := filepath.Clean(filepath.Join(realParent, filepath.FromSlash(normLink)))
-			if !isWithinDir(realDest, resolved) {
-				return fmt.Errorf("illegal tar symlink target %q for %s", hdr.Linkname, hdr.Name)
-			}
-			_ = os.Remove(target)
-			if err := os.Symlink(filepath.FromSlash(normLink), target); err != nil {
-				// Windows without Developer Mode or admin rights denies os.Symlink;
-				// fall back to copying if the target is an already-extracted regular file.
-				if runtime.GOOS == "windows" {
-					if copyErr := copyFileIfRegular(resolved, target); copyErr == nil {
-						continue
-					}
-				}
-				return fmt.Errorf("create symlink %s -> %s: %w", hdr.Name, hdr.Linkname, err)
-			}
-		default:
-			return fmt.Errorf("unsupported tar entry type %q for %s", hdr.Typeflag, hdr.Name)
-		}
-	}
-	return nil
-}
-
-func safeExtractPath(cleanDest, rawName string) (target string, isRoot bool, err error) {
-	norm := strings.ReplaceAll(rawName, "\\", "/")
-	if norm == "" || strings.HasPrefix(norm, "/") || filepath.IsAbs(rawName) || filepath.VolumeName(rawName) != "" || filepath.VolumeName(norm) != "" {
-		return "", false, fmt.Errorf("illegal tar path: %s", rawName)
-	}
-	clean := path.Clean(norm)
-	if clean == "." {
-		return cleanDest, true, nil
-	}
-	if clean == ".." || strings.HasPrefix(clean, "../") {
-		return "", false, fmt.Errorf("illegal tar path: %s", rawName)
-	}
-	target = filepath.Join(cleanDest, filepath.FromSlash(clean))
-	if !isWithinDir(cleanDest, filepath.Clean(target)) {
-		return "", false, fmt.Errorf("illegal tar path: %s", rawName)
-	}
-	return target, false, nil
-}
-
-func isWithinDir(baseDir, candidate string) bool {
-	base := filepath.Clean(baseDir)
-	cand := filepath.Clean(candidate)
-	if cand == base {
-		return true
-	}
-	return strings.HasPrefix(cand, base+string(os.PathSeparator))
-}
-
-func evalWithinDest(realDest, dir, entryName string) (string, error) {
-	realDir, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return "", err
-	}
-	if !isWithinDir(realDest, realDir) {
-		return "", fmt.Errorf("illegal tar path (symlink escape): %s", entryName)
-	}
-	return realDir, nil
-}
-
-func ensureWithinDest(realDest, dir, entryName string) error {
-	_, err := evalWithinDest(realDest, dir, entryName)
-	return err
-}
-
-func writeTarFile(target string, r io.Reader, mode os.FileMode) error {
-	_ = os.Remove(target)
-	out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
-	if err != nil {
-		return err
-	}
-	_, copyErr := io.Copy(out, r)
-	closeErr := out.Close()
-	if copyErr != nil {
-		return copyErr
-	}
-	return closeErr
-}
-
-func copyFileIfRegular(src, dst string) error {
-	info, err := os.Stat(src)
-	if err != nil || !info.Mode().IsRegular() {
-		return errors.New("not a regular file")
-	}
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	return writeTarFile(dst, in, (info.Mode()&0o777)|0o600)
+	return archive.ExtractTar(zr, destDir, archive.Options{
+		AllowSymlinks:  true,
+		AllowHardlinks: true,
+	})
 }
 
 func extractZip(archivePath, destDir string) error {
-	r, err := zip.OpenReader(archivePath)
+	return archive.ExtractZip(archivePath, destDir, archive.Options{})
+}
+
+func resolveContainedPath(realBase, rel string) (string, error) {
+	norm := strings.ReplaceAll(rel, "\\", "/")
+	if norm == "" || strings.HasPrefix(norm, "/") || filepath.IsAbs(rel) || filepath.VolumeName(rel) != "" || filepath.VolumeName(norm) != "" || strings.Contains(norm, ":") {
+		return "", fmt.Errorf("illegal path %q", rel)
+	}
+	clean := path.Clean(norm)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+		return "", fmt.Errorf("illegal path %q", rel)
+	}
+	base := filepath.Clean(realBase)
+	cand := filepath.Clean(filepath.Join(base, filepath.FromSlash(clean)))
+	if !strings.HasPrefix(cand, base+string(os.PathSeparator)) {
+		return "", fmt.Errorf("path escapes base %q", rel)
+	}
+	resolved, err := filepath.EvalSymlinks(cand)
 	if err != nil {
-		return err
+		return "", err
 	}
-	defer r.Close()
-	for _, f := range r.File {
-		target := filepath.Join(destDir, f.Name)
-		if !strings.HasPrefix(filepath.Clean(target), filepath.Clean(destDir)+string(os.PathSeparator)) {
-			return fmt.Errorf("illegal zip path: %s", f.Name)
-		}
-		if f.FileInfo().IsDir() {
-			if err := os.MkdirAll(target, 0o755); err != nil {
-				return err
-			}
-			continue
-		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return err
-		}
-		rc, err := f.Open()
-		if err != nil {
-			return err
-		}
-		out, err := os.Create(target)
-		if err != nil {
-			rc.Close()
-			return err
-		}
-		_, copyErr := io.Copy(out, rc)
-		rc.Close()
-		closeErr := out.Close()
-		if copyErr != nil {
-			return copyErr
-		}
-		if closeErr != nil {
-			return closeErr
-		}
+	resolved = filepath.Clean(resolved)
+	if resolved != base && !strings.HasPrefix(resolved, base+string(os.PathSeparator)) {
+		return "", fmt.Errorf("symlink escapes base %q", rel)
 	}
-	return nil
+	return resolved, nil
 }

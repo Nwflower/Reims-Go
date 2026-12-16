@@ -1,15 +1,17 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { AppUpdateInfo, Task } from '../types'
 import { api } from '../wails'
 
-export type UpdatePhase = 'none' | 'available' | 'downloading' | 'ready' | 'failed'
+import type { UpdateMode } from './hostCapabilities'
+import { updatePhase, visibleRelease } from './updatePolicy'
 
 const CHECK_EVERY_MS = 6 * 60 * 60 * 1000
 const DISMISSED_KEY = 'reims-go-update-dismissed'
 
 interface Options {
   /** Checks start once the app is up. */
-  ready: boolean
+  mode: UpdateMode
+  channel?: string
   tasks: Record<string, Task>
   runningVMCount: number
   onError: (e: unknown) => void
@@ -19,8 +21,12 @@ interface Options {
  * The in-app update: one task per release, whose state drives the sidebar
  * capsule and the About page alike.
  */
-export function useAppUpdate({ ready, tasks, runningVMCount, onError }: Options) {
-  const [info, setInfo] = useState<AppUpdateInfo | null>(null)
+export function useAppUpdate({ mode, channel, tasks, runningVMCount, onError }: Options) {
+  // A dev-channel query may legitimately return a stable release. Track
+  // which channel requested the result independently from its release tag.
+  const [result, setResult] = useState<{ requested: string; info: AppUpdateInfo } | null>(null)
+  const current = channel || 'stable'
+  const info = visibleRelease(mode, result?.requested === current ? result.info : null)
   const [dismissed, setDismissed] = useState<string>(() => {
     try { return localStorage.getItem(DISMISSED_KEY) ?? '' } catch { return '' }
   })
@@ -28,31 +34,34 @@ export function useAppUpdate({ ready, tasks, runningVMCount, onError }: Options)
   const [installing, setInstalling] = useState(false)
   const reqSeqRef = useRef(0)
 
-  // Check once the app is up, then every 6 hours, so the sidebar's update
-  // button shows up without opening the About page.
-  useEffect(() => {
-    if (!ready) return
-    const check = () => {
-      const seq = ++reqSeqRef.current
-      api.CheckAppUpdate(false)
-        .then((next) => { if (reqSeqRef.current === seq) setInfo(next) })
-        .catch((e) => console.warn('[app] CheckAppUpdate failed:', e))
+  // Manual, periodic and channel-change requests share a generation.
+  const check = useCallback(async (force: boolean, requested = current) => {
+    if (mode === 'unavailable') return
+    const seq = ++reqSeqRef.current
+    try {
+      const next = await api.CheckAppUpdate(force)
+      if (reqSeqRef.current === seq) setResult({ requested, info: next })
+    } catch (e) {
+      if (reqSeqRef.current === seq) throw e
     }
-    check()
-    const id = window.setInterval(check, CHECK_EVERY_MS)
-    return () => window.clearInterval(id)
-  }, [ready])
+  }, [mode, current])
 
-  const task = info?.has_update
+  const checkRef = useRef(check)
+  checkRef.current = check
+  useEffect(() => {
+    if (mode === 'unavailable') return
+    const poll = () => checkRef.current(false).catch((e) => console.warn('[app] CheckAppUpdate failed:', e))
+    void poll()
+    const id = window.setInterval(poll, CHECK_EVERY_MS)
+    return () => { ++reqSeqRef.current; window.clearInterval(id) }
+  }, [mode])
+
+  const task = mode === 'automatic' && info?.has_update
     ? Object.values(tasks)
       .filter((x) => x.kind === 'app-update' && x.subject === info.latest)
       .sort((a, b) => b.updated_at - a.updated_at)[0] ?? null
     : null
-  const phase: UpdatePhase = !info?.has_update ? 'none'
-    : task?.status === 'running' ? 'downloading'
-      : task?.status === 'done' ? 'ready'
-        : task?.status === 'failed' ? 'failed'
-          : 'available'
+  const phase = updatePhase(mode, info, task)
 
   const dismiss = () => {
     if (!info) return
@@ -61,24 +70,20 @@ export function useAppUpdate({ ready, tasks, runningVMCount, onError }: Options)
   }
 
   /** Forgets a dismissed release and asks again, e.g. after the update channel changed. */
-  const recheck = async (force = false) => {
-    const seq = ++reqSeqRef.current
+  const recheck = async (requested: string) => {
+    setResult(null)
     setDismissed('')
     try { localStorage.removeItem(DISMISSED_KEY) } catch (e) { console.warn('[app] clear dismissed update failed:', e) }
-    try {
-      const next = await api.CheckAppUpdate(force)
-      if (reqSeqRef.current === seq) setInfo(next)
-    } catch (e) {
-      if (reqSeqRef.current === seq) {
-        setInfo(null)
-        throw e
-      }
-    }
+    await check(false, requested)
   }
 
-  const download = () => { api.DownloadAppUpdate().catch(onError) }
+  const download = () => {
+    if (mode === 'automatic') api.DownloadAppUpdate().catch(onError)
+    if (mode === 'manual' && info?.download_url) api.OpenURL(info.download_url).catch(onError)
+  }
   const confirmInstall = () => {
     setConfirming(false)
+    if (mode !== 'automatic') return
     setInstalling(true)
     api.InstallAppUpdate().catch((e) => {
       setInstalling(false)
@@ -86,11 +91,15 @@ export function useAppUpdate({ ready, tasks, runningVMCount, onError }: Options)
     })
   }
   // Restarting leaves VMs running but pauses the host-guest bridges: say so first.
-  const install = () => { if (runningVMCount > 0) setConfirming(true); else confirmInstall() }
+  const install = () => {
+    if (mode !== 'automatic') return
+    if (runningVMCount > 0) setConfirming(true)
+    else confirmInstall()
+  }
 
   return {
-    info, setInfo, task, phase, installing, confirming,
-    shown: phase !== 'none' && !(phase === 'available' && dismissed === info?.latest),
+    info, check, task, phase, installing, confirming,
+    shown: phase !== 'none' && !((phase === 'available' || phase === 'manual') && dismissed === info?.latest),
     dismiss, recheck, download, install, confirmInstall, cancelInstall: () => setConfirming(false),
   }
 }

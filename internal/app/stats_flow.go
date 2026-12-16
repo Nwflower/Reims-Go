@@ -80,8 +80,8 @@ func (a *App) GetVMStats(driverID, name string) (VMStats, error) {
 		}
 		if sample, err := host.SampleProcessStats(samplePID); err == nil {
 			a.mu.Lock()
-			prev := a.procSamples[ref.Key()]
-			a.procSamples[ref.Key()] = sample
+			prev := a.vm.procSamples[ref.Key()]
+			a.vm.procSamples[ref.Key()] = sample
 			a.mu.Unlock()
 			stats.CPUPercent = host.ComputeCPUPercent(prev, sample, runtime.NumCPU())
 			stats.MemoryRSSBytes = sample.WorkingSet
@@ -94,7 +94,7 @@ func (a *App) GetVMStats(driverID, name string) (VMStats, error) {
 		}
 	} else {
 		a.mu.Lock()
-		delete(a.procSamples, ref.Key())
+		delete(a.vm.procSamples, ref.Key())
 		a.mu.Unlock()
 	}
 	if ref.DriverID == driver.BuiltinReimsMacOSDriverID {

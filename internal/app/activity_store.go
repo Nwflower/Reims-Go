@@ -380,12 +380,12 @@ func (s *vmActivityStore) Reset() {
 }
 
 func (a *App) activityStore() *vmActivityStore {
-	a.activityMu.Lock()
-	defer a.activityMu.Unlock()
-	if a.activity == nil {
-		a.activity = newVMActivityStore()
+	a.obs.activityMu.Lock()
+	defer a.obs.activityMu.Unlock()
+	if a.obs.activity == nil {
+		a.obs.activity = newVMActivityStore()
 	}
-	return a.activity
+	return a.obs.activity
 }
 
 func (a *App) safeLocale() i18n.Locale {
@@ -400,8 +400,8 @@ func (a *App) safeLocale() i18n.Locale {
 
 func (a *App) emitVMActivity(vmKey string) {
 	a.emit("reims:vm-activity", map[string]string{"vm_key": vmKey})
-	if a.activityEmitHook != nil {
-		a.activityEmitHook(vmKey)
+	if a.obs.activityEmitHook != nil {
+		a.obs.activityEmitHook(vmKey)
 	}
 }
 

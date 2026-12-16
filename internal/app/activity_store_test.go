@@ -61,7 +61,7 @@ func TestVMActivityGetValidationAndEmptySliceJSON(t *testing.T) {
 func TestVMActivityRingBufferLimitDefensiveCopiesAndRedaction(t *testing.T) {
 	a := &App{cfg: &config.Config{Locale: i18n.EnUS}}
 	var emitted []string
-	a.activityEmitHook = func(vmKey string) { emitted = append(emitted, vmKey) }
+	a.obs.activityEmitHook = func(vmKey string) { emitted = append(emitted, vmKey) }
 
 	keyA := vmKey("vm-a")
 	keyB := vmKey("vm-b")
@@ -265,10 +265,12 @@ func TestVMActivityGuestToolsEdgeAndDisplayDedup(t *testing.T) {
 
 func TestVMActivityStartLifecycleAndDataRootReset(t *testing.T) {
 	a := &App{
-		cfg:            &config.Config{Locale: i18n.EnUS},
-		transitions:    make(map[string]string),
-		pendingChanges: make(map[string][]PendingChange),
-		pollWake:       make(chan struct{}, 1),
+		cfg:      &config.Config{Locale: i18n.EnUS},
+		pollWake: make(chan struct{}, 1),
+		vm: vmInventoryController{
+			transitions:    make(map[string]string),
+			pendingChanges: make(map[string][]PendingChange),
+		},
 	}
 	vm := driver.VMInfo{Name: "my-vm", DriverID: driver.BuiltinStambhaDriverID, State: "stopped"}
 	key := vm.Ref().Key()

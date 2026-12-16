@@ -1,6 +1,7 @@
 import { Minus, Moon, Search, Square, Sun, X } from 'lucide-react'
 import React from 'react'
 import { I18nKey, t } from '../i18n'
+import { shortcut } from '../lib/shortcuts'
 import type { TitleMenuProps } from '../lib/titleMenu'
 import type { Locale } from '../types'
 import { Tip } from '../ui/controls'
@@ -54,7 +55,7 @@ export const Titlebar: React.FC<Props> = ({
           </div>
         ) : nativeTitlebar && nativeMenuReady ? (
           <div className="titlebar-left">
-            <SidebarToggle {...titleMenuProps} mac />
+            <SidebarToggle {...titleMenuProps} />
             <div className="brand rg-p-brand">
               <BrandMark className="brand-mark" />
               <span>Reims-Go</span>
@@ -80,13 +81,13 @@ export const Titlebar: React.FC<Props> = ({
             type="button"
             className="cmd-trigger"
             onClick={onOpenCommandPalette}
-            aria-label={`${tr('searchShort')} (Ctrl+K)`}
+            aria-label={`${tr('searchShort')} (${shortcut('K')})`}
           >
             <span className="cmd-trigger-left">
               <Search size={13} aria-hidden="true" />
               <span>{tr('searchShort')}</span>
             </span>
-            <kbd className="cmd-trigger-kbd">Ctrl K</kbd>
+            <kbd className="cmd-trigger-kbd">{shortcut('K')}</kbd>
           </button>
         )}
         <div className="rg-slot-anchor titlebar-center" data-rg-slot="titlebar.center" />
@@ -94,7 +95,7 @@ export const Titlebar: React.FC<Props> = ({
 
       <div className="titlebar-right" onDoubleClick={(e) => e.stopPropagation()}>
         {workspaceReady && (
-          <Tip label={tr('searchShort')} shortcut="Ctrl+K">
+          <Tip label={tr('searchShort')} shortcut={shortcut('K')}>
             <button
               type="button"
               className="theme-toggle cmd-trigger-compact"

@@ -162,6 +162,7 @@ func saveSelection(ctx context.Context, cfg *config.Config, commit string, aslr 
 
 	// UAC may have been pending while preferences were saved or the candidate
 	// was deleted. Re-read and validate under the same lock used by both.
+	var stateWarning error
 	err = func() error {
 		release, err := lockRuntimeDirectoriesContext(ctx, root)
 		if err != nil {
@@ -192,7 +193,11 @@ func saveSelection(ctx context.Context, cfg *config.Config, commit string, aslr 
 				return i18n.NewCodedError(i18n.EffectiveLocale(current.Locale), "E_RUNTIME_CHANGED", "err.runtime_changed", nil, nil)
 			}
 		}
-		return config.Save("", &next)
+		if err := config.Save("", &next); err != nil {
+			return err
+		}
+		stateWarning = syncDefaultKindStateLocked(&next, next.ActiveRuntime)
+		return nil
 	}()
 	if err != nil {
 		if managePolicy && warning == nil {
@@ -201,8 +206,13 @@ func saveSelection(ctx context.Context, cfg *config.Config, commit string, aslr 
 		return err
 	}
 	cfg.ActiveRuntime, cfg.QEMUASLR = next.ActiveRuntime, next.QEMUASLR
-	if warning != nil && warn != nil {
-		warn(warning)
+	if warn != nil {
+		if warning != nil {
+			warn(warning)
+		}
+		if stateWarning != nil {
+			warn(stateWarning)
+		}
 	}
 	return nil
 }

@@ -35,17 +35,19 @@ func newConsoleTestApp(t *testing.T) *consoleTestApp {
 	}
 	svc := lifecycle.New(h.Registry, h.Router, nil)
 	a := &App{
-		cfg:            &config.Config{DataRoot: h.DataRoot},
-		transitions:    map[string]string{},
-		pendingChanges: map[string][]PendingChange{},
-		pollWake:       make(chan struct{}, 1),
-		diskPaths:      map[string]cachedDiskPath{},
-		procSamples:    map[string]host.ProcessSample{},
-		driverRouter:   h.Router,
-		vmStateTable:   h.States,
-		lifecycleSvc:   svc,
+		cfg:          &config.Config{DataRoot: h.DataRoot},
+		pollWake:     make(chan struct{}, 1),
+		driverRouter: h.Router,
+		vmStateTable: h.States,
+		lifecycleSvc: svc,
+		vm: vmInventoryController{
+			transitions:    map[string]string{},
+			pendingChanges: map[string][]PendingChange{},
+			diskPaths:      map[string]cachedDiskPath{},
+			procSamples:    map[string]host.ProcessSample{},
+		},
 	}
-	t.Cleanup(func() { releaseVMThumbnailForDriver(drv.ID(), "dev") })
+	t.Cleanup(func() { a.releaseVMThumbnailForDriver(drv.ID(), "dev") })
 	ct := &consoleTestApp{app: a, drv: drv, ref: driver.NewVMRef(drv.ID(), "dev"), svc: svc, harness: h,
 		vmRoot: filepath.Join(h.DataRoot, "vms", drv.ID())}
 	if _, err := svc.Start(ctx, ct.ref, io.Discard, io.Discard); err != nil {

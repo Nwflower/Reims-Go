@@ -17,6 +17,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/host"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
+	runtimesvc "github.com/Nwflower/reims-go/internal/service/runtime"
 	"github.com/Nwflower/reims-go/internal/version"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -34,55 +35,21 @@ func (a *App) includeAlpha() bool {
 	return rt.NormalizeChannel(a.cfg.RuntimeChannel) == rt.ChannelAlpha
 }
 
-// remoteCache keeps the release list per channel for a while: GitHub allows 60
-// unauthenticated API requests an hour, and the host page, first launch and
-// the CLI all ask for it.
-type remoteCacheEntry struct {
-	at   time.Time
-	list []rt.Remote
-}
-
-var remoteCache struct {
-	sync.Mutex
-	entries map[bool]remoteCacheEntry
-}
-
 const updateCacheTTL = 5 * time.Minute
 
 // ListRemoteRuntimes lists published runtimes for the configured channel.
 func (a *App) ListRemoteRuntimes() ([]rt.Remote, error) {
-	alpha := a.includeAlpha()
-	remoteCache.Lock()
-	if entry, ok := remoteCache.entries[alpha]; ok && entry.list != nil && time.Since(entry.at) < updateCacheTTL {
-		list := entry.list
-		remoteCache.Unlock()
-		return list, nil
-	}
-	remoteCache.Unlock()
-
-	list, err := rt.DefaultSource().ListRemote(a.baseCtx(), alpha)
-	if err != nil {
-		return nil, err
-	}
-	remoteCache.Lock()
-	if remoteCache.entries == nil {
-		remoteCache.entries = make(map[bool]remoteCacheEntry)
-	}
-	remoteCache.entries[alpha] = remoteCacheEntry{at: time.Now(), list: list}
-	remoteCache.Unlock()
-	return list, nil
+	return a.updates.remote.ListRemote(a.baseCtx(), a.includeAlpha(), true)
 }
 
 // SetRuntimeChannel picks "stable" or "alpha" for online installs
 // ("candidate", the old name for alpha, is still accepted).
 func (a *App) SetRuntimeChannel(channel string) error {
-	switch channel {
-	case rt.ChannelStable, rt.ChannelAlpha, "candidate":
-		channel = rt.NormalizeChannel(channel)
-	default:
-		return fmt.Errorf("unknown channel %q", channel)
+	normalized, err := runtimesvc.NormalizeChannel(channel)
+	if err != nil {
+		return err
 	}
-	return a.setPreference(func(cfg *config.Config) { cfg.RuntimeChannel = channel })
+	return a.setPreference(func(cfg *config.Config) { cfg.RuntimeChannel = normalized })
 }
 
 // InstallRuntimeOnline downloads, verifies and installs a published runtime
@@ -102,26 +69,26 @@ func (a *App) InstallRuntimeOnline(commit string) (string, error) {
 	if subject == "" {
 		subject = "latest"
 	}
-	for _, t := range tasks.list() {
+	for _, t := range a.tasks.mgr.list() {
 		if t.Kind == "runtime-install" && t.Status == TaskRunning {
 			return t.ID, nil
 		}
 	}
 	a.ensureTaskEmitter()
 	ctx, cancel := context.WithCancel(a.baseCtx())
-	id := tasks.start("runtime-install", subject, "", cancel)
+	id := a.tasks.mgr.start("runtime-install", subject, "", cancel)
 	go func() {
 		defer cancel()
 		res, err := a.installRuntime(ctx, &cfg, commit, id)
 		switch {
 		case err == nil:
-			tasks.finish(id, res, nil)
+			a.tasks.mgr.finish(id, res, nil)
 		case ctx.Err() != nil:
 			a.emitLog("runtime", "Runtime download paused; installing again continues where it stopped")
-			tasks.finish(id, "", context.Canceled)
+			a.tasks.mgr.finish(id, "", context.Canceled)
 		default:
 			a.emitLog("runtime", "Runtime install error: "+err.Error())
-			tasks.finish(id, "", err)
+			a.tasks.mgr.finish(id, "", err)
 		}
 		a.emitStateChanged()
 	}()
@@ -129,49 +96,35 @@ func (a *App) InstallRuntimeOnline(commit string) (string, error) {
 }
 
 func (a *App) installRuntime(ctx context.Context, cfg *config.Config, commit, taskID string) (string, error) {
-	src := rt.DefaultSource()
 	step := func(msg string) {
 		a.emitLog("runtime", msg)
-		tasks.update(taskID, host.Update{Kind: host.KindStep, Message: msg, Percent: -1})
+		a.tasks.mgr.update(taskID, host.Update{Kind: host.KindStep, Message: msg, Percent: -1})
 	}
-	step("Looking up runtime releases")
-	// An explicit commit may be an alpha even on the stable channel: the
-	// user asked for it by name.
-	list, err := src.ListRemote(ctx, rt.NormalizeChannel(cfg.RuntimeChannel) == rt.ChannelAlpha || (commit != "" && commit != "latest"))
-	if err != nil {
-		return "", err
-	}
-	r, err := rt.Pick(list, commit)
-	if err != nil {
-		return "", err
-	}
-
-	if !rt.IsInstalled(cfg, r.Commit) {
-		step("Downloading runtime " + r.Commit)
-		path, err := src.Download(ctx, *r, rt.DownloadsDir(cfg), func(done, total int64) {
-			tasks.update(taskID, host.Update{
+	res, err := a.updates.remote.FetchAndInstall(ctx, cfg, commit, rt.NormalizeChannel(cfg.RuntimeChannel) == rt.ChannelAlpha, runtimesvc.FetchOptions{
+		OnLookup: func() {
+			step("Looking up runtime releases")
+		},
+		OnDownloadStart: func(r rt.Remote) {
+			step("Downloading runtime " + r.Commit)
+		},
+		OnProgress: func(r rt.Remote, done, total int64) {
+			a.tasks.mgr.update(taskID, host.Update{
 				Kind: host.KindProgress, Step: "downloading runtime " + r.Commit,
 				Done: done, Total: total, Percent: percent(done, total),
 			})
-		})
-		if err != nil {
-			return "", err
-		}
-		step("Installing runtime " + r.Commit)
-		inst, err := rt.InstallFromArchive(cfg, path)
-		if err != nil {
-			return "", err
-		}
-		_ = os.Remove(path) // the unpacked runtime is what's kept
-		r.Commit = inst.Commit
-	}
-
-	active, err := a.activateInstalledRuntime(cfg, r.Commit)
+		},
+		OnInstallStart: func(r rt.Remote) {
+			step("Installing runtime " + r.Commit)
+		},
+		Activate: func(_ context.Context, cfg *config.Config, commit string) (string, error) {
+			return a.activateInstalledRuntime(cfg, commit)
+		},
+	})
 	if err != nil {
 		return "", err
 	}
-	a.emitLog("runtime", fmt.Sprintf("Installed runtime %s (%s), active runtime %s", r.Commit, r.Channel, active))
-	return r.Commit, nil
+	a.emitLog("runtime", fmt.Sprintf("Installed runtime %s (%s), active runtime %s", res.Commit, res.Channel, res.Active))
+	return res.Commit, nil
 }
 
 func percent(done, total int64) float64 {
@@ -186,7 +139,7 @@ type appUpdateCacheEntry struct {
 	info version.UpdateInfo
 }
 
-var appUpdateCache struct {
+type appUpdateCacheState struct {
 	sync.Mutex
 	entries map[string]appUpdateCacheEntry
 }
@@ -204,9 +157,9 @@ func (a *App) SetAppUpdateChannel(channel string) error {
 	if err := a.setPreference(func(cfg *config.Config) { cfg.AppUpdateChannel = channel }); err != nil {
 		return err
 	}
-	appUpdateReady.Lock()
-	appUpdateReady.version, appUpdateReady.path, appUpdateReady.sha256 = "", "", ""
-	appUpdateReady.Unlock()
+	a.updates.ready.Lock()
+	a.updates.ready.version, a.updates.ready.path, a.updates.ready.sha256 = "", "", ""
+	a.updates.ready.Unlock()
 	return nil
 }
 
@@ -228,25 +181,25 @@ func (a *App) CheckAppUpdate(force bool) (version.UpdateInfo, error) {
 	}
 
 	if !force {
-		appUpdateCache.Lock()
-		if entry, ok := appUpdateCache.entries[ch]; ok && time.Since(entry.at) < updateCacheTTL {
+		a.updates.appUpdate.Lock()
+		if entry, ok := a.updates.appUpdate.entries[ch]; ok && time.Since(entry.at) < updateCacheTTL {
 			info := entry.info
-			appUpdateCache.Unlock()
+			a.updates.appUpdate.Unlock()
 			return info, nil
 		}
-		appUpdateCache.Unlock()
+		a.updates.appUpdate.Unlock()
 	}
 
 	info, err := version.DefaultSource().CheckUpdate(a.baseCtx(), version.Version, ch)
 	if err != nil {
 		return info, err
 	}
-	appUpdateCache.Lock()
-	if appUpdateCache.entries == nil {
-		appUpdateCache.entries = make(map[string]appUpdateCacheEntry)
+	a.updates.appUpdate.Lock()
+	if a.updates.appUpdate.entries == nil {
+		a.updates.appUpdate.entries = make(map[string]appUpdateCacheEntry)
 	}
-	appUpdateCache.entries[ch] = appUpdateCacheEntry{at: time.Now(), info: info}
-	appUpdateCache.Unlock()
+	a.updates.appUpdate.entries[ch] = appUpdateCacheEntry{at: time.Now(), info: info}
+	a.updates.appUpdate.Unlock()
 	return info, nil
 }
 

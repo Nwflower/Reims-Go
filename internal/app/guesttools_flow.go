@@ -37,7 +37,7 @@ func (a *App) stopGuestTools() {
 }
 
 func (a *App) lockGuestToolsVM(name string) func() {
-	entry, _ := a.guestToolsConfigLocks.LoadOrStore(strings.ToLower(name), &sync.Mutex{})
+	entry, _ := a.net.guestToolsConfigLocks.LoadOrStore(strings.ToLower(name), &sync.Mutex{})
 	mu := entry.(*sync.Mutex)
 	mu.Lock()
 	return mu.Unlock
@@ -46,7 +46,7 @@ func (a *App) lockGuestToolsVM(name string) func() {
 func (a *App) vmDeleteEpoch(name string) uint64 {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.vmDeleteEpochs[strings.ToLower(name)]
+	return a.vm.deleteEpochs[strings.ToLower(name)]
 }
 
 func requireGuestToolsVM(vmDir string) error {
@@ -171,6 +171,10 @@ func (a *App) buildGuestToolsImage(vmName, vmDir string) error {
 // reports whether this call made a new server.
 func (a *App) startGuestToolsServer() (srv *guesttools.Server, port int, created bool, err error) {
 	a.mu.Lock()
+	if a.shell.shuttingDown {
+		a.mu.Unlock()
+		return nil, 0, false, errors.New("host is shutting down")
+	}
 	srv = a.guestTools
 	if srv == nil {
 		if a.pluginMgr != nil {
@@ -200,6 +204,18 @@ func (a *App) startGuestToolsServer() (srv *guesttools.Server, port int, created
 	port, err = srv.Start(guesttools.DefaultPort)
 	if err != nil {
 		return nil, 0, created, err
+	}
+	a.mu.Lock()
+	shuttingDown := a.shell.shuttingDown
+	if shuttingDown && a.guestTools == srv {
+		a.guestTools = nil
+	}
+	a.mu.Unlock()
+	if shuttingDown {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = srv.Close(shutCtx)
+		cancel()
+		return nil, 0, false, errors.New("host is shutting down")
 	}
 	return srv, port, created, nil
 }
@@ -415,7 +431,7 @@ func (a *App) AttachGuestTools(name string) error {
 	}
 	if c.IsRunning(ctx, d) {
 		a.mu.Lock()
-		a.pendingChanges[vmKey(name)] = append(a.pendingChanges[vmKey(name)], PendingChange{
+		a.vm.appendPendingChanges(vmKey(name), PendingChange{
 			Field: "guest_tools",
 			From:  "detached",
 			To:    "attached",
@@ -448,7 +464,7 @@ func (a *App) DetachGuestTools(name string) error {
 		}
 		if c.IsRunning(ctx, d) {
 			a.mu.Lock()
-			a.pendingChanges[vmKey(name)] = append(a.pendingChanges[vmKey(name)], PendingChange{
+			a.vm.appendPendingChanges(vmKey(name), PendingChange{
 				Field: "guest_tools",
 				From:  "attached",
 				To:    "ejected",
@@ -607,10 +623,10 @@ func (a *App) deleteVMWithGuestTools(name string, deleteVM func() error, isRegis
 		}
 	}
 	a.mu.Lock()
-	if a.vmDeleteEpochs == nil {
-		a.vmDeleteEpochs = make(map[string]uint64)
+	if a.vm.deleteEpochs == nil {
+		a.vm.deleteEpochs = make(map[string]uint64)
 	}
-	a.vmDeleteEpochs[strings.ToLower(name)]++
+	a.vm.deleteEpochs[strings.ToLower(name)]++
 	srv := a.guestTools
 	a.mu.Unlock()
 	if srv != nil {

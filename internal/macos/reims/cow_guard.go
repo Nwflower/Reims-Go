@@ -285,6 +285,13 @@ var deleteDirRetryDelays = []time.Duration{
 	800 * time.Millisecond,
 }
 
+// LockDeleteRegistry acquires the cross-process lock that serializes VM
+// deletion (including provisioning wipe and directory removal) with operations
+// that publish per-VM provisioning media into a VM directory.
+func (c *Client) LockDeleteRegistry(ctx context.Context) (func(), error) {
+	return c.lockDeleteRegistry(ctx)
+}
+
 func (c *Client) lockDeleteRegistry(ctx context.Context) (func(), error) {
 	if c.imagesDir != "" {
 		return c.lockCoWRegistry(ctx)
@@ -306,17 +313,10 @@ func (c *Client) lockDeleteRegistry(ctx context.Context) (func(), error) {
 
 func (c *Client) deleteWithCoW(ctx context.Context, name string, keepFiles bool, stdout io.Writer, removeVM func() error) error {
 	if keepFiles {
-		if c.imagesDir != "" || c.registryDir != "" {
-			registry, err := c.lockDeleteRegistry(ctx)
-			if err != nil {
-				return err
-			}
-			defer registry()
-		}
-		return removeVM()
+		return c.deleteKeepFilesWithCoW(ctx, name, removeVM)
 	}
 	if c.registryDir == "" {
-		return removeVM()
+		return c.deleteFullWithoutRegistry(ctx, name, removeVM)
 	}
 
 	vms, err := readRegisteredVMs(c.registryDir)
@@ -376,10 +376,40 @@ func (c *Client) deleteWithCoW(ctx context.Context, name string, keepFiles bool,
 		}
 	}
 
-	if hadConfig && c.dirUsedByOtherVM(vms, name, vm.Directory) {
+	sharedDir := c.dirUsedByOtherVM(vms, name, vm.Directory)
+	if hadConfig && sharedDir {
 		return fmt.Errorf("VM directory %s is used by another registered VM", vm.Directory)
 	}
-	removeErr := removeVM()
+	wipedProvision := false
+	var preWipeErr error
+	activeRemove := removeVM
+	if hadConfig && !sharedDir && hasProvisionArtifacts(vm.Directory) {
+		canPreWipe, runErr := c.checkCanPreWipeBeforeFullDelete(ctx, name, vm.Directory)
+		if runErr != nil {
+			return runErr
+		}
+		if canPreWipe {
+			wipedProvision, preWipeErr = c.wipeProvisionBeforeFullDelete(vm.Directory)
+			if preWipeErr != nil && hasRegularProvisionImage(vm.Directory) {
+				// Refuse to let upstream remove_dir_all unlink an unwiped regular
+				// credential image before secure overwrite succeeds.
+				return preWipeErr
+			}
+		} else if hasRegularProvisionImage(vm.Directory) {
+			if c.Binary != "" {
+				// Unregister with --keep-files so upstream performs its authoritative
+				// running-VM check without calling remove_dir_all before Go wipes
+				// the credential image; post-unregister cleanup then wipes and removes
+				// the directory.
+				activeRemove = func() error {
+					return c.run(ctx, stdout, nil, BuildDeleteArgs(name, true)...)
+				}
+			} else {
+				return fmt.Errorf("cannot safely delete VM %s while status is uncertain and unwiped provisioning media remains", name)
+			}
+		}
+	}
+	removeErr := activeRemove()
 	// Upstream `reims-ctl delete` writes vms.toml before calling remove_dir_all
 	// without retries (reims-vgpu 2df30ff cli.rs:1049-1060). On Windows, a brief
 	// sharing violation or NTFS delete-pending state can leave the directory behind
@@ -387,36 +417,60 @@ func (c *Client) deleteWithCoW(ctx context.Context, name string, keepFiles bool,
 	if hadConfig {
 		_, statErr := os.Stat(vm.Directory)
 		dirExists := !errors.Is(statErr, os.ErrNotExist)
-		if removeErr != nil || dirExists {
+		if removeErr != nil || dirExists || preWipeErr != nil {
 			afterVMs, regErr := readRegisteredVMs(c.registryDir)
 			unregistered := regErr == nil && findRegisteredVM(afterVMs, name).Directory == ""
 			if !unregistered {
 				if removeErr != nil {
+					if wipedProvision {
+						return fmt.Errorf("%w (provisioning media already wiped)", removeErr)
+					}
 					return removeErr
 				}
-				return nil
+				if regErr != nil {
+					return fmt.Errorf("verify VM %s unregistration while %s remains: %w", name, vm.Directory, regErr)
+				}
+				if wipedProvision {
+					return fmt.Errorf("VM %s is still registered after delete (provisioning media already wiped)", name)
+				}
+				return preWipeErr
 			}
 			if dirExists {
 				if c.dirUsedByOtherVM(afterVMs, name, vm.Directory) {
 					if removeErr != nil {
-						return removeErr
+						return wrapPostUnregisterError(removeErr)
 					}
-				} else if cleanupErr := removeVMDirWithRetry(ctx, vm.Directory); cleanupErr == nil {
-					if removeErr != nil && stdout != nil {
-						_, _ = fmt.Fprintf(stdout, "Removed remaining VM directory %s after retry\n", vm.Directory)
-					}
-					// In upstream reims-vgpu 2df30ff cli.rs:1049-1060, remove_dir_all is
-					// the only step after vms.toml is saved; once the leftover directory
-					// is cleanly removed, the transient remove_dir_all error is recovered
-					// unless the caller canceled ctx.
-					if ctx.Err() == nil {
-						removeErr = nil
-					}
-				} else if removeErr != nil {
-					removeErr = fmt.Errorf("%w (VM unregistered, failed to remove %s: %v)", removeErr, vm.Directory, cleanupErr)
 				} else {
-					removeErr = fmt.Errorf("remove %s: %w", vm.Directory, cleanupErr)
+					if (preWipeErr != nil || !wipedProvision) && hasProvisionArtifacts(vm.Directory) {
+						preWipeErr = retryWipeProvision(vm.Directory)
+					}
+					if preWipeErr != nil && hasRegularProvisionImage(vm.Directory) {
+						// Refuse to unlink an unwiped credential image via RemoveAll;
+						// preserve the wipe-pending marker so cleanup can be retried.
+						removeErr = errors.Join(removeErr, fmt.Errorf("wipe provisioning image: %w", preWipeErr))
+					} else if cleanupErr := removeVMDirWithRetry(ctx, vm.Directory); cleanupErr == nil {
+						if removeErr != nil && stdout != nil {
+							_, _ = fmt.Fprintf(stdout, "Removed remaining VM directory %s after retry\n", vm.Directory)
+						}
+						// In upstream reims-vgpu 2df30ff cli.rs:1049-1060, remove_dir_all is
+						// the only step after vms.toml is saved; once the leftover directory
+						// is cleanly removed, the transient remove_dir_all error is recovered
+						// unless the caller canceled ctx.
+						if ctx.Err() == nil {
+							removeErr = nil
+						}
+						preWipeErr = nil
+					} else if removeErr != nil {
+						removeErr = fmt.Errorf("%w (VM unregistered, failed to remove %s: %v)", removeErr, vm.Directory, cleanupErr)
+					} else {
+						removeErr = fmt.Errorf("remove %s: %w", vm.Directory, cleanupErr)
+					}
+					if preWipeErr != nil && !hasRegularProvisionImage(vm.Directory) {
+						removeErr = errors.Join(removeErr, fmt.Errorf("wipe provisioning image: %w", preWipeErr))
+					}
 				}
+			} else if preWipeErr != nil {
+				removeErr = errors.Join(removeErr, fmt.Errorf("wipe provisioning image before delete: %w", preWipeErr))
 			}
 			// If !dirExists && removeErr != nil, preserve removeErr instead of
 			// masking a failure that happened after the directory was already gone.
@@ -425,41 +479,18 @@ func (c *Client) deleteWithCoW(ctx context.Context, name string, keepFiles bool,
 					removeErr = errors.Join(removeErr, fmt.Errorf("remove clone disk %s: %w", managedPath, err))
 				}
 			}
-			return removeErr
+			return wrapPostUnregisterError(removeErr)
 		}
-	} else if removeErr != nil {
-		return removeErr
+	} else {
+		return c.finishNoConfigDelete(name, vm.Directory, managedPath, overlay, removeErr)
 	}
 
 	if managedPath != "" && !c.hasOtherDiskOwner(vms, name, overlay) {
 		if err := os.Remove(managedPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("remove clone disk %s: %w", managedPath, err)
+			return wrapPostUnregisterError(fmt.Errorf("remove clone disk %s: %w", managedPath, err))
 		}
 	}
 	return nil
-}
-
-func (c *Client) dirUsedByOtherVM(vms []driver.VMInfo, excludeName, dir string) bool {
-	absDir := absoluteDiskPath(dir)
-	for _, vm := range vms {
-		if vm.Name == excludeName {
-			continue
-		}
-		if sameDiskPath(vm.Directory, dir) || sameDiskPath(absoluteDiskPath(vm.Directory), absDir) ||
-			pathInDirectory(dir, vm.Directory) || pathInDirectory(absDir, absoluteDiskPath(vm.Directory)) {
-			return true
-		}
-		var disk string
-		if c.imagesDir != "" {
-			disk = c.registeredDisk(vm)
-		} else if d, err := vmSystemDisk(vm.Directory); err == nil {
-			disk = d
-		}
-		if disk != "" && (pathInDirectory(dir, disk) || pathInDirectory(absDir, absoluteDiskPath(disk))) {
-			return true
-		}
-	}
-	return false
 }
 
 func removeVMDirWithRetry(ctx context.Context, dir string) error {

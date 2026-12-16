@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/macos/reims"
 )
 
 func TestExplicitCurrentDataRootCanHandoff(t *testing.T) {
@@ -24,6 +25,16 @@ func TestExplicitCurrentDataRootCanHandoff(t *testing.T) {
 }
 
 func TestDirectBridgeStartAndResumeAreRejected(t *testing.T) {
+	dir := t.TempDir()
+	if err := reims.SaveNetworkRecord(dir, reims.NetworkRecord{Mode: "bridge"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkDirectBridge(dir, "custom", "-netdev stream,id=reimsbridge0 -device virtio-net-pci,netdev=,netdev=reimsbridge0"); err == nil {
+		t.Fatal("invalid managed bridge classified as custom")
+	}
+	if err := checkDirectBridge(dir, "custom", "-netdev user,id=other -device virtio-net-pci,netdev=other"); err != nil {
+		t.Fatal(err)
+	}
 	for _, mode := range []string{"bridge", "nat", "off"} {
 		err := requireDirectNetwork(driver.VMInfo{DriverID: driver.BuiltinReimsMacOSDriverID, DriverData: map[string]any{"network_mode": mode}})
 		if (err != nil) != (mode == "bridge") {

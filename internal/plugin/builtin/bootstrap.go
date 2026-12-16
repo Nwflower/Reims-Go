@@ -22,6 +22,7 @@ type KernelBootstrapOptions struct {
 	HostHandlers      func(pluginID string) map[string]plugin.RPCRequestHandler
 	OnSettingsChanged func(pluginID, vmName string)
 	OnSidecarStopped  func(pluginID string)
+	ExternalFilter    func(man plugin.Manifest) bool
 	VMInventories     []driver.VMInventory
 	Callbacks         HostCallbacks
 	RegisterGuest     func(reg *plugin.Registry, cb HostCallbacks, desired func(id string, defaultEnabled bool) bool) error
@@ -48,6 +49,7 @@ func BootstrapKernel(opts KernelBootstrapOptions) (*plugin.Manager, *driver.Rout
 		HostHandlers:      opts.HostHandlers,
 		OnSettingsChanged: opts.OnSettingsChanged,
 		OnSidecarStopped:  opts.OnSidecarStopped,
+		ExternalFilter:    opts.ExternalFilter,
 		SidecarDriverFactory: func(contrib plugin.GuestDriverContribution, sup *plugin.SidecarSupervisor) any {
 			return driver.NewSidecarDriver(contrib, sup)
 		},

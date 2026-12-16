@@ -38,7 +38,7 @@ func (a *App) installGuideEnabled() bool {
 func (a *App) guidePreferences() (i18n.Locale, installguide.Theme) {
 	a.mu.Lock()
 	rawLoc := a.cfg.Locale
-	th := a.themeMode
+	th := a.shell.themeMode
 	a.mu.Unlock()
 	return i18n.EffectiveLocale(rawLoc), installguide.Theme(th)
 }
@@ -52,7 +52,7 @@ func (a *App) bindGuideEvents(ctx context.Context) {
 		theme := installguide.Theme(raw)
 		if theme == installguide.ThemeLight || theme == installguide.ThemeDark {
 			a.mu.Lock()
-			a.themeMode = string(theme)
+			a.shell.themeMode = string(theme)
 			a.mu.Unlock()
 		}
 	})
@@ -89,10 +89,10 @@ func (a *App) markInstallGuideRecheck(name string) {
 		return
 	}
 	a.mu.Lock()
-	if a.guideRecheckVMs == nil {
-		a.guideRecheckVMs = map[string]bool{}
+	if a.vm.guideRecheckVMs == nil {
+		a.vm.guideRecheckVMs = map[string]bool{}
 	}
-	a.guideRecheckVMs[name] = true
+	a.vm.guideRecheckVMs[name] = true
 	a.mu.Unlock()
 }
 
@@ -101,9 +101,9 @@ func (a *App) consumeInstallGuideRecheck(name string) bool {
 		return false
 	}
 	a.mu.Lock()
-	ok := a.guideRecheckVMs[name]
+	ok := a.vm.guideRecheckVMs[name]
 	if ok {
-		delete(a.guideRecheckVMs, name)
+		delete(a.vm.guideRecheckVMs, name)
 	}
 	a.mu.Unlock()
 	return ok
@@ -115,12 +115,12 @@ func (a *App) setPendingInstallGuideHandoff(name, step string) {
 		return
 	}
 	a.mu.Lock()
-	if a.pendingGuideHandoffs == nil {
-		a.pendingGuideHandoffs = map[string]string{}
+	if a.vm.pendingGuideHandoffs == nil {
+		a.vm.pendingGuideHandoffs = map[string]string{}
 	}
 	// Preserve a pending desktop handoff if already scheduled.
-	if cur := a.pendingGuideHandoffs[name]; cur != string(installguide.StepDesktop) || step == string(installguide.StepDesktop) {
-		a.pendingGuideHandoffs[name] = step
+	if cur := a.vm.pendingGuideHandoffs[name]; cur != string(installguide.StepDesktop) || step == string(installguide.StepDesktop) {
+		a.vm.pendingGuideHandoffs[name] = step
 	}
 	a.mu.Unlock()
 }
@@ -130,7 +130,7 @@ func (a *App) hasPendingInstallGuideHandoff(name string) bool {
 		return false
 	}
 	a.mu.Lock()
-	_, ok := a.pendingGuideHandoffs[name]
+	_, ok := a.vm.pendingGuideHandoffs[name]
 	a.mu.Unlock()
 	return ok
 }
@@ -140,9 +140,9 @@ func (a *App) applyPendingInstallGuideHandoff(name, dir string) {
 		return
 	}
 	a.mu.Lock()
-	step, ok := a.pendingGuideHandoffs[name]
+	step, ok := a.vm.pendingGuideHandoffs[name]
 	if ok {
-		delete(a.pendingGuideHandoffs, name)
+		delete(a.vm.pendingGuideHandoffs, name)
 	}
 	a.mu.Unlock()
 	if ok && step != "" {
@@ -162,7 +162,7 @@ func (a *App) cachedVMDir(driverID, name string) string {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	for _, vm := range a.lastVMs {
+	for _, vm := range a.vm.lastVMs {
 		if vm.Name == name && driver.CanonicalDriverID(vm.DriverID) == driverID && strings.TrimSpace(vm.Dir) != "" {
 			return strings.TrimSpace(vm.Dir)
 		}
@@ -177,7 +177,7 @@ func (a *App) cachedRunningVMPID(driverID, name string) int {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	for _, vm := range a.lastVMs {
+	for _, vm := range a.vm.lastVMs {
 		if vm.Name == name && driver.CanonicalDriverID(vm.DriverID) == driverID && vm.State == "running" && vm.PID != nil && *vm.PID > 0 {
 			return *vm.PID
 		}
@@ -475,7 +475,7 @@ func (a *App) buildInstallGuide(ctx context.Context, g installguide.Guide, d rei
 			title := i18n.M(loc, "guide.err.restart_failed", i18n.Vars{"name": name})
 			a.emitVMLog(name, title+": "+err.Error())
 			a.mu.Lock()
-			tm := a.trayMgr
+			tm := a.shell.trayMgr
 			a.mu.Unlock()
 			if tm != nil {
 				tm.Notify(title, err.Error(), true)

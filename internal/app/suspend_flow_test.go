@@ -78,7 +78,6 @@ func TestResumeVMRegistersSavedGuestToolsWithoutUnicodeInput(t *testing.T) {
 
 			const name = "resume-guest-tools"
 			vmDir := t.TempDir()
-			t.Cleanup(func() { stopVMMonitor(name) })
 			if err := os.WriteFile(filepath.Join(vmDir, "vm.toml"), nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -177,10 +176,13 @@ func TestResumeVMRegistersSavedGuestToolsWithoutUnicodeInput(t *testing.T) {
 			}
 			reg.Reconcile(t.Context())
 			a := &App{
-				cfg: cfg, guestTools: srv, transitions: map[string]string{},
+				cfg:          cfg,
+				guestTools:   srv,
 				lifecycleSvc: vmlifecycle.New(reg, driver.NewRouter(reg, nil), nil),
+				vm:           vmInventoryController{transitions: map[string]string{}},
 			}
 			t.Cleanup(func() {
+				a.stopVMMonitor(name)
 				if a.guestTools != nil && a.guestTools != srv {
 					if err := a.guestTools.Close(context.Background()); err != nil {
 						t.Error(err)
@@ -203,9 +205,8 @@ func TestResumeVMRegistersSavedGuestToolsWithoutUnicodeInput(t *testing.T) {
 	}
 }
 
-func TestEnrichVMListStatesAndPopulateSuspendDetail(t *testing.T) {
+func TestPopulateSuspendDetail(t *testing.T) {
 	suspendedDir := t.TempDir()
-	stoppedDir := t.TempDir()
 
 	if err := os.WriteFile(reims.SuspendStatePath(suspendedDir)+".tmp", []byte("0123456789"), 0o600); err != nil {
 		t.Fatal(err)
@@ -222,22 +223,6 @@ func TestEnrichVMListStatesAndPopulateSuspendDetail(t *testing.T) {
 		[]string{media},
 	); err != nil {
 		t.Fatal(err)
-	}
-
-	vms := []driver.VMListItem{
-		{Name: "mac-a", Dir: suspendedDir, State: "stopped"},
-		{Name: "mac-b", Dir: stoppedDir, State: "stopped"},
-		{Name: "mac-c", Dir: suspendedDir, State: "running"},
-	}
-	enrichMacOSVMListStates(vms)
-	if vms[0].State != "suspended" {
-		t.Fatalf("mac-a state = %q, want suspended", vms[0].State)
-	}
-	if vms[1].State != "stopped" {
-		t.Fatalf("mac-b state = %q, want stopped", vms[1].State)
-	}
-	if vms[2].State != "running" {
-		t.Fatalf("running VM must stay running, got %q", vms[2].State)
 	}
 
 	det := reims.VMDetail{Name: "mac-a", Directory: suspendedDir, State: "stopped"}

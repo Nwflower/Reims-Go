@@ -3,6 +3,7 @@ package lifecycle
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 
@@ -55,6 +56,12 @@ func (s *Service) Set(ctx context.Context, ref driver.VMRef, changes map[string]
 	if err != nil {
 		return err
 	}
+	return SetResolved(ctx, d, vm, changes, stdout, stderr)
+}
+
+// SetResolved validates and writes using the same driver instance whose schema
+// the caller just checked, even if a plugin reload races with the request.
+func SetResolved(ctx context.Context, d driver.Driver, vm driver.VMInfo, changes map[string]any, stdout, stderr io.Writer) error {
 	req := driver.SetRequest{Name: vm.Name, Changes: changes}
 	if issues := d.ValidateSet(ctx, req); len(issues) > 0 {
 		return fmt.Errorf("%s", issues[0].Message)
@@ -89,18 +96,23 @@ func (s *Service) Start(ctx context.Context, ref driver.VMRef, stdout, stderr io
 	if err != nil {
 		return driver.StartResult{}, err
 	}
-	if s.reg != nil {
-		ev := plugin.VMEventPayload{VMName: ref.Name, VMDir: vm.Directory, DriverID: ref.DriverID}
-		if !driver.IsHosted(vm.Capabilities) {
-			for _, action := range result.PostStart {
-				if action.Kind == "qmp.watch_cold_reboot" {
-					ev.QMPAddr, _ = action.Params["qmp_addr"].(string)
-				}
+	s.emitAfterStart(ref, vm, result)
+	return result, nil
+}
+
+func (s *Service) emitAfterStart(ref driver.VMRef, vm driver.VMInfo, result driver.StartResult) {
+	if s.reg == nil {
+		return
+	}
+	ev := plugin.VMEventPayload{VMName: ref.Name, VMDir: vm.Directory, DriverID: ref.DriverID}
+	if !driver.IsHosted(vm.Capabilities) {
+		for _, action := range result.PostStart {
+			if action.Kind == "qmp.watch_cold_reboot" {
+				ev.QMPAddr, _ = action.Params["qmp_addr"].(string)
 			}
 		}
-		s.reg.Hooks().DispatchObserve(plugin.EventVMAfterStart, ev)
 	}
-	return result, nil
+	s.reg.Hooks().DispatchObserve(plugin.EventVMAfterStart, ev)
 }
 
 // Phase reports whether a VM is in its normal, installer or recovery phase.
@@ -159,13 +171,18 @@ func (s *Service) Delete(ctx context.Context, ref driver.VMRef, keepFiles bool, 
 
 // DeleteResolved uses the VM resolved for the caller's deletion flow.
 func (s *Service) DeleteResolved(ctx context.Context, d driver.Driver, vm driver.VMInfo, keepFiles bool, stdout, stderr io.Writer) error {
-	if err := d.Delete(ctx, vm.Name, keepFiles, stdout, stderr); err != nil {
-		return err
+	err := d.Delete(ctx, vm.Name, keepFiles, stdout, stderr)
+	unregistered := err == nil
+	if err != nil {
+		var postDelete interface{ VMUnregistered() bool }
+		if errors.As(err, &postDelete) && postDelete.VMUnregistered() {
+			unregistered = true
+		}
 	}
-	if s.reg != nil {
+	if unregistered && s.reg != nil {
 		s.reg.Hooks().DispatchObserve(plugin.EventVMDeleted, plugin.VMEventPayload{VMName: vm.Name, VMDir: vm.Directory, DriverID: d.ID()})
 	}
-	return nil
+	return err
 }
 
 func (s *Service) Stop(ctx context.Context, ref driver.VMRef, force bool, stdout, stderr io.Writer) error {
@@ -190,7 +207,7 @@ func (s *Service) Suspend(ctx context.Context, ref driver.VMRef, progress func(d
 	if err != nil {
 		return driver.SuspendResult{}, err
 	}
-	sd, ok := d.(driver.SuspendDriver)
+	sd, ok := driver.SuspendDriverOf(d)
 	if !ok {
 		return driver.SuspendResult{}, fmt.Errorf("driver %q does not support suspend", d.ID())
 	}
@@ -214,7 +231,7 @@ func (s *Service) Resume(ctx context.Context, ref driver.VMRef, extraEnv []strin
 	if err != nil {
 		return driver.StartResult{}, err
 	}
-	sd, ok := d.(driver.SuspendDriver)
+	sd, ok := driver.SuspendDriverOf(d)
 	if !ok {
 		return driver.StartResult{}, fmt.Errorf("driver %q does not support resume", d.ID())
 	}
@@ -223,17 +240,7 @@ func (s *Service) Resume(ctx context.Context, ref driver.VMRef, extraEnv []strin
 	if err != nil {
 		return driver.StartResult{}, err
 	}
-	if s.reg != nil {
-		ev := plugin.VMEventPayload{VMName: ref.Name, VMDir: vm.Directory, DriverID: ref.DriverID}
-		if !driver.IsHosted(vm.Capabilities) {
-			for _, action := range result.PostStart {
-				if action.Kind == "qmp.watch_cold_reboot" {
-					ev.QMPAddr, _ = action.Params["qmp_addr"].(string)
-				}
-			}
-		}
-		s.reg.Hooks().DispatchObserve(plugin.EventVMAfterStart, ev)
-	}
+	s.emitAfterStart(ref, vm, result)
 	return result, nil
 }
 
@@ -242,7 +249,7 @@ func (s *Service) DiscardSuspend(ctx context.Context, ref driver.VMRef) error {
 	if err != nil {
 		return err
 	}
-	sd, ok := d.(driver.SuspendDriver)
+	sd, ok := driver.SuspendDriverOf(d)
 	if !ok {
 		return fmt.Errorf("driver %q does not support suspend", d.ID())
 	}

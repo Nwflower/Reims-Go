@@ -1,0 +1,7 @@
+{
+  "authors": ["MisonL"],
+  "en": "`reims-go vm import <directory>` registers an existing reims-ctl VM folder in this data root so it can be listed and started without recreating or moving files",
+  "group": "new",
+  "order": 10,
+  "zh": "`reims-go vm import <目录>` 把已有的 reims-ctl 虚拟机目录注册进当前数据根，列表和窗口中可直接启动，无需重新创建或移动文件"
+}

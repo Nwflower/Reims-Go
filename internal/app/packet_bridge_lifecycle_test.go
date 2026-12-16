@@ -12,6 +12,14 @@ import (
 	"github.com/Nwflower/reims-go/internal/packetbridge"
 )
 
+// Host preflight must work without the x86 reims-ctl, including when Npcap is absent.
+func TestNetworkPlanWithoutIntelRuntime(t *testing.T) {
+	app := newDiagnosticsTestApp(t)
+	if _, err := app.GetVMNetworkPlan("arm", "nat", ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestPacketBridgeRestoreCleanupCancelsAndWaits(t *testing.T) {
 	a := &App{}
 	started, cancelled, finish := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -55,9 +63,9 @@ func TestStoppedPacketBridgesRejectLateOpenAndActivationReopensGate(t *testing.T
 	}
 	stop := a.startPacketBridgeRestore(context.Background(), func(context.Context) {})
 	stop()
-	a.packetMu.Lock()
-	stopped := a.packetBridgesStopped
-	a.packetMu.Unlock()
+	a.net.packetMu.Lock()
+	stopped := a.net.packetBridgesStopped
+	a.net.packetMu.Unlock()
 	if stopped {
 		t.Fatal("重新激活插件没有开放桥接入口")
 	}

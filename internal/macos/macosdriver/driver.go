@@ -77,16 +77,57 @@ func (d *ReimsMacOSDriver) Capabilities() []string {
 }
 
 func (d *ReimsMacOSDriver) CreateSchema() *plugin.SettingsSchema {
-	return nil // Uses the native macOS CreateWizard UI
+	return &plugin.SettingsSchema{
+		Scope: "vm",
+		Properties: map[string]plugin.SettingProperty{
+			"cpus":         {Type: "integer", Title: plugin.LocalizedText{ZhCN: "CPU 核心数", EnUS: "vCPU Count"}, Default: 8},
+			"memory":       {Type: "string", Title: plugin.LocalizedText{ZhCN: "内存大小", EnUS: "Memory"}, Default: "16G"},
+			"disk_size":    {Type: "string", Title: plugin.LocalizedText{ZhCN: "磁盘容量", EnUS: "Disk Size"}, Default: "128G"},
+			"disk_cache":   {Type: "string", Title: plugin.LocalizedText{ZhCN: "磁盘缓存模式", EnUS: "Disk Cache"}, Default: "default", Enum: []string{"default", "writeback", "none", "unsafe"}},
+			"gpu":          {Type: "string", Title: plugin.LocalizedText{ZhCN: "图形设备", EnUS: "GPU"}, Default: "auto"},
+			"guest_lang":   {Type: "string", Title: plugin.LocalizedText{ZhCN: "系统语言", EnUS: "Guest Language"}},
+			"audio_backend": {Type: "string", Title: plugin.LocalizedText{ZhCN: "音频后端", EnUS: "Audio Backend"}, Default: "auto", Enum: []string{"auto", "dsound", "none", "wav"}},
+		},
+	}
 }
 
 func (d *ReimsMacOSDriver) SettingsSchema() *plugin.SettingsSchema {
-	return nil // Uses the native macOS SettingsModal UI
+	return &plugin.SettingsSchema{
+		Scope: "vm",
+		Properties: map[string]plugin.SettingProperty{
+			"cpus":          {Type: "integer", Title: plugin.LocalizedText{ZhCN: "CPU 核心数", EnUS: "vCPU Count"}},
+			"memory":        {Type: "string", Title: plugin.LocalizedText{ZhCN: "内存大小", EnUS: "Memory"}},
+			"disk_cache":    {Type: "string", Title: plugin.LocalizedText{ZhCN: "磁盘缓存模式", EnUS: "Disk Cache"}, Enum: []string{"default", "writeback", "none", "unsafe"}},
+			"gpu":           {Type: "string", Title: plugin.LocalizedText{ZhCN: "图形设备", EnUS: "GPU"}},
+			"resolution":    {Type: "string", Title: plugin.LocalizedText{ZhCN: "分辨率", EnUS: "Resolution"}},
+			"audio_backend": {Type: "string", Title: plugin.LocalizedText{ZhCN: "音频后端", EnUS: "Audio Backend"}, Enum: []string{"auto", "dsound", "none", "wav"}},
+			"guest_lang":    {Type: "string", Title: plugin.LocalizedText{ZhCN: "系统语言", EnUS: "Guest Language"}},
+			"nested_virt":   {Type: "boolean", Title: plugin.LocalizedText{ZhCN: "嵌套虚拟化", EnUS: "Nested Virtualization"}},
+		},
+	}
 }
 
 func (d *ReimsMacOSDriver) client() (*reims.Client, error) {
 	c, _, err := d.startClient()
 	return c, err
+}
+
+func (d *ReimsMacOSDriver) prefetchPinnedAssets(ctx context.Context, cfg config.Config, active rt.Installed, assets []installer.PinnedAsset, log io.Writer) error {
+	if !installer.ShouldPrefetchBootAssets(active.Manifest.UtilCommit, active.Manifest.UtilVersion) {
+		return nil
+	}
+	if err := installer.EnsureCachedAssets(ctx, cfg.XDGCacheDir(), assets, nil, nil); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		if errors.Is(err, context.Canceled) {
+			return err
+		}
+		if log != nil {
+			_, _ = fmt.Fprintf(log, "Boot asset pre-fetch skipped (reims-ctl will retry): %v\n", err)
+		}
+	}
+	return nil
 }
 
 func (d *ReimsMacOSDriver) startClient() (*reims.Client, rt.Installed, error) {
@@ -291,6 +332,9 @@ func (d *ReimsMacOSDriver) Create(ctx context.Context, req driver.CreateRequest,
 	if startAfterCreate {
 		opts.Start = false
 	}
+	if err := d.prefetchPinnedAssets(ctx, d.getConfig(), active, installer.PinnedBootAssets, stderr); err != nil {
+		return err
+	}
 	if err := c.Create(ctx, opts, stdout, stderr); err != nil {
 		return err
 	}
@@ -357,6 +401,11 @@ func (d *ReimsMacOSDriver) Set(ctx context.Context, req driver.SetRequest, stdou
 		return err
 	}
 	defer release()
+	if cur.State != "running" && cur.State != "paused" && opts.Graphics != "" && opts.Graphics != cur.Graphics {
+		if err := d.prefetchPinnedAssets(ctx, d.getConfig(), active, installer.PinnedOpenCoreAssets, stderr); err != nil {
+			return err
+		}
+	}
 	return ApplyVMOptions(ctx, c, cur, opts, stdout, stderr, func(cur reims.VMDetail) error {
 		live := cur.State == "running" || cur.State == "paused"
 		if opts.GuestLang == "" && (live || opts.Graphics == "" || opts.Graphics == cur.Graphics) {
@@ -584,9 +633,6 @@ func (d *ReimsMacOSDriver) Delete(ctx context.Context, name string, keepFiles bo
 	c, err := d.client()
 	if err != nil {
 		return err
-	}
-	if det, serr := c.Show(ctx, name); serr == nil && det.Directory != "" {
-		_ = installer.SecureRemoveProvisionImage(det.Directory)
 	}
 	return c.Delete(ctx, name, keepFiles, stdout, stderr)
 }

@@ -1,5 +1,5 @@
 import { CircleAlert, Cpu, HardDrive, Info, Keyboard, LucideIcon, Monitor, Wrench } from 'lucide-react'
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import '../i18n/domains/settings.gen'
 import '../i18n/domains/vm.gen'
 import { I18nKey, parseAppError, t } from '../i18n'
@@ -13,6 +13,8 @@ import {
   reconcileSettingsFormOnBaseChange,
 } from '../lib/displayResolution'
 import { GUEST_LANG_PRESETS, guestLangOptions, parseMemoryGB } from '../lib/format'
+import { shortcut, isShortcut } from '../lib/shortcuts'
+import { hostCapabilities } from '../lib/hostCapabilities'
 import { findOptimization } from '../lib/optimizations'
 import { useVMStats } from '../lib/vmStats'
 import {
@@ -294,13 +296,15 @@ export const SettingsModal: React.FC<Props> = ({
     el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
   }, [issues, cat])
 
+  const affinitySupported = hostCapabilities(host).cpu_affinity
   useEffect(() => {
+    if (!affinitySupported) return
     let active = true
     api.GetVMAffinity(driverID, detail.name)
       .then((st) => { if (active) setAffinityStatus(st) })
       .catch((e) => console.warn('[settings] GetVMAffinity failed:', e))
     return () => { active = false }
-  }, [driverID, detail.name, running, affinityVersion])
+  }, [driverID, detail.name, running, affinityVersion, affinitySupported])
 
   const openScheduling = async () => {
     setOpeningSched(true)
@@ -314,7 +318,11 @@ export const SettingsModal: React.FC<Props> = ({
     }
   }
 
+  const saveSessionRef = useRef(0)
+  useLayoutEffect(() => () => { ++saveSessionRef.current }, [vmIdentity])
+
   const handleSave = async () => {
+    const generation = saveSessionRef.current
     if (busy || display.isBusy() || timezone.isWriting() || changed.length === 0 || localBlock) return
     setErr('')
     setIssues([])
@@ -322,22 +330,32 @@ export const SettingsModal: React.FC<Props> = ({
     try {
       const diff = buildSettingsSaveDiff(detail.name, changed, form, base)
       const iss = await api.ValidateSet(diff)
+      if (generation !== saveSessionRef.current) return
       if (iss && iss.length > 0) {
         setIssues(iss)
         const first = iss.map((i) => FIELD_CAT[i.field as Field]).find(Boolean)
         if (first) setCat(first)
         return
       }
-      await api.ApplyVMSettings(diff)
-      onSaved(isImmediateAspectLockOnlySave({
+      const immediate = isImmediateAspectLockOnlySave({
         changedFields: changed,
         running,
         nativeActive: detail.native_window_aspect_lock,
-      }))
+      })
+      await api.ApplyVMSettings(diff)
+      if (generation !== saveSessionRef.current) {
+        // The write already committed on the backend; show confirmation using
+        // the saved VM's running/immediate state and refresh without closing a
+        // modal that may now belong to another VM.
+        onToast({ kind: 'ok', title: tr(running && !immediate ? 'toastSavedNextStart' : 'toastSaved') })
+        onHostChanged?.()
+        return
+      }
+      onSaved(immediate)
     } catch (e) {
-      setErr(parseAppError(e).summary)
+      if (generation === saveSessionRef.current) setErr(parseAppError(e).summary)
     } finally {
-      setBusy(false)
+      if (generation === saveSessionRef.current) setBusy(false)
     }
   }
 
@@ -350,7 +368,7 @@ export const SettingsModal: React.FC<Props> = ({
   }
 
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+    if (isShortcut(e.nativeEvent) && e.key.toLowerCase() === 's') {
       e.preventDefault()
       void handleSave()
     }
@@ -406,7 +424,7 @@ export const SettingsModal: React.FC<Props> = ({
       <ComputeSettingsPane
         locale={locale} host={host} detail={detail} form={form} base={base}
         irqOpt={irqOpt} affinityStatus={affinityStatus} openingSched={openingSched}
-        onOpenAffinity={onOpenAffinity} onOpenScheduling={() => void openScheduling()}
+        onOpenAffinity={affinitySupported ? onOpenAffinity : undefined} onOpenScheduling={() => void openScheduling()}
         dirty={dirty} issueOf={issueOf} rowProps={rowProps} set={set}
       />
     ),
@@ -506,7 +524,7 @@ export const SettingsModal: React.FC<Props> = ({
           </span>
           <span className="hstack">
             <Button variant="ghost" disabled={busy || displayBusy || tzBusy} onClick={onClose}>{tr('cancel')}</Button>
-            <Button variant="primary" busy={busy} disabled={displayBusy || tzBusy || changed.length === 0 || localBlock} onClick={handleSave} title="Ctrl+S">
+            <Button variant="primary" busy={busy} disabled={displayBusy || tzBusy || changed.length === 0 || localBlock} onClick={handleSave} title={shortcut('S')}>
               {tr('save')}
             </Button>
           </span>

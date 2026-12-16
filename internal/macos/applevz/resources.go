@@ -1,11 +1,38 @@
 package applevz
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 )
+
+func (d *Driver) Recommendations(ctx context.Context) (int, int, error) {
+	bounds, err := d.probe(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	cfg := defaultConfig("")
+	bounds.recommend(&cfg, nil)
+	return cfg.CPUs, cfg.MemoryMiB, nil
+}
+
+func (b resourceBounds) recommend(cfg *vmConfig, options map[string]any) {
+	if _, explicit := options["cpus"]; !explicit {
+		if b.PreferredCPUs > 0 {
+			cfg.CPUs = b.PreferredCPUs
+		}
+		cfg.CPUs = min(b.MaxCPU, max(b.MinCPU, cfg.CPUs))
+	}
+	if _, explicit := options["memory"]; !explicit {
+		ram := b.PreferredRAM
+		if ram == 0 {
+			ram = uint64(cfg.MemoryMiB)
+		}
+		cfg.MemoryMiB = int(min(b.MaxRAM, max(b.MinRAM, ram)))
+	}
+}
 
 func (b resourceBounds) validate(cfg vmConfig) error {
 	if cfg.CPUs < b.MinCPU || cfg.CPUs > b.MaxCPU {

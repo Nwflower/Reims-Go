@@ -109,11 +109,13 @@ func qemuFields(s string) []string {
 
 func qemuField(s, key string) string {
 	var value string
+	found := false
 	for _, part := range qemuFields(s) {
 		if strings.HasPrefix(part, key+"=") {
-			if value != "" {
+			if found {
 				return "\x00duplicate"
 			}
+			found = true
 			value = strings.ReplaceAll(strings.TrimPrefix(part, key+"="), "\x00", ",")
 		}
 	}
@@ -389,6 +391,82 @@ func hasQEMUField(value string, keys ...string) bool {
 	return false
 }
 
+// CheckManagedBridge preserves topology errors that NetworkMode represents as
+// "custom". An unrelated custom backend can still be managed by the user.
+func (r NetworkRecord) CheckManagedBridge(extra string) error {
+	if r.Mode != "bridge" || !strings.Contains(extra, PacketBridgeID) {
+		return nil
+	}
+	args, err := ShellArgs(extra)
+	if err != nil {
+		return err
+	}
+	for i, arg := range args {
+		value, inline := strings.CutPrefix(arg, "-netdev=")
+		if arg == "-netdev" && i+1 < len(args) {
+			value = args[i+1]
+		} else if !inline {
+			continue
+		}
+		for _, field := range qemuFields(value) {
+			if field == "id="+PacketBridgeID {
+				_, err := findMainNetwork(args)
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// SavedBridgeMAC reads the address of the device attached to reimsbridge0.
+// QEMU assigns an address at runtime when the saved MAC is all zeros.
+func SavedBridgeMAC(extra string) (string, error) {
+	args, err := ShellArgs(extra)
+	if err != nil {
+		return "", err
+	}
+	main, err := findMainNetwork(args)
+	if err != nil {
+		return "", err
+	}
+	value := qemuField(main.device, "mac")
+	if qemuField(main.device, "netdev") != PacketBridgeID || value == "\x00duplicate" {
+		return "", networkError("args_mac_missing", nil)
+	}
+	id := qemuField(main.device, "id")
+	for i := 0; i < len(args); i++ {
+		option, assignment, inline := strings.Cut(args[i], "=")
+		if option != "-set" && option != "--set" {
+			continue
+		}
+		if !inline {
+			i++
+			if i == len(args) {
+				return "", networkError("args_value", nil)
+			}
+			assignment = args[i]
+		}
+		key, mac, ok := strings.Cut(assignment, "=")
+		if !strings.HasPrefix(key, "device.") || !strings.HasSuffix(key, ".mac") {
+			continue
+		}
+		if !ok || id == "" {
+			return "", networkError("args_mac_missing", nil)
+		}
+		if key == "device."+id+".mac" {
+			value = mac
+		}
+	}
+	if value == "" {
+		return "", networkError("args_mac_missing", nil)
+	}
+	hw, err := net.ParseMAC(value)
+	if err != nil || len(hw) != 6 || hw[0]&1 != 0 || hw.String() == "00:00:00:00:00:00" {
+		return "", networkError("mac_invalid", err)
+	}
+	return hw.String(), nil
+}
+
 func MainNetworkMAC(command string) (string, error) {
 	args, err := ShellArgs(command)
 	if err != nil {
@@ -415,7 +493,7 @@ func PacketBridgeUnixTokens(mac, socketPath string) ([]string, error) {
 	if socketPath == "" {
 		return nil, networkError("packet_loopback", nil)
 	}
-	netdevVal := fmt.Sprintf("stream,id=%s,server=off,addr.type=unix,addr.path=%s,reconnect-ms=1000", PacketBridgeID, escapeQEMUOptPath(socketPath))
+	netdevVal := fmt.Sprintf("stream,id=%s,server=off,addr.type=unix,addr.path=%s,reconnect-ms=1000", PacketBridgeID, EscapeQEMUOptPath(socketPath))
 	if strings.ContainsAny(netdevVal, " \t") {
 		netdevVal = `"` + strings.ReplaceAll(netdevVal, `"`, `\"`) + `"`
 	}

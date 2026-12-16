@@ -12,7 +12,7 @@ import (
 )
 
 func (d *ReimsMacOSDriver) enterRecovery(ctx context.Context, name string) (map[string]any, error) {
-	c, err := d.client()
+	c, active, err := d.startClient()
 	if err != nil {
 		return nil, err
 	}
@@ -29,6 +29,9 @@ func (d *ReimsMacOSDriver) enterRecovery(ctx context.Context, name string) (map[
 		}
 		return map[string]any{"running": true, "scheduled": scheduled}, nil
 	}
+	if err := d.prefetchPinnedAssets(ctx, d.getConfig(), active, installer.PinnedOpenCoreAssets, nil); err != nil {
+		return nil, err
+	}
 	if err := c.UpdateOpenCore(ctx, name, true, io.Discard, io.Discard); err != nil {
 		return nil, err
 	}
@@ -40,7 +43,7 @@ func (d *ReimsMacOSDriver) enterRecovery(ctx context.Context, name string) (map[
 }
 
 func (d *ReimsMacOSDriver) finishInstall(ctx context.Context, name string) (map[string]any, error) {
-	c, err := d.client()
+	c, active, err := d.startClient()
 	if err != nil {
 		return nil, err
 	}
@@ -92,6 +95,9 @@ func (d *ReimsMacOSDriver) finishInstall(ctx context.Context, name string) (map[
 		}
 	} else {
 		if marker == "on" || marker == "restore" {
+			if err := d.prefetchPinnedAssets(ctx, d.getConfig(), active, installer.PinnedOpenCoreAssets, nil); err != nil {
+				return nil, err
+			}
 			if err := c.UpdateOpenCore(ctx, name, false, io.Discard, io.Discard); err != nil {
 				return nil, fmt.Errorf("restore OpenCore direct boot: %w", err)
 			}

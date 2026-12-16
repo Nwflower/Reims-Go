@@ -1,6 +1,10 @@
 package app
 
-import "sync"
+import (
+	"sync"
+
+	"github.com/Nwflower/reims-go/internal/console"
+)
 
 // HostAPIService owns the state and RPC handlers for all host-side plugin
 // capabilities: computer-use VM control & held inputs, secret materialization,
@@ -14,12 +18,21 @@ type HostAPIService struct {
 	filesMu     sync.Mutex
 	pluginFiles map[string]pluginFileGrant
 
-	// Computer-use VM ownership & held console inputs (computer_use_host.go, computer_use_held.go).
-	ownedMu             sync.Mutex
-	computerUseOwnedVMs map[string]map[string]bool
-	computerUseCloneMu  sync.Mutex
-	heldMu              sync.Mutex
-	computerUseHeld     map[string]map[string]*heldInputs
+	// Computer-use VM ownership, held console inputs, and fallback manager
+	// (computer_use_host.go, computer_use_held.go, computer_use_flow.go).
+	ownedMu               sync.Mutex
+	computerUseOwnedVMs   map[string]map[string]bool
+	computerUseCloneMu    sync.Mutex
+	heldMu                sync.Mutex
+	computerUseHeld       map[string]map[string]*heldInputs
+	fallbackComputerUseMu sync.Mutex
+	fallbackComputerUse   *console.Manager
+
+	// Materialized secret tracking lock (secret_materialize_flow.go).
+	materializedMu sync.Mutex
+
+	// Active host-managed plugin downloads (download_host_flow.go).
+	pluginDownloads pluginDownloadStore
 
 	// Plugin elevation requests (elevate_flow.go).
 	elevatePromptMu sync.Mutex
@@ -29,6 +42,15 @@ type HostAPIService struct {
 	elevateEmit     func(ElevationPrompt)
 	elevateDismiss  func(string)
 	elevateRunner   elevationRunner
+}
+
+func (h *HostAPIService) fallbackComputerUseMgr() *console.Manager {
+	h.fallbackComputerUseMu.Lock()
+	defer h.fallbackComputerUseMu.Unlock()
+	if h.fallbackComputerUse == nil {
+		h.fallbackComputerUse = console.NewManager()
+	}
+	return h.fallbackComputerUse
 }
 
 func (h *HostAPIService) ResetPluginFiles() {

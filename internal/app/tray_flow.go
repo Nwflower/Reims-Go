@@ -12,7 +12,13 @@ import (
 )
 
 func (a *App) startTray() {
-	mgr, err := tray.Start(a.trayIcon, "Reims-Go", tray.Callbacks{
+	a.mu.Lock()
+	shuttingDown := a.shell.shuttingDown
+	a.mu.Unlock()
+	if shuttingDown {
+		return
+	}
+	mgr, err := tray.Start(a.shell.trayIcon, "Reims-Go", tray.Callbacks{
 		OnShow: func() {
 			a.showMainWindow()
 		},
@@ -26,9 +32,9 @@ func (a *App) startTray() {
 			cfgCopy := a.runtimeConfig()
 			a.mu.Lock()
 			loc := cfgCopy.Locale
-			cached := append([]driver.VMListItem(nil), a.lastVMs...)
-			transitions := make(map[string]string, len(a.transitions))
-			for k, v := range a.transitions {
+			cached := append([]driver.VMListItem(nil), a.vm.lastVMs...)
+			transitions := make(map[string]string, len(a.vm.transitions))
+			for k, v := range a.vm.transitions {
 				transitions[k] = v
 			}
 			a.mu.Unlock()
@@ -81,8 +87,17 @@ func (a *App) startTray() {
 		return
 	}
 	a.mu.Lock()
-	a.trayMgr = mgr
+	if a.shell.shuttingDown {
+		a.mu.Unlock()
+		mgr.Close()
+		return
+	}
+	prev := a.shell.trayMgr
+	a.shell.trayMgr = mgr
 	a.mu.Unlock()
+	if prev != nil && prev != mgr {
+		prev.Close()
+	}
 }
 
 // Runs a command picked from the tray menu. Because the main window may be
@@ -90,7 +105,7 @@ func (a *App) startTray() {
 func (a *App) trayVMAction(driverID, name string, act tray.Action) {
 	a.mu.Lock()
 	rawLoc := a.cfg.Locale
-	tm := a.trayMgr
+	tm := a.shell.trayMgr
 	a.mu.Unlock()
 	loc := i18n.EffectiveLocale(rawLoc)
 	vars := i18n.Vars{"name": name}

@@ -1,8 +1,9 @@
-import { Download, LoaderCircle, Pause, RefreshCw } from 'lucide-react'
+import { CircuitBoard, Cpu, Download, ExternalLink, LoaderCircle, PackagePlus, Pause, RefreshCw } from 'lucide-react'
 import React, { useEffect, useState } from 'react'
 import '../i18n/domains/wizard.gen'
 import { I18nKey, t } from '../i18n'
 import { describeRuntimeStatus, runtimePackages } from '../lib/runtimeStatus'
+import { hasStambhaRuntime, STAMBHA_RUNTIME_KIND } from '../lib/endpoints'
 import { taskDetail } from '../lib/tasks'
 import { InstalledRuntime, Locale, RemoteRuntime, Task } from '../types'
 import { Button, IconButton } from '../ui/controls'
@@ -28,6 +29,64 @@ export function formatQemuVersion(raw?: string): string {
   const cleaned = raw.replace(/^QEMU emulator version\s*/i, 'QEMU ').trim()
   const m = /^(.*?)\s*\[(.+)\]$/.exec(cleaned)
   return m ? `${m[1].trim()} · ${m[2].trim()}` : cleaned
+}
+
+const armRelease = 'https://github.com/Nwflower/Reims-Go/releases/tag/arm-preview-v0.2.16-arm.1'
+
+interface ArmProps {
+  locale: Locale
+  installed: InstalledRuntime[]
+  onImport: () => void
+  importing?: boolean
+  onError: (title: string, error: unknown) => void
+  deleteControl?: (ref: string) => React.ReactNode
+}
+
+export function ArmRuntime({ locale, installed, onImport, importing, onError, deleteControl }: ArmProps) {
+  const tr = (key: I18nKey) => t(locale, key)
+  const packages = installed.filter((rt) => rt.kind === STAMBHA_RUNTIME_KIND && !rt.bundled_with)
+  const ready = hasStambhaRuntime(packages)
+  const getRuntime = () => api.OpenURL(armRelease).catch((e) => onError(tr('failGeneric'), e))
+  return (
+    <section className="list runtime-card runtime-arm" aria-label={tr('armRuntimeLabel')}>
+      <div className="row runtime-heading">
+        <span className="runtime-arch-icon" aria-hidden="true"><CircuitBoard size={19} /></span>
+        <div className="row-main">
+          <div className="row-title">
+            <h3>{tr('armRuntimeLabel')}</h3>
+            {!packages.length && <span className="badge rg-p-badge">{tr('armRuntimeMissing')}</span>}
+          </div>
+          {!ready && <div className="row-sub">{tr('armRuntimeHelp')}</div>}
+        </div>
+        <div className="row-right">
+          {!ready && (
+            <Button variant="ghost" icon={<ExternalLink size={14} aria-hidden="true" />} onClick={getRuntime}>
+              {tr('armRuntimeGet')}
+            </Button>
+          )}
+          <Button variant="secondary" icon={<PackagePlus size={14} aria-hidden="true" />} busy={importing} onClick={onImport}>
+            {tr('armRuntimeImport')}
+          </Button>
+        </div>
+      </div>
+      {packages.map((rt) => {
+        const compatible = hasStambhaRuntime([rt])
+        const name = rt.commit.replace(/^stambha-arm64-preview\.(\d+)$/, 'Stambha Preview $1')
+        return (
+          <div className="row" key={rt.commit}>
+            <div className="row-main">
+              <div className="row-title" title={rt.commit}>
+                {name === rt.commit ? rt.manifest.name || rt.commit : name}
+                {!compatible && <span className="badge rg-p-badge badge-warn">{tr('armRuntimeIncompatible')}</span>}
+              </div>
+              {rt.manifest.qemu_version && <div className="row-sub">{formatQemuVersion(rt.manifest.qemu_version)}</div>}
+            </div>
+            {deleteControl && <div className="row-right">{deleteControl(STAMBHA_RUNTIME_KIND + '/' + rt.commit)}</div>}
+          </div>
+        )
+      })}
+    </section>
+  )
 }
 
 interface ModeProps {
@@ -125,10 +184,14 @@ export const RuntimeOnline: React.FC<Props> = ({ locale, channel, installed, tas
 
   return (
     <>
-      <div className="row">
+      <div className="row runtime-heading">
+        <span className="runtime-arch-icon" aria-hidden="true"><Cpu size={19} /></span>
         <div className="row-main">
           <div className="row-title">
-            {active ? <>{tr('runtimeCurrent')} <span className="mono">{active.bundled_with || active.commit}</span></> : tr('runtimeOnline')}
+            <h3>{tr('x86RuntimeLabel')}</h3>
+            {active
+              ? <span className="mono runtime-version" title={tr('runtimeCurrent')}>{active.bundled_with || active.commit}</span>
+              : <span className="badge rg-p-badge">{tr('runtimeOnline')}</span>}
             {!running && switchRecommended && (
               <span className="badge rg-p-badge badge-warn">{tr('runtimeNotLatest')}</span>
             )}
@@ -153,7 +216,7 @@ export const RuntimeOnline: React.FC<Props> = ({ locale, channel, installed, tas
         </div>
       </div>
       {activePackage?.legacy && (
-        <div className="row">
+        <div className="row runtime-mode-row">
           <div className="row-main">
             <div className="row-title">{tr('runtimeGraphicsMode')}</div>
             <div className="row-sub">{tr('runtimeGraphicsModeHint')}</div>

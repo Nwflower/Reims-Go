@@ -313,7 +313,9 @@ async function fakeOCR(t, { exitCode = 0, stdout = null } = {}) {
   ].join("\n");
   await writeFile(script, source);
   let binary;
-  if (process.platform === "win32") {
+  // Darwin sh injects PWD and SHLVL. Launch the fixture directly there so
+  // the strict environment assertion observes only values passed by the runner.
+  if (process.platform === "win32" || process.platform === "darwin") {
     binary = script;
   } else {
     binary = join(directory, "ocr");
@@ -328,7 +330,7 @@ function ocrOptions(fake, overrides = {}) {
     binary: fake.binary, repo: join(fake.directory, "repo"), from: A, to: B,
     rule: join(fake.directory, "trusted-rule.json"), background: join(fake.directory, "background.md"),
     home: join(fake.directory, "home"), profile: reviewProfile({ files: 2, lines: 20 }), language: "Chinese",
-    ...(process.platform === "win32" ? { processRunner: (binary, args, options) => spawnSync(process.execPath, [binary, ...args], { encoding: "utf8", ...options }) } : {}),
+    ...(fake.binary.endsWith(".cjs") ? { processRunner: (binary, args, options) => spawnSync(process.execPath, [binary, ...args], { encoding: "utf8", ...options }) } : {}),
     parentEnv: {
       PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec,
       GITHUB_TOKEN: "github-secret", OCR_APP_PRIVATE_KEY: "app-secret", ACTIONS_RUNTIME_TOKEN: "runtime-secret",
@@ -386,6 +388,14 @@ test("fake OCR executable receives complete arguments and an isolated credential
     "xdg_data_home", "xdg_cache_home", "xdg_state_home", "git_config_nosystem", "git_config_global", "git_config_count",
     "git_config_key_0", "git_config_value_0", "git_terminal_prompt", "lc_all", "no_color", "term", "ocr_llm_url",
     "ocr_llm_token", "ocr_llm_model", "ocr_llm_protocol", "ocr_use_anthropic", "ocr_llm_timeout"]);
+  // CoreFoundation can initialize this variable even with an empty environment.
+  // Compare its value with a clean child before accepting it.
+  if (process.platform === "darwin" && "__CF_USER_TEXT_ENCODING" in reviewCall.env) {
+    const clean = spawnSync(process.execPath, ["-p", "process.env.__CF_USER_TEXT_ENCODING"], { env: {}, encoding: "utf8" });
+    assert.equal(clean.status, 0);
+    assert.equal(reviewCall.env.__CF_USER_TEXT_ENCODING, clean.stdout.trim());
+    allowed.add("__cf_user_text_encoding");
+  }
   // Windows may add session variables while starting a native process; CI asserts the exact Linux allowlist.
   if (process.platform !== "win32") {
       for (const key of Object.keys(reviewCall.env)) assert.equal(allowed.has(key.toLowerCase()), true, "unexpected child env " + key);

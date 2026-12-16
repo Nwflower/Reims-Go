@@ -2,10 +2,12 @@ package downloader
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -203,5 +205,226 @@ func TestParallelGenericDownloadWithSHA256(t *testing.T) {
 	got, err := os.ReadFile(dest)
 	if err != nil || !bytes.Equal(got, payload) {
 		t.Fatalf("downloaded file mismatch (err=%v)", err)
+	}
+}
+
+func TestCNKLResumeChecksMarkedChunks(t *testing.T) {
+	// The last chunk ends in zero so extending a truncated file first would
+	// make its digest match, hiding the missing byte.
+	payload := []byte("abcdefghijk\x00")
+	for _, tc := range []struct {
+		name      string
+		mask      []bool
+		corruptAt int
+		truncated bool
+		wantGets  [3]int32
+	}{
+		{"all marked", []bool{true, true, true}, 2, false, [3]int32{1, 0, 0}},
+		{"partial", []bool{true, false, true}, 2, false, [3]int32{1, 1, 0}},
+		{"no checkpoint", nil, 6, false, [3]int32{0, 1, 1}},
+		{"truncated", []bool{true, true, true}, -1, true, [3]int32{0, 0, 1}},
+		{"clean", []bool{true, true, true}, -1, false, [3]int32{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var gets [3]atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				for i := range gets {
+					if r.Header.Get("Range") == fmt.Sprintf("bytes=%d-%d", 4*i, 4*i+3) {
+						gets[i].Add(1)
+						http.ServeContent(w, r, "payload", time.Time{}, bytes.NewReader(payload))
+						return
+					}
+				}
+				t.Errorf("unexpected Range %q", r.Header.Get("Range"))
+				http.Error(w, "unexpected range", http.StatusBadRequest)
+			}))
+			defer srv.Close()
+
+			const header = "HEAD"
+			want := append([]byte(header), payload...)
+			if !tc.truncated {
+				want = append(want, "TAIL"...)
+			}
+			initial := bytes.Clone(want)
+			if tc.corruptAt >= 0 {
+				initial[len(header)+tc.corruptAt] ^= 1
+			}
+			if tc.truncated {
+				initial = initial[:len(initial)-1]
+			}
+			dest := filepath.Join(t.TempDir(), "container")
+			if err := os.WriteFile(dest, initial, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.mask != nil {
+				saveResumeState(dest, srv.URL, int64(len(header)), int64(len(payload)), tc.mask)
+				if _, err := os.Stat(statePath(dest)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dl := NewParallelDownloader(func() ParallelOptions {
+				return ParallelOptions{Connections: 2, MaxRetries: 1}
+			})
+			if err := dl.Download(context.Background(), Request{
+				URL: srv.URL, DestPath: dest, DestOffset: int64(len(header)),
+				ExpectedSize: int64(len(payload)), IntegrityBytes: buildTestCNKL(payload, 4), Resume: true,
+			}, nil); err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(dest)
+			if err != nil || !bytes.Equal(got, want) {
+				t.Fatalf("container %q, want %q (err=%v)", got, want, err)
+			}
+			for i, n := range tc.wantGets {
+				if got := gets[i].Load(); got != n {
+					t.Errorf("chunk %d fetched %d times, want %d", i, got, n)
+				}
+			}
+			if _, err := os.Stat(statePath(dest)); !os.IsNotExist(err) {
+				t.Errorf("checkpoint after success: %v", err)
+			}
+		})
+	}
+}
+
+func TestCNKLResumeCanceledBeforeExtendingPartial(t *testing.T) {
+	const url = "https://example.invalid/payload"
+	payload := []byte("abc\x00")
+	partial := payload[:3]
+	dest := filepath.Join(t.TempDir(), "partial")
+	if err := os.WriteFile(dest, partial, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	saveResumeState(dest, url, 0, int64(len(payload)), []bool{true})
+	if _, err := os.Stat(statePath(dest)); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	dl := NewParallelDownloader(nil)
+	err := dl.Download(ctx, Request{
+		URL: url, DestPath: dest, IntegrityBytes: buildTestCNKL(payload, len(payload)), Resume: true,
+	}, nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Download error %v, want context cancellation", err)
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil || !bytes.Equal(got, partial) {
+		t.Fatalf("partial file %q, want %q (err=%v)", got, partial, err)
+	}
+}
+
+func TestSerialFallbackRegionLength(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		probeSize     string
+		body          string
+		contentLength string
+		expected      int64
+		offset        int64
+		wantFile      string
+		wantError     string
+	}{
+		{name: "short", probeSize: "4", body: "abc", offset: 1, wantFile: "Labc.R", wantError: "short download: got 3 bytes, want 4"},
+		{name: "long", probeSize: "4", body: "abcde", offset: 1, wantFile: "LabcdR", wantError: "download exceeds 4 bytes"},
+		{name: "exact", probeSize: "4", body: "abcd", offset: 1, wantFile: "LabcdR"},
+		{name: "known empty", probeSize: "0", body: "", offset: 1, wantFile: "L....R"},
+		{name: "known empty with excess", probeSize: "0", body: "a", offset: 1, wantFile: "L....R", wantError: "download exceeds 0 bytes"},
+		{name: "expected nonempty", probeSize: "0", expected: 4, offset: 1, wantFile: "L....R", wantError: "remote size 0 != expected size 4"},
+		{name: "caller size", body: "abcde", expected: 4, offset: 1, wantFile: "LabcdR", wantError: "download exceeds 4 bytes"},
+		{name: "unknown", probeSize: "*", body: "abcde", wantFile: "abcde"},
+		{name: "unknown at offset rejected", probeSize: "*", body: "abcde", offset: 1, wantFile: "L....R", wantError: "requires known length"},
+		{name: "GET supplies length", body: "abcd", contentLength: "4", offset: 1, wantFile: "LabcdR"},
+		{name: "GET ends early", body: "abc", contentLength: "4", offset: 1, wantFile: "Labc.R", wantError: "unexpected EOF"},
+		{name: "whole file", probeSize: "4", body: "abcd", wantFile: "abcd"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Range") == "bytes=0-0" {
+					switch tc.probeSize {
+					case "0":
+						w.Header().Set("Content-Length", "0")
+					case "":
+						w.(http.Flusher).Flush()
+						_, _ = w.Write([]byte("probe"))
+					default:
+						w.Header().Set("Content-Range", "bytes 0-0/"+tc.probeSize)
+						w.WriteHeader(http.StatusPartialContent)
+						_, _ = w.Write([]byte("a"))
+					}
+					return
+				}
+				if tc.contentLength != "" {
+					w.Header().Set("Content-Length", tc.contentLength)
+				} else {
+					w.(http.Flusher).Flush()
+				}
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			dest := filepath.Join(t.TempDir(), "dest")
+			if err := os.WriteFile(dest, []byte("L....R"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			dl := NewParallelDownloader(func() ParallelOptions {
+				return ParallelOptions{Connections: 1}
+			})
+			err := dl.Download(context.Background(), Request{
+				URL: srv.URL, DestPath: dest, DestOffset: tc.offset, ExpectedSize: tc.expected,
+			}, nil)
+			if tc.wantError == "" && err != nil {
+				t.Fatalf("Download failed: %v", err)
+			}
+			if tc.wantError != "" && (err == nil || !strings.Contains(err.Error(), tc.wantError)) {
+				t.Fatalf("Download error %v, want %q", err, tc.wantError)
+			}
+			got, err := os.ReadFile(dest)
+			if err != nil || string(got) != tc.wantFile {
+				t.Fatalf("file %q, want %q (err=%v)", got, tc.wantFile, err)
+			}
+		})
+	}
+}
+
+func TestSerialDownloadUsesConsistentIdentityEncoding(t *testing.T) {
+	plain := bytes.Repeat([]byte("reims-go-serial-payload-"), 64)
+	var gzBuf bytes.Buffer
+	gw := gzip.NewWriter(&gzBuf)
+	if _, err := gw.Write(plain); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	compressed := gzBuf.Bytes()
+
+	var encodings []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ae := r.Header.Get("Accept-Encoding")
+		encodings = append(encodings, ae)
+		if !strings.EqualFold(strings.TrimSpace(ae), "identity") {
+			w.Header().Set("Content-Encoding", "gzip")
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(compressed)))
+			_, _ = w.Write(compressed)
+			return
+		}
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(plain)))
+		_, _ = w.Write(plain)
+	}))
+	defer srv.Close()
+
+	dest := filepath.Join(t.TempDir(), "payload.bin")
+	dl := NewParallelDownloader(func() ParallelOptions {
+		return ParallelOptions{Connections: 1}
+	})
+	if err := dl.Download(context.Background(), Request{URL: srv.URL, DestPath: dest}, nil); err != nil {
+		t.Fatalf("Download failed: %v", err)
+	}
+	if len(encodings) != 2 || encodings[0] != "identity" || encodings[1] != "identity" {
+		t.Fatalf("Accept-Encoding headers = %v, want [identity identity]", encodings)
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil || !bytes.Equal(got, plain) {
+		t.Fatalf("downloaded %d bytes (err=%v), want %d plain bytes", len(got), err, len(plain))
 	}
 }

@@ -6,11 +6,13 @@ import (
 	"testing"
 )
 
-// TestPackageBudgetObservability reports non-test Go file counts for large
-// packages (> 25 prod files) and the field count of internal/app.App.
-// Kept non-blocking during Batch 1–2 file splits; Batch 3 upgrades these metrics
-// to shrink-only ratchets after App decomposition lands.
-func TestPackageBudgetObservability(t *testing.T) {
+// maxAppStructFields caps internal/app.App's top-level field count after Batch 3
+// sub-controller decomposition so App cannot quietly regrow into a god struct.
+const maxAppStructFields = 25
+
+// TestPackageBudget enforces the App struct field ceiling and reports non-test
+// Go file counts for large packages (> 25 prod files).
+func TestPackageBudget(t *testing.T) {
 	prodFilesByPkg := map[string]int{}
 	appFields := 0
 	for _, s := range sources(t) {
@@ -32,7 +34,12 @@ func TestPackageBudgetObservability(t *testing.T) {
 	for _, dir := range pkgs {
 		t.Logf("observability: package %s has %d non-test Go files (target <= 25 after decomposition)", dir, prodFilesByPkg[dir])
 	}
-	t.Logf("observability: internal/app.App struct has %d fields (target <= 25 after decomposition)", appFields)
+	if appFields == 0 {
+		t.Fatal("could not locate internal/app.App struct in internal/app/app.go")
+	}
+	if appFields > maxAppStructFields {
+		t.Errorf("internal/app.App has %d top-level fields, exceeding ceiling %d; group new state into a named sub-controller", appFields, maxAppStructFields)
+	}
 }
 
 func countStructFields(f *ast.File, structName string) int {

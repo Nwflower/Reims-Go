@@ -6,12 +6,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/cli"
 	"github.com/Nwflower/reims-go/internal/config"
@@ -117,11 +120,15 @@ func TestInstallAppUpdateGuards(t *testing.T) {
 	cfg := config.Default()
 	cfg.Locale = i18n.EnUS
 	a := &App{cfg: cfg}
+	refuseSwap := func(_, _, _ string, _ bool, _ []string) (bool, error) {
+		t.Fatal("invalid update reached swap")
+		return false, nil
+	}
 
-	appUpdateReady.Lock()
-	appUpdateReady.version, appUpdateReady.path, appUpdateReady.sha256 = "", "", ""
-	appUpdateReady.Unlock()
-	if err := a.InstallAppUpdate(); err == nil || !strings.Contains(err.Error(), "Download the update first") {
+	a.updates.ready.Lock()
+	a.updates.ready.version, a.updates.ready.path, a.updates.ready.sha256 = "", "", ""
+	a.updates.ready.Unlock()
+	if err := a.installAppUpdate(refuseSwap); err == nil || !strings.Contains(err.Error(), "Download the update first") {
 		t.Fatalf("nothing downloaded: got %v", err)
 	}
 
@@ -130,24 +137,153 @@ func TestInstallAppUpdateGuards(t *testing.T) {
 	if err := os.WriteFile(f, []byte("swapped after download"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	appUpdateReady.Lock()
-	appUpdateReady.version, appUpdateReady.path, appUpdateReady.sha256 = "v9.9.9", f, strings.Repeat("a", 64)
-	appUpdateReady.Unlock()
-	if err := a.InstallAppUpdate(); err == nil || !strings.Contains(err.Error(), "changed on disk") {
+	a.updates.ready.Lock()
+	a.updates.ready.version, a.updates.ready.path, a.updates.ready.sha256 = "v9.9.9", f, strings.Repeat("a", 64)
+	a.updates.ready.Unlock()
+	if err := a.installAppUpdate(refuseSwap); err == nil || !strings.Contains(err.Error(), "changed on disk") {
 		t.Fatalf("changed file: got %v", err)
 	}
-	appUpdateReady.Lock()
-	cleared := appUpdateReady.path == ""
-	appUpdateReady.Unlock()
+	a.updates.ready.Lock()
+	cleared := a.updates.ready.path == ""
+	a.updates.ready.Unlock()
 	if !cleared {
 		t.Fatal("a changed download must be forgotten")
 	}
 }
 
+func TestInstallAppUpdateReadyStateFollowsProcessStart(t *testing.T) {
+	startErr := errors.New("process creation denied")
+	releaseErr := errors.New("release handle failed")
+	for _, tc := range []struct {
+		name    string
+		started bool
+		err     error
+	}{
+		{"start_failure", false, startErr},
+		{"started", true, nil},
+		{"started_with_release_error", true, releaseErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const ver = "v9.9.9"
+			cfg := config.Default()
+			cfg.Locale = i18n.EnUS
+			a := &App{cfg: cfg}
+			candidate := filepath.Join(t.TempDir(), "reims-go-v9.9.9-windows-amd64.exe")
+			body := []byte("verified update")
+			if err := os.WriteFile(candidate, body, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			digest := sha256.Sum256(body)
+			sum := hex.EncodeToString(digest[:])
+			a.updates.ready.Lock()
+			a.updates.ready.version, a.updates.ready.path, a.updates.ready.sha256 = ver, candidate, sum
+			a.updates.ready.Unlock()
+
+			synctest.Test(t, func(t *testing.T) {
+				calls := 0
+				install := func(_, _, path string, _ bool, _ []string) (bool, error) {
+					calls++
+					if path != candidate {
+						t.Fatalf("install path = %q, want %q", path, candidate)
+					}
+					return tc.started, tc.err
+				}
+				err := a.installAppUpdate(install)
+				a.updates.ready.Lock()
+				gotVersion, gotPath, gotSum := a.updates.ready.version, a.updates.ready.path, a.updates.ready.sha256
+				a.updates.ready.Unlock()
+				if tc.started {
+					if err != nil || gotVersion != "" || gotPath != "" || gotSum != "" {
+						t.Fatalf("started update: err=%v, ready state=%q, %q, %q", err, gotVersion, gotPath, gotSum)
+					}
+					if err := a.installAppUpdate(install); err == nil || !strings.Contains(err.Error(), "Download the update first") || calls != 1 {
+						t.Fatalf("consumed update: err=%v, install calls=%d", err, calls)
+					}
+					synctest.Wait()
+					time.Sleep(300 * time.Millisecond)
+					synctest.Wait()
+					return
+				}
+				if !errors.Is(err, startErr) || gotVersion != ver || gotPath != candidate || gotSum != sum {
+					t.Fatalf("failed start: err=%v, ready state=%q, %q, %q", err, gotVersion, gotPath, gotSum)
+				}
+				if err := a.installAppUpdate(install); !errors.Is(err, startErr) || calls != 2 {
+					t.Fatalf("retry: err=%v, install calls=%d", err, calls)
+				}
+			})
+			if a.shell.allowQuit != tc.started {
+				t.Fatalf("quit requested = %v, started=%v", a.shell.allowQuit, tc.started)
+			}
+			if a.shell.quitMode != "" {
+				t.Fatalf("quitMode = %q, want empty", a.shell.quitMode)
+			}
+		})
+	}
+}
+
+func TestInstallAppUpdateRefusesDuringDataMigrationAndReservesQuit(t *testing.T) {
+	cfg := config.Default()
+	cfg.Locale = i18n.EnUS
+	a := &App{cfg: cfg}
+	candidate := filepath.Join(t.TempDir(), "reims-go-v9.9.9-windows-amd64.exe")
+	body := []byte("verified update")
+	if err := os.WriteFile(candidate, body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(body)
+	sum := hex.EncodeToString(digest[:])
+	a.updates.ready.Lock()
+	a.updates.ready.version, a.updates.ready.path, a.updates.ready.sha256 = "v9.9.9", candidate, sum
+	a.updates.ready.Unlock()
+
+	a.mu.Lock()
+	a.shell.migratingData = true
+	a.mu.Unlock()
+	called := false
+	err := a.installAppUpdate(func(_, _, _ string, _ bool, _ []string) (bool, error) {
+		called = true
+		return true, nil
+	})
+	if err == nil || called {
+		t.Fatalf("expected refusal during migration, got err=%v called=%v", err, called)
+	}
+	a.mu.Lock()
+	a.shell.migratingData = false
+	a.mu.Unlock()
+
+	synctest.Test(t, func(t *testing.T) {
+		var modeDuringInstall string
+		err := a.installAppUpdate(func(_, _, _ string, _ bool, _ []string) (bool, error) {
+			a.mu.Lock()
+			modeDuringInstall = a.shell.quitMode
+			a.mu.Unlock()
+			return true, nil
+		})
+		if err != nil {
+			t.Fatalf("install failed: %v", err)
+		}
+		if modeDuringInstall != "update" {
+			t.Fatalf("quitMode during install = %q, want update", modeDuringInstall)
+		}
+		a.mu.Lock()
+		modeBeforeQuit := a.shell.quitMode
+		a.mu.Unlock()
+		if modeBeforeQuit != "update" {
+			t.Fatalf("quitMode before delayed quit = %q, want update", modeBeforeQuit)
+		}
+		synctest.Wait()
+		time.Sleep(300 * time.Millisecond)
+		synctest.Wait()
+	})
+	if !a.shell.allowQuit || a.shell.quitMode != "" {
+		t.Fatalf("post-quit state: allowQuit=%v quitMode=%q", a.shell.allowQuit, a.shell.quitMode)
+	}
+}
+
 func TestFinishAppUpdatePreservesOldOnAlphaAndDev(t *testing.T) {
 	for _, tc := range []struct {
-		channel    string
-		wantKept   bool
+		channel  string
+		wantKept bool
 	}{
 		{version.ChannelStable, false},
 		{version.ChannelAlpha, true},
@@ -177,7 +313,7 @@ func TestFinishAppUpdatePreservesOldOnAlphaAndDev(t *testing.T) {
 			cfg := config.Default()
 			cfg.DataRoot = dataRoot
 			cfg.AppUpdateChannel = tc.channel
-			a := &App{cfg: cfg, launch: cli.WindowArgs{WaitPID: 12345}}
+			a := &App{cfg: cfg, shell: desktopShellController{launch: cli.WindowArgs{WaitPID: 12345}}}
 			a.finishAppUpdateWithExe(exe)
 
 			// Aborted staging .new is always cleaned up.

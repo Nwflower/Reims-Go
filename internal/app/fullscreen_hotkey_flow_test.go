@@ -18,7 +18,7 @@ import (
 
 func TestFullscreenHotkeySettings(t *testing.T) {
 	a := &App{cfg: &config.Config{DataRoot: t.TempDir()}}
-	t.Cleanup(a.fullscreenHotkey.Close)
+	t.Cleanup(a.display.fullscreenHotkey.Close)
 	want := FullscreenHotkeyStatus{Hotkey: host.DefaultFullscreenHotkey, DefaultHotkey: host.DefaultFullscreenHotkey}
 	if got := a.GetFullscreenHotkey(); got != want {
 		t.Fatalf("default status = %+v, want %+v", got, want)
@@ -86,7 +86,7 @@ func TestFullscreenHotkeySyncWithInputPluginDisabled(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(mgr.Close)
-	t.Cleanup(a.fullscreenHotkey.Close)
+	t.Cleanup(a.display.fullscreenHotkey.Close)
 	a.pluginMgr = mgr
 	if err := builtin.RegisterAll(mgr.Registry(), builtin.HostCallbacks{}, mgr.DesiredFor); err != nil {
 		t.Fatal(err)
@@ -101,51 +101,51 @@ func TestFullscreenHotkeySyncWithInputPluginDisabled(t *testing.T) {
 	if a.getInputService() != nil {
 		t.Fatal("input service is still present after disabling the plugin")
 	}
-	a.lastVMs, err = a.listVMsInternal(context.Background())
+	a.vm.lastVMs, err = a.listVMsInternal(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	wantTargets := []host.IMETarget{{VMName: "mac", VMDir: dir, PID: uint32(pid)}}
-	if got, _ := a.fullscreenHotkeyTargets(a.lastVMs, false, nil); !slices.Equal(got, wantTargets) {
+	if got, _ := a.fullscreenHotkeyTargets(a.vm.lastVMs, nil); !slices.Equal(got, wantTargets) {
 		t.Fatalf("fullscreen targets = %+v, want %+v", got, wantTargets)
 	}
 	a.syncFullscreenHotkeyTargets()
 	d.shows = 0
 	samePID := pid
-	a.lastVMs[0].PID = &samePID
+	a.vm.lastVMs[0].PID = &samePID
 	a.syncFullscreenHotkeyTargets()
 	if d.shows != 0 {
 		t.Fatalf("steady poll resolved %d VM details", d.shows)
 	}
 	newPID := pid + 2
-	a.lastVMs[0].PID = &newPID
+	a.vm.lastVMs[0].PID = &newPID
 	a.syncFullscreenHotkeyTargets()
 	if d.shows != 1 {
 		t.Fatalf("PID change resolved %d VM details, want 1", d.shows)
 	}
-	a.lastVMs[0].PID = &pid
+	a.vm.lastVMs[0].PID = &pid
 	a.syncFullscreenHotkeyTargets()
 	got := a.GetFullscreenHotkey()
 	if !got.Enabled || got.Hotkey != host.DefaultFullscreenHotkey || got.HookActive != (runtime.GOOS == "windows") ||
 		cfg.AutoPinPCores || cfg.FullscreenHotkey != "Alt+Tab" {
 		t.Fatalf("unexpected fallback status or config: %+v, %+v", got, cfg)
 	}
-	logCount := len(a.recentLogs)
+	logCount := len(a.obs.recentLogs)
 	a.onFullscreenHotkey(wantTargets[0], 0)
-	if len(a.recentLogs) != logCount {
+	if len(a.obs.recentLogs) != logCount {
 		t.Fatal("shortcut attempted to toggle a VM without its foreground window")
 	}
 	if runtime.GOOS == "windows" {
 		blocked := newDisplayTestApp(t, d)
 		blocked.cfg.DataRoot = t.TempDir()
-		blocked.lastVMs = a.lastVMs
-		t.Cleanup(blocked.fullscreenHotkey.Close)
+		blocked.vm.lastVMs = a.vm.lastVMs
+		t.Cleanup(blocked.display.fullscreenHotkey.Close)
 		status, err := blocked.SetFullscreenHotkey(FullscreenHotkeyConfig{Enabled: true, Hotkey: "F8"})
 		if err != nil || !status.Enabled || status.HookActive {
 			t.Fatalf("failed hook installation status = %+v, %v", status, err)
 		}
 	}
-	a.lastVMs = slices.DeleteFunc(a.lastVMs, func(vm driver.VMListItem) bool { return vm.Name == "mac" })
+	a.vm.lastVMs = slices.DeleteFunc(a.vm.lastVMs, func(vm driver.VMListItem) bool { return vm.Name == "mac" })
 	a.syncFullscreenHotkeyTargets()
 	if got := a.GetFullscreenHotkey(); got.HookActive {
 		t.Fatalf("hook still installed with only SVGA running: %+v", got)
@@ -168,7 +168,7 @@ func TestFullscreenHotkeySaveFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := &App{cfg: &config.Config{DataRoot: dir, FullscreenHotkey: "F8"}}
-	t.Cleanup(a.fullscreenHotkey.Close)
+	t.Cleanup(a.display.fullscreenHotkey.Close)
 	if _, err := a.SetFullscreenHotkey(FullscreenHotkeyConfig{Enabled: true, Hotkey: "F9"}); err == nil {
 		t.Fatal("save to a directory succeeded")
 	}

@@ -75,7 +75,7 @@ func (a suiteAdapter) Delete(ctx context.Context, name string, keepFiles bool) e
 }
 
 func (a suiteAdapter) ListSnapshots(ctx context.Context, name string) ([]drivertest.DiskSnapshot, error) {
-	sd, ok := a.d.(driver.SnapshotDriver)
+	sd, ok := driver.SnapshotDriverOf(a.d)
 	if !ok {
 		return nil, errors.New("driver has no snapshots")
 	}
@@ -87,7 +87,7 @@ func (a suiteAdapter) ListSnapshots(ctx context.Context, name string) ([]drivert
 }
 
 func (a suiteAdapter) RunSnapshot(ctx context.Context, name, op, snap string) error {
-	sd, ok := a.d.(driver.SnapshotDriver)
+	sd, ok := driver.SnapshotDriverOf(a.d)
 	if !ok {
 		return errors.New("driver has no snapshots")
 	}
@@ -95,7 +95,7 @@ func (a suiteAdapter) RunSnapshot(ctx context.Context, name, op, snap string) er
 }
 
 func (a suiteAdapter) CloneCoW(ctx context.Context, src, dst string) error {
-	cd, ok := a.d.(driver.CloneDriver)
+	cd, ok := driver.CloneDriverOf(a.d)
 	if !ok {
 		return errors.New("driver has no clones")
 	}
@@ -103,7 +103,7 @@ func (a suiteAdapter) CloneCoW(ctx context.Context, src, dst string) error {
 }
 
 func (a suiteAdapter) ResizeDisk(ctx context.Context, name, size string) (drivertest.DiskResizeResult, error) {
-	dd, ok := a.d.(driver.DiskDriver)
+	dd, ok := driver.DiskDriverOf(a.d)
 	if !ok {
 		return drivertest.DiskResizeResult{}, errors.New("driver has no disk operations")
 	}
@@ -115,7 +115,7 @@ func (a suiteAdapter) ResizeDisk(ctx context.Context, name, size string) (driver
 }
 
 func (a suiteAdapter) CompactDisk(ctx context.Context, name string) (drivertest.DiskCompactResult, error) {
-	dd, ok := a.d.(driver.DiskDriver)
+	dd, ok := driver.DiskDriverOf(a.d)
 	if !ok {
 		return drivertest.DiskCompactResult{}, errors.New("driver has no disk operations")
 	}
@@ -221,11 +221,15 @@ func TestNewSidecarDriverImplementsStorageExactlyForDeclaredCapabilities(t *test
 	}
 	for _, tc := range cases {
 		d := driver.NewSidecarDriver(plugin.GuestDriverContribution{ID: "test.driver.caps", Capabilities: tc.caps}, nil)
-		_, snap := d.(driver.SnapshotDriver)
-		_, clone := d.(driver.CloneDriver)
-		_, disk := d.(driver.DiskDriver)
-		if snap != tc.snap || clone != tc.clone || disk != tc.resize {
-			t.Errorf("caps %v: snapshot=%v clone=%v disk=%v, want %v %v %v", tc.caps, snap, clone, disk, tc.snap, tc.clone, tc.resize)
+		_, snap := driver.SnapshotDriverOf(d)
+		_, clone := driver.CloneDriverOf(d)
+		_, disk := driver.DiskDriverOf(d)
+		_, diskOpt := driver.DiskOptimizerOf(d)
+		_, suspend := driver.SuspendDriverOf(d)
+		_, window := driver.WindowDriverOf(d)
+		_, advisor := driver.OptimizationAdvisorOf(d)
+		if snap != tc.snap || clone != tc.clone || disk != tc.resize || diskOpt || suspend || window || advisor {
+			t.Errorf("caps %v: snapshot=%v clone=%v disk=%v diskOpt=%v suspend=%v window=%v advisor=%v, want %v %v %v false false false false", tc.caps, snap, clone, disk, diskOpt, suspend, window, advisor, tc.snap, tc.clone, tc.resize)
 		}
 		if _, ok := d.(driver.LogDriver); !ok {
 			t.Errorf("caps %v: sidecar driver lost LogDriver", tc.caps)
@@ -236,6 +240,22 @@ func TestNewSidecarDriverImplementsStorageExactlyForDeclaredCapabilities(t *test
 		if _, ok := d.(driver.ActionDriver); !ok {
 			t.Errorf("caps %v: sidecar driver lost ActionDriver", tc.caps)
 		}
+	}
+	full := driver.NewSidecarDriver(plugin.GuestDriverContribution{
+		ID:           "test.driver.full",
+		Capabilities: []string{driver.CapSuspend, driver.CapWindow, driver.CapDiskOptimize, driver.CapOptimizations},
+	}, nil)
+	if _, ok := driver.SuspendDriverOf(full); !ok {
+		t.Error("expected SuspendDriverOf=true when CapSuspend declared")
+	}
+	if _, ok := driver.WindowDriverOf(full); !ok {
+		t.Error("expected WindowDriverOf=true when CapWindow declared")
+	}
+	if _, ok := driver.DiskOptimizerOf(full); !ok {
+		t.Error("expected DiskOptimizerOf=true when CapDiskOptimize declared")
+	}
+	if _, ok := driver.OptimizationAdvisorOf(full); !ok {
+		t.Error("expected OptimizationAdvisorOf=true when CapOptimizations declared")
 	}
 }
 

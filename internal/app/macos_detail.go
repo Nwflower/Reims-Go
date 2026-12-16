@@ -24,36 +24,11 @@ func macOSDetailFromVMInfo(vm driver.VMInfo) (reims.VMDetail, error) {
 	return detail, nil
 }
 
-func (a *App) loadMacOSVMDetail(name string, epoch uint64) (reims.VMDetail, error) {
-	c, err := a.client()
-	if err != nil {
-		return reims.VMDetail{}, err
-	}
-	sampledAt := time.Now()
-	d, err := c.Show(context.Background(), name)
-	if err != nil {
-		return d, err
-	}
-	d.RecoveryMode = isRecoveryModeActive(d)
-	a.populateGuestToolsDetail(&d, epoch)
-	a.populateGuestLangDetail(&d)
-	populateSuspendDetail(&d)
-	populateNestedVirtDetail(&d)
-	a.populateMacOSDisplaySettings(&d, 0, sampledAt)
-	return d, nil
-}
-
 func (a *App) GetVMDetail(name string) (reims.VMDetail, error) {
 	return a.getVMDetail(name, a.vmDeleteEpoch(name))
 }
 
 func (a *App) getVMDetail(name string, epoch uint64) (reims.VMDetail, error) {
-	a.mu.Lock()
-	svc := a.lifecycleSvc
-	a.mu.Unlock()
-	if svc == nil {
-		return a.loadMacOSVMDetail(name, epoch)
-	}
 	// This adapter only serves the built-in macOS driver, so resolve within it:
 	// a same-named VM in another driver must not make the lookup ambiguous.
 	sampledAt := time.Now()

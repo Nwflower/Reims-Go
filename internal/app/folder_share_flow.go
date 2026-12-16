@@ -127,8 +127,8 @@ func (a *App) directoryVolume(path string) (host.DirectoryVolume, error) {
 	if path == "" || strings.HasPrefix(strings.ReplaceAll(path, `\`, "/"), "//") {
 		return host.DirectoryVolume{}, os.ErrInvalid
 	}
-	if a.resolveFolderVolume != nil {
-		return a.resolveFolderVolume(path)
+	if a.net.resolveFolderVolume != nil {
+		return a.net.resolveFolderVolume(path)
 	}
 	return host.ResolveDirectoryVolume(path)
 }

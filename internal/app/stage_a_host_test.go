@@ -33,7 +33,7 @@ func TestProtectedPhaseConfirmationLifecycle(t *testing.T) {
 	}
 
 	prompts := make(chan ConfirmPrompt, 4)
-	a.confirmEmit = func(p ConfirmPrompt) { prompts <- p }
+	a.confirm.emit = func(p ConfirmPrompt) { prompts <- p }
 
 	// First screenshot during installer phase triggers async confirmation and returns confirmation_required.
 	_, _, err := a.resolveComputerUseVM(context.Background(), nil, pid, ct.ref.Key(), false)
@@ -237,7 +237,7 @@ func TestDownloadCustomMirrorRequiresConfirmationAndSHA256(t *testing.T) {
 	defer srv.Close()
 
 	e := newDownloadTestEnv(t, "https://allowed.example.com")
-	e.app.confirmEmit = func(p ConfirmPrompt) {
+	e.app.confirm.emit = func(p ConfirmPrompt) {
 		if p.Kind != "custom_mirror" {
 			t.Errorf("expected custom_mirror prompt, got %+v", p)
 		}

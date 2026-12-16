@@ -2,14 +2,16 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/control"
+	"github.com/Nwflower/reims-go/internal/dataroot"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
@@ -18,12 +20,13 @@ func (a *App) SuspendVM(driverID, name string) error {
 	if err := a.requireWritableDataRoot(); err != nil {
 		return err
 	}
-	a.mu.Lock()
-	svc, gt := a.lifecycleSvc, a.guestTools
-	a.mu.Unlock()
-	if svc == nil {
-		return errors.New("driver lifecycle is not initialized")
+	svc, err := a.requireLifecycleService()
+	if err != nil {
+		return err
 	}
+	a.mu.Lock()
+	gt := a.guestTools
+	a.mu.Unlock()
 	ctx := a.baseCtx()
 	_, vm, err := svc.Resolve(ctx, driverID, name)
 	if err != nil {
@@ -58,7 +61,7 @@ func (a *App) SuspendVM(driverID, name string) error {
 	}
 	if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
 		a.cancelRebootWatcherKey(key)
-		stopVMMonitor(ref.Name)
+		a.stopVMMonitor(ref.Name)
 		a.stopPacketBridge(ref.Name)
 		a.syncAspectLockTargets()
 	}
@@ -71,21 +74,34 @@ func (a *App) SuspendVM(driverID, name string) error {
 
 // ResumeVM restores a suspended VM with its original media and devices.
 func (a *App) ResumeVM(driverID, name string) error {
-	release, err := a.beginVMStart()
+	return a.resumeVMGuarded(driverID, name, nil)
+}
+
+func (a *App) resumeVMGuarded(driverID, name string, guard *controlResumeGuard) error {
+	release, err := a.beginVMStartGuarded(guard)
 	if err != nil {
 		return err
 	}
 	defer release()
-	a.mu.Lock()
-	svc := a.lifecycleSvc
-	a.mu.Unlock()
-	if svc == nil {
-		return errors.New("driver lifecycle is not initialized")
+	if err := a.verifyControlResumeGuard(guard); err != nil {
+		return err
+	}
+	svc, err := a.requireLifecycleService()
+	if err != nil {
+		return err
 	}
 	ctx := a.baseCtx()
 	_, vm, err := svc.Resolve(ctx, driverID, name)
 	if err != nil {
 		return err
+	}
+	if guard != nil {
+		if (guard.vmRef.Name != "" && vm.Ref() != guard.vmRef) || (guard.vmDir != "" && !dataroot.SamePath(vm.Directory, guard.vmDir)) {
+			return control.ErrHostNotReady
+		}
+		if err := a.verifyControlResumeGuard(guard); err != nil {
+			return err
+		}
 	}
 	ref := vm.Ref()
 	key := ref.Key()
@@ -114,6 +130,9 @@ func (a *App) ResumeVM(driverID, name string) error {
 	w := vmstart.LineWriter(func(line string) { a.emitVMLogForDriver(ref.DriverID, ref.Name, line) })
 	var result driver.StartResult
 	err = a.withComputerUseVM(ctx, vm.Directory, func(operationCtx context.Context) error {
+		if err := a.verifyControlResumeGuard(guard); err != nil {
+			return err
+		}
 		if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
 			a.beginAspectLockLaunch(key)
 		}
@@ -136,13 +155,8 @@ func (a *App) ResumeVM(driverID, name string) error {
 		return err
 	}
 	if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
-		for _, action := range result.PostStart {
-			if action.Kind != "qmp.watch_cold_reboot" {
-				continue
-			}
-			if addr, _ := action.Params["qmp_addr"].(string); addr != "" {
-				a.watchWin10ColdReboot(ref.Name, addr)
-			}
+		for _, addr := range vmsvc.ColdRebootQMPAddrs(result) {
+			a.watchWin10ColdReboot(ref.Name, addr)
 		}
 		a.resumeVMMonitor(ref.Name, vm, startAt)
 	}
@@ -225,11 +239,9 @@ func (a *App) DiscardSuspend(driverID, name string) error {
 	if err := a.requireWritableDataRoot(); err != nil {
 		return err
 	}
-	a.mu.Lock()
-	svc := a.lifecycleSvc
-	a.mu.Unlock()
-	if svc == nil {
-		return errors.New("driver lifecycle is not initialized")
+	svc, err := a.requireLifecycleService()
+	if err != nil {
+		return err
 	}
 	ctx := a.baseCtx()
 	_, vm, err := svc.Resolve(ctx, driverID, name)
@@ -249,16 +261,16 @@ func (a *App) DiscardSuspend(driverID, name string) error {
 func (a *App) beginSuspendTransition(key, displayName, state string) (func(), error) {
 	a.mu.Lock()
 	loc := a.cfg.Locale
-	if a.transitions[key] != "" {
+	if a.vm.transitions[key] != "" {
 		a.mu.Unlock()
 		return nil, i18n.NewCodedError(loc, "E_SUSPEND_BUSY", "err.suspend.busy", i18n.Vars{"name": displayName}, nil)
 	}
-	a.transitions[key] = state
+	a.vm.setTransition(key, state)
 	a.mu.Unlock()
 	a.emitStateChanged()
 	return func() {
 		a.mu.Lock()
-		delete(a.transitions, key)
+		delete(a.vm.transitions, key)
 		a.mu.Unlock()
 		a.wakePoll()
 		a.emitStateChanged()

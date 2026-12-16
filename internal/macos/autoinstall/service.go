@@ -1,7 +1,7 @@
 // Package autoinstall implements the official built-in local-vision macOS
 // unattended installation engine for Reims-Go. It exposes the same JSON-RPC
 // method contract as external auto-installer Sidecars so host UI, CLI,
-// sessions, and DPAPI secret injection remain completely pluggable.
+// sessions, and host secret injection remain completely pluggable.
 package autoinstall
 
 import (

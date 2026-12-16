@@ -13,7 +13,7 @@ func float64Ptr(value float64) *float64 { return &value }
 
 func newPanelBridgeTestApp(t *testing.T, permissions ...string) *App {
 	t.Helper()
-	mgr, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: t.TempDir(), HostVersion: "0.2.12"})
+	mgr, err := plugin.NewManager(plugin.ManagerOptions{Secrets: testSecretStore(), DataRoot: t.TempDir(), HostVersion: "0.2.12"})
 	if err != nil {
 		t.Fatal(err)
 	}

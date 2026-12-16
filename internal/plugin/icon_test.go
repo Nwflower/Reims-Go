@@ -96,3 +96,18 @@ func TestScanBlocksOversizedAndMalformedIconSVG(t *testing.T) {
 		}
 	})
 }
+
+func TestSanitizePluginIconSVGKeepsTextThatChangesLengthWhenLowercased(t *testing.T) {
+	for _, text := range []string{"\u0130stanbul", "5 \u212a", "\u023a"} {
+		t.Run(text, func(t *testing.T) {
+			svg := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><text>` + text + `</text></svg>`
+			got, err := SanitizePluginIconSVG([]byte(svg))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.HasPrefix(got, "<svg") || !strings.HasSuffix(got, "</svg>") || !strings.Contains(got, text) {
+				t.Fatalf("got %q", got)
+			}
+		})
+	}
+}

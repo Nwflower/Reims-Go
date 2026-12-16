@@ -1,6 +1,6 @@
-// Package selfupdate replaces the running Windows executable by renaming it to
-// "<exe>.old", moving the verified update into place, and relaunching with
-// --wait-pid so the new process waits before acquiring the single-instance lock.
+// Package selfupdate backs up the running Windows executable, moves the verified
+// update into place, and relaunches with --wait-pid. The new process waits before
+// acquiring the single-instance lock.
 package selfupdate
 
 import (
@@ -11,8 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"strconv"
-	"time"
+	"strings"
 )
 
 // releaseName matches the file name release assets carry, such as
@@ -40,8 +39,8 @@ func Supported() error {
 	if devBuild {
 		return ErrDevBuild
 	}
-	if runtime.GOOS != "windows" {
-		return fmt.Errorf("in-app update is only supported on Windows")
+	if runtime.GOOS != "windows" || runtime.GOARCH != "amd64" {
+		return fmt.Errorf("in-app update is only supported on Windows AMD64")
 	}
 	return nil
 }
@@ -70,71 +69,273 @@ func Writable(dir string) error {
 	return os.Remove(name)
 }
 
-// Swap installs newExe at target (see Target; usually exe itself) and moves
-// the running exe aside to "<exe>.old", or to a timestamped name when an
-// earlier backup is still locked or keepOld asks to preserve it. A file already
-// at target is replaced. On any failure the original executable stays in place.
-func Swap(exe, target, newExe string, keepOld bool) error {
-	staged := target + ".new"
-	if err := copyFile(newExe, staged); err != nil {
-		os.Remove(staged)
-		return fmt.Errorf("stage new executable: %w", err)
+// Install starts the downloaded client. Once started, any returned error is
+// diagnostic only: the caller must still exit for --wait-pid.
+func Install(exe, target, newExe string, keepOld bool, args []string) (bool, error) {
+	return install(exe, target, newExe, keepOld, func() (bool, error) {
+		return launch(target, args)
+	})
+}
+
+const (
+	rollbackSuffix       = ".rollback-"
+	pendingRunningSuffix = ".retire-running"
+	pendingTargetSuffix  = ".retire-target"
+)
+
+// moveAside reserves a unique sibling before moving a file onto it.
+func moveAside(path string) (string, error) {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+rollbackSuffix+"*")
+	if err != nil {
+		return "", err
 	}
+	if err := f.Close(); err != nil {
+		return "", errors.Join(err, os.Remove(f.Name()))
+	}
+	if err := os.Rename(path, f.Name()); err != nil {
+		return "", errors.Join(err, os.Remove(f.Name()))
+	}
+	return f.Name(), nil
+}
+
+func retiredBackupPath(path, backup string) string {
+	return path + ".old-" + strings.TrimPrefix(filepath.Base(backup), filepath.Base(path)+rollbackSuffix)
+}
+
+func retireRunningBackup(exe, backup string, keepOld bool) (bool, error) {
 	old := exe + ".old"
 	if keepOld {
-		if _, err := os.Stat(old); err == nil {
-			old = exe + ".old-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+		_, err := os.Lstat(old)
+		if err == nil {
+			old = retiredBackupPath(exe, backup)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return false, err
 		}
-	} else if err := os.Remove(old); err != nil && !errors.Is(err, os.ErrNotExist) {
-		old = exe + ".old-" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	}
-	if err := os.Rename(exe, old); err != nil {
-		os.Remove(staged)
-		return fmt.Errorf("move running executable aside: %w", err)
+	err := os.Rename(backup, old)
+	if err != nil && !keepOld {
+		// A locked historical backup can still be removed by a later startup.
+		renameErr := os.Rename(backup, retiredBackupPath(exe, backup))
+		return renameErr == nil, errors.Join(err, renameErr)
 	}
-	if err := os.Rename(staged, target); err != nil {
-		if rerr := os.Rename(old, exe); rerr != nil {
-			return fmt.Errorf("install new executable: %w (restoring the old one also failed: %v; it is at %s)", err, rerr, old)
-		}
-		os.Remove(staged)
-		return fmt.Errorf("install new executable: %w", err)
+	return err == nil, err
+}
+
+// Only a successful process start can leave a cleanup marker beside a backup.
+func markPendingBackup(backup, suffix string) error {
+	path := backup + suffix
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		return fmt.Errorf("record pending backup cleanup: %w", err)
 	}
 	return nil
 }
 
-// CleanupStaging removes only an aborted "<exe>.new" staging file, preserving
-// any previous "<exe>.old*" backups (used by alpha/dev channels).
-func CleanupStaging(exe string) {
-	_ = os.Remove(exe + ".new")
+func install(exe, target, newExe string, keepOld bool, start func() (bool, error)) (bool, error) {
+	return installWithStageWriter(exe, target, newExe, keepOld, writeExecutable, start)
 }
 
-// Cleanup removes what Swap leaves behind next to exe, including the moved
+func installWithStageWriter(exe, target, newExe string, keepOld bool, writeStage func(string, *os.File) error, start func() (bool, error)) (_ bool, err error) {
+	out, err := os.CreateTemp(filepath.Dir(target), filepath.Base(target)+".new-*")
+	if err != nil {
+		return false, fmt.Errorf("stage new executable: %w", err)
+	}
+	staged := out.Name()
+	_ = out.Chmod(0o755)
+	stagePending := true
+	defer func() {
+		if !stagePending {
+			return
+		}
+		if removeErr := os.Remove(staged); removeErr != nil {
+			err = errors.Join(err, fmt.Errorf("clean up staged executable %s: %w", staged, removeErr))
+		}
+	}()
+	writeErr := writeStage(newExe, out)
+	if err := errors.Join(writeErr, out.Close()); err != nil {
+		return false, fmt.Errorf("stage new executable: %w", err)
+	}
+	old, err := moveAside(exe)
+	if err != nil {
+		return false, fmt.Errorf("back up running executable: %w", err)
+	}
+
+	// Probe after moving exe: even a case-only alias now has no entry.
+	var previous string
+	info, err := os.Lstat(target)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		err = nil
+	case err == nil && info.Mode().IsRegular():
+		previous, err = moveAside(target)
+	case err == nil:
+		err = fmt.Errorf("cannot replace non-regular target %s", target)
+	}
+	if err == nil {
+		err = os.Rename(staged, target)
+		stagePending = err != nil
+	}
+	installed := err == nil
+	if installed {
+		var started bool
+		started, err = start()
+		if started {
+			if previous != "" {
+				if removeErr := os.Remove(previous); removeErr != nil {
+					renameErr := os.Rename(previous, retiredBackupPath(target, previous))
+					err = errors.Join(err, removeErr, renameErr)
+					if renameErr != nil {
+						err = errors.Join(err, markPendingBackup(previous, pendingTargetSuffix))
+					}
+				}
+			}
+			retired, retireErr := retireRunningBackup(exe, old, keepOld)
+			if !retired {
+				retireErr = errors.Join(retireErr, markPendingBackup(old, pendingRunningSuffix))
+			}
+			return true, errors.Join(err, retireErr)
+		}
+		err = fmt.Errorf("start updated client %s: %w", target, err)
+	} else {
+		err = fmt.Errorf("install updated client at %s: %w", target, err)
+	}
+	var rollbackErr error
+	if previous != "" {
+		if restoreErr := os.Rename(previous, target); restoreErr != nil {
+			rollbackErr = fmt.Errorf("restore %s from %s: %w", target, previous, restoreErr)
+		}
+	} else if installed && target != exe {
+		if removeErr := os.Remove(target); removeErr != nil {
+			rollbackErr = fmt.Errorf("remove failed update at %s: %w", target, removeErr)
+		}
+	}
+	if restoreErr := os.Rename(old, exe); restoreErr != nil {
+		rollbackErr = errors.Join(rollbackErr, fmt.Errorf("restore %s from %s: %w", exe, old, restoreErr))
+	}
+	if rollbackErr != nil {
+		return false, errors.Join(err, rollbackErr)
+	}
+	return false, fmt.Errorf("previous client restored at %s: %w", exe, err)
+}
+
+// CleanupStaging clears abandoned staging and finishes pending backup cleanup,
+// archiving superseded executables as .old* for alpha/dev channels.
+func CleanupStaging(exe string) {
+	cleanupStaging(exe, true)
+}
+
+func cleanupStaging(exe string, keepOld bool) {
+	removeMatchingEntries(filepath.Dir(exe), func(name string) bool {
+		return isStagingArtifact(name, filepath.Base(exe))
+	})
+	finishPendingBackups(exe, keepOld)
+}
+
+func removeMatchingEntries(dir string, match func(name string) bool) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() && match(name) {
+			_ = os.Remove(filepath.Join(dir, name))
+		}
+	}
+}
+
+func isOwnedArtifact(name, base, exactSuffix, prefixSuffix string) bool {
+	if name == base {
+		return false
+	}
+	if owner, ok := strings.CutSuffix(name, exactSuffix); ok {
+		return owner == base || releaseName.MatchString(owner)
+	}
+	if idx := strings.LastIndex(name, prefixSuffix); idx > 0 {
+		owner, suffix := name[:idx], name[idx+len(prefixSuffix):]
+		if !isASCIIDigits(suffix) {
+			return false
+		}
+		return owner == base || releaseName.MatchString(owner)
+	}
+	return false
+}
+
+func isASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isStagingArtifact(name, base string) bool {
+	return isOwnedArtifact(name, base, ".new", ".new-")
+}
+
+func isRetiredOldArtifact(name, base string) bool {
+	return isOwnedArtifact(name, base, ".old", ".old-")
+}
+
+// finishPendingBackups completes the post-start backup handling that a file
+// lock deferred. Only backups with a marker written after a successful start
+// are touched, so recovery copies left by a failed start always survive.
+func finishPendingBackups(exe string, keepOld bool) {
+	dir := filepath.Dir(exe)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	base := filepath.Base(exe)
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		var suffix string
+		switch {
+		case strings.HasSuffix(name, pendingTargetSuffix):
+			suffix = pendingTargetSuffix
+		case strings.HasSuffix(name, pendingRunningSuffix):
+			suffix = pendingRunningSuffix
+		default:
+			continue
+		}
+		backupName := strings.TrimSuffix(name, suffix)
+		index := strings.LastIndex(backupName, rollbackSuffix)
+		if index <= 0 || index+len(rollbackSuffix) >= len(backupName) {
+			continue
+		}
+		owner := backupName[:index]
+		if owner != base && !releaseName.MatchString(owner) {
+			continue
+		}
+		backup := filepath.Join(dir, backupName)
+		var err error
+		if !keepOld {
+			err = os.Remove(backup)
+		} else if suffix == pendingTargetSuffix {
+			err = os.Rename(backup, retiredBackupPath(filepath.Join(dir, owner), backup))
+		} else {
+			_, err = retireRunningBackup(filepath.Join(dir, owner), backup, true)
+		}
+		if err == nil || errors.Is(err, os.ErrNotExist) {
+			_ = os.Remove(filepath.Join(dir, name))
+		}
+	}
+}
+
+// Cleanup removes what Install leaves behind next to exe, including the moved
 // aside file of an earlier release name. Files still locked by an exiting
 // process are left for the next start.
 func Cleanup(exe string) {
-	_ = os.Remove(exe + ".new")
-	dir := filepath.Dir(exe)
-	patterns := []string{exe + ".old", exe + ".old-*", filepath.Join(dir, "reims-go-v*-windows-amd64.exe.old*")}
-	for _, pat := range patterns {
-		matches, err := filepath.Glob(pat)
-		if err != nil {
-			continue
-		}
-		for _, p := range matches {
-			if p != exe {
-				_ = os.Remove(p)
-			}
-		}
-	}
-}
-
-func copyFile(src, dst string) error {
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
-	if err != nil {
-		return err
-	}
-	err = writeExecutable(src, out)
-	return errors.Join(err, out.Close())
+	cleanupStaging(exe, false)
+	removeMatchingEntries(filepath.Dir(exe), func(name string) bool {
+		return isRetiredOldArtifact(name, filepath.Base(exe))
+	})
 }
 
 func writeExecutable(src string, out *os.File) error {

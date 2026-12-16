@@ -31,10 +31,12 @@ func TestAppGetCreatePlanReadOnlyAndDeterministic(t *testing.T) {
 			DataRoot: dataRoot,
 			Locale:   i18n.ZhCN,
 		},
-		lastVMs: []driver.VMListItem{
-			{Name: "macos-tahoe", DriverID: driver.BuiltinReimsMacOSDriverID, State: "stopped"},
+		vm: vmInventoryController{
+			lastVMs: []driver.VMListItem{
+				{Name: "macos-tahoe", DriverID: driver.BuiltinReimsMacOSDriverID, State: "stopped"},
+			},
+			lastVMsAt: time.Now(),
 		},
-		lastVMsAt: time.Now(),
 	}
 
 	gpu := &host.GPUInfo{Name: "NVIDIA GeForce RTX 4080", Kind: host.GPUDiscrete, VulkanVersion: "1.3"}

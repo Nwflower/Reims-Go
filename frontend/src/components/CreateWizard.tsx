@@ -6,11 +6,12 @@ import type { ParsedAppError } from '../i18n'
 import { I18nKey, parseAppError, t } from '../i18n'
 import { AutoInstallDraftFields, defaultAutoInstallDraft, getAutoInstallFieldErrors, requiresAppleSLAConfirmation } from '../lib/autoInstallDraft'
 import { AUTO_RESOLUTION_OPTION, initialWizardManualResolution, resolveEffectiveWizardOpts, selectWizardResolution, switchWizardGraphics, toggleWizardBorderless } from '../lib/displayResolution'
-import { isMacOSDriver, STAMBHA_DRIVER_ID } from '../lib/endpoints'
+import { driverRunnerReady, isMacOSDriver, STAMBHA_DRIVER_ID } from '../lib/endpoints'
 import { FullscreenDisplayPreset, fullscreenDisplayPresets, resolveAutoDisplayPreset, windowDisplayPresets } from '../lib/format'
 import { defaultGuestDriver, restoreImageField } from '../lib/guestDrivers'
 import { findActiveInstallerTask, findRunningRestoreTask, taskStopAction, taskTitle } from '../lib/tasks'
 import { useNetworkPlan } from '../lib/useNetworkPlan'
+import { ARMNetwork } from './ARMNetwork'
 import type { AutoInstallerProviderView, AutoInstallStartRequest, CachedInstaller, CreateOpts, DriverSummary, HostReport, Locale, ProvisionRequest, Release, Task, ValidationIssue, VMNetworkSettings } from '../types'
 import { Button } from '../ui/controls'
 import { Modal } from '../ui/dialog'
@@ -40,6 +41,7 @@ interface Props {
   onSubmit: (payload: CreateOpts, draft: WizardDraft, autoInstall?: AutoInstallStartRequest, provision?: ProvisionRequest) => void
 }
 
+/** Keep the ARM network draft separate from manual media and other drivers' options. */
 export const CreateWizard: React.FC<Props> = ({
   locale, host, drivers, fixedModeSupported = false, captureSupported = false,
   initialDriverID, tasks = [], draft, autoInstallers = [],
@@ -57,7 +59,10 @@ export const CreateWizard: React.FC<Props> = ({
     const source = draft?.restoreImage ? 'ipsw' : draft?.opts ? 'offline' : undefined
     return defaultGuestDriver(drivers, host, source)?.id ?? ''
   })
-  const [driverOpts, setDriverOpts] = useState<Record<string, unknown>>({})
+  const [armMode, setArmMode] = useState<'ipsw' | 'manual'>('ipsw')
+  const [armUplink, setArmUplink] = useState<string | null>('')
+  const [driverOpts, setDriverOpts] = useState<Record<string, unknown>>(() =>
+    driverID === STAMBHA_DRIVER_ID && draft?.restoreImage ? { restore_ipsw: draft.restoreImage.path } : {})
   const [restorePath, setRestorePath] = useState('')
   const [driverCreating, setDriverCreating] = useState(false)
   const [canceling, setCanceling] = useState(false)
@@ -69,7 +74,13 @@ export const CreateWizard: React.FC<Props> = ({
 
   const armImageTask = [...tasks].reverse().find((task) => task.installer_kind === 'arm-ipsw')
   const activeDriver = drivers.find((d) => d.id === driverID)
+  const runnerReady = driverRunnerReady(driverID, host)
   const legacyDriver = !!activeDriver && isMacOSDriver(activeDriver.id)
+  const armInstall = driverID === STAMBHA_DRIVER_ID && activeDriver?.create_schema?.properties?.restore_ipsw
+    ? armMode : undefined
+  const hiddenFields = armInstall === 'ipsw'
+    ? ['boot_volume', 'usb_image', 'media_bus', 'raw_disk', 'stela_args']
+    : armInstall === 'manual' ? ['restore_ipsw', 'development_restore'] : []
   const restoreField = activeDriver && restoreImageField(activeDriver, host)
   const updateRestorePath = useCallback((path: string) => setRestorePath(path), [])
 
@@ -279,12 +290,17 @@ export const CreateWizard: React.FC<Props> = ({
     submitCreate(false)
   }
 
+  /** Do not submit an incomplete bridge selection as an implicit NAT request. */
   const createWithDriver = async () => {
+    if (armInstall === 'ipsw' && armUplink === null) return
     const name = opts.name.trim()
     setDriverCreating(true)
     setErr('')
     try {
-      const options = restoreField ? { ...driverOpts, [restoreField]: restorePath.trim() } : driverOpts
+      const options = { ...driverOpts }
+      if (armInstall === 'ipsw' && armUplink) options.bridge_uplink = armUplink
+      for (const key of hiddenFields) delete options[key]
+      if (restoreField) options[restoreField] = restorePath.trim()
       await api.CreateVMWithDriver({ driver_id: driverID, name, dir: driverID === STAMBHA_DRIVER_ID ? '' : opts.dir, options })
       onDriverCreated(driverID, name)
       onClose()
@@ -311,6 +327,7 @@ export const CreateWizard: React.FC<Props> = ({
         onClose={onClose}
       >
         <div className="dialog-body v2-wiz-body">
+          {!runnerReady && !driverCreating && <div className="notice notice-warn" role="status">{tr('diagFindingNivfoldDesc')}</div>}
           {err && <div className="notice notice-error" role="alert">{err}</div>}
           {restoreTask && (
             <div role="status" className="hstack">
@@ -321,16 +338,19 @@ export const CreateWizard: React.FC<Props> = ({
 
           <div key={step} className="step-anim">
             {step === 1 || !legacyDriver ? (
-              <WizardSourceStep
+              <><WizardSourceStep
                 locale={locale} host={host} drivers={drivers} driverID={driverID}
                 activeDriver={activeDriver} legacyDriver={legacyDriver} restoreField={restoreField}
                 restorePath={restorePath} driverOpts={driverOpts} driverCreating={driverCreating}
                 tasks={tasks} draft={draft} opts={opts} releases={releases} releasesErr={releasesErr}
                 needGB={needGB} armImageTask={armImageTask} isCached={isCached} activeRelease={activeRelease}
-                onSelectDriver={(id) => { setDriverID(id); setDriverOpts({}); setRestorePath(''); setStep(1); setErr('') }}
+                onSelectDriver={(id) => { setDriverID(id); setArmMode('ipsw'); setDriverOpts({}); setRestorePath(''); setStep(1); setErr('') }}
+                armMode={armInstall} hiddenFields={hiddenFields}
+                onArmMode={(mode) => { setArmMode(mode); setErr('') }}
                 onDriverOpts={setDriverOpts} onRestorePath={updateRestorePath} onCancelTask={onCancelTask}
                 onErr={setErr} onSelectSource={handleSelectSource} onPatchOpts={set} onPickFile={pickFile}
               />
+              {armInstall === 'ipsw' && <ARMNetwork name={opts.name.trim()} locale={locale} disabled={driverCreating} onDraft={setArmUplink} />}</>
             ) : (
               <WizardSummaryStep
                 locale={locale} host={host} opts={effectiveOpts} releases={releases}
@@ -375,7 +395,8 @@ export const CreateWizard: React.FC<Props> = ({
             <Button
               variant="primary"
               busy={driverCreating}
-              disabled={!activeDriver || !opts.name.trim() || driverCreating || (!!restoreField && !restorePath.trim())}
+              disabled={!runnerReady || !activeDriver || !opts.name.trim() || driverCreating || (!!restoreField && !restorePath.trim()) ||
+                (armInstall === 'ipsw' && (armUplink === null || !String(driverOpts.restore_ipsw ?? '').trim()))}
               onClick={() => void createWithDriver()}
             >
               {tr('createNow')}

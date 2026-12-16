@@ -18,7 +18,8 @@ import {
 } from 'lucide-react'
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { I18nKey, localeDir, t } from '../i18n'
-import { isMacOSDriver } from '../lib/endpoints'
+import { shortcut } from '../lib/shortcuts'
+import { primaryVMAccess, type VMFeatures } from '../lib/endpoints'
 import { vmRefKey } from '../lib/vmRef'
 import type { Locale, VMListItem } from '../types'
 
@@ -45,7 +46,10 @@ interface Props {
   transitions: Record<string, string>
   displayNames: Record<string, string>
   selectedVM?: VMListItem
+  selectedFeatures: VMFeatures
   hostAdviceCount: number
+  canResume: boolean
+  settingsReady: boolean
   renderVMIcon: (vm: VMListItem, size: number) => React.ReactNode
   onSelectOverview: () => void
   onSelectVM: (refKey: string) => void
@@ -72,6 +76,9 @@ export const CommandPalette: React.FC<Props> = ({
   transitions,
   displayNames,
   selectedVM,
+  selectedFeatures,
+  canResume,
+  settingsReady,
   hostAdviceCount,
   renderVMIcon,
   onSelectOverview,
@@ -111,18 +118,19 @@ export const CommandPalette: React.FC<Props> = ({
     const selState = selectedVM ? (transitions[selKey] ?? selectedVM.state) : ''
     const selName = selectedVM ? (displayNames[selKey] || selectedVM.name) : ''
 
-    if (selectedVM) {
-      out.push({
+    if (selectedVM && selState !== 'driver_unavailable') {
+      const access = primaryVMAccess(selectedFeatures, selectedVM.endpoints)
+      if ((selState === 'stopped' && selectedFeatures.runnerReady) || (selState === 'running' && access) || (selState === 'suspended' && canResume)) out.push({
         id: 'vm-primary',
         group: 'vm',
         groupLabel: selName,
-        label: selState === 'running' ? tr('showWindow') : selState === 'suspended' ? tr('resume') : tr('start'),
+        label: selState === 'running' ? tr(access?.kind === 'endpoint' ? 'open' : 'showWindow') : selState === 'suspended' ? tr('resume') : tr('start'),
         shortcut: '↵',
         icon: selState === 'running' ? <AppWindow size={13} aria-hidden="true" /> : <Play size={13} aria-hidden="true" />,
         keywords: `${selName} start resume focus window`,
         run: () => onPrimaryVM(selKey),
       })
-      if (isMacOSDriver(selectedVM.driver_id) && selState !== 'suspended' && selState !== 'suspending' && selState !== 'resuming') {
+      if (settingsReady && (selState === 'running' || selState === 'stopped')) {
         out.push({
           id: 'vm-settings',
           group: 'vm',
@@ -177,7 +185,7 @@ export const CommandPalette: React.FC<Props> = ({
         group: 'nav',
         groupLabel: tr('cmdGroupNav'),
         label: tr('newVM'),
-        shortcut: 'Ctrl N',
+        shortcut: shortcut('N'),
         icon: <Plus size={13} aria-hidden="true" />,
         keywords: 'create new vm wizard',
         run: onNewVM,
@@ -224,7 +232,7 @@ export const CommandPalette: React.FC<Props> = ({
         group: 'nav',
         groupLabel: tr('cmdGroupNav'),
         label: tr('sidebarSettings'),
-        shortcut: 'Ctrl ,',
+        shortcut: shortcut(','),
         icon: <Settings size={13} aria-hidden="true" />,
         keywords: 'preferences settings locale data root',
         run: onOpenPreferences,
@@ -243,7 +251,7 @@ export const CommandPalette: React.FC<Props> = ({
         group: 'nav',
         groupLabel: tr('cmdGroupNav'),
         label: tr('logButton'),
-        shortcut: 'Ctrl L',
+        shortcut: shortcut('L'),
         icon: <Terminal size={13} aria-hidden="true" />,
         keywords: 'logs console terminal',
         run: onOpenLogs,
@@ -264,9 +272,9 @@ export const CommandPalette: React.FC<Props> = ({
 
     return out
   }, [
-    selectedVM, vms, transitions, displayNames, hostAdviceCount, theme, canToggleTheme, locale,
+    selectedVM, selectedFeatures, canResume, settingsReady, vms, transitions, displayNames, hostAdviceCount, theme, canToggleTheme, locale,
     renderVMIcon, onPrimaryVM, onOpenVMSettings, onOpenLogs, onSelectVM, onSelectOverview,
-    onNewVM, onOpenHost, onOpenTroubleshoot, onOpenImages, onOpenPlugins, onOpenPreferences, onToggleTheme,
+    onNewVM, onOpenHost, onOpenTroubleshoot, onOpenImages, onOpenPlugins, onOpenPreferences, onOpenAbout, onToggleTheme,
   ])
 
   const filtered = useMemo(() => {

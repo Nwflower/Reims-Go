@@ -160,3 +160,7 @@ func spawnWindowWithDataRoot(args []string, dataRoot string) error {
 	}
 	return cmd.Process.Release()
 }
+
+func spawnDetachedCLI(args []string) error {
+	return spawnWindowWithDataRoot(args, "")
+}

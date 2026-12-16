@@ -1,5 +1,6 @@
 import { AlertTriangle, Archive, ArrowDown, ChevronDown, ChevronUp, Copy, Eraser, LoaderCircle, Pause, RefreshCw, X } from 'lucide-react'
 import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { shortcut } from '../lib/shortcuts'
 import { t } from '../i18n'
 import { LogLine, countLogLines, formatLogLines, formatSelectedLogRows, isLargeLogPayload } from '../lib/logs'
 import { taskDetail, taskInstallerPhase, taskStopAction, taskTitle } from '../lib/tasks'
@@ -20,11 +21,9 @@ interface Props {
   lines: LogLine[]
   unseenErrors: number
   onClear: () => void
-  serialText: string
-  qemuText: string
-  showSerial: boolean
-  onRefreshSerial: () => void
-  onRefreshQemu: () => void
+  vmLog: string
+  logMode: 'app' | 'serial' | 'driver'
+  onRefreshVMLog: () => void
   task: Task | null
   runningTasks: number
   onCancelTask: (id: string) => void
@@ -33,7 +32,7 @@ interface Props {
   onCopy?: (text: string) => void
   onExportDiagnostics?: () => void
   exportingDiagnostics?: boolean
-  /** False when WHPX or the runtime needs attention; the bar then leads with a link to the host page. */
+  /** False when virtualization or the runtime needs attention; the bar then leads with a link to the host page. */
   hostReady?: boolean
   onOpenHost?: () => void
 }
@@ -76,7 +75,7 @@ const MIN_LOG_HEIGHT = 120
 const MAX_LOG_HEIGHT = 520
 
 export const LogPanel: React.FC<Props> = ({
-  locale, resetRequest, open, onToggle, tab, onTab, lines, unseenErrors, onClear, serialText, qemuText, showSerial, onRefreshSerial, onRefreshQemu,
+  locale, resetRequest, open, onToggle, tab, onTab, lines, unseenErrors, onClear, vmLog, logMode, onRefreshVMLog,
   task, runningTasks, onCancelTask, host, runningVMs = 0, onCopy, onExportDiagnostics, exportingDiagnostics = false, hostReady = true, onOpenHost,
 }) => {
   const tr = (k: Parameters<typeof t>[1], v?: Record<string, string | number>) => t(locale, k, v)
@@ -98,10 +97,10 @@ export const LogPanel: React.FC<Props> = ({
   const rows = useMemo(() => filteredLines.map((l) => <LogRow key={l.id} line={l} />), [filteredLines])
 
   const filteredText = useMemo(() => {
-    const raw = tab === 'serial' ? serialText : qemuText
+    const raw = vmLog
     if (!q || !raw) return raw
     return raw.split('\n').filter((line) => line.toLowerCase().includes(q)).join('\n')
-  }, [tab, serialText, qemuText, q])
+  }, [tab, vmLog, q])
 
   const requestCopy = (text: string) => {
     if (!text || !onCopy) return
@@ -360,7 +359,7 @@ export const LogPanel: React.FC<Props> = ({
               onKeyDown={(e) => {
                 if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return
                 e.preventDefault()
-                const order: LogTab[] = showSerial ? ['app', 'serial', 'qemu'] : ['app']
+                const order: LogTab[] = logMode === 'serial' ? ['app', 'serial', 'qemu'] : logMode === 'driver' ? ['app', 'qemu'] : ['app']
                 const cur = Math.max(0, order.indexOf(tab))
                 const isRTL = getComputedStyle(e.currentTarget).direction === 'rtl'
                 const delta = (e.key === 'ArrowRight') !== isRTL ? 1 : -1
@@ -373,15 +372,15 @@ export const LogPanel: React.FC<Props> = ({
               <button type="button" role="tab" className="tab rg-p-tab" tabIndex={tab === 'app' ? 0 : -1} aria-selected={tab === 'app'} onClick={() => onTab('app')}>
                 {tr('logActivity')}
               </button>
-              {showSerial && (
-                <>
-                  <button type="button" role="tab" className="tab rg-p-tab" tabIndex={tab === 'serial' ? 0 : -1} aria-selected={tab === 'serial'} onClick={() => onTab('serial')}>
-                    {tr('logSerial')}
-                  </button>
-                  <button type="button" role="tab" className="tab rg-p-tab" tabIndex={tab === 'qemu' ? 0 : -1} aria-selected={tab === 'qemu'} onClick={() => onTab('qemu')}>
-                    {tr('logQemu')}
-                  </button>
-                </>
+              {logMode === 'serial' && (
+                <button type="button" role="tab" className="tab rg-p-tab" tabIndex={tab === 'serial' ? 0 : -1} aria-selected={tab === 'serial'} onClick={() => onTab('serial')}>
+                  {tr('logSerial')}
+                </button>
+              )}
+              {logMode !== 'app' && (
+                <button type="button" role="tab" className="tab rg-p-tab" tabIndex={tab === 'qemu' ? 0 : -1} aria-selected={tab === 'qemu'} onClick={() => onTab('qemu')}>
+                  {tr(logMode === 'driver' ? 'logDriver' : 'logQemu')}
+                </button>
               )}
             </div>
           </>
@@ -402,15 +401,12 @@ export const LogPanel: React.FC<Props> = ({
         {open && tab === 'app' && lines.length > 0 && (
           <IconButton small tipSide="top" label={tr('clear')} icon={<Eraser size={14} />} onClick={onClear} />
         )}
-        {open && tab === 'serial' && (
-          <IconButton small tipSide="top" label={tr('refresh')} icon={<RefreshCw size={14} />} onClick={onRefreshSerial} />
-        )}
-        {open && tab === 'qemu' && (
-          <IconButton small tipSide="top" label={tr('refresh')} icon={<RefreshCw size={14} />} onClick={onRefreshQemu} />
+        {open && tab !== 'app' && (
+          <IconButton small tipSide="top" label={tr('refresh')} icon={<RefreshCw size={14} />} onClick={onRefreshVMLog} />
         )}
         <span className="rg-slot-inline" data-rg-slot="statusbar.right" />
         {!open && unseenErrors > 0 && <span className="badge rg-p-badge badge-error" aria-hidden="true">{unseenErrors}</span>}
-        <Tip label={open ? tr('collapseLogs') : tr('expandLogs')} shortcut="Ctrl+L" side="top">
+        <Tip label={open ? tr('collapseLogs') : tr('expandLogs')} shortcut={shortcut('L')} side="top">
           <button
             type="button"
             className="log-toggle-btn"

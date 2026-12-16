@@ -54,8 +54,11 @@ func AnalyzeDiagnostics(rep Report, qemuLog, serialLog string, appLogs []string)
 	if floor != "" {
 		findings = append(findings, DiagnosticFinding{Code: "gpu_vulkan_floor", Severity: "error", Detail: RedactText(floor)})
 	}
-	switch rep.WHPX {
-	case WHPXHypervisorOff, WHPXNoHypervisor, WHPXMissing, WHPXUnsupported:
+	if st := rep.AppleVirtualization; st != nil {
+		if !st.Ready && st.State != Probing {
+			findings = append(findings, DiagnosticFinding{Code: "nivfold_unavailable", Severity: "error", Detail: RedactText(st.Detail)})
+		}
+	} else if (rep.OS == "" || rep.Capabilities.Provider == ProviderWHPX) && rep.WHPX != "" && rep.WHPX != WHPXReady && rep.WHPX != WHPXUnsupported {
 		findings = append(findings, DiagnosticFinding{Code: "whpx_unavailable", Severity: "error", Detail: string(rep.WHPX)})
 	}
 	if rep.TotalRAMGB > 0 && rep.AvailRAMGB > 0 && rep.AvailRAMGB < 6 {

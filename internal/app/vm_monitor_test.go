@@ -72,6 +72,19 @@ func TestParseSerialAndQemuMilestones(t *testing.T) {
 	if msg != "" {
 		t.Fatalf("expected benign TSC deadline warning to be ignored, got %q", msg)
 	}
+	for _, benignNested := range []string{
+		`2026-12-13T09:21:10.050439Z qemu-system-x86_64.exe: -accel whpx: warning: WHPX: Failed to enable nested virtualization, hr=80370302: going on without it`,
+		`qemu-system-x86_64.exe: -accel whpx: warning: WHPX: Failed to enable nested virtualization, hr=80370302; continuing without nested virt`,
+	} {
+		k, msg = parseQemuMilestone(i18n.ZhCN, benignNested)
+		if k != "qemu:benign" || msg != "" {
+			t.Fatalf("expected non-fatal WHPX nested-virt advisory to be benign, got k=%q msg=%q for %q", k, msg, benignNested)
+		}
+	}
+	k, msg = parseQemuMilestone(i18n.ZhCN, `qemu-system-x86_64.exe: -accel whpx: WHPX: Failed to enable nested virtualization, hr=80370302`)
+	if k != "" || !strings.Contains(msg, "Failed to enable nested virtualization") {
+		t.Fatalf("expected fatal WHPX nested-virt error to pass through, got k=%q msg=%q", k, msg)
+	}
 	k, msg = parseQemuMilestone(i18n.ZhCN, `reims-vgpu WARN reims_vgpu_graphics: the control completion ring is full: a message of type 0x103 found no room, and ring 0's answers and events wait for the guest to take more`)
 	if k != "qemu:ring-full" || !strings.Contains(msg, "自动恢复") {
 		t.Fatalf("expected friendly ring-full hint (zh-CN), got k=%q msg=%q", k, msg)

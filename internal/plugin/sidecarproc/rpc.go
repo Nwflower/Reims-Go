@@ -48,32 +48,43 @@ type RPCRequestHandler func(ctx context.Context, params json.RawMessage) (any, e
 // RPCConn implements bidirectional Content-Length framed JSON-RPC 2.0 over
 // stdio pipes with a single writer goroutine and bounded queue (§8).
 type RPCConn struct {
-	r         *bufio.Reader
-	w         io.Writer
-	writeCh   chan []byte
-	closeCh   chan struct{}
-	closeOnce sync.Once
+	r           *bufio.Reader
+	w           io.Writer
+	writeCh     chan []byte
+	writeSlots  chan struct{}
+	writeDone   chan struct{}
+	writeSealed chan struct{}
+	closeCh     chan struct{}
+	closeOnce   sync.Once
 
 	nextID     atomic.Uint64
 	mu         sync.Mutex
+	writeMu    sync.Mutex
 	pending    map[string]chan rpcEnvelope
 	handlers   map[string]RPCRequestHandler
 	inboundSem chan struct{}
 	closed     bool
+	writeErr   error
 	doneCh     chan struct{}
 }
 
+var errRPCWriteClosed = errors.New("rpc write side closed")
+
 // NewRPCConn starts reader and single-writer goroutines over r and w.
 func NewRPCConn(r io.Reader, w io.Writer) *RPCConn {
+	const writeQueueCapacity = 64
 	c := &RPCConn{
-		r:          bufio.NewReaderSize(r, 64*1024),
-		w:          w,
-		writeCh:    make(chan []byte, 64),
-		closeCh:    make(chan struct{}),
-		pending:    make(map[string]chan rpcEnvelope),
-		handlers:   make(map[string]RPCRequestHandler),
-		inboundSem: make(chan struct{}, 32),
-		doneCh:     make(chan struct{}),
+		r:           bufio.NewReaderSize(r, 64*1024),
+		w:           w,
+		writeCh:     make(chan []byte, writeQueueCapacity+1), // 64 normal frames + 1 reserved end marker
+		writeSlots:  make(chan struct{}, writeQueueCapacity),
+		writeDone:   make(chan struct{}),
+		writeSealed: make(chan struct{}),
+		closeCh:     make(chan struct{}),
+		pending:     make(map[string]chan rpcEnvelope),
+		handlers:    make(map[string]RPCRequestHandler),
+		inboundSem:  make(chan struct{}, 32),
+		doneCh:      make(chan struct{}),
 	}
 	go c.writeLoop()
 	go c.readLoop()
@@ -94,6 +105,9 @@ func (c *RPCConn) Handle(method string, h RPCRequestHandler) {
 
 // Call sends a JSON-RPC 2.0 request and waits for the response or ctx cancellation.
 func (c *RPCConn) Call(ctx context.Context, method string, params any, out any) error {
+	if c.writesSealed() {
+		return errRPCWriteClosed
+	}
 	idNum := c.nextID.Add(1)
 	idKey := strconv.FormatUint(idNum, 10)
 	var rawParams json.RawMessage
@@ -157,6 +171,9 @@ func (c *RPCConn) Call(ctx context.Context, method string, params any, out any) 
 
 // Notify sends a JSON-RPC 2.0 notification (no response expected).
 func (c *RPCConn) Notify(ctx context.Context, method string, params any) error {
+	if c.writesSealed() {
+		return errRPCWriteClosed
+	}
 	var rawParams json.RawMessage
 	if params != nil {
 		b, err := json.Marshal(params)
@@ -177,32 +194,112 @@ func (c *RPCConn) Notify(ctx context.Context, method string, params any) error {
 	return c.enqueue(ctx, payload)
 }
 
-func (c *RPCConn) enqueue(ctx context.Context, payload []byte) error {
+func (c *RPCConn) writesSealed() bool {
 	select {
-	case c.writeCh <- payload:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-c.closeCh:
-		return errors.New("rpc connection closed")
+	case <-c.writeSealed:
+		return true
+	default:
+		return false
 	}
 }
 
-func (c *RPCConn) writeLoop() {
-	for {
+func (c *RPCConn) enqueue(ctx context.Context, payload []byte) error {
+	select {
+	case c.writeSlots <- struct{}{}:
+	case <-c.writeSealed:
+		return errRPCWriteClosed
+	case <-ctx.Done():
+		if c.writesSealed() {
+			return errRPCWriteClosed
+		}
+		return ctx.Err()
+	}
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.writesSealed() {
+		<-c.writeSlots
+		return errRPCWriteClosed
+	}
+	// The reserved slot lets us publish the frame while holding the seal lock.
+	c.writeCh <- payload
+	return nil
+}
+
+// FinishWrites drains frames queued before the end marker and stops the writer.
+// It is only used when retiring the connection.
+func (c *RPCConn) FinishWrites(ctx context.Context) error {
+	c.writeMu.Lock()
+	if !c.writesSealed() {
+		close(c.writeSealed)
+		// The extra slot in writeCh lets the end marker be published while
+		// holding writeMu even when all 64 normal frame slots are full.
+		c.writeCh <- nil
+	}
+	c.writeMu.Unlock()
+
+	select {
+	case <-c.writeDone:
+		return c.writeErr
+	default:
+	}
+	select {
+	case <-c.writeDone:
+		return c.writeErr
+	case <-c.closeCh:
 		select {
-		case payload := <-c.writeCh:
-			header := fmt.Sprintf("Content-Length: %d\r\n\r\n", len(payload))
-			if _, err := io.WriteString(c.w, header); err != nil {
-				c.Close()
-				return
-			}
-			if _, err := c.w.Write(payload); err != nil {
-				c.Close()
-				return
+		case <-c.writeDone:
+			return c.writeErr
+		default:
+			return errRPCWriteClosed
+		}
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// WriterDone closes when the writer returns from its last pipe operation.
+func (c *RPCConn) WriterDone() <-chan struct{} { return c.writeDone }
+
+func (c *RPCConn) writeLoop() {
+	err := c.writeFrames()
+	c.writeMu.Lock()
+	if !c.writesSealed() {
+		close(c.writeSealed)
+	}
+	c.writeErr = err
+	close(c.writeDone)
+	c.writeMu.Unlock()
+	if err != nil {
+		c.Close()
+	}
+}
+
+func (c *RPCConn) writeFrames() error {
+	for {
+		var payload []byte
+		select {
+		case payload = <-c.writeCh:
+			if payload != nil {
+				<-c.writeSlots
 			}
 		case <-c.closeCh:
-			return
+			return errRPCWriteClosed
+		}
+		// A queued frame or end marker may be ready when Close wins.
+		select {
+		case <-c.closeCh:
+			return errRPCWriteClosed
+		default:
+		}
+		if payload == nil {
+			return nil
+		}
+		header := fmt.Sprintf("Content-Length: %d\r\n\r\n", len(payload))
+		if _, err := io.WriteString(c.w, header); err != nil {
+			return err
+		}
+		if _, err := c.w.Write(payload); err != nil {
+			return err
 		}
 	}
 }
@@ -301,7 +398,12 @@ func (c *RPCConn) sendResponse(id json.RawMessage, result any, rpcErr *RPCError)
 // Close closes the RPC connection and fails all pending outbound calls.
 func (c *RPCConn) Close() {
 	c.closeOnce.Do(func() {
+		c.writeMu.Lock()
+		if !c.writesSealed() {
+			close(c.writeSealed)
+		}
 		close(c.closeCh)
+		c.writeMu.Unlock()
 		c.mu.Lock()
 		c.closed = true
 		for id := range c.pending {

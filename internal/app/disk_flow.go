@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -11,11 +10,9 @@ import (
 
 // ResizeVMDisk expands a stopped VM's virtual disk through its owning driver.
 func (a *App) ResizeVMDisk(driverID, name, newSize string) (driver.DiskResizeResult, error) {
-	a.mu.Lock()
-	svc := a.lifecycleSvc
-	a.mu.Unlock()
-	if svc == nil {
-		return driver.DiskResizeResult{}, errors.New("driver lifecycle is not initialized")
+	svc, err := a.requireLifecycleService()
+	if err != nil {
+		return driver.DiskResizeResult{}, err
 	}
 	ref := driver.VMRef{DriverID: driverID, Name: name}
 	taskCtx, cancel := context.WithCancel(a.baseCtx())
@@ -46,11 +43,9 @@ func (a *App) OptimizeVMDisk(driverID, name string) (driver.DiskCompactResult, e
 }
 
 func (a *App) runCompactVMDisk(driverID, name string, optimize bool) (driver.DiskCompactResult, error) {
-	a.mu.Lock()
-	svc := a.lifecycleSvc
-	a.mu.Unlock()
-	if svc == nil {
-		return driver.DiskCompactResult{}, errors.New("driver lifecycle is not initialized")
+	svc, err := a.requireLifecycleService()
+	if err != nil {
+		return driver.DiskCompactResult{}, err
 	}
 	ref := driver.VMRef{DriverID: driverID, Name: name}
 	taskCtx, cancel := context.WithCancel(a.baseCtx())
@@ -63,10 +58,7 @@ func (a *App) runCompactVMDisk(driverID, name string, optimize bool) (driver.Dis
 	}
 	_, w, finishTask := a.ctlTaskWriter(taskKind, ref.Key(), cancel)
 	a.emitVMLogForDriver(driverID, name, message)
-	var (
-		res driver.DiskCompactResult
-		err error
-	)
+	var res driver.DiskCompactResult
 	if optimize {
 		res, err = svc.OptimizeDisk(taskCtx, ref, w, w)
 	} else {

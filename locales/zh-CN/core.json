@@ -119,6 +119,9 @@
   "diagFindingGpuDeviceLostDesc": "更新显卡驱动、改选其他独立显卡，或暂时改用 VMware SVGA（软件渲染）",
   "diagFindingGpuVulkanFloorTitle": "Vulkan 版本或扩展不足",
   "diagFindingGpuVulkanFloorDesc": "更新显卡驱动以支持 Vulkan 1.3 与必需扩展，或改用 VMware SVGA（软件渲染）",
+  "missingDriverHint": "驱动 {id} 不可用。请在支持该驱动的宿主上启用它，再刷新列表。",
+  "diagFindingNivfoldTitle": "Apple 虚拟化未就绪",
+  "diagFindingNivfoldDesc": "请确认已安装签名有效、版本兼容的 Nivfold 运行器，再到宿主体检页重新检查。",
   "diagFindingWhpxUnavailableTitle": "WHPX 虚拟化不可用",
   "diagFindingWhpxUnavailableDesc": "打开「内核」页检查 Windows 虚拟机监控程序平台状态并按提示启用",
   "diagFindingLowMemoryTitle": "宿主机可用内存偏低",
@@ -169,6 +172,7 @@
     "$maxLength": 12
   },
   "logActivity": "活动",
+  "logDriver": "虚拟机日志",
   "logSerial": "串口",
   "logQemu": "QEMU",
   "logsEmpty": "暂无日志",
@@ -373,7 +377,7 @@
   "iconCustomSub": "仅保存在客户端界面配置，不影响底层虚拟机",
   "iconCustomReset": "恢复默认",
   "troubleshootLogsTitle": "查看应用与设备日志",
-  "troubleshootLogsDesc": "打开实时日志面板，查看或复制应用、串口与 QEMU 输出",
+  "troubleshootLogsDesc": "打开实时日志面板，查看或复制应用和虚拟机日志",
   "troubleshootDataDirTitle": "打开数据与日志目录",
   "troubleshootDataDirAction": "打开目录"
 }

@@ -430,3 +430,66 @@ func parseOctal(t *testing.T, s string) int {
 	}
 	return v
 }
+
+func TestSecureRemoveProvisionImageHandlesReadOnlyAndSymlinkNoFollow(t *testing.T) {
+	t.Run("readonly_regular_image_is_wiped_and_removed", func(t *testing.T) {
+		vmDir := t.TempDir()
+		img := ProvisionImagePath(vmDir)
+		if err := os.WriteFile(img, []byte("secret-readonly-provision"), 0o400); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(img, 0o400); err != nil {
+			t.Fatal(err)
+		}
+		if err := SecureRemoveProvisionImage(vmDir); err != nil {
+			t.Fatalf("SecureRemoveProvisionImage on read-only image failed: %v", err)
+		}
+		if _, err := os.Lstat(img); !os.IsNotExist(err) {
+			t.Fatalf("expected read-only image removed, got %v", err)
+		}
+		if HasProvisionWipePending(vmDir) {
+			t.Fatal("wipe-pending marker should not remain after successful wipe")
+		}
+	})
+
+	t.Run("symlink_image_and_marker_never_followed", func(t *testing.T) {
+		vmDir := t.TempDir()
+		victim := filepath.Join(vmDir, "disk.qcow2")
+		if err := os.WriteFile(victim, []byte("precious-disk-bytes"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		imgLink := ProvisionImagePath(vmDir)
+		if err := os.Symlink(victim, imgLink); err != nil {
+			t.Skipf("os.Symlink unavailable: %v", err)
+		}
+		if HasProvisionImage(vmDir) {
+			t.Fatal("HasProvisionImage must return false for symlink")
+		}
+		if err := SecureRemoveProvisionImage(vmDir); err != nil {
+			t.Fatalf("SecureRemoveProvisionImage on symlink failed: %v", err)
+		}
+		if _, err := os.Lstat(imgLink); !os.IsNotExist(err) {
+			t.Fatalf("expected symlink unlinked, got %v", err)
+		}
+		if got, err := os.ReadFile(victim); err != nil || string(got) != "precious-disk-bytes" {
+			t.Fatalf("symlink target was modified: %q, %v", got, err)
+		}
+
+		// Marker write must also refuse to follow symlinks.
+		markerVictim := filepath.Join(vmDir, "marker-victim.txt")
+		if err := os.WriteFile(markerVictim, []byte("untouched"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		markerLink := filepath.Join(vmDir, provisionReadyMarkerFilename)
+		if err := os.Symlink(markerVictim, markerLink); err != nil {
+			t.Skipf("os.Symlink unavailable: %v", err)
+		}
+		WriteProvisionReadyMarker(vmDir)
+		if HasProvisionReadyMarker(vmDir) {
+			t.Fatal("HasProvisionReadyMarker must return false for symlink")
+		}
+		if got, err := os.ReadFile(markerVictim); err != nil || string(got) != "untouched" {
+			t.Fatalf("marker symlink target was overwritten: %q, %v", got, err)
+		}
+	})
+}

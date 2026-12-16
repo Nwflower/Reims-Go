@@ -33,33 +33,33 @@ type uiHealthState struct {
 }
 
 func (a *App) setWindowHidden(hidden bool) {
-	a.uiHealth.mu.Lock()
-	a.uiHealth.windowHidden = hidden
+	a.shell.uiHealth.mu.Lock()
+	a.shell.uiHealth.windowHidden = hidden
 	if !hidden {
-		a.uiHealth.suspended = false
+		a.shell.uiHealth.suspended = false
 	}
-	a.uiHealth.mu.Unlock()
+	a.shell.uiHealth.mu.Unlock()
 }
 
 func (a *App) noteUIAlive() {
-	a.uiHealth.mu.Lock()
-	a.uiHealth.ready = true
-	a.uiHealth.lastAliveAt = time.Now()
-	a.uiHealth.consecutiveReload = 0
-	a.uiHealth.mu.Unlock()
+	a.shell.uiHealth.mu.Lock()
+	a.shell.uiHealth.ready = true
+	a.shell.uiHealth.lastAliveAt = time.Now()
+	a.shell.uiHealth.consecutiveReload = 0
+	a.shell.uiHealth.mu.Unlock()
 }
 
 func (a *App) onSystemSuspend() {
-	a.uiHealth.mu.Lock()
-	a.uiHealth.suspended = true
-	a.uiHealth.mu.Unlock()
+	a.shell.uiHealth.mu.Lock()
+	a.shell.uiHealth.suspended = true
+	a.shell.uiHealth.mu.Unlock()
 }
 
 func (a *App) onSystemResume() {
-	a.uiHealth.mu.Lock()
-	a.uiHealth.suspended = false
-	hidden := a.uiHealth.windowHidden
-	a.uiHealth.mu.Unlock()
+	a.shell.uiHealth.mu.Lock()
+	a.shell.uiHealth.suspended = false
+	hidden := a.shell.uiHealth.windowHidden
+	a.shell.uiHealth.mu.Unlock()
 	if !hidden {
 		a.scheduleUIHealthProbe("system resume", 2*time.Second)
 	}
@@ -97,12 +97,12 @@ func (a *App) watchUIHealth(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			a.uiHealth.mu.Lock()
-			shouldProbe := a.uiHealth.ready &&
-				!a.uiHealth.windowHidden &&
-				!a.uiHealth.suspended &&
-				time.Since(a.uiHealth.lastAliveAt) > uiHealthStaleAfter
-			a.uiHealth.mu.Unlock()
+			a.shell.uiHealth.mu.Lock()
+			shouldProbe := a.shell.uiHealth.ready &&
+				!a.shell.uiHealth.windowHidden &&
+				!a.shell.uiHealth.suspended &&
+				time.Since(a.shell.uiHealth.lastAliveAt) > uiHealthStaleAfter
+			a.shell.uiHealth.mu.Unlock()
 			if shouldProbe {
 				a.probeUIHealth(ctx, "periodic watchdog")
 			}
@@ -125,23 +125,23 @@ func (a *App) probeUIHealth(ctx context.Context, reason string) {
 	if a.ctx == nil {
 		return
 	}
-	a.uiHealth.mu.Lock()
-	if !a.uiHealth.ready || a.uiHealth.windowHidden || a.uiHealth.suspended || a.uiHealth.probing {
-		a.uiHealth.mu.Unlock()
+	a.shell.uiHealth.mu.Lock()
+	if !a.shell.uiHealth.ready || a.shell.uiHealth.windowHidden || a.shell.uiHealth.suspended || a.shell.uiHealth.probing {
+		a.shell.uiHealth.mu.Unlock()
 		return
 	}
-	if time.Since(a.uiHealth.lastReloadAt) < uiReloadCooldown || a.uiHealth.consecutiveReload >= maxConsecutiveReload {
-		a.uiHealth.mu.Unlock()
+	if time.Since(a.shell.uiHealth.lastReloadAt) < uiReloadCooldown || a.shell.uiHealth.consecutiveReload >= maxConsecutiveReload {
+		a.shell.uiHealth.mu.Unlock()
 		return
 	}
-	a.uiHealth.probing = true
+	a.shell.uiHealth.probing = true
 	pingSentAt := time.Now()
-	a.uiHealth.mu.Unlock()
+	a.shell.uiHealth.mu.Unlock()
 
 	defer func() {
-		a.uiHealth.mu.Lock()
-		a.uiHealth.probing = false
-		a.uiHealth.mu.Unlock()
+		a.shell.uiHealth.mu.Lock()
+		a.shell.uiHealth.probing = false
+		a.shell.uiHealth.mu.Unlock()
 	}()
 
 	if wailsRuntime.WindowIsMinimised(a.ctx) {
@@ -160,15 +160,15 @@ func (a *App) probeUIHealth(ctx context.Context, reason string) {
 	if wailsRuntime.WindowIsMinimised(a.ctx) {
 		return
 	}
-	a.uiHealth.mu.Lock()
-	if a.uiHealth.windowHidden || a.uiHealth.suspended || !a.uiHealth.lastAliveAt.Before(pingSentAt) {
-		a.uiHealth.mu.Unlock()
+	a.shell.uiHealth.mu.Lock()
+	if a.shell.uiHealth.windowHidden || a.shell.uiHealth.suspended || !a.shell.uiHealth.lastAliveAt.Before(pingSentAt) {
+		a.shell.uiHealth.mu.Unlock()
 		return
 	}
-	a.uiHealth.lastReloadAt = time.Now()
-	a.uiHealth.consecutiveReload++
-	attempt := a.uiHealth.consecutiveReload
-	a.uiHealth.mu.Unlock()
+	a.shell.uiHealth.lastReloadAt = time.Now()
+	a.shell.uiHealth.consecutiveReload++
+	attempt := a.shell.uiHealth.consecutiveReload
+	a.shell.uiHealth.mu.Unlock()
 
 	msg := fmt.Sprintf("WebView2 renderer unresponsive (%s, attempt %d/%d); reloading UI", reason, attempt, maxConsecutiveReload)
 	a.emitLog("ui", msg)

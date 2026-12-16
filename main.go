@@ -3,10 +3,10 @@ package main
 import (
 	"context"
 	"embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"runtime"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/app"
@@ -14,6 +14,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/selfupdate"
+	"github.com/Nwflower/reims-go/internal/vmstart"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -34,8 +35,16 @@ var licenseText string
 //go:embed NOTICE.md
 var noticeText string
 
+// Dispatch private workers before single-instance handling so CLI-launched VMs can outlive their client.
 func main() {
 	args := os.Args[1:]
+	if len(args) == 1 && args[0] == vmstart.BridgeWorkerArg {
+		if err := vmstart.RunBridgeWorker(os.Stdin, os.Stdout); err != nil {
+			_ = json.NewEncoder(os.Stdout).Encode(err.Error())
+			os.Exit(1)
+		}
+		return
+	}
 	if len(args) == 3 && args[0] == host.QEMUASLRHelperArg {
 		if err := host.ApplyQEMUASLR(args[1], args[2]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -51,6 +60,10 @@ func main() {
 		os.Exit(cli.Main(args))
 	}
 	launch, _ := cli.ParseWindowArgs(args)
+	facilities := host.Platform()
+	if !facilities.Tray {
+		launch.Background = false
+	}
 	if launch.CloseVM != "" {
 		if !cli.ForwardVMClose(launch.CloseVM) {
 			os.Exit(1)
@@ -114,7 +127,7 @@ func main() {
 		MinHeight:          640,
 		// macOS extends content behind a titled native window; a frameless
 		// window would also remove the system traffic-light controls.
-		Frameless: runtime.GOOS != "darwin",
+		Frameless: !facilities.NativeMenu,
 		Mac: &mac.Options{
 			TitleBar: mac.TitleBarHidden(),
 		},

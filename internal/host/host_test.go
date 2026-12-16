@@ -1,6 +1,10 @@
 package host
 
-import "testing"
+import (
+	"encoding/binary"
+	"slices"
+	"testing"
+)
 
 func TestGPUClassificationAndRecommendation(t *testing.T) {
 	gpus := []GPUInfo{
@@ -291,5 +295,61 @@ func TestAffinityMaskHelpers(t *testing.T) {
 	mask, cpus := CPUsToMask([]int{4, 1, 4, -1, 16}, 16)
 	if mask != 0x12 || len(cpus) != 2 || cpus[0] != 1 || cpus[1] != 4 {
 		t.Fatalf("CPUsToMask = (0x%X, %v), want (0x12, [1 4])", mask, cpus)
+	}
+}
+
+func TestPhysicalDiskMediaTypesAndVolumeExtents(t *testing.T) {
+	parsed := parsePhysicalDiskMediaTypes([]byte("\uFEFF" + `[
+		{"DeviceId": "0", "MediaType": "SSD"},
+		{"DeviceId": "1", "MediaType": "HDD"},
+		{"DeviceId": 2, "MediaType": 0},
+		{"DeviceId": "3", "MediaType": "Unspecified"},
+		{"DeviceId": "4", "MediaType": 4},
+		{"DeviceId": "5", "MediaType": 3}
+	]`))
+	if parsed[0] != "ssd" || parsed[1] != "hdd" || parsed[2] != "unknown" || parsed[3] != "unknown" || parsed[4] != "ssd" || parsed[5] != "hdd" {
+		t.Fatalf("unexpected parsed media types: %+v", parsed)
+	}
+
+	single := parsePhysicalDiskMediaTypes([]byte(`{"DeviceId":"0","MediaType":"SSD"}`))
+	if single[0] != "ssd" {
+		t.Fatalf("single-object Get-PhysicalDisk JSON = %+v, want disk 0 = ssd", single)
+	}
+	if bad := parsePhysicalDiskMediaTypes([]byte("not json")); bad != nil {
+		t.Fatalf("expected nil on invalid JSON, got %+v", bad)
+	}
+
+	if got := classifyVolumeDiskMediaType([]uint32{0}, parsed); got != "ssd" {
+		t.Fatalf("SSD volume = %q, want ssd", got)
+	}
+	if got := classifyVolumeDiskMediaType([]uint32{1}, parsed); got != "hdd" {
+		t.Fatalf("HDD volume = %q, want hdd", got)
+	}
+	if got := classifyVolumeDiskMediaType([]uint32{3}, parsed); got != "unknown" {
+		t.Fatalf("Unspecified volume = %q, want unknown", got)
+	}
+	if got := classifyVolumeDiskMediaType([]uint32{99}, parsed); got != "unknown" {
+		t.Fatalf("unmapped volume = %q, want unknown", got)
+	}
+	if got := classifyVolumeDiskMediaType([]uint32{0, 1}, parsed); got != "hdd" {
+		t.Fatalf("spanned SSD+HDD volume = %q, want hdd", got)
+	}
+	if got := classifyVolumeDiskMediaType([]uint32{0, 3}, parsed); got != "unknown" {
+		t.Fatalf("spanned SSD+Unspecified volume = %q, want unknown", got)
+	}
+	if got := classifyVolumeDiskMediaType(nil, parsed); got != "unknown" {
+		t.Fatalf("empty extents = %q, want unknown", got)
+	}
+
+	var buf [8 + 3*24]byte
+	binary.LittleEndian.PutUint32(buf[0:4], 3)
+	binary.LittleEndian.PutUint32(buf[8:12], 1)
+	binary.LittleEndian.PutUint32(buf[8+24:12+24], 1)
+	binary.LittleEndian.PutUint32(buf[8+48:12+48], 0)
+	if extents := parseVolumeDiskExtents(buf[:]); !slices.Equal(extents, []uint32{1, 0}) {
+		t.Fatalf("parseVolumeDiskExtents = %v, want [1 0]", extents)
+	}
+	if trunc := parseVolumeDiskExtents(buf[:31]); trunc != nil {
+		t.Fatalf("truncated VOLUME_DISK_EXTENTS = %v, want nil", trunc)
 	}
 }

@@ -120,10 +120,41 @@
   .storage-bar .storage-seg-inst, .storage-dot.storage-seg-inst { background: var(--v2-bar-ok); }
   .storage-bar .storage-seg-rt, .storage-dot.storage-seg-rt { background: var(--v2-bar-purple); }
   .runtime-import-btn { height: 28px; padding: 0 10px; font-size: var(--fs-12); }
-  .runtime-sub-head {
-    display: flex; align-items: center; gap: 7px;
-    margin-top: 6px; padding: 0 2px;
-    font-size: 12px; font-weight: 600; color: var(--text-3);
+  .runtime-card { container-type: inline-size; background: var(--v2-card); }
+  .runtime-card + .runtime-card { margin-top: 4px; }
+  .runtime-heading { gap: 12px; padding-block: 15px; }
+  .runtime-heading .row-title h3 { margin: 0; font-size: var(--fs-14); font-weight: var(--fw-strong); }
+  .runtime-card .row-title { overflow-wrap: anywhere; }
+  .runtime-arch-icon {
+    display: grid; place-items: center; flex: none; width: 36px; height: 36px;
+    border-radius: var(--r-lg); background: var(--accent-soft); color: var(--accent-soft-text);
+  }
+  .runtime-arm .runtime-arch-icon {
+    background: color-mix(in srgb, var(--v2-bar-purple) 13%, transparent);
+    color: color-mix(in srgb, var(--v2-bar-purple) 80%, var(--text));
+  }
+  .runtime-version {
+    padding: 1px 6px; border-radius: var(--r-sm); font-size: var(--fs-12);
+    background: var(--v2-commit-bg); color: var(--accent-soft-text);
+  }
+  .runtime-history { margin-inline: 16px; border-top: 1px solid var(--border); }
+  .runtime-history summary {
+    display: flex; align-items: center; gap: 6px; padding-block: 11px; list-style: none;
+    font-size: var(--fs-12); color: var(--text-2); cursor: pointer;
+  }
+  .runtime-history summary::-webkit-details-marker { display: none; }
+  .runtime-history summary:hover { color: var(--text); }
+  .runtime-history[open] summary svg { transform: rotate(90deg); }
+  .runtime-history .row { padding-inline: 0; border-top: 1px solid var(--border); }
+  .runtime-history .row + .row::before { display: none; }
+  @container (max-width: 520px) {
+    .runtime-arm .runtime-heading, .runtime-mode-row { flex-wrap: wrap; row-gap: 10px; }
+    .runtime-heading .row-main { flex: 1 1 0; }
+    .runtime-arm .runtime-heading .row-right, .runtime-mode-row .row-right {
+      flex-basis: 100%; flex-wrap: wrap; justify-content: flex-start;
+    }
+    .runtime-mode-row .seg { width: 100%; }
+    .runtime-mode-row .seg button { flex: 1; }
   }
 
   /* ── Troubleshoot Page (v2-06) ──────────────────────────────────────── */

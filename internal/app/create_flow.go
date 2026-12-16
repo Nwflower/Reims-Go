@@ -73,7 +73,7 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 	defer cancel()
 	taskID, w, finishTask := a.ctlTaskWriter("vm-create", opts.Name, cancel)
 	if opts.NetworkMode == "bridge" {
-		tasks.update(taskID, installer.Update{Kind: installer.KindStep, Message: networkmsg.Text(a.locale(), "log.create_network_prepare"), Percent: -1})
+		a.tasks.mgr.update(taskID, installer.Update{Kind: installer.KindStep, Message: networkmsg.Text(a.locale(), "log.create_network_prepare"), Percent: -1})
 	}
 	if err := a.prepareCreateNetwork(ctx, c, opts); err != nil {
 		finishTask(err)
@@ -113,7 +113,7 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 		ic := installer.NewClient(&cfgCopy, *active)
 		ic.Downloader = a.activeDownloader
 		cached, _ := ic.ListCached()
-		if installerDownloads.hasActive(dlKind, dlVersion) || !hasCompleteCachedInstaller(cached, dlKind, dlVersion) {
+		if a.tasks.installers.hasActive(dlKind, dlVersion) || !hasCompleteCachedInstaller(cached, dlKind, dlVersion) {
 			res, derr := a.ensureInstallerForTask(ctx, taskID, "vm-create", opts.Name, dlKind, dlVersion, func(dlCtx context.Context, onUpdate func(installer.Update)) (*installer.Result, error) {
 				if dlKind == "offline" {
 					return ic.DownloadOffline(dlCtx, dlVersion, onUpdate)
@@ -136,24 +136,31 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 		}
 	}
 
-	// Pre-fetch OcBinaryData with an idle-read timeout so slow GitHub links do
-	// not trigger reims-util's 180s HTTP-200 truncate-and-restart loop.
-	if installer.ShouldPrefetchOcBinaryData(active.Manifest.UtilCommit, active.Manifest.UtilVersion) {
-		loggedPrefetch := false
-		perr := installer.EnsureCachedAsset(ctx, cfgCopy.XDGCacheDir(), installer.OcBinaryDataAsset, nil, func(u installer.Update) {
-			if !loggedPrefetch && u.Kind == installer.KindStep {
-				loggedPrefetch = true
+	// Pre-fetch reims-util's SHA-256 pinned boot assets (OpenCore, OcBinaryData,
+	// and OVMF) via Go's netproxy client so downloads honor Windows system root
+	// certificates, OS proxy settings, GitHub China mirror acceleration, and an
+	// idle-read timeout instead of falling back to reims-util's webpki-roots.
+	if installer.ShouldPrefetchBootAssets(active.Manifest.UtilCommit, active.Manifest.UtilVersion) {
+		lastStep := ""
+		perr := installer.EnsureCachedAssets(ctx, cfgCopy.XDGCacheDir(), installer.PinnedBootAssets, nil, func(u installer.Update) {
+			if u.Kind == installer.KindStep && u.Message != "" && u.Message != lastStep {
+				lastStep = u.Message
 				a.emitVMLog(opts.Name, opts.Name+": "+u.Message)
 			}
-			tasks.update(taskID, u)
+			a.tasks.mgr.update(taskID, u)
 		})
 		if perr != nil {
-			if errors.Is(perr, context.Canceled) || ctx.Err() != nil {
+			if errors.Is(perr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 				finishTask(context.Canceled)
 				a.emitVMLog(opts.Name, "Create canceled.")
 				return context.Canceled
 			}
-			a.emitVMLog(opts.Name, "Pre-fetch OpenCore resources skipped (reims-ctl will retry): "+perr.Error())
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				finishTask(ctxErr)
+				a.emitVMLog(opts.Name, "Create error: "+ctxErr.Error())
+				return ctxErr
+			}
+			a.emitVMLog(opts.Name, "Pre-fetch boot assets skipped (reims-ctl will retry): "+perr.Error())
 		}
 	}
 
@@ -347,7 +354,15 @@ func (a *App) PrepareVMProvision(name string, req ProvisionRequest) error {
 	if err != nil {
 		return err
 	}
-	det, err := c.Show(a.baseCtx(), name)
+	ctx := a.baseCtx()
+	unlockGT := a.lockGuestToolsVM(name)
+	defer unlockGT()
+	unlockReg, err := c.LockDeleteRegistry(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlockReg()
+	det, err := c.Show(ctx, name)
 	if err != nil {
 		return err
 	}
@@ -358,7 +373,7 @@ func (a *App) PrepareVMProvision(name string, req ProvisionRequest) error {
 		return fmt.Errorf("cannot overwrite existing REIMSPROV while VM %q is %s; stop the VM first", det.Name, det.State)
 	}
 	req.Password = password
-	return a.prepareVMProvisionForDir(det.Name, det.Directory, req)
+	return a.prepareVMProvisionForDirLocked(det.Name, det.Directory, req)
 }
 
 func (a *App) hasVMProvisionDir(vmDir string) bool {
@@ -374,6 +389,12 @@ func (a *App) writeProvisionReadyMarker(vmDir string) {
 }
 
 func (a *App) prepareVMProvisionForDir(vmName, vmDir string, req ProvisionRequest) error {
+	unlock := a.lockGuestToolsVM(vmName)
+	defer unlock()
+	return a.prepareVMProvisionForDirLocked(vmName, vmDir, req)
+}
+
+func (a *App) prepareVMProvisionForDirLocked(vmName, vmDir string, req ProvisionRequest) error {
 	password := req.Password
 	req.Password = ""
 	defer func() { password = "" }()
@@ -392,13 +413,11 @@ func (a *App) prepareVMProvisionForDir(vmName, vmDir string, req ProvisionReques
 	installTools := req.InstallGuestTools == nil || *req.InstallGuestTools
 	if installTools {
 		if srv, port, gerr := a.ensureGuestToolsBridge(); gerr == nil && port > 0 {
-			unlock := a.lockGuestToolsVM(vmName)
 			gtCfg, cfgErr := guesttools.LoadOrCreateVMConfig(vmDir, vmName, a.vmSharedDir(vmName), port)
 			if cfgErr == nil && srv != nil {
 				validated, _ := a.validatedShareConfig(gtCfg)
 				srv.RegisterVM(validated)
 			}
-			unlock()
 			if cfgErr == nil {
 				for _, pf := range guesttools.ToolsProvisionFiles(gtCfg) {
 					cfg.GuestTools = append(cfg.GuestTools, installer.ProvisionGuestToolFile{

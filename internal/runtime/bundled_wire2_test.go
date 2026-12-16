@@ -178,7 +178,11 @@ func TestUnavailableBundledSelectionNeverFallsBackToMain(t *testing.T) {
 		t.Fatalf("removed parent of selected mode: %v", err)
 	}
 	plain := filepath.Join(t.TempDir(), "parent.tar.zst")
-	writeTestTarZst(t, plain, []tarEntry{{name: "manifest.json", body: `{"commit":"1234abc"}`}})
+	writeTestTarZst(t, plain, []tarEntry{
+		{name: "manifest.json", body: `{"commit":"1234abc"}`},
+		{name: "bin/reims-ctl.exe", body: "ctl"},
+		{name: "qemu/bin/qemu-system-x86_64.exe", body: "qemu"},
+	})
 	if _, err := InstallFromArchive(&cfg, plain); !errors.Is(err, ErrRemoveActive) {
 		t.Fatalf("replaced the active compatibility provider with a package lacking the mode: %v", err)
 	}
@@ -235,7 +239,11 @@ func TestOrdinaryArchiveInstallAndReplaceDoNotNeedAReadableSelection(t *testing.
 		t.Fatal(err)
 	}
 	archive := filepath.Join(t.TempDir(), "ordinary.tar.zst")
-	writeTestTarZst(t, archive, []tarEntry{{name: "manifest.json", body: `{"commit":"candidate"}`}})
+	writeTestTarZst(t, archive, []tarEntry{
+		{name: "manifest.json", body: `{"commit":"candidate"}`},
+		{name: "bin/reims-ctl.exe", body: "ctl"},
+		{name: "qemu/bin/qemu-system-x86_64.exe", body: "qemu"},
+	})
 	for range 2 {
 		got, err := InstallFromArchive(&cfg, archive)
 		if err != nil || got.Commit != "candidate" {
@@ -263,7 +271,11 @@ func TestReplacementUsesSavedModeWhenExistingReceiptIsMissingOrBroken(t *testing
 				t.Fatal(err)
 			}
 			archive := filepath.Join(t.TempDir(), "replacement.tar.zst")
-			writeTestTarZst(t, archive, []tarEntry{{name: "manifest.json", body: `{"commit":"1234abc"}`}})
+			writeTestTarZst(t, archive, []tarEntry{
+				{name: "manifest.json", body: `{"commit":"1234abc"}`},
+				{name: "bin/reims-ctl.exe", body: "ctl"},
+				{name: "qemu/bin/qemu-system-x86_64.exe", body: "qemu"},
+			})
 			saved := cfg
 			saved.ActiveRuntime = DefaultKind + "/" + id + wire2Suffix
 			if err := config.Save("", &saved); err != nil {

@@ -94,9 +94,9 @@ func (a *App) probeCreatePlanRuntimeCaps(cfg *config.Config) (fixedModeSupported
 
 func (a *App) createPlanExistingVMNames(ctx context.Context, cfg config.Config) []string {
 	a.mu.Lock()
-	if !a.lastVMsAt.IsZero() && time.Since(a.lastVMsAt) <= polledMaxAge {
-		names := make([]string, 0, len(a.lastVMs))
-		for _, vm := range a.lastVMs {
+	if !a.vm.lastVMsAt.IsZero() && time.Since(a.vm.lastVMsAt) <= polledMaxAge {
+		names := make([]string, 0, len(a.vm.lastVMs))
+		for _, vm := range a.vm.lastVMs {
 			if n := strings.TrimSpace(vm.Name); n != "" {
 				names = append(names, n)
 			}

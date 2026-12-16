@@ -417,11 +417,11 @@ func TestFilterActiveDisplayAdaptersAndReadRegistryGPUs(t *testing.T) {
 		},
 	}
 	existingFiles := map[string]bool{
-		`C:\DriverStore\nv_old\nv-vk64.json`:  true,
-		`C:\DriverStore\nv_dis\nv-vk64.json`:  true,
-		`C:\DriverStore\nv_rem\nv-vk64.json`:  true,
-		`C:\DriverStore\nv_err\nv-vk64.json`:  true,
-		`C:\DriverStore\intel\igvk64.json`:    true,
+		`C:\DriverStore\nv_old\nv-vk64.json`:   true,
+		`C:\DriverStore\nv_dis\nv-vk64.json`:   true,
+		`C:\DriverStore\nv_rem\nv-vk64.json`:   true,
+		`C:\DriverStore\nv_err\nv-vk64.json`:   true,
+		`C:\DriverStore\intel\igvk64.json`:     true,
 		`C:\DriverStore\amd\amd-vulkan64.json`: true,
 	}
 
@@ -564,7 +564,12 @@ func TestWindowsProcessAffinityAndTopology(t *testing.T) {
 		t.Fatalf("procMask 0x%X is not subset of sysMask 0x%X", procMask, sysMask)
 	}
 
-	rep := Inspect(t.TempDir())
+	tempDir := t.TempDir()
+	rep := Inspect(tempDir)
+	allowedDriveTypes := []string{"ssd", "hdd", "usb", "removable", "network", "unknown"}
+	if !slices.Contains(allowedDriveTypes, rep.DataRootDriveType) {
+		t.Fatalf("unexpected DataRootDriveType %q for %s", rep.DataRootDriveType, tempDir)
+	}
 	if len(rep.CPUTopology) == 0 {
 		t.Fatalf("expected non-empty CPUTopology on Windows")
 	}

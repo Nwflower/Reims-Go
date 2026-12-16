@@ -58,7 +58,7 @@ func TestGetAndSetVMDisplay(t *testing.T) {
 	}
 	moveCalls := 0
 	var moveErr error
-	a.displayHost = vmDisplayHost{
+	a.display.displayHost = vmDisplayHost{
 		displays: func() []host.DisplayInfo { return displays },
 		move: func(gotPID uint32, target string, borderless bool) (bool, error) {
 			moveCalls++
@@ -104,8 +104,8 @@ func TestGetAndSetVMDisplay(t *testing.T) {
 	displays = append(displays, host.DisplayInfo{Name: "DISPLAY2"})
 	d.vms[0].State = "running"
 	// The detail view for the built-in driver gets its PID from the list.
-	a.lastVMsAt = time.Now()
-	a.lastVMs = []driver.VMListItem{{Name: name, DriverID: driverID, State: "running", PID: &pid}}
+	a.vm.lastVMsAt = time.Now()
+	a.vm.lastVMs = []driver.VMListItem{{Name: name, DriverID: driverID, State: "running", PID: &pid}}
 	status, err = a.SetVMDisplay(driverID, name, "display2")
 	if err != nil || !status.Running || !status.Connected || status.EffectiveDisplay != "DISPLAY2" ||
 		!status.AppliedLive || status.MoveError != "" || moveCalls != 1 {
@@ -115,7 +115,7 @@ func TestGetAndSetVMDisplay(t *testing.T) {
 	if status, err := a.SetVMDisplay(driverID, name, "display2"); err != nil || status.AppliedLive || status.MoveError != "" || moveCalls != 2 {
 		t.Fatalf("set before window creation = %+v, %v, %d moves", status, err, moveCalls)
 	}
-	if logs := strings.Join(a.recentLogs, "\n"); !strings.Contains(logs, "Moved VM window") || !strings.Contains(logs, "Display window not ready") {
+	if logs := strings.Join(a.obs.recentLogs, "\n"); !strings.Contains(logs, "Moved VM window") || !strings.Contains(logs, "Display window not ready") {
 		t.Fatalf("VM display logs = %s", logs)
 	}
 	if _, err := vmstart.SaveVMDisplay(vm.Directory, vmstart.VMDisplayConfig{}); err != nil {
@@ -135,7 +135,7 @@ func TestSetVMDisplayPreservesAutoResolution(t *testing.T) {
 	const driverID = driver.BuiltinReimsMacOSDriverID
 	vm := driver.VMInfo{Name: "test-vm", DriverID: driverID, Directory: t.TempDir(), State: "stopped"}
 	a := newDisplayTestApp(t, &appSecondDriver{id: driverID, vms: []driver.VMInfo{vm}})
-	a.displayHost.displays = func() []host.DisplayInfo {
+	a.display.displayHost.displays = func() []host.DisplayInfo {
 		return []host.DisplayInfo{{Name: "DISPLAY1", Primary: true}, {Name: "DISPLAY2"}}
 	}
 	if _, err := vmstart.SaveVMAutoResolution(vm.Directory, true); err != nil {
@@ -156,7 +156,7 @@ func TestSetVMDisplayReadOnly(t *testing.T) {
 	vm := driver.VMInfo{Name: "test-vm", DriverID: driverID, Directory: t.TempDir(), State: "stopped"}
 	a := newDisplayTestApp(t, &appSecondDriver{id: driverID, vms: []driver.VMInfo{vm}})
 	a.root = dataroot.Status{Dir: vm.Directory, ReadOnly: true, Reason: dataroot.ReasonNewer}
-	a.displayHost.displays = func() []host.DisplayInfo {
+	a.display.displayHost.displays = func() []host.DisplayInfo {
 		return []host.DisplayInfo{{Name: "DISPLAY1", Primary: true}, {Name: "DISPLAY2"}}
 	}
 	path := filepath.Join(vm.Directory, ".reims-go-display.json")
@@ -183,8 +183,8 @@ func TestVMDisplayRejectsUnknownDriverWithoutLifecycleService(t *testing.T) {
 	_, getErr := a.GetVMDisplay(driverID, "test-vm")
 	_, setErr := a.SetVMDisplay(driverID, "test-vm", "")
 	for _, err := range []error{getErr, setErr} {
-		if err == nil || err.Error() != `driver "test.driver.other" is unavailable without the plugin manager` {
-			t.Fatalf("unknown driver error = %v", err)
+		if !errors.Is(err, ErrServiceUnavailable) {
+			t.Fatalf("unknown driver error = %v, want ErrServiceUnavailable", err)
 		}
 	}
 }
@@ -207,10 +207,10 @@ func TestSetVMDisplayRefreshesStoppedPIDCache(t *testing.T) {
 	vm := driver.VMInfo{Name: "test-vm", DriverID: driverID, Directory: t.TempDir(), State: "running"}
 	d := &displayPIDTestDriver{appSecondDriver: appSecondDriver{id: driverID, vms: []driver.VMInfo{vm}}, listPID: &pid}
 	a := newDisplayTestApp(t, d)
-	a.lastVMsAt = time.Now()
-	a.lastVMs = []driver.VMListItem{{Name: vm.Name, DriverID: driverID, State: "stopped"}}
+	a.vm.lastVMsAt = time.Now()
+	a.vm.lastVMs = []driver.VMListItem{{Name: vm.Name, DriverID: driverID, State: "stopped"}}
 	moveCalls := 0
-	a.displayHost = vmDisplayHost{
+	a.display.displayHost = vmDisplayHost{
 		displays: func() []host.DisplayInfo { return []host.DisplayInfo{{Name: "DISPLAY1"}, {Name: "DISPLAY2"}} },
 		move: func(gotPID uint32, target string, _ bool) (bool, error) {
 			moveCalls++
@@ -243,7 +243,7 @@ func TestSetVMDisplayDoesNotBlockOtherVMs(t *testing.T) {
 	a := newDisplayTestApp(t, &appSecondDriver{id: driverID, vms: []driver.VMInfo{vmA, vmB}})
 	moving := make(chan struct{})
 	release := make(chan struct{})
-	a.displayHost = vmDisplayHost{
+	a.display.displayHost = vmDisplayHost{
 		displays: func() []host.DisplayInfo { return []host.DisplayInfo{{Name: "DISPLAY2"}} },
 		move: func(uint32, string, bool) (bool, error) {
 			close(moving)
@@ -302,7 +302,7 @@ func TestPositionVMDisplayOnStartAfterManualSelection(t *testing.T) {
 			}
 			a := newDisplayTestApp(t, &appSecondDriver{id: driverID, vms: []driver.VMInfo{vm}})
 			manualMoves, startMoves := 0, 0
-			a.displayHost = vmDisplayHost{
+			a.display.displayHost = vmDisplayHost{
 				displays: func() []host.DisplayInfo { return []host.DisplayInfo{{Name: "DISPLAY1"}, {Name: "DISPLAY2"}} },
 				move: func(_ uint32, target string, borderless bool) (bool, error) {
 					if target != "DISPLAY2" {
@@ -347,20 +347,22 @@ func TestPositionVMDisplayOnStart(t *testing.T) {
 	}
 	displays := []host.DisplayInfo{{Name: "DISPLAY1", Primary: true}, {Name: "DISPLAY2"}}
 	probes, moves := 0, 0
-	a := &App{displayHost: vmDisplayHost{
-		displays: func() []host.DisplayInfo { return displays },
-		move: func(pid uint32, target string, borderless bool) (bool, error) {
-			moves++
-			want := displays[len(displays)-1].Name
-			if pid != 123 || target != want || !borderless {
-				t.Fatalf("start move(%d, %q, %t)", pid, target, borderless)
-			}
-			if moves == 1 {
-				return false, host.ErrDisplayWindowNotFound
-			}
-			return true, nil
-		},
-	}}
+	a := &App{
+		display: displayInputController{displayHost: vmDisplayHost{
+			displays: func() []host.DisplayInfo { return displays },
+			move: func(pid uint32, target string, borderless bool) (bool, error) {
+				moves++
+				want := displays[len(displays)-1].Name
+				if pid != 123 || target != want || !borderless {
+					t.Fatalf("start move(%d, %q, %t)", pid, target, borderless)
+				}
+				if moves == 1 {
+					return false, host.ErrDisplayWindowNotFound
+				}
+				return true, nil
+			},
+		}},
+	}
 	ticks := make(chan time.Time, 4)
 	for range cap(ticks) {
 		ticks <- time.Time{}
@@ -377,8 +379,8 @@ func TestPositionVMDisplayOnStart(t *testing.T) {
 			return 0, nil
 		}
 	})
-	if probes != 3 || moves != 2 || !strings.Contains(strings.Join(a.recentLogs, "\n"), "Moved VM window") {
-		t.Fatalf("start: %d probes, %d moves, logs %v", probes, moves, a.recentLogs)
+	if probes != 3 || moves != 2 || !strings.Contains(strings.Join(a.obs.recentLogs, "\n"), "Moved VM window") {
+		t.Fatalf("start: %d probes, %d moves, logs %v", probes, moves, a.obs.recentLogs)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -395,7 +397,7 @@ func TestPositionVMDisplayOnStart(t *testing.T) {
 	if moves != 3 || vmstart.ReadVMDisplay(vm.Directory).TargetDisplay != "DISPLAY2" {
 		t.Fatalf("expected a primary-display move with the saved target retained, got %d moves", moves)
 	}
-	if logs := strings.Join(a.recentLogs, "\n"); !strings.Contains(logs, "Using the primary display") {
+	if logs := strings.Join(a.obs.recentLogs, "\n"); !strings.Contains(logs, "Using the primary display") {
 		t.Fatalf("fallback log missing: %s", logs)
 	}
 }

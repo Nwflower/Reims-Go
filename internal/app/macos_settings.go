@@ -136,11 +136,9 @@ func (a *App) ApplyVMSettings(opts reims.SetOpts) (err error) {
 	var outcome macosdriver.SettingsOutcome
 	ctx := macosdriver.WithSettingsOutcome(context.Background(), &outcome)
 	w := vmstart.LineWriter(func(line string) { a.emitVMLog(opts.Name, line) })
-	a.mu.Lock()
-	svc := a.lifecycleSvc
-	a.mu.Unlock()
-	if svc == nil {
-		return errors.New("driver lifecycle is not initialized")
+	svc, err := a.requireLifecycleService()
+	if err != nil {
+		return err
 	}
 	raw, merr := json.Marshal(opts)
 	if merr != nil {
@@ -156,13 +154,13 @@ func (a *App) ApplyVMSettings(opts reims.SetOpts) (err error) {
 	}
 	key := vmKey(opts.Name)
 	a.mu.Lock()
-	_, aspectLockStarting := a.aspectLockStarting[key]
+	_, aspectLockStarting := a.display.aspectLockStarting[key]
 	nativeAspectLock := false
 	// A settings save can complete after the VM starts and before the driver
 	// returns its launch result. Use that result to settle the pending change.
 	if outcome.Valid && outcome.Running && outcome.Before.LockAspectRatio != outcome.After.LockAspectRatio {
 		if aspectLockStarting {
-			a.aspectLockStarting[key] = &outcome.After.LockAspectRatio
+			a.display.aspectLockStarting[key] = &outcome.After.LockAspectRatio
 		} else {
 			nativeAspectLock = a.nativeAspectLockedLocked(key, cur.Directory, "running", 0, time.Now())
 		}
@@ -172,12 +170,9 @@ func (a *App) ApplyVMSettings(opts reims.SetOpts) (err error) {
 	clientSnapActive := activeAspectLocks[key]
 	a.mu.Lock()
 	if diffs := pendingVMSettingsChanges(outcome, opts, nativeAspectLock, aspectLockStarting, clientSnapActive); len(diffs) > 0 {
-		a.pendingChanges[key] = mergePendingChanges(a.pendingChanges[key], diffs)
-		if len(a.pendingChanges[key]) == 0 {
-			delete(a.pendingChanges, key)
-		}
+		a.vm.setPendingChanges(key, mergePendingChanges(a.vm.pendingChanges[key], diffs))
 	}
-	pendingCount := len(a.pendingChanges[key])
+	pendingCount := len(a.vm.pendingChanges[key])
 	a.mu.Unlock()
 	a.wakePoll()
 	a.recordVMSettingsApplied(key, opts.Name, pendingCount)
@@ -318,7 +313,7 @@ func (a *App) GetVMNetworkSettings(name string) (result VMNetworkSettings, err e
 		return result, err
 	}
 	a.mu.Lock()
-	transition := a.transitions[vmKey(name)]
+	transition := a.vm.transitions[vmKey(name)]
 	a.mu.Unlock()
 	result.Running = networkVMRunning(reims.VMListItem{}, d, transition)
 	for _, item := range list {
@@ -399,7 +394,7 @@ func (a *App) applyVMNetwork(parent context.Context, name, mode, uplink string) 
 		return VMNetworkSettings{}, err
 	}
 	a.mu.Lock()
-	transition := a.transitions[vmKey(name)]
+	transition := a.vm.transitions[vmKey(name)]
 	a.mu.Unlock()
 	running := networkVMRunning(reims.VMListItem{}, d, transition)
 	for _, item := range list {

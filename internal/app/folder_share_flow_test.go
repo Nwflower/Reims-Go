@@ -14,9 +14,9 @@ import (
 	"testing"
 
 	"github.com/Nwflower/reims-go/internal/config"
-	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/macos/reims"
 )
 
 func folderTestDir(t *testing.T, parts ...string) string {
@@ -49,7 +49,7 @@ func TestSharedFolderChangesAndVolumeDrift(t *testing.T) {
 	srv := guesttools.NewTransportServer(nil)
 	t.Cleanup(func() { srv.Close(context.Background()) })
 	a := &App{cfg: &config.Config{DataRoot: root}, guestTools: srv}
-	a.resolveFolderVolume = func(path string) (host.DirectoryVolume, error) {
+	a.net.resolveFolderVolume = func(path string) (host.DirectoryVolume, error) {
 		if path == work {
 			return host.DirectoryVolume{CanonicalPath: canonical, VolumeGUID: guid, FixedInternal: true}, nil
 		}
@@ -153,7 +153,7 @@ func TestSharedFolderChangesAndVolumeDrift(t *testing.T) {
 	if got := change("", "add", work).Folders[1]; got.ID == info.ID {
 		t.Fatalf("recreating a share reused its ID: %q", got.ID)
 	}
-	for _, line := range a.recentLogs {
+	for _, line := range a.obs.recentLogs {
 		if strings.Contains(strings.ToLower(line), strings.ToLower(work)) ||
 			strings.Contains(strings.ToLower(line), strings.ToLower(second)) {
 			t.Fatalf("host path in log: %s", line)
@@ -205,7 +205,7 @@ func TestSharedFolderPathPolicy(t *testing.T) {
 		t.Fatalf("allowed a volume mounted at a directory: %q", issue)
 	}
 	shared := folderTestDir(t, base, "shared")
-	a.resolveFolderVolume = func(path string) (host.DirectoryVolume, error) {
+	a.net.resolveFolderVolume = func(path string) (host.DirectoryVolume, error) {
 		return host.DirectoryVolume{CanonicalPath: path, VolumeGUID: "id", FixedInternal: true}, nil
 	}
 	for _, path := range []string{shared, strings.ToUpper(filepath.Join(shared, "child")), filepath.Dir(shared)} {
@@ -228,7 +228,7 @@ func TestSharedFolderConcurrentSaveAndRefresh(t *testing.T) {
 	srv := guesttools.NewTransportServer(nil)
 	t.Cleanup(func() { srv.Close(context.Background()) })
 	a := &App{cfg: &config.Config{DataRoot: root}, guestTools: srv}
-	a.resolveFolderVolume = func(path string) (host.DirectoryVolume, error) {
+	a.net.resolveFolderVolume = func(path string) (host.DirectoryVolume, error) {
 		return host.DirectoryVolume{CanonicalPath: path, VolumeGUID: "id", FixedInternal: true}, nil
 	}
 	const n = 8
@@ -358,7 +358,7 @@ func TestDeletedVMConfigCannotBeSavedOrRegistered(t *testing.T) {
 				t.Fatal(err)
 			}
 			share := folderTestDir(t, root, "work")
-			a.resolveFolderVolume = func(path string) (host.DirectoryVolume, error) {
+			a.net.resolveFolderVolume = func(path string) (host.DirectoryVolume, error) {
 				return host.DirectoryVolume{CanonicalPath: path, VolumeGUID: "id", FixedInternal: true}, nil
 			}
 
@@ -420,8 +420,8 @@ func TestDeleteBrokenVMUnregistersGuestTools(t *testing.T) {
 			}
 			const name, token = "broken", "broken-token"
 			a := &App{
-				cfg:         &config.Config{DataRoot: root},
-				transitions: map[string]string{name: "stopping"},
+				cfg: &config.Config{DataRoot: root},
+				vm:  vmInventoryController{transitions: map[string]string{name: "stopping"}},
 			}
 			srv, port, err := a.ensureGuestToolsBridge()
 			if err != nil {

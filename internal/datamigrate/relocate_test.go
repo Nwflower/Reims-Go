@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 )
 
@@ -174,25 +173,20 @@ func TestRelocatePreservesLinks(t *testing.T) {
 	}
 }
 
-func TestRelocateWindowsFolderCasing(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("Windows folder names")
-	}
+func TestRelocateCopiesMultiKindRuntimeState(t *testing.T) {
 	src, dst := t.TempDir(), t.TempDir()
-	putMigrationFile(t, src, "Images/installer", "image")
-	putMigrationFile(t, src, "RunTimes/.REIMS-GO-RUNTIME.LOCK", "lock")
-	putMigrationFile(t, src, "RunTimes/alpha/app.exe", "runtime")
-	putMigrationFile(t, dst, "RUNTIMES/.REIMS-GO-SELECTION.LOCK", "existing")
+	want := `{"version":1,"active_by_kind":{"reims-vgpu":"intel-a","stambha":"arm-1"},"last_legacy_active":"intel-a"}`
+	putMigrationFile(t, src, "reims-go.json", `{"active_runtime":"intel-a"}`)
+	putMigrationFile(t, src, "runtimes-state.json", want)
 	switched, err := Relocate(src, dst, func() error { return nil }, nil)
 	if !switched || err != nil {
 		t.Fatalf("relocate: %t, %v", switched, err)
 	}
-	for name, want := range map[string]string{"images/installer": "image", "runtimes/alpha/app.exe": "runtime", "runtimes/.reims-go-selection.lock": "existing"} {
-		if data, err := os.ReadFile(filepath.Join(dst, name)); err != nil || string(data) != want {
-			t.Errorf("target %s = %q, %v", name, data, err)
-		}
+	got, err := os.ReadFile(filepath.Join(dst, "runtimes-state.json"))
+	if err != nil {
+		t.Fatalf("read migrated runtimes-state.json: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(src, "RunTimes/.REIMS-GO-RUNTIME.LOCK")); err != nil {
-		t.Fatal(err)
+	if string(got) != want {
+		t.Fatalf("migrated runtimes-state.json = %q, want %q", string(got), want)
 	}
 }

@@ -1,0 +1,441 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/lifecycle"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
+)
+
+func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) error {
+	if len(args) == 0 {
+		return fmt.Errorf("usage: reims-go vm <list|create|import|set|start|watch-install|stop|suspend|resume|discard-suspend|delete|eject|type|resize|compact|provision|autoinstall>")
+	}
+	ctx := context.Background()
+
+	switch args[0] {
+	case "provision":
+		return cmdVMMacOSProvision(ctx, cfg, loc, args[1:])
+	case "autoinstall":
+		return cmdVMAutoInstall(cfg, loc, args[1:])
+	case "list":
+		svc, closeService, err := openCLILifecycle(cfg)
+		if err != nil {
+			return err
+		}
+		defer closeService()
+		vms, err := svc.List(ctx)
+		if len(vms) == 0 {
+			if err != nil {
+				return err
+			}
+			fmt.Println(i18n.T(loc, "vm.empty"))
+			return nil
+		}
+		return errors.Join(printJSON(vms), err)
+	case "create":
+		return vmCreate(ctx, cfg, loc, args[1:], viaWindow)
+	case "import":
+		return vmImport(cfg, args[1:])
+	case "set":
+		return vmSet(ctx, cfg, args[1:])
+	case "start":
+		driverID, name, wait, err := parseVMStartArgs(args)
+		if err != nil {
+			return err
+		}
+		return startVMWithWait(ctx, cfg, driverID, name, viaWindow, wait)
+	case "watch-install":
+		driverID, name, err := parseVMTarget(args)
+		if err != nil {
+			return err
+		}
+		return watchInstallVM(ctx, cfg, driverID, name)
+	case "stop":
+		fs := flag.NewFlagSet("vm stop", flag.ContinueOnError)
+		driverID := fs.String("driver", "", "Owning driver ID when VM names are ambiguous")
+		force := fs.Bool("force", false, "Force stop without waiting for guest shutdown")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 1 {
+			return errors.New("usage: reims-go vm stop [--driver <id>] [--force] <name>")
+		}
+		return stopVM(ctx, cfg, *driverID, fs.Arg(0), *force)
+	case "suspend":
+		driverID, name, err := parseVMTarget(args)
+		if err != nil {
+			return err
+		}
+		return suspendVM(ctx, cfg, driverID, name)
+	case "resume":
+		driverID, name, err := parseVMTarget(args)
+		if err != nil {
+			return err
+		}
+		return resumeVM(ctx, cfg, driverID, name, viaWindow)
+	case "discard-suspend":
+		driverID, name, err := parseVMTarget(args)
+		if err != nil {
+			return err
+		}
+		return discardSuspendVM(ctx, cfg, driverID, name)
+	case "delete":
+		fs := flag.NewFlagSet("vm delete", flag.ContinueOnError)
+		driverID := fs.String("driver", "", "Owning driver ID when VM names are ambiguous")
+		keepFiles := fs.Bool("keep-files", false, "Delete registration but keep VM files")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() < 1 {
+			return fmt.Errorf("usage: reims-go vm delete [--driver <id>] [--keep-files] <name>")
+		}
+		return deleteVM(ctx, cfg, *driverID, fs.Arg(0), *keepFiles)
+	case "eject":
+		driverID, name, err := parseVMTarget(args)
+		if err != nil {
+			return err
+		}
+		return actionVM(ctx, cfg, driverID, name, "eject", nil)
+	case "type":
+		return typeMacOSVM(ctx, cfg, loc, args)
+	case "resize":
+		fs := flag.NewFlagSet("vm resize", flag.ContinueOnError)
+		driverID := fs.String("driver", "", "Owning driver ID when VM names are ambiguous")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() < 2 {
+			return fmt.Errorf("usage: reims-go vm resize [--driver <id>] <name> <size>  (e.g. 256G or +64G)")
+		}
+		res, err := resizeVM(ctx, cfg, *driverID, fs.Arg(0), fs.Arg(1))
+		if err != nil {
+			return err
+		}
+		fmt.Println(i18n.T(loc, "vm.resize.done", fs.Arg(0), float64(res.OldVirtualBytes)/float64(1<<30), float64(res.NewVirtualBytes)/float64(1<<30), res.GuestExpandCmd))
+		return nil
+	case "compact":
+		driverID, name, err := parseVMTarget(args)
+		if err != nil {
+			return err
+		}
+		res, err := compactVM(ctx, cfg, driverID, name)
+		if err != nil {
+			return err
+		}
+		fmt.Println(i18n.T(loc, "vm.compact.done", name, float64(res.BeforeBytes)/float64(1<<30), float64(res.AfterBytes)/float64(1<<30), float64(res.ReclaimedBytes)/float64(1<<30)))
+		return nil
+	default:
+		return fmt.Errorf("unknown vm subcommand %q", strings.Join(args, " "))
+	}
+}
+
+// parseVMTarget parses "<subcommand> [--driver <id>] <name>".
+func parseVMTarget(args []string) (driverID, name string, err error) {
+	fs := flag.NewFlagSet("vm "+args[0], flag.ContinueOnError)
+	fs.StringVar(&driverID, "driver", "", "Owning driver ID when VM names are ambiguous")
+	if err := fs.Parse(args[1:]); err != nil {
+		return "", "", err
+	}
+	if fs.NArg() < 1 {
+		return "", "", fmt.Errorf("usage: reims-go vm %s [--driver <id>] <name>", args[0])
+	}
+	return driverID, fs.Arg(0), nil
+}
+
+// parseVMStartArgs parses "start [--driver <id>] [--wait] <name>".
+func parseVMStartArgs(args []string) (driverID, name string, wait bool, err error) {
+	fs := flag.NewFlagSet("vm start", flag.ContinueOnError)
+	fs.StringVar(&driverID, "driver", "", "Owning driver ID when VM names are ambiguous")
+	fs.BoolVar(&wait, "wait", false, "Wait until installation and automatic restarts open the first VM window")
+	if err := fs.Parse(args[1:]); err != nil {
+		return "", "", false, err
+	}
+	if fs.NArg() < 1 {
+		return "", "", false, fmt.Errorf("usage: reims-go vm start [--driver <id>] [--wait] <name>")
+	}
+	return driverID, fs.Arg(0), wait, nil
+}
+
+func vmCreate(ctx context.Context, cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) error {
+	fs := flag.NewFlagSet("vm create", flag.ContinueOnError)
+	driverID := fs.String("driver", defaultCreateDriver(), "Guest VM driver ID")
+	ipsw := fs.String("ipsw", "", "Local Apple macOS restore image (Apple Virtualization only)")
+	dir := fs.String("dir", "", "Custom VM directory")
+	cpus := fs.Int("cpus", 8, "vCPU count")
+	mem := fs.String("memory", "16G", "RAM size (e.g. 8G, 16G)")
+	diskSize := fs.String("disk-size", "128G", "New disk size (e.g. 128G)")
+	disk := fs.String("disk", "", "Existing disk image or Windows raw partition path")
+	gpu := fs.String("gpu", "auto", "GPU selector or Vulkan ICD JSON path")
+	start := fs.Bool("start", false, "Start VM immediately after creation")
+	var extraOpts optFlagList
+	fs.Var(&extraOpts, "opt", "Driver-specific option as key=value (repeatable)")
+	macFlags := registerMacOSCreateFlags(fs, loc)
+	wait := fs.Bool("wait", false, "With --start, wait until installation and automatic restarts open the first VM window")
+	restoreIPSW := fs.String("restore-ipsw", "", "Create a Stambha VM by preparing an ARM macOS IPSW")
+	developmentRestore := fs.Bool("development-restore", false, "Use experimental Stambha IPSW development restore (no Apple FDR provisioning)")
+	stambhaFlags := registerStambhaVMFlags(fs, disk)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: reims-go vm create [flags] <name>")
+	}
+	if *wait && !*start {
+		return fmt.Errorf("--wait requires --start")
+	}
+	name := fs.Arg(0)
+	stambhaOpts := collectStambhaVMFlags(fs, stambhaFlags)
+	if strings.TrimSpace(*restoreIPSW) != "" {
+		stambhaOpts["restore_ipsw"] = *restoreIPSW
+	}
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "development-restore" {
+			stambhaOpts["development_restore"] = *developmentRestore
+		}
+	})
+	if len(stambhaOpts) > 0 && *driverID != driver.BuiltinStambhaDriverID {
+		return fmt.Errorf("Stambha VM flags require --driver %s", driver.BuiltinStambhaDriverID)
+	}
+	if *developmentRestore && strings.TrimSpace(*restoreIPSW) == "" {
+		return fmt.Errorf("--development-restore requires --restore-ipsw")
+	}
+	if *ipsw != "" && !isAppleCreateDriver(*driverID) {
+		return fmt.Errorf("--ipsw is only supported by the Apple Virtualization driver")
+	}
+	if isAppleCreateDriver(*driverID) {
+		if len(extraOpts.entries) > 0 {
+			return fmt.Errorf("--opt is not supported by the %s driver; use its dedicated flags instead", *driverID)
+		}
+		return createAppleVM(ctx, cfg, *driverID, name, *dir, *ipsw, *cpus, *mem, *diskSize, *start, fs)
+	}
+	// Route non-reims guest drivers through the plugin Driver Router (§5.3, §10).
+	if strings.TrimSpace(*driverID) != "" && *driverID != driver.BuiltinReimsMacOSDriverID {
+		mgr, router, err := openCLIPluginManager(cfg, false)
+		if err != nil {
+			return err
+		}
+		closed := false
+		closeMgr := func() {
+			if !closed {
+				closed = true
+				mgr.Close()
+			}
+		}
+		defer closeMgr()
+		drv, err := router.DriverByID(*driverID)
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(*macFlags.defaults) != "" {
+			return fmt.Errorf("--defaults is only supported by the %s driver", driver.BuiltinReimsMacOSDriverID)
+		}
+		if strings.TrimSpace(*macFlags.diskMode) != "" || strings.TrimSpace(*macFlags.diskCache) != "" {
+			return fmt.Errorf("--disk-mode and --disk-cache are only supported by the %s driver", driver.BuiltinReimsMacOSDriverID)
+		}
+		if drv.ID() != driver.BuiltinStambhaDriverID && strings.TrimSpace(*disk) != "" {
+			return fmt.Errorf("--disk is not supported by the %s driver", drv.ID())
+		}
+		req := driver.CreateRequest{
+			DriverID: drv.ID(),
+			Name:     name,
+			Dir:      *dir,
+			Options: map[string]any{
+				"cpus":      *cpus,
+				"memory":    *mem,
+				"disk_size": *diskSize,
+			},
+		}
+		if drv.ID() == driver.BuiltinStambhaDriverID {
+			delete(req.Options, "disk_size")
+			req.Options["gpu"] = *gpu
+			req.Options["raw_disk"] = *disk
+			for key, value := range stambhaOpts {
+				req.Options[key] = value
+			}
+		}
+		explicitTop := map[string]bool{}
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "cpus":
+				explicitTop["cpus"] = true
+			case "memory":
+				explicitTop["memory"] = true
+			case "disk-size":
+				explicitTop["disk_size"] = true
+			case "gpu":
+				explicitTop["gpu"] = true
+			case "disk", "raw-disk":
+				explicitTop["raw_disk"] = true
+			default:
+				if sf, ok := stambhaFlags[f.Name]; ok {
+					explicitTop[sf.option] = true
+				}
+			}
+		})
+		if err := mergeOptFlags(req.Options, explicitTop, &extraOpts); err != nil {
+			return err
+		}
+		_, supervised := drv.(driver.InstallSupervisor)
+		var lc *lifecycle.Service
+		if *start && !supervised {
+			lc = lifecycle.New(mgr.Registry(), router, nil)
+		}
+		_, err = vmsvc.CreateWithDriver(ctx, mgr.Registry(), router, lc, req, vmsvc.CreateOptions{
+			Stdout: os.Stdout,
+			Stderr: os.Stderr,
+			Start:  *start && !supervised,
+		})
+		if err == nil && *start && supervised {
+			id := drv.ID()
+			closeMgr()
+			return startVMWithWait(ctx, cfg, id, name, viaWindow, *wait)
+		}
+		return err
+	}
+	if len(extraOpts.entries) > 0 {
+		return fmt.Errorf("--opt is not supported by the %s driver; use its dedicated flags instead", driver.BuiltinReimsMacOSDriverID)
+	}
+	return createMacOSVM(ctx, cfg, loc, macFlags.options(fs, name, *dir, *cpus, *mem, *diskSize, *disk, *gpu), *start, *wait, viaWindow)
+}
+
+func vmSet(ctx context.Context, cfg *config.Config, args []string) error {
+	fs := flag.NewFlagSet("vm set", flag.ContinueOnError)
+	driverID := fs.String("driver", "", "Owning driver ID when VM names are ambiguous")
+	cpus := fs.Int("cpus", 0, "vCPU count")
+	mem := fs.String("memory", "", "RAM size")
+	diskCache := fs.String("disk-cache", "", "Disk I/O cache mode (default, writeback, none, unsafe)")
+	gpu := fs.String("gpu", "", "GPU selector or Vulkan ICD JSON")
+	res := fs.String("resolution", "", "Window resolution WIDTHxHEIGHT")
+	audioBackend := fs.String("audio-backend", "", "Audio backend (auto, dsound, none, wav)")
+	guestLang := fs.String("guest-lang", "", "macOS boot/recovery language prev-lang:kbd")
+	nestedVirt := fs.Bool("nested-virt", false, "Enable nested virtualization on the next cold start (macOS only)")
+	var extraOpts optFlagList
+	fs.Var(&extraOpts, "opt", "Driver-specific option as key=value (repeatable)")
+	stambhaFlags := registerStambhaVMFlags(fs, nil)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: reims-go vm set [--driver <id>] [flags] <name>")
+	}
+	changes := collectStambhaVMFlags(fs, stambhaFlags)
+	if len(changes) > 0 && *driverID != driver.BuiltinStambhaDriverID {
+		return fmt.Errorf("Stambha VM flags require --driver %s", driver.BuiltinStambhaDriverID)
+	}
+	if *cpus != 0 {
+		changes["cpus"] = *cpus
+	}
+	if *mem != "" {
+		changes["memory"] = *mem
+	}
+	if *diskCache != "" {
+		changes["disk_cache"] = *diskCache
+	}
+	if *gpu != "" {
+		changes["gpu"] = *gpu
+	}
+	if *res != "" {
+		changes["resolution"] = *res
+	}
+	if *audioBackend != "" {
+		changes["audio_backend"] = *audioBackend
+	}
+	if *guestLang != "" {
+		changes["guest_lang"] = *guestLang
+	}
+	explicitTop := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "cpus":
+			explicitTop["cpus"] = true
+		case "memory":
+			explicitTop["memory"] = true
+		case "disk-cache":
+			explicitTop["disk_cache"] = true
+		case "gpu":
+			explicitTop["gpu"] = true
+		case "resolution":
+			explicitTop["resolution"] = true
+		case "audio-backend":
+			explicitTop["audio_backend"] = true
+		case "guest-lang":
+			explicitTop["guest_lang"] = true
+		case "nested-virt":
+			changes["nested_virt"] = *nestedVirt
+			explicitTop["nested_virt"] = true
+		default:
+			if sf, ok := stambhaFlags[f.Name]; ok {
+				explicitTop[sf.option] = true
+			}
+		}
+	})
+	if len(extraOpts.entries) > 0 && strings.TrimSpace(*driverID) != "" && !driverSupportsOptFlag(*driverID) {
+		return fmt.Errorf("--opt is not supported by the %s driver; use its dedicated flags instead", driver.CanonicalDriverID(strings.TrimSpace(*driverID)))
+	}
+	if err := mergeOptFlags(changes, explicitTop, &extraOpts); err != nil {
+		return err
+	}
+	return setVM(ctx, cfg, *driverID, fs.Arg(0), changes, len(extraOpts.entries) > 0)
+}
+
+func driverSupportsOptFlag(driverID string) bool {
+	canon := driver.CanonicalDriverID(strings.TrimSpace(driverID))
+	return canon != driver.BuiltinReimsMacOSDriverID && !isAppleCreateDriver(canon)
+}
+
+type stambhaVMFlag struct {
+	option string
+	value  func() any
+}
+
+// Keep create and set symmetric; an explicitly empty uplink returns to NAT.
+func registerStambhaVMFlags(fs *flag.FlagSet, disk *string) map[string]stambhaVMFlag {
+	uplink := fs.String("bridge-uplink", "", "ARM IPSW VM: Npcap adapter GUID (empty for NAT)")
+	boot := fs.String("boot-volume", "", "Stambha boot folder containing EFI/stela/stela.cfg")
+	usb := fs.String("usb-image", "", "Stambha RAW boot image")
+	bus := fs.String("media-bus", "", "Stambha RAW boot image bus (usb or nvme)")
+	sharedDisk := disk != nil
+	if !sharedDisk {
+		disk = fs.String("disk", "", "Stambha writable RAW or QCOW2 virtual disk")
+	}
+	fs.StringVar(disk, "raw-disk", "", "Alias for --disk")
+	accelerator := fs.String("accelerator", "", "Stambha accelerator (whpx or tcg)")
+	hosted := fs.Bool("hosted-gpu", true, "Use Reims vGPU for a Stambha VM")
+	headless := fs.Bool("headless", false, "Run Stambha without a display window")
+	args := fs.String("stela-args", "", "Additional Stambha options for a boot folder")
+	flags := map[string]stambhaVMFlag{
+		"bridge-uplink": {"bridge_uplink", func() any { return *uplink }},
+		"boot-volume":   {"boot_volume", func() any { return *boot }},
+		"usb-image":     {"usb_image", func() any { return *usb }},
+		"media-bus":     {"media_bus", func() any { return *bus }},
+		"disk":          {"raw_disk", func() any { return *disk }},
+		"raw-disk":      {"raw_disk", func() any { return *disk }},
+		"accelerator":   {"accelerator", func() any { return *accelerator }},
+		"hosted-gpu":    {"hosted_gpu", func() any { return *hosted }},
+		"headless":      {"display", func() any { return !*headless }},
+		"stela-args":    {"stela_args", func() any { return *args }},
+	}
+	if sharedDisk {
+		delete(flags, "disk")
+	}
+	return flags
+}
+
+func collectStambhaVMFlags(fs *flag.FlagSet, declared map[string]stambhaVMFlag) map[string]any {
+	options := make(map[string]any)
+	fs.Visit(func(f *flag.Flag) {
+		if spec, ok := declared[f.Name]; ok {
+			options[spec.option] = spec.value()
+		}
+	})
+	return options
+}

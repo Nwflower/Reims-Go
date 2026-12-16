@@ -26,21 +26,16 @@ type remoteTextItem struct {
 	text  string
 }
 
-// typing holds the VMs being typed into: QMP's socket serves one client, and
+// typingState holds the VMs being typed into: QMP's socket serves one client, and
 // two jobs at once would interleave their keys. Remote IME phrases use a
 // per-VM FIFO queue so rapid continuous typing never drops characters while a
-// previous paste is settling.
-var typing = struct {
+// previous paste is settling. Zero-value safe (maps are lazily initialized).
+type typingState struct {
 	mu           sync.Mutex
 	busy         map[string]bool
 	lastHintAt   map[string]time.Time
 	remoteQueues map[string]chan remoteTextItem
 	closing      map[string]bool
-}{
-	busy:         map[string]bool{},
-	lastHintAt:   map[string]time.Time{},
-	remoteQueues: map[string]chan remoteTextItem{},
-	closing:      map[string]bool{},
 }
 
 // ErrNotTypeable is what the UI matches to show its own message.
@@ -98,17 +93,20 @@ func (a *App) injectTextIntoVMForDriver(driverID, name, knownDir, text string, f
 	}
 	isMacOS := canonicalID == driver.BuiltinReimsMacOSDriverID
 	key := vmKeyForDriver(driverID, name)
-	typing.mu.Lock()
-	if typing.busy[key] {
-		typing.mu.Unlock()
+	a.vm.typing.mu.Lock()
+	if a.vm.typing.busy[key] {
+		a.vm.typing.mu.Unlock()
 		return 0, fmt.Errorf("%s is already being typed into", name)
 	}
-	typing.busy[key] = true
-	typing.mu.Unlock()
+	if a.vm.typing.busy == nil {
+		a.vm.typing.busy = make(map[string]bool)
+	}
+	a.vm.typing.busy[key] = true
+	a.vm.typing.mu.Unlock()
 	defer func() {
-		typing.mu.Lock()
-		delete(typing.busy, key)
-		typing.mu.Unlock()
+		a.vm.typing.mu.Lock()
+		delete(a.vm.typing.busy, key)
+		a.vm.typing.mu.Unlock()
 	}()
 
 	ctx := a.baseCtx()
@@ -203,13 +201,16 @@ func (a *App) injectTextIntoVMForDriver(driverID, name, knownDir, text string, f
 	var ue *qmp.UntypeableError
 	if errors.As(err, &ue) {
 		if fromRemoteIME {
-			typing.mu.Lock()
-			last := typing.lastHintAt[key]
+			a.vm.typing.mu.Lock()
+			last := a.vm.typing.lastHintAt[key]
 			shouldLog := time.Since(last) > 15*time.Second
 			if shouldLog {
-				typing.lastHintAt[key] = time.Now()
+				if a.vm.typing.lastHintAt == nil {
+					a.vm.typing.lastHintAt = make(map[string]time.Time)
+				}
+				a.vm.typing.lastHintAt[key] = time.Now()
 			}
-			typing.mu.Unlock()
+			a.vm.typing.mu.Unlock()
 			if shouldLog && !suppressLogs {
 				a.emitVMLogForDriver(canonicalID, name, "Remote IME Unicode text received, but Guest Tools is not connected in macOS yet (install Guest Tools to enable Chinese/Unicode remote input).")
 			}
@@ -241,15 +242,18 @@ func (a *App) injectRemoteTextRef(key, vmName, vmDir, text string) {
 	if vmName == "" || text == "" {
 		return
 	}
-	typing.mu.Lock()
-	ch, ok := typing.remoteQueues[key]
+	a.vm.typing.mu.Lock()
+	ch, ok := a.vm.typing.remoteQueues[key]
 	if !ok {
 		ch = make(chan remoteTextItem, 32)
-		typing.remoteQueues[key] = ch
+		if a.vm.typing.remoteQueues == nil {
+			a.vm.typing.remoteQueues = make(map[string]chan remoteTextItem)
+		}
+		a.vm.typing.remoteQueues[key] = ch
 		go a.runRemoteTextQueue(key, vmName, ch)
 	}
-	if typing.closing[key] {
-		typing.mu.Unlock()
+	if a.vm.typing.closing[key] {
+		a.vm.typing.mu.Unlock()
 		return
 	}
 	// releaseVMTyping closes ch under this lock. Keep the nonblocking send
@@ -258,39 +262,42 @@ func (a *App) injectRemoteTextRef(key, vmName, vmDir, text string) {
 	case ch <- remoteTextItem{vmDir: vmDir, text: text}:
 	default:
 	}
-	typing.mu.Unlock()
+	a.vm.typing.mu.Unlock()
 }
 
-func releaseVMTyping(vmName string) { releaseVMTypingForDriver("", vmName) }
+func (a *App) releaseVMTyping(vmName string) { a.releaseVMTypingForDriver("", vmName) }
 
-func releaseVMTypingForDriver(driverID, vmName string) {
-	typing.mu.Lock()
+func (a *App) releaseVMTypingForDriver(driverID, vmName string) {
+	a.vm.typing.mu.Lock()
 	names := []string{vmKeyForDriver(driverID, vmName)}
 	if vmName == "" {
-		names = make([]string, 0, len(typing.remoteQueues))
-		for name := range typing.remoteQueues {
+		names = make([]string, 0, len(a.vm.typing.remoteQueues))
+		for name := range a.vm.typing.remoteQueues {
 			names = append(names, name)
 		}
 	}
 	for _, name := range names {
-		ch := typing.remoteQueues[name]
+		ch := a.vm.typing.remoteQueues[name]
 		if ch == nil {
-			delete(typing.lastHintAt, name)
-		} else if !typing.closing[name] {
-			typing.closing[name] = true
+			delete(a.vm.typing.lastHintAt, name)
+		} else if !a.vm.typing.closing[name] {
+			if a.vm.typing.closing == nil {
+				a.vm.typing.closing = make(map[string]bool)
+			}
+			a.vm.typing.closing[name] = true
 			close(ch)
 		}
 	}
-	typing.mu.Unlock()
+	a.vm.typing.mu.Unlock()
 }
 
 func (a *App) runRemoteTextQueue(key, vmName string, ch <-chan remoteTextItem) {
 	defer func() {
-		typing.mu.Lock()
-		delete(typing.remoteQueues, key)
-		delete(typing.lastHintAt, key)
-		delete(typing.closing, key)
-		typing.mu.Unlock()
+		a.vm.typing.mu.Lock()
+		delete(a.vm.typing.remoteQueues, key)
+		delete(a.vm.typing.lastHintAt, key)
+		delete(a.vm.typing.closing, key)
+		a.vm.typing.mu.Unlock()
 	}()
 	for item := range ch {
 		dir := item.vmDir

@@ -10,6 +10,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
 )
 
 // pollVMs refreshes the VM list every pollBusy while a VM is starting or
@@ -60,7 +61,7 @@ func (a *App) pollVMs(ctx context.Context) {
 		}
 		a.mu.Lock()
 		next := pollSteady
-		if len(a.transitions) > 0 {
+		if len(a.vm.transitions) > 0 {
 			next = pollBusy
 		}
 		a.mu.Unlock()
@@ -103,11 +104,16 @@ func (p *vmPoller) tick(ctx context.Context) {
 
 	a.observeNativeAspectLocks(vms, sampledAt)
 	change := a.recordVMList(vms)
+	for _, vm := range vms {
+		if vm.RunningPID() > 0 {
+			a.ensureInstallSupervisor(driver.VMInfo{DriverID: vm.DriverID, Name: vm.Name, Directory: vm.Dir, State: vm.State, PID: vm.PID})
+		}
+	}
 	a.mu.Lock()
 	loc := a.cfg.Locale
 	autoPin := a.cfg.AutoPinPCores
-	tm := a.trayMgr
-	ib := a.imeBridge
+	tm := a.shell.trayMgr
+	ib := a.shell.imeBridge
 	gt := a.guestTools
 	a.mu.Unlock()
 
@@ -157,12 +163,12 @@ func (p *vmPoller) tick(ctx context.Context) {
 func (a *App) recordVMListError(vms []driver.VMListItem, err error) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	changed := a.lastVMListErr == nil || a.lastVMListErr.Error() != err.Error()
-	a.lastVMListErr = err
-	if a.lastVMsAt.IsZero() && a.lastVMs == nil {
-		a.lastVMs = vms
+	changed := a.vm.lastVMListErr == nil || a.vm.lastVMListErr.Error() != err.Error()
+	a.vm.lastVMListErr = err
+	if a.vm.lastVMsAt.IsZero() && a.vm.lastVMs == nil {
+		a.vm.lastVMs = vms
 	}
-	a.lastVMsAt = time.Now()
+	a.vm.lastVMsAt = time.Now()
 	return changed
 }
 
@@ -178,19 +184,19 @@ type vmListChange struct {
 func (a *App) recordVMList(vms []driver.VMListItem) vmListChange {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	change := vmListChange{removed: make(map[string]struct{}), recovered: a.lastVMListErr != nil}
+	change := vmListChange{removed: make(map[string]struct{}), recovered: a.vm.lastVMListErr != nil}
 	live := make(map[string]driver.VMListItem, len(vms))
 	var sig strings.Builder
 	for _, vm := range vms {
 		key := vmKeyForDriver(vm.DriverID, vm.Name)
 		live[key] = vm
-		if transitionDone(a.transitions[key], vm.State) {
-			delete(a.transitions, key)
+		if transitionDone(a.vm.transitions[key], vm.State) {
+			delete(a.vm.transitions, key)
 			if vm.State == "stopped" {
-				delete(a.pendingChanges, key)
+				delete(a.vm.pendingChanges, key)
 			}
 		}
-		fmt.Fprintf(&sig, "%s:%s:%s:%s:%s:%s;", key, vm.State, a.transitions[key], vm.Phase, readyToken(vm.Ready), endpointSignature(vm.Endpoints))
+		fmt.Fprintf(&sig, "%s:%s:%s:%s:%s:%s;", key, vm.State, a.vm.transitions[key], vm.Phase, readyToken(vm.Ready), endpointSignature(vm.Endpoints))
 	}
 	change.signature = sig.String()
 
@@ -202,23 +208,29 @@ func (a *App) recordVMList(vms []driver.VMListItem) vmListChange {
 		change.removed[key] = struct{}{}
 		return true
 	}
-	for key := range a.rebootWatchers {
+	for key := range a.vm.installSupervisors {
 		gone(key)
 	}
-	maps.DeleteFunc(a.diskPaths, func(key string, _ cachedDiskPath) bool { return gone(key) })
-	maps.DeleteFunc(a.procSamples, func(key string, _ host.ProcessSample) bool { return gone(key) })
-	for _, prev := range a.lastVMs {
+	for key := range a.vm.installSupervisedElsewhere {
+		gone(key)
+	}
+	for key := range a.vm.rebootWatchers {
+		gone(key)
+	}
+	maps.DeleteFunc(a.vm.diskPaths, func(key string, _ cachedDiskPath) bool { return gone(key) })
+	maps.DeleteFunc(a.vm.procSamples, func(key string, _ host.ProcessSample) bool { return gone(key) })
+	for _, prev := range a.vm.lastVMs {
 		key := vmKeyForDriver(prev.DriverID, prev.Name)
 		if gone(key) || prev.State != "running" || prev.DriverID != driver.BuiltinReimsMacOSDriverID {
 			continue
 		}
-		if tr := a.transitions[key]; tr != "starting" && tr != "resuming" && live[key].State != "running" {
+		if tr := a.vm.transitions[key]; tr != "starting" && tr != "resuming" && live[key].State != "running" {
 			change.stoppedBridges = append(change.stoppedBridges, prev.Name)
 		}
 	}
-	a.lastVMs = append([]driver.VMListItem(nil), vms...)
-	a.lastVMsAt = time.Now()
-	a.lastVMListErr = nil
+	a.vm.lastVMs = append([]driver.VMListItem(nil), vms...)
+	a.vm.lastVMsAt = time.Now()
+	a.vm.lastVMListErr = nil
 	return change
 }
 
@@ -249,26 +261,27 @@ func (a *App) forgetVM(key string) {
 		a.discardMaterializedSecretsForVM(key)
 	}
 	a.mu.Lock()
-	delete(a.transitions, key)
-	delete(a.pendingChanges, key)
-	delete(a.aspectLockResolutions, key)
-	delete(a.guideRecheckVMs, name)
-	delete(a.pendingGuideHandoffs, name)
+	delete(a.vm.transitions, key)
+	delete(a.vm.pendingChanges, key)
+	delete(a.display.aspectLockResolutions, key)
+	delete(a.vm.guideRecheckVMs, name)
+	delete(a.vm.pendingGuideHandoffs, name)
 	gt := a.guestTools
 	a.mu.Unlock()
 	if !parsed || ref.DriverID == driver.BuiltinReimsMacOSDriverID {
 		// These helpers are keyed by bare name and belong to macOS VMs only.
-		stopVMMonitor(name)
-		releaseVMTyping(name)
-		releaseVMThumbnail(name)
+		a.stopVMMonitor(name)
+		a.releaseVMTyping(name)
+		a.releaseVMThumbnail(name)
 	} else {
-		releaseVMTypingForDriver(ref.DriverID, ref.Name)
-		releaseVMThumbnailForDriver(ref.DriverID, ref.Name)
+		a.releaseVMTypingForDriver(ref.DriverID, ref.Name)
+		a.releaseVMThumbnailForDriver(ref.DriverID, ref.Name)
 	}
 	if parsed {
 		a.stateTable().Delete(ref)
 	}
 	a.cancelRebootWatcherKey(key)
+	a.cancelInstallSupervisor(key)
 	if gt != nil {
 		gt.UnregisterVM(key)
 	}
@@ -331,33 +344,23 @@ func (p *vmPoller) pinStarted(vms []driver.VMListItem, loc i18n.Locale, autoPin 
 }
 
 func (a *App) listVMsInternal(ctx context.Context) ([]driver.VMListItem, error) {
-	a.mu.Lock()
-	svc := a.lifecycleSvc
-	a.mu.Unlock()
-	if svc != nil {
-		vms, err := svc.List(ctx)
-		out := make([]driver.VMListItem, 0, len(vms))
-		for _, vm := range vms {
-			out = append(out, driver.VMListItem{
-				Name: vm.Name, DriverID: vm.DriverID, Dir: vm.Directory, PID: vm.PID, State: vm.State,
-				Capabilities: vm.Capabilities, GuestOS: vm.GuestOS, Phase: vm.Phase, Ready: vm.Ready, Endpoints: vm.Endpoints,
-			})
-		}
-		return out, err
-	}
-	c, err := a.client()
+	svc, err := a.requireLifecycleService()
 	if err != nil {
 		return nil, err
 	}
-	vms, err := c.List(ctx)
-	if err != nil {
-		return nil, err
+	return listVMsWithService(ctx, svc)
+}
+
+func listVMsWithService(ctx context.Context, svc *vmlifecycle.Service) ([]driver.VMListItem, error) {
+	vms, err := svc.List(ctx)
+	out := make([]driver.VMListItem, 0, len(vms))
+	for _, vm := range vms {
+		out = append(out, driver.VMListItem{
+			Name: vm.Name, DriverID: vm.DriverID, Dir: vm.Directory, PID: vm.PID, State: vm.State,
+			Capabilities: vm.Capabilities, GuestOS: vm.GuestOS, Phase: vm.Phase, Ready: vm.Ready, Endpoints: vm.Endpoints,
+		})
 	}
-	for i := range vms {
-		vms[i].DriverID = driver.BuiltinReimsMacOSDriverID
-	}
-	enrichMacOSVMListStates(vms)
-	return vms, nil
+	return out, err
 }
 
 // qemuImage is the executable reims-ctl reports as a running VM's PID.
@@ -424,9 +427,9 @@ func prunePinnedPIDs(pinned map[int]bool, vms []driver.VMListItem) {
 // their own `reims-ctl list`. A stale or missing poll falls back to one.
 func (a *App) polledVMs(ctx context.Context) ([]driver.VMListItem, error) {
 	a.mu.Lock()
-	if !a.lastVMsAt.IsZero() && time.Since(a.lastVMsAt) <= polledMaxAge {
-		vms := append([]driver.VMListItem(nil), a.lastVMs...)
-		err := a.lastVMListErr
+	if !a.vm.lastVMsAt.IsZero() && time.Since(a.vm.lastVMsAt) <= polledMaxAge {
+		vms := append([]driver.VMListItem(nil), a.vm.lastVMs...)
+		err := a.vm.lastVMListErr
 		a.mu.Unlock()
 		return vms, err
 	}
@@ -455,7 +458,7 @@ func (a *App) polledVMForDriver(driverID, name string) (driver.VMListItem, bool)
 // anything that changes which VMs exist or run.
 func (a *App) wakePoll() {
 	a.mu.Lock()
-	a.lastVMsAt = time.Time{}
+	a.vm.lastVMsAt = time.Time{}
 	a.mu.Unlock()
 	select {
 	case a.pollWake <- struct{}{}:

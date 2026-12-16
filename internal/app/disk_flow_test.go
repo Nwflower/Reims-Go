@@ -10,13 +10,17 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/host"
 	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
 	"github.com/Nwflower/reims-go/internal/plugin"
 )
 
 func TestGetDefenderExclusionCommand(t *testing.T) {
 	a := &App{cfg: &config.Config{DataRoot: `D:\Rei's VMs`}}
-	const want = `Add-MpPreference -ExclusionPath 'D:\Rei''s VMs' -ExclusionProcess 'qemu-system-x86_64.exe'`
+	want := `Add-MpPreference -ExclusionPath 'D:\Rei''s VMs' -ExclusionProcess 'qemu-system-x86_64.exe'`
+	if !host.Platform().Defender {
+		want = ""
+	}
 	if got := a.GetDefenderExclusionCommand(); got != want {
 		t.Fatalf("GetDefenderExclusionCommand = %q, want %q", got, want)
 	}
@@ -60,8 +64,8 @@ func TestVMStatsDiskHeaderMeta(t *testing.T) {
 	router := driver.NewRouter(reg, nil)
 	a := &App{
 		cfg:          cfg,
-		lastVMsAt:    time.Now(),
 		lifecycleSvc: vmlifecycle.New(reg, router, nil),
+		vm:           vmInventoryController{lastVMsAt: time.Now()},
 	}
 	stats, err := a.GetVMStats("", "test")
 	if err != nil || !stats.DiskExtendedL2 || stats.DiskSnapshotCount != 2 {

@@ -11,11 +11,11 @@ import (
 	"github.com/Nwflower/reims-go/internal/i18n"
 )
 
-// Inspect returns basic host facts on non-Windows machines.
+// inspectHardware returns basic host facts on non-Windows machines.
 // On Linux the KVM device stands in for the Windows WHPX readiness flag so the
 // frontend's host-readiness check reflects the actual acceleration available
 // to the reims-vgpu/QEMU runtime.
-func Inspect(dataRoot string) Report {
+func inspectHardware(dataRoot string) Report {
 	displays := probeDisplays()
 	primary := PrimaryDisplayOf(displays)
 	presets, rec := RecommendDisplayPresets(primary)

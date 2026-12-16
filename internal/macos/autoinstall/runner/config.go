@@ -35,7 +35,7 @@ const (
 )
 
 // RunConfig carries non-secret installation preferences for one VM.
-// The account password is NEVER stored here; it lives solely in host DPAPI
+// The account password is NEVER stored here; it lives solely in host credential
 // storage under SecretSetting and is injected via `host/console.typeSecret`.
 type RunConfig struct {
 	VM                   string `json:"vm"`

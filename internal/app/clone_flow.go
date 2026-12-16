@@ -1,8 +1,6 @@
 package app
 
 import (
-	"errors"
-
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
@@ -14,11 +12,9 @@ func (a *App) CloneVMCoW(driverID, sourceName, cloneName string) error {
 }
 
 func (a *App) cloneVM(driverID, sourceName, cloneName string) (driver.VMInfo, error) {
-	a.mu.Lock()
-	svc := a.lifecycleSvc
-	a.mu.Unlock()
-	if svc == nil {
-		return driver.VMInfo{}, errors.New("driver lifecycle is not initialized")
+	svc, err := a.requireLifecycleService()
+	if err != nil {
+		return driver.VMInfo{}, err
 	}
 	ref := driver.VMRef{DriverID: driverID, Name: sourceName}
 	w := vmstart.LineWriter(func(line string) { a.emitVMLogForDriver(driverID, cloneName, line) })

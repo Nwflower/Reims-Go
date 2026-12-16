@@ -4,18 +4,15 @@ import (
 	"context"
 	"strings"
 
-	"github.com/Nwflower/reims-go/internal/console"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 )
-
-var fallbackComputerUse = console.NewManager()
 
 func (a *App) computerUseService() (builtin.ComputerUseService, error) {
 	a.mu.Lock()
 	mgr := a.pluginMgr
 	a.mu.Unlock()
 	if mgr == nil {
-		return fallbackComputerUse, nil
+		return a.hostAPI.fallbackComputerUseMgr(), nil
 	}
 	raw, ok := mgr.Registry().LookupService(builtin.ServiceComputerUse)
 	if !ok {
@@ -33,7 +30,7 @@ func (a *App) computerUseInternalService() builtin.ComputerUseService {
 	if err == nil {
 		return service
 	}
-	return fallbackComputerUse
+	return a.hostAPI.fallbackComputerUseMgr()
 }
 
 func (a *App) withComputerUseVM(ctx context.Context, vmDir string, operation func(context.Context) error) error {

@@ -38,7 +38,7 @@ type qqGroupWPAParam struct {
 	Auth      string `json:"auth"`
 }
 
-var qqGroupAuthCache struct {
+type qqGroupAuthCacheState struct {
 	sync.Mutex
 	at   time.Time
 	auth *qqGroupAuth
@@ -58,7 +58,7 @@ func (a *App) OpenQQGroup() error {
 	if !hasQQProtocolHandler() {
 		return errQQNotInstalled
 	}
-	auth, err := resolveQQGroupAuth(a.baseCtx())
+	auth, err := a.resolveQQGroupAuth(a.baseCtx())
 	if err != nil {
 		return err
 	}
@@ -66,14 +66,14 @@ func (a *App) OpenQQGroup() error {
 	return launchQQProtocol(schemeURL)
 }
 
-func resolveQQGroupAuth(ctx context.Context) (qqGroupAuth, error) {
-	qqGroupAuthCache.Lock()
-	if qqGroupAuthCache.auth != nil && time.Since(qqGroupAuthCache.at) < qqGroupAuthCacheTTL {
-		cached := *qqGroupAuthCache.auth
-		qqGroupAuthCache.Unlock()
+func (a *App) resolveQQGroupAuth(ctx context.Context) (qqGroupAuth, error) {
+	a.updates.qqGroup.Lock()
+	if a.updates.qqGroup.auth != nil && time.Since(a.updates.qqGroup.at) < qqGroupAuthCacheTTL {
+		cached := *a.updates.qqGroup.auth
+		a.updates.qqGroup.Unlock()
 		return cached, nil
 	}
-	qqGroupAuthCache.Unlock()
+	a.updates.qqGroup.Unlock()
 
 	if ctx == nil {
 		ctx = context.Background()
@@ -106,11 +106,11 @@ func resolveQQGroupAuth(ctx context.Context) (qqGroupAuth, error) {
 		return qqGroupAuth{}, err
 	}
 
-	qqGroupAuthCache.Lock()
+	a.updates.qqGroup.Lock()
 	copyAuth := auth
-	qqGroupAuthCache.at = time.Now()
-	qqGroupAuthCache.auth = &copyAuth
-	qqGroupAuthCache.Unlock()
+	a.updates.qqGroup.at = time.Now()
+	a.updates.qqGroup.auth = &copyAuth
+	a.updates.qqGroup.Unlock()
 	return auth, nil
 }
 

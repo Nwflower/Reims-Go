@@ -73,10 +73,7 @@ func cleanStaleSuspendBeforeStart(ctx context.Context, vmDir, vmName, tmpDir str
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("cannot start VM: inspect QEMU PID: %w", err)
 	}
-	sockets := []string{qmp.SocketPathForVM(vmDir, vmName, tmpDir)}
-	if own := qmp.SocketPath(vmDir); own != sockets[0] {
-		sockets = append(sockets, own)
-	}
+	sockets := reims.ControlSockets(vmDir, vmName, tmpDir)
 	for _, socket := range sockets {
 		if _, err := os.Lstat(socket); os.IsNotExist(err) {
 			continue
@@ -155,12 +152,15 @@ func (p *Prep) SuspendSnapshot(ctx context.Context, d reims.VMDetail, progress f
 			}, nil)
 		}
 	}
-	socket := qmp.SocketPathForVM(d.Directory, d.Name, p.cfg.TempDir())
-	if err := p.prepareSuspendArtifacts(ctx, d.Directory, socket, qmp.QueryStatusAt); err != nil {
+	target, err := p.Client.SnapshotEndpoint(d, uint32(pid))
+	if err != nil {
+		return info, err
+	}
+	if err := p.prepareSuspendArtifacts(ctx, d.Directory, target.Socket, qmp.QueryStatusAt); err != nil {
 		return info, err
 	}
 	tmp := reims.SuspendStatePath(d.Directory) + ".tmp"
-	err = qmp.SuspendToFile(ctx, socket, d.Directory, tmp, progress, func(paths []string) error {
+	err = qmp.SuspendToFile(ctx, target, d.Directory, tmp, progress, func(paths []string) error {
 		var err error
 		info, err = reims.SealSuspend(d, p.Runtime, paths)
 		return err
@@ -253,9 +253,15 @@ func (p *Prep) ResumeSnapshot(ctx context.Context, d reims.VMDetail, launchArgs 
 	if !reims.HasSuspendState(d.Directory) {
 		return i18n.NewCodedError(p.Client.Locale, "E_SUSPEND_NOT_FOUND", "err.suspend.not_found", i18n.Vars{"name": d.Name}, nil)
 	}
-	state, paths, err := reims.ValidateSuspendFiles(d, p.Runtime)
-	if err != nil {
-		return i18n.NewCodedError(p.Client.Locale, "E_SUSPEND_INCOMPATIBLE", "err.suspend.incompatible", i18n.Vars{"diffs": err.Error()}, err)
+	validate := func() (reims.SuspendFiles, error) {
+		files, err := reims.ValidateSuspendFiles(d, p.Runtime)
+		if err != nil {
+			return files, i18n.NewCodedError(p.Client.Locale, "E_SUSPEND_INCOMPATIBLE", "err.suspend.incompatible", i18n.Vars{"diffs": err.Error()}, err)
+		}
+		return files, nil
+	}
+	if _, err := validate(); err != nil {
+		return err
 	}
 	if err := p.CheckWHPX(rep); err != nil {
 		return err
@@ -263,56 +269,55 @@ func (p *Prep) ResumeSnapshot(ctx context.Context, d reims.VMDetail, launchArgs 
 	if err := p.CheckMemory(d.Memory, rep); err != nil {
 		return err
 	}
-	c := p.Client
-	incoming := reims.MergeIncomingDeferArgs(launchArgs)
-	if err := c.Set(ctx, reims.SetOpts{Name: d.Name, ExtraArgs: &incoming}, out, stderr); err != nil {
+	support, err := p.Client.SupportsIncoming(ctx, launchArgs != d.ExtraArgs)
+	if err != nil {
 		return err
 	}
-	startErr := c.Start(ctx, d.Name, out, stderr)
-	restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	restoreErr := c.Set(restoreCtx, reims.SetOpts{Name: d.Name, ExtraArgs: &d.ExtraArgs}, out, stderr)
-	cancel()
-	if restoreErr != nil {
-		restoreErr = fmt.Errorf("restore original VM start arguments: %w", restoreErr)
-	}
-	if err := errors.Join(startErr, restoreErr); err != nil {
-		p.stopFailedIncoming(ctx, d)
+	release, err := p.Client.LockLaunch(ctx, d.Name, stderr)
+	if err != nil {
 		return err
 	}
-	socket := qmp.SocketPathForVM(d.Directory, d.Name, p.cfg.TempDir())
-	err = qmp.ResumeFromFile(ctx, socket, state, nil, func(conn *qmp.Conn) error {
+	defer release()
+	files, err := validate()
+	if err != nil {
+		return err
+	}
+	vm, err := p.Client.StartIncoming(ctx, d, launchArgs, support, files, out, stderr)
+	if err != nil {
+		return err
+	}
+	defer vm.Close()
+	err = qmp.ResumeFromFile(ctx, vm.Target, files.State, nil, func(conn *qmp.Conn) error {
+		if err := conn.CheckIncoming(ctx); err != nil {
+			return err
+		}
 		attached, err := conn.AttachedFiles(d.Directory)
 		if err != nil {
 			return err
 		}
-		if !slices.Equal(paths, attached) {
+		if !slices.Equal(files.Paths, attached) {
 			return fmt.Errorf("incoming QEMU opened different media from the saved VM")
 		}
-		return nil
+		return files.VerifyOpenMedia(vm.PID)
 	})
-	return p.finishSnapshotResume(d.Directory, err, func() { p.stopFailedIncoming(ctx, d) })
+	return p.finishSnapshotResume(d.Directory, err, func() error {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+		defer cancel()
+		return vm.Quit(cleanup, err)
+	})
 }
 
-func (p *Prep) finishSnapshotResume(vmDir string, err error, stopFailedIncoming func()) error {
+func (p *Prep) finishSnapshotResume(vmDir string, err error, stopFailedIncoming func() error) error {
 	if err != nil {
-		if !errors.Is(err, qmp.ErrResumeOutcomeUnknown) {
-			stopFailedIncoming()
+		if errors.Is(err, qmp.ErrResumeOutcomeUnknown) {
+			return err
 		}
-		return err
+		return errors.Join(err, stopFailedIncoming())
 	}
 	if err := reims.RemoveSuspendState(vmDir); err != nil {
 		p.log("Warning: could not remove consumed suspend files: " + err.Error())
 	}
 	return nil
-}
-
-func (p *Prep) stopFailedIncoming(ctx context.Context, d reims.VMDetail) {
-	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
-	defer cancel()
-	socket := qmp.SocketPathForVM(d.Directory, d.Name, p.cfg.TempDir())
-	if err := qmp.QuitVM(cleanup, socket); err != nil {
-		_ = p.Client.StopForce(cleanup, d.Name, io.Discard, io.Discard)
-	}
 }
 
 func DiscardSnapshot(loc i18n.Locale, d reims.VMDetail) error {

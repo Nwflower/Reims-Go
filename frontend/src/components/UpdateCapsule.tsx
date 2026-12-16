@@ -1,7 +1,7 @@
 import { ArrowDownToLine, RotateCw, X } from 'lucide-react'
 import React from 'react'
 import { I18nKey, t } from '../i18n'
-import type { UpdatePhase } from '../lib/useAppUpdate'
+import type { UpdatePhase } from '../lib/updatePolicy'
 import { Locale, Task } from '../types'
 import { Tip } from '../ui/controls'
 
@@ -51,7 +51,9 @@ export const UpdateCapsule: React.FC<Props> = ({
     )
   } else {
     title = tr('updateCapsuleAvailable', { v: latest })
-    action = <button type="button" className="update-capsule-btn" onClick={onDownload}>{tr('updateDownload')}</button>
+    action = phase === 'manual'
+      ? <button type="button" className="update-capsule-btn" onClick={onOpen}>{tr('openShort')}</button>
+      : <button type="button" className="update-capsule-btn" onClick={onDownload}>{tr('updateDownload')}</button>
     close = (
       <Tip label={tr('updateLater')} side="right">
         <button type="button" className="update-capsule-x" aria-label={tr('updateLater')} onClick={onDismiss}><X size={12} /></button>

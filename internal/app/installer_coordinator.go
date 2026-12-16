@@ -4,148 +4,30 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 
 	"github.com/Nwflower/reims-go/internal/macos/installer"
+	imagesvc "github.com/Nwflower/reims-go/internal/service/image"
 )
 
 type installerDownloadFunc func(ctx context.Context, onUpdate func(installer.Update)) (*installer.Result, error)
 
-// installerDownloadRun tracks one active in-process macOS installer download
-// so standalone downloads, VM creations and online recovery fetches share
-// progress, deduplicate the same release, and surface queueing cleanly.
-type installerDownloadRun struct {
-	key       string
-	kind      string // "offline" | "online" | "ipsw"
-	version   string
-	ownerID   string
-	ownerKind string // "installer-download" | "vm-create" | "recovery-download"
-	done      chan struct{}
-	res       *installer.Result
-	err       error
-
-	mu         sync.Mutex
-	phase      string // TaskPhaseQueued | TaskPhaseDownloading
-	lastUpdate *installer.Update
-	subs       map[int]func(installer.Update)
-	nextSub    int
-}
-
-func (r *installerDownloadRun) currentPhase() string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.phase
-}
-
-func (r *installerDownloadRun) publish(u installer.Update) {
-	r.mu.Lock()
-	switch u.Kind {
-	case installer.KindNote:
-		if u.Message == installer.WaitingNote {
-			r.phase = TaskPhaseQueued
-			cp := u
-			r.lastUpdate = &cp
-		}
-	case installer.KindStep, installer.KindProgress:
-		r.phase = TaskPhaseDownloading
-		cp := u
-		r.lastUpdate = &cp
-	}
-	subs := make([]func(installer.Update), 0, len(r.subs))
-	for _, fn := range r.subs {
-		subs = append(subs, fn)
-	}
-	r.mu.Unlock()
-	for _, fn := range subs {
-		fn(u)
-	}
-}
-
-func (r *installerDownloadRun) subscribe(fn func(installer.Update)) (phase string, last *installer.Update, unsub func()) {
-	r.mu.Lock()
-	id := r.nextSub
-	r.nextSub++
-	r.subs[id] = fn
-	phase = r.phase
-	if r.lastUpdate != nil {
-		cp := *r.lastUpdate
-		last = &cp
-	}
-	r.mu.Unlock()
-	return phase, last, func() {
-		r.mu.Lock()
-		delete(r.subs, id)
-		r.mu.Unlock()
-	}
-}
+type installerDownloadRun = imagesvc.Run[*installer.Result]
 
 type installerCoordinator struct {
-	mu     sync.Mutex
-	active map[string]*installerDownloadRun
+	coord imagesvc.Coordinator[*installer.Result]
 }
 
-func newInstallerCoordinator() *installerCoordinator {
-	return &installerCoordinator{active: map[string]*installerDownloadRun{}}
+func (c *installerCoordinator) reserveOrFind(kind, version, ownerKind string, startTask func(initialPhase string) string) (*installerDownloadRun, string, bool) {
+	return c.coord.ReserveOrFind(kind, version, ownerKind, startTask)
 }
 
-var installerDownloads = newInstallerCoordinator()
-
-func installerDownloadKey(kind, version string) string {
-	k := strings.ToLower(strings.TrimSpace(kind))
-	v := strings.ToLower(strings.TrimSpace(version))
-	if k == "online" && v == "" {
-		v = "latest"
-	}
-	return k + ":" + v
-}
-
-// reserveOrFind atomically joins an existing download for (kind, version) or
-// registers a new one owned by the task created via startTask.
-func (c *installerCoordinator) reserveOrFind(kind, version, ownerKind string, startTask func(initialPhase string) string) (run *installerDownloadRun, taskID string, owned bool) {
-	key := installerDownloadKey(kind, version)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if existing, ok := c.active[key]; ok {
-		return existing, existing.ownerID, false
-	}
-	phase := TaskPhaseDownloading
-	if len(c.active) > 0 {
-		phase = TaskPhaseQueued
-	}
-	taskID = startTask(phase)
-	run = &installerDownloadRun{
-		key:       key,
-		kind:      kind,
-		version:   version,
-		ownerID:   taskID,
-		ownerKind: ownerKind,
-		done:      make(chan struct{}),
-		phase:     phase,
-		subs:      map[int]func(installer.Update){},
-	}
-	c.active[key] = run
-	return run, taskID, true
-}
-
-// acquireOrJoin joins an existing active download for (kind, version) or
-// registers taskID as the owner of a new download run.
-func (c *installerCoordinator) acquireOrJoin(kind, version, taskID, ownerKind string) (run *installerDownloadRun, owned bool) {
-	run, _, owned = c.reserveOrFind(kind, version, ownerKind, func(string) string {
-		return taskID
-	})
-	return run, owned
+func (c *installerCoordinator) acquireOrJoin(kind, version, taskID, ownerKind string) (*installerDownloadRun, bool) {
+	return c.coord.AcquireOrJoin(kind, version, taskID, ownerKind)
 }
 
 func (c *installerCoordinator) complete(run *installerDownloadRun, res *installer.Result, err error) {
-	run.res = res
-	run.err = err
-	c.mu.Lock()
-	if c.active[run.key] == run {
-		delete(c.active, run.key)
-	}
-	c.mu.Unlock()
-	close(run.done)
+	c.coord.Complete(run, res, err)
 }
 
 func (c *installerCoordinator) completeImage(run *installerDownloadRun, path string, err error) {
@@ -157,10 +39,7 @@ func (c *installerCoordinator) completeImage(run *installerDownloadRun, path str
 }
 
 func (c *installerCoordinator) hasActive(kind, version string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	_, ok := c.active[installerDownloadKey(kind, version)]
-	return ok
+	return c.coord.HasActive(kind, version)
 }
 
 // ensureInstallerForTask runs or joins an installer download for an already
@@ -172,9 +51,9 @@ func (a *App) ensureInstallerForTask(
 	download installerDownloadFunc,
 ) (*installer.Result, error) {
 	for {
-		run, owned := installerDownloads.acquireOrJoin(kind, version, taskID, ownerKind)
+		run, owned := a.tasks.installers.acquireOrJoin(kind, version, taskID, ownerKind)
 		if owned {
-			tasks.setInstaller(taskID, kind, version, run.currentPhase())
+			a.tasks.mgr.setInstaller(taskID, kind, version, run.CurrentPhase())
 			var (
 				res *installer.Result
 				err error
@@ -182,7 +61,7 @@ func (a *App) ensureInstallerForTask(
 			completed := false
 			defer func() {
 				if !completed {
-					installerDownloads.complete(run, nil, errors.New("installer download aborted unexpectedly"))
+					a.tasks.installers.complete(run, nil, errors.New("installer download aborted unexpectedly"))
 				}
 			}()
 			res, err = download(ctx, func(u installer.Update) {
@@ -190,16 +69,16 @@ func (a *App) ensureInstallerForTask(
 				case installer.KindStep, installer.KindNote:
 					a.emitLog(logSource, u.Message)
 				}
-				tasks.update(taskID, u)
-				run.publish(u)
+				a.tasks.mgr.update(taskID, u)
+				run.Publish(u)
 			})
 			if ctx.Err() != nil && err != nil {
 				err = context.Canceled
 			}
 			completed = true
-			installerDownloads.complete(run, res, err)
+			a.tasks.installers.complete(run, res, err)
 			if err == nil {
-				tasks.clearInstallerPhase(taskID)
+				a.tasks.mgr.clearInstallerPhase(taskID)
 			}
 			return res, err
 		}
@@ -208,14 +87,14 @@ func (a *App) ensureInstallerForTask(
 		// applied so an interleaved publish cannot be overwritten backwards.
 		var subMu sync.Mutex
 		subMu.Lock()
-		phase, last, unsub := run.subscribe(func(u installer.Update) {
+		phase, last, unsub := run.Subscribe(func(u installer.Update) {
 			subMu.Lock()
 			defer subMu.Unlock()
-			tasks.update(taskID, u)
+			a.tasks.mgr.update(taskID, u)
 		})
-		tasks.setInstaller(taskID, kind, version, phase)
+		a.tasks.mgr.setInstaller(taskID, kind, version, phase)
 		if last != nil {
-			tasks.update(taskID, *last)
+			a.tasks.mgr.update(taskID, *last)
 		}
 		subMu.Unlock()
 		a.emitLog(logSource, fmt.Sprintf("Waiting for in-progress %s installer download (%s)...", kind, version))
@@ -224,56 +103,35 @@ func (a *App) ensureInstallerForTask(
 		case <-ctx.Done():
 			unsub()
 			return nil, context.Canceled
-		case <-run.done:
+		case <-run.Done():
 			unsub()
-			if run.err == nil {
-				tasks.clearInstallerPhase(taskID)
-				return run.res, nil
+			if run.Err() == nil {
+				a.tasks.mgr.clearInstallerPhase(taskID)
+				return run.Result(), nil
 			}
-			if errors.Is(run.err, context.Canceled) {
+			if errors.Is(run.Err(), context.Canceled) {
 				// Pausing a standalone download stops any VM creation waiting on it
 				// cleanly; if another VM creation owned the download and was canceled,
 				// take over the download while this task is still active.
-				if run.ownerKind == "installer-download" || ctx.Err() != nil {
+				if run.OwnerKind() == "installer-download" || ctx.Err() != nil {
 					return nil, context.Canceled
 				}
 				continue
 			}
-			return nil, run.err
+			return nil, run.Err()
 		}
 	}
 }
 
 func hasCompleteCachedInstaller(items []installer.Cached, kind, version string) bool {
-	kind = strings.ToLower(strings.TrimSpace(kind))
-	version = strings.TrimSpace(version)
-	if version == "" {
-		return false
-	}
-	for _, c := range items {
-		if c.Partial || !strings.EqualFold(c.Kind, kind) {
-			continue
-		}
-		switch kind {
-		case "offline":
-			if c.Version != "" && strings.EqualFold(c.Version, version) {
-				return true
-			}
-		case "online":
-			if !strings.EqualFold(version, "latest") && matchesOnlineInstallerTitle(c.Title, version) {
-				return true
-			}
+	mapped := make([]imagesvc.CachedItem, len(items))
+	for i, c := range items {
+		mapped[i] = imagesvc.CachedItem{
+			Kind:    c.Kind,
+			Version: c.Version,
+			Title:   c.Title,
+			Partial: c.Partial,
 		}
 	}
-	return false
-}
-
-func matchesOnlineInstallerTitle(title, target string) bool {
-	t := strings.ToLower(strings.TrimSpace(target))
-	if t == "" {
-		return false
-	}
-	name := strings.ToLower(strings.TrimSpace(title))
-	name = strings.TrimPrefix(name, "macos ")
-	return name == t || strings.ReplaceAll(name, " ", "-") == t
+	return imagesvc.HasCompleteCached(mapped, kind, version)
 }

@@ -2,7 +2,7 @@ package version
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -10,14 +10,15 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Nwflower/reims-go/internal/fetch"
 	"github.com/Nwflower/reims-go/internal/netproxy"
 )
 
 // Version is the current Reims-Go release version. Release builds may override
 // it at link time with:
 //
-//	-ldflags "-X github.com/Nwflower/reims-go/internal/version.Version=v0.2.16"
-var Version = "v0.2.16"
+//	-ldflags "-X github.com/Nwflower/reims-go/internal/version.Version=v0.3.0"
+var Version = "v0.3.0"
 
 const (
 	DefaultReleasesRepo = "Nwflower/Reims-Go"
@@ -51,13 +52,14 @@ func KeepsPreviousInstall(channel string) bool {
 }
 
 var (
-	reDevAssetVer = regexp.MustCompile(`(?i)^reims-go-(v\d+\.\d+\.\d+-dev-[0-9a-z.-]+)-windows-amd64\.exe$`)
+	reDevAssetVer = regexp.MustCompile(`(?i)^reims-go-(v\d+\.\d+\.\d+-dev-[0-9a-z.-]+)-(?:windows-amd64\.exe|(?:darwin|macos)-arm64\.(?:zip|dmg))$`)
 	reDevTitleVer = regexp.MustCompile(`(?i)\b(v\d+\.\d+\.\d+-dev-[0-9a-z.-]+)\b`)
 )
 
 // Source configures where app releases are checked. REIMS_GO_RELEASES_REPO
 // overrides the repository (for forks and testing).
 type Source struct {
+	target  string
 	APIBase string
 	WebBase string
 	Repo    string
@@ -93,37 +95,13 @@ type UpdateInfo struct {
 	PublishedAt string `json:"published_at,omitempty"`
 }
 
-type ghRelease struct {
-	TagName     string    `json:"tag_name"`
-	Name        string    `json:"name"`
-	Draft       bool      `json:"draft"`
-	Prerelease  bool      `json:"prerelease"`
-	PublishedAt string    `json:"published_at"`
-	CreatedAt   string    `json:"created_at"`
-	HTMLURL     string    `json:"html_url"`
-	Assets      []ghAsset `json:"assets"`
-}
-
-type ghAsset struct {
-	Name   string `json:"name"`
-	Size   int64  `json:"size"`
-	URL    string `json:"browser_download_url"`
-	Digest string `json:"digest"`
-}
+type (
+	ghRelease = fetch.GitHubRelease
+	ghAsset   = fetch.GitHubAsset
+)
 
 func parseSHA256Digest(raw string) string {
-	s := strings.TrimSpace(raw)
-	if len(s) != len("sha256:")+64 || !strings.EqualFold(s[:len("sha256:")], "sha256:") {
-		return ""
-	}
-	hexPart := strings.ToLower(s[len("sha256:"):])
-	for i := 0; i < len(hexPart); i++ {
-		c := hexPart[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return ""
-		}
-	}
-	return hexPart
+	return fetch.ParseSHA256Digest(raw)
 }
 
 func parseSemverFull(v string) (major, minor, patch int, pre string, ok bool) {
@@ -260,7 +238,7 @@ type releaseCandidate struct {
 	rolling bool
 }
 
-func classifyRelease(r *ghRelease) (releaseCandidate, bool) {
+func (s Source) classifyRelease(r *ghRelease) (releaseCandidate, bool) {
 	if r == nil || r.Draft {
 		return releaseCandidate{}, false
 	}
@@ -268,8 +246,14 @@ func classifyRelease(r *ghRelease) (releaseCandidate, bool) {
 		ver := ""
 		for _, a := range r.Assets {
 			if m := reDevAssetVer.FindStringSubmatch(a.Name); len(m) == 2 {
-				ver = m[1]
-				break
+				if ver == "" {
+					ver = m[1]
+				}
+				target := strings.Replace(strings.ToLower(a.Name), "-macos-arm64.", "-darwin-arm64.", 1)
+				if strings.Contains(target, "-"+s.platformTarget()+".") {
+					ver = m[1]
+					break
+				}
 			}
 		}
 		if ver == "" {
@@ -339,41 +323,17 @@ func (s Source) CheckUpdate(ctx context.Context, current, channel string) (Updat
 	if client == nil {
 		client = netproxy.NewClient()
 	}
-	url := fmt.Sprintf("%s/repos/%s/releases?per_page=100", strings.TrimRight(s.APIBase, "/"), s.Repo)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	rels, err := fetch.FetchGitHubReleases(ctx, client, s.APIBase, s.Repo, 1)
 	if err != nil {
-		return info, err
-	}
-	req.Header.Set("User-Agent", "reims-go")
-	req.Header.Set("Accept", "application/vnd.github+json")
-	if req.URL.Host == "api.github.com" {
-		if tok := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); tok != "" {
-			req.Header.Set("Authorization", "Bearer "+tok)
-		} else if tok := strings.TrimSpace(os.Getenv("GH_TOKEN")); tok != "" {
-			req.Header.Set("Authorization", "Bearer "+tok)
+		if errors.Is(err, fetch.ErrGitHubRateLimited) {
+			return info, err
 		}
-	}
-
-	resp, err := client.Do(req)
-	if err != nil {
 		return info, fmt.Errorf("check app updates: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
-		return info, fmt.Errorf("GitHub API rate limit reached; try again later (HTTP %d)", resp.StatusCode)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return info, fmt.Errorf("check app updates: HTTP %d", resp.StatusCode)
-	}
-
-	var rels []ghRelease
-	if err := json.NewDecoder(resp.Body).Decode(&rels); err != nil {
-		return info, fmt.Errorf("read app releases: %w", err)
 	}
 
 	var best *releaseCandidate
 	for i := range rels {
-		cand, ok := classifyRelease(&rels[i])
+		cand, ok := s.classifyRelease(&rels[i])
 		if !ok || !channelAccepts(ch, cand.channel) {
 			continue
 		}
@@ -413,36 +373,7 @@ func (s Source) CheckUpdate(ctx context.Context, current, channel string) (Updat
 	if info.PublishedAt == "" {
 		info.PublishedAt = best.rel.CreatedAt
 	}
-	// Prefer the compressed .zip release archive when it carries a verified
-	// SHA-256 digest (~62% smaller download than the raw .exe); fall back to
-	// the raw .exe asset when no verified .zip is published.
-	for _, a := range best.rel.Assets {
-		lower := strings.ToLower(a.Name)
-		if strings.Contains(lower, "-cli-") {
-			continue
-		}
-		if strings.HasSuffix(lower, ".zip") {
-			if digest := parseSHA256Digest(a.Digest); digest != "" {
-				info.AssetName = a.Name
-				info.AssetSize = a.Size
-				info.DownloadURL = a.URL
-				info.AssetSHA256 = digest
-				break
-			}
-		}
-	}
-	if info.DownloadURL == "" {
-		for _, a := range best.rel.Assets {
-			lower := strings.ToLower(a.Name)
-			if strings.HasSuffix(lower, ".exe") && !strings.Contains(lower, "-cli-") {
-				info.AssetName = a.Name
-				info.AssetSize = a.Size
-				info.DownloadURL = a.URL
-				info.AssetSHA256 = parseSHA256Digest(a.Digest)
-				break
-			}
-		}
-	}
+	s.selectAsset(&info, *best)
 	if best.rolling && isSameBaseDevBuild(current, best.ver) {
 		// Rolling dev builds carry non-monotonic short commit SHAs; any different SHA on the
 		// same base version is a newer rolling build.

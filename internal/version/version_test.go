@@ -59,7 +59,7 @@ func TestCheckUpdateFindsNewerStableOnly(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	src := Source{APIBase: srv.URL, Repo: "Nwflower/Reims-Go", Client: srv.Client()}
+	src := Source{target: "windows-amd64", APIBase: srv.URL, Repo: "Nwflower/Reims-Go", Client: srv.Client()}
 	info, err := src.CheckUpdate(context.Background(), "v0.2.1", ChannelStable)
 	if err != nil {
 		t.Fatalf("CheckUpdate: %v", err)
@@ -152,7 +152,7 @@ func TestCheckUpdateChannels(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	src := Source{APIBase: srv.URL, Repo: "Nwflower/Reims-Go", Client: srv.Client()}
+	src := Source{target: "windows-amd64", APIBase: srv.URL, Repo: "Nwflower/Reims-Go", Client: srv.Client()}
 
 	// Stable channel ignores alpha and dev.
 	st, err := src.CheckUpdate(context.Background(), "v0.2.8", ChannelStable)
@@ -205,7 +205,7 @@ func TestCheckUpdateNilClientPreservesGitHubHeaders(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	src := Source{APIBase: srv.URL, Repo: "Nwflower/Reims-Go"}
+	src := Source{target: "windows-amd64", APIBase: srv.URL, Repo: "Nwflower/Reims-Go"}
 	if _, err := src.CheckUpdate(context.Background(), "v0.2.8", ChannelStable); err != nil {
 		t.Fatalf("CheckUpdate with nil Client: %v", err)
 	}

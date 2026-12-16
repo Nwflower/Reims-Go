@@ -9,24 +9,22 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/installer"
 )
 
-func newTestTasks(t *testing.T) *[]Task {
-	t.Helper()
+func captureTestTasks(a *App) *[]Task {
 	sent := &[]Task{}
-	old := tasks
-	tasks = &taskManager{tasks: map[string]*taskEntry{}, emit: func(x Task) { *sent = append(*sent, x) }}
-	t.Cleanup(func() { tasks = old })
+	a.tasks.mgr.emit = func(x Task) { *sent = append(*sent, x) }
 	return sent
 }
 
 func TestTaskProgressIsThrottledButStepsAndEndsAlwaysGoOut(t *testing.T) {
-	sent := newTestTasks(t)
-	id := tasks.start("installer-download", "26.7.1", "", func() {})
-	tasks.update(id, installer.Update{Kind: installer.KindStep, Message: "downloading", Percent: -1})
+	a := &App{}
+	sent := captureTestTasks(a)
+	id := a.tasks.mgr.start("installer-download", "26.7.1", "", func() {})
+	a.tasks.mgr.update(id, installer.Update{Kind: installer.KindStep, Message: "downloading", Percent: -1})
 	for i := 1; i <= 50; i++ {
-		tasks.update(id, installer.Update{Kind: installer.KindProgress, Done: int64(i), Total: 100, Percent: float64(i)})
+		a.tasks.mgr.update(id, installer.Update{Kind: installer.KindProgress, Done: int64(i), Total: 100, Percent: float64(i)})
 	}
-	tasks.update(id, installer.Update{Kind: installer.KindProgress, Done: 100, Total: 100, Percent: 100})
-	tasks.finish(id, "C:/x.img", nil)
+	a.tasks.mgr.update(id, installer.Update{Kind: installer.KindProgress, Done: 100, Total: 100, Percent: 100})
+	a.tasks.mgr.finish(id, "C:/x.img", nil)
 
 	// start, step, first progress (step unchanged so throttled after), 100%, done.
 	if n := len(*sent); n < 4 || n > 6 {
@@ -36,36 +34,37 @@ func TestTaskProgressIsThrottledButStepsAndEndsAlwaysGoOut(t *testing.T) {
 	if last.Status != TaskDone || last.Result != "C:/x.img" || last.Percent != 100 || last.Cancelable {
 		t.Fatalf("final = %+v", last)
 	}
-	if got := tasks.list(); len(got) != 1 || got[0].ID != id {
+	if got := a.tasks.mgr.list(); len(got) != 1 || got[0].ID != id {
 		t.Fatalf("list = %+v", got)
 	}
-	tasks.dismiss(id)
-	if len(tasks.list()) != 0 {
+	a.tasks.mgr.dismiss(id)
+	if len(a.tasks.mgr.list()) != 0 {
 		t.Fatal("dismissed task still listed")
 	}
 }
 
 func TestTaskCancelAndFailure(t *testing.T) {
-	newTestTasks(t)
+	a := &App{}
+	captureTestTasks(a)
 	ctx, cancel := context.WithCancel(context.Background())
-	id := tasks.start("installer-download", "tahoe", "", cancel)
-	if err := tasks.cancel(id); err != nil {
+	id := a.tasks.mgr.start("installer-download", "tahoe", "", cancel)
+	if err := a.tasks.mgr.cancel(id); err != nil {
 		t.Fatal(err)
 	}
 	if ctx.Err() == nil {
 		t.Fatal("cancel did not reach the context")
 	}
-	tasks.finish(id, "", fmt.Errorf("reims-util: %w", context.Canceled))
-	if got := tasks.list()[0]; got.Status != TaskCanceled {
+	a.tasks.mgr.finish(id, "", fmt.Errorf("reims-util: %w", context.Canceled))
+	if got := a.tasks.mgr.list()[0]; got.Status != TaskCanceled {
 		t.Fatalf("status = %s", got.Status)
 	}
 
-	id2 := tasks.start("vm-create", "m1", "m1", nil)
-	if err := tasks.cancel(id2); err == nil {
+	id2 := a.tasks.mgr.start("vm-create", "m1", "m1", nil)
+	if err := a.tasks.mgr.cancel(id2); err == nil {
 		t.Fatal("a create can't be cancelled")
 	}
-	tasks.finish(id2, "", errors.New("disk full"))
-	for _, x := range tasks.list() {
+	a.tasks.mgr.finish(id2, "", errors.New("disk full"))
+	for _, x := range a.tasks.mgr.list() {
 		if x.ID == id2 && (x.Status != TaskFailed || x.Error != "disk full") {
 			t.Fatalf("failed task = %+v", x)
 		}
@@ -73,8 +72,8 @@ func TestTaskCancelAndFailure(t *testing.T) {
 }
 
 func TestCtlTaskWriterRoutesProgressToTheTask(t *testing.T) {
-	sent := newTestTasks(t)
 	a := &App{} // no Wails context: emitLog is a no-op
+	sent := captureTestTasks(a)
 	_, w, finish := a.ctlTaskWriter("vm-create", "macos-tahoe", nil)
 	fmt.Fprintln(w, "macos-tahoe: creating the disk")
 	for p := 0; p <= 100; p += 5 {

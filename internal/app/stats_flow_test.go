@@ -50,7 +50,7 @@ func TestVMStatsAndDetailReportLiveGuestToolsStatus(t *testing.T) {
 	reg.Reconcile(context.Background())
 	router := driver.NewRouter(reg, nil)
 	now := time.Now()
-	a := &App{cfg: cfg, guestTools: srv, lastVMsAt: now, lifecycleSvc: vmlifecycle.New(reg, router, nil)}
+	a := &App{cfg: cfg, guestTools: srv, lifecycleSvc: vmlifecycle.New(reg, router, nil), vm: vmInventoryController{lastVMsAt: now}}
 	for _, tc := range []struct {
 		name    string
 		field   string

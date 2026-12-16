@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -23,6 +24,7 @@ type testDriver struct {
 	lastResumeEnv                      []string
 	storageCalls                       []string
 	deletedName                        string
+	deleteErr                          error
 }
 
 func (d *testDriver) ID() string                                    { return d.id }
@@ -64,7 +66,7 @@ func (d *testDriver) Stop(context.Context, string, bool, io.Writer, io.Writer) e
 }
 func (d *testDriver) Delete(_ context.Context, name string, _ bool, _, _ io.Writer) error {
 	d.deletedName = name
-	return nil
+	return d.deleteErr
 }
 
 func (d *testDriver) Suspend(_ context.Context, req driver.SuspendRequest) (driver.SuspendResult, error) {
@@ -276,5 +278,52 @@ func TestSuspendResumeDiscardRouting(t *testing.T) {
 	}
 	if !seen[plugin.EventVMBeforeStop] || !seen[plugin.EventVMAfterStop] || !seen[plugin.EventVMAfterStart] || seenQMP != "unix:/tmp/reboot.sock" {
 		t.Fatalf("events=%v qmp=%q", seen, seenQMP)
+	}
+}
+
+type testPostDeleteCleanupError struct{ err error }
+
+func (e *testPostDeleteCleanupError) Error() string      { return e.err.Error() }
+func (e *testPostDeleteCleanupError) Unwrap() error      { return e.err }
+func (e *testPostDeleteCleanupError) VMUnregistered() bool { return true }
+
+func TestDeleteResolvedEmitsDeletedOnPostUnregisterCleanupError(t *testing.T) {
+	reg := plugin.NewRegistry(nil)
+	cleanupErr := &testPostDeleteCleanupError{err: errors.New("cleanup failed")}
+	drv := &testDriver{
+		id:        "test.driver.macos",
+		vms:       []driver.VMInfo{{Name: "mac", DriverID: "test.driver.macos", Directory: t.TempDir()}},
+		deleteErr: cleanupErr,
+	}
+	registerTestDriver(t, reg, drv)
+	deleted := make(chan plugin.VMEventPayload, 1)
+	if err := reg.Register(plugin.PluginDef{
+		Manifest: plugin.Manifest{ID: "vendor.delete.observer", Version: "1.0.0"}, Desired: true,
+		Activate: func(_ context.Context, sc *plugin.Scope) error {
+			sc.Registry().Hooks().Subscribe(sc, plugin.HookRegistration{Event: plugin.EventVMDeleted, Handler: func(_ context.Context, payload any) (any, error) {
+				if p, ok := payload.(plugin.VMEventPayload); ok {
+					deleted <- p
+				}
+				return nil, nil
+			}})
+			return nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reg.Reconcile(context.Background())
+
+	svc := New(reg, driver.NewRouter(reg, nil), nil)
+	err := svc.DeleteResolved(context.Background(), drv, drv.vms[0], true, io.Discard, io.Discard)
+	if !errors.Is(err, cleanupErr) {
+		t.Fatalf("expected cleanup error, got %v", err)
+	}
+	select {
+	case ev := <-deleted:
+		if ev.VMName != "mac" || ev.DriverID != drv.id {
+			t.Fatalf("unexpected vm.deleted payload: %+v", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected vm.deleted event to be dispatched when VM was already unregistered")
 	}
 }

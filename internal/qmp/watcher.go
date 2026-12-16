@@ -42,6 +42,17 @@ func RebootSocketPath(vmDir, tmpDir, vmName string) string {
 	return filepath.Join(vmDir, "q-"+short+".sock")
 }
 
+// StripVMRebootArgs removes only the pair that the desktop generated for this VM.
+func StripVMRebootArgs(args []string, socket string) ([]string, bool) {
+	want := win10RebootUnixTarget(socket)
+	for i := 0; i+2 < len(args); i++ {
+		if args[i] == "-no-reboot" && args[i+1] == "-qmp" && args[i+2] == want {
+			return append(args[:i], args[i+3:]...), true
+		}
+	}
+	return args, false
+}
+
 // StripLegacyWin10RebootArgs removes reims-go managed Win10 cold-reboot args
 // (`-no-reboot` + `-qmp <managed>`) ONLY when a managed QMP target is present,
 // preserving any user hand-written `-no-reboot` on hosts without managed QMP.

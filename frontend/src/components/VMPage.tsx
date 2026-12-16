@@ -13,11 +13,13 @@ import React, { Suspense, lazy, useEffect, useId, useRef, useState } from 'react
 import { I18nKey, t } from '../i18n'
 import { hasVisibleDialog } from '../lib/dialogState'
 import {
+  canShowMacOSRestorePoints,
   defaultEndpointAction,
   endpointKey,
   guestFamilyOf,
   isMacOSDriver as isMacOSDriverID,
   primaryVMAccess,
+  STAMBHA_DRIVER_ID,
   vmFeatures,
 } from '../lib/endpoints'
 import { formatUptime } from '../lib/format'
@@ -46,6 +48,8 @@ import { GuestArt, hasGuestArt } from './GuestIcon'
 import { CustomVMIconsBadge, IconCustomizerPopover } from './IconCustomizerPopover'
 import { ConnectionSection } from './vmPage/connections'
 import { endpointIcon, EndpointSection, useEndpointActions } from './vmPage/endpoints'
+import { hostCapabilities } from '../lib/hostCapabilities'
+import { shortcut, isShortcut } from '../lib/shortcuts'
 import { useHostDNS } from './vmPage/hostDNS'
 import { InstallCard } from './vmPage/installCard'
 import { VMNotices } from './vmPage/notices'
@@ -58,8 +62,9 @@ import type { InspectorTab } from './vmPage/VMInspector'
 import { ShutdownButton, VMMoreMenu } from './vmPage/VMMoreMenu'
 
 const VMInspector = lazy(() => import('./vmPage/VMInspector').then((m) => ({ default: m.VMInspector })))
+const SavedARMNetwork = lazy(() => import('./ARMNetwork').then((m) => ({ default: m.SavedARMNetwork })))
 
-const PRIMARY_SHORTCUT = 'Ctrl+Enter'
+const PRIMARY_SHORTCUT = shortcut('Enter')
 const noop = () => {}
 
 interface Props {
@@ -88,6 +93,7 @@ interface Props {
   exportingDiagnostics?: boolean
   onAction?: (action: VMAction) => void
   onPluginCommand?: (pluginID: string, command: string, title: string) => void
+  onOpenHost: () => void
   onSettings?: () => void
   onRetryDetail?: () => void
   onOpenAffinity?: () => void
@@ -112,6 +118,7 @@ interface Props {
   onResumeAgentSession?: () => void
 }
 
+/** Bind the network editor to the selected driver's profile, never to a same-named guest. */
 export const VMPage: React.FC<Props> = ({
   locale,
   name,
@@ -138,7 +145,8 @@ export const VMPage: React.FC<Props> = ({
   exportingDiagnostics = false,
   onAction = noop,
   onPluginCommand = noop,
-  onSettings = noop,
+  onSettings,
+  onOpenHost,
   onRetryDetail = noop,
   onOpenAffinity = noop,
   onDelete = noop,
@@ -197,7 +205,7 @@ export const VMPage: React.FC<Props> = ({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || e.key.toLowerCase() !== 'i') return
+      if (!isShortcut(e) || e.key.toLowerCase() !== 'i') return
       if (hasVisibleDialog()) return
       e.preventDefault()
       toggleInspector()
@@ -219,7 +227,15 @@ export const VMPage: React.FC<Props> = ({
   })
 
   const canUseHostDNS = !!detail && !installing && !detail.guest_tools_disabled && isMacOSDriver && state !== 'broken'
-  const features = vmFeatures({ driver_id: driverID, capabilities: vmInfo?.capabilities })
+  const headlessRestore = vmInfo?.driver_data?.headless_restore === true
+  const installStage = vmInfo?.driver_data?.install_stage
+  const installingARM = installStage === 'restoring' || installStage === 'first_boot' || installStage === 'setup_assistant'
+  const available = vmFeatures(vmInfo ?? { driver_id: driverID }, host)
+  const caps = hostCapabilities(host)
+  const features = {
+    ...available,
+    affinity: available.affinity && caps.cpu_affinity,
+  }
   const guestFamily = guestFamilyOf({ driver_id: driverID, guest_os: vmInfo?.guest_os })
   const guestArt = !isMacOSDriver && hasGuestArt(guestFamily)
   const phase = vmInfo?.phase
@@ -258,16 +274,15 @@ export const VMPage: React.FC<Props> = ({
 
   const ssh = useSSHAccess({ locale, driverID, name, enabled: isMacOSDriver, onToast, onError })
 
-  const isQcow2 = !!detail && /\.qcow2$/i.test(detail.disk ?? '')
   const showSnapshots = isMacOSDriver
-    ? !!detail && !detail.has_installer && !detail.recovery_mode && isQcow2
+    ? canShowMacOSRestorePoints(detail)
     : features.snapshot && state !== 'broken' && state !== 'driver_unavailable'
 
   const gtConnected = !!(stats?.guest_tools_connected ?? detail?.guest_tools_connected)
 
   let primary: React.ReactNode = null
   let secondary: React.ReactNode = null
-  if (state === 'stopped') {
+  if (state === 'stopped' && features.runnerReady) {
     primary = (
       <Tip label={tr('start')} shortcut={PRIMARY_SHORTCUT}>
         <Button variant="primary" icon={<Play size={14} aria-hidden="true" />} busy={busyAction === 'start'} disabled={busy} onClick={() => onAction('start')}>
@@ -316,6 +331,12 @@ export const VMPage: React.FC<Props> = ({
           </Button>
         </Tip>
       )
+    } else if (headlessRestore) {
+      primary = (
+        <Tip label={tr('armInstallNoWindowTip')}>
+          <Button variant="primary" icon={<Terminal size={14} aria-hidden="true" />} onClick={onViewLogs}>{tr('viewLogs')}</Button>
+        </Tip>
+      )
     } else if (access?.kind === 'window') {
       primary = (
         <Tip label={showLabel} shortcut={PRIMARY_SHORTCUT}>
@@ -325,7 +346,8 @@ export const VMPage: React.FC<Props> = ({
         </Tip>
       )
     }
-    secondary = <ShutdownButton key={name} locale={locale} busyAction={busyAction} onAction={onAction} />
+    const shutdown = <ShutdownButton key={name} locale={locale} busyAction={busyAction} onAction={onAction} />
+    secondary = installingARM ? <Tip label={tr('armInstallStopTip')}><span>{shutdown}</span></Tip> : shutdown
   } else if (state === 'broken') {
     primary = <Button variant="primary" icon={<Terminal size={14} aria-hidden="true" />} onClick={onViewLogs}>{tr('viewLogs')}</Button>
   }
@@ -349,13 +371,12 @@ export const VMPage: React.FC<Props> = ({
     <TechInfo locale={locale} name={name} driverID={driverID} detail={detail} vmInfo={vmInfo} onCopy={onCopy} />
   )
 
-  const snapshotsContent = (
-    <SnapshotSection
+  const snapshotsContent = showSnapshots && (
+    <SnapshotSection key={vmKey}
       locale={locale}
       driverID={driverID}
       name={name}
       state={state}
-      shown={showSnapshots}
       locked={running || suspended || transitioning}
       onToast={onToast}
       onError={onError}
@@ -448,7 +469,7 @@ export const VMPage: React.FC<Props> = ({
             <IconButton
               className={`vm-insp-toggle-btn${inspectorCollapsed ? ' is-visible' : ''}`}
               label={tr('inspectorToggle')}
-              shortcut="Ctrl+I"
+              shortcut={shortcut('I')}
               aria-expanded={drawerOpen}
               icon={<SlidersHorizontal size={14} aria-hidden="true" />}
               onClick={toggleInspector}
@@ -506,7 +527,7 @@ export const VMPage: React.FC<Props> = ({
               shotLabel={tr('copyScreenshot')}
               fullscreenLabel={features.fullscreen && detail?.graphics !== 'vmware-svga' ? tr('toggleFullscreen') : undefined}
               onStart={!busy && (state === 'stopped' || (suspended && canSuspend)) ? () => onAction(suspended ? 'resume' : 'start') : undefined}
-              onShow={running && !busy && features.window ? () => onAction('focus') : undefined}
+              onShow={running && !busy && !headlessRestore && features.window ? () => onAction('focus') : undefined}
               onScreenshot={running && !busy && features.screenshot ? () => onAction('screenshot') : undefined}
               onFullscreen={running && !busy && features.fullscreen && detail?.graphics !== 'vmware-svga' ? () => onAction('fullscreen') : undefined}
             />
@@ -561,7 +582,16 @@ export const VMPage: React.FC<Props> = ({
           </div>
         )}
 
+        {!features.runnerReady && (
+          <div className="notice notice-warn" role="status">
+            <span>{tr('diagFindingNivfoldDesc')}</span>
+            <Button onClick={onOpenHost}>{tr('hostHealthTitle')}</Button>
+          </div>
+        )}
+
         <VMNotices
+          vmInfo={vmInfo}
+          onViewLogs={onViewLogs}
           locale={locale}
           state={state}
           canSuspend={canSuspend}
@@ -594,13 +624,17 @@ export const VMPage: React.FC<Props> = ({
           />
         )}
 
-        {!isMacOSDriver && (
-          <div className="vm-stage-conn">
-            <EndpointSection locale={locale} endpoints={vmInfo?.endpoints} promotedEndpoint={promotedEndpoint} state={endpoints} />
-          </div>
+        {driverID === STAMBHA_DRIVER_ID && vmInfo?.name === name && typeof vmInfo.driver_data?.bridge_uplink === 'string' && (
+          <div className="vm-stage-conn"><Suspense fallback={null}>
+            <SavedARMNetwork key={`${vmKey}:${state}`} vm={vmInfo} name={name} locale={locale}
+              disabled={busy || state !== 'stopped'} onSaved={onSavedConfig} />
+          </Suspense></div>
+        )}
+        {!isMacOSDriver && !!vmInfo?.endpoints?.length && (
+          <div className="vm-stage-conn"><EndpointSection locale={locale} endpoints={vmInfo?.endpoints} promotedEndpoint={promotedEndpoint} state={endpoints} /></div>
         )}
 
-        {running && isMacOSDriver && (
+        {running && isMacOSDriver && caps.windows_runtime && (
           <div className="vm-shortcut-foot" aria-hidden="true">
             <span className="vm-shortcut-item">
               <kbd className="vm-shortcut-kbd">Ctrl+Alt+Win</kbd>
@@ -683,7 +717,7 @@ export const VMPage: React.FC<Props> = ({
           onCopy={onCopy}
           onTypeText={onTypeText}
           onTogglePreventSleep={onTogglePreventSleep}
-          onOpenAdvancedSettings={onSettings}
+          onOpenAdvancedSettings={onSettings ?? noop}
           onRetryDetail={onRetryDetail}
           onSaved={onSavedConfig}
           onRestart={() => onAction('restart')}

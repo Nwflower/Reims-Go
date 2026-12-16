@@ -246,8 +246,8 @@ func TestSuspendStateWithSymlink(t *testing.T) {
 	if info, err := ReadSuspendInfo(dir); err != nil || info.VMStateSize != 5 {
 		t.Fatalf("read = %+v, %v, want linked snapshot size", info, err)
 	}
-	if path, paths, err := ValidateSuspendFiles(detail, active); err != nil || path != state || !slices.Equal(paths, []string{media}) {
-		t.Fatalf("validate = %q, %v, %v", path, paths, err)
+	if files, err := ValidateSuspendFiles(detail, active); err != nil || files.State != state || !slices.Equal(files.Paths, []string{media}) {
+		t.Fatalf("validate = %q, %v, %v", files.State, files.Paths, err)
 	}
 	if removed, err := CleanStaleSuspendArtifacts(dir); !errors.Is(err, ErrSuspendStatePresent) || len(removed) != 0 {
 		t.Fatalf("cleanup = %v, %v, want snapshot preserved", removed, err)
@@ -255,7 +255,7 @@ func TestSuspendStateWithSymlink(t *testing.T) {
 	if got, err := os.Readlink(state); err != nil || got != target {
 		t.Fatalf("link = %q, %v, want %q", got, err, target)
 	}
-	if _, _, err := ValidateSuspendFiles(detail, active); err != nil {
+	if _, err := ValidateSuspendFiles(detail, active); err != nil {
 		t.Fatalf("snapshot after cleanup: %v", err)
 	}
 }
@@ -338,16 +338,10 @@ func TestSuspendStateLifecycle(t *testing.T) {
 	}
 }
 
-func TestIncomingDeferArgsIdempotent(t *testing.T) {
-	m := MergeIncomingDeferArgs(`-drive "id=x,file=C:/a b/c.img"`)
-	if !strings.HasSuffix(m, " -incoming defer") {
-		t.Fatalf("expected -incoming defer in %q", m)
-	}
-	if m2 := MergeIncomingDeferArgs(m); m2 != m {
-		t.Fatalf("MergeIncomingDeferArgs not idempotent: %q vs %q", m2, m)
-	}
-	if s := StripIncomingDeferArgs(m + " -incoming=defer"); s != `-drive "id=x,file=C:/a b/c.img"` {
-		t.Fatalf("StripIncomingDeferArgs = %q", s)
+func TestStripIncomingDeferArgs(t *testing.T) {
+	const drive = `-drive "id=x,file=C:/a b/c.img"`
+	if got := StripIncomingDeferArgs(drive + " -incoming defer -incoming=defer"); got != drive {
+		t.Fatalf("StripIncomingDeferArgs = %q", got)
 	}
 }
 

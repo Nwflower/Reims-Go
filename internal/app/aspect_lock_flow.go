@@ -27,26 +27,26 @@ type cachedAspectLockResolution struct {
 
 func (a *App) beginAspectLockLaunch(key string) {
 	a.mu.Lock()
-	if a.aspectLockStarting == nil {
-		a.aspectLockStarting = make(map[string]*bool)
+	if a.display.aspectLockStarting == nil {
+		a.display.aspectLockStarting = make(map[string]*bool)
 	}
-	a.aspectLockStarting[key] = nil
+	a.display.aspectLockStarting[key] = nil
 	a.mu.Unlock()
 	a.syncAspectLockTargets()
 }
 
 func (a *App) finishAspectLockLaunch(key string, result driver.StartResult, err error) {
 	a.mu.Lock()
-	changedDuringLaunch := a.aspectLockStarting[key]
-	delete(a.aspectLockStarting, key)
+	changedDuringLaunch := a.display.aspectLockStarting[key]
+	delete(a.display.aspectLockStarting, key)
 	if err == nil {
-		delete(a.nativeAspectLocks, key)
-		delete(a.aspectLockResolutions, key)
+		delete(a.display.nativeAspectLocks, key)
+		delete(a.display.aspectLockResolutions, key)
 		if result.NativeWindowAspectLock {
-			if a.nativeAspectLocks == nil {
-				a.nativeAspectLocks = make(map[string]nativeAspectLock)
+			if a.display.nativeAspectLocks == nil {
+				a.display.nativeAspectLocks = make(map[string]nativeAspectLock)
 			}
-			a.nativeAspectLocks[key] = nativeAspectLock{startedAt: time.Now()}
+			a.display.nativeAspectLocks[key] = nativeAspectLock{startedAt: time.Now()}
 		}
 		a.setPendingAspectLockLocked(key, !result.NativeWindowAspectLock || changedDuringLaunch == nil || *changedDuringLaunch)
 	}
@@ -72,11 +72,11 @@ func (a *App) observeNativeAspectLocks(vms []driver.VMListItem, sampledAt time.T
 		}
 		a.nativeAspectLockedLocked(key, vm.Dir, vm.State, pid, sampledAt)
 	}
-	for key, native := range a.nativeAspectLocks {
+	for key, native := range a.display.nativeAspectLocks {
 		if _, listed := seen[key]; listed {
 			continue
 		}
-		if _, starting := a.aspectLockStarting[key]; !starting && !sampledAt.Before(native.startedAt) {
+		if _, starting := a.display.aspectLockStarting[key]; !starting && !sampledAt.Before(native.startedAt) {
 			a.clearNativeAspectLockLocked(key, "")
 		}
 	}
@@ -85,8 +85,8 @@ func (a *App) observeNativeAspectLocks(vms []driver.VMListItem, sampledAt time.T
 // nativeAspectLockedLocked reconciles a fresh VM observation with the identity
 // saved at launch. Some detail and early list responses omit the PID.
 func (a *App) nativeAspectLockedLocked(key, dir, state string, pid int, sampledAt time.Time) bool {
-	native, tracked := a.nativeAspectLocks[key]
-	if _, starting := a.aspectLockStarting[key]; starting || sampledAt.Before(native.startedAt) || dir == "" {
+	native, tracked := a.display.nativeAspectLocks[key]
+	if _, starting := a.display.aspectLockStarting[key]; starting || sampledAt.Before(native.startedAt) || dir == "" {
 		return false
 	}
 	if state != "running" && state != "paused" {
@@ -132,11 +132,11 @@ func (a *App) nativeAspectLockedLocked(key, dir, state string, pid int, sampledA
 		return false
 	}
 	lookup := host.ProcessCreateTime
-	if a.aspectLockProcessCreateTime != nil {
-		lookup = a.aspectLockProcessCreateTime
+	if a.display.aspectLockProcessCreateTime != nil {
+		lookup = a.display.aspectLockProcessCreateTime
 	}
 	createdAt, ok := lookup(uint32(pid))
-	if (runtime.GOOS == "windows" || a.aspectLockProcessCreateTime != nil) && (!ok || createdAt == 0 || (!binding && record.CreatedAt != createdAt)) {
+	if (runtime.GOOS == "windows" || a.display.aspectLockProcessCreateTime != nil) && (!ok || createdAt == 0 || (!binding && record.CreatedAt != createdAt)) {
 		a.clearNativeAspectLockLocked(key, dir)
 		return false
 	}
@@ -146,10 +146,10 @@ func (a *App) nativeAspectLockedLocked(key, dir, state string, pid int, sampledA
 			log.Printf("[app] save native aspect lock record for %s: %v", key, err)
 		}
 	}
-	if a.nativeAspectLocks == nil {
-		a.nativeAspectLocks = make(map[string]nativeAspectLock)
+	if a.display.nativeAspectLocks == nil {
+		a.display.nativeAspectLocks = make(map[string]nativeAspectLock)
 	}
-	a.nativeAspectLocks[key] = nativeAspectLock{pid: record.PID, createdAt: record.CreatedAt, startedAt: native.startedAt}
+	a.display.nativeAspectLocks[key] = nativeAspectLock{pid: record.PID, createdAt: record.CreatedAt, startedAt: native.startedAt}
 	return true
 }
 
@@ -159,32 +159,28 @@ func (a *App) clearNativeAspectLockLocked(key, dir string) {
 			log.Printf("[app] clear native aspect lock record for %s: %v", key, err)
 		}
 	}
-	if _, tracked := a.nativeAspectLocks[key]; tracked {
-		delete(a.nativeAspectLocks, key)
+	if _, tracked := a.display.nativeAspectLocks[key]; tracked {
+		delete(a.display.nativeAspectLocks, key)
 		a.setPendingAspectLockLocked(key, true)
 	}
 }
 
 func (a *App) setPendingAspectLockLocked(key string, enabled bool) {
-	if enabled && len(a.pendingChanges[key]) == 0 {
+	if enabled && len(a.vm.pendingChanges[key]) == 0 {
 		return
 	}
-	pending := mergePendingChanges(a.pendingChanges[key], []PendingChange{newPendingAspectLock(enabled)})
-	if len(pending) == 0 {
-		delete(a.pendingChanges, key)
-	} else {
-		a.pendingChanges[key] = pending
-	}
+	pending := mergePendingChanges(a.vm.pendingChanges[key], []PendingChange{newPendingAspectLock(enabled)})
+	a.vm.setPendingChanges(key, pending)
 }
 
 func (a *App) syncAspectLockTargets() map[string]bool {
 	if runtime.GOOS != "windows" {
 		return nil
 	}
-	a.aspectLockSyncMu.Lock()
-	defer a.aspectLockSyncMu.Unlock()
+	a.display.aspectLockSyncMu.Lock()
+	defer a.display.aspectLockSyncMu.Unlock()
 	a.mu.Lock()
-	vms, root := a.lastVMs, a.cfg.DataRoot
+	vms, root := a.vm.lastVMs, a.cfg.DataRoot
 	a.mu.Unlock()
 	targets := make(map[string]host.AspectLockTarget)
 	livePIDs := make(map[string]int, len(vms))
@@ -202,14 +198,14 @@ func (a *App) syncAspectLockTargets() map[string]bool {
 		a.mu.Unlock()
 		return nil
 	}
-	for key, cached := range a.aspectLockResolutions {
+	for key, cached := range a.display.aspectLockResolutions {
 		if livePIDs[key] != cached.pid {
-			delete(a.aspectLockResolutions, key)
+			delete(a.display.aspectLockResolutions, key)
 		}
 	}
 	var active []host.AspectLockTarget
 	activeKeys := make(map[string]bool, len(targets))
-	for _, vm := range a.lastVMs {
+	for _, vm := range a.vm.lastVMs {
 		key := vmKeyForDriver(vm.DriverID, vm.Name)
 		if target, ok := targets[key]; ok && vm.RunningPID() == int(target.PID) && !a.aspectLockSuppressedLocked(key, int(target.PID)) {
 			active = append(active, target)
@@ -218,23 +214,19 @@ func (a *App) syncAspectLockTargets() map[string]bool {
 		}
 	}
 	a.mu.Unlock()
-	a.aspectLock.Sync(active)
+	a.display.aspectLock.Sync(active)
 	return activeKeys
 }
 
 func (a *App) clearPendingAspectLockEnableLocked(key string) {
-	existing := a.pendingChanges[key]
+	existing := a.vm.pendingChanges[key]
 	if len(existing) == 0 {
 		return
 	}
 	for _, change := range existing {
 		if change.Field == "lock_aspect_ratio" && change.From == "false" && change.To == "true" {
 			pending := mergePendingChanges(existing, []PendingChange{{Field: "lock_aspect_ratio", From: "false", To: "false"}})
-			if len(pending) == 0 {
-				delete(a.pendingChanges, key)
-			} else {
-				a.pendingChanges[key] = pending
-			}
+			a.vm.setPendingChanges(key, pending)
 			return
 		}
 	}
@@ -248,7 +240,7 @@ func (a *App) aspectLockTarget(vm driver.VMListItem) (host.AspectLockTarget, boo
 	key := vmKeyForDriver(vm.DriverID, vm.Name)
 	a.mu.Lock()
 	suppressed := a.aspectLockSuppressedLocked(key, pid)
-	cached, hasCached := a.aspectLockResolutions[key]
+	cached, hasCached := a.display.aspectLockResolutions[key]
 	a.mu.Unlock()
 	if suppressed || !vmstart.ReadVMDisplay(vm.Dir).LockAspectRatio {
 		return host.AspectLockTarget{}, false
@@ -263,11 +255,11 @@ func (a *App) aspectLockTarget(vm driver.VMListItem) (host.AspectLockTarget, boo
 	if err != nil {
 		msg := err.Error()
 		a.mu.Lock()
-		prev := a.aspectLockResolutions[key]
-		if a.aspectLockResolutions == nil {
-			a.aspectLockResolutions = make(map[string]cachedAspectLockResolution)
+		prev := a.display.aspectLockResolutions[key]
+		if a.display.aspectLockResolutions == nil {
+			a.display.aspectLockResolutions = make(map[string]cachedAspectLockResolution)
 		}
-		a.aspectLockResolutions[key] = cachedAspectLockResolution{pid: pid, errMessage: msg}
+		a.display.aspectLockResolutions[key] = cachedAspectLockResolution{pid: pid, errMessage: msg}
 		a.mu.Unlock()
 		if prev.pid != pid || prev.errMessage != msg {
 			log.Printf("[app] read %s display settings for aspect lock: %v", vm.Name, err)
@@ -276,19 +268,19 @@ func (a *App) aspectLockTarget(vm driver.VMListItem) (host.AspectLockTarget, boo
 	}
 	w, h, ok := host.ParseResolution(resolution)
 	a.mu.Lock()
-	if a.aspectLockResolutions == nil {
-		a.aspectLockResolutions = make(map[string]cachedAspectLockResolution)
+	if a.display.aspectLockResolutions == nil {
+		a.display.aspectLockResolutions = make(map[string]cachedAspectLockResolution)
 	}
-	a.aspectLockResolutions[key] = cachedAspectLockResolution{pid: pid, ratioW: w, ratioH: h, ok: ok}
+	a.display.aspectLockResolutions[key] = cachedAspectLockResolution{pid: pid, ratioW: w, ratioH: h, ok: ok}
 	a.mu.Unlock()
 	return host.AspectLockTarget{PID: uint32(pid), RatioW: w, RatioH: h}, ok
 }
 
 func (a *App) aspectLockSuppressedLocked(key string, pid int) bool {
-	if _, starting := a.aspectLockStarting[key]; starting || a.transitions[key] == "stopping" || a.transitions[key] == "suspending" {
+	if _, starting := a.display.aspectLockStarting[key]; starting || a.vm.transitions[key] == "stopping" || a.vm.transitions[key] == "suspending" {
 		return true
 	}
-	for vmKey, native := range a.nativeAspectLocks {
+	for vmKey, native := range a.display.nativeAspectLocks {
 		if vmKey == key || native.pid == pid {
 			return true
 		}

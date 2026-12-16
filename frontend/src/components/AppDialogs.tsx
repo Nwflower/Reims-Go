@@ -7,6 +7,7 @@ import { CloneDialog } from './CloneDialog'
 import { SendTextDialog } from './SendTextDialog'
 import { I18nKey, t } from '../i18n'
 import { hasStambhaRuntime, STAMBHA_DRIVER_ID } from '../lib/endpoints'
+import type { DriverSettings } from '../lib/driverSettings'
 import { latestVMStats } from '../lib/vmStats'
 import { vmRefKey } from '../lib/vmRef'
 import type { PluginViewRoute } from '../lib/pluginViewRouter'
@@ -17,6 +18,7 @@ import type { ToastInput } from '../ui/toast'
 import { api, type ConfirmPrompt, type ElevationPrompt } from '../wails'
 
 const CreateWizard = lazy(() => import('./CreateWizard').then((m) => ({ default: m.CreateWizard })))
+const DriverSettingsDialog = lazy(() => import('./DriverSettingsDialog').then((m) => ({ default: m.DriverSettingsDialog })))
 const SettingsModal = lazy(() => import('./SettingsModal').then((m) => ({ default: m.SettingsModal })))
 const AffinityDialog = lazy(() => import('./AffinityDialog').then((m) => ({ default: m.AffinityDialog })))
 
@@ -42,6 +44,8 @@ interface AppDialogsProps {
   onDriverCreated: (driverID: string, name: string) => void
   onSubmitCreate: (payload: CreateOpts, draft: WizardDraft, autoInstall?: AutoInstallStartRequest, provision?: ProvisionRequest) => void
 
+  runnerReady: boolean
+  driverSettings?: DriverSettings
   showSettings: boolean
   onCloseSettings: () => void
   onSavedSettings: (immediate?: boolean) => void
@@ -97,7 +101,7 @@ export const AppDialogs: React.FC<AppDialogsProps> = (props) => {
     locale, state, detail, selectedVM, selectedIsMacOS, effectiveState,
     fixedModeSupported, diskCacheSupported, aspectLockSupported, runningVMCount, tasks, displayNames,
     showWizard, wizardDraft, autoInstallers, wizardDrivers, onCloseWizard, onDriverCreated, onSubmitCreate,
-    showSettings, onCloseSettings, onSavedSettings,
+    driverSettings, showSettings, onCloseSettings, onSavedSettings,
     affinityTarget, affinityVersion, onOpenAffinity, onCloseAffinity, onAffinityApplied,
     updateConfirming, updateLatest, onCancelInstallUpdate, onConfirmInstallUpdate,
     deleteTarget, onCancelDelete, onConfirmDelete,
@@ -134,14 +138,21 @@ export const AppDialogs: React.FC<AppDialogsProps> = (props) => {
         </Suspense>
       )}
 
-      {showSettings && state && detail && (
+      {driverSettings && (
+        <Suspense fallback={null}>
+          <DriverSettingsDialog runnerReady={props.runnerReady} key={driverSettings.key} locale={locale} settings={driverSettings}
+            onClose={onCloseSettings} onSaved={onSavedSettings} />
+        </Suspense>
+      )}
+
+      {showSettings && state && selectedIsMacOS && selectedVM && detail?.name === selectedVM.name && (
         <Suspense fallback={null}>
           <SettingsModal
-            key={`${selectedVM?.driver_id ?? ''}:${detail.name}`}
+            key={vmRefKey(selectedVM)}
             locale={locale}
             detail={detail}
-            driverID={selectedVM?.driver_id ?? ''}
-            stats={latestVMStats(selectedVM?.driver_id ?? '', detail.name)}
+            driverID={selectedVM.driver_id ?? ''}
+            stats={latestVMStats(selectedVM.driver_id ?? '', detail.name)}
             host={state.host}
             fixedModeSupported={fixedModeSupported}
             diskCacheSupported={diskCacheSupported}
@@ -150,7 +161,7 @@ export const AppDialogs: React.FC<AppDialogsProps> = (props) => {
             running={effectiveState === 'running'}
             onCopy={onCopy}
             onDiskChanged={onRefresh}
-            onOpenAffinity={() => onOpenAffinity({ name: detail.name, driverID: selectedVM?.driver_id ?? '' })}
+            onOpenAffinity={() => onOpenAffinity({ name: detail.name, driverID: selectedVM.driver_id ?? '' })}
             affinityVersion={affinityVersion}
             onHostChanged={onRefresh}
             onToast={onToast}

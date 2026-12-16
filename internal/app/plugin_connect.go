@@ -5,70 +5,118 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
-	"runtime"
 	"strings"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/control"
-	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/internal/dataroot"
 )
+
+const controlDrainTimeout = 2 * time.Second
+
+// bumpControlGenLocked advances the host control generation and atomically
+// synchronizes the live control.Server under App.mu -> Server.mu.
+// Caller must hold App.mu.
+func (a *App) bumpControlGenLocked() {
+	a.shell.controlGen++
+	if a.shell.controlServer != nil {
+		a.shell.controlServer.SetGeneration(a.shell.controlGen)
+	}
+}
 
 func (a *App) startPluginControlServer() {
 	a.mu.Lock()
-	if a.ctx == nil || a.pluginMgr == nil || a.controlServer != nil {
+	if a.ctx == nil || a.pluginMgr == nil || a.shell.shuttingDown || a.shell.controlServer != nil {
 		a.mu.Unlock()
 		return
 	}
+	initialGen := a.shell.controlGen
 	a.mu.Unlock()
 
-	currentManager := func() *plugin.Manager {
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		return a.pluginMgr
-	}
-	server, err := control.ListenWithOptions(control.PipeName(), func(ctx context.Context, pluginID, channel string, message json.RawMessage) (json.RawMessage, error) {
-		if pluginID == control.HostPluginID && channel == control.ChannelAutoInstall {
-			return a.handleControlAutoInstall(ctx, message)
-		}
-		mgr := currentManager()
-		if mgr == nil {
-			return nil, errors.New("plugin manager is not ready")
-		}
-		return mgr.ChannelMessage(ctx, pluginID, channel, control.SessionFrom(ctx), message)
-	}, control.Options{OnSessionEnd: func(session string, targets []control.Target) {
-		mgr := currentManager()
-		if mgr == nil {
-			return
-		}
-		for _, target := range targets {
-			if target.PluginID == control.HostPluginID {
-				continue
-			}
-			mgr.ChannelSessionClosed(target.PluginID, target.Channel, session)
-		}
-	}})
+	server, err := control.ListenWithOptions(control.PipeName(), a.handleControlRequest, control.Options{
+		InitialGeneration: initialGen,
+		OnSessionEnd:      a.handleControlSessionEnd,
+	})
 	if err != nil {
 		a.emitLog("plugin", "Could not open local plugin control channel: "+err.Error())
 		return
 	}
 
 	a.mu.Lock()
-	if a.ctx == nil || a.pluginMgr == nil || a.controlServer != nil {
+	if a.ctx == nil || a.pluginMgr == nil || a.shell.shuttingDown || a.shell.controlServer != nil {
 		a.mu.Unlock()
 		_ = server.Close()
 		return
 	}
-	a.controlServer = server
+	// Sync server generation to current controlGen in case a reload happened
+	// while ListenWithOptions was opening the named pipe.
+	server.SetGeneration(a.shell.controlGen)
+	a.shell.controlServer = server
 	a.mu.Unlock()
 }
 
-func sameDataRoot(aPath, bPath string) bool {
-	aClean := filepath.Clean(strings.TrimSpace(aPath))
-	bClean := filepath.Clean(strings.TrimSpace(bPath))
-	if runtime.GOOS == "windows" {
-		return strings.EqualFold(aClean, bClean)
+func (a *App) handleControlRequest(ctx context.Context, pluginID, channel string, message json.RawMessage) (json.RawMessage, error) {
+	session := control.SessionFrom(ctx)
+	sessionGen, hasSessionGen := control.SessionGenFrom(ctx)
+	a.mu.Lock()
+	shuttingDown := a.shell.shuttingDown
+	reloading := a.shell.pluginsReloading
+	mgr := a.pluginMgr
+	curGen := a.shell.controlGen
+	staleSession := false
+	if hasSessionGen {
+		staleSession = sessionGen != curGen
+	} else if session != "" {
+		if a.shell.controlServer != nil {
+			boundGen, ok := a.shell.controlServer.SessionGeneration(session)
+			staleSession = !ok || boundGen != curGen
+		} else {
+			staleSession = true
+		}
 	}
-	return aClean == bClean
+	a.mu.Unlock()
+
+	if shuttingDown {
+		return nil, control.ErrHostShuttingDown
+	}
+	if reloading || staleSession {
+		return nil, control.ErrHostNotReady
+	}
+	if pluginID == control.HostPluginID && channel == control.ChannelAutoInstall {
+		return a.handleControlAutoInstall(ctx, message)
+	}
+	if mgr == nil {
+		return nil, control.ErrHostNotReady
+	}
+	return mgr.ChannelMessage(ctx, pluginID, channel, session, message)
+}
+
+func (a *App) handleControlSessionEnd(session string, targets []control.Target) {
+	a.mu.Lock()
+	var (
+		boundGen uint64
+		boundOK  bool
+	)
+	if a.shell.controlServer != nil {
+		boundGen, boundOK = a.shell.controlServer.SessionGeneration(session)
+	}
+	curGen := a.shell.controlGen
+	reloading := a.shell.pluginsReloading
+	shuttingDown := a.shell.shuttingDown
+	mgr := a.pluginMgr
+	a.mu.Unlock()
+
+	// Never deliver an old plugin generation's OnSessionEnd to a newly created
+	// plugin manager after reload, nor during shutdown.
+	if !boundOK || boundGen != curGen || reloading || shuttingDown || mgr == nil {
+		return
+	}
+	for _, target := range targets {
+		if target.PluginID == control.HostPluginID {
+			continue
+		}
+		mgr.ChannelSessionClosed(target.PluginID, target.Channel, session)
+	}
 }
 
 func (a *App) handleControlAutoInstall(ctx context.Context, message json.RawMessage) (json.RawMessage, error) {
@@ -85,7 +133,7 @@ func (a *App) handleControlAutoInstall(ctx context.Context, message json.RawMess
 	a.mu.Unlock()
 	reqRoot := strings.TrimSpace(req.DataRoot)
 	mutating := action == "resume" || action == "stop"
-	if appRoot != "" && ((mutating && reqRoot == "") || (reqRoot != "" && !sameDataRoot(reqRoot, appRoot))) {
+	if appRoot != "" && ((mutating && reqRoot == "") || (reqRoot != "" && !dataroot.SamePath(reqRoot, appRoot))) {
 		return nil, errors.New("data_root_mismatch: running desktop app uses a different data directory")
 	}
 	var (
@@ -108,7 +156,7 @@ func (a *App) handleControlAutoInstall(ctx context.Context, message json.RawMess
 		if strings.TrimSpace(req.VMName) == "" {
 			return nil, errors.New("vm name is required for auto-install stop")
 		}
-		if err = a.StopAutoInstall(req.PluginID, req.DriverID, req.VMName); err == nil {
+		if err = a.stopAutoInstallFromControl(ctx, req.PluginID, req.DriverID, req.VMName); err == nil {
 			res = map[string]any{"ok": true}
 		}
 	case "diagnostic":
@@ -127,10 +175,16 @@ func (a *App) handleControlAutoInstall(ctx context.Context, message json.RawMess
 
 func (a *App) stopPluginControlServer() {
 	a.mu.Lock()
-	server := a.controlServer
-	a.controlServer = nil
+	server := a.shell.controlServer
+	a.shell.controlServer = nil
+	a.shell.controlGen++
+	if server != nil {
+		server.SetGeneration(a.shell.controlGen)
+	}
 	a.mu.Unlock()
 	if server != nil {
-		_ = server.Close()
+		drainCtx, cancel := context.WithTimeout(context.Background(), controlDrainTimeout)
+		_ = server.Drain(drainCtx)
+		cancel()
 	}
 }

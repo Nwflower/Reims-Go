@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"os"
 	goruntime "runtime"
 	"strings"
 	"sync"

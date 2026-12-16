@@ -1,6 +1,7 @@
 package app
 
 import (
+	"runtime"
 	"testing"
 	"time"
 
@@ -10,6 +11,12 @@ import (
 )
 
 func TestAppUpdateCache_PerChannelFiveMinuteTTL(t *testing.T) {
+	// On Linux the GUI is a distribution package and CheckAppUpdate short-circuits
+	// to an empty result (no Windows self-updater banner), so the Windows cache
+	// semantics do not apply.
+	if runtime.GOOS != "windows" {
+		t.Skip("app self-update cache is Windows-only")
+	}
 	if updateCacheTTL != 5*time.Minute {
 		t.Fatalf("updateCacheTTL = %v, want 5m", updateCacheTTL)
 	}

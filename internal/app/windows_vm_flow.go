@@ -146,7 +146,7 @@ func (a *App) DownloadWindowsImage(id string) (string, error) {
 	// Detach from the Wails lifecycle context: a background ISO download must
 	// survive UI navigation and only stop when the user cancels this task.
 	ctx, cancel := context.WithCancel(context.Background())
-	taskID := tasks.startWithInstaller("windows-image-download", image.Name, "", "windows-image", image.ID, "downloading", cancel)
+	taskID := a.tasks.mgr.startWithInstaller("windows-image-download", image.Name, "", "windows-image", image.ID, "downloading", cancel)
 	windowsDownloadMu.Lock()
 	windowsDownloads[image.ID] = taskID
 	windowsDownloadMu.Unlock()
@@ -165,11 +165,11 @@ func (a *App) DownloadWindowsImage(id string) (string, error) {
 			} else {
 				a.emitLog("windows-image", "Windows ISO download failed: "+err.Error())
 			}
-			tasks.finish(taskID, "", err)
+			a.tasks.mgr.finish(taskID, "", err)
 			return
 		}
 		a.emitLog("windows-image", "Windows ISO ready: "+dest)
-		tasks.finish(taskID, dest, nil)
+		a.tasks.mgr.finish(taskID, dest, nil)
 	}()
 	return taskID, nil
 }
@@ -208,7 +208,7 @@ func (a *App) downloadWindowsISO(ctx context.Context, image WindowsImage, partia
 		if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable && done > 0 {
 			_ = resp.Body.Close()
 			_ = os.Remove(partial)
-			tasks.update(taskID, host.Update{Kind: host.KindStep, Step: "restarting download", Done: 0, Total: 0, Percent: -1})
+			a.tasks.mgr.update(taskID, host.Update{Kind: host.KindStep, Step: "restarting download", Done: 0, Total: 0, Percent: -1})
 			continue
 		}
 		if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
@@ -249,7 +249,7 @@ func (a *App) downloadWindowsISO(ctx context.Context, image WindowsImage, partia
 						if total > 0 {
 							pct = float64(done) * 100 / float64(total)
 						}
-						tasks.update(taskID, host.Update{
+						a.tasks.mgr.update(taskID, host.Update{
 							Kind: host.KindProgress, Step: "downloading " + image.Name,
 							Done: done, Total: total, Percent: pct,
 						})
@@ -279,7 +279,7 @@ func (a *App) downloadWindowsISO(ctx context.Context, image WindowsImage, partia
 			if attempt == maxAttempts {
 				return readErr
 			}
-			tasks.update(taskID, host.Update{Kind: host.KindStep, Step: "retrying download", Done: done, Total: total, Percent: -1})
+			a.tasks.mgr.update(taskID, host.Update{Kind: host.KindStep, Step: "retrying download", Done: done, Total: total, Percent: -1})
 			time.Sleep(time.Duration(attempt) * time.Second)
 			continue
 		}

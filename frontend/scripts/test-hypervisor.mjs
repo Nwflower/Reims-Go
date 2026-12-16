@@ -268,11 +268,14 @@ test('settings view stays consistent across every live/record/pending combinatio
   assert.equal(pendingOn.actionLabel, t('zh-CN', 'hypervisorActionUndo'))
   assert.equal(pendingOn.badgeLabel, t('zh-CN', 'hypervisorBadgePendingOn'))
   assert.equal(pendingOn.subLabel, t('zh-CN', 'hypervisorSubPendingOn'))
+  // A pending transition is not a stale record: no "may be stale" state line.
+  assert.equal(pendingOn.stateLine, '')
 
   const pendingOff = view({ whpx: 'ready', hypervisor_boot_launch: 'off', pending_hypervisor_boot: 'off' })
   assert.equal(pendingOff.isUndo, true)
   assert.equal(pendingOff.actionLabel, t('zh-CN', 'hypervisorActionUndo'))
   assert.equal(pendingOff.targetEnable, true)
+  assert.equal(pendingOff.stateLine, '')
 
   // Platform missing / BIOS virtualization off: still readable, offers enable.
   const missing = view({ whpx: 'missing' })
@@ -286,6 +289,13 @@ test('settings view stays consistent across every live/record/pending combinatio
   assert.equal(noHv.badgeLabel, t('zh-CN', 'whpxNoHvShort'))
   assert.equal(noHv.subLabel, t('zh-CN', 'hypervisorSubNoHv'))
   assert.equal(noHv.actionLabel, t('zh-CN', 'hypervisorActionEnable'))
+
+  // A platform problem is not a stale record: no "may be stale" label even
+  // when the persisted record says "auto".
+  const missingWithRecord = view({ whpx: 'missing', hypervisor_boot_launch: 'auto' })
+  assert.equal(missingWithRecord.stateLine, '')
+  const noHvWithRecord = view({ whpx: 'no_hypervisor', hypervisor_boot_launch: 'auto' })
+  assert.equal(noHvWithRecord.stateLine, '')
 
   // Unsupported host keeps the whole card hidden.
   const unsupported = view({ whpx: 'unsupported' })

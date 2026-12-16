@@ -113,11 +113,16 @@ export function buildHypervisorSettingsView(
   const disableBlockedByVMs = !targetEnable && hasBlockingWork
   const showHVCINotice = Boolean(host.hvci_enabled || host.vbs_running) && (pending === 'off' || running)
 
-  // Show both dimensions explicitly. They can legitimately disagree (VBS/HVCI
-  // keeps a hypervisor loaded while BCD says off) — exactly the case that used
-  // to leave the button stuck on "disable" with no way back.
-  const bootStale = (bootLaunch === 'auto' && !running) || (bootLaunch === 'off' && running)
-  const stateLine = bootLaunch === ''
+  // Show both dimensions explicitly — but only when the live state is a
+  // meaningful binary (ready vs hypervisor_off) and no pending reboot change
+  // is in flight. A pending transition (e.g. "disable on next boot") and a
+  // platform problem (missing platform / BIOS virtualization off) are not
+  // stale records, so they must not be labelled "may be stale".
+  const platformKnown = host.whpx === 'ready' || host.whpx === 'hypervisor_off'
+  const bootStale = pending === ''
+    && platformKnown
+    && ((bootLaunch === 'auto' && !running) || (bootLaunch === 'off' && running))
+  const stateLine = bootLaunch === '' || pending !== '' || !platformKnown
     ? ''
     : tr(bootStale ? 'hypervisorStateLineStale' : 'hypervisorStateLine', {
         boot: tr(bootLaunch === 'auto' ? 'hypervisorBadgeActive' : 'hypervisorBadgeOff'),

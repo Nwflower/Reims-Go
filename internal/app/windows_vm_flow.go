@@ -575,7 +575,10 @@ func (a *App) startWindowsVM(vmDir string) error {
 		"-cpu", "Skylake-Client-noTSX-IBRS,kvm=on,vendor=GenuineIntel,+invtsc,+ssse3,+sse4.2,+popcnt,+avx,+aes,+xsave,+xsaveopt,check",
 		"-smp", fmt.Sprintf("%d,sockets=1,cores=%d,threads=1", conf.CPUs, conf.CPUs),
 		"-rtc", "base=localtime",
-		"-device", "pcie-root-port,bus=pcie.0,addr=0x1,slot=1,speed=16,width=32",
+		// NOTE: pcie-root-port at addr=0x1/slot=1 is only added in the installed
+		// branch below (with -vga none + reims-vgpu). During installation we use
+		// -vga std, which occupies PCIe slot 1 itself; keeping the root port here
+		// made QEMU abort with "slot 1 in use by VGA" and no VM window appeared.
 		"-drive", "if=pflash,format=raw,readonly=on,file=" + filepath.Join(vmDir, "OVMF_CODE.fd"),
 		"-drive", "if=pflash,format=raw,file=" + filepath.Join(vmDir, "OVMF_VARS.fd"),
 		"-drive", "id=disk,if=none,format=qcow2,file=" + filepath.Join(vmDir, "disk.qcow2"),
@@ -622,6 +625,7 @@ func (a *App) startWindowsVM(vmDir string) error {
 	displayMode := "none"
 	if conf.Installed {
 		args = append(args,
+			"-device", "pcie-root-port,bus=pcie.0,addr=0x1,slot=1,speed=16,width=32",
 			"-vga", "none",
 			"-device", fmt.Sprintf("reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4,romfile=%s,displays=4,connected=1", romPath),
 		)

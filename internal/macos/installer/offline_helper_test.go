@@ -464,22 +464,32 @@ done
 	if err := os.WriteFile(filepath.Join(tmp, "Volumes", "Installer", "InstallAssistant.pkg"), []byte("pkg"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	var archive bytes.Buffer
-	tw := tar.NewWriter(&archive)
-	if err := tw.WriteHeader(&tar.Header{Name: "Applications/Install macOS Tahoe.app/Contents/Resources/startosinstall", Mode: 0755}); err != nil {
-		t.Fatal(err)
+	writeInstaller := func(payload string) {
+		t.Helper()
+		var archive bytes.Buffer
+		tw := tar.NewWriter(&archive)
+		if err := tw.WriteHeader(&tar.Header{
+			Name: "Applications/Install macOS Tahoe.app/Contents/Resources/startosinstall",
+			Mode: 0755, Size: int64(len(payload)),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(tw, payload); err != nil {
+			t.Fatal(err)
+		}
+		if err := tw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(tmp, "Volumes", "REIMSHELP", "InstallApp.tar"), archive.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := tw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(tmp, "Volumes", "REIMSHELP", "InstallApp.tar"), archive.Bytes(), 0600); err != nil {
-		t.Fatal(err)
-	}
+	const executable = "#!/bin/sh\necho INSTALLER_FROM_ARCHIVE\n"
 	for _, tc := range []struct {
-		name, path string
-		size       uint64
-		manual     bool
-		erase      bool
+		name, path    string
+		size          uint64
+		manual, empty bool
+		erase         bool
 	}{
 		{name: "blank", size: 128 << 30, erase: true},
 		{name: "enumeration", size: 128 << 30},
@@ -490,8 +500,14 @@ done
 		{name: "missing package", size: 128 << 30, path: "InstallAssistant.pkg"},
 		{name: "manual without archive", manual: true, path: "InstallApp.tar"},
 		{name: "explicit", manual: true, erase: true},
+		{name: "empty installer", size: 128 << 30, empty: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.empty {
+				writeInstaller("")
+			} else {
+				writeInstaller(executable)
+			}
 			testScript := strings.Replace(isolated, "BLANK_BYTES=0", fmt.Sprintf("BLANK_BYTES=%d", tc.size), 1)
 			if tc.path != "" {
 				testScript = strings.Replace(testScript, tc.path, "missing", 1)
@@ -516,4 +532,18 @@ done
 			}
 		})
 	}
+	t.Run("existing volume with an older installer", func(t *testing.T) {
+		writeInstaller(executable)
+		if err := os.MkdirAll(filepath.Join(tmp, "target", "Applications", "Install macOS Z.app"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(harnessPath, []byte(isolated), 0755); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(shBin, harnessPath, "./target", "--no-provision")
+		cmd.Dir = tmp
+		if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "INSTALLER_FROM_ARCHIVE") {
+			t.Fatalf("did not run the installer from this helper: %v\n%s", err, out)
+		}
+	})
 }

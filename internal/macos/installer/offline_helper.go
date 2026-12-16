@@ -75,7 +75,7 @@ func EnsureOfflineHelperImage(xdgCacheDir, offlineImgPath string, blankBytes uin
 	if err != nil {
 		return "", fmt.Errorf("stat offline installer: %w", err)
 	}
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%d|%d|v5|%d", filepath.Base(offlineImgPath), info.Size(), info.ModTime().UnixNano(), blankBytes)))
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%d|%d|v6|%d", filepath.Base(offlineImgPath), info.Size(), info.ModTime().UnixNano(), blankBytes)))
 	key := hex.EncodeToString(sum[:8])
 	helperDir := filepath.Join(xdgCacheDir, "reims-go", "offline-helpers")
 	helperPath := filepath.Join(helperDir, fmt.Sprintf("reims-helper-%s.img", key))

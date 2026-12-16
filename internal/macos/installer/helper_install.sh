@@ -272,15 +272,30 @@ if [ ! -f "$archive" ] || [ ! -r "$archive" ] || [ ! -s "$archive" ]; then
     refuse_erase "missing or empty $archive"
 fi
 contents=$(tar -tf "$archive") || refuse_erase "cannot read $archive"
-apps=0
+installer=""
 while IFS= read -r entry; do
     case "${entry#./}" in
-        Applications/Install\ macOS*.app/Contents/Resources/startosinstall) apps=$((apps + 1)) ;;
+        Applications/Install\ macOS*.app/Contents/Resources/startosinstall)
+            [ -z "$installer" ] || refuse_erase "multiple macOS installers in $archive"
+            installer=$entry
+            ;;
     esac
 done <<EOF
 $contents
 EOF
-[ "$apps" -eq 1 ] || refuse_erase "expected one macOS installer in $archive"
+[ -n "$installer" ] || refuse_erase "missing macOS installer in $archive"
+app_path=${installer%/Contents/Resources/startosinstall}
+case "${app_path#./}" in
+    Applications/*/*) refuse_erase "unexpected installer path in $archive" ;;
+esac
+
+# The archive can list startosinstall even when it contains no usable bytes.
+probe=$(mktemp "${TMPDIR:-/tmp}/reims-install.XXXXXXXX") || refuse_erase "cannot check $installer"
+if ! tar -xOf "$archive" "$installer" > "$probe" || [ ! -s "$probe" ]; then
+    rm -f "$probe"
+    refuse_erase "empty or unreadable $installer"
+fi
+rm -f "$probe"
 
 if [ "$erase_mode" -eq 1 ]; then
     if ! command -v diskutil >/dev/null 2>&1; then
@@ -410,11 +425,8 @@ echo "Using target volume: $target"
 echo "Extracting Install macOS app onto $target..."
 tar -xf "$archive" -C "$target"
 
-app=""
-for a in "$target"/Applications/Install\ macOS*.app; do
-    if [ -d "$a" ]; then app=$a; fi
-done
-if [ -z "$app" ] || [ ! -f "$app/Contents/Resources/startosinstall" ]; then
+app="$target/$app_path"
+if [ ! -f "$target/$installer" ] || [ ! -s "$target/$installer" ]; then
     echo "Install macOS app not found in $target/Applications after extract" >&2
     exit 1
 fi

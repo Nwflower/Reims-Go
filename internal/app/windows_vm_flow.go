@@ -684,10 +684,16 @@ func (a *App) startWindowsVM(vmDir string) error {
 		"-drive", "if=pflash,format=raw,file=" + firmwareVars,
 		"-drive", "id=disk,if=none,format=qcow2,file=" + filepath.Join(vmDir, "disk.qcow2"),
 	)
+	// The system disk uses the ICH9 IDE/SATA bus (ide.2) rather than NVMe:
+	// FirPE does not enumerate an NVMe disk (it appeared as nothing in "This
+	// PC"), so the installer had no target volume. On the same bus as the two
+	// CD-ROMs (ide.0/ide.1) it shows up as a normal 99.9 GB drive. Both install
+	// and installed phases use the same controller so switching phases after
+	// installation never changes the boot device and triggers a BSOD.
 	if conf.Installed {
-		args = append(args, "-device", "nvme,drive=disk,serial=reims-winvm,addr=0xa,bootindex=0")
+		args = append(args, "-device", "ide-hd,bus=ide.2,drive=disk,bootindex=0")
 	} else {
-		args = append(args, "-device", "nvme,drive=disk,serial=reims-winvm,addr=0xa,bootindex=2")
+		args = append(args, "-device", "ide-hd,bus=ide.2,drive=disk,bootindex=2")
 	}
 	if !conf.Installed {
 		image, ok := windowsImageByID(conf.Image)

@@ -161,23 +161,28 @@ export function formatResolutionLabel(res: string, auto: boolean, tr: Tr): strin
   return displayRes ? tr('resAutoValue', { res: displayRes }) : tr('resAuto')
 }
 
-export function graphicsParts(locale: Locale, d: VMDetail, host: HostReport): { primary: string; secondary: string } {
+type GraphicsSummaryInput = Pick<VMDetail, 'graphics' | 'gpu' | 'resolution'> & {
+  auto_resolution?: boolean
+  displays?: number
+}
+
+export function graphicsParts(locale: Locale, d: GraphicsSummaryInput, host: HostReport): { primary: string; secondary: string } {
   if (d.graphics && d.graphics !== 'reims-vgpu') return { primary: t(locale, 'softwareGraphics'), secondary: '' }
   const gpu = gpuLabel(locale, d.gpu, host)
   const tr: Tr = (k, v) => t(locale, k, v)
   const isAuto = d.graphics !== 'vmware-svga' && !!d.auto_resolution
   const res = isAuto ? formatResolutionLabel(d.resolution, true, tr) : resolutionLabel(d.resolution)
-  const screens = d.displays > 1 && res ? `${d.displays}×${res}` : res
+  const screens = (d.displays ?? 1) > 1 && res ? `${d.displays}×${res}` : res
   return { primary: gpu, secondary: screens }
 }
 
-export function graphicsLabel(locale: Locale, d: VMDetail, host: HostReport): string {
+export function graphicsLabel(locale: Locale, d: GraphicsSummaryInput, host: HostReport): string {
   if (d.graphics && d.graphics !== 'reims-vgpu') return t(locale, 'softwareGraphics')
   const gpu = gpuLabel(locale, d.gpu, host)
   const tr: Tr = (k, v) => t(locale, k, v)
   const isAuto = d.graphics !== 'vmware-svga' && !!d.auto_resolution
   const res = isAuto ? formatResolutionLabel(d.resolution, true, tr) : resolutionLabel(d.resolution)
-  const screens = d.displays > 1 ? `${d.displays} × ${res}` : res
+  const screens = (d.displays ?? 1) > 1 ? `${d.displays} × ${res}` : res
   return res ? `${gpu} · ${screens}` : gpu
 }
 

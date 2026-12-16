@@ -18,6 +18,11 @@ import (
 	"path/filepath"
 )
 
+// ReplaceFile renames src onto dst, retrying transient Windows lock/sharing conflicts.
+func ReplaceFile(src, dst string) error {
+	return replaceFile(src, dst)
+}
+
 // Write atomically replaces path with data. The parent directory must already
 // exist. On failure, any existing target file stays intact and Write attempts
 // to remove the temporary file before returning the error.

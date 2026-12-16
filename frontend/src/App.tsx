@@ -13,12 +13,12 @@ import {
 import { Titlebar } from './components/Titlebar'
 import { UpdateCapsule } from './components/UpdateCapsule'
 import { ApplicationMenu } from './macos/ApplicationMenu'
-import { macOSMajor } from './macos/macosRelease'
+import { detectLocalInstaller, macOSMajor } from './macos/macosRelease'
 import { OnlineRecoveryDialog } from './macos/OnlineRecoveryDialog'
 import { VersionArt } from './macos/VersionArt'
 import { buildFallbackChain, I18nKey, localeDir, parseAppError, resolveActiveLocale, setPluginLocales, t } from './i18n'
 import { hasVisibleDialog } from './lib/dialogState'
-import { guestFamilyOf, hasStambhaRuntime, isMacOSDriver, vmFeatures } from './lib/endpoints'
+import { guestFamilyOf, hasGoldenGateRuntime, hasStambhaRuntime, isMacOSDriver, vmFeatures } from './lib/endpoints'
 import { resolveFullscreenHotkey } from './lib/fullscreenHotkey'
 import { needsRuntimeSetup } from './lib/guestDrivers'
 import { hostCapabilities, hostIsReady } from './lib/hostCapabilities'
@@ -237,10 +237,11 @@ export const App: React.FC = () => {
   const diskCacheSupported = state?.active_runtime?.manifest.capabilities?.some((c) => c.trim().toLowerCase() === 'win32-native-aio') ?? false
   const aspectLockSupported = state?.active_runtime?.manifest.capabilities?.some((c) => c.trim().toLowerCase() === 'window-aspect-lock') ?? false
   const stambhaAvailable = hasStambhaRuntime(state?.runtimes)
+  const goldenGateAvailable = hasGoldenGateRuntime(state?.runtimes)
   const caps = hostCapabilities(state?.host)
   const nativeTitlebar = caps.native_menu
   windowsRuntimeRef.current = caps.windows_runtime
-  const hostReady = hostIsReady(caps, !!state?.active_runtime || stambhaAvailable)
+  const hostReady = hostIsReady(caps, !!state?.active_runtime || stambhaAvailable || goldenGateAvailable)
   const canSuspend = state?.can_suspend ?? false
   const canSuspendVM = (vm: VMListItem | undefined) => {
     const f = vmFeatures(vm)
@@ -255,7 +256,7 @@ export const App: React.FC = () => {
     canSuspendVM, findVM, setSelected, setDetail: setFreshDetail, refresh, pushToast, fail,
   })
   const wizard = useCreateVMFlow({
-    state, locale, selected, hostPageID: HOST_ID, stambhaAvailable, fixedModeSupported,
+    state, locale, selected, hostPageID: HOST_ID, stambhaAvailable, goldenGateAvailable, fixedModeSupported,
     setSelected, openVMSettings: actions.openVMSettings,
     onTrackPendingCreate: (name) => { creatingNamesRef.current.add(name) },
     refresh, pushToast, fail,
@@ -296,7 +297,9 @@ export const App: React.FC = () => {
   const macosMajors: Record<string, number | null> = {}
   for (const vm of vms) {
     const key = vmRefKey(vm)
-    macosMajors[key] = isMacOSDriver(vm.driver_id) ? macOSMajor(releases[key], vm.name, displayNames[key]) : null
+    macosMajors[key] = (isMacOSDriver(vm.driver_id) || guestFamilyOf(vm) === 'macos')
+      ? macOSMajor(releases[key] || vm.guest_os?.version, vm.name, displayNames[key])
+      : null
   }
 
   useEffect(() => {
@@ -600,6 +603,19 @@ export const App: React.FC = () => {
               onOpenLogs={streams.openLogs}
               onPrimaryVM={actions.primaryAction} onSidebarContextAction={actions.onSidebarContextAction}
               onNewVM={() => void wizard.openWizard()} onExportDiagnostics={() => { void actions.handleExportDiagnostics() }}
+              onImportLocalImage={state ? (pickerTitle) => {
+                void api.PickFile(pickerTitle, '*.ipsw;*.dmg;*.iso;*.img')
+                  .then((path) => {
+                    if (!path) return
+                    const detected = detectLocalInstaller(path)
+                    if (!detected) {
+                      fail(tr('failGeneric'), new Error(`Unsupported installer file: ${path}`))
+                      return
+                    }
+                    void wizard.openWizardWithInstaller(detected)
+                  })
+                  .catch((e) => fail(tr('failGeneric'), e))
+              } : undefined}
               onDisplayNameSaved={(refKey, n) => setDisplayNames((m) => ({ ...m, [refKey]: n }))}
               onVMIconChange={updateVMIcon} onVMAction={actions.onVMAction}
               onPluginCommand={(pluginID, command, title) => {

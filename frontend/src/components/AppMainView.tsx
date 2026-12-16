@@ -106,6 +106,7 @@ interface AppMainViewProps {
   onPrimaryVM: (key: string) => void
   onSidebarContextAction: (name: string, action: VMAction | 'settings') => void
   onNewVM: () => void
+  onImportLocalImage?: (pickerTitle: string) => void
   onExportDiagnostics: () => void
   onDisplayNameSaved: (refKey: string, name: string) => void
   onVMIconChange: (refKey: string, choice: VMIconChoice | undefined) => void
@@ -142,7 +143,7 @@ export const AppMainView: React.FC<AppMainViewProps> = (props) => {
     renderNativeInstallerSource, renderPluginView,
     onSelect, onOpenView, onOpenViewFromClick, onCloseView, onNavigateHost,
     onRefresh, onThemeChanged, onThemeMode, onSetLocale, onCancelTask,
-    onOpenLogs, onPrimaryVM, onSidebarContextAction, onNewVM,
+    onOpenLogs, onPrimaryVM, onSidebarContextAction, onNewVM, onImportLocalImage,
     onExportDiagnostics, onDisplayNameSaved, onVMIconChange, onVMAction,
     onPluginCommand, onOpenSettings, onRetryDetail, onOpenAffinity, onDeleteVM,
     onCopy, onTypeText, onAppUpdateChannel, onCheckUpdate,
@@ -190,10 +191,11 @@ export const AppMainView: React.FC<AppMainViewProps> = (props) => {
               {renderPluginView(activePluginRoute, activePluginView)}
             </>
           ) : selected === INSTALLERS_ID ? (
-            <ImagesPage
+              <ImagesPage
               locale={locale}
               appearance={theme}
               pluginUI={pluginUI}
+              onImportLocalImage={onImportLocalImage}
               onOpenPlugins={() => onSelect(PLUGINS_ID)}
               renderNativeSource={renderNativeInstallerSource}
             />

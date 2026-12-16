@@ -33,6 +33,7 @@
   "installersDownloaded": "Downloaded",
   "installersCacheUnavailable": "Cached image unavailable",
   "installersAvailable": "Releases from Apple",
+  "imagesImportLocal": "Import local image",
   "installersLatest": "Latest",
   "installersOlder": {
     "message": "{count, plural, one {# older version} other {# older versions}}",

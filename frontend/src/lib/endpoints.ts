@@ -8,9 +8,15 @@ const APPLE_VZ_DRIVER = 'builtin.driver.apple-vz'
 const BUILTIN_MACOS_DRIVER = 'builtin.driver.reims-macos'
 export const STAMBHA_DRIVER_ID = 'builtin.driver.stambha'
 export const STAMBHA_RUNTIME_KIND = 'stambha-hosted'
+export const GOLDEN_GATE_DRIVER_ID = 'builtin.driver.golden-gate'
+export const GOLDEN_GATE_RUNTIME_KIND = 'golden-gate'
 
 export function hasStambhaRuntime(runtimes?: InstalledRuntime[] | null): boolean {
   return runtimes?.some((rt) => rt.kind === STAMBHA_RUNTIME_KIND && rt.manifest.runtime_api === '0.1.0') ?? false
+}
+
+export function hasGoldenGateRuntime(runtimes?: InstalledRuntime[] | null): boolean {
+  return runtimes?.some((rt) => rt.kind === GOLDEN_GATE_RUNTIME_KIND && rt.manifest.runtime_api === '0.1.0') ?? false
 }
 
 export type GuestFamily = 'macos' | 'linux' | 'windows' | 'android' | ''

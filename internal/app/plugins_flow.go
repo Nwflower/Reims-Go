@@ -240,6 +240,7 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 	a.shell.pluginsReloading = false
 	a.mu.Unlock()
 
+	go a.registerExistingGuestTools(context.Background())
 	fetch.SetDefaultDownloader(a.activeDownloader)
 
 	restoreCtx, restoreCancel := context.WithTimeout(initLifeCtx, pluginInitTimeout)
@@ -682,7 +683,7 @@ func (a *App) CreateVMWithDriver(req driver.CreateRequest) error {
 	_, err = vmsvc.CreateWithDriver(ctx, reg, dr, nil, req, vmsvc.CreateOptions{
 		RunCreate: func(ctx context.Context, drv driver.Driver, req driver.CreateRequest) error {
 			w := vmstart.LineWriter(func(line string) { a.emitVMLogForDriver(drv.ID(), req.Name, line) })
-			if drv.ID() == guest.AppleDriverID() {
+			if drv.ID() == guest.AppleDriverID() || isGoldenGateIPSWCreate(drv.ID(), req.Options) {
 				return a.restoreAppleVM(ctx, dr, drv, req, w)
 			}
 			return drv.Create(ctx, req, w, w)
@@ -714,7 +715,18 @@ func (a *App) restoreAppleVM(ctx context.Context, router *driver.Router, drv dri
 		a.wakePoll()
 		a.emitStateChanged()
 	}()
-	err := drv.Create(ctx, req, w, w)
+	wrapped := vmstart.LineWriter(func(line string) {
+		a.emitVMLogForDriver(drv.ID(), req.Name, line)
+		if drv.ID() == driver.BuiltinGoldenGateDriverID {
+			if pct, msg, ok := parsePercentLine(line); ok {
+				a.tasks.mgr.update(id, host.Update{Kind: host.KindProgress, Step: msg, Message: msg, Percent: pct})
+			} else if strings.TrimSpace(line) != "" {
+				a.tasks.mgr.update(id, host.Update{Kind: host.KindStep, Step: line, Message: line, Percent: -1})
+			}
+		}
+	})
+	_ = w
+	err := drv.Create(ctx, req, wrapped, wrapped)
 	a.tasks.mgr.finish(id, req.Name, err)
 	return err
 }

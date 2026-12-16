@@ -1,0 +1,14 @@
+{
+  "file_format_version": "1.1.2",
+  "layer": {
+    "name": "VK_LAYER_REIMS_amd_unified",
+    "type": "GLOBAL",
+    "library_path": ".\\reims_amd_unified_layer.dll",
+    "api_version": "1.4.0",
+    "implementation_version": "1",
+    "description": "Report discrete AMD GPU as INTEGRATED_GPU for metal2vulkan unified memory",
+    "functions": {
+      "vkNegotiateLoaderLayerInterfaceVersion": "vkNegotiateLoaderLayerInterfaceVersion"
+    }
+  }
+}

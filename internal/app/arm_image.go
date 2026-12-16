@@ -21,7 +21,7 @@ func (a *App) DownloadARMImage() (string, error) {
 	var cancel context.CancelFunc
 	run, id, owned := a.tasks.installers.reserveOrFind("arm-ipsw", imagesvc.ARMImageBuild, "installer-download", func(initialPhase string) string {
 		ctx, cancel = context.WithCancel(a.baseCtx())
-		return a.tasks.mgr.startWithInstaller("installer-download", "macOS 27.2.1 · ARM64", "", "arm-ipsw", imagesvc.ARMImageBuild, initialPhase, cancel)
+		return a.tasks.mgr.startWithInstaller("installer-download", "macOS "+imagesvc.ARMImageVersion+" · ARM64", "", "arm-ipsw", imagesvc.ARMImageBuild, initialPhase, cancel)
 	})
 	if !owned {
 		return id, nil

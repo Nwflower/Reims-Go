@@ -33,6 +33,7 @@
   "installersDownloaded": "已下载",
   "installersCacheUnavailable": "缓存镜像不可用",
   "installersAvailable": "Apple 提供的版本",
+  "imagesImportLocal": "导入本地镜像",
   "installersLatest": "最新",
   "installersOlder": {
     "message": "{count, plural, other {# 个旧版本}}",

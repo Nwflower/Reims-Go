@@ -5,6 +5,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/macos/applevz"
+	"github.com/Nwflower/reims-go/internal/macos/goldengate"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/macos/stambhadriver"
 	"github.com/Nwflower/reims-go/internal/plugin"
@@ -17,6 +18,7 @@ func VMInventories() []driver.VMInventory {
 	return []driver.VMInventory{
 		{DriverID: IDDriver, List: reims.ListRegisteredVMs},
 		{DriverID: stambhadriver.StambhaDriverID, List: stambhadriver.Inventory},
+		{DriverID: goldengate.DriverID, List: goldengate.Inventory},
 		{DriverID: applevz.ID, List: applevz.Inventory},
 	}
 }
@@ -32,6 +34,9 @@ func Register(reg *plugin.Registry, cb builtin.HostCallbacks, desiredFn func(str
 		return err
 	}
 	if err := reg.Register(stambhaDefinition(ver, cb, desiredFn)); err != nil {
+		return err
+	}
+	if err := reg.Register(goldengateDefinition(ver, cb, desiredFn)); err != nil {
 		return err
 	}
 	if err := reg.Register(ImagesDefinition(ver, desiredFn(IDImages, true))); err != nil {

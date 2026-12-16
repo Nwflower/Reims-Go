@@ -182,13 +182,25 @@ func (a *App) ListInstallers() ([]installer.Cached, error) {
 	return items, err
 }
 
+// GetPinnedARMRelease returns metadata for the pinned Windows-hosted ARM/Golden
+// Gate macOS restore image so the frontend stays in lockstep with backend pins.
+func (a *App) GetPinnedARMRelease() installer.Release {
+	return installer.Release{
+		Product: "macOS-" + imagesvc.ARMImageVersion + "-ipsw",
+		Title:   imagesvc.ARMImageTitle,
+		Version: imagesvc.ARMImageVersion,
+		Build:   imagesvc.ARMImageBuild,
+		Size:    imagesvc.ARMImageSize,
+	}
+}
+
 func appendARMImage(items []installer.Cached, dir string) []installer.Cached {
 	path := filepath.Join(dir, "arm64", imagesvc.ARMImageName)
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Size() != imagesvc.ARMImageSize {
 		return items
 	}
-	return append(items, installer.Cached{Name: imagesvc.ARMImageName, Path: path, Bytes: info.Size(), Kind: "ipsw", Version: "27.2.1", Build: imagesvc.ARMImageBuild})
+	return append(items, installer.Cached{Name: imagesvc.ARMImageName, Title: imagesvc.ARMImageTitle, Path: path, Bytes: info.Size(), Kind: "ipsw", Version: imagesvc.ARMImageVersion, Build: imagesvc.ARMImageBuild})
 }
 
 // DeleteInstaller deletes a downloaded installer through reims-ctl, which

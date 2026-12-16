@@ -8,11 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	runtimesvc "github.com/Nwflower/reims-go/internal/service/runtime"
@@ -125,11 +127,102 @@ func (a *App) installRuntime(ctx context.Context, cfg *config.Config, commit, ta
 	return res.Commit, nil
 }
 
+func isGoldenGateIPSWCreate(driverID string, opts map[string]any) bool {
+	if driverID != driver.BuiltinGoldenGateDriverID || opts == nil {
+		return false
+	}
+	if mode, _ := opts["install_mode"].(string); strings.EqualFold(strings.TrimSpace(mode), "ipsw") {
+		return true
+	}
+	if ipsw, _ := opts["restore_ipsw"].(string); strings.TrimSpace(ipsw) != "" {
+		return true
+	}
+	return false
+}
+
+func parsePercentLine(line string) (pct float64, msg string, ok bool) {
+	if !strings.HasPrefix(line, "[") {
+		return 0, line, false
+	}
+	end := strings.Index(line, "%]")
+	if end <= 1 || end > 4 {
+		return 0, line, false
+	}
+	v, err := strconv.Atoi(line[1:end])
+	if err != nil || v < 0 || v > 100 {
+		return 0, line, false
+	}
+	return float64(v), strings.TrimSpace(line[end+2:]), true
+}
+
 func percent(done, total int64) float64 {
 	if total <= 0 {
 		return -1
 	}
 	return float64(done) * 100 / float64(total)
+}
+
+// InstallGoldenGateEngine downloads, SHA-256 verifies, and installs the pinned
+// Golden Gate Windows engine package into the active data root.
+func (a *App) InstallGoldenGateEngine() (string, error) {
+	a.mu.Lock()
+	if err := a.requireWritableDataRootLocked(); err != nil {
+		a.mu.Unlock()
+		return "", err
+	}
+	dr := a.driverRouter
+	a.mu.Unlock()
+	if dr == nil {
+		return "", errors.New("guest driver router is unavailable")
+	}
+	drv, err := dr.DriverByID(driver.BuiltinGoldenGateDriverID)
+	if err != nil {
+		return "", err
+	}
+	act, ok := drv.(driver.ActionDriver)
+	if !ok {
+		return "", errors.New("Golden Gate driver does not support engine installation")
+	}
+	for _, t := range a.tasks.mgr.list() {
+		if t.Kind == "runtime-install" && t.Status == TaskRunning {
+			return t.ID, nil
+		}
+	}
+	a.ensureTaskEmitter()
+	ctx, cancel := context.WithCancel(a.baseCtx())
+	id := a.tasks.mgr.start("runtime-install", "golden-gate", "", cancel)
+	go func() {
+		defer cancel()
+		params := map[string]any{
+			"on_step": func(msg string) {
+				a.emitLog("runtime", msg)
+				a.tasks.mgr.update(id, host.Update{Kind: host.KindStep, Step: msg, Message: msg, Percent: -1})
+			},
+			"on_progress": func(done, total int64) {
+				a.tasks.mgr.update(id, host.Update{
+					Kind: host.KindProgress, Step: "Downloading Golden Gate engine",
+					Done: done, Total: total, Percent: percent(done, total),
+				})
+			},
+		}
+		res, err := act.InvokeAction(ctx, "", "install_engine", params)
+		switch {
+		case err == nil:
+			commit := "golden-gate"
+			if inst, ok := res.(rt.Installed); ok && inst.Commit != "" {
+				commit = inst.Commit
+			}
+			a.tasks.mgr.finish(id, commit, nil)
+		case ctx.Err() != nil:
+			a.emitLog("runtime", "Golden Gate engine download paused; installing again continues where it stopped")
+			a.tasks.mgr.finish(id, "", context.Canceled)
+		default:
+			a.emitLog("runtime", "Golden Gate engine install error: "+err.Error())
+			a.tasks.mgr.finish(id, "", err)
+		}
+		a.emitStateChanged()
+	}()
+	return id, nil
 }
 
 type appUpdateCacheEntry struct {

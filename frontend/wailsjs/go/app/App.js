@@ -210,6 +210,10 @@ export function GetLicenseTexts() {
   return window['go']['app']['App']['GetLicenseTexts']();
 }
 
+export function GetPinnedARMRelease() {
+  return window['go']['app']['App']['GetPinnedARMRelease']();
+}
+
 export function GetPluginSettings(arg1, arg2) {
   return window['go']['app']['App']['GetPluginSettings'](arg1, arg2);
 }
@@ -308,6 +312,10 @@ export function InspectPluginArchive(arg1) {
 
 export function InstallAppUpdate() {
   return window['go']['app']['App']['InstallAppUpdate']();
+}
+
+export function InstallGoldenGateEngine() {
+  return window['go']['app']['App']['InstallGoldenGateEngine']();
 }
 
 export function InstallMarketPlugin(arg1, arg2) {

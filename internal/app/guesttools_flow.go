@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,9 +12,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/macos/goldengate"
 	"github.com/Nwflower/reims-go/internal/macos/installer"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
@@ -51,7 +54,10 @@ func (a *App) vmDeleteEpoch(name string) uint64 {
 
 func requireGuestToolsVM(vmDir string) error {
 	// reims-ctl can leave the directory and disks behind when deleting a VM.
-	_, err := os.Stat(filepath.Join(vmDir, "vm.toml"))
+	if _, err := os.Stat(filepath.Join(vmDir, "vm.toml")); err == nil {
+		return nil
+	}
+	_, err := os.Stat(filepath.Join(vmDir, "goldengate.json"))
 	return err
 }
 
@@ -133,37 +139,104 @@ func (a *App) guestToolsImagePath(name string) string {
 	return filepath.Join(cacheDir, "reims-go", "guest-tools", name+"-tools.img")
 }
 
-func buildToolsHFSImage(outPath string, cfg guesttools.VMConfig) error {
+const goldenGateTweaksFileName = "Apply-Golden-Gate-Tweaks.command"
+
+const goldenGateInstallHook = `
+if [ -t 0 ] && [ -f "$SRC/Apply-Golden-Gate-Tweaks.command" ]; then
+    printf '\nApply Golden Gate stability tweaks (METAL_ERROR_MODE=5, disable sleep, hao CLI) with sudo? [Y/n] '
+    if read -r gg_answer; then
+        case "$gg_answer" in
+            n|N|no|NO) ;;
+            *)
+                /bin/sh "$SRC/Apply-Golden-Gate-Tweaks.command" || true
+                ;;
+        esac
+    fi
+fi
+`
+
+func isGoldenGateVMDir(vmDir string) bool {
+	if strings.TrimSpace(vmDir) == "" {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(vmDir, "goldengate.json"))
+	return err == nil
+}
+
+func buildToolsHFSImage(outPath string, cfg guesttools.VMConfig, includeGoldenGateTweaks ...bool) error {
 	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
 		return err
 	}
+	withGG := len(includeGoldenGateTweaks) > 0 && includeGoldenGateTweaks[0]
 	src := guesttools.ToolsDiskFiles(cfg)
-	files := make([]installer.HFSFile, len(src))
-	for i, f := range src {
-		files[i] = installer.HFSFile{
+	files := make([]installer.HFSFile, 0, len(src)+1)
+	for _, f := range src {
+		if withGG && f.Name == "Install-Reims-Tools.command" {
+			rc, err := f.Open()
+			if err != nil {
+				return err
+			}
+			raw, err := io.ReadAll(rc)
+			_ = rc.Close()
+			if err != nil {
+				return err
+			}
+			combined := append(bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n")), []byte(strings.ReplaceAll(goldenGateInstallHook, "\r\n", "\n"))...)
+			files = append(files, installer.HFSFile{
+				Name: f.Name,
+				Mode: f.Mode,
+				Size: int64(len(combined)),
+				Open: func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(combined)), nil },
+			})
+			continue
+		}
+		files = append(files, installer.HFSFile{
 			Name: f.Name,
 			Mode: f.Mode,
 			Size: f.Size,
 			Open: f.Open,
-		}
+		})
+	}
+	if withGG {
+		tweaks := []byte(goldengate.TweaksCommandScript())
+		files = append(files, installer.HFSFile{
+			Name: goldenGateTweaksFileName,
+			Mode: 0o100755,
+			Size: int64(len(tweaks)),
+			Open: func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(tweaks)), nil },
+		})
 	}
 	return installer.BuildHFSPlusDiskImage(outPath, guesttools.ToolsVolumeName, files)
 }
 
-// buildGuestToolsImage runs in the macOS driver after all start hooks pass.
+// buildGuestToolsImage runs in the macOS / Golden Gate driver after start hooks pass.
 func (a *App) buildGuestToolsImage(vmName, vmDir string) error {
-	_, port, _, err := a.startGuestToolsServer()
+	srv, port, _, err := a.startGuestToolsServer()
 	if err != nil {
 		return err
 	}
+	sharedDir := a.vmSharedDir(vmName)
+	if sharedDir != "" {
+		if err := os.MkdirAll(sharedDir, 0o755); err != nil {
+			return err
+		}
+	}
 	unlock := a.lockGuestToolsVM(vmName)
-	cfg, err := guesttools.LoadOrCreateVMConfig(vmDir, vmName, a.vmSharedDir(vmName), port)
+	cfg, err := guesttools.LoadOrCreateVMConfig(vmDir, vmName, sharedDir, port)
+	goldenGate := isGoldenGateVMDir(vmDir)
+	if err == nil && goldenGate && cfg.DriverID != driver.BuiltinGoldenGateDriverID {
+		cfg.DriverID = driver.BuiltinGoldenGateDriverID
+		err = guesttools.SaveVMConfig(vmDir, cfg)
+	}
 	unlock()
 	if err != nil {
 		return err
 	}
 	cfg, _ = a.validatedShareConfig(cfg)
-	return buildToolsHFSImage(a.guestToolsImagePath(vmName), cfg)
+	if goldenGate && srv != nil {
+		srv.RegisterVM(cfg)
+	}
+	return buildToolsHFSImage(a.guestToolsImagePath(vmName), cfg, goldenGate)
 }
 
 // startGuestToolsServer starts the shared localhost HTTP bridge once. Only the
@@ -272,26 +345,61 @@ func (a *App) registerExistingGuestTools(ctx context.Context) {
 // guest agent that is already running reconnects after reims-go restarts or
 // the Guest Tools plugin is switched back on.
 func (a *App) registerVMsWithBridge(ctx context.Context, srv *guesttools.Server, port int) {
-	c, err := a.client()
-	if err != nil {
+	if c, err := a.client(); err == nil {
+		if vms, err := c.List(ctx); err == nil {
+			for _, vm := range vms {
+				epoch := a.vmDeleteEpoch(vm.Name)
+				det, err := c.Show(ctx, vm.Name)
+				if err != nil || det.Directory == "" {
+					continue
+				}
+				mode := ""
+				if vm.State == "running" {
+					mode = det.NetworkMode
+				}
+				a.registerSavedGuestToolsConfig(srv, port, vm.Name, det.Directory, epoch, mode)
+			}
+		}
+	}
+	if all, err := a.listVMsInternal(ctx); err == nil {
+		for _, vm := range all {
+			if vm.DriverID == driver.BuiltinReimsMacOSDriverID || vm.Dir == "" || !driver.SupportsCapability(vm.Capabilities, driver.CapGuestTools) {
+				continue
+			}
+			a.registerDriverGuestToolsConfig(srv, port, vm.DriverID, vm.Name, vm.Dir)
+		}
+	}
+}
+
+func (a *App) registerDriverGuestToolsConfig(srv *guesttools.Server, port int, driverID, name, vmDir string) {
+	unlock := a.lockGuestToolsVM(name)
+	defer unlock()
+	cfg, ok, err := guesttools.ReadVMConfigStrict(vmDir)
+	if err != nil || !ok {
 		return
 	}
-	vms, err := c.List(ctx)
-	if err != nil {
-		return
+	changed := false
+	if cfg.VMName != name {
+		cfg.VMName = name
+		changed = true
 	}
-	for _, vm := range vms {
-		epoch := a.vmDeleteEpoch(vm.Name)
-		det, err := c.Show(ctx, vm.Name)
-		if err != nil || det.Directory == "" {
-			continue
-		}
-		mode := ""
-		if vm.State == "running" {
-			mode = det.NetworkMode
-		}
-		a.registerSavedGuestToolsConfig(srv, port, vm.Name, det.Directory, epoch, mode)
+	if cfg.DriverID != driverID {
+		cfg.DriverID = driverID
+		changed = true
 	}
+	sharedDir := a.vmSharedDir(name)
+	if sharedDir != "" && cfg.SharedDir != sharedDir {
+		cfg.SharedDir = sharedDir
+		changed = true
+	}
+	if cfg.Port != port {
+		cfg.Port = port
+		changed = true
+	}
+	if changed {
+		_ = guesttools.SaveVMConfig(vmDir, cfg)
+	}
+	srv.RegisterVM(cfg)
 }
 
 func (a *App) registerSavedGuestToolsConfig(srv *guesttools.Server, port int, name, vmDir string, epoch uint64, networkMode ...string) {

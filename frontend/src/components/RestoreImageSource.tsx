@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useState } from 'react'
 import '../i18n/domains/settings.gen'
 import '../i18n/domains/wizard.gen'
 import { parseAppError, t } from '../i18n'
+import { hostCapabilities } from '../lib/hostCapabilities'
 import { cachedRestoreImage, matchesRestoreImage, restoreImageChoiceKey, restoreImageChoices } from '../lib/restoreImages'
 import { findActiveInstallerTask, taskDetail, taskInstallerKind, taskInstallerPhase, taskStopAction } from '../lib/tasks'
 import type { CachedInstaller, HostReport, Locale, Release, Task } from '../types'
@@ -35,9 +36,12 @@ export function RestoreImageSource({ locale, host, tasks, initialImage, disabled
   const [catalogRequest, setCatalogRequest] = useState(0)
   const [pending, setPending] = useState<'download' | 'stop' | 'file' | ''>('')
   const tr = (key: Parameters<typeof t>[1], vars?: Record<string, string | number>) => t(locale, key, vars)
+  const appleVZ = hostCapabilities(host).provider === 'apple_vz'
 
-  const tasksSig = tasks.filter((task) => taskInstallerKind(task) === 'ipsw')
-    .map((task) => `${task.id}:${task.status}:${task.installer_phase}`).join('|')
+  const tasksSig = tasks.filter((task) => {
+    const k = taskInstallerKind(task)
+    return k === 'ipsw' || k === 'arm-ipsw'
+  }).map((task) => `${task.id}:${task.status}:${task.installer_phase}`).join('|')
   useEffect(() => {
     if (source !== 'apple') return
     let live = true
@@ -53,6 +57,16 @@ export function RestoreImageSource({ locale, host, tasks, initialImage, disabled
     let live = true
     setReleaseErr('')
     setLatest(undefined)
+    if (!appleVZ) {
+      api.GetPinnedARMRelease().then((rel) => {
+        if (live) setLatest(rel ?? null)
+      }).catch((error) => {
+        if (!live) return
+        setLatest(null)
+        setReleaseErr(parseAppError(error).summary)
+      })
+      return () => { live = false }
+    }
     api.ListOfflineReleases().then((items) => {
       if (live) setLatest(items?.[0] ?? null)
     }).catch((error) => {
@@ -61,13 +75,15 @@ export function RestoreImageSource({ locale, host, tasks, initialImage, disabled
       setReleaseErr(parseAppError(error).summary)
     })
     return () => { live = false }
-  }, [source, catalogRequest])
+  }, [source, catalogRequest, appleVZ])
 
   const choices = restoreImageChoices(latest ?? undefined, cached)
   const selected = choices.find((choice) => choice.key === selection) ?? choices[0]
   const complete = selected && cachedRestoreImage(cached, selected.version, selected.build)
   const currentRelease = selected && latest?.version === selected.version && latest.build === selected.build ? latest : undefined
-  const active = currentRelease && findActiveInstallerTask(tasks, 'ipsw', currentRelease.version)?.primary
+  const active = currentRelease && (appleVZ
+    ? findActiveInstallerTask(tasks, 'ipsw', currentRelease.version)?.primary
+    : tasks.find((task) => task.status === 'running' && taskInstallerKind(task) === 'arm-ipsw'))
   const partial = currentRelease && cached.find((item) => item.partial && matchesRestoreImage(item, currentRelease.version, currentRelease.build))
   const needGB = currentRelease?.size ? Math.max(0, currentRelease.size - (partial?.bytes ?? 0)) / (2 ** 30) : 0
   const lowSpace = needGB > 0 && !complete && !active && host.free_disk_gb > 0 && host.free_disk_gb < needGB
@@ -88,6 +104,11 @@ export function RestoreImageSource({ locale, host, tasks, initialImage, disabled
     }
   }
 
+  const downloadTitleKey = appleVZ ? 'srcIPSWDownloadTitle' : 'srcIPSWDownloadTitleWin'
+  const downloadSubKey = appleVZ ? 'srcIPSWDownloadSub' : 'srcIPSWDownloadSubWin'
+  const localTitleKey = appleVZ ? 'srcIPSWLocalTitle' : 'srcIPSWLocalTitleWin'
+  const localSubKey = appleVZ ? 'srcIPSWLocalSub' : 'srcIPSWLocalSubWin'
+
   return (
     <>
       <div className="source-cards" role="radiogroup" aria-label={tr('step1')}>
@@ -97,18 +118,18 @@ export function RestoreImageSource({ locale, host, tasks, initialImage, disabled
           return <label key={mode} className="source-card" data-selected={source === mode || undefined}>
             <input type="radio" name="restore-source" checked={source === mode} disabled={disabled} onChange={() => { setActionErr(''); setSource(mode) }} />
             <span className={`source-icon source-icon-${apple ? 'apple' : 'installer'}`} aria-hidden="true"><Icon size={20} /></span>
-            <span className="source-title">{tr(apple ? 'srcIPSWDownloadTitle' : 'srcIPSWLocalTitle')}</span>
-            <span className="source-sub">{tr(apple ? 'srcIPSWDownloadSub' : 'srcIPSWLocalSub')}</span>
+            <span className="source-title">{tr(apple ? downloadTitleKey : localTitleKey)}</span>
+            <span className="source-sub">{tr(apple ? downloadSubKey : localSubKey)}</span>
           </label>
         })}
       </div>
       {actionErr && <div className="notice notice-error" role="alert">{actionErr}</div>}
       {local ? <SetGroup>
-        <SetRow title={tr('srcIPSWLocalTitle')} disabled={disabled} control={
+        <SetRow title={tr(localTitleKey)} disabled={disabled} control={
           <div className="input-group">
-            <input className="input rg-p-input mono" value={localPath} aria-label={tr('srcIPSWLocalTitle')} onChange={(e) => setLocalPath(e.target.value)} />
+            <input className="input rg-p-input mono" value={localPath} aria-label={tr(localTitleKey)} onChange={(e) => setLocalPath(e.target.value)} />
             <Button busy={pending === 'file'} disabled={!!pending} onClick={() => doAction('file', async () => {
-              const file = await api.PickFile(tr('srcIPSWLocalTitle'), '*.ipsw')
+              const file = await api.PickFile(tr(localTitleKey), '*.ipsw')
               if (file) setLocalPath(file)
             })}>{tr('wizChooseFile')}</Button>
           </div>
@@ -122,8 +143,10 @@ export function RestoreImageSource({ locale, host, tasks, initialImage, disabled
             <progress aria-label={tr('offlineDownloading')} max={100} value={active.percent >= 0 ? active.percent : undefined} />
             {active.cancelable && <Button icon={taskStopAction(locale, active).kind === 'pause' ? <Pause size={14} /> : <X size={14} />} busy={pending === 'stop'} disabled={!!pending} onClick={() => doAction('stop', () => onCancelTask(active.id))}>{taskStopAction(locale, active).label}</Button>}
           </div>
-        } /> : complete ? <SetRow title={tr('offlineCached')} desc={selected?.label} /> : currentRelease && <SetRow title={tr('srcIPSWDownloadTitle')} disabled={disabled} desc={lowSpace ? tr('offlineSpaceWarn', { free: host.free_disk_gb.toFixed(0), need: Math.ceil(needGB) }) : undefined} control={
-          <Button icon={<Download size={14} />} busy={pending === 'download'} disabled={!!pending || lowSpace} onClick={() => doAction('download', async () => { await api.DownloadInstaller(currentRelease.version) })}>{tr(partial ? 'installersResume' : 'installersDownload')}</Button>
+        } /> : complete ? <SetRow title={tr('offlineCached')} desc={selected?.label} /> : currentRelease && <SetRow title={tr(downloadTitleKey)} disabled={disabled} desc={lowSpace ? tr('offlineSpaceWarn', { free: host.free_disk_gb.toFixed(0), need: Math.ceil(needGB) }) : undefined} control={
+          <Button icon={<Download size={14} />} busy={pending === 'download'} disabled={!!pending || lowSpace} onClick={() => doAction('download', async () => {
+            await (appleVZ ? api.DownloadInstaller(currentRelease.version) : api.DownloadARMImage())
+          })}>{tr(partial ? 'installersResume' : 'installersDownload')}</Button>
         } />}
         {(releaseErr || cacheErr) && <div className="notice notice-error hstack" role="alert">
           <span>{releaseErr || cacheErr}</span>

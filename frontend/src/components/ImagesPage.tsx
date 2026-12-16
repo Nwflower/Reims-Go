@@ -1,4 +1,4 @@
-import { Disc3, Puzzle, RefreshCw } from 'lucide-react'
+import { Disc3, FolderOpen, Puzzle, RefreshCw } from 'lucide-react'
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import '../i18n/domains/settings.gen'
 import { I18nKey, locText, t } from '../i18n'
@@ -17,6 +17,7 @@ interface Props {
   locale: Locale
   appearance: 'light' | 'dark'
   pluginUI: PluginUIContributions | null
+  onImportLocalImage?: (pickerTitle: string) => void
   renderNativeSource?: (nativeId: string, opts: NativeImageSourceRenderOpts) => React.ReactNode
   onOpenPlugins: () => void
 }
@@ -34,6 +35,7 @@ export const ImagesPage: React.FC<Props> = ({
   locale,
   appearance,
   pluginUI,
+  onImportLocalImage,
   renderNativeSource,
   onOpenPlugins,
 }) => {
@@ -87,6 +89,11 @@ export const ImagesPage: React.FC<Props> = ({
                   label: locText(src.title, locale, src.id),
                 }))}
               />
+            )}
+            {activeSource.native === 'macos' && onImportLocalImage && (
+              <Button variant="soft" icon={<FolderOpen size={14} />} onClick={() => onImportLocalImage(tr('imagesImportLocal'))}>
+                {tr('imagesImportLocal')}
+              </Button>
             )}
             <IconButton
               label={tr('refresh')}

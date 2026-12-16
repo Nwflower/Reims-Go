@@ -36,6 +36,8 @@ var interactiveOrDetachedExecAllowlist = map[string]execAllowEntry{
 	"internal/macos/applevz/runner.go:(*Driver).runProbe#1":                 {arg0: "path", reason: "Apple Virtualization.framework helper only runs on macOS"},
 	"internal/macos/applevz/runner.go:(*Driver).invoke#1":                   {arg0: "path", reason: "Apple Virtualization.framework helper only runs on macOS"},
 	"internal/macos/applevz/runner.go:(*Driver).launch#1":                   {arg0: "path", reason: "Apple Virtualization.framework helper only runs on macOS"},
+	"internal/macos/goldengate/launch.go:(*GoldenGateDriver).Start#1":     {arg0: "qemuExe", reason: "QEMU display launch uses ggStartProcess (CREATE_NO_WINDOW without SW_HIDE so Vulkan window shows)"},
+	"internal/macos/goldengate/proc_windows.go:ggStartProcess#1":          {arg0: "cmd.Path", reason: "in-job retry of ggStartProcess using CREATE_NO_WINDOW without SW_HIDE so Vulkan display window shows"},
 	"internal/macos/stambhadriver/stambha.go:(*StambhaDriver).Start#1":      {arg0: "plan.Exe", reason: "QEMU display launch uses stambhaStartProcess (CREATE_NO_WINDOW without SW_HIDE so Vulkan window shows)"},
 	"internal/macos/stambhadriver/stambha_windows.go:stambhaStartProcess#1": {arg0: "cmd.Path", reason: "in-job retry of stambhaStartProcess using CREATE_NO_WINDOW without SW_HIDE so Vulkan display window shows"},
 	"internal/plugin/broker.go:(*Broker).spawnManagedVMProcessChecked#1":    {arg0: "exePath", reason: "managed VM child process configured via sidecarproc"},

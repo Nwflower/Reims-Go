@@ -1,7 +1,8 @@
-package stambhadriver
+package loginshutdown
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"image"
 	"image/color"
@@ -10,6 +11,23 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/macos/autoinstall/ocr"
 )
+
+type shutdownRecorder struct {
+	commands []string
+	onHold   func()
+}
+
+func (r *shutdownRecorder) Execute(command string, args any) error {
+	raw, err := json.Marshal(args)
+	if err != nil {
+		return err
+	}
+	r.commands = append(r.commands, command+" "+string(raw))
+	if r.onHold != nil && len(r.commands) == 1 {
+		r.onHold()
+	}
+	return nil
+}
 
 func TestFindLoginPowerIcon(t *testing.T) {
 	frame := image.NewRGBA(image.Rect(0, 0, 1920, 1080))

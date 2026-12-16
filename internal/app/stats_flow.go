@@ -97,12 +97,14 @@ func (a *App) GetVMStats(driverID, name string) (VMStats, error) {
 		delete(a.vm.procSamples, ref.Key())
 		a.mu.Unlock()
 	}
-	if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
-		a.mu.Lock()
-		srv := a.guestTools
-		a.mu.Unlock()
+	if driver.SupportsCapability(vm.Capabilities, driver.CapGuestTools) {
+		srv := a.activeGuestToolsServer()
 		if srv != nil {
-			st := srv.Status(vm.Name, 15*time.Second)
+			statusKey := ref.Key()
+			if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
+				statusKey = vm.Name
+			}
+			st := srv.Status(statusKey, 15*time.Second)
 			stats.GuestToolsConnected = st.Connected
 			stats.GuestToolsMountMode = st.MountMode
 			stats.GuestToolsDropAccessDenied = st.DropMountDenied

@@ -27,6 +27,8 @@ const (
 	DefaultKind = "reims-vgpu"
 	// StambhaKind is a standalone ARM64 macOS preview runtime.
 	StambhaKind = "stambha-hosted"
+	// GoldenGateKind is the experimental macOS 27 Golden Gate QEMU runtime.
+	GoldenGateKind = "golden-gate"
 	// DefaultRuntimeAPI is the baseline CLI/output contract version for reims-vgpu.
 	DefaultRuntimeAPI          = "1.0.0"
 	WindowAspectLockCapability = "window-aspect-lock"

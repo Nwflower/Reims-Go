@@ -116,7 +116,7 @@ func (rt *Router) Summaries() []DriverSummary {
 			Capabilities:    d.Capabilities(),
 			CreateSchema:    d.CreateSchema(),
 			SettingsSchema:  d.SettingsSchema(),
-			Builtin:         d.ID() == BuiltinReimsMacOSDriverID || d.ID() == BuiltinStambhaDriverID,
+			Builtin:         d.ID() == BuiltinReimsMacOSDriverID || d.ID() == BuiltinStambhaDriverID || d.ID() == BuiltinGoldenGateDriverID,
 		}
 		if md, ok := d.(DriverMetadata); ok {
 			s.ConsoleEndpoint, s.PasteCombo, s.Keymap = md.ConsoleEndpoint(), md.PasteCombo(), md.Keymap()

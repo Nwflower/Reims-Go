@@ -1,0 +1,7 @@
+{
+  "authors": ["Clascheurduturfu"],
+  "en": "Added experimental `golden-gate` macOS 27 (x86-64 / HAO) VM support with 1-click engine install, Zero-Donor IPSW creation from scratch, ReimsManager VM import, scoped AMD Vulkan layer handling, and graceful LoginWindow shutdown",
+  "group": "new",
+  "order": 20,
+  "zh": "新增实验性 macOS 27 Golden Gate（x86-64 / HAO）虚拟机支持，支持一键下载安装引擎、从 IPSW 零基础全新构建、导入 ReimsManager 虚拟机、隔离 AMD 统一内存 Vulkan 层以及优雅关闭登录窗口"
+}

@@ -3,6 +3,7 @@ import test from 'node:test'
 import { loadTestModule } from './load-test-module.mjs'
 
 const { cachedRestoreImage, matchesRestoreImage, restoreImageChoiceKey, restoreImageChoices, restoreImagePathMissing } = await loadTestModule(`export * from './lib/restoreImages'`)
+const { detectLocalInstaller } = await loadTestModule(`export * from './macos/macosRelease'`)
 
 const latest = { version: '26.6.2', build: '25G83', title: 'macOS Tahoe' }
 const olderBuild = { kind: 'ipsw', version: latest.version, build: '25G82', title: 'macOS Tahoe', path: '/saved/old.ipsw' }
@@ -33,4 +34,23 @@ test('a completed IPSW missing a cache path is distinct from an absent or partia
   assert.equal(restoreImagePathMissing([missing], latest.version, latest.build), true)
   assert.equal(restoreImagePathMissing([olderBuild, otherKind, { ...partial, path: '' }], latest.version, latest.build), false)
   assert.equal(restoreImagePathMissing([missing], latest.version, olderBuild.build), false)
+})
+
+test('detectLocalInstaller validates extensions and parses versions without matching dates', () => {
+  const ipsw = detectLocalInstaller('C:\\Images\\UniversalMac_27.2.1_26B131_Restore.ipsw')
+  assert.equal(ipsw?.kind, 'ipsw')
+  assert.equal(ipsw?.version, '27.2.1')
+  assert.equal(ipsw?.build, '26B131')
+
+  const dated = detectLocalInstaller('/tmp/2026.12_Install_macOS_27.2.1_26B131.ipsw')
+  assert.equal(dated?.version, '27.2.1')
+  assert.equal(dated?.build, '26B131')
+
+  const dmg = detectLocalInstaller('D:\\Installers\\macOS_Tahoe_26.7.3.dmg')
+  assert.equal(dmg?.kind, 'online')
+  assert.equal(dmg?.version, '26.7.3')
+
+  assert.equal(detectLocalInstaller('/tmp/InstallAssistant.pkg'), null)
+  assert.equal(detectLocalInstaller('/tmp/Install macOS.app'), null)
+  assert.equal(detectLocalInstaller('/tmp/notes.txt'), null)
 })

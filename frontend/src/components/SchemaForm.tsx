@@ -65,7 +65,13 @@ export const SchemaForm: React.FC<Props> = ({
     return <span className={`badge rg-p-badge ${eff === 'immediate' ? 'badge-ok' : ''}`}>{label}</span>
   }
 
-  const renderControl = (k: string, prop: SettingProperty) => {
+  const isWideEnum = (prop: SettingProperty) => {
+    if (!prop.enum || prop.enum.length === 0 || prop.enum.length > 3) return false
+    const labels = prop.enum.map((val, idx) => locText(prop['x-enumLabels']?.[idx], locale, val))
+    return labels.reduce((sum, s) => sum + s.length, 0) > 20 || labels.some((s) => s.length > 10)
+  }
+
+  const renderControl = (k: string, prop: SettingProperty, wide = false) => {
     const cur = values[k] ?? prop.default
     const label = locText(prop.title, locale, k)
 
@@ -90,6 +96,7 @@ export const SchemaForm: React.FC<Props> = ({
             label={label}
             value={String(cur ?? prop.enum[0])}
             options={options}
+            wide={wide}
             onChange={(val) => setKey(k, val)}
           />
         )
@@ -182,6 +189,8 @@ export const SchemaForm: React.FC<Props> = ({
     const title = locText(prop.title, locale, k)
     const desc = locText(prop.description, locale)
     const badge = effectBadge(prop)
+    const wide = isWideEnum(prop)
+    const node = renderControl(k, prop, wide)
     return (
       <SetRow
         key={k}
@@ -189,7 +198,8 @@ export const SchemaForm: React.FC<Props> = ({
         disabled={disabled}
         error={pickError?.key === k ? pickError.text : undefined}
         desc={badge || desc ? <span className="hstack">{badge}{desc ? <span>{desc}</span> : null}</span> : undefined}
-        control={renderControl(k, prop)}
+        control={wide ? undefined : node}
+        block={wide ? node : undefined}
       />
     )
   })

@@ -13,11 +13,15 @@ import (
 )
 
 const (
-	ARMImageBuild = "26B131"
-	ARMImageName  = "UniversalMac_27.2.1_26B131_Restore.ipsw"
-	armImageURL   = "https://updates.cdn-apple.com/2026FallFCS/c202a724-db7e-4d56-917b-110aa0226507/" + ARMImageName
-	armImageSHA   = "233e85a09887579d47d0b195e7db72be7f204261059c6946f719acf6b300814f"
-	ARMImageSize  = int64(25595954706)
+	// Keep version, build, URL, SHA-256, and size in sync with
+	// internal/macos/goldengate/pins.go (pinnedIPSWURL / pinnedIPSWSHA).
+	ARMImageTitle   = "macOS Golden Gate"
+	ARMImageVersion = "27.2.1"
+	ARMImageBuild   = "26B131"
+	ARMImageName    = "UniversalMac_27.2.1_26B131_Restore.ipsw"
+	armImageURL     = "https://updates.cdn-apple.com/2026FallFCS/c202a724-db7e-4d56-917b-110aa0226507/" + ARMImageName
+	armImageSHA     = "233e85a09887579d47d0b195e7db72be7f204261059c6946f719acf6b300814f"
+	ARMImageSize    = int64(25595954706)
 )
 
 // DownloadARMImage fetches the pinned ARM restore image from Apple into

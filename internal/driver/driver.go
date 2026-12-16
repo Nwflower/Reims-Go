@@ -19,6 +19,8 @@ const (
 	BuiltinReimsMacOSDriverID = "builtin.driver.reims-macos"
 	// BuiltinStambhaDriverID is the ARM64 macOS driver's persisted ID.
 	BuiltinStambhaDriverID = "builtin.driver.stambha"
+	// BuiltinGoldenGateDriverID is the macOS 27 Golden Gate driver's persisted ID.
+	BuiltinGoldenGateDriverID = "builtin.driver.golden-gate"
 	// OwnerMarkerFile persists the owning driver ID inside a VM directory.
 	OwnerMarkerFile = ".reims-go-driver"
 )

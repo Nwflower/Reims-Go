@@ -14,7 +14,7 @@ import React, { useEffect, useState } from 'react'
 import '../i18n/domains/settings.gen'
 import '../i18n/domains/wizard.gen'
 import { I18nKey, t } from '../i18n'
-import { hasStambhaRuntime, STAMBHA_RUNTIME_KIND } from '../lib/endpoints'
+import { GOLDEN_GATE_RUNTIME_KIND, hasGoldenGateRuntime, hasStambhaRuntime, STAMBHA_RUNTIME_KIND } from '../lib/endpoints'
 import { formatBytes, gpuCompatHint, gpuKey, gpuMetaLine, sameGPU } from '../lib/format'
 import { hostCapabilities } from '../lib/hostCapabilities'
 import { getHostAdviceFlags } from '../lib/hostAdvice'
@@ -24,7 +24,7 @@ import { AppState, Locale, StorageBreakdown, Task } from '../types'
 import { Button, IconButton } from '../ui/controls'
 import { api } from '../wails'
 import { HypervisorConfirmModal } from './appSettings/HypervisorSettingsSection'
-import { ArmRuntime, formatQemuVersion, RuntimeOnline } from './RuntimeOnline'
+import { ArmRuntime, formatQemuVersion, GoldenGateRuntime, RuntimeOnline } from './RuntimeOnline'
 
 interface Props {
   state: AppState
@@ -202,7 +202,8 @@ export const HostView: React.FC<Props> = ({
 
   // Compute dynamic environment checks instead of static "healthy" badge
   const armReady = hasStambhaRuntime(runtimes)
-  const hasUsableRuntime = !caps.windows_runtime || Boolean(state.active_runtime) || armReady
+  const ggReady = hasGoldenGateRuntime(runtimes)
+  const hasUsableRuntime = !caps.windows_runtime || Boolean(state.active_runtime) || armReady || ggReady
   const checks: EnvCheckItem[] = [
     {
       id: 'virt',
@@ -266,7 +267,7 @@ export const HostView: React.FC<Props> = ({
 
   const packages = runtimePackages(runtimes ?? [])
   const otherRuntimePackages = packages.filter(({ runtime, legacy }) =>
-    runtime.kind !== STAMBHA_RUNTIME_KIND && !runtime.active && !legacy?.active)
+    runtime.kind !== STAMBHA_RUNTIME_KIND && runtime.kind !== GOLDEN_GATE_RUNTIME_KIND && !runtime.active && !legacy?.active)
   const deleteControl = (ref: string) => confirmDelete === ref ? (
     <>
       <Button variant="ghost" disabled={!!removing} onClick={() => setConfirmDelete('')}>{tr('cancel')}</Button>
@@ -289,7 +290,7 @@ export const HostView: React.FC<Props> = ({
           locale={locale}
           channel={config?.runtime_channel === 'alpha' ? 'alpha' : 'stable'}
           installed={runtimes ?? []}
-          task={runtimeTask}
+          task={runtimeTask?.subject === 'golden-gate' ? null : runtimeTask}
           onChannel={onChannel}
           onInstall={onInstallRuntime}
           onActivate={activateRuntime}
@@ -328,6 +329,15 @@ export const HostView: React.FC<Props> = ({
       </section>
       <ArmRuntime locale={locale} installed={runtimes ?? []} onImport={importRuntime} importing={importing}
         onError={onError} deleteControl={deleteControl} />
+      <GoldenGateRuntime
+        locale={locale}
+        installed={runtimes ?? []}
+        task={runtimeTask?.subject === 'golden-gate' ? runtimeTask : null}
+        onInstall={() => { void api.InstallGoldenGateEngine().catch((e) => onError(tr('failDownload'), e)) }}
+        onCancel={onCancelTask}
+        onError={onError}
+        deleteControl={deleteControl}
+      />
     </section>
   ) : null
 

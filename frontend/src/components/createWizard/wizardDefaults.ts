@@ -2,7 +2,7 @@ import { CloudDownload, Disc3, HardDrive, LucideIcon, Package } from 'lucide-rea
 import { I18nKey, t } from '../../i18n'
 import type { AutoInstallDraftFields } from '../../lib/autoInstallDraft'
 import { initialWizardResolution } from '../../lib/displayResolution'
-import { STAMBHA_DRIVER_ID } from '../../lib/endpoints'
+import { GOLDEN_GATE_DRIVER_ID, STAMBHA_DRIVER_ID } from '../../lib/endpoints'
 import { defaultGuestLang, recommendedCPUs, recommendedMemoryGB } from '../../lib/format'
 import type {
   AutoInstallerProviderView,
@@ -56,19 +56,35 @@ function wizardFileName(p?: string): string {
   return (p ?? '').split(/[\\/]/).pop() || (p ?? '')
 }
 
+export function defaultDriverVMName(driverID: string, existingNames?: readonly string[]): string {
+  const base = driverID === STAMBHA_DRIVER_ID
+    ? 'macos-arm64'
+    : driverID === GOLDEN_GATE_DRIVER_ID
+      ? 'macos-golden-gate'
+      : 'macos-tahoe'
+  if (!existingNames?.length) return base
+  const taken = new Set(existingNames.map((n) => n.trim().toLowerCase()))
+  if (!taken.has(base)) return base
+  for (let i = 2; ; i++) {
+    const candidate = `${base}-${i}`
+    if (!taken.has(candidate)) return candidate
+  }
+}
+
 export function defaultCreateOpts(params: {
   host: HostReport
   locale: Locale
   driverID: string
+  existingNames?: readonly string[]
   fixedModeSupported: boolean
   captureSupported: boolean
   draft?: WizardDraft | null
 }): CreateOpts {
-  const { host, locale, driverID, fixedModeSupported, captureSupported, draft } = params
+  const { host, locale, driverID, existingNames, fixedModeSupported, captureSupported, draft } = params
   if (draft?.opts) return draft.opts
   const defaultGraphics = host.recommended_gpu ? 'reims-vgpu' : 'vmware-svga'
   return {
-    name: draft?.name ?? (driverID === STAMBHA_DRIVER_ID ? 'macos-arm64' : 'macos-tahoe'),
+    name: draft?.name ?? defaultDriverVMName(driverID, existingNames),
     dir: '',
     // Offline installs default to network off to keep recovery clean; users can customize in Step 2.
     source_mode: 'offline',

@@ -131,6 +131,44 @@ function buildMetrics({ locale, running, detail, vmInfo, isMacOSDriver, host, st
         idle: !live || memPct <= 0,
       })
     }
+    const dd = (vmInfo.driver_data ?? {}) as Record<string, unknown>
+    const ddActual = typeof dd.disk_actual_bytes === 'number' ? dd.disk_actual_bytes : 0
+    const ddVirtual = typeof dd.disk_virtual_bytes === 'number' ? dd.disk_virtual_bytes : 0
+    const diskActual = (live && (stats?.disk_actual_bytes ?? 0) > 0) ? stats!.disk_actual_bytes : ddActual
+    const diskVirtual = (live && (stats?.disk_virtual_bytes ?? 0) > 0) ? stats!.disk_virtual_bytes : ddVirtual
+    const diskCtrl = controllerLabel(typeof dd.disk_controller === 'string' ? dd.disk_controller : '')
+    if (diskActual > 0 || diskVirtual > 0 || diskCtrl) {
+      const diskKnown = diskActual > 0 && diskVirtual > 0
+      const diskPct = diskKnown ? clampPct((diskActual / diskVirtual) * 100) : 0
+      items.push({
+        key: 'disk',
+        icon: <HardDrive size={13} aria-hidden="true" />,
+        label: tr('factDisk'),
+        value: diskKnown ? formatBytes(diskActual, locale) : (diskActual > 0 ? formatBytes(diskActual, locale) : diskCtrl),
+        secondary: diskKnown ? `/ ${formatBytes(diskVirtual, locale)}` : undefined,
+        tip: diskKnown
+          ? `${formatDiskUsage(diskActual, diskVirtual, locale)}${diskCtrl ? ` · ${diskCtrl}` : ''}`
+          : (diskCtrl || vmInfo.disk_path || ''),
+        pct: diskKnown ? diskPct : undefined,
+        idle: !diskKnown,
+      })
+    }
+    const gfxName = typeof dd.graphics === 'string' ? dd.graphics : ''
+    const res = typeof dd.resolution === 'string' ? dd.resolution : ''
+    if (gfxName || res) {
+      const syntheticDetail = { graphics: gfxName || 'reims-vgpu', gpu: typeof dd.gpu === 'string' ? dd.gpu : 'auto', resolution: res, displays: 1, auto_resolution: false }
+      const gfx = graphicsLabel(locale, syntheticDetail, host)
+      const gfxSplit = graphicsParts(locale, syntheticDetail, host)
+      items.push({
+        key: 'gfx',
+        icon: <Monitor size={13} aria-hidden="true" />,
+        label: tr('factGraphics'),
+        value: gfxSplit.primary,
+        secondary: gfxSplit.secondary || undefined,
+        tip: tr('specGraphicsTip', { gfx }),
+        idle: !live,
+      })
+    }
   }
   return items
 }

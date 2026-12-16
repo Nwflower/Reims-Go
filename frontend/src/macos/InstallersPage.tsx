@@ -85,6 +85,7 @@ export const InstallersPage: React.FC<Props> = ({
   const [cacheError, setCacheError] = useState(false)
   const [releases, setReleases] = useState<Release[] | null>(null)
   const [releasesErr, setReleasesErr] = useState('')
+  const [pinnedARM, setPinnedARM] = useState<Release | null>(null)
   const [confirmDelete, setConfirmDelete] = useState('')
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({})
   const lastRefreshRef = useRef(refreshSignal)
@@ -246,13 +247,24 @@ export const InstallersPage: React.FC<Props> = ({
 
   const matchedTaskIDs = new Set<string>()
   const armHost = hostCapabilities(host).hosted_ipsw
-  const armImage = armHost && cached?.find((item) => item.kind === 'ipsw' && !item.partial && item.path)
-  const pickARMImage = async () => {
-    try {
-      const path = await api.PickFile(tr('srcIPSWLocalTitle'), '*.ipsw')
-      if (path) onCreateWithInstaller({ path, name: path, bytes: 0, partial: false, kind: 'ipsw' })
-    } catch (e) { onError(tr('failGeneric'), e) }
-  }
+  useEffect(() => {
+    if (!armHost) return
+    let live = true
+    api.GetPinnedARMRelease()
+      .then((rel) => { if (live) setPinnedARM(rel) })
+      .catch((e) => { console.warn('[installers] GetPinnedARMRelease failed:', e) })
+    return () => { live = false }
+  }, [armHost])
+  const armImage = armHost ? cached?.find((item) => {
+    if (item.kind !== 'ipsw' || item.partial || !item.path) return false
+    if (pinnedARM?.version && pinnedARM?.build) return matchesRestoreImage(item, pinnedARM.version, pinnedARM.build)
+    return macOSMajor(item.version, item.title, item.name) === 27
+  }) : undefined
+  const armVersion = armImage?.version || pinnedARM?.version || ''
+  const armBuild = armImage?.build || pinnedARM?.build || ''
+  const armBytes = armImage?.bytes || pinnedARM?.size || 0
+  const armTitle = armImage?.title || pinnedARM?.title || 'macOS Golden Gate'
+  const armMajor = macOSMajor(armVersion, armTitle) ?? 27
   const cachedRows: DownloadedRow[] = (cached ?? []).filter((item) => releaseKind === 'ipsw' ? item.kind === 'ipsw' : !armHost || item.kind !== 'ipsw').map((c) => {
     const active = findActiveCachedTask(activeInstallerTasks, c)
     if (active) {
@@ -494,21 +506,34 @@ export const InstallersPage: React.FC<Props> = ({
       <section className="section">
         <div className="section-title">{tr('installersAvailable')}</div>
         {armHost && (
-          <article className="release-card v2-release-card">
-            <div className="v2-rel-row">
-              <div className="v2-rel-copy">
-                <strong>{tr('armRestoreGroup')}</strong>
-                <div className="v2-rel-ver">{tr('armRestoreVersion')}</div>
+          <div className="v2-catalog-stack">
+            <article className="release-card v2-release-card">
+              <div className="v2-rel-row">
+                <div className="v2-rel-left">
+                  <span className="release-art v2-img-art">
+                    <VersionArt shape="tile" major={armMajor} name={armTitle} />
+                  </span>
+                  <div className="v2-rel-copy">
+                    <div className="v2-rel-row-title">
+                      <span>{tr('armRestoreGroup')}</span>
+                      {armVersion && <span className="v2-rel-ver mono tnum">{armBuild ? `${armVersion} (${armBuild})` : armVersion}</span>}
+                      <span className="badge rg-p-badge">Beta</span>
+                      <span className="badge rg-p-badge">IPSW</span>
+                    </div>
+                    {armBytes > 0 && <div className="v2-rel-meta tnum">{gb(armBytes)}</div>}
+                  </div>
+                </div>
+                <div className="v2-rel-right">
+                  <div className="v2-img-cta-slot">
+                    {armImage
+                      ? <Button icon={<Plus size={14} />} onClick={() => onCreateWithInstaller(armImage)}>{tr('installersCreateVM')}</Button>
+                      : <Button variant="soft-outline" icon={<Download size={14} />} busy={activeInstallerTasks.some((task) => taskInstallerKind(task) === 'arm-ipsw')}
+                          onClick={() => void api.DownloadARMImage().catch((e) => onError(tr('failDownload'), e))}>{tr('armRestoreDownload')}</Button>}
+                  </div>
+                </div>
               </div>
-              <div className="v2-rel-right">
-                <Button variant="soft" onClick={pickARMImage}>{tr('srcIPSWLocalTitle')}</Button>
-                {armImage
-                  ? <Button icon={<Plus size={14} />} onClick={() => onCreateWithInstaller(armImage)}>{tr('installersCreateVM')}</Button>
-                  : <Button icon={<Download size={14} />} busy={activeInstallerTasks.some((task) => taskInstallerKind(task) === 'arm-ipsw')}
-                      onClick={() => void api.DownloadARMImage().catch((e) => onError(tr('failDownload'), e))}>{tr('armRestoreDownload')}</Button>}
-              </div>
-            </div>
-          </article>
+            </article>
+          </div>
         )}
         {releasesErr ? (
           <div className="notice notice-error" role="alert">

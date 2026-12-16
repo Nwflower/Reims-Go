@@ -24,6 +24,7 @@ export function useCreateVMFlow(opts: {
   locale: Locale
   hostPageID: string
   stambhaAvailable: boolean
+  goldenGateAvailable?: boolean
   fixedModeSupported: boolean
   /** Optional current page/VM selection so background-navigation checks stay exact. */
   selected?: string
@@ -35,7 +36,7 @@ export function useCreateVMFlow(opts: {
   fail: (title: string, error: unknown) => void
 }) {
   const {
-    state, locale, hostPageID, stambhaAvailable, fixedModeSupported,
+    state, locale, hostPageID, stambhaAvailable, goldenGateAvailable = false, fixedModeSupported,
     setSelected, openVMSettings, onTrackPendingCreate, refresh, pushToast, fail,
   } = opts
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
@@ -60,7 +61,7 @@ export function useCreateVMFlow(opts: {
     if (!state || loadingWizardDrivers.current) return false
     loadingWizardDrivers.current = true
     try {
-      const drivers = eligibleGuestDrivers(await api.ListDrivers() ?? [], !!state.active_runtime, stambhaAvailable, state.host)
+      const drivers = eligibleGuestDrivers(await api.ListDrivers() ?? [], !!state.active_runtime, stambhaAvailable, state.host, goldenGateAvailable)
       if (defaultGuestDriver(drivers, state.host, kind)) {
         setWizardDrivers(drivers)
         return true
@@ -68,7 +69,7 @@ export function useCreateVMFlow(opts: {
       setSelected(hostPageID)
       const caps = hostCapabilities(state.host)
       const needsRunner = caps.provider === 'apple_vz' && caps.runner !== 'ready'
-      const missingRuntime = needsRuntimeSetup(state.host, !!state.active_runtime || stambhaAvailable)
+      const missingRuntime = needsRuntimeSetup(state.host, !!state.active_runtime || stambhaAvailable || goldenGateAvailable)
       pushToast({ kind: 'error', title: tr(needsRunner ? 'diagFindingNivfoldTitle' : missingRuntime ? 'noRuntimeAlert' : 'wizardNoDriver') })
       return false
     } catch (e) {
@@ -88,7 +89,9 @@ export function useCreateVMFlow(opts: {
   const openWizardWithInstaller = async (item: CachedInstaller) => {
     if (!state || item.partial || item.kind === 'other' || !item.path || !(await loadWizardDrivers(item.kind))) return
     const existing = new Set((state.vms ?? []).map((v) => v.name.toLowerCase()))
-    const baseName = item.kind === 'ipsw' ? 'macos' : 'macos-tahoe'
+    const baseName = item.kind === 'ipsw'
+      ? (stambhaAvailable ? 'macos' : 'macos-golden-gate')
+      : /^27(?:\.|$)|golden[\s_-]*gate/i.test(`${item.version ?? ''} ${item.name}`) ? 'macos-golden-gate' : 'macos-tahoe'
     let defaultName = baseName
     for (let i = 2; existing.has(defaultName.toLowerCase()); i++) {
       defaultName = `${baseName}-${i}`

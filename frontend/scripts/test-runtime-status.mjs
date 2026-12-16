@@ -140,13 +140,21 @@ test('setup and host keep both architecture sections independent before and afte
       const arm = { ...rt('stambha-arm64-preview.3'), kind: 'stambha-hosted',
         manifest: { runtime_api: '0.1.0', capabilities: ['stambha.hosted-install'] } }
       const mixed = render(page, { ...state, runtimes: [rt('7165872', true), rt('c3f4008'), arm] })
-      const [intel, stambha] = mixed.split('aria-label="ARM64 runtime"')
+      const [intel, afterArm] = mixed.split('aria-label="ARM64 runtime"')
+      const [stambha, ggSection = ''] = afterArm.split('aria-label="Golden Gate engine')
       assert.match(intel, /7165872/)
       assert.match(intel, /c3f4008/)
       assert.doesNotMatch(intel, /stambha-arm64-preview/)
       assert.match(stambha, /Stambha Preview 3/)
       assert.doesNotMatch(stambha, /Not installed|Incompatible with this client/)
       assert.doesNotMatch(stambha, /Receive alpha builds|>Activate<|Graphics mode|Not installed/)
+      if (page === 'host') {
+        assert.match(ggSection, /Not installed/)
+        const withGG = render(page, { ...state, runtimes: [arm, { ...rt('gg-engine-1'), kind: 'golden-gate', manifest: { name: 'Golden Gate Engine', runtime_api: '0.1.0' } }] })
+        const ggInstalled = withGG.split('aria-label="Golden Gate engine')[1] ?? ''
+        assert.match(ggInstalled, /Installed/)
+        assert.doesNotMatch(ggInstalled, /Not installed/)
+      }
     }
   } finally {
     delete globalThis.window

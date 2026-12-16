@@ -10,8 +10,8 @@ import {driver} from '../models';
 import {plugin} from '../models';
 import {netproxy} from '../models';
 import {guesttools} from '../models';
-import {runtime} from '../models';
 import {installer} from '../models';
+import {runtime} from '../models';
 import {http} from '../models';
 import {dataroot} from '../models';
 
@@ -119,6 +119,8 @@ export function GetHostDNSConfig():Promise<guesttools.HostDNSConfig>;
 
 export function GetLicenseTexts():Promise<app.LicenseTexts>;
 
+export function GetPinnedARMRelease():Promise<installer.Release>;
+
 export function GetPluginSettings(arg1:string,arg2:string):Promise<Record<string, any>>;
 
 export function GetPluginUIContributions():Promise<app.PluginUIContributions>;
@@ -168,6 +170,8 @@ export function GetVMTimezone(arg1:string,arg2:string):Promise<app.VMTimezoneSta
 export function InspectPluginArchive(arg1:string):Promise<plugin.ScanReport>;
 
 export function InstallAppUpdate():Promise<void>;
+
+export function InstallGoldenGateEngine():Promise<string>;
 
 export function InstallMarketPlugin(arg1:string,arg2:boolean):Promise<plugin.PluginInfo>;
 

@@ -137,6 +137,14 @@ func TestHeadlessRunningVMWindowGuardsAndTargets(t *testing.T) {
 		t.Fatalf("ToggleVMFullscreen err = %v, want E_VM_HEADLESS", err)
 	}
 
+	// Screenshots go through QMP screendump rather than a host window, so
+	// CopyVMScreenshot must not reject a headless VM with E_VM_HEADLESS.
+	err = a.CopyVMScreenshot(driver.BuiltinReimsMacOSDriverID, "ci-mac")
+	coded = nil
+	if errors.As(err, &coded) && coded.Code == "E_VM_HEADLESS" {
+		t.Fatalf("CopyVMScreenshot should not reject headless VMs with E_VM_HEADLESS: %v", err)
+	}
+
 	if targets := imeTargets(a.vm.lastVMs); len(targets) != 0 {
 		t.Fatalf("imeTargets should skip headless VMs, got %+v", targets)
 	}

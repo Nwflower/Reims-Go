@@ -106,7 +106,7 @@ func (p *vmPoller) tick(ctx context.Context) {
 	change := a.recordVMList(vms)
 	for _, vm := range vms {
 		if vm.RunningPID() > 0 {
-			a.ensureInstallSupervisor(driver.VMInfo{DriverID: vm.DriverID, Name: vm.Name, Directory: vm.Dir, State: vm.State, PID: vm.PID})
+			a.ensureInstallSupervisor(driver.VMInfo{DriverID: vm.DriverID, Name: vm.Name, Directory: vm.Dir, State: vm.State, Headless: vm.Headless, PID: vm.PID})
 		}
 	}
 	a.mu.Lock()

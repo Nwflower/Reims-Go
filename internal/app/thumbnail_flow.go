@@ -223,9 +223,6 @@ func (a *App) CopyVMScreenshot(driverID, name string) error {
 	if !ok || vm.State != "running" {
 		return fmt.Errorf("VM %s is not running", name)
 	}
-	if info.Headless || vm.Headless {
-		return i18n.NewCodedError(a.locale(), "E_VM_HEADLESS", "err.vm_headless", i18n.Vars{"name": name}, nil)
-	}
 	route, err := a.resolveConsoleRoute(info)
 	if err != nil {
 		return fmt.Errorf("screenshots are not available for %s", name)

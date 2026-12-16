@@ -97,7 +97,7 @@ func TestSpawnWatchInstallArguments(t *testing.T) {
 
 	// Any data root works: the spawner is replaced above, nothing is read from disk.
 	const dataRoot = "test-data-root"
-	if err := spawnWatchInstall(dataRoot, driver.BuiltinStambhaDriverID, "zero1"); err != nil {
+	if err := spawnWatchInstall(dataRoot, driver.BuiltinStambhaDriverID, "zero1", false); err != nil {
 		t.Fatalf("spawnWatchInstall failed: %v", err)
 	}
 	want := []string{

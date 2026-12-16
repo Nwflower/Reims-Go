@@ -55,11 +55,11 @@ func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) e
 		}
 		return startVMWithWait(ctx, cfg, driverID, name, viaWindow, wait, headless)
 	case "watch-install":
-		driverID, name, err := parseVMTarget(args)
+		driverID, name, headless, err := parseVMWatchInstallArgs(args)
 		if err != nil {
 			return err
 		}
-		return watchInstallVM(ctx, cfg, driverID, name)
+		return watchInstallVM(ctx, cfg, driverID, name, headless)
 	case "stop":
 		fs := flag.NewFlagSet("vm stop", flag.ContinueOnError)
 		driverID := fs.String("driver", "", "Owning driver ID when VM names are ambiguous")
@@ -167,6 +167,20 @@ func parseVMStartArgs(args []string) (driverID, name string, wait, headless bool
 	return driverID, fs.Arg(0), wait, headless, nil
 }
 
+// parseVMWatchInstallArgs parses "watch-install [--driver <id>] [--headless] <name>".
+func parseVMWatchInstallArgs(args []string) (driverID, name string, headless bool, err error) {
+	fs := flag.NewFlagSet("vm watch-install", flag.ContinueOnError)
+	fs.StringVar(&driverID, "driver", "", "Owning driver ID when VM names are ambiguous")
+	fs.BoolVar(&headless, "headless", false, "Keep follow-up install restarts headless")
+	if err := fs.Parse(args[1:]); err != nil {
+		return "", "", false, err
+	}
+	if fs.NArg() < 1 {
+		return "", "", false, fmt.Errorf("usage: reims-go vm watch-install [--driver <id>] [--headless] <name>")
+	}
+	return driverID, fs.Arg(0), headless, nil
+}
+
 // parseVMResumeArgs parses "resume [--driver <id>] [--headless] <name>".
 func parseVMResumeArgs(args []string) (driverID, name string, headless bool, err error) {
 	fs := flag.NewFlagSet("vm resume", flag.ContinueOnError)
@@ -235,6 +249,9 @@ func vmCreate(ctx context.Context, cfg *config.Config, loc i18n.Locale, args []s
 		return fmt.Errorf("--ipsw is only supported by the Apple Virtualization driver")
 	}
 	if isAppleCreateDriver(*driverID) {
+		if headlessCreate {
+			return fmt.Errorf("--headless is not supported by the %s driver", *driverID)
+		}
 		if len(extraOpts.entries) > 0 {
 			return fmt.Errorf("--opt is not supported by the %s driver; use its dedicated flags instead", *driverID)
 		}
@@ -242,6 +259,9 @@ func vmCreate(ctx context.Context, cfg *config.Config, loc i18n.Locale, args []s
 	}
 	if headlessCreate && !*start {
 		return fmt.Errorf("--headless requires --start")
+	}
+	if headlessCreate && !driverSupportsHeadless(*driverID) {
+		return fmt.Errorf("headless mode is not supported by driver %q", driver.CanonicalDriverID(*driverID))
 	}
 	// Route non-reims guest drivers through the plugin Driver Router (§5.3, §10).
 	if strings.TrimSpace(*driverID) != "" && *driverID != driver.BuiltinReimsMacOSDriverID {
@@ -415,6 +435,11 @@ func vmSet(ctx context.Context, cfg *config.Config, args []string) error {
 		return err
 	}
 	return setVM(ctx, cfg, *driverID, fs.Arg(0), changes, len(extraOpts.entries) > 0)
+}
+
+func driverSupportsHeadless(driverID string) bool {
+	canon := driver.CanonicalDriverID(strings.TrimSpace(driverID))
+	return canon == "" || canon == driver.BuiltinReimsMacOSDriverID || canon == driver.BuiltinStambhaDriverID
 }
 
 func driverSupportsOptFlag(driverID string) bool {

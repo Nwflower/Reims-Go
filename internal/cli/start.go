@@ -123,7 +123,7 @@ func startVMWithWait(ctx context.Context, cfg *config.Config, driverID, name str
 		return err
 	}
 	if autoCont {
-		if err := spawnWatchInstall(cfg.DataRoot, vm.DriverID, vm.Name); err != nil {
+		if err := spawnWatchInstall(cfg.DataRoot, vm.DriverID, vm.Name, headless); err != nil {
 			return err
 		}
 		fmt.Fprintln(os.Stdout, i18n.M(cfg.Locale, "cli.start.install_following", i18n.Vars{"name": vm.Name}))
@@ -222,7 +222,7 @@ func formatDriverDataMilestone(loc i18n.Locale, data map[string]any) string {
 	return i18n.M(loc, "cli.start.install_status", i18n.Vars{"step": step})
 }
 
-func watchInstallVM(ctx context.Context, cfg *config.Config, driverID, name string) error {
+func watchInstallVM(ctx context.Context, cfg *config.Config, driverID, name string, headless bool) error {
 	svc, closeService, err := openCLILifecycle(cfg)
 	if err != nil {
 		return err
@@ -253,7 +253,11 @@ func watchInstallVM(ctx context.Context, cfg *config.Config, driverID, name stri
 	printer := newInstallMilestonePrinter(cfg.Locale, os.Stdout)
 	err = sup.SuperviseInstall(watchCtx, vm.Name, driver.SuperviseOptions{
 		StartNext: func(nextCtx context.Context) error {
-			_, startErr := svc.Start(vmstart.WithPrimaryDisplayOnly(nextCtx), vm.Ref(), outW, errW)
+			nextStartCtx := vmstart.WithPrimaryDisplayOnly(nextCtx)
+			if headless {
+				nextStartCtx = vmstart.WithHeadless(nextStartCtx)
+			}
+			_, startErr := svc.Start(nextStartCtx, vm.Ref(), outW, errW)
 			return startErr
 		},
 		OnUpdate: printer.Print,
@@ -271,7 +275,7 @@ func watchInstallVM(ctx context.Context, cfg *config.Config, driverID, name stri
 	}
 }
 
-func buildWatchInstallArgs(dataRoot, driverID, name string) []string {
+func buildWatchInstallArgs(dataRoot, driverID, name string, headless bool) []string {
 	var args []string
 	if strings.TrimSpace(dataRoot) != "" {
 		args = append(args, "--data-root", dataRoot)
@@ -280,12 +284,15 @@ func buildWatchInstallArgs(dataRoot, driverID, name string) []string {
 	if strings.TrimSpace(driverID) != "" {
 		args = append(args, "--driver", driverID)
 	}
+	if headless {
+		args = append(args, "--headless")
+	}
 	args = append(args, name)
 	return args
 }
 
-func spawnWatchInstall(dataRoot, driverID, name string) error {
-	return spawnWatchInstallProcess(buildWatchInstallArgs(dataRoot, driverID, name))
+func spawnWatchInstall(dataRoot, driverID, name string, headless bool) error {
+	return spawnWatchInstallProcess(buildWatchInstallArgs(dataRoot, driverID, name, headless))
 }
 
 func localizeCLIInstallError(loc i18n.Locale, reason string) string {

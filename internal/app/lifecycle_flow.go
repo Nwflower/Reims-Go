@@ -140,16 +140,12 @@ func (a *App) startVMWithMode(driverID, name string, headless bool, guard *contr
 }
 
 func (a *App) startColdRebootVM(watchCtx context.Context, watcherID uint64, name string, headless bool) (bool, error) {
-	return a.startWatchedVMWithMode(watchCtx, watcherID, driver.NewVMRef(driver.BuiltinReimsMacOSDriverID, name), false, headless)
+	return a.startWatchedVM(watchCtx, watcherID, driver.NewVMRef(driver.BuiltinReimsMacOSDriverID, name), false, headless)
 }
 
 // Check watcher ownership under the VM operation lock so a queued restart
 // cannot undo an explicit stop or deletion.
-func (a *App) startWatchedVM(watchCtx context.Context, watcherID uint64, ref driver.VMRef, install bool) (bool, error) {
-	return a.startWatchedVMWithMode(watchCtx, watcherID, ref, install, false)
-}
-
-func (a *App) startWatchedVMWithMode(watchCtx context.Context, watcherID uint64, ref driver.VMRef, install, headless bool) (bool, error) {
+func (a *App) startWatchedVM(watchCtx context.Context, watcherID uint64, ref driver.VMRef, install, headless bool) (bool, error) {
 	release, err := a.beginVMStart()
 	if err != nil {
 		return false, err
@@ -254,7 +250,7 @@ func (a *App) startResolvedVMLocked(ctx context.Context, svc interface {
 		a.startVMMonitor(ref.Name, detail, startAt)
 	}
 	if _, ok := a.driverFor(detail).(driver.InstallSupervisor); ok {
-		a.ensureInstallSupervisor(detail)
+		a.ensureInstallSupervisorWithMode(detail, vmstart.Headless(ctx))
 	}
 	a.wakePoll()
 	if a.hasActiveAgentSession(key) {

@@ -273,7 +273,7 @@ func TestCanceledInstallCannotRestartVM(t *testing.T) {
 	a.vm.installSupervisors[key] = rebootWatcherEntry{id: 1, cancel: func() {}}
 	a.cancelInstallSupervisor(key)
 	// A late callback may still have a live context after losing ownership.
-	started, err := a.startWatchedVM(t.Context(), 1, vm.Ref(), true)
+	started, err := a.startWatchedVM(t.Context(), 1, vm.Ref(), true, false)
 	if err != nil || started || drv.starts != 0 {
 		t.Fatalf("late install restart: started=%v starts=%d err=%v", started, drv.starts, err)
 	}

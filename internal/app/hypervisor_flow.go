@@ -14,6 +14,7 @@ var (
 	inspectHostForHypervisor       = host.Inspect
 	setHypervisorBootElevatedFn    = host.SetHypervisorBootElevated
 	recordPendingHypervisorBootFn  = host.RecordPendingHypervisorBoot
+	recordHypervisorBootStateFn    = host.RecordHypervisorBootState
 	openWindowsCoreIsolationHostFn = host.OpenWindowsCoreIsolation
 )
 
@@ -104,6 +105,16 @@ func (a *App) SetHypervisorBoot(enable bool) (bool, error) {
 		a.emitLog("host", "Hypervisor boot configuration failed: "+err.Error())
 		return false, i18n.NewCodedError(loc, "E_HOST_HYPERVISOR_SET_FAILED", "err.hypervisor.set_failed", nil, err)
 	}
+
+	// Persist the boot launch value we just wrote to BCD. Unlike the pending
+	// marker, this record survives a Windows restart: the Settings page can
+	// then still show "off" and offer "enable" even when VBS/HVCI keeps the
+	// hypervisor running after hypervisorlaunchtype was set to off.
+	bootTarget := host.HypervisorBootAuto
+	if !enable {
+		bootTarget = host.HypervisorBootOff
+	}
+	recordHypervisorBootStateFn(persistRoot, bootTarget)
 
 	pending := recordPendingHypervisorBootFn(persistRoot, rep.WHPX, enable)
 	if pending == "" {

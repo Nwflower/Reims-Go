@@ -1717,6 +1717,7 @@ export namespace host {
 	    hvci_enabled?: boolean;
 	    vbs_running?: boolean;
 	    pending_hypervisor_boot?: string;
+	    hypervisor_boot_launch?: string;
 	    needs_cold_reboot_workaround: boolean;
 	    gpus: GPUInfo[];
 	    vulkan_probe_error?: string;
@@ -1774,6 +1775,7 @@ export namespace host {
 	        this.hvci_enabled = source["hvci_enabled"];
 	        this.vbs_running = source["vbs_running"];
 	        this.pending_hypervisor_boot = source["pending_hypervisor_boot"];
+	        this.hypervisor_boot_launch = source["hypervisor_boot_launch"];
 	        this.needs_cold_reboot_workaround = source["needs_cold_reboot_workaround"];
 	        this.gpus = this.convertValues(source["gpus"], GPUInfo);
 	        this.vulkan_probe_error = source["vulkan_probe_error"];

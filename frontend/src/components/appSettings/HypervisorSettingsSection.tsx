@@ -172,6 +172,7 @@ export const HypervisorSettingsSection: React.FC<SectionProps> = ({
                   <span className={`badge rg-p-badge ${hvView.badgeClass}`}>{hvView.badgeLabel}</span>
                 </div>
                 <div className="row-sub">{hvView.subLabel}</div>
+                {hvView.stateLine && <div className="row-sub">{hvView.stateLine}</div>}
               </div>
               <div className="row-right">
                 <Tip label={tr('hypervisorStopVMsFirst')} disabled={!hvView.disableBlockedByVMs}>

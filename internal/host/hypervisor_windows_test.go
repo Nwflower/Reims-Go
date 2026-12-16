@@ -129,3 +129,18 @@ func itoa(v int) string {
 	}
 	return string(buf[i:])
 }
+
+// WinHvPlatform.h defines WHvCapabilityCodeHypervisorPresent as 0x00000000;
+// 0x00000001 is WHvCapabilityCodeFeatures, a feature bitmask whose low bit is
+// set on ordinary hosts. Passing 1 made WHvGetCapability report a running
+// hypervisor forever, even after hypervisorlaunchtype was turned off.
+func TestWHvCapabilityHypervisorPresentCode(t *testing.T) {
+	if whvCapHypervisorPresent != 0x00000000 {
+		t.Fatalf("whvCapHypervisorPresent = 0x%X, want 0x00000000 (WHvCapabilityCodeHypervisorPresent)", whvCapHypervisorPresent)
+	}
+	// Guard the second half of the same mistake: the features code really is 1
+	// and its low bit is what the old constant accidentally tested.
+	if whvCapFeatures != 0x00000001 {
+		t.Fatalf("whvCapFeatures = 0x%X, want 0x00000001 (WHvCapabilityCodeFeatures)", whvCapFeatures)
+	}
+}

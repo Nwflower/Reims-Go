@@ -166,7 +166,12 @@ inspect_candidate_disk() {
     fi
 
     cand_media=$(disk_prop "$info" "Device / Media Name:")
-    cand_content=$(disk_prop "$info" "Content (IOContent):")
+    # Recovery can report an empty value on a new disk. Missing metadata is inconclusive.
+    content_key="Content (IOContent):"
+    case "$info" in
+        *"$content_key"*) cand_content=$(disk_prop "$info" "$content_key") ;;
+        *) refuse_erase "missing content field for $d" ;;
+    esac
     # A blank listing has one complete row like "0: *137.4 GB disk0".
     case "$dlist" in
         "$d "*"physical):"*) ;;
@@ -176,14 +181,19 @@ inspect_candidate_disk() {
         case "$row" in
             "$d"|"#:"|"") ;;
             0:)
-                [ "$cand_ok" = 0 ] && [ -n "$cand_content" ] ||
-                    refuse_erase "unknown contents of $d"
+                [ "$cand_ok" = 0 ] || refuse_erase "duplicate disk row for $d"
+                case "$cand_content" in
+                    ""|None)
+                        [ "$kind $unit" = "*$cand_size_human" ] && [ "/dev/$id" = "$d" ] && [ -z "$rest" ] ||
+                            refuse_erase "incomplete disk listing for $d"
+                        cand_blank=1
+                        ;;
+                    GUID_partition_scheme|FDisk_partition_scheme|Apple_partition_scheme)
+                        [ "$kind" = "$cand_content" ] || refuse_erase "inconsistent partition scheme for $d"
+                        ;;
+                    *) refuse_erase "unknown contents of $d" ;;
+                esac
                 cand_ok=1
-                if [ "$cand_content" = "None" ]; then
-                    [ "$kind $unit" = "*$cand_size_human" ] && [ "/dev/$id" = "$d" ] && [ -z "$rest" ] ||
-                        refuse_erase "incomplete disk listing for $d"
-                    cand_blank=1
-                fi
                 ;;
             [1-9]*:*)
                 [ "$cand_ok" = 1 ] && [ "$cand_blank" = 0 ] ||

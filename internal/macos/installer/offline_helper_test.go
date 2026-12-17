@@ -310,9 +310,14 @@ EOF
    Virtual:                   No
    Protocol:                  SATA
    Media Read-Only:           No
-   Content (IOContent):       None
    Disk Size:                 137.4 GB (137438953472 Bytes) (exactly 268435456 512-Byte-Units)
 EOF
+            case "$SCENARIO" in
+                "empty content"*) echo "   Content (IOContent):" ;;
+                "missing content") ;;
+                "unknown content") echo "   Content (IOContent):       Unknown" ;;
+                *) echo "   Content (IOContent):       None" ;;
+            esac
             ;;
         "list /dev/disk0")
             [ "$SCENARIO" != list ] || return 1
@@ -323,8 +328,15 @@ EOF
             cat <<'EOF'
 /dev/disk0 (internal, physical):
    #:                       TYPE NAME                    SIZE       IDENTIFIER
-   0:                                                   *137.4 GB   disk0
 EOF
+            case "$SCENARIO" in
+                "empty content wrong disk") echo "   0: *137.4 GB disk1" ;;
+                "empty content with partition")
+                    echo "   0: *137.4 GB disk0"
+                    echo "   1: Apple_HFS Data 137.4 GB disk0s1"
+                    ;;
+                *) echo "   0: *137.4 GB disk0" ;;
+            esac
             ;;
         "info /dev/disk1")
             cat <<'EOF'
@@ -492,6 +504,12 @@ done
 		erase         bool
 	}{
 		{name: "blank", size: 128 << 30, erase: true},
+		{name: "empty content", size: 128 << 30, erase: true},
+		{name: "empty content wrong disk", size: 128 << 30},
+		{name: "empty content with partition", size: 128 << 30},
+		{name: "empty content unverified"},
+		{name: "missing content", size: 128 << 30},
+		{name: "unknown content", size: 128 << 30, manual: true},
 		{name: "enumeration", size: 128 << 30},
 		{name: "list", size: 128 << 30},
 		{name: "short", size: 128 << 30},

@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 10,
+  "authors": ["reiasu2"],
+  "zh": "Intel macOS 离线安装会先检查安装介质和系统盘。无法确认磁盘为空、容量不符或分区信息不完整时，停止自动格式化。",
+  "en": "Offline installation of Intel macOS now checks the installer and system disk before formatting. It stops automatic formatting if the disk cannot be verified as blank, its size differs, or partition information is incomplete."
+}

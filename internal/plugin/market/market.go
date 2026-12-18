@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -222,6 +223,21 @@ func (c *MarketClient) Browse(ctx context.Context, installed []plugin.PluginInfo
 	return c.browseIndex(idx, source, stale, fetchErr, installed, opts, c.vouches(source, stale))
 }
 
+// catalogCompatibility is CheckMarketCompatibility plus one Linux-port rule: an
+// entry can still carry an upstream windows-x64 tag even when the user already
+// installed a Linux build of the same plugin locally (e.g. reims.agent, which
+// this port cross-compiles for Linux). Trust the installed artifact: it is
+// already running on this host, so reporting "incompatible" is wrong and hides
+// the installed state. `installed` is the zero PluginInfo when nothing is
+// installed.
+func catalogCompatibility(entry MarketEntry, hostVersion string, installed plugin.PluginInfo) (bool, string) {
+	compat, reason := CheckMarketCompatibility(entry, hostVersion)
+	if installed.ID == entry.ID && runtime.GOOS == "linux" && strings.Contains(installed.Version, "+linux") {
+		return true, ""
+	}
+	return compat, reason
+}
+
 func (c *MarketClient) browseIndex(idx MarketIndex, source string, stale bool, fetchErr error, installed []plugin.PluginInfo, opts MarketBrowseOptions, vouched bool) MarketBrowseResult {
 	res := MarketBrowseResult{
 		Source:    source,
@@ -271,7 +287,7 @@ func (c *MarketClient) browseIndex(idx MarketIndex, source string, stale bool, f
 			// the trust its packages will actually install with.
 			entry.Trust = plugin.TrustCommunity
 		}
-		compat, incompatReason := CheckMarketCompatibility(entry, c.hostVersion)
+		compat, incompatReason := catalogCompatibility(entry, c.hostVersion, instMap[entry.ID])
 		item := MarketCatalogItem{
 			Entry:               entry,
 			Compatible:          compat,

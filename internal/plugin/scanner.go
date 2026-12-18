@@ -247,9 +247,10 @@ func ScanDirectory(dir, hostVersion string, opts ScanOptions) ScanReport {
 	// Build plain-language capability explanations & L3 native boundary notice (§7.2).
 	s.rep.Capabilities = buildCapabilityItems(s.m, s.rep.Tier, s.rep.Executables, s.netScripts)
 	if s.rep.Tier == TierL3 {
+		acctZh, acctEn := AccountWord()
 		s.rep.NativeExecNotice = LocalizedText{
-			ZhCN: "此插件包含原生可执行程序（L3 Sidecar），启动后将以当前 Windows 账户完整权限运行。静态扫描只能核对清单完整性与哈希，无法证明原生二进制内部行为安全，请务必核对作者来源与 SHA-256。",
-			EnUS: "This plugin ships a native executable (L3 Sidecar) that runs with full current Windows user privileges. Static scanning verifies manifest integrity and hashes only and cannot prove native binary safety; verify publisher provenance and SHA-256 before enabling.",
+			ZhCN: "此插件包含原生可执行程序（L3 Sidecar），启动后将以当前" + acctZh + "账户完整权限运行。静态扫描只能核对清单完整性与哈希，无法证明原生二进制内部行为安全，请务必核对作者来源与 SHA-256。",
+			EnUS: "This plugin ships a native executable (L3 Sidecar) that runs with full current " + acctEn + " user privileges. Static scanning verifies manifest integrity and hashes only and cannot prove native binary safety; verify publisher provenance and SHA-256 before enabling.",
 		}
 	}
 	_, _, entryHash, _ := resolveManifestEntry(s.m, s.dir, false)

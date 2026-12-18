@@ -275,16 +275,17 @@ func buildCapabilityItems(m Manifest, tier Tier, execs []ExecutableFile, netHits
 			}
 		}
 		capped, extra := capExamples(exList, maxCapExamples)
+		acctZh, acctEn := AccountWord()
 		items = append(items, CapabilityItem{
 			ID:    "native:sidecar",
 			Level: PermHigh,
 			Title: LocalizedText{
 				ZhCN: "原生可执行程序（完整系统账户权限）",
-				EnUS: "Native executable (full Windows user privileges)",
+				EnUS: "Native executable (full " + acctEn + " user privileges)",
 			},
 			Summary: LocalizedText{
-				ZhCN: "以独立子进程直接运行原生二进制，拥有当前 Windows 账户的全部本地文件与网络权限。",
-				EnUS: "Runs a native binary process with all local file and network privileges of your Windows user account.",
+				ZhCN: "以独立子进程直接运行原生二进制，拥有当前" + acctZh + "账户的全部本地文件与网络权限。",
+				EnUS: "Runs a native binary process with all local file and network privileges of your " + acctEn + " user account.",
 			},
 			Examples:   capped,
 			ExtraCount: extra,

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -178,8 +179,12 @@ func TestScanL3SidecarTruthfulBoundaryAndUnlistedBinary(t *testing.T) {
 	if rep.Tier != plugin.TierL3 || !rep.NeedsApproval {
 		t.Fatalf("expected TierL3 and NeedsApproval=true, got tier=%s needsApproval=%v", rep.Tier, rep.NeedsApproval)
 	}
-	if !rep.NativeExecNotice.HasAny() || !strings.Contains(rep.NativeExecNotice.ZhCN, "Windows") {
-		t.Fatalf("expected truthful Windows privilege notice for L3, got %+v", rep.NativeExecNotice)
+	wantAccount := "Windows"
+	if runtime.GOOS == "linux" {
+		wantAccount = "宿主"
+	}
+	if !rep.NativeExecNotice.HasAny() || !strings.Contains(rep.NativeExecNotice.ZhCN, wantAccount) {
+		t.Fatalf("expected truthful %s privilege notice for L3, got %+v", wantAccount, rep.NativeExecNotice)
 	}
 	if len(rep.Executables) != 1 || !rep.Executables[0].Declared || rep.Executables[0].SHA256 == "" {
 		t.Fatalf("unexpected executables inventory: %+v", rep.Executables)

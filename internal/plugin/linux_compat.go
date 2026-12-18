@@ -5,6 +5,16 @@ import (
 	"strings"
 )
 
+// AccountWord returns the host-appropriate word for the local user account in
+// native-executable warnings. Upstream hardcodes "Windows user"; on the Linux
+// port that wording is misleading.
+func AccountWord() (zh, en string) {
+	if runtime.GOOS == "linux" {
+		return "宿主", "host"
+	}
+	return "Windows", "Windows"
+}
+
 // LinuxDeclarativeRelax reports whether a plugin package can be safely allowed
 // to run on the Linux port despite declaring only a windows-x64 platform.
 //

@@ -99,6 +99,19 @@ func (r *Report) SetVirtualization(status *AppleVirtualizationStatus) {
 			}
 			c.Virtualization = c.Runner
 		}
+	default:
+		// On Linux there is no WHPX/Apple provider: the KVM device (probed into
+		// r.WHPX by inspectHardware) is the actual virtualization backend used
+		// by reims-vgpu/QEMU. Reflect that readiness so the frontend's
+		// hostIsReady() check stops reporting "virtualization not ready" while
+		// /dev/kvm is perfectly usable. Runner stays unsupported because the
+		// Windows-only embedded runtime is not used on this host.
+		if r.OS == "linux" {
+			c.Virtualization = NotReady
+			if r.WHPX == WHPXReady {
+				c.Virtualization = Ready
+			}
+		}
 	}
 	r.Capabilities = c
 }

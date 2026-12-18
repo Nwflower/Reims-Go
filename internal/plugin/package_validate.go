@@ -42,7 +42,11 @@ func ValidateManifest(m Manifest, hostVersion string, isBuiltinOrBundled bool) e
 	if bad := ForbiddenPermissions(m.Permissions); len(bad) > 0 {
 		return fmt.Errorf("plugin requests forbidden or unknown permissions: %s", strings.Join(bad, ", "))
 	}
-	if compat, reason := checkHostCompatibility(m.Platforms, m.Engines, hostVersion); !compat {
+	platforms := m.Platforms
+	if LinuxDeclarativeRelax(m.InferTier(isBuiltinOrBundled), m.Permissions) {
+		platforms = LinuxRelaxedPlatforms(platforms)
+	}
+	if compat, reason := checkHostCompatibility(platforms, m.Engines, hostVersion); !compat {
 		return errors.New(reason)
 	}
 	if len(m.Contributes.Runtimes) > 0 {

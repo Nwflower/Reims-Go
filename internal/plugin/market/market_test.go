@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -304,6 +305,51 @@ func TestCheckMarketCompatibilityUnified(t *testing.T) {
 	if ok, reason := market.CheckMarketCompatibility(badBridge, "0.2.11"); ok || !strings.Contains(reason, "bridgeApi") {
 		t.Fatalf("expected bridgeApi incompatibility, got ok=%v reason=%q", ok, reason)
 	}
+}
+
+// TestLinuxDeclarativePlatformRelax verifies that on Linux the market relaxes
+// the windows-x64 gate only for declarative (no native Sidecar) plugins, while
+// L3 plugins that ship a Windows .exe stay incompatible. Engines constraints
+// are still enforced even for relaxed plugins.
+func TestLinuxDeclarativePlatformRelax(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux-only platform relaxation")
+	}
+	winOnly := []string{"windows-x64"}
+	engines := plugin.Engines{PluginAPI: "^1.0.0"}
+
+	t.Run("L1 windows-only becomes compatible", func(t *testing.T) {
+		e := market.MarketEntry{ID: "x.rule", Version: "1.0.0", Tier: plugin.TierL1, Platforms: winOnly, Engines: engines}
+		if ok, reason := market.CheckMarketCompatibility(e, "0.2.11"); !ok {
+			t.Fatalf("expected L1 plugin compatible on Linux, got: %s", reason)
+		}
+	})
+
+	t.Run("L1 with process spawn stays incompatible", func(t *testing.T) {
+		e := market.MarketEntry{ID: "x.tool", Version: "1.0.0", Tier: plugin.TierL1, Platforms: winOnly, Engines: engines, Permissions: []string{"process:spawn"}}
+		if ok, _ := market.CheckMarketCompatibility(e, "0.2.11"); ok {
+			t.Fatal("expected process:spawn plugin to stay incompatible on Linux")
+		}
+	})
+
+	t.Run("L3 windows-only stays incompatible with clear reason", func(t *testing.T) {
+		e := market.MarketEntry{ID: "x.sidecar", Version: "1.0.0", Tier: plugin.TierL3, Platforms: winOnly, Engines: engines}
+		ok, reason := market.CheckMarketCompatibility(e, "0.2.11")
+		if ok {
+			t.Fatal("expected L3 plugin to stay incompatible on Linux")
+		}
+		if !strings.Contains(reason, "Windows") {
+			t.Fatalf("expected a Windows-specific reason, got %q", reason)
+		}
+	})
+
+	t.Run("relaxed plugin still enforces engines", func(t *testing.T) {
+		e := market.MarketEntry{ID: "x.rule", Version: "1.0.0", Tier: plugin.TierL1, Platforms: winOnly, Engines: plugin.Engines{PluginAPI: "^9.0.0"}}
+		ok, reason := market.CheckMarketCompatibility(e, "0.2.11")
+		if ok || !strings.Contains(reason, "pluginApi") {
+			t.Fatalf("expected pluginApi incompatibility even for relaxed plugin, got ok=%v reason=%q", ok, reason)
+		}
+	})
 }
 
 func TestMarketSecurityGatesSearchExtraAndConcurrentCache(t *testing.T) {

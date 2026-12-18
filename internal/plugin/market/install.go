@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/fetch"
@@ -152,7 +153,32 @@ func (c *MarketClient) InstallFromMarket(ctx context.Context, mgr *plugin.Manage
 
 // CheckMarketCompatibility verifies platform and engines constraints before downloading.
 func CheckMarketCompatibility(entry MarketEntry, hostVersion string) (bool, string) {
-	return plugin.CheckHostCompatibility(entry.Platforms, entry.Engines, hostVersion)
+	platforms := entry.Platforms
+	relaxable := plugin.LinuxDeclarativeRelax(entry.Tier, entry.Permissions)
+	if relaxable {
+		platforms = plugin.LinuxRelaxedPlatforms(platforms)
+	}
+	compat, reason := plugin.CheckHostCompatibility(platforms, entry.Engines, hostVersion)
+	if !compat && runtime.GOOS == "linux" && !relaxable && platformOnlyMismatch(entry.Platforms) {
+		// Only tailor the message when engines/API constraints are satisfied and
+		// the sole blocker is the windows-x64 platform tag.
+		if enginesOK, _ := plugin.CheckHostCompatibility(nil, entry.Engines, hostVersion); enginesOK {
+			reason = "该插件为 Windows 专用（包含仅能在 Windows 运行的原生组件），当前 Linux 版本无法使用"
+		}
+	}
+	return compat, reason
+}
+
+// platformOnlyMismatch reports whether the entry carries a windows-x64 tag that
+// excludes linux-x64. Used to tailor the Linux-only error message.
+func platformOnlyMismatch(platforms []string) bool {
+	for _, p := range platforms {
+		switch strings.ToLower(p) {
+		case "windows-x64", "windows/amd64":
+			return true
+		}
+	}
+	return false
 }
 
 // indexTrust is the trust an install inherits from a vouching index.

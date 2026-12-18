@@ -58,8 +58,38 @@ func (a *App) GetLinuxHostStatus() LinuxHostStatus {
 	return status
 }
 
+// linuxDoctorArm64Note explains the one doctor check that is irrelevant to the
+// Linux/KVM + Windows guest setup this port targets. Upstream counts the arm64
+// macOS guest bundle as a requirement on every x86-64 host, but a Windows VM on
+// KVM never touches Ambrosia or its kexts.
+const linuxDoctorArm64Note = `
+--- Linux 移植版自检解读 ---
+「arm64 bundle」仅用于 arm64 macOS guest（Ambrosia + kexts），当前 Linux/KVM + Windows guest 场景不涉及，可忽略。
+如需运行 arm64 macOS guest，请安装 clang 后执行 reims-ctl update。
+其他 FAIL 项（如有）仍会影响对应功能，请按输出中的提示处理。`
+
+// annotateLinuxDoctorReport appends platform context when doctor failed only
+// because it could not find the arm64 macOS guest bundle.
+func annotateLinuxDoctorReport(report string) string {
+	arm64Failed := false
+	for _, l := range strings.Split(report, "\n") {
+		t := strings.TrimSpace(l)
+		if strings.HasPrefix(t, "FAIL") && strings.Contains(t, "arm64 bundle") {
+			arm64Failed = true
+			break
+		}
+	}
+	if !arm64Failed || strings.Contains(report, "Linux 移植版自检解读") {
+		return report
+	}
+	return strings.TrimRight(report, "\n") + "\n" + linuxDoctorArm64Note
+}
+
 // RunLinuxDoctor executes `reims-ctl doctor` with the same environment the
-// GUI uses to start VMs, and returns its combined output.
+// GUI uses to start VMs, and returns its combined output. A non-zero exit from
+// doctor means some checks failed; that is a result to display, not an error to
+// throw at the caller (a Wails binding turns a Go error into a JS exception,
+// which previously hid the whole report behind "exit status 1").
 func (a *App) RunLinuxDoctor() (string, error) {
 	if runtime.GOOS != "linux" {
 		return "", errors.New("host self-check is Linux-only")
@@ -75,10 +105,18 @@ func (a *App) RunLinuxDoctor() (string, error) {
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
-	if err := cmd.Run(); err != nil {
-		return strings.TrimSpace(out.String()), err
+	err = cmd.Run()
+	report := annotateLinuxDoctorReport(strings.TrimSpace(out.String()))
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			// doctor ran to completion; its report is the useful result.
+			return report, nil
+		}
+		// Could not actually run doctor (missing binary, timeout, ...).
+		return "", err
 	}
-	return strings.TrimSpace(out.String()), nil
+	return report, nil
 }
 
 func linuxDeviceExists(path string) bool {

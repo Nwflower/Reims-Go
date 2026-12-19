@@ -22,6 +22,14 @@ import (
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
+func (a *App) ListPhysicalInstallDisks() ([]host.RawDiskCandidate, error) {
+	c, err := a.client()
+	if err != nil {
+		return nil, err
+	}
+	return c.PhysicalInstallDisks()
+}
+
 func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []host.DisplayInfo) (err error) {
 	createCtx, releaseCreate, err := a.beginVMCreate()
 	if err != nil {
@@ -62,6 +70,12 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 		}
 	}
 	c := reims.NewClient(&cfgCopy, *active)
+	physical := reims.IsWindowsRawDevicePath(opts.Disk) || opts.PhysicalDiskID != ""
+	if physical {
+		if err := c.VerifyInstallDisk(opts.Disk, opts.PhysicalDiskID); err != nil {
+			return err
+		}
+	}
 	autoResolution := opts.AutoResolution != nil && *opts.AutoResolution && vmstart.SupportsAutoResolution(opts.Graphics)
 
 	// Always defer starting to StartVM so commit-memory checks, Win10 cold-reboot
@@ -190,6 +204,13 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 	if autoResolution {
 		opts.Resolution, _ = host.RecommendAutoResolution(host.PrimaryDisplayOf(connectedDisplays()), opts.Borderless != nil && *opts.Borderless, c.DisplayFixedMode)
 	}
+	if physical {
+		// The installer download may have taken hours.
+		if err := c.VerifyInstallDisk(opts.Disk, opts.PhysicalDiskID); err != nil {
+			finishTask(err)
+			return err
+		}
+	}
 	err = c.Create(ctx, opts, w, w)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -209,6 +230,12 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 	}
 	if createdDir == "" {
 		createdDir = filepath.Join(cfgCopy.XDGDataDir(), "reims-ctl", "vms", opts.Name)
+	}
+	if physical {
+		if err := reims.SavePhysicalBinding(createdDir, opts.PhysicalDiskID); err != nil {
+			finishTask(err)
+			return err
+		}
 	}
 	if err := driver.WriteOwnerDriver(createdDir, driver.BuiltinReimsMacOSDriverID); err != nil {
 		finishTask(err)
@@ -283,7 +310,7 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 }
 
 func createInstallerTarget(opts reims.CreateOpts) (kind, version string) {
-	if strings.TrimSpace(opts.Disk) != "" || strings.TrimSpace(opts.Installer) != "" {
+	if (strings.TrimSpace(opts.Disk) != "" && !reims.IsWindowsRawDevicePath(opts.Disk)) || strings.TrimSpace(opts.Installer) != "" {
 		return "", ""
 	}
 	if opts.SourceMode == "disk" || opts.SourceMode == "installer" {

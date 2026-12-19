@@ -139,6 +139,9 @@ func (p *Prep) SuspendSnapshot(ctx context.Context, d reims.VMDetail, progress f
 	if err := p.checkSuspendRuntime(d); err != nil {
 		return info, err
 	}
+	if reims.IsWindowsRawDevicePath(d.DiskPath()) {
+		return info, errors.New(i18n.T(p.Client.Locale, "devices.raw_suspend"))
+	}
 	pid, err := vmPID(ctx, p.Client, d.Name)
 	if err != nil {
 		return info, err

@@ -61,7 +61,13 @@ func ListRawPartitions(dataRoot string) ([]RawDiskCandidate, error) {
 		observations = appendDiskObservations(observations, diskNum, offline, readOnly, extentsByDisk[diskNum])
 	}
 
-	return filterRawPartitionCandidates(observations, excluded), nil
+	candidates := filterRawPartitionCandidates(observations, excluded)
+	for i, d := range candidates {
+		if d.Offline && !d.ReadOnly && d.PartitionNumber == 0 {
+			candidates[i].Identity = physicalDiskIdentity(storageDescriptor(d.DevicePath), d.SizeBytes)
+		}
+	}
+	return candidates, nil
 }
 
 func maxDiskNumber(excluded map[uint32]bool, extents map[uint32][]indexedVolumeExtent) uint32 {

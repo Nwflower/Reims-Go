@@ -1,0 +1,7 @@
+{
+  "authors": ["NeXTELCAS"],
+  "en": "On Windows, the x86 macOS wizard can install directly to an offline physical disk. VM settings can add NAT adapters, create or attach NVMe disks, and redirect USB devices with a compatible runtime.",
+  "group": "new",
+  "order": 10,
+  "zh": "Windows 上的 x86 macOS 创建向导支持将系统安装到离线物理盘。虚拟机设置可添加 NAT 网卡、新建或挂载 NVMe 硬盘，并在兼容运行时下重定向 USB 设备。"
+}

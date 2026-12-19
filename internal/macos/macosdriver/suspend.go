@@ -95,6 +95,11 @@ func (d *ReimsMacOSDriver) resumeWithHost(ctx context.Context, req driver.Resume
 }
 
 func (d *ReimsMacOSDriver) resumeLocked(ctx context.Context, c *reims.Client, active rt.Installed, cur reims.VMDetail, extraEnv []string, stdout, stderr io.Writer, inspect func(string) host.Report) (driver.StartResult, error) {
+	releaseDevices, err := c.PrepareDevices(ctx, cur)
+	if err != nil {
+		return driver.StartResult{}, err
+	}
+	defer releaseDevices()
 	if d.opts.PrepareNetwork != nil {
 		releaseNet, err := d.opts.PrepareNetwork(ctx, cur.Name, true)
 		if err != nil {

@@ -435,6 +435,10 @@ func TestHelperProcess(t *testing.T) {
 	if args[0] == os.Getenv("REIMS_TEST_CTL_FAIL") {
 		os.Exit(7)
 	}
+	if os.Getenv("REIMS_TEST_DEVICES") != "" {
+		deviceTestCommand(t, args)
+		return
+	}
 	if headlessHelpMode != "" {
 		switch {
 		case isStartHelp:

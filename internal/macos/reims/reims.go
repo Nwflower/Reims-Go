@@ -29,24 +29,30 @@ type Client struct {
 	DisplayFixedMode bool
 	WindowAspectLock bool
 
-	imagesDir   string
-	tempDir     string
-	qemuPath    string
-	registryDir string
-	probeGPUs   func() []host.GPUInfo
-	statFile    func(string) (os.FileInfo, error)
-	checkLaunch func(context.Context, io.Writer) error
+	imagesDir    string
+	tempDir      string
+	qemuPath     string
+	qemuImgPath  string
+	dataRoot     string
+	rawSupported bool
+	registryDir  string
+	probeGPUs    func() []host.GPUInfo
+	statFile     func(string) (os.FileInfo, error)
+	checkLaunch  func(context.Context, io.Writer) error
 }
 
 func NewClient(cfg *config.Config, installed rt.Installed) *Client {
 	c := &Client{
 		Binary:           installed.ReimsCtlPath(),
 		qemuPath:         installed.QemuPath(),
+		qemuImgPath:      installed.QemuImgPath(),
+		rawSupported:     installed.Manifest.HasCapability("win32-native-aio"),
 		Env:              rt.BuildChildEnv(cfg, installed),
 		DisplayFixedMode: installed.Manifest.HasCapability("display-fixed-mode"),
 		WindowAspectLock: installed.Manifest.HasCapability(rt.WindowAspectLockCapability),
 	}
 	if cfg != nil {
+		c.dataRoot = cfg.DataRoot
 		c.Locale = cfg.Locale
 		if cfg.DataRoot != "" {
 			selection := *cfg
@@ -177,6 +183,7 @@ type CreateOpts struct {
 	DiskSize       string `json:"disk_size,omitempty"`
 	Disk           string `json:"disk,omitempty"`
 	DiskMode       string `json:"disk_mode,omitempty"`
+	PhysicalDiskID string `json:"physical_disk_id,omitempty"`
 	DiskController string `json:"disk_controller,omitempty"`
 	DiskCache      string `json:"disk_cache,omitempty"`
 	Graphics       string `json:"graphics,omitempty"`

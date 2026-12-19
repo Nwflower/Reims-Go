@@ -124,7 +124,7 @@ export const WizardSummaryStep: React.FC<Props> = ({
     ? `${gpuLabel(locale, opts.gpu, host)} · ${(opts.displays ?? 1) > 1 ? `${opts.displays} × ${resLabel}` : resLabel}`
     : tr('softwareGraphics')
 
-  const diskSummary = opts.source_mode !== 'disk'
+  const diskSummary = opts.physical_disk_id ? opts.disk : opts.source_mode !== 'disk'
     ? `${formatMemory(opts.disk_size ?? '128G')} · ${controllerLabel(opts.disk_controller ?? 'nvme')}`
     : `${tr(opts.disk_mode === 'in-place' ? 'diskModeInPlace' : 'diskModeCopy')} · ${controllerLabel(opts.disk_controller ?? 'nvme')}`
 
@@ -267,6 +267,12 @@ export const WizardSummaryStep: React.FC<Props> = ({
           />
         )}
       </section>
+
+      {opts.physical_disk_id && (
+        <div className="notice notice-error" role="alert">
+          <strong>{opts.disk}</strong> · {tr('physicalConfirm')}
+        </div>
+      )}
 
       {/* Collapsible Auto-install & Unattended Provisioning */}
       {provisionSupported && (

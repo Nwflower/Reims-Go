@@ -442,7 +442,7 @@ export const SettingsModal: React.FC<Props> = ({
         running={running} busy={busy} changedCount={changed.length} diskCacheSupported={diskCacheSupported}
         toolsVersion={toolsVersion} disk={disk} drives={drives} folders={folders}
         dirty={dirty} reset={reset} issueOf={issueOf} rowProps={rowProps} set={set}
-        setBusy={setBusy} setErr={setErr} onCopy={onCopy} onSaved={() => onSaved()}
+        setBusy={setBusy} setErr={setErr} onCopy={onCopy} onSaved={() => onSaved()} onDevicesChanged={onDiskChanged}
       />
     ),
     input: (

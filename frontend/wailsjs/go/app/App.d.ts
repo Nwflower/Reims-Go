@@ -35,6 +35,8 @@ export function CanOpenQQGroup():Promise<boolean>;
 
 export function CancelTask(arg1:string):Promise<void>;
 
+export function ChangeVMExtraDevice(arg1:string,arg2:string,arg3:string):Promise<Array<reims.ExtraDevice>>;
+
 export function CheckAppUpdate(arg1:boolean):Promise<version.UpdateInfo>;
 
 export function CheckDataRoot(arg1:string):Promise<host.DataRootCheck>;
@@ -141,6 +143,8 @@ export function GetVMDriveShareSettings(arg1:string):Promise<app.DriveShareSetti
 
 export function GetVMEndpointCommand(arg1:string,arg2:string,arg3:string):Promise<string>;
 
+export function GetVMExtraDevices(arg1:string):Promise<Array<reims.ExtraDevice>>;
+
 export function GetVMInfo(arg1:string,arg2:string):Promise<driver.VMInfo>;
 
 export function GetVMMacOS(arg1:string):Promise<string>;
@@ -164,6 +168,8 @@ export function GetVMStats(arg1:string,arg2:string):Promise<app.VMStats>;
 export function GetVMThumbnail(arg1:string,arg2:string):Promise<app.VMThumbnail>;
 
 export function GetVMTimezone(arg1:string,arg2:string):Promise<app.VMTimezoneStatus>;
+
+export function GetVMUSB(arg1:string):Promise<reims.USBStatus>;
 
 export function InspectPluginArchive(arg1:string):Promise<plugin.ScanReport>;
 
@@ -194,6 +200,8 @@ export function ListInstallers():Promise<Array<installer.Cached>>;
 export function ListNetworkAdapters():Promise<Array<app.NetworkAdapter>>;
 
 export function ListOfflineReleases():Promise<Array<installer.Release>>;
+
+export function ListPhysicalInstallDisks():Promise<Array<host.RawDiskCandidate>>;
 
 export function ListPlugins():Promise<Array<plugin.PluginInfo>>;
 
@@ -332,6 +340,8 @@ export function SetVMSSHUser(arg1:string,arg2:string,arg3:string):Promise<void>;
 export function SetVMSharedFolderMode(arg1:string,arg2:string,arg3:string):Promise<app.SharedFolderSettings>;
 
 export function SetVMTimezone(arg1:string,arg2:string,arg3:string):Promise<app.VMTimezoneStatus>;
+
+export function SetVMUSB(arg1:string,arg2:string,arg3:boolean):Promise<reims.USBStatus>;
 
 export function StartAutoInstall(arg1:app.AutoInstallStartRequest):Promise<Record<string, any>>;
 

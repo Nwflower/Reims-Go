@@ -1656,6 +1656,36 @@ export namespace host {
 	        this.detail = source["detail"];
 	    }
 	}
+	export class RawDiskCandidate {
+	    identity?: string;
+	    device_path: string;
+	    disk_number: number;
+	    partition_number?: number;
+	    size_bytes: number;
+	    partition_type_guid?: string;
+	    is_apfs: boolean;
+	    offline: boolean;
+	    read_only: boolean;
+	    label?: string;
+
+	    static createFrom(source: any = {}) {
+	        return new RawDiskCandidate(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.identity = source["identity"];
+	        this.device_path = source["device_path"];
+	        this.disk_number = source["disk_number"];
+	        this.partition_number = source["partition_number"];
+	        this.size_bytes = source["size_bytes"];
+	        this.partition_type_guid = source["partition_type_guid"];
+	        this.is_apfs = source["is_apfs"];
+	        this.offline = source["offline"];
+	        this.read_only = source["read_only"];
+	        this.label = source["label"];
+	    }
+	}
 	export class WHPXCapabilities {
 	    modern_os: boolean;
 	    apic_emulation: boolean;
@@ -3360,6 +3390,7 @@ export namespace reims {
 	    disk_size?: string;
 	    disk?: string;
 	    disk_mode?: string;
+	    physical_disk_id?: string;
 	    disk_controller?: string;
 	    disk_cache?: string;
 	    graphics?: string;
@@ -3395,6 +3426,7 @@ export namespace reims {
 	        this.disk_size = source["disk_size"];
 	        this.disk = source["disk"];
 	        this.disk_mode = source["disk_mode"];
+	        this.physical_disk_id = source["physical_disk_id"];
 	        this.disk_controller = source["disk_controller"];
 	        this.disk_cache = source["disk_cache"];
 	        this.graphics = source["graphics"];
@@ -3462,6 +3494,24 @@ export namespace reims {
 	        this.logs = source["logs"];
 	        this.ssh_port = source["ssh_port"];
 	        this.capture = source["capture"];
+	    }
+	}
+	export class ExtraDevice {
+	    id: string;
+	    kind: string;
+	    value: string;
+	    format?: string;
+
+	    static createFrom(source: any = {}) {
+	        return new ExtraDevice(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.kind = source["kind"];
+	        this.value = source["value"];
+	        this.format = source["format"];
 	    }
 	}
 	export class SetOpts {
@@ -3569,6 +3619,58 @@ export namespace reims {
 	        this.created_at = source["created_at"];
 	        this.vmstate_size = source["vmstate_size"];
 	    }
+	}
+	export class USBDevice {
+	    id: string;
+	    name: string;
+	    notes: string;
+	    selected: boolean;
+	    ambiguous: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new USBDevice(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.notes = source["notes"];
+	        this.selected = source["selected"];
+	        this.ambiguous = source["ambiguous"];
+	    }
+	}
+	export class USBStatus {
+	    devices: USBDevice[];
+	    message: string;
+
+	    static createFrom(source: any = {}) {
+	        return new USBStatus(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.devices = this.convertValues(source["devices"], USBDevice);
+	        this.message = source["message"];
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class VMDetail {
 	    name: string;

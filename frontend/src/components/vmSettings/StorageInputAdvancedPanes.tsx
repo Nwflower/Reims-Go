@@ -7,6 +7,7 @@ import { VMNetworkSettings } from '../VMNetworkSettings'
 import { hostCapabilities } from '../../lib/hostCapabilities'
 import { DefenderExclusionRow, DiskMaintenanceRows, useDiskMaintenance } from './disk'
 import { DiskCacheRow } from './diskCache'
+import { ExtraDevices } from './ExtraDevices'
 import { useVMPluginSettings, VMPluginGroup } from './plugins'
 import { DriveShareSection, SharedFolderSection, useDriveShares, useSharedFolders } from './sharing'
 
@@ -46,6 +47,7 @@ interface StoragePaneProps {
   setErr: (e: string) => void
   onCopy?: (text: string) => void
   onSaved: () => void
+  onDevicesChanged?: () => void
 }
 
 export const StorageSettingsPane: React.FC<StoragePaneProps> = ({
@@ -72,6 +74,7 @@ export const StorageSettingsPane: React.FC<StoragePaneProps> = ({
   setErr,
   onCopy,
   onSaved,
+  onDevicesChanged,
 }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const sshOn = (form.ssh_port ?? 0) > 0
@@ -141,6 +144,8 @@ export const StorageSettingsPane: React.FC<StoragePaneProps> = ({
           <DefenderExclusionRow locale={locale} dataRoot={host.data_root} onCopy={onCopy} onError={setErr} />
         )}
       </SetGroup>
+      <ExtraDevices key={detail.name} name={detail.name} locale={locale} running={running || detail.state === 'paused'}
+        disabled={busy || detail.state === 'suspended'} stagedDirty={changedCount > 0} onBusy={setBusy} onSaved={onDevicesChanged} />
       <DriveShareSection locale={locale} detail={detail} state={drives} toolsVersion={toolsVersion} />
       <SharedFolderSection locale={locale} detail={detail} state={folders} toolsVersion={toolsVersion} />
       <VMNetworkSettings

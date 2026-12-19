@@ -84,6 +84,11 @@ func (d *ReimsMacOSDriver) startWithHost(ctx context.Context, req driver.StartRe
 	if cur.State == "running" {
 		return driver.StartResult{}, errors.New(i18n.T(cfg.Locale, "vm.already_running", ref.Name))
 	}
+	releaseDevices, err := c.PrepareDevices(ctx, cur)
+	if err != nil {
+		return driver.StartResult{}, err
+	}
+	defer releaseDevices()
 	headless := vmstart.Headless(ctx)
 	if headless && !c.SupportsStartHeadless() {
 		return driver.StartResult{}, i18n.NewCodedError(c.Locale, "E_HEADLESS_UNSUPPORTED_RUNTIME", "err.headless.unsupported_runtime", nil, nil)

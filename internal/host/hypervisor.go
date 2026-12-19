@@ -237,95 +237,40 @@ func readPendingHypervisorBootSession(dataRoot string, liveState WHPXState, sess
 	return validTarget(rec)
 }
 
-// hypervisorBootStateFileName stores the last hypervisorlaunchtype value this
-// app wrote to BCD. Unlike the pending marker above, it intentionally survives
-// Windows restarts: after a reboot the Settings page still needs to know that
-// the configured boot state is "off" (or "auto") so it can offer the opposite
-// action.
+// Only record successful changes made by this app. Unlike the pending marker,
+// the record remains useful after a reboot, but is not a live BCD query.
 const hypervisorBootStateFileName = "hypervisor-boot-state.json"
 
 type hypervisorBootStateRecord struct {
-	Target   string `json:"target"` // "auto" | "off"
-	DataRoot string `json:"data_root,omitempty"`
+	Target string `json:"target"`
 }
 
-var (
-	hypervisorBootStateMu   sync.Mutex
-	hypervisorBootStateMem  *hypervisorBootStateRecord
-	hypervisorBootStatePath string
-)
+func RecordHypervisorBootState(dataRoot string, enable bool) error {
+	if dataRoot == "" {
+		return nil
+	}
+	target := HypervisorBootAuto
+	if !enable {
+		target = HypervisorBootOff
+	}
+	// WriteJSON requires the existing tmp directory and never initializes a root.
+	return atomicfile.WriteJSON(filepath.Join(dataRoot, "tmp", hypervisorBootStateFileName),
+		hypervisorBootStateRecord{Target: target}, 0o600)
+}
 
-func hypervisorBootStateFilePath(dataRoot string) string {
+func ReadHypervisorBootState(dataRoot string) string {
 	if dataRoot == "" {
 		return ""
 	}
-	return filepath.Join(dataRoot, "tmp", hypervisorBootStateFileName)
-}
-
-func normalizeHypervisorBootTarget(target string) string {
-	switch target {
+	raw, err := os.ReadFile(filepath.Join(dataRoot, "tmp", hypervisorBootStateFileName))
+	var rec hypervisorBootStateRecord
+	if err != nil || json.Unmarshal(raw, &rec) != nil {
+		return ""
+	}
+	switch rec.Target {
 	case HypervisorBootAuto, HypervisorBootOff:
-		return target
+		return rec.Target
 	default:
 		return ""
 	}
-}
-
-// RecordHypervisorBootState persists the boot launch value written to BCD by a
-// successful elevated SetHypervisorBootElevated call. It is not scoped to the
-// current Windows boot session, so the configured state stays visible after a
-// restart and after the app itself is restarted.
-func RecordHypervisorBootState(dataRoot, target string) string {
-	target = normalizeHypervisorBootTarget(target)
-	hypervisorBootStateMu.Lock()
-	defer hypervisorBootStateMu.Unlock()
-
-	rec := &hypervisorBootStateRecord{Target: target, DataRoot: dataRoot}
-	hypervisorBootStateMem = rec
-
-	p := hypervisorBootStateFilePath(dataRoot)
-	if hypervisorBootStatePath != "" && hypervisorBootStatePath != p {
-		_ = os.Remove(hypervisorBootStatePath)
-	}
-	hypervisorBootStatePath = ""
-	if p == "" {
-		return target
-	}
-	// Never create <dataRoot>/tmp: an unconfirmed / first-run root must stay clean.
-	if st, err := os.Stat(filepath.Dir(p)); err != nil || !st.IsDir() {
-		return target
-	}
-	if raw, err := json.Marshal(rec); err == nil {
-		if atomicfile.Write(p, append(raw, '\n'), 0o600) == nil {
-			hypervisorBootStatePath = p
-		}
-	}
-	return target
-}
-
-// ReadHypervisorBootState returns the last boot launch value recorded by this
-// app ("auto" or "off"), or "" when the value is unknown (for example when the
-// user changed BCD from an elevated command line outside the app).
-func ReadHypervisorBootState(dataRoot string) string {
-	hypervisorBootStateMu.Lock()
-	defer hypervisorBootStateMu.Unlock()
-	if rec := hypervisorBootStateMem; rec != nil && rec.DataRoot == dataRoot {
-		return normalizeHypervisorBootTarget(rec.Target)
-	}
-	p := hypervisorBootStateFilePath(dataRoot)
-	if p == "" {
-		return ""
-	}
-	raw, err := os.ReadFile(p)
-	if err != nil {
-		return ""
-	}
-	var rec hypervisorBootStateRecord
-	if json.Unmarshal(raw, &rec) != nil {
-		return ""
-	}
-	rec.DataRoot = dataRoot
-	hypervisorBootStateMem = &rec
-	hypervisorBootStatePath = p
-	return normalizeHypervisorBootTarget(rec.Target)
 }

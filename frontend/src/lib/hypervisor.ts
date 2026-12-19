@@ -61,22 +61,14 @@ export function buildHypervisorSettingsView(
   const pending = host.pending_hypervisor_boot === 'auto' || host.pending_hypervisor_boot === 'off'
     ? host.pending_hypervisor_boot
     : ''
-  // The persisted value only records what this app last wrote. A script, a
-  // command line or another tool can change hypervisorlaunchtype behind our
-  // back, so the record must never decide whether a hypervisor is running:
-  // runtime WHPX is the source of truth for the current state, and the record
-  // only explains a disagreement (for example VBS/HVCI keeping it loaded).
+  // The last setting this app wrote may differ from the live WHPX probe.
   const bootLaunch = host.hypervisor_boot_launch === 'auto' || host.hypervisor_boot_launch === 'off'
     ? host.hypervisor_boot_launch
     : ''
   const running = host.whpx === 'ready'
-  // The button follows what makes sense next rather than the raw record:
-  // nothing running -> only "enable" is actionable (a stale "auto" record must
-  // not offer "disable" again); running while the record says "off" (VBS/HVCI
-  // kept the hypervisor loaded) -> keep the reverse action so there is a way back.
-  const configuredOn = running && bootLaunch !== 'off'
+  // Keep a way to undo "off" even if VBS kept the hypervisor running.
   const isUndo = pending !== ''
-  const effectiveOn = pending === 'auto' ? true : pending === 'off' ? false : configuredOn
+  const effectiveOn = isUndo ? pending === 'auto' : running && bootLaunch !== 'off'
   const targetEnable = !effectiveOn
 
   let badgeClass: HypervisorSettingsView['badgeClass'] = 'badge-warn'
@@ -114,15 +106,8 @@ export function buildHypervisorSettingsView(
   const disableBlockedByVMs = !targetEnable && hasBlockingWork
   const showHVCINotice = Boolean(host.hvci_enabled || host.vbs_running) && (pending === 'off' || running)
 
-  // Show both dimensions explicitly — but only when the live state is a
-  // meaningful binary (ready vs hypervisor_off) and no pending reboot change
-  // is in flight. A pending transition (e.g. "disable on next boot") and a
-  // platform problem (missing platform / BIOS virtualization off) are not
-  // stale records, so they must not be labelled "may be stale".
-  const platformKnown = host.whpx === 'ready' || host.whpx === 'hypervisor_off'
-  const bootStale = pending === ''
-    && platformKnown
-    && ((bootLaunch === 'auto' && !running) || (bootLaunch === 'off' && running))
+  const platformKnown = running || host.whpx === 'hypervisor_off'
+  const bootStale = (bootLaunch === 'auto') !== running
   const stateLine = bootLaunch === '' || pending !== '' || !platformKnown
     ? ''
     : tr(bootStale ? 'hypervisorStateLineStale' : 'hypervisorStateLine', {

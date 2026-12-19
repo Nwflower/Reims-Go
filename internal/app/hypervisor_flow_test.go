@@ -37,6 +37,9 @@ func TestHypervisorSwitchGateAndBootGuards(t *testing.T) {
 	})
 
 	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "tmp"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	cfg := config.Default()
 	cfg.DataRoot = dir
 	cfg.Locale = i18n.ZhCN
@@ -142,16 +145,26 @@ func TestHypervisorSwitchGateAndBootGuards(t *testing.T) {
 		}
 	}
 
+	if got := host.ReadHypervisorBootState(dir); got != "" {
+		t.Fatalf("declined or failed request recorded boot target %q", got)
+	}
+
 	// 6. Successful disable while WHPXReady sets pending="off", and undo clears it.
 	mockSetErr = nil
 	if changed, err := a.SetHypervisorBoot(false); err != nil || !changed {
 		t.Fatalf("SetHypervisorBoot(false) = (%v, %v), want (true, nil)", changed, err)
+	}
+	if got := host.ReadHypervisorBootState(dir); got != host.HypervisorBootOff {
+		t.Fatalf("boot record after disable = %q", got)
 	}
 	if lastEnable != false || recordedPending != host.HypervisorBootOff {
 		t.Fatalf("after disable: lastEnable=%v pending=%q", lastEnable, recordedPending)
 	}
 	if changed, err := a.SetHypervisorBoot(true); err != nil || !changed {
 		t.Fatalf("undo SetHypervisorBoot(true) = (%v, %v), want (true, nil)", changed, err)
+	}
+	if got := host.ReadHypervisorBootState(dir); got != host.HypervisorBootAuto {
+		t.Fatalf("boot record after undo = %q", got)
 	}
 	if lastEnable != true || recordedPending != "" {
 		t.Fatalf("after undo: lastEnable=%v pending=%q", lastEnable, recordedPending)
@@ -178,9 +191,6 @@ func TestHypervisorReadOnlyAndFirstRunIsolation(t *testing.T) {
 	dir := t.TempDir()
 	// Pre-create <dir>/tmp to prove neither read-only mode nor unconfirmed first-run
 	// writes hypervisor-boot-pending.json into it.
-	if err := config.Default().EnsureDirs(); false {
-		t.Fatal(err)
-	}
 	tmpSub := filepath.Join(dir, "tmp")
 	if err := osMkdirAllForTest(tmpSub); err != nil {
 		t.Fatal(err)
@@ -245,6 +255,9 @@ func TestHypervisorReadOnlyAndFirstRunIsolation(t *testing.T) {
 	}
 	if fileExistsForTest(filepath.Join(tmpSub, "hypervisor-boot-pending.json")) {
 		t.Fatal("first-run SetHypervisorBoot(true) must not write to unconfirmed candidate dataRoot/tmp")
+	}
+	if got := host.ReadHypervisorBootState(dir); got != "" {
+		t.Fatalf("unconfirmed data root has a persisted boot record %q", got)
 	}
 	// Clean up in-memory pending state.
 	_ = host.RecordPendingHypervisorBoot("", host.WHPXReady, true)

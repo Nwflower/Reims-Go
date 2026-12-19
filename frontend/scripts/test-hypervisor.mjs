@@ -89,6 +89,18 @@ test('hasHypervisorBlockingWork detects running/transitioning VMs and vm-create 
   )
 })
 
+test('unsupported WHPX takes precedence over stale restart prompts', () => {
+  for (const pending of ['', 'auto', 'off']) {
+    const host = { whpx: 'unsupported', pending_hypervisor_boot: pending }
+    for (const locale of ['zh-CN', 'en-US']) {
+      const info = describeHostWHPX(locale, host)
+      assert.equal(info.canEnable, false)
+      assert.equal(info.tone, 'warn')
+      assert.match(info.hint, /Windows.*ARM/)
+    }
+  }
+})
+
 test('describeHostWHPX distinguishes hypervisor_off from BIOS no_hypervisor and pending states', () => {
   const ready = describeHostWHPX('zh-CN', { whpx: 'ready', pending_hypervisor_boot: '' })
   assert.equal(ready.tone, 'ok')

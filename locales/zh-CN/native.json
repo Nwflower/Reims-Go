@@ -144,7 +144,7 @@
   "doctor.whpx.ok": "可用（WinHvPlatform.dll 已就绪，hypervisor 运行中）",
   "doctor.whpx.no_hv": "已加载 WinHvPlatform.dll，但未检测到虚拟化（请在 BIOS 开启 VT-x/AMD-V）",
   "doctor.whpx.missing": "未启用（请点击一键启用 HypervisorPlatform 并重启 Windows）",
-  "doctor.whpx.unsupported": "非 Windows 宿主（当前处于跨平台开发模式）",
+  "doctor.whpx.unsupported": "内置 WHPX 运行时需要 Windows x64 宿主机，暂不支持 Windows on ARM",
   "doctor.gpu": "Vulkan 显卡列表",
   "doctor.gpu.none": "未检测到已注册的 Vulkan ICD 显卡驱动",
   "doctor.gpu.recommended": "推荐",
@@ -369,7 +369,7 @@
   },
   "err.whpx_missing": "未启用 Windows 虚拟机监控程序平台（WHPX）。在「宿主机」页启用 WHPX 并重启 Windows 后再启动虚拟机",
   "err.whpx_no_hypervisor": "Windows Hypervisor 虚拟化引擎未激活（与磁盘空间无关）。确认 BIOS 已开启 Intel VT-x / AMD SVM，在「宿主机」页启用 WHPX，以管理员运行 bcdedit /set hypervisorlaunchtype auto，然后重启 Windows",
-  "err.whpx_unsupported": "当前系统不支持 Windows 虚拟机监控程序平台（WHPX），需要 Windows 10 1803 或更高版本",
+  "err.whpx_unsupported": "内置 WHPX 运行时需要 x64 宿主机和 Windows 10 1803 或更高版本，暂不支持 Windows on ARM",
   "vmstart.nested_vmx.invalid": "无法读取嵌套虚拟化设置。虚拟机将按默认 CPU 设置启动。",
   "vmstart.nested_vmx.unavailable": "当前 Windows 宿主机和中断控制器设置无法启用嵌套虚拟化。",
   "installer.paused": {

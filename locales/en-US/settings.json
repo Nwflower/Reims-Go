@@ -121,7 +121,7 @@
   "whpxUnsupportedShort": "Unsupported",
   "whpxNoHv": "Turn on Intel VT-x / AMD-V in BIOS",
   "whpxMissing": "Windows restarts after enabling",
-  "whpxUnsupported": "This host isn’t Windows",
+  "whpxUnsupported": "The built-in WHPX runtime requires an x64 Windows host. Windows on ARM is unsupported, even with virtualization enabled.",
   "hostWHPX": "Windows Hypervisor Platform",
   "enableWHPX": "Enable",
   "hostCoresThreads": "{c} cores · {t} threads",

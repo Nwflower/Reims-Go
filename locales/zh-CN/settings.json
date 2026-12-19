@@ -121,7 +121,7 @@
   "whpxUnsupportedShort": "不支持",
   "whpxNoHv": "在 BIOS 中开启 Intel VT-x / AMD-V",
   "whpxMissing": "启用后需要重启 Windows",
-  "whpxUnsupported": "当前不是 Windows 宿主",
+  "whpxUnsupported": "内置 WHPX 运行时需要 Windows x64 宿主机，暂不支持 Windows on ARM。启用虚拟化或重启无法改变宿主架构。",
   "hostWHPX": "Windows 虚拟机监控程序平台",
   "enableWHPX": "启用",
   "hostCoresThreads": "{c} 核 · {t} 线程",

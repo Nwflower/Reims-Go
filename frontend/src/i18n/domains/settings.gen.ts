@@ -548,7 +548,7 @@ export const settingsZh: Record<string, string> = {
   "whpxPendingOnShort": "待重启开启",
   "whpxReady": "就绪",
   "whpxTitle": "WHPX",
-  "whpxUnsupported": "当前不是 Windows 宿主",
+  "whpxUnsupported": "内置 WHPX 运行时需要 Windows x64 宿主机，暂不支持 Windows on ARM。启用虚拟化或重启无法改变宿主架构。",
   "whpxUnsupportedShort": "不支持",
 }
 
@@ -1099,7 +1099,7 @@ export const settingsEn: Record<string, string> = {
   "whpxPendingOnShort": "Enable on restart",
   "whpxReady": "Ready",
   "whpxTitle": "WHPX",
-  "whpxUnsupported": "This host isn’t Windows",
+  "whpxUnsupported": "The built-in WHPX runtime requires an x64 Windows host. Windows on ARM is unsupported, even with virtualization enabled.",
   "whpxUnsupportedShort": "Unsupported",
 }
 

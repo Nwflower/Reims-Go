@@ -1,6 +1,7 @@
 import '../i18n/domains/settings.gen'
 import { I18nKey, t } from '../i18n'
 import { vmRefKey } from './vmRef'
+import { hostCapabilities } from './hostCapabilities'
 import type { Config, HostReport, Locale, Task, VMListItem } from '../types'
 
 interface HypervisorSettingsView {
@@ -116,9 +117,13 @@ export function buildHypervisorSettingsView(
 
 export function describeHostWHPX(
   locale: Locale,
-  host: Pick<HostReport, 'whpx' | 'pending_hypervisor_boot'>,
+  host: Pick<HostReport, 'whpx' | 'pending_hypervisor_boot' | 'os' | 'arch' | 'capabilities'>,
 ): HostWHPXSummary {
   const tr = (k: I18nKey) => t(locale, k)
+  const caps = hostCapabilities(host)
+  if (host.whpx === 'unsupported' || (caps.provider === 'whpx' && caps.virtualization === 'unsupported')) {
+    return { short: tr('whpxUnsupportedShort'), hint: tr('whpxUnsupported'), tone: 'warn', canEnable: false }
+  }
   if (host.pending_hypervisor_boot === 'auto') {
     return {
       short: tr('whpxPendingOnShort'),

@@ -134,6 +134,9 @@ func buildEnableMissingWHPXCmdLine(dismCmd, bcdeditCmd string) string {
 // It never restarts Windows automatically. If the user declines the UAC prompt,
 // ErrElevationDeclined is returned.
 func SetHypervisorBootElevated(ctx context.Context, enable bool) error {
+	if !Platform().HypervisorBoot {
+		return errors.ErrUnsupported
+	}
 	sysDir, err := windows.GetSystemDirectory()
 	if err != nil || sysDir == "" {
 		return fmt.Errorf("resolve Windows System32 directory: %w", err)

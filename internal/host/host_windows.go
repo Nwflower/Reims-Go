@@ -4,6 +4,7 @@ package host
 
 import (
 	"context"
+	"debug/pe"
 	"encoding/binary"
 	"fmt"
 	"os"
@@ -92,12 +93,33 @@ var (
 	driveMediaByVol = make(map[string]string)
 )
 
+// GOARCH describes the executable. An amd64 binary can also be running
+// under x64 emulation on Windows on ARM.
+var nativeArch = sync.OnceValue(func() string {
+	var process, native uint16
+	if err := windows.IsWow64Process2(windows.CurrentProcess(), &process, &native); err != nil {
+		return runtime.GOARCH // Older Windows builds lack IsWow64Process2.
+	}
+	return windowsHostArch(native, runtime.GOARCH)
+})
+
+func windowsHostArch(machine uint16, fallback string) string {
+	switch machine {
+	case pe.IMAGE_FILE_MACHINE_ARM64:
+		return "arm64"
+	case pe.IMAGE_FILE_MACHINE_AMD64:
+		return "amd64"
+	default:
+		return fallback
+	}
+}
+
 func getStaticHostSnapshot() staticHostSnapshot {
 	staticHostOnce.Do(func() {
 		gpus, err := probeVulkanGPUs()
 		topo, ok := probeHybridTopology()
 		staticHostData = staticHostSnapshot{
-			needsColdReboot: probeNeedsColdRebootWorkaround(),
+			needsColdReboot: nativeArch() == "amd64" && probeNeedsColdRebootWorkaround(),
 			gpus:            gpus,
 			recGPU:          PickRecommendedGPU(gpus),
 			topo:            topo,
@@ -135,12 +157,18 @@ func inspectHardware(dataRoot string) Report {
 		cp := *st.memSpec
 		memSpecCopy = &cp
 	}
-	whpx, firmwareVirt := probeWHPXAndFirmware()
+	arch := nativeArch()
+	whpx, firmwareVirt := WHPXUnsupported, false
+	var pending string
+	if platform("windows", arch).HypervisorBoot {
+		whpx, firmwareVirt = probeWHPXAndFirmware()
+		pending = ReadPendingHypervisorBoot(dataRoot, whpx)
+	}
 	hvciEnabled, vbsRunning := probeDeviceGuard()
 	rep := Report{
 		DefenderRealtimeActive:    probeDefenderRealtime(),
 		OS:                        "windows",
-		Arch:                      runtime.GOARCH,
+		Arch:                      arch,
 		LogicalCPUs:               runtime.NumCPU(),
 		DataRoot:                  dataRoot,
 		Timezone:                  DetectHostTimezone(),
@@ -148,7 +176,7 @@ func inspectHardware(dataRoot string) Report {
 		FirmwareVirtEnabled:       firmwareVirt,
 		HVCIEnabled:               hvciEnabled,
 		VBSRunning:                vbsRunning,
-		PendingHypervisorBoot:     ReadPendingHypervisorBoot(dataRoot, whpx),
+		PendingHypervisorBoot:     pending,
 		NeedsColdRebootWorkaround: st.needsColdReboot,
 		GPUs:                      gpusCopy,
 		VulkanProbeError:          st.vulkanProbeError,

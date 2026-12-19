@@ -2,6 +2,29 @@ package host
 
 import "testing"
 
+func TestWindowsARMHostCannotUseX64WHPX(t *testing.T) {
+	// A stale report, even one with a usable GPU and a pending boot change,
+	// must not invite another enable/reboot cycle.
+	for _, state := range []WHPXState{WHPXMissing, WHPXReady, WHPXUnsupported} {
+		win := Report{
+			OS: "windows", Arch: "arm64", WHPX: state, PendingHypervisorBoot: HypervisorBootAuto,
+			RecommendedGPU: &GPUInfo{Name: "GPU"}, GPUs: []GPUInfo{{Name: "GPU"}},
+		}
+		win.SetVirtualization(nil)
+		c := win.Capabilities
+		if c.Provider != ProviderWHPX || c.Virtualization != Unsupported || c.Runner != Unsupported ||
+			c.HypervisorBoot || c.HostedIPSW || c.WindowsRuntime || !c.Vulkan || c.Credentials != "dpapi" {
+			t.Fatal(c)
+		}
+		if win.WHPX != WHPXUnsupported || win.PendingHypervisorBoot != "" || win.RecommendedGPU != nil || len(win.GPUs) != 1 {
+			t.Fatal(win)
+		}
+		if got := AnalyzeDiagnostics(win, "", "", nil); len(got) != 0 {
+			t.Fatal(got)
+		}
+	}
+}
+
 func TestHostCapabilities(t *testing.T) {
 	win := Report{OS: "windows", Arch: "amd64", WHPX: WHPXMissing}
 	win.SetVirtualization(nil)

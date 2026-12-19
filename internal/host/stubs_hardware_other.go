@@ -12,6 +12,8 @@ import (
 	"github.com/Nwflower/reims-go/internal/i18n"
 )
 
+func nativeArch() string { return runtime.GOARCH }
+
 // Inspect returns basic host facts on non-Windows dev machines (e.g., macOS).
 func inspectHardware(dataRoot string) Report {
 	displays := probeDisplays()

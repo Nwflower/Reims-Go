@@ -131,7 +131,7 @@ func printDoctorVulkan(loc i18n.Locale, rep host.Report) {
 			if rep.RecommendedGPU != nil && sameGPU(rep.RecommendedGPU, &g) {
 				tags = append(tags, i18n.T(loc, "doctor.gpu.recommended"))
 			}
-			if g.Compat != "" {
+			if g.Compat != "" && (g.Compat != host.GPUCompatSupported || rep.Capabilities.Virtualization != host.Unsupported) {
 				tags = append(tags, i18n.T(loc, "doctor.gpu.compat."+string(g.Compat)))
 			}
 			tagStr := ""

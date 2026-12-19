@@ -23,6 +23,18 @@ const win = { os: 'windows', arch: 'amd64', whpx: 'ready' }
 const winCaps = hostCapabilities(win)
 const macCaps = hostCapabilities(mac)
 
+test('Windows on ARM skips x64 runtime setup and keeps third-party drivers available', () => {
+  const host = { ...win, arch: 'arm64', whpx: 'missing' }
+  const caps = hostCapabilities(host)
+  assert.equal(caps.virtualization, 'unsupported')
+  assert.equal(caps.hypervisor_boot, false)
+  assert.equal(hostIsReady(caps, true), false)
+  assert.equal(needsRuntimeSetup(host, false), false)
+  const external = { id: 'plugin', runtime_kind: 'external' }
+  const builtin = { id: 'builtin.driver.reims-macos', builtin: true }
+  assert.deepEqual(eligibleGuestDrivers([builtin, external], true, false, host), [external])
+})
+
 test('legacy reports use compatible defaults and capabilities override OS hints', () => {
   assert.equal(hostIsReady(winCaps, false), false)
   assert.equal(hostIsReady(winCaps, true), true)

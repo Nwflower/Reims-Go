@@ -159,6 +159,9 @@ func main() {
 			},
 		},
 		OnStartup: func(ctx context.Context) {
+			if err := host.GuardDialogFocus(); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+			}
 			releaseStartup()
 			hooks.OnStartup(ctx)
 		},

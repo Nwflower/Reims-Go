@@ -211,7 +211,7 @@ func (m *Manager) MouseClick(ctx context.Context, vmDir, button string) error {
 
 func (m *Manager) MouseScroll(ctx context.Context, vmDir string, delta int, horizontal bool) error {
 	return m.withCancelableConn(ctx, vmDir, func(conn qmpSession) error {
-		return qmp.MouseScroll(conn, delta, horizontal)
+		return qmp.MouseScroll(ctx, conn, delta, horizontal)
 	})
 }
 
@@ -295,8 +295,8 @@ func (m *Manager) withConn(ctx context.Context, vmDir string, operation func(qmp
 	return m.withConnMode(ctx, vmDir, false, operation)
 }
 
-// Single-command operations can close their connection on cancellation.
-// Multi-command jobs need it to release any held guest keys or buttons.
+// Operations that never hold keys or buttons across commands can close
+// their connection on cancellation. Others need it for cleanup.
 func (m *Manager) withCancelableConn(ctx context.Context, vmDir string, operation func(qmpSession) error) error {
 	return m.withConnMode(ctx, vmDir, true, operation)
 }

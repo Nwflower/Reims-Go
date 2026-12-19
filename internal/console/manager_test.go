@@ -3,6 +3,7 @@ package console
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,6 +43,32 @@ func (f *fakeQMPSession) Screendump(string) (string, error) {
 func (f *fakeQMPSession) Close() error {
 	f.closed.Store(true)
 	return nil
+}
+
+func TestMouseScrollUsesOneSessionAndStopsOnCancel(t *testing.T) {
+	m := NewManager()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	session := &fakeQMPSession{onExec: func(string) { cancel() }}
+	dials := 0
+	m.dial = func(context.Context, string) (qmpSession, error) {
+		dials++
+		return session, nil
+	}
+	dir := t.TempDir()
+	if err := m.MouseScroll(ctx, dir, 120, false); !errors.Is(err, context.Canceled) {
+		t.Fatalf("scroll after cancellation: %v", err)
+	}
+	if dials != 1 || len(session.commands) != 1 || !session.closed.Load() {
+		t.Fatalf("dials=%d commands=%v closed=%v", dials, session.commands, session.closed.Load())
+	}
+	session = &fakeQMPSession{}
+	if err := m.MouseScroll(t.Context(), dir, -3, true); err != nil {
+		t.Fatal(err)
+	}
+	if dials != 2 || len(session.commands) != 3 || !session.closed.Load() {
+		t.Fatalf("dials=%d commands=%v closed=%v", dials, session.commands, session.closed.Load())
+	}
 }
 
 func TestManagerReleasesConnectionAfterOperation(t *testing.T) {

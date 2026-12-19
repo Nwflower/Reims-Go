@@ -14,7 +14,7 @@ func Available() error                                   { return networkmsg.Err
 func openCapture(string, string, bool) (*capture, error) { return nil, Available() }
 func (*capture) wait(context.Context) error              { return Available() }
 func (*capture) read() ([]byte, error)                   { return nil, Available() }
-func (*capture) write([]byte) error                      { return Available() }
+func (*capture) writePackets([][]byte) int               { return 0 }
 func (*capture) writeHost([]byte) error                  { return Available() }
 func (*capture) signalClose()                            {}
 func (*capture) close()                                  {}

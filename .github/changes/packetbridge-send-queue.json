@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 0,
+  "authors": ["NeXTELCAS"],
+  "zh": "Windows 桥接网络使用 Npcap 批量发送已缓冲的出站帧，减少连续传输时的逐帧调用开销。缺少队列接口时仍逐帧发送。",
+  "en": "Windows bridged networking batches buffered outbound frames with Npcap to reduce per-packet calls during sustained transfers. Older libraries retain single-packet sends."
+}

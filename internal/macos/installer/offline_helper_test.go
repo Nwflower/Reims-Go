@@ -205,6 +205,24 @@ func findPOSIXSh() string {
 	return ""
 }
 
+func TestBlankExtentBytesRequiresCompleteMap(t *testing.T) {
+	const blank = `[{"start":0,"length":4096,"depth":0,"present":false,"data":false,"zero":true}]`
+	if got := blankExtentBytes([]byte(blank)); got != 4096 {
+		t.Fatalf("valid map returned %d bytes", got)
+	}
+	for _, field := range []string{`"start":0`, `"length":4096`, `"depth":0`, `"present":false`, `"data":false`} {
+		name, _, _ := strings.Cut(field, ":")
+		for _, input := range []string{
+			strings.Replace(blank, field+",", "", 1),
+			strings.Replace(blank, field, name+":null", 1),
+		} {
+			if got := blankExtentBytes([]byte(input)); got != 0 {
+				t.Errorf("incomplete map %s reported %d blank bytes", input, got)
+			}
+		}
+	}
+}
+
 func TestBlankDiskBytes(t *testing.T) {
 	qemu, err := exec.LookPath("qemu-img")
 	if err != nil {

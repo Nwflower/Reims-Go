@@ -48,20 +48,29 @@ func BlankDiskBytes(ctx context.Context, qemuImg string, env []string, disk stri
 		return 0
 	}
 	// A new image has a single extent. Do not buffer a used disk's entire map.
-	data, err := io.ReadAll(io.LimitReader(out, 4096))
+	const maxMapBytes = 4096
+	data, err := io.ReadAll(io.LimitReader(out, maxMapBytes+1))
 	_ = out.Close()
-	if cmd.Wait() != nil || err != nil {
+	if cmd.Wait() != nil || err != nil || len(data) > maxMapBytes {
 		return 0
 	}
+	return blankExtentBytes(data)
+}
+
+func blankExtentBytes(data []byte) uint64 {
+	// Missing or null fields must not count as evidence that an image is empty.
 	var extents []struct {
-		Start, Length, Depth uint64
-		Zero, Present, Data  bool
+		Start, Depth  *uint64
+		Length        uint64
+		Zero          bool
+		Present, Data *bool
 	}
 	if json.Unmarshal(data, &extents) != nil || len(extents) != 1 {
 		return 0
 	}
 	e := extents[0]
-	if e.Start != 0 || e.Depth != 0 || !e.Zero || e.Present || e.Data {
+	if e.Start == nil || *e.Start != 0 || e.Depth == nil || *e.Depth != 0 ||
+		!e.Zero || e.Present == nil || *e.Present || e.Data == nil || *e.Data {
 		return 0
 	}
 	return e.Length

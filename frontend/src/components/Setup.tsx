@@ -174,6 +174,7 @@ const FolderStep: React.FC<StepProps> = ({ locale, locales, state, tr, onLocale,
 
   const caps = hostCapabilities(state.host)
   const notices: string[] = []
+  if (caps.provider === 'whpx' && caps.virtualization === 'unsupported') notices.push(tr('whpxUnsupported'))
   if (visibleCheck?.error) notices.push(visibleCheck.error)
   else if (visibleCheck) {
     if (visibleCheck.system) notices.push(tr('setupWarnSystem'))

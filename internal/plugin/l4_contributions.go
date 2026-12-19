@@ -1,6 +1,10 @@
 package plugin
 
-import "strings"
+import (
+	"fmt"
+	"io/fs"
+	"strings"
+)
 
 // L4Entry describes one sandboxed iframe UI entry point declared by a plugin
 // manifest (panels, views, or iframe-backed image sources).
@@ -10,31 +14,49 @@ type L4Entry struct {
 	Entry string
 }
 
-// ManifestL4Entries returns every iframe-backed L4 entry declared by m.
+// The iframe URL is package-relative. Some manifests already include panelDir.
+func (m Manifest) l4EntryPath(entry string) string {
+	entry = strings.TrimSpace(entry)
+	if entry == "" {
+		entry = "index.html"
+	}
+	dir := normalizeRel(m.Entry.PanelDir)
+	if dir == "" || strings.HasPrefix(entry, dir+"/") {
+		return entry
+	}
+	return dir + "/" + entry
+}
+
+func (m Manifest) checkL4File(root, rel string) error {
+	// Match the path segments accepted by the iframe URL builder and asset server.
+	if !fs.ValidPath(rel) || strings.Contains(rel, "..") {
+		return fmt.Errorf("invalid panel asset path %q", rel)
+	}
+	dir := normalizeRel(m.Entry.PanelDir)
+	panelRoot, err := safeJoin(root, dir)
+	if err != nil {
+		return err
+	}
+	return validateSafeManifestAsset(strings.TrimPrefix(rel, dir+"/"), panelRoot)
+}
+
+// ManifestL4Entries returns package-relative paths for all iframe-backed L4 entries.
 // Native image sources (Native != "") are host-rendered and omitted here.
 func ManifestL4Entries(m Manifest) []L4Entry {
 	var out []L4Entry
 	for _, panel := range m.Contributes.Panels {
-		entry := strings.TrimSpace(panel.Entry)
-		if entry == "" {
-			entry = "index.html"
-		}
-		out = append(out, L4Entry{Kind: "panel", ID: panel.ID, Entry: entry})
+		out = append(out, L4Entry{Kind: "panel", ID: panel.ID, Entry: m.l4EntryPath(panel.Entry)})
 	}
 	for _, view := range m.Contributes.Views {
-		if entry := strings.TrimSpace(view.Entry); entry != "" {
-			out = append(out, L4Entry{Kind: "view", ID: view.ID, Entry: entry})
+		if strings.TrimSpace(view.Entry) != "" {
+			out = append(out, L4Entry{Kind: "view", ID: view.ID, Entry: m.l4EntryPath(view.Entry)})
 		}
 	}
 	for _, src := range m.Contributes.ImageSources {
 		if strings.TrimSpace(src.Native) != "" {
 			continue
 		}
-		entry := strings.TrimSpace(src.Entry)
-		if entry == "" {
-			entry = "index.html"
-		}
-		out = append(out, L4Entry{Kind: "imageSource", ID: src.ID, Entry: entry})
+		out = append(out, L4Entry{Kind: "imageSource", ID: src.ID, Entry: m.l4EntryPath(src.Entry)})
 	}
 	return out
 }

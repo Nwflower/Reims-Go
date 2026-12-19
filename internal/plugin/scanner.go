@@ -163,6 +163,7 @@ type packageScan struct {
 
 	sidecar     string // declared entries, normalized
 	panelDir    string
+	panelFiles  map[string]bool
 	runtimeDirs []string
 	hasNetPerm  bool
 	themeCSS    map[string]bool // stylesheets checked with their theme
@@ -226,6 +227,7 @@ func ScanDirectory(dir, hostVersion string, opts ScanOptions) ScanReport {
 	// Build normalized sets of declared entries & runtime directories.
 	s.sidecar = normalizeRel(s.m.Entry.Sidecar)
 	s.panelDir = normalizeRel(s.m.Entry.PanelDir)
+	s.panelFiles = make(map[string]bool)
 	for _, rtPack := range s.m.Contributes.Runtimes {
 		if d := normalizeRel(rtPack.Dir); d != "" {
 			s.runtimeDirs = append(s.runtimeDirs, d)
@@ -318,8 +320,11 @@ func (s *packageScan) checkEntries() {
 		checkEntryFile("contributes.uiScripts", us.Script, false)
 	}
 	for _, entry := range ManifestL4Entries(s.m) {
-		if s.panelDir != "" {
-			checkEntryFile(entry.Kind+" entry", s.panelDir+"/"+strings.TrimPrefix(entry.Entry, "/"), false)
+		s.panelFiles[entry.Entry] = true
+		if err := s.m.checkL4File(s.dir, entry.Entry); err != nil {
+			s.hard("missing-entry", entry.Entry, fmt.Sprintf("invalid %s entry %q: %v", entry.Kind, entry.Entry, err),
+				fmt.Sprintf("清单声明的入口 %s 无效：%v", entry.Entry, err),
+				fmt.Sprintf("Invalid %s entry %q: %v", entry.Kind, entry.Entry, err))
 		}
 	}
 }
@@ -471,7 +476,7 @@ func (s *packageScan) checkFile(rel string) {
 			}
 		}
 	}
-	if (ext == ".html" || ext == ".htm") && inRelDir(rel, s.panelDir) && info.Size() <= maxScanTextBytes {
+	if (ext == ".html" || ext == ".htm") && (s.panelFiles[rel] || inRelDir(rel, s.panelDir)) && info.Size() <= maxScanTextBytes {
 		if b, rErr := os.ReadFile(full); rErr == nil {
 			hits, _ := scanScriptContent(string(b), true)
 			for _, hit := range hits {

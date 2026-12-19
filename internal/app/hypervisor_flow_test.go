@@ -67,6 +67,12 @@ func TestHypervisorSwitchGateAndBootGuards(t *testing.T) {
 		return recordedPending
 	}
 
+	liveWHPX = host.WHPXUnsupported
+	if changed, err := a.SetHypervisorBoot(true); changed || err == nil || elevatedCalls != 0 || recordedPending != "" {
+		t.Fatalf("unsupported host: changed=%v err=%v elevated=%d pending=%q", changed, err, elevatedCalls, recordedPending)
+	}
+	liveWHPX = host.WHPXReady
+
 	// 1. Default off; toggling the UI gate persists locally without invoking UAC.
 	if a.cfg.EnableHypervisorSwitch {
 		t.Fatal("EnableHypervisorSwitch must default to false")

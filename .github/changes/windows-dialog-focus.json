@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 0,
+  "authors": ["yfl520"],
+  "zh": "修复 Windows 上选择文件或取消选择时，客户端可能意外退出或键盘无法继续操作的问题。",
+  "en": "Fix a possible crash or loss of keyboard focus after selecting a file or cancelling the file picker on Windows."
+}

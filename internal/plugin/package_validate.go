@@ -108,6 +108,11 @@ func ValidateManifest(m Manifest, hostVersion string, isBuiltinOrBundled bool) e
 			}
 		}
 	}
+	if dir := strings.TrimSpace(m.Entry.PanelDir); dir != "" {
+		if err := validateSafeManifestAsset(dir, ""); err != nil {
+			return fmt.Errorf("invalid entry.panelDir %q: %w", dir, err)
+		}
+	}
 	for _, panel := range m.Contributes.Panels {
 		entry := strings.TrimSpace(panel.Entry)
 		if entry == "" {

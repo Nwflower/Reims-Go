@@ -41,10 +41,14 @@ type Capabilities struct {
 }
 
 func Platform() Capabilities {
-	c := platform(runtime.GOOS, runtime.GOARCH)
+	c := platform(runtime.GOOS, nativeArch())
 	c.Credentials = secretstore.Provider
-	if c.Update == "automatic" && selfupdate.Supported() != nil {
+	// Updates target the running client, even under emulation.
+	if runtime.GOOS == "windows" {
 		c.Update = "unavailable"
+		if selfupdate.Supported() == nil {
+			c.Update = "automatic"
+		}
 	}
 	return c
 }
@@ -53,14 +57,16 @@ func platform(os, arch string) Capabilities {
 	c := Capabilities{Provider: "none", Virtualization: Unsupported, Runner: Unsupported, Update: "unavailable", Credentials: Unsupported}
 	switch os {
 	case "windows":
-		c.Provider, c.Virtualization, c.Runner = ProviderWHPX, Probing, Probing
+		c.Provider = ProviderWHPX
 		c.Credentials = "dpapi"
 		if arch == "amd64" {
+			c.Virtualization, c.Runner = Probing, Probing
+			c.HypervisorBoot, c.WindowsRuntime = true, true
 			c.Update = "automatic"
 			c.HostedIPSW = true
 		}
-		c.CPUAffinity, c.PerformanceCores, c.HypervisorBoot, c.Defender = true, true, true, true
-		c.RawDisk, c.Vulkan, c.WindowsRuntime = true, true, true
+		c.CPUAffinity, c.PerformanceCores, c.Defender = true, true, true
+		c.RawDisk, c.Vulkan = true, true
 		c.ProcessorScheduling, c.Tray, c.FullscreenHotkey = true, true, true
 	case "darwin":
 		c.NativeMenu, c.Update, c.Credentials = true, "manual", "keychain"
@@ -79,12 +85,18 @@ func Inspect(dataRoot string) Report {
 
 func (r *Report) SetVirtualization(status *AppleVirtualizationStatus) {
 	c := platform(r.OS, r.Arch)
-	if r.OS == runtime.GOOS && r.Arch == runtime.GOARCH {
+	if r.OS == runtime.GOOS && r.Arch == nativeArch() {
 		c = Platform()
 	}
 	r.AppleVirtualization = status
 	switch c.Provider {
 	case ProviderWHPX:
+		if c.Virtualization == Unsupported {
+			r.WHPX, r.WHPXCaps = WHPXUnsupported, WHPXCapabilities{}
+			r.PendingHypervisorBoot = ""
+			r.RecommendedGPU = nil
+			break
+		}
 		c.Virtualization = NotReady
 		if r.WHPX == WHPXReady {
 			c.Virtualization = Ready

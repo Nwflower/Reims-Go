@@ -230,6 +230,7 @@ func TestResumeIncomingModernPath(t *testing.T) {
 		{name: "keep user monitor", help: "--incoming\n--extra-args <ARGS>", args: []string{"-no-reboot", "-qmp", "unix:/data/qmp-user.sock,server=on,wait=off"}, flags: []string{"--incoming"}, failStart: true},
 		{name: "ctl failed after creating QEMU", help: "--incoming", flags: []string{"--incoming"}, qmpStatus: "after-spawn"},
 		{name: "same name without open disk", help: "--incoming", flags: []string{"--incoming"}, qmpStatus: "wrong-file"},
+		{name: "different media", help: "--incoming", flags: []string{"--incoming"}, qmpStatus: "different-media"},
 		{name: "failed load incoming peer", help: "--incoming", flags: []string{"--incoming"}, qmpStatus: "inmigrate"},
 		{name: "failed load running peer", help: "--incoming", flags: []string{"--incoming"}, qmpStatus: "running"},
 	} {
@@ -283,6 +284,7 @@ func TestResumeIncomingModernPath(t *testing.T) {
 			if tc.failHelp && !strings.Contains(err.Error(), "fixture refused help") ||
 				tc.changeMedia && !strings.Contains(err.Error(), "attached media changed") ||
 				tc.qmpStatus == "wrong-file" && !strings.Contains(err.Error(), "sealed file is not open") ||
+				tc.qmpStatus == "different-media" && (!strings.Contains(err.Error(), "system.qcow2") || !strings.Contains(err.Error(), "tools.img")) ||
 				tc.qmpStatus == "inmigrate" && !strings.Contains(err.Error(), "fixture refused media") ||
 				tc.qmpStatus == "running" && !strings.Contains(err.Error(), "expected an incoming QEMU") {
 				t.Fatalf("unexpected resume error: %v", err)
@@ -317,7 +319,7 @@ func TestResumeIncomingModernPath(t *testing.T) {
 					t.Fatal(err)
 				}
 				checkIncomingCommands(t, dir, "")
-			case "inmigrate", "wrong-file":
+			case "inmigrate", "wrong-file", "different-media":
 				checkIncomingCommands(t, dir, "qmp_capabilities query-status query-block qmp_capabilities query-status quit")
 			case "running":
 				checkIncomingCommands(t, dir, "qmp_capabilities query-status qmp_capabilities query-status")
@@ -431,6 +433,8 @@ func runIncomingQEMU() int {
 			case "query-block":
 				if scenario == "inmigrate" {
 					fmt.Fprintln(conn, `{"error":{"class":"GenericError","desc":"fixture refused media"}}`)
+				} else if scenario == "different-media" {
+					fmt.Fprintln(conn, `{"return":[{"device":"reimstools","inserted":{"image":{"filename":"tools.img"}}}]}`)
 				} else {
 					fmt.Fprintln(conn, `{"return":[{"inserted":{"image":{"filename":"system.qcow2"}}}]}`)
 				}

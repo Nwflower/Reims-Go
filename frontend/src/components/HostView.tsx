@@ -433,10 +433,11 @@ export const HostView: React.FC<Props> = ({
             {caps.vulkan && realGPUs.length > 0 && (
               <div className="health-hw-block">
                 <div className="health-hw-sub">{tr('hostGPUs')}</div>
+                {caps.virtualization === 'unsupported' && <div className="row-sub warn-text">{virtualization.hint}</div>}
                 {realGPUs.map((g, idx) => {
                   const meta = gpuMetaLine(g)
                   const hint = gpuCompatHint(locale, g)
-                  const isRec = sameGPU(host.recommended_gpu, g)
+                  const isRec = caps.virtualization !== 'unsupported' && sameGPU(host.recommended_gpu, g)
                   return (
                     <div className="health-hw-item" key={gpuKey(g, idx)}>
                       <div className="row-title" title={g.vulkan_icd}>

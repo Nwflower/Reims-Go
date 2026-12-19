@@ -19,18 +19,19 @@ export type HostPlatform = Pick<host.Report, 'os' | 'arch' | 'apple_virtualizati
 export function hostCapabilities(host?: HostPlatform): HostCapabilities {
   if (host?.capabilities) return host.capabilities
   const windows = host?.os === 'windows'
+  const whpx = windows && host?.arch !== 'arm64' && host?.whpx !== 'unsupported'
   const mac = host ? host.os === 'darwin' : typeof navigator !== 'undefined' && navigator.platform.startsWith('Mac')
   const native = mac && host?.arch === 'arm64'
-  const ready = native ? host?.apple_virtualization?.ready : windows && host?.whpx === 'ready'
+  const ready = native ? host?.apple_virtualization?.ready : whpx && host?.whpx === 'ready'
   return {
     provider: native ? 'apple_vz' : windows ? 'whpx' : 'none',
-    virtualization: ready ? 'ready' : native || windows ? 'not_ready' : 'unsupported',
+    virtualization: ready ? 'ready' : native || whpx ? 'not_ready' : 'unsupported',
     runner: native ? (ready ? 'ready' : 'not_ready') : 'unsupported',
     update: windows ? 'automatic' : mac ? 'manual' : 'unavailable',
     credentials: windows ? 'dpapi' : 'unsupported',
     cpu_affinity: windows, performance_cores: windows, processor_scheduling: windows,
-    hypervisor_boot: windows, defender: windows, native_menu: mac, raw_disk: windows,
-    vulkan: windows, windows_runtime: windows, hosted_ipsw: windows && host?.arch === 'amd64', tray: windows, fullscreen_hotkey: windows,
+    hypervisor_boot: whpx, defender: windows, native_menu: mac, raw_disk: windows,
+    vulkan: windows, windows_runtime: whpx, hosted_ipsw: whpx && host?.arch === 'amd64', tray: windows, fullscreen_hotkey: windows,
   }
 }
 

@@ -32,7 +32,7 @@ const (
 	defaultMemoryMiB = 1024
 	defaultSSHPort   = 22
 	minCPUs          = 1
-	maxCPUs          = 64
+	maxCPUs          = 8
 	minMemoryMiB     = 128
 	maxMemoryMiB     = 262144
 )

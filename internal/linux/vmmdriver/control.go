@@ -81,6 +81,14 @@ func (pf *PortForward) UnmarshalJSON(data []byte) error {
 	if hostPort == 0 {
 		hostPort = obj.LocalPort
 	}
+	if host != "" && hostPort == 0 {
+		if h, pStr, err := net.SplitHostPort(host); err == nil {
+			if p, err := strconv.Atoi(pStr); err == nil {
+				host = h
+				hostPort = p
+			}
+		}
+	}
 	if listen := strings.TrimSpace(firstNonEmpty(obj.Listen, obj.Bind)); listen != "" {
 		if h, pStr, err := net.SplitHostPort(listen); err == nil {
 			if host == "" {

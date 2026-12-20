@@ -202,6 +202,7 @@ export namespace app {
 	    driver_id: string;
 	    source_mode: string;
 	    macos_version: string;
+	    distro?: string;
 
 	    static createFrom(source: any = {}) {
 	        return new CreatePlanRequest(source);
@@ -212,6 +213,7 @@ export namespace app {
 	        this.driver_id = source["driver_id"];
 	        this.source_mode = source["source_mode"];
 	        this.macos_version = source["macos_version"];
+	        this.distro = source["distro"];
 	    }
 	}
 	export class DiagnosticsExportResult {
@@ -1382,6 +1384,24 @@ export namespace host {
 	        this.detail = source["detail"];
 	    }
 	}
+	export class WSLStatus {
+	    state?: string;
+	    ready: boolean;
+	    exe_path?: string;
+	    detail?: string;
+
+	    static createFrom(source: any = {}) {
+	        return new WSLStatus(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.state = source["state"];
+	        this.ready = source["ready"];
+	        this.exe_path = source["exe_path"];
+	        this.detail = source["detail"];
+	    }
+	}
 	export class AudioInfo {
 	    output_count: number;
 	    input_count: number;
@@ -1711,6 +1731,7 @@ export namespace host {
 	export class Report {
 	    capabilities: Capabilities;
 	    apple_virtualization?: AppleVirtualizationStatus;
+	    wsl?: WSLStatus;
 	    defender_realtime_active?: boolean;
 	    os: string;
 	    arch: string;
@@ -1769,6 +1790,7 @@ export namespace host {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.capabilities = this.convertValues(source["capabilities"], Capabilities);
 	        this.apple_virtualization = this.convertValues(source["apple_virtualization"], AppleVirtualizationStatus);
+	        this.wsl = this.convertValues(source["wsl"], WSLStatus);
 	        this.defender_realtime_active = source["defender_realtime_active"];
 	        this.os = source["os"];
 	        this.arch = source["arch"];
@@ -3469,6 +3491,11 @@ export namespace reims {
 	    logs: boolean;
 	    ssh_port: number;
 	    capture?: boolean;
+	    driver_id?: string;
+	    supported_source_modes?: string[];
+	    host_ready?: boolean;
+	    host_readiness_reason?: string;
+	    options?: Record<string, any>;
 
 	    static createFrom(source: any = {}) {
 	        return new CreatePlan(source);
@@ -3496,6 +3523,11 @@ export namespace reims {
 	        this.logs = source["logs"];
 	        this.ssh_port = source["ssh_port"];
 	        this.capture = source["capture"];
+	        this.driver_id = source["driver_id"];
+	        this.supported_source_modes = source["supported_source_modes"];
+	        this.host_ready = source["host_ready"];
+	        this.host_readiness_reason = source["host_readiness_reason"];
+	        this.options = source["options"];
 	    }
 	}
 	export class ExtraDevice {
@@ -4081,6 +4113,147 @@ export namespace version {
 	        this.asset_sha256 = source["asset_sha256"];
 	        this.published_at = source["published_at"];
 	    }
+	}
+
+}
+
+export namespace distro {
+
+	export class DefaultResources {
+	    cpus: number;
+	    memory_mb: number;
+	    disk_gb: number;
+
+	    static createFrom(source: any = {}) {
+	        return new DefaultResources(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.cpus = source["cpus"];
+	        this.memory_mb = source["memory_mb"];
+	        this.disk_gb = source["disk_gb"];
+	    }
+	}
+	export class OfficialAsset {
+	    id: string;
+	    filename: string;
+	    role: string;
+	    url: string;
+	    index_url?: string;
+	    checksum_url?: string;
+	    checksum_algo?: string;
+	    checksum_entry?: string;
+	    sha256?: string;
+	    sha512?: string;
+	    allowed_hosts?: string[];
+	    arch: string;
+	    boot_mode: string;
+	    size_bytes?: number;
+
+	    static createFrom(source: any = {}) {
+	        return new OfficialAsset(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.filename = source["filename"];
+	        this.role = source["role"];
+	        this.url = source["url"];
+	        this.index_url = source["index_url"];
+	        this.checksum_url = source["checksum_url"];
+	        this.checksum_algo = source["checksum_algo"];
+	        this.checksum_entry = source["checksum_entry"];
+	        this.sha256 = source["sha256"];
+	        this.sha512 = source["sha512"];
+	        this.allowed_hosts = source["allowed_hosts"];
+	        this.arch = source["arch"];
+	        this.boot_mode = source["boot_mode"];
+	        this.size_bytes = source["size_bytes"];
+	    }
+	}
+	export class ReleaseChannel {
+	    id: string;
+	    name: string;
+	    version: string;
+	    lts?: boolean;
+	    assets: OfficialAsset[];
+
+	    static createFrom(source: any = {}) {
+	        return new ReleaseChannel(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.version = source["version"];
+	        this.lts = source["lts"];
+	        this.assets = this.convertValues(source["assets"], OfficialAsset);
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Distribution {
+	    id: string;
+	    name: string;
+	    family: string;
+	    homepage: string;
+	    description?: string;
+	    supported_boot_modes: string[];
+	    default_resources: DefaultResources;
+	    channels: ReleaseChannel[];
+
+	    static createFrom(source: any = {}) {
+	        return new Distribution(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.family = source["family"];
+	        this.homepage = source["homepage"];
+	        this.description = source["description"];
+	        this.supported_boot_modes = source["supported_boot_modes"];
+	        this.default_resources = this.convertValues(source["default_resources"], DefaultResources);
+	        this.channels = this.convertValues(source["channels"], ReleaseChannel);
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 
 }

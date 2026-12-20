@@ -91,6 +91,20 @@ export const CreateWizard: React.FC<Props> = ({
   const restoreField = activeDriver && restoreImageField(activeDriver, host)
   const updateRestorePath = useCallback((path: string) => setRestorePath(path), [])
 
+  useEffect(() => {
+    if (legacyDriver || !activeDriver?.create_schema?.properties?.distro) return
+    let active = true
+    api.ListDistributions()
+      .then((list) => {
+        if (!active || !list?.length) return
+        const match = list.find((item) => item.supported_boot_modes.length > 0)
+        if (!match) return
+        setDriverOpts((prev) => (prev.distro ? prev : { ...prev, distro: match.id }))
+      })
+      .catch((e) => console.warn('[wizard] ListDistributions failed:', e))
+    return () => { active = false }
+  }, [legacyDriver, activeDriver])
+
   const [opts, setOpts] = useState<CreateOpts>(() =>
     defaultCreateOpts({ host, locale, driverID, fixedModeSupported, captureSupported, draft }),
   )

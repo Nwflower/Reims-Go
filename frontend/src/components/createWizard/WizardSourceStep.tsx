@@ -1,7 +1,7 @@
 import React, { Suspense, lazy } from 'react'
 import { I18nKey, locText, parseAppError, t } from '../../i18n'
 import { STAMBHA_DRIVER_ID } from '../../lib/endpoints'
-import { hasRestoreImagePicker } from '../../lib/guestDrivers'
+import { filePickerPattern, hasGuestImagePicker } from '../../lib/guestDrivers'
 import { ActiveInstallerMatch, taskInstallerPhase } from '../../lib/tasks'
 import type { CreateOpts, DriverSummary, HostReport, Locale, Release, Task } from '../../types'
 import { Button } from '../../ui/controls'
@@ -193,8 +193,8 @@ export const WizardSourceStep: React.FC<Props> = ({
                   usb_image: '*.raw;*.img;*.bin',
                 } : undefined}
                 filePicker={activeDriver.builtin ? {
-                  supports: (prop) => hasRestoreImagePicker(activeDriver, prop),
-                  pick: (label) => api.PickFile(label, '*.ipsw'),
+                  supports: (prop) => hasGuestImagePicker(activeDriver, prop),
+                  pick: (label, prop) => api.PickFile(label, filePickerPattern(activeDriver, prop) ?? '*.ipsw'),
                 } : undefined}
               />
             </Suspense>

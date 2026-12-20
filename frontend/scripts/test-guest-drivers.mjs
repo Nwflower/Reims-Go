@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadTestModule } from './load-test-module.mjs'
 
-const { defaultGuestDriver, eligibleGuestDrivers, hasRestoreImagePicker, needsRuntimeSetup, restoreImageField } = await loadTestModule(`export * from './lib/guestDrivers'`)
+const { defaultGuestDriver, eligibleGuestDrivers, filePickerPattern, hasGuestImagePicker, hasRestoreImagePicker, needsRuntimeSetup, restoreImageField } = await loadTestModule(`export * from './lib/guestDrivers'`)
 
 const mac = { os: 'darwin', arch: 'arm64' }
 const win = { os: 'windows', arch: 'amd64' }
@@ -58,4 +58,28 @@ test('only a host-trusted create schema can add the IPSW picker', () => {
   assert.equal(hasRestoreImagePicker(thirdParty, restore), false)
   assert.equal(hasRestoreImagePicker(native, { ...restore, 'x-filePattern': '*.ipsw;*' }), false)
   assert.equal(hasRestoreImagePicker(native, { ...restore, type: 'integer' }), false)
+})
+
+test('built-in Linux and WSL drivers support validated guest image file patterns', () => {
+  const wsl = { id: 'wsl.driver', runtime_kind: 'external', builtin: true }
+  const vmm = { id: 'linux.vmm', runtime_kind: 'reims-vmm', builtin: true }
+  const rootfsProp = { type: 'string', 'x-filePattern': '*.tar.gz;*.tar.xz;*.tar;*.wsl' }
+  const diskProp = { type: 'string', 'x-filePattern': '*.vhdx;*.iso;*.img;*.raw' }
+
+  // Non-macOS runtimes (external or dedicated VMM runtime) remain eligible even without the macOS reims-vgpu runtime.
+  assert.deepEqual(eligibleGuestDrivers([legacy, wsl, vmm], false, false), [wsl, vmm])
+
+  assert.equal(hasGuestImagePicker(wsl, rootfsProp), true)
+  assert.equal(filePickerPattern(wsl, rootfsProp), '*.tar.gz;*.tar.xz;*.tar;*.wsl')
+  assert.equal(hasGuestImagePicker(wsl, diskProp), true)
+  assert.equal(filePickerPattern(wsl, diskProp), '*.vhdx;*.iso;*.img;*.raw')
+  assert.equal(hasGuestImagePicker(native, restore), true)
+  assert.equal(filePickerPattern(native, restore), '*.ipsw')
+
+  // Reject untrusted third-party drivers, wildcards, executables, and non-string fields.
+  assert.equal(hasGuestImagePicker(thirdParty, rootfsProp), false)
+  assert.equal(filePickerPattern(wsl, { type: 'string', 'x-filePattern': '*.tar.gz;*' }), undefined)
+  assert.equal(filePickerPattern(wsl, { type: 'string', 'x-filePattern': '*.exe' }), undefined)
+  assert.equal(filePickerPattern(wsl, { type: 'integer', 'x-filePattern': '*.iso' }), undefined)
+  assert.equal(filePickerPattern(wsl, { type: 'string', 'x-filePattern': '' }), undefined)
 })

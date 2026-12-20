@@ -2,6 +2,21 @@ import type { DriverSummary, InstallerKind, SettingProperty } from '../types'
 import { driverRunnerReady, isMacOSDriver, STAMBHA_DRIVER_ID, STAMBHA_RUNTIME_KIND } from './endpoints'
 import { hostCapabilities, type HostPlatform } from './hostCapabilities'
 
+/** Closed allowlist of guest image file patterns trusted built-in drivers may pick. */
+const ALLOWED_GUEST_IMAGE_PATTERNS = new Set([
+  '*.ipsw',
+  '*.tar.gz',
+  '*.tar.xz',
+  '*.tar',
+  '*.wsl',
+  '*.vhdx',
+  '*.iso',
+  '*.img',
+  '*.raw',
+  '*.qcow2',
+  '*.bin',
+])
+
 export function needsRuntimeSetup(host: HostPlatform, hasRuntime: boolean): boolean {
   return hostCapabilities(host).windows_runtime && !hasRuntime
 }
@@ -10,7 +25,8 @@ export function eligibleGuestDrivers(drivers: DriverSummary[], hasRuntime: boole
   return drivers.filter((driver) => {
     if (host && !driverRunnerReady(driver.id, host)) return false
     if (driver.runtime_kind === STAMBHA_RUNTIME_KIND) return hasStambha
-    return driver.runtime_kind === 'external' || hasRuntime
+    if (!driver.runtime_kind || driver.runtime_kind === 'external' || driver.runtime_kind !== 'reims-vgpu') return true
+    return hasRuntime
   })
 }
 
@@ -32,4 +48,26 @@ export function restoreImageField(driver: DriverSummary, host: HostPlatform): st
 /** Only create schemas supplied by the host's trusted built-ins may request a restore picker. */
 export function hasRestoreImagePicker(driver: DriverSummary, prop: SettingProperty): boolean {
   return driver.builtin === true && prop.type === 'string' && prop['x-filePattern'] === '*.ipsw'
+}
+
+/**
+ * Validates and normalizes the `x-filePattern` declared by a trusted built-in
+ * driver's create schema against the closed guest-image extension allowlist.
+ * Returns undefined for third-party drivers, non-string fields, or any unknown
+ * or wildcard pattern.
+ */
+export function filePickerPattern(driver: DriverSummary, prop: SettingProperty): string | undefined {
+  if (driver.builtin !== true || prop.type !== 'string') return undefined
+  const raw = prop['x-filePattern']?.trim()
+  if (!raw) return undefined
+  const tokens = raw.split(';').map((part) => part.trim().toLowerCase())
+  if (tokens.length === 0 || tokens.some((token) => !ALLOWED_GUEST_IMAGE_PATTERNS.has(token))) {
+    return undefined
+  }
+  return tokens.join(';')
+}
+
+/** Reports whether a trusted built-in driver property supports a native image file picker. */
+export function hasGuestImagePicker(driver: DriverSummary, prop: SettingProperty): boolean {
+  return filePickerPattern(driver, prop) !== undefined
 }

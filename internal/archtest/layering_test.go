@@ -34,6 +34,7 @@ func packageTier(dir string) int {
 		isSubtree(dir, "internal/lifecycle") ||
 		isSubtree(dir, "internal/datamigrate") ||
 		isSubtree(dir, "internal/dataroot") ||
+		isSubtree(dir, "internal/linux") ||
 		isMacOSDir(dir):
 		return 2
 	default:

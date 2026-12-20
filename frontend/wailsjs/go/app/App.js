@@ -358,6 +358,10 @@ export function ListAutoInstallers(arg1) {
   return window['go']['app']['App']['ListAutoInstallers'](arg1);
 }
 
+export function ListDistributions() {
+  return window['go']['app']['App']['ListDistributions']();
+}
+
 export function ListDrivers() {
   return window['go']['app']['App']['ListDrivers']();
 }

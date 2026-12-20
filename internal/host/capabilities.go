@@ -80,6 +80,7 @@ func platform(os, arch string) Capabilities {
 func Inspect(dataRoot string) Report {
 	r := inspectHardware(dataRoot)
 	r.SetVirtualization(nil)
+	r.WSL = ProbeWSL()
 	return r
 }
 

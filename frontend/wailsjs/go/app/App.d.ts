@@ -14,6 +14,7 @@ import {runtime} from '../models';
 import {installer} from '../models';
 import {http} from '../models';
 import {dataroot} from '../models';
+import {distro} from '../models';
 
 export function AddVMSharedFolder(arg1:string,arg2:string):Promise<app.SharedFolderSettings>;
 
@@ -192,6 +193,8 @@ export function InvokePluginCommand(arg1:string,arg2:string,arg3:Record<string, 
 export function LinkPluginDev(arg1:string):Promise<plugin.PluginInfo>;
 
 export function ListAutoInstallers(arg1:string):Promise<Array<app.AutoInstallerProviderView>>;
+
+export function ListDistributions():Promise<Array<distro.Distribution>>;
 
 export function ListDrivers():Promise<Array<driver.DriverSummary>>;
 

@@ -49,6 +49,7 @@ const (
 	CapRDP        = "rdp"
 	CapADB        = "adb"
 	CapUnattended = "unattended"
+	CapCreatePlan = "create_plan"
 )
 
 // HasCapability reports whether caps contains capability.

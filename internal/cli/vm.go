@@ -18,11 +18,13 @@ import (
 
 func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: reims-go vm <list|create|import|set|start|watch-install|stop|suspend|resume|discard-suspend|delete|eject|type|resize|compact|provision|autoinstall>")
+		return fmt.Errorf("usage: reims-go vm <list|create|import|set|start|watch-install|stop|suspend|resume|discard-suspend|delete|eject|type|resize|compact|provision|autoinstall|fido>")
 	}
 	ctx := context.Background()
 
 	switch args[0] {
+	case "fido":
+		return cmdVMFIDO(ctx, cfg, args[1:])
 	case "provision":
 		return cmdVMMacOSProvision(ctx, cfg, loc, args[1:])
 	case "autoinstall":

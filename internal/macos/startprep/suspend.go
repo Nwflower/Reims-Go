@@ -163,6 +163,9 @@ func (p *Prep) SuspendSnapshot(ctx context.Context, d reims.VMDetail, progress f
 	if err := p.prepareSuspendArtifacts(ctx, d.Directory, target.Socket, qmp.QueryStatusAt); err != nil {
 		return info, err
 	}
+	if hasFIDO, ferr := qmp.HasHotpluggedFIDOAt(ctx, target.Socket); ferr == nil && hasFIDO {
+		return info, errors.New("detach the hot-plugged FIDO2 security key (reims-go vm fido attach) before suspending")
+	}
 	checkDrives := func(drives map[string]string) error {
 		return p.Client.CheckSuspendGuestTools(d, drives["reimstools"])
 	}

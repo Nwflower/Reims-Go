@@ -1,0 +1,7 @@
+{
+  "group": "new",
+  "order": 0,
+  "authors": ["hinatamaxxx"],
+  "zh": "Windows 命令行新增 `reims-go vm fido list|attach`，无需更换 USB 驱动、安装 UsbDk/WinUSB 或重启宿主，即可通过支持 `usb-redir` 的便携运行时将 FIDO2 安全密钥（如 YubiKey）热插拔直通到运行中的虚拟机（打开物理 HID 设备时可能需要管理员权限）。",
+  "en": "Added `reims-go vm fido list|attach` on Windows to hot-plug FIDO2 security keys (such as YubiKey) into a running VM over a `usb-redir`-capable portable runtime using standard user-mode HID without changing USB drivers, installing UsbDk/WinUSB, or rebooting (opening the physical HID device may require Administrator privileges)."
+}

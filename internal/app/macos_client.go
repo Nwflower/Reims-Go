@@ -191,8 +191,8 @@ func (a *App) ensureNpcap(ctx context.Context, c networkControlClient, heldDirs 
 		}
 		defer release()
 	}
-	checkIdle := func() error {
-		running, err := a.networkRunningVMs(ctx)
+	checkIdle := func(checkCtx context.Context) error {
+		running, err := a.networkRunningVMs(checkCtx)
 		if err != nil {
 			return err
 		}
@@ -201,13 +201,14 @@ func (a *App) ensureNpcap(ctx context.Context, c networkControlClient, heldDirs 
 		}
 		return nil
 	}
-	if err := checkIdle(); err != nil {
+	if err := checkIdle(ctx); err != nil {
 		return err
 	}
 	a.mu.Lock()
 	root := a.cfg.DataRoot
 	a.mu.Unlock()
-	return packetbridge.EnsureInstalled(ctx, filepath.Join(root, "cache"), checkIdle, func(key string) { a.emitLog("network", networkmsg.Text(a.locale(), key)) })
+	bgCtx := context.WithoutCancel(ctx)
+	return packetbridge.EnsureInstalled(ctx, filepath.Join(root, "cache"), func() error { return checkIdle(bgCtx) }, func(key string) { a.emitLog("network", networkmsg.Text(a.locale(), key)) })
 }
 
 // 恢复挂起虚拟机仅重开已保存的宿主通道，不修改封存的设备参数。

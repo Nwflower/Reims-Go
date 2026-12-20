@@ -15,15 +15,28 @@ import (
 const installerURL = "https://npcap.com/dist/npcap-1.90.exe"
 const installerSHA256 = "682b57e1c05ef375931975c9d6ded40888f4bfdf9f4b11571e654f962f1199b6"
 
-var installMu sync.Mutex
+var (
+	installMu           sync.Mutex
+	acquireInstallGuard = AcquireNpcapInstall
+	checkAvailable      = Available
+	downloadInstaller   = func(ctx context.Context, dst string) (string, error) {
+		return fetch.Resume(ctx, netproxy.NewClient(), installerURL, dst, 0, installerSHA256, nil)
+	}
+	verifyInstallerFile = verifyInstaller
+	execInstaller       = runInstaller
+)
 
 // EnsureInstalled 仅从官网按需下载，不打包驱动；许可及安装选项由用户在官方向导确认。
 func EnsureInstalled(ctx context.Context, cacheDir string, checkIdle func() error, report func(string)) error {
 	if runtime.GOOS != "windows" {
-		return Available()
+		return checkAvailable()
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	bgCtx := context.WithoutCancel(ctx)
 	result := make(chan error, 1)
-	go func() { result <- ensureInstalled(ctx, cacheDir, checkIdle, report) }()
+	go func() { result <- ensureInstalled(bgCtx, cacheDir, checkIdle, report) }()
 	select {
 	case err := <-result:
 		return err
@@ -36,15 +49,12 @@ func EnsureInstalled(ctx context.Context, cacheDir string, checkIdle func() erro
 func ensureInstalled(ctx context.Context, cacheDir string, checkIdle func() error, report func(string)) error {
 	installMu.Lock()
 	defer installMu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	release, err := AcquireNpcapInstall()
+	release, err := acquireInstallGuard()
 	if err != nil {
 		return err
 	}
 	defer release()
-	if Available() == nil {
+	if checkAvailable() == nil {
 		return nil
 	}
 	// 获得系统启动保护后重新核对，关闭首次检查与安装开始之间的竞争窗口。
@@ -61,18 +71,18 @@ func ensureInstalled(ctx context.Context, cacheDir string, checkIdle func() erro
 		return err
 	}
 	report("network.log.npcap_download")
-	path, err := fetch.Resume(ctx, netproxy.NewClient(), installerURL, filepath.Join(dir, "npcap-1.90.exe"), 0, installerSHA256, nil)
+	path, err := downloadInstaller(ctx, filepath.Join(dir, "npcap-1.90.exe"))
 	if err != nil {
 		return networkmsg.Error("npcap_download", err)
 	}
-	if err := verifyInstaller(path); err != nil {
+	if err := verifyInstallerFile(path); err != nil {
 		return networkmsg.Error("npcap_signature", err)
 	}
 	report("network.log.npcap_wizard")
-	if err := runInstaller(ctx, path); err != nil {
+	if err := execInstaller(ctx, path); err != nil {
 		return err
 	}
-	if err := Available(); err != nil {
+	if err := checkAvailable(); err != nil {
 		return networkmsg.Error("npcap_unready", nil)
 	}
 	report("network.log.npcap_ready")

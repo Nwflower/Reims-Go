@@ -266,7 +266,10 @@ func validateKindRequiredFiles(bundleDir string, spec KindSpec, registered bool)
 	if spec.Kind == StambhaKind && len(required) == 0 {
 		required = stambhaRequiredFiles
 	}
-	if !spec.Builtin && spec.Kind != StambhaKind && !registered {
+	if spec.Kind == ReimsVMMKind && len(required) == 0 {
+		required = ReimsVMMKindSpec().RequiredFiles
+	}
+	if !spec.Builtin && spec.Kind != StambhaKind && spec.Kind != ReimsVMMKind && !registered {
 		return fmt.Errorf("runtime kind %q is not registered; enable its plugin before importing", spec.Kind)
 	}
 	if len(required) == 0 {

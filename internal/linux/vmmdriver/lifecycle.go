@@ -1,0 +1,315 @@
+package vmmdriver
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/Nwflower/reims-go/internal/distro"
+	"github.com/Nwflower/reims-go/internal/driver"
+)
+
+func (d *Driver) ValidateCreate(_ context.Context, req driver.CreateRequest) []driver.ValidationIssue {
+	var issues []driver.ValidationIssue
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		issues = append(issues, driver.ValidationIssue{
+			Field:   "name",
+			Code:    "required",
+			Message: "Linux VM name is required",
+		})
+	} else if !reVMName.MatchString(name) {
+		issues = append(issues, driver.ValidationIssue{
+			Field:   "name",
+			Code:    "invalid_format",
+			Message: fmt.Sprintf("invalid VM name %q (use letters, digits, '.', '_', '-')", name),
+		})
+	}
+
+	kernel := stringOpt(req.Options, "kernel")
+	if kernel == "" {
+		issues = append(issues, driver.ValidationIssue{
+			Field:   "kernel",
+			Code:    "required",
+			Message: "kernel path is required for reims-vmm direct Linux boot",
+		})
+	} else if !isRegularFile(kernel) {
+		issues = append(issues, driver.ValidationIssue{
+			Field:   "kernel",
+			Code:    "not_found",
+			Message: fmt.Sprintf("kernel file %q does not exist or is a directory", kernel),
+		})
+	}
+
+	for _, optField := range []string{"initrd", "disk", "disk_path", "cloud_init_user_data", "cloud_init_meta_data"} {
+		if p := stringOpt(req.Options, optField); p != "" && !isRegularFile(p) {
+			issues = append(issues, driver.ValidationIssue{
+				Field:   optField,
+				Code:    "not_found",
+				Message: fmt.Sprintf("%s file %q does not exist or is a directory", optField, p),
+			})
+		}
+	}
+
+	if cpus, ok, err := intOpt(req.Options, "cpus"); err != nil || (ok && (cpus < minCPUs || cpus > maxCPUs)) {
+		issues = append(issues, driver.ValidationIssue{
+			Field:   "cpus",
+			Code:    "out_of_range",
+			Message: fmt.Sprintf("cpus must be an integer between %d and %d", minCPUs, maxCPUs),
+		})
+	}
+	if mem, ok, err := intOpt(req.Options, "memory_mib"); err != nil || (ok && (mem < minMemoryMiB || mem > maxMemoryMiB)) {
+		issues = append(issues, driver.ValidationIssue{
+			Field:   "memory_mib",
+			Code:    "out_of_range",
+			Message: fmt.Sprintf("memory_mib must be an integer between %d and %d", minMemoryMiB, maxMemoryMiB),
+		})
+	}
+	if port, ok, err := intOpt(req.Options, "ssh_port"); err != nil || (ok && (port < 1 || port > 65535)) {
+		issues = append(issues, driver.ValidationIssue{
+			Field:   "ssh_port",
+			Code:    "out_of_range",
+			Message: "ssh_port must be an integer between 1 and 65535",
+		})
+	}
+	return issues
+}
+
+func (d *Driver) Create(ctx context.Context, req driver.CreateRequest, _, _ io.Writer) error {
+	if issues := d.ValidateCreate(ctx, req); len(issues) > 0 {
+		return errors.New(issues[0].Message)
+	}
+	name := strings.TrimSpace(req.Name)
+	if _, _, err := d.findOwnedVM(name); err == nil {
+		return fmt.Errorf("reims-vmm VM %q already exists", name)
+	}
+
+	vmsRoot := d.vmsRoot()
+	vmDir := strings.TrimSpace(req.Dir)
+	if vmDir == "" {
+		if vmsRoot == "" {
+			return errors.New("data root is not configured")
+		}
+		vmDir = filepath.Join(vmsRoot, name)
+	} else {
+		vmDir = filepath.Clean(vmDir)
+		if vmsRoot != "" && !isPathWithinRoot(vmDir, vmsRoot) {
+			return fmt.Errorf("reims-vmm VM directory %q must reside inside %q", vmDir, vmsRoot)
+		}
+	}
+
+	_, statBefore := os.Stat(vmDir)
+	createdDir := errors.Is(statBefore, os.ErrNotExist)
+	if err := os.MkdirAll(vmDir, 0o755); err != nil {
+		return fmt.Errorf("create VM directory: %w", err)
+	}
+	cleanupOnErr := func() {
+		if createdDir {
+			_ = os.RemoveAll(vmDir)
+		}
+	}
+
+	// Write owner marker BEFORE creating any disk or config file (D3/D7).
+	if err := driver.WriteOwnerDriver(vmDir, d.ID()); err != nil {
+		cleanupOnErr()
+		return fmt.Errorf("write owner marker: %w", err)
+	}
+
+	cfg, err := d.buildConfigFromCreate(ctx, name, vmDir, req.Options)
+	if err != nil {
+		cleanupOnErr()
+		return err
+	}
+	if err := driver.WriteVMRecord(vmDir, configFilename, cfg); err != nil {
+		cleanupOnErr()
+		return fmt.Errorf("write %s: %w", configFilename, err)
+	}
+	return nil
+}
+
+func (d *Driver) buildConfigFromCreate(ctx context.Context, name, vmDir string, opts map[string]any) (VMConfig, error) {
+	cpus := defaultCPUs
+	if v, ok, _ := intOpt(opts, "cpus"); ok {
+		cpus = v
+	}
+	memMiB := defaultMemoryMiB
+	if v, ok, _ := intOpt(opts, "memory_mib"); ok {
+		memMiB = v
+	}
+	netEnabled := true
+	if v, ok, err := boolOpt(opts, "net_enabled"); err == nil && ok {
+		netEnabled = v
+	}
+	sshPort := defaultSSHPort
+	if v, ok, _ := intOpt(opts, "ssh_port"); ok {
+		sshPort = v
+	}
+
+	var disks []DiskConfig
+	diskPath := firstNonEmpty(stringOpt(opts, "disk"), stringOpt(opts, "disk_path"))
+	if diskPath != "" {
+		readonly := false
+		if v, ok, err := boolOpt(opts, "disk_readonly"); err == nil && ok {
+			readonly = v
+		}
+		convertQCOW2, hasConvertOpt, _ := boolOpt(opts, "convert_qcow2")
+		if !hasConvertOpt {
+			if isQCOW2, err := distro.IsQCOW2File(diskPath); err == nil && isQCOW2 {
+				convertQCOW2 = true
+			}
+		}
+		if convertQCOW2 {
+			rawDst := filepath.Join(vmDir, "disk.raw")
+			if _, err := distro.ConvertQCOW2ToRaw(ctx, diskPath, rawDst, nil); err != nil {
+				return VMConfig{}, fmt.Errorf("convert qcow2 disk: %w", err)
+			}
+			diskPath = rawDst
+		}
+		disks = append(disks, DiskConfig{Path: diskPath, ReadOnly: readonly})
+	}
+
+	var cloudInit *CloudInitConfig
+	ud := stringOpt(opts, "cloud_init_user_data")
+	md := stringOpt(opts, "cloud_init_meta_data")
+	if ud != "" || md != "" {
+		cloudInit = &CloudInitConfig{UserData: ud, MetaData: md}
+	}
+
+	distroSlug := stringOpt(opts, "distro")
+	if distroSlug == "" {
+		distroSlug = "linux"
+	}
+
+	return VMConfig{
+		Schema:    ConfigSchemaVersion,
+		Name:      name,
+		Distro:    distroSlug,
+		Version:   stringOpt(opts, "version"),
+		Arch:      "amd64",
+		SSHUser:   stringOpt(opts, "ssh_user"),
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		CPUs:      cpus,
+		MemoryMiB: memMiB,
+		Boot: BootConfig{
+			Kernel:  stringOpt(opts, "kernel"),
+			Initrd:  stringOpt(opts, "initrd"),
+			Cmdline: stringOpt(opts, "cmdline"),
+		},
+		Disks:     disks,
+		CloudInit: cloudInit,
+		Net: NetConfig{
+			Enabled: netEnabled,
+			SSHPort: sshPort,
+		},
+	}, nil
+}
+
+func (d *Driver) ValidateSet(_ context.Context, req driver.SetRequest) []driver.ValidationIssue {
+	var issues []driver.ValidationIssue
+	if strings.TrimSpace(req.Name) == "" {
+		issues = append(issues, driver.ValidationIssue{
+			Field:   "name",
+			Code:    "required",
+			Message: "VM name is required",
+		})
+	}
+	for k := range req.Changes {
+		switch k {
+		case "cpus":
+			if v, ok, err := intOpt(req.Changes, k); err != nil || !ok || v < minCPUs || v > maxCPUs {
+				issues = append(issues, driver.ValidationIssue{
+					Field:   k,
+					Code:    "out_of_range",
+					Message: fmt.Sprintf("cpus must be an integer between %d and %d", minCPUs, maxCPUs),
+				})
+			}
+		case "memory_mib":
+			if v, ok, err := intOpt(req.Changes, k); err != nil || !ok || v < minMemoryMiB || v > maxMemoryMiB {
+				issues = append(issues, driver.ValidationIssue{
+					Field:   k,
+					Code:    "out_of_range",
+					Message: fmt.Sprintf("memory_mib must be an integer between %d and %d", minMemoryMiB, maxMemoryMiB),
+				})
+			}
+		case "ssh_port":
+			if v, ok, err := intOpt(req.Changes, k); err != nil || !ok || v < 1 || v > 65535 {
+				issues = append(issues, driver.ValidationIssue{
+					Field:   k,
+					Code:    "out_of_range",
+					Message: "ssh_port must be an integer between 1 and 65535",
+				})
+			}
+		case "net_enabled":
+			if _, ok, err := boolOpt(req.Changes, k); err != nil || !ok {
+				issues = append(issues, driver.ValidationIssue{
+					Field:   k,
+					Code:    "invalid_type",
+					Message: "net_enabled must be a boolean",
+				})
+			}
+		case "cmdline", "distro", "ssh_user", "cloud_init_user_data", "cloud_init_meta_data":
+			// Valid string updates.
+		default:
+			issues = append(issues, driver.ValidationIssue{
+				Field:   k,
+				Code:    "unknown_field",
+				Message: fmt.Sprintf("unsupported reims-vmm setting %q", k),
+			})
+		}
+	}
+	return issues
+}
+
+func (d *Driver) Set(ctx context.Context, req driver.SetRequest, _, _ io.Writer) error {
+	if issues := d.ValidateSet(ctx, req); len(issues) > 0 {
+		return errors.New(issues[0].Message)
+	}
+	cfg, vmDir, err := d.findOwnedVM(req.Name)
+	if err != nil {
+		return err
+	}
+	if v, ok, _ := intOpt(req.Changes, "cpus"); ok {
+		cfg.CPUs = v
+	}
+	if v, ok, _ := intOpt(req.Changes, "memory_mib"); ok {
+		cfg.MemoryMiB = v
+	}
+	if v, ok, _ := boolOpt(req.Changes, "net_enabled"); ok {
+		cfg.Net.Enabled = v
+	}
+	if v, ok, _ := intOpt(req.Changes, "ssh_port"); ok {
+		cfg.Net.SSHPort = v
+	}
+	if _, ok := req.Changes["cmdline"]; ok {
+		cfg.Boot.Cmdline = stringOpt(req.Changes, "cmdline")
+	}
+	if _, ok := req.Changes["distro"]; ok {
+		cfg.Distro = stringOpt(req.Changes, "distro")
+	}
+	if _, ok := req.Changes["ssh_user"]; ok {
+		cfg.SSHUser = stringOpt(req.Changes, "ssh_user")
+	}
+	if _, ok := req.Changes["cloud_init_user_data"]; ok {
+		if cfg.CloudInit == nil {
+			cfg.CloudInit = &CloudInitConfig{}
+		}
+		cfg.CloudInit.UserData = stringOpt(req.Changes, "cloud_init_user_data")
+	}
+	if _, ok := req.Changes["cloud_init_meta_data"]; ok {
+		if cfg.CloudInit == nil {
+			cfg.CloudInit = &CloudInitConfig{}
+		}
+		cfg.CloudInit.MetaData = stringOpt(req.Changes, "cloud_init_meta_data")
+	}
+	return driver.WriteVMRecord(vmDir, configFilename, cfg)
+}
+
+func isRegularFile(path string) bool {
+	info, err := os.Stat(strings.TrimSpace(path))
+	return err == nil && !info.IsDir()
+}

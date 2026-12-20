@@ -27,8 +27,12 @@ const (
 	DefaultKind = "reims-vgpu"
 	// StambhaKind is a standalone ARM64 macOS preview runtime.
 	StambhaKind = "stambha-hosted"
+	// ReimsVMMKind is the WHP-backed Rust VMM runtime kind for Linux and future guests (D7).
+	ReimsVMMKind = "reims-vmm"
 	// DefaultRuntimeAPI is the baseline CLI/output contract version for reims-vgpu.
-	DefaultRuntimeAPI          = "1.0.0"
+	DefaultRuntimeAPI = "1.0.0"
+	// ReimsVMMRuntimeAPI is the baseline JSON-lines control plane API version for reims-vmm.
+	ReimsVMMRuntimeAPI         = "1.0.0"
 	WindowAspectLockCapability = "window-aspect-lock"
 )
 
@@ -116,6 +120,20 @@ func NewKindRegistry() *KindRegistry {
 		PluginID:          "builtin.runtime.reims-vgpu",
 	}
 	return kr
+}
+
+// ReimsVMMKindSpec returns the canonical KindSpec for the reims-vmm runtime.
+func ReimsVMMKindSpec() KindSpec {
+	return KindSpec{
+		Kind:              ReimsVMMKind,
+		Name:              i18n.LocalizedText{ZhCN: "Reims VMM 运行时", EnUS: "Reims VMM Runtime"},
+		NameZh:            "Reims VMM 运行时",
+		NameEn:            "Reims VMM Runtime",
+		RequiredFiles:     []string{"bin/reims-vmm.exe"},
+		DefaultAPIVersion: ReimsVMMRuntimeAPI,
+		ControlExecutable: "reims-vmm",
+		PluginID:          "builtin.runtime.reims-vmm",
+	}
 }
 
 func isSafeRuntimeExecutableName(name string) bool {

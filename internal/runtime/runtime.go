@@ -94,7 +94,10 @@ func specForKindWith(kr *KindRegistry, kind string) KindSpec {
 	if kr == nil {
 		kr = DefaultKindRegistry()
 	}
-	spec, _ := kr.Get(kind)
+	spec, ok := kr.Get(kind)
+	if !ok && strings.EqualFold(kind, ReimsVMMKind) {
+		return ReimsVMMKindSpec()
+	}
 	if spec.Kind == "" {
 		spec.Kind = kind
 	}

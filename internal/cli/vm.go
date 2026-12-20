@@ -18,7 +18,7 @@ import (
 
 func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: reims-go vm <list|create|import|set|start|watch-install|stop|suspend|resume|discard-suspend|delete|eject|type|resize|compact|provision|autoinstall>")
+		return fmt.Errorf("usage: reims-go vm <list|create|import|set|start|watch-install|stop|suspend|resume|discard-suspend|delete|eject|type|resize|compact|provision|autoinstall|fastnat>")
 	}
 	ctx := context.Background()
 
@@ -27,6 +27,8 @@ func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) e
 		return cmdVMMacOSProvision(ctx, cfg, loc, args[1:])
 	case "autoinstall":
 		return cmdVMAutoInstall(cfg, loc, args[1:])
+	case "fastnat":
+		return cmdVMFastNAT(ctx, cfg, args[1:])
 	case "list":
 		svc, closeService, err := openCLILifecycle(cfg)
 		if err != nil {

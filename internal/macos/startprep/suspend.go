@@ -163,6 +163,13 @@ func (p *Prep) SuspendSnapshot(ctx context.Context, d reims.VMDetail, progress f
 	if err := p.prepareSuspendArtifacts(ctx, d.Directory, target.Socket, qmp.QueryStatusAt); err != nil {
 		return info, err
 	}
+	hasFastNAT, err := qmp.HasHotpluggedFastNATAt(ctx, target.Socket)
+	if err != nil {
+		return info, fmt.Errorf("check fastnat NIC before suspend: %w", err)
+	}
+	if hasFastNAT {
+		return info, errors.New("cannot suspend VM while a hot-plugged fastnat NIC (reims_fastnat_*) is attached; detach it first")
+	}
 	checkDrives := func(drives map[string]string) error {
 		return p.Client.CheckSuspendGuestTools(d, drives["reimstools"])
 	}

@@ -9,9 +9,15 @@ licenses](https://github.com/reims-go/reims-vgpu/blob/master/packaging/windows-r
 
 The Reims-Go desktop executable also incorporates open-source Go and frontend
 libraries (including Wails, React, Radix UI, Lucide, Inter font, Go `golang.org/x`
-packages, `klauspost/compress`, and `ulikunitz/xz`) under permissive licenses
-(MIT, BSD, ISC, and SIL OFL 1.1); see `go.mod` and `frontend/package.json` for
-the complete dependency list.
+packages, `gvisor.dev/gvisor`, `klauspost/compress`, and `ulikunitz/xz`) under
+permissive licenses (Apache-2.0, MIT, BSD, ISC, and SIL OFL 1.1); see `go.mod`
+and `frontend/package.json` for the complete dependency list.
+
+### gVisor (`gvisor.dev/gvisor`)
+
+Licensed under the Apache License, Version 2.0 (the "License"); you may not use
+this file except in compliance with the License. You may obtain a copy of the
+License at <http://www.apache.org/licenses/LICENSE-2.0>.
 
 ### go-toml v2
 

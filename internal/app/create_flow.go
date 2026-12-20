@@ -136,19 +136,26 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 		}
 	}
 
-	// Pre-fetch reims-util's SHA-256 pinned boot assets (OpenCore, OcBinaryData,
-	// and OVMF) via Go's netproxy client so downloads honor Windows system root
-	// certificates, OS proxy settings, GitHub China mirror acceleration, and an
-	// idle-read timeout instead of falling back to reims-util's webpki-roots.
-	if installer.ShouldPrefetchBootAssets(active.Manifest.UtilCommit, active.Manifest.UtilVersion) {
+	// The built-in OpenCore assets plugin pre-fetches reims-util's SHA-256
+	// pinned boot assets (OpenCore, OcBinaryData, and OVMF) via Go's netproxy
+	// client so downloads honor Windows system root certificates, OS proxy
+	// settings, GitHub China mirror acceleration, and an idle-read timeout
+	// instead of falling back to reims-util's webpki-roots. Every step,
+	// including each mirror retry, is logged. With the plugin disabled nothing is
+	// fetched here, and reims-util downloads the packages itself during create.
+	if svc, ok := a.openCoreAssetsService(); ok {
 		lastStep := ""
-		perr := installer.EnsureCachedAssets(ctx, cfgCopy.XDGCacheDir(), installer.PinnedBootAssets, nil, func(u installer.Update) {
-			if u.Kind == installer.KindStep && u.Message != "" && u.Message != lastStep {
-				lastStep = u.Message
-				a.emitVMLog(opts.Name, opts.Name+": "+u.Message)
-			}
-			a.tasks.mgr.update(taskID, u)
-		})
+		perr := svc.Prepare(ctx, cfgCopy, active.Manifest.UtilCommit, active.Manifest.UtilVersion,
+			func(ctx context.Context, hosts string) bool {
+				return a.allowOcMirrorFallback(ctx, cfgCopy.GitHubMirrorEnabled, hosts)
+			},
+			func(u installer.Update) {
+				if u.Kind == installer.KindStep && u.Message != "" && u.Message != lastStep {
+					lastStep = u.Message
+					a.emitVMLog(opts.Name, opts.Name+": "+u.Message)
+				}
+				a.tasks.mgr.update(taskID, u)
+			})
 		if perr != nil {
 			if errors.Is(perr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 				finishTask(context.Canceled)
@@ -161,6 +168,7 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 				return ctxErr
 			}
 			a.emitVMLog(opts.Name, "Pre-fetch boot assets skipped (reims-ctl will retry): "+perr.Error())
+			a.emitVMLog(opts.Name, "If GitHub is unreachable, import the OpenCore packages in Settings and retry.")
 		}
 	}
 

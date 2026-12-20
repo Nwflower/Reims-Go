@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>OpenCore 资源包</title>
+<style>
+  /* Plain defaults, overridden from the host's theme tokens at runtime. The
+     tokens arrive by message, not as CSS variables, so nothing here may refer
+     to a variable it also defines. */
+  :root {
+    --bg: #16161a;
+    --panel: #1d1d22;
+    --text: #f5f5f7;
+    --muted: #a1a1aa;
+    --border: #33333a;
+    --accent: #5b8cff;
+    --ok: #34d399;
+    --warn: #fbbf24;
+    --err: #f87171;
+    --font: "Segoe UI", system-ui, sans-serif;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: var(--bg); color: var(--text); font-family: var(--font); font-size: 13px;
+    padding: 14px; display: flex; flex-direction: column; gap: 10px;
+  }
+  h2 { margin: 0; font-size: 14px; font-weight: 600; }
+  .muted { color: var(--muted); }
+  .mono { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 12px; }
+  .rowline { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .card { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+  .pkg { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); flex: 0 0 auto; }
+  .dot.ok { background: var(--ok); }
+  .pkgname { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sha { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  button {
+    font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--border);
+    border-radius: 8px; padding: 6px 12px; cursor: pointer; min-height: 30px;
+  }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .55; cursor: default; }
+  label.check { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+  .notice { border-radius: 8px; padding: 8px 10px; border: 1px solid var(--border); display: none; }
+  .notice.show { display: block; }
+  .notice.ok { border-color: var(--ok); color: var(--ok); }
+  .notice.err { border-color: var(--err); color: var(--err); }
+  .status { color: var(--muted); min-height: 18px; }
+  .footer { margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .dir { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+</style>
+</head>
+<body>
+  <div class="rowline">
+    <h2 id="title">OpenCore 资源包</h2>
+    <span id="badge" class="muted">—</span>
+  </div>
+
+  <div class="card">
+    <div id="packages"></div>
+    <div id="status" class="status">读取中…</div>
+  </div>
+
+  <div class="actions">
+    <button id="refresh">刷新</button>
+    <button id="prepare" class="primary">下载资源包</button>
+    <button id="import">导入本地包</button>
+    <label class="check"><input type="checkbox" id="mirror" checked /> 直连失败时经镜像站重试</label>
+  </div>
+
+  <div id="notice" class="notice"></div>
+
+  <div class="footer">
+    <span class="dir mono" id="cachedir" title=""></span>
+    <button id="copy">复制目录</button>
+  </div>
+
+<script>
+(() => {
+  const pending = new Map()
+  let seq = 0
+  let locale = 'zh-CN'
+  let pollTimer = null
+
+  const text = {
+    'zh-CN': {
+      title: 'OpenCore 资源包',
+      ready: '已就绪，创建虚拟机时不再访问 GitHub',
+      missing: '缺少 {n} 个资源包',
+      present: '已就绪',
+      absent: '缺失',
+      refresh: '刷新',
+      prepare: '下载资源包',
+      importing: '导入中…',
+      importingHint: '请选择 OpenCore 1.0.8 发布包或 OcBinaryData 资源包',
+      imported: '已导入 {name}',
+      canceled: '已取消',
+      mirror: '直连失败时经镜像站重试',
+      copy: '复制目录',
+      copied: '已复制',
+      loadFailed: '读取状态失败：{error}',
+      downloading: '下载中…',
+      busy: '已有任务在进行',
+    },
+    'en-US': {
+      title: 'OpenCore Assets',
+      ready: 'Ready; creating a VM no longer contacts GitHub',
+      missing: '{n} package(s) missing',
+      present: 'Ready',
+      absent: 'Missing',
+      refresh: 'Refresh',
+      prepare: 'Download packages',
+      importing: 'Importing…',
+      importingHint: 'Pick the OpenCore 1.0.8 release or the OcBinaryData package',
+      imported: 'Imported {name}',
+      canceled: 'Canceled',
+      mirror: 'Retry through a mirror when GitHub is unreachable',
+      copy: 'Copy folder',
+      copied: 'Copied',
+      loadFailed: 'Could not read the status: {error}',
+      downloading: 'Downloading…',
+      busy: 'A task is already running',
+    },
+  }
+
+  const t = (key, vars) => {
+    const table = text[locale] || text['en-US']
+    let out = table[key] ?? text['en-US'][key] ?? key
+    for (const [k, v] of Object.entries(vars || {})) out = out.split('{' + k + '}').join(String(v))
+    return out
+  }
+
+  const el = (id) => document.getElementById(id)
+
+  const rpc = (method, params) => new Promise((resolve, reject) => {
+    const id = String(++seq)
+    pending.set(id, { resolve, reject })
+    parent.postMessage({ type: 'reims:rpc', id, method, params: params || {} }, '*')
+  })
+
+  // The host sends its palette as message data rather than CSS variables, so the
+  // page maps the tokens onto its own variables; without them it keeps the dark
+  // defaults above (a light host theme would otherwise leave black text on a
+  // dark background).
+  const applyTheme = (tokens, appearance) => {
+    if (!tokens) return
+    const root = document.documentElement
+    const map = {
+      '--surface-0': '--bg',
+      '--surface-1': '--panel',
+      '--text': '--text',
+      '--text-2': '--muted',
+      '--border': '--border',
+      '--accent': '--accent',
+    }
+    for (const [token, name] of Object.entries(map)) {
+      const value = tokens[token]
+      if (typeof value === 'string' && value) root.style.setProperty(name, value)
+    }
+    if (appearance === 'light' || appearance === 'dark') root.style.colorScheme = appearance
+  }
+
+  window.addEventListener('message', (event) => {
+    const msg = event.data
+    if (!msg || typeof msg !== 'object') return
+    if (msg.type === 'reims:rpc-result' && typeof msg.id === 'string') {
+      const entry = pending.get(msg.id)
+      if (!entry) return
+      pending.delete(msg.id)
+      if (msg.ok) entry.resolve(msg.result)
+      else entry.reject(new Error(msg.error || 'RPC failed'))
+      return
+    }
+    if (msg.type === 'reims:theme') {
+      applyTheme(msg.tokens, msg.appearance)
+    }
+    if (msg.type === 'reims:event' && msg.event === 'theme.changed' && msg.data) {
+      applyTheme(msg.data.tokens, msg.data.appearance)
+    }
+    if (msg.type === 'reims:i18n' || msg.type === 'reims:theme') {
+      if (msg.locale) {
+        locale = String(msg.locale)
+        document.documentElement.lang = locale
+        applyStaticText()
+      }
+      if (msg.dir) document.documentElement.dir = msg.dir
+    }
+    if (msg.type === 'reims:event' && msg.event === 'locale.changed' && msg.data && msg.data.locale) {
+      locale = String(msg.data.locale)
+      applyStaticText()
+    }
+  })
+
+  const applyStaticText = () => {
+    el('title').textContent = t('title')
+    el('refresh').textContent = t('refresh')
+    el('prepare').textContent = t('prepare')
+    el('import').textContent = t('import')
+    el('copy').textContent = t('copy')
+    document.querySelector('label.check').lastChild.textContent = ' ' + t('mirror')
+  }
+
+  const notice = (message, kind) => {
+    const node = el('notice')
+    node.textContent = message || ''
+    node.className = 'notice' + (message ? ' show ' : ' ') + (kind || '')
+  }
+
+  const render = (status) => {
+    if (!status) return
+    const badge = el('badge')
+    badge.textContent = status.ready ? t('present') : t('missing', { n: (status.missing || []).length })
+    badge.style.color = status.ready ? 'var(--ok)' : 'var(--warn)'
+
+    const list = el('packages')
+    list.innerHTML = ''
+    for (const pkg of status.packages || []) {
+      const row = document.createElement('div')
+      row.className = 'pkg'
+      const dot = document.createElement('span')
+      dot.className = 'dot' + (pkg.present ? ' ok' : '')
+      const name = document.createElement('span')
+      name.className = 'pkgname'
+      name.textContent = pkg.name
+      name.title = pkg.name
+      const state = document.createElement('span')
+      state.className = 'sha'
+      state.textContent = pkg.present ? t('present') : t('absent')
+      row.append(dot, name, state)
+      list.append(row)
+    }
+
+    el('status').textContent = status.busy
+      ? (status.message || t('downloading'))
+      : (status.ready ? t('ready') : t('missing', { n: (status.missing || []).length }))
+    el('prepare').disabled = Boolean(status.busy)
+    el('import').disabled = Boolean(status.busy)
+    if (status.last_error) notice(status.last_error, 'err')
+    const dir = el('cachedir')
+    dir.textContent = status.cache_dir || ''
+    dir.title = status.cache_dir || ''
+  }
+
+  const load = async (silent) => {
+    try {
+      const status = await rpc('command.invoke', { command: 'status', args: {} })
+      render(status)
+      if (status && status.busy) startPolling()
+      else stopPolling()
+      if (!silent && !status.last_error) notice('', '')
+    } catch (err) {
+      notice(t('loadFailed', { error: err.message || String(err) }), 'err')
+    }
+  }
+
+  const startPolling = () => {
+    if (pollTimer) return
+    pollTimer = setInterval(() => { void load(true) }, 1000)
+  }
+
+  const stopPolling = () => {
+    if (!pollTimer) return
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+
+  el('refresh').addEventListener('click', () => { notice('', ''); void load(false) })
+
+  el('prepare').addEventListener('click', async () => {
+    notice('', '')
+    el('prepare').disabled = true
+    try {
+      const status = await rpc('command.invoke', {
+        command: 'prepare',
+        args: { allow_mirror: el('mirror').checked },
+      })
+      render(status)
+      startPolling()
+    } catch (err) {
+      notice(err.message || String(err), 'err')
+      el('prepare').disabled = false
+    }
+  })
+
+  el('import').addEventListener('click', async () => {
+    notice(t('importingHint'), '')
+    el('import').disabled = true
+    try {
+      const res = await rpc('command.invoke', { command: 'import', args: {} })
+      if (res && res.canceled) notice(t('canceled'), '')
+      else if (res && res.imported) {
+        notice(t('imported', { name: res.imported }), 'ok')
+        if (res.status) render(res.status)
+      }
+    } catch (err) {
+      notice(err.message || String(err), 'err')
+    } finally {
+      el('import').disabled = false
+    }
+  })
+
+  el('copy').addEventListener('click', async () => {
+    const dir = el('cachedir').textContent
+    if (!dir) return
+    try {
+      await rpc('ui.copy', { text: dir })
+      notice(t('copied'), 'ok')
+    } catch (err) {
+      notice(err.message || String(err), 'err')
+    }
+  })
+
+  applyStaticText()
+  void load(false)
+})()
+</script>
+</body>
+</html>

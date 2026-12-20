@@ -1,0 +1,7 @@
+{
+  "group": "new",
+  "order": 0,
+  "authors": ["fvs98nzrzc-gif"],
+  "zh": "新增内置「OpenCore 资源准备」插件，在创建 macOS 虚拟机前缓存 reims-util 需要的 OpenCore 1.0.8 发布包与 OcBinaryData，直连 GitHub 失败时可经确认改用镜像站重试或导入本地资源包，全部按固定 SHA-256 校验，可在插件页启停，并附带一个功能相同、可导入的 L3 插件包 opencore.assets。",
+  "en": "Add the built-in OpenCore Assets plugin, which caches the OpenCore 1.0.8 release and OcBinaryData packages that reims-util needs before a macOS VM is created, retrying through GitHub mirrors after confirmation or importing local packages when GitHub is unreachable, always verified against the pinned SHA-256, and toggleable on the Plugins page; a matching importable L3 plugin package, opencore.assets, is included as well."
+}

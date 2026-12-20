@@ -320,3 +320,129 @@ func fileMatchesSHA256(path, want string) (bool, error) {
 	}
 	return strings.EqualFold(hex.EncodeToString(h.Sum(nil)), want), nil
 }
+
+// ImportCachedAsset verifies that srcPath already is the pinned asset and copies
+// it into the cache slot EnsureCachedAsset downloads into, so a create can
+// proceed on a network that cannot reach GitHub when the user has the resource
+// package at hand. The pinned digest is required because reims-util validates
+// the cached file against it and would otherwise download it again.
+func ImportCachedAsset(xdgCacheDir string, asset PinnedAsset, srcPath string) error {
+	cacheRoot := strings.TrimSpace(xdgCacheDir)
+	if cacheRoot == "" {
+		return fmt.Errorf("the data directory cache is required to import %s", asset.Name)
+	}
+	srcPath = strings.TrimSpace(srcPath)
+	if srcPath == "" {
+		return fmt.Errorf("no file was selected to import %s", asset.Name)
+	}
+	got, err := hashRegularFile(srcPath)
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(got, asset.SHA256) {
+		return fmt.Errorf("%s is not the expected %s: SHA-256 is %s, want %s", filepath.Base(srcPath), asset.Name, got, asset.SHA256)
+	}
+
+	cacheDir := filepath.Join(cacheRoot, "reims-util")
+	dest := filepath.Join(cacheDir, asset.Name)
+	if ok, _ := fileMatchesSHA256(dest, asset.SHA256); ok {
+		return nil
+	}
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		return err
+	}
+	src, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	out, err := os.CreateTemp(cacheDir, asset.Name+".*.part")
+	if err != nil {
+		return err
+	}
+	part := out.Name()
+	if _, err := io.Copy(out, src); err != nil {
+		out.Close()
+		_ = os.Remove(part)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(part)
+		return err
+	}
+	for delay := 5 * time.Millisecond; ; delay *= 2 {
+		err := os.Rename(part, dest)
+		if err == nil {
+			return nil
+		}
+		if ok, _ := fileMatchesSHA256(dest, asset.SHA256); ok {
+			_ = os.Remove(part)
+			return nil
+		}
+		if runtime.GOOS != "windows" || !errors.Is(err, os.ErrPermission) || delay > 80*time.Millisecond {
+			_ = os.Remove(part)
+			return err
+		}
+		time.Sleep(delay)
+	}
+}
+
+// ImportPinnedAsset stores srcPath under the pinned asset whose SHA-256 it
+// matches and reports which asset it was, so the caller can tell the user what
+// is now cached.
+func ImportPinnedAsset(xdgCacheDir, srcPath string, assets []PinnedAsset) (PinnedAsset, error) {
+	got, err := hashRegularFile(strings.TrimSpace(srcPath))
+	if err != nil {
+		return PinnedAsset{}, err
+	}
+	names := make([]string, 0, len(assets))
+	for _, asset := range assets {
+		names = append(names, asset.Name)
+		if !strings.EqualFold(got, asset.SHA256) {
+			continue
+		}
+		if err := ImportCachedAsset(xdgCacheDir, asset, srcPath); err != nil {
+			return PinnedAsset{}, err
+		}
+		return asset, nil
+	}
+	return PinnedAsset{}, fmt.Errorf("%s is not one of the pinned OpenCore packages (%s)", filepath.Base(srcPath), strings.Join(names, ", "))
+}
+
+// MissingCachedAssets names the assets whose cache file is absent or does not
+// match the pinned SHA-256, so a caller can report what still has to be imported
+// or downloaded before a create can work offline.
+func MissingCachedAssets(xdgCacheDir string, assets []PinnedAsset) []string {
+	cacheRoot := strings.TrimSpace(xdgCacheDir)
+	var missing []string
+	for _, asset := range assets {
+		if cacheRoot != "" {
+			if ok, _ := fileMatchesSHA256(filepath.Join(cacheRoot, "reims-util", asset.Name), asset.SHA256); ok {
+				continue
+			}
+		}
+		missing = append(missing, asset.Name)
+	}
+	return missing
+}
+
+// hashRegularFile returns the SHA-256 of a nonempty regular file.
+func hashRegularFile(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() || info.Size() == 0 {
+		return "", fmt.Errorf("%s is not a nonempty file", path)
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}

@@ -370,3 +370,9 @@ export function ValidateCreate(arg1:reims.CreateOpts):Promise<Array<reims.Valida
 export function ValidateSet(arg1:reims.SetOpts):Promise<Array<reims.ValidationIssue>>;
 
 export function WriteSSHConfig(arg1:string,arg2:string,arg3:string):Promise<string>;
+
+export function ImportOpenCoreResource(arg1:string):Promise<string>;
+
+export function MissingOpenCoreAssets():Promise<Array<string>>;
+
+export function OpenCoreAssetsEnabled():Promise<boolean>;

@@ -1268,6 +1268,12 @@
     ]
   },
   "confirm.mirror.allow": "Allow download",
+  "confirm.githubMirror.title": "GitHub connection failed",
+  "confirm.githubMirror.message": {
+    "message": "OpenCore resources could not be downloaded from GitHub. Retry through the mirrors {hosts} in order; files are still verified by SHA-256",
+    "$params": ["hosts"]
+  },
+  "confirm.githubMirror.allow": "Use mirror",
   "agent.session.banner": {
     "message": "AI controlling · {plugin}",
     "$params": [

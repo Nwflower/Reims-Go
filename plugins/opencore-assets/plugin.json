@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "id": "opencore.assets",
+  "version": "1.0.3",
+  "name": {
+    "zh-CN": "OpenCore 资源包",
+    "en-US": "OpenCore Assets"
+  },
+  "description": {
+    "zh-CN": "为 reims-util 准备 OpenCore 发布包与 OcBinaryData：可直接下载（经镜像站重试）或导入本地资源包，全部按钉死的 SHA-256 校验",
+    "en-US": "Prepares the OpenCore release and OcBinaryData that reims-util needs: download them (retrying through mirrors) or import local packages, always verified against the pinned SHA-256"
+  },
+  "publisher": "Reims-Go",
+  "license": "Apache-2.0",
+  "platforms": ["windows-x64"],
+  "engines": {
+    "pluginApi": ">=1.3.0 <2.0.0",
+    "uiApi": ">=2.2.0 <3.0.0",
+    "bridgeApi": ">=1.0.0 <2.0.0",
+    "reims-go": ">=0.2.16"
+  },
+  "entry": {
+    "sidecar": "bin/opencore-assets.exe",
+    "panelDir": "view"
+  },
+  "permissions": ["ui:slot"],
+  "activation": ["command"],
+  "contributes": {
+    "commands": [
+      {
+        "id": "status",
+        "title": { "zh-CN": "查询资源状态", "en-US": "Query asset status" }
+      },
+      {
+        "id": "prepare",
+        "title": { "zh-CN": "下载资源包", "en-US": "Download packages" }
+      },
+      {
+        "id": "import",
+        "title": { "zh-CN": "导入本地资源包", "en-US": "Import a local package" }
+      }
+    ],
+    "views": [
+      {
+        "id": "opencore-assets",
+        "title": { "zh-CN": "OpenCore 资源包", "en-US": "OpenCore Assets" },
+        "location": "settings",
+        "entry": "index.html",
+        "order": 40,
+        "minWidth": 520
+      }
+    ]
+  }
+}

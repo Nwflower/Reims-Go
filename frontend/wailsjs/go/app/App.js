@@ -713,3 +713,15 @@ export function ValidateSet(arg1) {
 export function WriteSSHConfig(arg1, arg2, arg3) {
   return window['go']['app']['App']['WriteSSHConfig'](arg1, arg2, arg3);
 }
+
+export function ImportOpenCoreResource(arg1) {
+  return window['go']['app']['App']['ImportOpenCoreResource'](arg1);
+}
+
+export function MissingOpenCoreAssets() {
+  return window['go']['app']['App']['MissingOpenCoreAssets']();
+}
+
+export function OpenCoreAssetsEnabled() {
+  return window['go']['app']['App']['OpenCoreAssetsEnabled']();
+}

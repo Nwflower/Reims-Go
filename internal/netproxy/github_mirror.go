@@ -32,6 +32,48 @@ type GitHubMirrorConfig struct {
 	URL     string `json:"url"`
 }
 
+// GitHubMirrorPresets lists the mirror endpoints a failed direct GitHub
+// download falls back to, in order. The first entry is the preset the Settings
+// page selects by default.
+var GitHubMirrorPresets = []string{
+	DefaultGitHubMirrorURL,
+	"https://ghfast.top",
+	"https://gh-proxy.com",
+}
+
+// FallbackGitHubURLs rewrites a GitHub file URL through the mirrors that should
+// be tried after a direct download fails: the configured mirror first when one
+// is set, then GitHubMirrorPresets. Downloads keep their own SHA-256
+// verification, so a mirror only ever supplies bytes that must match the pinned
+// digest. Non-GitHub or non-file URLs yield nil.
+func FallbackGitHubURLs(rawURL string) []string {
+	raw := strings.TrimSpace(rawURL)
+	if raw == "" {
+		return nil
+	}
+	bases := make([]string, 0, len(GitHubMirrorPresets)+1)
+	if active := strings.TrimSpace(GetGitHubMirrorConfig().URL); active != "" {
+		bases = append(bases, active)
+	}
+	bases = append(bases, GitHubMirrorPresets...)
+
+	seen := map[string]bool{raw: true}
+	var out []string
+	for _, base := range bases {
+		cfg, err := GitHubMirrorConfig{Enabled: true, URL: base}.Normalize()
+		if err != nil {
+			continue
+		}
+		rewritten := RewriteGitHubURLWith(cfg, raw)
+		if rewritten == raw || seen[rewritten] {
+			continue
+		}
+		seen[rewritten] = true
+		out = append(out, rewritten)
+	}
+	return out
+}
+
 // GitHubMirrorTestResult reports latency and status from TestGitHubMirror.
 type GitHubMirrorTestResult struct {
 	Host       string `json:"host"`

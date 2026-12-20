@@ -1268,6 +1268,12 @@
     ]
   },
   "confirm.mirror.allow": "允许下载",
+  "confirm.githubMirror.title": "GitHub 连接失败",
+  "confirm.githubMirror.message": {
+    "message": "无法从 GitHub 下载 OpenCore 所需资源。依次改用镜像站 {hosts} 重试，文件仍按 SHA-256 校验",
+    "$params": ["hosts"]
+  },
+  "confirm.githubMirror.allow": "改用镜像站",
   "agent.session.banner": {
     "message": "AI 正在操作 · {plugin}",
     "$params": [

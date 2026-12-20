@@ -31,6 +31,7 @@ var renameOwners = map[string]bool{
 	"internal/selfupdate/selfupdate.go":               true, // running executable
 	"pkg/atomicfile/retry_other.go":                   true, // atomicfile replacement implementation (D5)
 	"pkg/atomicfile/retry_windows.go":                 true, // atomicfile replacement implementation (D5)
+	"plugins/opencore-assets/sidecar/main.go":         true, // plugin download and import placement, outside the host's atomicfile
 }
 
 func TestSmallFilesAreReplacedThroughAtomicfile(t *testing.T) {

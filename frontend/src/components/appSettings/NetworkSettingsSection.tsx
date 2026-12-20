@@ -363,6 +363,41 @@ export const NetworkSettingsSection: React.FC<Props> = ({
     : (isPresetGitHubMirrorURL(mirrorUrl) ? mirrorUrl : CUSTOM_GITHUB_MIRROR_VALUE)
   const showMirrorExtra = mirrorCustom || Boolean(mirrorValidationErr) || mirrorSavedHint || mirrorTestResult !== null
 
+  const [opencoreImporting, setOpencoreImporting] = useState(false)
+  const [opencoreMissing, setOpencoreMissing] = useState<string[] | null>(null)
+  const [opencoreEnabled, setOpencoreEnabled] = useState(false)
+  const [opencoreNotice, setOpencoreNotice] = useState('')
+  useEffect(() => {
+    let live = true
+    // The built-in OpenCore assets plugin owns this entry: with it disabled the
+    // row is hidden and nothing prepares packages before a VM is created.
+    Promise.all([api.OpenCoreAssetsEnabled(), api.MissingOpenCoreAssets()])
+      .then(([enabled, list]) => {
+        if (!live) return
+        setOpencoreEnabled(Boolean(enabled))
+        setOpencoreMissing(list ?? [])
+      })
+      .catch(() => { if (live) setOpencoreMissing(null) })
+    return () => { live = false }
+  }, [config.data_root])
+  const importOpenCoreResource = async () => {
+    setOpencoreNotice('')
+    try {
+      const picked = await api.PickFile(tr('opencoreResourcePickTitle'), '*.zip')
+      if (!picked) return
+      setOpencoreImporting(true)
+      const imported = await api.ImportOpenCoreResource(picked)
+      const list = await api.MissingOpenCoreAssets()
+      setOpencoreMissing(list ?? [])
+      setOpencoreNotice(tr('opencoreResourceImported', { name: imported }))
+      onRefresh()
+    } catch (e) {
+      onError(tr('opencoreResourceImportFailed'), e)
+    } finally {
+      setOpencoreImporting(false)
+    }
+  }
+
   return (
     <section className="section">
       <div className="section-title">{tr('catNetwork')}</div>
@@ -597,6 +632,27 @@ export const NetworkSettingsSection: React.FC<Props> = ({
                 )}
               </div>
             )}
+          </div>
+        )}
+        {opencoreEnabled && (
+          <div className="row">
+            <div className="row-main">
+              <div className="row-title">{tr('opencoreResourceTitle')}</div>
+              <div className="row-sub">
+                {opencoreNotice
+                  ? opencoreNotice
+                  : opencoreMissing === null
+                    ? tr('opencoreResourceSub')
+                    : opencoreMissing.length === 0
+                      ? tr('opencoreResourceReady')
+                      : tr('opencoreResourceMissing', { names: opencoreMissing.join(', ') })}
+              </div>
+            </div>
+            <div className="row-right">
+              <Button busy={opencoreImporting} onClick={() => void importOpenCoreResource()}>
+                {tr('opencoreResourceImport')}
+              </Button>
+            </div>
           </div>
         )}
       </div>

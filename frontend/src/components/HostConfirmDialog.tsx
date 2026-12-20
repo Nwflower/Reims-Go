@@ -41,6 +41,8 @@ export const HostConfirmDialog: React.FC<Props> = ({ locale, request, onResolve 
   )
 
   const sourceDetail = [request.publisher, request.trust].filter(Boolean).join(' · ')
+  // Host-owned prompts have no requesting plugin, so they omit the source line.
+  const hostOwned = request.kind === 'host_github_mirror'
   const allowLabel = request.confirm_label || t(locale, 'confirmAllow')
   const denyLabel = request.cancel_label || t(locale, 'confirmDeny')
 
@@ -64,10 +66,12 @@ export const HostConfirmDialog: React.FC<Props> = ({ locale, request, onResolve 
           <div className="dialog-body">
             <Alert.Title className="dialog-title">{request.title}</Alert.Title>
             <div className="stack-2" style={{ marginTop: 'var(--sp-2)', fontSize: 'var(--fs-13)' }}>
-              <div className="muted">
-                {t(locale, 'elevateSource', { name: request.plugin_name || request.plugin_id })}
-                {sourceDetail ? ` (${sourceDetail})` : ''}
-              </div>
+              {!hostOwned && (
+                <div className="muted">
+                  {t(locale, 'elevateSource', { name: request.plugin_name || request.plugin_id })}
+                  {sourceDetail ? ` (${sourceDetail})` : ''}
+                </div>
+              )}
               <Alert.Description className="dialog-desc" style={{ marginTop: 0 }}>{request.message}</Alert.Description>
               {request.kind === 'protected_phase' && (
                 <div className="muted">{t(locale, 'confirmPhaseScope')}</div>

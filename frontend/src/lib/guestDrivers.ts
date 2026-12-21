@@ -1,4 +1,4 @@
-import type { DriverSummary, InstallerKind, SettingProperty } from '../types'
+import type { CreatePlan, Distribution, DriverSummary, InstallerKind, SettingProperty } from '../types'
 import { driverRunnerReady, isMacOSDriver, STAMBHA_DRIVER_ID, STAMBHA_RUNTIME_KIND } from './endpoints'
 import { hostCapabilities, type HostPlatform } from './hostCapabilities'
 
@@ -70,4 +70,36 @@ export function filePickerPattern(driver: DriverSummary, prop: SettingProperty):
 /** Reports whether a trusted built-in driver property supports a native image file picker. */
 export function hasGuestImagePicker(driver: DriverSummary, prop: SettingProperty): boolean {
   return filePickerPattern(driver, prop) !== undefined
+}
+
+/** Filters official distributions by a driver's supported boot/source modes. */
+export function filterDistributionsForModes(
+  list: Distribution[],
+  supportedModes?: string[],
+): Distribution[] {
+  const usable = list.filter((d) => (d.supported_boot_modes?.length ?? 0) > 0)
+  if (!supportedModes || supportedModes.length === 0) return usable
+  const allowed = new Set(supportedModes.map((m) => m.trim().toLowerCase()))
+  const matched = usable.filter((d) =>
+    d.supported_boot_modes.some((mode) => allowed.has(mode.trim().toLowerCase())),
+  )
+  return matched.length > 0 ? matched : usable
+}
+
+/** Merges CreatePlan default options into untouched driver form fields. */
+export function mergeDriverPlanOptions(
+  current: Record<string, unknown>,
+  plan?: Pick<CreatePlan, 'options'> | null,
+): Record<string, unknown> {
+  const planOpts = plan?.options
+  if (!planOpts || typeof planOpts !== 'object') return current
+  let changed = false
+  const next = { ...current }
+  for (const [key, value] of Object.entries(planOpts)) {
+    if (next[key] === undefined || next[key] === '') {
+      next[key] = value
+      changed = true
+    }
+  }
+  return changed ? next : current
 }

@@ -117,7 +117,7 @@ func startSidecar(t *testing.T, sc SidecarConfig) *sidecarHost {
 	}
 	if err := h.call(ctx, "plugin/initialize", map[string]any{
 		"pluginId": sc.PluginID, "pluginApi": "1.2.0", "uiApi": "2.1.0", "bridgeApi": "1.0.0",
-		"features": []string{"driver.snapshot", "driver.clone", "driver.disk", "driver.logs", "driver.phase", "driver.hosted", "driver.console", "host.vm.spawn.ref", "host.vm.reportState"},
+		"features": []string{"driver.snapshot", "driver.clone", "driver.disk", "driver.logs", "driver.phase", "driver.hosted", "driver.createPlan", "driver.console", "host.vm.spawn.ref", "host.vm.reportState"},
 		"dataDir":  t.TempDir(),
 	}, &init); err != nil {
 		t.Fatalf("sidecar handshake: %v", err)

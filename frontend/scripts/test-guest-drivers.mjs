@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadTestModule } from './load-test-module.mjs'
 
-const { defaultGuestDriver, eligibleGuestDrivers, filePickerPattern, hasGuestImagePicker, hasRestoreImagePicker, needsRuntimeSetup, restoreImageField } = await loadTestModule(`export * from './lib/guestDrivers'`)
+const { defaultGuestDriver, eligibleGuestDrivers, filePickerPattern, filterDistributionsForModes, hasGuestImagePicker, hasRestoreImagePicker, mergeDriverPlanOptions, needsRuntimeSetup, restoreImageField } = await loadTestModule(`export * from './lib/guestDrivers'`)
 
 const mac = { os: 'darwin', arch: 'arm64' }
 const win = { os: 'windows', arch: 'amd64' }
@@ -82,4 +82,35 @@ test('built-in Linux and WSL drivers support validated guest image file patterns
   assert.equal(filePickerPattern(wsl, { type: 'string', 'x-filePattern': '*.exe' }), undefined)
   assert.equal(filePickerPattern(wsl, { type: 'integer', 'x-filePattern': '*.iso' }), undefined)
   assert.equal(filePickerPattern(wsl, { type: 'string', 'x-filePattern': '' }), undefined)
+})
+
+test('filterDistributionsForModes matches boot modes and falls back safely', () => {
+  const catalog = [
+    { id: 'debian-13', name: 'Debian 13', supported_boot_modes: ['linux-direct', 'cloud-image'] },
+    { id: 'ubuntu-24.04', name: 'Ubuntu 24.04', supported_boot_modes: ['wsl-rootfs', 'linux-direct', 'cloud-image'] },
+    { id: 'alpine', name: 'Alpine', supported_boot_modes: ['wsl-rootfs'] },
+    { id: 'empty', name: 'Empty', supported_boot_modes: [] },
+  ]
+  assert.deepEqual(
+    filterDistributionsForModes(catalog, ['wsl-rootfs']).map((d) => d.id),
+    ['ubuntu-24.04', 'alpine'],
+  )
+  assert.deepEqual(
+    filterDistributionsForModes(catalog, ['linux-direct']).map((d) => d.id),
+    ['debian-13', 'ubuntu-24.04'],
+  )
+  assert.deepEqual(
+    filterDistributionsForModes(catalog, []).map((d) => d.id),
+    ['debian-13', 'ubuntu-24.04', 'alpine'],
+  )
+})
+
+test('mergeDriverPlanOptions fills missing defaults without clobbering user edits', () => {
+  const merged = mergeDriverPlanOptions(
+    { distro: 'debian-13', cpus: 4 },
+    { options: { distro: 'ubuntu', cpus: 2, memory_mib: 2048, net_enabled: true } },
+  )
+  assert.deepEqual(merged, { distro: 'debian-13', cpus: 4, memory_mib: 2048, net_enabled: true })
+  const unchanged = mergeDriverPlanOptions(merged, { options: { cpus: 2, memory_mib: 1024 } })
+  assert.equal(unchanged, merged)
 })

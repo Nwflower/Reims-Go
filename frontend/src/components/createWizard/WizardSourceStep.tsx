@@ -3,7 +3,7 @@ import { I18nKey, locText, parseAppError, t } from '../../i18n'
 import { STAMBHA_DRIVER_ID } from '../../lib/endpoints'
 import { filePickerPattern, hasGuestImagePicker } from '../../lib/guestDrivers'
 import { ActiveInstallerMatch, taskInstallerPhase } from '../../lib/tasks'
-import type { CreateOpts, DriverSummary, HostReport, Locale, Release, Task } from '../../types'
+import type { CreateOpts, Distribution, DriverSummary, HostReport, Locale, Release, Task } from '../../types'
 import { Button } from '../../ui/controls'
 import { PopupSelect, Segmented, SetGroup, SetRow } from '../../ui/settings'
 import { api } from '../../wails'
@@ -32,6 +32,8 @@ interface Props {
   armImageTask?: Task
   armMode?: 'ipsw' | 'manual'
   hiddenFields: string[]
+  distributions?: Distribution[]
+  driverReadinessWarn?: string
   onArmMode: (mode: 'ipsw' | 'manual') => void
   isCached: (v: string) => boolean
   activeRelease: (v: string) => ActiveInstallerMatch | null
@@ -65,6 +67,8 @@ export const WizardSourceStep: React.FC<Props> = ({
   armImageTask,
   armMode,
   hiddenFields,
+  distributions = [],
+  driverReadinessWarn = '',
   onArmMode,
   isCached,
   activeRelease,
@@ -105,6 +109,9 @@ export const WizardSourceStep: React.FC<Props> = ({
         <div className="notice notice-error" role="alert">{tr('wizardNoDriver')}</div>
       ) : !legacyDriver ? (
         <div className="stack-3">
+          {driverReadinessWarn && (
+            <div className="notice notice-warn" role="status">{driverReadinessWarn}</div>
+          )}
           {restoreField && (
             <RestoreImageSource
               key={activeDriver.id}
@@ -139,6 +146,24 @@ export const WizardSourceStep: React.FC<Props> = ({
                   { value: 'ipsw', label: tr('armInstallModeIPSW'), disabled: driverCreating },
                   { value: 'manual', label: tr('armInstallModeManual'), disabled: driverCreating },
                 ]} />}
+              />
+            )}
+            {distributions.length > 0 && activeDriver.create_schema?.properties?.distro && (
+              <SetRow
+                title={locText(activeDriver.create_schema.properties.distro.title, locale, 'Distribution')}
+                disabled={driverCreating}
+                control={
+                  <PopupSelect
+                    label={locText(activeDriver.create_schema.properties.distro.title, locale, 'Distribution')}
+                    value={String(driverOpts.distro ?? distributions[0].id)}
+                    options={distributions.map((dist) => ({
+                      value: dist.id,
+                      label: dist.name,
+                      detail: dist.supported_boot_modes.join(' · '),
+                    }))}
+                    onChange={(distro) => onDriverOpts({ ...driverOpts, distro })}
+                  />
+                }
               />
             )}
           </SetGroup>
@@ -184,7 +209,10 @@ export const WizardSourceStep: React.FC<Props> = ({
                 schema={activeDriver.create_schema}
                 values={driverOpts}
                 disabled={driverCreating}
-                hideFields={restoreField ? [restoreField] : hiddenFields}
+                hideFields={[
+                  ...(restoreField ? [restoreField] : hiddenFields),
+                  ...(distributions.length > 0 && activeDriver.create_schema?.properties?.distro ? ['distro'] : []),
+                ]}
                 onChange={onDriverOpts}
                 pathFields={driverID === STAMBHA_DRIVER_ID ? {
                   restore_ipsw: '*.ipsw',

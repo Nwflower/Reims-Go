@@ -9,12 +9,12 @@ import (
 // CreatePlanInput carries deterministic, read-only host and workspace context
 // for a guest driver to compute recommended VM creation defaults.
 type CreatePlanInput struct {
-	DriverID      string
-	SourceMode    string
-	Distro        string
-	Host          host.Report
-	Locale        string
-	ExistingNames []string
+	DriverID      string      `json:"driver_id,omitempty"`
+	SourceMode    string      `json:"source_mode,omitempty"`
+	Distro        string      `json:"distro,omitempty"`
+	Host          host.Report `json:"host,omitempty"`
+	Locale        string      `json:"locale,omitempty"`
+	ExistingNames []string    `json:"existing_names,omitempty"`
 }
 
 // CreatePlanSpec describes driver-agnostic recommended creation defaults

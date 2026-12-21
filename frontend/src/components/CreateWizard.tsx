@@ -15,11 +15,11 @@ import {
 import { AUTO_RESOLUTION_OPTION, initialWizardManualResolution, resolveEffectiveWizardOpts, selectWizardResolution, switchWizardGraphics, toggleWizardBorderless } from '../lib/displayResolution'
 import { driverRunnerReady, isMacOSDriver, STAMBHA_DRIVER_ID } from '../lib/endpoints'
 import { FullscreenDisplayPreset, fullscreenDisplayPresets, resolveAutoDisplayPreset, windowDisplayPresets } from '../lib/format'
-import { defaultGuestDriver, restoreImageField } from '../lib/guestDrivers'
+import { defaultGuestDriver, filterDistributionsForModes, mergeDriverPlanOptions, restoreImageField } from '../lib/guestDrivers'
 import { findActiveInstallerTask, findRunningRestoreTask, taskStopAction, taskTitle } from '../lib/tasks'
 import { useNetworkPlan } from '../lib/useNetworkPlan'
 import { ARMNetwork } from './ARMNetwork'
-import type { AutoInstallerProviderView, AutoInstallStartRequest, CachedInstaller, CreateOpts, DriverSummary, HostReport, Locale, ProvisionRequest, Release, Task, ValidationIssue, VMNetworkSettings } from '../types'
+import type { AutoInstallerProviderView, AutoInstallStartRequest, CachedInstaller, CreateOpts, CreatePlan, Distribution, DriverSummary, HostReport, Locale, ProvisionRequest, Release, Task, ValidationIssue, VMNetworkSettings } from '../types'
 import { Button } from '../ui/controls'
 import { Modal } from '../ui/dialog'
 import { api } from '../wails'
@@ -91,19 +91,47 @@ export const CreateWizard: React.FC<Props> = ({
   const restoreField = activeDriver && restoreImageField(activeDriver, host)
   const updateRestorePath = useCallback((path: string) => setRestorePath(path), [])
 
+  const [distributions, setDistributions] = useState<Distribution[]>([])
+  const [driverPlan, setDriverPlan] = useState<CreatePlan | null>(null)
+  const selectedDistro = typeof driverOpts.distro === 'string' ? driverOpts.distro : ''
+
   useEffect(() => {
-    if (legacyDriver || !activeDriver?.create_schema?.properties?.distro) return
+    if (legacyDriver || !activeDriver?.capabilities?.includes('create_plan')) {
+      setDriverPlan(null)
+      return
+    }
+    let active = true
+    api.GetCreatePlan({ driver_id: driverID, source_mode: '', macos_version: '', distro: selectedDistro })
+      .then((plan) => {
+        if (!active || !plan) return
+        setDriverPlan(plan)
+        if (!touchedRef.current.has('name') && plan.recommended_name) {
+          setOpts((prev) => ({ ...prev, name: plan.recommended_name }))
+        }
+        setDriverOpts((prev) => mergeDriverPlanOptions(prev, plan))
+      })
+      .catch((e) => console.warn('[wizard] GetCreatePlan (driver) failed:', e))
+    return () => { active = false }
+  }, [legacyDriver, driverID, activeDriver, selectedDistro])
+
+  useEffect(() => {
+    if (legacyDriver || !activeDriver?.create_schema?.properties?.distro) {
+      setDistributions([])
+      return
+    }
     let active = true
     api.ListDistributions()
       .then((list) => {
-        if (!active || !list?.length) return
-        const match = list.find((item) => item.supported_boot_modes.length > 0)
-        if (!match) return
-        setDriverOpts((prev) => (prev.distro ? prev : { ...prev, distro: match.id }))
+        if (!active) return
+        const filtered = filterDistributionsForModes(list ?? [], driverPlan?.supported_source_modes)
+        setDistributions(filtered)
+        if (filtered.length > 0) {
+          setDriverOpts((prev) => (prev.distro ? prev : { ...prev, distro: filtered[0].id }))
+        }
       })
       .catch((e) => console.warn('[wizard] ListDistributions failed:', e))
     return () => { active = false }
-  }, [legacyDriver, activeDriver])
+  }, [legacyDriver, activeDriver, driverPlan?.supported_source_modes])
 
   const [opts, setOpts] = useState<CreateOpts>(() =>
     defaultCreateOpts({ host, locale, driverID, fixedModeSupported, captureSupported, draft }),
@@ -368,7 +396,9 @@ export const CreateWizard: React.FC<Props> = ({
                 restorePath={restorePath} driverOpts={driverOpts} driverCreating={driverCreating}
                 tasks={tasks} draft={draft} opts={opts} releases={releases} releasesErr={releasesErr}
                 needGB={needGB} armImageTask={armImageTask} isCached={isCached} activeRelease={activeRelease}
-                onSelectDriver={(id) => { setDriverID(id); setArmMode('ipsw'); setDriverOpts({}); setRestorePath(''); setStep(1); setErr('') }}
+                onSelectDriver={(id) => { setDriverID(id); setArmMode('ipsw'); setDriverOpts({}); setDriverPlan(null); setRestorePath(''); setStep(1); setErr('') }}
+                distributions={distributions}
+                driverReadinessWarn={driverPlan && driverPlan.host_ready === false ? driverPlan.host_readiness_reason : ''}
                 armMode={armInstall} hiddenFields={hiddenFields}
                 onArmMode={(mode) => { setArmMode(mode); setErr('') }}
                 onDriverOpts={setDriverOpts} onRestorePath={updateRestorePath} onCancelTask={onCancelTask}

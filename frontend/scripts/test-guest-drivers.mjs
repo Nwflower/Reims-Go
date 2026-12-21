@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadTestModule } from './load-test-module.mjs'
 
-const { defaultGuestDriver, eligibleGuestDrivers, filePickerPattern, filterDistributionsForModes, hasGuestImagePicker, hasRestoreImagePicker, mergeDriverPlanOptions, needsRuntimeSetup, restoreImageField } = await loadTestModule(`export * from './lib/guestDrivers'`)
+const { defaultGuestDriver, eligibleGuestDrivers, filePickerPattern, filterDistributionsForModes, hasGuestImagePicker, hasRestoreImagePicker, isAndroidDriver, mergeDriverPlanOptions, needsRuntimeSetup, restoreImageField, selectedAndroidMediaPath } = await loadTestModule(`export * from './lib/guestDrivers'`)
 
 const mac = { os: 'darwin', arch: 'arm64' }
 const win = { os: 'windows', arch: 'amd64' }
@@ -113,4 +113,22 @@ test('mergeDriverPlanOptions fills missing defaults without clobbering user edit
   assert.deepEqual(merged, { distro: 'debian-13', cpus: 4, memory_mib: 2048, net_enabled: true })
   const unchanged = mergeDriverPlanOptions(merged, { options: { cpus: 2, memory_mib: 1024 } })
   assert.equal(unchanged, merged)
+})
+
+test('Android driver detection, media path extraction, and OTA/Fastboot picker patterns', () => {
+  const android = { id: 'reims.driver.android-vmm', builtin: true, capabilities: ['adb', 'create_plan'] }
+  const customAdb = { id: 'community.phone-vm', capabilities: ['adb'] }
+  const linux = { id: 'reims.driver.linux-vmm', builtin: true, capabilities: ['create_plan'] }
+  const otaProp = { type: 'string', 'x-filePattern': '*.iso;*.zip;*.bin;*.tgz;*.img' }
+
+  assert.equal(isAndroidDriver(android), true)
+  assert.equal(isAndroidDriver(customAdb), true)
+  assert.equal(isAndroidDriver({ id: 'custom.android.driver' }), true)
+  assert.equal(isAndroidDriver(linux), false)
+  assert.equal(isAndroidDriver(undefined), false)
+
+  assert.equal(filePickerPattern(android, otaProp), '*.iso;*.zip;*.bin;*.tgz;*.img')
+  assert.equal(selectedAndroidMediaPath({ rom_path: '  D:\\Data\\update.zip  ' }), 'D:\\Data\\update.zip')
+  assert.equal(selectedAndroidMediaPath({ iso_path: 'D:\\Data\\bliss.iso' }), 'D:\\Data\\bliss.iso')
+  assert.equal(selectedAndroidMediaPath({ distro: 'ubuntu' }), '')
 })

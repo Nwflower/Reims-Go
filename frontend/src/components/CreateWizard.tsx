@@ -15,11 +15,11 @@ import {
 import { AUTO_RESOLUTION_OPTION, initialWizardManualResolution, resolveEffectiveWizardOpts, selectWizardResolution, switchWizardGraphics, toggleWizardBorderless } from '../lib/displayResolution'
 import { driverRunnerReady, isMacOSDriver, STAMBHA_DRIVER_ID } from '../lib/endpoints'
 import { FullscreenDisplayPreset, fullscreenDisplayPresets, resolveAutoDisplayPreset, windowDisplayPresets } from '../lib/format'
-import { defaultGuestDriver, filterDistributionsForModes, mergeDriverPlanOptions, restoreImageField } from '../lib/guestDrivers'
+import { defaultGuestDriver, filterDistributionsForModes, isAndroidDriver, mergeDriverPlanOptions, restoreImageField, selectedAndroidMediaPath } from '../lib/guestDrivers'
 import { findActiveInstallerTask, findRunningRestoreTask, taskStopAction, taskTitle } from '../lib/tasks'
 import { useNetworkPlan } from '../lib/useNetworkPlan'
 import { ARMNetwork } from './ARMNetwork'
-import type { AutoInstallerProviderView, AutoInstallStartRequest, CachedInstaller, CreateOpts, CreatePlan, Distribution, DriverSummary, HostReport, Locale, ProvisionRequest, Release, Task, ValidationIssue, VMNetworkSettings } from '../types'
+import type { AndroidMediaReport, AutoInstallerProviderView, AutoInstallStartRequest, CachedInstaller, CreateOpts, CreatePlan, Distribution, DriverSummary, HostReport, Locale, OfficialAndroidPortal, ProvisionRequest, Release, Task, ValidationIssue, VMNetworkSettings } from '../types'
 import { Button } from '../ui/controls'
 import { Modal } from '../ui/dialog'
 import { api } from '../wails'
@@ -92,8 +92,12 @@ export const CreateWizard: React.FC<Props> = ({
   const updateRestorePath = useCallback((path: string) => setRestorePath(path), [])
 
   const [distributions, setDistributions] = useState<Distribution[]>([])
+  const [androidPortals, setAndroidPortals] = useState<OfficialAndroidPortal[]>([])
+  const [androidMediaReport, setAndroidMediaReport] = useState<AndroidMediaReport | null>(null)
   const [driverPlan, setDriverPlan] = useState<CreatePlan | null>(null)
   const selectedDistro = typeof driverOpts.distro === 'string' ? driverOpts.distro : ''
+  const androidDriverSelected = !legacyDriver && isAndroidDriver(activeDriver)
+  const androidMediaPath = androidDriverSelected ? selectedAndroidMediaPath(driverOpts) : ''
 
   useEffect(() => {
     if (legacyDriver || !activeDriver?.capabilities?.includes('create_plan')) {
@@ -132,6 +136,33 @@ export const CreateWizard: React.FC<Props> = ({
       .catch((e) => console.warn('[wizard] ListDistributions failed:', e))
     return () => { active = false }
   }, [legacyDriver, activeDriver, driverPlan?.supported_source_modes])
+
+  useEffect(() => {
+    if (!androidDriverSelected) {
+      setAndroidPortals([])
+      return
+    }
+    let active = true
+    api.ListAndroidPortals()
+      .then((list) => { if (active) setAndroidPortals(list ?? []) })
+      .catch((e) => console.warn('[wizard] ListAndroidPortals failed:', e))
+    return () => { active = false }
+  }, [androidDriverSelected])
+
+  useEffect(() => {
+    if (!androidMediaPath) {
+      setAndroidMediaReport(null)
+      return
+    }
+    let active = true
+    api.InspectAndroidMedia(androidMediaPath)
+      .then((rep) => { if (active) setAndroidMediaReport(rep ?? null) })
+      .catch((e) => {
+        if (active) setAndroidMediaReport(null)
+        console.warn('[wizard] InspectAndroidMedia failed:', e)
+      })
+    return () => { active = false }
+  }, [androidMediaPath])
 
   const [opts, setOpts] = useState<CreateOpts>(() =>
     defaultCreateOpts({ host, locale, driverID, fixedModeSupported, captureSupported, draft }),
@@ -398,6 +429,8 @@ export const CreateWizard: React.FC<Props> = ({
                 needGB={needGB} armImageTask={armImageTask} isCached={isCached} activeRelease={activeRelease}
                 onSelectDriver={(id) => { setDriverID(id); setArmMode('ipsw'); setDriverOpts({}); setDriverPlan(null); setRestorePath(''); setStep(1); setErr('') }}
                 distributions={distributions}
+                androidPortals={androidPortals}
+                androidMediaReport={androidMediaReport}
                 driverReadinessWarn={driverPlan && driverPlan.host_ready === false ? driverPlan.host_readiness_reason : ''}
                 armMode={armInstall} hiddenFields={hiddenFields}
                 onArmMode={(mode) => { setArmMode(mode); setErr('') }}

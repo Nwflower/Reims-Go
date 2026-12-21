@@ -10,11 +10,11 @@ import {driver} from '../models';
 import {plugin} from '../models';
 import {netproxy} from '../models';
 import {guesttools} from '../models';
+import {distro} from '../models';
 import {runtime} from '../models';
 import {installer} from '../models';
 import {http} from '../models';
 import {dataroot} from '../models';
-import {distro} from '../models';
 
 export function AddVMSharedFolder(arg1:string,arg2:string):Promise<app.SharedFolderSettings>;
 
@@ -172,6 +172,8 @@ export function GetVMTimezone(arg1:string,arg2:string):Promise<app.VMTimezoneSta
 
 export function GetVMUSB(arg1:string):Promise<reims.USBStatus>;
 
+export function InspectAndroidMedia(arg1:string):Promise<distro.AndroidMediaReport>;
+
 export function InspectPluginArchive(arg1:string):Promise<plugin.ScanReport>;
 
 export function InstallAppUpdate():Promise<void>;
@@ -191,6 +193,8 @@ export function InstallRuntimeOnline(arg1:string):Promise<string>;
 export function InvokePluginCommand(arg1:string,arg2:string,arg3:Record<string, any>):Promise<any>;
 
 export function LinkPluginDev(arg1:string):Promise<plugin.PluginInfo>;
+
+export function ListAndroidPortals():Promise<Array<distro.OfficialAndroidPortal>>;
 
 export function ListAutoInstallers(arg1:string):Promise<Array<app.AutoInstallerProviderView>>;
 

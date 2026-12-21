@@ -15,6 +15,8 @@ const ALLOWED_GUEST_IMAGE_PATTERNS = new Set([
   '*.raw',
   '*.qcow2',
   '*.bin',
+  '*.zip',
+  '*.tgz',
 ])
 
 export function needsRuntimeSetup(host: HostPlatform, hasRuntime: boolean): boolean {
@@ -84,6 +86,22 @@ export function filterDistributionsForModes(
     d.supported_boot_modes.some((mode) => allowed.has(mode.trim().toLowerCase())),
   )
   return matched.length > 0 ? matched : usable
+}
+
+/** Reports whether a driver targets Android guest OS images/ROMs. */
+export function isAndroidDriver(driver?: Pick<DriverSummary, 'id' | 'capabilities'> | null): boolean {
+  if (!driver) return false
+  if (driver.capabilities?.includes('adb')) return true
+  return driver.id.toLowerCase().includes('android')
+}
+
+/** Extracts the user-selected local Android media path from driver form values. */
+export function selectedAndroidMediaPath(driverOpts: Record<string, unknown>): string {
+  for (const key of ['image_path', 'rom_path', 'iso_path', 'media_path', 'payload_path']) {
+    const val = driverOpts[key]
+    if (typeof val === 'string' && val.trim()) return val.trim()
+  }
+  return ''
 }
 
 /** Merges CreatePlan default options into untouched driver form fields. */

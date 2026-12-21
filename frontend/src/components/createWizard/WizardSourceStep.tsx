@@ -3,7 +3,7 @@ import { I18nKey, locText, parseAppError, t } from '../../i18n'
 import { STAMBHA_DRIVER_ID } from '../../lib/endpoints'
 import { filePickerPattern, hasGuestImagePicker } from '../../lib/guestDrivers'
 import { ActiveInstallerMatch, taskInstallerPhase } from '../../lib/tasks'
-import type { CreateOpts, Distribution, DriverSummary, HostReport, Locale, Release, Task } from '../../types'
+import type { AndroidMediaReport, CreateOpts, Distribution, DriverSummary, HostReport, Locale, OfficialAndroidPortal, Release, Task } from '../../types'
 import { Button } from '../../ui/controls'
 import { PopupSelect, Segmented, SetGroup, SetRow } from '../../ui/settings'
 import { api } from '../../wails'
@@ -33,6 +33,8 @@ interface Props {
   armMode?: 'ipsw' | 'manual'
   hiddenFields: string[]
   distributions?: Distribution[]
+  androidPortals?: OfficialAndroidPortal[]
+  androidMediaReport?: AndroidMediaReport | null
   driverReadinessWarn?: string
   onArmMode: (mode: 'ipsw' | 'manual') => void
   isCached: (v: string) => boolean
@@ -68,6 +70,8 @@ export const WizardSourceStep: React.FC<Props> = ({
   armMode,
   hiddenFields,
   distributions = [],
+  androidPortals = [],
+  androidMediaReport = null,
   driverReadinessWarn = '',
   onArmMode,
   isCached,
@@ -226,6 +230,34 @@ export const WizardSourceStep: React.FC<Props> = ({
                 } : undefined}
               />
             </Suspense>
+          )}
+          {androidMediaReport && (
+            <div className={androidMediaReport.supported ? 'notice' : 'notice notice-warn'} role="status">
+              <div><strong>{androidMediaReport.format}</strong> · {androidMediaReport.summary}</div>
+              {androidMediaReport.security_patch_level && (
+                <div className="mono">Security Patch: {androidMediaReport.security_patch_level}</div>
+              )}
+              {(androidMediaReport.partitions?.length ?? 0) > 0 && (
+                <div className="mono">
+                  {androidMediaReport.partitions!.slice(0, 8).map((p) => p.name).join(', ')}
+                  {androidMediaReport.partitions!.length > 8 ? ` (+${androidMediaReport.partitions!.length - 8})` : ''}
+                </div>
+              )}
+              {androidMediaReport.warnings?.map((w, idx) => (
+                <div key={idx} className="warn-text">{w}</div>
+              ))}
+            </div>
+          )}
+          {androidPortals.length > 0 && (
+            <SetGroup title={locale.startsWith('zh') ? '官方原件获取入口（仅官方发布方）' : 'Official Upstream Sources'}>
+              {androidPortals.map((portal) => (
+                <SetRow
+                  key={portal.id}
+                  title={`${portal.name} (${portal.arch})`}
+                  desc={`${portal.official_url} · ${portal.notes}`}
+                />
+              ))}
+            </SetGroup>
           )}
         </div>
       ) : (

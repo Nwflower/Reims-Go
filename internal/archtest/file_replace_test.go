@@ -13,6 +13,7 @@ var renameOwners = map[string]bool{
 	"internal/app/guesttools_flow.go":                 true, // file copied into the shared folder
 	"internal/app/ui_health.go":                       true, // log rotation
 	"internal/distro/qcow2.go":                        true, // disk image conversion
+	"internal/distro/sparse.go":                       true, // Android sparse disk image conversion
 	"internal/fetch/fetch.go":                         true, // download
 	"internal/fetch/validated.go":                     true, // validated restore image download
 	"internal/macos/autoinstall/ocr/fetch.go":         true, // asset renames during download and offline bundle commit

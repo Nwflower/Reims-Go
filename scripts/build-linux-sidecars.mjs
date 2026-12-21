@@ -1,0 +1,82 @@
+#!/usr/bin/env node
+/**
+ * Builds standalone Windows x64 L3 Sidecar plugin packages for WSL
+ * (reims.driver.wsl) and Linux VMM (reims.driver.linux-vmm) without
+ * launching any VM.
+ *
+ * Usage:
+ *   node scripts/build-linux-sidecars.mjs [--out <dir>] [--vmm-exe <path>]
+ */
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const scriptDir = path.dirname(fileURLToPath(import.meta.url))
+const repoRoot = path.resolve(scriptDir, '..')
+
+const args = process.argv.slice(2)
+let outDir = path.join(repoRoot, '.debug', 'linux-sidecars')
+let vmmExe = ''
+
+for (let i = 0; i < args.length; i++) {
+  if (args[i] === '--out' && args[i + 1]) {
+    outDir = path.resolve(args[++i])
+  } else if (args[i] === '--vmm-exe' && args[i + 1]) {
+    vmmExe = path.resolve(args[++i])
+  } else if (args[i] === '--help' || args[i] === '-h') {
+    console.log('Usage: node scripts/build-linux-sidecars.mjs [--out <dir>] [--vmm-exe <path>]')
+    process.exit(0)
+  } else {
+    console.error(`Unknown argument: ${args[i]}`)
+    process.exit(2)
+  }
+}
+
+const ext = process.platform === 'win32' ? '.exe' : ''
+const targets = [
+  {
+    pluginId: 'reims.driver.wsl',
+    pkg: './internal/linux/cmd/reims-driver-wsl',
+    manifest: path.join(repoRoot, 'internal', 'linux', 'cmd', 'reims-driver-wsl', 'plugin.json'),
+    exeName: `reims-driver-wsl${ext}`,
+  },
+  {
+    pluginId: 'reims.driver.linux-vmm',
+    pkg: './internal/linux/cmd/reims-driver-linux-vmm',
+    manifest: path.join(repoRoot, 'internal', 'linux', 'cmd', 'reims-driver-linux-vmm', 'plugin.json'),
+    exeName: `reims-driver-linux-vmm${ext}`,
+  },
+]
+
+for (const t of targets) {
+  const pluginDir = path.join(outDir, t.pluginId)
+  const binDir = path.join(pluginDir, 'bin')
+  fs.mkdirSync(binDir, { recursive: true })
+
+  const exePath = path.join(binDir, t.exeName)
+  console.log(`[build-linux-sidecars] building ${t.pluginId} -> ${exePath}`)
+  execFileSync('go', ['build', '-trimpath', '-o', exePath, t.pkg], {
+    cwd: repoRoot,
+    stdio: 'inherit',
+  })
+
+  const manifestDst = path.join(pluginDir, 'plugin.json')
+  fs.copyFileSync(t.manifest, manifestDst)
+  const sizeKiB = (fs.statSync(exePath).size / 1024).toFixed(1)
+  console.log(`[build-linux-sidecars] packaged ${t.pluginId} (${sizeKiB} KiB + plugin.json)`)
+}
+
+if (vmmExe) {
+  if (!fs.existsSync(vmmExe)) {
+    console.error(`[build-linux-sidecars] reims-vmm executable not found: ${vmmExe}`)
+    process.exit(1)
+  }
+  const rtBin = path.join(outDir, 'reims-vmm-runtime', 'bin')
+  fs.mkdirSync(rtBin, { recursive: true })
+  const dst = path.join(rtBin, path.basename(vmmExe))
+  fs.copyFileSync(vmmExe, dst)
+  console.log(`[build-linux-sidecars] copied ${path.basename(vmmExe)} -> ${rtBin}`)
+}
+
+console.log(`[build-linux-sidecars] done: ${outDir}`)

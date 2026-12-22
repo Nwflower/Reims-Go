@@ -368,7 +368,7 @@ func (s *redirSession) handleControlPacket(ctx context.Context, id uint64, body 
 		data = []byte{0x00}
 	case isIn && reqType == 0xA1 && req == 0x03: // HID GET_PROTOCOL
 		data = []byte{0x01}
-	case !isIn && req == 0x09: // HID SET_REPORT over EP0
+	case !isIn && reqType == 0x21 && req == 0x09: // HID SET_REPORT over EP0
 		avail := min(int(reqLen), len(body)-10)
 		if avail <= 0 {
 			status = statusStall

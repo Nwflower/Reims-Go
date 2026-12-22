@@ -68,10 +68,11 @@ type CloudInitConfig struct {
 	MetaData string `json:"meta_data,omitempty"`
 }
 
-// NetConfig controls guest networking and the guest SSH target port.
+// NetConfig controls guest networking and forwarded SSH/ADB guest ports.
 type NetConfig struct {
 	Enabled bool `json:"enabled"`
 	SSHPort int  `json:"ssh_port,omitempty"`
+	ADBPort int  `json:"adb_port,omitempty"`
 }
 
 // VMConfig is the on-disk schema persisted in <vmDir>/reims-vmm.json (never vm.toml).
@@ -135,11 +136,16 @@ func BuildBootArgs(cfg VMConfig, serialLogPath string) []string {
 	}
 	if cfg.Net.Enabled {
 		args = append(args, "--net")
-		sshPort := cfg.Net.SSHPort
-		if sshPort <= 0 {
-			sshPort = defaultSSHPort
+		if cfg.Net.SSHPort > 0 || cfg.Net.ADBPort <= 0 {
+			sshPort := cfg.Net.SSHPort
+			if sshPort <= 0 {
+				sshPort = defaultSSHPort
+			}
+			args = append(args, "--port-forward", fmt.Sprintf("127.0.0.1:0:%d", sshPort))
 		}
-		args = append(args, "--port-forward", fmt.Sprintf("127.0.0.1:0:%d", sshPort))
+		if cfg.Net.ADBPort > 0 {
+			args = append(args, "--port-forward", fmt.Sprintf("127.0.0.1:0:%d", cfg.Net.ADBPort))
+		}
 	}
 	if cfg.Display != nil && cfg.Display.Enabled {
 		if cfg.Display.Width > 0 && cfg.Display.Height > 0 {

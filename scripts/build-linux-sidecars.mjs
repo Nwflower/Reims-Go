@@ -47,6 +47,12 @@ const targets = [
     manifest: path.join(repoRoot, 'internal', 'linux', 'cmd', 'reims-driver-linux-vmm', 'plugin.json'),
     exeName: `reims-driver-linux-vmm${ext}`,
   },
+  {
+    pluginId: 'reims.driver.android',
+    pkg: './internal/android/cmd/reims-driver-android',
+    manifest: path.join(repoRoot, 'internal', 'android', 'cmd', 'reims-driver-android', 'plugin.json'),
+    exeName: `reims-driver-android${ext}`,
+  },
 ]
 
 for (const t of targets) {

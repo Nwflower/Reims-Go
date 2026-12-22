@@ -77,13 +77,18 @@ func (d *Driver) ConsoleScreenshot(ctx context.Context, name string, req driver.
 	if sess == nil || sess.client == nil {
 		return driver.ConsoleScreenshotResult{}, fmt.Errorf("reims-vmm VM %q is not running", name)
 	}
+	return sess.client.ConsoleScreenshot(ctx, req)
+}
+
+// ConsoleScreenshot writes the current virtio-gpu PNG framebuffer to req.Path via ControlClient.
+func (c *ControlClient) ConsoleScreenshot(ctx context.Context, req driver.ConsoleScreenshotRequest) (driver.ConsoleScreenshotResult, error) {
 	if strings.TrimSpace(req.Path) == "" {
 		return driver.ConsoleScreenshotResult{}, errors.New("screenshot path is required")
 	}
-	if _, err := sess.client.DisplayScreenshot(ctx, req.Path); err != nil {
+	if _, err := c.DisplayScreenshot(ctx, req.Path); err != nil {
 		return driver.ConsoleScreenshotResult{}, err
 	}
-	info, _ := sess.client.DisplayInfo(ctx)
+	info, _ := c.DisplayInfo(ctx)
 	return driver.ConsoleScreenshotResult{
 		Path:         req.Path,
 		Format:       "png",
@@ -100,9 +105,14 @@ func (d *Driver) ConsolePointer(ctx context.Context, name string, req driver.Con
 	if sess == nil || sess.client == nil {
 		return fmt.Errorf("reims-vmm VM %q is not running", name)
 	}
+	return sess.client.ConsolePointer(ctx, req)
+}
+
+// ConsolePointer translates a driver.ConsolePointerRequest into virtio-tablet events via ControlClient.
+func (c *ControlClient) ConsolePointer(ctx context.Context, req driver.ConsolePointerRequest) error {
 	w, h := req.Width, req.Height
 	if w <= 0 || h <= 0 {
-		if info, err := sess.client.DisplayInfo(ctx); err == nil && info.Width > 0 && info.Height > 0 {
+		if info, err := c.DisplayInfo(ctx); err == nil && info.Width > 0 && info.Height > 0 {
 			w, h = info.Width, info.Height
 		} else {
 			w, h = 1280, 720
@@ -114,16 +124,16 @@ func (d *Driver) ConsolePointer(ctx context.Context, name string, req driver.Con
 
 	switch strings.ToLower(strings.TrimSpace(req.Action)) {
 	case "", "move":
-		return sess.client.InputPointer(ctx, tx, ty, 0, 0)
+		return c.InputPointer(ctx, tx, ty, 0, 0)
 	case "click":
 		if btnMask == 0 {
 			btnMask = 1
 		}
-		if err := sess.client.InputPointer(ctx, tx, ty, btnMask, 0); err != nil {
+		if err := c.InputPointer(ctx, tx, ty, btnMask, 0); err != nil {
 			return err
 		}
 		time.Sleep(40 * time.Millisecond)
-		return sess.client.InputPointer(ctx, tx, ty, 0, 0)
+		return c.InputPointer(ctx, tx, ty, 0, 0)
 	case "button":
 		if btnMask == 0 {
 			btnMask = 1
@@ -131,9 +141,9 @@ func (d *Driver) ConsolePointer(ctx context.Context, name string, req driver.Con
 		if req.Down != nil && !*req.Down {
 			btnMask = 0
 		}
-		return sess.client.InputPointer(ctx, tx, ty, btnMask, 0)
+		return c.InputPointer(ctx, tx, ty, btnMask, 0)
 	case "scroll":
-		return sess.client.InputPointer(ctx, tx, ty, 0, int32(req.Delta))
+		return c.InputPointer(ctx, tx, ty, 0, int32(req.Delta))
 	default:
 		return fmt.Errorf("unsupported pointer action %q", req.Action)
 	}
@@ -145,6 +155,11 @@ func (d *Driver) ConsoleKey(ctx context.Context, name string, req driver.Console
 	if sess == nil || sess.client == nil {
 		return fmt.Errorf("reims-vmm VM %q is not running", name)
 	}
+	return sess.client.ConsoleKey(ctx, req)
+}
+
+// ConsoleKey injects a key press + release (with optional modifiers) via ControlClient.
+func (c *ControlClient) ConsoleKey(ctx context.Context, req driver.ConsoleKeyRequest) error {
 	code, shift, ok := mapKeyNameToEvdev(req.Key)
 	if !ok {
 		return fmt.Errorf("unsupported key %q", req.Key)
@@ -159,18 +174,18 @@ func (d *Driver) ConsoleKey(ctx context.Context, name string, req driver.Console
 		}
 	}
 	for _, mc := range mods {
-		if err := sess.client.InputKey(ctx, mc, true); err != nil {
+		if err := c.InputKey(ctx, mc, true); err != nil {
 			return err
 		}
 	}
-	if err := sess.client.InputKey(ctx, code, true); err != nil {
+	if err := c.InputKey(ctx, code, true); err != nil {
 		return err
 	}
-	if err := sess.client.InputKey(ctx, code, false); err != nil {
+	if err := c.InputKey(ctx, code, false); err != nil {
 		return err
 	}
 	for i := len(mods) - 1; i >= 0; i-- {
-		if err := sess.client.InputKey(ctx, mods[i], false); err != nil {
+		if err := c.InputKey(ctx, mods[i], false); err != nil {
 			return err
 		}
 	}
@@ -183,6 +198,11 @@ func (d *Driver) ConsoleType(ctx context.Context, name, text string) (int, error
 	if sess == nil || sess.client == nil {
 		return 0, fmt.Errorf("reims-vmm VM %q is not running", name)
 	}
+	return sess.client.ConsoleType(ctx, text)
+}
+
+// ConsoleType types UTF-8 ASCII text through virtio-keyboard via ControlClient.
+func (c *ControlClient) ConsoleType(ctx context.Context, text string) (int, error) {
 	typed := 0
 	for _, r := range text {
 		code, shift, ok := mapRuneToEvdev(r)
@@ -190,18 +210,18 @@ func (d *Driver) ConsoleType(ctx context.Context, name, text string) (int, error
 			continue
 		}
 		if shift {
-			if err := sess.client.InputKey(ctx, keyLeftShift, true); err != nil {
+			if err := c.InputKey(ctx, keyLeftShift, true); err != nil {
 				return typed, err
 			}
 		}
-		if err := sess.client.InputKey(ctx, code, true); err != nil {
+		if err := c.InputKey(ctx, code, true); err != nil {
 			return typed, err
 		}
-		if err := sess.client.InputKey(ctx, code, false); err != nil {
+		if err := c.InputKey(ctx, code, false); err != nil {
 			return typed, err
 		}
 		if shift {
-			if err := sess.client.InputKey(ctx, keyLeftShift, false); err != nil {
+			if err := c.InputKey(ctx, keyLeftShift, false); err != nil {
 				return typed, err
 			}
 		}

@@ -39,6 +39,12 @@ func TestSidecarPluginManifestsValidateCleanly(t *testing.T) {
 			wantCap:  driver.CapCreatePlan,
 			wantRoot: "vms/linux-vmm",
 		},
+		{
+			rel:      filepath.Join("..", "..", "android", "cmd", "reims-driver-android", "plugin.json"),
+			wantID:   "reims.driver.android",
+			wantCap:  driver.CapADB,
+			wantRoot: "vms/android",
+		},
 	}
 
 	for _, tc := range manifests {

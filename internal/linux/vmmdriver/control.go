@@ -227,6 +227,9 @@ type Launcher interface {
 
 type execLauncher struct{}
 
+// DefaultLauncher returns the production OS process launcher for reims-vmm.exe.
+func DefaultLauncher() Launcher { return execLauncher{} }
+
 type execProcess struct {
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser

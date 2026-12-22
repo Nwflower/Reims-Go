@@ -1,0 +1,149 @@
+{
+  "schema": 1,
+  "id": "reims.driver.android",
+  "version": "0.1.0",
+  "name": {
+    "zh-CN": "Android 虚拟机驱动 (reims-vmm)",
+    "en-US": "Android VM Driver (reims-vmm)"
+  },
+  "description": {
+    "zh-CN": "基于自主 Rust WHP 虚拟化引擎 reims-vmm 运行官方 Android x86_64 发行版（如 Bliss OS），支持独立图形窗口、键鼠触控与 ADB 调试，无需 QEMU。",
+    "en-US": "Run official x86_64 Android distributions (such as Bliss OS) on the standalone Rust WHP runtime reims-vmm with native display window, touch/keyboard input, and ADB without QEMU."
+  },
+  "publisher": "reims-go",
+  "license": "MIT",
+  "platforms": ["windows/amd64"],
+  "engines": {
+    "pluginApi": "^1.3.0"
+  },
+  "entry": {
+    "sidecar": "bin/reims-driver-android.exe"
+  },
+  "permissions": ["driver:vm"],
+  "contributes": {
+    "runtimeKinds": [
+      {
+        "kind": "reims-vmm",
+        "name": {
+          "zh-CN": "Reims VMM (WHP)",
+          "en-US": "Reims VMM (WHP)"
+        },
+        "requiredFiles": ["bin/reims-vmm.exe"],
+        "defaultApiVersion": "1.0.0",
+        "controlExecutable": "bin/reims-vmm.exe"
+      }
+    ],
+    "guestDrivers": [
+      {
+        "id": "reims.driver.android",
+        "name": {
+          "zh-CN": "Android (reims-vmm)",
+          "en-US": "Android (reims-vmm)"
+        },
+        "runtimeKind": "reims-vmm",
+        "runtimeApiRange": "^1.0.0",
+        "consoleEndpoint": "driver",
+        "capabilities": ["hosted", "console", "adb", "uefi_iso", "create_plan"],
+        "vmRoots": ["vms/android"],
+        "createSchema": {
+          "title": {
+            "zh-CN": "创建 Android 虚拟机 (reims-vmm)",
+            "en-US": "Create Android VM (reims-vmm)"
+          },
+          "x-scope": "vm",
+          "x-order": [
+            "distro",
+            "media_path",
+            "cpus",
+            "memory_mib",
+            "data_disk_gb",
+            "window_enabled",
+            "firmware_code",
+            "firmware_vars"
+          ],
+          "properties": {
+            "distro": {
+              "type": "string",
+              "title": {
+                "zh-CN": "Android 发行版",
+                "en-US": "Android Distribution"
+              },
+              "default": "blissos",
+              "x-scope": "vm"
+            },
+            "media_path": {
+              "type": "string",
+              "x-filePattern": "*.iso;*.img;*.zip;*.tgz",
+              "title": {
+                "zh-CN": "官方系统镜像 (ISO / ROM)",
+                "en-US": "Official System Image (ISO / ROM)"
+              },
+              "required": true,
+              "x-scope": "vm"
+            },
+            "cpus": {
+              "type": "integer",
+              "title": {
+                "zh-CN": "处理器核心数",
+                "en-US": "vCPUs"
+              },
+              "default": 4,
+              "minimum": 1,
+              "maximum": 8,
+              "x-scope": "vm"
+            },
+            "memory_mib": {
+              "type": "integer",
+              "title": {
+                "zh-CN": "内存 (MiB)",
+                "en-US": "Memory (MiB)"
+              },
+              "default": 3072,
+              "minimum": 1024,
+              "maximum": 65536,
+              "x-scope": "vm"
+            },
+            "data_disk_gb": {
+              "type": "integer",
+              "title": {
+                "zh-CN": "持久化数据盘 (GiB)",
+                "en-US": "Persistent Data Disk (GiB)"
+              },
+              "default": 8,
+              "minimum": 0,
+              "maximum": 256,
+              "x-scope": "vm"
+            },
+            "window_enabled": {
+              "type": "boolean",
+              "title": {
+                "zh-CN": "启动时打开显示窗口",
+                "en-US": "Open Display Window on Start"
+              },
+              "default": true,
+              "x-scope": "vm"
+            },
+            "firmware_code": {
+              "type": "string",
+              "x-filePattern": "*.fd;*.bin",
+              "title": {
+                "zh-CN": "UEFI 固件代码 (可选，默认自动发现)",
+                "en-US": "UEFI Firmware Code (optional, auto-detected)"
+              },
+              "x-scope": "vm"
+            },
+            "firmware_vars": {
+              "type": "string",
+              "x-filePattern": "*.fd;*.bin",
+              "title": {
+                "zh-CN": "UEFI 变量模板 (可选)",
+                "en-US": "UEFI Firmware Vars (optional)"
+              },
+              "x-scope": "vm"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

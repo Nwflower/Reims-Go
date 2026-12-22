@@ -2,6 +2,6 @@
   "group": "new",
   "order": 10,
   "authors": ["hinatamaxxx"],
-  "zh": "新增基于 gVisor 用户态协议栈的纯 Go 高速 NAT 后端（`internal/fastnat` 与 `reims-go vm fastnat`），无需安装 Npcap 或内核驱动，通过 QEMU `-netdev stream`（AF_UNIX）提供内置 DHCPv4、宿主 DNS 转发与大窗口 TCP/UDP NAT，并支持 `--hotplug` 热插拔与挂起前安全防护。",
-  "en": "Add a pure-Go high-throughput user-mode NAT backend (`internal/fastnat` and `reims-go vm fastnat`) powered by gVisor's TCP/IP stack over QEMU `-netdev stream` (AF_UNIX), with built-in DHCPv4, host DNS forwarding, tuned TCP/UDP NAT, optional `--hotplug`, and pre-suspend protection without requiring Npcap or kernel drivers."
+  "zh": "新增基于 gVisor 用户态协议栈的纯 Go 高速 NAT 后端（`internal/fastnat` 与 `reims-go vm fastnat`），无需安装 Npcap 或内核驱动，通过 QEMU `-netdev stream`（AF_UNIX）提供内置 DHCPv4、宿主 DNS 转发与 TCP（大接收窗口）与 UDP NAT，支持 `--hotplug` 热插拔，热插拔网卡仍连接时会拒绝挂起。",
+  "en": "Add a pure-Go high-throughput user-mode NAT backend (`internal/fastnat` and `reims-go vm fastnat`) powered by gVisor's TCP/IP stack over QEMU `-netdev stream` (AF_UNIX), with built-in DHCPv4, host DNS forwarding, tuned TCP and UDP NAT, and optional `--hotplug`; suspend is refused while a hot-plugged NIC is attached, with no Npcap or kernel drivers required."
 }

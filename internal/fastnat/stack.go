@@ -142,7 +142,7 @@ func newNATStack(parent context.Context, cfg Config) (*natStack, error) {
 		cancel:  cancel,
 		tcpSem:  make(chan struct{}, cfg.MaxTCPConns),
 		udpSem:  make(chan struct{}, cfg.MaxUDPSessions),
-		dnsSem:  make(chan struct{}, maxDNSConcurrent),
+		dnsSem:  make(chan struct{}, cfg.MaxUDPSessions),
 		gwIP4:   cfg.GatewayIP.As4(),
 		bcastIP: netip.AddrFrom4(dhcpSrv.broadcast),
 	}
@@ -357,7 +357,7 @@ func (n *natStack) serveDNSConn(guestConn *gonet.UDPConn) {
 	defer guestConn.Close()
 	buf := make([]byte, maxDNSWireSize)
 	for {
-		_ = guestConn.SetReadDeadline(time.Now().Add(n.cfg.DNSTimeout))
+		_ = guestConn.SetReadDeadline(time.Now().Add(time.Second))
 		nr, err := guestConn.Read(buf)
 		if err != nil {
 			return

@@ -40,7 +40,7 @@ func cmdVMFastNAT(ctx context.Context, cfg *config.Config, args []string) (retEr
 		return err
 	}
 	if fs.NArg() > 1 {
-		return errors.New("usage: reims-go vm fastnat [--driver <id>] [--socket <path>] [--subnet <cidr>] [--mtu <n>] [--mac <mac>] [--hotplug] [vm-name]")
+		return errors.New("usage: reims-go vm fastnat [--driver <id>] [--socket <path>] [--subnet <cidr>] [--mtu <n>] [--mac <mac>] [--hotplug] [--bus <id>] [vm-name]")
 	}
 	vmName := ""
 	if fs.NArg() == 1 {

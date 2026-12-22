@@ -207,9 +207,35 @@ func TestBridgeHandshakeDescriptorsAndCTAPHID(t *testing.T) {
 	}
 
 	ft.outMu.Lock()
-	defer ft.outMu.Unlock()
 	if len(ft.writes) != 1 || !bytes.Equal(ft.writes[0], outReq[4:]) {
+		ft.outMu.Unlock()
 		t.Fatalf("transport did not receive expected 64-byte CTAPHID packet: got %d writes", len(ft.writes))
+	}
+	ft.outMu.Unlock()
+
+	// 6. Send EP0 SET_REPORT (bRequest=0x09, Host-to-Device) -> verify padded 64-byte write
+	setReportPayload := []byte{0xFF, 0xFF, 0xFF, 0xFF, 0x81, 0x00, 0x01, 0x55}
+	setReport := make([]byte, 10+len(setReportPayload))
+	setReport[0] = 0x00 // EP0 OUT
+	setReport[1] = 0x09 // SET_REPORT
+	setReport[2] = 0x21 // Host-to-Device | Class | Interface
+	binary.LittleEndian.PutUint16(setReport[4:6], 0x0200)
+	binary.LittleEndian.PutUint16(setReport[8:10], uint16(len(setReportPayload)))
+	copy(setReport[10:], setReportPayload)
+	if _, err := conn.Write(encodeFrame(typeControlPacket, 101, setReport, true)); err != nil {
+		t.Fatalf("write EP0 SET_REPORT: %v", err)
+	}
+	pktType, rid, body = readFrame(t, conn, true)
+	if pktType != typeControlPacket || rid != 101 || len(body) < 10 || body[3] != statusSuccess {
+		t.Fatalf("unexpected EP0 SET_REPORT reply: type=%d id=%d body=%x", pktType, rid, body)
+	}
+
+	wantEP0 := make([]byte, 64)
+	copy(wantEP0, setReportPayload)
+	ft.outMu.Lock()
+	defer ft.outMu.Unlock()
+	if len(ft.writes) != 2 || !bytes.Equal(ft.writes[1], wantEP0) {
+		t.Fatalf("transport did not receive expected EP0 SET_REPORT 64-byte packet: got %d writes", len(ft.writes))
 	}
 }
 

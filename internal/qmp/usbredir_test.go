@@ -7,6 +7,7 @@ import (
 	"net"
 	"sync"
 	"testing"
+	"time"
 )
 
 func startMockQMPServer(t *testing.T, handler func(cmd string, args map[string]any) (any, *commandError)) string {
@@ -113,6 +114,9 @@ func TestAttachAndDetachUSBRedir(t *testing.T) {
 		mu.Lock()
 		cmds = append(cmds, cmd)
 		mu.Unlock()
+		if cmd == "qom-list" {
+			return []map[string]string{}, nil
+		}
 		return map[string]any{}, nil
 	})
 
@@ -131,7 +135,7 @@ func TestAttachAndDetachUSBRedir(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	want := []string{"chardev-add", "device_add", "device_del", "chardev-remove"}
+	want := []string{"chardev-add", "device_add", "device_del", "qom-list", "chardev-remove"}
 	if len(cmds) != len(want) {
 		t.Fatalf("got cmds %v, want %v", cmds, want)
 	}
@@ -142,12 +146,58 @@ func TestAttachAndDetachUSBRedir(t *testing.T) {
 	}
 }
 
+func TestDetachUSBRedirWaitsForRemovalAndRetriesInUse(t *testing.T) {
+	orig := usbRedirDetachPollInterval
+	usbRedirDetachPollInterval = time.Millisecond
+	t.Cleanup(func() { usbRedirDetachPollInterval = orig })
+
+	var mu sync.Mutex
+	qomPolls := 0
+	chardevTries := 0
+	addr := startMockQMPServer(t, func(cmd string, _ map[string]any) (any, *commandError) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch cmd {
+		case "qom-list":
+			qomPolls++
+			if qomPolls == 1 {
+				return []map[string]string{{"name": "reims_fido_1050_0406"}}, nil
+			}
+			return []map[string]string{}, nil
+		case "chardev-remove":
+			chardevTries++
+			if chardevTries == 1 {
+				return nil, &commandError{Class: "GenericError", Desc: "Chardev 'reims_fido_ch_1050_0406' is in use"}
+			}
+			return map[string]any{}, nil
+		default:
+			return map[string]any{}, nil
+		}
+	})
+
+	conn, err := Dial(context.Background(), "tcp", addr)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer conn.Close()
+
+	if err := conn.DetachUSBRedir("reims_fido_ch_1050_0406", "reims_fido_1050_0406"); err != nil {
+		t.Fatalf("DetachUSBRedir: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if qomPolls != 2 || chardevTries != 2 {
+		t.Fatalf("qomPolls=%d chardevTries=%d, want 2 and 2", qomPolls, chardevTries)
+	}
+}
+
 func TestHasHotpluggedFIDO(t *testing.T) {
 	addr := startMockQMPServer(t, func(cmd string, _ map[string]any) (any, *commandError) {
 		if cmd == "qom-list" {
 			return []map[string]string{
 				{"name": "kbd"},
 				{"name": "reims_fido_1050_0406"},
+				{"name": "reims_fido_096e_0858"},
 			}, nil
 		}
 		return nil, nil
@@ -161,5 +211,12 @@ func TestHasHotpluggedFIDO(t *testing.T) {
 	has, err := conn.HasHotpluggedFIDO()
 	if err != nil || !has {
 		t.Fatalf("HasHotpluggedFIDO() = %v, %v; want true, nil", has, err)
+	}
+	devs, err := conn.HotpluggedFIDODevices()
+	if err != nil || len(devs) != 2 || devs[0] != "reims_fido_1050_0406" || devs[1] != "reims_fido_096e_0858" {
+		t.Fatalf("HotpluggedFIDODevices() = %v, %v", devs, err)
+	}
+	if got := FIDOChardevIDForDevice("reims_fido_096e_0858"); got != "reims_fido_ch_096e_0858" {
+		t.Fatalf("FIDOChardevIDForDevice = %q, want reims_fido_ch_096e_0858", got)
 	}
 }

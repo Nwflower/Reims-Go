@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -89,13 +88,18 @@ func cmdVMFIDOAttach(ctx context.Context, cfg *config.Config, args []string) (re
 	defer bridge.Close()
 
 	suffix := fmt.Sprintf("%04x_%04x", transport.VendorID(), transport.ProductID())
-	chardevID := "reims_fido_ch_" + suffix
+	chardevID := qmp.FIDOChardevIDPrefix + suffix
 	deviceID := qmp.FIDODeviceIDPrefix + suffix
 
-	// Clean up any stale device/chardev left by a previous interrupted session.
-	if hadStale, _ := qmp.HasHotpluggedFIDOAt(sigCtx, qmpSock); hadStale {
-		_ = detachFIDOQuietly(qmpSock, chardevID, deviceID)
-		time.Sleep(300 * time.Millisecond)
+	// Clean up any stale FIDO device/chardev left by a previous interrupted session,
+	// including devices from a different security key.
+	if staleDevs, staleErr := qmp.HotpluggedFIDODevicesAt(sigCtx, qmpSock); staleErr == nil {
+		for _, staleDev := range staleDevs {
+			staleCh := qmp.FIDOChardevIDForDevice(staleDev)
+			if derr := detachFIDOQuietly(qmpSock, staleCh, staleDev); derr != nil {
+				fmt.Fprintf(os.Stderr, "[fido] warning: failed to detach stale device %s: %v\n", staleDev, derr)
+			}
+		}
 	}
 
 	if err := qmpAttachFIDO(sigCtx, qmpSock, chardevID, deviceID, bridge.Port()); err != nil {
@@ -121,12 +125,12 @@ func cmdVMFIDOAttach(ctx context.Context, cfg *config.Config, args []string) (re
 }
 
 func detachFIDOQuietly(qmpSock, chardevID, deviceID string) error {
-	detachCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	detachCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	conn, err := qmp.Dial(detachCtx, "unix", qmpSock)
 	if err != nil {
 		// If the VM already exited, the socket is gone and nothing remains to detach.
-		if _, statErr := os.Stat(qmpSock); os.IsNotExist(statErr) {
+		if _, statErr := os.Lstat(qmpSock); os.IsNotExist(statErr) {
 			return nil
 		}
 		return err
@@ -169,11 +173,12 @@ func resolveRunningVMQMP(ctx context.Context, cfg *config.Config, driverID, name
 	if vm.State != "running" {
 		return "", "", fmt.Errorf("VM %s is not running (state: %s)", vm.Name, vm.State)
 	}
-	sock := filepath.Join(vm.Directory, "qmp.sock")
-	if _, err := os.Stat(sock); err != nil {
-		return "", "", fmt.Errorf("QMP socket not found for VM %s: %w", vm.Name, err)
+	for _, sock := range qmp.ControlSockets(vm.Directory, vm.Name, os.TempDir()) {
+		if _, err := os.Lstat(sock); err == nil {
+			return sock, vm.Name, nil
+		}
 	}
-	return sock, vm.Name, nil
+	return "", "", fmt.Errorf("QMP socket not found for VM %s", vm.Name)
 }
 
 func ensureQMPUSBRedirSupported(ctx context.Context, qmpSock string) error {

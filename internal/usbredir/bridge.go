@@ -263,7 +263,7 @@ func (s *redirSession) dispatch(
 		return s.send(typeInterruptReceivingStat, id, []byte{statusSuccess, ep}, s.use64BitIDs)
 
 	case typeControlPacket:
-		return s.handleControlPacket(id, body)
+		return s.handleControlPacket(ctx, id, body)
 
 	case typeInterruptPacket:
 		return s.handleInterruptOut(ctx, id, body)
@@ -327,7 +327,7 @@ func (s *redirSession) handleInterruptOut(ctx context.Context, id uint64, body [
 	return s.send(typeInterruptPacket, id, reply, s.use64BitIDs)
 }
 
-func (s *redirSession) handleControlPacket(id uint64, body []byte) error {
+func (s *redirSession) handleControlPacket(ctx context.Context, id uint64, body []byte) error {
 	if len(body) < 10 {
 		return nil
 	}
@@ -368,8 +368,20 @@ func (s *redirSession) handleControlPacket(id uint64, body []byte) error {
 		data = []byte{0x00}
 	case isIn && reqType == 0xA1 && req == 0x03: // HID GET_PROTOCOL
 		data = []byte{0x01}
+	case !isIn && req == 0x09: // HID SET_REPORT over EP0
+		avail := min(int(reqLen), len(body)-10)
+		if avail <= 0 {
+			status = statusStall
+		} else {
+			pkt64 := make([]byte, 64)
+			copy(pkt64, body[10:10+avail])
+			if err := s.bridge.transport.WritePacket(ctx, pkt64); err != nil {
+				s.bridge.log("usb-redir EP0 SET_REPORT write error: %v", err)
+				status = statusStall
+			}
+		}
 	case !isIn && (req == 0x01 || req == 0x03 || req == 0x0A || req == 0x0B):
-		// CLEAR/SET_FEATURE, SET_IDLE, SET_PROTOCOL (EP0 SET_REPORT 0x09 returns STALL)
+		// CLEAR/SET_FEATURE, SET_IDLE, SET_PROTOCOL
 	default:
 		status = statusStall
 	}

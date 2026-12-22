@@ -231,6 +231,128 @@ func Register(srv *pluginsdk.Server, d driver.Driver) {
 			return cp.CreatePlan(ctx, in)
 		})
 	}
+
+	registerConsoleHandlers(srv, d)
+}
+
+func registerConsoleHandlers(srv *pluginsdk.Server, d driver.Driver) {
+	cd, ok := driver.DriverServesConsole(d)
+	if !ok {
+		return
+	}
+	srv.Handle("driver/console.screenshot", func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var payload struct {
+			Name    string                `json:"name"`
+			Ref     *driver.VMRef         `json:"ref"`
+			Path    string                `json:"path"`
+			MaxEdge int                   `json:"max_edge"`
+			Region  *driver.ConsoleRegion `json:"region"`
+		}
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			return nil, err
+		}
+		name := strings.TrimSpace(payload.Name)
+		if name == "" && payload.Ref != nil {
+			name = strings.TrimSpace(payload.Ref.Name)
+		}
+		if name == "" {
+			return nil, errors.New("driver/console.screenshot requires VM name")
+		}
+		return cd.ConsoleScreenshot(ctx, name, driver.ConsoleScreenshotRequest{
+			Path:    payload.Path,
+			MaxEdge: payload.MaxEdge,
+			Region:  payload.Region,
+		})
+	})
+
+	srv.Handle("driver/console.pointer", func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var payload struct {
+			Name       string        `json:"name"`
+			Ref        *driver.VMRef `json:"ref"`
+			Action     string        `json:"action"`
+			X          int           `json:"x"`
+			Y          int           `json:"y"`
+			Width      int           `json:"width"`
+			Height     int           `json:"height"`
+			Button     string        `json:"button"`
+			Down       *bool         `json:"down"`
+			Delta      int           `json:"delta"`
+			Horizontal bool          `json:"horizontal"`
+		}
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			return nil, err
+		}
+		name := strings.TrimSpace(payload.Name)
+		if name == "" && payload.Ref != nil {
+			name = strings.TrimSpace(payload.Ref.Name)
+		}
+		if name == "" {
+			return nil, errors.New("driver/console.pointer requires VM name")
+		}
+		if err := cd.ConsolePointer(ctx, name, driver.ConsolePointerRequest{
+			Action:     payload.Action,
+			X:          payload.X,
+			Y:          payload.Y,
+			Width:      payload.Width,
+			Height:     payload.Height,
+			Button:     payload.Button,
+			Down:       payload.Down,
+			Delta:      payload.Delta,
+			Horizontal: payload.Horizontal,
+		}); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true}, nil
+	})
+
+	srv.Handle("driver/console.key", func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var payload struct {
+			Name      string        `json:"name"`
+			Ref       *driver.VMRef `json:"ref"`
+			Key       string        `json:"key"`
+			Modifiers []string      `json:"modifiers"`
+		}
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			return nil, err
+		}
+		name := strings.TrimSpace(payload.Name)
+		if name == "" && payload.Ref != nil {
+			name = strings.TrimSpace(payload.Ref.Name)
+		}
+		if name == "" {
+			return nil, errors.New("driver/console.key requires VM name")
+		}
+		if err := cd.ConsoleKey(ctx, name, driver.ConsoleKeyRequest{
+			Key:       payload.Key,
+			Modifiers: payload.Modifiers,
+		}); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true}, nil
+	})
+
+	srv.Handle("driver/console.type", func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var payload struct {
+			Name string        `json:"name"`
+			Ref  *driver.VMRef `json:"ref"`
+			Text string        `json:"text"`
+		}
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			return nil, err
+		}
+		name := strings.TrimSpace(payload.Name)
+		if name == "" && payload.Ref != nil {
+			name = strings.TrimSpace(payload.Ref.Name)
+		}
+		if name == "" {
+			return nil, errors.New("driver/console.type requires VM name")
+		}
+		chars, err := cd.ConsoleType(ctx, name, payload.Text)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"characters": chars}, nil
+	})
 }
 
 func decodeVMName(raw json.RawMessage) (string, error) {

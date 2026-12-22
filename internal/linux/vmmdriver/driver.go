@@ -84,6 +84,7 @@ func (d *Driver) Capabilities() []string {
 		driver.CapConsole,
 		driver.CapSSH,
 		driver.CapCloudInit,
+		driver.CapUEFIISO,
 		driver.CapCreatePlan,
 	}
 }
@@ -410,12 +411,19 @@ func (d *Driver) buildVMInfo(cfg VMConfig, vmDir string) driver.VMInfo {
 	var endpoints []driver.VMEndpoint
 
 	serialPath := filepath.Join(vmDir, serialLogFilename)
+	consoleKind := "serial"
+	headless := true
+	if cfg.Display != nil && cfg.Display.Enabled {
+		consoleKind = "virtio-gpu"
+		headless = !cfg.Display.Window
+	}
 	data := map[string]any{
 		"schema":           cfg.Schema,
 		"serial_log":       serialPath,
-		"console_kind":     "serial",
+		"console_kind":     consoleKind,
 		"control_protocol": ControlProtocolVersion,
 		"kernel":           cfg.Boot.Kernel,
+		"firmware_code":    cfg.Boot.FirmwareCode,
 	}
 	if running {
 		state = "running"
@@ -460,7 +468,7 @@ func (d *Driver) buildVMInfo(cfg VMConfig, vmDir string) driver.VMInfo {
 		DriverID:     d.ID(),
 		DriverName:   d.DisplayName().EnUS,
 		State:        state,
-		Headless:     true,
+		Headless:     headless,
 		PID:          nil, // CapHosted drivers must not expose a host-managed PID.
 		CPUs:         cfg.CPUs,
 		Memory:       formatMemory(cfg.MemoryMiB),

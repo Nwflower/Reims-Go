@@ -42,7 +42,8 @@
         },
         "runtimeKind": "reims-vmm",
         "runtimeApiRange": "^1.0.0",
-        "capabilities": ["hosted", "console", "ssh", "cloud_init", "create_plan"],
+        "consoleEndpoint": "driver",
+        "capabilities": ["hosted", "console", "ssh", "cloud_init", "uefi_iso", "create_plan"],
         "vmRoots": ["vms/linux-vmm"],
         "createSchema": {
           "title": {
@@ -54,9 +55,13 @@
             "distro",
             "kernel",
             "initrd",
+            "firmware_code",
+            "firmware_vars",
             "disk",
             "cpus",
             "memory_mib",
+            "gpu_enabled",
+            "window_enabled",
             "cmdline",
             "net_enabled",
             "ssh_port",
@@ -77,10 +82,9 @@
             "kernel": {
               "type": "string",
               "title": {
-                "zh-CN": "Linux 内核文件",
-                "en-US": "Linux Kernel"
+                "zh-CN": "Linux 内核文件（直启模式）",
+                "en-US": "Linux Kernel (Direct Boot)"
               },
-              "required": true,
               "x-scope": "vm"
             },
             "initrd": {
@@ -91,12 +95,30 @@
               },
               "x-scope": "vm"
             },
+            "firmware_code": {
+              "type": "string",
+              "x-filePattern": "*.fd;*.bin",
+              "title": {
+                "zh-CN": "UEFI 固件代码 (OVMF_CODE)",
+                "en-US": "UEFI Firmware Code (OVMF_CODE)"
+              },
+              "x-scope": "vm"
+            },
+            "firmware_vars": {
+              "type": "string",
+              "x-filePattern": "*.fd;*.bin",
+              "title": {
+                "zh-CN": "UEFI 变量文件 (OVMF_VARS)",
+                "en-US": "UEFI Firmware Vars (OVMF_VARS)"
+              },
+              "x-scope": "vm"
+            },
             "disk": {
               "type": "string",
-              "x-filePattern": "*.raw;*.img;*.qcow2",
+              "x-filePattern": "*.iso;*.raw;*.img;*.qcow2",
               "title": {
-                "zh-CN": "系统磁盘镜像",
-                "en-US": "Disk Image"
+                "zh-CN": "系统磁盘或 ISO 镜像",
+                "en-US": "Disk or ISO Image"
               },
               "x-scope": "vm"
             },
@@ -120,6 +142,24 @@
               "default": 1024,
               "minimum": 128,
               "maximum": 262144,
+              "x-scope": "vm"
+            },
+            "gpu_enabled": {
+              "type": "boolean",
+              "title": {
+                "zh-CN": "启用图形显示 (virtio-gpu)",
+                "en-US": "Enable Graphics (virtio-gpu)"
+              },
+              "default": false,
+              "x-scope": "vm"
+            },
+            "window_enabled": {
+              "type": "boolean",
+              "title": {
+                "zh-CN": "打开独立显示窗口",
+                "en-US": "Open Native Display Window"
+              },
+              "default": false,
               "x-scope": "vm"
             },
             "cmdline": {

@@ -32,21 +32,31 @@ func (d *Driver) ValidateCreate(_ context.Context, req driver.CreateRequest) []d
 	}
 
 	kernel := stringOpt(req.Options, "kernel")
-	if kernel == "" {
+	fwCode := stringOpt(req.Options, "firmware_code")
+	if kernel == "" && fwCode == "" {
 		issues = append(issues, driver.ValidationIssue{
 			Field:   "kernel",
 			Code:    "required",
-			Message: "kernel path is required for reims-vmm direct Linux boot",
+			Message: "either kernel or firmware_code path is required for reims-vmm boot",
 		})
-	} else if !isRegularFile(kernel) {
-		issues = append(issues, driver.ValidationIssue{
-			Field:   "kernel",
-			Code:    "not_found",
-			Message: fmt.Sprintf("kernel file %q does not exist or is a directory", kernel),
-		})
+	} else {
+		if kernel != "" && !isRegularFile(kernel) {
+			issues = append(issues, driver.ValidationIssue{
+				Field:   "kernel",
+				Code:    "not_found",
+				Message: fmt.Sprintf("kernel file %q does not exist or is a directory", kernel),
+			})
+		}
+		if fwCode != "" && !isRegularFile(fwCode) {
+			issues = append(issues, driver.ValidationIssue{
+				Field:   "firmware_code",
+				Code:    "not_found",
+				Message: fmt.Sprintf("firmware_code file %q does not exist or is a directory", fwCode),
+			})
+		}
 	}
 
-	for _, optField := range []string{"initrd", "disk", "disk_path", "cloud_init_user_data", "cloud_init_meta_data"} {
+	for _, optField := range []string{"initrd", "firmware_vars", "disk", "disk_path", "cloud_init_user_data", "cloud_init_meta_data"} {
 		if p := stringOpt(req.Options, optField); p != "" && !isRegularFile(p) {
 			issues = append(issues, driver.ValidationIssue{
 				Field:   optField,
@@ -185,6 +195,32 @@ func (d *Driver) buildConfigFromCreate(ctx context.Context, name, vmDir string, 
 		distroSlug = "linux"
 	}
 
+	var displayCfg *DisplayConfig
+	gpuEnabled, hasGPUOpt, _ := boolOpt(opts, "gpu_enabled")
+	windowEnabled, _, _ := boolOpt(opts, "window_enabled")
+	dispW, _, _ := intOpt(opts, "display_width")
+	dispH, _, _ := intOpt(opts, "display_height")
+	if windowEnabled {
+		gpuEnabled = true
+	}
+	if !hasGPUOpt && stringOpt(opts, "firmware_code") != "" {
+		gpuEnabled = true
+	}
+	if gpuEnabled || dispW > 0 || dispH > 0 {
+		if dispW <= 0 {
+			dispW = 1280
+		}
+		if dispH <= 0 {
+			dispH = 768
+		}
+		displayCfg = &DisplayConfig{
+			Enabled: true,
+			Width:   dispW,
+			Height:  dispH,
+			Window:  windowEnabled,
+		}
+	}
+
 	return VMConfig{
 		Schema:    ConfigSchemaVersion,
 		Name:      name,
@@ -196,9 +232,11 @@ func (d *Driver) buildConfigFromCreate(ctx context.Context, name, vmDir string, 
 		CPUs:      cpus,
 		MemoryMiB: memMiB,
 		Boot: BootConfig{
-			Kernel:  stringOpt(opts, "kernel"),
-			Initrd:  stringOpt(opts, "initrd"),
-			Cmdline: stringOpt(opts, "cmdline"),
+			Kernel:       stringOpt(opts, "kernel"),
+			Initrd:       stringOpt(opts, "initrd"),
+			Cmdline:      stringOpt(opts, "cmdline"),
+			FirmwareCode: stringOpt(opts, "firmware_code"),
+			FirmwareVars: stringOpt(opts, "firmware_vars"),
 		},
 		Disks:     disks,
 		CloudInit: cloudInit,
@@ -206,6 +244,7 @@ func (d *Driver) buildConfigFromCreate(ctx context.Context, name, vmDir string, 
 			Enabled: netEnabled,
 			SSHPort: sshPort,
 		},
+		Display: displayCfg,
 	}, nil
 }
 
@@ -244,12 +283,12 @@ func (d *Driver) ValidateSet(_ context.Context, req driver.SetRequest) []driver.
 					Message: "ssh_port must be an integer between 1 and 65535",
 				})
 			}
-		case "net_enabled":
+		case "net_enabled", "gpu_enabled", "window_enabled":
 			if _, ok, err := boolOpt(req.Changes, k); err != nil || !ok {
 				issues = append(issues, driver.ValidationIssue{
 					Field:   k,
 					Code:    "invalid_type",
-					Message: "net_enabled must be a boolean",
+					Message: k + " must be a boolean",
 				})
 			}
 		case "cmdline", "distro", "ssh_user", "cloud_init_user_data", "cloud_init_meta_data":
@@ -281,6 +320,21 @@ func (d *Driver) Set(ctx context.Context, req driver.SetRequest, _, _ io.Writer)
 	}
 	if v, ok, _ := boolOpt(req.Changes, "net_enabled"); ok {
 		cfg.Net.Enabled = v
+	}
+	if v, ok, _ := boolOpt(req.Changes, "gpu_enabled"); ok {
+		if cfg.Display == nil {
+			cfg.Display = &DisplayConfig{Width: 1280, Height: 768}
+		}
+		cfg.Display.Enabled = v
+	}
+	if v, ok, _ := boolOpt(req.Changes, "window_enabled"); ok {
+		if cfg.Display == nil {
+			cfg.Display = &DisplayConfig{Enabled: v, Width: 1280, Height: 768}
+		}
+		cfg.Display.Window = v
+		if v {
+			cfg.Display.Enabled = true
+		}
 	}
 	if v, ok, _ := intOpt(req.Changes, "ssh_port"); ok {
 		cfg.Net.SSHPort = v

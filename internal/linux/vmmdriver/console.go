@@ -1,0 +1,314 @@
+package vmmdriver
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/Nwflower/reims-go/internal/driver"
+)
+
+const (
+	tabletAbsMax = 32767
+	keyLeftShift = 42
+	keyLeftCtrl  = 29
+	keyLeftAlt   = 56
+	keyLeftMeta  = 125
+)
+
+// DisplayInfo is the payload returned by the control plane `display.info` RPC.
+type DisplayInfo struct {
+	Width      int    `json:"width"`
+	Height     int    `json:"height"`
+	Active     bool   `json:"active"`
+	FrameCount uint64 `json:"frame_count"`
+}
+
+// DisplayInfo queries active virtio-gpu display dimensions and frame count.
+func (c *ControlClient) DisplayInfo(ctx context.Context) (DisplayInfo, error) {
+	var res DisplayInfo
+	err := c.Call(ctx, "display.info", nil, &res)
+	return res, err
+}
+
+// DisplayScreenshot asks reims-vmm to write the current virtio-gpu PNG framebuffer to path.
+func (c *ControlClient) DisplayScreenshot(ctx context.Context, path string) (int, error) {
+	var res struct {
+		OK    bool   `json:"ok"`
+		Path  string `json:"path"`
+		Bytes int    `json:"bytes"`
+	}
+	if err := c.Call(ctx, "display.screenshot", map[string]any{"path": path}, &res); err != nil {
+		return 0, err
+	}
+	return res.Bytes, nil
+}
+
+// InputKey injects a single Linux evdev keycode press or release via virtio-keyboard.
+func (c *ControlClient) InputKey(ctx context.Context, code uint16, pressed bool) error {
+	return c.Call(ctx, "input.key", map[string]any{"code": code, "pressed": pressed}, nil)
+}
+
+// InputPointer injects absolute pointer coordinates (0..32767), button mask, and optional wheel scroll.
+func (c *ControlClient) InputPointer(ctx context.Context, x, y uint32, buttons uint8, scroll int32) error {
+	params := map[string]any{"x": x, "y": y, "buttons": buttons}
+	if scroll != 0 {
+		params["scroll"] = scroll
+	}
+	return c.Call(ctx, "input.pointer", params, nil)
+}
+
+var (
+	_ driver.ConsoleDriver  = (*Driver)(nil)
+	_ driver.DriverMetadata = (*Driver)(nil)
+)
+
+// ConsoleEndpoint advertises that vmmdriver serves screenshots and input directly
+// via reims-vmm's Control Plane v1 virtio-gpu / virtio-input RPCs.
+func (d *Driver) ConsoleEndpoint() string { return driver.ConsoleEndpointDriver }
+func (d *Driver) PasteCombo() string      { return "ctrl+v" }
+func (d *Driver) Keymap() string          { return "evdev" }
+
+// ConsoleScreenshot writes the current virtio-gpu PNG framebuffer to req.Path.
+func (d *Driver) ConsoleScreenshot(ctx context.Context, name string, req driver.ConsoleScreenshotRequest) (driver.ConsoleScreenshotResult, error) {
+	sess := d.getSession(name)
+	if sess == nil || sess.client == nil {
+		return driver.ConsoleScreenshotResult{}, fmt.Errorf("reims-vmm VM %q is not running", name)
+	}
+	if strings.TrimSpace(req.Path) == "" {
+		return driver.ConsoleScreenshotResult{}, errors.New("screenshot path is required")
+	}
+	if _, err := sess.client.DisplayScreenshot(ctx, req.Path); err != nil {
+		return driver.ConsoleScreenshotResult{}, err
+	}
+	info, _ := sess.client.DisplayInfo(ctx)
+	return driver.ConsoleScreenshotResult{
+		Path:         req.Path,
+		Format:       "png",
+		Width:        info.Width,
+		Height:       info.Height,
+		SourceWidth:  info.Width,
+		SourceHeight: info.Height,
+	}, nil
+}
+
+// ConsolePointer translates a driver.ConsolePointerRequest into virtio-tablet events.
+func (d *Driver) ConsolePointer(ctx context.Context, name string, req driver.ConsolePointerRequest) error {
+	sess := d.getSession(name)
+	if sess == nil || sess.client == nil {
+		return fmt.Errorf("reims-vmm VM %q is not running", name)
+	}
+	w, h := req.Width, req.Height
+	if w <= 0 || h <= 0 {
+		if info, err := sess.client.DisplayInfo(ctx); err == nil && info.Width > 0 && info.Height > 0 {
+			w, h = info.Width, info.Height
+		} else {
+			w, h = 1280, 720
+		}
+	}
+	tx := scaleCoord(req.X, w)
+	ty := scaleCoord(req.Y, h)
+	btnMask := pointerButtonMask(req.Button)
+
+	switch strings.ToLower(strings.TrimSpace(req.Action)) {
+	case "", "move":
+		return sess.client.InputPointer(ctx, tx, ty, 0, 0)
+	case "click":
+		if btnMask == 0 {
+			btnMask = 1
+		}
+		if err := sess.client.InputPointer(ctx, tx, ty, btnMask, 0); err != nil {
+			return err
+		}
+		time.Sleep(40 * time.Millisecond)
+		return sess.client.InputPointer(ctx, tx, ty, 0, 0)
+	case "button":
+		if btnMask == 0 {
+			btnMask = 1
+		}
+		if req.Down != nil && !*req.Down {
+			btnMask = 0
+		}
+		return sess.client.InputPointer(ctx, tx, ty, btnMask, 0)
+	case "scroll":
+		return sess.client.InputPointer(ctx, tx, ty, 0, int32(req.Delta))
+	default:
+		return fmt.Errorf("unsupported pointer action %q", req.Action)
+	}
+}
+
+// ConsoleKey injects a key press + release (with optional modifiers) via virtio-keyboard.
+func (d *Driver) ConsoleKey(ctx context.Context, name string, req driver.ConsoleKeyRequest) error {
+	sess := d.getSession(name)
+	if sess == nil || sess.client == nil {
+		return fmt.Errorf("reims-vmm VM %q is not running", name)
+	}
+	code, shift, ok := mapKeyNameToEvdev(req.Key)
+	if !ok {
+		return fmt.Errorf("unsupported key %q", req.Key)
+	}
+	var mods []uint16
+	if shift {
+		mods = append(mods, keyLeftShift)
+	}
+	for _, m := range req.Modifiers {
+		if mc, ok := mapModifierToEvdev(m); ok {
+			mods = append(mods, mc)
+		}
+	}
+	for _, mc := range mods {
+		if err := sess.client.InputKey(ctx, mc, true); err != nil {
+			return err
+		}
+	}
+	if err := sess.client.InputKey(ctx, code, true); err != nil {
+		return err
+	}
+	if err := sess.client.InputKey(ctx, code, false); err != nil {
+		return err
+	}
+	for i := len(mods) - 1; i >= 0; i-- {
+		if err := sess.client.InputKey(ctx, mods[i], false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ConsoleType types UTF-8 ASCII text through virtio-keyboard and returns the character count.
+func (d *Driver) ConsoleType(ctx context.Context, name, text string) (int, error) {
+	sess := d.getSession(name)
+	if sess == nil || sess.client == nil {
+		return 0, fmt.Errorf("reims-vmm VM %q is not running", name)
+	}
+	typed := 0
+	for _, r := range text {
+		code, shift, ok := mapRuneToEvdev(r)
+		if !ok {
+			continue
+		}
+		if shift {
+			if err := sess.client.InputKey(ctx, keyLeftShift, true); err != nil {
+				return typed, err
+			}
+		}
+		if err := sess.client.InputKey(ctx, code, true); err != nil {
+			return typed, err
+		}
+		if err := sess.client.InputKey(ctx, code, false); err != nil {
+			return typed, err
+		}
+		if shift {
+			if err := sess.client.InputKey(ctx, keyLeftShift, false); err != nil {
+				return typed, err
+			}
+		}
+		typed++
+	}
+	return typed, nil
+}
+
+func scaleCoord(pos, span int) uint32 {
+	if span <= 1 || pos <= 0 {
+		return 0
+	}
+	if pos >= span {
+		return tabletAbsMax
+	}
+	return uint32(uint64(pos) * tabletAbsMax / uint64(span))
+}
+
+func pointerButtonMask(button string) uint8 {
+	switch strings.ToLower(strings.TrimSpace(button)) {
+	case "left", "primary":
+		return 1
+	case "right", "secondary":
+		return 2
+	case "middle":
+		return 4
+	default:
+		return 0
+	}
+}
+
+func mapModifierToEvdev(mod string) (uint16, bool) {
+	switch strings.ToLower(strings.TrimSpace(mod)) {
+	case "shift", "lshift":
+		return keyLeftShift, true
+	case "ctrl", "control", "lctrl":
+		return keyLeftCtrl, true
+	case "alt", "option", "lalt":
+		return keyLeftAlt, true
+	case "meta", "super", "cmd", "command", "win":
+		return keyLeftMeta, true
+	default:
+		return 0, false
+	}
+}
+
+var namedEvdevKeys = map[string]uint16{
+	"esc": 1, "escape": 1,
+	"backspace": 14, "tab": 15,
+	"enter": 28, "return": 28,
+	"space": 57,
+	"f1": 59, "f2": 60, "f3": 61, "f4": 62, "f5": 63, "f6": 64,
+	"f7": 65, "f8": 66, "f9": 67, "f10": 68, "f11": 87, "f12": 88,
+	"home": 102, "up": 103, "pageup": 104,
+	"left": 105, "right": 106, "end": 107, "down": 108, "pagedown": 109,
+	"insert": 110, "delete": 111,
+}
+
+func mapKeyNameToEvdev(key string) (uint16, bool, bool) {
+	k := strings.TrimSpace(key)
+	if k == "" {
+		return 0, false, false
+	}
+	if code, ok := namedEvdevKeys[strings.ToLower(k)]; ok {
+		return code, false, true
+	}
+	runes := []rune(k)
+	if len(runes) == 1 {
+		return mapRuneToEvdev(runes[0])
+	}
+	return 0, false, false
+}
+
+var runeEvdevTable = map[rune]struct {
+	code  uint16
+	shift bool
+}{
+	'1': {2, false}, '!': {2, true}, '2': {3, false}, '@': {3, true},
+	'3': {4, false}, '#': {4, true}, '4': {5, false}, '$': {5, true},
+	'5': {6, false}, '%': {6, true}, '6': {7, false}, '^': {7, true},
+	'7': {8, false}, '&': {8, true}, '8': {9, false}, '*': {9, true},
+	'9': {10, false}, '(': {10, true}, '0': {11, false}, ')': {11, true},
+	'-': {12, false}, '_': {12, true}, '=': {13, false}, '+': {13, true},
+	'\t': {15, false}, '\n': {28, false}, '\r': {28, false}, ' ': {57, false},
+	'q': {16, false}, 'w': {17, false}, 'e': {18, false}, 'r': {19, false},
+	't': {20, false}, 'y': {21, false}, 'u': {22, false}, 'i': {23, false},
+	'o': {24, false}, 'p': {25, false}, '[': {26, false}, '{': {26, true},
+	']': {27, false}, '}': {27, true},
+	'a': {30, false}, 's': {31, false}, 'd': {32, false}, 'f': {33, false},
+	'g': {34, false}, 'h': {35, false}, 'j': {36, false}, 'k': {37, false},
+	'l': {38, false}, ';': {39, false}, ':': {39, true}, '\'': {40, false},
+	'"': {40, true}, '`': {41, false}, '~': {41, true}, '\\': {43, false},
+	'|': {43, true},
+	'z': {44, false}, 'x': {45, false}, 'c': {46, false}, 'v': {47, false},
+	'b': {48, false}, 'n': {49, false}, 'm': {50, false}, ',': {51, false},
+	'<': {51, true}, '.': {52, false}, '>': {52, true}, '/': {53, false},
+	'?': {53, true},
+}
+
+func mapRuneToEvdev(r rune) (uint16, bool, bool) {
+	if r >= 'A' && r <= 'Z' {
+		if entry, ok := runeEvdevTable[r-'A'+'a']; ok {
+			return entry.code, true, true
+		}
+	}
+	if entry, ok := runeEvdevTable[r]; ok {
+		return entry.code, entry.shift, true
+	}
+	return 0, false, false
+}

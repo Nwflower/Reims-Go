@@ -1,0 +1,7 @@
+{
+  "authors": ["lvhaojie456"],
+  "group": "fixes",
+  "order": 100,
+  "zh": "修复并行下载断点续传时未截断超出目标大小的残留尾部字节，避免 macOS 恢复镜像大小校验持续失败",
+  "en": "Truncate oversized partial files during full-file parallel resume so stale trailing bytes do not fail macOS recovery image size checks"
+}

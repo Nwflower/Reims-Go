@@ -212,8 +212,8 @@ func (p *ParallelDownloader) Download(ctx context.Context, req Request, onProgre
 		}
 	}
 
-	// Verify existing bytes before extending a truncated partial with zeros.
-	if st, err := f.Stat(); err == nil && st.Size() < req.DestOffset+totalSize {
+	// Verify existing bytes before resizing a partial file; also trim stale trailing bytes on full-file resumes.
+	if st, err := f.Stat(); err == nil && (st.Size() < req.DestOffset+totalSize || (req.DestOffset == 0 && st.Size() > totalSize)) {
 		if err := f.Truncate(req.DestOffset + totalSize); err != nil {
 			return err
 		}

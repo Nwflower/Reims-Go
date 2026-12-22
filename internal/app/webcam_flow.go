@@ -145,6 +145,7 @@ func (a *App) syncVMWebcamOnStart(ref driver.VMRef, vmDir string) {
 	if !rec.Enabled {
 		return
 	}
+	gen := a.webcamManager().Generation(ref.Key())
 	go func() {
 		ctx, cancel := context.WithTimeout(a.baseCtx(), 15*time.Second)
 		defer cancel()
@@ -152,7 +153,7 @@ func (a *App) syncVMWebcamOnStart(ref driver.VMRef, vmDir string) {
 			a.emitVMLogForDriver(ref.DriverID, ref.Name, "Warning: webcam passthrough disabled because active runtime lacks usb-redir support")
 			return
 		}
-		if err := a.webcamManager().Attach(ctx, ref.Key(), vmDir, rec.DeviceID); err != nil {
+		if err := a.webcamManager().AttachIfGeneration(ctx, ref.Key(), vmDir, rec.DeviceID, gen); err != nil {
 			a.emitVMLogForDriver(ref.DriverID, ref.Name, "Warning: webcam attach failed: "+err.Error())
 		}
 	}()

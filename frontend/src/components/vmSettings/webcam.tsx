@@ -1,10 +1,10 @@
 import { Camera, RefreshCw } from 'lucide-react'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { I18nKey, t } from '../../i18n'
+import { I18nKey, parseAppError, t } from '../../i18n'
 import { isMacOSDriver } from '../../lib/endpoints'
 import { hostCapabilities } from '../../lib/hostCapabilities'
 import type { HostReport, Locale, VMWebcamSettings } from '../../types'
-import { IconButton } from '../../ui/controls'
+import { Button, IconButton } from '../../ui/controls'
 import { PopupSelect, SetGroup, SetRow, Switch } from '../../ui/settings'
 import { errorToast, type ToastInput } from '../../ui/toast'
 import { api } from '../../wails'
@@ -54,18 +54,22 @@ export function useVMWebcam({ locale, driverID, vm, running, host, shown, onToas
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const visible = shown && hostCapabilities(host).webcam && isMacOSDriver(driverID)
   const [settings, setSettings] = useState<VMWebcamSettings | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const busyRef = useRef(false)
   const reqSeqRef = useRef(0)
+  const refreshSeqRef = useRef(0)
 
   const load = (isRefresh: boolean) => {
     if (!visible || !vm) return
     const reqSeq = ++reqSeqRef.current
+    const refreshSeq = isRefresh ? ++refreshSeqRef.current : 0
     if (isRefresh) setRefreshing(true)
     api.GetVMWebcamSettings(driverID, vm)
       .then((res) => {
         if (reqSeqRef.current !== reqSeq) return
+        setLoadError(null)
         if (isRefresh) {
           publishVMWebcamSettings(driverID, vm, res)
         } else {
@@ -73,19 +77,26 @@ export function useVMWebcam({ locale, driverID, vm, running, host, shown, onToas
         }
       })
       .catch((e) => {
-        if (isRefresh && reqSeqRef.current === reqSeq) {
+        if (reqSeqRef.current !== reqSeq) return
+        const summary = parseAppError(e).summary || tr('webcamLoadFailed')
+        if (isRefresh) {
           onToast(errorToast(locale, tr('webcamSaveFailed'), e))
+          if (!settings) setLoadError(summary)
+        } else {
+          setLoadError(summary)
         }
       })
       .finally(() => {
-        if (isRefresh && reqSeqRef.current === reqSeq) setRefreshing(false)
+        if (isRefresh && refreshSeqRef.current === refreshSeq) setRefreshing(false)
       })
   }
 
   useEffect(() => {
     reqSeqRef.current += 1
+    refreshSeqRef.current += 1
     busyRef.current = false
     setSettings(null)
+    setLoadError(null)
     setBusy(false)
     setRefreshing(false)
   }, [driverID, vm])
@@ -94,6 +105,7 @@ export function useVMWebcam({ locale, driverID, vm, running, host, shown, onToas
     if (!visible || !vm) return
     return subscribeVMWebcamSettings(driverID, vm, (next) => {
       reqSeqRef.current += 1
+      setLoadError(null)
       setSettings(next)
     })
   }, [visible, driverID, vm])
@@ -158,6 +170,7 @@ export function useVMWebcam({ locale, driverID, vm, running, host, shown, onToas
   return {
     visible,
     settings,
+    loadError,
     busy,
     refreshing,
     runtimeSupported: settings ? settings.runtime_supported : true,
@@ -167,6 +180,7 @@ export function useVMWebcam({ locale, driverID, vm, running, host, shown, onToas
     toggle: (enabled: boolean) => void update(enabled, selectedCameraValue, 'toggle'),
     selectCamera: (value: string) => void update(true, value, 'camera'),
     refresh: () => load(true),
+    retry: () => load(true),
   }
 }
 
@@ -175,8 +189,27 @@ export const InspectorWebcamRows: React.FC<{
   state: ReturnType<typeof useVMWebcam>
   disabled: boolean
 }> = ({ locale, state, disabled }) => {
-  if (!state.visible || !state.settings?.supported) return null
+  if (!state.visible) return null
   const tr = (k: I18nKey) => t(locale, k)
+  if (!state.settings) {
+    if (!state.loadError) return null
+    return (
+      <>
+        <div className="insp-row has-sep">
+          <div className="insp-dns-head">
+            <span className="insp-field-label">{tr('webcamTitle')}</span>
+          </div>
+          <Button variant="secondary" busy={state.refreshing} onClick={state.retry}>
+            {tr('webcamRetry')}
+          </Button>
+        </div>
+        <div className="insp-field-block">
+          <div className="insp-field-hint">{state.loadError}</div>
+        </div>
+      </>
+    )
+  }
+  if (!state.settings.supported) return null
   const locked = disabled || state.busy || !state.runtimeSupported
   return (
     <>
@@ -224,8 +257,25 @@ export const WebcamSettingsSection: React.FC<{
   running: boolean
   state: ReturnType<typeof useVMWebcam>
 }> = ({ locale, running, state }) => {
-  if (!state.visible || !state.settings?.supported) return null
+  if (!state.visible) return null
   const tr = (k: I18nKey) => t(locale, k)
+  if (!state.settings) {
+    if (!state.loadError) return null
+    return (
+      <SetGroup title={tr('webcamTitle')}>
+        <SetRow
+          title={tr('webcamLoadFailed')}
+          desc={state.loadError}
+          control={
+            <Button busy={state.refreshing} onClick={state.retry}>
+              {tr('webcamRetry')}
+            </Button>
+          }
+        />
+      </SetGroup>
+    )
+  }
+  if (!state.settings.supported) return null
   const desc = !state.runtimeSupported
     ? tr('webcamRuntimeUnsupported')
     : !state.hasCameras

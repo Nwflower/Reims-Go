@@ -604,5 +604,7 @@
   "webcamToastDisabled": "已关闭摄像头直通",
   "webcamToastCameraChanged": "摄像头已切换为「{camera}」",
   "webcamSaveFailed": "无法更新摄像头设置",
+  "webcamLoadFailed": "无法加载摄像头设置",
+  "webcamRetry": "重试",
   "webcamRefresh": "刷新摄像头列表"
 }

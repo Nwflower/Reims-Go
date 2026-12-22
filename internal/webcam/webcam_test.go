@@ -149,23 +149,47 @@ func TestFrameSlicerAndEnsureDHT(t *testing.T) {
 }
 
 type mockFrameSource struct {
-	mu          sync.Mutex
-	openCount   int
-	closeCount  int
-	delayFirst  time.Duration
-	blockAlways bool
-	seq         atomic.Uint64
-	frame       []byte
-	openErr     error
+	mu               sync.Mutex
+	openCount        int
+	closeCount       int
+	openedFrameIdxs  []uint8
+	lastOpenCtx      context.Context
+	openDelay        time.Duration
+	resetSeqOnOpen   bool
+	strictSeq        bool
+	emptyUntilReopen bool
+	delayFirst       time.Duration
+	blockAlways      bool
+	seq              atomic.Uint64
+	frame            []byte
+	openErr          error
 }
 
-func (m *mockFrameSource) Open(context.Context, uint8) error {
+func (m *mockFrameSource) Open(ctx context.Context, frameIdx uint8) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.openErr != nil {
-		return m.openErr
+		err := m.openErr
+		m.mu.Unlock()
+		return err
 	}
 	m.openCount++
+	m.openedFrameIdxs = append(m.openedFrameIdxs, frameIdx)
+	m.lastOpenCtx = ctx
+	m.emptyUntilReopen = false
+	if m.resetSeqOnOpen {
+		m.seq.Store(0)
+	}
+	delay := m.openDelay
+	m.mu.Unlock()
+	if delay > 0 {
+		t := time.NewTimer(delay)
+		defer t.Stop()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.C:
+		}
+	}
 	return nil
 }
 
@@ -173,8 +197,13 @@ func (m *mockFrameSource) WaitNextFrame(ctx context.Context, lastSeq uint64, _ u
 	m.mu.Lock()
 	delay := m.delayFirst
 	blockAlways := m.blockAlways
+	emptyUntilReopen := m.emptyUntilReopen
+	strictSeq := m.strictSeq
 	frame := m.frame
 	m.mu.Unlock()
+	if emptyUntilReopen {
+		return lastSeq, nil
+	}
 	if blockAlways {
 		<-ctx.Done()
 		return lastSeq, nil
@@ -189,6 +218,9 @@ func (m *mockFrameSource) WaitNextFrame(ctx context.Context, lastSeq uint64, _ u
 		}
 	}
 	next := m.seq.Add(1)
+	if strictSeq && next <= lastSeq {
+		return lastSeq, nil
+	}
 	return next, frame
 }
 
@@ -387,14 +419,17 @@ func TestBulkColdFirstFrameFallbackAndCancel(t *testing.T) {
 		t.Fatalf("fallback payload is not valid JPEG (len=%d)", len(data))
 	}
 
-	// Cancel request while worker is blocked forever, then unblock and verify recovery.
+	// Cancel request while worker is blocked forever -> must reply statusCancelled.
 	src.mu.Lock()
 	src.blockAlways = true
 	src.mu.Unlock()
 	sendBulkIn(t, client, 11, 16384)
 	time.Sleep(25 * time.Millisecond)
 	writeTestPacket(t, client, pktCancelDataPacket, 11, nil, true)
-	time.Sleep(25 * time.Millisecond)
+	pktType, id, payload = readTestPacket(t, client, true)
+	if pktType != pktBulkPacket || id != 11 || payload[1] != statusCancelled {
+		t.Fatalf("expected cancelled bulk reply for id=11, got type=%d id=%d status=%d", pktType, id, payload[1])
+	}
 
 	src.mu.Lock()
 	src.blockAlways = false
@@ -408,4 +443,189 @@ func TestBulkColdFirstFrameFallbackAndCancel(t *testing.T) {
 
 	cancel()
 	<-done
+}
+
+func sendVSCommit(t *testing.T, client net.Conn, id uint64, frameIdx uint8) {
+	t.Helper()
+	var buf [10 + 26]byte
+	buf[0] = 0x00 // ep 0 OUT
+	buf[1] = 0x01 // SET_CUR
+	buf[2] = 0x21 // class, interface, host-to-device
+	binary.LittleEndian.PutUint16(buf[4:6], 0x0200) // VS_COMMIT_CONTROL
+	binary.LittleEndian.PutUint16(buf[6:8], 0x0001) // interface 1
+	binary.LittleEndian.PutUint16(buf[8:10], 26)
+	buf[10+2] = 1 // bFormatIndex
+	buf[10+3] = frameIdx
+	writeTestPacket(t, client, pktControlPacket, id, buf[:], true)
+	pktType, gotID, payload := readTestPacket(t, client, true)
+	if pktType != pktControlPacket || gotID != id || len(payload) < 4 || payload[3] != statusSuccess {
+		t.Fatalf("unexpected VS_COMMIT reply: type=%d id=%d status=%v", pktType, gotID, payload)
+	}
+}
+
+func TestBulkResolutionSwitchReopenAndCancel(t *testing.T) {
+	server, client := net.Pipe()
+	defer client.Close()
+
+	realJPG := tinyTestJPEG(t)
+	src := &mockFrameSource{frame: realJPG, resetSeqOnOpen: true, strictSeq: true}
+	sess := NewRedirSession(server, src, nil, nil)
+	sess.idleTimeout = 2 * time.Second
+	sess.firstFrameTimeout = 80 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- sess.Run(ctx) }()
+
+	performTestHandshake(t, client)
+
+	// 1. Stream 5 frames at frameIdx=2 (640x480).
+	sendVSCommit(t, client, 100, 2)
+	for i := uint64(1); i <= 5; i++ {
+		sendBulkIn(t, client, i, 16384)
+		pktType, id, payload := readTestPacket(t, client, true)
+		if pktType != pktBulkPacket || id != i || payload[1] != statusSuccess {
+			t.Fatalf("frameIdx=2 bulk reply %d failed: type=%d id=%d status=%d", i, pktType, id, payload[1])
+		}
+	}
+	src.mu.Lock()
+	gotIdxs := append([]uint8(nil), src.openedFrameIdxs...)
+	src.mu.Unlock()
+	if !bytes.Equal(gotIdxs, []uint8{2}) {
+		t.Fatalf("expected openedFrameIdxs=[2], got %v", gotIdxs)
+	}
+
+	// 2. Switch to frameIdx=1 (1280x720) with slow open and cancel the triggering Bulk IN.
+	src.mu.Lock()
+	src.openDelay = 40 * time.Millisecond
+	src.mu.Unlock()
+	sendVSCommit(t, client, 101, 1)
+
+	sendBulkIn(t, client, 6, 16384)
+	time.Sleep(15 * time.Millisecond)
+	writeTestPacket(t, client, pktCancelDataPacket, 6, nil, true)
+	pktType, id, payload := readTestPacket(t, client, true)
+	if pktType != pktBulkPacket || id != 6 || payload[1] != statusCancelled {
+		t.Fatalf("expected cancelled bulk reply for id=6, got type=%d id=%d status=%d", pktType, id, payload[1])
+	}
+
+	// Wait briefly for the session-scoped Open(ctx, 1) to complete.
+	time.Sleep(50 * time.Millisecond)
+	src.mu.Lock()
+	openCtxErr := src.lastOpenCtx.Err()
+	gotIdxs = append([]uint8(nil), src.openedFrameIdxs...)
+	src.openDelay = 0
+	src.mu.Unlock()
+	if openCtxErr != nil {
+		t.Fatalf("expected Open ctx to stay alive after URB cancel, got %v", openCtxErr)
+	}
+	if !bytes.Equal(gotIdxs, []uint8{2, 1}) {
+		t.Fatalf("expected openedFrameIdxs=[2 1], got %v", gotIdxs)
+	}
+
+	// 3. Next Bulk IN must immediately deliver frame seq=1 (lastSeq was reset to 0).
+	sendBulkIn(t, client, 7, 16384)
+	pktType, id, payload = readTestPacket(t, client, true)
+	if pktType != pktBulkPacket || id != 7 || payload[1] != statusSuccess {
+		t.Fatalf("expected success after resolution switch, got type=%d id=%d status=%d", pktType, id, payload[1])
+	}
+	if !bytes.Equal(payload[10+uvcHeaderLen:], realJPG) {
+		t.Fatal("resolution-switched bulk reply did not carry expected JPEG frame")
+	}
+
+	// 4. Unexpected stream EOF must self-heal by closing source instead of looping statusCancelled.
+	src.mu.Lock()
+	src.emptyUntilReopen = true
+	src.mu.Unlock()
+	sendBulkIn(t, client, 8, 16384)
+	pktType, id, payload = readTestPacket(t, client, true)
+	if pktType != pktBulkPacket || id != 8 || payload[1] != statusCancelled {
+		t.Fatalf("expected statusCancelled on unexpected EOF, got type=%d id=%d status=%d", pktType, id, payload[1])
+	}
+	_, closes := src.counts()
+	if closes < 1 {
+		t.Fatalf("expected self-heal Close() on unexpected EOF, got closes=%d", closes)
+	}
+
+	// 5. Subsequent Bulk IN cleanly reopens the camera and succeeds.
+	sendBulkIn(t, client, 9, 16384)
+	pktType, id, payload = readTestPacket(t, client, true)
+	if pktType != pktBulkPacket || id != 9 || payload[1] != statusSuccess {
+		t.Fatalf("expected clean reopen after EOF, got type=%d id=%d status=%d", pktType, id, payload[1])
+	}
+	if !bytes.Equal(payload[10+uvcHeaderLen:], realJPG) {
+		t.Fatal("reopened bulk reply after EOF did not carry expected JPEG frame")
+	}
+	src.mu.Lock()
+	gotIdxs = append([]uint8(nil), src.openedFrameIdxs...)
+	src.mu.Unlock()
+	if len(gotIdxs) != 3 || gotIdxs[2] != 1 {
+		t.Fatalf("expected 3 opens ending with frameIdx=1, got %v", gotIdxs)
+	}
+
+	cancel()
+	<-done
+}
+
+func TestManagerSingleAcceptClosesListener(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	addr := ln.Addr().String()
+	bCtx, bCancel := context.WithCancel(context.Background())
+	defer bCancel()
+
+	mgr := NewManager(nil)
+	b := &vmBridge{
+		vmKey:    "vm-single",
+		listener: ln,
+		cancel:   bCancel,
+		done:     make(chan struct{}),
+		stats:    &SessionStats{},
+	}
+	go mgr.serveBridge(bCtx, b)
+
+	first, err := net.DialTimeout("tcp", addr, time.Second)
+	if err != nil {
+		t.Fatalf("first dial failed: %v", err)
+	}
+	defer first.Close()
+
+	// Wait for the server hello so we know Accept returned and Close ran.
+	pktType, _, _ := readTestPacket(t, first, false)
+	if pktType != pktHello {
+		t.Fatalf("expected server hello, got %d", pktType)
+	}
+
+	// Second connection must be rejected because the listener is closed.
+	second, err := net.DialTimeout("tcp", addr, 300*time.Millisecond)
+	if err == nil {
+		_ = second.Close()
+		t.Fatal("expected second connection to be rejected after single accept")
+	}
+
+	bCancel()
+	_ = first.Close()
+	select {
+	case <-b.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("serveBridge did not exit after cancel")
+	}
+}
+
+func TestManagerStopLocalInvalidatesStaleAttachGeneration(t *testing.T) {
+	mgr := NewManager(nil)
+	gen := mgr.Generation("vm1")
+	mgr.StopLocal("vm1")
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := mgr.AttachIfGeneration(ctx, "vm1", t.TempDir(), "", gen); err != nil {
+		t.Fatalf("AttachIfGeneration with stale gen should no-op, got %v", err)
+	}
+	if st := mgr.Status("vm1"); st.Attached {
+		t.Fatalf("stale AttachIfGeneration should not leave bridge attached: %+v", st)
+	}
 }

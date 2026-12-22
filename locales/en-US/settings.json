@@ -604,5 +604,7 @@
   "webcamToastDisabled": "Webcam passthrough disabled",
   "webcamToastCameraChanged": "Camera switched to {camera}",
   "webcamSaveFailed": "Could not update webcam settings",
+  "webcamLoadFailed": "Could not load webcam settings",
+  "webcamRetry": "Retry",
   "webcamRefresh": "Refresh cameras"
 }

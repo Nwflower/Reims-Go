@@ -69,14 +69,47 @@ func (c *Conn) DetachUSBRedir(ctx context.Context, chardevID, deviceID string) e
 		}
 	}
 	if chardevID != "" {
-		err := c.ExecuteContext(ctx, "chardev-remove", map[string]any{"id": chardevID}, usbRedirQMPTimeout)
-		if err != nil && !isNotFoundQMPErr(err) {
+		if err := c.removeChardevWithRetry(ctx, chardevID); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+func (c *Conn) removeChardevWithRetry(ctx context.Context, chardevID string) error {
+	backoffs := [...]time.Duration{
+		50 * time.Millisecond,
+		100 * time.Millisecond,
+		150 * time.Millisecond,
+		200 * time.Millisecond,
+		250 * time.Millisecond,
+	}
+	for attempt := 0; ; attempt++ {
+		err := c.ExecuteContext(ctx, "chardev-remove", map[string]any{"id": chardevID}, usbRedirQMPTimeout)
+		if err == nil || isNotFoundQMPErr(err) {
+			return nil
+		}
+		if !isBusyQMPErr(err) || attempt >= len(backoffs) {
+			return err
+		}
+		t := time.NewTimer(backoffs[attempt])
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return ctx.Err()
+		case <-t.C:
+		}
+	}
+}
+
 func isNotFoundQMPErr(err error) bool {
 	return err != nil && strings.Contains(strings.ToLower(err.Error()), "not found")
+}
+
+func isBusyQMPErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "is busy") || strings.Contains(low, "in use")
 }

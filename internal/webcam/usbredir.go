@@ -70,6 +70,7 @@ type pendingBulkReq struct {
 	streamID   uint32
 	length     uint32
 	cancelled  atomic.Bool
+	replied    atomic.Bool
 	cancelCh   chan struct{}
 	cancelOnce sync.Once
 }
@@ -364,10 +365,19 @@ func (s *RedirSession) handleBulkPacket(id uint64, payload []byte) error {
 	select {
 	case s.bulkQueue <- req:
 	default:
-		s.deleteBulkReq(id)
-		return s.sendBulkReply(id, ep, streamID, statusCancelled, nil)
+		return s.finishBulkReq(req, statusCancelled, nil)
 	}
 	return nil
+}
+
+func (s *RedirSession) finishBulkReq(req *pendingBulkReq, status uint8, data []byte) error {
+	if !req.replied.CompareAndSwap(false, true) {
+		return nil
+	}
+	s.bulkMu.Lock()
+	delete(s.bulkByID, req.id)
+	s.bulkMu.Unlock()
+	return s.sendBulkReply(req.id, req.ep, req.streamID, status, data)
 }
 
 func (s *RedirSession) sendBulkReply(id uint64, ep uint8, streamID uint32, status uint8, data []byte) error {
@@ -427,6 +437,7 @@ func (s *RedirSession) resetBulkState() {
 	s.slicerGen.Add(1)
 	s.bulkMu.Lock()
 	for id, req := range s.bulkByID {
+		req.replied.Store(true)
 		req.cancel()
 		delete(s.bulkByID, id)
 	}
@@ -437,6 +448,7 @@ func (s *RedirSession) resetBulkState() {
 	for {
 		select {
 		case req := <-s.bulkQueue:
+			req.replied.Store(true)
 			req.cancel()
 		default:
 			select {
@@ -450,17 +462,15 @@ func (s *RedirSession) resetBulkState() {
 
 func (s *RedirSession) cancelBulkReq(id uint64) {
 	s.bulkMu.Lock()
-	if req, ok := s.bulkByID[id]; ok {
-		req.cancel()
+	req, ok := s.bulkByID[id]
+	if ok {
 		delete(s.bulkByID, id)
+		req.cancel()
 	}
 	s.bulkMu.Unlock()
-}
-
-func (s *RedirSession) deleteBulkReq(id uint64) {
-	s.bulkMu.Lock()
-	delete(s.bulkByID, id)
-	s.bulkMu.Unlock()
+	if ok {
+		_ = s.finishBulkReq(req, statusCancelled, nil)
+	}
 }
 
 func (s *RedirSession) waitForFrame(ctx context.Context, req *pendingBulkReq, lastSeq uint64, frameIdx uint8) (uint64, []byte) {
@@ -487,8 +497,8 @@ func (s *RedirSession) runBulkWorker(ctx context.Context) {
 	restoreThread := promoteCameraThread()
 	defer restoreThread()
 
-	sourceOpen := false
-	inFrame := false
+	sourceOpen, inFrame := false, false
+	var openedFrameIdx uint8
 	var lastSeq uint64
 	lastSlicerGen := s.slicerGen.Load()
 
@@ -521,9 +531,7 @@ func (s *RedirSession) runBulkWorker(ctx context.Context) {
 		}
 		s.source.Close()
 		endHighResTimer()
-		sourceOpen = false
-		inFrame = false
-		lastSeq = 0
+		sourceOpen, inFrame, openedFrameIdx, lastSeq = false, false, 0, 0
 		s.stats.Streaming.Store(false)
 	}
 	defer closeSource()
@@ -545,31 +553,35 @@ func (s *RedirSession) runBulkWorker(ctx context.Context) {
 		case req = <-s.bulkQueue:
 		}
 		if req.cancelled.Load() {
-			s.deleteBulkReq(req.id)
+			_ = s.finishBulkReq(req, statusCancelled, nil)
 			inFrame = false
 			continue
 		}
 		frameIdx := s.uvc.SelectedFrameIndex()
-		if !sourceOpen {
-			disableProcessPowerThrottling()
-			beginHighResTimer()
+		if !sourceOpen || openedFrameIdx != frameIdx {
+			wasOpen := sourceOpen
+			if !wasOpen {
+				disableProcessPowerThrottling()
+				beginHighResTimer()
+			}
 			if err := s.source.Open(ctx, frameIdx); err != nil {
-				endHighResTimer()
+				if wasOpen {
+					closeSource()
+				} else {
+					endHighResTimer()
+				}
 				if s.logf != nil {
 					s.logf("webcam: open camera failed: %v", err)
 				}
-				s.deleteBulkReq(req.id)
-				_ = s.sendBulkReply(req.id, req.ep, req.streamID, statusStall, nil)
+				_ = s.finishBulkReq(req, statusStall, nil)
 				continue
 			}
-			sourceOpen = true
-			lastSeq = 0
-			inFrame = false
+			sourceOpen, openedFrameIdx, lastSeq, inFrame = true, frameIdx, 0, false
 			lastSlicerGen = s.slicerGen.Load()
 			s.stats.Streaming.Store(true)
 			resetIdleTimer()
 			if req.cancelled.Load() {
-				s.deleteBulkReq(req.id)
+				_ = s.finishBulkReq(req, statusCancelled, nil)
 				continue
 			}
 		} else {
@@ -583,14 +595,14 @@ func (s *RedirSession) runBulkWorker(ctx context.Context) {
 		if !inFrame {
 			seq, jpg := s.waitForFrame(ctx, req, lastSeq, frameIdx)
 			if req.cancelled.Load() {
-				s.deleteBulkReq(req.id)
+				_ = s.finishBulkReq(req, statusCancelled, nil)
 				continue
 			}
 			if len(jpg) == 0 && ctx.Err() == nil && lastSeq == 0 {
 				jpg = darkPlaceholderJPEG(int(frameWidth(frameIdx)), int(frameHeight(frameIdx)))
 			} else if len(jpg) == 0 {
-				s.deleteBulkReq(req.id)
-				_ = s.sendBulkReply(req.id, req.ep, req.streamID, statusCancelled, nil)
+				closeSource()
+				_ = s.finishBulkReq(req, statusCancelled, nil)
 				continue
 			}
 			if seq > lastSeq {
@@ -603,7 +615,7 @@ func (s *RedirSession) runBulkWorker(ctx context.Context) {
 		}
 
 		if req.cancelled.Load() {
-			s.deleteBulkReq(req.id)
+			_ = s.finishBulkReq(req, statusCancelled, nil)
 			inFrame = false
 			continue
 		}
@@ -615,12 +627,12 @@ func (s *RedirSession) runBulkWorker(ctx context.Context) {
 		pkt, eof := s.bulkSlicer.NextPacketMax(maxLen)
 		s.bulkMu.Unlock()
 
-		s.deleteBulkReq(req.id)
 		if req.cancelled.Load() {
+			_ = s.finishBulkReq(req, statusCancelled, nil)
 			inFrame = false
 			continue
 		}
-		if err := s.sendBulkReply(req.id, req.ep, req.streamID, statusSuccess, pkt); err != nil {
+		if err := s.finishBulkReq(req, statusSuccess, pkt); err != nil {
 			return
 		}
 		s.stats.PacketsSent.Add(1)

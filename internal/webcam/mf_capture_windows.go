@@ -8,10 +8,14 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 )
 
-const defaultJPEGQuality float32 = 0.55
+const (
+	defaultJPEGQuality float32 = 0.55
+	cameraCloseTimeout         = 3 * time.Second
+)
 
 func platformSupported() bool { return true }
 
@@ -340,6 +344,7 @@ func configureReaderRGB32(reader *comObj, mode nativeMode) (int32, error) {
 type cameraStream struct {
 	cancel       context.CancelFunc
 	done         chan struct{}
+	logf         func(string, ...any)
 	mu           sync.RWMutex
 	latest       []byte
 	latestRawSeq uint64
@@ -375,14 +380,22 @@ func (c *cameraStream) close() {
 		c.cancel()
 	}
 	if c.done != nil {
-		<-c.done
+		t := time.NewTimer(cameraCloseTimeout)
+		defer t.Stop()
+		select {
+		case <-c.done:
+		case <-t.C:
+			if c.logf != nil {
+				c.logf("webcam: timed out waiting %s for capture thread to stop", cameraCloseTimeout)
+			}
+		}
 	}
 }
 
 func openCameraStream(parent context.Context, deviceID string, wantW, wantH int, logf func(string, ...any)) (*cameraStream, error) {
 	ctx, cancel := context.WithCancel(parent)
 	done := make(chan struct{})
-	cs := &cameraStream{cancel: cancel, done: done, notify: make(chan struct{}, 1)}
+	cs := &cameraStream{cancel: cancel, done: done, logf: logf, notify: make(chan struct{}, 1)}
 	ready := make(chan error, 1)
 
 	go func() {
@@ -500,7 +513,25 @@ func openCameraStream(parent context.Context, deviceID string, wantW, wantH int,
 			logf("webcam: opened %q %dx%d %.1ffps %s (stride=%d)", camName, mode.w, mode.h, mode.fps, mode.fmtName, stride)
 		}
 		ready <- nil
+		var stopMu sync.Mutex
+		loopDone := false
+		stopInterrupt := context.AfterFunc(ctx, func() {
+			stopMu.Lock()
+			defer stopMu.Unlock()
+			if loopDone {
+				return
+			}
+			hr, _, _ := procCoInitializeEx.Call(0, coinitMultithreaded)
+			if int32(uint32(hr)) >= 0 {
+				defer procCoUninitialize.Call()
+			}
+			_ = comCall(mediaSource, 12)
+		})
 		cs.runReadLoop(ctx, reader, slot)
+		stopMu.Lock()
+		loopDone = true
+		stopMu.Unlock()
+		stopInterrupt()
 		if logf != nil {
 			logf("webcam: closed %q (LED off)", camName)
 		}
@@ -622,9 +653,8 @@ type cameraFrameSource struct {
 	deviceID string
 	logf     func(string, ...any)
 
-	mu       sync.Mutex
-	stream   *cameraStream
-	frameIdx uint8
+	mu     sync.Mutex
+	stream *cameraStream
 }
 
 func newPlatformFrameSource(deviceID string, logf func(string, ...any)) FrameSource {
@@ -640,27 +670,16 @@ func (s *cameraFrameSource) Open(ctx context.Context, frameIdx uint8) error {
 	}
 	s.mu.Lock()
 	s.stream = st
-	s.frameIdx = frameIdx
 	s.mu.Unlock()
 	return nil
 }
 
-func (s *cameraFrameSource) WaitNextFrame(ctx context.Context, lastSeq uint64, frameIdx uint8) (uint64, []byte) {
+func (s *cameraFrameSource) WaitNextFrame(ctx context.Context, lastSeq uint64, _ uint8) (uint64, []byte) {
 	s.mu.Lock()
 	st := s.stream
-	curIdx := s.frameIdx
 	s.mu.Unlock()
 	if st == nil {
 		return lastSeq, nil
-	}
-	if curIdx != frameIdx {
-		if err := s.Open(ctx, frameIdx); err != nil {
-			return lastSeq, nil
-		}
-		s.mu.Lock()
-		st = s.stream
-		s.mu.Unlock()
-		lastSeq = 0
 	}
 	return st.waitNextFrame(ctx, lastSeq)
 }

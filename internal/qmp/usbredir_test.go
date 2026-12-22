@@ -159,3 +159,44 @@ func TestDetachUSBRedirIgnoresNotFound(t *testing.T) {
 		t.Fatalf("expected device_del then chardev-remove, got %+v", *cmds)
 	}
 }
+
+func TestDetachUSBRedirRetriesBusyChardev(t *testing.T) {
+	var removeCalls int
+	var muCalls sync.Mutex
+	addr, cmds, mu := startMockQMPServer(t, func(cmd mockQMPCmd) map[string]any {
+		if cmd.Execute == "chardev-remove" {
+			muCalls.Lock()
+			removeCalls++
+			n := removeCalls
+			muCalls.Unlock()
+			if n <= 2 {
+				return map[string]any{"error": map[string]any{"class": "GenericError", "desc": "Chardev 'ch1' is busy"}}
+			}
+		}
+		return map[string]any{"return": map[string]any{}}
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	c, err := Dial(ctx, "tcp", addr)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer c.Close()
+
+	if err := c.DetachUSBRedir(ctx, "ch1", "dev1"); err != nil {
+		t.Fatalf("DetachUSBRedir should retry busy chardev, got %v", err)
+	}
+
+	muCalls.Lock()
+	gotRemove := removeCalls
+	muCalls.Unlock()
+	if gotRemove != 3 {
+		t.Fatalf("expected 3 chardev-remove attempts, got %d", gotRemove)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(*cmds) != 5 {
+		t.Fatalf("expected 5 QMP commands (caps, device_del, 3x chardev-remove), got %d: %+v", len(*cmds), *cmds)
+	}
+}

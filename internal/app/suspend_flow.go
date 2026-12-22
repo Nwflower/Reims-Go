@@ -58,6 +58,11 @@ func (a *App) SuspendVM(driverID, name string) error {
 	})
 	if err != nil {
 		a.emitVMLogForDriver(ref.DriverID, ref.Name, "Suspend error: "+err.Error())
+		if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
+			if _, cur, rerr := svc.Resolve(ctx, driverID, name); rerr == nil && cur.State == "running" {
+				a.syncVMWebcamOnStart(ref, cur.Directory)
+			}
+		}
 		return err
 	}
 	if ref.DriverID == driver.BuiltinReimsMacOSDriverID {

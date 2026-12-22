@@ -122,3 +122,44 @@ func TestAndroidSparseConverterRoundTripAndValidation(t *testing.T) {
 		t.Fatalf("expected ErrNotAndroidSparse, got %v", err)
 	}
 }
+
+func TestAndroidSparseRejectsTruncatedRawChunkWithAndWithoutCRC(t *testing.T) {
+	const blockSize = 4096
+	for _, tc := range []struct {
+		name     string
+		checksum uint32
+	}{
+		{name: "without_crc", checksum: 0},
+		{name: "with_crc", checksum: 0x12345678},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			_ = binary.Write(&buf, binary.LittleEndian, AndroidSparseMagic)
+			_ = binary.Write(&buf, binary.LittleEndian, uint16(1))
+			_ = binary.Write(&buf, binary.LittleEndian, uint16(0))
+			_ = binary.Write(&buf, binary.LittleEndian, uint16(28))
+			_ = binary.Write(&buf, binary.LittleEndian, uint16(12))
+			_ = binary.Write(&buf, binary.LittleEndian, uint32(blockSize))
+			_ = binary.Write(&buf, binary.LittleEndian, uint32(1))
+			_ = binary.Write(&buf, binary.LittleEndian, uint32(1))
+			_ = binary.Write(&buf, binary.LittleEndian, tc.checksum)
+
+			// Declare a 1-block RAW chunk (4096 bytes), but write only 100 bytes.
+			_ = binary.Write(&buf, binary.LittleEndian, chunkTypeRaw)
+			_ = binary.Write(&buf, binary.LittleEndian, uint16(0))
+			_ = binary.Write(&buf, binary.LittleEndian, uint32(1))
+			_ = binary.Write(&buf, binary.LittleEndian, uint32(12+blockSize))
+			buf.Write(bytes.Repeat([]byte{0xEE}, 100))
+
+			dir := t.TempDir()
+			src := filepath.Join(dir, "truncated.simg")
+			if err := os.WriteFile(src, buf.Bytes(), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			var conv AndroidSparseConverter
+			if _, err := conv.ConvertToRaw(context.Background(), src, filepath.Join(dir, "out.raw")); !errors.Is(err, ErrSparseInvalidChunk) {
+				t.Fatalf("expected ErrSparseInvalidChunk on truncated RAW chunk, got %v", err)
+			}
+		})
+	}
+}

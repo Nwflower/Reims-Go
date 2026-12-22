@@ -1,9 +1,14 @@
 package vmmdriver
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"image"
+	"image/draw"
+	"image/png"
+	"os"
 	"strings"
 	"time"
 
@@ -89,14 +94,97 @@ func (c *ControlClient) ConsoleScreenshot(ctx context.Context, req driver.Consol
 		return driver.ConsoleScreenshotResult{}, err
 	}
 	info, _ := c.DisplayInfo(ctx)
-	return driver.ConsoleScreenshotResult{
+	res := driver.ConsoleScreenshotResult{
 		Path:         req.Path,
 		Format:       "png",
 		Width:        info.Width,
 		Height:       info.Height,
 		SourceWidth:  info.Width,
 		SourceHeight: info.Height,
-	}, nil
+	}
+	if req.Region != nil || req.MaxEdge > 0 {
+		outW, outH, srcW, srcH, err := transformScreenshotPNG(req.Path, req.Region, req.MaxEdge)
+		if err != nil {
+			return driver.ConsoleScreenshotResult{}, err
+		}
+		res.Width = outW
+		res.Height = outH
+		res.SourceWidth = srcW
+		res.SourceHeight = srcH
+	}
+	return res, nil
+}
+
+func transformScreenshotPNG(path string, region *driver.ConsoleRegion, maxEdge int) (outW, outH, srcW, srcH int, err error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return 0, 0, 0, 0, fmt.Errorf("read screenshot: %w", err)
+	}
+	img, err := png.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return 0, 0, 0, 0, fmt.Errorf("decode screenshot png: %w", err)
+	}
+	bounds := img.Bounds()
+	srcW, srcH = bounds.Dx(), bounds.Dy()
+	cur := img
+
+	if region != nil {
+		if region.Width <= 0 || region.Height <= 0 || region.X < 0 || region.Y < 0 {
+			return 0, 0, 0, 0, fmt.Errorf("invalid screenshot region %+v", *region)
+		}
+		cropRect := image.Rect(
+			bounds.Min.X+region.X,
+			bounds.Min.Y+region.Y,
+			bounds.Min.X+region.X+region.Width,
+			bounds.Min.Y+region.Y+region.Height,
+		).Intersect(bounds)
+		if cropRect.Empty() {
+			return 0, 0, 0, 0, fmt.Errorf("screenshot region %+v lies outside %dx%d frame", *region, srcW, srcH)
+		}
+		dst := image.NewNRGBA(image.Rect(0, 0, cropRect.Dx(), cropRect.Dy()))
+		draw.Draw(dst, dst.Bounds(), cur, cropRect.Min, draw.Src)
+		cur = dst
+	}
+
+	if maxEdge > 0 {
+		cb := cur.Bounds()
+		w, h := cb.Dx(), cb.Dy()
+		if w > maxEdge || h > maxEdge {
+			var nw, nh int
+			if w >= h {
+				nw = maxEdge
+				nh = max(1, (h*maxEdge+w/2)/w)
+			} else {
+				nh = maxEdge
+				nw = max(1, (w*maxEdge+h/2)/h)
+			}
+			cur = scaleImageNearest(cur, nw, nh)
+		}
+	}
+
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, cur); err != nil {
+		return 0, 0, 0, 0, fmt.Errorf("encode screenshot png: %w", err)
+	}
+	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
+		return 0, 0, 0, 0, fmt.Errorf("write transformed screenshot: %w", err)
+	}
+	fb := cur.Bounds()
+	return fb.Dx(), fb.Dy(), srcW, srcH, nil
+}
+
+func scaleImageNearest(src image.Image, dstW, dstH int) *image.NRGBA {
+	sb := src.Bounds()
+	sw, sh := sb.Dx(), sb.Dy()
+	dst := image.NewNRGBA(image.Rect(0, 0, dstW, dstH))
+	for y := 0; y < dstH; y++ {
+		sy := sb.Min.Y + (y*sh)/dstH
+		for x := 0; x < dstW; x++ {
+			sx := sb.Min.X + (x*sw)/dstW
+			dst.Set(x, y, src.At(sx, sy))
+		}
+	}
+	return dst
 }
 
 // ConsolePointer translates a driver.ConsolePointerRequest into virtio-tablet events.
@@ -124,26 +212,43 @@ func (c *ControlClient) ConsolePointer(ctx context.Context, req driver.ConsolePo
 
 	switch strings.ToLower(strings.TrimSpace(req.Action)) {
 	case "", "move":
-		return c.InputPointer(ctx, tx, ty, 0, 0)
+		c.mu.Lock()
+		held := c.pointerButtons
+		c.mu.Unlock()
+		return c.InputPointer(ctx, tx, ty, held, 0)
 	case "click":
 		if btnMask == 0 {
 			btnMask = 1
 		}
-		if err := c.InputPointer(ctx, tx, ty, btnMask, 0); err != nil {
+		c.mu.Lock()
+		held := c.pointerButtons
+		c.mu.Unlock()
+		if err := c.InputPointer(ctx, tx, ty, held|btnMask, 0); err != nil {
 			return err
 		}
 		time.Sleep(40 * time.Millisecond)
-		return c.InputPointer(ctx, tx, ty, 0, 0)
+		return c.InputPointer(ctx, tx, ty, held&^btnMask, 0)
 	case "button":
 		if btnMask == 0 {
 			btnMask = 1
 		}
+		c.mu.Lock()
 		if req.Down != nil && !*req.Down {
-			btnMask = 0
+			c.pointerButtons &^= btnMask
+		} else {
+			c.pointerButtons |= btnMask
 		}
-		return c.InputPointer(ctx, tx, ty, btnMask, 0)
+		nextMask := c.pointerButtons
+		c.mu.Unlock()
+		return c.InputPointer(ctx, tx, ty, nextMask, 0)
 	case "scroll":
-		return c.InputPointer(ctx, tx, ty, 0, int32(req.Delta))
+		if req.Horizontal {
+			return errors.New("horizontal scroll is not supported by reims-vmm virtio-tablet")
+		}
+		c.mu.Lock()
+		held := c.pointerButtons
+		c.mu.Unlock()
+		return c.InputPointer(ctx, tx, ty, held, int32(req.Delta))
 	default:
 		return fmt.Errorf("unsupported pointer action %q", req.Action)
 	}

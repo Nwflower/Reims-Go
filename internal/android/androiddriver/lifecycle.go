@@ -31,17 +31,29 @@ func (d *Driver) ValidateCreate(_ context.Context, req driver.CreateRequest) []d
 		issues = append(issues, driver.ValidationIssue{Field: "media_path", Code: "not_found", Message: fmt.Sprintf("media file %q does not exist", mediaPath)})
 	} else {
 		var inspector distro.AndroidMediaInspector
-		if inspected, err := inspector.Inspect(mediaPath); err == nil {
-			if inspected.RecommendedRoute == distro.AndroidRouteOEMPackage ||
-				inspected.Format == distro.AndroidMediaPayloadBin ||
-				inspected.Format == distro.AndroidMediaOTAZip ||
-				inspected.Format == distro.AndroidMediaEncryptedOEM {
-				issues = append(issues, driver.ValidationIssue{
-					Field:   "media_path",
-					Code:    "unsupported_arch",
-					Message: "ARM64/OEM ROM packages cannot boot natively on Windows x64 WHP yet; use an official x86_64 Android ISO (e.g. Bliss OS x86_64)",
-				})
-			}
+		inspected, err := inspector.Inspect(mediaPath)
+		if err != nil {
+			issues = append(issues, driver.ValidationIssue{
+				Field:   "media_path",
+				Code:    "invalid_media",
+				Message: fmt.Sprintf("failed to inspect Android media %q: %v", mediaPath, err),
+			})
+		} else if inspected.RecommendedRoute == distro.AndroidRouteOEMPackage ||
+			inspected.Format == distro.AndroidMediaPayloadBin ||
+			inspected.Format == distro.AndroidMediaOTAZip ||
+			inspected.Format == distro.AndroidMediaEncryptedOEM ||
+			inspected.Format == distro.AndroidMediaFastbootTGZ {
+			issues = append(issues, driver.ValidationIssue{
+				Field:   "media_path",
+				Code:    "unsupported_arch",
+				Message: "ARM64/OEM ROM packages cannot boot natively on Windows x64 WHP yet; use an official x86_64 Android ISO (e.g. Bliss OS x86_64)",
+			})
+		} else if !inspected.Supported || inspected.Format != distro.AndroidMediaISO || inspected.RecommendedRoute != distro.AndroidRouteX86ISO {
+			issues = append(issues, driver.ValidationIssue{
+				Field:   "media_path",
+				Code:    "unsupported_media",
+				Message: fmt.Sprintf("media %q (%s) cannot boot directly via UEFI ISO; supply a valid x86_64 Android ISO", mediaPath, inspected.Format),
+			})
 		}
 	}
 
@@ -69,26 +81,48 @@ func (d *Driver) Create(ctx context.Context, req driver.CreateRequest, _, _ io.W
 		return errors.New(issues[0].Message)
 	}
 	name := strings.TrimSpace(req.Name)
+	unlock := d.lockVM(name)
+	defer unlock()
+
 	if _, _, err := d.findOwnedVM(name); err == nil {
 		return fmt.Errorf("Android VM %q already exists", name)
 	}
 	vmsRoot := d.vmsRoot()
+	if vmsRoot == "" {
+		return errors.New("data root is not configured")
+	}
 	vmDir := strings.TrimSpace(req.Dir)
 	if vmDir == "" {
-		if vmsRoot == "" {
-			return errors.New("data root is not configured")
-		}
 		vmDir = filepath.Join(vmsRoot, name)
+	} else {
+		vmDir = filepath.Clean(vmDir)
+		if !isPathWithinRoot(vmDir, vmsRoot) {
+			return fmt.Errorf("Android VM directory %q must reside inside %q", vmDir, vmsRoot)
+		}
 	}
-	if err := os.MkdirAll(vmDir, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(vmDir), 0o755); err != nil {
 		return err
 	}
-	cleanup := func() { _ = os.RemoveAll(vmDir) }
+	// Require a brand-new directory so Create never overwrites or removes an existing user folder.
+	if err := os.Mkdir(vmDir, 0o755); err != nil {
+		if os.IsExist(err) {
+			return fmt.Errorf("Android VM directory %q already exists", vmDir)
+		}
+		return err
+	}
+	var createdFiles []string
+	cleanup := func() {
+		for i := len(createdFiles) - 1; i >= 0; i-- {
+			_ = os.Remove(createdFiles[i])
+		}
+		_ = os.Remove(vmDir)
+	}
 
 	if err := driver.WriteOwnerDriver(vmDir, d.ID()); err != nil {
 		cleanup()
 		return err
 	}
+	createdFiles = append(createdFiles, filepath.Join(vmDir, driver.OwnerMarkerFile))
 
 	cpus := defaultCPUs
 	if v, ok, _ := intOpt(req.Options, "cpus"); ok {
@@ -113,6 +147,7 @@ func (d *Driver) Create(ctx context.Context, req driver.CreateRequest, _, _ io.W
 		if raw, err := os.ReadFile(fwVarsSrc); err == nil {
 			if err := os.WriteFile(dstVars, raw, 0o644); err == nil {
 				fwVars = dstVars
+				createdFiles = append(createdFiles, dstVars)
 			}
 		}
 	}
@@ -124,6 +159,7 @@ func (d *Driver) Create(ctx context.Context, req driver.CreateRequest, _, _ io.W
 			cleanup()
 			return fmt.Errorf("create persistent data disk: %w", err)
 		}
+		createdFiles = append(createdFiles, dataDiskPath)
 	}
 
 	mediaPath := firstNonEmpty(strOpt(req.Options, "media_path"), strOpt(req.Options, "disk"))

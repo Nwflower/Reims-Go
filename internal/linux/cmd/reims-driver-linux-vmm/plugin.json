@@ -30,7 +30,7 @@
         },
         "requiredFiles": ["bin/reims-vmm.exe"],
         "defaultApiVersion": "1.0.0",
-        "controlExecutable": "bin/reims-vmm.exe"
+        "controlExecutable": "reims-vmm"
       }
     ],
     "guestDrivers": [

@@ -117,7 +117,7 @@ func decodePartitionUpdate(b []byte) (AndroidPayloadPartition, error) {
 			if err != nil {
 				return p, err
 			}
-			if !op.Type.isFullSupported() {
+			if len(op.SrcExtents) > 0 || !op.Type.isFullSupported() {
 				p.RequiresSource = true
 			}
 			p.Operations = append(p.Operations, op)
@@ -202,7 +202,18 @@ func decodeInstallOperation(b []byte) (AndroidPayloadOperation, error) {
 			}
 			pos += vn
 			op.DataLength = v
-		case 4: // repeated Extent dst_extents = 4
+		case 4: // repeated Extent src_extents = 4
+			raw, vn, err := consumeBytes(b[pos:], wireType)
+			if err != nil {
+				return op, err
+			}
+			pos += vn
+			ext, err := decodeExtent(raw)
+			if err != nil {
+				return op, err
+			}
+			op.SrcExtents = append(op.SrcExtents, ext)
+		case 6: // repeated Extent dst_extents = 6
 			raw, vn, err := consumeBytes(b[pos:], wireType)
 			if err != nil {
 				return op, err

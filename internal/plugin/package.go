@@ -310,6 +310,7 @@ func matchesCurrentPlatform(platforms []string) bool {
 	curTag := currentPlatformTag()
 	curPair := runtime.GOOS + "/" + runtime.GOARCH
 	if override := strings.TrimSpace(os.Getenv("REIMS_GO_PLATFORM")); override != "" {
+		curTag = strings.ToLower(override)
 		curPair = strings.ToLower(strings.ReplaceAll(override, "-", "/"))
 		if curPair == "windows/x64" {
 			curPair = "windows/amd64"

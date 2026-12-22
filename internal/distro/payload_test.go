@@ -46,7 +46,8 @@ func pbEncodeOp(opType AndroidPayloadOpType, dataOff, dataLen uint64, extents []
 		b = pbAppendVarint(b, 3, dataLen)
 	}
 	for _, e := range extents {
-		b = pbAppendBytes(b, 4, pbEncodeExtent(e[0], e[1]))
+		// Per AOSP update_metadata.proto: dst_extents is field 6 (src_extents is field 4).
+		b = pbAppendBytes(b, 6, pbEncodeExtent(e[0], e[1]))
 	}
 	if len(hash) > 0 {
 		b = pbAppendBytes(b, 8, hash)
@@ -261,5 +262,99 @@ func TestAndroidPayloadRejectsEncryptedAndIncremental(t *testing.T) {
 	}
 	if _, err := r.ExtractPartition(context.Background(), "system", filepath.Join(tmpDir, "system.img")); !errors.Is(err, ErrPayloadIncremental) {
 		t.Fatalf("expected ErrPayloadIncremental, got %v", err)
+	}
+}
+
+func TestAndroidPayloadWireFieldMappingAndBounds(t *testing.T) {
+	const blockSize = 4096
+	tmpDir := t.TempDir()
+	var extractor AndroidPayloadExtractor
+
+	// 1. Independently encoded AOSP InstallOperation using raw wire tags:
+	//    field 1 (type=0 REPLACE): 0x08 0x00
+	//    field 2 (data_offset=0):  0x10 0x00
+	//    field 3 (data_length=4096): 0x18 0x80 0x20
+	//    field 6 (dst_extents={start_block:0, num_blocks:1}): tag 0x32 len 0x04 {0x08 0x00 0x10 0x01}
+	blk := bytes.Repeat([]byte{0x5A}, blockSize)
+	sum := sha256.Sum256(blk)
+	rawOp := []byte{
+		0x08, 0x00,
+		0x10, 0x00,
+		0x18, 0x80, 0x20,
+		0x32, 0x04, 0x08, 0x00, 0x10, 0x01,
+	}
+	var partMsg []byte
+	partMsg = pbAppendBytes(partMsg, 1, []byte("boot"))
+	partMsg = pbAppendBytes(partMsg, 7, pbEncodePartitionInfo(blockSize, sum[:]))
+	partMsg = pbAppendBytes(partMsg, 8, rawOp)
+	var manifest []byte
+	manifest = pbAppendVarint(manifest, 3, blockSize)
+	manifest = pbAppendBytes(manifest, 13, partMsg)
+
+	pPath := filepath.Join(tmpDir, "wire.bin")
+	if err := os.WriteFile(pPath, pbBuildCrAUv2(manifest, nil, blk), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := extractor.Open(pPath)
+	if err != nil {
+		t.Fatalf("Open(wire): %v", err)
+	}
+	outPath := filepath.Join(tmpDir, "wire_boot.img")
+	res, err := r.ExtractPartition(context.Background(), "boot", outPath)
+	_ = r.Close()
+	if err != nil {
+		t.Fatalf("ExtractPartition(wire): %v", err)
+	}
+	if !res.SHA256Verified {
+		t.Fatalf("expected SHA256Verified=true")
+	}
+
+	// 2. Field 4 (src_extents) must be treated as incremental source dependency, NOT dst_extents.
+	srcOp := []byte{
+		0x08, 0x00, // REPLACE
+		0x22, 0x04, 0x08, 0x00, 0x10, 0x01, // field 4 = src_extents
+	}
+	var srcPart []byte
+	srcPart = pbAppendBytes(srcPart, 1, []byte("boot"))
+	srcPart = pbAppendBytes(srcPart, 7, pbEncodePartitionInfo(blockSize, nil))
+	srcPart = pbAppendBytes(srcPart, 8, srcOp)
+	var srcManifest []byte
+	srcManifest = pbAppendVarint(srcManifest, 3, blockSize)
+	srcManifest = pbAppendBytes(srcManifest, 13, srcPart)
+	srcPath := filepath.Join(tmpDir, "src_ext.bin")
+	if err := os.WriteFile(srcPath, pbBuildCrAUv2(srcManifest, nil, nil), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sr, err := extractor.Open(srcPath)
+	if err != nil {
+		t.Fatalf("Open(src_ext): %v", err)
+	}
+	defer sr.Close()
+	if sr.Manifest().IsFullPayload {
+		t.Fatalf("expected IsFullPayload=false when op has src_extents (field 4)")
+	}
+	if _, err := sr.ExtractPartition(context.Background(), "boot", filepath.Join(tmpDir, "src_boot.img")); !errors.Is(err, ErrPayloadIncremental) {
+		t.Fatalf("expected ErrPayloadIncremental for src_extents, got %v", err)
+	}
+
+	// 3. Extent overflow / out-of-bounds ZERO must be rejected before writing.
+	var badPart []byte
+	badPart = pbAppendBytes(badPart, 1, []byte("boot"))
+	badPart = pbAppendBytes(badPart, 7, pbEncodePartitionInfo(blockSize, nil))
+	badPart = pbAppendBytes(badPart, 8, pbEncodeOp(PayloadOpZero, 0, 0, [][2]uint64{{^uint64(0) - 1, 4}}, nil))
+	var badManifest []byte
+	badManifest = pbAppendVarint(badManifest, 3, blockSize)
+	badManifest = pbAppendBytes(badManifest, 13, badPart)
+	badPath := filepath.Join(tmpDir, "overflow.bin")
+	if err := os.WriteFile(badPath, pbBuildCrAUv2(badManifest, nil, nil), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	br, err := extractor.Open(badPath)
+	if err != nil {
+		t.Fatalf("Open(overflow): %v", err)
+	}
+	defer br.Close()
+	if _, err := br.ExtractPartition(context.Background(), "boot", filepath.Join(tmpDir, "overflow.img")); !errors.Is(err, ErrPayloadInvalidManifest) {
+		t.Fatalf("expected ErrPayloadInvalidManifest on extent overflow, got %v", err)
 	}
 }

@@ -103,6 +103,8 @@ test('filterDistributionsForModes matches boot modes and falls back safely', () 
     filterDistributionsForModes(catalog, []).map((d) => d.id),
     ['debian-13', 'ubuntu-24.04', 'alpine'],
   )
+  // M3: Incompatible modes must return empty rather than leaking unrelated distros.
+  assert.deepEqual(filterDistributionsForModes(catalog, ['uefi-iso']), [])
 })
 
 test('mergeDriverPlanOptions fills missing defaults without clobbering user edits', () => {
@@ -128,6 +130,8 @@ test('Android driver detection, media path extraction, and OTA/Fastboot picker p
   assert.equal(isAndroidDriver(undefined), false)
 
   assert.equal(filePickerPattern(android, otaProp), '*.iso;*.zip;*.bin;*.tgz;*.img')
+  assert.equal(filePickerPattern({ id: 'reims.driver.linux-vmm', file_picker_allowed: true }, { type: 'string', 'x-filePattern': '*.fd;*.bin' }), '*.fd;*.bin')
+  assert.equal(filePickerPattern({ id: 'thirdparty.untrusted', file_picker_allowed: false }, { type: 'string', 'x-filePattern': '*.iso' }), undefined)
   assert.equal(selectedAndroidMediaPath({ rom_path: '  D:\\Data\\update.zip  ' }), 'D:\\Data\\update.zip')
   assert.equal(selectedAndroidMediaPath({ iso_path: 'D:\\Data\\bliss.iso' }), 'D:\\Data\\bliss.iso')
   assert.equal(selectedAndroidMediaPath({ distro: 'ubuntu' }), '')

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // AndroidMediaFormat identifies the detected binary container or image format
@@ -393,16 +394,28 @@ func inspectFastbootTGZ(f *os.File, size int64, report AndroidMediaReport) (Andr
 	}
 	defer gz.Close()
 
-	tr := tar.NewReader(gz)
+	const (
+		maxScanEntries           = 2048
+		maxScanDecompressedBytes = 64 << 20 // 64 MiB decompressed stream budget
+		maxScanDuration          = 5 * time.Second
+	)
+	limited := io.LimitReader(gz, maxScanDecompressedBytes)
+	tr := tar.NewReader(limited)
 	var imgs []AndroidMediaPartitionSummary
 	hasFlashScript := false
-	const maxScanEntries = 2048
+	truncated := false
+	deadline := time.Now().Add(maxScanDuration)
 	for i := 0; i < maxScanEntries; i++ {
+		if time.Now().After(deadline) {
+			truncated = true
+			break
+		}
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
+			truncated = true
 			break
 		}
 		if hdr.Typeflag != tar.TypeReg {
@@ -427,6 +440,9 @@ func inspectFastbootTGZ(f *os.File, size int64, report AndroidMediaReport) (Andr
 	report.Supported = len(imgs) > 0
 	report.NeedsExtraction = true
 	report.Partitions = imgs
+	if truncated {
+		report.Warnings = append(report.Warnings, "Fastboot .tgz scan reached safety budget before end of archive; partition list may be partial")
+	}
 	report.Summary = fmt.Sprintf("Official Fastboot .tgz package (%d .img partitions)", len(imgs))
 	return report, true
 }

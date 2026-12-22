@@ -22,6 +22,7 @@ import (
 // Options configures a reims-vmm Linux Driver instance.
 type Options struct {
 	DriverID             string
+	DriverIDFunc         func() string
 	DataRoot             func() string
 	VMMPath              string
 	ResolveVMMPath       func() (string, error)
@@ -38,6 +39,7 @@ func (o Options) NewDriver() *Driver {
 		opts:     o,
 		sessions: make(map[string]*vmSession),
 		lastExit: make(map[string]ExitStatus),
+		vmLocks:  make(map[string]*sync.Mutex),
 	}
 }
 
@@ -56,6 +58,7 @@ type Driver struct {
 	mu       sync.Mutex
 	sessions map[string]*vmSession // lowercase VM name -> live session
 	lastExit map[string]ExitStatus // lowercase VM name -> most recent exit status
+	vmLocks  map[string]*sync.Mutex
 }
 
 var (
@@ -68,7 +71,41 @@ func (d *Driver) ID() string {
 	if id := strings.TrimSpace(d.opts.DriverID); id != "" {
 		return id
 	}
+	if d.opts.DriverIDFunc != nil {
+		if id := strings.TrimSpace(d.opts.DriverIDFunc()); id != "" {
+			return id
+		}
+	}
 	return DriverID
+}
+
+func (d *Driver) lockVM(name string) func() {
+	key := strings.ToLower(strings.TrimSpace(name))
+	d.mu.Lock()
+	if d.vmLocks == nil {
+		d.vmLocks = make(map[string]*sync.Mutex)
+	}
+	l := d.vmLocks[key]
+	if l == nil {
+		l = &sync.Mutex{}
+		d.vmLocks[key] = l
+	}
+	d.mu.Unlock()
+	l.Lock()
+	return l.Unlock
+}
+
+// HasActiveSessions reports whether at least one Linux VMM child process is live.
+func (d *Driver) HasActiveSessions() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, s := range d.sessions {
+		if s == nil || s.client == nil || s.client.isDone() {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 func (d *Driver) DisplayName() plugin.LocalizedText {
@@ -260,6 +297,9 @@ func (d *Driver) ReadLogs(ctx context.Context, name string, serial bool) (string
 // Start spawns reims-vmm.exe under Control Plane v1 stdio supervision and waits
 // for the ready event containing dynamically assigned port forwards.
 func (d *Driver) Start(ctx context.Context, req driver.StartRequest) (driver.StartResult, error) {
+	unlock := d.lockVM(req.Ref.Name)
+	defer unlock()
+
 	cfg, vmDir, err := d.findOwnedVM(req.Ref.Name)
 	if err != nil {
 		return driver.StartResult{}, err
@@ -346,7 +386,13 @@ func (d *Driver) Start(ctx context.Context, req driver.StartRequest) (driver.Sta
 
 // Stop requests graceful ACPI shutdown (with timeout fallback to force) or an
 // immediate forced shutdown when force=true.
-func (d *Driver) Stop(ctx context.Context, name string, force bool, _, _ io.Writer) error {
+func (d *Driver) Stop(ctx context.Context, name string, force bool, stdout, stderr io.Writer) error {
+	unlock := d.lockVM(name)
+	defer unlock()
+	return d.stopLocked(ctx, name, force, stdout, stderr)
+}
+
+func (d *Driver) stopLocked(ctx context.Context, name string, force bool, _, _ io.Writer) error {
 	cfg, _, err := d.findOwnedVM(name)
 	if err != nil {
 		return err
@@ -364,6 +410,9 @@ func (d *Driver) Stop(ctx context.Context, name string, force bool, _, _ io.Writ
 // Delete stops a running reims-vmm VM and removes its isolated directory under
 // <dataRoot>/vms/linux-vmm/<name>.
 func (d *Driver) Delete(ctx context.Context, name string, keepFiles bool, stdout, stderr io.Writer) error {
+	unlock := d.lockVM(name)
+	defer unlock()
+
 	cfg, vmDir, err := d.findOwnedVM(name)
 	if err != nil {
 		return err
@@ -372,7 +421,7 @@ func (d *Driver) Delete(ctx context.Context, name string, keepFiles bool, stdout
 	if vmsRoot == "" || !isPathWithinRoot(vmDir, vmsRoot) {
 		return fmt.Errorf("refusing to delete VM directory %q outside %q", vmDir, vmsRoot)
 	}
-	if err := d.Stop(ctx, cfg.Name, true, stdout, stderr); err != nil {
+	if err := d.stopLocked(ctx, cfg.Name, true, stdout, stderr); err != nil {
 		return err
 	}
 	d.mu.Lock()

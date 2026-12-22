@@ -177,7 +177,7 @@ func TestAppGetCreatePlanSupportsNonMacOSCreatePlanProvider(t *testing.T) {
 	if plan.RecommendedName != "wsl-ubuntu-2" || plan.CPUs != 4 || plan.Memory != "4G" || plan.SourceMode != "rootfs" {
 		t.Fatalf("unexpected WSL plan: %+v", plan)
 	}
-	if len(plan.SupportedSourceModes) != 2 || plan.SupportedSourceModes[0] != "rootfs" {
+	if len(plan.SupportedSourceModes) != 1 || plan.SupportedSourceModes[0] != "wsl-rootfs" {
 		t.Fatalf("supported_source_modes = %v", plan.SupportedSourceModes)
 	}
 	if _, err := os.Stat(dataRoot); !errors.Is(err, os.ErrNotExist) {

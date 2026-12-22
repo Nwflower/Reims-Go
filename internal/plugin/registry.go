@@ -117,6 +117,7 @@ type Registry struct {
 	vmTemplates        []VMTemplateContribution
 	runtimeSources     []RuntimeSourceContribution
 	runtimeKinds       map[string]RuntimeKindContribution
+	runtimeKindOwners  map[string][]RuntimeKindContribution
 	guestDrivers       map[string]any    // holds driver.Driver without circular imports
 	guestDriverOwners  map[string]string // driverID -> registering pluginID
 	downloaders        map[string]RegisteredDownloader
@@ -144,6 +145,7 @@ func NewRegistry(logger func(source, line string)) *Registry {
 		uiScripts:          make(map[string]UIScriptContribution),
 		locales:            make(map[string][]LocaleContribution),
 		runtimeKinds:       make(map[string]RuntimeKindContribution),
+		runtimeKindOwners:  make(map[string][]RuntimeKindContribution),
 		guestDrivers:       make(map[string]any),
 		guestDriverOwners:  make(map[string]string),
 		downloaders:        make(map[string]RegisteredDownloader),

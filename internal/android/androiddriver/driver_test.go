@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,11 +35,20 @@ func (p *mockVMMProc) Wait() (int, error)    { <-p.done; return 0, nil }
 func (p *mockVMMProc) Kill() error           { return p.inW.Close() }
 
 type mockLauncher struct {
-	lastArgs []string
+	mu          sync.Mutex
+	launchCount atomic.Int32
+	launchDelay time.Duration
+	lastArgs    []string
 }
 
 func (m *mockLauncher) Launch(_ context.Context, _ string, args []string) (vmmdriver.Process, error) {
+	m.launchCount.Add(1)
+	if m.launchDelay > 0 {
+		time.Sleep(m.launchDelay)
+	}
+	m.mu.Lock()
 	m.lastArgs = append([]string(nil), args...)
+	m.mu.Unlock()
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	errR, errW := io.Pipe()
@@ -92,11 +103,12 @@ func TestAndroidDriverLifecycleSparseDiskConsoleAndADBEndpoint(t *testing.T) {
 	fwCode := filepath.Join(ovmfDir, "OVMF_CODE_4M.fd")
 	fwVars := filepath.Join(ovmfDir, "OVMF_VARS_4M.fd")
 	iso := filepath.Join(dataRoot, "Bliss-v16-x86_64.iso")
-	for _, f := range []string{fwCode, fwVars, iso} {
+	for _, f := range []string{fwCode, fwVars} {
 		if err := os.WriteFile(f, []byte("test-data"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
+	writeFakeISO9660(t, iso, "BLISS_OS_X86_64")
 
 	ml := &mockLauncher{}
 	drv := Options{
@@ -226,6 +238,132 @@ func TestADBClientZipExtract(t *testing.T) {
 	}
 	if !strings.HasSuffix(strings.ToLower(exe), filepath.Join("platform-tools", "adb.exe")) {
 		t.Fatalf("unexpected extracted adb path %q", exe)
+	}
+}
+
+func writeFakeISO9660(t *testing.T, path, volID string) {
+	t.Helper()
+	buf := make([]byte, 34*1024)
+	pvd := buf[16*2048:]
+	pvd[0] = 1
+	copy(pvd[1:6], "CD001")
+	pvd[6] = 1
+	copy(pvd[40:72], volID)
+	if err := os.WriteFile(path, buf, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAndroidCreatePreservesExistingDirectoryAndRejectsUnbootableMedia(t *testing.T) {
+	dataRoot := t.TempDir()
+	ovmfDir := filepath.Join(dataRoot, "images", "ovmf-debian")
+	if err := os.MkdirAll(ovmfDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fwCode := filepath.Join(ovmfDir, "OVMF_CODE_4M.fd")
+	if err := os.WriteFile(fwCode, []byte("fw"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	iso := filepath.Join(dataRoot, "Bliss-v16-x86_64.iso")
+	writeFakeISO9660(t, iso, "BLISS_OS_X86_64")
+
+	drv := Options{DataRoot: func() string { return dataRoot }}.NewDriver()
+	defer drv.Close()
+
+	// C1: Existing directory with sentinel files + data.img must NOT be deleted on Create error.
+	existingDir := filepath.Join(dataRoot, "vms", "android", "existing-vm")
+	if err := os.MkdirAll(existingDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := filepath.Join(existingDir, "sentinel.txt")
+	existingDisk := filepath.Join(existingDir, dataDiskFilename)
+	if err := os.WriteFile(sentinel, []byte("keep-me"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(existingDisk, []byte("keep-disk"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := drv.Create(context.Background(), driver.CreateRequest{
+		Name:    "existing-vm",
+		Dir:     existingDir,
+		Options: map[string]any{"media_path": iso, "data_disk_gb": 1},
+	}, io.Discard, io.Discard); err == nil {
+		t.Fatalf("expected error creating into existing directory")
+	}
+	if raw, err := os.ReadFile(sentinel); err != nil || string(raw) != "keep-me" {
+		t.Fatalf("sentinel file lost or corrupted: (%q, %v)", string(raw), err)
+	}
+	if raw, err := os.ReadFile(existingDisk); err != nil || string(raw) != "keep-disk" {
+		t.Fatalf("existing data.img lost or corrupted: (%q, %v)", string(raw), err)
+	}
+
+	// C1: Escaping req.Dir outside vms/android must be rejected.
+	outsideDir := filepath.Join(t.TempDir(), "escape")
+	if err := drv.Create(context.Background(), driver.CreateRequest{
+		Name:    "escape-vm",
+		Dir:     outsideDir,
+		Options: map[string]any{"media_path": iso, "data_disk_gb": 0},
+	}, io.Discard, io.Discard); err == nil {
+		t.Fatalf("expected error when req.Dir escapes vms/android")
+	}
+
+	// M2: Unbootable unknown/random media file must be rejected.
+	garbage := filepath.Join(dataRoot, "garbage.bin")
+	if err := os.WriteFile(garbage, []byte("not-an-iso"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if issues := drv.ValidateCreate(context.Background(), driver.CreateRequest{
+		Name:    "bad-media",
+		Options: map[string]any{"media_path": garbage},
+	}); len(issues) == 0 {
+		t.Fatalf("expected validation error for unbootable unknown media")
+	}
+}
+
+func TestAndroidConcurrentStartLaunchesOnce(t *testing.T) {
+	dataRoot := t.TempDir()
+	ovmfDir := filepath.Join(dataRoot, "images", "ovmf-debian")
+	if err := os.MkdirAll(ovmfDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fwCode := filepath.Join(ovmfDir, "OVMF_CODE_4M.fd")
+	if err := os.WriteFile(fwCode, []byte("fw"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	iso := filepath.Join(dataRoot, "Bliss-v16-x86_64.iso")
+	writeFakeISO9660(t, iso, "BLISS_OS_X86_64")
+
+	ml := &mockLauncher{launchDelay: 80 * time.Millisecond}
+	drv := Options{DataRoot: func() string { return dataRoot }, Launcher: ml}.NewDriver()
+	defer drv.Close()
+
+	ctx := context.Background()
+	if err := drv.Create(ctx, driver.CreateRequest{
+		Name:    "race-vm",
+		Options: map[string]any{"media_path": iso, "data_disk_gb": 0},
+	}, io.Discard, io.Discard); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := drv.Start(ctx, driver.StartRequest{Ref: driver.VMRef{DriverID: drv.ID(), Name: "race-vm"}})
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent Start error: %v", err)
+		}
+	}
+	if got := ml.launchCount.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 VMM launch for concurrent Start, got %d", got)
 	}
 }
 

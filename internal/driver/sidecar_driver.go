@@ -472,14 +472,23 @@ func (d *SidecarDriver) CreatePlan(ctx context.Context, in CreatePlanInput) (Cre
 	if !HasCapability(d.contrib.Capabilities, CapCreatePlan) {
 		return CreatePlanSpec{}, fmt.Errorf("driver %q does not support create plans", d.contrib.ID)
 	}
+	// Send only a minimal readiness/capacity projection to external sidecars;
+	// never leak full host report details or cross-driver VM names (M8).
+	projectedHost := host.Report{
+		OS:          in.Host.OS,
+		Arch:        in.Host.Arch,
+		LogicalCPUs: in.Host.LogicalCPUs,
+		TotalRAMGB:  in.Host.TotalRAMGB,
+		WHPX:        in.Host.WHPX,
+		WSL:         in.Host.WSL,
+	}
 	var spec CreatePlanSpec
 	payload := map[string]any{
-		"driver_id":      d.contrib.ID,
-		"source_mode":    in.SourceMode,
-		"distro":         in.Distro,
-		"host":           in.Host,
-		"locale":         in.Locale,
-		"existing_names": in.ExistingNames,
+		"driver_id":   d.contrib.ID,
+		"source_mode": in.SourceMode,
+		"distro":      in.Distro,
+		"host":        projectedHost,
+		"locale":      in.Locale,
 	}
 	if err := d.sup.Call(ctx, "driver/createPlan", payload, &spec); err != nil {
 		return CreatePlanSpec{}, err

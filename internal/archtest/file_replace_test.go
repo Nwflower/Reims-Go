@@ -9,13 +9,13 @@ import (
 // download too large for memory, a rotated log, the running executable, or
 // several files that must change together.
 var renameOwners = map[string]bool{
+	"internal/android/androiddriver/adb.go":           true, // platform-tools directory atomic publish
 	"internal/app/appupdate_flow.go":                  true, // extracted update executable moved from staging dir
 	"internal/app/guesttools_flow.go":                 true, // file copied into the shared folder
 	"internal/app/ui_health.go":                       true, // log rotation
 	"internal/distro/payload.go":                      true, // Android A/B OTA payload partition extraction
 	"internal/distro/qcow2.go":                        true, // disk image conversion
 	"internal/distro/sparse.go":                       true, // Android sparse disk image conversion
-	"internal/distro/sparse_disk.go":                  true, // NTFS sparse persistent data disk creation
 	"internal/fetch/fetch.go":                         true, // download
 	"internal/fetch/validated.go":                     true, // validated restore image download
 	"internal/macos/autoinstall/ocr/fetch.go":         true, // asset renames during download and offline bundle commit

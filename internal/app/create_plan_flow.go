@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -112,23 +113,28 @@ func (a *App) getCreatePlan(req CreatePlanRequest, deps createPlanDeps) (CreateP
 		existing = deps.existingVMNames(a.baseCtx(), cfg)
 	}
 
+	passExisting := existing
+	if _, isSidecar := drv.(*driver.SidecarDriver); isSidecar {
+		passExisting = nil
+	}
 	spec, err := provider.CreatePlan(a.baseCtx(), driver.CreatePlanInput{
 		DriverID:      driverID,
 		SourceMode:    req.SourceMode,
 		Distro:        req.Distro,
 		Host:          rep,
 		Locale:        string(loc),
-		ExistingNames: existing,
+		ExistingNames: passExisting,
 	})
 	if err != nil {
 		return CreatePlan{}, err
 	}
+	recName := deduplicateRecommendedName(spec.RecommendedName, existing)
 	ready := spec.HostReady
 	return CreatePlan{
 		DriverID:             driverID,
 		SourceMode:           spec.SourceMode,
 		SupportedSourceModes: spec.SupportedSourceModes,
-		RecommendedName:      spec.RecommendedName,
+		RecommendedName:      recName,
 		CPUs:                 spec.CPUs,
 		Memory:               spec.Memory,
 		DiskSize:             spec.DiskSize,
@@ -188,4 +194,27 @@ func (a *App) createPlanExistingVMNames(ctx context.Context, cfg config.Config) 
 		}
 	}
 	return listRegisteredReimsVMNames(cfg.DataRoot)
+}
+
+func deduplicateRecommendedName(base string, existing []string) string {
+	name := strings.TrimSpace(base)
+	if name == "" || len(existing) == 0 {
+		return name
+	}
+	used := make(map[string]struct{}, len(existing))
+	for _, n := range existing {
+		if trimmed := strings.TrimSpace(n); trimmed != "" {
+			used[strings.ToLower(trimmed)] = struct{}{}
+		}
+	}
+	if _, clash := used[strings.ToLower(name)]; !clash {
+		return name
+	}
+	for i := 2; i < 1000; i++ {
+		cand := fmt.Sprintf("%s-%d", name, i)
+		if _, clash := used[strings.ToLower(cand)]; !clash {
+			return cand
+		}
+	}
+	return name
 }

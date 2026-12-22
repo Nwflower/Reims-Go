@@ -488,18 +488,20 @@ func TestWSLDriverPassesContractSuite(t *testing.T) {
 // HKCU Lxss registry metadata. It never starts, stops, creates, or unregisters
 // any WSL distribution.
 func TestRealHostWSLReadOnlyDiscovery(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("real WSL discovery only runs on Windows")
+	if runtime.GOOS != "windows" || os.Getenv("REIMS_REAL_WSL_E2E") != "1" {
+		t.Skip("set REIMS_REAL_WSL_E2E=1 on Windows to run real host WSL read-only discovery")
 	}
 	st := host.ProbeWSL()
 	if st == nil || !st.Ready {
-		t.Skip("wsl.exe not present on this host")
+		t.Skip("wsl.exe not ready on this host")
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	drv := Options{
 		DataRoot: func() string { return t.TempDir() },
 		WSLPath:  st.ExePath,
 	}.NewDriver()
-	vms, err := drv.List(context.Background())
+	vms, err := drv.List(ctx)
 	if err != nil {
 		t.Fatalf("real WSL List failed: %v", err)
 	}
@@ -516,5 +518,83 @@ func TestRealHostWSLReadOnlyDiscovery(t *testing.T) {
 		if vm.GuestOS == nil || vm.GuestOS.Family != driver.GuestFamilyLinux {
 			t.Errorf("distro %q has unexpected GuestOS: %+v", vm.Name, vm.GuestOS)
 		}
+	}
+}
+
+func TestWSLOwnershipFailClosedAndKeepFilesRejected(t *testing.T) {
+	dataRoot := t.TempDir()
+	rootfs := filepath.Join(t.TempDir(), "alpine.tar.gz")
+	if err := os.WriteFile(rootfs, []byte("mock-rootfs"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fake := newFakeWSL(
+		DistroEntry{Name: "Ubuntu", State: "stopped", Version: 2, Default: true},
+		DistroEntry{Name: "docker-desktop", State: "running", Version: 2},
+		DistroEntry{Name: "UserFedora", State: "running", Version: 2},
+	)
+	drv := Options{
+		DriverIDFunc: func() string { return "reims.driver.wsl" },
+		DataRoot:     func() string { return dataRoot },
+		Commander:    fake,
+		Lxss:         fake,
+		HostArch:     "amd64",
+	}.NewDriver()
+	defer drv.Close()
+
+	if drv.ID() != "reims.driver.wsl" {
+		t.Fatalf("DriverIDFunc = %q, want reims.driver.wsl", drv.ID())
+	}
+
+	// H1: Start and Stop must reject unmanaged host distros.
+	for _, target := range []string{"Ubuntu", "docker-desktop", "UserFedora"} {
+		if _, err := drv.Start(context.Background(), driver.StartRequest{Ref: driver.NewVMRef(drv.ID(), target)}); !errors.Is(err, ErrUnmanagedDistro) {
+			t.Fatalf("Start(%q) = %v, want ErrUnmanagedDistro", target, err)
+		}
+		if err := drv.Stop(context.Background(), target, true, io.Discard, io.Discard); !errors.Is(err, ErrUnmanagedDistro) {
+			t.Fatalf("Stop(%q) = %v, want ErrUnmanagedDistro", target, err)
+		}
+	}
+
+	// Create a managed distro.
+	if err := drv.Create(context.Background(), driver.CreateRequest{
+		Name:    "managed-alpine",
+		Options: map[string]any{"rootfs_path": rootfs, "distro": "alpine"},
+	}, io.Discard, io.Discard); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	// C2: Delete with keepFiles=true must fail without unregistering.
+	if err := drv.Delete(context.Background(), "managed-alpine", true, io.Discard, io.Discard); err == nil {
+		t.Fatalf("expected error on Delete(keepFiles=true)")
+	}
+	if fake.hasCallPrefix("--unregister", "managed-alpine") {
+		t.Fatalf("Delete(keepFiles=true) must never call --unregister")
+	}
+
+	// C3: Missing Lxss GUID or registry entry must fail closed.
+	fake.mu.Lock()
+	delete(fake.lxss, "managed-alpine")
+	fake.mu.Unlock()
+	if err := drv.Delete(context.Background(), "managed-alpine", false, io.Discard, io.Discard); !errors.Is(err, ErrUnmanagedDistro) {
+		t.Fatalf("Delete without Lxss metadata = %v, want ErrUnmanagedDistro", err)
+	}
+
+	// C3: Directory name mismatching record.Name must not allow unregistering another distro.
+	spoofDir := filepath.Join(dataRoot, filepath.FromSlash(VMRoot), "UserFedora")
+	if err := os.MkdirAll(spoofDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.WriteOwnerDriver(spoofDir, drv.ID()); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.WriteVMRecord(spoofDir, recordFilename, vmRecord{
+		Name:       "other-distro",
+		DriverID:   drv.ID(),
+		InstallDir: spoofDir,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := drv.Delete(context.Background(), "UserFedora", false, io.Discard, io.Discard); !errors.Is(err, ErrUnmanagedDistro) {
+		t.Fatalf("Delete with spoofed dir name = %v, want ErrUnmanagedDistro", err)
 	}
 }

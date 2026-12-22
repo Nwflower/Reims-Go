@@ -26,22 +26,21 @@ func CreateSparseRawDisk(dstPath string, sizeBytes int64) error {
 	if rem := sizeBytes % sparseSectorBytes; rem != 0 {
 		sizeBytes += sparseSectorBytes - rem
 	}
-	if _, err := os.Stat(dstPath); err == nil {
-		return fmt.Errorf("sparse disk %q already exists", dstPath)
-	}
 	if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
 		return fmt.Errorf("create disk directory: %w", err)
 	}
 
-	tmpPath := dstPath + ".tmp"
-	_ = os.Remove(tmpPath)
-	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o644)
+	// Open with O_CREATE|O_EXCL to guarantee no-clobber creation without fixed temp paths.
+	f, err := os.OpenFile(dstPath, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o644)
 	if err != nil {
-		return fmt.Errorf("create temp sparse disk: %w", err)
+		if os.IsExist(err) {
+			return fmt.Errorf("sparse disk %q already exists", dstPath)
+		}
+		return fmt.Errorf("create sparse disk: %w", err)
 	}
 	cleanup := func() {
 		_ = f.Close()
-		_ = os.Remove(tmpPath)
+		_ = os.Remove(dstPath)
 	}
 	if err := setSparseFile(f); err != nil {
 		cleanup()
@@ -51,13 +50,13 @@ func CreateSparseRawDisk(dstPath string, sizeBytes int64) error {
 		cleanup()
 		return fmt.Errorf("size sparse disk to %d bytes: %w", sizeBytes, err)
 	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("close sparse disk: %w", err)
+	if err := f.Sync(); err != nil {
+		cleanup()
+		return fmt.Errorf("sync sparse disk: %w", err)
 	}
-	if err := os.Rename(tmpPath, dstPath); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("commit sparse disk: %w", err)
+	if err := f.Close(); err != nil {
+		_ = os.Remove(dstPath)
+		return fmt.Errorf("close sparse disk: %w", err)
 	}
 	return nil
 }

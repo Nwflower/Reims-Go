@@ -52,6 +52,7 @@ var reVMName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 // Options configures an Android WHP Driver instance.
 type Options struct {
 	DriverID             string
+	DriverIDFunc         func() string
 	DataRoot             func() string
 	VMMPath              string
 	ResolveVMMPath       func() (string, error)
@@ -67,6 +68,7 @@ func (o Options) NewDriver() *Driver {
 		opts:     o,
 		sessions: make(map[string]*androidSession),
 		lastExit: make(map[string]vmmdriver.ExitStatus),
+		vmLocks:  make(map[string]*sync.Mutex),
 	}
 }
 
@@ -102,6 +104,7 @@ type Driver struct {
 	mu       sync.Mutex
 	sessions map[string]*androidSession
 	lastExit map[string]vmmdriver.ExitStatus
+	vmLocks  map[string]*sync.Mutex
 }
 
 var (
@@ -116,7 +119,45 @@ func (d *Driver) ID() string {
 	if id := strings.TrimSpace(d.opts.DriverID); id != "" {
 		return id
 	}
+	if d.opts.DriverIDFunc != nil {
+		if id := strings.TrimSpace(d.opts.DriverIDFunc()); id != "" {
+			return id
+		}
+	}
 	return DriverID
+}
+
+func (d *Driver) lockVM(name string) func() {
+	key := strings.ToLower(strings.TrimSpace(name))
+	d.mu.Lock()
+	if d.vmLocks == nil {
+		d.vmLocks = make(map[string]*sync.Mutex)
+	}
+	l := d.vmLocks[key]
+	if l == nil {
+		l = &sync.Mutex{}
+		d.vmLocks[key] = l
+	}
+	d.mu.Unlock()
+	l.Lock()
+	return l.Unlock
+}
+
+// HasActiveSessions reports whether at least one Android VM child process is live.
+func (d *Driver) HasActiveSessions() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, s := range d.sessions {
+		if s == nil || s.client == nil {
+			continue
+		}
+		select {
+		case <-s.client.Done():
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 func (d *Driver) DisplayName() plugin.LocalizedText {
@@ -269,6 +310,9 @@ func (d *Driver) Show(ctx context.Context, name string) (driver.VMInfo, error) {
 }
 
 func (d *Driver) Start(ctx context.Context, req driver.StartRequest) (driver.StartResult, error) {
+	unlock := d.lockVM(req.Ref.Name)
+	defer unlock()
+
 	cfg, vmDir, err := d.findOwnedVM(req.Ref.Name)
 	if err != nil {
 		return driver.StartResult{}, err
@@ -359,7 +403,13 @@ func (d *Driver) Start(ctx context.Context, req driver.StartRequest) (driver.Sta
 	return driver.StartResult{}, nil
 }
 
-func (d *Driver) Stop(ctx context.Context, name string, force bool, _, _ io.Writer) error {
+func (d *Driver) Stop(ctx context.Context, name string, force bool, stdout, stderr io.Writer) error {
+	unlock := d.lockVM(name)
+	defer unlock()
+	return d.stopLocked(ctx, name, force, stdout, stderr)
+}
+
+func (d *Driver) stopLocked(ctx context.Context, name string, force bool, _, _ io.Writer) error {
 	cfg, _, err := d.findOwnedVM(name)
 	if err != nil {
 		return err
@@ -375,11 +425,14 @@ func (d *Driver) Stop(ctx context.Context, name string, force bool, _, _ io.Writ
 }
 
 func (d *Driver) Delete(ctx context.Context, name string, keepFiles bool, stdout, stderr io.Writer) error {
+	unlock := d.lockVM(name)
+	defer unlock()
+
 	cfg, vmDir, err := d.findOwnedVM(name)
 	if err != nil {
 		return err
 	}
-	if err := d.Stop(ctx, cfg.Name, true, stdout, stderr); err != nil {
+	if err := d.stopLocked(ctx, cfg.Name, true, stdout, stderr); err != nil {
 		return err
 	}
 	if !keepFiles {
@@ -557,6 +610,25 @@ func readAndroidConfig(vmDir, fallback string) (androidConfig, error) {
 		cfg.Name = fallback
 	}
 	return cfg, nil
+}
+
+func isPathWithinRoot(path, root string) bool {
+	absPath, err := filepath.Abs(strings.TrimSpace(path))
+	if err != nil {
+		return false
+	}
+	absRoot, err := filepath.Abs(strings.TrimSpace(root))
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absRoot, absPath)
+	if err != nil {
+		return false
+	}
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
+		return false
+	}
+	return true
 }
 
 func isFile(path string) bool {

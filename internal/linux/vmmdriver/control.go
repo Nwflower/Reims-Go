@@ -313,17 +313,18 @@ type rpcResponse struct {
 // ControlClient manages a Control Plane v1 JSON-lines session with a single
 // running reims-vmm process.
 type ControlClient struct {
-	proc     Process
-	writeMu  sync.Mutex
-	nextID   atomic.Uint64
-	mu       sync.Mutex
-	pending  map[uint64]chan rpcResponse
-	forwards []PortForward
-	pid      int
-	ready    bool
-	exited   bool
-	exitStat ExitStatus
-	closed   bool
+	proc           Process
+	writeMu        sync.Mutex
+	nextID         atomic.Uint64
+	mu             sync.Mutex
+	pending        map[uint64]chan rpcResponse
+	forwards       []PortForward
+	pid            int
+	ready          bool
+	exited         bool
+	exitStat       ExitStatus
+	closed         bool
+	pointerButtons uint8
 
 	readyCh chan ReadyEvent
 	doneCh  chan struct{}
@@ -346,16 +347,20 @@ func StartControlClient(ctx context.Context, proc Process, onExit func(ExitStatu
 	go c.readStdout()
 	go c.monitorExit()
 
+	const killWaitTimeout = 2 * time.Second
 	select {
 	case ev, ok := <-c.readyCh:
 		if !ok {
-			<-c.doneCh
+			if !c.waitDone(killWaitTimeout) {
+				_ = c.Kill()
+				c.waitDone(killWaitTimeout)
+			}
 			st, _ := c.ExitStatus()
-			return nil, ReadyEvent{}, fmt.Errorf("reims-vmm exited before ready (code=%d, reason=%s): %v", st.Code, st.Reason, st.Err)
+			return nil, ReadyEvent{}, fmt.Errorf("reims-vmm closed stdout before ready (code=%d, reason=%s): %v", st.Code, st.Reason, st.Err)
 		}
 		if ev.Protocol != ControlProtocolVersion {
 			_ = c.Kill()
-			<-c.doneCh
+			c.waitDone(killWaitTimeout)
 			return nil, ReadyEvent{}, fmt.Errorf("unsupported reims-vmm control protocol version %d (want %d)", ev.Protocol, ControlProtocolVersion)
 		}
 		return c, ev, nil
@@ -364,7 +369,7 @@ func StartControlClient(ctx context.Context, proc Process, onExit func(ExitStatu
 		return nil, ReadyEvent{}, fmt.Errorf("reims-vmm exited before ready (code=%d, reason=%s): %v", st.Code, st.Reason, st.Err)
 	case <-ctx.Done():
 		_ = c.Kill()
-		<-c.doneCh
+		c.waitDone(killWaitTimeout)
 		return nil, ReadyEvent{}, fmt.Errorf("waiting for reims-vmm ready event: %w", ctx.Err())
 	}
 }
@@ -524,12 +529,34 @@ func (c *ControlClient) Call(ctx context.Context, method string, params any, out
 	}
 	payload = append(payload, '\n')
 
-	c.writeMu.Lock()
-	_, writeErr := c.proc.Stdin().Write(payload)
-	c.writeMu.Unlock()
-	if writeErr != nil {
+	writeDone := make(chan error, 1)
+	go func() {
+		c.writeMu.Lock()
+		defer c.writeMu.Unlock()
+		if c.isDone() {
+			writeDone <- errors.New("reims-vmm control connection is closed")
+			return
+		}
+		stdin := c.proc.Stdin()
+		if stdin == nil {
+			writeDone <- errors.New("reims-vmm stdin is closed")
+			return
+		}
+		_, err := stdin.Write(payload)
+		writeDone <- err
+	}()
+	select {
+	case writeErr := <-writeDone:
+		if writeErr != nil {
+			c.removePending(id)
+			return fmt.Errorf("write control request %s: %w", method, writeErr)
+		}
+	case <-ctx.Done():
 		c.removePending(id)
-		return fmt.Errorf("write control request %s: %w", method, writeErr)
+		return ctx.Err()
+	case <-c.doneCh:
+		c.removePending(id)
+		return errors.New("reims-vmm exited while writing control request")
 	}
 
 	select {
@@ -643,8 +670,13 @@ func (c *ControlClient) ShutdownForce(ctx context.Context, forceTimeout time.Dur
 	if c.waitDone(forceTimeout) {
 		return nil
 	}
-	_ = c.Kill()
-	<-c.doneCh
+	killErr := c.Kill()
+	if !c.waitDone(forceTimeout) {
+		if killErr != nil {
+			return fmt.Errorf("force stop reims-vmm: kill failed (%v) and process did not exit within %s", killErr, forceTimeout)
+		}
+		return fmt.Errorf("force stop reims-vmm: process did not exit within %s after kill", forceTimeout)
+	}
 	return nil
 }
 

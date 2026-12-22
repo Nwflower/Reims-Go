@@ -11,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"math/bits"
 	"os"
 	"path/filepath"
 	"strings"
@@ -122,6 +124,7 @@ type AndroidPayloadOperation struct {
 	Type           AndroidPayloadOpType
 	DataOffset     uint64
 	DataLength     uint64
+	SrcExtents     []AndroidPayloadExtent
 	DstExtents     []AndroidPayloadExtent
 	DataSHA256Hash []byte
 }
@@ -283,27 +286,61 @@ func (r *AndroidPayloadReader) ExtractPartition(ctx context.Context, name, destP
 		return AndroidPayloadExtractResult{}, fmt.Errorf("%w: partition %q requires source blocks", ErrPayloadIncremental, name)
 	}
 	for _, op := range part.Operations {
-		if !op.Type.isFullSupported() {
+		if len(op.SrcExtents) > 0 || !op.Type.isFullSupported() {
 			return AndroidPayloadExtractResult{}, fmt.Errorf("%w: partition %q uses %s", ErrPayloadIncremental, name, op.Type.String())
 		}
 	}
 
 	blockSize := uint64(r.manifest.BlockSize)
 	targetSize := part.Size
-	if targetSize == 0 {
-		for _, op := range part.Operations {
-			for _, ext := range op.DstExtents {
-				if ext.StartBlock == payloadExtentSparseHole {
-					continue
-				}
-				if end := (ext.StartBlock + ext.NumBlocks) * blockSize; end > targetSize {
-					targetSize = end
-				}
-			}
-		}
-	}
 	if targetSize > maxPayloadPartitionBytes {
 		return AndroidPayloadExtractResult{}, fmt.Errorf("%w: partition %q size %d exceeds limit", ErrPayloadInvalidManifest, name, targetSize)
+	}
+	var alignedLimit uint64
+	if targetSize > 0 {
+		blocks := (targetSize + blockSize - 1) / blockSize
+		var err error
+		alignedLimit, err = checkedMul64(blocks, blockSize)
+		if err != nil {
+			return AndroidPayloadExtractResult{}, fmt.Errorf("%w: partition %q aligned size overflow", ErrPayloadInvalidManifest, name)
+		}
+	}
+	for opIdx, op := range part.Operations {
+		var opDecodedBytes uint64
+		for _, ext := range op.DstExtents {
+			if ext.NumBlocks == 0 {
+				continue
+			}
+			extBytes, err := checkedMul64(ext.NumBlocks, blockSize)
+			if err != nil {
+				return AndroidPayloadExtractResult{}, fmt.Errorf("%w: partition %q op %d extent size overflow", ErrPayloadInvalidManifest, name, opIdx)
+			}
+			opDecodedBytes, err = checkedAdd64(opDecodedBytes, extBytes)
+			if err != nil || opDecodedBytes > maxPayloadPartitionBytes {
+				return AndroidPayloadExtractResult{}, fmt.Errorf("%w: partition %q op %d decoded extent bytes exceed limit", ErrPayloadInvalidManifest, name, opIdx)
+			}
+			if ext.StartBlock == payloadExtentSparseHole {
+				continue
+			}
+			endBlock, err := checkedAdd64(ext.StartBlock, ext.NumBlocks)
+			if err != nil {
+				return AndroidPayloadExtractResult{}, fmt.Errorf("%w: partition %q op %d extent block overflow", ErrPayloadInvalidManifest, name, opIdx)
+			}
+			endBytes, err := checkedMul64(endBlock, blockSize)
+			if err != nil {
+				return AndroidPayloadExtractResult{}, fmt.Errorf("%w: partition %q op %d extent byte end overflow", ErrPayloadInvalidManifest, name, opIdx)
+			}
+			if part.Size == 0 {
+				if endBytes > targetSize {
+					targetSize = endBytes
+				}
+			} else if endBytes > alignedLimit {
+				return AndroidPayloadExtractResult{}, fmt.Errorf("%w: partition %q op %d extent end %d exceeds declared size %d", ErrPayloadInvalidManifest, name, opIdx, endBytes, part.Size)
+			}
+		}
+		if targetSize > maxPayloadPartitionBytes {
+			return AndroidPayloadExtractResult{}, fmt.Errorf("%w: partition %q size %d exceeds limit", ErrPayloadInvalidManifest, name, targetSize)
+		}
 	}
 
 	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
@@ -339,11 +376,18 @@ func (r *AndroidPayloadReader) ExtractPartition(ctx context.Context, name, destP
 				if ext.StartBlock == payloadExtentSparseHole || ext.NumBlocks == 0 {
 					continue
 				}
-				off := ext.StartBlock * blockSize
-				if off >= maxWrittenEnd {
+				off, err := checkedMul64(ext.StartBlock, blockSize)
+				if err != nil || off >= targetSize || off >= maxWrittenEnd {
 					continue
 				}
-				if err := writeZerosAt(tmpFile, int64(off), ext.NumBlocks*blockSize, zeroBuf); err != nil {
+				length, err := checkedMul64(ext.NumBlocks, blockSize)
+				if err != nil {
+					return AndroidPayloadExtractResult{}, fmt.Errorf("%w: partition %q op %d zero length overflow", ErrPayloadInvalidManifest, name, opIdx)
+				}
+				if maxLen := targetSize - off; length > maxLen {
+					length = maxLen
+				}
+				if err := writeZerosAt(ctx, tmpFile, int64(off), length, zeroBuf); err != nil {
 					return AndroidPayloadExtractResult{}, fmt.Errorf("partition %q op %d zero: %w", name, opIdx, err)
 				}
 			}
@@ -353,7 +397,16 @@ func (r *AndroidPayloadReader) ExtractPartition(ctx context.Context, name, destP
 		if op.DataLength > maxPayloadOpDataBytes {
 			return AndroidPayloadExtractResult{}, fmt.Errorf("%w: partition %q op %d data length %d exceeds limit", ErrPayloadInvalidManifest, name, opIdx, op.DataLength)
 		}
+		if op.DataOffset > uint64(math.MaxInt64) || op.DataLength > uint64(math.MaxInt64) {
+			return AndroidPayloadExtractResult{}, fmt.Errorf("%w: partition %q op %d blob offset/length overflow", ErrPayloadInvalidManifest, name, opIdx)
+		}
+		if int64(op.DataOffset) > math.MaxInt64-r.manifest.DataBlobOffset {
+			return AndroidPayloadExtractResult{}, fmt.Errorf("%w: partition %q op %d blob start overflow", ErrPayloadInvalidManifest, name, opIdx)
+		}
 		blobStart := r.manifest.DataBlobOffset + int64(op.DataOffset)
+		if int64(op.DataLength) > math.MaxInt64-blobStart {
+			return AndroidPayloadExtractResult{}, fmt.Errorf("%w: partition %q op %d blob end overflow", ErrPayloadInvalidManifest, name, opIdx)
+		}
 		blobEnd := blobStart + int64(op.DataLength)
 		if blobStart < r.manifest.DataBlobOffset || blobEnd > r.size {
 			return AndroidPayloadExtractResult{}, fmt.Errorf("%w: partition %q op %d blob out of bounds", ErrPayloadInvalidManifest, name, opIdx)
@@ -380,7 +433,11 @@ func (r *AndroidPayloadReader) ExtractPartition(ctx context.Context, name, destP
 			if ext.NumBlocks == 0 {
 				continue
 			}
-			extentBytes := ext.NumBlocks * blockSize
+			extentBytes, err := checkedMul64(ext.NumBlocks, blockSize)
+			if err != nil {
+				writeErr = err
+				break
+			}
 			if ext.StartBlock == payloadExtentSparseHole {
 				if _, err := io.CopyN(io.Discard, srcReader, int64(extentBytes)); err != nil {
 					writeErr = err
@@ -388,22 +445,33 @@ func (r *AndroidPayloadReader) ExtractPartition(ctx context.Context, name, destP
 				}
 				continue
 			}
-			off := ext.StartBlock * blockSize
-			if off+extentBytes > targetSize {
-				if off >= targetSize {
-					if _, err := io.CopyN(io.Discard, srcReader, int64(extentBytes)); err != nil {
-						writeErr = err
-						break
-					}
-					continue
-				}
-				extentBytes = targetSize - off
-			}
-			if err := copyToOffset(tmpFile, int64(off), srcReader, extentBytes); err != nil {
+			off, err := checkedMul64(ext.StartBlock, blockSize)
+			if err != nil {
 				writeErr = err
 				break
 			}
-			if end := off + extentBytes; end > maxWrittenEnd {
+			if off >= targetSize {
+				if _, err := io.CopyN(io.Discard, srcReader, int64(extentBytes)); err != nil {
+					writeErr = err
+					break
+				}
+				continue
+			}
+			writeBytes := extentBytes
+			if rem := targetSize - off; writeBytes > rem {
+				writeBytes = rem
+			}
+			if err := copyToOffset(ctx, tmpFile, int64(off), srcReader, writeBytes); err != nil {
+				writeErr = err
+				break
+			}
+			if trailing := extentBytes - writeBytes; trailing > 0 {
+				if _, err := io.CopyN(io.Discard, srcReader, int64(trailing)); err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+					writeErr = err
+					break
+				}
+			}
+			if end := off + writeBytes; end > maxWrittenEnd {
 				maxWrittenEnd = end
 			}
 		}
@@ -436,7 +504,6 @@ func (r *AndroidPayloadReader) ExtractPartition(ctx context.Context, name, destP
 	if err := tmpFile.Close(); err != nil {
 		return AndroidPayloadExtractResult{}, fmt.Errorf("close temp partition: %w", err)
 	}
-	_ = os.Remove(destPath)
 	if err := os.Rename(tmpPath, destPath); err != nil {
 		return AndroidPayloadExtractResult{}, fmt.Errorf("commit extracted partition: %w", err)
 	}
@@ -476,10 +543,29 @@ func openOpDecoder(opType AndroidPayloadOpType, raw []byte) (io.Reader, func(), 
 	}
 }
 
-func writeZerosAt(f *os.File, off int64, length uint64, zeroBuf []byte) error {
+func checkedAdd64(a, b uint64) (uint64, error) {
+	sum, carry := bits.Add64(a, b, 0)
+	if carry != 0 {
+		return 0, fmt.Errorf("%w: uint64 addition overflow", ErrPayloadInvalidManifest)
+	}
+	return sum, nil
+}
+
+func checkedMul64(a, b uint64) (uint64, error) {
+	hi, lo := bits.Mul64(a, b)
+	if hi != 0 {
+		return 0, fmt.Errorf("%w: uint64 multiplication overflow", ErrPayloadInvalidManifest)
+	}
+	return lo, nil
+}
+
+func writeZerosAt(ctx context.Context, f *os.File, off int64, length uint64, zeroBuf []byte) error {
 	rem := length
 	cur := off
 	for rem > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		chunk := uint64(len(zeroBuf))
 		if rem < chunk {
 			chunk = rem
@@ -493,11 +579,14 @@ func writeZerosAt(f *os.File, off int64, length uint64, zeroBuf []byte) error {
 	return nil
 }
 
-func copyToOffset(f *os.File, off int64, src io.Reader, length uint64) error {
+func copyToOffset(ctx context.Context, f *os.File, off int64, src io.Reader, length uint64) error {
 	buf := make([]byte, 64*1024)
 	rem := length
 	cur := off
 	for rem > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		want := uint64(len(buf))
 		if rem < want {
 			want = rem

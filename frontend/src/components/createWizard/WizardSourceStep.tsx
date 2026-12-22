@@ -224,7 +224,7 @@ export const WizardSourceStep: React.FC<Props> = ({
                   raw_disk: '*.qcow2;*.raw;*.img',
                   usb_image: '*.raw;*.img;*.bin',
                 } : undefined}
-                filePicker={activeDriver.builtin ? {
+                filePicker={(activeDriver.builtin || activeDriver.file_picker_allowed) ? {
                   supports: (prop) => hasGuestImagePicker(activeDriver, prop),
                   pick: (label, prop) => api.PickFile(label, filePickerPattern(activeDriver, prop) ?? '*.ipsw'),
                 } : undefined}

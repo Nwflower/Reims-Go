@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -21,26 +20,18 @@ func main() {
 	var driverID string
 	var dataRoot string
 	flag.StringVar(&driverID, "driver-id", "", "override driver ID (defaults to plugin/initialize pluginId)")
-	flag.StringVar(&dataRoot, "data-root", "", "override Reims-Go data root (defaults to parent of plugin dataDir)")
+	flag.StringVar(&dataRoot, "data-root", "", "override Reims-Go data root (defaults to host appDataRoot)")
 	flag.Parse()
 
 	srv := pluginsdk.New()
 	resolveDataRoot := func() string {
-		if v := strings.TrimSpace(dataRoot); v != "" {
-			return v
-		}
-		if v := strings.TrimSpace(os.Getenv("REIMS_DATA_ROOT")); v != "" {
-			return v
-		}
-		if d := strings.TrimSpace(srv.InitInfo().DataDir); d != "" {
-			return filepath.Clean(d)
-		}
-		return ""
+		return sidecarbridge.ResolveDataRoot(dataRoot, srv.InitInfo())
 	}
 
 	drv := wsldriver.Options{
-		DriverID: strings.TrimSpace(driverID),
-		DataRoot: resolveDataRoot,
+		DriverID:     strings.TrimSpace(driverID),
+		DriverIDFunc: func() string { return srv.InitInfo().PluginID },
+		DataRoot:     resolveDataRoot,
 	}.NewDriver()
 	defer drv.Close()
 

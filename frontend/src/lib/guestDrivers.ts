@@ -2,7 +2,7 @@ import type { CreatePlan, Distribution, DriverSummary, InstallerKind, SettingPro
 import { driverRunnerReady, isMacOSDriver, STAMBHA_DRIVER_ID, STAMBHA_RUNTIME_KIND } from './endpoints'
 import { hostCapabilities, type HostPlatform } from './hostCapabilities'
 
-/** Closed allowlist of guest image file patterns trusted built-in drivers may pick. */
+/** Closed allowlist of guest image/firmware file patterns host-trusted drivers may pick. */
 const ALLOWED_GUEST_IMAGE_PATTERNS = new Set([
   '*.ipsw',
   '*.tar.gz',
@@ -17,6 +17,7 @@ const ALLOWED_GUEST_IMAGE_PATTERNS = new Set([
   '*.bin',
   '*.zip',
   '*.tgz',
+  '*.fd',
 ])
 
 export function needsRuntimeSetup(host: HostPlatform, hasRuntime: boolean): boolean {
@@ -59,7 +60,7 @@ export function hasRestoreImagePicker(driver: DriverSummary, prop: SettingProper
  * or wildcard pattern.
  */
 export function filePickerPattern(driver: DriverSummary, prop: SettingProperty): string | undefined {
-  if (driver.builtin !== true || prop.type !== 'string') return undefined
+  if ((driver.builtin !== true && driver.file_picker_allowed !== true) || prop.type !== 'string') return undefined
   const raw = prop['x-filePattern']?.trim()
   if (!raw) return undefined
   const tokens = raw.split(';').map((part) => part.trim().toLowerCase())
@@ -69,7 +70,7 @@ export function filePickerPattern(driver: DriverSummary, prop: SettingProperty):
   return tokens.join(';')
 }
 
-/** Reports whether a trusted built-in driver property supports a native image file picker. */
+/** Reports whether a host-trusted driver property supports a native image file picker. */
 export function hasGuestImagePicker(driver: DriverSummary, prop: SettingProperty): boolean {
   return filePickerPattern(driver, prop) !== undefined
 }
@@ -82,10 +83,9 @@ export function filterDistributionsForModes(
   const usable = list.filter((d) => (d.supported_boot_modes?.length ?? 0) > 0)
   if (!supportedModes || supportedModes.length === 0) return usable
   const allowed = new Set(supportedModes.map((m) => m.trim().toLowerCase()))
-  const matched = usable.filter((d) =>
+  return usable.filter((d) =>
     d.supported_boot_modes.some((mode) => allowed.has(mode.trim().toLowerCase())),
   )
-  return matched.length > 0 ? matched : usable
 }
 
 /** Reports whether a driver targets Android guest OS images/ROMs. */

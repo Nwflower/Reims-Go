@@ -33,7 +33,8 @@ for (let i = 0; i < args.length; i++) {
   }
 }
 
-const ext = process.platform === 'win32' ? '.exe' : ''
+const ext = '.exe'
+const targetEnv = { ...process.env, GOOS: 'windows', GOARCH: 'amd64' }
 const targets = [
   {
     pluginId: 'reims.driver.wsl',
@@ -64,6 +65,7 @@ for (const t of targets) {
   console.log(`[build-linux-sidecars] building ${t.pluginId} -> ${exePath}`)
   execFileSync('go', ['build', '-trimpath', '-o', exePath, t.pkg], {
     cwd: repoRoot,
+    env: targetEnv,
     stdio: 'inherit',
   })
 

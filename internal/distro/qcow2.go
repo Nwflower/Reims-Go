@@ -19,8 +19,11 @@ const (
 	qcow2V2HeaderSize = 72
 	qcow2V3HeaderSize = 104
 
-	qcow2MinClusterBits = 9  // 512 bytes
-	qcow2MaxClusterBits = 21 // 2 MiB
+	qcow2MinClusterBits  = 9        // 512 bytes
+	qcow2MaxClusterBits  = 21       // 2 MiB
+	qcow2MaxVirtualSize  = 1 << 40  // 1 TiB sanity cap
+	qcow2MaxL1TableBytes = 32 << 20 // 32 MiB L1 metadata sanity cap
+	qcow2L1BatchEntries  = 4096     // 32 KiB per streamed L1 batch
 
 	qcow2IncompatDirtyBit        uint64 = 1 << 0
 	qcow2IncompatCorruptBit      uint64 = 1 << 1
@@ -105,8 +108,8 @@ func parseQCOW2Header(r io.ReaderAt, fileSize uint64) (QCOW2Header, error) {
 	clusterSize := uint64(1) << clusterBits
 
 	virtualSize := binary.BigEndian.Uint64(base[24:32])
-	if virtualSize == 0 || virtualSize%512 != 0 || virtualSize > math.MaxInt64 {
-		return QCOW2Header{}, fmt.Errorf("%w: virtual size %d must be a positive multiple of 512 bytes", ErrQCOW2InvalidHeader, virtualSize)
+	if virtualSize == 0 || virtualSize%512 != 0 || virtualSize > math.MaxInt64 || virtualSize > qcow2MaxVirtualSize {
+		return QCOW2Header{}, fmt.Errorf("%w: virtual size %d must be a positive multiple of 512 bytes within limit", ErrQCOW2InvalidHeader, virtualSize)
 	}
 
 	cryptMethod := binary.BigEndian.Uint32(base[32:36])
@@ -130,8 +133,17 @@ func parseQCOW2Header(r io.ReaderAt, fileSize uint64) (QCOW2Header, error) {
 		}
 	}
 
+	l2EntriesPerTable := hdr.ClusterSize / 8
+	totalClusters := (hdr.VirtualSize + hdr.ClusterSize - 1) / hdr.ClusterSize
+	neededL1 := (totalClusters + l2EntriesPerTable - 1) / l2EntriesPerTable
+	if uint64(hdr.L1Size) < neededL1 {
+		return QCOW2Header{}, fmt.Errorf("%w: l1_size=%d too small for virtual_size=%d (need %d)", ErrQCOW2Corrupt, hdr.L1Size, hdr.VirtualSize, neededL1)
+	}
 	if hdr.L1Size > 0 {
 		l1Bytes := uint64(hdr.L1Size) * 8
+		if l1Bytes > qcow2MaxL1TableBytes {
+			return QCOW2Header{}, fmt.Errorf("%w: l1 table size %d exceeds limit %d", ErrQCOW2InvalidHeader, l1Bytes, qcow2MaxL1TableBytes)
+		}
 		if hdr.L1TableOffset < hdr.ClusterSize || hdr.L1TableOffset%hdr.ClusterSize != 0 {
 			return QCOW2Header{}, fmt.Errorf("%w: unaligned or overlapping l1_table_offset=0x%x", ErrQCOW2Corrupt, hdr.L1TableOffset)
 		}
@@ -267,21 +279,24 @@ func copyQCOW2Clusters(ctx context.Context, src io.ReaderAt, fileSize uint64, ds
 		return nil
 	}
 
-	l1Raw := make([]byte, l1Count*8)
-	if _, err := src.ReadAt(l1Raw, int64(hdr.L1TableOffset)); err != nil {
-		return fmt.Errorf("%w: read L1 table: %v", ErrQCOW2Corrupt, err)
-	}
-
+	l1BatchBuf := make([]byte, min(l1Count, qcow2L1BatchEntries)*8)
 	l2Raw := make([]byte, hdr.ClusterSize)
 	clusterBuf := make([]byte, hdr.ClusterSize)
 	var compressedBuf []byte
 
 	totalBytes := int64(hdr.VirtualSize)
-	for l1Idx := uint64(0); l1Idx < l1Count; l1Idx++ {
-		if err := ctx.Err(); err != nil {
-			return err
+	for batchStart := uint64(0); batchStart < l1Count; batchStart += qcow2L1BatchEntries {
+		batchCount := min(uint64(qcow2L1BatchEntries), l1Count-batchStart)
+		batchSlice := l1BatchBuf[:batchCount*8]
+		if _, err := src.ReadAt(batchSlice, int64(hdr.L1TableOffset+batchStart*8)); err != nil {
+			return fmt.Errorf("%w: read L1 table at index %d: %v", ErrQCOW2Corrupt, batchStart, err)
 		}
-		l1Entry := binary.BigEndian.Uint64(l1Raw[l1Idx*8 : (l1Idx+1)*8])
+		for relIdx := uint64(0); relIdx < batchCount; relIdx++ {
+			l1Idx := batchStart + relIdx
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			l1Entry := binary.BigEndian.Uint64(batchSlice[relIdx*8 : (relIdx+1)*8])
 		l2Offset := l1Entry & qcow2L1OffsetMask
 		if l2Offset == 0 {
 			if onProgress != nil {
@@ -318,6 +333,7 @@ func copyQCOW2Clusters(ctx context.Context, src io.ReaderAt, fileSize uint64, ds
 		if onProgress != nil {
 			done := min((l1Idx+1)*l2EntriesPerTable*hdr.ClusterSize, hdr.VirtualSize)
 			onProgress(int64(done), totalBytes)
+		}
 		}
 	}
 

@@ -201,7 +201,7 @@ func TestConvertQCOW2SparseMultiGigabyteIsFast(t *testing.T) {
 	)
 	img := make([]byte, 4*clusterSize)
 	hdr := defaultV3Builder(clusterBits, virtualSize)
-	hdr.writeHeader(img, 1, 1*clusterSize)
+	hdr.writeHeader(img, 4, 1*clusterSize)
 	binary.BigEndian.PutUint64(img[1*clusterSize:], (1<<63)|(2*clusterSize))
 	binary.BigEndian.PutUint64(img[2*clusterSize:], (1<<63)|(3*clusterSize))
 	copy(img[3*clusterSize:], []byte("SPARSE-GPT-HEADER"))
@@ -234,6 +234,25 @@ func TestConvertQCOW2SparseMultiGigabyteIsFast(t *testing.T) {
 	}
 	if string(buf) != "SPARSE-GPT-HEADER" {
 		t.Fatalf("head = %q, want SPARSE-GPT-HEADER", string(buf))
+	}
+}
+
+func TestConvertQCOW2RejectsUndersizedL1Table(t *testing.T) {
+	const (
+		clusterBits = 16
+		clusterSize = 1 << clusterBits
+		virtualSize = 2 << 30 // needs 4 L1 entries
+	)
+	img := make([]byte, 2*clusterSize)
+	hdr := defaultV3Builder(clusterBits, virtualSize)
+	hdr.writeHeader(img, 1, 1*clusterSize) // undersized: 1 < 4
+	dir := t.TempDir()
+	srcPath := filepath.Join(dir, "undersized.qcow2")
+	if err := os.WriteFile(srcPath, img, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ConvertQCOW2ToRaw(context.Background(), srcPath, filepath.Join(dir, "out.raw"), nil); !errors.Is(err, ErrQCOW2Corrupt) {
+		t.Fatalf("expected ErrQCOW2Corrupt for undersized L1 table, got %v", err)
 	}
 }
 

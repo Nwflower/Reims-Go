@@ -66,7 +66,7 @@ func (d *Driver) CreatePlan(_ context.Context, in driver.CreatePlanInput) (drive
 
 	return driver.CreatePlanSpec{
 		SourceMode:           sourceMode,
-		SupportedSourceModes: []string{"rootfs", "catalog"},
+		SupportedSourceModes: []string{"wsl-rootfs"},
 		RecommendedName:      recommendUniqueName("wsl-"+distroSlug, in.ExistingNames),
 		CPUs:                 cpus,
 		Memory:               fmt.Sprintf("%dG", memGB),
@@ -83,49 +83,63 @@ func (d *Driver) CreatePlan(_ context.Context, in driver.CreatePlanInput) (drive
 	}, nil
 }
 
-func (d *Driver) requireManagedTarget(ctx context.Context, name string) (vmRecord, string, error) {
-	if isHardDeniedDistroName(name) {
-		return vmRecord{}, "", fmt.Errorf("%w: refusing destructive operation on protected system distro %q", ErrUnmanagedDistro, name)
+func (d *Driver) requireManagedTarget(ctx context.Context, name string) (vmRecord, string, *DistroEntry, error) {
+	target := strings.TrimSpace(name)
+	if target == "" {
+		return vmRecord{}, "", nil, errors.New("WSL distribution name is required")
+	}
+	if isHardDeniedDistroName(target) {
+		return vmRecord{}, "", nil, fmt.Errorf("%w: refusing operation on protected system distro %q", ErrUnmanagedDistro, target)
 	}
 	entries, err := d.listEntries(ctx)
 	if err != nil {
-		return vmRecord{}, "", err
+		return vmRecord{}, "", nil, err
 	}
 	var liveEntry *DistroEntry
 	for i := range entries {
-		if strings.EqualFold(entries[i].Name, name) {
-			liveEntry = &entries[i]
+		if strings.EqualFold(entries[i].Name, target) {
+			cp := entries[i]
+			liveEntry = &cp
 			break
 		}
 	}
 	if liveEntry != nil && liveEntry.Default {
-		return vmRecord{}, "", fmt.Errorf("%w: refusing destructive operation on default host WSL distribution %q", ErrUnmanagedDistro, liveEntry.Name)
+		return vmRecord{}, "", nil, fmt.Errorf("%w: refusing operation on default host WSL distribution %q", ErrUnmanagedDistro, liveEntry.Name)
 	}
 
-	rec, vmDir, found := d.findManagedRecord(name)
+	rec, vmDir, found := d.findManagedRecord(target)
 	if !found {
-		return vmRecord{}, "", fmt.Errorf("%w: refusing destructive operation on host WSL distribution %q (no valid owner marker under %s)", ErrUnmanagedDistro, name, VMRoot)
+		return vmRecord{}, "", nil, fmt.Errorf("%w: refusing operation on host WSL distribution %q (no valid owner marker under %s)", ErrUnmanagedDistro, target, VMRoot)
+	}
+	if !strings.EqualFold(rec.Name, target) || rec.DriverID != d.ID() {
+		return vmRecord{}, "", nil, fmt.Errorf("%w: managed record mismatch for %q", ErrUnmanagedDistro, target)
 	}
 	vmsRoot := d.vmsRoot()
-	if vmsRoot == "" || !isPathWithinRoot(vmDir, vmsRoot) {
-		return vmRecord{}, "", fmt.Errorf("%w: managed path %q escapes driver VM root", ErrUnmanagedDistro, vmDir)
+	if vmsRoot == "" || !isPathWithinRoot(vmDir, vmsRoot) || !sameCleanPath(rec.InstallDir, vmDir) {
+		return vmRecord{}, "", nil, fmt.Errorf("%w: managed path %q escapes driver VM root", ErrUnmanagedDistro, vmDir)
 	}
 
 	lxssMap, lxErr := d.lxssInspector().Inspect(ctx)
 	if lxErr != nil {
-		return vmRecord{}, "", fmt.Errorf("%w: cannot verify Lxss registry ownership for %q: %v", ErrUnmanagedDistro, name, lxErr)
+		return vmRecord{}, "", nil, fmt.Errorf("%w: cannot verify Lxss registry ownership for %q: %v", ErrUnmanagedDistro, target, lxErr)
 	}
 	if liveEntry != nil {
+		if !strings.EqualFold(liveEntry.Name, rec.Name) {
+			return vmRecord{}, "", nil, fmt.Errorf("%w: live distribution %q does not match managed record %q", ErrUnmanagedDistro, liveEntry.Name, rec.Name)
+		}
 		lx, hasLxss := lxssMap[strings.ToLower(liveEntry.Name)]
 		if !d.verifyManagedOwnership(*liveEntry, rec, lx, hasLxss) {
-			return vmRecord{}, "", fmt.Errorf("%w: Lxss GUID/BasePath for %q does not match managed directory %q", ErrUnmanagedDistro, liveEntry.Name, vmDir)
+			return vmRecord{}, "", nil, fmt.Errorf("%w: Lxss GUID/BasePath for %q does not match managed directory %q", ErrUnmanagedDistro, liveEntry.Name, vmDir)
 		}
 	}
-	return rec, vmDir, nil
+	return rec, vmDir, liveEntry, nil
 }
 
 func (d *Driver) verifyManagedOwnership(e DistroEntry, rec vmRecord, lx LxssEntry, hasLxss bool) bool {
 	if isHardDeniedDistroName(e.Name) || e.Default {
+		return false
+	}
+	if rec.Name == "" || !strings.EqualFold(e.Name, rec.Name) || rec.DriverID != d.ID() {
 		return false
 	}
 	vmsRoot := d.vmsRoot()
@@ -135,15 +149,15 @@ func (d *Driver) verifyManagedOwnership(e DistroEntry, rec vmRecord, lx LxssEntr
 	if !d.isOwnedDir(rec.InstallDir) {
 		return false
 	}
-	if hasLxss {
-		if lx.BasePath == "" || !sameCleanPath(lx.BasePath, rec.InstallDir) || !isPathWithinRoot(lx.BasePath, vmsRoot) {
-			return false
-		}
-		if rec.LxssGUID != "" && !strings.EqualFold(lx.GUID, rec.LxssGUID) {
-			return false
-		}
-	} else if rec.LxssGUID != "" {
-		// Record expects a specific Lxss GUID, but registry has no matching entry.
+	// Fail closed: require verified Lxss registry metadata, non-empty matching GUID,
+	// and canonical BasePath matching the managed install directory inside vmsRoot.
+	if !hasLxss || strings.TrimSpace(rec.LxssGUID) == "" || strings.TrimSpace(lx.GUID) == "" {
+		return false
+	}
+	if !strings.EqualFold(strings.TrimSpace(lx.GUID), strings.TrimSpace(rec.LxssGUID)) {
+		return false
+	}
+	if lx.BasePath == "" || !sameCleanPath(lx.BasePath, rec.InstallDir) || !isPathWithinRoot(lx.BasePath, vmsRoot) {
 		return false
 	}
 	return true
@@ -250,7 +264,7 @@ func (d *Driver) findManagedRecord(name string) (vmRecord, string, bool) {
 			continue
 		}
 		rec := d.readRecord(vmDir, entry.Name())
-		if strings.EqualFold(rec.Name, name) || strings.EqualFold(entry.Name(), name) {
+		if rec.Name != "" && strings.EqualFold(rec.Name, name) {
 			return rec, vmDir, true
 		}
 	}
@@ -340,6 +354,15 @@ func recommendUniqueName(base string, existing []string) string {
 			return cand
 		}
 	}
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
 }
 
 func stringOpt(m map[string]any, key string) string {

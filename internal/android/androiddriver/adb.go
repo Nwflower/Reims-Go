@@ -109,12 +109,21 @@ func (a *ADBClient) run(ctx context.Context, args ...string) (string, error) {
 	return trimmed, nil
 }
 
+const (
+	maxADBZipEntries    = 512
+	maxADBZipEntryBytes = 64 << 20  // 64 MiB per file cap
+	maxADBZipTotalBytes = 128 << 20 // 128 MiB total expanded cap
+)
+
 func extractPlatformToolsZip(zipPath, dstRoot string) error {
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
 		return fmt.Errorf("open platform-tools zip: %w", err)
 	}
 	defer zr.Close()
+	if len(zr.File) > maxADBZipEntries {
+		return fmt.Errorf("platform-tools zip has %d entries (exceeds limit %d)", len(zr.File), maxADBZipEntries)
+	}
 
 	absRoot, err := filepath.Abs(dstRoot)
 	if err != nil {
@@ -123,16 +132,35 @@ func extractPlatformToolsZip(zipPath, dstRoot string) error {
 	if err := os.MkdirAll(absRoot, 0o755); err != nil {
 		return err
 	}
-	prefix := strings.ToLower(absRoot) + string(os.PathSeparator)
 
+	stageRoot, err := os.MkdirTemp(absRoot, ".platform-tools-stage-*")
+	if err != nil {
+		return fmt.Errorf("create platform-tools staging dir: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = os.RemoveAll(stageRoot)
+		}
+	}()
+	stagePrefix := strings.ToLower(stageRoot) + string(os.PathSeparator)
+
+	var totalWritten int64
 	for _, f := range zr.File {
+		if f.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing symlink entry in platform-tools zip: %q", f.Name)
+		}
 		rel := filepath.Clean(filepath.FromSlash(f.Name))
 		if rel == "." || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
 			return fmt.Errorf("unsafe zip entry path %q", f.Name)
 		}
-		target := filepath.Join(absRoot, rel)
-		if !strings.HasPrefix(strings.ToLower(target), prefix) {
-			return fmt.Errorf("zip entry escapes target directory: %q", f.Name)
+		parts := strings.Split(filepath.ToSlash(rel), "/")
+		if len(parts) == 0 || !strings.EqualFold(parts[0], "platform-tools") {
+			return fmt.Errorf("unexpected platform-tools zip entry outside platform-tools/: %q", f.Name)
+		}
+		target := filepath.Join(stageRoot, rel)
+		if !strings.HasPrefix(strings.ToLower(target), stagePrefix) {
+			return fmt.Errorf("zip entry escapes staging directory: %q", f.Name)
 		}
 		if f.FileInfo().IsDir() {
 			if err := os.MkdirAll(target, 0o755); err != nil {
@@ -143,27 +171,75 @@ func extractPlatformToolsZip(zipPath, dstRoot string) error {
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return err
 		}
-		if err := copyZipEntry(f, target); err != nil {
+		remaining := maxADBZipTotalBytes - totalWritten
+		if remaining <= 0 {
+			return fmt.Errorf("platform-tools zip expanded size exceeds limit %d bytes", maxADBZipTotalBytes)
+		}
+		entryCap := min(int64(maxADBZipEntryBytes), remaining)
+		n, err := copyZipEntryBounded(f, target, entryCap)
+		if err != nil {
 			return err
 		}
+		totalWritten += n
 	}
+
+	stagedTools := filepath.Join(stageRoot, "platform-tools")
+	adbPath := filepath.Join(stagedTools, "adb.exe")
+	info, err := os.Stat(adbPath)
+	if err != nil || info.IsDir() || info.Size() == 0 {
+		return errors.New("platform-tools zip missing valid platform-tools/adb.exe")
+	}
+
+	finalTools := filepath.Join(absRoot, "platform-tools")
+	if _, err := os.Stat(finalTools); err == nil {
+		// Another extraction may already have published platform-tools.
+		if isFile(filepath.Join(finalTools, "adb.exe")) {
+			return nil
+		}
+		backup := filepath.Join(absRoot, ".platform-tools-old-"+filepath.Base(stageRoot))
+		if err := os.Rename(finalTools, backup); err != nil {
+			return fmt.Errorf("replace existing platform-tools directory: %w", err)
+		}
+		if err := os.Rename(stagedTools, finalTools); err != nil {
+			_ = os.Rename(backup, finalTools)
+			return fmt.Errorf("publish platform-tools directory: %w", err)
+		}
+		_ = os.RemoveAll(backup)
+		_ = os.RemoveAll(stageRoot)
+		committed = true
+		return nil
+	}
+	if err := os.Rename(stagedTools, finalTools); err != nil {
+		return fmt.Errorf("publish platform-tools directory: %w", err)
+	}
+	_ = os.RemoveAll(stageRoot)
+	committed = true
 	return nil
 }
 
-func copyZipEntry(f *zip.File, dst string) error {
+func copyZipEntryBounded(f *zip.File, dst string, maxBytes int64) (int64, error) {
 	rc, err := f.Open()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer rc.Close()
 
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if _, err := io.Copy(out, rc); err != nil {
+	n, err := io.Copy(out, io.LimitReader(rc, maxBytes+1))
+	if err != nil {
 		_ = out.Close()
-		return err
+		return n, err
 	}
-	return out.Close()
+	if n > maxBytes {
+		_ = out.Close()
+		return n, fmt.Errorf("zip entry %q exceeds size budget (%d bytes)", f.Name, maxBytes)
+	}
+	if err := out.Sync(); err != nil {
+		_ = out.Close()
+		return n, err
+	}
+	return n, out.Close()
 }

@@ -342,14 +342,42 @@ func (r *Registry) RegisterRuntimeKind(sc *Scope, rk RuntimeKindContribution) {
 	if rk.Kind == "" || !validRuntimeKindContribution(rk) {
 		return
 	}
-	rk.PluginID = sc.PluginID()
+	pid := sc.PluginID()
+	rk.PluginID = pid
 	r.mu.Lock()
-	r.runtimeKinds[rk.Kind] = rk
+	if r.runtimeKindOwners == nil {
+		r.runtimeKindOwners = make(map[string][]RuntimeKindContribution)
+	}
+	list := r.runtimeKindOwners[rk.Kind]
+	replaced := false
+	for i := range list {
+		if list[i].PluginID == pid {
+			list[i] = rk
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		list = append(list, rk)
+	}
+	r.runtimeKindOwners[rk.Kind] = list
+	r.runtimeKinds[rk.Kind] = list[0]
 	r.mu.Unlock()
 	sc.OnDispose(func() {
 		r.mu.Lock()
-		if cur, ok := r.runtimeKinds[rk.Kind]; ok && cur.PluginID == sc.PluginID() {
+		owners := r.runtimeKindOwners[rk.Kind]
+		next := owners[:0]
+		for _, item := range owners {
+			if item.PluginID != pid {
+				next = append(next, item)
+			}
+		}
+		if len(next) == 0 {
+			delete(r.runtimeKindOwners, rk.Kind)
 			delete(r.runtimeKinds, rk.Kind)
+		} else {
+			r.runtimeKindOwners[rk.Kind] = next
+			r.runtimeKinds[rk.Kind] = next[0]
 		}
 		r.mu.Unlock()
 	})
@@ -405,6 +433,21 @@ func (r *Registry) GuestDriverOwner(driverID string) (string, bool) {
 	owner, ok := r.guestDriverOwners[driverID]
 	r.mu.RUnlock()
 	return owner, ok
+}
+
+// GuestDriverTrust returns the trust level of the plugin that registered driverID.
+func (r *Registry) GuestDriverTrust(driverID string) (TrustLevel, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	owner, ok := r.guestDriverOwners[driverID]
+	if !ok || owner == "" {
+		return "", false
+	}
+	entry, ok := r.entries[owner]
+	if !ok || entry == nil {
+		return "", false
+	}
+	return entry.def.Trust, true
 }
 
 func (r *Registry) GuestDrivers() map[string]any {

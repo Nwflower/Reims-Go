@@ -119,7 +119,7 @@ export const CreateWizard: React.FC<Props> = ({
   }, [legacyDriver, driverID, activeDriver, selectedDistro])
 
   useEffect(() => {
-    if (legacyDriver || !activeDriver?.create_schema?.properties?.distro) {
+    if (legacyDriver || androidDriverSelected || !activeDriver?.create_schema?.properties?.distro) {
       setDistributions([])
       return
     }
@@ -135,7 +135,7 @@ export const CreateWizard: React.FC<Props> = ({
       })
       .catch((e) => console.warn('[wizard] ListDistributions failed:', e))
     return () => { active = false }
-  }, [legacyDriver, activeDriver, driverPlan?.supported_source_modes])
+  }, [legacyDriver, androidDriverSelected, activeDriver, driverPlan?.supported_source_modes])
 
   useEffect(() => {
     if (!androidDriverSelected) {

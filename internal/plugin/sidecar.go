@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -27,6 +28,7 @@ type SidecarOptions struct {
 	ExePath        string
 	Args           []string
 	DataDir        string
+	AppDataRoot    string
 	Broker         *Broker
 	Registry       *Registry
 	IdleTimeout    time.Duration // 0 = no idle shutdown
@@ -285,6 +287,9 @@ func (s *SidecarSupervisor) spawnInstance(ctx context.Context) (*sidecarInstance
 		"bridgeApi": BridgeAPIVersion,
 		"features":  HostFeatures(),
 		"dataDir":   s.opts.DataDir,
+	}
+	if s.opts.AppDataRoot != "" {
+		initParams["appDataRoot"] = s.opts.AppDataRoot
 	}
 	if s.opts.LocaleProvider != nil {
 		loc, chain, bundle := s.opts.LocaleProvider()
@@ -597,7 +602,13 @@ func (s *SidecarSupervisor) idleWatchLoop(ctx context.Context) {
 			inst := s.cur
 			idle := time.Since(s.lastActivity)
 			timeout := s.opts.IdleTimeout
+			_, hasDriverCap := s.capabilities["driver"]
 			if inst != nil && timeout > 0 && idle >= timeout && inst.inFlight.Load() == 0 {
+				if hasDriverCap && s.hasActiveDriverSessions(ctx, inst) {
+					s.lastActivity = time.Now()
+					s.mu.Unlock()
+					continue
+				}
 				s.cur = nil
 				s.mu.Unlock()
 				s.terminateInstance(inst)
@@ -606,6 +617,35 @@ func (s *SidecarSupervisor) idleWatchLoop(ctx context.Context) {
 			}
 		}
 	}
+}
+
+func (s *SidecarSupervisor) hasActiveDriverSessions(ctx context.Context, inst *sidecarInstance) bool {
+	if inst == nil || inst.rpc == nil {
+		return false
+	}
+	// Release s.mu before performing the bounded RPC check to avoid holding the lock across I/O.
+	s.mu.Unlock()
+	defer s.mu.Lock()
+
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var resp struct {
+		Active bool `json:"active"`
+	}
+	if err := inst.rpc.Call(probeCtx, "driver/hasActiveSessions", nil, &resp); err != nil {
+		// Fail open only when the sidecar explicitly does not implement the probe;
+		// on transport/timeout errors keep the sidecar alive if it is still running.
+		if strings.Contains(err.Error(), "-32601") || strings.Contains(strings.ToLower(err.Error()), "method not found") {
+			return false
+		}
+		select {
+		case <-inst.exited:
+			return false
+		default:
+			return true
+		}
+	}
+	return resp.Active
 }
 
 func (s *SidecarSupervisor) terminateInstance(inst *sidecarInstance) {

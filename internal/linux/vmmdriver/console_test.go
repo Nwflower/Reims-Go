@@ -4,6 +4,10 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"os"
 	"path/filepath"
@@ -11,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/driver"
 )
@@ -190,5 +195,132 @@ func TestConsoleDriverScreenshotPointerKeyAndType(t *testing.T) {
 
 	if err := drv.Stop(ctx, "uefi-box", false, io.Discard, io.Discard); err != nil {
 		t.Fatalf("Stop: %v", err)
+	}
+}
+
+type stubbornProc struct {
+	inW     io.WriteCloser
+	outR    io.ReadCloser
+	errR    io.ReadCloser
+	waitCh  chan struct{}
+	killed  bool
+	killErr error
+	mu      sync.Mutex
+}
+
+func (p *stubbornProc) Stdin() io.WriteCloser { return p.inW }
+func (p *stubbornProc) Stdout() io.ReadCloser { return p.outR }
+func (p *stubbornProc) Stderr() io.ReadCloser { return p.errR }
+func (p *stubbornProc) PID() int              { return 4242 }
+func (p *stubbornProc) Wait() (int, error)    { <-p.waitCh; return 1, nil }
+func (p *stubbornProc) Kill() error {
+	p.mu.Lock()
+	p.killed = true
+	err := p.killErr
+	p.mu.Unlock()
+	return err
+}
+
+func TestControlClientBoundedWhenStdoutClosesButProcessLives(t *testing.T) {
+	_, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	errR, errW := io.Pipe()
+	_ = outW.Close()
+	_ = errW.Close()
+	waitCh := make(chan struct{})
+	defer close(waitCh)
+
+	proc := &stubbornProc{inW: inW, outR: outR, errR: errR, waitCh: waitCh, killErr: errors.New("kill denied")}
+	start := time.Now()
+	_, _, err := StartControlClient(context.Background(), proc, nil, nil)
+	if err == nil {
+		t.Fatalf("expected error when stdout closes before ready")
+	}
+	if time.Since(start) > 8*time.Second {
+		t.Fatalf("StartControlClient hung for %s", time.Since(start))
+	}
+}
+
+func TestConsoleScreenshotRegionMaxEdgeAndPointerHeldButtons(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "raw.png")
+	img := image.NewNRGBA(image.Rect(0, 0, 200, 100))
+	for y := 0; y < 100; y++ {
+		for x := 0; x < 200; x++ {
+			img.Set(x, y, color.NRGBA{R: 10, G: 20, B: 30, A: 255})
+		}
+	}
+	f, err := os.Create(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(f, img); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
+	w, h, sw, sh, err := transformScreenshotPNG(p, &driver.ConsoleRegion{X: 20, Y: 10, Width: 100, Height: 50}, 50)
+	if err != nil {
+		t.Fatalf("transformScreenshotPNG: %v", err)
+	}
+	if sw != 200 || sh != 100 || w != 50 || h != 25 {
+		t.Fatalf("got (%d,%d) from (%d,%d), want (50,25) from (200,100)", w, h, sw, sh)
+	}
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	errR, errW := io.Pipe()
+	done := make(chan struct{})
+	var seenButtons []uint8
+	var mu sync.Mutex
+	go func() {
+		defer close(done)
+		defer outW.Close()
+		defer errW.Close()
+		_, _ = io.WriteString(outW, `{"event":"ready","protocol":1,"pid":123,"forwards":[]}`+"\n")
+		sc := bufio.NewScanner(inR)
+		for sc.Scan() {
+			var req struct {
+				ID     uint64 `json:"id"`
+				Method string `json:"method"`
+				Params struct {
+					Buttons uint8 `json:"buttons"`
+				} `json:"params"`
+			}
+			_ = json.Unmarshal(sc.Bytes(), &req)
+			if req.Method == "input.pointer" {
+				mu.Lock()
+				seenButtons = append(seenButtons, req.Params.Buttons)
+				mu.Unlock()
+			}
+			b, _ := json.Marshal(map[string]any{"id": req.ID, "result": map[string]any{"ok": true}})
+			_, _ = outW.Write(append(b, '\n'))
+		}
+	}()
+	proc := &stubbornProc{inW: inW, outR: outR, errR: errR, waitCh: done}
+	client, _, err := StartControlClient(context.Background(), proc, nil, nil)
+	if err != nil {
+		t.Fatalf("StartControlClient: %v", err)
+	}
+	defer func() { _ = inW.Close(); <-done }()
+
+	down := true
+	up := false
+	if err := client.ConsolePointer(context.Background(), driver.ConsolePointerRequest{Action: "button", Button: "left", Down: &down, X: 10, Y: 10, Width: 100, Height: 100}); err != nil {
+		t.Fatalf("button down: %v", err)
+	}
+	if err := client.ConsolePointer(context.Background(), driver.ConsolePointerRequest{Action: "move", X: 50, Y: 50, Width: 100, Height: 100}); err != nil {
+		t.Fatalf("drag move: %v", err)
+	}
+	if err := client.ConsolePointer(context.Background(), driver.ConsolePointerRequest{Action: "button", Button: "left", Down: &up, X: 50, Y: 50, Width: 100, Height: 100}); err != nil {
+		t.Fatalf("button up: %v", err)
+	}
+	if err := client.ConsolePointer(context.Background(), driver.ConsolePointerRequest{Action: "scroll", Horizontal: true, Delta: 1, X: 50, Y: 50, Width: 100, Height: 100}); err == nil {
+		t.Fatalf("expected horizontal scroll to return unsupported error")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seenButtons) != 3 || seenButtons[0] != 1 || seenButtons[1] != 1 || seenButtons[2] != 0 {
+		t.Fatalf("pointer buttons sequence = %v, want [1 1 0]", seenButtons)
 	}
 }

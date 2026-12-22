@@ -22,6 +22,7 @@ import (
 
 const (
 	// DefaultDriverID is the default driver identifier when Options.DriverID is empty.
+	// Sidecar packaging overrides this dynamically from plugin/initialize PluginID.
 	DefaultDriverID = "wsl.driver"
 	// VMRoot is the dedicated relative root under DataRoot for WSL instances
 	// (isolated from legacy macOS VM directories).
@@ -42,12 +43,13 @@ var (
 
 // Options configures a WSL Driver instance.
 type Options struct {
-	DriverID  string
-	DataRoot  func() string
-	Commander Commander
-	Lxss      LxssInspector
-	WSLPath   string
-	HostArch  string
+	DriverID     string
+	DriverIDFunc func() string
+	DataRoot     func() string
+	Commander    Commander
+	Lxss         LxssInspector
+	WSLPath      string
+	HostArch     string
 }
 
 // NewDriver constructs a WSL guest driver from opts.
@@ -91,6 +93,11 @@ var (
 func (d *Driver) ID() string {
 	if id := strings.TrimSpace(d.opts.DriverID); id != "" {
 		return id
+	}
+	if d.opts.DriverIDFunc != nil {
+		if id := strings.TrimSpace(d.opts.DriverIDFunc()); id != "" {
+			return id
+		}
 	}
 	return DefaultDriverID
 }
@@ -385,7 +392,7 @@ func (d *Driver) ValidateCreate(_ context.Context, req driver.CreateRequest) []d
 		})
 	}
 
-	rootfs := stringOpt(req.Options, "rootfs_path")
+	rootfs := firstNonEmpty(stringOpt(req.Options, "rootfs_path"), stringOpt(req.Options, "rootfs"))
 	if rootfs == "" {
 		issues = append(issues, driver.ValidationIssue{
 			Field:   "rootfs_path",
@@ -462,7 +469,7 @@ func (d *Driver) Create(ctx context.Context, req driver.CreateRequest, stdout, s
 		return fmt.Errorf("create WSL install directory: %w", err)
 	}
 
-	rootfsPath := stringOpt(req.Options, "rootfs_path")
+	rootfsPath := firstNonEmpty(stringOpt(req.Options, "rootfs_path"), stringOpt(req.Options, "rootfs"))
 	wslVer := 2
 	if v, ok, _ := intOpt(req.Options, "wsl_version"); ok {
 		wslVer = v
@@ -563,7 +570,7 @@ func (d *Driver) Set(ctx context.Context, req driver.SetRequest, _, _ io.Writer)
 	if issues := d.ValidateSet(ctx, req); len(issues) > 0 {
 		return errors.New(issues[0].Message)
 	}
-	rec, vmDir, err := d.requireManagedTarget(ctx, req.Name)
+	rec, vmDir, _, err := d.requireManagedTarget(ctx, req.Name)
 	if err != nil {
 		return err
 	}
@@ -583,20 +590,24 @@ func (d *Driver) Set(ctx context.Context, req driver.SetRequest, _, _ io.Writer)
 // Start launches a hidden-console keepalive process (`wsl -d <name> --exec sleep infinity`)
 // so WSL keeps the distro running until Stop is called.
 func (d *Driver) Start(ctx context.Context, req driver.StartRequest) (driver.StartResult, error) {
-	vm, err := d.Show(ctx, req.Ref.Name)
+	rec, _, liveEntry, err := d.requireManagedTarget(ctx, req.Ref.Name)
 	if err != nil {
 		return driver.StartResult{}, err
 	}
-	key := strings.ToLower(vm.Name)
+	if liveEntry == nil {
+		return driver.StartResult{}, fmt.Errorf("WSL distribution %q is not registered in WSL", rec.Name)
+	}
+	exactName := liveEntry.Name
+	key := strings.ToLower(exactName)
 	d.mu.Lock()
 	_, hasKeepalive := d.keepalives[key]
 	d.mu.Unlock()
-	if vm.State == "running" && hasKeepalive {
+	if liveEntry.State == "running" && hasKeepalive {
 		return driver.StartResult{}, nil
 	}
-	stop, runErr := d.commander().StartKeepalive(ctx, vm.Name)
+	stop, runErr := d.commander().StartKeepalive(ctx, exactName)
 	if runErr != nil {
-		return driver.StartResult{}, fmt.Errorf("wsl start %s: %w", vm.Name, runErr)
+		return driver.StartResult{}, fmt.Errorf("wsl start %s: %w", exactName, runErr)
 	}
 	d.mu.Lock()
 	old := d.keepalives[key]
@@ -609,17 +620,21 @@ func (d *Driver) Start(ctx context.Context, req driver.StartRequest) (driver.Sta
 }
 
 // Stop releases any tracked keepalive child and runs `wsl --terminate <name>`
-// (never `wsl --shutdown`).
+// (never `wsl --shutdown`). Refuses unmanaged host WSL distributions.
 func (d *Driver) Stop(ctx context.Context, name string, _ bool, stdout, stderr io.Writer) error {
-	vm, err := d.Show(ctx, name)
+	rec, _, liveEntry, err := d.requireManagedTarget(ctx, name)
 	if err != nil {
 		return err
 	}
-	d.stopKeepalive(vm.Name)
-	if vm.State == "stopped" {
+	if liveEntry == nil {
+		return fmt.Errorf("WSL distribution %q is not registered in WSL", rec.Name)
+	}
+	exactName := liveEntry.Name
+	d.stopKeepalive(exactName)
+	if liveEntry.State == "stopped" {
 		return nil
 	}
-	outBytes, errBytes, runErr := d.commander().Run(ctx, "--terminate", vm.Name)
+	outBytes, errBytes, runErr := d.commander().Run(ctx, "--terminate", exactName)
 	writeDecoded(stdout, outBytes)
 	writeDecoded(stderr, errBytes)
 	if runErr != nil {
@@ -632,45 +647,52 @@ func (d *Driver) Stop(ctx context.Context, name string, _ bool, stdout, stderr i
 // ownership verification:
 //  1. Not a hard-denied container runtime distro (docker-desktop*, rancher-desktop*)
 //  2. Not the user's default WSL distro (*)
-//  3. Valid owner marker inside <dataRoot>/vms/wsl/<name>
-//  4. Matching Lxss GUID and BasePath inside <dataRoot>/vms/wsl when Lxss metadata is present
+//  3. Valid owner marker and matching record inside <dataRoot>/vms/wsl/<name>
+//  4. Matching live registration, Lxss GUID, and canonical BasePath inside <dataRoot>/vms/wsl
 func (d *Driver) Delete(ctx context.Context, name string, keepFiles bool, stdout, stderr io.Writer) error {
 	target := strings.TrimSpace(name)
 	if target == "" {
 		return errors.New("WSL distribution name is required")
 	}
-	rec, vmDir, err := d.requireManagedTarget(ctx, target)
+	if keepFiles {
+		return errors.New("WSL delete with keepFiles=true is not supported because wsl --unregister permanently destroys distribution disk data")
+	}
+	rec, vmDir, liveEntry, err := d.requireManagedTarget(ctx, target)
 	if err != nil {
 		return err
 	}
 	exactName := rec.Name
-	if exactName == "" {
-		exactName = target
+	if liveEntry != nil {
+		exactName = liveEntry.Name
 	}
 	d.stopKeepalive(exactName)
 
-	if vm, err := d.Show(ctx, exactName); err == nil {
-		exactName = vm.Name
-		if vm.State != "stopped" {
+	if liveEntry != nil {
+		if liveEntry.State != "stopped" {
 			tOut, tErr, _ := d.commander().Run(ctx, "--terminate", exactName)
 			writeDecoded(stdout, tOut)
 			writeDecoded(stderr, tErr)
 		}
-		outBytes, errBytes, runErr := d.commander().Run(ctx, "--unregister", exactName)
-		writeDecoded(stdout, outBytes)
-		writeDecoded(stderr, errBytes)
-		if runErr != nil {
-			return formatWSLError("wsl --unregister", outBytes, errBytes, runErr)
+		// Revalidate final target immediately before destructive unregister.
+		_, _, rechecked, err := d.requireManagedTarget(ctx, exactName)
+		if err != nil {
+			return err
+		}
+		if rechecked != nil {
+			if !strings.EqualFold(rechecked.Name, exactName) {
+				return fmt.Errorf("%w: target name changed during delete (%q vs %q)", ErrUnmanagedDistro, exactName, rechecked.Name)
+			}
+			outBytes, errBytes, runErr := d.commander().Run(ctx, "--unregister", rechecked.Name)
+			writeDecoded(stdout, outBytes)
+			writeDecoded(stderr, errBytes)
+			if runErr != nil {
+				return formatWSLError("wsl --unregister", outBytes, errBytes, runErr)
+			}
 		}
 	}
 
-	if !keepFiles {
-		if err := os.RemoveAll(vmDir); err != nil {
-			return fmt.Errorf("remove managed WSL directory: %w", err)
-		}
-	} else {
-		_ = os.Remove(filepath.Join(vmDir, driver.OwnerMarkerFile))
-		_ = os.Remove(filepath.Join(vmDir, recordFilename))
+	if err := os.RemoveAll(vmDir); err != nil {
+		return fmt.Errorf("remove managed WSL directory: %w", err)
 	}
 	return nil
 }

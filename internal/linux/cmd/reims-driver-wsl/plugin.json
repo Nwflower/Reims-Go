@@ -37,9 +37,9 @@
             "en-US": "Import WSL Distribution"
           },
           "x-scope": "vm",
-          "x-order": ["rootfs", "distro", "wsl_version"],
+          "x-order": ["rootfs_path", "distro", "wsl_version"],
           "properties": {
-            "rootfs": {
+            "rootfs_path": {
               "type": "string",
               "x-filePattern": "*.tar.gz;*.tar.xz;*.tar;*.wsl;*.vhdx",
               "title": {
@@ -55,7 +55,7 @@
                 "zh-CN": "Linux 发行版",
                 "en-US": "Linux Distribution"
               },
-              "default": "ubuntu-24.04",
+              "default": "ubuntu",
               "x-scope": "vm"
             },
             "wsl_version": {

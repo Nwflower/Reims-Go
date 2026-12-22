@@ -198,7 +198,7 @@ func (c AndroidSparseConverter) ConvertToRaw(ctx context.Context, srcPath, dstPa
 		}
 		dataBytes := cTotal - uint64(hdr.ChunkHdrSize)
 		chunkOutBytes := cBlocks * uint64(hdr.BlockSize)
-		if outBlock+cBlocks > uint64(hdr.TotalBlocks) {
+		if cBlocks > uint64(hdr.TotalBlocks) || outBlock > uint64(hdr.TotalBlocks)-cBlocks {
 			return AndroidSparseResult{}, fmt.Errorf("%w: chunk %d exceeds total blocks (%d + %d > %d)", ErrSparseInvalidChunk, idx, outBlock, cBlocks, hdr.TotalBlocks)
 		}
 		outOffset := int64(outBlock * uint64(hdr.BlockSize))
@@ -215,8 +215,12 @@ func (c AndroidSparseConverter) ConvertToRaw(ctx context.Context, srcPath, dstPa
 			if computeCRC {
 				dst = io.MultiWriter(tmp, hasher)
 			}
-			if _, err := io.CopyBuffer(dst, io.LimitReader(src, int64(dataBytes)), copyBuf); err != nil {
+			n, err := io.CopyBuffer(dst, io.LimitReader(src, int64(dataBytes)), copyBuf)
+			if err != nil {
 				return AndroidSparseResult{}, fmt.Errorf("copy RAW chunk %d: %w", idx, err)
+			}
+			if uint64(n) != dataBytes {
+				return AndroidSparseResult{}, fmt.Errorf("%w: RAW chunk %d truncated (read %d of %d bytes)", ErrSparseInvalidChunk, idx, n, dataBytes)
 			}
 			res.RawChunks++
 			res.WrittenBytes += chunkOutBytes
@@ -290,7 +294,6 @@ func (c AndroidSparseConverter) ConvertToRaw(ctx context.Context, srcPath, dstPa
 	if err := tmp.Close(); err != nil {
 		return AndroidSparseResult{}, fmt.Errorf("close output raw file: %w", err)
 	}
-	_ = os.Remove(dstPath)
 	if err := os.Rename(tmpPath, dstPath); err != nil {
 		return AndroidSparseResult{}, fmt.Errorf("commit raw file: %w", err)
 	}

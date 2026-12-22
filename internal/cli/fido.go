@@ -93,7 +93,10 @@ func cmdVMFIDOAttach(ctx context.Context, cfg *config.Config, args []string) (re
 	deviceID := qmp.FIDODeviceIDPrefix + suffix
 
 	// Clean up any stale device/chardev left by a previous interrupted session.
-	_ = detachFIDOQuietly(qmpSock, chardevID, deviceID)
+	if hadStale, _ := qmp.HasHotpluggedFIDOAt(sigCtx, qmpSock); hadStale {
+		_ = detachFIDOQuietly(qmpSock, chardevID, deviceID)
+		time.Sleep(300 * time.Millisecond)
+	}
 
 	if err := qmpAttachFIDO(sigCtx, qmpSock, chardevID, deviceID, bridge.Port()); err != nil {
 		_ = detachFIDOQuietly(qmpSock, chardevID, deviceID)

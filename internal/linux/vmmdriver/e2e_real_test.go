@@ -219,52 +219,28 @@ func TestRealUbuntuCloudInitSSHEndToEnd(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 
-	udPath := filepath.Join(dataRoot, "user-data")
-	userData := fmt.Sprintf(`#cloud-config
-hostname: reims-ubuntu-e2e
-manage_etc_hosts: true
-package_update: false
-package_upgrade: false
-users:
-  - name: ubuntu
-    sudo: ALL=(ALL) NOPASSWD:ALL
-    groups: users, admin
-    shell: /bin/bash
-    lock_passwd: true
-    ssh_authorized_keys:
-      - %s
-`, authorizedKey)
-	if err := os.WriteFile(udPath, []byte(userData), 0o600); err != nil {
-		t.Fatalf("write user-data: %v", err)
-	}
-	mdPath := filepath.Join(dataRoot, "meta-data")
-	if err := os.WriteFile(mdPath, []byte("instance-id: reims-ubuntu-e2e-01\nlocal-hostname: reims-ubuntu-e2e\n"), 0o600); err != nil {
-		t.Fatalf("write meta-data: %v", err)
-	}
-
 	const vmName = "ubuntu-p02-e2e"
 	t0 := time.Now()
+	// Exercise automatic Cloud-Init seed generation (no manual user-data/meta-data files).
 	if err := d.Create(ctx, driver.CreateRequest{
 		Name: vmName,
 		Options: map[string]any{
-			"kernel":               kernel,
-			"initrd":               initrd,
-			"disk_path":            cloudImg,
-			"cmdline":              "root=LABEL=cloudimg-rootfs rw console=ttyS0,115200n8 ds=nocloud",
-			"cpus":                 2,
-			"memory_mib":           2048,
-			"distro":               "ubuntu",
-			"version":              "24.04",
-			"ssh_user":             "ubuntu",
-			"net_enabled":          true,
-			"ssh_port":             22,
-			"cloud_init_user_data": udPath,
-			"cloud_init_meta_data": mdPath,
+			"kernel":             kernel,
+			"initrd":             initrd,
+			"disk_path":          cloudImg,
+			"cmdline":            "root=LABEL=cloudimg-rootfs rw console=ttyS0,115200n8 ds=nocloud",
+			"cpus":               2,
+			"memory_mib":         2048,
+			"distro":             "ubuntu",
+			"version":            "24.04",
+			"net_enabled":        true,
+			"ssh_port":           22,
+			"ssh_authorized_key": authorizedKey,
 		},
 	}, nil, nil); err != nil {
-		t.Fatalf("Create (including pure-Go qcow2->raw conversion) failed: %v", err)
+		t.Fatalf("Create (including pure-Go qcow2->raw + auto cloud-init) failed: %v", err)
 	}
-	t.Logf("Create + pure-Go QCOW2->RAW finished in %s", time.Since(t0).Round(time.Millisecond))
+	t.Logf("Create + pure-Go QCOW2->RAW + auto cloud-init finished in %s", time.Since(t0).Round(time.Millisecond))
 
 	if _, err := d.Start(ctx, driver.StartRequest{
 		Ref: driver.VMRef{DriverID: d.ID(), Name: vmName},
@@ -350,6 +326,26 @@ users:
 	if err != nil || vmAfter.State != "stopped" {
 		t.Fatalf("expected stopped state after Stop, got state=%q err=%v", vmAfter.State, err)
 	}
+
+	// Verify offline sparse snapshot + clone on real Ubuntu RAW disk.
+	snapT0 := time.Now()
+	if err := d.RunSnapshot(ctx, vmName, "create", "post-boot", nil, nil); err != nil {
+		t.Fatalf("RunSnapshot(create) failed: %v", err)
+	}
+	t.Logf("Offline sparse snapshot created in %s", time.Since(snapT0).Round(time.Millisecond))
+	cloneT0 := time.Now()
+	cloned, err := d.CloneCoWWithInfo(ctx, vmName, "ubuntu-p02-clone", nil, nil)
+	if err != nil {
+		t.Fatalf("CloneCoWWithInfo failed: %v", err)
+	}
+	t.Logf("Offline sparse clone created (%s) in %s", cloned.Directory, time.Since(cloneT0).Round(time.Millisecond))
+	if err := d.Delete(ctx, cloned.Name, false, nil, nil); err != nil {
+		t.Fatalf("Delete clone failed: %v", err)
+	}
+	if err := d.RunSnapshot(ctx, vmName, "delete", "post-boot", nil, nil); err != nil {
+		t.Fatalf("RunSnapshot(delete) failed: %v", err)
+	}
+
 	if err := d.Delete(ctx, vmName, false, nil, nil); err != nil {
 		t.Fatalf("Delete failed: %v", err)
 	}

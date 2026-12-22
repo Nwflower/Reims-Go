@@ -282,8 +282,33 @@ func TestSidecarBridgeRoundTripWithVMMDriver(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	call(6, "driver/delete", map[string]any{"name": "rpc-linux", "keep_files": false})
-	if err := json.Unmarshal(call(7, "driver/list", nil), &listResp); err != nil {
+	// 3. Exercise driver/snapshot.* and driver/clone over JSON-RPC 2.0.
+	call(6, "driver/snapshot.create", map[string]any{"name": "rpc-linux", "snapshot": "snap-1"})
+	var snapsResp struct {
+		Snapshots []driver.DiskSnapshot `json:"snapshots"`
+	}
+	if err := json.Unmarshal(call(7, "driver/snapshot.list", map[string]any{"name": "rpc-linux"}), &snapsResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(snapsResp.Snapshots) != 1 || snapsResp.Snapshots[0].Name != "snap-1" {
+		t.Fatalf("unexpected snapshots response: %+v", snapsResp.Snapshots)
+	}
+	call(8, "driver/snapshot.restore", map[string]any{"name": "rpc-linux", "snapshot": "snap-1"})
+	var cloneResp struct {
+		Directory string         `json:"directory"`
+		VM        *driver.VMInfo `json:"vm"`
+	}
+	if err := json.Unmarshal(call(9, "driver/clone", map[string]any{"name": "rpc-linux", "clone_name": "rpc-linux-clone"}), &cloneResp); err != nil {
+		t.Fatal(err)
+	}
+	if cloneResp.Directory == "" || cloneResp.VM == nil || cloneResp.VM.Name != "rpc-linux-clone" {
+		t.Fatalf("unexpected clone response: %+v", cloneResp)
+	}
+	call(10, "driver/snapshot.delete", map[string]any{"name": "rpc-linux", "snapshot": "snap-1"})
+	call(11, "driver/delete", map[string]any{"name": "rpc-linux-clone", "keep_files": false})
+
+	call(12, "driver/delete", map[string]any{"name": "rpc-linux", "keep_files": false})
+	if err := json.Unmarshal(call(13, "driver/list", nil), &listResp); err != nil {
 		t.Fatal(err)
 	}
 	if len(listResp.VMs) != 0 {

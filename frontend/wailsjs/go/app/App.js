@@ -138,6 +138,10 @@ export function DownloadAutoInstallOCR(arg1, arg2) {
   return window['go']['app']['App']['DownloadAutoInstallOCR'](arg1, arg2);
 }
 
+export function DownloadDistributionAssets(arg1) {
+  return window['go']['app']['App']['DownloadDistributionAssets'](arg1);
+}
+
 export function DownloadInstaller(arg1) {
   return window['go']['app']['App']['DownloadInstaller'](arg1);
 }

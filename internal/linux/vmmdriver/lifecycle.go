@@ -183,16 +183,36 @@ func (d *Driver) buildConfigFromCreate(ctx context.Context, name, vmDir string, 
 		disks = append(disks, DiskConfig{Path: diskPath, ReadOnly: readonly})
 	}
 
+	distroSlug := stringOpt(opts, "distro")
+	if distroSlug == "" {
+		distroSlug = "linux"
+	}
+
+	sshUser := stringOpt(opts, "ssh_user")
 	var cloudInit *CloudInitConfig
 	ud := stringOpt(opts, "cloud_init_user_data")
 	md := stringOpt(opts, "cloud_init_meta_data")
 	if ud != "" || md != "" {
 		cloudInit = &CloudInitConfig{UserData: ud, MetaData: md}
-	}
-
-	distroSlug := stringOpt(opts, "distro")
-	if distroSlug == "" {
-		distroSlug = "linux"
+	} else {
+		autoCI := true
+		if v, ok, err := boolOpt(opts, "auto_cloud_init"); err == nil && ok {
+			autoCI = v
+		}
+		if autoCI && netEnabled && len(disks) > 0 && !disks[0].ReadOnly {
+			generated, resolvedUser, err := ensureDefaultCloudInit(
+				vmDir,
+				name,
+				distroSlug,
+				sshUser,
+				stringOpt(opts, "ssh_authorized_key"),
+			)
+			if err != nil {
+				return VMConfig{}, err
+			}
+			cloudInit = generated
+			sshUser = resolvedUser
+		}
 	}
 
 	var displayCfg *DisplayConfig
@@ -227,7 +247,7 @@ func (d *Driver) buildConfigFromCreate(ctx context.Context, name, vmDir string, 
 		Distro:    distroSlug,
 		Version:   stringOpt(opts, "version"),
 		Arch:      "amd64",
-		SSHUser:   stringOpt(opts, "ssh_user"),
+		SSHUser:   sshUser,
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 		CPUs:      cpus,
 		MemoryMiB: memMiB,

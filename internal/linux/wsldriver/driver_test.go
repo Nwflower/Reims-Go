@@ -103,8 +103,10 @@ func (f *fakeWSLState) Run(_ context.Context, args ...string) ([]byte, []byte, e
 		name := args[1]
 		installDir := args[2]
 		ver := 2
-		if len(args) >= 6 && args[4] == "--version" && args[5] == "1" {
-			ver = 1
+		for i := 4; i+1 < len(args); i++ {
+			if args[i] == "--version" && args[i+1] == "1" {
+				ver = 1
+			}
 		}
 		key := strings.ToLower(name)
 		if _, exists := f.distros[key]; exists {
@@ -119,6 +121,26 @@ func (f *fakeWSLState) Run(_ context.Context, args ...string) ([]byte, []byte, e
 			Version:  ver,
 		}
 		return encodeUTF16LE("The operation completed successfully.\r\n", true), nil, nil
+	}
+
+	if len(args) >= 3 && args[0] == "--export" {
+		key := strings.ToLower(args[1])
+		if _, ok := f.distros[key]; !ok {
+			return nil, encodeUTF16LE("distro not found", true), errors.New("exit status 1")
+		}
+		outFile := args[2]
+		if err := os.WriteFile(outFile, []byte("fake-wsl-vhd-snapshot-"+key), 0o644); err != nil {
+			return nil, encodeUTF16LE(err.Error(), true), err
+		}
+		return encodeUTF16LE("The operation completed successfully.\r\n", true), nil, nil
+	}
+
+	if len(args) >= 2 && args[0] == "-d" {
+		key := strings.ToLower(args[1])
+		if _, ok := f.distros[key]; !ok {
+			return nil, encodeUTF16LE("distro not found", true), errors.New("exit status 1")
+		}
+		return nil, nil, nil
 	}
 
 	if len(args) >= 2 && args[0] == "--terminate" {
@@ -459,6 +481,19 @@ func (a wslSuiteAdapter) Stop(ctx context.Context, name string, force bool) erro
 }
 func (a wslSuiteAdapter) Delete(ctx context.Context, name string, keepFiles bool) error {
 	return a.d.Delete(ctx, name, keepFiles, io.Discard, io.Discard)
+}
+func (a wslSuiteAdapter) ListSnapshots(ctx context.Context, name string) ([]drivertest.DiskSnapshot, error) {
+	snaps, err := a.d.ListSnapshots(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	return convertSuite[[]drivertest.DiskSnapshot](snaps)
+}
+func (a wslSuiteAdapter) RunSnapshot(ctx context.Context, name, operation, snapName string) error {
+	return a.d.RunSnapshot(ctx, name, operation, snapName, io.Discard, io.Discard)
+}
+func (a wslSuiteAdapter) CloneCoW(ctx context.Context, source, clone string) error {
+	return a.d.CloneCoW(ctx, source, clone, io.Discard, io.Discard)
 }
 
 func TestWSLDriverPassesContractSuite(t *testing.T) {

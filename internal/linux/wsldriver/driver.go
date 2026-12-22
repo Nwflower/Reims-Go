@@ -88,6 +88,9 @@ type Driver struct {
 var (
 	_ driver.Driver             = (*Driver)(nil)
 	_ driver.CreatePlanProvider = (*Driver)(nil)
+	_ driver.SnapshotDriver     = (*Driver)(nil)
+	_ driver.CloneDriver        = (*Driver)(nil)
+	_ driver.CloneResultDriver  = (*Driver)(nil)
 )
 
 func (d *Driver) ID() string {
@@ -110,7 +113,13 @@ func (d *Driver) RuntimeKind() string     { return "external" }
 func (d *Driver) RuntimeAPIRange() string { return "" }
 
 func (d *Driver) Capabilities() []string {
-	return []string{driver.CapHosted, driver.CapConsole, driver.CapCreatePlan}
+	return []string{
+		driver.CapHosted,
+		driver.CapConsole,
+		driver.CapCreatePlan,
+		driver.CapSnapshot,
+		driver.CapCowClone,
+	}
 }
 
 func (d *Driver) CreateSchema() *plugin.SettingsSchema {
@@ -538,6 +547,11 @@ func (d *Driver) Create(ctx context.Context, req driver.CreateRequest, stdout, s
 	}
 	if err := driver.WriteVMRecord(installDir, recordFilename, rec); err != nil {
 		return rollbackImported(fmt.Errorf("write WSL metadata record: %w", err))
+	}
+	if rec.DefaultUser != "" {
+		if err := d.bootstrapDefaultUser(ctx, name, rec.DefaultUser, stdout, stderr); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -555,6 +555,19 @@ func (a vmmSuiteAdapter) Delete(ctx context.Context, name string, keepFiles bool
 func (a vmmSuiteAdapter) ReadLogs(ctx context.Context, name string, serial bool) (string, error) {
 	return a.d.ReadLogs(ctx, name, serial)
 }
+func (a vmmSuiteAdapter) ListSnapshots(ctx context.Context, name string) ([]drivertest.DiskSnapshot, error) {
+	snaps, err := a.d.ListSnapshots(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	return convertSuite[[]drivertest.DiskSnapshot](snaps)
+}
+func (a vmmSuiteAdapter) RunSnapshot(ctx context.Context, name, operation, snapName string) error {
+	return a.d.RunSnapshot(ctx, name, operation, snapName, io.Discard, io.Discard)
+}
+func (a vmmSuiteAdapter) CloneCoW(ctx context.Context, source, clone string) error {
+	return a.d.CloneCoW(ctx, source, clone, io.Discard, io.Discard)
+}
 
 func TestVMMDriverPassesContractSuite(t *testing.T) {
 	dataRoot := t.TempDir()

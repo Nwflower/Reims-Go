@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadTestModule } from './load-test-module.mjs'
 
-const { defaultGuestDriver, eligibleGuestDrivers, filePickerPattern, filterDistributionsForModes, hasGuestImagePicker, hasRestoreImagePicker, isAndroidDriver, mergeDriverPlanOptions, needsRuntimeSetup, restoreImageField, selectedAndroidMediaPath } = await loadTestModule(`export * from './lib/guestDrivers'`)
+const { defaultGuestDriver, eligibleGuestDrivers, filePickerPattern, filterDistributionsForModes, findDistroDownloadTask, hasGuestImagePicker, hasRestoreImagePicker, isAndroidDriver, mapDistroDownloadToOptions, mergeDriverPlanOptions, needsRuntimeSetup, restoreImageField, selectedAndroidMediaPath } = await loadTestModule(`export * from './lib/guestDrivers'`)
 
 const mac = { os: 'darwin', arch: 'arm64' }
 const win = { os: 'windows', arch: 'amd64' }
@@ -79,6 +79,11 @@ test('built-in Linux and WSL drivers support validated guest image file patterns
   assert.equal(hasGuestImagePicker(native, restore), true)
   assert.equal(filePickerPattern(native, restore), '*.ipsw')
 
+  // Official host-authorized sidecar drivers (builtin: false, file_picker_allowed: true) also get validated image/UEFI pickers.
+  const trustedSidecar = { id: 'official.linux.vmm', runtime_kind: 'reims-vmm', file_picker_allowed: true }
+  assert.equal(hasGuestImagePicker(trustedSidecar, rootfsProp), true)
+  assert.equal(filePickerPattern(trustedSidecar, { type: 'string', 'x-filePattern': '*.fd;*.bin' }), '*.fd;*.bin')
+
   // Reject untrusted third-party drivers, wildcards, executables, and non-string fields.
   assert.equal(hasGuestImagePicker(thirdParty, rootfsProp), false)
   assert.equal(filePickerPattern(wsl, { type: 'string', 'x-filePattern': '*.tar.gz;*' }), undefined)
@@ -138,4 +143,40 @@ test('Android driver detection, media path extraction, and OTA/Fastboot picker p
   assert.equal(selectedAndroidMediaPath({ rom_path: '  D:\\Data\\update.zip  ' }), 'D:\\Data\\update.zip')
   assert.equal(selectedAndroidMediaPath({ iso_path: 'D:\\Data\\bliss.iso' }), 'D:\\Data\\bliss.iso')
   assert.equal(selectedAndroidMediaPath({ distro: 'ubuntu' }), '')
+})
+
+test('mapDistroDownloadToOptions and findDistroDownloadTask wire downloaded assets into driver forms', () => {
+  const wslProps = { rootfs_path: { type: 'string' }, distro: { type: 'string' } }
+  const vmmProps = { kernel: { type: 'string' }, initrd: { type: 'string' }, disk: { type: 'string' } }
+
+  const wslMapped = mapDistroDownloadToOptions(
+    JSON.stringify({ distro_id: 'ubuntu', rootfs_path: 'D:\\Data\\images\\ubuntu\\rootfs.tar.gz' }),
+    wslProps,
+  )
+  assert.deepEqual(wslMapped, { rootfs_path: 'D:\\Data\\images\\ubuntu\\rootfs.tar.gz' })
+
+  const vmmMapped = mapDistroDownloadToOptions(
+    JSON.stringify({
+      distro_id: 'ubuntu',
+      kernel: 'D:\\Data\\images\\ubuntu\\vmlinuz',
+      initrd: 'D:\\Data\\images\\ubuntu\\initrd',
+      disk: 'D:\\Data\\images\\ubuntu\\cloudimg.img',
+    }),
+    vmmProps,
+  )
+  assert.deepEqual(vmmMapped, {
+    kernel: 'D:\\Data\\images\\ubuntu\\vmlinuz',
+    initrd: 'D:\\Data\\images\\ubuntu\\initrd',
+    disk: 'D:\\Data\\images\\ubuntu\\cloudimg.img',
+  })
+
+  assert.deepEqual(mapDistroDownloadToOptions('not-json', wslProps), {})
+
+  const tasks = [
+    { id: '1', kind: 'distro-download', vm: 'distro:debian:vmm' },
+    { id: '2', kind: 'distro-download', vm: 'distro:ubuntu:wsl-rootfs' },
+    { id: '3', kind: 'distro-download', vm: 'distro:ubuntu:vmm' },
+  ]
+  assert.equal(findDistroDownloadTask(tasks, 'ubuntu')?.id, '3')
+  assert.equal(findDistroDownloadTask(tasks, 'fedora'), undefined)
 })

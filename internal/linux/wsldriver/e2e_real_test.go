@@ -52,9 +52,11 @@ func TestRealAlpineWSLLifecycleEndToEnd(t *testing.T) {
 	}
 
 	name := fmt.Sprintf("reims-e2e-alpine-%d", os.Getpid())
+	cloneName := name + "-clone"
 	t.Cleanup(func() {
 		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cleanCancel()
+		_ = drv.Delete(cleanCtx, cloneName, false, io.Discard, io.Discard)
 		_ = drv.Delete(cleanCtx, name, false, io.Discard, io.Discard)
 		drv.Close()
 	})
@@ -63,14 +65,15 @@ func TestRealAlpineWSLLifecycleEndToEnd(t *testing.T) {
 	if err := drv.Create(ctx, driver.CreateRequest{
 		Name: name,
 		Options: map[string]any{
-			"rootfs_path": rootfs,
-			"distro":      "alpine",
-			"wsl_version": 2,
+			"rootfs_path":  rootfs,
+			"distro":       "alpine",
+			"wsl_version":  2,
+			"default_user": "reimsdev",
 		},
 	}, io.Discard, io.Discard); err != nil {
 		t.Fatalf("Create WSL distro %q: %v", name, err)
 	}
-	t.Logf("Imported %q via wsldriver in %s", name, time.Since(t0).Round(time.Millisecond))
+	t.Logf("Imported %q via wsldriver (with default_user=reimsdev) in %s", name, time.Since(t0).Round(time.Millisecond))
 
 	info, err := drv.Show(ctx, name)
 	if err != nil {
@@ -86,19 +89,61 @@ func TestRealAlpineWSLLifecycleEndToEnd(t *testing.T) {
 		t.Fatalf("Start %q: %v", name, err)
 	}
 
-	cmd := executil.CommandHidden(ctx, "wsl.exe", "-d", name, "--", "cat", "/etc/alpine-release")
+	cmd := executil.CommandHidden(ctx, "wsl.exe", "-d", name, "--exec", "/bin/sh", "-c", "printf '%s|%s' \"$(whoami)\" \"$(cat /etc/alpine-release)\" && echo snap-before > /home/reimsdev/marker.txt")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("exec inside %q failed: %v (output=%q)", name, err, string(out))
 	}
-	rel := strings.TrimSpace(string(out))
-	t.Logf("WSL guest /etc/alpine-release = %q", rel)
-	if !strings.HasPrefix(rel, "3.25") {
-		t.Fatalf("unexpected /etc/alpine-release %q", rel)
+	parts := strings.SplitN(strings.TrimSpace(string(out)), "|", 2)
+	if len(parts) != 2 || parts[0] != "reimsdev" || !strings.HasPrefix(parts[1], "3.25") {
+		t.Fatalf("unexpected whoami|alpine-release output %q", string(out))
 	}
+	rel := parts[1]
+	t.Logf("WSL guest user=%q /etc/alpine-release=%q", parts[0], rel)
 
 	if err := drv.Stop(ctx, name, false, io.Discard, io.Discard); err != nil {
 		t.Fatalf("Stop %q: %v", name, err)
+	}
+
+	// Real offline VHD snapshot -> mutate -> restore -> verify rollback.
+	if err := drv.RunSnapshot(ctx, name, "create", "base-snap", io.Discard, io.Discard); err != nil {
+		t.Fatalf("RunSnapshot(create): %v", err)
+	}
+	if err := executil.CommandHidden(ctx, "wsl.exe", "-d", name, "--exec", "/bin/sh", "-c", "echo mutated > /home/reimsdev/marker.txt").Run(); err != nil {
+		t.Fatalf("mutate marker failed: %v", err)
+	}
+	if err := drv.Stop(ctx, name, false, io.Discard, io.Discard); err != nil {
+		t.Fatalf("Stop after mutate: %v", err)
+	}
+	if err := drv.RunSnapshot(ctx, name, "restore", "base-snap", io.Discard, io.Discard); err != nil {
+		t.Fatalf("RunSnapshot(restore): %v", err)
+	}
+	restoredOut, err := executil.CommandHidden(ctx, "wsl.exe", "-d", name, "--exec", "/bin/cat", "/home/reimsdev/marker.txt").CombinedOutput()
+	if err != nil || strings.TrimSpace(string(restoredOut)) != "snap-before" {
+		t.Fatalf("snapshot rollback verification failed: out=%q err=%v", string(restoredOut), err)
+	}
+	if err := drv.Stop(ctx, name, false, io.Discard, io.Discard); err != nil {
+		t.Fatalf("Stop before clone: %v", err)
+	}
+
+	// Real offline clone via VHD export/import.
+	cloned, err := drv.CloneCoWWithInfo(ctx, name, cloneName, io.Discard, io.Discard)
+	if err != nil {
+		t.Fatalf("CloneCoWWithInfo: %v", err)
+	}
+	t.Logf("Cloned %q -> %q at %s", name, cloned.Name, cloned.Directory)
+	cloneOut, err := executil.CommandHidden(ctx, "wsl.exe", "-d", cloneName, "--exec", "/bin/cat", "/home/reimsdev/marker.txt").CombinedOutput()
+	if err != nil || strings.TrimSpace(string(cloneOut)) != "snap-before" {
+		t.Fatalf("clone verification failed: out=%q err=%v", string(cloneOut), err)
+	}
+	if err := drv.Stop(ctx, cloneName, false, io.Discard, io.Discard); err != nil {
+		t.Fatalf("Stop clone: %v", err)
+	}
+	if err := drv.Delete(ctx, cloneName, false, io.Discard, io.Discard); err != nil {
+		t.Fatalf("Delete clone: %v", err)
+	}
+	if err := drv.RunSnapshot(ctx, name, "delete", "base-snap", io.Discard, io.Discard); err != nil {
+		t.Fatalf("RunSnapshot(delete): %v", err)
 	}
 	if err := drv.Delete(ctx, name, false, io.Discard, io.Discard); err != nil {
 		t.Fatalf("Delete %q: %v", name, err)

@@ -65,6 +65,9 @@ var (
 	_ driver.Driver             = (*Driver)(nil)
 	_ driver.CreatePlanProvider = (*Driver)(nil)
 	_ driver.LogDriver          = (*Driver)(nil)
+	_ driver.SnapshotDriver     = (*Driver)(nil)
+	_ driver.CloneDriver        = (*Driver)(nil)
+	_ driver.CloneResultDriver  = (*Driver)(nil)
 )
 
 func (d *Driver) ID() string {
@@ -123,6 +126,8 @@ func (d *Driver) Capabilities() []string {
 		driver.CapCloudInit,
 		driver.CapUEFIISO,
 		driver.CapCreatePlan,
+		driver.CapSnapshot,
+		driver.CapCowClone,
 	}
 }
 

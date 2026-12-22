@@ -33,6 +33,8 @@ interface Props {
   armMode?: 'ipsw' | 'manual'
   hiddenFields: string[]
   distributions?: Distribution[]
+  distroBootModes?: string[]
+  distroTask?: Task
   androidPortals?: OfficialAndroidPortal[]
   androidMediaReport?: AndroidMediaReport | null
   driverReadinessWarn?: string
@@ -70,6 +72,8 @@ export const WizardSourceStep: React.FC<Props> = ({
   armMode,
   hiddenFields,
   distributions = [],
+  distroBootModes = [],
+  distroTask,
   androidPortals = [],
   androidMediaReport = null,
   driverReadinessWarn = '',
@@ -153,22 +157,54 @@ export const WizardSourceStep: React.FC<Props> = ({
               />
             )}
             {distributions.length > 0 && activeDriver.create_schema?.properties?.distro && (
-              <SetRow
-                title={locText(activeDriver.create_schema.properties.distro.title, locale, 'Distribution')}
-                disabled={driverCreating}
-                control={
-                  <PopupSelect
-                    label={locText(activeDriver.create_schema.properties.distro.title, locale, 'Distribution')}
-                    value={String(driverOpts.distro ?? distributions[0].id)}
-                    options={distributions.map((dist) => ({
-                      value: dist.id,
-                      label: dist.name,
-                      detail: dist.supported_boot_modes.join(' · '),
-                    }))}
-                    onChange={(distro) => onDriverOpts({ ...driverOpts, distro })}
-                  />
-                }
-              />
+              <>
+                <SetRow
+                  title={locText(activeDriver.create_schema.properties.distro.title, locale, 'Distribution')}
+                  disabled={driverCreating}
+                  control={
+                    <PopupSelect
+                      label={locText(activeDriver.create_schema.properties.distro.title, locale, 'Distribution')}
+                      value={String(driverOpts.distro ?? distributions[0].id)}
+                      options={distributions.map((dist) => ({
+                        value: dist.id,
+                        label: dist.name,
+                        detail: dist.supported_boot_modes.join(' · '),
+                      }))}
+                      onChange={(distro) => onDriverOpts({ ...driverOpts, distro })}
+                    />
+                  }
+                />
+                <SetRow
+                  title={locale.startsWith('zh') ? '官方镜像' : 'Official Image'}
+                  desc={distroTask?.status === 'running'
+                    ? (distroTask.step || (locale.startsWith('zh') ? '正在下载并校验官方镜像…' : 'Downloading and verifying official image…'))
+                    : distroTask?.status === 'done'
+                      ? (locale.startsWith('zh') ? '官方镜像已下载并校验完成' : 'Official image downloaded and verified')
+                      : distroTask?.status === 'failed'
+                        ? <span className="warn-text">{distroTask.error}</span>
+                        : (locale.startsWith('zh') ? '直接从发行版官方源下载并校验 SHA 摘要，完成后自动填入路径' : 'Download and checksum-verify directly from official upstream mirrors')}
+                  control={distroTask?.status === 'running' ? (
+                    <Button variant="ghost" onClick={() => void onCancelTask(distroTask.id)}>
+                      {tr('cancel')}
+                    </Button>
+                  ) : (
+                    <Button
+                      disabled={driverCreating}
+                      onClick={() => {
+                        onErr('')
+                        const distroID = String(driverOpts.distro ?? distributions[0]?.id ?? '').trim()
+                        if (!distroID) return
+                        void api.DownloadDistributionAssets({
+                          distro_id: distroID,
+                          boot_modes: distroBootModes,
+                        }).catch((e) => onErr(parseAppError(e).summary))
+                      }}
+                    >
+                      {locale.startsWith('zh') ? '下载官方镜像' : 'Download Official'}
+                    </Button>
+                  )}
+                />
+              </>
             )}
           </SetGroup>
           {driverID === STAMBHA_DRIVER_ID && armMode !== 'manual' && (

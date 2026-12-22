@@ -112,6 +112,22 @@ func (a *App) computerUseVMView(vm driver.VMInfo, mgr *plugin.Manager, pluginID 
 		if username := a.computerUseSSHUser(mgr, pluginID, vm); username != "" {
 			view.SSHUsername = username
 		}
+		if len(vm.Endpoints) > 0 {
+			eps := make([]pluginproto.VMEndpoint, 0, len(vm.Endpoints))
+			for _, ep := range vm.Endpoints {
+				eps = append(eps, pluginproto.VMEndpoint{
+					Kind:   ep.Kind,
+					Host:   ep.Host,
+					Port:   ep.Port,
+					User:   ep.User,
+					Distro: ep.Distro,
+					VM:     ep.VM,
+					Serial: ep.Serial,
+					Ready:  ep.Ready,
+				})
+			}
+			view.Endpoints = eps
+		}
 	}
 	return view
 }

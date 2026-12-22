@@ -43,7 +43,7 @@
         "runtimeKind": "reims-vmm",
         "runtimeApiRange": "^1.0.0",
         "consoleEndpoint": "driver",
-        "capabilities": ["hosted", "console", "ssh", "cloud_init", "uefi_iso", "create_plan"],
+        "capabilities": ["hosted", "console", "ssh", "cloud_init", "uefi_iso", "create_plan", "snapshot", "cow_clone"],
         "vmRoots": ["vms/linux-vmm"],
         "createSchema": {
           "title": {

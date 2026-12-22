@@ -323,7 +323,122 @@ func Register(srv *pluginsdk.Server, d driver.Driver) {
 		})
 	}
 
+	registerStorageHandlers(srv, d)
 	registerConsoleHandlers(srv, d)
+}
+
+func registerStorageHandlers(srv *pluginsdk.Server, d driver.Driver) {
+	if sd, ok := driver.SnapshotDriverOf(d); ok {
+		srv.Handle("driver/snapshot.list", func(ctx context.Context, raw json.RawMessage) (any, error) {
+			name, err := decodeVMName(raw)
+			if err != nil {
+				return nil, err
+			}
+			snaps, err := sd.ListSnapshots(ctx, name)
+			if err != nil {
+				return nil, err
+			}
+			if snaps == nil {
+				snaps = []driver.DiskSnapshot{}
+			}
+			return map[string]any{"snapshots": snaps}, nil
+		})
+		for _, op := range []string{"create", "restore", "delete"} {
+			operation := op
+			srv.Handle("driver/snapshot."+operation, func(ctx context.Context, raw json.RawMessage) (any, error) {
+				var payload struct {
+					Name     string        `json:"name"`
+					Ref      *driver.VMRef `json:"ref"`
+					Snapshot string        `json:"snapshot"`
+				}
+				if err := json.Unmarshal(raw, &payload); err != nil {
+					return nil, err
+				}
+				name := strings.TrimSpace(payload.Name)
+				if name == "" && payload.Ref != nil {
+					name = strings.TrimSpace(payload.Ref.Name)
+				}
+				if name == "" {
+					return nil, errors.New("driver/snapshot requires VM name")
+				}
+				var out bytes.Buffer
+				if err := sd.RunSnapshot(ctx, name, operation, payload.Snapshot, &out, &out); err != nil {
+					return nil, err
+				}
+				return map[string]any{"logs": splitLogLines(out.String())}, nil
+			})
+		}
+	}
+
+	if cd, ok := driver.CloneResultDriverOf(d); ok {
+		srv.Handle("driver/clone", func(ctx context.Context, raw json.RawMessage) (any, error) {
+			var payload struct {
+				Name      string        `json:"name"`
+				Ref       *driver.VMRef `json:"ref"`
+				CloneName string        `json:"clone_name"`
+				CloneRef  *driver.VMRef `json:"clone_ref"`
+			}
+			if err := json.Unmarshal(raw, &payload); err != nil {
+				return nil, err
+			}
+			srcName := strings.TrimSpace(payload.Name)
+			if srcName == "" && payload.Ref != nil {
+				srcName = strings.TrimSpace(payload.Ref.Name)
+			}
+			cloneName := strings.TrimSpace(payload.CloneName)
+			if cloneName == "" && payload.CloneRef != nil {
+				cloneName = strings.TrimSpace(payload.CloneRef.Name)
+			}
+			if srcName == "" || cloneName == "" {
+				return nil, errors.New("driver/clone requires source and clone VM names")
+			}
+			var out bytes.Buffer
+			info, err := cd.CloneCoWWithInfo(ctx, srcName, cloneName, &out, &out)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{
+				"directory": info.Directory,
+				"logs":      splitLogLines(out.String()),
+				"vm":        &info,
+			}, nil
+		})
+	} else if cd, ok := driver.CloneDriverOf(d); ok {
+		srv.Handle("driver/clone", func(ctx context.Context, raw json.RawMessage) (any, error) {
+			var payload struct {
+				Name      string        `json:"name"`
+				Ref       *driver.VMRef `json:"ref"`
+				CloneName string        `json:"clone_name"`
+				CloneRef  *driver.VMRef `json:"clone_ref"`
+			}
+			if err := json.Unmarshal(raw, &payload); err != nil {
+				return nil, err
+			}
+			srcName := strings.TrimSpace(payload.Name)
+			if srcName == "" && payload.Ref != nil {
+				srcName = strings.TrimSpace(payload.Ref.Name)
+			}
+			cloneName := strings.TrimSpace(payload.CloneName)
+			if cloneName == "" && payload.CloneRef != nil {
+				cloneName = strings.TrimSpace(payload.CloneRef.Name)
+			}
+			if srcName == "" || cloneName == "" {
+				return nil, errors.New("driver/clone requires source and clone VM names")
+			}
+			var out bytes.Buffer
+			if err := cd.CloneCoW(ctx, srcName, cloneName, &out, &out); err != nil {
+				return nil, err
+			}
+			dir := ""
+			if info, err := d.Show(ctx, cloneName); err == nil {
+				dir = info.Directory
+			}
+			return map[string]any{
+				"directory": dir,
+				"logs":      splitLogLines(out.String()),
+			}, nil
+		})
+	}
 }
 
 func registerConsoleHandlers(srv *pluginsdk.Server, d driver.Driver) {

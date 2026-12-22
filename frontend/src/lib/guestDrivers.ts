@@ -55,9 +55,9 @@ export function hasRestoreImagePicker(driver: DriverSummary, prop: SettingProper
 
 /**
  * Validates and normalizes the `x-filePattern` declared by a trusted built-in
- * driver's create schema against the closed guest-image extension allowlist.
- * Returns undefined for third-party drivers, non-string fields, or any unknown
- * or wildcard pattern.
+ * or official sidecar driver's create schema against the closed guest-image
+ * extension allowlist. Returns undefined for untrusted third-party drivers,
+ * non-string fields, or any unknown or wildcard pattern.
  */
 export function filePickerPattern(driver: DriverSummary, prop: SettingProperty): string | undefined {
   if ((driver.builtin !== true && driver.file_picker_allowed !== true) || prop.type !== 'string') return undefined
@@ -120,4 +120,53 @@ export function mergeDriverPlanOptions(
     }
   }
   return changed ? next : current
+}
+
+/** Parses a completed distro-download task result and maps downloaded paths onto the driver's create schema fields. */
+export function mapDistroDownloadToOptions(
+  rawResult: string | undefined,
+  schemaProps?: Record<string, SettingProperty>,
+): Record<string, string> {
+  if (!rawResult || !schemaProps) return {}
+  let parsed: Record<string, unknown>
+  try {
+    const val = JSON.parse(rawResult)
+    if (!val || typeof val !== 'object' || Array.isArray(val)) return {}
+    parsed = val as Record<string, unknown>
+  } catch {
+    return {}
+  }
+  const out: Record<string, string> = {}
+  const assign = (resultKey: string, candidates: string[]) => {
+    const v = parsed[resultKey]
+    if (typeof v !== 'string' || !v.trim()) return
+    for (const field of candidates) {
+      if (Object.prototype.hasOwnProperty.call(schemaProps, field)) {
+        out[field] = v.trim()
+        return
+      }
+    }
+  }
+  assign('rootfs_path', ['rootfs_path', 'rootfs'])
+  assign('kernel', ['kernel'])
+  assign('initrd', ['initrd'])
+  assign('disk', ['disk', 'disk_path'])
+  return out
+}
+
+/** Finds the latest distro-download task for a given distribution ID. */
+export function findDistroDownloadTask<T extends { kind: string; vm?: string }>(
+  tasks: T[],
+  distroID: string,
+): T | undefined {
+  const id = distroID.trim().toLowerCase()
+  if (!id) return undefined
+  const prefix = `distro:${id}:`
+  for (let i = tasks.length - 1; i >= 0; i--) {
+    const task = tasks[i]
+    if (task.kind === 'distro-download' && (task.vm ?? '').toLowerCase().startsWith(prefix)) {
+      return task
+    }
+  }
+  return undefined
 }

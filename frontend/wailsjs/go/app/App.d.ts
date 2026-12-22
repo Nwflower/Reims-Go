@@ -84,6 +84,8 @@ export function DownloadAppUpdate():Promise<string>;
 
 export function DownloadAutoInstallOCR(arg1:string,arg2:string):Promise<Record<string, any>>;
 
+export function DownloadDistributionAssets(arg1:app.DistroDownloadRequest):Promise<string>;
+
 export function DownloadInstaller(arg1:string):Promise<string>;
 
 export function EjectInstaller(arg1:string,arg2:string):Promise<void>;

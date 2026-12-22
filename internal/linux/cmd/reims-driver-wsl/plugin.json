@@ -29,7 +29,7 @@
           "en-US": "WSL (Linux Subsystem)"
         },
         "runtimeKind": "external",
-        "capabilities": ["hosted", "console", "create_plan"],
+        "capabilities": ["hosted", "console", "create_plan", "snapshot", "cow_clone"],
         "vmRoots": ["vms/wsl"],
         "createSchema": {
           "title": {
@@ -37,7 +37,7 @@
             "en-US": "Import WSL Distribution"
           },
           "x-scope": "vm",
-          "x-order": ["rootfs_path", "distro", "wsl_version"],
+          "x-order": ["rootfs_path", "distro", "wsl_version", "default_user"],
           "properties": {
             "rootfs_path": {
               "type": "string",
@@ -67,6 +67,46 @@
               "default": 2,
               "minimum": 1,
               "maximum": 2,
+              "x-scope": "vm"
+            },
+            "default_user": {
+              "type": "string",
+              "title": {
+                "zh-CN": "默认用户（可选）",
+                "en-US": "Default User (Optional)"
+              },
+              "description": {
+                "zh-CN": "首次导入后自动创建该 Linux 用户并设为默认登录用户",
+                "en-US": "Create this Linux user and configure it as the default login user after import"
+              },
+              "x-scope": "vm"
+            }
+          }
+        },
+        "settingsSchema": {
+          "title": {
+            "zh-CN": "WSL 实例设置",
+            "en-US": "WSL Instance Settings"
+          },
+          "x-scope": "vm",
+          "x-order": ["distro", "default_user"],
+          "properties": {
+            "distro": {
+              "type": "string",
+              "title": {
+                "zh-CN": "Linux 发行版",
+                "en-US": "Linux Distribution"
+              },
+              "x-effect": "immediate",
+              "x-scope": "vm"
+            },
+            "default_user": {
+              "type": "string",
+              "title": {
+                "zh-CN": "默认用户",
+                "en-US": "Default User"
+              },
+              "x-effect": "next_start",
               "x-scope": "vm"
             }
           }

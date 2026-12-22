@@ -1,7 +1,0 @@
-{
-  "group": "fixes",
-  "order": 0,
-  "authors": ["reiasu2"],
-  "zh": "修复 Windows 上多个任务同时预取 OpenCore、OcBinaryData 或 OVMF 时，写入缓存偶尔提示“拒绝访问”的问题。",
-  "en": "Fix intermittent “Access is denied” errors on Windows when multiple tasks cache the same OpenCore, OcBinaryData or OVMF download."
-}

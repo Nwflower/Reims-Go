@@ -1,9 +1,0 @@
-{
-  "group": "fixes",
-  "order": 0,
-  "authors": [
-    "NeXTELCAS"
-  ],
-  "zh": "修复 Windows 剪贴板文本超过大小上限时被静默截断并缓存同步的问题，现在统一按超限拒绝并与图片和文件剪贴板保持一致。",
-  "en": "Reject oversized Windows clipboard text instead of silently truncating and caching partial content, matching the size limit behavior used for images and files."
-}

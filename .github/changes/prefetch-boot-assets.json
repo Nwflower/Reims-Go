@@ -1,9 +1,0 @@
-{
-  "group": "fixes",
-  "order": 0,
-  "authors": [
-    "yxc0915"
-  ],
-  "zh": "修复新版运行时创建或更新 macOS 虚拟机时跳过 OpenCore 与 OVMF 预取的问题，统一通过宿主网络配置（系统根证书、系统代理与 GitHub 镜像加速）预取并校验固定启动资源，避免因本地 HTTPS 代理证书触发 UnknownIssuer 失败。",
-  "en": "Fix skipped boot-asset prefetch on newer runtimes when creating or updating macOS VMs, prefetching OpenCore, OcBinaryData, and OVMF through the host network stack (system root certificates, OS proxy, and GitHub mirror) to avoid UnknownIssuer TLS failures."
-}

@@ -1,7 +1,0 @@
-{
-  "group": "fixes",
-  "order": 0,
-  "authors": ["NeXTELCAS"],
-  "zh": "通过 QMP 控制 macOS 时，多格滚轮输入会逐格发送，避免一次滚动只移动几个像素。取消操作会停止后续输入。",
-  "en": "Multi-step QMP scrolling now spaces wheel events so macOS can apply scroll acceleration. Canceling stops the remaining steps."
-}

@@ -1,7 +1,0 @@
-{
-  "group": "fixes",
-  "order": 0,
-  "authors": ["NeXTELCAS"],
-  "zh": "在 Windows on ARM 上运行 x64 客户端时，体检页和 doctor 会说明宿主架构限制，不再建议启用 WHPX 或重启。",
-  "en": "The x64 client now identifies Windows on ARM in host checks and doctor without prompting users to enable WHPX or reboot."
-}

@@ -1,7 +1,0 @@
-{
-  "authors": ["NeXTELCAS"],
-  "en": "VM settings can add NAT adapters, create or attach virtual NVMe data disks, and redirect USB devices with a compatible runtime.",
-  "group": "new",
-  "order": 10,
-  "zh": "虚拟机设置可添加 NAT 网卡、新建或挂载 NVMe 虚拟数据盘，并在兼容运行时下重定向 USB 设备。"
-}

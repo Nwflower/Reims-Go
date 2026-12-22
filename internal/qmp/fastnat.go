@@ -6,7 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
+
+const (
+	fastNATDetachMaxWait = 3 * time.Second
+)
+
+var fastNATDetachRetryInterval = 50 * time.Millisecond
 
 // FastNATIDPrefix identifies hot-plugged fastnat QMP netdevs/devices so
 // suspend guards and cleanup can recognize them reliably.
@@ -66,7 +73,10 @@ func AttachFastNAT(ctx context.Context, q Executor, spec FastNATSpec) error {
 }
 
 // DetachFastNAT removes a previously hot-plugged fastnat NIC and its netdev.
-// "not found" responses are ignored so cleanup is idempotent.
+// "not found" responses are ignored so cleanup is idempotent. Because PCI
+// `device_del` completes asynchronously after guest ACPI/PCIe ACK, `netdev_del`
+// retries on "in use" errors with bounded backoff until the device releases it
+// or ctx expires.
 func DetachFastNAT(ctx context.Context, q Executor, netdevID, deviceID string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -78,11 +88,49 @@ func DetachFastNAT(ctx context.Context, q Executor, netdevID, deviceID string) e
 		}
 	}
 	if strings.TrimSpace(netdevID) != "" {
-		if err := q.Execute("netdev_del", map[string]any{"id": netdevID}); err != nil && !isNotFoundError(err) {
+		if err := deleteNetdevWithRetry(ctx, q, netdevID); err != nil {
 			errs = append(errs, fmt.Errorf("qmp: netdev_del %s: %w", netdevID, err))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func deleteNetdevWithRetry(ctx context.Context, q Executor, netdevID string) error {
+	deadline := time.Now().Add(fastNATDetachMaxWait)
+	delay := fastNATDetachRetryInterval
+	if delay <= 0 {
+		delay = time.Millisecond
+	}
+	for {
+		err := q.Execute("netdev_del", map[string]any{"id": netdevID})
+		if err == nil || isNotFoundError(err) {
+			return nil
+		}
+		if !isInUseError(err) || time.Now().After(deadline) {
+			return err
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return errors.Join(err, ctx.Err())
+		case <-timer.C:
+		}
+		if delay < 250*time.Millisecond {
+			delay *= 2
+			if delay > 250*time.Millisecond {
+				delay = 250 * time.Millisecond
+			}
+		}
+	}
+}
+
+func isInUseError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "in use") || strings.Contains(msg, "busy")
 }
 
 // HasHotpluggedFastNAT reports whether QEMU currently has any hot-plugged

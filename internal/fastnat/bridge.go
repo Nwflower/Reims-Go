@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -28,9 +29,10 @@ type Bridge struct {
 	done   chan struct{}
 	wg     sync.WaitGroup
 
-	mu         sync.Mutex
-	activeConn net.Conn
-	closed     bool
+	mu            sync.Mutex
+	activeConn    net.Conn
+	closed        bool
+	hasActiveConn atomic.Bool
 
 	outboundCh chan []byte
 }
@@ -140,10 +142,25 @@ func (b *Bridge) pumpStackOutbound() {
 }
 
 func (b *Bridge) enqueueOutbound(frame []byte) {
+	if !b.hasActiveConn.Load() {
+		b.nat.droppedOutbound.Add(1)
+		return
+	}
 	select {
 	case b.outboundCh <- frame:
 	default:
 		b.nat.droppedOutbound.Add(1)
+	}
+}
+
+func (b *Bridge) drainOutbound() {
+	for {
+		select {
+		case <-b.outboundCh:
+			b.nat.droppedOutbound.Add(1)
+		default:
+			return
+		}
 	}
 }
 
@@ -172,6 +189,9 @@ func (b *Bridge) serveConn(conn net.Conn) {
 		_ = prev.Close()
 	}
 
+	b.drainOutbound()
+	b.hasActiveConn.Store(true)
+
 	connCtx, connCancel := context.WithCancel(b.ctx)
 	var connWG sync.WaitGroup
 	connWG.Add(1)
@@ -181,9 +201,11 @@ func (b *Bridge) serveConn(conn net.Conn) {
 	}()
 
 	b.readLoop(conn)
+	b.hasActiveConn.Store(false)
 	connCancel()
 	_ = conn.Close()
 	connWG.Wait()
+	b.drainOutbound()
 
 	b.mu.Lock()
 	if b.activeConn == conn {

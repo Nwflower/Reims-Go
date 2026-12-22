@@ -413,3 +413,36 @@ func TestSafeSocketPath(t *testing.T) {
 		t.Fatal("expected second Bridge on active socket to fail")
 	}
 }
+
+func TestBridgeOutboundDrain(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	sock := filepath.Join(t.TempDir(), "s.sock")
+	b, err := New(ctx, Config{SocketPath: sock})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer b.Close()
+
+	// While no QEMU client is connected, outbound frames must be dropped rather
+	// than queued for a future reconnecting client.
+	b.enqueueOutbound([]byte("stale-1"))
+	b.enqueueOutbound([]byte("stale-2"))
+	if got := len(b.outboundCh); got != 0 {
+		t.Fatalf("outboundCh len = %d while disconnected, want 0", got)
+	}
+	if got := b.Stats().DroppedOutbound; got != 2 {
+		t.Fatalf("DroppedOutbound = %d, want 2", got)
+	}
+
+	// Any frame that raced into outboundCh before disconnect must be drained.
+	b.outboundCh <- []byte("raced-frame")
+	b.drainOutbound()
+	if got := len(b.outboundCh); got != 0 {
+		t.Fatalf("outboundCh len = %d after drainOutbound, want 0", got)
+	}
+	if got := b.Stats().DroppedOutbound; got != 3 {
+		t.Fatalf("DroppedOutbound = %d, want 3", got)
+	}
+}

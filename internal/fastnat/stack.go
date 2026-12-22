@@ -192,8 +192,10 @@ func (n *natStack) injectGuestFrame(frame []byte) []byte {
 	if isNonGatewayARPRequest(frame, n.gwIP4) {
 		return nil
 	}
+	copied := make([]byte, len(frame))
+	copy(copied, frame)
 	pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{
-		Payload: buffer.MakeWithData(frame),
+		Payload: buffer.MakeWithData(copied),
 	})
 	n.ch.InjectInbound(0, pkt)
 	pkt.DecRef()

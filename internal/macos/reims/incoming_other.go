@@ -17,7 +17,7 @@ func (c *Client) recoverForInspection(string) {}
 func restoreLegacyConfig(string) error { return nil }
 
 func ControlSockets(dir, name, tmp string) []string {
-	return []string{qmp.SocketPathForVM(dir, name, tmp), qmp.SocketPath(dir)}
+	return qmp.ControlSockets(dir, name, tmp)
 }
 
 func (c *Client) SnapshotEndpoint(VMDetail, uint32) (qmp.VMEndpoint, error) {

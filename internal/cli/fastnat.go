@@ -22,8 +22,6 @@ import (
 const (
 	defaultFastNATNetdevID = qmp.FastNATIDPrefix + "net0"
 	defaultFastNATDeviceID = qmp.FastNATIDPrefix + "dev0"
-	staticFastNATNetdevID  = "fastnat_net0"
-	staticFastNATDeviceID  = "fastnat_dev0"
 	defaultFastNATGuestMAC = "52:54:00:5a:88:02"
 )
 
@@ -78,7 +76,7 @@ func cmdVMFastNAT(ctx context.Context, cfg *config.Config, args []string) (retEr
 		retErr = errors.Join(retErr, bridge.Close())
 	}()
 
-	qemuArgs, err := fastnat.QEMUArgs(staticFastNATNetdevID, staticFastNATDeviceID, *mac, bridge.SocketPath())
+	qemuArgs, err := fastnat.QEMUArgs(defaultFastNATNetdevID, defaultFastNATDeviceID, *mac, bridge.SocketPath())
 	if err != nil {
 		return err
 	}
@@ -141,14 +139,8 @@ func resolveFastNATQMPSocket(ctx context.Context, cfg *config.Config, driverID, 
 	if vmDir == "" {
 		vmDir = filepath.Join(cfg.DataRoot, "reims-ctl", "vms", vm.Name)
 	}
-	candidates := []string{qmp.SocketPath(vmDir)}
-	// Also probe the hashed fallback path used when vmDir exceeds Windows's AF_UNIX limit.
-	h := fnv.New64a()
-	_, _ = h.Write([]byte(strings.ToLower(filepath.Clean(vmDir))))
-	candidates = append(candidates, filepath.Join(os.TempDir(), "reims-ctl", fmt.Sprintf("%016x.qmp", h.Sum64())))
-
-	for _, cand := range candidates {
-		if _, err := os.Stat(cand); err == nil {
+	for _, cand := range qmp.ControlSockets(vmDir, vm.Name, os.TempDir()) {
+		if _, err := os.Lstat(cand); err == nil {
 			return cand, nil
 		}
 	}
@@ -165,7 +157,9 @@ func attachFastNATQMP(ctx context.Context, qmpSock string, spec qmp.FastNATSpec)
 	defer q.Close()
 
 	// Clean any stale fastnat device left over from an abnormal previous exit.
-	_ = qmp.DetachFastNAT(dialCtx, q, spec.NetdevID, spec.DeviceID)
+	if err := qmp.DetachFastNAT(dialCtx, q, spec.NetdevID, spec.DeviceID); err != nil {
+		fmt.Fprintf(os.Stderr, "fastnat: warning: stale QMP cleanup failed: %v\n", err)
+	}
 	return qmp.AttachFastNAT(dialCtx, q, spec)
 }
 

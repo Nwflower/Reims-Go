@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -100,7 +101,7 @@ func TestUVCDescriptorsAndProbeCommit(t *testing.T) {
 	}
 }
 
-func TestFrameSlicerAndEnsureDHT(t *testing.T) {
+func TestFrameSlicer(t *testing.T) {
 	slicer := NewFrameSlicer(100)
 	frame := bytes.Repeat([]byte{0xAA}, 210)
 	slicer.BeginFrameBytes(frame)
@@ -133,18 +134,6 @@ func TestFrameSlicerAndEnsureDHT(t *testing.T) {
 	pkt2, eof2 := slicer.NextPacketMax(100)
 	if !eof2 || (pkt2[1]&1) == fid0 {
 		t.Fatalf("expected FID toggle and EOF: fid0=%d hdr=0x%02x eof=%v", fid0, pkt2[1], eof2)
-	}
-
-	// Ensure DHT is injected when missing.
-	noDHT := []byte{0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x02, 0xFF, 0xD9}
-	withDHT := ensureJPEGDHT(noDHT)
-	if !bytes.Contains(withDHT, []byte{0xFF, 0xC4}) {
-		t.Fatal("expected DHT marker to be injected")
-	}
-	// Already has DHT -> unchanged length.
-	already := ensureJPEGDHT(withDHT)
-	if len(already) != len(withDHT) {
-		t.Fatalf("ensureJPEGDHT duplicated DHT: %d vs %d", len(already), len(withDHT))
 	}
 }
 
@@ -629,3 +618,65 @@ func TestManagerStopLocalInvalidatesStaleAttachGeneration(t *testing.T) {
 		t.Fatalf("stale AttachIfGeneration should not leave bridge attached: %+v", st)
 	}
 }
+
+func TestBulkOpenFailureBackoff(t *testing.T) {
+	server, client := net.Pipe()
+	defer client.Close()
+
+	realJPG := tinyTestJPEG(t)
+	src := &mockFrameSource{frame: realJPG, openErr: errors.New("camera access denied")}
+	var openCalls atomic.Int32
+	sess := NewRedirSession(server, &countingErrorSource{inner: src, calls: &openCalls}, nil, nil)
+	sess.openRetryDelays = []time.Duration{40 * time.Millisecond, 80 * time.Millisecond, 120 * time.Millisecond}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- sess.Run(ctx) }()
+
+	performTestHandshake(t, client)
+
+	for i := uint64(1); i <= 3; i++ {
+		sendBulkIn(t, client, i, 16384)
+		pktType, id, payload := readTestPacket(t, client, true)
+		if pktType != pktBulkPacket || id != i || payload[1] != statusStall {
+			t.Fatalf("expected statusStall for id=%d, got type=%d id=%d status=%d", i, pktType, id, payload[1])
+		}
+	}
+	if got := openCalls.Load(); got != 1 {
+		t.Fatalf("expected 1 Open call during backoff window, got %d", got)
+	}
+
+	time.Sleep(55 * time.Millisecond)
+	src.mu.Lock()
+	src.openErr = nil
+	src.mu.Unlock()
+
+	sendBulkIn(t, client, 4, 16384)
+	pktType, id, payload := readTestPacket(t, client, true)
+	if pktType != pktBulkPacket || id != 4 || payload[1] != statusSuccess {
+		t.Fatalf("expected recovery after backoff, got type=%d id=%d status=%d", pktType, id, payload[1])
+	}
+	if got := openCalls.Load(); got != 2 {
+		t.Fatalf("expected 2 Open calls after backoff elapsed, got %d", got)
+	}
+
+	cancel()
+	<-done
+}
+
+type countingErrorSource struct {
+	inner FrameSource
+	calls *atomic.Int32
+}
+
+func (c *countingErrorSource) Open(ctx context.Context, frameIdx uint8) error {
+	c.calls.Add(1)
+	return c.inner.Open(ctx, frameIdx)
+}
+
+func (c *countingErrorSource) WaitNextFrame(ctx context.Context, lastSeq uint64, frameIdx uint8) (uint64, []byte) {
+	return c.inner.WaitNextFrame(ctx, lastSeq, frameIdx)
+}
+
+func (c *countingErrorSource) Close() { c.inner.Close() }

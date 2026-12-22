@@ -83,6 +83,10 @@ func (m *Manager) Generation(vmKey string) uint64 {
 	return m.vmGen[vmKey]
 }
 
+// MediaFoundationAvailable reports whether native webcam capture dependencies
+// are present on the current host (false on Windows N without Media Feature Pack).
+func MediaFoundationAvailable() bool { return platformSupported() }
+
 // Supported reports whether native webcam capture is available on this OS.
 func (m *Manager) Supported() bool { return platformSupported() }
 

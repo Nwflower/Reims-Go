@@ -89,6 +89,7 @@ type RedirSession struct {
 	logf              func(string, ...any)
 	idleTimeout       time.Duration
 	firstFrameTimeout time.Duration
+	openRetryDelays   []time.Duration
 
 	use64BitIDs     bool
 	hasEPMaxPkt     bool
@@ -123,6 +124,7 @@ func NewRedirSession(conn net.Conn, source FrameSource, stats *SessionStats, log
 		logf:              logf,
 		idleTimeout:       defaultBulkIdleTimeout,
 		firstFrameTimeout: defaultFirstFrameTimeout,
+		openRetryDelays:   []time.Duration{200 * time.Millisecond, 500 * time.Millisecond, time.Second},
 		bulkQueue:         make(chan *pendingBulkReq, 64),
 		bulkByID:          make(map[uint64]*pendingBulkReq),
 		bulkResetCh:       make(chan struct{}, 1),
@@ -493,6 +495,17 @@ func (s *RedirSession) waitForFrame(ctx context.Context, req *pendingBulkReq, la
 	return s.source.WaitNextFrame(waitCtx, lastSeq, frameIdx)
 }
 
+func (s *RedirSession) openBackoff(failCount int) time.Duration {
+	if failCount <= 0 || len(s.openRetryDelays) == 0 {
+		return 0
+	}
+	idx := failCount - 1
+	if idx >= len(s.openRetryDelays) {
+		idx = len(s.openRetryDelays) - 1
+	}
+	return s.openRetryDelays[idx]
+}
+
 func (s *RedirSession) runBulkWorker(ctx context.Context) {
 	restoreThread := promoteCameraThread()
 	defer restoreThread()
@@ -500,6 +513,8 @@ func (s *RedirSession) runBulkWorker(ctx context.Context) {
 	sourceOpen, inFrame := false, false
 	var openedFrameIdx uint8
 	var lastSeq uint64
+	var openFailCount int
+	var nextOpenRetry time.Time
 	lastSlicerGen := s.slicerGen.Load()
 
 	var idleTimer *time.Timer
@@ -559,6 +574,10 @@ func (s *RedirSession) runBulkWorker(ctx context.Context) {
 		}
 		frameIdx := s.uvc.SelectedFrameIndex()
 		if !sourceOpen || openedFrameIdx != frameIdx {
+			if !sourceOpen && openFailCount > 0 && time.Now().Before(nextOpenRetry) {
+				_ = s.finishBulkReq(req, statusStall, nil)
+				continue
+			}
 			wasOpen := sourceOpen
 			if !wasOpen {
 				disableProcessPowerThrottling()
@@ -570,12 +589,16 @@ func (s *RedirSession) runBulkWorker(ctx context.Context) {
 				} else {
 					endHighResTimer()
 				}
+				openFailCount++
+				nextOpenRetry = time.Now().Add(s.openBackoff(openFailCount))
 				if s.logf != nil {
 					s.logf("webcam: open camera failed: %v", err)
 				}
 				_ = s.finishBulkReq(req, statusStall, nil)
 				continue
 			}
+			openFailCount = 0
+			nextOpenRetry = time.Time{}
 			sourceOpen, openedFrameIdx, lastSeq, inFrame = true, frameIdx, 0, false
 			lastSlicerGen = s.slicerGen.Load()
 			s.stats.Streaming.Store(true)

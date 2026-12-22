@@ -4,15 +4,17 @@ package webcam
 
 import (
 	"fmt"
+	"sync"
 	"syscall"
 	"unsafe"
 )
 
 var (
-	modOle32       = syscall.NewLazyDLL("ole32.dll")
-	modMFPlat      = syscall.NewLazyDLL("mfplat.dll")
-	modMF          = syscall.NewLazyDLL("mf.dll")
-	modMFReadWrite = syscall.NewLazyDLL("mfreadwrite.dll")
+	modOle32         = syscall.NewLazyDLL("ole32.dll")
+	modMFPlat        = syscall.NewLazyDLL("mfplat.dll")
+	modMF            = syscall.NewLazyDLL("mf.dll")
+	modMFReadWrite   = syscall.NewLazyDLL("mfreadwrite.dll")
+	modWindowscodecs = syscall.NewLazyDLL("windowscodecs.dll")
 
 	procCoInitializeEx    = modOle32.NewProc("CoInitializeEx")
 	procCoUninitialize    = modOle32.NewProc("CoUninitialize")
@@ -33,14 +35,52 @@ const (
 	mfVersion           = 0x00020070
 	mfStartupNoSocket   = 0x1
 	mfFirstVideoStream  = 0xFFFFFFFC
-	hrRPCChangedMode    = 0x80010106
-	hrNoMoreTypes       = 0xC00D36B9
-	mfStreamFlagTick    = 0x00000100
-	mfStreamFlagEOS     = 0x00000002
+	hrRPCChangedMode           = 0x80010106
+	hrNoMoreTypes              = 0xC00D36B9
+	hrAccessDenied      uint32 = 0x80070005
+	hrDeviceInvalidated uint32 = 0xC00D3EA2
+	mfStreamFlagTick           = 0x00000100
+	mfStreamFlagEOS            = 0x00000002
 
-	camCtrlExposure   int32 = 4
-	camCtrlFlagAuto   int32 = 1
+	camCtrlExposure int32 = 4
+	camCtrlFlagAuto int32 = 1
 )
+
+var (
+	mfAvailOnce sync.Once
+	mfAvailOK   bool
+)
+
+func mediaFoundationAvailable() bool {
+	mfAvailOnce.Do(func() {
+		procs := []*syscall.LazyProc{
+			procCoInitializeEx,
+			procCoUninitialize,
+			procCoCreateInstance,
+			procCoTaskMemFree,
+			procCreateStreamHGlob,
+			procGetHGlobalStream,
+			procMFStartup,
+			procMFShutdown,
+			procMFCreateAttrs,
+			procMFCreateMediaType,
+			procMFEnumDevSources,
+			procMFCreateSrcReader,
+		}
+		for _, p := range procs {
+			if err := p.Find(); err != nil {
+				mfAvailOK = false
+				return
+			}
+		}
+		if err := modWindowscodecs.Load(); err != nil {
+			mfAvailOK = false
+			return
+		}
+		mfAvailOK = true
+	})
+	return mfAvailOK
+}
 
 type guid struct {
 	Data1 uint32
@@ -61,8 +101,9 @@ var (
 	guidVideoMJPG               = guid{0x47504a4d, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
 	guidVideoNV12               = guid{0x3231564e, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
 	guidVideoYUY2               = guid{0x32595559, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
-	guidSRDisableCameraPlugins  = guid{0x9d3365dd, 0x058f, 0x4cfb, [8]byte{0x9f, 0x97, 0xb3, 0x14, 0xcc, 0x99, 0xc8, 0xad}}
-	guidSREnableVideoProcessing = guid{0xfb394f3d, 0xccf1, 0x42ee, [8]byte{0xbb, 0xb3, 0xf9, 0xb8, 0x45, 0xd5, 0x68, 0x1d}}
+	guidSRDisableCameraPlugins          = guid{0x9d3365dd, 0x058f, 0x4cfb, [8]byte{0x9f, 0x97, 0xb3, 0x14, 0xcc, 0x99, 0xc8, 0xad}}
+	guidSREnableVideoProcessing         = guid{0xfb394f3d, 0xccf1, 0x42ee, [8]byte{0xbb, 0xb3, 0xf9, 0xb8, 0x45, 0xd5, 0x68, 0x1d}}
+	guidSREnableAdvancedVideoProcessing = guid{0x0f81da2c, 0xb537, 0x4672, [8]byte{0xa8, 0xb2, 0xa6, 0x81, 0xb1, 0x73, 0x07, 0xa3}}
 	guidMFLowLatency            = guid{0x9c27891a, 0xed7a, 0x40e1, [8]byte{0x88, 0xe8, 0xb2, 0x27, 0x27, 0xa0, 0x24, 0xee}}
 	guidRWEnableHWTransforms    = guid{0xa634a91c, 0x822b, 0x41b9, [8]byte{0xa4, 0x94, 0x4d, 0xe4, 0x64, 0x36, 0x12, 0xb0}}
 	guidMTMajorType             = guid{0x48eba18e, 0xf8c9, 0x4687, [8]byte{0xbf, 0x11, 0x0a, 0x74, 0xc9, 0xf9, 0x6a, 0x8f}}
@@ -96,7 +137,14 @@ func comRelease(obj *comObj) {
 func checkHR(op string, hr uintptr) error {
 	code := uint32(hr)
 	if int32(code) < 0 {
-		return fmt.Errorf("%s failed: HRESULT 0x%08x", op, code)
+		switch code {
+		case hrAccessDenied:
+			return fmt.Errorf("%s failed: camera access denied by Windows privacy settings (HRESULT 0x%08x)", op, code)
+		case hrDeviceInvalidated:
+			return fmt.Errorf("%s failed: camera was disconnected (HRESULT 0x%08x)", op, code)
+		default:
+			return fmt.Errorf("%s failed: HRESULT 0x%08x", op, code)
+		}
 	}
 	return nil
 }
@@ -166,7 +214,7 @@ func initCOMAndMF() (func(), error) {
 	}, nil
 }
 
-func createSourceReaderAttrs(disablePlugins, lowLatency, hwTransforms, videoProcessing bool) (*comObj, error) {
+func createSourceReaderAttrs(disablePlugins, lowLatency, hwTransforms, videoProcessing, advancedVideoProcessing bool) (*comObj, error) {
 	var attrs *comObj
 	hr, _, _ := procMFCreateAttrs.Call(uintptr(unsafe.Pointer(&attrs)), 4)
 	if err := checkHR("MFCreateAttributes", hr); err != nil {
@@ -179,7 +227,8 @@ func createSourceReaderAttrs(disablePlugins, lowLatency, hwTransforms, videoProc
 		{disablePlugins, &guidSRDisableCameraPlugins},
 		{lowLatency, &guidMFLowLatency},
 		{hwTransforms, &guidRWEnableHWTransforms},
-		{videoProcessing, &guidSREnableVideoProcessing},
+		{videoProcessing && !advancedVideoProcessing, &guidSREnableVideoProcessing},
+		{advancedVideoProcessing, &guidSREnableAdvancedVideoProcessing},
 	}
 	for _, f := range flags {
 		if !f.on {

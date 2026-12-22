@@ -5,6 +5,7 @@ package webcam
 import (
 	"context"
 	"errors"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,7 +18,7 @@ const (
 	cameraCloseTimeout         = 3 * time.Second
 )
 
-func platformSupported() bool { return true }
+func platformSupported() bool { return mediaFoundationAvailable() }
 
 func isIRCameraName(name string) bool {
 	low := strings.ToLower(name)
@@ -58,6 +59,9 @@ func enumActivateObjects() ([]*comObj, uintptr, error) {
 }
 
 func listPlatformCameras() ([]CameraDevice, error) {
+	if !platformSupported() {
+		return nil, errors.ErrUnsupported
+	}
 	type result struct {
 		cams []CameraDevice
 		err  error
@@ -98,25 +102,18 @@ func listPlatformCameras() ([]CameraDevice, error) {
 	return r.cams, r.err
 }
 
-func selectCameraIndex(objs []*comObj, deviceID string) int {
-	if deviceID != "" {
-		for i, act := range objs {
-			if strings.EqualFold(mfAttrGetString(act, &guidSymbolicLink), deviceID) {
-				return i
-			}
-		}
-		for i, act := range objs {
-			if strings.EqualFold(mfAttrGetString(act, &guidFriendlyName), deviceID) {
-				return i
-			}
-		}
-	}
+func selectCameraIndex(objs []*comObj, deviceID string) (int, error) {
+	cams := make([]CameraDevice, len(objs))
 	for i, act := range objs {
-		if !isIRCameraName(mfAttrGetString(act, &guidFriendlyName)) {
-			return i
+		name := mfAttrGetString(act, &guidFriendlyName)
+		link := mfAttrGetString(act, &guidSymbolicLink)
+		id := link
+		if id == "" {
+			id = name
 		}
+		cams[i] = CameraDevice{ID: id, Name: name, IsIR: isIRCameraName(name)}
 	}
-	return 0
+	return selectCameraByID(cams, deviceID)
 }
 
 type encJob struct {
@@ -226,14 +223,6 @@ func (s *latestFrameSlot) close() {
 	}
 }
 
-type nativeMode struct {
-	index   uint32
-	fmtName string
-	w, h    int
-	fps     float64
-	score   int
-}
-
 func subtypeName(g guid) string {
 	switch g {
 	case guidVideoMJPG:
@@ -247,9 +236,8 @@ func subtypeName(g guid) string {
 	}
 }
 
-func pickBestNativeMode(reader *comObj, wantW, wantH int) (nativeMode, error) {
-	var best nativeMode
-	best.score = -1
+func enumerateNativeModes(reader *comObj) []nativeVideoMode {
+	var modes []nativeVideoMode
 	for idx := uint32(0); idx < 256; idx++ {
 		var mt *comObj
 		hr := comCall(reader, 5, mfFirstVideoStream, uintptr(idx), uintptr(unsafe.Pointer(&mt)))
@@ -272,42 +260,32 @@ func pickBestNativeMode(reader *comObj, wantW, wantH int) (nativeMode, error) {
 		if den := uint32(frate & 0xFFFFFFFF); den > 0 {
 			fps = float64(uint32(frate>>32)) / float64(den)
 		}
-		if fps < 14.0 || w > 1920 || h > 1080 {
-			continue
-		}
-		score := 0
-		if w == wantW && h == wantH {
-			score += 1000
-		} else if w == 1280 && h == 720 {
-			score += 600
-		} else if w == 640 && h == 480 {
-			score += 400
-		}
-		switch name {
-		case "MJPG":
-			score += 300
-		case "NV12":
-			score += 150
-		case "YUY2":
-			score += 100
-		}
-		if fps >= 29.0 && fps <= 31.0 {
-			score += 100
-		} else if fps >= 24.0 {
-			score += 50
-		}
-		if score > best.score {
-			best = nativeMode{index: idx, fmtName: name, w: w, h: h, fps: fps, score: score}
-		}
+		modes = append(modes, nativeVideoMode{index: idx, fmtName: name, w: w, h: h, fps: fps})
 	}
-	if best.score < 0 {
-		return best, errors.New("no supported MJPG/NV12/YUY2 camera mode found")
-	}
-	return best, nil
+	return modes
 }
 
-func configureReaderRGB32(reader *comObj, mode nativeMode) (int32, error) {
-	stride := int32(mode.w * 4)
+func createConfiguredReader(mediaSource *comObj, advanced bool) (*comObj, error) {
+	readerAttrs, err := createSourceReaderAttrs(true, true, true, !advanced, advanced)
+	if err != nil {
+		return nil, err
+	}
+	defer comRelease(readerAttrs)
+
+	var reader *comObj
+	hr, _, _ := procMFCreateSrcReader.Call(
+		uintptr(unsafe.Pointer(mediaSource)),
+		uintptr(unsafe.Pointer(readerAttrs)),
+		uintptr(unsafe.Pointer(&reader)),
+	)
+	if err := checkHR("MFCreateSourceReaderFromMediaSource", hr); err != nil {
+		return nil, err
+	}
+	return reader, nil
+}
+
+func configureReaderRGB32(reader *comObj, outW, outH int) (int32, error) {
+	stride := int32(outW * 4)
 	var rgbMT *comObj
 	hr, _, _ := procMFCreateMediaType.Call(uintptr(unsafe.Pointer(&rgbMT)))
 	if err := checkHR("MFCreateMediaType", hr); err != nil {
@@ -318,7 +296,7 @@ func configureReaderRGB32(reader *comObj, mode nativeMode) (int32, error) {
 		err = mfAttrSetGUID(rgbMT, &guidMTSubtype, &guidVideoRGB32)
 	}
 	if err == nil {
-		fsize := (uint64(uint32(mode.w)) << 32) | uint64(uint32(mode.h))
+		fsize := (uint64(uint32(outW)) << 32) | uint64(uint32(outH))
 		err = mfAttrSetUINT64(rgbMT, &guidMTFrameSize, fsize)
 	}
 	if err != nil {
@@ -393,6 +371,9 @@ func (c *cameraStream) close() {
 }
 
 func openCameraStream(parent context.Context, deviceID string, wantW, wantH int, logf func(string, ...any)) (*cameraStream, error) {
+	if !platformSupported() {
+		return nil, errors.ErrUnsupported
+	}
 	ctx, cancel := context.WithCancel(parent)
 	done := make(chan struct{})
 	cs := &cameraStream{cancel: cancel, done: done, logf: logf, notify: make(chan struct{}, 1)}
@@ -418,11 +399,14 @@ func openCameraStream(parent context.Context, deviceID string, wantW, wantH int,
 		if rawArr != 0 {
 			defer procCoTaskMemFree.Call(rawArr)
 		}
-		if len(objs) == 0 {
-			ready <- errors.New("no Windows video capture cameras found")
+		chosen, err := selectCameraIndex(objs, deviceID)
+		if err != nil {
+			for _, act := range objs {
+				comRelease(act)
+			}
+			ready <- err
 			return
 		}
-		chosen := selectCameraIndex(objs, deviceID)
 		var chosenAct *comObj
 		for i, act := range objs {
 			if i == chosen {
@@ -445,31 +429,34 @@ func openCameraStream(parent context.Context, deviceID string, wantW, wantH int,
 			comRelease(mediaSource)
 		}()
 
-		readerAttrs, err := createSourceReaderAttrs(true, true, true, true)
+		reader, err := createConfiguredReader(mediaSource, false)
 		if err != nil {
 			ready <- err
 			return
 		}
-		defer comRelease(readerAttrs)
-
-		var reader *comObj
-		hr, _, _ = procMFCreateSrcReader.Call(
-			uintptr(unsafe.Pointer(mediaSource)),
-			uintptr(unsafe.Pointer(readerAttrs)),
-			uintptr(unsafe.Pointer(&reader)),
-		)
-		if err := checkHR("MFCreateSourceReaderFromMediaSource", hr); err != nil {
-			ready <- err
-			return
-		}
-		defer comRelease(reader)
+		defer func() {
+			if reader != nil {
+				comRelease(reader)
+			}
+		}()
 		ensureAutoExposureOnStart(mediaSource, logf)
 
-		mode, err := pickBestNativeMode(reader, wantW, wantH)
-		if err != nil {
-			ready <- err
+		mode, ok := selectBestNativeMode(enumerateNativeModes(reader), wantW, wantH)
+		if !ok {
+			ready <- errors.New("no supported MJPG/NV12/YUY2 camera mode found")
 			return
 		}
+		needsResize := mode.w != wantW || mode.h != wantH
+		if needsResize {
+			comRelease(reader)
+			reader = nil
+			reader, err = createConfiguredReader(mediaSource, true)
+			if err != nil {
+				ready <- err
+				return
+			}
+		}
+
 		var mt *comObj
 		hr = comCall(reader, 5, mfFirstVideoStream, uintptr(mode.index), uintptr(unsafe.Pointer(&mt)))
 		if err := checkHR("GetNativeMediaType", hr); err != nil {
@@ -483,14 +470,10 @@ func openCameraStream(parent context.Context, deviceID string, wantW, wantH int,
 			return
 		}
 
-		useRGB32 := mode.fmtName != "MJPG"
-		stride := int32(mode.w * 4)
-		if useRGB32 {
-			stride, err = configureReaderRGB32(reader, mode)
-			if err != nil {
-				ready <- err
-				return
-			}
+		stride, err := configureReaderRGB32(reader, wantW, wantH)
+		if err != nil {
+			ready <- err
+			return
 		}
 
 		slot := newLatestFrameSlot(3)
@@ -499,7 +482,7 @@ func openCameraStream(parent context.Context, deviceID string, wantW, wantH int,
 		encWG.Add(1)
 		go func() {
 			defer encWG.Done()
-			cs.runEncoderLoop(ctx, slot, mode, stride, useRGB32, encReady, logf)
+			cs.runEncoderLoop(ctx, slot, wantW, wantH, stride, encReady, logf)
 		}()
 		defer func() {
 			slot.close()
@@ -510,28 +493,27 @@ func openCameraStream(parent context.Context, deviceID string, wantW, wantH int,
 			return
 		}
 		if logf != nil {
-			logf("webcam: opened %q %dx%d %.1ffps %s (stride=%d)", camName, mode.w, mode.h, mode.fps, mode.fmtName, stride)
+			logf("webcam: opened %q native=%dx%d@%.1ffps/%s out=%dx%d/RGB32 (resize=%v stride=%d)",
+				camName, mode.w, mode.h, mode.fps, mode.fmtName, wantW, wantH, needsResize, stride)
 		}
 		ready <- nil
-		var stopMu sync.Mutex
-		loopDone := false
+		interruptDone := make(chan struct{})
 		stopInterrupt := context.AfterFunc(ctx, func() {
-			stopMu.Lock()
-			defer stopMu.Unlock()
-			if loopDone {
-				return
-			}
+			defer close(interruptDone)
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
 			hr, _, _ := procCoInitializeEx.Call(0, coinitMultithreaded)
 			if int32(uint32(hr)) >= 0 {
 				defer procCoUninitialize.Call()
 			}
 			_ = comCall(mediaSource, 12)
 		})
+		defer func() {
+			if !stopInterrupt() {
+				<-interruptDone
+			}
+		}()
 		cs.runReadLoop(ctx, reader, slot)
-		stopMu.Lock()
-		loopDone = true
-		stopMu.Unlock()
-		stopInterrupt()
 		if logf != nil {
 			logf("webcam: closed %q (LED off)", camName)
 		}
@@ -545,28 +527,24 @@ func openCameraStream(parent context.Context, deviceID string, wantW, wantH int,
 	return cs, nil
 }
 
-func (c *cameraStream) runEncoderLoop(ctx context.Context, slot *latestFrameSlot, mode nativeMode, stride int32, useRGB32 bool, ready chan<- error, logf func(string, ...any)) {
-	var wic *WICJPEGEncoder
-	if useRGB32 {
-		restore := promoteCameraThread()
-		defer restore()
-		hr, _, _ := procCoInitializeEx.Call(0, coinitMultithreaded)
-		comInit := int32(uint32(hr)) >= 0
-		if !comInit && uint32(hr) != hrRPCChangedMode {
-			ready <- checkHR("CoInitializeEx(WIC)", hr)
-			return
-		}
-		if comInit {
-			defer procCoUninitialize.Call()
-		}
-		var err error
-		wic, err = NewWICJPEGEncoder(defaultJPEGQuality)
-		if err != nil {
-			ready <- err
-			return
-		}
-		defer wic.Close()
+func (c *cameraStream) runEncoderLoop(ctx context.Context, slot *latestFrameSlot, outW, outH int, stride int32, ready chan<- error, logf func(string, ...any)) {
+	restore := promoteCameraThread()
+	defer restore()
+	hr, _, _ := procCoInitializeEx.Call(0, coinitMultithreaded)
+	comInit := int32(uint32(hr)) >= 0
+	if !comInit && uint32(hr) != hrRPCChangedMode {
+		ready <- checkHR("CoInitializeEx(WIC)", hr)
+		return
 	}
+	if comInit {
+		defer procCoUninitialize.Call()
+	}
+	wic, err := NewWICJPEGEncoder(defaultJPEGQuality)
+	if err != nil {
+		ready <- err
+		return
+	}
+	defer wic.Close()
 	ready <- nil
 
 	for {
@@ -574,15 +552,9 @@ func (c *cameraStream) runEncoderLoop(ctx context.Context, slot *latestFrameSlot
 		if !ok {
 			return
 		}
-		var jpg []byte
-		if useRGB32 {
-			var err error
-			jpg, err = wic.EncodeBGR32(job.frame, mode.w, mode.h, stride)
-			if err != nil && logf != nil && ctx.Err() == nil {
-				logf("webcam: wic encode error: %v", err)
-			}
-		} else {
-			jpg = ensureJPEGDHT(job.frame)
+		jpg, err := wic.EncodeBGR32(job.frame, outW, outH, stride)
+		if err != nil && logf != nil && ctx.Err() == nil {
+			logf("webcam: wic encode error: %v", err)
 		}
 		slot.releaseBuffer(job.frame)
 		if len(jpg) > 4 {
@@ -613,6 +585,9 @@ func (c *cameraStream) runReadLoop(ctx context.Context, reader *comObj, slot *la
 			uintptr(unsafe.Pointer(&timestamp)),
 			uintptr(unsafe.Pointer(&sample)))
 		if int32(uint32(hr)) < 0 || (flags&mfStreamFlagEOS) != 0 {
+			if int32(uint32(hr)) < 0 && ctx.Err() == nil && c.logf != nil {
+				c.logf("webcam: %v", checkHR("IMFSourceReader::ReadSample", hr))
+			}
 			if sample != nil {
 				comRelease(sample)
 			}

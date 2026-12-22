@@ -5,6 +5,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/secretstore"
 	"github.com/Nwflower/reims-go/internal/selfupdate"
+	"github.com/Nwflower/reims-go/internal/webcam"
 )
 
 const (
@@ -50,6 +51,7 @@ func Platform() Capabilities {
 		if selfupdate.Supported() == nil {
 			c.Update = "automatic"
 		}
+		c.Webcam = webcam.MediaFoundationAvailable()
 	}
 	return c
 }

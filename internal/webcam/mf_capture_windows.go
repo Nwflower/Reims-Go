@@ -446,14 +446,19 @@ func openCameraStream(parent context.Context, deviceID string, wantW, wantH int,
 			ready <- errors.New("no supported MJPG/NV12/YUY2 camera mode found")
 			return
 		}
+		outW, outH := wantW, wantH
 		needsResize := mode.w != wantW || mode.h != wantH
 		if needsResize {
-			comRelease(reader)
-			reader = nil
-			reader, err = createConfiguredReader(mediaSource, true)
-			if err != nil {
-				ready <- err
-				return
+			advReader, advErr := createConfiguredReader(mediaSource, true)
+			if advErr == nil {
+				comRelease(reader)
+				reader = advReader
+			} else {
+				if logf != nil {
+					logf("webcam: advanced video processing unavailable (%v); falling back to native %dx%d", advErr, mode.w, mode.h)
+				}
+				outW, outH = mode.w, mode.h
+				needsResize = false
 			}
 		}
 
@@ -470,7 +475,7 @@ func openCameraStream(parent context.Context, deviceID string, wantW, wantH int,
 			return
 		}
 
-		stride, err := configureReaderRGB32(reader, wantW, wantH)
+		stride, err := configureReaderRGB32(reader, outW, outH)
 		if err != nil {
 			ready <- err
 			return
@@ -482,7 +487,7 @@ func openCameraStream(parent context.Context, deviceID string, wantW, wantH int,
 		encWG.Add(1)
 		go func() {
 			defer encWG.Done()
-			cs.runEncoderLoop(ctx, slot, wantW, wantH, stride, encReady, logf)
+			cs.runEncoderLoop(ctx, slot, outW, outH, stride, encReady, logf)
 		}()
 		defer func() {
 			slot.close()
@@ -494,7 +499,7 @@ func openCameraStream(parent context.Context, deviceID string, wantW, wantH int,
 		}
 		if logf != nil {
 			logf("webcam: opened %q native=%dx%d@%.1ffps/%s out=%dx%d/RGB32 (resize=%v stride=%d)",
-				camName, mode.w, mode.h, mode.fps, mode.fmtName, wantW, wantH, needsResize, stride)
+				camName, mode.w, mode.h, mode.fps, mode.fmtName, outW, outH, needsResize, stride)
 		}
 		ready <- nil
 		interruptDone := make(chan struct{})

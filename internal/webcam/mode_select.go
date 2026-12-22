@@ -33,6 +33,9 @@ func selectBestNativeMode(modes []nativeVideoMode, wantW, wantH int) (nativeVide
 		}
 
 		score := fmtScore
+		if m.fps >= 14.0 {
+			score += 10000
+		}
 		switch {
 		case m.w == wantW && m.h == wantH:
 			score += 2000

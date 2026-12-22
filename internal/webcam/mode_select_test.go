@@ -70,6 +70,16 @@ func TestSelectBestNativeMode(t *testing.T) {
 			ok: true,
 		},
 		{
+			name: "640x480@30 beats 1280x720@7.5",
+			modes: []nativeVideoMode{
+				{index: 0, fmtName: "YUY2", w: 1280, h: 720, fps: 7.5},
+				{index: 1, fmtName: "YUY2", w: 640, h: 480, fps: 30},
+			},
+			wantW: 1280, wantH: 720,
+			expect: nativeVideoMode{index: 1, fmtName: "YUY2", w: 640, h: 480, fps: 30},
+			ok: true,
+		},
+		{
 			name:  "unsupported formats rejected",
 			modes: []nativeVideoMode{{index: 0, fmtName: "H264", w: 1280, h: 720, fps: 30}},
 			wantW: 1280, wantH: 720,

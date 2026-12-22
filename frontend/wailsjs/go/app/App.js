@@ -314,6 +314,10 @@ export function GetVMUSB(arg1) {
   return window['go']['app']['App']['GetVMUSB'](arg1);
 }
 
+export function GetVMWebcamSettings(arg1, arg2) {
+  return window['go']['app']['App']['GetVMWebcamSettings'](arg1, arg2);
+}
+
 export function InspectPluginArchive(arg1) {
   return window['go']['app']['App']['InspectPluginArchive'](arg1);
 }
@@ -656,6 +660,10 @@ export function SetVMTimezone(arg1, arg2, arg3) {
 
 export function SetVMUSB(arg1, arg2, arg3) {
   return window['go']['app']['App']['SetVMUSB'](arg1, arg2, arg3);
+}
+
+export function SetVMWebcamSettings(arg1, arg2, arg3, arg4) {
+  return window['go']['app']['App']['SetVMWebcamSettings'](arg1, arg2, arg3, arg4);
 }
 
 export function StartAutoInstall(arg1) {

@@ -17,6 +17,7 @@ import (
 	hostsvc "github.com/Nwflower/reims-go/internal/service/host"
 	runtimesvc "github.com/Nwflower/reims-go/internal/service/runtime"
 	"github.com/Nwflower/reims-go/internal/tray"
+	"github.com/Nwflower/reims-go/internal/webcam"
 )
 
 // taskController owns background task tracking and in-process installer
@@ -125,6 +126,8 @@ type displayInputController struct {
 	nativeAspectLocks           map[string]nativeAspectLock
 	aspectLockResolutions       map[string]cachedAspectLockResolution
 	aspectLockProcessCreateTime func(uint32) (int64, bool)
+	webcamMu                    sync.Mutex
+	webcam                      *webcam.Manager
 }
 
 // confirmController owns host confirmation prompts and protected-phase grants

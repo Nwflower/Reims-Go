@@ -17,7 +17,7 @@ import {
 import type {
   ActiveThemePayload, AppState, AutoInstallerProviderView, AutoInstallStartRequest, AutoInstallStatus, CachedInstaller, CreatePlan, CreatePlanRequest, DataRootChoice, DiagnosticsExportResult, DriverSummary,
   LogEntry, MarketBrowseResult, PluginInfo, PluginUIContributions, ProvisionRequest, RemoteRuntime,
-  ScanReport, Task, VMActivityEvent, VMActivityQuery, VMAffinityStatus, VMAffinityUpdate, VMInfo, VMNetworkSettings, VMNetworkPlan,
+  ScanReport, Task, VMActivityEvent, VMActivityQuery, VMAffinityStatus, VMAffinityUpdate, VMInfo, VMNetworkSettings, VMNetworkPlan, VMWebcamSettings,
 } from './types'
 
 type AnyFn = (...args: never[]) => unknown
@@ -163,6 +163,8 @@ export const api = {
   GetVMAffinity: boundGo.GetVMAffinity as (driverID: string, name: string) => Promise<VMAffinityStatus>,
   SetVMAffinity: boundGo.SetVMAffinity as (driverID: string, name: string, req: VMAffinityUpdate) => Promise<VMAffinityStatus>,
   GetVMInfo: boundGo.GetVMInfo as (driverID: string, name: string) => Promise<VMInfo>,
+  GetVMWebcamSettings: boundGo.GetVMWebcamSettings as (driverID: string, name: string) => Promise<VMWebcamSettings>,
+  SetVMWebcamSettings: boundGo.SetVMWebcamSettings as (driverID: string, name: string, enabled: boolean, deviceID: string) => Promise<VMWebcamSettings>,
   ListInstallers: boundGo.ListInstallers as () => Promise<CachedInstaller[] | null>,
   ListRemoteRuntimes: boundGo.ListRemoteRuntimes as () => Promise<RemoteRuntime[] | null>,
   SuggestDataRoots: boundGo.SuggestDataRoots as () => Promise<DataRootChoice[] | null>,

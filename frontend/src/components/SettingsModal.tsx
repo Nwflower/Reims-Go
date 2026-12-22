@@ -54,7 +54,7 @@ const CATS: { id: Cat; label: I18nKey; icon: LucideIcon; hasLiveControls?: boole
   { id: 'compute', label: 'catCompute', icon: Cpu, hasLiveControls: true },
   { id: 'display', label: 'catGraphics', icon: Monitor, hasLiveControls: true },
   { id: 'storage', label: 'catStorageNet', icon: HardDrive, hasLiveControls: true },
-  { id: 'input', label: 'catInputAudio', icon: Keyboard },
+  { id: 'input', label: 'catInputAudio', icon: Keyboard, hasLiveControls: true },
   { id: 'advanced', label: 'catAdvanced', icon: Wrench },
 ]
 
@@ -447,8 +447,8 @@ export const SettingsModal: React.FC<Props> = ({
     ),
     input: (
       <InputAudioSettingsPane
-        locale={locale} host={host} detail={detail} form={form}
-        plugins={plugins} rowProps={rowProps} set={set}
+        locale={locale} driverID={driverID} host={host} detail={detail} form={form}
+        running={running} plugins={plugins} rowProps={rowProps} set={set} onToast={onToast}
       />
     ),
     advanced: (

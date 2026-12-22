@@ -3,6 +3,7 @@ import { I18nKey, t } from '../../i18n'
 import { formatBytes, sshCommand } from '../../lib/format'
 import type { DiskCache, HostReport, Locale, SetOpts, VMDetail, VMStats } from '../../types'
 import { NumberField, Segmented, SetGroup, SetRow, SetValue, Switch } from '../../ui/settings'
+import type { ToastInput } from '../../ui/toast'
 import { VMNetworkSettings } from '../VMNetworkSettings'
 import { hostCapabilities } from '../../lib/hostCapabilities'
 import { DefenderExclusionRow, DiskMaintenanceRows, useDiskMaintenance } from './disk'
@@ -10,6 +11,7 @@ import { DiskCacheRow } from './diskCache'
 import { ExtraDevices } from './ExtraDevices'
 import { useVMPluginSettings, VMPluginGroup } from './plugins'
 import { DriveShareSection, SharedFolderSection, useDriveShares, useSharedFolders } from './sharing'
+import { useVMWebcam, WebcamSettingsSection } from './webcam'
 
 type Field = Exclude<keyof SetOpts, 'name' | 'env'>
 type RowPropsFn = (f: Field) => {
@@ -184,24 +186,39 @@ export const StorageSettingsPane: React.FC<StoragePaneProps> = ({
 
 interface InputAudioPaneProps {
   locale: Locale
+  driverID: string
   host: HostReport
   detail: VMDetail
   form: SetOpts
+  running: boolean
   plugins: ReturnType<typeof useVMPluginSettings>
   rowProps: RowPropsFn
   set: (patch: Partial<SetOpts>) => void
+  onToast: (toast: ToastInput) => void
 }
 
 export const InputAudioSettingsPane: React.FC<InputAudioPaneProps> = ({
   locale,
+  driverID,
   host,
   detail,
   form,
+  running,
   plugins,
   rowProps,
   set,
+  onToast,
 }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
+  const webcam = useVMWebcam({
+    locale,
+    driverID,
+    vm: detail.name,
+    running,
+    host,
+    shown: true,
+    onToast,
+  })
   const hostAudio = host.audio
   const audioOutSummary = hostAudio
     ? hostAudio.output_count > 0
@@ -261,6 +278,7 @@ export const InputAudioSettingsPane: React.FC<InputAudioPaneProps> = ({
           </>
         )}
       </SetGroup>
+      <WebcamSettingsSection locale={locale} running={running} state={webcam} />
     </>
   )
 }

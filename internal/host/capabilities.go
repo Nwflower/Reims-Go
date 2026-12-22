@@ -38,6 +38,7 @@ type Capabilities struct {
 	HostedIPSW          bool   `json:"hosted_ipsw"`
 	Tray                bool   `json:"tray"`
 	FullscreenHotkey    bool   `json:"fullscreen_hotkey"`
+	Webcam              bool   `json:"webcam"`
 }
 
 func Platform() Capabilities {
@@ -68,6 +69,7 @@ func platform(os, arch string) Capabilities {
 		c.CPUAffinity, c.PerformanceCores, c.Defender = true, true, true
 		c.RawDisk, c.Vulkan = true, true
 		c.ProcessorScheduling, c.Tray, c.FullscreenHotkey = true, true, true
+		c.Webcam = true
 	case "darwin":
 		c.NativeMenu, c.Update, c.Credentials = true, "manual", "keychain"
 		if arch == "arm64" {

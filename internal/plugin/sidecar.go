@@ -43,12 +43,13 @@ type SidecarOptions struct {
 }
 
 type sidecarInstance struct {
-	cmd      *exec.Cmd
-	job      *sidecarproc.SidecarJob
-	rpc      *RPCConn
-	stdin    io.WriteCloser
-	exited   chan struct{}
-	inFlight atomic.Int32
+	cmd        *exec.Cmd
+	job        *sidecarproc.SidecarJob
+	rpc        *RPCConn
+	stdin      io.WriteCloser
+	exited     chan struct{}
+	inFlight   atomic.Int32
+	probeFails atomic.Int32
 }
 
 // SidecarSupervisor manages the lifecycle of one per-plugin Sidecar process:
@@ -603,38 +604,55 @@ func (s *SidecarSupervisor) idleWatchLoop(ctx context.Context) {
 			idle := time.Since(s.lastActivity)
 			timeout := s.opts.IdleTimeout
 			_, hasDriverCap := s.capabilities["driver"]
-			if inst != nil && timeout > 0 && idle >= timeout && inst.inFlight.Load() == 0 {
-				if hasDriverCap && s.hasActiveDriverSessions(ctx, inst) {
-					s.lastActivity = time.Now()
-					s.mu.Unlock()
-					continue
-				}
+			shouldCheck := inst != nil && timeout > 0 && idle >= timeout && inst.inFlight.Load() == 0
+			if !shouldCheck {
+				s.mu.Unlock()
+				continue
+			}
+			if !hasDriverCap {
 				s.cur = nil
 				s.mu.Unlock()
 				s.terminateInstance(inst)
-			} else {
-				s.mu.Unlock()
+				continue
 			}
+			s.mu.Unlock()
+
+			// Perform the bounded probe completely outside s.mu, then re-verify
+			// that s.cur is still the exact same instance before clearing or terminating.
+			active := s.hasActiveDriverSessions(ctx, inst)
+
+			s.mu.Lock()
+			if s.cur != inst {
+				s.mu.Unlock()
+				continue
+			}
+			if active || inst.inFlight.Load() > 0 || time.Since(s.lastActivity) < s.opts.IdleTimeout {
+				if active {
+					s.lastActivity = time.Now()
+				}
+				s.mu.Unlock()
+				continue
+			}
+			s.cur = nil
+			s.mu.Unlock()
+			s.terminateInstance(inst)
 		}
 	}
 }
+
+const maxIdleProbeFailures = 3
 
 func (s *SidecarSupervisor) hasActiveDriverSessions(ctx context.Context, inst *sidecarInstance) bool {
 	if inst == nil || inst.rpc == nil {
 		return false
 	}
-	// Release s.mu before performing the bounded RPC check to avoid holding the lock across I/O.
-	s.mu.Unlock()
-	defer s.mu.Lock()
-
 	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	var resp struct {
 		Active bool `json:"active"`
 	}
 	if err := inst.rpc.Call(probeCtx, "driver/hasActiveSessions", nil, &resp); err != nil {
-		// Fail open only when the sidecar explicitly does not implement the probe;
-		// on transport/timeout errors keep the sidecar alive if it is still running.
+		// Explicit MethodNotFound means the sidecar does not opt into active-session keepalive.
 		if strings.Contains(err.Error(), "-32601") || strings.Contains(strings.ToLower(err.Error()), "method not found") {
 			return false
 		}
@@ -642,9 +660,14 @@ func (s *SidecarSupervisor) hasActiveDriverSessions(ctx context.Context, inst *s
 		case <-inst.exited:
 			return false
 		default:
-			return true
 		}
+		// Bound consecutive probe failures so an unresponsive/hung sidecar is still reclaimed.
+		if inst.probeFails.Add(1) >= maxIdleProbeFailures {
+			return false
+		}
+		return true
 	}
+	inst.probeFails.Store(0)
 	return resp.Active
 }
 

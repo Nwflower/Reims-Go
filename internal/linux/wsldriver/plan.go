@@ -19,13 +19,11 @@ import (
 // consuming the host WSL facility status (D6) without mutating WSL.
 func (d *Driver) CreatePlan(_ context.Context, in driver.CreatePlanInput) (driver.CreatePlanSpec, error) {
 	sourceMode := strings.ToLower(strings.TrimSpace(in.SourceMode))
-	if sourceMode == "" {
-		sourceMode = "rootfs"
-	}
 	switch sourceMode {
-	case "rootfs", "catalog":
+	case "", "wsl-rootfs", "rootfs", "catalog":
+		sourceMode = "wsl-rootfs"
 	default:
-		return driver.CreatePlanSpec{}, fmt.Errorf("unsupported WSL source mode %q (expected rootfs or catalog)", in.SourceMode)
+		return driver.CreatePlanSpec{}, fmt.Errorf("unsupported WSL source mode %q (expected wsl-rootfs)", in.SourceMode)
 	}
 
 	hostReady := false
@@ -103,12 +101,11 @@ func (d *Driver) requireManagedTarget(ctx context.Context, name string) (vmRecor
 			break
 		}
 	}
-	if liveEntry != nil && liveEntry.Default {
-		return vmRecord{}, "", nil, fmt.Errorf("%w: refusing operation on default host WSL distribution %q", ErrUnmanagedDistro, liveEntry.Name)
-	}
-
 	rec, vmDir, found := d.findManagedRecord(target)
 	if !found {
+		if liveEntry != nil && liveEntry.Default {
+			return vmRecord{}, "", nil, fmt.Errorf("%w: refusing operation on default host WSL distribution %q", ErrUnmanagedDistro, liveEntry.Name)
+		}
 		return vmRecord{}, "", nil, fmt.Errorf("%w: refusing operation on host WSL distribution %q (no valid owner marker under %s)", ErrUnmanagedDistro, target, VMRoot)
 	}
 	if !strings.EqualFold(rec.Name, target) || rec.DriverID != d.ID() {
@@ -129,6 +126,9 @@ func (d *Driver) requireManagedTarget(ctx context.Context, name string) (vmRecor
 		}
 		lx, hasLxss := lxssMap[strings.ToLower(liveEntry.Name)]
 		if !d.verifyManagedOwnership(*liveEntry, rec, lx, hasLxss) {
+			if liveEntry.Default {
+				return vmRecord{}, "", nil, fmt.Errorf("%w: refusing operation on default host WSL distribution %q", ErrUnmanagedDistro, liveEntry.Name)
+			}
 			return vmRecord{}, "", nil, fmt.Errorf("%w: Lxss GUID/BasePath for %q does not match managed directory %q", ErrUnmanagedDistro, liveEntry.Name, vmDir)
 		}
 	}
@@ -136,7 +136,7 @@ func (d *Driver) requireManagedTarget(ctx context.Context, name string) (vmRecor
 }
 
 func (d *Driver) verifyManagedOwnership(e DistroEntry, rec vmRecord, lx LxssEntry, hasLxss bool) bool {
-	if isHardDeniedDistroName(e.Name) || e.Default {
+	if isHardDeniedDistroName(e.Name) {
 		return false
 	}
 	if rec.Name == "" || !strings.EqualFold(e.Name, rec.Name) || rec.DriverID != d.ID() {
@@ -151,6 +151,8 @@ func (d *Driver) verifyManagedOwnership(e DistroEntry, rec vmRecord, lx LxssEntr
 	}
 	// Fail closed: require verified Lxss registry metadata, non-empty matching GUID,
 	// and canonical BasePath matching the managed install directory inside vmsRoot.
+	// Note: WSL automatically marks the first imported distribution on a clean host
+	// as default (*), so strict dual-proof ownership is evaluated before rejecting default.
 	if !hasLxss || strings.TrimSpace(rec.LxssGUID) == "" || strings.TrimSpace(lx.GUID) == "" {
 		return false
 	}

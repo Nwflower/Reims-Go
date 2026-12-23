@@ -489,8 +489,23 @@ func (d *Driver) Create(ctx context.Context, req driver.CreateRequest, stdout, s
 		return formatWSLError("wsl --import", outBytes, errBytes, runErr)
 	}
 
+	rollbackImported := func(cause error) error {
+		_, uErrOut, uErr := d.commander().Run(context.Background(), "--unregister", name)
+		var rmErr error
+		if createdDir {
+			rmErr = os.RemoveAll(installDir)
+		}
+		if uErr != nil {
+			return fmt.Errorf("%w (rollback wsl --unregister %s failed: %v %s)", cause, name, uErr, strings.TrimSpace(decodeWSLOutput(uErrOut)))
+		}
+		if rmErr != nil {
+			return fmt.Errorf("%w (rollback remove %s failed: %v)", cause, installDir, rmErr)
+		}
+		return cause
+	}
+
 	if err := driver.WriteOwnerDriver(installDir, d.ID()); err != nil {
-		return fmt.Errorf("write WSL ownership marker: %w", err)
+		return rollbackImported(fmt.Errorf("write WSL ownership marker: %w", err))
 	}
 
 	lxssGUID := ""
@@ -522,7 +537,7 @@ func (d *Driver) Create(ctx context.Context, req driver.CreateRequest, stdout, s
 		CreatedAt:   time.Now().UTC().Format(time.RFC3339),
 	}
 	if err := driver.WriteVMRecord(installDir, recordFilename, rec); err != nil {
-		return fmt.Errorf("write WSL metadata record: %w", err)
+		return rollbackImported(fmt.Errorf("write WSL metadata record: %w", err))
 	}
 	return nil
 }

@@ -142,14 +142,23 @@ func (d *Driver) Create(ctx context.Context, req driver.CreateRequest, _, _ io.W
 	}
 	fwCode, fwVarsSrc := d.resolveFirmware(req.Options)
 	fwVars := ""
-	if fwVarsSrc != "" && isFile(fwVarsSrc) {
-		dstVars := filepath.Join(vmDir, nvramVarsFilename)
-		if raw, err := os.ReadFile(fwVarsSrc); err == nil {
-			if err := os.WriteFile(dstVars, raw, 0o644); err == nil {
-				fwVars = dstVars
-				createdFiles = append(createdFiles, dstVars)
-			}
+	if fwVarsSrc != "" {
+		if !isFile(fwVarsSrc) {
+			cleanup()
+			return fmt.Errorf("firmware_vars template %q does not exist", fwVarsSrc)
 		}
+		dstVars := filepath.Join(vmDir, nvramVarsFilename)
+		raw, err := os.ReadFile(fwVarsSrc)
+		if err != nil {
+			cleanup()
+			return fmt.Errorf("read firmware_vars template %q: %w", fwVarsSrc, err)
+		}
+		if err := os.WriteFile(dstVars, raw, 0o644); err != nil {
+			cleanup()
+			return fmt.Errorf("write VM firmware_vars %q: %w", dstVars, err)
+		}
+		fwVars = dstVars
+		createdFiles = append(createdFiles, dstVars)
 	}
 
 	dataDiskPath := ""

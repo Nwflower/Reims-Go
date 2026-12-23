@@ -33,6 +33,7 @@ func (a *ADBClient) ResolveExecutable() (string, error) {
 		return p, nil
 	}
 	root := strings.TrimSpace(a.DataRoot)
+	var zipErr error
 	if root != "" {
 		candidates := []string{
 			filepath.Join(root, "tools", "platform-tools", "adb.exe"),
@@ -47,11 +48,13 @@ func (a *ADBClient) ResolveExecutable() (string, error) {
 		if isFile(zipCandidate) {
 			dstRoot := filepath.Join(root, "tools")
 			if err := extractPlatformToolsZip(zipCandidate, dstRoot); err != nil {
-				return "", err
-			}
-			extracted := filepath.Join(dstRoot, "platform-tools", "adb.exe")
-			if isFile(extracted) {
-				return extracted, nil
+				zipErr = err
+			} else {
+				extracted := filepath.Join(dstRoot, "platform-tools", "adb.exe")
+				if isFile(extracted) {
+					return extracted, nil
+				}
+				zipErr = errors.New("extracted platform-tools archive is missing adb.exe")
 			}
 		}
 	}
@@ -66,6 +69,9 @@ func (a *ADBClient) ResolveExecutable() (string, error) {
 	}
 	if found, err := exec.LookPath("adb"); err == nil && found != "" {
 		return found, nil
+	}
+	if zipErr != nil {
+		return "", fmt.Errorf("adb executable not found (platform-tools zip extraction failed: %w)", zipErr)
 	}
 	return "", errors.New("adb executable not found (install official Android platform-tools)")
 }

@@ -396,7 +396,7 @@ func TestCreatePlanReadOnlyAndCapabilityGated(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreatePlan: %v", err)
 	}
-	if !spec.HostReady || spec.RecommendedName != "wsl-debian-2" || spec.SourceMode != "rootfs" || spec.CPUs != 4 || spec.Memory != "4G" {
+	if !spec.HostReady || spec.RecommendedName != "wsl-debian-2" || spec.SourceMode != "wsl-rootfs" || spec.CPUs != 4 || spec.Memory != "4G" {
 		t.Fatalf("unexpected CreatePlanSpec: %+v", spec)
 	}
 	if len(fake.calls) != 0 {
@@ -596,5 +596,41 @@ func TestWSLOwnershipFailClosedAndKeepFilesRejected(t *testing.T) {
 	}
 	if err := drv.Delete(context.Background(), "UserFedora", false, io.Discard, io.Discard); !errors.Is(err, ErrUnmanagedDistro) {
 		t.Fatalf("Delete with spoofed dir name = %v, want ErrUnmanagedDistro", err)
+	}
+
+	// Clean host first-imported managed distro marked default (*) by WSL must still be manageable.
+	cleanRoot := t.TempDir()
+	cleanFake := newFakeWSL()
+	cleanDrv := Options{
+		DriverIDFunc: func() string { return "reims.driver.wsl" },
+		DataRoot:     func() string { return cleanRoot },
+		Commander:    cleanFake,
+		Lxss:         cleanFake,
+		HostArch:     "amd64",
+	}.NewDriver()
+	defer cleanDrv.Close()
+	if err := cleanDrv.Create(context.Background(), driver.CreateRequest{
+		Name:    "first-alpine",
+		Options: map[string]any{"rootfs_path": rootfs, "distro": "alpine"},
+	}, io.Discard, io.Discard); err != nil {
+		t.Fatalf("Create(first-alpine): %v", err)
+	}
+	cleanFake.mu.Lock()
+	cleanFake.distros["first-alpine"].Default = true
+	cleanFake.mu.Unlock()
+	if _, err := cleanDrv.Start(context.Background(), driver.StartRequest{Ref: driver.NewVMRef(cleanDrv.ID(), "first-alpine")}); err != nil {
+		t.Fatalf("Start managed default distro: %v", err)
+	}
+	if err := cleanDrv.Stop(context.Background(), "first-alpine", true, io.Discard, io.Discard); err != nil {
+		t.Fatalf("Stop managed default distro: %v", err)
+	}
+	if err := cleanDrv.Delete(context.Background(), "first-alpine", false, io.Discard, io.Discard); err != nil {
+		t.Fatalf("Delete managed default distro: %v", err)
+	}
+
+	// CreatePlan must accept canonical "wsl-rootfs" and echo it consistently.
+	plan, err := cleanDrv.CreatePlan(context.Background(), driver.CreatePlanInput{SourceMode: "wsl-rootfs", Distro: "alpine"})
+	if err != nil || plan.SourceMode != "wsl-rootfs" {
+		t.Fatalf("CreatePlan(wsl-rootfs) = (%+v, %v)", plan, err)
 	}
 }

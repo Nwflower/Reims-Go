@@ -466,8 +466,8 @@ func (r *AndroidPayloadReader) ExtractPartition(ctx context.Context, name, destP
 				break
 			}
 			if trailing := extentBytes - writeBytes; trailing > 0 {
-				if _, err := io.CopyN(io.Discard, srcReader, int64(trailing)); err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-					writeErr = err
+				if _, err := io.CopyN(io.Discard, srcReader, int64(trailing)); err != nil {
+					writeErr = fmt.Errorf("truncated trailing extent data: %w", err)
 					break
 				}
 			}
@@ -594,12 +594,7 @@ func copyToOffset(ctx context.Context, f *os.File, off int64, src io.Reader, len
 		n, err := io.ReadFull(src, buf[:want])
 		if err != nil {
 			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-				if n > 0 {
-					if _, werr := f.WriteAt(buf[:n], cur); werr != nil {
-						return werr
-					}
-				}
-				return nil
+				return fmt.Errorf("%w: operation stream ended with %d bytes remaining", io.ErrUnexpectedEOF, rem-uint64(n))
 			}
 			return err
 		}

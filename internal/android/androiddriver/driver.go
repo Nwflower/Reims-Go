@@ -330,7 +330,10 @@ func (d *Driver) Start(ctx context.Context, req driver.StartRequest) (driver.Sta
 		return driver.StartResult{}, err
 	}
 	disks := []vmmdriver.DiskConfig{{Path: cfg.MediaPath, ReadOnly: true}}
-	if cfg.DataDiskPath != "" && isFile(cfg.DataDiskPath) {
+	if cfg.DataDiskPath != "" {
+		if !isFile(cfg.DataDiskPath) {
+			return driver.StartResult{}, fmt.Errorf("persistent data disk %q is missing; restore the file or recreate the VM", cfg.DataDiskPath)
+		}
 		disks = append(disks, vmmdriver.DiskConfig{Path: cfg.DataDiskPath, ReadOnly: false})
 	}
 	adbPort := cfg.ADBPort

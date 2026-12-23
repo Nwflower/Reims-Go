@@ -2,6 +2,6 @@
   "group": "new",
   "order": 10,
   "authors": ["Nwflower"],
-  "zh": "新增 Windows 多后端虚拟化基础设施（ADR D7）：支持通用 CreatePlan、官方 Linux 发行版目录与下载器、纯 Go 镜像/OTA 解析工具（QCOW2、Android Sparse、boot.img v0–v4、A/B OTA payload.bin、Android 媒体检查器），以及 WSL、Linux (reims-vmm) 与 Android (reims-vmm) 三个 L3 Sidecar 驱动包。",
-  "en": "Add Windows multi-backend virtualization foundation (ADR D7): generalized CreatePlan, official Linux distribution catalog and downloader, pure-Go image/OTA utilities (QCOW2, Android sparse, boot.img v0–v4, A/B OTA payload.bin, unified Android media inspector), and three L3 sidecar driver packages for WSL, Linux (reims-vmm), and Android (reims-vmm)."
+  "zh": "新增 Windows 多后端虚拟化基础设施（ADR D7），支持通用 CreatePlan、官方 Linux 发行版目录与下载器、纯 Go 镜像与 OTA 解析工具，以及 WSL、Linux（reims-vmm）与 Android（reims-vmm）三个 L3 Sidecar 驱动包。",
+  "en": "Add Windows multi-backend virtualization foundation (ADR D7) with generalized CreatePlan, official Linux distribution catalog and downloader, pure-Go image and OTA utilities, and three L3 sidecar driver packages for WSL, Linux (reims-vmm), and Android (reims-vmm)."
 }

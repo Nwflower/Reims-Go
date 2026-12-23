@@ -357,4 +357,26 @@ func TestAndroidPayloadWireFieldMappingAndBounds(t *testing.T) {
 	if _, err := br.ExtractPartition(context.Background(), "boot", filepath.Join(tmpDir, "overflow.img")); !errors.Is(err, ErrPayloadInvalidManifest) {
 		t.Fatalf("expected ErrPayloadInvalidManifest on extent overflow, got %v", err)
 	}
+
+	// 4. Truncated stream when partition hash is empty must fail rather than silently committing.
+	shortBlob := zstdCompress(t, bytes.Repeat([]byte{0x77}, 128))
+	var truncPart []byte
+	truncPart = pbAppendBytes(truncPart, 1, []byte("boot"))
+	truncPart = pbAppendBytes(truncPart, 7, pbEncodePartitionInfo(blockSize, nil))
+	truncPart = pbAppendBytes(truncPart, 8, pbEncodeOp(PayloadOpReplaceZSTD, 0, uint64(len(shortBlob)), [][2]uint64{{0, 1}}, nil))
+	var truncManifest []byte
+	truncManifest = pbAppendVarint(truncManifest, 3, blockSize)
+	truncManifest = pbAppendBytes(truncManifest, 13, truncPart)
+	truncPath := filepath.Join(tmpDir, "truncated.bin")
+	if err := os.WriteFile(truncPath, pbBuildCrAUv2(truncManifest, nil, shortBlob), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := extractor.Open(truncPath)
+	if err != nil {
+		t.Fatalf("Open(truncated): %v", err)
+	}
+	defer tr.Close()
+	if _, err := tr.ExtractPartition(context.Background(), "boot", filepath.Join(tmpDir, "truncated.img")); err == nil {
+		t.Fatalf("expected error on truncated operation stream without partition hash")
+	}
 }

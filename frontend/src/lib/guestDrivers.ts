@@ -28,7 +28,7 @@ export function eligibleGuestDrivers(drivers: DriverSummary[], hasRuntime: boole
   return drivers.filter((driver) => {
     if (host && !driverRunnerReady(driver.id, host)) return false
     if (driver.runtime_kind === STAMBHA_RUNTIME_KIND) return hasStambha
-    if (!driver.runtime_kind || driver.runtime_kind === 'external' || driver.runtime_kind !== 'reims-vgpu') return true
+    if (!driver.runtime_kind || driver.runtime_kind === 'external' || driver.runtime_kind === 'reims-vmm') return true
     return hasRuntime
   })
 }

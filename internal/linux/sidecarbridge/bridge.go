@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -149,8 +150,10 @@ func Register(srv *pluginsdk.Server, d driver.Driver) {
 
 	srv.Handle("driver/create", func(ctx context.Context, raw json.RawMessage) (any, error) {
 		var req driver.CreateRequest
-		if err := json.Unmarshal(raw, &req); err != nil {
-			return nil, err
+		if len(raw) > 0 && string(raw) != "null" {
+			if err := json.Unmarshal(raw, &req); err != nil {
+				return nil, err
+			}
 		}
 		var out boundedLogBuffer
 		if err := d.Create(ctx, req, &out, &out); err != nil {
@@ -206,8 +209,8 @@ func Register(srv *pluginsdk.Server, d driver.Driver) {
 			if strings.TrimSpace(payload.Ref.Name) != "" {
 				ref.Name = strings.TrimSpace(payload.Ref.Name)
 			}
-			if strings.TrimSpace(payload.Ref.DriverID) != "" {
-				ref.DriverID = strings.TrimSpace(payload.Ref.DriverID)
+			if reqDrv := strings.TrimSpace(payload.Ref.DriverID); reqDrv != "" && !strings.EqualFold(reqDrv, d.ID()) {
+				return nil, fmt.Errorf("driver/start ref.driverId %q does not match driver %q", reqDrv, d.ID())
 			}
 		}
 		if ref.Name == "" {
@@ -272,11 +275,11 @@ func Register(srv *pluginsdk.Server, d driver.Driver) {
 		if name == "" {
 			return nil, errors.New("driver/delete requires VM name")
 		}
-		var out bytes.Buffer
+		var out boundedLogBuffer
 		if err := d.Delete(ctx, name, payload.KeepFiles, &out, &out); err != nil {
 			return nil, err
 		}
-		return map[string]any{"logs": splitLogLines(out.String())}, nil
+		return map[string]any{"logs": out.FreezeAndLines()}, nil
 	})
 
 	srv.Handle("driver/phase", func(_ context.Context, _ json.RawMessage) (any, error) {

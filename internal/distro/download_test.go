@@ -345,3 +345,23 @@ func TestTargetPathRejectsTraversal(t *testing.T) {
 		}
 	}
 }
+
+func TestParseAlpineLatestYAMLCapitalizedKeys(t *testing.T) {
+	// Real dl-cdn.alpinelinux.org latest-releases.yaml uses capitalized keys.
+	sample := `---
+-
+  Arch: x86_64
+  Branch: v3.21
+  Flavor: alpine-minirootfs
+  File: alpine-minirootfs-3.21.3-x86_64.tar.gz
+  Version: 3.21.3
+  SHA256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+`
+	file, sha, ver, err := parseAlpineLatestYAML(strings.NewReader(sample), "alpine-minirootfs")
+	if err != nil {
+		t.Fatalf("parseAlpineLatestYAML: %v", err)
+	}
+	if file != "alpine-minirootfs-3.21.3-x86_64.tar.gz" || ver != "3.21.3" || len(sha) != 64 {
+		t.Fatalf("unexpected parsed alpine release: file=%q ver=%q sha=%q", file, ver, sha)
+	}
+}

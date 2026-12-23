@@ -100,15 +100,15 @@ func (d *Driver) Create(ctx context.Context, req driver.CreateRequest, _, _ io.W
 	}
 
 	vmsRoot := d.vmsRoot()
+	if vmsRoot == "" {
+		return errors.New("data root is not configured")
+	}
 	vmDir := strings.TrimSpace(req.Dir)
 	if vmDir == "" {
-		if vmsRoot == "" {
-			return errors.New("data root is not configured")
-		}
 		vmDir = filepath.Join(vmsRoot, name)
 	} else {
 		vmDir = filepath.Clean(vmDir)
-		if vmsRoot != "" && !isPathWithinRoot(vmDir, vmsRoot) {
+		if !isPathWithinRoot(vmDir, vmsRoot) {
 			return fmt.Errorf("reims-vmm VM directory %q must reside inside %q", vmDir, vmsRoot)
 		}
 	}

@@ -66,8 +66,11 @@ test('built-in Linux and WSL drivers support validated guest image file patterns
   const rootfsProp = { type: 'string', 'x-filePattern': '*.tar.gz;*.tar.xz;*.tar;*.wsl' }
   const diskProp = { type: 'string', 'x-filePattern': '*.vhdx;*.iso;*.img;*.raw' }
 
-  // Non-macOS runtimes (external or dedicated VMM runtime) remain eligible even without the macOS reims-vgpu runtime.
-  assert.deepEqual(eligibleGuestDrivers([legacy, wsl, vmm], false, false), [wsl, vmm])
+  // Non-macOS runtimes (external or dedicated reims-vmm) remain eligible without reims-vgpu,
+  // while unknown/custom runtime kinds still require an active runtime.
+  const customKind = { id: 'thirdparty.qemu-ovmf', runtime_kind: 'qemu-ovmf' }
+  assert.deepEqual(eligibleGuestDrivers([legacy, wsl, vmm, customKind], false, false), [wsl, vmm])
+  assert.deepEqual(eligibleGuestDrivers([legacy, wsl, vmm, customKind], true, false), [legacy, wsl, vmm, customKind])
 
   assert.equal(hasGuestImagePicker(wsl, rootfsProp), true)
   assert.equal(filePickerPattern(wsl, rootfsProp), '*.tar.gz;*.tar.xz;*.tar;*.wsl')

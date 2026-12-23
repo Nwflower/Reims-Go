@@ -22,21 +22,38 @@ func probeWSLPlatform() *WSLStatus {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, "--status")
 	HideConsole(cmd)
-	if err := cmd.Run(); err != nil {
-		detail := "wsl.exe --status failed"
-		if ctx.Err() != nil {
-			detail = "wsl.exe --status timed out"
-		}
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
 		return &WSLStatus{
 			State:   NotReady,
 			Ready:   false,
 			ExePath: exe,
-			Detail:  detail,
+			Detail:  "wsl.exe --status timed out",
+		}
+	}
+	ready, needsFallback, detail := classifyWSLStatusOutput(err, out)
+	if ready {
+		return &WSLStatus{State: Ready, Ready: true, ExePath: exe}
+	}
+	if needsFallback {
+		lctx, lcancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer lcancel()
+		lcmd := exec.CommandContext(lctx, exe, "--list", "--quiet")
+		HideConsole(lcmd)
+		lout, lerr := lcmd.CombinedOutput()
+		if lctx.Err() != nil {
+			return &WSLStatus{State: NotReady, Ready: false, ExePath: exe, Detail: "wsl.exe --list --quiet timed out"}
+		}
+		if lReady, lDetail := classifyWSLListOutput(lerr, lout); lReady {
+			return &WSLStatus{State: Ready, Ready: true, ExePath: exe}
+		} else {
+			detail = lDetail
 		}
 	}
 	return &WSLStatus{
-		State:   Ready,
-		Ready:   true,
+		State:   NotReady,
+		Ready:   false,
 		ExePath: exe,
+		Detail:  detail,
 	}
 }

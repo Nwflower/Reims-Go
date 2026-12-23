@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -17,6 +18,13 @@ import (
 )
 
 func main() {
+	if err := run(); err != nil {
+		fmt.Fprintf(os.Stderr, "android sidecar exited with error: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
 	var driverID string
 	var dataRoot string
 	var vmmExe string
@@ -42,8 +50,12 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := srv.Serve(ctx); err != nil {
-		fmt.Fprintf(os.Stderr, "android sidecar exited with error: %v\n", err)
-		os.Exit(1)
+	go func() {
+		<-ctx.Done()
+		_ = os.Stdin.Close()
+	}()
+	if err := srv.Serve(ctx); err != nil && !errors.Is(err, context.Canceled) && ctx.Err() == nil {
+		return err
 	}
+	return nil
 }

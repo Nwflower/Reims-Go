@@ -380,7 +380,7 @@ func parseAlpineLatestYAML(r io.Reader, wantFlavor string) (file, sha256Hex, ver
 		if !ok {
 			continue
 		}
-		cur[strings.TrimSpace(k)] = strings.Trim(strings.TrimSpace(v), `"'`)
+		cur[strings.ToLower(strings.TrimSpace(k))] = strings.Trim(strings.TrimSpace(v), `"'`)
 	}
 	if err := sc.Err(); err != nil {
 		return "", "", "", err

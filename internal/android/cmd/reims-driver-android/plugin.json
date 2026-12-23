@@ -73,10 +73,10 @@
             },
             "media_path": {
               "type": "string",
-              "x-filePattern": "*.iso;*.img;*.zip;*.tgz",
+              "x-filePattern": "*.iso",
               "title": {
-                "zh-CN": "官方系统镜像 (ISO / ROM)",
-                "en-US": "Official System Image (ISO / ROM)"
+                "zh-CN": "官方 x86_64 Android ISO 镜像",
+                "en-US": "Official x86_64 Android ISO Image"
               },
               "required": true,
               "x-scope": "vm"

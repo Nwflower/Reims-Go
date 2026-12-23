@@ -7,9 +7,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf16"
 
 	"github.com/Nwflower/reims-go/internal/executil"
@@ -57,23 +59,44 @@ func (c execCommander) Run(ctx context.Context, args ...string) ([]byte, []byte,
 	return outBuf.Bytes(), errBuf.Bytes(), err
 }
 
-// StartKeepalive launches a hidden-console keepalive process inside distro so
-// WSL2 does not automatically stop the distro after an idle timeout.
+// StartKeepalive launches a hidden-console POSIX keepalive loop inside distro
+// (compatible with BusyBox/Alpine as well as GNU coreutils) so WSL2 does not
+// automatically stop the distro after an idle timeout.
 func (c execCommander) StartKeepalive(ctx context.Context, distro string) (func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	keepCtx, cancel := context.WithCancel(context.Background())
-	cmd := executil.CommandHidden(keepCtx, c.exePath(), "-d", distro, "--exec", "sleep", "infinity")
+	cmd := executil.CommandHidden(keepCtx, c.exePath(), "-d", distro, "--exec", "sh", "-c", "while true; do sleep 3600; done")
+	var errBuf bytes.Buffer
+	cmd.Stderr = &errBuf
 	if err := cmd.Start(); err != nil {
 		cancel()
 		return nil, err
 	}
-	done := make(chan struct{})
+	done := make(chan error, 1)
 	go func() {
-		_ = cmd.Wait()
+		done <- cmd.Wait()
 		close(done)
 	}()
+	// Confirm the keepalive process does not exit immediately on startup.
+	select {
+	case err := <-done:
+		cancel()
+		detail := strings.TrimSpace(decodeWSLOutput(errBuf.Bytes()))
+		if detail != "" {
+			return nil, fmt.Errorf("wsl keepalive exited immediately: %s (%v)", detail, err)
+		}
+		return nil, fmt.Errorf("wsl keepalive exited immediately: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	case <-ctx.Done():
+		cancel()
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		<-done
+		return nil, ctx.Err()
+	}
 	var once sync.Once
 	return func() {
 		once.Do(func() {

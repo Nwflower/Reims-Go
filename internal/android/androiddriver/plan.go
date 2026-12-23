@@ -18,9 +18,9 @@ func (d *Driver) CreatePlan(_ context.Context, in driver.CreatePlanInput) (drive
 		sourceMode = "uefi-iso"
 	}
 	switch sourceMode {
-	case "uefi-iso", "android-iso", "custom-rom":
+	case "uefi-iso":
 	default:
-		return driver.CreatePlanSpec{}, fmt.Errorf("unsupported Android source mode %q (expected uefi-iso, android-iso, or custom-rom)", in.SourceMode)
+		return driver.CreatePlanSpec{}, fmt.Errorf("unsupported Android source mode %q (expected uefi-iso)", in.SourceMode)
 	}
 
 	hostReady, reason := evaluateWHPXReadiness(in.Host, d.opts.Launcher != nil)
@@ -43,7 +43,7 @@ func (d *Driver) CreatePlan(_ context.Context, in driver.CreatePlanInput) (drive
 
 	return driver.CreatePlanSpec{
 		SourceMode:           sourceMode,
-		SupportedSourceModes: []string{"uefi-iso", "android-iso", "custom-rom"},
+		SupportedSourceModes: []string{"uefi-iso"},
 		RecommendedName:      recommendName("android-"+distroSlug, in.ExistingNames),
 		CPUs:                 cpus,
 		Memory:               fmt.Sprintf("%dM", memMiB),
@@ -97,8 +97,8 @@ func (d *Driver) CreateSchema() *plugin.SettingsSchema {
 			},
 			"media_path": {
 				Type:        "string",
-				FilePattern: "*.iso;*.img;*.zip;*.tgz",
-				Title:       plugin.LocalizedText{ZhCN: "官方系统镜像 (ISO / ROM)", EnUS: "Official System Image (ISO / ROM)"},
+				FilePattern: "*.iso",
+				Title:       plugin.LocalizedText{ZhCN: "官方 x86_64 Android ISO 镜像", EnUS: "Official x86_64 Android ISO Image"},
 				Required:    true,
 				Scope:       "vm",
 			},

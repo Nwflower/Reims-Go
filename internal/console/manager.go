@@ -22,11 +22,15 @@ import (
 
 const (
 	vmLifecycleLockFile = ".reims-go-vm-operation.lock"
-	// defaultIdleTimeout keeps a reused QMP session open across rapid console
-	// bursts (frame capture, auto-install polling, input steps) while closing
-	// it well before qmp.Dial's 5-second greeting timeout so an external QMP
-	// client queued behind QEMU's single-client socket never times out.
-	defaultIdleTimeout = 3500 * time.Millisecond
+	// defaultIdleTimeout releases a cached QMP session promptly once console
+	// activity pauses.
+	defaultIdleTimeout = 2000 * time.Millisecond
+	// defaultMaxLifetime caps how long one cached QMP session may stay open
+	// even under continuous polling (such as 125ms appwindow capture). Bounding
+	// total lifetime well below qmp.Dial's 5-second greeting timeout ensures
+	// external QMP clients (reims-ctl, qmp-blockstats) queued behind QEMU's
+	// single-client socket are accepted before timing out.
+	defaultMaxLifetime = 3000 * time.Millisecond
 )
 
 // Manager arbitrates screen and input operations so concurrent host features
@@ -36,6 +40,7 @@ type Manager struct {
 	locks       syncutil.KeyedMutex
 	dial        func(context.Context, string) (qmpSession, error)
 	idleTimeout time.Duration
+	maxLifetime time.Duration
 
 	mu       sync.Mutex
 	closed   bool
@@ -44,9 +49,10 @@ type Manager struct {
 }
 
 type idleSession struct {
-	conn  qmpSession
-	timer *time.Timer
-	gen   uint64
+	conn      qmpSession
+	createdAt time.Time
+	timer     *time.Timer
+	gen       uint64
 }
 
 type lockScopeKey struct{}
@@ -125,23 +131,44 @@ func (m *Manager) idleDuration() time.Duration {
 	return defaultIdleTimeout
 }
 
-func (m *Manager) takeSession(key string) qmpSession {
+func (m *Manager) maxLifetimeDuration() time.Duration {
+	if m.maxLifetime > 0 {
+		return m.maxLifetime
+	}
+	return defaultMaxLifetime
+}
+
+func (m *Manager) takeSession(key string) (qmpSession, time.Time) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	session, ok := m.sessions[key]
 	if !ok {
-		return nil
+		m.mu.Unlock()
+		return nil, time.Time{}
 	}
 	delete(m.sessions, key)
 	if session.timer != nil {
 		session.timer.Stop()
 	}
-	return session.conn
+	m.mu.Unlock()
+	if time.Since(session.createdAt) >= m.maxLifetimeDuration() {
+		_ = session.conn.Close()
+		return nil, time.Time{}
+	}
+	return session.conn, session.createdAt
 }
 
-func (m *Manager) putSession(key string, conn qmpSession) {
+func (m *Manager) putSession(key string, conn qmpSession, createdAt time.Time) {
 	if conn == nil {
 		return
+	}
+	remaining := m.maxLifetimeDuration() - time.Since(createdAt)
+	if remaining <= 0 {
+		_ = conn.Close()
+		return
+	}
+	timeout := m.idleDuration()
+	if remaining < timeout {
+		timeout = remaining
 	}
 	m.mu.Lock()
 	if m.closed {
@@ -161,10 +188,10 @@ func (m *Manager) putSession(key string, conn qmpSession) {
 	}
 	m.nextGen++
 	gen := m.nextGen
-	timeout := m.idleDuration()
 	m.sessions[key] = &idleSession{
-		conn: conn,
-		gen:  gen,
+		conn:      conn,
+		createdAt: createdAt,
+		gen:       gen,
 		timer: time.AfterFunc(timeout, func() {
 			m.expireSession(key, gen)
 		}),
@@ -188,7 +215,7 @@ func (m *Manager) expireSession(key string, gen uint64) {
 }
 
 func (m *Manager) evictSession(key string) {
-	if conn := m.takeSession(key); conn != nil {
+	if conn, _ := m.takeSession(key); conn != nil {
 		_ = conn.Close()
 	}
 }
@@ -465,11 +492,11 @@ func (m *Manager) withConnMode(ctx context.Context, vmDir string, cancelIO bool,
 		}
 	}
 	if !nested {
-		if cached := m.takeSession(key); cached != nil {
+		if cached, createdAt := m.takeSession(key); cached != nil {
 			tracked, keep, err := runSession(ctx, cached, cancelIO, true, operation)
 			if err == nil {
 				if keep {
-					m.putSession(key, cached)
+					m.putSession(key, cached, createdAt)
 				}
 				return nil
 			}
@@ -484,9 +511,10 @@ func (m *Manager) withConnMode(ctx context.Context, vmDir string, cancelIO bool,
 	if err != nil {
 		return err
 	}
+	createdAt := time.Now()
 	_, keep, err := runSession(ctx, conn, cancelIO, !nested, operation)
 	if keep {
-		m.putSession(key, conn)
+		m.putSession(key, conn, createdAt)
 	}
 	return err
 }

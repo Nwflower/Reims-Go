@@ -605,3 +605,146 @@ func TestIsReconnectableErrRejectsRealQMPTimeout(t *testing.T) {
 		t.Fatalf("real QMP socket timeout must not be treated as reconnectable: %v", err)
 	}
 }
+
+func TestManagerMaxLifetimeRotatesUnderContinuousPolling(t *testing.T) {
+	m := NewManager()
+	defer m.Close()
+	m.idleTimeout = 2 * time.Second
+	m.maxLifetime = 120 * time.Millisecond
+	var mu sync.Mutex
+	var sessions []*fakeQMPSession
+	m.dial = func(context.Context, string) (qmpSession, error) {
+		s := &fakeQMPSession{}
+		mu.Lock()
+		sessions = append(sessions, s)
+		mu.Unlock()
+		return s, nil
+	}
+
+	dir := t.TempDir()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := m.Screendump(t.Context(), dir, "frame.ppm"); err != nil {
+			t.Fatalf("Screendump: %v", err)
+		}
+		mu.Lock()
+		rotated := len(sessions) >= 2 && sessions[0].closed.Load()
+		mu.Unlock()
+		if rotated {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(sessions) < 2 || !sessions[0].closed.Load() {
+		t.Fatalf("sessions=%d firstClosed=%v, want rotation after maxLifetime",
+			len(sessions), len(sessions) > 0 && sessions[0].closed.Load())
+	}
+	if len(sessions[0].commands) < 2 {
+		t.Fatalf("first session ran %d commands, want reuse before rotation", len(sessions[0].commands))
+	}
+}
+
+func TestManagerMaxLifetimeClampsIdleTimer(t *testing.T) {
+	m := NewManager()
+	defer m.Close()
+	m.idleTimeout = 10 * time.Second
+	m.maxLifetime = 200 * time.Millisecond
+	var sessions []*fakeQMPSession
+	m.dial = func(context.Context, string) (qmpSession, error) {
+		s := &fakeQMPSession{}
+		sessions = append(sessions, s)
+		return s, nil
+	}
+
+	dir := t.TempDir()
+	if _, err := m.Screendump(t.Context(), dir, "frame.ppm"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(25 * time.Millisecond)
+	if _, err := m.Screendump(t.Context(), dir, "frame.ppm"); err != nil {
+		t.Fatal(err)
+	}
+	if len(sessions) != 1 {
+		t.Fatalf("sessions=%d, want second op to reuse the initial session", len(sessions))
+	}
+	waitForCondition(t, func() bool { return sessions[0].closed.Load() }, "idle timer was not clamped to remaining maxLifetime")
+}
+
+func TestManagerContinuousPollingAllowsExternalUnixQMPClient(t *testing.T) {
+	vmDir := socketdir.New(t)
+	ln, err := net.Listen("unix", qmp.SocketPath(vmDir))
+	if err != nil {
+		t.Fatalf("listen qmp: %v", err)
+	}
+	defer ln.Close()
+	server := &fakeUnixQMP{ln: ln}
+	// Serve strictly one client at a time to mirror QEMU's single-client QMP chardev.
+	go func() {
+		for {
+			nc, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			server.accepts.Add(1)
+			server.serve(nc)
+		}
+	}()
+
+	m := NewManager()
+	defer m.Close()
+	m.idleTimeout = 2 * time.Second
+	m.maxLifetime = 150 * time.Millisecond
+
+	pollCtx, stopPoll := context.WithCancel(t.Context())
+	var pollOps atomic.Int32
+	pollErr := make(chan error, 1)
+	pollDone := make(chan struct{})
+	go func() {
+		defer close(pollDone)
+		for pollCtx.Err() == nil {
+			if _, err := m.Screendump(pollCtx, vmDir, "frame.ppm"); err != nil {
+				if pollCtx.Err() != nil {
+					return
+				}
+				pollErr <- err
+				return
+			}
+			pollOps.Add(1)
+			select {
+			case <-pollCtx.Done():
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}()
+	defer func() {
+		stopPoll()
+		<-pollDone
+	}()
+
+	waitForCondition(t, func() bool { return pollOps.Load() >= 3 }, "polling did not start")
+	extCtx, extCancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer extCancel()
+	extConn, err := qmp.Dial(extCtx, "unix", qmp.SocketPath(vmDir))
+	if err != nil {
+		t.Fatalf("external qmp.Dial blocked during continuous polling: %v", err)
+	}
+	if _, err := extConn.Query("query-status", nil); err != nil {
+		_ = extConn.Close()
+		t.Fatalf("external Query: %v", err)
+	}
+	_ = extConn.Close()
+	stopPoll()
+	<-pollDone
+
+	select {
+	case err := <-pollErr:
+		t.Fatalf("continuous polling failed: %v", err)
+	default:
+	}
+	if ops, accepts := pollOps.Load(), server.accepts.Load(); ops < 3 || accepts < 2 {
+		t.Fatalf("ops=%d accepts=%d, want reused polling plus external client accept", ops, accepts)
+	}
+}

@@ -2,6 +2,8 @@
   <a href="./README.md">English</a> · <strong>简体中文</strong>
 </p>
 
+**USB 蓝牙直通** · 在 macOS Sequoia 里直接配对 Magic Trackpad 2。实测适配器为 CSR8510 A10（REV_8891）。[查看配置教程](scripts/bluetooth-passthrough/README.md)
+
 <p align="center">
   <a href="https://reims.dev/">
     <picture>

@@ -325,6 +325,7 @@ func (a *App) shutdown(ctx context.Context) {
 	a.display.fullscreenHotkey.Close()
 	a.display.aspectLock.Close()
 	a.shutdownPlugins()
+	a.hostAPI.closeFallbackComputerUse()
 	a.closePacketBridges()
 	a.mu.Lock()
 	gt := a.guestTools

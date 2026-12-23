@@ -53,6 +53,15 @@ func (h *HostAPIService) fallbackComputerUseMgr() *console.Manager {
 	return h.fallbackComputerUse
 }
 
+func (h *HostAPIService) closeFallbackComputerUse() {
+	h.fallbackComputerUseMu.Lock()
+	mgr := h.fallbackComputerUse
+	h.fallbackComputerUseMu.Unlock()
+	if mgr != nil {
+		mgr.Close()
+	}
+}
+
 func (h *HostAPIService) ResetPluginFiles() {
 	h.filesMu.Lock()
 	h.pluginFiles = make(map[string]pluginFileGrant)

@@ -454,7 +454,9 @@ func (a *App) applyVMNetwork(parent context.Context, name, mode, uplink string) 
 		}
 	}
 	if running {
-		if err := a.switchPacketUplink(ctx, c, d, selected, record); err != nil {
+		if err := a.withComputerUseVM(ctx, d.Directory, func(opCtx context.Context) error {
+			return a.switchPacketUplink(opCtx, c, d, selected, record)
+		}); err != nil {
 			return VMNetworkSettings{}, err
 		}
 	} else if err := a.applyPacketNetwork(ctx, c, d, mode, selected, record); err != nil {

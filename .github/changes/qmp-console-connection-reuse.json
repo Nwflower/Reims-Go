@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 0,
+  "authors": ["nianshou555qiansui"],
+  "zh": "重复轮询虚拟机屏幕与输入时，短时间空闲的 QMP 连接会被复用，避免频繁新建短连接造成 QEMU 句柄堆积。",
+  "en": "Repeated screen and input polling now reuses an idle QMP connection for a short window instead of dialing a new one per operation, reducing QEMU socket handle growth."
+}

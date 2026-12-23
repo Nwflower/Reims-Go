@@ -458,7 +458,9 @@ func typeMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, args 
 	if err != nil {
 		return err
 	}
-	n, err := console.NewManager().TypeText(ctx, detail.Directory, text, nil)
+	mgr := console.NewManager()
+	defer mgr.Close()
+	n, err := mgr.TypeText(ctx, detail.Directory, text, nil)
 	if err != nil {
 		return err
 	}

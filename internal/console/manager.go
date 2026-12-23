@@ -3,8 +3,11 @@ package console
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -17,13 +20,33 @@ import (
 	"github.com/Nwflower/reims-go/internal/syncutil"
 )
 
-const vmLifecycleLockFile = ".reims-go-vm-operation.lock"
+const (
+	vmLifecycleLockFile = ".reims-go-vm-operation.lock"
+	// defaultIdleTimeout keeps a reused QMP session open across rapid console
+	// bursts (frame capture, auto-install polling, input steps) while closing
+	// it well before qmp.Dial's 5-second greeting timeout so an external QMP
+	// client queued behind QEMU's single-client socket never times out.
+	defaultIdleTimeout = 3500 * time.Millisecond
+)
 
 // Manager arbitrates screen and input operations so concurrent host features
-// never open competing QMP clients for the same VM.
+// never open competing QMP clients for the same VM. Finished sessions stay
+// cached briefly per VM so frequent polling reuses one QMP connection.
 type Manager struct {
-	locks syncutil.KeyedMutex
-	dial  func(context.Context, string) (qmpSession, error)
+	locks       syncutil.KeyedMutex
+	dial        func(context.Context, string) (qmpSession, error)
+	idleTimeout time.Duration
+
+	mu       sync.Mutex
+	closed   bool
+	nextGen  uint64
+	sessions map[string]*idleSession
+}
+
+type idleSession struct {
+	conn  qmpSession
+	timer *time.Timer
+	gen   uint64
 }
 
 type lockScopeKey struct{}
@@ -35,8 +58,8 @@ type lockScope struct {
 }
 
 type qmpSession interface {
-	qmp.Executor
-	qmp.QueryExecutor
+	Execute(command string, args any) error
+	Query(command string, args any) (json.RawMessage, error)
 	Screendump(string) (string, error)
 	Close() error
 }
@@ -55,15 +78,119 @@ func (m *Manager) WithVM(ctx context.Context, vmDir string, operation func(conte
 	return m.withVM(ctx, vmDir, operation)
 }
 
-// Forget is retained for lifecycle hooks. Each QMP operation closes its
-// connection before returning, so no session remains to release.
-func (m *Manager) Forget(_ context.Context, _ string) error {
+// Forget releases any cached idle QMP session for the VM. It respects the
+// active WithVM lock scope, so lifecycle hooks may call it from inside a VM
+// operation without deadlocking.
+func (m *Manager) Forget(ctx context.Context, vmDir string) error {
+	key, err := lockKey(vmDir)
+	if err != nil {
+		return err
+	}
+	release, err := m.acquire(ctx, vmDir)
+	if err != nil {
+		return err
+	}
+	defer release()
+	m.evictSession(key)
 	return nil
 }
 
-// Close is retained for the service lifecycle. The manager owns no persistent
-// QMP connections.
+// Close releases every cached idle QMP session and prevents further caching.
 func (m *Manager) Close() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.closed = true
+	drained := make([]qmpSession, 0, len(m.sessions))
+	for key, session := range m.sessions {
+		if session.timer != nil {
+			session.timer.Stop()
+		}
+		if session.conn != nil {
+			drained = append(drained, session.conn)
+		}
+		delete(m.sessions, key)
+	}
+	m.mu.Unlock()
+	for _, conn := range drained {
+		_ = conn.Close()
+	}
+}
+
+func (m *Manager) idleDuration() time.Duration {
+	if m.idleTimeout > 0 {
+		return m.idleTimeout
+	}
+	return defaultIdleTimeout
+}
+
+func (m *Manager) takeSession(key string) qmpSession {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	session, ok := m.sessions[key]
+	if !ok {
+		return nil
+	}
+	delete(m.sessions, key)
+	if session.timer != nil {
+		session.timer.Stop()
+	}
+	return session.conn
+}
+
+func (m *Manager) putSession(key string, conn qmpSession) {
+	if conn == nil {
+		return
+	}
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		_ = conn.Close()
+		return
+	}
+	if m.sessions == nil {
+		m.sessions = make(map[string]*idleSession)
+	}
+	var replaced qmpSession
+	if existing, ok := m.sessions[key]; ok {
+		if existing.timer != nil {
+			existing.timer.Stop()
+		}
+		replaced = existing.conn
+	}
+	m.nextGen++
+	gen := m.nextGen
+	timeout := m.idleDuration()
+	m.sessions[key] = &idleSession{
+		conn: conn,
+		gen:  gen,
+		timer: time.AfterFunc(timeout, func() {
+			m.expireSession(key, gen)
+		}),
+	}
+	m.mu.Unlock()
+	if replaced != nil {
+		_ = replaced.Close()
+	}
+}
+
+func (m *Manager) expireSession(key string, gen uint64) {
+	m.mu.Lock()
+	session, ok := m.sessions[key]
+	if !ok || session.gen != gen {
+		m.mu.Unlock()
+		return
+	}
+	delete(m.sessions, key)
+	m.mu.Unlock()
+	_ = session.conn.Close()
+}
+
+func (m *Manager) evictSession(key string) {
+	if conn := m.takeSession(key); conn != nil {
+		_ = conn.Close()
+	}
 }
 
 // Screendump writes one PPM frame while holding the VM's console lock.
@@ -305,6 +432,12 @@ func (m *Manager) withConnMode(ctx context.Context, vmDir string, cancelIO bool,
 	if operation == nil {
 		return errors.New("console operation is unavailable")
 	}
+	if ctx == nil {
+		return errors.New("console context is unavailable")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	key, err := lockKey(vmDir)
 	if err != nil {
 		return err
@@ -322,25 +455,117 @@ func (m *Manager) withConnMode(ctx context.Context, vmDir string, cancelIO bool,
 		}
 		defer unlockFile()
 	}
-	// QEMU serves one QMP client at a time. Keep both locks through this
-	// short-lived connection and close it before releasing them.
+	// QEMU serves one QMP client at a time. Both locks stay held through the
+	// operation and release when it returns; an idle cached session holds no
+	// lock and is closed on expiry or before any VM lifecycle operation.
 	dial := m.dial
 	if dial == nil {
 		dial = func(ctx context.Context, vmDir string) (qmpSession, error) {
 			return qmp.Dial(ctx, "unix", qmp.SocketPath(vmDir))
 		}
 	}
+	if !nested {
+		if cached := m.takeSession(key); cached != nil {
+			tracked, keep, err := runSession(ctx, cached, cancelIO, true, operation)
+			if err == nil {
+				if keep {
+					m.putSession(key, cached)
+				}
+				return nil
+			}
+			if tracked.succeeded || ctx.Err() != nil || !isReconnectableErr(err) {
+				return err
+			}
+			// The cached socket went stale before any command succeeded;
+			// redial once transparently.
+		}
+	}
 	conn, err := dial(ctx, vmDir)
 	if err != nil {
 		return err
 	}
-	closeConn := sync.OnceFunc(func() { _ = conn.Close() })
-	defer closeConn()
-	if cancelIO {
-		stopCancel := context.AfterFunc(ctx, closeConn)
-		defer stopCancel()
+	_, keep, err := runSession(ctx, conn, cancelIO, !nested, operation)
+	if keep {
+		m.putSession(key, conn)
 	}
-	return operation(conn)
+	return err
+}
+
+// trackingSession records whether at least one command succeeded on a borrowed
+// session, so a stale cached connection can be redialed only when retrying is
+// still safe.
+type trackingSession struct {
+	qmpSession
+	succeeded bool
+}
+
+func (t *trackingSession) Execute(command string, args any) error {
+	err := t.qmpSession.Execute(command, args)
+	if err == nil {
+		t.succeeded = true
+	}
+	return err
+}
+
+func (t *trackingSession) Query(command string, args any) (json.RawMessage, error) {
+	data, err := t.qmpSession.Query(command, args)
+	if err == nil {
+		t.succeeded = true
+	}
+	return data, err
+}
+
+func (t *trackingSession) Screendump(path string) (string, error) {
+	format, err := t.qmpSession.Screendump(path)
+	if err == nil {
+		t.succeeded = true
+	}
+	return format, err
+}
+
+// runSession runs operation on conn and reports whether conn is still healthy
+// enough to cache when cacheable is true.
+func runSession(ctx context.Context, conn qmpSession, cancelIO, cacheable bool, operation func(qmpSession) error) (tracked *trackingSession, keep bool, err error) {
+	tracked = &trackingSession{qmpSession: conn}
+	var canceled atomic.Bool
+	closeConn := sync.OnceFunc(func() { _ = conn.Close() })
+	var cancelDone chan struct{}
+	var stopCancel func() bool
+	if cancelIO {
+		cancelDone = make(chan struct{})
+		stopCancel = context.AfterFunc(ctx, func() {
+			canceled.Store(true)
+			closeConn()
+			close(cancelDone)
+		})
+	}
+	completed := false
+	defer func() {
+		if cancelIO && !stopCancel() {
+			<-cancelDone
+		}
+		keep = completed && cacheable && err == nil && !canceled.Load() && ctx.Err() == nil
+		if !keep {
+			closeConn()
+		}
+	}()
+	err = operation(tracked)
+	completed = true
+	return tracked, false, err
+}
+
+func isReconnectableErr(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return false
+	}
+	if qmp.IsTransportError(err) {
+		return true
+	}
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed)
 }
 
 func (m *Manager) withVM(ctx context.Context, vmDir string, operation func(context.Context) error) error {
@@ -352,6 +577,7 @@ func (m *Manager) withVM(ctx context.Context, vmDir string, operation func(conte
 		return err
 	}
 	if m.hasLockScope(ctx, key) {
+		m.evictSession(key)
 		return operation(ctx)
 	}
 	release, err := m.acquire(ctx, vmDir)
@@ -359,6 +585,7 @@ func (m *Manager) withVM(ctx context.Context, vmDir string, operation func(conte
 		return err
 	}
 	defer release()
+	m.evictSession(key)
 	scope := &lockScope{manager: m, key: key}
 	scope.active.Store(true)
 	defer scope.active.Store(false)

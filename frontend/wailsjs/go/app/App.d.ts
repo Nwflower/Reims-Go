@@ -174,6 +174,8 @@ export function GetVMTimezone(arg1:string,arg2:string):Promise<app.VMTimezoneSta
 
 export function GetVMUSB(arg1:string):Promise<reims.USBStatus>;
 
+export function GetVMWebcamSettings(arg1:string,arg2:string):Promise<app.VMWebcamSettings>;
+
 export function InspectAndroidMedia(arg1:string):Promise<distro.AndroidMediaReport>;
 
 export function InspectPluginArchive(arg1:string):Promise<plugin.ScanReport>;
@@ -351,6 +353,8 @@ export function SetVMSharedFolderMode(arg1:string,arg2:string,arg3:string):Promi
 export function SetVMTimezone(arg1:string,arg2:string,arg3:string):Promise<app.VMTimezoneStatus>;
 
 export function SetVMUSB(arg1:string,arg2:string,arg3:boolean):Promise<reims.USBStatus>;
+
+export function SetVMWebcamSettings(arg1:string,arg2:string,arg3:boolean,arg4:string):Promise<app.VMWebcamSettings>;
 
 export function StartAutoInstall(arg1:app.AutoInstallStartRequest):Promise<Record<string, any>>;
 

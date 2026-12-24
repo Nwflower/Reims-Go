@@ -29,7 +29,7 @@ func TestHostCapabilities(t *testing.T) {
 	win := Report{OS: "windows", Arch: "amd64", WHPX: WHPXMissing}
 	win.SetVirtualization(nil)
 	c := win.Capabilities
-	if c.Provider != ProviderWHPX || c.Virtualization != NotReady || !c.CPUAffinity || !c.PerformanceCores || !c.HypervisorBoot || !c.Defender || !c.WindowsRuntime || !c.RawDisk || !c.Vulkan || c.Update != "automatic" || c.Credentials != "dpapi" {
+	if c.Provider != ProviderWHPX || c.Virtualization != NotReady || !c.CPUAffinity || !c.PerformanceCores || !c.HypervisorBoot || !c.Defender || !c.WindowsRuntime || !c.RawDisk || !c.Vulkan || !c.Webcam || c.Update != "automatic" || c.Credentials != "dpapi" {
 		t.Fatal(c)
 	}
 	win.WHPX = WHPXReady
@@ -40,7 +40,7 @@ func TestHostCapabilities(t *testing.T) {
 	mac := Report{OS: "darwin", Arch: "arm64", WHPX: WHPXUnsupported}
 	mac.SetVirtualization(nil)
 	c = mac.Capabilities
-	if c.Provider != ProviderApple || c.Virtualization != Probing || !c.NativeMenu || c.CPUAffinity || c.PerformanceCores || c.HypervisorBoot || c.Defender || c.RawDisk || c.WindowsRuntime || c.Update != "manual" {
+	if c.Provider != ProviderApple || c.Virtualization != Probing || !c.NativeMenu || c.CPUAffinity || c.PerformanceCores || c.HypervisorBoot || c.Defender || c.RawDisk || c.WindowsRuntime || c.Webcam || c.Update != "manual" {
 		t.Fatal(c)
 	}
 	for _, state := range []string{NotReady, Failed, AuthorizationRequired, Ready} {

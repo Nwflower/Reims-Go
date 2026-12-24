@@ -13,6 +13,7 @@ import { api } from '../../wails'
 import { NetworkErrorNotice } from '../NetworkErrorNotice'
 import { NpcapDependency } from '../NpcapDependency'
 import { useTargetDisplay } from '../vmSettings/targetDisplay'
+import { InspectorWebcamRows, useVMWebcam } from '../vmSettings/webcam'
 import { HostDNSRows, type useHostDNS } from './hostDNS'
 
 interface Props {
@@ -148,6 +149,15 @@ export const VMInspectorConfig: React.FC<Props> = ({
     shown: detailMatches,
     onToast,
     isBlocked: () => !detailMatches || detailStale || saving || suspended,
+  })
+  const webcam = useVMWebcam({
+    locale,
+    driverID,
+    vm: vmName,
+    running,
+    host,
+    shown: detailMatches,
+    onToast,
   })
 
   // Network state (independent transaction domain)
@@ -494,6 +504,11 @@ export const VMInspectorConfig: React.FC<Props> = ({
               />
             </div>
           )}
+          <InspectorWebcamRows
+            locale={locale}
+            state={webcam}
+            disabled={!matchedDetail || detailStale || suspended || busyAction !== undefined}
+          />
         </div>
       </section>
 

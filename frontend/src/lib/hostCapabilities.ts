@@ -31,7 +31,7 @@ export function hostCapabilities(host?: HostPlatform): HostCapabilities {
     credentials: windows ? 'dpapi' : 'unsupported',
     cpu_affinity: windows, performance_cores: windows, processor_scheduling: windows,
     hypervisor_boot: whpx, defender: windows, native_menu: mac, raw_disk: windows,
-    vulkan: windows, windows_runtime: whpx, hosted_ipsw: whpx && host?.arch === 'amd64', tray: windows, fullscreen_hotkey: windows,
+    vulkan: windows, windows_runtime: whpx, hosted_ipsw: whpx && host?.arch === 'amd64', tray: windows, fullscreen_hotkey: windows, webcam: windows,
   }
 }
 

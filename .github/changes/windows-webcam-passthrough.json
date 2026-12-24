@@ -1,0 +1,7 @@
+{
+  "group": "new",
+  "order": 10,
+  "authors": ["Reksa23"],
+  "zh": "新增 Windows 原生摄像头直通，通过 QEMU usb-redir 将宿主机摄像头虚拟为 USB UVC Bulk 摄像头供 macOS 的 Photo Booth 和 FaceTime 使用，默认关闭并支持在虚拟机配置中随时开关与切换设备。",
+  "en": "Added native Windows webcam passthrough over QEMU usb-redir exposing a host camera as a virtual USB UVC Bulk webcam for macOS Photo Booth and FaceTime, disabled by default with live toggle and camera selection in VM settings."
+}

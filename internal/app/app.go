@@ -325,6 +325,7 @@ func (a *App) shutdown(ctx context.Context) {
 	a.display.aspectLock.Close()
 	a.shutdownPlugins()
 	a.closePacketBridges()
+	a.closeWebcams()
 	a.mu.Lock()
 	gt := a.guestTools
 	ib := a.shell.imeBridge

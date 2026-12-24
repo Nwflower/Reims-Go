@@ -44,6 +44,7 @@ func (a *App) SuspendVM(driverID, name string) error {
 	w := vmstart.LineWriter(func(line string) { a.emitVMLogForDriver(ref.DriverID, ref.Name, line) })
 	var res driver.SuspendResult
 	err = a.withComputerUseVM(ctx, vm.Directory, func(operationCtx context.Context) error {
+		a.detachVMWebcamForSuspend(operationCtx, ref, vm.Directory)
 		var suspendErr error
 		res, suspendErr = svc.Suspend(operationCtx, ref, func(p driver.SuspendProgress) {
 			if pct, ok := suspendProgressPercent(p); ok {
@@ -57,6 +58,11 @@ func (a *App) SuspendVM(driverID, name string) error {
 	})
 	if err != nil {
 		a.emitVMLogForDriver(ref.DriverID, ref.Name, "Suspend error: "+err.Error())
+		if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
+			if _, cur, rerr := svc.Resolve(ctx, driverID, name); rerr == nil && cur.State == "running" {
+				a.syncVMWebcamOnStart(ref, cur.Directory)
+			}
+		}
 		return err
 	}
 	if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
@@ -167,6 +173,7 @@ func (a *App) resumeVMWithMode(driverID, name string, headless bool, guard *cont
 			a.watchWin10ColdRebootWithMode(ref.Name, addr, headless)
 		}
 		a.resumeVMMonitor(ref.Name, vm, startAt)
+		a.syncVMWebcamOnStart(ref, vm.Directory)
 	}
 	a.emitVMLogForDriver(ref.DriverID, ref.Name, fmt.Sprintf("Resumed %s in %.1fs", ref.Name, time.Since(startAt).Seconds()))
 	if a.hasActiveAgentSession(key) {

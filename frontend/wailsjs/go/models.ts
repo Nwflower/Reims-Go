@@ -975,6 +975,52 @@ export namespace app {
 	        this.running = source["running"];
 	    }
 	}
+	export class VMWebcamSettings {
+	    supported: boolean;
+	    runtime_supported: boolean;
+	    enabled: boolean;
+	    device_id: string;
+	    running: boolean;
+	    attached: boolean;
+	    streaming: boolean;
+	    last_error?: string;
+	    cameras: webcam.CameraDevice[];
+	
+	    static createFrom(source: any = {}) {
+	        return new VMWebcamSettings(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.supported = source["supported"];
+	        this.runtime_supported = source["runtime_supported"];
+	        this.enabled = source["enabled"];
+	        this.device_id = source["device_id"];
+	        this.running = source["running"];
+	        this.attached = source["attached"];
+	        this.streaming = source["streaming"];
+	        this.last_error = source["last_error"];
+	        this.cameras = this.convertValues(source["cameras"], webcam.CameraDevice);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 
 }
 
@@ -1759,6 +1805,7 @@ export namespace host {
 	    hosted_ipsw: boolean;
 	    tray: boolean;
 	    fullscreen_hotkey: boolean;
+	    webcam: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new Capabilities(source);
@@ -1783,6 +1830,7 @@ export namespace host {
 	        this.hosted_ipsw = source["hosted_ipsw"];
 	        this.tray = source["tray"];
 	        this.fullscreen_hotkey = source["fullscreen_hotkey"];
+	        this.webcam = source["webcam"];
 	    }
 	}
 	export class DataRootCheck {
@@ -4432,6 +4480,27 @@ export namespace version {
 	        this.asset_size = source["asset_size"];
 	        this.asset_sha256 = source["asset_sha256"];
 	        this.published_at = source["published_at"];
+	    }
+	}
+
+}
+
+export namespace webcam {
+	
+	export class CameraDevice {
+	    id: string;
+	    name: string;
+	    is_ir?: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new CameraDevice(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.is_ir = source["is_ir"];
 	    }
 	}
 

@@ -5,6 +5,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/secretstore"
 	"github.com/Nwflower/reims-go/internal/selfupdate"
+	"github.com/Nwflower/reims-go/internal/webcam"
 )
 
 const (
@@ -38,6 +39,7 @@ type Capabilities struct {
 	HostedIPSW          bool   `json:"hosted_ipsw"`
 	Tray                bool   `json:"tray"`
 	FullscreenHotkey    bool   `json:"fullscreen_hotkey"`
+	Webcam              bool   `json:"webcam"`
 }
 
 func Platform() Capabilities {
@@ -49,6 +51,7 @@ func Platform() Capabilities {
 		if selfupdate.Supported() == nil {
 			c.Update = "automatic"
 		}
+		c.Webcam = webcam.MediaFoundationAvailable()
 	}
 	return c
 }
@@ -68,6 +71,7 @@ func platform(os, arch string) Capabilities {
 		c.CPUAffinity, c.PerformanceCores, c.Defender = true, true, true
 		c.RawDisk, c.Vulkan = true, true
 		c.ProcessorScheduling, c.Tray, c.FullscreenHotkey = true, true, true
+		c.Webcam = true
 	case "darwin":
 		c.NativeMenu, c.Update, c.Credentials = true, "manual", "keychain"
 		if arch == "arm64" {

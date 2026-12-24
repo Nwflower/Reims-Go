@@ -3,7 +3,9 @@ package host
 import (
 	"encoding/binary"
 	"strings"
+	"unicode"
 	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // WSLStatus describes the read-only host availability of Windows Subsystem for
@@ -49,12 +51,40 @@ func probeLooksUTF16LE(raw []byte) bool {
 		return false
 	}
 	oddNulls := 0
-	for i := 1; i < len(raw); i += 2 {
+	evenNulls := 0
+	for i := 0; i < len(raw); i += 2 {
 		if raw[i] == 0 {
+			evenNulls++
+		}
+		if raw[i+1] == 0 {
 			oddNulls++
 		}
 	}
-	return oddNulls*4 >= len(raw)
+	// wsl.exe on Windows emits un-BOM'd UTF-16LE. Latin text has many odd NULs;
+	// pure CJK output (e.g. "没有已安装的分发\r\n") may only have odd NULs from
+	// CRLF or punctuation, or no NULs at all (in which case raw is not valid UTF-8).
+	if oddNulls > 0 && oddNulls > evenNulls {
+		return decodedUTF16LooksText(decodeProbeUTF16(raw, binary.LittleEndian))
+	}
+	if !utf8.Valid(raw) {
+		return decodedUTF16LooksText(decodeProbeUTF16(raw, binary.LittleEndian))
+	}
+	return false
+}
+
+func decodedUTF16LooksText(s string) bool {
+	if s == "" || strings.ContainsRune(s, utf8.RuneError) {
+		return false
+	}
+	for _, r := range s {
+		if r == '\r' || r == '\n' || r == '\t' || r == 0xFEFF {
+			continue
+		}
+		if !unicode.IsPrint(r) {
+			return false
+		}
+	}
+	return true
 }
 
 func decodeProbeUTF16(raw []byte, order binary.ByteOrder) string {

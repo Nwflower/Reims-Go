@@ -154,17 +154,40 @@ export function mapDistroDownloadToOptions(
   return out
 }
 
-/** Finds the latest distro-download task for a given distribution ID. */
+/** Derives the distro-download mode key matching backend selectDistroAssets. */
+export function distroDownloadModeKey(supportedModes?: string[]): string {
+  if (!supportedModes || supportedModes.length === 0) return ''
+  const modes = new Set<string>()
+  for (const raw of supportedModes) {
+    let norm = raw.trim().toLowerCase()
+    if (norm === 'rootfs' || norm === 'catalog') norm = 'wsl-rootfs'
+    if (norm) modes.add(norm)
+  }
+  if (modes.has('wsl-rootfs') && !modes.has('linux-direct') && !modes.has('cloud-image')) {
+    return 'wsl-rootfs'
+  }
+  if (modes.has('linux-direct') || modes.has('cloud-image')) {
+    return 'vmm'
+  }
+  return [...modes][0] ?? ''
+}
+
+/** Finds the latest distro-download task for a given distribution ID (and optional mode key). */
 export function findDistroDownloadTask<T extends { kind: string; vm?: string }>(
   tasks: T[],
   distroID: string,
+  modeKey?: string,
 ): T | undefined {
   const id = distroID.trim().toLowerCase()
   if (!id) return undefined
-  const prefix = `distro:${id}:`
+  const mode = modeKey?.trim().toLowerCase() ?? ''
+  const exact = mode ? `distro:${id}:${mode}` : ''
+  const prefix = mode ? `${exact}:` : `distro:${id}:`
   for (let i = tasks.length - 1; i >= 0; i--) {
     const task = tasks[i]
-    if (task.kind === 'distro-download' && (task.vm ?? '').toLowerCase().startsWith(prefix)) {
+    if (task.kind !== 'distro-download') continue
+    const vm = (task.vm ?? '').toLowerCase()
+    if (mode ? (vm === exact || vm.startsWith(prefix)) : vm.startsWith(prefix)) {
       return task
     }
   }

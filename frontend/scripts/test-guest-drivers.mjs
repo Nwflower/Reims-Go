@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadTestModule } from './load-test-module.mjs'
 
-const { defaultGuestDriver, eligibleGuestDrivers, filePickerPattern, filterDistributionsForModes, findDistroDownloadTask, hasGuestImagePicker, hasRestoreImagePicker, isAndroidDriver, mapDistroDownloadToOptions, mergeDriverPlanOptions, needsRuntimeSetup, restoreImageField, selectedAndroidMediaPath } = await loadTestModule(`export * from './lib/guestDrivers'`)
+const { defaultGuestDriver, distroDownloadModeKey, eligibleGuestDrivers, filePickerPattern, filterDistributionsForModes, findDistroDownloadTask, hasGuestImagePicker, hasRestoreImagePicker, isAndroidDriver, mapDistroDownloadToOptions, mergeDriverPlanOptions, needsRuntimeSetup, restoreImageField, selectedAndroidMediaPath } = await loadTestModule(`export * from './lib/guestDrivers'`)
 
 const mac = { os: 'darwin', arch: 'arm64' }
 const win = { os: 'windows', arch: 'amd64' }
@@ -173,10 +173,14 @@ test('mapDistroDownloadToOptions and findDistroDownloadTask wire downloaded asse
   assert.deepEqual(mapDistroDownloadToOptions('not-json', wslProps), {})
 
   const tasks = [
-    { id: '1', kind: 'distro-download', vm: 'distro:debian:vmm' },
-    { id: '2', kind: 'distro-download', vm: 'distro:ubuntu:wsl-rootfs' },
-    { id: '3', kind: 'distro-download', vm: 'distro:ubuntu:vmm' },
+    { id: '1', kind: 'distro-download', vm: 'distro:debian:vmm:13' },
+    { id: '2', kind: 'distro-download', vm: 'distro:ubuntu:wsl-rootfs:24.04' },
+    { id: '3', kind: 'distro-download', vm: 'distro:ubuntu:vmm:24.04' },
   ]
-  assert.equal(findDistroDownloadTask(tasks, 'ubuntu')?.id, '3')
+  assert.equal(distroDownloadModeKey(['wsl-rootfs']), 'wsl-rootfs')
+  assert.equal(distroDownloadModeKey(['linux-direct', 'cloud-image']), 'vmm')
+  assert.equal(findDistroDownloadTask(tasks, 'ubuntu', 'wsl-rootfs')?.id, '2')
+  assert.equal(findDistroDownloadTask(tasks, 'ubuntu', 'vmm')?.id, '3')
+  assert.equal(findDistroDownloadTask(tasks, 'debian', 'wsl-rootfs'), undefined)
   assert.equal(findDistroDownloadTask(tasks, 'fedora'), undefined)
 })

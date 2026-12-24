@@ -550,7 +550,7 @@ func (d *Driver) Create(ctx context.Context, req driver.CreateRequest, stdout, s
 	}
 	if rec.DefaultUser != "" {
 		if err := d.bootstrapDefaultUser(ctx, name, rec.DefaultUser, stdout, stderr); err != nil {
-			return err
+			return rollbackImported(err)
 		}
 	}
 	return nil

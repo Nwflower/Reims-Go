@@ -77,17 +77,24 @@ func (a *App) startDistroDownloadTask(
 ) (string, error) {
 	a.ensureTaskEmitter()
 	taskKey := fmt.Sprintf("distro:%s:%s", dist.ID, modeKey)
-	for _, existing := range a.tasks.mgr.list() {
-		if existing.Kind == "distro-download" && existing.Status == TaskRunning && existing.VM == taskKey {
-			return existing.ID, nil
-		}
+	if chID := strings.ToLower(strings.TrimSpace(ch.ID)); chID != "" {
+		taskKey += ":" + chID
 	}
-	ctx, cancel := context.WithCancel(a.baseCtx())
 	subject := ch.Name
 	if strings.TrimSpace(subject) == "" {
 		subject = dist.Name
 	}
-	id := a.tasks.mgr.start("distro-download", subject, taskKey, cancel)
+	var (
+		ctx    context.Context
+		cancel context.CancelFunc
+	)
+	id, attached := a.tasks.mgr.startOrAttachRunning("distro-download", subject, taskKey, func(string) context.CancelFunc {
+		ctx, cancel = context.WithCancel(a.baseCtx())
+		return cancel
+	})
+	if attached {
+		return id, nil
+	}
 
 	dl := dlOverride
 	if dl == nil {

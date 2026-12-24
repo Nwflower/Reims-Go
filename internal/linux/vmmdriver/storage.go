@@ -97,6 +97,9 @@ func (d *Driver) RunSnapshot(ctx context.Context, name, operation, snapName stri
 	if err != nil {
 		return err
 	}
+	unlock := d.lockVM(name)
+	defer unlock()
+
 	cfg, vmDir, err := d.findOwnedVM(name)
 	if err != nil {
 		return err
@@ -194,6 +197,9 @@ func (d *Driver) CloneCoW(ctx context.Context, sourceName, cloneName string, std
 
 // CloneCoWWithInfo clones a stopped reims-vmm VM and returns its VMInfo.
 func (d *Driver) CloneCoWWithInfo(ctx context.Context, sourceName, cloneName string, _, _ io.Writer) (driver.VMInfo, error) {
+	unlock := d.lockVM(sourceName)
+	defer unlock()
+
 	srcCfg, srcDir, err := d.findOwnedVM(sourceName)
 	if err != nil {
 		return driver.VMInfo{}, err
@@ -245,23 +251,27 @@ func (d *Driver) CloneCoWWithInfo(ctx context.Context, sourceName, cloneName str
 	}
 	if srcCfg.CloudInit != nil {
 		ciCopy := *srcCfg.CloudInit
+		hostname := sanitizeHostname(target)
 		if err := os.MkdirAll(filepath.Join(cloneDir, "cloud-init"), 0o755); err != nil {
 			cleanup()
 			return driver.VMInfo{}, fmt.Errorf("create clone cloud-init directory: %w", err)
 		}
 		if ciCopy.UserData != "" && isPathWithinRoot(ciCopy.UserData, srcDir) {
 			dstUD := filepath.Join(cloneDir, "cloud-init", filepath.Base(ciCopy.UserData))
-			if raw, rerr := os.ReadFile(ciCopy.UserData); rerr == nil {
-				if err := atomicfile.Write(dstUD, raw, 0o644); err != nil {
-					cleanup()
-					return driver.VMInfo{}, fmt.Errorf("clone cloud-init user-data: %w", err)
-				}
-				ciCopy.UserData = dstUD
+			raw, rerr := os.ReadFile(ciCopy.UserData)
+			if rerr != nil {
+				cleanup()
+				return driver.VMInfo{}, fmt.Errorf("read source cloud-init user-data: %w", rerr)
 			}
+			updatedUD := rewriteCloudInitHostname(raw, hostname)
+			if err := atomicfile.Write(dstUD, updatedUD, 0o644); err != nil {
+				cleanup()
+				return driver.VMInfo{}, fmt.Errorf("clone cloud-init user-data: %w", err)
+			}
+			ciCopy.UserData = dstUD
 		}
 		if ciCopy.MetaData != "" && isPathWithinRoot(ciCopy.MetaData, srcDir) {
 			dstMD := filepath.Join(cloneDir, "cloud-init", filepath.Base(ciCopy.MetaData))
-			hostname := sanitizeHostname(target)
 			md := fmt.Sprintf("instance-id: %s\nlocal-hostname: %s\n", hostname, hostname)
 			if err := atomicfile.Write(dstMD, []byte(md), 0o644); err != nil {
 				cleanup()
@@ -271,10 +281,41 @@ func (d *Driver) CloneCoWWithInfo(ctx context.Context, sourceName, cloneName str
 		}
 		cloneCfg.CloudInit = &ciCopy
 	}
+	for _, keyFile := range []struct {
+		name string
+		perm os.FileMode
+	}{
+		{name: "ssh_id_ed25519", perm: 0o600},
+		{name: "ssh_id_ed25519.pub", perm: 0o644},
+	} {
+		srcKey := filepath.Join(srcDir, keyFile.name)
+		raw, err := os.ReadFile(srcKey)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			cleanup()
+			return driver.VMInfo{}, fmt.Errorf("read source %s: %w", keyFile.name, err)
+		}
+		if err := atomicfile.Write(filepath.Join(cloneDir, keyFile.name), raw, keyFile.perm); err != nil {
+			cleanup()
+			return driver.VMInfo{}, fmt.Errorf("clone %s: %w", keyFile.name, err)
+		}
+	}
 
 	if err := driver.WriteVMRecord(cloneDir, configFilename, cloneCfg); err != nil {
 		cleanup()
 		return driver.VMInfo{}, fmt.Errorf("write clone config: %w", err)
 	}
 	return d.buildVMInfo(cloneCfg, cloneDir), nil
+}
+
+func rewriteCloudInitHostname(raw []byte, hostname string) []byte {
+	lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
+	for i, line := range lines {
+		if strings.HasPrefix(line, "hostname:") {
+			lines[i] = "hostname: " + hostname
+		}
+	}
+	return []byte(strings.Join(lines, "\n"))
 }

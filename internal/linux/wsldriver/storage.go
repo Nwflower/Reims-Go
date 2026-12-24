@@ -199,7 +199,16 @@ func (d *Driver) RunSnapshot(ctx context.Context, name, operation, snapName stri
 		writeDecoded(stdout, iOut)
 		writeDecoded(stderr, iErr)
 		if runErr != nil {
-			return formatWSLError("wsl --import", iOut, iErr, runErr)
+			// The original distro was already unregistered; attempt one final
+			// background re-import before surfacing manual recovery instructions.
+			if rOut, rErr, retryErr := d.importArchiveWithRetry(context.Background(), vm.Name, vmDir, restoreFile, wslVer, useVHD); retryErr == nil {
+				writeDecoded(stdout, rOut)
+				writeDecoded(stderr, rErr)
+			} else {
+				writeDecoded(stderr, rErr)
+				return fmt.Errorf("%w (distribution %q was already unregistered; snapshot archive remains at %q and can be restored manually with: wsl --import %s %s %s)",
+					formatWSLError("wsl --import", iOut, iErr, runErr), vm.Name, restoreFile, vm.Name, vmDir, restoreFile)
+			}
 		}
 		d.refreshRecordLxss(ctx, vm.Name, vmDir, &rec)
 		return driver.WriteVMRecord(vmDir, recordFilename, rec)
@@ -283,6 +292,11 @@ func (d *Driver) CloneCoWWithInfo(ctx context.Context, sourceName, cloneName str
 	}
 	defer os.Remove(tmpTar)
 
+	rollbackClone := func() {
+		_, _, _ = d.commander().Run(context.Background(), "--unregister", target)
+		cleanup()
+	}
+
 	wslVer := srcRec.WSLVersion
 	if wslVer != 1 && wslVer != 2 {
 		wslVer = 2
@@ -291,12 +305,12 @@ func (d *Driver) CloneCoWWithInfo(ctx context.Context, sourceName, cloneName str
 	writeDecoded(stdout, iOut)
 	writeDecoded(stderr, iErr)
 	if runErr != nil {
-		cleanup()
+		rollbackClone()
 		return driver.VMInfo{}, formatWSLError("wsl --import", iOut, iErr, runErr)
 	}
 
 	if err := driver.WriteOwnerDriver(cloneDir, d.ID()); err != nil {
-		cleanup()
+		rollbackClone()
 		return driver.VMInfo{}, fmt.Errorf("write clone owner marker: %w", err)
 	}
 	cloneRec := vmRecord{
@@ -313,7 +327,7 @@ func (d *Driver) CloneCoWWithInfo(ctx context.Context, sourceName, cloneName str
 	}
 	d.refreshRecordLxss(ctx, target, cloneDir, &cloneRec)
 	if err := driver.WriteVMRecord(cloneDir, recordFilename, cloneRec); err != nil {
-		cleanup()
+		rollbackClone()
 		return driver.VMInfo{}, fmt.Errorf("write clone metadata record: %w", err)
 	}
 	return d.Show(ctx, target)

@@ -41,6 +41,8 @@ fi`
 		return formatWSLError("wsl configure default user", outBytes, errBytes, err)
 	}
 	// Terminate this single distro so /etc/wsl.conf takes effect on next start (never --shutdown).
-	_, _, _ = d.commander().Run(ctx, "--terminate", distroName)
+	if tOut, tErr, termErr := d.commander().Run(ctx, "--terminate", distroName); termErr != nil && stderr != nil {
+		fmt.Fprintf(stderr, "warning: wsl --terminate %s failed after configuring /etc/wsl.conf: %v\n", distroName, formatWSLError("wsl --terminate", tOut, tErr, termErr))
+	}
 	return nil
 }

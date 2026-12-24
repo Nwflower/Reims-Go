@@ -15,7 +15,7 @@ import {
 import { AUTO_RESOLUTION_OPTION, initialWizardManualResolution, resolveEffectiveWizardOpts, selectWizardResolution, switchWizardGraphics, toggleWizardBorderless } from '../lib/displayResolution'
 import { driverRunnerReady, isMacOSDriver, STAMBHA_DRIVER_ID } from '../lib/endpoints'
 import { FullscreenDisplayPreset, fullscreenDisplayPresets, resolveAutoDisplayPreset, windowDisplayPresets } from '../lib/format'
-import { defaultGuestDriver, filterDistributionsForModes, findDistroDownloadTask, isAndroidDriver, mapDistroDownloadToOptions, mergeDriverPlanOptions, restoreImageField, selectedAndroidMediaPath } from '../lib/guestDrivers'
+import { defaultGuestDriver, distroDownloadModeKey, filterDistributionsForModes, findDistroDownloadTask, isAndroidDriver, mapDistroDownloadToOptions, mergeDriverPlanOptions, restoreImageField, selectedAndroidMediaPath } from '../lib/guestDrivers'
 import { findActiveInstallerTask, findRunningRestoreTask, taskStopAction, taskTitle } from '../lib/tasks'
 import { useNetworkPlan } from '../lib/useNetworkPlan'
 import { ARMNetwork } from './ARMNetwork'
@@ -96,8 +96,10 @@ export const CreateWizard: React.FC<Props> = ({
   const [androidMediaReport, setAndroidMediaReport] = useState<AndroidMediaReport | null>(null)
   const [driverPlan, setDriverPlan] = useState<CreatePlan | null>(null)
   const selectedDistro = typeof driverOpts.distro === 'string' ? driverOpts.distro : ''
-  const distroTask = !legacyDriver && selectedDistro ? findDistroDownloadTask(tasks, selectedDistro) : undefined
+  const distroModeKey = distroDownloadModeKey(driverPlan?.supported_source_modes)
+  const distroTask = !legacyDriver && selectedDistro ? findDistroDownloadTask(tasks, selectedDistro, distroModeKey) : undefined
   const appliedDistroTaskRef = useRef('')
+  const appliedDistroFieldsRef = useRef<{ driverID: string; distro: string; fields: string[] } | null>(null)
   const androidDriverSelected = !legacyDriver && isAndroidDriver(activeDriver)
   const androidMediaPath = androidDriverSelected ? selectedAndroidMediaPath(driverOpts) : ''
 
@@ -140,14 +142,35 @@ export const CreateWizard: React.FC<Props> = ({
   }, [legacyDriver, androidDriverSelected, activeDriver, driverPlan?.supported_source_modes])
 
   useEffect(() => {
+    const prevApplied = appliedDistroFieldsRef.current
+    if (prevApplied && (prevApplied.driverID !== driverID || prevApplied.distro !== selectedDistro)) {
+      appliedDistroFieldsRef.current = null
+      appliedDistroTaskRef.current = ''
+      setDriverOpts((prev) => {
+        let changed = false
+        const next = { ...prev }
+        for (const f of prevApplied.fields) {
+          if (Object.prototype.hasOwnProperty.call(next, f) && next[f] !== '') {
+            delete next[f]
+            changed = true
+          }
+        }
+        return changed ? next : prev
+      })
+    }
+  }, [driverID, selectedDistro])
+
+  useEffect(() => {
     if (!distroTask || distroTask.status !== 'done' || !distroTask.result) return
-    const key = `${driverID}:${distroTask.id}:${distroTask.updated_at}`
+    const key = `${driverID}:${selectedDistro}:${distroTask.id}:${distroTask.updated_at}`
     if (appliedDistroTaskRef.current === key) return
     const mapped = mapDistroDownloadToOptions(distroTask.result, activeDriver?.create_schema?.properties)
-    if (Object.keys(mapped).length === 0) return
+    const fields = Object.keys(mapped)
+    if (fields.length === 0) return
     appliedDistroTaskRef.current = key
+    appliedDistroFieldsRef.current = { driverID, distro: selectedDistro, fields }
     setDriverOpts((prev) => ({ ...prev, ...mapped }))
-  }, [distroTask, driverID, activeDriver])
+  }, [distroTask, driverID, selectedDistro, activeDriver])
 
   useEffect(() => {
     if (!androidDriverSelected) {

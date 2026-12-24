@@ -1,0 +1,7 @@
+{
+  "authors": ["hexwander"],
+  "en": "Fix `reims-go -v` and `reims-go --version` to print the version instead of failing as undefined flags.",
+  "group": "fixes",
+  "order": 0,
+  "zh": "修复 `reims-go -v` 与 `reims-go --version` 因未定义标志报错的问题，现在会正确输出版本号。"
+}

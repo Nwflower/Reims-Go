@@ -47,11 +47,16 @@ func run(args []string) (i18n.Locale, error) {
 	dataRootFlag := fs.String("data-root", "", "Override reims-go data root directory")
 	helpFlag := fs.Bool("help", false, "Show CLI usage")
 	hFlag := fs.Bool("h", false, "Show CLI usage")
+	versionFlag := fs.Bool("v", false, "Show current version")
+	fs.BoolVar(versionFlag, "version", false, "Show current version")
 	if err := fs.Parse(args); err != nil {
 		return i18n.Detect(), err
 	}
 
 	rest := fs.Args()
+	if *versionFlag {
+		rest = []string{"version"}
+	}
 	usage := len(rest) == 0 || *helpFlag || *hFlag
 	loc := i18n.EffectiveLocale(i18n.ParsePreference(*langFlag))
 	safeRead := usage || readOnlySafeCommand(rest[0]) && rest[0] != "doctor"
@@ -128,7 +133,7 @@ func run(args []string) (i18n.Locale, error) {
 		return loc, cmdPlugin(cfg, loc, rest[1:])
 	case "host":
 		return loc, cmdHost(cfg, rest[1:])
-	case "version", "-v", "--version":
+	case "version":
 		fmt.Printf("reims-go %s\n", version.Version)
 		return loc, nil
 	case "help", "-h", "--help":
@@ -221,7 +226,7 @@ func cmdHost(cfg *config.Config, args []string) error {
 
 func readOnlySafeCommand(cmd string) bool {
 	switch cmd {
-	case "version", "-v", "--version", "help", "-h", "--help", "doctor", "host":
+	case "version", "help", "-h", "--help", "doctor", "host":
 		return true
 	}
 	return false

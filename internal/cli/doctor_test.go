@@ -3,12 +3,14 @@ package cli
 import (
 	"bytes"
 	"context"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/plugin"
 	hostsvc "github.com/Nwflower/reims-go/internal/service/host"
 )
 
@@ -108,6 +110,9 @@ func TestLPELogicalCPUsFallsBackToNonLPEMask(t *testing.T) {
 }
 
 func TestCollectDoctorPreflightDispatchesGuestWHPXAdvice(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("WHPX preflight advice is registered by the Windows-only macOS guest plugin")
+	}
 	cfg := &config.Config{DataRoot: t.TempDir(), Locale: i18n.EnUS}
 	snap := hostsvc.DoctorSnapshot{
 		Host: host.Report{
@@ -126,5 +131,17 @@ func TestCollectDoctorPreflightDispatchesGuestWHPXAdvice(t *testing.T) {
 	writeDoctorPreflight(&out, res)
 	if !strings.Contains(out.String(), want) {
 		t.Fatalf("writeDoctorPreflight output missing advice:\n%s", out.String())
+	}
+}
+
+func TestWriteDoctorPreflightFormatsWarningsAndAdvices(t *testing.T) {
+	var out bytes.Buffer
+	writeDoctorPreflight(&out, plugin.PreflightResult{
+		Warnings: []string{"  warn one  ", "   "},
+		Advices:  []string{"advice one"},
+	})
+	got := out.String()
+	if !strings.Contains(got, "  ! warn one\n") || !strings.Contains(got, "  - advice one\n") {
+		t.Fatalf("unexpected preflight output:\n%s", got)
 	}
 }

@@ -255,8 +255,10 @@ export const PluginMarket: React.FC<Props> = ({
     setProgress((prev) => ({ ...prev, [id]: { id, phase: 'download', done: 0, total: item.entry.size_bytes ?? 0 } }))
     try {
       const info = await api.InstallMarketPluginVersion(id, item.entry.version)
-      await onChanged({})
-      if (info && !info.enabled) {
+      await onChanged(info?.enabled && !item.installed ? { enabled: info } : {})
+      // An update must respect a previously disabled official plugin. Changed
+      // entries still go through the normal approval prompt.
+      if (info && !info.enabled && (info.needs_approval || info.trust !== 'official')) {
         if (promptTargetIDRef.current) {
           if (promptTargetIDRef.current !== info.id && !promptQueueRef.current.some((p) => p.id === info.id)) {
             promptQueueRef.current.push(info)

@@ -187,6 +187,8 @@ export const PluginsPage: React.FC<Props> = ({
       onThemeChanged?.()
       if (enable) adoptPluginLocale(p)
     } catch (e) {
+      // The host may have detected a changed entry while enabling it.
+      if (enable) await reload()
       onError(tr('pluginFailToggle'), e)
     } finally {
       setBusyID('')

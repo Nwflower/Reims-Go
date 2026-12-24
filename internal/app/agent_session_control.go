@@ -379,10 +379,7 @@ func (a *App) ResumeAgentSession(driverID, name string) error {
 func (a *App) handlePhysicalUserTakeover(vmKey, reason string) {
 	now := time.Now()
 	a.mu.Lock()
-	pauseSec := 5
-	if a.cfg != nil {
-		pauseSec = a.cfg.EffectiveAgentTakeoverPauseSec()
-	}
+	pauseSec := a.cfg.EffectiveAgentTakeoverPauseSec()
 	mgr := a.pluginMgr
 	a.mu.Unlock()
 
@@ -392,7 +389,9 @@ func (a *App) handlePhysicalUserTakeover(vmKey, reason string) {
 		a.sessions.mu.Unlock()
 		return
 	}
-	manual := pauseSec == 0 || sess.takeoverPolicy == "manual"
+	// Only the user's preference can turn physical input into an indefinite
+	// hold. Explicit host and session pauses remain independent.
+	manual := pauseSec == 0
 	wasPaused := sess.takeoverPaused
 	sess.takeoverPaused = true
 	if manual {
@@ -432,8 +431,12 @@ func (a *App) checkUserTakeover(vmKey, vmName string) error {
 		if !sess.takeoverUntil.IsZero() && !now.Before(sess.takeoverUntil) {
 			sess.takeoverPaused = false
 			sess.takeoverUntil = time.Time{}
+			stillPaused := sess.pausedForUser
 			a.sessions.mu.Unlock()
 			a.refreshAgentSessionVisuals(vmKey)
+			if stillPaused {
+				return a.computerUseHostError("session_paused", "err.computer_use.session_paused", i18n.Vars{"name": vmName})
+			}
 			return nil
 		}
 		a.sessions.mu.Unlock()

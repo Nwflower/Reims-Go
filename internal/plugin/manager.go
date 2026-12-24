@@ -281,6 +281,15 @@ func (m *Manager) registerExternalDir(dir string, rec *PluginRecord, safeMode bo
 	}
 
 	needsApproval := computeNeedsApproval(man, trust, rec.ApprovedPermissions, rec.ApprovedEntryHash, entryHash)
+	// A pre-upgrade install may never have been enabled. Offer one-click
+	// enable only if its original official signature can still be verified.
+	// Loading it must neither grant permissions nor start it.
+	if needsApproval && !rec.Enabled && !safeMode && rec.Source == SourceMarket && trust == TrustOfficial &&
+		rec.ApprovedEntryHash == "" && len(rec.ApprovedPermissions) == 0 && len(rec.InstalledVersions) <= 1 &&
+		rec.Version == man.Version && len(m.opts.Keyring) > 0 {
+		report := ScanDirectory(dir, m.opts.HostVersion, ScanOptions{Keyring: m.opts.Keyring, RequireChecksums: true})
+		needsApproval = report.HardBlocked || report.Trust != TrustOfficial
+	}
 	desired := rec.Enabled && !safeMode && !needsApproval
 	if desired && m.opts.ExternalFilter != nil && !m.opts.ExternalFilter(man) {
 		desired = false
@@ -312,8 +321,8 @@ func (m *Manager) registerExternalDir(dir string, rec *PluginRecord, safeMode bo
 	})
 }
 
-// computeNeedsApproval applies the same gate to every installed package,
-// official ones included: trust labels a plugin, it does not waive review.
+// computeNeedsApproval checks recorded approvals, including those established
+// at official market install. A trust label alone never overrides a changed pin.
 // Only dev links skip entry hash pinning, since their code changes on every build.
 func computeNeedsApproval(m Manifest, trust TrustLevel, approvedPerms []string, approvedHash, currentHash string) bool {
 	approvedSet := make(map[string]bool, len(approvedPerms))
@@ -326,12 +335,10 @@ func computeNeedsApproval(m Manifest, trust TrustLevel, approvedPerms []string, 
 			return true
 		}
 	}
-	// L3 sidecars and interactive UI scripts require explicit approval of their
-	// exact entry hash so upgrades modifying executable code pause for re-review (§7.2).
-	if trust != TrustDev && (m.InferTier(false) == TierL3 || len(collectUIScriptPaths(m)) > 0) {
-		if currentHash == "" || approvedHash != currentHash {
-			return true
-		}
+	// A changed, removed or unreadable executable/script needs review (§7.2).
+	if trust != TrustDev {
+		entry, _ := collectApprovalEntryPaths(m)
+		return approvedHash != currentHash || (entry != "" && currentHash == "")
 	}
 	return false
 }

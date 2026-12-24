@@ -67,7 +67,6 @@ func newCloneSettingsEnv(t *testing.T) (*App, *plugin.Manager, driver.Driver) {
 		vm: vmInventoryController{
 			transitions:    map[string]string{},
 			pendingChanges: map[string][]PendingChange{},
-			diskPaths:      map[string]cachedDiskPath{},
 			procSamples:    map[string]host.ProcessSample{},
 		},
 	}
@@ -171,5 +170,65 @@ func TestSecretMissingMessageLocalized(t *testing.T) {
 		if msg == "" || msg == key {
 			t.Fatalf("%s %q did not resolve", loc, key)
 		}
+	}
+}
+
+func TestComputerUseVMAccessThreeStatePolicy(t *testing.T) {
+	app, mgr, drv := newCloneSettingsEnv(t)
+	createVMs(t, drv, "managed-vm")
+	managedKey := driver.NewVMRef(drv.ID(), "managed-vm").Key()
+	managedVM, err := app.resolveVMInfo(drv.ID(), "managed-vm")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Unset allow_ai_access defaults to true for managed VMs when plugin declares allow_ai_access.
+	if !app.computerUseVMAccessForVM(mgr, cloneSourceSettingPlugin, managedVM) {
+		t.Fatal("managed VM with unset allow_ai_access should default to allowed")
+	}
+	if !app.computerUseVMAccessEnabled(mgr, cloneSourceSettingPlugin, managedKey) {
+		t.Fatal("computerUseVMAccessEnabled should default to allowed for managed VM")
+	}
+	uiVals := app.GetVMPluginSettings(managedKey)
+	if allow, ok := uiVals[cloneSourceSettingPlugin][computerUseAccessSetting].(bool); !ok || !allow {
+		t.Fatalf("GetVMPluginSettings managed default = %v (ok=%v), want true", allow, ok)
+	}
+
+	// Explicit false denies access and overrides default-allow.
+	if err := mgr.SetSettings(cloneSourceSettingPlugin, managedKey, map[string]any{computerUseAccessSetting: false}); err != nil {
+		t.Fatal(err)
+	}
+	if app.computerUseVMAccessForVM(mgr, cloneSourceSettingPlugin, managedVM) {
+		t.Fatal("explicit allow_ai_access=false must deny access")
+	}
+	uiVals = app.GetVMPluginSettings(managedKey)
+	if allow, ok := uiVals[cloneSourceSettingPlugin][computerUseAccessSetting].(bool); !ok || allow {
+		t.Fatalf("GetVMPluginSettings explicit false = %v (ok=%v), want false", allow, ok)
+	}
+
+	// Unmanaged host WSL distro (managed=false, ownership=host) defaults to denied when unset.
+	hostWSL := driver.VMInfo{
+		DriverID: "reims.driver.wsl",
+		Name:     "Ubuntu",
+		DriverData: map[string]any{
+			"managed":   false,
+			"ownership": "host",
+		},
+	}
+	hostWSLKey := hostWSL.Ref().Key()
+	if app.computerUseVMAccessForVM(mgr, cloneSourceSettingPlugin, hostWSL) {
+		t.Fatal("unmanaged host WSL VM with unset allow_ai_access must default to denied")
+	}
+	// Explicit true unlocks the unmanaged host WSL VM if the user opts in.
+	if err := mgr.SetSettings(cloneSourceSettingPlugin, hostWSLKey, map[string]any{computerUseAccessSetting: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !app.computerUseVMAccessForVM(mgr, cloneSourceSettingPlugin, hostWSL) {
+		t.Fatal("explicit allow_ai_access=true must allow unmanaged host WSL VM")
+	}
+
+	// Unregistered plugins without an allow_ai_access schema never inherit default-allow.
+	if app.computerUseVMAccessForVM(mgr, "unknown.plugin", managedVM) {
+		t.Fatal("plugin without allow_ai_access schema must not inherit default-allow")
 	}
 }

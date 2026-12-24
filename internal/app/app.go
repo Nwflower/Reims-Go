@@ -501,12 +501,9 @@ func (a *App) SetMinimizeToTray(enabled bool) error {
 // keyboard/mouse takeover on a VM window (0 = pause until manual Resume).
 func (a *App) SetAgentTakeoverPauseSec(seconds int) error {
 	if seconds < 0 {
-		seconds = 0
+		return a.setPreference(func(cfg *config.Config) { cfg.AgentTakeoverPauseSec = nil })
 	}
-	if seconds > 300 {
-		seconds = 300
-	}
-	v := seconds
+	v := min(seconds, 300)
 	return a.setPreference(func(cfg *config.Config) { cfg.AgentTakeoverPauseSec = &v })
 }
 

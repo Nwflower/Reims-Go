@@ -83,7 +83,7 @@ func (a *App) handleComputerUseVMGet(_ context.Context, raw json.RawMessage, mgr
 }
 
 func (a *App) computerUseVMView(vm driver.VMInfo, mgr *plugin.Manager, pluginID string) pluginproto.VMView {
-	accessEnabled := a.computerUseVMAccessEnabled(mgr, pluginID, vm.Ref().Key())
+	accessEnabled := a.computerUseVMAccessForVM(mgr, pluginID, vm)
 	view := pluginproto.VMView{
 		VM:         vm.Ref().Key(),
 		Name:       vm.Name,

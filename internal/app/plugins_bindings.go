@@ -219,7 +219,26 @@ func (a *App) GetVMPluginSettings(vmKey string) map[string]map[string]any {
 	if mgr == nil {
 		return map[string]map[string]any{}
 	}
-	return mgr.GetAllVMSettings(vmKey)
+	out := mgr.GetAllVMSettings(vmKey)
+	if strings.TrimSpace(vmKey) == "" {
+		return out
+	}
+	var defaultChecked bool
+	var defaultAllow bool
+	for pluginID, vals := range out {
+		if !pluginDeclaresAIAccess(mgr, pluginID) {
+			continue
+		}
+		if _, explicit := mgr.SavedBoolSettingState(pluginID, vmKey, computerUseAccessSetting); explicit {
+			continue
+		}
+		if !defaultChecked {
+			defaultAllow = a.computerUseDefaultVMAccess(vmKey)
+			defaultChecked = true
+		}
+		vals[computerUseAccessSetting] = defaultAllow
+	}
+	return out
 }
 
 func (a *App) GetPluginUIContributions() PluginUIContributions {

@@ -138,7 +138,7 @@ func main() {
 			CSSDropValue:       "drop",
 		},
 		AssetServer: &assetserver.Options{
-			Assets:  assets,
+			Assets:  newCompressedAssetsFS(assets),
 			Handler: desktopApp.PluginAssetHandler(),
 		},
 		BackgroundColour: &options.RGBA{R: 28, G: 28, B: 30, A: 255},

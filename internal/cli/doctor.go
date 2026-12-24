@@ -12,6 +12,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/dataroot"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/plugin"
 	hostsvc "github.com/Nwflower/reims-go/internal/service/host"
 )
 
@@ -21,9 +22,11 @@ func cmdDoctor(cfg *config.Config, loc i18n.Locale, root dataroot.Status, args [
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	snap := hostsvc.InspectDoctor(context.Background(), cfg, root, nativeVirtualizationStatus)
+	ctx := context.Background()
+	snap := hostsvc.InspectDoctor(ctx, cfg, root, nativeVirtualizationStatus)
 	rep := snap.Host
 	active := snap.ActiveRuntime
+	preflight := collectDoctorPreflight(ctx, cfg, snap)
 
 	if *asJSON {
 		payload := map[string]any{
@@ -31,6 +34,9 @@ func cmdDoctor(cfg *config.Config, loc i18n.Locale, root dataroot.Status, args [
 			"config":    cfg,
 			"runtime":   active,
 			"data_root": root,
+		}
+		if len(preflight.Warnings) > 0 || len(preflight.Advices) > 0 {
+			payload["preflight"] = preflight
 		}
 		return printJSON(payload)
 	}
@@ -89,7 +95,38 @@ func cmdDoctor(cfg *config.Config, loc i18n.Locale, root dataroot.Status, args [
 			}
 		}
 	}
+	writeDoctorPreflight(os.Stdout, preflight)
 	return nil
+}
+
+func collectDoctorPreflight(ctx context.Context, cfg *config.Config, snap hostsvc.DoctorSnapshot) plugin.PreflightResult {
+	if cfg == nil || strings.TrimSpace(cfg.DataRoot) == "" {
+		return plugin.PreflightResult{}
+	}
+	mgr, _, err := openCLIPluginManager(cfg, false)
+	if err != nil {
+		return plugin.PreflightResult{}
+	}
+	defer mgr.Close()
+	var rtCaps []string
+	if snap.ActiveRuntime != nil {
+		rtCaps = snap.ActiveRuntime.Manifest.Capabilities
+	}
+	facts := hostsvc.BuildHostFacts(snap.Host, rtCaps)
+	return mgr.Registry().Hooks().DispatchPreflight(ctx, plugin.PreflightPayload{HostFacts: facts})
+}
+
+func writeDoctorPreflight(w io.Writer, preflight plugin.PreflightResult) {
+	for _, msg := range preflight.Warnings {
+		if trimmed := strings.TrimSpace(msg); trimmed != "" {
+			fmt.Fprintf(w, "  ! %s\n", trimmed)
+		}
+	}
+	for _, msg := range preflight.Advices {
+		if trimmed := strings.TrimSpace(msg); trimmed != "" {
+			fmt.Fprintf(w, "  - %s\n", trimmed)
+		}
+	}
 }
 
 func writeDoctorHybridCores(w io.Writer, loc i18n.Locale, rep host.Report) {

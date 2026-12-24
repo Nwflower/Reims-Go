@@ -73,22 +73,6 @@ func NewTransportServer(clip Clipboard) *Server {
 	return s
 }
 
-// RegisterRoute dynamically mounts an HTTP handler on the Guest Tools bridge
-// and returns an unregister function for Scope.OnDispose (§5.4).
-func (s *Server) RegisterRoute(routePath string, handler http.HandlerFunc) func() {
-	s.mu.Lock()
-	if s.dynamicRoutes == nil {
-		s.dynamicRoutes = make(map[string]http.HandlerFunc)
-	}
-	s.dynamicRoutes[routePath] = handler
-	s.mu.Unlock()
-	return func() {
-		s.mu.Lock()
-		delete(s.dynamicRoutes, routePath)
-		s.mu.Unlock()
-	}
-}
-
 // HasRoute reports whether routePath is currently registered on the bridge.
 func (s *Server) HasRoute(routePath string) bool {
 	s.mu.RLock()

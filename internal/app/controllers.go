@@ -56,7 +56,6 @@ type vmInventoryController struct {
 	lastVMsAt                  time.Time // when pollVMs last refreshed lastVMs; zero = stale
 	lastVMListErr              error
 	stopPoll                   context.CancelFunc
-	diskPaths                  map[string]cachedDiskPath
 	procSamples                map[string]host.ProcessSample
 	guideRecheckVMs            map[string]bool
 	pendingGuideHandoffs       map[string]string

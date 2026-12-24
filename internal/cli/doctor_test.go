@@ -2,11 +2,14 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"strings"
 	"testing"
 
+	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	hostsvc "github.com/Nwflower/reims-go/internal/service/host"
 )
 
 func TestWriteDoctorHybridCoresThreeTier(t *testing.T) {
@@ -101,5 +104,27 @@ func TestLPELogicalCPUsFallsBackToNonLPEMask(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("lpeLogicalCPUs = %v, want %v", got, want)
 		}
+	}
+}
+
+func TestCollectDoctorPreflightDispatchesGuestWHPXAdvice(t *testing.T) {
+	cfg := &config.Config{DataRoot: t.TempDir(), Locale: i18n.EnUS}
+	snap := hostsvc.DoctorSnapshot{
+		Host: host.Report{
+			WHPXCaps: host.WHPXCapabilities{
+				KernelIrqchipAvailable: true,
+				NestedVirtProperty:     false,
+			},
+		},
+	}
+	res := collectDoctorPreflight(context.Background(), cfg, snap)
+	want := i18n.T(i18n.EnUS, "core.preflight.whpx_irqchip_advice")
+	if len(res.Advices) != 1 || res.Advices[0] != want {
+		t.Fatalf("preflight advices = %v, want [%q]", res.Advices, want)
+	}
+	var out bytes.Buffer
+	writeDoctorPreflight(&out, res)
+	if !strings.Contains(out.String(), want) {
+		t.Fatalf("writeDoctorPreflight output missing advice:\n%s", out.String())
 	}
 }

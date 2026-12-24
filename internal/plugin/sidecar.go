@@ -511,53 +511,6 @@ func (s *SidecarSupervisor) Call(ctx context.Context, method string, params any,
 	return inst.rpc.Call(ctx, method, params, out)
 }
 
-// Reload performs zero-downtime replacement: spawns new Sidecar, swaps pointer,
-// drains in-flight requests on old Sidecar, then terminates old Job Object (§8).
-func (s *SidecarSupervisor) Reload(ctx context.Context) error {
-	s.startMu.Lock()
-	defer s.startMu.Unlock()
-
-	s.mu.Lock()
-	if s.stopped {
-		s.mu.Unlock()
-		return errors.New("sidecar supervisor stopped")
-	}
-	s.mu.Unlock()
-
-	newInst, caps, err := s.spawnInstance(ctx)
-	if err != nil {
-		return err
-	}
-	s.mu.Lock()
-	if s.stopped {
-		s.mu.Unlock()
-		s.terminateInstance(newInst)
-		return errors.New("sidecar stopped during reload")
-	}
-	old := s.cur
-	s.cur = newInst
-	s.capabilities = caps
-	s.crashCount = 0
-	s.lastActivity = time.Now()
-	if s.opts.IdleTimeout > 0 && s.idleCancel == nil {
-		idleCtx, cancel := context.WithCancel(context.Background())
-		s.idleCancel = cancel
-		go s.idleWatchLoop(idleCtx)
-	}
-	s.mu.Unlock()
-
-	if old != nil {
-		go func() {
-			deadline := time.Now().Add(5 * time.Second)
-			for old.inFlight.Load() > 0 && time.Now().Before(deadline) {
-				time.Sleep(25 * time.Millisecond)
-			}
-			s.terminateInstance(old)
-		}()
-	}
-	return nil
-}
-
 // IsRunning reports whether a Sidecar child process is currently alive.
 func (s *SidecarSupervisor) IsRunning() bool {
 	s.mu.Lock()

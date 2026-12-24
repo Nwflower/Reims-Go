@@ -1,3 +1,5 @@
+//go:build darwin
+
 package applevz
 
 import (
@@ -148,6 +150,15 @@ func (d *Driver) Delete(ctx context.Context, name string, keepFiles bool, _, _ i
 	}
 	// lockStopped re-resolved the owned, non-symlink child of the driver root.
 	return os.RemoveAll(vm.dir)
+}
+
+// ShowWindow reopens or brings forward the runner's native viewer.
+func (d *Driver) ShowWindow(ctx context.Context, name string) error {
+	return d.control(ctx, name, "show", false, nil, nil)
+}
+
+func (d *Driver) Stop(ctx context.Context, name string, force bool, stdout, stderr io.Writer) error {
+	return d.control(ctx, name, "stop", force, stdout, stderr)
 }
 
 func (d *Driver) lockStopped(ctx context.Context, name string) (instance, func(), error) {

@@ -156,7 +156,6 @@ func New(trayIcon []byte, launch cli.WindowArgs) (*App, Lifecycle) {
 			transitions:    make(map[string]string),
 			pendingChanges: make(map[string][]PendingChange),
 			rebootWatchers: make(map[string]rebootWatcherEntry),
-			diskPaths:      make(map[string]cachedDiskPath),
 			procSamples:    make(map[string]host.ProcessSample),
 		},
 		display: displayInputController{
@@ -346,13 +345,6 @@ func (a *App) shutdown(ctx context.Context) {
 		cancel()
 	}
 	a.releaseVMTyping("")
-}
-
-// cachedDiskPath is one VM's disk path from `reims-ctl show`, kept for
-// diskPathTTL so GetVMStats doesn't run `show` every few seconds.
-type cachedDiskPath struct {
-	path string
-	at   time.Time
 }
 
 func (a *App) emitVMLog(name, line string) { a.emitLog(vmKey(name), line) }

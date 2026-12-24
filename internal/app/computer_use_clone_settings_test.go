@@ -67,7 +67,6 @@ func newCloneSettingsEnv(t *testing.T) (*App, *plugin.Manager, driver.Driver) {
 		vm: vmInventoryController{
 			transitions:    map[string]string{},
 			pendingChanges: map[string][]PendingChange{},
-			diskPaths:      map[string]cachedDiskPath{},
 			procSamples:    map[string]host.ProcessSample{},
 		},
 	}

@@ -14,7 +14,6 @@ var renameOwners = map[string]bool{
 	"internal/app/ui_health.go":                       true, // log rotation
 	"internal/fetch/fetch.go":                         true, // download
 	"internal/fetch/validated.go":                     true, // validated restore image download
-	"internal/macos/autoinstall/ocr/fetch.go":         true, // asset renames during download and offline bundle commit
 	"internal/macos/installer/accelerated.go":         true, // download
 	"internal/macos/installer/hfs_image.go":           true, // disk image
 	"internal/macos/installer/oc_cache.go":            true, // download

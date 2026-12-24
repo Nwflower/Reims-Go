@@ -227,10 +227,6 @@ func (r *Registry) registerManifestContributions(sc *Scope, m Manifest) {
 		th.PluginID = pid
 		r.RegisterTheme(sc, th)
 	}
-	for _, us := range m.Contributes.UIScripts {
-		us.PluginID = pid
-		r.RegisterUIScript(sc, us)
-	}
 	for _, lc := range m.Contributes.Locales {
 		lc.PluginID = pid
 		r.RegisterLocale(sc, lc)
@@ -239,14 +235,6 @@ func (r *Registry) registerManifestContributions(sc *Scope, m Manifest) {
 		flt.PluginID = pid
 		r.RegisterInputFilter(sc, flt)
 	}
-	for _, tpl := range m.Contributes.VMTemplates {
-		tpl.PluginID = pid
-		r.RegisterVMTemplate(sc, tpl)
-	}
-	for _, rs := range m.Contributes.RuntimeSources {
-		rs.PluginID = pid
-		r.RegisterRuntimeSource(sc, rs)
-	}
 	for _, rk := range m.Contributes.RuntimeKinds {
 		rk.PluginID = pid
 		r.RegisterRuntimeKind(sc, rk)
@@ -254,18 +242,6 @@ func (r *Registry) registerManifestContributions(sc *Scope, m Manifest) {
 	for _, menu := range m.Contributes.Menus {
 		menu.PluginID = pid
 		r.RegisterMenu(sc, menu)
-	}
-	for _, card := range m.Contributes.VMCards {
-		card.PluginID = pid
-		r.RegisterVMCard(sc, card)
-	}
-	for _, sp := range m.Contributes.SettingsPages {
-		sp.PluginID = pid
-		r.RegisterSettingsPage(sc, sp)
-	}
-	for _, si := range m.Contributes.StatusItems {
-		si.PluginID = pid
-		r.RegisterStatusItem(sc, si)
 	}
 	for _, pnl := range m.Contributes.Panels {
 		pnl.PluginID = pid

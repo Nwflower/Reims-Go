@@ -150,14 +150,6 @@ func defGuestTools(ver string, cb HostCallbacks, desiredFn func(string, bool) bo
 				}
 			})
 
-			sc.Registry().RegisterVMCard(sc, plugin.VMCardContribution{
-				ID:    "guest-tools-transport",
-				Title: plugin.LocalizedText{ZhCN: "宿客协作通道", EnUS: "Guest Tools Bridge"},
-				Value: plugin.LocalizedText{ZhCN: "已就绪", EnUS: "Ready"},
-				Badge: "ok",
-				When:  "capability:guest_tools",
-			})
-
 			sc.Registry().Hooks().Subscribe(sc, plugin.HookRegistration{
 				Event:   plugin.EventVMBeforeStart,
 				Builtin: true,
@@ -329,14 +321,6 @@ func defClipboard(ver string, desiredFn func(string, bool) bool) plugin.PluginDe
 			srv.SetClipboardActive(true)
 			sc.OnDispose(func() {
 				srv.SetClipboardActive(false)
-			})
-
-			sc.Registry().RegisterVMCard(sc, plugin.VMCardContribution{
-				ID:    "clipboard-sync",
-				Title: plugin.LocalizedText{ZhCN: "剪贴板互通", EnUS: "Clipboard Sync"},
-				Value: plugin.LocalizedText{ZhCN: "已启用", EnUS: "Active"},
-				Badge: "ok",
-				When:  "capability:guest_tools",
 			})
 
 			sc.Registry().RegisterDiagnostics(sc, plugin.DiagnosticsContribution{

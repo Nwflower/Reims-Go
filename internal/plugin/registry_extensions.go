@@ -152,34 +152,6 @@ func (r *Registry) ThemeOwner(themeID string) string {
 	return ""
 }
 
-func (r *Registry) RegisterUIScript(sc *Scope, us UIScriptContribution) {
-	if us.ID == "" {
-		return
-	}
-	us.PluginID = sc.PluginID()
-	r.mu.Lock()
-	r.uiScripts[us.ID] = us
-	r.mu.Unlock()
-	sc.OnDispose(func() {
-		r.mu.Lock()
-		if cur, ok := r.uiScripts[us.ID]; ok && cur.PluginID == sc.PluginID() {
-			delete(r.uiScripts, us.ID)
-		}
-		r.mu.Unlock()
-	})
-}
-
-func (r *Registry) UIScripts() []UIScriptContribution {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	out := make([]UIScriptContribution, 0, len(r.uiScripts))
-	for _, s := range r.uiScripts {
-		out = append(out, s)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out
-}
-
 func (r *Registry) RegisterLocale(sc *Scope, lc LocaleContribution) {
 	canon, ok := i18n.ParseLocale(lc.Locale)
 	if !ok {
@@ -261,28 +233,6 @@ func (r *Registry) RegisterInputFilter(sc *Scope, flt InputFilterContribution) {
 }
 
 func (r *Registry) InputFilters() []InputFilterContribution { return listScoped(r, &r.inputFilters) }
-
-func (r *Registry) RegisterVMTemplate(sc *Scope, tpl VMTemplateContribution) {
-	if tpl.ID == "" {
-		return
-	}
-	tpl.PluginID = sc.PluginID()
-	addScoped(r, sc, &r.vmTemplates, tpl, func(x VMTemplateContribution) bool { return x.PluginID == tpl.PluginID && x.ID == tpl.ID }, nil)
-}
-
-func (r *Registry) VMTemplates() []VMTemplateContribution { return listScoped(r, &r.vmTemplates) }
-
-func (r *Registry) RegisterRuntimeSource(sc *Scope, rs RuntimeSourceContribution) {
-	if rs.ID == "" || rs.IndexURL == "" {
-		return
-	}
-	rs.PluginID = sc.PluginID()
-	addScoped(r, sc, &r.runtimeSources, rs, func(x RuntimeSourceContribution) bool { return x.PluginID == rs.PluginID && x.ID == rs.ID }, nil)
-}
-
-func (r *Registry) RuntimeSources() []RuntimeSourceContribution {
-	return listScoped(r, &r.runtimeSources)
-}
 
 var rePluginRuntimeEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 

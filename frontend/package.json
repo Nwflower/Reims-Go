@@ -7,7 +7,7 @@
     "dev": "vite",
     "test": "node --test --test-concurrency=2 \"scripts/test-*.mjs\"",
     "typecheck": "tsc --noEmit",
-    "bundle": "vite build && node scripts/check-ui-contract.mjs",
+    "bundle": "vite build && node scripts/check-ui-contract.mjs && node scripts/pack-dist.mjs",
     "build": "tsc --noEmit && pnpm run bundle",
     "preview": "vite preview"
   },

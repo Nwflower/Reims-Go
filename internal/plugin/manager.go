@@ -152,34 +152,6 @@ func (m *Manager) DesiredFor(id string, defaultEnabled bool) bool {
 	return defaultEnabled
 }
 
-// LoadBundled registers official L1 plugins embedded inside reims-go.exe (§9).
-func (m *Manager) LoadBundled(manifests []Manifest) error {
-	for _, man := range manifests {
-		if err := ValidateManifest(man, m.opts.HostVersion, true); err != nil {
-			return fmt.Errorf("invalid bundled plugin %s: %w", man.ID, err)
-		}
-		desired := m.DesiredFor(man.ID, man.DefaultEnabled)
-		if m.safeMode {
-			// Bundled official L1 plugins obey safe mode too if non-builtin?
-			// §9: safe mode skips all third-party plugins; bundled official defaults to off anyway.
-			if !man.DefaultEnabled {
-				desired = false
-			}
-		}
-		if err := m.registry.Register(PluginDef{
-			Manifest:  man,
-			Source:    SourceBundled,
-			Trust:     TrustOfficial,
-			Removable: false,
-			Desired:   desired,
-			LogPath:   m.layout.LogPath(man.ID),
-		}); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // LoadExternal loads all installed packages and dev links from state.json.
 // In SafeMode, external plugins are registered as disabled (off) so the user
 // can inspect and remove/disable faulty plugins safely (§9).

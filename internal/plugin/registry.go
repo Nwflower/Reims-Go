@@ -111,11 +111,8 @@ type Registry struct {
 	// Extension point tables.
 	themes             map[string]ThemeContribution
 	activeThemeID      string
-	uiScripts          map[string]UIScriptContribution
 	locales            map[string][]LocaleContribution
 	inputFilters       []InputFilterContribution
-	vmTemplates        []VMTemplateContribution
-	runtimeSources     []RuntimeSourceContribution
 	runtimeKinds       map[string]RuntimeKindContribution
 	guestDrivers       map[string]any    // holds driver.Driver without circular imports
 	guestDriverOwners  map[string]string // driverID -> registering pluginID
@@ -123,9 +120,6 @@ type Registry struct {
 	hooks              *HookBus
 	commands           map[string]RegisteredCommand
 	menus              []MenuContribution
-	vmCards            []VMCardContribution
-	settingsPages      []SettingsPageContribution
-	statusItems        []StatusItemContribution
 	panels             []PanelContribution
 	views              []ViewContribution
 	imageSources       []ImageSourceContribution
@@ -141,7 +135,6 @@ func NewRegistry(logger func(source, line string)) *Registry {
 		services:           make(map[string]serviceRecord),
 		logger:             logger,
 		themes:             make(map[string]ThemeContribution),
-		uiScripts:          make(map[string]UIScriptContribution),
 		locales:            make(map[string][]LocaleContribution),
 		runtimeKinds:       make(map[string]RuntimeKindContribution),
 		guestDrivers:       make(map[string]any),

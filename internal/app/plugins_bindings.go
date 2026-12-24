@@ -234,20 +234,15 @@ func (a *App) GetPluginUIContributions() PluginUIContributions {
 	reg := mgr.Registry()
 	uiLocales, _ := mgr.ResolvedLocalePacks()
 	out := PluginUIContributions{
-		SafeMode:       mgr.SafeMode(),
-		CrashDetected:  mgr.CrashDetected(),
-		Menus:          mgr.LocalizeMenus(reg.Menus("")),
-		VMCards:        mgr.LocalizeVMCards(reg.VMCards()),
-		SettingsPages:  mgr.LocalizeSettingsPages(reg.SettingsPages()),
-		StatusItems:    mgr.LocalizeStatusItems(reg.StatusItems()),
-		Panels:         mgr.LocalizePanels(reg.Panels("")),
-		Views:          mgr.LocalizeViews(reg.Views("")),
-		ImageSources:   mgr.LocalizeImageSources(reg.ImageSources()),
-		VMTemplates:    reg.VMTemplates(),
-		Themes:         reg.Themes(),
-		Locales:        uiLocales,
-		RuntimeSources: reg.RuntimeSources(),
-		AssetToken:     mgr.Assets().Token(),
+		SafeMode:      mgr.SafeMode(),
+		CrashDetected: mgr.CrashDetected(),
+		Menus:         mgr.LocalizeMenus(reg.Menus("")),
+		Panels:        mgr.LocalizePanels(reg.Panels("")),
+		Views:         mgr.LocalizeViews(reg.Views("")),
+		ImageSources:  mgr.LocalizeImageSources(reg.ImageSources()),
+		Themes:        reg.Themes(),
+		Locales:       uiLocales,
+		AssetToken:    mgr.Assets().Token(),
 	}
 	if kr != nil {
 		out.RuntimeKinds = kr.List()

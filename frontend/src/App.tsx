@@ -258,8 +258,8 @@ export const App: React.FC = () => {
       const id = vm.driver_id ?? ''
       if (!id) return
       void Promise.all([
-        api.GetVMInfo(id, vm.name).catch(() => null),
-        api.ListDrivers().catch(() => []),
+        api.GetVMInfo(id, vm.name).catch((e) => { console.warn('[settings] GetVMInfo failed:', e); return null }),
+        api.ListDrivers().catch((e) => { console.warn('[settings] ListDrivers failed:', e); return [] }),
       ]).then(([info, list]) => {
         const merged = liveVMInfo(vm, info)
         const drv = list?.find((d) => d.id === id)

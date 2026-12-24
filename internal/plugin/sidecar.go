@@ -65,6 +65,26 @@ type SidecarSupervisor struct {
 	lastActivity time.Time
 	idleCancel   context.CancelFunc
 	capabilities map[string]any
+	// holds counts work that lives in the Sidecar process between calls, such
+	// as a VM uplink. Idle reclamation waits until it drops to zero.
+	holds int
+}
+
+// Hold keeps a running Sidecar from being reclaimed as idle until the
+// returned release runs. It does not start the Sidecar. Release is idempotent.
+func (s *SidecarSupervisor) Hold() func() {
+	s.mu.Lock()
+	s.holds++
+	s.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.mu.Lock()
+			s.holds--
+			s.lastActivity = time.Now()
+			s.mu.Unlock()
+		})
+	}
 }
 
 func NewSidecarSupervisor(opts SidecarOptions) *SidecarSupervisor {
@@ -597,7 +617,7 @@ func (s *SidecarSupervisor) idleWatchLoop(ctx context.Context) {
 			inst := s.cur
 			idle := time.Since(s.lastActivity)
 			timeout := s.opts.IdleTimeout
-			if inst != nil && timeout > 0 && idle >= timeout && inst.inFlight.Load() == 0 {
+			if inst != nil && timeout > 0 && idle >= timeout && inst.inFlight.Load() == 0 && s.holds == 0 {
 				s.cur = nil
 				s.mu.Unlock()
 				s.terminateInstance(inst)

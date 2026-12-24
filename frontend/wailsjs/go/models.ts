@@ -400,6 +400,24 @@ export namespace app {
 	        this.wireless = source["wireless"];
 	    }
 	}
+	export class NetworkProviderInfo {
+	    ref: string;
+	    plugin_id: string;
+	    title: string;
+	    description: string;
+
+	    static createFrom(source: any = {}) {
+	        return new NetworkProviderInfo(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ref = source["ref"];
+	        this.plugin_id = source["plugin_id"];
+	        this.title = source["title"];
+	        this.description = source["description"];
+	    }
+	}
 	export class PendingChange {
 	    field: string;
 	    from: string;
@@ -821,6 +839,9 @@ export namespace app {
 	    notes: string[];
 	    mode: string;
 	    running: boolean;
+	    provider: string;
+	    provider_title: string;
+	    providers: NetworkProviderInfo[];
 
 	    static createFrom(source: any = {}) {
 	        return new VMNetworkSettings(source);
@@ -836,6 +857,9 @@ export namespace app {
 	        this.notes = source["notes"];
 	        this.mode = source["mode"];
 	        this.running = source["running"];
+	        this.provider = source["provider"];
+	        this.provider_title = source["provider_title"];
+	        this.providers = this.convertValues(source["providers"], NetworkProviderInfo);
 	    }
 
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -3410,6 +3434,7 @@ export namespace reims {
 	    logs?: boolean;
 	    guest_lang?: string;
 	    start?: boolean;
+	    network_provider?: string;
 
 	    static createFrom(source: any = {}) {
 	        return new CreateOpts(source);
@@ -3446,6 +3471,7 @@ export namespace reims {
 	        this.logs = source["logs"];
 	        this.guest_lang = source["guest_lang"];
 	        this.start = source["start"];
+	        this.network_provider = source["network_provider"];
 	    }
 	}
 	export class CreatePlan {

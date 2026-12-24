@@ -208,7 +208,7 @@ func ClassifyPermission(perm string) PermissionLevel {
 	case "vm:intent", "runtime:source", "ui:slot", "input:filter", "fs:pick":
 		return PermMedium
 	case "driver:vm", "runtime:provider", "process:spawn", "vm:control", "vm:screen",
-		"qmp:write", "fs:vm_dir", "fs:shared", "host:clipboard", "ui:script":
+		"qmp:write", "fs:vm_dir", "fs:shared", "host:clipboard", "ui:script", "vm:network":
 		return PermHigh
 	}
 	if strings.HasPrefix(p, "net:") && len(p) > len("net:") {

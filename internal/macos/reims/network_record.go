@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -22,13 +23,21 @@ type NetworkRecord struct {
 	PacketPort         int    `json:"packet_port,omitempty"`
 	SocketPath         string `json:"socket_path,omitempty"`
 	UplinkGUID         string `json:"uplink_guid,omitempty"`
+	Provider           string `json:"provider,omitempty"`
 	Pending            bool   `json:"pending,omitempty"`
 	Corrupt            bool   `json:"-"`
 	PreviousMode       string `json:"previous_mode,omitempty"`
 	PreviousNetwork    bool   `json:"previous_network,omitempty"`
 	PreviousExtra      string `json:"previous_extra,omitempty"`
 	PreviousUplinkGUID string `json:"previous_uplink_guid,omitempty"`
+	PreviousProvider   string `json:"previous_provider,omitempty"`
 }
+
+// ProviderSocketFile is the frame channel file of a VM in provider mode, where
+// Provider names the plugin uplink ("<plugin id>/<provider id>") that serves
+// the far end of the bridge's channel shape. The file differs from the
+// bridge's so a stale bridge listener can never take it.
+const ProviderSocketFile = "uplink.sock"
 
 // ReadNetworkRecord 读取 VM 目录中的网络意图与恢复记录。
 // 文件缺失返回零值；JSON 损坏或版本不支持时不直接阻断读取，而是返回 Corrupt=true, Pending=true 供界面保留修复入口。
@@ -69,6 +78,97 @@ func SaveNetworkRecord(dir string, record NetworkRecord) error {
 	return atomicfile.Write(filepath.Join(dir, NetworkRecordFile), raw, 0o600)
 }
 
+// ProviderChannel returns the channel file and card address a VM in provider
+// mode is served on. A sealed channel (running or suspended VM) comes from its
+// arguments; otherwise the record or a new file names it and vm.toml holds the
+// address, as the start hook builds the card.
+func ProviderChannel(d VMDetail, record NetworkRecord, tmpDir string, sealed bool) (sock, mac string, err error) {
+	if sealed {
+		if err := RequireUnixNetworkTransports(d.ExtraArgs); err != nil {
+			return "", "", err
+		}
+		sock = strings.TrimSpace(PacketBridgeSocket(d.ExtraArgs))
+		if sock == "" {
+			return "", "", networkError("packet_pending", nil)
+		}
+		mac, err = SavedBridgeMAC(d.ExtraArgs)
+		return filepath.Clean(filepath.FromSlash(sock)), mac, err
+	}
+	sock = record.SocketPath
+	if strings.TrimSpace(sock) == "" {
+		sock = VMUnixSocketPath(d.Directory, tmpDir, d.Name, ProviderSocketFile)
+	}
+	mac, err = ProviderMAC(d.Directory)
+	return filepath.Clean(filepath.FromSlash(sock)), mac, err
+}
+
+// HasOtherNetworkPath reports whether extra gives the guest a network other
+// than the main card, such as an added NAT card, a custom netdev or a device
+// bound to one. A VM whose only uplink is a plugin must have none. Guest
+// Tools' IDs get no exception: the host never attaches its management card in
+// provider mode and strips it when switching, so one here was written by hand.
+func HasOtherNetworkPath(extra string) bool {
+	args, err := ShellArgs(extra)
+	if err != nil {
+		return true
+	}
+	for i := 0; i < len(args); i++ {
+		option, value, inline := strings.Cut(args[i], "=")
+		if option != "-netdev" && option != "-nic" && option != "-net" && option != "-device" {
+			continue
+		}
+		if !inline {
+			if i+1 >= len(args) {
+				return true
+			}
+			i++
+			value = args[i]
+		}
+		switch option {
+		case "-nic", "-net":
+			if value != "none" {
+				return true
+			}
+		case "-netdev":
+			if qemuField(value, "id") != PacketBridgeID {
+				return true
+			}
+		default:
+			if netdev := qemuField(value, "netdev"); netdev != "" && netdev != PacketBridgeID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ProviderMAC is the card address of a VM in provider mode: the one in
+// vm.toml, or a stable local address derived from its folder when the VM was
+// created without a network and has none yet.
+func ProviderMAC(vmDir string) (string, error) {
+	doc, err := ReadVMToml(vmDir)
+	if err != nil {
+		return "", networkError("args_mac_missing", err)
+	}
+	if _, ok := doc.NetworkMAC(); ok {
+		return ReadVMNetworkMAC(vmDir)
+	}
+	sum := sha256.Sum256([]byte("uplink:" + strings.ToLower(filepath.Clean(vmDir))))
+	return fmt.Sprintf("02:%02x:%02x:%02x:%02x:%02x", sum[0], sum[1], sum[2], sum[3], sum[4]), nil
+}
+
+// Committed keeps a record's intent and drops its transaction fields.
+func (r NetworkRecord) Committed() NetworkRecord {
+	out := NetworkRecord{Version: 1, Mode: r.Mode, SocketPath: r.SocketPath}
+	switch r.Mode {
+	case "bridge":
+		out.UplinkGUID = r.UplinkGUID
+	case "provider":
+		out.Provider = r.Provider
+	}
+	return out
+}
+
 // RemoveNetworkRecord 删除网络记录文件（不存在视为成功）。
 func RemoveNetworkRecord(dir string) error {
 	if strings.TrimSpace(dir) == "" {
@@ -85,6 +185,12 @@ func RemoveNetworkRecord(dir string) error {
 // 用户在 extra_args 手写的自定义主网络始终识别为 custom；采用账本贡献参数后，关机态未写入 extra_args 也能按意图识别为 bridge。
 func EffectiveNetworkMode(networkEnabled bool, extraArgs string, record NetworkRecord) string {
 	rawMode := NetworkMode(networkEnabled, extraArgs)
+	// A plugin uplink shares the bridge's channel shape. It is only provider
+	// mode while the built-in network stays off; otherwise the guest has a
+	// second, direct path and the raw mode tells the truth.
+	if !record.Corrupt && record.Mode == "provider" && (rawMode == "bridge" || rawMode == "off") {
+		return "provider"
+	}
 	if rawMode == "custom" || rawMode == "bridge" {
 		return rawMode
 	}

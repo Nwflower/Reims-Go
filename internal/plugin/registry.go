@@ -120,6 +120,7 @@ type Registry struct {
 	guestDrivers       map[string]any    // holds driver.Driver without circular imports
 	guestDriverOwners  map[string]string // driverID -> registering pluginID
 	downloaders        map[string]RegisteredDownloader
+	networkProviders   map[string]RegisteredNetworkProvider
 	hooks              *HookBus
 	commands           map[string]RegisteredCommand
 	menus              []MenuContribution
@@ -147,6 +148,7 @@ func NewRegistry(logger func(source, line string)) *Registry {
 		guestDrivers:       make(map[string]any),
 		guestDriverOwners:  make(map[string]string),
 		downloaders:        make(map[string]RegisteredDownloader),
+		networkProviders:   make(map[string]RegisteredNetworkProvider),
 		commands:           make(map[string]RegisteredCommand),
 		inProcessEndpoints: make(map[string]InProcessEndpoint),
 	}

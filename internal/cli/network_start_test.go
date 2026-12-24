@@ -45,3 +45,17 @@ func TestDirectBridgeStartAndResumeAreRejected(t *testing.T) {
 		t.Fatalf("不应限制其他驱动自己的桥接实现: %v", err)
 	}
 }
+
+func TestDirectStartRefusesPluginNetworks(t *testing.T) {
+	if err := checkDirectBridge(t.TempDir(), "provider", ""); err == nil {
+		t.Fatal("插件网络只能由管理器接管，命令行不得直接启动")
+	}
+	dir := t.TempDir()
+	if err := reims.SaveNetworkRecord(dir, reims.NetworkRecord{Version: 1, Mode: "provider", Provider: "vendor.proxy/socks"}); err != nil {
+		t.Fatal(err)
+	}
+	// 记录仍指向插件网络时，即使配置又开启了内置网络也不得改走 NAT 启动。
+	if err := checkDirectBridge(dir, "nat", ""); err == nil {
+		t.Fatal("插件网络记录存在时不得以 NAT 直接启动")
+	}
+}

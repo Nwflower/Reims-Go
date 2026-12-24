@@ -52,6 +52,10 @@ func ManifestRisks(m Manifest, tier Tier) []string {
 	if len(c.RuntimeSources) > 0 || len(c.Downloaders) > 0 {
 		set[RiskNetwork] = true
 	}
+	if len(c.NetworkProviders) > 0 {
+		set[RiskNetwork] = true
+		set[RiskVM] = true
+	}
 	return orderedRisks(set)
 }
 
@@ -96,6 +100,9 @@ func addPermissionRisks(set map[string]bool, perm string) {
 	switch p {
 	case "runtime:source":
 		set[RiskNetwork] = true
+	case "vm:network":
+		set[RiskNetwork] = true
+		set[RiskVM] = true
 	case "fs:vm_dir", "fs:shared", "fs:pick":
 		set[RiskFiles] = true
 	case "vm:control", "vm:screen", "qmp:write", "driver:vm", "runtime:provider", "process:spawn", "vm:intent":

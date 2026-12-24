@@ -379,6 +379,11 @@ func (m *Manager) buildSidecarActivator(man Manifest, exePath string, blockingAl
 			}
 		}
 
+		// Wire Sidecar network providers.
+		for _, np := range man.Contributes.NetworkProviders {
+			m.registry.RegisterNetworkProvider(sc, np, newSidecarNetworkProvider(sup))
+		}
+
 		// Eagerly start only if activation explicitly includes "onStartup" (§8).
 		for _, act := range man.Activation {
 			if strings.EqualFold(act, "onStartup") {

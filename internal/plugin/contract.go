@@ -56,6 +56,9 @@ var ContributionCatalog = map[string]ContractStatus{
 	"autoInstallers": ContractStable,
 	"views":          ContractStable,
 	"diagnostics":    ContractExperimental,
+
+	// A VM's only uplink, served by a Sidecar over a host-owned frame channel.
+	"networkProviders": ContractStable,
 }
 
 // ThemeFieldCatalog lists theme fields whose host support is still pending.

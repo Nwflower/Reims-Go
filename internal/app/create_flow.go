@@ -49,10 +49,12 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 		return fmt.Errorf("%s", issues[0].Message)
 	}
 	if opts.NetworkMode != "" {
-		enabled := opts.NetworkMode != "off"
+		// A provider VM is created offline, so a failed attach never leaves
+		// it on the built-in network.
+		enabled := opts.NetworkMode != "off" && opts.NetworkMode != "provider"
 		opts.Network = &enabled
 	}
-	if opts.NetworkMode == "bridge" {
+	if opts.NetworkMode == "bridge" || opts.NetworkMode == "provider" {
 		opts.SSHPort = 0
 	}
 	cfgCopy := a.runtimeConfig()
@@ -86,7 +88,7 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 	ctx, cancel := context.WithCancel(createCtx)
 	defer cancel()
 	taskID, w, finishTask := a.ctlTaskWriter("vm-create", opts.Name, cancel)
-	if opts.NetworkMode == "bridge" {
+	if opts.NetworkMode == "bridge" || opts.NetworkMode == "provider" {
 		a.tasks.mgr.update(taskID, installer.Update{Kind: installer.KindStep, Message: networkmsg.Text(a.locale(), "log.create_network_prepare"), Percent: -1})
 	}
 	if err := a.prepareCreateNetwork(ctx, c, opts); err != nil {
@@ -276,8 +278,8 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 			a.emitVMLog(opts.Name, fmt.Sprintf("Warning: could not apply macOS language (%s): %v", guestLang, lerr))
 		}
 	}
-	if opts.NetworkMode == "bridge" {
-		if _, networkErr := a.applyVMNetwork(ctx, opts.Name, "bridge", opts.UplinkGUID); networkErr != nil {
+	if uplink, managed := createNetworkUplink(opts); managed {
+		if _, networkErr := a.applyVMNetwork(ctx, opts.Name, opts.NetworkMode, uplink); networkErr != nil {
 			err = networkmsg.Error("create_bridge_pending", networkErr, "name", opts.Name)
 			finishTask(err)
 			a.emitVMLog(opts.Name, networkmsg.Text(a.locale(), "log.create_bridge_failed")+" "+networkmsg.Localize(networkErr, a.locale()).Error())
@@ -313,8 +315,24 @@ func createInstallerTarget(opts reims.CreateOpts) (kind, version string) {
 	return "online", v
 }
 
+// createNetworkUplink returns the uplink a new VM switches to after create:
+// the adapter of a bridge or the plugin uplink of a provider.
+func createNetworkUplink(opts reims.CreateOpts) (string, bool) {
+	switch opts.NetworkMode {
+	case "bridge":
+		return opts.UplinkGUID, true
+	case "provider":
+		return opts.NetworkProvider, true
+	}
+	return "", false
+}
+
 // 在分配磁盘前准备依赖，真正应用时仍重新检查出口。
 func (a *App) prepareCreateNetwork(ctx context.Context, c networkControlClient, opts reims.CreateOpts) error {
+	if opts.NetworkMode == "provider" {
+		_, err := a.requireNetworkProvider(opts.NetworkProvider)
+		return err
+	}
 	if opts.NetworkMode != "bridge" {
 		return nil
 	}

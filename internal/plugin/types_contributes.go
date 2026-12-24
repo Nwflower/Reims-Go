@@ -27,6 +27,18 @@ type Contributes struct {
 	AutoInstallers []AutoInstallerContribution `json:"autoInstallers,omitempty"`
 	Views          []ViewContribution          `json:"views,omitempty"`
 	Diagnostics    []DiagnosticsContribution   `json:"diagnostics,omitempty"`
+
+	// NetworkProviders lists the VM uplinks a Sidecar serves (see network_provider.go).
+	NetworkProviders []NetworkProviderContribution `json:"networkProviders,omitempty"`
+}
+
+// NetworkProviderContribution declares one uplink a VM can use as its only
+// network. The host lists it next to its own network modes.
+type NetworkProviderContribution struct {
+	ID          string        `json:"id"`
+	Title       LocalizedText `json:"title"`
+	Description LocalizedText `json:"description,omitempty"`
+	PluginID    string        `json:"pluginId,omitempty"`
 }
 
 // ChannelContribution declares a framed message channel exposed through

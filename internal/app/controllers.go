@@ -102,6 +102,7 @@ type vmNetworkController struct {
 	packetMu              sync.Mutex
 	packetBridges         map[string]*packetbridge.Bridge
 	packetBridgesStopped  bool
+	providers             providerLinks
 	vmNetworkLocks        sync.Map
 	vmNetworkLocksMu      sync.Mutex
 	guestToolsConfigLocks sync.Map

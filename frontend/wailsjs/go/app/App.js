@@ -370,6 +370,10 @@ export function ListNetworkAdapters() {
   return window['go']['app']['App']['ListNetworkAdapters']();
 }
 
+export function ListNetworkProviders() {
+  return window['go']['app']['App']['ListNetworkProviders']();
+}
+
 export function ListOfflineReleases() {
   return window['go']['app']['App']['ListOfflineReleases']();
 }

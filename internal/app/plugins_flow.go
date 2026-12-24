@@ -99,6 +99,8 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 			// A plugin that held a key or a pointer button in a guest can no
 			// longer release it, so the host lifts what it left down.
 			a.releaseHeldForPlugin(pluginID)
+			// Its network listeners died with it; attach running VMs again.
+			a.requestProviderSync(pluginID)
 		},
 		VMInventories: guest.VMInventories(),
 		Callbacks: builtin.HostCallbacks{
@@ -202,6 +204,7 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 		a.syncClipboardPolicies()
 		a.syncLocales()
 		a.stopAgentSessionsForInactivePlugins(mgr)
+		a.requestProviderSync("")
 		a.wakePoll()
 		a.emitStateChanged()
 	})

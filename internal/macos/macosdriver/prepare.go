@@ -278,6 +278,9 @@ func (d *ReimsMacOSDriver) prepareStart(ctx context.Context, cfg config.Config, 
 			return in, false, fmt.Errorf("build Guest Tools disk image: %w", err)
 		}
 	}
+	if err := prepareProviderNetwork(cfg.TempDir(), cur, &in); err != nil {
+		return in, false, err
+	}
 	d.prepareWHPXFallback(cfg, active, cur, rep, &in)
 	if err := d.prepareColdReboot(cfg, name, cur.Directory, rep, &in); err != nil {
 		return in, false, err

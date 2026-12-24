@@ -1,0 +1,7 @@
+{
+  "authors": ["NeXTELCAS"],
+  "en": "Plugins can now provide a VM's network. A Sidecar plugin that declares networkProviders appears as a Plugin network mode and carries all of the VM's traffic over a host-owned local channel; when the plugin stops or is disabled, the VM stays offline instead of falling back to NAT.",
+  "group": "new",
+  "order": 20,
+  "zh": "插件现可提供虚拟机网络。声明 networkProviders 的 Sidecar 插件会作为「插件网络」模式出现，经宿主分配的本地通道收发虚拟机全部流量；插件退出或停用时虚拟机保持断网，不会回退到 NAT。"
+}

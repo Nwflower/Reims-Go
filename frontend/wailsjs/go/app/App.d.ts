@@ -199,6 +199,8 @@ export function ListInstallers():Promise<Array<installer.Cached>>;
 
 export function ListNetworkAdapters():Promise<Array<app.NetworkAdapter>>;
 
+export function ListNetworkProviders():Promise<Array<app.NetworkProviderInfo>>;
+
 export function ListOfflineReleases():Promise<Array<installer.Release>>;
 
 export function ListPhysicalInstallDisks():Promise<Array<host.RawDiskCandidate>>;

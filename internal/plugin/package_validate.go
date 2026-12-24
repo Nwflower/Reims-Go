@@ -133,6 +133,9 @@ func ValidateManifest(m Manifest, hostVersion string, isBuiltinOrBundled bool) e
 	if err := validateUIContract(m); err != nil {
 		return err
 	}
+	if err := validateNetworkProviders(m, isBuiltinOrBundled); err != nil {
+		return err
+	}
 	if strings.TrimSpace(m.L10n) != "" {
 		if err := validatePluginL10nDir(m.L10n, ""); err != nil {
 			return err

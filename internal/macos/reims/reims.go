@@ -204,6 +204,9 @@ type CreateOpts struct {
 	Logs           *bool  `json:"logs,omitempty"`
 	GuestLang      string `json:"guest_lang,omitempty"`
 	Start          bool   `json:"start,omitempty"`
+
+	// NetworkProvider names the plugin uplink when NetworkMode is "provider".
+	NetworkProvider string `json:"network_provider,omitempty"`
 }
 
 type SetOpts struct {

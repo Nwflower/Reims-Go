@@ -84,6 +84,12 @@ func requireDirectNetwork(vm driver.VMInfo) error {
 }
 
 func checkDirectBridge(dir, mode, extra string) error {
+	// Only the desktop host attaches a plugin uplink and keeps it alive. A
+	// record that still names one also refuses a configuration that gained a
+	// direct network, instead of starting the guest on it.
+	if record, err := reims.ReadNetworkRecord(dir); mode == "provider" || (err == nil && !record.Corrupt && record.Mode == "provider") {
+		return networkmsg.Error("cli_provider_required", nil)
+	}
 	if mode == "bridge" || reims.PacketBridgeSocket(extra) != "" || reims.PacketBridgePort(extra) > 0 {
 		return networkmsg.Error("cli_managed_required", nil)
 	}

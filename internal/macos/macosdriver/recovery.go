@@ -128,7 +128,8 @@ func shouldEnableNetworkAfterInstall(det reims.VMDetail) bool {
 	}
 	rec, _ := reims.ReadNetworkRecord(det.Directory)
 	mode := reims.EffectiveNetworkMode(det.Network, det.ExtraArgs, rec)
-	return mode != "bridge" && mode != "custom"
+	// A plugin uplink must stay the guest's only network after install.
+	return mode != "bridge" && mode != "custom" && mode != "provider"
 }
 
 func (d *ReimsMacOSDriver) replayGuestLang(ctx context.Context, vmDir string) error {

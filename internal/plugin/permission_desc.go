@@ -53,6 +53,9 @@ func describePermission(perm string) (LocalizedText, LocalizedText) {
 	case "host:clipboard":
 		return LocalizedText{ZhCN: "读取或写入系统剪贴板", EnUS: "Read/write host clipboard"},
 			LocalizedText{ZhCN: "可读取或修改你的 Windows 系统剪贴板内容。", EnUS: "Can read or modify your Windows clipboard contents."}
+	case "vm:network":
+		return LocalizedText{ZhCN: "接管虚拟机网络出口", EnUS: "Carry VM network traffic"},
+			LocalizedText{ZhCN: "选用此插件网络的虚拟机，其全部网络流量都经由插件收发。", EnUS: "Sends and receives all network traffic of the VMs you set to use this plugin's network."}
 	case "vm:intent":
 		return LocalizedText{ZhCN: "参与虚拟机启动参数", EnUS: "Participate in VM launch intent"},
 			LocalizedText{ZhCN: "在虚拟机启动前声明受控的设备或启动参数建议。", EnUS: "Contributes governed launch arguments before VM startup."}

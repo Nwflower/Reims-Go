@@ -202,6 +202,9 @@ func (d *ReimsMacOSDriver) CloneCoW(ctx context.Context, sourceName, cloneName s
 	if err := driver.WriteOwnerDriver(cloned.Directory, d.ID()); err != nil {
 		return err
 	}
+	if err := keepCloneProvider(src, cloned.Directory); err != nil {
+		return err
+	}
 	display := vmstart.ReadVMDisplay(src.Directory)
 	if display.AutoResolution || display.LockAspectRatio {
 		if _, err := vmstart.SaveVMDisplay(cloned.Directory, vmstart.VMDisplayConfig{

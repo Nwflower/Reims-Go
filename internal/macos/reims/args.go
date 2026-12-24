@@ -30,11 +30,16 @@ func ParseSizeGB(raw string) (float64, bool) {
 // ValidateCreate performs pre-save validation with localized issue messages.
 func ValidateCreate(o CreateOpts, rep host.Report, loc i18n.Locale) []ValidationIssue {
 	var issues []ValidationIssue
-	if o.NetworkMode != "" && o.NetworkMode != "off" && o.NetworkMode != "nat" && o.NetworkMode != "bridge" {
+	switch o.NetworkMode {
+	case "", "off", "nat", "bridge", "provider":
+	default:
 		issues = append(issues, ValidationIssue{Field: "network_mode", Code: "invalid_network_mode", Message: i18n.T(loc, "validate.invalid_network_mode")})
 	}
 	if o.NetworkMode == "bridge" && strings.TrimSpace(o.UplinkGUID) == "" {
 		issues = append(issues, ValidationIssue{Field: "uplink_guid", Code: "bridge_uplink_required", Message: i18n.T(loc, "validate.bridge_uplink_required")})
+	}
+	if o.NetworkMode == "provider" && strings.TrimSpace(o.NetworkProvider) == "" {
+		issues = append(issues, ValidationIssue{Field: "network_provider", Code: "network_provider_required", Message: i18n.T(loc, "validate.network_provider_required")})
 	}
 	name := strings.TrimSpace(o.Name)
 	if !reVMName.MatchString(name) {

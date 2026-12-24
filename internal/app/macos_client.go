@@ -153,6 +153,13 @@ func (a *App) prepareManagedVMNetwork(ctx context.Context, name string, resume b
 	if err := record.CheckManagedBridge(d.ExtraArgs); err != nil {
 		return nil, err
 	}
+	if record.Mode == "provider" {
+		// The guest must never run on a path other than the provider.
+		if d.NetworkMode != "provider" || reims.HasOtherNetworkPath(d.ExtraArgs) {
+			return nil, networkmsg.Error("provider_conflict", nil)
+		}
+		return nil, a.attachProviderVM(ctx, d, record, resume)
+	}
 	if d.NetworkMode != "bridge" {
 		if !resume {
 			a.stopPacketBridge(d.Name)
@@ -176,6 +183,59 @@ func (a *App) prepareManagedVMNetwork(ctx context.Context, name string, resume b
 		return nil, err
 	}
 	return releaseGuard, nil
+}
+
+// attachProviderVM attaches the plugin uplink before QEMU connects to it. A
+// resume reuses the sealed channel; a cold start records the file the start
+// hook builds the card for. Any failure stops the start.
+func (a *App) attachProviderVM(ctx context.Context, d reims.VMDetail, record reims.NetworkRecord, sealed bool) error {
+	sock, mac, err := reims.ProviderChannel(d, record, a.tempDir(), sealed)
+	if err != nil {
+		return err
+	}
+	if !sealed && !sameSocketPath(record.SocketPath, sock) {
+		record.SocketPath = sock
+		if err := reims.SaveNetworkRecord(d.Directory, record.Committed()); err != nil {
+			return err
+		}
+	}
+	return a.attachProviderNetwork(ctx, d.Name, record.Provider, sock, mac)
+}
+
+func providerVMOf(d reims.VMDetail, record reims.NetworkRecord) providerVM {
+	sock, mac, err := reims.ProviderChannel(d, record, "", true)
+	return providerVM{name: d.Name, dir: d.Directory, provider: record.Provider, sock: sock, mac: mac, netdev: reims.PacketBridgeID, err: err}
+}
+
+// runningProviderVMs lists the running VMs whose only network is a plugin uplink.
+func (a *App) runningProviderVMs(ctx context.Context) []providerVM {
+	c, err := a.client()
+	if err != nil {
+		return nil
+	}
+	vms, err := c.List(ctx)
+	if err != nil {
+		return nil
+	}
+	var out []providerVM
+	for _, vm := range vms {
+		if vm.State != "running" {
+			continue
+		}
+		if d, err := c.Show(ctx, vm.Name); err == nil && d.NetworkMode == "provider" {
+			if record, err := reims.ReadNetworkRecord(d.Directory); err == nil && !record.Corrupt && !record.Pending {
+				out = append(out, providerVMOf(d, record))
+			}
+		}
+	}
+	return out
+}
+
+// switchProviderVM moves a running provider VM to the plugin uplink ref.
+func (a *App) switchProviderVM(ctx context.Context, d reims.VMDetail, ref string, previous reims.NetworkRecord) error {
+	vm := providerVMOf(d, previous)
+	next := reims.NetworkRecord{Version: 1, Mode: "provider", Provider: ref, SocketPath: vm.sock}
+	return a.switchProviderNetwork(ctx, vm, ref, func() error { return reims.SaveNetworkRecord(d.Directory, next) })
 }
 
 // ARM-only installations have no reims-ctl. Always check the full driver inventory,
@@ -389,11 +449,15 @@ func (a *App) networkRunningVMs(ctx context.Context) ([]string, error) {
 // This preflight queries host resources, not a particular guest runtime.
 func (a *App) GetVMNetworkPlan(name, mode, uplink string) (result VMNetworkPlan, err error) {
 	defer a.localizeNetworkError(&err)
-	if mode != "bridge" && mode != "nat" && mode != "off" {
+	if mode != "bridge" && mode != "nat" && mode != "off" && mode != "provider" {
 		return result, networkmsg.Error("mode_invalid", nil)
 	}
 	if name == "" {
 		return result, networkmsg.Error("vm_name_missing", nil)
+	}
+	if mode == "provider" {
+		_, err = a.requireNetworkProvider(uplink)
+		return VMNetworkPlan{NpcapInstalled: packetbridge.Available() == nil, RunningVMs: []string{}}, err
 	}
 	ctx, cancel := context.WithTimeout(a.baseCtx(), 30*time.Second)
 	defer cancel()
@@ -415,25 +479,6 @@ func (a *App) GetVMNetworkPlan(name, mode, uplink string) (result VMNetworkPlan,
 		result.RunningVMs, err = a.networkRunningVMs(ctx)
 	}
 	return result, err
-}
-
-func sameSocketPath(a, b string) bool {
-	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
-	if a == "" || b == "" {
-		return a == b
-	}
-	if filepath.Separator == '\\' {
-		return strings.EqualFold(normalizeSocketPath(a), normalizeSocketPath(b))
-	}
-	return normalizeSocketPath(a) == normalizeSocketPath(b)
-}
-
-func normalizeSocketPath(p string) string {
-	p = strings.TrimSpace(p)
-	if p == "" {
-		return ""
-	}
-	return filepath.Clean(filepath.FromSlash(p))
 }
 
 func clearManagedNetworkLedger(vmDir string) {
@@ -543,45 +588,6 @@ func (a *App) ensurePacketBridge(d reims.VMDetail, adapter packetbridge.Adapter,
 	return bridge, nil
 }
 
-func (a *App) stopPacketBridge(name string) {
-	a.net.packetMu.Lock()
-	defer a.net.packetMu.Unlock()
-	bridge := a.net.packetBridges[name]
-	delete(a.net.packetBridges, name)
-	if bridge != nil {
-		bridge.Close()
-	}
-}
-
-func (a *App) closePacketBridges() {
-	a.net.packetMu.Lock()
-	defer a.net.packetMu.Unlock()
-	a.net.packetBridgesStopped = true
-	bridges := a.net.packetBridges
-	a.net.packetBridges = nil
-	for _, bridge := range bridges {
-		bridge.Close()
-	}
-}
-
-// 同步开放本次激活的桥接入口，返回取消并等待恢复任务的清理函数。
-// 停用时先等待恢复任务退出，再在同一把锁下关闭入口并释放全部通道。
-func (a *App) startPacketBridgeRestore(parent context.Context, restore func(context.Context)) func() {
-	ctx, cancel := context.WithCancel(parent)
-	done := make(chan struct{})
-	a.net.packetMu.Lock()
-	a.net.packetBridgesStopped = false
-	a.net.packetMu.Unlock()
-	go func() {
-		defer close(done)
-		restore(ctx)
-	}()
-	return func() {
-		cancel()
-		<-done
-	}
-}
-
 func (a *App) preparePacketNetwork(ctx context.Context, c networkControlClient, d reims.VMDetail, record reims.NetworkRecord, preserveExisting bool) error {
 	if record.Corrupt {
 		return networkmsg.Error("record_invalid", nil)
@@ -673,7 +679,8 @@ func (a *App) registerExistingPacketBridges(ctx context.Context) {
 		if err == nil {
 			err = record.CheckManagedBridge(d.ExtraArgs)
 		}
-		if err == nil && reims.PacketBridgeSocket(d.ExtraArgs) == "" && reims.PacketBridgePort(d.ExtraArgs) == 0 {
+		// A plugin serves provider channels; the provider sync attaches them.
+		if err == nil && (record.Mode == "provider" || (reims.PacketBridgeSocket(d.ExtraArgs) == "" && reims.PacketBridgePort(d.ExtraArgs) == 0)) {
 			continue
 		}
 		if err == nil {

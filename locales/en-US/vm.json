@@ -1,6 +1,8 @@
 {
   "bridgeCreateCommandHint": "This command creates the base configuration; the manager applies bridging afterward. Running this command alone does not configure the host uplink.",
   "netBridge": "Bridged network",
+  "netProvider": "Plugin network",
+  "providerCreateCommandHint": "This command creates the base configuration; the manager attaches the plugin network afterward. Run alone, it leaves the VM offline",
   "showWindow": "Show window",
   "enterFullscreen": "Enter full screen",
   "exitFullscreen": "Exit full screen",
@@ -367,6 +369,7 @@
   "inspectorFieldDisplays": "Displays",
   "inspectorFieldNetMode": "Network mode",
   "inspectorFieldHostNIC": "Host adapter",
+  "inspectorFieldNetProvider": "Network plugin",
   "inspectorApply": "Apply",
   "forceStopConfirmDesc": "Force stop terminates the VM process immediately. Unsaved work inside the guest may be lost.",
   "vmActivityStartRequested": "Start requested for {name}",

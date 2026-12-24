@@ -1,6 +1,8 @@
 {
   "bridgeCreateCommandHint": "此命令创建基础配置；桥接由管理器随后应用，单独运行命令不会配置宿主出口",
   "netBridge": "桥接网络",
+  "netProvider": "插件网络",
+  "providerCreateCommandHint": "此命令创建基础配置；插件网络由管理器随后接管，单独运行命令时虚拟机保持断网",
   "showWindow": "显示窗口",
   "enterFullscreen": "进入全屏",
   "exitFullscreen": "退出全屏",
@@ -367,6 +369,7 @@
   "inspectorFieldDisplays": "显示器数量",
   "inspectorFieldNetMode": "网络模式",
   "inspectorFieldHostNIC": "宿主网卡",
+  "inspectorFieldNetProvider": "网络插件",
   "inspectorApply": "应用",
   "forceStopConfirmDesc": "强制关机会立刻终止虚拟机进程，未保存的数据可能丢失。",
   "vmActivityStartRequested": "已请求启动 {name}",

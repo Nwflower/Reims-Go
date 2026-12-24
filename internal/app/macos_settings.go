@@ -113,7 +113,7 @@ func (a *App) ApplyVMSettings(opts reims.SetOpts) (err error) {
 	} else if record.Pending {
 		return networkmsg.Error("packet_pending", nil)
 	}
-	if cur.NetworkMode == "bridge" {
+	if cur.NetworkMode == "bridge" || cur.NetworkMode == "provider" {
 		if opts.Network != nil {
 			return networkmsg.Error("mode_managed", nil)
 		}
@@ -262,6 +262,11 @@ type VMNetworkSettings struct {
 	Notes           []string         `json:"notes"`
 	Mode            string           `json:"mode"`
 	Running         bool             `json:"running"`
+	// Provider is the plugin uplink of a VM in provider mode; Providers lists
+	// the active ones it can switch to.
+	Provider      string                `json:"provider"`
+	ProviderTitle string                `json:"provider_title"`
+	Providers     []NetworkProviderInfo `json:"providers"`
 }
 
 type NetworkAdapter packetbridge.Adapter
@@ -355,6 +360,11 @@ func (a *App) GetVMNetworkSettings(name string) (result VMNetworkSettings, err e
 			result.Notes = append(result.Notes, networkmsg.Summary(err, a.locale()))
 		}
 	}
+	provider := ""
+	if !record.Corrupt && record.Mode == "provider" {
+		provider = record.Provider
+	}
+	a.describeProviderNetwork(&result, d.Name, provider, d.NetworkMode == "provider" && !reims.HasOtherNetworkPath(d.ExtraArgs))
 	return result, nil
 }
 
@@ -367,11 +377,20 @@ func (a *App) applyVMNetwork(parent context.Context, name, mode, uplink string) 
 	if err := a.requireWritableDataRoot(); err != nil {
 		return VMNetworkSettings{}, err
 	}
-	if mode != "off" && mode != "nat" && mode != "bridge" {
+	if mode != "off" && mode != "nat" && mode != "bridge" && mode != "provider" {
 		return VMNetworkSettings{}, networkmsg.Error("mode_invalid", nil)
 	}
 	if mode == "bridge" && !a.npcapPluginEnabled() {
 		return VMNetworkSettings{}, networkmsg.Error("plugin_disabled", nil)
+	}
+	// For provider mode the uplink argument names the plugin uplink.
+	providerName := ""
+	if mode == "provider" {
+		p, err := a.requireNetworkProvider(uplink)
+		if err != nil {
+			return VMNetworkSettings{}, err
+		}
+		providerName = p.Contribution.Title.Get(string(a.locale()))
 	}
 	unlock := a.lockVMNetwork(name)
 	defer unlock()
@@ -406,7 +425,7 @@ func (a *App) applyVMNetwork(parent context.Context, name, mode, uplink string) 
 	if err != nil {
 		return VMNetworkSettings{}, err
 	}
-	if running && (d.State != "running" || transition != "" || mode != "bridge" || d.NetworkMode != "bridge" || record.Pending || record.Corrupt) {
+	if running && (d.State != "running" || transition != "" || mode != d.NetworkMode || (mode != "bridge" && mode != "provider") || record.Pending || record.Corrupt) {
 		return VMNetworkSettings{}, networkmsg.Error("stop_first", nil)
 	}
 	if record.Corrupt {
@@ -453,14 +472,22 @@ func (a *App) applyVMNetwork(parent context.Context, name, mode, uplink string) 
 			return VMNetworkSettings{}, err
 		}
 	}
-	if running {
-		if err := a.switchPacketUplink(ctx, c, d, selected, record); err != nil {
-			return VMNetworkSettings{}, err
-		}
-	} else if err := a.applyPacketNetwork(ctx, c, d, mode, selected, record); err != nil {
+	uplinkName := selected.Name
+	if mode == "provider" {
+		uplinkName = providerName
+	}
+	switch {
+	case running && mode == "provider":
+		err = a.switchProviderVM(ctx, d, uplink, record)
+	case running:
+		err = a.switchPacketUplink(ctx, c, d, selected, record)
+	default:
+		err = a.applyPacketNetwork(ctx, c, d, mode, selected, uplink, record)
+	}
+	if err != nil {
 		return VMNetworkSettings{}, err
 	}
-	a.recordVMNetworkChanged(vmKey(name), name, mode, selected.Name)
+	a.recordVMNetworkChanged(vmKey(name), name, mode, uplinkName)
 	a.emitStateChanged()
 	settings, err := a.GetVMNetworkSettings(name)
 	if err != nil {
@@ -499,6 +526,10 @@ func (a *App) recoverPacketNetwork(ctx context.Context, c networkControlClient, 
 				restored.SocketPath = reims.VMUnixSocketPath(d.Directory, a.tempDir(), d.Name, "bridge.sock")
 			}
 			return reims.SaveNetworkRecord(d.Directory, restored)
+		}
+		if prevMode == "provider" {
+			return reims.SaveNetworkRecord(d.Directory, reims.NetworkRecord{Version: 1, Mode: "provider",
+				Provider: record.PreviousProvider, SocketPath: reims.PacketBridgeSocket(record.PreviousExtra)})
 		}
 		clearManagedNetworkLedger(d.Directory)
 		return reims.RemoveNetworkRecord(d.Directory)
@@ -606,7 +637,7 @@ func (a *App) switchPacketUplink(ctx context.Context, c networkControlClient, d 
 }
 
 // 单台网络事务只记录声明式意图并保持用户额外参数纯净；桥接参数在启动时通过参数账本注入。
-func (a *App) applyPacketNetwork(ctx context.Context, c networkControlClient, d reims.VMDetail, mode string, selected packetbridge.Adapter, previous reims.NetworkRecord) error {
+func (a *App) applyPacketNetwork(ctx context.Context, c networkControlClient, d reims.VMDetail, mode string, selected packetbridge.Adapter, provider string, previous reims.NetworkRecord) error {
 	record := reims.NetworkRecord{
 		Version:            1,
 		Mode:               mode,
@@ -616,6 +647,15 @@ func (a *App) applyPacketNetwork(ctx context.Context, c networkControlClient, d 
 		PreviousNetwork:    d.Network,
 		PreviousExtra:      d.ExtraArgs,
 		PreviousUplinkGUID: previous.UplinkGUID,
+		PreviousProvider:   previous.Provider,
+	}
+	if mode == "provider" {
+		// Choose the channel now so the start hook and the attach agree on it.
+		sock, _, err := reims.ProviderChannel(d, reims.NetworkRecord{}, a.tempDir(), false)
+		if err != nil {
+			return err
+		}
+		record.Provider, record.SocketPath = provider, sock
 	}
 	if mode == "bridge" {
 		if err := a.ensureNpcap(ctx, c, d.Directory); err != nil {
@@ -648,7 +688,7 @@ func (a *App) applyPacketNetwork(ctx context.Context, c networkControlClient, d 
 	}
 	network := mode == "nat"
 	verifyMode := mode
-	if mode == "bridge" {
+	if mode == "bridge" || mode == "provider" {
 		verifyMode = "off"
 	}
 	restored, err := runNetworkTransaction(networkTransaction{
@@ -670,13 +710,8 @@ func (a *App) applyPacketNetwork(ctx context.Context, c networkControlClient, d 
 				return err
 			}
 			clearManagedNetworkLedger(d.Directory)
-			if mode == "bridge" {
-				return reims.SaveNetworkRecord(d.Directory, reims.NetworkRecord{
-					Version:    1,
-					Mode:       "bridge",
-					SocketPath: record.SocketPath,
-					UplinkGUID: selected.GUID,
-				})
+			if mode == "bridge" || mode == "provider" {
+				return reims.SaveNetworkRecord(d.Directory, record.Committed())
 			}
 			return reims.RemoveNetworkRecord(d.Directory)
 		},

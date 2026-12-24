@@ -174,6 +174,9 @@ export type SMBIOSIdentity = opencore.SMBIOSIdentity
 export type VMStats = app.VMStats
 export type VMNetworkSettings = Model<app.VMNetworkSettings>
 export type VMNetworkPlan = Model<app.VMNetworkPlan>
+export type NetworkProviderInfo = app.NetworkProviderInfo
+/** Network modes the manager switches; a plugin uplink is 'provider'. */
+export type VMNetworkMode = 'off' | 'nat' | 'bridge' | 'provider'
 export type DriveShareSettings = Model<app.DriveShareSettings>
 export type SharedFolderInfo = Model<app.SharedFolderInfo>
 export type SharedFolderSettings = Model<app.SharedFolderSettings>
@@ -199,8 +202,9 @@ export type DiskCache = 'default' | 'writeback' | 'none' | 'unsafe'
 export type SetOpts = reims.SetOpts
 
 export type CreateOpts = Model<reims.CreateOpts> & {
-	 network_mode?: 'off' | 'nat' | 'bridge'
+	 network_mode?: VMNetworkMode
 	 uplink_guid?: string
+	 network_provider?: string
   source_mode?: 'offline' | 'apple' | 'installer' | 'disk'
   disk_mode?: 'copy' | 'in-place'
   disk_controller?: 'nvme' | 'ahci' | 'virtio'

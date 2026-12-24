@@ -19,7 +19,7 @@ import { defaultGuestDriver, restoreImageField } from '../lib/guestDrivers'
 import { findActiveInstallerTask, findRunningRestoreTask, taskStopAction, taskTitle } from '../lib/tasks'
 import { useNetworkPlan } from '../lib/useNetworkPlan'
 import { ARMNetwork } from './ARMNetwork'
-import type { AutoInstallerProviderView, AutoInstallStartRequest, CachedInstaller, CreateOpts, DriverSummary, HostReport, Locale, ProvisionRequest, Release, Task, ValidationIssue, VMNetworkSettings } from '../types'
+import type { AutoInstallerProviderView, AutoInstallStartRequest, CachedInstaller, CreateOpts, DriverSummary, HostReport, Locale, NetworkProviderInfo, ProvisionRequest, Release, Task, ValidationIssue, VMNetworkMode, VMNetworkSettings } from '../types'
 import { Button } from '../ui/controls'
 import { Modal } from '../ui/dialog'
 import { api } from '../wails'
@@ -145,7 +145,18 @@ export const CreateWizard: React.FC<Props> = ({
     legacyDriver && step === SUMMARY_STEP && networkMode === 'bridge',
     `${dependencyRefresh}:${locale}`,
   )
-  const networkBlocked = networkMode === 'bridge' && (networkPlanning || !!networkPlanError || !networkPlan || !opts.uplink_guid)
+  const networkBlocked = (networkMode === 'bridge' && (networkPlanning || !!networkPlanError || !networkPlan || !opts.uplink_guid)) ||
+    (networkMode === 'provider' && !opts.network_provider)
+  const [networkProviders, setNetworkProviders] = useState<NetworkProviderInfo[]>([])
+
+  useEffect(() => {
+    if (!legacyDriver || step !== SUMMARY_STEP) return
+    let active = true
+    api.ListNetworkProviders()
+      .then((list) => { if (active) setNetworkProviders(list ?? []) })
+      .catch((error) => console.warn('[create] list network plugins failed:', error))
+    return () => { active = false }
+  }, [legacyDriver, step, locale])
 
   useEffect(() => {
     if (!legacyDriver || step !== SUMMARY_STEP || networkMode !== 'bridge') return
@@ -183,9 +194,11 @@ export const CreateWizard: React.FC<Props> = ({
   const toggleBorderless = (borderless: boolean) => {
     set(toggleWizardBorderless({ borderless, opts, host, fixedModeSupported, windowPresets, fullscreenPresets }))
   }
-  const handleNetworkMode = (mode: 'off' | 'nat' | 'bridge') => {
+  const handleNetworkMode = (mode: VMNetworkMode) => {
     setNetworkTouched(true)
-    set({ network_mode: mode, network: mode !== 'off', ssh_port: mode === 'nat' ? opts.ssh_port : 0 })
+    // A plugin network VM is created offline; the manager attaches the plugin afterward.
+    const provider = mode === 'provider' ? (opts.network_provider || networkProviders[0]?.ref || '') : opts.network_provider
+    set({ network_mode: mode, network: mode !== 'off' && mode !== 'provider', ssh_port: mode === 'nat' ? opts.ssh_port : 0, network_provider: provider })
   }
 
   useEffect(() => {
@@ -366,7 +379,7 @@ export const CreateWizard: React.FC<Props> = ({
                 locale={locale} host={host} opts={effectiveOpts} releases={releases}
                 cached={opts.source_mode === 'offline' && !!opts.macos && isCached(opts.macos)}
                 captureSupported={captureSupported} windowPresets={windowPresets} activePresets={activePresets}
-                autoPreset={autoPreset} networkMode={networkMode} networkAdapters={networkAdapters}
+                autoPreset={autoPreset} networkMode={networkMode} networkAdapters={networkAdapters} networkProviders={networkProviders}
                 networkError={networkError} networkPlan={networkPlan} networkPlanning={networkPlanning}
                 networkPlanError={networkPlanError} issues={issues} provisionErrorCount={provisionErrorCount}
                 checking={checking} command={cmdPreview} provisionSupported={provisionSupported}

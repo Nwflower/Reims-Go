@@ -617,14 +617,12 @@ func (d *Driver) Set(ctx context.Context, req driver.SetRequest, _, _ io.Writer)
 }
 
 // Start launches a hidden-console keepalive process (`wsl -d <name> --exec sleep infinity`)
-// so WSL keeps the distro running until Stop is called.
+// so WSL keeps the distro running until Stop is called. Works for both managed
+// and existing user host WSL distributions (excluding system runtime distros).
 func (d *Driver) Start(ctx context.Context, req driver.StartRequest) (driver.StartResult, error) {
-	rec, _, liveEntry, err := d.requireManagedTarget(ctx, req.Ref.Name)
+	liveEntry, err := d.requireRunnableTarget(ctx, req.Ref.Name)
 	if err != nil {
 		return driver.StartResult{}, err
-	}
-	if liveEntry == nil {
-		return driver.StartResult{}, fmt.Errorf("WSL distribution %q is not registered in WSL", rec.Name)
 	}
 	exactName := liveEntry.Name
 	key := strings.ToLower(exactName)
@@ -649,14 +647,11 @@ func (d *Driver) Start(ctx context.Context, req driver.StartRequest) (driver.Sta
 }
 
 // Stop releases any tracked keepalive child and runs `wsl --terminate <name>`
-// (never `wsl --shutdown`). Refuses unmanaged host WSL distributions.
+// (never `wsl --shutdown`). Works for both managed and user host WSL distros.
 func (d *Driver) Stop(ctx context.Context, name string, _ bool, stdout, stderr io.Writer) error {
-	rec, _, liveEntry, err := d.requireManagedTarget(ctx, name)
+	liveEntry, err := d.requireRunnableTarget(ctx, name)
 	if err != nil {
 		return err
-	}
-	if liveEntry == nil {
-		return fmt.Errorf("WSL distribution %q is not registered in WSL", rec.Name)
 	}
 	exactName := liveEntry.Name
 	d.stopKeepalive(exactName)

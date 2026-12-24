@@ -473,6 +473,15 @@ func (d *Driver) buildVMInfo(cfg VMConfig, vmDir string) driver.VMInfo {
 	}
 	data := map[string]any{
 		"schema":           cfg.Schema,
+		"cpus":             cfg.CPUs,
+		"memory_mib":       cfg.MemoryMiB,
+		"cmdline":          cfg.Boot.Cmdline,
+		"net_enabled":      cfg.Net.Enabled,
+		"ssh_port":         cfg.Net.SSHPort,
+		"ssh_user":         cfg.SSHUser,
+		"distro":           cfg.Distro,
+		"gpu_enabled":      cfg.Display != nil && cfg.Display.Enabled,
+		"window_enabled":   cfg.Display != nil && cfg.Display.Window,
 		"serial_log":       serialPath,
 		"console_kind":     consoleKind,
 		"control_protocol": ControlProtocolVersion,

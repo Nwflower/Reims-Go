@@ -583,10 +583,13 @@ func (d *Driver) buildVMInfo(cfg androidConfig, vmDir string) driver.VMInfo {
 		Network:      true,
 		Capabilities: d.Capabilities(),
 		DriverData: map[string]any{
-			"media_path":    cfg.MediaPath,
-			"data_disk_gb":  cfg.DataDiskGB,
-			"console_kind":  "virtio-gpu",
-			"firmware_code": cfg.FirmwareCode,
+			"cpus":           cfg.CPUs,
+			"memory_mib":     cfg.MemoryMiB,
+			"window_enabled": !headless,
+			"media_path":     cfg.MediaPath,
+			"data_disk_gb":   cfg.DataDiskGB,
+			"console_kind":   "virtio-gpu",
+			"firmware_code":  cfg.FirmwareCode,
 		},
 		GuestOS: &driver.GuestOSInfo{
 			Family:  driver.GuestFamilyAndroid,

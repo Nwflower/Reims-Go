@@ -217,6 +217,70 @@
               "x-scope": "vm"
             }
           }
+        },
+        "settingsSchema": {
+          "title": {
+            "zh-CN": "Linux 虚拟机设置",
+            "en-US": "Linux VM Settings"
+          },
+          "x-scope": "vm",
+          "x-order": ["cpus", "memory_mib", "gpu_enabled", "window_enabled", "net_enabled", "ssh_port", "ssh_user", "cmdline"],
+          "properties": {
+            "cpus": {
+              "type": "integer",
+              "title": { "zh-CN": "处理器核心数", "en-US": "vCPUs" },
+              "minimum": 1,
+              "maximum": 8,
+              "x-effect": "next_start",
+              "x-scope": "vm"
+            },
+            "memory_mib": {
+              "type": "integer",
+              "title": { "zh-CN": "内存 (MiB)", "en-US": "Memory (MiB)" },
+              "minimum": 128,
+              "maximum": 262144,
+              "x-effect": "next_start",
+              "x-scope": "vm"
+            },
+            "gpu_enabled": {
+              "type": "boolean",
+              "title": { "zh-CN": "启用图形显示 (virtio-gpu)", "en-US": "Enable Graphics (virtio-gpu)" },
+              "x-effect": "next_start",
+              "x-scope": "vm"
+            },
+            "window_enabled": {
+              "type": "boolean",
+              "title": { "zh-CN": "打开独立显示窗口", "en-US": "Open Native Display Window" },
+              "x-effect": "next_start",
+              "x-scope": "vm"
+            },
+            "net_enabled": {
+              "type": "boolean",
+              "title": { "zh-CN": "启用用户态网络", "en-US": "Enable User-Mode Network" },
+              "x-effect": "next_start",
+              "x-scope": "vm"
+            },
+            "ssh_port": {
+              "type": "integer",
+              "title": { "zh-CN": "客体 SSH 端口", "en-US": "Guest SSH Port" },
+              "minimum": 1,
+              "maximum": 65535,
+              "x-effect": "next_start",
+              "x-scope": "vm"
+            },
+            "ssh_user": {
+              "type": "string",
+              "title": { "zh-CN": "SSH 用户名", "en-US": "SSH Username" },
+              "x-effect": "immediate",
+              "x-scope": "vm"
+            },
+            "cmdline": {
+              "type": "string",
+              "title": { "zh-CN": "内核启动参数", "en-US": "Kernel Command Line" },
+              "x-effect": "next_start",
+              "x-scope": "vm"
+            }
+          }
         }
       }
     ]

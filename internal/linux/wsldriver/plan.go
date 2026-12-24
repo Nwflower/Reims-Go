@@ -81,6 +81,30 @@ func (d *Driver) CreatePlan(_ context.Context, in driver.CreatePlanInput) (drive
 	}, nil
 }
 
+// requireRunnableTarget resolves any registered, non-system WSL distribution
+// (including existing host/default distros such as Ubuntu) for non-destructive
+// Start and Stop lifecycle operations.
+func (d *Driver) requireRunnableTarget(ctx context.Context, name string) (*DistroEntry, error) {
+	target := strings.TrimSpace(name)
+	if target == "" {
+		return nil, errors.New("WSL distribution name is required")
+	}
+	if isHardDeniedDistroName(target) {
+		return nil, fmt.Errorf("%w: refusing operation on protected system distro %q", ErrUnmanagedDistro, target)
+	}
+	entries, err := d.listEntries(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range entries {
+		if strings.EqualFold(entries[i].Name, target) {
+			cp := entries[i]
+			return &cp, nil
+		}
+	}
+	return nil, fmt.Errorf("WSL distribution %q is not registered in WSL", target)
+}
+
 func (d *Driver) requireManagedTarget(ctx context.Context, name string) (vmRecord, string, *DistroEntry, error) {
 	target := strings.TrimSpace(name)
 	if target == "" {

@@ -185,6 +185,9 @@ type ControlClient struct {
 	exitStat       ExitStatus
 	closed         bool
 	pointerButtons uint8
+	lastPtrX       uint32
+	lastPtrY       uint32
+	hasLastPtr     bool
 
 	readyCh    chan ReadyEvent
 	stderrDone chan struct{}

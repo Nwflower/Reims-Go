@@ -142,6 +142,38 @@
               "x-scope": "vm"
             }
           }
+        },
+        "settingsSchema": {
+          "title": {
+            "zh-CN": "Android 虚拟机设置",
+            "en-US": "Android VM Settings"
+          },
+          "x-scope": "vm",
+          "x-order": ["cpus", "memory_mib", "window_enabled"],
+          "properties": {
+            "cpus": {
+              "type": "integer",
+              "title": { "zh-CN": "处理器核心数", "en-US": "vCPUs" },
+              "minimum": 1,
+              "maximum": 8,
+              "x-effect": "next_start",
+              "x-scope": "vm"
+            },
+            "memory_mib": {
+              "type": "integer",
+              "title": { "zh-CN": "内存 (MiB)", "en-US": "Memory (MiB)" },
+              "minimum": 1024,
+              "maximum": 65536,
+              "x-effect": "next_start",
+              "x-scope": "vm"
+            },
+            "window_enabled": {
+              "type": "boolean",
+              "title": { "zh-CN": "启动时打开显示窗口", "en-US": "Open Display Window on Start" },
+              "x-effect": "next_start",
+              "x-scope": "vm"
+            }
+          }
         }
       }
     ]

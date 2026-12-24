@@ -297,6 +297,18 @@ func TestStrictDeleteGuardProtectsHostDefaultSystemAndSpoofedDistros(t *testing.
 	if vm.DriverData["managed"] != false {
 		t.Fatalf("host-debian with mismatched Lxss BasePath must not be marked managed: %+v", vm.DriverData)
 	}
+
+	// Host default Ubuntu CAN be started and stopped (non-destructive), while
+	// system runtime distros like docker-desktop remain refused even for Start/Stop.
+	if _, err := drv.Start(ctx, driver.StartRequest{Ref: driver.NewVMRef(drv.ID(), "Ubuntu")}); err != nil {
+		t.Fatalf("Start(Ubuntu) unexpected error: %v", err)
+	}
+	if err := drv.Stop(ctx, "Ubuntu", false, io.Discard, io.Discard); err != nil {
+		t.Fatalf("Stop(Ubuntu) unexpected error: %v", err)
+	}
+	if _, err := drv.Start(ctx, driver.StartRequest{Ref: driver.NewVMRef(drv.ID(), "docker-desktop")}); !errors.Is(err, ErrUnmanagedDistro) {
+		t.Fatalf("Start(docker-desktop) err = %v, want ErrUnmanagedDistro", err)
+	}
 }
 
 func TestManagedCreateKeepaliveStopAndDelete(t *testing.T) {
@@ -580,13 +592,17 @@ func TestWSLOwnershipFailClosedAndKeepFilesRejected(t *testing.T) {
 		t.Fatalf("DriverIDFunc = %q, want reims.driver.wsl", drv.ID())
 	}
 
-	// H1: Start and Stop must reject unmanaged host distros.
+	// Protected system container runtimes must still be refused for Start and Stop,
+	// while destructive Delete must still refuse ALL unmanaged host distros.
+	if _, err := drv.Start(context.Background(), driver.StartRequest{Ref: driver.NewVMRef(drv.ID(), "docker-desktop")}); !errors.Is(err, ErrUnmanagedDistro) {
+		t.Fatalf("Start(docker-desktop) = %v, want ErrUnmanagedDistro", err)
+	}
+	if err := drv.Stop(context.Background(), "docker-desktop", true, io.Discard, io.Discard); !errors.Is(err, ErrUnmanagedDistro) {
+		t.Fatalf("Stop(docker-desktop) = %v, want ErrUnmanagedDistro", err)
+	}
 	for _, target := range []string{"Ubuntu", "docker-desktop", "UserFedora"} {
-		if _, err := drv.Start(context.Background(), driver.StartRequest{Ref: driver.NewVMRef(drv.ID(), target)}); !errors.Is(err, ErrUnmanagedDistro) {
-			t.Fatalf("Start(%q) = %v, want ErrUnmanagedDistro", target, err)
-		}
-		if err := drv.Stop(context.Background(), target, true, io.Discard, io.Discard); !errors.Is(err, ErrUnmanagedDistro) {
-			t.Fatalf("Stop(%q) = %v, want ErrUnmanagedDistro", target, err)
+		if err := drv.Delete(context.Background(), target, false, io.Discard, io.Discard); !errors.Is(err, ErrUnmanagedDistro) {
+			t.Fatalf("Delete(%q) = %v, want ErrUnmanagedDistro", target, err)
 		}
 	}
 

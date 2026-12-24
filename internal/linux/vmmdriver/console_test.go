@@ -324,3 +324,78 @@ func TestConsoleScreenshotRegionMaxEdgeAndPointerHeldButtons(t *testing.T) {
 		t.Fatalf("pointer buttons sequence = %v, want [1 1 0]", seenButtons)
 	}
 }
+
+func TestConsolePointerRemembersLastMoveCoordsForButtonWithoutCoords(t *testing.T) {
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	errR, errW := io.Pipe()
+	done := make(chan struct{})
+	type ptrEv struct {
+		X       uint32 `json:"x"`
+		Y       uint32 `json:"y"`
+		Buttons uint8  `json:"buttons"`
+	}
+	var seen []ptrEv
+	var mu sync.Mutex
+	go func() {
+		defer close(done)
+		defer outW.Close()
+		defer errW.Close()
+		_, _ = io.WriteString(outW, `{"event":"ready","protocol":1,"pid":124,"forwards":[]}`+"\n")
+		sc := bufio.NewScanner(inR)
+		for sc.Scan() {
+			var req struct {
+				ID     uint64 `json:"id"`
+				Method string `json:"method"`
+				Params ptrEv  `json:"params"`
+			}
+			_ = json.Unmarshal(sc.Bytes(), &req)
+			if req.Method == "input.pointer" {
+				mu.Lock()
+				seen = append(seen, req.Params)
+				mu.Unlock()
+			}
+			b, _ := json.Marshal(map[string]any{"id": req.ID, "result": map[string]any{"ok": true}})
+			_, _ = outW.Write(append(b, '\n'))
+		}
+	}()
+	proc := &stubbornProc{inW: inW, outR: outR, errR: errR, waitCh: done}
+	client, _, err := StartControlClient(context.Background(), proc, nil, nil)
+	if err != nil {
+		t.Fatalf("StartControlClient: %v", err)
+	}
+	defer func() { _ = inW.Close(); <-done }()
+
+	down := true
+	up := false
+	if err := client.ConsolePointer(context.Background(), driver.ConsolePointerRequest{
+		Action: "move", X: 640, Y: 384, Width: 1280, Height: 768,
+	}); err != nil {
+		t.Fatalf("move: %v", err)
+	}
+	if err := client.ConsolePointer(context.Background(), driver.ConsolePointerRequest{
+		Action: "button", Button: "left", Down: &down,
+	}); err != nil {
+		t.Fatalf("button down: %v", err)
+	}
+	if err := client.ConsolePointer(context.Background(), driver.ConsolePointerRequest{
+		Action: "button", Button: "left", Down: &up,
+	}); err != nil {
+		t.Fatalf("button up: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 3 {
+		t.Fatalf("got %d pointer events, want 3: %+v", len(seen), seen)
+	}
+	wantX := scaleCoord(640, 1280)
+	wantY := scaleCoord(384, 768)
+	for i, ev := range seen {
+		if ev.X != wantX || ev.Y != wantY {
+			t.Fatalf("event[%d] = (%d,%d), want (%d,%d)", i, ev.X, ev.Y, wantX, wantY)
+		}
+	}
+	if seen[0].Buttons != 0 || seen[1].Buttons != 1 || seen[2].Buttons != 0 {
+		t.Fatalf("buttons = [%d %d %d], want [0 1 0]", seen[0].Buttons, seen[1].Buttons, seen[2].Buttons)
+	}
+}

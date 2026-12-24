@@ -5,7 +5,7 @@
  * launching any VM.
  *
  * Usage:
- *   node scripts/build-linux-sidecars.mjs [--out <dir>] [--vmm-exe <path>]
+ *   node scripts/build-linux-sidecars.mjs [--out <dir>] [--vmm-exe <path> [--gpu-dll-dir <dir>]]
  */
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -18,19 +18,28 @@ const repoRoot = path.resolve(scriptDir, '..')
 const args = process.argv.slice(2)
 let outDir = path.join(repoRoot, '.debug', 'linux-sidecars')
 let vmmExe = ''
+let gpuDllDir = ''
 
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--out' && args[i + 1]) {
     outDir = path.resolve(args[++i])
   } else if (args[i] === '--vmm-exe' && args[i + 1]) {
     vmmExe = path.resolve(args[++i])
+  } else if (args[i] === '--gpu-dll-dir' && args[i + 1] && !args[i + 1].startsWith('--')) {
+    gpuDllDir = path.resolve(args[++i])
   } else if (args[i] === '--help' || args[i] === '-h') {
-    console.log('Usage: node scripts/build-linux-sidecars.mjs [--out <dir>] [--vmm-exe <path>]')
+    console.log('Usage: node scripts/build-linux-sidecars.mjs [--out <dir>] [--vmm-exe <path> [--gpu-dll-dir <dir>]]')
+    console.log('Optional VirGL DLLs are taken from --gpu-dll-dir first, then from beside --vmm-exe.')
     process.exit(0)
   } else {
     console.error(`Unknown argument: ${args[i]}`)
     process.exit(2)
   }
+}
+
+if (gpuDllDir && !vmmExe) {
+  console.error('--gpu-dll-dir requires --vmm-exe')
+  process.exit(2)
 }
 
 const ext = '.exe'
@@ -85,6 +94,19 @@ if (vmmExe) {
   const dst = path.join(rtBin, path.basename(vmmExe))
   fs.copyFileSync(vmmExe, dst)
   console.log(`[build-linux-sidecars] copied ${path.basename(vmmExe)} -> ${rtBin}`)
+  const dllDirs = [gpuDllDir, path.dirname(vmmExe)].filter(Boolean)
+  for (const name of ['libvirglrenderer-1.dll', 'libepoxy-0.dll', 'libwinpthread-1.dll']) {
+    const src = dllDirs.map(dir => path.join(dir, name)).find(file => fs.statSync(file, { throwIfNoEntry: false })?.isFile())
+    const target = path.join(rtBin, name)
+    if (!src) {
+      // Reusing an output directory must not ship DLLs from a previous build.
+      fs.rmSync(target, { force: true })
+      console.log(`[build-linux-sidecars] skipped optional ${name} (not found)`)
+      continue
+    }
+    fs.copyFileSync(src, target)
+    console.log(`[build-linux-sidecars] bundled ${src} -> ${rtBin}`)
+  }
 }
 
 console.log(`[build-linux-sidecars] done: ${outDir}`)

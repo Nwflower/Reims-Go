@@ -198,19 +198,36 @@ func (d *Driver) ConsolePointer(ctx context.Context, name string, req driver.Con
 
 // ConsolePointer translates a driver.ConsolePointerRequest into virtio-tablet events via ControlClient.
 func (c *ControlClient) ConsolePointer(ctx context.Context, req driver.ConsolePointerRequest) error {
-	w, h := req.Width, req.Height
-	if w <= 0 || h <= 0 {
-		if info, err := c.DisplayInfo(ctx); err == nil && info.Width > 0 && info.Height > 0 {
-			w, h = info.Width, info.Height
-		} else {
-			w, h = 1280, 720
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	hasCoords := action == "" || action == "move" || req.Width > 0 || req.Height > 0 || req.X != 0 || req.Y != 0
+
+	var tx, ty uint32
+	if hasCoords {
+		w, h := req.Width, req.Height
+		if w <= 0 || h <= 0 {
+			if info, err := c.DisplayInfo(ctx); err == nil && info.Width > 0 && info.Height > 0 {
+				w, h = info.Width, info.Height
+			} else {
+				w, h = 1280, 720
+			}
 		}
+		tx = scaleCoord(req.X, w)
+		ty = scaleCoord(req.Y, h)
+		c.mu.Lock()
+		c.lastPtrX = tx
+		c.lastPtrY = ty
+		c.hasLastPtr = true
+		c.mu.Unlock()
+	} else {
+		c.mu.Lock()
+		if c.hasLastPtr {
+			tx, ty = c.lastPtrX, c.lastPtrY
+		}
+		c.mu.Unlock()
 	}
-	tx := scaleCoord(req.X, w)
-	ty := scaleCoord(req.Y, h)
 	btnMask := pointerButtonMask(req.Button)
 
-	switch strings.ToLower(strings.TrimSpace(req.Action)) {
+	switch action {
 	case "", "move":
 		c.mu.Lock()
 		held := c.pointerButtons

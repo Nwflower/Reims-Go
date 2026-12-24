@@ -239,30 +239,3 @@ func (m *Manager) LocalizeImageSources(items []ImageSourceContribution) []ImageS
 		}
 	})
 }
-
-// LocalizeVMCards applies Language Pack overrides to VM card titles and values.
-func (m *Manager) LocalizeVMCards(items []VMCardContribution) []VMCardContribution {
-	return localizeContributions(m, items, func(c *VMCardContribution) (string, []overridableText) {
-		return c.PluginID, []overridableText{
-			{&c.Title, []string{"vmCard." + c.ID + ".title"}},
-			{&c.Value, []string{"vmCard." + c.ID + ".value"}},
-		}
-	})
-}
-
-// LocalizeSettingsPages applies Language Pack overrides to settings page titles.
-func (m *Manager) LocalizeSettingsPages(items []SettingsPageContribution) []SettingsPageContribution {
-	return localizeContributions(m, items, func(c *SettingsPageContribution) (string, []overridableText) {
-		return c.PluginID, []overridableText{{&c.Title, []string{"settingsPage." + c.ID + ".title"}}}
-	})
-}
-
-// LocalizeStatusItems applies Language Pack overrides to status item texts and tooltips.
-func (m *Manager) LocalizeStatusItems(items []StatusItemContribution) []StatusItemContribution {
-	return localizeContributions(m, items, func(c *StatusItemContribution) (string, []overridableText) {
-		return c.PluginID, []overridableText{
-			{&c.Text, []string{"statusItem." + c.ID + ".text"}},
-			{&c.Tooltip, []string{"statusItem." + c.ID + ".tooltip"}},
-		}
-	})
-}

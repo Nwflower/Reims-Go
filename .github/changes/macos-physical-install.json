@@ -1,7 +1,0 @@
-{
-  "authors": ["NeXTELCAS"],
-  "en": "On Windows with a compatible runtime, the x86 macOS wizard can target a confirmed, writable offline physical disk for manual installation. The target identity is checked before creation and every launch. Automatic installation and suspend are unavailable for raw system disks.",
-  "group": "new",
-  "order": 10,
-  "zh": "Windows 使用兼容运行时时，x86 macOS 创建向导可选择并确认一块可写的离线物理整盘，用于手动安装。创建和每次启动前都会核对目标身份。裸设备系统盘不支持自动安装或挂起。"
-}

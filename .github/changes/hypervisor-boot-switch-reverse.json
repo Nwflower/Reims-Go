@@ -1,7 +1,0 @@
-{
-  "group": "fixes",
-  "order": 0,
-  "authors": ["xiaoshuai0317"],
-  "zh": "修复 Windows Hypervisor 启动项切换为关闭并重启后按钮无法切回开启的问题，设置页现在分别显示启动项与当前运行状态。",
-  "en": "Fix the Windows Hypervisor switch being stuck on disable after turning the boot entry off and rebooting, and show the boot entry and running state separately in settings."
-}

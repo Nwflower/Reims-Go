@@ -172,6 +172,7 @@ var HostCapabilityCatalog = map[string]ContractStatus{
 	"driver.pasteCombo":           ContractStable,
 	"driver.keymap":               ContractStable,
 	"driver.hosted":               ContractStable,
+	"driver.createPlan":           ContractStable,
 	"host.vm.spawn.ref":           ContractStable,
 	"host.vm.reportState":         ContractStable,
 	"driver.console":              ContractStable,

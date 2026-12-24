@@ -220,7 +220,7 @@ func isValidActivatedRuntimeDir(dir, commit, subdirKind string) (Manifest, bool)
 	_, kind := manifestIdentity(m, commit, subdirKind)
 	_, registered := snap.Get(kind)
 	spec := specForKindWith(snap, kind)
-	if !spec.Builtin && kind != StambhaKind && !registered {
+	if !spec.Builtin && kind != StambhaKind && kind != ReimsVMMKind && !registered {
 		// Plugin kind requirements are not loaded yet (e.g. during startup
 		// recovery); defer deleting backups until the kind can be validated.
 		return Manifest{}, false

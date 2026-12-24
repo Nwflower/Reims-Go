@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -251,10 +252,15 @@ func (m *Manager) buildSidecarActivator(man Manifest, exePath string, blockingAl
 				extraHandlers[method] = handler
 			}
 		}
+		appDataRoot := ""
+		if strings.TrimSpace(m.layout.Root) != "" {
+			appDataRoot = filepath.Dir(filepath.Clean(m.layout.Root))
+		}
 		sup := NewSidecarSupervisor(SidecarOptions{
 			PluginID:      pid,
 			ExePath:       exePath,
 			DataDir:       m.layout.DataDir(pid),
+			AppDataRoot:   appDataRoot,
 			Broker:        m.broker,
 			Registry:      m.registry,
 			IdleTimeout:   5 * time.Minute,

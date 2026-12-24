@@ -74,6 +74,41 @@ func (m *taskManager) start(kind, subject, vm string, cancel context.CancelFunc)
 	return m.startWithInstaller(kind, subject, vm, "", "", "", cancel)
 }
 
+// startOrAttachRunning atomically reuses an existing running task matching
+// kind and vm, or registers a new one under the same lock so concurrent
+// callers cannot launch duplicate jobs for the same key.
+func (m *taskManager) startOrAttachRunning(kind, subject, vm string, makeCancel func(string) context.CancelFunc) (string, bool) {
+	m.mu.Lock()
+	for _, existing := range m.tasks {
+		if existing.task.Kind == kind && existing.task.Status == TaskRunning && existing.task.VM == vm {
+			id := existing.task.ID
+			m.mu.Unlock()
+			return id, true
+		}
+	}
+	m.seq++
+	id := fmt.Sprintf("%s-%d", kind, m.seq)
+	cancel := makeCancel(id)
+	now := time.Now().UnixMilli()
+	e := &taskEntry{
+		task: Task{
+			ID: id, Kind: kind, Subject: subject, VM: vm,
+			Percent: -1, Status: TaskRunning, Cancelable: cancel != nil,
+			StartedAt: now, UpdatedAt: now,
+		},
+		cancel: cancel,
+	}
+	if m.tasks == nil {
+		m.tasks = make(map[string]*taskEntry)
+	}
+	m.tasks[id] = e
+	m.pruneLocked()
+	t := e.task
+	m.mu.Unlock()
+	m.send(t)
+	return id, false
+}
+
 func (m *taskManager) startWithInstaller(kind, subject, vm, installerKind, installerVersion, installerPhase string, cancel context.CancelFunc) string {
 	return m.startWithCancelFactory(kind, subject, vm, installerKind, installerVersion, installerPhase, func(string) context.CancelFunc { return cancel })
 }

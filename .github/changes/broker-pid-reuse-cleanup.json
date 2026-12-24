@@ -1,9 +1,0 @@
-{
-  "group": "fixes",
-  "order": 0,
-  "authors": [
-    "NeXTELCAS"
-  ],
-  "zh": "修复受管虚拟机根进程退出且 PID 被新进程复用时，旧进程退出清理会误删新进程记录并导致按 PID 停止或状态查询失效的问题。",
-  "en": "Preserve a newly registered managed VM process when an exiting process's PID has been reused, preventing stale cleanup from removing the active PID entry and breaking PID-based stop or running checks."
-}

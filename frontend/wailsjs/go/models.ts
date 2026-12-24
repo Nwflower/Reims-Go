@@ -202,6 +202,7 @@ export namespace app {
 	    driver_id: string;
 	    source_mode: string;
 	    macos_version: string;
+	    distro?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new CreatePlanRequest(source);
@@ -212,6 +213,7 @@ export namespace app {
 	        this.driver_id = source["driver_id"];
 	        this.source_mode = source["source_mode"];
 	        this.macos_version = source["macos_version"];
+	        this.distro = source["distro"];
 	    }
 	}
 	export class DiagnosticsExportResult {
@@ -257,6 +259,22 @@ export namespace app {
 		    }
 		    return a;
 		}
+	}
+	export class DistroDownloadRequest {
+	    distro_id: string;
+	    channel_id?: string;
+	    boot_modes?: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new DistroDownloadRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.distro_id = source["distro_id"];
+	        this.channel_id = source["channel_id"];
+	        this.boot_modes = source["boot_modes"];
+	    }
 	}
 	export class DriveShareInfo {
 	    drive: string;
@@ -1084,6 +1102,307 @@ export namespace dataroot {
 
 }
 
+export namespace distro {
+	
+	export class AndroidBootImageInfo {
+	    HeaderVersion: number;
+	    HeaderSize: number;
+	    PageSize: number;
+	    OSVersion: number;
+	    KernelSize: number;
+	    KernelOffset: number;
+	    RamdiskSize: number;
+	    RamdiskOffset: number;
+	    SignatureSize: number;
+	    Cmdline: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AndroidBootImageInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.HeaderVersion = source["HeaderVersion"];
+	        this.HeaderSize = source["HeaderSize"];
+	        this.PageSize = source["PageSize"];
+	        this.OSVersion = source["OSVersion"];
+	        this.KernelSize = source["KernelSize"];
+	        this.KernelOffset = source["KernelOffset"];
+	        this.RamdiskSize = source["RamdiskSize"];
+	        this.RamdiskOffset = source["RamdiskOffset"];
+	        this.SignatureSize = source["SignatureSize"];
+	        this.Cmdline = source["Cmdline"];
+	    }
+	}
+	export class AndroidMediaPartitionSummary {
+	    name: string;
+	    size_bytes: number;
+	    sha256_hex?: string;
+	    requires_source?: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new AndroidMediaPartitionSummary(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.size_bytes = source["size_bytes"];
+	        this.sha256_hex = source["sha256_hex"];
+	        this.requires_source = source["requires_source"];
+	    }
+	}
+	export class AndroidSparseHeader {
+	    MajorVersion: number;
+	    MinorVersion: number;
+	    FileHdrSize: number;
+	    ChunkHdrSize: number;
+	    BlockSize: number;
+	    TotalBlocks: number;
+	    TotalChunks: number;
+	    ImageChecksum: number;
+	    VirtualSize: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new AndroidSparseHeader(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.MajorVersion = source["MajorVersion"];
+	        this.MinorVersion = source["MinorVersion"];
+	        this.FileHdrSize = source["FileHdrSize"];
+	        this.ChunkHdrSize = source["ChunkHdrSize"];
+	        this.BlockSize = source["BlockSize"];
+	        this.TotalBlocks = source["TotalBlocks"];
+	        this.TotalChunks = source["TotalChunks"];
+	        this.ImageChecksum = source["ImageChecksum"];
+	        this.VirtualSize = source["VirtualSize"];
+	    }
+	}
+	export class AndroidMediaReport {
+	    path: string;
+	    file_size: number;
+	    format: string;
+	    recommended_route: string;
+	    supported: boolean;
+	    needs_extraction?: boolean;
+	    summary: string;
+	    warnings?: string[];
+	    volume_id?: string;
+	    filesystem?: string;
+	    security_patch_level?: string;
+	    is_full_payload?: boolean;
+	    partitions?: AndroidMediaPartitionSummary[];
+	    boot_image?: AndroidBootImageInfo;
+	    sparse_header?: AndroidSparseHeader;
+	
+	    static createFrom(source: any = {}) {
+	        return new AndroidMediaReport(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.file_size = source["file_size"];
+	        this.format = source["format"];
+	        this.recommended_route = source["recommended_route"];
+	        this.supported = source["supported"];
+	        this.needs_extraction = source["needs_extraction"];
+	        this.summary = source["summary"];
+	        this.warnings = source["warnings"];
+	        this.volume_id = source["volume_id"];
+	        this.filesystem = source["filesystem"];
+	        this.security_patch_level = source["security_patch_level"];
+	        this.is_full_payload = source["is_full_payload"];
+	        this.partitions = this.convertValues(source["partitions"], AndroidMediaPartitionSummary);
+	        this.boot_image = this.convertValues(source["boot_image"], AndroidBootImageInfo);
+	        this.sparse_header = this.convertValues(source["sparse_header"], AndroidSparseHeader);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	export class DefaultResources {
+	    cpus: number;
+	    memory_mb: number;
+	    disk_gb: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new DefaultResources(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.cpus = source["cpus"];
+	        this.memory_mb = source["memory_mb"];
+	        this.disk_gb = source["disk_gb"];
+	    }
+	}
+	export class OfficialAsset {
+	    id: string;
+	    filename: string;
+	    role: string;
+	    url: string;
+	    index_url?: string;
+	    checksum_url?: string;
+	    checksum_algo?: string;
+	    checksum_entry?: string;
+	    sha256?: string;
+	    sha512?: string;
+	    allowed_hosts?: string[];
+	    arch: string;
+	    boot_mode: string;
+	    size_bytes?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new OfficialAsset(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.filename = source["filename"];
+	        this.role = source["role"];
+	        this.url = source["url"];
+	        this.index_url = source["index_url"];
+	        this.checksum_url = source["checksum_url"];
+	        this.checksum_algo = source["checksum_algo"];
+	        this.checksum_entry = source["checksum_entry"];
+	        this.sha256 = source["sha256"];
+	        this.sha512 = source["sha512"];
+	        this.allowed_hosts = source["allowed_hosts"];
+	        this.arch = source["arch"];
+	        this.boot_mode = source["boot_mode"];
+	        this.size_bytes = source["size_bytes"];
+	    }
+	}
+	export class ReleaseChannel {
+	    id: string;
+	    name: string;
+	    version: string;
+	    lts?: boolean;
+	    assets: OfficialAsset[];
+	
+	    static createFrom(source: any = {}) {
+	        return new ReleaseChannel(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.version = source["version"];
+	        this.lts = source["lts"];
+	        this.assets = this.convertValues(source["assets"], OfficialAsset);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Distribution {
+	    id: string;
+	    name: string;
+	    family: string;
+	    homepage: string;
+	    description?: string;
+	    supported_boot_modes: string[];
+	    default_resources: DefaultResources;
+	    channels: ReleaseChannel[];
+	
+	    static createFrom(source: any = {}) {
+	        return new Distribution(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.family = source["family"];
+	        this.homepage = source["homepage"];
+	        this.description = source["description"];
+	        this.supported_boot_modes = source["supported_boot_modes"];
+	        this.default_resources = this.convertValues(source["default_resources"], DefaultResources);
+	        this.channels = this.convertValues(source["channels"], ReleaseChannel);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class OfficialAndroidPortal {
+	    id: string;
+	    name: string;
+	    category: string;
+	    official_url: string;
+	    download_mode: string;
+	    arch: string;
+	    notes: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new OfficialAndroidPortal(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.category = source["category"];
+	        this.official_url = source["official_url"];
+	        this.download_mode = source["download_mode"];
+	        this.arch = source["arch"];
+	        this.notes = source["notes"];
+	    }
+	}
+	
+
+}
+
 export namespace driver {
 	
 	export class CreateRequest {
@@ -1169,6 +1488,7 @@ export namespace driver {
 	    create_schema?: plugin.SettingsSchema;
 	    settings_schema?: plugin.SettingsSchema;
 	    builtin?: boolean;
+	    file_picker_allowed?: boolean;
 	    console_endpoint?: string;
 	    paste_combo?: string;
 	    keymap?: string;
@@ -1187,6 +1507,7 @@ export namespace driver {
 	        this.create_schema = this.convertValues(source["create_schema"], plugin.SettingsSchema);
 	        this.settings_schema = this.convertValues(source["settings_schema"], plugin.SettingsSchema);
 	        this.builtin = source["builtin"];
+	        this.file_picker_allowed = source["file_picker_allowed"];
 	        this.console_endpoint = source["console_endpoint"];
 	        this.paste_combo = source["paste_combo"];
 	        this.keymap = source["keymap"];
@@ -1756,9 +2077,28 @@ export namespace host {
 	        this.nested_virt_probe_error = source["nested_virt_probe_error"];
 	    }
 	}
+	export class WSLStatus {
+	    state?: string;
+	    ready: boolean;
+	    exe_path?: string;
+	    detail?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new WSLStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.state = source["state"];
+	        this.ready = source["ready"];
+	        this.exe_path = source["exe_path"];
+	        this.detail = source["detail"];
+	    }
+	}
 	export class Report {
 	    capabilities: Capabilities;
 	    apple_virtualization?: AppleVirtualizationStatus;
+	    wsl?: WSLStatus;
 	    defender_realtime_active?: boolean;
 	    os: string;
 	    arch: string;
@@ -1817,6 +2157,7 @@ export namespace host {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.capabilities = this.convertValues(source["capabilities"], Capabilities);
 	        this.apple_virtualization = this.convertValues(source["apple_virtualization"], AppleVirtualizationStatus);
+	        this.wsl = this.convertValues(source["wsl"], WSLStatus);
 	        this.defender_realtime_active = source["defender_realtime_active"];
 	        this.os = source["os"];
 	        this.arch = source["arch"];
@@ -1886,6 +2227,7 @@ export namespace host {
 		    return a;
 		}
 	}
+	
 
 }
 
@@ -3517,6 +3859,11 @@ export namespace reims {
 	    logs: boolean;
 	    ssh_port: number;
 	    capture?: boolean;
+	    driver_id?: string;
+	    supported_source_modes?: string[];
+	    host_ready?: boolean;
+	    host_readiness_reason?: string;
+	    options?: Record<string, any>;
 	
 	    static createFrom(source: any = {}) {
 	        return new CreatePlan(source);
@@ -3544,6 +3891,11 @@ export namespace reims {
 	        this.logs = source["logs"];
 	        this.ssh_port = source["ssh_port"];
 	        this.capture = source["capture"];
+	        this.driver_id = source["driver_id"];
+	        this.supported_source_modes = source["supported_source_modes"];
+	        this.host_ready = source["host_ready"];
+	        this.host_readiness_reason = source["host_readiness_reason"];
+	        this.options = source["options"];
 	    }
 	}
 	export class ExtraDevice {

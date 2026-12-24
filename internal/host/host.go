@@ -75,6 +75,7 @@ type AppleVirtualizationStatus struct {
 type Report struct {
 	Capabilities           Capabilities               `json:"capabilities"`
 	AppleVirtualization    *AppleVirtualizationStatus `json:"apple_virtualization,omitempty"`
+	WSL                    *WSLStatus                 `json:"wsl,omitempty"`
 	DefenderRealtimeActive bool                       `json:"defender_realtime_active,omitempty"`
 	OS                     string                     `json:"os"`
 	Arch                   string                     `json:"arch"`

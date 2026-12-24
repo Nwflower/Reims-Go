@@ -18,7 +18,8 @@ import { OnlineRecoveryDialog } from './macos/OnlineRecoveryDialog'
 import { VersionArt } from './macos/VersionArt'
 import { buildFallbackChain, I18nKey, localeDir, parseAppError, resolveActiveLocale, setPluginLocales, t } from './i18n'
 import { hasVisibleDialog } from './lib/dialogState'
-import { guestFamilyOf, hasStambhaRuntime, isMacOSDriver, vmFeatures } from './lib/endpoints'
+import { editableDriverSettings } from './lib/driverSettings'
+import { guestFamilyOf, hasStambhaRuntime, isMacOSDriver, liveVMInfo, vmFeatures } from './lib/endpoints'
 import { resolveFullscreenHotkey } from './lib/fullscreenHotkey'
 import { needsRuntimeSetup } from './lib/guestDrivers'
 import { hostCapabilities, hostIsReady } from './lib/hostCapabilities'
@@ -231,7 +232,7 @@ export const App: React.FC = () => {
   const matchedDetail = detail && selectedVM && selectedIsMacOS && detail.name === selectedVM.name ? detail : null
   const freshDetail = !detailStale ? matchedDetail : null
   const selectedFeatures = vmFeatures(vmInfo ?? selectedVM, state?.host)
-  const driverSettings = selectedFeatures.runnerReady ? editable : undefined
+  const driverSettings = editable
   const settingsReady = !!freshDetail || !!driverSettings
   const fixedModeSupported = state?.active_runtime?.manifest.capabilities?.some((c) => c.trim().toLowerCase() === 'display-fixed-mode') ?? false
   const diskCacheSupported = state?.active_runtime?.manifest.capabilities?.some((c) => c.trim().toLowerCase() === 'win32-native-aio') ?? false
@@ -252,7 +253,21 @@ export const App: React.FC = () => {
 
   const actions = useVMActions({
     state, vms, selected, selectedVM, selectedFeatures, locale, showReadOnly, vmBusy,
-    canSuspendVM, findVM, setSelected, setDetail: setFreshDetail, refresh, pushToast, fail,
+    canSuspendVM, findVM, setSelected, setDetail: setFreshDetail,
+    openDriverSettings: (vm) => {
+      const id = vm.driver_id ?? ''
+      if (!id) return
+      void Promise.all([
+        api.GetVMInfo(id, vm.name).catch((e) => { console.warn('[settings] GetVMInfo failed:', e); return null }),
+        api.ListDrivers().catch((e) => { console.warn('[settings] ListDrivers failed:', e); return [] }),
+      ]).then(([info, list]) => {
+        const merged = liveVMInfo(vm, info)
+        const drv = list?.find((d) => d.id === id)
+        const s = editableDriverSettings(merged, drv)
+        if (s) setEditing(s)
+      })
+    },
+    refresh, pushToast, fail,
   })
   const wizard = useCreateVMFlow({
     state, locale, selected, hostPageID: HOST_ID, stambhaAvailable, fixedModeSupported,

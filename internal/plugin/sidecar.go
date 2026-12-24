@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -27,6 +28,7 @@ type SidecarOptions struct {
 	ExePath        string
 	Args           []string
 	DataDir        string
+	AppDataRoot    string
 	Broker         *Broker
 	Registry       *Registry
 	IdleTimeout    time.Duration // 0 = no idle shutdown
@@ -41,12 +43,13 @@ type SidecarOptions struct {
 }
 
 type sidecarInstance struct {
-	cmd      *exec.Cmd
-	job      *sidecarproc.SidecarJob
-	rpc      *RPCConn
-	stdin    io.WriteCloser
-	exited   chan struct{}
-	inFlight atomic.Int32
+	cmd        *exec.Cmd
+	job        *sidecarproc.SidecarJob
+	rpc        *RPCConn
+	stdin      io.WriteCloser
+	exited     chan struct{}
+	inFlight   atomic.Int32
+	probeFails atomic.Int32
 }
 
 // SidecarSupervisor manages the lifecycle of one per-plugin Sidecar process:
@@ -286,6 +289,9 @@ func (s *SidecarSupervisor) spawnInstance(ctx context.Context) (*sidecarInstance
 		"features":  HostFeatures(),
 		"dataDir":   s.opts.DataDir,
 	}
+	if s.opts.AppDataRoot != "" {
+		initParams["appDataRoot"] = s.opts.AppDataRoot
+	}
 	if s.opts.LocaleProvider != nil {
 		loc, chain, bundle := s.opts.LocaleProvider()
 		if loc != "" {
@@ -511,53 +517,6 @@ func (s *SidecarSupervisor) Call(ctx context.Context, method string, params any,
 	return inst.rpc.Call(ctx, method, params, out)
 }
 
-// Reload performs zero-downtime replacement: spawns new Sidecar, swaps pointer,
-// drains in-flight requests on old Sidecar, then terminates old Job Object (§8).
-func (s *SidecarSupervisor) Reload(ctx context.Context) error {
-	s.startMu.Lock()
-	defer s.startMu.Unlock()
-
-	s.mu.Lock()
-	if s.stopped {
-		s.mu.Unlock()
-		return errors.New("sidecar supervisor stopped")
-	}
-	s.mu.Unlock()
-
-	newInst, caps, err := s.spawnInstance(ctx)
-	if err != nil {
-		return err
-	}
-	s.mu.Lock()
-	if s.stopped {
-		s.mu.Unlock()
-		s.terminateInstance(newInst)
-		return errors.New("sidecar stopped during reload")
-	}
-	old := s.cur
-	s.cur = newInst
-	s.capabilities = caps
-	s.crashCount = 0
-	s.lastActivity = time.Now()
-	if s.opts.IdleTimeout > 0 && s.idleCancel == nil {
-		idleCtx, cancel := context.WithCancel(context.Background())
-		s.idleCancel = cancel
-		go s.idleWatchLoop(idleCtx)
-	}
-	s.mu.Unlock()
-
-	if old != nil {
-		go func() {
-			deadline := time.Now().Add(5 * time.Second)
-			for old.inFlight.Load() > 0 && time.Now().Before(deadline) {
-				time.Sleep(25 * time.Millisecond)
-			}
-			s.terminateInstance(old)
-		}()
-	}
-	return nil
-}
-
 // IsRunning reports whether a Sidecar child process is currently alive.
 func (s *SidecarSupervisor) IsRunning() bool {
 	s.mu.Lock()
@@ -597,15 +556,72 @@ func (s *SidecarSupervisor) idleWatchLoop(ctx context.Context) {
 			inst := s.cur
 			idle := time.Since(s.lastActivity)
 			timeout := s.opts.IdleTimeout
-			if inst != nil && timeout > 0 && idle >= timeout && inst.inFlight.Load() == 0 {
+			_, hasDriverCap := s.capabilities["driver"]
+			shouldCheck := inst != nil && timeout > 0 && idle >= timeout && inst.inFlight.Load() == 0
+			if !shouldCheck {
+				s.mu.Unlock()
+				continue
+			}
+			if !hasDriverCap {
 				s.cur = nil
 				s.mu.Unlock()
 				s.terminateInstance(inst)
-			} else {
-				s.mu.Unlock()
+				continue
 			}
+			s.mu.Unlock()
+
+			// Perform the bounded probe completely outside s.mu, then re-verify
+			// that s.cur is still the exact same instance before clearing or terminating.
+			active := s.hasActiveDriverSessions(ctx, inst)
+
+			s.mu.Lock()
+			if s.cur != inst {
+				s.mu.Unlock()
+				continue
+			}
+			if active || inst.inFlight.Load() > 0 || time.Since(s.lastActivity) < s.opts.IdleTimeout {
+				if active {
+					s.lastActivity = time.Now()
+				}
+				s.mu.Unlock()
+				continue
+			}
+			s.cur = nil
+			s.mu.Unlock()
+			s.terminateInstance(inst)
 		}
 	}
+}
+
+const maxIdleProbeFailures = 3
+
+func (s *SidecarSupervisor) hasActiveDriverSessions(ctx context.Context, inst *sidecarInstance) bool {
+	if inst == nil || inst.rpc == nil {
+		return false
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var resp struct {
+		Active bool `json:"active"`
+	}
+	if err := inst.rpc.Call(probeCtx, "driver/hasActiveSessions", nil, &resp); err != nil {
+		// Explicit MethodNotFound means the sidecar does not opt into active-session keepalive.
+		if strings.Contains(err.Error(), "-32601") || strings.Contains(strings.ToLower(err.Error()), "method not found") {
+			return false
+		}
+		select {
+		case <-inst.exited:
+			return false
+		default:
+		}
+		// Bound consecutive probe failures so an unresponsive/hung sidecar is still reclaimed.
+		if inst.probeFails.Add(1) >= maxIdleProbeFailures {
+			return false
+		}
+		return true
+	}
+	inst.probeFails.Store(0)
+	return resp.Active
 }
 
 func (s *SidecarSupervisor) terminateInstance(inst *sidecarInstance) {

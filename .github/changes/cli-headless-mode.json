@@ -1,7 +1,0 @@
-{
-  "group": "new",
-  "order": 10,
-  "authors": ["Nwflower"],
-  "zh": "支持通过命令行参数 `--headless` 以无头模式启动或恢复虚拟机（`vm start --headless`、`vm resume --headless` 与 `vm create --start --headless`），并在桌面端与托盘中识别无头运行状态。",
-  "en": "Add explicit CLI headless mode (`vm start --headless`, `vm resume --headless`, and `vm create --start --headless`) without opening a VM display window, with runtime capability probing and headless state handling in the desktop app and tray."
-}

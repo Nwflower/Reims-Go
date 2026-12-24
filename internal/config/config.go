@@ -44,21 +44,18 @@ type Config struct {
 	FullscreenHotkey        string `json:"fullscreen_hotkey,omitempty"`
 
 	// AgentTakeoverPauseSec controls how many seconds Agent input pauses after
-	// physical keyboard/mouse takeover on a VM window. Nil defaults to 5 seconds;
+	// physical keyboard/mouse takeover on a VM window. Nil defaults to 3 seconds;
 	// 0 means pause until the user clicks Resume manually.
 	AgentTakeoverPauseSec *int `json:"agent_takeover_pause_sec,omitempty"`
 }
 
 // EffectiveAgentTakeoverPauseSec returns the active takeover pause duration in
-// seconds: 5 by default, 0 for manual-only resume, or clamped to [1, 300].
+// seconds: 3 by default, 0 for manual-only resume, or clamped to [1, 300].
 func (c *Config) EffectiveAgentTakeoverPauseSec() int {
-	if c == nil || c.AgentTakeoverPauseSec == nil {
-		return 5
+	if c == nil || c.AgentTakeoverPauseSec == nil || *c.AgentTakeoverPauseSec < 0 {
+		return 3
 	}
 	v := *c.AgentTakeoverPauseSec
-	if v <= 0 {
-		return 0
-	}
 	if v > 300 {
 		return 300
 	}

@@ -4,9 +4,7 @@ package startprep
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,11 +12,9 @@ import (
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
-	"github.com/Nwflower/reims-go/internal/macos/installer"
 	"github.com/Nwflower/reims-go/internal/macos/opencore"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
-	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
 // Prep runs start preparation against the active runtime. Log receives one
@@ -27,10 +23,8 @@ import (
 type Prep struct {
 	Client  *reims.Client
 	Runtime rt.Installed
-	// SkipWHPXFallback mirrors the whpx_fallback setting on builtin.guest.macos being off.
-	SkipWHPXFallback bool
-	cfg              config.Config
-	log              func(string)
+	cfg     config.Config
+	log     func(string)
 }
 
 // New resolves the active runtime for cfg. It fails when none is installed.
@@ -76,168 +70,6 @@ func (p *Prep) CheckMemory(memory string, rep host.Report) error {
 		return nil
 	}
 	return fmt.Errorf("%s", i18n.T(p.cfg.Locale, "err.commit_memory", memGB+host.StartMarginGB, memGB, avail, host.RecommendedMemoryGB(rep)))
-}
-
-// Prepare brings a stopped VM's configuration up to date before it starts:
-// the offline-install helper disk, the recovery boot picker, the macOS
-// language preset and the WHPX nested-virtualization fallback. cur is updated
-// to match what was written through `reims-ctl set`.
-func (p *Prep) Prepare(ctx context.Context, name string, rep host.Report, cur *reims.VMDetail) {
-	if stripped := reims.StripIncomingDeferArgs(cur.ExtraArgs); stripped != cur.ExtraArgs {
-		if err := p.setExtraArgs(ctx, name, stripped); err == nil {
-			cur.ExtraArgs = stripped
-		}
-	}
-	p.syncOfflineHelper(ctx, name, cur)
-	p.syncRecoveryBootPicker(ctx, name, cur)
-	p.ReplayGuestLang(ctx, cur.Directory)
-	if !p.SkipWHPXFallback {
-		p.applyProbedWHPXCompat(ctx, name, rep, cur)
-	}
-	p.syncHostMemorySMBIOS(ctx, name, rep, cur)
-}
-
-func (p *Prep) syncHostMemorySMBIOS(ctx context.Context, name string, rep host.Report, cur *reims.VMDetail) {
-	if rep.MemorySpec == nil || rep.MemorySpec.SpeedMHz <= 0 {
-		return
-	}
-	if reims.HasSMBIOSType17Arg(cur.ExtraArgs) {
-		return
-	}
-	supportsType := reims.ProbeQEMUSupportsSMBIOSMemoryType(p.Runtime.QemuPath(), p.Client.Env)
-	merged := reims.MergeSMBIOSType17Args(cur.ExtraArgs, rep.MemorySpec.SpeedMHz, rep.MemorySpec.MemoryType, supportsType)
-	if merged == cur.ExtraArgs {
-		return
-	}
-	if err := p.setExtraArgs(ctx, name, merged); err != nil {
-		return
-	}
-	cur.ExtraArgs = merged
-}
-
-func (p *Prep) setExtraArgs(ctx context.Context, name, args string) error {
-	return p.Client.Set(ctx, reims.SetOpts{Name: name, ExtraArgs: &args}, io.Discard, io.Discard)
-}
-
-// syncOfflineHelper attaches the REIMSHELP HFS+ helper disk while an offline
-// installer is attached, and strips it once the installer is ejected. It also
-// manages the per-VM REIMSPROV disk lifecycle.
-func (p *Prep) syncOfflineHelper(ctx context.Context, name string, cur *reims.VMDetail) {
-	extra := cur.ExtraArgs
-	inRecovery := IsRecoveryMarkerActive(cur.Directory)
-	wipePending := installer.HasProvisionWipePending(cur.Directory)
-	staged := installer.HasProvisionStagedMarker(cur.Directory)
-	consumeStaged := false
-	if !wipePending && installer.HasProvisionImage(cur.Directory) && (cur.HasInstaller || inRecovery || staged) {
-		extra = reims.MergeProvisionArgs(extra, installer.ProvisionImagePath(cur.Directory))
-		if !cur.HasInstaller && !inRecovery && staged {
-			consumeStaged = true
-		}
-	} else {
-		extra = reims.StripProvisionArgs(extra)
-		if wipePending || (!cur.HasInstaller && !inRecovery) {
-			if err := installer.SecureRemoveProvisionImage(cur.Directory); err != nil {
-				p.log("Warning: could not remove offline provisioning disk (REIMSPROV): " + err.Error())
-			}
-		}
-	}
-	if cur.HasInstaller && reims.IsOfflineInstallerPath(cur.InstallerPath) {
-		p.log("Preparing offline install helper disk (REIMSHELP)...")
-		blankBytes := installer.BlankDiskBytes(ctx, p.Runtime.QemuImgPath(), p.Client.Env, cur.DiskPath())
-		helperPath, err := installer.EnsureOfflineHelperImage(p.cfg.XDGCacheDir(), cur.InstallerPath, blankBytes)
-		if err != nil {
-			extra = reims.StripOfflineHelperArgs(extra)
-			p.log("Warning: offline install helper disk skipped: " + err.Error())
-		} else {
-			extra = reims.MergeOfflineHelperArgs(extra, helperPath)
-		}
-	} else {
-		extra = reims.StripOfflineHelperArgs(extra)
-	}
-	if extra != cur.ExtraArgs {
-		if err := p.setExtraArgs(ctx, name, extra); err != nil {
-			p.log("Warning: could not update offline helper disks: " + err.Error())
-			return
-		}
-		cur.ExtraArgs = extra
-	}
-	// Only consume the one-shot staged marker after REIMSPROV args are committed
-	// so a failed setExtraArgs never causes the next cold start to wipe an unused image.
-	if consumeStaged {
-		installer.ClearProvisionStagedMarker(cur.Directory)
-	}
-}
-
-// syncRecoveryBootPicker applies a recovery-mode switch made while the VM was
-// running: update-opencore needs a stopped VM (upstream 3731afd
-// opencore.rs:400-402), so the switch is recorded in a marker file and done here.
-func (p *Prep) syncRecoveryBootPicker(ctx context.Context, name string, cur *reims.VMDetail) {
-	var show bool
-	var done string
-	switch ReadRecoveryMarker(cur.Directory) {
-	case "want":
-		p.log("Enabling OpenCore boot picker for recovery mode...")
-		show, done = true, "on"
-	case "restore":
-		p.log("Restoring OpenCore direct boot after exiting recovery mode...")
-		show, done = false, ""
-	default:
-		return
-	}
-	if installer.ShouldPrefetchBootAssets(p.Runtime.Manifest.UtilCommit, p.Runtime.Manifest.UtilVersion) {
-		if err := installer.EnsureCachedAssets(ctx, p.cfg.XDGCacheDir(), installer.PinnedOpenCoreAssets, nil, nil); err != nil {
-			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
-				return
-			}
-			p.log("Boot asset pre-fetch skipped (reims-ctl will retry): " + err.Error())
-		}
-	}
-	w := vmstart.LineWriter(p.log)
-	if err := p.Client.UpdateOpenCore(ctx, name, show, w, w); err != nil {
-		p.log("Warning: could not update OpenCore boot picker: " + err.Error())
-		return
-	}
-	WriteRecoveryMarker(cur.Directory, done)
-	p.ReplayGuestLang(ctx, cur.Directory)
-}
-
-// applyProbedWHPXCompat pre-applies `-machine kernel-irqchip=off` on Windows 11
-// builds where WHvPartitionPropertyCodeNestedVirtualization is probed as
-// unsupported (e.g. hr=0x80370302) and the active runtime lacks the
-// nested-virt-nonfatal capability, avoiding a first-start crash and retry.
-func (p *Prep) applyProbedWHPXCompat(ctx context.Context, name string, rep host.Report, cur *reims.VMDetail) {
-	if !p.needsProbedWHPXCompat(rep, *cur) {
-		return
-	}
-	merged := reims.MergeKernelIrqchipOffArgs(cur.ExtraArgs)
-	if err := p.setExtraArgs(ctx, name, merged); err != nil {
-		return
-	}
-	cur.ExtraArgs = merged
-	code := rep.WHPXCaps.NestedVirtProbeError
-	if code == "" {
-		code = "unsupported"
-	}
-	p.log(i18n.M(p.cfg.Locale, "vmstart.compat.nested_virt", i18n.Vars{"code": code}))
-}
-
-func (p *Prep) needsProbedWHPXCompat(rep host.Report, cur reims.VMDetail) bool {
-	if rep.NeedsColdRebootWorkaround || !rep.WHPXCaps.KernelIrqchipAvailable || rep.WHPXCaps.NestedVirtProperty {
-		return false
-	}
-	return !p.Runtime.Manifest.HasCapability("nested-virt-nonfatal") && !reims.HasKernelIrqchipArg(cur.ExtraArgs)
-}
-
-// RuntimeHasPatch reports whether the active runtime was built with a patch
-// whose name contains substr (case-insensitive).
-func (p *Prep) RuntimeHasPatch(substr string) bool {
-	needle := strings.ToLower(substr)
-	for _, patch := range p.Runtime.Manifest.Patches {
-		if strings.Contains(strings.ToLower(patch.Name), needle) {
-			return true
-		}
-	}
-	return false
 }
 
 // ApplyGuestLang saves the VM's macOS prev-lang:kbd preference and, when the

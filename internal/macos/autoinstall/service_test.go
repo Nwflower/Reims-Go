@@ -3,9 +3,7 @@ package autoinstall
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"image"
@@ -193,58 +191,6 @@ func TestServiceStartPauseResumeStopAndStopAll(t *testing.T) {
 	mu.Unlock()
 	if beganCount != 1 || endedCount != 1 {
 		t.Fatalf("expected begin=1 end=1, got begin=%d end=%d", beganCount, endedCount)
-	}
-}
-
-func TestServiceDownloadOCREarlyProgressNotificationDoesNotHang(t *testing.T) {
-	payload := []byte("rapidocr-test-model-bytes")
-	sum := sha256.Sum256(payload)
-	wantHex := hex.EncodeToString(sum[:])
-
-	var svc *Service
-	svc = NewService(ServiceOptions{
-		DataDir: t.TempDir(),
-		CallHost: func(_ context.Context, method string, params any, out any) error {
-			switch method {
-			case "host/ui.confirm":
-				b, _ := json.Marshal(pluginsdk.ConfirmResult{Approved: true})
-				return json.Unmarshal(b, out)
-			case "host/download.start":
-				var req pluginsdk.DownloadRequest
-				b, _ := json.Marshal(params)
-				_ = json.Unmarshal(b, &req)
-				if err := os.WriteFile(req.Dest, payload, 0o644); err != nil {
-					return err
-				}
-				// Deliver terminal notification BEFORE returning download ID to test race safety!
-				svc.Notify("download/progress", pluginsdk.DownloadEvent{
-					ID:     "dl-early-1",
-					Status: "done",
-					Path:   req.Dest,
-				})
-				bOut, _ := json.Marshal(map[string]any{"id": "dl-early-1"})
-				return json.Unmarshal(bOut, out)
-			default:
-				return nil
-			}
-		},
-	})
-
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	var resp map[string]any
-	err := svc.Call(ctx, "autoinstall/downloadOCR", map[string]any{
-		"assets": []ocr.AssetSpec{{
-			Name:    "test.onnx",
-			SHA256:  wantHex,
-			Mirrors: []string{"https://modelscope.cn/test.onnx"},
-		}},
-	}, &resp)
-	if err != nil {
-		t.Fatalf("downloadOCR with early progress failed: %v", err)
-	}
-	if ok, _ := resp["ok"].(bool); !ok {
-		t.Fatalf("expected ok=true, got %+v", resp)
 	}
 }
 

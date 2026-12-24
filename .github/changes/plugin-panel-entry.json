@@ -1,7 +1,0 @@
-{
-  "group": "fixes",
-  "order": 10,
-  "authors": ["reiasu2"],
-  "zh": "修复插件面板、视图和镜像源因入口目录重复或缺失而无法安装或打开的问题。",
-  "en": "Fix installation and loading of plugin panels, views and image sources when the host duplicated or omitted the panel directory."
-}

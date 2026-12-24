@@ -7,8 +7,6 @@ import (
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
-	"github.com/Nwflower/reims-go/internal/macos/reims"
-	rt "github.com/Nwflower/reims-go/internal/runtime"
 )
 
 func TestCheckWHPX(t *testing.T) {
@@ -52,32 +50,5 @@ func TestIsRecoveryMarkerActive(t *testing.T) {
 	WriteRecoveryMarker(dir, "restore")
 	if IsRecoveryMarkerActive(dir) {
 		t.Fatal("marker \"restore\" (exiting recovery) must not be treated as active recovery")
-	}
-}
-
-func TestNeedsProbedWHPXCompatChecksCapability(t *testing.T) {
-	win11NoNested := host.Report{
-		WHPXCaps: host.WHPXCapabilities{
-			KernelIrqchipAvailable: true,
-			NestedVirtProperty:     false,
-			NestedVirtProbeError:   "0x80370302",
-		},
-	}
-
-	withoutCap := &Prep{}
-	if !withoutCap.needsProbedWHPXCompat(win11NoNested, reims.VMDetail{}) {
-		t.Fatal("runtime without nested-virt-nonfatal capability must apply kernel-irqchip=off fallback")
-	}
-	if withoutCap.needsProbedWHPXCompat(win11NoNested, reims.VMDetail{ExtraArgs: "-machine kernel-irqchip=off"}) {
-		t.Fatal("VM with explicit kernel-irqchip arg must not be rewritten")
-	}
-
-	withCap := &Prep{
-		Runtime: rt.Installed{
-			Manifest: rt.Manifest{Capabilities: []string{"nested-virt-nonfatal"}},
-		},
-	}
-	if withCap.needsProbedWHPXCompat(win11NoNested, reims.VMDetail{}) {
-		t.Fatal("runtime declaring nested-virt-nonfatal capability must skip kernel-irqchip=off fallback")
 	}
 }

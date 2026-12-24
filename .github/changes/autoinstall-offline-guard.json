@@ -1,7 +1,0 @@
-{
-  "authors": ["yxc0915"],
-  "en": "Enforce offline installer media checks before starting macOS auto-install, preventing local DMG or online recovery VMs from entering the REIMSHELP missing-helper loop.",
-  "group": "fixes",
-  "order": 20,
-  "zh": "启动 macOS 自动装机前校验官方离线安装镜像，避免使用本地 DMG 或在线恢复介质时误入 REIMSHELP 缺失报错循环。"
-}

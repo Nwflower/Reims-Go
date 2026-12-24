@@ -1,7 +1,0 @@
-{
-  "group": "fixes",
-  "order": 10,
-  "authors": ["reiasu2"],
-  "zh": "在运行中挂载或弹出 Guest Tools 工具盘后，挂起前会核对实际工具盘和启动配置，避免保存无法恢复的会话。恢复时若磁盘不符，会列出缺少和新增的文件。",
-  "en": "Suspend now checks the live Guest Tools disk against the startup configuration to avoid saving a session that cannot be resumed after a pending disk change. Resume lists missing and unexpected files when the attached disks differ."
-}

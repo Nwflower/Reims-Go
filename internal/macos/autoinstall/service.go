@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"sync"
 
@@ -18,7 +17,6 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/autoinstall/rules"
 	"github.com/Nwflower/reims-go/internal/macos/autoinstall/runner"
 	"github.com/Nwflower/reims-go/internal/macos/autoinstall/vision"
-	"github.com/Nwflower/reims-go/pkg/pluginsdk"
 )
 
 // ServiceOptions configures the in-process macOS auto-install service.
@@ -182,11 +180,6 @@ func (s *Service) Notify(method string, params any) {
 		return
 	}
 	switch method {
-	case "download/progress":
-		var ev pluginsdk.DownloadEvent
-		if json.Unmarshal(raw, &ev) == nil {
-			s.host.HandleDownloadProgress(ev)
-		}
 	case "console/userTakeover":
 		var ev struct {
 			VM     string `json:"vm"`
@@ -294,9 +287,9 @@ func (s *Service) handlePreflight(_ context.Context, raw json.RawMessage) (any, 
 	cp, hasCheckpoint := runner.LoadCheckpoint(s.dataDir(), vm)
 	resumable := hasCheckpoint && (cp.Status == runner.StatusPausedForUser || cp.Status == runner.StatusRunning)
 	return map[string]any{
-		"ready":                 probe.ActiveBackend != "missing" && !probe.NeedsRapidOCRDownload && !probe.NeedsRapidOCRImport,
+		"ready":                 probe.ActiveBackend != "missing",
 		"ocr":                   probe,
-		"can_download_ocr":      ocr.HasPinnedDefaultRapidOCRAssets(),
+		"can_download_ocr":      false,
 		"has_resume_checkpoint": resumable,
 		"filevault_forced_off":  true,
 		"requires_ascii_inputs": true,
@@ -546,66 +539,12 @@ func (s *Service) handleDiagnosticSummary(_ context.Context, raw json.RawMessage
 	}, nil
 }
 
-func (s *Service) handleDownloadOCR(ctx context.Context, raw json.RawMessage) (any, error) {
-	var req struct {
-		CustomMirror string          `json:"custom_mirror"`
-		Assets       []ocr.AssetSpec `json:"assets"`
-	}
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &req); err != nil {
-			return nil, err
-		}
-	}
-	assets := req.Assets
-	if len(assets) == 0 {
-		assets = ocr.DefaultRapidOCRAssets()
-	}
-	// Validate asset specs BEFORE showing a host confirmation dialog so users
-	// are never prompted only to fail immediately on missing pinned digests.
-	for _, spec := range assets {
-		if strings.TrimSpace(spec.Name) == "" {
-			return nil, errors.New("asset name is required")
-		}
-		if strings.TrimSpace(spec.SHA256) == "" {
-			return nil, fmt.Errorf("asset %s requires a pinned SHA-256 digest before downloading (or import an offline .zip bundle)", spec.Name)
-		}
-	}
-	customMirror := s.effectiveCustomMirror(req.CustomMirror)
-	confirmRes, err := s.host.Confirm(ctx, pluginsdk.ConfirmRequest{
-		Title:        "Download RapidOCR ONNX Fallback",
-		Message:      "Windows OCR language pack is missing for the guest language. Download Apache-2.0 RapidOCR ONNX models (~25 MB) into plugin private storage?",
-		ConfirmLabel: "Download",
-		CancelLabel:  "Cancel",
-	})
-	if err != nil {
-		return nil, err
-	}
-	if !confirmRes.Approved {
-		return nil, errors.New("confirmation_denied: user declined RapidOCR download")
-	}
-	destDir := filepath.Join(s.dataDir(), "ocr")
-	var downloaded []string
-	for _, spec := range assets {
-		p, err := ocr.FetchAssetWithFallback(ctx, s.host, destDir, spec, customMirror)
-		if err != nil {
-			return nil, err
-		}
-		downloaded = append(downloaded, filepath.Base(p))
-	}
-	return map[string]any{"ok": true, "files": downloaded, "installed": ocr.IsRapidOCRInstalled(s.dataDir())}, nil
+var errRapidOCRRemoved = errors.New("RapidOCR backend is no longer bundled; install the Windows OCR language pack for the guest language instead")
+
+func (s *Service) handleDownloadOCR(_ context.Context, _ json.RawMessage) (any, error) {
+	return nil, errRapidOCRRemoved
 }
 
-func (s *Service) handleImportOCR(_ context.Context, raw json.RawMessage) (any, error) {
-	var req struct {
-		ZipPath string `json:"zip_path"`
-		SHA256  string `json:"sha256"`
-	}
-	if err := json.Unmarshal(raw, &req); err != nil {
-		return nil, err
-	}
-	dir, err := ocr.ImportOfflineBundle(req.ZipPath, s.dataDir(), req.SHA256)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{"ok": true, "ocr_dir": dir, "installed": ocr.IsRapidOCRInstalled(s.dataDir())}, nil
+func (s *Service) handleImportOCR(_ context.Context, _ json.RawMessage) (any, error) {
+	return nil, errRapidOCRRemoved
 }

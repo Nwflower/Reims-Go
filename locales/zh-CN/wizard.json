@@ -18,6 +18,7 @@
   "setupNoGPU": "没有检测到 Vulkan 显卡，只能用软件渲染",
   "setupRecMem": "推荐 {n} GB",
   "setupRuntimeDesc": "按需安装 x86-64 或 ARM64 运行时，两者可以共存。",
+  "setupRuntimeDescLinux": "安装启动虚拟机所需的运行时。",
   "setupLater": "稍后",
   "setupDone": "完成",
   "setupImport": "导入本地包…",

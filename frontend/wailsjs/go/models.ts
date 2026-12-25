@@ -1752,13 +1752,16 @@ export namespace host {
 	    hypervisor_boot: boolean;
 	    defender: boolean;
 	    native_menu: boolean;
+	    native_title_bar: boolean;
 	    raw_disk: boolean;
 	    vulkan: boolean;
 	    windows_runtime: boolean;
+	    portable_runtime: boolean;
 	    processor_scheduling: boolean;
 	    hosted_ipsw: boolean;
 	    tray: boolean;
 	    fullscreen_hotkey: boolean;
+	    packet_uplink: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new Capabilities(source);
@@ -1776,13 +1779,16 @@ export namespace host {
 	        this.hypervisor_boot = source["hypervisor_boot"];
 	        this.defender = source["defender"];
 	        this.native_menu = source["native_menu"];
+	        this.native_title_bar = source["native_title_bar"];
 	        this.raw_disk = source["raw_disk"];
 	        this.vulkan = source["vulkan"];
 	        this.windows_runtime = source["windows_runtime"];
+	        this.portable_runtime = source["portable_runtime"];
 	        this.processor_scheduling = source["processor_scheduling"];
 	        this.hosted_ipsw = source["hosted_ipsw"];
 	        this.tray = source["tray"];
 	        this.fullscreen_hotkey = source["fullscreen_hotkey"];
+	        this.packet_uplink = source["packet_uplink"];
 	    }
 	}
 	export class DataRootCheck {
@@ -1812,6 +1818,7 @@ export namespace host {
 	    free_gb: number;
 	    system: boolean;
 	    external: boolean;
+	    writable: boolean;
 	    recommended: boolean;
 	
 	    static createFrom(source: any = {}) {
@@ -1824,6 +1831,7 @@ export namespace host {
 	        this.free_gb = source["free_gb"];
 	        this.system = source["system"];
 	        this.external = source["external"];
+	        this.writable = source["writable"];
 	        this.recommended = source["recommended"];
 	    }
 	}
@@ -2083,6 +2091,7 @@ export namespace host {
 	    free_disk_gb: number;
 	    whpx: string;
 	    whpx_caps: WHPXCapabilities;
+	    kvm?: string;
 	    firmware_virt_enabled?: boolean;
 	    hvci_enabled?: boolean;
 	    vbs_running?: boolean;
@@ -2142,6 +2151,7 @@ export namespace host {
 	        this.free_disk_gb = source["free_disk_gb"];
 	        this.whpx = source["whpx"];
 	        this.whpx_caps = this.convertValues(source["whpx_caps"], WHPXCapabilities);
+	        this.kvm = source["kvm"];
 	        this.firmware_virt_enabled = source["firmware_virt_enabled"];
 	        this.hvci_enabled = source["hvci_enabled"];
 	        this.vbs_running = source["vbs_running"];

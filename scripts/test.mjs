@@ -70,11 +70,18 @@ async function main(args) {
   const started = performance.now()
   console.log(`[test] ${profile}${area ? ` ${area}` : ''} in ${directory}`)
   try {
+    for (const name of ['xdg-config', 'xdg-cache', 'xdg-data', 'xdg-runtime']) {
+      fs.mkdirSync(path.join(directory, name), { recursive: true })
+    }
     const env = {
       ...process.env,
       TEMP: directory,
       TMP: directory,
       TMPDIR: directory,
+      XDG_CONFIG_HOME: path.join(directory, 'xdg-config'),
+      XDG_CACHE_HOME: path.join(directory, 'xdg-cache'),
+      XDG_DATA_HOME: path.join(directory, 'xdg-data'),
+      XDG_RUNTIME_DIR: path.join(directory, 'xdg-runtime'),
       GOTMPDIR: directory,
       GOCACHE: cachePath(root, 'go-build'),
       GOMAXPROCS: String(jobs),

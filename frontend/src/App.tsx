@@ -22,7 +22,7 @@ import { editableDriverSettings } from './lib/driverSettings'
 import { guestFamilyOf, hasStambhaRuntime, isMacOSDriver, liveVMInfo, vmFeatures } from './lib/endpoints'
 import { resolveFullscreenHotkey } from './lib/fullscreenHotkey'
 import { needsRuntimeSetup } from './lib/guestDrivers'
-import { hostCapabilities, hostIsReady } from './lib/hostCapabilities'
+import { hostCapabilities, hostIsReady, needsPortableRuntime } from './lib/hostCapabilities'
 import { isShortcut } from './lib/shortcuts'
 import { countHostAdvice } from './lib/hostAdvice'
 import { pluginViewKey, type PluginViewRoute } from './lib/pluginViewRouter'
@@ -112,7 +112,7 @@ export const App: React.FC = () => {
   const setupDismissedRef = useRef(false)
   const pendingDetailReloadRef = useRef(false)
   const failGenericLabelRef = useRef('')
-  const windowsRuntimeRef = useRef(false)
+  const portableRuntimeRef = useRef(false)
 
   const refresh = useCallback((reloadDetail = false): Promise<AppState | null> => {
     if (reloadDetail) pendingDetailReloadRef.current = true
@@ -143,7 +143,7 @@ export const App: React.FC = () => {
           pendingSetupAdvanceRef.current = false
           console.warn('[app] GetState after setup failed:', e)
           failRef.current(failGenericLabelRef.current, e)
-          if (!setupDismissedRef.current) setSetupStage(windowsRuntimeRef.current ? 'runtime' : null)
+          if (!setupDismissedRef.current) setSetupStage(portableRuntimeRef.current ? 'runtime' : null)
         }
         return null
       }
@@ -239,8 +239,9 @@ export const App: React.FC = () => {
   const aspectLockSupported = state?.active_runtime?.manifest.capabilities?.some((c) => c.trim().toLowerCase() === 'window-aspect-lock') ?? false
   const stambhaAvailable = hasStambhaRuntime(state?.runtimes)
   const caps = hostCapabilities(state?.host)
-  const nativeTitlebar = caps.native_menu
-  windowsRuntimeRef.current = caps.windows_runtime
+  const nativeTitlebar = caps.native_title_bar
+  const nativeMenu = caps.native_menu
+  portableRuntimeRef.current = needsPortableRuntime(caps)
   const hostReady = hostIsReady(caps, !!state?.active_runtime || stambhaAvailable)
   const canSuspend = state?.can_suspend ?? false
   const canSuspendVM = (vm: VMListItem | undefined) => {
@@ -248,7 +249,7 @@ export const App: React.FC = () => {
     return f.macos ? canSuspend : f.suspend
   }
   const fullscreenHotkey = caps.fullscreen_hotkey && state?.config.fullscreen_hotkey_enabled ? resolveFullscreenHotkey(state.config.fullscreen_hotkey) : undefined
-  const showSetup = !!state && (state.needs_setup || (caps.windows_runtime && setupStage === 'runtime'))
+  const showSetup = !!state && (state.needs_setup || (needsPortableRuntime(caps) && setupStage === 'runtime'))
   const showReadOnly = !!state && !showSetup && !!state.data_root_status?.read_only
 
   const actions = useVMActions({
@@ -429,7 +430,7 @@ export const App: React.FC = () => {
     actions.discardSuspendTarget || actions.sendTextTarget || actions.cloneSource || actions.onlineRecoveryTarget || actions.diagResult || update.confirming ||
     streams.closeDownloadsOpen || streams.elevationQueue.length > 0 || streams.confirmQueue.length > 0
   shortcutRef.current = (e: KeyboardEvent) => {
-    if (!state || !isShortcut(e, nativeTitlebar)) return
+    if (!state || !isShortcut(e, nativeMenu)) return
     const k = e.key.toLowerCase()
     if (k === 'k' && cmdPaletteOpen) { e.preventDefault(); setCmdPaletteOpen(false); return }
     if (appDialogOpen || hasVisibleDialog()) return
@@ -512,7 +513,7 @@ export const App: React.FC = () => {
   return (
     <ThemeVisualsProvider payload={activeThemePayload}>
     <TooltipProvider>
-      {nativeTitlebar && <ApplicationMenu props={titleMenuProps} onReady={setNativeMenuReady} state={{
+      {nativeMenu && <ApplicationMenu props={titleMenuProps} onReady={setNativeMenuReady} state={{
         workspaceReady, dialogOpen: workspaceReady && (!!appDialogOpen || pv.pluginViewState.dialogs.length > 0),
         selectedVMKey: selectedVM && vmRefKey(selectedVM), vmSettingsReady: settingsReady,
       }} />}

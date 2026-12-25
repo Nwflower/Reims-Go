@@ -124,6 +124,8 @@
   "diagFindingNivfoldDesc": "请确认已安装签名有效、版本兼容的 Nivfold 运行器，再到宿主体检页重新检查。",
   "diagFindingWhpxUnavailableTitle": "WHPX 虚拟化不可用",
   "diagFindingWhpxUnavailableDesc": "打开「内核」页检查 Windows 虚拟机监控程序平台状态并按提示启用",
+  "diagFindingKvmTitle": "KVM 虚拟化不可用",
+  "diagFindingKvmDesc": "打开「宿主机」页检查 /dev/kvm 设备、kvm 组权限和固件虚拟化开关。",
   "diagFindingLowMemoryTitle": "宿主机可用内存偏低",
   "diagFindingLowMemoryDesc": "关闭占用较高的宿主机程序，或调低虚拟机分配内存后重试",
   "diagFindingLowDiskTitle": "数据盘可用空间偏低",

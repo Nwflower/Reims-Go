@@ -382,7 +382,7 @@ export const WizardCustomizeSection: React.FC<Props> = ({
               options={[
                 { value: 'off', label: tr('off') },
                 { value: 'nat', label: tr('networkNAT') },
-                { value: 'bridge', label: tr('networkBridge') },
+                ...(hostCapabilities(host).packet_uplink || networkMode === 'bridge' ? [{ value: 'bridge' as const, label: tr('networkBridge') }] : []),
               ]}
             />
           }

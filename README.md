@@ -133,6 +133,14 @@ node scripts/build-macos.mjs --runtime ../nivfold/.debug/runs/nivfold/nivfold
 
 Run `node scripts/build-macos.mjs` for the client alone. It verifies the ARM64 architecture, version and local code signature and leaves any existing runner in place. Use only trusted Nivfold builds. Refresh the host view after installing one. Mac updates are manual. The app links to official release notes and offers a download only for a matching ARM64 Mac asset.
 
+On any Arch Linux x86_64 host, follow [Run Reims-Go on Arch Linux](docs/linux-arch.md). Install the listed official packages, enable KVM, build with `node scripts/build-linux.mjs`, and start `.debug/runs/linux-client/reims-go`. The Linux build does not need the Wails CLI. Online `runtime fetch` currently reports that the Linux runtime is unpublished, so install a trusted local `linux-x86_64` archive before starting a VM. Guest networking is NAT; macOS sees that adapter as Ethernet. Other Arch machines, GPUs, and full unattended auto-install remain unverified.
+
+```sh
+node scripts/build-linux.mjs
+.debug/runs/linux-client/reims-go doctor
+.debug/runs/linux-client/reims-go
+```
+
 Run `node scripts/test.mjs ci` for frontend, Go, Darwin filesystem and simulated driver tests. Set `REIMS_TEST_KEYCHAIN=1` to include a temporary, randomly named Keychain entry that the test removes. With a runner installed, `node scripts/test.mjs applevz .debug/runs/macos-client/nivfold` checks the signature, protocol and empty inventory without starting a VM.
 
 Windows retains the existing DPAPI format. Mac encrypts plugin secrets with AES-256-GCM under a persistent per-user Keychain key. Authentication binds the format, plugin, VM scope and setting. Older clients cannot decrypt this format. Moving the data folder does not transfer the key. Restore the original account and key to access existing credentials. A failed authorization or decryption prevents replacement.

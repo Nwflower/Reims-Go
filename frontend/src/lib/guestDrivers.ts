@@ -1,6 +1,6 @@
 import type { CreatePlan, Distribution, DriverSummary, InstallerKind, SettingProperty } from '../types'
 import { driverRunnerReady, isMacOSDriver, STAMBHA_DRIVER_ID, STAMBHA_RUNTIME_KIND } from './endpoints'
-import { hostCapabilities, type HostPlatform } from './hostCapabilities'
+import { hostCapabilities, needsPortableRuntime, type HostPlatform } from './hostCapabilities'
 
 /** Closed allowlist of guest image/firmware file patterns host-trusted drivers may pick. */
 const ALLOWED_GUEST_IMAGE_PATTERNS = new Set([
@@ -21,7 +21,7 @@ const ALLOWED_GUEST_IMAGE_PATTERNS = new Set([
 ])
 
 export function needsRuntimeSetup(host: HostPlatform, hasRuntime: boolean): boolean {
-  return hostCapabilities(host).windows_runtime && !hasRuntime
+  return needsPortableRuntime(hostCapabilities(host)) && !hasRuntime
 }
 
 export function eligibleGuestDrivers(drivers: DriverSummary[], hasRuntime: boolean, hasStambha = false, host?: HostPlatform): DriverSummary[] {

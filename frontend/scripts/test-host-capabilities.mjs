@@ -3,14 +3,17 @@ import test from 'node:test'
 import { loadTestModule } from './load-test-module.mjs'
 
 const {
-  hostCapabilities, hostIsReady, getHostAdviceFlags, needsRuntimeSetup, eligibleGuestDrivers,
+  hostCapabilities, hostIsReady, needsPortableRuntime, getHostAdviceFlags, needsRuntimeSetup, eligibleGuestDrivers,
+  describeHostKVM, describeHostVirtualization, hostProviderLabel,
   shortcut, isShortcut, buildTitleMenus, vmFeatures, editableDriverSettings, updatePhase, visibleRelease,
 } = await loadTestModule(`
   import './i18n/domains/core.gen'
+  import './i18n/domains/settings.gen'
   import './i18n/domains/vm.gen'
   export * from './lib/hostCapabilities'
   export * from './lib/hostAdvice'
   export * from './lib/guestDrivers'
+  export * from './lib/hypervisor'
   export * from './lib/shortcuts'
   export * from './lib/titleMenu'
   export * from './lib/endpoints'
@@ -49,6 +52,48 @@ test('legacy reports use compatible defaults and capabilities override OS hints'
   assert.equal(winCaps.update, 'automatic')
   assert.equal(macCaps.update, 'manual')
   assert.equal(macCaps.native_menu, true)
+  assert.equal(macCaps.native_title_bar, true)
+  assert.equal(winCaps.native_title_bar, false)
+  assert.equal(winCaps.portable_runtime, true)
+  assert.equal(winCaps.packet_uplink, true)
+})
+
+test('Linux x86_64 uses KVM, native titlebar without macOS application menu, and portable runtime', () => {
+  const linux = { os: 'linux', arch: 'amd64', kvm: 'ready' }
+  const caps = hostCapabilities(linux)
+  assert.equal(caps.provider, 'kvm')
+  assert.equal(caps.virtualization, 'ready')
+  assert.equal(caps.native_title_bar, true)
+  assert.equal(caps.native_menu, false)
+  assert.equal(caps.portable_runtime, true)
+  assert.equal(caps.windows_runtime, false)
+  assert.equal(caps.packet_uplink, false)
+  assert.equal(caps.vulkan, true)
+  assert.equal(caps.update, 'manual')
+  assert.equal(caps.credentials, 'secret_service')
+  assert.equal(needsPortableRuntime(caps), true)
+  assert.equal(needsRuntimeSetup(linux, false), true)
+  assert.equal(needsRuntimeSetup(linux, true), false)
+  assert.equal(hostIsReady(caps, false), false)
+  assert.equal(hostIsReady(caps, true), true)
+  assert.equal(hostProviderLabel(caps, (k) => k), 'KVM')
+
+  const linuxArm = hostCapabilities({ os: 'linux', arch: 'arm64' })
+  assert.equal(linuxArm.provider, 'none')
+  assert.equal(linuxArm.virtualization, 'unsupported')
+  assert.equal(linuxArm.portable_runtime, false)
+
+  for (const state of ['missing', 'permission', 'no_virt', 'unsupported']) {
+    const desc = describeHostKVM('en-US', state)
+    assert.equal(desc.tone, 'warn')
+    assert.ok(desc.short.length > 0 && desc.hint.length > 0, state)
+    const virt = describeHostVirtualization('en-US', { ...linux, kvm: state, whpx: 'unsupported' }, { ...caps, virtualization: 'not_ready' }, false)
+    assert.equal(virt.short, desc.short)
+    assert.equal(virt.hint, desc.hint)
+    assert.equal(virt.canEnable, false)
+  }
+  assert.equal(getHostAdviceFlags({ host: { ...linux, capabilities: { ...caps, virtualization: 'not_ready' } } }, false).virtualization, true)
+  assert.equal(getHostAdviceFlags({ host: { ...linux, capabilities: { ...caps, virtualization: 'probing' } } }, false).virtualization, false)
 })
 
 test('host advice and wizard recover together without hiding external plugins', () => {

@@ -20,7 +20,6 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	"github.com/wailsapp/wails/v2/pkg/options/mac"
-	"github.com/wailsapp/wails/v2/pkg/options/windows"
 )
 
 //go:embed all:frontend/dist
@@ -82,6 +81,10 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
+	if err := requireWebKitHelpers(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	firstRun := os.Getenv("REIMS_GO_FIRST_RUN") == "1"
 	releaseStartup := func() {}
 	if !firstRun && !launch.TakeoverRelaunch && selfupdate.Supported() == nil {
@@ -125,9 +128,8 @@ func main() {
 		Height:             820,
 		MinWidth:           960,
 		MinHeight:          640,
-		// macOS extends content behind a titled native window; a frameless
-		// window would also remove the system traffic-light controls.
-		Frameless: !facilities.NativeMenu,
+		// Hosts with NativeTitleBar (macOS and Linux) keep the platform window frame.
+		Frameless: !facilities.NativeTitleBar,
 		Mac: &mac.Options{
 			TitleBar: mac.TitleBarHidden(),
 		},
@@ -142,22 +144,7 @@ func main() {
 			Handler: desktopApp.PluginAssetHandler(),
 		},
 		BackgroundColour: &options.RGBA{R: 28, G: 28, B: 30, A: 255},
-		Windows: &windows.Options{
-			Theme:                windows.Dark,
-			WebviewIsTransparent: false,
-			WindowIsTranslucent:  false,
-			// Disable WebView2's GPU process: Reims-Go's desktop UI is a lightweight
-			// control panel, and software compositing avoids WebView2 GPU process crashes,
-			// DXGI surface loss on sleep/resume, and VRAM/TDR contention with reims-vgpu.
-			WebviewGpuIsDisabled: true,
-			OnSuspend:            hooks.OnSuspend,
-			OnResume:             hooks.OnResume,
-			CustomTheme: &windows.ThemeSettings{
-				DarkModeTitleBar:  windows.RGB(28, 28, 30),
-				DarkModeTitleText: windows.RGB(245, 245, 247),
-				DarkModeBorder:    windows.RGB(58, 58, 62),
-			},
-		},
+		Windows:          wailsWindowsOptions(hooks),
 		OnStartup: func(ctx context.Context) {
 			if err := host.GuardDialogFocus(); err != nil {
 				fmt.Fprintln(os.Stderr, err)

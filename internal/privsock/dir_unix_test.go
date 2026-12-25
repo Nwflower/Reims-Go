@@ -93,4 +93,11 @@ func TestControlSocketPathFallsBackUnderLongEnvDirs(t *testing.T) {
 	if len(got) > maxControlSocketPathLen {
 		t.Fatalf("ControlSocketPath = %q (len %d), exceeds sun_path budget %d", got, len(got), maxControlSocketPathLen)
 	}
+	vmSock := VMSocketPath(longDir, longDir, "mac", "bridge.sock")
+	if len(vmSock) > maxVMSocketPathLen {
+		t.Fatalf("VMSocketPath = %q (len %d), exceeds sun_path budget %d", vmSock, len(vmSock), maxVMSocketPathLen)
+	}
+	if err := Prepare(vmSock); err != nil {
+		t.Fatalf("Prepare(%q): %v", vmSock, err)
+	}
 }

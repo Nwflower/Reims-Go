@@ -140,6 +140,9 @@ async function main(args) {
       await lint()
       await front('test')
       await front('typecheck')
+      if (!fs.existsSync(path.join(frontend, 'dist', 'index.html'))) {
+        await front('bundle')
+      }
       const flags = profile === 'release' ? ['-count=1', '-shuffle=on', '-tags=desktop,production'] : []
       await go(goTrees, ['-vet=all', ...flags])
       await tooling()

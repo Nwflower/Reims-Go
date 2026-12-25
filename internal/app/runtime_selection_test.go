@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"testing/fstest"
 	"testing/synctest"
@@ -21,10 +22,14 @@ func TestArchiveActivationCanRetryWithoutImport(t *testing.T) {
 	a := &App{cfg: &config.Config{DataRoot: dir}}
 	var archive bytes.Buffer
 	w := zip.NewWriter(&archive)
+	exeExt := ""
+	if runtime.GOOS == "windows" {
+		exeExt = ".exe"
+	}
 	if err := w.AddFS(fstest.MapFS{
-		"manifest.json":                   {Data: []byte(`{"commit":"candidate"}`)},
-		"bin/reims-ctl.exe":               {Data: []byte("ctl")},
-		"qemu/bin/qemu-system-x86_64.exe": {Data: []byte("qemu")},
+		"manifest.json":                         {Data: []byte(`{"commit":"candidate"}`)},
+		"bin/reims-ctl" + exeExt:                {Data: []byte("ctl")},
+		"qemu/bin/qemu-system-x86_64" + exeExt:  {Data: []byte("qemu")},
 	}); err != nil {
 		t.Fatal(err)
 	}

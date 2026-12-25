@@ -9,7 +9,9 @@ import (
 )
 
 const (
-	maxControlSocketPathLen = 107
+	// Keep below Darwin's 104-byte sockaddr_un.sun_path limit (103 + NUL),
+	// which is also safely below Linux's 108-byte limit.
+	maxControlSocketPathLen = 103
 	maxVMSocketPathLen      = 100
 )
 

@@ -281,8 +281,8 @@ func TestReplacementUsesSavedModeWhenExistingReceiptIsMissingOrBroken(t *testing
 			archive := filepath.Join(t.TempDir(), "replacement.tar.zst")
 			writeTestTarZst(t, archive, []tarEntry{
 				{name: "manifest.json", body: `{"commit":"1234abc"}`},
-				{name: "bin/reims-ctl.exe", body: "ctl"},
-				{name: "qemu/bin/qemu-system-x86_64.exe", body: "qemu"},
+				{name: testControlRel(), body: "ctl"},
+				{name: testQemuRel(), body: "qemu"},
 			})
 			saved := cfg
 			saved.ActiveRuntime = DefaultKind + "/" + id + wire2Suffix

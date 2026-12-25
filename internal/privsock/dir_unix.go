@@ -136,6 +136,7 @@ func controlSocketDirs(userScope string) []string {
 	if tmpDir := os.TempDir(); tmpDir != "" {
 		dirs = append(dirs, filepath.Join(tmpDir, "reims-go-"+userScope))
 	}
+	dirs = append(dirs, filepath.Join("/tmp", fmt.Sprintf("reims-go-%d", os.Getuid())))
 	return dirs
 }
 

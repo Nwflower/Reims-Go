@@ -110,9 +110,9 @@ func TestListRemoteFallsBackWhenDefaultReturnsEmptyList(t *testing.T) {
 	mux.HandleFunc("/repos/"+fallbackReleasesRepo+"/releases", func(w http.ResponseWriter, r *http.Request) {
 		base := srv.URL
 		fmt.Fprintf(w, `[{"tag_name":"runtime-0000old","prerelease":false,"published_at":"2026-10-01T00:00:00Z","assets":[
-			{"name":"reims-runtime-win-x64-0000old.tar.zst","size":1,"browser_download_url":"%s/a/x"},
+			{"name":%q,"size":1,"browser_download_url":"%s/a/x"},
 			{"name":"reims-runtime-src-0000old.tar.zst","size":1,"browser_download_url":"%s/a/x"},
-			{"name":"SHA256SUMS.txt","size":1,"browser_download_url":"%s/a/x"}]}]`, base, base, base)
+			{"name":"SHA256SUMS.txt","size":1,"browser_download_url":"%s/a/x"}]}]`, HostRuntimeArchiveName("0000old"), base, base, base)
 	})
 	srv = httptest.NewServer(mux)
 	t.Cleanup(srv.Close)

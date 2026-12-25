@@ -81,3 +81,16 @@ func TestChooseSocketPathSkipsGroupWritableAndUnsafeAncestors(t *testing.T) {
 		t.Fatalf("Suitable(private)=%v Suitable(shared)=%v", Suitable(private), Suitable(shared))
 	}
 }
+
+func TestControlSocketPathFallsBackUnderLongEnvDirs(t *testing.T) {
+	longDir := filepath.Join(t.TempDir(), "very-long-workspace-prefix", "reims-go-ci-temporary-session-directory")
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(longDir, "xdg-runtime"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(longDir, "xdg-config"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(longDir, "xdg-cache"))
+	t.Setenv("TMPDIR", longDir)
+
+	got := ControlSocketPath("4b0e1c19ca92d74b", "0bc786636cee0916")
+	if len(got) > maxControlSocketPathLen {
+		t.Fatalf("ControlSocketPath = %q (len %d), exceeds sun_path budget %d", got, len(got), maxControlSocketPathLen)
+	}
+}

@@ -80,7 +80,8 @@ type HostCallbacks struct {
 	CallHostAPI func(ctx context.Context, pluginID, method string, params any, out any) error
 }
 
-func appVersion() string {
+// AppVersion returns the normalized host version string for built-in plugin manifests.
+func AppVersion() string {
 	v := strings.TrimPrefix(strings.TrimSpace(version.Version), "v")
 	if v == "" || v == "dev" {
 		return "0.2.13"
@@ -94,7 +95,7 @@ func RegisterAll(reg *plugin.Registry, cb HostCallbacks, desiredFn func(id strin
 	if desiredFn == nil {
 		desiredFn = func(_ string, def bool) bool { return def }
 	}
-	ver := appVersion()
+	ver := AppVersion()
 	defs := []plugin.PluginDef{
 		defCore(ver),
 		defGuestTools(ver, cb, desiredFn),

@@ -77,12 +77,6 @@ func TestCatalogHasNoUnusedMessages(t *testing.T) {
 var (
 	devArtifactRe = regexp.MustCompile(`(?:docs/|AGENTS\.md|PR\s*#\d|internal/)`)
 	bannedZhTerms = []string{"内核包", "驱动包", "内嵌工具", "正式分支", "主干版"}
-	// legacyNinKeys is a shrink-only ratchet for existing zh-CN copy that still
-	// uses "您". New keys must not use "您"; remove entries here once rewritten.
-	legacyNinKeys = map[string]bool{
-		"plugins.json:pluginRiskNative": true,
-		"plugins.json:pluginRiskUi":     true,
-	}
 )
 
 func extractLocaleMessage(raw json.RawMessage) (string, bool) {
@@ -100,10 +94,9 @@ func extractLocaleMessage(raw json.RawMessage) (string, bool) {
 }
 
 // TestLocaleCopyAndGlossaryHygiene enforces user-facing copy rules (no
-// exclamation marks, no developer paths/PR refs, no "成功", shrink-only "您",
+// exclamation marks, no developer paths/PR refs, no "成功", no "您",
 // and no banned glossary synonyms) across built-in locale catalogs.
 func TestLocaleCopyAndGlossaryHygiene(t *testing.T) {
-	seenNin := map[string]bool{}
 	for _, locale := range []string{"zh-CN", "en-US"} {
 		catalogs, err := filepath.Glob(filepath.Join("..", "..", "locales", locale, "*.json"))
 		if err != nil || len(catalogs) == 0 {
@@ -148,19 +141,9 @@ func TestLocaleCopyAndGlossaryHygiene(t *testing.T) {
 					}
 				}
 				if strings.Contains(msg, "您") {
-					id := base + ":" + key
-					if legacyNinKeys[id] {
-						seenNin[id] = true
-					} else {
-						t.Errorf("%s/%s:%s uses forbidden polite pronoun \"您\": %q", locale, base, key, msg)
-					}
+					t.Errorf("%s/%s:%s uses forbidden polite pronoun \"您\": %q", locale, base, key, msg)
 				}
 			}
-		}
-	}
-	for id := range legacyNinKeys {
-		if !seenNin[id] {
-			t.Errorf("legacyNinKeys contains stale entry %s; remove it to tighten the ratchet", id)
 		}
 	}
 }

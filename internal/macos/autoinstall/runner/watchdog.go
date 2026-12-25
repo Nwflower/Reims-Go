@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/pkg/pluginsdk"
 )
 
@@ -202,10 +203,8 @@ func (w *Watchdog) Check(now time.Time, tel pluginsdk.VMTelemetry, stage string,
 	return "", "", false
 }
 
-// isBenignQemuAdvisory filters non-fatal WHPX warnings that contain "failed to "
-// (such as nested-virt-nonfatal runtimes continuing without nested virt) so
-// they never false-trip qemu_fatal_error even if surfaced in tel.QemuErrors.
+// isBenignQemuAdvisory filters non-fatal advisories that contain "failed to "
+// so they never false-trip qemu_fatal_error even if surfaced in tel.QemuErrors.
 func isBenignQemuAdvisory(low string) bool {
-	return strings.Contains(low, "failed to enable nested virtualization") &&
-		(strings.Contains(low, "going on without it") || strings.Contains(low, "continuing without nested virt"))
+	return host.IsBenignQEMULogAdvisory(low)
 }

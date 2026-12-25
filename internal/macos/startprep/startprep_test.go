@@ -36,6 +36,21 @@ func TestCheckWHPX(t *testing.T) {
 	}
 }
 
+func TestCheckVirtualizationKVM(t *testing.T) {
+	pEn := &Prep{cfg: config.Config{Locale: i18n.EnUS}}
+	ready := host.Report{OS: "linux", Arch: "amd64", WHPX: host.WHPXUnsupported, KVM: host.KVMReady, Capabilities: host.Capabilities{Provider: host.ProviderKVM}}
+	if err := pEn.CheckVirtualization(ready); err != nil {
+		t.Fatalf("KVM ready should pass, got %v", err)
+	}
+	for _, state := range []host.KVMState{host.KVMMissing, host.KVMPermission, host.KVMNoVirt} {
+		rep := ready
+		rep.KVM = state
+		if err := pEn.CheckVirtualization(rep); err == nil || strings.Contains(err.Error(), "WHPX") || strings.Contains(err.Error(), "1803") {
+			t.Fatalf("KVM %s = %v", state, err)
+		}
+	}
+}
+
 func TestIsRecoveryMarkerActive(t *testing.T) {
 	dir := t.TempDir()
 	if IsRecoveryMarkerActive(dir) {

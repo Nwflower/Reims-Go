@@ -71,3 +71,21 @@ func AnalyzeDiagnostics(rep Report, qemuLog, serialLog string, appLogs []string)
 	}
 	return findings
 }
+
+// IsBenignQEMULogAdvisory reports whether a QEMU stderr/stdout line is a known
+// non-fatal advisory containing "failed to " that should not be flagged as a
+// boot error by either the VM activity monitor or the auto-install watchdog.
+func IsBenignQEMULogAdvisory(line string) bool {
+	low := strings.ToLower(line)
+	if strings.Contains(low, "failed to enable nested virtualization") &&
+		(strings.Contains(low, "going on without it") || strings.Contains(low, "continuing without nested virt")) {
+		return true
+	}
+	// SDL/libdecor on Wayland can fail to load or initialize the GTK decoration
+	// plugin and fall back to cairo while the guest window still opens.
+	if strings.Contains(low, "libdecor-gtk.so") &&
+		(strings.Contains(low, "failed to load plugin") || strings.Contains(low, "failed to init")) {
+		return true
+	}
+	return strings.Contains(low, "libdecor-gtk") && strings.Contains(low, "failed to initialize")
+}

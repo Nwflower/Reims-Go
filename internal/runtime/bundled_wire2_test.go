@@ -52,8 +52,8 @@ func TestBundledWire2SelectsAnEntireVerifiedRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pins := wire2Proofs{manifestSHA, fixtureTreeHash(t, childDir, "bin/reims-ctl.exe", "manifest.json"),
-		fixtureTreeHash(t, stock.Dir, "bin/reims-ctl.exe", "manifest.json"), stockSHA}
+	pins := wire2Proofs{manifestSHA, fixtureTreeHash(t, childDir, testControlRel(), "manifest.json"),
+		fixtureTreeHash(t, stock.Dir, testControlRel(), "manifest.json"), stockSHA}
 	if err := pins.verifyPackage(parent.Dir, parent.Manifest); err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func TestBundledWire2SelectsAnEntireVerifiedRuntime(t *testing.T) {
 		t.Fatalf("stock alias: %v, %v", got, err)
 	}
 
-	if err = os.WriteFile(filepath.Join(childDir, "bin", "reims-ctl.exe"), []byte("corrupt child executable"), 0600); err != nil {
+	if err = os.WriteFile(filepath.Join(childDir, "bin", testControlName()), []byte("corrupt child executable"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = pins.activationTarget(list, stock.Commit, parent.Commit, false); err == nil {
@@ -145,7 +145,7 @@ func TestBundledWire2SelectsAnEntireVerifiedRuntime(t *testing.T) {
 	if got, err = pins.activationTarget(list, parent.Commit, "", true); err != nil || got.Dir != parent.Dir {
 		t.Fatalf("damaged child prevented main profile repair: %v, %v", got, err)
 	}
-	if err = os.WriteFile(filepath.Join(stock.Dir, "bin", "reims-ctl.exe"), []byte("different stock"), 0600); err != nil {
+	if err = os.WriteFile(filepath.Join(stock.Dir, "bin", testControlName()), []byte("different stock"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = pins.activationTarget(list, stock.Commit, parent.Commit, true); err == nil || !strings.Contains(err.Error(), stock.Dir) {
@@ -180,8 +180,8 @@ func TestUnavailableBundledSelectionNeverFallsBackToMain(t *testing.T) {
 	plain := filepath.Join(t.TempDir(), "parent.tar.zst")
 	writeTestTarZst(t, plain, []tarEntry{
 		{name: "manifest.json", body: `{"commit":"1234abc"}`},
-		{name: "bin/reims-ctl.exe", body: "ctl"},
-		{name: "qemu/bin/qemu-system-x86_64.exe", body: "qemu"},
+		{name: testControlRel(), body: "ctl"},
+		{name: testQemuRel(), body: "qemu"},
 	})
 	if _, err := InstallFromArchive(&cfg, plain); !errors.Is(err, ErrRemoveActive) {
 		t.Fatalf("replaced the active compatibility provider with a package lacking the mode: %v", err)
@@ -241,8 +241,8 @@ func TestOrdinaryArchiveInstallAndReplaceDoNotNeedAReadableSelection(t *testing.
 	archive := filepath.Join(t.TempDir(), "ordinary.tar.zst")
 	writeTestTarZst(t, archive, []tarEntry{
 		{name: "manifest.json", body: `{"commit":"candidate"}`},
-		{name: "bin/reims-ctl.exe", body: "ctl"},
-		{name: "qemu/bin/qemu-system-x86_64.exe", body: "qemu"},
+		{name: testControlRel(), body: "ctl"},
+		{name: testQemuRel(), body: "qemu"},
 	})
 	for range 2 {
 		got, err := InstallFromArchive(&cfg, archive)

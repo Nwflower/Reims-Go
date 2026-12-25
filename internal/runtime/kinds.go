@@ -111,7 +111,7 @@ func NewKindRegistry() *KindRegistry {
 		Name:              i18n.LocalizedText{ZhCN: "Reims vGPU 运行时", EnUS: "Reims vGPU Runtime"},
 		NameZh:            "Reims vGPU 运行时",
 		NameEn:            "Reims vGPU Runtime",
-		RequiredFiles:     []string{"bin/reims-ctl.exe", "qemu/bin/qemu-system-x86_64.exe"},
+		RequiredFiles:     defaultRequiredFiles(),
 		DefaultAPIVersion: DefaultRuntimeAPI,
 		ControlExecutable: "reims-ctl",
 		UtilityExecutable: "reims-util",

@@ -76,3 +76,23 @@ func TestKindSpecControlsExecutablesAndEnvironment(t *testing.T) {
 		t.Fatal("custom QEMU environment declaration was not applied")
 	}
 }
+
+func TestBuildChildEnvUsesRuntimeLibraryDir(t *testing.T) {
+	if os.PathSeparator == '\\' {
+		t.Skip("Linux and other Unix hosts load runtime libraries from lib/")
+	}
+	root := t.TempDir()
+	libDir := filepath.Join(root, "lib")
+	if err := os.Mkdir(libDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LD_LIBRARY_PATH", "/usr/lib/existing")
+	env := BuildChildEnv(&config.Config{DataRoot: t.TempDir()}, Installed{Dir: root})
+	want := "LD_LIBRARY_PATH=" + libDir + string(os.PathListSeparator) + "/usr/lib/existing"
+	for _, item := range env {
+		if item == want {
+			return
+		}
+	}
+	t.Fatalf("child env missing %q", want)
+}

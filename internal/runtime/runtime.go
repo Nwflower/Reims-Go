@@ -397,6 +397,15 @@ func BuildChildEnv(cfg *config.Config, rt Installed) []string {
 	if rt.BundledWith != "" {
 		overrides["REIMS_CTL_UTIL"] = rt.ReimsUtilPath()
 	}
+	if libDir := filepath.Join(rt.Dir, "lib"); runtime.GOOS != "windows" {
+		if st, err := os.Stat(libDir); err == nil && st.IsDir() {
+			if current := os.Getenv("LD_LIBRARY_PATH"); current != "" {
+				overrides["LD_LIBRARY_PATH"] = libDir + string(os.PathListSeparator) + current
+			} else {
+				overrides["LD_LIBRARY_PATH"] = libDir
+			}
+		}
+	}
 	host.ConfigureVulkanDrivers()
 	return envutil.MergeEnv(os.Environ(), overrides, binDir)
 }
@@ -443,6 +452,9 @@ func InstallFromArchive(cfg *config.Config, archivePath string) (*Installed, err
 	}
 	if m.Commit == "" {
 		return nil, errors.New("manifest.json missing commit")
+	}
+	if err := validateHostPlatform(m); err != nil {
+		return nil, err
 	}
 	realBundle, err := filepath.EvalSymlinks(bundleDir)
 	if err != nil {

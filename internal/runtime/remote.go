@@ -164,6 +164,7 @@ func (s Source) listRemote(ctx context.Context, includeAlpha bool) ([]Remote, er
 		return nil, fmt.Errorf("list runtime releases: %w", err)
 	}
 	var out []Remote
+	sawHostArchive := false
 	for _, r := range rels {
 		if r.Draft || !strings.HasPrefix(r.TagName, runtimeTagPrefix) {
 			continue
@@ -189,7 +190,8 @@ func (s Source) listRemote(ctx context.Context, includeAlpha bool) ([]Remote, er
 		}
 		for _, a := range r.Assets {
 			switch {
-			case a.Name == "reims-runtime-win-x64-"+commit+".tar.zst":
+			case a.Name == HostRuntimeArchiveName(commit):
+				sawHostArchive = true
 				rem.ArchiveName, rem.ArchiveURL, rem.ArchiveSize = a.Name, a.URL, a.Size
 			case a.Name == sumsAsset:
 				rem.SumsURL = a.URL
@@ -205,6 +207,9 @@ func (s Source) listRemote(ctx context.Context, includeAlpha bool) ([]Remote, er
 			continue
 		}
 		out = append(out, rem)
+	}
+	if err := unpublishedLinuxRuntime(sawHostArchive); err != nil {
+		return nil, err
 	}
 	sortRemotesNewestFirst(out)
 	return out, nil
@@ -256,6 +261,7 @@ func (s Source) listRemoteWeb(ctx context.Context, includeAlpha bool) ([]Remote,
 		return nil, fmt.Errorf("parse releases.atom: %w", err)
 	}
 	var out []Remote
+	sawHostArchive := false
 	for _, e := range feed.Entries {
 		var pageURL string
 		for _, l := range e.Links {
@@ -280,9 +286,6 @@ func (s Source) listRemoteWeb(ctx context.Context, includeAlpha bool) ([]Remote,
 				channel = ChannelStable
 			}
 		}
-		if channel == ChannelAlpha && !includeAlpha {
-			continue
-		}
 		expURL := fmt.Sprintf("%s/%s/releases/expanded_assets/%s", web, s.Repo, tag)
 		expHTML, err := s.fetchText(ctx, expURL, "text/html")
 		if err != nil {
@@ -300,7 +303,8 @@ func (s Source) listRemoteWeb(ctx context.Context, includeAlpha bool) ([]Remote,
 			name := path.Base(href)
 			dl := web + href
 			switch {
-			case name == "reims-runtime-win-x64-"+commit+".tar.zst":
+			case name == HostRuntimeArchiveName(commit):
+				sawHostArchive = true
 				rem.ArchiveName, rem.ArchiveURL = name, dl
 			case name == sumsAsset:
 				rem.SumsURL = dl
@@ -311,7 +315,13 @@ func (s Source) listRemoteWeb(ctx context.Context, includeAlpha bool) ([]Remote,
 		if rem.ArchiveURL == "" || rem.SumsURL == "" || rem.SourceURL == "" {
 			continue
 		}
+		if rem.Channel == ChannelAlpha && !includeAlpha {
+			continue
+		}
 		out = append(out, rem)
+	}
+	if err := unpublishedLinuxRuntime(sawHostArchive); err != nil {
+		return nil, err
 	}
 	sortRemotesNewestFirst(out)
 	return out, nil

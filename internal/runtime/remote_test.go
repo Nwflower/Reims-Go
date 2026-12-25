@@ -28,7 +28,7 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 	t.Helper()
 	g := &fakeGitHub{archive: bytes.Repeat([]byte("reims-runtime-"), 50_000), hits: map[string]int{}}
 	sum := sha256.Sum256(g.archive)
-	g.sums = hex.EncodeToString(sum[:]) + "  reims-runtime-win-x64-abc1234.tar.zst\n"
+	g.sums = hex.EncodeToString(sum[:]) + "  " + HostRuntimeArchiveName("abc1234") + "\n"
 	mux := http.NewServeMux()
 	listReleases := func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("User-Agent") != "reims-go" {
@@ -37,19 +37,19 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		base := g.srv.URL
 		fmt.Fprintf(w, `[
  {"tag_name":"runtime-abc1234","prerelease":true,"published_at":"2026-11-28T10:00:00Z","assets":[
-   {"name":"reims-runtime-win-x64-abc1234.tar.zst","size":%d,"browser_download_url":"%s/a/archive"},
+   {"name":"%s","size":%d,"browser_download_url":"%s/a/archive"},
    {"name":"reims-runtime-src-abc1234.tar.zst","size":5,"browser_download_url":"%s/a/src"},
    {"name":"SHA256SUMS.txt","size":90,"browser_download_url":"%s/a/sums"}]},
  {"tag_name":"runtime-0000old","prerelease":false,"published_at":"2026-10-01T00:00:00Z","assets":[
-   {"name":"reims-runtime-win-x64-0000old.tar.zst","size":1,"browser_download_url":"%s/a/x"},
+   {"name":"%s","size":1,"browser_download_url":"%s/a/x"},
    {"name":"reims-runtime-src-0000old.tar.zst","size":1,"browser_download_url":"%s/a/x"},
    {"name":"SHA256SUMS.txt","size":1,"browser_download_url":"%s/a/x"}]},
  {"tag_name":"runtime-nosrc00","prerelease":false,"published_at":"2026-11-01T00:00:00Z","assets":[
-   {"name":"reims-runtime-win-x64-nosrc00.tar.zst","size":1,"browser_download_url":"%s/a/x"},
+   {"name":"%s","size":1,"browser_download_url":"%s/a/x"},
    {"name":"SHA256SUMS.txt","size":1,"browser_download_url":"%s/a/x"}]},
  {"tag_name":"runtime-draft00","draft":true,"assets":[]},
  {"tag_name":"v0.1.0","prerelease":false,"assets":[]}
-]`, len(g.archive), base, base, base, base, base, base, base, base)
+]`, HostRuntimeArchiveName("abc1234"), len(g.archive), base, base, base, HostRuntimeArchiveName("0000old"), base, base, base, HostRuntimeArchiveName("nosrc00"), base, base)
 	}
 	mux.HandleFunc("/repos/o/r/releases", listReleases)
 	mux.HandleFunc("/repos/Nwflower/Reims-Go/releases", listReleases)
@@ -175,7 +175,7 @@ func TestDownloadResumesAndVerifies(t *testing.T) {
 
 func TestDownloadRejectsAWrongChecksum(t *testing.T) {
 	g := newFakeGitHub(t)
-	g.sums = strings.Repeat("0", 64) + "  reims-runtime-win-x64-abc1234.tar.zst\n"
+	g.sums = strings.Repeat("0", 64) + "  " + HostRuntimeArchiveName("abc1234") + "\n"
 	list, _ := g.source().ListRemote(context.Background(), true)
 	dir := t.TempDir()
 	_, err := g.source().Download(context.Background(), list[0], dir, nil)
@@ -193,9 +193,9 @@ func TestListRemoteFollowsPagination(t *testing.T) {
 	var srv *httptest.Server
 	release := func(commit string, pre bool) string {
 		return fmt.Sprintf(`{"tag_name":"runtime-%[1]s","prerelease":%[2]t,"published_at":"2026-11-%[3]sT00:00:00Z","assets":[
-   {"name":"reims-runtime-win-x64-%[1]s.tar.zst","size":1,"browser_download_url":"x"},
+   {"name":"%[4]s","size":1,"browser_download_url":"x"},
    {"name":"reims-runtime-src-%[1]s.tar.zst","size":1,"browser_download_url":"x"},
-   {"name":"SHA256SUMS.txt","size":1,"browser_download_url":"x"}]}`, commit, pre, commit[:2])
+   {"name":"SHA256SUMS.txt","size":1,"browser_download_url":"x"}]}`, commit, pre, commit[:2], HostRuntimeArchiveName(commit))
 	}
 	mux.HandleFunc("/repos/o/r/releases", func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Query().Get("page") {
@@ -303,14 +303,14 @@ func TestListRemoteFallsBackToWebOnRateLimit(t *testing.T) {
 		fmt.Fprint(w, `<span class="Label Label--success">Latest</span>`)
 	})
 	mux.HandleFunc("/o/r/releases/expanded_assets/runtime-3731afd-p2", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `<a href="/o/r/releases/download/runtime-3731afd-p2/reims-runtime-win-x64-3731afd-p2.tar.zst">a</a>
+		fmt.Fprintf(w, `<a href="/o/r/releases/download/runtime-3731afd-p2/%s">a</a>
 <a href="/o/r/releases/download/runtime-3731afd-p2/reims-runtime-src-3731afd-p2.tar.zst">b</a>
-<a href="/o/r/releases/download/runtime-3731afd-p2/SHA256SUMS.txt">c</a>`)
+<a href="/o/r/releases/download/runtime-3731afd-p2/SHA256SUMS.txt">c</a>`, HostRuntimeArchiveName("3731afd-p2"))
 	})
 	mux.HandleFunc("/o/r/releases/expanded_assets/runtime-3731afd", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `<a href="/o/r/releases/download/runtime-3731afd/reims-runtime-win-x64-3731afd.tar.zst">a</a>
+		fmt.Fprintf(w, `<a href="/o/r/releases/download/runtime-3731afd/%s">a</a>
 <a href="/o/r/releases/download/runtime-3731afd/reims-runtime-src-3731afd.tar.zst">b</a>
-<a href="/o/r/releases/download/runtime-3731afd/SHA256SUMS.txt">c</a>`)
+<a href="/o/r/releases/download/runtime-3731afd/SHA256SUMS.txt">c</a>`, HostRuntimeArchiveName("3731afd"))
 	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
@@ -370,9 +370,9 @@ func TestListRemoteWebFailsClosedAndSortsTimezones(t *testing.T) {
 	for _, commit := range []string{"unverif", "oldertz", "newerut"} {
 		c := commit
 		mux.HandleFunc("/o/r/releases/expanded_assets/runtime-"+c, func(w http.ResponseWriter, r *http.Request) {
-			fmt.Fprintf(w, `<a href="/o/r/releases/download/runtime-%s/reims-runtime-win-x64-%s.tar.zst">a</a>
+			fmt.Fprintf(w, `<a href="/o/r/releases/download/runtime-%s/%s">a</a>
 <a href="/o/r/releases/download/runtime-%s/reims-runtime-src-%s.tar.zst">b</a>
-<a href="/o/r/releases/download/runtime-%s/SHA256SUMS.txt">c</a>`, c, c, c, c, c)
+<a href="/o/r/releases/download/runtime-%s/SHA256SUMS.txt">c</a>`, c, HostRuntimeArchiveName(c), c, c, c)
 		})
 	}
 	srv := httptest.NewServer(mux)
@@ -396,5 +396,44 @@ func TestListRemoteWebFailsClosedAndSortsTimezones(t *testing.T) {
 	}
 	if len(all) != 3 || all[0].Commit != "unverif" || all[0].Channel != ChannelAlpha {
 		t.Fatalf("alpha fallback = %+v", all)
+	}
+}
+
+func TestListRemoteLinuxRuntimeNotPublished(t *testing.T) {
+	if HostRuntimeArchiveName("abc1234") != "reims-runtime-linux-x64-abc1234.tar.zst" {
+		t.Skip("Linux x86_64 host archive names only")
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/repos/o/r/releases", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `[{"tag_name":"runtime-abc1234","prerelease":false,"published_at":"2026-11-28T10:00:00Z","assets":[
+   {"name":"reims-runtime-win-x64-abc1234.tar.zst","size":1,"browser_download_url":"x"},
+   {"name":"reims-runtime-src-abc1234.tar.zst","size":1,"browser_download_url":"x"},
+   {"name":"SHA256SUMS.txt","size":1,"browser_download_url":"x"}]}]`)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	_, err := Source{APIBase: srv.URL, Repo: "o/r", Client: srv.Client()}.ListRemote(context.Background(), true)
+	if err == nil || !strings.Contains(err.Error(), "Linux runtime not published") {
+		t.Fatalf("ListRemote = %v, want Linux runtime not published", err)
+	}
+}
+
+func TestValidateHostPlatformRejectsForeignBundle(t *testing.T) {
+	want := HostRuntimePlatform()
+	if want == "" {
+		t.Skip("host platform is undeclared")
+	}
+	foreign := "windows-x86_64"
+	if want == foreign {
+		foreign = "linux-x86_64"
+	}
+	if err := validateHostPlatform(Manifest{Platform: foreign}); err == nil {
+		t.Fatal("expected foreign runtime platform to be rejected")
+	}
+	if err := validateHostPlatform(Manifest{Platform: want}); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateHostPlatform(Manifest{}); err != nil {
+		t.Fatal(err)
 	}
 }

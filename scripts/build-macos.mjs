@@ -16,11 +16,18 @@ const temps = createTemporaryFiles(root)
 const output = runsPath(root, 'macos-client')
 const goCache = cachePath(root, 'go-build')
 const input = process.argv.slice(2)
-if (input.length !== 0 && (input.length !== 2 || input[0] !== '--runtime')) {
-  console.error('Usage: node scripts/build-macos.mjs [--runtime <built-nivfold>]')
-  process.exit(1)
+let external = null
+let skipFrontendInstall = false
+for (let i = 0; i < input.length; i += 1) {
+  if (input[i] === '--runtime' && input[i + 1]) {
+    external = path.resolve(input[++i])
+  } else if (input[i] === '--skip-frontend-install') {
+    skipFrontendInstall = true
+  } else {
+    console.error('Usage: node scripts/build-macos.mjs [--runtime <built-nivfold>] [--skip-frontend-install]')
+    process.exit(1)
+  }
 }
-const external = input.length ? path.resolve(input[1]) : null
 const directory = temps.create('build-macos', process.pid)
 const env = {
   ...process.env, TMPDIR: directory, GOTMPDIR: directory, GOCACHE: goCache,
@@ -59,8 +66,10 @@ try {
     catch (err) { throw new Error(`Check ${tool} and the Xcode command line tools: ${err.message}`) }
   }
   const helper = external ? stageRuntime(external) : null
-  run('pnpm', ['--dir', 'frontend', '--store-dir', cachePath(root, 'pnpm-store'), 'install', '--frozen-lockfile'])
-  run('pnpm', ['--dir', 'frontend', 'run', 'build'])
+  if (!skipFrontendInstall) {
+    run('pnpm', ['--dir', 'frontend', '--store-dir', cachePath(root, 'pnpm-store'), 'install', '--frozen-lockfile'])
+  }
+  run('pnpm', ['--dir', 'frontend', 'run', skipFrontendInstall ? 'bundle' : 'build'])
   const client = path.join(directory, 'reims-go')
   run('go', ['build', '-trimpath', '-tags', 'desktop,production', '-o', client, '.'])
   verifyClient(client)

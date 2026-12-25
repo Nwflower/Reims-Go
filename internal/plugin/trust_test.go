@@ -2,10 +2,13 @@ package plugin_test
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -182,7 +185,7 @@ func TestStaleIndexDoesNotVouch(t *testing.T) {
 	}
 }
 
-func TestOfficialPluginsStillNeedApproval(t *testing.T) {
+func TestOfficialMarketInstallEnablesAndRecordsPermissions(t *testing.T) {
 	const id = "official.theme.clip"
 	srv, _ := marketFixture(t, id, plugin.TrustOfficial, []string{"host:clipboard"})
 	mgr := newTrustTestManager(t)
@@ -195,13 +198,190 @@ func TestOfficialPluginsStillNeedApproval(t *testing.T) {
 	if err != nil {
 		t.Fatalf("install: %v", err)
 	}
-	if info.Trust != plugin.TrustOfficial || !info.NeedsApproval {
-		t.Fatalf("official plugin with high-risk permission: trust=%q needs_approval=%v, want official/true", info.Trust, info.NeedsApproval)
+	if info.Trust != plugin.TrustOfficial || info.NeedsApproval || !info.Enabled || info.State != plugin.StateActive ||
+		!slices.Equal(info.ApprovedPermissions, []string{"host:clipboard"}) {
+		t.Fatalf("expected one-click activation with permission recorded: %+v", info)
 	}
-	if err := mgr.Enable(context.Background(), id, false); err == nil {
-		t.Fatal("enabling without approval succeeded for an official high-risk plugin")
+	if err := mgr.Disable(context.Background(), id); err != nil {
+		t.Fatal(err)
 	}
-	if err := mgr.Enable(context.Background(), id, true); err != nil {
-		t.Fatalf("enable with approval: %v", err)
+	if err := mgr.Enable(context.Background(), id, false); err != nil {
+		t.Fatalf("re-enable official market plugin: %v", err)
 	}
+}
+
+func TestOfficialMarketSidecarPinSurvivesRestart(t *testing.T) {
+	const id = "official.test.sidecar"
+	ctx := context.Background()
+	root := t.TempDir()
+	open := func() *plugin.Manager {
+		mgr, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: root})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := mgr.LoadExternal(); err != nil {
+			t.Fatal(err)
+		}
+		mgr.MarkBootComplete()
+		return mgr
+	}
+	manifest, err := json.Marshal(plugin.Manifest{
+		Schema: 1, ID: id, Version: "1.0.0", Publisher: "Reims-Go", License: "MIT",
+		Name: plugin.LocalizedText{EnUS: id}, Engines: plugin.Engines{PluginAPI: "^1.0.0"},
+		Entry: plugin.Entry{Sidecar: "bin/test.exe"}, Permissions: []string{"host:clipboard", "vm:read"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := []byte("MZ-sidecar-fixture")
+	archive := makePluginZip(t, map[string][]byte{"plugin.json": manifest, "bin/test.exe": code}, nil, false)
+	mgr := open()
+	info, err := mgr.InstallArchiveWithSource(ctx, archive, plugin.SourceMarket, plugin.PackageInstallOptions{IndexTrust: plugin.TrustOfficial})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.Enabled || info.NeedsApproval || info.EntryHash != sha256HexBytes(code) {
+		t.Fatalf("expected approved sidecar: %+v", info)
+	}
+	mgr.Close()
+	restarted := open()
+	defer restarted.Close()
+	saved, ok := restarted.Registry().Info(id)
+	if !ok || !saved.Enabled || saved.NeedsApproval || !slices.Equal(saved.ApprovedPermissions, []string{"host:clipboard", "vm:read"}) {
+		t.Fatalf("approval lost on restart: %+v", saved)
+	}
+	if err := os.WriteFile(saved.EntryPath, []byte("MZ-modified"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := restarted.LoadExternal(); err != nil {
+		t.Fatal(err)
+	}
+	if changed, ok := restarted.Registry().Info(id); !ok || changed.Enabled || !changed.NeedsApproval || restarted.Enable(ctx, id, false) == nil {
+		t.Fatalf("modified official sidecar bypassed review: %+v", changed)
+	}
+}
+
+func TestMarketTrustAndEntryChanges(t *testing.T) {
+	const id = "official.theme.interactive"
+	ctx := context.Background()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := []plugin.SigningKey{{Trust: plugin.TrustOfficial, PublicKey: pub}}
+	build := func(t *testing.T, version, script string) string {
+		t.Helper()
+		raw, err := json.Marshal(plugin.Manifest{
+			Schema: 1, ID: id, Version: version, Publisher: "Reims-Go", License: "MIT",
+			Name: plugin.LocalizedText{EnUS: id}, Engines: plugin.Engines{PluginAPI: "^1.0.0", UIAPI: "^2.0.0"},
+			Permissions: []string{"ui:script", "host:clipboard"},
+			Contributes: plugin.Contributes{Themes: []plugin.ThemeContribution{{
+				ID: id, Name: plugin.LocalizedText{EnUS: id}, Stylesheet: "theme.css", UIScript: "theme.js",
+			}}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return makePluginZip(t, map[string][]byte{
+			"plugin.json": raw, "theme.css": []byte(".rg-p-sidebar { color: var(--text-primary); }"), "theme.js": []byte(script),
+		}, priv, false)
+	}
+	first := build(t, "1.0.0", "// first")
+	install := func(t *testing.T, mgr *plugin.Manager, archive string, source plugin.SourceKind, trust plugin.TrustLevel) *plugin.PluginInfo {
+		t.Helper()
+		info, err := mgr.InstallArchiveWithSource(ctx, archive, source, plugin.PackageInstallOptions{
+			Keyring: []plugin.SigningKey{{PublicKey: pub, Trust: trust}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info
+	}
+	requireReview := func(t *testing.T, mgr *plugin.Manager, info *plugin.PluginInfo) {
+		t.Helper()
+		if !info.NeedsApproval || info.Enabled || mgr.Enable(ctx, id, false) == nil {
+			t.Fatalf("expected review before enabling: %+v", info)
+		}
+	}
+	for _, tc := range []struct {
+		source plugin.SourceKind
+		trust  plugin.TrustLevel
+	}{
+		{plugin.SourceLocal, plugin.TrustOfficial},
+		{plugin.SourceMarket, plugin.TrustCommunity},
+		{plugin.SourceMarket, plugin.TrustVerified},
+		{plugin.SourceMarket, "unknown"},
+	} {
+		t.Run(string(tc.source)+"-"+string(tc.trust), func(t *testing.T) {
+			mgr := newTrustTestManager(t)
+			requireReview(t, mgr, install(t, mgr, first, tc.source, tc.trust))
+			if err := mgr.Enable(ctx, id, true); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	t.Run("upgrade and tampering", func(t *testing.T) {
+		mgr := newTrustTestManager(t)
+		info := install(t, mgr, first, plugin.SourceMarket, plugin.TrustOfficial)
+		if !info.Enabled || info.NeedsApproval || info.EntryHash != sha256HexBytes([]byte("// first")) {
+			t.Fatalf("initial install: %+v", info)
+		}
+		if err := mgr.Disable(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		same := install(t, mgr, build(t, "1.0.1", "// first"), plugin.SourceMarket, plugin.TrustOfficial)
+		if same.Enabled || same.NeedsApproval {
+			t.Fatal("same-entry update changed the disabled preference or dropped approval")
+		}
+		if err := os.WriteFile(same.EntryPath, []byte("// changed on disk"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if mgr.Enable(ctx, id, false) == nil {
+			t.Fatal("accepted a modified entry while disabled")
+		}
+		changed, _ := mgr.Registry().Info(id)
+		requireReview(t, mgr, &changed)
+		second := build(t, "1.0.2", "// second")
+		requireReview(t, mgr, install(t, mgr, second, plugin.SourceMarket, plugin.TrustOfficial))
+		if err := mgr.Enable(ctx, id, true); err != nil {
+			t.Fatal(err)
+		}
+		requireReview(t, mgr, install(t, mgr, second, plugin.SourceLocal, plugin.TrustOfficial))
+	})
+	t.Run("previously installed signed package", func(t *testing.T) {
+		root := t.TempDir()
+		layout := plugin.NewPluginsLayout(root)
+		pkg, err := plugin.InstallArchive(layout, first, plugin.PackageInstallOptions{Keyring: keys})
+		if err != nil {
+			t.Fatal(err)
+		}
+		store := plugin.NewStateStore(layout.Root)
+		if err := store.Save(&plugin.StateFile{Plugins: map[string]*plugin.PluginRecord{
+			id: {ID: id, Version: pkg.Manifest.Version, Source: plugin.SourceMarket, Trust: plugin.TrustOfficial},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		mgr, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: root, Keyring: keys})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer mgr.Close()
+		if err := mgr.LoadExternal(); err != nil {
+			t.Fatal(err)
+		}
+		if info, ok := mgr.Registry().Info(id); !ok || info.Enabled || info.NeedsApproval {
+			t.Fatalf("legacy install should await one click: %+v", info)
+		}
+		if err := mgr.Enable(ctx, id, false); err != nil {
+			t.Fatal(err)
+		}
+		state, err := store.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := state.Plugins[id]
+		if !rec.Enabled || rec.ApprovedEntryHash != pkg.EntryHash || !slices.Equal(rec.ApprovedPermissions, pkg.Manifest.Permissions) {
+			t.Fatalf("approval not persisted: %+v", rec)
+		}
+	})
 }

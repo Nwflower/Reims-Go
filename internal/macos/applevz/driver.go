@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 
@@ -17,6 +16,16 @@ const (
 	ID     = "builtin.driver.apple-vz"
 	VMRoot = "apple-vz"
 )
+
+// RestoreImage is metadata from the framework, not an installer or a user URL.
+type RestoreImage struct {
+	Version string `json:"version"`
+	Build   string `json:"build"`
+	URL     string `json:"url,omitempty"`
+}
+
+// ErrRestoreCatalogUnsupported distinguishes old runners from network failure.
+var ErrRestoreCatalogUnsupported = errors.New("this Nivfold build does not support restore image downloads")
 
 // Options selects the current application data root and a trusted runner. An
 // empty RunnerPath looks only alongside the current executable, never in PATH.
@@ -137,13 +146,4 @@ func (d *Driver) ReadLogs(ctx context.Context, name string, serial bool) (string
 		return "", err
 	}
 	return vm.logTail(128 << 10)
-}
-
-// ShowWindow reopens or brings forward the runner's native viewer.
-func (d *Driver) ShowWindow(ctx context.Context, name string) error {
-	return d.control(ctx, name, "show", false, nil, nil)
-}
-
-func (d *Driver) Stop(ctx context.Context, name string, force bool, stdout, stderr io.Writer) error {
-	return d.control(ctx, name, "stop", force, stdout, stderr)
 }

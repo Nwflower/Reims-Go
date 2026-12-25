@@ -436,7 +436,6 @@ func (a *App) deleteVMContext(ctx context.Context, driverID, name string, keepFi
 		a.mu.Lock()
 		delete(a.vm.pendingChanges, key)
 		delete(a.vm.transitions, key)
-		delete(a.vm.diskPaths, key)
 		delete(a.vm.procSamples, key)
 		gt := a.guestTools
 		a.mu.Unlock()

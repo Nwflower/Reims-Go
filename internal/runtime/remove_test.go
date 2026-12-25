@@ -23,7 +23,7 @@ func writeFakeRuntime(t *testing.T, dir string, m Manifest) {
 	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), raw, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "bin", "reims-ctl.exe"), []byte("dummy"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "bin", testControlName()), []byte("dummy"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -143,7 +143,7 @@ func TestRemoveRuntimeInUseWindows(t *testing.T) {
 	writeFakeRuntime(t, newDir, Manifest{SchemaVersion: 2, Commit: "new-rt", BuiltAt: "2026-11-30T00:00:00Z"})
 
 	// Hold an open handle inside oldDir to simulate a running VM process.
-	lockedFile, err := os.Open(filepath.Join(oldDir, "bin", "reims-ctl.exe"))
+	lockedFile, err := os.Open(filepath.Join(oldDir, "bin", testControlName()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +166,7 @@ func TestReplaceRuntimeInUseWindows(t *testing.T) {
 	finalDir, bundleDir := filepath.Join(root, "installed"), filepath.Join(root, "bundle")
 	writeFakeRuntime(t, finalDir, Manifest{SchemaVersion: 2, Commit: "original"})
 	writeFakeRuntime(t, bundleDir, Manifest{SchemaVersion: 2, Commit: "replacement"})
-	locked, err := os.Open(filepath.Join(finalDir, "bin", "reims-ctl.exe"))
+	locked, err := os.Open(filepath.Join(finalDir, "bin", testControlName()))
 	if err != nil {
 		t.Fatal(err)
 	}

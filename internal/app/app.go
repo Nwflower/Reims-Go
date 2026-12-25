@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/cli"
+	"github.com/Nwflower/reims-go/internal/appwindow"
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/dataroot"
 	"github.com/Nwflower/reims-go/internal/driver"
@@ -132,7 +132,7 @@ type Lifecycle struct {
 	OnResume               func()
 }
 
-func New(trayIcon []byte, launch cli.WindowArgs) (*App, Lifecycle) {
+func New(trayIcon []byte, launch appwindow.WindowArgs) (*App, Lifecycle) {
 	i18n.SetDetailRedactor(host.RedactText)
 	cfg, needsSetup, err := config.Resolve()
 	launchPrevDataRoot := ""
@@ -156,7 +156,6 @@ func New(trayIcon []byte, launch cli.WindowArgs) (*App, Lifecycle) {
 			transitions:    make(map[string]string),
 			pendingChanges: make(map[string][]PendingChange),
 			rebootWatchers: make(map[string]rebootWatcherEntry),
-			diskPaths:      make(map[string]cachedDiskPath),
 			procSamples:    make(map[string]host.ProcessSample),
 		},
 		display: displayInputController{
@@ -348,13 +347,6 @@ func (a *App) shutdown(ctx context.Context) {
 	a.releaseVMTyping("")
 }
 
-// cachedDiskPath is one VM's disk path from `reims-ctl show`, kept for
-// diskPathTTL so GetVMStats doesn't run `show` every few seconds.
-type cachedDiskPath struct {
-	path string
-	at   time.Time
-}
-
 func (a *App) emitVMLog(name, line string) { a.emitLog(vmKey(name), line) }
 
 func (a *App) emitLog(source, line string) {
@@ -501,12 +493,9 @@ func (a *App) SetMinimizeToTray(enabled bool) error {
 // keyboard/mouse takeover on a VM window (0 = pause until manual Resume).
 func (a *App) SetAgentTakeoverPauseSec(seconds int) error {
 	if seconds < 0 {
-		seconds = 0
+		return a.setPreference(func(cfg *config.Config) { cfg.AgentTakeoverPauseSec = nil })
 	}
-	if seconds > 300 {
-		seconds = 300
-	}
-	v := seconds
+	v := min(seconds, 300)
 	return a.setPreference(func(cfg *config.Config) { cfg.AgentTakeoverPauseSec = &v })
 }
 

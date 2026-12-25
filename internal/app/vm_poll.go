@@ -220,7 +220,6 @@ func (a *App) recordVMList(vms []driver.VMListItem) vmListChange {
 	for key := range a.vm.rebootWatchers {
 		gone(key)
 	}
-	maps.DeleteFunc(a.vm.diskPaths, func(key string, _ cachedDiskPath) bool { return gone(key) })
 	maps.DeleteFunc(a.vm.procSamples, func(key string, _ host.ProcessSample) bool { return gone(key) })
 	for _, prev := range a.vm.lastVMs {
 		key := vmKeyForDriver(prev.DriverID, prev.Name)

@@ -108,15 +108,23 @@ func (rt *Router) Summaries() []DriverSummary {
 	drvs := rt.Drivers()
 	out := make([]DriverSummary, 0, len(drvs))
 	for _, d := range drvs {
+		builtin := d.ID() == BuiltinReimsMacOSDriverID || d.ID() == BuiltinStambhaDriverID
+		filePickerAllowed := builtin
+		if !filePickerAllowed && rt != nil && rt.reg != nil {
+			if trust, ok := rt.reg.GuestDriverTrust(d.ID()); ok {
+				filePickerAllowed = trust == plugin.TrustOfficial || trust == plugin.TrustVerified
+			}
+		}
 		s := DriverSummary{
-			ID:              d.ID(),
-			Name:            d.DisplayName(),
-			RuntimeKind:     d.RuntimeKind(),
-			RuntimeAPIRange: d.RuntimeAPIRange(),
-			Capabilities:    d.Capabilities(),
-			CreateSchema:    d.CreateSchema(),
-			SettingsSchema:  d.SettingsSchema(),
-			Builtin:         d.ID() == BuiltinReimsMacOSDriverID || d.ID() == BuiltinStambhaDriverID,
+			ID:                d.ID(),
+			Name:              d.DisplayName(),
+			RuntimeKind:       d.RuntimeKind(),
+			RuntimeAPIRange:   d.RuntimeAPIRange(),
+			Capabilities:      d.Capabilities(),
+			CreateSchema:      d.CreateSchema(),
+			SettingsSchema:    d.SettingsSchema(),
+			Builtin:           builtin,
+			FilePickerAllowed: filePickerAllowed,
 		}
 		if md, ok := d.(DriverMetadata); ok {
 			s.ConsoleEndpoint, s.PasteCombo, s.Keymap = md.ConsoleEndpoint(), md.PasteCombo(), md.Keymap()

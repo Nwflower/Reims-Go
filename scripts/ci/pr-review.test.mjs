@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import test from "node:test";
+import { resolveStorageRoot } from "../debug/paths.mjs";
+import { createTemporaryFiles } from "../debug/temporary-files.mjs";
 import { chinese, english } from "./pr-review-language.mjs";
 import {
   backgroundText,
@@ -27,6 +29,7 @@ import {
   reviewProfile,
   reviewSummary,
   reviewWithOCR,
+  selectReviewMode,
   selectReviewRange,
   shouldSkipAutoReview,
 } from "./pr-review.mjs";
@@ -41,10 +44,10 @@ function marker(head = A, base = C, main = D) {
 }
 
 async function tempDirectory(t, label) {
-  await mkdir(".debug/tmp", { recursive: true });
-  const directory = await mkdtemp(join(".debug/tmp", label));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  return resolve(directory);
+  const files = createTemporaryFiles(resolveStorageRoot());
+  const directory = files.create(label.replace(/-+$/, ""), process.pid);
+  t.after(() => files.close(directory));
+  return directory;
 }
 
 test("GitHub uses fresh connections and retries reads without replaying review posts", async () => {
@@ -75,6 +78,50 @@ test("background stays within the OCR Unicode limit and protects reserved delimi
   assert.doesNotMatch(background, /<\/?ocr_user_background>/);
   assert.match(background, /older issue/);
   assert.match(background, /界{2428}/u);
+});
+
+test("review mode and previous inline findings are tailored for first-round, incremental, and full-diff re-reviews", () => {
+  assert.equal(selectReviewMode({ incremental: false, previousReview: null, isManual: false }), "first");
+  assert.equal(selectReviewMode({ incremental: false, previousReview: { incomplete: true }, isManual: false }), "first");
+  assert.equal(selectReviewMode({ incremental: true, previousReview: { incomplete: false }, isManual: false }), "incremental");
+  assert.equal(selectReviewMode({ incremental: false, previousReview: { incomplete: false }, isManual: false }), "rereview_full");
+  assert.equal(selectReviewMode({ incremental: false, previousReview: { incomplete: false }, isManual: true }), "first");
+
+  const inlineFindings = Array.from({ length: 6 }, (_, index) => ({
+    path: `internal/app/file_${index + 1}.go`,
+    line: 20 + index,
+    body: `**[HIGH · correctness]** Finding #${index + 1} trigger and impact detail.`,
+  }));
+  const previousReview = {
+    commit: A, headSha: A, baseSha: C, incomplete: false,
+    summary: "## 自动代码审核\n- 审查覆盖 已完成所选范围\n- 已报告缺陷 6",
+    inlineFindings,
+  };
+  const baseArgs = {
+    pull: { title: "Fix retry path", body: "Handles retry safely.", head: { sha: B }, base: { sha: C } },
+    mainline: { sha: D, overlappingDiffs: [] },
+    goVersion: "1.26",
+    previousReview,
+    guidelines: "# AGENTS.md\nKeep upgrades safe.",
+  };
+
+  const first = backgroundText({ ...baseArgs, reviewMode: "first" });
+  assert.match(first, /## Review mode: First-round \/ full PR review/);
+  assert.doesNotMatch(first, /Counterfactual gate/);
+
+  const incremental = backgroundText({ ...baseArgs, reviewMode: "incremental" });
+  assert.ok(Array.from(incremental).length <= 8000);
+  assert.match(incremental, /## Review mode: Incremental re-review \(default to zero new findings\)/);
+  assert.match(incremental, /Counterfactual gate/);
+  assert.match(incremental, /Major prior-miss exception only/);
+  for (let index = 1; index <= 6; index++) {
+    assert.match(incremental, new RegExp(`Finding #${index} trigger and impact detail`));
+  }
+
+  const rereviewFull = backgroundText({ ...baseArgs, reviewMode: "rereview_full" });
+  assert.ok(Array.from(rereviewFull).length <= 8000);
+  assert.match(rereviewFull, /## Review mode: Full-diff re-review after rebase\/force-push/);
+  assert.match(rereviewFull, /does NOT reset review boundaries/);
 });
 
 test("App slug supplies the bot login when the configured display name is invalid", () => {
@@ -537,7 +584,7 @@ test("pr-review workflow sparse-checkout includes every trusted input file and n
   const block = /sparse-checkout:\s*\|\r?\n((?:[ \t]+\/[^\r\n]+\r?\n)+)/.exec(workflow);
   assert.ok(block, "expected sparse-checkout list in pr-review.yml");
   const entries = block[1].trim().split(/\r?\n/).map((line) => line.trim());
-  for (const required of ["/scripts/ci/pr-review.mjs", "/scripts/ci/pr-review-language.mjs", "/.opencodereview/rule.json", "/AGENTS.md", "/go.mod"]) {
+  for (const required of ["/scripts/ci/pr-review.mjs", "/scripts/ci/pr-review-findings.mjs", "/scripts/ci/pr-review-language.mjs", "/.opencodereview/rule.json", "/AGENTS.md", "/go.mod"]) {
     assert.ok(entries.includes(required), `sparse-checkout missing ${required}`);
   }
   for (const entry of entries) {

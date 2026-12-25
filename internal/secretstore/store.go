@@ -28,9 +28,10 @@ type Store interface {
 }
 
 const (
-	dpapiPrefix    = "dpapi:v1:"
-	keychainPrefix = "keychain:v1:"
-	marker         = "$secret"
+	dpapiPrefix         = "dpapi:v1:"
+	keychainPrefix      = "keychain:v1:"
+	secretServicePrefix = "secret_service:v1:"
+	marker              = "$secret"
 )
 
 var versioned = regexp.MustCompile("(?i)^[a-z0-9_.-]+:v[0-9]+:")
@@ -41,7 +42,7 @@ func IsEnvelope(value any) bool {
 	switch v := value.(type) {
 	case string:
 		name, _, ok := strings.Cut(v, ":")
-		return ok && (strings.EqualFold(name, "dpapi") || strings.EqualFold(name, "keychain"))
+		return ok && (strings.EqualFold(name, "dpapi") || strings.EqualFold(name, "keychain") || strings.EqualFold(name, "secret_service"))
 	case map[string]any:
 		_, ok := v[marker]
 		return ok
@@ -96,7 +97,7 @@ func (p provider) Open(scope Scope, value any) (string, error) {
 		if !ok || (!IsEnvelope(text) && !versioned.MatchString(text)) {
 			return "", ErrCorrupt
 		}
-		if !strings.HasPrefix(text, keychainPrefix) {
+		if !strings.HasPrefix(text, keychainPrefix) && !strings.HasPrefix(text, secretServicePrefix) {
 			return "", ErrUnsupported
 		}
 		encoded = text
@@ -125,6 +126,10 @@ func (p provider) Open(scope Scope, value any) (string, error) {
 // NewVault uses a 256-bit master key. key must return a fresh copy and may
 // initialize a missing key only when create is true. Reads never replace a key.
 func NewVault(key func(create bool) ([]byte, error)) Store {
+	return newVault(keychainPrefix, key)
+}
+
+func newVault(prefix string, key func(create bool) ([]byte, error)) Store {
 	crypt := func(sealing bool) func(Scope, []byte) ([]byte, error) {
 		return func(scope Scope, data []byte) ([]byte, error) {
 			raw, err := key(sealing)
@@ -143,7 +148,7 @@ func NewVault(key func(create bool) ([]byte, error)) Store {
 			if err != nil {
 				return nil, err
 			}
-			aad, err := json.Marshal([4]string{keychainPrefix, scope.Plugin, scope.VM, scope.Setting})
+			aad, err := json.Marshal([4]string{prefix, scope.Plugin, scope.VM, scope.Setting})
 			if err != nil {
 				return nil, err
 			}
@@ -157,5 +162,5 @@ func NewVault(key func(create bool) ([]byte, error)) Store {
 			return plain, nil
 		}
 	}
-	return provider{keychainPrefix, crypt(true), crypt(false)}
+	return provider{prefix, crypt(true), crypt(false)}
 }

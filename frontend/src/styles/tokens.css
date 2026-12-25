@@ -214,19 +214,11 @@
   --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.18);
   --shadow-overlay: 0 20px 48px rgba(0, 0, 0, 0.54), 0 0 0 1px rgba(255, 255, 255, 0.09);
 
-  --v2-mica: var(--surface-sidebar);
-  --v2-raised: var(--surface-1);
-  --v2-card: var(--surface-card-elevated, var(--surface-2));
-  --v2-card-border: var(--border);
   --v2-track: rgba(255, 255, 255, 0.14);
-  --v2-nav-active: var(--accent-soft);
-  --v2-nav-active-fg: var(--accent-soft-text);
   --v2-commit-bg: color-mix(in srgb, var(--accent) 14%, transparent);
   --v2-commit-border: color-mix(in srgb, var(--accent) 32%, transparent);
   --v2-info-border: color-mix(in srgb, var(--accent) 34%, transparent);
-  --v2-bar-ok: var(--status-running);
   --v2-bar-purple: #bf5af2;
-  --v2-switch-on: var(--accent);
   --v2-knob: #e2e5ec;
   --v2-disp-bezel: #0f1014;
   --v2-disp-rim: #434754;

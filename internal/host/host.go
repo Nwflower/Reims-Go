@@ -75,6 +75,7 @@ type AppleVirtualizationStatus struct {
 type Report struct {
 	Capabilities           Capabilities               `json:"capabilities"`
 	AppleVirtualization    *AppleVirtualizationStatus `json:"apple_virtualization,omitempty"`
+	WSL                    *WSLStatus                 `json:"wsl,omitempty"`
 	DefenderRealtimeActive bool                       `json:"defender_realtime_active,omitempty"`
 	OS                     string                     `json:"os"`
 	Arch                   string                     `json:"arch"`
@@ -110,6 +111,7 @@ type Report struct {
 	FreeDiskGB                float64             `json:"free_disk_gb"`
 	WHPX                      WHPXState           `json:"whpx"`
 	WHPXCaps                  WHPXCapabilities    `json:"whpx_caps"`
+	KVM                       KVMState            `json:"kvm,omitempty"`
 	FirmwareVirtEnabled       bool                `json:"firmware_virt_enabled,omitempty"`
 	HVCIEnabled               bool                `json:"hvci_enabled,omitempty"`
 	VBSRunning                bool                `json:"vbs_running,omitempty"`

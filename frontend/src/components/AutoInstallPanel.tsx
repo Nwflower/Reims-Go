@@ -22,6 +22,18 @@ export const AutoInstallOCRStatusRow: React.FC<OCRRowProps> = ({
   const [ocrStatus, setOcrStatus] = useState<{ ready: boolean; backend: string; canDownload: boolean } | null>(null)
   const [downloadingOCR, setDownloadingOCR] = useState(false)
 
+  const parseOCRStatus = (res: Awaited<ReturnType<typeof api.PreflightAutoInstall>> | undefined, fallbackBackend: string) => {
+    const ocr = (res?.ocr ?? {}) as { active_backend?: string; needs_rapidocr_download?: boolean; needs_rapidocr_import?: boolean }
+    const ready = typeof res?.ready === 'boolean'
+      ? res.ready
+      : (ocr.active_backend !== 'missing' && !ocr.needs_rapidocr_download && !ocr.needs_rapidocr_import)
+    return {
+      ready,
+      backend: ocr.active_backend || fallbackBackend,
+      canDownload: res?.can_download_ocr === true,
+    }
+  }
+
   useEffect(() => {
     if (!provider) {
       setOcrStatus(null)
@@ -31,15 +43,7 @@ export const AutoInstallOCRStatusRow: React.FC<OCRRowProps> = ({
     api.PreflightAutoInstall(provider.plugin_id, '', '', guestLang || 'zh-Hans:0')
       .then((res) => {
         if (!alive) return
-        const ocr = (res?.ocr ?? {}) as { active_backend?: string; needs_rapidocr_download?: boolean; needs_rapidocr_import?: boolean }
-        const ready = typeof res?.ready === 'boolean'
-          ? res.ready
-          : (ocr.active_backend !== 'missing' && !ocr.needs_rapidocr_download && !ocr.needs_rapidocr_import)
-        setOcrStatus({
-          ready,
-          backend: ocr.active_backend || 'winocr',
-          canDownload: res?.can_download_ocr === true,
-        })
+        setOcrStatus(parseOCRStatus(res, 'winocr'))
       })
       .catch((err) => {
         if (alive) console.warn('[autoinstall] preflight probe failed:', err)
@@ -53,15 +57,7 @@ export const AutoInstallOCRStatusRow: React.FC<OCRRowProps> = ({
     try {
       await api.DownloadAutoInstallOCR(provider.plugin_id, '')
       const res = await api.PreflightAutoInstall(provider.plugin_id, '', '', guestLang || 'zh-Hans:0')
-      const ocr = (res?.ocr ?? {}) as { active_backend?: string; needs_rapidocr_download?: boolean; needs_rapidocr_import?: boolean }
-      const ready = typeof res?.ready === 'boolean'
-        ? res.ready
-        : (ocr.active_backend !== 'missing' && !ocr.needs_rapidocr_download && !ocr.needs_rapidocr_import)
-      setOcrStatus({
-        ready,
-        backend: ocr.active_backend || 'rapidocr',
-        canDownload: res?.can_download_ocr === true,
-      })
+      setOcrStatus(parseOCRStatus(res, 'rapidocr'))
     } catch (err) {
       if (onError) onError(tr('autoInstallDownloadOCR'), err)
       else console.warn('[autoinstall] download OCR failed:', err)

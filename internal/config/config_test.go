@@ -9,6 +9,20 @@ import (
 	"testing"
 )
 
+func TestEffectiveAgentTakeoverPauseSec(t *testing.T) {
+	for _, cfg := range []*Config{nil, {}} {
+		if got := cfg.EffectiveAgentTakeoverPauseSec(); got != 3 {
+			t.Fatalf("unset pause = %d, want 3", got)
+		}
+	}
+	for input, want := range map[int]int{-1: 3, 0: 0, 1: 1, 5: 5, 30: 30, 301: 300} {
+		cfg := Config{AgentTakeoverPauseSec: &input}
+		if got := cfg.EffectiveAgentTakeoverPauseSec(); got != want {
+			t.Errorf("pause %d = %d, want %d", input, got, want)
+		}
+	}
+}
+
 // isolate points the user config dir and the legacy default at temp folders.
 func isolate(t *testing.T) (legacy string) {
 	t.Helper()

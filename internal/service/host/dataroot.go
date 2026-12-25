@@ -21,6 +21,7 @@ type DataRootChoice struct {
 	FreeGB      float64 `json:"free_gb"`
 	System      bool    `json:"system"`
 	External    bool    `json:"external"` // USB disk: may be unplugged while a VM runs
+	Writable    bool    `json:"writable"`
 	Recommended bool    `json:"recommended"`
 }
 
@@ -34,26 +35,41 @@ type DataRootCheck struct {
 	Error     string  `json:"error,omitempty"`
 }
 
-// SuggestDataRoots offers <drive>\Data\reims-go on each fixed drive, the
-// non-system drive with the most free space first.
+// SuggestDataRoots offers a data folder on each usable volume, favoring
+// writable non-external, non-system volumes with the most free space first.
 func SuggestDataRoots() []DataRootChoice {
+	return suggestDataRootsFrom(host.ListDrives(), dataRootSuggestionWritable)
+}
+
+func suggestDataRootsFrom(drives []host.Drive, writableFn func(string) bool) []DataRootChoice {
 	var out []DataRootChoice
-	for _, d := range host.ListDrives() {
+	seen := map[string]bool{}
+	for _, d := range drives {
+		path := suggestedDataRoot(d, drives)
+		if path == "" || seen[path] {
+			continue
+		}
+		seen[path] = true
 		out = append(out, DataRootChoice{
-			Path:     filepath.Join(d.Root, "Data", "reims-go"),
+			Path:     path,
 			FreeGB:   d.FreeGB,
 			System:   d.System,
 			External: d.External,
+			Writable: writableFn(path),
 		})
 	}
 	rank := func(c DataRootChoice) int {
+		base := 0
+		if !c.Writable {
+			base = 10
+		}
 		switch {
 		case c.External:
-			return 2
+			return base + 2
 		case c.System:
-			return 1
+			return base + 1
 		}
-		return 0
+		return base
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if rank(out[i]) != rank(out[j]) {
@@ -61,13 +77,13 @@ func SuggestDataRoots() []DataRootChoice {
 		}
 		return out[i].FreeGB > out[j].FreeGB
 	})
-	if len(out) > 0 && !out[0].External {
+	if len(out) > 0 && out[0].Writable && !out[0].External {
 		out[0].Recommended = true
 	}
 	return out
 }
 
-// CheckDataRoot reports free space and whether dir already holds reims-go data.
+// CheckDataRoot reports free space, writability, and whether dir already holds reims-go data.
 func CheckDataRoot(dir string, loc i18n.Locale) DataRootCheck {
 	dir = strings.TrimSpace(dir)
 	c := DataRootCheck{Path: dir}
@@ -77,14 +93,16 @@ func CheckDataRoot(dir string, loc i18n.Locale) DataRootCheck {
 	}
 	c.FreeGB, _ = host.FreeGB(existingAncestor(dir))
 	c.System = isSystemVolume(dir)
-	vol := strings.ToUpper(filepath.VolumeName(dir))
-	for _, d := range host.ListDrives() {
-		if len(d.Root) >= 2 && strings.EqualFold(d.Root[:2], vol) {
-			c.External = d.External
-		}
-	}
+	c.External = dataRootExternal(dir)
 	if _, err := os.Stat(filepath.Join(dir, "reims-go.json")); err == nil {
 		c.HasConfig = true
+	}
+	target := dir
+	if _, err := os.Stat(dir); err != nil {
+		target = existingAncestor(dir)
+	}
+	if err := CheckWritable(target); err != nil {
+		c.Error = err.Error()
 	}
 	return c
 }
@@ -161,10 +179,4 @@ func existingAncestor(dir string) string {
 			return d
 		}
 	}
-}
-
-func isSystemVolume(dir string) bool {
-	sys := os.Getenv("SystemDrive")
-	vol := filepath.VolumeName(dir)
-	return sys != "" && vol != "" && strings.EqualFold(sys, vol)
 }

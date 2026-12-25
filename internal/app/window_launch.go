@@ -1,15 +1,15 @@
 package app
 
-// What the desktop window does with cli.WindowArgs: from its own launch
+// What the desktop window does with appwindow.WindowArgs: from its own launch
 // (`reims-go --background --start-vm=…`) or from a later `reims-go` run
-// (Wails OnSecondInstanceLaunch). See internal/cli/window_args.go.
+// (Wails OnSecondInstanceLaunch). See internal/appwindow/launch_args.go.
 
 import (
 	"fmt"
 	"path/filepath"
 	"strings"
 
-	"github.com/Nwflower/reims-go/internal/cli"
+	"github.com/Nwflower/reims-go/internal/appwindow"
 	"github.com/wailsapp/wails/v2/pkg/options"
 )
 
@@ -28,11 +28,11 @@ func (a *App) afterStartup() {
 
 // onSecondInstance handles another `reims-go.exe` started while this one runs.
 func (a *App) onSecondInstance(data options.SecondInstanceData) {
-	w, ok := cli.ParseWindowArgs(data.Args)
+	w, ok := appwindow.ParseWindowArgs(data.Args)
 	if !ok {
 		// Command-line mode never gets here (it does not take the lock), so
 		// this is an argument we don't know: treat it as a plain launch.
-		w = cli.WindowArgs{}
+		w = appwindow.WindowArgs{}
 	}
 	a.handleWindowArgs(w, true)
 }
@@ -40,7 +40,7 @@ func (a *App) onSecondInstance(data options.SecondInstanceData) {
 // handleWindowArgs starts the requested VM, or for a plain second launch
 // (double-click while running in the tray) brings the window forward. A
 // `vm start` handed over from the command line leaves the window as it is.
-func (a *App) handleWindowArgs(w cli.WindowArgs, secondLaunch bool) {
+func (a *App) handleWindowArgs(w appwindow.WindowArgs, secondLaunch bool) {
 	if w.CloseVM != "" {
 		go a.confirmVMWindowClose(w.CloseVM)
 		return
@@ -76,7 +76,7 @@ func (a *App) handleWindowArgs(w cli.WindowArgs, secondLaunch bool) {
 			err = fmt.Errorf("%w\n%s", err, strings.Join(lines, "\n"))
 		}
 		if result != "" {
-			if werr := cli.WriteStartResult(result, err); werr != nil {
+			if werr := appwindow.WriteStartResult(result, err); werr != nil {
 				a.emitVMLogForDriver(w.StartDriver, name, "Could not report the start result to the command line: "+werr.Error())
 			}
 		}

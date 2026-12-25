@@ -126,23 +126,34 @@ func (m *Manager) SettingConfigured(pluginID, vmName, key string) bool {
 	return ok
 }
 
-// SavedBoolSetting reads an explicitly stored boolean without applying schema
-// defaults. Security decisions must not be authorized by plugin metadata.
-func (m *Manager) SavedBoolSetting(pluginID, vmName, key string) bool {
+// SavedBoolSettingState reads an explicitly stored boolean setting without
+// applying schema defaults, and reports whether a value was explicitly saved.
+func (m *Manager) SavedBoolSettingState(pluginID, vmName, key string) (bool, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if m.state == nil {
-		return false
+		return false, false
 	}
 	record := m.state.Plugins[pluginID]
 	if record == nil {
-		return false
+		return false, false
 	}
 	values := record.AppSettings
 	if vmName != "" {
 		values = record.VMSettings[vmName]
 	}
-	enabled, _ := values[key].(bool)
+	raw, ok := values[key]
+	if !ok {
+		return false, false
+	}
+	enabled, ok := raw.(bool)
+	return enabled, ok
+}
+
+// SavedBoolSetting reads an explicitly stored boolean without applying schema
+// defaults. Security decisions must not be authorized by plugin metadata.
+func (m *Manager) SavedBoolSetting(pluginID, vmName, key string) bool {
+	enabled, _ := m.SavedBoolSettingState(pluginID, vmName, key)
 	return enabled
 }
 

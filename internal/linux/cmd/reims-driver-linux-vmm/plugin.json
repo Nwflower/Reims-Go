@@ -1,0 +1,288 @@
+{
+  "schema": 1,
+  "id": "reims.driver.linux-vmm",
+  "version": "0.1.0",
+  "name": {
+    "zh-CN": "Linux 虚拟机驱动 (reims-vmm)",
+    "en-US": "Linux VM Driver (reims-vmm)"
+  },
+  "description": {
+    "zh-CN": "基于自主 Rust WHP 虚拟化引擎 reims-vmm 运行官方 Linux 内核与 Cloud-Init 虚拟机，无需 QEMU。",
+    "en-US": "Run official Linux kernels and Cloud-Init virtual machines on the standalone Rust WHP runtime reims-vmm without QEMU."
+  },
+  "publisher": "reims-go",
+  "license": "MIT",
+  "platforms": ["windows/amd64"],
+  "engines": {
+    "pluginApi": "^1.3.0"
+  },
+  "entry": {
+    "sidecar": "bin/reims-driver-linux-vmm.exe"
+  },
+  "permissions": ["driver:vm"],
+  "contributes": {
+    "runtimeKinds": [
+      {
+        "kind": "reims-vmm",
+        "name": {
+          "zh-CN": "Reims VMM (WHP)",
+          "en-US": "Reims VMM (WHP)"
+        },
+        "requiredFiles": ["bin/reims-vmm.exe"],
+        "defaultApiVersion": "1.0.0",
+        "controlExecutable": "reims-vmm"
+      }
+    ],
+    "guestDrivers": [
+      {
+        "id": "reims.driver.linux-vmm",
+        "name": {
+          "zh-CN": "Linux (reims-vmm)",
+          "en-US": "Linux (reims-vmm)"
+        },
+        "runtimeKind": "reims-vmm",
+        "runtimeApiRange": "^1.0.0",
+        "consoleEndpoint": "driver",
+        "capabilities": ["hosted", "console", "ssh", "cloud_init", "uefi_iso", "create_plan", "snapshot", "cow_clone"],
+        "vmRoots": ["vms/linux-vmm"],
+        "createSchema": {
+          "title": {
+            "zh-CN": "创建 Linux 虚拟机 (reims-vmm)",
+            "en-US": "Create Linux VM (reims-vmm)"
+          },
+          "x-scope": "vm",
+          "x-order": [
+            "distro",
+            "kernel",
+            "initrd",
+            "firmware_code",
+            "firmware_vars",
+            "disk",
+            "cpus",
+            "memory_mib",
+            "gpu_enabled",
+            "window_enabled",
+            "cmdline",
+            "net_enabled",
+            "ssh_port",
+            "ssh_user",
+            "cloud_init_user_data",
+            "cloud_init_meta_data"
+          ],
+          "properties": {
+            "distro": {
+              "type": "string",
+              "title": {
+                "zh-CN": "Linux 发行版",
+                "en-US": "Linux Distribution"
+              },
+              "default": "ubuntu-24.04",
+              "x-scope": "vm"
+            },
+            "kernel": {
+              "type": "string",
+              "title": {
+                "zh-CN": "Linux 内核文件（直启模式）",
+                "en-US": "Linux Kernel (Direct Boot)"
+              },
+              "x-scope": "vm"
+            },
+            "initrd": {
+              "type": "string",
+              "title": {
+                "zh-CN": "初始内存盘 (initrd)",
+                "en-US": "Initial Ramdisk (initrd)"
+              },
+              "x-scope": "vm"
+            },
+            "firmware_code": {
+              "type": "string",
+              "x-filePattern": "*.fd;*.bin",
+              "title": {
+                "zh-CN": "UEFI 固件代码 (OVMF_CODE)",
+                "en-US": "UEFI Firmware Code (OVMF_CODE)"
+              },
+              "x-scope": "vm"
+            },
+            "firmware_vars": {
+              "type": "string",
+              "x-filePattern": "*.fd;*.bin",
+              "title": {
+                "zh-CN": "UEFI 变量文件 (OVMF_VARS)",
+                "en-US": "UEFI Firmware Vars (OVMF_VARS)"
+              },
+              "x-scope": "vm"
+            },
+            "disk": {
+              "type": "string",
+              "x-filePattern": "*.iso;*.raw;*.img;*.qcow2",
+              "title": {
+                "zh-CN": "系统磁盘或 ISO 镜像",
+                "en-US": "Disk or ISO Image"
+              },
+              "x-scope": "vm"
+            },
+            "cpus": {
+              "type": "integer",
+              "title": {
+                "zh-CN": "处理器核心数",
+                "en-US": "vCPUs"
+              },
+              "default": 2,
+              "minimum": 1,
+              "maximum": 8,
+              "x-scope": "vm"
+            },
+            "memory_mib": {
+              "type": "integer",
+              "title": {
+                "zh-CN": "内存 (MiB)",
+                "en-US": "Memory (MiB)"
+              },
+              "default": 1024,
+              "minimum": 128,
+              "maximum": 262144,
+              "x-scope": "vm"
+            },
+            "gpu_enabled": {
+              "type": "boolean",
+              "title": {
+                "zh-CN": "启用图形显示 (virtio-gpu)",
+                "en-US": "Enable Graphics (virtio-gpu)"
+              },
+              "default": false,
+              "x-scope": "vm"
+            },
+            "window_enabled": {
+              "type": "boolean",
+              "title": {
+                "zh-CN": "打开独立显示窗口",
+                "en-US": "Open Native Display Window"
+              },
+              "default": false,
+              "x-scope": "vm"
+            },
+            "cmdline": {
+              "type": "string",
+              "title": {
+                "zh-CN": "内核启动参数",
+                "en-US": "Kernel Command Line"
+              },
+              "default": "console=ttyS0,115200n8",
+              "x-scope": "vm"
+            },
+            "net_enabled": {
+              "type": "boolean",
+              "title": {
+                "zh-CN": "启用用户态网络",
+                "en-US": "Enable User-Mode Network"
+              },
+              "default": true,
+              "x-scope": "vm"
+            },
+            "ssh_port": {
+              "type": "integer",
+              "title": {
+                "zh-CN": "客体 SSH 端口",
+                "en-US": "Guest SSH Port"
+              },
+              "default": 22,
+              "minimum": 1,
+              "maximum": 65535,
+              "x-scope": "vm"
+            },
+            "ssh_user": {
+              "type": "string",
+              "title": {
+                "zh-CN": "SSH 用户名",
+                "en-US": "SSH Username"
+              },
+              "default": "ubuntu",
+              "x-scope": "vm"
+            },
+            "cloud_init_user_data": {
+              "type": "string",
+              "title": {
+                "zh-CN": "Cloud-Init user-data",
+                "en-US": "Cloud-Init user-data"
+              },
+              "x-scope": "vm"
+            },
+            "cloud_init_meta_data": {
+              "type": "string",
+              "title": {
+                "zh-CN": "Cloud-Init meta-data",
+                "en-US": "Cloud-Init meta-data"
+              },
+              "x-scope": "vm"
+            }
+          }
+        },
+        "settingsSchema": {
+          "title": {
+            "zh-CN": "Linux 虚拟机设置",
+            "en-US": "Linux VM Settings"
+          },
+          "x-scope": "vm",
+          "x-order": ["cpus", "memory_mib", "gpu_enabled", "window_enabled", "net_enabled", "ssh_port", "ssh_user", "cmdline"],
+          "properties": {
+            "cpus": {
+              "type": "integer",
+              "title": { "zh-CN": "处理器核心数", "en-US": "vCPUs" },
+              "minimum": 1,
+              "maximum": 8,
+              "x-effect": "next_start",
+              "x-scope": "vm"
+            },
+            "memory_mib": {
+              "type": "integer",
+              "title": { "zh-CN": "内存 (MiB)", "en-US": "Memory (MiB)" },
+              "minimum": 128,
+              "maximum": 262144,
+              "x-effect": "next_start",
+              "x-scope": "vm"
+            },
+            "gpu_enabled": {
+              "type": "boolean",
+              "title": { "zh-CN": "启用图形显示 (virtio-gpu)", "en-US": "Enable Graphics (virtio-gpu)" },
+              "x-effect": "next_start",
+              "x-scope": "vm"
+            },
+            "window_enabled": {
+              "type": "boolean",
+              "title": { "zh-CN": "打开独立显示窗口", "en-US": "Open Native Display Window" },
+              "x-effect": "next_start",
+              "x-scope": "vm"
+            },
+            "net_enabled": {
+              "type": "boolean",
+              "title": { "zh-CN": "启用用户态网络", "en-US": "Enable User-Mode Network" },
+              "x-effect": "next_start",
+              "x-scope": "vm"
+            },
+            "ssh_port": {
+              "type": "integer",
+              "title": { "zh-CN": "客体 SSH 端口", "en-US": "Guest SSH Port" },
+              "minimum": 1,
+              "maximum": 65535,
+              "x-effect": "next_start",
+              "x-scope": "vm"
+            },
+            "ssh_user": {
+              "type": "string",
+              "title": { "zh-CN": "SSH 用户名", "en-US": "SSH Username" },
+              "x-effect": "immediate",
+              "x-scope": "vm"
+            },
+            "cmdline": {
+              "type": "string",
+              "title": { "zh-CN": "内核启动参数", "en-US": "Kernel Command Line" },
+              "x-effect": "next_start",
+              "x-scope": "vm"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

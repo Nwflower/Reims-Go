@@ -12,7 +12,7 @@ import (
 	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
-// Contract catalogs (see docs/plugin-architecture.md).
+// Contract catalogs.
 //
 // Every public contract entry is either stable or experimental. Stable entries
 // are implemented by the host and covered by the compatibility promise;
@@ -172,6 +172,7 @@ var HostCapabilityCatalog = map[string]ContractStatus{
 	"driver.pasteCombo":           ContractStable,
 	"driver.keymap":               ContractStable,
 	"driver.hosted":               ContractStable,
+	"driver.createPlan":           ContractStable,
 	"host.vm.spawn.ref":           ContractStable,
 	"host.vm.reportState":         ContractStable,
 	"driver.console":              ContractStable,

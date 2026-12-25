@@ -19,6 +19,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
 	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
+	"github.com/Nwflower/reims-go/internal/privsock"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -80,8 +81,8 @@ func (a *App) loadAndRegisterGuestTools(srv *guesttools.Server, port int, vmDir,
 			previousOut, previousIn := cfg.ManagementOutPort, cfg.ManagementInPort
 			previousOutSock, previousInSock := cfg.ManagementOutSock, cfg.ManagementInSock
 			if !reims.HasSuspendState(vmDir) {
-				cfg.ManagementOutSock = reims.VMUnixSocketPath(vmDir, a.tempDir(), name, "gt-out.sock")
-				cfg.ManagementInSock = reims.VMUnixSocketPath(vmDir, a.tempDir(), name, "gt-in.sock")
+				cfg.ManagementOutSock = privsock.VMSocketPath(vmDir, a.tempDir(), name, "gt-out.sock")
+				cfg.ManagementInSock = privsock.VMSocketPath(vmDir, a.tempDir(), name, "gt-in.sock")
 				cfg.ManagementOutPort = 0
 				cfg.ManagementInPort = 0
 			}

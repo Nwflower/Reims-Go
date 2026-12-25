@@ -75,10 +75,12 @@ func TestParseSerialAndQemuMilestones(t *testing.T) {
 	for _, benignNested := range []string{
 		`2026-12-13T09:21:10.050439Z qemu-system-x86_64.exe: -accel whpx: warning: WHPX: Failed to enable nested virtualization, hr=80370302: going on without it`,
 		`qemu-system-x86_64.exe: -accel whpx: warning: WHPX: Failed to enable nested virtualization, hr=80370302; continuing without nested virt`,
+		`Failed to load plugin: 'libdecor-gtk.so'`,
+		`libdecor-gtk-WARNING: Failed to initialize gtk`,
 	} {
 		k, msg = parseQemuMilestone(i18n.ZhCN, benignNested)
 		if k != "qemu:benign" || msg != "" {
-			t.Fatalf("expected non-fatal WHPX nested-virt advisory to be benign, got k=%q msg=%q for %q", k, msg, benignNested)
+			t.Fatalf("expected non-fatal advisory to be benign, got k=%q msg=%q for %q", k, msg, benignNested)
 		}
 	}
 	k, msg = parseQemuMilestone(i18n.ZhCN, `qemu-system-x86_64.exe: -accel whpx: WHPX: Failed to enable nested virtualization, hr=80370302`)

@@ -45,6 +45,27 @@ function buildMetrics({ locale, running, detail, vmInfo, isMacOSDriver, host, st
   const items: MetricCardItem[] = []
   const live = running && !!stats
 
+  const buildCpuMetric = (cpus: number, cpuPct: number): MetricCardItem => ({
+    key: 'cpu',
+    icon: <Cpu size={13} aria-hidden="true" />,
+    label: tr('factCPU'),
+    value: tr('cores', { n: cpus }),
+    secondary: live ? `${Math.round(cpuPct)}%` : undefined,
+    tip: live ? tr('specCPULiveTip', { n: cpus, pct: Math.round(cpuPct) }) : tr('specCPUTip', { n: cpus }),
+    pct: cpuPct,
+    idle: !live,
+  })
+  const buildMemMetric = (mem: string, memPct: number, rss: number): MetricCardItem => ({
+    key: 'mem',
+    icon: <MemoryStick size={13} aria-hidden="true" />,
+    label: tr('factMemory'),
+    value: mem,
+    secondary: live && memPct > 0 ? `${Math.round(memPct)}%` : undefined,
+    tip: live && rss > 0 ? tr('specMemLiveTip', { mem, used: formatBytes(rss, locale) }) : tr('specMemTip', { mem }),
+    pct: memPct,
+    idle: !live || memPct <= 0,
+  })
+
   if (detail) {
     const cpuPct = live ? clampPct(stats!.cpu_percent || 0) : 0
     const memGB = parseMemoryGB(detail.memory) ?? 0
@@ -58,26 +79,8 @@ function buildMetrics({ locale, running, detail, vmInfo, isMacOSDriver, host, st
     const diskController = controllerLabel(detail.disk_controller)
 
     items.push(
-      {
-        key: 'cpu',
-        icon: <Cpu size={13} aria-hidden="true" />,
-        label: tr('factCPU'),
-        value: tr('cores', { n: detail.cpus }),
-        secondary: live ? `${Math.round(cpuPct)}%` : undefined,
-        tip: live ? tr('specCPULiveTip', { n: detail.cpus, pct: Math.round(cpuPct) }) : tr('specCPUTip', { n: detail.cpus }),
-        pct: cpuPct,
-        idle: !live,
-      },
-      {
-        key: 'mem',
-        icon: <MemoryStick size={13} aria-hidden="true" />,
-        label: tr('factMemory'),
-        value: mem,
-        secondary: live && memPct > 0 ? `${Math.round(memPct)}%` : undefined,
-        tip: live && rss > 0 ? tr('specMemLiveTip', { mem, used: formatBytes(rss, locale) }) : tr('specMemTip', { mem }),
-        pct: memPct,
-        idle: !live || memPct <= 0,
-      },
+      buildCpuMetric(detail.cpus, cpuPct),
+      buildMemMetric(mem, memPct, rss),
       {
         key: 'disk',
         icon: <HardDrive size={13} aria-hidden="true" />,
@@ -104,32 +107,14 @@ function buildMetrics({ locale, running, detail, vmInfo, isMacOSDriver, host, st
     if ((vmInfo.cpus ?? 0) > 0) {
       const cpus = vmInfo.cpus ?? 0
       const cpuPct = live ? clampPct(stats!.cpu_percent || 0) : 0
-      items.push({
-        key: 'cpu',
-        icon: <Cpu size={13} aria-hidden="true" />,
-        label: tr('factCPU'),
-        value: tr('cores', { n: cpus }),
-        secondary: live ? `${Math.round(cpuPct)}%` : undefined,
-        tip: live ? tr('specCPULiveTip', { n: cpus, pct: Math.round(cpuPct) }) : tr('specCPUTip', { n: cpus }),
-        pct: cpuPct,
-        idle: !live,
-      })
+      items.push(buildCpuMetric(cpus, cpuPct))
     }
     if (vmInfo.memory) {
       const memGB = parseMemoryGB(vmInfo.memory) ?? 0
       const rss = live ? stats!.memory_rss_bytes : 0
       const memPct = memGB > 0 && rss > 0 ? clampPct((rss / (memGB * 1024 ** 3)) * 100) : 0
       const mem = formatMemory(vmInfo.memory, locale)
-      items.push({
-        key: 'mem',
-        icon: <MemoryStick size={13} aria-hidden="true" />,
-        label: tr('factMemory'),
-        value: mem,
-        secondary: live && memPct > 0 ? `${Math.round(memPct)}%` : undefined,
-        tip: live && rss > 0 ? tr('specMemLiveTip', { mem, used: formatBytes(rss, locale) }) : tr('specMemTip', { mem }),
-        pct: memPct,
-        idle: !live || memPct <= 0,
-      })
+      items.push(buildMemMetric(mem, memPct, rss))
     }
   }
   return items

@@ -108,9 +108,14 @@ func TestPackageLayeringDAG(t *testing.T) {
 				t.Errorf("%s imports test-only package %s", s.rel, toDir)
 				continue
 			}
-			// CLI subtree must stay independent of the Wails desktop app subtree.
+			// CLI and desktop shell are peer entrypoints and must stay mutually
+			// independent; share launch/window contracts via lower tiers.
 			if isSubtree(fromDir, "internal/cli") && isSubtree(toDir, "internal/app") {
 				t.Errorf("%s imports %s; CLI must not depend on the Wails desktop shell", s.rel, toDir)
+				continue
+			}
+			if isSubtree(fromDir, "internal/app") && isSubtree(toDir, "internal/cli") {
+				t.Errorf("%s imports %s; Wails desktop shell must not depend on internal/cli", s.rel, toDir)
 				continue
 			}
 			toTier := packageTier(toDir)

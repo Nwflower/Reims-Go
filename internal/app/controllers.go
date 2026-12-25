@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/cli"
+	"github.com/Nwflower/reims-go/internal/appwindow"
 	"github.com/Nwflower/reims-go/internal/control"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
@@ -188,7 +188,7 @@ type desktopShellController struct {
 	controlGen         uint64
 	initCancel         context.CancelFunc
 	initPluginMgr      *plugin.Manager
-	launch             cli.WindowArgs // flags this window was started with (window_launch.go)
+	launch             appwindow.WindowArgs // flags this window was started with (window_launch.go)
 	launchPrevDataRoot string
 	trayIcon           []byte // embedded PNG passed in from package main
 	trayMgr            *tray.Manager

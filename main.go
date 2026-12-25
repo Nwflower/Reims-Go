@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/app"
+	"github.com/Nwflower/reims-go/internal/appwindow"
 	"github.com/Nwflower/reims-go/internal/cli"
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/host"
@@ -59,7 +60,7 @@ func main() {
 		cli.AttachConsole()
 		os.Exit(cli.Main(args))
 	}
-	launch, _ := cli.ParseWindowArgs(args)
+	launch, _ := appwindow.ParseWindowArgs(args)
 	facilities := host.Platform()
 	if !facilities.Tray {
 		launch.Background = false

@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/cli"
+	"github.com/Nwflower/reims-go/internal/appwindow"
 	"github.com/Nwflower/reims-go/internal/fetch"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
@@ -262,7 +262,7 @@ func (a *App) installAppUpdate(install func(exe, target, newExe string, keepOld 
 	a.shell.uiHealth.mu.Lock()
 	hidden := a.shell.uiHealth.windowHidden
 	a.shell.uiHealth.mu.Unlock()
-	args := cli.WindowArgs{Background: hidden, WaitPID: uint32(os.Getpid())}.Args()
+	args := appwindow.WindowArgs{Background: hidden, WaitPID: uint32(os.Getpid())}.Args()
 	started, err := install(exe, target, path, version.KeepsPreviousInstall(channel), args)
 	if err != nil {
 		a.emitLog("app", "Update: "+err.Error())

@@ -40,9 +40,10 @@ func ChooseSocketPath(candidates []string) string {
 	return last
 }
 
-// ControlSocketPath selects a deterministic owner-private Unix socket path for
-// the local desktop control endpoint within the sun_path length limit.
-func ControlSocketPath(exeHash, userScope string) string {
+// ControlSocketCandidates returns all candidate Unix socket paths for the
+// local desktop control endpoint within the sun_path length limit, ordered by
+// preference.
+func ControlSocketCandidates(exeHash, userScope string) []string {
 	name := "control-" + exeHash + "-" + userScope + ".sock"
 	var candidates []string
 	for _, dir := range controlSocketDirs(userScope) {
@@ -51,13 +52,23 @@ func ControlSocketPath(exeHash, userScope string) string {
 			candidates = append(candidates, cand)
 		}
 	}
+	if len(candidates) == 0 {
+		for _, dir := range controlSocketDirs(userScope) {
+			return []string{filepath.Join(dir, name)}
+		}
+		return []string{name}
+	}
+	return candidates
+}
+
+// ControlSocketPath selects a deterministic owner-private Unix socket path for
+// the local desktop control endpoint within the sun_path length limit.
+func ControlSocketPath(exeHash, userScope string) string {
+	candidates := ControlSocketCandidates(exeHash, userScope)
 	if chosen := ChooseSocketPath(candidates); chosen != "" {
 		return chosen
 	}
-	for _, dir := range controlSocketDirs(userScope) {
-		return filepath.Join(dir, name)
-	}
-	return name
+	return candidates[0]
 }
 
 // VMSocketPath selects a private AF_UNIX socket path for a VM bridge or

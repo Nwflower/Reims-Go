@@ -13,6 +13,7 @@ function findUnusedExports() {
   const { fileNames, options } = ts.parseJsonConfigFileContent(config, ts.sys, root)
   const service = ts.createLanguageService({
     ...ts.sys,
+    useCaseSensitiveFileNames: () => ts.sys.useCaseSensitiveFileNames,
     getCompilationSettings: () => options,
     getScriptFileNames: () => fileNames,
     getScriptVersion: () => '1',

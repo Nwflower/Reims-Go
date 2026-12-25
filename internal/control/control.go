@@ -197,14 +197,18 @@ func PipeName() string {
 }
 
 func pipeNameForExecutable(exe string) string {
+	exeHash, userScope := executableScope(exe)
+	if runtime.GOOS != "windows" {
+		return privsock.ControlSocketPath(exeHash, userScope)
+	}
+	return `\\.\pipe\reims-go-control-` + exeHash + "-" + userScope
+}
+
+func executableScope(exe string) (exeHash, userScope string) {
 	identity := filepath.Clean(exe)
 	if runtime.GOOS == "windows" {
 		identity = strings.ToLower(identity)
 	}
 	sum := sha256.Sum256([]byte(identity))
-	userScope := currentUserScope()
-	if runtime.GOOS != "windows" {
-		return privsock.ControlSocketPath(hex.EncodeToString(sum[:8]), userScope)
-	}
-	return `\\.\pipe\reims-go-control-` + hex.EncodeToString(sum[:8]) + "-" + userScope
+	return hex.EncodeToString(sum[:8]), currentUserScope()
 }

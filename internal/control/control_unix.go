@@ -89,6 +89,30 @@ func (l *unixListener) Accept() (net.Conn, error) {
 }
 
 func Dial(ctx context.Context) (net.Conn, error) {
+	primary := PipeName()
 	var d net.Dialer
-	return d.DialContext(ctx, "unix", PipeName())
+	conn, err := d.DialContext(ctx, "unix", primary)
+	if err == nil || (!errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOENT)) {
+		return conn, err
+	}
+	// Desktop and CLI sessions can differ in XDG_RUNTIME_DIR (e.g. graphical
+	// session vs SSH/cron/sudo). Retry other private candidate directories when
+	// the primary socket path does not exist.
+	exe, exeErr := os.Executable()
+	if exeErr != nil {
+		exe = "reims-go"
+	}
+	exeHash, userScope := executableScope(exe)
+	for _, cand := range privsock.ControlSocketCandidates(exeHash, userScope) {
+		if cand == "" || cand == primary {
+			continue
+		}
+		if _, statErr := os.Stat(cand); statErr != nil {
+			continue
+		}
+		if altConn, altErr := d.DialContext(ctx, "unix", cand); altErr == nil {
+			return altConn, nil
+		}
+	}
+	return nil, fmt.Errorf("%w (if Reims-Go desktop is running in another session, check XDG_RUNTIME_DIR)", err)
 }

@@ -38,10 +38,14 @@ type DataRootCheck struct {
 // SuggestDataRoots offers a data folder on each usable volume, favoring
 // writable non-external, non-system volumes with the most free space first.
 func SuggestDataRoots() []DataRootChoice {
+	return suggestDataRootsFrom(host.ListDrives(), dataRootSuggestionWritable)
+}
+
+func suggestDataRootsFrom(drives []host.Drive, writableFn func(string) bool) []DataRootChoice {
 	var out []DataRootChoice
 	seen := map[string]bool{}
-	for _, d := range host.ListDrives() {
-		path := suggestedDataRoot(d)
+	for _, d := range drives {
+		path := suggestedDataRoot(d, drives)
 		if path == "" || seen[path] {
 			continue
 		}
@@ -51,7 +55,7 @@ func SuggestDataRoots() []DataRootChoice {
 			FreeGB:   d.FreeGB,
 			System:   d.System,
 			External: d.External,
-			Writable: dataRootSuggestionWritable(path),
+			Writable: writableFn(path),
 		})
 	}
 	rank := func(c DataRootChoice) int {

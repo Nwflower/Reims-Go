@@ -101,3 +101,28 @@ func TestLinuxListDrivesIncludesRoot(t *testing.T) {
 		t.Fatalf("ListDrives = %#v, want the root filesystem", hostpkg.ListDrives())
 	}
 }
+
+func TestLinuxSuggestDataRootsSeparateHomeMount(t *testing.T) {
+	t.Setenv("HOME", "/home/alice")
+	drives := []hostpkg.Drive{
+		{Root: "/", FreeGB: 20, System: true},
+		{Root: "/home", FreeGB: 500, System: false},
+		{Root: "/mnt/data", FreeGB: 200, System: false},
+	}
+	choices := suggestDataRootsFrom(drives, func(dir string) bool {
+		return dir != "/reims-go-data"
+	})
+	var homeChoice *DataRootChoice
+	for i := range choices {
+		if choices[i].Path == "/home/alice/reims-go-data" {
+			homeChoice = &choices[i]
+			break
+		}
+	}
+	if homeChoice == nil {
+		t.Fatalf("missing /home/alice/reims-go-data in %#v", choices)
+	}
+	if homeChoice.System || homeChoice.FreeGB != 500 || !homeChoice.Recommended || !homeChoice.Writable {
+		t.Fatalf("separate /home choice = %+v, want non-system 500GB writable recommended", *homeChoice)
+	}
+}

@@ -12,15 +12,32 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func suggestedDataRoot(d host.Drive) string {
+func suggestedDataRoot(d host.Drive, drives []host.Drive) string {
 	home, err := os.UserHomeDir()
-	if err == nil && home != "" && (d.System || pathOnMount(home, d.Root)) {
-		return filepath.Join(home, "reims-go-data")
+	if err == nil && home != "" {
+		homeMount := bestMountForPath(home, drives)
+		if homeMount != "" {
+			if filepath.Clean(d.Root) == filepath.Clean(homeMount) {
+				return filepath.Join(home, "reims-go-data")
+			}
+		} else if d.System {
+			return filepath.Join(home, "reims-go-data")
+		}
 	}
 	if d.Root == "" {
 		return ""
 	}
 	return filepath.Join(d.Root, "reims-go-data")
+}
+
+func bestMountForPath(path string, drives []host.Drive) string {
+	best := ""
+	for _, d := range drives {
+		if pathOnMount(path, d.Root) && len(filepath.Clean(d.Root)) >= len(best) {
+			best = filepath.Clean(d.Root)
+		}
+	}
+	return best
 }
 
 func dataRootExternal(dir string) bool {

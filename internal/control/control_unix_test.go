@@ -140,3 +140,35 @@ func TestUnixControlCallUsesPipeName(t *testing.T) {
 		t.Fatalf("payload = %#v", out)
 	}
 }
+
+func TestUnixControlDialFallsBackAcrossSessionDirs(t *testing.T) {
+	cfgHome := shortPrivateDir(t)
+	runtimeDir := shortPrivateDir(t)
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	t.Setenv("HOME", cfgHome)
+	// Simulate desktop started without XDG_RUNTIME_DIR (listening under XDG_CONFIG_HOME),
+	// then CLI invoked with a different XDG_RUNTIME_DIR.
+	t.Setenv("XDG_RUNTIME_DIR", "")
+	desktopSock := PipeName()
+	server, err := ListenWithOptions(desktopSock, func(ctx context.Context, pluginID, channel string, message json.RawMessage) (json.RawMessage, error) {
+		return json.RawMessage(`{"ok":true}`), nil
+	}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+
+	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
+	if PipeName() == desktopSock {
+		t.Fatalf("expected CLI primary path to differ when XDG_RUNTIME_DIR changes")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var out map[string]bool
+	if err := Call(ctx, "host", "status", map[string]string{"q": "1"}, &out); err != nil {
+		t.Fatalf("Call fallback across session dirs failed: %v", err)
+	}
+	if !out["ok"] {
+		t.Fatalf("payload = %#v", out)
+	}
+}

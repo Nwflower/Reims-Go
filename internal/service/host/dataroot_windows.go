@@ -10,7 +10,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/host"
 )
 
-func suggestedDataRoot(d host.Drive) string {
+func suggestedDataRoot(d host.Drive, _ []host.Drive) string {
 	if d.Root == "" {
 		return ""
 	}

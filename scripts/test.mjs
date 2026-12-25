@@ -143,7 +143,13 @@ async function main(args) {
       if (!fs.existsSync(path.join(frontend, 'dist', 'index.html'))) {
         await front('bundle')
       }
-      const flags = profile === 'release' ? ['-count=1', '-shuffle=on', '-tags=desktop,production'] : []
+      const tags = []
+      if (profile === 'release') tags.push('desktop', 'production')
+      if (process.platform === 'linux') tags.push('webkit2_41')
+      const flags = [
+        ...(profile === 'release' ? ['-count=1', '-shuffle=on'] : []),
+        ...(tags.length > 0 ? [`-tags=${tags.join(',')}`] : []),
+      ]
       await go(goTrees, ['-vet=all', ...flags])
       await tooling()
       await automation()

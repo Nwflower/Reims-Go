@@ -79,10 +79,28 @@ func cmdDoctor(cfg *config.Config, loc i18n.Locale, root dataroot.Status, args [
 		fmt.Printf("%-36s: %s\n", i18n.T(loc, "doctor.whpx"), i18n.T(loc, whpxKey))
 	}
 
+	if rep.Capabilities.Provider == host.ProviderKVM {
+		kvmKey := "doctor.kvm.unsupported"
+		switch rep.KVM {
+		case host.KVMReady:
+			kvmKey = "doctor.kvm.ok"
+		case host.KVMMissing:
+			kvmKey = "doctor.kvm.missing"
+		case host.KVMPermission:
+			kvmKey = "doctor.kvm.permission"
+		case host.KVMNoVirt:
+			kvmKey = "doctor.kvm.no_virt"
+		case host.KVMProbing:
+			kvmKey = "doctor.kvm.probing"
+		}
+		fmt.Printf("%-36s: %s\n", i18n.T(loc, "doctor.kvm"), i18n.T(loc, kvmKey))
+	}
+
 	printDoctorVulkan(loc, rep)
-	if active == nil && rep.Capabilities.WindowsRuntime {
+	needsRuntime := rep.Capabilities.PortableRuntime || rep.Capabilities.WindowsRuntime
+	if active == nil && needsRuntime {
 		fmt.Printf("%-36s: %s\n", i18n.T(loc, "doctor.runtime"), i18n.T(loc, "doctor.runtime.none"))
-	} else if active != nil && rep.Capabilities.WindowsRuntime {
+	} else if active != nil && needsRuntime {
 		fmt.Printf("%-36s: %s\n", i18n.T(loc, "doctor.runtime"), i18n.T(loc, "doctor.runtime.active", active.Commit, active.Dir))
 	}
 	if len(rep.DeepBackingChains) > 0 {

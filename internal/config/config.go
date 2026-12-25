@@ -118,7 +118,8 @@ func DefaultConfigPath() string {
 }
 
 // LocationPath is the file that records the selected data folder for the next
-// launch. It lives alongside its migration lock in %APPDATA%\reims-go on Windows.
+// launch. It lives in the user config directory under reims-go: %APPDATA%\reims-go
+// on Windows, and $XDG_CONFIG_HOME/reims-go or ~/.config/reims-go on Unix.
 // REIMS_GO_LOCATION_FILE overrides it (testing the first-launch screen without
 // touching the real pointer).
 func LocationPath() string {

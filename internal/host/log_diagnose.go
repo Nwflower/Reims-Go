@@ -60,6 +60,8 @@ func AnalyzeDiagnostics(rep Report, qemuLog, serialLog string, appLogs []string)
 		}
 	} else if (rep.OS == "" || rep.Capabilities.Provider == ProviderWHPX) && rep.WHPX != "" && rep.WHPX != WHPXReady && rep.WHPX != WHPXUnsupported {
 		findings = append(findings, DiagnosticFinding{Code: "whpx_unavailable", Severity: "error", Detail: string(rep.WHPX)})
+	} else if rep.Capabilities.Provider == ProviderKVM && rep.KVM != "" && rep.KVM != KVMReady && rep.KVM != KVMUnsupported && rep.KVM != KVMProbing {
+		findings = append(findings, DiagnosticFinding{Code: "kvm_unavailable", Severity: "error", Detail: string(rep.KVM)})
 	}
 	if rep.TotalRAMGB > 0 && rep.AvailRAMGB > 0 && rep.AvailRAMGB < 6 {
 		findings = append(findings, DiagnosticFinding{Code: "low_memory", Severity: "warn"})

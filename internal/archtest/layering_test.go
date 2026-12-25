@@ -53,6 +53,7 @@ func packageTier(dir string) int {
 		isSubtree(dir, "internal/netproxy") ||
 		isSubtree(dir, "internal/networkmsg") ||
 		isSubtree(dir, "internal/packetbridge") ||
+		isSubtree(dir, "internal/privsock") ||
 		isSubtree(dir, "internal/qmp") ||
 		isSubtree(dir, "internal/secretstore") ||
 		isSubtree(dir, "internal/selfupdate") ||

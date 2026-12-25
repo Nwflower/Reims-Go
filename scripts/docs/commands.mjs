@@ -19,6 +19,7 @@ const COMMAND_SPECS = [
   { command: 'node scripts/docs/adr-index.mjs [write|check]', script: 'scripts/docs/adr-index.mjs', summary: '从 `docs/adr/D*.md` 与 `retired.txt` 生成或校验 ADR 索引' },
   { command: 'node scripts/docs/commands.mjs [write|check]', script: 'scripts/docs/commands.mjs', summary: '生成或校验 `docs/COMMANDS.md` 受维护命令表' },
   { command: 'node scripts/changelog.mjs check|preview|prepare', script: 'scripts/changelog.mjs', summary: '校验 `.github/changes/` 变更片段与 `CHANGELOG.md` 或准备发版归档' },
+  { command: 'node scripts/build-linux.mjs', script: 'scripts/build-linux.mjs', summary: '构建并校验 Linux x86_64 原生客户端' },
   { command: 'node scripts/build-macos.mjs [--runtime <path>]', script: 'scripts/build-macos.mjs', summary: '构建并校验 Apple Silicon 原生 macOS 客户端' },
   { command: 'node scripts/build-linux-sidecars.mjs', script: 'scripts/build-linux-sidecars.mjs', summary: '构建 Windows x64 WSL/Linux/Android L3 Sidecar 插件到 `.debug/runs/linux-sidecars`' },
   { command: 'node scripts/check-nivfold.mjs <helper>', script: 'scripts/check-nivfold.mjs', summary: '校验 Apple Virtualization 运行时 helper 协议探针输出' },
@@ -29,6 +30,7 @@ const COMMAND_SPECS = [
 
 // Pure library helpers and test files under scripts/ or scripts/debug/ that are not standalone CLI entrypoints.
 const EXEMPT_SCRIPTS = new Set([
+  'scripts/client-build-env.mjs',
   'scripts/nivfold-probe.mjs',
   'scripts/debug/paths.mjs',
   'scripts/debug/temporary-files.mjs',

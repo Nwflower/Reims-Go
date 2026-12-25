@@ -2,7 +2,7 @@
   "version": 1,
   "minTokens": 70,
   "minLines": 5,
-  "totalClones": 116,
+  "totalClones": 115,
   "clones": {
     "android/androiddriver/driver.go::linux/vmmdriver/config.go#426ff99fd83f": 1,
     "android/androiddriver/driver.go::linux/vmmdriver/config.go#9dbfe482075c": 1,
@@ -55,7 +55,6 @@
     "driver/router.go::driver/router.go#4cb7f5854fd7": 1,
     "driver/storage.go::drivertest/drivertest.go#f1009a3cfcb9": 1,
     "driver/storage.go::macos/reims/disk_import.go#a3488e548774": 1,
-    "fetch/checksum.go::macos/opencore/smbios.go#36efc5b6fe01": 1,
     "guesttools/clipboard_applied.go::guesttools/clipboard_file_receipt.go#4616d49c2da5": 1,
     "guesttools/drop.go::guesttools/drop.go#540cbe4ee9e3": 1,
     "guesttools/drop.go::guesttools/drop.go#c81b44bd20ca": 1,

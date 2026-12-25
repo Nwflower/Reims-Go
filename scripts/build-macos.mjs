@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { cachePath, REPO_ROOT, resolveStorageRoot, runsPath } from './debug/paths.mjs'
+import { createClientBuildEnv } from './client-build-env.mjs'
 import { createTemporaryFiles } from './debug/temporary-files.mjs'
 import { checkNivfoldProbe } from './nivfold-probe.mjs'
 
@@ -29,14 +30,7 @@ for (let i = 0; i < input.length; i += 1) {
   }
 }
 const directory = temps.create('build-macos', process.pid)
-const env = {
-  ...process.env, TMPDIR: directory, GOTMPDIR: directory, GOCACHE: goCache,
-  CGO_ENABLED: '1', GOOS: 'darwin', GOARCH: 'arm64',
-  REIMS_GO_DATA_ROOT: path.join(directory, 'data'), REIMS_GO_LOCATION_FILE: path.join(directory, 'location.json'),
-  REIMS_GO_FIRST_RUN: '', REIMS_CTL_CONFIG_DIR: path.join(directory, 'ctl-config'),
-  REIMS_CTL_DATA_DIR: path.join(directory, 'ctl-data'),
-}
-const read = (command, args) => execFileSync(command, args, { cwd: REPO_ROOT, env, encoding: 'utf8', timeout: 30000 }).trim()
+const { env, read, run } = createClientBuildEnv({ directory, goCache, goos: 'darwin', goarch: 'arm64' })
 
 function verifyClient(client) {
   const arch = read('lipo', ['-archs', client])
@@ -47,7 +41,6 @@ function verifyClient(client) {
   if (!version || actual !== `reims-go ${version}`) throw new Error(`Unexpected version: ${actual}, expected ${version}`)
   console.log(`Verified ${actual} (${arch})`)
 }
-const run = (command, args) => execFileSync(command, args, { cwd: REPO_ROOT, env, stdio: 'inherit' })
 
 function stageRuntime(source) {
   const staged = path.join(directory, 'nivfold')

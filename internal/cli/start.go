@@ -544,3 +544,8 @@ func waitStartResult(ctx context.Context, path string, timeout time.Duration) (S
 	}
 }
 
+func canHandoffDataRoot(root string) bool {
+	cfg, err := config.Load("")
+	return err == nil && dataroot.SamePath(root, cfg.DataRoot)
+}
+

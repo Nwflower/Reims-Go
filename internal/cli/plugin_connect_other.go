@@ -2,8 +2,12 @@
 
 package cli
 
-import "errors"
+import (
+	"context"
+	"errors"
+	"net"
+)
 
-func pluginConnect([]string, string) error {
-	return errors.New("plugin connect is available on desktop builds with local control")
+func dialPluginControl(context.Context, string) (net.Conn, error) {
+	return nil, errors.New("plugin connect is available on desktop builds with local control")
 }

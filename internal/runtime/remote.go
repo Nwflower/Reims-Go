@@ -196,25 +196,39 @@ func (s Source) listRemote(ctx context.Context, includeAlpha bool) ([]Remote, er
 			rem.Channel = ChannelAlpha
 		}
 		for _, a := range r.Assets {
-			switch {
-			case a.Name == HostRuntimeArchiveName(commit):
+			if applyRuntimeAsset(&rem, commit, a.Name, a.URL, a.Size) {
 				sawHostArchive = true
-				rem.ArchiveName, rem.ArchiveURL, rem.ArchiveSize = a.Name, a.URL, a.Size
-			case a.Name == sumsAsset:
-				rem.SumsURL = a.URL
-			case strings.HasPrefix(a.Name, "reims-runtime-src-"):
-				rem.SourceName, rem.SourceURL = a.Name, a.URL
 			}
 		}
-		// A release without its sums or sources is incomplete: never offer it.
-		if rem.ArchiveURL == "" || rem.SumsURL == "" || rem.SourceURL == "" {
-			continue
+		if includeRemote(rem, includeAlpha) {
+			out = append(out, rem)
 		}
-		if rem.Channel == ChannelAlpha && !includeAlpha {
-			continue
-		}
-		out = append(out, rem)
 	}
+	return finalizeRemoteList(out, sawHostArchive)
+}
+
+func applyRuntimeAsset(rem *Remote, commit, name, url string, size int64) bool {
+	switch {
+	case name == HostRuntimeArchiveName(commit):
+		rem.ArchiveName, rem.ArchiveURL, rem.ArchiveSize = name, url, size
+		return true
+	case name == sumsAsset:
+		rem.SumsURL = url
+	case strings.HasPrefix(name, "reims-runtime-src-"):
+		rem.SourceName, rem.SourceURL = name, url
+	}
+	return false
+}
+
+func includeRemote(rem Remote, includeAlpha bool) bool {
+	// A release without its sums or sources is incomplete: never offer it.
+	if rem.ArchiveURL == "" || rem.SumsURL == "" || rem.SourceURL == "" {
+		return false
+	}
+	return includeAlpha || rem.Channel != ChannelAlpha
+}
+
+func finalizeRemoteList(out []Remote, sawHostArchive bool) ([]Remote, error) {
 	if err := unpublishedLinuxRuntime(sawHostArchive); err != nil {
 		return nil, err
 	}
@@ -307,31 +321,15 @@ func (s Source) listRemoteWeb(ctx context.Context, includeAlpha bool) ([]Remote,
 		}
 		for _, m := range reExpandedAssetHref.FindAllStringSubmatch(expHTML, -1) {
 			href := m[1]
-			name := path.Base(href)
-			dl := web + href
-			switch {
-			case name == HostRuntimeArchiveName(commit):
+			if applyRuntimeAsset(&rem, commit, path.Base(href), web+href, 0) {
 				sawHostArchive = true
-				rem.ArchiveName, rem.ArchiveURL = name, dl
-			case name == sumsAsset:
-				rem.SumsURL = dl
-			case strings.HasPrefix(name, "reims-runtime-src-"):
-				rem.SourceName, rem.SourceURL = name, dl
 			}
 		}
-		if rem.ArchiveURL == "" || rem.SumsURL == "" || rem.SourceURL == "" {
-			continue
+		if includeRemote(rem, includeAlpha) {
+			out = append(out, rem)
 		}
-		if rem.Channel == ChannelAlpha && !includeAlpha {
-			continue
-		}
-		out = append(out, rem)
 	}
-	if err := unpublishedLinuxRuntime(sawHostArchive); err != nil {
-		return nil, err
-	}
-	sortRemotesNewestFirst(out)
-	return out, nil
+	return finalizeRemoteList(out, sawHostArchive)
 }
 
 func (s Source) fetchText(ctx context.Context, rawURL, accept string) (string, error) {

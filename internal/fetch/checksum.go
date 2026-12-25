@@ -15,16 +15,9 @@ import (
 
 // IsHexLen reports whether s is a wantLen-character hexadecimal string.
 func IsHexLen(s string, wantLen int) bool {
-	if len(s) != wantLen {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
-			return false
-		}
-	}
-	return true
+	return len(s) == wantLen && strings.IndexFunc(s, func(r rune) bool {
+		return !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F'))
+	}) < 0
 }
 
 // IsSHA256Hex reports whether s is a 64-character hexadecimal SHA-256 string.

@@ -14,6 +14,7 @@
 | `node scripts/docs/adr-index.mjs [write|check]` | 从 `docs/adr/D*.md` 与 `retired.txt` 生成或校验 ADR 索引 |
 | `node scripts/docs/commands.mjs [write|check]` | 生成或校验 `docs/COMMANDS.md` 受维护命令表 |
 | `node scripts/changelog.mjs check|preview|prepare` | 校验 `.github/changes/` 变更片段与 `CHANGELOG.md` 或准备发版归档 |
+| `node scripts/build-linux.mjs` | 构建并校验 Linux x86_64 原生客户端 |
 | `node scripts/build-macos.mjs [--runtime <path>]` | 构建并校验 Apple Silicon 原生 macOS 客户端 |
 | `node scripts/build-linux-sidecars.mjs` | 构建 Windows x64 WSL/Linux/Android L3 Sidecar 插件到 `.debug/runs/linux-sidecars` |
 | `node scripts/check-nivfold.mjs <helper>` | 校验 Apple Virtualization 运行时 helper 协议探针输出 |

@@ -8,10 +8,28 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/control"
 )
+
+func pluginConnect(args []string, dataRoot string) error {
+	if len(args) != 2 || strings.TrimSpace(args[0]) == "" || strings.TrimSpace(args[1]) == "" {
+		return errors.New("usage: reims-go plugin connect <plugin-id> <channel>")
+	}
+	pluginID, channel := strings.TrimSpace(args[0]), strings.TrimSpace(args[1])
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	conn, err := dialPluginControl(ctx, dataRoot)
+	if err != nil {
+		return err
+	}
+	return runPluginConnect(ctx, conn, os.Stdin, os.Stdout, os.Stderr, pluginID, channel)
+}
 
 func runPluginConnect(ctx context.Context, conn net.Conn, input io.Reader, output, errorOutput io.Writer, pluginID, channel string) error {
 	finished := make(chan struct{})

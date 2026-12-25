@@ -1,0 +1,7 @@
+{
+  "group": "improvements",
+  "order": 30,
+  "authors": ["Nwflower"],
+  "zh": "精简发布可执行文件体积，对内嵌前端静态资源与语言目录采用透明 gzip 压缩，隔离非当前平台驱动代码，清理未接通的 RapidOCR 备选后端（自动装机统一使用系统内置 Windows OCR，旧的 ocr_backend 设置项自动平滑回退至 Windows OCR），并将 host.preflight 钩子接入 reims-go doctor 诊断输出。",
+  "en": "Reduce release executable size by transparently gzip-compressing embedded frontend assets and built-in locale catalogs, build-tag isolating Darwin-only Apple Virtualization code on Windows, removing the unreachable RapidOCR fallback backend (auto-install uses built-in Windows OCR and existing ocr_backend settings fall back cleanly), and wiring host.preflight hooks into reims-go doctor."
+}

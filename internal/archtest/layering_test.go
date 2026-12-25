@@ -34,10 +34,37 @@ func packageTier(dir string) int {
 		isSubtree(dir, "internal/lifecycle") ||
 		isSubtree(dir, "internal/datamigrate") ||
 		isSubtree(dir, "internal/dataroot") ||
+		isSubtree(dir, "internal/linux") ||
+		isSubtree(dir, "internal/android") ||
 		isMacOSDir(dir):
 		return 2
-	default:
+	case isSubtree(dir, "internal/atomicfile") ||
+		isSubtree(dir, "internal/config") ||
+		isSubtree(dir, "internal/console") ||
+		isSubtree(dir, "internal/control") ||
+		isSubtree(dir, "internal/distro") ||
+		isSubtree(dir, "internal/downloader") ||
+		isSubtree(dir, "internal/envutil") ||
+		isSubtree(dir, "internal/executil") ||
+		isSubtree(dir, "internal/fetch") ||
+		isSubtree(dir, "internal/filelock") ||
+		isSubtree(dir, "internal/host") ||
+		isSubtree(dir, "internal/i18n") ||
+		isSubtree(dir, "internal/netproxy") ||
+		isSubtree(dir, "internal/networkmsg") ||
+		isSubtree(dir, "internal/packetbridge") ||
+		isSubtree(dir, "internal/qmp") ||
+		isSubtree(dir, "internal/secretstore") ||
+		isSubtree(dir, "internal/selfupdate") ||
+		isSubtree(dir, "internal/syncutil") ||
+		isSubtree(dir, "internal/thumb") ||
+		isSubtree(dir, "internal/tray") ||
+		isSubtree(dir, "internal/version") ||
+		isSubtree(dir, "internal/vmstart") ||
+		isSubtree(dir, "locales"):
 		return 1
+	default:
+		return -1
 	}
 }
 
@@ -71,25 +98,38 @@ func TestPackageLayeringDAG(t *testing.T) {
 			continue
 		}
 		fromTier := packageTier(fromDir)
+		if fromTier < 0 {
+			t.Errorf("%s belongs to unregistered package %s; assign an explicit architectural tier in packageTier", s.rel, fromDir)
+			continue
+		}
 		for _, toDir := range moduleImportPaths(s) {
 			// Production code may never import internal/testutil.
 			if isSubtree(toDir, "internal/testutil") {
 				t.Errorf("%s imports test-only package %s", s.rel, toDir)
 				continue
 			}
-			// CLI subtree must stay independent of the Wails desktop app subtree.
+			// CLI and desktop shell are peer entrypoints and must stay mutually
+			// independent; share launch/window contracts via lower tiers.
 			if isSubtree(fromDir, "internal/cli") && isSubtree(toDir, "internal/app") {
 				t.Errorf("%s imports %s; CLI must not depend on the Wails desktop shell", s.rel, toDir)
 				continue
 			}
+			if isSubtree(fromDir, "internal/app") && isSubtree(toDir, "internal/cli") {
+				t.Errorf("%s imports %s; Wails desktop shell must not depend on internal/cli", s.rel, toDir)
+				continue
+			}
 			toTier := packageTier(toDir)
-			if toTier > fromTier {
-				t.Errorf("%s (tier %d) imports higher-tier package %s (tier %d)", s.rel, fromTier, toDir, toTier)
+			if toTier < 0 {
+				t.Errorf("%s imports unregistered package %s; assign an explicit architectural tier in packageTier", s.rel, toDir)
 				continue
 			}
 			edge := fromDir + "->" + toDir
 			if _, listed := legacyCrossTierEdges[edge]; listed {
 				seenLegacy[edge] = true
+				continue
+			}
+			if toTier > fromTier {
+				t.Errorf("%s (tier %d) imports higher-tier package %s (tier %d)", s.rel, fromTier, toDir, toTier)
 				continue
 			}
 			// internal/runtime should stay independent of internal/plugin/*

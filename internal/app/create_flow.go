@@ -318,6 +318,9 @@ func (a *App) prepareCreateNetwork(ctx context.Context, c networkControlClient, 
 	if opts.NetworkMode != "bridge" {
 		return nil
 	}
+	if err := packetbridge.Available(); err != nil {
+		return err
+	}
 	if !a.npcapPluginEnabled() {
 		return networkmsg.Error("plugin_disabled", nil)
 	}

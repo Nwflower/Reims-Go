@@ -4,9 +4,10 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { loadTestModule } from './load-test-module.mjs'
+import { readStyleSources } from './read-style-sources.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
-const appCSSPath = path.resolve(__dirname, '../src/styles/app.css')
+const stylesDir = path.resolve(__dirname, '../src/styles')
 
 const { hasVisibleDialog, isDialogElementVisible } = await loadTestModule(`export * from './lib/dialogState'`)
 const { resolvePluginApprovalNotice } = await loadTestModule(`export { resolvePluginApprovalNotice } from './components/PluginParts'`)
@@ -118,7 +119,7 @@ test('L1 ui:script plugins receive accurate, style-compliant warning instead of 
 })
 
 test('dialog body children and plugin scan lists disable flex shrinking so tall modals scroll instead of clipping', () => {
-  const css = fs.readFileSync(appCSSPath, 'utf8')
+  const css = readStyleSources(stylesDir).combined
   assert.match(css, /\.dialog-body\s*>\s*\*\s*\{[^}]*flex-shrink\s*:\s*0/)
   assert.match(css, /\.plugin-scan-section\s*>\s*\.list\s*\{[^}]*flex-shrink\s*:\s*0/)
 })

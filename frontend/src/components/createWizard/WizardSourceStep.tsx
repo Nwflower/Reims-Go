@@ -1,9 +1,9 @@
 import React, { Suspense, lazy } from 'react'
 import { I18nKey, locText, parseAppError, t } from '../../i18n'
 import { STAMBHA_DRIVER_ID } from '../../lib/endpoints'
-import { hasRestoreImagePicker } from '../../lib/guestDrivers'
+import { filePickerPattern, hasGuestImagePicker } from '../../lib/guestDrivers'
 import { ActiveInstallerMatch, taskInstallerPhase } from '../../lib/tasks'
-import type { CreateOpts, DriverSummary, HostReport, Locale, Release, Task } from '../../types'
+import type { AndroidMediaReport, CreateOpts, Distribution, DriverSummary, HostReport, Locale, OfficialAndroidPortal, Release, Task } from '../../types'
 import { Button } from '../../ui/controls'
 import { PopupSelect, Segmented, SetGroup, SetRow } from '../../ui/settings'
 import { api } from '../../wails'
@@ -32,6 +32,12 @@ interface Props {
   armImageTask?: Task
   armMode?: 'ipsw' | 'manual'
   hiddenFields: string[]
+  distributions?: Distribution[]
+  distroBootModes?: string[]
+  distroTask?: Task
+  androidPortals?: OfficialAndroidPortal[]
+  androidMediaReport?: AndroidMediaReport | null
+  driverReadinessWarn?: string
   onArmMode: (mode: 'ipsw' | 'manual') => void
   isCached: (v: string) => boolean
   activeRelease: (v: string) => ActiveInstallerMatch | null
@@ -65,6 +71,12 @@ export const WizardSourceStep: React.FC<Props> = ({
   armImageTask,
   armMode,
   hiddenFields,
+  distributions = [],
+  distroBootModes = [],
+  distroTask,
+  androidPortals = [],
+  androidMediaReport = null,
+  driverReadinessWarn = '',
   onArmMode,
   isCached,
   activeRelease,
@@ -105,6 +117,9 @@ export const WizardSourceStep: React.FC<Props> = ({
         <div className="notice notice-error" role="alert">{tr('wizardNoDriver')}</div>
       ) : !legacyDriver ? (
         <div className="stack-3">
+          {driverReadinessWarn && (
+            <div className="notice notice-warn" role="status">{driverReadinessWarn}</div>
+          )}
           {restoreField && (
             <RestoreImageSource
               key={activeDriver.id}
@@ -140,6 +155,56 @@ export const WizardSourceStep: React.FC<Props> = ({
                   { value: 'manual', label: tr('armInstallModeManual'), disabled: driverCreating },
                 ]} />}
               />
+            )}
+            {distributions.length > 0 && activeDriver.create_schema?.properties?.distro && (
+              <>
+                <SetRow
+                  title={locText(activeDriver.create_schema.properties.distro.title, locale, 'Distribution')}
+                  disabled={driverCreating}
+                  control={
+                    <PopupSelect
+                      label={locText(activeDriver.create_schema.properties.distro.title, locale, 'Distribution')}
+                      value={String(driverOpts.distro ?? distributions[0].id)}
+                      options={distributions.map((dist) => ({
+                        value: dist.id,
+                        label: dist.name,
+                        detail: dist.supported_boot_modes.join(' · '),
+                      }))}
+                      onChange={(distro) => onDriverOpts({ ...driverOpts, distro })}
+                    />
+                  }
+                />
+                <SetRow
+                  title={locale.startsWith('zh') ? '官方镜像' : 'Official Image'}
+                  desc={distroTask?.status === 'running'
+                    ? (distroTask.step || (locale.startsWith('zh') ? '正在下载并校验官方镜像…' : 'Downloading and verifying official image…'))
+                    : distroTask?.status === 'done'
+                      ? (locale.startsWith('zh') ? '官方镜像已下载并校验完成' : 'Official image downloaded and verified')
+                      : distroTask?.status === 'failed'
+                        ? <span className="warn-text">{distroTask.error}</span>
+                        : (locale.startsWith('zh') ? '直接从发行版官方源下载并校验 SHA 摘要，完成后自动填入路径' : 'Download and checksum-verify directly from official upstream mirrors')}
+                  control={distroTask?.status === 'running' ? (
+                    <Button variant="ghost" onClick={() => void onCancelTask(distroTask.id)}>
+                      {tr('cancel')}
+                    </Button>
+                  ) : (
+                    <Button
+                      disabled={driverCreating}
+                      onClick={() => {
+                        onErr('')
+                        const distroID = String(driverOpts.distro ?? distributions[0]?.id ?? '').trim()
+                        if (!distroID) return
+                        void api.DownloadDistributionAssets({
+                          distro_id: distroID,
+                          boot_modes: distroBootModes,
+                        }).catch((e) => onErr(parseAppError(e).summary))
+                      }}
+                    >
+                      {locale.startsWith('zh') ? '下载官方镜像' : 'Download Official'}
+                    </Button>
+                  )}
+                />
+              </>
             )}
           </SetGroup>
           {driverID === STAMBHA_DRIVER_ID && armMode !== 'manual' && (
@@ -184,7 +249,10 @@ export const WizardSourceStep: React.FC<Props> = ({
                 schema={activeDriver.create_schema}
                 values={driverOpts}
                 disabled={driverCreating}
-                hideFields={restoreField ? [restoreField] : hiddenFields}
+                hideFields={[
+                  ...(restoreField ? [restoreField] : hiddenFields),
+                  ...(distributions.length > 0 && activeDriver.create_schema?.properties?.distro ? ['distro'] : []),
+                ]}
                 onChange={onDriverOpts}
                 pathFields={driverID === STAMBHA_DRIVER_ID ? {
                   restore_ipsw: '*.ipsw',
@@ -192,12 +260,40 @@ export const WizardSourceStep: React.FC<Props> = ({
                   raw_disk: '*.qcow2;*.raw;*.img',
                   usb_image: '*.raw;*.img;*.bin',
                 } : undefined}
-                filePicker={activeDriver.builtin ? {
-                  supports: (prop) => hasRestoreImagePicker(activeDriver, prop),
-                  pick: (label) => api.PickFile(label, '*.ipsw'),
+                filePicker={(activeDriver.builtin || activeDriver.file_picker_allowed) ? {
+                  supports: (prop) => hasGuestImagePicker(activeDriver, prop),
+                  pick: (label, prop) => api.PickFile(label, filePickerPattern(activeDriver, prop) ?? '*.ipsw'),
                 } : undefined}
               />
             </Suspense>
+          )}
+          {androidMediaReport && (
+            <div className={androidMediaReport.supported ? 'notice' : 'notice notice-warn'} role="status">
+              <div><strong>{androidMediaReport.format}</strong> · {androidMediaReport.summary}</div>
+              {androidMediaReport.security_patch_level && (
+                <div className="mono">Security Patch: {androidMediaReport.security_patch_level}</div>
+              )}
+              {(androidMediaReport.partitions?.length ?? 0) > 0 && (
+                <div className="mono">
+                  {androidMediaReport.partitions!.slice(0, 8).map((p) => p.name).join(', ')}
+                  {androidMediaReport.partitions!.length > 8 ? ` (+${androidMediaReport.partitions!.length - 8})` : ''}
+                </div>
+              )}
+              {androidMediaReport.warnings?.map((w, idx) => (
+                <div key={idx} className="warn-text">{w}</div>
+              ))}
+            </div>
+          )}
+          {androidPortals.length > 0 && (
+            <SetGroup title={locale.startsWith('zh') ? '官方原件获取入口（仅官方发布方）' : 'Official Upstream Sources'}>
+              {androidPortals.map((portal) => (
+                <SetRow
+                  key={portal.id}
+                  title={`${portal.name} (${portal.arch})`}
+                  desc={`${portal.official_url} · ${portal.notes}`}
+                />
+              ))}
+            </SetGroup>
           )}
         </div>
       ) : (

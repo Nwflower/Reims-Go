@@ -92,8 +92,8 @@ func TestInstallFromArchiveTarZstPureGo(t *testing.T) {
 		Commit:        "3731afd",
 		BuiltAt:       "2026-11-29T00:00:00Z",
 		SHA256: map[string]string{
-			"bin/reims-ctl.exe":               sha256Hex(ctlBody),
-			"qemu/bin/qemu-system-x86_64.exe": sha256Hex(qemuBody),
+			testControlRel(): sha256Hex(ctlBody),
+			testQemuRel():    sha256Hex(qemuBody),
 		},
 	}
 	manifestBytes, err := json.Marshal(m)
@@ -101,13 +101,18 @@ func TestInstallFromArchiveTarZstPureGo(t *testing.T) {
 		t.Fatalf("marshal manifest: %v", err)
 	}
 
-	archivePath := filepath.Join(t.TempDir(), "reims-runtime-win-x64-3731afd.tar.zst")
+	archiveName := HostRuntimeArchiveName("3731afd")
+	if archiveName == "" {
+		archiveName = "reims-runtime-win-x64-3731afd.tar.zst"
+	}
+	bundle := strings.TrimSuffix(archiveName, ".tar.zst")
+	archivePath := filepath.Join(t.TempDir(), archiveName)
 	writeTestTarZst(t, archivePath, []tarEntry{
 		{name: "./", typeflag: tar.TypeDir},
-		{name: "reims-runtime-win-x64-3731afd/", typeflag: tar.TypeDir},
-		{name: "reims-runtime-win-x64-3731afd/manifest.json", body: string(manifestBytes), mode: 0o444},
-		{name: "reims-runtime-win-x64-3731afd/bin/reims-ctl.exe", body: ctlBody, mode: 0o755},
-		{name: "reims-runtime-win-x64-3731afd/qemu/bin/qemu-system-x86_64.exe", body: qemuBody, mode: 0o755},
+		{name: bundle + "/", typeflag: tar.TypeDir},
+		{name: bundle + "/manifest.json", body: string(manifestBytes), mode: 0o444},
+		{name: bundle + "/" + testControlRel(), body: ctlBody, mode: 0o755},
+		{name: bundle + "/" + testQemuRel(), body: qemuBody, mode: 0o755},
 	})
 
 	// Isolate PATH so the test proves no external tar or zstd binary is invoked.
@@ -120,14 +125,14 @@ func TestInstallFromArchiveTarZstPureGo(t *testing.T) {
 	if inst.Commit != "3731afd" {
 		t.Fatalf("Commit = %q, want 3731afd", inst.Commit)
 	}
-	gotCtl, err := os.ReadFile(filepath.Join(inst.Dir, "bin", "reims-ctl.exe"))
+	gotCtl, err := os.ReadFile(filepath.Join(inst.Dir, "bin", testControlName()))
 	if err != nil {
-		t.Fatalf("read extracted reims-ctl.exe: %v", err)
+		t.Fatalf("read extracted %s: %v", testControlName(), err)
 	}
 	if string(gotCtl) != ctlBody {
-		t.Fatalf("extracted reims-ctl.exe = %q, want %q", string(gotCtl), ctlBody)
+		t.Fatalf("extracted %s = %q, want %q", testControlName(), string(gotCtl), ctlBody)
 	}
-	gotQemu, err := os.ReadFile(filepath.Join(inst.Dir, "qemu", "bin", "qemu-system-x86_64.exe"))
+	gotQemu, err := os.ReadFile(filepath.Join(inst.Dir, "qemu", "bin", testQemuName()))
 	if err != nil {
 		t.Fatalf("read extracted qemu: %v", err)
 	}
@@ -247,7 +252,7 @@ func TestInstallFromArchiveRejectsSymlinkEscapingWrappedBundleDir(t *testing.T) 
 		Commit:        "badlink1",
 		BuiltAt:       "2026-12-01T00:00:00Z",
 		SHA256: map[string]string{
-			"bin/reims-ctl.exe": sha256Hex(ctlBody),
+			testControlRel(): sha256Hex(ctlBody),
 		},
 	}
 	manifestBytes, err := json.Marshal(m)
@@ -263,7 +268,7 @@ func TestInstallFromArchiveRejectsSymlinkEscapingWrappedBundleDir(t *testing.T) 
 		{name: "sibling.txt", body: "outside-bundle"},
 		{name: "wrapper/", typeflag: tar.TypeDir},
 		{name: "wrapper/manifest.json", body: string(manifestBytes), mode: 0o444},
-		{name: "wrapper/bin/reims-ctl.exe", body: ctlBody, mode: 0o755},
+		{name: "wrapper/" + testControlRel(), body: ctlBody, mode: 0o755},
 		{name: "wrapper/bin/escape", typeflag: tar.TypeSymlink, linkname: "../../sibling.txt"},
 	})
 

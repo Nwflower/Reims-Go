@@ -73,22 +73,6 @@ func NewTransportServer(clip Clipboard) *Server {
 	return s
 }
 
-// RegisterRoute dynamically mounts an HTTP handler on the Guest Tools bridge
-// and returns an unregister function for Scope.OnDispose (§5.4).
-func (s *Server) RegisterRoute(routePath string, handler http.HandlerFunc) func() {
-	s.mu.Lock()
-	if s.dynamicRoutes == nil {
-		s.dynamicRoutes = make(map[string]http.HandlerFunc)
-	}
-	s.dynamicRoutes[routePath] = handler
-	s.mu.Unlock()
-	return func() {
-		s.mu.Lock()
-		delete(s.dynamicRoutes, routePath)
-		s.mu.Unlock()
-	}
-}
-
 // HasRoute reports whether routePath is currently registered on the bridge.
 func (s *Server) HasRoute(routePath string) bool {
 	s.mu.RLock()
@@ -256,7 +240,7 @@ func writeFeatureDisabled(w http.ResponseWriter, feature string) {
 }
 
 // localSecurityMiddleware blocks sandboxed iframes and cross-origin web pages
-// from calling the local Guest Tools HTTP API (docs/plugin-architecture.md §7.3).
+// from calling the local Guest Tools HTTP API.
 func localSecurityMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Dest")), "iframe") {

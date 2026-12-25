@@ -28,6 +28,7 @@ Thumbs.db
 *.log
 .vscode/
 .idea/
+.claude/
 
 # Local debugging scratch, work orders, run logs, caches, scratch worktrees
 .debug/

@@ -1,14 +1,14 @@
-import { CircuitBoard, Cpu, Download, ExternalLink, LoaderCircle, PackagePlus, Pause, RefreshCw } from 'lucide-react'
+import { CircuitBoard, Cpu, Download, ExternalLink, PackagePlus, Pause, RefreshCw } from 'lucide-react'
 import React, { useEffect, useState } from 'react'
 import '../i18n/domains/wizard.gen'
 import { I18nKey, t } from '../i18n'
 import { describeRuntimeStatus, runtimePackages } from '../lib/runtimeStatus'
 import { hasStambhaRuntime, STAMBHA_RUNTIME_KIND } from '../lib/endpoints'
-import { taskDetail } from '../lib/tasks'
 import { InstalledRuntime, Locale, RemoteRuntime, Task } from '../types'
 import { Button, IconButton } from '../ui/controls'
 import { Segmented, Switch } from '../ui/settings'
 import { api } from '../wails'
+import { TaskProgressInline } from './TaskProgressInline'
 
 interface Props {
   locale: Locale
@@ -145,17 +145,7 @@ export const RuntimeOnline: React.FC<Props> = ({ locale, channel, installed, tas
 
   let sub: React.ReactNode
   if (running && task) {
-    sub = (
-      <div className="row-sub task-inline">
-        <LoaderCircle size={14} className="spin" aria-hidden="true" />
-        {task.percent >= 0 && (
-          <span className="progress rg-p-progress" aria-hidden="true">
-            <span className="progress-fill" style={{ transform: `scaleX(${Math.max(0, Math.min(1, task.percent / 100))})` }} />
-          </span>
-        )}
-        <span>{task.percent >= 0 ? `${Math.floor(task.percent)}%` : ''} {taskDetail(task)}</span>
-      </div>
-    )
+    sub = <TaskProgressInline task={task} />
   } else if (switchRecommended && active && latest) {
     sub = (
       <div className="row-sub">

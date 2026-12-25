@@ -392,7 +392,8 @@ func (a *App) sessionOverlayStatusLine(loc i18n.Locale, view AgentSessionView, s
 	}
 }
 
-func (a *App) sessionBannerText(loc i18n.Locale, view AgentSessionView) (title, statusLine string) {
+func (a *App) sessionBannerText(loc i18n.Locale, view AgentSessionView) string {
+	var title string
 	if view.Label != "" {
 		title = view.Label
 	} else {
@@ -407,29 +408,7 @@ func (a *App) sessionBannerText(loc i18n.Locale, view AgentSessionView) (title, 
 			title = i18n.M(loc, "agent.session.phase_banner_timer", i18n.Vars{"phase": phaseLabel, "minutes": mins})
 		}
 	}
-	switch {
-	case view.TakeoverManualWait:
-		statusLine = i18n.T(loc, "agent.session.takeover_manual")
-	case view.TakeoverPaused && view.TakeoverRemainSec > 0:
-		statusLine = i18n.M(loc, "agent.session.takeover_countdown", i18n.Vars{"seconds": view.TakeoverRemainSec})
-	case view.PausedForUser && view.Message != "":
-		statusLine = view.Message
-	case view.PausedForUser:
-		statusLine = i18n.T(loc, "agent.session.paused_manual")
-	case view.InputLocked && view.Message != "":
-		statusLine = i18n.T(loc, "agent.session.locked_prefix") + view.Message
-	case view.InputLocked && view.Stage != "":
-		statusLine = i18n.T(loc, "agent.session.locked_prefix") + view.Stage
-	case view.InputLocked:
-		statusLine = i18n.T(loc, "agent.session.locked_status")
-	case view.Message != "":
-		statusLine = view.Message
-	case view.Stage != "":
-		statusLine = view.Stage
-	default:
-		statusLine = view.PluginName
-	}
-	return title, statusLine
+	return title
 }
 
 func (a *App) ensureSessionOverlay() *sessionoverlay.Manager {
@@ -565,7 +544,7 @@ func (a *App) refreshAgentSessionVisualsWithPID(vmKey string, pidHint uint32) {
 
 	loc := a.computerUseLocale()
 	completed := strings.EqualFold(strings.TrimSpace(target.Status), "completed")
-	title, _ := a.sessionBannerText(loc, *target)
+	title := a.sessionBannerText(loc, *target)
 	if completed {
 		if strings.TrimSpace(target.PluginName) != "" {
 			title = strings.TrimSpace(target.PluginName)

@@ -108,7 +108,7 @@ func (d *ReimsMacOSDriver) startWithHost(ctx context.Context, req driver.StartRe
 		return driver.StartResult{}, err
 	}
 	prep.Client, prep.Runtime = c, active
-	if err := prep.CheckWHPX(rep); err != nil {
+	if err := prep.CheckVirtualization(rep); err != nil {
 		return driver.StartResult{}, err
 	}
 	if err := prep.CheckMemory(cur.Memory, rep); err != nil {
@@ -368,6 +368,10 @@ func (d *ReimsMacOSDriver) prepareGuestLang(ctx context.Context, cfg config.Conf
 }
 
 func (d *ReimsMacOSDriver) prepareWHPXFallback(cfg config.Config, active rt.Installed, cur reims.VMDetail, rep host.Report, in *plugin.StartIntent) {
+	if rep.Capabilities.Provider != "" && rep.Capabilities.Provider != host.ProviderWHPX {
+		in.ClearKeys = append(in.ClearKeys, keyKernelIrqchip)
+		return
+	}
 	needed := !rep.NeedsColdRebootWorkaround && rep.WHPXCaps.KernelIrqchipAvailable && !rep.WHPXCaps.NestedVirtProperty
 	if !optionEnabled(d.opts.WHPXFallbackEnabled) || !needed || active.Manifest.HasCapability("nested-virt-nonfatal") {
 		in.ClearKeys = append(in.ClearKeys, keyKernelIrqchip)

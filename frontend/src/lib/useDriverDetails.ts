@@ -11,7 +11,7 @@ export function useDriverDetails(vm: VMListItem | undefined, state: string, revi
   const name = vm?.name
   const id = vm?.driver_id
   const hosted = isHosted(vm?.capabilities)
-  useEffect(() => { setEditing(undefined) }, [id, name, state])
+  useEffect(() => { setEditing(undefined) }, [id, name])
   useEffect(() => {
     setLoaded((old) => old?.driver_id === id && old?.name === name ? old : null)
     if (!id || !name) return
@@ -35,9 +35,9 @@ export function useDriverDetails(vm: VMListItem | undefined, state: string, revi
   }, [id, hosted, revision])
 
   const vmInfo = vm ? liveVMInfo(vm, loaded) : null
-  const driverSettings = vmInfo && state === 'stopped' ? editableDriverSettings(vmInfo, driver) : undefined
+  const driverSettings = vmInfo ? editableDriverSettings(vmInfo, driver) : undefined
   const logMode = !vmInfo || !loaded || loaded.driver_id !== id || loaded.name !== name
     ? 'app' : vmInfo.driver_data?.serial_log === false ? 'driver' : 'serial'
-  const activeSettings = editing && editing.driverID === id && editing.name === name && state === 'stopped' ? editing : undefined
+  const activeSettings = editing && editing.driverID === id && editing.name === name ? editing : undefined
   return { vmInfo, driverSettings, activeSettings, setEditing, logMode } as const
 }

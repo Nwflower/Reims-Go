@@ -20,7 +20,7 @@ function runGit(args) {
 }
 
 function usage() {
-  console.error('usage: node scripts/debug/worktree.mjs add <path> <ref>\n       node scripts/debug/worktree.mjs remove <path> [--dry-run]')
+  console.error('usage: node scripts/debug/worktree.mjs add <path> <ref>\n       node scripts/debug/worktree.mjs remove <path> [--dry-run] [--force]')
   process.exit(2)
 }
 
@@ -82,6 +82,10 @@ function remove(args) {
   const [target, ...flags] = args
   if (target === undefined) usage()
   const dryRun = flags.includes('--dry-run')
+  const force = flags.includes('--force')
+  for (const flag of flags) {
+    if (flag !== '--dry-run' && flag !== '--force') usage()
+  }
   const worktree = resolveScratch(target)
 
   const listed = runGit(['worktree', 'list', '--porcelain'])
@@ -93,6 +97,15 @@ function remove(args) {
     process.exit(1)
   }
 
+  if (fs.existsSync(worktree) && !force) {
+    const dirty = execFileSync('git', ['-C', worktree, 'status', '--porcelain'], { encoding: 'utf8' }).trim()
+    if (dirty !== '') {
+      console.error(`worktree: ${path.relative(STORAGE, worktree)} has uncommitted changes; commit/stash them or pass --force`)
+      console.error(dirty)
+      process.exit(1)
+    }
+  }
+
   const links = collectLinks(worktree)
   for (const link of links) {
     console.log(`${dryRun ? 'would unlink' : 'unlink'} ${path.relative(STORAGE, link)} -> ${fs.readlinkSync(link)}`)
@@ -100,7 +113,10 @@ function remove(args) {
   }
   if (dryRun) process.exit(0)
 
-  runGit(['worktree', 'remove', '--force', worktree])
+  const removeArgs = ['worktree', 'remove']
+  if (force) removeArgs.push('--force')
+  removeArgs.push(worktree)
+  runGit(removeArgs)
   console.log(`worktree: removed ${path.relative(STORAGE, worktree)} (${links.length} link${links.length === 1 ? '' : 's'} unlinked first)`)
 }
 

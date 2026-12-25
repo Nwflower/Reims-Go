@@ -270,7 +270,7 @@ func (p *Prep) ResumeSnapshot(ctx context.Context, d reims.VMDetail, launchArgs 
 	if _, err := validate(); err != nil {
 		return err
 	}
-	if err := p.CheckWHPX(rep); err != nil {
+	if err := p.CheckVirtualization(rep); err != nil {
 		return err
 	}
 	if err := p.CheckMemory(d.Memory, rep); err != nil {

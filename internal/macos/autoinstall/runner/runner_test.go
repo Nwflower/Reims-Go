@@ -288,10 +288,6 @@ func (m *mockHost) Telemetry(_ context.Context, _ string) (pluginsdk.VMTelemetry
 	return m.telemetry, nil
 }
 
-func (m *mockHost) DownloadAndWait(_ context.Context, _ ocr.DownloadOptions) (string, error) {
-	return "", errors.New("unused")
-}
-
 type mockLocator struct {
 	host *mockHost
 }

@@ -338,15 +338,13 @@ export const Sidebar: React.FC<Props> = ({
                         </Ctx.Item>
                       )}
                       {(running || (stopped && features.runnerReady) || suspended || transitioning) && <Ctx.Separator className="menu-sep" />}
+                      <Ctx.Item className="menu-item rg-p-menu-item" disabled={suspended || transitioning} onSelect={() => onVMContextAction(key, 'settings')}>
+                        <HostIcon name="settings"><Settings size={14} /></HostIcon> {tr('settingsEllipsis')}
+                      </Ctx.Item>
                       {features.macos && (
-                        <>
-                          <Ctx.Item className="menu-item rg-p-menu-item" disabled={suspended || transitioning} onSelect={() => onVMContextAction(key, 'settings')}>
-                            <HostIcon name="settings"><Settings size={14} /></HostIcon> {tr('settingsEllipsis')}
-                          </Ctx.Item>
-                          <Ctx.Item className="menu-item rg-p-menu-item" onSelect={() => onVMContextAction(key, 'openSharedFolder')}>
-                            <HostIcon name="folder"><FolderOpen size={14} /></HostIcon> {tr('openSharedFolder')}
-                          </Ctx.Item>
-                        </>
+                        <Ctx.Item className="menu-item rg-p-menu-item" onSelect={() => onVMContextAction(key, 'openSharedFolder')}>
+                          <HostIcon name="folder"><FolderOpen size={14} /></HostIcon> {tr('openSharedFolder')}
+                        </Ctx.Item>
                       )}
                       {stopped && features.clone && (
                         <Ctx.Item className="menu-item rg-p-menu-item" disabled={vmBusy} onSelect={() => onVMContextAction(key, 'cloneVM')}>
@@ -358,7 +356,7 @@ export const Sidebar: React.FC<Props> = ({
                           <HostIcon name="folder"><FolderOpen size={14} /></HostIcon> {tr('openFolder')}
                         </Ctx.Item>
                       )}
-                      {(features.macos || (stopped && features.clone)) && <Ctx.Separator className="menu-sep" />}
+                      <Ctx.Separator className="menu-sep" />
                       <Ctx.Item className="menu-item rg-p-menu-item danger" disabled={vmBusy || running || suspended || transitioning} onSelect={() => onVMContextAction(key, 'delete')}>
                         <HostIcon name="delete"><Trash size={14} /></HostIcon> {tr('delete')}
                       </Ctx.Item>

@@ -4,7 +4,9 @@ package cli
 
 import "errors"
 
-// Off Windows `vm start` always runs in the command itself.
+// Off Windows `vm start` always runs in the command itself. Unix control
+// sockets let the CLI talk to a running desktop, but window handoff still
+// needs the platform single-instance protocol, which is Windows-only here.
 const windowHandoffWorks = false
 
 func findWindow() uintptr { return 0 }

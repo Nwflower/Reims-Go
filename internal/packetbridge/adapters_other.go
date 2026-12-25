@@ -4,7 +4,9 @@ package packetbridge
 
 import "context"
 
-func ListAdapters(context.Context) ([]Adapter, error) { return nil, Available() }
+// ListAdapters reports no packet uplinks on hosts without the Windows capture path.
+// NAT and disabled networking do not need an adapter list.
+func ListAdapters(context.Context) ([]Adapter, error) { return []Adapter{}, nil }
 
 func adapterIsWireless(int) (bool, error) { return false, Available() }
 

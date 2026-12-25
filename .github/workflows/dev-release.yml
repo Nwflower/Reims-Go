@@ -9,7 +9,7 @@ permissions:
 
 concurrency:
   group: dev-release-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   GOCACHE: ${{ github.workspace }}/.debug/cache/go-build
@@ -142,8 +142,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $ver = $env:DEV_VERSION
-          $dist = 'dist-release'
+          $dist = ".debug/runs/dev-release/$ver"
+          if (Test-Path -LiteralPath $dist) { Remove-Item -LiteralPath $dist -Recurse -Force }
           New-Item -ItemType Directory -Force -Path $dist | Out-Null
+          "DEV_DIST_DIR=$dist" | Out-File -FilePath $env:GITHUB_ENV -Append
           $verPkg = 'github.com/Nwflower/reims-go/internal/version'
           $guiOut = Join-Path $dist "reims-go-$ver-windows-amd64.exe"
           wails build -s -trimpath -ldflags "-s -w -X $verPkg.Version=$ver" -o "reims-go-$ver-windows-amd64.exe"
@@ -160,12 +162,12 @@ jobs:
 
       - name: Verify release artifacts
         shell: pwsh
-        run: ./scripts/check-release-artifact.ps1 -Executable "dist-release/reims-go-$env:DEV_VERSION-windows-amd64.exe" -Version $env:DEV_VERSION -Package
+        run: ./scripts/check-release-artifact.ps1 -Executable "$env:DEV_DIST_DIR/reims-go-$env:DEV_VERSION-windows-amd64.exe" -Version $env:DEV_VERSION -Package
 
       - name: WebView2 first-launch smoke for manual builds
         if: github.event_name == 'workflow_dispatch'
         timeout-minutes: 3
-        run: node scripts/test.mjs webview2 "dist-release/reims-go-$env:DEV_VERSION-windows-amd64.exe"
+        run: node scripts/test.mjs webview2 "$env:DEV_DIST_DIR/reims-go-$env:DEV_VERSION-windows-amd64.exe"
 
       - name: Update rolling dev GitHub Release
         env:
@@ -180,7 +182,7 @@ jobs:
             throw "Release notes file is missing or empty: $notesFile"
           }
           $title = "Reims-Go Dev ($ver)"
-          $files = @(Get-ChildItem -LiteralPath 'dist-release' -File | Select-Object -ExpandProperty FullName)
+          $files = @(Get-ChildItem -LiteralPath $env:DEV_DIST_DIR -File | Select-Object -ExpandProperty FullName)
           $keepNames = @($files | ForEach-Object { [IO.Path]::GetFileName($_) })
 
           # Point the fixed 'dev' tag to the commit being built.

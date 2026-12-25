@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/Nwflower/reims-go/internal/appwindow"
 )
 
 func TestParseWindowArgs(t *testing.T) {
@@ -75,7 +77,7 @@ func TestResumeWindowArgsRoundTrip(t *testing.T) {
 func TestStartResultRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	okPath := filepath.Join(dir, "cli-start-1.json")
-	if err := WriteStartResult(okPath, nil); err != nil {
+	if err := appwindow.WriteStartResult(okPath, nil); err != nil {
 		t.Fatal(err)
 	}
 	res, err := waitStartResult(context.Background(), okPath, time.Second)
@@ -89,7 +91,7 @@ func TestStartResultRoundTrip(t *testing.T) {
 	failPath := filepath.Join(dir, "cli-start-2.json")
 	go func() {
 		time.Sleep(300 * time.Millisecond)
-		_ = WriteStartResult(failPath, errors.New("not enough memory"))
+		_ = appwindow.WriteStartResult(failPath, errors.New("not enough memory"))
 	}()
 	res, err = waitStartResult(context.Background(), failPath, 5*time.Second)
 	if err != nil || res.OK || res.Error != "not enough memory" {

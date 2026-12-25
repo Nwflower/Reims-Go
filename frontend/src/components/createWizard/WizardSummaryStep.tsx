@@ -24,10 +24,11 @@ import type {
 import { Button } from '../../ui/controls'
 import { SetRow, Switch } from '../../ui/settings'
 import { AutoInstallOCRStatusRow, AutoInstallPreflightFields } from '../AutoInstallPanel'
+import type { WizardPatchCallbacks } from '../vmFormFields'
 import { WizardCustomizeSection } from './WizardCustomizeSection'
 import { describeWizardSource, isCustomizeIssue, SOURCES, stepOfIssue } from './wizardDefaults'
 
-interface Props {
+interface Props extends WizardPatchCallbacks {
   locale: Locale
   host: HostReport
   opts: CreateOpts
@@ -52,14 +53,6 @@ interface Props {
   autoDraft: AutoInstallDraftFields
   onAutoDraft: (next: AutoInstallDraftFields) => void
   onBackToSource: () => void
-  onPatchOpts: (patch: Partial<CreateOpts>) => void
-  onChangeGraphics: (graphics: CreateOpts['graphics']) => void
-  onSelectResolution: (value: string) => void
-  onToggleBorderless: (borderless: boolean) => void
-  onNetworkMode: (mode: 'off' | 'nat' | 'bridge') => void
-  onDependencyBusy: (busy: boolean) => void
-  onDependencyInstalled: () => void
-  onPickDir: () => void
 }
 
 export const WizardSummaryStep: React.FC<Props> = ({

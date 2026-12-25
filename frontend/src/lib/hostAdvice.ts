@@ -15,9 +15,24 @@ export function getHostAdviceFlags(state: AppState | null | undefined, hostReady
   }
   const { host, config } = state
   const caps = hostCapabilities(host)
-  const virtIssue = caps.provider === 'apple_vz'
-    ? !hostReady && caps.runner !== 'probing'
-    : caps.provider === 'whpx' && (host.pending_hypervisor_boot === 'auto' || host.pending_hypervisor_boot === 'off' || caps.virtualization !== 'ready')
+  let virtIssue = false
+  switch (caps.provider) {
+    case 'apple_vz':
+      virtIssue = !hostReady && caps.runner !== 'probing'
+      break
+    case 'whpx':
+      virtIssue = host.pending_hypervisor_boot === 'auto' || host.pending_hypervisor_boot === 'off' || caps.virtualization !== 'ready'
+      break
+    case 'kvm':
+      virtIssue = caps.virtualization !== 'ready' && caps.virtualization !== 'probing'
+      break
+    case 'none':
+      break
+    default: {
+      const exhaustive: never = caps.provider
+      virtIssue = exhaustive
+    }
+  }
   const opts = state.optimizations ?? []
   const defenderOpt = opts.find((o) => o.id === 'defender_exclusion')
     ?? opts.find((o) => o.id === 'defender')

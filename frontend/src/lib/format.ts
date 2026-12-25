@@ -7,7 +7,7 @@ function currentDocLocale(): string {
   return document.documentElement.dataset.locale || document.documentElement.lang || 'en-US'
 }
 
-// Human-readable values for the main view (see docs/design-guidelines.md).
+// Human-readable values for the main view.
 // Raw values stay available under "Technical details".
 
 const MEMORY_CHOICES = [4, 6, 8, 12, 16, 24, 32, 48, 64]

@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/atomicfile"
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/dataroot"
 	"github.com/Nwflower/reims-go/internal/driver"
@@ -545,15 +544,3 @@ func waitStartResult(ctx context.Context, path string, timeout time.Duration) (S
 	}
 }
 
-// WriteStartResult is the window's side of waitStartResult.
-func WriteStartResult(path string, startErr error) error {
-	res := StartResult{OK: startErr == nil}
-	if startErr != nil {
-		res.Error = startErr.Error()
-	}
-	b, err := json.Marshal(res)
-	if err != nil {
-		return err
-	}
-	return atomicfile.Write(path, b, 0o644)
-}

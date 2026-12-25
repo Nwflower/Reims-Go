@@ -19,6 +19,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
 	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/packetbridge"
+	"github.com/Nwflower/reims-go/internal/privsock"
 	"github.com/Nwflower/reims-go/internal/qmp"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	"github.com/Nwflower/reims-go/internal/vmstart"
@@ -370,8 +371,13 @@ func (a *App) applyVMNetwork(parent context.Context, name, mode, uplink string) 
 	if mode != "off" && mode != "nat" && mode != "bridge" {
 		return VMNetworkSettings{}, networkmsg.Error("mode_invalid", nil)
 	}
-	if mode == "bridge" && !a.npcapPluginEnabled() {
-		return VMNetworkSettings{}, networkmsg.Error("plugin_disabled", nil)
+	if mode == "bridge" {
+		if err := packetbridge.Available(); err != nil {
+			return VMNetworkSettings{}, err
+		}
+		if !a.npcapPluginEnabled() {
+			return VMNetworkSettings{}, networkmsg.Error("plugin_disabled", nil)
+		}
 	}
 	unlock := a.lockVMNetwork(name)
 	defer unlock()
@@ -496,7 +502,7 @@ func (a *App) recoverPacketNetwork(ctx context.Context, c networkControlClient, 
 				UplinkGUID: record.PreviousUplinkGUID,
 			}
 			if restored.SocketPath == "" && restored.PacketPort == 0 {
-				restored.SocketPath = reims.VMUnixSocketPath(d.Directory, a.tempDir(), d.Name, "bridge.sock")
+				restored.SocketPath = privsock.VMSocketPath(d.Directory, a.tempDir(), d.Name, "bridge.sock")
 			}
 			return reims.SaveNetworkRecord(d.Directory, restored)
 		}
@@ -628,7 +634,7 @@ func (a *App) applyPacketNetwork(ctx context.Context, c networkControlClient, d 
 			return err
 		}
 		record.UplinkGUID = selected.GUID
-		record.SocketPath = reims.VMUnixSocketPath(d.Directory, a.tempDir(), d.Name, "bridge.sock")
+		record.SocketPath = privsock.VMSocketPath(d.Directory, a.tempDir(), d.Name, "bridge.sock")
 	}
 	if err := reims.SaveNetworkRecord(d.Directory, record); err != nil {
 		return err

@@ -57,6 +57,7 @@ export function useVMActions(opts: {
   findVM: (ref: string | null | undefined) => VMListItem | undefined
   setSelected: (id: string) => void
   setDetail: (detail: VMDetail | null) => void
+  openDriverSettings?: (vm: VMListItem) => void
   refresh: (reloadDetail?: boolean) => Promise<AppState | null | void>
   pushToast: (toast: ToastInput) => void
   fail: (title: string, error: unknown) => void
@@ -282,7 +283,12 @@ export function useVMActions(opts: {
       const targetKey = vmRefKey(vm)
       const st = stateRef.current?.transitions[targetKey] ?? vm.state ?? 'stopped'
       if (st === 'suspended' || st === 'suspending' || st === 'resuming') return
-      if (!isMacOSDriver(vm.driver_id)) return
+      if (!isMacOSDriver(vm.driver_id)) {
+        expectedSettingsVMRef.current = null
+        setSelected(targetKey)
+        opts.openDriverSettings?.(vm)
+        return
+      }
       expectedSettingsVMRef.current = targetKey
       setSelected(targetKey)
       api.GetVMDetail(vm.name)
@@ -306,7 +312,6 @@ export function useVMActions(opts: {
     }
 
     const req = ++settingsReqRef.current
-    if (prefixDriver && !isMacOSDriver(prefixDriver)) return
     const existing = findTargetVM(vmsRef.current)
     if (existing) {
       openForResolved(existing, req)

@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
 import { loadTestModule } from './load-test-module.mjs'
+import { readStyleSources } from './read-style-sources.mjs'
 
 const {
   canSubmitDataRoot,
@@ -12,7 +13,7 @@ const {
   shouldShowCustomFreeHint,
 } = await loadTestModule(`export * from './lib/setupFolder'`)
 
-const appCSSPath = path.resolve(import.meta.dirname, '..', 'src', 'styles', 'app.css')
+const stylesDir = path.resolve(import.meta.dirname, '..', 'src', 'styles')
 
 test('typing keeps previous custom feedback visible but blocks Continue until current path is checked', () => {
   const prevCheck = {
@@ -97,7 +98,7 @@ test('an empty selection or an error result hides the custom free-space hint and
 })
 
 test('folder setup renders a persistent feedback slot inside top-anchored setup layout', async () => {
-  const css = fs.readFileSync(appCSSPath, 'utf8')
+  const css = readStyleSources(stylesDir).combined
   const setupBlock = css.match(/\.setup\s*\{[^}]*\}/)?.[0] ?? ''
   assert.match(setupBlock, /align-items\s*:\s*start/)
   assert.match(setupBlock, /scrollbar-gutter\s*:\s*stable/)

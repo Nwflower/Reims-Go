@@ -7,11 +7,21 @@ import { cachePath, REPO_ROOT, resolveStorageRoot } from './debug/paths.mjs'
 import { createTemporaryFiles } from './debug/temporary-files.mjs'
 
 const frontend = path.join(REPO_ROOT, 'frontend')
-const goTrees = ['./internal/...', './pkg/...', './scripts/...']
-const ciTests = fs.readdirSync(path.join(REPO_ROOT, 'scripts', 'ci'))
-  .filter((name) => name.endsWith('.test.mjs'))
-  .sort()
-  .map((name) => path.join('scripts', 'ci', name))
+const goTrees = ['.', './internal/...', './pkg/...', './scripts/...']
+function collectTests(relDir) {
+  const full = path.join(REPO_ROOT, relDir)
+  if (!fs.existsSync(full)) return []
+  return fs.readdirSync(full)
+    .filter((name) => name.endsWith('.test.mjs'))
+    .sort()
+    .map((name) => path.join(relDir, name))
+}
+const ciTests = collectTests('scripts/ci')
+const toolingTests = [
+  ...collectTests('scripts/debug'),
+  ...collectTests('scripts/docs'),
+  ...collectTests('scripts'),
+]
 const hostInputs = [
   'REIMS_GO_TEST_CTL', 'REIMS_GO_TEST_QEMU_IMG', 'REIMS_GO_TEST_OPENCORE', 'REIMS_GO_TEST_OFFLINE_IMG',
 ]
@@ -70,11 +80,18 @@ async function main(args) {
   const started = performance.now()
   console.log(`[test] ${profile}${area ? ` ${area}` : ''} in ${directory}`)
   try {
+    for (const name of ['xdg-config', 'xdg-cache', 'xdg-data', 'xdg-runtime']) {
+      fs.mkdirSync(path.join(directory, name), { recursive: true })
+    }
     const env = {
       ...process.env,
       TEMP: directory,
       TMP: directory,
       TMPDIR: directory,
+      XDG_CONFIG_HOME: path.join(directory, 'xdg-config'),
+      XDG_CACHE_HOME: path.join(directory, 'xdg-cache'),
+      XDG_DATA_HOME: path.join(directory, 'xdg-data'),
+      XDG_RUNTIME_DIR: path.join(directory, 'xdg-runtime'),
       GOTMPDIR: directory,
       GOCACHE: cachePath(root, 'go-build'),
       GOMAXPROCS: String(jobs),
@@ -85,12 +102,21 @@ async function main(args) {
       REIMS_CTL_CONFIG_DIR: path.join(directory, 'ctl-config'),
       REIMS_CTL_DATA_DIR: path.join(directory, 'ctl-data'),
     }
-    for (const key of hostInputs) env[key] = ''
+    if (process.env.REIMS_TEST_REQUIRE_HOST_INPUTS !== '1') {
+      for (const key of hostInputs) env[key] = ''
+    }
 
     const go = (targets, flags = []) => run('Go', 'go', ['test', '-timeout=5m', `-p=${jobs}`, ...flags, ...targets], env)
     const front = (script) => run(`Frontend ${script}`, process.execPath, ['--run', script], env, frontend)
-    const tooling = () => run('Tooling', process.execPath, ['--test', 'scripts/debug/debug.test.mjs', 'scripts/docs/adr-index.test.mjs'], env)
-    const automation = () => run('GitHub automation', process.execPath, ['--test', ...ciTests], env)
+    const lint = () => run('Static lint', process.execPath, ['scripts/lint.mjs'], env)
+    const tooling = () => {
+      if (toolingTests.length === 0) throw new Error('No tooling tests discovered')
+      return run('Tooling', process.execPath, ['--test', ...toolingTests], env)
+    }
+    const automation = () => {
+      if (ciTests.length === 0) throw new Error('No automation tests discovered')
+      return run('GitHub automation', process.execPath, ['--test', ...ciTests], env)
+    }
 
     if (profile === 'webview2') {
       if (process.platform !== 'win32') throw new Error('WebView2 smoke requires Windows')
@@ -111,6 +137,7 @@ async function main(args) {
       if (area === 'tooling') await tooling()
       if (area === 'automation') await automation()
     } else {
+      await lint()
       await front('test')
       await front('typecheck')
       const flags = profile === 'release' ? ['-count=1', '-shuffle=on', '-tags=desktop,production'] : []

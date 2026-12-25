@@ -1,19 +1,21 @@
 //go:build !windows
 
-package guesttools
+package rootfs
 
 import (
 	"os"
 	"path/filepath"
 )
 
-func checkClipboardDrive(string) error { return nil }
+// CheckClipboardDrive is a no-op outside Windows drive-letter volumes.
+func CheckClipboardDrive(string) error { return nil }
 
 func canonicalExistingPath(name string) (string, error) {
 	return filepath.EvalSymlinks(name)
 }
 
-func checkSharedRootPath(root *os.Root, canonical string) error {
+// CheckSharedRootPath verifies that root still resolves to canonical.
+func CheckSharedRootPath(root *os.Root, canonical string) error {
 	resolved, err := filepath.EvalSymlinks(root.Name())
 	if err != nil {
 		return err
@@ -39,6 +41,7 @@ func checkIrregularEntry(*os.Root, string) error {
 	return nil
 }
 
-func isSharedRegularFile(mode os.FileMode) bool {
+// IsSharedRegularFile reports whether mode describes an ordinary regular file.
+func IsSharedRegularFile(mode os.FileMode) bool {
 	return mode.IsRegular()
 }

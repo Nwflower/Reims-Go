@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Nwflower/reims-go/internal/guesttools/rootfs"
 )
 
 func TestDriveShareRechecksOpenedVolumeBeforeAccess(t *testing.T) {
@@ -270,7 +272,7 @@ func TestReadOnlyDriveFSRejectsWritesAndEscapingSymlink(t *testing.T) {
 	if err := os.WriteFile(victim, []byte("safe"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	fsys, err := newRootWebDAVFS(sharedRoot{path: root}, true, false, nil)
+	fsys, err := rootfs.NewRootWebDAVFS(rootfs.SharedRoot{Path: root}, true, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

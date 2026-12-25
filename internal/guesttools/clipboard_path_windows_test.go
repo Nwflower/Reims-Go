@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/Nwflower/reims-go/internal/guesttools/rootfs"
 	"golang.org/x/sys/windows"
 )
 
@@ -14,11 +15,11 @@ func TestClipboardFilesRequireLocalDrive(t *testing.T) {
 	if err := os.WriteFile(file, []byte("local"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	original := clipboardDriveType
-	t.Cleanup(func() { clipboardDriveType = original })
+	original := rootfs.ClipboardDriveType
+	t.Cleanup(func() { rootfs.ClipboardDriveType = original })
 	root := filepath.VolumeName(file) + string(os.PathSeparator)
 	driveType := uint32(windows.DRIVE_FIXED)
-	clipboardDriveType = func(rootPtr *uint16) uint32 {
+	rootfs.ClipboardDriveType = func(rootPtr *uint16) uint32 {
 		if got := windows.UTF16PtrToString(rootPtr); got != root {
 			t.Fatalf("GetDriveType root = %q, want %q", got, root)
 		}

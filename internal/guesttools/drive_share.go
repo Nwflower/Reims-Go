@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+
+	"github.com/Nwflower/reims-go/internal/guesttools/rootfs"
 )
 
 // DriveShareAgentVersion is the minimum agent version recommended for drive sharing.
@@ -11,13 +13,7 @@ const DriveShareAgentVersion = 8
 
 // NormalizeDriveLetter accepts C, C:, or C:\ and returns the canonical letter C.
 func NormalizeDriveLetter(raw string) (string, bool) {
-	s := strings.ToUpper(strings.TrimSpace(raw))
-	s = strings.TrimSuffix(s, `\`)
-	s = strings.TrimSuffix(s, ":")
-	if len(s) != 1 || s[0] < 'A' || s[0] > 'Z' {
-		return "", false
-	}
-	return s, true
+	return rootfs.NormalizeDriveLetter(raw)
 }
 
 func configuredDriveRoots(cfg VMConfig) map[string]string {

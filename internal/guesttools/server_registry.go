@@ -13,6 +13,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/atomicfile"
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/guesttools/rootfs"
 	"golang.org/x/net/webdav"
 )
 
@@ -168,14 +169,14 @@ func (s *Server) RegisterVM(cfg VMConfig) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cur := s.vms[key]
-	var root sharedRoot
+	var root rootfs.SharedRoot
 	if cfg.SharedDir != "" {
-		if cur != nil && cur.sharedDir == cfg.SharedDir && cur.sharedRoot.err == nil {
+		if cur != nil && cur.sharedDir == cfg.SharedDir && cur.sharedRoot.Err == nil {
 			root = cur.sharedRoot
 		} else {
-			root = configureSharedRoot(cfg.SharedDir)
+			root = rootfs.ConfigureSharedRoot(cfg.SharedDir)
 		}
-		if opened, err := openSharedRoot(root, true); err == nil {
+		if opened, err := rootfs.OpenSharedRoot(root, true); err == nil {
 			opened.Close()
 		}
 	}

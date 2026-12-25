@@ -2,7 +2,7 @@
   "version": 1,
   "minTokens": 70,
   "minLines": 5,
-  "totalClones": 138,
+  "totalClones": 137,
   "clones": {
     "android/androiddriver/driver.go::linux/vmmdriver/config.go#426ff99fd83f": 1,
     "android/androiddriver/driver.go::linux/vmmdriver/config.go#9dbfe482075c": 1,
@@ -63,7 +63,6 @@
     "guesttools/drop.go::guesttools/drop.go#c81b44bd20ca": 1,
     "guesttools/drop.go::guesttools/text_input.go#b4807d1e4c44": 1,
     "guesttools/drop.go::guesttools/text_input.go#d700817a3acd": 1,
-    "guesttools/folder_share.go::guesttools/webdav.go#16acca855485": 1,
     "guesttools/management.go::guesttools/management.go#ced870b90d4d": 1,
     "host/close_vm_windows.go::macos/installguide/appearance_windows.go#04464eca2fb8": 1,
     "host/sessionoverlay/dwrite_windows.go::host/sessionoverlay/dwrite_windows.go#10240e0bc362": 1,

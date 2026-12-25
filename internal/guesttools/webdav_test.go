@@ -12,6 +12,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/Nwflower/reims-go/internal/guesttools/rootfs"
 )
 
 func TestRegisterVMCleansChangedDAVCacheEntries(t *testing.T) {
@@ -152,11 +154,11 @@ func TestDefaultWebDAVPreflightsOverwrite(t *testing.T) {
 		}
 	}
 	if runtime.GOOS == "windows" {
-		fs, err := newRootWebDAVFS(configureSharedRoot(root), false, true, nil)
+		fs, err := rootfs.NewRootWebDAVFS(rootfs.ConfigureSharedRoot(root), false, true, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !errors.Is(fs.checkTransfer("parent/source.txt", "PARENT"), os.ErrPermission) {
+		if !errors.Is(fs.CheckTransfer("parent/source.txt", "PARENT"), os.ErrPermission) {
 			t.Error("ancestor identity did not recognize a differently cased path")
 		}
 	}

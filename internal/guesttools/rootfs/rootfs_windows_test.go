@@ -1,4 +1,4 @@
-package guesttools
+package rootfs
 
 import (
 	"testing"

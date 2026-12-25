@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Nwflower/reims-go/internal/guesttools/rootfs"
 )
 
 const (
@@ -116,7 +118,7 @@ func (a *clipboardArchive) appendEntry(name string, depth int) error {
 	if err := a.ctx.Err(); err != nil {
 		return err
 	}
-	rel, err := davRelativePath(name)
+	rel, err := rootfs.DAVRelativePath(name)
 	if err != nil || rel != name || strings.ContainsAny(name, "\r\n\t") {
 		return os.ErrPermission
 	}

@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Nwflower/reims-go/internal/guesttools/rootfs"
 )
 
 func TestReadOnlyDriveFSRejectsWindowsJunctionEscape(t *testing.T) {
@@ -32,7 +34,7 @@ func TestReadOnlyDriveFSRejectsWindowsJunctionEscape(t *testing.T) {
 	if body, err := os.ReadFile(filepath.Join(link, "secret.txt")); err != nil || string(body) != "outside" {
 		t.Fatalf("test junction is not usable: %q, %v", body, err)
 	}
-	fsys, err := newRootWebDAVFS(sharedRoot{path: root}, true, false, nil)
+	fsys, err := rootfs.NewRootWebDAVFS(rootfs.SharedRoot{Path: root}, true, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

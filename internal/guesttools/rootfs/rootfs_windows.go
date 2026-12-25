@@ -1,4 +1,4 @@
-package guesttools
+package rootfs
 
 import (
 	"os"
@@ -8,9 +8,11 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-var clipboardDriveType = windows.GetDriveType
+// ClipboardDriveType is overridden in tests to exercise drive-type filtering.
+var ClipboardDriveType = windows.GetDriveType
 
-func checkClipboardDrive(root string) error {
+// CheckClipboardDrive ensures root identifies an ordinary local volume.
+func CheckClipboardDrive(root string) error {
 	// Only ordinary drive letters can identify a local clipboard volume.
 	if _, ok := NormalizeDriveLetter(root); !ok {
 		return os.ErrPermission
@@ -19,7 +21,7 @@ func checkClipboardDrive(root string) error {
 	if err != nil {
 		return err
 	}
-	switch clipboardDriveType(ptr) {
+	switch ClipboardDriveType(ptr) {
 	case windows.DRIVE_FIXED, windows.DRIVE_REMOVABLE, windows.DRIVE_RAMDISK, windows.DRIVE_CDROM:
 		return nil
 	default:
@@ -54,7 +56,8 @@ func canonicalExistingPath(name string) (string, error) {
 	return finalWindowsPath(f)
 }
 
-func checkSharedRootPath(root *os.Root, canonical string) error {
+// CheckSharedRootPath verifies that root still resolves to canonical.
+func CheckSharedRootPath(root *os.Root, canonical string) error {
 	f, err := root.Open(".")
 	if err != nil {
 		return err
@@ -94,6 +97,8 @@ func isReparseTagNameSurrogate(tag uint32) bool {
 	return tag&0x20000000 != 0
 }
 
-func isSharedRegularFile(mode os.FileMode) bool {
+// IsSharedRegularFile reports whether mode describes an ordinary file eligible
+// for shared folder synchronization (allowing cloud-placeholder reparse bits on Windows).
+func IsSharedRegularFile(mode os.FileMode) bool {
 	return (mode &^ os.ModeIrregular).IsRegular()
 }

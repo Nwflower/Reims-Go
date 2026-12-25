@@ -7,14 +7,15 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"strings"
 )
 
-// IsSHA256Hex reports whether s is a 64-character hexadecimal SHA-256 string.
-func IsSHA256Hex(s string) bool {
-	if len(s) != 64 {
+// IsHexLen reports whether s is a wantLen-character hexadecimal string.
+func IsHexLen(s string, wantLen int) bool {
+	if len(s) != wantLen {
 		return false
 	}
 	for i := 0; i < len(s); i++ {
@@ -24,6 +25,11 @@ func IsSHA256Hex(s string) bool {
 		}
 	}
 	return true
+}
+
+// IsSHA256Hex reports whether s is a 64-character hexadecimal SHA-256 string.
+func IsSHA256Hex(s string) bool {
+	return IsHexLen(s, 64)
 }
 
 // ParseSHA256Digest parses a "sha256:<64-hex>" digest (as returned by GitHub's
@@ -41,15 +47,14 @@ func ParseSHA256Digest(raw string) string {
 	return strings.ToLower(hexPart)
 }
 
-// FileSHA256Ctx returns the lowercase hex SHA-256 of the file at path while
-// honoring ctx cancellation between chunks.
-func FileSHA256Ctx(ctx context.Context, path string) (string, error) {
+// FileHashCtx streams the file at path into h and returns the lowercase hex
+// digest while honoring ctx cancellation between chunks.
+func FileHashCtx(ctx context.Context, path string, h hash.Hash) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
-	h := sha256.New()
 	buf := make([]byte, 1<<20)
 	for {
 		if ctx != nil {
@@ -69,6 +74,12 @@ func FileSHA256Ctx(ctx context.Context, path string) (string, error) {
 		}
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// FileSHA256Ctx returns the lowercase hex SHA-256 of the file at path while
+// honoring ctx cancellation between chunks.
+func FileSHA256Ctx(ctx context.Context, path string) (string, error) {
+	return FileHashCtx(ctx, path, sha256.New())
 }
 
 // FileSHA256 returns the lowercase hex SHA-256 of the file at path.

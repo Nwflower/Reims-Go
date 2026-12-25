@@ -290,50 +290,35 @@ func dotPixels(size int, kind dotKind) []byte {
 	default:
 		return px
 	}
-	c := float64(size) / 2
-	const ss = 4 // 4×4 supersampling for smooth edges
 	if kind == dotSuspended {
 		halfH := float64(size) * 0.28
 		barW := maxf(1.8, float64(size)*0.15)
 		gap := maxf(1.2, float64(size)*0.12)
-		for y := 0; y < size; y++ {
-			for x := 0; x < size; x++ {
-				hits := 0
-				for sy := 0; sy < ss; sy++ {
-					for sx := 0; sx < ss; sx++ {
-						dx := float64(x) + (float64(sx)+0.5)/ss - c
-						dy := float64(y) + (float64(sy)+0.5)/ss - c
-						adx := dx
-						if adx < 0 {
-							adx = -adx
-						}
-						ady := dy
-						if ady < 0 {
-							ady = -ady
-						}
-						if ady <= halfH && adx >= gap/2 && adx <= gap/2+barW {
-							hits++
-						}
-					}
-				}
-				if hits == 0 {
-					continue
-				}
-				a := hits * 255 / (ss * ss)
-				off := (y*size + x) * 4
-				px[off+0] = uint8(int(b) * a / 255)
-				px[off+1] = uint8(int(g) * a / 255)
-				px[off+2] = uint8(int(r) * a / 255)
-				px[off+3] = uint8(a)
+		return rasterizeSupersampled(px, size, r, g, b, func(dx, dy float64) bool {
+			adx, ady := dx, dy
+			if adx < 0 {
+				adx = -adx
 			}
-		}
-		return px
+			if ady < 0 {
+				ady = -ady
+			}
+			return ady <= halfH && adx >= gap/2 && adx <= gap/2+barW
+		})
 	}
 	outer := float64(size) * 0.28 // dot diameter ≈ 56% of the check-mark cell
 	inner := 0.0
 	if kind == dotStopped {
 		inner = outer - maxf(1.4, float64(size)*0.09)
 	}
+	return rasterizeSupersampled(px, size, r, g, b, func(dx, dy float64) bool {
+		d2 := dx*dx + dy*dy
+		return d2 <= outer*outer && d2 >= inner*inner
+	})
+}
+
+func rasterizeSupersampled(px []byte, size int, r, g, b uint8, inside func(dx, dy float64) bool) []byte {
+	c := float64(size) / 2
+	const ss = 4 // 4×4 supersampling for smooth edges
 	for y := 0; y < size; y++ {
 		for x := 0; x < size; x++ {
 			hits := 0
@@ -341,8 +326,7 @@ func dotPixels(size int, kind dotKind) []byte {
 				for sx := 0; sx < ss; sx++ {
 					dx := float64(x) + (float64(sx)+0.5)/ss - c
 					dy := float64(y) + (float64(sy)+0.5)/ss - c
-					d2 := dx*dx + dy*dy
-					if d2 <= outer*outer && d2 >= inner*inner {
+					if inside(dx, dy) {
 						hits++
 					}
 				}

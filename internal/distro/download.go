@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha512"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -301,16 +300,7 @@ func validateOfficialHTTPSURL(raw string) (*url.URL, error) {
 }
 
 func isHexLen(s string, wantLen int) bool {
-	if len(s) != wantLen {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
-			return false
-		}
-	}
-	return true
+	return fetch.IsHexLen(s, wantLen)
 }
 
 func parseOfficialChecksumDoc(r io.Reader, algo, entry, filename string) (string, error) {
@@ -392,31 +382,7 @@ func parseAlpineLatestYAML(r io.Reader, wantFlavor string) (file, sha256Hex, ver
 }
 
 func fileSHA512Ctx(ctx context.Context, path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	h := sha512.New()
-	buf := make([]byte, 1<<20)
-	for {
-		if ctx != nil {
-			if err := ctx.Err(); err != nil {
-				return "", err
-			}
-		}
-		n, rerr := f.Read(buf)
-		if n > 0 {
-			_, _ = h.Write(buf[:n])
-		}
-		if rerr == io.EOF {
-			break
-		}
-		if rerr != nil {
-			return "", rerr
-		}
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return fetch.FileHashCtx(ctx, path, sha512.New())
 }
 
 func candidateNames(entry, filename string) []string {

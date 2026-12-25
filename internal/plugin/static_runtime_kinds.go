@@ -8,10 +8,16 @@ import (
 	"strings"
 )
 
-// LoadStaticRuntimeKinds performs a fast, side-effect-free scan of enabled,
-// compatible, and approved plugins under dataRoot to collect declared runtime
-// kinds for CLI commands without starting sidecars or the desktop plugin manager.
-func LoadStaticRuntimeKinds(dataRoot, hostVersion string) []RuntimeKindContribution {
+type approvedStaticPlugin struct {
+	id   string
+	dir  string
+	rank int
+	man  Manifest
+}
+
+// scanApprovedStaticPlugins performs a fast, side-effect-free scan of enabled,
+// approved third-party plugins under dataRoot, filtered by accept.
+func scanApprovedStaticPlugins(dataRoot string, accept func(Manifest) bool) []approvedStaticPlugin {
 	if strings.TrimSpace(dataRoot) == "" {
 		return nil
 	}
@@ -68,20 +74,20 @@ func LoadStaticRuntimeKinds(dataRoot, hostVersion string) []RuntimeKindContribut
 		return candidates[i].id < candidates[j].id
 	})
 
-	byKind := make(map[string]RuntimeKindContribution)
+	var approved []approvedStaticPlugin
 	for _, c := range candidates {
 		raw, err := os.ReadFile(filepath.Join(c.dir, "plugin.json"))
 		if err != nil {
 			continue
 		}
 		var man Manifest
-		if json.Unmarshal(raw, &man) != nil || len(man.Contributes.RuntimeKinds) == 0 {
+		if json.Unmarshal(raw, &man) != nil {
 			continue
 		}
 		if c.id != "" && man.ID != c.id {
 			continue
 		}
-		if err := ValidateManifest(man, hostVersion, false); err != nil {
+		if accept != nil && !accept(man) {
 			continue
 		}
 		trust := c.rec.Trust
@@ -98,7 +104,29 @@ func LoadStaticRuntimeKinds(dataRoot, hostVersion string) []RuntimeKindContribut
 		if computeNeedsApproval(man, trust, c.rec.ApprovedPermissions, c.rec.ApprovedEntryHash, entryHash) {
 			continue
 		}
-		for _, rk := range man.Contributes.RuntimeKinds {
+		approved = append(approved, approvedStaticPlugin{
+			id:   c.id,
+			dir:  c.dir,
+			rank: c.rank,
+			man:  man,
+		})
+	}
+	return approved
+}
+
+// LoadStaticRuntimeKinds performs a fast, side-effect-free scan of enabled,
+// compatible, and approved plugins under dataRoot to collect declared runtime
+// kinds for CLI commands without starting sidecars or the desktop plugin manager.
+func LoadStaticRuntimeKinds(dataRoot, hostVersion string) []RuntimeKindContribution {
+	plugins := scanApprovedStaticPlugins(dataRoot, func(man Manifest) bool {
+		return len(man.Contributes.RuntimeKinds) > 0 && ValidateManifest(man, hostVersion, false) == nil
+	})
+	if len(plugins) == 0 {
+		return nil
+	}
+	byKind := make(map[string]RuntimeKindContribution)
+	for _, p := range plugins {
+		for _, rk := range p.man.Contributes.RuntimeKinds {
 			rk.Kind = strings.TrimSpace(rk.Kind)
 			rk.ControlExecutable = strings.TrimSpace(rk.ControlExecutable)
 			rk.UtilityExecutable = strings.TrimSpace(rk.UtilityExecutable)
@@ -109,7 +137,7 @@ func LoadStaticRuntimeKinds(dataRoot, hostVersion string) []RuntimeKindContribut
 			if _, exists := byKind[rk.Kind]; exists {
 				continue
 			}
-			rk.PluginID = c.id
+			rk.PluginID = p.id
 			byKind[rk.Kind] = rk
 		}
 	}

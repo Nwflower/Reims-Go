@@ -244,12 +244,9 @@ func Register(srv *pluginsdk.Server, d driver.Driver) {
 		if err := json.Unmarshal(raw, &payload); err != nil {
 			return nil, err
 		}
-		name := strings.TrimSpace(payload.Name)
-		if name == "" && payload.Ref != nil {
-			name = strings.TrimSpace(payload.Ref.Name)
-		}
-		if name == "" {
-			return nil, errors.New("driver/stop requires VM name")
+		name, err := resolveVMName(payload.Name, payload.Ref, "driver/stop")
+		if err != nil {
+			return nil, err
 		}
 		var out boundedLogBuffer
 		if err := d.Stop(ctx, name, payload.Force, &out, &out); err != nil {
@@ -268,12 +265,9 @@ func Register(srv *pluginsdk.Server, d driver.Driver) {
 		if err := json.Unmarshal(raw, &payload); err != nil {
 			return nil, err
 		}
-		name := strings.TrimSpace(payload.Name)
-		if name == "" && payload.Ref != nil {
-			name = strings.TrimSpace(payload.Ref.Name)
-		}
-		if name == "" {
-			return nil, errors.New("driver/delete requires VM name")
+		name, err := resolveVMName(payload.Name, payload.Ref, "driver/delete")
+		if err != nil {
+			return nil, err
 		}
 		var out boundedLogBuffer
 		if err := d.Delete(ctx, name, payload.KeepFiles, &out, &out); err != nil {
@@ -296,12 +290,9 @@ func Register(srv *pluginsdk.Server, d driver.Driver) {
 			if err := json.Unmarshal(raw, &payload); err != nil {
 				return nil, err
 			}
-			name := strings.TrimSpace(payload.Name)
-			if name == "" && payload.Ref != nil {
-				name = strings.TrimSpace(payload.Ref.Name)
-			}
-			if name == "" {
-				return nil, errors.New("driver/logs requires VM name")
+			name, err := resolveVMName(payload.Name, payload.Ref, "driver/logs")
+			if err != nil {
+				return nil, err
 			}
 			content, err := ld.ReadLogs(ctx, name, payload.Serial)
 			if err != nil {
@@ -354,12 +345,9 @@ func registerStorageHandlers(srv *pluginsdk.Server, d driver.Driver) {
 				if err := json.Unmarshal(raw, &payload); err != nil {
 					return nil, err
 				}
-				name := strings.TrimSpace(payload.Name)
-				if name == "" && payload.Ref != nil {
-					name = strings.TrimSpace(payload.Ref.Name)
-				}
-				if name == "" {
-					return nil, errors.New("driver/snapshot requires VM name")
+				name, err := resolveVMName(payload.Name, payload.Ref, "driver/snapshot")
+				if err != nil {
+					return nil, err
 				}
 				var out bytes.Buffer
 				if err := sd.RunSnapshot(ctx, name, operation, payload.Snapshot, &out, &out); err != nil {
@@ -372,25 +360,9 @@ func registerStorageHandlers(srv *pluginsdk.Server, d driver.Driver) {
 
 	if cd, ok := driver.CloneResultDriverOf(d); ok {
 		srv.Handle("driver/clone", func(ctx context.Context, raw json.RawMessage) (any, error) {
-			var payload struct {
-				Name      string        `json:"name"`
-				Ref       *driver.VMRef `json:"ref"`
-				CloneName string        `json:"clone_name"`
-				CloneRef  *driver.VMRef `json:"clone_ref"`
-			}
-			if err := json.Unmarshal(raw, &payload); err != nil {
+			srcName, cloneName, err := decodeCloneNames(raw)
+			if err != nil {
 				return nil, err
-			}
-			srcName := strings.TrimSpace(payload.Name)
-			if srcName == "" && payload.Ref != nil {
-				srcName = strings.TrimSpace(payload.Ref.Name)
-			}
-			cloneName := strings.TrimSpace(payload.CloneName)
-			if cloneName == "" && payload.CloneRef != nil {
-				cloneName = strings.TrimSpace(payload.CloneRef.Name)
-			}
-			if srcName == "" || cloneName == "" {
-				return nil, errors.New("driver/clone requires source and clone VM names")
 			}
 			var out bytes.Buffer
 			info, err := cd.CloneCoWWithInfo(ctx, srcName, cloneName, &out, &out)
@@ -405,25 +377,9 @@ func registerStorageHandlers(srv *pluginsdk.Server, d driver.Driver) {
 		})
 	} else if cd, ok := driver.CloneDriverOf(d); ok {
 		srv.Handle("driver/clone", func(ctx context.Context, raw json.RawMessage) (any, error) {
-			var payload struct {
-				Name      string        `json:"name"`
-				Ref       *driver.VMRef `json:"ref"`
-				CloneName string        `json:"clone_name"`
-				CloneRef  *driver.VMRef `json:"clone_ref"`
-			}
-			if err := json.Unmarshal(raw, &payload); err != nil {
+			srcName, cloneName, err := decodeCloneNames(raw)
+			if err != nil {
 				return nil, err
-			}
-			srcName := strings.TrimSpace(payload.Name)
-			if srcName == "" && payload.Ref != nil {
-				srcName = strings.TrimSpace(payload.Ref.Name)
-			}
-			cloneName := strings.TrimSpace(payload.CloneName)
-			if cloneName == "" && payload.CloneRef != nil {
-				cloneName = strings.TrimSpace(payload.CloneRef.Name)
-			}
-			if srcName == "" || cloneName == "" {
-				return nil, errors.New("driver/clone requires source and clone VM names")
 			}
 			var out bytes.Buffer
 			if err := cd.CloneCoW(ctx, srcName, cloneName, &out, &out); err != nil {
@@ -457,12 +413,9 @@ func registerConsoleHandlers(srv *pluginsdk.Server, d driver.Driver) {
 		if err := json.Unmarshal(raw, &payload); err != nil {
 			return nil, err
 		}
-		name := strings.TrimSpace(payload.Name)
-		if name == "" && payload.Ref != nil {
-			name = strings.TrimSpace(payload.Ref.Name)
-		}
-		if name == "" {
-			return nil, errors.New("driver/console.screenshot requires VM name")
+		name, err := resolveVMName(payload.Name, payload.Ref, "driver/console.screenshot")
+		if err != nil {
+			return nil, err
 		}
 		return cd.ConsoleScreenshot(ctx, name, driver.ConsoleScreenshotRequest{
 			Path:    payload.Path,
@@ -488,12 +441,9 @@ func registerConsoleHandlers(srv *pluginsdk.Server, d driver.Driver) {
 		if err := json.Unmarshal(raw, &payload); err != nil {
 			return nil, err
 		}
-		name := strings.TrimSpace(payload.Name)
-		if name == "" && payload.Ref != nil {
-			name = strings.TrimSpace(payload.Ref.Name)
-		}
-		if name == "" {
-			return nil, errors.New("driver/console.pointer requires VM name")
+		name, err := resolveVMName(payload.Name, payload.Ref, "driver/console.pointer")
+		if err != nil {
+			return nil, err
 		}
 		if err := cd.ConsolePointer(ctx, name, driver.ConsolePointerRequest{
 			Action:     payload.Action,
@@ -521,12 +471,9 @@ func registerConsoleHandlers(srv *pluginsdk.Server, d driver.Driver) {
 		if err := json.Unmarshal(raw, &payload); err != nil {
 			return nil, err
 		}
-		name := strings.TrimSpace(payload.Name)
-		if name == "" && payload.Ref != nil {
-			name = strings.TrimSpace(payload.Ref.Name)
-		}
-		if name == "" {
-			return nil, errors.New("driver/console.key requires VM name")
+		name, err := resolveVMName(payload.Name, payload.Ref, "driver/console.key")
+		if err != nil {
+			return nil, err
 		}
 		if err := cd.ConsoleKey(ctx, name, driver.ConsoleKeyRequest{
 			Key:       payload.Key,
@@ -546,12 +493,9 @@ func registerConsoleHandlers(srv *pluginsdk.Server, d driver.Driver) {
 		if err := json.Unmarshal(raw, &payload); err != nil {
 			return nil, err
 		}
-		name := strings.TrimSpace(payload.Name)
-		if name == "" && payload.Ref != nil {
-			name = strings.TrimSpace(payload.Ref.Name)
-		}
-		if name == "" {
-			return nil, errors.New("driver/console.type requires VM name")
+		name, err := resolveVMName(payload.Name, payload.Ref, "driver/console.type")
+		if err != nil {
+			return nil, err
 		}
 		chars, err := cd.ConsoleType(ctx, name, payload.Text)
 		if err != nil {
@@ -559,6 +503,35 @@ func registerConsoleHandlers(srv *pluginsdk.Server, d driver.Driver) {
 		}
 		return map[string]any{"characters": chars}, nil
 	})
+}
+
+func resolveVMName(rawName string, ref *driver.VMRef, method string) (string, error) {
+	name := strings.TrimSpace(rawName)
+	if name == "" && ref != nil {
+		name = strings.TrimSpace(ref.Name)
+	}
+	if name == "" {
+		return "", errors.New(method + " requires VM name")
+	}
+	return name, nil
+}
+
+func decodeCloneNames(raw json.RawMessage) (string, string, error) {
+	var payload struct {
+		Name      string        `json:"name"`
+		Ref       *driver.VMRef `json:"ref"`
+		CloneName string        `json:"clone_name"`
+		CloneRef  *driver.VMRef `json:"clone_ref"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return "", "", err
+	}
+	srcName, err1 := resolveVMName(payload.Name, payload.Ref, "driver/clone")
+	cloneName, err2 := resolveVMName(payload.CloneName, payload.CloneRef, "driver/clone")
+	if err1 != nil || err2 != nil {
+		return "", "", errors.New("driver/clone requires source and clone VM names")
+	}
+	return srcName, cloneName, nil
 }
 
 func decodeVMName(raw json.RawMessage) (string, error) {

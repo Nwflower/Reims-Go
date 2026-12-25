@@ -76,13 +76,7 @@ func (s *Server) ReportVMState(ctx context.Context, report VMStateReport) error 
 // MaterializeSecretRequest asks the host to fill Template with a secret
 // setting and write the result to Dest inside the VM's folder. Format is
 // "raw" (default), "xml" or "base64-utf16le"; Template must hold {{secret}}.
-type MaterializeSecretRequest struct {
-	Setting  string `json:"setting"`
-	Ref      VMRef  `json:"ref"`
-	Template string `json:"template"`
-	Dest     string `json:"dest"`
-	Format   string `json:"format,omitempty"`
-}
+type MaterializeSecretRequest = pluginproto.SecretMaterializeParams
 
 // MaterializeSecret has the host write a file containing a secret setting and
 // returns its path. The plugin never sees the secret itself.
@@ -100,18 +94,7 @@ func (s *Server) MaterializeSecret(ctx context.Context, req MaterializeSecretReq
 // inside it or inside a VM root the plugin's driver declared. The host verifies
 // every file, so SHA256 or SHA256URL (with SHA256Name selecting a line) is
 // required.
-type DownloadRequest struct {
-	URL               string `json:"url"`
-	SHA256            string `json:"sha256,omitempty"`
-	SHA256URL         string `json:"sha256_url,omitempty"`
-	SHA256Name        string `json:"sha256_name,omitempty"`
-	Dest              string `json:"dest"`
-	Size              int64  `json:"size,omitempty"`
-	Label             string `json:"label,omitempty"`
-	ConnectTimeoutMS  int    `json:"connect_timeout_ms,omitempty"`
-	StallTimeoutMS    int    `json:"stall_timeout_ms,omitempty"`
-	AllowCustomMirror bool   `json:"allow_custom_mirror,omitempty"`
-}
+type DownloadRequest = pluginproto.DownloadParams
 
 // DownloadEvent is the payload of the host's `download/progress` notification.
 // Status is "running", "done", "failed" or "canceled".
@@ -143,13 +126,7 @@ func (s *Server) CancelDownload(ctx context.Context, id string) error {
 
 // ElevationResult is returned by `host/elevate.request` after the user
 // confirms both the host dialog and the Windows UAC prompt.
-type ElevationResult struct {
-	OK             bool   `json:"ok"`
-	Action         string `json:"action"`
-	ExitCode       int    `json:"exit_code,omitempty"`
-	RebootRequired bool   `json:"reboot_required,omitempty"`
-	LogoffRequired bool   `json:"logoff_required,omitempty"`
-}
+type ElevationResult = pluginproto.ElevateResult
 
 // RequestElevation asks the host to run one whitelisted Windows elevation
 // action (`hyperv.enable`, `hyperv.addAdminGroup`, or `sandbox.enable`)
@@ -190,26 +167,10 @@ func (s *Server) Notify(ctx context.Context, title, body string) error {
 }
 
 // ConfirmRequest asks the host to show a native confirmation dialog.
-type ConfirmRequest struct {
-	Title                string `json:"title"`
-	Message              string `json:"message"`
-	ConfirmLabel         string `json:"confirm_label,omitempty"`
-	CancelLabel          string `json:"cancel_label,omitempty"`
-	Danger               bool   `json:"danger,omitempty"`
-	VM                   string `json:"vm,omitempty"`
-	ProtectedPhase       string `json:"protected_phase,omitempty"`
-	AllowDurationChoice  bool   `json:"allow_duration_choice,omitempty"`
-	DefaultDurationMin   int    `json:"default_duration_minutes,omitempty"`
-	PreferUntilPhaseExit bool   `json:"prefer_until_phase_exit,omitempty"`
-}
+type ConfirmRequest = pluginproto.ConfirmParams
 
 // ConfirmResult reports the user's answer to a host confirmation dialog.
-type ConfirmResult struct {
-	Approved        bool   `json:"approved"`
-	DurationMinutes int    `json:"duration_minutes,omitempty"`
-	UntilPhaseExit  bool   `json:"until_phase_exit,omitempty"`
-	Reason          string `json:"reason,omitempty"`
-}
+type ConfirmResult = pluginproto.ConfirmResult
 
 // Confirm displays a native host confirmation dialog and waits for the user.
 func (s *Server) Confirm(ctx context.Context, req ConfirmRequest) (ConfirmResult, error) {
@@ -219,14 +180,7 @@ func (s *Server) Confirm(ctx context.Context, req ConfirmRequest) (ConfirmResult
 }
 
 // SessionBeginRequest opens a visible remote-control session on a VM.
-type SessionBeginRequest struct {
-	VM                        string `json:"vm"`
-	Label                     string `json:"label,omitempty"`
-	Stage                     string `json:"stage,omitempty"`
-	TakeoverPolicy            string `json:"takeover_policy,omitempty"` // "" | "auto" | "manual" | "lock"
-	RequestProtectedPhaseAuth bool   `json:"request_protected_phase_auth,omitempty"`
-	PreferUntilPhaseExit      bool   `json:"prefer_until_phase_exit,omitempty"`
-}
+type SessionBeginRequest = pluginproto.SessionBeginParams
 
 // SessionUpdateRequest updates the visible stage/status shown in the host overlay and VM page.
 type SessionUpdateRequest struct {
@@ -288,18 +242,7 @@ func (s *Server) ConsoleScreenshot(ctx context.Context, req ScreenshotRequest) (
 }
 
 // ConsolePointerRequest sends one pointer event to a VM console.
-type ConsolePointerRequest struct {
-	VM         string `json:"vm"`
-	Action     string `json:"action"` // move | click | button | scroll
-	X          int    `json:"x,omitempty"`
-	Y          int    `json:"y,omitempty"`
-	Width      int    `json:"width,omitempty"`
-	Height     int    `json:"height,omitempty"`
-	Button     string `json:"button,omitempty"`
-	Down       *bool  `json:"down,omitempty"`
-	Delta      int    `json:"delta,omitempty"`
-	Horizontal bool   `json:"horizontal,omitempty"`
-}
+type ConsolePointerRequest = pluginproto.PointerParams
 
 // ConsolePointer sends a pointer action to a VM console.
 func (s *Server) ConsolePointer(ctx context.Context, req ConsolePointerRequest) error {
@@ -349,26 +292,10 @@ func (s *Server) RestartVM(ctx context.Context, vm string) (map[string]any, erro
 }
 
 // TelemetryMilestone is one parsed boot/runtime milestone from serial/QEMU logs.
-type TelemetryMilestone struct {
-	Key   string `json:"key"`
-	Count int    `json:"count"`
-	At    string `json:"at"`
-}
+type TelemetryMilestone = pluginproto.TelemetryMilestone
 
 // VMTelemetry is the redacted read-only snapshot returned by `host/vm.telemetry`.
-type VMTelemetry struct {
-	VM              string               `json:"vm"`
-	State           string               `json:"state"`
-	Phase           string               `json:"phase"`
-	PID             int                  `json:"pid"`
-	BootMilestones  []TelemetryMilestone `json:"boot_milestones,omitempty"`
-	QemuErrors      []string             `json:"qemu_errors,omitempty"`
-	DiskBytes       int64                `json:"disk_bytes"`
-	DiskDeltaBytes  int64                `json:"disk_delta_bytes"`
-	CPUPercent      float64              `json:"cpu_percent"`
-	ColdRebootCount int                  `json:"cold_reboot_count"`
-	UpdatedAt       string               `json:"updated_at,omitempty"`
-}
+type VMTelemetry = pluginproto.VMTelemetryResult
 
 // VMTelemetry queries structured, redacted runtime telemetry for vm.
 func (s *Server) VMTelemetry(ctx context.Context, vm string) (VMTelemetry, error) {

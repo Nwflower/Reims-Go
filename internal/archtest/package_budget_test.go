@@ -25,8 +25,8 @@ type pkgBudget struct {
 var legacyPackageBudgets = map[string]pkgBudget{
 	"internal/app":         {maxFiles: 106, maxLines: 27171},
 	"internal/host":        {maxFiles: 82, maxLines: 11685},
-	"internal/macos/reims": {maxFiles: 41, maxLines: 7724},
-	"internal/plugin":      {maxFiles: 42, maxLines: 13191},
+	"internal/macos/reims": {maxFiles: 41, maxLines: 7684},
+	"internal/plugin":      {maxFiles: 42, maxLines: 13142},
 }
 
 // TestPackageBudget enforces struct field ceilings and the per-package

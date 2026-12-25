@@ -1,7 +1,7 @@
 import '../i18n/domains/settings.gen'
 import { I18nKey, t } from '../i18n'
 import { vmRefKey } from './vmRef'
-import { hostCapabilities } from './hostCapabilities'
+import { hostCapabilities, type HostCapabilities } from './hostCapabilities'
 import type { Config, HostReport, Locale, Task, VMListItem } from '../types'
 
 interface HypervisorSettingsView {
@@ -168,5 +168,90 @@ export function describeHostWHPX(
       return { short: tr('whpxNoHvShort'), hint: tr('whpxNoHv'), tone: 'warn', canEnable: false }
     default:
       return { short: tr('whpxUnsupportedShort'), hint: tr('whpxUnsupported'), tone: 'warn', canEnable: false }
+  }
+}
+
+export function describeHostKVM(locale: Locale, kvm: string | undefined): {
+  short: string
+  hint: string
+  tone: 'ok' | 'warn'
+} {
+  const tr = (k: I18nKey) => t(locale, k)
+  switch (kvm) {
+    case 'ready':
+      return { short: tr('hostReady'), hint: '', tone: 'ok' }
+    case 'missing':
+      return { short: tr('kvmMissingShort'), hint: tr('kvmMissing'), tone: 'warn' }
+    case 'permission':
+      return { short: tr('kvmPermissionShort'), hint: tr('kvmPermission'), tone: 'warn' }
+    case 'no_virt':
+      return { short: tr('kvmNoVirtShort'), hint: tr('kvmNoVirt'), tone: 'warn' }
+    case 'unsupported':
+      return { short: tr('kvmUnsupportedShort'), hint: tr('kvmUnsupported'), tone: 'warn' }
+    case 'probing':
+    case undefined:
+    case '':
+      return { short: tr('hostProbing'), hint: '', tone: 'warn' }
+    default:
+      return { short: tr('hostNeedsAction'), hint: tr('kvmMissing'), tone: 'warn' }
+  }
+}
+
+export function hostProviderLabel(caps: HostCapabilities, tr: (k: I18nKey) => string): string {
+  switch (caps.provider) {
+    case 'apple_vz':
+      return tr('appleVirtualizationTitle')
+    case 'whpx':
+      return tr('whpxTitle')
+    case 'kvm':
+      return 'KVM'
+    case 'none':
+      return tr('hostVirtualization')
+    default: {
+      const exhaustive: never = caps.provider
+      return exhaustive
+    }
+  }
+}
+
+/** Shared virtualization summary for HostView and Setup so KVM/WHPX/Apple VZ stay consistent. */
+export function describeHostVirtualization(
+  locale: Locale,
+  host: Pick<HostReport, 'whpx' | 'kvm' | 'pending_hypervisor_boot' | 'os' | 'arch' | 'capabilities' | 'apple_virtualization'>,
+  caps: HostCapabilities,
+  hostReady: boolean,
+): HostWHPXSummary {
+  const tr = (k: I18nKey) => t(locale, k)
+  switch (caps.provider) {
+    case 'whpx':
+      return describeHostWHPX(locale, host)
+    case 'apple_vz':
+      return {
+        short: tr(hostReady ? 'hostReady' : caps.runner === 'probing' ? 'hostProbing' : 'hostNeedsAction'),
+        hint: [tr('diagFindingNivfoldDesc'), host.apple_virtualization?.detail].filter(Boolean).join(' '),
+        tone: hostReady ? 'ok' : 'warn',
+        canEnable: false,
+      }
+    case 'kvm': {
+      const kvm = describeHostKVM(locale, host.kvm)
+      if (caps.virtualization === 'ready') {
+        return { short: tr('hostReady'), hint: '', tone: 'ok', canEnable: false }
+      }
+      if (caps.virtualization === 'probing') {
+        return { short: tr('hostProbing'), hint: kvm.hint, tone: 'warn', canEnable: false }
+      }
+      return { short: kvm.short, hint: kvm.hint, tone: 'warn', canEnable: false }
+    }
+    case 'none':
+      return {
+        short: tr(caps.virtualization === 'unsupported' ? 'kvmUnsupportedShort' : 'hostNeedsAction'),
+        hint: caps.virtualization === 'unsupported' ? tr('kvmUnsupported') : '',
+        tone: 'warn',
+        canEnable: false,
+      }
+    default: {
+      const exhaustive: never = caps.provider
+      return exhaustive
+    }
   }
 }

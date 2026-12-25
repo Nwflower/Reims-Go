@@ -1,4 +1,4 @@
-// Single source of truth for UI Contract v2 (see docs/plugin-architecture.md).
+// Single source of truth for UI Contract v2.
 // Renaming or removing any stable entry here is a uiApi major bump.
 //
 // Every entry is either stable or experimental. Stable entries must be emitted

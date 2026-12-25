@@ -148,7 +148,7 @@ func spawnWindowWithDataRoot(args []string, dataRoot string) error {
 		return err
 	}
 	if dataRoot != "" {
-		args = append(args, flagDataRoot+dataRoot)
+		args = append(args, WindowArgs{DataRoot: dataRoot}.Args()...)
 	}
 	cmd := exec.Command(exe, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: detachedProcess | syscall.CREATE_NEW_PROCESS_GROUP}

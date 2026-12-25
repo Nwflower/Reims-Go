@@ -18,6 +18,7 @@
   "setupNoGPU": "No Vulkan GPU found; only software rendering will work",
   "setupRecMem": "{n} GB recommended",
   "setupRuntimeDesc": "Install the x86-64 runtime, the ARM64 runtime, or both.",
+  "setupRuntimeDescLinux": "Install the runtime needed to start virtual machines.",
   "setupLater": "Later",
   "setupDone": "Done",
   "setupImport": "Import a local package…",

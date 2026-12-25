@@ -164,7 +164,6 @@ func newFakeInstallSupervisorApp(t *testing.T, drv *fakeInstallSupervisorDriver)
 			pendingChanges:     make(map[string][]PendingChange),
 			rebootWatchers:     make(map[string]rebootWatcherEntry),
 			installSupervisors: make(map[string]rebootWatcherEntry),
-			diskPaths:          make(map[string]cachedDiskPath),
 			procSamples:        make(map[string]host.ProcessSample),
 		},
 		pollWake: make(chan struct{}, 1),

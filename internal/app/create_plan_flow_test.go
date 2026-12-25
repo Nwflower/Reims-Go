@@ -13,6 +13,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/linux/wsldriver"
 )
 
 func TestAppGetCreatePlanRejectsUnsupportedDriver(t *testing.T) {
@@ -108,5 +109,115 @@ func TestAppGetCreatePlanInvalidSourceAndVersion(t *testing.T) {
 	coded = nil
 	if !errors.As(err, &coded) || coded.Code != "E_CREATE_PLAN_INVALID_VERSION" {
 		t.Fatalf("invalid version err = %v, want E_CREATE_PLAN_INVALID_VERSION", err)
+	}
+}
+
+type noopWSLCommander struct{}
+
+func (noopWSLCommander) Run(_ context.Context, _ ...string) ([]byte, []byte, error) {
+	return nil, nil, errors.New("CreatePlan must not invoke wsl.exe")
+}
+
+func (noopWSLCommander) StartKeepalive(_ context.Context, _ string) (func(), error) {
+	return nil, errors.New("CreatePlan must not start WSL keepalive")
+}
+
+type unadvertisedCreatePlanDriver struct {
+	driver.Driver
+}
+
+func (u unadvertisedCreatePlanDriver) Capabilities() []string {
+	// Intentionally omits driver.CapCreatePlan to test D3 capability gating.
+	return []string{driver.CapHosted}
+}
+
+func (u unadvertisedCreatePlanDriver) CreatePlan(context.Context, driver.CreatePlanInput) (driver.CreatePlanSpec, error) {
+	return driver.CreatePlanSpec{RecommendedName: "should-be-blocked"}, nil
+}
+
+func TestAppGetCreatePlanSupportsNonMacOSCreatePlanProvider(t *testing.T) {
+	dataRoot := filepath.Join(t.TempDir(), "fresh-wsl-root")
+	a := &App{cfg: &config.Config{DataRoot: dataRoot, Locale: i18n.EnUS}}
+	wslDrv := wsldriver.Options{
+		DriverID:  "test.driver.linux-wsl",
+		DataRoot:  func() string { return dataRoot },
+		Commander: noopWSLCommander{},
+	}.NewDriver()
+
+	plan, err := a.getCreatePlan(CreatePlanRequest{
+		DriverID: wslDrv.ID(),
+		Distro:   "ubuntu",
+	}, createPlanDeps{
+		inspectHost: func(string) host.Report {
+			return host.Report{
+				LogicalCPUs: 8,
+				TotalRAMGB:  16,
+				WSL:         &host.WSLStatus{State: host.Ready, Ready: true},
+			}
+		},
+		existingVMNames: func(context.Context, config.Config) []string {
+			return []string{"wsl-ubuntu"}
+		},
+		lookupDriver: func(id string) (driver.Driver, bool) {
+			if id == wslDrv.ID() {
+				return wslDrv, true
+			}
+			return nil, false
+		},
+	})
+	if err != nil {
+		t.Fatalf("getCreatePlan(wsl): %v", err)
+	}
+	if plan.DriverID != wslDrv.ID() {
+		t.Fatalf("driver_id = %q, want %q", plan.DriverID, wslDrv.ID())
+	}
+	if plan.HostReady == nil || !*plan.HostReady {
+		t.Fatalf("host_ready = %v, want true", plan.HostReady)
+	}
+	if plan.RecommendedName != "wsl-ubuntu-2" || plan.CPUs != 4 || plan.Memory != "4G" || plan.SourceMode != "wsl-rootfs" {
+		t.Fatalf("unexpected WSL plan: %+v", plan)
+	}
+	if len(plan.SupportedSourceModes) != 1 || plan.SupportedSourceModes[0] != "wsl-rootfs" {
+		t.Fatalf("supported_source_modes = %v", plan.SupportedSourceModes)
+	}
+	if _, err := os.Stat(dataRoot); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("GetCreatePlan(wsl) must be read-only and not create %s", dataRoot)
+	}
+
+	// D3 capability gate: driver implementing CreatePlanProvider WITHOUT declaring CapCreatePlan is rejected.
+	_, err = a.getCreatePlan(CreatePlanRequest{DriverID: "test.driver.nocap"}, createPlanDeps{
+		lookupDriver: func(string) (driver.Driver, bool) {
+			return unadvertisedCreatePlanDriver{Driver: wslDrv}, true
+		},
+	})
+	var coded *i18n.CodedError
+	if !errors.As(err, &coded) || coded.Code != "E_CREATE_PLAN_UNSUPPORTED_DRIVER" {
+		t.Fatalf("unadvertised CreatePlanProvider err = %v, want E_CREATE_PLAN_UNSUPPORTED_DRIVER", err)
+	}
+
+	// Unknown driver still returns E_CREATE_PLAN_UNSUPPORTED_DRIVER.
+	_, err = a.getCreatePlan(CreatePlanRequest{DriverID: "unknown.driver"}, createPlanDeps{
+		lookupDriver: func(string) (driver.Driver, bool) { return nil, false },
+	})
+	coded = nil
+	if !errors.As(err, &coded) || coded.Code != "E_CREATE_PLAN_UNSUPPORTED_DRIVER" {
+		t.Fatalf("unknown driver err = %v, want E_CREATE_PLAN_UNSUPPORTED_DRIVER", err)
+	}
+}
+
+func TestAppListDistributionsReadOnly(t *testing.T) {
+	a := &App{cfg: &config.Config{DataRoot: filepath.Join(t.TempDir(), "unused"), Locale: i18n.EnUS}}
+	list := a.ListDistributions()
+	if len(list) < 4 {
+		t.Fatalf("ListDistributions returned %d entries, want >= 4", len(list))
+	}
+	seen := map[string]bool{}
+	for _, d := range list {
+		seen[d.ID] = true
+	}
+	for _, want := range []string{"debian", "ubuntu", "alpine", "fedora"} {
+		if !seen[want] {
+			t.Errorf("ListDistributions missing %q", want)
+		}
 	}
 }

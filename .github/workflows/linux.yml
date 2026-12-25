@@ -1,0 +1,44 @@
+name: Linux client
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  amd64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      GOCACHE: ${{ github.workspace }}/.debug/cache/go-build
+      GOTMPDIR: ${{ github.workspace }}/.debug/runs/ci
+    steps:
+      - uses: actions/checkout@v4
+      - run: mkdir -p "$GOTMPDIR" "$GOCACHE"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/cache@v4
+        with:
+          path: .debug/cache/pnpm-store
+          key: ${{ runner.os }}-${{ runner.arch }}-pnpm10-${{ hashFiles('frontend/pnpm-lock.yaml') }}
+      - name: Install WebKitGTK build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libsecret-1-dev
+      - run: node scripts/debug/check.mjs
+      - run: pnpm --dir frontend --store-dir "$GITHUB_WORKSPACE/.debug/cache/pnpm-store" install --frozen-lockfile
+      - name: Go, frontend and TypeScript tests
+        run: node scripts/test.mjs ci
+      - name: Production frontend and Linux client without VM runtime
+        run: node scripts/build-linux.mjs
+      - run: go vet -tags desktop,production,webkit2_41 ./...
+      - run: test -x .debug/runs/linux-client/reims-go && .debug/runs/linux-client/reims-go version

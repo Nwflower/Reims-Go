@@ -1,4 +1,4 @@
-// Lazy-loaded interactive theme UI SDK (see docs/plugin-architecture.md).
+// Lazy-loaded interactive theme UI SDK.
 // Loaded only when a trusted interactive theme with `ui:script` is enabled.
 
 import {

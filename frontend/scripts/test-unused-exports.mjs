@@ -13,6 +13,7 @@ function findUnusedExports() {
   const { fileNames, options } = ts.parseJsonConfigFileContent(config, ts.sys, root)
   const service = ts.createLanguageService({
     ...ts.sys,
+    useCaseSensitiveFileNames: () => ts.sys.useCaseSensitiveFileNames,
     getCompilationSettings: () => options,
     getScriptFileNames: () => fileNames,
     getScriptVersion: () => '1',
@@ -20,11 +21,12 @@ function findUnusedExports() {
     getCurrentDirectory: () => root,
     getDefaultLibFileName: ts.getDefaultLibFilePath,
   })
-  // The test and contract scripts import src modules or read them as text. A
-  // name counts as used only in a script that also names its module.
-  const scripts = fs.readdirSync(import.meta.dirname)
-    .filter((name) => name !== path.basename(import.meta.filename))
-    .map((name) => fs.readFileSync(path.join(import.meta.dirname, name), 'utf8'))
+  // The test and contract scripts import src modules (directly or via a local
+  // helper fixture script) or read them as text. A name counts as used only in
+  // a script that names the module or imports a helper script that does.
+  const scriptEntries = fs.readdirSync(import.meta.dirname)
+    .filter((name) => name !== path.basename(import.meta.filename) && name.endsWith('.mjs'))
+    .map((name) => ({ name, text: fs.readFileSync(path.join(import.meta.dirname, name), 'utf8') }))
 
   const unused = []
   for (const file of fileNames) {
@@ -32,7 +34,11 @@ function findUnusedExports() {
     if (file.endsWith('.gen.ts') || file.endsWith('/bridgeContract.ts')) continue
     const source = service.getProgram().getSourceFile(file)
     const module = path.relative(path.join(root, 'src'), file).split(path.sep).join('/').replace(/(\/index)?\.tsx?$/, '')
-    const users = scripts.filter((text) => text.includes(`'./${module}'`) || text.includes(`'${path.basename(file)}'`))
+    const directUsers = scriptEntries.filter(({ text }) => text.includes(`'./${module}'`) || text.includes(`'${path.basename(file)}'`))
+    const directNames = new Set(directUsers.map((entry) => entry.name))
+    const users = scriptEntries
+      .filter((entry) => directNames.has(entry.name) || [...directNames].some((dep) => entry.text.includes(`'./${dep}'`)))
+      .map((entry) => entry.text)
     for (const statement of source.statements) {
       if (!ts.canHaveModifiers(statement) || !ts.getModifiers(statement)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) continue
       const names = ts.isVariableStatement(statement)

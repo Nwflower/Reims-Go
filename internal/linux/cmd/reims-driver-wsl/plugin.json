@@ -1,0 +1,117 @@
+{
+  "schema": 1,
+  "id": "reims.driver.wsl",
+  "version": "0.1.0",
+  "name": {
+    "zh-CN": "WSL Linux 发行版驱动",
+    "en-US": "WSL Linux Distribution Driver"
+  },
+  "description": {
+    "zh-CN": "管理本机 WSL 发行版并从官方 RootFS 导入新实例（只读发现既有发行版，严格保护非 Reims 托管实例）。",
+    "en-US": "Manage local WSL distributions and import new instances from official RootFS archives with strict unmanaged-distro protection."
+  },
+  "publisher": "reims-go",
+  "license": "MIT",
+  "platforms": ["windows/amd64"],
+  "engines": {
+    "pluginApi": "^1.3.0"
+  },
+  "entry": {
+    "sidecar": "bin/reims-driver-wsl.exe"
+  },
+  "permissions": ["driver:vm"],
+  "contributes": {
+    "guestDrivers": [
+      {
+        "id": "reims.driver.wsl",
+        "name": {
+          "zh-CN": "WSL (Windows 子系统)",
+          "en-US": "WSL (Linux Subsystem)"
+        },
+        "runtimeKind": "external",
+        "capabilities": ["hosted", "console", "create_plan", "snapshot", "cow_clone"],
+        "vmRoots": ["vms/wsl"],
+        "createSchema": {
+          "title": {
+            "zh-CN": "导入 WSL 发行版",
+            "en-US": "Import WSL Distribution"
+          },
+          "x-scope": "vm",
+          "x-order": ["rootfs_path", "distro", "wsl_version", "default_user"],
+          "properties": {
+            "rootfs_path": {
+              "type": "string",
+              "x-filePattern": "*.tar.gz;*.tar.xz;*.tar;*.wsl;*.vhdx",
+              "title": {
+                "zh-CN": "官方 RootFS / .wsl 镜像",
+                "en-US": "Official RootFS / .wsl Archive"
+              },
+              "required": true,
+              "x-scope": "vm"
+            },
+            "distro": {
+              "type": "string",
+              "title": {
+                "zh-CN": "Linux 发行版",
+                "en-US": "Linux Distribution"
+              },
+              "default": "ubuntu",
+              "x-scope": "vm"
+            },
+            "wsl_version": {
+              "type": "integer",
+              "title": {
+                "zh-CN": "WSL 版本",
+                "en-US": "WSL Version"
+              },
+              "default": 2,
+              "minimum": 1,
+              "maximum": 2,
+              "x-scope": "vm"
+            },
+            "default_user": {
+              "type": "string",
+              "title": {
+                "zh-CN": "默认用户（可选）",
+                "en-US": "Default User (Optional)"
+              },
+              "description": {
+                "zh-CN": "首次导入后自动创建该 Linux 用户并设为默认登录用户",
+                "en-US": "Create this Linux user and configure it as the default login user after import"
+              },
+              "x-scope": "vm"
+            }
+          }
+        },
+        "settingsSchema": {
+          "title": {
+            "zh-CN": "WSL 实例设置",
+            "en-US": "WSL Instance Settings"
+          },
+          "x-scope": "vm",
+          "x-order": ["distro", "default_user"],
+          "properties": {
+            "distro": {
+              "type": "string",
+              "title": {
+                "zh-CN": "Linux 发行版",
+                "en-US": "Linux Distribution"
+              },
+              "x-effect": "immediate",
+              "x-scope": "vm"
+            },
+            "default_user": {
+              "type": "string",
+              "title": {
+                "zh-CN": "默认用户",
+                "en-US": "Default User"
+              },
+              "x-effect": "next_start",
+              "x-scope": "vm"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

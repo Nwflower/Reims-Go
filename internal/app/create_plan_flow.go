@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -13,21 +14,24 @@ import (
 )
 
 // CreatePlanRequest specifies the driver, installation source, and optional
-// macOS release for App.GetCreatePlan.
+// guest release/distro for App.GetCreatePlan.
 type CreatePlanRequest struct {
 	DriverID     string `json:"driver_id"`
 	SourceMode   string `json:"source_mode"`
 	MacOSVersion string `json:"macos_version"`
+	Distro       string `json:"distro,omitempty"`
 }
 
 type createPlanDeps struct {
 	inspectHost     func(dataRoot string) host.Report
 	runtimeCaps     func(cfg *config.Config) (fixedModeSupported, captureSupported bool)
 	existingVMNames func(ctx context.Context, cfg config.Config) []string
+	lookupDriver    func(id string) (driver.Driver, bool)
 }
 
 // GetCreatePlan returns deterministic, read-only creation defaults for the
-// built-in Reims macOS driver. It never downloads images or writes VM files.
+// built-in Reims macOS driver or any active driver implementing
+// driver.CreatePlanProvider. It never downloads images or writes VM files.
 func (a *App) GetCreatePlan(req CreatePlanRequest) (CreatePlan, error) {
 	return a.getCreatePlan(req, createPlanDeps{
 		inspectHost: host.Inspect,
@@ -35,7 +39,22 @@ func (a *App) GetCreatePlan(req CreatePlanRequest) (CreatePlan, error) {
 		existingVMNames: func(ctx context.Context, cfg config.Config) []string {
 			return a.createPlanExistingVMNames(ctx, cfg)
 		},
+		lookupDriver: a.lookupDriverForCreatePlan,
 	})
+}
+
+func (a *App) lookupDriverForCreatePlan(id string) (driver.Driver, bool) {
+	a.mu.Lock()
+	dr := a.driverRouter
+	a.mu.Unlock()
+	if dr == nil {
+		return nil, false
+	}
+	drv, err := dr.DriverByID(id)
+	if err != nil || drv == nil {
+		return nil, false
+	}
+	return drv, true
 }
 
 func (a *App) getCreatePlan(req CreatePlanRequest, deps createPlanDeps) (CreatePlan, error) {
@@ -47,38 +66,95 @@ func (a *App) getCreatePlan(req CreatePlanRequest, deps createPlanDeps) (CreateP
 	if driverID == "" {
 		driverID = driver.BuiltinReimsMacOSDriverID
 	}
-	if driverID != driver.BuiltinReimsMacOSDriverID {
-		return CreatePlan{}, i18n.NewCodedError(
-			loc,
-			"E_CREATE_PLAN_UNSUPPORTED_DRIVER",
-			"err.create_plan.unsupported_driver",
-			i18n.Vars{"driver": rawDriver},
-			nil,
-		)
+
+	if driverID == driver.BuiltinReimsMacOSDriverID {
+		var rep host.Report
+		if deps.inspectHost != nil {
+			rep = deps.inspectHost(cfg.DataRoot)
+		}
+		var fixedMode, captureSupported bool
+		if deps.runtimeCaps != nil {
+			fixedMode, captureSupported = deps.runtimeCaps(&cfg)
+		}
+		var existing []string
+		if deps.existingVMNames != nil {
+			existing = deps.existingVMNames(a.baseCtx(), cfg)
+		}
+		return buildReimsCreatePlan(reimsCreatePlanInput{
+			SourceMode:         req.SourceMode,
+			MacOSVersion:       req.MacOSVersion,
+			Host:               rep,
+			Locale:             loc,
+			ExistingNames:      existing,
+			FixedModeSupported: fixedMode,
+			CaptureSupported:   captureSupported,
+		})
+	}
+
+	lookup := deps.lookupDriver
+	if lookup == nil {
+		lookup = a.lookupDriverForCreatePlan
+	}
+	drv, ok := lookup(driverID)
+	if !ok {
+		return CreatePlan{}, unsupportedCreatePlanDriverError(loc, rawDriver)
+	}
+	provider, ok := driver.CreatePlanProviderOf(drv)
+	if !ok {
+		return CreatePlan{}, unsupportedCreatePlanDriverError(loc, rawDriver)
 	}
 
 	var rep host.Report
 	if deps.inspectHost != nil {
 		rep = deps.inspectHost(cfg.DataRoot)
 	}
-	var fixedMode, captureSupported bool
-	if deps.runtimeCaps != nil {
-		fixedMode, captureSupported = deps.runtimeCaps(&cfg)
-	}
 	var existing []string
 	if deps.existingVMNames != nil {
 		existing = deps.existingVMNames(a.baseCtx(), cfg)
 	}
 
-	return buildReimsCreatePlan(reimsCreatePlanInput{
-		SourceMode:         req.SourceMode,
-		MacOSVersion:       req.MacOSVersion,
-		Host:               rep,
-		Locale:             loc,
-		ExistingNames:      existing,
-		FixedModeSupported: fixedMode,
-		CaptureSupported:   captureSupported,
+	passExisting := existing
+	if _, isSidecar := drv.(*driver.SidecarDriver); isSidecar {
+		passExisting = nil
+	}
+	spec, err := provider.CreatePlan(a.baseCtx(), driver.CreatePlanInput{
+		DriverID:      driverID,
+		SourceMode:    req.SourceMode,
+		Distro:        req.Distro,
+		Host:          rep,
+		Locale:        string(loc),
+		ExistingNames: passExisting,
 	})
+	if err != nil {
+		return CreatePlan{}, err
+	}
+	recName := deduplicateRecommendedName(spec.RecommendedName, existing)
+	ready := spec.HostReady
+	return CreatePlan{
+		DriverID:             driverID,
+		SourceMode:           spec.SourceMode,
+		SupportedSourceModes: spec.SupportedSourceModes,
+		RecommendedName:      recName,
+		CPUs:                 spec.CPUs,
+		Memory:               spec.Memory,
+		DiskSize:             spec.DiskSize,
+		DiskController:       spec.DiskController,
+		NetworkMode:          spec.NetworkMode,
+		Network:              spec.Network,
+		HostReady:            &ready,
+		HostReadinessReason:  spec.HostReadinessReason,
+		Options:              spec.Options,
+	}, nil
+}
+
+func unsupportedCreatePlanDriverError(loc i18n.Locale, rawDriver string) error {
+	return i18n.NewCodedError(
+		loc,
+		"E_CREATE_PLAN_UNSUPPORTED_DRIVER",
+		"err.create_plan.unsupported_driver",
+		i18n.Vars{"driver": rawDriver},
+		nil,
+	)
 }
 
 func (a *App) probeCreatePlanRuntimeCaps(cfg *config.Config) (fixedModeSupported, captureSupported bool) {
@@ -118,4 +194,27 @@ func (a *App) createPlanExistingVMNames(ctx context.Context, cfg config.Config) 
 		}
 	}
 	return listRegisteredReimsVMNames(cfg.DataRoot)
+}
+
+func deduplicateRecommendedName(base string, existing []string) string {
+	name := strings.TrimSpace(base)
+	if name == "" || len(existing) == 0 {
+		return name
+	}
+	used := make(map[string]struct{}, len(existing))
+	for _, n := range existing {
+		if trimmed := strings.TrimSpace(n); trimmed != "" {
+			used[strings.ToLower(trimmed)] = struct{}{}
+		}
+	}
+	if _, clash := used[strings.ToLower(name)]; !clash {
+		return name
+	}
+	for i := 2; i < 1000; i++ {
+		cand := fmt.Sprintf("%s-%d", name, i)
+		if _, clash := used[strings.ToLower(cand)]; !clash {
+			return cand
+		}
+	}
+	return name
 }

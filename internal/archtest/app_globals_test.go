@@ -36,7 +36,7 @@ func TestAppPackageGlobalsRatchet(t *testing.T) {
 	seenAllowed := map[string]bool{}
 
 	for _, s := range sources(t) {
-		if s.isTest() || s.dir() != "internal/app" {
+		if s.isTest() || !isSubtree(s.dir(), "internal/app") {
 			continue
 		}
 		for _, decl := range s.file.Decls {

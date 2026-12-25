@@ -10,6 +10,7 @@ import {driver} from '../models';
 import {plugin} from '../models';
 import {netproxy} from '../models';
 import {guesttools} from '../models';
+import {distro} from '../models';
 import {runtime} from '../models';
 import {installer} from '../models';
 import {http} from '../models';
@@ -82,6 +83,8 @@ export function DownloadAndAttachOnlineRecovery(arg1:string,arg2:string):Promise
 export function DownloadAppUpdate():Promise<string>;
 
 export function DownloadAutoInstallOCR(arg1:string,arg2:string):Promise<Record<string, any>>;
+
+export function DownloadDistributionAssets(arg1:app.DistroDownloadRequest):Promise<string>;
 
 export function DownloadInstaller(arg1:string):Promise<string>;
 
@@ -171,6 +174,8 @@ export function GetVMTimezone(arg1:string,arg2:string):Promise<app.VMTimezoneSta
 
 export function GetVMUSB(arg1:string):Promise<reims.USBStatus>;
 
+export function InspectAndroidMedia(arg1:string):Promise<distro.AndroidMediaReport>;
+
 export function InspectPluginArchive(arg1:string):Promise<plugin.ScanReport>;
 
 export function InstallAppUpdate():Promise<void>;
@@ -191,7 +196,11 @@ export function InvokePluginCommand(arg1:string,arg2:string,arg3:Record<string, 
 
 export function LinkPluginDev(arg1:string):Promise<plugin.PluginInfo>;
 
+export function ListAndroidPortals():Promise<Array<distro.OfficialAndroidPortal>>;
+
 export function ListAutoInstallers(arg1:string):Promise<Array<app.AutoInstallerProviderView>>;
+
+export function ListDistributions():Promise<Array<distro.Distribution>>;
 
 export function ListDrivers():Promise<Array<driver.DriverSummary>>;
 

@@ -31,7 +31,7 @@ test('useVMActions.openVMSettings resolves refreshed entry before selecting and 
   const fn = src.slice(start, end)
   assert.match(fn, /const hasDriverPrefix = ref\.includes\(':'\)/)
   assert.match(fn, /const bareName = hasDriverPrefix \? ref\.slice\(ref\.indexOf\(':'\) \+ 1\) : ref/)
-  assert.match(fn, /if \(prefixDriver && !isMacOSDriver\(prefixDriver\)\) return/)
+  assert.match(fn, /if \(!isMacOSDriver\(vm\.driver_id\)\) \{[\s\S]*?opts\.openDriverSettings\?\.\(vm\)/)
   assert.match(fn, /api\.GetVMDetail\(vm\.name\)/)
   assert.match(fn, /list\.find\(\(v\) => vmRefKey\(v\) === ref\)/)
   assert.match(fn, /isMacOSDriver\(prefixDriver\) \? list\.find\(\(v\) => !v\.driver_id && v\.name === bareName\) : undefined/)

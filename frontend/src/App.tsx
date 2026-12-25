@@ -18,10 +18,11 @@ import { OnlineRecoveryDialog } from './macos/OnlineRecoveryDialog'
 import { VersionArt } from './macos/VersionArt'
 import { buildFallbackChain, I18nKey, localeDir, parseAppError, resolveActiveLocale, setPluginLocales, t } from './i18n'
 import { hasVisibleDialog } from './lib/dialogState'
-import { guestFamilyOf, hasStambhaRuntime, isMacOSDriver, vmFeatures } from './lib/endpoints'
+import { editableDriverSettings } from './lib/driverSettings'
+import { guestFamilyOf, hasStambhaRuntime, isMacOSDriver, liveVMInfo, vmFeatures } from './lib/endpoints'
 import { resolveFullscreenHotkey } from './lib/fullscreenHotkey'
 import { needsRuntimeSetup } from './lib/guestDrivers'
-import { hostCapabilities, hostIsReady } from './lib/hostCapabilities'
+import { hostCapabilities, hostIsReady, needsPortableRuntime } from './lib/hostCapabilities'
 import { isShortcut } from './lib/shortcuts'
 import { countHostAdvice } from './lib/hostAdvice'
 import { pluginViewKey, type PluginViewRoute } from './lib/pluginViewRouter'
@@ -111,7 +112,7 @@ export const App: React.FC = () => {
   const setupDismissedRef = useRef(false)
   const pendingDetailReloadRef = useRef(false)
   const failGenericLabelRef = useRef('')
-  const windowsRuntimeRef = useRef(false)
+  const portableRuntimeRef = useRef(false)
 
   const refresh = useCallback((reloadDetail = false): Promise<AppState | null> => {
     if (reloadDetail) pendingDetailReloadRef.current = true
@@ -142,7 +143,7 @@ export const App: React.FC = () => {
           pendingSetupAdvanceRef.current = false
           console.warn('[app] GetState after setup failed:', e)
           failRef.current(failGenericLabelRef.current, e)
-          if (!setupDismissedRef.current) setSetupStage(windowsRuntimeRef.current ? 'runtime' : null)
+          if (!setupDismissedRef.current) setSetupStage(portableRuntimeRef.current ? 'runtime' : null)
         }
         return null
       }
@@ -231,15 +232,16 @@ export const App: React.FC = () => {
   const matchedDetail = detail && selectedVM && selectedIsMacOS && detail.name === selectedVM.name ? detail : null
   const freshDetail = !detailStale ? matchedDetail : null
   const selectedFeatures = vmFeatures(vmInfo ?? selectedVM, state?.host)
-  const driverSettings = selectedFeatures.runnerReady ? editable : undefined
+  const driverSettings = editable
   const settingsReady = !!freshDetail || !!driverSettings
   const fixedModeSupported = state?.active_runtime?.manifest.capabilities?.some((c) => c.trim().toLowerCase() === 'display-fixed-mode') ?? false
   const diskCacheSupported = state?.active_runtime?.manifest.capabilities?.some((c) => c.trim().toLowerCase() === 'win32-native-aio') ?? false
   const aspectLockSupported = state?.active_runtime?.manifest.capabilities?.some((c) => c.trim().toLowerCase() === 'window-aspect-lock') ?? false
   const stambhaAvailable = hasStambhaRuntime(state?.runtimes)
   const caps = hostCapabilities(state?.host)
-  const nativeTitlebar = caps.native_menu
-  windowsRuntimeRef.current = caps.windows_runtime
+  const nativeTitlebar = caps.native_title_bar
+  const nativeMenu = caps.native_menu
+  portableRuntimeRef.current = needsPortableRuntime(caps)
   const hostReady = hostIsReady(caps, !!state?.active_runtime || stambhaAvailable)
   const canSuspend = state?.can_suspend ?? false
   const canSuspendVM = (vm: VMListItem | undefined) => {
@@ -247,12 +249,26 @@ export const App: React.FC = () => {
     return f.macos ? canSuspend : f.suspend
   }
   const fullscreenHotkey = caps.fullscreen_hotkey && state?.config.fullscreen_hotkey_enabled ? resolveFullscreenHotkey(state.config.fullscreen_hotkey) : undefined
-  const showSetup = !!state && (state.needs_setup || (caps.windows_runtime && setupStage === 'runtime'))
+  const showSetup = !!state && (state.needs_setup || (needsPortableRuntime(caps) && setupStage === 'runtime'))
   const showReadOnly = !!state && !showSetup && !!state.data_root_status?.read_only
 
   const actions = useVMActions({
     state, vms, selected, selectedVM, selectedFeatures, locale, showReadOnly, vmBusy,
-    canSuspendVM, findVM, setSelected, setDetail: setFreshDetail, refresh, pushToast, fail,
+    canSuspendVM, findVM, setSelected, setDetail: setFreshDetail,
+    openDriverSettings: (vm) => {
+      const id = vm.driver_id ?? ''
+      if (!id) return
+      void Promise.all([
+        api.GetVMInfo(id, vm.name).catch((e) => { console.warn('[settings] GetVMInfo failed:', e); return null }),
+        api.ListDrivers().catch((e) => { console.warn('[settings] ListDrivers failed:', e); return [] }),
+      ]).then(([info, list]) => {
+        const merged = liveVMInfo(vm, info)
+        const drv = list?.find((d) => d.id === id)
+        const s = editableDriverSettings(merged, drv)
+        if (s) setEditing(s)
+      })
+    },
+    refresh, pushToast, fail,
   })
   const wizard = useCreateVMFlow({
     state, locale, selected, hostPageID: HOST_ID, stambhaAvailable, fixedModeSupported,
@@ -414,7 +430,7 @@ export const App: React.FC = () => {
     actions.discardSuspendTarget || actions.sendTextTarget || actions.cloneSource || actions.onlineRecoveryTarget || actions.diagResult || update.confirming ||
     streams.closeDownloadsOpen || streams.elevationQueue.length > 0 || streams.confirmQueue.length > 0
   shortcutRef.current = (e: KeyboardEvent) => {
-    if (!state || !isShortcut(e, nativeTitlebar)) return
+    if (!state || !isShortcut(e, nativeMenu)) return
     const k = e.key.toLowerCase()
     if (k === 'k' && cmdPaletteOpen) { e.preventDefault(); setCmdPaletteOpen(false); return }
     if (appDialogOpen || hasVisibleDialog()) return
@@ -497,7 +513,7 @@ export const App: React.FC = () => {
   return (
     <ThemeVisualsProvider payload={activeThemePayload}>
     <TooltipProvider>
-      {nativeTitlebar && <ApplicationMenu props={titleMenuProps} onReady={setNativeMenuReady} state={{
+      {nativeMenu && <ApplicationMenu props={titleMenuProps} onReady={setNativeMenuReady} state={{
         workspaceReady, dialogOpen: workspaceReady && (!!appDialogOpen || pv.pluginViewState.dialogs.length > 0),
         selectedVMKey: selectedVM && vmRefKey(selectedVM), vmSettingsReady: settingsReady,
       }} />}

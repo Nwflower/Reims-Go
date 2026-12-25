@@ -261,29 +261,38 @@ func (e *InvalidParamsError) Error() string {
 	return e.Method + ": " + e.Reason
 }
 
+// DecodeInto decodes one request into out (which must be a non-nil pointer).
+// An absent or null params member leaves out unchanged. With strict set, a
+// field the contract does not define, or trailing data after the request
+// object, is an error instead of being dropped silently.
+func DecodeInto(method string, raw json.RawMessage, strict bool, out any) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	if !strict {
+		if err := json.Unmarshal(trimmed, out); err != nil {
+			return &InvalidParamsError{Method: method, Reason: err.Error()}
+		}
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(out); err != nil {
+		return &InvalidParamsError{Method: method, Reason: err.Error()}
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return &InvalidParamsError{Method: method, Reason: "unexpected data after the request object"}
+	}
+	return nil
+}
+
 // DecodeParams decodes one request into out. An absent or null params member
 // leaves out at its zero value. With strict set, a field the contract does not
 // define, or trailing data after the request object, is an error instead of
 // being dropped silently.
 func DecodeParams[T any](method string, raw json.RawMessage, strict bool) (T, error) {
 	var out T
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return out, nil
-	}
-	if !strict {
-		if err := json.Unmarshal(trimmed, &out); err != nil {
-			return out, &InvalidParamsError{Method: method, Reason: err.Error()}
-		}
-		return out, nil
-	}
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&out); err != nil {
-		return out, &InvalidParamsError{Method: method, Reason: err.Error()}
-	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return out, &InvalidParamsError{Method: method, Reason: "unexpected data after the request object"}
-	}
-	return out, nil
+	err := DecodeInto(method, raw, strict, &out)
+	return out, err
 }

@@ -32,33 +32,6 @@ func (r *Registry) Menus(slot string) []MenuContribution {
 	return out
 }
 
-func (r *Registry) RegisterVMCard(sc *Scope, c VMCardContribution) {
-	c.PluginID = sc.PluginID()
-	addScoped(r, sc, &r.vmCards, c, func(x VMCardContribution) bool { return x.PluginID == c.PluginID && x.ID == c.ID }, func() bool { return len(r.vmCards) < DeclaredUISlots["vm.card"] })
-}
-
-func (r *Registry) VMCards() []VMCardContribution { return listScoped(r, &r.vmCards) }
-
-func (r *Registry) RegisterSettingsPage(sc *Scope, sp SettingsPageContribution) {
-	sp.PluginID = sc.PluginID()
-	addScoped(r, sc, &r.settingsPages, sp, func(x SettingsPageContribution) bool { return x.PluginID == sp.PluginID && x.ID == sp.ID }, func() bool { return len(r.settingsPages) < DeclaredUISlots["settings.plugin"] })
-}
-
-func (r *Registry) SettingsPages() []SettingsPageContribution { return listScoped(r, &r.settingsPages) }
-
-func (r *Registry) RegisterStatusItem(sc *Scope, si StatusItemContribution) {
-	if si.Slot == "" {
-		si.Slot = "statusbar.right"
-	}
-	if !IsDeclaredSlot(si.Slot) {
-		return
-	}
-	si.PluginID = sc.PluginID()
-	addScoped(r, sc, &r.statusItems, si, func(x StatusItemContribution) bool { return x.PluginID == si.PluginID && x.ID == si.ID }, func() bool { return len(r.statusItems) < DeclaredUISlots[si.Slot] })
-}
-
-func (r *Registry) StatusItems() []StatusItemContribution { return listScoped(r, &r.statusItems) }
-
 func (r *Registry) RegisterPanel(sc *Scope, p PanelContribution) {
 	if !IsDeclaredSlot(p.Slot) {
 		return

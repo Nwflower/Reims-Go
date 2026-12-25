@@ -15,11 +15,11 @@ import {
 import { AUTO_RESOLUTION_OPTION, initialWizardManualResolution, resolveEffectiveWizardOpts, selectWizardResolution, switchWizardGraphics, toggleWizardBorderless } from '../lib/displayResolution'
 import { driverRunnerReady, isMacOSDriver, STAMBHA_DRIVER_ID } from '../lib/endpoints'
 import { FullscreenDisplayPreset, fullscreenDisplayPresets, resolveAutoDisplayPreset, windowDisplayPresets } from '../lib/format'
-import { defaultGuestDriver, restoreImageField } from '../lib/guestDrivers'
+import { defaultGuestDriver, distroDownloadModeKey, filterDistributionsForModes, findDistroDownloadTask, isAndroidDriver, mapDistroDownloadToOptions, mergeDriverPlanOptions, restoreImageField, selectedAndroidMediaPath } from '../lib/guestDrivers'
 import { findActiveInstallerTask, findRunningRestoreTask, taskStopAction, taskTitle } from '../lib/tasks'
 import { useNetworkPlan } from '../lib/useNetworkPlan'
 import { ARMNetwork } from './ARMNetwork'
-import type { AutoInstallerProviderView, AutoInstallStartRequest, CachedInstaller, CreateOpts, DriverSummary, HostReport, Locale, ProvisionRequest, Release, Task, ValidationIssue, VMNetworkSettings } from '../types'
+import type { AndroidMediaReport, AutoInstallerProviderView, AutoInstallStartRequest, CachedInstaller, CreateOpts, CreatePlan, Distribution, DriverSummary, HostReport, Locale, OfficialAndroidPortal, ProvisionRequest, Release, Task, ValidationIssue, VMNetworkSettings } from '../types'
 import { Button } from '../ui/controls'
 import { Modal } from '../ui/dialog'
 import { api } from '../wails'
@@ -90,6 +90,114 @@ export const CreateWizard: React.FC<Props> = ({
     : armInstall === 'manual' ? ['restore_ipsw', 'development_restore'] : []
   const restoreField = activeDriver && restoreImageField(activeDriver, host)
   const updateRestorePath = useCallback((path: string) => setRestorePath(path), [])
+
+  const [distributions, setDistributions] = useState<Distribution[]>([])
+  const [androidPortals, setAndroidPortals] = useState<OfficialAndroidPortal[]>([])
+  const [androidMediaReport, setAndroidMediaReport] = useState<AndroidMediaReport | null>(null)
+  const [driverPlan, setDriverPlan] = useState<CreatePlan | null>(null)
+  const selectedDistro = typeof driverOpts.distro === 'string' ? driverOpts.distro : ''
+  const distroModeKey = distroDownloadModeKey(driverPlan?.supported_source_modes)
+  const distroTask = !legacyDriver && selectedDistro ? findDistroDownloadTask(tasks, selectedDistro, distroModeKey) : undefined
+  const appliedDistroTaskRef = useRef('')
+  const appliedDistroFieldsRef = useRef<{ driverID: string; distro: string; fields: string[] } | null>(null)
+  const androidDriverSelected = !legacyDriver && isAndroidDriver(activeDriver)
+  const androidMediaPath = androidDriverSelected ? selectedAndroidMediaPath(driverOpts) : ''
+
+  useEffect(() => {
+    if (legacyDriver || !activeDriver?.capabilities?.includes('create_plan')) {
+      setDriverPlan(null)
+      return
+    }
+    let active = true
+    api.GetCreatePlan({ driver_id: driverID, source_mode: '', macos_version: '', distro: selectedDistro })
+      .then((plan) => {
+        if (!active || !plan) return
+        setDriverPlan(plan)
+        if (!touchedRef.current.has('name') && plan.recommended_name) {
+          setOpts((prev) => ({ ...prev, name: plan.recommended_name }))
+        }
+        setDriverOpts((prev) => mergeDriverPlanOptions(prev, plan))
+      })
+      .catch((e) => console.warn('[wizard] GetCreatePlan (driver) failed:', e))
+    return () => { active = false }
+  }, [legacyDriver, driverID, activeDriver, selectedDistro])
+
+  useEffect(() => {
+    if (legacyDriver || androidDriverSelected || !activeDriver?.create_schema?.properties?.distro) {
+      setDistributions([])
+      return
+    }
+    let active = true
+    api.ListDistributions()
+      .then((list) => {
+        if (!active) return
+        const filtered = filterDistributionsForModes(list ?? [], driverPlan?.supported_source_modes)
+        setDistributions(filtered)
+        if (filtered.length > 0) {
+          setDriverOpts((prev) => (prev.distro ? prev : { ...prev, distro: filtered[0].id }))
+        }
+      })
+      .catch((e) => console.warn('[wizard] ListDistributions failed:', e))
+    return () => { active = false }
+  }, [legacyDriver, androidDriverSelected, activeDriver, driverPlan?.supported_source_modes])
+
+  useEffect(() => {
+    const prevApplied = appliedDistroFieldsRef.current
+    if (prevApplied && (prevApplied.driverID !== driverID || prevApplied.distro !== selectedDistro)) {
+      appliedDistroFieldsRef.current = null
+      appliedDistroTaskRef.current = ''
+      setDriverOpts((prev) => {
+        let changed = false
+        const next = { ...prev }
+        for (const f of prevApplied.fields) {
+          if (Object.prototype.hasOwnProperty.call(next, f) && next[f] !== '') {
+            delete next[f]
+            changed = true
+          }
+        }
+        return changed ? next : prev
+      })
+    }
+  }, [driverID, selectedDistro])
+
+  useEffect(() => {
+    if (!distroTask || distroTask.status !== 'done' || !distroTask.result) return
+    const key = `${driverID}:${selectedDistro}:${distroTask.id}:${distroTask.updated_at}`
+    if (appliedDistroTaskRef.current === key) return
+    const mapped = mapDistroDownloadToOptions(distroTask.result, activeDriver?.create_schema?.properties)
+    const fields = Object.keys(mapped)
+    if (fields.length === 0) return
+    appliedDistroTaskRef.current = key
+    appliedDistroFieldsRef.current = { driverID, distro: selectedDistro, fields }
+    setDriverOpts((prev) => ({ ...prev, ...mapped }))
+  }, [distroTask, driverID, selectedDistro, activeDriver])
+
+  useEffect(() => {
+    if (!androidDriverSelected) {
+      setAndroidPortals([])
+      return
+    }
+    let active = true
+    api.ListAndroidPortals()
+      .then((list) => { if (active) setAndroidPortals(list ?? []) })
+      .catch((e) => console.warn('[wizard] ListAndroidPortals failed:', e))
+    return () => { active = false }
+  }, [androidDriverSelected])
+
+  useEffect(() => {
+    if (!androidMediaPath) {
+      setAndroidMediaReport(null)
+      return
+    }
+    let active = true
+    api.InspectAndroidMedia(androidMediaPath)
+      .then((rep) => { if (active) setAndroidMediaReport(rep ?? null) })
+      .catch((e) => {
+        if (active) setAndroidMediaReport(null)
+        console.warn('[wizard] InspectAndroidMedia failed:', e)
+      })
+    return () => { active = false }
+  }, [androidMediaPath])
 
   const [opts, setOpts] = useState<CreateOpts>(() =>
     defaultCreateOpts({ host, locale, driverID, fixedModeSupported, captureSupported, draft }),
@@ -354,7 +462,13 @@ export const CreateWizard: React.FC<Props> = ({
                 restorePath={restorePath} driverOpts={driverOpts} driverCreating={driverCreating}
                 tasks={tasks} draft={draft} opts={opts} releases={releases} releasesErr={releasesErr}
                 needGB={needGB} armImageTask={armImageTask} isCached={isCached} activeRelease={activeRelease}
-                onSelectDriver={(id) => { setDriverID(id); setArmMode('ipsw'); setDriverOpts({}); setRestorePath(''); setStep(1); setErr('') }}
+                onSelectDriver={(id) => { setDriverID(id); setArmMode('ipsw'); setDriverOpts({}); setDriverPlan(null); setRestorePath(''); setStep(1); setErr('') }}
+                distributions={distributions}
+                distroBootModes={driverPlan?.supported_source_modes ?? []}
+                distroTask={distroTask}
+                androidPortals={androidPortals}
+                androidMediaReport={androidMediaReport}
+                driverReadinessWarn={driverPlan && driverPlan.host_ready === false ? driverPlan.host_readiness_reason : ''}
                 armMode={armInstall} hiddenFields={hiddenFields}
                 onArmMode={(mode) => { setArmMode(mode); setErr('') }}
                 onDriverOpts={setDriverOpts} onRestorePath={updateRestorePath} onCancelTask={onCancelTask}

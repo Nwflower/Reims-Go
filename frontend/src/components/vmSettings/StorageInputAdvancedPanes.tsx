@@ -154,6 +154,7 @@ export const StorageSettingsPane: React.FC<StoragePaneProps> = ({
         running={running}
         disabled={busy}
         stagedDirty={changedCount > 0}
+        packetUplink={hostCapabilities(host).packet_uplink}
         onBusy={setBusy}
         onSaved={onSaved}
       />

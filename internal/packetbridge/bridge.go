@@ -10,13 +10,13 @@ import (
 	"io"
 	"net"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/networkmsg"
+	"github.com/Nwflower/reims-go/internal/privsock"
 )
 
 const bridgeSendQueueSize = 512
@@ -321,8 +321,11 @@ func openBridgeListener(cfg *Config) (net.Listener, error) {
 	if err := RequireUnixEndpoint(cfg.SocketPath, cfg.Port); err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(filepath.Dir(cfg.SocketPath), 0o755); err != nil {
+	if err := privsock.Prepare(cfg.SocketPath); err != nil {
 		return nil, networkmsg.Error("packet_loopback", err)
+	}
+	if info, err := os.Lstat(cfg.SocketPath); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return nil, networkmsg.Error("packet_loopback", errors.New("unix socket path is a symlink"))
 	}
 	_ = os.Remove(cfg.SocketPath)
 	l, err := net.Listen("unix", cfg.SocketPath)

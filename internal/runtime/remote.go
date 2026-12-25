@@ -134,18 +134,25 @@ func (s Source) webBase() string {
 
 // ListRemote lists published runtime packages, newest first. Alpha runtimes
 // are included only when includeAlpha is set. If the default repository cannot
-// be listed, it tries the original Reims-Go releases repository.
+// be listed or yields no usable releases for the requested channel, it tries
+// the fallback Reims-Go releases repository.
 func (s Source) ListRemote(ctx context.Context, includeAlpha bool) ([]Remote, error) {
 	list, err := s.listRemote(ctx, includeAlpha)
-	if err == nil || s.Repo != DefaultReleasesRepo || ctx.Err() != nil {
+	if (err == nil && len(list) > 0) || !strings.EqualFold(s.Repo, DefaultReleasesRepo) || ctx.Err() != nil {
 		return list, err
 	}
 
 	fallback := s
 	fallback.Repo = fallbackReleasesRepo
-	list, fallbackErr := fallback.listRemote(ctx, includeAlpha)
+	fbList, fallbackErr := fallback.listRemote(ctx, includeAlpha)
 	if fallbackErr != nil {
+		if err == nil {
+			return list, nil
+		}
 		return nil, fmt.Errorf("%s: %w; %s: %w", s.Repo, err, fallback.Repo, fallbackErr)
+	}
+	if len(fbList) > 0 || err != nil {
+		return fbList, nil
 	}
 	return list, nil
 }
@@ -164,6 +171,7 @@ func (s Source) listRemote(ctx context.Context, includeAlpha bool) ([]Remote, er
 		return nil, fmt.Errorf("list runtime releases: %w", err)
 	}
 	var out []Remote
+	sawHostArchive := false
 	for _, r := range rels {
 		if r.Draft || !strings.HasPrefix(r.TagName, runtimeTagPrefix) {
 			continue
@@ -189,7 +197,8 @@ func (s Source) listRemote(ctx context.Context, includeAlpha bool) ([]Remote, er
 		}
 		for _, a := range r.Assets {
 			switch {
-			case a.Name == "reims-runtime-win-x64-"+commit+".tar.zst":
+			case a.Name == HostRuntimeArchiveName(commit):
+				sawHostArchive = true
 				rem.ArchiveName, rem.ArchiveURL, rem.ArchiveSize = a.Name, a.URL, a.Size
 			case a.Name == sumsAsset:
 				rem.SumsURL = a.URL
@@ -205,6 +214,9 @@ func (s Source) listRemote(ctx context.Context, includeAlpha bool) ([]Remote, er
 			continue
 		}
 		out = append(out, rem)
+	}
+	if err := unpublishedLinuxRuntime(sawHostArchive); err != nil {
+		return nil, err
 	}
 	sortRemotesNewestFirst(out)
 	return out, nil
@@ -256,6 +268,7 @@ func (s Source) listRemoteWeb(ctx context.Context, includeAlpha bool) ([]Remote,
 		return nil, fmt.Errorf("parse releases.atom: %w", err)
 	}
 	var out []Remote
+	sawHostArchive := false
 	for _, e := range feed.Entries {
 		var pageURL string
 		for _, l := range e.Links {
@@ -280,9 +293,6 @@ func (s Source) listRemoteWeb(ctx context.Context, includeAlpha bool) ([]Remote,
 				channel = ChannelStable
 			}
 		}
-		if channel == ChannelAlpha && !includeAlpha {
-			continue
-		}
 		expURL := fmt.Sprintf("%s/%s/releases/expanded_assets/%s", web, s.Repo, tag)
 		expHTML, err := s.fetchText(ctx, expURL, "text/html")
 		if err != nil {
@@ -300,7 +310,8 @@ func (s Source) listRemoteWeb(ctx context.Context, includeAlpha bool) ([]Remote,
 			name := path.Base(href)
 			dl := web + href
 			switch {
-			case name == "reims-runtime-win-x64-"+commit+".tar.zst":
+			case name == HostRuntimeArchiveName(commit):
+				sawHostArchive = true
 				rem.ArchiveName, rem.ArchiveURL = name, dl
 			case name == sumsAsset:
 				rem.SumsURL = dl
@@ -311,7 +322,13 @@ func (s Source) listRemoteWeb(ctx context.Context, includeAlpha bool) ([]Remote,
 		if rem.ArchiveURL == "" || rem.SumsURL == "" || rem.SourceURL == "" {
 			continue
 		}
+		if rem.Channel == ChannelAlpha && !includeAlpha {
+			continue
+		}
 		out = append(out, rem)
+	}
+	if err := unpublishedLinuxRuntime(sawHostArchive); err != nil {
+		return nil, err
 	}
 	sortRemotesNewestFirst(out)
 	return out, nil

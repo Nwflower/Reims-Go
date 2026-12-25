@@ -7,8 +7,8 @@ import { AppState, DataRootChoice, Locale, MarketCatalogItem, ResolvedLocalePack
 import { Button } from '../ui/controls'
 import { PopupSelect } from '../ui/settings'
 import { gpuCompatHint, recommendedMemoryGB, shortGPUName } from '../lib/format'
-import { describeHostWHPX } from '../lib/hypervisor'
-import { hostCapabilities } from '../lib/hostCapabilities'
+import { describeHostVirtualization, hostProviderLabel } from '../lib/hypervisor'
+import { hostCapabilities, needsPortableRuntime } from '../lib/hostCapabilities'
 import { hasStambhaRuntime } from '../lib/endpoints'
 import { isDefaultRuntime, runtimePackages } from '../lib/runtimeStatus'
 import {
@@ -185,7 +185,7 @@ const FolderStep: React.FC<StepProps> = ({ locale, locales, state, tr, onLocale,
   return (
     <>
       <div className="setup-head v2-setup-head">
-        {caps.windows_runtime && <span className="v2-setup-step-pill mono">1 / 2</span>}
+        {needsPortableRuntime(caps) && <span className="v2-setup-step-pill mono">1 / 2</span>}
         <h1>{tr('setupTitle')}</h1>
         <p>{tr('setupDesc')}</p>
       </div>
@@ -285,8 +285,9 @@ const RuntimeStep: React.FC<StepProps> = ({ locale, tr, state, runtimeTask, onCh
       setEnabling(false)
     }
   }
-  const whpx = describeHostWHPX(locale, host)
-  const whpxOK = whpx.tone === 'ok'
+  const caps = hostCapabilities(host)
+  const virt = describeHostVirtualization(locale, host, caps, caps.virtualization === 'ready')
+  const virtOK = virt.tone === 'ok'
   const gpu = host.recommended_gpu ?? (host.gpus ?? []).find((g) => g.kind !== 'virtual')
   const gpuHint = gpuCompatHint(locale, gpu)
   const gpuOK = !host.vulkan_probe_error && !!gpu && gpu.compat !== 'warn' && gpu.compat !== 'unsupported'
@@ -296,29 +297,29 @@ const RuntimeStep: React.FC<StepProps> = ({ locale, tr, state, runtimeTask, onCh
       <div className="setup-head v2-setup-head">
         <span className="v2-setup-step-pill mono">2 / 2</span>
         <h1>{tr('setupRuntimeTitle')}</h1>
-        <p>{tr('setupRuntimeDesc')}</p>
+        <p>{tr(caps.windows_runtime ? 'setupRuntimeDesc' : 'setupRuntimeDescLinux')}</p>
       </div>
       <section className="section">
         <div className="section-title">{tr('setupCheck')}</div>
         <div className="list v2-setup-list">
           <div className="row">
             <div className="row-main">
-              <div className="row-title">{tr('hostWHPX')}</div>
-              {whpx.hint && (
-                <div className="row-sub">{whpx.hint}</div>
+              <div className="row-title">{caps.provider === 'whpx' ? tr('hostWHPX') : hostProviderLabel(caps, tr)}</div>
+              {virt.hint && (
+                <div className="row-sub">{virt.hint}</div>
               )}
             </div>
             <div className="row-right">
-              {whpx.canEnable ? (
+              {virt.canEnable ? (
                 <Button variant="primary" busy={enabling} onClick={enableWHPX}>{tr('enableWHPX')}</Button>
               ) : (
-                <span className={`badge rg-p-badge ${whpxOK ? 'badge-ok' : 'badge-warn'}`}>
-                  {whpx.short}
+                <span className={`badge rg-p-badge ${virtOK ? 'badge-ok' : 'badge-warn'}`}>
+                  {virt.short}
                 </span>
               )}
             </div>
           </div>
-          <div className="row">
+          {caps.vulkan && <div className="row">
             <div className="row-main">
               <div className="row-title">{tr('setupGPU')}</div>
               {gpu && <div className="row-sub">{shortGPUName(gpu.name)}</div>}
@@ -340,7 +341,7 @@ const RuntimeStep: React.FC<StepProps> = ({ locale, tr, state, runtimeTask, onCh
                 )}
               </span>
             </div>
-          </div>
+          </div>}
           <div className="row">
             <div className="row-main">
               <div className="row-title">{tr('hostRAM')}</div>
@@ -381,7 +382,7 @@ const RuntimeStep: React.FC<StepProps> = ({ locale, tr, state, runtimeTask, onCh
           </div>
         ))}
       </section>
-      <ArmRuntime locale={locale} installed={state.runtimes ?? []} onImport={onImportRuntime} onError={onError} />
+      {caps.windows_runtime && <ArmRuntime locale={locale} installed={state.runtimes ?? []} onImport={onImportRuntime} onError={onError} />}
       <div className="setup-foot v2-setup-foot">
         <Button variant="ghost" onClick={onImportRuntime}>{tr('setupImport')}</Button>
         <Button variant={ready ? 'primary' : 'secondary'} disabled={runtimeTask?.status === 'running'} onClick={onFinish}>

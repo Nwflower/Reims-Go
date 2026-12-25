@@ -62,3 +62,22 @@ export const VMPluginGroup: React.FC<{ locale: Locale; group: string; state: Ret
     </Suspense>
   )
 }
+
+export const VMAllPluginSettings: React.FC<{ locale: Locale; state: ReturnType<typeof useVMPluginSettings> }> = ({ locale, state }) => {
+  const { vmPlugins, vmPluginVals, updateVMPluginSetting } = state
+  if (vmPlugins.length === 0) return null
+  return (
+    <Suspense fallback={null}>
+      {vmPlugins.map((p) => (
+        <SchemaForm
+          key={p.id}
+          locale={locale}
+          schema={p.settings!}
+          values={vmPluginVals[p.id] ?? {}}
+          scopeFilter="vm"
+          onChange={(_, patch) => updateVMPluginSetting(p.id, patch)}
+        />
+      ))}
+    </Suspense>
+  )
+}

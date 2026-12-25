@@ -86,14 +86,27 @@ test('work order lifecycle: draft -> active -> verify -> review -> close and ove
     cli.run(['start', id, '--owner', 'agent-a'])
     cli.run(['verify', id, '--command', 'go test ./internal/app', '--result', 'pass'])
 
-    // Second active order owning an overlapping path without depends fails check.
+    // Second active order owning an overlapping path without depends is blocked at start.
     const id2 = cli.run(['new', 'whpx-other', '--title', 'Overlap check', '--paths', 'internal/app', '--gate', 'go'])
-    cli.run(['start', id2, '--owner', 'agent-b'])
+    const startedWithoutDepends = cli.run(['start', id2, '--owner', 'agent-b'])
+    assert.equal(startedWithoutDepends, false)
+    process.exitCode = 0
+    assert.equal(store.readOrder(path.join(sandbox, '.debug', 'work', id2)).meta.status, 'draft')
+
+    // Even if an active order is edited externally into overlap, checkWorkOrders still flags it.
+    const order2 = store.readOrder(path.join(sandbox, '.debug', 'work', id2))
+    store.writeOrder(order2, {
+      ...order2.meta,
+      status: 'active',
+      owner: 'agent-b',
+      branch: `work/${id2}`,
+      history: [...order2.meta.history, { at: order2.meta.updated, status: 'active', by: 'agent-b' }],
+    })
+    store.syncIndex()
     const overlapCheck = store.checkWorkOrders()
     assert.ok(overlapCheck.problems.some((p) => p.includes('overlapping paths')))
 
     // Clean up second order manually via review -> close after adding acceptance & verification.
-    const order2 = store.readOrder(path.join(sandbox, '.debug', 'work', id2))
     store.writeOrder(order2, {
       ...order2.meta,
       depends: [id],
@@ -151,6 +164,20 @@ test('checkDebugHygiene: rejects stray .debug entries and concrete debug citatio
   })
 })
 
+test('checkDebugHygiene: checks durable docs in repoRoot rather than storageRoot for linked worktrees', () => {
+  withSandbox((storageRoot) => {
+    withSandbox((repoRoot) => {
+      for (const home of DEBUG_HOMES) {
+        fs.mkdirSync(path.join(storageRoot, '.debug', home), { recursive: true })
+      }
+      fs.writeFileSync(path.join(storageRoot, 'README.md'), '# Clean main checkout\n')
+      fs.writeFileSync(path.join(repoRoot, 'README.md'), '# Worktree checkout\n\nSee [broken](./docs/missing.md).\n')
+      const res = checkDebugHygiene({ storageRoot, repoRoot })
+      assert.ok(res.problems.some((p) => p.includes('broken relative link "./docs/missing.md"')))
+    })
+  })
+})
+
 test('tmp.mjs run CLI: cleans up on success and preserves evidence on failure', () => {
   const tmpCli = path.join(REPO_ROOT, 'scripts', 'debug', 'tmp.mjs')
 
@@ -174,10 +201,11 @@ test('tmp.mjs run CLI: cleans up on success and preserves evidence on failure', 
   assert.equal(fs.existsSync(keptDir), false)
 })
 
-test('docs-hygiene workflow paths cover all root durable docs checked by check.mjs', () => {
+test('docs-hygiene workflow runs unconditionally on push and pull_request and checks docs + ADR + commands', () => {
   const wf = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'docs-hygiene.yml'), 'utf8')
-  for (const required of ["'AGENTS.md'", "'CHANGELOG.md'", "'NOTICE.md'", "'README.md'", "'docs/**'"]) {
-    const matches = wf.split(required).length - 1
-    assert.ok(matches >= 2, `docs-hygiene.yml must list ${required} under both push and pull_request`)
-  }
+  assert.doesNotMatch(wf, /^\s+paths:/m, 'docs-hygiene.yml should not rely on brittle paths filters')
+  assert.ok(wf.includes('node scripts/debug/check.mjs'))
+  assert.ok(wf.includes('node scripts/docs/adr-index.mjs check'))
+  assert.ok(wf.includes('node scripts/docs/commands.mjs check'))
+  assert.ok(wf.includes('node scripts/changelog.mjs check'))
 })

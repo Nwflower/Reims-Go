@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 0,
+  "authors": ["Nwflower"],
+  "zh": "插件市场无法联网刷新时，内置列表中的 MCP 服务和繁体中文语言包使用 `reims-go` 官方仓库已发布的版本和下载地址。",
+  "en": "When the plugin market cannot refresh, the built-in list now links to the MCP service and Traditional Chinese language pack versions published by `reims-go`."
+}

@@ -128,7 +128,7 @@ libraries (`oneocr.dll`).
 The portable runtime bundle (`reims-runtime-win-x64-<commit>.tar.zst`) contains
 precompiled binaries built from the following upstream open-source projects.
 Each runtime release ships the matching source archives, `NOTICE.md`, and
-`licenses/` (see `docs/architecture.md`).
+`licenses/`.
 
 1. **reims-vgpu / reims-ctl** (<https://github.com/steelbrain/reims-vgpu>) is licensed under `GPL-2.0-or-later OR LGPL-3.0-or-later`.
 2. **metal2vulkan / metal2vulkan-runtime** (<https://github.com/steelbrain/metal2vulkan>) is licensed under `GPL-2.0-or-later OR LGPL-3.0-or-later`.

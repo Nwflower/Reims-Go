@@ -49,6 +49,7 @@ const (
 	CapRDP        = "rdp"
 	CapADB        = "adb"
 	CapUnattended = "unattended"
+	CapCreatePlan = "create_plan"
 )
 
 // HasCapability reports whether caps contains capability.
@@ -180,9 +181,10 @@ type DriverSummary struct {
 	RuntimeAPIRange string                 `json:"runtime_api_range,omitempty"`
 	Capabilities    []string               `json:"capabilities,omitempty"`
 	CreateSchema    *plugin.SettingsSchema `json:"create_schema,omitempty"`
-	SettingsSchema  *plugin.SettingsSchema `json:"settings_schema,omitempty"`
-	Builtin         bool                   `json:"builtin,omitempty"`
-	ConsoleEndpoint string                 `json:"console_endpoint,omitempty"`
+	SettingsSchema    *plugin.SettingsSchema `json:"settings_schema,omitempty"`
+	Builtin           bool                   `json:"builtin,omitempty"`
+	FilePickerAllowed bool                   `json:"file_picker_allowed,omitempty"`
+	ConsoleEndpoint   string                 `json:"console_endpoint,omitempty"`
 	PasteCombo      string                 `json:"paste_combo,omitempty"`
 	Keymap          string                 `json:"keymap,omitempty"`
 }

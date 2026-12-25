@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: macos-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   arm64:
     runs-on: macos-15
@@ -48,5 +52,5 @@ jobs:
           security unlock-keychain -p "" "$keychain"
           TMPDIR="$GOTMPDIR" go test -race -count=1 ./internal/datamigrate ./internal/secretstore ./internal/service/host
       - name: Production frontend and signed ARM64 client without VM runner
-        run: node scripts/build-macos.mjs
+        run: node scripts/build-macos.mjs --skip-frontend-install
       - run: go vet -tags desktop,production ./...

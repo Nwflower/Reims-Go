@@ -1,0 +1,9 @@
+{
+  "group": "improvements",
+  "order": 40,
+  "authors": [
+    "tbsagdic"
+  ],
+  "zh": "客体 macOS 使用土耳其语时，安装引导会附注 Apple 官方土耳其语菜单名称。",
+  "en": "The install guide now shows Apple’s Turkish menu names when the guest macOS runs in Turkish."
+}

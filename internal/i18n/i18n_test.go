@@ -263,6 +263,12 @@ func TestFormatGuestTermDualAnnotation(t *testing.T) {
 	if got := FormatGuestTerm(EnUS, "zh-Hant:0", "macos.diskUtility", true); got != "Disk Utility (磁碟工具程式)" {
 		t.Fatalf("en host + zh-Hant guest = %q", got)
 	}
+	// Host en-US + Guest tr-TR (with or without a region): Apple Turkish term.
+	for _, guest := range []string{"tr-TR:0", "tr:0"} {
+		if got := FormatGuestTerm(EnUS, guest, "macos.diskUtility", true); got != "Disk Utility (Disk İzlencesi)" {
+			t.Fatalf("en host + %s guest = %q", guest, got)
+		}
+	}
 }
 
 func TestCodedErrorSupportability(t *testing.T) {

@@ -9,6 +9,7 @@ interface ConfirmDialogProps {
   description: string
   cancelLabel: string
   confirmLabel: string
+  confirmDisabled?: boolean
   onCancel: () => void
   /** Call preventDefault to keep the dialog open. */
   onConfirm: (e: React.MouseEvent<HTMLButtonElement>) => void
@@ -16,12 +17,32 @@ interface ConfirmDialogProps {
   children?: React.ReactNode
 }
 
-export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ title, description, cancelLabel, confirmLabel, onCancel, onConfirm, tone = 'danger', children }) => {
+// Captures the trigger element at mount and restores focus to it when a dialog closes.
+export function useRestoreFocus(): (e: Event) => void {
   const prevFocusRef = React.useRef<HTMLElement | null>(
     typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
       ? document.activeElement
       : null,
   )
+  return (e: Event) => {
+    e.preventDefault()
+    const prev = prevFocusRef.current
+    if (prev?.isConnected) prev.focus({ preventScroll: true })
+  }
+}
+
+export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
+  title,
+  description,
+  cancelLabel,
+  confirmLabel,
+  confirmDisabled = false,
+  onCancel,
+  onConfirm,
+  tone = 'danger',
+  children,
+}) => {
+  const onCloseAutoFocus = useRestoreFocus()
   return (
     <Alert.Root open onOpenChange={(open) => { if (!open) onCancel() }}>
       <Alert.Portal>
@@ -29,11 +50,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ title, description
         <Alert.Content
           className="dialog rg-p-dialog sm dialog-confirm"
           data-tone={tone}
-          onCloseAutoFocus={(e) => {
-            e.preventDefault()
-            const prev = prevFocusRef.current
-            if (prev?.isConnected) prev.focus({ preventScroll: true })
-          }}
+          onCloseAutoFocus={onCloseAutoFocus}
         >
           <div className="dialog-body">
             <Alert.Title className="dialog-title">{title}</Alert.Title>
@@ -42,7 +59,9 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ title, description
           </div>
           <div className="dialog-foot">
             <Alert.Cancel asChild><Button>{cancelLabel}</Button></Alert.Cancel>
-            <Alert.Action asChild onClick={onConfirm}><Button variant={tone === 'danger' ? 'danger' : 'primary'}>{confirmLabel}</Button></Alert.Action>
+            <Alert.Action asChild onClick={onConfirm}>
+              <Button variant={tone === 'danger' ? 'danger' : 'primary'} disabled={confirmDisabled}>{confirmLabel}</Button>
+            </Alert.Action>
           </div>
         </Alert.Content>
       </Alert.Portal>
@@ -66,11 +85,7 @@ interface Props {
 
 /** Modal frame: head with title and ✕; children supply body/steps/foot sections. */
 export const Modal: React.FC<Props> = ({ title, subtitle, closeLabel, dismissable = true, onClose, className, tone = 'neutral', children }) => {
-  const prevFocusRef = React.useRef<HTMLElement | null>(
-    typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
-      ? document.activeElement
-      : null,
-  )
+  const onCloseAutoFocus = useRestoreFocus()
   return (
     <RDialog.Root open onOpenChange={(open) => { if (!open && dismissable) onClose() }}>
       <RDialog.Portal>
@@ -95,11 +110,7 @@ export const Modal: React.FC<Props> = ({ title, subtitle, closeLabel, dismissabl
               root.focus({ preventScroll: true })
             }
           }}
-          onCloseAutoFocus={(e) => {
-            e.preventDefault()
-            const prev = prevFocusRef.current
-            if (prev?.isConnected) prev.focus({ preventScroll: true })
-          }}
+          onCloseAutoFocus={onCloseAutoFocus}
         >
           <div className="dialog-head">
             <div>

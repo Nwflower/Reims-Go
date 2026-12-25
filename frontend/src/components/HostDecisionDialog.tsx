@@ -3,6 +3,7 @@ import React, { useRef } from 'react'
 import { t } from '../i18n'
 import { Locale } from '../types'
 import { Button } from '../ui/controls'
+import { useRestoreFocus } from '../ui/dialog'
 
 interface Props {
   locale: Locale
@@ -36,11 +37,7 @@ export const HostDecisionDialog: React.FC<Props> = ({
   children,
 }) => {
   const cancelRef = useRef<HTMLButtonElement | null>(null)
-  const prevFocusRef = useRef<HTMLElement | null>(
-    typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
-      ? document.activeElement
-      : null,
-  )
+  const onCloseAutoFocus = useRestoreFocus()
   const sourceDetail = [publisher, trust].filter(Boolean).join(' · ')
 
   return (
@@ -54,11 +51,7 @@ export const HostDecisionDialog: React.FC<Props> = ({
             e.preventDefault()
             cancelRef.current?.focus({ preventScroll: true })
           }}
-          onCloseAutoFocus={(e) => {
-            e.preventDefault()
-            const prev = prevFocusRef.current
-            if (prev?.isConnected) prev.focus({ preventScroll: true })
-          }}
+          onCloseAutoFocus={onCloseAutoFocus}
         >
           <div className="dialog-body">
             <Alert.Title className="dialog-title">{title}</Alert.Title>

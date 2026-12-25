@@ -99,7 +99,6 @@ export function usePluginViews(opts: {
       },
     ))
     setPluginViewMeta((current) => Object.fromEntries(Object.entries(current).filter(([key]) => valid.has(key))))
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pluginUI?.views, state?.vms, state?.transitions, selected, theme])
 
   const openView = (view: ViewContribution, targetVM?: string) => {

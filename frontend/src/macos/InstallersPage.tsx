@@ -121,7 +121,6 @@ export const InstallersPage: React.FC<Props> = ({
       loadCached()
       loadReleases()
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshSignal])
   useEffect(() => {
     onBusyChangeRef.current?.(releases === null && !releasesErr)

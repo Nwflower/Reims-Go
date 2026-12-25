@@ -144,7 +144,6 @@ export const IconCustomizerPopover: React.FC<Props> = ({
     updatePos()
     const idx = value ? VM_ICON_SWATCHES.findIndex((s) => s.id === value.swatch) : 0
     requestAnimationFrame(() => swatchRefs.current[Math.max(0, idx)]?.focus({ preventScroll: true }))
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
   useEffect(() => {
@@ -174,7 +173,6 @@ export const IconCustomizerPopover: React.FC<Props> = ({
       window.removeEventListener('resize', onRelayout)
       window.removeEventListener('scroll', onRelayout, true)
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, onClose])
 
   if (!open || typeof document === 'undefined') return null

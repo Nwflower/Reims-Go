@@ -306,7 +306,6 @@ export const App: React.FC = () => {
       }
     }
     return () => { live = false }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [vmRefsKey])
 
   const macosMajors: Record<string, number | null> = {}
@@ -337,7 +336,6 @@ export const App: React.FC = () => {
       if (last && last !== v) pushToast({ kind: 'ok', title: tr('updateDoneToast', { v }) })
       localStorage.setItem('reims-go-last-version', v)
     } catch (e) { console.warn('[app] track last app version failed:', e) }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state?.app_version, pluginUI !== null])
 
   const installRuntime = (commit: string) => { api.InstallRuntimeOnline(commit).catch((e) => fail(tr('failRuntime'), e)) }
@@ -391,7 +389,6 @@ export const App: React.FC = () => {
         void api.FocusVMWindow(vm?.driver_id ?? '', vm?.name ?? vmName).catch((e) => console.warn('[theme] FocusVMWindow failed:', vmName, e))
       },
     })
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeThemePayload, theme])
 
   const copy = async (text: string) => {
@@ -454,7 +451,6 @@ export const App: React.FC = () => {
     const offNew = events.onTrayNewVM(() => { void openWizardRef.current() })
     const offDiscard = events.onTrayDiscardSuspend((name) => { setSelected(name); actions.setDiscardSuspendTarget(name) })
     return () => { offSelect(); offNew(); offDiscard() }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [setSelected])
 
   const dropping = useFileDrop(!!selectedVM && !!matchedDetail && !matchedDetail.has_installer && !matchedDetail.recovery_mode, (paths) => {

@@ -1,39 +1,72 @@
-import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
-import { dirname, join } from 'node:path'
+import test from 'node:test'
+import { loadTestModule } from './load-test-module.mjs'
 
-const dir = dirname(fileURLToPath(import.meta.url))
-const srcDir = join(dir, '..', 'src')
+const {
+  commitSettingsSaveOutcome,
+  handleBridgePendingCreateError,
+  resolveVMSettingsTarget,
+} = await loadTestModule(`export * from './lib/vmSettingsFlow'`)
 
-test('SettingsModal notifies host and shows toast when ApplyVMSettings commits after a stale generation', () => {
-  const src = readFileSync(join(srcDir, 'components', 'SettingsModal.tsx'), 'utf8')
-  const start = src.indexOf('await api.ApplyVMSettings(diff)')
-  assert.ok(start > 0, 'ApplyVMSettings call missing')
-  const block = src.slice(start, start + 480)
-  assert.match(block, /if \(generation !== saveSessionRef\.current\)\s*\{[\s\S]*?onToast\(\{ kind: 'ok', title: tr\(running && !immediate \? 'toastSavedNextStart' : 'toastSaved'\) \}\)[\s\S]*?onHostChanged\?\.\(\)[\s\S]*?return\s*\}/)
+test('commitSettingsSaveOutcome toasts and notifies host without calling onSaved when generation is stale', () => {
+  const events = []
+  commitSettingsSaveOutcome({
+    stale: true,
+    running: true,
+    immediate: false,
+    toastTitle: 'Saved for next start',
+    onToast: (toast) => events.push(['toast', toast]),
+    onHostChanged: () => events.push(['hostChanged']),
+    onSaved: (imm) => events.push(['saved', imm]),
+  })
+  assert.deepEqual(events, [
+    ['toast', { kind: 'ok', title: 'Saved for next start' }],
+    ['hostChanged'],
+  ])
+
+  events.length = 0
+  commitSettingsSaveOutcome({
+    stale: false,
+    running: true,
+    immediate: true,
+    toastTitle: 'Saved',
+    onToast: (toast) => events.push(['toast', toast]),
+    onHostChanged: () => events.push(['hostChanged']),
+    onSaved: (imm) => events.push(['saved', imm]),
+  })
+  assert.deepEqual(events, [['saved', true]])
 })
 
-test('useCreateVMFlow awaits refresh before pushing E_NETWORK_CREATE_BRIDGE_PENDING toast', () => {
-  const src = readFileSync(join(srcDir, 'lib', 'useCreateVMFlow.ts'), 'utf8')
-  const catchIdx = src.indexOf("parseAppError(e).code === 'E_NETWORK_CREATE_BRIDGE_PENDING'")
-  assert.ok(catchIdx > 0, 'E_NETWORK_CREATE_BRIDGE_PENDING handler missing')
-  const block = src.slice(catchIdx, catchIdx + 360)
-  assert.match(block, /await refresh\(\)[\s\S]*?openVMSettings\(`builtin\.driver\.reims-macos:\$\{name\}`\)/)
+test('handleBridgePendingCreateError awaits refresh before pushing toast and opens prefixed macOS ref', async () => {
+  const order = []
+  let openAction = null
+  await handleBridgePendingCreateError({
+    name: 'Tahoe',
+    refresh: async () => {
+      await Promise.resolve()
+      order.push('refresh-done')
+    },
+    openVMSettings: (ref) => order.push(`open:${ref}`),
+    pushBridgePendingToast: (openSettings) => {
+      order.push('toast-pushed')
+      openAction = openSettings
+    },
+  })
+  assert.deepEqual(order, ['refresh-done', 'toast-pushed'])
+  assert.equal(typeof openAction, 'function')
+  openAction()
+  assert.deepEqual(order, ['refresh-done', 'toast-pushed', 'open:builtin.driver.reims-macos:Tahoe'])
 })
 
-test('useVMActions.openVMSettings resolves refreshed entry before selecting and prioritizes exact key match', () => {
-  const src = readFileSync(join(srcDir, 'lib', 'useVMActions.ts'), 'utf8')
-  const start = src.indexOf('const openVMSettings = (ref: string) => {')
-  assert.ok(start > 0, 'openVMSettings missing')
-  const end = src.indexOf('const onSidebarContextAction', start)
-  const fn = src.slice(start, end)
-  assert.match(fn, /const hasDriverPrefix = ref\.includes\(':'\)/)
-  assert.match(fn, /const bareName = hasDriverPrefix \? ref\.slice\(ref\.indexOf\(':'\) \+ 1\) : ref/)
-  assert.match(fn, /if \(!isMacOSDriver\(vm\.driver_id\)\) \{[\s\S]*?opts\.openDriverSettings\?\.\(vm\)/)
-  assert.match(fn, /api\.GetVMDetail\(vm\.name\)/)
-  assert.match(fn, /list\.find\(\(v\) => vmRefKey\(v\) === ref\)/)
-  assert.match(fn, /isMacOSDriver\(prefixDriver\) \? list\.find\(\(v\) => !v\.driver_id && v\.name === bareName\) : undefined/)
-  assert.match(fn, /void refresh\(\)\s*\.then\(/)
+test('resolveVMSettingsTarget prioritizes exact composite key and limits empty-driver fallback to macOS refs', () => {
+  const macExplicit = { name: 'dev', driver_id: 'builtin.driver.reims-macos', state: 'stopped' }
+  const macLegacy = { name: 'legacy-mac', driver_id: '', state: 'stopped' }
+  const linux = { name: 'dev', driver_id: 'reims.driver.linux-vmm', state: 'stopped' }
+  const list = [linux, macExplicit, macLegacy]
+
+  assert.equal(resolveVMSettingsTarget(list, 'reims.driver.linux-vmm:dev'), linux)
+  assert.equal(resolveVMSettingsTarget(list, 'builtin.driver.reims-macos:dev'), macExplicit)
+  assert.equal(resolveVMSettingsTarget(list, 'builtin.driver.reims-macos:legacy-mac'), macLegacy)
+  assert.equal(resolveVMSettingsTarget(list, 'reims.driver.linux-vmm:legacy-mac'), undefined)
+  assert.equal(resolveVMSettingsTarget(list, 'legacy-mac'), macLegacy)
 })

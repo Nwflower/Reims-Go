@@ -3,6 +3,7 @@ import { I18nKey, parseAppError, t } from '../i18n'
 import { isMacOSDriver, primaryVMAccess, vmFeatures, type VMFeatures } from './endpoints'
 import type { useVMBusy } from './useVMBusy'
 import { vmRefKey } from './vmRef'
+import { resolveVMSettingsTarget } from './vmSettingsFlow'
 import { refreshVMStats } from './vmStats'
 import type { AppState, DiagnosticsExportResult, Locale, VMAction, VMBusyAction, VMDetail, VMListItem } from '../types'
 import type { ToastInput } from '../ui/toast'
@@ -263,14 +264,8 @@ export function useVMActions(opts: {
   }
 
   const openVMSettings = (ref: string) => {
-    const hasDriverPrefix = ref.includes(':')
-    const bareName = hasDriverPrefix ? ref.slice(ref.indexOf(':') + 1) : ref
-    const prefixDriver = hasDriverPrefix ? ref.slice(0, ref.indexOf(':')) : undefined
-    const findTargetVM = (list: VMListItem[]) =>
-      list.find((v) => vmRefKey(v) === ref)
-      ?? (hasDriverPrefix
-        ? (isMacOSDriver(prefixDriver) ? list.find((v) => !v.driver_id && v.name === bareName) : undefined)
-        : list.find((v) => v.name === bareName))
+    const bareName = ref.includes(':') ? ref.slice(ref.indexOf(':') + 1) : ref
+    const findTargetVM = (list: VMListItem[]) => resolveVMSettingsTarget(list, ref)
 
     const openForResolved = (vm: VMListItem | undefined, req: number) => {
       if (!vm) {

@@ -123,7 +123,6 @@ export function Segmented<V extends string | number>({ options, value, onChange,
   latestMeasure.current = measure
   const optionsSig = options.map((o) => `${String(o.value)}\x1f${o.label}\x1f${!!o.disabled}`).join('\x1e')
   const docDir = typeof document !== 'undefined' ? document.documentElement.dir : ''
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   useLayoutEffect(measure, [value, optionsSig, wide, docDir])
   useEffect(() => {
     if (!box.current || typeof ResizeObserver === 'undefined') return

@@ -241,7 +241,6 @@ export const CreateWizard: React.FC<Props> = ({
       })
       .catch((e) => console.warn('[wizard] GetCreatePlan failed:', e))
     return () => { active = false }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [legacyDriver, driverID, opts.source_mode, opts.macos])
   const networkMode = opts.network_mode ?? (opts.network ? 'nat' : 'off')
   const [networkAdapters, setNetworkAdapters] = useState<VMNetworkSettings['adapters'] | null>(null)

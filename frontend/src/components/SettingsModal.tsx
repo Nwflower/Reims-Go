@@ -5,6 +5,7 @@ import '../i18n/domains/vm.gen'
 import { I18nKey, parseAppError, t } from '../i18n'
 import {
   buildSettingsSaveDiff,
+  copyField,
   countChangedSettingsFields,
   deriveSettingsResolutionState,
   expandTouchedSettingsFields,
@@ -12,6 +13,7 @@ import {
   normalizeResolution,
   reconcileSettingsFormOnBaseChange,
 } from '../lib/displayResolution'
+import { commitSettingsSaveOutcome } from '../lib/vmSettingsFlow'
 import { GUEST_LANG_PRESETS, guestLangOptions, parseMemoryGB } from '../lib/format'
 import { shortcut, isShortcut } from '../lib/shortcuts'
 import { hostCapabilities } from '../lib/hostCapabilities'
@@ -265,7 +267,7 @@ export const SettingsModal: React.FC<Props> = ({
     setForm((cur) => {
       const next = { ...cur }
       for (const field of toClear) {
-        ;(next as unknown as Record<string, unknown>)[field] = (base as unknown as Record<string, unknown>)[field]
+        copyField(next, base, field)
       }
       return next
     })
@@ -343,15 +345,15 @@ export const SettingsModal: React.FC<Props> = ({
         nativeActive: detail.native_window_aspect_lock,
       })
       await api.ApplyVMSettings(diff)
-      if (generation !== saveSessionRef.current) {
-        // The write already committed on the backend; show confirmation using
-        // the saved VM's running/immediate state and refresh without closing a
-        // modal that may now belong to another VM.
-        onToast({ kind: 'ok', title: tr(running && !immediate ? 'toastSavedNextStart' : 'toastSaved') })
-        onHostChanged?.()
-        return
-      }
-      onSaved(immediate)
+      commitSettingsSaveOutcome({
+        stale: generation !== saveSessionRef.current,
+        running,
+        immediate,
+        toastTitle: tr(running && !immediate ? 'toastSavedNextStart' : 'toastSaved'),
+        onToast,
+        onHostChanged,
+        onSaved,
+      })
     } catch (e) {
       if (generation === saveSessionRef.current) setErr(parseAppError(e).summary)
     } finally {

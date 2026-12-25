@@ -120,7 +120,6 @@
   --v2-info-border: color-mix(in srgb, var(--accent) 26%, transparent);
   --v2-bar-ok: var(--status-running);
   --v2-bar-purple: #af52de;
-  --v2-switch-on: var(--accent);
   --v2-knob: #ffffff;
   --v2-disp-bezel: #14151a;
   --v2-disp-rim: #cfd4de;

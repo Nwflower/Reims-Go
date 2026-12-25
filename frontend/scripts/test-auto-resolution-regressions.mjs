@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { host32K200, host4K150, mod } from './auto-resolution-fixtures.mjs'
+import { host4K150, mod } from './auto-resolution-fixtures.mjs'
 
 test('R2 #7: switching VMs resets settings draft to target VM baseline without leaking previous VM edits', () => {
   const baseA = {

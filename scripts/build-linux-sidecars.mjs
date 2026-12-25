@@ -11,12 +11,13 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { resolveStorageRoot, runsPath } from './debug/paths.mjs'
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(scriptDir, '..')
 
 const args = process.argv.slice(2)
-let outDir = path.join(repoRoot, '.debug', 'linux-sidecars')
+let outDir = runsPath(resolveStorageRoot(), 'linux-sidecars')
 let vmmExe = ''
 let gpuDllDir = ''
 

@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import test from "node:test";
+import { resolveStorageRoot } from "../debug/paths.mjs";
+import { createTemporaryFiles } from "../debug/temporary-files.mjs";
 import { chinese, english } from "./pr-review-language.mjs";
 import {
   backgroundText,
@@ -42,10 +44,10 @@ function marker(head = A, base = C, main = D) {
 }
 
 async function tempDirectory(t, label) {
-  await mkdir(".debug/tmp", { recursive: true });
-  const directory = await mkdtemp(join(".debug/tmp", label));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  return resolve(directory);
+  const files = createTemporaryFiles(resolveStorageRoot());
+  const directory = files.create(label.replace(/-+$/, ""), process.pid);
+  t.after(() => files.close(directory));
+  return directory;
 }
 
 test("GitHub uses fresh connections and retries reads without replaying review posts", async () => {
@@ -582,7 +584,7 @@ test("pr-review workflow sparse-checkout includes every trusted input file and n
   const block = /sparse-checkout:\s*\|\r?\n((?:[ \t]+\/[^\r\n]+\r?\n)+)/.exec(workflow);
   assert.ok(block, "expected sparse-checkout list in pr-review.yml");
   const entries = block[1].trim().split(/\r?\n/).map((line) => line.trim());
-  for (const required of ["/scripts/ci/pr-review.mjs", "/scripts/ci/pr-review-language.mjs", "/.opencodereview/rule.json", "/AGENTS.md", "/go.mod"]) {
+  for (const required of ["/scripts/ci/pr-review.mjs", "/scripts/ci/pr-review-findings.mjs", "/scripts/ci/pr-review-language.mjs", "/.opencodereview/rule.json", "/AGENTS.md", "/go.mod"]) {
     assert.ok(entries.includes(required), `sparse-checkout missing ${required}`);
   }
   for (const entry of entries) {

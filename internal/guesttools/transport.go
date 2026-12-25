@@ -240,7 +240,7 @@ func writeFeatureDisabled(w http.ResponseWriter, feature string) {
 }
 
 // localSecurityMiddleware blocks sandboxed iframes and cross-origin web pages
-// from calling the local Guest Tools HTTP API (docs/plugin-architecture.md §7.3).
+// from calling the local Guest Tools HTTP API.
 func localSecurityMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Dest")), "iframe") {

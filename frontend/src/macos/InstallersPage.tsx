@@ -3,6 +3,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import '../i18n/domains/settings.gen'
 import '../i18n/domains/wizard.gen'
 import { WordmarkLoader } from '../components/WordmarkLoader'
+import { TaskProgressInline } from '../components/TaskProgressInline'
 import { I18nKey, parseAppError, t } from '../i18n'
 import { macOSMajor } from './macosRelease'
 import { hostCapabilities } from '../lib/hostCapabilities'
@@ -172,17 +173,7 @@ export const InstallersPage: React.FC<Props> = ({
         </span>
       )
     }
-    return (
-      <span className="task-inline row-sub">
-        <LoaderCircle size={13} className="spin" aria-hidden="true" />
-        {task.percent >= 0 && (
-          <span className="progress rg-p-progress" aria-hidden="true">
-            <span className="progress-fill" style={{ transform: `scaleX(${Math.max(0, Math.min(1, task.percent / 100))})` }} />
-          </span>
-        )}
-        <span>{task.percent >= 0 ? `${Math.floor(task.percent)}%` : ''} {taskDetail(task)}</span>
-      </span>
-    )
+    return <TaskProgressInline task={task} as="span" iconSize={13} />
   }
 
   const remainingGB = (r: Release) => releaseKind === 'ipsw'

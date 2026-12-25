@@ -3,7 +3,7 @@ import { Check, ChevronsUpDown, CircleAlert, Lock, RotateCcw } from 'lucide-reac
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { IconButton } from './controls'
 
-// Settings page row shell and shared form controls (see docs/design-guidelines.md).
+// Settings page row shell and shared form controls.
 
 /** A labelled block of rows, like a grouped list in macOS System Settings. */
 export const SetGroup: React.FC<{ title?: string; note?: React.ReactNode; children: React.ReactNode }> = ({ title, note, children }) => (

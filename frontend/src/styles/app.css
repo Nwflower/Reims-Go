@@ -727,7 +727,7 @@ button.status-issue + .status-metric { margin-left: 6px; }
 .task-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-pct { font-variant-numeric: tabular-nums; flex-shrink: 0; }
 .progress { display: inline-block; width: 96px; height: 4px; border-radius: 999px; background: var(--surface-active); overflow: hidden; flex-shrink: 0; position: relative; }
-.progress-fill {
+.progress-fill, .vm-metric-fill {
   display: block; width: 100%; height: 100%; border-radius: 999px;
   background: var(--accent); transform-origin: left center;
   transition: transform var(--dur) var(--ease-out);
@@ -774,12 +774,12 @@ button.status-issue + .status-metric { margin-left: 6px; }
 .dialog.sm .dialog-body { padding: 22px 22px 14px; gap: var(--sp-3); }
 .dialog.sm .dialog-foot { border-top: none; justify-content: flex-end; padding-top: 0; padding-bottom: 20px; }
 
-.menu {
-  min-width: 188px; padding: 5px; z-index: 50;
+.menu, .toast {
   background: var(--surface-2);
   border: 1px solid var(--border); border-radius: var(--r-lg);
   box-shadow: var(--shadow-overlay), var(--highlight-top);
 }
+.menu { min-width: 188px; padding: 5px; z-index: 50; }
 .menu-item {
   height: 30px; padding: 0 10px; display: flex; align-items: center; gap: 8px;
   border-radius: var(--r-sm); font-size: var(--fs-13); cursor: pointer; user-select: none; outline: none;
@@ -807,12 +807,7 @@ button.status-issue + .status-metric { margin-left: 6px; }
 .tooltip kbd { font-family: var(--font-sans); color: var(--text-3); }
 
 .toast-viewport { position: fixed; inset-inline-end: var(--sp-4); bottom: calc(var(--logbar-h) + var(--sp-4)); z-index: 70; display: flex; flex-direction: column; gap: var(--sp-2); width: 380px; max-width: calc(100vw - 32px); margin: 0; padding: 0; list-style: none; outline: none; }
-.toast {
-  display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-3);
-  background: var(--surface-2);
-  border: 1px solid var(--border); border-radius: var(--r-lg);
-  box-shadow: var(--shadow-overlay), var(--highlight-top);
-}
+.toast { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-3); }
 .toast[data-state="open"] { animation: toast-in var(--dur-toast) var(--ease-out) both; }
 .toast[data-state="closed"] { animation: toast-out var(--dur-fast) var(--ease-out) both; }
 .toast[data-swipe="move"] { transform: translateX(var(--radix-toast-swipe-move-x)); transition: none; }
@@ -1466,7 +1461,7 @@ button.status-issue + .status-metric { margin-left: 6px; }
 .storage-legend-item { display: inline-flex; align-items: center; gap: 6px; }
 .storage-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 
-/* Plugin slots, safe-mode banner & UI Contract v2 (see docs/plugin-architecture.md) */
+/* Plugin slots, safe-mode banner & UI Contract v2 */
 .safe-mode-banner {
   display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3);
   padding: 6px var(--sp-4); font-size: var(--fs-12);

@@ -10,15 +10,15 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(__dirname, '..', '..')
 
 const MAX_LINES = 750
-const SOURCE_EXTS = new Set(['.ts', '.tsx', '.css', '.mjs', '.js', '.cjs'])
+const SOURCE_EXTS = new Set(['.ts', '.tsx', '.css', '.mjs', '.js', '.cjs', '.ps1', '.py'])
 const SKIP_DIRS = new Set(['.git', '.debug', 'node_modules', 'dist', 'build', 'wailsjs'])
 
-// Pre-existing files above MAX_LINES. They may not grow past their recorded
-// ceiling, and entries must be removed once the file is split below MAX_LINES.
+// Pre-existing files above MAX_LINES, ratcheted to their exact current line
+// count so shrinkage must tighten the ceiling and files <= MAX_LINES must be
+// removed from this map.
 const OVERSIZE_FILES = {
   'frontend/scripts/test-auto-resolution.mjs': 785,
-  'frontend/src/styles/app.css': 2145,
-  'scripts/ci/pr-review.mjs': 959,
+  'frontend/src/styles/app.css': 1826,
 }
 
 function isGeneratedSource(relPath, raw) {
@@ -55,6 +55,7 @@ test('hand-written frontend and script files stay within the 750-line stop line'
     path.join(repoRoot, 'scripts'),
   ]
   const files = roots.flatMap((dir) => walkSources(dir))
+  assert.ok(files.length > 100, `expected >100 source files, scanned ${files.length}`)
   const seen = new Set()
   const violations = []
 
@@ -71,6 +72,8 @@ test('hand-written frontend and script files stay within the 750-line stop line'
         violations.push(`${rel}: ${lines} lines, exceeding recorded ceiling ${ceiling} (stop line ${MAX_LINES})`)
       } else if (lines <= MAX_LINES) {
         violations.push(`${rel}: ${lines} lines (<= ${MAX_LINES}); remove stale entry from OVERSIZE_FILES`)
+      } else if (lines < ceiling) {
+        violations.push(`${rel}: ${lines} lines (< recorded ceiling ${ceiling}); lower its entry in OVERSIZE_FILES to tighten the ratchet`)
       }
       continue
     }

@@ -4,7 +4,6 @@ import type { ParsedAppError } from '../../i18n'
 import { I18nKey, t } from '../../i18n'
 import {
   AUTO_RESOLUTION_OPTION,
-  buildResolutionOptions,
   supportsAutoResolution,
 } from '../../lib/displayResolution'
 import {
@@ -14,18 +13,18 @@ import {
   gpuCompatHint,
   gpuOptionValue,
   guestLangOptions,
-  hidpiLooksLike,
   hostDisplayAdvice,
   hostDisplayDesc,
-  MEMORY_MARKS,
-  parseMemoryGB,
-  recommendedCPUs,
-  recommendedMemoryGB,
-  memorySafeLimitGB,
   shortGPUName,
   sshCommand,
   defaultGuestLang,
 } from '../../lib/format'
+import {
+  buildResolutionCards,
+  MemoryRangeRow,
+  VCPURangeRow,
+  type WizardPatchCallbacks,
+} from '../vmFormFields'
 import type {
   CreateOpts,
   HostReport,
@@ -39,8 +38,6 @@ import {
   NumberField,
   OptionCards,
   PopupSelect,
-  RangeField,
-  ScreenArt,
   Segmented,
   SetGroup,
   SetRow,
@@ -51,7 +48,7 @@ import { hostCapabilities } from '../../lib/hostCapabilities'
 import { PhysicalTarget } from './PhysicalTarget'
 import { NpcapDependency } from '../NpcapDependency'
 
-interface Props {
+interface Props extends WizardPatchCallbacks {
   locale: Locale
   host: HostReport
   opts: CreateOpts
@@ -69,19 +66,6 @@ interface Props {
   command: string
   issues: ValidationIssue[]
   startLocked: boolean
-  onPatchOpts: (patch: Partial<CreateOpts>) => void
-  onChangeGraphics: (graphics: CreateOpts['graphics']) => void
-  onSelectResolution: (value: string) => void
-  onToggleBorderless: (borderless: boolean) => void
-  onNetworkMode: (mode: 'off' | 'nat' | 'bridge') => void
-  onDependencyBusy: (busy: boolean) => void
-  onDependencyInstalled: () => void
-  onPickDir: () => void
-}
-
-const resArt = (r: string) => {
-  const m = /^(\d+)\s*[x×]\s*(\d+)$/i.exec(r)
-  return m ? <ScreenArt w={Number(m[1])} h={Number(m[2])} /> : <ScreenArt w={16} h={10} />
 }
 
 export const WizardCustomizeSection: React.FC<Props> = ({
@@ -117,12 +101,6 @@ export const WizardCustomizeSection: React.FC<Props> = ({
   const realGPUs = (host.gpus ?? []).filter((g) => g.kind !== 'virtual')
   const selectedGPU = findGPU(host, opts.gpu)
   const selectedGPUHint = gpuCompatHint(locale, selectedGPU)
-  const threads = Math.max(host.logical_cpus || 0, 1)
-  const cpuRec = recommendedCPUs(host)
-  const memRec = recommendedMemoryGB(host)
-  const memSafe = memorySafeLimitGB(host)
-  const memMax = Math.max(Math.floor((host.total_ram_gb || 16) * 0.85), memRec, 4)
-  const memGB = Math.round(parseMemoryGB(opts.memory) ?? memRec)
   const dirIssue = issues.find((i) => i.field === 'dir')?.message
 
   const copyCommand = async () => {
@@ -138,45 +116,17 @@ export const WizardCustomizeSection: React.FC<Props> = ({
   return (
     <div className="v2-wiz-custom-body">
       <SetGroup title={tr('step2')}>
-        <SetRow
-          title={tr('vcpus')}
-          desc={(opts.cpus ?? 0) > threads - 2 && threads > 2
-            ? <span className="warn-text">{tr('cpuOverHint')}</span>
-            : tr('cpuRecHint', { rec: cpuRec, n: threads })}
-          block={
-            <RangeField
-              label={tr('vcpus')}
-              value={opts.cpus ?? cpuRec}
-              min={1}
-              max={threads}
-              unit={tr('coresUnit')}
-              onChange={(cpus) => onPatchOpts({ cpus })}
-              recommend={[Math.min(4, cpuRec), cpuRec]}
-              warnFrom={threads > 2 ? threads - 1 : undefined}
-              marks={[1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64].concat(threads).map((n) => ({ value: n, label: String(n) }))}
-            />
-          }
+        <VCPURangeRow
+          locale={locale}
+          host={host}
+          cpus={opts.cpus}
+          onChange={(cpus) => onPatchOpts({ cpus })}
         />
-        <SetRow
-          title={tr('guestMemory')}
-          desc={memGB > memSafe
-            ? <span className="warn-text">{tr('memOverHint')}</span>
-            : host.commit_avail_gb > 0
-              ? tr('memCommitHint', { avail: host.commit_avail_gb.toFixed(1), rec: memRec })
-              : tr('memRecHint', { rec: memRec, n: host.total_ram_gb.toFixed(0) })}
-          block={
-            <RangeField
-              label={tr('guestMemory')}
-              value={memGB}
-              min={2}
-              max={memMax}
-              unit="GB"
-              onChange={(gb) => onPatchOpts({ memory: `${gb}G` })}
-              recommend={[Math.min(4, memRec), memRec]}
-              warnFrom={memSafe + 1}
-              marks={MEMORY_MARKS.concat(memMax).map((n) => ({ value: n, label: String(n) }))}
-            />
-          }
+        <MemoryRangeRow
+          locale={locale}
+          host={host}
+          memory={opts.memory}
+          onChange={(memory) => onPatchOpts({ memory })}
         />
       </SetGroup>
 
@@ -308,38 +258,11 @@ export const WizardCustomizeSection: React.FC<Props> = ({
               label={tr('resolution')}
               value={supportsAutoResolution(opts.graphics) && opts.auto_resolution ? AUTO_RESOLUTION_OPTION : opts.resolution}
               onChange={onSelectResolution}
-              options={buildResolutionOptions({
+              options={buildResolutionCards({
+                locale,
                 graphics: opts.graphics,
                 autoPreset,
                 activePresets,
-              }).map((item) => {
-                const p = item.preset!
-                if (item.kind === 'auto') {
-                  return {
-                    value: item.value,
-                    title: tr('resAuto'),
-                    sub: tr('resAutoSub', { res: p.label }),
-                    art: resArt(p.resolution),
-                    badges: [
-                      p.hidpi ? tr('hidpiPresetBadge') : '',
-                      p.scaleBadge ?? '',
-                      tr('recommendedBadge'),
-                    ].filter(Boolean),
-                  }
-                }
-                return {
-                  value: item.value,
-                  title: p.label,
-                  sub: p.hidpi ? hidpiLooksLike(p.resolution, tr) : undefined,
-                  art: resArt(p.resolution),
-                  badges: [
-                    p.hidpi ? tr('hidpiPresetBadge') : '',
-                    p.scaleBadge ?? '',
-                    p.native ? tr('resNativeBadge') : '',
-                    p.scaleToFit ? tr('resScaleToFitWindow') : '',
-                    p.recommended ? tr('recommendedBadge') : '',
-                  ].filter(Boolean),
-                }
               })}
             />
           }

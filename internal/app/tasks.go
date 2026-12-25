@@ -1,7 +1,7 @@
 package app
 
 // Long-running work (installer downloads, VM creation) is tracked as tasks and
-// pushed to the frontend as "reims:task" events (docs/design-guidelines.md §7.3), so
+// pushed to the frontend as "reims:task" events, so
 // progress is a progress bar rather than one log line per percent.
 
 import (

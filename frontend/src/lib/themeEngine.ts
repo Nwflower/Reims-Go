@@ -1,4 +1,4 @@
-// Theme engine applying token, stylesheet, and interactive theme packs (see docs/plugin-architecture.md).
+// Theme engine applying token, stylesheet, and interactive theme packs.
 // Builtin default theme injects zero extra CSS and never loads the interactive UI SDK.
 
 import { UI_CONTRACT_LAYOUT_OPTIONS, UI_CONTRACT_TOKENS, type UIContractSDKEvent } from '../styles/ui-contract'
@@ -249,8 +249,7 @@ function clearDynamicThemeStyles(): void {
 
 const RE_VALID_HEX = /^(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/
 
-/** Parses a #RGB or #RRGGBB hex string into [h (0..360), s (0..1), l (0..1)]. */
-function hexToHSL(hex: string): [number, number, number] | null {
+function parseHexRGB(hex: string): [number, number, number] | null {
   const clean = hex.trim().replace(/^#/, '')
   if (!RE_VALID_HEX.test(clean)) return null
   let r = 0, g = 0, b = 0
@@ -264,6 +263,14 @@ function hexToHSL(hex: string): [number, number, number] | null {
     b = parseInt(clean.slice(4, 6), 16) / 255
   }
   if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return null
+  return [r, g, b]
+}
+
+/** Parses a #RGB or #RRGGBB hex string into [h (0..360), s (0..1), l (0..1)]. */
+function hexToHSL(hex: string): [number, number, number] | null {
+  const rgb = parseHexRGB(hex)
+  if (!rgb) return null
+  const [r, g, b] = rgb
   const max = Math.max(r, g, b)
   const min = Math.min(r, g, b)
   const l = (max + min) / 2
@@ -287,19 +294,9 @@ function srgbChannelToLinear(c: number): number {
 
 /** Computes WCAG 2.1 relative luminance (0..1) for a #RGB or #RRGGBB hex string. */
 function hexRelativeLuminance(hex: string): number | null {
-  const clean = hex.trim().replace(/^#/, '')
-  if (!RE_VALID_HEX.test(clean)) return null
-  let r = 0, g = 0, b = 0
-  if (clean.length === 3) {
-    r = parseInt(clean[0] + clean[0], 16) / 255
-    g = parseInt(clean[1] + clean[1], 16) / 255
-    b = parseInt(clean[2] + clean[2], 16) / 255
-  } else {
-    r = parseInt(clean.slice(0, 2), 16) / 255
-    g = parseInt(clean.slice(2, 4), 16) / 255
-    b = parseInt(clean.slice(4, 6), 16) / 255
-  }
-  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return null
+  const rgb = parseHexRGB(hex)
+  if (!rgb) return null
+  const [r, g, b] = rgb
   return 0.2126 * srgbChannelToLinear(r) + 0.7152 * srgbChannelToLinear(g) + 0.0722 * srgbChannelToLinear(b)
 }
 

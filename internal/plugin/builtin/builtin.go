@@ -1,5 +1,5 @@
 // Package builtin registers compiled-in Reims-Go extensions onto the unified
-// plugin Registry (see docs/plugin-architecture.md). Every builtin
+// plugin Registry. Every builtin
 // runs through the same reversible Scope, service dependency graph and HookBus
 // as external plugins. The core (core.go) is always on; disabling any optional
 // extension leaves zero residue.

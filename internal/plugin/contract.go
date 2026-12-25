@@ -12,7 +12,7 @@ import (
 	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
-// Contract catalogs (see docs/plugin-architecture.md).
+// Contract catalogs.
 //
 // Every public contract entry is either stable or experimental. Stable entries
 // are implemented by the host and covered by the compatibility promise;

@@ -13,13 +13,9 @@ const MAX_LINES = 750
 const SOURCE_EXTS = new Set(['.ts', '.tsx', '.css', '.mjs', '.js', '.cjs', '.ps1', '.py'])
 const SKIP_DIRS = new Set(['.git', '.debug', 'node_modules', 'dist', 'build', 'wailsjs'])
 
-// Pre-existing files above MAX_LINES, ratcheted to their exact current line
-// count so shrinkage must tighten the ceiling and files <= MAX_LINES must be
-// removed from this map.
-const OVERSIZE_FILES = {
-  'frontend/scripts/test-auto-resolution.mjs': 785,
-  'frontend/src/styles/app.css': 1826,
-}
+// Pre-existing files above MAX_LINES. Ratcheted to zero; keep this map empty
+// and split any file approaching MAX_LINES by responsibility.
+const OVERSIZE_FILES = {}
 
 function isGeneratedSource(relPath, raw) {
   if (relPath.endsWith('.gen.ts') || relPath.endsWith('.d.ts')) return true

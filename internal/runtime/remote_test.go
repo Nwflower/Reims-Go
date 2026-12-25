@@ -101,6 +101,29 @@ func TestListRemoteFallsBackFromUnavailableDefaultRepository(t *testing.T) {
 	}
 }
 
+func TestListRemoteFallsBackWhenDefaultReturnsEmptyList(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/repos/"+DefaultReleasesRepo+"/releases", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `[]`)
+	})
+	var srv *httptest.Server
+	mux.HandleFunc("/repos/"+fallbackReleasesRepo+"/releases", func(w http.ResponseWriter, r *http.Request) {
+		base := srv.URL
+		fmt.Fprintf(w, `[{"tag_name":"runtime-0000old","prerelease":false,"published_at":"2026-10-01T00:00:00Z","assets":[
+			{"name":"reims-runtime-win-x64-0000old.tar.zst","size":1,"browser_download_url":"%s/a/x"},
+			{"name":"reims-runtime-src-0000old.tar.zst","size":1,"browser_download_url":"%s/a/x"},
+			{"name":"SHA256SUMS.txt","size":1,"browser_download_url":"%s/a/x"}]}]`, base, base, base)
+	})
+	srv = httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	src := Source{APIBase: srv.URL, Repo: DefaultReleasesRepo, Client: srv.Client()}
+	stable, err := src.ListRemote(context.Background(), false)
+	if err != nil || len(stable) != 1 || stable[0].Commit != "0000old" {
+		t.Fatalf("empty primary should fall back to fallback repo: got %+v, err=%v", stable, err)
+	}
+}
+
 func TestListRemoteFiltersChannelsAndIncompleteReleases(t *testing.T) {
 	g := newFakeGitHub(t)
 	stable, err := g.source().ListRemote(context.Background(), false)

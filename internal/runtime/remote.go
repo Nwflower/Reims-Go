@@ -134,18 +134,25 @@ func (s Source) webBase() string {
 
 // ListRemote lists published runtime packages, newest first. Alpha runtimes
 // are included only when includeAlpha is set. If the default repository cannot
-// be listed, it tries the original Reims-Go releases repository.
+// be listed or yields no usable releases for the requested channel, it tries
+// the fallback Reims-Go releases repository.
 func (s Source) ListRemote(ctx context.Context, includeAlpha bool) ([]Remote, error) {
 	list, err := s.listRemote(ctx, includeAlpha)
-	if err == nil || s.Repo != DefaultReleasesRepo || ctx.Err() != nil {
+	if (err == nil && len(list) > 0) || !strings.EqualFold(s.Repo, DefaultReleasesRepo) || ctx.Err() != nil {
 		return list, err
 	}
 
 	fallback := s
 	fallback.Repo = fallbackReleasesRepo
-	list, fallbackErr := fallback.listRemote(ctx, includeAlpha)
+	fbList, fallbackErr := fallback.listRemote(ctx, includeAlpha)
 	if fallbackErr != nil {
+		if err == nil {
+			return list, nil
+		}
 		return nil, fmt.Errorf("%s: %w; %s: %w", s.Repo, err, fallback.Repo, fallbackErr)
+	}
+	if len(fbList) > 0 || err != nil {
+		return fbList, nil
 	}
 	return list, nil
 }

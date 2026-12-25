@@ -71,6 +71,14 @@ func TestBundledWire2SelectsAnEntireVerifiedRuntime(t *testing.T) {
 		if err := pins.verifyPackage(impostor.Dir, impostor.Manifest); err != nil {
 			t.Fatalf("official Gitea origin: %v", err)
 		}
+		impostor.Manifest.UpstreamRepo = "https://github.com/other-org/reims-vgpu"
+		if err := pins.verifyPackage(impostor.Dir, impostor.Manifest); err == nil {
+			t.Fatal("accepted a different GitHub organization")
+		}
+		impostor.Manifest.UpstreamRepo = "https://github.com/Reims-Go/reims-vgpu"
+		if err := pins.verifyPackage(impostor.Dir, impostor.Manifest); err != nil {
+			t.Fatalf("case-insensitive official GitHub origin: %v", err)
+		}
 	})
 	t.Run("previous wire-2 translator", func(t *testing.T) {
 		dir := t.TempDir()

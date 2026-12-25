@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/Nwflower/reims-go/internal/privsock"
 )
 
 const MaxFrameBytes = 8 << 20
@@ -185,7 +187,7 @@ func newSessionID() string {
 }
 
 // PipeName gives the desktop process and its CLI clients a deterministic
-// endpoint scoped to this installation path and Windows user.
+// endpoint scoped to this installation path and the current user.
 func PipeName() string {
 	exe, err := os.Executable()
 	if err != nil {
@@ -201,5 +203,8 @@ func pipeNameForExecutable(exe string) string {
 	}
 	sum := sha256.Sum256([]byte(identity))
 	userScope := currentUserScope()
+	if runtime.GOOS != "windows" {
+		return privsock.ControlSocketPath(hex.EncodeToString(sum[:8]), userScope)
+	}
 	return `\\.\pipe\reims-go-control-` + hex.EncodeToString(sum[:8]) + "-" + userScope
 }

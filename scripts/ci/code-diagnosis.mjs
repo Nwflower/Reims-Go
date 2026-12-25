@@ -13,7 +13,7 @@ export const AREAS = [
   "internal/macos",
   "internal/linux,internal/android,internal/distro",
   "internal/host,internal/driver,internal/vmstart,internal/lifecycle,internal/service,internal/envutil,internal/executil,internal/syncutil",
-  "internal/packetbridge,internal/netproxy,internal/networkmsg,internal/qmp,internal/console,internal/control",
+  "internal/packetbridge,internal/netproxy,internal/networkmsg,internal/qmp,internal/console,internal/control,internal/privsock",
   "internal/runtime,internal/selfupdate,internal/fetch,internal/downloader,internal/datamigrate,internal/cli",
   "frontend/src",
 ];

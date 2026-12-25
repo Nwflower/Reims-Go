@@ -8,6 +8,7 @@ package builtin
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/appwindow"
@@ -19,6 +20,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/internal/privsock"
 	"github.com/Nwflower/reims-go/internal/qmp"
 	"github.com/Nwflower/reims-go/internal/version"
 )
@@ -445,8 +447,8 @@ func defNpcapBridge(ver string, cb HostCallbacks, desiredFn func(string, bool) b
 						tmpDir = cfg.TempDir()
 					}
 					sockPath := rec.SocketPath
-					if sockPath == "" {
-						sockPath = reims.VMUnixSocketPath(p.VMDir, tmpDir, p.VMName, "bridge.sock")
+					if sockPath == "" || !privsock.Suitable(filepath.Dir(sockPath)) {
+						sockPath = privsock.VMSocketPath(p.VMDir, tmpDir, p.VMName, "bridge.sock")
 					}
 					tokens, err := reims.PacketBridgeUnixTokens(mac, sockPath)
 					if err != nil {

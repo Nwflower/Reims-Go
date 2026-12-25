@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * Builds standalone Windows x64 L3 Sidecar plugin packages for WSL
- * (reims.driver.wsl) and Linux VMM (reims.driver.linux-vmm) without
- * launching any VM.
+ * (reims.driver.wsl), Linux VMM (reims.driver.linux-vmm), and Android
+ * (reims.driver.android) without launching any VM.
  *
  * Usage:
  *   node scripts/build-linux-sidecars.mjs [--out <dir>] [--vmm-exe <path> [--gpu-dll-dir <dir>]]

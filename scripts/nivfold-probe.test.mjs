@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { checkNivfoldProbe } from '../nivfold-probe.mjs'
+import { checkNivfoldProbe } from './nivfold-probe.mjs'
 
 test('Nivfold protocol 1 permits omitted flags but rejects explicit denial', () => {
   const probe = {

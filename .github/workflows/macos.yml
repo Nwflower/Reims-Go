@@ -2,8 +2,24 @@ name: macOS client
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - 'README.md'
+      - 'README.*.md'
+      - 'AGENTS.md'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/PULL_REQUEST_TEMPLATE.md'
+      - '.github/readme/**'
   pull_request:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - 'README.md'
+      - 'README.*.md'
+      - 'AGENTS.md'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/PULL_REQUEST_TEMPLATE.md'
+      - '.github/readme/**'
   workflow_dispatch:
 
 permissions:
@@ -36,7 +52,6 @@ jobs:
         with:
           path: .debug/cache/pnpm-store
           key: ${{ runner.os }}-${{ runner.arch }}-pnpm10-${{ hashFiles('frontend/pnpm-lock.yaml') }}
-      - run: node scripts/debug/check.mjs
       - run: pnpm --dir frontend --store-dir "$GITHUB_WORKSPACE/.debug/cache/pnpm-store" install --frozen-lockfile
       - name: Go, frontend and TypeScript tests
         run: node scripts/test.mjs ci

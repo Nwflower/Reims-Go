@@ -1,3 +1,4 @@
+#Requires -Version 5.1
 <#
 .SYNOPSIS
     Three-layer system-disk I/O benchmark orchestrator (guest + QMP blockstats + host PhysicalDisk).

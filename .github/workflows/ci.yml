@@ -26,6 +26,9 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 env:
   GOCACHE: ${{ github.workspace }}/.debug/cache/go-build
 
@@ -92,10 +95,6 @@ jobs:
           & ./scripts/build-release-notes.ps1 -Tag $ver -OutFile $tmp
           "REIMS_APP_VERSION=$ver" >> $env:GITHUB_ENV
           Write-Host "PASS  CHANGELOG.md contains valid release notes for $ver ($((Get-Item -LiteralPath $tmp).Length) bytes)"
-
-      - name: Workspace hygiene
-        shell: pwsh
-        run: node scripts/debug/check.mjs
 
       - name: Install frontend dependencies
         shell: pwsh

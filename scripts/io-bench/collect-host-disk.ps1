@@ -1,3 +1,4 @@
+#Requires -Version 5.1
 <#
 .SYNOPSIS
     Capture and diff Windows PhysicalDisk raw performance counters (locale-independent via CIM).

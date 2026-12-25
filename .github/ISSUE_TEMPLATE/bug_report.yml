@@ -42,7 +42,7 @@ body:
       placeholder: |
         - Windows: e.g. Windows 11 24H2 / Windows 10 22H2 (Build 19045)
         - CPU / GPU: e.g. i7-12700K / RTX 4070 Ti (Driver version)
-        - Reims-Go: e.g. v0.2.8
+        - Reims-Go: e.g. v0.3.1
         - Runtime: e.g. runtime-3731afd (stable / alpha)
         - macOS guest: e.g. macOS 26.x
     validations:

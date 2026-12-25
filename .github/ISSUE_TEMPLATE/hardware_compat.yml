@@ -30,7 +30,7 @@ body:
         - Windows: e.g. Windows 11 24H2 (Build 26100) / Windows 10 22H2 (Build 19045)
         - CPU: e.g. Intel Core Ultra 9 285H / Ryzen 7 7840HS
         - GPU & Driver: e.g. AMD Radeon 780M / RTX 4070 Ti (Driver xx.x.x, Vulkan 1.x)
-        - Reims-Go & Runtime: e.g. v0.2.8 + runtime-3731afd (stable / alpha)
+        - Reims-Go & Runtime: e.g. v0.3.1 + runtime-3731afd (stable / alpha)
         - macOS Guest & Controller: e.g. macOS 26.x, 8 vCPU, 16G RAM, NVMe / VirtIO
     validations:
       required: true

@@ -360,13 +360,15 @@ async function fakeOCR(t, { exitCode = 0, stdout = null } = {}) {
   ].join("\n");
   await writeFile(script, source);
   let binary;
-  // Darwin sh injects PWD and SHLVL. Launch the fixture directly there so
-  // the strict environment assertion observes only values passed by the runner.
-  if (process.platform === "win32" || process.platform === "darwin") {
+  // POSIX /bin/sh (dash on Ubuntu and sh on Darwin) injects PWD/SHLVL into the
+  // child environment. Use a direct node shebang on Linux when safe, or launch
+  // the fixture via process.execPath, so the strict env allowlist sees only
+  // variables passed by reviewWithOCR.
+  if (process.platform === "win32" || process.platform === "darwin" || /\s/.test(process.execPath) || process.execPath.length >= 100) {
     binary = script;
   } else {
     binary = join(directory, "ocr");
-    await writeFile(binary, `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
+    await writeFile(binary, `#!${process.execPath}\n${source}\n`);
     await chmod(binary, 0o700);
   }
   return { directory, binary, record };

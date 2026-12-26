@@ -25,32 +25,6 @@ import {
 import type { Locale } from '../types'
 import { Button } from '../ui/controls'
 
-const SWATCH_LABELS: Record<string, { zh: string; en: string }> = {
-  tahoe: { zh: '太浩紫', en: 'Tahoe' },
-  sequoia: { zh: '红杉青', en: 'Sequoia' },
-  sonoma: { zh: '索诺玛粉', en: 'Sonoma' },
-  cobalt: { zh: '钴蓝', en: 'Cobalt' },
-  amber: { zh: '琥珀', en: 'Amber' },
-  rose: { zh: '玫瑰红', en: 'Rose' },
-  ubuntu: { zh: '橙紫', en: 'Ubuntu' },
-  graphite: { zh: '石墨灰', en: 'Graphite' },
-}
-
-const GLYPH_LABELS: Record<VMIconGlyphId, { zh: string; en: string }> = {
-  sparkles: { zh: '星光', en: 'Sparkles' },
-  code: { zh: '代码', en: 'Code' },
-  terminal: { zh: '终端', en: 'Terminal' },
-  flask: { zh: '实验', en: 'Lab' },
-  palette: { zh: '设计', en: 'Design' },
-  briefcase: { zh: '工作', en: 'Work' },
-  globe: { zh: '网络', en: 'Web' },
-  wrench: { zh: '工具', en: 'Tools' },
-  shield: { zh: '安全', en: 'Security' },
-  cpu: { zh: '计算', en: 'Compute' },
-  layers: { zh: '图层', en: 'Layers' },
-  gamepad: { zh: '游戏', en: 'Gaming' },
-}
-
 function renderVMIconGlyph(glyph: VMIconGlyphId, size: number): React.ReactNode {
   switch (glyph) {
     case 'sparkles': return <Sparkles size={size} aria-hidden="true" />
@@ -116,7 +90,6 @@ export const IconCustomizerPopover: React.FC<Props> = ({
   onClose,
 }) => {
   const active: VMIconChoice = value ?? { swatch: 'cobalt', glyph: 'code' }
-  const isZh = locale.startsWith('zh')
   const popoverRef = useRef<HTMLDivElement>(null)
   const swatchRefs = useRef<(HTMLButtonElement | null)[]>([])
   const glyphRefs = useRef<(HTMLButtonElement | null)[]>([])
@@ -231,7 +204,7 @@ export const IconCustomizerPopover: React.FC<Props> = ({
         <div className="icon-custom-swatches" role="radiogroup" aria-label={t(locale, 'iconCustomTitle')}>
           {VM_ICON_SWATCHES.map((s, idx) => {
             const selected = value ? value.swatch === s.id : false
-            const lbl = isZh ? (SWATCH_LABELS[s.id]?.zh ?? s.id) : (SWATCH_LABELS[s.id]?.en ?? s.id)
+            const lbl = t(locale, `iconCustomSwatch.${s.id}`)
             return (
               <button
                 key={s.id}
@@ -255,7 +228,7 @@ export const IconCustomizerPopover: React.FC<Props> = ({
         <div className="icon-custom-glyphs" role="radiogroup" aria-label={t(locale, 'iconCustomTitle')}>
           {VM_ICON_GLYPHS.map((g, idx) => {
             const selected = value ? value.glyph === g : false
-            const lbl = isZh ? GLYPH_LABELS[g].zh : GLYPH_LABELS[g].en
+            const lbl = t(locale, `iconCustomGlyph.${g}`)
             return (
               <button
                 key={g}

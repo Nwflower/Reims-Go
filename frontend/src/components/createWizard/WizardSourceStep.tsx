@@ -155,11 +155,11 @@ export const WizardSourceStep: React.FC<Props> = ({
             {distributions.length > 0 && activeDriver.create_schema?.properties?.distro && (
               <>
                 <SetRow
-                  title={locText(activeDriver.create_schema.properties.distro.title, locale, 'Distribution')}
+                  title={locText(activeDriver.create_schema.properties.distro.title, locale, tr('wizardDistribution'))}
                   disabled={driverCreating}
                   control={
                     <PopupSelect
-                      label={locText(activeDriver.create_schema.properties.distro.title, locale, 'Distribution')}
+                      label={locText(activeDriver.create_schema.properties.distro.title, locale, tr('wizardDistribution'))}
                       value={String(driverOpts.distro ?? distributions[0].id)}
                       options={distributions.map((dist) => ({
                         value: dist.id,
@@ -171,14 +171,14 @@ export const WizardSourceStep: React.FC<Props> = ({
                   }
                 />
                 <SetRow
-                  title={locale.startsWith('zh') ? '官方镜像' : 'Official Image'}
+                  title={tr('wizardOfficialImage')}
                   desc={distroTask?.status === 'running'
-                    ? (distroTask.step || (locale.startsWith('zh') ? '正在下载并校验官方镜像…' : 'Downloading and verifying official image…'))
+                    ? (distroTask.step || tr('wizardOfficialImageDownloading'))
                     : distroTask?.status === 'done'
-                      ? (locale.startsWith('zh') ? '官方镜像已下载并校验完成' : 'Official image downloaded and verified')
+                      ? tr('wizardOfficialImageVerified')
                       : distroTask?.status === 'failed'
                         ? <span className="warn-text">{distroTask.error}</span>
-                        : (locale.startsWith('zh') ? '直接从发行版官方源下载并校验 SHA 摘要，完成后自动填入路径' : 'Download and checksum-verify directly from official upstream mirrors')}
+                        : tr('wizardOfficialImageHint')}
                   control={distroTask?.status === 'running' ? (
                     <Button variant="ghost" onClick={() => void onCancelTask(distroTask.id)}>
                       {tr('cancel')}
@@ -196,7 +196,7 @@ export const WizardSourceStep: React.FC<Props> = ({
                         }).catch((e) => onErr(parseAppError(e).summary))
                       }}
                     >
-                      {locale.startsWith('zh') ? '下载官方镜像' : 'Download Official'}
+                      {tr('wizardOfficialImageDownload')}
                     </Button>
                   )}
                 />

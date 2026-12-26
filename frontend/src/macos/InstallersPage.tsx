@@ -1,4 +1,4 @@
-import { AlertTriangle, Check, ChevronDown, ChevronUp, Clock, Download, ExternalLink, Info, LoaderCircle, Pause, Plus, Trash, X } from 'lucide-react'
+import { AlertTriangle, Check, ChevronDown, ChevronUp, Clock, Download, ExternalLink, FolderOpen, Info, LoaderCircle, Pause, Plus, Trash, X } from 'lucide-react'
 import React, { useEffect, useRef, useState } from 'react'
 import '../i18n/domains/settings.gen'
 import '../i18n/domains/wizard.gen'
@@ -7,7 +7,7 @@ import { TaskProgressInline } from '../components/TaskProgressInline'
 import { I18nKey, parseAppError, t } from '../i18n'
 import { macOSMajor } from './macosRelease'
 import { hostCapabilities } from '../lib/hostCapabilities'
-import { matchesRestoreImage, restoreImagePathMissing } from '../lib/restoreImages'
+import { cachedARMImage, matchesRestoreImage, restoreImagePathMissing } from '../lib/restoreImages'
 import {
   ActiveInstallerMatch,
   findActiveCachedTask,
@@ -236,13 +236,7 @@ export const InstallersPage: React.FC<Props> = ({
 
   const matchedTaskIDs = new Set<string>()
   const armHost = hostCapabilities(host).hosted_ipsw
-  const armImage = armHost && cached?.find((item) => item.kind === 'ipsw' && !item.partial && item.path)
-  const pickARMImage = async () => {
-    try {
-      const path = await api.PickFile(tr('srcIPSWLocalTitle'), '*.ipsw')
-      if (path) onCreateWithInstaller({ path, name: path, bytes: 0, partial: false, kind: 'ipsw' })
-    } catch (e) { onError(tr('failGeneric'), e) }
-  }
+  const armImage = armHost ? cachedARMImage(cached) : undefined
   const cachedRows: DownloadedRow[] = (cached ?? []).filter((item) => releaseKind === 'ipsw' ? item.kind === 'ipsw' : !armHost || item.kind !== 'ipsw').map((c) => {
     const active = findActiveCachedTask(activeInstallerTasks, c)
     if (active) {
@@ -491,7 +485,9 @@ export const InstallersPage: React.FC<Props> = ({
                 <div className="v2-rel-ver">{tr('armRestoreVersion')}</div>
               </div>
               <div className="v2-rel-right">
-                <Button variant="soft" onClick={pickARMImage}>{tr('srcIPSWLocalTitle')}</Button>
+                {armImage && (
+                  <Button variant="soft" icon={<FolderOpen size={14} />} onClick={() => void api.RevealARMImage().catch((e) => onError(tr('failOpenFolder'), e))}>{tr('armRestoreReveal')}</Button>
+                )}
                 {armImage
                   ? <Button icon={<Plus size={14} />} onClick={() => onCreateWithInstaller(armImage)}>{tr('installersCreateVM')}</Button>
                   : <Button icon={<Download size={14} />} busy={activeInstallerTasks.some((task) => taskInstallerKind(task) === 'arm-ipsw')}

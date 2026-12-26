@@ -7,6 +7,9 @@ import (
 	imagesvc "github.com/Nwflower/reims-go/internal/service/image"
 )
 
+// RevealARMImage opens the data folder with the downloaded ARM restore image selected.
+func (a *App) RevealARMImage() error { return imagesvc.RevealARMImage(a.runtimeConfig().DataRoot) }
+
 // DownloadARMImage fetches the pinned ARM restore image from Apple into the user data folder.
 func (a *App) DownloadARMImage() (string, error) {
 	if err := a.requireWritableDataRoot(); err != nil {
@@ -17,13 +20,12 @@ func (a *App) DownloadARMImage() (string, error) {
 		return "", err
 	}
 	a.ensureTaskEmitter()
-	var ctx context.Context
-	var cancel context.CancelFunc
+	ctx, cancel := context.WithCancel(a.baseCtx())
 	run, id, owned := a.tasks.installers.reserveOrFind("arm-ipsw", imagesvc.ARMImageBuild, "installer-download", func(initialPhase string) string {
-		ctx, cancel = context.WithCancel(a.baseCtx())
 		return a.tasks.mgr.startWithInstaller("installer-download", "macOS 27.2.1 · ARM64", "", "arm-ipsw", imagesvc.ARMImageBuild, initialPhase, cancel)
 	})
 	if !owned {
+		cancel()
 		return id, nil
 	}
 	go func() {

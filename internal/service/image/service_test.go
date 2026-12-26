@@ -1,6 +1,8 @@
 package image
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/Nwflower/reims-go/internal/host"
@@ -83,5 +85,25 @@ func TestHasCompleteCached(t *testing.T) {
 	}
 	if HasCompleteCached(items, "online", "latest") {
 		t.Fatal("online latest must not match arbitrary cached title")
+	}
+}
+
+func TestRevealARMImageValidatesTarget(t *testing.T) {
+	if err := RevealARMImage(""); err == nil {
+		t.Fatal("expected error for empty data root")
+	}
+	root := t.TempDir()
+	if err := RevealARMImage(root); err == nil {
+		t.Fatal("expected error when ARM image is missing")
+	}
+	path := armImagePath(filepath.Join(root, "images"))
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("truncated"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RevealARMImage(root); err == nil {
+		t.Fatal("expected error for truncated ARM image")
 	}
 }

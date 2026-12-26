@@ -6,8 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/host"
@@ -183,12 +181,11 @@ func (a *App) ListInstallers() ([]installer.Cached, error) {
 }
 
 func appendARMImage(items []installer.Cached, dir string) []installer.Cached {
-	path := filepath.Join(dir, "arm64", imagesvc.ARMImageName)
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() != imagesvc.ARMImageSize {
+	path, size, err := imagesvc.CachedARMImagePath(dir)
+	if err != nil {
 		return items
 	}
-	return append(items, installer.Cached{Name: imagesvc.ARMImageName, Path: path, Bytes: info.Size(), Kind: "ipsw", Version: "27.2.1", Build: imagesvc.ARMImageBuild})
+	return append(items, installer.Cached{Name: imagesvc.ARMImageName, Path: path, Bytes: size, Kind: "ipsw", Version: "27.2.1", Build: imagesvc.ARMImageBuild})
 }
 
 // DeleteInstaller deletes a downloaded installer through reims-ctl, which

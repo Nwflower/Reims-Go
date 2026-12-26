@@ -542,6 +542,10 @@ export function ResumeVM(arg1, arg2) {
   return window['go']['app']['App']['ResumeVM'](arg1, arg2);
 }
 
+export function RevealARMImage() {
+  return window['go']['app']['App']['RevealARMImage']();
+}
+
 export function RevealDiagnosticsFile(arg1) {
   return window['go']['app']['App']['RevealDiagnosticsFile'](arg1);
 }

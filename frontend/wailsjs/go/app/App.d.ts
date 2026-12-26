@@ -286,6 +286,8 @@ export function ResumeAutoInstall(arg1:string,arg2:string,arg3:string):Promise<R
 
 export function ResumeVM(arg1:string,arg2:string):Promise<void>;
 
+export function RevealARMImage():Promise<void>;
+
 export function RevealDiagnosticsFile(arg1:string):Promise<void>;
 
 export function SaveCustomThemeScheme(arg1:plugin.CustomThemeScheme):Promise<void>;

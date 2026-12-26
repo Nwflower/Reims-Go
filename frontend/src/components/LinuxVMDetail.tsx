@@ -287,7 +287,9 @@ export const LinuxVMDetail: React.FC<Props> = ({
   // Live metrics (fall back to static config when stats are unavailable).
   const diskUsed = vm.disk_bytes ?? 0
   const diskTotal = vm.disk_gib * 1024 ** 3
-  const live = vm.running && !!stats
+  // Treat the sample's own running flag as authoritative too, so live cards
+  // appear even if the list snapshot is a moment stale.
+  const live = (vm.running || !!stats?.running) && !!stats
   const cpuPctLive = live ? Math.max(0, Math.min(100, stats!.cpu_percent || 0)) : undefined
   const rss = live ? stats!.memory_rss_bytes : 0
   const memPctLive = live && rss > 0 ? Math.min(100, (rss / (vm.memory_mib * 1024 ** 2)) * 100) : undefined
@@ -297,7 +299,7 @@ export const LinuxVMDetail: React.FC<Props> = ({
   const memText = memoryLabel(vm.memory_mib)
   const uptime = vm.running && stats && stats.uptime_seconds > 0 ? formatUptime(stats.uptime_seconds, locale) : ''
 
-  const cards: Array<{ key: string; icon: React.ReactNode; label: string; value: string; secondary?: string; pct?: number; idle?: boolean }> = [
+  const cards: Array<{ key: string; icon: React.ReactNode; label: string; value: string; secondary?: string; pct?: number; idle?: boolean; tip?: string }> = [
     {
       key: 'cpu',
       icon: <Cpu size={13} aria-hidden="true" />,
@@ -306,6 +308,7 @@ export const LinuxVMDetail: React.FC<Props> = ({
       secondary: live && cpuPctLive !== undefined ? `${Math.round(cpuPctLive)}%` : undefined,
       pct: cpuPctLive,
       idle: !live || !cpuPctLive,
+      tip: live ? tr(`实时 CPU 占用 ${Math.round(cpuPctLive || 0)}%（${vm.cpus} 核）`, `Live CPU usage ${Math.round(cpuPctLive || 0)}% (${vm.cpus} cores)`) : undefined,
     },
     {
       key: 'mem',
@@ -315,6 +318,7 @@ export const LinuxVMDetail: React.FC<Props> = ({
       secondary: live && memPctLive !== undefined ? `${Math.round(memPctLive)}%` : undefined,
       pct: memPctLive,
       idle: !live || !memPctLive,
+      tip: live && memPctLive !== undefined ? tr(`实时内存占用 ${formatBytes(rss, locale)} / ${memText}`, `Live memory usage ${formatBytes(rss, locale)} / ${memText}`) : undefined,
     },
     {
       key: 'disk',
@@ -323,12 +327,13 @@ export const LinuxVMDetail: React.FC<Props> = ({
       value: diskActual > 0 ? formatBytes(diskActual, locale) : '—',
       secondary: `/ ${formatBytes(diskVirtual, locale)}`,
       pct: diskPct,
+      tip: tr(`磁盘实际占用 ${formatBytes(diskActual, locale)} / 容量 ${formatBytes(diskVirtual, locale)}`, `Disk usage ${formatBytes(diskActual, locale)} / ${formatBytes(diskVirtual, locale)}`),
     },
     {
       key: 'gfx',
       icon: <Monitor size={13} aria-hidden="true" />,
       label: tr('图形', 'Graphics'),
-      value: tr('标准 VGA', 'Standard VGA'),
+      value: 'VGA',
       secondary: resLabel(baseRes),
       idle: true,
     },
@@ -471,7 +476,7 @@ export const LinuxVMDetail: React.FC<Props> = ({
           data-rg-slot="vm.card"
         >
           {cards.map((card) => (
-            <div className="vm-metric-card" role="listitem" key={card.key}>
+            <div className="vm-metric-card" role="listitem" key={card.key} title={card.tip}>
               <span className="vm-metric-top">
                 <span className="vm-metric-icon">{card.icon}</span>
                 <span className="vm-metric-label">{card.label}</span>

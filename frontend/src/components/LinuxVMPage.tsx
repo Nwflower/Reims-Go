@@ -52,7 +52,32 @@ export const LinuxVMPage: React.FC<Props> = ({ locale, onError, onToast, selecte
     }
   }, [onError, zh])
 
+  // Keep the running state (and live disk size / PID) fresh while the page is
+  // open, so the detail page switches to live metrics as soon as a VM boots.
+  const refreshVMs = useCallback(async () => {
+    try {
+      const vmList = (await api.ListLinuxVMs()) ?? []
+      setVms((prev) => (JSON.stringify(prev) === JSON.stringify(vmList) ? prev : vmList))
+    } catch {
+      // keep the last snapshot; the main load() surfaces errors
+    }
+  }, [])
+
   useEffect(() => { void load() }, [load])
+
+  useEffect(() => {
+    const tick = () => {
+      if (!document.hidden) void refreshVMs()
+    }
+    const timer = window.setInterval(tick, 2000)
+    window.addEventListener('focus', tick)
+    document.addEventListener('visibilitychange', tick)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('focus', tick)
+      document.removeEventListener('visibilitychange', tick)
+    }
+  }, [refreshVMs])
 
   useEffect(() => {
     if (imageID === '' && images.length > 0) {

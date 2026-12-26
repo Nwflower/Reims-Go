@@ -80,12 +80,12 @@ func (d *ReimsMacOSDriver) CreateSchema() *plugin.SettingsSchema {
 	return &plugin.SettingsSchema{
 		Scope: "vm",
 		Properties: map[string]plugin.SettingProperty{
-			"cpus":         {Type: "integer", Title: plugin.LocalizedText{ZhCN: "CPU 核心数", EnUS: "vCPU Count"}, Default: 8},
-			"memory":       {Type: "string", Title: plugin.LocalizedText{ZhCN: "内存大小", EnUS: "Memory"}, Default: "16G"},
-			"disk_size":    {Type: "string", Title: plugin.LocalizedText{ZhCN: "磁盘容量", EnUS: "Disk Size"}, Default: "128G"},
-			"disk_cache":   {Type: "string", Title: plugin.LocalizedText{ZhCN: "磁盘缓存模式", EnUS: "Disk Cache"}, Default: "default", Enum: []string{"default", "writeback", "none", "unsafe"}},
-			"gpu":          {Type: "string", Title: plugin.LocalizedText{ZhCN: "图形设备", EnUS: "GPU"}, Default: "auto"},
-			"guest_lang":   {Type: "string", Title: plugin.LocalizedText{ZhCN: "系统语言", EnUS: "Guest Language"}},
+			"cpus":          {Type: "integer", Title: plugin.LocalizedText{ZhCN: "CPU 核心数", EnUS: "vCPU Count"}, Default: 8},
+			"memory":        {Type: "string", Title: plugin.LocalizedText{ZhCN: "内存大小", EnUS: "Memory"}, Default: "16G"},
+			"disk_size":     {Type: "string", Title: plugin.LocalizedText{ZhCN: "磁盘容量", EnUS: "Disk Size"}, Default: "128G"},
+			"disk_cache":    {Type: "string", Title: plugin.LocalizedText{ZhCN: "磁盘缓存模式", EnUS: "Disk Cache"}, Default: "default", Enum: []string{"default", "writeback", "none", "unsafe"}},
+			"gpu":           {Type: "string", Title: plugin.LocalizedText{ZhCN: "图形设备", EnUS: "GPU"}, Default: "auto"},
+			"guest_lang":    {Type: "string", Title: plugin.LocalizedText{ZhCN: "系统语言", EnUS: "Guest Language"}},
 			"audio_backend": {Type: "string", Title: plugin.LocalizedText{ZhCN: "音频后端", EnUS: "Audio Backend"}, Default: "auto", Enum: []string{"auto", "dsound", "none", "wav"}},
 		},
 	}
@@ -176,12 +176,24 @@ func (d *ReimsMacOSDriver) List(ctx context.Context) ([]driver.VMInfo, error) {
 			Capabilities: append([]string(nil), caps...),
 			GuestOS:      macOSGuestOS(),
 		})
+		if isLinux, linuxState, linuxPID := linuxGuestDetails(it.Dir); isLinux {
+			entry := &out[len(out)-1]
+			entry.DriverName = "Linux (QEMU/KVM)"
+			entry.State = linuxState
+			entry.PID = linuxPID
+			entry.GuestOS = linuxGuestOS()
+			entry.Capabilities = []string{driver.CapQMP}
+		}
 	}
 	return out, nil
 }
 
 func macOSGuestOS() *driver.GuestOSInfo {
 	return &driver.GuestOSInfo{Family: driver.GuestFamilyMacOS, Arch: "x86_64"}
+}
+
+func linuxGuestOS() *driver.GuestOSInfo {
+	return &driver.GuestOSInfo{Family: driver.GuestFamilyLinux, Arch: "x86_64"}
 }
 
 // PasteCombo is the key combination that pastes inside a macOS guest.
@@ -263,6 +275,14 @@ func (d *ReimsMacOSDriver) Show(ctx context.Context, name string) (driver.VMInfo
 		DriverData:   data,
 		GuestOS:      macOSGuestOS(),
 		Phase:        macOSPhase(det),
+	}
+	if isLinux, linuxState, linuxPID := linuxGuestDetails(det.Directory); isLinux {
+		info.DriverName = "Linux (QEMU/KVM)"
+		info.State = linuxState
+		info.PID = linuxPID
+		info.GuestOS = linuxGuestOS()
+		info.Phase = ""
+		info.Capabilities = []string{driver.CapQMP}
 	}
 	driver.SyncSSHEndpoint(&info)
 	return info, nil

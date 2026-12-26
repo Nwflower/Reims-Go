@@ -109,6 +109,11 @@ func (a *App) startVMWithMode(driverID, name string, headless bool, guard *contr
 	if err := a.verifyControlResumeGuard(guard); err != nil {
 		return err
 	}
+	if (driverID == "" || driver.CanonicalDriverID(driverID) == driver.BuiltinReimsMacOSDriverID) && name != "" {
+		if vmDir, _, err := a.loadLinuxVM(name); err == nil {
+			return a.startLinuxVM(vmDir)
+		}
+	}
 	svc, err := a.requireLifecycleService()
 	if err != nil {
 		return err
@@ -279,6 +284,11 @@ func (a *App) stopVM(ctx context.Context, driverID, name string, force bool) err
 }
 
 func (a *App) stopVMWithService(ctx context.Context, svc *vmlifecycle.Service, driverID, name string, force bool) error {
+	if (driverID == "" || driver.CanonicalDriverID(driverID) == driver.BuiltinReimsMacOSDriverID) && name != "" {
+		if _, _, err := a.loadLinuxVM(name); err == nil {
+			return a.StopLinuxVM(name)
+		}
+	}
 	_, vm, err := svc.Resolve(ctx, driverID, name)
 	if err != nil {
 		return err
@@ -326,6 +336,11 @@ func (a *App) stopVMWithService(ctx context.Context, svc *vmlifecycle.Service, d
 	})
 }
 func (a *App) EjectInstaller(driverID, name string) error {
+	if (driverID == "" || driver.CanonicalDriverID(driverID) == driver.BuiltinReimsMacOSDriverID) && name != "" {
+		if _, _, err := a.loadLinuxVM(name); err == nil {
+			return a.EjectLinuxISO(name)
+		}
+	}
 	svc, err := a.requireLifecycleService()
 	if err != nil {
 		return err
@@ -346,6 +361,11 @@ func (a *App) EjectInstaller(driverID, name string) error {
 }
 
 func (a *App) ReadVMLogs(driverID, name string, serial bool) (string, error) {
+	if (driverID == "" || driver.CanonicalDriverID(driverID) == driver.BuiltinReimsMacOSDriverID) && name != "" {
+		if vmDir, _, err := a.loadLinuxVM(name); err == nil {
+			return readLinuxVMLog(vmDir, serial), nil
+		}
+	}
 	svc, err := a.requireLifecycleService()
 	if err != nil {
 		return "", err
@@ -359,6 +379,14 @@ func (a *App) RestartVM(driverID, name string) error {
 		return err
 	}
 	defer release()
+	if (driverID == "" || driver.CanonicalDriverID(driverID) == driver.BuiltinReimsMacOSDriverID) && name != "" {
+		if _, _, err := a.loadLinuxVM(name); err == nil {
+			if err := a.StopLinuxVM(name); err != nil {
+				return err
+			}
+			return a.StartLinuxVM(name)
+		}
+	}
 
 	svc, err := a.requireLifecycleService()
 	if err != nil {
@@ -386,6 +414,22 @@ func (a *App) DeleteVM(driverID, name string, keepFiles bool) error {
 }
 
 func (a *App) deleteVMContext(ctx context.Context, driverID, name string, keepFiles bool) error {
+	if (driverID == "" || driver.CanonicalDriverID(driverID) == driver.BuiltinReimsMacOSDriverID) && name != "" {
+		if _, _, err := a.loadLinuxVM(name); err == nil {
+			if err := a.DeleteLinuxVM(name); err != nil {
+				return err
+			}
+			ref := driver.NewVMRef(driver.BuiltinReimsMacOSDriverID, name)
+			_ = a.StopAgentSession(ref.DriverID, ref.Name)
+			a.mu.Lock()
+			delete(a.vm.pendingChanges, ref.Key())
+			delete(a.vm.transitions, ref.Key())
+			delete(a.vm.procSamples, ref.Key())
+			a.mu.Unlock()
+			a.stateTable().Delete(ref)
+			return nil
+		}
+	}
 	svc, err := a.requireLifecycleService()
 	if err != nil {
 		return err

@@ -103,3 +103,57 @@ func RegisterVMDirectory(dataRoot, dir string) (driver.VMInfo, error) {
 	}
 	return driver.VMInfo{Name: vmName, DriverID: driver.BuiltinReimsMacOSDriverID, Directory: abs}, nil
 }
+
+// UnregisterVMDirectory removes the registry entry for the VM named name (or
+// living in dir), keeping every other entry and field written by other
+// reims-ctl versions. It is a no-op when the registry or entry is absent.
+func UnregisterVMDirectory(dataRoot, name, dir string) error {
+	regPath := filepath.Join(registryDirForDataRoot(dataRoot), "vms.toml")
+	raw, err := readVMMetadata(regPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	registry := map[string]any{}
+	if len(raw) > 0 {
+		if err := toml.Unmarshal(raw, &registry); err != nil {
+			return fmt.Errorf("parse %s: %w", regPath, err)
+		}
+	}
+	entries, ok := registry["vm"].([]any)
+	if !ok {
+		return nil
+	}
+	kept := make([]any, 0, len(entries))
+	removed := false
+	for _, entry := range entries {
+		fields, ok := entry.(map[string]any)
+		if !ok {
+			kept = append(kept, entry)
+			continue
+		}
+		registeredName, _ := fields["name"].(string)
+		registeredDir, _ := fields["dir"].(string)
+		if (name != "" && strings.EqualFold(registeredName, name)) ||
+			(dir != "" && registeredDir != "" && samePathString(registeredDir, dir)) {
+			removed = true
+			continue
+		}
+		kept = append(kept, entry)
+	}
+	if !removed {
+		return nil
+	}
+	if len(kept) == 0 {
+		delete(registry, "vm")
+	} else {
+		registry["vm"] = kept
+	}
+	out, err := toml.Marshal(registry)
+	if err != nil {
+		return err
+	}
+	return atomicfile.Write(regPath, out, 0o600)
+}

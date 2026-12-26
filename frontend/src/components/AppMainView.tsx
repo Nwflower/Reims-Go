@@ -23,6 +23,7 @@ import { Button } from '../ui/controls'
 import { hostCapabilities } from '../lib/hostCapabilities'
 import type { VMIconChoice, VMIconsMap } from '../lib/vmIconPrefs'
 import { vmRefKey } from '../lib/vmRef'
+import { guestFamilyOf } from '../lib/endpoints'
 import type {
   AppState,
   AppUpdateInfo,
@@ -279,6 +280,12 @@ export const AppMainView: React.FC<AppMainViewProps> = (props) => {
                 <Button onClick={() => void onRefresh(true)}>{tr('refresh')}</Button>
               </div>
             </div>
+          ) : selectedVM && guestFamilyOf(selectedVM) === 'linux' ? (
+            <LinuxVMPage
+              locale={locale}
+              onError={onError}
+              onToast={(title) => onToast({ kind: 'ok', title })}
+            />
           ) : selectedVM ? (
             <>
               {renderVMTabs()}

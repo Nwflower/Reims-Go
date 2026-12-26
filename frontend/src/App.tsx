@@ -161,10 +161,12 @@ export const App: React.FC = () => {
   )
   const selectedVM = !PAGE_IDS.includes(selected) ? findVM(selected) : undefined
   const driverAvailable = selectedVM?.state !== 'driver_unavailable'
-  const selectedIsMacOS = !!selectedVM && driverAvailable && isMacOSDriver(selectedVM.driver_id)
+  const selectedGuestFamily = selectedVM ? guestFamilyOf(selectedVM) : ''
+  const selectedIsLinuxGuest = selectedGuestFamily === 'linux'
+  const selectedIsMacOS = !!selectedVM && driverAvailable && isMacOSDriver(selectedVM.driver_id) && selectedGuestFamily === 'macos'
   const selectedTransition = state?.transitions[selectedVM ? vmRefKey(selectedVM) : '']
   const effectiveState = selectedVM ? (state?.transitions[vmRefKey(selectedVM)] ?? selectedVM.state) : ''
-  const { vmInfo, driverSettings: editable, activeSettings, setEditing, logMode } = useDriverDetails(!driverAvailable || selectedIsMacOS ? undefined : selectedVM, effectiveState, detailRevision)
+  const { vmInfo, driverSettings: editable, activeSettings, setEditing, logMode } = useDriverDetails(!driverAvailable || selectedIsMacOS || selectedIsLinuxGuest ? undefined : selectedVM, effectiveState, detailRevision)
   const vmLogMode = selectedIsMacOS ? 'serial' : logMode
   const pending = selectedVM ? (state?.pending_changes[vmRefKey(selectedVM)] ?? []) : []
 

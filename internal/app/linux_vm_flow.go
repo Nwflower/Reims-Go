@@ -21,6 +21,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/macos/reims"
 )
 
 // LinuxVMImage is one entry in the built-in Linux distro catalog.
@@ -346,6 +347,7 @@ func (a *App) ListLinuxVMs() []LinuxVMInfo {
 		if json.Unmarshal(data, &conf) != nil {
 			continue
 		}
+		a.ensureLinuxVMListed(cfg, vmDir, entry.Name(), conf)
 		out = append(out, LinuxVMInfo{
 			Name: entry.Name(), Image: conf.Image, ISO: conf.ISO, Installed: conf.Installed,
 			CPUs: conf.CPUs, MemoryMiB: conf.MemoryMiB, DiskGB: conf.DiskGB,
@@ -353,6 +355,23 @@ func (a *App) ListLinuxVMs() []LinuxVMInfo {
 		})
 	}
 	return out
+}
+
+// ensureLinuxVMListed writes the reims-ctl vm.toml and registers the VM when
+// missing, so Linux VMs (including ones created by older builds) show up in
+// the host's main VM list.
+func (a *App) ensureLinuxVMListed(cfg config.Config, vmDir, name string, conf linuxVMConfig) {
+	if _, err := os.Stat(filepath.Join(vmDir, "vm.toml")); err != nil {
+		cpus, mem := conf.CPUs, conf.MemoryMiB
+		if cpus < 1 {
+			cpus = 2
+		}
+		if mem < 256 {
+			mem = 2048
+		}
+		_ = os.WriteFile(filepath.Join(vmDir, "vm.toml"), []byte(linuxVMTOML(name, cpus, mem)), 0o644)
+	}
+	_, _ = reims.RegisterVMDirectory(cfg.DataRoot, vmDir)
 }
 
 func (a *App) linuxVMRunning(vmDir string) bool {
@@ -454,8 +473,47 @@ func (a *App) CreateLinuxVM(name, imageID, isoPath string, cpus, memoryMiB, disk
 	if err := os.WriteFile(filepath.Join(vmDir, "linux-vm.json"), data, 0o644); err != nil {
 		return fail(err)
 	}
+	// A minimal reims-ctl vm.toml makes the host's VM list (reims-ctl list)
+	// know this directory as a valid VM instead of reporting it broken.
+	if err := os.WriteFile(filepath.Join(vmDir, "vm.toml"), []byte(linuxVMTOML(name, cpus, memoryMiB)), 0o644); err != nil {
+		return fail(err)
+	}
+	if _, err := reims.RegisterVMDirectory(cfg.DataRoot, vmDir); err != nil {
+		return fail(err)
+	}
 	a.emitLog("linux-vm", "Created Linux VM "+name)
 	return nil
+}
+
+// linuxVMTOML is the reims-ctl-compatible VM descriptor for a Linux guest.
+// reims-ctl only parses it to list/show the VM; booting still goes through
+// startLinuxVM, which owns the real QEMU arguments.
+func linuxVMTOML(name string, cpus, memoryMiB int) string {
+	return fmt.Sprintf(`name = %q
+profile = "q35-x86_64"
+cpus = %d
+memory_mib = %d
+disk = "disk.qcow2"
+disk_format = "qcow2"
+stop_timeout_secs = 90
+graphics = "reims-vgpu"
+
+[display]
+resolution = "1280x720"
+borderless = false
+
+[gpu]
+
+[audio]
+enabled = true
+
+[network]
+enabled = true
+
+[logs]
+enabled = true
+level = "info"
+`, name, cpus, memoryMiB)
 }
 
 // EjectLinuxISO marks the VM as installed so later boots no longer attach the
@@ -467,7 +525,18 @@ func (a *App) EjectLinuxISO(name string) error {
 	}
 	conf.Installed = true
 	data, _ := json.MarshalIndent(conf, "", "  ")
-	return os.WriteFile(filepath.Join(vmDir, "linux-vm.json"), data, 0o644)
+	if err := os.WriteFile(filepath.Join(vmDir, "linux-vm.json"), data, 0o644); err != nil {
+		return err
+	}
+	a.afterLinuxVMChange()
+	return nil
+}
+
+// afterLinuxVMChange nudges the host VM poller so the main VM list updates
+// immediately after a Linux VM start/stop/delete/eject.
+func (a *App) afterLinuxVMChange() {
+	a.wakePoll()
+	a.emitStateChanged()
 }
 
 // StartLinuxVM boots a created Linux VM in a QEMU/KVM GTK window.
@@ -481,6 +550,14 @@ func (a *App) StartLinuxVM(name string) error {
 
 // StopLinuxVM stops a running Linux VM (SIGTERM, then SIGKILL after 10s).
 func (a *App) StopLinuxVM(name string) error {
+	if err := a.stopLinuxVM(name); err != nil {
+		return err
+	}
+	a.afterLinuxVMChange()
+	return nil
+}
+
+func (a *App) stopLinuxVM(name string) error {
 	vmDir, _, err := a.loadLinuxVM(name)
 	if err != nil {
 		return err
@@ -538,7 +615,9 @@ func (a *App) DeleteLinuxVM(name string) error {
 	if err := os.RemoveAll(vmDir); err != nil {
 		return err
 	}
+	_ = reims.UnregisterVMDirectory(a.runtimeConfig().DataRoot, name, vmDir)
 	a.emitLog("linux-vm", "Deleted Linux VM "+name)
+	a.afterLinuxVMChange()
 	return nil
 }
 
@@ -562,6 +641,19 @@ func (a *App) loadLinuxVM(name string) (string, linuxVMConfig, error) {
 func isLinuxVM(vmDir string) bool {
 	_, err := os.Stat(filepath.Join(vmDir, "linux-vm.json"))
 	return err == nil
+}
+
+// readLinuxVMLog returns the guest's QEMU or serial console log.
+func readLinuxVMLog(vmDir string, serial bool) string {
+	name := "qemu.log"
+	if serial {
+		name = "serial.log"
+	}
+	data, err := os.ReadFile(filepath.Join(vmDir, "logs", name))
+	if err != nil {
+		return ""
+	}
+	return string(data)
 }
 
 // linuxQEMUPaths resolves the host QEMU binaries: prefer the reims-vgpu
@@ -697,5 +789,6 @@ func (a *App) startLinuxVM(vmDir string) error {
 	case <-time.After(time.Second):
 	}
 	a.emitLog("linux-vm", "Started Linux VM "+name)
+	a.afterLinuxVMChange()
 	return nil
 }

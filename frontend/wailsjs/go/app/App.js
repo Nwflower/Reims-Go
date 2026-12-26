@@ -266,20 +266,12 @@ export function GetVMInfo(arg1, arg2) {
   return window['go']['app']['App']['GetVMInfo'](arg1, arg2);
 }
 
-export function GetVMMacOS(arg1) {
-  return window['go']['app']['App']['GetVMMacOS'](arg1);
-}
-
 export function GetVMNetworkPlan(arg1, arg2, arg3) {
   return window['go']['app']['App']['GetVMNetworkPlan'](arg1, arg2, arg3);
 }
 
 export function GetVMNetworkSettings(arg1) {
   return window['go']['app']['App']['GetVMNetworkSettings'](arg1);
-}
-
-export function GetVMNote(arg1, arg2) {
-  return window['go']['app']['App']['GetVMNote'](arg1, arg2);
 }
 
 export function GetVMPluginSettings(arg1) {

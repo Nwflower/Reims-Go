@@ -12,29 +12,14 @@ import {
 import { VMOverviewPage } from './VMOverviewPage'
 import { VMPage } from './VMPage'
 import { I18nKey, locText, t } from '../i18n'
-import type { LogLine } from '../lib/logs'
-import { pluginViewKey, type PluginViewRoute } from '../lib/pluginViewRouter'
+import { useAppContext } from '../lib/appContext'
+import { pluginViewKey } from '../lib/pluginViewRouter'
 import type { PluginViewMeta } from '../lib/usePluginViews'
-import type { UpdatePhase } from '../lib/updatePolicy'
 import { Button } from '../ui/controls'
 import { hostCapabilities } from '../lib/hostCapabilities'
 import type { VMIconChoice, VMIconsMap } from '../lib/vmIconPrefs'
 import { vmRefKey } from '../lib/vmRef'
-import type {
-  AppState,
-  AppUpdateInfo,
-  AutoInstallerProviderView,
-  Locale,
-  PluginUIContributions,
-  Task,
-  VMAction,
-  VMBusyAction,
-  VMDetail,
-  VMInfo,
-  VMListItem,
-  ViewContribution,
-} from '../types'
-import type { ToastInput } from '../ui/toast'
+import type { Task, VMInfo, VMListItem } from '../types'
 import { api } from '../wails'
 
 const HostView = lazy(() => import('./HostView').then((m) => ({ default: m.HostView })))
@@ -45,110 +30,46 @@ const AppSettingsPage = lazy(() => import('./AppSettingsPage').then((m) => ({ de
 const AboutPage = lazy(() => import('./AboutPage').then((m) => ({ default: m.AboutPage })))
 
 interface AppMainViewProps {
-  state: AppState | null
   loadError: string
-  locale: Locale
-  theme: 'light' | 'dark'
-  themeMode: 'system' | 'light' | 'dark'
-  canLight: boolean
-  canDark: boolean
-  selected: string
-  vms: VMListItem[]
-  selectedVM: VMListItem | undefined
-  selectedIsMacOS: boolean
   selectedCreating: { name: string; task?: Task } | undefined
-  effectiveState: string
-  detail: VMDetail | null
-  detailStale?: boolean
+  detailStale: boolean
   vmInfo: VMInfo | null
   pending: { field: string; from: string; to: string }[]
-  fixedModeSupported: boolean
   hostReady: boolean
   canSuspendVM: (vm: VMListItem | undefined) => boolean
-  busyActions: Record<string, VMBusyAction>
-  diagExporting: boolean
-  displayNames: Record<string, string>
   macosMajors: Record<string, number | null>
   vmIcons: VMIconsMap
-  logLines: LogLine[]
-  tasks: Task[]
-  runtimeTask: Task | null
-  pluginUI: PluginUIContributions | null
-  activePluginRoute: PluginViewRoute | null
-  activePluginView: ViewContribution | undefined
-  pluginViewMeta: Record<string, PluginViewMeta>
-  vmTabViews: ViewContribution[]
-  settingsPluginViews: { id: string; title: string; badge?: string; onOpen: () => void }[]
-  autoInstallers: AutoInstallerProviderView[]
   fullscreenHotkey?: string
   dropping: boolean
-  appUpdateChannel: 'stable' | 'alpha' | 'dev'
-  updateInfo: AppUpdateInfo | null
-  updatePhase: UpdatePhase
-  updateTask: Task | null
-  updateInstalling: boolean
   overviewHeroArt: React.ReactNode
   renderVMIcon: (vm: VMListItem, size: number) => React.ReactNode
   renderVMScreenArt: (vm: VMListItem) => React.ReactNode
   renderNativeInstallerSource: (nativeId: string, opts: { refreshSignal: number; onBusyChange: (busy: boolean) => void }) => React.ReactNode
-  renderPluginView: (route: PluginViewRoute, view: ViewContribution, dialog?: boolean) => React.ReactNode
-  onSelect: (id: string) => void
-  onOpenView: (view: ViewContribution, targetVM?: string) => void
-  onOpenViewFromClick: (view: ViewContribution, targetVM?: string) => void
-  onCloseView: () => void
-  onNavigateHost: (target: { page?: string; vm?: string }) => void
-  onRefresh: (reloadDetail?: boolean) => Promise<void>
-  onThemeChanged: () => void
-  onThemeMode: (mode: 'system' | 'light' | 'dark') => void
-  onSetLocale: (l: Locale) => Promise<void>
-  onCancelTask: (id: string) => void
-  onOpenLogs: (tab?: 'app' | 'serial' | 'qemu') => void
-  onPrimaryVM: (key: string) => void
-  onSidebarContextAction: (name: string, action: VMAction | 'settings') => void
-  onNewVM: () => void
-  onExportDiagnostics: () => void
   onDisplayNameSaved: (refKey: string, name: string) => void
   onVMIconChange: (refKey: string, choice: VMIconChoice | undefined) => void
-  onVMAction: (action: VMAction) => void
-  onPluginCommand: (pluginID: string, command: string, title?: string) => void
   onOpenSettings?: () => void
   onRetryDetail?: () => void
-  onOpenAffinity: (target: { name: string; driverID: string }) => void
-  onDeleteVM: (refKey: string) => void
-  onCopy: (text: string) => Promise<void>
-  onTypeText: (refKey: string, driverID: string, name: string, text: string) => void
-  onAppUpdateChannel: (ch: 'stable' | 'alpha' | 'dev') => Promise<void>
-  onCheckUpdate: (force: boolean) => Promise<void>
-  onDownloadUpdate: () => void
-  onInstallUpdate: () => void
   onChannel: (alpha: boolean) => void
   onInstallRuntime: (commit: string) => void
   onImportRuntime: () => Promise<void>
-  onToast: (toast: ToastInput) => void
-  onError: (title: string, error: unknown) => void
 }
 
 export const AppMainView: React.FC<AppMainViewProps> = (props) => {
   const {
-    state, loadError, locale, theme, themeMode, canLight, canDark,
-    selected, vms, selectedVM, selectedIsMacOS, selectedCreating,
-    effectiveState, detail, detailStale = false, vmInfo, pending, fixedModeSupported,
-    hostReady, canSuspendVM, busyActions, diagExporting,
-    displayNames, macosMajors, vmIcons, logLines, tasks, runtimeTask,
-    pluginUI, activePluginRoute, activePluginView, pluginViewMeta,
-    vmTabViews, settingsPluginViews, autoInstallers, fullscreenHotkey,
-    dropping, appUpdateChannel, updateInfo, updatePhase, updateTask,
-    updateInstalling, overviewHeroArt, renderVMIcon, renderVMScreenArt,
-    renderNativeInstallerSource, renderPluginView,
-    onSelect, onOpenView, onOpenViewFromClick, onCloseView, onNavigateHost,
-    onRefresh, onThemeChanged, onThemeMode, onSetLocale, onCancelTask,
-    onOpenLogs, onPrimaryVM, onSidebarContextAction, onNewVM,
-    onExportDiagnostics, onDisplayNameSaved, onVMIconChange, onVMAction,
-    onPluginCommand, onOpenSettings, onRetryDetail, onOpenAffinity, onDeleteVM,
-    onCopy, onTypeText, onAppUpdateChannel, onCheckUpdate,
-    onDownloadUpdate, onInstallUpdate, onChannel, onInstallRuntime,
-    onImportRuntime, onToast, onError,
+    loadError, selectedCreating, detailStale, vmInfo, pending, hostReady, canSuspendVM,
+    macosMajors, vmIcons, fullscreenHotkey, dropping, overviewHeroArt, renderVMIcon,
+    renderVMScreenArt, renderNativeInstallerSource, onDisplayNameSaved, onVMIconChange,
+    onOpenSettings, onRetryDetail, onChannel, onInstallRuntime, onImportRuntime,
   } = props
+  const {
+    state, locale, selected, selectedVM, selectedIsMacOS, effectiveState, detail,
+    fixedModeSupported, busyActions, displayNames, tasks, actions, wizard, streams,
+    plugins, renderPluginView, update, channel, setSelected, navigateHost, refresh,
+    setLang, cancelTask, copy, typeText, pushToast, fail,
+    appearance: { theme, themeMode, canLight, canDark, setThemeMode },
+  } = useAppContext()
+  const { pluginUI, activePluginRoute, activePluginView, pluginViewMeta, vmTabViews } = plugins
+  const onRefresh = async (reload?: boolean) => { await refresh(reload) }
 
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const sleepBusyRef = useRef<Set<string>>(new Set())
@@ -158,16 +79,16 @@ export const AppMainView: React.FC<AppMainViewProps> = (props) => {
     if (!selectedVM || vmTabViews.length === 0) return null
     return (
       <div className="tabs rg-p-tabs" role="tablist" aria-label={tr('overview')}>
-        <button type="button" role="tab" className="tab rg-p-tab" aria-selected={!activePluginRoute || activePluginRoute.location !== 'vm.tab'} onClick={onCloseView}>
+        <button type="button" role="tab" className="tab rg-p-tab" aria-selected={!activePluginRoute || activePluginRoute.location !== 'vm.tab'} onClick={plugins.closeView}>
           {tr('overview')}
         </button>
         {vmTabViews.map((view) => {
           const key = pluginViewKey({ pluginId: view.pluginId ?? '', viewId: view.id })
           const selectedTab = activePluginRoute?.location === 'vm.tab' && pluginViewKey(activePluginRoute) === key
-          const badge = pluginViewMeta[key]?.badge
+          const metadata: PluginViewMeta | undefined = pluginViewMeta[key]
           return (
-            <button key={key} type="button" role="tab" className="tab rg-p-tab" aria-selected={selectedTab} onClick={() => onOpenViewFromClick(view, vmRefKey(selectedVM))}>
-              {locText(view.title, locale, view.id)}{badge ? ` · ${badge.text}` : ''}
+            <button key={key} type="button" role="tab" className="tab rg-p-tab" aria-selected={selectedTab} onClick={() => plugins.openViewFromClick(view, vmRefKey(selectedVM))}>
+              {locText(view.title, locale, view.id)}{metadata?.badge ? ` · ${metadata.badge.text}` : ''}
             </button>
           )
         })}
@@ -194,7 +115,7 @@ export const AppMainView: React.FC<AppMainViewProps> = (props) => {
               locale={locale}
               appearance={theme}
               pluginUI={pluginUI}
-              onOpenPlugins={() => onSelect(PLUGINS_ID)}
+              onOpenPlugins={() => setSelected(PLUGINS_ID)}
               renderNativeSource={renderNativeInstallerSource}
             />
           ) : selected === PLUGINS_ID ? (
@@ -204,25 +125,25 @@ export const AppMainView: React.FC<AppMainViewProps> = (props) => {
               safeMode={state.safe_mode}
               runtimeCommit={state.active_runtime?.commit}
               onRefresh={onRefresh}
-              onError={onError}
-              onThemeChanged={onThemeChanged}
-              onLocaleSwitch={(l) => void onSetLocale(l)}
-              onOpenView={onOpenView}
-              onNavigate={onNavigateHost}
+              onError={fail}
+              onThemeChanged={plugins.bumpThemeRevision}
+              onLocaleSwitch={(l) => void setLang(l)}
+              onOpenView={plugins.openView}
+              onNavigate={navigateHost}
             />
           ) : selectedCreating ? (
             <CreatingVMView
               locale={locale}
               name={selectedCreating.name}
               task={selectedCreating.task}
-              onCancel={onCancelTask}
-              onContinueBackground={() => onSelect(OVERVIEW_ID)}
-              onViewLogs={() => onOpenLogs('app')}
+              onCancel={cancelTask}
+              onContinueBackground={() => setSelected(OVERVIEW_ID)}
+              onViewLogs={() => streams.openLogs('app')}
             />
           ) : selected === OVERVIEW_ID ? (
             <VMOverviewPage
               host={state.host} locale={locale}
-              vms={vms}
+              vms={state.vms ?? []}
               transitions={state.transitions ?? {}}
               busyActions={busyActions}
               displayNames={displayNames}
@@ -230,28 +151,28 @@ export const AppMainView: React.FC<AppMainViewProps> = (props) => {
               heroArt={overviewHeroArt}
               renderVMIcon={renderVMIcon}
               renderVMScreenArt={renderVMScreenArt}
-              onSelectVM={onSelect}
-              onPrimaryVM={onPrimaryVM}
-              onVMAction={onSidebarContextAction}
-              onNewVM={onNewVM}
-              onOpenImages={() => onSelect(INSTALLERS_ID)}
+              onSelectVM={setSelected}
+              onPrimaryVM={actions.primaryAction}
+              onVMAction={actions.onSidebarContextAction}
+              onNewVM={wizard.openWizard}
+              onOpenImages={() => setSelected(INSTALLERS_ID)}
             />
           ) : selected === TROUBLESHOOT_ID ? (
             <TroubleshootPage
               state={state}
               locale={locale}
-              exportingDiagnostics={diagExporting}
-              onExportDiagnostics={onExportDiagnostics}
-              onOpenLogs={() => onOpenLogs('app')}
+              exportingDiagnostics={actions.diagExporting}
+              onExportDiagnostics={() => void actions.handleExportDiagnostics()}
+              onOpenLogs={() => streams.openLogs('app')}
               onRefresh={onRefresh}
-              onError={onError}
+              onError={fail}
             />
           ) : selectedVM?.state === 'driver_unavailable' ? (
             <div className="page">
               <h1>{displayNames[vmRefKey(selectedVM)] || selectedVM.name}</h1>
               <div className="notice notice-warn" role="status">
                 <span>{tr('missingDriverHint', { id: selectedVM.driver_id ?? '—' })}</span>
-                <Button onClick={() => onSelect(PLUGINS_ID)}>{tr('sidebarPlugins')}</Button>
+                <Button onClick={() => setSelected(PLUGINS_ID)}>{tr('sidebarPlugins')}</Button>
                 <Button onClick={() => void onRefresh(true)}>{tr('refresh')}</Button>
               </div>
             </div>
@@ -278,20 +199,24 @@ export const AppMainView: React.FC<AppMainViewProps> = (props) => {
                 host={state.host}
                 pending={pending}
                 fixedModeSupported={fixedModeSupported}
-                logLines={logLines}
+                logLines={streams.logLines}
                 busyAction={busyActions[vmRefKey(selectedVM)]}
                 preventSleepBusy={!!sleepBusyByVM[vmRefKey(selectedVM)]}
-                exportingDiagnostics={diagExporting}
-                onAction={onVMAction}
-                onPluginCommand={onPluginCommand}
-                onOpenHost={() => onSelect(HOST_ID)}
+                exportingDiagnostics={actions.diagExporting}
+                onAction={actions.onVMAction}
+                onPluginCommand={(pluginID, command, title) => {
+                  void actions.runVMAction(vmRefKey(selectedVM), 'pluginCommand', async () => {
+                    await api.InvokePluginCommand(pluginID, command, { vm: selectedVM.name })
+                  }, title)
+                }}
+                onOpenHost={() => setSelected(HOST_ID)}
                 onSettings={onOpenSettings}
                 onRetryDetail={onRetryDetail}
-                onOpenAffinity={() => onOpenAffinity({ name: selectedVM.name, driverID: selectedVM.driver_id ?? '' })}
-                onDelete={() => onDeleteVM(vmRefKey(selectedVM))}
-                onViewLogs={() => onOpenLogs('serial')}
-                onCopy={onCopy}
-                onTypeText={(text) => onTypeText(vmRefKey(selectedVM), selectedVM.driver_id ?? '', selectedVM.name, text)}
+                onOpenAffinity={() => actions.setAffinityTarget({ name: selectedVM.name, driverID: selectedVM.driver_id ?? '' })}
+                onDelete={() => actions.setDeleteTarget(vmRefKey(selectedVM))}
+                onViewLogs={() => streams.openLogs('serial')}
+                onCopy={copy}
+                onTypeText={(text) => typeText(vmRefKey(selectedVM), selectedVM.driver_id ?? '', selectedVM.name, text)}
                 onTogglePreventSleep={(enabled) => {
                   const targetKey = vmRefKey(selectedVM)
                   const targetName = selectedVM.name
@@ -300,10 +225,10 @@ export const AppMainView: React.FC<AppMainViewProps> = (props) => {
                   setSleepBusyByVM((prev) => ({ ...prev, [targetKey]: true }))
                   return api.SetGuestPreventSleep(targetName, enabled)
                     .then(() => {
-                      onToast({ kind: 'ok', title: tr(enabled ? 'toastPreventSleepOn' : 'toastPreventSleepOff') })
+                      pushToast({ kind: 'ok', title: tr(enabled ? 'toastPreventSleepOn' : 'toastPreventSleepOff') })
                       return onRefresh(true)
                     })
-                    .catch((e) => onError(tr('failGuestTools'), e))
+                    .catch((e) => fail(tr('failGuestTools'), e))
                     .finally(() => {
                       sleepBusyRef.current.delete(targetKey)
                       setSleepBusyByVM((prev) => {
@@ -317,37 +242,37 @@ export const AppMainView: React.FC<AppMainViewProps> = (props) => {
                 onDeliverFile={() => {
                   api.DeliverFileToGuest(selectedVM.name)
                     .then((fileName) => {
-                      if (fileName) onToast({ kind: 'ok', title: tr('toastFileDelivered', { name: fileName }) })
+                      if (fileName) pushToast({ kind: 'ok', title: tr('toastFileDelivered', { name: fileName }) })
                     })
-                    .catch((e) => onError(tr('failGuestTools'), e))
+                    .catch((e) => fail(tr('failGuestTools'), e))
                 }}
                 onSavedConfig={() => {
-                  onToast({ kind: 'ok', title: tr(effectiveState === 'running' ? 'toastSavedNextStart' : 'toastSaved') })
+                  pushToast({ kind: 'ok', title: tr(effectiveState === 'running' ? 'toastSavedNextStart' : 'toastSaved') })
                   void onRefresh(true)
                 }}
-                onToast={(title) => onToast({ kind: 'ok', title })}
-                onToastObj={onToast}
-                onError={onError}
+                onToast={(title) => pushToast({ kind: 'ok', title })}
+                onToastObj={pushToast}
+                onError={fail}
                 fullscreenHotkey={fullscreenHotkey}
                 dropping={dropping}
                 pluginUI={pluginUI}
                 agentSession={(state.agent_sessions ?? []).find((s) => s.vm_key === vmRefKey(selectedVM) || (!s.driver_id && s.vm_name === selectedVM.name)) ?? null}
                 provisionReady={selectedIsMacOS && (state.provision_ready_vms?.includes(vmRefKey(selectedVM)) ?? false)}
-                autoInstallers={autoInstallers}
+                autoInstallers={plugins.autoInstallers}
                 onStopAgentSession={() => {
                   api.StopAgentSession(selectedVM.driver_id ?? '', selectedVM.name)
                     .then(() => onRefresh())
-                    .catch((e) => onError(tr('remoteControlStop'), e))
+                    .catch((e) => fail(tr('remoteControlStop'), e))
                 }}
                 onPauseAgentSession={() => {
                   api.PauseAgentSession(selectedVM.driver_id ?? '', selectedVM.name)
                     .then(() => onRefresh())
-                    .catch((e) => onError(tr('remoteControlPause'), e))
+                    .catch((e) => fail(tr('remoteControlPause'), e))
                 }}
                 onResumeAgentSession={() => {
                   api.ResumeAgentSession(selectedVM.driver_id ?? '', selectedVM.name)
                     .then(() => onRefresh())
-                    .catch((e) => onError(tr('remoteControlResume'), e))
+                    .catch((e) => fail(tr('remoteControlResume'), e))
                 }}
               />
             </>
@@ -360,54 +285,54 @@ export const AppMainView: React.FC<AppMainViewProps> = (props) => {
               themeMode={themeMode}
               canLight={canLight}
               canDark={canDark}
-              pluginViews={settingsPluginViews}
+              pluginViews={plugins.settingsPluginViews}
               initialTab={selected === ABOUT_ID ? 'about' : 'general'}
-              updateDot={!!updateInfo?.has_update}
+              updateDot={!!update.info?.has_update}
               aboutContent={(
                 <Suspense fallback={null}>
                   <AboutPage
                     embedded
                     locale={locale}
                     appVersion={state.app_version}
-                    appUpdateChannel={appUpdateChannel}
-                    onAppUpdateChannel={onAppUpdateChannel}
-                    appUpdate={updateInfo}
-                    onCheckUpdate={onCheckUpdate}
+                    appUpdateChannel={channel.appUpdateChannel}
+                    onAppUpdateChannel={channel.setAppUpdateChannel}
+                    appUpdate={update.info}
+                    onCheckUpdate={update.check}
                     updateMode={hostCapabilities(state.host).update}
-                    updatePhase={updatePhase}
-                    updateTask={updateTask}
-                    installing={updateInstalling}
-                    onDownloadUpdate={onDownloadUpdate}
-                    onCancelUpdate={() => { if (updateTask) onCancelTask(updateTask.id) }}
-                    onInstallUpdate={onInstallUpdate}
-                    onCopy={onCopy}
-                    onError={onError}
+                    updatePhase={update.phase}
+                    updateTask={update.task}
+                    installing={update.installing}
+                    onDownloadUpdate={update.download}
+                    onCancelUpdate={() => { if (update.task) cancelTask(update.task.id) }}
+                    onInstallUpdate={update.install}
+                    onCopy={copy}
+                    onError={fail}
                   />
                 </Suspense>
               )}
-              onThemeMode={onThemeMode}
-              onSetLocale={onSetLocale}
+              onThemeMode={setThemeMode}
+              onSetLocale={setLang}
               onRefresh={onRefresh}
-              onOpenPlugins={() => onSelect(PLUGINS_ID)}
-              onOpenTroubleshoot={() => onSelect(TROUBLESHOOT_ID)}
-              onOpenHost={() => onSelect(HOST_ID)}
-              onToast={(title) => onToast({ kind: 'ok', title })}
-              onError={onError}
+              onOpenPlugins={() => setSelected(PLUGINS_ID)}
+              onOpenTroubleshoot={() => setSelected(TROUBLESHOOT_ID)}
+              onOpenHost={() => setSelected(HOST_ID)}
+              onToast={(title) => pushToast({ kind: 'ok', title })}
+              onError={fail}
             />
           ) : (
             <HostView
               state={state}
               locale={locale}
               onRefresh={onRefresh}
-              onOpenTroubleshoot={() => onSelect(TROUBLESHOOT_ID)}
+              onOpenTroubleshoot={() => setSelected(TROUBLESHOOT_ID)}
               hostReady={hostReady}
-              onError={onError}
-              onToast={(title) => onToast({ kind: 'ok', title })}
-              runtimeTask={runtimeTask}
+              onError={fail}
+              onToast={(title) => pushToast({ kind: 'ok', title })}
+              runtimeTask={streams.runtimeTask}
               onChannel={onChannel}
               onInstallRuntime={onInstallRuntime}
               onImportRuntime={onImportRuntime}
-              onCancelTask={onCancelTask}
+              onCancelTask={cancelTask}
             />
           )}
         </Suspense>

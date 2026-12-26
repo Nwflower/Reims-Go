@@ -30,13 +30,8 @@ type StorageBreakdown struct {
 	VMs             []VMStorageItem `json:"vms"`
 }
 
-// vmDirectory finds a VM's folder from the list pollVMs already holds, so
-// per-VM file reads (the note) don't each run `reims-ctl show`; it falls
-// back to show when the list has no entry or no folder for it.
-func (a *App) vmDirectory(name string) string { return a.vmDirectoryForDriver("", name) }
-
-// vmDirectoryForDriver does the same for one driver's VM, so two VMs with the
-// same name under different drivers keep separate folders.
+// vmDirectoryForDriver uses the polled directory when available and keeps
+// same-name VMs under different drivers separate.
 func (a *App) vmDirectoryForDriver(driverID, name string) string {
 	if vm, ok := a.polledVMForDriver(driverID, name); ok && vm.Dir != "" {
 		return vm.Dir
@@ -47,8 +42,8 @@ func (a *App) vmDirectoryForDriver(driverID, name string) string {
 	return ""
 }
 
-// GetVMNote returns the optional single-line note saved for a VM.
-func (a *App) GetVMNote(driverID, name string) string {
+// getVMNote returns the optional single-line note saved for a VM.
+func (a *App) getVMNote(driverID, name string) string {
 	return readVMNote(a.vmDirectoryForDriver(driverID, name))
 }
 

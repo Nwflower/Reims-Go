@@ -147,10 +147,10 @@ func TestSameNameVMsOfTwoDriversStayIsolatedInTheApp(t *testing.T) {
 	if err := a.SetVMNote(tw.process.ID(), "dev", "process note"); err != nil {
 		t.Fatal(err)
 	}
-	if got := a.GetVMNote(tw.hosted.ID(), "dev"); got != "hosted note" {
+	if got := a.getVMNote(tw.hosted.ID(), "dev"); got != "hosted note" {
 		t.Fatalf("hosted note = %q", got)
 	}
-	if got := a.GetVMNote(tw.process.ID(), "dev"); got != "process note" {
+	if got := a.getVMNote(tw.process.ID(), "dev"); got != "process note" {
 		t.Fatalf("process note = %q", got)
 	}
 	for dir, want := range map[string]string{tw.hostedDir: "hosted note", tw.processDir: "process note"} {
@@ -162,7 +162,7 @@ func TestSameNameVMsOfTwoDriversStayIsolatedInTheApp(t *testing.T) {
 	if err := a.SetVMNote(tw.hosted.ID(), "dev", ""); err != nil {
 		t.Fatal(err)
 	}
-	if a.GetVMNote(tw.hosted.ID(), "dev") != "" || a.GetVMNote(tw.process.ID(), "dev") != "process note" {
+	if a.getVMNote(tw.hosted.ID(), "dev") != "" || a.getVMNote(tw.process.ID(), "dev") != "process note" {
 		t.Fatal("clearing one VM's note touched the other")
 	}
 

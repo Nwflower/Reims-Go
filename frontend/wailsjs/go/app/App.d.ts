@@ -148,13 +148,9 @@ export function GetVMExtraDevices(arg1:string):Promise<Array<reims.ExtraDevice>>
 
 export function GetVMInfo(arg1:string,arg2:string):Promise<driver.VMInfo>;
 
-export function GetVMMacOS(arg1:string):Promise<string>;
-
 export function GetVMNetworkPlan(arg1:string,arg2:string,arg3:string):Promise<app.VMNetworkPlan>;
 
 export function GetVMNetworkSettings(arg1:string):Promise<app.VMNetworkSettings>;
-
-export function GetVMNote(arg1:string,arg2:string):Promise<string>;
 
 export function GetVMPluginSettings(arg1:string):Promise<Record<string, Record<string, any>>>;
 

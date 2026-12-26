@@ -21,8 +21,6 @@ import { PluginAppIcon, PluginApprovalBody, PluginSearchInput, PluginTrustBadge 
 
 // Search only earns its space once the list is long enough to scan.
 const SEARCH_THRESHOLD = 12
-// A manual refresh spins at least this long so the click visibly lands.
-const MIN_SPIN_MS = 500
 const PLUGIN_MARKET_SUBMIT_URL = 'https://github.com/reims-go/plugins#如何上架插件'
 
 interface Props {
@@ -112,11 +110,11 @@ export const PluginsPage: React.FC<Props> = ({
 
   const manualReload = async () => {
     setReloading(true)
-    const started = Date.now()
-    await reload()
-    const wait = MIN_SPIN_MS - (Date.now() - started)
-    if (wait > 0) await new Promise((r) => window.setTimeout(r, wait))
-    setReloading(false)
+    try {
+      await reload()
+    } finally {
+      setReloading(false)
+    }
   }
 
   // Enabling a language pack means the user wants that language: switch to

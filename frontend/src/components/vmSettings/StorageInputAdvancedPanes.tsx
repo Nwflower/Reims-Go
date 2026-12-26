@@ -145,6 +145,7 @@ export const StorageSettingsPane: React.FC<StoragePaneProps> = ({
         )}
       </SetGroup>
       <ExtraDevices key={detail.name} name={detail.name} locale={locale} running={running || detail.state === 'paused'}
+        windowsRuntime={hostCapabilities(host).windows_runtime}
         disabled={busy || detail.state === 'suspended'} stagedDirty={changedCount > 0} onBusy={setBusy} onSaved={onDevicesChanged} />
       <DriveShareSection locale={locale} detail={detail} state={drives} toolsVersion={toolsVersion} />
       <SharedFolderSection locale={locale} detail={detail} state={folders} toolsVersion={toolsVersion} />

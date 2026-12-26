@@ -1456,6 +1456,8 @@ export type I18nKey =
   | "usbDevices"
   | "usbDuplicate"
   | "usbEmpty"
+  | "usbIOSCompatibility"
+  | "usbIOSKnownIssue"
   | "usbList"
   | "usbRelease"
   | "usbSelect"

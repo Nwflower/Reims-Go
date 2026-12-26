@@ -10,6 +10,8 @@
   "extraSubnet": "私有 IPv4 子网",
   "extraDetach": "移除挂载",
   "usbDevices": "USB 重定向",
+  "usbIOSCompatibility": "当前 Windows USB 后端暂不支持 macOS 所需的 iOS 设备 USB 配置切换。分配后，macOS 可能无法识别此设备。普通 U 盘等单配置设备不受影响。",
+  "usbIOSKnownIssue": "查看已知限制（#31）",
   "usbDeviceHint": "所选设备交由客体使用，宿主可能暂时无法使用它们。运行中会尝试热插拔，部分更改在下次启动时生效。",
   "usbList": "列出 USB 设备",
   "usbEmpty": "没有可重定向的 USB 设备。",

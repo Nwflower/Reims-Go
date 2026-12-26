@@ -2,6 +2,8 @@
   <strong>English</strong> · <a href="./README.zh-CN.md">简体中文</a>
 </p>
 
+**USB Bluetooth passthrough** · Pair a Magic Trackpad 2 directly in macOS Sequoia. Tested with the CSR8510 A10 (REV_8891). [Setup guide](scripts/bluetooth-passthrough/README.en.md) · [中文教程](scripts/bluetooth-passthrough/README.md)
+
 <p align="center">
   <a href="https://reims.dev/en">
     <picture>
@@ -162,6 +164,8 @@ The native backend cannot open Windows x86-64 VMs or their snapshots. This exper
 </details>
 
 ## FAQ
+
+[Pair a Magic Trackpad via USB Bluetooth passthrough (CSR8510 A10)](scripts/bluetooth-passthrough/README.en.md)
 
 <details>
 <summary><b>Is it legal to run macOS on a non-Apple PC?</b></summary>

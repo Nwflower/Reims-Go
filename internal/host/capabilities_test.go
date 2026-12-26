@@ -88,15 +88,15 @@ func TestHostCapabilities(t *testing.T) {
 // usable /dev/kvm must report virtualization ready so the frontend's
 // hostIsReady() check does not show "virtualization not ready".
 func TestLinuxCapabilitiesFollowKVM(t *testing.T) {
-	// Mimics inspectHardware: WHPX carries the /dev/kvm probe result on Linux.
-	lin := Report{OS: "linux", Arch: "amd64", WHPX: WHPXReady}
+	// Linux uses the KVM probe; WHPX is unused there.
+	lin := Report{OS: "linux", Arch: "amd64", KVM: KVMReady}
 	lin.SetVirtualization(nil)
 	if lin.Capabilities.Virtualization != Ready {
 		t.Fatalf("expected virtualization ready with usable /dev/kvm, got %+v", lin.Capabilities)
 	}
-	lin.WHPX = WHPXNoHypervisor
+	lin.KVM = KVMNoVirt
 	lin.SetVirtualization(nil)
 	if lin.Capabilities.Virtualization != NotReady {
-		t.Fatalf("expected virtualization not ready without /dev/kvm, got %+v", lin.Capabilities)
+		t.Fatalf("expected virtualization not ready without usable /dev/kvm, got %+v", lin.Capabilities)
 	}
 }

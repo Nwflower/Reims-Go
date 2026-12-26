@@ -82,8 +82,9 @@ func (c *capture) wait(ctx context.Context) error {
 	c.mu.Lock()
 	fd := c.fd
 	closed := c.closed
+	closeWait := c.closeWait
 	c.mu.Unlock()
-	if closed || fd < 0 {
+	if closed || fd <= 0 {
 		return fmt.Errorf("capture closed")
 	}
 	pollFds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
@@ -101,7 +102,7 @@ func (c *capture) wait(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-c.closeWait:
+		case <-closeWait:
 			return fmt.Errorf("capture closed")
 		default:
 		}
@@ -112,7 +113,7 @@ func (c *capture) read() ([]byte, error) {
 	c.mu.Lock()
 	fd := c.fd
 	c.mu.Unlock()
-	if fd < 0 {
+	if fd <= 0 {
 		return nil, fmt.Errorf("capture closed")
 	}
 	buf := make([]byte, 65535)
@@ -135,7 +136,7 @@ func (c *capture) send(frame []byte) error {
 	ifindex := c.ifindex
 	closed := c.closed
 	c.mu.Unlock()
-	if closed || fd < 0 {
+	if closed || fd <= 0 {
 		return fmt.Errorf("capture closed")
 	}
 	addr := &unix.SockaddrLinklayer{Ifindex: ifindex, Protocol: htons(unix.ETH_P_ALL)}
@@ -144,12 +145,22 @@ func (c *capture) send(frame []byte) error {
 
 func (c *capture) signalClose() {
 	c.mu.Lock()
+	c.signalCloseLocked()
+	c.mu.Unlock()
+}
+
+// signalCloseLocked marks the capture closed and wakes waiters. It is safe on
+// a zero-value capture (nil closeWait) and idempotent across repeated calls.
+func (c *capture) signalCloseLocked() {
+	c.closed = true
+	if c.closeWait == nil {
+		return
+	}
 	select {
 	case <-c.closeWait:
 	default:
 		close(c.closeWait)
 	}
-	c.mu.Unlock()
 }
 
 func (c *capture) close() {
@@ -180,13 +191,16 @@ func (c *capture) reopen() error {
 	_ = unix.SetsockoptInt(fd, unix.SOL_PACKET, unix.PACKET_IGNORE_OUTGOING, 1)
 	_ = unix.SetNonblock(fd, true)
 	c.mu.Lock()
-	if c.fd >= 0 {
+	defer c.mu.Unlock()
+	if c.closed {
+		_ = unix.Close(fd)
+		return net.ErrClosed
+	}
+	if c.fd > 0 {
 		_ = unix.Close(c.fd)
 	}
 	c.fd = fd
 	c.ifindex = iface.Index
-	c.closed = false
-	c.mu.Unlock()
 	return nil
 }
 

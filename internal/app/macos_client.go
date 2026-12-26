@@ -192,7 +192,7 @@ func (a *App) ensureNpcap(ctx context.Context, c networkControlClient, heldDirs 
 		}
 		defer release()
 	}
-	checkIdle := func() error {
+	checkIdle := func(ctx context.Context) error {
 		running, err := a.networkRunningVMs(ctx)
 		if err != nil {
 			return err
@@ -202,7 +202,7 @@ func (a *App) ensureNpcap(ctx context.Context, c networkControlClient, heldDirs 
 		}
 		return nil
 	}
-	if err := checkIdle(); err != nil {
+	if err := checkIdle(ctx); err != nil {
 		return err
 	}
 	a.mu.Lock()

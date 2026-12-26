@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 40,
+  "authors": ["Nwflower"],
+  "zh": "修复 Windows 上取消等待 Npcap 安装后，界面提示安装仍在进行，后台下载却中断的问题。安装任务提交后，即使取消等待，也会继续下载并打开官方安装向导。",
+  "en": "Fix Npcap downloads stopping on Windows while the app still reported the installation as pending. Once installation starts, cancelling the wait lets the download and official setup wizard continue."
+}

@@ -18,27 +18,33 @@ const installerSHA256 = "682b57e1c05ef375931975c9d6ded40888f4bfdf9f4b11571e654f9
 var installMu sync.Mutex
 
 // EnsureInstalled 仅从官网按需下载，不打包驱动；许可及安装选项由用户在官方向导确认。
-func EnsureInstalled(ctx context.Context, cacheDir string, checkIdle func() error, report func(string)) error {
+func EnsureInstalled(ctx context.Context, cacheDir string, checkIdle func(context.Context) error, report func(string)) error {
 	if runtime.GOOS != "windows" {
 		return Available()
 	}
+	return waitForInstall(ctx, func(installCtx context.Context) error {
+		return ensureInstalled(installCtx, cacheDir, checkIdle, report)
+	})
+}
+
+func waitForInstall(ctx context.Context, install func(context.Context) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// 任务一旦提交，取消只结束调用方等待，排队、下载和安装仍需继续。
 	result := make(chan error, 1)
-	go func() { result <- ensureInstalled(ctx, cacheDir, checkIdle, report) }()
+	go func() { result <- install(context.WithoutCancel(ctx)) }()
 	select {
 	case err := <-result:
 		return err
 	case <-ctx.Done():
-		// 只取消调用方等待；后台仍持有系统互斥量，直到真实安装进程退出。
 		return networkmsg.Error("npcap_install_pending", ctx.Err())
 	}
 }
 
-func ensureInstalled(ctx context.Context, cacheDir string, checkIdle func() error, report func(string)) error {
+func ensureInstalled(ctx context.Context, cacheDir string, checkIdle func(context.Context) error, report func(string)) error {
 	installMu.Lock()
 	defer installMu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
 	release, err := AcquireNpcapInstall()
 	if err != nil {
 		return err
@@ -49,7 +55,7 @@ func ensureInstalled(ctx context.Context, cacheDir string, checkIdle func() erro
 	}
 	// 获得系统启动保护后重新核对，关闭首次检查与安装开始之间的竞争窗口。
 	if checkIdle != nil {
-		if err := checkIdle(); err != nil {
+		if err := checkIdle(ctx); err != nil {
 			return err
 		}
 	}

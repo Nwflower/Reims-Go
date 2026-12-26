@@ -206,7 +206,7 @@ async function mainlineContext(github, repoPath, pull, files) {
   };
 }
 
-function isolatedEnvironment(home, parentEnv = process.env) {
+export function isolatedEnvironment(home, parentEnv = process.env) {
   const env = {
     PATH: parentEnv.PATH ?? "",
     HOME: home,
@@ -435,6 +435,9 @@ export async function selectReviewRange({ previousReview, isManual, baseSha, hea
     await fetchCheckpoint(lastHeadSha, previousBase);
     const baseCompatible = previousBase.toLowerCase() === baseSha.toLowerCase() || await isAncestor(previousBase, baseSha);
     if (!baseCompatible || !(await isAncestor(lastHeadSha, headSha))) return full;
+    // If the PR incorporated newer base commits since the checkpoint,
+    // lastHead..head also contains upstream work. Use the PR's net diff.
+    if (!(await isAncestor(mergeBase, lastHeadSha))) return full;
     return { from: lastHeadSha, to: headSha, incremental: true, lastHeadSha };
   } catch {
     console.log("Previous review checkpoint is unavailable; using the full PR range");
@@ -509,8 +512,8 @@ function reviewModeSection(mode) {
   }
   if (mode === "rereview_full") {
     return [
-      "## Review mode: Full-diff re-review after rebase/force-push (default to zero new findings)",
-      "- A prior completed review exists; rebase or force-push required a full diff range, which does NOT reset review boundaries.",
+      "## Review mode: Full-diff re-review (default to zero new findings)",
+      "- A prior completed review exists. Using the full PR diff does NOT reset review boundaries.",
       "- Focus strictly on verifying unresolved prior findings and catching regressions directly introduced or materially worsened since the previously reviewed revision. Do not run an open-ended re-audit or re-evaluate overall module quality.",
       "- Freeze prior finding boundaries: judge each prior finding strictly against its original trigger and impact. Once fixed, do not reopen it, widen its scope, or demand extra hardening or test variants.",
       "- Treat issues that already existed with essentially the same impact in the previously reviewed revision as previously missed and do NOT report them, unless encountered directly during verification AND all major-exception conditions hold (introduced by this PR, credible realistic trigger, severe harm such as privilege escalation / unrecoverable data loss / core unavailability with no effective mitigation, and must block merge—state the exception reason inside Evidence:).",

@@ -29,6 +29,7 @@ func TestBilingualCatalog(t *testing.T) {
 }
 
 func TestCatalogKeyAndICUPlaceholderParity(t *testing.T) {
+	ensureCatalog()
 	zh := catalog[ZhCN]
 	en := catalog[EnUS]
 	if len(zh) == 0 {

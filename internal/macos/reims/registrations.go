@@ -218,6 +218,9 @@ func vmSystemDisk(dir string) (string, error) {
 	if strings.TrimSpace(vm.Disk) == "" {
 		return "", fmt.Errorf("VM config in %s has no system disk", dir)
 	}
+	if IsWindowsRawDevicePath(vm.Disk) {
+		return absoluteDiskPath(vm.Disk), nil
+	}
 	if filepath.IsAbs(vm.Disk) {
 		return filepath.Clean(vm.Disk), nil
 	}

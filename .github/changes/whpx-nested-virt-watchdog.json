@@ -1,9 +1,0 @@
-{
-  "group": "fixes",
-  "order": 0,
-  "authors": [
-    "yxc0915"
-  ],
-  "zh": "修复在缺乏 WHPX 嵌套虚拟化属性（hr=0x80370302）的 Windows 11 宿主机上搭配具备 nested-virt-nonfatal 能力的运行时时，非致命 QEMU 警告被误判为致命错误导致自动装机看门狗误停以及启动失败重试误写入 kernel-irqchip=off 的问题；同时统一 CLI 启动准备与宿主机优化评估改用运行时 capabilities 判定，与 GUI 启动路径保持一致。",
-  "en": "Fix false qemu_fatal_error auto-install pauses and unintended kernel-irqchip=off fallback writes when nested-virt-nonfatal runtimes emit the non-fatal WHPX nested-virtualization advisory (hr=0x80370302) on Windows 11 hosts, and align CLI start preparation and host optimization checks to read runtime capabilities consistently with GUI launches."
-}

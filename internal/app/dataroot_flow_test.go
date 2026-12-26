@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Nwflower/reims-go/internal/cli"
+	"github.com/Nwflower/reims-go/internal/appwindow"
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/datamigrate"
 	"github.com/Nwflower/reims-go/internal/dataroot"
@@ -216,7 +216,7 @@ func TestOpenDataRoot_RepairsPreviouslySelectedVMRegistry(t *testing.T) {
 	}
 
 	assertRegisteredVMDir(t, newRoot, oldVMDir)
-	a, _ := New(nil, cli.WindowArgs{})
+	a, _ := New(nil, appwindow.WindowArgs{})
 	if st := a.openDataRoot(); !st.Writable() {
 		t.Fatalf("openDataRoot: %+v", st)
 	}

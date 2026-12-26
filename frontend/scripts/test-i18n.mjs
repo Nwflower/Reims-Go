@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadTestModule } from './load-test-module.mjs'
+import { readStyleSources } from './read-style-sources.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const rootDir = path.resolve(__dirname, '..')
@@ -82,7 +83,7 @@ test('every chunk registers the lazy i18n domains its keys belong to', () => {
 
 test('every stack-*, notice-*, error-boundary*, and toast-* class in TSX exists in CSS', () => {
   const css =
-    fs.readFileSync(path.join(srcDir, 'styles', 'app.css'), 'utf8') +
+    readStyleSources(path.join(srcDir, 'styles')).combined +
     '\n' +
     fs.readFileSync(path.join(srcDir, 'styles', 'tokens.css'), 'utf8')
 
@@ -105,7 +106,7 @@ test('every stack-*, notice-*, error-boundary*, and toast-* class in TSX exists 
 })
 
 test('Radix Presence .menu/.tooltip animations never replay on close', () => {
-  const rawCss = fs.readFileSync(path.join(srcDir, 'styles', 'app.css'), 'utf8')
+  const rawCss = readStyleSources(path.join(srcDir, 'styles')).combined
   const css = rawCss.replace(/\/\*[\s\S]*?\*\//g, '')
   const titleMenus = fs.readFileSync(path.join(srcDir, 'components', 'TitleMenus.tsx'), 'utf8')
 
@@ -162,7 +163,7 @@ test('Radix Presence .menu/.tooltip animations never replay on close', () => {
 })
 
 test('software-composited UI avoids backdrop-filter and slow pre shaping', () => {
-  const rawCss = fs.readFileSync(path.join(srcDir, 'styles', 'app.css'), 'utf8')
+  const rawCss = readStyleSources(path.join(srcDir, 'styles')).combined
   const css = rawCss.replace(/\/\*[\s\S]*?\*\//g, '')
 
   // main.go sets WebviewGpuIsDisabled: true (software compositing), where

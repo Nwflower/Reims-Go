@@ -236,9 +236,13 @@ export function countChangedSettingsFields(changedFields: readonly string[]): nu
   return changedFields.length - (hasBothRes ? 1 : 0)
 }
 
+export function copyField<T, K extends keyof T>(dst: T, src: T, key: K): void {
+  dst[key] = src[key]
+}
+
 export function buildSettingsSaveDiff(
   name: string,
-  changedFields: readonly string[],
+  changedFields: readonly (keyof SetOpts)[],
   form: SetOpts,
   base?: Pick<SetOpts, 'auto_resolution' | 'lock_aspect_ratio'>,
 ): SetOpts {
@@ -260,7 +264,7 @@ export function buildSettingsSaveDiff(
       diff.lock_aspect_ratio = effectiveLockAspect
       continue
     }
-    ;(diff as unknown as Record<string, unknown>)[field] = (form as unknown as Record<string, unknown>)[field]
+    copyField(diff, form, field)
   }
   if (!vgpu && changedFields.includes('graphics') && base?.auto_resolution) {
     diff.auto_resolution = false

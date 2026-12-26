@@ -60,6 +60,8 @@ func AnalyzeDiagnostics(rep Report, qemuLog, serialLog string, appLogs []string)
 		}
 	} else if (rep.OS == "" || rep.Capabilities.Provider == ProviderWHPX) && rep.WHPX != "" && rep.WHPX != WHPXReady && rep.WHPX != WHPXUnsupported {
 		findings = append(findings, DiagnosticFinding{Code: "whpx_unavailable", Severity: "error", Detail: string(rep.WHPX)})
+	} else if rep.Capabilities.Provider == ProviderKVM && rep.KVM != "" && rep.KVM != KVMReady && rep.KVM != KVMUnsupported && rep.KVM != KVMProbing {
+		findings = append(findings, DiagnosticFinding{Code: "kvm_unavailable", Severity: "error", Detail: string(rep.KVM)})
 	}
 	if rep.TotalRAMGB > 0 && rep.AvailRAMGB > 0 && rep.AvailRAMGB < 6 {
 		findings = append(findings, DiagnosticFinding{Code: "low_memory", Severity: "warn"})
@@ -68,4 +70,22 @@ func AnalyzeDiagnostics(rep Report, qemuLog, serialLog string, appLogs []string)
 		findings = append(findings, DiagnosticFinding{Code: "low_disk", Severity: "warn"})
 	}
 	return findings
+}
+
+// IsBenignQEMULogAdvisory reports whether a QEMU stderr/stdout line is a known
+// non-fatal advisory containing "failed to " that should not be flagged as a
+// boot error by either the VM activity monitor or the auto-install watchdog.
+func IsBenignQEMULogAdvisory(line string) bool {
+	low := strings.ToLower(line)
+	if strings.Contains(low, "failed to enable nested virtualization") &&
+		(strings.Contains(low, "going on without it") || strings.Contains(low, "continuing without nested virt")) {
+		return true
+	}
+	// SDL/libdecor on Wayland can fail to load or initialize the GTK decoration
+	// plugin and fall back to cairo while the guest window still opens.
+	if strings.Contains(low, "libdecor-gtk.so") &&
+		(strings.Contains(low, "failed to load plugin") || strings.Contains(low, "failed to init")) {
+		return true
+	}
+	return strings.Contains(low, "libdecor-gtk") && strings.Contains(low, "failed to initialize")
 }

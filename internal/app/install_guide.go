@@ -328,9 +328,11 @@ func (t *guideTracker) startMissing(ctx context.Context, vms []driver.VMListItem
 			continue
 		}
 		pid := vm.RunningPID()
-		if pid == 0 {
+		if pid == 0 || vm.Headless {
 			// Old PIDs were already pruned by prunePinnedPIDs; clear any stale recheck flag.
-			t.a.consumeInstallGuideRecheck(vm.Name)
+			if pid == 0 {
+				t.a.consumeInstallGuideRecheck(vm.Name)
+			}
 			continue
 		}
 		vmKey := vmKeyForDriver(vm.DriverID, vm.Name)

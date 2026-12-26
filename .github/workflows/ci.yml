@@ -26,6 +26,9 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 env:
   GOCACHE: ${{ github.workspace }}/.debug/cache/go-build
 
@@ -93,10 +96,6 @@ jobs:
           "REIMS_APP_VERSION=$ver" >> $env:GITHUB_ENV
           Write-Host "PASS  CHANGELOG.md contains valid release notes for $ver ($((Get-Item -LiteralPath $tmp).Length) bytes)"
 
-      - name: Workspace hygiene
-        shell: pwsh
-        run: node scripts/debug/check.mjs
-
       - name: Install frontend dependencies
         shell: pwsh
         run: pnpm --dir frontend install --frozen-lockfile
@@ -114,7 +113,7 @@ jobs:
         run: |
           $env:GOTMPDIR = (Resolve-Path .debug/runs/ci).Path
           $exe = '.debug/runs/ci/reims-go.exe'
-          go vet -tags desktop,production .
+          go vet -tags desktop,production ./...
           if ($LASTEXITCODE -ne 0) { throw 'Go desktop vet failed' }
           go build -trimpath -tags desktop,production -ldflags "-H windowsgui" -o $exe .
           if ($LASTEXITCODE -ne 0) { throw 'Go desktop build failed' }

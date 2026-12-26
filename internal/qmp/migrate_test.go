@@ -86,7 +86,7 @@ func TestSuspendToFileUsesShortQMPSocket(t *testing.T) {
 	_, recorded := startMockQMPOn(t, "unix", addr, func(req mockQMPReq) (map[string]any, bool) {
 		return map[string]any{"error": map[string]string{"class": "GenericError", "desc": probeError}}, false
 	})
-	err := SuspendToFile(t.Context(), mockEndpoint(addr), vmDir, "state.tmp", nil, func([]string) error {
+	err := SuspendToFile(t.Context(), mockEndpoint(addr), vmDir, "state.tmp", nil, nil, func([]string) error {
 		t.Fatal("seal called after query-block failed")
 		return nil
 	})
@@ -98,8 +98,34 @@ func TestSuspendToFileUsesShortQMPSocket(t *testing.T) {
 	}
 }
 
+func TestSuspendToFileChecksDrivesBeforeStop(t *testing.T) {
+	t.Chdir(t.TempDir())
+	vmDir := t.TempDir()
+	addr, recorded := startMockQMPOn(t, "unix", SocketPath("."), func(req mockQMPReq) (map[string]any, bool) {
+		return map[string]any{"return": json.RawMessage(`[
+			{"device":"disk","inserted":{"image":{"filename":"disk.qcow2","backing-image":{"filename":"base.qcow2"}}}},
+			{"device":"reimstools","inserted":{"image":{"filename":"tools.img"}}}
+		]`)}, false
+	})
+	pending := errors.New("pending ejection")
+	check := func(drives map[string]string) error {
+		if drives["disk"] != filepath.Join(vmDir, "disk.qcow2") || drives["reimstools"] != filepath.Join(vmDir, "tools.img") {
+			t.Fatalf("unexpected drives: %v", drives)
+		}
+		return pending
+	}
+	err := SuspendToFile(t.Context(), mockEndpoint(addr), vmDir, "state.tmp", nil, check, func([]string) error {
+		t.Fatal("seal called with a pending disk change")
+		return nil
+	})
+	if !errors.Is(err, pending) {
+		t.Fatalf("suspend = %v, want pending disk change", err)
+	}
+	assertMockQMPCommands(t, recorded(), 1, "query-block")
+}
+
 func TestSuspendToFileRequiresSeal(t *testing.T) {
-	if err := SuspendToFile(context.Background(), mockEndpoint("unused.sock"), t.TempDir(), "state", nil, nil); err == nil ||
+	if err := SuspendToFile(context.Background(), mockEndpoint("unused.sock"), t.TempDir(), "state", nil, nil, nil); err == nil ||
 		!strings.Contains(err.Error(), "seal callback") {
 		t.Fatalf("suspend without a seal callback: %v", err)
 	}

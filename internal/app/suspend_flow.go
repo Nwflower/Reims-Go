@@ -78,6 +78,10 @@ func (a *App) ResumeVM(driverID, name string) error {
 }
 
 func (a *App) resumeVMGuarded(driverID, name string, guard *controlResumeGuard) error {
+	return a.resumeVMWithMode(driverID, name, false, guard)
+}
+
+func (a *App) resumeVMWithMode(driverID, name string, headless bool, guard *controlResumeGuard) error {
 	release, err := a.beginVMStartGuarded(guard)
 	if err != nil {
 		return err
@@ -137,7 +141,11 @@ func (a *App) resumeVMGuarded(driverID, name string, guard *controlResumeGuard) 
 			a.beginAspectLockLaunch(key)
 		}
 		var resumeErr error
-		result, resumeErr = svc.Resume(operationCtx, ref, extraEnv, w, w)
+		resumeCtx := operationCtx
+		if headless {
+			resumeCtx = vmstart.WithHeadless(resumeCtx)
+		}
+		result, resumeErr = svc.Resume(resumeCtx, ref, extraEnv, w, w)
 		if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
 			a.finishAspectLockLaunch(key, result, resumeErr)
 		}
@@ -156,7 +164,7 @@ func (a *App) resumeVMGuarded(driverID, name string, guard *controlResumeGuard) 
 	}
 	if ref.DriverID == driver.BuiltinReimsMacOSDriverID {
 		for _, addr := range vmsvc.ColdRebootQMPAddrs(result) {
-			a.watchWin10ColdReboot(ref.Name, addr)
+			a.watchWin10ColdRebootWithMode(ref.Name, addr, headless)
 		}
 		a.resumeVMMonitor(ref.Name, vm, startAt)
 	}

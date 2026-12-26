@@ -3,28 +3,8 @@ name: Docs Hygiene
 on:
   push:
     branches: [main]
-    paths:
-      - 'AGENTS.md'
-      - 'CHANGELOG.md'
-      - 'GLOSSARY.md'
-      - 'NOTICE.md'
-      - 'README.md'
-      - 'README.*.md'
-      - 'docs/**'
-      - 'scripts/debug/**'
-      - 'scripts/docs/**'
   pull_request:
     branches: [main]
-    paths:
-      - 'AGENTS.md'
-      - 'CHANGELOG.md'
-      - 'GLOSSARY.md'
-      - 'NOTICE.md'
-      - 'README.md'
-      - 'README.*.md'
-      - 'docs/**'
-      - 'scripts/debug/**'
-      - 'scripts/docs/**'
 
 permissions: {}
 
@@ -43,7 +23,10 @@ jobs:
           node-version: 22
       - name: Check durable documentation and workspace hygiene
         run: node scripts/debug/check.mjs
-      - name: Check ADR index consistency
-        run: node scripts/docs/adr-index.mjs check
+      - name: Check ADR index and command table consistency
+        run: |
+          node scripts/docs/adr-index.mjs check
+          node scripts/docs/commands.mjs check
+          node scripts/changelog.mjs check
       - name: Run tooling self-tests
         run: node scripts/test.mjs quick tooling

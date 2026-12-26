@@ -428,3 +428,73 @@ func TestSerialDownloadUsesConsistentIdentityEncoding(t *testing.T) {
 		t.Fatalf("downloaded %d bytes (err=%v), want %d plain bytes", len(got), err, len(plain))
 	}
 }
+
+func TestParallelResumeTruncatesOversizedPartial(t *testing.T) {
+	payload := bytes.Repeat([]byte("reims-resume-shrink-"), 1024)
+	sum := sha256.Sum256(payload)
+	wantSHA := hex.EncodeToString(sum[:])
+	clBytes := buildTestCNKL(payload, 4096)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "payload.bin", time.Time{}, bytes.NewReader(payload))
+	}))
+	defer srv.Close()
+
+	dl := NewParallelDownloader(func() ParallelOptions {
+		return ParallelOptions{
+			Connections:  2,
+			ProxyMode:    ProxyModeDirect,
+			ChunkSize:    4096,
+			StallTimeout: 5 * time.Second,
+			MaxRetries:   2,
+		}
+	})
+
+	for _, tc := range []struct {
+		name string
+		req  func(dest string) Request
+	}{
+		{
+			name: "cnkl_verified_prefix_with_trailing_bytes",
+			req: func(dest string) Request {
+				return Request{
+					URL:            srv.URL,
+					DestPath:       dest,
+					ExpectedSize:   int64(len(payload)),
+					IntegrityBytes: clBytes,
+					Resume:         true,
+				}
+			},
+		},
+		{
+			name: "range_sha256_with_trailing_bytes",
+			req: func(dest string) Request {
+				return Request{
+					URL:            srv.URL,
+					DestPath:       dest,
+					ExpectedSize:   int64(len(payload)),
+					ExpectedSHA256: wantSHA,
+					Resume:         true,
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dest := filepath.Join(t.TempDir(), "asset.dmg.part")
+			oversized := append(append([]byte(nil), payload...), bytes.Repeat([]byte("X"), 4096)...)
+			if err := os.WriteFile(dest, oversized, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := dl.Download(context.Background(), tc.req(dest), nil); err != nil {
+				t.Fatalf("Download: %v", err)
+			}
+			got, err := os.ReadFile(dest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, payload) {
+				t.Fatalf("downloaded file size = %d, want %d", len(got), len(payload))
+			}
+		})
+	}
+}

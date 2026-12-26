@@ -5,7 +5,11 @@ import { loadTestModule } from './load-test-module.mjs'
 const {
   defaultAutoInstallDraft,
   getAutoInstallFieldErrors,
+  isOfflineInstallerPath,
   requiresAppleSLAConfirmation,
+  supportsAutoInstallerForSource,
+  supportsAutoInstallerForVM,
+  supportsOfflineProvisioningSource,
   validateAutoInstallCredentials,
 } = await loadTestModule(
   `export * from './lib/autoInstallDraft'`
@@ -52,4 +56,37 @@ test('full mode and provisioning validate ASCII credentials and report per-field
       password: 'autoInstallPasswordErr',
     },
   )
+})
+
+test('offline installer detection rejects local DMG media and enforces requires_offline_installer', () => {
+  const officialImg = 'D:\\ReimsData\\installers\\macOS-Sequoia-15.8.4-24H326-offline-installer.img'
+  const localDmg = 'D:\\Images\\Install_macOS_Sequoia_15.8.3(24H241).dmg'
+  const misnamedDmg = 'D:\\Images\\macOS-Sequoia-offline-installer.dmg'
+
+  assert.equal(isOfflineInstallerPath(officialImg), true)
+  assert.equal(isOfflineInstallerPath(localDmg), false)
+  assert.equal(isOfflineInstallerPath(misnamedDmg), false)
+  assert.equal(isOfflineInstallerPath(''), false)
+
+  assert.equal(supportsOfflineProvisioningSource('offline', ''), true)
+  assert.equal(supportsOfflineProvisioningSource('installer', officialImg), true)
+  assert.equal(supportsOfflineProvisioningSource('installer', localDmg), false)
+  assert.equal(supportsOfflineProvisioningSource('installer', misnamedDmg), false)
+  assert.equal(supportsOfflineProvisioningSource('apple', ''), false)
+  assert.equal(supportsOfflineProvisioningSource('disk', ''), false)
+
+  const offlineOnly = { requires_offline_installer: true }
+  const flexible = { requires_offline_installer: false }
+
+  assert.equal(supportsAutoInstallerForSource(offlineOnly, 'offline', ''), true)
+  assert.equal(supportsAutoInstallerForSource(offlineOnly, 'installer', officialImg), true)
+  assert.equal(supportsAutoInstallerForSource(offlineOnly, 'installer', localDmg), false)
+  assert.equal(supportsAutoInstallerForSource(flexible, 'installer', localDmg), true)
+  assert.equal(supportsAutoInstallerForSource(undefined, 'offline', ''), false)
+
+  assert.equal(supportsAutoInstallerForVM(offlineOnly, { has_installer: true, installer_path: officialImg }, false), true)
+  assert.equal(supportsAutoInstallerForVM(offlineOnly, { has_installer: true, installer_path: localDmg }, false), false)
+  assert.equal(supportsAutoInstallerForVM(offlineOnly, { has_installer: false, installer_path: '' }, false), false)
+  assert.equal(supportsAutoInstallerForVM(offlineOnly, { has_installer: false, installer_path: '' }, true), true)
+  assert.equal(supportsAutoInstallerForVM(flexible, { has_installer: true, installer_path: localDmg }, false), true)
 })

@@ -12,6 +12,8 @@ import (
 	"github.com/Nwflower/reims-go/internal/i18n"
 )
 
+func nativeArch() string { return runtime.GOARCH }
+
 // Inspect returns basic host facts on non-Windows dev machines (e.g., macOS).
 func inspectHardware(dataRoot string) Report {
 	displays := probeDisplays()
@@ -26,6 +28,7 @@ func inspectHardware(dataRoot string) Report {
 		Timezone:              DetectHostTimezone(),
 		DeepBackingChains:     InspectVMDiskChains(dataRoot),
 		WHPX:                  WHPXUnsupported,
+		KVM:                   probeHostKVM(),
 		Displays:              displays,
 		PrimaryDisplay:        primary,
 		RecommendedResolution: rec,
@@ -34,13 +37,13 @@ func inspectHardware(dataRoot string) Report {
 		Audio:                 ProbeAudio(),
 	}
 	inspectPlatformResources(&report)
+	gpus := ProbeVulkanGPUs()
+	report.GPUs = gpus
+	report.RecommendedGPU = PickRecommendedGPU(gpus)
 	return report
 }
 
 func ConfigureVulkanDrivers() {}
-
-// ProbeVulkanGPUs returns no adapters on hosts without Windows Vulkan probing.
-func ProbeVulkanGPUs() []GPUInfo { return nil }
 
 func SetProcessAffinityMask(pid uint32, mask uint64) error {
 	return fmt.Errorf("process CPU affinity is only supported on Windows (current OS: %s)", runtime.GOOS)
@@ -83,6 +86,8 @@ func fileActualSize(_ string, fallback uint64) uint64 { return fallback }
 // Currently only Windows raw device passthrough is implemented.
 func ListRawPartitions(dataRoot string) ([]RawDiskCandidate, error) { return nil, nil }
 
+func ListPhysicalInstallDisks(dataRoot string) ([]RawDiskCandidate, error) { return nil, nil }
+
 // Drive is a disk a data folder could go on.
 type Drive struct {
 	Root       string  `json:"root"`
@@ -90,16 +95,6 @@ type Drive struct {
 	System     bool    `json:"system"`
 	External   bool    `json:"external"`
 	VolumeGUID string  `json:"volume_guid,omitempty"`
-}
-
-// ListDrives returns the home directory's volume on dev/preview hosts.
-func ListDrives() []Drive {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil
-	}
-	free, _ := FreeGB(home)
-	return []Drive{{Root: home, FreeGB: free, System: true}}
 }
 
 // FreeGB is the free space on the volume holding path.

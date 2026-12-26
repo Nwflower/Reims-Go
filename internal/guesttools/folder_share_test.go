@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Nwflower/reims-go/internal/guesttools/rootfs"
 )
 
 func TestFolderShareRoutes(t *testing.T) {
@@ -179,7 +181,7 @@ func TestFolderDAVHandlerVerifiesOpenedRootOnConstruction(t *testing.T) {
 	dir := t.TempDir()
 	// This alias opens the same directory but fails the DOS-style path comparison.
 	alias := dir + string(os.PathSeparator) + "."
-	if root, err := openSharedRoot(sharedRoot{path: alias, canonical: alias}, false); err == nil {
+	if root, err := rootfs.OpenSharedRoot(rootfs.SharedRoot{Path: alias, Canonical: alias}, false); err == nil {
 		root.Close()
 		t.Fatal("test path passed the legacy canonical path check")
 	}

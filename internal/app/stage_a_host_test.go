@@ -81,6 +81,42 @@ func TestProtectedPhaseConfirmationLifecycle(t *testing.T) {
 	})
 }
 
+func TestPhysicalTakeoverDefaultAutoResumes(t *testing.T) {
+	ct := newConsoleTestApp(t)
+	a, key := ct.app, ct.ref.Key()
+	a.cfg.AgentTakeoverPauseSec = nil
+	a.grantEphemeralVMAccess("reims.autoinstall", key)
+	if _, _, err := a.resolveComputerUseVM(context.Background(), nil, "reims.autoinstall", key, true); err != nil {
+		t.Fatal(err)
+	}
+	a.sessions.mu.Lock()
+	sess := a.sessions.active[key]
+	sess.takeoverPolicy = "manual"
+	a.sessions.mu.Unlock()
+	start := time.Now()
+	a.handlePhysicalUserTakeover(key, "mouse_move")
+	a.sessions.mu.Lock()
+	until := sess.takeoverUntil
+	sess.takeoverUntil = time.Now().Add(-time.Second)
+	a.sessions.mu.Unlock()
+	if until.Before(start.Add(3*time.Second)) || until.After(time.Now().Add(3*time.Second)) {
+		t.Fatalf("default takeover deadline = %v, want 3s after input", until)
+	}
+	if err := a.checkUserTakeover(key, "dev"); err != nil {
+		t.Fatalf("expired physical takeover should auto-resume: %v", err)
+	}
+	if err := a.PauseAgentSession(ct.ref.DriverID, "dev"); err != nil {
+		t.Fatal(err)
+	}
+	a.handlePhysicalUserTakeover(key, "mouse_move")
+	a.sessions.mu.Lock()
+	sess.takeoverUntil = time.Now().Add(-time.Second)
+	a.sessions.mu.Unlock()
+	if err := a.checkUserTakeover(key, "dev"); err == nil || !strings.Contains(err.Error(), "session_paused") {
+		t.Fatalf("explicit pause must outlast physical takeover: %v", err)
+	}
+}
+
 func TestAgentSessionTakeoverAndStop(t *testing.T) {
 	ct := newConsoleTestApp(t)
 	a := ct.app

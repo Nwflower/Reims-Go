@@ -1,6 +1,29 @@
 package host
 
-import "testing"
+import (
+	"encoding/binary"
+	"strings"
+	"testing"
+)
+
+func TestPhysicalDiskIdentity(t *testing.T) {
+	descriptor := make([]byte, 80)
+	binary.LittleEndian.PutUint32(descriptor[24:], 40)
+	copy(descriptor[40:], "SERIAL-A")
+	id := physicalDiskIdentity(descriptor, 512)
+	if len(id) != 64 || strings.Contains(id, "SERIAL") || physicalDiskIdentity(descriptor, 1024) == id {
+		t.Fatal("invalid hardware fingerprint")
+	}
+	copy(descriptor[40:], "SERIAL-B")
+	if physicalDiskIdentity(descriptor, 512) == id {
+		t.Fatal("did not detect replacement at the same capacity")
+	}
+	for _, bad := range [][]byte{nil, descriptor[:36], descriptor[:48], make([]byte, 80)} {
+		if physicalDiskIdentity(bad, 512) != "" {
+			t.Fatal("accepted ambiguous descriptor")
+		}
+	}
+}
 
 func TestIsWindowsRawDevicePath(t *testing.T) {
 	cases := []struct {

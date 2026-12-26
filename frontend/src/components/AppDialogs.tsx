@@ -92,7 +92,7 @@ interface AppDialogsProps {
 
   findVM: (keyOrName: string) => VMListItem | undefined
   onCopy: (text: string) => void
-  onRefresh: () => void
+  onRefresh: (reloadDetail?: boolean) => void
   onToast: (toast: ToastInput) => void
 }
 
@@ -160,7 +160,7 @@ export const AppDialogs: React.FC<AppDialogsProps> = (props) => {
             optimizations={state.optimizations}
             running={effectiveState === 'running'}
             onCopy={onCopy}
-            onDiskChanged={onRefresh}
+            onDiskChanged={() => onRefresh(true)}
             onOpenAffinity={() => onOpenAffinity({ name: detail.name, driverID: selectedVM.driver_id ?? '' })}
             affinityVersion={affinityVersion}
             onHostChanged={onRefresh}

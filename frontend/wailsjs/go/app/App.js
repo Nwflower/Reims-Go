@@ -42,6 +42,10 @@ export function CancelTask(arg1) {
   return window['go']['app']['App']['CancelTask'](arg1);
 }
 
+export function ChangeVMExtraDevice(arg1, arg2, arg3) {
+  return window['go']['app']['App']['ChangeVMExtraDevice'](arg1, arg2, arg3);
+}
+
 export function CheckAppUpdate(arg1) {
   return window['go']['app']['App']['CheckAppUpdate'](arg1);
 }
@@ -132,6 +136,10 @@ export function DownloadAppUpdate() {
 
 export function DownloadAutoInstallOCR(arg1, arg2) {
   return window['go']['app']['App']['DownloadAutoInstallOCR'](arg1, arg2);
+}
+
+export function DownloadDistributionAssets(arg1) {
+  return window['go']['app']['App']['DownloadDistributionAssets'](arg1);
 }
 
 export function DownloadInstaller(arg1) {
@@ -254,6 +262,10 @@ export function GetVMEndpointCommand(arg1, arg2, arg3) {
   return window['go']['app']['App']['GetVMEndpointCommand'](arg1, arg2, arg3);
 }
 
+export function GetVMExtraDevices(arg1) {
+  return window['go']['app']['App']['GetVMExtraDevices'](arg1);
+}
+
 export function GetVMInfo(arg1, arg2) {
   return window['go']['app']['App']['GetVMInfo'](arg1, arg2);
 }
@@ -302,6 +314,14 @@ export function GetVMTimezone(arg1, arg2) {
   return window['go']['app']['App']['GetVMTimezone'](arg1, arg2);
 }
 
+export function GetVMUSB(arg1) {
+  return window['go']['app']['App']['GetVMUSB'](arg1);
+}
+
+export function InspectAndroidMedia(arg1) {
+  return window['go']['app']['App']['InspectAndroidMedia'](arg1);
+}
+
 export function InspectPluginArchive(arg1) {
   return window['go']['app']['App']['InspectPluginArchive'](arg1);
 }
@@ -342,8 +362,16 @@ export function LinkPluginDev(arg1) {
   return window['go']['app']['App']['LinkPluginDev'](arg1);
 }
 
+export function ListAndroidPortals() {
+  return window['go']['app']['App']['ListAndroidPortals']();
+}
+
 export function ListAutoInstallers(arg1) {
   return window['go']['app']['App']['ListAutoInstallers'](arg1);
+}
+
+export function ListDistributions() {
+  return window['go']['app']['App']['ListDistributions']();
 }
 
 export function ListDrivers() {
@@ -360,6 +388,10 @@ export function ListNetworkAdapters() {
 
 export function ListOfflineReleases() {
   return window['go']['app']['App']['ListOfflineReleases']();
+}
+
+export function ListPhysicalInstallDisks() {
+  return window['go']['app']['App']['ListPhysicalInstallDisks']();
 }
 
 export function ListPlugins() {
@@ -636,6 +668,10 @@ export function SetVMSharedFolderMode(arg1, arg2, arg3) {
 
 export function SetVMTimezone(arg1, arg2, arg3) {
   return window['go']['app']['App']['SetVMTimezone'](arg1, arg2, arg3);
+}
+
+export function SetVMUSB(arg1, arg2, arg3) {
+  return window['go']['app']['App']['SetVMUSB'](arg1, arg2, arg3);
 }
 
 export function StartAutoInstall(arg1) {

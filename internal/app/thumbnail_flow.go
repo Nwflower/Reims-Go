@@ -124,6 +124,9 @@ func (a *App) FocusVMWindow(driverID, name string) error {
 	if !ok || vm.State != "running" {
 		return fmt.Errorf("VM %s is not running", name)
 	}
+	if info.Headless || vm.Headless {
+		return i18n.NewCodedError(a.locale(), "E_VM_HEADLESS", "err.vm_headless", i18n.Vars{"name": name}, nil)
+	}
 	rootPID := 0
 	if vm.PID != nil {
 		rootPID = *vm.PID
@@ -185,6 +188,9 @@ func (a *App) ToggleVMFullscreen(driverID, name string) (bool, error) {
 	listed, ok := a.polledVMForDriver(vm.DriverID, name)
 	if !ok {
 		return false, i18n.NewCodedError(loc, "E_VM_NOT_RUNNING", "err.vm_not_running", vars, nil)
+	}
+	if vm.Headless || listed.Headless {
+		return false, i18n.NewCodedError(loc, "E_VM_HEADLESS", "err.vm_headless", vars, nil)
 	}
 	rootPID := 0
 	if listed.PID != nil {

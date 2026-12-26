@@ -198,7 +198,6 @@ export const PluginPanelFrame: React.FC<Props> = ({
 
   useEffect(() => {
     syncTheme()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [appearance, locale])
 
   useEffect(() => {

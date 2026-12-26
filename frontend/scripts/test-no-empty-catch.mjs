@@ -302,17 +302,23 @@ export function findEmptyCatchesInPowerShell(sourceText, filePath = 'sample.ps1'
 
     if (cursor >= tokens.length || tokens[cursor].value !== '{') continue
 
-    // Scan block body until matching '}'
+    // Scan block body until matching '}' (tracking nested braces)
     let bodyCursor = cursor + 1
+    let braceDepth = 1
     let empty = true
-    while (bodyCursor < tokens.length && tokens[bodyCursor].value !== '}') {
-      if (tokens[bodyCursor].value !== ';') {
+    while (bodyCursor < tokens.length && braceDepth > 0) {
+      const value = tokens[bodyCursor].value
+      if (value === '{') {
+        braceDepth += 1
         empty = false
-        break
+      } else if (value === '}') {
+        braceDepth -= 1
+      } else if (value !== ';') {
+        empty = false
       }
       bodyCursor++
     }
-    if (empty && bodyCursor < tokens.length && tokens[bodyCursor].value === '}') {
+    if (empty && braceDepth === 0) {
       findings.push({
         file: filePath,
         line: tok.line,
@@ -397,8 +403,8 @@ test('detector self-test: catches empty PowerShell catch blocks and ignores stri
   assert.deepEqual(findEmptyCatchesInPowerShell(good, 'good.ps1'), [])
 })
 
-test('repository has zero empty catch blocks across frontend/ and scripts/', () => {
-  const roots = [path.join(repoRoot, 'frontend'), path.join(repoRoot, 'scripts')]
+test('repository has zero empty catch blocks across frontend/, scripts/, and internal/', () => {
+  const roots = [path.join(repoRoot, 'frontend'), path.join(repoRoot, 'scripts'), path.join(repoRoot, 'internal')]
   const violations = []
   let scannedJS = 0
   let scannedPS = 0
@@ -419,11 +425,11 @@ test('repository has zero empty catch blocks across frontend/ and scripts/', () 
     }
   }
 
-  assert.ok(scannedJS > 0, 'expected to scan at least one JS/TS file')
-  assert.ok(scannedPS > 0, 'expected to scan at least one PowerShell file')
+  assert.ok(scannedJS > 100, `expected >100 JS/TS files, scanned ${scannedJS}`)
+  assert.ok(scannedPS >= 5, `expected >=5 PowerShell files, scanned ${scannedPS}`)
   assert.deepEqual(
     violations.map((v) => `${v.file}:${v.line}:${v.column} (${v.kind})`),
     [],
-    `Empty catch blocks found (forbidden by AGENTS.md):\n${violations.map((v) => `  - ${v.file}:${v.line}:${v.column} (${v.kind})`).join('\n')}`,
+    `Empty catch blocks found:\n${violations.map((v) => `  - ${v.file}:${v.line}:${v.column} (${v.kind})`).join('\n')}`,
   )
 })

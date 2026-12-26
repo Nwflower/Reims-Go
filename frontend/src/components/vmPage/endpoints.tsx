@@ -35,6 +35,31 @@ interface Options {
 }
 
 /** Runs the actions of a VM's endpoints, one at a time per endpoint. */
+export function endpointActionLabel(locale: Locale, kind: string, action: EndpointAction): string {
+  const tr = (k: I18nKey) => t(locale, k)
+  switch (action) {
+    case 'terminal': return tr('endpointOpenTerminal')
+    case 'vscode': return tr('endpointOpenVSCode')
+    case 'config': return tr('sshWriteConfig')
+    case 'edit': return tr('endpointEditConnection')
+    case 'shell': return tr('endpointOpenADBShell')
+    case 'copy': return tr('endpointCopyADB')
+    case 'open': return tr(kind === 'vmconnect' ? 'endpointOpenVMConnect' : 'endpointOpenRDP')
+  }
+}
+
+export function endpointKindLabel(locale: Locale, kind: string, fallback?: string): string {
+  const tr = (k: I18nKey) => t(locale, k)
+  switch (kind) {
+    case 'ssh': return tr('endpointKindSSH')
+    case 'wsl': return tr('endpointKindWSL')
+    case 'rdp': return tr('endpointKindRDP')
+    case 'vmconnect': return tr('endpointKindVMConnect')
+    case 'adb': return tr('endpointKindADB')
+    default: return fallback ?? kind
+  }
+}
+
 export function useEndpointActions({ locale, driverID, name, onCopy, onError }: Options) {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const [endpointBusy, setEndpointBusy] = useState('')
@@ -55,29 +80,10 @@ export function useEndpointActions({ locale, driverID, name, onCopy, onError }: 
       .catch((e) => onError(tr('failEndpointOpen'), e))
       .finally(done)
   }
-  const endpointActionLabel = (kind: string, action: EndpointAction): string => {
-    switch (action) {
-      case 'terminal': return tr('endpointOpenTerminal')
-      case 'vscode': return tr('endpointOpenVSCode')
-      case 'config': return tr('sshWriteConfig')
-      case 'edit': return tr('endpointEditConnection')
-      case 'shell': return tr('endpointOpenADBShell')
-      case 'copy': return tr('endpointCopyADB')
-      case 'open': return tr(kind === 'vmconnect' ? 'endpointOpenVMConnect' : 'endpointOpenRDP')
-    }
-  }
-  const endpointKindLabel = (kind: string): string => {
-    switch (kind) {
-      case 'ssh': return tr('endpointKindSSH')
-      case 'wsl': return tr('endpointKindWSL')
-      case 'rdp': return tr('endpointKindRDP')
-      case 'vmconnect': return tr('endpointKindVMConnect')
-      case 'adb': return tr('endpointKindADB')
-      default: return kind
-    }
-  }
+  const actionLabel = (kind: string, action: EndpointAction): string => endpointActionLabel(locale, kind, action)
+  const kindLabel = (kind: string): string => endpointKindLabel(locale, kind)
 
-  return { endpointBusy, runEndpointAction, endpointActionLabel, endpointKindLabel }
+  return { endpointBusy, runEndpointAction, endpointActionLabel: actionLabel, endpointKindLabel: kindLabel }
 }
 
 interface SectionProps {

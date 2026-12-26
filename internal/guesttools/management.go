@@ -3,15 +3,16 @@ package guesttools
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"os"
-	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/packetbridge"
+	"github.com/Nwflower/reims-go/internal/privsock"
 )
 
 const maxEarlyManagementFrames = 32
@@ -40,8 +41,11 @@ func listenManagementEndpoint(sockPath string, port int) (net.Listener, string, 
 	if err := packetbridge.RequireUnixEndpoint(sockPath, port); err != nil {
 		return nil, "", 0, err
 	}
-	if err := os.MkdirAll(filepath.Dir(sockPath), 0o755); err != nil {
+	if err := privsock.Prepare(sockPath); err != nil {
 		return nil, "", 0, err
+	}
+	if info, err := os.Lstat(sockPath); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return nil, "", 0, errors.New("unix socket path is a symlink")
 	}
 	_ = os.Remove(sockPath)
 	l, err := net.Listen("unix", sockPath)

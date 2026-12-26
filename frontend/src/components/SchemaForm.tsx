@@ -20,7 +20,7 @@ interface Props {
   hideFields?: readonly string[]
   disabled?: boolean
   /** Only the trusted driver's create form supplies a native file picker. */
-  filePicker?: { supports: (prop: SettingProperty) => boolean; pick: (label: string) => Promise<string> }
+  filePicker?: { supports: (prop: SettingProperty) => boolean; pick: (label: string, prop: SettingProperty) => Promise<string> }
 }
 
 const SECRET_MASK = '••••••••'
@@ -165,7 +165,7 @@ export const SchemaForm: React.FC<Props> = ({
           try {
             const path = pathField === true ? await api.PickDirectory(label)
               : typeof pathField === 'string' ? await api.PickFile(label, pathField)
-              : await filePicker!.pick(label)
+              : await filePicker!.pick(label, prop)
             if (path) setKey(k, path)
           } catch (e) {
             setPickError({ key: k, text: parseAppError(e).summary })

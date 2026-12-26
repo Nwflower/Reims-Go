@@ -49,6 +49,7 @@ const (
 	CapRDP        = "rdp"
 	CapADB        = "adb"
 	CapUnattended = "unattended"
+	CapCreatePlan = "create_plan"
 )
 
 // HasCapability reports whether caps contains capability.
@@ -130,6 +131,7 @@ type VMListItem struct {
 	Dir          string       `json:"dir"`
 	PID          *int         `json:"pid"`
 	State        string       `json:"state"`
+	Headless     bool         `json:"headless,omitempty"`
 	Capabilities []string     `json:"capabilities,omitempty"`
 	GuestOS      *GuestOSInfo `json:"guest_os,omitempty"`
 	Phase        string       `json:"phase,omitempty"`
@@ -152,6 +154,7 @@ type VMInfo struct {
 	DriverID          string         `json:"driver_id"`
 	DriverName        string         `json:"driver_name,omitempty"`
 	State             string         `json:"state"` // "stopped" | "running" | "broken" | "driver_unavailable"
+	Headless          bool           `json:"headless,omitempty"`
 	PID               *int           `json:"pid,omitempty"`
 	CPUs              int            `json:"cpus,omitempty"`
 	Memory            string         `json:"memory,omitempty"`
@@ -178,9 +181,10 @@ type DriverSummary struct {
 	RuntimeAPIRange string                 `json:"runtime_api_range,omitempty"`
 	Capabilities    []string               `json:"capabilities,omitempty"`
 	CreateSchema    *plugin.SettingsSchema `json:"create_schema,omitempty"`
-	SettingsSchema  *plugin.SettingsSchema `json:"settings_schema,omitempty"`
-	Builtin         bool                   `json:"builtin,omitempty"`
-	ConsoleEndpoint string                 `json:"console_endpoint,omitempty"`
+	SettingsSchema    *plugin.SettingsSchema `json:"settings_schema,omitempty"`
+	Builtin           bool                   `json:"builtin,omitempty"`
+	FilePickerAllowed bool                   `json:"file_picker_allowed,omitempty"`
+	ConsoleEndpoint   string                 `json:"console_endpoint,omitempty"`
 	PasteCombo      string                 `json:"paste_combo,omitempty"`
 	Keymap          string                 `json:"keymap,omitempty"`
 }

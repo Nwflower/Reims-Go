@@ -7,9 +7,12 @@ import (
 	"os/exec"
 )
 
-type stambhaProcess struct{ PID int }
+type stambhaProcess struct {
+	PID      int
+	Headless bool
+}
 
-func stambhaStartProcess(*exec.Cmd, string) (int, error) {
+func stambhaStartProcess(*exec.Cmd, string, bool) (int, error) {
 	return 0, errors.New("Stambha requires Windows x86-64")
 }
 func stambhaLiveProcess(string) (stambhaProcess, error) { return stambhaProcess{}, nil }

@@ -300,6 +300,9 @@ func (d *StambhaDriver) Start(ctx context.Context, req driver.StartRequest) (dri
 		if err != nil {
 			return err
 		}
+		if vmstart.Headless(ctx) {
+			launchProfile.Display = false
+		}
 		memoryGB := float64(profile.MemoryMiB) / 1024
 		if available, ok := host.CommitAvailGB(); ok && memoryGB+host.StartMarginGB > available {
 			cfg := d.config()
@@ -381,7 +384,7 @@ func (d *StambhaDriver) Start(ctx context.Context, req driver.StartRequest) (dri
 				return err
 			}
 		}
-		pid, err := stambhaStartProcess(cmd, dir)
+		pid, err := stambhaStartProcess(cmd, dir, !launchProfile.Display)
 		if err != nil {
 			if profile.Restore != nil {
 				profile.Restore.Started = false

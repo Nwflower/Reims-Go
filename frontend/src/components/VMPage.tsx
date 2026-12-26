@@ -11,7 +11,9 @@ import {
 } from 'lucide-react'
 import React, { Suspense, lazy, useEffect, useId, useRef, useState } from 'react'
 import { I18nKey, t } from '../i18n'
+import { supportsAutoInstallerForVM } from '../lib/autoInstallDraft'
 import { hasVisibleDialog } from '../lib/dialogState'
+import { isWindowsRawDevicePath } from '../lib/diskPaths'
 import {
   canShowMacOSRestorePoints,
   defaultEndpointAction,
@@ -129,7 +131,7 @@ export const VMPage: React.FC<Props> = ({
   vmIconChoice,
   onVMIconChange,
   state,
-  canSuspend = false,
+  canSuspend: suspendSupported = false,
   currentAgentVersion,
   guideActive = false,
   installGuideEnabled = false,
@@ -176,10 +178,11 @@ export const VMPage: React.FC<Props> = ({
   const guestToolsLocked = suspended || state === 'suspending' || state === 'resuming'
   const resumeHintId = useId()
   const installing = !!detail && (detail.has_installer || detail.recovery_mode)
+  const rawSystemDisk = isWindowsRawDevicePath(vmInfo?.disk_path) || isWindowsRawDevicePath(detail?.disk)
+  const canSuspend = suspendSupported && !rawSystemDisk
   const vmKey = `${driverID}:${name}`
   const transitioning = state === 'starting' || state === 'stopping' || state === 'suspending' || state === 'resuming'
   const isMacOSDriver = isMacOSDriverID(driverID)
-
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('config')
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false)
@@ -228,14 +231,13 @@ export const VMPage: React.FC<Props> = ({
 
   const canUseHostDNS = !!detail && !installing && !detail.guest_tools_disabled && isMacOSDriver && state !== 'broken'
   const headlessRestore = vmInfo?.driver_data?.headless_restore === true
+  const headlessRunning = running && (headlessRestore || vmInfo?.headless === true || detail?.headless === true)
   const installStage = vmInfo?.driver_data?.install_stage
   const installingARM = installStage === 'restoring' || installStage === 'first_boot' || installStage === 'setup_assistant'
   const available = vmFeatures(vmInfo ?? { driver_id: driverID }, host)
   const caps = hostCapabilities(host)
-  const features = {
-    ...available,
-    affinity: available.affinity && caps.cpu_affinity,
-  }
+  const headlessOverride = headlessRestore ? { fullscreen: false, screenshot: false } : headlessRunning ? { fullscreen: false, window: false } : {}
+  const features = { ...available, affinity: available.affinity && caps.cpu_affinity, ...headlessOverride }
   const guestFamily = guestFamilyOf({ driver_id: driverID, guest_os: vmInfo?.guest_os })
   const guestArt = !isMacOSDriver && hasGuestArt(guestFamily)
   const phase = vmInfo?.phase
@@ -331,9 +333,9 @@ export const VMPage: React.FC<Props> = ({
           </Button>
         </Tip>
       )
-    } else if (headlessRestore) {
+    } else if (headlessRunning) {
       primary = (
-        <Tip label={tr('armInstallNoWindowTip')}>
+        <Tip label={tr(headlessRestore ? 'armInstallNoWindowTip' : 'vmHeadlessNoWindowTip')}>
           <Button variant="primary" icon={<Terminal size={14} aria-hidden="true" />} onClick={onViewLogs}>{tr('viewLogs')}</Button>
         </Tip>
       )
@@ -357,11 +359,9 @@ export const VMPage: React.FC<Props> = ({
   const dropStyle = detail && !installing
     ? ({ '--wails-drop-target': 'drop' } as React.CSSProperties)
     : undefined
-
   const matchedAutoInstaller = (autoInstallers ?? []).find((p) => !p.guest_families?.length || p.guest_families.includes(guestFamily))
-  const showAutoInstaller = !!matchedAutoInstaller && (
-    installing || phase === 'installer' || phase === 'recovery' || agentSession?.plugin_id === matchedAutoInstaller.plugin_id
-  )
+  const autoInstallSession = !!matchedAutoInstaller && agentSession?.plugin_id === matchedAutoInstaller.plugin_id
+  const showAutoInstaller = !rawSystemDisk && (installing || phase === 'installer' || phase === 'recovery' || autoInstallSession) && supportsAutoInstallerForVM(matchedAutoInstaller, detail, autoInstallSession)
 
   const defaultTileArt = guestArt
     ? <GuestArt family={guestFamily} shape="tile" />
@@ -527,7 +527,7 @@ export const VMPage: React.FC<Props> = ({
               shotLabel={tr('copyScreenshot')}
               fullscreenLabel={features.fullscreen && detail?.graphics !== 'vmware-svga' ? tr('toggleFullscreen') : undefined}
               onStart={!busy && (state === 'stopped' || (suspended && canSuspend)) ? () => onAction(suspended ? 'resume' : 'start') : undefined}
-              onShow={running && !busy && !headlessRestore && features.window ? () => onAction('focus') : undefined}
+              onShow={running && !busy && !headlessRunning && features.window ? () => onAction('focus') : undefined}
               onScreenshot={running && !busy && features.screenshot ? () => onAction('screenshot') : undefined}
               onFullscreen={running && !busy && features.fullscreen && detail?.graphics !== 'vmware-svga' ? () => onAction('fullscreen') : undefined}
             />

@@ -35,7 +35,30 @@ const (
 // are safe to pass through to a VM (excluding OS disk, dataRoot disk, EFI/MSR/Recovery,
 // mounted volumes, and Windows filesystems).
 func ListRawPartitions(dataRoot string) ([]RawDiskCandidate, error) {
-	excluded := excludedHostDiskNumbers(dataRoot)
+	excluded, _ := excludedHostDiskNumbers(dataRoot)
+	return listRawPartitions(excluded)
+}
+
+func ListPhysicalInstallDisks(dataRoot string) ([]RawDiskCandidate, error) {
+	excluded, known := excludedHostDiskNumbers(dataRoot)
+	if !known {
+		return nil, fmt.Errorf("could not identify the Windows system disk or application data disk")
+	}
+	candidates, err := listRawPartitions(excluded)
+	if err != nil {
+		return nil, err
+	}
+	var wholeDisks []RawDiskCandidate
+	for _, d := range candidates {
+		if d.Offline && !d.ReadOnly && d.PartitionNumber == 0 {
+			d.Identity = physicalDiskIdentity(storageDescriptor(d.DevicePath), d.SizeBytes)
+			wholeDisks = append(wholeDisks, d)
+		}
+	}
+	return wholeDisks, nil
+}
+
+func listRawPartitions(excluded map[uint32]bool) ([]RawDiskCandidate, error) {
 	extentsByDisk, err := indexVolumesByExtent()
 	if err != nil {
 		return nil, err
@@ -163,30 +186,33 @@ func indexVolumesByExtent() (map[uint32][]indexedVolumeExtent, error) {
 	return out, nil
 }
 
-func excludedHostDiskNumbers(dataRoot string) map[uint32]bool {
+func excludedHostDiskNumbers(dataRoot string) (map[uint32]bool, bool) {
 	excluded := map[uint32]bool{}
-	addPath := func(p string) {
+	addPath := func(p string) bool {
 		p = strings.TrimSpace(p)
 		if p == "" {
-			return
+			return false
 		}
 		volDev := volumeDeviceForPath(p)
 		if volDev == "" {
-			return
+			return false
 		}
 		if extents, ok := queryVolumeDiskExtents(volDev); ok {
 			for _, ext := range extents {
 				excluded[ext.diskNumber] = true
 			}
+			return true
 		}
+		return false
 	}
+	var systemKnown bool
 	if sysRoot := os.Getenv("SystemRoot"); sysRoot != "" {
-		addPath(sysRoot)
+		systemKnown = addPath(sysRoot)
 	} else if sysDrive := os.Getenv("SystemDrive"); sysDrive != "" {
-		addPath(sysDrive + `\`)
+		systemKnown = addPath(sysDrive + `\`)
 	}
-	addPath(dataRoot)
-	return excluded
+	dataKnown := addPath(dataRoot)
+	return excluded, systemKnown && dataKnown
 }
 
 func volumeDeviceForPath(path string) string {

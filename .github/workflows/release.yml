@@ -19,6 +19,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
 env:
   GOCACHE: ${{ github.workspace }}/.debug/cache/go-build
 
@@ -58,6 +62,18 @@ jobs:
           $tag = $tag.Trim()
           if ($tag -match '^v[0-9]+\.[0-9]+\.[0-9]+$') {
             $channel = 'stable'
+            $verFile = Get-Content -Raw -LiteralPath 'internal/version/version.go'
+            if ($verFile -notmatch 'var\s+Version\s*=\s*"(v[^"]+)"') {
+              throw 'Could not parse Version from internal/version/version.go'
+            }
+            $codeVer = $Matches[1]
+            if ($codeVer -ne $tag) {
+              throw "Stable release tag $tag does not match internal/version/version.go ($codeVer)"
+            }
+            $pkg = Get-Content -Raw -LiteralPath 'frontend/package.json' | ConvertFrom-Json
+            if ("v$($pkg.version)" -ne $tag) {
+              throw "Stable release tag $tag does not match frontend/package.json (v$($pkg.version))"
+            }
           } elseif ($tag -match '^v[0-9]+\.[0-9]+\.[0-9]+-alpha(?:[.-][0-9A-Za-z.-]+)?$') {
             $channel = 'alpha'
           } else {
@@ -108,8 +124,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = $env:RELEASE_TAG
-          $dist = 'dist-release'
+          $dist = ".debug/runs/release/$tag"
+          if (Test-Path -LiteralPath $dist) { Remove-Item -LiteralPath $dist -Recurse -Force }
           New-Item -ItemType Directory -Force -Path $dist | Out-Null
+          "RELEASE_DIST_DIR=$dist" | Out-File -FilePath $env:GITHUB_ENV -Append
           $verPkg = 'github.com/Nwflower/reims-go/internal/version'
           # One executable: the window without arguments, command-line mode with a command.
           $guiOut = Join-Path $dist "reims-go-$tag-windows-amd64.exe"
@@ -127,11 +145,11 @@ jobs:
 
       - name: Verify release artifacts
         shell: pwsh
-        run: ./scripts/check-release-artifact.ps1 -Executable "dist-release/reims-go-$env:RELEASE_TAG-windows-amd64.exe" -Version $env:RELEASE_TAG -Package
+        run: ./scripts/check-release-artifact.ps1 -Executable "$env:RELEASE_DIST_DIR/reims-go-$env:RELEASE_TAG-windows-amd64.exe" -Version $env:RELEASE_TAG -Package
 
       - name: WebView2 first-launch smoke
         timeout-minutes: 3
-        run: node scripts/test.mjs webview2 "dist-release/reims-go-$env:RELEASE_TAG-windows-amd64.exe"
+        run: node scripts/test.mjs webview2 "$env:RELEASE_DIST_DIR/reims-go-$env:RELEASE_TAG-windows-amd64.exe"
 
       - name: Publish GitHub Release
         env:
@@ -146,7 +164,7 @@ jobs:
             throw "Release notes file is missing or empty: $notesFile"
           }
           $title = if ($channel -eq 'alpha') { "Reims-Go $tag (Alpha)" } else { "Reims-Go $tag" }
-          $files = @(Get-ChildItem -LiteralPath 'dist-release' -File | Select-Object -ExpandProperty FullName)
+          $files = @(Get-ChildItem -LiteralPath $env:RELEASE_DIST_DIR -File | Select-Object -ExpandProperty FullName)
           $exists = $true
           $existingBody = ''
           try {

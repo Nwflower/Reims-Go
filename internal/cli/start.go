@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/atomicfile"
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/dataroot"
 	"github.com/Nwflower/reims-go/internal/driver"
@@ -47,7 +46,7 @@ var (
 // up after this command exits.
 //
 // 显式传入管理器当前数据目录仍交给管理器；其他目录的桥接禁止直接启动。
-func startVMWithWait(ctx context.Context, cfg *config.Config, driverID, name string, viaWindow, wait bool) error {
+func startVMWithWait(ctx context.Context, cfg *config.Config, driverID, name string, viaWindow, wait, headless bool) error {
 	svc, closeService, err := openCLILifecycle(cfg)
 	if err != nil {
 		return err
@@ -58,7 +57,7 @@ func startVMWithWait(ctx context.Context, cfg *config.Config, driverID, name str
 		return err
 	}
 	if viaWindow && windowHandoffWorks {
-		if err := startInWindow(ctx, cfg, vm.DriverID, vm.Name); err != nil {
+		if err := startInWindow(ctx, cfg, vm.DriverID, vm.Name, headless); err != nil {
 			return err
 		}
 		printRestoreRetryNotice(cfg.Locale, vm, os.Stdout)
@@ -78,7 +77,11 @@ func startVMWithWait(ctx context.Context, cfg *config.Config, driverID, name str
 	if err := requireDirectNetwork(vm); err != nil {
 		return err
 	}
-	if _, err := svc.Start(vmstart.WithPrimaryDisplayOnly(ctx), vm.Ref(), os.Stdout, os.Stderr); err != nil {
+	startCtx := vmstart.WithPrimaryDisplayOnly(ctx)
+	if headless {
+		startCtx = vmstart.WithHeadless(startCtx)
+	}
+	if _, err := svc.Start(startCtx, vm.Ref(), os.Stdout, os.Stderr); err != nil {
 		return err
 	}
 	printRestoreRetryNotice(cfg.Locale, vm, os.Stdout)
@@ -97,7 +100,11 @@ func startVMWithWait(ctx context.Context, cfg *config.Config, driverID, name str
 		err = sup.SuperviseInstall(waitCtx, vm.Name, driver.SuperviseOptions{
 			StopAtFirstFrame: true,
 			StartNext: func(nextCtx context.Context) error {
-				_, startErr := svc.Start(vmstart.WithPrimaryDisplayOnly(nextCtx), vm.Ref(), os.Stdout, os.Stderr)
+				nextStartCtx := vmstart.WithPrimaryDisplayOnly(nextCtx)
+				if headless {
+					nextStartCtx = vmstart.WithHeadless(nextStartCtx)
+				}
+				_, startErr := svc.Start(nextStartCtx, vm.Ref(), os.Stdout, os.Stderr)
 				return startErr
 			},
 			OnUpdate: printer.Print,
@@ -115,7 +122,7 @@ func startVMWithWait(ctx context.Context, cfg *config.Config, driverID, name str
 		return err
 	}
 	if autoCont {
-		if err := spawnWatchInstall(cfg.DataRoot, vm.DriverID, vm.Name); err != nil {
+		if err := spawnWatchInstall(cfg.DataRoot, vm.DriverID, vm.Name, headless); err != nil {
 			return err
 		}
 		fmt.Fprintln(os.Stdout, i18n.M(cfg.Locale, "cli.start.install_following", i18n.Vars{"name": vm.Name}))
@@ -214,7 +221,7 @@ func formatDriverDataMilestone(loc i18n.Locale, data map[string]any) string {
 	return i18n.M(loc, "cli.start.install_status", i18n.Vars{"step": step})
 }
 
-func watchInstallVM(ctx context.Context, cfg *config.Config, driverID, name string) error {
+func watchInstallVM(ctx context.Context, cfg *config.Config, driverID, name string, headless bool) error {
 	svc, closeService, err := openCLILifecycle(cfg)
 	if err != nil {
 		return err
@@ -245,7 +252,11 @@ func watchInstallVM(ctx context.Context, cfg *config.Config, driverID, name stri
 	printer := newInstallMilestonePrinter(cfg.Locale, os.Stdout)
 	err = sup.SuperviseInstall(watchCtx, vm.Name, driver.SuperviseOptions{
 		StartNext: func(nextCtx context.Context) error {
-			_, startErr := svc.Start(vmstart.WithPrimaryDisplayOnly(nextCtx), vm.Ref(), outW, errW)
+			nextStartCtx := vmstart.WithPrimaryDisplayOnly(nextCtx)
+			if headless {
+				nextStartCtx = vmstart.WithHeadless(nextStartCtx)
+			}
+			_, startErr := svc.Start(nextStartCtx, vm.Ref(), outW, errW)
 			return startErr
 		},
 		OnUpdate: printer.Print,
@@ -263,7 +274,7 @@ func watchInstallVM(ctx context.Context, cfg *config.Config, driverID, name stri
 	}
 }
 
-func buildWatchInstallArgs(dataRoot, driverID, name string) []string {
+func buildWatchInstallArgs(dataRoot, driverID, name string, headless bool) []string {
 	var args []string
 	if strings.TrimSpace(dataRoot) != "" {
 		args = append(args, "--data-root", dataRoot)
@@ -272,12 +283,15 @@ func buildWatchInstallArgs(dataRoot, driverID, name string) []string {
 	if strings.TrimSpace(driverID) != "" {
 		args = append(args, "--driver", driverID)
 	}
+	if headless {
+		args = append(args, "--headless")
+	}
 	args = append(args, name)
 	return args
 }
 
-func spawnWatchInstall(dataRoot, driverID, name string) error {
-	return spawnWatchInstallProcess(buildWatchInstallArgs(dataRoot, driverID, name))
+func spawnWatchInstall(dataRoot, driverID, name string, headless bool) error {
+	return spawnWatchInstallProcess(buildWatchInstallArgs(dataRoot, driverID, name, headless))
 }
 
 func localizeCLIInstallError(loc i18n.Locale, reason string) string {
@@ -450,11 +464,11 @@ func stopVM(ctx context.Context, cfg *config.Config, driverID, name string, forc
 	return svc.Stop(ctx, driver.VMRef{DriverID: driverID, Name: name}, force, os.Stdout, os.Stderr)
 }
 
-func startInWindow(ctx context.Context, cfg *config.Config, driverID, name string) error {
-	return runInWindow(ctx, cfg, driverID, name, false)
+func startInWindow(ctx context.Context, cfg *config.Config, driverID, name string, headless bool) error {
+	return runInWindow(ctx, cfg, driverID, name, false, headless)
 }
 
-func runInWindow(ctx context.Context, cfg *config.Config, driverID, name string, resume bool) error {
+func runInWindow(ctx context.Context, cfg *config.Config, driverID, name string, resume, headless bool) error {
 	prefix := "cli.start."
 	if resume {
 		prefix = "cli.resume."
@@ -469,7 +483,7 @@ func runInWindow(ctx context.Context, cfg *config.Config, driverID, name string,
 		return err
 	}
 	result := filepath.Join(cfg.TempDir(), fmt.Sprintf("cli-start-%d.json", time.Now().UnixNano()))
-	w := WindowArgs{StartVM: name, StartDriver: driverID, StartResult: result}
+	w := WindowArgs{StartVM: name, StartDriver: driverID, StartResult: result, Headless: headless}
 	if resume {
 		w.StartVM, w.ResumeVM = "", name
 	}
@@ -530,15 +544,8 @@ func waitStartResult(ctx context.Context, path string, timeout time.Duration) (S
 	}
 }
 
-// WriteStartResult is the window's side of waitStartResult.
-func WriteStartResult(path string, startErr error) error {
-	res := StartResult{OK: startErr == nil}
-	if startErr != nil {
-		res.Error = startErr.Error()
-	}
-	b, err := json.Marshal(res)
-	if err != nil {
-		return err
-	}
-	return atomicfile.Write(path, b, 0o644)
+func canHandoffDataRoot(root string) bool {
+	cfg, err := config.Load("")
+	return err == nil && dataroot.SamePath(root, cfg.DataRoot)
 }
+

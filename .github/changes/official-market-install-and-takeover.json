@@ -1,0 +1,7 @@
+{
+  "group": "improvements",
+  "order": 31,
+  "authors": ["Nwflower"],
+  "zh": "启用 AI 插件后默认允许访问受管虚拟机并继续默认屏蔽非受管宿主机 WSL 发行版。首次从市场安装官方插件时自动启用并记录权限和入口哈希，入口文件变更仍需确认且更新会保留停用选择。接管虚拟机键鼠后仅在点击、滚轮或按键时触发暂停且默认暂停 3 秒，路过窗口悬停不再误打断 AI。",
+  "en": "Allow enabled AI plugins to access managed VMs by default while keeping unmanaged host WSL distributions denied until explicitly enabled. Activate newly installed official market plugins with their permissions and entry hash pinned while still requiring approval on changed entries and preserving disabled updates. Trigger physical takeover only on clicks, wheel scroll, or key presses with a 3-second default pause so cursor pass-over never interrupts AI sessions."
+}

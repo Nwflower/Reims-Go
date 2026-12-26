@@ -17,6 +17,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/qmp"
+	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
 // LockVM reads the VM again after locking its directory so that another
@@ -124,6 +125,9 @@ func LockVMForStop(ctx context.Context, c *reims.Client, name string, force bool
 }
 
 func (p *Prep) checkSuspendRuntime(d reims.VMDetail) error {
+	if reims.IsWindowsRawDevicePath(d.DiskPath()) {
+		return errors.New(i18n.T(p.Client.Locale, "physical_disk.suspend"))
+	}
 	kind := strings.ToLower(d.Kind)
 	if !p.Runtime.Manifest.HasCapability("vm-suspend") || strings.Contains(kind, "arm64") || strings.Contains(kind, "aarch64") {
 		return i18n.NewCodedError(p.Client.Locale, "E_SUSPEND_UNSUPPORTED_RUNTIME", "err.suspend.unsupported_runtime", nil, nil)
@@ -159,8 +163,11 @@ func (p *Prep) SuspendSnapshot(ctx context.Context, d reims.VMDetail, progress f
 	if err := p.prepareSuspendArtifacts(ctx, d.Directory, target.Socket, qmp.QueryStatusAt); err != nil {
 		return info, err
 	}
+	checkDrives := func(drives map[string]string) error {
+		return p.Client.CheckSuspendGuestTools(d, drives["reimstools"])
+	}
 	tmp := reims.SuspendStatePath(d.Directory) + ".tmp"
-	err = qmp.SuspendToFile(ctx, target, d.Directory, tmp, progress, func(paths []string) error {
+	err = qmp.SuspendToFile(ctx, target, d.Directory, tmp, progress, checkDrives, func(paths []string) error {
 		var err error
 		info, err = reims.SealSuspend(d, p.Runtime, paths)
 		return err
@@ -263,11 +270,14 @@ func (p *Prep) ResumeSnapshot(ctx context.Context, d reims.VMDetail, launchArgs 
 	if _, err := validate(); err != nil {
 		return err
 	}
-	if err := p.CheckWHPX(rep); err != nil {
+	if err := p.CheckVirtualization(rep); err != nil {
 		return err
 	}
 	if err := p.CheckMemory(d.Memory, rep); err != nil {
 		return err
+	}
+	if vmstart.Headless(ctx) && !p.Client.SupportsStartHeadless() {
+		return i18n.NewCodedError(p.Client.Locale, "E_HEADLESS_UNSUPPORTED_RUNTIME", "err.headless.unsupported_runtime", nil, nil)
 	}
 	support, err := p.Client.SupportsIncoming(ctx, launchArgs != d.ExtraArgs)
 	if err != nil {
@@ -296,7 +306,10 @@ func (p *Prep) ResumeSnapshot(ctx context.Context, d reims.VMDetail, launchArgs 
 			return err
 		}
 		if !slices.Equal(files.Paths, attached) {
-			return fmt.Errorf("incoming QEMU opened different media from the saved VM")
+			return i18n.NewCodedError(p.Client.Locale, "E_RESUME_MEDIA_MISMATCH", "err.suspend.media_mismatch", i18n.Vars{
+				"missing": mediaDifference(files.Paths, attached),
+				"extra":   mediaDifference(attached, files.Paths),
+			}, nil)
 		}
 		return files.VerifyOpenMedia(vm.PID)
 	})
@@ -305,6 +318,16 @@ func (p *Prep) ResumeSnapshot(ctx context.Context, d reims.VMDetail, launchArgs 
 		defer cancel()
 		return vm.Quit(cleanup, err)
 	})
+}
+
+func mediaDifference(paths, other []string) string {
+	var diff []string
+	for _, path := range paths {
+		if !slices.Contains(other, path) {
+			diff = append(diff, path)
+		}
+	}
+	return fmt.Sprintf("%q", diff)
 }
 
 func (p *Prep) finishSnapshotResume(vmDir string, err error, stopFailedIncoming func() error) error {

@@ -1,11 +1,13 @@
 package qmp
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"strings"
+	"time"
 )
 
 // QueryExecutor is the read-only part of a QMP session used by mouse probing.
@@ -105,7 +107,7 @@ func MouseButton(q Executor, button string, down bool) error {
 
 // MouseScroll sends vertical or horizontal wheel steps. A positive delta means
 // down or right, and a negative delta means up or left.
-func MouseScroll(q Executor, delta int, horizontal bool) error {
+func MouseScroll(ctx context.Context, q Executor, delta int, horizontal bool) error {
 	if q == nil {
 		return errors.New("QMP session is unavailable")
 	}
@@ -129,14 +131,21 @@ func MouseScroll(q Executor, delta int, horizontal bool) error {
 			button = "wheel-left"
 		}
 	}
-	events := make([]any, 0, steps*2)
-	for range steps {
-		events = append(events,
-			map[string]any{"type": "btn", "data": map[string]any{"down": true, "button": button}},
-			map[string]any{"type": "btn", "data": map[string]any{"down": false, "button": button}},
-		)
+	// macOS uses the time between wheel reports for acceleration. Send
+	// one complete notch per report so cancellation never leaves it held.
+	args := map[string]any{"events": []any{mouseButtonEvent(button, true), mouseButtonEvent(button, false)}}
+	for i := range steps {
+		if i > 0 {
+			sleep(ctx, 15*time.Millisecond)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := q.Execute("input-send-event", args); err != nil {
+			return err
+		}
 	}
-	return q.Execute("input-send-event", map[string]any{"events": events})
+	return nil
 }
 
 func absoluteAxis(position, size int) (int, error) {

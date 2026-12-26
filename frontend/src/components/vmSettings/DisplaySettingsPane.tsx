@@ -2,7 +2,6 @@ import React from 'react'
 import { I18nKey, t } from '../../i18n'
 import {
   aspectLockHintKey,
-  buildResolutionOptions,
   deriveSettingsResolutionState,
   resolveCustomResBlur,
   selectSettingsResolution,
@@ -13,13 +12,13 @@ import {
   findGPU,
   gpuCompatHint,
   gpuOptionValue,
-  hidpiLooksLike,
   hostDisplayAdvice,
   hostDisplayDesc,
   shortGPUName,
 } from '../../lib/format'
 import type { HostReport, Locale, SetOpts, VMDetail } from '../../types'
-import { OptionCards, ScreenArt, Segmented, SetGroup, SetRow, Switch } from '../../ui/settings'
+import { OptionCards, Segmented, SetGroup, SetRow, Switch } from '../../ui/settings'
+import { buildResolutionCards } from '../vmFormFields'
 import { TargetDisplayRow, useTargetDisplay } from './targetDisplay'
 
 type Field = Exclude<keyof SetOpts, 'name' | 'env'>
@@ -116,11 +115,6 @@ export const DisplaySettingsPane: React.FC<Props> = ({
       fsPresets,
       customRes,
     }))
-  }
-
-  const resArt = (r: string) => {
-    const m = /^(\d+)\s*[x×]\s*(\d+)$/i.exec(r)
-    return m ? <ScreenArt w={Number(m[1])} h={Number(m[2])} /> : <ScreenArt w={16} h={10} />
   }
 
   return (
@@ -228,44 +222,12 @@ export const DisplaySettingsPane: React.FC<Props> = ({
                   setCustomRes(next.forceCustomRes)
                   set(next.patch)
                 }}
-                options={buildResolutionOptions({
+                options={buildResolutionCards({
+                  locale,
                   graphics: form.graphics,
                   autoPreset,
                   activePresets,
                   includeCustom: true,
-                }).map((item) => {
-                  if (item.kind === 'auto') {
-                    const p = item.preset!
-                    return {
-                      value: item.value,
-                      title: tr('resAuto'),
-                      sub: tr('resAutoSub', { res: p.label }),
-                      art: resArt(p.resolution),
-                      badges: [p.hidpi ? tr('hidpiPresetBadge') : '', p.scaleBadge ?? '', tr('recommendedBadge')].filter(Boolean),
-                    }
-                  }
-                  if (item.kind === 'custom') {
-                    return {
-                      value: item.value,
-                      title: tr('resCustom'),
-                      sub: tr('resCustomSub'),
-                      art: <span className="screen-art custom" aria-hidden="true" />,
-                    }
-                  }
-                  const p = item.preset!
-                  return {
-                    value: item.value,
-                    title: p.label,
-                    sub: p.hidpi ? hidpiLooksLike(p.resolution, tr) : undefined,
-                    art: resArt(p.resolution),
-                    badges: [
-                      p.hidpi ? tr('hidpiPresetBadge') : '',
-                      p.scaleBadge ?? '',
-                      p.native ? tr('resNativeBadge') : '',
-                      p.scaleToFit ? tr('resScaleToFitWindow') : '',
-                      p.recommended ? tr('recommendedBadge') : '',
-                    ].filter(Boolean),
-                  }
                 })}
               />
               {customRes && (

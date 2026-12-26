@@ -168,28 +168,11 @@ func TestActiveAgentSessionsAndOverlayAccessRaceFree(t *testing.T) {
 }
 
 func TestResumeAutoInstallCreatesSessionAndWatcherWithoutLiveSession(t *testing.T) {
-	dataRoot := t.TempDir()
-	cfg := config.Default()
-	cfg.DataRoot = dataRoot
-	a := &App{cfg: cfg, pollWake: make(chan struct{}, 4)}
-
-	var mgr *plugin.Manager
-	var err error
-	mgr, err = plugin.NewManager(plugin.ManagerOptions{
-		DataRoot:    dataRoot,
-		HostVersion: "0.3.0",
-		HostHandlers: func(pluginID string) map[string]plugin.RPCRequestHandler {
-			return a.hostAPISvc().Handlers(mgr, pluginID)
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer mgr.Close()
-	a.pluginMgr = mgr
-
 	const testPlugin = "test.resume.autoinstall"
 	const vmName = "resume-vm"
+	a, mgr, _ := newHardeningTestApp(t, driver.VMInfo{
+		DriverID: driver.BuiltinReimsMacOSDriverID, Name: vmName, State: "running", DiskPath: "disk.qcow2",
+	})
 	vmKey := vmKeyForDriver(driver.BuiltinReimsMacOSDriverID, vmName)
 
 	ep := &stubInProcessAutoInstallEndpoint{

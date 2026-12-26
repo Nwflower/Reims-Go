@@ -1,5 +1,5 @@
 // Package builtin registers compiled-in Reims-Go extensions onto the unified
-// plugin Registry (see docs/plugin-architecture.md). Every builtin
+// plugin Registry. Every builtin
 // runs through the same reversible Scope, service dependency graph and HookBus
 // as external plugins. The core (core.go) is always on; disabling any optional
 // extension leaves zero residue.
@@ -8,6 +8,7 @@ package builtin
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/appwindow"
@@ -19,6 +20,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/internal/privsock"
 	"github.com/Nwflower/reims-go/internal/qmp"
 	"github.com/Nwflower/reims-go/internal/version"
 )
@@ -78,7 +80,8 @@ type HostCallbacks struct {
 	CallHostAPI func(ctx context.Context, pluginID, method string, params any, out any) error
 }
 
-func appVersion() string {
+// AppVersion returns the normalized host version string for built-in plugin manifests.
+func AppVersion() string {
 	v := strings.TrimPrefix(strings.TrimSpace(version.Version), "v")
 	if v == "" || v == "dev" {
 		return "0.2.13"
@@ -92,7 +95,7 @@ func RegisterAll(reg *plugin.Registry, cb HostCallbacks, desiredFn func(id strin
 	if desiredFn == nil {
 		desiredFn = func(_ string, def bool) bool { return def }
 	}
-	ver := appVersion()
+	ver := AppVersion()
 	defs := []plugin.PluginDef{
 		defCore(ver),
 		defGuestTools(ver, cb, desiredFn),
@@ -148,14 +151,6 @@ func defGuestTools(ver string, cb HostCallbacks, desiredFn func(string, bool) bo
 				if cb.StopGuestTools != nil {
 					cb.StopGuestTools()
 				}
-			})
-
-			sc.Registry().RegisterVMCard(sc, plugin.VMCardContribution{
-				ID:    "guest-tools-transport",
-				Title: plugin.LocalizedText{ZhCN: "宿客协作通道", EnUS: "Guest Tools Bridge"},
-				Value: plugin.LocalizedText{ZhCN: "已就绪", EnUS: "Ready"},
-				Badge: "ok",
-				When:  "capability:guest_tools",
 			})
 
 			sc.Registry().Hooks().Subscribe(sc, plugin.HookRegistration{
@@ -331,14 +326,6 @@ func defClipboard(ver string, desiredFn func(string, bool) bool) plugin.PluginDe
 				srv.SetClipboardActive(false)
 			})
 
-			sc.Registry().RegisterVMCard(sc, plugin.VMCardContribution{
-				ID:    "clipboard-sync",
-				Title: plugin.LocalizedText{ZhCN: "剪贴板互通", EnUS: "Clipboard Sync"},
-				Value: plugin.LocalizedText{ZhCN: "已启用", EnUS: "Active"},
-				Badge: "ok",
-				When:  "capability:guest_tools",
-			})
-
 			sc.Registry().RegisterDiagnostics(sc, plugin.DiagnosticsContribution{
 				ID:    "clipboard-stats",
 				Title: plugin.LocalizedText{ZhCN: "剪贴板同步统计", EnUS: "Clipboard Sync Counters"},
@@ -461,8 +448,8 @@ func defNpcapBridge(ver string, cb HostCallbacks, desiredFn func(string, bool) b
 						tmpDir = cfg.TempDir()
 					}
 					sockPath := rec.SocketPath
-					if sockPath == "" {
-						sockPath = reims.VMUnixSocketPath(p.VMDir, tmpDir, p.VMName, "bridge.sock")
+					if sockPath == "" || !privsock.Suitable(filepath.Dir(sockPath)) {
+						sockPath = privsock.VMSocketPath(p.VMDir, tmpDir, p.VMName, "bridge.sock")
 					}
 					tokens, err := reims.PacketBridgeUnixTokens(mac, sockPath)
 					if err != nil {

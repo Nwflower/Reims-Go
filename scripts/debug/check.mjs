@@ -9,7 +9,7 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
-import { DEBUG_HOMES, debugPath, resolveStorageRoot } from './paths.mjs'
+import { DEBUG_HOMES, REPO_ROOT, debugPath, resolveStorageRoot } from './paths.mjs'
 import { createTemporaryFiles } from './temporary-files.mjs'
 import { collectDurableDocs, createWorkStore, isInside } from './work-store.mjs'
 
@@ -80,7 +80,7 @@ function extractRelativeTargets(lines) {
   return targets
 }
 
-function checkDocHygiene(storage, problems) {
+function checkDocHygiene(repoRoot, problems) {
   const anchorCache = new Map()
   const getAnchors = (absPath) => {
     if (!anchorCache.has(absPath)) {
@@ -89,14 +89,14 @@ function checkDocHygiene(storage, problems) {
     return anchorCache.get(absPath)
   }
 
-  const durable = collectDurableDocs(storage)
+  const durable = collectDurableDocs(repoRoot)
   const linkDocs = [...durable]
-  if (fs.existsSync(path.join(storage, 'NOTICE.md')) && !linkDocs.includes('NOTICE.md')) {
+  if (fs.existsSync(path.join(repoRoot, 'NOTICE.md')) && !linkDocs.includes('NOTICE.md')) {
     linkDocs.push('NOTICE.md')
   }
 
   for (const file of linkDocs) {
-    const full = path.join(storage, file)
+    const full = path.join(repoRoot, file)
     if (!fs.existsSync(full)) continue
     const text = fs.readFileSync(full, 'utf8')
     const lines = stripFencedBlocks(text)
@@ -113,7 +113,7 @@ function checkDocHygiene(storage, problems) {
         if (LOCAL_ABS_PATH.test(lines[i])) {
           problems.push(`${file}:${i + 1}: cites a local machine absolute path — durable documents must remain machine-independent`)
         }
-        if (file !== 'GLOSSARY.md' && file !== 'CHANGELOG.md') {
+        if (file !== 'CHANGELOG.md') {
           for (const term of BANNED_GLOSSARY_TERMS) {
             if (lines[i].includes(term)) {
               problems.push(`${file}:${i + 1}: uses banned glossary synonym "${term}"`)
@@ -128,7 +128,7 @@ function checkDocHygiene(storage, problems) {
       const [rawPath, rawFrag = ''] = raw.split('#')
       const decodedPath = decodeURIComponent(rawPath)
       const targetPath = decodedPath === '' ? full : path.resolve(path.dirname(full), decodedPath)
-      if (!isInside(storage, targetPath)) {
+      if (!isInside(repoRoot, targetPath)) {
         problems.push(`${file}:${line}: relative link "${raw}" leaves repository root`)
         continue
       }
@@ -147,12 +147,23 @@ function checkDocHygiene(storage, problems) {
   }
 }
 
-export function checkDebugHygiene(root = resolveStorageRoot()) {
-  const storage = path.resolve(root)
+export function checkDebugHygiene(root) {
+  let storage
+  let repoRoot
+  if (root === undefined) {
+    storage = path.resolve(resolveStorageRoot())
+    repoRoot = path.resolve(REPO_ROOT)
+  } else if (typeof root === 'string') {
+    storage = path.resolve(root)
+    repoRoot = storage
+  } else {
+    storage = path.resolve(root.storageRoot ?? resolveStorageRoot())
+    repoRoot = path.resolve(root.repoRoot ?? REPO_ROOT)
+  }
   const problems = []
   const warnings = []
 
-  const workResult = createWorkStore(storage).checkWorkOrders()
+  const workResult = createWorkStore(storage).checkWorkOrders(repoRoot)
   const tmpResult = createTemporaryFiles(storage).check()
   problems.push(...workResult.problems, ...tmpResult.problems)
   warnings.push(...workResult.warnings, ...tmpResult.warnings)
@@ -169,12 +180,17 @@ export function checkDebugHygiene(root = resolveStorageRoot()) {
     }
   }
 
-  checkDocHygiene(storage, problems)
+  checkDocHygiene(repoRoot, problems)
 
   return { problems, warnings, orderCount: workResult.count }
 }
 
 if (path.resolve(process.argv[1] ?? '') === path.resolve(import.meta.dirname, 'check.mjs')) {
+  const args = process.argv.slice(2)
+  if (args.includes('--help') || args.includes('-h')) {
+    console.log('Usage: node scripts/debug/check.mjs\nChecks .debug/ workspace hygiene (work, tmp, homes) and durable documentation in the active checkout.')
+    process.exit(0)
+  }
   const { problems, warnings, orderCount } = checkDebugHygiene()
   for (const warning of warnings) console.warn(`debug-check: ${warning}`)
   for (const problem of problems) console.error(`debug-check: ${problem}`)

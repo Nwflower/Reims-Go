@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { cachePath, REPO_ROOT, resolveStorageRoot } from './debug/paths.mjs'
 import { createTemporaryFiles } from './debug/temporary-files.mjs'
 
@@ -40,7 +41,7 @@ function dateIsValid(date) {
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date
 }
 
-function checkEntry(text, label) {
+export function checkEntry(text, label) {
   if (typeof text !== 'string' || !text || text !== text.trim() || /[\r\n]/.test(text)) {
     throw new Error(`${label} must be one nonempty line without leading or trailing whitespace`)
   }
@@ -49,12 +50,23 @@ function checkEntry(text, label) {
   if (/[:：]/.test(prose) || /^(?:[-*+]\s|\d+\.\s|#|<)/.test(text)) {
     throw new Error(`${label} must be a plain entry without a list marker, heading, or prose colon`)
   }
+  if (/(?<![\w-])(?:ADR\s*)?D\d{1,3}(?![\w-])/i.test(prose)) {
+    throw new Error(`${label} must not expose internal ADR decision numbers (D1) in user-facing release notes`)
+  }
 }
 
-function readChanges() {
+export function checkChangelog(repoRoot = REPO_ROOT) {
+  const changelogPath = path.join(repoRoot, 'CHANGELOG.md')
+  const changesDir = path.join(repoRoot, '.github', 'changes')
+  const versions = readVersions(fs.readFileSync(changelogPath, 'utf8').replaceAll('\r\n', '\n'))
+  const fragments = readChanges(changesDir)
+  return { versionsCount: versions.size, pendingCount: fragments.length }
+}
+
+function readChanges(changesDir = changes) {
   let files
   try {
-    files = fs.readdirSync(changes, { withFileTypes: true })
+    files = fs.readdirSync(changesDir, { withFileTypes: true })
   } catch (error) {
     if (error.code === 'ENOENT') return []
     throw error
@@ -64,7 +76,7 @@ function readChanges() {
     if (!file.isFile() || !/^[a-z0-9]+(?:-[a-z0-9]+)*\.json$/.test(file.name)) {
       throw new Error(`${label} must be a regular <slug>.json file`)
     }
-    const raw = fs.readFileSync(path.join(changes, file.name), 'utf8')
+    const raw = fs.readFileSync(path.join(changesDir, file.name), 'utf8')
     let entry
     try {
       entry = JSON.parse(raw)
@@ -220,9 +232,11 @@ function main(args) {
   }
 }
 
-try {
-  main(process.argv.slice(2))
-} catch (error) {
-  console.error(`changelog: ${error.message}`)
-  process.exitCode = 1
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    main(process.argv.slice(2))
+  } catch (error) {
+    console.error(`changelog: ${error.message}`)
+    process.exitCode = 1
+  }
 }

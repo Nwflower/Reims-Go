@@ -108,34 +108,41 @@ function resolveCommandKey() {
             const value = $.CFPreferencesCopyValue($(key), $.kCFPreferencesAnyApplication,
                 $.kCFPreferencesCurrentUser, $.kCFPreferencesCurrentHost)
             const entries = value ? ObjC.deepUnwrap(ObjC.castRefToObject(value)) : null
-            if (Array.isArray(entries)) return entries
-        } catch (_) {}
-        return []
+            return Array.isArray(entries) ? entries : []
+        } catch (_) {
+            return []
+        }
     }
     let entries = preference('com.apple.keyboard.modifiermapping.1575-1-0')
     if (!entries.length) entries = preference('com.apple.keyboard.modifiermapping.0-0-0')
     for (const entry of entries) {
         if (entry) apply(entry.HIDKeyboardModifierMappingSrc, entry.HIDKeyboardModifierMappingDst)
     }
-    try {
-        const task = $.NSTask.alloc.init
-        const pipe = $.NSPipe.pipe
-        task.launchPath = '/usr/bin/hidutil'
-        task.arguments = $(['property', '--get', 'UserKeyMapping'])
-        task.standardOutput = pipe
-        task.standardError = $.NSFileHandle.fileHandleWithNullDevice
-        task.launch
-        const data = pipe.fileHandleForReading.readDataToEndOfFile
-        task.waitUntilExit
-        if (task.terminationStatus === 0) {
+    function readHidutilMappings() {
+        try {
+            const task = $.NSTask.alloc.init
+            const pipe = $.NSPipe.pipe
+            task.launchPath = '/usr/bin/hidutil'
+            task.arguments = $(['property', '--get', 'UserKeyMapping'])
+            task.standardOutput = pipe
+            task.standardError = $.NSFileHandle.fileHandleWithNullDevice
+            task.launch
+            const data = pipe.fileHandleForReading.readDataToEndOfFile
+            task.waitUntilExit
+            if (task.terminationStatus !== 0) return []
             const output = $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding).js
+            const pairs = []
             for (const block of output.match(/\{[^{}]*\}/g) || []) {
                 const src = /"?HIDKeyboardModifierMappingSrc"?\s*[:=]\s*(0x[\da-f]+|\d+)\b/i.exec(block)
                 const dst = /"?HIDKeyboardModifierMappingDst"?\s*[:=]\s*(0x[\da-f]+|\d+)\b/i.exec(block)
-                if (src && dst) apply(src[1], dst[1])
+                if (src && dst) pairs.push([src[1], dst[1]])
             }
+            return pairs
+        } catch (_) {
+            return []
         }
-    } catch (_) {}
+    }
+    for (const [src, dst] of readHidutilMappings()) apply(src, dst)
     for (const command of [0x7000000E3, 0x7000000E7]) {
         for (const [usage, qcode] of modifiers) {
             if (map.get(usage) === command) return qcode

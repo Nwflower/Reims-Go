@@ -11,7 +11,8 @@ import (
 )
 
 // Conn is a request/response QMP session. QEMU's QMP chardev serves one
-// client at a time, so callers keep a Conn only as long as one job takes.
+// client at a time, so callers serialize commands on a Conn and close it as
+// soon as another client may need the socket.
 type Conn struct {
 	nc       net.Conn
 	scanner  *bufio.Scanner
@@ -88,6 +89,23 @@ func isUnsentCommandErr(err error) bool {
 	return errors.As(err, &unsent)
 }
 
+// transportError marks a QMP command failure caused by the underlying socket
+// transport (write error, read error, or unexpected close) rather than a QMP
+// protocol command error or caller validation error.
+type transportError struct{ err error }
+
+func (e *transportError) Error() string { return e.err.Error() }
+
+func (e *transportError) Unwrap() error { return e.err }
+
+// IsTransportError reports whether err indicates a QMP socket transport
+// failure or close, as opposed to a QMP protocol command error or caller
+// validation error.
+func IsTransportError(err error) bool {
+	var target *transportError
+	return errors.As(err, &target)
+}
+
 // Query runs one command with the default 5-second timeout and waits for its
 // JSON return value, skipping async events.
 func (c *Conn) Query(command string, args any) (json.RawMessage, error) {
@@ -125,23 +143,28 @@ func (c *Conn) QueryContext(ctx context.Context, command string, args any, timeo
 		_ = c.nc.SetDeadline(time.Now())
 		close(cancelDone)
 	})
+	clearDeadline := false
 	defer func() {
 		if !stopCancel() {
 			<-cancelDone
 		}
+		if clearDeadline {
+			_ = c.nc.SetDeadline(time.Time{})
+		}
 	}()
 	if err := ctx.Err(); err != nil {
+		clearDeadline = true
 		return nil, &unsentCommandError{fmt.Errorf("QMP %s: %w", command, err)}
 	}
-	transportError := func(err error) error {
+	transportFail := func(err error) error {
 		_ = c.Close()
 		if errors.Is(ctx.Err(), context.Canceled) {
 			err = ctx.Err()
 		}
-		return fmt.Errorf("QMP %s: %w", command, err)
+		return &transportError{err: fmt.Errorf("QMP %s: %w", command, err)}
 	}
 	if n, err := c.nc.Write(append(b, '\n')); err != nil {
-		err = transportError(err)
+		err = transportFail(err)
 		if n == 0 {
 			return nil, &unsentCommandError{err}
 		}
@@ -153,16 +176,18 @@ func (c *Conn) QueryContext(ctx context.Context, command string, args any, timeo
 			continue
 		}
 		if r.Error != nil {
+			clearDeadline = true
 			return nil, fmt.Errorf("QMP %s: %w", command, r.Error)
 		}
 		if r.Return != nil {
+			clearDeadline = true
 			return append(json.RawMessage(nil), r.Return...), nil
 		}
 	}
 	if err := c.scanner.Err(); err != nil {
-		return nil, transportError(err)
+		return nil, transportFail(err)
 	}
-	return nil, transportError(errors.New("connection closed"))
+	return nil, transportFail(errors.New("connection closed"))
 }
 
 // Execute runs one command with the default timeout and waits for its reply,

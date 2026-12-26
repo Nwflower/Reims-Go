@@ -3,6 +3,7 @@ package console
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,8 +45,40 @@ func (f *fakeQMPSession) Close() error {
 	return nil
 }
 
-func TestManagerReleasesConnectionAfterOperation(t *testing.T) {
+func TestMouseScrollUsesOneSessionAndStopsOnCancel(t *testing.T) {
 	m := NewManager()
+	defer m.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	session := &fakeQMPSession{onExec: func(string) { cancel() }}
+	dials := 0
+	m.dial = func(context.Context, string) (qmpSession, error) {
+		dials++
+		return session, nil
+	}
+	dir := t.TempDir()
+	if err := m.MouseScroll(ctx, dir, 120, false); !errors.Is(err, context.Canceled) {
+		t.Fatalf("scroll after cancellation: %v", err)
+	}
+	if dials != 1 || len(session.commands) != 1 || !session.closed.Load() {
+		t.Fatalf("dials=%d commands=%v closed=%v", dials, session.commands, session.closed.Load())
+	}
+	session = &fakeQMPSession{}
+	if err := m.MouseScroll(t.Context(), dir, -3, true); err != nil {
+		t.Fatal(err)
+	}
+	if dials != 2 || len(session.commands) != 3 || session.closed.Load() {
+		t.Fatalf("dials=%d commands=%v closed=%v", dials, session.commands, session.closed.Load())
+	}
+	m.Close()
+	if !session.closed.Load() {
+		t.Fatal("Close did not release the cached session")
+	}
+}
+
+func TestManagerReusesConnectionAndReleasesOnShutdown(t *testing.T) {
+	m := NewManager()
+	defer m.Close()
 	var sessions []*fakeQMPSession
 	m.dial = func(context.Context, string) (qmpSession, error) {
 		s := &fakeQMPSession{}
@@ -57,21 +90,27 @@ func TestManagerReleasesConnectionAfterOperation(t *testing.T) {
 	if _, err := m.Screendump(context.Background(), dir, "frame.ppm"); err != nil {
 		t.Fatalf("Screendump: %v", err)
 	}
-	if len(sessions) != 1 || !sessions[0].closed.Load() {
-		t.Fatalf("expected QMP connection to close immediately after Screendump, sessions=%d closed=%v",
+	if len(sessions) != 1 || sessions[0].closed.Load() {
+		t.Fatalf("expected QMP connection to stay cached after Screendump, sessions=%d closed=%v",
 			len(sessions), len(sessions) > 0 && sessions[0].closed.Load())
 	}
 
 	if err := m.SendAbsoluteClickAndPaste(context.Background(), dir, 0.5, 0.5, false, "meta_l", 5*time.Millisecond); err != nil {
 		t.Fatalf("SendAbsoluteClickAndPaste: %v", err)
 	}
-	if len(sessions) != 2 || !sessions[1].closed.Load() {
-		t.Fatalf("expected second QMP connection to close immediately after SendAbsoluteClickAndPaste")
+	if len(sessions) != 1 || sessions[0].closed.Load() {
+		t.Fatalf("expected SendAbsoluteClickAndPaste to reuse the cached QMP connection, sessions=%d closed=%v",
+			len(sessions), len(sessions) > 0 && sessions[0].closed.Load())
+	}
+	m.Close()
+	if !sessions[0].closed.Load() {
+		t.Fatal("Close did not release the cached QMP connection")
 	}
 }
 
 func TestManagerSerializesSameVMOperations(t *testing.T) {
 	m := NewManager()
+	defer m.Close()
 	var active atomic.Int32
 	var maxActive atomic.Int32
 	m.dial = func(context.Context, string) (qmpSession, error) {
@@ -109,6 +148,7 @@ func TestManagerSerializesSameVMOperations(t *testing.T) {
 
 func TestManagerQMPOperationHoldsLifecycleFileLock(t *testing.T) {
 	m := NewManager()
+	defer m.Close()
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	m.dial = func(context.Context, string) (qmpSession, error) {

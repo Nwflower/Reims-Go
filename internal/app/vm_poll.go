@@ -106,7 +106,7 @@ func (p *vmPoller) tick(ctx context.Context) {
 	change := a.recordVMList(vms)
 	for _, vm := range vms {
 		if vm.RunningPID() > 0 {
-			a.ensureInstallSupervisor(driver.VMInfo{DriverID: vm.DriverID, Name: vm.Name, Directory: vm.Dir, State: vm.State, PID: vm.PID})
+			a.ensureInstallSupervisor(driver.VMInfo{DriverID: vm.DriverID, Name: vm.Name, Directory: vm.Dir, State: vm.State, Headless: vm.Headless, PID: vm.PID})
 		}
 	}
 	a.mu.Lock()
@@ -135,6 +135,9 @@ func (p *vmPoller) tick(ctx context.Context) {
 	if svc := a.getInputService(); svc != nil {
 		var targets []host.IMETarget
 		for _, vm := range vms {
+			if vm.Headless {
+				continue
+			}
 			if pid := vm.RunningPID(); pid > 0 {
 				targets = append(targets, host.IMETarget{VMName: vm.Name, VMDir: vm.Dir, PID: uint32(pid)})
 			}
@@ -196,7 +199,7 @@ func (a *App) recordVMList(vms []driver.VMListItem) vmListChange {
 				delete(a.vm.pendingChanges, key)
 			}
 		}
-		fmt.Fprintf(&sig, "%s:%s:%s:%s:%s:%s;", key, vm.State, a.vm.transitions[key], vm.Phase, readyToken(vm.Ready), endpointSignature(vm.Endpoints))
+		fmt.Fprintf(&sig, "%s:%s:%t:%s:%s:%s:%s;", key, vm.State, vm.Headless, a.vm.transitions[key], vm.Phase, readyToken(vm.Ready), endpointSignature(vm.Endpoints))
 	}
 	change.signature = sig.String()
 
@@ -217,7 +220,6 @@ func (a *App) recordVMList(vms []driver.VMListItem) vmListChange {
 	for key := range a.vm.rebootWatchers {
 		gone(key)
 	}
-	maps.DeleteFunc(a.vm.diskPaths, func(key string, _ cachedDiskPath) bool { return gone(key) })
 	maps.DeleteFunc(a.vm.procSamples, func(key string, _ host.ProcessSample) bool { return gone(key) })
 	for _, prev := range a.vm.lastVMs {
 		key := vmKeyForDriver(prev.DriverID, prev.Name)
@@ -292,6 +294,9 @@ func (a *App) forgetVM(key string) {
 func imeTargets(vms []driver.VMListItem) []host.IMETarget {
 	var targets []host.IMETarget
 	for _, vm := range vms {
+		if vm.Headless {
+			continue
+		}
 		if pid := vm.RunningPID(); pid > 0 && driver.SupportsCapability(vm.Capabilities, driver.CapGuestTools) {
 			targets = append(targets, host.IMETarget{VMName: vm.Name, VMDir: vm.Dir, PID: uint32(pid)})
 		}
@@ -356,7 +361,7 @@ func listVMsWithService(ctx context.Context, svc *vmlifecycle.Service) ([]driver
 	out := make([]driver.VMListItem, 0, len(vms))
 	for _, vm := range vms {
 		out = append(out, driver.VMListItem{
-			Name: vm.Name, DriverID: vm.DriverID, Dir: vm.Directory, PID: vm.PID, State: vm.State,
+			Name: vm.Name, DriverID: vm.DriverID, Dir: vm.Directory, PID: vm.PID, State: vm.State, Headless: vm.Headless,
 			Capabilities: vm.Capabilities, GuestOS: vm.GuestOS, Phase: vm.Phase, Ready: vm.Ready, Endpoints: vm.Endpoints,
 		})
 	}

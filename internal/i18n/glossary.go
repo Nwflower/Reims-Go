@@ -95,6 +95,7 @@ func GuestLocaleFromPrevLang(prevLang string) Locale {
 }
 
 func lookupGlossaryTerm(loc Locale, key string) string {
+	ensureCatalog()
 	canon := ResolveLocale(string(loc))
 	for _, step := range FallbackChain(canon) {
 		if step == EnXA {

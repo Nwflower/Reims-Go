@@ -1,7 +1,77 @@
 {
   "schema": 1,
-  "updated_at": "2026-12-02T15:18:51.926Z",
+  "updated_at": "2026-12-11T08:14:24.093Z",
   "plugins": [
+    {
+      "id": "local.capture-shortcut",
+      "version": "0.2.2",
+      "name": {
+        "zh-CN": "释放虚拟机输入快捷键",
+        "en-US": "Release VM input shortcut"
+      },
+      "description": {
+        "zh-CN": "使用支持自定义快捷键的 Reims vGPU 运行时释放键盘和鼠标。",
+        "en-US": "Release the keyboard and mouse with a shortcut supported by the Reims vGPU runtime."
+      },
+      "publisher": "cosimawei",
+      "license": "Apache-2.0",
+      "channel": "alpha",
+      "trust": "community",
+      "kind": "tool",
+      "tier": "L1",
+      "homepage": "https://github.com/cosimawei/reims-capture-shortcut",
+      "readme_url": "https://github.com/cosimawei/reims-capture-shortcut#readme",
+      "engines": {
+        "reims-go": ">=0.2.12",
+        "pluginApi": ">=1.2.0 <2.0.0"
+      },
+      "platforms": [
+        "windows-x64"
+      ],
+      "permissions": [
+        "vm:intent"
+      ],
+      "download_url": "https://github.com/cosimawei/reims-capture-shortcut/releases/download/v0.2.2/local.capture-shortcut-0.2.2.zip",
+      "sha256": "796949f8caf76ebafa4116c4ca03643b3b87a893d833171e138aa23a55255aff",
+      "size_bytes": 6379,
+      "changelog": {
+        "zh-CN": "Built for Reims-Go v0.2.12 with the changes in Nwflower/Reims-Go#123. Requires Plugin API 1.2 and a runtime advertising window-release-shortcut.",
+        "en-US": "Built for Reims-Go v0.2.12 with the changes in Nwflower/Reims-Go#123. Requires Plugin API 1.2 and a runtime advertising window-release-shortcut."
+      },
+      "releases": [
+        {
+          "version": "0.2.2",
+          "channel": "alpha",
+          "download_url": "https://github.com/cosimawei/reims-capture-shortcut/releases/download/v0.2.2/local.capture-shortcut-0.2.2.zip",
+          "sha256": "796949f8caf76ebafa4116c4ca03643b3b87a893d833171e138aa23a55255aff",
+          "size_bytes": 6379,
+          "published_at": "2026-12-03T01:30:15Z",
+          "changelog": {
+            "zh-CN": "Built for Reims-Go v0.2.12 with the changes in Nwflower/Reims-Go#123. Requires Plugin API 1.2 and a runtime advertising window-release-shortcut.",
+            "en-US": "Built for Reims-Go v0.2.12 with the changes in Nwflower/Reims-Go#123. Requires Plugin API 1.2 and a runtime advertising window-release-shortcut."
+          }
+        },
+        {
+          "version": "0.2.1",
+          "channel": "alpha",
+          "download_url": "https://github.com/cosimawei/reims-capture-shortcut/releases/download/v0.2.1/local.capture-shortcut-0.2.1.zip",
+          "sha256": "8eaca9e695b979e01bd0d0748cf3e2f117e13fb1c44854ee88fbfa8b8179a013",
+          "size_bytes": 6374,
+          "published_at": "2026-12-03T00:54:47Z",
+          "changelog": {
+            "zh-CN": "Includes a configurable release shortcut and mouse-leave release. Requires Reims-Go Plugin API 1.2 and a vGPU runtime advertising window-release-shortcut.",
+            "en-US": "Includes a configurable release shortcut and mouse-leave release. Requires Reims-Go Plugin API 1.2 and a vGPU runtime advertising window-release-shortcut."
+          }
+        }
+      ],
+      "tags": [
+        "keyboard",
+        "mouse",
+        "input"
+      ],
+      "downloads": 51,
+      "updated_at": "2026-12-03T01:30:15Z"
+    },
     {
       "id": "reims.agent",
       "version": "0.1.0",
@@ -37,32 +107,41 @@
       "sha256": "0c662804508b1b6b06e10f80f395b28814cc4e280907f833c5e629d3293dac79",
       "size_bytes": 4510547,
       "changelog": {
-        "zh-CN": "首个正式版本：提供受宿主按虚拟机授权的 MCP 服务，支持截图、批量桌面操作、光标去噪屏幕等待、DPAPI 自动解锁、SSH/SFTP 及隔离 CoW 测试运行。",
-        "en-US": "Initial stable release: official host-authorized MCP service for per-VM screenshots, batched desktop controls, cursor-tolerant screen waits, DPAPI unlock, SSH/SFTP, and isolated CoW test runs."
+        "zh-CN": "* ci: normalize Go source line endings for Windows by @bvzrays in https://github.com/reims-go/reims-agent/pull/1 * feat(mcp): harden cancellation and guest operations by @bvzrays in https://github.com/reims-go/reims-agent/pull/2 * feat(m...",
+        "en-US": "* ci: normalize Go source line endings for Windows by @bvzrays in https://github.com/reims-go/reims-agent/pull/1 * feat(mcp): harden cancellation and guest operations by @bvzrays in https://github.com/reims-go/reims-agent/pull/2 * feat(m..."
       },
+      "releases": [
+        {
+          "version": "0.1.0",
+          "channel": "stable",
+          "download_url": "https://github.com/reims-go/reims-agent/releases/download/v0.1.0/reims.agent-0.1.0.zip",
+          "sha256": "0c662804508b1b6b06e10f80f395b28814cc4e280907f833c5e629d3293dac79",
+          "size_bytes": 4510547,
+          "published_at": "2026-12-02T15:08:25Z",
+          "changelog": {
+            "zh-CN": "* ci: normalize Go source line endings for Windows by @bvzrays in https://github.com/reims-go/reims-agent/pull/1 * feat(mcp): harden cancellation and guest operations by @bvzrays in https://github.com/reims-go/reims-agent/pull/2 * feat(m...",
+            "en-US": "* ci: normalize Go source line endings for Windows by @bvzrays in https://github.com/reims-go/reims-agent/pull/1 * feat(mcp): harden cancellation and guest operations by @bvzrays in https://github.com/reims-go/reims-agent/pull/2 * feat(m..."
+          }
+        }
+      ],
       "tags": [
         "mcp",
         "agent",
         "computer-use",
         "ssh",
-        "automation",
-        "MCP"
+        "automation"
       ],
-      "updated_at": "2026-12-02T15:18:49.412Z"
+      "downloads": 224,
+      "updated_at": "2026-12-02T15:08:25Z"
     },
     {
       "id": "official.lang.zh-tw",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "name": {
-        "zh-CN": "繁体中文语言包",
-        "en-US": "Traditional Chinese Language Pack",
-        "zh-TW": "繁體中文語言套件",
-        "zh-HK": "繁體中文語言套件"
+        "zh-TW": "繁體中文語言包"
       },
       "description": {
-        "zh-CN": "为 Reims-Go 提供完整的繁体中文界面、安装引导、系统托盘与命令行本地化",
-        "en-US": "Complete Traditional Chinese UI, install guide, system tray, and CLI localization for Reims-Go",
-        "zh-TW": "為 Reims-Go 提供完整的繁體中文介面、安裝引導、系統匣與命令列本地化"
+        "zh-TW": "為 Reims-Go 提供繁體中文介面。"
       },
       "publisher": "Reims-Go",
       "license": "Apache-2.0",
@@ -70,19 +149,49 @@
       "trust": "official",
       "kind": "locale",
       "tier": "L1",
+      "icon": {
+        "tone": "sky",
+        "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"9\"/><ellipse cx=\"12\" cy=\"12\" rx=\"4\" ry=\"9\"/><line x1=\"3\" y1=\"12\" x2=\"21\" y2=\"12\"/></svg>"
+      },
       "homepage": "https://github.com/reims-go/lang-zh-tw",
       "readme_url": "https://github.com/reims-go/lang-zh-tw#readme",
       "engines": {
         "reims-go": ">=0.2.9",
         "pluginApi": "^1.0.0"
       },
-      "download_url": "https://github.com/reims-go/lang-zh-tw/releases/download/v1.0.0/official.lang.zh-tw-1.0.0.zip",
-      "sha256": "2ff6ad79357035d68bbebe0e3700e8ef2b30d4d9ef44181532959a4525cbfbc6",
-      "size_bytes": 37805,
+      "download_url": "https://github.com/reims-go/lang-zh-tw/releases/download/v1.0.1/official.lang.zh-tw-1.0.1.zip",
+      "sha256": "96b4261b3d15ecb3723391b8ca46c4b8e1cf975d8a60f269a595d47a4e824d89",
+      "size_bytes": 37995,
       "changelog": {
-        "zh-CN": "首个正式版本：完整覆盖全部 7 个语系域（1183/1183 条，100% 覆盖率），含 macOS 繁体中文术语表与内置扩展名称本地化。",
-        "en-US": "Initial stable release: 100% coverage across all 7 domains (1183/1183 keys), including Traditional Chinese macOS glossary and built-in plugin manifest overrides."
+        "zh-CN": "為 Reims-Go 提供繁體中文介面。新增自訂 SVG 圖示並精簡標題與描述。",
+        "en-US": "為 Reims-Go 提供繁體中文介面。新增自訂 SVG 圖示並精簡標題與描述。"
       },
+      "releases": [
+        {
+          "version": "1.0.1",
+          "channel": "stable",
+          "download_url": "https://github.com/reims-go/lang-zh-tw/releases/download/v1.0.1/official.lang.zh-tw-1.0.1.zip",
+          "sha256": "96b4261b3d15ecb3723391b8ca46c4b8e1cf975d8a60f269a595d47a4e824d89",
+          "size_bytes": 37995,
+          "published_at": "2026-12-04T14:11:37Z",
+          "changelog": {
+            "zh-CN": "為 Reims-Go 提供繁體中文介面。新增自訂 SVG 圖示並精簡標題與描述。",
+            "en-US": "為 Reims-Go 提供繁體中文介面。新增自訂 SVG 圖示並精簡標題與描述。"
+          }
+        },
+        {
+          "version": "1.0.0",
+          "channel": "stable",
+          "download_url": "https://github.com/reims-go/lang-zh-tw/releases/download/v1.0.0/official.lang.zh-tw-1.0.0.zip",
+          "sha256": "2ff6ad79357035d68bbebe0e3700e8ef2b30d4d9ef44181532959a4525cbfbc6",
+          "size_bytes": 37805,
+          "published_at": "2026-11-30T08:57:10Z",
+          "changelog": {
+            "zh-CN": "Initial official Traditional Chinese language pack for Reims-Go (1183/1183 keys, 100% coverage across all 7 domains). SHA-256: `2ff6ad79357035d68bbebe0e3700e8ef2b30d4d9ef44181532959a4525cbfbc6`",
+            "en-US": "Initial official Traditional Chinese language pack for Reims-Go (1183/1183 keys, 100% coverage across all 7 domains). SHA-256: `2ff6ad79357035d68bbebe0e3700e8ef2b30d4d9ef44181532959a4525cbfbc6`"
+          }
+        }
+      ],
       "tags": [
         "locale",
         "i18n",
@@ -90,7 +199,8 @@
         "traditional-chinese",
         "繁體中文"
       ],
-      "updated_at": "2026-12-02T15:18:50.278Z"
+      "downloads": 470,
+      "updated_at": "2026-12-04T14:11:37Z"
     },
     {
       "id": "community.lang.ko-kr",
@@ -121,10 +231,23 @@
       "sha256": "9e4dca0c87afd550e4988c33043d1437c4031ed0da279ac26d98425a76bb2157",
       "size_bytes": 38451,
       "changelog": {
-        "zh-CN": "首个正式版本：完整覆盖全部 7 个语系域（1183/1183 条，100% 覆盖率），含 macOS 韩语官方术语表与内置扩展名称本地化。",
-        "en-US": "Initial stable release: 100% coverage across all 7 domains (1183/1183 keys), including Korean macOS glossary and built-in plugin manifest overrides.",
-        "ko-KR": "첫 정식 버전: 7개 언어 영역 전체 100% 번역(1183/1183개 키), macOS 한국어 공식 용어집과 내장 플러그인 이름 현지화 포함."
+        "zh-CN": "Initial Korean (ko-KR) community language pack for Reims-Go (1183/1183 keys, 100% coverage across all 7 domains). - Desktop UI (`core`, `vm`, `wizard`, `settings`, `plugins`), system tray, Win32 install guide overlay and CLI (`native`) -...",
+        "en-US": "Initial Korean (ko-KR) community language pack for Reims-Go (1183/1183 keys, 100% coverage across all 7 domains). - Desktop UI (`core`, `vm`, `wizard`, `settings`, `plugins`), system tray, Win32 install guide overlay and CLI (`native`) -..."
       },
+      "releases": [
+        {
+          "version": "1.0.0",
+          "channel": "stable",
+          "download_url": "https://github.com/jinhyeok694/reims-go-lang-ko-kr/releases/download/v1.0.0/community.lang.ko-kr-1.0.0.zip",
+          "sha256": "9e4dca0c87afd550e4988c33043d1437c4031ed0da279ac26d98425a76bb2157",
+          "size_bytes": 38451,
+          "published_at": "2026-11-30T09:22:24Z",
+          "changelog": {
+            "zh-CN": "Initial Korean (ko-KR) community language pack for Reims-Go (1183/1183 keys, 100% coverage across all 7 domains). - Desktop UI (`core`, `vm`, `wizard`, `settings`, `plugins`), system tray, Win32 install guide overlay and CLI (`native`) -...",
+            "en-US": "Initial Korean (ko-KR) community language pack for Reims-Go (1183/1183 keys, 100% coverage across all 7 domains). - Desktop UI (`core`, `vm`, `wizard`, `settings`, `plugins`), system tray, Win32 install guide overlay and CLI (`native`) -..."
+          }
+        }
+      ],
       "tags": [
         "locale",
         "i18n",
@@ -132,7 +255,8 @@
         "korean",
         "한국어"
       ],
-      "updated_at": "2026-12-02T15:18:50.654Z"
+      "downloads": 816,
+      "updated_at": "2026-11-30T09:22:24Z"
     },
     {
       "id": "abadx.lang.es-es",
@@ -162,10 +286,23 @@
       "sha256": "0cc657e11f93999de0c50fa96530582631dbbcc88481e5897d27eeb7d745da45",
       "size_bytes": 34952,
       "changelog": {
-        "zh-CN": "首个正式版本：完整覆盖全部 7 个语系域（1264/1264 条，100% 覆盖率），含 macOS 西班牙语术语表与内置扩展名称本地化。",
-        "en-US": "Initial stable release: 100% coverage across all 7 domains (1264/1264 keys), including Spanish macOS glossary and built-in plugin manifest overrides.",
-        "es-ES": "Primera versión estable: cobertura completa de los 7 dominios (1.264 de 1.264 claves), con glosario de macOS en español y traducciones de los plugins integrados."
+        "zh-CN": "Primera versión estable: cobertura completa de los 7 dominios (1.264 de 1.264 claves), con glosario de macOS en español y traducciones de los plugins integrados.",
+        "en-US": "Primera versión estable: cobertura completa de los 7 dominios (1.264 de 1.264 claves), con glosario de macOS en español y traducciones de los plugins integrados."
       },
+      "releases": [
+        {
+          "version": "1.0.1",
+          "channel": "stable",
+          "download_url": "https://github.com/AbadXDev/reims-go-lang-es-es/releases/download/v1.0.1/abadx.lang.es-es-1.0.1.zip",
+          "sha256": "0cc657e11f93999de0c50fa96530582631dbbcc88481e5897d27eeb7d745da45",
+          "size_bytes": 34952,
+          "published_at": "2026-12-01T13:37:21Z",
+          "changelog": {
+            "zh-CN": "Primera versión estable: cobertura completa de los 7 dominios (1.264 de 1.264 claves), con glosario de macOS en español y traducciones de los plugins integrados.",
+            "en-US": "Primera versión estable: cobertura completa de los 7 dominios (1.264 de 1.264 claves), con glosario de macOS en español y traducciones de los plugins integrados."
+          }
+        }
+      ],
       "tags": [
         "locale",
         "i18n",
@@ -173,37 +310,90 @@
         "spanish",
         "español"
       ],
-      "updated_at": "2026-12-02T15:18:50.860Z"
+      "downloads": 141,
+      "updated_at": "2026-12-01T13:37:21Z"
     },
     {
       "id": "community.lang.ar-sa",
-      "version": "1.0.0",
+      "version": "1.1.4",
       "name": {
         "zh-CN": "阿拉伯语语言包",
-        "en-US": "Arabic Language Pack"
+        "en-US": "Arabic Language Pack",
+        "ar-SA": "حزمة اللغة العربية"
       },
       "description": {
         "zh-CN": "为 Reims-Go 提供完整的阿拉伯语界面、系统托盘与命令行本地化",
-        "en-US": "Provides full Arabic UI, system tray, Windows install guide, and CLI localization for Reims-Go"
+        "en-US": "Provides full Arabic UI, system tray, Windows install guide, and CLI localization for Reims-Go",
+        "ar-SA": "يوفر واجهة عربية كاملة لـ Reims-Go، بما يشمل شريط النظام ودليل التثبيت وأوامر الطرفية."
       },
-      "publisher": "Nawaf",
+      "publisher": "Eng-Novel",
       "license": "Apache-2.0",
       "channel": "stable",
       "trust": "community",
       "kind": "locale",
       "tier": "L1",
-      "homepage": "https://github.com/ENG-Novel/reims-go-lang-ar-sa-release",
-      "readme_url": "https://github.com/ENG-Novel/reims-go-lang-ar-sa-release#readme",
+      "homepage": "https://github.com/Eng-Novel/reims-go-lang-ar-sa-release",
+      "readme_url": "https://github.com/Eng-Novel/reims-go-lang-ar-sa-release#readme",
       "engines": {
         "pluginApi": "^1.0.0"
       },
-      "download_url": "https://github.com/ENG-Novel/reims-go-lang-ar-sa-release/releases/download/v1.0.0/community.lang.ar-sa-1.0.0.zip",
-      "sha256": "b952dbf59588e0560402b57cfde8e47ed9e69f7a2090d64e96c431fb75056b39",
-      "size_bytes": 37122,
+      "download_url": "https://github.com/Eng-Novel/reims-go-lang-ar-sa-release/releases/download/v1.1.4/community.lang.ar-sa-1.1.4.zip",
+      "sha256": "db58f2c3a820b9bc20665f02f3f4d72b067cfaddffb849b9d17c60e95899f883",
+      "size_bytes": 50207,
       "changelog": {
-        "en-US": "Initial stable release: full Arabic (ar-SA) localization covering all 1,183 keys.",
-        "zh-CN": "首个正式版本：完整阿拉伯语（ar-SA）语言包，覆盖全部 1,183 条词条。"
+        "zh-CN": "Arabic (ar-SA) localization update for Reims-Go v0.2.12. - Publisher: Eng-Novel. - Fixes Arabic line wrapping and mixed-script RTL ordering in the Windows Install Guide.",
+        "en-US": "Arabic (ar-SA) localization update for Reims-Go v0.2.12. - Publisher: Eng-Novel. - Fixes Arabic line wrapping and mixed-script RTL ordering in the Windows Install Guide."
       },
+      "releases": [
+        {
+          "version": "1.1.4",
+          "channel": "stable",
+          "download_url": "https://github.com/Eng-Novel/reims-go-lang-ar-sa-release/releases/download/v1.1.4/community.lang.ar-sa-1.1.4.zip",
+          "sha256": "db58f2c3a820b9bc20665f02f3f4d72b067cfaddffb849b9d17c60e95899f883",
+          "size_bytes": 50207,
+          "published_at": "2026-12-03T05:08:24Z",
+          "changelog": {
+            "zh-CN": "Arabic (ar-SA) localization update for Reims-Go v0.2.12. - Publisher: Eng-Novel. - Fixes Arabic line wrapping and mixed-script RTL ordering in the Windows Install Guide.",
+            "en-US": "Arabic (ar-SA) localization update for Reims-Go v0.2.12. - Publisher: Eng-Novel. - Fixes Arabic line wrapping and mixed-script RTL ordering in the Windows Install Guide."
+          }
+        },
+        {
+          "version": "1.1.3",
+          "channel": "stable",
+          "download_url": "https://github.com/Eng-Novel/reims-go-lang-ar-sa-release/releases/download/v1.1.3/community.lang.ar-sa-1.1.3.zip",
+          "sha256": "8222ea4a4f14b335ccc7c4b72056b89ca3364f5911e412aaa55ffd78c47bb0e7",
+          "size_bytes": 50411,
+          "published_at": "2026-12-03T04:52:35Z",
+          "changelog": {
+            "zh-CN": "Arabic (ar-SA) localization update for Reims-Go v0.2.12. - Publisher: Eng-Novel. - Includes terminology improvements, Windows guide and system tray fixes, and overrides for current marketplace plugins.",
+            "en-US": "Arabic (ar-SA) localization update for Reims-Go v0.2.12. - Publisher: Eng-Novel. - Includes terminology improvements, Windows guide and system tray fixes, and overrides for current marketplace plugins."
+          }
+        },
+        {
+          "version": "1.1.2",
+          "channel": "stable",
+          "download_url": "https://github.com/Eng-Novel/reims-go-lang-ar-sa-release/releases/download/v1.1.2/community.lang.ar-sa-1.1.2.zip",
+          "sha256": "3a068974f0d5d39524187ba8458a8b87a0ee4620e3486c5b4a06502035743ae9",
+          "size_bytes": 51084,
+          "published_at": "2026-12-03T03:50:47Z",
+          "changelog": {
+            "zh-CN": "Arabic (ar-SA) language pack v1.1.2 for Reims-Go v0.2.12. Publisher: Eng-Novel. Includes revised Arabic terminology and built-in plugin settings localization. Full bilingual README is attached.",
+            "en-US": "Arabic (ar-SA) language pack v1.1.2 for Reims-Go v0.2.12. Publisher: Eng-Novel. Includes revised Arabic terminology and built-in plugin settings localization. Full bilingual README is attached."
+          }
+        },
+        {
+          "version": "1.0.0",
+          "channel": "stable",
+          "download_url": "https://github.com/Eng-Novel/reims-go-lang-ar-sa-release/releases/download/v1.0.0/community.lang.ar-sa-1.0.0.zip",
+          "sha256": "b952dbf59588e0560402b57cfde8e47ed9e69f7a2090d64e96c431fb75056b39",
+          "size_bytes": 37122,
+          "published_at": "2026-12-02T01:56:43Z",
+          "changelog": {
+            "zh-CN": "Initial stable release: full Arabic (ar-SA) localization covering all 1,183 keys.",
+            "en-US": "Initial stable release: full Arabic (ar-SA) localization covering all 1,183 keys."
+          }
+        }
+      ],
       "tags": [
         "locale",
         "i18n",
@@ -211,7 +401,8 @@
         "arabic",
         "العربية"
       ],
-      "updated_at": "2026-12-02T15:18:51.657Z"
+      "downloads": 94,
+      "updated_at": "2026-12-03T05:08:24Z"
     },
     {
       "id": "yfl520.theme.wallpaper-studio",
@@ -243,9 +434,35 @@
       "sha256": "f2af730f8701964e3becbdf826cba112b9b38f76f146b02ca00cf0db82a0000d",
       "size_bytes": 29496,
       "changelog": {
-        "zh-CN": "首个上架版本：导入本机图片、GIF 与 MP4/WebM 视频壁纸，支持定时轮播、背景遮罩与卡片不透明度实时调节、虚拟机运行时自动暂停视频、清空壁纸库，内置昼夜双景与 6 套配色",
-        "en-US": "First marketplace release: import local images, GIFs, and MP4/WebM videos as wallpapers, with slideshow, live dimming and card opacity controls, automatic video pause while a VM is running, a clear library action, built-in day and night backdrops, and 6 accent schemes"
+        "zh-CN": "SHA-256: `f2af730f8701964e3becbdf826cba112b9b38f76f146b02ca00cf0db82a0000d`",
+        "en-US": "SHA-256: `f2af730f8701964e3becbdf826cba112b9b38f76f146b02ca00cf0db82a0000d`"
       },
+      "releases": [
+        {
+          "version": "1.1.0",
+          "channel": "stable",
+          "download_url": "https://github.com/yfl520/reims-theme-wallpaper-studio/releases/download/v1.1.0/yfl520.theme.wallpaper-studio-1.1.0.zip",
+          "sha256": "f2af730f8701964e3becbdf826cba112b9b38f76f146b02ca00cf0db82a0000d",
+          "size_bytes": 29496,
+          "published_at": "2026-12-02T12:55:04Z",
+          "changelog": {
+            "zh-CN": "SHA-256: `f2af730f8701964e3becbdf826cba112b9b38f76f146b02ca00cf0db82a0000d`",
+            "en-US": "SHA-256: `f2af730f8701964e3becbdf826cba112b9b38f76f146b02ca00cf0db82a0000d`"
+          }
+        },
+        {
+          "version": "1.0.1",
+          "channel": "stable",
+          "download_url": "https://github.com/yfl520/reims-theme-wallpaper-studio/releases/download/v1.0.1/yfl520.theme.wallpaper-studio-1.0.1.zip",
+          "sha256": "8df835e33d293559c1b9a3a5cf8690f835671b85b0071cd63e3ea879caf49358",
+          "size_bytes": 1286683,
+          "published_at": "2026-12-02T05:33:23Z",
+          "changelog": {
+            "zh-CN": "SHA-256: `8df835e33d293559c1b9a3a5cf8690f835671b85b0071cd63e3ea879caf49358`",
+            "en-US": "SHA-256: `8df835e33d293559c1b9a3a5cf8690f835671b85b0071cd63e3ea879caf49358`"
+          }
+        }
+      ],
       "tags": [
         "theme",
         "wallpaper",
@@ -254,7 +471,387 @@
         "动态壁纸",
         "交互主题"
       ],
-      "updated_at": "2026-12-02T15:18:51.925Z"
+      "downloads": 281,
+      "updated_at": "2026-12-02T12:55:04Z"
+    },
+    {
+      "id": "reimscommunity.usb-passthrough",
+      "version": "0.1.0-beta.6",
+      "name": {
+        "zh-CN": "USB 直通",
+        "en-US": "USB Passthrough"
+      },
+      "description": {
+        "zh-CN": "查看 Windows 共享的 USB 设备，将所选设备连接到正在运行的 Reims 虚拟机。",
+        "en-US": "List USB devices exported by Windows and connect the selected device to a running Reims VM."
+      },
+      "publisher": "mango6i",
+      "license": "Apache-2.0",
+      "channel": "alpha",
+      "trust": "community",
+      "kind": "tool",
+      "tier": "L3",
+      "homepage": "https://github.com/mango6i/reims-go-usb-passthrough",
+      "readme_url": "https://github.com/mango6i/reims-go-usb-passthrough#readme",
+      "engines": {
+        "reims-go": "=0.2.10-bridge-test.10 || >=0.2.10",
+        "pluginApi": "^1.0.0",
+        "uiApi": "^1.0.0 || ^2.0.0",
+        "bridgeApi": "^1.0.0"
+      },
+      "platforms": [
+        "windows-x64"
+      ],
+      "permissions": [
+        "vm:read",
+        "ui:slot",
+        "qmp:write",
+        "fs:plugin_data",
+        "process:spawn"
+      ],
+      "download_url": "https://github.com/mango6i/reims-go-usb-passthrough/releases/download/usb-plugin-v0.1.0-beta.6/reimscommunity.usb-passthrough-0.1.0-beta.6.zip",
+      "sha256": "23987e25408f6ffbf9ec645818836fcf770971e29be4790e38efad8e94d4818d",
+      "size_bytes": 1477332,
+      "changelog": {
+        "zh-CN": "Reims-Go 的 Windows USB 直通插件测试版。已在 Reims-Go v0.2.12 验证插件加载和 macOS 助手发起连接请求。 1. 下载 `reimscommunity.usb-passthrough-0.1.0-beta.6.zip`，用本页的 `SHA256SUMS.txt` 校验，在 Reims-Go 的「插件 → 导入插件」中启用。`plugin-doctor.json` 记录静态检查和权限。 2. 使用基于官方 `2df30ff` 重编...",
+        "en-US": "Reims-Go 的 Windows USB 直通插件测试版。已在 Reims-Go v0.2.12 验证插件加载和 macOS 助手发起连接请求。 1. 下载 `reimscommunity.usb-passthrough-0.1.0-beta.6.zip`，用本页的 `SHA256SUMS.txt` 校验，在 Reims-Go 的「插件 → 导入插件」中启用。`plugin-doctor.json` 记录静态检查和权限。 2. 使用基于官方 `2df30ff` 重编..."
+      },
+      "releases": [
+        {
+          "version": "0.1.0-beta.6",
+          "channel": "alpha",
+          "download_url": "https://github.com/mango6i/reims-go-usb-passthrough/releases/download/usb-plugin-v0.1.0-beta.6/reimscommunity.usb-passthrough-0.1.0-beta.6.zip",
+          "sha256": "23987e25408f6ffbf9ec645818836fcf770971e29be4790e38efad8e94d4818d",
+          "size_bytes": 1477332,
+          "published_at": "2026-12-03T02:10:00Z",
+          "changelog": {
+            "zh-CN": "Reims-Go 的 Windows USB 直通插件测试版。已在 Reims-Go v0.2.12 验证插件加载和 macOS 助手发起连接请求。 1. 下载 `reimscommunity.usb-passthrough-0.1.0-beta.6.zip`，用本页的 `SHA256SUMS.txt` 校验，在 Reims-Go 的「插件 → 导入插件」中启用。`plugin-doctor.json` 记录静态检查和权限。 2. 使用基于官方 `2df30ff` 重编...",
+            "en-US": "Reims-Go 的 Windows USB 直通插件测试版。已在 Reims-Go v0.2.12 验证插件加载和 macOS 助手发起连接请求。 1. 下载 `reimscommunity.usb-passthrough-0.1.0-beta.6.zip`，用本页的 `SHA256SUMS.txt` 校验，在 Reims-Go 的「插件 → 导入插件」中启用。`plugin-doctor.json` 记录静态检查和权限。 2. 使用基于官方 `2df30ff` 重编..."
+          }
+        }
+      ],
+      "tags": [
+        "usb",
+        "usbip",
+        "iphone",
+        "macos"
+      ],
+      "stars": 4,
+      "downloads": 163,
+      "updated_at": "2026-12-03T02:10:00Z"
+    },
+    {
+      "id": "reimscommunity.usb-redir",
+      "version": "0.1.0-alpha.1",
+      "name": {
+        "zh-CN": "USB 直通（原生）",
+        "en-US": "Native USB Passthrough"
+      },
+      "description": {
+        "zh-CN": "将可用的 Windows USB 设备连接到运行中的 Reims 虚拟机。",
+        "en-US": "Connect available Windows USB devices to a running Reims virtual machine."
+      },
+      "publisher": "yxc0915",
+      "license": "Apache-2.0",
+      "channel": "alpha",
+      "trust": "community",
+      "kind": "tool",
+      "tier": "L3",
+      "homepage": "https://github.com/yxc0915/Reims-Go",
+      "readme_url": "https://github.com/yxc0915/Reims-Go#readme",
+      "engines": {
+        "reims-go": ">=0.2.12",
+        "pluginApi": "^1.0.0",
+        "uiApi": "^1.0.0 || ^2.0.0",
+        "bridgeApi": "^1.0.0"
+      },
+      "platforms": [
+        "windows-x64"
+      ],
+      "permissions": [
+        "vm:read",
+        "ui:slot",
+        "fs:plugin_data",
+        "process:spawn"
+      ],
+      "download_url": "https://github.com/yxc0915/Reims-Go/releases/download/usb-redir-v0.1.0-alpha.1/reimscommunity.usb-redir-0.1.0-alpha.1.zip",
+      "sha256": "807a7d01ca6dd8690a14b4c75c92c9fec649818ccd0aab63c10d8170ac8a564c",
+      "size_bytes": 1404799,
+      "changelog": {
+        "zh-CN": "**USB 直通（原生）0.1.0-alpha.1** 是面向 Windows x64 的社区预览插件。启动支持 QEMU `usb-redir` 的虚拟机后，可在插件面板选择实际连接的 USB 设备，勾选接入，取消勾选释放。 1. 下载完整测试包并解压，导入其中的 `reimscommunity.usb-redir-0.1.0-alpha.1.zip`。也可以从支持 Alpha 的插件市场安装同一个 ZIP。 2. 在插件面板把辅助工具目录设为解压后的 `Window...",
+        "en-US": "**USB 直通（原生）0.1.0-alpha.1** 是面向 Windows x64 的社区预览插件。启动支持 QEMU `usb-redir` 的虚拟机后，可在插件面板选择实际连接的 USB 设备，勾选接入，取消勾选释放。 1. 下载完整测试包并解压，导入其中的 `reimscommunity.usb-redir-0.1.0-alpha.1.zip`。也可以从支持 Alpha 的插件市场安装同一个 ZIP。 2. 在插件面板把辅助工具目录设为解压后的 `Window..."
+      },
+      "releases": [
+        {
+          "version": "0.1.0-alpha.1",
+          "channel": "alpha",
+          "download_url": "https://github.com/yxc0915/Reims-Go/releases/download/usb-redir-v0.1.0-alpha.1/reimscommunity.usb-redir-0.1.0-alpha.1.zip",
+          "sha256": "807a7d01ca6dd8690a14b4c75c92c9fec649818ccd0aab63c10d8170ac8a564c",
+          "size_bytes": 1404799,
+          "published_at": "2026-12-04T15:01:41Z",
+          "changelog": {
+            "zh-CN": "**USB 直通（原生）0.1.0-alpha.1** 是面向 Windows x64 的社区预览插件。启动支持 QEMU `usb-redir` 的虚拟机后，可在插件面板选择实际连接的 USB 设备，勾选接入，取消勾选释放。 1. 下载完整测试包并解压，导入其中的 `reimscommunity.usb-redir-0.1.0-alpha.1.zip`。也可以从支持 Alpha 的插件市场安装同一个 ZIP。 2. 在插件面板把辅助工具目录设为解压后的 `Window...",
+            "en-US": "**USB 直通（原生）0.1.0-alpha.1** 是面向 Windows x64 的社区预览插件。启动支持 QEMU `usb-redir` 的虚拟机后，可在插件面板选择实际连接的 USB 设备，勾选接入，取消勾选释放。 1. 下载完整测试包并解压，导入其中的 `reimscommunity.usb-redir-0.1.0-alpha.1.zip`。也可以从支持 Alpha 的插件市场安装同一个 ZIP。 2. 在插件面板把辅助工具目录设为解压后的 `Window..."
+          }
+        }
+      ],
+      "tags": [
+        "usb",
+        "usbredir",
+        "windows",
+        "macos"
+      ],
+      "downloads": 140,
+      "updated_at": "2026-12-04T15:01:41Z"
+    },
+    {
+      "id": "reims.goldengate",
+      "version": "0.1.0-alpha.9",
+      "name": {
+        "en-US": "Golden Gate (macOS 27)",
+        "zh-CN": "Golden Gate (macOS 27)"
+      },
+      "description": {
+        "en-US": "[Experimental Alpha · Low Usability] Build, import, and safely launch experimental x86-64 macOS 27 (Golden Gate) VMs. For testing only; not recommended for daily use.",
+        "zh-CN": "【实验测试版 · 可用性较低】构建、导入并安全启动实验性 x86-64 macOS 27 (Golden Gate) 虚拟机，仅供尝鲜与测试，暂不建议日常使用。"
+      },
+      "publisher": "reiasu2",
+      "license": "Apache-2.0",
+      "channel": "alpha",
+      "trust": "community",
+      "kind": "tool",
+      "tier": "L3",
+      "homepage": "https://github.com/reiasu2/reims-goldengate",
+      "readme_url": "https://github.com/reiasu2/reims-goldengate#readme",
+      "engines": {
+        "pluginApi": "^1.2.0",
+        "uiApi": "^2.1.0",
+        "bridgeApi": "^1.0.0"
+      },
+      "platforms": [
+        "windows-x64"
+      ],
+      "permissions": [
+        "ui:slot"
+      ],
+      "download_url": "https://github.com/reiasu2/reims-goldengate/releases/download/v0.1.0-alpha.9/reims.goldengate-0.1.0-alpha.9.zip",
+      "sha256": "bacc6349db20fd1620c99ba8946dd48a9cdc440ea09b089f1807537c7516216e",
+      "size_bytes": 7271264,
+      "changelog": {
+        "zh-CN": "**Full Changelog**: https://github.com/reiasu2/reims-goldengate/compare/v0.1.0-alpha.8...v0.1.0-alpha.9",
+        "en-US": "**Full Changelog**: https://github.com/reiasu2/reims-goldengate/compare/v0.1.0-alpha.8...v0.1.0-alpha.9"
+      },
+      "releases": [
+        {
+          "version": "0.1.0-alpha.9",
+          "channel": "alpha",
+          "download_url": "https://github.com/reiasu2/reims-goldengate/releases/download/v0.1.0-alpha.9/reims.goldengate-0.1.0-alpha.9.zip",
+          "sha256": "bacc6349db20fd1620c99ba8946dd48a9cdc440ea09b089f1807537c7516216e",
+          "size_bytes": 7271264,
+          "published_at": "2026-12-09T05:55:45Z",
+          "changelog": {
+            "zh-CN": "**Full Changelog**: https://github.com/reiasu2/reims-goldengate/compare/v0.1.0-alpha.8...v0.1.0-alpha.9",
+            "en-US": "**Full Changelog**: https://github.com/reiasu2/reims-goldengate/compare/v0.1.0-alpha.8...v0.1.0-alpha.9"
+          }
+        },
+        {
+          "version": "0.1.0-alpha.8",
+          "channel": "alpha",
+          "download_url": "https://github.com/reiasu2/reims-goldengate/releases/download/v0.1.0-alpha.8/reims.goldengate-0.1.0-alpha.8.zip",
+          "sha256": "5d47f363715ac33852c72ea894c5cab8d0d922f6abd9fddacc5ba3d7622392da",
+          "size_bytes": 7082324,
+          "published_at": "2026-12-07T13:53:23Z",
+          "changelog": {
+            "zh-CN": "**Full Changelog**: https://github.com/reiasu2/reims-goldengate/compare/v0.1.0-alpha.6...v0.1.0-alpha.8",
+            "en-US": "**Full Changelog**: https://github.com/reiasu2/reims-goldengate/compare/v0.1.0-alpha.6...v0.1.0-alpha.8"
+          }
+        },
+        {
+          "version": "0.1.0-alpha.6",
+          "channel": "alpha",
+          "download_url": "https://github.com/reiasu2/reims-goldengate/releases/download/v0.1.0-alpha.6/reims.goldengate-0.1.0-alpha.6.zip",
+          "sha256": "b3fca4cee29ba9dfbdeba92ae4727e91c92a4aca8ddc53da00b0dafd00b9f500",
+          "size_bytes": 7011421,
+          "published_at": "2026-12-07T03:27:31Z",
+          "changelog": {
+            "zh-CN": "**Full Changelog**: https://github.com/reiasu2/reims-goldengate/compare/v0.1.0-alpha.5...v0.1.0-alpha.6",
+            "en-US": "**Full Changelog**: https://github.com/reiasu2/reims-goldengate/compare/v0.1.0-alpha.5...v0.1.0-alpha.6"
+          }
+        },
+        {
+          "version": "0.1.0-alpha.5",
+          "channel": "alpha",
+          "download_url": "https://github.com/reiasu2/reims-goldengate/releases/download/v0.1.0-alpha.5/reims.goldengate-0.1.0-alpha.5.zip",
+          "sha256": "ca13328bde506c4a122cf548aa55e1d5cd08ac2072abb4c9bd1849b18b125f3d",
+          "size_bytes": 6918299,
+          "published_at": "2026-12-06T09:57:04Z",
+          "changelog": {
+            "zh-CN": "**Full Changelog**: https://github.com/reiasu2/reims-goldengate/compare/v0.1.0-alpha.4...v0.1.0-alpha.5",
+            "en-US": "**Full Changelog**: https://github.com/reiasu2/reims-goldengate/compare/v0.1.0-alpha.4...v0.1.0-alpha.5"
+          }
+        },
+        {
+          "version": "0.1.0-alpha.4",
+          "channel": "alpha",
+          "download_url": "https://github.com/reiasu2/reims-goldengate/releases/download/v0.1.0-alpha.4/reims.goldengate-0.1.0-alpha.4.zip",
+          "sha256": "b50922d0f5b0c11eec3c0fe8ba8d009868d9c86767509177424e4289ff8a7d9c",
+          "size_bytes": 6917232,
+          "published_at": "2026-12-06T08:24:32Z",
+          "changelog": {
+            "zh-CN": "> **本版本为实验性测试版（Pre-release），仅供尝鲜与测试，暂不建议日常生产使用。** > 构建与运行依赖 Windows x64 + WHPX + 公版 `Reims-Go`（`pluginApi ^1.2.0`、`uiApi ^2.1.0`、`bridgeApi ^1.0.0`），无需主仓库额外 PR。 ---",
+            "en-US": "> **本版本为实验性测试版（Pre-release），仅供尝鲜与测试，暂不建议日常生产使用。** > 构建与运行依赖 Windows x64 + WHPX + 公版 `Reims-Go`（`pluginApi ^1.2.0`、`uiApi ^2.1.0`、`bridgeApi ^1.0.0`），无需主仓库额外 PR。 ---"
+          }
+        },
+        {
+          "version": "0.1.0-alpha.3",
+          "channel": "alpha",
+          "download_url": "https://github.com/reiasu2/reims-goldengate/releases/download/v0.1.0-alpha.3/reims.goldengate-0.1.0-alpha.3.zip",
+          "sha256": "c03325fd3ca770b017ec51c7f7d5b2bdc00175dc94cdd635252bd5b14879a5ef",
+          "size_bytes": 7551410,
+          "published_at": "2026-12-05T08:12:27Z",
+          "changelog": {
+            "zh-CN": "> [!WARNING] > **【实验测试版 · 可用性较低】** 本插件面向实验性 x86-64 macOS 27.2.1 Golden Gate（`26B131`）环境，仅供尝鲜与测试，暂不建议日常或生产使用。当前版本需严格匹配构建环境、`≥ 120 GiB` 可用磁盘空间与兼容的 `reims-vgpu` 运行时。 本次更新面向公开版 `Reims-Go`（`pluginApi ^1.2.0`、`uiApi ^2.1.0`、`bridgeApi ^1.0.0`，...",
+            "en-US": "> [!WARNING] > **【实验测试版 · 可用性较低】** 本插件面向实验性 x86-64 macOS 27.2.1 Golden Gate（`26B131`）环境，仅供尝鲜与测试，暂不建议日常或生产使用。当前版本需严格匹配构建环境、`≥ 120 GiB` 可用磁盘空间与兼容的 `reims-vgpu` 运行时。 本次更新面向公开版 `Reims-Go`（`pluginApi ^1.2.0`、`uiApi ^2.1.0`、`bridgeApi ^1.0.0`，..."
+          }
+        },
+        {
+          "version": "0.1.0-alpha.2",
+          "channel": "alpha",
+          "download_url": "https://github.com/reiasu2/reims-goldengate/releases/download/v0.1.0-alpha.2/reims.goldengate-0.1.0-alpha.2.zip",
+          "sha256": "8d7b75c4b6f365e05443128eb018b2ec16b5084c24cb1a0d00648647dc0c737f",
+          "size_bytes": 7407765,
+          "published_at": "2026-12-04T17:36:58Z",
+          "changelog": {
+            "zh-CN": "> ⚠️ **实验测试版（Alpha）· 当前可用性较低，仅供尝鲜与开发者测试，暂不建议用于日常使用或生产环境。** > > ⚠️ **Experimental Alpha · Low Usability — for testing and tinkering only; not recommended for daily or production use.**",
+            "en-US": "> ⚠️ **实验测试版（Alpha）· 当前可用性较低，仅供尝鲜与开发者测试，暂不建议用于日常使用或生产环境。** > > ⚠️ **Experimental Alpha · Low Usability — for testing and tinkering only; not recommended for daily or production use.**"
+          }
+        },
+        {
+          "version": "0.1.0-alpha.1",
+          "channel": "alpha",
+          "download_url": "https://github.com/reiasu2/reims-goldengate/releases/download/v0.1.0-alpha.1/reims.goldengate-0.1.0-alpha.1.zip",
+          "sha256": "34eedebab3a1df0c7b309d1573b552a52693a756b879c7a35fb9ddc33c46fc63",
+          "size_bytes": 7400364,
+          "published_at": "2026-12-04T14:50:42Z",
+          "changelog": {
+            "zh-CN": "> ⚠️ **实验测试版（Alpha）· 当前可用性较低，仅供尝鲜与开发者测试，暂不建议用于日常使用或生产环境。** > > ⚠️ **Experimental Alpha · Low Usability — for testing and tinkering only; not recommended for daily or production use.**",
+            "en-US": "> ⚠️ **实验测试版（Alpha）· 当前可用性较低，仅供尝鲜与开发者测试，暂不建议用于日常使用或生产环境。** > > ⚠️ **Experimental Alpha · Low Usability — for testing and tinkering only; not recommended for daily or production use.**"
+          }
+        }
+      ],
+      "tags": [
+        "macos",
+        "macos-27",
+        "goldengate",
+        "opencore",
+        "experimental"
+      ],
+      "stars": 1,
+      "downloads": 115,
+      "updated_at": "2026-12-09T05:55:45Z"
+    },
+    {
+      "id": "reims.coherence",
+      "version": "0.1.0-alpha.27",
+      "name": {
+        "en-US": "macOS Coherence",
+        "zh-CN": "macOS 应用融合"
+      },
+      "description": {
+        "en-US": "Open and control individual macOS app windows on the Windows desktop.",
+        "zh-CN": "在 Windows 桌面打开并操作独立的 macOS 应用窗口。"
+      },
+      "publisher": "reiasu2",
+      "license": "MIT",
+      "channel": "alpha",
+      "trust": "community",
+      "kind": "tool",
+      "tier": "L3",
+      "icon": {
+        "tone": "indigo",
+        "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\">\r\n  <rect x=\"3\" y=\"4\" width=\"12\" height=\"10\" rx=\"2\"/>\r\n  <path d=\"M3 8h12\"/>\r\n  <rect x=\"9\" y=\"10\" width=\"12\" height=\"10\" rx=\"2\"/>\r\n  <path d=\"M9 14h12\"/>\r\n</svg>"
+      },
+      "homepage": "https://github.com/reiasu2/reims-coherence",
+      "readme_url": "https://github.com/reiasu2/reims-coherence#readme",
+      "engines": {
+        "pluginApi": "^1.2.0",
+        "uiApi": "^2.1.0",
+        "bridgeApi": "^1.0.0"
+      },
+      "platforms": [
+        "windows-x64"
+      ],
+      "permissions": [
+        "ui:slot",
+        "vm:read",
+        "qmp:write"
+      ],
+      "download_url": "https://github.com/reiasu2/reims-coherence/releases/download/v0.1.0-alpha.27/reims.coherence-0.1.0-alpha.27.zip",
+      "sha256": "e83114133261db278c8078b237913260999ed01ab11231f996e4817524f989ef",
+      "size_bytes": 7162685,
+      "changelog": {
+        "zh-CN": "Automated build with prebuilt universal macOS agent (arm64 + x86_64). - Package: `reims.coherence-0.1.0-alpha.27.zip` - SHA-256: `e83114133261db278c8078b237913260999ed01ab11231f996e4817524f989ef`",
+        "en-US": "Automated build with prebuilt universal macOS agent (arm64 + x86_64). - Package: `reims.coherence-0.1.0-alpha.27.zip` - SHA-256: `e83114133261db278c8078b237913260999ed01ab11231f996e4817524f989ef`"
+      },
+      "releases": [
+        {
+          "version": "0.1.0-alpha.27",
+          "channel": "alpha",
+          "download_url": "https://github.com/reiasu2/reims-coherence/releases/download/v0.1.0-alpha.27/reims.coherence-0.1.0-alpha.27.zip",
+          "sha256": "e83114133261db278c8078b237913260999ed01ab11231f996e4817524f989ef",
+          "size_bytes": 7162685,
+          "published_at": "2026-12-06T10:19:28Z",
+          "changelog": {
+            "zh-CN": "Automated build with prebuilt universal macOS agent (arm64 + x86_64). - Package: `reims.coherence-0.1.0-alpha.27.zip` - SHA-256: `e83114133261db278c8078b237913260999ed01ab11231f996e4817524f989ef`",
+            "en-US": "Automated build with prebuilt universal macOS agent (arm64 + x86_64). - Package: `reims.coherence-0.1.0-alpha.27.zip` - SHA-256: `e83114133261db278c8078b237913260999ed01ab11231f996e4817524f989ef`"
+          }
+        },
+        {
+          "version": "0.1.0-alpha.26",
+          "channel": "alpha",
+          "download_url": "https://github.com/reiasu2/reims-coherence/releases/download/v0.1.0-alpha.26/reims.coherence-0.1.0-alpha.26.zip",
+          "sha256": "0b15b893bfa7d5f52ddc13d8cc4b6c849d88888fd1b70c9a7aaaeded4d2ad109",
+          "size_bytes": 7161936,
+          "published_at": "2026-12-05T07:28:00Z",
+          "changelog": {
+            "zh-CN": "Automated build with prebuilt universal macOS agent (arm64 + x86_64). - Package: `reims.coherence-0.1.0-alpha.26.zip` - SHA-256: `0b15b893bfa7d5f52ddc13d8cc4b6c849d88888fd1b70c9a7aaaeded4d2ad109`",
+            "en-US": "Automated build with prebuilt universal macOS agent (arm64 + x86_64). - Package: `reims.coherence-0.1.0-alpha.26.zip` - SHA-256: `0b15b893bfa7d5f52ddc13d8cc4b6c849d88888fd1b70c9a7aaaeded4d2ad109`"
+          }
+        },
+        {
+          "version": "0.1.0-alpha.23",
+          "channel": "alpha",
+          "download_url": "https://github.com/reiasu2/reims-coherence/releases/download/v0.1.0-alpha.23/reims.coherence-0.1.0-alpha.23.zip",
+          "sha256": "d4872b97446190a1fd7671bf5d07ce7f7bc7b0ef006cab6a088f599060a4ffcd",
+          "size_bytes": 7473747,
+          "published_at": "2026-12-05T04:31:22Z",
+          "changelog": {
+            "zh-CN": "内置 macOS 助手版本：`0.1.17`（build `18`） 插件包：`reims.coherence-0.1.0-alpha.23.zip`（SHA-256：`d4872b97446190a1fd7671bf5d07ce7f7bc7b0ef006cab6a088f599060a4ffcd`） - **双 WebSocket 通道（`/ws` + `/ws/frames`）**：控制/输入/焦点/菜单/心跳与二进制视频帧完全分通道传输，彻底消除多窗口大帧造成的队...",
+            "en-US": "内置 macOS 助手版本：`0.1.17`（build `18`） 插件包：`reims.coherence-0.1.0-alpha.23.zip`（SHA-256：`d4872b97446190a1fd7671bf5d07ce7f7bc7b0ef006cab6a088f599060a4ffcd`） - **双 WebSocket 通道（`/ws` + `/ws/frames`）**：控制/输入/焦点/菜单/心跳与二进制视频帧完全分通道传输，彻底消除多窗口大帧造成的队..."
+          }
+        },
+        {
+          "version": "0.1.0-alpha.17",
+          "channel": "alpha",
+          "download_url": "https://github.com/reiasu2/reims-coherence/releases/download/v0.1.0-alpha.17/reims.coherence-0.1.0-alpha.17.zip",
+          "sha256": "9ac87743c43afa298d5e1f2451e50ab2060474099795dfbd942d848be5afbe49",
+          "size_bytes": 6730920,
+          "published_at": "2026-12-04T18:14:22Z",
+          "changelog": {
+            "zh-CN": "Reims-Go L3 Sidecar plugin for popping out and controlling multiple individual macOS VM app windows on the Windows desktop. - **Multi-window pop-out**: Uses macOS `ScreenCaptureKit` to capture independent onscreen windows without overlap...",
+            "en-US": "Reims-Go L3 Sidecar plugin for popping out and controlling multiple individual macOS VM app windows on the Windows desktop. - **Multi-window pop-out**: Uses macOS `ScreenCaptureKit` to capture independent onscreen windows without overlap..."
+          }
+        }
+      ],
+      "tags": [
+        "coherence",
+        "macos",
+        "window",
+        "multi-window",
+        "desktop"
+      ],
+      "downloads": 128,
+      "updated_at": "2026-12-06T10:19:28Z"
     }
   ],
   "withdrawn": []

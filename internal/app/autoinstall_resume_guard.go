@@ -9,8 +9,17 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/control"
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/plugin"
 )
+
+func (a *App) validateAutoInstallTarget(vm driver.VMInfo) error {
+	if host.IsWindowsRawDevicePath(vm.DiskPath) || host.IsWindowsRawDevicePath(vm.DiskSummary) {
+		return i18n.NewCodedError(a.locale(), "E_AUTOINSTALL_RAW_DISK", "physical_disk.autoinstall", nil, nil)
+	}
+	return a.validateAutoInstallDriver(vm.DriverID)
+}
 
 // validateAutoInstallDriver verifies that driverID can drive unattended
 // installation via console/QMP capabilities (with Stambha fallback before init).
@@ -35,6 +44,33 @@ func (a *App) validateAutoInstallDriver(driverID string) error {
 				return fmt.Errorf("automatic installation is unavailable for driver %q", canon)
 			}
 		}
+	}
+	return nil
+}
+
+func isOfflineInstallerPath(path string) bool {
+	lower := strings.ToLower(strings.TrimSpace(path))
+	return strings.Contains(lower, "offline-installer") && !strings.HasSuffix(lower, ".dmg")
+}
+
+// validateAutoInstallInstallerRequirement enforces provider.RequiresOfflineInstaller
+// before granting permissions, storing secrets, or launching the state machine.
+func validateAutoInstallInstallerRequirement(provider AutoInstallerProviderView, vm driver.VMInfo) error {
+	if !provider.RequiresOfflineInstaller {
+		return nil
+	}
+	if !vmInfoBool(vm, "has_installer") || !isOfflineInstallerPath(vmInfoString(vm, "installer_path")) {
+		return errors.New("auto-install requires an official Reims-Go offline installer image (*-offline-installer.img); local DMG or online recovery media must be installed manually in macOS Recovery")
+	}
+	return nil
+}
+
+func (a *App) enforceAutoInstallStartRequirements(provider AutoInstallerProviderView, vm driver.VMInfo, guard *controlResumeGuard) error {
+	if err := validateAutoInstallInstallerRequirement(provider, vm); err != nil {
+		if vm.State == "running" && a.verifyControlResumeGuard(guard) == nil {
+			a.restoreManualInstallGuideFallback(vm.DriverID, vm.Name)
+		}
+		return err
 	}
 	return nil
 }

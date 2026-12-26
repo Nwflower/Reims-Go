@@ -191,7 +191,7 @@ func TestAppSecondDriverUserEntry(t *testing.T) {
 	if err := a.StopVM(driverID, "ubuntu", false); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.startHandedVM(driverID, "ubuntu"); err != nil {
+	if err := a.startHandedVM(driverID, "ubuntu", false); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.lifecycleSvc.Set(context.Background(), driver.NewVMRef(driverID, "ubuntu"), map[string]any{"memory": "8G"}, io.Discard, io.Discard); err != nil {
@@ -455,7 +455,7 @@ func TestStopVMCleansUpWatcherAndMonitorOnlyOnSuccess(t *testing.T) {
 	queued := coldRebootLockWait{Context: watchCtx, waiting: make(chan struct{}, 1)}
 	rebootResult := make(chan error, 1)
 	go func() {
-		started, err := a.startColdRebootVM(queued, 1, vm.Name)
+		started, err := a.startColdRebootVM(queued, 1, vm.Name, false)
 		if started {
 			t.Error("cold reboot started a VM during manual stop")
 		}

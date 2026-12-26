@@ -179,6 +179,14 @@ func TestWatchdogDeduplicatesRebootsAndAllowsHealthyInstallGrowth(t *testing.T) 
 	if tripped {
 		t.Fatal("initial check must not trip")
 	}
+	for _, benign := range []string{
+		"Failed to load plugin: 'libdecor-gtk.so'",
+		"libdecor-gtk-WARNING: Failed to initialize gtk",
+	} {
+		if reason, _, bad := wd.Check(t0, pluginsdk.VMTelemetry{QemuErrors: []string{benign}}, StageInstallWait, false); bad {
+			t.Fatalf("benign libdecor line %q tripped watchdog: %s", benign, reason)
+		}
+	}
 	_, _, tripped = wd.Check(t0.Add(30*time.Second), pluginsdk.VMTelemetry{
 		ColdRebootCount: 1,
 		BootMilestones:  []pluginsdk.TelemetryMilestone{{Key: "serial:xnu", Count: 2}},

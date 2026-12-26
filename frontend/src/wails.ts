@@ -15,8 +15,8 @@ import {
   WindowToggleMaximise as RawWindowToggleMaximise,
 } from '../wailsjs/runtime/runtime'
 import type {
-  ActiveThemePayload, AppState, AutoInstallerProviderView, AutoInstallStartRequest, AutoInstallStatus, CachedInstaller, CreatePlan, CreatePlanRequest, DataRootChoice, DiagnosticsExportResult, DriverSummary,
-  LogEntry, MarketBrowseResult, PluginInfo, PluginUIContributions, ProvisionRequest, RemoteRuntime,
+  ActiveThemePayload, AndroidMediaReport, AppState, AutoInstallerProviderView, AutoInstallStartRequest, AutoInstallStatus, CachedInstaller, CreatePlan, CreatePlanRequest, DataRootChoice, DiagnosticsExportResult, Distribution, DriverSummary,
+  LogEntry, MarketBrowseResult, OfficialAndroidPortal, PluginInfo, PluginUIContributions, ProvisionRequest, RemoteRuntime,
   ScanReport, Task, VMActivityEvent, VMActivityQuery, VMAffinityStatus, VMAffinityUpdate, VMInfo, VMNetworkSettings, VMNetworkPlan,
 } from './types'
 
@@ -175,6 +175,9 @@ export const api = {
   InstallMarketPluginVersion: boundGo.InstallMarketPluginVersion as (id: string, version: string) => Promise<PluginInfo>,
   GetPluginUIContributions: boundGo.GetPluginUIContributions as () => Promise<PluginUIContributions>,
   GetActiveTheme: boundGo.GetActiveTheme as () => Promise<ActiveThemePayload>,
+  ListDistributions: boundGo.ListDistributions as () => Promise<Distribution[] | null>,
+  ListAndroidPortals: boundGo.ListAndroidPortals as () => Promise<OfficialAndroidPortal[] | null>,
+  InspectAndroidMedia: boundGo.InspectAndroidMedia as (path: string) => Promise<AndroidMediaReport>,
   ListDrivers: boundGo.ListDrivers as () => Promise<DriverSummary[] | null>,
   ResolveConfirmRequest: boundGo.ResolveConfirmRequest as (id: string, approved: boolean, durationMinutes: number, untilPhaseExit: boolean) => Promise<void>,
   PauseAgentSession: boundGo.PauseAgentSession as (driverID: string, name: string) => Promise<void>,

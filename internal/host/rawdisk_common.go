@@ -1,6 +1,9 @@
 package host
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"slices"
 	"strings"
@@ -18,6 +21,7 @@ var protectedGPTPartitionTypeGUIDs = map[string]bool{
 // RawDiskCandidate describes a Windows raw volume or offline whole disk
 // eligible as an unmounted guest block device.
 type RawDiskCandidate struct {
+	Identity          string `json:"identity,omitempty"`
 	DevicePath        string `json:"device_path"`
 	DiskNumber        uint32 `json:"disk_number"`
 	PartitionNumber   uint32 `json:"partition_number,omitempty"`
@@ -27,6 +31,31 @@ type RawDiskCandidate struct {
 	Offline           bool   `json:"offline"`
 	ReadOnly          bool   `json:"read_only"`
 	Label             string `json:"label,omitempty"`
+}
+
+// STORAGE_DEVICE_DESCRIPTOR offsets refer to NUL-terminated strings. Do not
+// persist or expose the hardware serial itself. A disk number alone is reusable.
+func physicalDiskIdentity(descriptor []byte, size uint64) string {
+	if len(descriptor) < 36 || size == 0 {
+		return ""
+	}
+	field := func(offset int) string {
+		index := binary.LittleEndian.Uint32(descriptor[offset:])
+		if index < 36 || uint64(index) >= uint64(len(descriptor)) {
+			return ""
+		}
+		value := descriptor[index:]
+		end := bytes.IndexByte(value, 0)
+		if end < 0 {
+			return ""
+		}
+		return strings.TrimSpace(string(value[:end]))
+	}
+	serial := field(24)
+	if strings.Trim(serial, "0 ") == "" {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%d\x00%s\x00%s\x00%s", size, field(12), field(16), serial))))
 }
 
 // IsWindowsRawDevicePath reports whether path names a Windows raw disk,
@@ -42,9 +71,14 @@ func IsWindowsRawDevicePath(path string) bool {
 	}
 	if strings.HasPrefix(p, `\\?\`) {
 		rest := p[len(`\\?\`):]
-		return strings.HasPrefix(rest, "volume{")
+		return strings.HasPrefix(rest, "volume{") || strings.HasPrefix(rest, "physicaldrive")
 	}
 	return false
+}
+
+func IsWindowsWholeDiskPath(path string) bool {
+	p := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(path), "/", `\`))
+	return strings.HasPrefix(p, `\\.\physicaldrive`) || strings.HasPrefix(p, `\\?\physicaldrive`)
 }
 
 // RawVolumeObservation captures raw probe fields for a Windows volume or offline disk

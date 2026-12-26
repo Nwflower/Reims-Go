@@ -108,27 +108,18 @@ authorization of the copyright holder.
 
 SPDX-License-Identifier: Unicode-3.0
 
-## Optional local OCR fallback (built-in macOS Auto-Install Assistant)
+## Built-in macOS Auto-Install OCR
 
-When the Windows host lacks the required `Windows.Media.Ocr` language pack and
-the user explicitly confirms fallback download or imports an offline archive
-verified by SHA-256, the built-in macOS Auto-Install Assistant plugin may store
-the following open-source components under its private plugin data directory
-(`plugins/data/builtin.macos.autoinstall/ocr/`):
-
-1. **RapidOCR / RapidOcrOnnx** (<https://github.com/RapidAI/RapidOcrOnnx>, <https://github.com/RapidAI/RapidOCR>) is licensed under the Apache License, Version 2.0.
-2. **PP-OCRv4 mobile models** (PaddleOCR / RapidOCR ONNX weights) are licensed under the Apache License, Version 2.0.
-3. **ONNX Runtime** (<https://github.com/microsoft/onnxruntime>) is licensed under the MIT License.
-
-Reims-Go never bundles, downloads, or redistributes undocumented Windows OCR
-libraries (`oneocr.dll`).
+The built-in macOS Auto-Install Assistant uses Windows' built-in
+`Windows.Media.Ocr` API. Reims-Go never bundles, downloads, or redistributes
+undocumented Windows OCR libraries (`oneocr.dll`).
 
 ## Portable runtime
 
 The portable runtime bundle (`reims-runtime-win-x64-<commit>.tar.zst`) contains
 precompiled binaries built from the following upstream open-source projects.
 Each runtime release ships the matching source archives, `NOTICE.md`, and
-`licenses/` (see `docs/architecture.md`).
+`licenses/`.
 
 1. **reims-vgpu / reims-ctl** (<https://github.com/steelbrain/reims-vgpu>) is licensed under `GPL-2.0-or-later OR LGPL-3.0-or-later`.
 2. **metal2vulkan / metal2vulkan-runtime** (<https://github.com/steelbrain/metal2vulkan>) is licensed under `GPL-2.0-or-later OR LGPL-3.0-or-later`.

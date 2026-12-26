@@ -1,10 +1,10 @@
 #!/bin/sh
 # Installs macOS offline without relying on Recovery's installer or pkgutil.
-# Auto-formats a single blank VM disk (>= 30 GB) as APFS ("Macintosh HD")
-# when no writable target volume is mounted yet.
+# The host supplies a size only for a fully unallocated system image.
 set -e
 
 MIN_DISK_MB=30000
+BLANK_BYTES=0
 TAB=$(printf '\t')
 
 trim_ws() {
@@ -94,28 +94,22 @@ disk_has_reserved() {
     done
 }
 
-disk_has_partitions() {
-    printf '%s\n' "$1" | while IFS= read -r line; do
-        t=$(trim_ws "$line")
-        case "$t" in
-            [1-9]*:*)
-                printf 'yes\n'
-                break
-                ;;
-        esac
-    done
+refuse_erase() {
+    echo "Refusing to erase: $*" >&2
+    exit 1
 }
 
 list_physical_disks() {
-    diskutil list physical 2>/dev/null | while IFS= read -r line; do
+    disks=$(diskutil list physical) || refuse_erase "diskutil list physical failed"
+    while IFS= read -r line; do
         case "$line" in
-            /dev/disk*synthesized*|/dev/disk*"disk image"*)
-                ;;
-            /dev/disk*)
-                printf '%s\n' "${line%% *}"
-                ;;
+            /dev/disk*synthesized*|/dev/disk*"disk image"*) ;;
+            /dev/disk*"physical):") printf '%s\n' "${line%% *}" ;;
+            /dev/disk*) refuse_erase "incomplete physical disk list" ;;
         esac
-    done
+    done <<EOF
+$disks
+EOF
 }
 
 inspect_candidate_disk() {
@@ -127,7 +121,7 @@ inspect_candidate_disk() {
     cand_content=""
     cand_reason=""
 
-    info=$(diskutil info "$d" 2>/dev/null) || { cand_reason="diskutil info failed"; return; }
+    info=$(diskutil info "$d") || refuse_erase "diskutil info failed for $d"
     whole=$(disk_prop "$info" "Whole:")
     if [ "$whole" != "Yes" ]; then
         cand_reason="not a whole disk"
@@ -144,7 +138,8 @@ inspect_candidate_disk() {
             cand_reason="disk image"
             return ;;
     esac
-    ro=$(disk_prop "$info" "Read-Only Media:")
+    ro=$(disk_prop "$info" "Media Read-Only:")
+    [ -n "$ro" ] || ro=$(disk_prop "$info" "Read-Only Media:")
     if [ "$ro" = "Yes" ]; then
         cand_reason="read-only media"
         return
@@ -161,18 +156,55 @@ inspect_candidate_disk() {
         return
     fi
 
-    dlist=$(diskutil list "$d" 2>/dev/null || true)
+    [ "$ro" = "No" ] && [ "$virtual" = "No" ] &&
+        [ "/dev/$(disk_prop "$info" "Device Identifier:")" = "$d" ] ||
+        refuse_erase "cannot verify identity or write access for $d"
+    dlist=$(diskutil list "$d") || refuse_erase "diskutil list failed for $d"
     if [ -n "$(disk_has_reserved "$dlist")" ]; then
         cand_reason="contains reserved/installer volume"
         return
     fi
 
     cand_media=$(disk_prop "$info" "Device / Media Name:")
-    cand_content=$(disk_prop "$info" "Content (IOContent):")
-    cand_ok=1
-    if [ -z "$(disk_has_partitions "$dlist")" ] && { [ -z "$cand_content" ] || [ "$cand_content" = "None" ]; }; then
-        cand_blank=1
-    fi
+    # Recovery can report an empty value on a new disk. Missing metadata is inconclusive.
+    content_key="Content (IOContent):"
+    case "$info" in
+        *"$content_key"*) cand_content=$(disk_prop "$info" "$content_key") ;;
+        *) refuse_erase "missing content field for $d" ;;
+    esac
+    # A blank listing has one complete row like "0: *137.4 GB disk0".
+    case "$dlist" in
+        "$d "*"physical):"*) ;;
+        *) refuse_erase "unexpected disk listing for $d" ;;
+    esac
+    while read -r row kind unit id rest; do
+        case "$row" in
+            "$d"|"#:"|"") ;;
+            0:)
+                [ "$cand_ok" = 0 ] || refuse_erase "duplicate disk row for $d"
+                case "$cand_content" in
+                    ""|None)
+                        [ "$kind $unit" = "*$cand_size_human" ] && [ "/dev/$id" = "$d" ] && [ -z "$rest" ] ||
+                            refuse_erase "incomplete disk listing for $d"
+                        cand_blank=1
+                        ;;
+                    GUID_partition_scheme|FDisk_partition_scheme|Apple_partition_scheme)
+                        [ "$kind" = "$cand_content" ] || refuse_erase "inconsistent partition scheme for $d"
+                        ;;
+                    *) refuse_erase "unknown contents of $d" ;;
+                esac
+                cand_ok=1
+                ;;
+            [1-9]*:*)
+                [ "$cand_ok" = 1 ] && [ "$cand_blank" = 0 ] ||
+                    refuse_erase "inconsistent partition table for $d"
+                ;;
+            *) refuse_erase "unexpected partition row for $d" ;;
+        esac
+    done <<EOF
+$dlist
+EOF
+    [ "$cand_ok" = 1 ] || refuse_erase "incomplete disk listing for $d"
 }
 
 erase_and_mount() {
@@ -240,6 +272,41 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+pkg="/Volumes/Installer/InstallAssistant.pkg"
+archive="/Volumes/REIMSHELP/InstallApp.tar"
+if [ ! -f "$pkg" ] || [ ! -r "$pkg" ] || [ ! -s "$pkg" ]; then
+    echo "Offline installer package not found at $pkg" >&2
+    exit 1
+fi
+if [ ! -f "$archive" ] || [ ! -r "$archive" ] || [ ! -s "$archive" ]; then
+    refuse_erase "missing or empty $archive"
+fi
+contents=$(tar -tf "$archive") || refuse_erase "cannot read $archive"
+installer=""
+while IFS= read -r entry; do
+    case "${entry#./}" in
+        Applications/Install\ macOS*.app/Contents/Resources/startosinstall)
+            [ -z "$installer" ] || refuse_erase "multiple macOS installers in $archive"
+            installer=$entry
+            ;;
+    esac
+done <<EOF
+$contents
+EOF
+[ -n "$installer" ] || refuse_erase "missing macOS installer in $archive"
+app_path=${installer%/Contents/Resources/startosinstall}
+case "${app_path#./}" in
+    Applications/*/*) refuse_erase "unexpected installer path in $archive" ;;
+esac
+
+# The archive can list startosinstall even when it contains no usable bytes.
+probe=$(mktemp "${TMPDIR:-/tmp}/reims-install.XXXXXXXX") || refuse_erase "cannot check $installer"
+if ! tar -xOf "$archive" "$installer" > "$probe" || [ ! -s "$probe" ]; then
+    rm -f "$probe"
+    refuse_erase "empty or unreadable $installer"
+fi
+rm -f "$probe"
+
 if [ "$erase_mode" -eq 1 ]; then
     if ! command -v diskutil >/dev/null 2>&1; then
         echo "diskutil is not available in this environment." >&2
@@ -256,7 +323,8 @@ if [ "$erase_mode" -eq 1 ]; then
         cand_count=0
         cand_disk=""
         cand_summary=""
-        for d in $(list_physical_disks); do
+        candidates=$(list_physical_disks)
+        for d in $candidates; do
             inspect_candidate_disk "$d"
             if [ "$cand_ok" -eq 1 ]; then
                 cand_count=$((cand_count + 1))
@@ -297,7 +365,8 @@ else
         nonblank_disk=""
         nonblank_desc=""
         all_summary=""
-        for d in $(list_physical_disks); do
+        candidates=$(list_physical_disks)
+        for d in $candidates; do
             inspect_candidate_disk "$d"
             if [ "$cand_ok" -eq 1 ]; then
                 if [ "$cand_blank" -eq 1 ]; then
@@ -317,6 +386,10 @@ else
         done
 
         if [ "$blank_count" -eq 1 ] && [ "$nonblank_count" -eq 0 ]; then
+            inspect_candidate_disk "$blank_disk"
+            if [ "$cand_blank" -ne 1 ] || [ "$bytes" != "$BLANK_BYTES" ]; then
+                refuse_erase "cannot verify $blank_disk as the empty VM disk. Check Disk Utility or specify --erase /dev/diskN."
+            fi
             echo "No writable volume found; detected blank VM disk: $blank_desc"
             erase_and_mount "$blank_disk"
         elif [ "$blank_count" -eq 0 ] && [ "$nonblank_count" -eq 1 ]; then
@@ -359,21 +432,11 @@ fi
 
 echo "Using target volume: $target"
 
-pkg="/Volumes/Installer/InstallAssistant.pkg"
-if [ ! -f "$pkg" ]; then
-    echo "Offline installer package not found at $pkg" >&2
-    ls /Volumes >&2
-    exit 1
-fi
-
 echo "Extracting Install macOS app onto $target..."
-tar -xf /Volumes/REIMSHELP/InstallApp.tar -C "$target"
+tar -xf "$archive" -C "$target"
 
-app=""
-for a in "$target"/Applications/Install\ macOS*.app; do
-    if [ -d "$a" ]; then app=$a; fi
-done
-if [ -z "$app" ] || [ ! -f "$app/Contents/Resources/startosinstall" ]; then
+app="$target/$app_path"
+if [ ! -f "$target/$installer" ] || [ ! -s "$target/$installer" ]; then
     echo "Install macOS app not found in $target/Applications after extract" >&2
     exit 1
 fi

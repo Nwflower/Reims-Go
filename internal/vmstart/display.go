@@ -80,6 +80,17 @@ func PrimaryDisplayOnly(ctx context.Context) bool {
 	return only
 }
 
+type headlessKey struct{}
+
+func WithHeadless(ctx context.Context) context.Context {
+	return context.WithValue(ctx, headlessKey{}, true)
+}
+
+func Headless(ctx context.Context) bool {
+	headless, _ := ctx.Value(headlessKey{}).(bool)
+	return headless
+}
+
 func SupportsAutoResolution(graphics string) bool {
 	return supportsReimsDisplaySettings(graphics)
 }

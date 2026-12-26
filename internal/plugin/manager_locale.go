@@ -1,7 +1,6 @@
 package plugin
 
 import (
-	"encoding/json"
 	"maps"
 	"os"
 	"path/filepath"
@@ -436,64 +435,13 @@ func l10nFiles(pluginDir, l10n string) []l10nFile {
 // enabled plugins under dataRoot to populate backend/CLI language packs without
 // starting any L3 Sidecars, AssetServer, or service dependency reconciliation.
 func LoadStaticLocalePacks(dataRoot string) map[i18n.Locale]i18n.PluginCatalog {
-	if strings.TrimSpace(dataRoot) == "" {
-		i18n.SetPluginCatalogs(nil)
-		return nil
-	}
-	layout := NewPluginsLayout(dataRoot)
-	if DidLastStartupCrash(layout.Root) {
-		i18n.SetPluginCatalogs(nil)
-		return nil
-	}
-	st, err := NewStateStore(layout.Root).Load()
-	if err != nil || st == nil || len(st.Plugins) == 0 {
-		i18n.SetPluginCatalogs(nil)
-		return nil
-	}
-
-	type staticCandidate struct {
-		id   string
-		dir  string
-		rec  *PluginRecord
-		rank int
-	}
-	var candidates []staticCandidate
-	for id, rec := range st.Plugins {
-		if rec == nil || !rec.Enabled || rec.Source == SourceBuiltin || rec.Source == SourceBundled {
-			continue
-		}
-		var dir string
-		if rec.Source == SourceDevLink {
-			if !st.DeveloperMode || strings.TrimSpace(rec.DevPath) == "" {
-				continue
-			}
-			dir = rec.DevPath
-		} else {
-			if rec.Version == "" || !reReverseDomainID.MatchString(id) {
-				continue
-			}
-			if _, err := ParseSemVer(rec.Version); err != nil {
-				continue
-			}
-			safeDir, err := safeJoin(layout.PkgsDir(), id+"/"+rec.Version)
-			if err != nil {
-				continue
-			}
-			dir = safeDir
-		}
-		candidates = append(candidates, staticCandidate{
-			id:   id,
-			dir:  dir,
-			rec:  rec,
-			rank: localeTrustRank(rec.Source, rec.Trust),
-		})
-	}
-	sort.Slice(candidates, func(i, j int) bool {
-		if candidates[i].rank != candidates[j].rank {
-			return candidates[i].rank < candidates[j].rank
-		}
-		return candidates[i].id < candidates[j].id
+	plugins := scanApprovedStaticPlugins(dataRoot, func(man Manifest) bool {
+		return len(man.Contributes.Locales) > 0
 	})
+	if len(plugins) == 0 {
+		i18n.SetPluginCatalogs(nil)
+		return nil
+	}
 
 	type staticLocaleItem struct {
 		canon i18n.Locale
@@ -503,42 +451,17 @@ func LoadStaticLocalePacks(dataRoot string) map[i18n.Locale]i18n.PluginCatalog {
 		lc    LocaleContribution
 	}
 	var items []staticLocaleItem
-	for _, c := range candidates {
-		raw, err := os.ReadFile(filepath.Join(c.dir, "plugin.json"))
-		if err != nil {
-			continue
-		}
-		var man Manifest
-		if json.Unmarshal(raw, &man) != nil || len(man.Contributes.Locales) == 0 {
-			continue
-		}
-		if c.id != "" && man.ID != c.id {
-			continue
-		}
-		trust := c.rec.Trust
-		if trust == "" {
-			trust = TrustCommunity
-		}
-		if c.rec.Source == SourceDevLink {
-			trust = TrustDev
-		}
-		_, _, entryHash, err := resolveManifestEntry(man, c.dir, false)
-		if err != nil {
-			continue
-		}
-		if computeNeedsApproval(man, trust, c.rec.ApprovedPermissions, c.rec.ApprovedEntryHash, entryHash) {
-			continue
-		}
-		for _, lc := range man.Contributes.Locales {
+	for _, p := range plugins {
+		for _, lc := range p.man.Contributes.Locales {
 			canon, ok := i18n.ParseLocale(lc.Locale)
 			if !ok {
 				continue
 			}
 			items = append(items, staticLocaleItem{
 				canon: canon,
-				rank:  c.rank,
-				id:    c.id,
-				dir:   c.dir,
+				rank:  p.rank,
+				id:    p.id,
+				dir:   p.dir,
 				lc:    lc,
 			})
 		}

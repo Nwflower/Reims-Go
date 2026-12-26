@@ -22,6 +22,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/qmp"
+	"github.com/Nwflower/reims-go/internal/vmstart"
 	"golang.org/x/sys/windows"
 )
 
@@ -80,6 +81,9 @@ func (c *Client) StartIncoming(ctx context.Context, d VMDetail, launchArgs strin
 	}
 
 	args := []string{"start", d.Name}
+	if vmstart.Headless(ctx) {
+		args = append(args, "--headless")
+	}
 	digest := files.ConfigHash
 	if support.OneShot {
 		args = append(args, "--incoming")

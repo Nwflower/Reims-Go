@@ -43,7 +43,6 @@ func newConsoleTestApp(t *testing.T) *consoleTestApp {
 		vm: vmInventoryController{
 			transitions:    map[string]string{},
 			pendingChanges: map[string][]PendingChange{},
-			diskPaths:      map[string]cachedDiskPath{},
 			procSamples:    map[string]host.ProcessSample{},
 		},
 	}

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -281,13 +282,27 @@ func downloadPinnedURL(ctx context.Context, client *http.Client, rawURL, cacheDi
 		_ = os.Remove(part)
 		return nil
 	}
-	_ = os.Remove(dest)
-	if err := os.Rename(part, dest); err != nil {
-		_ = os.Remove(part)
+	// Never unlink a concurrent prefetch's result. On Windows a competing
+	// rename can also briefly deny access to the destination for verification.
+	for delay := 5 * time.Millisecond; ; delay *= 2 {
+		err := os.Rename(part, dest)
+		if err == nil {
+			break
+		}
 		if ok, _ := fileMatchesSHA256(dest, asset.SHA256); ok {
+			_ = os.Remove(part)
 			return nil
 		}
-		return err
+		if runtime.GOOS != "windows" || !errors.Is(err, os.ErrPermission) || delay > 80*time.Millisecond {
+			_ = os.Remove(part)
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			_ = os.Remove(part)
+			return ctx.Err()
+		case <-time.After(delay):
+		}
 	}
 	_ = os.Remove(dest + ".part")
 	return nil

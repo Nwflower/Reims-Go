@@ -164,7 +164,6 @@ func newFakeInstallSupervisorApp(t *testing.T, drv *fakeInstallSupervisorDriver)
 			pendingChanges:     make(map[string][]PendingChange),
 			rebootWatchers:     make(map[string]rebootWatcherEntry),
 			installSupervisors: make(map[string]rebootWatcherEntry),
-			diskPaths:          make(map[string]cachedDiskPath),
 			procSamples:        make(map[string]host.ProcessSample),
 		},
 		pollWake: make(chan struct{}, 1),
@@ -273,7 +272,7 @@ func TestCanceledInstallCannotRestartVM(t *testing.T) {
 	a.vm.installSupervisors[key] = rebootWatcherEntry{id: 1, cancel: func() {}}
 	a.cancelInstallSupervisor(key)
 	// A late callback may still have a live context after losing ownership.
-	started, err := a.startWatchedVM(t.Context(), 1, vm.Ref(), true)
+	started, err := a.startWatchedVM(t.Context(), 1, vm.Ref(), true, false)
 	if err != nil || started || drv.starts != 0 {
 		t.Fatalf("late install restart: started=%v starts=%d err=%v", started, drv.starts, err)
 	}

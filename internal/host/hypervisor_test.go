@@ -194,3 +194,86 @@ func TestPendingHypervisorBootFastRebootAndSleepResilience(t *testing.T) {
 		t.Fatalf("fallback fast reboot with reset TickMs must expire pending state, got %q", got)
 	}
 }
+
+func TestHypervisorBootStatePerDataRoot(t *testing.T) {
+	rootA, rootB := t.TempDir(), t.TempDir()
+	for _, root := range []string{rootA, rootB} {
+		if err := os.Mkdir(filepath.Join(root, "tmp"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := RecordHypervisorBootState(rootA, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := ReadHypervisorBootState(rootA); got != HypervisorBootOff {
+		t.Fatalf("rootA after disable = %q, want off", got)
+	}
+	if err := RecordHypervisorBootState(rootB, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := ReadHypervisorBootState(rootB); got != HypervisorBootAuto {
+		t.Fatalf("rootB after enable = %q, want auto", got)
+	}
+	if got := ReadHypervisorBootState(rootA); got != HypervisorBootOff {
+		t.Fatalf("rootA after switching to rootB = %q, want off", got)
+	}
+	if err := RecordHypervisorBootState(rootA, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := ReadHypervisorBootState(rootA); got != HypervisorBootAuto {
+		t.Fatalf("rootA after re-enable = %q, want auto", got)
+	}
+}
+
+func TestReadHypervisorBootStateEdgeCases(t *testing.T) {
+	root := t.TempDir()
+	if err := RecordHypervisorBootState("", true); err != nil {
+		t.Fatal(err)
+	}
+	if got := ReadHypervisorBootState(""); got != "" {
+		t.Fatalf("unconfirmed root has state %q", got)
+	}
+	if err := RecordHypervisorBootState(root, false); err == nil {
+		t.Fatal("missing tmp directory should prevent persistence")
+	}
+	dir := filepath.Join(root, "tmp")
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("unexpected tmp directory, stat error = %v", err)
+	}
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := ReadHypervisorBootState(root); got != "" {
+		t.Fatalf("missing file has state %q", got)
+	}
+	for _, raw := range []string{"", "{", `{"target":1}`, `{"target":"on"}`, `{"target":"Auto"}`} {
+		if err := os.WriteFile(filepath.Join(dir, hypervisorBootStateFileName), []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := ReadHypervisorBootState(root); got != "" {
+			t.Errorf("read %q as %q, want unknown", raw, got)
+		}
+	}
+}
+
+func TestResolvePendingHypervisorTargetCombinations(t *testing.T) {
+	cases := []struct {
+		live   WHPXState
+		enable bool
+		want   string
+	}{
+		{WHPXReady, true, ""},
+		{WHPXReady, false, HypervisorBootOff},
+		{WHPXHypervisorOff, true, HypervisorBootAuto},
+		{WHPXHypervisorOff, false, ""},
+		{WHPXNoHypervisor, true, HypervisorBootAuto},
+		{WHPXNoHypervisor, false, ""},
+		{WHPXMissing, true, HypervisorBootAuto},
+		{WHPXMissing, false, ""},
+	}
+	for _, tc := range cases {
+		if got := ResolvePendingHypervisorTarget(tc.live, tc.enable); got != tc.want {
+			t.Errorf("ResolvePendingHypervisorTarget(%s, %v) = %q, want %q", tc.live, tc.enable, got, tc.want)
+		}
+	}
+}

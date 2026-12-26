@@ -140,3 +140,59 @@ func TestKindRegistryRejectsUnsafeExecutablesAndRequiredFiles(t *testing.T) {
 		t.Fatalf("UtilityPath must reject traversal executable, got %q", inst.UtilityPath())
 	}
 }
+
+func TestReimsVMMRuntimeKindRegistrationAndResolution(t *testing.T) {
+	kr := NewKindRegistry()
+	spec := ReimsVMMKindSpec()
+	if err := kr.Register(spec); err != nil {
+		t.Fatalf("register reims-vmm kind: %v", err)
+	}
+	gotSpec, ok := kr.Get(ReimsVMMKind)
+	if !ok || gotSpec.ControlExecutable != "reims-vmm" {
+		t.Fatalf("Get(reims-vmm) = (%+v, %v)", gotSpec, ok)
+	}
+
+	root := t.TempDir()
+	cfg := &config.Config{DataRoot: root}
+	if err := cfg.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	vmmDir := filepath.Join(cfg.RuntimesDir(), ReimsVMMKind, "0.1.0")
+	if err := os.MkdirAll(filepath.Join(vmmDir, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(vmmDir, "bin", "reims-vmm.exe"), []byte("fake-vmm"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rawM, err := json.Marshal(Manifest{
+		SchemaVersion: 2,
+		Kind:          ReimsVMMKind,
+		RuntimeAPI:    ReimsVMMRuntimeAPI,
+		Commit:        "0.1.0",
+		BuiltAt:       "2026-12-20T00:00:00Z",
+		Capabilities:  []string{"whp", "virtio-blk", "virtio-net", "control-v1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(vmmDir, "manifest.json"), rawM, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	inst, err := ResolveForKindWithRegistry(cfg, ReimsVMMKind, kr)
+	if err != nil {
+		t.Fatalf("ResolveForKindWithRegistry(reims-vmm): %v", err)
+	}
+	if inst.Commit != "0.1.0" || inst.Kind != ReimsVMMKind {
+		t.Fatalf("resolved reims-vmm = %+v", inst)
+	}
+	if filepath.Base(inst.ControlPath()) != "reims-vmm.exe" && filepath.Base(inst.ControlPath()) != "reims-vmm" {
+		t.Fatalf("unexpected ControlPath %q", inst.ControlPath())
+	}
+	if err := CheckCompatibility(ReimsVMMKind, "^1.0.0", *inst); err != nil {
+		t.Fatalf("CheckCompatibility: %v", err)
+	}
+	if err := validateKindRequiredFiles(vmmDir, spec, true); err != nil {
+		t.Fatalf("validateKindRequiredFiles: %v", err)
+	}
+}

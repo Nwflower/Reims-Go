@@ -23,6 +23,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/packetbridge"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
+	"github.com/Nwflower/reims-go/internal/privsock"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 )
 
@@ -398,6 +399,9 @@ func (a *App) GetVMNetworkPlan(name, mode, uplink string) (result VMNetworkPlan,
 	ctx, cancel := context.WithTimeout(a.baseCtx(), 30*time.Second)
 	defer cancel()
 	if mode == "bridge" {
+		if err := packetbridge.Available(); err != nil {
+			return result, err
+		}
 		adapters, err := packetbridge.ListAdapters(ctx)
 		if err != nil {
 			return result, err
@@ -610,8 +614,8 @@ func (a *App) preparePacketNetwork(ctx context.Context, c networkControlClient, 
 		}
 	} else {
 		sockPath = normalizeSocketPath(record.SocketPath)
-		if sockPath == "" {
-			sockPath = reims.VMUnixSocketPath(d.Directory, a.tempDir(), d.Name, "bridge.sock")
+		if sockPath == "" || !privsock.Suitable(filepath.Dir(sockPath)) {
+			sockPath = privsock.VMSocketPath(d.Directory, a.tempDir(), d.Name, "bridge.sock")
 		}
 		if !sameSocketPath(record.SocketPath, sockPath) || record.Mode != "bridge" || record.PacketPort != 0 {
 			updated := reims.NetworkRecord{

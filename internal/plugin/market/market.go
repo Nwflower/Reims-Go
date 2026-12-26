@@ -589,7 +589,7 @@ func isDefaultMarketURLs(urls []string) bool {
 		return false
 	}
 	for _, u := range urls {
-		if u != DefaultMarketIndexURL && u != DefaultMarketMirrorURL {
+		if !strings.EqualFold(u, DefaultMarketIndexURL) && !strings.EqualFold(u, DefaultMarketMirrorURL) {
 			return false
 		}
 	}

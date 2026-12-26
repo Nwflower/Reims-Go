@@ -10,6 +10,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
 	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
+	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
 func suspendVM(ctx context.Context, cfg *config.Config, driverID, name string) error {
@@ -31,7 +32,7 @@ func suspendVM(ctx context.Context, cfg *config.Config, driverID, name string) e
 	return nil
 }
 
-func resumeVM(ctx context.Context, cfg *config.Config, driverID, name string, viaWindow bool) error {
+func resumeVM(ctx context.Context, cfg *config.Config, driverID, name string, viaWindow, headless bool) error {
 	svc, closeService, err := openCLILifecycle(cfg)
 	if err != nil {
 		return err
@@ -43,14 +44,18 @@ func resumeVM(ctx context.Context, cfg *config.Config, driverID, name string, vi
 	}
 	ref := vm.Ref()
 	if viaWindow && windowHandoffWorks {
-		return runInWindow(ctx, cfg, ref.DriverID, ref.Name, true)
+		return runInWindow(ctx, cfg, ref.DriverID, ref.Name, true, headless)
 	}
 	if err := requireDirectNetwork(vm); err != nil {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "Resuming %s...\n", ref.Name)
 	startAt := time.Now()
-	if _, err := svc.Resume(ctx, ref, nil, os.Stdout, os.Stderr); err != nil {
+	resumeCtx := ctx
+	if headless {
+		resumeCtx = vmstart.WithHeadless(resumeCtx)
+	}
+	if _, err := svc.Resume(resumeCtx, ref, nil, os.Stdout, os.Stderr); err != nil {
 		return err
 	}
 	rep := host.Inspect(cfg.DataRoot)

@@ -32,16 +32,20 @@ type Client struct {
 	imagesDir   string
 	tempDir     string
 	qemuPath    string
+	qemuImgPath string
 	registryDir string
 	probeGPUs   func() []host.GPUInfo
 	statFile    func(string) (os.FileInfo, error)
 	checkLaunch func(context.Context, io.Writer) error
+
+	listPhysicalDisks func() ([]host.RawDiskCandidate, error)
 }
 
 func NewClient(cfg *config.Config, installed rt.Installed) *Client {
 	c := &Client{
 		Binary:           installed.ReimsCtlPath(),
 		qemuPath:         installed.QemuPath(),
+		qemuImgPath:      installed.QemuImgPath(),
 		Env:              rt.BuildChildEnv(cfg, installed),
 		DisplayFixedMode: installed.Manifest.HasCapability("display-fixed-mode"),
 		WindowAspectLock: installed.Manifest.HasCapability(rt.WindowAspectLockCapability),
@@ -50,6 +54,11 @@ func NewClient(cfg *config.Config, installed rt.Installed) *Client {
 		c.Locale = cfg.Locale
 		if cfg.DataRoot != "" {
 			selection := *cfg
+			if host.Platform().RawDisk && installed.Manifest.HasCapability("win32-native-aio") {
+				c.listPhysicalDisks = func() ([]host.RawDiskCandidate, error) {
+					return host.ListPhysicalInstallDisks(selection.DataRoot)
+				}
+			}
 			c.checkLaunch = func(ctx context.Context, warnings io.Writer) error {
 				return rt.CheckLaunch(ctx, selection, installed, warnings)
 			}
@@ -100,6 +109,7 @@ type VMListItem = driver.VMListItem
 type VMDetail struct {
 	Name                   string `json:"name"`
 	State                  string `json:"state"`
+	Headless               bool   `json:"headless,omitempty"`
 	Kind                   string `json:"kind"`
 	Directory              string `json:"directory"`
 	QMPSocket              string `json:"-"`
@@ -176,6 +186,7 @@ type CreateOpts struct {
 	DiskSize       string `json:"disk_size,omitempty"`
 	Disk           string `json:"disk,omitempty"`
 	DiskMode       string `json:"disk_mode,omitempty"`
+	PhysicalDiskID string `json:"physical_disk_id,omitempty"`
 	DiskController string `json:"disk_controller,omitempty"`
 	DiskCache      string `json:"disk_cache,omitempty"`
 	Graphics       string `json:"graphics,omitempty"`
@@ -311,6 +322,16 @@ func (c *Client) ReadLogs(ctx context.Context, name string, serial bool) (string
 }
 
 func (c *Client) Create(ctx context.Context, o CreateOpts, stdout, stderr io.Writer) error {
+	physical := o.PhysicalDiskID != "" || host.IsWindowsWholeDiskPath(o.Disk)
+	if physical {
+		mode := strings.ToLower(strings.TrimSpace(o.DiskMode))
+		if mode != "" && mode != "in-place" && mode != "inplace" {
+			return fmt.Errorf("%s", i18n.T(c.Locale, "validate.raw_disk_in_place_only"))
+		}
+		if c.imagesDir == "" || o.Start {
+			return c.physicalDiskError()
+		}
+	}
 	args, err := BuildCreateArgs(o)
 	if err != nil {
 		return err
@@ -318,7 +339,7 @@ func (c *Client) Create(ctx context.Context, o CreateOpts, stdout, stderr io.Wri
 	if c.imagesDir == "" || o.Disk == "" {
 		return c.run(ctx, stdout, stderr, args...)
 	}
-	return c.createWithDisk(ctx, o, args, stdout, stderr)
+	return c.createWithDisk(ctx, o, physical, args, stdout, stderr)
 }
 
 func (c *Client) Set(ctx context.Context, o SetOpts, stdout, stderr io.Writer) error {
@@ -426,28 +447,40 @@ func parseStartHelp(help string, needExtraArgs bool) IncomingSupport {
 	return IncomingSupport{OneShot: oneShot, Checked: oneShot && digest && dir && receipt}
 }
 
+// StartOpts configures a single `reims-ctl start` invocation.
+type StartOpts struct {
+	Headless bool
+}
+
 func (c *Client) Start(ctx context.Context, name string, stdout, stderr io.Writer) error {
+	return c.StartWithOptions(ctx, name, StartOpts{}, stdout, stderr)
+}
+
+func (c *Client) StartWithOptions(ctx context.Context, name string, opts StartOpts, stdout, stderr io.Writer) error {
+	if opts.Headless && !c.SupportsStartHeadless() {
+		return i18n.NewCodedError(c.Locale, "E_HEADLESS_UNSUPPORTED_RUNTIME", "err.headless.unsupported_runtime", nil, nil)
+	}
 	release, err := c.LockLaunch(ctx, name, stderr)
 	if err != nil {
 		return err
 	}
 	defer release()
-	return c.run(ctx, stdout, stderr, "start", name)
+	args := []string{"start"}
+	if opts.Headless {
+		args = append(args, "--headless")
+	}
+	args = append(args, name)
+	return c.run(ctx, stdout, stderr, args...)
 }
 
 // LockLaunch completes the blocking preflight before the final snapshot validation.
 func (c *Client) LockLaunch(ctx context.Context, name string, stderr io.Writer) (func(), error) {
-	release, err := c.LockDiskForWrite(ctx, name, "")
-	if err != nil {
-		return nil, err
-	}
 	if c.checkLaunch != nil {
 		if err := c.checkLaunch(ctx, stderr); err != nil {
-			release()
 			return nil, err
 		}
 	}
-	return release, nil
+	return c.LockDiskForWrite(ctx, name, "")
 }
 
 func (c *Client) Stop(ctx context.Context, name string, stdout, stderr io.Writer, flags ...string) error {

@@ -324,9 +324,9 @@ export const vmZh: Record<string, string> = {
   "toastFileDelivered": "已发送 {name}",
   "toastFilesDelivered": "{n, plural, other {已投递 # 个文件到共享目录}}",
   "toastGuestToolsAttached": "已挂载 Guest Tools 工具盘（REIMSTOOLS）",
-  "toastGuestToolsAttachedNextStart": "已挂载 Guest Tools 工具盘，重启虚拟机后在访达中可见",
+  "toastGuestToolsAttachedNextStart": "下次启动虚拟机时将挂载 Guest Tools 工具盘",
   "toastGuestToolsDetached": "已弹出工具盘",
-  "toastGuestToolsDetachedNextStart": "已弹出工具盘，下次启动生效",
+  "toastGuestToolsDetachedNextStart": "下次启动虚拟机时将弹出 Guest Tools 工具盘",
   "toastHostDNSOff": "已关闭宿主机 DNS 代理",
   "toastHostDNSOn": "已开启宿主机 DNS 代理",
   "toastInstallFinished": "已退出恢复模式",
@@ -370,6 +370,7 @@ export const vmZh: Record<string, string> = {
   "vmActivityVMRunning": "{name} 已启动",
   "vmActivityVMStopped": "{name} 已停止",
   "vmActivityVMSuspended": "{name} 已挂起",
+  "vmHeadlessNoWindowTip": "虚拟机当前以无头模式在后台运行，未打开显示窗口",
 }
 
 export const vmEn: Record<string, string> = {
@@ -696,9 +697,9 @@ export const vmEn: Record<string, string> = {
   "toastFileDelivered": "Sent {name}",
   "toastFilesDelivered": "{n, plural, one {Sent # file to the shared folder} other {Sent # files to the shared folder}}",
   "toastGuestToolsAttached": "Guest Tools disk (REIMSTOOLS) attached",
-  "toastGuestToolsAttachedNextStart": "Guest Tools disk attached — restart VM to mount in Finder",
+  "toastGuestToolsAttachedNextStart": "The Guest Tools disk will be attached on the next VM start",
   "toastGuestToolsDetached": "Tools disk ejected",
-  "toastGuestToolsDetachedNextStart": "Tools disk ejected; applies on next start",
+  "toastGuestToolsDetachedNextStart": "The Guest Tools disk will be ejected on the next VM start",
   "toastHostDNSOff": "Host DNS proxy disabled",
   "toastHostDNSOn": "Host DNS proxy enabled",
   "toastInstallFinished": "Exited recovery mode",
@@ -742,4 +743,5 @@ export const vmEn: Record<string, string> = {
   "vmActivityVMRunning": "{name} started",
   "vmActivityVMStopped": "{name} stopped",
   "vmActivityVMSuspended": "{name} suspended",
+  "vmHeadlessNoWindowTip": "This VM is running headless in the background without a display window",
 }

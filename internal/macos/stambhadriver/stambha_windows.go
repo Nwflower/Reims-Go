@@ -15,12 +15,13 @@ import (
 )
 
 type stambhaProcess struct {
-	PID     int              `json:"pid"`
-	Created windows.Filetime `json:"created"`
+	PID      int              `json:"pid"`
+	Created  windows.Filetime `json:"created"`
+	Headless bool             `json:"headless,omitempty"`
 }
 
 // Retain the successful job policy on cmd so the companion bridge shares QEMU's lifetime.
-func stambhaStartProcess(cmd *exec.Cmd, dir string) (int, error) {
+func stambhaStartProcess(cmd *exec.Cmd, dir string, headless bool) (int, error) {
 	// Use CREATE_NO_WINDOW without HideWindow (STARTF_USESHOWWINDOW/SW_HIDE) so
 	// QEMU opens no console window while reims-vgpu's first ShowWindow(SW_SHOW)
 	// on its native Vulkan display window is not swallowed by Win32.
@@ -55,7 +56,7 @@ func stambhaStartProcess(cmd *exec.Cmd, dir string) (int, error) {
 		windows.CloseHandle(handle)
 	}
 	if err == nil {
-		err = driver.WriteVMRecord(dir, stambhaProcessRecord, stambhaProcess{PID: pid, Created: created})
+		err = driver.WriteVMRecord(dir, stambhaProcessRecord, stambhaProcess{PID: pid, Created: created, Headless: headless})
 	}
 	if err != nil {
 		_ = active.Process.Kill()

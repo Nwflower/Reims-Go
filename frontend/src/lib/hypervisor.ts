@@ -1,6 +1,7 @@
 import '../i18n/domains/settings.gen'
 import { I18nKey, t } from '../i18n'
 import { vmRefKey } from './vmRef'
+import { hostCapabilities, type HostCapabilities } from './hostCapabilities'
 import type { Config, HostReport, Locale, Task, VMListItem } from '../types'
 
 interface HypervisorSettingsView {
@@ -10,6 +11,7 @@ interface HypervisorSettingsView {
   badgeClass: 'badge-ok' | 'badge-warn' | 'badge-accent'
   badgeLabel: string
   subLabel: string
+  stateLine: string
   actionLabel: string
   actionVariant: 'primary' | 'secondary'
   targetEnable: boolean
@@ -49,18 +51,24 @@ export function hasHypervisorBlockingWork(
 
 export function buildHypervisorSettingsView(
   locale: Locale,
-  host: Pick<HostReport, 'whpx' | 'pending_hypervisor_boot' | 'hvci_enabled' | 'vbs_running'>,
+  host: Pick<HostReport, 'whpx' | 'pending_hypervisor_boot' | 'hypervisor_boot_launch' | 'hvci_enabled' | 'vbs_running'>,
   config: Pick<Config, 'enable_hypervisor_switch'>,
   hasBlockingWork: boolean,
 ): HypervisorSettingsView {
-  const tr = (k: I18nKey) => t(locale, k)
+  const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
   const supported = host.whpx !== 'unsupported'
   const gateEnabled = supported && Boolean(config.enable_hypervisor_switch)
   const pending = host.pending_hypervisor_boot === 'auto' || host.pending_hypervisor_boot === 'off'
     ? host.pending_hypervisor_boot
     : ''
+  // The last setting this app wrote may differ from the live WHPX probe.
+  const bootLaunch = host.hypervisor_boot_launch === 'auto' || host.hypervisor_boot_launch === 'off'
+    ? host.hypervisor_boot_launch
+    : ''
+  const running = host.whpx === 'ready'
+  // Keep a way to undo "off" even if VBS kept the hypervisor running.
   const isUndo = pending !== ''
-  const effectiveOn = pending === 'auto' ? true : pending === 'off' ? false : host.whpx === 'ready'
+  const effectiveOn = isUndo ? pending === 'auto' : running && bootLaunch !== 'off'
   const targetEnable = !effectiveOn
 
   let badgeClass: HypervisorSettingsView['badgeClass'] = 'badge-warn'
@@ -75,14 +83,14 @@ export function buildHypervisorSettingsView(
     badgeClass = 'badge-accent'
     badgeKey = 'hypervisorBadgePendingOn'
     subKey = 'hypervisorSubPendingOn'
-  } else if (host.whpx === 'ready') {
+  } else if (running) {
     badgeClass = 'badge-ok'
     badgeKey = 'hypervisorBadgeActive'
-    subKey = 'hypervisorSubActive'
+    subKey = bootLaunch === 'off' ? 'hypervisorSubOffStillRunning' : 'hypervisorSubActive'
   } else if (host.whpx === 'hypervisor_off') {
     badgeClass = 'badge-warn'
     badgeKey = 'hypervisorBadgeOff'
-    subKey = 'hypervisorSubOff'
+    subKey = bootLaunch === 'auto' ? 'hypervisorSubOffRecordedOn' : 'hypervisorSubOff'
   } else if (host.whpx === 'missing') {
     badgeClass = 'badge-warn'
     badgeKey = 'whpxMissingShort'
@@ -96,7 +104,16 @@ export function buildHypervisorSettingsView(
       : 'hypervisorActionEnable'
   const actionVariant: 'primary' | 'secondary' = !isUndo && !effectiveOn ? 'primary' : 'secondary'
   const disableBlockedByVMs = !targetEnable && hasBlockingWork
-  const showHVCINotice = Boolean(host.hvci_enabled || host.vbs_running) && (pending === 'off' || host.whpx === 'ready')
+  const showHVCINotice = Boolean(host.hvci_enabled || host.vbs_running) && (pending === 'off' || running)
+
+  const platformKnown = running || host.whpx === 'hypervisor_off'
+  const bootStale = (bootLaunch === 'auto') !== running
+  const stateLine = bootLaunch === '' || pending !== '' || !platformKnown
+    ? ''
+    : tr(bootStale ? 'hypervisorStateLineStale' : 'hypervisorStateLine', {
+        boot: tr(bootLaunch === 'auto' ? 'hypervisorBadgeActive' : 'hypervisorBadgeOff'),
+        run: tr(running ? 'hypervisorBadgeActive' : 'hypervisorBadgeOff'),
+      })
 
   return {
     supported,
@@ -105,6 +122,7 @@ export function buildHypervisorSettingsView(
     badgeClass,
     badgeLabel: tr(badgeKey),
     subLabel: tr(subKey),
+    stateLine,
     actionLabel: tr(actionKey),
     actionVariant,
     targetEnable,
@@ -116,9 +134,13 @@ export function buildHypervisorSettingsView(
 
 export function describeHostWHPX(
   locale: Locale,
-  host: Pick<HostReport, 'whpx' | 'pending_hypervisor_boot'>,
+  host: Pick<HostReport, 'whpx' | 'pending_hypervisor_boot' | 'os' | 'arch' | 'capabilities'>,
 ): HostWHPXSummary {
   const tr = (k: I18nKey) => t(locale, k)
+  const caps = hostCapabilities(host)
+  if (host.whpx === 'unsupported' || (caps.provider === 'whpx' && caps.virtualization === 'unsupported')) {
+    return { short: tr('whpxUnsupportedShort'), hint: tr('whpxUnsupported'), tone: 'warn', canEnable: false }
+  }
   if (host.pending_hypervisor_boot === 'auto') {
     return {
       short: tr('whpxPendingOnShort'),
@@ -146,5 +168,90 @@ export function describeHostWHPX(
       return { short: tr('whpxNoHvShort'), hint: tr('whpxNoHv'), tone: 'warn', canEnable: false }
     default:
       return { short: tr('whpxUnsupportedShort'), hint: tr('whpxUnsupported'), tone: 'warn', canEnable: false }
+  }
+}
+
+export function describeHostKVM(locale: Locale, kvm: string | undefined): {
+  short: string
+  hint: string
+  tone: 'ok' | 'warn'
+} {
+  const tr = (k: I18nKey) => t(locale, k)
+  switch (kvm) {
+    case 'ready':
+      return { short: tr('hostReady'), hint: '', tone: 'ok' }
+    case 'missing':
+      return { short: tr('kvmMissingShort'), hint: tr('kvmMissing'), tone: 'warn' }
+    case 'permission':
+      return { short: tr('kvmPermissionShort'), hint: tr('kvmPermission'), tone: 'warn' }
+    case 'no_virt':
+      return { short: tr('kvmNoVirtShort'), hint: tr('kvmNoVirt'), tone: 'warn' }
+    case 'unsupported':
+      return { short: tr('kvmUnsupportedShort'), hint: tr('kvmUnsupported'), tone: 'warn' }
+    case 'probing':
+    case undefined:
+    case '':
+      return { short: tr('hostProbing'), hint: '', tone: 'warn' }
+    default:
+      return { short: tr('hostNeedsAction'), hint: tr('kvmMissing'), tone: 'warn' }
+  }
+}
+
+export function hostProviderLabel(caps: HostCapabilities, tr: (k: I18nKey) => string): string {
+  switch (caps.provider) {
+    case 'apple_vz':
+      return tr('appleVirtualizationTitle')
+    case 'whpx':
+      return tr('whpxTitle')
+    case 'kvm':
+      return 'KVM'
+    case 'none':
+      return tr('hostVirtualization')
+    default: {
+      const exhaustive: never = caps.provider
+      return exhaustive
+    }
+  }
+}
+
+/** Shared virtualization summary for HostView and Setup so KVM/WHPX/Apple VZ stay consistent. */
+export function describeHostVirtualization(
+  locale: Locale,
+  host: Pick<HostReport, 'whpx' | 'kvm' | 'pending_hypervisor_boot' | 'os' | 'arch' | 'capabilities' | 'apple_virtualization'>,
+  caps: HostCapabilities,
+  hostReady: boolean,
+): HostWHPXSummary {
+  const tr = (k: I18nKey) => t(locale, k)
+  switch (caps.provider) {
+    case 'whpx':
+      return describeHostWHPX(locale, host)
+    case 'apple_vz':
+      return {
+        short: tr(hostReady ? 'hostReady' : caps.runner === 'probing' ? 'hostProbing' : 'hostNeedsAction'),
+        hint: [tr('diagFindingNivfoldDesc'), host.apple_virtualization?.detail].filter(Boolean).join(' '),
+        tone: hostReady ? 'ok' : 'warn',
+        canEnable: false,
+      }
+    case 'kvm': {
+      const kvm = describeHostKVM(locale, host.kvm)
+      if (caps.virtualization === 'ready') {
+        return { short: tr('hostReady'), hint: '', tone: 'ok', canEnable: false }
+      }
+      if (caps.virtualization === 'probing') {
+        return { short: tr('hostProbing'), hint: kvm.hint, tone: 'warn', canEnable: false }
+      }
+      return { short: kvm.short, hint: kvm.hint, tone: 'warn', canEnable: false }
+    }
+    case 'none':
+      return {
+        short: tr(caps.virtualization === 'unsupported' ? 'kvmUnsupportedShort' : 'hostNeedsAction'),
+        hint: caps.virtualization === 'unsupported' ? tr('kvmUnsupported') : '',
+        tone: 'warn',
+        canEnable: false,
+      }
+    default: {
+      const exhaustive: never = caps.provider
+      return exhaustive
+    }
   }
 }

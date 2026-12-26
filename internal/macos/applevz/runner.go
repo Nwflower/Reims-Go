@@ -1,3 +1,5 @@
+//go:build darwin
+
 package applevz
 
 import (
@@ -17,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
 // RunnerFile identifies the installed helper without launching it.
@@ -219,6 +222,9 @@ func (d *Driver) control(ctx context.Context, name, action string, force bool, s
 func (d *Driver) Start(ctx context.Context, req driver.StartRequest) (driver.StartResult, error) {
 	if req.Ref.DriverID != "" && req.Ref.DriverID != ID {
 		return driver.StartResult{}, fmt.Errorf("incorrect driver %q", req.Ref.DriverID)
+	}
+	if vmstart.Headless(ctx) {
+		return driver.StartResult{}, errors.New("headless mode is not supported by the Apple Virtualization driver")
 	}
 	if err := startIntents(req); err != nil {
 		return driver.StartResult{}, err

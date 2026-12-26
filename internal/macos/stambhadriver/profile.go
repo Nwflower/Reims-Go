@@ -470,7 +470,8 @@ func (d *StambhaDriver) Show(_ context.Context, name string) (driver.VMInfo, err
 	for k, v := range installData {
 		driverData[k] = v
 	}
-	return driver.VMInfo{Name: name, DriverID: d.ID(), State: state, PID: pid, CPUs: profile.CPUs,
+	headless := state == "running" && (proc.Headless || !profile.Display)
+	return driver.VMInfo{Name: name, DriverID: d.ID(), State: state, Headless: headless, PID: pid, CPUs: profile.CPUs,
 		Memory: fmt.Sprintf("%dM", profile.MemoryMiB), DiskSummary: profile.Disk, DiskPath: profile.Disk, Directory: dir,
 		GuestOS:      &driver.GuestOSInfo{Family: driver.GuestFamilyMacOS, Arch: "arm64"},
 		Phase:        phase,

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 )
 
@@ -151,7 +152,7 @@ func TestRecordVMListReportsWhatChanged(t *testing.T) {
 			lastVMListErr:  errors.New("reims-ctl failed"),
 			transitions:    map[string]string{key("rebooting"): "starting", key("new"): "starting"},
 			pendingChanges: map[string][]PendingChange{},
-			diskPaths:      map[string]cachedDiskPath{key("old-disk"): {}, key("kept"): {}},
+			procSamples:    map[string]host.ProcessSample{key("old-proc"): {}, key("kept"): {}},
 		},
 	}
 	change := a.recordVMList([]driver.VMListItem{item("crashed", "stopped"), item("rebooting", "stopped"), item("kept", "running"), item("new", "running")})
@@ -160,10 +161,10 @@ func TestRecordVMListReportsWhatChanged(t *testing.T) {
 		t.Error("a good listing after a failed one must count as recovered")
 	}
 	if len(change.removed) != 2 {
-		t.Errorf("removed = %v, want gone and old-disk", change.removed)
+		t.Errorf("removed = %v, want gone and old-proc", change.removed)
 	}
-	if _, ok := a.vm.diskPaths[key("old-disk")]; ok || len(a.vm.diskPaths) != 1 {
-		t.Errorf("diskPaths = %v, want only kept", a.vm.diskPaths)
+	if _, ok := a.vm.procSamples[key("old-proc")]; ok || len(a.vm.procSamples) != 1 {
+		t.Errorf("procSamples = %v, want only kept", a.vm.procSamples)
 	}
 	// "rebooting" is down only because it is being started again.
 	if !slices.Equal(change.stoppedBridges, []string{"crashed"}) {

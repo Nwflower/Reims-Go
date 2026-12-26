@@ -1,7 +1,0 @@
-{
-  "group": "fixes",
-  "order": 10,
-  "authors": ["reiasu2"],
-  "zh": "恢复挂起快照时会核对虚拟机进程和磁盘，避免误操作同名实例。新版运行时无需改写配置，旧版恢复中断后也能还原原配置。",
-  "en": "Resume verifies the VM process and open disks before loading a snapshot. New runtimes leave the configuration untouched. Older runtimes can recover the original configuration after an interrupted resume."
-}

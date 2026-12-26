@@ -105,6 +105,10 @@ func (a *App) SetHypervisorBoot(enable bool) (bool, error) {
 		return false, i18n.NewCodedError(loc, "E_HOST_HYPERVISOR_SET_FAILED", "err.hypervisor.set_failed", nil, err)
 	}
 
+	if err := host.RecordHypervisorBootState(persistRoot, enable); err != nil {
+		a.emitLog("host", "Windows boot settings changed, but the local boot record could not be saved: "+err.Error())
+	}
+
 	pending := recordPendingHypervisorBootFn(persistRoot, rep.WHPX, enable)
 	if pending == "" {
 		a.emitLog("host", "Restored Windows hypervisor boot configuration to match current session")

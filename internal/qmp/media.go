@@ -11,6 +11,10 @@ import (
 // AttachedFiles lists the inserted image and backing files for each block
 // device. QEMU's resolved image names include the real pflash and CD drives.
 func (c *Conn) AttachedFiles(vmDir string) ([]string, error) {
+	return c.attachedFiles(vmDir, nil)
+}
+
+func (c *Conn) attachedFiles(vmDir string, checkDrives func(map[string]string) error) ([]string, error) {
 	raw, err := c.Query("query-block", nil)
 	if err != nil {
 		return nil, err
@@ -30,6 +34,7 @@ func (c *Conn) AttachedFiles(vmDir string) ([]string, error) {
 		return nil, fmt.Errorf("decode query-block: %w", err)
 	}
 	var paths []string
+	drives := make(map[string]string)
 	for _, d := range devices {
 		if d.Inserted == nil {
 			continue
@@ -48,11 +53,20 @@ func (c *Conn) AttachedFiles(vmDir string) ([]string, error) {
 			if !filepath.IsAbs(name) {
 				name = filepath.Join(vmDir, name)
 			}
-			paths = append(paths, filepath.Clean(name))
+			name = filepath.Clean(name)
+			paths = append(paths, name)
+			if img == d.Inserted.Image {
+				drives[d.Device] = name
+			}
 		}
 	}
 	if len(paths) == 0 {
 		return nil, fmt.Errorf("no attached media reported by QEMU")
+	}
+	if checkDrives != nil {
+		if err := checkDrives(drives); err != nil {
+			return nil, err
+		}
 	}
 	slices.Sort(paths)
 	return slices.Compact(paths), nil

@@ -3,6 +3,8 @@ package plugin_test
 import (
 	"crypto/ed25519"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +12,89 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/plugin"
 )
+
+func TestL4ArchiveServesScannedEntries(t *testing.T) {
+	mgr, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	archive := makePluginZip(t, map[string][]byte{
+		"plugin.json": []byte(`{
+			"id":"test.iframe", "version":"1.0.0", "name":{"en-US":"Iframe"},
+			"entry":{"panelDir":"ui/panel/"}, "permissions":["ui:slot"],
+			"contributes":{
+				"panels":[{"id":"p","slot":"settings.plugin","entry":"status.html"}],
+				"views":[{"id":"v","location":"sidebar","title":{"en-US":"View"},"entry":"ui/panel/index.html"}],
+				"imageSources":[{"id":"s","title":{"en-US":"Images"}}]
+			}
+		}`),
+		"ui/panel/index.html":  []byte("view"),
+		"ui/panel/status.html": []byte("status"),
+		"index.html":           []byte("unrelated root page"),
+	}, nil, false)
+	info, err := mgr.InstallLocalArchive(t.Context(), archive, plugin.PackageInstallOptions{AllowUnsigned: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.Enable(t.Context(), info.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	reg := mgr.Registry()
+	for _, tc := range []struct{ entry, want string }{
+		{reg.Panels("settings.plugin")[0].Entry, "status"},
+		{reg.Views("sidebar")[0].Entry, "view"},
+		{reg.ImageSources()[0].Entry, "view"},
+	} {
+		w := httptest.NewRecorder()
+		mgr.Assets().ServeHTTP(w, httptest.NewRequest(http.MethodGet, mgr.Assets().AssetURL(info.ID, tc.entry), nil))
+		if w.Code != http.StatusOK || w.Body.String() != tc.want {
+			t.Errorf("GET %q = %d %q, want %q", tc.entry, w.Code, w.Body.String(), tc.want)
+		}
+	}
+}
+
+func TestL4EntryStaysWithinPanelDirectory(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "panel"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "panel2"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "panel2", "index.html"), []byte("sibling"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("outside"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	for _, entry := range []string{"index.html", "../index.html", "panel/../index.html", "panel2/index.html"} {
+		manifest := plugin.Manifest{
+			ID: "test.panel", Version: "1.0.0", Name: plugin.LocalizedText{EnUS: "Panel"},
+			Entry:       plugin.Entry{PanelDir: "panel"},
+			Contributes: plugin.Contributes{Panels: []plugin.PanelContribution{{ID: "p", Slot: "settings.plugin", Entry: entry}}},
+		}
+		data, err := json.Marshal(manifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "plugin.json"), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if !plugin.ScanDirectory(dir, "", plugin.ScanOptions{}).HardBlocked {
+			t.Errorf("scanner accepted %q outside panel", entry)
+		}
+		if _, err := mgr.LinkDev(t.Context(), dir); err == nil {
+			t.Errorf("linked %q outside panel", entry)
+		}
+	}
+}
 
 func TestScanDirectoryCleanL1Theme(t *testing.T) {
 	dir := t.TempDir()

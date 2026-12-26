@@ -1,0 +1,9 @@
+{
+  "group": "new",
+  "order": 20,
+  "authors": [
+    "privateNelli"
+  ],
+  "zh": "新增 Linux x86_64 宿主支持与 Arch Linux 构建运行指南。桌面客户端依赖系统 webkit2gtk-4.1 并保留原生标题栏，支持 KVM 就绪状态探测、Vulkan ICD 列举、Secret Service 会话密钥环、本地 Unix 控制通道、数据目录可写性检查以及便携式 Linux 运行时本地归档导入。客体网络支持 QEMU 用户态 NAT，按虚拟机选择的物理出口桥接仍仅支持 Windows，客户端更新保持手动。其他机型、显卡与完整自动安装仍待验证。",
+  "en": "Added Linux x86_64 host support with an Arch Linux build and run guide. The desktop client requires system webkit2gtk-4.1 with native title bars, probes KVM readiness and Vulkan ICDs, stores plugin secrets via Secret Service (with origin-guarded fallback), uses private Unix sockets for local control and VM endpoints, checks data-folder writability, and accepts local portable Linux runtime archives. Guest networking uses QEMU user-mode NAT while per-VM physical uplink bridging stays Windows-only and Linux updates remain manual. Additional hardware, GPUs, and full unattended auto-install remain unverified."
+}

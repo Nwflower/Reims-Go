@@ -85,14 +85,6 @@ func RevealFile(path string) error {
 	return OpenFolder(filepath.Dir(absPath))
 }
 
-// ErrOtherProcess: the PID now names a process other than the one expected.
-var ErrOtherProcess = errors.New("pid belongs to another process")
-
-// WaitProcessExit is not implemented off Windows; callers fall back to polling.
-func WaitProcessExit(ctx context.Context, pid uint32, imageSuffix string) error {
-	return errors.ErrUnsupported
-}
-
 func ApplyQEMUASLR(_, _ string) error { return errors.New("QEMU ASLR requires Windows") }
 
 func SyncQEMUASLR(ctx context.Context, _, _ string) error { return ctx.Err() }

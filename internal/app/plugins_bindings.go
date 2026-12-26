@@ -219,7 +219,26 @@ func (a *App) GetVMPluginSettings(vmKey string) map[string]map[string]any {
 	if mgr == nil {
 		return map[string]map[string]any{}
 	}
-	return mgr.GetAllVMSettings(vmKey)
+	out := mgr.GetAllVMSettings(vmKey)
+	if strings.TrimSpace(vmKey) == "" {
+		return out
+	}
+	var defaultChecked bool
+	var defaultAllow bool
+	for pluginID, vals := range out {
+		if !pluginDeclaresAIAccess(mgr, pluginID) {
+			continue
+		}
+		if _, explicit := mgr.SavedBoolSettingState(pluginID, vmKey, computerUseAccessSetting); explicit {
+			continue
+		}
+		if !defaultChecked {
+			defaultAllow = a.computerUseDefaultVMAccess(vmKey)
+			defaultChecked = true
+		}
+		vals[computerUseAccessSetting] = defaultAllow
+	}
+	return out
 }
 
 func (a *App) GetPluginUIContributions() PluginUIContributions {
@@ -234,20 +253,15 @@ func (a *App) GetPluginUIContributions() PluginUIContributions {
 	reg := mgr.Registry()
 	uiLocales, _ := mgr.ResolvedLocalePacks()
 	out := PluginUIContributions{
-		SafeMode:       mgr.SafeMode(),
-		CrashDetected:  mgr.CrashDetected(),
-		Menus:          mgr.LocalizeMenus(reg.Menus("")),
-		VMCards:        mgr.LocalizeVMCards(reg.VMCards()),
-		SettingsPages:  mgr.LocalizeSettingsPages(reg.SettingsPages()),
-		StatusItems:    mgr.LocalizeStatusItems(reg.StatusItems()),
-		Panels:         mgr.LocalizePanels(reg.Panels("")),
-		Views:          mgr.LocalizeViews(reg.Views("")),
-		ImageSources:   mgr.LocalizeImageSources(reg.ImageSources()),
-		VMTemplates:    reg.VMTemplates(),
-		Themes:         reg.Themes(),
-		Locales:        uiLocales,
-		RuntimeSources: reg.RuntimeSources(),
-		AssetToken:     mgr.Assets().Token(),
+		SafeMode:      mgr.SafeMode(),
+		CrashDetected: mgr.CrashDetected(),
+		Menus:         mgr.LocalizeMenus(reg.Menus("")),
+		Panels:        mgr.LocalizePanels(reg.Panels("")),
+		Views:         mgr.LocalizeViews(reg.Views("")),
+		ImageSources:  mgr.LocalizeImageSources(reg.ImageSources()),
+		Themes:        reg.Themes(),
+		Locales:       uiLocales,
+		AssetToken:    mgr.Assets().Token(),
 	}
 	if kr != nil {
 		out.RuntimeKinds = kr.List()

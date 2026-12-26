@@ -1,7 +1,6 @@
 package guesttools
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -10,6 +9,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/Nwflower/reims-go/internal/guesttools/rootfs"
 	"golang.org/x/net/webdav"
 )
 
@@ -122,31 +122,10 @@ func (s *Server) handleFolderWebDAV(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	prefix := "/dav-folders/" + vm.name + "/" + id
-	var src, dst string
-	if r.Method == "MOVE" || r.Method == "COPY" {
-		var status int
-		src, dst, status = davTransferPaths(r, prefix, true)
-		if status != http.StatusOK {
-			http.Error(w, http.StatusText(status), status)
-			return
-		}
-	}
-	handler, err := s.folderDAVHandler(vm, folder, prefix)
-	if err != nil {
-		http.Error(w, "folder unavailable", http.StatusNotFound)
-		return
-	}
-	if dst != "" {
-		if err := handler.FileSystem.(*rootWebDAVFS).checkTransfer(src, dst); err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				http.NotFound(w, r)
-				return
-			}
-			http.Error(w, "invalid transfer paths", http.StatusForbidden)
-			return
-		}
-	}
-	handler.ServeHTTP(w, r)
+	serveRootWebDAV(w, r, prefix, true,
+		func() (*webdav.Handler, error) { return s.folderDAVHandler(vm, folder, prefix) },
+		func(error) { http.Error(w, "folder unavailable", http.StatusNotFound) },
+	)
 }
 
 func (s *Server) folderDAVHandler(vm *registeredVM, folder ResolvedSharedFolder, prefix string) (*webdav.Handler, error) {
@@ -177,7 +156,7 @@ func (s *Server) folderDAVHandler(vm *registeredVM, folder ResolvedSharedFolder,
 		if verifyRoot != nil {
 			return verifyRoot(root, folder)
 		}
-		return checkSharedRootPath(root, folder.RootPath)
+		return rootfs.CheckSharedRootPath(root, folder.RootPath)
 	}
 	key := vm.key + "/folders/" + folder.ID
 	s.mu.RLock()
@@ -186,11 +165,11 @@ func (s *Server) folderDAVHandler(vm *registeredVM, folder ResolvedSharedFolder,
 	if entry.generation == folder.Generation {
 		return entry.handler, nil
 	}
-	fsys := &rootWebDAVFS{
-		root: sharedRoot{path: folder.RootPath}, readOnly: !folder.Writable,
-		verify: verify, verifyRoot: verifyRoot, accessMu: &s.folderAccessMu,
+	fsys := &rootfs.RootWebDAVFS{
+		Root: rootfs.SharedRoot{Path: folder.RootPath}, ReadOnly: !folder.Writable,
+		Verify: verify, VerifyRoot: verifyRoot, AccessMu: &s.folderAccessMu,
 	}
-	if err := fsys.probe(); err != nil {
+	if err := fsys.Probe(); err != nil {
 		return nil, err
 	}
 	s.mu.Lock()

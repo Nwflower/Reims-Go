@@ -23,7 +23,7 @@ func TestBuildSMBIOSType17Value(t *testing.T) {
 	}
 }
 
-func TestHasAndMergeSMBIOSType17Arg(t *testing.T) {
+func TestHasSMBIOSType17Arg(t *testing.T) {
 	if HasSMBIOSType17Arg("-machine kernel-irqchip=off") {
 		t.Fatal("unexpected true for unrelated args")
 	}
@@ -35,16 +35,6 @@ func TestHasAndMergeSMBIOSType17Arg(t *testing.T) {
 	}
 	if HasSMBIOSType17Arg("-smbios type=2") {
 		t.Fatal("unexpected true for type=2")
-	}
-
-	merged := MergeSMBIOSType17Args("-machine kernel-irqchip=off", 6400, 34, true)
-	if merged != "-machine kernel-irqchip=off -smbios type=17,speed=6400,memory_type=34" {
-		t.Fatalf("merged = %q", merged)
-	}
-	// Existing manual type=17 must not be duplicated.
-	keep := MergeSMBIOSType17Args("-smbios type=17,speed=5200", 6400, 34, true)
-	if keep != "-smbios type=17,speed=5200" {
-		t.Fatalf("existing type=17 altered: %q", keep)
 	}
 }
 

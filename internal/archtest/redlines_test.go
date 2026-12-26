@@ -18,13 +18,6 @@ var forbiddenBinaryExts = map[string]bool{
 	".so":    true,
 }
 
-// oskAllowlist contains the scanner that detects leaked Apple SMC keys in
-// third-party plugins and unit tests verifying redaction/scanning behavior.
-var oskAllowlist = map[string]bool{
-	"internal/plugin/scanner.go":       true,
-	"internal/app/diagnostics_test.go": true,
-}
-
 func TestRepositoryRedlines(t *testing.T) {
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
@@ -65,7 +58,7 @@ func TestRepositoryRedlines(t *testing.T) {
 			t.Errorf("%s: binary or Apple image extension %q must never be committed to the repository", rel, ext)
 			return nil
 		}
-		if !textExts[ext] || oskAllowlist[rel] || strings.HasSuffix(rel, "_test.go") {
+		if !textExts[ext] || strings.HasSuffix(rel, "_test.go") {
 			return nil
 		}
 		raw, err := os.ReadFile(p)

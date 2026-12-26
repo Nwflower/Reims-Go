@@ -40,12 +40,12 @@ func InspectDoctor(
 	}
 	var active *rt.Installed
 	// Keep the selected runtime visible for read-only and migrated folders.
-	// Only WHPX hosts depend on its readiness for their default driver.
+	// Portable-runtime hosts depend on its readiness for their default driver.
 	var err error
 	if cfg != nil {
 		active, err = rt.ResolveActive(cfg)
 	}
-	if rep.Capabilities.WindowsRuntime {
+	if rep.Capabilities.PortableRuntime || rep.Capabilities.WindowsRuntime {
 		switch {
 		case active != nil:
 			rep.Capabilities.Runner = host.Ready

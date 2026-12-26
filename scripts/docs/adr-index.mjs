@@ -53,7 +53,7 @@ export function collectAdrIndex(adrDir) {
     const lines = nonFenceLines(raw)
     let titleMatch = null
     let replaceLine = null
-    const headings = new Set()
+    const headings = []
     for (const line of lines) {
       const trimmed = line.trimEnd()
       if (!titleMatch) {
@@ -65,7 +65,7 @@ export function collectAdrIndex(adrDir) {
         if (m) replaceLine = m
       }
       if (trimmed.startsWith('## ')) {
-        headings.add(trimmed)
+        headings.push(trimmed)
       }
     }
     if (!titleMatch) {
@@ -76,9 +76,23 @@ export function collectAdrIndex(adrDir) {
       problems.push(`${name}: heading number D${titleMatch[1]} does not match filename D${num}`)
     }
 
-    for (const sec of REQUIRED_SECTIONS) {
-      if (!headings.has(sec)) {
-        problems.push(`${name}: missing required section "${sec}"`)
+    const headingSet = new Set(headings)
+    const missingSections = REQUIRED_SECTIONS.filter((sec) => !headingSet.has(sec))
+    for (const sec of missingSections) {
+      problems.push(`${name}: missing required section "${sec}"`)
+    }
+    if (missingSections.length === 0) {
+      const reqOrder = headings.filter((h) => REQUIRED_SECTIONS.includes(h))
+      if (reqOrder.join(' / ') !== REQUIRED_SECTIONS.join(' / ')) {
+        problems.push(`${name}: required sections must appear in order ${REQUIRED_SECTIONS.join('、')}`)
+      }
+      const reviewIdx = lines.findIndex((line) => line.trimEnd() === '## 重审条件')
+      if (reviewIdx >= 0) {
+        const nextHeading = lines.findIndex((line, i) => i > reviewIdx && line.trimEnd().startsWith('## '))
+        const reviewBody = lines.slice(reviewIdx + 1, nextHeading >= 0 ? nextHeading : undefined)
+        if (reviewBody.every((line) => line.trim() === '')) {
+          problems.push(`${name}: section "## 重审条件" must not be empty`)
+        }
       }
     }
 
@@ -90,6 +104,8 @@ export function collectAdrIndex(adrDir) {
           const oldNum = Number(m[1])
           if (oldNum === num) {
             problems.push(`${name}: cannot replace itself (D${num})`)
+          } else if (replacedBy.has(oldNum)) {
+            problems.push(`${name}: D${oldNum} is already marked replaced by D${replacedBy.get(oldNum)}`)
           } else {
             replaces.push(oldNum)
             replacedBy.set(oldNum, num)
@@ -114,6 +130,10 @@ export function collectAdrIndex(adrDir) {
         return
       }
       const n = Number(m[1])
+      if (bareRetired.has(n)) {
+        problems.push(`retired.txt:${idx + 1}: duplicate retired number D${n}`)
+        return
+      }
       if (liveNumbers.has(n)) {
         problems.push(`retired.txt:${idx + 1}: D${n} is still live (${liveNumbers.get(n)})`)
       }
@@ -160,7 +180,29 @@ export function collectAdrIndex(adrDir) {
     '',
   ]
 
-  return { markdown: lines.join('\n'), problems }
+  return {
+    markdown: lines.join('\n'),
+    problems,
+    live: new Set(liveNumbers.keys()),
+    retired: allRetired,
+    decisionsCount: decisions.length,
+  }
+}
+
+export function checkAdrIndex(repoRoot = REPO_ROOT) {
+  const adrDir = path.join(repoRoot, 'docs', 'adr')
+  const readmePath = path.join(adrDir, 'README.md')
+  const { markdown, problems, live, retired, decisionsCount } = collectAdrIndex(adrDir)
+  const out = [...problems]
+  if (out.length === 0) {
+    const current = fs.existsSync(readmePath)
+      ? fs.readFileSync(readmePath, 'utf8').replace(/\r\n/g, '\n')
+      : ''
+    if (current !== markdown) {
+      out.push('docs/adr/README.md is out of date. Run: node scripts/docs/adr-index.mjs')
+    }
+  }
+  return { problems: out, live, retired, decisionsCount }
 }
 
 function main(args) {

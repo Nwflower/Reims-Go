@@ -54,9 +54,12 @@ export function isHosted(caps: readonly string[] | null | undefined): boolean {
   return hasCap(caps, 'hosted')
 }
 
-/** Only the native Apple driver depends on the host's Nivfold probe. */
+/** The built-in runners depend on their host backend. External drivers decide independently. */
 export function driverRunnerReady(driverID?: string, host?: HostPlatform): boolean {
-  return driverID !== APPLE_VZ_DRIVER || hostCapabilities(host).runner === 'ready'
+  const caps = hostCapabilities(host)
+  if (driverID === APPLE_VZ_DRIVER) return caps.runner === 'ready'
+  if (caps.provider === 'whpx' && caps.virtualization === 'unsupported' && isMacOSDriver(driverID)) return false
+  return true
 }
 
 export interface VMFeatures {

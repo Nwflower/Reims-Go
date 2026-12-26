@@ -188,6 +188,8 @@ func (p *ParallelDownloader) Download(ctx context.Context, req Request, onProgre
 		chunks = splitEqualChunks(totalSize, opts.ChunkSize)
 	}
 
+	// Validate each range against the probed size or the integrity manifest.
+	req.ExpectedSize = totalSize
 	flags := os.O_CREATE | os.O_RDWR
 	if !req.Resume && req.DestOffset == 0 {
 		flags |= os.O_TRUNC
@@ -198,18 +200,9 @@ func (p *ParallelDownloader) Download(ctx context.Context, req Request, onProgre
 	}
 	defer f.Close()
 
-	doneMask := make([]bool, len(chunks))
-	if req.Resume {
-		loaded := loadResumeState(req.DestPath, req.URL, req.DestOffset, totalSize, len(chunks))
-		if loaded != nil {
-			doneMask = loaded
-		}
-		if len(chunks) > 0 && chunks[0].HasHash {
-			scanVerifiedChunks(ctx, f, req.DestOffset, chunks, doneMask, loaded == nil)
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-		}
+	doneMask, err := loadVerifiedChunks(ctx, f, req, chunks)
+	if err != nil {
+		return err
 	}
 
 	// Verify existing bytes before resizing a partial file; also trim stale trailing bytes on full-file resumes.
@@ -424,4 +417,22 @@ func (p *ParallelDownloader) Download(ctx context.Context, req Request, onProgre
 	_ = os.Remove(statePath(req.DestPath))
 	onProgress(Progress{Done: totalSize, Total: totalSize, Connections: workers})
 	return nil
+}
+
+func loadVerifiedChunks(ctx context.Context, f *os.File, req Request, chunks []ChunkSpec) ([]bool, error) {
+	doneMask := make([]bool, len(chunks))
+	if req.Resume {
+		loaded := loadResumeState(req.DestPath, req.URL, req.DestOffset, req.ExpectedSize, len(chunks))
+		if loaded != nil {
+			doneMask = loaded
+		}
+		if len(chunks) > 0 && chunks[0].HasHash {
+			scanVerifiedChunks(ctx, f, req.DestOffset, chunks, doneMask, loaded == nil)
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	return doneMask, nil
 }

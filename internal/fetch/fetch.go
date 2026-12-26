@@ -136,7 +136,11 @@ func resumeWithOptions(ctx context.Context, client *http.Client, url, final stri
 	}
 	name := filepath.Base(final)
 	if st, err := os.Stat(final); err == nil && (opts.MaxBytes <= 0 || st.Size() <= opts.MaxBytes) {
-		if got, herr := FileSHA256(final); herr == nil && strings.EqualFold(got, want) {
+		got, herr := FileSHA256Ctx(ctx, final)
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if herr == nil && strings.EqualFold(got, want) {
 			onProgress(size, size)
 			return final, nil
 		}
@@ -160,7 +164,10 @@ func resumeWithOptions(ctx context.Context, client *http.Client, url, final stri
 				return "", ctx.Err()
 			}
 			if err == nil {
-				got, hashErr := FileSHA256(part)
+				got, hashErr := FileSHA256Ctx(ctx, part)
+				if ctx.Err() != nil {
+					return "", ctx.Err()
+				}
 				switch {
 				case hashErr != nil:
 					err = hashErr
@@ -223,6 +230,11 @@ func resumeHTTP(ctx context.Context, client *http.Client, url, final string, siz
 		flags := os.O_CREATE | os.O_WRONLY
 		switch resp.StatusCode {
 		case http.StatusPartialContent:
+			if !validTailRange(resp, have) {
+				resp.Body.Close()
+				cancelReq()
+				return "", fmt.Errorf("download %s: unexpected Content-Range %q for offset %d", name, resp.Header.Values("Content-Range"), have)
+			}
 			flags |= os.O_APPEND
 		case http.StatusOK:
 			have = 0 // server ignored the range: start over
@@ -259,7 +271,7 @@ func resumeHTTP(ctx context.Context, client *http.Client, url, final string, siz
 		break
 	}
 
-	got, err := FileSHA256(part)
+	got, err := FileSHA256Ctx(ctx, part)
 	if err != nil {
 		return "", err
 	}

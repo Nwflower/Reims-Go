@@ -55,7 +55,7 @@ func (s *Server) InjectText(ctx context.Context, vmName, text string, pasteFn fu
 	defer vm.injectMu.Unlock()
 
 	s.mu.Lock()
-	v3Ready := vm.textWaiters > 0 || (!vm.lastTextPoll.IsZero() && time.Since(vm.lastTextPoll) <= 35*time.Second)
+	v3Ready := vm.texts.ready()
 	connected := !vm.lastSeen.IsZero() && time.Since(vm.lastSeen) <= 15*time.Second
 	if v3Ready {
 		vm.textSeq++
@@ -66,19 +66,15 @@ func (s *Server) InjectText(ctx context.Context, vmName, text string, pasteFn fu
 			ackCh:  make(chan struct{}),
 			doneCh: make(chan struct{}),
 		}
-		vm.textQueue = append(vm.textQueue, item)
-		if vm.textNotify != nil {
-			close(vm.textNotify)
-		}
-		vm.textNotify = make(chan struct{})
+		vm.texts.enqueue(item)
 		s.mu.Unlock()
 
 		defer func() {
 			s.mu.Lock()
-			delete(vm.textActive, item.id)
-			for i, q := range vm.textQueue {
+			delete(vm.texts.active, item.id)
+			for i, q := range vm.texts.pending {
 				if q == item {
-					vm.textQueue = append(vm.textQueue[:i], vm.textQueue[i+1:]...)
+					vm.texts.pending = append(vm.texts.pending[:i], vm.texts.pending[i+1:]...)
 					break
 				}
 			}
@@ -159,18 +155,9 @@ func (s *Server) InjectText(ctx context.Context, vmName, text string, pasteFn fu
 }
 
 func (s *Server) handleTextInput(w http.ResponseWriter, r *http.Request) {
-	item := pollGuestInput(s, w, r, func(vm *registeredVM) (*int, *time.Time) {
-		return &vm.textWaiters, &vm.lastTextPoll
-	}, func(vm *registeredVM) (*pendingTextInput, <-chan struct{}) {
-		if len(vm.textQueue) == 0 {
-			return nil, vm.textNotify
-		}
-		input := vm.textQueue[0]
-		vm.textQueue[0] = nil
-		vm.textQueue = vm.textQueue[1:]
-		vm.textActive[input.id] = input
-		return input, nil
-	})
+	item := pollGuestInput(s, w, r,
+		func(vm *registeredVM) *inputQueue[pendingTextInput] { return &vm.texts },
+		func(item *pendingTextInput) string { return item.id }, nil)
 	if item != nil {
 		w.Header().Set("X-Input-Id", item.id)
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -197,7 +184,7 @@ func (s *Server) handleTextInputAck(w http.ResponseWriter, r *http.Request) {
 	vm := s.vms[vmSnap.key]
 	var item *pendingTextInput
 	if vm != nil && vm.token == vmSnap.token && vm.regGen == vmSnap.regGen {
-		item = vm.textActive[id]
+		item = vm.texts.active[id]
 		if item != nil {
 			// The closed channel is the acknowledgement flag. Check and
 			// close under the same lock, then let all ACKs await doneCh.

@@ -229,7 +229,7 @@ func TestDropEventsQueueAndAck(t *testing.T) {
 	s.EnqueueDropEvent(key, ev)
 	check(call("GET", path+"?wait=0", cfg.Token, ""), 200)
 	s.mu.Lock()
-	s.vms[key].dropActive[ev.DropID].CreatedAt = time.Now().Add(-2 * DropEventTTL)
+	s.vms[key].drops.active[ev.DropID].CreatedAt = time.Now().Add(-2 * DropEventTTL)
 	s.mu.Unlock()
 	check(call("POST", path+"/ack", cfg.Token, valid), 200)
 	if count != 1 || !s.HasDropEventListener(key) {

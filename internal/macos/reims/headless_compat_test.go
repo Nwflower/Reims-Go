@@ -16,15 +16,7 @@ func headlessTestClient(t *testing.T, helpMode string) (Client, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	startHeadlessProbeMu.Lock()
-	previous := startHeadlessProbeCache
-	startHeadlessProbeCache = map[startHeadlessProbeKey]bool{}
-	startHeadlessProbeMu.Unlock()
-	t.Cleanup(func() {
-		startHeadlessProbeMu.Lock()
-		startHeadlessProbeCache = previous
-		startHeadlessProbeMu.Unlock()
-	})
+	resetHelpCache(t, startHeadlessProbe)
 	dir := t.TempDir()
 	return Client{
 		Binary: exe,
@@ -38,7 +30,7 @@ func headlessTestClient(t *testing.T, helpMode string) (Client, string) {
 
 func TestReimsCTLSupportsStartHeadless(t *testing.T) {
 	for _, path := range []string{"", filepath.Join(t.TempDir(), "missing.exe")} {
-		if _, err := probeReimsCTLSupportsStartHeadless(path, nil); !os.IsNotExist(err) {
+		if _, err := startHeadlessProbe.check(path, nil); !os.IsNotExist(err) {
 			t.Errorf("probe error for %q = %v, want file not found", path, err)
 		}
 		if ReimsCTLSupportsStartHeadless(path, nil) {

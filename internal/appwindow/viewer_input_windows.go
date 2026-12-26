@@ -5,6 +5,8 @@ package appwindow
 import (
 	"image"
 	"unsafe"
+
+	"github.com/Nwflower/reims-go/pkg/winui"
 )
 
 func (v *nativeViewer) hitTest(point viewerPoint) uintptr {
@@ -35,11 +37,7 @@ func viewerCaptionHit(bitmap *viewerBitmap, area image.Rectangle, point image.Po
 }
 
 func viewerScale(hwnd uintptr, logical int32) int32 {
-	dpi, _, _ := viewerGetDpiForWindow.Call(hwnd)
-	if dpi == 0 {
-		return logical
-	}
-	return max(1, (logical*int32(dpi)+48)/96)
+	return max(1, winui.ScaleInt(winui.WindowDPI(hwnd), logical))
 }
 
 func viewerResizeHit(bounds viewerRect, point viewerPoint, edge int32) uintptr {

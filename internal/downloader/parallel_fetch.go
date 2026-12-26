@@ -114,11 +114,9 @@ func fetchChunkOnce(
 	if resp.StatusCode != http.StatusPartialContent {
 		return fmt.Errorf("range request returned HTTP %d", resp.StatusCode)
 	}
-	if cr := resp.Header.Get("Content-Range"); cr != "" {
-		wantPrefix := fmt.Sprintf("bytes %d-%d/", ch.Offset, end)
-		if !strings.HasPrefix(cr, wantPrefix) {
-			return fmt.Errorf("unexpected Content-Range %q (want prefix %q)", cr, wantPrefix)
-		}
+	first, last, total, ok := ContentRange(resp)
+	if !ok || first != ch.Offset || last != end || (req.ExpectedSize > 0 && total != req.ExpectedSize) {
+		return fmt.Errorf("unexpected Content-Range %q for bytes %d-%d", resp.Header.Values("Content-Range"), ch.Offset, end)
 	}
 
 	touch, stalled, stopWatch := startStallWatchdog(reqCtx, cancel, stallTimeout)
@@ -168,7 +166,7 @@ func probeRangeSupport(ctx context.Context, client *http.Client, rawURL string, 
 
 	switch resp.StatusCode {
 	case http.StatusPartialContent:
-		if total := parseContentRangeTotal(resp.Header.Get("Content-Range")); total > 0 {
+		if first, last, total, ok := ContentRange(resp); ok && first == 0 && last == 0 {
 			return total, true, nil
 		}
 		return -1, false, nil
@@ -182,16 +180,26 @@ func probeRangeSupport(ctx context.Context, client *http.Client, rawURL string, 
 	}
 }
 
-func parseContentRangeTotal(v string) int64 {
-	_, after, ok := strings.Cut(strings.TrimSpace(v), "/")
-	if !ok || after == "*" {
-		return 0
+// ContentRange validates one byte range with a known representation size.
+// Callers must also match the returned interval to the requested range.
+func ContentRange(resp *http.Response) (first, last, total int64, ok bool) {
+	values := resp.Header.Values("Content-Range")
+	if len(values) != 1 {
+		return 0, 0, 0, false
 	}
-	n, err := strconv.ParseInt(strings.TrimSpace(after), 10, 64)
-	if err != nil || n <= 0 {
-		return 0
+	span, hasUnit := strings.CutPrefix(values[0], "bytes ")
+	bounds, size, hasSize := strings.Cut(span, "/")
+	start, end, hasEnd := strings.Cut(bounds, "-")
+	if !hasUnit || !hasSize || !hasEnd {
+		return 0, 0, 0, false
 	}
-	return n
+	a, errA := strconv.ParseUint(start, 10, 63)
+	b, errB := strconv.ParseUint(end, 10, 63)
+	n, errN := strconv.ParseUint(size, 10, 63)
+	if errA != nil || errB != nil || errN != nil || a > b || b >= n {
+		return 0, 0, 0, false
+	}
+	return int64(a), int64(b), int64(n), resp.ContentLength < 0 || resp.ContentLength == int64(b-a+1)
 }
 
 func splitEqualChunks(total, chunkSize int64) []ChunkSpec {

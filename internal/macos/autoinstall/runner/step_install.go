@@ -2,8 +2,6 @@ package runner
 
 import (
 	"context"
-	"errors"
-	"image"
 	"strings"
 	"time"
 
@@ -42,7 +40,6 @@ func terminalShowsInstallProgress(text string) bool {
 //	guarded against false positives while Recovery Terminal is still running.
 func (r *Runner) stepInstallWait(ctx context.Context, wd *Watchdog) error {
 	r.setState(ctx, StageInstallWait, StatusRunning, "正在等待 macOS 跨重启安装完成", "")
-	var prevFrame image.Image
 	sawTerminal := false
 	sawRebootOrProgress := false
 	confirmStreak := 0
@@ -50,22 +47,12 @@ func (r *Runner) stepInstallWait(ctx context.Context, wd *Watchdog) error {
 	initialXNU := -1
 	initialColdReboots := -1
 
-	checkWatchdog := func(tel pluginsdk.VMTelemetry, visualChanged bool) (bool, error) {
-		if reason, detail, tripped := wd.Check(r.opts.NowFunc(), tel, StageInstallWait, visualChanged); tripped {
-			if err := r.pauseAndWaitResume(ctx, reason, "Install watchdog paused: "+detail, detail); err != nil {
-				return false, err
-			}
-			wd.ResetAfterResume(r.opts.NowFunc())
-			return true, nil
-		}
-		return false, nil
-	}
-
+	poll := r.pollStage(StageInstallWait, wd)
 	for {
-		if err := r.waitIfPaused(ctx); err != nil {
+		if err := poll.begin(ctx); err != nil {
 			return err
 		}
-		tel, _ := r.host.Telemetry(ctx, r.cfg.VM)
+		tel := poll.tel
 		xnuCount := telemetryMilestoneCount(tel, "serial:xnu")
 		if initialXNU < 0 {
 			initialXNU = xnuCount
@@ -86,48 +73,14 @@ func (r *Runner) stepInstallWait(ctx context.Context, wd *Watchdog) error {
 			return nil
 		}
 
-		img, meta, err := r.captureFull(ctx)
-		visualChanged := false
-		if err == nil && img != nil {
-			if prevFrame != nil {
-				visualChanged = vision.FrameDiffRatio(prevFrame, img) > 0.015
-			}
-			prevFrame = img
-		}
-
-		// Tolerate brief stopped state during Win10 WHPX cold reboots or installer restarts.
+		img, _, err := poll.capture(ctx)
 		if err != nil {
-			if errors.Is(err, context.Canceled) || isPermissionDeniedError(err) ||
-				strings.Contains(err.Error(), "session_paused") ||
-				strings.Contains(err.Error(), "user_takeover") {
-				return err
-			}
-			if resumed, wdErr := checkWatchdog(tel, visualChanged); wdErr != nil {
-				return wdErr
-			} else if resumed {
-				continue
-			}
-			if strings.Contains(err.Error(), "vm_not_running") || strings.Contains(err.Error(), "confirmation_required") {
-				sawRebootOrProgress = true
-				confirmStreak = 0
-				if sErr := r.sleep(ctx, r.opts.Stage3Interval); sErr != nil {
-					return sErr
-				}
-				continue
-			}
 			return err
 		}
-
-		if meta.Blank || vision.DetectAppleProgress(img) {
-			sawRebootOrProgress = true
-			confirmStreak = 0
-			if resumed, wdErr := checkWatchdog(tel, visualChanged); wdErr != nil {
-				return wdErr
-			} else if resumed {
-				continue
-			}
-			if sErr := r.sleep(ctx, r.opts.Stage3Interval); sErr != nil {
-				return sErr
+		if img == nil {
+			if poll.bootProgress {
+				sawRebootOrProgress = true
+				confirmStreak = 0
 			}
 			continue
 		}
@@ -140,13 +93,8 @@ func (r *Runner) stepInstallWait(ctx context.Context, wd *Watchdog) error {
 		if isRecoveryOrTerminalScreen(menuScan.Text, titleScan.Text, bodyScan.Text) {
 			sawTerminal = true
 			confirmStreak = 0
-			if resumed, wdErr := checkWatchdog(tel, visualChanged); wdErr != nil {
-				return wdErr
-			} else if resumed {
-				continue
-			}
-			if sErr := r.sleep(ctx, r.opts.Stage3Interval); sErr != nil {
-				return sErr
+			if err := poll.retry(ctx); err != nil {
+				return err
 			}
 			continue
 		}
@@ -169,13 +117,8 @@ func (r *Runner) stepInstallWait(ctx context.Context, wd *Watchdog) error {
 		// occur inside Recovery Terminal.
 		if sawTerminal && !sawRebootOrProgress && !isSetup {
 			confirmStreak = 0
-			if resumed, wdErr := checkWatchdog(tel, visualChanged); wdErr != nil {
-				return wdErr
-			} else if resumed {
-				continue
-			}
-			if sErr := r.sleep(ctx, r.opts.Stage3Interval); sErr != nil {
-				return sErr
+			if err := poll.retry(ctx); err != nil {
+				return err
 			}
 			continue
 		}
@@ -199,14 +142,8 @@ func (r *Runner) stepInstallWait(ctx context.Context, wd *Watchdog) error {
 		}
 		confirmStreak = 0
 
-		if resumed, wdErr := checkWatchdog(tel, visualChanged); wdErr != nil {
-			return wdErr
-		} else if resumed {
-			continue
-		}
-
-		if sErr := r.sleep(ctx, r.opts.Stage3Interval); sErr != nil {
-			return sErr
+		if err := poll.retry(ctx); err != nil {
+			return err
 		}
 	}
 }

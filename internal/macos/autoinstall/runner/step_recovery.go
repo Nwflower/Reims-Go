@@ -2,40 +2,30 @@ package runner
 
 import (
 	"context"
-	"errors"
+	"image"
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/macos/autoinstall/rules"
 	"github.com/Nwflower/reims-go/internal/macos/autoinstall/vision"
 )
 
+func (p *stagePoll) recoveryFrame(ctx context.Context) (image.Image, vision.ROIScan, error) {
+	if err := p.begin(ctx); err != nil {
+		return nil, vision.ROIScan{}, err
+	}
+	img, _, err := p.capture(ctx)
+	if err != nil || img == nil {
+		return nil, vision.ROIScan{}, err
+	}
+	menu, err := p.runner.locator.ScanROI(ctx, img, "menu_bar", nil)
+	return img, menu, err
+}
+
 // Stage 1: Wait for Recovery environment, skip optional language selector.
 func (r *Runner) stepBootRecovery(ctx context.Context, wd *Watchdog) error {
-	if err := r.waitIfPaused(ctx); err != nil {
-		return err
-	}
-	r.setState(ctx, StageBootRecovery, StatusRunning, "Waiting for macOS Recovery screen", "")
-	tel, _ := r.host.Telemetry(ctx, r.cfg.VM)
-	if reason, detail, tripped := wd.Check(r.opts.NowFunc(), tel, StageBootRecovery, false); tripped {
-		if err := r.pauseAndWaitResume(ctx, reason, "Watchdog halted boot: "+detail, detail); err != nil {
-			return err
-		}
-		wd.ResetAfterResume(r.opts.NowFunc())
-		return nil
-	}
-	img, meta, err := r.captureFull(ctx)
-	if err != nil {
-		if strings.Contains(err.Error(), "vm_not_running") || strings.Contains(err.Error(), "confirmation_required") {
-			return r.sleep(ctx, r.opts.PollInterval)
-		}
-		return err
-	}
-	if meta.Blank || vision.DetectAppleProgress(img) {
-		return r.sleep(ctx, r.opts.PollInterval)
-	}
-
-	menuScan, err := r.locator.ScanROI(ctx, img, "menu_bar", nil)
-	if err != nil {
+	poll := r.pollStage(StageBootRecovery, wd)
+	img, menuScan, err := poll.recoveryFrame(ctx)
+	if err != nil || img == nil {
 		return err
 	}
 	bodyScan, err := r.locator.ScanROI(ctx, img, "body", nil)
@@ -66,7 +56,7 @@ func (r *Runner) stepBootRecovery(ctx context.Context, wd *Watchdog) error {
 	}
 
 	// Check if VM already reached provisioned first-boot, Login Screen, Desktop, or Setup Assistant (e.g. resumed mid-install).
-	if hasBootMilestone(tel, "serial:provision_ready") || r.looksLikeLoginScreen(ctx, img) || r.looksLikeDesktop(ctx, img) || r.looksLikeSetupAssistant(ctx, img) {
+	if hasBootMilestone(poll.tel, "serial:provision_ready") || r.looksLikeLoginScreen(ctx, img) || r.looksLikeDesktop(ctx, img) || r.looksLikeSetupAssistant(ctx, img) {
 		if r.isFinishInstallDone() {
 			r.setState(ctx, StageSetupAssistant, StatusRunning, "Detected installed macOS screen", "")
 		} else {
@@ -115,10 +105,7 @@ func (r *Runner) waitForTerminalReady(ctx context.Context, maxChecks int) (bool,
 		}
 		wImg, wMeta, err := r.captureFull(ctx)
 		if err != nil {
-			if errors.Is(err, context.Canceled) || isPermissionDeniedError(err) ||
-				strings.Contains(err.Error(), "vm_not_running") ||
-				strings.Contains(err.Error(), "session_paused") ||
-				strings.Contains(err.Error(), "user_takeover") {
+			if kind := classifyHostError(err); kind.interrupts() || kind == hostStopped {
 				return false, false, err
 			}
 			continue
@@ -145,22 +132,9 @@ func terminalPauseForRisk(kw, termText string) (string, string) {
 
 // Stage 2A: Detect Recovery ready -> Shift+Cmd+T (fallback: Utilities -> Terminal) -> sh /Volumes/REIMSHELP/install.sh
 func (r *Runner) stepOfflineTerminal(ctx context.Context, wd *Watchdog) error {
-	if err := r.waitIfPaused(ctx); err != nil {
-		return err
-	}
-	img, meta, err := r.captureFull(ctx)
-	if err != nil {
-		if strings.Contains(err.Error(), "vm_not_running") || strings.Contains(err.Error(), "confirmation_required") {
-			return r.sleep(ctx, r.opts.PollInterval)
-		}
-		return err
-	}
-	if meta.Blank || vision.DetectAppleProgress(img) {
-		return r.sleep(ctx, r.opts.PollInterval)
-	}
-
-	menuScan, err := r.locator.ScanROI(ctx, img, "menu_bar", nil)
-	if err != nil {
+	poll := r.pollStage(StageOfflineTerminal, wd)
+	img, menuScan, err := poll.recoveryFrame(ctx)
+	if err != nil || img == nil {
 		return err
 	}
 	terminalAlreadyOpen := false
@@ -241,9 +215,7 @@ func (r *Runner) stepOfflineTerminal(ctx context.Context, wd *Watchdog) error {
 		opened, shellReady := false, false
 		var wErr error
 		if err := r.host.KeyPress(ctx, r.cfg.VM, "t", "shift", "meta_l"); err != nil {
-			if errors.Is(err, context.Canceled) || isPermissionDeniedError(err) ||
-				strings.Contains(err.Error(), "session_paused") ||
-				strings.Contains(err.Error(), "user_takeover") {
+			if classifyHostError(err).interrupts() {
 				return err
 			}
 			// Non-fatal hotkey error: fall through cleanly to Utilities -> Terminal menu click.
@@ -325,7 +297,7 @@ func (r *Runner) stepOfflineTerminal(ctx context.Context, wd *Watchdog) error {
 		}
 		tImg, tMeta, err := r.captureFull(ctx)
 		if err != nil {
-			if strings.Contains(err.Error(), "vm_not_running") {
+			if classifyHostError(err) == hostStopped {
 				r.setState(ctx, StageInstallWait, StatusRunning, "Installer rebooting into macOS install stage", "")
 				return nil
 			}

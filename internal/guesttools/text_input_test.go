@@ -13,7 +13,7 @@ func TestTextInputConcurrentAckWaitsForPaste(t *testing.T) {
 		s := NewServer(&memClipboard{})
 		s.RegisterVM(VMConfig{VMName: "mac", Token: "token"})
 		item := &pendingTextInput{id: "1", ackCh: make(chan struct{}), doneCh: make(chan struct{})}
-		s.vms[normalizeVMRegistryKey("mac")].textActive[item.id] = item
+		s.vms[normalizeVMRegistryKey("mac")].texts.active[item.id] = item
 
 		const count = 32
 		start := make(chan struct{})
@@ -70,7 +70,7 @@ func TestLongPollRejectsStaleSession(t *testing.T) {
 					}()
 				}
 				synctest.Wait()
-				if old.textWaiters != 1 || old.dropWaiters != 1 {
+				if old.texts.waiters != 1 || old.drops.waiters != 1 {
 					t.Fatal("polls did not start")
 				}
 				if change == "replace" {
@@ -80,14 +80,14 @@ func TestLongPollRejectsStaleSession(t *testing.T) {
 				}
 				s.RegisterVM(cfg)
 				cur := s.vms[key]
-				seen, textPoll, dropPoll := cur.lastSeen, cur.lastTextPoll, cur.lastDropPoll
+				seen, textPoll, dropPoll := cur.lastSeen, cur.texts.lastPoll, cur.drops.lastPoll
 				time.Sleep(time.Second)
 				if change != "rotate-timeout" {
 					s.mu.Lock()
-					cur.textQueue = append(cur.textQueue, &pendingTextInput{id: "1", text: "private"})
-					cur.dropQueue = append(cur.dropQueue, &DropEvent{DropID: "1", CreatedAt: time.Now()})
-					close(old.textNotify)
-					close(old.dropNotify)
+					cur.texts.pending = append(cur.texts.pending, &pendingTextInput{id: "1", text: "private"})
+					cur.drops.pending = append(cur.drops.pending, &DropEvent{DropID: "1", CreatedAt: time.Now()})
+					close(old.texts.notify)
+					close(old.drops.notify)
 					s.mu.Unlock()
 				}
 				for range 2 {
@@ -96,10 +96,10 @@ func TestLongPollRejectsStaleSession(t *testing.T) {
 						t.Fatalf("stale poll returned %d %q", w.Code, w.Body.String())
 					}
 				}
-				if old.textWaiters != 0 || old.dropWaiters != 0 || cur.textWaiters != 0 || cur.dropWaiters != 0 {
+				if old.texts.waiters != 0 || old.drops.waiters != 0 || cur.texts.waiters != 0 || cur.drops.waiters != 0 {
 					t.Fatal("poll leaked a waiter or changed the new session's counters")
 				}
-				if cur.lastSeen != seen || cur.lastTextPoll != textPoll || cur.lastDropPoll != dropPoll {
+				if cur.lastSeen != seen || cur.texts.lastPoll != textPoll || cur.drops.lastPoll != dropPoll {
 					t.Fatal("stale poll refreshed new session timestamps")
 				}
 			})

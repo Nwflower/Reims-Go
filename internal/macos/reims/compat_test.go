@@ -309,15 +309,7 @@ func captureTestClient(t *testing.T, helpMode string) (Client, string) {
 		t.Fatal(err)
 	}
 	// Subtests reuse the running executable with different help output.
-	captureProbeMu.Lock()
-	previous := captureProbeCache
-	captureProbeCache = map[captureProbeKey]bool{}
-	captureProbeMu.Unlock()
-	t.Cleanup(func() {
-		captureProbeMu.Lock()
-		captureProbeCache = previous
-		captureProbeMu.Unlock()
-	})
+	resetHelpCache(t, captureProbe)
 	dir := t.TempDir()
 	return Client{Binary: exe, Env: append(os.Environ(),
 		"REIMS_TEST_CTL_DIR="+dir, "REIMS_TEST_CTL_CAPTURE_HELP="+helpMode)}, dir
@@ -325,7 +317,7 @@ func captureTestClient(t *testing.T, helpMode string) (Client, string) {
 
 func TestReimsCTLAllowsSetCapture(t *testing.T) {
 	for _, path := range []string{"", filepath.Join(t.TempDir(), "missing.exe")} {
-		if _, err := probeReimsCTLSupportsCapture(path, nil); !os.IsNotExist(err) {
+		if _, err := captureProbe.check(path, nil); !os.IsNotExist(err) {
 			t.Errorf("probe error for %q = %v, want file not found", path, err)
 		}
 	}
@@ -577,4 +569,17 @@ func TestHelperProcess(t *testing.T) {
 	default:
 		t.Fatalf("unexpected ctl command %q", args)
 	}
+}
+
+func resetHelpCache(t *testing.T, probe *helpProbe) {
+	t.Helper()
+	probe.mu.Lock()
+	previous := probe.cache
+	probe.cache = make(map[helpProbeKey]bool)
+	probe.mu.Unlock()
+	t.Cleanup(func() {
+		probe.mu.Lock()
+		probe.cache = previous
+		probe.mu.Unlock()
+	})
 }

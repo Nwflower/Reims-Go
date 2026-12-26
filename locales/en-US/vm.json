@@ -96,6 +96,7 @@
   "exportDiagnostics": "Export diagnostics (.zip)",
   "cloneVM": "Derive CoW clone",
   "diagExternalDriveWarn": "The data folder is on an external or network drive ({dir}); disk access will be slow",
+  "diagCPULimitedWarn": "This PC is holding its CPU at about {pct}% of base speed while the VM is busy, so the guest will feel slow. On a laptop, switch the manufacturer’s power mode to Performance and use the original charger",
   "factBackingChain": "CoW Backing Chain",
   "diagBackingChainWarn": "System disk CoW backing chain is {depth} layers deep (>= 2); read-through slows small-file I/O — consider flattening or re-deriving from the base image",
   "diagBackingChainBroken": "System disk CoW backing chain ({depth} layers) has a missing or unreadable parent image; check the source VM disk",

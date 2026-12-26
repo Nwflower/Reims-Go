@@ -880,6 +880,7 @@ export namespace app {
 	    window_fullscreen?: boolean;
 	    pid?: number;
 	    cpu_percent: number;
+	    cpu_limited_percent?: number;
 	    memory_rss_bytes: number;
 	    memory_private_bytes: number;
 	    disk_actual_bytes: number;
@@ -908,6 +909,7 @@ export namespace app {
 	        this.window_fullscreen = source["window_fullscreen"];
 	        this.pid = source["pid"];
 	        this.cpu_percent = source["cpu_percent"];
+	        this.cpu_limited_percent = source["cpu_limited_percent"];
 	        this.memory_rss_bytes = source["memory_rss_bytes"];
 	        this.memory_private_bytes = source["memory_private_bytes"];
 	        this.disk_actual_bytes = source["disk_actual_bytes"];

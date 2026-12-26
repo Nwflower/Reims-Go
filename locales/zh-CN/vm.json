@@ -96,6 +96,7 @@
   "exportDiagnostics": "导出排障日志 (.zip)",
   "cloneVM": "秒级派生副本 (CoW)",
   "diagExternalDriveWarn": "数据目录在外置或网络盘上（{dir}），读写会明显变慢",
+  "diagCPULimitedWarn": "虚拟机繁忙时，本机处理器仅以基准频率的约 {pct}% 运行，客体系统会明显变慢。笔记本请将厂商电源模式切换为性能模式，并使用原装电源适配器",
   "factBackingChain": "CoW 派生链",
   "diagBackingChainWarn": "当前系统盘 CoW 派生链深度为 {depth} 层（≥ 2），未分配簇读穿透会拖慢小文件 I/O，建议合并为独立镜像或基于基础镜像重新派生",
   "diagBackingChainBroken": "当前系统盘 CoW 派生链（{depth} 层）存在缺失或无法读取的父镜像，请检查源虚拟机磁盘",

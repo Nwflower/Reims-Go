@@ -1,0 +1,9 @@
+{
+  "group": "improvements",
+  "order": 45,
+  "authors": [
+    "tbsagdic"
+  ],
+  "zh": "虚拟机繁忙而本机处理器持续低于基准频率运行时，虚拟机页面会提示检查笔记本的电源模式与电源适配器。",
+  "en": "The VM page now warns when this PC holds its CPU below base speed while a VM is busy, and suggests checking the laptop’s power mode and charger."
+}

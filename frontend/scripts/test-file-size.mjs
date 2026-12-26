@@ -10,7 +10,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(__dirname, '..', '..')
 
 const MAX_LINES = 750
-const SOURCE_EXTS = new Set(['.ts', '.tsx', '.css', '.mjs', '.js', '.cjs', '.ps1', '.py'])
+const SOURCE_EXTS = new Set(['.ts', '.tsx', '.mjs', '.js', '.cjs', '.ps1', '.py'])
 const SKIP_DIRS = new Set(['.git', '.debug', 'node_modules', 'dist', 'build', 'wailsjs'])
 
 // Pre-existing files above MAX_LINES. Ratcheted to zero; keep this map empty

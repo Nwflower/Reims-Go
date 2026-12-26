@@ -10,6 +10,7 @@ import (
 // sub-controller decomposition so App cannot quietly regrow into a god struct.
 const (
 	maxAppStructFields        = 25
+	maxAppProdMethods         = 710
 	maxGuestToolsServerFields = 35
 	maxPackageProdFiles       = 25
 )
@@ -19,9 +20,9 @@ type pkgBudget struct {
 	maxLines int
 }
 
-// legacyPackageBudgets holds the exact file-count and line-count ratchet for
-// pre-existing Go packages above maxPackageProdFiles. Values may only decrease
-// and must be tightened whenever a package shrinks, then removed once <= 25.
+// legacyPackageBudgets holds upper-bound ceilings for pre-existing Go packages
+// above maxPackageProdFiles. Shrinking a package never fails CI; ceilings are
+// tightened periodically after refactors and removed once <= maxPackageProdFiles.
 var legacyPackageBudgets = map[string]pkgBudget{
 	"internal/app":         {maxFiles: 106, maxLines: 27187},
 	"internal/host":        {maxFiles: 93, maxLines: 12363},
@@ -29,12 +30,13 @@ var legacyPackageBudgets = map[string]pkgBudget{
 	"internal/plugin":      {maxFiles: 42, maxLines: 13142},
 }
 
-// TestPackageBudget enforces struct field ceilings and the per-package
-// production file/line ratchet.
+// TestPackageBudget enforces struct field ceilings, *App method ceiling, and
+// per-package upper bounds without penalizing shrinkages or parallel refactors.
 func TestPackageBudget(t *testing.T) {
 	prodFilesByPkg := map[string]int{}
 	prodLinesByPkg := map[string]int{}
 	appFields := 0
+	appMethods := 0
 	guestToolsFields := 0
 	for _, s := range sources(t) {
 		if s.isTest() || isGeneratedGoSource(s) {
@@ -43,6 +45,9 @@ func TestPackageBudget(t *testing.T) {
 		dir := s.dir()
 		prodFilesByPkg[dir]++
 		prodLinesByPkg[dir] += countSourceLines(s.raw)
+		if dir == "internal/app" {
+			appMethods += countReceiverMethods(s.file, "App")
+		}
 		if s.rel == "internal/app/app.go" {
 			appFields = countStructFields(s.file, "App")
 		} else if s.rel == "internal/guesttools/server.go" {
@@ -63,15 +68,10 @@ func TestPackageBudget(t *testing.T) {
 		if budget, ok := legacyPackageBudgets[dir]; ok {
 			seenLegacy[dir] = true
 			if files > budget.maxFiles {
-				t.Errorf("package %s has %d non-test Go files, exceeding recorded ceiling %d; split into a subpackage instead of growing it", dir, files, budget.maxFiles)
+				t.Errorf("package %s has %d non-test Go files, exceeding ceiling %d; split into a subpackage instead of growing it", dir, files, budget.maxFiles)
 			}
 			if lines > budget.maxLines {
-				t.Errorf("package %s has %d non-test Go lines, exceeding recorded ceiling %d; split by responsibility instead of growing it", dir, lines, budget.maxLines)
-			}
-			if files <= maxPackageProdFiles {
-				t.Errorf("package %s is now %d non-test Go files (<= %d); remove stale entry from legacyPackageBudgets", dir, files, maxPackageProdFiles)
-			} else if files < budget.maxFiles || lines < budget.maxLines {
-				t.Errorf("package %s is now %d files / %d lines (< recorded %d / %d); tighten legacyPackageBudgets", dir, files, lines, budget.maxFiles, budget.maxLines)
+				t.Errorf("package %s has %d non-test Go lines, exceeding ceiling %d; split by responsibility instead of growing it", dir, lines, budget.maxLines)
 			}
 			continue
 		}
@@ -91,12 +91,33 @@ func TestPackageBudget(t *testing.T) {
 	if appFields > maxAppStructFields {
 		t.Errorf("internal/app.App has %d top-level fields, exceeding ceiling %d; group new state into a named sub-controller", appFields, maxAppStructFields)
 	}
+	if appMethods > maxAppProdMethods {
+		t.Errorf("internal/app.App has %d production methods, exceeding ceiling %d; extract behavior into a dedicated package or service instead of slicing files", appMethods, maxAppProdMethods)
+	}
 	if guestToolsFields == 0 {
 		t.Fatal("could not locate internal/guesttools.Server struct in internal/guesttools/server.go")
 	}
 	if guestToolsFields > maxGuestToolsServerFields {
 		t.Errorf("internal/guesttools.Server has %d top-level fields, exceeding ceiling %d; decompose into focused sub-structs", guestToolsFields, maxGuestToolsServerFields)
 	}
+}
+
+func countReceiverMethods(f *ast.File, typeName string) int {
+	total := 0
+	for _, decl := range f.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv == nil || len(fn.Recv.List) == 0 {
+			continue
+		}
+		expr := fn.Recv.List[0].Type
+		if star, ok := expr.(*ast.StarExpr); ok {
+			expr = star.X
+		}
+		if id, ok := expr.(*ast.Ident); ok && id.Name == typeName {
+			total++
+		}
+	}
+	return total
 }
 
 func countStructFields(f *ast.File, structName string) int {

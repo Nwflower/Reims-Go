@@ -50,7 +50,6 @@ type RunConfig struct {
 	SLAAccepted          bool   `json:"sla_accepted"`
 	SaveUnlockCredential bool   `json:"save_unlock_credential,omitempty"`
 	OCRBackend           string `json:"ocr_backend,omitempty"`
-	CustomOCRMirror      string `json:"custom_ocr_mirror,omitempty"`
 	HasProvisionDisk     bool   `json:"has_provision_disk,omitempty"`
 }
 

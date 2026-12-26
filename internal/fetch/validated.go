@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/atomicfile"
+	"github.com/Nwflower/reims-go/pkg/atomicfile"
 )
 
 // InvalidDownloadError marks a validation failure that proves the bytes are bad.

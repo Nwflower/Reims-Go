@@ -44,7 +44,6 @@ type AutoInstallStartRequest struct {
 	SaveUnlockCredential bool   `json:"save_unlock_credential,omitempty"`
 	InstallGuestTools    *bool  `json:"install_guest_tools,omitempty"`
 	OCRBackend           string `json:"ocr_backend,omitempty"`
-	CustomOCRMirror      string `json:"custom_ocr_mirror,omitempty"`
 	StartVMIfStopped     bool   `json:"start_vm_if_stopped,omitempty"`
 }
 
@@ -371,7 +370,6 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 		"sla_accepted":           req.SLAAccepted,
 		"save_unlock_credential": mode == "full" && req.SaveUnlockCredential,
 		"ocr_backend":            strings.TrimSpace(req.OCRBackend),
-		"custom_ocr_mirror":      strings.TrimSpace(req.CustomOCRMirror),
 		"has_provision_disk":     mode == "full" && a.hasVMProvisionDir(vm.Directory),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

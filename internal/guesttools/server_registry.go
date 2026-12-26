@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/atomicfile"
+	"github.com/Nwflower/reims-go/pkg/atomicfile"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/guesttools/rootfs"
 	"golang.org/x/net/webdav"

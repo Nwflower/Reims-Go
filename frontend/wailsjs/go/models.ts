@@ -146,7 +146,6 @@ export namespace app {
 	    save_unlock_credential?: boolean;
 	    install_guest_tools?: boolean;
 	    ocr_backend?: string;
-	    custom_ocr_mirror?: string;
 	    start_vm_if_stopped?: boolean;
 	
 	    static createFrom(source: any = {}) {
@@ -170,7 +169,6 @@ export namespace app {
 	        this.save_unlock_credential = source["save_unlock_credential"];
 	        this.install_guest_tools = source["install_guest_tools"];
 	        this.ocr_backend = source["ocr_backend"];
-	        this.custom_ocr_mirror = source["custom_ocr_mirror"];
 	        this.start_vm_if_stopped = source["start_vm_if_stopped"];
 	    }
 	}

@@ -38,8 +38,7 @@ func packageTier(dir string) int {
 		isSubtree(dir, "internal/android") ||
 		isMacOSDir(dir):
 		return 2
-	case isSubtree(dir, "internal/atomicfile") ||
-		isSubtree(dir, "internal/config") ||
+	case isSubtree(dir, "internal/config") ||
 		isSubtree(dir, "internal/console") ||
 		isSubtree(dir, "internal/control") ||
 		isSubtree(dir, "internal/distro") ||

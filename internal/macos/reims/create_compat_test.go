@@ -23,96 +23,6 @@ func TestBuildDeleteArgs(t *testing.T) {
 	}
 }
 
-func TestCleanAbortedCreateDir(t *testing.T) {
-	dataDir := t.TempDir()
-	vmDir := filepath.Join(dataDir, "reims-ctl", "vms", "macos-tahoe")
-	if err := os.MkdirAll(vmDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(vmDir, creatingMarker), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(vmDir, "disk.qcow2"), []byte("partial"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	// Refuses if VM is registered.
-	removed, err := CleanAbortedCreateDir(dataDir, CreateOpts{Name: "macos-tahoe"}, []VMListItem{{Name: "macos-tahoe"}})
-	if err != nil || removed != "" {
-		t.Fatalf("expected skip for registered VM, got removed=%q err=%v", removed, err)
-	}
-
-	// Refuses if vm.toml exists.
-	tomlPath := filepath.Join(vmDir, "vm.toml")
-	if err := os.WriteFile(tomlPath, []byte("cpus = 8\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	removed, err = CleanAbortedCreateDir(dataDir, CreateOpts{Name: "macos-tahoe"}, nil)
-	if err != nil || removed != "" {
-		t.Fatalf("expected skip when vm.toml exists, got removed=%q err=%v", removed, err)
-	}
-	_ = os.Remove(tomlPath)
-
-	// Cleans when unregistered, .reims-ctl-creating exists, and vm.toml is absent.
-	removed, err = CleanAbortedCreateDir(dataDir, CreateOpts{Name: "macos-tahoe"}, nil)
-	if err != nil || removed != vmDir {
-		t.Fatalf("expected removal of %q, got removed=%q err=%v", vmDir, removed, err)
-	}
-	if _, err := os.Stat(vmDir); !os.IsNotExist(err) {
-		t.Fatalf("expected %q to be deleted, stat err=%v", vmDir, err)
-	}
-
-	// Refuses arbitrary non-empty directory without marker.
-	customDir := filepath.Join(t.TempDir(), "user-folder")
-	if err := os.MkdirAll(customDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(customDir, "notes.txt"), []byte("keep"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	removed, err = CleanAbortedCreateDir(dataDir, CreateOpts{Name: "other", Dir: customDir}, nil)
-	if err != nil || removed != "" {
-		t.Fatalf("expected skip without marker, got removed=%q err=%v", removed, err)
-	}
-}
-
-func TestAbortedCreatePreservesRegisteredVMInTarget(t *testing.T) {
-	target := filepath.Join(t.TempDir(), "unfinished")
-	child := filepath.Join(target, "existing")
-	if err := os.MkdirAll(child, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range []string{filepath.Join(target, creatingMarker), filepath.Join(child, "vm.toml")} {
-		if err := os.WriteFile(path, nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	opts := CreateOpts{Name: "new-vm", Dir: target}
-	registered := []VMListItem{{Name: "existing", Dir: child}}
-	if removed, err := CleanAbortedCreateDir("", opts, registered); err != nil || removed != "" {
-		t.Fatalf("cleanup = %q, %v, want registered VM preserved", removed, err)
-	}
-	if issue := ValidateCreateTargetDir("", opts, registered, i18n.EnUS); issue == nil || issue.Code != "dir_not_empty" {
-		t.Fatalf("validation = %+v, want directory conflict", issue)
-	}
-
-	// Symmetric protection: a subdirectory inside a registered VM's folder must not be cleaned either.
-	nested := filepath.Join(child, "unfinished")
-	if err := os.MkdirAll(nested, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(nested, creatingMarker), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	nestedOpts := CreateOpts{Name: "nested-vm", Dir: nested}
-	if removed, err := CleanAbortedCreateDir("", nestedOpts, registered); err != nil || removed != "" {
-		t.Fatalf("nested cleanup = %q, %v, want registered VM subtree preserved", removed, err)
-	}
-	if issue := ValidateCreateTargetDir("", nestedOpts, registered, i18n.EnUS); issue == nil || issue.Code != "dir_not_empty" {
-		t.Fatalf("nested validation = %+v, want directory conflict", issue)
-	}
-}
-
 func TestWHPXNestedVirtCompat(t *testing.T) {
 	sampleErr := "2026-11-28T13:04:47Z qemu: -accel whpx: WHPX: Failed to enable nested virtualization, hr=80370302\n"
 	if !IsWHPXNestedVirtError(sampleErr) {
@@ -323,14 +233,14 @@ func TestValidateCreateTargetDir(t *testing.T) {
 		t.Fatalf("empty dir should be allowed, got %+v", issue)
 	}
 
-	// Unregistered aborted create dir (.reims-ctl-creating without vm.toml) is allowed
-	// because CleanAbortedCreateDir removes it before create runs.
-	marker := filepath.Join(vmDir, creatingMarker)
+	// Non-empty directory with `.reims-ctl-creating` is rejected so concurrent
+	// or unfinished creates are not silently overwritten.
+	marker := filepath.Join(vmDir, ".reims-ctl-creating")
 	if err := os.WriteFile(marker, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if issue := ValidateCreateTargetDir(dataDir, CreateOpts{Name: "macos-tahoe2"}, nil, i18n.EnUS); issue != nil {
-		t.Fatalf("aborted create dir should be allowed, got %+v", issue)
+	if issue := ValidateCreateTargetDir(dataDir, CreateOpts{Name: "macos-tahoe2"}, nil, i18n.EnUS); issue == nil || issue.Code != "dir_not_empty" {
+		t.Fatalf("dir with .reims-ctl-creating should be rejected, got %+v", issue)
 	}
 	_ = os.Remove(marker)
 

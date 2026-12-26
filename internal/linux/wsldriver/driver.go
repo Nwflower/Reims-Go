@@ -17,6 +17,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/linux/driverutil"
 	"github.com/Nwflower/reims-go/internal/plugin"
 )
 
@@ -90,19 +91,10 @@ var (
 	_ driver.CreatePlanProvider = (*Driver)(nil)
 	_ driver.SnapshotDriver     = (*Driver)(nil)
 	_ driver.CloneDriver        = (*Driver)(nil)
-	_ driver.CloneResultDriver  = (*Driver)(nil)
 )
 
 func (d *Driver) ID() string {
-	if id := strings.TrimSpace(d.opts.DriverID); id != "" {
-		return id
-	}
-	if d.opts.DriverIDFunc != nil {
-		if id := strings.TrimSpace(d.opts.DriverIDFunc()); id != "" {
-			return id
-		}
-	}
-	return DefaultDriverID
+	return driverutil.DriverID(d.opts.DriverID, d.opts.DriverIDFunc, DefaultDriverID)
 }
 
 func (d *Driver) DisplayName() plugin.LocalizedText {
@@ -141,20 +133,7 @@ func (d *Driver) CreateSchema() *plugin.SettingsSchema {
 				Required: true,
 				Scope:    "vm",
 			},
-			"distro": {
-				Type:    "string",
-				Title:   plugin.LocalizedText{ZhCN: "发行版类型", EnUS: "Distribution"},
-				Default: "ubuntu",
-				Enum:    []string{"ubuntu", "debian", "alpine", "fedora", "custom"},
-				EnumLabels: []plugin.LocalizedText{
-					{ZhCN: "Ubuntu", EnUS: "Ubuntu"},
-					{ZhCN: "Debian", EnUS: "Debian"},
-					{ZhCN: "Alpine Linux", EnUS: "Alpine Linux"},
-					{ZhCN: "Fedora", EnUS: "Fedora"},
-					{ZhCN: "自定义 Linux", EnUS: "Custom Linux"},
-				},
-				Scope: "vm",
-			},
+			"distro": driverutil.DistroProperty("发行版类型", true),
 			"wsl_version": {
 				Type:        "integer",
 				Title:       plugin.LocalizedText{ZhCN: "WSL 版本", EnUS: "WSL Version"},
@@ -180,20 +159,7 @@ func (d *Driver) SettingsSchema() *plugin.SettingsSchema {
 		Scope: "vm",
 		Order: []string{"distro", "default_user"},
 		Properties: map[string]plugin.SettingProperty{
-			"distro": {
-				Type:  "string",
-				Title: plugin.LocalizedText{ZhCN: "发行版类型", EnUS: "Distribution"},
-				Enum:  []string{"ubuntu", "debian", "alpine", "fedora", "custom"},
-				EnumLabels: []plugin.LocalizedText{
-					{ZhCN: "Ubuntu", EnUS: "Ubuntu"},
-					{ZhCN: "Debian", EnUS: "Debian"},
-					{ZhCN: "Alpine Linux", EnUS: "Alpine Linux"},
-					{ZhCN: "Fedora", EnUS: "Fedora"},
-					{ZhCN: "自定义 Linux", EnUS: "Custom Linux"},
-				},
-				Effect: "immediate",
-				Scope:  "vm",
-			},
+			"distro": driverutil.DistroProperty("发行版类型", false),
 			"default_user": {
 				Type:   "string",
 				Title:  plugin.LocalizedText{ZhCN: "默认用户", EnUS: "Default User"},
@@ -240,20 +206,9 @@ func (d *Driver) lxssInspector() LxssInspector {
 	return defaultLxssInspector()
 }
 
-func (d *Driver) dataRoot() string {
-	if d.opts.DataRoot == nil {
-		return ""
-	}
-	return strings.TrimSpace(d.opts.DataRoot())
-}
+func (d *Driver) dataRoot() string { return driverutil.DataRoot(d.opts.DataRoot) }
 
-func (d *Driver) vmsRoot() string {
-	root := d.dataRoot()
-	if root == "" {
-		return ""
-	}
-	return filepath.Join(root, filepath.FromSlash(VMRoot))
-}
+func (d *Driver) vmsRoot() string { return driverutil.VMRoot(d.dataRoot(), VMRoot) }
 
 func (d *Driver) guestArch() string {
 	if a := strings.TrimSpace(d.opts.HostArch); a != "" {
@@ -265,28 +220,13 @@ func (d *Driver) guestArch() string {
 // Inventory lists managed WSL distributions directly from disk under dataRoot
 // without invoking wsl.exe.
 func (d *Driver) Inventory(dataRoot string) ([]driver.VMInfo, error) {
-	root := strings.TrimSpace(dataRoot)
-	if root == "" {
-		return nil, nil
-	}
-	vmsDir := filepath.Join(root, filepath.FromSlash(VMRoot))
-	entries, err := os.ReadDir(vmsDir)
+	dirs, err := driverutil.OwnedDirs(driverutil.VMRoot(dataRoot, VMRoot), d.isOwnedDir)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
 		return nil, err
 	}
 	var out []driver.VMInfo
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		vmDir := filepath.Join(vmsDir, entry.Name())
-		if !d.isOwnedDir(vmDir) {
-			continue
-		}
-		rec := d.readRecord(vmDir, entry.Name())
+	for _, vmDir := range dirs {
+		rec := d.readRecord(vmDir, filepath.Base(vmDir))
 		out = append(out, driver.VMInfo{
 			Name:      rec.Name,
 			DriverID:  d.ID(),
@@ -401,7 +341,7 @@ func (d *Driver) ValidateCreate(_ context.Context, req driver.CreateRequest) []d
 		})
 	}
 
-	rootfs := firstNonEmpty(stringOpt(req.Options, "rootfs_path"), stringOpt(req.Options, "rootfs"))
+	rootfs := firstNonEmpty(driverutil.StringOpt(req.Options, "rootfs_path"), driverutil.StringOpt(req.Options, "rootfs"))
 	if rootfs == "" {
 		issues = append(issues, driver.ValidationIssue{
 			Field:   "rootfs_path",
@@ -419,7 +359,7 @@ func (d *Driver) ValidateCreate(_ context.Context, req driver.CreateRequest) []d
 		}
 	}
 
-	if ver, ok, err := intOpt(req.Options, "wsl_version"); err != nil {
+	if ver, ok, err := driverutil.IntOpt(req.Options, "wsl_version"); err != nil {
 		issues = append(issues, driver.ValidationIssue{
 			Field:   "wsl_version",
 			Code:    "invalid_type",
@@ -433,7 +373,7 @@ func (d *Driver) ValidateCreate(_ context.Context, req driver.CreateRequest) []d
 		})
 	}
 
-	if user := stringOpt(req.Options, "default_user"); user != "" && !reUnixUser.MatchString(user) {
+	if user := driverutil.StringOpt(req.Options, "default_user"); user != "" && !reUnixUser.MatchString(user) {
 		issues = append(issues, driver.ValidationIssue{
 			Field:   "default_user",
 			Code:    "invalid_format",
@@ -478,9 +418,9 @@ func (d *Driver) Create(ctx context.Context, req driver.CreateRequest, stdout, s
 		return fmt.Errorf("create WSL install directory: %w", err)
 	}
 
-	rootfsPath := firstNonEmpty(stringOpt(req.Options, "rootfs_path"), stringOpt(req.Options, "rootfs"))
+	rootfsPath := firstNonEmpty(driverutil.StringOpt(req.Options, "rootfs_path"), driverutil.StringOpt(req.Options, "rootfs"))
 	wslVer := 2
-	if v, ok, _ := intOpt(req.Options, "wsl_version"); ok {
+	if v, ok, _ := driverutil.IntOpt(req.Options, "wsl_version"); ok {
 		wslVer = v
 	}
 
@@ -528,7 +468,7 @@ func (d *Driver) Create(ctx context.Context, req driver.CreateRequest, stdout, s
 		}
 	}
 
-	distroSlug := stringOpt(req.Options, "distro")
+	distroSlug := driverutil.StringOpt(req.Options, "distro")
 	if distroSlug == "" {
 		distroSlug = inferDistroFromName(name)
 	}
@@ -542,7 +482,7 @@ func (d *Driver) Create(ctx context.Context, req driver.CreateRequest, stdout, s
 		RootFS:      rootfsPath,
 		InstallDir:  installDir,
 		WSLVersion:  wslVer,
-		DefaultUser: stringOpt(req.Options, "default_user"),
+		DefaultUser: driverutil.StringOpt(req.Options, "default_user"),
 		CreatedAt:   time.Now().UTC().Format(time.RFC3339),
 	}
 	if err := driver.WriteVMRecord(installDir, recordFilename, rec); err != nil {
@@ -557,18 +497,11 @@ func (d *Driver) Create(ctx context.Context, req driver.CreateRequest, stdout, s
 }
 
 func (d *Driver) ValidateSet(_ context.Context, req driver.SetRequest) []driver.ValidationIssue {
-	var issues []driver.ValidationIssue
-	if strings.TrimSpace(req.Name) == "" {
-		issues = append(issues, driver.ValidationIssue{
-			Field:   "name",
-			Code:    "required",
-			Message: "WSL distribution name is required",
-		})
-	}
+	issues := driverutil.ValidateName(req.Name)
 	for k := range req.Changes {
 		switch k {
 		case "distro":
-			if stringOpt(req.Changes, k) == "" {
+			if driverutil.StringOpt(req.Changes, k) == "" {
 				issues = append(issues, driver.ValidationIssue{
 					Field:   "distro",
 					Code:    "invalid_value",
@@ -576,7 +509,7 @@ func (d *Driver) ValidateSet(_ context.Context, req driver.SetRequest) []driver.
 				})
 			}
 		case "default_user":
-			val := stringOpt(req.Changes, k)
+			val := driverutil.StringOpt(req.Changes, k)
 			if val != "" && !reUnixUser.MatchString(val) {
 				issues = append(issues, driver.ValidationIssue{
 					Field:   "default_user",

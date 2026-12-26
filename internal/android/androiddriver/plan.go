@@ -7,6 +7,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/linux/driverutil"
 	"github.com/Nwflower/reims-go/internal/plugin"
 )
 
@@ -23,7 +24,7 @@ func (d *Driver) CreatePlan(_ context.Context, in driver.CreatePlanInput) (drive
 		return driver.CreatePlanSpec{}, fmt.Errorf("unsupported Android source mode %q (expected uefi-iso)", in.SourceMode)
 	}
 
-	hostReady, reason := evaluateWHPXReadiness(in.Host, d.opts.Launcher != nil)
+	hostReady, reason := driverutil.WHPXReadiness(in.Host, d.opts.Launcher != nil)
 	distroSlug := strings.ToLower(strings.TrimSpace(in.Distro))
 	if distroSlug == "" {
 		distroSlug = "blissos"
@@ -44,7 +45,7 @@ func (d *Driver) CreatePlan(_ context.Context, in driver.CreatePlanInput) (drive
 	return driver.CreatePlanSpec{
 		SourceMode:           sourceMode,
 		SupportedSourceModes: []string{"uefi-iso"},
-		RecommendedName:      recommendName("android-"+distroSlug, in.ExistingNames),
+		RecommendedName:      driverutil.UniqueName("android-"+distroSlug, in.ExistingNames),
 		CPUs:                 cpus,
 		Memory:               fmt.Sprintf("%dM", memMiB),
 		DiskSize:             fmt.Sprintf("%dG", defaultDataDiskGB),
@@ -63,25 +64,8 @@ func (d *Driver) CreatePlan(_ context.Context, in driver.CreatePlanInput) (drive
 	}, nil
 }
 
-func evaluateWHPXReadiness(rep host.Report, hasMockLauncher bool) (bool, string) {
-	switch rep.WHPX {
-	case host.WHPXReady:
-		return true, ""
-	case "":
-		if hasMockLauncher {
-			return true, ""
-		}
-		return false, "Windows Hypervisor Platform (WHPX) status is unavailable"
-	default:
-		return false, fmt.Sprintf("Windows Hypervisor Platform (WHPX) is not ready (state: %s)", rep.WHPX)
-	}
-}
-
 func (d *Driver) CreateSchema() *plugin.SettingsSchema {
-	minCPU := float64(minCPUs)
-	maxCPU := float64(maxCPUs)
-	minMem := float64(minMemoryMiB)
-	maxMem := float64(maxMemoryMiB)
+
 	minDisk := 0.0
 	maxDisk := float64(maxDataDiskGB)
 	return &plugin.SettingsSchema{
@@ -102,22 +86,8 @@ func (d *Driver) CreateSchema() *plugin.SettingsSchema {
 				Required:    true,
 				Scope:       "vm",
 			},
-			"cpus": {
-				Type:    "integer",
-				Title:   plugin.LocalizedText{ZhCN: "处理器核心数", EnUS: "vCPUs"},
-				Default: defaultCPUs,
-				Minimum: &minCPU,
-				Maximum: &maxCPU,
-				Scope:   "vm",
-			},
-			"memory_mib": {
-				Type:    "integer",
-				Title:   plugin.LocalizedText{ZhCN: "内存 (MiB)", EnUS: "Memory (MiB)"},
-				Default: defaultMemoryMiB,
-				Minimum: &minMem,
-				Maximum: &maxMem,
-				Scope:   "vm",
-			},
+			"cpus":       driverutil.CPUProperty(minCPUs, maxCPUs, defaultCPUs),
+			"memory_mib": driverutil.MemoryProperty(minMemoryMiB, maxMemoryMiB, defaultMemoryMiB),
 			"data_disk_gb": {
 				Type:    "integer",
 				Title:   plugin.LocalizedText{ZhCN: "持久化数据盘 (GiB)", EnUS: "Persistent Data Disk (GiB)"},
@@ -149,31 +119,14 @@ func (d *Driver) CreateSchema() *plugin.SettingsSchema {
 }
 
 func (d *Driver) SettingsSchema() *plugin.SettingsSchema {
-	minCPU := float64(minCPUs)
-	maxCPU := float64(maxCPUs)
-	minMem := float64(minMemoryMiB)
-	maxMem := float64(maxMemoryMiB)
+
 	return &plugin.SettingsSchema{
 		Title: plugin.LocalizedText{ZhCN: "Android 虚拟机设置", EnUS: "Android VM Settings"},
 		Scope: "vm",
 		Order: []string{"cpus", "memory_mib", "window_enabled"},
 		Properties: map[string]plugin.SettingProperty{
-			"cpus": {
-				Type:    "integer",
-				Title:   plugin.LocalizedText{ZhCN: "处理器核心数", EnUS: "vCPUs"},
-				Minimum: &minCPU,
-				Maximum: &maxCPU,
-				Effect:  "next_start",
-				Scope:   "vm",
-			},
-			"memory_mib": {
-				Type:    "integer",
-				Title:   plugin.LocalizedText{ZhCN: "内存 (MiB)", EnUS: "Memory (MiB)"},
-				Minimum: &minMem,
-				Maximum: &maxMem,
-				Effect:  "next_start",
-				Scope:   "vm",
-			},
+			"cpus":       driverutil.CPUProperty(minCPUs, maxCPUs, 0),
+			"memory_mib": driverutil.MemoryProperty(minMemoryMiB, maxMemoryMiB, 0),
 			"window_enabled": {
 				Type:   "boolean",
 				Title:  plugin.LocalizedText{ZhCN: "启动时打开显示窗口", EnUS: "Open Display Window on Start"},
@@ -181,23 +134,5 @@ func (d *Driver) SettingsSchema() *plugin.SettingsSchema {
 				Scope:  "vm",
 			},
 		},
-	}
-}
-
-func recommendName(base string, existing []string) string {
-	taken := make(map[string]bool, len(existing))
-	for _, n := range existing {
-		if t := strings.TrimSpace(n); t != "" {
-			taken[strings.ToLower(t)] = true
-		}
-	}
-	if !taken[strings.ToLower(base)] {
-		return base
-	}
-	for i := 2; ; i++ {
-		cand := fmt.Sprintf("%s-%d", base, i)
-		if !taken[strings.ToLower(cand)] {
-			return cand
-		}
 	}
 }

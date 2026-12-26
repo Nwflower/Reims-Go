@@ -55,14 +55,8 @@ type SnapshotDriver interface {
 	RunSnapshot(context.Context, string, string, string, io.Writer, io.Writer) error
 }
 
-// CloneDriver creates a copy-on-write VM from a stopped source VM.
+// CloneDriver returns ownership metadata even when inventory updates lag.
 type CloneDriver interface {
-	CloneCoW(context.Context, string, string, io.Writer, io.Writer) error
-}
-
-// CloneResultDriver returns the VM metadata produced by a clone so callers can
-// persist ownership before reporting success, even when inventories lag.
-type CloneResultDriver interface {
 	CloneCoWWithInfo(context.Context, string, string, io.Writer, io.Writer) (VMInfo, error)
 }
 
@@ -70,10 +64,6 @@ type CloneResultDriver interface {
 type DiskDriver interface {
 	ResizeDisk(context.Context, string, string, io.Writer, io.Writer) (DiskResizeResult, error)
 	CompactDisk(context.Context, string, io.Writer, io.Writer) (DiskCompactResult, error)
-}
-
-// DiskOptimizer is an optional extension for drivers that can rewrite a disk
-// with performance-oriented image options (such as qcow2 extended_l2 subclusters).
-type DiskOptimizer interface {
+	// OptimizeDisk is separately gated by DiskOptimizerOf.
 	OptimizeDisk(context.Context, string, io.Writer, io.Writer) (DiskCompactResult, error)
 }

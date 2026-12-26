@@ -12,6 +12,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/distro"
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/linux/driverutil"
 	"github.com/Nwflower/reims-go/internal/linux/vmmdriver"
 )
 
@@ -24,7 +25,7 @@ func (d *Driver) ValidateCreate(_ context.Context, req driver.CreateRequest) []d
 		issues = append(issues, driver.ValidationIssue{Field: "name", Code: "invalid_format", Message: fmt.Sprintf("invalid VM name %q", name)})
 	}
 
-	mediaPath := firstNonEmpty(strOpt(req.Options, "media_path"), strOpt(req.Options, "disk"))
+	mediaPath := firstNonEmpty(driverutil.StringOpt(req.Options, "media_path"), driverutil.StringOpt(req.Options, "disk"))
 	if mediaPath == "" {
 		issues = append(issues, driver.ValidationIssue{Field: "media_path", Code: "required", Message: "Android ISO or image path is required"})
 	} else if !isFile(mediaPath) {
@@ -64,13 +65,13 @@ func (d *Driver) ValidateCreate(_ context.Context, req driver.CreateRequest) []d
 		issues = append(issues, driver.ValidationIssue{Field: "firmware_code", Code: "not_found", Message: fmt.Sprintf("firmware_code %q does not exist", fwCode)})
 	}
 
-	if cpus, ok, err := intOpt(req.Options, "cpus"); err != nil || (ok && (cpus < minCPUs || cpus > maxCPUs)) {
+	if cpus, ok, err := driverutil.IntOpt(req.Options, "cpus"); err != nil || (ok && (cpus < minCPUs || cpus > maxCPUs)) {
 		issues = append(issues, driver.ValidationIssue{Field: "cpus", Code: "out_of_range", Message: fmt.Sprintf("cpus must be between %d and %d", minCPUs, maxCPUs)})
 	}
-	if mem, ok, err := intOpt(req.Options, "memory_mib"); err != nil || (ok && (mem < minMemoryMiB || mem > maxMemoryMiB)) {
+	if mem, ok, err := driverutil.IntOpt(req.Options, "memory_mib"); err != nil || (ok && (mem < minMemoryMiB || mem > maxMemoryMiB)) {
 		issues = append(issues, driver.ValidationIssue{Field: "memory_mib", Code: "out_of_range", Message: fmt.Sprintf("memory_mib must be between %d and %d", minMemoryMiB, maxMemoryMiB)})
 	}
-	if gb, ok, err := intOpt(req.Options, "data_disk_gb"); err != nil || (ok && (gb < 0 || gb > maxDataDiskGB)) {
+	if gb, ok, err := driverutil.IntOpt(req.Options, "data_disk_gb"); err != nil || (ok && (gb < 0 || gb > maxDataDiskGB)) {
 		issues = append(issues, driver.ValidationIssue{Field: "data_disk_gb", Code: "out_of_range", Message: fmt.Sprintf("data_disk_gb must be between 0 and %d", maxDataDiskGB)})
 	}
 	return issues
@@ -81,7 +82,7 @@ func (d *Driver) Create(ctx context.Context, req driver.CreateRequest, _, _ io.W
 		return errors.New(issues[0].Message)
 	}
 	name := strings.TrimSpace(req.Name)
-	unlock := d.lockVM(name)
+	unlock := d.vmLocks.Lock(name)
 	defer unlock()
 
 	if _, _, err := d.findOwnedVM(name); err == nil {
@@ -106,19 +107,19 @@ func (d *Driver) Create(ctx context.Context, req driver.CreateRequest, _, _ io.W
 	createdFiles = append(createdFiles, filepath.Join(vmDir, driver.OwnerMarkerFile))
 
 	cpus := defaultCPUs
-	if v, ok, _ := intOpt(req.Options, "cpus"); ok {
+	if v, ok, _ := driverutil.IntOpt(req.Options, "cpus"); ok {
 		cpus = v
 	}
 	memMiB := defaultMemoryMiB
-	if v, ok, _ := intOpt(req.Options, "memory_mib"); ok {
+	if v, ok, _ := driverutil.IntOpt(req.Options, "memory_mib"); ok {
 		memMiB = v
 	}
 	dataGB := defaultDataDiskGB
-	if v, ok, _ := intOpt(req.Options, "data_disk_gb"); ok {
+	if v, ok, _ := driverutil.IntOpt(req.Options, "data_disk_gb"); ok {
 		dataGB = v
 	}
 	windowEnabled := true
-	if v, ok, err := boolOpt(req.Options, "window_enabled"); err == nil && ok {
+	if v, ok, err := driverutil.BoolOpt(req.Options, "window_enabled"); err == nil && ok {
 		windowEnabled = v
 	}
 	fwCode, fwVarsSrc := d.resolveFirmware(req.Options)
@@ -152,8 +153,8 @@ func (d *Driver) Create(ctx context.Context, req driver.CreateRequest, _, _ io.W
 		createdFiles = append(createdFiles, dataDiskPath)
 	}
 
-	mediaPath := firstNonEmpty(strOpt(req.Options, "media_path"), strOpt(req.Options, "disk"))
-	distroName := strOpt(req.Options, "distro")
+	mediaPath := firstNonEmpty(driverutil.StringOpt(req.Options, "media_path"), driverutil.StringOpt(req.Options, "disk"))
+	distroName := driverutil.StringOpt(req.Options, "distro")
 	if distroName == "" {
 		distroName = "blissos"
 	}
@@ -161,7 +162,7 @@ func (d *Driver) Create(ctx context.Context, req driver.CreateRequest, _, _ io.W
 		Schema:       1,
 		Name:         name,
 		Distro:       distroName,
-		Version:      strOpt(req.Options, "version"),
+		Version:      driverutil.StringOpt(req.Options, "version"),
 		Arch:         "amd64",
 		CreatedAt:    time.Now().UTC().Format(time.RFC3339),
 		CPUs:         cpus,
@@ -187,22 +188,19 @@ func (d *Driver) Create(ctx context.Context, req driver.CreateRequest, _, _ io.W
 }
 
 func (d *Driver) ValidateSet(_ context.Context, req driver.SetRequest) []driver.ValidationIssue {
-	var issues []driver.ValidationIssue
-	if strings.TrimSpace(req.Name) == "" {
-		issues = append(issues, driver.ValidationIssue{Field: "name", Code: "required", Message: "VM name is required"})
-	}
+	issues := driverutil.ValidateName(req.Name)
 	for k := range req.Changes {
 		switch k {
-		case "cpus":
-			if v, ok, err := intOpt(req.Changes, k); err != nil || !ok || v < minCPUs || v > maxCPUs {
-				issues = append(issues, driver.ValidationIssue{Field: k, Code: "out_of_range", Message: "cpus out of range"})
+		case "cpus", "memory_mib":
+			lower, upper := minCPUs, maxCPUs
+			if k == "memory_mib" {
+				lower, upper = minMemoryMiB, maxMemoryMiB
 			}
-		case "memory_mib":
-			if v, ok, err := intOpt(req.Changes, k); err != nil || !ok || v < minMemoryMiB || v > maxMemoryMiB {
-				issues = append(issues, driver.ValidationIssue{Field: k, Code: "out_of_range", Message: "memory_mib out of range"})
+			if v, ok, err := driverutil.IntOpt(req.Changes, k); err != nil || !ok || v < lower || v > upper {
+				issues = append(issues, driver.ValidationIssue{Field: k, Code: "out_of_range", Message: k + " out of range"})
 			}
 		case "window_enabled":
-			if _, ok, err := boolOpt(req.Changes, k); err != nil || !ok {
+			if _, ok, err := driverutil.BoolOpt(req.Changes, k); err != nil || !ok {
 				issues = append(issues, driver.ValidationIssue{Field: k, Code: "invalid_type", Message: "window_enabled must be boolean"})
 			}
 		default:
@@ -213,24 +211,13 @@ func (d *Driver) ValidateSet(_ context.Context, req driver.SetRequest) []driver.
 }
 
 func (d *Driver) Set(ctx context.Context, req driver.SetRequest, _, _ io.Writer) error {
-	if issues := d.ValidateSet(ctx, req); len(issues) > 0 {
-		return errors.New(issues[0].Message)
-	}
-	cfg, vmDir, err := d.findOwnedVM(req.Name)
-	if err != nil {
-		return err
-	}
-	if v, ok, _ := intOpt(req.Changes, "cpus"); ok {
-		cfg.CPUs = v
-	}
-	if v, ok, _ := intOpt(req.Changes, "memory_mib"); ok {
-		cfg.MemoryMiB = v
-	}
-	if v, ok, _ := boolOpt(req.Changes, "window_enabled"); ok {
-		if cfg.Display == nil {
-			cfg.Display = &vmmdriver.DisplayConfig{Enabled: true, Width: defaultDisplayW, Height: defaultDisplayH}
+	return driverutil.UpdateVM(req, d.ValidateSet(ctx, req), d.findOwnedVM, configFilename, func(cfg *androidConfig) {
+		driverutil.ApplyResources(req.Changes, &cfg.CPUs, &cfg.MemoryMiB)
+		if v, ok, _ := driverutil.BoolOpt(req.Changes, "window_enabled"); ok {
+			if cfg.Display == nil {
+				cfg.Display = &vmmdriver.DisplayConfig{Enabled: true, Width: defaultDisplayW, Height: defaultDisplayH}
+			}
+			cfg.Display.Window = v
 		}
-		cfg.Display.Window = v
-	}
-	return driver.WriteVMRecord(vmDir, configFilename, cfg)
+	})
 }

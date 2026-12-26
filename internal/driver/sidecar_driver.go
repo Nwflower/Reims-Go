@@ -53,17 +53,16 @@ func (d *SidecarDriver) PasteCombo() string { return d.contrib.PasteCombo }
 func (d *SidecarDriver) Keymap() string     { return d.contrib.Keymap }
 
 var (
-	_ Driver              = (*SidecarDriver)(nil)
-	_ CreatePlanProvider  = (*SidecarDriver)(nil)
-	_ ActionDriver        = (*SidecarDriver)(nil)
-	_ LogDriver           = (*SidecarDriver)(nil)
-	_ PhaseReporter       = (*SidecarDriver)(nil)
-	_ DriverMetadata      = (*SidecarDriver)(nil)
-	_ SnapshotDriver      = (*SidecarDriver)(nil)
-	_ CloneDriver         = (*SidecarDriver)(nil)
-	_ CloneResultDriver   = (*SidecarDriver)(nil)
-	_ DiskDriver          = (*SidecarDriver)(nil)
-	_ DiskOptimizer       = (*SidecarDriver)(nil)
+	_ Driver             = (*SidecarDriver)(nil)
+	_ CreatePlanProvider = (*SidecarDriver)(nil)
+	_ ActionDriver       = (*SidecarDriver)(nil)
+	_ LogDriver          = (*SidecarDriver)(nil)
+	_ PhaseReporter      = (*SidecarDriver)(nil)
+	_ DriverMetadata     = (*SidecarDriver)(nil)
+	_ SnapshotDriver     = (*SidecarDriver)(nil)
+	_ CloneDriver        = (*SidecarDriver)(nil)
+	_ DiskDriver         = (*SidecarDriver)(nil)
+
 	_ SuspendDriver       = (*SidecarDriver)(nil)
 	_ WindowDriver        = (*SidecarDriver)(nil)
 	_ OptimizationAdvisor = (*SidecarDriver)(nil)
@@ -176,11 +175,6 @@ func (d *SidecarDriver) RunSnapshot(ctx context.Context, name, operation, snapNa
 	}
 	writeLogs(stdout, resp.Logs)
 	return nil
-}
-
-func (d *SidecarDriver) CloneCoW(ctx context.Context, sourceName, cloneName string, stdout, stderr io.Writer) error {
-	_, err := d.CloneCoWWithInfo(ctx, sourceName, cloneName, stdout, stderr)
-	return err
 }
 
 func (d *SidecarDriver) CloneCoWWithInfo(ctx context.Context, sourceName, cloneName string, stdout, _ io.Writer) (VMInfo, error) {

@@ -18,9 +18,9 @@ const (
 
 // ErrAlreadySupervised reports that another process or goroutine already holds
 // the installation supervisor lock for the VM.
-var ErrAlreadySupervised = errors.New("Stambha installation is already being supervised")
+var ErrAlreadySupervised = errors.New("installation is already being supervised")
 
-// InstallProgress summarizes one IPSW installation or first-boot segment.
+// InstallProgress summarizes one installation or first-boot segment.
 type InstallProgress struct {
 	Stage               string
 	Step                string

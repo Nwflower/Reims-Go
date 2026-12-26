@@ -2,19 +2,17 @@ package vmmdriver
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/distro"
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/linux/driverutil"
 	"github.com/Nwflower/reims-go/pkg/atomicfile"
 )
 
@@ -27,11 +25,6 @@ type vmmSnapshotMeta struct {
 	DiskFile     string   `json:"disk_file,omitempty"`
 	VMStateBytes int64    `json:"vm_state_bytes"`
 	Config       VMConfig `json:"config"`
-}
-
-func snapshotKey(name string) string {
-	sum := sha256.Sum256([]byte(name))
-	return hex.EncodeToString(sum[:8])
 }
 
 // ListSnapshots returns offline restore points stored under <vmDir>/snapshots.
@@ -80,12 +73,7 @@ func (d *Driver) ListSnapshots(ctx context.Context, name string) ([]driver.DiskS
 			VMStateBytes: size,
 		})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].CreatedAt != out[j].CreatedAt {
-			return out[i].CreatedAt < out[j].CreatedAt
-		}
-		return out[i].Name < out[j].Name
-	})
+	driverutil.SortSnapshots(out)
 	return out, nil
 }
 
@@ -96,7 +84,7 @@ func (d *Driver) RunSnapshot(ctx context.Context, name, operation, snapName stri
 	if err != nil {
 		return err
 	}
-	unlock := d.lockVM(name)
+	unlock := d.vmLocks.Lock(name)
 	defer unlock()
 
 	cfg, vmDir, err := d.findOwnedVM(name)
@@ -107,7 +95,7 @@ func (d *Driver) RunSnapshot(ctx context.Context, name, operation, snapName stri
 		return fmt.Errorf("stop Linux VM %q before %s snapshot", cfg.Name, operation)
 	}
 
-	key := snapshotKey(cleanSnap)
+	key := driverutil.SnapshotKey(cleanSnap)
 	snapDir := filepath.Join(vmDir, snapshotsDirName, key)
 	metaPath := filepath.Join(snapDir, "snapshot.json")
 
@@ -187,16 +175,9 @@ func (d *Driver) RunSnapshot(ctx context.Context, name, operation, snapName stri
 	}
 }
 
-// CloneCoW creates an independent offline clone of a stopped reims-vmm VM using
-// sparse disk copying under <dataRoot>/vms/linux-vmm/<cloneName>.
-func (d *Driver) CloneCoW(ctx context.Context, sourceName, cloneName string, stdout, stderr io.Writer) error {
-	_, err := d.CloneCoWWithInfo(ctx, sourceName, cloneName, stdout, stderr)
-	return err
-}
-
 // CloneCoWWithInfo clones a stopped reims-vmm VM and returns its VMInfo.
 func (d *Driver) CloneCoWWithInfo(ctx context.Context, sourceName, cloneName string, _, _ io.Writer) (driver.VMInfo, error) {
-	unlock := d.lockVM(sourceName)
+	unlock := d.vmLocks.Lock(sourceName)
 	defer unlock()
 
 	srcCfg, srcDir, err := d.findOwnedVM(sourceName)

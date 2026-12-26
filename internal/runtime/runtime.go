@@ -90,20 +90,6 @@ func specForKind(kind string) KindSpec {
 	return specForKindWith(DefaultKindRegistry(), kind)
 }
 
-func specForKindWith(kr *KindRegistry, kind string) KindSpec {
-	if kr == nil {
-		kr = DefaultKindRegistry()
-	}
-	spec, ok := kr.Get(kind)
-	if !ok && strings.EqualFold(kind, ReimsVMMKind) {
-		return ReimsVMMKindSpec()
-	}
-	if spec.Kind == "" {
-		spec.Kind = kind
-	}
-	return spec
-}
-
 func executablePath(dir, subdir, name string) string {
 	name = strings.TrimSpace(name)
 	if !isSafeRuntimeExecutableName(name) {

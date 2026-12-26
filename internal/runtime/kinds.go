@@ -38,6 +38,9 @@ const (
 
 // KindSpec describes a registered runtime kind (e.g. "reims-vgpu", "qemu-ovmf").
 type KindSpec struct {
+	// These policies come from the client, never from plugin metadata.
+	standalone        bool               // can validate imports and recover replacements before plugins load
+	perKindOnly       bool               // cannot be selected in the legacy default runtime slot
 	Kind              string             `json:"kind"`
 	Name              i18n.LocalizedText `json:"name,omitempty"`
 	NameZh            string             `json:"name_zh"`
@@ -126,6 +129,7 @@ func NewKindRegistry() *KindRegistry {
 func ReimsVMMKindSpec() KindSpec {
 	return KindSpec{
 		Kind:              ReimsVMMKind,
+		standalone:        true,
 		Name:              i18n.LocalizedText{ZhCN: "Reims VMM 运行时", EnUS: "Reims VMM Runtime"},
 		NameZh:            "Reims VMM 运行时",
 		NameEn:            "Reims VMM Runtime",
@@ -134,6 +138,45 @@ func ReimsVMMKindSpec() KindSpec {
 		ControlExecutable: "reims-vmm",
 		PluginID:          "builtin.runtime.reims-vmm",
 	}
+}
+
+// Standalone kinds remain verifiable while their plugin is disabled. Keep them
+// out of the registered list until the corresponding plugin is enabled.
+var standaloneKinds = map[string]KindSpec{
+	ReimsVMMKind: ReimsVMMKindSpec(),
+	StambhaKind: {
+		Kind: StambhaKind, standalone: true, perKindOnly: true,
+		RequiredFiles: []string{
+			"bin/stambha-engine.exe",
+			"qemu/bin/qemu-system-x86_64.exe",
+			"qemu/bin/qemu-img.exe",
+			"firmware/stambha.efi",
+			"firmware/edk2-code.fd",
+			"firmware/edk2-vars.fd",
+		},
+	},
+}
+
+func specForKindWith(kr *KindRegistry, kind string) KindSpec {
+	if kr == nil {
+		kr = DefaultKindRegistry()
+	}
+	spec, registered := kr.Get(kind)
+	fallback, known := standaloneKinds[strings.ToLower(kind)]
+	if !registered {
+		if !known {
+			return KindSpec{Kind: kind}
+		}
+		fallback.RequiredFiles = append([]string(nil), fallback.RequiredFiles...)
+		return fallback
+	}
+	if known {
+		spec.standalone, spec.perKindOnly = fallback.standalone, fallback.perKindOnly
+		if len(spec.RequiredFiles) == 0 {
+			spec.RequiredFiles = append([]string(nil), fallback.RequiredFiles...)
+		}
+	}
+	return spec
 }
 
 func isSafeRuntimeExecutableName(name string) bool {

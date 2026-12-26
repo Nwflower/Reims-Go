@@ -33,16 +33,6 @@ func CloneDriverOf(d Driver) (CloneDriver, bool) {
 	return cd, true
 }
 
-// CloneResultDriverOf returns d as a CloneResultDriver only when d implements
-// the interface and declares CapCowClone.
-func CloneResultDriverOf(d Driver) (CloneResultDriver, bool) {
-	cd, ok := d.(CloneResultDriver)
-	if !ok || !driverSupportsCapability(d, CapCowClone) {
-		return nil, false
-	}
-	return cd, true
-}
-
 // DiskDriverOf returns d as a DiskDriver only when d implements the interface
 // and declares CapResize.
 func DiskDriverOf(d Driver) (DiskDriver, bool) {
@@ -53,24 +43,17 @@ func DiskDriverOf(d Driver) (DiskDriver, bool) {
 	return dd, true
 }
 
-// DiskOptimizerOf returns d as a DiskOptimizer only when d implements the
-// interface and declares the required capability (CapDiskOptimize for sidecar
-// drivers, or CapResize for built-in drivers).
-func DiskOptimizerOf(d Driver) (DiskOptimizer, bool) {
-	opt, ok := d.(DiskOptimizer)
-	if !ok {
+// DiskOptimizerOf gates optimization independently from resize for sidecars.
+// Built-in drivers historically advertise both operations with CapResize.
+func DiskOptimizerOf(d Driver) (DiskDriver, bool) {
+	if _, sidecar := d.(*SidecarDriver); !sidecar {
+		return DiskDriverOf(d)
+	}
+	disk, ok := d.(DiskDriver)
+	if !ok || !driverSupportsCapability(d, CapDiskOptimize) {
 		return nil, false
 	}
-	if _, isSidecar := d.(*SidecarDriver); isSidecar {
-		if !HasCapability(d.Capabilities(), CapDiskOptimize) {
-			return nil, false
-		}
-		return opt, true
-	}
-	if !driverSupportsCapability(d, CapResize) {
-		return nil, false
-	}
-	return opt, true
+	return disk, true
 }
 
 // SuspendDriverOf returns d as a SuspendDriver only when d implements the

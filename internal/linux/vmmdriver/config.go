@@ -5,13 +5,12 @@
 package vmmdriver
 
 import (
-	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/Nwflower/reims-go/internal/linux/driverutil"
 )
 
 const (
@@ -176,102 +175,7 @@ func BuildBootArgs(cfg VMConfig, serialLogPath string) []string {
 	return args
 }
 
-func isPathWithinRoot(path, root string) bool {
-	absRoot, err1 := filepath.Abs(strings.TrimSpace(root))
-	absPath, err2 := filepath.Abs(strings.TrimSpace(path))
-	if err1 != nil || err2 != nil {
-		return false
-	}
-	rel, err := filepath.Rel(strings.ToLower(absRoot), strings.ToLower(absPath))
-	if err != nil {
-		return false
-	}
-	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
-}
-
-func recommendUniqueName(base string, existing []string) string {
-	taken := make(map[string]bool, len(existing))
-	for _, n := range existing {
-		if t := strings.TrimSpace(n); t != "" {
-			taken[strings.ToLower(t)] = true
-		}
-	}
-	if !taken[strings.ToLower(base)] {
-		return base
-	}
-	for i := 2; ; i++ {
-		cand := fmt.Sprintf("%s-%d", base, i)
-		if !taken[strings.ToLower(cand)] {
-			return cand
-		}
-	}
-}
-
-func stringOpt(m map[string]any, key string) string {
-	if m == nil {
-		return ""
-	}
-	v, ok := m[key]
-	if !ok || v == nil {
-		return ""
-	}
-	s, ok := v.(string)
-	if !ok {
-		return ""
-	}
-	return strings.TrimSpace(s)
-}
-
-func intOpt(m map[string]any, key string) (int, bool, error) {
-	if m == nil {
-		return 0, false, nil
-	}
-	raw, ok := m[key]
-	if !ok || raw == nil {
-		return 0, false, nil
-	}
-	switch v := raw.(type) {
-	case int:
-		return v, true, nil
-	case int64:
-		return int(v), true, nil
-	case float64:
-		if float64(int(v)) != v {
-			return 0, true, errors.New("not an integer")
-		}
-		return int(v), true, nil
-	case string:
-		n, err := strconv.Atoi(strings.TrimSpace(v))
-		if err != nil {
-			return 0, true, err
-		}
-		return n, true, nil
-	default:
-		return 0, true, errors.New("not an integer")
-	}
-}
-
-func boolOpt(m map[string]any, key string) (bool, bool, error) {
-	if m == nil {
-		return false, false, nil
-	}
-	raw, ok := m[key]
-	if !ok || raw == nil {
-		return false, false, nil
-	}
-	switch v := raw.(type) {
-	case bool:
-		return v, true, nil
-	case string:
-		b, err := strconv.ParseBool(strings.TrimSpace(v))
-		if err != nil {
-			return false, true, err
-		}
-		return b, true, nil
-	default:
-		return false, true, errors.New("not a boolean")
-	}
-}
+func isPathWithinRoot(path, root string) bool { return driverutil.WithinRoot(path, root) }
 
 func formatMemory(mib int) string {
 	if mib <= 0 {

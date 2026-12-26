@@ -36,7 +36,7 @@ func TestCreateAndCloneNeverClaimExistingDirectory(t *testing.T) {
 	if err := d.Create(t.Context(), req, nil, nil); !errors.Is(err, os.ErrExist) {
 		t.Fatalf("create in foreign directory = %v", err)
 	}
-	if err := d.CloneCoW(t.Context(), "source", req.Name, nil, nil); !errors.Is(err, os.ErrExist) {
+	if _, err := d.CloneCoWWithInfo(t.Context(), "source", req.Name, nil, nil); !errors.Is(err, os.ErrExist) {
 		t.Fatalf("clone into foreign directory = %v", err)
 	}
 	for name, want := range files {

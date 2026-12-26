@@ -252,24 +252,9 @@ func ActivateForKind(ctx context.Context, cfg *config.Config, kind, commit strin
 	return SaveMultiKindState(&current, state)
 }
 
-var stambhaRequiredFiles = []string{
-	"bin/stambha-engine.exe",
-	"qemu/bin/qemu-system-x86_64.exe",
-	"qemu/bin/qemu-img.exe",
-	"firmware/stambha.efi",
-	"firmware/edk2-code.fd",
-	"firmware/edk2-vars.fd",
-}
-
 func validateKindRequiredFiles(bundleDir string, spec KindSpec, registered bool) error {
 	required := spec.RequiredFiles
-	if spec.Kind == StambhaKind && len(required) == 0 {
-		required = stambhaRequiredFiles
-	}
-	if spec.Kind == ReimsVMMKind && len(required) == 0 {
-		required = ReimsVMMKindSpec().RequiredFiles
-	}
-	if !spec.Builtin && spec.Kind != StambhaKind && spec.Kind != ReimsVMMKind && !registered {
+	if !spec.Builtin && !spec.standalone && !registered {
 		return fmt.Errorf("runtime kind %q is not registered; enable its plugin before importing", spec.Kind)
 	}
 	if len(required) == 0 {

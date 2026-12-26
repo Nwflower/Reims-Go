@@ -3,18 +3,11 @@
 package main
 
 import (
-	"context"
-	"errors"
-	"flag"
 	"fmt"
 	"os"
-	"os/signal"
-	"strings"
-	"syscall"
 
 	"github.com/Nwflower/reims-go/internal/linux/sidecarbridge"
 	"github.com/Nwflower/reims-go/internal/linux/wsldriver"
-	"github.com/Nwflower/reims-go/pkg/pluginsdk"
 )
 
 func main() {
@@ -25,34 +18,8 @@ func main() {
 }
 
 func run() error {
-	var driverID string
-	var dataRoot string
-	flag.StringVar(&driverID, "driver-id", "", "override driver ID (defaults to plugin/initialize pluginId)")
-	flag.StringVar(&dataRoot, "data-root", "", "override Reims-Go data root (defaults to host appDataRoot)")
-	flag.Parse()
 
-	srv := pluginsdk.New()
-	resolveDataRoot := func() string {
-		return sidecarbridge.ResolveDataRoot(dataRoot, srv.InitInfo())
-	}
-
-	drv := wsldriver.Options{
-		DriverID:     strings.TrimSpace(driverID),
-		DriverIDFunc: func() string { return srv.InitInfo().PluginID },
-		DataRoot:     resolveDataRoot,
-	}.NewDriver()
-	defer drv.Close()
-
-	sidecarbridge.Register(srv, drv)
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	go func() {
-		<-ctx.Done()
-		_ = os.Stdin.Close()
-	}()
-	if err := srv.Serve(ctx); err != nil && !errors.Is(err, context.Canceled) && ctx.Err() == nil {
-		return err
-	}
-	return nil
+	return sidecarbridge.Run(func(id string, pluginID, dataRoot func() string) sidecarbridge.ManagedDriver {
+		return wsldriver.Options{DriverID: id, DriverIDFunc: pluginID, DataRoot: dataRoot}.NewDriver()
+	})
 }

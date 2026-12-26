@@ -6,15 +6,14 @@ package wsldriver
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"fmt"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf16"
 
 	"github.com/Nwflower/reims-go/internal/executil"
+	"github.com/Nwflower/reims-go/internal/host"
 )
 
 // LxssEntry holds read-only Windows registry metadata for a registered WSL
@@ -109,58 +108,7 @@ func (c execCommander) StartKeepalive(ctx context.Context, distro string) (func(
 	}, nil
 }
 
-// decodeWSLOutput decodes raw stdout/stderr bytes from wsl.exe into clean UTF-8.
-// Windows wsl.exe emits UTF-16LE (with or without BOM) for management commands
-// on Windows 10/11, while some commands or wrapped shells emit UTF-8.
-func decodeWSLOutput(raw []byte) string {
-	if len(raw) == 0 {
-		return ""
-	}
-	var text string
-	switch {
-	case len(raw) >= 2 && raw[0] == 0xFF && raw[1] == 0xFE:
-		text = decodeUTF16(raw[2:], binary.LittleEndian)
-	case len(raw) >= 2 && raw[0] == 0xFE && raw[1] == 0xFF:
-		text = decodeUTF16(raw[2:], binary.BigEndian)
-	case len(raw) >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF:
-		text = string(raw[3:])
-	case looksLikeUTF16LE(raw):
-		text = decodeUTF16(raw, binary.LittleEndian)
-	default:
-		text = string(raw)
-	}
-	text = strings.ReplaceAll(text, "\x00", "")
-	text = strings.ReplaceAll(text, "\r\n", "\n")
-	text = strings.ReplaceAll(text, "\r", "\n")
-	return strings.TrimPrefix(text, "\uFEFF")
-}
-
-func looksLikeUTF16LE(raw []byte) bool {
-	if len(raw) < 2 || len(raw)%2 != 0 {
-		return false
-	}
-	oddNulls := 0
-	evenNulls := 0
-	pairs := len(raw) / 2
-	for i := 0; i < len(raw); i += 2 {
-		if raw[i] == 0 {
-			evenNulls++
-		}
-		if raw[i+1] == 0 {
-			oddNulls++
-		}
-	}
-	return oddNulls > 0 && oddNulls*2 >= pairs && oddNulls > evenNulls
-}
-
-func decodeUTF16(raw []byte, order binary.ByteOrder) string {
-	n := len(raw) / 2
-	u16 := make([]uint16, n)
-	for i := 0; i < n; i++ {
-		u16[i] = order.Uint16(raw[i*2 : i*2+2])
-	}
-	return string(utf16.Decode(u16))
-}
+func decodeWSLOutput(raw []byte) string { return host.DecodeWSLOutput(raw) }
 
 // DistroEntry represents one row parsed from `wsl --list --verbose`.
 type DistroEntry struct {

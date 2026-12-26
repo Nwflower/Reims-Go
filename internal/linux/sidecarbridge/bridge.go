@@ -358,7 +358,7 @@ func registerStorageHandlers(srv *pluginsdk.Server, d driver.Driver) {
 		}
 	}
 
-	if cd, ok := driver.CloneResultDriverOf(d); ok {
+	if cd, ok := driver.CloneDriverOf(d); ok {
 		srv.Handle("driver/clone", func(ctx context.Context, raw json.RawMessage) (any, error) {
 			srcName, cloneName, err := decodeCloneNames(raw)
 			if err != nil {
@@ -373,25 +373,6 @@ func registerStorageHandlers(srv *pluginsdk.Server, d driver.Driver) {
 				"directory": info.Directory,
 				"logs":      splitLogLines(out.String()),
 				"vm":        &info,
-			}, nil
-		})
-	} else if cd, ok := driver.CloneDriverOf(d); ok {
-		srv.Handle("driver/clone", func(ctx context.Context, raw json.RawMessage) (any, error) {
-			srcName, cloneName, err := decodeCloneNames(raw)
-			if err != nil {
-				return nil, err
-			}
-			var out bytes.Buffer
-			if err := cd.CloneCoW(ctx, srcName, cloneName, &out, &out); err != nil {
-				return nil, err
-			}
-			dir := ""
-			if info, err := d.Show(ctx, cloneName); err == nil {
-				dir = info.Directory
-			}
-			return map[string]any{
-				"directory": dir,
-				"logs":      splitLogLines(out.String()),
 			}, nil
 		})
 	}

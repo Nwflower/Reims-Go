@@ -25,6 +25,11 @@ func ProbeWSL() *WSLStatus {
 }
 
 func decodeWSLProbeOutput(raw []byte) string {
+	return strings.TrimSpace(DecodeWSLOutput(raw))
+}
+
+// DecodeWSLOutput decodes management command output while preserving whitespace.
+func DecodeWSLOutput(raw []byte) string {
 	if len(raw) == 0 {
 		return ""
 	}
@@ -43,7 +48,7 @@ func decodeWSLProbeOutput(raw []byte) string {
 	}
 	text = strings.ReplaceAll(text, "\x00", "")
 	text = strings.ReplaceAll(text, "\r\n", "\n")
-	return strings.TrimSpace(strings.TrimPrefix(text, "\uFEFF"))
+	return strings.TrimPrefix(strings.ReplaceAll(text, "\r", "\n"), "\uFEFF")
 }
 
 func probeLooksUTF16LE(raw []byte) bool {

@@ -25,6 +25,7 @@ import (
 
 // ReimsMacOSCapabilities lists all capabilities supported by builtin.driver.reims-macos.
 var ReimsMacOSCapabilities = []string{
+	driver.CapCreatePlan,
 	driver.CapSnapshot,
 	driver.CapCowClone,
 	driver.CapResize,

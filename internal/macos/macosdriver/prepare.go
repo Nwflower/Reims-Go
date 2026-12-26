@@ -254,7 +254,7 @@ func prepareColdStart(ctx context.Context, cur reims.VMDetail, tmpDir string, st
 	if err != nil || suspended {
 		return suspended, err
 	}
-	err = startprep.CleanStaleSuspendBeforeStart(ctx, cur.Directory, cur.Name, tmpDir,
+	err = startprep.CleanStaleSuspendBeforeStart(ctx, cur.ControlSocket(tmpDir),
 		func(line string) { startLog(stdout, line) },
 		func(line string) { startLog(stderr, line) })
 	if errors.Is(err, reims.ErrSuspendStatePresent) {

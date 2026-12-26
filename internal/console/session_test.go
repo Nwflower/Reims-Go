@@ -466,6 +466,29 @@ func (s *fakeUnixQMP) closeCurrent() {
 	}
 }
 
+func TestManagerDialsReportedSocketOncePerSession(t *testing.T) {
+	dir, other := socketdir.New(t), socketdir.New(t)
+	path := qmp.SocketPath(other)
+	server := startFakeUnixQMP(t, path)
+	probes := 0
+	m := NewManagerWithResolver(func(_ context.Context, got string) string {
+		if got != dir {
+			t.Fatalf("unexpected VM directory %q", got)
+		}
+		probes++
+		return path
+	})
+	defer m.Close()
+	for range 2 {
+		if _, err := m.PointerAvailable(t.Context(), dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if probes != 1 || server.accepts.Load() != 1 {
+		t.Fatalf("probes = %d, connections = %d", probes, server.accepts.Load())
+	}
+}
+
 func TestManagerDoesNotReplayInputAfterReplyEOF(t *testing.T) {
 	for _, input := range []string{"key", "text", "click", "paste"} {
 		t.Run(input, func(t *testing.T) {

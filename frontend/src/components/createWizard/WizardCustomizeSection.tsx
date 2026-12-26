@@ -54,6 +54,7 @@ interface Props extends WizardPatchCallbacks {
   host: HostReport
   opts: CreateOpts
   captureSupported: boolean
+  physicalDiskSupported: boolean
   windowPresets: FullscreenDisplayPreset[]
   activePresets: FullscreenDisplayPreset[]
   autoPreset: FullscreenDisplayPreset
@@ -74,6 +75,7 @@ export const WizardCustomizeSection: React.FC<Props> = ({
   host,
   opts,
   captureSupported,
+  physicalDiskSupported,
   windowPresets,
   activePresets,
   autoPreset,
@@ -133,7 +135,7 @@ export const WizardCustomizeSection: React.FC<Props> = ({
 
       <SetGroup title={tr('step3')}>
         {opts.source_mode !== 'disk' && hostCapabilities(host).raw_disk && (
-          <PhysicalTarget locale={locale} opts={opts} onChange={onPatchOpts} />
+          <PhysicalTarget locale={locale} opts={opts} supported={physicalDiskSupported} onChange={onPatchOpts} />
         )}
         {opts.physical_disk_id ? null : opts.source_mode !== 'disk' ? (
           <SetRow

@@ -12,7 +12,7 @@ func (a *App) computerUseService() (builtin.ComputerUseService, error) {
 	mgr := a.pluginMgr
 	a.mu.Unlock()
 	if mgr == nil {
-		return a.hostAPI.fallbackComputerUseMgr(), nil
+		return a.hostAPI.fallbackComputerUseMgr(a), nil
 	}
 	raw, ok := mgr.Registry().LookupService(builtin.ServiceComputerUse)
 	if !ok {
@@ -30,7 +30,7 @@ func (a *App) computerUseInternalService() builtin.ComputerUseService {
 	if err == nil {
 		return service
 	}
-	return a.hostAPI.fallbackComputerUseMgr()
+	return a.hostAPI.fallbackComputerUseMgr(a)
 }
 
 func (a *App) withComputerUseVM(ctx context.Context, vmDir string, operation func(context.Context) error) error {

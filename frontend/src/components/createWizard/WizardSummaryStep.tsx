@@ -35,6 +35,7 @@ interface Props extends WizardPatchCallbacks {
   releases: Release[] | null
   cached: boolean
   captureSupported: boolean
+  physicalDiskSupported: boolean
   windowPresets: FullscreenDisplayPreset[]
   activePresets: FullscreenDisplayPreset[]
   autoPreset: FullscreenDisplayPreset
@@ -62,6 +63,7 @@ export const WizardSummaryStep: React.FC<Props> = ({
   releases,
   cached,
   captureSupported,
+  physicalDiskSupported,
   windowPresets,
   activePresets,
   autoPreset,
@@ -236,6 +238,7 @@ export const WizardSummaryStep: React.FC<Props> = ({
             host={host}
             opts={opts}
             captureSupported={captureSupported}
+            physicalDiskSupported={physicalDiskSupported}
             windowPresets={windowPresets}
             activePresets={activePresets}
             autoPreset={autoPreset}
@@ -263,7 +266,7 @@ export const WizardSummaryStep: React.FC<Props> = ({
 
       {opts.physical_disk_id && (
         <div className="notice notice-error" role="alert">
-          <strong>{opts.disk}</strong> · {tr('physicalConfirm')}
+          <strong>{opts.disk}</strong> · {tr(physicalDiskSupported ? 'physicalConfirm' : 'physicalRequiresRuntime')}
         </div>
       )}
 

@@ -4,8 +4,8 @@ import "strings"
 
 // Built-in Apple official macOS UI terminology for guest languages beyond the
 // two built-in host locales, so FormatGuestTerm works out-of-the-box whenever
-// a user installs a Traditional Chinese, Japanese, or Korean macOS guest even
-// without installing a host language pack first.
+// a user installs a Traditional Chinese, Japanese, Korean, or Turkish macOS
+// guest even without installing a host language pack first.
 var builtinMacOSGlossaryExtra = map[Locale]map[string]string{
 	Locale("zh-TW"): {
 		"macos.recovery":              "復原",
@@ -63,6 +63,19 @@ var builtinMacOSGlossaryExtra = map[Locale]map[string]string{
 		"macos.otherSignInSetUpLater": "기타 로그인 옵션 › 나중에 설정",
 		"macos.finder":                "Finder",
 	},
+	Locale("tr-TR"): {
+		"macos.recovery":              "Kurtarma",
+		"macos.utilitiesTerminal":     "İzlenceler › Terminal",
+		"macos.appsUtilitiesTerminal": "Uygulamalar › İzlenceler › Terminal",
+		"macos.reinstallMacOS":        "Yeniden Yükle: macOS",
+		"macos.diskUtility":           "Disk İzlencesi",
+		"macos.showAllDevices":        "Görüntü › Tüm Aygıtları Göster",
+		"macos.erase":                 "Sil",
+		"macos.volume":                "Disk Bölümü",
+		"macos.guidPartitionMap":      "GUID Bölüntü Haritası",
+		"macos.setupAssistant":        "Ayarlama Yardımcısı",
+		"macos.finder":                "Finder",
+	},
 }
 
 // GuestLocaleFromPrevLang converts an OpenCore NVRAM prev-lang:kbd string
@@ -84,6 +97,8 @@ func GuestLocaleFromPrevLang(prevLang string) Locale {
 		return Locale("ja-JP")
 	case strings.HasPrefix(low, "ko"):
 		return Locale("ko-KR")
+	case low == "tr" || strings.HasPrefix(low, "tr-"):
+		return Locale("tr-TR")
 	case strings.HasPrefix(low, "en"):
 		return EnUS
 	default:

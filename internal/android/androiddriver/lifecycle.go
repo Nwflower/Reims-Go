@@ -87,27 +87,8 @@ func (d *Driver) Create(ctx context.Context, req driver.CreateRequest, _, _ io.W
 	if _, _, err := d.findOwnedVM(name); err == nil {
 		return fmt.Errorf("Android VM %q already exists", name)
 	}
-	vmsRoot := d.vmsRoot()
-	if vmsRoot == "" {
-		return errors.New("data root is not configured")
-	}
-	vmDir := strings.TrimSpace(req.Dir)
-	if vmDir == "" {
-		vmDir = filepath.Join(vmsRoot, name)
-	} else {
-		vmDir = filepath.Clean(vmDir)
-		if !isPathWithinRoot(vmDir, vmsRoot) {
-			return fmt.Errorf("Android VM directory %q must reside inside %q", vmDir, vmsRoot)
-		}
-	}
-	if err := os.MkdirAll(filepath.Dir(vmDir), 0o755); err != nil {
-		return err
-	}
-	// Require a brand-new directory so Create never overwrites or removes an existing user folder.
-	if err := os.Mkdir(vmDir, 0o755); err != nil {
-		if os.IsExist(err) {
-			return fmt.Errorf("Android VM directory %q already exists", vmDir)
-		}
+	vmDir, err := vmmdriver.CreateVMDirectory(d.dataRoot(), VMRoot, name, req.Dir)
+	if err != nil {
 		return err
 	}
 	var createdFiles []string

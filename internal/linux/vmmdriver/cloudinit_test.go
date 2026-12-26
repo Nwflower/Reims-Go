@@ -11,7 +11,8 @@ func TestEnsureDefaultCloudInitExplicitKey(t *testing.T) {
 	vmDir := t.TempDir()
 	pub := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyForCloudInit test@host"
 
-	ci, user, err := ensureDefaultCloudInit(vmDir, "Ubuntu_Dev.01", "ubuntu", "", pub)
+	var created createdPaths
+	ci, user, err := created.ensureDefaultCloudInit(vmDir, "Ubuntu_Dev.01", "ubuntu", "", pub)
 	if err != nil {
 		t.Fatalf("ensureDefaultCloudInit: %v", err)
 	}
@@ -37,7 +38,8 @@ func TestEnsureDefaultCloudInitExplicitKey(t *testing.T) {
 
 func TestGenerateVMSSHKeypair(t *testing.T) {
 	vmDir := t.TempDir()
-	pubLine, err := generateVMSSHKeypair(vmDir)
+	var created createdPaths
+	pubLine, err := created.generateVMSSHKeypair(vmDir)
 	if err != nil {
 		t.Fatalf("generateVMSSHKeypair: %v", err)
 	}

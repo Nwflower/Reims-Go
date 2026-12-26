@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/filelock"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
@@ -28,6 +29,45 @@ func (a *App) ListPhysicalInstallDisks() ([]host.RawDiskCandidate, error) {
 		return nil, err
 	}
 	return c.PhysicalInstallDisks()
+}
+
+// Keep the CLI's lock outside the VM inventory, even before the first create.
+func lockCreateTarget(target string) (*os.File, error) {
+	if target == "" {
+		return nil, errors.New("VM creation directory is required")
+	}
+	path := target + ".reims-go-create.lock"
+	if parent := filepath.Dir(target); strings.EqualFold(filepath.Base(parent), "vms") {
+		path = filepath.Join(parent+".create-locks", filepath.Base(target)+".lock")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if ok, err := filelock.TryLock(f); err != nil || !ok {
+		_ = f.Close()
+		return nil, fmt.Errorf("cannot lock VM directory %q: %w", target, errors.Join(reims.ErrVMOperationBusy, err))
+	}
+	if err := checkCreateTarget(target); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// A standalone reims-ctl also leaves a creation marker until it publishes vm.toml.
+func checkCreateTarget(target string) error {
+	entries, err := os.ReadDir(target)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if len(entries) != 0 {
+		return fmt.Errorf("VM directory %q is in use or not empty", target)
+	}
+	return nil
 }
 
 func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []host.DisplayInfo) (err error) {
@@ -70,18 +110,22 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 		}
 	}
 	c := reims.NewClient(&cfgCopy, *active)
-	physical := host.IsWindowsWholeDiskPath(opts.Disk) || opts.PhysicalDiskID != ""
-	if physical {
+	if host.IsWindowsWholeDiskPath(opts.Disk) || opts.PhysicalDiskID != "" {
 		if err := c.VerifyInstallDisk(opts.Disk, opts.PhysicalDiskID); err != nil {
 			return err
 		}
 	}
 	autoResolution := opts.AutoResolution != nil && *opts.AutoResolution && vmstart.SupportsAutoResolution(opts.Graphics)
 
-	// Always defer starting to StartVM so commit-memory checks, Win10 cold-reboot
-	// QMP wiring, and Win11 WHPX nested-virt fallback apply uniformly.
+	// Defer to StartVM for the standard memory, QMP and WHPX checks.
 	startAfterCreate := opts.Start
 	opts.Start = false
+	targetDir := reims.ResolveCreateTargetDir(cfgCopy.XDGDataDir(), opts)
+	targetLock, err := lockCreateTarget(targetDir)
+	if err != nil {
+		return err
+	}
+	defer targetLock.Close()
 
 	ctx, cancel := context.WithCancel(createCtx)
 	defer cancel()
@@ -95,34 +139,7 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 	}
 	a.emitVMLog(opts.Name, "Creating VM "+opts.Name+"...")
 
-	targetDir := reims.ResolveCreateTargetDir(cfgCopy.XDGDataDir(), opts)
-	if reims.IsAbortedCreateDir(targetDir) {
-		vms, err := a.listVMsInternal(ctx)
-		if err != nil {
-			finishTask(err)
-			return err
-		}
-		registered := make([]reims.VMListItem, 0, len(vms))
-		for _, vm := range vms {
-			registered = append(registered, reims.VMListItem{Name: vm.Name, Dir: vm.Dir})
-		}
-		if issue := reims.ValidateCreateTargetDir(cfgCopy.XDGDataDir(), opts, registered, cfgCopy.Locale); issue != nil {
-			err := errors.New(issue.Message)
-			finishTask(err)
-			return err
-		}
-		if removed, rerr := reims.CleanAbortedCreateDir(cfgCopy.XDGDataDir(), opts, registered); rerr != nil {
-			a.emitVMLog(opts.Name, "Warning: could not clean unfinished VM directory: "+rerr.Error())
-		} else if removed != "" {
-			a.emitVMLog(opts.Name, "Removed unfinished directory from an earlier interrupted create: "+removed)
-		}
-	}
-
-	// Ensure any requested macOS installer is downloaded via installer.Client
-	// before invoking reims-ctl create, so the Installers page, sidebar, and
-	// concurrent downloads share live byte progress, queueing and deduplication.
-	// reims-ctl create checks the same shared installers directory and reuses
-	// the completed image without downloading again.
+	// Share downloads and progress with the Installers page. reims-ctl reuses the cached image.
 	if dlKind, dlVersion := createInstallerTarget(opts); dlKind != "" {
 		ic := installer.NewClient(&cfgCopy, *active)
 		ic.Downloader = a.activeDownloader
@@ -150,10 +167,7 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 		}
 	}
 
-	// Pre-fetch reims-util's SHA-256 pinned boot assets (OpenCore, OcBinaryData,
-	// and OVMF) via Go's netproxy client so downloads honor Windows system root
-	// certificates, OS proxy settings, GitHub China mirror acceleration, and an
-	// idle-read timeout instead of falling back to reims-util's webpki-roots.
+	// Fetch pinned boot assets through netproxy for system roots, proxy settings and mirrors.
 	if installer.ShouldPrefetchBootAssets(active.Manifest.UtilCommit, active.Manifest.UtilVersion) {
 		lastStep := ""
 		perr := installer.EnsureCachedAssets(ctx, cfgCopy.XDGCacheDir(), installer.PinnedBootAssets, nil, func(u installer.Update) {
@@ -178,10 +192,8 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 		}
 	}
 
-	// Convert VMDK / RAW disks into qcow2 before invoking reims-ctl create.
-	var convertedTmp string
 	if opts.Disk != "" && reims.NeedsDiskConversion(opts.Disk) {
-		convertedTmp = filepath.Join(cfgCopy.TempDir(), fmt.Sprintf("import-%s-%d.qcow2", opts.Name, time.Now().Unix()))
+		convertedTmp := filepath.Join(cfgCopy.TempDir(), fmt.Sprintf("import-%s-%d.qcow2", opts.Name, time.Now().Unix()))
 		defer os.Remove(convertedTmp)
 		a.emitVMLog(opts.Name, fmt.Sprintf("Converting %s to qcow2 via qemu-img...", filepath.Base(opts.Disk)))
 		env := rt.BuildChildEnv(&cfgCopy, *active)
@@ -204,7 +216,9 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 	if autoResolution {
 		opts.Resolution, _ = host.RecommendAutoResolution(host.PrimaryDisplayOf(connectedDisplays()), opts.Borderless != nil && *opts.Borderless, c.DisplayFixedMode)
 	}
-	err = c.Create(ctx, opts, w, w)
+	if err = checkCreateTarget(targetDir); err == nil {
+		err = c.Create(ctx, opts, w, w)
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			err = context.Canceled
@@ -217,12 +231,9 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 		}
 		return err
 	}
-	createdDir := strings.TrimSpace(opts.Dir)
+	createdDir := targetDir
 	if det, serr := c.Show(ctx, opts.Name); serr == nil && det.Directory != "" {
 		createdDir = det.Directory
-	}
-	if createdDir == "" {
-		createdDir = filepath.Join(cfgCopy.XDGDataDir(), "reims-ctl", "vms", opts.Name)
 	}
 	if err := driver.WriteOwnerDriver(createdDir, driver.BuiltinReimsMacOSDriverID); err != nil {
 		finishTask(err)
@@ -255,22 +266,13 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 	if opts.SourceMode != "disk" {
 		release = strings.TrimSpace(opts.MacOS)
 	}
-	vmDir := ""
-	if guestLang != "" || release != "" {
-		vmDir = strings.TrimSpace(opts.Dir)
-		if d, serr := c.Show(ctx, opts.Name); serr == nil && d.Directory != "" {
-			vmDir = d.Directory
-		} else if vmDir == "" {
-			vmDir = filepath.Join(cfgCopy.XDGDataDir(), "reims-ctl", "vms", opts.Name)
-		}
-	}
-	if werr := reims.WriteReleaseRecord(vmDir, release); werr != nil {
+	if werr := reims.WriteReleaseRecord(createdDir, release); werr != nil {
 		a.emitVMLog(opts.Name, fmt.Sprintf("Warning: could not record macOS release (%s): %v", release, werr))
 	}
 	if guestLang != "" {
 		prep, lerr := a.prep(opts.Name)
 		if lerr == nil {
-			lerr = prep.ApplyGuestLang(ctx, vmDir, guestLang, false)
+			lerr = prep.ApplyGuestLang(ctx, createdDir, guestLang, false)
 		}
 		if lerr != nil {
 			a.emitVMLog(opts.Name, fmt.Sprintf("Warning: could not apply macOS language (%s): %v", guestLang, lerr))
@@ -297,10 +299,8 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 }
 
 func createInstallerTarget(opts reims.CreateOpts) (kind, version string) {
-	if (strings.TrimSpace(opts.Disk) != "" && !host.IsWindowsWholeDiskPath(opts.Disk)) || strings.TrimSpace(opts.Installer) != "" {
-		return "", ""
-	}
-	if opts.SourceMode == "disk" || opts.SourceMode == "installer" {
+	if opts.SourceMode == "disk" || opts.SourceMode == "installer" || strings.TrimSpace(opts.Installer) != "" ||
+		(strings.TrimSpace(opts.Disk) != "" && !host.IsWindowsWholeDiskPath(opts.Disk)) {
 		return "", ""
 	}
 	v := strings.TrimSpace(opts.MacOS)

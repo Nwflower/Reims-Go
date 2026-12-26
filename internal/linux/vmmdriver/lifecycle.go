@@ -91,58 +91,48 @@ func (d *Driver) ValidateCreate(_ context.Context, req driver.CreateRequest) []d
 }
 
 func (d *Driver) Create(ctx context.Context, req driver.CreateRequest, _, _ io.Writer) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if issues := d.ValidateCreate(ctx, req); len(issues) > 0 {
 		return errors.New(issues[0].Message)
 	}
 	name := strings.TrimSpace(req.Name)
+	unlock := d.lockVM(name)
+	defer unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if _, _, err := d.findOwnedVM(name); err == nil {
 		return fmt.Errorf("reims-vmm VM %q already exists", name)
 	}
 
-	vmsRoot := d.vmsRoot()
-	if vmsRoot == "" {
-		return errors.New("data root is not configured")
+	vmDir, err := CreateVMDirectory(d.dataRoot(), VMRoot, name, req.Dir)
+	if err != nil {
+		return err
 	}
-	vmDir := strings.TrimSpace(req.Dir)
-	if vmDir == "" {
-		vmDir = filepath.Join(vmsRoot, name)
-	} else {
-		vmDir = filepath.Clean(vmDir)
-		if !isPathWithinRoot(vmDir, vmsRoot) {
-			return fmt.Errorf("reims-vmm VM directory %q must reside inside %q", vmDir, vmsRoot)
-		}
-	}
-
-	_, statBefore := os.Stat(vmDir)
-	createdDir := errors.Is(statBefore, os.ErrNotExist)
-	if err := os.MkdirAll(vmDir, 0o755); err != nil {
-		return fmt.Errorf("create VM directory: %w", err)
-	}
-	cleanupOnErr := func() {
-		if createdDir {
-			_ = os.RemoveAll(vmDir)
-		}
-	}
+	created := createdPaths{vmDir}
 
 	// Write owner marker BEFORE creating any disk or config file (D3/D7).
 	if err := driver.WriteOwnerDriver(vmDir, d.ID()); err != nil {
-		cleanupOnErr()
+		created.rollback()
 		return fmt.Errorf("write owner marker: %w", err)
 	}
+	created.add(filepath.Join(vmDir, driver.OwnerMarkerFile))
 
-	cfg, err := d.buildConfigFromCreate(ctx, name, vmDir, req.Options)
+	cfg, err := d.buildConfigFromCreate(ctx, name, vmDir, req.Options, &created)
 	if err != nil {
-		cleanupOnErr()
+		created.rollback()
 		return err
 	}
 	if err := driver.WriteVMRecord(vmDir, configFilename, cfg); err != nil {
-		cleanupOnErr()
+		created.rollback()
 		return fmt.Errorf("write %s: %w", configFilename, err)
 	}
 	return nil
 }
 
-func (d *Driver) buildConfigFromCreate(ctx context.Context, name, vmDir string, opts map[string]any) (VMConfig, error) {
+func (d *Driver) buildConfigFromCreate(ctx context.Context, name, vmDir string, opts map[string]any, created *createdPaths) (VMConfig, error) {
 	cpus := defaultCPUs
 	if v, ok, _ := intOpt(opts, "cpus"); ok {
 		cpus = v
@@ -178,6 +168,7 @@ func (d *Driver) buildConfigFromCreate(ctx context.Context, name, vmDir string, 
 			if _, err := distro.ConvertQCOW2ToRaw(ctx, diskPath, rawDst, nil); err != nil {
 				return VMConfig{}, fmt.Errorf("convert qcow2 disk: %w", err)
 			}
+			created.add(rawDst)
 			diskPath = rawDst
 		}
 		disks = append(disks, DiskConfig{Path: diskPath, ReadOnly: readonly})
@@ -200,7 +191,7 @@ func (d *Driver) buildConfigFromCreate(ctx context.Context, name, vmDir string, 
 			autoCI = v
 		}
 		if autoCI && netEnabled && len(disks) > 0 && !disks[0].ReadOnly {
-			generated, resolvedUser, err := ensureDefaultCloudInit(
+			generated, resolvedUser, err := created.ensureDefaultCloudInit(
 				vmDir,
 				name,
 				distroSlug,

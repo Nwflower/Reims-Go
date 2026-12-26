@@ -254,6 +254,92 @@ func writeFakeISO9660(t *testing.T, path, volID string) {
 	}
 }
 
+func TestAndroidDeletePrefersExactConfigName(t *testing.T) {
+	data := t.TempDir()
+	d := Options{DataRoot: func() string { return data }}.NewDriver()
+	defer d.Close()
+	// Distinct directory names also exercise this case on Windows.
+	for dir, name := range map[string]string{"a-first": "Pixel", "z-last": "pixel"} {
+		path := filepath.Join(d.vmsRoot(), dir)
+		if err := driver.WriteOwnerDriver(path, d.ID()); err != nil {
+			t.Fatal(err)
+		}
+		if err := driver.WriteVMRecord(path, configFilename, androidConfig{Name: name}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.Delete(t.Context(), "pixel", false, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(d.vmsRoot(), "z-last")); !os.IsNotExist(err) {
+		t.Fatalf("exact match still present: %v", err)
+	}
+	cfg, dir, err := d.findOwnedVM("PIXEL")
+	if err != nil || cfg.Name != "Pixel" || filepath.Base(dir) != "a-first" {
+		t.Fatalf("case-insensitive fallback = %q, %q, %v", cfg.Name, dir, err)
+	}
+}
+
+func TestAndroidDeleteRejectsTraversalAndChangedRoot(t *testing.T) {
+	data, other := t.TempDir(), t.TempDir()
+	dir := filepath.Join(data, filepath.FromSlash(VMRoot), "pixel")
+	if err := driver.WriteOwnerDriver(dir, DriverID); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.WriteVMRecord(dir, configFilename, androidConfig{Name: "../escape"}); err != nil {
+		t.Fatal(err)
+	}
+	d := Options{DataRoot: func() string { return data }}.NewDriver()
+	defer d.Close()
+	if err := d.Delete(t.Context(), "../escape", false, nil, nil); err == nil {
+		t.Fatal("accepted a traversal name from an on-disk config")
+	}
+	if err := driver.WriteVMRecord(dir, configFilename, androidConfig{Name: "pixel"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, keep := range []bool{true, false} {
+		first := true
+		d.opts.DataRoot = func() string {
+			if first {
+				first = false
+				return data
+			}
+			return other
+		}
+		if err := d.Delete(t.Context(), "pixel", keep, nil, nil); err == nil || !strings.Contains(err.Error(), "outside") {
+			t.Fatalf("Delete after root change (keep=%v) = %v", keep, err)
+		}
+		if !d.isOwnedDir(dir) {
+			t.Fatal("removed ownership outside current VM root")
+		}
+	}
+}
+
+func TestAndroidDeleteRejectsLinkedRoot(t *testing.T) {
+	data := t.TempDir()
+	d := Options{DataRoot: func() string { return data }}.NewDriver()
+	defer d.Close()
+	dir := filepath.Join(data, "other", "guest")
+	if err := driver.WriteOwnerDriver(dir, d.ID()); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.WriteVMRecord(dir, configFilename, androidConfig{Name: "guest"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Dir(d.vmsRoot()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..", "other"), d.vmsRoot()); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if err := d.Delete(t.Context(), "guest", false, nil, nil); err == nil {
+		t.Fatal("deleted VM through a redirected Android root")
+	}
+	if !d.isOwnedDir(dir) {
+		t.Fatal("removed directory behind link")
+	}
+}
+
 func TestAndroidCreatePreservesExistingDirectoryAndRejectsUnbootableMedia(t *testing.T) {
 	dataRoot := t.TempDir()
 	ovmfDir := filepath.Join(dataRoot, "images", "ovmf-debian")

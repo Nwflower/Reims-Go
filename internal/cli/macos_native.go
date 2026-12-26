@@ -13,6 +13,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/console"
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/filelock"
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
@@ -271,6 +272,49 @@ func persistCLIAutoResolution(createdDir string, opts reims.CreateOpts) error {
 	return err
 }
 
+// Use the GUI's persistent lock outside the VM inventory. A standalone
+// reims-ctl may still be writing an unregistered VM.
+func lockMacOSCreateTarget(target string) (*os.File, error) {
+	if target == "" {
+		return nil, errors.New("VM creation directory is required")
+	}
+	lockPath := target + ".reims-go-create.lock"
+	parent := filepath.Dir(target)
+	if strings.EqualFold(filepath.Base(parent), "vms") {
+		lockPath = filepath.Join(parent+".create-locks", filepath.Base(target)+".lock")
+	}
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
+		return nil, err
+	}
+	lock, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	locked, err := filelock.TryLock(lock)
+	if err == nil && !locked {
+		err = fmt.Errorf("cannot create VM in %q: %w", target, reims.ErrVMOperationBusy)
+	}
+	if err == nil {
+		err = checkMacOSCreateTarget(target)
+	}
+	if err != nil {
+		_ = lock.Close()
+		return nil, err
+	}
+	return lock, nil
+}
+
+func checkMacOSCreateTarget(target string) error {
+	entries, err := os.ReadDir(target)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if len(entries) > 0 {
+		return fmt.Errorf("VM directory %q is in use or not empty", target)
+	}
+	return err
+}
+
 func createMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, in macOSCreateOptions, startAfterCreate, waitAfterStart, headlessStart, viaWindow bool) error {
 	if err := requireCLIMacOSEnabled(cfg, loc); err != nil {
 		return err
@@ -306,11 +350,12 @@ func createMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, in 
 	if issue := reims.ValidateCreateTargetDir(cfg.XDGDataDir(), opts, existingVMs, loc); issue != nil {
 		return errors.New(issue.Message)
 	}
-	if removed, rerr := reims.CleanAbortedCreateDir(cfg.XDGDataDir(), opts, existingVMs); rerr != nil {
-		return fmt.Errorf("clean unfinished VM directory: %w", rerr)
-	} else if removed != "" {
-		fmt.Fprintf(os.Stderr, "Removed unfinished directory from earlier interrupted create: %s\n", removed)
+	target := reims.ResolveCreateTargetDir(cfg.XDGDataDir(), opts)
+	lock, err := lockMacOSCreateTarget(target)
+	if err != nil {
+		return err
 	}
+	defer lock.Close()
 	if installer.ShouldPrefetchBootAssets(prep.Runtime.Manifest.UtilCommit, prep.Runtime.Manifest.UtilVersion) {
 		if err := installer.EnsureCachedAssets(ctx, cfg.XDGCacheDir(), installer.PinnedBootAssets, nil, nil); err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
@@ -321,6 +366,9 @@ func createMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, in 
 			}
 			fmt.Fprintf(os.Stderr, "Boot asset pre-fetch skipped (reims-ctl will retry): %v\n", err)
 		}
+	}
+	if err := checkMacOSCreateTarget(target); err != nil {
+		return err
 	}
 	if err := client.Create(ctx, opts, os.Stdout, os.Stderr); err != nil {
 		return err

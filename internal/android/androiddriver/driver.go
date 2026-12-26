@@ -406,28 +406,31 @@ func (d *Driver) Start(ctx context.Context, req driver.StartRequest) (driver.Sta
 	return driver.StartResult{}, nil
 }
 
-func (d *Driver) Stop(ctx context.Context, name string, force bool, stdout, stderr io.Writer) error {
+func (d *Driver) Stop(ctx context.Context, name string, force bool, _, _ io.Writer) error {
 	unlock := d.lockVM(name)
 	defer unlock()
-	return d.stopLocked(ctx, name, force, stdout, stderr)
-}
-
-func (d *Driver) stopLocked(ctx context.Context, name string, force bool, _, _ io.Writer) error {
 	cfg, _, err := d.findOwnedVM(name)
 	if err != nil {
 		return err
 	}
-	sess := d.getSession(cfg.Name)
+	return d.stopSessionLocked(ctx, cfg.Name, force)
+}
+
+func (d *Driver) stopSessionLocked(ctx context.Context, name string, force bool) error {
+	sess := d.getSession(name)
 	if sess == nil || sess.client == nil {
 		return nil
 	}
-	if force {
-		return sess.client.ShutdownForce(ctx, d.opts.ForceShutdownTimeout)
+	if !force {
+		return sess.client.ShutdownGraceful(ctx, d.opts.ACPIShutdownTimeout, d.opts.ForceShutdownTimeout)
 	}
-	return sess.client.ShutdownGraceful(ctx, d.opts.ACPIShutdownTimeout, d.opts.ForceShutdownTimeout)
+	return sess.client.ShutdownForce(ctx, d.opts.ForceShutdownTimeout)
 }
 
-func (d *Driver) Delete(ctx context.Context, name string, keepFiles bool, stdout, stderr io.Writer) error {
+func (d *Driver) Delete(ctx context.Context, name string, keepFiles bool, _, _ io.Writer) error {
+	if !reVMName.MatchString(strings.TrimSpace(name)) {
+		return fmt.Errorf("invalid Android VM name %q", name)
+	}
 	unlock := d.lockVM(name)
 	defer unlock()
 
@@ -435,14 +438,49 @@ func (d *Driver) Delete(ctx context.Context, name string, keepFiles bool, stdout
 	if err != nil {
 		return err
 	}
-	if err := d.stopLocked(ctx, cfg.Name, true, stdout, stderr); err != nil {
+	dataRoot := d.dataRoot()
+	root := filepath.Join(dataRoot, filepath.FromSlash(VMRoot))
+	if dataRoot == "" || !isPathWithinRoot(vmDir, root) {
+		return fmt.Errorf("refusing to delete Android VM directory %q outside %q", vmDir, root)
+	}
+	// Anchor removal under the configured data folder even if a directory
+	// component is replaced by a link while the VM is stopping.
+	data, err := os.OpenRoot(dataRoot)
+	if err != nil {
 		return err
 	}
-	if !keepFiles {
-		return os.RemoveAll(vmDir)
+	defer data.Close()
+	// Even a relative link to another directory inside DataRoot must not
+	// turn that directory into the Android deletion root.
+	for _, component := range []string{"vms", filepath.FromSlash(VMRoot)} {
+		if info, err := data.Lstat(component); err != nil || !info.IsDir() {
+			return fmt.Errorf("refusing to delete through unverified VM root %q", root)
+		}
 	}
-	_ = os.Remove(filepath.Join(vmDir, driver.OwnerMarkerFile))
-	_ = os.Remove(filepath.Join(vmDir, configFilename))
+	vms, err := data.OpenRoot(filepath.FromSlash(VMRoot))
+	if err != nil {
+		return err
+	}
+	defer vms.Close()
+	dir := filepath.Base(vmDir)
+	before, err := vms.Lstat(dir)
+	if err != nil || !before.IsDir() {
+		return fmt.Errorf("cannot verify Android VM directory %q", vmDir)
+	}
+	if err := d.stopSessionLocked(ctx, cfg.Name, true); err != nil {
+		return err
+	}
+	if current, err := vms.Lstat(dir); err != nil || !os.SameFile(before, current) || !d.isOwnedDir(vmDir) {
+		return fmt.Errorf("Android VM directory %q changed during shutdown", vmDir)
+	}
+	if !keepFiles {
+		return vms.RemoveAll(dir)
+	}
+	for _, file := range []string{configFilename, driver.OwnerMarkerFile} {
+		if err := vms.Remove(filepath.Join(dir, file)); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -519,10 +557,15 @@ func (d *Driver) findOwnedVM(name string) (androidConfig, string, error) {
 		return androidConfig{}, "", errors.New("VM name is required")
 	}
 	root := d.vmsRoot()
+	if root == "" {
+		return androidConfig{}, "", errors.New("data root is not configured")
+	}
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return androidConfig{}, "", fmt.Errorf("Android VM %q not found", name)
 	}
+	var fallback androidConfig
+	var fallbackDir string
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
@@ -535,9 +578,15 @@ func (d *Driver) findOwnedVM(name string) (androidConfig, string, error) {
 		if err != nil {
 			continue
 		}
-		if strings.EqualFold(cfg.Name, target) || strings.EqualFold(e.Name(), target) {
+		if cfg.Name == target {
 			return cfg, vmDir, nil
 		}
+		if fallbackDir == "" && (strings.EqualFold(cfg.Name, target) || strings.EqualFold(e.Name(), target)) {
+			fallback, fallbackDir = cfg, vmDir
+		}
+	}
+	if fallbackDir != "" {
+		return fallback, fallbackDir, nil
 	}
 	return androidConfig{}, "", fmt.Errorf("Android VM %q not found", name)
 }
@@ -628,13 +677,7 @@ func isPathWithinRoot(path, root string) bool {
 		return false
 	}
 	rel, err := filepath.Rel(absRoot, absPath)
-	if err != nil {
-		return false
-	}
-	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
-		return false
-	}
-	return true
+	return err == nil && rel != "." && filepath.IsLocal(rel)
 }
 
 func isFile(path string) bool {

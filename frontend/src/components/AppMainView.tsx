@@ -211,6 +211,7 @@ export const AppMainView: React.FC<AppMainViewProps> = (props) => {
           ) : selected === LINUXVM_ID ? (
             <LinuxVMPage
               locale={locale}
+              host={state.host}
               onError={onError}
               onToast={(title) => onToast({ kind: 'ok', title })}
               onSelect={onSelect}
@@ -284,6 +285,7 @@ export const AppMainView: React.FC<AppMainViewProps> = (props) => {
           ) : selectedVM && guestFamilyOf(selectedVM) === 'linux' ? (
             <LinuxVMPage
               locale={locale}
+              host={state.host}
               onError={onError}
               onToast={(title) => onToast({ kind: 'ok', title })}
               selectedName={selectedVM.name}

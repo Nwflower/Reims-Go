@@ -1,7 +1,7 @@
 import { AlertTriangle, CircleCheck, Download, HardDrive, Monitor, Play, Plus, RefreshCw, Square, Trash2 } from 'lucide-react'
 import React, { useCallback, useEffect, useState } from 'react'
 import '../i18n/domains/settings.gen'
-import type { LinuxVMImage, LinuxVMInfo, Locale } from '../types'
+import type { HostReport, LinuxVMImage, LinuxVMInfo, Locale } from '../types'
 import { Button } from '../ui/controls'
 import { api } from '../wails'
 import { LinuxVMDetail } from './LinuxVMDetail'
@@ -14,6 +14,7 @@ interface Props {
   /** When set (a Linux VM picked from the main VM list), show its detail page. */
   selectedName?: string
   driverID?: string
+  host?: HostReport
   onSelect?: (id: string) => void
 }
 
@@ -22,7 +23,7 @@ interface Props {
  * mirrors) or a user-picked local ISO and boot them with host QEMU/KVM.
  * Selecting a VM (or a VM picked in the main list) shows its detail view.
  */
-export const LinuxVMPage: React.FC<Props> = ({ locale, onError, onToast, selectedName, driverID, onSelect }) => {
+export const LinuxVMPage: React.FC<Props> = ({ locale, onError, onToast, selectedName, driverID, host, onSelect }) => {
   const zh = locale === 'zh-CN'
   const tr = (zhText: string, enText: string) => (zh ? zhText : enText)
   const [images, setImages] = useState<LinuxVMImage[]>([])
@@ -218,8 +219,10 @@ export const LinuxVMPage: React.FC<Props> = ({ locale, onError, onToast, selecte
         locale={locale}
         driverID={driverID ?? 'builtin.driver.reims-macos'}
         vm={focused}
+        host={host}
         busy={busy}
         onBack={backToList}
+        onRefresh={load}
         onStart={startVM}
         onStop={stopVM}
         onEject={ejectVM}

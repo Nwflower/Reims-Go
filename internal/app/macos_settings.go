@@ -85,6 +85,9 @@ func (a *App) CreateVM(opts reims.CreateOpts) error {
 }
 
 func (a *App) ValidateSet(opts reims.SetOpts) ([]reims.ValidationIssue, error) {
+	if issues, handled := a.validateLinuxVMSet(opts); handled {
+		return issues, nil
+	}
 	cur, err := a.GetVMDetail(opts.Name)
 	if err != nil {
 		return nil, err
@@ -97,6 +100,9 @@ func (a *App) ValidateSet(opts reims.SetOpts) ([]reims.ValidationIssue, error) {
 }
 
 func (a *App) ApplyVMSettings(opts reims.SetOpts) (err error) {
+	if handled, err := a.applyLinuxVMSettings(opts); handled {
+		return err
+	}
 	defer a.localizeNetworkError(&err)
 	if err := a.requireWritableDataRoot(); err != nil {
 		return err

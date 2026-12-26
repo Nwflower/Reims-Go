@@ -1,7 +1,7 @@
 import { ArrowLeft, Cpu, Disc, FileText, HardDrive, MemoryStick, Monitor, Play, RefreshCw, SlidersHorizontal, Square, Trash2 } from 'lucide-react'
 import React, { useCallback, useEffect, useState } from 'react'
-import { formatBytes } from '../lib/format'
-import type { LinuxVMInfo, Locale } from '../types'
+import { formatBytes, memorySafeLimitGB } from '../lib/format'
+import type { HostReport, LinuxVMInfo, Locale, SetOpts } from '../types'
 import { Button, IconButton, StatusShape, statusKind } from '../ui/controls'
 import { Segmented } from '../ui/settings'
 import { api } from '../wails'
@@ -12,8 +12,10 @@ interface Props {
   locale: Locale
   driverID: string
   vm: LinuxVMInfo
+  host?: HostReport
   busy: string
   onBack: () => void
+  onRefresh: () => void | Promise<void>
   onStart: (vm: LinuxVMInfo) => void | Promise<void>
   onStop: (vm: LinuxVMInfo) => void | Promise<void>
   onEject: (vm: LinuxVMInfo) => void | Promise<void>
@@ -38,7 +40,7 @@ function memoryLabel(mib: number): string {
  * Workbench-style detail page for a Linux VM, matching the macOS VM page:
  * Studio Display preview, four metric cards and the right-side inspector.
  */
-export const LinuxVMDetail: React.FC<Props> = ({ locale, driverID, vm, busy, onBack, onStart, onStop, onEject, onDelete }) => {
+export const LinuxVMDetail: React.FC<Props> = ({ locale, driverID, vm, host, busy, onBack, onRefresh, onStart, onStop, onEject, onDelete }) => {
   const zh = locale === 'zh-CN'
   const tr = (zhText: string, enText: string) => (zh ? zhText : enText)
   const [tab, setTab] = useState<LinuxInspectorTab>('config')
@@ -46,11 +48,72 @@ export const LinuxVMDetail: React.FC<Props> = ({ locale, driverID, vm, busy, onB
   const [logKind, setLogKind] = useState<'qemu' | 'serial'>('qemu')
   const [logText, setLogText] = useState('')
   const [logBusy, setLogBusy] = useState(false)
+  const baseCpus = vm.cpus
+  const baseMemGB = Math.max(1, Math.round(vm.memory_mib / 1024))
+  const [cpus, setCpus] = useState(baseCpus)
+  const [memGB, setMemGB] = useState(baseMemGB)
+  const [saving, setSaving] = useState(false)
+  const [cfgError, setCfgError] = useState('')
+  const [savedHint, setSavedHint] = useState('')
 
   const state = vm.running ? 'running' : 'stopped'
   const mediaName = vm.image_name || (vm.image === 'local-iso' ? (vm.iso ? vm.iso.split('/').pop() : 'local ISO') : vm.image)
 
-  useEffect(() => { setDrawerOpen(false) }, [vm.name])
+  useEffect(() => {
+    setDrawerOpen(false)
+    setCfgError('')
+    setSavedHint('')
+  }, [vm.name])
+
+  useEffect(() => {
+    setCpus(baseCpus)
+    setMemGB(baseMemGB)
+  }, [vm.name, baseCpus, baseMemGB])
+
+  const maxCPUs = Math.max(baseCpus, Math.min(8, host?.logical_cpus || 8))
+  const maxMemGB = Math.max(baseMemGB, Math.min(128, Math.max(16, host ? memorySafeLimitGB(host) || 32 : 32)))
+  const cpuDirty = cpus !== baseCpus
+  const memDirty = memGB !== baseMemGB
+  const dirtyCount = Number(cpuDirty) + Number(memDirty)
+  const cpuPct = maxCPUs > 1 ? ((cpus - 1) / (maxCPUs - 1)) * 100 : 100
+  const memPct = maxMemGB > 1 ? ((memGB - 1) / (maxMemGB - 1)) * 100 : 100
+
+  const resetStaged = () => {
+    setCpus(baseCpus)
+    setMemGB(baseMemGB)
+    setCfgError('')
+  }
+
+  const commitStaged = async (restart: boolean) => {
+    if (!dirtyCount || saving) return
+    setSaving(true)
+    setCfgError('')
+    setSavedHint('')
+    try {
+      const opts = {
+        name: vm.name,
+        ...(cpuDirty ? { cpus } : {}),
+        ...(memDirty ? { memory: `${memGB}G` } : {}),
+      } as SetOpts
+      const issues = await api.ValidateSet(opts)
+      if (issues && issues.length > 0) {
+        setCfgError(issues[0].message)
+        return
+      }
+      await api.ApplyVMSettings(opts)
+      if (restart && vm.running) {
+        await api.StopLinuxVM(vm.name)
+        await api.StartLinuxVM(vm.name)
+      } else if (vm.running) {
+        setSavedHint(tr('已保存，重启虚拟机后生效', 'Saved; takes effect after the VM restarts'))
+      }
+      await onRefresh()
+    } catch (e) {
+      setCfgError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setSaving(false)
+    }
+  }
 
   const loadLog = useCallback(async () => {
     setLogBusy(true)
@@ -286,13 +349,67 @@ export const LinuxVMDetail: React.FC<Props> = ({ locale, driverID, vm, busy, onB
               <section className="insp-group">
                 <div className="insp-group-title">{tr('计算与显示', 'Compute & display')}</div>
                 <div className="insp-card">
-                  <div className="insp-row">
-                    <span className="insp-field-label">{tr('虚拟处理器', 'Virtual CPUs')}</span>
-                    <span className="insp-field-val">{tr(`${vm.cpus} 核`, `${vm.cpus} cores`)}</span>
+                  <div className="insp-field-block" data-insp-field="cpu">
+                    <div className="insp-field-top">
+                      <span className="insp-field-label">{tr('虚拟处理器', 'Virtual CPU')}</span>
+                      {cpuDirty ? (
+                        <span className="insp-field-diff">
+                          <span className="muted">{baseCpus} →</span>{' '}
+                          <span className="accent-val">{tr(`${cpus} 核`, `${cpus} cores`)}</span>
+                        </span>
+                      ) : (
+                        <span className="insp-field-val">{tr(`${cpus} 核`, `${cpus} cores`)}</span>
+                      )}
+                    </div>
+                    <div className="insp-slider-wrap">
+                      <input
+                        type="range"
+                        className="insp-slider"
+                        min={1}
+                        max={maxCPUs}
+                        step={1}
+                        value={cpus}
+                        disabled={saving}
+                        aria-label={tr('虚拟处理器', 'Virtual CPU')}
+                        style={{ '--slider-pct': `${cpuPct}%` } as React.CSSProperties}
+                        onChange={(e) => {
+                          setSavedHint('')
+                          setCfgError('')
+                          setCpus(Number(e.target.value))
+                        }}
+                      />
+                    </div>
                   </div>
-                  <div className="insp-row has-sep">
-                    <span className="insp-field-label">{tr('分配内存', 'Memory')}</span>
-                    <span className="insp-field-val">{memText}</span>
+                  <div className="insp-field-block has-sep" data-insp-field="mem">
+                    <div className="insp-field-top">
+                      <span className="insp-field-label">{tr('分配内存', 'Memory')}</span>
+                      {memDirty ? (
+                        <span className="insp-field-diff">
+                          <span className="muted">{baseMemGB} GB →</span>{' '}
+                          <span className="accent-val">{memGB} GB</span>
+                        </span>
+                      ) : (
+                        <span className="insp-field-val">{memGB} GB</span>
+                      )}
+                    </div>
+                    <div className="insp-slider-wrap">
+                      <input
+                        type="range"
+                        className="insp-slider"
+                        min={1}
+                        max={maxMemGB}
+                        step={1}
+                        value={memGB}
+                        disabled={saving}
+                        aria-label={tr('分配内存', 'Memory')}
+                        style={{ '--slider-pct': `${memPct}%` } as React.CSSProperties}
+                        onChange={(e) => {
+                          setSavedHint('')
+                          setCfgError('')
+                          setMemGB(Number(e.target.value))
+                        }}
+                      />
+                    </div>
                   </div>
                   <div className="insp-row has-sep">
                     <span className="insp-field-label">{tr('清晰度', 'Resolution')}</span>
@@ -302,7 +419,30 @@ export const LinuxVMDetail: React.FC<Props> = ({ locale, driverID, vm, busy, onB
                     <span className="insp-field-label">{tr('图形设备', 'Graphics device')}</span>
                     <span className="insp-field-val">{tr('标准 VGA', 'Standard VGA')}</span>
                   </div>
+                  {dirtyCount > 0 && (
+                    <div className="insp-commit-bar" role="status">
+                      <span className="insp-commit-summary">{tr(`${dirtyCount} 项未保存`, `${dirtyCount} unsaved`)}</span>
+                      <div className="insp-commit-actions">
+                        <Button variant="ghost" disabled={saving} onClick={resetStaged}>{tr('撤销', 'Undo')}</Button>
+                        <Button variant="secondary" busy={saving} disabled={!dirtyCount} onClick={() => void commitStaged(false)}>
+                          {tr('保存', 'Save')}
+                        </Button>
+                        {vm.running && (
+                          <Button variant="primary" busy={saving} disabled={!dirtyCount} onClick={() => void commitStaged(true)}>
+                            {tr('保存并重启', 'Save & restart')}
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
+                {vm.running && (
+                  <div className="insp-field-hint">
+                    {tr('修改 vCPU 或内存需要重启虚拟机后生效。', 'CPU and memory changes take effect after the VM restarts.')}
+                  </div>
+                )}
+                {cfgError && <div className="notice notice-error" role="alert"><span className="notice-main">{cfgError}</span></div>}
+                {savedHint && <div className="notice notice-info" role="status"><span className="notice-main">{savedHint}</span></div>}
               </section>
               <section className="insp-group">
                 <div className="insp-group-title">{tr('存储与系统', 'Storage & system')}</div>

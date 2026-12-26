@@ -10,7 +10,7 @@ import (
 // sub-controller decomposition so App cannot quietly regrow into a god struct.
 const (
 	maxAppStructFields        = 25
-	maxAppProdMethods         = 710
+	maxAppProdMethods         = 690
 	maxGuestToolsServerFields = 35
 	maxPackageProdFiles       = 25
 )
@@ -24,10 +24,10 @@ type pkgBudget struct {
 // above maxPackageProdFiles. Shrinking a package never fails CI; ceilings are
 // tightened periodically after refactors and removed once <= maxPackageProdFiles.
 var legacyPackageBudgets = map[string]pkgBudget{
-	"internal/app":         {maxFiles: 106, maxLines: 27187},
-	"internal/host":        {maxFiles: 93, maxLines: 12363},
-	"internal/macos/reims": {maxFiles: 41, maxLines: 7653},
-	"internal/plugin":      {maxFiles: 42, maxLines: 13142},
+	"internal/app":         {maxFiles: 103, maxLines: 26141},
+	"internal/host":        {maxFiles: 84, maxLines: 12339},
+	"internal/macos/reims": {maxFiles: 41, maxLines: 7532},
+	"internal/plugin":      {maxFiles: 42, maxLines: 12869},
 }
 
 // TestPackageBudget enforces struct field ceilings, *App method ceiling, and

@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 35,
+  "authors": ["Nwflower"],
+  "zh": "收紧插件默认 AI 访问策略，社区插件与既有升级用户默认保持拒绝，同时在离开受保护安装阶段后及时撤销临时授权。加固虚拟机创建目录与 Android 驱动删除边界以防并发覆盖或越界删除，并让 WHPX 降级策略、串行下载停滞超时、双栈拨号回收与 `NO_PROXY` 规则保持一致。移除失效的 RapidOCR 选项与未使用的 Android 刷机包解析路径，并将虚拟机备注与版本元数据随状态一并下发以减少启动请求。",
+  "en": "Restrict default AI access to fresh trusted installs so community plugins and upgraded existing installations stay denied unless explicitly approved, and revoke temporary access promptly when leaving protected install phases. Guard VM creation directories and Android VM deletion against concurrent clobbering or path traversal, and keep WHPX fallback policy, serial download stall timeouts, dual-stack dial cleanup, and `NO_PROXY` precedence consistent. Remove retired RapidOCR options and unused Android OTA parsing paths, and include VM notes and macOS release metadata in state snapshots to eliminate per-VM startup requests."
+}

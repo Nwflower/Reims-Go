@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path"
@@ -35,6 +36,7 @@ const (
 )
 
 var errRateLimited = fetch.ErrGitHubRateLimited
+var errUnverifiedChannel = errors.New("cannot verify runtime release channel")
 
 const (
 	ChannelStable = "stable"
@@ -145,6 +147,10 @@ func (s Source) ListRemote(ctx context.Context, includeAlpha bool) ([]Remote, er
 	fallback := s
 	fallback.Repo = fallbackReleasesRepo
 	fbList, fallbackErr := fallback.listRemote(ctx, includeAlpha)
+	// An empty result from either repository cannot resolve an unknown channel in the other.
+	if len(fbList) == 0 && (errors.Is(err, errUnverifiedChannel) || errors.Is(fallbackErr, errUnverifiedChannel)) {
+		return nil, errors.Join(err, fallbackErr)
+	}
 	if fallbackErr != nil {
 		if err == nil {
 			return list, nil
@@ -161,9 +167,11 @@ func (s Source) listRemote(ctx context.Context, includeAlpha bool) ([]Remote, er
 	rels, err := fetch.FetchGitHubReleases(ctx, s.client(), s.APIBase, s.Repo, maxReleasePages)
 	if err != nil {
 		if errors.Is(err, errRateLimited) && s.webBase() != "" {
-			if fb, ferr := s.listRemoteWeb(ctx, includeAlpha); ferr == nil {
-				return fb, nil
+			fb, ferr := s.listRemoteWeb(ctx, includeAlpha)
+			if ferr != nil {
+				return nil, fmt.Errorf("%w; web fallback: %w", err, ferr)
 			}
+			return fb, nil
 		}
 		if errors.Is(err, errRateLimited) {
 			return nil, err
@@ -282,6 +290,7 @@ func (s Source) listRemoteWeb(ctx context.Context, includeAlpha bool) ([]Remote,
 		return nil, fmt.Errorf("parse releases.atom: %w", err)
 	}
 	var out []Remote
+	var channelErr error
 	sawHostArchive := false
 	for _, e := range feed.Entries {
 		var pageURL string
@@ -300,10 +309,20 @@ func (s Source) listRemoteWeb(ctx context.Context, includeAlpha bool) ([]Remote,
 			continue
 		}
 		commit := strings.TrimPrefix(tag, runtimeTagPrefix)
-		tagURL := fmt.Sprintf("%s/%s/releases/tag/%s", web, s.Repo, tag)
 		channel := ChannelAlpha
-		if tagHTML, err := s.fetchText(ctx, tagURL, "text/html"); err == nil {
-			if !isAlphaRelease(rePrereleaseBadge.MatchString(tagHTML), e.Title) {
+		if !isAlphaRelease(false, e.Title) {
+			tagURL := fmt.Sprintf("%s/%s/releases/tag/%s", web, s.Repo, tag)
+			tagHTML, err := s.fetchText(ctx, tagURL, "text/html")
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				if !includeAlpha {
+					channelErr = fmt.Errorf("%w for %s: %w", errUnverifiedChannel, tag, err)
+					log.Printf("[runtime] %v", channelErr)
+					continue
+				}
+			} else if !rePrereleaseBadge.MatchString(tagHTML) {
 				channel = ChannelStable
 			}
 		}
@@ -328,6 +347,9 @@ func (s Source) listRemoteWeb(ctx context.Context, includeAlpha bool) ([]Remote,
 		if includeRemote(rem, includeAlpha) {
 			out = append(out, rem)
 		}
+	}
+	if len(out) == 0 && channelErr != nil {
+		return nil, channelErr
 	}
 	return finalizeRemoteList(out, sawHostArchive)
 }

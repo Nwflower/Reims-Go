@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -352,6 +353,42 @@ func TestListRemoteFallsBackToWebOnRateLimit(t *testing.T) {
 	}
 	if len(all) != 2 || all[0].Commit != "3731afd-p2" || all[0].Channel != ChannelAlpha {
 		t.Fatalf("all fallback = %+v", all)
+	}
+}
+
+func TestListRemoteWebReportsUnverifiedStableRelease(t *testing.T) {
+	for _, repo := range []string{"o/r", DefaultReleasesRepo, fallbackReleasesRepo} {
+		t.Run(repo, func(t *testing.T) {
+			mux := http.NewServeMux()
+			mux.HandleFunc("/repos/", func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprint(w, "[]")
+			})
+			mux.HandleFunc("/repos/"+repo+"/releases", func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "API rate limit exceeded", http.StatusForbidden)
+			})
+			mux.HandleFunc("/"+repo+"/releases.atom", func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprintf(w, `<feed><entry><title>Runtime 3731afd</title>
+<link href="https://github.com/%s/releases/tag/runtime-3731afd"/></entry></feed>`, repo)
+			})
+			mux.HandleFunc("/"+repo+"/releases/tag/runtime-3731afd", func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "temporary error", http.StatusBadGateway)
+			})
+			mux.HandleFunc("/"+repo+"/releases/expanded_assets/runtime-3731afd", func(w http.ResponseWriter, r *http.Request) {
+				for _, name := range []string{HostRuntimeArchiveName("3731afd"), "reims-runtime-src-3731afd.tar.zst", sumsAsset} {
+					fmt.Fprintf(w, `<a href="/%s/releases/download/runtime-3731afd/%s">asset</a>`, repo, name)
+				}
+			})
+			srv := httptest.NewServer(mux)
+			defer srv.Close()
+			src := Source{APIBase: srv.URL, WebBase: srv.URL, Repo: repo, Client: srv.Client()}
+			if repo == fallbackReleasesRepo {
+				src.Repo = DefaultReleasesRepo
+			}
+			list, err := src.ListRemote(t.Context(), false)
+			if len(list) != 0 || !errors.Is(err, errRateLimited) || !strings.Contains(err.Error(), "runtime-3731afd") || !strings.Contains(err.Error(), "502") {
+				t.Fatalf("ListRemote = %+v, %v, want tag fetch failure after rate limit", list, err)
+			}
+		})
 	}
 }
 

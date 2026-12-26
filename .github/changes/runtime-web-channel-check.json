@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 41,
+  "authors": ["Nwflower"],
+  "zh": "GitHub API 限流后，如果网页加载失败且没有可确认的稳定版运行时，客户端会报告抓取失败的版本和原因，避免误报尚未发布。其他已确认的稳定版仍可使用。",
+  "en": "When GitHub rate limits the API and a release page fails to load, report the affected tag and error if no stable runtime can be verified. Other verified stable releases remain available."
+}

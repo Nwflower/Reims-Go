@@ -9,6 +9,7 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
@@ -25,6 +26,7 @@ import (
 
 // ReimsMacOSCapabilities lists all capabilities supported by builtin.driver.reims-macos.
 var ReimsMacOSCapabilities = []string{
+	driver.CapCreatePlan,
 	driver.CapSnapshot,
 	driver.CapCowClone,
 	driver.CapResize,
@@ -49,8 +51,10 @@ type Options struct {
 }
 
 type ReimsMacOSDriver struct {
-	getConfig func() config.Config
-	opts      Options
+	getConfig  func() config.Config
+	opts       Options
+	phaseMu    sync.Mutex
+	phaseCache map[string]cachedMacOSPhase
 }
 
 var _ driver.Driver = (*ReimsMacOSDriver)(nil)
@@ -160,10 +164,21 @@ func (d *ReimsMacOSDriver) List(ctx context.Context) ([]driver.VMInfo, error) {
 	}
 	caps := d.vmCapabilities(active, "", false)
 	out := make([]driver.VMInfo, 0, len(items))
+	var runningDirs map[string]struct{}
 	for _, it := range items {
 		state := it.State
 		if state == "stopped" && reims.HasSuspendState(it.Dir) {
 			state = "suspended"
+		}
+		phase := it.Phase
+		if state == "running" {
+			if it.Dir != "" {
+				if runningDirs == nil {
+					runningDirs = make(map[string]struct{})
+				}
+				runningDirs[it.Dir] = struct{}{}
+			}
+			phase = d.resolveRunningPhase(ctx, c, it)
 		}
 		out = append(out, driver.VMInfo{
 			Name:         it.Name,
@@ -171,12 +186,14 @@ func (d *ReimsMacOSDriver) List(ctx context.Context) ([]driver.VMInfo, error) {
 			Directory:    it.Dir,
 			DriverName:   "macOS (Reims vGPU)",
 			State:        state,
+			Phase:        phase,
 			Headless:     it.Headless,
 			PID:          it.PID,
 			Capabilities: append([]string(nil), caps...),
 			GuestOS:      macOSGuestOS(),
 		})
 	}
+	d.prunePhaseCache(runningDirs)
 	return out, nil
 }
 

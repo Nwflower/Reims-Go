@@ -134,10 +134,6 @@ export function DownloadAppUpdate() {
   return window['go']['app']['App']['DownloadAppUpdate']();
 }
 
-export function DownloadAutoInstallOCR(arg1, arg2) {
-  return window['go']['app']['App']['DownloadAutoInstallOCR'](arg1, arg2);
-}
-
 export function DownloadDistributionAssets(arg1) {
   return window['go']['app']['App']['DownloadDistributionAssets'](arg1);
 }
@@ -274,20 +270,12 @@ export function GetVMInfo(arg1, arg2) {
   return window['go']['app']['App']['GetVMInfo'](arg1, arg2);
 }
 
-export function GetVMMacOS(arg1) {
-  return window['go']['app']['App']['GetVMMacOS'](arg1);
-}
-
 export function GetVMNetworkPlan(arg1, arg2, arg3) {
   return window['go']['app']['App']['GetVMNetworkPlan'](arg1, arg2, arg3);
 }
 
 export function GetVMNetworkSettings(arg1) {
   return window['go']['app']['App']['GetVMNetworkSettings'](arg1);
-}
-
-export function GetVMNote(arg1, arg2) {
-  return window['go']['app']['App']['GetVMNote'](arg1, arg2);
 }
 
 export function GetVMPluginSettings(arg1) {
@@ -320,10 +308,6 @@ export function GetVMTimezone(arg1, arg2) {
 
 export function GetVMUSB(arg1) {
   return window['go']['app']['App']['GetVMUSB'](arg1);
-}
-
-export function InspectAndroidMedia(arg1) {
-  return window['go']['app']['App']['InspectAndroidMedia'](arg1);
 }
 
 export function InspectPluginArchive(arg1) {
@@ -364,10 +348,6 @@ export function InvokePluginCommand(arg1, arg2, arg3) {
 
 export function LinkPluginDev(arg1) {
   return window['go']['app']['App']['LinkPluginDev'](arg1);
-}
-
-export function ListAndroidPortals() {
-  return window['go']['app']['App']['ListAndroidPortals']();
 }
 
 export function ListAutoInstallers(arg1) {

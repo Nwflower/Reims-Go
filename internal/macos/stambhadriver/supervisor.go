@@ -1,9 +1,11 @@
 package stambhadriver
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -145,7 +147,97 @@ func acquireStambhaWatchLock(dir string) (func(), bool, error) {
 	}, true, nil
 }
 
+// A cursor belongs to a single supervisor and boot. Commit complete lines
+// only. Preview the unterminated tail on a copy so a split write cannot leave
+// a stale fatal marker, progress counter or other evidence in the parser.
+type serialCursor struct {
+	file          os.FileInfo
+	start, offset int64
+	startedAt     string
+	parser        serialParser
+	tail          string
+	boundary      [64]byte
+}
+
+// Truncation and regrowth between two polls can hide a size decrease.
+// Check only a bounded suffix of the previous snapshot in that case.
+func serialBoundary(f *os.File, size int64) ([64]byte, error) {
+	var b [64]byte
+	n := min(size, int64(len(b)))
+	_, err := f.ReadAt(b[:n], size-n)
+	return b, err
+}
+
+func (c *serialCursor) read(dir string, start int64, startedAt string, stage string, dev bool) (InstallProgress, error) {
+	restoring := stage == InstallStageRestoring
+	f, err := os.Open(filepath.Join(dir, "serial.log"))
+	if errors.Is(err, os.ErrNotExist) {
+		*c = serialCursor{}
+		parser := newSerialParser(restoring, dev, stage)
+		return parser.progress(), nil
+	}
+	if err != nil {
+		return InstallProgress{}, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return InstallProgress{}, err
+	}
+
+	// first_boot can advance to setup_assistant in the same process.
+	newBoot := c.file == nil || c.start != start || c.startedAt != startedAt ||
+		c.parser.restorePending != restoring || c.parser.devRestore != dev
+	reset := newBoot || !os.SameFile(c.file, info) || info.Size() < c.file.Size()
+	if !reset && (info.Size() != c.file.Size() || !info.ModTime().Equal(c.file.ModTime())) {
+		boundary, err := serialBoundary(f, c.file.Size())
+		if err != nil {
+			return InstallProgress{}, err
+		}
+		reset = boundary != c.boundary
+	}
+	if reset {
+		offset := int64(0)
+		if newBoot && start > 0 && start <= info.Size() {
+			offset = start
+		}
+		*c = serialCursor{start: start, startedAt: startedAt, offset: offset, parser: newSerialParser(restoring, dev, stage)}
+	}
+	c.parser.p.Stage = stage
+	if c.file == nil || info.Size() != c.file.Size() {
+		// Bound this snapshot even if the VM keeps writing during the scan.
+		scanner := newSerialScanner(io.NewSectionReader(f, c.offset, info.Size()-c.offset))
+		c.tail = ""
+		scanner.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+			advance, token, err := bufio.ScanLines(data, atEOF)
+			if advance > 0 && data[advance-1] != '\n' {
+				c.tail = string(token)
+				return 0, nil, nil
+			}
+			c.offset += int64(advance)
+			return advance, token, err
+		})
+		for scanner.Scan() {
+			c.parser.observe(scanner.Text())
+		}
+		if err := scanner.Err(); err != nil {
+			return InstallProgress{}, err
+		}
+		c.boundary, err = serialBoundary(f, info.Size())
+		if err != nil {
+			return InstallProgress{}, err
+		}
+	}
+	c.file = info
+	snapshot := c.parser
+	if c.tail != "" {
+		snapshot.observe(c.tail)
+	}
+	return snapshot.progress(), nil
+}
+
 type superviseSession struct {
+	serial             serialCursor
 	dir                string
 	opts               SuperviseOptions
 	observeOnly        bool
@@ -231,7 +323,7 @@ func (s *superviseSession) stepRestore(ctx context.Context, profile stambhaProfi
 	if !profile.Restore.Started {
 		return true, false, nil
 	}
-	prog, err := readInstallSerialFrom(s.dir, profile.Restore.LogOffset, true, profile.Restore.DevelopmentRestore, InstallStageRestoring)
+	prog, err := s.serial.read(s.dir, profile.Restore.LogOffset, profile.Restore.StartedAt, InstallStageRestoring, profile.Restore.DevelopmentRestore)
 	if err != nil {
 		return false, false, err
 	}
@@ -297,7 +389,11 @@ func (s *superviseSession) stepRestore(ctx context.Context, profile stambhaProfi
 			release()
 			return true, false, nil
 		}
-		finalProg, _ := readInstallSerialFrom(s.dir, curProfile.Restore.LogOffset, true, curProfile.Restore.DevelopmentRestore, InstallStageRestoring)
+		finalProg, readErr := s.serial.read(s.dir, curProfile.Restore.LogOffset, curProfile.Restore.StartedAt, InstallStageRestoring, curProfile.Restore.DevelopmentRestore)
+		if readErr != nil {
+			release()
+			return false, false, readErr
+		}
 		if finalProg.FailureReason != "" {
 			curProfile.Restore.LastError = finalProg.FailureReason
 			_ = driver.WriteVMRecord(s.dir, stambhaProfileName, curProfile)
@@ -408,7 +504,11 @@ func (s *superviseSession) stepFirstBoot(ctx context.Context, prog InstallProgre
 			release()
 			return true, false, nil
 		}
-		finalProg, _ := readInstallSerialFrom(s.dir, curProfile.InstallState.LogOffset, false, false, InstallStageFirstBoot)
+		finalProg, readErr := s.serial.read(s.dir, curProfile.InstallState.LogOffset, curProfile.InstallState.StartedAt, InstallStageFirstBoot, false)
+		if readErr != nil {
+			release()
+			return false, false, readErr
+		}
 		if finalProg.FailureReason != "" {
 			curProfile.InstallState.LastError = finalProg.FailureReason
 			_ = driver.WriteVMRecord(s.dir, stambhaProfileName, curProfile)
@@ -472,7 +572,10 @@ func (s *superviseSession) stepSetupAssistant(st *stambhaInstallState, prog Inst
 		return false, nil
 	}
 
-	finalProg, _ := readInstallSerialFrom(s.dir, st.LogOffset, false, false, InstallStageSetupAssistant)
+	finalProg, err := s.serial.read(s.dir, st.LogOffset, st.StartedAt, InstallStageSetupAssistant, false)
+	if err != nil {
+		return false, err
+	}
 	if finalProg.FailureReason != "" {
 		return false, s.failPostRestore(finalProg.FailureReason, false)
 	}
@@ -597,7 +700,7 @@ func (d *StambhaDriver) SuperviseInstall(ctx context.Context, name string, opts 
 			done, retryNow, err = s.stepRestore(ctx, profile, pid)
 		} else if profile.InstallState != nil {
 			st := profile.InstallState
-			prog, serr := readInstallSerialFrom(dir, st.LogOffset, false, false, st.Stage)
+			prog, serr := s.serial.read(dir, st.LogOffset, st.StartedAt, st.Stage, false)
 			if serr != nil {
 				return serr
 			}

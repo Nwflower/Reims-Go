@@ -8,6 +8,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"github.com/Nwflower/reims-go/pkg/winui"
 )
 
 func ensureOverlayClass() (string, string, string, uintptr) {
@@ -46,12 +48,7 @@ func windowsReducedMotion() bool {
 }
 
 func queryWindowDPI(hwnd uintptr) int32 {
-	if hwnd != 0 && procGetDpiForWindow.Find() == nil {
-		if d, _, _ := procGetDpiForWindow.Call(hwnd); d >= 96 {
-			return int32(d)
-		}
-	}
-	return 96
+	return winui.WindowDPI(hwnd)
 }
 
 func winEventHookProc(hook, event, hwnd, idObject, idChild, thread, ms uintptr) uintptr {

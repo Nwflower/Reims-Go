@@ -55,8 +55,7 @@ func TestShutdownUnblocksInFlightReconcileWithoutDeadlockingOnReconcileMu(t *tes
 		a.shell.pluginLifecycleMu.Lock()
 		defer a.shell.pluginLifecycleMu.Unlock()
 		a.mu.Lock()
-		a.shell.initCancel = initCancel
-		a.shell.initPluginMgr = mgr
+		a.shell.initializing = &pluginGeneration{pluginMgr: mgr, lifetime: initCtx, cancelPlugins: initCancel}
 		a.mu.Unlock()
 		mgr.Registry().Reconcile(initCtx)
 		mgr.Close()
@@ -137,8 +136,8 @@ func TestReloadDeferDoesNotClearNewerDataRootFence(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := &App{
-		cfg:       &config.Config{DataRoot: root1},
-		pluginMgr: mgr,
+		cfg:              &config.Config{DataRoot: root1},
+		pluginGeneration: pluginGeneration{pluginMgr: mgr},
 	}
 	a.shell.dataRootGen = 1
 	if err := mgr.Registry().Register(plugin.PluginDef{
@@ -153,8 +152,7 @@ func TestReloadDeferDoesNotClearNewerDataRootFence(t *testing.T) {
 				a.mu.Lock()
 				a.cfg = &config.Config{DataRoot: root2}
 				a.shell.dataRootGen++
-				a.shell.controlGen++
-				a.shell.pluginsReloading = true
+				a.beginPluginReloadLocked()
 				a.mu.Unlock()
 			})
 			return nil
@@ -167,7 +165,7 @@ func TestReloadDeferDoesNotClearNewerDataRootFence(t *testing.T) {
 	a.reloadPlugins()
 
 	a.mu.Lock()
-	stillReloading := a.shell.pluginsReloading
+	stillReloading := a.shell.reloadDone != nil
 	a.mu.Unlock()
 	if !stillReloading {
 		t.Fatal("earlier reloadPlugins defer cleared pluginsReloading owned by a newer dataRootGen")
@@ -220,12 +218,12 @@ func TestControlAutoInstallResumeRejectsCrossGenerationApproval(t *testing.T) {
 
 	router := driver.NewRouter(mgr.Registry(), func() string { return root })
 	a := &App{
-		cfg:          &config.Config{DataRoot: root, Locale: i18n.EnUS},
-		pluginMgr:    mgr,
-		driverRouter: router,
-		lifecycleSvc: vmlifecycle.New(mgr.Registry(), router, nil),
+		cfg:              &config.Config{DataRoot: root, Locale: i18n.EnUS},
+		pluginGeneration: pluginGeneration{pluginMgr: mgr},
+		driverRouter:     router,
+		lifecycleSvc:     vmlifecycle.New(mgr.Registry(), router, nil),
 	}
-	a.shell.controlGen = 1
+	a.controlGen = 1
 	a.shell.dataRootGen = 1
 
 	a.confirm.emit = func(p ConfirmPrompt) {
@@ -392,10 +390,10 @@ func TestGuardedAutoInstallGrantsRejectStaleGenerationAtomically(t *testing.T) {
 	defer mgr1.Close()
 
 	a := &App{
-		cfg:       &config.Config{DataRoot: root, Locale: i18n.EnUS},
-		pluginMgr: mgr1,
+		cfg:              &config.Config{DataRoot: root, Locale: i18n.EnUS},
+		pluginGeneration: pluginGeneration{pluginMgr: mgr1},
 	}
-	a.shell.controlGen = 1
+	a.controlGen = 1
 	a.shell.dataRootGen = 1
 
 	vm := driver.VMInfo{DriverID: driver.BuiltinReimsMacOSDriverID, Name: "tahoe", Directory: t.TempDir()}
@@ -414,7 +412,7 @@ func TestGuardedAutoInstallGrantsRejectStaleGenerationAtomically(t *testing.T) {
 	// Simulate generation advancing right before each guarded write commits.
 	a.mu.Lock()
 	a.shell.dataRootGen = 2
-	a.shell.controlGen = 2
+	a.controlGen = 2
 	a.mu.Unlock()
 
 	if _, err := a.grantEphemeralVMAccessGuarded("test.auto", vmKeyStr, guard); !errors.Is(err, control.ErrHostNotReady) {
@@ -432,8 +430,8 @@ func TestGuardedAutoInstallGrantsRejectStaleGenerationAtomically(t *testing.T) {
 	if err := a.resumeAgentSessionGuarded(mgr1, vm.DriverID, vm.Name, guard); !errors.Is(err, control.ErrHostNotReady) {
 		t.Fatalf("resumeAgentSessionGuarded err = %v, want ErrHostNotReady", err)
 	}
-	if _, _, _, err := a.beginAutoInstallResumedSessionGuarded(mgr1, "test.auto", vm, "Auto", "stage1", "secret_key", true, guard); !errors.Is(err, control.ErrHostNotReady) {
-		t.Fatalf("beginAutoInstallResumedSessionGuarded err = %v, want ErrHostNotReady", err)
+	if _, _, _, err := a.beginAgentSessionGuarded(mgr1, "test.auto", vm, sessionOptions{autoInstall: true, armWatch: true, label: "Auto", stage: "stage1", secretKey: "secret_key", saveUnlock: true}, guard); !errors.Is(err, control.ErrHostNotReady) {
+		t.Fatalf("beginAgentSessionGuarded err = %v, want ErrHostNotReady", err)
 	}
 	if a.hasActiveAgentSession(vmKeyStr) {
 		t.Fatal("stale guard created an active agent session")
@@ -444,7 +442,7 @@ func TestGuardedAutoInstallGrantsRejectStaleGenerationAtomically(t *testing.T) {
 //  1. A stale gen-1 rollback (after gen-2 writes same-key ephemeral and
 //     protected-phase grants) cannot delete gen-2's grants — neither via guard
 //     check nor via exact token matching.
-//  2. A stale gen-1 post-RPC beginAutoInstallResumedSessionGuarded cannot
+//  2. A stale gen-1 post-RPC beginAgentSessionGuarded cannot
 //     overwrite gen-2's active session config or attach a watcher to it.
 func TestGuardedRollbackPreservesNewGenerationSameKeyGrants(t *testing.T) {
 	root1 := t.TempDir()
@@ -461,10 +459,10 @@ func TestGuardedRollbackPreservesNewGenerationSameKeyGrants(t *testing.T) {
 	defer mgr2.Close()
 
 	a := &App{
-		cfg:       &config.Config{DataRoot: root1, Locale: i18n.EnUS},
-		pluginMgr: mgr1,
+		cfg:              &config.Config{DataRoot: root1, Locale: i18n.EnUS},
+		pluginGeneration: pluginGeneration{pluginMgr: mgr1},
 	}
-	a.shell.controlGen = 1
+	a.controlGen = 1
 	a.shell.dataRootGen = 1
 
 	vm := driver.VMInfo{DriverID: driver.BuiltinReimsMacOSDriverID, Name: "tahoe", Directory: t.TempDir()}
@@ -495,7 +493,7 @@ func TestGuardedRollbackPreservesNewGenerationSameKeyGrants(t *testing.T) {
 	a.cfg = &config.Config{DataRoot: root2, Locale: i18n.EnUS}
 	a.pluginMgr = mgr2
 	a.shell.dataRootGen = 2
-	a.shell.controlGen = 2
+	a.controlGen = 2
 	a.mu.Unlock()
 
 	guard2 := &controlResumeGuard{
@@ -516,17 +514,17 @@ func TestGuardedRollbackPreservesNewGenerationSameKeyGrants(t *testing.T) {
 	if err != nil || phaseTok2 == phaseTok1 {
 		t.Fatalf("gen2 grantProtectedPhaseGuarded = (%d, %v), want distinct token", phaseTok2, err)
 	}
-	wctx2, wgen2, ok, err := a.beginAutoInstallResumedSessionGuarded(mgr2, "test.auto", vm, "Gen2", "stage2", "gen2_secret", true, guard2)
+	wctx2, wgen2, ok, err := a.beginAgentSessionGuarded(mgr2, "test.auto", vm, sessionOptions{autoInstall: true, armWatch: true, label: "Gen2", stage: "stage2", secretKey: "gen2_secret", saveUnlock: true}, guard2)
 	if err != nil || !ok || wctx2 == nil || wgen2 == 0 {
-		t.Fatalf("gen2 beginAutoInstallResumedSessionGuarded = (%v, %d, %v, %v)", wctx2, wgen2, ok, err)
+		t.Fatalf("gen2 beginAgentSessionGuarded = (%v, %d, %v, %v)", wctx2, wgen2, ok, err)
 	}
 
 	// Stale Gen 1 RPC failure rollback must NOT touch Gen 2's same-key grants
 	// (tested both with guard1 and even with nil guard using stale tokens).
 	a.revokeEphemeralVMAccessGuarded("test.auto", vmKeyStr, ephTok1, guard1)
-	a.revokeProtectedPhaseGuarded(mgr1, "test.auto", vmKeyStr, "resume_failed", phaseTok1, guard1)
+	a.revokeProtectedPhase(phaseRevocation{mgr: mgr1, pluginID: "test.auto", vmKey: vmKeyStr, token: phaseTok1, guard: guard1}, "resume_failed")
 	a.revokeEphemeralVMAccessGuarded("test.auto", vmKeyStr, ephTok1, nil)
-	a.revokeProtectedPhaseGuarded(mgr1, "test.auto", vmKeyStr, "resume_failed", phaseTok1, nil)
+	a.revokeProtectedPhase(phaseRevocation{mgr: mgr1, pluginID: "test.auto", vmKey: vmKeyStr, token: phaseTok1, guard: nil}, "resume_failed")
 
 	if !a.hasEphemeralVMAccess("test.auto", vmKeyStr) {
 		t.Fatal("stale gen-1 rollback deleted gen-2 ephemeralVMAccess grant")
@@ -538,8 +536,8 @@ func TestGuardedRollbackPreservesNewGenerationSameKeyGrants(t *testing.T) {
 
 	// Stale Gen 1 post-RPC session/config/watcher setup must reject atomically
 	// without overwriting Gen 2's session config or cancelling Gen 2's watcher.
-	if _, _, _, err := a.beginAutoInstallResumedSessionGuarded(mgr1, "test.auto", vm, "Gen1", "stage1", "gen1_secret", false, guard1); !errors.Is(err, control.ErrHostNotReady) {
-		t.Fatalf("stale gen-1 beginAutoInstallResumedSessionGuarded err = %v, want ErrHostNotReady", err)
+	if _, _, _, err := a.beginAgentSessionGuarded(mgr1, "test.auto", vm, sessionOptions{autoInstall: true, armWatch: true, label: "Gen1", stage: "stage1", secretKey: "gen1_secret", saveUnlock: false}, guard1); !errors.Is(err, control.ErrHostNotReady) {
+		t.Fatalf("stale gen-1 beginAgentSessionGuarded err = %v, want ErrHostNotReady", err)
 	}
 	a.sessions.mu.Lock()
 	sess := a.sessions.active[vmKeyStr]

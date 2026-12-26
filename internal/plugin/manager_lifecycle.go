@@ -2,11 +2,11 @@ package plugin
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -31,6 +31,10 @@ func (m *Manager) InstallArchiveWithSource(ctx context.Context, archivePath stri
 	}
 	opts.AllowUnsigned = true
 
+	if source != SourceMarket {
+		opts.IndexTrust = ""
+	}
+	opts.managerHostVersion = m.opts.HostVersion
 	installed, err := InstallArchive(m.layout, archivePath, opts)
 	if err != nil {
 		return nil, err
@@ -60,15 +64,7 @@ func (m *Manager) InstallArchiveWithSource(ctx context.Context, archivePath stri
 		rec.ApprovedEntryHash = ""
 		rec.Enabled = false
 	}
-	// Preserve previously installed versions for rollback (§9).
-	foundVer := false
-	for _, v := range rec.InstalledVersions {
-		if v == installed.Manifest.Version {
-			foundVer = true
-			break
-		}
-	}
-	if !foundVer {
+	if !slices.Contains(rec.InstalledVersions, installed.Manifest.Version) {
 		rec.InstalledVersions = append(rec.InstalledVersions, installed.Manifest.Version)
 	}
 	rec.Version = installed.Manifest.Version
@@ -87,7 +83,7 @@ func (m *Manager) InstallArchiveWithSource(ctx context.Context, archivePath stri
 	recCopy := *rec
 	m.mu.Unlock()
 
-	if err := m.registerExternalDir(installed.InstallDir, &recCopy, m.safeMode); err != nil {
+	if err := m.registerExternalPackage(installed, &recCopy, m.safeMode); err != nil {
 		return nil, err
 	}
 	m.registry.Reconcile(ctx)
@@ -102,20 +98,11 @@ func (m *Manager) LinkDev(ctx context.Context, dir string) (*PluginInfo, error) 
 	if err != nil {
 		return nil, err
 	}
-	raw, err := os.ReadFile(filepath.Join(absDir, "plugin.json"))
+	pkg, err := m.readExternalPackage(absDir)
 	if err != nil {
-		return nil, fmt.Errorf("read plugin.json: %w", err)
-	}
-	var man Manifest
-	if err := json.Unmarshal(raw, &man); err != nil {
-		return nil, fmt.Errorf("parse plugin.json: %w", err)
-	}
-	if err := ValidateManifest(man, m.opts.HostVersion, false); err != nil {
 		return nil, err
 	}
-	if err := validateDiskContributions(man, absDir); err != nil {
-		return nil, err
-	}
+	man := pkg.Manifest
 
 	m.mu.Lock()
 	if m.state == nil {
@@ -141,7 +128,7 @@ func (m *Manager) LinkDev(ctx context.Context, dir string) (*PluginInfo, error) 
 	recCopy := *rec
 	m.mu.Unlock()
 
-	if err := m.registerExternalDir(absDir, &recCopy, m.safeMode); err != nil {
+	if err := m.registerExternalPackage(pkg, &recCopy, m.safeMode); err != nil {
 		return nil, err
 	}
 	m.registry.Reconcile(ctx)
@@ -173,9 +160,7 @@ func (m *Manager) Enable(ctx context.Context, id string, approveHighRisk bool) e
 		rec = &PluginRecord{ID: id, Source: info.Source, Trust: info.Trust, Version: info.Version}
 		m.state.Plugins[id] = rec
 	}
-	prevEnabled := rec.Enabled
-	prevApprovedPerms := append([]string(nil), rec.ApprovedPermissions...)
-	prevApprovedHash := rec.ApprovedEntryHash
+	prev := *rec
 	rec.Enabled = true
 	rec.UpdatedAt = time.Now()
 	officialMarket := info.Source == SourceMarket && info.Trust == TrustOfficial
@@ -192,30 +177,24 @@ func (m *Manager) Enable(ctx context.Context, id string, approveHighRisk bool) e
 	recCopy.ApprovedPermissions = append([]string(nil), rec.ApprovedPermissions...)
 	m.mu.Unlock()
 
-	// Re-read pinned entries before enabling, even if the plugin was disabled
-	// and its files changed after the registry was populated.
-	recheck := approveHighRisk || officialMarket || prevApprovedHash != ""
+	// Re-read pinned entries in case files changed while disabled.
+	var err error
+	recheck := approveHighRisk || officialMarket || prev.ApprovedEntryHash != ""
 	if recheck && dir != "" && info.Source != SourceBuiltin && info.Source != SourceBundled {
-		if err := m.registerExternalDir(dir, &recCopy, false); err != nil {
-			m.mu.Lock()
-			rec.Enabled = prevEnabled
-			rec.ApprovedPermissions = prevApprovedPerms
-			rec.ApprovedEntryHash = prevApprovedHash
-			m.mu.Unlock()
-			return err
-		}
+		err = m.registerExternalDir(dir, &recCopy, false)
 	}
-	if err := m.registry.SetDesired(ctx, id, true); err != nil {
+	if err == nil {
+		err = m.registry.SetDesired(ctx, id, true)
+	}
+	if err != nil {
 		m.mu.Lock()
-		rec.Enabled = prevEnabled
-		rec.ApprovedPermissions = prevApprovedPerms
-		rec.ApprovedEntryHash = prevApprovedHash
+		rec.Enabled, rec.ApprovedPermissions, rec.ApprovedEntryHash = prev.Enabled, prev.ApprovedPermissions, prev.ApprovedEntryHash
 		m.mu.Unlock()
 		return err
 	}
 	m.SyncActiveTheme()
 	m.mu.Lock()
-	err := m.saveStateLocked()
+	err = m.saveStateLocked()
 	m.mu.Unlock()
 	return err
 }

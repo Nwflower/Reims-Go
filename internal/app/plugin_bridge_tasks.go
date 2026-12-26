@@ -16,9 +16,9 @@ const pluginTaskKindPrefix = "plugin:"
 func pluginTaskKind(pluginID string) string { return pluginTaskKindPrefix + pluginID }
 
 // hostTaskRunning reports whether a task owned by the host itself is running.
-func (a *App) hostTaskRunning() bool {
+func (a *App) hostTaskRunning(ignoreTaskID string) bool {
 	for _, task := range a.tasks.mgr.list() {
-		if task.Status == TaskRunning && !strings.HasPrefix(task.Kind, pluginTaskKindPrefix) {
+		if task.Status == TaskRunning && (ignoreTaskID == "" || task.ID != ignoreTaskID) && !strings.HasPrefix(task.Kind, pluginTaskKindPrefix) {
 			return true
 		}
 	}

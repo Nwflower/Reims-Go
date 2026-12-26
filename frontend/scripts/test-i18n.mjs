@@ -9,7 +9,7 @@ import { readStyleSources } from './read-style-sources.mjs'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const rootDir = path.resolve(__dirname, '..')
 const srcDir = path.join(rootDir, 'src')
-const localesDir = path.resolve(rootDir, '..', 'locales', 'en-US')
+const localesDir = path.resolve(rootDir, '..', 'locales')
 
 function walkFiles(dir, exts) {
   const out = []
@@ -21,63 +21,26 @@ function walkFiles(dir, exts) {
   return out
 }
 
-/** Static imports and dynamic import() targets of a source file, as absolute paths. */
-function importsOf(file) {
-  const src = fs.readFileSync(file, 'utf8')
-  const resolve = (spec) => {
-    const target = path.resolve(path.dirname(file), spec)
-    return ['', '.ts', '.tsx', '/index.ts', '/index.tsx'].map((ext) => target + ext).find((p) => fs.existsSync(p) && fs.statSync(p).isFile())
-  }
-  const collect = (re) => [...src.matchAll(re)].map((m) => resolve(m[1])).filter((p) => p && /\.tsx?$/.test(p))
-  return {
-    eager: collect(/^(?:import(?! type\b)|export)\b[^'"]*?['"](\.[^'"]+)['"]/gm),
-    lazy: collect(/\bimport\(\s*['"](\.[^'"]+)['"]\s*\)/g),
-  }
-}
-
-/** Every module loaded together with entry. */
-function loadedWith(entry, imports) {
-  const seen = new Set([entry])
-  for (const file of seen) for (const next of imports.get(file)?.eager ?? []) seen.add(next)
-  return seen
-}
-
-test('every chunk registers the lazy i18n domains its keys belong to', () => {
-  const lazyDomains = ['wizard', 'settings', 'plugins']
-  const keyToDomain = new Map()
-  for (const dom of lazyDomains) {
-    const raw = JSON.parse(fs.readFileSync(path.join(localesDir, `${dom}.json`), 'utf8'))
-    for (const k of Object.keys(raw)) keyToDomain.set(k, dom)
-  }
-  const files = walkFiles(srcDir, ['.ts', '.tsx'])
-  const imports = new Map(files.map((file) => [file, importsOf(file)]))
-  const entries = new Set([path.join(srcDir, 'main.tsx'), ...[...imports.values()].flatMap((i) => i.lazy)])
-  assert.ok(entries.size > 5, 'found no lazy chunks: the import patterns no longer match')
-
-  for (const entry of entries) {
-    const modules = [...loadedWith(entry, imports)].filter((file) => !path.relative(srcDir, file).startsWith('i18n'))
-    const registered = new Set()
-    for (const file of modules) {
-      for (const m of fs.readFileSync(file, 'utf8').matchAll(/i18n\/domains\/(\w+)\.gen/g)) registered.add(m[1])
-    }
-    for (const file of modules) {
-      const src = fs.readFileSync(file, 'utf8')
-      const keys = [
-        ...src.matchAll(/\b(?:tr|t)\(\s*(?:[a-zA-Z0-9_$.]+\s*,\s*)?'([a-zA-Z0-9_.]+)'/g),
-        ...src.matchAll(/\b(?:label|labelKey|detailKey|titleKey|descKey)\s*:\s*'([a-zA-Z0-9_.]+)'/g),
-      ].map((m) => m[1])
-      for (const key of keys) {
-        const dom = keyToDomain.get(key)
-        assert.ok(
-          !dom || registered.has(dom),
-          `${path.relative(srcDir, file)} uses ${dom} key "${key}", but the chunk of ${path.relative(srcDir, entry)} never imports i18n/domains/${dom}.gen`,
-        )
+test('the i18n entry point alone provides every built-in message in both languages', async () => {
+  const { t, builtinDict } = await loadTestModule(`
+    export { t } from './i18n'
+    export { builtinDict } from './i18n/runtime'
+  `)
+  const keySource = fs.readFileSync(path.join(srcDir, 'i18n', 'keys.gen.ts'), 'utf8')
+  const keys = [...keySource.matchAll(/^\s*\| "([^"]+)"/gm)].map((match) => match[1]).sort()
+  for (const locale of ['en-US', 'zh-CN']) {
+    const expected = {}
+    for (const domain of ['core', 'vm', 'macos-glossary', 'wizard', 'settings', 'plugins']) {
+      const catalog = JSON.parse(fs.readFileSync(path.join(localesDir, locale, domain + '.json'), 'utf8'))
+      for (const [key, entry] of Object.entries(catalog)) {
+        if (!key.startsWith('$')) expected[key] = typeof entry === 'string' ? entry : entry.message
       }
     }
-  }
-  const eager = loadedWith(path.join(srcDir, 'main.tsx'), imports)
-  for (const dom of lazyDomains) {
-    assert.ok(!eager.has(path.join(srcDir, 'i18n', 'domains', `${dom}.gen.ts`)), `the ${dom} texts must not load with the main window`)
+    assert.deepEqual(builtinDict[locale], expected)
+    assert.deepEqual(Object.keys(builtinDict[locale]).sort(), keys)
+    for (const [key, message] of Object.entries(expected)) {
+      if (!message.includes('{')) assert.equal(t(locale, key), message, locale + ' ' + key)
+    }
   }
 })
 
@@ -186,9 +149,6 @@ test('software-composited UI avoids backdrop-filter and slow pre shaping', () =>
 })
 
 const mod = await loadTestModule(`
-  import './i18n/domains/wizard.gen'
-  import './i18n/domains/settings.gen'
-  import './i18n/domains/plugins.gen'
   export * from './i18n'
   export * from './lib/format'
   export * from './lib/themeEngine'

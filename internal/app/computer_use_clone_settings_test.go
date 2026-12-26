@@ -38,13 +38,14 @@ func newCloneSettingsEnv(t *testing.T) (*App, *plugin.Manager, driver.Driver) {
 			Settings: &plugin.SettingsSchema{
 				Scope: "vm",
 				Properties: map[string]plugin.SettingProperty{
-					"allow_ai_access": {Type: "boolean"},
+					"allow_ai_access": {Type: "boolean", Default: false},
 					"username":        {Type: "string"},
 					"login_password":  {Type: "string", Secret: true},
 				},
 			},
 		},
 		Source:  plugin.SourceBuiltin,
+		Trust:   plugin.TrustOfficial,
 		Desired: true,
 		Activate: func(_ context.Context, _ *plugin.Scope) error {
 			return nil
@@ -58,12 +59,12 @@ func newCloneSettingsEnv(t *testing.T) (*App, *plugin.Manager, driver.Driver) {
 	drv := h.Add("hosted", "test.clone.driver", "test.driver.clone")
 
 	app := &App{
-		cfg:          cfg,
-		pluginMgr:    mgr,
-		pollWake:     make(chan struct{}, 1),
-		driverRouter: h.Router,
-		vmStateTable: h.States,
-		lifecycleSvc: lifecycle.New(h.Registry, h.Router, nil),
+		cfg:              cfg,
+		pluginGeneration: pluginGeneration{pluginMgr: mgr},
+		pollWake:         make(chan struct{}, 1),
+		driverRouter:     h.Router,
+		vmStateTable:     h.States,
+		lifecycleSvc:     lifecycle.New(h.Registry, h.Router, nil),
 		vm: vmInventoryController{
 			transitions:    map[string]string{},
 			pendingChanges: map[string][]PendingChange{},
@@ -182,7 +183,10 @@ func TestComputerUseVMAccessThreeStatePolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Unset allow_ai_access defaults to true for managed VMs when plugin declares allow_ai_access.
+	// An official built-in's first explicit enable establishes the default.
+	if err := mgr.Enable(t.Context(), cloneSourceSettingPlugin, false); err != nil {
+		t.Fatal(err)
+	}
 	if !app.computerUseVMAccessForVM(mgr, cloneSourceSettingPlugin, managedVM) {
 		t.Fatal("managed VM with unset allow_ai_access should default to allowed")
 	}

@@ -2,20 +2,17 @@ package vmmdriver
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/distro"
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/linux/driverutil"
 	"github.com/Nwflower/reims-go/pkg/atomicfile"
 )
 
@@ -28,11 +25,6 @@ type vmmSnapshotMeta struct {
 	DiskFile     string   `json:"disk_file,omitempty"`
 	VMStateBytes int64    `json:"vm_state_bytes"`
 	Config       VMConfig `json:"config"`
-}
-
-func snapshotKey(name string) string {
-	sum := sha256.Sum256([]byte(name))
-	return hex.EncodeToString(sum[:8])
 }
 
 // ListSnapshots returns offline restore points stored under <vmDir>/snapshots.
@@ -81,12 +73,7 @@ func (d *Driver) ListSnapshots(ctx context.Context, name string) ([]driver.DiskS
 			VMStateBytes: size,
 		})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].CreatedAt != out[j].CreatedAt {
-			return out[i].CreatedAt < out[j].CreatedAt
-		}
-		return out[i].Name < out[j].Name
-	})
+	driverutil.SortSnapshots(out)
 	return out, nil
 }
 
@@ -97,7 +84,7 @@ func (d *Driver) RunSnapshot(ctx context.Context, name, operation, snapName stri
 	if err != nil {
 		return err
 	}
-	unlock := d.lockVM(name)
+	unlock := d.vmLocks.Lock(name)
 	defer unlock()
 
 	cfg, vmDir, err := d.findOwnedVM(name)
@@ -108,7 +95,7 @@ func (d *Driver) RunSnapshot(ctx context.Context, name, operation, snapName stri
 		return fmt.Errorf("stop Linux VM %q before %s snapshot", cfg.Name, operation)
 	}
 
-	key := snapshotKey(cleanSnap)
+	key := driverutil.SnapshotKey(cleanSnap)
 	snapDir := filepath.Join(vmDir, snapshotsDirName, key)
 	metaPath := filepath.Join(snapDir, "snapshot.json")
 
@@ -188,16 +175,9 @@ func (d *Driver) RunSnapshot(ctx context.Context, name, operation, snapName stri
 	}
 }
 
-// CloneCoW creates an independent offline clone of a stopped reims-vmm VM using
-// sparse disk copying under <dataRoot>/vms/linux-vmm/<cloneName>.
-func (d *Driver) CloneCoW(ctx context.Context, sourceName, cloneName string, stdout, stderr io.Writer) error {
-	_, err := d.CloneCoWWithInfo(ctx, sourceName, cloneName, stdout, stderr)
-	return err
-}
-
 // CloneCoWWithInfo clones a stopped reims-vmm VM and returns its VMInfo.
 func (d *Driver) CloneCoWWithInfo(ctx context.Context, sourceName, cloneName string, _, _ io.Writer) (driver.VMInfo, error) {
-	unlock := d.lockVM(sourceName)
+	unlock := d.vmLocks.Lock(sourceName)
 	defer unlock()
 
 	srcCfg, srcDir, err := d.findOwnedVM(sourceName)
@@ -214,20 +194,18 @@ func (d *Driver) CloneCoWWithInfo(ctx context.Context, sourceName, cloneName str
 	if _, _, err := d.findOwnedVM(target); err == nil {
 		return driver.VMInfo{}, fmt.Errorf("reims-vmm VM %q already exists", target)
 	}
-	vmsRoot := d.vmsRoot()
-	if vmsRoot == "" {
-		return driver.VMInfo{}, errors.New("data root is not configured")
-	}
-	cloneDir := filepath.Join(vmsRoot, target)
-	if err := os.MkdirAll(cloneDir, 0o755); err != nil {
+	cloneDir, err := CreateVMDirectory(d.dataRoot(), VMRoot, target, "")
+	if err != nil {
 		return driver.VMInfo{}, fmt.Errorf("create clone directory: %w", err)
 	}
-	cleanup := func() { _ = os.RemoveAll(cloneDir) }
+	created := createdPaths{cloneDir}
+	cleanup := created.rollback
 
 	if err := driver.WriteOwnerDriver(cloneDir, d.ID()); err != nil {
 		cleanup()
 		return driver.VMInfo{}, fmt.Errorf("write clone owner marker: %w", err)
 	}
+	created.add(filepath.Join(cloneDir, driver.OwnerMarkerFile))
 
 	cloneCfg := srcCfg
 	cloneCfg.Name = target
@@ -246,16 +224,19 @@ func (d *Driver) CloneCoWWithInfo(ctx context.Context, sourceName, cloneName str
 				cleanup()
 				return driver.VMInfo{}, fmt.Errorf("clone disk %q: %w", disk.Path, err)
 			}
+			created.add(dstDisk)
 			cloneCfg.Disks[i].Path = dstDisk
 		}
 	}
 	if srcCfg.CloudInit != nil {
 		ciCopy := *srcCfg.CloudInit
 		hostname := sanitizeHostname(target)
-		if err := os.MkdirAll(filepath.Join(cloneDir, "cloud-init"), 0o755); err != nil {
+		seedDir := filepath.Join(cloneDir, "cloud-init")
+		if err := os.Mkdir(seedDir, 0o755); err != nil {
 			cleanup()
 			return driver.VMInfo{}, fmt.Errorf("create clone cloud-init directory: %w", err)
 		}
+		created.add(seedDir)
 		if ciCopy.UserData != "" && isPathWithinRoot(ciCopy.UserData, srcDir) {
 			dstUD := filepath.Join(cloneDir, "cloud-init", filepath.Base(ciCopy.UserData))
 			raw, rerr := os.ReadFile(ciCopy.UserData)
@@ -264,7 +245,7 @@ func (d *Driver) CloneCoWWithInfo(ctx context.Context, sourceName, cloneName str
 				return driver.VMInfo{}, fmt.Errorf("read source cloud-init user-data: %w", rerr)
 			}
 			updatedUD := rewriteCloudInitHostname(raw, hostname)
-			if err := atomicfile.Write(dstUD, updatedUD, 0o644); err != nil {
+			if err := created.writeFile(dstUD, updatedUD, 0o644); err != nil {
 				cleanup()
 				return driver.VMInfo{}, fmt.Errorf("clone cloud-init user-data: %w", err)
 			}
@@ -273,7 +254,7 @@ func (d *Driver) CloneCoWWithInfo(ctx context.Context, sourceName, cloneName str
 		if ciCopy.MetaData != "" && isPathWithinRoot(ciCopy.MetaData, srcDir) {
 			dstMD := filepath.Join(cloneDir, "cloud-init", filepath.Base(ciCopy.MetaData))
 			md := fmt.Sprintf("instance-id: %s\nlocal-hostname: %s\n", hostname, hostname)
-			if err := atomicfile.Write(dstMD, []byte(md), 0o644); err != nil {
+			if err := created.writeFile(dstMD, []byte(md), 0o644); err != nil {
 				cleanup()
 				return driver.VMInfo{}, fmt.Errorf("clone cloud-init meta-data: %w", err)
 			}
@@ -297,7 +278,7 @@ func (d *Driver) CloneCoWWithInfo(ctx context.Context, sourceName, cloneName str
 			cleanup()
 			return driver.VMInfo{}, fmt.Errorf("read source %s: %w", keyFile.name, err)
 		}
-		if err := atomicfile.Write(filepath.Join(cloneDir, keyFile.name), raw, keyFile.perm); err != nil {
+		if err := created.writeFile(filepath.Join(cloneDir, keyFile.name), raw, keyFile.perm); err != nil {
 			cleanup()
 			return driver.VMInfo{}, fmt.Errorf("clone %s: %w", keyFile.name, err)
 		}

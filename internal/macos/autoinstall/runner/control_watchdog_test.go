@@ -122,7 +122,7 @@ func TestUserHUDPauseAndResumeFlow(t *testing.T) {
 		},
 	}
 
-	r, err := New(mh, &mockLocator{host: mh}, eng, dataDir, cfg, Options{DisableSleep: true})
+	r, err := New(mh, &mockLocator{host: mh}, eng, dataDir, cfg, Options{SleepFunc: noDelay})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +248,7 @@ func TestBeginSessionFailureStillEndsSession(t *testing.T) {
 		GuestLang:   "zh-Hans:0",
 		SLAAccepted: true,
 	}
-	r, err := New(mh, &mockLocator{host: mh}, eng, dataDir, cfg, Options{DisableSleep: true})
+	r, err := New(mh, &mockLocator{host: mh}, eng, dataDir, cfg, Options{SleepFunc: noDelay})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +294,7 @@ func TestPermissionDeniedInTerminalFlowFailsImmediately(t *testing.T) {
 			Status:  StatusRunning,
 			Config:  cfg,
 		})
-		r, err := New(mh, &mockLocator{host: mh}, eng, dataDir, cfg, Options{DisableSleep: true})
+		r, err := New(mh, &mockLocator{host: mh}, eng, dataDir, cfg, Options{SleepFunc: noDelay})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -347,7 +347,7 @@ func TestPermissionDeniedInTerminalFlowFailsImmediately(t *testing.T) {
 			Status:  StatusRunning,
 			Config:  cfg,
 		})
-		r, err := New(mh, &mockLocator{host: mh}, eng, dataDir, cfg, Options{DisableSleep: true})
+		r, err := New(mh, &mockLocator{host: mh}, eng, dataDir, cfg, Options{SleepFunc: noDelay})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -384,7 +384,7 @@ func TestStaleResumeTokenNeverBypassesSafetyPauseAndStopBeforeStartNeverDeadlock
 
 	// 1. Stop before Start must unblock Wait immediately and prevent BeginSession.
 	mhStopped := &mockHost{}
-	rStopped, err := New(mhStopped, &mockLocator{host: mhStopped}, eng, dataDir, cfg, Options{DisableSleep: true})
+	rStopped, err := New(mhStopped, &mockLocator{host: mhStopped}, eng, dataDir, cfg, Options{SleepFunc: noDelay})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,7 +398,7 @@ func TestStaleResumeTokenNeverBypassesSafetyPauseAndStopBeforeStartNeverDeadlock
 	// 2. An earlier Pause+Resume while not blocked in pauseAndWaitResume must NOT
 	//    leave a stale token in resumeCh that auto-skips a later safety pause.
 	mh := &mockHost{}
-	r, err := New(mh, &mockLocator{host: mh}, eng, dataDir, cfg, Options{DisableSleep: true})
+	r, err := New(mh, &mockLocator{host: mh}, eng, dataDir, cfg, Options{SleepFunc: noDelay})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -491,8 +491,8 @@ func TestStaleAndNormalPhaseRunningCheckpointsReorientSafely(t *testing.T) {
 	}
 	mh := &mockHost{}
 	r, err := New(mh, &mockLocator{host: mh}, eng, dataDir, cfg, Options{
-		DisableSleep: true,
-		NowFunc:      func() time.Time { return now },
+		SleepFunc: noDelay,
+		NowFunc:   func() time.Time { return now },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -525,7 +525,7 @@ func TestStaleAndNormalPhaseRunningCheckpointsReorientSafely(t *testing.T) {
 			},
 		}},
 	}
-	r2, err := New(mh2, &mockLocator{host: mh2}, eng, dataDir2, cfg2, Options{DisableSleep: true})
+	r2, err := New(mh2, &mockLocator{host: mh2}, eng, dataDir2, cfg2, Options{SleepFunc: noDelay})
 	if err != nil {
 		t.Fatal(err)
 	}

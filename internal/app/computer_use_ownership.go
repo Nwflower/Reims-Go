@@ -130,12 +130,12 @@ func (a *App) computerUseLocale() i18n.Locale {
 }
 
 func (a *App) computerUseVMAccessEnabled(mgr *plugin.Manager, pluginID, vmKey string) bool {
-	return a.computerUseVMAccessPolicy(mgr, pluginID, vmKey) || a.computerUseOwned(pluginID, vmKey) || a.hasEphemeralVMAccess(pluginID, vmKey)
+	return a.computerUseVMAccessPolicy(mgr, pluginID, vmKey, nil) || a.computerUseOwned(pluginID, vmKey) || a.hasEphemeralVMAccess(pluginID, vmKey)
 }
 
 func (a *App) computerUseVMAccessForVM(mgr *plugin.Manager, pluginID string, vm driver.VMInfo) bool {
 	vmKey := vm.Ref().Key()
-	return computerUseVMAccessForResolvedVM(mgr, pluginID, vmKey, vm) || a.computerUseOwned(pluginID, vmKey) || a.hasEphemeralVMAccess(pluginID, vmKey)
+	return a.computerUseVMAccessPolicy(mgr, pluginID, vmKey, &vm) || a.computerUseOwned(pluginID, vmKey) || a.hasEphemeralVMAccess(pluginID, vmKey)
 }
 
 func (a *App) computerUseOwned(pluginID, vmKey string) bool {
@@ -359,6 +359,7 @@ func computerUseVMPhase(vm driver.VMInfo) string {
 // settings UI may write it; the plugin bridge rejects it.
 const computerUseAccessSetting = "allow_ai_access"
 
+// The settings UI and the access gate must apply the same eligibility check.
 func pluginDeclaresAIAccess(mgr *plugin.Manager, pluginID string) bool {
 	if mgr == nil || strings.TrimSpace(pluginID) == "" {
 		return false
@@ -380,13 +381,13 @@ func isUnmanagedHostVM(vm driver.VMInfo) bool {
 	return hasManaged && !managed && strings.EqualFold(strings.TrimSpace(ownership), "host")
 }
 
-// computerUseVMAccessForResolvedVM evaluates 3-state per-VM AI access:
+// computerUseVMAccessPolicy evaluates 3-state per-VM AI access:
 //   - explicit user setting (true/false) always wins;
 //   - unset defaults to true for managed VMs when the plugin declares
-//     allow_ai_access (the user explicitly installed and enabled the AI plugin);
+//     allow_ai_access (the user installed and enabled the AI plugin);
 //   - unset defaults to false for unmanaged host VMs (e.g. default host WSL
 //     distros with /mnt/c access) and plugins without an allow_ai_access schema.
-func computerUseVMAccessForResolvedVM(mgr *plugin.Manager, pluginID, vmKey string, vm driver.VMInfo) bool {
+func (a *App) computerUseVMAccessPolicy(mgr *plugin.Manager, pluginID, vmKey string, vm *driver.VMInfo) bool {
 	if mgr == nil || strings.TrimSpace(pluginID) == "" || strings.TrimSpace(vmKey) == "" {
 		return false
 	}
@@ -396,24 +397,10 @@ func computerUseVMAccessForResolvedVM(mgr *plugin.Manager, pluginID, vmKey strin
 	if !pluginDeclaresAIAccess(mgr, pluginID) {
 		return false
 	}
-	return !isUnmanagedHostVM(vm)
-}
-
-func (a *App) computerUseVMAccessPolicy(mgr *plugin.Manager, pluginID, vmKey string) bool {
-	if mgr == nil || strings.TrimSpace(pluginID) == "" || strings.TrimSpace(vmKey) == "" {
-		return false
+	if vm == nil {
+		return a.computerUseDefaultVMAccess(vmKey)
 	}
-	if val, explicit := mgr.SavedBoolSettingState(pluginID, vmKey, computerUseAccessSetting); explicit {
-		return val
-	}
-	if !pluginDeclaresAIAccess(mgr, pluginID) {
-		return false
-	}
-	vm, err := a.resolveComputerUseVMInfo(vmKey)
-	if err != nil {
-		return false
-	}
-	return !isUnmanagedHostVM(vm)
+	return !isUnmanagedHostVM(*vm)
 }
 
 func (a *App) computerUseDefaultVMAccess(vmKey string) bool {
@@ -488,7 +475,7 @@ func (a *App) computerUseAuthorizedSource(mgr *plugin.Manager, pluginID string, 
 	if err != nil {
 		return driver.VMInfo{}, false
 	}
-	if !computerUseVMAccessForResolvedVM(mgr, pluginID, source, sourceVM) {
+	if !a.computerUseVMAccessPolicy(mgr, pluginID, source, &sourceVM) {
 		return driver.VMInfo{}, false
 	}
 	return sourceVM, true

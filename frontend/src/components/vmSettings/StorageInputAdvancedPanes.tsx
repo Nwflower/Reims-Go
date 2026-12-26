@@ -149,6 +149,7 @@ export const StorageSettingsPane: React.FC<StoragePaneProps> = ({
       <DriveShareSection locale={locale} detail={detail} state={drives} toolsVersion={toolsVersion} />
       <SharedFolderSection locale={locale} detail={detail} state={folders} toolsVersion={toolsVersion} />
       <VMNetworkSettings
+        key={detail.name}
         name={detail.name}
         locale={locale}
         running={running}

@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"log"
 	"strings"
 
 	"github.com/Nwflower/reims-go/pkg/pluginsdk"
@@ -18,9 +19,11 @@ func (r *Runner) persistCheckpoint(seq uint64, snap Checkpoint) {
 	if seq < r.savedSeq {
 		return
 	}
-	if saveCheckpoint(r.dataDir, snap) == nil {
-		r.savedSeq = seq
+	if err := saveCheckpoint(r.dataDir, snap); err != nil {
+		r.logDiagnostic("save checkpoint", err)
+		return
 	}
+	r.savedSeq = seq
 }
 
 // Resume unblocks a runner sitting in paused_for_user.
@@ -151,25 +154,8 @@ func (r *Runner) markCanceledIfActive() {
 	}
 }
 
-func isPermissionDeniedError(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	for _, needle := range []string{
-		"confirmation_denied",
-		"permission_denied",
-		"not_authorized",
-		"requires high-risk permission approval",
-		"requires permission approval",
-		"lacks permission",
-		"has not approved high-risk permission",
-	} {
-		if strings.Contains(msg, needle) {
-			return true
-		}
-	}
-	return false
+func (r *Runner) logDiagnostic(operation string, err error) {
+	log.Printf("[autoinstall] %s: %s", operation, RedactDiagnosticText(err.Error(), r.cfg))
 }
 
 func (r *Runner) pauseAndWaitResume(ctx context.Context, reason, message, rawScreenText string) error {
@@ -221,6 +207,9 @@ func (r *Runner) isPaused() bool {
 }
 
 func (r *Runner) waitIfPaused(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if !r.isPaused() {
 		return nil
 	}

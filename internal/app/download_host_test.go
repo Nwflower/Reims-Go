@@ -397,7 +397,7 @@ func TestHostDownloadProductionWrapperChargesSingleRateToken(t *testing.T) {
 	}
 	mgr.Registry().Reconcile(context.Background())
 
-	a := &App{cfg: cfg, pluginMgr: mgr}
+	a := &App{cfg: cfg, pluginGeneration: pluginGeneration{pluginMgr: mgr}}
 	handlers := a.downloadHostHandlers(mgr, pid)
 	startHandler := handlers["host/download.start"]
 	if startHandler == nil {

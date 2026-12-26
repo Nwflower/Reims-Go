@@ -1,21 +1,18 @@
 import React, { Suspense, lazy } from 'react'
-import type { WizardDraft } from './CreateWizard'
 import { DeleteDialog } from './DeleteDialog'
 import { ElevationDialog } from './ElevationDialog'
 import { HostConfirmDialog } from './HostConfirmDialog'
 import { CloneDialog } from './CloneDialog'
 import { SendTextDialog } from './SendTextDialog'
 import { I18nKey, t } from '../i18n'
+import { useAppContext } from '../lib/appContext'
 import { hasStambhaRuntime, STAMBHA_DRIVER_ID } from '../lib/endpoints'
 import type { DriverSettings } from '../lib/driverSettings'
 import { latestVMStats } from '../lib/vmStats'
 import { vmRefKey } from '../lib/vmRef'
-import type { PluginViewRoute } from '../lib/pluginViewRouter'
-import type { AppState, AutoInstallerProviderView, AutoInstallStartRequest, CreateOpts, DriverSummary, Locale, ProvisionRequest, Task, VMDetail, VMListItem, ViewContribution } from '../types'
 import { Button } from '../ui/controls'
 import { ConfirmDialog, Modal } from '../ui/dialog'
-import type { ToastInput } from '../ui/toast'
-import { api, type ConfirmPrompt, type ElevationPrompt } from '../wails'
+import { api } from '../wails'
 
 const CreateWizard = lazy(() => import('./CreateWizard').then((m) => ({ default: m.CreateWizard })))
 const DriverSettingsDialog = lazy(() => import('./DriverSettingsDialog').then((m) => ({ default: m.DriverSettingsDialog })))
@@ -23,131 +20,67 @@ const SettingsModal = lazy(() => import('./SettingsModal').then((m) => ({ defaul
 const AffinityDialog = lazy(() => import('./AffinityDialog').then((m) => ({ default: m.AffinityDialog })))
 
 interface AppDialogsProps {
-  locale: Locale
-  state: AppState | null
-  detail: VMDetail | null
-  selectedVM: VMListItem | undefined
-  selectedIsMacOS: boolean
-  effectiveState: string
-  fixedModeSupported: boolean
   diskCacheSupported: boolean
   aspectLockSupported: boolean
   runningVMCount: number
-  tasks: Task[]
-  displayNames: Record<string, string>
-
-  showWizard: boolean
-  wizardDraft: WizardDraft | null
-  autoInstallers?: AutoInstallerProviderView[]
-  wizardDrivers: DriverSummary[]
-  onCloseWizard: () => void
-  onDriverCreated: (driverID: string, name: string) => void
-  onSubmitCreate: (payload: CreateOpts, draft: WizardDraft, autoInstall?: AutoInstallStartRequest, provision?: ProvisionRequest) => void
-
   runnerReady: boolean
   driverSettings?: DriverSettings
-  showSettings: boolean
   onCloseSettings: () => void
-  onSavedSettings: (immediate?: boolean) => void
-
-  affinityTarget: { name: string; driverID: string } | null
-  affinityVersion: number
-  onOpenAffinity: (target: { name: string; driverID: string }) => void
-  onCloseAffinity: () => void
-  onAffinityApplied: (st: { running?: boolean; effective_cpus?: number[]; live_mask_hex?: string; effective_mask_hex?: string }) => void
-
-  updateConfirming: boolean
-  updateLatest: string
-  onCancelInstallUpdate: () => void
-  onConfirmInstallUpdate: () => void
-
-  deleteTarget: string | null
-  onCancelDelete: () => void
-  onConfirmDelete: (keepFiles: boolean) => void
-
-  closeDownloadsOpen: boolean
-  onCancelCloseDownloads: () => void
-
-  elevationQueue: ElevationPrompt[]
-  onResolveElevation: (id: string, approved: boolean) => void
-
-  confirmQueue: ConfirmPrompt[]
-  onResolveConfirm: (id: string, approved: boolean, durationMinutes: number, untilPhaseExit: boolean) => void
-
-  discardSuspendTarget: string | null
-  onCancelDiscardSuspend: () => void
-  onConfirmDiscardSuspend: () => void
-
-  cloneSource: { name: string; driverID: string } | null
-  onCancelClone: () => void
-  onConfirmClone: (cloneName: string) => void
-
-  sendTextTarget: string | null
-  onCancelSendText: () => void
-  onConfirmSendText: (vmKey: string, driverID: string, vmName: string, text: string) => void
-
-  pluginDialogs: PluginViewRoute[]
-  findRouteView: (route: PluginViewRoute) => ViewContribution | undefined
-  renderPluginView: (route: PluginViewRoute, view: ViewContribution, asDialog: boolean) => React.ReactNode
-
-  findVM: (keyOrName: string) => VMListItem | undefined
-  onCopy: (text: string) => void
-  onRefresh: (reloadDetail?: boolean) => void
-  onToast: (toast: ToastInput) => void
 }
 
-export const AppDialogs: React.FC<AppDialogsProps> = (props) => {
+export const AppDialogs: React.FC<AppDialogsProps> = ({
+  diskCacheSupported, aspectLockSupported, runningVMCount, runnerReady, driverSettings, onCloseSettings,
+}) => {
   const {
-    locale, state, detail, selectedVM, selectedIsMacOS, effectiveState,
-    fixedModeSupported, diskCacheSupported, aspectLockSupported, runningVMCount, tasks, displayNames,
-    showWizard, wizardDraft, autoInstallers, wizardDrivers, onCloseWizard, onDriverCreated, onSubmitCreate,
-    driverSettings, showSettings, onCloseSettings, onSavedSettings,
-    affinityTarget, affinityVersion, onOpenAffinity, onCloseAffinity, onAffinityApplied,
-    updateConfirming, updateLatest, onCancelInstallUpdate, onConfirmInstallUpdate,
-    deleteTarget, onCancelDelete, onConfirmDelete,
-    closeDownloadsOpen, onCancelCloseDownloads,
-    elevationQueue, onResolveElevation,
-    confirmQueue, onResolveConfirm,
-    discardSuspendTarget, onCancelDiscardSuspend, onConfirmDiscardSuspend,
-    cloneSource, onCancelClone, onConfirmClone,
-    sendTextTarget, onCancelSendText, onConfirmSendText,
-    pluginDialogs, findRouteView, renderPluginView,
-    findVM, onCopy, onRefresh, onToast,
-  } = props
+    locale, state, detail, selectedVM, selectedIsMacOS, effectiveState, fixedModeSupported,
+    tasks, displayNames, actions, wizard, streams, update, plugins, renderPluginView,
+    findVM, setSelected, copy, refresh, pushToast, typeText,
+  } = useAppContext()
+  const { affinityTarget, deleteTarget, discardSuspendTarget, cloneSource, sendTextTarget } = actions
+  const { elevationQueue, confirmQueue } = streams
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
+  const onSavedSettings = (immediate?: boolean) => {
+    onCloseSettings()
+    pushToast({ kind: 'ok', title: tr(effectiveState === 'running' && !immediate ? 'toastSavedNextStart' : 'toastSaved') })
+    void refresh(true)
+  }
+  const closeDownloads = () => streams.setCloseDownloadsOpen(false)
   // Both dialogs take their defaults from the display adapters and existing VMs.
-  const hostKnown = !!state && !state.host.probing && !state.vms_loading
+  const hostKnown = !!state && !state.host?.probing && !state.vms_loading
 
   return (
     <>
-      {showWizard && hostKnown && (
+      {wizard.showWizard && hostKnown && (
         <Suspense fallback={null}>
           <CreateWizard
             locale={locale}
             host={state.host}
-            drivers={wizardDrivers}
+            drivers={wizard.wizardDrivers}
             fixedModeSupported={fixedModeSupported}
             captureSupported={state.runtime_capture_supported}
             initialDriverID={!state.active_runtime && hasStambhaRuntime(state.runtimes) ? STAMBHA_DRIVER_ID : undefined}
             tasks={tasks}
-            draft={wizardDraft}
-            autoInstallers={autoInstallers}
+            draft={wizard.wizardDraft}
+            autoInstallers={plugins.autoInstallers}
             onCancelTask={api.CancelTask}
-            onClose={onCloseWizard}
-            onDriverCreated={onDriverCreated}
-            onSubmit={onSubmitCreate}
+            onClose={wizard.closeWizard}
+            onDriverCreated={(driverID, name) => {
+              pushToast({ kind: 'ok', title: tr('toastCreated', { name }) })
+              void refresh().then(() => setSelected(vmRefKey({ driver_id: driverID, name })))
+            }}
+            onSubmit={wizard.submitCreate}
           />
         </Suspense>
       )}
 
       {driverSettings && (
         <Suspense fallback={null}>
-          <DriverSettingsDialog runnerReady={props.runnerReady} key={driverSettings.key} locale={locale} settings={driverSettings}
+          <DriverSettingsDialog runnerReady={runnerReady} key={driverSettings.key} locale={locale} settings={driverSettings}
             onClose={onCloseSettings} onSaved={onSavedSettings} />
         </Suspense>
       )}
 
-      {showSettings && hostKnown && selectedIsMacOS && selectedVM && detail?.name === selectedVM.name && (
+      {actions.showSettings && hostKnown && selectedIsMacOS && selectedVM && detail?.name === selectedVM.name && (
         <Suspense fallback={null}>
           <SettingsModal
             key={vmRefKey(selectedVM)}
@@ -161,12 +94,12 @@ export const AppDialogs: React.FC<AppDialogsProps> = (props) => {
             aspectLockSupported={aspectLockSupported}
             optimizations={state.optimizations}
             running={effectiveState === 'running'}
-            onCopy={onCopy}
-            onDiskChanged={() => onRefresh(true)}
-            onOpenAffinity={() => onOpenAffinity({ name: detail.name, driverID: selectedVM.driver_id ?? '' })}
-            affinityVersion={affinityVersion}
-            onHostChanged={onRefresh}
-            onToast={onToast}
+            onCopy={copy}
+            onDiskChanged={() => refresh(true)}
+            onOpenAffinity={() => actions.setAffinityTarget({ name: detail.name, driverID: selectedVM.driver_id ?? '' })}
+            affinityVersion={actions.affinityVersion}
+            onHostChanged={refresh}
+            onToast={pushToast}
             onClose={onCloseSettings}
             onSaved={onSavedSettings}
           />
@@ -182,17 +115,24 @@ export const AppDialogs: React.FC<AppDialogsProps> = (props) => {
             vcpus={detail?.name === affinityTarget.name ? detail.cpus : 4}
             host={state.host}
             globalAutoPin={state.config.auto_pin_pcores}
-            onClose={onCloseAffinity}
-            onApplied={onAffinityApplied}
+            onClose={() => actions.setAffinityTarget(null)}
+            onApplied={(st) => {
+              actions.setAffinityTarget(null)
+              actions.setAffinityVersion((v) => v + 1)
+              const count = st.effective_cpus?.length ?? 0
+              const mask = st.live_mask_hex || st.effective_mask_hex || '0x0'
+              pushToast({ kind: 'ok', title: st.running ? tr('toastAffinityApplied', { count, mask }) : tr('toastAffinitySaved') })
+              void refresh()
+            }}
           />
         </Suspense>
       )}
 
-      {updateConfirming && (
+      {update.confirming && (
         <Modal
-          title={tr('updateConfirmTitle', { v: updateLatest })}
+          title={tr('updateConfirmTitle', { v: update.info?.latest ?? '' })}
           closeLabel={tr('close')}
-          onClose={onCancelInstallUpdate}
+          onClose={update.cancelInstall}
         >
           <div className="stack-2" style={{ padding: 'var(--sp-4)', fontSize: 'var(--fs-13)', color: 'var(--text-2)' }}>
             <p style={{ margin: 0 }}>{tr('updateConfirmBody', { n: runningVMCount })}</p>
@@ -201,8 +141,8 @@ export const AppDialogs: React.FC<AppDialogsProps> = (props) => {
           <div className="dialog-foot">
             <span />
             <span className="hstack">
-              <Button variant="ghost" onClick={onCancelInstallUpdate}>{tr('cancel')}</Button>
-              <Button variant="primary" onClick={onConfirmInstallUpdate}>{tr('updateRestart')}</Button>
+              <Button variant="ghost" onClick={update.cancelInstall}>{tr('cancel')}</Button>
+              <Button variant="primary" onClick={update.confirmInstall}>{tr('updateRestart')}</Button>
             </span>
           </div>
         </Modal>
@@ -212,19 +152,19 @@ export const AppDialogs: React.FC<AppDialogsProps> = (props) => {
         <DeleteDialog
           locale={locale}
           name={findVM(deleteTarget)?.name ?? deleteTarget}
-          onCancel={onCancelDelete}
-          onConfirm={onConfirmDelete}
+          onCancel={() => actions.setDeleteTarget(null)}
+          onConfirm={actions.confirmDelete}
         />
       )}
 
-      {closeDownloadsOpen && (
+      {streams.closeDownloadsOpen && (
         <ConfirmDialog
           title={tr('closeDownloadsTitle')}
           description={tr('closeDownloadsDesc')}
           cancelLabel={tr('cancel')}
           confirmLabel={tr('closeDownloadsConfirm')}
-          onCancel={onCancelCloseDownloads}
-          onConfirm={() => { onCancelCloseDownloads(); void api.QuitApp() }}
+          onCancel={closeDownloads}
+          onConfirm={() => { closeDownloads(); void api.QuitApp() }}
         />
       )}
 
@@ -233,7 +173,7 @@ export const AppDialogs: React.FC<AppDialogsProps> = (props) => {
           key={elevationQueue[0].id}
           locale={locale}
           request={elevationQueue[0]}
-          onResolve={(approved) => onResolveElevation(elevationQueue[0].id, approved)}
+          onResolve={(approved) => streams.resolveElevation(elevationQueue[0].id, approved)}
         />
       )}
 
@@ -242,7 +182,7 @@ export const AppDialogs: React.FC<AppDialogsProps> = (props) => {
           key={confirmQueue[0].id}
           locale={locale}
           request={confirmQueue[0]}
-          onResolve={(approved, durationMinutes, untilPhaseExit) => onResolveConfirm(confirmQueue[0].id, approved, durationMinutes, untilPhaseExit)}
+          onResolve={(approved, durationMinutes, untilPhaseExit) => streams.resolveConfirm(confirmQueue[0].id, approved, durationMinutes, untilPhaseExit)}
         />
       )}
 
@@ -255,8 +195,8 @@ export const AppDialogs: React.FC<AppDialogsProps> = (props) => {
             description={tr('discardSuspendDesc')}
             cancelLabel={tr('cancel')}
             confirmLabel={tr('discardSuspendConfirm')}
-            onCancel={onCancelDiscardSuspend}
-            onConfirm={onConfirmDiscardSuspend}
+            onCancel={() => actions.setDiscardSuspendTarget(null)}
+            onConfirm={actions.confirmDiscardSuspend}
           />
         )
       })()}
@@ -266,8 +206,8 @@ export const AppDialogs: React.FC<AppDialogsProps> = (props) => {
           locale={locale}
           sourceName={cloneSource.name}
           defaultCloneName={`${cloneSource.name}-clone`}
-          onCancel={onCancelClone}
-          onConfirm={onConfirmClone}
+          onCancel={() => actions.setCloneSource(null)}
+          onConfirm={actions.confirmClone}
         />
       )}
 
@@ -279,15 +219,18 @@ export const AppDialogs: React.FC<AppDialogsProps> = (props) => {
             locale={locale}
             vmName={sendName}
             guestToolsConnected={Boolean(latestVMStats(sendVM?.driver_id ?? '', sendName)?.guest_tools_connected ?? (selectedIsMacOS ? detail?.guest_tools_connected : false))}
-            onCancel={onCancelSendText}
-            onConfirm={(text) => onConfirmSendText(sendVM ? vmRefKey(sendVM) : sendTextTarget, sendVM?.driver_id ?? '', sendName, text)}
+            onCancel={() => actions.setSendTextTarget(null)}
+            onConfirm={(text) => {
+              actions.setSendTextTarget(null)
+              typeText(sendVM ? vmRefKey(sendVM) : sendTextTarget, sendVM?.driver_id ?? '', sendName, text)
+            }}
           />
         )
       })()}
 
       {/* Every open dialog stays mounted so the ones underneath keep their state. */}
-      {pluginDialogs.map((route) => {
-        const view = findRouteView(route)
+      {plugins.pluginViewState.dialogs.map((route) => {
+        const view = plugins.findRouteView(route)
         return view && renderPluginView(route, view, true)
       })}
     </>

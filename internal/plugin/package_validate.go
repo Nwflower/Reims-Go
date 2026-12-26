@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -16,7 +15,7 @@ import (
 )
 
 // ValidateManifest validates plugin.json schema, ID, SemVer, engines, platforms,
-// permissions, and runtime provenance (§6.2, §7.1, §9).
+// and permissions (§6.2, §7.1, §9).
 func ValidateManifest(m Manifest, hostVersion string, isBuiltinOrBundled bool) error {
 	if m.Schema != 0 && m.Schema != ManifestSchemaVersion {
 		return fmt.Errorf("unsupported plugin manifest schema %d (expected %d)", m.Schema, ManifestSchemaVersion)
@@ -45,11 +44,6 @@ func ValidateManifest(m Manifest, hostVersion string, isBuiltinOrBundled bool) e
 	if compat, reason := checkHostCompatibility(m.Platforms, m.Engines, hostVersion); !compat {
 		return errors.New(reason)
 	}
-	if len(m.Contributes.Runtimes) > 0 {
-		if m.Provenance == nil || strings.TrimSpace(m.Provenance.SourcePackage) == "" || strings.TrimSpace(m.License) == "" {
-			return errors.New("runtime plugin packages must declare license and provenance.sourcePackage")
-		}
-	}
 	if !isBuiltinOrBundled {
 		permSet := make(map[string]bool, len(m.Permissions))
 		for _, p := range m.Permissions {
@@ -62,7 +56,7 @@ func ValidateManifest(m Manifest, hostVersion string, isBuiltinOrBundled bool) e
 				break
 			}
 		}
-		if (strings.TrimSpace(m.Entry.UIScript) != "" || len(m.Contributes.UIScripts) > 0 || hasThemeUIScript) && !permSet["ui:script"] {
+		if (strings.TrimSpace(m.Entry.UIScript) != "" || hasThemeUIScript) && !permSet["ui:script"] {
 			return errors.New("plugin declaring uiScript must request permission \"ui:script\"")
 		}
 		if len(m.Contributes.RuleHooks) > 0 && !permSet["vm:intent"] {
@@ -73,9 +67,6 @@ func ValidateManifest(m Manifest, hostVersion string, isBuiltinOrBundled bool) e
 		}
 		if len(m.Contributes.InputFilters) > 0 && !permSet["input:filter"] {
 			return errors.New("plugin declaring inputFilters must request permission \"input:filter\"")
-		}
-		if len(m.Contributes.Runtimes) > 0 && !permSet["runtime:provider"] {
-			return errors.New("plugin declaring runtimes must request permission \"runtime:provider\"")
 		}
 		if len(m.Contributes.ImageSources) > 0 {
 			if !permSet["ui:slot"] {
@@ -146,10 +137,7 @@ func ValidateManifest(m Manifest, hostVersion string, isBuiltinOrBundled bool) e
 	return nil
 }
 
-const (
-	maxLocaleFileBytes      = 2 << 20 // 2 MiB per JSON catalog
-	maxLocaleTotalFontBytes = 8 << 20 // 8 MiB cumulative WOFF2 fonts per locale contribution
-)
+const maxLocaleFileBytes = 2 << 20 // 2 MiB per JSON catalog
 
 var allowedLocaleDomainKeys = map[string]bool{
 	"core":           true,
@@ -213,7 +201,7 @@ func validateICUMap(msgs map[string]string, ctxLabel string) error {
 }
 
 // ValidateLocaleContribution checks a declarative locale pack contribution.
-// When rootDir is non-empty, referenced JSON files and WOFF2 fonts are also read and verified.
+// When rootDir is non-empty, referenced JSON files are also read and verified.
 func ValidateLocaleContribution(lc LocaleContribution, rootDir string) error {
 	if _, ok := i18n.ParseLocale(lc.Locale); !ok {
 		return fmt.Errorf("invalid locale tag %q", lc.Locale)
@@ -225,8 +213,8 @@ func ValidateLocaleContribution(lc LocaleContribution, rootDir string) error {
 	}
 	hasFile := strings.TrimSpace(lc.File) != ""
 	hasBackendFile := strings.TrimSpace(lc.BackendFile) != ""
-	if !hasFile && !hasBackendFile && len(lc.Files) == 0 && len(lc.Messages) == 0 && len(lc.Backend) == 0 && len(lc.PluginOverrides) == 0 && len(lc.Fonts) == 0 {
-		return fmt.Errorf("locale %q must declare files, file, backendFile, messages, backend, fonts, or pluginOverrides", lc.Locale)
+	if !hasFile && !hasBackendFile && len(lc.Files) == 0 && len(lc.Messages) == 0 && len(lc.Backend) == 0 && len(lc.PluginOverrides) == 0 {
+		return fmt.Errorf("locale %q must declare files, file, backendFile, messages, backend, or pluginOverrides", lc.Locale)
 	}
 	checkFile := func(rel, field string) error {
 		if strings.TrimSpace(rel) == "" {
@@ -270,45 +258,6 @@ func ValidateLocaleContribution(lc LocaleContribution, rootDir string) error {
 		return err
 	}
 
-	var totalFontBytes int64
-	for _, f := range lc.Fonts {
-		if !reSafeFontFamily.MatchString(strings.TrimSpace(f.Family)) || strings.Contains(strings.ToLower(f.Family), "</style") {
-			return fmt.Errorf("locale %q invalid font family %q", lc.Locale, f.Family)
-		}
-		if !strings.EqualFold(path.Ext(strings.TrimSpace(f.File)), ".woff2") {
-			return fmt.Errorf("locale %q font %q must be a .woff2 file", lc.Locale, f.File)
-		}
-		if err := validateSafeManifestAsset(f.File, rootDir); err != nil {
-			return fmt.Errorf("locale %q font file %q: %w", lc.Locale, f.File, err)
-		}
-		if f.Weight != "" && !reFontWeight.MatchString(f.Weight) {
-			return fmt.Errorf("locale %q invalid font weight %q", lc.Locale, f.Weight)
-		}
-		if f.Style != "" && !reFontStyle.MatchString(strings.TrimSpace(f.Style)) {
-			return fmt.Errorf("locale %q invalid font style %q", lc.Locale, f.Style)
-		}
-		if f.UnicodeRange != "" && !reUnicodeRange.MatchString(f.UnicodeRange) {
-			return fmt.Errorf("locale %q invalid font unicodeRange %q", lc.Locale, f.UnicodeRange)
-		}
-		if rootDir != "" {
-			full, err := safeJoin(rootDir, f.File)
-			if err != nil {
-				return err
-			}
-			st, err := os.Stat(full)
-			if err != nil {
-				return fmt.Errorf("locale %q font %q: %w", lc.Locale, f.File, err)
-			}
-			totalFontBytes += st.Size()
-			if totalFontBytes > maxLocaleTotalFontBytes {
-				return fmt.Errorf("locale %q bundled fonts exceed %d MiB limit", lc.Locale, maxLocaleTotalFontBytes>>20)
-			}
-			if err := verifyWOFF2Header(full); err != nil {
-				return fmt.Errorf("locale %q font %q: %w", lc.Locale, f.File, err)
-			}
-		}
-	}
-
 	for targetID, ov := range lc.PluginOverrides {
 		if !reReverseDomainID.MatchString(targetID) {
 			return fmt.Errorf("locale %q pluginOverrides has invalid target plugin id %q", lc.Locale, targetID)
@@ -332,22 +281,6 @@ func ValidateLocaleContribution(lc LocaleContribution, rootDir string) error {
 				}
 			}
 		}
-	}
-	return nil
-}
-
-func verifyWOFF2Header(fullPath string) error {
-	fh, err := os.Open(fullPath)
-	if err != nil {
-		return err
-	}
-	defer fh.Close()
-	var magic [4]byte
-	if _, err := io.ReadFull(fh, magic[:]); err != nil {
-		return errors.New("file too short to be a valid WOFF2 font")
-	}
-	if string(magic[:]) != "wOF2" {
-		return errors.New("invalid WOFF2 magic header (expected wOF2)")
 	}
 	return nil
 }

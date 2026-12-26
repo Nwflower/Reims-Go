@@ -8,9 +8,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
+	"sync/atomic"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -77,7 +77,15 @@ func ApplyQEMUASLR(runtimesDir, qemuPath string) error {
 	return reconcileQEMUASLR(registry.LOCAL_MACHINE, qemuIFEO, runtimesDir, qemuPath, windows.GetCurrentProcessToken().IsElevated())
 }
 
-var bundledQEMUProviderID = regexp.MustCompile(`^[0-9a-f]{7,40}(-p[1-9][0-9]*)?$`)
+var bundledQEMUDir atomic.Pointer[func(string) bool]
+
+// RegisterBundledQEMUDir installs the runtime's bundled layout check once at
+// startup. Without it only ordinary runtime directories are accepted.
+func RegisterBundledQEMUDir(check func(string) bool) {
+	if check == nil || !bundledQEMUDir.CompareAndSwap(nil, &check) {
+		panic("invalid or duplicate QEMU directory validator")
+	}
+}
 
 func runtimeQEMUPath(root, path string) bool {
 	rel, err := filepath.Rel(root, path)
@@ -85,18 +93,14 @@ func runtimeQEMUPath(root, path string) bool {
 		return false
 	}
 	parts := strings.Split(rel, `\`)
-	switch len(parts) {
-	case 4, 5:
-		// Regular runtimes may have an optional kind directory.
-	case 6:
-		if !bundledQEMUProviderID.MatchString(strings.ToLower(parts[0])) ||
-			!strings.EqualFold(parts[1], "compat") || !strings.EqualFold(parts[2], "wire2") {
-			return false
-		}
-	default:
+	if len(parts) < 4 || !strings.EqualFold(filepath.Join(parts[len(parts)-3:]...), filepath.Join("qemu", "bin", qemuImage)) {
 		return false
 	}
-	return strings.EqualFold(filepath.Join(parts[len(parts)-3:]...), filepath.Join("qemu", "bin", qemuImage))
+	if len(parts) <= 5 {
+		return true
+	}
+	check := bundledQEMUDir.Load()
+	return check != nil && (*check)(filepath.Join(parts[:len(parts)-3]...))
 }
 
 // Without elevation the same checks run read-only, even if a custom ACL would

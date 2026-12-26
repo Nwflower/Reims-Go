@@ -263,7 +263,7 @@ func (r *Runner) stepDesktopReady(ctx context.Context) error {
 		}
 		img, meta, err := r.captureFull(ctx)
 		if err != nil {
-			if strings.Contains(err.Error(), "vm_not_running") || strings.Contains(err.Error(), "confirmation_required") {
+			if classifyHostError(err).retryable() {
 				if sErr := r.sleep(ctx, r.opts.PollInterval); sErr != nil {
 					return sErr
 				}

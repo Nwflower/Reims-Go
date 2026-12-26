@@ -7,6 +7,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/linux/driverutil"
 	"github.com/Nwflower/reims-go/internal/plugin"
 )
 
@@ -24,7 +25,7 @@ func (d *Driver) CreatePlan(_ context.Context, in driver.CreatePlanInput) (drive
 		return driver.CreatePlanSpec{}, fmt.Errorf("unsupported reims-vmm source mode %q (expected linux-direct or cloud-image)", in.SourceMode)
 	}
 
-	hostReady, reason := evaluateWHPXReadiness(in.Host, d.opts.Launcher != nil)
+	hostReady, reason := driverutil.WHPXReadiness(in.Host, d.opts.Launcher != nil)
 
 	distroSlug := strings.ToLower(strings.TrimSpace(in.Distro))
 	if distroSlug == "" {
@@ -49,7 +50,7 @@ func (d *Driver) CreatePlan(_ context.Context, in driver.CreatePlanInput) (drive
 	return driver.CreatePlanSpec{
 		SourceMode:           sourceMode,
 		SupportedSourceModes: []string{"linux-direct", "cloud-image"},
-		RecommendedName:      recommendUniqueName("linux-"+distroSlug, in.ExistingNames),
+		RecommendedName:      driverutil.UniqueName("linux-"+distroSlug, in.ExistingNames),
 		CPUs:                 cpus,
 		Memory:               formatMemory(memMiB),
 		DiskSize:             "32G",
@@ -68,25 +69,8 @@ func (d *Driver) CreatePlan(_ context.Context, in driver.CreatePlanInput) (drive
 	}, nil
 }
 
-func evaluateWHPXReadiness(rep host.Report, hasMockLauncher bool) (bool, string) {
-	switch rep.WHPX {
-	case host.WHPXReady:
-		return true, ""
-	case "":
-		if hasMockLauncher {
-			return true, ""
-		}
-		return false, "Windows Hypervisor Platform (WHPX) status is unavailable"
-	default:
-		return false, fmt.Sprintf("Windows Hypervisor Platform (WHPX) is not ready (state: %s)", rep.WHPX)
-	}
-}
-
 func (d *Driver) CreateSchema() *plugin.SettingsSchema {
-	minCPU := float64(minCPUs)
-	maxCPU := float64(maxCPUs)
-	minMem := float64(minMemoryMiB)
-	maxMem := float64(maxMemoryMiB)
+
 	minPort := 1.0
 	maxPort := 65535.0
 	return &plugin.SettingsSchema{
@@ -125,36 +109,9 @@ func (d *Driver) CreateSchema() *plugin.SettingsSchema {
 				Description: plugin.LocalizedText{ZhCN: "RAW 磁盘镜像路径（可选自动转换只读 QCOW2）", EnUS: "Path to RAW disk image (or read-only QCOW2 with local conversion)"},
 				Scope:       "vm",
 			},
-			"cpus": {
-				Type:    "integer",
-				Title:   plugin.LocalizedText{ZhCN: "处理器核心数", EnUS: "vCPUs"},
-				Default: defaultCPUs,
-				Minimum: &minCPU,
-				Maximum: &maxCPU,
-				Scope:   "vm",
-			},
-			"memory_mib": {
-				Type:    "integer",
-				Title:   plugin.LocalizedText{ZhCN: "内存 (MiB)", EnUS: "Memory (MiB)"},
-				Default: defaultMemoryMiB,
-				Minimum: &minMem,
-				Maximum: &maxMem,
-				Scope:   "vm",
-			},
-			"distro": {
-				Type:    "string",
-				Title:   plugin.LocalizedText{ZhCN: "发行版", EnUS: "Distribution"},
-				Default: "ubuntu",
-				Enum:    []string{"ubuntu", "debian", "alpine", "fedora", "custom"},
-				EnumLabels: []plugin.LocalizedText{
-					{ZhCN: "Ubuntu", EnUS: "Ubuntu"},
-					{ZhCN: "Debian", EnUS: "Debian"},
-					{ZhCN: "Alpine Linux", EnUS: "Alpine Linux"},
-					{ZhCN: "Fedora", EnUS: "Fedora"},
-					{ZhCN: "自定义 Linux", EnUS: "Custom Linux"},
-				},
-				Scope: "vm",
-			},
+			"cpus":       driverutil.CPUProperty(minCPUs, maxCPUs, defaultCPUs),
+			"memory_mib": driverutil.MemoryProperty(minMemoryMiB, maxMemoryMiB, defaultMemoryMiB),
+			"distro":     driverutil.DistroProperty("发行版", true),
 			"net_enabled": {
 				Type:    "boolean",
 				Title:   plugin.LocalizedText{ZhCN: "启用网络", EnUS: "Enable Network"},
@@ -189,10 +146,7 @@ func (d *Driver) CreateSchema() *plugin.SettingsSchema {
 }
 
 func (d *Driver) SettingsSchema() *plugin.SettingsSchema {
-	minCPU := float64(minCPUs)
-	maxCPU := float64(maxCPUs)
-	minMem := float64(minMemoryMiB)
-	maxMem := float64(maxMemoryMiB)
+
 	minPort := 1.0
 	maxPort := 65535.0
 	return &plugin.SettingsSchema{
@@ -200,22 +154,8 @@ func (d *Driver) SettingsSchema() *plugin.SettingsSchema {
 		Scope: "vm",
 		Order: []string{"cpus", "memory_mib", "cmdline", "net_enabled", "ssh_port", "ssh_user", "distro"},
 		Properties: map[string]plugin.SettingProperty{
-			"cpus": {
-				Type:    "integer",
-				Title:   plugin.LocalizedText{ZhCN: "处理器核心数", EnUS: "vCPUs"},
-				Minimum: &minCPU,
-				Maximum: &maxCPU,
-				Effect:  "next_start",
-				Scope:   "vm",
-			},
-			"memory_mib": {
-				Type:    "integer",
-				Title:   plugin.LocalizedText{ZhCN: "内存 (MiB)", EnUS: "Memory (MiB)"},
-				Minimum: &minMem,
-				Maximum: &maxMem,
-				Effect:  "next_start",
-				Scope:   "vm",
-			},
+			"cpus":       driverutil.CPUProperty(minCPUs, maxCPUs, 0),
+			"memory_mib": driverutil.MemoryProperty(minMemoryMiB, maxMemoryMiB, 0),
 			"cmdline": {
 				Type:   "string",
 				Title:  plugin.LocalizedText{ZhCN: "内核启动参数", EnUS: "Kernel Command Line"},

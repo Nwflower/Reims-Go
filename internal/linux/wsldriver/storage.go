@@ -2,20 +2,18 @@ package wsldriver
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/linux/driverutil"
 	"github.com/Nwflower/reims-go/pkg/atomicfile"
 )
 
@@ -36,11 +34,6 @@ func (m snapshotMeta) fileName() string {
 		return m.ArchiveFile
 	}
 	return m.VHDFile
-}
-
-func snapshotKey(name string) string {
-	sum := sha256.Sum256([]byte(name))
-	return hex.EncodeToString(sum[:8])
 }
 
 // ListSnapshots lists offline VHD restore points stored under <vmDir>/snapshots.
@@ -88,12 +81,7 @@ func (d *Driver) ListSnapshots(ctx context.Context, name string) ([]driver.DiskS
 			VMStateBytes: st.Size(),
 		})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].CreatedAt != out[j].CreatedAt {
-			return out[i].CreatedAt < out[j].CreatedAt
-		}
-		return out[i].Name < out[j].Name
-	})
+	driverutil.SortSnapshots(out)
 	return out, nil
 }
 
@@ -113,7 +101,7 @@ func (d *Driver) RunSnapshot(ctx context.Context, name, operation, snapName stri
 		exactName = strings.TrimSpace(name)
 	}
 	snapDir := filepath.Join(vmDir, snapshotsDirName)
-	key := snapshotKey(cleanSnap)
+	key := driverutil.SnapshotKey(cleanSnap)
 	archiveFile := key + ".tar"
 	archivePath := filepath.Join(snapDir, archiveFile)
 	metaPath := filepath.Join(snapDir, key+".json")
@@ -231,13 +219,6 @@ func (d *Driver) RunSnapshot(ctx context.Context, name, operation, snapName stri
 	default:
 		return fmt.Errorf("unknown snapshot operation %q", operation)
 	}
-}
-
-// CloneCoW exports a stopped managed WSL distribution to a temporary VHD and
-// imports it under cloneName inside <dataRoot>/vms/wsl/<cloneName>.
-func (d *Driver) CloneCoW(ctx context.Context, sourceName, cloneName string, stdout, stderr io.Writer) error {
-	_, err := d.CloneCoWWithInfo(ctx, sourceName, cloneName, stdout, stderr)
-	return err
 }
 
 // CloneCoWWithInfo clones a stopped managed WSL distribution and returns its VMInfo.

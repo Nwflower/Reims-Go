@@ -125,7 +125,7 @@ func TestFillAccountFormRejectsMissingInputBoxAndMissingMaskDots(t *testing.T) {
 
 	// 1. Uniform blank light-mode screen (no input box next to Password) must pause without calling TypeSecret.
 	mh1 := &mockHost{}
-	r1, err := New(mh1, &mockLocator{host: mh1}, eng, t.TempDir(), cfg, Options{DisableSleep: true})
+	r1, err := New(mh1, &mockLocator{host: mh1}, eng, t.TempDir(), cfg, Options{SleepFunc: noDelay})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func TestFillAccountFormRejectsMissingInputBoxAndMissingMaskDots(t *testing.T) {
 			},
 		}},
 	}
-	r2, err := New(mh2, &mockLocator{host: mh2}, eng, t.TempDir(), cfg, Options{DisableSleep: true})
+	r2, err := New(mh2, &mockLocator{host: mh2}, eng, t.TempDir(), cfg, Options{SleepFunc: noDelay})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestLoginUnlockRefusesClockHeaderOnlyAndMissingMaskDots(t *testing.T) {
 			},
 		}},
 	}
-	r, err := New(mh, &mockLocator{host: mh}, eng, t.TempDir(), cfg, Options{DisableSleep: true})
+	r, err := New(mh, &mockLocator{host: mh}, eng, t.TempDir(), cfg, Options{SleepFunc: noDelay})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +242,7 @@ func TestLoginUnlockRefusesClockHeaderOnlyAndMissingMaskDots(t *testing.T) {
 
 	// 2. Confident login screen whose password field shows NO mask dots after TypeSecret must pause without pressing Return.
 	mh2 := &mockHost{suppressMaskDots: true, screens: []mockScreen{{}}}
-	r2, err := New(mh2, &mockLocator{host: mh2}, eng, t.TempDir(), cfg, Options{DisableSleep: true})
+	r2, err := New(mh2, &mockLocator{host: mh2}, eng, t.TempDir(), cfg, Options{SleepFunc: noDelay})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +286,7 @@ func TestLoginUnlockPausesWhenAfterScreenshotFails(t *testing.T) {
 		screenshotErrAt: 2, // Call 1 = beforeImg (ok), Call 2 = afterImg (fails)
 		screenshotErr:   errors.New("transient capture timeout"),
 	}
-	r, err := New(mh, &mockLocator{host: mh}, eng, t.TempDir(), cfg, Options{DisableSleep: true})
+	r, err := New(mh, &mockLocator{host: mh}, eng, t.TempDir(), cfg, Options{SleepFunc: noDelay})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -338,12 +338,11 @@ func TestWaitAfterRuleActionHonorsWaitChangeMSAndStopsOnVisualDiff(t *testing.T)
 	r, err := New(mh, &mockLocator{host: mh}, eng, t.TempDir(), cfg, Options{
 		PostActionWait: 10 * time.Millisecond,
 		PollInterval:   10 * time.Millisecond,
-		DisableSleep:   false,
+		SleepFunc:      noDelay,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := time.Now()
 	rule := rules.Rule{
 		ID:     "setup.create_account",
 		Verify: rules.Verify{WaitChangeMS: 5000},
@@ -351,10 +350,7 @@ func TestWaitAfterRuleActionHonorsWaitChangeMSAndStopsOnVisualDiff(t *testing.T)
 	if err := r.waitAfterRuleAction(context.Background(), black, rule); err != nil {
 		t.Fatalf("waitAfterRuleAction: %v", err)
 	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Fatalf("waitAfterRuleAction did not exit early on visual change (elapsed=%v)", elapsed)
-	}
-	if mh.screenshotCalls < 2 {
+	if mh.screenshotCalls != 2 {
 		t.Fatalf("expected waitAfterRuleAction to poll until visual change, got %d captures", mh.screenshotCalls)
 	}
 }

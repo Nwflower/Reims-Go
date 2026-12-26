@@ -53,8 +53,8 @@ func TestMarketEntryRisks(t *testing.T) {
 	if !reflect.DeepEqual(got, []string{plugin.RiskUI}) {
 		t.Fatalf("locale entry risks = %v", got)
 	}
-	got = market.MarketEntryRisks(market.MarketEntry{Kind: "tool", Tier: plugin.TierL2, Permissions: []string{"net:x.example"}})
-	if !reflect.DeepEqual(got, []string{plugin.RiskBackground, plugin.RiskNetwork}) {
+	got = market.MarketEntryRisks(market.MarketEntry{Kind: "tool", Tier: plugin.TierL1, Permissions: []string{"net:x.example", "ui:script"}})
+	if !reflect.DeepEqual(got, []string{plugin.RiskBackground, plugin.RiskNetwork, plugin.RiskUI}) {
 		t.Fatalf("script entry risks = %v", got)
 	}
 }

@@ -8,11 +8,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/linux/driverutil"
 )
 
 // CreatePlan returns deterministic, read-only creation defaults for WSL,
@@ -65,7 +65,7 @@ func (d *Driver) CreatePlan(_ context.Context, in driver.CreatePlanInput) (drive
 	return driver.CreatePlanSpec{
 		SourceMode:           sourceMode,
 		SupportedSourceModes: []string{"wsl-rootfs"},
-		RecommendedName:      recommendUniqueName("wsl-"+distroSlug, in.ExistingNames),
+		RecommendedName:      driverutil.UniqueName("wsl-"+distroSlug, in.ExistingNames),
 		CPUs:                 cpus,
 		Memory:               fmt.Sprintf("%dG", memGB),
 		DiskSize:             "64G",
@@ -249,61 +249,30 @@ func (d *Driver) buildVMInfo(e DistroEntry, rec vmRecord, lx LxssEntry, hasLxss 
 }
 
 func (d *Driver) loadManagedRecords() map[string]vmRecord {
-	root := d.vmsRoot()
-	if root == "" {
-		return nil
-	}
-	entries, err := os.ReadDir(root)
+	dirs, err := driverutil.OwnedDirs(d.vmsRoot(), d.isOwnedDir)
 	if err != nil {
 		return nil
 	}
-	records := make(map[string]vmRecord)
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		vmDir := filepath.Join(root, entry.Name())
-		if !d.isOwnedDir(vmDir) {
-			continue
-		}
-		rec := d.readRecord(vmDir, entry.Name())
+	records := make(map[string]vmRecord, len(dirs))
+	for _, dir := range dirs {
+		rec := d.readRecord(dir, filepath.Base(dir))
 		records[strings.ToLower(rec.Name)] = rec
 	}
 	return records
 }
 
 func (d *Driver) findManagedRecord(name string) (vmRecord, string, bool) {
-	root := d.vmsRoot()
-	if root == "" {
-		return vmRecord{}, "", false
-	}
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		return vmRecord{}, "", false
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		vmDir := filepath.Join(root, entry.Name())
-		if !d.isOwnedDir(vmDir) {
-			continue
-		}
-		rec := d.readRecord(vmDir, entry.Name())
+	dirs, _ := driverutil.OwnedDirs(d.vmsRoot(), d.isOwnedDir)
+	for _, dir := range dirs {
+		rec := d.readRecord(dir, filepath.Base(dir))
 		if rec.Name != "" && strings.EqualFold(rec.Name, name) {
-			return rec, vmDir, true
+			return rec, dir, true
 		}
 	}
 	return vmRecord{}, "", false
 }
 
-func (d *Driver) isOwnedDir(vmDir string) bool {
-	markerPath := filepath.Join(vmDir, driver.OwnerMarkerFile)
-	if _, err := os.Stat(markerPath); err != nil {
-		return false
-	}
-	return driver.ReadOwnerDriver(vmDir) == d.ID()
-}
+func (d *Driver) isOwnedDir(vmDir string) bool { return driverutil.Owned(vmDir, d.ID) }
 
 func (d *Driver) readRecord(vmDir, fallbackName string) vmRecord {
 	rec := vmRecord{
@@ -333,16 +302,7 @@ func isHardDeniedDistroName(name string) bool {
 }
 
 func isPathWithinRoot(path, root string) bool {
-	absRoot, err1 := filepath.Abs(normalizeLxssPath(root))
-	absPath, err2 := filepath.Abs(normalizeLxssPath(path))
-	if err1 != nil || err2 != nil {
-		return false
-	}
-	rel, err := filepath.Rel(strings.ToLower(absRoot), strings.ToLower(absPath))
-	if err != nil {
-		return false
-	}
-	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+	return driverutil.WithinRoot(normalizeLxssPath(path), normalizeLxssPath(root))
 }
 
 func sameCleanPath(a, b string) bool {
@@ -364,24 +324,6 @@ func inferDistroFromName(name string) string {
 	return "linux"
 }
 
-func recommendUniqueName(base string, existing []string) string {
-	taken := make(map[string]bool, len(existing))
-	for _, n := range existing {
-		if t := strings.TrimSpace(n); t != "" {
-			taken[strings.ToLower(t)] = true
-		}
-	}
-	if !taken[strings.ToLower(base)] {
-		return base
-	}
-	for i := 2; ; i++ {
-		cand := fmt.Sprintf("%s-%d", base, i)
-		if !taken[strings.ToLower(cand)] {
-			return cand
-		}
-	}
-}
-
 func firstNonEmpty(values ...string) string {
 	for _, v := range values {
 		if trimmed := strings.TrimSpace(v); trimmed != "" {
@@ -389,50 +331,6 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
-}
-
-func stringOpt(m map[string]any, key string) string {
-	if m == nil {
-		return ""
-	}
-	v, ok := m[key]
-	if !ok || v == nil {
-		return ""
-	}
-	s, ok := v.(string)
-	if !ok {
-		return ""
-	}
-	return strings.TrimSpace(s)
-}
-
-func intOpt(m map[string]any, key string) (int, bool, error) {
-	if m == nil {
-		return 0, false, nil
-	}
-	raw, ok := m[key]
-	if !ok || raw == nil {
-		return 0, false, nil
-	}
-	switch v := raw.(type) {
-	case int:
-		return v, true, nil
-	case int64:
-		return int(v), true, nil
-	case float64:
-		if float64(int(v)) != v {
-			return 0, true, errors.New("not an integer")
-		}
-		return int(v), true, nil
-	case string:
-		n, err := strconv.Atoi(strings.TrimSpace(v))
-		if err != nil {
-			return 0, true, err
-		}
-		return n, true, nil
-	default:
-		return 0, true, errors.New("not an integer")
-	}
 }
 
 func writeDecoded(w io.Writer, raw []byte) {

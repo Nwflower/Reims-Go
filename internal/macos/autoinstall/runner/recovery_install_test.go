@@ -127,7 +127,7 @@ func TestDualSignalProvisionReadyAndLoginUnlockFlow(t *testing.T) {
 		PollInterval:   time.Millisecond,
 		Stage3Interval: time.Millisecond,
 		PostActionWait: time.Millisecond,
-		DisableSleep:   true,
+		SleepFunc:      noDelay,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -218,7 +218,7 @@ func TestInstallPkgUnsupportedFallbackFlow(t *testing.T) {
 		PollInterval:   time.Millisecond,
 		Stage3Interval: time.Millisecond,
 		PostActionWait: time.Millisecond,
-		DisableSleep:   true,
+		SleepFunc:      noDelay,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -276,7 +276,7 @@ func TestRecoveryOnlyHotkeyAndLockPolicyFlow(t *testing.T) {
 		Mode:        ModeRecoveryOnly,
 		GuestLang:   "zh-Hans:0",
 		SLAAccepted: true,
-	}, Options{DisableSleep: true})
+	}, Options{SleepFunc: noDelay})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +359,7 @@ func TestRecoveryHotkeyFallsBackToUtilitiesMenu(t *testing.T) {
 		Mode:        ModeRecoveryOnly,
 		GuestLang:   "zh-Hans:0",
 		SLAAccepted: true,
-	}, Options{DisableSleep: true})
+	}, Options{SleepFunc: noDelay})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -427,7 +427,7 @@ func TestRecoveryOnlyExitsAtCountryRegionWithNoisyTitleBandAndFallback(t *testin
 		},
 	}
 
-	r, err := New(mh, &mockLocator{host: mh}, eng, dataDir, cfg, Options{DisableSleep: true})
+	r, err := New(mh, &mockLocator{host: mh}, eng, dataDir, cfg, Options{SleepFunc: noDelay})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -442,6 +442,9 @@ func TestRecoveryOnlyExitsAtCountryRegionWithNoisyTitleBandAndFallback(t *testin
 	}
 	if mh.finishInstall != 1 || mh.restarts != 1 {
 		t.Fatalf("expected finishInstall=1 restarts=1, got %d / %d", mh.finishInstall, mh.restarts)
+	}
+	if mh.screenshotCalls != 3 {
+		t.Fatalf("got %d captures, want two confirmations before restart and one after", mh.screenshotCalls)
 	}
 	if len(mh.clicks) != 0 || len(mh.keys) != 0 || len(mh.typedTexts) != 0 || len(mh.typedSecrets) != 0 {
 		t.Fatalf("recovery_only must not interact with Setup Assistant: clicks=%v keys=%v texts=%v secrets=%v",
@@ -511,7 +514,7 @@ func TestRecoveryOnlySkipsRedundantRestartWhenAlreadyInNormalPhase(t *testing.T)
 		},
 	}
 
-	r, err := New(mh, &mockLocator{host: mh}, eng, dataDir, cfg, Options{DisableSleep: true})
+	r, err := New(mh, &mockLocator{host: mh}, eng, dataDir, cfg, Options{SleepFunc: noDelay})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -551,7 +554,7 @@ func TestOfflineTerminalRequiresShellPromptBeforeTyping(t *testing.T) {
 		VM: "builtin.driver.reims-macos:term-guard", Mode: ModeRecoveryOnly,
 		GuestLang: "zh-Hans:0", SLAAccepted: true,
 	}
-	r, err := New(mh, &mockLocator{host: mh}, eng, t.TempDir(), cfg, Options{DisableSleep: true})
+	r, err := New(mh, &mockLocator{host: mh}, eng, t.TempDir(), cfg, Options{SleepFunc: noDelay})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -567,6 +570,9 @@ func TestOfflineTerminalRequiresShellPromptBeforeTyping(t *testing.T) {
 		cancel()
 	}()
 	_ = r.stepOfflineTerminal(ctx, NewWatchdog(WatchdogConfig{}, time.Now()))
+	if mh.screenshotCalls != 7 {
+		t.Fatalf("got %d captures, want Recovery plus two rounds of three prompt checks", mh.screenshotCalls)
+	}
 	if len(mh.typedTexts) != 0 {
 		t.Fatalf("must NOT inject install.sh before shell prompt is confirmed, got typedTexts=%v", mh.typedTexts)
 	}
@@ -597,7 +603,7 @@ func TestTerminalPromptRecognizesSh32AndBoundsUnreadyForegroundLoop(t *testing.T
 		VM: "builtin.driver.reims-macos:term-fg-bound", Mode: ModeRecoveryOnly,
 		GuestLang: "zh-Hans:0", SLAAccepted: true,
 	}
-	r, err := New(mh, &mockLocator{host: mh}, eng, t.TempDir(), cfg, Options{DisableSleep: true})
+	r, err := New(mh, &mockLocator{host: mh}, eng, t.TempDir(), cfg, Options{SleepFunc: noDelay})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -612,7 +618,13 @@ func TestTerminalPromptRecognizesSh32AndBoundsUnreadyForegroundLoop(t *testing.T
 		}
 		cancel()
 	}()
-	_ = r.stepOfflineTerminal(ctx, NewWatchdog(WatchdogConfig{}, time.Now()))
+	wd := NewWatchdog(WatchdogConfig{}, time.Now())
+	for i := 1; i <= 3; i++ {
+		if err := r.stepOfflineTerminal(ctx, wd); err != nil || r.Status().Status != StatusRunning {
+			t.Fatalf("poll %d: status=%+v err=%v", i, r.Status(), err)
+		}
+	}
+	_ = r.stepOfflineTerminal(ctx, wd)
 	if st := r.Status(); st.Status != StatusPausedForUser || st.PauseReason != "terminal_not_ready" {
 		t.Fatalf("expected foreground Terminal without prompt to pause with terminal_not_ready, got %+v", st)
 	}
@@ -635,7 +647,7 @@ func TestStepOfflineTerminalMissingREIMSHELPPausesWithClearReason(t *testing.T) 
 		VM: "builtin.driver.reims-macos:missing-reimshelp", Mode: ModeRecoveryOnly,
 		GuestLang: "zh-Hans:0", SLAAccepted: true,
 	}
-	r, err := New(mh, &mockLocator{host: mh}, eng, t.TempDir(), cfg, Options{DisableSleep: true})
+	r, err := New(mh, &mockLocator{host: mh}, eng, t.TempDir(), cfg, Options{SleepFunc: noDelay})
 	if err != nil {
 		t.Fatal(err)
 	}

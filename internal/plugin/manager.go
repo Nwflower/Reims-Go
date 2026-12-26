@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/Nwflower/reims-go/internal/i18n"
@@ -139,119 +141,127 @@ func (m *Manager) Layout() PluginsLayout { return m.layout }
 func (m *Manager) SafeMode() bool        { return m.safeMode }
 func (m *Manager) CrashDetected() bool   { return m.crashDetected }
 
-// DesiredFor returns whether pluginID should be enabled according to state.json,
-// falling back to defaultEnabled if no saved record exists.
+func (m *Manager) recordLocked(id string) *PluginRecord {
+	if m.state == nil {
+		return nil
+	}
+	return m.state.Plugins[id]
+}
+
+// DesiredFor falls back to defaultEnabled only for a missing record.
 func (m *Manager) DesiredFor(id string, defaultEnabled bool) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if m.state != nil {
-		if rec, ok := m.state.Plugins[id]; ok {
-			return rec.Enabled
-		}
+	if rec := m.recordLocked(id); rec != nil {
+		return rec.Enabled
 	}
 	return defaultEnabled
 }
 
-// LoadExternal loads all installed packages and dev links from state.json.
-// In SafeMode, external plugins are registered as disabled (off) so the user
-// can inspect and remove/disable faulty plugins safely (§9).
+// externalDir is shared by startup and read-only contribution discovery.
+func (l PluginsLayout) externalDir(id string, rec *PluginRecord, developerMode bool) string {
+	if rec == nil || rec.Source == SourceBuiltin || rec.Source == SourceBundled {
+		return ""
+	}
+	if rec.Source == SourceDevLink {
+		if developerMode && strings.TrimSpace(rec.DevPath) != "" {
+			return rec.DevPath
+		}
+		return ""
+	}
+	if _, err := ParseSemVer(rec.Version); err != nil || !reReverseDomainID.MatchString(id) {
+		return ""
+	}
+	dir, err := safeJoin(l.PkgsDir(), id+"/"+rec.Version)
+	if err != nil {
+		return ""
+	}
+	return dir
+}
+
+func (rec *PluginRecord) effectiveTrust() TrustLevel {
+	if rec.Source == SourceDevLink {
+		return TrustDev
+	}
+	if rec.Trust == "" {
+		return TrustCommunity
+	}
+	return rec.Trust
+}
+
+// LoadExternal registers packages and dev links, disabled in safe mode.
 func (m *Manager) LoadExternal() error {
 	m.mu.RLock()
-	st := m.state
-	safe := m.safeMode
-	var devMode bool
-	type extEntry struct {
-		id  string
-		rec PluginRecord
-	}
-	var entries []extEntry
-	if st != nil {
-		devMode = st.DeveloperMode
-		for id, rec := range st.Plugins {
-			if rec == nil || rec.Source == SourceBuiltin || rec.Source == SourceBundled {
-				continue
-			}
-			cp := *rec
-			cp.ApprovedPermissions = append([]string(nil), rec.ApprovedPermissions...)
-			entries = append(entries, extEntry{id: id, rec: cp})
-		}
-	}
-	m.mu.RUnlock()
-	if st == nil {
+	if m.state == nil {
+		m.mu.RUnlock()
 		return m.stateLoadErr
 	}
-
-	if !safe {
+	developerMode := m.state.DeveloperMode
+	entries := make(map[string]PluginRecord)
+	for id, rec := range m.state.Plugins {
+		if rec == nil {
+			continue
+		}
+		cp := *rec
+		cp.ApprovedPermissions = slices.Clone(rec.ApprovedPermissions)
+		entries[id] = cp
+	}
+	m.mu.RUnlock()
+	if !m.safeMode {
 		_ = BeginStartupInit(m.layout.Root)
 	}
-
-	for _, item := range entries {
-		id := item.id
-		rec := item.rec
-		var dir string
-		switch rec.Source {
-		case SourceDevLink:
-			if !devMode {
-				continue
-			}
-			dir = rec.DevPath
-		default:
-			if rec.Version == "" || !reReverseDomainID.MatchString(id) {
-				continue
-			}
-			if _, err := ParseSemVer(rec.Version); err != nil {
-				continue
-			}
-			safeDir, err := safeJoin(m.layout.PkgsDir(), id+"/"+rec.Version)
-			if err != nil {
-				continue
-			}
-			dir = safeDir
-		}
+	for id, rec := range entries {
+		dir := m.layout.externalDir(id, &rec, developerMode)
 		if dir == "" {
 			continue
 		}
-		if err := m.registerExternalDir(dir, &rec, safe); err != nil && m.opts.Logger != nil {
+		if err := m.registerExternalDir(dir, &rec, m.safeMode); err != nil && m.opts.Logger != nil {
 			m.opts.Logger("plugin", fmt.Sprintf("skipped external plugin %s: %v", id, err))
 		}
 	}
-	// Restore built-in active themes immediately; external themes are restored
-	// by SyncActiveTheme once Registry.Reconcile activates their plugins.
 	m.SyncActiveTheme()
 	return nil
 }
 
 func (m *Manager) registerExternalDir(dir string, rec *PluginRecord, safeMode bool) error {
-	raw, err := os.ReadFile(filepath.Join(dir, "plugin.json"))
+	pkg, err := m.readExternalPackage(dir)
 	if err != nil {
 		return err
+	}
+	return m.registerExternalPackage(pkg, rec, safeMode)
+}
+
+// Re-read mutable dev links and persisted installations on load and enable.
+// Only fresh archive installs can reuse the staging scan's signature trust.
+func (m *Manager) readExternalPackage(dir string) (*VerifiedPackage, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, "plugin.json"))
+	if err != nil {
+		return nil, fmt.Errorf("read plugin.json: %w", err)
 	}
 	var man Manifest
 	if err := json.Unmarshal(raw, &man); err != nil {
-		return err
+		return nil, fmt.Errorf("parse plugin.json: %w", err)
 	}
 	if err := ValidateManifest(man, m.opts.HostVersion, false); err != nil {
-		return err
+		return nil, err
 	}
 	if err := validateDiskContributions(man, dir); err != nil {
-		return err
+		return nil, err
 	}
+	_, entry, hash, err := resolveManifestEntry(man, dir, false, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &VerifiedPackage{Manifest: man, InstallDir: dir, EntryPath: entry, EntryHash: hash}, nil
+}
+
+func (m *Manager) registerExternalPackage(pkg *VerifiedPackage, rec *PluginRecord, safeMode bool) error {
+	man, dir := pkg.Manifest, pkg.InstallDir
+	entryAbs, entryHash := pkg.EntryPath, pkg.EntryHash
 	if rec.ID != "" && man.ID != rec.ID {
 		return fmt.Errorf("manifest plugin id %q does not match state record %q", man.ID, rec.ID)
 	}
-	trust := rec.Trust
-	if trust == "" {
-		trust = TrustCommunity
-	}
-	if rec.Source == SourceDevLink {
-		trust = TrustDev
-	}
-
-	_, entryAbs, entryHash, err := resolveManifestEntry(man, dir, false)
-	if err != nil {
-		return err
-	}
-
+	trust := rec.effectiveTrust()
 	needsApproval := computeNeedsApproval(man, trust, rec.ApprovedPermissions, rec.ApprovedEntryHash, entryHash)
 	// A pre-upgrade install may never have been enabled. Offer one-click
 	// enable only if its original official signature can still be verified.
@@ -274,7 +284,7 @@ func (m *Manager) registerExternalDir(dir string, rec *PluginRecord, safeMode bo
 	tier := man.InferTier(false)
 	var activate Activator
 	if tier == TierL3 && entryAbs != "" {
-		activate = m.buildSidecarActivator(man, entryAbs, rec.BlockingGuardOK)
+		activate = m.buildSidecarActivator(man, entryAbs)
 	}
 
 	return m.registry.Register(PluginDef{
@@ -293,17 +303,11 @@ func (m *Manager) registerExternalDir(dir string, rec *PluginRecord, safeMode bo
 	})
 }
 
-// computeNeedsApproval checks recorded approvals, including those established
-// at official market install. A trust label alone never overrides a changed pin.
-// Only dev links skip entry hash pinning, since their code changes on every build.
+// A trust label alone never overrides a changed pin. Only dev links skip pinning.
 func computeNeedsApproval(m Manifest, trust TrustLevel, approvedPerms []string, approvedHash, currentHash string) bool {
-	approvedSet := make(map[string]bool, len(approvedPerms))
-	for _, p := range approvedPerms {
-		approvedSet[p] = true
-	}
 	// Any unapproved high-risk permission requires explicit confirmation (§7.1).
 	for _, hp := range HighRiskPermissions(m.Permissions) {
-		if !approvedSet[hp] {
+		if !slices.Contains(approvedPerms, hp) {
 			return true
 		}
 	}

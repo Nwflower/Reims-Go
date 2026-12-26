@@ -12,38 +12,25 @@ interface OCRRowProps {
   locale: Locale
   provider?: AutoInstallerProviderView
   guestLang: string
-  onError?: (title: string, err: unknown) => void
 }
 
 export const AutoInstallOCRStatusRow: React.FC<OCRRowProps> = ({
-  locale, provider, guestLang, onError,
+  locale, provider, guestLang,
 }) => {
   const tr = (k: I18nKey, vars?: Record<string, string | number>) => t(locale, k, vars)
-  const [ocrStatus, setOcrStatus] = useState<{ ready: boolean; backend: string; canDownload: boolean } | null>(null)
-  const [downloadingOCR, setDownloadingOCR] = useState(false)
-
-  const parseOCRStatus = (res: Awaited<ReturnType<typeof api.PreflightAutoInstall>> | undefined, fallbackBackend: string) => {
-    const ocr = (res?.ocr ?? {}) as { active_backend?: string; needs_rapidocr_download?: boolean; needs_rapidocr_import?: boolean }
-    const ready = typeof res?.ready === 'boolean'
-      ? res.ready
-      : (ocr.active_backend !== 'missing' && !ocr.needs_rapidocr_download && !ocr.needs_rapidocr_import)
-    return {
-      ready,
-      backend: ocr.active_backend || fallbackBackend,
-      canDownload: res?.can_download_ocr === true,
-    }
-  }
+  const [ocrStatus, setOcrStatus] = useState<{ ready: boolean; backend: string } | null>(null)
 
   useEffect(() => {
-    if (!provider) {
-      setOcrStatus(null)
-      return
-    }
+    setOcrStatus(null)
+    if (!provider) return
     let alive = true
     api.PreflightAutoInstall(provider.plugin_id, '', '', guestLang || 'zh-Hans:0')
       .then((res) => {
         if (!alive) return
-        setOcrStatus(parseOCRStatus(res, 'winocr'))
+        const ocr = res?.ocr as { active_backend?: string } | undefined
+        const backend = ocr?.active_backend || 'winocr'
+        const ready = typeof res?.ready === 'boolean' ? res.ready : backend !== 'missing'
+        setOcrStatus({ ready, backend })
       })
       .catch((err) => {
         if (alive) console.warn('[autoinstall] preflight probe failed:', err)
@@ -51,34 +38,14 @@ export const AutoInstallOCRStatusRow: React.FC<OCRRowProps> = ({
     return () => { alive = false }
   }, [provider?.plugin_id, guestLang])
 
-  const downloadOCR = async () => {
-    if (!provider) return
-    setDownloadingOCR(true)
-    try {
-      await api.DownloadAutoInstallOCR(provider.plugin_id, '')
-      const res = await api.PreflightAutoInstall(provider.plugin_id, '', '', guestLang || 'zh-Hans:0')
-      setOcrStatus(parseOCRStatus(res, 'rapidocr'))
-    } catch (err) {
-      if (onError) onError(tr('autoInstallDownloadOCR'), err)
-      else console.warn('[autoinstall] download OCR failed:', err)
-    } finally {
-      setDownloadingOCR(false)
-    }
-  }
-
   if (!provider || !ocrStatus) return null
   return (
     <SetRow
       title={
         ocrStatus.ready
           ? tr('autoInstallOCRReady', { backend: ocrStatus.backend })
-          : tr(ocrStatus.canDownload ? 'autoInstallOCRMissing' : 'autoInstallOCRMissingInstallPack')
+          : tr('autoInstallOCRMissingInstallPack')
       }
-      control={!ocrStatus.ready && ocrStatus.canDownload ? (
-        <Button disabled={downloadingOCR} onClick={() => void downloadOCR()}>
-          {tr('autoInstallDownloadOCR')}
-        </Button>
-      ) : undefined}
     />
   )
 }
@@ -92,11 +59,10 @@ interface FieldsProps {
   guestLang: string
   draft: AutoInstallDraftFields
   onChange: (next: AutoInstallDraftFields) => void
-  onError?: (title: string, err: unknown) => void
 }
 
 export const AutoInstallPreflightFields: React.FC<FieldsProps> = ({
-  locale, provider, showPluginFields = true, showOCRRow = true, showGuestToolsOption = false, guestLang, draft, onChange, onError,
+  locale, provider, showPluginFields = true, showOCRRow = true, showGuestToolsOption = false, guestLang, draft, onChange,
 }) => {
   const tr = (k: I18nKey, vars?: Record<string, string | number>) => t(locale, k, vars)
   const pluginActive = !!provider && showPluginFields
@@ -106,7 +72,7 @@ export const AutoInstallPreflightFields: React.FC<FieldsProps> = ({
   return (
     <>
       {pluginActive && showOCRRow && (
-        <AutoInstallOCRStatusRow locale={locale} provider={provider} guestLang={guestLang} onError={onError} />
+        <AutoInstallOCRStatusRow locale={locale} provider={provider} guestLang={guestLang} />
       )}
       <SetRow
         title={tr('autoInstallFullName')}
@@ -391,7 +357,7 @@ export const VMAutoInstallPanel: React.FC<VMCardProps> = ({
       />
       {!active && expanded && (
         <>
-          <AutoInstallOCRStatusRow locale={locale} provider={provider} guestLang={guestLang} onError={onError} />
+          <AutoInstallOCRStatusRow locale={locale} provider={provider} guestLang={guestLang} />
           <SetRow
             title={tr('autoInstallIncludeAccountToggle')}
             desc={tr('autoInstallRecoveryOnlyHint')}
@@ -411,7 +377,6 @@ export const VMAutoInstallPanel: React.FC<VMCardProps> = ({
               guestLang={guestLang}
               draft={draft}
               onChange={setDraft}
-              onError={onError}
             />
           )}
           <SetRow

@@ -420,6 +420,40 @@ expect_call() {
     cat calls >&2
     exit 1
 }
+sync_expect_methods() { sync_clipboard; expect "$(methods)" "$1"; }
+sync_expect_work() { sync_clipboard; expect "$(paste -sd ',' clip_work)" "$1"; }
+sync_expect_hashes() { sync_clipboard; expect "$last_local_hash/$last_server_hash/$last_server_seq" "$1"; }
+
+prepare_host_file() {
+    flags=typed_files get_kind=files
+    get_hash=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+    get_receipt=ABCDEFGHIJKLMNOPQRSTUVWXYZ
+    get_value='{"drop_id":"clip-0123456789abcdef","items":["fallback.txt"]}'
+    mkdir -p "$DROP_MOUNT/clip-0123456789abcdef"
+    printf mounted > "$DROP_MOUNT/clip-0123456789abcdef/fallback.txt"
+    printf '%s\n' '{"changeCount":1,"items":[{"public.utf8-plain-text":"A"}]}' > test-pasteboard.json
+}
+
+prepare_fallback_tar() {
+    printf '0 1048576\n' > clip_file_config
+    printf downloaded > fallback.txt
+    tar -cf guest-fallback.tar fallback.txt
+}
+
+expect_downloaded_file() {
+    expect "$(cat "$CLIP_CACHE/clip-0123456789abcdef/fallback.txt")" downloaded
+    expect "$(read_local_clipboard readback)" files
+    grep -q '/clip_cache/clip-0123456789abcdef/fallback.txt$' readback
+}
+
+wait_for_file() {
+    waits=0
+    while [ ! -f "$1" ] && [ "$waits" -lt 250 ]; do
+        sleep 0.02
+        waits=$((waits + 1))
+    done
+}
+
 methods() {
     separator=
     while read -r method rest; do

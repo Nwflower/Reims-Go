@@ -10,7 +10,6 @@ import (
 	"math"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -158,16 +157,16 @@ func (s *Server) HasDropEventListener(vmKey string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	cur := s.vms[normalizeVMRegistryKey(vmKey)]
-	return cur != nil && (cur.dropWaiters > 0 || (!cur.lastDropPoll.IsZero() && time.Since(cur.lastDropPoll) <= 35*time.Second))
+	return cur != nil && cur.drops.ready()
 }
 
 func (vm *registeredVM) pruneDropEvents(now time.Time) {
-	vm.dropQueue = slices.DeleteFunc(vm.dropQueue, func(ev *DropEvent) bool {
+	vm.drops.pending = slices.DeleteFunc(vm.drops.pending, func(ev *DropEvent) bool {
 		return now.Sub(ev.CreatedAt) > DropEventTTL
 	})
-	for id, ev := range vm.dropActive {
+	for id, ev := range vm.drops.active {
 		if now.Sub(ev.CreatedAt) > DropEventTTL {
-			delete(vm.dropActive, id)
+			delete(vm.drops.active, id)
 		}
 	}
 }
@@ -202,102 +201,21 @@ func (s *Server) EnqueueDropEvent(vmKey string, ev DropEvent) bool {
 		ev.TargetPaths = slices.Clone(ev.TargetPaths)
 	}
 	vm.pruneDropEvents(now)
-	if len(vm.dropQueue) >= MaxPendingDropEvents {
-		evicted, evictedName = vm.dropQueue[0], vm.name
-		vm.dropQueue = slices.Delete(vm.dropQueue, 0, 1)
+	if len(vm.drops.pending) >= MaxPendingDropEvents {
+		evicted, evictedName = vm.drops.pending[0], vm.name
+		vm.drops.pending = slices.Delete(vm.drops.pending, 0, 1)
 	}
-	vm.dropQueue = append(vm.dropQueue, &ev)
-	close(vm.dropNotify)
-	vm.dropNotify = make(chan struct{})
+	vm.drops.enqueue(&ev)
 	return true
 }
 
 func (s *Server) handleDropEvents(w http.ResponseWriter, r *http.Request) {
-	vmSnap := s.authenticate(r)
-	if vmSnap == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	waitSec := MaxLongPollSec
-	if rawWait := r.URL.Query().Get("wait"); rawWait != "" {
-		if n, err := strconv.Atoi(rawWait); err == nil && n >= 0 {
-			if n > MaxLongPollSec {
-				n = MaxLongPollSec
-			}
-			waitSec = n
-		}
-	}
-
-	s.mu.Lock()
-	vm := s.vms[vmSnap.key]
-	if vm == nil || vm.token != vmSnap.token {
-		s.mu.Unlock()
-		http.Error(w, "vm not found", http.StatusNotFound)
-		return
-	}
-	vm.dropWaiters++
-	vm.lastDropPoll = time.Now()
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		if cur := s.vms[vmSnap.key]; cur == vm && cur.token == vmSnap.token {
-			if cur.dropWaiters > 0 {
-				cur.dropWaiters--
-			}
-			cur.lastDropPoll = time.Now()
-		}
-		s.mu.Unlock()
-	}()
-
-	deadline := time.Now().Add(time.Duration(waitSec) * time.Second)
-	for {
-		s.mu.Lock()
-		cur := s.vms[vmSnap.key]
-		if cur != vm || cur.token != vmSnap.token {
-			s.mu.Unlock()
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		cur.pruneDropEvents(time.Now())
-		if len(cur.dropQueue) > 0 {
-			item := cur.dropQueue[0]
-			cur.dropQueue[0] = nil
-			cur.dropQueue = cur.dropQueue[1:]
-			cur.dropActive[item.DropID] = item
-			now := time.Now()
-			cur.lastSeen = now
-			cur.lastDropPoll = now
-			s.mu.Unlock()
-
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(item)
-			return
-		}
-		ch := cur.dropNotify
-		s.mu.Unlock()
-
-		rem := time.Until(deadline)
-		if waitSec <= 0 || rem <= 0 {
-			s.touchLastSeen(vmSnap.key)
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		timer := time.NewTimer(rem)
-		select {
-		case <-ch:
-			timer.Stop()
-		case <-timer.C:
-			s.touchLastSeen(vmSnap.key)
-			w.WriteHeader(http.StatusNoContent)
-			return
-		case <-r.Context().Done():
-			timer.Stop()
-			return
-		}
+	item := pollGuestInput(s, w, r,
+		func(vm *registeredVM) *inputQueue[DropEvent] { return &vm.drops },
+		func(item *DropEvent) string { return item.DropID }, func(vm *registeredVM) { vm.pruneDropEvents(time.Now()) })
+	if item != nil {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(item)
 	}
 }
 
@@ -334,8 +252,8 @@ func (s *Server) handleDropEventsAck(w http.ResponseWriter, r *http.Request) {
 	active := false
 	if cur := s.vms[vmSnap.key]; cur != nil && cur.token == vmSnap.token {
 		cur.pruneDropEvents(time.Now())
-		_, active = cur.dropActive[ack.DropID]
-		delete(cur.dropActive, ack.DropID)
+		_, active = cur.drops.active[ack.DropID]
+		delete(cur.drops.active, ack.DropID)
 	}
 	fn := s.onDropAck
 	s.mu.Unlock()
@@ -463,7 +381,7 @@ func (s *Server) handleDropEventsPaste(w http.ResponseWriter, r *http.Request) {
 	var ev *DropEvent
 	if s.vms[snap.key] == vm && vm.token == snap.token {
 		vm.pruneDropEvents(time.Now())
-		ev = vm.dropActive[req.DropID]
+		ev = vm.drops.active[req.DropID]
 	}
 	fn, settle := s.onDropPaste, s.dropPasteSettle
 	s.mu.Unlock()

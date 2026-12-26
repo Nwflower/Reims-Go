@@ -13,6 +13,49 @@ import (
 	"github.com/Nwflower/reims-go/internal/plugin"
 )
 
+func TestRetiredManifestFieldsAreIgnored(t *testing.T) {
+	manifest := `{
+		"id":"test.legacy", "version":"1.0.0", "name":{"en-US":"Legacy"},
+		"entry":{"script":"unused.js"},
+		"contributes":{
+			"vmTemplates":[{}],"runtimeSources":[{}],"runtimes":[{"dir":"bin"}],
+			"vmCards":[{}],"settingsPages":[{}],"statusItems":[{}],"uiScripts":[{"script":"unused.js"}],
+			"commands":[{"id":"test.run"}]
+		}
+	}`
+	files := map[string][]byte{"plugin.json": []byte(manifest)}
+	layout := plugin.NewPluginsLayout(t.TempDir())
+	pkg, err := plugin.InstallArchive(layout, makePluginZip(t, files, nil, false), plugin.PackageInstallOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pkg.Manifest.InferTier(false) != plugin.TierL1 || pkg.EntryHash != "" || len(pkg.Manifest.Contributes.Commands) != 1 {
+		t.Fatalf("unexpected legacy package: %+v", pkg)
+	}
+	files["bin/extra.exe"] = []byte("undeclared")
+	if _, err := plugin.InstallArchive(layout, makePluginZip(t, files, nil, false), plugin.PackageInstallOptions{}); err == nil || !strings.Contains(err.Error(), "forbidden-binary") {
+		t.Fatalf("retired runtime declaration must not authorize binaries: %v", err)
+	}
+}
+
+func TestManagerChecksHostBeforePackageSwap(t *testing.T) {
+	mgr, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: t.TempDir(), HostVersion: "1.0.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	archive := makePluginZip(t, map[string][]byte{
+		"plugin.json": []byte(`{"id":"test.version","version":"1.0.0","name":{"en-US":"Test"},"engines":{"reims-go":"^2.0.0"}}`),
+	}, nil, false)
+	_, err = mgr.InstallLocalArchive(t.Context(), archive, plugin.PackageInstallOptions{HostVersion: "2.0.0"})
+	if err == nil || !strings.Contains(err.Error(), "incompatible reims-go") {
+		t.Fatalf("expected host version check, got %v", err)
+	}
+	if _, err := os.Stat(mgr.Layout().PkgDir("test.version", "1.0.0")); !os.IsNotExist(err) {
+		t.Fatalf("incompatible package reached install directory: %v", err)
+	}
+}
+
 func TestL4ArchiveServesScannedEntries(t *testing.T) {
 	mgr, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: t.TempDir()})
 	if err != nil {

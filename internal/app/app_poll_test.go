@@ -10,6 +10,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
+	"github.com/Nwflower/reims-go/internal/macos/startprep"
 )
 
 func TestPolledVMsReusesFreshPoll(t *testing.T) {
@@ -87,12 +88,20 @@ func TestWakePollMarksStaleAndWakesOnce(t *testing.T) {
 }
 
 func TestCachedVMPID(t *testing.T) {
-	runningPID, stoppedPID := 4784, 9244
+	runningPID, stoppedPID, armPID := 4784, 9244, 9876
 	a := &App{
 		vm: vmInventoryController{lastVMs: []reims.VMListItem{
-			{Name: "running-vm", State: "running", PID: &runningPID},
-			{Name: "stopped-vm", State: "stopped", PID: &stoppedPID},
+			{DriverID: driver.BuiltinStambhaDriverID, Name: "running-vm", State: "running", PID: &armPID},
+			{DriverID: driver.BuiltinReimsMacOSDriverID, Name: "running-vm", State: "running", PID: &runningPID},
+			{DriverID: driver.BuiltinStambhaDriverID, Name: "stopped-vm", State: "running", PID: &armPID},
+			{DriverID: driver.BuiltinReimsMacOSDriverID, Name: "stopped-vm", State: "stopped", PID: &stoppedPID},
 		}},
+	}
+	if got := a.cachedRunningVMPID(driver.BuiltinStambhaDriverID, "running-vm"); got != armPID {
+		t.Fatalf("ARM PID = %d, want %d", got, armPID)
+	}
+	if got := runningPIDByName(a.vm.lastVMs, "running-vm"); got != runningPID {
+		t.Fatalf("native window PID = %d, want %d", got, runningPID)
 	}
 	if got := a.cachedVMPID("running-vm"); got != runningPID {
 		t.Fatalf("cachedVMPID(running-vm) = %d, want %d", got, runningPID)
@@ -102,6 +111,31 @@ func TestCachedVMPID(t *testing.T) {
 	}
 	if got := a.cachedVMPID("missing-vm"); got != 0 {
 		t.Fatalf("cachedVMPID(missing-vm) = %d, want 0", got)
+	}
+}
+
+func TestNativeListRevokesGrantAfterRecovery(t *testing.T) {
+	a, fixture := newDisplayCtlApp(t, displayCtlFixture{State: "running"}, true)
+	dir := fixture().Dir
+	key := vmKeyForDriver(driver.BuiltinReimsMacOSDriverID, displayFixtureVM)
+	poll := func(want string) {
+		t.Helper()
+		vms, err := a.listVMsInternal(t.Context())
+		if err != nil || len(vms) != 1 || vms[0].Phase != want {
+			t.Fatalf("native list = %+v, %v, want phase %q", vms, err, want)
+		}
+		a.trackVMPhaseTransitions(vms)
+	}
+	startprep.WriteRecoveryMarker(dir, "on")
+	poll(driver.PhaseRecovery)
+	a.grantProtectedPhase("test.agent", key, driver.PhaseRecovery, 0, true)
+	if _, ok := a.lookupProtectedPhaseGrant("test.agent", key); !ok {
+		t.Fatal("missing recovery grant")
+	}
+	startprep.WriteRecoveryMarker(dir, "")
+	poll(driver.PhaseNormal)
+	if _, ok := a.lookupProtectedPhaseGrant("test.agent", key); ok {
+		t.Fatal("grant survived recovery exit")
 	}
 }
 

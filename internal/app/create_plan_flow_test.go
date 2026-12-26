@@ -14,6 +14,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/linux/wsldriver"
+	"github.com/Nwflower/reims-go/internal/macos/macosdriver"
 )
 
 func TestAppGetCreatePlanRejectsUnsupportedDriver(t *testing.T) {
@@ -23,6 +24,11 @@ func TestAppGetCreatePlanRejectsUnsupportedDriver(t *testing.T) {
 	if !errors.As(err, &coded) || coded.Code != "E_CREATE_PLAN_UNSUPPORTED_DRIVER" {
 		t.Fatalf("err = %v, want E_CREATE_PLAN_UNSUPPORTED_DRIVER", err)
 	}
+}
+
+func lookupPlanDriver(id string) (driver.Driver, bool) {
+	d := macosdriver.NewReimsMacOSDriver(nil)
+	return d, id == d.ID()
 }
 
 func TestAppGetCreatePlanReadOnlyAndDeterministic(t *testing.T) {
@@ -44,6 +50,7 @@ func TestAppGetCreatePlanReadOnlyAndDeterministic(t *testing.T) {
 	disp := &host.DisplayInfo{Width: 2560, Height: 1440, ScalePct: 125, Primary: true}
 
 	plan, err := a.getCreatePlan(CreatePlanRequest{}, createPlanDeps{
+		lookupDriver: lookupPlanDriver,
 		inspectHost: func(string) host.Report {
 			return host.Report{
 				LogicalCPUs:    16,
@@ -99,13 +106,13 @@ func TestAppGetCreatePlanReadOnlyAndDeterministic(t *testing.T) {
 
 func TestAppGetCreatePlanInvalidSourceAndVersion(t *testing.T) {
 	a := &App{cfg: &config.Config{Locale: i18n.EnUS}}
-	_, err := a.getCreatePlan(CreatePlanRequest{SourceMode: "bad"}, createPlanDeps{})
+	_, err := a.getCreatePlan(CreatePlanRequest{SourceMode: "bad"}, createPlanDeps{lookupDriver: lookupPlanDriver})
 	var coded *i18n.CodedError
 	if !errors.As(err, &coded) || coded.Code != "E_CREATE_PLAN_INVALID_SOURCE" {
 		t.Fatalf("invalid source err = %v, want E_CREATE_PLAN_INVALID_SOURCE", err)
 	}
 
-	_, err = a.getCreatePlan(CreatePlanRequest{SourceMode: "apple", MacOSVersion: "not-a-macos"}, createPlanDeps{})
+	_, err = a.getCreatePlan(CreatePlanRequest{SourceMode: "apple", MacOSVersion: "not-a-macos"}, createPlanDeps{lookupDriver: lookupPlanDriver})
 	coded = nil
 	if !errors.As(err, &coded) || coded.Code != "E_CREATE_PLAN_INVALID_VERSION" {
 		t.Fatalf("invalid version err = %v, want E_CREATE_PLAN_INVALID_VERSION", err)

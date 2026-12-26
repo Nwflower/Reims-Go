@@ -498,3 +498,99 @@ func TestParallelResumeTruncatesOversizedPartial(t *testing.T) {
 		})
 	}
 }
+
+func TestSerialFallbackAbortsOnStallTimeout(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") == "bytes=0-0" {
+			// Signal no range support and unknown (chunked) length so ParallelDownloader
+			// falls back to downloadSerial.
+			w.WriteHeader(http.StatusOK)
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			_, _ = w.Write([]byte("probe"))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("partial-bytes"))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer srv.Close()
+
+	dest := filepath.Join(t.TempDir(), "stalled.bin")
+	dl := NewParallelDownloader(func() ParallelOptions {
+		return ParallelOptions{
+			Connections:  4,
+			ProxyMode:    ProxyModeDirect,
+			StallTimeout: 150 * time.Millisecond,
+		}
+	})
+
+	start := time.Now()
+	err := dl.Download(context.Background(), Request{
+		URL:      srv.URL + "/stalled.bin",
+		DestPath: dest,
+	}, nil)
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("expected stalled serial download to fail, got nil")
+	}
+	if !strings.Contains(err.Error(), "stalled") {
+		t.Fatalf("expected stall error, got: %v", err)
+	}
+	if elapsed > 3*time.Second {
+		t.Fatalf("serial stall timeout took %v, expected ~150ms", elapsed)
+	}
+}
+
+func TestSerialFallbackAllowsSlowSteadyProgress(t *testing.T) {
+	chunks := []string{"aaaa", "bbbb", "cccc", "dddd"}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") == "bytes=0-0" {
+			w.WriteHeader(http.StatusOK)
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			_, _ = w.Write([]byte("probe"))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		f, _ := w.(http.Flusher)
+		for _, c := range chunks {
+			_, _ = w.Write([]byte(c))
+			if f != nil {
+				f.Flush()
+			}
+			time.Sleep(60 * time.Millisecond)
+		}
+	}))
+	defer srv.Close()
+
+	dest := filepath.Join(t.TempDir(), "steady.bin")
+	dl := NewParallelDownloader(func() ParallelOptions {
+		return ParallelOptions{
+			Connections:  1,
+			ProxyMode:    ProxyModeDirect,
+			StallTimeout: 250 * time.Millisecond,
+		}
+	})
+	if err := dl.Download(context.Background(), Request{
+		URL:      srv.URL + "/steady.bin",
+		DestPath: dest,
+	}, nil); err != nil {
+		t.Fatalf("slow steady serial download failed: %v", err)
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil || string(got) != "aaaabbbbccccdddd" {
+		t.Fatalf("file = %q (err=%v), want aaaabbbbccccdddd", got, err)
+	}
+}

@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/atomicfile"
+	"github.com/Nwflower/reims-go/pkg/atomicfile"
 )
 
 // StampFile sits at the root of the data folder.

@@ -93,55 +93,74 @@ type pendingClipOverride struct {
 }
 
 type registeredVM struct {
-	key                  string
-	name                 string
-	hostDropToken        string
-	regGen               uint64
-	token                string
-	sharedDir            string
-	sharedRoot           rootfs.SharedRoot
-	preventSleep         bool
-	hostDNSEnabled       bool
-	hostDNSActive        bool
-	hostDNSReported      bool
-	hostDNSConfigStale   bool
-	guestTimezone        string
-	timezoneApplied      string
-	timezoneHelperReady  bool
-	timezoneError        string
-	driveSharingEnabled  bool
-	sharedDriveRoots     map[string]string
-	driveVolumeGUIDs     map[string]string
-	verifyDriveRoot      func(*os.Root, string, string) error
-	resolvedFolders      map[string]ResolvedSharedFolder
-	verifyFolderRoot     func(*os.Root, ResolvedSharedFolder) error
-	lastStatus           time.Time
-	mountMode            string
-	dropMountDenied      bool
-	sleepActive          bool
-	agentVersion         int
-	lastSeen             time.Time
-	windowReportGen      uint64
-	windowReport         windowReport
+	key    string
+	name   string
+	regGen uint64
+	token  string
+
+	vmMounts
+	vmDNS
+	vmTimezone
+	vmClipboard
+	vmDrop
+	vmTextInput
+	vmAgentStatus
+}
+
+type vmMounts struct {
+	sharedDir           string
+	sharedRoot          rootfs.SharedRoot
+	driveSharingEnabled bool
+	sharedDriveRoots    map[string]string
+	driveVolumeGUIDs    map[string]string
+	verifyDriveRoot     func(*os.Root, string, string) error
+	resolvedFolders     map[string]ResolvedSharedFolder
+	verifyFolderRoot    func(*os.Root, ResolvedSharedFolder) error
+	mountMode           string
+	dropMountDenied     bool
+}
+
+type vmDNS struct {
+	hostDNSEnabled     bool
+	hostDNSActive      bool
+	hostDNSReported    bool
+	hostDNSConfigStale bool
+}
+
+type vmTimezone struct {
+	guestTimezone       string
+	timezoneApplied     string
+	timezoneHelperReady bool
+	timezoneError       string
+}
+
+type vmClipboard struct {
 	clipboardDelivery    guestClipboardDelivery
 	fileClipboardReceipt fileClipboardReceipt
+	clipOverride         *pendingClipOverride
+}
 
+type vmDrop struct {
+	hostDropToken  string
 	dropShares     *dropShareStore
 	dropDAVHandler *webdav.Handler
-	dropQueue      []*DropEvent
-	dropActive     map[string]*DropEvent
-	dropNotify     chan struct{}
-	dropWaiters    int
-	lastDropPoll   time.Time
+	drops          inputQueue[DropEvent]
+}
 
-	injectMu     sync.Mutex
-	textSeq      uint64
-	textQueue    []*pendingTextInput
-	textActive   map[string]*pendingTextInput
-	textNotify   chan struct{}
-	textWaiters  int
-	lastTextPoll time.Time
-	clipOverride *pendingClipOverride
+type vmTextInput struct {
+	injectMu sync.Mutex
+	textSeq  uint64
+	texts    inputQueue[pendingTextInput]
+}
+
+type vmAgentStatus struct {
+	preventSleep    bool
+	sleepActive     bool
+	lastStatus      time.Time
+	agentVersion    int
+	lastSeen        time.Time
+	windowReportGen uint64
+	windowReport    windowReport
 }
 
 // Server serves the token-authenticated host ↔ guest bridge over 127.0.0.1
@@ -424,25 +443,35 @@ func (s *Server) authenticateToken(tok string) *registeredVM {
 			// injectMu and alias the text queues. Handlers that need the
 			// queues look the live VM up again by name under s.mu.
 			cp := registeredVM{
-				key:                 vm.key,
-				name:                vm.name,
-				token:               vm.token,
-				regGen:              vm.regGen,
-				dropDAVHandler:      vm.dropDAVHandler,
-				sharedDir:           vm.sharedDir,
-				sharedRoot:          vm.sharedRoot,
-				preventSleep:        vm.preventSleep,
-				hostDNSEnabled:      vm.hostDNSEnabled,
-				guestTimezone:       vm.guestTimezone,
-				driveSharingEnabled: vm.driveSharingEnabled,
-				sharedDriveRoots:    cloneStringMap(vm.sharedDriveRoots),
-				driveVolumeGUIDs:    cloneStringMap(vm.driveVolumeGUIDs),
-				resolvedFolders:     maps.Clone(vm.resolvedFolders),
-				mountMode:           vm.mountMode,
-				sleepActive:         vm.sleepActive,
-				agentVersion:        vm.agentVersion,
-				lastSeen:            vm.lastSeen,
-				windowReportGen:     vm.windowReportGen,
+				key:    vm.key,
+				name:   vm.name,
+				regGen: vm.regGen,
+				token:  vm.token,
+				vmMounts: vmMounts{
+					sharedDir:           vm.sharedDir,
+					sharedRoot:          vm.sharedRoot,
+					driveSharingEnabled: vm.driveSharingEnabled,
+					sharedDriveRoots:    cloneStringMap(vm.sharedDriveRoots),
+					driveVolumeGUIDs:    cloneStringMap(vm.driveVolumeGUIDs),
+					resolvedFolders:     maps.Clone(vm.resolvedFolders),
+					mountMode:           vm.mountMode,
+				},
+				vmDNS: vmDNS{
+					hostDNSEnabled: vm.hostDNSEnabled,
+				},
+				vmTimezone: vmTimezone{
+					guestTimezone: vm.guestTimezone,
+				},
+				vmDrop: vmDrop{
+					dropDAVHandler: vm.dropDAVHandler,
+				},
+				vmAgentStatus: vmAgentStatus{
+					preventSleep:    vm.preventSleep,
+					sleepActive:     vm.sleepActive,
+					agentVersion:    vm.agentVersion,
+					lastSeen:        vm.lastSeen,
+					windowReportGen: vm.windowReportGen,
+				},
 			}
 			return &cp
 		}

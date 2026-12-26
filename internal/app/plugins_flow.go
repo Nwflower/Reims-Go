@@ -28,6 +28,12 @@ import (
 
 const pluginInitTimeout = 30 * time.Second
 
+func (a *App) currentPlugins() pluginGeneration {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.pluginGeneration
+}
+
 func (a *App) initPlugins() {
 	a.shell.pluginLifecycleMu.Lock()
 	defer a.shell.pluginLifecycleMu.Unlock()
@@ -51,18 +57,18 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 	safeMode := a.shell.launch.SafeMode
 	rootGen := a.shell.dataRootGen
 	initLifeCtx, initCancel := context.WithCancel(a.baseCtx())
-	a.shell.initCancel = initCancel
+	next := &pluginGeneration{lifetime: initLifeCtx, cancelPlugins: initCancel}
+	a.shell.initializing = next
 	a.mu.Unlock()
 
-	var initMgr *plugin.Manager
+	published := false
 	defer func() {
 		a.mu.Lock()
-		if a.shell.initPluginMgr == initMgr {
-			a.shell.initPluginMgr = nil
-		}
-		a.shell.initCancel = nil
+		a.shell.initializing = nil
 		a.mu.Unlock()
-		initCancel()
+		if !published {
+			initCancel()
+		}
 	}()
 
 	// Idempotent fallback for tests or embedders that construct a Manager directly;
@@ -84,13 +90,8 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 			a.emitLog(source, line)
 		},
 		HostHandlers: func(pluginID string) map[string]plugin.RPCRequestHandler {
-			a.mu.Lock()
-			current := a.pluginMgr
-			a.mu.Unlock()
-			if current == nil {
-				current = mgr
-			}
-			return a.hostAPISvc().Handlers(current, pluginID)
+			// Outgoing sidecars must never inherit a replacement manager.
+			return a.hostAPISvc().Handlers(mgr, pluginID)
 		},
 		OnSettingsChanged: func(pluginID, vmName string) {
 			a.onPluginSettingsChanged(pluginID, vmName)
@@ -111,7 +112,7 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 				if err == nil && created {
 					// A fresh server knows no VM tokens: at startup and when the
 					// plugin is switched back on, re-register configured VMs.
-					go a.registerVMsWithBridge(context.Background(), srv, port)
+					go a.registerVMsWithBridge(initLifeCtx, srv, port)
 				}
 				return srv, port, err
 			},
@@ -120,7 +121,7 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 				epoch := a.vmDeleteEpoch(name)
 				// The start hook can receive a directory read before the VM was deleted.
 				if epoch != 0 {
-					vms, err := a.listVMsInternal(context.Background())
+					vms, err := a.listVMsInternal(initLifeCtx)
 					if err != nil {
 						return guesttools.VMConfig{}, err
 					}
@@ -192,6 +193,9 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 
 	// Sync runtime kinds, input filters, clipboard policies, and locales whenever registry state changes.
 	mgr.Registry().OnChange(func() {
+		if initLifeCtx.Err() != nil {
+			return
+		}
 		active := map[string]bool{}
 		for id := range mgr.Registry().GuestDrivers() {
 			active[id] = true
@@ -216,8 +220,7 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 		mgr.Close()
 		return
 	}
-	initMgr = mgr
-	a.shell.initPluginMgr = mgr
+	next.pluginMgr = mgr
 	a.mu.Unlock()
 
 	// Reconcile drivers/plugins BEFORE publishing pluginMgr and lifecycleSvc
@@ -231,14 +234,18 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 		mgr.Close()
 		return
 	}
-	a.pluginMgr = mgr
+	previous := a.pluginGeneration
+	next.controlGen = previous.controlGen
+	a.pluginGeneration = *next
+	published = true
 	a.driverRouter = drvRouter
 	a.vmStateTable = stateTable
 	a.lifecycleSvc = vmlifecycle.New(mgr.Registry(), drvRouter, a.startHookPayload)
 	a.shell.runtimeKinds = kindReg
 	a.bumpControlGenLocked()
-	a.shell.pluginsReloading = false
+	a.shell.finishReloadLocked()
 	a.mu.Unlock()
+	previous.cancel()
 
 	fetch.SetDefaultDownloader(a.activeDownloader)
 
@@ -287,9 +294,7 @@ func (a *App) pluginInitAbortReasonLocked(rootGen uint64, ctxErr error) string {
 // activeDownloader returns the highest-priority active downloader plugin provider,
 // or nil when all downloader plugins are disabled.
 func (a *App) activeDownloader() downloader.Provider {
-	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
+	mgr := a.currentPlugins().pluginMgr
 	if mgr == nil {
 		return nil
 	}
@@ -309,8 +314,8 @@ func (a *App) shutdownPlugins() {
 func (a *App) shutdownPluginsLocked() {
 	fetch.SetDefaultDownloader(nil)
 	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.pluginMgr = nil
+	previous := a.pluginGeneration
+	a.pluginGeneration = pluginGeneration{controlGen: previous.controlGen}
 	a.shell.pluginMarket = nil
 	a.lifecycleSvc = nil
 	a.driverRouter = nil
@@ -318,16 +323,17 @@ func (a *App) shutdownPluginsLocked() {
 	a.shell.runtimeKinds = nil
 	a.bumpControlGenLocked()
 	a.mu.Unlock()
+	previous.cancel()
 	// Wipe in-memory ephemeral and protected-phase grants and dismiss any
 	// pending confirmation dialogs belonging to the outgoing plugin generation
 	// so neither orphaned grants nor late dialog resolutions leak across reload.
-	a.sessions.mu.Lock()
-	a.sessions.ephemeralVMAccess = nil
-	a.sessions.mu.Unlock()
+	// Canceled watchers no longer finalize their sessions. Drop their input
+	// locks and overlays before the replacement manager can accept work.
+	a.closeAgentSessions(false)
 	a.cancelPendingConfirmations()
 	i18n.SetPluginCatalogs(nil)
-	if mgr != nil {
-		mgr.Close()
+	if previous.pluginMgr != nil {
+		previous.pluginMgr.Close()
 	}
 }
 
@@ -348,15 +354,14 @@ func (a *App) reloadPlugins() {
 	ib := a.shell.imeBridge
 	a.shell.imeBridge = nil
 	reloadRootGen := a.shell.dataRootGen
-	a.shell.pluginsReloading = true
-	a.bumpControlGenLocked()
+	a.beginPluginReloadLocked()
 	a.mu.Unlock()
 	defer func() {
 		a.mu.Lock()
 		// Only release the reload fence if no newer data-root publication has
 		// already superseded this generation and is queued behind pluginLifecycleMu.
 		if a.shell.dataRootGen == reloadRootGen {
-			a.shell.pluginsReloading = false
+			a.shell.finishReloadLocked()
 		}
 		a.mu.Unlock()
 	}()
@@ -379,9 +384,7 @@ func (a *App) reloadPlugins() {
 }
 
 func (a *App) syncLocales() {
-	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
+	mgr := a.currentPlugins().pluginMgr
 	if mgr == nil {
 		i18n.SetPluginCatalogs(nil)
 		return
@@ -463,9 +466,7 @@ func (a *App) getInputService() *host.InputService {
 }
 
 func (a *App) syncInputFilters() {
-	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
+	mgr := a.currentPlugins().pluginMgr
 	if mgr == nil {
 		return
 	}
@@ -562,9 +563,7 @@ func (a *App) onPluginSettingsChanged(pluginID, vmName string) {
 		a.syncClipboardPolicies()
 	}
 	if vmName != "" && pluginID != "" {
-		a.mu.Lock()
-		mgr := a.pluginMgr
-		a.mu.Unlock()
+		mgr := a.currentPlugins().pluginMgr
 		if mgr != nil {
 			vmKey := a.normalizeVMKey(vmName)
 			if a.hasActiveAgentSessionOwnedBy(vmKey, pluginID) && !a.computerUseVMAccessEnabled(mgr, pluginID, vmKey) {
@@ -573,9 +572,7 @@ func (a *App) onPluginSettingsChanged(pluginID, vmName string) {
 		}
 	}
 	if pluginID == guest.ID && vmName == "" {
-		a.mu.Lock()
-		mgr := a.pluginMgr
-		a.mu.Unlock()
+		mgr := a.currentPlugins().pluginMgr
 		if mgr != nil {
 			wantGuide := guest.SettingOn(mgr.GetSettings(guest.ID, "", false), guest.SettingInstallGuide)
 			if wantGuide != a.installGuideEnabled() {

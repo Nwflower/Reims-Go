@@ -1,7 +1,7 @@
 package plugin
 
 import (
-	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -25,8 +25,8 @@ const (
 )
 
 // ForbiddenBinaryExtensions enumerates native executable, dynamic library, and
-// OS script extensions that are strictly forbidden in L1/L2/L4 packages and
-// must be explicitly declared in L3/runtime packages.
+// OS script extensions that are strictly forbidden in L1/L4 packages and
+// must be explicitly declared in L3 packages.
 var ForbiddenBinaryExtensions = map[string]bool{
 	".exe":   true,
 	".dll":   true,
@@ -156,18 +156,20 @@ func ScanArchive(archivePath, tmpParentDir, hostVersion string, opts ScanOptions
 
 // packageScan is one ScanDirectory run.
 type packageScan struct {
-	dir  string
-	opts ScanOptions
-	m    Manifest
-	rep  ScanReport
+	dir            string
+	opts           ScanOptions
+	m              Manifest
+	rep            ScanReport
+	rejectUnsigned bool
+	rawManifest    []byte
+	verifiedHashes map[string]string
 
-	sidecar     string // declared entries, normalized
-	panelDir    string
-	panelFiles  map[string]bool
-	runtimeDirs []string
-	hasNetPerm  bool
-	themeCSS    map[string]bool // stylesheets checked with their theme
-	netScripts  []string        // scripts that use a declared net permission
+	sidecar    string // declared entries, normalized
+	panelDir   string
+	panelFiles map[string]bool
+	hasNetPerm bool
+	themeCSS   map[string]bool // stylesheets checked with their theme
+	netScripts []string        // scripts that use a declared net permission
 }
 
 func (s *packageScan) hard(check, target, msg string, zh, en string) {
@@ -193,21 +195,32 @@ func (s *packageScan) pending(check, target, msg string, zh, en string) {
 // ScanDirectory performs a comprehensive static risk and policy scan on a plugin
 // directory (unpacked archive, installed package, or dev-linked directory).
 func ScanDirectory(dir, hostVersion string, opts ScanOptions) ScanReport {
-	s := &packageScan{dir: dir, opts: opts, rep: ScanReport{Trust: TrustCommunity}, themeCSS: map[string]bool{}}
+	s := packageScan{dir: dir, opts: opts}
+	_, report := s.verify(hostVersion)
+	return report
+}
+
+// verify returns a package only when all hard checks pass. Its entry path is
+// relative until the staged package has been moved to its final directory.
+func (s *packageScan) verify(hostVersion string) (*VerifiedPackage, ScanReport) {
+	s.rep.Trust = TrustCommunity
+	s.themeCSS = map[string]bool{}
 	raw, err := os.ReadFile(filepath.Join(s.dir, "plugin.json"))
 	if err != nil {
 		s.hard("manifest", "plugin.json", "cannot read plugin.json: "+err.Error(),
 			"缺少或无法读取 plugin.json 清单文件",
 			"Cannot read plugin.json manifest")
 		finalizeScanReport(&s.rep)
-		return s.rep
+		return nil, s.rep
 	}
-	if err := json.Unmarshal(raw, &s.m); err != nil {
+	s.rawManifest = raw
+	s.m, s.rep.PendingFindings, err = decodeManifest(raw)
+	if err != nil {
 		s.hard("manifest", "plugin.json", "invalid plugin.json JSON: "+err.Error(),
 			"plugin.json 格式无效："+err.Error(),
 			"Invalid plugin.json JSON: "+err.Error())
 		finalizeScanReport(&s.rep)
-		return s.rep
+		return nil, s.rep
 	}
 
 	s.rep.PluginID = s.m.ID
@@ -222,17 +235,12 @@ func ScanDirectory(dir, hostVersion string, opts ScanOptions) ScanReport {
 			"清单校验未通过："+err.Error(),
 			"Manifest validation failed: "+err.Error())
 	}
-	s.rep.PendingFindings = append(s.rep.PendingFindings, ContractFindings(s.m, raw)...)
+	s.rep.PendingFindings = append(s.rep.PendingFindings, ContractFindings(s.m, nil)...)
 
-	// Build normalized sets of declared entries & runtime directories.
+	// Build normalized sets of declared entries.
 	s.sidecar = normalizeRel(s.m.Entry.Sidecar)
 	s.panelDir = normalizeRel(s.m.Entry.PanelDir)
 	s.panelFiles = make(map[string]bool)
-	for _, rtPack := range s.m.Contributes.Runtimes {
-		if d := normalizeRel(rtPack.Dir); d != "" {
-			s.runtimeDirs = append(s.runtimeDirs, d)
-		}
-	}
 	for _, p := range s.m.Permissions {
 		if strings.HasPrefix(strings.TrimSpace(p), "net:") {
 			s.hasNetPerm = true
@@ -243,7 +251,6 @@ func ScanDirectory(dir, hostVersion string, opts ScanOptions) ScanReport {
 	s.checkEntries()
 	s.checkThemes()
 	s.checkFiles()
-	s.checkChecksums()
 	s.checkLocales()
 
 	// Build plain-language capability explanations & L3 native boundary notice (§7.2).
@@ -254,11 +261,20 @@ func ScanDirectory(dir, hostVersion string, opts ScanOptions) ScanReport {
 			EnUS: "This plugin ships a native executable (L3 Sidecar) that runs with full current Windows user privileges. Static scanning verifies manifest integrity and hashes only and cannot prove native binary safety; verify publisher provenance and SHA-256 before enabling.",
 		}
 	}
-	_, _, entryHash, _ := resolveManifestEntry(s.m, s.dir, false)
+	entry, _, entryHash, err := resolveManifestEntry(s.m, s.dir, true, s.verifiedHashes)
+	if err != nil {
+		s.hard("missing-entry", "", err.Error(), "入口校验失败："+err.Error(), err.Error())
+	}
 	s.rep.NeedsApproval = computeNeedsApproval(s.m, s.rep.Trust, nil, "", entryHash)
 
 	finalizeScanReport(&s.rep)
-	return s.rep
+	if s.rep.HardBlocked {
+		return nil, s.rep
+	}
+	return &VerifiedPackage{
+		Manifest: s.m, InstallDir: s.dir, EntryPath: entry, EntryHash: entryHash,
+		Trust: s.rep.Trust,
+	}, s.rep
 }
 
 // checkEntries verifies that the declared entries exist on disk.
@@ -313,12 +329,8 @@ func (s *packageScan) checkEntries() {
 		}
 	}
 	checkEntryFile("entry.sidecar", s.m.Entry.Sidecar, false)
-	checkEntryFile("entry.script", s.m.Entry.Script, false)
 	checkEntryFile("entry.uiScript", s.m.Entry.UIScript, false)
 	checkEntryFile("entry.panelDir", s.m.Entry.PanelDir, true)
-	for _, us := range s.m.Contributes.UIScripts {
-		checkEntryFile("contributes.uiScripts", us.Script, false)
-	}
 	for _, entry := range ManifestL4Entries(s.m) {
 		s.panelFiles[entry.Entry] = true
 		if err := s.m.checkL4File(s.dir, entry.Entry); err != nil {
@@ -355,18 +367,22 @@ func (s *packageScan) checkThemes() {
 
 func (s *packageScan) checkFiles() {
 	var walkFiles []string
-	_ = filepath.Walk(s.dir, func(p string, info os.FileInfo, wErr error) error {
-		if wErr != nil || info == nil || info.IsDir() {
-			return nil
+	err := filepath.Walk(s.dir, func(p string, info os.FileInfo, wErr error) error {
+		if wErr != nil || info.IsDir() {
+			return wErr
 		}
 		rel, rErr := filepath.Rel(s.dir, p)
 		if rErr != nil {
-			return nil
+			return rErr
 		}
 		walkFiles = append(walkFiles, filepath.ToSlash(rel))
 		return nil
 	})
+	if err != nil {
+		s.hard("files", "", err.Error(), "无法遍历插件文件："+err.Error(), err.Error())
+	}
 	sort.Strings(walkFiles)
+	s.checkChecksums(walkFiles)
 	for _, rel := range walkFiles {
 		s.checkFile(rel)
 	}
@@ -390,31 +406,23 @@ func (s *packageScan) checkFile(rel string) {
 		}
 	}
 	if info.Size() <= 256*1024 && isRedlineTextExt(ext) {
-		if b, rErr := os.ReadFile(full); rErr == nil {
-			if containsForbiddenSMCKey(strings.ToLower(string(b))) {
-				s.hard("redline", rel, fmt.Sprintf("forbidden Apple SMC OSK detected in %s", rel),
-					fmt.Sprintf("在 %s 中检测到禁止分发的 Apple SMC OSK 密钥", rel),
-					fmt.Sprintf("Forbidden Apple SMC OSK detected in %s", rel))
-			}
+		b := s.rawManifest
+		if rel != "plugin.json" {
+			b, _ = os.ReadFile(full)
+		}
+		if containsForbiddenSMCKey(strings.ToLower(string(b))) {
+			s.hard("redline", rel, fmt.Sprintf("forbidden Apple SMC OSK detected in %s", rel),
+				fmt.Sprintf("在 %s 中检测到禁止分发的 Apple SMC OSK 密钥", rel),
+				fmt.Sprintf("Forbidden Apple SMC OSK detected in %s", rel))
 		}
 	}
 
 	if ForbiddenBinaryExtensions[ext] {
-		sum, _ := fileSHA256Hex(full)
-		declared := false
-		switch s.rep.Tier {
-		case TierL3:
-			if s.sidecar != "" && strings.EqualFold(rel, s.sidecar) {
-				declared = true
-			}
-		case TierRuntime:
-			for _, rd := range s.runtimeDirs {
-				if rel == rd || strings.HasPrefix(strings.ToLower(rel), strings.ToLower(rd)+"/") {
-					declared = true
-					break
-				}
-			}
+		sum := s.verifiedHashes[rel]
+		if sum == "" {
+			sum, _ = fileSHA256Hex(full)
 		}
+		declared := s.rep.Tier == TierL3 && s.sidecar != "" && strings.EqualFold(rel, s.sidecar)
 		s.rep.Executables = append(s.rep.Executables, ExecutableFile{
 			Path:      rel,
 			SHA256:    sum,
@@ -422,7 +430,7 @@ func (s *packageScan) checkFile(rel string) {
 			SizeBytes: info.Size(),
 		})
 		if !declared {
-			if s.rep.Tier == TierL3 || s.rep.Tier == TierRuntime {
+			if s.rep.Tier == TierL3 {
 				s.hard("unlisted-executable", rel,
 					fmt.Sprintf("unlisted executable or script %q not declared in manifest", rel),
 					fmt.Sprintf("包含未在清单中声明的可执行文件或脚本：%s", rel),
@@ -488,10 +496,10 @@ func (s *packageScan) checkFile(rel string) {
 	}
 }
 
-func (s *packageScan) checkChecksums() {
+func (s *packageScan) checkChecksums(files []string) {
 	sumsPath := filepath.Join(s.dir, "SHA256SUMS")
 	if sumsRaw, sErr := os.ReadFile(sumsPath); sErr == nil {
-		if err := verifyDirSHA256Sums(s.dir, sumsRaw); err != nil {
+		if err := s.verifyDirSHA256Sums(sumsRaw, files); err != nil {
 			s.hard("checksum", "SHA256SUMS", err.Error(),
 				"SHA256SUMS 完整性校验失败："+err.Error(),
 				"SHA256SUMS integrity verification failed: "+err.Error())
@@ -506,7 +514,15 @@ func (s *packageScan) checkChecksums() {
 				} else {
 					s.rep.Trust = t
 				}
+			} else if s.rejectUnsigned {
+				s.hard("signature", "SHA256SUMS.sig", "package signature present but no trusted keyring configured",
+					"未配置可信签名密钥", "No trusted signing keys configured")
 			}
+		} else if !errors.Is(sigErr, os.ErrNotExist) {
+			s.hard("signature", "SHA256SUMS.sig", sigErr.Error(), "无法读取签名："+sigErr.Error(), sigErr.Error())
+		} else if s.rejectUnsigned && len(s.opts.Keyring) > 0 {
+			s.hard("signature", "SHA256SUMS.sig", "unsigned plugin package rejected by policy",
+				"插件包缺少必需的签名", "Package signature required")
 		}
 	} else if s.opts.RequireChecksums {
 		s.hard("checksum", "SHA256SUMS", "package missing SHA256SUMS",
@@ -534,7 +550,7 @@ func (s *packageScan) checkLocales() {
 		}
 	}
 	if len(s.m.Contributes.Locales) > 0 {
-		if _, locFindings, cErr := CheckLocalePack(s.dir); cErr == nil && len(locFindings) > 0 {
+		if _, locFindings, cErr := checkLocalePack(s.dir, s.m); cErr == nil {
 			for _, lf := range locFindings {
 				if lf.Severity == "error" {
 					s.hard("locale", lf.Check, lf.Message,

@@ -2,7 +2,6 @@ package runner
 
 import (
 	"context"
-	"errors"
 	"image"
 	"strings"
 	"time"
@@ -11,7 +10,6 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/autoinstall/ocr"
 	"github.com/Nwflower/reims-go/internal/macos/autoinstall/rules"
 	"github.com/Nwflower/reims-go/internal/macos/autoinstall/vision"
-	"github.com/Nwflower/reims-go/pkg/pluginsdk"
 )
 
 // Stage 5: In recovery_only mode, confirm macOS booted post-restart and release
@@ -24,52 +22,16 @@ func (r *Runner) stepSetupAssistant(ctx context.Context, wd *Watchdog) error {
 	loginAttempts := 0
 	clockWakeAttempted := false
 
-	checkWatchdog := func(tel pluginsdk.VMTelemetry) (bool, error) {
-		if reason, detail, tripped := wd.Check(r.opts.NowFunc(), tel, StageSetupAssistant, false); tripped {
-			if err := r.pauseAndWaitResume(ctx, reason, "Watchdog paused during Setup Assistant: "+detail, detail); err != nil {
-				return false, err
-			}
-			wd.ResetAfterResume(r.opts.NowFunc())
-			return true, nil
-		}
-		return false, nil
-	}
-
+	poll := r.pollStage(StageSetupAssistant, wd)
 	for {
-		if err := r.waitIfPaused(ctx); err != nil {
+		if err := poll.begin(ctx); err != nil {
 			return err
 		}
-		tel, _ := r.host.Telemetry(ctx, r.cfg.VM)
-
-		img, meta, err := r.captureFull(ctx)
+		img, meta, err := poll.capture(ctx)
 		if err != nil {
-			if errors.Is(err, context.Canceled) || isPermissionDeniedError(err) ||
-				strings.Contains(err.Error(), "session_paused") ||
-				strings.Contains(err.Error(), "user_takeover") {
-				return err
-			}
-			if resumed, wdErr := checkWatchdog(tel); wdErr != nil {
-				return wdErr
-			} else if resumed {
-				continue
-			}
-			if strings.Contains(err.Error(), "vm_not_running") || strings.Contains(err.Error(), "confirmation_required") {
-				if sErr := r.sleep(ctx, r.opts.PollInterval); sErr != nil {
-					return sErr
-				}
-				continue
-			}
 			return err
 		}
-		if meta.Blank || vision.DetectAppleProgress(img) {
-			if resumed, wdErr := checkWatchdog(tel); wdErr != nil {
-				return wdErr
-			} else if resumed {
-				continue
-			}
-			if sErr := r.sleep(ctx, r.opts.PollInterval); sErr != nil {
-				return sErr
-			}
+		if img == nil {
 			continue
 		}
 
@@ -100,13 +62,8 @@ func (r *Runner) stepSetupAssistant(ctx context.Context, wd *Watchdog) error {
 				return err
 			}
 			if isRecoveryOrTerminalScreen(menuScan.Text, titleScan.Text, bodyScan.Text) {
-				if resumed, wdErr := checkWatchdog(tel); wdErr != nil {
-					return wdErr
-				} else if resumed {
-					continue
-				}
-				if sErr := r.sleep(ctx, r.opts.PollInterval); sErr != nil {
-					return sErr
+				if err := poll.retry(ctx); err != nil {
+					return err
 				}
 				continue
 			}
@@ -118,17 +75,12 @@ func (r *Runner) stepSetupAssistant(ctx context.Context, wd *Watchdog) error {
 				r.completeRecoveryOnly(ctx)
 				return nil
 			}
-			if resumed, wdErr := checkWatchdog(tel); wdErr != nil {
-				return wdErr
-			} else if resumed {
-				continue
-			}
-			if sErr := r.sleep(ctx, r.opts.PollInterval); sErr != nil {
-				return sErr
+			if err := poll.retry(ctx); err != nil {
+				return err
 			}
 			continue
 		}
-		if resumed, wdErr := checkWatchdog(tel); wdErr != nil {
+		if resumed, wdErr := poll.watchdog(ctx); wdErr != nil {
 			return wdErr
 		} else if resumed {
 			continue
@@ -232,7 +184,7 @@ func (r *Runner) waitAfterRuleAction(ctx context.Context, beforeImg image.Image,
 		return err
 	}
 	budget := time.Duration(rule.Verify.WaitChangeMS) * time.Millisecond
-	if r.opts.DisableSleep || beforeImg == nil || budget <= r.opts.PostActionWait {
+	if beforeImg == nil || budget <= r.opts.PostActionWait {
 		return nil
 	}
 	step := r.opts.PostActionWait
@@ -242,17 +194,15 @@ func (r *Runner) waitAfterRuleAction(ctx context.Context, beforeImg image.Image,
 	if step > 2*time.Second {
 		step = 2 * time.Second
 	}
-	deadline := r.opts.NowFunc().Add(budget - r.opts.PostActionWait)
+	remaining := budget - r.opts.PostActionWait
+	deadline := r.opts.NowFunc().Add(remaining)
 	for {
 		if err := r.waitIfPaused(ctx); err != nil {
 			return err
 		}
 		nextImg, nextMeta, err := r.captureFull(ctx)
 		if err != nil {
-			if errors.Is(err, context.Canceled) || isPermissionDeniedError(err) ||
-				strings.Contains(err.Error(), "vm_not_running") ||
-				strings.Contains(err.Error(), "session_paused") ||
-				strings.Contains(err.Error(), "user_takeover") {
+			if kind := classifyHostError(err); kind.interrupts() || kind == hostStopped {
 				return err
 			}
 			return nil
@@ -260,7 +210,7 @@ func (r *Runner) waitAfterRuleAction(ctx context.Context, beforeImg image.Image,
 		if nextMeta.Blank || nextImg == nil || vision.FrameDiffRatio(beforeImg, nextImg) > 0.015 {
 			return nil
 		}
-		rem := deadline.Sub(r.opts.NowFunc())
+		rem := min(remaining, deadline.Sub(r.opts.NowFunc()))
 		if rem <= 0 {
 			return nil
 		}
@@ -270,6 +220,7 @@ func (r *Runner) waitAfterRuleAction(ctx context.Context, beforeImg image.Image,
 		if err := r.sleep(ctx, rem); err != nil {
 			return err
 		}
+		remaining -= rem
 	}
 }
 

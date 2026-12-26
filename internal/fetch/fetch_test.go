@@ -260,3 +260,80 @@ func TestResumeDirectBypassesDownloaderAndEnforcesMaxBytesAndStall(t *testing.T)
 		t.Fatalf("ResumeDirect must bypass activeDownloader, got %d calls", spy.called.Load())
 	}
 }
+
+func TestResumeRejectsUnexpectedPartialContent(t *testing.T) {
+	for _, header := range []string{"", "2-3/4", "bytes 1-3/4", "bytes 2-3/5", "bytes 2-4/4", "bytes 2-3/4, bytes 2-3/4"} {
+		t.Run(header, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if header != "" {
+					w.Header().Set("Content-Range", header)
+				}
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = w.Write([]byte("cd"))
+			}))
+			defer srv.Close()
+			final := filepath.Join(t.TempDir(), "file")
+			if err := os.WriteFile(final+".part", []byte("ab"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := ResumeDirect(t.Context(), srv.Client(), srv.URL, final, 4, sum([]byte("abcd")), nil, ResumeOptions{})
+			if err == nil || !strings.Contains(err.Error(), "Content-Range") {
+				t.Fatalf("range error = %v", err)
+			}
+			if _, err := os.Stat(final + ".part"); !os.IsNotExist(err) {
+				t.Fatalf("stale partial should be cleared before full retry, stat err=%v", err)
+			}
+		})
+	}
+}
+
+func TestResumeFallsBackToFullDownloadOnBadPartialRange(t *testing.T) {
+	body := []byte("abcd")
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Header.Get("Range") != "" {
+			w.Header().Set("Content-Range", "bytes 2-2/4")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write([]byte("c"))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+
+	final := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(final+".part", []byte("ab"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path, err := ResumeDirect(t.Context(), srv.Client(), srv.URL, final, int64(len(body)), sum(body), nil, ResumeOptions{})
+	if err != nil {
+		t.Fatalf("full retry after bad 206 failed: %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != string(body) || requests.Load() != 2 {
+		t.Fatalf("got=%q err=%v requests=%d", got, err, requests.Load())
+	}
+}
+
+func TestResumeCanceledBeforeVerification(t *testing.T) {
+	data := []byte("payload")
+	srv := rangeServer(t, "file", data, "")
+	final := filepath.Join(t.TempDir(), "file")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	_, err := ResumeDirect(ctx, srv.Client(), srv.URL+"/file", final, int64(len(data)), sum(data), func(done, total int64) {
+		if done == total {
+			cancel()
+		}
+	}, ResumeOptions{})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("resume = %v", err)
+	}
+	if _, err := os.Stat(final); !os.IsNotExist(err) {
+		t.Fatalf("published canceled download: %v", err)
+	}
+	if got, err := os.ReadFile(final + ".part"); err != nil || string(got) != string(data) {
+		t.Fatalf("partial = %q, %v", got, err)
+	}
+}

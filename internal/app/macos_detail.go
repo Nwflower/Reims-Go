@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/driver"
@@ -178,13 +179,28 @@ func populateSuspendDetail(d *reims.VMDetail) {
 	}
 }
 
-// GetVMMacOS returns the macOS release recorded when the VM was created. It is
-// "" for VMs made from an existing disk or before this was recorded; the UI
-// then guesses from the VM's name.
-func (a *App) GetVMMacOS(name string) string {
-	dir := a.vmDirectory(name)
-	if dir == "" {
+// getVMMacOS reads the recorded release from the polled macOS VM directory.
+func getVMMacOS(item driver.VMListItem) string {
+	if !isMacOSDriverID(item.DriverID) || item.Dir == "" {
 		return ""
 	}
-	return reims.ReadReleaseRecord(dir)
+	return reims.ReadReleaseRecord(item.Dir)
+}
+
+// Enrich the already polled directories without resolving names or running
+// a show RPC. During migration the cached directories may be moving.
+func stateVMs(items []driver.VMListItem, migrating bool) []VMListItem {
+	if items == nil {
+		return nil
+	}
+	out := make([]VMListItem, len(items))
+	for i, item := range items {
+		out[i].VMListItem = item
+		if migrating || strings.TrimSpace(item.Dir) == "" {
+			continue
+		}
+		out[i].Note = readVMNote(item.Dir)
+		out[i].MacOSVersion = getVMMacOS(item)
+	}
+	return out
 }

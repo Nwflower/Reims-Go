@@ -61,10 +61,10 @@ func TestInstallGuideFollowsPluginSwitch(t *testing.T) {
 	cfg.DataRoot = dataRoot
 	cfg.Locale = i18n.ZhCN
 	a := &App{
-		cfg:       cfg,
-		pluginMgr: mgr,
-		pollWake:  make(chan struct{}, 1),
-		shell:     desktopShellController{themeMode: "dark"},
+		cfg:              cfg,
+		pluginGeneration: pluginGeneration{pluginMgr: mgr},
+		pollWake:         make(chan struct{}, 1),
+		shell:            desktopShellController{themeMode: "dark"},
 	}
 
 	if loc, th := a.guidePreferences(); loc != i18n.ZhCN || th != installguide.ThemeDark {

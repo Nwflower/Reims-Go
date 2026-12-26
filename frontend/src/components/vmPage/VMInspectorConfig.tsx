@@ -1,21 +1,22 @@
 import { Activity, ChevronRight, SlidersHorizontal, Wifi } from 'lucide-react'
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef } from 'react'
 import '../../i18n/domains/settings.gen'
-import { I18nKey, parseAppError, type ParsedAppError, t } from '../../i18n'
+import { I18nKey, t } from '../../i18n'
 import { deriveSettingsResolutionState, normalizeResolution } from '../../lib/displayResolution'
 import { memorySafeLimitGB, parseMemoryGB } from '../../lib/format'
-import { useNetworkPlan } from '../../lib/useNetworkPlan'
-import type { HostReport, Locale, PendingChange, SetOpts, VMBusyAction, VMDetail, VMNetworkSettings, VMStats } from '../../types'
+import type { HostReport, Locale, PendingChange, VMBusyAction, VMDetail, VMStats } from '../../types'
 import { Button } from '../../ui/controls'
 import { PopupSelect, Segmented, Switch } from '../../ui/settings'
 import type { ToastInput } from '../../ui/toast'
-import { api } from '../../wails'
 import { NetworkErrorNotice } from '../NetworkErrorNotice'
 import { NpcapDependency } from '../NpcapDependency'
 import { useTargetDisplay } from '../vmSettings/targetDisplay'
+import { DISPLAY_COUNTS, useVMHardwareForm } from '../vmSettings/useVMHardwareForm'
+import { useVMNetworkConfig } from '../vmSettings/useVMNetworkConfig'
 import { HostDNSRows, type useHostDNS } from './hostDNS'
 
 interface Props {
+  children: (config: React.ReactNode) => React.ReactNode
   locale: Locale
   driverID: string
   vmName: string
@@ -43,14 +44,8 @@ interface Props {
   onError: (title: string, e: unknown) => void
 }
 
-const DISPLAY_COUNTS = [
-  { value: '1', label: '1' },
-  { value: '2', label: '2' },
-  { value: '3', label: '3' },
-  { value: '4', label: '4' },
-]
-
 export const VMInspectorConfig: React.FC<Props> = ({
+  children,
   locale,
   driverID,
   vmName,
@@ -97,47 +92,17 @@ export const VMInspectorConfig: React.FC<Props> = ({
   const baseDisplays = Math.min(4, Math.max(1, matchedDetail?.displays || 1))
   const baseRes = normalizeResolution(matchedDetail?.resolution) || '2560x1600'
 
-  const [cpus, setCpus] = useState(matchedDetail?.cpus || 4)
-  const [memGB, setMemGB] = useState(baseMemGB)
-  const [resolution, setResolution] = useState(baseRes)
-  const [displays, setDisplays] = useState(baseDisplays)
-  const [saving, setSaving] = useState(false)
-  const prevBaseRef = useRef({
-    vmKey: `${driverID}:${vmName}`,
-    hasDetail: !!matchedDetail,
-    cpus: matchedDetail?.cpus || 4,
-    memGB: baseMemGB,
-    res: baseRes,
-    displays: baseDisplays,
-  })
-
-  useEffect(() => {
-    const nextVMKey = `${driverID}:${vmName}`
-    const nextCPUs = matchedDetail?.cpus || 4
-    const prev = prevBaseRef.current
-    if (prev.vmKey !== nextVMKey) {
-      setCpus(nextCPUs)
-      setMemGB(baseMemGB)
-      setResolution(baseRes)
-      setDisplays(baseDisplays)
-      setSaving(false)
-      prevBaseRef.current = { vmKey: nextVMKey, hasDetail: !!matchedDetail, cpus: nextCPUs, memGB: baseMemGB, res: baseRes, displays: baseDisplays }
-      return
-    }
-    if (!matchedDetail) return
-    if (!prev.hasDetail) {
-      setCpus(nextCPUs)
-      setMemGB(baseMemGB)
-      setResolution(baseRes)
-      setDisplays(baseDisplays)
-    } else {
-      setCpus((cur) => (cur === prev.cpus ? nextCPUs : cur))
-      setMemGB((cur) => (cur === prev.memGB ? baseMemGB : cur))
-      setResolution((cur) => (cur === prev.res ? baseRes : cur))
-      setDisplays((cur) => (cur === prev.displays ? baseDisplays : cur))
-    }
-    prevBaseRef.current = { vmKey: nextVMKey, hasDetail: true, cpus: nextCPUs, memGB: baseMemGB, res: baseRes, displays: baseDisplays }
-  }, [driverID, vmName, matchedDetail?.name, matchedDetail?.cpus, baseMemGB, baseRes, baseDisplays])
+  const base = useMemo(() => ({
+    name: matchedDetail?.name ?? '', cpus: matchedDetail?.cpus || 4, memory: `${baseMemGB}G`,
+    resolution: baseRes, displays: baseDisplays,
+  }), [matchedDetail?.name, matchedDetail?.cpus, baseMemGB, baseRes, baseDisplays])
+  const {
+    form, set, dirty, changedCount, resetForm, busy: saving, submit,
+  } = useVMHardwareForm(`${driverID}:${vmName}`, base, 'inspector')
+  const cpus = form.cpus ?? base.cpus
+  const memGB = parseMemoryGB(form.memory) ?? baseMemGB
+  const resolution = form.resolution ?? baseRes
+  const displays = form.displays ?? baseDisplays
 
   const display = useTargetDisplay({
     locale,
@@ -150,92 +115,16 @@ export const VMInspectorConfig: React.FC<Props> = ({
     isBlocked: () => !detailMatches || detailStale || saving || suspended,
   })
 
-  // Network state (independent transaction domain)
-  const [netInfo, setNetInfo] = useState<VMNetworkSettings | null>(null)
-  const [netMode, setNetMode] = useState<'off' | 'nat' | 'bridge'>(
-    matchedDetail?.network_mode === 'bridge' ? 'bridge' : matchedDetail?.network ? 'nat' : 'off',
-  )
-  const [netUplink, setNetUplink] = useState('')
-  const [netApplying, setNetApplying] = useState(false)
-  const [netError, setNetError] = useState<ParsedAppError | null>(null)
-  const [netDepRefresh, setNetDepRefresh] = useState(0)
-  const prevNetBaseRef = useRef<{ vmKey: string; mode: 'off' | 'nat' | 'bridge'; uplink: string }>({
-    vmKey: `${driverID}:${vmName}`,
-    mode: matchedDetail?.network_mode === 'bridge' ? 'bridge' : matchedDetail?.network ? 'nat' : 'off',
-    uplink: '',
+  const {
+    state: netInfo, mode: netMode, uplink: netUplink, error: netError, busy: netApplying,
+    active: netActive, custom: netIsCustom, changed: netDirty, canSwitchUplink, canRepair: canRepairNet,
+    modeDisabled: netModeDisabled, uplinkDisabled: netUplinkDisabled, canApply: canApplyNet,
+    plan, planning, planError, apply: applyNetwork, cancel: cancelNetwork,
+    changeMode, changeUplink, changeBusy, refreshPlan,
+  } = useVMNetworkConfig({
+    name: vmName, locale, running, detail: matchedDetail, editor: 'inspector',
+    disabled: !matchedDetail || detailStale || suspended, onSaved,
   })
-
-  useEffect(() => {
-    const nextVMKey = `${driverID}:${vmName}`
-    const switchedVM = prevNetBaseRef.current.vmKey !== nextVMKey
-    if (switchedVM) {
-      setNetInfo(null)
-      setNetError(null)
-      setNetApplying(false)
-    }
-    if (!matchedDetail) {
-      if (switchedVM) {
-        setNetMode('nat')
-        setNetUplink('')
-        prevNetBaseRef.current = { vmKey: nextVMKey, mode: 'nat', uplink: '' }
-      }
-      return
-    }
-    if (switchedVM) {
-      const initMode = matchedDetail.network_mode === 'bridge' ? 'bridge' : matchedDetail.network ? 'nat' : 'off'
-      setNetMode(initMode)
-      setNetUplink('')
-      prevNetBaseRef.current = { vmKey: nextVMKey, mode: initMode, uplink: '' }
-    }
-    let live = true
-    api.GetVMNetworkSettings(matchedDetail.name)
-      .then((res) => {
-        if (!live || !res) return
-        setNetInfo(res)
-        setNetDepRefresh((v) => v + 1)
-        const m: 'off' | 'nat' | 'bridge' = res.mode === 'bridge' ? 'bridge' : res.mode === 'off' ? 'off' : 'nat'
-        const firstUp = res.adapters?.find((a) => a.status === 'Up')?.guid || res.adapters?.[0]?.guid || ''
-        const nextUplink = res.uplink_guid || firstUp
-        const prevNet = prevNetBaseRef.current
-        if (prevNet.vmKey !== nextVMKey) {
-          setNetMode(m)
-          setNetUplink(nextUplink)
-        } else {
-          setNetMode((cur) => (cur === prevNet.mode ? m : cur))
-          setNetUplink((cur) => (!cur || cur === prevNet.uplink ? nextUplink : cur))
-        }
-        prevNetBaseRef.current = { vmKey: nextVMKey, mode: m, uplink: nextUplink }
-      })
-      .catch((e) => {
-        console.warn('[inspector] GetVMNetworkSettings failed:', e)
-        if (live) setNetError(parseAppError(e))
-      })
-    return () => { live = false }
-  }, [driverID, vmName, matchedDetail?.name, matchedDetail?.network, matchedDetail?.network_mode, running, locale])
-
-  const netActive = running || !!netInfo?.running
-  const netIsCustom = netInfo?.mode === 'custom' || matchedDetail?.network_mode === 'custom'
-  const canSwitchUplink = netInfo?.mode === 'bridge' && netMode === 'bridge' && !netInfo.recovery_pending
-  const { plan, planning, planError } = useNetworkPlan(
-    matchedDetail?.name ?? '',
-    netMode,
-    netUplink,
-    !!matchedDetail && !!netInfo && netMode === 'bridge' && !netIsCustom,
-    `${netDepRefresh}:${locale}`,
-  )
-
-  const baseNetMode = netInfo
-    ? (netInfo.mode === 'bridge' ? 'bridge' : netInfo.mode === 'off' ? 'off' : 'nat')
-    : (matchedDetail?.network_mode === 'bridge' ? 'bridge' : matchedDetail?.network ? 'nat' : 'off')
-  const baseNetUplink = netInfo?.uplink_guid ?? ''
-  const netDirty = !!matchedDetail && !!netInfo && !netIsCustom && (
-    netMode !== baseNetMode || (netMode === 'bridge' && netUplink !== baseNetUplink)
-  )
-  const netLocked = !matchedDetail || detailStale || suspended || netApplying || !netInfo || netIsCustom
-  const netModeDisabled = netLocked || netActive
-  const netUplinkDisabled = netLocked || (netActive && !canSwitchUplink)
-  const canRepairNet = !netLocked && !netActive && !!netInfo?.recovery_pending
-  const canApplyNet = !netLocked && !planning && !planError && (!netActive || canSwitchUplink) && (netMode !== 'bridge' || !!netUplink)
 
   const resState = useMemo(() => deriveSettingsResolutionState({
     form: {
@@ -264,86 +153,25 @@ export const VMInspectorConfig: React.FC<Props> = ({
     return list
   }, [resState.activePresets, resolution])
 
-  const cpuDirty = !!matchedDetail && cpus !== (matchedDetail.cpus || 4)
-  const memDirty = !!matchedDetail && memGB !== baseMemGB
-  const resDirty = !!matchedDetail && resolution !== baseRes
-  const dispDirty = !!matchedDetail && displays !== baseDisplays
-  const dirtyCount = Number(cpuDirty) + Number(memDirty) + Number(resDirty) + Number(dispDirty)
+  const cpuDirty = !!matchedDetail && dirty('cpus')
+  const memDirty = !!matchedDetail && dirty('memory')
+  const dirtyCount = matchedDetail ? changedCount : 0
 
   const pendingCPU = pending.find((p) => p.field === 'cpus')
   const pCores = host.p_core_count > 0 ? host.p_core_count : 0
   const exceedsPCores = pCores > 0 && cpus > pCores
   const formDisabled = !matchedDetail || detailStale || suspended || saving
 
-  const resetStaged = () => {
-    setCpus(matchedDetail?.cpus || 4)
-    setMemGB(baseMemGB)
-    setResolution(baseRes)
-    setDisplays(baseDisplays)
-  }
-
   const commitStaged = async (andRestart: boolean) => {
-    if (!matchedDetail || matchedDetail.name !== vmName || detailStale || saving || suspended || dirtyCount === 0) return
-    setSaving(true)
-    try {
-      const opts = {
-        name: matchedDetail.name,
-        ...(cpuDirty ? { cpus } : {}),
-        ...(memDirty ? { memory: `${memGB}G` } : {}),
-        ...(resDirty ? { resolution, auto_resolution: false } : {}),
-        ...(dispDirty ? { displays } : {}),
-      } as SetOpts
-      const issues = await api.ValidateSet(opts)
-      if (issues && issues.length > 0) {
-        onError(tr('failGeneric'), issues[0].message)
-        return
-      }
-      await api.ApplyVMSettings(opts)
+    if (formDisabled || !dirtyCount) return
+    const result = await submit()
+    if (!result) return
+    if (result.kind !== 'saved') {
+      onError(tr('failGeneric'), result.kind === 'invalid' ? result.issues[0].message : result.error)
+    } else if (!result.stale) {
       onSaved()
-      if (andRestart && running) {
-        onRestart()
-      }
-    } catch (e) {
-      onError(tr('failGeneric'), e)
-    } finally {
-      setSaving(false)
+      if (andRestart && running) onRestart()
     }
-  }
-
-  const applyNetwork = async () => {
-    if (!matchedDetail || matchedDetail.name !== vmName || !canApplyNet || (!netDirty && !canRepairNet)) return
-    setNetApplying(true)
-    setNetError(null)
-    try {
-      const updated = await api.ApplyVMNetwork(matchedDetail.name, netMode, netMode === 'bridge' ? netUplink : '')
-      setNetInfo(updated)
-      setNetDepRefresh((v) => v + 1)
-      const nextMode: 'off' | 'nat' | 'bridge' = updated.mode === 'bridge' ? 'bridge' : updated.mode === 'off' ? 'off' : 'nat'
-      if (updated.mode !== 'custom') setNetMode(nextMode)
-      setNetUplink(updated.uplink_guid || '')
-      prevNetBaseRef.current = { vmKey: `${driverID}:${vmName}`, mode: nextMode, uplink: updated.uplink_guid || '' }
-      onSaved()
-    } catch (e) {
-      setNetError(parseAppError(e))
-      try {
-        const actual = await api.GetVMNetworkSettings(matchedDetail.name)
-        setNetInfo(actual)
-        if (actual.mode !== 'custom') setNetMode(actual.mode === 'bridge' ? 'bridge' : actual.mode === 'off' ? 'off' : 'nat')
-        setNetUplink(actual.uplink_guid || '')
-        setNetDepRefresh((v) => v + 1)
-      } catch (refreshErr) {
-        console.warn('[inspector] refresh network settings after apply failure:', refreshErr)
-      }
-    } finally {
-      setNetApplying(false)
-    }
-  }
-
-  const cancelNetwork = () => {
-    setNetMode(baseNetMode)
-    const firstUp = netInfo?.adapters?.find((a) => a.status === 'Up')?.guid || netInfo?.adapters?.[0]?.guid || ''
-    setNetUplink(baseNetUplink || firstUp)
-    setNetError(null)
   }
 
   const cpuPct = maxCPUs > 1 ? ((cpus - 1) / (maxCPUs - 1)) * 100 : 100
@@ -356,7 +184,7 @@ export const VMInspectorConfig: React.FC<Props> = ({
     disabled: a.status !== 'Up',
   }))
 
-  return (
+  return children(
     <div ref={rootRef} className="insp-config-stack">
       <section className="insp-group">
         <div className="insp-group-title">{tr('inspectorGroupComputeDisplay')}</div>
@@ -389,7 +217,7 @@ export const VMInspectorConfig: React.FC<Props> = ({
                 disabled={formDisabled}
                 aria-label={tr('inspectorFieldCPU')}
                 style={{ '--slider-pct': `${cpuPct}%` } as React.CSSProperties}
-                onChange={(e) => setCpus(Number(e.target.value))}
+                onChange={(e) => set({ cpus: Number(e.target.value) })}
               />
             </div>
             {exceedsPCores && (
@@ -420,7 +248,7 @@ export const VMInspectorConfig: React.FC<Props> = ({
                 disabled={formDisabled}
                 aria-label={tr('inspectorFieldMemory')}
                 style={{ '--slider-pct': `${memPct}%` } as React.CSSProperties}
-                onChange={(e) => setMemGB(Number(e.target.value))}
+                onChange={(e) => set({ memory: `${e.target.value}G` })}
               />
             </div>
           </div>
@@ -432,7 +260,7 @@ export const VMInspectorConfig: React.FC<Props> = ({
               value={resolution}
               options={resOptions}
               disabled={formDisabled}
-              onChange={(v) => setResolution(v)}
+              onChange={(resolution) => set({ resolution })}
             />
           </div>
 
@@ -440,9 +268,9 @@ export const VMInspectorConfig: React.FC<Props> = ({
             <span className="insp-field-label">{tr('inspectorFieldDisplays')}</span>
             <Segmented
               label={tr('inspectorFieldDisplays')}
-              value={String(displays)}
+              value={displays}
               options={DISPLAY_COUNTS.map((o) => ({ ...o, disabled: formDisabled }))}
-              onChange={(v) => setDisplays(Number(v))}
+              onChange={(displays) => set({ displays })}
             />
           </div>
 
@@ -450,7 +278,7 @@ export const VMInspectorConfig: React.FC<Props> = ({
             <div className="insp-commit-bar" role="status">
               <span className="insp-commit-summary">{tr('inspectorUnsavedCount', { n: dirtyCount })}</span>
               <div className="insp-commit-actions">
-                <Button variant="ghost" disabled={formDisabled} onClick={resetStaged}>{tr('inspectorUndo')}</Button>
+                <Button variant="ghost" disabled={formDisabled} onClick={resetForm}>{tr('inspectorUndo')}</Button>
                 <Button variant="secondary" busy={saving} disabled={formDisabled} onClick={() => void commitStaged(false)}>{tr('inspectorSave')}</Button>
                 {running && (
                   <Button variant="primary" busy={saving} disabled={formDisabled} onClick={() => void commitStaged(true)}>
@@ -511,15 +339,7 @@ export const VMInspectorConfig: React.FC<Props> = ({
                   { value: 'nat', label: 'NAT', disabled: netModeDisabled },
                   { value: 'bridge', label: tr('netBridge'), disabled: netModeDisabled },
                 ]}
-                onChange={(v) => {
-                  const next = v as 'off' | 'nat' | 'bridge'
-                  setNetMode(next)
-                  setNetError(null)
-                  if (next === 'bridge' && !netUplink) {
-                    const firstUp = netInfo?.adapters?.find((a) => a.status === 'Up')?.guid || netInfo?.adapters?.[0]?.guid || ''
-                    setNetUplink(firstUp)
-                  }
-                }}
+                onChange={changeMode}
               />
             </div>
             {netIsCustom && <div className="insp-field-hint">{tr('bridgeCustom')}</div>}
@@ -536,7 +356,7 @@ export const VMInspectorConfig: React.FC<Props> = ({
                     value={netUplink}
                     options={nicOptions}
                     disabled={netUplinkDisabled}
-                    onChange={(v) => { setNetUplink(v); setNetError(null) }}
+                    onChange={changeUplink}
                   />
                 ) : (
                   <span className="insp-field-hint">{tr(netInfo ? 'bridgeNoAdapters' : 'bridgeLoading')}</span>
@@ -552,8 +372,8 @@ export const VMInspectorConfig: React.FC<Props> = ({
                 plan={plan}
                 locale={locale}
                 disabled={netUplinkDisabled}
-                onBusy={setNetApplying}
-                onInstalled={() => setNetDepRefresh((v) => v + 1)}
+                onBusy={changeBusy}
+                onInstalled={refreshPlan}
               />
             </div>
           )}

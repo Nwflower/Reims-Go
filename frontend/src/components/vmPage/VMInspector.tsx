@@ -58,97 +58,64 @@ interface Props {
   onError: (title: string, e: unknown) => void
 }
 
-export const VMInspector: React.FC<Props> = ({
-  locale,
-  driverID,
-  vmName,
-  shownName,
-  isMacOSDriver,
-  detail,
-  detailStale = false,
-  stats,
-  host,
-  running,
-  suspended,
-  installing,
-  pending,
-  fixedModeSupported,
-  guestToolsConnected,
-  hostDNS,
-  canUseHostDNS,
-  busyAction,
-  preventSleepBusy = false,
-  logLines,
-  exportingDiagnostics,
-  tab,
-  onTabChange,
-  focusRequest,
-  drawerOpen,
-  collapsed = false,
-  onCloseDrawer,
-  detailsContent,
-  snapshotsContent,
-  onCopy,
-  onTypeText,
-  onTogglePreventSleep,
-  onOpenAdvancedSettings,
-  onRetryDetail,
-  onSaved,
-  onRestart,
-  onExportDiagnostics,
-  onOpenRawLogsDrawer,
-  onToast,
-  onError,
-}) => {
-  const tr = (k: I18nKey) => t(locale, k)
+const DRAWER_QUERY = '(max-width: 1120px)'
+const FOCUSABLE = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
 
-  const tabs = [
-    ...(isMacOSDriver ? [{ value: 'config', label: tr('inspectorTabConfig') }] : []),
-    ...(snapshotsContent ? [{ value: 'snaps', label: tr('inspectorTabSnapshots') }] : []),
-    { value: 'activity', label: tr('inspectorTabActivity') },
-    { value: 'details', label: tr('inspectorTabDetails') },
-  ]
-  const effectiveTab: InspectorTab = tabs.some(({ value }) => value === tab) ? tab : 'details'
-  const asideRef = useRef<HTMLElement>(null)
+// Keep VMInspectorConfig and all inspector tabs mounted in one stable tree
+// position so toggling the narrow slide-over drawer never discards drafts or
+// resets snapshot/activity busy state.
+export const VMInspector: React.FC<Props> = (props) => (
+  props.isMacOSDriver ? (
+    <VMInspectorConfig key={`${props.driverID}:${props.vmName}`} {...props}>
+      {(config) => <InspectorPanel {...props} config={config} />}
+    </VMInspectorConfig>
+  ) : <InspectorPanel {...props} />
+)
+
+function useInspectorDrawer(asideRef: React.RefObject<HTMLElement | null>, open: boolean, onClose: () => void) {
   const prevFocusRef = useRef<HTMLElement | null>(null)
   const wasOpenRef = useRef(false)
 
   useEffect(() => {
-    const isOverlay = typeof window !== 'undefined' && window.matchMedia('(max-width: 1120px)').matches
-    if (drawerOpen && !wasOpenRef.current) {
+    const isOverlay = typeof window !== 'undefined' && window.matchMedia(DRAWER_QUERY).matches
+    if (open && !wasOpenRef.current) {
       prevFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
       if (isOverlay) {
         requestAnimationFrame(() => {
           const root = asideRef.current
           if (!root) return
-          const first = root.querySelector<HTMLElement>('button:not(:disabled), input:not(:disabled), [tabindex]:not([tabindex="-1"])')
+          const first = root.querySelector<HTMLElement>(FOCUSABLE)
           ;(first ?? root).focus({ preventScroll: true })
         })
       }
-    } else if (!drawerOpen && wasOpenRef.current) {
+    } else if (!open && wasOpenRef.current) {
       const prev = prevFocusRef.current
       prevFocusRef.current = null
       if (prev?.isConnected) prev.focus({ preventScroll: true })
     }
-    wasOpenRef.current = drawerOpen
-  }, [drawerOpen])
+    wasOpenRef.current = open
+  }, [asideRef, open])
 
   useEffect(() => {
-    if (!drawerOpen) return
+    if (!open) return
+    const query = window.matchMedia(DRAWER_QUERY)
+    const closeOnDesktop = () => { if (!query.matches) onClose() }
+    closeOnDesktop()
+    query.addEventListener('change', closeOnDesktop)
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (hasVisibleDialog() || e.defaultPrevented) return
       if (e.key === 'Escape') {
         e.preventDefault()
         e.stopPropagation()
-        onCloseDrawer()
+        onClose()
         return
       }
-      if (e.key !== 'Tab' || !window.matchMedia('(max-width: 1120px)').matches) return
+      if (e.key !== 'Tab' || !query.matches) return
       const root = asideRef.current
       if (!root) return
-      const focusables = Array.from(root.querySelectorAll<HTMLElement>(
-        'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
-      )).filter((el) => el.offsetParent !== null)
+      const focusables = Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE))
+        .filter((el) => el.offsetParent !== null)
       if (focusables.length === 0) return
       const first = focusables[0]
       const last = focusables[focusables.length - 1]
@@ -164,8 +131,29 @@ export const VMInspector: React.FC<Props> = ({
       }
     }
     window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [drawerOpen, onCloseDrawer])
+    return () => {
+      query.removeEventListener('change', closeOnDesktop)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [asideRef, open, onClose])
+}
+
+function InspectorPanel({
+  locale, driverID, vmName, shownName, isMacOSDriver, detailStale, running, pending, guestToolsConnected,
+  logLines, exportingDiagnostics, tab, onTabChange, drawerOpen, collapsed, onCloseDrawer, detailsContent,
+  snapshotsContent, onRetryDetail, onExportDiagnostics, onOpenRawLogsDrawer, config,
+}: Props & { config?: React.ReactNode }) {
+  const tr = (k: I18nKey) => t(locale, k)
+  const asideRef = useRef<HTMLElement>(null)
+
+  const tabs = [
+    ...(isMacOSDriver ? [{ value: 'config', label: tr('inspectorTabConfig') }] : []),
+    ...(snapshotsContent ? [{ value: 'snaps', label: tr('inspectorTabSnapshots') }] : []),
+    { value: 'activity', label: tr('inspectorTabActivity') },
+    { value: 'details', label: tr('inspectorTabDetails') },
+  ]
+  const effectiveTab: InspectorTab = tabs.some(({ value }) => value === tab) ? tab : 'details'
+  useInspectorDrawer(asideRef, drawerOpen, onCloseDrawer)
 
   return (
     <>
@@ -200,38 +188,7 @@ export const VMInspector: React.FC<Props> = ({
               {onRetryDetail && <Button variant="ghost" onClick={onRetryDetail}>{tr('refresh')}</Button>}
             </div>
           )}
-          {isMacOSDriver && (
-            <div hidden={effectiveTab !== 'config'}>
-              <VMInspectorConfig
-                key={`${driverID}:${vmName}`}
-                locale={locale}
-                driverID={driverID}
-                vmName={vmName}
-                detail={detail}
-                detailStale={detailStale}
-                stats={stats}
-                host={host}
-                running={running}
-                suspended={suspended}
-                installing={installing}
-                pending={pending}
-                fixedModeSupported={fixedModeSupported}
-                hostDNS={hostDNS}
-                canUseHostDNS={canUseHostDNS}
-                busyAction={busyAction}
-                preventSleepBusy={preventSleepBusy}
-                focusRequest={focusRequest}
-                onCopy={onCopy}
-                onTypeText={onTypeText}
-                onTogglePreventSleep={onTogglePreventSleep}
-                onOpenAdvancedSettings={onOpenAdvancedSettings}
-                onSaved={onSaved}
-                onRestart={onRestart}
-                onToast={onToast}
-                onError={onError}
-              />
-            </div>
-          )}
+          {config && <div hidden={effectiveTab !== 'config'}>{config}</div>}
 
           {effectiveTab === 'snaps' && (
             <div className="insp-pane-stack">{snapshotsContent}</div>

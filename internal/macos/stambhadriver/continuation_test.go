@@ -91,6 +91,56 @@ func setupSupervisedVMFixture(t *testing.T, name string, profile stambhaProfile)
 	return drv, dir
 }
 
+func TestInstallPhaseRequiresEvidence(t *testing.T) {
+	// Manual RAW / boot-volume VMs have no IPSW install evidence and must stay unknown.
+	rawProfile := stambhaProfile{Disk: "system.raw", BootVolume: "boot"}
+	rawDrv, rawDir := setupSupervisedVMFixture(t, "arm-raw", rawProfile)
+	if phase, err := rawDrv.Phase(t.Context(), "arm-raw"); err != nil || phase != "" {
+		t.Fatalf("manual boot VM phase = %q, %v, want empty", phase, err)
+	}
+	if phase, ready, _ := inspectStambhaInstallState(rawDir, rawProfile, true); phase != "" || ready != nil {
+		t.Fatalf("manual running VM phase = %q, ready = %v, want empty/nil", phase, ready)
+	}
+
+	// Completed IPSW-installed VMs clear Restore and InstallState to nil while
+	// retaining GuestNet=true with no attached installer USB image.
+	profile := stambhaProfile{Disk: "system.raw", BootVolume: "installed-boot", GuestNet: true}
+	drv, dir := setupSupervisedVMFixture(t, "arm", profile)
+	log := filepath.Join(dir, "serial.log")
+	if err := os.WriteFile(log, []byte("RGFX: newUserClient from Finder[123]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if phase, err := drv.Phase(t.Context(), "arm"); err != nil || phase != driver.PhaseNormal {
+		t.Fatalf("completed VM phase = %q, %v, want %q", phase, err, driver.PhaseNormal)
+	}
+	if phase, ready, _ := inspectStambhaInstallState(dir, profile, true); phase != driver.PhaseNormal || ready == nil || !*ready {
+		t.Fatalf("completed running VM phase = %q, ready = %v", phase, ready)
+	}
+	// Re-attaching a USB image on an installed VM invalidates ready-by-completed-restore.
+	withUSB := profile
+	withUSB.USBImage = "recovery.raw"
+	if phase, ready, _ := inspectStambhaInstallState(dir, withUSB, true); phase != "" || ready != nil {
+		t.Fatalf("installed VM with USB image phase = %q, ready = %v, want empty/nil", phase, ready)
+	}
+	for _, tc := range []struct{ stage, want string }{
+		{"unexpected", ""},
+		{InstallStageReady, driver.PhaseNormal},
+		{InstallStageSetupAssistant, driver.PhaseNormal},
+	} {
+		profile.InstallState = &stambhaInstallState{Stage: tc.stage}
+		if phase, _, _ := inspectStambhaInstallState(dir, profile, true); phase != tc.want {
+			t.Fatalf("stage %q phase = %q, want %q", tc.stage, phase, tc.want)
+		}
+	}
+	if err := os.WriteFile(log, []byte("ReimsGraphics: present 1 shown, status 0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	phase, ready, _ := inspectStambhaInstallState(dir, profile, true)
+	if phase != driver.PhaseInstaller || ready == nil || !*ready {
+		t.Fatalf("visible setup phase = %q, ready = %v", phase, ready)
+	}
+}
+
 func TestSuperviseInstallContinuesRestoreAndBundleRepairToSetupAssistant(t *testing.T) {
 	drv, dir := setupSupervisedVMFixture(t, "arm-zero", stambhaProfile{
 		USBImage:  "installer.raw",

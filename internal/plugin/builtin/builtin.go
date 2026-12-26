@@ -84,7 +84,7 @@ type HostCallbacks struct {
 func AppVersion() string {
 	v := strings.TrimPrefix(strings.TrimSpace(version.Version), "v")
 	if v == "" || v == "dev" {
-		return "0.2.13"
+		return "0.3.1"
 	}
 	return v
 }

@@ -78,15 +78,15 @@ func TestHandedStartAndResumePropagateHeadless(t *testing.T) {
 		},
 	}
 
-	if err := a.startHandedVM(driverID, "vm-cold", true); err != nil {
-		t.Fatalf("startHandedVM headless err = %v", err)
+	if err := a.startVMWithMode(driverID, "vm-cold", true, nil); err != nil {
+		t.Fatalf("startVMWithMode headless err = %v", err)
 	}
 	if drv.starts != 1 || !drv.startHeadless {
 		t.Fatalf("starts=%d startHeadless=%t, want 1, true", drv.starts, drv.startHeadless)
 	}
 
-	if err := a.resumeHandedVM(driverID, "vm-susp", true); err != nil {
-		t.Fatalf("resumeHandedVM headless err = %v", err)
+	if err := a.resumeVMWithMode(driverID, "vm-susp", true, nil); err != nil {
+		t.Fatalf("resumeVMWithMode headless err = %v", err)
 	}
 	if drv.resumes != 1 || !drv.resumeHeadless {
 		t.Fatalf("resumes=%d resumeHeadless=%t, want 1, true", drv.resumes, drv.resumeHeadless)

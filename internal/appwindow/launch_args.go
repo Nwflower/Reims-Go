@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Nwflower/reims-go/internal/atomicfile"
+	"github.com/Nwflower/reims-go/pkg/atomicfile"
 )
 
 // The desktop window's own flags. `vm start` launches the window with them

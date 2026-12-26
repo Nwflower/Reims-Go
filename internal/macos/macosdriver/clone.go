@@ -22,7 +22,6 @@ import (
 )
 
 var _ driver.CloneDriver = (*ReimsMacOSDriver)(nil)
-var _ driver.CloneResultDriver = (*ReimsMacOSDriver)(nil)
 
 // portInUse reports whether a TCP port is already bound on the loopback
 // interface, so a clone picks a forward that will not collide.

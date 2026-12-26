@@ -99,7 +99,8 @@ func (a suiteAdapter) CloneCoW(ctx context.Context, src, dst string) error {
 	if !ok {
 		return errors.New("driver has no clones")
 	}
-	return cd.CloneCoW(ctx, src, dst, io.Discard, io.Discard)
+	_, err := cd.CloneCoWWithInfo(ctx, src, dst, io.Discard, io.Discard)
+	return err
 }
 
 func (a suiteAdapter) ResizeDisk(ctx context.Context, name, size string) (drivertest.DiskResizeResult, error) {

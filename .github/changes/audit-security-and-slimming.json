@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 35,
+  "authors": ["Nwflower"],
+  "zh": "装完系统退出安装阶段后自动收回临时装机权限，并避免同名 x86 与 ARM 虚拟机互相误认进程。创建或删除虚拟机时加严目录防覆盖和防越界保护，避免误删已有文件或并发创建中的虚拟机。修复关闭 WHPX 兼容降级后重试仍自动改参、单连接下载卡死不超时、网络连接竞速偶尔泄漏、以及忽略 `NO_PROXY` 规则的问题。清理掉已下线的 RapidOCR 残留选项，并随主状态一起下发虚拟机备注和系统版本，减少启动时的重复查询。",
+  "en": "Automatically revoke temporary install-time permissions once a VM leaves setup phases, and keep same-named x86 and ARM VMs from mixing up processes. Guard VM creation and deletion against overwriting non-empty folders or deleting outside the VM root. Fix WHPX fallback retries ignoring the user opt-out, single-stream downloads missing stall timeouts, dual-stack dial connection leaks, and `NO_PROXY` overrides. Remove retired RapidOCR UI options and include VM notes and macOS versions in state snapshots to avoid extra startup requests."
+}

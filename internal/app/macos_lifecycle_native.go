@@ -19,10 +19,10 @@ const (
 	vmMemoryReclaimWaitTimeout = 15 * time.Second
 )
 
+// cachedVMPID is the native reims-ctl window/affinity fallback. Those callers
+// only have a name, so they must never match a different driver's process.
 func (a *App) cachedVMPID(name string) int {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return runningPIDByName(a.vm.lastVMs, name)
+	return a.cachedRunningVMPID(driver.BuiltinReimsMacOSDriverID, name)
 }
 
 func (a *App) waitForVMProcessExit(ctx context.Context, pid int, timeout time.Duration) {
@@ -126,7 +126,7 @@ func (a *App) watchWin10ColdRebootWithMode(name, qmpAddr string, headless bool) 
 				a.clearTelemetryColdRebootPreserve(vmKey(name))
 			}
 		}()
-		oldPID := a.cachedVMPID(name)
+		oldPID := a.cachedRunningVMPID(driver.BuiltinReimsMacOSDriverID, name)
 		svc, err := a.requireLifecycleService()
 		if err != nil {
 			a.emitVMLog(name, "Win10 WHPX cold-reboot aborted: "+err.Error())
@@ -216,7 +216,7 @@ func (a *App) restartMacOSVMWithGrace(ctx context.Context, name string, graceful
 }
 
 func (a *App) restartMacOSVMLocked(ctx context.Context, name string, gracefulTimeout time.Duration) (stopped bool, err error) {
-	oldPID := a.cachedVMPID(name)
+	oldPID := a.cachedRunningVMPID(driver.BuiltinReimsMacOSDriverID, name)
 	if gracefulTimeout > 0 {
 		graceCtx, graceCancel := context.WithTimeout(ctx, gracefulTimeout)
 		stopErr := a.stopVM(graceCtx, driver.BuiltinReimsMacOSDriverID, name, false)

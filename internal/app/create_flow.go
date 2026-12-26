@@ -19,7 +19,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/packetbridge"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
-	"github.com/Nwflower/reims-go/internal/vmstart"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 )
 
 func (a *App) ListPhysicalInstallDisks() ([]host.RawDiskCandidate, error) {
@@ -70,18 +70,20 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 		}
 	}
 	c := reims.NewClient(&cfgCopy, *active)
-	physical := host.IsWindowsWholeDiskPath(opts.Disk) || opts.PhysicalDiskID != ""
-	if physical {
+	if host.IsWindowsWholeDiskPath(opts.Disk) || opts.PhysicalDiskID != "" {
 		if err := c.VerifyInstallDisk(opts.Disk, opts.PhysicalDiskID); err != nil {
 			return err
 		}
 	}
-	autoResolution := opts.AutoResolution != nil && *opts.AutoResolution && vmstart.SupportsAutoResolution(opts.Graphics)
-
-	// Always defer starting to StartVM so commit-memory checks, Win10 cold-reboot
-	// QMP wiring, and Win11 WHPX nested-virt fallback apply uniformly.
+	// Defer to StartVM for the standard memory, QMP and WHPX checks.
 	startAfterCreate := opts.Start
 	opts.Start = false
+	targetDir := reims.ResolveCreateTargetDir(cfgCopy.XDGDataDir(), opts)
+	targetLock, err := vmsvc.LockCreateTarget(targetDir, reims.ErrVMOperationBusy)
+	if err != nil {
+		return err
+	}
+	defer targetLock.Close()
 
 	ctx, cancel := context.WithCancel(createCtx)
 	defer cancel()
@@ -95,34 +97,7 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 	}
 	a.emitVMLog(opts.Name, "Creating VM "+opts.Name+"...")
 
-	targetDir := reims.ResolveCreateTargetDir(cfgCopy.XDGDataDir(), opts)
-	if reims.IsAbortedCreateDir(targetDir) {
-		vms, err := a.listVMsInternal(ctx)
-		if err != nil {
-			finishTask(err)
-			return err
-		}
-		registered := make([]reims.VMListItem, 0, len(vms))
-		for _, vm := range vms {
-			registered = append(registered, reims.VMListItem{Name: vm.Name, Dir: vm.Dir})
-		}
-		if issue := reims.ValidateCreateTargetDir(cfgCopy.XDGDataDir(), opts, registered, cfgCopy.Locale); issue != nil {
-			err := errors.New(issue.Message)
-			finishTask(err)
-			return err
-		}
-		if removed, rerr := reims.CleanAbortedCreateDir(cfgCopy.XDGDataDir(), opts, registered); rerr != nil {
-			a.emitVMLog(opts.Name, "Warning: could not clean unfinished VM directory: "+rerr.Error())
-		} else if removed != "" {
-			a.emitVMLog(opts.Name, "Removed unfinished directory from an earlier interrupted create: "+removed)
-		}
-	}
-
-	// Ensure any requested macOS installer is downloaded via installer.Client
-	// before invoking reims-ctl create, so the Installers page, sidebar, and
-	// concurrent downloads share live byte progress, queueing and deduplication.
-	// reims-ctl create checks the same shared installers directory and reuses
-	// the completed image without downloading again.
+	// Share downloads and progress with the Installers page. reims-ctl reuses the cached image.
 	if dlKind, dlVersion := createInstallerTarget(opts); dlKind != "" {
 		ic := installer.NewClient(&cfgCopy, *active)
 		ic.Downloader = a.activeDownloader
@@ -150,38 +125,29 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 		}
 	}
 
-	// Pre-fetch reims-util's SHA-256 pinned boot assets (OpenCore, OcBinaryData,
-	// and OVMF) via Go's netproxy client so downloads honor Windows system root
-	// certificates, OS proxy settings, GitHub China mirror acceleration, and an
-	// idle-read timeout instead of falling back to reims-util's webpki-roots.
-	if installer.ShouldPrefetchBootAssets(active.Manifest.UtilCommit, active.Manifest.UtilVersion) {
+	// Fetch pinned boot assets through netproxy for system roots, proxy settings and mirrors.
+	log := func(line string) { a.emitVMLog(opts.Name, line) }
+	if err := vmsvc.PrefetchBootAssets(ctx, installer.ShouldPrefetchBootAssets(active.Manifest.UtilCommit, active.Manifest.UtilVersion), func() error {
 		lastStep := ""
-		perr := installer.EnsureCachedAssets(ctx, cfgCopy.XDGCacheDir(), installer.PinnedBootAssets, nil, func(u installer.Update) {
+		return installer.EnsureCachedAssets(ctx, cfgCopy.XDGCacheDir(), installer.PinnedBootAssets, nil, func(u installer.Update) {
 			if u.Kind == installer.KindStep && u.Message != "" && u.Message != lastStep {
 				lastStep = u.Message
 				a.emitVMLog(opts.Name, opts.Name+": "+u.Message)
 			}
 			a.tasks.mgr.update(taskID, u)
 		})
-		if perr != nil {
-			if errors.Is(perr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
-				finishTask(context.Canceled)
-				a.emitVMLog(opts.Name, "Create canceled.")
-				return context.Canceled
-			}
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				finishTask(ctxErr)
-				a.emitVMLog(opts.Name, "Create error: "+ctxErr.Error())
-				return ctxErr
-			}
-			a.emitVMLog(opts.Name, "Pre-fetch boot assets skipped (reims-ctl will retry): "+perr.Error())
+	}, log); err != nil {
+		finishTask(err)
+		if errors.Is(err, context.Canceled) {
+			log("Create canceled.")
+		} else {
+			log("Create error: " + err.Error())
 		}
+		return err
 	}
 
-	// Convert VMDK / RAW disks into qcow2 before invoking reims-ctl create.
-	var convertedTmp string
 	if opts.Disk != "" && reims.NeedsDiskConversion(opts.Disk) {
-		convertedTmp = filepath.Join(cfgCopy.TempDir(), fmt.Sprintf("import-%s-%d.qcow2", opts.Name, time.Now().Unix()))
+		convertedTmp := filepath.Join(cfgCopy.TempDir(), fmt.Sprintf("import-%s-%d.qcow2", opts.Name, time.Now().Unix()))
 		defer os.Remove(convertedTmp)
 		a.emitVMLog(opts.Name, fmt.Sprintf("Converting %s to qcow2 via qemu-img...", filepath.Base(opts.Disk)))
 		env := rt.BuildChildEnv(&cfgCopy, *active)
@@ -201,10 +167,16 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 		opts.DiskMode = "copy"
 	}
 
-	if autoResolution {
-		opts.Resolution, _ = host.RecommendAutoResolution(host.PrimaryDisplayOf(connectedDisplays()), opts.Borderless != nil && *opts.Borderless, c.DisplayFixedMode)
+	creation := vmsvc.MacOSCreate{
+		Target: targetDir, Release: opts.MacOS, FromDisk: opts.SourceMode == "disk" || (opts.SourceMode == "" && opts.Disk != "" && !host.IsWindowsWholeDiskPath(opts.Disk)),
+		Graphics: opts.Graphics, AutoResolution: opts.AutoResolution, Borderless: opts.Borderless,
+		FixedMode: c.DisplayFixedMode, Displays: connectedDisplays,
+		WriteRelease: reims.WriteReleaseRecord, Log: log,
 	}
-	err = c.Create(ctx, opts, w, w)
+	opts.Resolution = creation.Resolution(opts.Resolution)
+	if err = vmsvc.CheckCreateTarget(targetDir); err == nil {
+		err = c.Create(ctx, opts, w, w)
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			err = context.Canceled
@@ -217,22 +189,11 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 		}
 		return err
 	}
-	createdDir := strings.TrimSpace(opts.Dir)
-	if det, serr := c.Show(ctx, opts.Name); serr == nil && det.Directory != "" {
-		createdDir = det.Directory
-	}
-	if createdDir == "" {
-		createdDir = filepath.Join(cfgCopy.XDGDataDir(), "reims-ctl", "vms", opts.Name)
-	}
-	if err := driver.WriteOwnerDriver(createdDir, driver.BuiltinReimsMacOSDriverID); err != nil {
+	det, _ := c.Show(ctx, opts.Name)
+	createdDir, err := creation.Record(det.Directory)
+	if err != nil {
 		finishTask(err)
-		return fmt.Errorf("record VM driver ownership: %w", err)
-	}
-	if autoResolution {
-		if _, err := vmstart.SaveVMAutoResolution(createdDir, true); err != nil {
-			finishTask(err)
-			return err
-		}
+		return err
 	}
 	if postSet, ok := reims.PostCreateSetOptsWithCapture(opts, c.AllowsSetCapture()); ok {
 		var parts []string
@@ -251,26 +212,10 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 	if guestLang == "" && opts.SourceMode != "disk" {
 		guestLang = opencore.DefaultGuestLang(cfgCopy.Locale)
 	}
-	release := ""
-	if opts.SourceMode != "disk" {
-		release = strings.TrimSpace(opts.MacOS)
-	}
-	vmDir := ""
-	if guestLang != "" || release != "" {
-		vmDir = strings.TrimSpace(opts.Dir)
-		if d, serr := c.Show(ctx, opts.Name); serr == nil && d.Directory != "" {
-			vmDir = d.Directory
-		} else if vmDir == "" {
-			vmDir = filepath.Join(cfgCopy.XDGDataDir(), "reims-ctl", "vms", opts.Name)
-		}
-	}
-	if werr := reims.WriteReleaseRecord(vmDir, release); werr != nil {
-		a.emitVMLog(opts.Name, fmt.Sprintf("Warning: could not record macOS release (%s): %v", release, werr))
-	}
 	if guestLang != "" {
 		prep, lerr := a.prep(opts.Name)
 		if lerr == nil {
-			lerr = prep.ApplyGuestLang(ctx, vmDir, guestLang, false)
+			lerr = prep.ApplyGuestLang(ctx, createdDir, guestLang, false)
 		}
 		if lerr != nil {
 			a.emitVMLog(opts.Name, fmt.Sprintf("Warning: could not apply macOS language (%s): %v", guestLang, lerr))
@@ -297,10 +242,8 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 }
 
 func createInstallerTarget(opts reims.CreateOpts) (kind, version string) {
-	if (strings.TrimSpace(opts.Disk) != "" && !host.IsWindowsWholeDiskPath(opts.Disk)) || strings.TrimSpace(opts.Installer) != "" {
-		return "", ""
-	}
-	if opts.SourceMode == "disk" || opts.SourceMode == "installer" {
+	if opts.SourceMode == "disk" || opts.SourceMode == "installer" || strings.TrimSpace(opts.Installer) != "" ||
+		(strings.TrimSpace(opts.Disk) != "" && !host.IsWindowsWholeDiskPath(opts.Disk)) {
 		return "", ""
 	}
 	v := strings.TrimSpace(opts.MacOS)
@@ -383,11 +326,8 @@ func (a *App) PrepareVMProvision(name string, req ProvisionRequest) error {
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(det.Directory) == "" {
-		return fmt.Errorf("VM %q directory is unavailable", name)
-	}
-	if (det.State == "running" || det.State == "paused") && installer.HasProvisionImage(det.Directory) {
-		return fmt.Errorf("cannot overwrite existing REIMSPROV while VM %q is %s; stop the VM first", det.Name, det.State)
+	if err := vmsvc.CheckProvisionTarget(det.Name, det.Directory, det.State, installer.HasProvisionImage); err != nil {
+		return err
 	}
 	req.Password = password
 	return a.prepareVMProvisionForDirLocked(det.Name, det.Directory, req)
@@ -423,37 +363,19 @@ func (a *App) prepareVMProvisionForDirLocked(vmName, vmDir string, req Provision
 		Appearance:  req.Appearance,
 		SLAAccepted: req.SLAAccepted,
 	}
-	if err := installer.ValidateProvisionConfig(&cfg); err != nil {
-		return err
-	}
-
-	installTools := req.InstallGuestTools == nil || *req.InstallGuestTools
-	if installTools {
-		if srv, port, gerr := a.ensureGuestToolsBridge(); gerr == nil && port > 0 {
-			gtCfg, cfgErr := guesttools.LoadOrCreateVMConfig(vmDir, vmName, a.vmSharedDir(vmName), port)
-			if cfgErr == nil && srv != nil {
-				validated, _ := a.validatedShareConfig(gtCfg)
-				srv.RegisterVM(validated)
-			}
-			if cfgErr == nil {
-				for _, pf := range guesttools.ToolsProvisionFiles(gtCfg) {
-					cfg.GuestTools = append(cfg.GuestTools, installer.ProvisionGuestToolFile{
-						Name: pf.Name,
-						Mode: pf.Mode,
-						Data: pf.Data,
-					})
-				}
-			} else {
-				a.emitVMLog(vmName, "Warning: could not stage Guest Tools in REIMSPROV: "+cfgErr.Error())
-			}
-		} else if gerr != nil {
-			a.emitVMLog(vmName, "Warning: skipped Guest Tools in REIMSPROV because Guest Tools bridge is unavailable: "+gerr.Error())
-		} else {
-			a.emitVMLog(vmName, "Warning: skipped Guest Tools in REIMSPROV because Guest Tools bridge port is unavailable.")
-		}
-	}
-
-	if _, err := installer.BuildProvisionDiskImage(vmDir, cfg); err != nil {
+	_, err := vmsvc.PrepareProvision(vmsvc.ProvisionOptions{
+		Dir: vmDir, Name: vmName, SharedDir: a.vmSharedDir(vmName),
+		InstallTools: req.InstallGuestTools == nil || *req.InstallGuestTools,
+		Validate:     func() error { return installer.ValidateProvisionConfig(&cfg) },
+		Bridge:       a.ensureGuestToolsBridge,
+		Register: func(srv *guesttools.Server, gtCfg guesttools.VMConfig) {
+			validated, _ := a.validatedShareConfig(gtCfg)
+			srv.RegisterVM(validated)
+		},
+		Log:   func(line string) { a.emitVMLog(vmName, line) },
+		Build: func() (string, error) { return installer.BuildProvisionDiskImage(vmDir, cfg) },
+	}, &cfg.GuestTools)
+	if err != nil {
 		return err
 	}
 	a.emitVMLog(vmName, "Prepared offline macOS provisioning disk (REIMSPROV) for "+vmName+".")
@@ -463,12 +385,6 @@ func (a *App) prepareVMProvisionForDirLocked(vmName, vmDir string, req Provision
 
 // CreatePlan is the unified recommended configuration returned by App.GetCreatePlan.
 type CreatePlan = reims.CreatePlan
-
-type reimsCreatePlanInput = reims.CreatePlanInput
-
-func buildReimsCreatePlan(in reimsCreatePlanInput) (CreatePlan, error) {
-	return reims.BuildCreatePlan(in)
-}
 
 func listRegisteredReimsVMNames(dataRoot string) []string {
 	if strings.TrimSpace(dataRoot) == "" {

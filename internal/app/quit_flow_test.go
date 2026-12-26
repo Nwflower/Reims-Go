@@ -15,6 +15,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
 	"github.com/Nwflower/reims-go/internal/macos/guest"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 )
@@ -266,7 +267,7 @@ func TestForceQuitStopsRunningVMDuringReloadOrReadOnly(t *testing.T) {
 			a := newDisplayTestApp(t, drv)
 			a.mu.Lock()
 			if mode == "reloading" {
-				a.shell.pluginsReloading = true
+				a.beginPluginReloadLocked()
 			} else {
 				a.root.ReadOnly = true
 			}
@@ -290,7 +291,7 @@ func TestLifecycleServiceForForceQuitRespectsContextDuringStalledReload(t *testi
 	a.shell.pluginLifecycleMu.Lock()
 	defer a.shell.pluginLifecycleMu.Unlock()
 	a.mu.Lock()
-	a.shell.pluginsReloading = true
+	a.beginPluginReloadLocked()
 	a.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
@@ -299,4 +300,29 @@ func TestLifecycleServiceForForceQuitRespectsContextDuringStalledReload(t *testi
 	if svc != nil || !errors.Is(err, ErrServiceUnavailable) {
 		t.Fatalf("lifecycleServiceForForceQuit during stalled reload = (%v, %v), want nil and ErrServiceUnavailable", svc, err)
 	}
+}
+
+func TestForceQuitWaitsForReloadPublication(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := &App{}
+		a.beginPluginReloadLocked()
+		result := make(chan error, 1)
+		go func() {
+			_, err := a.lifecycleServiceForForceQuit(t.Context())
+			result <- err
+		}()
+		synctest.Wait()
+		select {
+		case err := <-result:
+			t.Fatalf("returned before reload ended: %v", err)
+		default:
+		}
+		a.mu.Lock()
+		a.lifecycleSvc = &vmlifecycle.Service{}
+		a.shell.finishReloadLocked()
+		a.mu.Unlock()
+		if err := <-result; err != nil {
+			t.Fatal(err)
+		}
+	})
 }

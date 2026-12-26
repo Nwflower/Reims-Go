@@ -99,7 +99,7 @@ func requestedSelection(next config.Config, commit string, aslr *bool, verifyByt
 		if err != nil {
 			return next, err
 		}
-		if target == nil || target.Kind == StambhaKind {
+		if target == nil || target.runtimeSpec().perKindOnly {
 			return next, fmt.Errorf("%w: %s", ErrNotFound, commit)
 		}
 		if target.BundledWith != "" {

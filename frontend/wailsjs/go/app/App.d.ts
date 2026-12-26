@@ -82,8 +82,6 @@ export function DownloadAndAttachOnlineRecovery(arg1:string,arg2:string):Promise
 
 export function DownloadAppUpdate():Promise<string>;
 
-export function DownloadAutoInstallOCR(arg1:string,arg2:string):Promise<Record<string, any>>;
-
 export function DownloadDistributionAssets(arg1:app.DistroDownloadRequest):Promise<string>;
 
 export function DownloadInstaller(arg1:string):Promise<string>;
@@ -152,13 +150,9 @@ export function GetVMExtraDevices(arg1:string):Promise<Array<reims.ExtraDevice>>
 
 export function GetVMInfo(arg1:string,arg2:string):Promise<driver.VMInfo>;
 
-export function GetVMMacOS(arg1:string):Promise<string>;
-
 export function GetVMNetworkPlan(arg1:string,arg2:string,arg3:string):Promise<app.VMNetworkPlan>;
 
 export function GetVMNetworkSettings(arg1:string):Promise<app.VMNetworkSettings>;
-
-export function GetVMNote(arg1:string,arg2:string):Promise<string>;
 
 export function GetVMPluginSettings(arg1:string):Promise<Record<string, Record<string, any>>>;
 
@@ -175,8 +169,6 @@ export function GetVMThumbnail(arg1:string,arg2:string):Promise<app.VMThumbnail>
 export function GetVMTimezone(arg1:string,arg2:string):Promise<app.VMTimezoneStatus>;
 
 export function GetVMUSB(arg1:string):Promise<reims.USBStatus>;
-
-export function InspectAndroidMedia(arg1:string):Promise<distro.AndroidMediaReport>;
 
 export function InspectPluginArchive(arg1:string):Promise<plugin.ScanReport>;
 
@@ -197,8 +189,6 @@ export function InstallRuntimeOnline(arg1:string):Promise<string>;
 export function InvokePluginCommand(arg1:string,arg2:string,arg3:Record<string, any>):Promise<any>;
 
 export function LinkPluginDev(arg1:string):Promise<plugin.PluginInfo>;
-
-export function ListAndroidPortals():Promise<Array<distro.OfficialAndroidPortal>>;
 
 export function ListAutoInstallers(arg1:string):Promise<Array<app.AutoInstallerProviderView>>;
 

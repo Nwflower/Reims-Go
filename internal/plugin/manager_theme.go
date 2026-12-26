@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// ActiveThemePayload is sent to the frontend to apply L1/L2/Tier-3 themes (§5.1).
+// ActiveThemePayload is sent to the frontend to apply declarative and interactive themes (§5.1).
 type ActiveThemePayload struct {
 	ThemeID       string              `json:"theme_id"`
 	PluginID      string              `json:"plugin_id,omitempty"`

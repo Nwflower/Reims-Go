@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/atomicfile"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/guesttools/rootfs"
+	"github.com/Nwflower/reims-go/pkg/atomicfile"
 	"golang.org/x/net/webdav"
 )
 
@@ -184,14 +184,16 @@ func (s *Server) RegisterVM(cfg VMConfig) {
 		var secret [32]byte
 		rand.Read(secret[:])
 		cur = &registeredVM{
-			hostDropToken: hex.EncodeToString(secret[:]),
-			key:           key,
-			name:          cfg.VMName,
-			dropShares:    newDropShareStore(),
-			dropActive:    make(map[string]*DropEvent),
-			dropNotify:    make(chan struct{}),
-			textActive:    make(map[string]*pendingTextInput),
-			textNotify:    make(chan struct{}),
+			key:  key,
+			name: cfg.VMName,
+			vmDrop: vmDrop{
+				hostDropToken: hex.EncodeToString(secret[:]),
+				dropShares:    newDropShareStore(),
+				drops:         newInputQueue[DropEvent](),
+			},
+			vmTextInput: vmTextInput{
+				texts: newInputQueue[pendingTextInput](),
+			},
 		}
 		cur.dropDAVHandler = &webdav.Handler{
 			Prefix: "/dav-drop/" + cur.name,

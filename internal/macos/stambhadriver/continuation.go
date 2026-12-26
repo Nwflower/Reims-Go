@@ -130,109 +130,49 @@ func cleanInstallerDetail(raw string) string {
 	return strings.TrimSpace(s)
 }
 
+// First match wins. Installer details use spaces where stage IDs use underscores.
+var restorePhaseRules = []struct {
+	phase    string
+	prefixes []string
+}{
+	{"sealing", []string{
+		"set_bootable", "seal_", "create_system_snapshot", "set_autoboot_delay", "unmount_filesystems",
+		"cleanup_",
+	}},
+	{"boot_policy", []string{
+		"create_protected_filesystems", "create_production_", "create_volume_group",
+		"reserve_overprov_space", "install_regulatory_images", "read_new_os_build_version",
+		"install_splat", "generate_boot_policies", "preserve_source_boot_objects",
+		"generate_default_local_policy", "populate_", "bless_", "boot_global_centauri_preboot",
+		"boot_global_centauri_paired_recovery", "restored_fixup_system", "install_kernel_cache",
+		"write_ticket", "check_mounted", "fixup_var", "create_partition_mountpoints", "attest_restore",
+		"set_one_time_boot_command", "set_nvram_variables", "persistent_boot_args", "set_tdm",
+		"recovery_os_", "fsck_recovery_", "mount_recovery_", "macos_", "set_boot_command",
+	}},
+	{"writing_image", []string{
+		"restore_system_image", "write_persistent_files", "perform_short_prepare",
+		"perform_restore_installing", "fdr_restore_", "fdr_prepare", "fdr_recover", "fdr_auto_",
+		"fdr_verify_", "verify_fdr_", "stage_fdr_", "ensure_fdr_", "update_", "install_fud",
+		"await_update_", "boot_global_centauri_host", "commit_sep_os", "await_system_image_invert_retry",
+	}},
+	{"formatting", []string{
+		"preload_keys_for_fsck", "fsck_filesystems", "mount_system_partition", "unmount_unconditionally",
+		"clean_", "clear_", "format_", "create_filesystem_partitions", "perform_main_os_prepare",
+		"reload_filesystem_partitions", "find_volumes_after_format", "prepare_for_system_image",
+		"init_gigalocker", "init_permanent_update_volume", "mount_filesystem",
+	}},
+}
+
 func classifyRestorePhase(step string) string {
-	low := strings.ToLower(strings.TrimSpace(step))
-	switch {
-	case low == "":
-		return "booting"
-	case strings.HasPrefix(low, "set_bootable"),
-		strings.HasPrefix(low, "seal_"),
-		strings.HasPrefix(low, "create_system_snapshot"),
-		strings.HasPrefix(low, "create system snapshot"),
-		strings.HasPrefix(low, "set_autoboot_delay"),
-		strings.HasPrefix(low, "set autoboot delay"),
-		strings.HasPrefix(low, "unmount_filesystems"),
-		strings.HasPrefix(low, "cleanup_"),
-		strings.HasPrefix(low, "cleanup "):
-		return "sealing"
-	case strings.HasPrefix(low, "create_protected_filesystems"),
-		strings.HasPrefix(low, "create_production_"),
-		strings.HasPrefix(low, "create production "),
-		strings.HasPrefix(low, "create_volume_group"),
-		strings.HasPrefix(low, "reserve_overprov_space"),
-		strings.HasPrefix(low, "install_regulatory_images"),
-		strings.HasPrefix(low, "install regulatory images"),
-		strings.HasPrefix(low, "read_new_os_build_version"),
-		strings.HasPrefix(low, "install_splat"),
-		strings.HasPrefix(low, "install splat"),
-		strings.HasPrefix(low, "generate_boot_policies"),
-		strings.HasPrefix(low, "preserve_source_boot_objects"),
-		strings.HasPrefix(low, "preserve source boot objects"),
-		strings.HasPrefix(low, "generate_default_local_policy"),
-		strings.HasPrefix(low, "populate_"),
-		strings.HasPrefix(low, "populate "),
-		strings.HasPrefix(low, "bless_"),
-		strings.HasPrefix(low, "bless "),
-		strings.HasPrefix(low, "boot_global_centauri_preboot"),
-		strings.HasPrefix(low, "boot_global_centauri_paired_recovery"),
-		strings.HasPrefix(low, "restored_fixup_system"),
-		strings.HasPrefix(low, "install_kernel_cache"),
-		strings.HasPrefix(low, "write_ticket"),
-		strings.HasPrefix(low, "check_mounted"),
-		strings.HasPrefix(low, "fixup_var"),
-		strings.HasPrefix(low, "create_partition_mountpoints"),
-		strings.HasPrefix(low, "attest_restore"),
-		strings.HasPrefix(low, "set_one_time_boot_command"),
-		strings.HasPrefix(low, "set_nvram_variables"),
-		strings.HasPrefix(low, "persistent_boot_args"),
-		strings.HasPrefix(low, "set_tdm"),
-		strings.HasPrefix(low, "recovery_os_"),
-		strings.HasPrefix(low, "fsck_recovery_"),
-		strings.HasPrefix(low, "fsck recovery "),
-		strings.HasPrefix(low, "mount_recovery_"),
-		strings.HasPrefix(low, "mount recovery "),
-		strings.HasPrefix(low, "macos_"),
-		strings.HasPrefix(low, "macos "),
-		strings.HasPrefix(low, "set_boot_command"):
-		return "boot_policy"
-	case strings.HasPrefix(low, "restore_system_image"),
-		strings.HasPrefix(low, "write_persistent_files"),
-		strings.HasPrefix(low, "perform_short_prepare"),
-		strings.HasPrefix(low, "perform_restore_installing"),
-		strings.HasPrefix(low, "fdr_restore_"),
-		strings.HasPrefix(low, "fdr_prepare"),
-		strings.HasPrefix(low, "fdr_recover"),
-		strings.HasPrefix(low, "fdr recover"),
-		strings.HasPrefix(low, "fdr_auto_"),
-		strings.HasPrefix(low, "fdr_verify_"),
-		strings.HasPrefix(low, "verify_fdr_"),
-		strings.HasPrefix(low, "stage_fdr_"),
-		strings.HasPrefix(low, "ensure_fdr_"),
-		strings.HasPrefix(low, "update_"),
-		strings.HasPrefix(low, "update "),
-		strings.HasPrefix(low, "install_fud"),
-		strings.HasPrefix(low, "await_update_"),
-		strings.HasPrefix(low, "await update "),
-		strings.HasPrefix(low, "boot_global_centauri_host"),
-		strings.HasPrefix(low, "commit_sep_os"),
-		strings.HasPrefix(low, "commit sep os"),
-		strings.HasPrefix(low, "await_system_image_invert_retry"):
-		return "writing_image"
-	case strings.HasPrefix(low, "preload_keys_for_fsck"),
-		strings.HasPrefix(low, "fsck_filesystems"),
-		strings.HasPrefix(low, "mount_system_partition"),
-		strings.HasPrefix(low, "unmount_unconditionally"),
-		strings.HasPrefix(low, "clean_"),
-		strings.HasPrefix(low, "clear_"),
-		strings.HasPrefix(low, "clear "),
-		strings.HasPrefix(low, "format_"),
-		strings.HasPrefix(low, "format "),
-		strings.HasPrefix(low, "create_filesystem_partitions"),
-		strings.HasPrefix(low, "perform_main_os_prepare"),
-		strings.HasPrefix(low, "reload_filesystem_partitions"),
-		strings.HasPrefix(low, "find_volumes_after_format"),
-		strings.HasPrefix(low, "prepare_for_system_image"),
-		strings.HasPrefix(low, "prepare for system image"),
-		strings.HasPrefix(low, "init_gigalocker"),
-		strings.HasPrefix(low, "init gigalocker"),
-		strings.HasPrefix(low, "init_permanent_update_volume"),
-		strings.HasPrefix(low, "init permanent update volume"),
-		strings.HasPrefix(low, "mount_filesystem"),
-		strings.HasPrefix(low, "mount filesystem"):
-		return "formatting"
-	default:
-		return "booting"
+	normalized := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(step)), " ", "_")
+	for _, rule := range restorePhaseRules {
+		for _, prefix := range rule.prefixes {
+			if strings.HasPrefix(normalized, prefix) {
+				return rule.phase
+			}
+		}
 	}
+	return "booting"
 }
 
 func summarizeInstallProgress(p InstallProgress) plugin.LocalizedText {
@@ -312,9 +252,39 @@ func summarizeInstallProgress(p InstallProgress) plugin.LocalizedText {
 	}
 }
 
+// Keep raw evidence separate from derived progress. Later lines can change
+// the interpretation of earlier failures and image counters.
+type serialParser struct {
+	p                                   InstallProgress
+	restorePending, devRestore          bool
+	expectedMarker                      string
+	userPct, imagePct                   int
+	fdrDenied, installRefused           bool
+	transfer                            transferEvidence
+	amrError, checkpointFail, hardFatal string
+}
+
 // ParseInstallSerial parses serial log lines starting from the current boot or
 // restore attempt's offset and computes progress, readiness, and fatal markers.
 func ParseInstallSerial(r io.Reader, restorePending bool, devRestore bool, currentStage string) (InstallProgress, error) {
+	parser := newSerialParser(restorePending, devRestore, currentStage)
+	scanner := newSerialScanner(r)
+	for scanner.Scan() {
+		parser.observe(scanner.Text())
+	}
+	if err := scanner.Err(); err != nil {
+		return parser.p, err
+	}
+	return parser.progress(), nil
+}
+
+func newSerialScanner(r io.Reader) *bufio.Scanner {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 64<<10), 4<<20)
+	return scanner
+}
+
+func newSerialParser(restorePending, devRestore bool, currentStage string) serialParser {
 	stage := currentStage
 	if restorePending {
 		stage = InstallStageRestoring
@@ -336,153 +306,144 @@ func ParseInstallSerial(r io.Reader, restorePending bool, devRestore bool, curre
 		expectedMarker = developmentRestoreCompleteMarker
 	}
 
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 64<<10), 4<<20)
+	return serialParser{p: p, restorePending: restorePending, devRestore: devRestore, expectedMarker: expectedMarker, userPct: -1, imagePct: -1}
+}
 
-	userPct := -1
-	imagePct := -1
-	fdrDenied := false
-	installRefused := false
-	var transfer transferEvidence
-	amrError := ""
-	checkpointFail := ""
-	var hardFatal string
+func (s *serialParser) observe(raw string) {
+	p := &s.p
+	line := cleanSerialLine(raw)
+	if line == "" {
+		return
+	}
 
-	for scanner.Scan() {
-		line := cleanSerialLine(scanner.Text())
-		if line == "" {
-			continue
+	if strings.HasPrefix(line, "HOST MEMORY ") {
+		if m := reHostMemGuest.FindStringSubmatch(line); len(m) == 2 {
+			if v, err := strconv.Atoi(m[1]); err == nil && v > 0 {
+				p.GuestMemMiB = v
+			}
 		}
+	}
 
-		if strings.HasPrefix(line, "HOST MEMORY ") {
-			if m := reHostMemGuest.FindStringSubmatch(line); len(m) == 2 {
-				if v, err := strconv.Atoi(m[1]); err == nil && v > 0 {
-					p.GuestMemMiB = v
+	if s.restorePending {
+		s.transfer.observe(line)
+		if code := parseNonZeroAMRError(line); code != "" {
+			s.amrError = code
+		}
+		if s.checkpointFail == "" {
+			if code := parseCheckpointFailureCode(line); code != "" {
+				s.checkpointFail = code
+			}
+		}
+	}
+	if strings.Contains(line, "STELA FATAL") {
+		s.hardFatal = "ARM firmware fatal error: " + line
+	}
+	if strings.Contains(line, "INSTALL REFUSED") {
+		s.installRefused = true
+		s.hardFatal = "ARM macOS restore refused: " + line
+	}
+	if strings.Contains(line, "DeviceAuth get SCRT failed") {
+		s.fdrDenied = true
+	}
+
+	if s.restorePending {
+		if line == s.expectedMarker {
+			p.CompleteMarkerSeen = true
+		}
+		if m := reInstallStage.FindStringSubmatch(line); len(m) == 4 {
+			p.Step = m[1]
+			if sec, err := strconv.Atoi(m[2]); err == nil {
+				p.ElapsedSec = sec
+			}
+			p.PhaseKey = classifyRestorePhase(p.Step)
+			if im := reInstallImage.FindStringSubmatch(strings.TrimSpace(m[3])); len(im) == 4 {
+				if done, err := strconv.ParseInt(im[1], 10, 64); err == nil {
+					p.ImageDoneMiB = done
+				}
+				if total, err := strconv.ParseInt(im[2], 10, 64); err == nil {
+					p.ImageTotalMiB = total
+				}
+				if pct, err := strconv.Atoi(im[3]); err == nil {
+					s.imagePct = pct
 				}
 			}
+			return
 		}
-
-		if restorePending {
-			transfer.observe(line)
-			if code := parseNonZeroAMRError(line); code != "" {
-				amrError = code
-			}
-			if checkpointFail == "" {
-				if code := parseCheckpointFailureCode(line); code != "" {
-					checkpointFail = code
+		if m := reUserProgress.FindStringSubmatch(line); len(m) == 2 {
+			if v, err := strconv.Atoi(m[1]); err == nil && v >= 0 && v <= 100 {
+				if v > s.userPct {
+					s.userPct = v
 				}
 			}
+			return
 		}
-		if strings.HasPrefix(line, "STELA FATAL") || strings.Contains(line, "STELA FATAL") {
-			hardFatal = "ARM firmware fatal error: " + line
-		}
-		if strings.HasPrefix(line, "INSTALL REFUSED") || strings.Contains(line, "INSTALL REFUSED") {
-			installRefused = true
-			hardFatal = "ARM macOS restore refused: " + line
-		}
-		if strings.Contains(line, "DeviceAuth get SCRT failed") {
-			fdrDenied = true
-		}
-
-		if restorePending {
-			if line == expectedMarker {
-				p.CompleteMarkerSeen = true
-			}
-			if m := reInstallStage.FindStringSubmatch(line); len(m) == 4 {
-				p.Step = m[1]
-				if sec, err := strconv.Atoi(m[2]); err == nil {
-					p.ElapsedSec = sec
+		if after, ok := strings.CutPrefix(line, "STEP DETAIL installer:"); ok {
+			detail := cleanInstallerDetail(after)
+			if detail != "" {
+				if p.Step == "" {
+					p.Step = detail
 				}
-				p.PhaseKey = classifyRestorePhase(p.Step)
-				if im := reInstallImage.FindStringSubmatch(strings.TrimSpace(m[3])); len(im) == 4 {
-					if done, err := strconv.ParseInt(im[1], 10, 64); err == nil {
-						p.ImageDoneMiB = done
-					}
-					if total, err := strconv.ParseInt(im[2], 10, 64); err == nil {
-						p.ImageTotalMiB = total
-					}
-					if pct, err := strconv.Atoi(im[3]); err == nil {
-						imagePct = pct
-					}
+				if phase := classifyRestorePhase(detail); phase != "booting" || p.PhaseKey == "" {
+					p.PhaseKey = phase
 				}
-				continue
 			}
-			if m := reUserProgress.FindStringSubmatch(line); len(m) == 2 {
-				if v, err := strconv.Atoi(m[1]); err == nil && v >= 0 && v <= 100 {
-					if v > userPct {
-						userPct = v
-					}
-				}
-				continue
-			}
-			if after, ok := strings.CutPrefix(line, "STEP DETAIL installer:"); ok {
-				detail := cleanInstallerDetail(after)
-				if detail != "" {
-					if p.Step == "" {
-						p.Step = detail
-					}
-					if phase := classifyRestorePhase(detail); phase != "booting" || p.PhaseKey == "" {
-						p.PhaseKey = phase
-					}
-				}
-				continue
-			}
-			if strings.HasPrefix(line, "STELA RESTART code=0x15") {
-				p.RestartCode15 = true
-			}
-			continue
-		}
-
-		// Installed boots (first_boot, setup_assistant, normal).
-		if strings.HasPrefix(line, "BOOT macOS, single-user to repair the Metal plugin") {
-			p.PhaseKey = "bundle_repair"
-			p.Step = "bundle_repair"
-		} else if strings.Contains(line, "BUNDLE REPAIR directories created; restarting") {
-			p.BundleRepairRestart = true
-			p.PhaseKey = "bundle_repair"
-			p.Step = "bundle_repair_restarting"
-		} else if strings.HasPrefix(line, "BOOT macOS (") {
-			if p.PhaseKey == "" {
-				p.PhaseKey = "booting_macos"
-			}
+			return
 		}
 		if strings.HasPrefix(line, "STELA RESTART code=0x15") {
 			p.RestartCode15 = true
 		}
-		if strings.Contains(line, "STOP reset: Restart: apple-wdt:") {
-			p.WatchdogReset = true
-		}
-		if strings.HasPrefix(line, "STELA POWER-OFF code=0x17") || strings.Contains(line, "STOP reset: PowerOff:") {
-			p.PowerOff = true
-		}
-		if reReimsPresent.MatchString(line) {
-			p.FrameReady = true
-		}
-		if strings.Contains(line, "RGFX: newUserClient") {
-			switch {
-			case strings.Contains(line, "from Language Chooser["), strings.Contains(line, "from Setup Assistant["):
-				p.LanguageOrSetupSeen = true
-			case strings.Contains(line, "from Finder["):
-				p.DesktopOrLoginReady = true
-			case strings.Contains(line, "from SecurityAgent[") && !p.LanguageOrSetupSeen:
-				p.DesktopOrLoginReady = true
-			}
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return p, err
+		return
 	}
 
-	if restorePending {
+	// Installed boots (first_boot, setup_assistant, normal).
+	if strings.HasPrefix(line, "BOOT macOS, single-user to repair the Metal plugin") {
+		p.PhaseKey = "bundle_repair"
+		p.Step = "bundle_repair"
+	} else if strings.Contains(line, "BUNDLE REPAIR directories created; restarting") {
+		p.BundleRepairRestart = true
+		p.PhaseKey = "bundle_repair"
+		p.Step = "bundle_repair_restarting"
+	} else if strings.HasPrefix(line, "BOOT macOS (") {
+		if p.PhaseKey == "" {
+			p.PhaseKey = "booting_macos"
+		}
+	}
+	if strings.HasPrefix(line, "STELA RESTART code=0x15") {
+		p.RestartCode15 = true
+	}
+	if strings.Contains(line, "STOP reset: Restart: apple-wdt:") {
+		p.WatchdogReset = true
+	}
+	if strings.HasPrefix(line, "STELA POWER-OFF code=0x17") || strings.Contains(line, "STOP reset: PowerOff:") {
+		p.PowerOff = true
+	}
+	if reReimsPresent.MatchString(line) {
+		p.FrameReady = true
+	}
+	if strings.Contains(line, "RGFX: newUserClient") {
+		switch {
+		case strings.Contains(line, "from Language Chooser["), strings.Contains(line, "from Setup Assistant["):
+			p.LanguageOrSetupSeen = true
+		case strings.Contains(line, "from Finder["):
+			p.DesktopOrLoginReady = true
+		case strings.Contains(line, "from SecurityAgent[") && !p.LanguageOrSetupSeen:
+			p.DesktopOrLoginReady = true
+		}
+	}
+}
+
+func (s *serialParser) progress() InstallProgress {
+	p := s.p
+	if s.restorePending {
 		pct := 0
-		if userPct > pct {
-			pct = userPct
+		if s.userPct > pct {
+			pct = s.userPct
 		}
 		// Apple's image counter runs from 0% to 100% while user-progress sits at 23-24%,
 		// then stays at 100% for the remaining boot-policy and sealing steps. Map active
 		// image writing into 24-85% so progress advances smoothly and never hits 100% early.
-		if imagePct > 0 && userPct <= 24 {
-			mapped := 24 + (imagePct*61)/100
+		if s.imagePct > 0 && s.userPct <= 24 {
+			mapped := 24 + (s.imagePct*61)/100
 			if mapped > pct {
 				pct = mapped
 			}
@@ -496,33 +457,33 @@ func ParseInstallSerial(r io.Reader, restorePending bool, devRestore bool, curre
 		p.Percent = pct
 	}
 
-	if restorePending && !p.CompleteMarkerSeen && installRefused && !fdrDenied &&
-		transfer.matchesRefusal(amrError, hardFatal) {
+	if s.restorePending && !p.CompleteMarkerSeen && s.installRefused && !s.fdrDenied &&
+		s.transfer.matchesRefusal(s.amrError, s.hardFatal) {
 		p.FailureReason = transferFailure
-	} else if restorePending && !devRestore && !p.CompleteMarkerSeen {
-		if fdrDenied {
+	} else if s.restorePending && !s.devRestore && !p.CompleteMarkerSeen {
+		if s.fdrDenied {
 			p.FailureReason = fdrDeniedErrorText
-		} else if installRefused || amrError != "" {
-			code := amrError
+		} else if s.installRefused || s.amrError != "" {
+			code := s.amrError
 			if code == "" {
-				code = checkpointFail
+				code = s.checkpointFail
 			}
 			p.FailureReason = formatStockRestoreRefusedError(code)
-		} else if hardFatal != "" {
-			p.FailureReason = hardFatal
+		} else if s.hardFatal != "" {
+			p.FailureReason = s.hardFatal
 		}
-	} else if hardFatal != "" {
-		p.FailureReason = hardFatal
-	} else if fdrDenied && !p.CompleteMarkerSeen && (!restorePending || !devRestore) {
+	} else if s.hardFatal != "" {
+		p.FailureReason = s.hardFatal
+	} else if s.fdrDenied && !p.CompleteMarkerSeen && (!s.restorePending || !s.devRestore) {
 		p.FailureReason = fdrDeniedErrorText
 	}
 
 	p.FailureReason = conciseInstallError(p.FailureReason)
-	if !restorePending && p.DesktopOrLoginReady {
+	if !s.restorePending && p.DesktopOrLoginReady {
 		p.Stage = InstallStageReady
 	}
 	p.Summary = summarizeInstallProgress(p)
-	return p, nil
+	return p
 }
 
 func currentSerialSize(dir string) int64 {
@@ -661,15 +622,15 @@ func inspectStambhaInstallState(dir string, profile stambhaProfile, running bool
 		}
 		return phase, ready, fields
 
-	case profile.InstallState != nil && profile.InstallState.Stage != "" && profile.InstallState.Stage != InstallStageReady:
+	case profile.InstallState != nil && (profile.InstallState.Stage == InstallStageFirstBoot || profile.InstallState.Stage == InstallStageSetupAssistant):
 		st := profile.InstallState
-		prog, _ := readInstallSerialFrom(dir, st.LogOffset, false, false, st.Stage)
+		prog, err := readInstallSerialFrom(dir, st.LogOffset, false, false, st.Stage)
 		if prog.GuestMemMiB > 0 {
 			fields["guest_memory_mib"] = prog.GuestMemMiB
 		} else if gm := latestGuestMemoryMiB(dir); gm > 0 {
 			fields["guest_memory_mib"] = gm
 		}
-		if prog.DesktopOrLoginReady {
+		if err == nil && prog.DesktopOrLoginReady && prog.FailureReason == "" {
 			phase = driver.PhaseNormal
 			if running {
 				ready = &trueVal
@@ -687,33 +648,31 @@ func inspectStambhaInstallState(dir string, profile stambhaProfile, running bool
 		} else if !running && prog.WatchdogReset {
 			fields["install_notice"] = "watchdog_reset"
 		}
-		if st.Stage == InstallStageFirstBoot {
-			phase = driver.PhaseInstaller
-			if running {
-				ready = &falseVal
-			}
-			return phase, ready, fields
-		}
-		// setup_assistant stage
+		// A visible Setup Assistant is ready for input but still protected.
+		phase = driver.PhaseInstaller
 		if running {
-			if prog.FrameReady {
-				phase = driver.PhaseNormal
+			ready = &falseVal
+			if st.Stage == InstallStageSetupAssistant && prog.FrameReady {
 				ready = &trueVal
 				fields["setup_window_ready"] = true
-			} else {
-				phase = driver.PhaseInstaller
-				ready = &falseVal
 			}
-		} else {
-			phase = driver.PhaseNormal
 		}
 		return phase, ready, fields
 
 	default:
-		phase = driver.PhaseNormal
 		if gm := latestGuestMemoryMiB(dir); gm > 0 {
 			fields["guest_memory_mib"] = gm
 		}
+		// Completed IPSW-installed VMs retain GuestNet=true with no installer
+		// USB image after SuperviseInstall clears InstallState to nil. Manual
+		// RAW/boot-volume VMs (GuestNet=false) and unrecognized explicit stages
+		// have no install evidence and stay unknown so strict callers fail closed.
+		readyByState := profile.InstallState != nil && profile.InstallState.Stage == InstallStageReady
+		readyByCompletedRestore := profile.InstallState == nil && profile.GuestNet && profile.USBImage == ""
+		if !readyByState && !readyByCompletedRestore {
+			return "", nil, fields
+		}
+		phase = driver.PhaseNormal
 		if running {
 			ready = &trueVal
 		}

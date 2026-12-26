@@ -505,7 +505,8 @@ func (a wslSuiteAdapter) RunSnapshot(ctx context.Context, name, operation, snapN
 	return a.d.RunSnapshot(ctx, name, operation, snapName, io.Discard, io.Discard)
 }
 func (a wslSuiteAdapter) CloneCoW(ctx context.Context, source, clone string) error {
-	return a.d.CloneCoW(ctx, source, clone, io.Discard, io.Discard)
+	_, err := a.d.CloneCoWWithInfo(ctx, source, clone, io.Discard, io.Discard)
+	return err
 }
 
 func TestWSLDriverPassesContractSuite(t *testing.T) {

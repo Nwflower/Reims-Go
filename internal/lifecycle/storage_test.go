@@ -17,9 +17,9 @@ func (d *testDriver) RunSnapshot(_ context.Context, name, operation, snapName st
 	d.storageCalls = append(d.storageCalls, operation+":"+name+":"+snapName)
 	return nil
 }
-func (d *testDriver) CloneCoW(_ context.Context, sourceName, cloneName string, _, _ io.Writer) error {
+func (d *testDriver) CloneCoWWithInfo(_ context.Context, sourceName, cloneName string, _, _ io.Writer) (driver.VMInfo, error) {
 	d.storageCalls = append(d.storageCalls, "clone:"+sourceName+":"+cloneName)
-	return nil
+	return driver.VMInfo{Name: cloneName, Directory: "copy-dir"}, nil
 }
 func (d *testDriver) ResizeDisk(_ context.Context, name, newSize string, _, _ io.Writer) (driver.DiskResizeResult, error) {
 	d.storageCalls = append(d.storageCalls, "resize:"+name+":"+newSize)
@@ -27,6 +27,11 @@ func (d *testDriver) ResizeDisk(_ context.Context, name, newSize string, _, _ io
 }
 func (d *testDriver) CompactDisk(_ context.Context, name string, _, _ io.Writer) (driver.DiskCompactResult, error) {
 	d.storageCalls = append(d.storageCalls, "compact:"+name)
+	return driver.DiskCompactResult{Path: d.id}, nil
+}
+
+func (d *testDriver) OptimizeDisk(_ context.Context, name string, _, _ io.Writer) (driver.DiskCompactResult, error) {
+	d.storageCalls = append(d.storageCalls, "optimize:"+name)
 	return driver.DiskCompactResult{Path: d.id}, nil
 }
 
@@ -55,8 +60,9 @@ func TestStorageOperationsResolveSameNameByDriver(t *testing.T) {
 	if err := svc.RunSnapshot(ctx, driver.NewVMRef(a.id, "dev"), "create", "before", io.Discard, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.CloneCoW(ctx, driver.NewVMRef(a.id, "dev"), "copy", io.Discard, io.Discard); err != nil {
-		t.Fatal(err)
+	cloned, err := svc.CloneCoWWithInfo(ctx, driver.NewVMRef(a.id, "dev"), "copy", io.Discard, io.Discard)
+	if err != nil || cloned.DriverID != a.id || cloned.Directory != "copy-dir" || cloned.Name != "copy" {
+		t.Fatalf("clone = %+v, %v", cloned, err)
 	}
 	if _, err := svc.ResizeDisk(ctx, driver.NewVMRef(b.id, "dev"), "128G", io.Discard, io.Discard); err != nil {
 		t.Fatal(err)

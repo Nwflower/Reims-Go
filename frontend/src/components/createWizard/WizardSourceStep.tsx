@@ -3,7 +3,7 @@ import { I18nKey, locText, parseAppError, t } from '../../i18n'
 import { STAMBHA_DRIVER_ID } from '../../lib/endpoints'
 import { filePickerPattern, hasGuestImagePicker } from '../../lib/guestDrivers'
 import { ActiveInstallerMatch, taskInstallerPhase } from '../../lib/tasks'
-import type { AndroidMediaReport, CreateOpts, Distribution, DriverSummary, HostReport, Locale, OfficialAndroidPortal, Release, Task } from '../../types'
+import type { CreateOpts, Distribution, DriverSummary, HostReport, Locale, Release, Task } from '../../types'
 import { Button } from '../../ui/controls'
 import { PopupSelect, Segmented, SetGroup, SetRow } from '../../ui/settings'
 import { api } from '../../wails'
@@ -35,8 +35,6 @@ interface Props {
   distributions?: Distribution[]
   distroBootModes?: string[]
   distroTask?: Task
-  androidPortals?: OfficialAndroidPortal[]
-  androidMediaReport?: AndroidMediaReport | null
   driverReadinessWarn?: string
   onArmMode: (mode: 'ipsw' | 'manual') => void
   isCached: (v: string) => boolean
@@ -74,8 +72,6 @@ export const WizardSourceStep: React.FC<Props> = ({
   distributions = [],
   distroBootModes = [],
   distroTask,
-  androidPortals = [],
-  androidMediaReport = null,
   driverReadinessWarn = '',
   onArmMode,
   isCached,
@@ -159,11 +155,11 @@ export const WizardSourceStep: React.FC<Props> = ({
             {distributions.length > 0 && activeDriver.create_schema?.properties?.distro && (
               <>
                 <SetRow
-                  title={locText(activeDriver.create_schema.properties.distro.title, locale, 'Distribution')}
+                  title={locText(activeDriver.create_schema.properties.distro.title, locale, tr('wizardDistribution'))}
                   disabled={driverCreating}
                   control={
                     <PopupSelect
-                      label={locText(activeDriver.create_schema.properties.distro.title, locale, 'Distribution')}
+                      label={locText(activeDriver.create_schema.properties.distro.title, locale, tr('wizardDistribution'))}
                       value={String(driverOpts.distro ?? distributions[0].id)}
                       options={distributions.map((dist) => ({
                         value: dist.id,
@@ -175,14 +171,14 @@ export const WizardSourceStep: React.FC<Props> = ({
                   }
                 />
                 <SetRow
-                  title={locale.startsWith('zh') ? '官方镜像' : 'Official Image'}
+                  title={tr('wizardOfficialImage')}
                   desc={distroTask?.status === 'running'
-                    ? (distroTask.step || (locale.startsWith('zh') ? '正在下载并校验官方镜像…' : 'Downloading and verifying official image…'))
+                    ? (distroTask.step || tr('wizardOfficialImageDownloading'))
                     : distroTask?.status === 'done'
-                      ? (locale.startsWith('zh') ? '官方镜像已下载并校验完成' : 'Official image downloaded and verified')
+                      ? tr('wizardOfficialImageVerified')
                       : distroTask?.status === 'failed'
                         ? <span className="warn-text">{distroTask.error}</span>
-                        : (locale.startsWith('zh') ? '直接从发行版官方源下载并校验 SHA 摘要，完成后自动填入路径' : 'Download and checksum-verify directly from official upstream mirrors')}
+                        : tr('wizardOfficialImageHint')}
                   control={distroTask?.status === 'running' ? (
                     <Button variant="ghost" onClick={() => void onCancelTask(distroTask.id)}>
                       {tr('cancel')}
@@ -200,7 +196,7 @@ export const WizardSourceStep: React.FC<Props> = ({
                         }).catch((e) => onErr(parseAppError(e).summary))
                       }}
                     >
-                      {locale.startsWith('zh') ? '下载官方镜像' : 'Download Official'}
+                      {tr('wizardOfficialImageDownload')}
                     </Button>
                   )}
                 />
@@ -266,34 +262,6 @@ export const WizardSourceStep: React.FC<Props> = ({
                 } : undefined}
               />
             </Suspense>
-          )}
-          {androidMediaReport && (
-            <div className={androidMediaReport.supported ? 'notice' : 'notice notice-warn'} role="status">
-              <div><strong>{androidMediaReport.format}</strong> · {androidMediaReport.summary}</div>
-              {androidMediaReport.security_patch_level && (
-                <div className="mono">Security Patch: {androidMediaReport.security_patch_level}</div>
-              )}
-              {(androidMediaReport.partitions?.length ?? 0) > 0 && (
-                <div className="mono">
-                  {androidMediaReport.partitions!.slice(0, 8).map((p) => p.name).join(', ')}
-                  {androidMediaReport.partitions!.length > 8 ? ` (+${androidMediaReport.partitions!.length - 8})` : ''}
-                </div>
-              )}
-              {androidMediaReport.warnings?.map((w, idx) => (
-                <div key={idx} className="warn-text">{w}</div>
-              ))}
-            </div>
-          )}
-          {androidPortals.length > 0 && (
-            <SetGroup title={locale.startsWith('zh') ? '官方原件获取入口（仅官方发布方）' : 'Official Upstream Sources'}>
-              {androidPortals.map((portal) => (
-                <SetRow
-                  key={portal.id}
-                  title={`${portal.name} (${portal.arch})`}
-                  desc={`${portal.official_url} · ${portal.notes}`}
-                />
-              ))}
-            </SetGroup>
           )}
         </div>
       ) : (

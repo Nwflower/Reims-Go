@@ -24,7 +24,7 @@ type rawSigningKey struct {
 
 // builtinTrustedKeys holds official/verified ed25519 public keys published by
 // the reims-go organization. Populate entries once org release keys are minted
-// in reims-go/plugins/keys/.
+// in reims-go/plugin-market.
 var builtinTrustedKeys = []rawSigningKey{}
 
 // DefaultKeyring returns the trusted ed25519 signing keyring built into the

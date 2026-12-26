@@ -12,9 +12,6 @@ import { WordmarkLoader } from './WordmarkLoader'
 
 // Cards are revealed in pages as the feed scrolls into view.
 const PAGE_SIZE = 24
-// A manual refresh keeps the loader up at least this long, so it reads as a
-// response instead of a flicker.
-const MIN_REFRESH_MS = 900
 const QUERY_DEBOUNCE_MS = 180
 
 const KIND_LABELS: Record<string, I18nKey> = {
@@ -100,14 +97,9 @@ export const PluginMarket: React.FC<Props> = ({
     const id = ++seq.current
     const { query: q, kind: k } = params.current
     setSyncing(true)
-    const started = Date.now()
     if (force) setRefreshing(true)
     try {
       const res = await api.BrowsePluginMarket(q, k, true, force)
-      if (force) {
-        const wait = MIN_REFRESH_MS - (Date.now() - started)
-        if (wait > 0) await new Promise((r) => window.setTimeout(r, wait))
-      }
       if (id !== seq.current) return
       setResult(res)
       synced.current = true

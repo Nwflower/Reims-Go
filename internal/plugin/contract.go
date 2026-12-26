@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"reflect"
 	"regexp"
 	"sort"
 	"strings"
@@ -35,31 +34,23 @@ const (
 var ContributionCatalog = map[string]ContractStatus{
 	"themes":         ContractStable,
 	"channels":       ContractStable,
-	"uiScripts":      ContractExperimental, // theme.uiScript is the implemented path
 	"locales":        ContractStable,
 	"inputFilters":   ContractStable,
-	"vmTemplates":    ContractExperimental,
-	"runtimeSources": ContractExperimental,
 	"runtimeKinds":   ContractStable,
-	"runtimes":       ContractExperimental,
 	"guestDrivers":   ContractStable,
 	"downloaders":    ContractStable,
 	"hooks":          ContractStable,
 	"ruleHooks":      ContractStable,
 	"commands":       ContractStable,
 	"menus":          ContractStable,
-	"vmCards":        ContractExperimental,
-	"settingsPages":  ContractExperimental,
-	"statusItems":    ContractExperimental,
 	"panels":         ContractStable,
 	"imageSources":   ContractStable,
 	"autoInstallers": ContractStable,
 	"views":          ContractStable,
-	"diagnostics":    ContractExperimental,
+	"diagnostics":    ContractStable,
 }
 
-// ThemeFieldCatalog lists theme fields whose host support is still pending.
-// Fields not listed here are stable.
+// ThemeFieldCatalog lists theme features advertised in the handshake.
 var ThemeFieldCatalog = map[string]ContractStatus{
 	"icons":     ContractStable,
 	"brandMark": ContractStable,
@@ -68,13 +59,10 @@ var ThemeFieldCatalog = map[string]ContractStatus{
 
 // Slot content kinds.
 const (
-	SlotDecoration   = "decoration"   // theme decorations
-	SlotMount        = "mount"        // UI SDK mountSlot
-	SlotPanel        = "panel"        // panels
-	SlotMenu         = "menu"         // menus
-	SlotStatusItem   = "statusItem"   // statusItems
-	SlotVMCard       = "vmCard"       // vmCards
-	SlotSettingsPage = "settingsPage" // settingsPages
+	SlotDecoration = "decoration" // theme decorations
+	SlotMount      = "mount"      // UI SDK mountSlot
+	SlotPanel      = "panel"      // panels
+	SlotMenu       = "menu"       // menus
 )
 
 // SlotSpec describes one UI slot: whether its anchor is rendered (Status),
@@ -96,9 +84,9 @@ func anchorSlot(status ContractStatus, max int, extra map[string]ContractStatus)
 // UISlotCatalog lists every supported UI slot and accepted contribution kinds.
 var UISlotCatalog = map[string]SlotSpec{
 	"sidebar.footer":  anchorSlot(ContractStable, 2, map[string]ContractStatus{SlotPanel: ContractExperimental}),
-	"statusbar.right": anchorSlot(ContractStable, 4, map[string]ContractStatus{SlotStatusItem: ContractExperimental}),
-	"vm.card":         anchorSlot(ContractStable, 6, map[string]ContractStatus{SlotVMCard: ContractExperimental, SlotPanel: ContractExperimental}),
-	"settings.plugin": anchorSlot(ContractStable, 16, map[string]ContractStatus{SlotPanel: ContractStable, SlotSettingsPage: ContractExperimental}),
+	"statusbar.right": anchorSlot(ContractStable, 4, nil),
+	"vm.card":         anchorSlot(ContractStable, 6, map[string]ContractStatus{SlotPanel: ContractExperimental}),
+	"settings.plugin": anchorSlot(ContractStable, 16, map[string]ContractStatus{SlotPanel: ContractStable}),
 	"vm.preview.tl":   anchorSlot(ContractStable, 2, nil),
 	"vm.preview.tr":   anchorSlot(ContractStable, 2, nil),
 	"vm.preview.bl":   anchorSlot(ContractStable, 2, nil),
@@ -110,7 +98,7 @@ var UISlotCatalog = map[string]SlotSpec{
 	"nav.item.trailing":  anchorSlot(ContractStable, 2, nil),
 	"vm.header.trailing": anchorSlot(ContractStable, 4, map[string]ContractStatus{SlotMenu: ContractExperimental}),
 	"vm.toolbar":         anchorSlot(ContractStable, 8, map[string]ContractStatus{SlotMenu: ContractStable}),
-	"statusbar.left":     anchorSlot(ContractStable, 4, map[string]ContractStatus{SlotStatusItem: ContractExperimental}),
+	"statusbar.left":     anchorSlot(ContractStable, 4, nil),
 	"create.source":      anchorSlot(ContractStable, 4, map[string]ContractStatus{SlotPanel: ContractExperimental}),
 }
 
@@ -151,31 +139,23 @@ var ThemeIconNames = []string{
 	"guest-linux", "guest-windows", "guest-android", "remote-desktop", "remote-control", "terminal",
 }
 
-// GuestDriverFieldCatalog lists `guestDrivers[]` fields whose host support is
-// not stable. Fields not listed here are stable.
-var GuestDriverFieldCatalog = map[string]ContractStatus{
-	"consoleEndpoint": ContractStable, // console router: qmp proxy or a driver-served console
-	"pasteCombo":      ContractStable,
-	"keymap":          ContractStable,
-}
-
 // HostCapabilityCatalog lists the driver-side and Host API features added by
 // pluginApi 1.1 and 1.2. Stable entries are advertised as `driver.*` / `host.*`
 // features in the Sidecar handshake.
 var HostCapabilityCatalog = map[string]ContractStatus{
-	"driver.snapshot":             ContractStable,
-	"driver.clone":                ContractStable,
-	"driver.disk":                 ContractStable,
-	"driver.logs":                 ContractStable,
-	"driver.phase":                ContractStable,
-	"driver.runtimeKind.external": ContractStable,
-	"driver.pasteCombo":           ContractStable,
-	"driver.keymap":               ContractStable,
-	"driver.hosted":               ContractStable,
-	"driver.createPlan":           ContractStable,
-	"host.vm.spawn.ref":           ContractStable,
-	"host.vm.reportState":         ContractStable,
-	"driver.console":              ContractStable,
+	"driver.snapshot":                ContractStable,
+	"driver.clone":                   ContractStable,
+	"driver.disk":                    ContractStable,
+	"driver.logs":                    ContractStable,
+	"driver.phase":                   ContractStable,
+	"driver.runtimeKind.external":    ContractStable,
+	"driver.pasteCombo":              ContractStable,
+	"driver.keymap":                  ContractStable,
+	"driver.hosted":                  ContractStable,
+	"driver.createPlan":              ContractStable,
+	"host.vm.spawn.ref":              ContractStable,
+	"host.vm.reportState":            ContractStable,
+	"driver.console":                 ContractStable,
 	"host.download":                  ContractStable,
 	"host.download.timeouts":         ContractStable,
 	"host.download.customMirror":     ContractStable,
@@ -361,11 +341,6 @@ func validateUIContract(m Manifest) error {
 			return err
 		}
 	}
-	for _, si := range m.Contributes.StatusItems {
-		if err := checkSlot("status item", si.ID, si.Slot, SlotStatusItem); err != nil {
-			return err
-		}
-	}
 	seenImageSources := map[string]bool{}
 	for _, src := range m.Contributes.ImageSources {
 		if !reContributionID.MatchString(src.ID) {
@@ -483,12 +458,41 @@ func validateUIContract(m Manifest) error {
 	return nil
 }
 
-// ContractFindings reports non-blocking contract advisories for `plugin
-// doctor` and the install-time scan: experimental entries the manifest relies
-// on, fields this host does not know, and missing engines ranges. raw is the
-// plugin.json text the manifest was decoded from.
+// Decode a current manifest once. For unknown fields, retry permissively so
+// an advisory cannot mask a later type error in a recognized field.
+func decodeManifest(raw []byte) (Manifest, []ScanFinding, error) {
+	var m Manifest
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	err := dec.Decode(&m)
+	if err == nil {
+		if len(bytes.Trim(raw[dec.InputOffset():], " \t\r\n")) != 0 {
+			return Manifest{}, nil, fmt.Errorf("unexpected data after plugin.json")
+		}
+		return m, nil, nil
+	}
+	if !strings.Contains(err.Error(), "unknown field") {
+		return Manifest{}, nil, err
+	}
+	var compat Manifest
+	compatErr := json.Unmarshal(raw, &compat)
+	unknown := ScanFinding{
+		Severity: ScanSeverityPending, Check: "contract-unknown-field", Target: "plugin.json", Message: err.Error(),
+		Localized: LocalizedText{
+			ZhCN: "清单含本宿主不认识的字段，会被忽略：" + err.Error(),
+			EnUS: "plugin.json has a field this host does not know; it is ignored: " + err.Error(),
+		},
+	}
+	return compat, []ScanFinding{unknown}, compatErr
+}
+
+// ContractFindings reports non-blocking contract advisories. Pass nil for
+// raw when the scanner already collected unknown fields during decoding.
 func ContractFindings(m Manifest, raw []byte) []ScanFinding {
 	var out []ScanFinding
+	if len(raw) > 0 {
+		_, out, _ = decodeManifest(bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf")))
+	}
 	add := func(check, target, msg, zh, en string) {
 		out = append(out, ScanFinding{Severity: ScanSeverityPending, Check: check, Target: target, Message: msg,
 			Localized: LocalizedText{ZhCN: zh, EnUS: en}})
@@ -499,11 +503,6 @@ func ContractFindings(m Manifest, raw []byte) []ScanFinding {
 			what+" is experimental: the host does not act on it yet and it carries no compatibility promise")
 	}
 
-	for _, key := range usedContributionKeys(m.Contributes) {
-		if ContributionCatalog[key] == ContractExperimental {
-			experimental("contributes."+key, "contributes."+key)
-		}
-	}
 	slotUse := func(what, id, slot, kind string) {
 		if spec, ok := UISlotCatalog[slot]; ok && spec.Accepts[kind] == ContractExperimental {
 			experimental(what+":"+id, fmt.Sprintf("%s in slot %s", what, slot))
@@ -514,44 +513,6 @@ func ContractFindings(m Manifest, raw []byte) []ScanFinding {
 	}
 	for _, mc := range m.Contributes.Menus {
 		slotUse("menu", mc.ID, mc.Slot, SlotMenu)
-	}
-	for _, v := range m.Contributes.Views {
-		if spec, ok := ViewLocationCatalog[v.Location]; ok && spec.Status == ContractExperimental && ContributionCatalog["views"] == ContractStable {
-			experimental("view:"+v.ID, "view location "+v.Location)
-		}
-	}
-	for _, th := range m.Contributes.Themes {
-		if len(th.Icons) > 0 && ThemeFieldCatalog["icons"] == ContractExperimental {
-			experimental("theme:"+th.ID, "theme icons")
-		}
-		if th.BrandMark != "" && ThemeFieldCatalog["brandMark"] == ContractExperimental {
-			experimental("theme:"+th.ID, "theme brandMark")
-		}
-		if th.Layout != nil && ThemeFieldCatalog["layout"] == ContractExperimental {
-			experimental("theme:"+th.ID, "theme layout")
-		}
-		for _, d := range th.Decorations {
-			if spec, ok := UISlotCatalog[d.Slot]; ok && spec.Status == ContractExperimental {
-				experimental("theme:"+th.ID, "decoration in slot "+d.Slot)
-			}
-		}
-	}
-
-	for _, gd := range m.Contributes.GuestDrivers {
-		if gd.ConsoleEndpoint != "" && GuestDriverFieldCatalog["consoleEndpoint"] == ContractExperimental {
-			experimental("guestDriver:"+gd.ID, "guestDrivers.consoleEndpoint")
-		}
-	}
-
-	if len(raw) > 0 {
-		dec := json.NewDecoder(bytes.NewReader(bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf"))))
-		dec.DisallowUnknownFields()
-		var strict Manifest
-		if err := dec.Decode(&strict); err != nil && strings.Contains(err.Error(), "unknown field") {
-			add("contract-unknown-field", "plugin.json", err.Error(),
-				"清单含本宿主不认识的字段，会被忽略："+err.Error(),
-				"plugin.json has a field this host does not know; it is ignored: "+err.Error())
-		}
 	}
 
 	hasIframeImageSource := false
@@ -571,20 +532,6 @@ func ContractFindings(m Manifest, raw []byte) []ScanFinding {
 		add("contract-engines", "engines.bridgeApi", "declare engines.bridgeApi for panels and views",
 			"面板与视图建议声明 engines.bridgeApi",
 			"Declare engines.bridgeApi for panels and views")
-	}
-	return out
-}
-
-// usedContributionKeys returns the JSON names of non-empty contributes lists.
-func usedContributionKeys(c Contributes) []string {
-	var out []string
-	v := reflect.ValueOf(c)
-	t := v.Type()
-	for i := 0; i < t.NumField(); i++ {
-		name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
-		if f := v.Field(i); f.Kind() == reflect.Slice && f.Len() > 0 {
-			out = append(out, name)
-		}
 	}
 	return out
 }

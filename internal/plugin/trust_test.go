@@ -185,7 +185,7 @@ func TestStaleIndexDoesNotVouch(t *testing.T) {
 	}
 }
 
-func TestOfficialMarketInstallEnablesAndRecordsPermissions(t *testing.T) {
+func TestOfficialMarketIndexTrustAutoEnables(t *testing.T) {
 	const id = "official.theme.clip"
 	srv, _ := marketFixture(t, id, plugin.TrustOfficial, []string{"host:clipboard"})
 	mgr := newTrustTestManager(t)
@@ -198,12 +198,15 @@ func TestOfficialMarketInstallEnablesAndRecordsPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("install: %v", err)
 	}
-	if info.Trust != plugin.TrustOfficial || info.NeedsApproval || !info.Enabled || info.State != plugin.StateActive ||
-		!slices.Equal(info.ApprovedPermissions, []string{"host:clipboard"}) {
-		t.Fatalf("expected one-click activation with permission recorded: %+v", info)
+	if info.Trust != plugin.TrustOfficial || info.NeedsApproval || !info.Enabled || !slices.Equal(info.ApprovedPermissions, []string{"host:clipboard"}) {
+		t.Fatalf("official market install should auto-enable and pin permissions: %+v", info)
 	}
 	if err := mgr.Disable(context.Background(), id); err != nil {
 		t.Fatal(err)
+	}
+	updated, err := mc.InstallFromMarket(context.Background(), mgr, id, market.MarketInstallOptions{})
+	if err != nil || updated.Enabled || updated.NeedsApproval || !slices.Equal(updated.ApprovedPermissions, []string{"host:clipboard"}) {
+		t.Fatalf("same-entry reinstall should preserve disabled choice and approval: %+v, %v", updated, err)
 	}
 	if err := mgr.Enable(context.Background(), id, false); err != nil {
 		t.Fatalf("re-enable official market plugin: %v", err)
@@ -275,6 +278,9 @@ func TestMarketTrustAndEntryChanges(t *testing.T) {
 			Schema: 1, ID: id, Version: version, Publisher: "Reims-Go", License: "MIT",
 			Name: plugin.LocalizedText{EnUS: id}, Engines: plugin.Engines{PluginAPI: "^1.0.0", UIAPI: "^2.0.0"},
 			Permissions: []string{"ui:script", "host:clipboard"},
+			Settings: &plugin.SettingsSchema{Scope: "vm", Properties: map[string]plugin.SettingProperty{
+				"allow_ai_access": {Type: "boolean", Default: false},
+			}},
 			Contributes: plugin.Contributes{Themes: []plugin.ThemeContribution{{
 				ID: id, Name: plugin.LocalizedText{EnUS: id}, Stylesheet: "theme.css", UIScript: "theme.js",
 			}}},
@@ -315,11 +321,20 @@ func TestMarketTrustAndEntryChanges(t *testing.T) {
 		t.Run(string(tc.source)+"-"+string(tc.trust), func(t *testing.T) {
 			mgr := newTrustTestManager(t)
 			requireReview(t, mgr, install(t, mgr, first, tc.source, tc.trust))
-			if err := mgr.Enable(ctx, id, true); err != nil {
-				t.Fatal(err)
-			}
 		})
 	}
+	t.Run("official market index trust auto-enables on fresh install", func(t *testing.T) {
+		mgr := newTrustTestManager(t)
+		info, err := mgr.InstallArchiveWithSource(ctx, first, plugin.SourceMarket, plugin.PackageInstallOptions{
+			IndexTrust: plugin.TrustOfficial,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !info.Enabled || info.NeedsApproval || info.EntryHash != sha256HexBytes([]byte("// first")) {
+			t.Fatalf("official market index install should auto-enable and pin entry hash: %+v", info)
+		}
+	})
 	t.Run("upgrade and tampering", func(t *testing.T) {
 		mgr := newTrustTestManager(t)
 		info := install(t, mgr, first, plugin.SourceMarket, plugin.TrustOfficial)

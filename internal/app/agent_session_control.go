@@ -21,9 +21,7 @@ func (a *App) handlePluginPermissionDeniedForVM(mgr *plugin.Manager, pluginID, v
 
 func (a *App) handlePluginPermissionDeniedForVMGuarded(mgr *plugin.Manager, pluginID, vmKey, vmName, reason string, guard *controlResumeGuard) {
 	if mgr == nil && guard == nil {
-		a.mu.Lock()
-		mgr = a.pluginMgr
-		a.mu.Unlock()
+		mgr = a.currentPlugins().pluginMgr
 	}
 	vmKey, driverID, vmName, reason := normalizeDeniedVMTarget(vmKey, vmName, reason)
 
@@ -112,9 +110,9 @@ func (a *App) finalizePermissionDeniedSession(
 	}
 	if revokeApprovedPhase {
 		if sess.phaseToken != 0 {
-			a.revokeProtectedPhaseGuarded(mgr, sess.pluginID, vmKey, reason, sess.phaseToken, guard)
+			a.revokeProtectedPhase(phaseRevocation{mgr: mgr, pluginID: sess.pluginID, vmKey: vmKey, token: sess.phaseToken, guard: guard}, reason)
 		} else if a.verifyControlResumeGuard(guard) == nil && !a.hasActiveAgentSessionOwnedBy(vmKey, sess.pluginID) {
-			a.revokeApprovedProtectedPhaseForPluginVM(sess.pluginID, vmKey, reason)
+			a.revokeProtectedPhase(phaseRevocation{mgr: mgr, vmKey: vmKey, pluginID: sess.pluginID, approvedOnly: true, guard: guard}, reason)
 		}
 	}
 	if ov != nil && !a.hasActiveAgentSession(vmKey) {
@@ -200,21 +198,16 @@ func (a *App) abortAgentSessionsForPluginPermissionDenial(mgr *plugin.Manager, p
 func (a *App) finalizeEndedAgentSession(mgr *plugin.Manager, sess *agentSession, vmKey, reason string, completed bool) {
 	sess.cancel()
 	if mgr == nil {
-		a.mu.Lock()
-		mgr = a.pluginMgr
-		a.mu.Unlock()
+		mgr = a.currentPlugins().pluginMgr
 	}
 	if mgr != nil && sess.secretSetting != "" && (!completed || !sess.saveUnlockCredential) && !a.hasActiveAgentSession(vmKey) {
 		_ = mgr.SetSecretSetting(sess.pluginID, vmKey, sess.secretSetting, "")
 	}
 	if sess.phaseToken != 0 {
-		a.revokeProtectedPhaseGuarded(mgr, sess.pluginID, vmKey, reason, sess.phaseToken, nil)
+		a.revokeProtectedPhase(phaseRevocation{mgr: mgr, pluginID: sess.pluginID, vmKey: vmKey, token: sess.phaseToken, guard: nil}, reason)
 	} else if !a.hasActiveAgentSessionOwnedBy(vmKey, sess.pluginID) {
-		if reason == "confirmation_denied" || reason == "permission_denied" {
-			a.revokeApprovedProtectedPhaseForPluginVM(sess.pluginID, vmKey, reason)
-		} else {
-			a.revokeProtectedPhaseForPluginVM(sess.pluginID, vmKey, reason)
-		}
+		a.revokeProtectedPhase(phaseRevocation{mgr: mgr, vmKey: vmKey, pluginID: sess.pluginID,
+			approvedOnly: reason == "confirmation_denied" || reason == "permission_denied"}, reason)
 	}
 	handOffToGuide := a.prepareInstallGuideRestoreAfterSession(sess, completed)
 
@@ -253,7 +246,7 @@ func (a *App) finalizeEndedAgentSession(mgr *plugin.Manager, sess *agentSession,
 	if handOffToGuide || isMacOSDriverID(sess.driverID) {
 		a.wakePoll()
 	}
-	a.emitStateChangedEvent()
+	a.emitStateChanged()
 }
 
 // stopAgentSessionsForInactivePlugins tears down any live Agent/auto-install
@@ -286,7 +279,7 @@ func (a *App) stopAgentSessionsForInactivePlugins(mgr *plugin.Manager) {
 	}
 	ov := a.sessions.overlay
 	a.sessions.mu.Unlock()
-	a.revokeProtectedPhaseForInactivePlugins(reg, mgr.Broker(), "plugin_disabled")
+	a.revokeProtectedPhase(phaseRevocation{mgr: mgr, inactiveIn: reg}, "plugin_disabled")
 	if len(stale) == 0 && len(staleCompleted) == 0 {
 		return
 	}
@@ -302,9 +295,8 @@ func (a *App) stopAgentSessionsForInactivePlugins(mgr *plugin.Manager) {
 	}
 	for _, sess := range stale {
 		sess.cancel()
-		a.revokeProtectedPhaseForPluginVM(sess.pluginID, sess.vmKey, "plugin_disabled")
 		if sess.ephemeralGrant {
-			a.revokeEphemeralVMAccess(sess.pluginID, sess.vmKey)
+			a.revokeEphemeralVMAccessGuarded(sess.pluginID, sess.vmKey, sess.ephemeralToken, nil)
 		}
 		if sess.secretSetting != "" {
 			_ = mgr.SetSecretSetting(sess.pluginID, sess.vmKey, sess.secretSetting, "")
@@ -323,14 +315,14 @@ func (a *App) stopAgentSessionsForInactivePlugins(mgr *plugin.Manager) {
 	if restoreGuides {
 		a.wakePoll()
 	}
-	a.emitStateChangedEvent()
+	a.emitStateChanged()
 }
 
 // StopAgentSession immediately cancels the active Agent/auto-install session on
 // the VM, revokes protected-phase authorization, notifies the plugin via
 // `session/stopped`, and tears down the VM-window overlay.
 func (a *App) StopAgentSession(driverID, name string) error {
-	return a.stopAgentSessionGuarded(nil, driverID, name, nil)
+	return a.stopAgentSessionGuarded(nil, driverID, name, nil, 0)
 }
 
 // PauseAgentSession pauses an active Agent/auto-install session on the VM,
@@ -353,9 +345,7 @@ func (a *App) PauseAgentSession(driverID, name string) error {
 	a.sessions.mu.Unlock()
 
 	a.syncTakeoverTargets()
-	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
+	mgr := a.currentPlugins().pluginMgr
 	if mgr != nil {
 		mgr.NotifySidecar(pluginID, "session/paused", map[string]any{
 			"vm":     key,
@@ -366,7 +356,7 @@ func (a *App) PauseAgentSession(driverID, name string) error {
 		}
 	}
 	a.refreshAgentSessionVisuals(key)
-	a.emitStateChangedEvent()
+	a.emitStateChanged()
 	return nil
 }
 
@@ -416,7 +406,7 @@ func (a *App) handlePhysicalUserTakeover(vmKey, reason string) {
 		}
 	}
 	a.refreshAgentSessionVisuals(vmKey)
-	a.emitStateChangedEvent()
+	a.emitStateChanged()
 }
 
 func (a *App) checkUserTakeover(vmKey, vmName string) error {
@@ -555,9 +545,9 @@ func (a *App) syncTakeoverTargets() {
 	}
 }
 
-func (a *App) closeAgentSessions() {
+func (a *App) closeAgentSessions(shutdown bool) {
 	a.sessions.mu.Lock()
-	a.sessions.shuttingDown = true
+	a.sessions.shuttingDown = a.sessions.shuttingDown || shutdown
 	mon := a.sessions.takeoverMon
 	a.sessions.takeoverMon = nil
 	ov := a.sessions.overlay

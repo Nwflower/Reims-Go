@@ -6,22 +6,15 @@ import "github.com/Nwflower/reims-go/pkg/pluginproto"
 type Contributes struct {
 	Themes         []ThemeContribution         `json:"themes,omitempty"`
 	Channels       []ChannelContribution       `json:"channels,omitempty"`
-	UIScripts      []UIScriptContribution      `json:"uiScripts,omitempty"`
 	Locales        []LocaleContribution        `json:"locales,omitempty"`
 	InputFilters   []InputFilterContribution   `json:"inputFilters,omitempty"`
-	VMTemplates    []VMTemplateContribution    `json:"vmTemplates,omitempty"`
-	RuntimeSources []RuntimeSourceContribution `json:"runtimeSources,omitempty"`
 	RuntimeKinds   []RuntimeKindContribution   `json:"runtimeKinds,omitempty"`
-	Runtimes       []RuntimePackContribution   `json:"runtimes,omitempty"`
 	GuestDrivers   []GuestDriverContribution   `json:"guestDrivers,omitempty"`
 	Downloaders    []DownloaderContribution    `json:"downloaders,omitempty"`
 	Hooks          []HookContribution          `json:"hooks,omitempty"`
 	RuleHooks      []RuleHook                  `json:"ruleHooks,omitempty"`
 	Commands       []CommandContribution       `json:"commands,omitempty"`
 	Menus          []MenuContribution          `json:"menus,omitempty"`
-	VMCards        []VMCardContribution        `json:"vmCards,omitempty"`
-	SettingsPages  []SettingsPageContribution  `json:"settingsPages,omitempty"`
-	StatusItems    []StatusItemContribution    `json:"statusItems,omitempty"`
 	Panels         []PanelContribution         `json:"panels,omitempty"`
 	ImageSources   []ImageSourceContribution   `json:"imageSources,omitempty"`
 	AutoInstallers []AutoInstallerContribution `json:"autoInstallers,omitempty"`
@@ -113,14 +106,6 @@ type ThemeDecorationState struct {
 	FPS    int      `json:"fps,omitempty"`
 }
 
-// UIScriptContribution registers a trusted interactive theme script.
-type UIScriptContribution struct {
-	ID       string `json:"id"`
-	ThemeID  string `json:"themeId"`
-	Script   string `json:"script"`
-	PluginID string `json:"pluginId,omitempty"`
-}
-
 // PluginManifestOverride translates manifest metadata of a target third-party plugin.
 type PluginManifestOverride struct {
 	Name        string            `json:"name,omitempty"`
@@ -137,17 +122,7 @@ type PluginLocaleOverride struct {
 	MessagesFile string                  `json:"messagesFile,omitempty"`
 }
 
-// ResolvedLocaleFont is a ready-to-load @font-face descriptor served via AssetServer.
-type ResolvedLocaleFont struct {
-	Family       string `json:"family"`
-	URL          string `json:"url"`
-	Weight       string `json:"weight,omitempty"`
-	Style        string `json:"style,omitempty"`
-	UnicodeRange string `json:"unicodeRange,omitempty"`
-}
-
-// LocaleContribution registers additional UI and/or backend/CLI translations,
-// optional bundled CJK/regional WebFonts, and cross-plugin translation overrides.
+// LocaleContribution registers UI, backend and cross-plugin translations.
 type LocaleContribution struct {
 	Locale          string                          `json:"locale"`
 	Label           string                          `json:"label,omitempty"`
@@ -158,7 +133,6 @@ type LocaleContribution struct {
 	Files           map[string]string               `json:"files,omitempty"` // domain -> relative JSON path (core, vm, wizard, settings, plugins, native, macosGlossary)
 	Messages        map[string]string               `json:"messages,omitempty"`
 	Backend         map[string]string               `json:"backend,omitempty"`
-	Fonts           []ThemeFont                     `json:"fonts,omitempty"`
 	PluginOverrides map[string]PluginLocaleOverride `json:"pluginOverrides,omitempty"`
 	PluginID        string                          `json:"pluginId,omitempty"`
 	TrustRank       int                             `json:"-"`
@@ -173,7 +147,6 @@ type ResolvedLocalePack struct {
 	HasUIMessages  bool                         `json:"has_ui_messages,omitempty"`
 	Messages       map[string]string            `json:"messages,omitempty"`
 	PluginMessages map[string]map[string]string `json:"plugin_messages,omitempty"`
-	Fonts          []ResolvedLocaleFont         `json:"fonts,omitempty"`
 	PluginIDs      []string                     `json:"pluginIds,omitempty"`
 }
 
@@ -191,7 +164,7 @@ type InputFilterContribution struct {
 	PluginID   string        `json:"pluginId,omitempty"`
 }
 
-// VMTemplateContribution contributes a VM creation preset.
+// The following two types remain only for the app’s legacy UI bindings.
 type VMTemplateContribution struct {
 	ID          string         `json:"id"`
 	DriverID    string         `json:"driverId,omitempty"`
@@ -224,16 +197,6 @@ type RuntimeKindContribution struct {
 	UtilityExecutable string        `json:"utilityExecutable,omitempty"`
 	ControlQemuEnv    string        `json:"controlQemuEnv,omitempty"`
 	PluginID          string        `json:"pluginId,omitempty"`
-}
-
-// RuntimePackContribution declares an archive/binary runtime package inside a plugin.
-type RuntimePackContribution struct {
-	Kind         string   `json:"kind"`
-	Version      string   `json:"version"`
-	RuntimeAPI   string   `json:"runtimeApi"`
-	Capabilities []string `json:"capabilities,omitempty"`
-	Dir          string   `json:"dir,omitempty"`
-	PluginID     string   `json:"pluginId,omitempty"`
 }
 
 // GuestDriverContribution declares a guest VM driver provided by an L3 Sidecar or builtin.
@@ -271,7 +234,7 @@ type GuestOSInfo = pluginproto.GuestOSInfo
 // ReportedVMState is the payload of `host/vm.reportState`.
 type ReportedVMState = pluginproto.ReportedVMState
 
-// HookContribution subscribes a Sidecar or L2 script to a lifecycle event.
+// HookContribution subscribes a Sidecar to a lifecycle event.
 type HookContribution struct {
 	Event    string `json:"event"`
 	Priority int    `json:"priority,omitempty"`
@@ -297,7 +260,7 @@ type MenuContribution struct {
 	PluginID string        `json:"pluginId,omitempty"`
 }
 
-// VMCardContribution contributes key-value info to `vm.card`.
+// The following three types remain only for the app’s legacy UI bindings.
 type VMCardContribution struct {
 	ID       string        `json:"id"`
 	Title    LocalizedText `json:"title"`

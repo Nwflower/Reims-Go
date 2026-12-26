@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
 // NotifySidecar sends a fire-and-forget notification (such as
@@ -112,45 +113,22 @@ func (m *Manager) CallHostAPI(ctx context.Context, pluginID, method string, para
 		rawParams = b
 	}
 
-	var (
-		res any
-		err error
-	)
-	switch method {
-	case "host/notify":
-		if m.broker == nil {
-			return errors.New("broker unavailable")
-		}
-		var req struct {
-			Title string `json:"title"`
-			Body  string `json:"body"`
-		}
-		if err := json.Unmarshal(rawParams, &req); err != nil {
-			return err
-		}
-		res, err = map[string]any{"ok": true}, m.broker.Notify(pluginID, req.Title, req.Body)
-	case "host/audit":
-		if m.broker != nil {
-			if !m.broker.allowRate(pluginID) {
-				return fmt.Errorf("plugin %q exceeded audit rate limit", pluginID)
-			}
-			var req struct {
-				Message string `json:"message"`
-			}
-			_ = json.Unmarshal(rawParams, &req)
-			m.broker.Audit(pluginID, "PLUGIN", req.Message)
-		}
-		res = map[string]any{"ok": true}
-	default:
-		var handler RPCRequestHandler
-		if m.opts.HostHandlers != nil {
-			handler = m.opts.HostHandlers(pluginID)[method]
-		}
-		if handler == nil {
+	handler := brokerHostHandlers(pluginID, m.broker)[method]
+	if handler != nil {
+		spec, ok := pluginproto.Lookup(method)
+		if !ok || m.broker == nil {
 			return fmt.Errorf("host API method %q is unavailable", method)
 		}
-		res, err = handler(ctx, rawParams)
+		if err := m.broker.AuthorizeAll(pluginID, method, spec.Permissions); err != nil {
+			return err
+		}
+	} else if m.opts.HostHandlers != nil {
+		handler = m.opts.HostHandlers(pluginID)[method]
 	}
+	if handler == nil {
+		return fmt.Errorf("host API method %q is unavailable", method)
+	}
+	res, err := handler(ctx, rawParams)
 	if err != nil {
 		return err
 	}
@@ -231,7 +209,7 @@ func (m *Manager) ChannelMessage(ctx context.Context, pluginID, channelID, sessi
 	return response.Message, nil
 }
 
-func (m *Manager) buildSidecarActivator(man Manifest, exePath string, blockingAllowed bool) Activator {
+func (m *Manager) buildSidecarActivator(man Manifest, exePath string) Activator {
 	return func(ctx context.Context, sc *Scope) error {
 		pid := man.ID
 		var (
@@ -301,11 +279,10 @@ func (m *Manager) buildSidecarActivator(man Manifest, exePath string, blockingAl
 		for _, hk := range man.Contributes.Hooks {
 			h := hk
 			m.registry.Hooks().Subscribe(sc, HookRegistration{
-				PluginID:        pid,
-				Event:           h.Event,
-				Priority:        h.Priority,
-				Blocking:        h.Blocking,
-				BlockingAllowed: blockingAllowed,
+				PluginID: pid,
+				Event:    h.Event,
+				Priority: h.Priority,
+				Blocking: h.Blocking,
 				Handler: func(hctx context.Context, payload any) (any, error) {
 					switch h.Event {
 					case EventVMBeforeStart:

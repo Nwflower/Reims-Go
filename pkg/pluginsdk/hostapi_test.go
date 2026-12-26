@@ -60,7 +60,7 @@ func answerHostCalls(out *io.PipeReader, in *io.PipeWriter, replies []any, got c
 	br := bufio.NewReader(out)
 	queue := append([]any(nil), replies...)
 	for {
-		frame, err := readFrame(br)
+		frame, err := pluginproto.ReadFrame(br)
 		if err != nil {
 			return
 		}
@@ -180,7 +180,7 @@ func TestHostErrorCodeReachesTheCaller(t *testing.T) {
 	go func() {
 		br := bufio.NewReader(outR)
 		for {
-			frame, err := readFrame(br)
+			frame, err := pluginproto.ReadFrame(br)
 			if err != nil {
 				return
 			}

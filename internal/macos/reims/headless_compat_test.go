@@ -16,15 +16,7 @@ func headlessTestClient(t *testing.T, helpMode string) (Client, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	startHeadlessProbeMu.Lock()
-	previous := startHeadlessProbeCache
-	startHeadlessProbeCache = map[startHeadlessProbeKey]bool{}
-	startHeadlessProbeMu.Unlock()
-	t.Cleanup(func() {
-		startHeadlessProbeMu.Lock()
-		startHeadlessProbeCache = previous
-		startHeadlessProbeMu.Unlock()
-	})
+	resetHelpCache(t, startHeadlessProbe)
 	dir := t.TempDir()
 	return Client{
 		Binary: exe,
@@ -38,7 +30,7 @@ func headlessTestClient(t *testing.T, helpMode string) (Client, string) {
 
 func TestReimsCTLSupportsStartHeadless(t *testing.T) {
 	for _, path := range []string{"", filepath.Join(t.TempDir(), "missing.exe")} {
-		if _, err := probeReimsCTLSupportsStartHeadless(path, nil); !os.IsNotExist(err) {
+		if _, err := startHeadlessProbe.check(path, nil); !os.IsNotExist(err) {
 			t.Errorf("probe error for %q = %v, want file not found", path, err)
 		}
 		if ReimsCTLSupportsStartHeadless(path, nil) {
@@ -115,7 +107,7 @@ func TestProbeReimsCTLSupportsStartHeadlessConcurrent(t *testing.T) {
 func TestStartWithOptionsHeadless(t *testing.T) {
 	t.Run("supported passes --headless", func(t *testing.T) {
 		c, dir := headlessTestClient(t, "stdout")
-		if err := c.StartWithCompatOptions(t.Context(), "test", StartOpts{Headless: true}, nil, nil, nil); err != nil {
+		if err := c.StartWithCompatOptions(t.Context(), "test", CompatOptions{StartOpts: StartOpts{Headless: true}}, nil, nil, nil); err != nil {
 			t.Fatalf("StartWithCompatOptions headless failed: %v", err)
 		}
 		calls, err := os.ReadFile(filepath.Join(dir, "commands"))
@@ -126,7 +118,7 @@ func TestStartWithOptionsHeadless(t *testing.T) {
 
 	t.Run("unsupported runtime returns coded error without starting", func(t *testing.T) {
 		c, dir := headlessTestClient(t, "absent")
-		err := c.StartWithCompatOptions(t.Context(), "test", StartOpts{Headless: true}, nil, nil, nil)
+		err := c.StartWithCompatOptions(t.Context(), "test", CompatOptions{StartOpts: StartOpts{Headless: true}}, nil, nil, nil)
 		if err == nil {
 			t.Fatal("expected error for runtime without --headless")
 		}

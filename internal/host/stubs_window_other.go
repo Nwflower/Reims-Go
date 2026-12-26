@@ -74,3 +74,16 @@ func startMouseWheelHook(_ *InputService) (*mouseWheelHook, error) {
 }
 
 func (h *mouseWheelHook) Close() {}
+
+// GuardDialogFocus is only needed by the Windows WebView2 host.
+func GuardDialogFocus() error { return nil }
+
+func (m *TakeoverMonitor) startPlatformHooks(_ func()) (func(), error) {
+	return func() {}, nil
+}
+
+type aspectLockHook struct{}
+
+func startAspectLockHook(*AspectLockService) *aspectLockHook { return nil }
+func (*aspectLockHook) active() bool                         { return false }
+func (*aspectLockHook) Close()                               {}

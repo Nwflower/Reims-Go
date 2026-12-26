@@ -20,6 +20,10 @@ import (
 	"github.com/Nwflower/reims-go/pkg/pluginsdk"
 )
 
+func noDelay(ctx context.Context, _ time.Duration) error {
+	return ctx.Err()
+}
+
 type mockScreen struct {
 	blank               bool
 	vmStopped           bool
@@ -434,7 +438,7 @@ func TestStage0To6OfflineEndToEndFlow(t *testing.T) {
 		AccountName: "reimsuser",
 		SLAAccepted: true,
 		Appearance:  "auto",
-	}, Options{DisableSleep: true})
+	}, Options{SleepFunc: noDelay})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -500,7 +504,7 @@ func TestNonEmptyDiskRefusalPausesForUser(t *testing.T) {
 	defer cancel()
 	r, err := New(mh, &mockLocator{host: mh}, eng, dataDir, RunConfig{
 		VM: "builtin.guest.macos:nonempty", GuestLang: "en-US:0", FullName: "Test", AccountName: "test", SLAAccepted: true,
-	}, Options{DisableSleep: true})
+	}, Options{SleepFunc: noDelay})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -544,7 +548,7 @@ func TestUnknownPagePauseRedactsUserAndResumes(t *testing.T) {
 
 	r, err := New(mh, &mockLocator{host: mh}, eng, dataDir, RunConfig{
 		VM: "builtin.guest.macos:unknown", GuestLang: "en-US:0", FullName: "Alice SecretName", AccountName: "alice", SLAAccepted: true,
-	}, Options{DisableSleep: true})
+	}, Options{SleepFunc: noDelay})
 	if err != nil {
 		t.Fatal(err)
 	}

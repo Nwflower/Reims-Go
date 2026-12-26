@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/control"
 	"github.com/Nwflower/reims-go/internal/driver"
 	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
+	"github.com/Nwflower/reims-go/internal/macos/stambhadriver"
 	"github.com/Nwflower/reims-go/internal/plugin"
 )
 
@@ -42,11 +45,11 @@ func newHardeningTestApp(t *testing.T, vms ...driver.VMInfo) (*App, *plugin.Mana
 	stateTable := driver.NewStateTable()
 	router.SetStateTable(stateTable)
 	a := &App{
-		cfg:          &config.Config{DataRoot: dataRoot},
-		pluginMgr:    mgr,
-		driverRouter: router,
-		vmStateTable: stateTable,
-		lifecycleSvc: vmlifecycle.New(drvReg, router, nil),
+		cfg:              &config.Config{DataRoot: dataRoot},
+		pluginGeneration: pluginGeneration{pluginMgr: mgr},
+		driverRouter:     router,
+		vmStateTable:     stateTable,
+		lifecycleSvc:     vmlifecycle.New(drvReg, router, nil),
 	}
 	return a, mgr, dataRoot
 }
@@ -313,6 +316,26 @@ type phaseErrorDriver struct {
 type stambhaAutomationTestDriver struct{ stubMultiVMMacOSDriver }
 
 func (*stambhaAutomationTestDriver) ID() string { return driver.BuiltinStambhaDriverID }
+
+func TestStambhaRawBootFailsStrictPhaseCheck(t *testing.T) {
+	cfg := config.Config{DataRoot: t.TempDir()}
+	dir := filepath.Join(cfg.XDGDataDir(), "stambha", "vms", "raw")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.WriteVMRecord(dir, "stambha.json", map[string]string{"raw_disk": "guest.raw"}); err != nil {
+		t.Fatal(err)
+	}
+	drv := stambhadriver.NewStambhaDriver(func() config.Config { return cfg }, driver.ConsoleFrameImages{})
+	a := newDisplayTestApp(t, drv)
+	vm, err := drv.Show(t.Context(), "raw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if phase, err := a.effectiveVMPhaseStrict(vm); err == nil || phase != "" || !strings.Contains(err.Error(), "installation phase") {
+		t.Fatalf("RAW boot phase = %q, %v", phase, err)
+	}
+}
 
 func TestStambhaAutomationRequiresSupportedConsoleAndKnownPhase(t *testing.T) {
 	vm := driver.VMInfo{

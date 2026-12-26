@@ -68,7 +68,7 @@ func (a *App) migrateDataRoot(dir string, syncPolicy func(context.Context, strin
 				return i18n.NewCodedError(loc, "E_DATAROOT_OVERRIDE", "err.dataroot.override", i18n.Vars{"name": key}, nil)
 			}
 		}
-		if err := a.checkDataRootSwitch(loc); err != nil {
+		if err := a.checkDataRootSwitch(loc, ""); err != nil {
 			return err
 		}
 		for _, task := range a.tasks.mgr.list() {
@@ -91,8 +91,7 @@ func (a *App) migrateDataRoot(dir string, syncPolicy func(context.Context, strin
 		quitting := a.shell.allowQuit || a.shell.quitMode != ""
 		if !quitting {
 			a.shell.migratingData = true
-			a.shell.pluginsReloading = true
-			a.bumpControlGenLocked()
+			a.beginPluginReloadLocked()
 			hadPlugins = a.pluginMgr != nil
 		}
 		a.mu.Unlock()
@@ -135,7 +134,7 @@ func (a *App) migrateDataRoot(dir string, syncPolicy func(context.Context, strin
 			return err
 		}
 		defer release()
-		if err := a.checkDataRootSwitchIgnoringTask(loc, taskID); err != nil {
+		if err := a.checkDataRootSwitch(loc, taskID); err != nil {
 			return err
 		}
 		ctx := a.baseCtx()
@@ -188,7 +187,7 @@ func (a *App) migrateDataRoot(dir string, syncPolicy func(context.Context, strin
 		a.reloadPlugins()
 	} else {
 		a.mu.Lock()
-		a.shell.pluginsReloading = false
+		a.shell.finishReloadLocked()
 		a.mu.Unlock()
 	}
 	a.syncFullscreenHotkeyTargets()
@@ -199,33 +198,8 @@ func (a *App) migrateDataRoot(dir string, syncPolicy func(context.Context, strin
 	return err
 }
 
-func (a *App) checkDataRootSwitchIgnoringTask(loc i18n.Locale, ignoreTaskID string) error {
-	a.mu.Lock()
-	for _, v := range a.vm.lastVMs {
-		if v.State == "running" || v.State == "starting" || v.State == "stopping" || v.State == "suspending" || v.State == "resuming" {
-			a.mu.Unlock()
-			return i18n.NewCodedError(loc, "E_DATAROOT_BUSY_VMS", "err.dataroot.busy_vms", nil, nil)
-		}
-	}
-	for _, tr := range a.vm.transitions {
-		if tr != "" {
-			a.mu.Unlock()
-			return i18n.NewCodedError(loc, "E_DATAROOT_BUSY_VMS", "err.dataroot.busy_vms", nil, nil)
-		}
-	}
-	a.mu.Unlock()
-	for _, task := range a.tasks.mgr.list() {
-		if task.Status == TaskRunning && task.ID != ignoreTaskID && task.Kind != "plugin" {
-			return i18n.NewCodedError(loc, "E_DATAROOT_BUSY_TASKS", "err.dataroot.busy_tasks", nil, nil)
-		}
-	}
-	return nil
-}
-
 func (a *App) migrationVMRoots(source string, vms []driver.VMInfo) []string {
-	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
+	mgr := a.currentPlugins().pluginMgr
 	var roots []string
 	if mgr != nil {
 		for _, declared := range mgr.Registry().DeclaredVMRoots() {

@@ -5,11 +5,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
 func writeRPCFrame(w io.Writer, v any) error {
@@ -17,8 +18,7 @@ func writeRPCFrame(w io.Writer, v any) error {
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(w, "Content-Length: %d\r\n\r\n%s", len(raw), raw)
-	return err
+	return pluginproto.WriteFrame(w, raw)
 }
 
 func TestServerLocaleHandshakeAndHotUpdate(t *testing.T) {
@@ -121,7 +121,7 @@ func fakeHost(t *testing.T, serverOut *io.PipeReader, serverIn *io.PipeWriter, r
 	t.Helper()
 	br := bufio.NewReader(serverOut)
 	for _, result := range replies {
-		frame, err := readFrame(br)
+		frame, err := pluginproto.ReadFrame(br)
 		if err != nil {
 			t.Errorf("fake host read: %v", err)
 			return

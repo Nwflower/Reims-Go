@@ -70,7 +70,7 @@ type SidecarJob struct {
 
 // NewSidecarJob creates a Windows Job Object with KILL_ON_JOB_CLOSE so that
 // closing the job (or host exit/crash) reclaims the entire Sidecar process tree
-// with zero orphan processes (§8). Optional memLimitBytes caps process memory (L2).
+// with zero orphan processes (§8). Optional memLimitBytes caps process memory.
 func NewSidecarJob(memLimitBytes uintptr) (*SidecarJob, error) {
 	h, err := windows.CreateJobObject(nil, nil)
 	if err != nil {

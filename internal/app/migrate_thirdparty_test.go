@@ -343,7 +343,7 @@ func main() {
 	snapMgr.Registry().SetInUseChecker(func(string) (bool, string, error) {
 		panic("activeExternalGuestDrivers must not invoke inUseChecker / driver RPCs")
 	})
-	a := &App{cfg: cfg, pluginMgr: snapMgr}
+	a := &App{cfg: cfg, pluginGeneration: pluginGeneration{pluginMgr: snapMgr}}
 	reqDrivers := a.activeExternalGuestDrivers()
 	snapMgr.MarkBootComplete()
 	snapMgr.Close()

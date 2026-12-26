@@ -15,8 +15,8 @@ import {
   WindowToggleMaximise as RawWindowToggleMaximise,
 } from '../wailsjs/runtime/runtime'
 import type {
-  ActiveThemePayload, AndroidMediaReport, AppState, AutoInstallerProviderView, AutoInstallStartRequest, AutoInstallStatus, CachedInstaller, CreatePlan, CreatePlanRequest, DataRootChoice, DiagnosticsExportResult, Distribution, DriverSummary,
-  LogEntry, MarketBrowseResult, OfficialAndroidPortal, PluginInfo, PluginUIContributions, ProvisionRequest, RemoteRuntime,
+  ActiveThemePayload, AppState, AutoInstallerProviderView, AutoInstallStartRequest, AutoInstallStatus, CachedInstaller, CreatePlan, CreatePlanRequest, DataRootChoice, DiagnosticsExportResult, Distribution, DriverSummary,
+  LogEntry, MarketBrowseResult, PluginInfo, PluginUIContributions, ProvisionRequest, RemoteRuntime,
   ScanReport, Task, VMActivityEvent, VMActivityQuery, VMAffinityStatus, VMAffinityUpdate, VMInfo, VMNetworkSettings, VMNetworkPlan,
 } from './types'
 
@@ -177,8 +177,6 @@ export const api = {
   GetPluginUIContributions: boundGo.GetPluginUIContributions as () => Promise<PluginUIContributions>,
   GetActiveTheme: boundGo.GetActiveTheme as () => Promise<ActiveThemePayload>,
   ListDistributions: boundGo.ListDistributions as () => Promise<Distribution[] | null>,
-  ListAndroidPortals: boundGo.ListAndroidPortals as () => Promise<OfficialAndroidPortal[] | null>,
-  InspectAndroidMedia: boundGo.InspectAndroidMedia as (path: string) => Promise<AndroidMediaReport>,
   ListDrivers: boundGo.ListDrivers as () => Promise<DriverSummary[] | null>,
   ResolveConfirmRequest: boundGo.ResolveConfirmRequest as (id: string, approved: boolean, durationMinutes: number, untilPhaseExit: boolean) => Promise<void>,
   PauseAgentSession: boundGo.PauseAgentSession as (driverID: string, name: string) => Promise<void>,
@@ -192,7 +190,6 @@ export const api = {
   ResumeAutoInstall: boundGo.ResumeAutoInstall as (pluginID: string, driverID: string, vmName: string) => Promise<AutoInstallStatus>,
   StopAutoInstall: boundGo.StopAutoInstall as (pluginID: string, driverID: string, vmName: string) => Promise<void>,
   GetAutoInstallDiagnosticSummary: boundGo.GetAutoInstallDiagnosticSummary as (pluginID: string, driverID: string, vmName: string) => Promise<Record<string, unknown>>,
-  DownloadAutoInstallOCR: boundGo.DownloadAutoInstallOCR as (pluginID: string, customMirror: string) => Promise<Record<string, unknown>>,
   PrepareVMProvision: boundGo.PrepareVMProvision as (name: string, req: ProvisionRequest) => Promise<void>,
 }
 

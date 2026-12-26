@@ -118,8 +118,7 @@ func (a *App) publishDataRoot(cfg *config.Config, st dataroot.Status) error {
 		// Atomically fence the outgoing plugin generation before callers can
 		// observe the new DataRoot while the old pluginMgr is still tearing down.
 		a.shell.dataRootGen++
-		a.bumpControlGenLocked()
-		a.shell.pluginsReloading = true
+		a.beginPluginReloadLocked()
 	}
 	a.syncGitHubMirrorLocked()
 	if a.guestTools != nil {
@@ -227,8 +226,7 @@ func (a *App) ReopenDataRoot(repair bool) (dataroot.Status, error) {
 		a.root = st
 		if wasReadOnly && st.Writable() {
 			a.shell.dataRootGen++
-			a.bumpControlGenLocked()
-			a.shell.pluginsReloading = true
+			a.beginPluginReloadLocked()
 		}
 		a.syncClipboardStagingLocked()
 		a.mu.Unlock()
@@ -293,21 +291,22 @@ func (a *App) SetDataRoot(dir string) error {
 	return a.setDataRoot(dir, host.SyncQEMUASLR)
 }
 
-func (a *App) checkDataRootSwitch(loc i18n.Locale) error {
+func (a *App) checkDataRootSwitch(loc i18n.Locale, ignoreTaskID string) error {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	for _, v := range a.vm.lastVMs {
 		if v.State == "running" || v.State == "starting" || v.State == "stopping" || v.State == "suspending" || v.State == "resuming" {
+			a.mu.Unlock()
 			return i18n.NewCodedError(loc, "E_DATAROOT_BUSY_VMS", "err.dataroot.busy_vms", nil, nil)
 		}
 	}
 	for _, tr := range a.vm.transitions {
 		if tr != "" {
+			a.mu.Unlock()
 			return i18n.NewCodedError(loc, "E_DATAROOT_BUSY_VMS", "err.dataroot.busy_vms", nil, nil)
 		}
 	}
-	// Plugin tasks do not block the switch; caches reset cancels them.
-	if a.hostTaskRunning() {
+	a.mu.Unlock()
+	if a.hostTaskRunning(ignoreTaskID) {
 		return i18n.NewCodedError(loc, "E_DATAROOT_BUSY_TASKS", "err.dataroot.busy_tasks", nil, nil)
 	}
 	return nil
@@ -322,7 +321,7 @@ func (a *App) setDataRoot(dir string, syncPolicy func(context.Context, string, s
 		wasReadOnly, setup := a.root.ReadOnly, a.needsSetup
 		a.mu.Unlock()
 		loc := i18n.EffectiveLocale(prev.Locale)
-		if err := a.checkDataRootSwitch(loc); err != nil {
+		if err := a.checkDataRootSwitch(loc, ""); err != nil {
 			return false, err
 		}
 		dir = strings.TrimSpace(dir)
@@ -399,7 +398,7 @@ func (a *App) setDataRoot(dir string, syncPolicy func(context.Context, string, s
 		}
 		a.configMu.Lock()
 		defer a.configMu.Unlock()
-		if err := a.checkDataRootSwitch(loc); err != nil {
+		if err := a.checkDataRootSwitch(loc, ""); err != nil {
 			return false, err
 		}
 		if fresh {

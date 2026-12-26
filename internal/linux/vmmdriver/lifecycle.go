@@ -12,6 +12,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/distro"
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/linux/driverutil"
 )
 
 func (d *Driver) ValidateCreate(_ context.Context, req driver.CreateRequest) []driver.ValidationIssue {
@@ -31,8 +32,8 @@ func (d *Driver) ValidateCreate(_ context.Context, req driver.CreateRequest) []d
 		})
 	}
 
-	kernel := stringOpt(req.Options, "kernel")
-	fwCode := stringOpt(req.Options, "firmware_code")
+	kernel := driverutil.StringOpt(req.Options, "kernel")
+	fwCode := driverutil.StringOpt(req.Options, "firmware_code")
 	if kernel == "" && fwCode == "" {
 		issues = append(issues, driver.ValidationIssue{
 			Field:   "kernel",
@@ -57,7 +58,7 @@ func (d *Driver) ValidateCreate(_ context.Context, req driver.CreateRequest) []d
 	}
 
 	for _, optField := range []string{"initrd", "firmware_vars", "disk", "disk_path", "cloud_init_user_data", "cloud_init_meta_data"} {
-		if p := stringOpt(req.Options, optField); p != "" && !isRegularFile(p) {
+		if p := driverutil.StringOpt(req.Options, optField); p != "" && !isRegularFile(p) {
 			issues = append(issues, driver.ValidationIssue{
 				Field:   optField,
 				Code:    "not_found",
@@ -66,21 +67,21 @@ func (d *Driver) ValidateCreate(_ context.Context, req driver.CreateRequest) []d
 		}
 	}
 
-	if cpus, ok, err := intOpt(req.Options, "cpus"); err != nil || (ok && (cpus < minCPUs || cpus > maxCPUs)) {
+	if cpus, ok, err := driverutil.IntOpt(req.Options, "cpus"); err != nil || (ok && (cpus < minCPUs || cpus > maxCPUs)) {
 		issues = append(issues, driver.ValidationIssue{
 			Field:   "cpus",
 			Code:    "out_of_range",
 			Message: fmt.Sprintf("cpus must be an integer between %d and %d", minCPUs, maxCPUs),
 		})
 	}
-	if mem, ok, err := intOpt(req.Options, "memory_mib"); err != nil || (ok && (mem < minMemoryMiB || mem > maxMemoryMiB)) {
+	if mem, ok, err := driverutil.IntOpt(req.Options, "memory_mib"); err != nil || (ok && (mem < minMemoryMiB || mem > maxMemoryMiB)) {
 		issues = append(issues, driver.ValidationIssue{
 			Field:   "memory_mib",
 			Code:    "out_of_range",
 			Message: fmt.Sprintf("memory_mib must be an integer between %d and %d", minMemoryMiB, maxMemoryMiB),
 		})
 	}
-	if port, ok, err := intOpt(req.Options, "ssh_port"); err != nil || (ok && (port < 1 || port > 65535)) {
+	if port, ok, err := driverutil.IntOpt(req.Options, "ssh_port"); err != nil || (ok && (port < 1 || port > 65535)) {
 		issues = append(issues, driver.ValidationIssue{
 			Field:   "ssh_port",
 			Code:    "out_of_range",
@@ -91,83 +92,73 @@ func (d *Driver) ValidateCreate(_ context.Context, req driver.CreateRequest) []d
 }
 
 func (d *Driver) Create(ctx context.Context, req driver.CreateRequest, _, _ io.Writer) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if issues := d.ValidateCreate(ctx, req); len(issues) > 0 {
 		return errors.New(issues[0].Message)
 	}
 	name := strings.TrimSpace(req.Name)
+	unlock := d.vmLocks.Lock(name)
+	defer unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if _, _, err := d.findOwnedVM(name); err == nil {
 		return fmt.Errorf("reims-vmm VM %q already exists", name)
 	}
 
-	vmsRoot := d.vmsRoot()
-	if vmsRoot == "" {
-		return errors.New("data root is not configured")
+	vmDir, err := CreateVMDirectory(d.dataRoot(), VMRoot, name, req.Dir)
+	if err != nil {
+		return err
 	}
-	vmDir := strings.TrimSpace(req.Dir)
-	if vmDir == "" {
-		vmDir = filepath.Join(vmsRoot, name)
-	} else {
-		vmDir = filepath.Clean(vmDir)
-		if !isPathWithinRoot(vmDir, vmsRoot) {
-			return fmt.Errorf("reims-vmm VM directory %q must reside inside %q", vmDir, vmsRoot)
-		}
-	}
-
-	_, statBefore := os.Stat(vmDir)
-	createdDir := errors.Is(statBefore, os.ErrNotExist)
-	if err := os.MkdirAll(vmDir, 0o755); err != nil {
-		return fmt.Errorf("create VM directory: %w", err)
-	}
-	cleanupOnErr := func() {
-		if createdDir {
-			_ = os.RemoveAll(vmDir)
-		}
-	}
+	created := createdPaths{vmDir}
 
 	// Write owner marker BEFORE creating any disk or config file (D3/D7).
 	if err := driver.WriteOwnerDriver(vmDir, d.ID()); err != nil {
-		cleanupOnErr()
+		created.rollback()
 		return fmt.Errorf("write owner marker: %w", err)
 	}
+	created.add(filepath.Join(vmDir, driver.OwnerMarkerFile))
 
-	cfg, err := d.buildConfigFromCreate(ctx, name, vmDir, req.Options)
+	cfg, err := d.buildConfigFromCreate(ctx, name, vmDir, req.Options, &created)
 	if err != nil {
-		cleanupOnErr()
+		created.rollback()
 		return err
 	}
 	if err := driver.WriteVMRecord(vmDir, configFilename, cfg); err != nil {
-		cleanupOnErr()
+		created.rollback()
 		return fmt.Errorf("write %s: %w", configFilename, err)
 	}
 	return nil
 }
 
-func (d *Driver) buildConfigFromCreate(ctx context.Context, name, vmDir string, opts map[string]any) (VMConfig, error) {
+func (d *Driver) buildConfigFromCreate(ctx context.Context, name, vmDir string, opts map[string]any, created *createdPaths) (VMConfig, error) {
 	cpus := defaultCPUs
-	if v, ok, _ := intOpt(opts, "cpus"); ok {
+	if v, ok, _ := driverutil.IntOpt(opts, "cpus"); ok {
 		cpus = v
 	}
 	memMiB := defaultMemoryMiB
-	if v, ok, _ := intOpt(opts, "memory_mib"); ok {
+	if v, ok, _ := driverutil.IntOpt(opts, "memory_mib"); ok {
 		memMiB = v
 	}
 	netEnabled := true
-	if v, ok, err := boolOpt(opts, "net_enabled"); err == nil && ok {
+	if v, ok, err := driverutil.BoolOpt(opts, "net_enabled"); err == nil && ok {
 		netEnabled = v
 	}
 	sshPort := defaultSSHPort
-	if v, ok, _ := intOpt(opts, "ssh_port"); ok {
+	if v, ok, _ := driverutil.IntOpt(opts, "ssh_port"); ok {
 		sshPort = v
 	}
 
 	var disks []DiskConfig
-	diskPath := firstNonEmpty(stringOpt(opts, "disk"), stringOpt(opts, "disk_path"))
+	diskPath := firstNonEmpty(driverutil.StringOpt(opts, "disk"), driverutil.StringOpt(opts, "disk_path"))
 	if diskPath != "" {
 		readonly := false
-		if v, ok, err := boolOpt(opts, "disk_readonly"); err == nil && ok {
+		if v, ok, err := driverutil.BoolOpt(opts, "disk_readonly"); err == nil && ok {
 			readonly = v
 		}
-		convertQCOW2, hasConvertOpt, _ := boolOpt(opts, "convert_qcow2")
+		convertQCOW2, hasConvertOpt, _ := driverutil.BoolOpt(opts, "convert_qcow2")
 		if !hasConvertOpt {
 			if isQCOW2, err := distro.IsQCOW2File(diskPath); err == nil && isQCOW2 {
 				convertQCOW2 = true
@@ -178,34 +169,35 @@ func (d *Driver) buildConfigFromCreate(ctx context.Context, name, vmDir string, 
 			if _, err := distro.ConvertQCOW2ToRaw(ctx, diskPath, rawDst, nil); err != nil {
 				return VMConfig{}, fmt.Errorf("convert qcow2 disk: %w", err)
 			}
+			created.add(rawDst)
 			diskPath = rawDst
 		}
 		disks = append(disks, DiskConfig{Path: diskPath, ReadOnly: readonly})
 	}
 
-	distroSlug := stringOpt(opts, "distro")
+	distroSlug := driverutil.StringOpt(opts, "distro")
 	if distroSlug == "" {
 		distroSlug = "linux"
 	}
 
-	sshUser := stringOpt(opts, "ssh_user")
+	sshUser := driverutil.StringOpt(opts, "ssh_user")
 	var cloudInit *CloudInitConfig
-	ud := stringOpt(opts, "cloud_init_user_data")
-	md := stringOpt(opts, "cloud_init_meta_data")
+	ud := driverutil.StringOpt(opts, "cloud_init_user_data")
+	md := driverutil.StringOpt(opts, "cloud_init_meta_data")
 	if ud != "" || md != "" {
 		cloudInit = &CloudInitConfig{UserData: ud, MetaData: md}
 	} else {
 		autoCI := true
-		if v, ok, err := boolOpt(opts, "auto_cloud_init"); err == nil && ok {
+		if v, ok, err := driverutil.BoolOpt(opts, "auto_cloud_init"); err == nil && ok {
 			autoCI = v
 		}
 		if autoCI && netEnabled && len(disks) > 0 && !disks[0].ReadOnly {
-			generated, resolvedUser, err := ensureDefaultCloudInit(
+			generated, resolvedUser, err := created.ensureDefaultCloudInit(
 				vmDir,
 				name,
 				distroSlug,
 				sshUser,
-				stringOpt(opts, "ssh_authorized_key"),
+				driverutil.StringOpt(opts, "ssh_authorized_key"),
 			)
 			if err != nil {
 				return VMConfig{}, err
@@ -216,14 +208,14 @@ func (d *Driver) buildConfigFromCreate(ctx context.Context, name, vmDir string, 
 	}
 
 	var displayCfg *DisplayConfig
-	gpuEnabled, hasGPUOpt, _ := boolOpt(opts, "gpu_enabled")
-	windowEnabled, _, _ := boolOpt(opts, "window_enabled")
-	dispW, _, _ := intOpt(opts, "display_width")
-	dispH, _, _ := intOpt(opts, "display_height")
+	gpuEnabled, hasGPUOpt, _ := driverutil.BoolOpt(opts, "gpu_enabled")
+	windowEnabled, _, _ := driverutil.BoolOpt(opts, "window_enabled")
+	dispW, _, _ := driverutil.IntOpt(opts, "display_width")
+	dispH, _, _ := driverutil.IntOpt(opts, "display_height")
 	if windowEnabled {
 		gpuEnabled = true
 	}
-	if !hasGPUOpt && stringOpt(opts, "firmware_code") != "" {
+	if !hasGPUOpt && driverutil.StringOpt(opts, "firmware_code") != "" {
 		gpuEnabled = true
 	}
 	if gpuEnabled || dispW > 0 || dispH > 0 {
@@ -245,18 +237,18 @@ func (d *Driver) buildConfigFromCreate(ctx context.Context, name, vmDir string, 
 		Schema:    ConfigSchemaVersion,
 		Name:      name,
 		Distro:    distroSlug,
-		Version:   stringOpt(opts, "version"),
+		Version:   driverutil.StringOpt(opts, "version"),
 		Arch:      "amd64",
 		SSHUser:   sshUser,
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 		CPUs:      cpus,
 		MemoryMiB: memMiB,
 		Boot: BootConfig{
-			Kernel:       stringOpt(opts, "kernel"),
-			Initrd:       stringOpt(opts, "initrd"),
-			Cmdline:      stringOpt(opts, "cmdline"),
-			FirmwareCode: stringOpt(opts, "firmware_code"),
-			FirmwareVars: stringOpt(opts, "firmware_vars"),
+			Kernel:       driverutil.StringOpt(opts, "kernel"),
+			Initrd:       driverutil.StringOpt(opts, "initrd"),
+			Cmdline:      driverutil.StringOpt(opts, "cmdline"),
+			FirmwareCode: driverutil.StringOpt(opts, "firmware_code"),
+			FirmwareVars: driverutil.StringOpt(opts, "firmware_vars"),
 		},
 		Disks:     disks,
 		CloudInit: cloudInit,
@@ -269,18 +261,11 @@ func (d *Driver) buildConfigFromCreate(ctx context.Context, name, vmDir string, 
 }
 
 func (d *Driver) ValidateSet(_ context.Context, req driver.SetRequest) []driver.ValidationIssue {
-	var issues []driver.ValidationIssue
-	if strings.TrimSpace(req.Name) == "" {
-		issues = append(issues, driver.ValidationIssue{
-			Field:   "name",
-			Code:    "required",
-			Message: "VM name is required",
-		})
-	}
+	issues := driverutil.ValidateName(req.Name)
 	for k := range req.Changes {
 		switch k {
 		case "cpus":
-			if v, ok, err := intOpt(req.Changes, k); err != nil || !ok || v < minCPUs || v > maxCPUs {
+			if v, ok, err := driverutil.IntOpt(req.Changes, k); err != nil || !ok || v < minCPUs || v > maxCPUs {
 				issues = append(issues, driver.ValidationIssue{
 					Field:   k,
 					Code:    "out_of_range",
@@ -288,7 +273,7 @@ func (d *Driver) ValidateSet(_ context.Context, req driver.SetRequest) []driver.
 				})
 			}
 		case "memory_mib":
-			if v, ok, err := intOpt(req.Changes, k); err != nil || !ok || v < minMemoryMiB || v > maxMemoryMiB {
+			if v, ok, err := driverutil.IntOpt(req.Changes, k); err != nil || !ok || v < minMemoryMiB || v > maxMemoryMiB {
 				issues = append(issues, driver.ValidationIssue{
 					Field:   k,
 					Code:    "out_of_range",
@@ -296,7 +281,7 @@ func (d *Driver) ValidateSet(_ context.Context, req driver.SetRequest) []driver.
 				})
 			}
 		case "ssh_port":
-			if v, ok, err := intOpt(req.Changes, k); err != nil || !ok || v < 1 || v > 65535 {
+			if v, ok, err := driverutil.IntOpt(req.Changes, k); err != nil || !ok || v < 1 || v > 65535 {
 				issues = append(issues, driver.ValidationIssue{
 					Field:   k,
 					Code:    "out_of_range",
@@ -304,7 +289,7 @@ func (d *Driver) ValidateSet(_ context.Context, req driver.SetRequest) []driver.
 				})
 			}
 		case "net_enabled", "gpu_enabled", "window_enabled":
-			if _, ok, err := boolOpt(req.Changes, k); err != nil || !ok {
+			if _, ok, err := driverutil.BoolOpt(req.Changes, k); err != nil || !ok {
 				issues = append(issues, driver.ValidationIssue{
 					Field:   k,
 					Code:    "invalid_type",
@@ -325,62 +310,51 @@ func (d *Driver) ValidateSet(_ context.Context, req driver.SetRequest) []driver.
 }
 
 func (d *Driver) Set(ctx context.Context, req driver.SetRequest, _, _ io.Writer) error {
-	if issues := d.ValidateSet(ctx, req); len(issues) > 0 {
-		return errors.New(issues[0].Message)
-	}
-	cfg, vmDir, err := d.findOwnedVM(req.Name)
-	if err != nil {
-		return err
-	}
-	if v, ok, _ := intOpt(req.Changes, "cpus"); ok {
-		cfg.CPUs = v
-	}
-	if v, ok, _ := intOpt(req.Changes, "memory_mib"); ok {
-		cfg.MemoryMiB = v
-	}
-	if v, ok, _ := boolOpt(req.Changes, "net_enabled"); ok {
-		cfg.Net.Enabled = v
-	}
-	if v, ok, _ := boolOpt(req.Changes, "gpu_enabled"); ok {
-		if cfg.Display == nil {
-			cfg.Display = &DisplayConfig{Width: 1280, Height: 768}
+	return driverutil.UpdateVM(req, d.ValidateSet(ctx, req), d.findOwnedVM, configFilename, func(cfg *VMConfig) {
+		driverutil.ApplyResources(req.Changes, &cfg.CPUs, &cfg.MemoryMiB)
+		if v, ok, _ := driverutil.BoolOpt(req.Changes, "net_enabled"); ok {
+			cfg.Net.Enabled = v
 		}
-		cfg.Display.Enabled = v
-	}
-	if v, ok, _ := boolOpt(req.Changes, "window_enabled"); ok {
-		if cfg.Display == nil {
-			cfg.Display = &DisplayConfig{Enabled: v, Width: 1280, Height: 768}
+		if v, ok, _ := driverutil.BoolOpt(req.Changes, "gpu_enabled"); ok {
+			if cfg.Display == nil {
+				cfg.Display = &DisplayConfig{Width: 1280, Height: 768}
+			}
+			cfg.Display.Enabled = v
 		}
-		cfg.Display.Window = v
-		if v {
-			cfg.Display.Enabled = true
+		if v, ok, _ := driverutil.BoolOpt(req.Changes, "window_enabled"); ok {
+			if cfg.Display == nil {
+				cfg.Display = &DisplayConfig{Enabled: v, Width: 1280, Height: 768}
+			}
+			cfg.Display.Window = v
+			if v {
+				cfg.Display.Enabled = true
+			}
 		}
-	}
-	if v, ok, _ := intOpt(req.Changes, "ssh_port"); ok {
-		cfg.Net.SSHPort = v
-	}
-	if _, ok := req.Changes["cmdline"]; ok {
-		cfg.Boot.Cmdline = stringOpt(req.Changes, "cmdline")
-	}
-	if _, ok := req.Changes["distro"]; ok {
-		cfg.Distro = stringOpt(req.Changes, "distro")
-	}
-	if _, ok := req.Changes["ssh_user"]; ok {
-		cfg.SSHUser = stringOpt(req.Changes, "ssh_user")
-	}
-	if _, ok := req.Changes["cloud_init_user_data"]; ok {
-		if cfg.CloudInit == nil {
-			cfg.CloudInit = &CloudInitConfig{}
+		if v, ok, _ := driverutil.IntOpt(req.Changes, "ssh_port"); ok {
+			cfg.Net.SSHPort = v
 		}
-		cfg.CloudInit.UserData = stringOpt(req.Changes, "cloud_init_user_data")
-	}
-	if _, ok := req.Changes["cloud_init_meta_data"]; ok {
-		if cfg.CloudInit == nil {
-			cfg.CloudInit = &CloudInitConfig{}
+		if _, ok := req.Changes["cmdline"]; ok {
+			cfg.Boot.Cmdline = driverutil.StringOpt(req.Changes, "cmdline")
 		}
-		cfg.CloudInit.MetaData = stringOpt(req.Changes, "cloud_init_meta_data")
-	}
-	return driver.WriteVMRecord(vmDir, configFilename, cfg)
+		if _, ok := req.Changes["distro"]; ok {
+			cfg.Distro = driverutil.StringOpt(req.Changes, "distro")
+		}
+		if _, ok := req.Changes["ssh_user"]; ok {
+			cfg.SSHUser = driverutil.StringOpt(req.Changes, "ssh_user")
+		}
+		if _, ok := req.Changes["cloud_init_user_data"]; ok {
+			if cfg.CloudInit == nil {
+				cfg.CloudInit = &CloudInitConfig{}
+			}
+			cfg.CloudInit.UserData = driverutil.StringOpt(req.Changes, "cloud_init_user_data")
+		}
+		if _, ok := req.Changes["cloud_init_meta_data"]; ok {
+			if cfg.CloudInit == nil {
+				cfg.CloudInit = &CloudInitConfig{}
+			}
+			cfg.CloudInit.MetaData = driverutil.StringOpt(req.Changes, "cloud_init_meta_data")
+		}
+	})
 }
 
 func isRegularFile(path string) bool {

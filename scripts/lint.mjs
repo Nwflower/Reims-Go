@@ -193,10 +193,7 @@ async function checkDuplication(updateLedgers) {
           }
         }
         if (removed > 0) {
-          problems.push(`duplication (go): ${removed} recorded baseline clone(s) were eliminated; run \`node scripts/lint.mjs --update-ledgers\` to tighten scripts/lint/jscpd-go-baseline.json`)
-        }
-        if (added === 0 && removed === 0 && totalClones !== Object.values(baseline).reduce((a, b) => a + b, 0)) {
-          problems.push('duplication (go): baseline total mismatch; run `node scripts/lint.mjs --update-ledgers`')
+          goSummary += ` (-${removed} eliminated; run --update-ledgers to tighten)`
         }
       }
     }

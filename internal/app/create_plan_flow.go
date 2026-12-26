@@ -67,30 +67,6 @@ func (a *App) getCreatePlan(req CreatePlanRequest, deps createPlanDeps) (CreateP
 		driverID = driver.BuiltinReimsMacOSDriverID
 	}
 
-	if driverID == driver.BuiltinReimsMacOSDriverID {
-		var rep host.Report
-		if deps.inspectHost != nil {
-			rep = deps.inspectHost(cfg.DataRoot)
-		}
-		var fixedMode, captureSupported bool
-		if deps.runtimeCaps != nil {
-			fixedMode, captureSupported = deps.runtimeCaps(&cfg)
-		}
-		var existing []string
-		if deps.existingVMNames != nil {
-			existing = deps.existingVMNames(a.baseCtx(), cfg)
-		}
-		return buildReimsCreatePlan(reimsCreatePlanInput{
-			SourceMode:         req.SourceMode,
-			MacOSVersion:       req.MacOSVersion,
-			Host:               rep,
-			Locale:             loc,
-			ExistingNames:      existing,
-			FixedModeSupported: fixedMode,
-			CaptureSupported:   captureSupported,
-		})
-	}
-
 	lookup := deps.lookupDriver
 	if lookup == nil {
 		lookup = a.lookupDriverForCreatePlan
@@ -117,20 +93,25 @@ func (a *App) getCreatePlan(req CreatePlanRequest, deps createPlanDeps) (CreateP
 	if _, isSidecar := drv.(*driver.SidecarDriver); isSidecar {
 		passExisting = nil
 	}
-	spec, err := provider.CreatePlan(a.baseCtx(), driver.CreatePlanInput{
+	input := driver.CreatePlanInput{
+		GuestVersion:  req.MacOSVersion,
 		DriverID:      driverID,
 		SourceMode:    req.SourceMode,
 		Distro:        req.Distro,
 		Host:          rep,
 		Locale:        string(loc),
 		ExistingNames: passExisting,
-	})
+	}
+	if deps.runtimeCaps != nil {
+		input.RuntimeCaps = func() (bool, bool) { return deps.runtimeCaps(&cfg) }
+	}
+	spec, err := provider.CreatePlan(a.baseCtx(), input)
 	if err != nil {
 		return CreatePlan{}, err
 	}
 	recName := deduplicateRecommendedName(spec.RecommendedName, existing)
 	ready := spec.HostReady
-	return CreatePlan{
+	plan := CreatePlan{
 		DriverID:             driverID,
 		SourceMode:           spec.SourceMode,
 		SupportedSourceModes: spec.SupportedSourceModes,
@@ -144,7 +125,18 @@ func (a *App) getCreatePlan(req CreatePlanRequest, deps createPlanDeps) (CreateP
 		HostReady:            &ready,
 		HostReadinessReason:  spec.HostReadinessReason,
 		Options:              spec.Options,
-	}, nil
+	}
+	if desktop := spec.Desktop; desktop != nil {
+		// Native desktop plans predate the optional readiness fields.
+		plan.DriverID, plan.HostReady = "", nil
+		plan.MacOSVersion = desktop.GuestVersion
+		plan.Graphics, plan.GPU = desktop.Graphics, desktop.GPU
+		plan.Resolution, plan.AutoResolution = desktop.Resolution, desktop.AutoResolution
+		plan.GuestLang, plan.Displays = desktop.GuestLang, desktop.Displays
+		plan.Borderless, plan.Audio, plan.Logs = desktop.Borderless, desktop.Audio, desktop.Logs
+		plan.SSHPort, plan.Capture = desktop.SSHPort, desktop.Capture
+	}
+	return plan, nil
 }
 
 func unsupportedCreatePlanDriverError(loc i18n.Locale, rawDriver string) error {

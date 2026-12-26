@@ -566,7 +566,8 @@ func (a vmmSuiteAdapter) RunSnapshot(ctx context.Context, name, operation, snapN
 	return a.d.RunSnapshot(ctx, name, operation, snapName, io.Discard, io.Discard)
 }
 func (a vmmSuiteAdapter) CloneCoW(ctx context.Context, source, clone string) error {
-	return a.d.CloneCoW(ctx, source, clone, io.Discard, io.Discard)
+	_, err := a.d.CloneCoWWithInfo(ctx, source, clone, io.Discard, io.Discard)
+	return err
 }
 
 func TestVMMDriverPassesContractSuite(t *testing.T) {

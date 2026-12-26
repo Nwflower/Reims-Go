@@ -10,7 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/atomicfile"
+	"github.com/Nwflower/reims-go/internal/downloader"
+	"github.com/Nwflower/reims-go/pkg/atomicfile"
 )
 
 // InvalidDownloadError marks a validation failure that proves the bytes are bad.
@@ -144,11 +145,10 @@ func transferValidated(ctx context.Context, client *http.Client, url, part, vali
 	}
 	defer resp.Body.Close()
 	tag := singleHeader(resp.Header, "ETag")
-	contentRange := singleHeader(resp.Header, "Content-Range")
 	flags, total := os.O_CREATE|os.O_WRONLY, resp.ContentLength
 	switch resp.StatusCode {
 	case http.StatusPartialContent:
-		if have == 0 || tag != validator || !validTailRange(contentRange, have, resp.ContentLength) {
+		if have == 0 || tag != validator || resp.ContentLength <= 0 || !validTailRange(resp, have) {
 			if have > 0 {
 				return true, nil
 			}
@@ -253,12 +253,7 @@ func completeRange(header string, have int64) bool {
 	return ok && strings.TrimLeft(length, "0") == strconv.FormatInt(have, 10)
 }
 
-func validTailRange(header string, have, length int64) bool {
-	span, totalRaw, ok := strings.Cut(strings.TrimPrefix(header, "bytes "), "/")
-	firstRaw, lastRaw, found := strings.Cut(span, "-")
-	first, e1 := strconv.ParseInt(firstRaw, 10, 64)
-	last, e2 := strconv.ParseInt(lastRaw, 10, 64)
-	total, e3 := strconv.ParseInt(totalRaw, 10, 64)
-	return strings.HasPrefix(header, "bytes ") && ok && found && e1 == nil && e2 == nil && e3 == nil &&
-		length > 0 && first == have && last >= first && last < total && total-last == 1 && last-first+1 == length
+func validTailRange(resp *http.Response, have int64) bool {
+	first, last, total, ok := downloader.ContentRange(resp)
+	return ok && have > 0 && first == have && last == total-1
 }

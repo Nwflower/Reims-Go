@@ -1,56 +1,46 @@
 package plugin
 
 import (
+	"cmp"
 	"fmt"
+	"maps"
 	"sort"
 
 	"github.com/Nwflower/reims-go/internal/secretstore"
 )
 
-// --- Settings store (app-scoped & vm-scoped, hiding x-secret on readback) ---
-
 func inheritsAppSetting(schema *SettingsSchema, key string) bool {
-	if schema == nil {
+	if schema == nil || key == "allow_ai_access" {
 		return false
 	}
 	prop, exists := schema.Properties[key]
-	if !exists {
-		return false
-	}
-	if prop.Scope != "" {
-		return prop.Scope == "both"
-	}
-	return schema.Scope == "both"
+	return exists && cmp.Or(prop.Scope, schema.Scope) == "both"
 }
 
 func (m *Manager) GetSettings(pluginID, vmName string, maskSecrets bool) map[string]any {
-	var schema *SettingsSchema
-	if info, ok := m.registry.ManifestOf(pluginID); ok {
-		schema = info.Settings
-	}
+	info, _ := m.registry.ManifestOf(pluginID)
+	schema := info.Settings
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	out := map[string]any{}
-	// Seed defaults from schema.
 	if schema != nil {
 		for k, prop := range schema.Properties {
-			if prop.Default != nil {
+			if k == "allow_ai_access" && vmName != "" {
+				// Only the host can apply a managed VM default.
+				out[k] = false
+			} else if prop.Default != nil {
 				out[k] = prop.Default
 			}
 		}
 	}
-	if m.state != nil {
-		if rec := m.state.Plugins[pluginID]; rec != nil {
-			for k, v := range rec.AppSettings {
-				if vmName == "" || inheritsAppSetting(schema, k) {
-					out[k] = v
-				}
+	if rec := m.recordLocked(pluginID); rec != nil {
+		for k, v := range rec.AppSettings {
+			if vmName == "" || inheritsAppSetting(schema, k) {
+				out[k] = v
 			}
-			if vmName != "" {
-				for k, v := range rec.VMSettings[vmName] {
-					out[k] = v
-				}
-			}
+		}
+		if vmName != "" {
+			maps.Copy(out, rec.VMSettings[vmName])
 		}
 	}
 	if maskSecrets {
@@ -80,10 +70,7 @@ func (m *Manager) DownloaderSettings(pluginID string) (map[string]any, error) {
 	}
 	settings := m.GetSettings(pluginID, "", true)
 	for key, value := range settings {
-		if info.Settings == nil || !info.Settings.Properties[key].Secret {
-			continue
-		}
-		if value == "" {
+		if info.Settings == nil || !info.Settings.Properties[key].Secret || value == "" {
 			continue
 		}
 		if !m.SettingConfigured(pluginID, "", key) {
@@ -103,27 +90,13 @@ func (m *Manager) DownloaderSettings(pluginID string) (map[string]any, error) {
 func (m *Manager) SettingConfigured(pluginID, vmName, key string) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if m.state == nil {
-		return false
+	rec := m.recordLocked(pluginID)
+	if _, ok := scopedSettings(rec, vmName)[key]; ok || rec == nil || vmName == "" {
+		return ok
 	}
-	rec := m.state.Plugins[pluginID]
-	if rec == nil {
-		return false
-	}
-	if vmName != "" {
-		if _, ok := rec.VMSettings[vmName][key]; ok {
-			return true
-		}
-		var schema *SettingsSchema
-		if info, ok := m.registry.ManifestOf(pluginID); ok {
-			schema = info.Settings
-		}
-		if !inheritsAppSetting(schema, key) {
-			return false
-		}
-	}
+	info, _ := m.registry.ManifestOf(pluginID)
 	_, ok := rec.AppSettings[key]
-	return ok
+	return ok && inheritsAppSetting(info.Settings, key)
 }
 
 // SavedBoolSettingState reads an explicitly stored boolean setting without
@@ -131,27 +104,11 @@ func (m *Manager) SettingConfigured(pluginID, vmName, key string) bool {
 func (m *Manager) SavedBoolSettingState(pluginID, vmName, key string) (bool, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if m.state == nil {
-		return false, false
-	}
-	record := m.state.Plugins[pluginID]
-	if record == nil {
-		return false, false
-	}
-	values := record.AppSettings
-	if vmName != "" {
-		values = record.VMSettings[vmName]
-	}
-	raw, ok := values[key]
-	if !ok {
-		return false, false
-	}
-	enabled, ok := raw.(bool)
+	enabled, ok := scopedSettings(m.recordLocked(pluginID), vmName)[key].(bool)
 	return enabled, ok
 }
 
-// SavedBoolSetting reads an explicitly stored boolean without applying schema
-// defaults. Security decisions must not be authorized by plugin metadata.
+// SavedBoolSetting reports explicit opt-in only, ignoring defaults.
 func (m *Manager) SavedBoolSetting(pluginID, vmName, key string) bool {
 	enabled, _ := m.SavedBoolSettingState(pluginID, vmName, key)
 	return enabled
@@ -230,20 +187,13 @@ func (m *Manager) setSettings(pluginID, vmName string, values map[string]any, po
 func (m *Manager) SavedVMSettingsForPlugin(pluginID string) map[string]map[string]any {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if m.state == nil {
-		return nil
-	}
-	rec := m.state.Plugins[pluginID]
+	rec := m.recordLocked(pluginID)
 	if rec == nil || len(rec.VMSettings) == 0 {
 		return nil
 	}
 	out := make(map[string]map[string]any, len(rec.VMSettings))
 	for vmName, kv := range rec.VMSettings {
-		cp := make(map[string]any, len(kv))
-		for k, v := range kv {
-			cp[k] = v
-		}
-		out[vmName] = cp
+		out[vmName] = maps.Clone(kv)
 	}
 	return out
 }
@@ -252,10 +202,7 @@ func (m *Manager) SavedVMSettingsForPlugin(pluginID string) map[string]map[strin
 func (m *Manager) GetAllVMSettings(vmName string) map[string]map[string]any {
 	out := map[string]map[string]any{}
 	for _, info := range m.registry.List() {
-		if info.State != StateActive && info.State != StateDegraded {
-			continue
-		}
-		if info.Settings == nil {
+		if info.Settings == nil || (info.State != StateActive && info.State != StateDegraded) {
 			continue
 		}
 		hasVMProp := info.Settings.Scope == "vm" || info.Settings.Scope == "both"
@@ -278,10 +225,7 @@ func (m *Manager) GetAllVMSettings(vmName string) map[string]map[string]any {
 func (m *Manager) ActiveVMNamesWithSetting(pluginID, key string) []string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if m.state == nil {
-		return nil
-	}
-	rec := m.state.Plugins[pluginID]
+	rec := m.recordLocked(pluginID)
 	if rec == nil || len(rec.VMSettings) == 0 {
 		return nil
 	}

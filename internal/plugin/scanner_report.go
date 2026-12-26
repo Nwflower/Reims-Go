@@ -317,10 +317,6 @@ func buildCapabilityItems(m Manifest, tier Tier, execs []ExecutableFile, netHits
 			for _, rk := range m.Contributes.RuntimeKinds {
 				examples = append(examples, rk.Kind)
 			}
-		case perm == "runtime:source":
-			for _, rs := range m.Contributes.RuntimeSources {
-				examples = append(examples, rs.IndexURL)
-			}
 		}
 		capped, extra := capExamples(examples, maxCapExamples)
 		items = append(items, CapabilityItem{
@@ -350,9 +346,6 @@ func collectUIScriptPaths(m Manifest) []string {
 		}
 	}
 	add(m.Entry.UIScript)
-	for _, u := range m.Contributes.UIScripts {
-		add(u.Script)
-	}
 	for _, th := range m.Contributes.Themes {
 		add(th.UIScript)
 	}

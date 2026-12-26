@@ -18,9 +18,9 @@ const controlDrainTimeout = 2 * time.Second
 // synchronizes the live control.Server under App.mu -> Server.mu.
 // Caller must hold App.mu.
 func (a *App) bumpControlGenLocked() {
-	a.shell.controlGen++
+	a.controlGen++
 	if a.shell.controlServer != nil {
-		a.shell.controlServer.SetGeneration(a.shell.controlGen)
+		a.shell.controlServer.SetGeneration(a.controlGen)
 	}
 }
 
@@ -30,7 +30,7 @@ func (a *App) startPluginControlServer() {
 		a.mu.Unlock()
 		return
 	}
-	initialGen := a.shell.controlGen
+	initialGen := a.controlGen
 	a.mu.Unlock()
 
 	server, err := control.ListenWithOptions(control.PipeName(), a.handleControlRequest, control.Options{
@@ -50,7 +50,7 @@ func (a *App) startPluginControlServer() {
 	}
 	// Sync server generation to current controlGen in case a reload happened
 	// while ListenWithOptions was opening the named pipe.
-	server.SetGeneration(a.shell.controlGen)
+	server.SetGeneration(a.controlGen)
 	a.shell.controlServer = server
 	a.mu.Unlock()
 }
@@ -60,9 +60,9 @@ func (a *App) handleControlRequest(ctx context.Context, pluginID, channel string
 	sessionGen, hasSessionGen := control.SessionGenFrom(ctx)
 	a.mu.Lock()
 	shuttingDown := a.shell.shuttingDown
-	reloading := a.shell.pluginsReloading
-	mgr := a.pluginMgr
-	curGen := a.shell.controlGen
+	reloading := a.shell.reloadDone != nil
+	generation := a.pluginGeneration
+	mgr, curGen := generation.pluginMgr, generation.controlGen
 	staleSession := false
 	if hasSessionGen {
 		staleSession = sessionGen != curGen
@@ -82,6 +82,10 @@ func (a *App) handleControlRequest(ctx context.Context, pluginID, channel string
 	if reloading || staleSession {
 		return nil, control.ErrHostNotReady
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(generation.context(), cancel)
+	defer stop()
+	defer cancel()
 	if pluginID == control.HostPluginID && channel == control.ChannelAutoInstall {
 		return a.handleControlAutoInstall(ctx, message)
 	}
@@ -100,8 +104,8 @@ func (a *App) handleControlSessionEnd(session string, targets []control.Target) 
 	if a.shell.controlServer != nil {
 		boundGen, boundOK = a.shell.controlServer.SessionGeneration(session)
 	}
-	curGen := a.shell.controlGen
-	reloading := a.shell.pluginsReloading
+	curGen := a.controlGen
+	reloading := a.shell.reloadDone != nil
 	shuttingDown := a.shell.shuttingDown
 	mgr := a.pluginMgr
 	a.mu.Unlock()
@@ -177,9 +181,9 @@ func (a *App) stopPluginControlServer() {
 	a.mu.Lock()
 	server := a.shell.controlServer
 	a.shell.controlServer = nil
-	a.shell.controlGen++
+	a.controlGen++
 	if server != nil {
-		server.SetGeneration(a.shell.controlGen)
+		server.SetGeneration(a.controlGen)
 	}
 	a.mu.Unlock()
 	if server != nil {

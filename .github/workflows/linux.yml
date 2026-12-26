@@ -57,6 +57,8 @@ jobs:
       - run: pnpm --dir frontend --store-dir "$GITHUB_WORKSPACE/.debug/cache/pnpm-store" install --frozen-lockfile
       - name: Go, frontend and TypeScript tests
         run: node scripts/test.mjs ci
+      - name: Concurrency race checks on core packages
+        run: go test -race -count=1 -tags webkit2_41 ./internal/app ./internal/plugin ./internal/control ./internal/guesttools ./internal/netproxy
       - name: Production frontend and Linux client without VM runtime
         run: node scripts/build-linux.mjs
       - run: go vet -tags desktop,production,webkit2_41 ./...

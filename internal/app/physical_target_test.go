@@ -61,7 +61,7 @@ func TestPhysicalSystemDiskBlocksAutoInstallBeforeSideEffects(t *testing.T) {
 		t.Fatal(err)
 	}
 	mgr.Registry().Reconcile(t.Context())
-	t.Cleanup(a.closeAgentSessions)
+	t.Cleanup(func() { a.closeAgentSessions(true) })
 	a.confirm.emit = func(p ConfirmPrompt) {
 		t.Error("raw system disk requested authorization")
 		go func() { _ = a.ResolveConfirmRequest(p.ID, false, 0, false) }()
@@ -105,7 +105,7 @@ func TestPhysicalSystemDiskBlocksAutoInstallBeforeSideEffects(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = a.handleSessionBegin(t.Context(), raw, mgr, pluginID)
-	a.revokeEphemeralVMAccess(pluginID, key)
+	a.revokeEphemeralVMAccessGuarded(pluginID, key, 0, nil)
 	assertBlocked(err)
 	if got := calls.Load(); got != 0 {
 		t.Fatalf("auto-installer received %d calls", got)

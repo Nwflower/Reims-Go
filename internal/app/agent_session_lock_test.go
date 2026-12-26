@@ -168,7 +168,7 @@ func TestAgentSessionUnboundDiscoveryAndImmediatePIDBind(t *testing.T) {
 	if a.hasUnboundAgentSession() {
 		t.Fatal("rate-limited refresh clobbered bound lastOverlayPID back to 0")
 	}
-	a.closeAgentSessions()
+	a.closeAgentSessions(true)
 }
 
 func TestComputerUseLocaleResolvesAuto(t *testing.T) {

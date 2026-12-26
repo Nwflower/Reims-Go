@@ -57,7 +57,7 @@ func (a *App) requireLifecycleService() (*vmlifecycle.Service, error) {
 	migrating := a.shell.migratingData
 	needsSetup := a.needsSetup
 	readOnly := a.root.ReadOnly
-	reloading := a.shell.pluginsReloading
+	reloading := a.shell.reloadDone != nil
 	a.mu.Unlock()
 
 	switch {

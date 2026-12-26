@@ -33,15 +33,8 @@ func (s *Service) RunSnapshot(ctx context.Context, ref driver.VMRef, operation, 
 }
 
 func (s *Service) CloneCoW(ctx context.Context, ref driver.VMRef, cloneName string, stdout, stderr io.Writer) error {
-	d, vm, err := s.Resolve(ctx, ref.DriverID, ref.Name)
-	if err != nil {
-		return err
-	}
-	clones, ok := driver.CloneDriverOf(d)
-	if !ok || !driver.HasCapability(vm.Capabilities, driver.CapCowClone) {
-		return fmt.Errorf("driver %q does not support CoW clones", d.ID())
-	}
-	return clones.CloneCoW(ctx, vm.Name, cloneName, stdout, stderr)
+	_, err := s.CloneCoWWithInfo(ctx, ref, cloneName, stdout, stderr)
+	return err
 }
 
 func (s *Service) CloneCoWWithInfo(ctx context.Context, ref driver.VMRef, cloneName string, stdout, stderr io.Writer) (driver.VMInfo, error) {
@@ -49,16 +42,11 @@ func (s *Service) CloneCoWWithInfo(ctx context.Context, ref driver.VMRef, cloneN
 	if err != nil {
 		return driver.VMInfo{}, err
 	}
-	if _, ok := driver.CloneDriverOf(d); !ok {
+	clones, ok := driver.CloneDriverOf(d)
+	if !ok || !driver.HasCapability(vm.Capabilities, driver.CapCowClone) {
 		return driver.VMInfo{}, fmt.Errorf("driver %q does not support CoW clones", d.ID())
 	}
-	var cloned driver.VMInfo
-	if resultDriver, ok := driver.CloneResultDriverOf(d); ok {
-		cloned, err = resultDriver.CloneCoWWithInfo(ctx, vm.Name, cloneName, stdout, stderr)
-	} else {
-		err = s.CloneCoW(ctx, vm.Ref(), cloneName, stdout, stderr)
-		cloned = driver.VMInfo{Name: cloneName, DriverID: d.ID()}
-	}
+	cloned, err := clones.CloneCoWWithInfo(ctx, vm.Name, cloneName, stdout, stderr)
 	if err != nil {
 		return driver.VMInfo{}, err
 	}

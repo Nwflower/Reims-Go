@@ -148,7 +148,6 @@ export namespace app {
 	    save_unlock_credential?: boolean;
 	    install_guest_tools?: boolean;
 	    ocr_backend?: string;
-	    custom_ocr_mirror?: string;
 	    start_vm_if_stopped?: boolean;
 	
 	    static createFrom(source: any = {}) {
@@ -172,7 +171,6 @@ export namespace app {
 	        this.save_unlock_credential = source["save_unlock_credential"];
 	        this.install_guest_tools = source["install_guest_tools"];
 	        this.ocr_backend = source["ocr_backend"];
-	        this.custom_ocr_mirror = source["custom_ocr_mirror"];
 	        this.start_vm_if_stopped = source["start_vm_if_stopped"];
 	    }
 	}
@@ -1060,141 +1058,6 @@ export namespace dataroot {
 
 export namespace distro {
 	
-	export class AndroidBootImageInfo {
-	    HeaderVersion: number;
-	    HeaderSize: number;
-	    PageSize: number;
-	    OSVersion: number;
-	    KernelSize: number;
-	    KernelOffset: number;
-	    RamdiskSize: number;
-	    RamdiskOffset: number;
-	    SignatureSize: number;
-	    Cmdline: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new AndroidBootImageInfo(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.HeaderVersion = source["HeaderVersion"];
-	        this.HeaderSize = source["HeaderSize"];
-	        this.PageSize = source["PageSize"];
-	        this.OSVersion = source["OSVersion"];
-	        this.KernelSize = source["KernelSize"];
-	        this.KernelOffset = source["KernelOffset"];
-	        this.RamdiskSize = source["RamdiskSize"];
-	        this.RamdiskOffset = source["RamdiskOffset"];
-	        this.SignatureSize = source["SignatureSize"];
-	        this.Cmdline = source["Cmdline"];
-	    }
-	}
-	export class AndroidMediaPartitionSummary {
-	    name: string;
-	    size_bytes: number;
-	    sha256_hex?: string;
-	    requires_source?: boolean;
-	
-	    static createFrom(source: any = {}) {
-	        return new AndroidMediaPartitionSummary(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.name = source["name"];
-	        this.size_bytes = source["size_bytes"];
-	        this.sha256_hex = source["sha256_hex"];
-	        this.requires_source = source["requires_source"];
-	    }
-	}
-	export class AndroidSparseHeader {
-	    MajorVersion: number;
-	    MinorVersion: number;
-	    FileHdrSize: number;
-	    ChunkHdrSize: number;
-	    BlockSize: number;
-	    TotalBlocks: number;
-	    TotalChunks: number;
-	    ImageChecksum: number;
-	    VirtualSize: number;
-	
-	    static createFrom(source: any = {}) {
-	        return new AndroidSparseHeader(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.MajorVersion = source["MajorVersion"];
-	        this.MinorVersion = source["MinorVersion"];
-	        this.FileHdrSize = source["FileHdrSize"];
-	        this.ChunkHdrSize = source["ChunkHdrSize"];
-	        this.BlockSize = source["BlockSize"];
-	        this.TotalBlocks = source["TotalBlocks"];
-	        this.TotalChunks = source["TotalChunks"];
-	        this.ImageChecksum = source["ImageChecksum"];
-	        this.VirtualSize = source["VirtualSize"];
-	    }
-	}
-	export class AndroidMediaReport {
-	    path: string;
-	    file_size: number;
-	    format: string;
-	    recommended_route: string;
-	    supported: boolean;
-	    needs_extraction?: boolean;
-	    summary: string;
-	    warnings?: string[];
-	    volume_id?: string;
-	    filesystem?: string;
-	    security_patch_level?: string;
-	    is_full_payload?: boolean;
-	    partitions?: AndroidMediaPartitionSummary[];
-	    boot_image?: AndroidBootImageInfo;
-	    sparse_header?: AndroidSparseHeader;
-	
-	    static createFrom(source: any = {}) {
-	        return new AndroidMediaReport(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.path = source["path"];
-	        this.file_size = source["file_size"];
-	        this.format = source["format"];
-	        this.recommended_route = source["recommended_route"];
-	        this.supported = source["supported"];
-	        this.needs_extraction = source["needs_extraction"];
-	        this.summary = source["summary"];
-	        this.warnings = source["warnings"];
-	        this.volume_id = source["volume_id"];
-	        this.filesystem = source["filesystem"];
-	        this.security_patch_level = source["security_patch_level"];
-	        this.is_full_payload = source["is_full_payload"];
-	        this.partitions = this.convertValues(source["partitions"], AndroidMediaPartitionSummary);
-	        this.boot_image = this.convertValues(source["boot_image"], AndroidBootImageInfo);
-	        this.sparse_header = this.convertValues(source["sparse_header"], AndroidSparseHeader);
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	
 	export class DefaultResources {
 	    cpus: number;
 	    memory_mb: number;
@@ -1330,30 +1193,6 @@ export namespace distro {
 		    }
 		    return a;
 		}
-	}
-	export class OfficialAndroidPortal {
-	    id: string;
-	    name: string;
-	    category: string;
-	    official_url: string;
-	    download_mode: string;
-	    arch: string;
-	    notes: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new OfficialAndroidPortal(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.id = source["id"];
-	        this.name = source["name"];
-	        this.category = source["category"];
-	        this.official_url = source["official_url"];
-	        this.download_mode = source["download_mode"];
-	        this.arch = source["arch"];
-	        this.notes = source["notes"];
-	    }
 	}
 	
 
@@ -1601,6 +1440,8 @@ export namespace driver {
 	}
 	export class VMListItem {
 	    name: string;
+	    note?: string;
+	    macos_version?: string;
 	    driver_id?: string;
 	    dir: string;
 	    pid?: number;
@@ -1619,6 +1460,8 @@ export namespace driver {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
+	        this.note = source["note"];
+	        this.macos_version = source["macos_version"];
 	        this.driver_id = source["driver_id"];
 	        this.dir = source["dir"];
 	        this.pid = source["pid"];

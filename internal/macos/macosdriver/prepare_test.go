@@ -537,13 +537,51 @@ func TestDirectStartKeepsGuestToolsAndClearsDesktopReboot(t *testing.T) {
 	}
 }
 
+func TestWHPXRetryLedgerHonoursDisableOnNextStart(t *testing.T) {
+	const owner = "test.macos"
+	const user = "-cpu host"
+	dir := t.TempDir()
+	enabled := true
+	d := &ReimsMacOSDriver{opts: Options{OwnerID: owner, WHPXFallbackEnabled: func() bool { return enabled }}}
+	ledger := &plugin.ArgLedger{}
+	prepare := func(current string) (reims.CompatOptions, string) {
+		in := plugin.StartIntent{PluginID: owner}
+		compat := d.prepareWHPXFallback(config.Config{}, rt.Installed{}, dir, plugin.UserExtraArgs(current, ledger), host.Report{}, &in, ledger)
+		out := plugin.ReconcileStartIntentsForDriver(current, ledger, nil, owner, []plugin.StartIntent{in})
+		return compat, out.ExtraArgs
+	}
+	compat, args := prepare(user)
+	if !compat.WHPXFallbackEnabled || compat.OnWHPXFallback == nil || args != user {
+		t.Fatalf("unexpected initial fallback policy or arguments: enabled=%t, args=%q", compat.WHPXFallbackEnabled, args)
+	}
+	if err := compat.OnWHPXFallback(); err != nil {
+		t.Fatal(err)
+	}
+	ledger, err := plugin.LoadArgLedger(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if owned := ledger.Owners[owner]; len(owned) != 1 || owned[0].Key != keyKernelIrqchip {
+		t.Fatalf("WHPX fallback ownership = %+v", ledger.Owners)
+	}
+	enabled = false
+	compat, args = prepare(reims.MergeKernelIrqchipOffArgs(user))
+	if compat.WHPXFallbackEnabled || args != user || len(ledger.Owners) != 0 {
+		t.Fatalf("disabled fallback: enabled=%t args=%q ledger=%v", compat.WHPXFallbackEnabled, args, ledger.Owners)
+	}
+	manual := reims.MergeKernelIrqchipOffArgs(user)
+	if _, args := prepare(manual); args != manual {
+		t.Fatalf("manual setting changed to %q", args)
+	}
+}
+
 func TestPrepareWorkaroundsHonourSettingsAndRuntime(t *testing.T) {
 	whpx, cold := true, true
 	d := &ReimsMacOSDriver{opts: Options{OwnerID: "test.macos", ManagedByDesktop: true,
 		WHPXFallbackEnabled: func() bool { return whpx }, ColdRebootEnabled: func() bool { return cold }}}
 	rep := host.Report{WHPXCaps: host.WHPXCapabilities{KernelIrqchipAvailable: true, NestedVirtProperty: false}}
 	var in plugin.StartIntent
-	d.prepareWHPXFallback(config.Config{}, rt.Installed{}, reims.VMDetail{}, rep, &in)
+	d.prepareWHPXFallback(config.Config{}, rt.Installed{}, "", "", rep, &in, nil)
 	if !slices.Equal(argKeys(in), []string{keyKernelIrqchip}) {
 		t.Fatalf("WHPX args = %+v", in.Args)
 	}
@@ -551,14 +589,14 @@ func TestPrepareWorkaroundsHonourSettingsAndRuntime(t *testing.T) {
 		in.ClearKeys = append(in.ClearKeys, key)
 	}
 	in = plugin.StartIntent{}
-	d.prepareWHPXFallback(config.Config{}, rt.Installed{Manifest: rt.Manifest{Capabilities: []string{"nested-virt-nonfatal"}}}, reims.VMDetail{}, rep, &in)
-	if len(in.Args) != 0 || !slices.Contains(in.ClearKeys, keyKernelIrqchip) {
+	compat := d.prepareWHPXFallback(config.Config{}, rt.Installed{Manifest: rt.Manifest{Capabilities: []string{"nested-virt-nonfatal"}}}, "", "", rep, &in, nil)
+	if compat.WHPXFallbackEnabled || len(in.Args) != 0 || !slices.Contains(in.ClearKeys, keyKernelIrqchip) {
 		t.Fatalf("capable runtime = %+v", in)
 	}
 	whpx = false
 	in = plugin.StartIntent{}
-	d.prepareWHPXFallback(config.Config{}, rt.Installed{}, reims.VMDetail{}, rep, &in)
-	if len(in.Args) != 0 {
+	compat = d.prepareWHPXFallback(config.Config{}, rt.Installed{}, "", "", rep, &in, nil)
+	if compat.WHPXFallbackEnabled || len(in.Args) != 0 {
 		t.Fatalf("disabled WHPX fallback = %+v", in)
 	}
 
@@ -639,5 +677,47 @@ func TestNestedVirtFollowsTheVMSwitch(t *testing.T) {
 	off := plugin.ReconcileStartIntentsForDriver(readback, ledger, active, owner, []plugin.StartIntent{prepare("", rep)})
 	if off.ExtraArgs != user {
 		t.Fatalf("launch args after switching off = %q", off.ExtraArgs)
+	}
+}
+
+func TestPrepareWHPXFallbackRetainsPersistedLedgerEntry(t *testing.T) {
+	const owner = "test.macos"
+	dir := t.TempDir()
+	enabled := true
+	d := &ReimsMacOSDriver{opts: Options{
+		OwnerID:             owner,
+		WHPXFallbackEnabled: func() bool { return enabled },
+	}}
+	rep := host.Report{
+		Capabilities: host.Capabilities{Provider: host.ProviderWHPX},
+		WHPXCaps:     host.WHPXCapabilities{KernelIrqchipAvailable: true, NestedVirtProperty: true},
+	}
+	cfg := config.Config{Locale: "en-US"}
+	active := rt.Installed{}
+
+	// First launch when probe says nested-virt works returns lazy fallback callback.
+	ledger := &plugin.ArgLedger{Owners: map[string][]plugin.ArgFragment{}}
+	in1 := plugin.StartIntent{PluginID: owner}
+	compat1 := d.prepareWHPXFallback(cfg, active, dir, "", rep, &in1, ledger)
+	if len(in1.Args) != 0 || !compat1.WHPXFallbackEnabled || compat1.OnWHPXFallback == nil {
+		t.Fatalf("first launch = args %v compat %+v", in1.Args, compat1)
+	}
+	if err := compat1.OnWHPXFallback(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Next cold boot retains the persisted fallback without failing first.
+	in2 := plugin.StartIntent{PluginID: owner}
+	compat2 := d.prepareWHPXFallback(cfg, active, dir, "", rep, &in2, ledger)
+	if len(in2.Args) != 1 || in2.Args[0].Key != keyKernelIrqchip || compat2.OnWHPXFallback != nil {
+		t.Fatalf("second launch should reuse persisted fallback: args=%+v compat=%+v", in2.Args, compat2)
+	}
+
+	// Disabling the user switch still clears the persisted fallback cleanly.
+	enabled = false
+	in3 := plugin.StartIntent{PluginID: owner}
+	compat3 := d.prepareWHPXFallback(cfg, active, dir, "", rep, &in3, ledger)
+	if len(in3.Args) != 0 || !slices.Contains(in3.ClearKeys, keyKernelIrqchip) || compat3.WHPXFallbackEnabled {
+		t.Fatalf("disabled switch must clear fallback: args=%+v clear=%v compat=%+v", in3.Args, in3.ClearKeys, compat3)
 	}
 }

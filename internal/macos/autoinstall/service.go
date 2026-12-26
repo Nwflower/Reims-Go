@@ -30,7 +30,7 @@ type ServiceOptions struct {
 }
 
 // Service implements plugin.InProcessEndpoint for the built-in macOS
-// auto-install plugin, coordinating per-VM runners, checkpoints, and OCR assets.
+// auto-install plugin, coordinating per-VM runners, checkpoints, and OCR engines.
 type Service struct {
 	opts ServiceOptions
 	host *hostclient.InProcessClient
@@ -79,32 +79,18 @@ func (s *Service) dataDir() string {
 	return strings.TrimSpace(s.opts.DataDir)
 }
 
-func (s *Service) stringSetting(vmName, key string) string {
-	if s.opts.GetSetting == nil {
-		return ""
-	}
-	raw, ok := s.opts.GetSetting(vmName, key)
-	if !ok || raw == nil {
-		return ""
-	}
-	if str, ok := raw.(string); ok {
-		return strings.TrimSpace(str)
-	}
-	return ""
-}
-
 func (s *Service) effectiveOCRBackend(explicit string) string {
-	if v := strings.TrimSpace(explicit); v != "" {
-		return v
+	backend := strings.TrimSpace(explicit)
+	if backend == "" && s.opts.GetSetting != nil {
+		if saved, ok := s.opts.GetSetting("", "ocr_backend"); ok {
+			backend, _ = saved.(string)
+		}
 	}
-	return s.stringSetting("", "ocr_backend")
-}
-
-func (s *Service) effectiveCustomMirror(explicit string) string {
-	if v := strings.TrimSpace(explicit); v != "" {
-		return v
+	// Resolve retired preferences (including "rapidocr") for this run only.
+	if strings.EqualFold(strings.TrimSpace(backend), "auto") {
+		return "auto"
 	}
-	return s.stringSetting("", "custom_ocr_mirror")
+	return "winocr"
 }
 
 func marshalParams(params any) (json.RawMessage, error) {
@@ -150,10 +136,6 @@ func (s *Service) Call(ctx context.Context, method string, params any, out any) 
 		res, err = s.handleStop(ctx, raw)
 	case "autoinstall/diagnosticSummary":
 		res, err = s.handleDiagnosticSummary(ctx, raw)
-	case "autoinstall/downloadOCR":
-		res, err = s.handleDownloadOCR(ctx, raw)
-	case "autoinstall/importOCR":
-		res, err = s.handleImportOCR(ctx, raw)
 	default:
 		return fmt.Errorf("unknown autoinstall method %q", method)
 	}
@@ -287,9 +269,8 @@ func (s *Service) handlePreflight(_ context.Context, raw json.RawMessage) (any, 
 	cp, hasCheckpoint := runner.LoadCheckpoint(s.dataDir(), vm)
 	resumable := hasCheckpoint && (cp.Status == runner.StatusPausedForUser || cp.Status == runner.StatusRunning)
 	return map[string]any{
-		"ready":                 probe.ActiveBackend != "missing",
+		"ready":                 probe.ActiveBackend == "winocr",
 		"ocr":                   probe,
-		"can_download_ocr":      false,
 		"has_resume_checkpoint": resumable,
 		"filevault_forced_off":  true,
 		"requires_ascii_inputs": true,
@@ -302,7 +283,6 @@ func (s *Service) handleStart(_ context.Context, raw json.RawMessage) (any, erro
 		return nil, err
 	}
 	cfg.OCRBackend = s.effectiveOCRBackend(cfg.OCRBackend)
-	cfg.CustomOCRMirror = s.effectiveCustomMirror(cfg.CustomOCRMirror)
 	if err := runner.ValidateConfig(&cfg); err != nil {
 		return nil, err
 	}
@@ -537,14 +517,4 @@ func (s *Service) handleDiagnosticSummary(_ context.Context, raw json.RawMessage
 		"unknown_page_summary": st.UnknownPageSummary,
 		"matched_rules":        st.MatchedRules,
 	}, nil
-}
-
-var errRapidOCRRemoved = errors.New("RapidOCR backend is no longer bundled; install the Windows OCR language pack for the guest language instead")
-
-func (s *Service) handleDownloadOCR(_ context.Context, _ json.RawMessage) (any, error) {
-	return nil, errRapidOCRRemoved
-}
-
-func (s *Service) handleImportOCR(_ context.Context, _ json.RawMessage) (any, error) {
-	return nil, errRapidOCRRemoved
 }

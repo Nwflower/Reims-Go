@@ -93,7 +93,6 @@ func Inspect(dataRoot string) Report {
 	r := inspectHardware(dataRoot)
 	inspectGPUs(&r)
 	r.SetVirtualization(nil)
-	r.WSL = ProbeWSL()
 	return r
 }
 

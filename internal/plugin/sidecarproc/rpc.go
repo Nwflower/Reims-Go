@@ -11,9 +11,11 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
-const MaxRPCFrameBytes = 8 << 20 // 8 MiB per JSON-RPC frame (large blobs go via file paths, §8)
+const MaxRPCFrameBytes = pluginproto.MaxRPCFrameBytes
 
 // RPCMethodNotFound is the code a peer answers for a method it does not serve.
 const RPCMethodNotFound = -32601
@@ -294,11 +296,7 @@ func (c *RPCConn) writeFrames() error {
 		if payload == nil {
 			return nil
 		}
-		header := fmt.Sprintf("Content-Length: %d\r\n\r\n", len(payload))
-		if _, err := io.WriteString(c.w, header); err != nil {
-			return err
-		}
-		if _, err := c.w.Write(payload); err != nil {
+		if err := pluginproto.WriteFrame(c.w, payload); err != nil {
 			return err
 		}
 	}
@@ -310,7 +308,7 @@ func (c *RPCConn) readLoop() {
 		close(c.doneCh)
 	}()
 	for {
-		frame, err := readContentLengthFrame(c.r)
+		frame, err := pluginproto.ReadFrame(c.r)
 		if err != nil {
 			return
 		}
@@ -411,51 +409,4 @@ func (c *RPCConn) Close() {
 		}
 		c.mu.Unlock()
 	})
-}
-
-func readContentLengthFrame(r *bufio.Reader) ([]byte, error) {
-	const (
-		maxHeaderLines = 64
-		maxHeaderBytes = 8 * 1024
-	)
-	contentLen := -1
-	for lines := 0; ; lines++ {
-		if lines >= maxHeaderLines {
-			return nil, errors.New("RPC header line limit exceeded")
-		}
-		var rawLine []byte
-		for {
-			chunk, isPrefix, err := r.ReadLine()
-			if err != nil {
-				return nil, err
-			}
-			if len(rawLine)+len(chunk) > maxHeaderBytes {
-				return nil, errors.New("RPC header line exceeds 8 KiB limit")
-			}
-			rawLine = append(rawLine, chunk...)
-			if !isPrefix {
-				break
-			}
-		}
-		line := string(rawLine)
-		if line == "" {
-			break
-		}
-		k, v, ok := strings.Cut(line, ":")
-		if ok && strings.EqualFold(strings.TrimSpace(k), "Content-Length") {
-			n, err := strconv.Atoi(strings.TrimSpace(v))
-			if err != nil || n < 0 || n > MaxRPCFrameBytes {
-				return nil, fmt.Errorf("invalid Content-Length %q", v)
-			}
-			contentLen = n
-		}
-	}
-	if contentLen < 0 {
-		return nil, errors.New("missing Content-Length header")
-	}
-	buf := make([]byte, contentLen)
-	if _, err := io.ReadFull(r, buf); err != nil {
-		return nil, err
-	}
-	return buf, nil
 }

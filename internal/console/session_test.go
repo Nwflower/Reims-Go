@@ -398,11 +398,12 @@ func TestManagerCanceledCachedSessionIsNotReused(t *testing.T) {
 }
 
 type fakeUnixQMP struct {
-	ln       net.Listener
-	accepts  atomic.Int32
-	mu       sync.Mutex
-	current  net.Conn
-	commands []string
+	dropInputReply atomic.Bool
+	ln             net.Listener
+	accepts        atomic.Int32
+	mu             sync.Mutex
+	current        net.Conn
+	commands       []string
 }
 
 func startFakeUnixQMP(t *testing.T, sock string) *fakeUnixQMP {
@@ -443,6 +444,9 @@ func (s *fakeUnixQMP) serve(nc net.Conn) {
 		s.mu.Lock()
 		s.commands = append(s.commands, req.Execute)
 		s.mu.Unlock()
+		if req.Execute == "input-send-event" && s.dropInputReply.Swap(false) {
+			return // QEMU received the event, but the client reads EOF.
+		}
 		reply := `{"return":{}}`
 		if req.Execute == "query-mice" {
 			reply = `{"return":[{"name":"qemu-xhci","index":0,"current":true,"absolute":true}]}`
@@ -459,6 +463,61 @@ func (s *fakeUnixQMP) closeCurrent() {
 	s.mu.Unlock()
 	if nc != nil {
 		_ = nc.Close()
+	}
+}
+
+func TestManagerDoesNotReplayInputAfterReplyEOF(t *testing.T) {
+	for _, input := range []string{"key", "text", "click", "paste"} {
+		t.Run(input, func(t *testing.T) {
+			dir := socketdir.New(t)
+			server := startFakeUnixQMP(t, qmp.SocketPath(dir))
+			m := NewManager()
+			defer m.Close()
+			ctx := t.Context()
+			if _, err := m.PointerAvailable(ctx, dir); err != nil {
+				t.Fatal(err)
+			}
+			server.dropInputReply.Store(true)
+			var err error
+			switch input {
+			case "key":
+				err = m.SendKey(ctx, dir, "a", true)
+			case "text":
+				_, err = m.TypeText(ctx, dir, "abc", nil)
+			case "click":
+				err = m.MouseClick(ctx, dir, "left")
+			case "paste":
+				err = m.SendPasteShortcut(ctx, dir)
+			}
+			if !qmp.IsTransportError(err) || server.dropInputReply.Load() || server.accepts.Load() != 1 {
+				t.Fatalf("input must be delivered once without redial: err=%v accepts=%d", err, server.accepts.Load())
+			}
+			if _, err := m.PointerAvailable(ctx, dir); err != nil || server.accepts.Load() != 2 {
+				t.Fatalf("next operation must redial: err=%v accepts=%d", err, server.accepts.Load())
+			}
+		})
+	}
+}
+
+func TestManagerRetriesInputOnLocallyClosedSocket(t *testing.T) {
+	dir := socketdir.New(t)
+	server := startFakeUnixQMP(t, qmp.SocketPath(dir))
+	m := NewManager()
+	defer m.Close()
+	conn, err := qmp.Dial(t.Context(), "unix", qmp.SocketPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	key, err := lockKey(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.putSession(key, conn, time.Now())
+	if err := m.SendKey(t.Context(), dir, "a", true); err != nil || server.accepts.Load() != 2 {
+		t.Fatalf("expected one redial before delivery, err=%v accepts=%d", err, server.accepts.Load())
 	}
 }
 

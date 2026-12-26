@@ -2,7 +2,6 @@ package runner
 
 import (
 	"context"
-	"errors"
 	"image"
 	"strings"
 	"sync"
@@ -22,7 +21,8 @@ type Options struct {
 	PostActionWait time.Duration
 	Watchdog       WatchdogConfig
 	NowFunc        func() time.Time
-	DisableSleep   bool
+	SleepFunc      func(context.Context, time.Duration) error
+	DisableSleep   bool // Legacy shorthand for a zero-delay SleepFunc.
 }
 
 func defaultOptions() Options {
@@ -95,6 +95,12 @@ func New(host hostclient.HostAPI, locator vision.VisualLocator, ruleEngine *rule
 	}
 	if opts.NowFunc == nil {
 		opts.NowFunc = def.NowFunc
+	}
+	if opts.SleepFunc == nil {
+		opts.SleepFunc = sleepContext
+		if opts.DisableSleep {
+			opts.SleepFunc = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
+		}
 	}
 	now := opts.NowFunc().UTC()
 	cp := Checkpoint{
@@ -248,13 +254,15 @@ func (r *Runner) setState(ctx context.Context, stage, status, message, pauseReas
 	if r.cfg.IsRecoveryOnly() && curStage == StageSetupAssistant && curStatus != StatusCompleted {
 		sessionStage = "stage5_wait_reboot"
 	}
-	_ = r.host.UpdateSession(ctx, pluginsdk.SessionUpdateRequest{
+	if err := r.host.UpdateSession(ctx, pluginsdk.SessionUpdateRequest{
 		VM:            r.cfg.VM,
 		Stage:         sessionStage,
 		Status:        curStatus,
 		Message:       message,
 		PausedForUser: &paused,
-	})
+	}); err != nil {
+		r.logDiagnostic("update host session", err)
+	}
 }
 
 func (r *Runner) recordRule(ruleID string) {
@@ -266,9 +274,13 @@ func (r *Runner) recordRule(ruleID string) {
 }
 
 func (r *Runner) sleep(ctx context.Context, d time.Duration) error {
-	if r.opts.DisableSleep || d <= 0 {
+	if d <= 0 || ctx.Err() != nil {
 		return ctx.Err()
 	}
+	return r.opts.SleepFunc(ctx, d)
+}
+
+func sleepContext(ctx context.Context, d time.Duration) error {
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
@@ -303,12 +315,11 @@ func (r *Runner) run(ctx context.Context) {
 		PreferUntilPhaseExit:      true,
 	}); err != nil {
 		reason := "session_begin_failed"
-		if isPermissionDeniedError(err) {
-			if strings.Contains(strings.ToLower(err.Error()), "confirmation_denied") {
-				reason = "confirmation_denied"
-			} else {
-				reason = "permission_denied"
-			}
+		switch classifyHostError(err) {
+		case hostConfirmationDenied:
+			reason = "confirmation_denied"
+		case hostPermissionDenied:
+			reason = "permission_denied"
 		}
 		r.fail(ctx, reason, err.Error())
 		return
@@ -365,24 +376,22 @@ func (r *Runner) run(ctx context.Context) {
 			return
 		}
 		if err != nil {
-			if errors.Is(err, context.Canceled) {
+			switch classifyHostError(err) {
+			case hostCanceled:
 				r.markCanceledIfActive()
 				return
-			}
-			if strings.Contains(err.Error(), "session_paused") {
+			case hostPaused:
 				r.PauseByUser("user_paused")
 				if wErr := r.waitResumeOnly(ctx); wErr != nil {
 					return
 				}
 				continue
-			}
-			if strings.Contains(err.Error(), "user_takeover") {
+			case hostTakeover:
 				if pErr := r.pauseAndWaitResume(ctx, "user_takeover", "Paused after user input takeover; click Resume to continue", ""); pErr != nil {
 					return
 				}
 				continue
-			}
-			if isPermissionDeniedError(err) {
+			case hostPermissionDenied, hostConfirmationDenied:
 				r.fail(ctx, "permission_denied", err.Error())
 				return
 			}

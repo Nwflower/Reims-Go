@@ -7,11 +7,11 @@ import (
 	"net/http"
 	"os"
 	"regexp"
-	"strconv"
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/fetch"
 	"github.com/Nwflower/reims-go/internal/netproxy"
+	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
 // Version is the current Reims-Go release version. Release builds may override
@@ -104,103 +104,33 @@ func parseSHA256Digest(raw string) string {
 	return fetch.ParseSHA256Digest(raw)
 }
 
-func parseSemverFull(v string) (major, minor, patch int, pre string, ok bool) {
+func parseVersion(v string) (pluginproto.SemVer, bool) {
 	s := strings.TrimSpace(v)
-	s = strings.TrimPrefix(s, "v")
-	if idx := strings.IndexByte(s, '+'); idx >= 0 {
-		s = s[:idx]
+	core := strings.TrimPrefix(s, "v")
+	if idx := strings.IndexByte(core, '+'); idx >= 0 {
+		core = core[:idx]
 	}
-	if idx := strings.IndexByte(s, '-'); idx >= 0 {
-		pre = s[idx+1:]
-		if pre == "" {
-			return 0, 0, 0, "", false
-		}
-		s = s[:idx]
+	if idx := strings.IndexByte(core, '-'); idx >= 0 {
+		core = core[:idx]
 	}
-	parts := strings.Split(s, ".")
-	if len(parts) < 2 || len(parts) > 3 {
-		return 0, 0, 0, "", false
+	// Require at least MAJOR.MINOR so bare integers like "1" or "v2" are not
+	// treated as app releases.
+	if !strings.Contains(core, ".") {
+		return pluginproto.SemVer{}, false
 	}
-	maj, err1 := strconv.Atoi(parts[0])
-	min, err2 := strconv.Atoi(parts[1])
-	pat := 0
-	var err3 error
-	if len(parts) == 3 {
-		pat, err3 = strconv.Atoi(parts[2])
-	}
-	if err1 != nil || err2 != nil || err3 != nil || maj < 0 || min < 0 || pat < 0 {
-		return 0, 0, 0, "", false
-	}
-	return maj, min, pat, pre, true
-}
-
-func parseAllDigits(s string) (int, bool) {
-	if s == "" {
-		return 0, false
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return 0, false
-		}
-	}
-	n, err := strconv.Atoi(s)
+	sv, err := pluginproto.ParseSemVer(s)
 	if err != nil {
-		return 0, false
+		return pluginproto.SemVer{}, false
 	}
-	return n, true
-}
-
-// comparePrerelease implements SemVer 2.0.0 §11.4 prerelease precedence.
-func comparePrerelease(a, b string) int {
-	if a == b {
-		return 0
-	}
-	if a == "" {
-		return 1
-	}
-	if b == "" {
-		return -1
-	}
-	aParts := strings.Split(a, ".")
-	bParts := strings.Split(b, ".")
-	for i := 0; i < len(aParts) && i < len(bParts); i++ {
-		ap, bp := aParts[i], bParts[i]
-		if ap == bp {
-			continue
-		}
-		aNum, aIsNum := parseAllDigits(ap)
-		bNum, bIsNum := parseAllDigits(bp)
-		switch {
-		case aIsNum && bIsNum:
-			if aNum < bNum {
-				return -1
-			}
-			return 1
-		case aIsNum:
-			return -1
-		case bIsNum:
-			return 1
-		case ap < bp:
-			return -1
-		default:
-			return 1
-		}
-	}
-	if len(aParts) < len(bParts) {
-		return -1
-	}
-	if len(aParts) > len(bParts) {
-		return 1
-	}
-	return 0
+	return sv, true
 }
 
 // Compare compares two semver strings: returns -1 if a < b, 0 if equal, +1 if a > b.
 // Prerelease versions (e.g. v0.2.9-alpha.1, v0.2.9-dev-66da194) rank lower than
 // the matching stable release (v0.2.9) per SemVer 2.0.0.
 func Compare(a, b string) int {
-	aMaj, aMin, aPat, aPre, aOK := parseSemverFull(a)
-	bMaj, bMin, bPat, bPre, bOK := parseSemverFull(b)
+	av, aOK := parseVersion(a)
+	bv, bOK := parseVersion(b)
 	if !aOK && !bOK {
 		return 0
 	}
@@ -210,25 +140,7 @@ func Compare(a, b string) int {
 	if !bOK {
 		return 1
 	}
-	if aMaj != bMaj {
-		if aMaj < bMaj {
-			return -1
-		}
-		return 1
-	}
-	if aMin != bMin {
-		if aMin < bMin {
-			return -1
-		}
-		return 1
-	}
-	if aPat != bPat {
-		if aPat < bPat {
-			return -1
-		}
-		return 1
-	}
-	return comparePrerelease(aPre, bPre)
+	return av.Compare(bv)
 }
 
 type releaseCandidate struct {
@@ -264,7 +176,7 @@ func (s Source) classifyRelease(r *ghRelease) (releaseCandidate, bool) {
 		if ver == "" {
 			return releaseCandidate{}, false
 		}
-		if _, _, _, pre, ok := parseSemverFull(ver); !ok || pre == "" {
+		if sv, ok := parseVersion(ver); !ok || sv.Pre == "" {
 			return releaseCandidate{}, false
 		}
 		return releaseCandidate{rel: r, ver: ver, channel: ChannelDev, rolling: true}, true
@@ -272,14 +184,14 @@ func (s Source) classifyRelease(r *ghRelease) (releaseCandidate, bool) {
 	if !strings.HasPrefix(r.TagName, "v") {
 		return releaseCandidate{}, false
 	}
-	_, _, _, pre, ok := parseSemverFull(r.TagName)
+	sv, ok := parseVersion(r.TagName)
 	if !ok {
 		return releaseCandidate{}, false
 	}
-	if !r.Prerelease && pre == "" {
+	if !r.Prerelease && sv.Pre == "" {
 		return releaseCandidate{rel: r, ver: r.TagName, channel: ChannelStable}, true
 	}
-	lowPre := strings.ToLower(pre)
+	lowPre := strings.ToLower(sv.Pre)
 	if strings.HasPrefix(lowPre, "alpha") {
 		return releaseCandidate{rel: r, ver: r.TagName, channel: ChannelAlpha}, true
 	}
@@ -301,14 +213,14 @@ func channelAccepts(selected, releaseChannel string) bool {
 }
 
 func isSameBaseDevBuild(a, b string) bool {
-	aMaj, aMin, aPat, aPre, aOK := parseSemverFull(a)
-	bMaj, bMin, bPat, bPre, bOK := parseSemverFull(b)
+	av, aOK := parseVersion(a)
+	bv, bOK := parseVersion(b)
 	if !aOK || !bOK {
 		return false
 	}
-	return aMaj == bMaj && aMin == bMin && aPat == bPat &&
-		strings.HasPrefix(strings.ToLower(aPre), "dev-") &&
-		strings.HasPrefix(strings.ToLower(bPre), "dev-")
+	return av.Major == bv.Major && av.Minor == bv.Minor && av.Patch == bv.Patch &&
+		strings.HasPrefix(strings.ToLower(av.Pre), "dev-") &&
+		strings.HasPrefix(strings.ToLower(bv.Pre), "dev-")
 }
 
 // CheckUpdate queries GitHub Releases for the newest eligible Reims-Go

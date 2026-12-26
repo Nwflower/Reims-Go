@@ -13,7 +13,6 @@ import (
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/console"
 	"github.com/Nwflower/reims-go/internal/driver"
-	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/macos/guest"
@@ -24,7 +23,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	hostsvc "github.com/Nwflower/reims-go/internal/service/host"
-	"github.com/Nwflower/reims-go/internal/vmstart"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 )
 
 func defaultMacOSGuestLang(loc i18n.Locale) string { return opencore.DefaultGuestLang(loc) }
@@ -263,12 +262,13 @@ func resolveMacOSCreateOpts(in macOSCreateOptions, rep host.Report, loc i18n.Loc
 	return opts, nil
 }
 
-func persistCLIAutoResolution(createdDir string, opts reims.CreateOpts) error {
-	if opts.AutoResolution == nil || !*opts.AutoResolution || !vmstart.SupportsAutoResolution(opts.Graphics) {
-		return nil
+func macOSCreation(target string, opts reims.CreateOpts, fixedMode bool, log func(string)) vmsvc.MacOSCreate {
+	return vmsvc.MacOSCreate{
+		Target: target, Release: opts.MacOS, FromDisk: opts.SourceMode == "disk" || strings.TrimSpace(opts.Disk) != "",
+		Graphics: opts.Graphics, AutoResolution: opts.AutoResolution, Borderless: opts.Borderless,
+		FixedMode: fixedMode, Displays: host.ConnectedDisplays,
+		WriteRelease: reims.WriteReleaseRecord, Log: log,
 	}
-	_, err := vmstart.SaveVMAutoResolution(createdDir, true)
-	return err
 }
 
 func createMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, in macOSCreateOptions, startAfterCreate, waitAfterStart, headlessStart, viaWindow bool) error {
@@ -306,36 +306,32 @@ func createMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, in 
 	if issue := reims.ValidateCreateTargetDir(cfg.XDGDataDir(), opts, existingVMs, loc); issue != nil {
 		return errors.New(issue.Message)
 	}
-	if removed, rerr := reims.CleanAbortedCreateDir(cfg.XDGDataDir(), opts, existingVMs); rerr != nil {
-		return fmt.Errorf("clean unfinished VM directory: %w", rerr)
-	} else if removed != "" {
-		fmt.Fprintf(os.Stderr, "Removed unfinished directory from earlier interrupted create: %s\n", removed)
+	target := reims.ResolveCreateTargetDir(cfg.XDGDataDir(), opts)
+	lock, err := vmsvc.LockCreateTarget(target, reims.ErrVMOperationBusy)
+	if err != nil {
+		return err
 	}
-	if installer.ShouldPrefetchBootAssets(prep.Runtime.Manifest.UtilCommit, prep.Runtime.Manifest.UtilVersion) {
-		if err := installer.EnsureCachedAssets(ctx, cfg.XDGCacheDir(), installer.PinnedBootAssets, nil, nil); err != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return ctxErr
-			}
-			if errors.Is(err, context.Canceled) {
-				return err
-			}
-			fmt.Fprintf(os.Stderr, "Boot asset pre-fetch skipped (reims-ctl will retry): %v\n", err)
-		}
+	defer lock.Close()
+	log := func(line string) { fmt.Fprintln(os.Stderr, line) }
+	if err := vmsvc.PrefetchBootAssets(ctx, installer.ShouldPrefetchBootAssets(prep.Runtime.Manifest.UtilCommit, prep.Runtime.Manifest.UtilVersion), func() error {
+		return installer.EnsureCachedAssets(ctx, cfg.XDGCacheDir(), installer.PinnedBootAssets, nil, nil)
+	}, log); err != nil {
+		return err
+	}
+	creation := macOSCreation(target, opts, client.DisplayFixedMode, log)
+	opts.Resolution = creation.Resolution(opts.Resolution)
+	if err := vmsvc.CheckCreateTarget(target); err != nil {
+		return err
 	}
 	if err := client.Create(ctx, opts, os.Stdout, os.Stderr); err != nil {
 		return err
 	}
-	createdDir := strings.TrimSpace(opts.Dir)
-	if det, err := client.Show(ctx, opts.Name); err == nil && det.Directory != "" {
-		createdDir = det.Directory
-	}
-	if createdDir == "" {
-		createdDir = filepath.Join(cfg.XDGDataDir(), "reims-ctl", "vms", opts.Name)
-	}
-	if err := driver.WriteOwnerDriver(createdDir, driver.BuiltinReimsMacOSDriverID); err != nil {
-		return err
-	}
-	if err := persistCLIAutoResolution(createdDir, opts); err != nil {
+	det, _ := client.Show(ctx, opts.Name)
+	createdDir, err := creation.Record(det.Directory)
+	if err != nil {
+		if createdDir == "" {
+			return err
+		}
 		fmt.Fprintf(os.Stderr, "Warning: could not save auto-resolution setting: %v\n", err)
 	}
 	if postSet, ok := reims.PostCreateSetOptsWithCapture(opts, client.AllowsSetCapture()); ok {
@@ -344,13 +340,7 @@ func createMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, in 
 		}
 	}
 	if opts.GuestLang != "" {
-		vmDir := opts.Dir
-		if det, err := client.Show(ctx, in.Name); err == nil && det.Directory != "" {
-			vmDir = det.Directory
-		} else if vmDir == "" {
-			vmDir = filepath.Join(cfg.XDGDataDir(), "reims-ctl", "vms", in.Name)
-		}
-		if err := prep.ApplyGuestLang(ctx, vmDir, opts.GuestLang, false); err != nil {
+		if err := prep.ApplyGuestLang(ctx, createdDir, opts.GuestLang, false); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: could not apply macOS language (%s): %v\n", opts.GuestLang, err)
 		}
 	}
@@ -489,8 +479,8 @@ func cmdVMMacOSProvision(ctx context.Context, cfg *config.Config, loc i18n.Local
 		fmt.Printf("Securely wiped REIMSPROV for %s.\n", det.Name)
 		return nil
 	}
-	if (det.State == "running" || det.State == "paused") && installer.HasProvisionImage(det.Directory) {
-		return fmt.Errorf("cannot overwrite existing REIMSPROV while VM %q is %s; stop the VM first", det.Name, det.State)
+	if err := vmsvc.CheckProvisionTarget(det.Name, det.Directory, det.State, installer.HasProvisionImage); err != nil {
+		return err
 	}
 
 	pCfg := installer.ProvisionConfig{
@@ -500,25 +490,13 @@ func cmdVMMacOSProvision(ctx context.Context, cfg *config.Config, loc i18n.Local
 		Appearance:  *appearance,
 		SLAAccepted: *agreeSLA,
 	}
-	if err := installer.ValidateProvisionConfig(&pCfg); err != nil {
-		return err
-	}
-	if !*noGuestTools {
-		gtCfg, gerr := guesttools.LoadOrCreateVMConfig(det.Directory, det.Name, filepath.Join(cfg.SharedDir(), det.Name), 0)
-		if gerr != nil {
-			fmt.Fprintf(os.Stderr, "Warning: could not stage Guest Tools in REIMSPROV: %v\n", gerr)
-		} else {
-			for _, pf := range guesttools.ToolsProvisionFiles(gtCfg) {
-				pCfg.GuestTools = append(pCfg.GuestTools, installer.ProvisionGuestToolFile{
-					Name: pf.Name,
-					Mode: pf.Mode,
-					Data: pf.Data,
-				})
-			}
-		}
-	}
-
-	imgPath, err := installer.BuildProvisionDiskImage(det.Directory, pCfg)
+	imgPath, err := vmsvc.PrepareProvision(vmsvc.ProvisionOptions{
+		Dir: det.Directory, Name: det.Name, SharedDir: filepath.Join(cfg.SharedDir(), det.Name),
+		InstallTools: !*noGuestTools,
+		Validate:     func() error { return installer.ValidateProvisionConfig(&pCfg) },
+		Log:          func(line string) { fmt.Fprintln(os.Stderr, line) },
+		Build:        func() (string, error) { return installer.BuildProvisionDiskImage(det.Directory, pCfg) },
+	}, &pCfg.GuestTools)
 	if err != nil {
 		return err
 	}

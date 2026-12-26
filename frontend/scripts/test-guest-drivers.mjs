@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadTestModule } from './load-test-module.mjs'
 
-const { defaultGuestDriver, distroDownloadModeKey, eligibleGuestDrivers, filePickerPattern, filterDistributionsForModes, findDistroDownloadTask, hasGuestImagePicker, hasRestoreImagePicker, isAndroidDriver, mapDistroDownloadToOptions, mergeDriverPlanOptions, needsRuntimeSetup, restoreImageField, selectedAndroidMediaPath } = await loadTestModule(`export * from './lib/guestDrivers'`)
+const { defaultGuestDriver, distroDownloadModeKey, eligibleGuestDrivers, filePickerPattern, filterDistributionsForModes, findDistroDownloadTask, hasGuestImagePicker, hasRestoreImagePicker, isAndroidDriver, mapDistroDownloadToOptions, mergeDriverPlanOptions, needsRuntimeSetup, restoreImageField } = await loadTestModule(`export * from './lib/guestDrivers'`)
 
 const mac = { os: 'darwin', arch: 'arm64' }
 const win = { os: 'windows', arch: 'amd64' }
@@ -125,11 +125,11 @@ test('mergeDriverPlanOptions fills missing defaults without clobbering user edit
   assert.equal(unchanged, merged)
 })
 
-test('Android driver detection, media path extraction, and OTA/Fastboot picker patterns', () => {
+test('Android driver detection and trusted file picker patterns', () => {
   const android = { id: 'reims.driver.android-vmm', builtin: true, capabilities: ['adb', 'create_plan'] }
   const customAdb = { id: 'community.phone-vm', capabilities: ['adb'] }
   const linux = { id: 'reims.driver.linux-vmm', builtin: true, capabilities: ['create_plan'] }
-  const otaProp = { type: 'string', 'x-filePattern': '*.iso;*.zip;*.bin;*.tgz;*.img' }
+  const isoProp = { type: 'string', 'x-filePattern': '*.iso' }
 
   assert.equal(isAndroidDriver(android), true)
   assert.equal(isAndroidDriver(customAdb), true)
@@ -137,12 +137,9 @@ test('Android driver detection, media path extraction, and OTA/Fastboot picker p
   assert.equal(isAndroidDriver(linux), false)
   assert.equal(isAndroidDriver(undefined), false)
 
-  assert.equal(filePickerPattern(android, otaProp), '*.iso;*.zip;*.bin;*.tgz;*.img')
+  assert.equal(filePickerPattern(android, isoProp), '*.iso')
   assert.equal(filePickerPattern({ id: 'reims.driver.linux-vmm', file_picker_allowed: true }, { type: 'string', 'x-filePattern': '*.fd;*.bin' }), '*.fd;*.bin')
   assert.equal(filePickerPattern({ id: 'thirdparty.untrusted', file_picker_allowed: false }, { type: 'string', 'x-filePattern': '*.iso' }), undefined)
-  assert.equal(selectedAndroidMediaPath({ rom_path: '  D:\\Data\\update.zip  ' }), 'D:\\Data\\update.zip')
-  assert.equal(selectedAndroidMediaPath({ iso_path: 'D:\\Data\\bliss.iso' }), 'D:\\Data\\bliss.iso')
-  assert.equal(selectedAndroidMediaPath({ distro: 'ubuntu' }), '')
 })
 
 test('mapDistroDownloadToOptions and findDistroDownloadTask wire downloaded assets into driver forms', () => {

@@ -13,9 +13,8 @@ var renameOwners = map[string]bool{
 	"internal/app/appupdate_flow.go":                  true, // extracted update executable moved from staging dir
 	"internal/app/guesttools_flow.go":                 true, // file copied into the shared folder
 	"internal/app/ui_health.go":                       true, // log rotation
-	"internal/distro/payload.go":                      true, // Android A/B OTA payload partition extraction
 	"internal/distro/qcow2.go":                        true, // disk image conversion
-	"internal/distro/sparse.go":                       true, // Android sparse disk image conversion
+	"internal/distro/sparse_copy.go":                  true, // sparse disk image copy
 	"internal/fetch/fetch.go":                         true, // download
 	"internal/fetch/validated.go":                     true, // validated restore image download
 	"internal/macos/installer/accelerated.go":         true, // download

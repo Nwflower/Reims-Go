@@ -332,7 +332,7 @@ func TestPanelBridgeAllowsImageSourceOnlyPlugin(t *testing.T) {
 	registerSource("vendor.nativeonly", plugin.ImageSourceContribution{ID: "n1", Title: plugin.LocalizedText{EnUS: "N1"}, Native: "macos"})
 	mgr.Registry().Reconcile(context.Background())
 
-	a := &App{cfg: cfg, pluginMgr: mgr}
+	a := &App{cfg: cfg, pluginGeneration: pluginGeneration{pluginMgr: mgr}}
 	if _, err := a.PanelBridgeCall("vendor.imgsrc", "hello", nil); err != nil {
 		t.Fatalf("iframe imageSource-only plugin rejected by PanelBridgeCall: %v", err)
 	}
@@ -401,12 +401,12 @@ func TestPluginTasksDoNotBlockDataRootSwitch(t *testing.T) {
 	if _, err := a.PanelBridgeCall("vendor.panel", "task.start", map[string]any{"title": "Index files"}); err != nil {
 		t.Fatal(err)
 	}
-	if a.hostTaskRunning() {
+	if a.hostTaskRunning("") {
 		t.Fatal("a plugin task counts as host work")
 	}
 	id := a.tasks.mgr.start("vm-create", "mac", "mac", nil)
 	t.Cleanup(func() { a.tasks.mgr.dismiss(id) })
-	if !a.hostTaskRunning() {
+	if !a.hostTaskRunning("") {
 		t.Fatal("a VM creation task no longer blocks the switch")
 	}
 	a.tasks.mgr.finish(id, "", nil)

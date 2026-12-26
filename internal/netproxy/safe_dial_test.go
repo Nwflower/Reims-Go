@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -191,5 +192,117 @@ func TestSafeTransportBypassesProxy(t *testing.T) {
 	}
 	if tr.DialContext == nil {
 		t.Fatal("SafeTransport must install SafeDialContext")
+	}
+}
+
+type trackedConn struct {
+	net.Conn
+	id        string
+	closeOnce sync.Once
+	closed    atomic.Bool
+	closedCh  chan struct{}
+}
+
+func newTrackedConn(id string) (*trackedConn, net.Conn) {
+	c1, c2 := net.Pipe()
+	return &trackedConn{
+		Conn:     c1,
+		id:       id,
+		closedCh: make(chan struct{}),
+	}, c2
+}
+
+func (c *trackedConn) Close() error {
+	var err error
+	c.closeOnce.Do(func() {
+		c.closed.Store(true)
+		err = c.Conn.Close()
+		close(c.closedCh)
+	})
+	return err
+}
+
+func TestSafeDialContextDualStackRaceClosesLoser(t *testing.T) {
+	v6Conn, v6Peer := newTrackedConn("v6")
+	defer v6Peer.Close()
+	v4Conn, v4Peer := newTrackedConn("v4")
+	defer v4Peer.Close()
+
+	var started atomic.Int32
+	bothStarted := make(chan struct{})
+	var closeBarrier sync.Once
+
+	dial := safeDialContextWith(2*time.Second, 10*time.Millisecond, nil, func(_ context.Context, _ string) ([]net.IPAddr, error) {
+		return []net.IPAddr{
+			{IP: net.ParseIP("2606:4700:4700::1111")},
+			{IP: net.ParseIP("1.1.1.1")},
+		}, nil
+	}, func(_ context.Context, _, addr string) (net.Conn, error) {
+		// Hold both attempts until both are running so they race to succeed concurrently.
+		if started.Add(1) == 2 {
+			closeBarrier.Do(func() { close(bothStarted) })
+		}
+		<-bothStarted
+		if strings.HasPrefix(addr, "[2606:") {
+			return v6Conn, nil
+		}
+		return v4Conn, nil
+	})
+
+	winner, err := dial(context.Background(), "tcp", "race.example:443")
+	if err != nil {
+		t.Fatalf("dual-stack race dial failed: %v", err)
+	}
+	tcWinner, ok := winner.(*trackedConn)
+	if !ok {
+		t.Fatalf("unexpected winner conn type %T", winner)
+	}
+	loser := v4Conn
+	if tcWinner == v4Conn {
+		loser = v6Conn
+	}
+
+	select {
+	case <-loser.closedCh:
+	case <-time.After(time.Second):
+		t.Fatalf("losing connection %s was leaked (never closed)", loser.id)
+	}
+	if tcWinner.closed.Load() {
+		t.Fatalf("winning connection %s must remain open for caller", tcWinner.id)
+	}
+	_ = winner.Close()
+}
+
+func TestSafeDialContextCancelClosesLateConn(t *testing.T) {
+	conn, peer := newTrackedConn("late")
+	defer peer.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	dial := safeDialContextWith(2*time.Second, 10*time.Millisecond, nil, func(_ context.Context, _ string) ([]net.IPAddr, error) {
+		return []net.IPAddr{
+			{IP: net.ParseIP("2606:4700:4700::1111")},
+			{IP: net.ParseIP("1.1.1.1")},
+		}, nil
+	}, func(_ context.Context, _, addr string) (net.Conn, error) {
+		if strings.HasPrefix(addr, "[2606:") {
+			cancel()
+			// Simulate a dialStep that returns a live conn right as ctx cancels.
+			return conn, nil
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+
+	got, err := dial(ctx, "tcp", "cancel.example:443")
+	if err == nil || got != nil {
+		if got != nil {
+			_ = got.Close()
+		}
+		t.Fatalf("dial after cancel = (%v, %v), want (nil, error)", got, err)
+	}
+	select {
+	case <-conn.closedCh:
+	case <-time.After(time.Second):
+		t.Fatal("late connection on canceled context was leaked (never closed)")
 	}
 }

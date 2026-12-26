@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/atomicfile"
+	"github.com/Nwflower/reims-go/pkg/atomicfile"
 )
 
 const (
@@ -19,7 +19,7 @@ const (
 	CurrentStateSchema = 1
 )
 
-// PluginRecord persists enablement, pinned version, approved permissions, and
+// PluginRecord persists enablement, installed version, approved permissions, and
 // settings for one plugin in `<DataRoot>/plugins/state.json` (§6.1).
 type PluginRecord struct {
 	ID                  string                    `json:"id"`
@@ -27,11 +27,9 @@ type PluginRecord struct {
 	Source              SourceKind                `json:"source,omitempty"`
 	Trust               TrustLevel                `json:"trust,omitempty"`
 	Enabled             bool                      `json:"enabled"`
-	Pinned              bool                      `json:"pinned,omitempty"`
 	DevPath             string                    `json:"dev_path,omitempty"`
 	ApprovedPermissions []string                  `json:"approved_permissions,omitempty"`
 	ApprovedEntryHash   string                    `json:"approved_entry_hash,omitempty"`
-	BlockingGuardOK     bool                      `json:"blocking_guard_ok,omitempty"`
 	AppSettings         map[string]any            `json:"app_settings,omitempty"`
 	VMSettings          map[string]map[string]any `json:"vm_settings,omitempty"` // driver.VMRef.Key() -> key -> val
 	InstalledVersions   []string                  `json:"installed_versions,omitempty"`

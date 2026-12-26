@@ -386,12 +386,6 @@ func (a *App) prepareVMProvisionForDirLocked(vmName, vmDir string, req Provision
 // CreatePlan is the unified recommended configuration returned by App.GetCreatePlan.
 type CreatePlan = reims.CreatePlan
 
-type reimsCreatePlanInput = reims.CreatePlanInput
-
-func buildReimsCreatePlan(in reimsCreatePlanInput) (CreatePlan, error) {
-	return reims.BuildCreatePlan(in)
-}
-
 func listRegisteredReimsVMNames(dataRoot string) []string {
 	if strings.TrimSpace(dataRoot) == "" {
 		return nil

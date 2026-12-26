@@ -65,7 +65,8 @@ export const LinuxVMDetail: React.FC<Props> = ({
   const [actionBusy, setActionBusy] = useState('')
 
   // Live telemetry + screen thumbnails (same hooks the macOS page uses).
-  const stats = useVMStats(driverID, vm.name, vm.running)
+  // Linux VMs sample in-process, so poll at 100ms for smooth live gauges.
+  const stats = useVMStats(driverID, vm.name, vm.running, 100)
   const thumb = useVMThumbnail(driverID, vm.name, vm.running, true)
 
   // Staged compute/display settings.

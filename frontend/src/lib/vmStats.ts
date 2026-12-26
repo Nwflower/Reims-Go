@@ -13,6 +13,7 @@ interface Entry {
   timer?: number
   seq: number
   appliedSeq: number
+  liveMs: number
 }
 
 const entries = new Map<string, Entry>()
@@ -35,7 +36,7 @@ function schedule(key: string, driverID: string, name: string, e: Entry) {
   if (e.timer) window.clearInterval(e.timer)
   e.timer = undefined
   if (document.hidden || e.subs.size === 0) return
-  e.timer = window.setInterval(() => sample(key, driverID, name, e), e.running ? RUNNING_MS : STOPPED_MS)
+  e.timer = window.setInterval(() => sample(key, driverID, name, e), e.running ? e.liveMs : STOPPED_MS)
 }
 
 if (typeof document !== 'undefined') {
@@ -78,22 +79,28 @@ export function refreshSubscribedVMStats() {
   })
 }
 
-/** Live stats for one VM; `running` picks the sampling rate. Null name: none. */
-export function useVMStats(driverID: string, name: string | null, running: boolean): VMStats | null {
+/**
+ * Live stats for one VM; `running` picks the sampling rate. `liveMs` overrides
+ * the running interval (e.g. 100ms smooth gauges for Linux VMs that sample
+ * in-process); it defaults to the shared 3s cadence. Null name: none.
+ */
+export function useVMStats(driverID: string, name: string | null, running: boolean, liveMs: number = RUNNING_MS): VMStats | null {
   const [stats, setStats] = useState<VMStats | null>(() => latestVMStats(driverID, name))
   useEffect(() => {
     if (!name) { setStats(null); return }
     const key = statsKey(driverID, name)
     let e = entries.get(key)
     if (!e) {
-      e = { subs: new Set(), running, last: null, seq: 0, appliedSeq: 0 }
+      e = { subs: new Set(), running, last: null, seq: 0, appliedSeq: 0, liveMs }
       entries.set(key, e)
     }
     setStats(e.last)
     const sub = (s: VMStats) => setStats(s)
     e.subs.add(sub)
-    if (e.running !== running) {
+    const rateChanged = e.liveMs !== liveMs
+    if (e.running !== running || rateChanged) {
       e.running = running
+      e.liveMs = liveMs
       e.appliedSeq = ++e.seq
     }
     sample(key, driverID, name, e)
@@ -107,6 +114,6 @@ export function useVMStats(driverID: string, name: string | null, running: boole
         entries.delete(key)
       }
     }
-  }, [driverID, name, running])
+  }, [driverID, name, running, liveMs])
   return stats
 }

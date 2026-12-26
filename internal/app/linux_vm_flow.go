@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 )
@@ -428,6 +429,38 @@ func (a *App) linuxVMPID(vmDir string) int {
 		return 0
 	}
 	return pid
+}
+
+// linuxVMStatsInfo returns a lightweight VMInfo for a Linux port VM without
+// going through reims-ctl, so GetVMStats stays in-process for high-rate
+// telemetry polling.
+func (a *App) linuxVMStatsInfo(name string) (driver.VMInfo, bool) {
+	if strings.TrimSpace(name) == "" || !windowsVMNameRe.MatchString(name) {
+		return driver.VMInfo{}, false
+	}
+	cfg := a.runtimeConfig()
+	root := filepath.Join(cfg.XDGDataDir(), "reims-ctl", "vms", name)
+	raw, err := os.ReadFile(filepath.Join(root, "linux-vm.json"))
+	if err != nil {
+		return driver.VMInfo{}, false
+	}
+	info := driver.VMInfo{
+		Name: name, DriverID: driver.BuiltinReimsMacOSDriverID,
+		Directory: root, State: "stopped",
+		Capabilities: []string{driver.CapQMP},
+		DiskPath:     filepath.Join(root, "disk.qcow2"),
+	}
+	var conf linuxVMConfig
+	if json.Unmarshal(raw, &conf) == nil {
+		info.CPUs = conf.CPUs
+		info.Memory = fmt.Sprintf("%dG", conf.MemoryMiB/1024)
+	}
+	if pid := a.linuxVMPID(root); pid > 0 {
+		info.State = "running"
+		p := pid
+		info.PID = &p
+	}
+	return info, true
 }
 
 // ensureLinuxVMListed writes the reims-ctl vm.toml and registers the VM when

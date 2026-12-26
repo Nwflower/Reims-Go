@@ -36,9 +36,23 @@ type VMStats struct {
 
 // GetVMStats samples host-side process and disk telemetry through the owning driver.
 func (a *App) GetVMStats(driverID, name string) (VMStats, error) {
-	vm, err := a.resolveVMInfo(driverID, name)
-	if err != nil {
-		return VMStats{Name: name}, err
+	// Linux port VMs live under the builtin driver but are plain QEMU
+	// processes, so avoid the reims-ctl subprocess on this hot path (the UI
+	// polls them every 100ms for live gauges).
+	linuxFast := false
+	var vm driver.VMInfo
+	if driverID == "" || driver.CanonicalDriverID(driverID) == driver.BuiltinReimsMacOSDriverID {
+		if info, ok := a.linuxVMStatsInfo(name); ok {
+			vm = info
+			linuxFast = true
+		}
+	}
+	if !linuxFast {
+		var err error
+		vm, err = a.resolveVMInfo(driverID, name)
+		if err != nil {
+			return VMStats{Name: name}, err
+		}
 	}
 	ref := vm.Ref()
 	stats := VMStats{Name: vm.Name, Running: vm.State == "running"}
@@ -81,7 +95,16 @@ func (a *App) GetVMStats(driverID, name string) (VMStats, error) {
 		if sample, err := host.SampleProcessStats(samplePID); err == nil {
 			a.mu.Lock()
 			prev := a.vm.procSamples[ref.Key()]
-			a.vm.procSamples[ref.Key()] = sample
+			if linuxFast {
+				// 0.1s polling is faster than /proc jiffy accuracy: keep a
+				// ~1s baseline so the percentage stays stable but refreshes
+				// on every sample.
+				if prev.PID == 0 || prev.PID != sample.PID || sample.SampledAt.Sub(prev.SampledAt) >= time.Second {
+					a.vm.procSamples[ref.Key()] = sample
+				}
+			} else {
+				a.vm.procSamples[ref.Key()] = sample
+			}
 			a.mu.Unlock()
 			stats.CPUPercent = host.ComputeCPUPercent(prev, sample, runtime.NumCPU())
 			stats.MemoryRSSBytes = sample.WorkingSet

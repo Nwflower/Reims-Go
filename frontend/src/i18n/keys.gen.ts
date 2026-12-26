@@ -279,6 +279,7 @@ export type I18nKey =
   | "diagAhciUpgradeHint"
   | "diagBackingChainBroken"
   | "diagBackingChainWarn"
+  | "diagCPULimitedWarn"
   | "diagChecklistSteps"
   | "diagChecklistTitle"
   | "diagChecklistZip"

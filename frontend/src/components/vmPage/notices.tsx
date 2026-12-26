@@ -182,6 +182,15 @@ export const VMNotices: React.FC<Props> = ({ locale, state, canSuspend, resumeHi
         </div>
       )}
 
+      {running && !!stats?.cpu_limited_percent && (
+        <div className="notice">
+          <span className="notice-main">
+            <AlertTriangle size={15} className="notice-icon" aria-hidden="true" />
+            <span>{tr('diagCPULimitedWarn', { pct: Math.round(stats.cpu_limited_percent) })}</span>
+          </span>
+        </div>
+      )}
+
       {stats && (stats.disk_backing_depth_warn || (stats.disk_backing_depth ?? 0) >= 2 || stats.disk_backing_broken) && (
         <div className="notice">
           <span className="notice-main">

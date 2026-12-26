@@ -6,6 +6,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/host/cpuperf"
 )
 
 // VMStats provides lightweight real-time resource telemetry for the VM detail header.
@@ -15,6 +16,7 @@ type VMStats struct {
 	WindowFullscreen     bool    `json:"window_fullscreen,omitempty"`
 	PID                  int     `json:"pid,omitempty"`
 	CPUPercent           float64 `json:"cpu_percent"`
+	CPULimitedPercent    float64 `json:"cpu_limited_percent,omitempty"`
 	MemoryRSSBytes       uint64  `json:"memory_rss_bytes"`
 	MemoryPrivateBytes   uint64  `json:"memory_private_bytes"`
 	DiskActualBytes      uint64  `json:"disk_actual_bytes"`
@@ -74,22 +76,20 @@ func (a *App) GetVMStats(driverID, name string) (VMStats, error) {
 		if len(pids) > 0 {
 			stats.WindowFullscreen = host.IsProcessTreeWindowFullscreen(pids)
 		}
-		samplePID := pid
-		if samplePID <= 0 {
-			samplePID = int(pids[0])
+		if pid <= 0 {
+			pid = int(pids[0])
 		}
-		if sample, err := host.SampleProcessStats(samplePID); err == nil {
+		if sample, err := host.SampleProcessStats(pid); err == nil {
 			a.mu.Lock()
 			prev := a.vm.procSamples[ref.Key()]
 			a.vm.procSamples[ref.Key()] = sample
 			a.mu.Unlock()
 			stats.CPUPercent = host.ComputeCPUPercent(prev, sample, runtime.NumCPU())
+			stats.CPULimitedPercent = cpuperf.Limited(stats.CPUPercent)
 			stats.MemoryRSSBytes = sample.WorkingSet
 			stats.MemoryPrivateBytes = sample.PrivateBytes
-			if !sample.CreatedAt.IsZero() {
-				if sec := int64(time.Since(sample.CreatedAt).Seconds()); sec > 0 {
-					stats.UptimeSeconds = sec
-				}
+			if sec := int64(time.Since(sample.CreatedAt).Seconds()); sec > 0 && !sample.CreatedAt.IsZero() {
+				stats.UptimeSeconds = sec
 			}
 		}
 	} else {

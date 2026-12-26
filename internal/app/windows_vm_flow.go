@@ -40,21 +40,21 @@ type WindowsImage struct {
 }
 
 type WindowsVMInfo struct {
-	Name       string `json:"name"`
-	Image      string `json:"image"`
-	Installed  bool   `json:"installed"`
-	CPUs       int    `json:"cpus"`
-	MemoryMiB  int    `json:"memory_mib"`
-	DiskGB     int    `json:"disk_gib"`
+	Name      string `json:"name"`
+	Image     string `json:"image"`
+	Installed bool   `json:"installed"`
+	CPUs      int    `json:"cpus"`
+	MemoryMiB int    `json:"memory_mib"`
+	DiskGB    int    `json:"disk_gib"`
 }
 
 type windowsVMConfig struct {
-	Image      string `json:"image"`
-	Installed  bool   `json:"installed"`
-	CPUs       int    `json:"cpus"`
-	MemoryMiB  int    `json:"memory_mib"`
-	DiskGB     int    `json:"disk_gib"`
-	CreatedAt  string `json:"created_at"`
+	Image     string `json:"image"`
+	Installed bool   `json:"installed"`
+	CPUs      int    `json:"cpus"`
+	MemoryMiB int    `json:"memory_mib"`
+	DiskGB    int    `json:"disk_gib"`
+	CreatedAt string `json:"created_at"`
 }
 
 var builtinWindowsImages = []WindowsImage{
@@ -688,9 +688,9 @@ func (a *App) startWindowsVM(vmDir string) error {
 		// branch below (with -vga none + reims-vgpu). During installation we use
 		// -vga std, which occupies PCIe slot 1 itself; keeping the root port here
 		// made QEMU abort with "slot 1 in use by VGA" and no VM window appeared.
-		"-drive", "if=pflash,format=raw,readonly=on,file=" + firmwareCode,
-		"-drive", "if=pflash,format=raw,file=" + firmwareVars,
-		"-drive", "id=disk,if=none,format=qcow2,file=" + filepath.Join(vmDir, "disk.qcow2"),
+		"-drive", "if=pflash,format=raw,readonly=on,file="+firmwareCode,
+		"-drive", "if=pflash,format=raw,file="+firmwareVars,
+		"-drive", "id=disk,if=none,format=qcow2,file="+filepath.Join(vmDir, "disk.qcow2"),
 	)
 	// The system disk uses the ICH9 IDE/SATA bus (ide.2) rather than NVMe:
 	// FirPE does not enumerate an NVMe disk (it appeared as nothing in "This
@@ -752,7 +752,7 @@ func (a *App) startWindowsVM(vmDir string) error {
 			"-device", "VGA,xres=1280,yres=720,xmax=1280,ymax=720",
 			"-k", "en-us",
 		)
-		displayMode = "gtk"
+		displayMode = "gtk,window-close=off"
 	}
 	args = append(args,
 		"-device", "qemu-xhci,id=xhci,addr=0x5",
@@ -762,7 +762,7 @@ func (a *App) startWindowsVM(vmDir string) error {
 		"-device", "ich9-intel-hda,id=hda,addr=0x1b",
 		"-device", "hda-output,bus=hda.0,audiodev=snd0",
 		"-display", displayMode,
-		"-serial", "file:" + filepath.Join(vmDir, "logs", "serial.log"),
+		"-serial", "file:"+filepath.Join(vmDir, "logs", "serial.log"),
 		"-msg", "timestamp=on",
 		"-monitor", "none",
 		"-qmp", "unix:"+qmpSock+",server=on,wait=off",

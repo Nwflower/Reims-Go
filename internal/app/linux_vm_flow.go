@@ -865,7 +865,7 @@ func (a *App) startLinuxVM(vmDir string) error {
 	}
 	args = append(args,
 		"-k", "en-us",
-		"-display", "gtk",
+		"-display", "gtk,window-close=off",
 		"-serial", "file:"+filepath.Join(vmDir, "logs", "serial.log"),
 		"-msg", "timestamp=on",
 		"-monitor", "none",

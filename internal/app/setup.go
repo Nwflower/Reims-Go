@@ -93,8 +93,7 @@ func (a *App) CompleteSetup(dir string) error {
 		a.needsSetup = false
 		a.root = st
 		a.shell.dataRootGen++
-		a.bumpControlGenLocked()
-		a.shell.pluginsReloading = true
+		a.beginPluginReloadLocked()
 		a.syncClipboardStagingLocked()
 		a.mu.Unlock()
 		a.logDataRoot(st)

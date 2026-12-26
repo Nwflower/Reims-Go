@@ -7,13 +7,13 @@ import (
 	"path/filepath"
 
 	"github.com/Nwflower/reims-go/internal/config"
-	hostsvc "github.com/Nwflower/reims-go/internal/service/host"
 	"github.com/Nwflower/reims-go/internal/datamigrate"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
+	hostsvc "github.com/Nwflower/reims-go/internal/service/host"
 )
 
 func (a *App) lockMigrationTargets(loc i18n.Locale, source, target string) (func(), error) {
@@ -73,7 +73,7 @@ func (a *App) beginDataRootMigration(target string) ([]driver.VMInfo, func(), er
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := a.checkDataRootSwitch(loc); err != nil {
+	if err := a.checkDataRootSwitch(loc, ""); err != nil {
 		release()
 		return nil, nil, err
 	}

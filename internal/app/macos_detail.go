@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/driver"
@@ -187,4 +188,24 @@ func (a *App) GetVMMacOS(name string) string {
 		return ""
 	}
 	return reims.ReadReleaseRecord(dir)
+}
+
+// Enrich the already polled directories without resolving names or running
+// a show RPC. During migration the cached directories may be moving.
+func stateVMs(items []driver.VMListItem, migrating bool) []VMListItem {
+	if items == nil {
+		return nil
+	}
+	out := make([]VMListItem, len(items))
+	for i, item := range items {
+		out[i].VMListItem = item
+		if migrating || strings.TrimSpace(item.Dir) == "" {
+			continue
+		}
+		out[i].Note = readVMNote(item.Dir)
+		if isMacOSDriverID(item.DriverID) {
+			out[i].MacOSVersion = reims.ReadReleaseRecord(item.Dir)
+		}
+	}
+	return out
 }

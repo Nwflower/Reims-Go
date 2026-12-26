@@ -175,6 +175,49 @@ type observabilityController struct {
 	logCaptures      map[string][]*logCapture // emitLog source → captures (window_launch.go)
 }
 
+// pluginGeneration is published as one snapshot under App.mu. Its context
+// lives through reconciliation and remains live until reload or shutdown.
+type pluginGeneration struct {
+	pluginMgr     *plugin.Manager
+	controlGen    uint64
+	lifetime      context.Context
+	cancelPlugins context.CancelFunc
+}
+
+func (g pluginGeneration) cancel() {
+	if g.cancelPlugins != nil {
+		g.cancelPlugins()
+	}
+}
+
+func (g pluginGeneration) context() context.Context {
+	if g.lifetime != nil {
+		return g.lifetime
+	}
+	return context.Background()
+}
+
+// One signal spans teardown and publication, including a superseding root
+// switch. Only the latest reload may release waiters. Caller holds App.mu.
+func (a *App) beginPluginReloadLocked() {
+	s := &a.shell
+	a.pluginGeneration.cancel()
+	a.bumpControlGenLocked()
+	if s.reloadDone == nil {
+		s.reloadDone = make(chan struct{})
+	}
+	if s.initializing != nil {
+		s.initializing.cancel()
+	}
+}
+
+func (s *desktopShellController) finishReloadLocked() {
+	if s.reloadDone != nil {
+		close(s.reloadDone)
+		s.reloadDone = nil
+	}
+}
+
 // desktopShellController owns desktop window lifecycle, system tray, IME
 // bridge, UI health watchdog, theme/close-prompt state, plugin market/control
 // server handles, and host capability probes. Zero-value safe.
@@ -182,11 +225,9 @@ type desktopShellController struct {
 	pluginLifecycleMu  sync.Mutex
 	shuttingDown       bool
 	migratingData      bool // protected by mu until the old files have been cleaned up
-	pluginsReloading   bool
+	reloadDone         chan struct{}
 	dataRootGen        uint64
-	controlGen         uint64
-	initCancel         context.CancelFunc
-	initPluginMgr      *plugin.Manager
+	initializing       *pluginGeneration
 	launch             appwindow.WindowArgs // flags this window was started with (window_launch.go)
 	launchPrevDataRoot string
 	trayIcon           []byte // embedded PNG passed in from package main

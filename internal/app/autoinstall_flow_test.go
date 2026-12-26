@@ -365,7 +365,7 @@ func TestAutoInstallResolutionRespectsGuestFamilyAndActiveSession(t *testing.T) 
 	router := driver.NewRouter(mgr.Registry(), func() string { return dataRoot })
 	a.driverRouter = router
 	a.lifecycleSvc = vmlifecycle.New(mgr.Registry(), router, nil)
-	a.shell.controlGen = 1
+	a.controlGen = 1
 	a.shell.dataRootGen = 1
 	a.confirm.emit = func(p ConfirmPrompt) {
 		go func() { _ = a.ResolveConfirmRequest(p.ID, true, 0, false) }()

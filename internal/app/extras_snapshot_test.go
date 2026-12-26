@@ -1,10 +1,12 @@
 package app
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 )
 
@@ -51,5 +53,36 @@ func TestSanitizeVMNoteAndStorageBreakdown(t *testing.T) {
 	}
 	if len(bd.VMs) != 2 || bd.VMs[0].Name != "mac-b" || bd.VMs[0].Bytes != 500 {
 		t.Fatalf("VMs order = %+v", bd.VMs)
+	}
+}
+
+func TestStateVMMetadataUsesPolledDirectory(t *testing.T) {
+	items := []driver.VMListItem{
+		{Name: "same", DriverID: driver.BuiltinReimsMacOSDriverID, Dir: t.TempDir()},
+		{Name: "same", DriverID: "other", Dir: t.TempDir()},
+		{Name: "unresolved"},
+	}
+	for i, note := range []string{"first", "second"} {
+		if err := os.WriteFile(filepath.Join(items[i].Dir, vmNoteFileName), []byte(note+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := reims.WriteReleaseRecord(items[i].Dir, "tahoe"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	vms := stateVMs(items, false)
+	if vms[0].Note != "first" || vms[0].MacOSVersion != "tahoe" || vms[1].Note != "second" || vms[1].MacOSVersion != "" || vms[2].Note != "" {
+		t.Fatalf("unexpected metadata: %+v", vms)
+	}
+	raw, err := json.Marshal(vms[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var row map[string]any
+	if err := json.Unmarshal(raw, &row); err != nil || row["name"] != "same" || row["note"] != "first" || row["macos_version"] != "tahoe" {
+		t.Fatalf("window VM row = %s, err=%v", raw, err)
+	}
+	if stale := stateVMs(items, true)[0]; stale.Name != "same" || stale.Note != "" || stale.MacOSVersion != "" {
+		t.Fatalf("migration should only use cached inventory: %+v", stale)
 	}
 }

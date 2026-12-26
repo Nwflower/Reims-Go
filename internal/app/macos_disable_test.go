@@ -25,7 +25,7 @@ func TestNativeMacOSFlowsRefuseWhilePluginDisabled(t *testing.T) {
 	cfg := config.Default()
 	cfg.DataRoot = dataRoot
 	cfg.Locale = i18n.ZhCN
-	a := &App{cfg: cfg, pluginMgr: mgr, pollWake: make(chan struct{}, 1)}
+	a := &App{cfg: cfg, pluginGeneration: pluginGeneration{pluginMgr: mgr}, pollWake: make(chan struct{}, 1)}
 	cb := builtin.HostCallbacks{GetConfig: func() config.Config { return *cfg }}
 	if err := guest.Register(mgr.Registry(), cb, mgr.DesiredFor); err != nil {
 		t.Fatal(err)

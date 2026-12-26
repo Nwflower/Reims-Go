@@ -30,7 +30,7 @@ func TestGuestToolsBridgeFollowsPluginSwitch(t *testing.T) {
 	cfg := config.Default()
 	cfg.DataRoot = dataRoot
 	cfg.Locale = i18n.EnUS
-	a := &App{cfg: cfg, pluginMgr: mgr}
+	a := &App{cfg: cfg, pluginGeneration: pluginGeneration{pluginMgr: mgr}}
 
 	err = mgr.Registry().Register(plugin.PluginDef{
 		Manifest: plugin.Manifest{Schema: 1, ID: builtin.IDGuestTools, Version: "0.0.0"},

@@ -102,7 +102,7 @@ func TestCLIResolveMacOSCreateOptsRecommendedAndExplicitOverrides(t *testing.T) 
 	}
 
 	vmDir := t.TempDir()
-	if err := persistCLIAutoResolution(vmDir, opts); err != nil {
+	if _, err := macOSCreation(vmDir, opts, true, func(line string) { t.Log(line) }).Record(""); err != nil {
 		t.Fatalf("persistCLIAutoResolution: %v", err)
 	}
 	if cfg := vmstart.ReadVMDisplay(vmDir); !cfg.AutoResolution {
@@ -124,7 +124,7 @@ func TestCLIResolveMacOSCreateOptsRecommendedNoGPUDoesNotPersistAutoResolution(t
 	}
 
 	vmDir := t.TempDir()
-	if err := persistCLIAutoResolution(vmDir, opts); err != nil {
+	if _, err := macOSCreation(vmDir, opts, true, func(line string) { t.Log(line) }).Record(""); err != nil {
 		t.Fatalf("persistCLIAutoResolution: %v", err)
 	}
 	if cfg := vmstart.ReadVMDisplay(vmDir); cfg.AutoResolution {

@@ -42,7 +42,7 @@ func TestRequireLifecycleServiceExplicitUnavailableReasons(t *testing.T) {
 		},
 		{
 			name:       "reloading",
-			setup:      func(a *App) { a.shell.pluginsReloading = true },
+			setup:      func(a *App) { a.beginPluginReloadLocked() },
 			wantReason: "reloading",
 		},
 		{
@@ -124,10 +124,10 @@ func TestControlSessionGenerationIsolationAcrossReload(t *testing.T) {
 	defer mgr2.Close()
 
 	a := &App{
-		cfg:       &config.Config{DataRoot: root1},
-		pluginMgr: mgr1,
+		cfg:              &config.Config{DataRoot: root1},
+		pluginGeneration: pluginGeneration{pluginMgr: mgr1},
 	}
-	a.shell.controlGen = 1
+	a.controlGen = 1
 
 	// Tag two connections with accept-time generation 1 (one active, one idle before reload).
 	sessCtx := control.WithSessionGen(control.WithSession(context.Background(), "sess-gen-1"), 1)
@@ -135,7 +135,7 @@ func TestControlSessionGenerationIsolationAcrossReload(t *testing.T) {
 
 	// While reloading, both host and plugin channels return ErrHostNotReady.
 	a.mu.Lock()
-	a.shell.pluginsReloading = true
+	a.beginPluginReloadLocked()
 	a.mu.Unlock()
 	if _, err := a.handleControlRequest(sessCtx, control.HostPluginID, control.ChannelAutoInstall, json.RawMessage(`{"action":"status"}`)); !errors.Is(err, control.ErrHostNotReady) {
 		t.Fatalf("host request during reload err = %v, want ErrHostNotReady", err)
@@ -150,7 +150,7 @@ func TestControlSessionGenerationIsolationAcrossReload(t *testing.T) {
 	a.mu.Lock()
 	a.pluginMgr = mgr2
 	a.bumpControlGenLocked()
-	a.shell.pluginsReloading = false
+	a.shell.finishReloadLocked()
 	a.mu.Unlock()
 
 	// Both active and previously-idle gen-1 connections must be rejected on BOTH
@@ -260,8 +260,7 @@ func TestShutdownCancelsInFlightPluginInitAndDoesNotDeadlock(t *testing.T) {
 		a.shell.pluginLifecycleMu.Lock()
 		defer a.shell.pluginLifecycleMu.Unlock()
 		a.mu.Lock()
-		a.shell.initCancel = initCancel
-		a.shell.initPluginMgr = mgr
+		a.shell.initializing = &pluginGeneration{pluginMgr: mgr, lifetime: initCtx, cancelPlugins: initCancel}
 		a.mu.Unlock()
 		close(initEntered)
 		<-initCtx.Done()
@@ -304,7 +303,7 @@ func TestPublishDataRootAtomicallyFencesOldGeneration(t *testing.T) {
 	}
 
 	a := &App{cfg: cfg1}
-	a.shell.controlGen = 1
+	a.controlGen = 1
 
 	if err := a.publishDataRoot(cfg2, dataroot.Status{Dir: root2}); err != nil {
 		t.Fatalf("publishDataRoot failed: %v", err)

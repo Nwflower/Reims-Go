@@ -140,7 +140,7 @@ func (a *App) confirmHostHandlers(mgr *plugin.Manager, pluginID string) map[stri
 			}
 			if kind == "protected_phase" && vmKeyStr != "" {
 				if res.Approved {
-					if !a.recordProtectedPhaseGrantGuarded(broker, pluginID, vmKeyStr, phase, res.DurationMinutes, res.UntilPhaseExit, guard) {
+					if _, err := a.grantProtectedPhaseGuarded(mgr, pluginID, vmKeyStr, phase, res.DurationMinutes, res.UntilPhaseExit, guard); err != nil {
 						return pluginproto.ConfirmResult{Approved: false, Reason: "reloading"}, nil
 					}
 				} else {
@@ -163,11 +163,9 @@ func (a *App) requestHostConfirm(ctx context.Context, broker *plugin.Broker, reg
 
 func (a *App) requestHostConfirmGuarded(ctx context.Context, broker *plugin.Broker, reg *plugin.Registry, pluginID string, prompt ConfirmPrompt, guard *controlResumeGuard) (ConfirmResolution, error) {
 	a.mu.Lock()
-	if guard != nil {
-		if gerr := a.verifyControlResumeGuardLocked(guard); gerr != nil {
-			a.mu.Unlock()
-			return ConfirmResolution{}, gerr
-		}
+	if err := a.verifyControlResumeGuardLocked(guard); err != nil {
+		a.mu.Unlock()
+		return ConfirmResolution{}, err
 	}
 	emit := a.confirm.emit
 	dismiss := a.confirm.dismiss
@@ -335,7 +333,7 @@ func (a *App) lookupProtectedPhaseGrant(pluginID, vmKey string) (protectedPhaseG
 	a.confirm.mu.Lock()
 	defer a.confirm.mu.Unlock()
 	a.mu.Lock()
-	curGen := a.shell.controlGen
+	curGen := a.controlGen
 	a.mu.Unlock()
 	g, ok := a.confirm.protectedPhaseGrants[key]
 	if !ok {
@@ -354,89 +352,6 @@ func (a *App) lookupProtectedPhaseGrant(pluginID, vmKey string) (protectedPhaseG
 		return protectedPhaseGrant{pluginID: pluginID, vmKey: vmKey, phase: g.phase, expiresAt: g.expiresAt}, false
 	}
 	return g, true
-}
-
-func (a *App) revokeProtectedPhaseForPluginVM(pluginID, vmKey, reason string) {
-	a.confirm.mu.Lock()
-	var revoked []protectedPhaseGrant
-	for k, g := range a.confirm.protectedPhaseGrants {
-		if k.vmKey == vmKey && (pluginID == "" || k.pluginID == pluginID) {
-			revoked = append(revoked, g)
-			delete(a.confirm.protectedPhaseGrants, k)
-		}
-	}
-	for k := range a.confirm.protectedPhaseInFlight {
-		if k.vmKey == vmKey && (pluginID == "" || k.pluginID == pluginID) {
-			delete(a.confirm.protectedPhaseInFlight, k)
-		}
-	}
-	a.confirm.mu.Unlock()
-	var broker *plugin.Broker
-	a.mu.Lock()
-	if a.pluginMgr != nil {
-		broker = a.pluginMgr.Broker()
-	}
-	a.mu.Unlock()
-	if broker != nil {
-		for _, g := range revoked {
-			if !g.denied {
-				broker.Audit(g.pluginID, "PHASE_AUTH_REVOKED", vmKey+" "+reason)
-			}
-		}
-	}
-}
-
-func (a *App) revokeApprovedProtectedPhaseForPluginVM(pluginID, vmKey, reason string) {
-	a.confirm.mu.Lock()
-	var revoked []protectedPhaseGrant
-	for k, g := range a.confirm.protectedPhaseGrants {
-		if k.vmKey == vmKey && (pluginID == "" || k.pluginID == pluginID) && !g.denied {
-			revoked = append(revoked, g)
-			delete(a.confirm.protectedPhaseGrants, k)
-		}
-	}
-	a.confirm.mu.Unlock()
-	var broker *plugin.Broker
-	a.mu.Lock()
-	if a.pluginMgr != nil {
-		broker = a.pluginMgr.Broker()
-	}
-	a.mu.Unlock()
-	if broker != nil {
-		for _, g := range revoked {
-			broker.Audit(g.pluginID, "PHASE_AUTH_REVOKED", vmKey+" "+reason)
-		}
-	}
-}
-
-func (a *App) revokeProtectedPhaseForVM(vmKey, reason string) {
-	a.confirm.mu.Lock()
-	var revoked []protectedPhaseGrant
-	for k, g := range a.confirm.protectedPhaseGrants {
-		if k.vmKey == vmKey {
-			revoked = append(revoked, g)
-			delete(a.confirm.protectedPhaseGrants, k)
-		}
-	}
-	for k := range a.confirm.protectedPhaseInFlight {
-		if k.vmKey == vmKey {
-			delete(a.confirm.protectedPhaseInFlight, k)
-		}
-	}
-	a.confirm.mu.Unlock()
-	var broker *plugin.Broker
-	a.mu.Lock()
-	if a.pluginMgr != nil {
-		broker = a.pluginMgr.Broker()
-	}
-	a.mu.Unlock()
-	if broker != nil {
-		for _, g := range revoked {
-			if !g.denied {
-				broker.Audit(g.pluginID, "PHASE_AUTH_REVOKED", vmKey+" "+reason)
-			}
-		}
-	}
 }
 
 func (a *App) buildProtectedPhasePrompt(pluginID string, vm driver.VMInfo, phase string, preferUntilExit bool) ConfirmPrompt {
@@ -482,7 +397,7 @@ func (a *App) authorizeProtectedPhase(ctx context.Context, mgr *plugin.Manager, 
 	key := phaseGrantKey{pluginID: pluginID, vmKey: vmKeyStr}
 	a.confirm.mu.Lock()
 	a.mu.Lock()
-	curGen := a.shell.controlGen
+	curGen := a.controlGen
 	a.mu.Unlock()
 	g, exists := a.confirm.protectedPhaseGrants[key]
 	if exists && g.controlGen != curGen {
@@ -518,7 +433,7 @@ func (a *App) authorizeProtectedPhase(ctx context.Context, mgr *plugin.Manager, 
 			return err
 		}
 		if res.Approved {
-			if !a.recordProtectedPhaseGrantGuarded(broker, pluginID, vmKeyStr, phase, res.DurationMinutes, res.UntilPhaseExit, guard) {
+			if _, err := a.grantProtectedPhaseGuarded(mgr, pluginID, vmKeyStr, phase, res.DurationMinutes, res.UntilPhaseExit, guard); err != nil {
 				return a.computerUseHostError("confirmation_denied", "err.computer_use.phase_denied", i18n.Vars{"name": vm.Name})
 			}
 			return nil
@@ -562,7 +477,7 @@ func (a *App) authorizeProtectedPhase(ctx context.Context, mgr *plugin.Manager, 
 				return
 			}
 			if res.Approved {
-				a.recordProtectedPhaseGrantGuarded(broker, pluginID, vmKeyStr, phase, res.DurationMinutes, res.UntilPhaseExit, guard)
+				_, _ = a.grantProtectedPhaseGuarded(mgr, pluginID, vmKeyStr, phase, res.DurationMinutes, res.UntilPhaseExit, guard)
 			} else {
 				a.recordProtectedPhaseDenialGuarded(mgr, broker, pluginID, vmKeyStr, vm.Name, phase, guard)
 			}
@@ -641,18 +556,16 @@ func (a *App) trackVMPhaseTransitions(vms []driver.VMListItem) {
 	a.confirm.mu.Unlock()
 
 	for _, key := range vanished {
-		a.revokeProtectedPhaseForVM(key, "vm_removed")
+		a.revokeProtectedPhase(phaseRevocation{vmKey: key}, "vm_removed")
 	}
 
-	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
+	mgr := a.currentPlugins().pluginMgr
 
 	for _, ch := range changes {
 		if ch.stopped {
-			a.revokeProtectedPhaseForVM(ch.vmKey, "vm_stopped")
+			a.revokeProtectedPhase(phaseRevocation{vmKey: ch.vmKey}, "vm_stopped")
 		} else if (ch.from == driver.PhaseInstaller || ch.from == driver.PhaseRecovery) && ch.to != ch.from {
-			a.revokeProtectedPhaseForVM(ch.vmKey, "left_protected_phase")
+			a.revokeProtectedPhase(phaseRevocation{vmKey: ch.vmKey}, "left_protected_phase")
 		}
 		if ch.from != ch.to && mgr != nil {
 			mgr.NotifyRunningSidecars("vm/phaseChanged", map[string]any{
@@ -673,27 +586,4 @@ func (a *App) hasProtectedPhaseGrantLocked(vmKey string) bool {
 		}
 	}
 	return false
-}
-
-// revokeProtectedPhaseForInactivePlugins removes any in-memory protected-phase
-// grants held by plugins that are no longer active, even if they never opened
-// an Agent session (e.g. read-only screenshot or host/ui.confirm grants).
-func (a *App) revokeProtectedPhaseForInactivePlugins(reg *plugin.Registry, broker *plugin.Broker, reason string) {
-	if reg == nil {
-		return
-	}
-	var revoked []phaseGrantKey
-	a.confirm.mu.Lock()
-	for k := range a.confirm.protectedPhaseGrants {
-		if !reg.IsActive(k.pluginID) {
-			delete(a.confirm.protectedPhaseGrants, k)
-			revoked = append(revoked, k)
-		}
-	}
-	a.confirm.mu.Unlock()
-	if broker != nil {
-		for _, k := range revoked {
-			broker.Audit(k.pluginID, "PHASE_AUTH_REVOKED", k.vmKey+" "+reason)
-		}
-	}
 }

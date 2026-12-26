@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/plugin"
 )
 
@@ -46,7 +47,7 @@ func newPanelBridgeTestApp(t *testing.T, permissions ...string) *App {
 	if !mgr.Registry().IsActive("vendor.panel") {
 		t.Fatal("test panel did not activate")
 	}
-	return &App{pluginMgr: mgr}
+	return &App{pluginGeneration: pluginGeneration{pluginMgr: mgr}}
 }
 
 func TestPanelBridgeConfirmationAndCopy(t *testing.T) {
@@ -131,5 +132,26 @@ func TestPanelBridgeRejectsUnavailableActions(t *testing.T) {
 	}
 	if _, err := a.PanelBridgeCall("vendor.panel", "file.pick", nil); err == nil {
 		t.Fatal("experimental file.pick became available without an implementation")
+	}
+}
+
+func TestPluginGenerationLivesUntilReload(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataRoot = t.TempDir()
+	a := &App{cfg: cfg}
+	a.initPlugins()
+	t.Cleanup(a.shutdownPlugins)
+	first := a.currentPlugins()
+	if first.pluginMgr == nil || first.lifetime == nil || first.lifetime.Err() != nil {
+		t.Fatalf("initial generation not live: %v", a.obs.recentLogs)
+	}
+	a.reloadPlugins()
+	next := a.currentPlugins()
+	if first.lifetime.Err() == nil || next.pluginMgr == nil || first.pluginMgr == next.pluginMgr || next.controlGen <= first.controlGen || next.lifetime.Err() != nil {
+		t.Fatalf("reload failed to replace active generation: %v", a.obs.recentLogs)
+	}
+	a.shutdownPlugins()
+	if next.lifetime.Err() == nil || a.currentPlugins().pluginMgr != nil {
+		t.Fatal("shutdown retained active generation")
 	}
 }

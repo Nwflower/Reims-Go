@@ -1438,6 +1438,8 @@ export namespace driver {
 	}
 	export class VMListItem {
 	    name: string;
+	    note?: string;
+	    macos_version?: string;
 	    driver_id?: string;
 	    dir: string;
 	    pid?: number;
@@ -1456,6 +1458,8 @@ export namespace driver {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
+	        this.note = source["note"];
+	        this.macos_version = source["macos_version"];
 	        this.driver_id = source["driver_id"];
 	        this.dir = source["dir"];
 	        this.pid = source["pid"];

@@ -39,7 +39,7 @@ func newHostContractEnv(t *testing.T, manifest plugin.Manifest) (*App, *plugin.M
 		t.Fatal(err)
 	}
 	mgr.Registry().Reconcile(context.Background())
-	return &App{cfg: cfg, pluginMgr: mgr}, mgr
+	return &App{cfg: cfg, pluginGeneration: pluginGeneration{pluginMgr: mgr}}, mgr
 }
 
 // TestEveryStableHostMethodIsServed is the gate that keeps the host and the

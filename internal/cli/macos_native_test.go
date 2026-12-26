@@ -8,6 +8,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/filelock"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 )
 
 func TestCLICreateRespectsGUILockBeforeTargetExists(t *testing.T) {
@@ -16,17 +17,17 @@ func TestCLICreateRespectsGUILockBeforeTargetExists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = lockMacOSCreateTarget(dir)
+	_, err = vmsvc.LockCreateTarget(dir, reims.ErrVMOperationBusy)
 	release()
 	if !errors.Is(err, reims.ErrVMOperationBusy) {
 		t.Fatalf("CLI create with occupied target = %v", err)
 	}
-	lock, err := lockMacOSCreateTarget(dir)
+	lock, err := vmsvc.LockCreateTarget(dir, reims.ErrVMOperationBusy)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer lock.Close()
-	if _, err := lockMacOSCreateTarget(dir); !errors.Is(err, reims.ErrVMOperationBusy) {
+	if _, err := vmsvc.LockCreateTarget(dir, reims.ErrVMOperationBusy); !errors.Is(err, reims.ErrVMOperationBusy) {
 		t.Fatalf("second CLI create = %v", err)
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
@@ -37,7 +38,7 @@ func TestCLICreateRespectsGUILockBeforeTargetExists(t *testing.T) {
 func TestCLICreateUsesSameDefaultLockAsGUI(t *testing.T) {
 	root := t.TempDir()
 	dir := reims.ResolveCreateTargetDir(root, reims.CreateOpts{Name: "new-mac"})
-	lock, err := lockMacOSCreateTarget(dir)
+	lock, err := vmsvc.LockCreateTarget(dir, reims.ErrVMOperationBusy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +61,7 @@ func TestCLICreateProtectsNonemptyTarget(t *testing.T) {
 			if err := os.WriteFile(path, []byte("keep"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := lockMacOSCreateTarget(dir); err == nil {
+			if _, err := vmsvc.LockCreateTarget(dir, reims.ErrVMOperationBusy); err == nil {
 				t.Fatal("accepted nonempty target")
 			}
 			if raw, err := os.ReadFile(path); err != nil || string(raw) != "keep" {
@@ -69,11 +70,25 @@ func TestCLICreateProtectsNonemptyTarget(t *testing.T) {
 			if err := os.Remove(path); err != nil {
 				t.Fatal(err)
 			}
-			lock, err := lockMacOSCreateTarget(dir)
+			lock, err := vmsvc.LockCreateTarget(dir, reims.ErrVMOperationBusy)
 			if err != nil {
 				t.Fatalf("failed check leaked lock: %v", err)
 			}
 			defer lock.Close()
 		})
+	}
+}
+
+func TestCLICreateRecordsReleaseExceptForDiskImports(t *testing.T) {
+	for _, tc := range []struct{ mode, disk, want string }{
+		{"", "", "tahoe"}, {"apple", "", "tahoe"}, {"disk", "existing.img", ""}, {"", "existing.img", ""},
+	} {
+		target := t.TempDir()
+		opts := reims.CreateOpts{MacOS: " tahoe ", SourceMode: tc.mode, Disk: tc.disk}
+		creation := macOSCreation(target, opts, false, func(line string) { t.Error(line) })
+		dir, err := creation.Record("")
+		if err != nil || dir != target || reims.ReadReleaseRecord(dir) != tc.want {
+			t.Fatalf("mode=%q disk=%q, dir=%q release=%q err=%v", tc.mode, tc.disk, dir, reims.ReadReleaseRecord(dir), err)
+		}
 	}
 }

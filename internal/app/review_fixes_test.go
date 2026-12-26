@@ -164,7 +164,7 @@ func TestActiveAgentSessionsAndOverlayAccessRaceFree(t *testing.T) {
 		close(stop)
 	}()
 	wg.Wait()
-	a.closeAgentSessions()
+	a.closeAgentSessions(true)
 }
 
 func TestResumeAutoInstallCreatesSessionAndWatcherWithoutLiveSession(t *testing.T) {

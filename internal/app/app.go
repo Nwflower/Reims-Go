@@ -16,7 +16,6 @@ import (
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
-	"github.com/Nwflower/reims-go/internal/plugin"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	"github.com/Nwflower/reims-go/internal/version"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -44,6 +43,14 @@ type PendingChange struct {
 	To    string `json:"to"`
 }
 
+// VMListItem augments the driver inventory for the window only. These fields
+// are read-only host metadata and never participate in driver polling.
+type VMListItem struct {
+	driver.VMListItem
+	Note         string `json:"note,omitempty"`
+	MacOSVersion string `json:"macos_version,omitempty"`
+}
+
 type AppState struct {
 	QuitMode          string                     `json:"quit_mode,omitempty"`
 	Config            *config.Config             `json:"config"`
@@ -52,7 +59,7 @@ type AppState struct {
 	Runtimes          []rt.Installed             `json:"runtimes"`
 	ActiveRuntime     *rt.Installed              `json:"active_runtime,omitempty"`
 	CanSuspend        bool                       `json:"can_suspend"`
-	VMs               []driver.VMListItem        `json:"vms"`
+	VMs               []VMListItem               `json:"vms"`
 	VMListError       string                     `json:"vm_list_error,omitempty"`
 	Transitions       map[string]string          `json:"transitions"`
 	PendingChanges    map[string][]PendingChange `json:"pending_changes"`
@@ -95,14 +102,14 @@ func vmNameFromKey(key string) string {
 }
 
 type App struct {
-	ctx          context.Context
-	mu           sync.Mutex
-	configMu     sync.Mutex // serializes config writes and data root changes
-	selectionMu  sync.Mutex // keeps a GUI selection in its data root across UAC
-	cfg          *config.Config
-	root         dataroot.Status
-	needsSetup   bool
-	pluginMgr    *plugin.Manager
+	ctx         context.Context
+	mu          sync.Mutex
+	configMu    sync.Mutex // serializes config writes and data root changes
+	selectionMu sync.Mutex // keeps a GUI selection in its data root across UAC
+	cfg         *config.Config
+	root        dataroot.Status
+	needsSetup  bool
+	pluginGeneration
 	driverRouter *driver.Router
 	vmStateTable *driver.StateTable
 	lifecycleSvc *vmlifecycle.Service
@@ -280,23 +287,24 @@ func (a *App) shutdown(ctx context.Context) {
 	a.display.inputShuttingDown = true
 	stopPoll := a.vm.stopPoll
 	a.vm.stopPoll = nil
-	initCancel := a.shell.initCancel
-	a.shell.initCancel = nil
-	initMgr := a.shell.initPluginMgr
-	a.shell.initPluginMgr = nil
+	active := a.pluginGeneration
+	var initializing pluginGeneration
+	if a.shell.initializing != nil {
+		initializing = *a.shell.initializing
+	}
+	a.shell.finishReloadLocked()
 	a.mu.Unlock()
 	a.shell.appleVZProbe.Invalidate(true)
 	if stopPoll != nil {
 		stopPoll()
 	}
-	if initCancel != nil {
-		initCancel()
-	}
-	if initMgr != nil {
+	active.cancel()
+	initializing.cancel()
+	if initializing.pluginMgr != nil {
 		// Stop sidecar supervisors without taking registry.reconcileMu so a
 		// sidecar RPC blocked inside Reconcile/startup recovery unblocks
 		// immediately instead of deadlocking shutdown.
-		initMgr.StopSupervisors()
+		initializing.pluginMgr.StopSupervisors()
 	}
 
 	// Step 2: Drain and close the control server before shutting down plugins
@@ -307,7 +315,7 @@ func (a *App) shutdown(ctx context.Context) {
 	a.tasks.mgr.cancelAll()
 	a.cancelPendingElevations()
 	a.cancelPendingConfirmations()
-	a.closeAgentSessions()
+	a.closeAgentSessions(true)
 	a.stopAllVMMonitors()
 	a.mu.Lock()
 	for key, entry := range a.vm.installSupervisors {
@@ -413,9 +421,7 @@ func (a *App) GetState() AppState {
 
 	opts := a.evaluateOptimizations(rep)
 
-	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
+	mgr := a.currentPlugins().pluginMgr
 	safeMode := a.shell.launch.SafeMode
 	crashDetected := false
 	if mgr != nil {
@@ -441,7 +447,7 @@ func (a *App) GetState() AppState {
 		Runtimes:            runtimes,
 		ActiveRuntime:       active,
 		CanSuspend:          rep.Capabilities.WindowsRuntime && active != nil && active.Manifest.HasCapability("vm-suspend"),
-		VMs:                 vms,
+		VMs:                 stateVMs(vms, migrating),
 		VMListError:         listError,
 		Transitions:         trCopy,
 		PendingChanges:      pcCopy,

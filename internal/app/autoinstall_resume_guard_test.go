@@ -28,10 +28,10 @@ func TestOrphanedPreSessionGrantsCannotSurviveReload(t *testing.T) {
 	defer mgr1.Close()
 
 	a := &App{
-		cfg:       &config.Config{DataRoot: root, Locale: i18n.EnUS},
-		pluginMgr: mgr1,
+		cfg:              &config.Config{DataRoot: root, Locale: i18n.EnUS},
+		pluginGeneration: pluginGeneration{pluginMgr: mgr1},
 	}
-	a.shell.controlGen = 1
+	a.controlGen = 1
 	a.shell.dataRootGen = 1
 
 	vmKeyStr := driver.NewVMRef(driver.BuiltinReimsMacOSDriverID, "tahoe").Key()
@@ -60,7 +60,7 @@ func TestOrphanedPreSessionGrantsCannotSurviveReload(t *testing.T) {
 
 	// Exact-token rollback must remove the orphaned gen-1 records even though guard1 is stale.
 	a.revokeEphemeralVMAccessGuarded("test.auto", vmKeyStr, ephTok1, guard1)
-	a.revokeProtectedPhaseGuarded(mgr1, "test.auto", vmKeyStr, "resume_failed", phaseTok1, guard1)
+	a.revokeProtectedPhase(phaseRevocation{mgr: mgr1, pluginID: "test.auto", vmKey: vmKeyStr, token: phaseTok1, guard: guard1}, "resume_failed")
 
 	a.sessions.mu.Lock()
 	remEph := len(a.sessions.ephemeralVMAccess)
@@ -96,10 +96,10 @@ func TestStaleWatcherCannotRevokeOrEndReplacementSession(t *testing.T) {
 	defer mgr.Close()
 
 	a := &App{
-		cfg:       &config.Config{DataRoot: root, Locale: i18n.EnUS},
-		pluginMgr: mgr,
+		cfg:              &config.Config{DataRoot: root, Locale: i18n.EnUS},
+		pluginGeneration: pluginGeneration{pluginMgr: mgr},
 	}
-	a.shell.controlGen = 1
+	a.controlGen = 1
 	a.shell.dataRootGen = 1
 	vm := driver.VMInfo{DriverID: driver.BuiltinReimsMacOSDriverID, Name: "tahoe", Directory: t.TempDir()}
 	vmKeyStr := vm.Ref().Key()
@@ -110,7 +110,7 @@ func TestStaleWatcherCannotRevokeOrEndReplacementSession(t *testing.T) {
 	if _, err := a.grantProtectedPhaseGuarded(mgr, "test.auto", vmKeyStr, driver.PhaseInstaller, 0, true, nil); err != nil {
 		t.Fatal(err)
 	}
-	_, watch1, ok, err := a.beginAutoInstallResumedSessionGuarded(mgr, "test.auto", vm, "Run1", "stage1", "sec", false, nil)
+	_, watch1, ok, err := a.beginAgentSessionGuarded(mgr, "test.auto", vm, sessionOptions{autoInstall: true, armWatch: true, label: "Run1", stage: "stage1", secretKey: "sec", saveUnlock: false}, nil)
 	if err != nil || !ok {
 		t.Fatalf("session 1 setup failed: ok=%v err=%v", ok, err)
 	}
@@ -124,7 +124,7 @@ func TestStaleWatcherCannotRevokeOrEndReplacementSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, watch2, ok, err := a.beginAutoInstallResumedSessionGuarded(mgr, "test.auto", vm, "Run2", "stage2", "sec", false, nil)
+	_, watch2, ok, err := a.beginAgentSessionGuarded(mgr, "test.auto", vm, sessionOptions{autoInstall: true, armWatch: true, label: "Run2", stage: "stage2", secretKey: "sec", saveUnlock: false}, nil)
 	if err != nil || !ok {
 		t.Fatalf("session 2 setup failed: ok=%v err=%v", ok, err)
 	}
@@ -168,10 +168,10 @@ func TestStaleControlStopCannotCancelNewGenerationSession(t *testing.T) {
 	defer mgr2.Close()
 
 	a := &App{
-		cfg:       &config.Config{DataRoot: root2, Locale: i18n.EnUS},
-		pluginMgr: mgr2,
+		cfg:              &config.Config{DataRoot: root2, Locale: i18n.EnUS},
+		pluginGeneration: pluginGeneration{pluginMgr: mgr2},
 	}
-	a.shell.controlGen = 2
+	a.controlGen = 2
 	a.shell.dataRootGen = 2
 	vm := driver.VMInfo{DriverID: driver.BuiltinReimsMacOSDriverID, Name: "tahoe", Directory: t.TempDir()}
 	vmKeyStr := vm.Ref().Key()
@@ -183,7 +183,7 @@ func TestStaleControlStopCannotCancelNewGenerationSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, ok, err := a.beginAutoInstallResumedSessionGuarded(mgr2, "test.auto", vm, "Gen2", "stage2", "sec", false, nil); err != nil || !ok {
+	if _, _, ok, err := a.beginAgentSessionGuarded(mgr2, "test.auto", vm, sessionOptions{autoInstall: true, armWatch: true, label: "Gen2", stage: "stage2", secretKey: "sec", saveUnlock: false}, nil); err != nil || !ok {
 		t.Fatalf("gen2 session setup failed: ok=%v err=%v", ok, err)
 	}
 
@@ -201,7 +201,7 @@ func TestStaleControlStopCannotCancelNewGenerationSession(t *testing.T) {
 		sessionGen:   1,
 		sessionGenOK: true,
 	}
-	if err := a.stopAgentSessionGuarded(mgr1, vm.DriverID, vm.Name, guard1); !errors.Is(err, control.ErrHostNotReady) {
+	if err := a.stopAgentSessionGuarded(mgr1, vm.DriverID, vm.Name, guard1, 0); !errors.Is(err, control.ErrHostNotReady) {
 		t.Fatalf("stopAgentSessionGuarded err = %v, want ErrHostNotReady", err)
 	}
 	if !a.hasActiveAgentSessionOwnedBy(vmKeyStr, "test.auto") {
@@ -233,10 +233,10 @@ func TestPendingNonBlockingConfirmCannotGrantAfterReload(t *testing.T) {
 	defer mgr2.Close()
 
 	a := &App{
-		cfg:       &config.Config{DataRoot: root1, Locale: i18n.EnUS},
-		pluginMgr: mgr1,
+		cfg:              &config.Config{DataRoot: root1, Locale: i18n.EnUS},
+		pluginGeneration: pluginGeneration{pluginMgr: mgr1},
 	}
-	a.shell.controlGen = 1
+	a.controlGen = 1
 	a.shell.dataRootGen = 1
 
 	promptCh := make(chan ConfirmPrompt, 1)
@@ -261,7 +261,7 @@ func TestPendingNonBlockingConfirmCannotGrantAfterReload(t *testing.T) {
 	a.mu.Lock()
 	a.cfg = &config.Config{DataRoot: root2, Locale: i18n.EnUS}
 	a.pluginMgr = mgr2
-	a.shell.controlGen = 2
+	a.controlGen = 2
 	a.shell.dataRootGen = 2
 	a.mu.Unlock()
 
@@ -300,10 +300,10 @@ func TestReissuedGrantsSyncActiveSessionTokensAndRevokeOnEnd(t *testing.T) {
 	defer mgr.Close()
 
 	a := &App{
-		cfg:       &config.Config{DataRoot: root, Locale: i18n.EnUS},
-		pluginMgr: mgr,
+		cfg:              &config.Config{DataRoot: root, Locale: i18n.EnUS},
+		pluginGeneration: pluginGeneration{pluginMgr: mgr},
 	}
-	a.shell.controlGen = 1
+	a.controlGen = 1
 	vm := driver.VMInfo{DriverID: driver.BuiltinReimsMacOSDriverID, Name: "tahoe", Directory: t.TempDir()}
 	vmKeyStr := vm.Ref().Key()
 
@@ -315,7 +315,7 @@ func TestReissuedGrantsSyncActiveSessionTokensAndRevokeOnEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, ok, err := a.beginAutoInstallResumedSessionGuarded(mgr, "test.auto", vm, "Run", "stage1", "", false, nil); err != nil || !ok {
+	if _, _, ok, err := a.beginAgentSessionGuarded(mgr, "test.auto", vm, sessionOptions{autoInstall: true, armWatch: true, label: "Run", stage: "stage1", secretKey: "", saveUnlock: false}, nil); err != nil || !ok {
 		t.Fatalf("begin session failed: ok=%v err=%v", ok, err)
 	}
 
@@ -408,10 +408,10 @@ func TestStaleDenialAndLateConfirmEnqueueCannotAffectNewGeneration(t *testing.T)
 	defer mgr2.Close()
 
 	a := &App{
-		cfg:       &config.Config{DataRoot: root1, Locale: i18n.EnUS},
-		pluginMgr: mgr1,
+		cfg:              &config.Config{DataRoot: root1, Locale: i18n.EnUS},
+		pluginGeneration: pluginGeneration{pluginMgr: mgr1},
 	}
-	a.shell.controlGen = 1
+	a.controlGen = 1
 	a.shell.dataRootGen = 1
 
 	vm := driver.VMInfo{DriverID: driver.BuiltinReimsMacOSDriverID, Name: "tahoe", Directory: filepath.Join(root1, "vms", "tahoe")}
@@ -452,7 +452,7 @@ func TestStaleDenialAndLateConfirmEnqueueCannotAffectNewGeneration(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, ok, err := a.beginAutoInstallResumedSessionGuarded(mgr2, "test.auto", vm, "Gen2", "stage1", "sec", false, nil); err != nil || !ok {
+	if _, _, ok, err := a.beginAgentSessionGuarded(mgr2, "test.auto", vm, sessionOptions{autoInstall: true, armWatch: true, label: "Gen2", stage: "stage1", secretKey: "sec", saveUnlock: false}, nil); err != nil || !ok {
 		t.Fatalf("gen2 session setup failed: ok=%v err=%v", ok, err)
 	}
 
@@ -481,7 +481,7 @@ func TestStaleDenialAndLateConfirmEnqueueCannotAffectNewGeneration(t *testing.T)
 	if err := a.resumeVMGuarded(vm.DriverID, vm.Name, guard1); !errors.Is(err, control.ErrHostNotReady) {
 		t.Fatalf("stale gen-1 resumeVMGuarded err = %v, want ErrHostNotReady", err)
 	}
-	if err := a.beginAgentSessionGuarded(mgr1, "test.auto", vm, "Gen1", "stage1", "lock", true, guard1); !errors.Is(err, control.ErrHostNotReady) {
+	if _, _, _, err := a.beginAgentSessionGuarded(mgr1, "test.auto", vm, sessionOptions{label: "Gen1", stage: "stage1", policy: "lock", ephemeral: true}, guard1); !errors.Is(err, control.ErrHostNotReady) {
 		t.Fatalf("stale gen-1 beginAgentSessionGuarded err = %v, want ErrHostNotReady", err)
 	}
 	a.sessions.mu.Lock()
@@ -525,8 +525,8 @@ func TestManagerCloseWipesTempSecretBeforeFencingStateWrites(t *testing.T) {
 	mgr1.Registry().Reconcile(context.Background())
 
 	a := &App{
-		cfg:       &config.Config{DataRoot: root, Locale: i18n.EnUS},
-		pluginMgr: mgr1,
+		cfg:              &config.Config{DataRoot: root, Locale: i18n.EnUS},
+		pluginGeneration: pluginGeneration{pluginMgr: mgr1},
 	}
 	mgr1.Registry().OnChange(func() {
 		a.stopAgentSessionsForInactivePlugins(mgr1)
@@ -537,7 +537,7 @@ func TestManagerCloseWipesTempSecretBeforeFencingStateWrites(t *testing.T) {
 	if err := mgr1.SetSettings(pid, vmKeyStr, map[string]any{"account_password": "TempPass123!"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.beginAutoInstallStartedSessionGuarded(mgr1, pid, vm, "Auto", "stage1", "full", "account_password", false, nil); err != nil {
+	if _, _, _, err := a.beginAgentSessionGuarded(mgr1, pid, vm, sessionOptions{autoInstall: true, label: "Auto", stage: "stage1", mode: "full", secretKey: "account_password", saveUnlock: false}, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -625,4 +625,28 @@ func TestConfirmEmitAndCancelPendingConfirmationsNeverReorder(t *testing.T) {
 	if events[0] != "emit:confirm-1" || events[1] != "dismiss:confirm-1:canceled" {
 		t.Fatalf("confirm events reordered: got %v, want [emit:confirm-1 dismiss:confirm-1:canceled ...]", events)
 	}
+}
+
+func TestDelayedStartRollbackLeavesReplacementSessionIntact(t *testing.T) {
+	a := &App{cfg: config.Default()}
+	vm := driver.VMInfo{DriverID: driver.BuiltinReimsMacOSDriverID, Name: "rollback", Directory: t.TempDir()}
+	key := vm.Ref().Key()
+	first, err := a.grantEphemeralVMAccessGuarded("first", key, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.beginAgentSession(nil, "first", vm, "", "", "auto", true)
+	a.grantEphemeralVMAccess("next", key)
+	a.grantProtectedPhase("next", key, driver.PhaseInstaller, 0, true)
+	a.beginAgentSession(nil, "next", vm, "", "", "manual", true)
+	if err := a.stopAgentSessionGuarded(nil, vm.DriverID, vm.Name, nil, first); err != nil {
+		t.Fatal(err)
+	}
+	if !a.hasActiveAgentSessionOwnedBy(key, "next") || !a.hasEphemeralVMAccess("next", key) || a.hasEphemeralVMAccess("first", key) {
+		t.Fatal("delayed rollback damaged replacement grants")
+	}
+	if _, ok := a.lookupProtectedPhaseGrant("next", key); !ok {
+		t.Fatal("replacement phase grant missing")
+	}
+	a.closeAgentSessions(true)
 }

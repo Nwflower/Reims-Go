@@ -45,11 +45,11 @@ func newHardeningTestApp(t *testing.T, vms ...driver.VMInfo) (*App, *plugin.Mana
 	stateTable := driver.NewStateTable()
 	router.SetStateTable(stateTable)
 	a := &App{
-		cfg:          &config.Config{DataRoot: dataRoot},
-		pluginMgr:    mgr,
-		driverRouter: router,
-		vmStateTable: stateTable,
-		lifecycleSvc: vmlifecycle.New(drvReg, router, nil),
+		cfg:              &config.Config{DataRoot: dataRoot},
+		pluginGeneration: pluginGeneration{pluginMgr: mgr},
+		driverRouter:     router,
+		vmStateTable:     stateTable,
+		lifecycleSvc:     vmlifecycle.New(drvReg, router, nil),
 	}
 	return a, mgr, dataRoot
 }

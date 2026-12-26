@@ -8,11 +8,12 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/filelock"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 )
 
 func TestGUICreateTargetExcludesConcurrentCreate(t *testing.T) {
 	dir := reims.ResolveCreateTargetDir(t.TempDir(), reims.CreateOpts{Name: "new-mac"})
-	lock, err := lockCreateTarget(dir)
+	lock, err := vmsvc.LockCreateTarget(dir, reims.ErrVMOperationBusy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,14 +29,14 @@ func TestGUICreateTargetExcludesConcurrentCreate(t *testing.T) {
 	if ok, err := filelock.TryLock(other); err != nil || ok {
 		t.Fatalf("CLI lock acquired while GUI holds it: %v, %v", ok, err)
 	}
-	if _, err := lockCreateTarget(dir); !errors.Is(err, reims.ErrVMOperationBusy) {
+	if _, err := vmsvc.LockCreateTarget(dir, reims.ErrVMOperationBusy); !errors.Is(err, reims.ErrVMOperationBusy) {
 		t.Fatalf("contending GUI create = %v", err)
 	}
 }
 
 func TestGUICreateKeepsStandaloneCreateAndExistingFiles(t *testing.T) {
 	dir := t.TempDir()
-	lock, err := lockCreateTarget(dir)
+	lock, err := vmsvc.LockCreateTarget(dir, reims.ErrVMOperationBusy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,13 +46,13 @@ func TestGUICreateKeepsStandaloneCreateAndExistingFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := checkCreateTarget(dir); err == nil {
+	if err := vmsvc.CheckCreateTarget(dir); err == nil {
 		t.Fatal("ignored standalone create started during installer download")
 	}
 	if err := lock.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := lockCreateTarget(dir); err == nil || errors.Is(err, reims.ErrVMOperationBusy) {
+	if _, err := vmsvc.LockCreateTarget(dir, reims.ErrVMOperationBusy); err == nil || errors.Is(err, reims.ErrVMOperationBusy) {
 		t.Fatalf("unlocked unfinished directory = %v", err)
 	}
 	if raw, err := os.ReadFile(filepath.Join(dir, "disk.qcow2")); err != nil || string(raw) != "live" {

@@ -132,54 +132,25 @@ func (a *App) quitApp(force bool) error {
 	return nil
 }
 
-// lifecycleServiceForForceQuit returns an active lifecycle service for force
-// quit even while plugins are reloading or the data folder is marked read-only.
-// If a plugin reload is currently rebuilding the service, it waits bounded by
-// ctx for either publication of lifecycleSvc or release of pluginLifecycleMu
-// so a stalled reload never wedges ForceQuitApp indefinitely.
+// Force quit may use an already published service even in read-only mode.
+// Wait only while a replacement is pending, bounded by the caller's deadline.
 func (a *App) lifecycleServiceForForceQuit(ctx context.Context) (*vmlifecycle.Service, error) {
-	a.mu.Lock()
-	svc := a.lifecycleSvc
-	reloading := a.shell.pluginsReloading
-	shuttingDown := a.shell.shuttingDown
-	a.mu.Unlock()
-	if svc != nil {
-		return svc, nil
-	}
-	if reloading && !shuttingDown {
-		ticker := time.NewTicker(10 * time.Millisecond)
-		defer ticker.Stop()
-	waitReload:
-		for {
-			if a.shell.pluginLifecycleMu.TryLock() {
-				a.shell.pluginLifecycleMu.Unlock()
-				a.mu.Lock()
-				svc = a.lifecycleSvc
-				a.mu.Unlock()
-				if svc != nil {
-					return svc, nil
-				}
-				break waitReload
-			}
-			select {
-			case <-ctx.Done():
-				return nil, &ServiceUnavailableError{Service: "driver lifecycle", Reason: "reloading"}
-			case <-ticker.C:
-				a.mu.Lock()
-				svc = a.lifecycleSvc
-				reloading = a.shell.pluginsReloading
-				shuttingDown = a.shell.shuttingDown
-				a.mu.Unlock()
-				if svc != nil {
-					return svc, nil
-				}
-				if !reloading || shuttingDown {
-					break waitReload
-				}
-			}
+	for {
+		a.mu.Lock()
+		svc, done, shuttingDown := a.lifecycleSvc, a.shell.reloadDone, a.shell.shuttingDown
+		a.mu.Unlock()
+		if svc != nil {
+			return svc, nil
+		}
+		if done == nil || shuttingDown {
+			return a.requireLifecycleService()
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return nil, &ServiceUnavailableError{Service: "driver lifecycle", Reason: "reloading"}
 		}
 	}
-	return a.requireLifecycleService()
 }
 
 func (a *App) forceStopRunningVMs(ctx context.Context) error {

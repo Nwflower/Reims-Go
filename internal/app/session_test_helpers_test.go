@@ -13,16 +13,7 @@ func (a *App) grantEphemeralVMAccess(pluginID, vmKey string) {
 }
 
 func (a *App) grantProtectedPhase(pluginID, vmKey, phase string, durationMinutes int, untilPhaseExit bool) {
-	var broker *plugin.Broker
-	a.mu.Lock()
-	if a.pluginMgr != nil {
-		broker = a.pluginMgr.Broker()
-	}
-	a.mu.Unlock()
-	if phase == "" {
-		phase = driver.PhaseInstaller
-	}
-	a.recordProtectedPhaseGrantGuarded(broker, pluginID, vmKey, phase, durationMinutes, untilPhaseExit, nil)
+	_, _ = a.grantProtectedPhaseGuarded(nil, pluginID, vmKey, phase, durationMinutes, untilPhaseExit, nil)
 }
 
 func (a *App) setAgentSessionAutoInstallConfig(vmKey, pluginID, mode, secretSetting string, saveUnlockCredential bool) {
@@ -45,7 +36,7 @@ func (a *App) startAutoInstallSessionWatch(vmKey, pluginID string) (context.Cont
 }
 
 func (a *App) beginAgentSession(mgr *plugin.Manager, pluginID string, vm driver.VMInfo, label, stage, takeoverPolicy string, ephemeral bool) {
-	_ = a.beginAgentSessionGuarded(mgr, pluginID, vm, label, stage, takeoverPolicy, ephemeral, nil)
+	_, _, _, _ = a.beginAgentSessionGuarded(mgr, pluginID, vm, sessionOptions{label: label, stage: stage, policy: takeoverPolicy, ephemeral: ephemeral}, nil)
 }
 
 func (a *App) endAgentSession(mgr *plugin.Manager, pluginID, vmKey, reason string) {

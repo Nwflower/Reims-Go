@@ -386,7 +386,7 @@ func (a *App) startVMMonitorWithReset(name string, detail driver.VMInfo, startAt
 							a.emitVMLog(name, msg)
 							if key == "serial:provision_ready" {
 								a.writeProvisionReadyMarker(detail.Directory)
-								a.emitStateChangedEvent()
+								a.emitStateChanged()
 							}
 						}
 					}

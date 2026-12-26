@@ -49,7 +49,10 @@ func (a *App) vmDirectoryForDriver(driverID, name string) string {
 
 // GetVMNote returns the optional single-line note saved for a VM.
 func (a *App) GetVMNote(driverID, name string) string {
-	dir := a.vmDirectoryForDriver(driverID, name)
+	return readVMNote(a.vmDirectoryForDriver(driverID, name))
+}
+
+func readVMNote(dir string) string {
 	if dir == "" {
 		return ""
 	}

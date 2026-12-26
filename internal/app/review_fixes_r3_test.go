@@ -65,10 +65,10 @@ func TestSessionUpdateCannotClearHostTakeoverOrUserPause(t *testing.T) {
 			DataRoot:              dataRoot,
 			AgentTakeoverPauseSec: &pauseManual,
 		},
-		pluginMgr:    mgr,
-		driverRouter: router,
-		vmStateTable: stateTable,
-		lifecycleSvc: vmlifecycle.New(drvReg, router, nil),
+		pluginGeneration: pluginGeneration{pluginMgr: mgr},
+		driverRouter:     router,
+		vmStateTable:     stateTable,
+		lifecycleSvc:     vmlifecycle.New(drvReg, router, nil),
 	}
 	const pluginID = "builtin.macos.autoinstall"
 	key := vm.Ref().Key()
@@ -139,8 +139,8 @@ func TestStartAutoInstallSessionWatchCancelsPriorGeneration(t *testing.T) {
 	dataRoot := t.TempDir()
 	mgr := newR3TestManager(t, dataRoot)
 	a := &App{
-		cfg:       &config.Config{DataRoot: dataRoot},
-		pluginMgr: mgr,
+		cfg:              &config.Config{DataRoot: dataRoot},
+		pluginGeneration: pluginGeneration{pluginMgr: mgr},
 	}
 	const pluginID = "builtin.macos.autoinstall"
 	vm := driver.VMInfo{DriverID: driver.BuiltinReimsMacOSDriverID, Name: "tahoe-gen", State: "running"}
@@ -184,8 +184,8 @@ func TestHasUnboundAgentSessionExpiresRunningGraceWindow(t *testing.T) {
 	dataRoot := t.TempDir()
 	mgr := newR3TestManager(t, dataRoot)
 	a := &App{
-		cfg:       &config.Config{DataRoot: dataRoot},
-		pluginMgr: mgr,
+		cfg:              &config.Config{DataRoot: dataRoot},
+		pluginGeneration: pluginGeneration{pluginMgr: mgr},
 	}
 	vm := driver.VMInfo{DriverID: driver.BuiltinReimsMacOSDriverID, Name: "tahoe-unbound", State: "running"}
 	key := vm.Ref().Key()

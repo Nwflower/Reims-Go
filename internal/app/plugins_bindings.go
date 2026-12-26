@@ -65,18 +65,14 @@ func (a *App) getPluginMarket() *market.MarketClient {
 }
 
 func (a *App) emitPluginLogLine(vmName, source, line string) {
-	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
+	mgr := a.currentPlugins().pluginMgr
 	if mgr != nil {
 		mgr.Registry().Hooks().EmitLogLine(vmName, source, line)
 	}
 }
 
 func (a *App) collectPluginDiagnostics(ctx context.Context, vmName string) []plugin.DiagnosticsEntry {
-	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
+	mgr := a.currentPlugins().pluginMgr
 	if mgr == nil {
 		return nil
 	}
@@ -90,9 +86,7 @@ func buildHostFacts(rep host.Report, rtCaps []string) map[string]any {
 // --- Wails-bound Plugin & Driver APIs (§10) ---
 
 func (a *App) ListPlugins() []plugin.PluginInfo {
-	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
+	mgr := a.currentPlugins().pluginMgr
 	if mgr == nil {
 		return nil
 	}
@@ -125,9 +119,7 @@ func (a *App) ListPlugins() []plugin.PluginInfo {
 }
 
 func (a *App) InstallPluginArchive(archivePath string) (*plugin.PluginInfo, error) {
-	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
+	mgr := a.currentPlugins().pluginMgr
 	if mgr == nil {
 		return nil, errors.New("plugin manager not initialized")
 	}
@@ -139,9 +131,7 @@ func (a *App) InstallPluginArchive(archivePath string) (*plugin.PluginInfo, erro
 }
 
 func (a *App) LinkPluginDev(dir string) (*plugin.PluginInfo, error) {
-	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
+	mgr := a.currentPlugins().pluginMgr
 	if mgr == nil {
 		return nil, errors.New("plugin manager not initialized")
 	}
@@ -153,9 +143,7 @@ func (a *App) LinkPluginDev(dir string) (*plugin.PluginInfo, error) {
 }
 
 func (a *App) EnablePlugin(id string, approveHighRisk bool) error {
-	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
+	mgr := a.currentPlugins().pluginMgr
 	if mgr == nil {
 		return errors.New("plugin manager not initialized")
 	}
@@ -163,9 +151,7 @@ func (a *App) EnablePlugin(id string, approveHighRisk bool) error {
 }
 
 func (a *App) DisablePlugin(id string) error {
-	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
+	mgr := a.currentPlugins().pluginMgr
 	if mgr == nil {
 		return errors.New("plugin manager not initialized")
 	}
@@ -178,9 +164,7 @@ func (a *App) DisablePlugin(id string) error {
 }
 
 func (a *App) RemovePlugin(id string, purgeData bool) error {
-	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
+	mgr := a.currentPlugins().pluginMgr
 	if mgr == nil {
 		return errors.New("plugin manager not initialized")
 	}
@@ -193,9 +177,7 @@ func (a *App) RemovePlugin(id string, purgeData bool) error {
 }
 
 func (a *App) GetPluginSettings(pluginID, vmKey string) map[string]any {
-	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
+	mgr := a.currentPlugins().pluginMgr
 	if mgr == nil {
 		return map[string]any{}
 	}
@@ -203,9 +185,7 @@ func (a *App) GetPluginSettings(pluginID, vmKey string) map[string]any {
 }
 
 func (a *App) SetPluginSettings(pluginID, vmKey string, values map[string]any) error {
-	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
+	mgr := a.currentPlugins().pluginMgr
 	if mgr == nil {
 		return errors.New("plugin manager not initialized")
 	}
@@ -213,9 +193,7 @@ func (a *App) SetPluginSettings(pluginID, vmKey string, values map[string]any) e
 }
 
 func (a *App) GetVMPluginSettings(vmKey string) map[string]map[string]any {
-	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
+	mgr := a.currentPlugins().pluginMgr
 	if mgr == nil {
 		return map[string]map[string]any{}
 	}
@@ -271,9 +249,7 @@ func (a *App) GetPluginUIContributions() PluginUIContributions {
 }
 
 func (a *App) InvokePluginCommand(pluginID, commandID string, args map[string]any) (any, error) {
-	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
+	mgr := a.currentPlugins().pluginMgr
 	if mgr == nil {
 		return nil, errors.New("plugin manager not initialized")
 	}
@@ -281,9 +257,7 @@ func (a *App) InvokePluginCommand(pluginID, commandID string, args map[string]an
 }
 
 func (a *App) GetActiveTheme() plugin.ActiveThemePayload {
-	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
+	mgr := a.currentPlugins().pluginMgr
 	if mgr == nil {
 		return plugin.ActiveThemePayload{ThemeID: builtin.IDThemeDefault}
 	}
@@ -291,9 +265,7 @@ func (a *App) GetActiveTheme() plugin.ActiveThemePayload {
 }
 
 func (a *App) SetActiveTheme(themeID, schemeID string) error {
-	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
+	mgr := a.currentPlugins().pluginMgr
 	if mgr == nil {
 		return errors.New("plugin manager not initialized")
 	}
@@ -305,9 +277,7 @@ func (a *App) SetActiveTheme(themeID, schemeID string) error {
 }
 
 func (a *App) SaveCustomThemeScheme(scheme plugin.CustomThemeScheme) error {
-	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
+	mgr := a.currentPlugins().pluginMgr
 	if mgr == nil {
 		return errors.New("plugin manager not initialized")
 	}
@@ -315,9 +285,7 @@ func (a *App) SaveCustomThemeScheme(scheme plugin.CustomThemeScheme) error {
 }
 
 func (a *App) DeleteCustomThemeScheme(schemeID string) error {
-	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
+	mgr := a.currentPlugins().pluginMgr
 	if mgr == nil {
 		return errors.New("plugin manager not initialized")
 	}
@@ -347,9 +315,7 @@ func (a *App) InspectPluginArchive(archivePath string) (plugin.ScanReport, error
 // ScanInstalledPlugin runs the unified static risk report against an installed
 // or dev-linked plugin directory.
 func (a *App) ScanInstalledPlugin(pluginID string) (plugin.ScanReport, error) {
-	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
+	mgr := a.currentPlugins().pluginMgr
 	if mgr == nil {
 		return plugin.ScanReport{}, errors.New("plugin manager not initialized")
 	}
@@ -385,9 +351,7 @@ func (a *App) ScanInstalledPlugin(pluginID string) (plugin.ScanReport, error) {
 // BrowsePluginMarket lazily queries the remote/cached/fallback plugin market
 // index (never called at app startup, §8.1, §9).
 func (a *App) BrowsePluginMarket(query, kind string, includeAlpha, forceRefresh bool) market.MarketBrowseResult {
-	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
+	mgr := a.currentPlugins().pluginMgr
 	var installed []plugin.PluginInfo
 	if mgr != nil {
 		installed = mgr.Registry().List()
@@ -404,9 +368,7 @@ func (a *App) BrowsePluginMarket(query, kind string, includeAlpha, forceRefresh 
 // fallback with no network I/O, so the page can paint before
 // BrowsePluginMarket revalidates.
 func (a *App) PeekPluginMarket(query, kind string) market.MarketBrowseResult {
-	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
+	mgr := a.currentPlugins().pluginMgr
 	var installed []plugin.PluginInfo
 	if mgr != nil {
 		installed = mgr.Registry().List()
@@ -424,9 +386,7 @@ func (a *App) SuggestLanguagePack() *market.MarketCatalogItem {
 	if builtinCoversLocale(string(tag)) {
 		return nil
 	}
-	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
+	mgr := a.currentPlugins().pluginMgr
 	var installed []plugin.PluginInfo
 	if mgr != nil {
 		installed = mgr.Registry().List()
@@ -472,9 +432,7 @@ func (a *App) InstallMarketPluginVersion(pluginID, ver string) (*plugin.PluginIn
 }
 
 func (a *App) installMarketPlugin(pluginID, ver string, includeAlpha bool) (*plugin.PluginInfo, error) {
-	a.mu.Lock()
-	mgr := a.pluginMgr
-	a.mu.Unlock()
+	mgr := a.currentPlugins().pluginMgr
 	if mgr == nil {
 		return nil, errors.New("plugin manager not initialized")
 	}

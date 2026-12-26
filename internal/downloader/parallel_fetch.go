@@ -95,14 +95,9 @@ func fetchChunkOnce(
 	reqCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	hreq, err := http.NewRequestWithContext(reqCtx, http.MethodGet, req.URL, nil)
+	hreq, err := newDownloadHTTPRequest(reqCtx, req.URL, headers)
 	if err != nil {
 		return err
-	}
-	hreq.Header.Set("User-Agent", "reims-go")
-	hreq.Header.Set("Accept-Encoding", "identity")
-	for k, v := range headers {
-		hreq.Header.Set(k, v)
 	}
 	end := ch.Offset + ch.Size - 1
 	hreq.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", ch.Offset, end))

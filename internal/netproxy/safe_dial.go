@@ -332,6 +332,17 @@ func dialValidatedAddrs(
 
 	next := 0
 	inFlight := 0
+	acceptConn := func(conn net.Conn) (net.Conn, error) {
+		if ctx.Err() != nil {
+			if conn != nil {
+				_ = conn.Close()
+			}
+			return nil, ctx.Err()
+		}
+		cancelAll()
+		return conn, nil
+	}
+
 	var lastErr error
 
 	startAttempt(addrs[next])
@@ -347,14 +358,7 @@ func dialValidatedAddrs(
 			case res := <-results:
 				inFlight--
 				if res.err == nil {
-					if ctx.Err() != nil {
-						if res.conn != nil {
-							_ = res.conn.Close()
-						}
-						return nil, ctx.Err()
-					}
-					cancelAll()
-					return res.conn, nil
+					return acceptConn(res.conn)
 				}
 				lastErr = res.err
 				if ctx.Err() != nil {
@@ -392,14 +396,7 @@ func dialValidatedAddrs(
 		case res := <-results:
 			inFlight--
 			if res.err == nil {
-				if ctx.Err() != nil {
-					if res.conn != nil {
-						_ = res.conn.Close()
-					}
-					return nil, ctx.Err()
-				}
-				cancelAll()
-				return res.conn, nil
+				return acceptConn(res.conn)
 			}
 			lastErr = res.err
 		case <-ctx.Done():

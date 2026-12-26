@@ -54,18 +54,26 @@ func startStallWatchdog(reqCtx context.Context, cancel context.CancelFunc, stall
 		func() { stopOnce.Do(func() { close(watchDone) }) }
 }
 
+func newDownloadHTTPRequest(ctx context.Context, url string, headers map[string]string) (*http.Request, error) {
+	hreq, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	hreq.Header.Set("User-Agent", "reims-go")
+	hreq.Header.Set("Accept-Encoding", "identity")
+	for k, v := range headers {
+		hreq.Header.Set(k, v)
+	}
+	return hreq, nil
+}
+
 func downloadSerial(ctx context.Context, client *http.Client, req Request, total int64, stallTimeout time.Duration, onProgress func(Progress)) error {
 	reqCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	hreq, err := http.NewRequestWithContext(reqCtx, http.MethodGet, req.URL, nil)
+	hreq, err := newDownloadHTTPRequest(reqCtx, req.URL, req.Headers)
 	if err != nil {
 		return err
-	}
-	hreq.Header.Set("User-Agent", "reims-go")
-	hreq.Header.Set("Accept-Encoding", "identity")
-	for k, v := range req.Headers {
-		hreq.Header.Set(k, v)
 	}
 	resp, err := client.Do(hreq)
 	if err != nil {

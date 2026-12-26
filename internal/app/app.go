@@ -18,6 +18,7 @@ import (
 	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
+	hostsvc "github.com/Nwflower/reims-go/internal/service/host"
 	"github.com/Nwflower/reims-go/internal/version"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
@@ -54,6 +55,7 @@ type AppState struct {
 	CanSuspend        bool                       `json:"can_suspend"`
 	VMs               []driver.VMListItem        `json:"vms"`
 	VMListError       string                     `json:"vm_list_error,omitempty"`
+	VMsLoading        bool                       `json:"vms_loading,omitempty"` // drivers are still starting: VMs is not the answer yet
 	Transitions       map[string]string          `json:"transitions"`
 	PendingChanges    map[string][]PendingChange `json:"pending_changes"`
 	ActiveGuides      []string                   `json:"active_guides,omitempty"`
@@ -165,6 +167,7 @@ func New(trayIcon []byte, launch appwindow.WindowArgs) (*App, Lifecycle) {
 			launch:             launch,
 			launchPrevDataRoot: launchPrevDataRoot,
 			trayIcon:           trayIcon,
+			startup:            hostsvc.NewStartup(),
 			uiHealth:           uiHealthState{windowHidden: launch.Background},
 		},
 	}
@@ -195,7 +198,10 @@ func (a *App) startup(ctx context.Context) {
 	if !needsSetup {
 		a.openDataRoot()
 	}
+	a.shell.startup.RootOpened()
 	a.initPlugins()
+	a.shell.startup.Finish()
+	a.emitStateChanged() // the poller stays silent when there are no VMs
 	a.syncFullscreenHotkeyTargets()
 	a.syncAspectLockTargets()
 	// Without a plugin manager, run the IME bridge and Guest Tools directly.
@@ -372,7 +378,9 @@ func (a *App) emitLog(source, line string) {
 	})
 }
 
-func (a *App) GetState() AppState {
+func (a *App) GetState() AppState { return a.stateWith(a.inspectHost) }
+
+func (a *App) stateWith(inspect hostInspector) AppState {
 	a.noteUIAlive()
 	cfgCopy := a.runtimeConfig()
 	a.mu.Lock()
@@ -393,7 +401,7 @@ func (a *App) GetState() AppState {
 	rootStatus := a.root
 	a.mu.Unlock()
 
-	snapshot := a.inspectHost(&cfgCopy, rootStatus)
+	snapshot := inspect(&cfgCopy, rootStatus)
 	rep := snapshot.Host
 	if rep.Capabilities.HypervisorBoot && (needsSetup || rootStatus.ReadOnly) {
 		rep.PendingHypervisorBoot = host.ReadPendingHypervisorBoot("", rep.WHPX)
@@ -403,10 +411,12 @@ func (a *App) GetState() AppState {
 	// The poller's list (at most polledMaxAge old, and invalidated by wakePoll after
 	// start/stop/delete) instead of another `reims-ctl list` per refresh.
 	var listError string
-	if !needsSetup && !rootStatus.ReadOnly && !migrating {
+	listable := !needsSetup && !rootStatus.ReadOnly && !migrating
+	vmsLoading := listable && rep.Probing // listing may wait on drivers
+	if listable && !rep.Probing {
 		var err error
 		vms, err = a.polledVMs(context.Background())
-		if err != nil {
+		if vmsLoading = a.driversStarting(err); err != nil && !vmsLoading {
 			listError = host.RedactText(err.Error())
 		}
 	}
@@ -443,6 +453,7 @@ func (a *App) GetState() AppState {
 		CanSuspend:          rep.Capabilities.WindowsRuntime && active != nil && active.Manifest.HasCapability("vm-suspend"),
 		VMs:                 vms,
 		VMListError:         listError,
+		VMsLoading:          vmsLoading,
 		Transitions:         trCopy,
 		PendingChanges:      pcCopy,
 		ActiveGuides:        activeGuides,

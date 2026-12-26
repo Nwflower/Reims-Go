@@ -60,6 +60,7 @@ export namespace app {
 	    can_suspend: boolean;
 	    vms: driver.VMListItem[];
 	    vm_list_error?: string;
+	    vms_loading?: boolean;
 	    transitions: Record<string, string>;
 	    pending_changes: Record<string, Array<PendingChange>>;
 	    active_guides?: string[];
@@ -93,6 +94,7 @@ export namespace app {
 	        this.can_suspend = source["can_suspend"];
 	        this.vms = this.convertValues(source["vms"], driver.VMListItem);
 	        this.vm_list_error = source["vm_list_error"];
+	        this.vms_loading = source["vms_loading"];
 	        this.transitions = source["transitions"];
 	        this.pending_changes = this.convertValues(source["pending_changes"], Array<PendingChange>, true);
 	        this.active_guides = source["active_guides"];
@@ -2056,6 +2058,7 @@ export namespace host {
 	    }
 	}
 	export class Report {
+	    probing?: boolean;
 	    capabilities: Capabilities;
 	    apple_virtualization?: AppleVirtualizationStatus;
 	    wsl?: WSLStatus;
@@ -2116,6 +2119,7 @@ export namespace host {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.probing = source["probing"];
 	        this.capabilities = this.convertValues(source["capabilities"], Capabilities);
 	        this.apple_virtualization = this.convertValues(source["apple_virtualization"], AppleVirtualizationStatus);
 	        this.wsl = this.convertValues(source["wsl"], WSLStatus);

@@ -299,26 +299,24 @@ func TestAffinityMaskHelpers(t *testing.T) {
 }
 
 func TestPhysicalDiskMediaTypesAndVolumeExtents(t *testing.T) {
-	parsed := parsePhysicalDiskMediaTypes([]byte("\uFEFF" + `[
-		{"DeviceId": "0", "MediaType": "SSD"},
-		{"DeviceId": "1", "MediaType": "HDD"},
-		{"DeviceId": 2, "MediaType": 0},
-		{"DeviceId": "3", "MediaType": "Unspecified"},
-		{"DeviceId": "4", "MediaType": 4},
-		{"DeviceId": "5", "MediaType": 3}
-	]`))
-	if parsed[0] != "ssd" || parsed[1] != "hdd" || parsed[2] != "unknown" || parsed[3] != "unknown" || parsed[4] != "ssd" || parsed[5] != "hdd" {
-		t.Fatalf("unexpected parsed media types: %+v", parsed)
+	descriptor := func(penalty byte) []byte { return []byte{12, 0, 0, 0, 12, 0, 0, 0, penalty, 0, 0, 0} }
+	for _, tc := range []struct {
+		name string
+		raw  []byte
+		want string
+	}{
+		{"no seek penalty", descriptor(0), "ssd"},
+		{"seek penalty", descriptor(1), "hdd"},
+		{"truncated reply", descriptor(0)[:8], "unknown"},
+		{"empty reply", nil, "unknown"},
+		{"descriptor without the flag", make([]byte, 12), "unknown"},
+	} {
+		if got := parseSeekPenalty(tc.raw); got != tc.want {
+			t.Errorf("parseSeekPenalty(%s) = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 
-	single := parsePhysicalDiskMediaTypes([]byte(`{"DeviceId":"0","MediaType":"SSD"}`))
-	if single[0] != "ssd" {
-		t.Fatalf("single-object Get-PhysicalDisk JSON = %+v, want disk 0 = ssd", single)
-	}
-	if bad := parsePhysicalDiskMediaTypes([]byte("not json")); bad != nil {
-		t.Fatalf("expected nil on invalid JSON, got %+v", bad)
-	}
-
+	parsed := map[uint32]string{0: "ssd", 1: "hdd", 3: "unknown"}
 	if got := classifyVolumeDiskMediaType([]uint32{0}, parsed); got != "ssd" {
 		t.Fatalf("SSD volume = %q, want ssd", got)
 	}

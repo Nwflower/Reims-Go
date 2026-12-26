@@ -182,6 +182,7 @@ type observabilityController struct {
 type desktopShellController struct {
 	pluginLifecycleMu  sync.Mutex
 	shuttingDown       bool
+	startup            *hostsvc.Startup
 	migratingData      bool // protected by mu until the old files have been cleaned up
 	pluginsReloading   bool
 	dataRootGen        uint64

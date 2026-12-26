@@ -3,18 +3,14 @@
 package host
 
 import (
-	"context"
 	"debug/pe"
 	"encoding/binary"
 	"fmt"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
 	"syscall"
-	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -73,25 +69,28 @@ type memoryStatusEx struct {
 }
 
 type staticHostSnapshot struct {
-	needsColdReboot  bool
-	gpus             []GPUInfo
-	vulkanProbeError string
-	recGPU           *GPUInfo
-	topo             hybridTopology
-	topoOK           bool
-	memSpec          *HostMemorySpec
+	needsColdReboot bool
+	topo            hybridTopology
+	topoOK          bool
+	memSpec         *HostMemorySpec
+}
+
+type gpuSnapshot struct {
+	gpus        []GPUInfo
+	probeError  string
+	recommended *GPUInfo
 }
 
 var (
 	staticHostOnce sync.Once
 	staticHostData staticHostSnapshot
 
+	gpuOnce sync.Once
+	gpuData gpuSnapshot
+
 	whpxCapsMu     sync.Mutex
 	whpxCapsCached bool
 	whpxCapsVal    WHPXCapabilities
-
-	physicalDiskOnce     sync.Once
-	physicalDiskMediaMap map[uint32]string
 
 	driveMediaMu    sync.Mutex
 	driveMediaByVol = make(map[string]string)
@@ -120,21 +119,38 @@ func windowsHostArch(machine uint16, fallback string) string {
 
 func getStaticHostSnapshot() staticHostSnapshot {
 	staticHostOnce.Do(func() {
-		gpus, err := probeVulkanGPUs()
 		topo, ok := probeHybridTopology()
 		staticHostData = staticHostSnapshot{
 			needsColdReboot: nativeArch() == "amd64" && probeNeedsColdRebootWorkaround(),
-			gpus:            gpus,
-			recGPU:          PickRecommendedGPU(gpus),
 			topo:            topo,
 			topoOK:          ok,
 			memSpec:         probeHostMemorySpec(),
 		}
-		if err != nil {
-			staticHostData.vulkanProbeError = err.Error()
-		}
 	})
 	return staticHostData
+}
+
+func getGPUSnapshot() gpuSnapshot {
+	gpuOnce.Do(func() {
+		gpus, err := probeVulkanGPUs()
+		gpuData = gpuSnapshot{gpus: gpus, recommended: PickRecommendedGPU(gpus)}
+		if err != nil {
+			gpuData.probeError = err.Error()
+		}
+	})
+	return gpuData
+}
+
+// inspectGPUs fills in the display adapters, whose first Vulkan probe loads
+// every installed driver.
+func inspectGPUs(rep *Report) {
+	st := getGPUSnapshot()
+	rep.GPUs = append([]GPUInfo(nil), st.gpus...)
+	rep.VulkanProbeError = st.probeError
+	if st.recommended != nil {
+		cp := *st.recommended
+		rep.RecommendedGPU = &cp
+	}
 }
 
 func getCachedWHPXCapabilities() WHPXCapabilities {
@@ -147,15 +163,10 @@ func getCachedWHPXCapabilities() WHPXCapabilities {
 	return whpxCapsVal
 }
 
-// Inspect collects Windows host capabilities without requiring administrator privileges.
+// inspectHardware collects Windows host capabilities other than the display
+// adapters (inspectGPUs) without requiring administrator privileges.
 func inspectHardware(dataRoot string) Report {
 	st := getStaticHostSnapshot()
-	gpusCopy := append([]GPUInfo(nil), st.gpus...)
-	var recGPUCopy *GPUInfo
-	if st.recGPU != nil {
-		cp := *st.recGPU
-		recGPUCopy = &cp
-	}
 	var memSpecCopy *HostMemorySpec
 	if st.memSpec != nil {
 		cp := *st.memSpec
@@ -184,9 +195,6 @@ func inspectHardware(dataRoot string) Report {
 		PendingHypervisorBoot:     pending,
 		HypervisorBootLaunch:      bootLaunch,
 		NeedsColdRebootWorkaround: st.needsColdReboot,
-		GPUs:                      gpusCopy,
-		VulkanProbeError:          st.vulkanProbeError,
-		RecommendedGPU:            recGPUCopy,
 		MemorySpec:                memSpecCopy,
 	}
 	if rep.WHPX == WHPXReady {
@@ -459,7 +467,11 @@ func probeFixedDriveMediaType(vol string) string {
 	extents := volumeDiskNumbers(key)
 	media := "unknown"
 	if len(extents) > 0 {
-		media = classifyVolumeDiskMediaType(extents, getCachedPhysicalDiskMediaTypes())
+		mediaByDisk := make(map[uint32]string, len(extents))
+		for _, num := range extents {
+			mediaByDisk[num] = physicalDiskMediaType(num)
+		}
+		media = classifyVolumeDiskMediaType(extents, mediaByDisk)
 	}
 
 	driveMediaMu.Lock()
@@ -501,37 +513,47 @@ func volumeDiskNumbers(vol string) []uint32 {
 	return parseVolumeDiskExtents(out[:returned])
 }
 
-func getCachedPhysicalDiskMediaTypes() map[uint32]string {
-	physicalDiskOnce.Do(func() {
-		physicalDiskMediaMap = queryPhysicalDiskMediaTypes()
-	})
-	return physicalDiskMediaMap
+// physicalDiskMediaType asks the storage driver whether seeks on a physical
+// disk cost time. Disks whose driver does not answer are "unknown".
+func physicalDiskMediaType(num uint32) string {
+	devPath, err := syscall.UTF16PtrFromString(fmt.Sprintf(`\\.\PhysicalDrive%d`, num))
+	if err != nil {
+		return "unknown"
+	}
+	// Access = 0 allows IOCTL_STORAGE_QUERY_PROPERTY without elevation.
+	h, err := syscall.CreateFile(devPath, 0, syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE, nil, syscall.OPEN_EXISTING, 0, 0)
+	if err != nil || h == syscall.InvalidHandle {
+		return "unknown"
+	}
+	defer syscall.CloseHandle(h)
+
+	const storageDeviceSeekPenaltyProperty = 7
+	var out [12]byte // DEVICE_SEEK_PENALTY_DESCRIPTOR
+	n, ok := queryStorageProperty(h, storageDeviceSeekPenaltyProperty, out[:])
+	if !ok {
+		return "unknown"
+	}
+	return parseSeekPenalty(out[:n])
 }
 
-func queryPhysicalDiskMediaTypes() map[uint32]string {
-	psExe := "powershell.exe"
-	if sysDir, err := windows.GetSystemDirectory(); err == nil && sysDir != "" {
-		cand := filepath.Join(sysDir, "WindowsPowerShell", "v1.0", "powershell.exe")
-		if info, statErr := os.Stat(cand); statErr == nil && info.Mode().IsRegular() {
-			psExe = cand
-		}
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(
-		ctx,
-		psExe,
-		"-NoProfile",
-		"-NonInteractive",
-		"-Command",
-		"@(Get-PhysicalDisk | Select-Object DeviceId,MediaType) | ConvertTo-Json -Compress",
+// queryStorageProperty runs IOCTL_STORAGE_QUERY_PROPERTY for one property id
+// and returns how many bytes of out the driver filled.
+func queryStorageProperty(h syscall.Handle, property uint32, out []byte) (uint32, bool) {
+	const ioctlStorageQueryProperty = 0x002D1400
+	var query [12]byte // STORAGE_PROPERTY_QUERY: PropertyId, QueryType=0 (PropertyStandardQuery)
+	binary.LittleEndian.PutUint32(query[:4], property)
+	var returned uint32
+	r, _, _ := procDeviceIoControl.Call(
+		uintptr(h),
+		ioctlStorageQueryProperty,
+		uintptr(unsafe.Pointer(&query[0])),
+		uintptr(len(query)),
+		uintptr(unsafe.Pointer(&out[0])),
+		uintptr(len(out)),
+		uintptr(unsafe.Pointer(&returned)),
+		0,
 	)
-	HideConsole(cmd)
-	raw, err := cmd.Output()
-	if err != nil {
-		return nil
-	}
-	return parsePhysicalDiskMediaTypes(raw)
+	return returned, r != 0
 }
 
 func isUSBBusVolume(vol string) bool {
@@ -549,21 +571,10 @@ func isUSBBusVolume(vol string) bool {
 	}
 	defer syscall.CloseHandle(h)
 
-	const ioctlStorageQueryProperty = 0x002D1400
-	var query [12]byte // STORAGE_PROPERTY_QUERY: PropertyId=0 (StorageDeviceProperty), QueryType=0
+	const storageDeviceProperty = 0
 	var out [512]byte
-	var returned uint32
-	r, _, _ := procDeviceIoControl.Call(
-		uintptr(h),
-		ioctlStorageQueryProperty,
-		uintptr(unsafe.Pointer(&query[0])),
-		uintptr(len(query)),
-		uintptr(unsafe.Pointer(&out[0])),
-		uintptr(len(out)),
-		uintptr(unsafe.Pointer(&returned)),
-		0,
-	)
-	if r == 0 || returned < 32 {
+	returned, ok := queryStorageProperty(h, storageDeviceProperty, out[:])
+	if !ok || returned < 32 {
 		return false
 	}
 	// STORAGE_DEVICE_DESCRIPTOR.BusType is a 4-byte enum at offset 28; BusTypeUsb == 7.

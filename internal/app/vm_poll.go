@@ -11,6 +11,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	vmlifecycle "github.com/Nwflower/reims-go/internal/lifecycle"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 )
 
 // pollVMs refreshes the VM list every pollBusy while a VM is starting or
@@ -19,7 +20,7 @@ import (
 const (
 	pollSessionDiscover = 500 * time.Millisecond
 	pollBusy            = 2 * time.Second
-	// Exits are caught at once by watchExits and GUI actions call wakePoll, so
+	// Exits are caught at once by vmsvc.WatchExits and GUI actions call wakePoll, so
 	// the steady tick only has to notice VMs started or removed elsewhere (CLI).
 	pollSteady = 10 * time.Second
 	// polledMaxAge is how old lastVMs may be for polledVMs to reuse it. It sits
@@ -100,7 +101,7 @@ func (p *vmPoller) tick(ctx context.Context) {
 			procVMs = append(procVMs, vm)
 		}
 	}
-	watchExits(ctx, procVMs, p.exitWatched, a.wakePoll)
+	vmsvc.WatchExits(ctx, procVMs, p.exitWatched, a.wakePoll)
 
 	a.observeNativeAspectLocks(vms, sampledAt)
 	change := a.recordVMList(vms)
@@ -366,39 +367,6 @@ func listVMsWithService(ctx context.Context, svc *vmlifecycle.Service) ([]driver
 		})
 	}
 	return out, err
-}
-
-// qemuImage is the executable reims-ctl reports as a running VM's PID.
-const qemuImage = "qemu-system-x86_64.exe"
-
-// watchExits waits on every running VM's QEMU process not yet watched and
-// calls onExit the moment one exits, so a VM that stops by itself (macOS shut
-// down, QEMU quit or crashed) shows as stopped at once instead of at the next
-// steady poll. watched holds the PIDs being waited on; PIDs no longer running
-// are dropped so a reused PID is watched again.
-func watchExits(ctx context.Context, vms []driver.VMListItem, watched map[int]bool, onExit func()) {
-	running := make(map[int]bool, len(vms))
-	for _, vm := range vms {
-		pid := vm.RunningPID()
-		if pid == 0 {
-			continue
-		}
-		running[pid] = true
-		if watched[pid] {
-			continue
-		}
-		watched[pid] = true
-		go func() {
-			if err := host.WaitProcessExit(ctx, uint32(pid), qemuImage); err == nil {
-				onExit()
-			}
-		}()
-	}
-	for pid := range watched {
-		if !running[pid] {
-			delete(watched, pid)
-		}
-	}
 }
 
 // runningPIDs is the set of process IDs of the running VMs.

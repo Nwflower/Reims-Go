@@ -24,7 +24,7 @@ type pkgBudget struct {
 // and must be tightened whenever a package shrinks, then removed once <= 25.
 var legacyPackageBudgets = map[string]pkgBudget{
 	"internal/app":         {maxFiles: 106, maxLines: 27187},
-	"internal/host":        {maxFiles: 93, maxLines: 12363},
+	"internal/host":        {maxFiles: 93, maxLines: 12320},
 	"internal/macos/reims": {maxFiles: 41, maxLines: 7653},
 	"internal/plugin":      {maxFiles: 42, maxLines: 13142},
 }

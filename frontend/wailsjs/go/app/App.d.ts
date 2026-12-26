@@ -128,6 +128,8 @@ export function GetPluginSettings(arg1:string,arg2:string):Promise<Record<string
 
 export function GetPluginUIContributions():Promise<app.PluginUIContributions>;
 
+export function GetStartupState():Promise<app.AppState>;
+
 export function GetState():Promise<app.AppState>;
 
 export function GetStorageBreakdown():Promise<app.StorageBreakdown>;

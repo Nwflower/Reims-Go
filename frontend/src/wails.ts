@@ -156,6 +156,7 @@ export const api = {
   ApplyVMNetwork: boundGo.ApplyVMNetwork as (name: string, mode: string, uplink: string) => Promise<VMNetworkSettings>,
   InstallNpcap: boundGo.InstallNpcap as () => Promise<void>,
   GetState: boundGo.GetState as () => Promise<AppState>,
+  GetStartupState: boundGo.GetStartupState as () => Promise<AppState>,
   GetCreatePlan: boundGo.GetCreatePlan as (req: CreatePlanRequest) => Promise<CreatePlan>,
   GetVMActivity: boundGo.GetVMActivity as (query: VMActivityQuery) => Promise<VMActivityEvent[]>,
   OpenDataRootFolder: boundGo.OpenDataRootFolder as () => Promise<void>,

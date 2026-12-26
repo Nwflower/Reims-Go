@@ -91,8 +91,18 @@ func platform(os, arch string) Capabilities {
 
 func Inspect(dataRoot string) Report {
 	r := inspectHardware(dataRoot)
+	inspectGPUs(&r)
 	r.SetVirtualization(nil)
 	r.WSL = ProbeWSL()
+	return r
+}
+
+// InspectStartup is Inspect without the probes that load graphics drivers or
+// start other programs, for the first paint of the desktop window.
+func InspectStartup(dataRoot string) Report {
+	r := inspectHardware(dataRoot)
+	r.SetVirtualization(nil)
+	r.Probing = true
 	return r
 }
 

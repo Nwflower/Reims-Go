@@ -115,10 +115,12 @@ export const AppDialogs: React.FC<AppDialogsProps> = (props) => {
     findVM, onCopy, onRefresh, onToast,
   } = props
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
+  // Both dialogs take their defaults from the display adapters and existing VMs.
+  const hostKnown = !!state && !state.host.probing && !state.vms_loading
 
   return (
     <>
-      {showWizard && state && (
+      {showWizard && hostKnown && (
         <Suspense fallback={null}>
           <CreateWizard
             locale={locale}
@@ -145,7 +147,7 @@ export const AppDialogs: React.FC<AppDialogsProps> = (props) => {
         </Suspense>
       )}
 
-      {showSettings && state && selectedIsMacOS && selectedVM && detail?.name === selectedVM.name && (
+      {showSettings && hostKnown && selectedIsMacOS && selectedVM && detail?.name === selectedVM.name && (
         <Suspense fallback={null}>
           <SettingsModal
             key={vmRefKey(selectedVM)}

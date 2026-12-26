@@ -121,6 +121,15 @@ test('host advice and wizard recover together without hiding external plugins', 
   }
 })
 
+test('a startup report still being probed gives no host advice', () => {
+  const host = { ...win, whpx: 'missing', processor_scheduling: 'programs', defender_realtime_active: true, data_root: 'D:/data' }
+  const before = getHostAdviceFlags({ host }, false)
+  assert.equal(before.virtualization && before.processorScheduling && before.defenderExclusion, true)
+  assert.deepEqual(getHostAdviceFlags({ host: { ...host, probing: true } }, false), {
+    virtualization: false, processorScheduling: false, defenderExclusion: false, dataRootPath: '',
+  })
+})
+
 test('only the primary modifier triggers a shortcut, without stealing Option or IME input', () => {
   assert.equal(shortcut('N', false), 'Ctrl+N')
   assert.equal(shortcut('N', true), '⌘N')

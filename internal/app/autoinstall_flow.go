@@ -382,10 +382,13 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 		reason = "start_failed"
 		return nil, err
 	}
-	rollback = nil
-	if watchCtx, watchGen, ok := a.startAutoInstallSessionWatchGuarded(vmKeyStr, provider.PluginID, guard); ok {
-		go a.watchAutoInstallSession(watchCtx, watchGen, mgr, provider.PluginID, vmKeyStr, secretSetting, secretSetting != "" && !req.SaveUnlockCredential)
+	watchCtx, watchGen, ok := a.startAutoInstallSessionWatchGuarded(vmKeyStr, provider.PluginID, guard)
+	if !ok {
+		reason = "watch_failed"
+		return nil, errors.New("could not start auto-install session watcher")
 	}
+	rollback = nil
+	go a.watchAutoInstallSession(watchCtx, watchGen, mgr, provider.PluginID, vmKeyStr, secretSetting, secretSetting != "" && !req.SaveUnlockCredential)
 	if resp == nil {
 		resp = map[string]any{}
 	}

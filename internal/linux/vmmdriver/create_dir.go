@@ -8,9 +8,9 @@ import (
 	"strings"
 )
 
-// CreateVMDirectory claims a new Linux or Android VM directory. Only its
-// parents may already exist. Resolve nested paths beneath the driver root
-// so a symlink in a custom directory cannot redirect creation outside it.
+// CreateVMDirectory claims a direct child VM directory beneath the driver root
+// so creation, enumeration (OwnedDirs) and anchored deletion (DeleteVM) enforce
+// the same single-level containment contract.
 func CreateVMDirectory(dataRoot, driverRoot, name, customDir string) (string, error) {
 	if dataRoot == "" {
 		return "", errors.New("data root is not configured")
@@ -22,8 +22,8 @@ func CreateVMDirectory(dataRoot, driverRoot, name, customDir string) (string, er
 		dir = filepath.Clean(custom)
 	}
 	rel, err := filepath.Rel(base, dir)
-	if err != nil || rel == "." || !filepath.IsLocal(rel) {
-		return "", fmt.Errorf("VM directory %q must reside inside %q", dir, base)
+	if err != nil || rel == "." || !filepath.IsLocal(rel) || filepath.Base(rel) != rel {
+		return "", fmt.Errorf("VM directory %q must be a direct child of %q", dir, base)
 	}
 	if err := os.MkdirAll(dataRoot, 0o755); err != nil {
 		return "", err
@@ -41,9 +41,6 @@ func CreateVMDirectory(dataRoot, driverRoot, name, customDir string) (string, er
 		return "", err
 	}
 	defer root.Close()
-	if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
-		return "", err
-	}
 	if err := root.Mkdir(rel, 0o755); err != nil {
 		return "", fmt.Errorf("create VM directory %q: %w", dir, err)
 	}

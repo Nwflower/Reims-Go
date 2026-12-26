@@ -378,6 +378,15 @@ func (d *ReimsMacOSDriver) prepareWHPXFallback(cfg config.Config, active rt.Inst
 	frag := plugin.ArgFragment{PluginID: d.opts.OwnerID, Key: keyKernelIrqchip,
 		Tokens: qmp.SplitArgs(reims.MergeKernelIrqchipOffArgs("")), Builtin: true, Priority: 90}
 	if !rep.WHPXCaps.KernelIrqchipAvailable || rep.WHPXCaps.NestedVirtProperty {
+		// Retain a previously persisted fallback fragment across subsequent
+		// cold starts so machines whose probe contradicts launch do not fail
+		// and retry on every boot.
+		for _, existing := range ledger.Owners[frag.PluginID] {
+			if existing.Key == keyKernelIrqchip {
+				in.Args = append(in.Args, frag)
+				return reims.CompatOptions{}
+			}
+		}
 		// A failed launch can contradict the probe. The initial reconciliation
 		// clears our old fragment before this callback can run.
 		return reims.CompatOptions{WHPXFallbackEnabled: true, OnWHPXFallback: func() error {

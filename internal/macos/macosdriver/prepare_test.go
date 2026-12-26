@@ -679,3 +679,45 @@ func TestNestedVirtFollowsTheVMSwitch(t *testing.T) {
 		t.Fatalf("launch args after switching off = %q", off.ExtraArgs)
 	}
 }
+
+func TestPrepareWHPXFallbackRetainsPersistedLedgerEntry(t *testing.T) {
+	const owner = "test.macos"
+	dir := t.TempDir()
+	enabled := true
+	d := &ReimsMacOSDriver{opts: Options{
+		OwnerID:             owner,
+		WHPXFallbackEnabled: func() bool { return enabled },
+	}}
+	rep := host.Report{
+		Capabilities: host.Capabilities{Provider: host.ProviderWHPX},
+		WHPXCaps:     host.WHPXCapabilities{KernelIrqchipAvailable: true, NestedVirtProperty: true},
+	}
+	cfg := config.Config{Locale: "en-US"}
+	active := rt.Installed{}
+
+	// First launch when probe says nested-virt works returns lazy fallback callback.
+	ledger := &plugin.ArgLedger{Owners: map[string][]plugin.ArgFragment{}}
+	in1 := plugin.StartIntent{PluginID: owner}
+	compat1 := d.prepareWHPXFallback(cfg, active, dir, "", rep, &in1, ledger)
+	if len(in1.Args) != 0 || !compat1.WHPXFallbackEnabled || compat1.OnWHPXFallback == nil {
+		t.Fatalf("first launch = args %v compat %+v", in1.Args, compat1)
+	}
+	if err := compat1.OnWHPXFallback(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Next cold boot retains the persisted fallback without failing first.
+	in2 := plugin.StartIntent{PluginID: owner}
+	compat2 := d.prepareWHPXFallback(cfg, active, dir, "", rep, &in2, ledger)
+	if len(in2.Args) != 1 || in2.Args[0].Key != keyKernelIrqchip || compat2.OnWHPXFallback != nil {
+		t.Fatalf("second launch should reuse persisted fallback: args=%+v compat=%+v", in2.Args, compat2)
+	}
+
+	// Disabling the user switch still clears the persisted fallback cleanly.
+	enabled = false
+	in3 := plugin.StartIntent{PluginID: owner}
+	compat3 := d.prepareWHPXFallback(cfg, active, dir, "", rep, &in3, ledger)
+	if len(in3.Args) != 0 || !slices.Contains(in3.ClearKeys, keyKernelIrqchip) || compat3.WHPXFallbackEnabled {
+		t.Fatalf("disabled switch must clear fallback: args=%+v clear=%v compat=%+v", in3.Args, in3.ClearKeys, compat3)
+	}
+}

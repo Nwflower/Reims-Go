@@ -280,10 +280,39 @@ func TestResumeRejectsUnexpectedPartialContent(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "Content-Range") {
 				t.Fatalf("range error = %v", err)
 			}
-			if got, err := os.ReadFile(final + ".part"); err != nil || string(got) != "ab" {
-				t.Fatalf("partial = %q, %v", got, err)
+			if _, err := os.Stat(final + ".part"); !os.IsNotExist(err) {
+				t.Fatalf("stale partial should be cleared before full retry, stat err=%v", err)
 			}
 		})
+	}
+}
+
+func TestResumeFallsBackToFullDownloadOnBadPartialRange(t *testing.T) {
+	body := []byte("abcd")
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Header.Get("Range") != "" {
+			w.Header().Set("Content-Range", "bytes 2-2/4")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write([]byte("c"))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+
+	final := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(final+".part", []byte("ab"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path, err := ResumeDirect(t.Context(), srv.Client(), srv.URL, final, int64(len(body)), sum(body), nil, ResumeOptions{})
+	if err != nil {
+		t.Fatalf("full retry after bad 206 failed: %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != string(body) || requests.Load() != 2 {
+		t.Fatalf("got=%q err=%v requests=%d", got, err, requests.Load())
 	}
 }
 

@@ -663,9 +663,13 @@ func inspectStambhaInstallState(dir string, profile stambhaProfile, running bool
 		if gm := latestGuestMemoryMiB(dir); gm > 0 {
 			fields["guest_memory_mib"] = gm
 		}
-		// A RAW disk, a boot volume or old serial output cannot identify
-		// this boot. Without a tracked stage, leave phase and readiness unknown.
-		if profile.InstallState == nil || profile.InstallState.Stage != InstallStageReady {
+		// Completed IPSW-installed VMs retain GuestNet=true with no installer
+		// USB image after SuperviseInstall clears InstallState to nil. Manual
+		// RAW/boot-volume VMs (GuestNet=false) and unrecognized explicit stages
+		// have no install evidence and stay unknown so strict callers fail closed.
+		readyByState := profile.InstallState != nil && profile.InstallState.Stage == InstallStageReady
+		readyByCompletedRestore := profile.InstallState == nil && profile.GuestNet && profile.USBImage == ""
+		if !readyByState && !readyByCompletedRestore {
 			return "", nil, fields
 		}
 		phase = driver.PhaseNormal

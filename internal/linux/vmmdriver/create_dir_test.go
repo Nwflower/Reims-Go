@@ -97,7 +97,7 @@ func TestCreateVMDirectoryRejectsEscapes(t *testing.T) {
 	data := t.TempDir()
 	root := filepath.Join(data, filepath.FromSlash(VMRoot))
 	outside := t.TempDir()
-	for _, dir := range []string{root, filepath.Join(root, "..", "escape"), filepath.Join(outside, "guest")} {
+	for _, dir := range []string{root, filepath.Join(root, "nested", "guest"), filepath.Join(root, "..", "escape"), filepath.Join(outside, "guest")} {
 		if _, err := CreateVMDirectory(data, VMRoot, "guest", dir); err == nil {
 			t.Fatalf("accepted unsafe VM directory %q", dir)
 		}

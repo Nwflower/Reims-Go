@@ -233,6 +233,10 @@ func resumeHTTP(ctx context.Context, client *http.Client, url, final string, siz
 			if !validTailRange(resp, have) {
 				resp.Body.Close()
 				cancelReq()
+				if have > 0 && attempt == 0 {
+					_ = os.Remove(part)
+					continue
+				}
 				return "", fmt.Errorf("download %s: unexpected Content-Range %q for offset %d", name, resp.Header.Values("Content-Range"), have)
 			}
 			flags |= os.O_APPEND

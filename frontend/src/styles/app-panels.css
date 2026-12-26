@@ -424,7 +424,6 @@ button.status-issue + .status-metric { margin-left: 6px; }
 .insp-net-extra.has-sep { border-top: 1px solid var(--border); }
 .insp-dns-head { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .insp-dns-sub { background: var(--v2-raised); }
-.insp-drawer-content { display: flex; flex-direction: column; gap: inherit; min-height: 0; flex: 1; }
 .insp-drawer-head { display: none; align-items: center; justify-content: space-between; }
 .insp-drawer-title { font-size: 13.5px; font-weight: 700; color: var(--text); }
 .insp-drawer-scrim { display: none; }

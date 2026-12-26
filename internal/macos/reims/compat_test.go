@@ -253,6 +253,35 @@ func TestStartWithCompatStaleGPUICD(t *testing.T) {
 	}
 }
 
+func TestStartWithCompatReportsRuntimeNUL(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "gpu"), []byte("auto"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const failure = "reims-ctl: run qemu-system-x86_64.exe: an argument with a NUL"
+	c := Client{Binary: exe, Locale: i18n.EnUS, Env: append(os.Environ(),
+		"REIMS_TEST_CTL_DIR="+dir, "REIMS_TEST_CTL_FAIL_GPU=auto", "REIMS_TEST_CTL_START_LOG="+failure)}
+	var stderr bytes.Buffer
+	var note string
+	err = c.StartWithCompat(t.Context(), "test", nil, &stderr, func(msg string) { note = msg })
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 || !strings.Contains(stderr.String(), failure) {
+		t.Fatalf("missing runtime error: %v, stderr=%q", err, stderr.String())
+	}
+	for _, hint := range []string{"NUL", "model-id", "qemu.log", "portable runtime"} {
+		if !strings.Contains(note, hint) || !strings.Contains(err.Error(), hint) {
+			t.Fatalf("missing %q in note %q or error %v", hint, note, err)
+		}
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "commands")); err != nil || string(got) != "show\ttest\nstart\ttest\n" {
+		t.Fatalf("unexpected repair or retry: commands=%q, err=%v", got, err)
+	}
+}
+
 func TestStartWithCompatWHPXFallback(t *testing.T) {
 	const first = "show\ttest\nstart\ttest\n"
 	const applied = first + "show\ttest\nset\ttest\t--extra-args\t-cpu host -machine kernel-irqchip=off\n"

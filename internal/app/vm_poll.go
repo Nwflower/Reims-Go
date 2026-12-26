@@ -412,10 +412,11 @@ func runningPIDs(vms []driver.VMListItem) map[int]bool {
 	return running
 }
 
-// runningPIDByName is the process ID of the running VM called name, or 0.
+// Native window checks see both raw reims-ctl rows (no ID) and routed lists.
 func runningPIDByName(vms []driver.VMListItem, name string) int {
+	ref := driver.NewVMRef(driver.BuiltinReimsMacOSDriverID, name)
 	for _, vm := range vms {
-		if pid := vm.RunningPID(); pid > 0 && vm.Name == name {
+		if pid := vm.RunningPID(); pid > 0 && driver.NewVMRef(vm.DriverID, vm.Name) == ref {
 			return pid
 		}
 	}

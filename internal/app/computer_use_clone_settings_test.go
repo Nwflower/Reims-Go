@@ -38,13 +38,14 @@ func newCloneSettingsEnv(t *testing.T) (*App, *plugin.Manager, driver.Driver) {
 			Settings: &plugin.SettingsSchema{
 				Scope: "vm",
 				Properties: map[string]plugin.SettingProperty{
-					"allow_ai_access": {Type: "boolean"},
+					"allow_ai_access": {Type: "boolean", Default: false},
 					"username":        {Type: "string"},
 					"login_password":  {Type: "string", Secret: true},
 				},
 			},
 		},
 		Source:  plugin.SourceBuiltin,
+		Trust:   plugin.TrustOfficial,
 		Desired: true,
 		Activate: func(_ context.Context, _ *plugin.Scope) error {
 			return nil
@@ -182,7 +183,10 @@ func TestComputerUseVMAccessThreeStatePolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Unset allow_ai_access defaults to true for managed VMs when plugin declares allow_ai_access.
+	// An official built-in's first explicit enable establishes the default.
+	if err := mgr.Enable(t.Context(), cloneSourceSettingPlugin, false); err != nil {
+		t.Fatal(err)
+	}
 	if !app.computerUseVMAccessForVM(mgr, cloneSourceSettingPlugin, managedVM) {
 		t.Fatal("managed VM with unset allow_ai_access should default to allowed")
 	}
@@ -230,5 +234,46 @@ func TestComputerUseVMAccessThreeStatePolicy(t *testing.T) {
 	// Unregistered plugins without an allow_ai_access schema never inherit default-allow.
 	if app.computerUseVMAccessForVM(mgr, "unknown.plugin", managedVM) {
 		t.Fatal("plugin without allow_ai_access schema must not inherit default-allow")
+	}
+}
+
+func TestComputerUseNoImplicitAccessOnUpgradeOrCommunityInstall(t *testing.T) {
+	app, mgr, drv := newCloneSettingsEnv(t)
+	createVMs(t, drv, "managed")
+	vm, err := app.resolveVMInfo(drv.ID(), "managed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := vm.Ref().Key()
+	// A pre-existing official record with unrelated settings is not a new install.
+	if err := mgr.SetSettings(cloneSourceSettingPlugin, key, map[string]any{"username": "existing"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{cloneSourceSettingPlugin, "community.optout", "community.optin"} {
+		if id != cloneSourceSettingPlugin {
+			if err := mgr.Registry().Register(plugin.PluginDef{
+				Source: plugin.SourceMarket, Trust: plugin.TrustCommunity,
+				Manifest: plugin.Manifest{ID: id, Version: "1.0.0", Settings: &plugin.SettingsSchema{
+					Scope: "vm", Properties: map[string]plugin.SettingProperty{
+						computerUseAccessSetting: {Type: "boolean", Default: id == "community.optin"},
+					},
+				}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := mgr.Enable(t.Context(), id, true); err != nil {
+			t.Fatal(err)
+		}
+		if app.computerUseVMAccessForVM(mgr, id, vm) || app.computerUseVMAccessEnabled(mgr, id, key) ||
+			app.GetVMPluginSettings(key)[id][computerUseAccessSetting] != false {
+			t.Fatalf("%s inherited AI access without consent", id)
+		}
+		if err := mgr.SetDeclaredSettings(id, key, map[string]any{computerUseAccessSetting: true}); err != nil {
+			t.Fatal(err)
+		}
+		if !app.computerUseVMAccessEnabled(mgr, id, key) || !app.computerUseVMAccessForVM(mgr, id, vm) {
+			t.Fatalf("%s explicit consent ignored", id)
+		}
 	}
 }

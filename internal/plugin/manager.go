@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"github.com/Nwflower/reims-go/internal/i18n"
@@ -139,84 +140,62 @@ func (m *Manager) Layout() PluginsLayout { return m.layout }
 func (m *Manager) SafeMode() bool        { return m.safeMode }
 func (m *Manager) CrashDetected() bool   { return m.crashDetected }
 
-// DesiredFor returns whether pluginID should be enabled according to state.json,
-// falling back to defaultEnabled if no saved record exists.
+func (m *Manager) recordLocked(id string) *PluginRecord {
+	if m.state == nil {
+		return nil
+	}
+	return m.state.Plugins[id]
+}
+
+// DesiredFor falls back to defaultEnabled only for a missing record.
 func (m *Manager) DesiredFor(id string, defaultEnabled bool) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if m.state != nil {
-		if rec, ok := m.state.Plugins[id]; ok {
-			return rec.Enabled
-		}
+	if rec := m.recordLocked(id); rec != nil {
+		return rec.Enabled
 	}
 	return defaultEnabled
 }
 
-// LoadExternal loads all installed packages and dev links from state.json.
-// In SafeMode, external plugins are registered as disabled (off) so the user
-// can inspect and remove/disable faulty plugins safely (§9).
+// LoadExternal registers packages and dev links, disabled in safe mode.
 func (m *Manager) LoadExternal() error {
 	m.mu.RLock()
-	st := m.state
-	safe := m.safeMode
-	var devMode bool
-	type extEntry struct {
-		id  string
-		rec PluginRecord
-	}
-	var entries []extEntry
-	if st != nil {
-		devMode = st.DeveloperMode
-		for id, rec := range st.Plugins {
-			if rec == nil || rec.Source == SourceBuiltin || rec.Source == SourceBundled {
-				continue
-			}
-			cp := *rec
-			cp.ApprovedPermissions = append([]string(nil), rec.ApprovedPermissions...)
-			entries = append(entries, extEntry{id: id, rec: cp})
-		}
-	}
-	m.mu.RUnlock()
-	if st == nil {
+	if m.state == nil {
+		m.mu.RUnlock()
 		return m.stateLoadErr
 	}
-
-	if !safe {
+	entries := make(map[string]PluginRecord)
+	for id, rec := range m.state.Plugins {
+		if rec == nil || rec.Source == SourceBuiltin || rec.Source == SourceBundled || (rec.Source == SourceDevLink && !m.state.DeveloperMode) {
+			continue
+		}
+		cp := *rec
+		cp.ApprovedPermissions = slices.Clone(rec.ApprovedPermissions)
+		entries[id] = cp
+	}
+	m.mu.RUnlock()
+	if !m.safeMode {
 		_ = BeginStartupInit(m.layout.Root)
 	}
-
-	for _, item := range entries {
-		id := item.id
-		rec := item.rec
-		var dir string
-		switch rec.Source {
-		case SourceDevLink:
-			if !devMode {
+	for id, rec := range entries {
+		dir := rec.DevPath
+		if rec.Source != SourceDevLink {
+			if _, err := ParseSemVer(rec.Version); err != nil || !reReverseDomainID.MatchString(id) {
 				continue
 			}
-			dir = rec.DevPath
-		default:
-			if rec.Version == "" || !reReverseDomainID.MatchString(id) {
-				continue
-			}
-			if _, err := ParseSemVer(rec.Version); err != nil {
-				continue
-			}
-			safeDir, err := safeJoin(m.layout.PkgsDir(), id+"/"+rec.Version)
+			var err error
+			dir, err = safeJoin(m.layout.PkgsDir(), id+"/"+rec.Version)
 			if err != nil {
 				continue
 			}
-			dir = safeDir
 		}
 		if dir == "" {
 			continue
 		}
-		if err := m.registerExternalDir(dir, &rec, safe); err != nil && m.opts.Logger != nil {
+		if err := m.registerExternalDir(dir, &rec, m.safeMode); err != nil && m.opts.Logger != nil {
 			m.opts.Logger("plugin", fmt.Sprintf("skipped external plugin %s: %v", id, err))
 		}
 	}
-	// Restore built-in active themes immediately; external themes are restored
-	// by SyncActiveTheme once Registry.Reconcile activates their plugins.
 	m.SyncActiveTheme()
 	return nil
 }
@@ -253,14 +232,11 @@ func (m *Manager) registerExternalDir(dir string, rec *PluginRecord, safeMode bo
 	}
 
 	needsApproval := computeNeedsApproval(man, trust, rec.ApprovedPermissions, rec.ApprovedEntryHash, entryHash)
-	// A pre-upgrade install may never have been enabled. Offer one-click
-	// enable only if its original official signature can still be verified.
-	// Loading it must neither grant permissions nor start it.
+	// Offer legacy one-click enable without granting permissions during load.
 	if needsApproval && !rec.Enabled && !safeMode && rec.Source == SourceMarket && trust == TrustOfficial &&
 		rec.ApprovedEntryHash == "" && len(rec.ApprovedPermissions) == 0 && len(rec.InstalledVersions) <= 1 &&
-		rec.Version == man.Version && len(m.opts.Keyring) > 0 {
-		report := ScanDirectory(dir, m.opts.HostVersion, ScanOptions{Keyring: m.opts.Keyring, RequireChecksums: true})
-		needsApproval = report.HardBlocked || report.Trust != TrustOfficial
+		rec.Version == man.Version {
+		needsApproval = !m.verifyLegacyOfficial(dir, man.ID, man.Version)
 	}
 	desired := rec.Enabled && !safeMode && !needsApproval
 	if desired && m.opts.ExternalFilter != nil && !m.opts.ExternalFilter(man) {
@@ -293,17 +269,27 @@ func (m *Manager) registerExternalDir(dir string, rec *PluginRecord, safeMode bo
 	})
 }
 
-// computeNeedsApproval checks recorded approvals, including those established
-// at official market install. A trust label alone never overrides a changed pin.
-// Only dev links skip entry hash pinning, since their code changes on every build.
-func computeNeedsApproval(m Manifest, trust TrustLevel, approvedPerms []string, approvedHash, currentHash string) bool {
-	approvedSet := make(map[string]bool, len(approvedPerms))
-	for _, p := range approvedPerms {
-		approvedSet[p] = true
+// A saved market label may come solely from an index.
+func (m *Manager) verifyLegacyOfficial(dir, id, version string) bool {
+	reason := "no trusted signing keys configured"
+	if len(m.opts.Keyring) != 0 {
+		report := ScanDirectory(dir, m.opts.HostVersion, ScanOptions{Keyring: m.opts.Keyring, RequireChecksums: true})
+		if !report.HardBlocked && report.Trust == TrustOfficial && report.PluginID == id && report.Version == version {
+			return true
+		}
+		reason = "official signature or package integrity not verified"
 	}
+	if m.opts.Logger != nil {
+		m.opts.Logger("plugin", fmt.Sprintf("%s@%s requires explicit approval: %s", id, version, reason))
+	}
+	return false
+}
+
+// A trust label alone never overrides a changed pin. Only dev links skip pinning.
+func computeNeedsApproval(m Manifest, trust TrustLevel, approvedPerms []string, approvedHash, currentHash string) bool {
 	// Any unapproved high-risk permission requires explicit confirmation (§7.1).
 	for _, hp := range HighRiskPermissions(m.Permissions) {
-		if !approvedSet[hp] {
+		if !slices.Contains(approvedPerms, hp) {
 			return true
 		}
 	}

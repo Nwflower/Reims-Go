@@ -699,7 +699,7 @@ func (a *App) effectiveVMPhaseStrict(vm driver.VMInfo) (string, error) {
 			cancel()
 			if err != nil {
 				var rpcErr *plugin.RPCError
-				if errors.As(err, &rpcErr) && rpcErr.Code == plugin.RPCMethodNotFound {
+				if vm.DriverID != driver.BuiltinStambhaDriverID && errors.As(err, &rpcErr) && rpcErr.Code == plugin.RPCMethodNotFound {
 					return computerUseVMPhase(vm), nil
 				}
 				return "", err
@@ -709,7 +709,7 @@ func (a *App) effectiveVMPhaseStrict(vm driver.VMInfo) (string, error) {
 	}
 	// A Stambha boot volume or RAW image can start both Recovery and an installed
 	// system. Its presence alone cannot establish that automation is safe.
-	if vm.DriverID == driver.BuiltinStambhaDriverID && vm.Phase == "" {
+	if vm.DriverID == driver.BuiltinStambhaDriverID && vm.Phase != driver.PhaseNormal && vm.Phase != driver.PhaseInstaller && vm.Phase != driver.PhaseRecovery {
 		return "", errors.New("Stambha does not report the guest installation phase")
 	}
 	return computerUseVMPhase(vm), nil

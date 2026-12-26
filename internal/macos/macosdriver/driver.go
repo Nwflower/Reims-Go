@@ -165,12 +165,25 @@ func (d *ReimsMacOSDriver) List(ctx context.Context) ([]driver.VMInfo, error) {
 		if state == "stopped" && reims.HasSuspendState(it.Dir) {
 			state = "suspended"
 		}
+		// Older reims-ctl lists omit the boot medium. Use the same detail
+		// as Phase without dropping the whole inventory if a VM exits.
+		phase := it.Phase
+		if state == "running" {
+			if startprep.IsRecoveryMarkerActive(it.Dir) {
+				phase = driver.PhaseRecovery
+			} else if phase == "" {
+				if det, err := c.Show(ctx, it.Name); err == nil {
+					phase = macOSPhase(det)
+				}
+			}
+		}
 		out = append(out, driver.VMInfo{
 			Name:         it.Name,
 			DriverID:     d.ID(),
 			Directory:    it.Dir,
 			DriverName:   "macOS (Reims vGPU)",
 			State:        state,
+			Phase:        phase,
 			Headless:     it.Headless,
 			PID:          it.PID,
 			Capabilities: append([]string(nil), caps...),

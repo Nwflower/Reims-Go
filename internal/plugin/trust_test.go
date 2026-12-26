@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -185,7 +186,7 @@ func TestStaleIndexDoesNotVouch(t *testing.T) {
 	}
 }
 
-func TestOfficialMarketInstallEnablesAndRecordsPermissions(t *testing.T) {
+func TestIndexTrustAloneRequiresHighRiskApproval(t *testing.T) {
 	const id = "official.theme.clip"
 	srv, _ := marketFixture(t, id, plugin.TrustOfficial, []string{"host:clipboard"})
 	mgr := newTrustTestManager(t)
@@ -198,9 +199,16 @@ func TestOfficialMarketInstallEnablesAndRecordsPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("install: %v", err)
 	}
-	if info.Trust != plugin.TrustOfficial || info.NeedsApproval || !info.Enabled || info.State != plugin.StateActive ||
-		!slices.Equal(info.ApprovedPermissions, []string{"host:clipboard"}) {
-		t.Fatalf("expected one-click activation with permission recorded: %+v", info)
+	if info.Trust != plugin.TrustOfficial || !info.NeedsApproval || info.Enabled || len(info.ApprovedPermissions) != 0 ||
+		mgr.Enable(t.Context(), id, false) == nil {
+		t.Fatalf("index trust approved clipboard access: %+v", info)
+	}
+	if err := mgr.Enable(t.Context(), id, true); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := mc.InstallFromMarket(t.Context(), mgr, id, market.MarketInstallOptions{})
+	if err != nil || !updated.Enabled || updated.NeedsApproval || !slices.Equal(updated.ApprovedPermissions, []string{"host:clipboard"}) {
+		t.Fatalf("lost explicit approval on same-index reinstall: %+v, %v", updated, err)
 	}
 	if err := mgr.Disable(context.Background(), id); err != nil {
 		t.Fatal(err)
@@ -214,8 +222,13 @@ func TestOfficialMarketSidecarPinSurvivesRestart(t *testing.T) {
 	const id = "official.test.sidecar"
 	ctx := context.Background()
 	root := t.TempDir()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := []plugin.SigningKey{{Trust: plugin.TrustOfficial, PublicKey: pub}}
 	open := func() *plugin.Manager {
-		mgr, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: root})
+		mgr, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: root, Keyring: keys})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -234,7 +247,14 @@ func TestOfficialMarketSidecarPinSurvivesRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	code := []byte("MZ-sidecar-fixture")
-	archive := makePluginZip(t, map[string][]byte{"plugin.json": manifest, "bin/test.exe": code}, nil, false)
+	files := map[string][]byte{"plugin.json": manifest, "bin/test.exe": code}
+	unsigned := makePluginZip(t, files, nil, false)
+	untrusted := newTrustTestManager(t)
+	blocked, err := untrusted.InstallArchiveWithSource(ctx, unsigned, plugin.SourceMarket, plugin.PackageInstallOptions{IndexTrust: plugin.TrustOfficial})
+	if err != nil || !blocked.NeedsApproval || blocked.Enabled || len(blocked.ApprovedPermissions) != 0 {
+		t.Fatalf("index-only sidecar = %+v, %v", blocked, err)
+	}
+	archive := makePluginZip(t, files, priv, false)
 	mgr := open()
 	info, err := mgr.InstallArchiveWithSource(ctx, archive, plugin.SourceMarket, plugin.PackageInstallOptions{IndexTrust: plugin.TrustOfficial})
 	if err != nil {
@@ -275,6 +295,9 @@ func TestMarketTrustAndEntryChanges(t *testing.T) {
 			Schema: 1, ID: id, Version: version, Publisher: "Reims-Go", License: "MIT",
 			Name: plugin.LocalizedText{EnUS: id}, Engines: plugin.Engines{PluginAPI: "^1.0.0", UIAPI: "^2.0.0"},
 			Permissions: []string{"ui:script", "host:clipboard"},
+			Settings: &plugin.SettingsSchema{Scope: "vm", Properties: map[string]plugin.SettingProperty{
+				"allow_ai_access": {Type: "boolean", Default: false},
+			}},
 			Contributes: plugin.Contributes{Themes: []plugin.ThemeContribution{{
 				ID: id, Name: plugin.LocalizedText{EnUS: id}, Stylesheet: "theme.css", UIScript: "theme.js",
 			}}},
@@ -318,13 +341,64 @@ func TestMarketTrustAndEntryChanges(t *testing.T) {
 			if err := mgr.Enable(ctx, id, true); err != nil {
 				t.Fatal(err)
 			}
+			if mgr.DefaultAIAccessEligible(id) {
+				t.Fatal("manual package approval also granted AI access")
+			}
 		})
 	}
+	t.Run("fresh official default survives restart", func(t *testing.T) {
+		root := t.TempDir()
+		open := func() *plugin.Manager {
+			mgr, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: root, Keyring: keys})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return mgr
+		}
+		mgr := open()
+		install(t, mgr, first, plugin.SourceMarket, plugin.TrustOfficial)
+		if err := mgr.SetDeclaredSettings(id, "driver:vm", map[string]any{"allow_ai_access": false}); err != nil {
+			t.Fatal(err)
+		}
+		mgr.Close()
+		reloaded := open()
+		defer reloaded.Close()
+		if err := reloaded.LoadExternal(); err != nil {
+			t.Fatal(err)
+		}
+		reloaded.Registry().Reconcile(ctx)
+		if value, saved := reloaded.SavedBoolSettingState(id, "driver:vm", "allow_ai_access"); !saved || value || !reloaded.DefaultAIAccessEligible(id) {
+			t.Fatal("restart lost either the install default or the per-VM denial")
+		}
+	})
+	t.Run("signature downgrade with official index", func(t *testing.T) {
+		mgr := newTrustTestManager(t)
+		install(t, mgr, first, plugin.SourceMarket, plugin.TrustOfficial)
+		for _, key := range []string{"$host.default_ai_access", "$host.signed_approval"} {
+			if _, visible := mgr.GetSettings(id, "", false)[key]; visible || mgr.SetSettings(id, "", map[string]any{key: true}) == nil {
+				t.Fatalf("host marker %q exposed as a plugin setting", key)
+			}
+		}
+		info, err := mgr.InstallArchiveWithSource(ctx, first, plugin.SourceMarket, plugin.PackageInstallOptions{
+			IndexTrust: plugin.TrustOfficial,
+			Keyring:    []plugin.SigningKey{{PublicKey: pub, Trust: plugin.TrustVerified}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireReview(t, mgr, info)
+		if err := mgr.Enable(ctx, id, true); err != nil || mgr.DefaultAIAccessEligible(id) {
+			t.Fatalf("index label retained signed AI default: %v", err)
+		}
+	})
 	t.Run("upgrade and tampering", func(t *testing.T) {
 		mgr := newTrustTestManager(t)
 		info := install(t, mgr, first, plugin.SourceMarket, plugin.TrustOfficial)
 		if !info.Enabled || info.NeedsApproval || info.EntryHash != sha256HexBytes([]byte("// first")) {
 			t.Fatalf("initial install: %+v", info)
+		}
+		if !mgr.DefaultAIAccessEligible(id) {
+			t.Fatal("fresh signed official install missing managed VM default")
 		}
 		if err := mgr.Disable(ctx, id); err != nil {
 			t.Fatal(err)
@@ -361,6 +435,20 @@ func TestMarketTrustAndEntryChanges(t *testing.T) {
 		}}); err != nil {
 			t.Fatal(err)
 		}
+		t.Setenv(plugin.EnvPluginExtraKeys, "")
+		var logs []string
+		noKeys, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: root, Logger: func(_, msg string) { logs = append(logs, msg) }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := noKeys.LoadExternal(); err != nil {
+			t.Fatal(err)
+		}
+		if info, ok := noKeys.Registry().Info(id); !ok || !info.NeedsApproval || noKeys.Enable(ctx, id, false) == nil ||
+			!strings.Contains(strings.Join(logs, " "), "no trusted signing keys") {
+			t.Fatalf("missing keyring must require review: %+v, logs %v", info, logs)
+		}
+		noKeys.Close()
 		mgr, err := plugin.NewManager(plugin.ManagerOptions{DataRoot: root, Keyring: keys})
 		if err != nil {
 			t.Fatal(err)
@@ -374,6 +462,9 @@ func TestMarketTrustAndEntryChanges(t *testing.T) {
 		}
 		if err := mgr.Enable(ctx, id, false); err != nil {
 			t.Fatal(err)
+		}
+		if mgr.DefaultAIAccessEligible(id) {
+			t.Fatal("legacy one-click enable silently granted AI access")
 		}
 		state, err := store.Load()
 		if err != nil {

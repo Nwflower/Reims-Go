@@ -340,10 +340,7 @@ func (d *StambhaDriver) Phase(ctx context.Context, name string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	if info.Phase != "" {
-		return info.Phase, nil
-	}
-	return driver.PhaseNormal, nil
+	return info.Phase, nil
 }
 
 func (d *StambhaDriver) List(ctx context.Context) ([]driver.VMInfo, error) {

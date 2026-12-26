@@ -661,15 +661,15 @@ func inspectStambhaInstallState(dir string, profile stambhaProfile, running bool
 		}
 		return phase, ready, fields
 
-	case profile.InstallState != nil && profile.InstallState.Stage != "" && profile.InstallState.Stage != InstallStageReady:
+	case profile.InstallState != nil && (profile.InstallState.Stage == InstallStageFirstBoot || profile.InstallState.Stage == InstallStageSetupAssistant):
 		st := profile.InstallState
-		prog, _ := readInstallSerialFrom(dir, st.LogOffset, false, false, st.Stage)
+		prog, err := readInstallSerialFrom(dir, st.LogOffset, false, false, st.Stage)
 		if prog.GuestMemMiB > 0 {
 			fields["guest_memory_mib"] = prog.GuestMemMiB
 		} else if gm := latestGuestMemoryMiB(dir); gm > 0 {
 			fields["guest_memory_mib"] = gm
 		}
-		if prog.DesktopOrLoginReady {
+		if err == nil && prog.DesktopOrLoginReady && prog.FailureReason == "" {
 			phase = driver.PhaseNormal
 			if running {
 				ready = &trueVal
@@ -687,33 +687,27 @@ func inspectStambhaInstallState(dir string, profile stambhaProfile, running bool
 		} else if !running && prog.WatchdogReset {
 			fields["install_notice"] = "watchdog_reset"
 		}
-		if st.Stage == InstallStageFirstBoot {
-			phase = driver.PhaseInstaller
-			if running {
-				ready = &falseVal
-			}
-			return phase, ready, fields
-		}
-		// setup_assistant stage
+		// A visible Setup Assistant is ready for input but still protected.
+		phase = driver.PhaseInstaller
 		if running {
-			if prog.FrameReady {
-				phase = driver.PhaseNormal
+			ready = &falseVal
+			if st.Stage == InstallStageSetupAssistant && prog.FrameReady {
 				ready = &trueVal
 				fields["setup_window_ready"] = true
-			} else {
-				phase = driver.PhaseInstaller
-				ready = &falseVal
 			}
-		} else {
-			phase = driver.PhaseNormal
 		}
 		return phase, ready, fields
 
 	default:
-		phase = driver.PhaseNormal
 		if gm := latestGuestMemoryMiB(dir); gm > 0 {
 			fields["guest_memory_mib"] = gm
 		}
+		// A RAW disk, a boot volume or old serial output cannot identify
+		// this boot. Without a tracked stage, leave phase and readiness unknown.
+		if profile.InstallState == nil || profile.InstallState.Stage != InstallStageReady {
+			return "", nil, fields
+		}
+		phase = driver.PhaseNormal
 		if running {
 			ready = &trueVal
 		}

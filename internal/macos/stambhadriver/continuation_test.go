@@ -91,6 +91,38 @@ func setupSupervisedVMFixture(t *testing.T, name string, profile stambhaProfile)
 	return drv, dir
 }
 
+func TestInstallPhaseRequiresEvidence(t *testing.T) {
+	profile := stambhaProfile{Disk: "system.raw", BootVolume: "boot"}
+	drv, dir := setupSupervisedVMFixture(t, "arm", profile)
+	log := filepath.Join(dir, "serial.log")
+	if err := os.WriteFile(log, []byte("RGFX: newUserClient from Finder[123]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if phase, err := drv.Phase(t.Context(), "arm"); err != nil || phase != "" {
+		t.Fatalf("untracked boot phase = %q, %v", phase, err)
+	}
+	if phase, ready, _ := inspectStambhaInstallState(dir, profile, true); phase != "" || ready != nil {
+		t.Fatalf("untracked running VM phase = %q, ready = %v", phase, ready)
+	}
+	for _, tc := range []struct{ stage, want string }{
+		{"unexpected", ""},
+		{InstallStageReady, driver.PhaseNormal},
+		{InstallStageSetupAssistant, driver.PhaseNormal},
+	} {
+		profile.InstallState = &stambhaInstallState{Stage: tc.stage}
+		if phase, _, _ := inspectStambhaInstallState(dir, profile, true); phase != tc.want {
+			t.Fatalf("stage %q phase = %q, want %q", tc.stage, phase, tc.want)
+		}
+	}
+	if err := os.WriteFile(log, []byte("ReimsGraphics: present 1 shown, status 0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	phase, ready, _ := inspectStambhaInstallState(dir, profile, true)
+	if phase != driver.PhaseInstaller || ready == nil || !*ready {
+		t.Fatalf("visible setup phase = %q, ready = %v", phase, ready)
+	}
+}
+
 func TestSuperviseInstallContinuesRestoreAndBundleRepairToSetupAssistant(t *testing.T) {
 	drv, dir := setupSupervisedVMFixture(t, "arm-zero", stambhaProfile{
 		USBImage:  "installer.raw",

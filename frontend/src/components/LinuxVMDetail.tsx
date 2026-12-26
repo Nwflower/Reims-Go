@@ -12,6 +12,7 @@ import { ActionMenu } from '../ui/menu'
 import { PopupSelect, Segmented } from '../ui/settings'
 import { api } from '../wails'
 import { GuestArt } from './GuestIcon'
+import { LinuxVNCView } from './LinuxVNCView'
 import { useVMThumbnail, VMScreen } from './vmPage/screen'
 
 interface Props {
@@ -459,6 +460,7 @@ export const LinuxVMDetail: React.FC<Props> = ({
             <VMScreen
               thumb={thumb}
               art={<GuestArt family="linux" shape="screen" className="vm-screen-art" />}
+              embed={vm.running && vm.vnc_ws_port ? <LinuxVNCView locale={locale} wsPort={vm.vnc_ws_port} /> : undefined}
               running={vm.running}
               startLabel={tr('启动', 'Start')}
               showLabel={tr('显示窗口', 'Show window')}

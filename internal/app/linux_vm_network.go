@@ -186,6 +186,7 @@ func (a *App) forceStopLinuxVM(name string) error {
 	}
 	_ = os.Remove(pidFile)
 	_ = os.Remove(filepath.Join(vmDir, "qmp.sock"))
+	_ = os.Remove(filepath.Join(vmDir, "console.json"))
 	a.emitLog("linux-vm", "Force stopped Linux VM "+name)
 	a.wakePoll()
 	a.emitStateChanged()

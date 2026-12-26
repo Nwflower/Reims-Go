@@ -1206,6 +1206,8 @@ export namespace app {
 	    displays?: number;
 	    network_mode?: string;
 	    bridge?: string;
+	    vnc_port?: number;
+	    vnc_ws_port?: number;
 	    running: boolean;
 
 	    static createFrom(source: any = {}) {
@@ -1232,6 +1234,8 @@ export namespace app {
 	        this.displays = source["displays"];
 	        this.network_mode = source["network_mode"];
 	        this.bridge = source["bridge"];
+	        this.vnc_port = source["vnc_port"];
+	        this.vnc_ws_port = source["vnc_ws_port"];
 	        this.running = source["running"];
 	    }
 	}

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -57,7 +58,18 @@ type LinuxVMInfo struct {
 	Displays    int    `json:"displays,omitempty"`
 	NetworkMode string `json:"network_mode,omitempty"`
 	Bridge      string `json:"bridge,omitempty"`
+	VNCPort     int    `json:"vnc_port,omitempty"`
+	VNCWSPort   int    `json:"vnc_ws_port,omitempty"`
 	Running     bool   `json:"running"`
+}
+
+// linuxVMConsole is written next to qemu.pid when a Linux VM starts so the UI
+// can embed the VM display via QEMU's VNC websocket server.
+type linuxVMConsole struct {
+	VNCDisplay int `json:"vnc_display"`
+	VNCPort    int `json:"vnc_port"`
+	WSPort     int `json:"ws_port"`
+	PID        int `json:"pid,omitempty"`
 }
 
 type linuxVMConfig struct {
@@ -394,6 +406,13 @@ func (a *App) ListLinuxVMs() []LinuxVMInfo {
 		if pid := a.linuxVMPID(vmDir); pid > 0 {
 			info.PID = pid
 			info.Running = true
+			if raw, err := os.ReadFile(filepath.Join(vmDir, "console.json")); err == nil {
+				var console linuxVMConsole
+				if json.Unmarshal(raw, &console) == nil && console.WSPort > 0 {
+					info.VNCPort = console.VNCPort
+					info.VNCWSPort = console.WSPort
+				}
+			}
 		}
 		out = append(out, info)
 	}
@@ -644,7 +663,8 @@ func (a *App) afterLinuxVMChange() {
 	a.emitStateChanged()
 }
 
-// StartLinuxVM boots a created Linux VM in a QEMU/KVM GTK window.
+// StartLinuxVM boots a created Linux VM as a headless QEMU/KVM process whose
+// display is embedded in the app via VNC-over-websocket.
 func (a *App) StartLinuxVM(name string) error {
 	vmDir, _, err := a.loadLinuxVM(name)
 	if err != nil {
@@ -685,6 +705,7 @@ func (a *App) stopLinuxVM(name string) error {
 		if a.checkProcess(pid) != nil {
 			_ = os.Remove(pidFile)
 			_ = os.Remove(filepath.Join(vmDir, "qmp.sock"))
+			_ = os.Remove(filepath.Join(vmDir, "console.json"))
 			a.emitLog("linux-vm", "Stopped Linux VM "+name)
 			return nil
 		}
@@ -699,6 +720,7 @@ func (a *App) stopLinuxVM(name string) error {
 	}
 	_ = os.Remove(pidFile)
 	_ = os.Remove(filepath.Join(vmDir, "qmp.sock"))
+	_ = os.Remove(filepath.Join(vmDir, "console.json"))
 	a.emitLog("linux-vm", "Stopped Linux VM "+name)
 	return nil
 }
@@ -791,6 +813,30 @@ func linuxQEMUPaths(a *App) (qemuPath, qemuImgPath string) {
 	return qemuPath, qemuImgPath
 }
 
+// allocateLinuxVNC picks a free VNC display number (port 5900+d) and a free
+// loopback websocket port for QEMU's built-in VNC server.
+func allocateLinuxVNC() (display, wsPort int, err error) {
+	display = -1
+	for d := 0; d < 100; d++ {
+		ln, listenErr := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", 5900+d))
+		if listenErr == nil {
+			_ = ln.Close()
+			display = d
+			break
+		}
+	}
+	if display < 0 {
+		return 0, 0, fmt.Errorf("没有空闲的 VNC 端口（5900-5999 已占满）")
+	}
+	ln, listenErr := net.Listen("tcp", "127.0.0.1:0")
+	if listenErr != nil {
+		return 0, 0, listenErr
+	}
+	wsPort = ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	return display, wsPort, nil
+}
+
 func (a *App) startLinuxVM(vmDir string) error {
 	confData, err := os.ReadFile(filepath.Join(vmDir, "linux-vm.json"))
 	if err != nil {
@@ -840,6 +886,15 @@ func (a *App) startLinuxVM(vmDir string) error {
 	}
 	qmpSock := filepath.Join(vmDir, "qmp.sock")
 	_ = os.Remove(qmpSock)
+	_ = os.Remove(filepath.Join(vmDir, "console.json"))
+
+	// Embed the display in the app: QEMU runs headless and serves VNC over a
+	// loopback websocket that the detail page attaches with noVNC.
+	vncDisplay, vncWSPort, err := allocateLinuxVNC()
+	if err != nil {
+		return err
+	}
+	vncPort := 5900 + vncDisplay
 
 	accel := "tcg"
 	cpuArg := "max"
@@ -898,7 +953,8 @@ func (a *App) startLinuxVM(vmDir string) error {
 	}
 	args = append(args,
 		"-k", "en-us",
-		"-display", "gtk,window-close=off",
+		"-display", "none",
+		"-vnc", fmt.Sprintf("127.0.0.1:%d,websocket=%d,share=force-shared", vncDisplay, vncWSPort),
 		"-serial", "file:"+filepath.Join(vmDir, "logs", "serial.log"),
 		"-msg", "timestamp=on",
 		"-monitor", "none",
@@ -933,6 +989,10 @@ func (a *App) startLinuxVM(vmDir string) error {
 	case err := <-done:
 		return fmt.Errorf("Linux 虚拟机启动后立即退出: %v", err)
 	case <-time.After(time.Second):
+	}
+	console := linuxVMConsole{VNCDisplay: vncDisplay, VNCPort: vncPort, WSPort: vncWSPort, PID: cmd.Process.Pid}
+	if data, marshalErr := json.Marshal(console); marshalErr == nil {
+		_ = os.WriteFile(filepath.Join(vmDir, "console.json"), data, 0o644)
 	}
 	a.emitLog("linux-vm", "Started Linux VM "+name)
 	a.afterLinuxVMChange()

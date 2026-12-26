@@ -12,5 +12,8 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
+    // noVNC uses top-level await (ES2022); WebKitGTK 4.1 on the Linux host
+    // (2.52+) and current WebView2 / WKWebView all support it.
+    target: 'es2022',
   },
 })

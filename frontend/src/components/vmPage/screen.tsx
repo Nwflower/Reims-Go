@@ -36,6 +36,8 @@ export function useVMThumbnail(driverID: string, name: string, running: boolean,
 export const VMScreen: React.FC<{
   thumb: VMThumbnail | null
   art: React.ReactNode
+  /** Optional live embed (e.g. noVNC console) rendered inside the display glass. */
+  embed?: React.ReactNode
   running: boolean
   startLabel: string
   showLabel: string
@@ -48,6 +50,7 @@ export const VMScreen: React.FC<{
 }> = ({
   thumb,
   art,
+  embed,
   running,
   startLabel,
   showLabel,
@@ -78,9 +81,9 @@ export const VMScreen: React.FC<{
           className={`vm-screen${running ? ' is-live' : ' is-idle'}`}
           style={shown && under ? { backgroundImage: `url(${under})` } : undefined}
         >
-          {shown ? <img key={thumb?.captured_at} className="vm-screen-img" src={shown} alt="" draggable={false} /> : art}
+          {embed ?? (shown ? <img key={thumb?.captured_at} className="vm-screen-img" src={shown} alt="" draggable={false} /> : art)}
 
-          {!running && onStart && (
+          {!embed && !running && onStart && (
             <span className="vm-screen-play" aria-hidden="true">
               <Play size={18} fill="currentColor" />
             </span>

@@ -39,7 +39,6 @@ func (m *Manager) InstallArchiveWithSource(ctx context.Context, archivePath stri
 	if err != nil {
 		return nil, err
 	}
-	signatureVerified := installed.signatureTrust == TrustOfficial
 
 	m.mu.Lock()
 	if m.state == nil {
@@ -50,31 +49,20 @@ func (m *Manager) InstallArchiveWithSource(ctx context.Context, archivePath stri
 	officialMarket := source == SourceMarket && installed.Trust == TrustOfficial
 	if rec == nil {
 		rec = &PluginRecord{ID: installed.Manifest.ID}
-		// Index-only declarative packages may start when the normal gate
-		// permits it. Only a verified official signature can seed approvals.
-		if officialMarket && !m.safeMode && signatureVerified {
+		// Establish the initial pin from the verified archive. Updates must
+		// preserve disabled choices and pass the existing approval gate below.
+		if officialMarket && !m.safeMode {
 			rec.ApprovedPermissions = append([]string(nil), installed.Manifest.Permissions...)
 			rec.ApprovedEntryHash = installed.EntryHash
-			rec.AppSettings = map[string]any{signedApprovalKey: true}
-			if declaresVMAccess(installed.Manifest.Settings) {
-				rec.AppSettings[defaultAIAccessKey] = true
-			}
-			rec.Enabled = true
-		} else if officialMarket && !m.safeMode && len(installed.Manifest.Permissions) == 0 && installed.EntryHash == "" {
 			rec.Enabled = true
 		}
 		m.state.Plugins[installed.Manifest.ID] = rec
-	} else if rec.Source == SourceMarket && rec.Trust == TrustOfficial &&
-		(!officialMarket || (!signatureVerified && rec.AppSettings[signedApprovalKey] == true)) {
+	} else if rec.Source == SourceMarket && rec.Trust == TrustOfficial && !officialMarket {
 		// Do not transfer automatic approval to a sideload or a less trusted
 		// replacement, even with identical entry bytes.
 		rec.ApprovedPermissions = nil
 		rec.ApprovedEntryHash = ""
-		delete(rec.AppSettings, signedApprovalKey)
 		rec.Enabled = false
-	}
-	if !officialMarket || !signatureVerified || !declaresVMAccess(installed.Manifest.Settings) {
-		delete(rec.AppSettings, defaultAIAccessKey)
 	}
 	if !slices.Contains(rec.InstalledVersions, installed.Manifest.Version) {
 		rec.InstalledVersions = append(rec.InstalledVersions, installed.Manifest.Version)
@@ -128,8 +116,6 @@ func (m *Manager) LinkDev(ctx context.Context, dir string) (*PluginInfo, error) 
 		m.state.Plugins[man.ID] = rec
 	}
 	rec.Source = SourceDevLink
-	delete(rec.AppSettings, defaultAIAccessKey)
-	delete(rec.AppSettings, signedApprovalKey)
 	rec.Trust = TrustDev
 	rec.Version = man.Version
 	rec.DevPath = absDir
@@ -163,22 +149,6 @@ func (m *Manager) Enable(ctx context.Context, id string, approveHighRisk bool) e
 	if info.NeedsApproval && !approveHighRisk {
 		return fmt.Errorf("plugin %q requires explicit high-risk permission approval", id)
 	}
-	officialMarket := info.Source == SourceMarket && info.Trust == TrustOfficial
-	legacyApproval := false
-	if officialMarket && !approveHighRisk && len(info.ApprovedPermissions) == 0 {
-		// Recheck the legacy signature when the user accepts one-click enable.
-		m.mu.RLock()
-		rec := m.recordLocked(id)
-		unpinned := rec != nil && rec.ApprovedEntryHash == ""
-		m.mu.RUnlock()
-		man, ok := m.registry.ManifestOf(id)
-		if unpinned && ok && computeNeedsApproval(man, info.Trust, nil, "", info.EntryHash) {
-			if !m.verifyLegacyOfficial(info.InstallDir, id, info.Version) {
-				return fmt.Errorf("plugin %q requires explicit high-risk permission approval", id)
-			}
-			legacyApproval = true
-		}
-	}
 
 	m.mu.Lock()
 	if m.state == nil {
@@ -188,15 +158,13 @@ func (m *Manager) Enable(ctx context.Context, id string, approveHighRisk bool) e
 	rec := m.state.Plugins[id]
 	if rec == nil {
 		rec = &PluginRecord{ID: id, Source: info.Source, Trust: info.Trust, Version: info.Version}
-		if info.Source == SourceBuiltin && info.Trust == TrustOfficial && declaresVMAccess(info.Settings) {
-			rec.AppSettings = map[string]any{defaultAIAccessKey: true}
-		}
 		m.state.Plugins[id] = rec
 	}
 	prev := *rec
 	rec.Enabled = true
 	rec.UpdatedAt = time.Now()
-	if approveHighRisk || legacyApproval {
+	officialMarket := info.Source == SourceMarket && info.Trust == TrustOfficial
+	if approveHighRisk || officialMarket {
 		perms := make([]string, 0, len(info.Permissions))
 		for _, p := range info.Permissions {
 			perms = append(perms, p.Name)
@@ -226,12 +194,6 @@ func (m *Manager) Enable(ctx context.Context, id string, approveHighRisk bool) e
 	}
 	m.SyncActiveTheme()
 	m.mu.Lock()
-	if legacyApproval {
-		if rec.AppSettings == nil {
-			rec.AppSettings = map[string]any{}
-		}
-		rec.AppSettings[signedApprovalKey] = true
-	}
 	err = m.saveStateLocked()
 	m.mu.Unlock()
 	return err

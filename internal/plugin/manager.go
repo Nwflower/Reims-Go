@@ -263,15 +263,14 @@ func (m *Manager) registerExternalPackage(pkg *VerifiedPackage, rec *PluginRecor
 	}
 	trust := rec.effectiveTrust()
 	needsApproval := computeNeedsApproval(man, trust, rec.ApprovedPermissions, rec.ApprovedEntryHash, entryHash)
-	// Offer legacy one-click enable without granting permissions during load.
+	// A pre-upgrade install may never have been enabled. Offer one-click
+	// enable only if its original official signature can still be verified.
+	// Loading it must neither grant permissions nor start it.
 	if needsApproval && !rec.Enabled && !safeMode && rec.Source == SourceMarket && trust == TrustOfficial &&
 		rec.ApprovedEntryHash == "" && len(rec.ApprovedPermissions) == 0 && len(rec.InstalledVersions) <= 1 &&
-		rec.Version == man.Version {
-		if pkg.signatureTrust == "" {
-			needsApproval = !m.verifyLegacyOfficial(dir, man.ID, man.Version)
-		} else {
-			needsApproval = pkg.signatureTrust != TrustOfficial
-		}
+		rec.Version == man.Version && len(m.opts.Keyring) > 0 {
+		report := ScanDirectory(dir, m.opts.HostVersion, ScanOptions{Keyring: m.opts.Keyring, RequireChecksums: true})
+		needsApproval = report.HardBlocked || report.Trust != TrustOfficial
 	}
 	desired := rec.Enabled && !safeMode && !needsApproval
 	if desired && m.opts.ExternalFilter != nil && !m.opts.ExternalFilter(man) {
@@ -302,22 +301,6 @@ func (m *Manager) registerExternalPackage(pkg *VerifiedPackage, rec *PluginRecor
 		NeedsApproval:       needsApproval,
 		Activate:            activate,
 	})
-}
-
-// A saved market label may come solely from an index.
-func (m *Manager) verifyLegacyOfficial(dir, id, version string) bool {
-	reason := "no trusted signing keys configured"
-	if len(m.opts.Keyring) != 0 {
-		report := ScanDirectory(dir, m.opts.HostVersion, ScanOptions{Keyring: m.opts.Keyring, RequireChecksums: true})
-		if !report.HardBlocked && report.Trust == TrustOfficial && report.PluginID == id && report.Version == version {
-			return true
-		}
-		reason = "official signature or package integrity not verified"
-	}
-	if m.opts.Logger != nil {
-		m.opts.Logger("plugin", fmt.Sprintf("%s@%s requires explicit approval: %s", id, version, reason))
-	}
-	return false
 }
 
 // A trust label alone never overrides a changed pin. Only dev links skip pinning.

@@ -361,7 +361,15 @@ const computerUseAccessSetting = "allow_ai_access"
 
 // The settings UI and the access gate must apply the same eligibility check.
 func pluginDeclaresAIAccess(mgr *plugin.Manager, pluginID string) bool {
-	return mgr != nil && mgr.DefaultAIAccessEligible(pluginID)
+	if mgr == nil || strings.TrimSpace(pluginID) == "" {
+		return false
+	}
+	info, ok := mgr.Registry().ManifestOf(pluginID)
+	if !ok || info.Settings == nil {
+		return false
+	}
+	prop, ok := info.Settings.Properties[computerUseAccessSetting]
+	return ok && prop.Type == "boolean"
 }
 
 func isUnmanagedHostVM(vm driver.VMInfo) bool {
@@ -373,8 +381,12 @@ func isUnmanagedHostVM(vm driver.VMInfo) bool {
 	return hasManaged && !managed && strings.EqualFold(strings.TrimSpace(ownership), "host")
 }
 
-// Explicit per-VM consent wins. Only a fresh trusted install may inherit
-// access, and only after resolving the VM and excluding unmanaged hosts.
+// computerUseVMAccessPolicy evaluates 3-state per-VM AI access:
+//   - explicit user setting (true/false) always wins;
+//   - unset defaults to true for managed VMs when the plugin declares
+//     allow_ai_access (the user installed and enabled the AI plugin);
+//   - unset defaults to false for unmanaged host VMs (e.g. default host WSL
+//     distros with /mnt/c access) and plugins without an allow_ai_access schema.
 func (a *App) computerUseVMAccessPolicy(mgr *plugin.Manager, pluginID, vmKey string, vm *driver.VMInfo) bool {
 	if mgr == nil || strings.TrimSpace(pluginID) == "" || strings.TrimSpace(vmKey) == "" {
 		return false

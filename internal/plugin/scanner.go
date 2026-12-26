@@ -273,7 +273,7 @@ func (s *packageScan) verify(hostVersion string) (*VerifiedPackage, ScanReport) 
 	}
 	return &VerifiedPackage{
 		Manifest: s.m, InstallDir: s.dir, EntryPath: entry, EntryHash: entryHash,
-		Trust: s.rep.Trust, signatureTrust: s.rep.Trust,
+		Trust: s.rep.Trust,
 	}, s.rep
 }
 

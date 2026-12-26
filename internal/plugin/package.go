@@ -70,14 +70,13 @@ type PackageInstallOptions struct {
 }
 
 // VerifiedPackage carries a validated manifest and its approval pin from the
-// staging directory to registration. Signature trust is distinct from index trust.
+// staging directory to registration.
 type VerifiedPackage struct {
-	signatureTrust TrustLevel
-	Manifest       Manifest   `json:"manifest"`
-	InstallDir     string     `json:"install_dir"`
-	Trust          TrustLevel `json:"trust"`
-	EntryPath      string     `json:"entry_path,omitempty"`
-	EntryHash      string     `json:"entry_hash,omitempty"`
+	Manifest   Manifest   `json:"manifest"`
+	InstallDir string     `json:"install_dir"`
+	Trust      TrustLevel `json:"trust"`
+	EntryPath  string     `json:"entry_path,omitempty"`
+	EntryHash  string     `json:"entry_hash,omitempty"`
 }
 
 // InstalledPackage retains the public name of the installation result.

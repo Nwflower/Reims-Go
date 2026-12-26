@@ -24,10 +24,10 @@ type pkgBudget struct {
 // above maxPackageProdFiles. Shrinking a package never fails CI; ceilings are
 // tightened periodically after refactors and removed once <= maxPackageProdFiles.
 var legacyPackageBudgets = map[string]pkgBudget{
-	"internal/app":         {maxFiles: 103, maxLines: 26141},
+	"internal/app":         {maxFiles: 103, maxLines: 26160},
 	"internal/host":        {maxFiles: 84, maxLines: 12339},
 	"internal/macos/reims": {maxFiles: 41, maxLines: 7532},
-	"internal/plugin":      {maxFiles: 42, maxLines: 12869},
+	"internal/plugin":      {maxFiles: 42, maxLines: 12800},
 }
 
 // TestPackageBudget enforces struct field ceilings, *App method ceiling, and

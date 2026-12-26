@@ -9,37 +9,6 @@ import (
 	"github.com/Nwflower/reims-go/internal/secretstore"
 )
 
-// Host-only approval metadata, never seeded for existing installs.
-const (
-	defaultAIAccessKey = "$host.default_ai_access"
-	signedApprovalKey  = "$host.signed_approval"
-)
-
-func declaresVMAccess(schema *SettingsSchema) bool {
-	if schema == nil {
-		return false
-	}
-	prop := schema.Properties["allow_ai_access"]
-	scope := cmp.Or(prop.Scope, schema.Scope)
-	return prop.Type == "boolean" && (scope == "vm" || scope == "both")
-}
-
-// DefaultAIAccessEligible still requires the caller to check per-VM consent.
-func (m *Manager) DefaultAIAccessEligible(id string) bool {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	rec := m.recordLocked(id)
-	if m.closed || rec == nil || !rec.Enabled || rec.Trust != TrustOfficial || rec.AppSettings[defaultAIAccessKey] != true {
-		return false
-	}
-	m.registry.mu.RLock()
-	defer m.registry.mu.RUnlock()
-	entry := m.registry.entries[id]
-	return entry != nil && entry.scope != nil && entry.def.Trust == TrustOfficial && entry.def.Source == rec.Source &&
-		(rec.Source == SourceBuiltin || (rec.Source == SourceMarket && rec.AppSettings[signedApprovalKey] == true)) && entry.def.Desired &&
-		!entry.def.NeedsApproval && declaresVMAccess(entry.def.Manifest.Settings)
-}
-
 func inheritsAppSetting(schema *SettingsSchema, key string) bool {
 	if schema == nil || key == "allow_ai_access" {
 		return false
@@ -74,8 +43,6 @@ func (m *Manager) GetSettings(pluginID, vmName string, maskSecrets bool) map[str
 			maps.Copy(out, rec.VMSettings[vmName])
 		}
 	}
-	delete(out, defaultAIAccessKey)
-	delete(out, signedApprovalKey)
 	if maskSecrets {
 		if schema == nil {
 			return map[string]any{}
@@ -182,9 +149,6 @@ func (m *Manager) setSettings(pluginID, vmName string, values map[string]any, po
 	}
 	tx := settingsChange{pluginID: pluginID, vm: vmName, schema: info.Settings, prior: prior, changes: make(map[string]any, len(values))}
 	for key, value := range values {
-		if key == defaultAIAccessKey || key == signedApprovalKey {
-			return fmt.Errorf("reserved host setting %q", key)
-		}
 		if policy != internalSettings {
 			if info.Settings == nil {
 				return fmt.Errorf("plugin %q has no settings schema", pluginID)

@@ -90,6 +90,10 @@ func (a *App) cancelInstallSupervisor(key string) {
 }
 
 func (a *App) ensureInstallSupervisor(vm driver.VMInfo) {
+	a.ensureInstallSupervisorWithMode(vm, vm.Headless)
+}
+
+func (a *App) ensureInstallSupervisorWithMode(vm driver.VMInfo, headless bool) {
 	ref := vm.Ref()
 	if ref.Name == "" {
 		return
@@ -161,7 +165,7 @@ func (a *App) ensureInstallSupervisor(vm driver.VMInfo) {
 
 		opts := driver.SuperviseOptions{
 			StartNext: func(ctx context.Context) error {
-				started, err := a.startWatchedVM(ctx, myID, ref, true)
+				started, err := a.startWatchedVM(ctx, myID, ref, true, headless)
 				if err == nil && !started {
 					return context.Canceled
 				}

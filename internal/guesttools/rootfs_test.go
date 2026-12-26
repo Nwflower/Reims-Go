@@ -12,6 +12,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/Nwflower/reims-go/internal/guesttools/rootfs"
 )
 
 func makeSharedTestLink(t *testing.T, target, link string) {
@@ -41,7 +43,7 @@ func TestRootWebDAVFSBlocksExternalLinks(t *testing.T) {
 	if data, err := os.ReadFile(filepath.Join(link, "secret.txt")); err != nil || string(data) != "original" {
 		t.Fatalf("test link is not usable: %q, %v", data, err)
 	}
-	f, err := newRootWebDAVFS(sharedRoot{path: root}, false, false, nil)
+	f, err := rootfs.NewRootWebDAVFS(rootfs.SharedRoot{Path: root}, false, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,14 +89,14 @@ func TestRootWebDAVFSBlocksExternalLinks(t *testing.T) {
 func TestRootWebDAVFSRootOperationsAndLifetime(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "share")
 	ctx := context.Background()
-	if _, err := newRootWebDAVFS(sharedRoot{path: root}, false, false, nil); !errors.Is(err, os.ErrNotExist) {
+	if _, err := rootfs.NewRootWebDAVFS(rootfs.SharedRoot{Path: root}, false, false, nil); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("open absent root: %v", err)
 	}
-	created, err := newRootWebDAVFS(configureSharedRoot(root), false, true, nil)
+	created, err := rootfs.NewRootWebDAVFS(rootfs.ConfigureSharedRoot(root), false, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f, err := newRootWebDAVFS(sharedRoot{path: root}, false, false, nil)
+	f, err := rootfs.NewRootWebDAVFS(rootfs.SharedRoot{Path: root}, false, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,14 +142,14 @@ func TestRootWebDAVFSRootOperationsAndLifetime(t *testing.T) {
 	if err := os.WriteFile(regularFile, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := newRootWebDAVFS(sharedRoot{path: regularFile}, false, false, nil); err == nil {
+	if _, err := rootfs.NewRootWebDAVFS(rootfs.SharedRoot{Path: regularFile}, false, false, nil); err == nil {
 		t.Error("regular file accepted as share root")
 	}
 }
 
 func TestRootWebDAVFSVerifiesEveryOperation(t *testing.T) {
 	var verificationError error
-	f, err := newRootWebDAVFS(sharedRoot{path: t.TempDir()}, false, false, func() error { return verificationError })
+	f, err := rootfs.NewRootWebDAVFS(rootfs.SharedRoot{Path: t.TempDir()}, false, false, func() error { return verificationError })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +237,7 @@ func TestDefaultSharedRootNormalizesExistingParentAlias(t *testing.T) {
 	parent := t.TempDir()
 	alias := filepath.Join(t.TempDir(), "alias")
 	makeSharedTestLink(t, parent, alias)
-	root, err := openSharedRoot(configureSharedRoot(filepath.Join(alias, "share")), true)
+	root, err := rootfs.OpenSharedRoot(rootfs.ConfigureSharedRoot(filepath.Join(alias, "share")), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +281,7 @@ func TestListSharedFilesSkipsUnavailableEntries(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		return statDAVEntry(root, name)
+		return rootfs.StatDAVEntry(root, name)
 	}, false)
 	if err != nil || len(list) != 1 || list[0].name != "visible.txt" || list[0].info.Size() != int64(len("contents")) {
 		t.Fatalf("list = %+v, err = %v", list, err)

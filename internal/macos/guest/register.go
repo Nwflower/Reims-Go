@@ -1,15 +1,12 @@
 package guest
 
 import (
-	"strings"
-
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/macos/applevz"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/macos/stambhadriver"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
-	"github.com/Nwflower/reims-go/internal/version"
 )
 
 // VMInventories keep registered VMs discoverable when their driver is unavailable.
@@ -27,7 +24,7 @@ func Register(reg *plugin.Registry, cb builtin.HostCallbacks, desiredFn func(str
 	if desiredFn == nil {
 		desiredFn = func(_ string, def bool) bool { return def }
 	}
-	ver := strings.TrimPrefix(strings.TrimSpace(version.Version), "v")
+	ver := builtin.AppVersion()
 	if err := reg.Register(Definition(ver, cb, desiredFn(ID, true))); err != nil {
 		return err
 	}
@@ -46,7 +43,7 @@ func RegisterForHost(reg *plugin.Registry, cb builtin.HostCallbacks, desiredFn f
 	if !UsesAppleVirtualization() {
 		return Register(reg, cb, desiredFn)
 	}
-	ver := strings.TrimPrefix(strings.TrimSpace(version.Version), "v")
+	ver := builtin.AppVersion()
 	if err := reg.Register(appleDefinition(ver, cb.GetConfig, desiredFn == nil || desiredFn(AppleDriverID(), true))); err != nil {
 		return err
 	}

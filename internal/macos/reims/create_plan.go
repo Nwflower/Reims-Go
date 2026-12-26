@@ -51,9 +51,14 @@ type CreatePlan struct {
 	Displays        int    `json:"displays"`
 	Borderless      bool   `json:"borderless"`
 	Audio           bool   `json:"audio"`
-	Logs            bool   `json:"logs"`
-	SSHPort         int    `json:"ssh_port"`
-	Capture         *bool  `json:"capture,omitempty"`
+	Logs                 bool           `json:"logs"`
+	SSHPort              int            `json:"ssh_port"`
+	Capture              *bool          `json:"capture,omitempty"`
+	DriverID             string         `json:"driver_id,omitempty"`
+	SupportedSourceModes []string       `json:"supported_source_modes,omitempty"`
+	HostReady            *bool          `json:"host_ready,omitempty"`
+	HostReadinessReason  string         `json:"host_readiness_reason,omitempty"`
+	Options              map[string]any `json:"options,omitempty"`
 }
 
 var reCreatePlanVersionNum = regexp.MustCompile(`^[0-9]{2}(?:\.[0-9]{1,2}){0,2}$`)

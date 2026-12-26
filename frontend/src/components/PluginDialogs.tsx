@@ -107,6 +107,21 @@ export const PluginDialogs: React.FC<Props> = ({
     const caps = report.capabilities ?? []
     const pending = report.pending_findings ?? []
     const execs = report.executables ?? []
+    const renderFindingRow = (
+      f: (typeof hard)[number],
+      key: string,
+      badgeClass: string,
+    ) => (
+      <div className="row" key={key}>
+        <div className="row-main">
+          <div className="row-title">
+            <span className={badgeClass}>{f.check}</span>
+            {f.target && <span className="mono">{f.target}</span>}
+          </div>
+          <div className="row-sub">{locText(f.localized, locale, f.message)}</div>
+        </div>
+      </div>
+    )
     return (
       <div className="stack-3 plugin-scan-list">
         <div className={`notice ${report.hard_blocked ? 'notice-error' : report.needs_approval ? 'notice-warn' : 'notice-ok'}`}>
@@ -133,17 +148,7 @@ export const PluginDialogs: React.FC<Props> = ({
           <div className="plugin-scan-section">
             <div className="plugin-scan-section-title is-danger">{tr('pluginScanHardSection')}</div>
             <div className="list">
-              {hard.map((f, idx) => (
-                <div className="row" key={`${f.check}-${idx}`}>
-                  <div className="row-main">
-                    <div className="row-title">
-                      <span className="badge rg-p-badge badge-danger">{f.check}</span>
-                      {f.target && <span className="mono">{f.target}</span>}
-                    </div>
-                    <div className="row-sub">{locText(f.localized, locale, f.message)}</div>
-                  </div>
-                </div>
-              ))}
+              {hard.map((f, idx) => renderFindingRow(f, `${f.check}-${idx}`, 'badge rg-p-badge badge-danger'))}
             </div>
           </div>
         )}
@@ -180,17 +185,7 @@ export const PluginDialogs: React.FC<Props> = ({
           <div className="plugin-scan-section">
             <div className="plugin-scan-section-title">{tr('pluginScanAdvisoriesSection')}</div>
             <div className="list">
-              {pending.map((f, idx) => (
-                <div className="row" key={`pend-${f.check}-${idx}`}>
-                  <div className="row-main">
-                    <div className="row-title">
-                      <span className="badge rg-p-badge">{f.check}</span>
-                      {f.target && <span className="mono">{f.target}</span>}
-                    </div>
-                    <div className="row-sub">{locText(f.localized, locale, f.message)}</div>
-                  </div>
-                </div>
-              ))}
+              {pending.map((f, idx) => renderFindingRow(f, `pend-${f.check}-${idx}`, 'badge rg-p-badge'))}
               {execs.map((ex) => (
                 <div className="row" key={ex.path}>
                   <div className="row-main">

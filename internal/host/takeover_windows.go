@@ -8,12 +8,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
-	"time"
 	"unsafe"
 )
 
 const (
-	wmMouseMove    = 0x0200
 	wmLButtonDown  = 0x0201
 	wmRButtonDown  = 0x0204
 	wmMButtonDown  = 0x0207
@@ -95,22 +93,12 @@ func takeoverMouseLowLevelProc(nCode int32, wParam uintptr, ms *msLLHookStruct) 
 						}
 					} else {
 						mon.handleLockedMouseEvent(wParam, ms.mouseData, false)
-						switch wParam {
-						case wmLButtonDown, wmRButtonDown, wmMButtonDown, wmXButtonDown:
-							mon.emit(target.VMKey, "mouse_click")
-						case wmMouseWheel, wmMouseHWheel:
-							mon.emit(target.VMKey, "mouse_wheel")
-						case wmMouseMove:
-							if mon.evalMouseMove(target.VMKey, ms.pt.X, ms.pt.Y, time.Now()) {
-								mon.emit(target.VMKey, "mouse_move")
-							}
+						if reason := mouseTakeoverReason(wParam); reason != "" {
+							mon.emit(target.VMKey, reason)
 						}
 					}
 				} else {
 					mon.handleLockedMouseEvent(wParam, ms.mouseData, false)
-					if wParam == wmMouseMove {
-						mon.evalMouseMove("", 0, 0, time.Now())
-					}
 				}
 			}
 		}

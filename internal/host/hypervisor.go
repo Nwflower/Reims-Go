@@ -236,3 +236,41 @@ func readPendingHypervisorBootSession(dataRoot string, liveState WHPXState, sess
 	}
 	return validTarget(rec)
 }
+
+// Only record successful changes made by this app. Unlike the pending marker,
+// the record remains useful after a reboot, but is not a live BCD query.
+const hypervisorBootStateFileName = "hypervisor-boot-state.json"
+
+type hypervisorBootStateRecord struct {
+	Target string `json:"target"`
+}
+
+func RecordHypervisorBootState(dataRoot string, enable bool) error {
+	if dataRoot == "" {
+		return nil
+	}
+	target := HypervisorBootAuto
+	if !enable {
+		target = HypervisorBootOff
+	}
+	// WriteJSON requires the existing tmp directory and never initializes a root.
+	return atomicfile.WriteJSON(filepath.Join(dataRoot, "tmp", hypervisorBootStateFileName),
+		hypervisorBootStateRecord{Target: target}, 0o600)
+}
+
+func ReadHypervisorBootState(dataRoot string) string {
+	if dataRoot == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(filepath.Join(dataRoot, "tmp", hypervisorBootStateFileName))
+	var rec hypervisorBootStateRecord
+	if err != nil || json.Unmarshal(raw, &rec) != nil {
+		return ""
+	}
+	switch rec.Target {
+	case HypervisorBootAuto, HypervisorBootOff:
+		return rec.Target
+	default:
+		return ""
+	}
+}

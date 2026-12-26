@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Nwflower/reims-go/internal/guesttools/rootfs"
 	"golang.org/x/net/webdav"
 )
 
@@ -46,23 +47,30 @@ func (s *Server) handleWebDAV(w http.ResponseWriter, r *http.Request) {
 	if !allowPROPFINDDepth(w, r) {
 		return
 	}
+	serveRootWebDAV(w, r, "/dav/"+vm.name, false,
+		func() (*webdav.Handler, error) { return s.getOrCreateDAVHandler(vm, "") },
+		func(err error) { http.Error(w, err.Error(), http.StatusInternalServerError) },
+	)
+}
 
+func serveRootWebDAV(w http.ResponseWriter, r *http.Request, prefix string, driveShare bool,
+	getHandler func() (*webdav.Handler, error), onHandlerErr func(error)) {
 	var src, dst string
 	if r.Method == "MOVE" || r.Method == "COPY" {
 		var status int
-		src, dst, status = davTransferPaths(r, "/dav/"+vm.name, false)
+		src, dst, status = davTransferPaths(r, prefix, driveShare)
 		if status != http.StatusOK {
 			http.Error(w, http.StatusText(status), status)
 			return
 		}
 	}
-	handler, err := s.getOrCreateDAVHandler(vm, "")
+	handler, err := getHandler()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		onHandlerErr(err)
 		return
 	}
 	if dst != "" {
-		if err := handler.FileSystem.(*rootWebDAVFS).checkTransfer(src, dst); err != nil {
+		if err := handler.FileSystem.(*rootfs.RootWebDAVFS).CheckTransfer(src, dst); err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				http.NotFound(w, r)
 				return
@@ -101,7 +109,7 @@ func davTransferPath(requestPath, prefix string, driveShare bool) (string, int) 
 	if !ok || (rel != "" && !strings.HasPrefix(rel, "/")) {
 		return "", http.StatusForbidden
 	}
-	name, err := davRelativePath(rel)
+	name, err := rootfs.DAVRelativePath(rel)
 	if err != nil {
 		return "", http.StatusBadRequest
 	}
@@ -177,14 +185,14 @@ func (s *Server) getOrCreateDAVHandler(vm *registeredVM, drive string) (*webdav.
 		if err != nil {
 			return nil, err
 		}
-		share = sharedRoot{path: abs}
+		share = rootfs.SharedRoot{Path: abs}
 	}
-	fsys, err := newRootWebDAVFS(share, readOnly, !readOnly, nil)
+	fsys, err := rootfs.NewRootWebDAVFS(share, readOnly, !readOnly, nil)
 	if err != nil {
 		return nil, err
 	}
 	if readOnly {
-		fsys.verifyRoot = func(opened *os.Root) error {
+		fsys.VerifyRoot = func(opened *os.Root) error {
 			s.mu.RLock()
 			cur := s.vms[vm.key]
 			if cur == nil || cur.token != vm.token || !cur.driveSharingEnabled ||

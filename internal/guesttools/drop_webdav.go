@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/Nwflower/reims-go/internal/guesttools/rootfs"
 	"golang.org/x/net/webdav"
 )
 
@@ -285,7 +286,7 @@ func resolveDropPath(hostPath, sub string, clipboard bool) (*os.Root, string, os
 	dir, rel := filepath.Dir(hostPath), filepath.Base(hostPath)
 	if clipboard {
 		dir = filepath.VolumeName(hostPath) + string(os.PathSeparator)
-		if err := checkClipboardDrive(dir); err != nil {
+		if err := rootfs.CheckClipboardDrive(dir); err != nil {
 			return nil, "", nil, err
 		}
 		rel = strings.TrimPrefix(hostPath, dir)
@@ -348,7 +349,7 @@ func (f *dropWebDAVFS) OpenFile(_ context.Context, name string, flag int, _ os.F
 	if strings.Contains("/"+name+"/", "/../") {
 		return nil, os.ErrInvalid
 	}
-	rel, err := davRelativePath(name)
+	rel, err := rootfs.DAVRelativePath(name)
 	if err != nil {
 		return nil, err
 	}
@@ -457,7 +458,7 @@ func (f *dropWebDAVFS) Stat(ctx context.Context, name string) (os.FileInfo, erro
 }
 
 func serveDropFile(f webdav.FileSystem, w http.ResponseWriter, r *http.Request, dropID, relPath string) {
-	rel, err := davRelativePath(relPath)
+	rel, err := rootfs.DAVRelativePath(relPath)
 	if !dropIDPattern.MatchString(dropID) || err != nil || rel != relPath || rel == "." {
 		http.Error(w, "invalid drop path", http.StatusBadRequest)
 		return

@@ -53,6 +53,7 @@ type InitInfo struct {
 	// "slot.settings.plugin.panel"); check HasFeature instead of comparing versions.
 	Features      []string          `json:"features,omitempty"`
 	DataDir       string            `json:"dataDir"`
+	AppDataRoot   string            `json:"appDataRoot,omitempty"`
 	Locale        string            `json:"locale,omitempty"`
 	FallbackChain []string          `json:"fallbackChain,omitempty"`
 	L10nBundle    map[string]string `json:"l10nBundle,omitempty"`

@@ -103,19 +103,16 @@ export function buildCreatePayload(effectiveOpts: CreateOpts, captureSupported: 
   if (!captureSupported) {
     delete p.capture
   }
-  if (p.source_mode === 'offline') {
-    p.installer = ''
-    p.disk = ''
-  } else if (p.source_mode === 'apple') {
-    p.installer = ''
-    p.disk = ''
-  } else if (p.source_mode === 'installer') {
-    p.macos = ''
-    p.disk = ''
-  } else {
-    p.macos = ''
-    p.installer = ''
+  if (p.source_mode !== 'installer') p.installer = ''
+  if (p.source_mode !== 'offline' && p.source_mode !== 'apple') p.macos = ''
+  if (p.source_mode === 'disk') {
+    delete p.physical_disk_id
     p.disk_size = ''
+  } else if (p.physical_disk_id) {
+    p.disk_mode = 'in-place'
+    p.disk_size = ''
+  } else {
+    p.disk = ''
   }
   return p
 }

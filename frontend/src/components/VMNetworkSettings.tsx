@@ -12,12 +12,13 @@ import { api } from '../wails'
 
 type Mode = 'off' | 'nat' | 'bridge'
 
-export function VMNetworkSettings({ name, locale, running, disabled, stagedDirty, onBusy, onSaved }: {
+export function VMNetworkSettings({ name, locale, running, disabled, stagedDirty, packetUplink, onBusy, onSaved }: {
   name: string
   locale: Locale
   running: boolean
   disabled: boolean
   stagedDirty: boolean
+  packetUplink: boolean
   onBusy: (busy: boolean) => void
   onSaved: () => void
 }) {
@@ -98,7 +99,7 @@ export function VMNetworkSettings({ name, locale, running, disabled, stagedDirty
           <Segmented label={tr('networkTitle')} value={mode} wide onChange={setMode} options={[
             { value: 'off', label: tr('off') },
             { value: 'nat', label: tr('networkNAT') },
-            { value: 'bridge', label: tr('networkBridge') },
+            ...(packetUplink || mode === 'bridge' || state?.mode === 'bridge' ? [{ value: 'bridge' as const, label: tr('networkBridge') }] : []),
           ]} />
         }
       />

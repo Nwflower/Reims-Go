@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/Nwflower/reims-go/internal/appwindow"
 )
 
 func TestParseWindowArgs(t *testing.T) {
@@ -32,6 +34,10 @@ func TestParseWindowArgs(t *testing.T) {
 		{[]string{"--wait-pid=0"}, WindowArgs{}, false},
 		{[]string{"--wait-pid=abc"}, WindowArgs{}, false},
 		{[]string{"--background", "--resume-vm=m0", "--start-result=result.json"}, WindowArgs{Background: true, ResumeVM: "m0", StartResult: "result.json"}, true},
+		{[]string{"--background", "--start-vm=m0", "--headless", "--start-result=result.json"}, WindowArgs{Background: true, StartVM: "m0", StartResult: "result.json", Headless: true}, true},
+		{[]string{"--background", "--resume-vm=m0", "--headless"}, WindowArgs{Background: true, ResumeVM: "m0", Headless: true}, true},
+		{[]string{"--headless"}, WindowArgs{Headless: true}, false},
+		{[]string{"--background", "--headless"}, WindowArgs{Background: true, Headless: true}, false},
 		{[]string{"--resume-vm="}, WindowArgs{}, false},
 		{[]string{"--resume-vm=m0", "--start-vm=m0"}, WindowArgs{ResumeVM: "m0", StartVM: "m0"}, false},
 	}
@@ -62,7 +68,7 @@ func TestWindowArgsRoundTrip(t *testing.T) {
 }
 
 func TestResumeWindowArgsRoundTrip(t *testing.T) {
-	w := WindowArgs{Background: true, ResumeVM: "mac os", StartResult: "cli-start-42.json"}
+	w := WindowArgs{Background: true, ResumeVM: "mac os", StartResult: "cli-start-42.json", Headless: true}
 	if got, ok := ParseWindowArgs(w.Args()); !ok || got != w {
 		t.Fatalf("恢复请求往返解析 = %+v, %v", got, ok)
 	}
@@ -71,7 +77,7 @@ func TestResumeWindowArgsRoundTrip(t *testing.T) {
 func TestStartResultRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	okPath := filepath.Join(dir, "cli-start-1.json")
-	if err := WriteStartResult(okPath, nil); err != nil {
+	if err := appwindow.WriteStartResult(okPath, nil); err != nil {
 		t.Fatal(err)
 	}
 	res, err := waitStartResult(context.Background(), okPath, time.Second)
@@ -85,7 +91,7 @@ func TestStartResultRoundTrip(t *testing.T) {
 	failPath := filepath.Join(dir, "cli-start-2.json")
 	go func() {
 		time.Sleep(300 * time.Millisecond)
-		_ = WriteStartResult(failPath, errors.New("not enough memory"))
+		_ = appwindow.WriteStartResult(failPath, errors.New("not enough memory"))
 	}()
 	res, err = waitStartResult(context.Background(), failPath, 5*time.Second)
 	if err != nil || res.OK || res.Error != "not enough memory" {

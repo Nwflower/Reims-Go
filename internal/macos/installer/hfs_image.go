@@ -392,6 +392,20 @@ func writeHFSPlusVolume(out *os.File, partOff int64, totalBlocks uint32, label s
 	return nil
 }
 
+// hfsHeaderNode builds a B-tree header node (node 0). The first 14 bytes are
+// the BTNodeDescriptor; the header record (Apple's packed BTHeaderRec in
+// HFSPlusFormat.h / TN1150) starts at node offset 14 and occupies 106 bytes:
+//
+//	14 treeDepth(u16)      16 rootNode(u32)       20 leafRecords(u32)
+//	24 firstLeafNode(u32)  28 lastLeafNode(u32)   32 nodeSize(u16)
+//	34 maxKeyLength(u16)   36 totalNodes(u32)     40 freeNodes(u32)
+//	44 reserved1(u16)      46 clumpSize(u32)      50 btreeType(u8)
+//	51 keyCompareType(u8)  52 attributes(u32)     56 reserved3[16] (64 bytes)
+//
+// The record ends at 120, followed by the 128-byte user data record at 120
+// and the map record at 248. Note nodeSize is at 14+18=32, not 38, and
+// BTHeaderRec has no numBTreeNodes field (totalNodes is at 36). Keep these in
+// sync with TestHFSHeaderNodeCatalogBTHeaderRecLayout.
 func hfsHeaderNode(nodeSize int, nodes uint32, maxKey uint16, attrs uint32, compare byte, leafRecs uint32) []byte {
 	n := make([]byte, nodeSize)
 	n[8] = 1 // kBTHeaderNode

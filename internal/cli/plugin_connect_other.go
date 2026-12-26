@@ -1,9 +1,13 @@
-//go:build !windows
+//go:build !windows && !unix
 
 package cli
 
-import "errors"
+import (
+	"context"
+	"errors"
+	"net"
+)
 
-func pluginConnect([]string, string) error {
-	return errors.New("plugin connect is available on Windows desktop builds")
+func dialPluginControl(context.Context, string) (net.Conn, error) {
+	return nil, errors.New("plugin connect is available on desktop builds with local control")
 }

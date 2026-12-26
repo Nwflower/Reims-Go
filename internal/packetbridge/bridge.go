@@ -10,13 +10,13 @@ import (
 	"io"
 	"net"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/networkmsg"
+	"github.com/Nwflower/reims-go/internal/privsock"
 )
 
 const bridgeSendQueueSize = 512
@@ -321,8 +321,11 @@ func openBridgeListener(cfg *Config) (net.Listener, error) {
 	if err := RequireUnixEndpoint(cfg.SocketPath, cfg.Port); err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(filepath.Dir(cfg.SocketPath), 0o755); err != nil {
+	if err := privsock.Prepare(cfg.SocketPath); err != nil {
 		return nil, networkmsg.Error("packet_loopback", err)
+	}
+	if info, err := os.Lstat(cfg.SocketPath); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return nil, networkmsg.Error("packet_loopback", errors.New("unix socket path is a symlink"))
 	}
 	_ = os.Remove(cfg.SocketPath)
 	l, err := net.Listen("unix", cfg.SocketPath)
@@ -463,7 +466,11 @@ func (b *Bridge) serveGuest(conn net.Conn) {
 	}
 	b.conn = conn
 	b.mu.Unlock()
-	b.readGuest(conn)
+	var send func([][]byte) int
+	if b.hub != nil && b.hub.capture != nil {
+		send = b.hub.capture.writePackets
+	}
+	b.readGuest(conn, send)
 	b.mu.Lock()
 	if b.conn == conn {
 		b.conn = nil
@@ -471,41 +478,57 @@ func (b *Bridge) serveGuest(conn net.Conn) {
 	b.mu.Unlock()
 }
 
-func (b *Bridge) readGuest(conn net.Conn) {
-	br := bufio.NewReaderSize(conn, 64*1024)
-	frameBuf := make([]byte, 65536)
-	var size [4]byte
+const (
+	maxGuestFrame = 65536
+	maxGuestBatch = 32
+)
+
+// Only wait for the first complete frame. Drain complete neighbours already
+// buffered by this read without adding a batching timer to ARP or interactive traffic.
+// send consumes the borrowed slices synchronously, before the reader reuses them.
+func (b *Bridge) readGuest(conn io.Reader, send func([][]byte) int) {
+	br := bufio.NewReaderSize(conn, 4+maxGuestFrame)
+	packets := make([][]byte, 0, maxGuestBatch)
 	for {
-		if _, err := io.ReadFull(br, size[:]); err != nil {
+		header, err := br.Peek(4)
+		if err != nil {
 			return
 		}
-		n := binary.BigEndian.Uint32(size[:])
-		if n < 14 || n > 65536 {
+		n := binary.BigEndian.Uint32(header)
+		if n < 14 || n > maxGuestFrame {
 			return
 		}
-		frame := frameBuf[:n]
-		if _, err := io.ReadFull(br, frame); err != nil {
+		if _, err := br.Peek(4 + int(n)); err != nil {
 			return
 		}
-		if b.translator == nil || !bytes.Equal(frame[6:12], b.translator.guest) {
-			continue
-		}
-		b.translator.learnGuest(frame)
-		if b.hub != nil && b.hub.forwardLocal(b, frame) {
-			continue
-		}
-		if b.hub != nil && b.hub.forwardHost(b, frame) {
-			continue
-		}
-		packet, ok := b.translator.outbound(frame)
-		if !ok {
-			continue
-		}
-		if b.hub != nil && b.hub.capture != nil {
-			if err := b.hub.capture.write(packet); err == nil {
-				b.sent.Add(1)
+		data, _ := br.Peek(br.Buffered())
+		packets = packets[:0]
+		used := 0
+		for len(data)-used >= 4 && len(packets) < maxGuestBatch {
+			size := binary.BigEndian.Uint32(data[used:])
+			if size < 14 || size > maxGuestFrame || int(size) > len(data)-used-4 {
+				break // Flush valid frames before waiting for or rejecting the next one.
+			}
+			end := used + 4 + int(size)
+			frame := data[used+4 : end : end]
+			used = end
+			if b.translator == nil || !bytes.Equal(frame[6:12], b.translator.guest) {
+				continue
+			}
+			b.translator.learnGuest(frame)
+			if b.hub != nil && (b.hub.forwardLocal(b, frame) || b.hub.forwardHost(b, frame)) {
+				continue
+			}
+			if packet, ok := b.translator.outbound(frame); ok {
+				packets = append(packets, packet)
 			}
 		}
+		if len(packets) > 0 && send != nil {
+			sent := send(packets)
+			b.sent.Add(uint64(sent))
+			b.dropped.Add(uint64(len(packets) - sent))
+		}
+		_, _ = br.Discard(used)
 	}
 }
 

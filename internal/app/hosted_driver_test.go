@@ -53,7 +53,6 @@ func newTwoDriverApp(t *testing.T) *twoDriverApp {
 		vm: vmInventoryController{
 			transitions:    map[string]string{},
 			pendingChanges: map[string][]PendingChange{},
-			diskPaths:      map[string]cachedDiskPath{},
 			procSamples:    map[string]host.ProcessSample{},
 		},
 	}

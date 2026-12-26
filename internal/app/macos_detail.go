@@ -7,6 +7,8 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
+	"github.com/Nwflower/reims-go/internal/macos/startprep"
+	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
@@ -26,6 +28,81 @@ func macOSDetailFromVMInfo(vm driver.VMInfo) (reims.VMDetail, error) {
 
 func (a *App) GetVMDetail(name string) (reims.VMDetail, error) {
 	return a.getVMDetail(name, a.vmDeleteEpoch(name))
+}
+
+func (a *App) GetVMExtraDevices(name string) ([]reims.ExtraDevice, error) {
+	c, err := a.client()
+	if err != nil {
+		return nil, err
+	}
+	vm, err := c.Show(a.baseCtx(), name)
+	if err != nil {
+		return nil, err
+	}
+	return reims.ExtraDevices(vm.ExtraArgs)
+}
+
+func (a *App) ChangeVMExtraDevice(name, action, value string) ([]reims.ExtraDevice, error) {
+	if err := a.requireWritableDataRoot(); err != nil {
+		return nil, err
+	}
+	unlock := a.lockVMNetwork(name)
+	defer unlock()
+	c, err := a.client()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(a.baseCtx(), 30*time.Second)
+	defer cancel()
+	vm, release, err := startprep.LockMutableVM(ctx, c, name)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	record, err := reims.ReadNetworkRecord(vm.Directory)
+	if err != nil {
+		return nil, err
+	}
+	if record.Corrupt || record.Pending {
+		return nil, networkmsg.Localize(networkmsg.Error("packet_pending", nil), a.locale())
+	}
+	devices, err := c.ChangeExtraDevice(ctx, vm, action, value)
+	if err == nil {
+		a.wakePoll()
+		a.emitStateChanged()
+	}
+	return devices, err
+}
+
+func (a *App) GetVMUSB(name string) (reims.USBStatus, error) {
+	c, err := a.client()
+	if err != nil {
+		return reims.USBStatus{}, err
+	}
+	ctx, cancel := context.WithTimeout(a.baseCtx(), 10*time.Second)
+	defer cancel()
+	return c.ListUSB(ctx, name)
+}
+
+func (a *App) SetVMUSB(name, id string, selected bool) (reims.USBStatus, error) {
+	if err := a.requireWritableDataRoot(); err != nil {
+		return reims.USBStatus{}, err
+	}
+	c, err := a.client()
+	if err != nil {
+		return reims.USBStatus{}, err
+	}
+	ctx, cancel := context.WithTimeout(a.baseCtx(), 30*time.Second)
+	defer cancel()
+	_, release, err := startprep.LockMutableVM(ctx, c, name)
+	if err != nil {
+		return reims.USBStatus{}, err
+	}
+	defer release()
+	status, err := c.SetUSB(ctx, name, id, selected)
+	a.wakePoll()
+	a.emitStateChanged()
+	return status, err
 }
 
 func (a *App) getVMDetail(name string, epoch uint64) (reims.VMDetail, error) {

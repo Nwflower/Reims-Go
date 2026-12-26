@@ -50,24 +50,6 @@ func HasSMBIOSType17Arg(extraArgs string) bool {
 	return false
 }
 
-// MergeSMBIOSType17Args appends `-smbios type=17,...` to existing extra-args
-// unless a Type 17 SMBIOS override is already present.
-func MergeSMBIOSType17Args(existing string, speedMHz, memoryType int, includeMemoryType bool) string {
-	trimmed := strings.TrimSpace(existing)
-	if HasSMBIOSType17Arg(trimmed) {
-		return trimmed
-	}
-	val := BuildSMBIOSType17Value(speedMHz, memoryType, includeMemoryType)
-	if val == "" {
-		return trimmed
-	}
-	flag := "-smbios " + val
-	if trimmed == "" {
-		return flag
-	}
-	return trimmed + " " + flag
-}
-
 type smbiosProbeKey struct {
 	path  string
 	mtime int64

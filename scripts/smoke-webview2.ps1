@@ -55,25 +55,122 @@ function Wait-Element {
     throw "Timed out waiting for '$Name' in Reims-Go (PID $($app.Id))"
 }
 
+function Get-SelectedRadioState {
+    $ae = [System.Windows.Automation.AutomationElement]
+    $sip = [System.Windows.Automation.SelectionItemPattern]
+    $app.Refresh()
+    if ($app.HasExited) { throw "Reims-Go exited while checking radio selection (exit $($app.ExitCode))" }
+    if ($app.MainWindowHandle -eq [IntPtr]::Zero) { return $null }
+    $cond = [System.Windows.Automation.AndCondition]::new(
+        [System.Windows.Automation.PropertyCondition]::new($ae::ControlTypeProperty, [System.Windows.Automation.ControlType]::RadioButton),
+        [System.Windows.Automation.PropertyCondition]::new($sip::IsSelectedProperty, $true)
+    )
+    try {
+        return $null -ne $ae::FromHandle($app.MainWindowHandle).FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
+    } catch {
+        $cause = if ($_.Exception.InnerException) { $_.Exception.InnerException } else { $_.Exception }
+        if ($cause -is [System.Windows.Automation.ElementNotAvailableException]) { return $null }
+        throw
+    }
+}
+
+function Wait-CustomSelection {
+    param(
+        [System.Windows.Automation.AutomationElement]$Field,
+        [string]$ExpectedValue,
+        [bool]$HadSelectedRadio,
+        [int]$Seconds = 10
+    )
+
+    $editType = [System.Windows.Automation.ControlType]::Edit
+    $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $current = $Field
+    while ($watch.Elapsed.TotalSeconds -lt $Seconds) {
+        $app.Refresh()
+        if ($app.HasExited) { throw "Reims-Go exited before custom folder value committed (exit $($app.ExitCode))" }
+        $valueMatches = $false
+        try {
+            $valueMatches = $current.GetCurrentPattern($valuePattern).Current.Value -ceq $ExpectedValue
+        } catch {
+            $cause = if ($_.Exception.InnerException) { $_.Exception.InnerException } else { $_.Exception }
+            if ($cause -is [System.Windows.Automation.ElementNotAvailableException]) {
+                $remaining = $Seconds - $watch.Elapsed.TotalSeconds
+                if ($remaining -le 0) { break }
+                $current = Wait-Element -Name $labels.setupOther -Type $editType -Seconds ([int][Math]::Ceiling($remaining)) -Enabled
+                continue
+            }
+            throw
+        }
+        if ($valueMatches) {
+            if (-not $HadSelectedRadio) {
+                Start-Sleep -Milliseconds 250
+                return
+            }
+            if ((Get-SelectedRadioState) -eq $false) {
+                return
+            }
+        }
+        Start-Sleep -Milliseconds 150
+    }
+    throw "Timed out waiting for custom folder selection in Reims-Go (PID $($app.Id))"
+}
+
+function Invoke-Button {
+    param([string]$Name, [int]$Seconds = 10)
+
+    $buttonType = [System.Windows.Automation.ControlType]::Button
+    $invokePattern = [System.Windows.Automation.InvokePattern]::Pattern
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    while ($watch.Elapsed.TotalSeconds -lt $Seconds) {
+        $remaining = $Seconds - $watch.Elapsed.TotalSeconds
+        if ($remaining -le 0) { break }
+        $target = Wait-Element -Name $Name -Type $buttonType -Seconds ([int][Math]::Ceiling($remaining)) -Enabled
+        try {
+            $target.GetCurrentPattern($invokePattern).Invoke()
+            return
+        } catch {
+            $cause = if ($_.Exception.InnerException) { $_.Exception.InnerException } else { $_.Exception }
+            if (
+                $cause -is [System.Windows.Automation.ElementNotEnabledException] -or
+                $cause -is [System.Windows.Automation.ElementNotAvailableException]
+            ) {
+                Start-Sleep -Milliseconds 150
+                continue
+            }
+            throw
+        }
+    }
+    throw "Timed out invoking button '$Name' in Reims-Go (PID $($app.Id))"
+}
+
 $app = [Diagnostics.Process]::Start($start)
 $stdout = $app.StandardOutput.ReadToEndAsync()
 $stderr = $app.StandardError.ReadToEndAsync()
 $passed = $false
 try {
     $button = [System.Windows.Automation.ControlType]::Button
-    $invoke = [System.Windows.Automation.InvokePattern]::Pattern
     $value = [System.Windows.Automation.ValuePattern]::Pattern
 
     Wait-Element -Name $labels.setupTitle -Seconds 45 | Out-Null
     Wait-Element -Name $labels.setupContinue -Type $button -Enabled | Out-Null
     if (Test-Path -LiteralPath $location) { throw 'Setup persisted a location before confirmation' }
+    $hadSelectedRadio = $null
+    $radioWatch = [Diagnostics.Stopwatch]::StartNew()
+    while ($radioWatch.Elapsed.TotalSeconds -lt 10) {
+        $hadSelectedRadio = Get-SelectedRadioState
+        if ($null -ne $hadSelectedRadio) { break }
+        Start-Sleep -Milliseconds 150
+    }
+    if ($null -eq $hadSelectedRadio) {
+        throw "Timed out waiting for main window handle before reading radio selection in Reims-Go (PID $($app.Id))"
+    }
 
-    $other = Wait-Element -Name $labels.setupOther -Type $button -Enabled
-    $other.GetCurrentPattern($invoke).Invoke()
+    Invoke-Button -Name $labels.setupOther
     $field = Wait-Element -Name $labels.setupOther -Type ([System.Windows.Automation.ControlType]::Edit) -Enabled
     $field.GetCurrentPattern($value).SetValue($dataRoot)
-    $next = Wait-Element -Name $labels.setupContinue -Type $button -Enabled
-    $next.GetCurrentPattern($invoke).Invoke()
+    Wait-CustomSelection -Field $field -ExpectedValue $dataRoot -HadSelectedRadio $hadSelectedRadio
+    Invoke-Button -Name $labels.setupContinue
 
     Wait-Element -Name $labels.setupRuntimeTitle | Out-Null
     foreach ($file in @($location, (Join-Path $dataRoot 'reims-go.json'))) {

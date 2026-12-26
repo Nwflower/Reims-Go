@@ -1,24 +1,15 @@
+//go:build darwin
+
 package applevz
 
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os/exec"
 	"slices"
 	"time"
 )
-
-// RestoreImage is metadata from the framework, not an installer or a user URL.
-type RestoreImage struct {
-	Version string `json:"version"`
-	Build   string `json:"build"`
-	URL     string `json:"url,omitempty"`
-}
-
-// ErrRestoreCatalogUnsupported distinguishes old runners from network failure.
-var ErrRestoreCatalogUnsupported = errors.New("this Nivfold build does not support restore image downloads")
 
 // LatestRestoreImage queries Apple via Nivfold without transferring the image.
 func (d *Driver) LatestRestoreImage(ctx context.Context) (RestoreImage, error) {

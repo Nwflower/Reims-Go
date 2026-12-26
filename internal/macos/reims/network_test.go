@@ -159,20 +159,3 @@ func TestReadNetworkRecordAndVMConfig(t *testing.T) {
 		t.Fatalf("ReadVMNetworkEnabled = (%v, %v), want (false, true)", enabled, found)
 	}
 }
-
-func TestVMUnixSocketPathLengthGuard(t *testing.T) {
-	shortDir := filepath.Join("D:", "vms", "mac")
-	if got := VMUnixSocketPath(shortDir, filepath.Join("D:", "tmp"), "mac", "bridge.sock"); got != filepath.Join(shortDir, "bridge.sock") {
-		t.Fatalf("short path = %q", got)
-	}
-	longDir := filepath.Join("D:", strings.Repeat("a", 50), strings.Repeat("b", 60))
-	got := VMUnixSocketPath(longDir, filepath.Join("D:", "tmp"), "mac", "bridge.sock")
-	if len(got) > 100 || !strings.HasPrefix(got, filepath.Join("D:", "tmp")) {
-		t.Fatalf("fallback tmpDir path = %q (len %d)", got, len(got))
-	}
-	// Even when tmpDir itself is > 100 bytes, path stays <= 100 bytes.
-	got2 := VMUnixSocketPath(longDir, longDir, "mac", "bridge.sock")
-	if len(got2) > 100 {
-		t.Fatalf("double-long fallback path = %q (len %d > 100)", got2, len(got2))
-	}
-}

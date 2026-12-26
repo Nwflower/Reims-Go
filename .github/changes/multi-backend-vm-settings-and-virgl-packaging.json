@@ -1,0 +1,7 @@
+{
+  "group": "improvements",
+  "order": 32,
+  "authors": ["Nwflower"],
+  "zh": "为非 macOS 虚拟机打通通用设置和插件设置入口，补齐 Android 与 Linux VMM 驱动配置项，修复 VMM 指针事件坐标记忆问题，并支持打包 Linux 侧车时通过 --gpu-dll-dir 附带可选的 VirGL 动态库。",
+  "en": "Expose unified VM and plugin settings for non-macOS drivers, add configuration schemas and details for Android and Linux VMM drivers, remember the last pointer coordinates in the VMM console driver for button events, and allow Linux sidecar packaging to bundle optional VirGL DLLs via --gpu-dll-dir."
+}

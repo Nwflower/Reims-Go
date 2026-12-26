@@ -13,7 +13,7 @@ import (
 func writeCompleteFakeRuntime(t *testing.T, dir string, m Manifest) {
 	t.Helper()
 	writeFakeRuntime(t, dir, m)
-	qemu := filepath.Join(dir, "qemu", "bin", "qemu-system-x86_64.exe")
+	qemu := filepath.Join(dir, "qemu", "bin", testQemuName())
 	if err := os.MkdirAll(filepath.Dir(qemu), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -35,17 +35,17 @@ func TestInstallFromArchiveValidatesRequiredFilesBeforeReplace(t *testing.T) {
 		missingArchive := filepath.Join(t.TempDir(), "missing.tar.zst")
 		writeTestTarZst(t, missingArchive, []tarEntry{
 			{name: "manifest.json", body: `{"commit":"abc1234"}`},
-			{name: "bin/reims-ctl.exe", body: "ctl"},
+			{name: testControlRel(), body: "ctl"},
 		})
-		if _, err := InstallFromArchive(cfg, missingArchive); err == nil || !strings.Contains(err.Error(), "qemu-system-x86_64.exe") {
+		if _, err := InstallFromArchive(cfg, missingArchive); err == nil || !strings.Contains(err.Error(), testQemuName()) {
 			t.Fatalf("expected missing qemu error, got %v", err)
 		}
 
 		emptyArchive := filepath.Join(t.TempDir(), "empty.tar.zst")
 		writeTestTarZst(t, emptyArchive, []tarEntry{
 			{name: "manifest.json", body: `{"commit":"abc1234"}`},
-			{name: "bin/reims-ctl.exe", body: "ctl"},
-			{name: "qemu/bin/qemu-system-x86_64.exe", body: ""},
+			{name: testControlRel(), body: "ctl"},
+			{name: testQemuRel(), body: ""},
 		})
 		if _, err := InstallFromArchive(cfg, emptyArchive); err == nil || !strings.Contains(err.Error(), "is empty") {
 			t.Fatalf("expected empty required file error, got %v", err)
@@ -163,7 +163,7 @@ func TestRecoverReplacementsPreservesAmbiguousAndHealsOnReinstall(t *testing.T) 
 		if !errors.Is(err, ErrAmbiguousReplacement) {
 			t.Fatalf("expected ErrAmbiguousReplacement for incomplete target, got %v", err)
 		}
-		if _, statErr := os.Stat(filepath.Join(backup, "qemu", "bin", "qemu-system-x86_64.exe")); statErr != nil {
+		if _, statErr := os.Stat(filepath.Join(backup, "qemu", "bin", testQemuName())); statErr != nil {
 			t.Fatalf("usable backup was deleted despite incomplete target: %v", statErr)
 		}
 
@@ -171,13 +171,13 @@ func TestRecoverReplacementsPreservesAmbiguousAndHealsOnReinstall(t *testing.T) 
 		good := filepath.Join(t.TempDir(), "abc1234.tar.zst")
 		writeTestTarZst(t, good, []tarEntry{
 			{name: "manifest.json", body: `{"commit":"abc1234"}`},
-			{name: "bin/reims-ctl.exe", body: "ctl-new"},
-			{name: "qemu/bin/qemu-system-x86_64.exe", body: "qemu-new"},
+			{name: testControlRel(), body: "ctl-new"},
+			{name: testQemuRel(), body: "qemu-new"},
 		})
 		if _, err := InstallFromArchive(cfg, good); err != nil {
 			t.Fatalf("reinstall over ambiguous pair failed: %v", err)
 		}
-		if got, err := os.ReadFile(filepath.Join(incompleteTarget, "qemu", "bin", "qemu-system-x86_64.exe")); err != nil || string(got) != "qemu-new" {
+		if got, err := os.ReadFile(filepath.Join(incompleteTarget, "qemu", "bin", testQemuName())); err != nil || string(got) != "qemu-new" {
 			t.Fatalf("reinstalled runtime missing new qemu binary: %q, %v", got, err)
 		}
 		if _, err := os.Lstat(backup); !os.IsNotExist(err) {

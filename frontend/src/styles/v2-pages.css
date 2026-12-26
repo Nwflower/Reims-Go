@@ -202,7 +202,7 @@
     transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
   }
   .plugin-perm-btn:hover { background: var(--surface-hover); border-color: var(--border-strong); color: var(--text); }
-  .plugin-perm-btn.is-high { border-color: var(--warn-border, var(--border)); color: var(--warn-text); }
+  .plugin-perm-btn.is-high { border-color: var(--notice-border); color: var(--warn-text); }
   .plugin-builtin-fold-head {
     width: 100%; padding: 12px 16px; border: none; background: transparent;
     display: flex; align-items: center; justify-content: space-between;

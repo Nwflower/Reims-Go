@@ -11,22 +11,13 @@ import (
 	"github.com/Nwflower/reims-go/internal/i18n"
 )
 
-// inspectHardware returns basic host facts on non-Windows machines.
-// On Linux the KVM device stands in for the Windows WHPX readiness flag so the
-// frontend's host-readiness check reflects the actual acceleration available
-// to the reims-vgpu/QEMU runtime.
+func nativeArch() string { return runtime.GOARCH }
+
+// Inspect returns basic host facts on non-Windows dev machines (e.g., macOS).
 func inspectHardware(dataRoot string) Report {
 	displays := probeDisplays()
 	primary := PrimaryDisplayOf(displays)
 	presets, rec := RecommendDisplayPresets(primary)
-	hypervisor := WHPXUnsupported
-	if runtime.GOOS == "linux" {
-		if st, err := os.Stat("/dev/kvm"); err == nil && (st.Mode()&os.ModeCharDevice) != 0 {
-			hypervisor = WHPXReady
-		} else {
-			hypervisor = WHPXNoHypervisor
-		}
-	}
 	report := Report{
 		OS:                    runtime.GOOS,
 		Arch:                  runtime.GOARCH,
@@ -35,7 +26,8 @@ func inspectHardware(dataRoot string) Report {
 		DataRoot:              dataRoot,
 		Timezone:              DetectHostTimezone(),
 		DeepBackingChains:     InspectVMDiskChains(dataRoot),
-		WHPX:                  hypervisor,
+		WHPX:                  WHPXUnsupported,
+		KVM:                   probeHostKVM(),
 		Displays:              displays,
 		PrimaryDisplay:        primary,
 		RecommendedResolution: rec,
@@ -44,25 +36,13 @@ func inspectHardware(dataRoot string) Report {
 		Audio:                 ProbeAudio(),
 	}
 	inspectPlatformResources(&report)
-	if runtime.GOOS == "linux" {
-		report.GPUs = linuxProbeVulkanGPUs()
-		if len(report.GPUs) > 0 {
-			best := report.GPUs[0]
-			report.RecommendedGPU = &best
-		}
-	}
+	gpus := ProbeVulkanGPUs()
+	report.GPUs = gpus
+	report.RecommendedGPU = PickRecommendedGPU(gpus)
 	return report
 }
 
 func ConfigureVulkanDrivers() {}
-
-// ProbeVulkanGPUs returns no adapters on hosts without Vulkan probing.
-func ProbeVulkanGPUs() []GPUInfo {
-	if runtime.GOOS == "linux" {
-		return linuxProbeVulkanGPUs()
-	}
-	return nil
-}
 
 // ProbeAudio returns a non-Windows stub audio report for dev/test hosts.
 func ProbeAudio() AudioInfo {
@@ -95,6 +75,8 @@ func fileActualSize(_ string, fallback uint64) uint64 { return fallback }
 // Currently only Windows raw device passthrough is implemented.
 func ListRawPartitions(dataRoot string) ([]RawDiskCandidate, error) { return nil, nil }
 
+func ListPhysicalInstallDisks(dataRoot string) ([]RawDiskCandidate, error) { return nil, nil }
+
 // Drive is a disk a data folder could go on.
 type Drive struct {
 	Root       string  `json:"root"`
@@ -102,16 +84,6 @@ type Drive struct {
 	System     bool    `json:"system"`
 	External   bool    `json:"external"`
 	VolumeGUID string  `json:"volume_guid,omitempty"`
-}
-
-// ListDrives returns the home directory's volume on dev/preview hosts.
-func ListDrives() []Drive {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil
-	}
-	free, _ := FreeGB(home)
-	return []Drive{{Root: home, FreeGB: free, System: true}}
 }
 
 // FreeGB is the free space on the volume holding path.

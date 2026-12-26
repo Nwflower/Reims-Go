@@ -214,7 +214,7 @@ export const AppSettingsPage: React.FC<Props> = ({
                 <div className="row-right">
                   <PopupSelect<string>
                     label={tr('agentTakeoverPauseTitle')}
-                    value={String(config.agent_takeover_pause_sec ?? 5)}
+                    value={String(config.agent_takeover_pause_sec ?? 3)}
                     onChange={(v) => guard(() => api.SetAgentTakeoverPauseSec(Number(v)))()}
                     options={[
                       { value: '0', label: tr('agentTakeoverPauseManual') },

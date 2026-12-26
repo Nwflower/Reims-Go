@@ -126,7 +126,7 @@ func (c *capture) read() ([]byte, error) {
 	return append([]byte(nil), buf[:n]...), nil
 }
 
-func (c *capture) write(frame []byte) error { return c.send(frame) }
+func (c *capture) write(frame []byte) error     { return c.send(frame) }
 func (c *capture) writeHost(frame []byte) error { return c.send(frame) }
 
 func (c *capture) send(frame []byte) error {
@@ -191,3 +191,16 @@ func (c *capture) reopen() error {
 }
 
 var _ = time.Second
+
+// writePackets sends a batch of guest frames over the AF_PACKET socket and
+// returns how many were handed to the kernel. Linux has no batched send queue
+// like Windows' PACKET_TX_RING path, so each frame is sent individually.
+func (c *capture) writePackets(packets [][]byte) int {
+	sent := 0
+	for _, frame := range packets {
+		if c.send(frame) == nil {
+			sent++
+		}
+	}
+	return sent
+}

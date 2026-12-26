@@ -42,13 +42,23 @@ func (m *Manager) InstallArchiveWithSource(ctx context.Context, archivePath stri
 		return nil, errors.New("plugin state not loaded")
 	}
 	rec := m.state.Plugins[installed.Manifest.ID]
+	officialMarket := source == SourceMarket && installed.Trust == TrustOfficial
 	if rec == nil {
-		rec = &PluginRecord{
-			ID:      installed.Manifest.ID,
-			Source:  source,
-			Enabled: false,
+		rec = &PluginRecord{ID: installed.Manifest.ID}
+		// Establish the initial pin from the verified archive. Updates must
+		// preserve disabled choices and pass the existing approval gate below.
+		if officialMarket && !m.safeMode {
+			rec.ApprovedPermissions = append([]string(nil), installed.Manifest.Permissions...)
+			rec.ApprovedEntryHash = installed.EntryHash
+			rec.Enabled = true
 		}
 		m.state.Plugins[installed.Manifest.ID] = rec
+	} else if rec.Source == SourceMarket && rec.Trust == TrustOfficial && !officialMarket {
+		// Do not transfer automatic approval to a sideload or a less trusted
+		// replacement, even with identical entry bytes.
+		rec.ApprovedPermissions = nil
+		rec.ApprovedEntryHash = ""
+		rec.Enabled = false
 	}
 	// Preserve previously installed versions for rollback (§9).
 	foundVer := false
@@ -168,7 +178,8 @@ func (m *Manager) Enable(ctx context.Context, id string, approveHighRisk bool) e
 	prevApprovedHash := rec.ApprovedEntryHash
 	rec.Enabled = true
 	rec.UpdatedAt = time.Now()
-	if approveHighRisk {
+	officialMarket := info.Source == SourceMarket && info.Trust == TrustOfficial
+	if approveHighRisk || officialMarket {
 		perms := make([]string, 0, len(info.Permissions))
 		for _, p := range info.Permissions {
 			perms = append(perms, p.Name)
@@ -181,7 +192,10 @@ func (m *Manager) Enable(ctx context.Context, id string, approveHighRisk bool) e
 	recCopy.ApprovedPermissions = append([]string(nil), rec.ApprovedPermissions...)
 	m.mu.Unlock()
 
-	if approveHighRisk && dir != "" && info.Source != SourceBuiltin && info.Source != SourceBundled {
+	// Re-read pinned entries before enabling, even if the plugin was disabled
+	// and its files changed after the registry was populated.
+	recheck := approveHighRisk || officialMarket || prevApprovedHash != ""
+	if recheck && dir != "" && info.Source != SourceBuiltin && info.Source != SourceBundled {
 		if err := m.registerExternalDir(dir, &recCopy, false); err != nil {
 			m.mu.Lock()
 			rec.Enabled = prevEnabled

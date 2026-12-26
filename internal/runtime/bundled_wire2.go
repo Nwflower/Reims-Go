@@ -62,8 +62,8 @@ func isWire2Provider(m Manifest) bool {
 		return false
 	}
 	prefix := releasePrefix(m.Commit)
-	official := m.UpstreamRepo == "https://github.com/"+DefaultReleasesRepo ||
-		m.UpstreamRepo == "https://git.lzgzxs.xyz/"+DefaultReleasesRepo
+	official := strings.EqualFold(m.UpstreamRepo, "https://github.com/"+DefaultReleasesRepo) ||
+		strings.EqualFold(m.UpstreamRepo, "https://git.lzgzxs.xyz/"+DefaultReleasesRepo)
 	return prefix != "" && len(m.FullCommit) == 40 && strings.Trim(m.FullCommit, "0123456789abcdef") == "" &&
 		strings.HasPrefix(m.FullCommit, prefix) && official
 }

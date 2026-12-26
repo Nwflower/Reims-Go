@@ -482,21 +482,27 @@ func (b *Broker) spawnManagedVMProcessChecked(ctx context.Context, pluginID stri
 			job.RootExited()
 			<-job.Done()
 		}
-		close(mp.done)
-		b.mu.Lock()
-		delete(b.procs, pid)
-		if b.procsByRef[refKey] == mp {
-			delete(b.procsByRef, refKey)
-		}
-		onExit := b.onVMExit
-		b.mu.Unlock()
-		job.Close()
-		b.Audit(pluginID, "EXIT", fmt.Sprintf("vm=%s driver=%s pid=%d", vmName, driverID, pid))
-		if onExit != nil && driverID != "" && vmName != "" {
-			onExit(driverID, vmName)
-		}
+		b.finishManagedProcess(mp, refKey)
 	}()
 	return pid, nil
+}
+
+func (b *Broker) finishManagedProcess(mp *ManagedProcess, refKey string) {
+	close(mp.done)
+	b.mu.Lock()
+	if b.procs[mp.PID] == mp {
+		delete(b.procs, mp.PID)
+	}
+	if b.procsByRef[refKey] == mp {
+		delete(b.procsByRef, refKey)
+	}
+	onExit := b.onVMExit
+	b.mu.Unlock()
+	mp.job.Close()
+	b.Audit(mp.PluginID, "EXIT", fmt.Sprintf("vm=%s driver=%s pid=%d", mp.VMName, mp.DriverID, mp.PID))
+	if onExit != nil && mp.DriverID != "" && mp.VMName != "" {
+		onExit(mp.DriverID, mp.VMName)
+	}
 }
 
 // stopManagedWaitTimeout bounds how long host/vm.stop waits for the OS to reap

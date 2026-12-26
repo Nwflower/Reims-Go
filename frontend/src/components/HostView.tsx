@@ -16,15 +16,14 @@ import '../i18n/domains/wizard.gen'
 import { I18nKey, t } from '../i18n'
 import { hasStambhaRuntime, STAMBHA_RUNTIME_KIND } from '../lib/endpoints'
 import { formatBytes, gpuCompatHint, gpuKey, gpuMetaLine, sameGPU } from '../lib/format'
-import { hostCapabilities } from '../lib/hostCapabilities'
+import { hostCapabilities, needsPortableRuntime } from '../lib/hostCapabilities'
 import { getHostAdviceFlags } from '../lib/hostAdvice'
-import { describeHostWHPX, hasHypervisorBlockingWork } from '../lib/hypervisor'
+import { describeHostVirtualization, hasHypervisorBlockingWork, hostProviderLabel } from '../lib/hypervisor'
 import { isDefaultRuntime, runtimePackages, sameRuntimeId } from '../lib/runtimeStatus'
 import { AppState, Locale, StorageBreakdown, Task } from '../types'
 import { Button, IconButton } from '../ui/controls'
 import { api } from '../wails'
 import { HypervisorConfirmModal } from './appSettings/HypervisorSettingsSection'
-import { LinuxHostSection } from './LinuxHostSection'
 import { ArmRuntime, formatQemuVersion, RuntimeOnline } from './RuntimeOnline'
 
 interface Props {
@@ -85,13 +84,9 @@ export const HostView: React.FC<Props> = ({
 
   const caps = hostCapabilities(host)
   const nativeHost = caps.provider === 'apple_vz'
-  const providerLabel = host.os === 'linux' ? 'KVM' : tr(nativeHost ? 'appleVirtualizationTitle' : caps.provider === 'whpx' ? 'whpxTitle' : 'hostVirtualization')
-  const virtualization = caps.provider === 'whpx' ? describeHostWHPX(locale, host) : {
-    short: tr(hostReady ? 'hostReady' : caps.runner === 'probing' ? 'hostProbing' : 'hostNeedsAction'),
-    hint: [tr('diagFindingNivfoldDesc'), host.apple_virtualization?.detail].filter(Boolean).join(' '),
-    tone: hostReady ? 'ok' : 'warn',
-    canEnable: false,
-  }
+  const portableRuntime = needsPortableRuntime(caps)
+  const providerLabel = hostProviderLabel(caps, tr)
+  const virtualization = describeHostVirtualization(locale, host, caps, hostReady)
   const [rechecking, setRechecking] = useState(false)
   const recheck = async () => {
     setRechecking(true)
@@ -203,7 +198,7 @@ export const HostView: React.FC<Props> = ({
 
   // Compute dynamic environment checks instead of static "healthy" badge
   const armReady = hasStambhaRuntime(runtimes)
-  const hasUsableRuntime = !caps.windows_runtime || Boolean(state.active_runtime) || armReady
+  const hasUsableRuntime = !portableRuntime || Boolean(state.active_runtime) || armReady
   const checks: EnvCheckItem[] = [
     {
       id: 'virt',
@@ -215,7 +210,7 @@ export const HostView: React.FC<Props> = ({
   if (nativeHost) {
     checks.push({ id: 'runner', label: 'Nivfold', value: virtualization.short, ok: caps.runner === 'ready' })
   }
-  if (caps.windows_runtime) {
+  if (portableRuntime) {
     checks.push({
       id: 'runtime',
       label: tr('hostRuntime'),
@@ -257,7 +252,7 @@ export const HostView: React.FC<Props> = ({
   const envParts: string[] = []
   if (virtualization.tone === 'ok') envParts.push(providerLabel)
   if (nativeHost && caps.runner === 'ready') envParts.push('Nivfold')
-  if (caps.windows_runtime && state.active_runtime?.commit) envParts.push(state.active_runtime.commit.slice(0, 10))
+  if (portableRuntime && state.active_runtime?.commit) envParts.push(state.active_runtime.commit.slice(0, 10))
   if (caps.windows_runtime && armReady) envParts.push(tr('armRuntimeLabel'))
   if (host.recommended_gpu?.name) envParts.push(host.recommended_gpu.name)
   if (host.p_core_count > 0 && host.e_core_count > 0) envParts.push(`${host.p_core_count}P+${host.e_core_count}E`)
@@ -277,7 +272,7 @@ export const HostView: React.FC<Props> = ({
     <IconButton label={tr('runtimeDelete')} icon={<Trash size={15} />} disabled={!!removing} onClick={() => setConfirmDelete(ref)} />
   )
 
-  const runtimeSection = caps.windows_runtime ? (
+  const runtimeSection = portableRuntime ? (
     <section className="section">
       <div className="section-title">
         <span>{tr('hostRuntime')}</span>
@@ -327,8 +322,8 @@ export const HostView: React.FC<Props> = ({
           </details>
         )}
       </section>
-      <ArmRuntime locale={locale} installed={runtimes ?? []} onImport={importRuntime} importing={importing}
-        onError={onError} deleteControl={deleteControl} />
+      {caps.windows_runtime && <ArmRuntime locale={locale} installed={runtimes ?? []} onImport={importRuntime} importing={importing}
+        onError={onError} deleteControl={deleteControl} />}
     </section>
   ) : null
 
@@ -345,8 +340,6 @@ export const HostView: React.FC<Props> = ({
           </Button>
         </div>
       </header>
-
-      <LinuxHostSection locale={locale} onError={onError} />
 
       {advices.length > 0 && (
         <section className="section">
@@ -436,10 +429,11 @@ export const HostView: React.FC<Props> = ({
             {caps.vulkan && realGPUs.length > 0 && (
               <div className="health-hw-block">
                 <div className="health-hw-sub">{tr('hostGPUs')}</div>
+                {caps.virtualization === 'unsupported' && <div className="row-sub warn-text">{virtualization.hint}</div>}
                 {realGPUs.map((g, idx) => {
                   const meta = gpuMetaLine(g)
                   const hint = gpuCompatHint(locale, g)
-                  const isRec = sameGPU(host.recommended_gpu, g)
+                  const isRec = caps.virtualization !== 'unsupported' && sameGPU(host.recommended_gpu, g)
                   return (
                     <div className="health-hw-item" key={gpuKey(g, idx)}>
                       <div className="row-title" title={g.vulkan_icd}>

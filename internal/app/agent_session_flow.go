@@ -142,6 +142,11 @@ func (a *App) handleSessionBegin(ctx context.Context, raw json.RawMessage, mgr *
 		}
 		return nil, err
 	}
+	if a.isAutoInstallerPlugin(mgr, pluginID) {
+		if err := a.validateAutoInstallTarget(vm); err != nil {
+			return nil, err
+		}
+	}
 	if req.RequestProtectedPhaseAuth {
 		phase, err := a.effectiveVMPhaseStrict(vm)
 		if err != nil {

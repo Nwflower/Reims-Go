@@ -84,6 +84,15 @@ func (d *ReimsMacOSDriver) startWithHost(ctx context.Context, req driver.StartRe
 	if cur.State == "running" {
 		return driver.StartResult{}, errors.New(i18n.T(cfg.Locale, "vm.already_running", ref.Name))
 	}
+	releaseDevices, err := c.PrepareDevices(ctx, cur)
+	if err != nil {
+		return driver.StartResult{}, err
+	}
+	defer releaseDevices()
+	headless := vmstart.Headless(ctx)
+	if headless && !c.SupportsStartHeadless() {
+		return driver.StartResult{}, i18n.NewCodedError(c.Locale, "E_HEADLESS_UNSUPPORTED_RUNTIME", "err.headless.unsupported_runtime", nil, nil)
+	}
 	if d.opts.PrepareNetwork != nil {
 		releaseNet, err := d.opts.PrepareNetwork(ctx, ref.Name, false)
 		if err != nil {
@@ -99,7 +108,7 @@ func (d *ReimsMacOSDriver) startWithHost(ctx context.Context, req driver.StartRe
 		return driver.StartResult{}, err
 	}
 	prep.Client, prep.Runtime = c, active
-	if err := prep.CheckWHPX(rep); err != nil {
+	if err := prep.CheckVirtualization(rep); err != nil {
 		return driver.StartResult{}, err
 	}
 	if err := prep.CheckMemory(cur.Memory, rep); err != nil {
@@ -126,12 +135,15 @@ func (d *ReimsMacOSDriver) startWithHost(ctx context.Context, req driver.StartRe
 		startLog(stderr, "[plugin] "+warning)
 	}
 	c.Env = append(c.Env, reconciled.Env...)
-	nativeAspectLock, err := PrepareColdStartDisplay(ctx, c, &cur, rep.Displays, vmstart.LineWriter(func(line string) { startLog(stdout, line) }))
-	if err != nil {
-		return driver.StartResult{}, err
-	}
-	if d.opts.ManagedByDesktop && active.Manifest.HasCapability("client-window-close") {
-		c.Env = append(c.Env, vmstart.CloseRequestEnv(ref.Name)...)
+	var nativeAspectLock bool
+	if !headless {
+		nativeAspectLock, err = PrepareColdStartDisplay(ctx, c, &cur, rep.Displays, vmstart.LineWriter(func(line string) { startLog(stdout, line) }))
+		if err != nil {
+			return driver.StartResult{}, err
+		}
+		if d.opts.ManagedByDesktop && active.Manifest.HasCapability("client-window-close") {
+			c.Env = append(c.Env, vmstart.CloseRequestEnv(ref.Name)...)
+		}
 	}
 	if reconciled.Changed {
 		if err := c.Set(ctx, reims.SetOpts{Name: ref.Name, ExtraArgs: &reconciled.ExtraArgs}, io.Discard, io.Discard); err != nil {
@@ -146,7 +158,7 @@ func (d *ReimsMacOSDriver) startWithHost(ctx context.Context, req driver.StartRe
 			return driver.StartResult{}, fmt.Errorf("clear native aspect lock record: %w", err)
 		}
 	}
-	if err := c.StartWithCompat(ctx, ref.Name, stdout, stderr, func(msg string) { startLog(stderr, msg) }); err != nil {
+	if err := c.StartWithCompatOptions(ctx, ref.Name, reims.StartOpts{Headless: headless}, stdout, stderr, func(msg string) { startLog(stderr, msg) }); err != nil {
 		return driver.StartResult{}, err
 	}
 	if nativeAspectLock {
@@ -251,7 +263,7 @@ func prepareColdStart(ctx context.Context, cur reims.VMDetail, tmpDir string, st
 
 func (d *ReimsMacOSDriver) prepareStart(ctx context.Context, cfg config.Config, c *reims.Client, active rt.Installed, name string, cur reims.VMDetail, rep host.Report, userExtraArgs string, log io.Writer) (plugin.StartIntent, bool, error) {
 	in := plugin.StartIntent{PluginID: d.opts.OwnerID}
-	consumeProvisionStaged, err := d.prepareOfflineHelper(cfg, cur, &in)
+	consumeProvisionStaged, err := d.prepareOfflineHelper(ctx, cfg, active, cur, &in)
 	if err != nil {
 		return in, false, err
 	}
@@ -277,7 +289,7 @@ func (d *ReimsMacOSDriver) prepareStart(ctx context.Context, cfg config.Config, 
 	return in, consumeProvisionStaged, nil
 }
 
-func (d *ReimsMacOSDriver) prepareOfflineHelper(cfg config.Config, cur reims.VMDetail, in *plugin.StartIntent) (bool, error) {
+func (d *ReimsMacOSDriver) prepareOfflineHelper(ctx context.Context, cfg config.Config, active rt.Installed, cur reims.VMDetail, in *plugin.StartIntent) (bool, error) {
 	// Per-VM REIMSPROV disk stays attached while installer, active recovery mode,
 	// or a freshly staged pre-boot provisioning marker is present, and is securely
 	// wiped + cleared once finish_install schedules removal or the VM leaves install.
@@ -309,7 +321,8 @@ func (d *ReimsMacOSDriver) prepareOfflineHelper(cfg config.Config, cur reims.VMD
 		in.ClearKeys = append(in.ClearKeys, keyOfflineHelper)
 		return consumeStaged, nil
 	}
-	helperPath, err := installer.EnsureOfflineHelperImage(cfg.XDGCacheDir(), cur.InstallerPath)
+	blankBytes := installer.BlankDiskBytes(ctx, active.QemuImgPath(), rt.BuildChildEnv(&cfg, active), cur.DiskPath())
+	helperPath, err := installer.EnsureOfflineHelperImage(cfg.XDGCacheDir(), cur.InstallerPath, blankBytes)
 	if err != nil {
 		return false, fmt.Errorf("prepare offline install helper disk: %w", err)
 	}
@@ -355,6 +368,10 @@ func (d *ReimsMacOSDriver) prepareGuestLang(ctx context.Context, cfg config.Conf
 }
 
 func (d *ReimsMacOSDriver) prepareWHPXFallback(cfg config.Config, active rt.Installed, cur reims.VMDetail, rep host.Report, in *plugin.StartIntent) {
+	if rep.Capabilities.Provider != "" && rep.Capabilities.Provider != host.ProviderWHPX {
+		in.ClearKeys = append(in.ClearKeys, keyKernelIrqchip)
+		return
+	}
 	needed := !rep.NeedsColdRebootWorkaround && rep.WHPXCaps.KernelIrqchipAvailable && !rep.WHPXCaps.NestedVirtProperty
 	if !optionEnabled(d.opts.WHPXFallbackEnabled) || !needed || active.Manifest.HasCapability("nested-virt-nonfatal") {
 		in.ClearKeys = append(in.ClearKeys, keyKernelIrqchip)

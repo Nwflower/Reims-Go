@@ -16,7 +16,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/Nwflower/reims-go/internal/cli"
+	"github.com/Nwflower/reims-go/internal/appwindow"
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/version"
@@ -313,7 +313,7 @@ func TestFinishAppUpdatePreservesOldOnAlphaAndDev(t *testing.T) {
 			cfg := config.Default()
 			cfg.DataRoot = dataRoot
 			cfg.AppUpdateChannel = tc.channel
-			a := &App{cfg: cfg, shell: desktopShellController{launch: cli.WindowArgs{WaitPID: 12345}}}
+			a := &App{cfg: cfg, shell: desktopShellController{launch: appwindow.WindowArgs{WaitPID: 12345}}}
 			a.finishAppUpdateWithExe(exe)
 
 			// Aborted staging .new is always cleaned up.

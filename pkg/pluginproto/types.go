@@ -187,8 +187,9 @@ type VMView struct {
 	Memory      string   `json:"memory,omitempty"`
 	DiskSummary string   `json:"disk_summary,omitempty"`
 	SSHPort     int      `json:"ssh_port,omitempty"`
-	Capabilities []string `json:"capabilities,omitempty"`
-	SSHUsername string   `json:"ssh_username,omitempty"`
+	Capabilities []string     `json:"capabilities,omitempty"`
+	SSHUsername  string       `json:"ssh_username,omitempty"`
+	Endpoints    []VMEndpoint `json:"endpoints,omitempty"`
 }
 
 // VMListResult is the result of host/vm.list.

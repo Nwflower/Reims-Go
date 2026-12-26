@@ -11,6 +11,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
 // SidecarDriver adapts an L3 Sidecar guest driver plugin into the unified
@@ -53,6 +54,7 @@ func (d *SidecarDriver) Keymap() string     { return d.contrib.Keymap }
 
 var (
 	_ Driver              = (*SidecarDriver)(nil)
+	_ CreatePlanProvider  = (*SidecarDriver)(nil)
 	_ ActionDriver        = (*SidecarDriver)(nil)
 	_ LogDriver           = (*SidecarDriver)(nil)
 	_ PhaseReporter       = (*SidecarDriver)(nil)
@@ -299,6 +301,9 @@ func (d *SidecarDriver) Resume(ctx context.Context, req ResumeRequest) (StartRes
 	if !HasCapability(d.contrib.Capabilities, CapSuspend) {
 		return StartResult{}, fmt.Errorf("driver %q does not support resume", d.contrib.ID)
 	}
+	if vmstart.Headless(ctx) {
+		return StartResult{}, fmt.Errorf("headless mode is not supported by driver %q", d.contrib.ID)
+	}
 	var resp struct {
 		Logs      []string                 `json:"logs"`
 		PostStart []plugin.PostStartAction `json:"post_start"`
@@ -414,6 +419,9 @@ func (d *SidecarDriver) Set(ctx context.Context, req SetRequest, stdout, _ io.Wr
 }
 
 func (d *SidecarDriver) Start(ctx context.Context, req StartRequest) (StartResult, error) {
+	if vmstart.Headless(ctx) {
+		return StartResult{}, fmt.Errorf("headless mode is not supported by driver %q", d.contrib.ID)
+	}
 	var resp struct {
 		Logs      []string                 `json:"logs"`
 		PostStart []plugin.PostStartAction `json:"post_start"`
@@ -456,4 +464,34 @@ func (d *SidecarDriver) InvokeAction(ctx context.Context, vmName, action string,
 		"params":  params,
 	}, &resp)
 	return resp, err
+}
+
+// CreatePlan implements CreatePlanProvider through `driver/createPlan`, gated
+// by CapCreatePlan in the manifest's declared capabilities (D3).
+func (d *SidecarDriver) CreatePlan(ctx context.Context, in CreatePlanInput) (CreatePlanSpec, error) {
+	if !HasCapability(d.contrib.Capabilities, CapCreatePlan) {
+		return CreatePlanSpec{}, fmt.Errorf("driver %q does not support create plans", d.contrib.ID)
+	}
+	// Send only a minimal readiness/capacity projection to external sidecars;
+	// never leak full host report details or cross-driver VM names (M8).
+	projectedHost := host.Report{
+		OS:          in.Host.OS,
+		Arch:        in.Host.Arch,
+		LogicalCPUs: in.Host.LogicalCPUs,
+		TotalRAMGB:  in.Host.TotalRAMGB,
+		WHPX:        in.Host.WHPX,
+		WSL:         in.Host.WSL,
+	}
+	var spec CreatePlanSpec
+	payload := map[string]any{
+		"driver_id":   d.contrib.ID,
+		"source_mode": in.SourceMode,
+		"distro":      in.Distro,
+		"host":        projectedHost,
+		"locale":      in.Locale,
+	}
+	if err := d.sup.Call(ctx, "driver/createPlan", payload, &spec); err != nil {
+		return CreatePlanSpec{}, err
+	}
+	return spec, nil
 }

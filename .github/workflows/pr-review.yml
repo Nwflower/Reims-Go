@@ -47,6 +47,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /scripts/ci/pr-review.mjs
+            /scripts/ci/pr-review-findings.mjs
             /scripts/ci/pr-review-language.mjs
             /.opencodereview/rule.json
             /AGENTS.md

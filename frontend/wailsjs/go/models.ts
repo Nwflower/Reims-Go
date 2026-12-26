@@ -1,4 +1,1026 @@
 export namespace app {
+	
+	export class AgentSessionView {
+	    vm_key: string;
+	    driver_id: string;
+	    vm_name: string;
+	    plugin_id: string;
+	    plugin_name: string;
+	    label?: string;
+	    stage?: string;
+	    stage_label?: string;
+	    status?: string;
+	    message?: string;
+	    phase?: string;
+	    auth_until_phase_exit?: boolean;
+	    auth_remaining_sec?: number;
+	    takeover_policy?: string;
+	    input_locked?: boolean;
+	    paused_for_user?: boolean;
+	    takeover_paused?: boolean;
+	    takeover_manual_wait?: boolean;
+	    takeover_remaining_sec?: number;
+	    started_at: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AgentSessionView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.vm_key = source["vm_key"];
+	        this.driver_id = source["driver_id"];
+	        this.vm_name = source["vm_name"];
+	        this.plugin_id = source["plugin_id"];
+	        this.plugin_name = source["plugin_name"];
+	        this.label = source["label"];
+	        this.stage = source["stage"];
+	        this.stage_label = source["stage_label"];
+	        this.status = source["status"];
+	        this.message = source["message"];
+	        this.phase = source["phase"];
+	        this.auth_until_phase_exit = source["auth_until_phase_exit"];
+	        this.auth_remaining_sec = source["auth_remaining_sec"];
+	        this.takeover_policy = source["takeover_policy"];
+	        this.input_locked = source["input_locked"];
+	        this.paused_for_user = source["paused_for_user"];
+	        this.takeover_paused = source["takeover_paused"];
+	        this.takeover_manual_wait = source["takeover_manual_wait"];
+	        this.takeover_remaining_sec = source["takeover_remaining_sec"];
+	        this.started_at = source["started_at"];
+	    }
+	}
+	export class AppState {
+	    quit_mode?: string;
+	    config?: config.Config;
+	    host: host.Report;
+	    optimizations: host.Optimization[];
+	    runtimes: runtime.Installed[];
+	    active_runtime?: runtime.Installed;
+	    can_suspend: boolean;
+	    vms: driver.VMListItem[];
+	    vm_list_error?: string;
+	    transitions: Record<string, string>;
+	    pending_changes: Record<string, Array<PendingChange>>;
+	    active_guides?: string[];
+	    agent_sessions?: AgentSessionView[];
+	    provision_ready_vms?: string[];
+	    install_guide_enabled?: boolean;
+	    needs_setup: boolean;
+	    data_root_status: dataroot.Status;
+	    data_root_message?: string;
+	    app_version: string;
+	    current_agent_version: number;
+	    safe_mode?: boolean;
+	    plugin_crash_detected?: boolean;
+	    detected_locale?: string;
+	    effective_locale?: string;
+	    missing_font_hint?: string;
+	    runtime_capture_supported: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new AppState(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.quit_mode = source["quit_mode"];
+	        this.config = this.convertValues(source["config"], config.Config);
+	        this.host = this.convertValues(source["host"], host.Report);
+	        this.optimizations = this.convertValues(source["optimizations"], host.Optimization);
+	        this.runtimes = this.convertValues(source["runtimes"], runtime.Installed);
+	        this.active_runtime = this.convertValues(source["active_runtime"], runtime.Installed);
+	        this.can_suspend = source["can_suspend"];
+	        this.vms = this.convertValues(source["vms"], driver.VMListItem);
+	        this.vm_list_error = source["vm_list_error"];
+	        this.transitions = source["transitions"];
+	        this.pending_changes = this.convertValues(source["pending_changes"], Array<PendingChange>, true);
+	        this.active_guides = source["active_guides"];
+	        this.agent_sessions = this.convertValues(source["agent_sessions"], AgentSessionView);
+	        this.provision_ready_vms = source["provision_ready_vms"];
+	        this.install_guide_enabled = source["install_guide_enabled"];
+	        this.needs_setup = source["needs_setup"];
+	        this.data_root_status = this.convertValues(source["data_root_status"], dataroot.Status);
+	        this.data_root_message = source["data_root_message"];
+	        this.app_version = source["app_version"];
+	        this.current_agent_version = source["current_agent_version"];
+	        this.safe_mode = source["safe_mode"];
+	        this.plugin_crash_detected = source["plugin_crash_detected"];
+	        this.detected_locale = source["detected_locale"];
+	        this.effective_locale = source["effective_locale"];
+	        this.missing_font_hint = source["missing_font_hint"];
+	        this.runtime_capture_supported = source["runtime_capture_supported"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class AutoInstallStartRequest {
+	    plugin_id?: string;
+	    driver_id?: string;
+	    vm_name: string;
+	    mode?: string;
+	    guest_lang?: string;
+	    full_name: string;
+	    account_name: string;
+	    password: string;
+	    region?: string;
+	    appearance?: string;
+	    age_range?: string;
+	    sla_accepted: boolean;
+	    save_unlock_credential?: boolean;
+	    install_guest_tools?: boolean;
+	    ocr_backend?: string;
+	    custom_ocr_mirror?: string;
+	    start_vm_if_stopped?: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new AutoInstallStartRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.plugin_id = source["plugin_id"];
+	        this.driver_id = source["driver_id"];
+	        this.vm_name = source["vm_name"];
+	        this.mode = source["mode"];
+	        this.guest_lang = source["guest_lang"];
+	        this.full_name = source["full_name"];
+	        this.account_name = source["account_name"];
+	        this.password = source["password"];
+	        this.region = source["region"];
+	        this.appearance = source["appearance"];
+	        this.age_range = source["age_range"];
+	        this.sla_accepted = source["sla_accepted"];
+	        this.save_unlock_credential = source["save_unlock_credential"];
+	        this.install_guest_tools = source["install_guest_tools"];
+	        this.ocr_backend = source["ocr_backend"];
+	        this.custom_ocr_mirror = source["custom_ocr_mirror"];
+	        this.start_vm_if_stopped = source["start_vm_if_stopped"];
+	    }
+	}
+	export class AutoInstallerProviderView {
+	    plugin_id: string;
+	    id: string;
+	    title: string;
+	    description?: string;
+	    guest_families: string[];
+	    requires_offline_installer?: boolean;
+	    secret_setting: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AutoInstallerProviderView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.plugin_id = source["plugin_id"];
+	        this.id = source["id"];
+	        this.title = source["title"];
+	        this.description = source["description"];
+	        this.guest_families = source["guest_families"];
+	        this.requires_offline_installer = source["requires_offline_installer"];
+	        this.secret_setting = source["secret_setting"];
+	    }
+	}
+	export class CreatePlanRequest {
+	    driver_id: string;
+	    source_mode: string;
+	    macos_version: string;
+	    distro?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new CreatePlanRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.driver_id = source["driver_id"];
+	        this.source_mode = source["source_mode"];
+	        this.macos_version = source["macos_version"];
+	        this.distro = source["distro"];
+	    }
+	}
+	export class DiagnosticsExportResult {
+	    path: string;
+	    file_name: string;
+	    size_bytes: number;
+	    target_label: string;
+	    included_files: string[];
+	    summary_text: string;
+	    findings: host.DiagnosticFinding[];
+	    can_copy_file: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new DiagnosticsExportResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.file_name = source["file_name"];
+	        this.size_bytes = source["size_bytes"];
+	        this.target_label = source["target_label"];
+	        this.included_files = source["included_files"];
+	        this.summary_text = source["summary_text"];
+	        this.findings = this.convertValues(source["findings"], host.DiagnosticFinding);
+	        this.can_copy_file = source["can_copy_file"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class DistroDownloadRequest {
+	    distro_id: string;
+	    channel_id?: string;
+	    boot_modes?: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new DistroDownloadRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.distro_id = source["distro_id"];
+	        this.channel_id = source["channel_id"];
+	        this.boot_modes = source["boot_modes"];
+	    }
+	}
+	export class DriveShareInfo {
+	    drive: string;
+	    root: string;
+	    selected: boolean;
+	    system: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new DriveShareInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.drive = source["drive"];
+	        this.root = source["root"];
+	        this.selected = source["selected"];
+	        this.system = source["system"];
+	    }
+	}
+	export class DriveShareSettings {
+	    enabled: boolean;
+	    read_only: boolean;
+	    required_agent_version: number;
+	    drives: DriveShareInfo[];
+	
+	    static createFrom(source: any = {}) {
+	        return new DriveShareSettings(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.enabled = source["enabled"];
+	        this.read_only = source["read_only"];
+	        this.required_agent_version = source["required_agent_version"];
+	        this.drives = this.convertValues(source["drives"], DriveShareInfo);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class FullscreenHotkeyConfig {
+	    enabled: boolean;
+	    hotkey: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new FullscreenHotkeyConfig(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.enabled = source["enabled"];
+	        this.hotkey = source["hotkey"];
+	    }
+	}
+	export class FullscreenHotkeyStatus {
+	    enabled: boolean;
+	    hotkey: string;
+	    default_hotkey: string;
+	    hook_active: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new FullscreenHotkeyStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.enabled = source["enabled"];
+	        this.hotkey = source["hotkey"];
+	        this.default_hotkey = source["default_hotkey"];
+	        this.hook_active = source["hook_active"];
+	    }
+	}
+	export class GuestToolsHostDNSStatus {
+	    host_dns_enabled: boolean;
+	    host_dns_active: boolean;
+	    host_dns_reported: boolean;
+	    host_dns_config_stale: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new GuestToolsHostDNSStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.host_dns_enabled = source["host_dns_enabled"];
+	        this.host_dns_active = source["host_dns_active"];
+	        this.host_dns_reported = source["host_dns_reported"];
+	        this.host_dns_config_stale = source["host_dns_config_stale"];
+	    }
+	}
+	export class LicenseTexts {
+	    license: string;
+	    notice: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new LicenseTexts(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.license = source["license"];
+	        this.notice = source["notice"];
+	    }
+	}
+	export class NetworkAdapter {
+	    index: number;
+	    guid: string;
+	    name: string;
+	    description: string;
+	    status: string;
+	    speed: string;
+	    wireless: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new NetworkAdapter(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.index = source["index"];
+	        this.guid = source["guid"];
+	        this.name = source["name"];
+	        this.description = source["description"];
+	        this.status = source["status"];
+	        this.speed = source["speed"];
+	        this.wireless = source["wireless"];
+	    }
+	}
+	export class PendingChange {
+	    field: string;
+	    from: string;
+	    to: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new PendingChange(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.field = source["field"];
+	        this.from = source["from"];
+	        this.to = source["to"];
+	    }
+	}
+	export class PluginUIContributions {
+	    safe_mode: boolean;
+	    crash_detected: boolean;
+	    menus?: plugin.MenuContribution[];
+	    vm_cards?: plugin.VMCardContribution[];
+	    settings_pages?: plugin.SettingsPageContribution[];
+	    status_items?: plugin.StatusItemContribution[];
+	    panels?: plugin.PanelContribution[];
+	    views?: plugin.ViewContribution[];
+	    image_sources?: plugin.ImageSourceContribution[];
+	    vm_templates?: plugin.VMTemplateContribution[];
+	    themes?: plugin.ThemeContribution[];
+	    locales?: plugin.ResolvedLocalePack[];
+	    runtime_sources?: plugin.RuntimeSourceContribution[];
+	    runtime_kinds?: runtime.KindSpec[];
+	    drivers?: driver.DriverSummary[];
+	    asset_token?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new PluginUIContributions(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.safe_mode = source["safe_mode"];
+	        this.crash_detected = source["crash_detected"];
+	        this.menus = this.convertValues(source["menus"], plugin.MenuContribution);
+	        this.vm_cards = this.convertValues(source["vm_cards"], plugin.VMCardContribution);
+	        this.settings_pages = this.convertValues(source["settings_pages"], plugin.SettingsPageContribution);
+	        this.status_items = this.convertValues(source["status_items"], plugin.StatusItemContribution);
+	        this.panels = this.convertValues(source["panels"], plugin.PanelContribution);
+	        this.views = this.convertValues(source["views"], plugin.ViewContribution);
+	        this.image_sources = this.convertValues(source["image_sources"], plugin.ImageSourceContribution);
+	        this.vm_templates = this.convertValues(source["vm_templates"], plugin.VMTemplateContribution);
+	        this.themes = this.convertValues(source["themes"], plugin.ThemeContribution);
+	        this.locales = this.convertValues(source["locales"], plugin.ResolvedLocalePack);
+	        this.runtime_sources = this.convertValues(source["runtime_sources"], plugin.RuntimeSourceContribution);
+	        this.runtime_kinds = this.convertValues(source["runtime_kinds"], runtime.KindSpec);
+	        this.drivers = this.convertValues(source["drivers"], driver.DriverSummary);
+	        this.asset_token = source["asset_token"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ProvisionRequest {
+	    full_name: string;
+	    account_name: string;
+	    password: string;
+	    appearance?: string;
+	    sla_accepted: boolean;
+	    install_guest_tools?: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new ProvisionRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.full_name = source["full_name"];
+	        this.account_name = source["account_name"];
+	        this.password = source["password"];
+	        this.appearance = source["appearance"];
+	        this.sla_accepted = source["sla_accepted"];
+	        this.install_guest_tools = source["install_guest_tools"];
+	    }
+	}
+	export class SharedFolderInfo {
+	    id: string;
+	    name: string;
+	    host_path: string;
+	    writable: boolean;
+	    enabled: boolean;
+	    available: boolean;
+	    issue?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SharedFolderInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.host_path = source["host_path"];
+	        this.writable = source["writable"];
+	        this.enabled = source["enabled"];
+	        this.available = source["available"];
+	        this.issue = source["issue"];
+	    }
+	}
+	export class SharedFolderSettings {
+	    required_agent_version: number;
+	    folders: SharedFolderInfo[];
+	
+	    static createFrom(source: any = {}) {
+	        return new SharedFolderSettings(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.required_agent_version = source["required_agent_version"];
+	        this.folders = this.convertValues(source["folders"], SharedFolderInfo);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class VMStorageItem {
+	    name: string;
+	    bytes: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new VMStorageItem(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.bytes = source["bytes"];
+	    }
+	}
+	export class StorageBreakdown {
+	    vms_bytes: number;
+	    installers_bytes: number;
+	    runtimes_bytes: number;
+	    total_bytes: number;
+	    vms: VMStorageItem[];
+	
+	    static createFrom(source: any = {}) {
+	        return new StorageBreakdown(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.vms_bytes = source["vms_bytes"];
+	        this.installers_bytes = source["installers_bytes"];
+	        this.runtimes_bytes = source["runtimes_bytes"];
+	        this.total_bytes = source["total_bytes"];
+	        this.vms = this.convertValues(source["vms"], VMStorageItem);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Task {
+	    id: string;
+	    kind: string;
+	    subject: string;
+	    vm?: string;
+	    installer_kind?: string;
+	    installer_version?: string;
+	    installer_phase?: string;
+	    step: string;
+	    done: number;
+	    total: number;
+	    percent: number;
+	    rate: number;
+	    status: string;
+	    error?: string;
+	    result?: string;
+	    cancelable: boolean;
+	    started_at: number;
+	    updated_at: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new Task(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.kind = source["kind"];
+	        this.subject = source["subject"];
+	        this.vm = source["vm"];
+	        this.installer_kind = source["installer_kind"];
+	        this.installer_version = source["installer_version"];
+	        this.installer_phase = source["installer_phase"];
+	        this.step = source["step"];
+	        this.done = source["done"];
+	        this.total = source["total"];
+	        this.percent = source["percent"];
+	        this.rate = source["rate"];
+	        this.status = source["status"];
+	        this.error = source["error"];
+	        this.result = source["result"];
+	        this.cancelable = source["cancelable"];
+	        this.started_at = source["started_at"];
+	        this.updated_at = source["updated_at"];
+	    }
+	}
+	export class VMActivityEvent {
+	    id: string;
+	    vm_key: string;
+	    at_ms: number;
+	    level: string;
+	    category: string;
+	    code: string;
+	    title_key: string;
+	    detail_key?: string;
+	    params?: Record<string, string>;
+	    actions?: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new VMActivityEvent(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.vm_key = source["vm_key"];
+	        this.at_ms = source["at_ms"];
+	        this.level = source["level"];
+	        this.category = source["category"];
+	        this.code = source["code"];
+	        this.title_key = source["title_key"];
+	        this.detail_key = source["detail_key"];
+	        this.params = source["params"];
+	        this.actions = source["actions"];
+	    }
+	}
+	export class VMActivityQuery {
+	    vm_key: string;
+	    limit: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new VMActivityQuery(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.vm_key = source["vm_key"];
+	        this.limit = source["limit"];
+	    }
+	}
+	export class VMAffinityStatus {
+	    mode: string;
+	    cpus: number[];
+	    disable_eco_qos: boolean;
+	    effective_mode: string;
+	    effective_cpus: number[];
+	    effective_mask_hex: string;
+	    vcpus: number;
+	    oversubscribed: boolean;
+	    running: boolean;
+	    pid?: number;
+	    live_cpus?: number[];
+	    live_mask_hex?: string;
+	    live_read_error?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new VMAffinityStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.mode = source["mode"];
+	        this.cpus = source["cpus"];
+	        this.disable_eco_qos = source["disable_eco_qos"];
+	        this.effective_mode = source["effective_mode"];
+	        this.effective_cpus = source["effective_cpus"];
+	        this.effective_mask_hex = source["effective_mask_hex"];
+	        this.vcpus = source["vcpus"];
+	        this.oversubscribed = source["oversubscribed"];
+	        this.running = source["running"];
+	        this.pid = source["pid"];
+	        this.live_cpus = source["live_cpus"];
+	        this.live_mask_hex = source["live_mask_hex"];
+	        this.live_read_error = source["live_read_error"];
+	    }
+	}
+	export class VMAffinityUpdate {
+	    mode: string;
+	    cpus?: number[];
+	    disable_eco_qos: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new VMAffinityUpdate(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.mode = source["mode"];
+	        this.cpus = source["cpus"];
+	        this.disable_eco_qos = source["disable_eco_qos"];
+	    }
+	}
+	export class VMDisplayStatus {
+	    target_display: string;
+	    effective_display: string;
+	    fallback_to_primary: boolean;
+	    connected: boolean;
+	    displays: host.DisplayInfo[];
+	    display_presets: host.DisplayPreset[];
+	    fullscreen_hidpi: boolean;
+	    hidpi_advice: string;
+	    running: boolean;
+	    applied_live: boolean;
+	    move_error?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new VMDisplayStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.target_display = source["target_display"];
+	        this.effective_display = source["effective_display"];
+	        this.fallback_to_primary = source["fallback_to_primary"];
+	        this.connected = source["connected"];
+	        this.displays = this.convertValues(source["displays"], host.DisplayInfo);
+	        this.display_presets = this.convertValues(source["display_presets"], host.DisplayPreset);
+	        this.fullscreen_hidpi = source["fullscreen_hidpi"];
+	        this.hidpi_advice = source["hidpi_advice"];
+	        this.running = source["running"];
+	        this.applied_live = source["applied_live"];
+	        this.move_error = source["move_error"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class VMNetworkPlan {
+	    host_os: string;
+	    npcap_installed: boolean;
+	    running_vms: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new VMNetworkPlan(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.host_os = source["host_os"];
+	        this.host_os = source["host_os"];
+	        this.npcap_installed = source["npcap_installed"];
+	        this.running_vms = source["running_vms"];
+	    }
+	}
+	export class VMNetworkSettings {
+	    adapters: NetworkAdapter[];
+	    uplink_guid: string;
+	    uplink_name: string;
+	    ready: boolean;
+	    recovery_pending: boolean;
+	    notes: string[];
+	    mode: string;
+	    running: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new VMNetworkSettings(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.adapters = this.convertValues(source["adapters"], NetworkAdapter);
+	        this.uplink_guid = source["uplink_guid"];
+	        this.uplink_name = source["uplink_name"];
+	        this.ready = source["ready"];
+	        this.recovery_pending = source["recovery_pending"];
+	        this.notes = source["notes"];
+	        this.mode = source["mode"];
+	        this.running = source["running"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class VMStats {
+	    name: string;
+	    running: boolean;
+	    window_fullscreen?: boolean;
+	    pid?: number;
+	    cpu_percent: number;
+	    memory_rss_bytes: number;
+	    memory_private_bytes: number;
+	    disk_actual_bytes: number;
+	    disk_virtual_bytes: number;
+	    disk_format?: string;
+	    disk_extended_l2?: boolean;
+	    disk_snapshot_count?: number;
+	    disk_backing_depth?: number;
+	    disk_backing_broken?: boolean;
+	    disk_backing_depth_warn?: boolean;
+	    uptime_seconds: number;
+	    guest_tools_connected: boolean;
+	    guest_tools_mount_mode?: string;
+	    guest_tools_drop_access_denied: boolean;
+	    guest_tools_agent_version?: number;
+	    guest_tools_sleep_guard: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new VMStats(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.running = source["running"];
+	        this.window_fullscreen = source["window_fullscreen"];
+	        this.pid = source["pid"];
+	        this.cpu_percent = source["cpu_percent"];
+	        this.memory_rss_bytes = source["memory_rss_bytes"];
+	        this.memory_private_bytes = source["memory_private_bytes"];
+	        this.disk_actual_bytes = source["disk_actual_bytes"];
+	        this.disk_virtual_bytes = source["disk_virtual_bytes"];
+	        this.disk_format = source["disk_format"];
+	        this.disk_extended_l2 = source["disk_extended_l2"];
+	        this.disk_snapshot_count = source["disk_snapshot_count"];
+	        this.disk_backing_depth = source["disk_backing_depth"];
+	        this.disk_backing_broken = source["disk_backing_broken"];
+	        this.disk_backing_depth_warn = source["disk_backing_depth_warn"];
+	        this.uptime_seconds = source["uptime_seconds"];
+	        this.guest_tools_connected = source["guest_tools_connected"];
+	        this.guest_tools_mount_mode = source["guest_tools_mount_mode"];
+	        this.guest_tools_drop_access_denied = source["guest_tools_drop_access_denied"];
+	        this.guest_tools_agent_version = source["guest_tools_agent_version"];
+	        this.guest_tools_sleep_guard = source["guest_tools_sleep_guard"];
+	    }
+	}
+	
+	export class VMThumbnail {
+	    data_url: string;
+	    captured_at: number;
+	    live: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new VMThumbnail(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.data_url = source["data_url"];
+	        this.captured_at = source["captured_at"];
+	        this.live = source["live"];
+	    }
+	}
+	export class VMTimezoneStatus {
+	    mode: string;
+	    timezone: string;
+	    host_timezone: string;
+	    effective_timezone: string;
+	    guest_applied: string;
+	    timezone_error: string;
+	    helper_ready: boolean;
+	    guest_connected: boolean;
+	    guest_agent_version: number;
+	    required_agent_version: number;
+	    running: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new VMTimezoneStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.mode = source["mode"];
+	        this.timezone = source["timezone"];
+	        this.host_timezone = source["host_timezone"];
+	        this.effective_timezone = source["effective_timezone"];
+	        this.guest_applied = source["guest_applied"];
+	        this.timezone_error = source["timezone_error"];
+	        this.helper_ready = source["helper_ready"];
+	        this.guest_connected = source["guest_connected"];
+	        this.guest_agent_version = source["guest_agent_version"];
+	        this.required_agent_version = source["required_agent_version"];
+	        this.running = source["running"];
+	    }
+	}
+
+
+	export class ApfsBootResult {
+	    ok: boolean;
+	    message: string;
+	    partition: string;
+	    log?: string;
+	    pidfile?: string;
+	    pid?: number;
+
+	    static createFrom(source: any = {}) {
+	        return new ApfsBootResult(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.message = source["message"];
+	        this.partition = source["partition"];
+	        this.log = source["log"];
+	        this.pidfile = source["pidfile"];
+	        this.pid = source["pid"];
+	    }
+	}
+
+	export class ApfsMountResult {
+	    ok: boolean;
+	    message: string;
+	    mountpoint: string;
+	    partition: string;
+
+	    static createFrom(source: any = {}) {
+	        return new ApfsMountResult(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.message = source["message"];
+	        this.mountpoint = source["mountpoint"];
+	        this.partition = source["partition"];
+	    }
+	}
 
 	export class ApfsPartition {
 	    name: string;
@@ -33,41 +1055,53 @@ export namespace app {
 	    }
 	}
 
-	export class ApfsMountResult {
-	    ok: boolean;
-	    message: string;
-	    mountpoint: string;
-	    partition: string;
+	export class LinuxHostStatus {
+	    is_linux: boolean;
+	    kvm: boolean;
+	    udmabuf: boolean;
+	    tun: boolean;
+	    max_map_count: number;
+	    vulkan_icds: string[];
+	    reims_ctl_path: string;
+	    qemu_path: string;
+	    doctor_available: boolean;
 
 	    static createFrom(source: any = {}) {
-	        return new ApfsMountResult(source);
+	        return new LinuxHostStatus(source);
 	    }
 
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.ok = source["ok"];
-	        this.message = source["message"];
-	        this.mountpoint = source["mountpoint"];
-	        this.partition = source["partition"];
+	        this.is_linux = source["is_linux"];
+	        this.kvm = source["kvm"];
+	        this.udmabuf = source["udmabuf"];
+	        this.tun = source["tun"];
+	        this.max_map_count = source["max_map_count"];
+	        this.vulkan_icds = source["vulkan_icds"];
+	        this.reims_ctl_path = source["reims_ctl_path"];
+	        this.qemu_path = source["qemu_path"];
+	        this.doctor_available = source["doctor_available"];
 	    }
 	}
 
-	export class ApfsBootResult {
+	export class WindowsBootResult {
 	    ok: boolean;
 	    message: string;
-	    partition: string;
+	    disk: string;
+	    partition?: string;
 	    log?: string;
 	    pidfile?: string;
 	    pid?: number;
 
 	    static createFrom(source: any = {}) {
-	        return new ApfsBootResult(source);
+	        return new WindowsBootResult(source);
 	    }
 
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.ok = source["ok"];
 	        this.message = source["message"];
+	        this.disk = source["disk"];
 	        this.partition = source["partition"];
 	        this.log = source["log"];
 	        this.pidfile = source["pidfile"];
@@ -177,1025 +1211,10 @@ export namespace app {
 	        this.disk_gib = source["disk_gib"];
 	    }
 	}
-
-	export class WindowsBootResult {
-	    ok: boolean;
-	    message: string;
-	    disk: string;
-	    partition?: string;
-	    log?: string;
-	    pidfile?: string;
-	    pid?: number;
-
-	    static createFrom(source: any = {}) {
-	        return new WindowsBootResult(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.ok = source["ok"];
-	        this.message = source["message"];
-	        this.disk = source["disk"];
-	        this.partition = source["partition"];
-	        this.log = source["log"];
-	        this.pidfile = source["pidfile"];
-	        this.pid = source["pid"];
-	    }
-	}
-
-	export class LinuxHostStatus {
-	    is_linux: boolean;
-	    kvm: boolean;
-	    udmabuf: boolean;
-	    tun: boolean;
-	    max_map_count: number;
-	    vulkan_icds: string[];
-	    reims_ctl_path: string;
-	    qemu_path: string;
-	    doctor_available: boolean;
-
-	    static createFrom(source: any = {}) {
-	        return new LinuxHostStatus(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.is_linux = source["is_linux"];
-	        this.kvm = source["kvm"];
-	        this.udmabuf = source["udmabuf"];
-	        this.tun = source["tun"];
-	        this.max_map_count = source["max_map_count"];
-	        this.vulkan_icds = source["vulkan_icds"];
-	        this.reims_ctl_path = source["reims_ctl_path"];
-	        this.qemu_path = source["qemu_path"];
-	        this.doctor_available = source["doctor_available"];
-	    }
-	}
-
-	export class AgentSessionView {
-	    vm_key: string;
-	    driver_id: string;
-	    vm_name: string;
-	    plugin_id: string;
-	    plugin_name: string;
-	    label?: string;
-	    stage?: string;
-	    stage_label?: string;
-	    status?: string;
-	    message?: string;
-	    phase?: string;
-	    auth_until_phase_exit?: boolean;
-	    auth_remaining_sec?: number;
-	    takeover_policy?: string;
-	    input_locked?: boolean;
-	    paused_for_user?: boolean;
-	    takeover_paused?: boolean;
-	    takeover_manual_wait?: boolean;
-	    takeover_remaining_sec?: number;
-	    started_at: string;
-
-	    static createFrom(source: any = {}) {
-	        return new AgentSessionView(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.vm_key = source["vm_key"];
-	        this.driver_id = source["driver_id"];
-	        this.vm_name = source["vm_name"];
-	        this.plugin_id = source["plugin_id"];
-	        this.plugin_name = source["plugin_name"];
-	        this.label = source["label"];
-	        this.stage = source["stage"];
-	        this.stage_label = source["stage_label"];
-	        this.status = source["status"];
-	        this.message = source["message"];
-	        this.phase = source["phase"];
-	        this.auth_until_phase_exit = source["auth_until_phase_exit"];
-	        this.auth_remaining_sec = source["auth_remaining_sec"];
-	        this.takeover_policy = source["takeover_policy"];
-	        this.input_locked = source["input_locked"];
-	        this.paused_for_user = source["paused_for_user"];
-	        this.takeover_paused = source["takeover_paused"];
-	        this.takeover_manual_wait = source["takeover_manual_wait"];
-	        this.takeover_remaining_sec = source["takeover_remaining_sec"];
-	        this.started_at = source["started_at"];
-	    }
-	}
-	export class AppState {
-	    quit_mode?: string;
-	    config?: config.Config;
-	    host: host.Report;
-	    optimizations: host.Optimization[];
-	    runtimes: runtime.Installed[];
-	    active_runtime?: runtime.Installed;
-	    can_suspend: boolean;
-	    vms: driver.VMListItem[];
-	    vm_list_error?: string;
-	    transitions: Record<string, string>;
-	    pending_changes: Record<string, Array<PendingChange>>;
-	    active_guides?: string[];
-	    agent_sessions?: AgentSessionView[];
-	    provision_ready_vms?: string[];
-	    install_guide_enabled?: boolean;
-	    needs_setup: boolean;
-	    data_root_status: dataroot.Status;
-	    data_root_message?: string;
-	    app_version: string;
-	    current_agent_version: number;
-	    safe_mode?: boolean;
-	    plugin_crash_detected?: boolean;
-	    detected_locale?: string;
-	    effective_locale?: string;
-	    missing_font_hint?: string;
-	    runtime_capture_supported: boolean;
-
-	    static createFrom(source: any = {}) {
-	        return new AppState(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.quit_mode = source["quit_mode"];
-	        this.config = this.convertValues(source["config"], config.Config);
-	        this.host = this.convertValues(source["host"], host.Report);
-	        this.optimizations = this.convertValues(source["optimizations"], host.Optimization);
-	        this.runtimes = this.convertValues(source["runtimes"], runtime.Installed);
-	        this.active_runtime = this.convertValues(source["active_runtime"], runtime.Installed);
-	        this.can_suspend = source["can_suspend"];
-	        this.vms = this.convertValues(source["vms"], driver.VMListItem);
-	        this.vm_list_error = source["vm_list_error"];
-	        this.transitions = source["transitions"];
-	        this.pending_changes = this.convertValues(source["pending_changes"], Array<PendingChange>, true);
-	        this.active_guides = source["active_guides"];
-	        this.agent_sessions = this.convertValues(source["agent_sessions"], AgentSessionView);
-	        this.provision_ready_vms = source["provision_ready_vms"];
-	        this.install_guide_enabled = source["install_guide_enabled"];
-	        this.needs_setup = source["needs_setup"];
-	        this.data_root_status = this.convertValues(source["data_root_status"], dataroot.Status);
-	        this.data_root_message = source["data_root_message"];
-	        this.app_version = source["app_version"];
-	        this.current_agent_version = source["current_agent_version"];
-	        this.safe_mode = source["safe_mode"];
-	        this.plugin_crash_detected = source["plugin_crash_detected"];
-	        this.detected_locale = source["detected_locale"];
-	        this.effective_locale = source["effective_locale"];
-	        this.missing_font_hint = source["missing_font_hint"];
-	        this.runtime_capture_supported = source["runtime_capture_supported"];
-	    }
-
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class AutoInstallStartRequest {
-	    plugin_id?: string;
-	    driver_id?: string;
-	    vm_name: string;
-	    mode?: string;
-	    guest_lang?: string;
-	    full_name: string;
-	    account_name: string;
-	    password: string;
-	    region?: string;
-	    appearance?: string;
-	    age_range?: string;
-	    sla_accepted: boolean;
-	    save_unlock_credential?: boolean;
-	    install_guest_tools?: boolean;
-	    ocr_backend?: string;
-	    custom_ocr_mirror?: string;
-	    start_vm_if_stopped?: boolean;
-
-	    static createFrom(source: any = {}) {
-	        return new AutoInstallStartRequest(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.plugin_id = source["plugin_id"];
-	        this.driver_id = source["driver_id"];
-	        this.vm_name = source["vm_name"];
-	        this.mode = source["mode"];
-	        this.guest_lang = source["guest_lang"];
-	        this.full_name = source["full_name"];
-	        this.account_name = source["account_name"];
-	        this.password = source["password"];
-	        this.region = source["region"];
-	        this.appearance = source["appearance"];
-	        this.age_range = source["age_range"];
-	        this.sla_accepted = source["sla_accepted"];
-	        this.save_unlock_credential = source["save_unlock_credential"];
-	        this.install_guest_tools = source["install_guest_tools"];
-	        this.ocr_backend = source["ocr_backend"];
-	        this.custom_ocr_mirror = source["custom_ocr_mirror"];
-	        this.start_vm_if_stopped = source["start_vm_if_stopped"];
-	    }
-	}
-	export class AutoInstallerProviderView {
-	    plugin_id: string;
-	    id: string;
-	    title: string;
-	    description?: string;
-	    guest_families: string[];
-	    requires_offline_installer?: boolean;
-	    secret_setting: string;
-
-	    static createFrom(source: any = {}) {
-	        return new AutoInstallerProviderView(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.plugin_id = source["plugin_id"];
-	        this.id = source["id"];
-	        this.title = source["title"];
-	        this.description = source["description"];
-	        this.guest_families = source["guest_families"];
-	        this.requires_offline_installer = source["requires_offline_installer"];
-	        this.secret_setting = source["secret_setting"];
-	    }
-	}
-	export class CreatePlanRequest {
-	    driver_id: string;
-	    source_mode: string;
-	    macos_version: string;
-
-	    static createFrom(source: any = {}) {
-	        return new CreatePlanRequest(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.driver_id = source["driver_id"];
-	        this.source_mode = source["source_mode"];
-	        this.macos_version = source["macos_version"];
-	    }
-	}
-	export class DiagnosticsExportResult {
-	    path: string;
-	    file_name: string;
-	    size_bytes: number;
-	    target_label: string;
-	    included_files: string[];
-	    summary_text: string;
-	    findings: host.DiagnosticFinding[];
-	    can_copy_file: boolean;
-
-	    static createFrom(source: any = {}) {
-	        return new DiagnosticsExportResult(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.path = source["path"];
-	        this.file_name = source["file_name"];
-	        this.size_bytes = source["size_bytes"];
-	        this.target_label = source["target_label"];
-	        this.included_files = source["included_files"];
-	        this.summary_text = source["summary_text"];
-	        this.findings = this.convertValues(source["findings"], host.DiagnosticFinding);
-	        this.can_copy_file = source["can_copy_file"];
-	    }
-
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class DriveShareInfo {
-	    drive: string;
-	    root: string;
-	    selected: boolean;
-	    system: boolean;
-
-	    static createFrom(source: any = {}) {
-	        return new DriveShareInfo(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.drive = source["drive"];
-	        this.root = source["root"];
-	        this.selected = source["selected"];
-	        this.system = source["system"];
-	    }
-	}
-	export class DriveShareSettings {
-	    enabled: boolean;
-	    read_only: boolean;
-	    required_agent_version: number;
-	    drives: DriveShareInfo[];
-
-	    static createFrom(source: any = {}) {
-	        return new DriveShareSettings(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.enabled = source["enabled"];
-	        this.read_only = source["read_only"];
-	        this.required_agent_version = source["required_agent_version"];
-	        this.drives = this.convertValues(source["drives"], DriveShareInfo);
-	    }
-
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class FullscreenHotkeyConfig {
-	    enabled: boolean;
-	    hotkey: string;
-
-	    static createFrom(source: any = {}) {
-	        return new FullscreenHotkeyConfig(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.enabled = source["enabled"];
-	        this.hotkey = source["hotkey"];
-	    }
-	}
-	export class FullscreenHotkeyStatus {
-	    enabled: boolean;
-	    hotkey: string;
-	    default_hotkey: string;
-	    hook_active: boolean;
-
-	    static createFrom(source: any = {}) {
-	        return new FullscreenHotkeyStatus(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.enabled = source["enabled"];
-	        this.hotkey = source["hotkey"];
-	        this.default_hotkey = source["default_hotkey"];
-	        this.hook_active = source["hook_active"];
-	    }
-	}
-	export class GuestToolsHostDNSStatus {
-	    host_dns_enabled: boolean;
-	    host_dns_active: boolean;
-	    host_dns_reported: boolean;
-	    host_dns_config_stale: boolean;
-
-	    static createFrom(source: any = {}) {
-	        return new GuestToolsHostDNSStatus(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.host_dns_enabled = source["host_dns_enabled"];
-	        this.host_dns_active = source["host_dns_active"];
-	        this.host_dns_reported = source["host_dns_reported"];
-	        this.host_dns_config_stale = source["host_dns_config_stale"];
-	    }
-	}
-	export class LicenseTexts {
-	    license: string;
-	    notice: string;
-
-	    static createFrom(source: any = {}) {
-	        return new LicenseTexts(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.license = source["license"];
-	        this.notice = source["notice"];
-	    }
-	}
-	export class NetworkAdapter {
-	    index: number;
-	    guid: string;
-	    name: string;
-	    description: string;
-	    status: string;
-	    speed: string;
-	    wireless: boolean;
-
-	    static createFrom(source: any = {}) {
-	        return new NetworkAdapter(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.index = source["index"];
-	        this.guid = source["guid"];
-	        this.name = source["name"];
-	        this.description = source["description"];
-	        this.status = source["status"];
-	        this.speed = source["speed"];
-	        this.wireless = source["wireless"];
-	    }
-	}
-	export class PendingChange {
-	    field: string;
-	    from: string;
-	    to: string;
-
-	    static createFrom(source: any = {}) {
-	        return new PendingChange(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.field = source["field"];
-	        this.from = source["from"];
-	        this.to = source["to"];
-	    }
-	}
-	export class PluginUIContributions {
-	    safe_mode: boolean;
-	    crash_detected: boolean;
-	    menus?: plugin.MenuContribution[];
-	    vm_cards?: plugin.VMCardContribution[];
-	    settings_pages?: plugin.SettingsPageContribution[];
-	    status_items?: plugin.StatusItemContribution[];
-	    panels?: plugin.PanelContribution[];
-	    views?: plugin.ViewContribution[];
-	    image_sources?: plugin.ImageSourceContribution[];
-	    vm_templates?: plugin.VMTemplateContribution[];
-	    themes?: plugin.ThemeContribution[];
-	    locales?: plugin.ResolvedLocalePack[];
-	    runtime_sources?: plugin.RuntimeSourceContribution[];
-	    runtime_kinds?: runtime.KindSpec[];
-	    drivers?: driver.DriverSummary[];
-	    asset_token?: string;
-
-	    static createFrom(source: any = {}) {
-	        return new PluginUIContributions(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.safe_mode = source["safe_mode"];
-	        this.crash_detected = source["crash_detected"];
-	        this.menus = this.convertValues(source["menus"], plugin.MenuContribution);
-	        this.vm_cards = this.convertValues(source["vm_cards"], plugin.VMCardContribution);
-	        this.settings_pages = this.convertValues(source["settings_pages"], plugin.SettingsPageContribution);
-	        this.status_items = this.convertValues(source["status_items"], plugin.StatusItemContribution);
-	        this.panels = this.convertValues(source["panels"], plugin.PanelContribution);
-	        this.views = this.convertValues(source["views"], plugin.ViewContribution);
-	        this.image_sources = this.convertValues(source["image_sources"], plugin.ImageSourceContribution);
-	        this.vm_templates = this.convertValues(source["vm_templates"], plugin.VMTemplateContribution);
-	        this.themes = this.convertValues(source["themes"], plugin.ThemeContribution);
-	        this.locales = this.convertValues(source["locales"], plugin.ResolvedLocalePack);
-	        this.runtime_sources = this.convertValues(source["runtime_sources"], plugin.RuntimeSourceContribution);
-	        this.runtime_kinds = this.convertValues(source["runtime_kinds"], runtime.KindSpec);
-	        this.drivers = this.convertValues(source["drivers"], driver.DriverSummary);
-	        this.asset_token = source["asset_token"];
-	    }
-
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class ProvisionRequest {
-	    full_name: string;
-	    account_name: string;
-	    password: string;
-	    appearance?: string;
-	    sla_accepted: boolean;
-	    install_guest_tools?: boolean;
-
-	    static createFrom(source: any = {}) {
-	        return new ProvisionRequest(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.full_name = source["full_name"];
-	        this.account_name = source["account_name"];
-	        this.password = source["password"];
-	        this.appearance = source["appearance"];
-	        this.sla_accepted = source["sla_accepted"];
-	        this.install_guest_tools = source["install_guest_tools"];
-	    }
-	}
-	export class SharedFolderInfo {
-	    id: string;
-	    name: string;
-	    host_path: string;
-	    writable: boolean;
-	    enabled: boolean;
-	    available: boolean;
-	    issue?: string;
-
-	    static createFrom(source: any = {}) {
-	        return new SharedFolderInfo(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.id = source["id"];
-	        this.name = source["name"];
-	        this.host_path = source["host_path"];
-	        this.writable = source["writable"];
-	        this.enabled = source["enabled"];
-	        this.available = source["available"];
-	        this.issue = source["issue"];
-	    }
-	}
-	export class SharedFolderSettings {
-	    required_agent_version: number;
-	    folders: SharedFolderInfo[];
-
-	    static createFrom(source: any = {}) {
-	        return new SharedFolderSettings(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.required_agent_version = source["required_agent_version"];
-	        this.folders = this.convertValues(source["folders"], SharedFolderInfo);
-	    }
-
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class VMStorageItem {
-	    name: string;
-	    bytes: number;
-
-	    static createFrom(source: any = {}) {
-	        return new VMStorageItem(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.name = source["name"];
-	        this.bytes = source["bytes"];
-	    }
-	}
-	export class StorageBreakdown {
-	    vms_bytes: number;
-	    installers_bytes: number;
-	    runtimes_bytes: number;
-	    total_bytes: number;
-	    vms: VMStorageItem[];
-
-	    static createFrom(source: any = {}) {
-	        return new StorageBreakdown(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.vms_bytes = source["vms_bytes"];
-	        this.installers_bytes = source["installers_bytes"];
-	        this.runtimes_bytes = source["runtimes_bytes"];
-	        this.total_bytes = source["total_bytes"];
-	        this.vms = this.convertValues(source["vms"], VMStorageItem);
-	    }
-
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class Task {
-	    id: string;
-	    kind: string;
-	    subject: string;
-	    vm?: string;
-	    installer_kind?: string;
-	    installer_version?: string;
-	    installer_phase?: string;
-	    step: string;
-	    done: number;
-	    total: number;
-	    percent: number;
-	    rate: number;
-	    status: string;
-	    error?: string;
-	    result?: string;
-	    cancelable: boolean;
-	    started_at: number;
-	    updated_at: number;
-
-	    static createFrom(source: any = {}) {
-	        return new Task(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.id = source["id"];
-	        this.kind = source["kind"];
-	        this.subject = source["subject"];
-	        this.vm = source["vm"];
-	        this.installer_kind = source["installer_kind"];
-	        this.installer_version = source["installer_version"];
-	        this.installer_phase = source["installer_phase"];
-	        this.step = source["step"];
-	        this.done = source["done"];
-	        this.total = source["total"];
-	        this.percent = source["percent"];
-	        this.rate = source["rate"];
-	        this.status = source["status"];
-	        this.error = source["error"];
-	        this.result = source["result"];
-	        this.cancelable = source["cancelable"];
-	        this.started_at = source["started_at"];
-	        this.updated_at = source["updated_at"];
-	    }
-	}
-	export class VMActivityEvent {
-	    id: string;
-	    vm_key: string;
-	    at_ms: number;
-	    level: string;
-	    category: string;
-	    code: string;
-	    title_key: string;
-	    detail_key?: string;
-	    params?: Record<string, string>;
-	    actions?: string[];
-
-	    static createFrom(source: any = {}) {
-	        return new VMActivityEvent(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.id = source["id"];
-	        this.vm_key = source["vm_key"];
-	        this.at_ms = source["at_ms"];
-	        this.level = source["level"];
-	        this.category = source["category"];
-	        this.code = source["code"];
-	        this.title_key = source["title_key"];
-	        this.detail_key = source["detail_key"];
-	        this.params = source["params"];
-	        this.actions = source["actions"];
-	    }
-	}
-	export class VMActivityQuery {
-	    vm_key: string;
-	    limit: number;
-
-	    static createFrom(source: any = {}) {
-	        return new VMActivityQuery(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.vm_key = source["vm_key"];
-	        this.limit = source["limit"];
-	    }
-	}
-	export class VMAffinityStatus {
-	    mode: string;
-	    cpus: number[];
-	    disable_eco_qos: boolean;
-	    effective_mode: string;
-	    effective_cpus: number[];
-	    effective_mask_hex: string;
-	    vcpus: number;
-	    oversubscribed: boolean;
-	    running: boolean;
-	    pid?: number;
-	    live_cpus?: number[];
-	    live_mask_hex?: string;
-	    live_read_error?: string;
-
-	    static createFrom(source: any = {}) {
-	        return new VMAffinityStatus(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.mode = source["mode"];
-	        this.cpus = source["cpus"];
-	        this.disable_eco_qos = source["disable_eco_qos"];
-	        this.effective_mode = source["effective_mode"];
-	        this.effective_cpus = source["effective_cpus"];
-	        this.effective_mask_hex = source["effective_mask_hex"];
-	        this.vcpus = source["vcpus"];
-	        this.oversubscribed = source["oversubscribed"];
-	        this.running = source["running"];
-	        this.pid = source["pid"];
-	        this.live_cpus = source["live_cpus"];
-	        this.live_mask_hex = source["live_mask_hex"];
-	        this.live_read_error = source["live_read_error"];
-	    }
-	}
-	export class VMAffinityUpdate {
-	    mode: string;
-	    cpus?: number[];
-	    disable_eco_qos: boolean;
-
-	    static createFrom(source: any = {}) {
-	        return new VMAffinityUpdate(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.mode = source["mode"];
-	        this.cpus = source["cpus"];
-	        this.disable_eco_qos = source["disable_eco_qos"];
-	    }
-	}
-	export class VMDisplayStatus {
-	    target_display: string;
-	    effective_display: string;
-	    fallback_to_primary: boolean;
-	    connected: boolean;
-	    displays: host.DisplayInfo[];
-	    display_presets: host.DisplayPreset[];
-	    fullscreen_hidpi: boolean;
-	    hidpi_advice: string;
-	    running: boolean;
-	    applied_live: boolean;
-	    move_error?: string;
-
-	    static createFrom(source: any = {}) {
-	        return new VMDisplayStatus(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.target_display = source["target_display"];
-	        this.effective_display = source["effective_display"];
-	        this.fallback_to_primary = source["fallback_to_primary"];
-	        this.connected = source["connected"];
-	        this.displays = this.convertValues(source["displays"], host.DisplayInfo);
-	        this.display_presets = this.convertValues(source["display_presets"], host.DisplayPreset);
-	        this.fullscreen_hidpi = source["fullscreen_hidpi"];
-	        this.hidpi_advice = source["hidpi_advice"];
-	        this.running = source["running"];
-	        this.applied_live = source["applied_live"];
-	        this.move_error = source["move_error"];
-	    }
-
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class VMNetworkPlan {
-	    host_os: string;
-	    npcap_installed: boolean;
-	    running_vms: string[];
-
-	    static createFrom(source: any = {}) {
-	        return new VMNetworkPlan(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.host_os = source["host_os"];
-	        this.npcap_installed = source["npcap_installed"];
-	        this.running_vms = source["running_vms"];
-	    }
-	}
-	export class VMNetworkSettings {
-	    adapters: NetworkAdapter[];
-	    uplink_guid: string;
-	    uplink_name: string;
-	    ready: boolean;
-	    recovery_pending: boolean;
-	    notes: string[];
-	    mode: string;
-	    running: boolean;
-
-	    static createFrom(source: any = {}) {
-	        return new VMNetworkSettings(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.adapters = this.convertValues(source["adapters"], NetworkAdapter);
-	        this.uplink_guid = source["uplink_guid"];
-	        this.uplink_name = source["uplink_name"];
-	        this.ready = source["ready"];
-	        this.recovery_pending = source["recovery_pending"];
-	        this.notes = source["notes"];
-	        this.mode = source["mode"];
-	        this.running = source["running"];
-	    }
-
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class VMStats {
-	    name: string;
-	    running: boolean;
-	    window_fullscreen?: boolean;
-	    pid?: number;
-	    cpu_percent: number;
-	    memory_rss_bytes: number;
-	    memory_private_bytes: number;
-	    disk_actual_bytes: number;
-	    disk_virtual_bytes: number;
-	    disk_format?: string;
-	    disk_extended_l2?: boolean;
-	    disk_snapshot_count?: number;
-	    disk_backing_depth?: number;
-	    disk_backing_broken?: boolean;
-	    disk_backing_depth_warn?: boolean;
-	    uptime_seconds: number;
-	    guest_tools_connected: boolean;
-	    guest_tools_mount_mode?: string;
-	    guest_tools_drop_access_denied: boolean;
-	    guest_tools_agent_version?: number;
-	    guest_tools_sleep_guard: boolean;
-
-	    static createFrom(source: any = {}) {
-	        return new VMStats(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.name = source["name"];
-	        this.running = source["running"];
-	        this.window_fullscreen = source["window_fullscreen"];
-	        this.pid = source["pid"];
-	        this.cpu_percent = source["cpu_percent"];
-	        this.memory_rss_bytes = source["memory_rss_bytes"];
-	        this.memory_private_bytes = source["memory_private_bytes"];
-	        this.disk_actual_bytes = source["disk_actual_bytes"];
-	        this.disk_virtual_bytes = source["disk_virtual_bytes"];
-	        this.disk_format = source["disk_format"];
-	        this.disk_extended_l2 = source["disk_extended_l2"];
-	        this.disk_snapshot_count = source["disk_snapshot_count"];
-	        this.disk_backing_depth = source["disk_backing_depth"];
-	        this.disk_backing_broken = source["disk_backing_broken"];
-	        this.disk_backing_depth_warn = source["disk_backing_depth_warn"];
-	        this.uptime_seconds = source["uptime_seconds"];
-	        this.guest_tools_connected = source["guest_tools_connected"];
-	        this.guest_tools_mount_mode = source["guest_tools_mount_mode"];
-	        this.guest_tools_drop_access_denied = source["guest_tools_drop_access_denied"];
-	        this.guest_tools_agent_version = source["guest_tools_agent_version"];
-	        this.guest_tools_sleep_guard = source["guest_tools_sleep_guard"];
-	    }
-	}
-
-	export class VMThumbnail {
-	    data_url: string;
-	    captured_at: number;
-	    live: boolean;
-
-	    static createFrom(source: any = {}) {
-	        return new VMThumbnail(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.data_url = source["data_url"];
-	        this.captured_at = source["captured_at"];
-	        this.live = source["live"];
-	    }
-	}
-	export class VMTimezoneStatus {
-	    mode: string;
-	    timezone: string;
-	    host_timezone: string;
-	    effective_timezone: string;
-	    guest_applied: string;
-	    timezone_error: string;
-	    helper_ready: boolean;
-	    guest_connected: boolean;
-	    guest_agent_version: number;
-	    required_agent_version: number;
-	    running: boolean;
-
-	    static createFrom(source: any = {}) {
-	        return new VMTimezoneStatus(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.mode = source["mode"];
-	        this.timezone = source["timezone"];
-	        this.host_timezone = source["host_timezone"];
-	        this.effective_timezone = source["effective_timezone"];
-	        this.guest_applied = source["guest_applied"];
-	        this.timezone_error = source["timezone_error"];
-	        this.helper_ready = source["helper_ready"];
-	        this.guest_connected = source["guest_connected"];
-	        this.guest_agent_version = source["guest_agent_version"];
-	        this.required_agent_version = source["required_agent_version"];
-	        this.running = source["running"];
-	    }
-	}
-
 }
 
 export namespace config {
-
+	
 	export class Config {
 	    data_root: string;
 	    locale: string;
@@ -1214,11 +1233,11 @@ export namespace config {
 	    fullscreen_hotkey_enabled?: boolean;
 	    fullscreen_hotkey?: string;
 	    agent_takeover_pause_sec?: number;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new Config(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.data_root = source["data_root"];
@@ -1244,7 +1263,7 @@ export namespace config {
 }
 
 export namespace dataroot {
-
+	
 	export class Status {
 	    dir: string;
 	    read_only: boolean;
@@ -1253,11 +1272,11 @@ export namespace dataroot {
 	    version: number;
 	    known: number;
 	    migrated?: string[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new Status(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.dir = source["dir"];
@@ -1272,18 +1291,319 @@ export namespace dataroot {
 
 }
 
-export namespace driver {
+export namespace distro {
+	
+	export class AndroidBootImageInfo {
+	    HeaderVersion: number;
+	    HeaderSize: number;
+	    PageSize: number;
+	    OSVersion: number;
+	    KernelSize: number;
+	    KernelOffset: number;
+	    RamdiskSize: number;
+	    RamdiskOffset: number;
+	    SignatureSize: number;
+	    Cmdline: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AndroidBootImageInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.HeaderVersion = source["HeaderVersion"];
+	        this.HeaderSize = source["HeaderSize"];
+	        this.PageSize = source["PageSize"];
+	        this.OSVersion = source["OSVersion"];
+	        this.KernelSize = source["KernelSize"];
+	        this.KernelOffset = source["KernelOffset"];
+	        this.RamdiskSize = source["RamdiskSize"];
+	        this.RamdiskOffset = source["RamdiskOffset"];
+	        this.SignatureSize = source["SignatureSize"];
+	        this.Cmdline = source["Cmdline"];
+	    }
+	}
+	export class AndroidMediaPartitionSummary {
+	    name: string;
+	    size_bytes: number;
+	    sha256_hex?: string;
+	    requires_source?: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new AndroidMediaPartitionSummary(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.size_bytes = source["size_bytes"];
+	        this.sha256_hex = source["sha256_hex"];
+	        this.requires_source = source["requires_source"];
+	    }
+	}
+	export class AndroidSparseHeader {
+	    MajorVersion: number;
+	    MinorVersion: number;
+	    FileHdrSize: number;
+	    ChunkHdrSize: number;
+	    BlockSize: number;
+	    TotalBlocks: number;
+	    TotalChunks: number;
+	    ImageChecksum: number;
+	    VirtualSize: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new AndroidSparseHeader(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.MajorVersion = source["MajorVersion"];
+	        this.MinorVersion = source["MinorVersion"];
+	        this.FileHdrSize = source["FileHdrSize"];
+	        this.ChunkHdrSize = source["ChunkHdrSize"];
+	        this.BlockSize = source["BlockSize"];
+	        this.TotalBlocks = source["TotalBlocks"];
+	        this.TotalChunks = source["TotalChunks"];
+	        this.ImageChecksum = source["ImageChecksum"];
+	        this.VirtualSize = source["VirtualSize"];
+	    }
+	}
+	export class AndroidMediaReport {
+	    path: string;
+	    file_size: number;
+	    format: string;
+	    recommended_route: string;
+	    supported: boolean;
+	    needs_extraction?: boolean;
+	    summary: string;
+	    warnings?: string[];
+	    volume_id?: string;
+	    filesystem?: string;
+	    security_patch_level?: string;
+	    is_full_payload?: boolean;
+	    partitions?: AndroidMediaPartitionSummary[];
+	    boot_image?: AndroidBootImageInfo;
+	    sparse_header?: AndroidSparseHeader;
+	
+	    static createFrom(source: any = {}) {
+	        return new AndroidMediaReport(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.file_size = source["file_size"];
+	        this.format = source["format"];
+	        this.recommended_route = source["recommended_route"];
+	        this.supported = source["supported"];
+	        this.needs_extraction = source["needs_extraction"];
+	        this.summary = source["summary"];
+	        this.warnings = source["warnings"];
+	        this.volume_id = source["volume_id"];
+	        this.filesystem = source["filesystem"];
+	        this.security_patch_level = source["security_patch_level"];
+	        this.is_full_payload = source["is_full_payload"];
+	        this.partitions = this.convertValues(source["partitions"], AndroidMediaPartitionSummary);
+	        this.boot_image = this.convertValues(source["boot_image"], AndroidBootImageInfo);
+	        this.sparse_header = this.convertValues(source["sparse_header"], AndroidSparseHeader);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	export class DefaultResources {
+	    cpus: number;
+	    memory_mb: number;
+	    disk_gb: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new DefaultResources(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.cpus = source["cpus"];
+	        this.memory_mb = source["memory_mb"];
+	        this.disk_gb = source["disk_gb"];
+	    }
+	}
+	export class OfficialAsset {
+	    id: string;
+	    filename: string;
+	    role: string;
+	    url: string;
+	    index_url?: string;
+	    checksum_url?: string;
+	    checksum_algo?: string;
+	    checksum_entry?: string;
+	    sha256?: string;
+	    sha512?: string;
+	    allowed_hosts?: string[];
+	    arch: string;
+	    boot_mode: string;
+	    size_bytes?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new OfficialAsset(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.filename = source["filename"];
+	        this.role = source["role"];
+	        this.url = source["url"];
+	        this.index_url = source["index_url"];
+	        this.checksum_url = source["checksum_url"];
+	        this.checksum_algo = source["checksum_algo"];
+	        this.checksum_entry = source["checksum_entry"];
+	        this.sha256 = source["sha256"];
+	        this.sha512 = source["sha512"];
+	        this.allowed_hosts = source["allowed_hosts"];
+	        this.arch = source["arch"];
+	        this.boot_mode = source["boot_mode"];
+	        this.size_bytes = source["size_bytes"];
+	    }
+	}
+	export class ReleaseChannel {
+	    id: string;
+	    name: string;
+	    version: string;
+	    lts?: boolean;
+	    assets: OfficialAsset[];
+	
+	    static createFrom(source: any = {}) {
+	        return new ReleaseChannel(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.version = source["version"];
+	        this.lts = source["lts"];
+	        this.assets = this.convertValues(source["assets"], OfficialAsset);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Distribution {
+	    id: string;
+	    name: string;
+	    family: string;
+	    homepage: string;
+	    description?: string;
+	    supported_boot_modes: string[];
+	    default_resources: DefaultResources;
+	    channels: ReleaseChannel[];
+	
+	    static createFrom(source: any = {}) {
+	        return new Distribution(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.family = source["family"];
+	        this.homepage = source["homepage"];
+	        this.description = source["description"];
+	        this.supported_boot_modes = source["supported_boot_modes"];
+	        this.default_resources = this.convertValues(source["default_resources"], DefaultResources);
+	        this.channels = this.convertValues(source["channels"], ReleaseChannel);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class OfficialAndroidPortal {
+	    id: string;
+	    name: string;
+	    category: string;
+	    official_url: string;
+	    download_mode: string;
+	    arch: string;
+	    notes: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new OfficialAndroidPortal(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.category = source["category"];
+	        this.official_url = source["official_url"];
+	        this.download_mode = source["download_mode"];
+	        this.arch = source["arch"];
+	        this.notes = source["notes"];
+	    }
+	}
+	
 
+}
+
+export namespace driver {
+	
 	export class CreateRequest {
 	    driver_id: string;
 	    name: string;
 	    dir?: string;
 	    options?: Record<string, any>;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new CreateRequest(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.driver_id = source["driver_id"];
@@ -1298,11 +1618,11 @@ export namespace driver {
 	    before_bytes: number;
 	    after_bytes: number;
 	    reclaimed_bytes: number;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new DiskCompactResult(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.extended_l2_enabled = source["extended_l2_enabled"];
@@ -1317,11 +1637,11 @@ export namespace driver {
 	    old_virtual_bytes: number;
 	    new_virtual_bytes: number;
 	    guest_expand_cmd: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new DiskResizeResult(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.path = source["path"];
@@ -1335,11 +1655,11 @@ export namespace driver {
 	    name: string;
 	    created_at: number;
 	    vm_state_bytes: number;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new DiskSnapshot(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -1357,14 +1677,15 @@ export namespace driver {
 	    create_schema?: plugin.SettingsSchema;
 	    settings_schema?: plugin.SettingsSchema;
 	    builtin?: boolean;
+	    file_picker_allowed?: boolean;
 	    console_endpoint?: string;
 	    paste_combo?: string;
 	    keymap?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new DriverSummary(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -1375,11 +1696,12 @@ export namespace driver {
 	        this.create_schema = this.convertValues(source["create_schema"], plugin.SettingsSchema);
 	        this.settings_schema = this.convertValues(source["settings_schema"], plugin.SettingsSchema);
 	        this.builtin = source["builtin"];
+	        this.file_picker_allowed = source["file_picker_allowed"];
 	        this.console_endpoint = source["console_endpoint"];
 	        this.paste_combo = source["paste_combo"];
 	        this.keymap = source["keymap"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -1403,11 +1725,11 @@ export namespace driver {
 	    distro?: string;
 	    version?: string;
 	    arch?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new GuestOSInfo(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.family = source["family"];
@@ -1425,11 +1747,11 @@ export namespace driver {
 	    vm?: string;
 	    serial?: string;
 	    ready: boolean;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new VMEndpoint(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.kind = source["kind"];
@@ -1447,6 +1769,7 @@ export namespace driver {
 	    driver_id: string;
 	    driver_name?: string;
 	    state: string;
+	    headless?: boolean;
 	    pid?: number;
 	    cpus?: number;
 	    memory?: string;
@@ -1462,17 +1785,18 @@ export namespace driver {
 	    phase?: string;
 	    ready?: boolean;
 	    endpoints?: VMEndpoint[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new VMInfo(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
 	        this.driver_id = source["driver_id"];
 	        this.driver_name = source["driver_name"];
 	        this.state = source["state"];
+	        this.headless = source["headless"];
 	        this.pid = source["pid"];
 	        this.cpus = source["cpus"];
 	        this.memory = source["memory"];
@@ -1489,7 +1813,7 @@ export namespace driver {
 	        this.ready = source["ready"];
 	        this.endpoints = this.convertValues(source["endpoints"], VMEndpoint);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -1514,16 +1838,17 @@ export namespace driver {
 	    dir: string;
 	    pid?: number;
 	    state: string;
+	    headless?: boolean;
 	    capabilities?: string[];
 	    guest_os?: GuestOSInfo;
 	    phase?: string;
 	    ready?: boolean;
 	    endpoints?: VMEndpoint[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new VMListItem(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
@@ -1531,13 +1856,14 @@ export namespace driver {
 	        this.dir = source["dir"];
 	        this.pid = source["pid"];
 	        this.state = source["state"];
+	        this.headless = source["headless"];
 	        this.capabilities = source["capabilities"];
 	        this.guest_os = this.convertValues(source["guest_os"], GuestOSInfo);
 	        this.phase = source["phase"];
 	        this.ready = source["ready"];
 	        this.endpoints = this.convertValues(source["endpoints"], VMEndpoint);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -1560,15 +1886,15 @@ export namespace driver {
 }
 
 export namespace guesttools {
-
+	
 	export class HostDNSConfig {
 	    mode: string;
 	    doh_url: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new HostDNSConfig(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.mode = source["mode"];
@@ -1579,11 +1905,11 @@ export namespace guesttools {
 	    domain: string;
 	    addresses: string[];
 	    elapsed_ms: number;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new HostDNSTestResult(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.domain = source["domain"];
@@ -1595,16 +1921,16 @@ export namespace guesttools {
 }
 
 export namespace host {
-
+	
 	export class AppleVirtualizationStatus {
 	    state?: string;
 	    ready: boolean;
 	    detail?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new AppleVirtualizationStatus(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.state = source["state"];
@@ -1618,11 +1944,11 @@ export namespace host {
 	    output_devices?: string[];
 	    input_devices?: string[];
 	    default_backend?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new AudioInfo(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.output_count = source["output_count"];
@@ -1637,11 +1963,11 @@ export namespace host {
 	    path: string;
 	    depth: number;
 	    broken?: boolean;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new BackingChainIssue(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.vm_name = source["vm_name"];
@@ -1661,18 +1987,21 @@ export namespace host {
 	    hypervisor_boot: boolean;
 	    defender: boolean;
 	    native_menu: boolean;
+	    native_title_bar: boolean;
 	    raw_disk: boolean;
 	    vulkan: boolean;
 	    windows_runtime: boolean;
+	    portable_runtime: boolean;
 	    processor_scheduling: boolean;
 	    hosted_ipsw: boolean;
 	    tray: boolean;
 	    fullscreen_hotkey: boolean;
-
+	    packet_uplink: boolean;
+	
 	    static createFrom(source: any = {}) {
 	        return new Capabilities(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.provider = source["provider"];
@@ -1685,13 +2014,16 @@ export namespace host {
 	        this.hypervisor_boot = source["hypervisor_boot"];
 	        this.defender = source["defender"];
 	        this.native_menu = source["native_menu"];
+	        this.native_title_bar = source["native_title_bar"];
 	        this.raw_disk = source["raw_disk"];
 	        this.vulkan = source["vulkan"];
 	        this.windows_runtime = source["windows_runtime"];
+	        this.portable_runtime = source["portable_runtime"];
 	        this.processor_scheduling = source["processor_scheduling"];
 	        this.hosted_ipsw = source["hosted_ipsw"];
 	        this.tray = source["tray"];
 	        this.fullscreen_hotkey = source["fullscreen_hotkey"];
+	        this.packet_uplink = source["packet_uplink"];
 	    }
 	}
 	export class DataRootCheck {
@@ -1701,11 +2033,11 @@ export namespace host {
 	    external: boolean;
 	    has_config: boolean;
 	    error?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new DataRootCheck(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.path = source["path"];
@@ -1721,18 +2053,20 @@ export namespace host {
 	    free_gb: number;
 	    system: boolean;
 	    external: boolean;
+	    writable: boolean;
 	    recommended: boolean;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new DataRootChoice(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.path = source["path"];
 	        this.free_gb = source["free_gb"];
 	        this.system = source["system"];
 	        this.external = source["external"];
+	        this.writable = source["writable"];
 	        this.recommended = source["recommended"];
 	    }
 	}
@@ -1740,11 +2074,11 @@ export namespace host {
 	    code: string;
 	    severity: string;
 	    detail?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new DiagnosticFinding(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.code = source["code"];
@@ -1764,11 +2098,11 @@ export namespace host {
 	    top?: number;
 	    work_width?: number;
 	    work_height?: number;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new DisplayInfo(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
@@ -1789,11 +2123,11 @@ export namespace host {
 	    label: string;
 	    hidpi: boolean;
 	    recommended?: boolean;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new DisplayPreset(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.resolution = source["resolution"];
@@ -1813,11 +2147,11 @@ export namespace host {
 	    compat?: string;
 	    compat_code?: string;
 	    compat_detail?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new GPUInfo(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
@@ -1836,11 +2170,11 @@ export namespace host {
 	    speed_mhz?: number;
 	    memory_type?: number;
 	    type_name?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new HostMemorySpec(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.speed_mhz = source["speed_mhz"];
@@ -1853,11 +2187,11 @@ export namespace host {
 	    core_index: number;
 	    tier: string;
 	    smt: boolean;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new LogicalCPUInfo(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.index = source["index"];
@@ -1872,11 +2206,11 @@ export namespace host {
 	    supported: boolean;
 	    recommended: boolean;
 	    detail?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new Optimization(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -1886,6 +2220,36 @@ export namespace host {
 	        this.detail = source["detail"];
 	    }
 	}
+	export class RawDiskCandidate {
+	    identity?: string;
+	    device_path: string;
+	    disk_number: number;
+	    partition_number?: number;
+	    size_bytes: number;
+	    partition_type_guid?: string;
+	    is_apfs: boolean;
+	    offline: boolean;
+	    read_only: boolean;
+	    label?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new RawDiskCandidate(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.identity = source["identity"];
+	        this.device_path = source["device_path"];
+	        this.disk_number = source["disk_number"];
+	        this.partition_number = source["partition_number"];
+	        this.size_bytes = source["size_bytes"];
+	        this.partition_type_guid = source["partition_type_guid"];
+	        this.is_apfs = source["is_apfs"];
+	        this.offline = source["offline"];
+	        this.read_only = source["read_only"];
+	        this.label = source["label"];
+	    }
+	}
 	export class WHPXCapabilities {
 	    modern_os: boolean;
 	    apic_emulation: boolean;
@@ -1893,11 +2257,11 @@ export namespace host {
 	    nested_virt_property: boolean;
 	    nested_vmx: boolean;
 	    nested_virt_probe_error?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new WHPXCapabilities(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.modern_os = source["modern_os"];
@@ -1908,9 +2272,28 @@ export namespace host {
 	        this.nested_virt_probe_error = source["nested_virt_probe_error"];
 	    }
 	}
+	export class WSLStatus {
+	    state?: string;
+	    ready: boolean;
+	    exe_path?: string;
+	    detail?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new WSLStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.state = source["state"];
+	        this.ready = source["ready"];
+	        this.exe_path = source["exe_path"];
+	        this.detail = source["detail"];
+	    }
+	}
 	export class Report {
 	    capabilities: Capabilities;
 	    apple_virtualization?: AppleVirtualizationStatus;
+	    wsl?: WSLStatus;
 	    defender_realtime_active?: boolean;
 	    os: string;
 	    arch: string;
@@ -1943,10 +2326,12 @@ export namespace host {
 	    free_disk_gb: number;
 	    whpx: string;
 	    whpx_caps: WHPXCapabilities;
+	    kvm?: string;
 	    firmware_virt_enabled?: boolean;
 	    hvci_enabled?: boolean;
 	    vbs_running?: boolean;
 	    pending_hypervisor_boot?: string;
+	    hypervisor_boot_launch?: string;
 	    needs_cold_reboot_workaround: boolean;
 	    gpus: GPUInfo[];
 	    vulkan_probe_error?: string;
@@ -1959,15 +2344,16 @@ export namespace host {
 	    fullscreen_hidpi: boolean;
 	    processor_scheduling?: string;
 	    audio: AudioInfo;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new Report(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.capabilities = this.convertValues(source["capabilities"], Capabilities);
 	        this.apple_virtualization = this.convertValues(source["apple_virtualization"], AppleVirtualizationStatus);
+	        this.wsl = this.convertValues(source["wsl"], WSLStatus);
 	        this.defender_realtime_active = source["defender_realtime_active"];
 	        this.os = source["os"];
 	        this.arch = source["arch"];
@@ -2000,10 +2386,12 @@ export namespace host {
 	        this.free_disk_gb = source["free_disk_gb"];
 	        this.whpx = source["whpx"];
 	        this.whpx_caps = this.convertValues(source["whpx_caps"], WHPXCapabilities);
+	        this.kvm = source["kvm"];
 	        this.firmware_virt_enabled = source["firmware_virt_enabled"];
 	        this.hvci_enabled = source["hvci_enabled"];
 	        this.vbs_running = source["vbs_running"];
 	        this.pending_hypervisor_boot = source["pending_hypervisor_boot"];
+	        this.hypervisor_boot_launch = source["hypervisor_boot_launch"];
 	        this.needs_cold_reboot_workaround = source["needs_cold_reboot_workaround"];
 	        this.gpus = this.convertValues(source["gpus"], GPUInfo);
 	        this.vulkan_probe_error = source["vulkan_probe_error"];
@@ -2017,7 +2405,7 @@ export namespace host {
 	        this.processor_scheduling = source["processor_scheduling"];
 	        this.audio = this.convertValues(source["audio"], AudioInfo);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -2036,20 +2424,21 @@ export namespace host {
 		    return a;
 		}
 	}
+	
 
 }
 
 export namespace i18n {
-
+	
 	export class LocalizedText {
 	    "zh-CN"?: string;
 	    "en-US"?: string;
 	    extra?: Record<string, string>;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new LocalizedText(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this["zh-CN"] = source["zh-CN"];
@@ -2061,7 +2450,7 @@ export namespace i18n {
 }
 
 export namespace installer {
-
+	
 	export class Cached {
 	    name: string;
 	    path: string;
@@ -2071,11 +2460,11 @@ export namespace installer {
 	    title?: string;
 	    version?: string;
 	    build?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new Cached(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
@@ -2098,11 +2487,11 @@ export namespace installer {
 	    url?: string;
 	    integrity_url?: string;
 	    digest?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new Release(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.product = source["product"];
@@ -2120,15 +2509,15 @@ export namespace installer {
 }
 
 export namespace market {
-
+	
 	export class MarketKindFacet {
 	    kind: string;
 	    count: number;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new MarketKindFacet(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.kind = source["kind"];
@@ -2141,11 +2530,11 @@ export namespace market {
 	    instead_id?: string;
 	    instead_name?: string;
 	    withdrawn_at?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new MarketWithdrawal(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -2154,7 +2543,7 @@ export namespace market {
 	        this.instead_name = source["instead_name"];
 	        this.withdrawn_at = source["withdrawn_at"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -2181,11 +2570,11 @@ export namespace market {
 	    size_bytes?: number;
 	    published_at?: string;
 	    changelog?: i18n.LocalizedText;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new MarketRelease(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.version = source["version"];
@@ -2196,7 +2585,7 @@ export namespace market {
 	        this.published_at = source["published_at"];
 	        this.changelog = this.convertValues(source["changelog"], i18n.LocalizedText);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -2243,11 +2632,11 @@ export namespace market {
 	    stars?: number;
 	    downloads?: number;
 	    updated_at?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new MarketEntry(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -2278,7 +2667,7 @@ export namespace market {
 	        this.downloads = source["downloads"];
 	        this.updated_at = source["updated_at"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -2307,11 +2696,11 @@ export namespace market {
 	    withdrawn?: MarketWithdrawal;
 	    high_risk_permissions?: string[];
 	    risks?: string[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new MarketCatalogItem(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.entry = this.convertValues(source["entry"], MarketEntry);
@@ -2324,7 +2713,7 @@ export namespace market {
 	        this.high_risk_permissions = source["high_risk_permissions"];
 	        this.risks = source["risks"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -2351,11 +2740,11 @@ export namespace market {
 	    items: MarketCatalogItem[];
 	    kinds: MarketKindFacet[];
 	    withdrawn_installed?: MarketWithdrawal[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new MarketBrowseResult(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.source = source["source"];
@@ -2366,7 +2755,7 @@ export namespace market {
 	        this.kinds = this.convertValues(source["kinds"], MarketKindFacet);
 	        this.withdrawn_installed = this.convertValues(source["withdrawn_installed"], MarketWithdrawal);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -2385,23 +2774,23 @@ export namespace market {
 		    return a;
 		}
 	}
-
-
-
-
+	
+	
+	
+	
 
 }
 
 export namespace netproxy {
-
+	
 	export class GitHubMirrorConfig {
 	    enabled: boolean;
 	    url: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new GitHubMirrorConfig(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.enabled = source["enabled"];
@@ -2412,11 +2801,11 @@ export namespace netproxy {
 	    host: string;
 	    status_code: number;
 	    elapsed_ms: number;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new GitHubMirrorTestResult(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.host = source["host"];
@@ -2428,18 +2817,18 @@ export namespace netproxy {
 }
 
 export namespace opencore {
-
+	
 	export class SMBIOSIdentity {
 	    model: string;
 	    serial: string;
 	    mlb: string;
 	    uuid: string;
 	    rom?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new SMBIOSIdentity(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.model = source["model"];
@@ -2453,18 +2842,18 @@ export namespace opencore {
 }
 
 export namespace plugin {
-
+	
 	export class CustomThemeScheme {
 	    id: string;
 	    theme_id: string;
 	    name: string;
 	    appearance?: string;
 	    seeds: Record<string, string>;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new CustomThemeScheme(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -2479,11 +2868,11 @@ export namespace plugin {
 	    sidebarMode?: string;
 	    density?: string;
 	    titlebar?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new ThemeLayout(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.sidebarPosition = source["sidebarPosition"];
@@ -2497,11 +2886,11 @@ export namespace plugin {
 	    asset?: string;
 	    frames?: string[];
 	    fps?: number;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new ThemeDecorationState(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.when = source["when"];
@@ -2517,11 +2906,11 @@ export namespace plugin {
 	    height?: number;
 	    alt?: i18n.LocalizedText;
 	    states: ThemeDecorationState[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new ThemeDecoration(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -2531,7 +2920,7 @@ export namespace plugin {
 	        this.alt = this.convertValues(source["alt"], i18n.LocalizedText);
 	        this.states = this.convertValues(source["states"], ThemeDecorationState);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -2556,11 +2945,11 @@ export namespace plugin {
 	    weight?: string;
 	    style?: string;
 	    unicodeRange?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new ThemeFont(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.family = source["family"];
@@ -2577,11 +2966,11 @@ export namespace plugin {
 	    lightness?: number;
 	    chroma?: number;
 	    alpha?: number;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new TokenDeriveRule(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.token = source["token"];
@@ -2597,11 +2986,11 @@ export namespace plugin {
 	    name: i18n.LocalizedText;
 	    appearance?: string;
 	    seeds: Record<string, string>;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new ThemeScheme(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -2609,7 +2998,7 @@ export namespace plugin {
 	        this.appearance = source["appearance"];
 	        this.seeds = source["seeds"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -2647,11 +3036,11 @@ export namespace plugin {
 	    uiScript?: string;
 	    layout?: ThemeLayout;
 	    pluginId?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new ThemeContribution(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -2673,7 +3062,7 @@ export namespace plugin {
 	        this.layout = this.convertValues(source["layout"], ThemeLayout);
 	        this.pluginId = source["pluginId"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -2702,11 +3091,11 @@ export namespace plugin {
 	    asset_base_url?: string;
 	    ui_script_url?: string;
 	    ui_script_trust?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new ActiveThemePayload(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.theme_id = source["theme_id"];
@@ -2719,7 +3108,7 @@ export namespace plugin {
 	        this.ui_script_url = source["ui_script_url"];
 	        this.ui_script_trust = source["ui_script_trust"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -2745,11 +3134,11 @@ export namespace plugin {
 	    summary: i18n.LocalizedText;
 	    examples?: string[];
 	    extra_count?: number;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new CapabilityItem(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -2759,7 +3148,7 @@ export namespace plugin {
 	        this.examples = source["examples"];
 	        this.extra_count = source["extra_count"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -2778,17 +3167,17 @@ export namespace plugin {
 		    return a;
 		}
 	}
-
+	
 	export class Engines {
 	    "reims-go"?: string;
 	    pluginApi?: string;
 	    uiApi?: string;
 	    bridgeApi?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new Engines(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this["reims-go"] = source["reims-go"];
@@ -2802,11 +3191,11 @@ export namespace plugin {
 	    sha256: string;
 	    declared: boolean;
 	    size_bytes: number;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new ExecutableFile(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.path = source["path"];
@@ -2824,11 +3213,11 @@ export namespace plugin {
 	    height?: number;
 	    native?: string;
 	    pluginId?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new ImageSourceContribution(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -2840,7 +3229,7 @@ export namespace plugin {
 	        this.native = source["native"];
 	        this.pluginId = source["pluginId"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -2866,11 +3255,11 @@ export namespace plugin {
 	    title: i18n.LocalizedText;
 	    when?: string;
 	    pluginId?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new MenuContribution(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -2880,7 +3269,7 @@ export namespace plugin {
 	        this.when = source["when"];
 	        this.pluginId = source["pluginId"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -2906,11 +3295,11 @@ export namespace plugin {
 	    entry: string;
 	    height?: number;
 	    pluginId?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new PanelContribution(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -2920,7 +3309,7 @@ export namespace plugin {
 	        this.height = source["height"];
 	        this.pluginId = source["pluginId"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -2942,11 +3331,11 @@ export namespace plugin {
 	export class PermissionSpec {
 	    name: string;
 	    level: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new PermissionSpec(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
@@ -2956,11 +3345,11 @@ export namespace plugin {
 	export class PluginIcon {
 	    tone?: string;
 	    svg?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new PluginIcon(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.tone = source["tone"];
@@ -2982,11 +3371,11 @@ export namespace plugin {
 	    "x-scope"?: string;
 	    "x-group"?: string;
 	    required?: boolean;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new SettingProperty(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.type = source["type"];
@@ -3004,7 +3393,7 @@ export namespace plugin {
 	        this["x-group"] = source["x-group"];
 	        this.required = source["required"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -3029,11 +3418,11 @@ export namespace plugin {
 	    "x-scope"?: string;
 	    properties: Record<string, SettingProperty>;
 	    "x-order"?: string[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new SettingsSchema(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.title = this.convertValues(source["title"], i18n.LocalizedText);
@@ -3042,7 +3431,7 @@ export namespace plugin {
 	        this.properties = this.convertValues(source["properties"], SettingProperty, true);
 	        this["x-order"] = source["x-order"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -3095,11 +3484,11 @@ export namespace plugin {
 	    log_path?: string;
 	    // Go type: time
 	    updated_at?: any;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new PluginInfo(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -3135,7 +3524,7 @@ export namespace plugin {
 	        this.log_path = source["log_path"];
 	        this.updated_at = this.convertValues(source["updated_at"], null);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -3160,11 +3549,11 @@ export namespace plugin {
 	    weight?: string;
 	    style?: string;
 	    unicodeRange?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new ResolvedLocaleFont(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.family = source["family"];
@@ -3183,11 +3572,11 @@ export namespace plugin {
 	    plugin_messages?: Record<string, any>;
 	    fonts?: ResolvedLocaleFont[];
 	    pluginIds?: string[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new ResolvedLocalePack(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.locale = source["locale"];
@@ -3199,7 +3588,7 @@ export namespace plugin {
 	        this.fonts = this.convertValues(source["fonts"], ResolvedLocaleFont);
 	        this.pluginIds = source["pluginIds"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -3227,11 +3616,11 @@ export namespace plugin {
 	    license?: string;
 	    publisher?: string;
 	    pluginId?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new RuntimeSourceContribution(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -3243,7 +3632,7 @@ export namespace plugin {
 	        this.publisher = source["publisher"];
 	        this.pluginId = source["pluginId"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -3268,11 +3657,11 @@ export namespace plugin {
 	    target?: string;
 	    message: string;
 	    localized?: i18n.LocalizedText;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new ScanFinding(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.severity = source["severity"];
@@ -3281,7 +3670,7 @@ export namespace plugin {
 	        this.message = source["message"];
 	        this.localized = this.convertValues(source["localized"], i18n.LocalizedText);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -3317,11 +3706,11 @@ export namespace plugin {
 	    capabilities?: CapabilityItem[];
 	    pending_findings?: ScanFinding[];
 	    executables?: ExecutableFile[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new ScanReport(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.plugin_id = source["plugin_id"];
@@ -3341,7 +3730,7 @@ export namespace plugin {
 	        this.pending_findings = this.convertValues(source["pending_findings"], ScanFinding);
 	        this.executables = this.convertValues(source["executables"], ExecutableFile);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -3360,18 +3749,18 @@ export namespace plugin {
 		    return a;
 		}
 	}
-
+	
 	export class SettingsPageContribution {
 	    id: string;
 	    title: i18n.LocalizedText;
 	    group?: string;
 	    scope?: string;
 	    pluginId?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new SettingsPageContribution(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -3380,7 +3769,7 @@ export namespace plugin {
 	        this.scope = source["scope"];
 	        this.pluginId = source["pluginId"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -3399,7 +3788,7 @@ export namespace plugin {
 		    return a;
 		}
 	}
-
+	
 	export class StatusItemContribution {
 	    id: string;
 	    slot: string;
@@ -3407,11 +3796,11 @@ export namespace plugin {
 	    tooltip?: i18n.LocalizedText;
 	    command?: string;
 	    pluginId?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new StatusItemContribution(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -3421,7 +3810,7 @@ export namespace plugin {
 	        this.command = source["command"];
 	        this.pluginId = source["pluginId"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -3440,13 +3829,13 @@ export namespace plugin {
 		    return a;
 		}
 	}
-
-
-
-
-
-
-
+	
+	
+	
+	
+	
+	
+	
 	export class VMCardContribution {
 	    id: string;
 	    title: i18n.LocalizedText;
@@ -3454,11 +3843,11 @@ export namespace plugin {
 	    badge?: string;
 	    when?: string;
 	    pluginId?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new VMCardContribution(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -3468,7 +3857,7 @@ export namespace plugin {
 	        this.when = source["when"];
 	        this.pluginId = source["pluginId"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -3494,11 +3883,11 @@ export namespace plugin {
 	    description?: i18n.LocalizedText;
 	    defaults?: Record<string, any>;
 	    pluginId?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new VMTemplateContribution(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -3508,7 +3897,7 @@ export namespace plugin {
 	        this.defaults = source["defaults"];
 	        this.pluginId = source["pluginId"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -3537,11 +3926,11 @@ export namespace plugin {
 	    when?: string;
 	    minWidth?: number;
 	    pluginId?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new ViewContribution(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -3554,7 +3943,7 @@ export namespace plugin {
 	        this.minWidth = source["minWidth"];
 	        this.pluginId = source["pluginId"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -3577,7 +3966,7 @@ export namespace plugin {
 }
 
 export namespace reims {
-
+	
 	export class CreateOpts {
 	    name: string;
 	    dir?: string;
@@ -3590,6 +3979,7 @@ export namespace reims {
 	    disk_size?: string;
 	    disk?: string;
 	    disk_mode?: string;
+	    physical_disk_id?: string;
 	    disk_controller?: string;
 	    disk_cache?: string;
 	    graphics?: string;
@@ -3607,11 +3997,11 @@ export namespace reims {
 	    logs?: boolean;
 	    guest_lang?: string;
 	    start?: boolean;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new CreateOpts(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
@@ -3625,6 +4015,7 @@ export namespace reims {
 	        this.disk_size = source["disk_size"];
 	        this.disk = source["disk"];
 	        this.disk_mode = source["disk_mode"];
+	        this.physical_disk_id = source["physical_disk_id"];
 	        this.disk_controller = source["disk_controller"];
 	        this.disk_cache = source["disk_cache"];
 	        this.graphics = source["graphics"];
@@ -3665,11 +4056,16 @@ export namespace reims {
 	    logs: boolean;
 	    ssh_port: number;
 	    capture?: boolean;
-
+	    driver_id?: string;
+	    supported_source_modes?: string[];
+	    host_ready?: boolean;
+	    host_readiness_reason?: string;
+	    options?: Record<string, any>;
+	
 	    static createFrom(source: any = {}) {
 	        return new CreatePlan(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.source_mode = source["source_mode"];
@@ -3692,6 +4088,29 @@ export namespace reims {
 	        this.logs = source["logs"];
 	        this.ssh_port = source["ssh_port"];
 	        this.capture = source["capture"];
+	        this.driver_id = source["driver_id"];
+	        this.supported_source_modes = source["supported_source_modes"];
+	        this.host_ready = source["host_ready"];
+	        this.host_readiness_reason = source["host_readiness_reason"];
+	        this.options = source["options"];
+	    }
+	}
+	export class ExtraDevice {
+	    id: string;
+	    kind: string;
+	    value: string;
+	    format?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ExtraDevice(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.kind = source["kind"];
+	        this.value = source["value"];
+	        this.format = source["format"];
 	    }
 	}
 	export class SetOpts {
@@ -3719,11 +4138,11 @@ export namespace reims {
 	    env?: string[];
 	    guest_lang?: string;
 	    nested_virt?: boolean;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new SetOpts(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
@@ -3772,11 +4191,11 @@ export namespace reims {
 	    suspend_compat_id?: string;
 	    created_at: string;
 	    vmstate_size: number;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new SuspendInfo(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.schema_version = source["schema_version"];
@@ -3800,9 +4219,62 @@ export namespace reims {
 	        this.vmstate_size = source["vmstate_size"];
 	    }
 	}
+	export class USBDevice {
+	    id: string;
+	    name: string;
+	    notes: string;
+	    selected: boolean;
+	    ambiguous: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new USBDevice(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.notes = source["notes"];
+	        this.selected = source["selected"];
+	        this.ambiguous = source["ambiguous"];
+	    }
+	}
+	export class USBStatus {
+	    devices: USBDevice[];
+	    message: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new USBStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.devices = this.convertValues(source["devices"], USBDevice);
+	        this.message = source["message"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class VMDetail {
 	    name: string;
 	    state: string;
+	    headless?: boolean;
 	    kind: string;
 	    directory: string;
 	    cpus: number;
@@ -3851,15 +4323,16 @@ export namespace reims {
 	    nested_virt: boolean;
 	    nested_virt_invalid?: boolean;
 	    suspend_info?: SuspendInfo;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new VMDetail(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
 	        this.state = source["state"];
+	        this.headless = source["headless"];
 	        this.kind = source["kind"];
 	        this.directory = source["directory"];
 	        this.cpus = source["cpus"];
@@ -3909,7 +4382,7 @@ export namespace reims {
 	        this.nested_virt_invalid = source["nested_virt_invalid"];
 	        this.suspend_info = this.convertValues(source["suspend_info"], SuspendInfo);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -3933,11 +4406,11 @@ export namespace reims {
 	    code?: string;
 	    params?: Record<string, any>;
 	    message: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new ValidationIssue(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.field = source["field"];
@@ -3950,16 +4423,16 @@ export namespace reims {
 }
 
 export namespace runtime {
-
+	
 	export class Patch {
 	    name: string;
 	    target: string;
 	    sha256: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new Patch(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
@@ -3994,11 +4467,11 @@ export namespace runtime {
 	    license?: string;
 	    publisher?: string;
 	    origin?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new Manifest(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.schema_version = source["schema_version"];
@@ -4028,7 +4501,7 @@ export namespace runtime {
 	        this.publisher = source["publisher"];
 	        this.origin = source["origin"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -4054,11 +4527,11 @@ export namespace runtime {
 	    dir: string;
 	    active: boolean;
 	    manifest: Manifest;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new Installed(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.kind = source["kind"];
@@ -4068,7 +4541,7 @@ export namespace runtime {
 	        this.active = source["active"];
 	        this.manifest = this.convertValues(source["manifest"], Manifest);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -4099,11 +4572,11 @@ export namespace runtime {
 	    control_qemu_env?: string;
 	    builtin?: boolean;
 	    plugin_id?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new KindSpec(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.kind = source["kind"];
@@ -4118,7 +4591,7 @@ export namespace runtime {
 	        this.builtin = source["builtin"];
 	        this.plugin_id = source["plugin_id"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -4137,8 +4610,8 @@ export namespace runtime {
 		    return a;
 		}
 	}
-
-
+	
+	
 	export class Remote {
 	    commit: string;
 	    tag: string;
@@ -4151,11 +4624,11 @@ export namespace runtime {
 	    sums_url: string;
 	    source_name?: string;
 	    source_url?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new Remote(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.commit = source["commit"];
@@ -4175,7 +4648,7 @@ export namespace runtime {
 }
 
 export namespace version {
-
+	
 	export class UpdateInfo {
 	    current: string;
 	    latest: string;
@@ -4187,11 +4660,11 @@ export namespace version {
 	    asset_size?: number;
 	    asset_sha256?: string;
 	    published_at?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new UpdateInfo(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.current = source["current"];

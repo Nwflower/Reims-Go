@@ -310,6 +310,7 @@ func matchesCurrentPlatform(platforms []string) bool {
 	curTag := currentPlatformTag()
 	curPair := runtime.GOOS + "/" + runtime.GOARCH
 	if override := strings.TrimSpace(os.Getenv("REIMS_GO_PLATFORM")); override != "" {
+		curTag = strings.ToLower(override)
 		curPair = strings.ToLower(strings.ReplaceAll(override, "-", "/"))
 		if curPair == "windows/x64" {
 			curPair = "windows/amd64"
@@ -540,6 +541,11 @@ func verifyEd25519Signature(message, sigRaw []byte, keyring []SigningKey) (Trust
 }
 
 func validateDiskContributions(m Manifest, rootDir string) error {
+	for _, entry := range ManifestL4Entries(m) {
+		if err := m.checkL4File(rootDir, entry.Entry); err != nil {
+			return fmt.Errorf("invalid %s entry %q: %w", entry.Kind, entry.Entry, err)
+		}
+	}
 	for _, th := range m.Contributes.Themes {
 		if err := ValidateThemeContribution(th, rootDir); err != nil {
 			return err

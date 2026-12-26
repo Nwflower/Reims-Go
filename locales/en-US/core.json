@@ -124,6 +124,8 @@
   "diagFindingNivfoldDesc": "Check that a compatible, signed Nivfold runner is installed, then recheck host health.",
   "diagFindingWhpxUnavailableTitle": "WHPX virtualization unavailable",
   "diagFindingWhpxUnavailableDesc": "Open the Engine page to check Windows Hypervisor Platform status and enable virtualization",
+  "diagFindingKvmTitle": "KVM virtualization unavailable",
+  "diagFindingKvmDesc": "Open Host Health to check /dev/kvm availability, kvm group permissions, and firmware virtualization.",
   "diagFindingLowMemoryTitle": "Low available host memory",
   "diagFindingLowMemoryDesc": "Close memory-heavy apps on the host, or lower the VM’s memory allocation and try again",
   "diagFindingLowDiskTitle": "Low free space on data drive",

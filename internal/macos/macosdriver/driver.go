@@ -158,7 +158,7 @@ func (d *ReimsMacOSDriver) List(ctx context.Context) ([]driver.VMInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	caps := d.vmCapabilities(active, "")
+	caps := d.vmCapabilities(active, "", false)
 	out := make([]driver.VMInfo, 0, len(items))
 	for _, it := range items {
 		state := it.State
@@ -171,6 +171,7 @@ func (d *ReimsMacOSDriver) List(ctx context.Context) ([]driver.VMInfo, error) {
 			Directory:    it.Dir,
 			DriverName:   "macOS (Reims vGPU)",
 			State:        state,
+			Headless:     it.Headless,
 			PID:          it.PID,
 			Capabilities: append([]string(nil), caps...),
 			GuestOS:      macOSGuestOS(),
@@ -250,6 +251,7 @@ func (d *ReimsMacOSDriver) Show(ctx context.Context, name string) (driver.VMInfo
 		DriverID:     d.ID(),
 		DriverName:   "macOS (Reims vGPU)",
 		State:        det.State,
+		Headless:     det.Headless,
 		CPUs:         det.CPUs,
 		Memory:       det.Memory,
 		DiskSummary:  det.Disk,
@@ -257,7 +259,7 @@ func (d *ReimsMacOSDriver) Show(ctx context.Context, name string) (driver.VMInfo
 		Directory:    det.Directory,
 		Network:      det.Network,
 		SSHPort:      det.SSHPort,
-		Capabilities: d.vmCapabilities(active, det.Kind),
+		Capabilities: d.vmCapabilities(active, det.Kind, reims.IsWindowsRawDevicePath(det.DiskPath())),
 		DriverData:   data,
 		GuestOS:      macOSGuestOS(),
 		Phase:        macOSPhase(det),
@@ -328,7 +330,7 @@ func (d *ReimsMacOSDriver) Create(ctx context.Context, req driver.CreateRequest,
 	if applyAutoResolution {
 		opts.Resolution, _ = host.RecommendAutoResolution(host.PrimaryDisplayOf(host.ConnectedDisplays()), opts.Borderless != nil && *opts.Borderless, c.DisplayFixedMode)
 	}
-	startAfterCreate := applyAutoResolution && opts.Start
+	startAfterCreate := opts.Start && (applyAutoResolution || host.IsWindowsWholeDiskPath(opts.Disk))
 	if startAfterCreate {
 		opts.Start = false
 	}

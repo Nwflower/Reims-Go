@@ -617,10 +617,10 @@ func parseQemuMilestone(loc i18n.Locale, line string) (key, msg string) {
 	if strings.Contains(line, "the control completion ring is full") {
 		return "qemu:ring-full", i18n.T(loc, "monitor.qemu.ring_full")
 	}
-	// Known benign WHPX advisories: keep out of the activity log so they don't look like errors.
+	// Known benign QEMU advisories: keep out of the activity log so they don't look like errors.
 	if strings.Contains(line, "no pre-fault of the pool") ||
 		strings.Contains(line, "refuses the TSC deadline timer") ||
-		isBenignWHPXNestedVirtAdvisory(line) {
+		host.IsBenignQEMULogAdvisory(line) {
 		return "qemu:benign", ""
 	}
 	low := strings.ToLower(line)
@@ -632,16 +632,6 @@ func parseQemuMilestone(loc i18n.Locale, line string) (key, msg string) {
 		return "", "[QEMU] " + line
 	}
 	return "", ""
-}
-
-// isBenignWHPXNestedVirtAdvisory matches the non-fatal WHPX warning emitted by
-// runtimes with the nested-virt-nonfatal capability when the host rejects
-// WHvPartitionPropertyCodeNestedVirtualization (e.g. hr=0x80370302) and QEMU
-// continues with kernel-irqchip=on instead of aborting.
-func isBenignWHPXNestedVirtAdvisory(line string) bool {
-	low := strings.ToLower(line)
-	return strings.Contains(low, "failed to enable nested virtualization") &&
-		(strings.Contains(low, "going on without it") || strings.Contains(low, "continuing without nested virt"))
 }
 
 func formatBootHeartbeat(loc i18n.Locale, elapsed time.Duration, diskBytes, diskDelta int64, cpuPct float64) string {

@@ -18,8 +18,21 @@ func (a *App) resumeAgentSessionGuarded(pinnedMgr *plugin.Manager, driverID, nam
 	var pluginID string
 	found := false
 	a.sessions.mu.Lock()
+	target := a.sessions.active[key]
+	autoInstall := target != nil && target.isAutoInstall
+	a.sessions.mu.Unlock()
+	if autoInstall {
+		ref, ok := driver.ParseVMRef(key)
+		if !ok {
+			return control.ErrHostNotReady
+		}
+		if _, err := a.autoInstallResumeVMContext(a.baseCtx(), ref.DriverID, ref.Name); err != nil {
+			return err
+		}
+	}
+	a.sessions.mu.Lock()
 	gerr := a.withControlGuardLocked(guard, func() {
-		if sess := a.sessions.active[key]; sess != nil {
+		if sess := a.sessions.active[key]; sess == target && sess != nil {
 			clearAgentSessionPauseLocked(sess)
 			pluginID = sess.pluginID
 			found = true

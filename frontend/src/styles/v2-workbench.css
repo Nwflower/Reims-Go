@@ -346,16 +346,6 @@
   background: transparent;
 }
 
-.vm-metric-fill {
-  display: block;
-  width: 100%;
-  height: 100%;
-  border-radius: 999px;
-  background: var(--accent);
-  transform-origin: left center;
-  transition: transform var(--dur) var(--ease-out);
-}
-
 .vm-stage-conn {
   width: 100%;
   max-width: 760px;

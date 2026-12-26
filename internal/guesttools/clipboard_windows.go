@@ -57,14 +57,18 @@ var (
 )
 
 const (
-	cfDIB         = 8
-	cfUnicodeText = 13
-	cfHDrop       = 15
-	gmemMoveable  = 0x0002
-	hwndMessage   = ^uintptr(2)
-	wmClipJob     = 0x8000 // WM_APP
-	maxDIBBytes   = 128 << 20
+	cfDIB                     = 8
+	cfUnicodeText             = 13
+	cfHDrop                   = 15
+	gmemMoveable              = 0x0002
+	hwndMessage               = ^uintptr(2)
+	wmClipJob                 = 0x8000 // WM_APP
+	maxDIBBytes               = 128 << 20
+	maxUnicodeTextWords       = MaxClipboardBytes*2 + 1
+	unicodeTextScanChunkWords = 32768
 )
+
+var errClipboardTooLarge = fmt.Errorf("clipboard payload exceeds %d bytes", MaxClipboardBytes)
 
 type OSClipboard struct {
 	cache clipboardCache
@@ -213,6 +217,31 @@ func readClipboardBytesLocked(format uintptr, maxBytes int) ([]byte, bool, error
 	return buf, false, unlockClipboardMem(h)
 }
 
+func readUnicodeTextWords(totalWords uintptr, maxWords int, copyAt func(dst []uint16, wordOffset uintptr)) ([]uint16, error) {
+	if totalWords == 0 {
+		return nil, nil
+	}
+	if totalWords <= uintptr(maxWords) {
+		words := make([]uint16, int(totalWords))
+		copyAt(words, 0)
+		return words, nil
+	}
+	// GlobalSize can exceed the NUL-terminated string due to allocator rounding
+	// or pre-allocated buffers. Scan in small chunks up to maxWords before
+	// rejecting so valid exact-limit text is preserved without a 64 MiB copy.
+	var chunk [unicodeTextScanChunkWords]uint16
+	for off := 0; off < maxWords; off += len(chunk) {
+		n := min(len(chunk), maxWords-off)
+		copyAt(chunk[:n], uintptr(off))
+		if idx := slices.Index(chunk[:n], 0); idx >= 0 {
+			words := make([]uint16, off+idx+1)
+			copyAt(words, 0)
+			return words, nil
+		}
+	}
+	return nil, errClipboardTooLarge
+}
+
 func readUnicodeTextLocked() ([]uint16, error) {
 	h, _, err := procGetClipboardData.Call(cfUnicodeText)
 	if h == 0 {
@@ -227,9 +256,14 @@ func readUnicodeTextLocked() ([]uint16, error) {
 		return nil, fmt.Errorf("GlobalLock: %w", err)
 	}
 	// UTF-16 CRLF takes up to four bytes per normalized UTF-8 byte.
-	words := make([]uint16, min(size/2, MaxClipboardBytes*2+1))
-	procRtlMoveMem.Call(uintptr(unsafe.Pointer(&words[0])), ptr, uintptr(len(words)*2))
-	return words, unlockClipboardMem(h)
+	words, readErr := readUnicodeTextWords(size/2, maxUnicodeTextWords, func(dst []uint16, wordOffset uintptr) {
+		procRtlMoveMem.Call(uintptr(unsafe.Pointer(&dst[0])), ptr+wordOffset*2, uintptr(len(dst)*2))
+	})
+	unlockErr := unlockClipboardMem(h)
+	if unlockErr != nil {
+		return nil, unlockErr
+	}
+	return words, readErr
 }
 
 func decodeClipboardText(words []uint16) string {
@@ -256,7 +290,11 @@ func (*OSClipboard) ReadText() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return decodeClipboardText(words), nil
+	text := decodeClipboardText(words)
+	if len(text) > MaxClipboardBytes {
+		return "", errClipboardTooLarge
+	}
+	return text, nil
 }
 
 type clipboardSnapshot struct {
@@ -317,7 +355,11 @@ func parseDropFilesBytes(raw []byte) []string {
 
 func (snap clipboardSnapshot) payload() ClipPayload {
 	if snap.kind == ClipText && len(snap.text) > 0 && snap.text[0] != 0 {
-		return ClipPayload{Kind: ClipText, Data: []byte(decodeClipboardText(snap.text))}
+		text := decodeClipboardText(snap.text)
+		if len(text) > MaxClipboardBytes {
+			return ClipPayload{Kind: ClipEmpty}
+		}
+		return ClipPayload{Kind: ClipText, Data: []byte(text)}
 	}
 	if len(snap.png) > 0 {
 		return ClipPayload{Kind: ClipPNG, Data: snap.png}
@@ -474,6 +516,10 @@ func (r clipboardSnapshotReader) read(wantImage, wantFiles bool, pngFormat uintp
 		if r.available(cfUnicodeText) {
 			var err error
 			snap.text, err = r.readText()
+			if errors.Is(err, errClipboardTooLarge) {
+				snap.kind = ClipEmpty
+				return nil
+			}
 			if err != nil {
 				return err
 			}
@@ -562,7 +608,7 @@ func (c *OSClipboard) writeClipboard(payload ClipPayload, baseSeq *uint32) (seq 
 		}
 	}()
 	if len(payload.Data) > MaxClipboardBytes {
-		return 0, fmt.Errorf("clipboard payload exceeds %d bytes", MaxClipboardBytes)
+		return 0, errClipboardTooLarge
 	}
 	switch payload.Kind {
 	case ClipPNG:

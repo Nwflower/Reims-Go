@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Nwflower/reims-go/internal/guesttools/rootfs"
 )
 
 const (
@@ -29,7 +31,7 @@ func syncFileScope(token string, root *os.Root) (string, error) {
 		return "", err
 	}
 	defer dir.Close()
-	id, err := sharedDirectoryID(dir)
+	id, err := rootfs.SharedDirectoryID(dir)
 	if err != nil {
 		return "", err
 	}
@@ -89,7 +91,7 @@ func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 	if versioned {
 		unavailable = http.StatusServiceUnavailable
 	}
-	root, err := openSharedRoot(vm.sharedRoot, !versioned)
+	root, err := rootfs.OpenSharedRoot(vm.sharedRoot, !versioned)
 	if err != nil {
 		http.Error(w, "shared directory unavailable", unavailable)
 		return
@@ -104,7 +106,7 @@ func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	files, err := listSharedFiles(root.FS(), func(name string) (os.FileInfo, error) {
-		return statDAVEntry(root, name)
+		return rootfs.StatDAVEntry(root, name)
 	}, versioned)
 	if err != nil {
 		http.Error(w, "shared directory unavailable", unavailable)
@@ -160,7 +162,7 @@ func listSharedFiles(fsys fs.FS, stat func(string) (os.FileInfo, error), version
 		if err != nil && d.IsDir() {
 			return fs.SkipDir
 		}
-		if err != nil || !isSharedRegularFile(info.Mode()) || info.Size() > MaxUploadBytes {
+		if err != nil || !rootfs.IsSharedRegularFile(info.Mode()) || info.Size() > MaxUploadBytes {
 			return nil
 		}
 		if len(files) == MaxSharedFiles {
@@ -197,7 +199,7 @@ func (s *Server) handleFile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	root, err := openSharedRoot(vm.sharedRoot, scope == "" && writing)
+	root, err := rootfs.OpenSharedRoot(vm.sharedRoot, scope == "" && writing)
 	if err != nil {
 		switch {
 		case scope != "":
@@ -230,7 +232,7 @@ func (s *Server) handleFile(w http.ResponseWriter, r *http.Request) {
 
 func matchSyncFile(r *http.Request, info fs.FileInfo) bool {
 	if tag := r.Header.Get("If-Match"); tag != "" {
-		return info != nil && isSharedRegularFile(info.Mode()) && syncFileTag(info) == tag
+		return info != nil && rootfs.IsSharedRegularFile(info.Mode()) && syncFileTag(info) == tag
 	}
 	return r.Header.Get("If-None-Match") != "*" || info == nil
 }
@@ -242,7 +244,7 @@ func checkSharedFileParents(root *os.Root, name string) error {
 		if ch != '/' {
 			continue
 		}
-		info, err := statDAVEntry(root, name[:i])
+		info, err := rootfs.StatDAVEntry(root, name[:i])
 		if err == os.ErrPermission || (err == nil && !info.IsDir()) {
 			return fs.ErrInvalid
 		}
@@ -257,8 +259,8 @@ func statSharedFile(root *os.Root, name string) (fs.FileInfo, error) {
 	if err := checkSharedFileParents(root, name); err != nil {
 		return nil, err
 	}
-	info, err := statDAVEntry(root, name)
-	if err == os.ErrPermission || (err == nil && !isSharedRegularFile(info.Mode())) {
+	info, err := rootfs.StatDAVEntry(root, name)
+	if err == os.ErrPermission || (err == nil && !rootfs.IsSharedRegularFile(info.Mode())) {
 		return nil, fs.ErrInvalid
 	}
 	return info, err
@@ -310,7 +312,7 @@ func (s *Server) readSharedFile(w http.ResponseWriter, r *http.Request, root *os
 		return
 	}
 	opened, err := file.Stat()
-	if err != nil || !isSharedRegularFile(opened.Mode()) || !os.SameFile(info, opened) || syncFileTag(opened) != tag {
+	if err != nil || !rootfs.IsSharedRegularFile(opened.Mode()) || !os.SameFile(info, opened) || syncFileTag(opened) != tag {
 		_ = file.Close()
 		http.Error(w, "file changed", http.StatusPreconditionFailed)
 		return
@@ -396,7 +398,7 @@ func (s *Server) writeSharedFile(w http.ResponseWriter, r *http.Request, root *o
 	}
 	s.fileMu.Lock()
 	defer s.fileMu.Unlock()
-	currentParent, err := statDAVEntry(root, dir)
+	currentParent, err := rootfs.StatDAVEntry(root, dir)
 	openedParent, openErr := parent.Stat(".")
 	if err != nil || openErr != nil || !os.SameFile(currentParent, openedParent) || checkSharedFileParents(root, name) != nil {
 		http.Error(w, "upload directory changed", http.StatusConflict)

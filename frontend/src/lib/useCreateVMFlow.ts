@@ -5,6 +5,7 @@ import { initialWizardResolution } from './displayResolution'
 import { defaultGuestLang, recommendedMemoryGB } from './format'
 import { hostCapabilities } from './hostCapabilities'
 import { defaultGuestDriver, eligibleGuestDrivers, needsRuntimeSetup } from './guestDrivers'
+import { handleBridgePendingCreateError } from './vmSettingsFlow'
 import type {
   AppState,
   AutoInstallStartRequest,
@@ -213,13 +214,14 @@ export function useCreateVMFlow(opts: {
       })
       .catch(async (e) => {
         if (parseAppError(e).code === 'E_NETWORK_CREATE_BRIDGE_PENDING') {
-          await refresh()
-          pushToast({
-            ...errorToast(locale, tr('toastCreated', { name }), e),
-            action: {
-              label: tr('settings'),
-              onClick: () => openVMSettings(`builtin.driver.reims-macos:${name}`),
-            },
+          await handleBridgePendingCreateError({
+            name,
+            refresh,
+            openVMSettings,
+            pushBridgePendingToast: (openSettings) => pushToast({
+              ...errorToast(locale, tr('toastCreated', { name }), e),
+              action: { label: tr('settings'), onClick: openSettings },
+            }),
           })
           return
         }

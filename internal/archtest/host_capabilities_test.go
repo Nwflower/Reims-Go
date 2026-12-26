@@ -13,7 +13,7 @@ func TestHostCapabilitiesBoundary(t *testing.T) {
 		if s.isTest() {
 			continue
 		}
-		if s.dir() == "internal/host" {
+		if isSubtree(s.dir(), "internal/host") {
 			for _, path := range s.imports() {
 				if path == "internal/driver" || path == "internal/plugin" || strings.HasPrefix(path, "internal/macos/") {
 					t.Errorf("%s depends on %s", s.rel, path)

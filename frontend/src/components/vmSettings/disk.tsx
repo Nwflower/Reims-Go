@@ -1,6 +1,7 @@
 import { Copy } from 'lucide-react'
 import React, { useEffect, useRef, useState } from 'react'
 import { I18nKey, parseAppError, t } from '../../i18n'
+import { isWindowsRawDevicePath } from '../../lib/diskPaths'
 import { formatBytes } from '../../lib/format'
 import { DiskCompactResult, DiskResizeResult, Locale, VMStats } from '../../types'
 import { Button, IconButton } from '../../ui/controls'
@@ -16,11 +17,6 @@ interface DiskOptions {
   stats?: VMStats | null
   onError: (message: string) => void
   onDiskChanged?: () => void
-}
-
-function isWindowsRawDevicePath(disk?: string): boolean {
-  const s = (disk ?? '').trim().replace(/\//g, '\\')
-  return /^\\\\\.\\(physicaldrive|harddiskvolume|harddisk|volume\{)|^\\\\\?\\volume\{/i.test(s)
 }
 
 /** Resizing, compacting and optimizing the VM's disk, one at a time. */

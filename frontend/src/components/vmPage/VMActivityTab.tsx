@@ -111,7 +111,6 @@ export const VMActivityTab: React.FC<Props> = ({
 
   useEffect(() => {
     if (mode === 'raw') loadRaw()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, vmKey])
 
   // Keep a concise live status fallback only when session buffer has no events yet.

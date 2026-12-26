@@ -1,18 +1,12 @@
 import { Cpu } from 'lucide-react'
 import React from 'react'
 import { I18nKey, t } from '../../i18n'
-import {
-  MEMORY_MARKS,
-  memorySafeLimitGB,
-  parseMemoryGB,
-  recommendedCPUs,
-  recommendedMemoryGB,
-} from '../../lib/format'
+import { MemoryRangeRow, VCPURangeRow } from '../vmFormFields'
 import { applyKernelIrqchip, kernelIrqchipHint, parseKernelIrqchip } from '../../lib/optimizations'
 import { hostCapabilities } from '../../lib/hostCapabilities'
 import type { HostReport, Locale, Optimization, SetOpts, VMAffinityStatus, VMDetail } from '../../types'
 import { Button } from '../../ui/controls'
-import { RangeField, Segmented, SetGroup, SetRow, Switch } from '../../ui/settings'
+import { Segmented, SetGroup, SetRow, Switch } from '../../ui/settings'
 import { formatAffinitySummary } from '../AffinityDialog'
 
 type Field = Exclude<keyof SetOpts, 'name' | 'env'>
@@ -57,38 +51,19 @@ export const ComputeSettingsPane: React.FC<Props> = ({
   set,
 }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
-  const threads = Math.max(host.logical_cpus || 0, 1)
-  const cpuRec = recommendedCPUs(host)
-  const memRec = recommendedMemoryGB(host)
-  const memSafe = memorySafeLimitGB(host)
-  const memMax = Math.max(Math.floor((host.total_ram_gb || 16) * 0.85), memRec, 4)
-  const memGB = Math.round(parseMemoryGB(form.memory) ?? memRec)
   const irqMode = parseKernelIrqchip(form.extra_args)
-  const cpuOver = (form.cpus ?? 0) > threads - 2 && threads > 2
-  const memOver = memGB > memSafe
   const caps = hostCapabilities(host)
   const nestedVirtAvailable = caps.provider === 'whpx' && caps.virtualization === 'ready' && host.whpx_caps?.nested_vmx && !host.needs_cold_reboot_workaround
 
   return (
     <>
       <SetGroup title={tr('factCPU')}>
-        <SetRow
-          {...rowProps('cpus')}
-          title={tr('vcpus')}
-          desc={cpuOver ? <span className="warn-text">{tr('cpuOverHint')}</span> : tr('cpuRecHint', { rec: cpuRec, n: threads })}
-          block={
-            <RangeField
-              label={tr('vcpus')}
-              value={form.cpus ?? cpuRec}
-              min={1}
-              max={threads}
-              unit={tr('coresUnit')}
-              onChange={(cpus) => set({ cpus })}
-              recommend={[Math.min(4, cpuRec), cpuRec]}
-              warnFrom={threads > 2 ? threads - 1 : undefined}
-              marks={[1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64].concat(threads).map((n) => ({ value: n, label: String(n) }))}
-            />
-          }
+        <VCPURangeRow
+          locale={locale}
+          host={host}
+          cpus={form.cpus}
+          onChange={(cpus) => set({ cpus })}
+          rowProps={rowProps('cpus')}
         />
         {onOpenAffinity && (
           <SetRow
@@ -103,27 +78,12 @@ export const ComputeSettingsPane: React.FC<Props> = ({
         )}
       </SetGroup>
       <SetGroup title={tr('factMemory')}>
-        <SetRow
-          {...rowProps('memory')}
-          title={tr('guestMemory')}
-          desc={memOver
-            ? <span className="warn-text">{tr('memOverHint')}</span>
-            : host.commit_avail_gb > 0
-              ? tr('memCommitHint', { avail: host.commit_avail_gb.toFixed(1), rec: memRec })
-              : tr('memRecHint', { rec: memRec, n: host.total_ram_gb.toFixed(0) })}
-          block={
-            <RangeField
-              label={tr('guestMemory')}
-              value={memGB}
-              min={2}
-              max={memMax}
-              unit="GB"
-              onChange={(gb) => set({ memory: `${gb}G` })}
-              recommend={[Math.min(4, memRec), memRec]}
-              warnFrom={memSafe + 1}
-              marks={MEMORY_MARKS.concat(memMax).map((n) => ({ value: n, label: String(n) }))}
-            />
-          }
+        <MemoryRangeRow
+          locale={locale}
+          host={host}
+          memory={form.memory}
+          onChange={(memory) => set({ memory })}
+          rowProps={rowProps('memory')}
         />
       </SetGroup>
       {caps.provider === 'whpx' && <SetGroup title={tr('groupPerformance')}>

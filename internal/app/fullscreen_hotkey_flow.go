@@ -105,7 +105,7 @@ func (a *App) fullscreenHotkeyTargets(vms []driver.VMListItem, cached map[fullsc
 	support := make(map[fullscreenHotkeyVM]bool, len(cached))
 	for _, vm := range vms {
 		pid := vm.RunningPID()
-		if pid == 0 {
+		if pid == 0 || vm.Headless {
 			continue
 		}
 		target := host.IMETarget{VMName: vm.Name, VMDir: vm.Dir, PID: uint32(pid)}

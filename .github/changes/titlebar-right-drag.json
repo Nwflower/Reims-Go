@@ -1,9 +1,0 @@
-{
-  "group": "fixes",
-  "order": 0,
-  "authors": [
-    "luluandpipi"
-  ],
-  "zh": "标题栏右侧的空白区域现在可以拖动窗口，此前只有左半部分能拖动；搜索、主题与窗口按钮保持原有点击行为。",
-  "en": "The empty area on the right side of the title bar now drags the window instead of only the left half. The search, theme and window buttons keep their existing click behavior."
-}

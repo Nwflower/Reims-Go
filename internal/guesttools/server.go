@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/guesttools/rootfs"
 	"github.com/Nwflower/reims-go/internal/host"
 	"golang.org/x/net/webdav"
 )
@@ -98,7 +99,7 @@ type registeredVM struct {
 	regGen               uint64
 	token                string
 	sharedDir            string
-	sharedRoot           sharedRoot
+	sharedRoot           rootfs.SharedRoot
 	preventSleep         bool
 	hostDNSEnabled       bool
 	hostDNSActive        bool

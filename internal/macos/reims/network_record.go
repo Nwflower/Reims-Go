@@ -1,8 +1,6 @@
 package reims
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net"
@@ -122,35 +120,6 @@ func ReadVMNetworkMAC(vmDir string) (string, error) {
 		return strings.ToLower(hw.String()), nil
 	}
 	return "", networkError("mac_invalid", nil)
-}
-
-// VMUnixSocketPath 为桥接主通道或 Guest Tools 管理中继生成受 108 字节 sun_path 限制保护的 AF_UNIX 路径。
-func VMUnixSocketPath(vmDir, tmpDir, vmName, fileName string) string {
-	if vmDir != "" {
-		cand := filepath.Join(vmDir, fileName)
-		if len(cand) <= 100 {
-			return cand
-		}
-	}
-	sum := sha256.Sum256([]byte(strings.ToLower(vmName) + ":" + strings.ToLower(filepath.Clean(vmDir)) + ":" + fileName))
-	short := hex.EncodeToString(sum[:6])
-	name := "rg-" + short + ".sock"
-	if tmpDir != "" {
-		cand := filepath.Join(tmpDir, name)
-		if len(cand) <= 100 {
-			return cand
-		}
-	}
-	if cacheDir, err := os.UserCacheDir(); err == nil && cacheDir != "" {
-		cand := filepath.Join(cacheDir, "reims-go", "s", name)
-		if len(cand) <= 100 {
-			return cand
-		}
-	}
-	if tmpDir != "" {
-		return filepath.Join(tmpDir, name)
-	}
-	return filepath.Join(vmDir, name)
 }
 
 // EscapeQEMUOptPath normalizes Windows separators and escapes commas in QEMU option values.

@@ -268,7 +268,6 @@ func (a *App) resetDataRootCaches() {
 	a.display.aspectLockResolutions = nil
 	a.vm.lastVMsAt = time.Time{}
 	a.vm.lastVMListErr = nil
-	a.vm.diskPaths = make(map[string]cachedDiskPath)
 	a.vm.procSamples = make(map[string]host.ProcessSample)
 	a.vm.guideRecheckVMs = nil
 	a.vm.pendingGuideHandoffs = nil

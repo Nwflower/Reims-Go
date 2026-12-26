@@ -40,7 +40,7 @@ function pushHistory(meta, status, by) {
 }
 
 export function createWorkCli(store = createWorkStore()) {
-  const { STORAGE, DEBUG, WORK, INDEX, relative, readAll, syncIndex, writeOrder, validateOrder, checkWorkOrders, orderDirs, dirSize } = store
+  const { STORAGE, DEBUG, WORK, INDEX, relative, readAll, syncIndex, writeOrder, validateOrder, findOverlapProblems, checkWorkOrders, orderDirs, dirSize } = store
 
   function orderById(id) {
     const found = readAll().orders.find((order) => order.meta.id === id)
@@ -114,7 +114,18 @@ export function createWorkCli(store = createWorkStore()) {
     const branch = typeof flags.branch === 'string' ? flags.branch : `work/${order.meta.id}`
     const worktree = typeof flags.worktree === 'string' ? flags.worktree : order.meta.worktree
     const meta = pushHistory(metaFor(order, { owner, branch, worktree }), 'active', owner)
-    if (writeChecked(order, meta, readAll().orders)) console.log(`work: ${order.meta.id} is active on ${branch}`)
+    const all = readAll().orders.map((item) => (item.meta.id === order.meta.id ? { ...item, meta } : item))
+    const overlapProblems = findOverlapProblems(all).filter((p) => p.includes(order.meta.id))
+    if (overlapProblems.length > 0) {
+      for (const problem of overlapProblems) console.error(`work: ${problem}`)
+      process.exitCode = 1
+      return false
+    }
+    if (writeChecked(order, meta, all)) {
+      console.log(`work: ${order.meta.id} is active on ${branch}`)
+      return true
+    }
+    return false
   }
 
   function commandVerify(args) {
@@ -167,6 +178,9 @@ export function createWorkCli(store = createWorkStore()) {
     removeDebugDirectory(STORAGE, WORK, target)
     syncIndex()
     console.log(`work: closed ${order.meta.id}`)
+    if (order.meta.worktree !== null && fs.existsSync(path.resolve(STORAGE, order.meta.worktree))) {
+      console.log(`  worktree still present: node scripts/debug/worktree.mjs remove ${order.meta.worktree}`)
+    }
     for (const measurement of order.meta.measurements) {
       console.log(`  ${measurement.item}: ${measurement.retire}${measurement.enforced === null ? '' : ` (${measurement.enforced})`}`)
     }

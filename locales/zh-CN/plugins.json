@@ -107,12 +107,12 @@
   "pluginEnablePromptNoRisk": "此插件没有声明额外能力，可以放心启用。",
   "pluginEnableNow": "启用",
   "pluginEnableLater": "暂不启用",
-  "pluginRiskNative": "该插件包含原生程序，拥有您系统账户的全部权限",
+  "pluginRiskNative": "该插件包含原生程序，拥有你系统账户的全部权限",
   "pluginRiskBackground": "该插件可以持久化运行后台代码",
   "pluginRiskNetwork": "该插件会访问网络",
   "pluginRiskFiles": "该插件会读写文件",
   "pluginRiskVm": "该插件可以控制虚拟机",
   "pluginRiskClipboard": "该插件可以读写系统剪贴板",
   "pluginRiskInput": "该插件会拦截或改写键盘与鼠标输入",
-  "pluginRiskUi": "该插件会修改您看到的用户界面"
+  "pluginRiskUi": "该插件会修改你看到的用户界面"
 }

@@ -1,6 +1,7 @@
 import { Check, Copy, Disc, Keyboard } from 'lucide-react'
 import React, { useState } from 'react'
 import { I18nKey, t } from '../../i18n'
+import { isOfflineInstallerPath } from '../../lib/autoInstallDraft'
 import { Locale, VMAction, VMBusyAction, VMDetail } from '../../types'
 import { Button, IconButton } from '../../ui/controls'
 
@@ -42,7 +43,7 @@ export const InstallCard: React.FC<Props> = ({ locale, name, detail, running, in
   }
 
   const hasInstaller = detail.has_installer
-  const isOffline = hasInstaller && /offline-installer/i.test(detail.installer_path ?? '')
+  const isOffline = hasInstaller && isOfflineInstallerPath(detail.installer_path)
   const badgeKey: I18nKey = !hasInstaller
     ? 'guideKindBuiltIn'
     : isOffline

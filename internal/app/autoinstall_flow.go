@@ -142,10 +142,18 @@ func (a *App) resolveAutoInstallerProvider(pluginID, guestFamily string) (*plugi
 // PreflightAutoInstall queries the enabled auto-installer plugin for local OCR
 // readiness and resumable checkpoint status.
 func (a *App) PreflightAutoInstall(pluginID, driverID, vmName, guestLang string) (map[string]any, error) {
-	if err := a.validateAutoInstallDriver(driverID); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	vm := driver.VMInfo{DriverID: driverID}
+	if strings.TrimSpace(vmName) != "" {
+		if resolved, err := a.resolveVMInfoContext(ctx, driverID, vmName); err == nil {
+			vm = resolved
+		}
+	}
+	if err := a.validateAutoInstallTarget(vm); err != nil {
 		return nil, err
 	}
-	mgr, provider, err := a.resolveAutoInstallerProvider(pluginID, a.autoInstallGuestFamilyForVM(context.Background(), driverID, vmName))
+	mgr, provider, err := a.resolveAutoInstallerProvider(pluginID, a.guestFamilyForVMInfo(vm))
 	if err != nil {
 		return nil, err
 	}
@@ -153,8 +161,6 @@ func (a *App) PreflightAutoInstall(pluginID, driverID, vmName, guestLang string)
 	if strings.TrimSpace(vmName) != "" {
 		vmKeyStr = vmKeyForDriver(driverID, vmName)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
 	var resp map[string]any
 	err = mgr.CallSidecar(ctx, provider.PluginID, "autoinstall/preflight", map[string]any{
 		"vm":         vmKeyStr,
@@ -207,7 +213,7 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 	if err != nil {
 		return nil, err
 	}
-	if err := a.validateAutoInstallDriver(vm.DriverID); err != nil {
+	if err := a.validateAutoInstallTarget(vm); err != nil {
 		return nil, err
 	}
 	family := a.guestFamilyForVMInfo(vm)
@@ -229,6 +235,9 @@ func (a *App) StartAutoInstall(req AutoInstallStartRequest) (map[string]any, err
 		vmDir:       vm.Directory,
 	}
 	if err := a.verifyControlResumeGuard(guard); err != nil {
+		return nil, err
+	}
+	if err := a.enforceAutoInstallStartRequirements(provider, vm, guard); err != nil {
 		return nil, err
 	}
 	if broker := mgr.Broker(); broker != nil {
@@ -499,15 +508,9 @@ func (a *App) GetAutoInstallStatus(pluginID, driverID, vmName string) (map[strin
 func (a *App) autoInstallResumeVMContext(ctx context.Context, driverID, vmName string) (driver.VMInfo, error) {
 	vm, err := a.resolveVMInfoContext(ctx, driverID, vmName)
 	if err != nil {
-		// An explicit driver can resume from its saved checkpoint. A bare
-		// name must resolve before granting access to any particular VM.
-		if strings.TrimSpace(driverID) == "" {
-			return driver.VMInfo{}, err
-		}
-		ref := driver.NewVMRef(driverID, vmName)
-		vm = driver.VMInfo{DriverID: ref.DriverID, Name: ref.Name}
+		return driver.VMInfo{}, err
 	}
-	return vm, a.validateAutoInstallDriver(vm.DriverID)
+	return vm, a.validateAutoInstallTarget(vm)
 }
 
 // resumeAutoInstallFromControl handles `resume` requests arriving over the

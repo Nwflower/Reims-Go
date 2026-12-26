@@ -114,7 +114,8 @@ func (c *Client) LockDiskForWrite(ctx context.Context, vmName, diskPath string) 
 	if c.imagesDir == "" {
 		return func() {}, nil
 	}
-	if diskPath == "" {
+	resolveDisk := diskPath == ""
+	if resolveDisk {
 		vms, err := readRegisteredVMs(c.registryDir)
 		if err != nil {
 			return nil, err
@@ -141,6 +142,9 @@ func (c *Client) LockDiskForWrite(ctx context.Context, vmName, diskPath string) 
 	vms, err := readRegisteredVMs(c.registryDir)
 	if err == nil {
 		err = c.checkCoWBackingUse(vms, "", needle.matches)
+	}
+	if err == nil && resolveDisk {
+		err = c.verifyLockedSystemDisk(findRegisteredVM(vms, vmName), needle)
 	}
 	registry()
 	if err != nil {
@@ -227,7 +231,7 @@ func (c *Client) RegisterCoWClone(ctx context.Context, o CreateOpts, stdout, std
 	return nil
 }
 
-func (c *Client) createWithDisk(ctx context.Context, o CreateOpts, args []string, stdout, stderr io.Writer) error {
+func (c *Client) createWithDisk(ctx context.Context, o CreateOpts, physical bool, args []string, stdout, stderr io.Writer) error {
 	disk := config.ExpandHomePath(o.Disk)
 	if !IsWindowsRawDevicePath(disk) {
 		disk = absoluteDiskPath(disk)
@@ -263,14 +267,20 @@ func (c *Client) createWithDisk(ctx context.Context, o CreateOpts, args []string
 		return err
 	}
 	defer registry()
-	if o.Start {
+	if o.Start || physical {
 		vms, err := readRegisteredVMs(c.registryDir)
 		if err != nil {
 			return err
 		}
+		if physical && c.hasOtherDiskOwner(vms, "", newDiskMatch(disk)) {
+			return errors.New(i18n.T(c.Locale, "physical_disk.in_use"))
+		}
 		if err := c.checkCoWBackingUse(vms, "", newDiskMatch(disk).matches); err != nil {
 			return err
 		}
+	}
+	if physical {
+		return c.runPhysicalCreate(ctx, o, args, stdout, stderr)
 	}
 	return c.run(ctx, stdout, stderr, args...)
 }

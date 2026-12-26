@@ -425,6 +425,7 @@ func FallbackChain(loc Locale) []Locale {
 
 // M evaluates a localized ICU message with named variables and multi-hop fallback.
 func M(loc Locale, key string, vars Vars) string {
+	ensureCatalog()
 	chain := FallbackChain(ResolveLocale(string(loc)))
 	for _, step := range chain {
 		if step == EnXA {
@@ -482,6 +483,7 @@ func T(loc Locale, key string, args ...any) string {
 		}
 	}
 
+	ensureCatalog()
 	vars := make(Vars, len(args)*2)
 	names := paramOrder[key]
 	for i, a := range args {

@@ -3,6 +3,7 @@ import { I18nKey, parseAppError, t } from '../i18n'
 import { isMacOSDriver, primaryVMAccess, vmFeatures, type VMFeatures } from './endpoints'
 import type { useVMBusy } from './useVMBusy'
 import { vmRefKey } from './vmRef'
+import { resolveVMSettingsTarget } from './vmSettingsFlow'
 import { refreshVMStats } from './vmStats'
 import type { AppState, DiagnosticsExportResult, Locale, VMAction, VMBusyAction, VMDetail, VMListItem } from '../types'
 import type { ToastInput } from '../ui/toast'
@@ -57,6 +58,7 @@ export function useVMActions(opts: {
   findVM: (ref: string | null | undefined) => VMListItem | undefined
   setSelected: (id: string) => void
   setDetail: (detail: VMDetail | null) => void
+  openDriverSettings?: (vm: VMListItem) => void
   refresh: (reloadDetail?: boolean) => Promise<AppState | null | void>
   pushToast: (toast: ToastInput) => void
   fail: (title: string, error: unknown) => void
@@ -262,14 +264,8 @@ export function useVMActions(opts: {
   }
 
   const openVMSettings = (ref: string) => {
-    const hasDriverPrefix = ref.includes(':')
-    const bareName = hasDriverPrefix ? ref.slice(ref.indexOf(':') + 1) : ref
-    const prefixDriver = hasDriverPrefix ? ref.slice(0, ref.indexOf(':')) : undefined
-    const findTargetVM = (list: VMListItem[]) =>
-      list.find((v) => vmRefKey(v) === ref)
-      ?? (hasDriverPrefix
-        ? (isMacOSDriver(prefixDriver) ? list.find((v) => !v.driver_id && v.name === bareName) : undefined)
-        : list.find((v) => v.name === bareName))
+    const bareName = ref.includes(':') ? ref.slice(ref.indexOf(':') + 1) : ref
+    const findTargetVM = (list: VMListItem[]) => resolveVMSettingsTarget(list, ref)
 
     const openForResolved = (vm: VMListItem | undefined, req: number) => {
       if (!vm) {
@@ -282,7 +278,12 @@ export function useVMActions(opts: {
       const targetKey = vmRefKey(vm)
       const st = stateRef.current?.transitions[targetKey] ?? vm.state ?? 'stopped'
       if (st === 'suspended' || st === 'suspending' || st === 'resuming') return
-      if (!isMacOSDriver(vm.driver_id)) return
+      if (!isMacOSDriver(vm.driver_id)) {
+        expectedSettingsVMRef.current = null
+        setSelected(targetKey)
+        opts.openDriverSettings?.(vm)
+        return
+      }
       expectedSettingsVMRef.current = targetKey
       setSelected(targetKey)
       api.GetVMDetail(vm.name)
@@ -306,7 +307,6 @@ export function useVMActions(opts: {
     }
 
     const req = ++settingsReqRef.current
-    if (prefixDriver && !isMacOSDriver(prefixDriver)) return
     const existing = findTargetVM(vmsRef.current)
     if (existing) {
       openForResolved(existing, req)

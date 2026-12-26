@@ -86,16 +86,13 @@ func volumeGUID(root string) string {
 // (IOCTL_STORAGE_QUERY_PROPERTY, StorageDeviceProperty). Opening with no
 // access rights needs no elevation.
 func volumeInternalFixed(devicePath string) (internal, known bool) {
-	if devicePath == "" {
-		return false, false
-	}
-	path, err := windows.UTF16PtrFromString(devicePath)
+	return internalStorageDevice(storageDescriptor(devicePath))
+}
+
+func storageDescriptor(devicePath string) []byte {
+	h, err := openDeviceMeta(devicePath, 0)
 	if err != nil {
-		return false, false
-	}
-	h, err := windows.CreateFile(path, 0, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, 0, 0)
-	if err != nil {
-		return false, false
+		return nil
 	}
 	defer windows.CloseHandle(h)
 
@@ -105,9 +102,9 @@ func volumeInternalFixed(devicePath string) (internal, known bool) {
 	out := make([]byte, 1024)
 	var n uint32
 	if err := windows.DeviceIoControl(h, ioctlStorageQueryProperty, &query[0], uint32(len(query)), &out[0], uint32(len(out)), &n, nil); err != nil {
-		return false, false
+		return nil
 	}
-	return internalStorageDevice(out[:n])
+	return out[:n]
 }
 
 func internalStorageDevice(descriptor []byte) (internal, known bool) {

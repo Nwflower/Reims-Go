@@ -13,6 +13,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/lifecycle"
 	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
+	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
 func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) error {
@@ -48,17 +49,17 @@ func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) e
 	case "set":
 		return vmSet(ctx, cfg, args[1:])
 	case "start":
-		driverID, name, wait, err := parseVMStartArgs(args)
+		driverID, name, wait, headless, err := parseVMStartArgs(args)
 		if err != nil {
 			return err
 		}
-		return startVMWithWait(ctx, cfg, driverID, name, viaWindow, wait)
+		return startVMWithWait(ctx, cfg, driverID, name, viaWindow, wait, headless)
 	case "watch-install":
-		driverID, name, err := parseVMTarget(args)
+		driverID, name, headless, err := parseVMWatchInstallArgs(args)
 		if err != nil {
 			return err
 		}
-		return watchInstallVM(ctx, cfg, driverID, name)
+		return watchInstallVM(ctx, cfg, driverID, name, headless)
 	case "stop":
 		fs := flag.NewFlagSet("vm stop", flag.ContinueOnError)
 		driverID := fs.String("driver", "", "Owning driver ID when VM names are ambiguous")
@@ -77,11 +78,11 @@ func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) e
 		}
 		return suspendVM(ctx, cfg, driverID, name)
 	case "resume":
-		driverID, name, err := parseVMTarget(args)
+		driverID, name, headless, err := parseVMResumeArgs(args)
 		if err != nil {
 			return err
 		}
-		return resumeVM(ctx, cfg, driverID, name, viaWindow)
+		return resumeVM(ctx, cfg, driverID, name, viaWindow, headless)
 	case "discard-suspend":
 		driverID, name, err := parseVMTarget(args)
 		if err != nil {
@@ -151,18 +152,47 @@ func parseVMTarget(args []string) (driverID, name string, err error) {
 	return driverID, fs.Arg(0), nil
 }
 
-// parseVMStartArgs parses "start [--driver <id>] [--wait] <name>".
-func parseVMStartArgs(args []string) (driverID, name string, wait bool, err error) {
+// parseVMStartArgs parses "start [--driver <id>] [--wait] [--headless] <name>".
+func parseVMStartArgs(args []string) (driverID, name string, wait, headless bool, err error) {
 	fs := flag.NewFlagSet("vm start", flag.ContinueOnError)
 	fs.StringVar(&driverID, "driver", "", "Owning driver ID when VM names are ambiguous")
 	fs.BoolVar(&wait, "wait", false, "Wait until installation and automatic restarts open the first VM window")
+	fs.BoolVar(&headless, "headless", false, "Start without opening a VM display window for this run")
+	if err := fs.Parse(args[1:]); err != nil {
+		return "", "", false, false, err
+	}
+	if fs.NArg() < 1 {
+		return "", "", false, false, fmt.Errorf("usage: reims-go vm start [--driver <id>] [--wait] [--headless] <name>")
+	}
+	return driverID, fs.Arg(0), wait, headless, nil
+}
+
+// parseVMWatchInstallArgs parses "watch-install [--driver <id>] [--headless] <name>".
+func parseVMWatchInstallArgs(args []string) (driverID, name string, headless bool, err error) {
+	fs := flag.NewFlagSet("vm watch-install", flag.ContinueOnError)
+	fs.StringVar(&driverID, "driver", "", "Owning driver ID when VM names are ambiguous")
+	fs.BoolVar(&headless, "headless", false, "Keep follow-up install restarts headless")
 	if err := fs.Parse(args[1:]); err != nil {
 		return "", "", false, err
 	}
 	if fs.NArg() < 1 {
-		return "", "", false, fmt.Errorf("usage: reims-go vm start [--driver <id>] [--wait] <name>")
+		return "", "", false, fmt.Errorf("usage: reims-go vm watch-install [--driver <id>] [--headless] <name>")
 	}
-	return driverID, fs.Arg(0), wait, nil
+	return driverID, fs.Arg(0), headless, nil
+}
+
+// parseVMResumeArgs parses "resume [--driver <id>] [--headless] <name>".
+func parseVMResumeArgs(args []string) (driverID, name string, headless bool, err error) {
+	fs := flag.NewFlagSet("vm resume", flag.ContinueOnError)
+	fs.StringVar(&driverID, "driver", "", "Owning driver ID when VM names are ambiguous")
+	fs.BoolVar(&headless, "headless", false, "Resume without opening a VM display window for this run")
+	if err := fs.Parse(args[1:]); err != nil {
+		return "", "", false, err
+	}
+	if fs.NArg() < 1 {
+		return "", "", false, fmt.Errorf("usage: reims-go vm resume [--driver <id>] [--headless] <name>")
+	}
+	return driverID, fs.Arg(0), headless, nil
 }
 
 func vmCreate(ctx context.Context, cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) error {
@@ -194,6 +224,13 @@ func vmCreate(ctx context.Context, cfg *config.Config, loc i18n.Locale, args []s
 	}
 	name := fs.Arg(0)
 	stambhaOpts := collectStambhaVMFlags(fs, stambhaFlags)
+	headlessCreate := false
+	if *driverID != driver.BuiltinStambhaDriverID {
+		if displayVal, ok := stambhaOpts["display"].(bool); ok {
+			headlessCreate = !displayVal
+			delete(stambhaOpts, "display")
+		}
+	}
 	if strings.TrimSpace(*restoreIPSW) != "" {
 		stambhaOpts["restore_ipsw"] = *restoreIPSW
 	}
@@ -212,10 +249,19 @@ func vmCreate(ctx context.Context, cfg *config.Config, loc i18n.Locale, args []s
 		return fmt.Errorf("--ipsw is only supported by the Apple Virtualization driver")
 	}
 	if isAppleCreateDriver(*driverID) {
+		if headlessCreate {
+			return fmt.Errorf("--headless is not supported by the %s driver", *driverID)
+		}
 		if len(extraOpts.entries) > 0 {
 			return fmt.Errorf("--opt is not supported by the %s driver; use its dedicated flags instead", *driverID)
 		}
 		return createAppleVM(ctx, cfg, *driverID, name, *dir, *ipsw, *cpus, *mem, *diskSize, *start, fs)
+	}
+	if headlessCreate && !*start {
+		return fmt.Errorf("--headless requires --start")
+	}
+	if headlessCreate && !driverSupportsHeadless(*driverID) {
+		return fmt.Errorf("headless mode is not supported by driver %q", driver.CanonicalDriverID(*driverID))
 	}
 	// Route non-reims guest drivers through the plugin Driver Router (§5.3, §10).
 	if strings.TrimSpace(*driverID) != "" && *driverID != driver.BuiltinReimsMacOSDriverID {
@@ -289,7 +335,11 @@ func vmCreate(ctx context.Context, cfg *config.Config, loc i18n.Locale, args []s
 		if *start && !supervised {
 			lc = lifecycle.New(mgr.Registry(), router, nil)
 		}
-		_, err = vmsvc.CreateWithDriver(ctx, mgr.Registry(), router, lc, req, vmsvc.CreateOptions{
+		createCtx := ctx
+		if headlessCreate {
+			createCtx = vmstart.WithHeadless(createCtx)
+		}
+		_, err = vmsvc.CreateWithDriver(createCtx, mgr.Registry(), router, lc, req, vmsvc.CreateOptions{
 			Stdout: os.Stdout,
 			Stderr: os.Stderr,
 			Start:  *start && !supervised,
@@ -297,14 +347,14 @@ func vmCreate(ctx context.Context, cfg *config.Config, loc i18n.Locale, args []s
 		if err == nil && *start && supervised {
 			id := drv.ID()
 			closeMgr()
-			return startVMWithWait(ctx, cfg, id, name, viaWindow, *wait)
+			return startVMWithWait(ctx, cfg, id, name, viaWindow, *wait, headlessCreate)
 		}
 		return err
 	}
 	if len(extraOpts.entries) > 0 {
 		return fmt.Errorf("--opt is not supported by the %s driver; use its dedicated flags instead", driver.BuiltinReimsMacOSDriverID)
 	}
-	return createMacOSVM(ctx, cfg, loc, macFlags.options(fs, name, *dir, *cpus, *mem, *diskSize, *disk, *gpu), *start, *wait, viaWindow)
+	return createMacOSVM(ctx, cfg, loc, macFlags.options(fs, name, *dir, *cpus, *mem, *diskSize, *disk, *gpu), *start, *wait, headlessCreate, viaWindow)
 }
 
 func vmSet(ctx context.Context, cfg *config.Config, args []string) error {
@@ -387,6 +437,11 @@ func vmSet(ctx context.Context, cfg *config.Config, args []string) error {
 	return setVM(ctx, cfg, *driverID, fs.Arg(0), changes, len(extraOpts.entries) > 0)
 }
 
+func driverSupportsHeadless(driverID string) bool {
+	canon := driver.CanonicalDriverID(strings.TrimSpace(driverID))
+	return canon == "" || canon == driver.BuiltinReimsMacOSDriverID || canon == driver.BuiltinStambhaDriverID
+}
+
 func driverSupportsOptFlag(driverID string) bool {
 	canon := driver.CanonicalDriverID(strings.TrimSpace(driverID))
 	return canon != driver.BuiltinReimsMacOSDriverID && !isAppleCreateDriver(canon)
@@ -410,7 +465,7 @@ func registerStambhaVMFlags(fs *flag.FlagSet, disk *string) map[string]stambhaVM
 	fs.StringVar(disk, "raw-disk", "", "Alias for --disk")
 	accelerator := fs.String("accelerator", "", "Stambha accelerator (whpx or tcg)")
 	hosted := fs.Bool("hosted-gpu", true, "Use Reims vGPU for a Stambha VM")
-	headless := fs.Bool("headless", false, "Run Stambha without a display window")
+	headless := fs.Bool("headless", false, "Run without a display window (Stambha persistent setting, or one-shot with --start)")
 	args := fs.String("stela-args", "", "Additional Stambha options for a boot folder")
 	flags := map[string]stambhaVMFlag{
 		"bridge-uplink": {"bridge_uplink", func() any { return *uplink }},

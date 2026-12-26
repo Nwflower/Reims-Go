@@ -9,10 +9,7 @@ import (
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
-	"sync"
-	"time"
 
-	"github.com/Nwflower/reims-go/internal/macos/autoinstall/ocr"
 	"github.com/Nwflower/reims-go/pkg/pluginsdk"
 )
 
@@ -41,7 +38,6 @@ type HostAPI interface {
 	FinishInstall(ctx context.Context, vm string) (map[string]any, error)
 	RestartVM(ctx context.Context, vm string) (map[string]any, error)
 	Telemetry(ctx context.Context, vm string) (pluginsdk.VMTelemetry, error)
-	ocr.HostDownloader
 }
 
 // CallHostFunc invokes a host-owned reverse RPC method on behalf of the built-in
@@ -53,20 +49,11 @@ type CallHostFunc func(ctx context.Context, method string, params any, out any) 
 // boundary used by external Sidecars.
 type InProcessClient struct {
 	callHost CallHostFunc
-
-	dlMu         sync.Mutex
-	dlWaiters    map[string]chan pluginsdk.DownloadEvent
-	dlEarly      map[string]pluginsdk.DownloadEvent
-	dlEarlyOrder []string
 }
 
 // NewInProcessClient creates a HostAPI client backed by callHost.
 func NewInProcessClient(callHost CallHostFunc) *InProcessClient {
-	return &InProcessClient{
-		callHost:  callHost,
-		dlWaiters: make(map[string]chan pluginsdk.DownloadEvent),
-		dlEarly:   make(map[string]pluginsdk.DownloadEvent),
-	}
+	return &InProcessClient{callHost: callHost}
 }
 
 func (c *InProcessClient) call(ctx context.Context, method string, params any, out any) error {
@@ -74,49 +61,6 @@ func (c *InProcessClient) call(ctx context.Context, method string, params any, o
 		return errors.New("host API callback is unavailable")
 	}
 	return c.callHost(ctx, method, params, out)
-}
-
-func (c *InProcessClient) deleteEarlyLocked(id string) {
-	if _, ok := c.dlEarly[id]; !ok {
-		return
-	}
-	delete(c.dlEarly, id)
-	for i, existing := range c.dlEarlyOrder {
-		if existing == id {
-			c.dlEarlyOrder = append(c.dlEarlyOrder[:i], c.dlEarlyOrder[i+1:]...)
-			break
-		}
-	}
-}
-
-// HandleDownloadProgress dispatches host `download/progress` notifications to
-// waiting downloads, buffering early terminal events so fast local/cached
-// downloads never race ahead of waiter registration.
-func (c *InProcessClient) HandleDownloadProgress(ev pluginsdk.DownloadEvent) {
-	if ev.ID == "" || ev.Status == "running" {
-		return
-	}
-	c.dlMu.Lock()
-	ch := c.dlWaiters[ev.ID]
-	delete(c.dlWaiters, ev.ID)
-	if ch == nil {
-		if _, exists := c.dlEarly[ev.ID]; !exists {
-			for len(c.dlEarly) >= 64 && len(c.dlEarlyOrder) > 0 {
-				oldest := c.dlEarlyOrder[0]
-				c.dlEarlyOrder = c.dlEarlyOrder[1:]
-				delete(c.dlEarly, oldest)
-			}
-			c.dlEarlyOrder = append(c.dlEarlyOrder, ev.ID)
-		}
-		c.dlEarly[ev.ID] = ev
-	}
-	c.dlMu.Unlock()
-	if ch != nil {
-		select {
-		case ch <- ev:
-		default:
-		}
-	}
 }
 
 func (c *InProcessClient) BeginSession(ctx context.Context, req pluginsdk.SessionBeginRequest) error {
@@ -218,67 +162,4 @@ func (c *InProcessClient) Telemetry(ctx context.Context, vm string) (pluginsdk.V
 	var resp pluginsdk.VMTelemetry
 	err := c.call(ctx, "host/vm.telemetry", map[string]any{"vm": vm}, &resp)
 	return resp, err
-}
-
-func (c *InProcessClient) DownloadAndWait(ctx context.Context, opts ocr.DownloadOptions) (string, error) {
-	var startResp struct {
-		ID string `json:"id"`
-	}
-	err := c.call(ctx, "host/download.start", pluginsdk.DownloadRequest{
-		URL:               opts.URL,
-		SHA256:            opts.SHA256,
-		Dest:              opts.Dest,
-		Size:              opts.Size,
-		Label:             opts.Label,
-		ConnectTimeoutMS:  opts.ConnectTimeoutMS,
-		StallTimeoutMS:    opts.StallTimeoutMS,
-		AllowCustomMirror: opts.AllowCustomMirror,
-	}, &startResp)
-	if err != nil {
-		return "", err
-	}
-	id := startResp.ID
-	if id == "" {
-		return "", errors.New("host/download.start returned empty download id")
-	}
-
-	ch := make(chan pluginsdk.DownloadEvent, 1)
-	c.dlMu.Lock()
-	if early, ok := c.dlEarly[id]; ok {
-		c.deleteEarlyLocked(id)
-		ch <- early
-	} else {
-		c.dlWaiters[id] = ch
-	}
-	c.dlMu.Unlock()
-	defer func() {
-		c.dlMu.Lock()
-		delete(c.dlWaiters, id)
-		c.deleteEarlyLocked(id)
-		c.dlMu.Unlock()
-	}()
-
-	select {
-	case ev := <-ch:
-		if ev.Status == "done" {
-			return ev.Path, nil
-		}
-		if ev.Error != "" {
-			return "", errors.New(ev.Error)
-		}
-		return "", fmt.Errorf("download ended with status %s", ev.Status)
-	case <-ctx.Done():
-		// Dispatch cancel asynchronously under the same 2-second deadline so a
-		// slow cancel RPC/audit write cannot delay entering the terminal-event wait.
-		cancelCtx, cancelTimeout := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancelTimeout()
-		go func() {
-			_ = c.call(cancelCtx, "host/download.cancel", map[string]any{"id": id}, nil)
-		}()
-		select {
-		case <-ch:
-		case <-cancelCtx.Done():
-		}
-		return "", ctx.Err()
-	}
 }

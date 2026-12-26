@@ -41,7 +41,6 @@ export const SnapshotSection: React.FC<Props> = ({ locale, driverID, name, state
     setSnapDraft('')
     setRestoreTarget(null)
     loadSnapshots()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [driverID, name, state])
 
   const handleCreateSnapshot = async () => {

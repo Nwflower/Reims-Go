@@ -114,11 +114,13 @@ func (e *pausedRollbackNeeded) Unwrap() error { return e.error }
 // SuspendToFile pauses a running Intel VM via QMP, writes a mapped-ram +
 // multifd file snapshot to vmstatePath, waits for completion, and shuts down
 // QEMU cleanly via `quit`.
+// checkDrives sees the inserted images keyed by block device ID from the
+// same query that supplies the paths to seal. It can refuse before stop.
 //
 // If migration fails before reaching completion while the VM is merely paused
 // (not postmigrate), SuspendToFile attempts to resume the guest with `cont` so
 // the running VM is not left frozen.
-func SuspendToFile(ctx context.Context, target VMEndpoint, vmDir, vmstatePath string, onProgress func(MigrateProgress), seal func([]string) error) error {
+func SuspendToFile(ctx context.Context, target VMEndpoint, vmDir, vmstatePath string, onProgress func(MigrateProgress), checkDrives func(map[string]string) error, seal func([]string) error) error {
 	if seal == nil {
 		return errors.New("suspend snapshot requires a seal callback")
 	}
@@ -127,7 +129,7 @@ func SuspendToFile(ctx context.Context, target VMEndpoint, vmDir, vmstatePath st
 		return err
 	}
 	defer c.Close()
-	paths, err := c.AttachedFiles(vmDir)
+	paths, err := c.attachedFiles(vmDir, checkDrives)
 	if err != nil {
 		return err
 	}

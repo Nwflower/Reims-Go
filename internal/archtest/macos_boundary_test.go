@@ -138,7 +138,6 @@ var macosHostImports = map[string]string{
 	"plugin/builtin": "built-in callback wiring during the transition",
 	"qmp":            "host QMP helpers",
 	"runtime":        "host runtime kinds and child process environment",
-	"version":        "host application version",
 	"vmstart":        "mixed host/macOS start preparation pending step 2",
 }
 

@@ -83,7 +83,7 @@ func (a *App) handleComputerUseVMGet(_ context.Context, raw json.RawMessage, mgr
 }
 
 func (a *App) computerUseVMView(vm driver.VMInfo, mgr *plugin.Manager, pluginID string) pluginproto.VMView {
-	accessEnabled := a.computerUseVMAccessEnabled(mgr, pluginID, vm.Ref().Key())
+	accessEnabled := a.computerUseVMAccessForVM(mgr, pluginID, vm)
 	view := pluginproto.VMView{
 		VM:         vm.Ref().Key(),
 		Name:       vm.Name,
@@ -111,6 +111,22 @@ func (a *App) computerUseVMView(vm driver.VMInfo, mgr *plugin.Manager, pluginID 
 	if accessEnabled {
 		if username := a.computerUseSSHUser(mgr, pluginID, vm); username != "" {
 			view.SSHUsername = username
+		}
+		if len(vm.Endpoints) > 0 {
+			eps := make([]pluginproto.VMEndpoint, 0, len(vm.Endpoints))
+			for _, ep := range vm.Endpoints {
+				eps = append(eps, pluginproto.VMEndpoint{
+					Kind:   ep.Kind,
+					Host:   ep.Host,
+					Port:   ep.Port,
+					User:   ep.User,
+					Distro: ep.Distro,
+					VM:     ep.VM,
+					Serial: ep.Serial,
+					Ready:  ep.Ready,
+				})
+			}
+			view.Endpoints = eps
 		}
 	}
 	return view

@@ -4,13 +4,7 @@ import (
 	"log"
 	"sync"
 	"sync/atomic"
-	"time"
 )
-
-// DefaultTakeoverMoveThresholdPx is the minimum cursor displacement inside a
-// VM window client area before pure mouse movement triggers user takeover.
-// Keyboard presses, mouse clicks, and scroll wheel events trigger immediately.
-const DefaultTakeoverMoveThresholdPx = 24
 
 const (
 	takeoverWMKeyDown     = 0x0100
@@ -47,24 +41,14 @@ type TakeoverTarget struct {
 	LockInput bool
 }
 
-type moveAnchor struct {
-	vmKey string
-	x, y  int32
-	at    time.Time
-}
-
 // TakeoverMonitor watches physical host keyboard and mouse activity over
 // targeted VM windows and either notifies onTakeover or locks out interfering
 // input depending on each target's LockInput setting.
 type TakeoverMonitor struct {
 	onTakeover func(vmKey, reason string)
 	onHookErr  func(err error)
-	threshold  int32
 
 	targets atomic.Pointer[map[uint32]TakeoverTarget]
-
-	anchorMu sync.Mutex
-	anchor   moveAnchor
 
 	swallowedMouseBtns atomic.Uint32
 
@@ -82,7 +66,6 @@ type TakeoverMonitor struct {
 func NewTakeoverMonitor(onTakeover func(vmKey, reason string)) *TakeoverMonitor {
 	return &TakeoverMonitor{
 		onTakeover: onTakeover,
-		threshold:  DefaultTakeoverMoveThresholdPx,
 	}
 }
 
@@ -340,37 +323,16 @@ func (m *TakeoverMonitor) emit(vmKey, reason string) {
 	go m.onTakeover(vmKey, reason)
 }
 
-// evalMouseMove updates the per-VM cursor anchor and returns true once pointer
-// displacement inside the VM client area reaches or exceeds the anti-jitter threshold.
-func (m *TakeoverMonitor) evalMouseMove(vmKey string, x, y int32, now time.Time) bool {
-	if vmKey == "" {
-		m.anchorMu.Lock()
-		m.anchor = moveAnchor{}
-		m.anchorMu.Unlock()
-		return false
+// mouseTakeoverReason maps a physical mouse message over a VM window to a
+// takeover reason. Only explicit clicks and scroll wheel actions trigger user
+// takeover; bare hover/pass-over (WM_MOUSEMOVE) never interrupts an AI agent.
+func mouseTakeoverReason(wParam uintptr) string {
+	switch wParam {
+	case takeoverWMLButtonDown, takeoverWMRButtonDown, takeoverWMMButtonDown, takeoverWMXButtonDown:
+		return "mouse_click"
+	case takeoverWMMouseWheel, takeoverWMMouseHWheel:
+		return "mouse_wheel"
+	default:
+		return ""
 	}
-	threshold := m.threshold
-	if threshold <= 0 {
-		threshold = DefaultTakeoverMoveThresholdPx
-	}
-	m.anchorMu.Lock()
-	defer m.anchorMu.Unlock()
-	if m.anchor.vmKey != vmKey || now.Sub(m.anchor.at) > 750*time.Millisecond {
-		m.anchor = moveAnchor{vmKey: vmKey, x: x, y: y, at: now}
-		return false
-	}
-	dx := x - m.anchor.x
-	if dx < 0 {
-		dx = -dx
-	}
-	dy := y - m.anchor.y
-	if dy < 0 {
-		dy = -dy
-	}
-	if dx+dy >= threshold {
-		m.anchor = moveAnchor{vmKey: vmKey, x: x, y: y, at: now}
-		return true
-	}
-	m.anchor.at = now
-	return false
 }

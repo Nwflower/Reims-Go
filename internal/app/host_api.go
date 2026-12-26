@@ -52,18 +52,23 @@ func strictHostParams(host hostMethodHost, pluginID, method string) bool {
 	return plugin.RangeRequiresAtLeast(manifest.Engines.PluginAPI, pluginproto.StrictParamsVersion)
 }
 
+func decodeHostInto(host hostMethodHost, pluginID, method string, raw json.RawMessage, out any) error {
+	if err := pluginproto.DecodeInto(method, raw, strictHostParams(host, pluginID, method), out); err != nil {
+		var invalid *pluginproto.InvalidParamsError
+		if errors.As(err, &invalid) {
+			return &plugin.RPCError{Code: plugin.RPCInvalidParams, Message: invalid.Error()}
+		}
+		return err
+	}
+	return nil
+}
+
 // decodeHostParams decodes one host request through the shared contract types
 // and answers a request the contract rejects with JSON-RPC -32602.
 func decodeHostParams[T any](host hostMethodHost, pluginID, method string, raw json.RawMessage) (T, error) {
-	out, err := pluginproto.DecodeParams[T](method, raw, strictHostParams(host, pluginID, method))
-	if err != nil {
-		var invalid *pluginproto.InvalidParamsError
-		if errors.As(err, &invalid) {
-			return out, &plugin.RPCError{Code: plugin.RPCInvalidParams, Message: invalid.Error()}
-		}
-		return out, err
-	}
-	return out, nil
+	var out T
+	err := decodeHostInto(host, pluginID, method, raw, &out)
+	return out, err
 }
 
 // hostMethod wraps one host/* method: it authorizes from the contract catalog,

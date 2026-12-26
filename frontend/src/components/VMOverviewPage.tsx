@@ -29,29 +29,11 @@ import { Button } from '../ui/controls'
 import { ActionMenu } from '../ui/menu'
 import { HostIcon } from '../ui/themeVisuals'
 import { api } from '../wails'
-import { endpointIcon } from './vmPage/endpoints'
+import { endpointActionLabel, endpointIcon, endpointKindLabel } from './vmPage/endpoints'
 import { useVMThumbnail } from './vmPage/screen'
 
 function overviewEndpointLabel(locale: Locale, kind: string, action?: EndpointAction): string {
-  const tr = (k: I18nKey) => t(locale, k)
-  switch (action) {
-    case 'terminal': return tr('endpointOpenTerminal')
-    case 'vscode': return tr('endpointOpenVSCode')
-    case 'config': return tr('sshWriteConfig')
-    case 'edit': return tr('endpointEditConnection')
-    case 'shell': return tr('endpointOpenADBShell')
-    case 'copy': return tr('endpointCopyADB')
-    case 'open': return tr(kind === 'vmconnect' ? 'endpointOpenVMConnect' : 'endpointOpenRDP')
-    default:
-      switch (kind) {
-        case 'ssh': return tr('endpointKindSSH')
-        case 'wsl': return tr('endpointKindWSL')
-        case 'rdp': return tr('endpointKindRDP')
-        case 'vmconnect': return tr('endpointKindVMConnect')
-        case 'adb': return tr('endpointKindADB')
-        default: return tr('open')
-      }
-  }
+  return action ? endpointActionLabel(locale, kind, action) : endpointKindLabel(locale, kind, t(locale, 'open'))
 }
 
 interface CardProps {
@@ -213,20 +195,18 @@ const VMOverviewCard: React.FC<CardProps> = ({
               </Menu.Item>
             </>
           )}
-          {features.macos && (
-            <>
-              {(running || suspended || stopped) && <Menu.Separator className="menu-sep" />}
-              {!suspended && !transitioning && (
-                <Menu.Item className="menu-item rg-p-menu-item" onSelect={() => onAction('settings')}>
-                  <HostIcon name="settings"><Settings size={14} /></HostIcon> {tr('settingsEllipsis')}
-                </Menu.Item>
-              )}
-              <Menu.Item className="menu-item rg-p-menu-item" onSelect={() => onAction('openFolder')}>
-                <HostIcon name="folder"><FolderOpen size={14} /></HostIcon> {tr('openFolder')}
-              </Menu.Item>
-            </>
+          {(running || suspended || stopped) && <Menu.Separator className="menu-sep" />}
+          {!suspended && !transitioning && (
+            <Menu.Item className="menu-item rg-p-menu-item" onSelect={() => onAction('settings')}>
+              <HostIcon name="settings"><Settings size={14} /></HostIcon> {tr('settingsEllipsis')}
+            </Menu.Item>
           )}
-          {(features.macos || running || suspended || (stopped && features.runnerReady)) && <Menu.Separator className="menu-sep" />}
+          {features.macos && (
+            <Menu.Item className="menu-item rg-p-menu-item" onSelect={() => onAction('openFolder')}>
+              <HostIcon name="folder"><FolderOpen size={14} /></HostIcon> {tr('openFolder')}
+            </Menu.Item>
+          )}
+          <Menu.Separator className="menu-sep" />
           <Menu.Item className="menu-item rg-p-menu-item danger" disabled={vmBusy || running || suspended || transitioning} onSelect={() => onAction('delete')}>
             <HostIcon name="delete"><Trash size={14} /></HostIcon> {tr('delete')}
           </Menu.Item>

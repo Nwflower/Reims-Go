@@ -72,7 +72,7 @@ function overlaps(left, right) {
 }
 
 export function collectDurableDocs(storage) {
-  const docs = ['README.md', 'README.zh-CN.md', 'CHANGELOG.md', 'AGENTS.md', 'GLOSSARY.md']
+  const docs = ['README.md', 'README.zh-CN.md', 'CHANGELOG.md', 'AGENTS.md']
   const docsDir = path.join(storage, 'docs')
   if (fs.existsSync(docsDir)) {
     const walk = (dir, prefix) => {
@@ -225,8 +225,36 @@ export function createWorkStore(storageRoot = resolveStorageRoot()) {
     return safeRelative(value) && fs.existsSync(path.resolve(base, stripDotSlash(value)))
   }
 
-  function existsAt(value) {
-    return existsIn(STORAGE, value)
+  function existsAt(value, orderRoot = STORAGE) {
+    return existsIn(orderRoot, value) || (orderRoot !== STORAGE && existsIn(STORAGE, value))
+  }
+
+  function orderCheckoutRoot(meta) {
+    if (typeof meta?.worktree === 'string' && meta.worktree !== '') {
+      const tree = path.resolve(STORAGE, meta.worktree)
+      if (isInside(DEBUG, tree) && fs.existsSync(tree)) return tree
+    }
+    return STORAGE
+  }
+
+  function findOverlapProblems(orders) {
+    const problems = []
+    const live = orders.filter((order) => order.meta.status === 'active' || order.meta.status === 'review')
+    for (let i = 0; i < live.length; i += 1) {
+      for (let j = i + 1; j < live.length; j += 1) {
+        const left = live[i].meta
+        const right = live[j].meta
+        if (!Array.isArray(left.paths) || !Array.isArray(right.paths)) continue
+        const overlap = left.paths.some((a) => right.paths.some((b) => overlaps(a, b)))
+        const leftDepends = Array.isArray(left.depends) ? left.depends : []
+        const rightDepends = Array.isArray(right.depends) ? right.depends : []
+        const related = leftDepends.includes(right.id) || rightDepends.includes(left.id)
+        if (overlap && !related) {
+          problems.push(`work: ${left.id} and ${right.id} own overlapping paths; make one depend on the other`)
+        }
+      }
+    }
+    return problems
   }
 
   function readOrder(dir) {
@@ -372,17 +400,19 @@ export function createWorkStore(storageRoot = resolveStorageRoot()) {
       if (typeof meta.branch !== 'string' || meta.branch === '') problems.push(`${name}: an active order needs a branch`)
     }
 
+    const checkoutRoot = orderCheckoutRoot(meta)
+
     if (Array.isArray(meta.paths)) {
       for (const value of meta.paths) {
         if (!safeRelative(value)) problems.push(`${name}: path "${value}" must stay inside the repository`)
-        else if (meta.status !== 'draft' && !existsAt(value)) problems.push(`${name}: path "${value}" does not exist`)
+        else if (meta.status !== 'draft' && !existsAt(value, checkoutRoot)) problems.push(`${name}: path "${value}" does not exist`)
       }
     }
 
     if (Array.isArray(meta.tests)) {
       for (const value of meta.tests) {
         if (!safeRelative(value)) problems.push(`${name}: test "${value}" must stay inside the repository`)
-        else if (meta.status !== 'draft' && !existsAt(value)) problems.push(`${name}: test "${value}" does not exist`)
+        else if (meta.status !== 'draft' && !existsAt(value, checkoutRoot)) problems.push(`${name}: test "${value}" does not exist`)
       }
     }
 
@@ -401,7 +431,7 @@ export function createWorkStore(storageRoot = resolveStorageRoot()) {
         problems.push(`${name}: measurement "${measurement.item}" still says pending`)
       }
       if (measurement.enforced !== null && measurement.enforced !== undefined) {
-        if (!safeRelative(measurement.enforced) || !existsAt(measurement.enforced)) {
+        if (!safeRelative(measurement.enforced) || !existsAt(measurement.enforced, checkoutRoot)) {
           problems.push(`${name}: measurement "${measurement.item}" names "${measurement.enforced}", which does not exist`)
         }
       } else if (meta.status === 'review' && measurement.retire !== 'none') {
@@ -414,7 +444,7 @@ export function createWorkStore(storageRoot = resolveStorageRoot()) {
       const check = entry.check
       if (check.startsWith('test:')) {
         const value = check.slice(5).trim()
-        if (!existsAt(value)) problems.push(`${name}: acceptance ${entry.id} names a test path that does not exist: ${value}`)
+        if (!existsAt(value, checkoutRoot)) problems.push(`${name}: acceptance ${entry.id} names a test path that does not exist: ${value}`)
       } else if (check.startsWith('shot:')) {
         const value = check.slice(5).trim()
         if (!existsIn(order.dir, value)) problems.push(`${name}: acceptance ${entry.id} names a shot that does not exist: ${value}`)
@@ -440,25 +470,10 @@ export function createWorkStore(storageRoot = resolveStorageRoot()) {
   }
 
   /** A clean checkout without `.debug/work` has no orders to validate. */
-  function checkWorkOrders() {
+  function checkWorkOrders(docRoot = STORAGE) {
     const { orders, problems, warnings } = readAll()
     for (const order of orders) problems.push(...validateOrder(order, orders))
-
-    const live = orders.filter((order) => order.meta.status === 'active' || order.meta.status === 'review')
-    for (let i = 0; i < live.length; i += 1) {
-      for (let j = i + 1; j < live.length; j += 1) {
-        const left = live[i].meta
-        const right = live[j].meta
-        if (!Array.isArray(left.paths) || !Array.isArray(right.paths)) continue
-        const overlap = left.paths.some((a) => right.paths.some((b) => overlaps(a, b)))
-        const leftDepends = Array.isArray(left.depends) ? left.depends : []
-        const rightDepends = Array.isArray(right.depends) ? right.depends : []
-        const related = leftDepends.includes(right.id) || rightDepends.includes(left.id)
-        if (overlap && !related) {
-          problems.push(`work: ${left.id} and ${right.id} own overlapping paths; make one depend on the other`)
-        }
-      }
-    }
+    problems.push(...findOverlapProblems(orders))
 
     const valid = orders.filter((order) => schemaProblems(order.meta, order.meta?.id ?? 'order').length === 0)
     const expectedIndex = `${JSON.stringify(indexData(valid), null, 2)}\n`
@@ -468,13 +483,23 @@ export function createWorkStore(storageRoot = resolveStorageRoot()) {
     }
 
     const ids = new Set(valid.map((order) => order.meta.id))
+    const resolvedDocRoot = path.resolve(docRoot)
     if (ids.size > 0) {
-      for (const file of collectDurableDocs(STORAGE)) {
-        const full = path.join(STORAGE, file)
+      for (const file of collectDurableDocs(resolvedDocRoot)) {
+        const full = path.join(resolvedDocRoot, file)
         if (!fs.existsSync(full)) continue
         const text = fs.readFileSync(full, 'utf8')
         for (const id of ids) {
           if (text.includes(id)) problems.push(`${file}: names work order ${id} — durable documents do not cite work orders`)
+        }
+      }
+    }
+
+    for (const order of valid) {
+      if (order.meta.status === 'active' && DATE.test(order.meta.updated)) {
+        const ageDays = Math.floor((Date.now() - Date.parse(`${order.meta.updated}T00:00:00Z`)) / DAY)
+        if (ageDays > 14) {
+          warnings.push(`work/${order.meta.id}: active order has not been updated for ${ageDays} days (owner: ${order.meta.owner || 'none'})`)
         }
       }
     }
@@ -513,6 +538,7 @@ export function createWorkStore(storageRoot = resolveStorageRoot()) {
     syncIndex,
     dirSize,
     validateOrder,
+    findOverlapProblems,
     checkWorkOrders,
   }
 }

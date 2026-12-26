@@ -4,6 +4,7 @@ package packetbridge
 
 import (
 	"context"
+	"encoding/binary"
 	"net"
 	"os"
 	"path/filepath"
@@ -29,7 +30,8 @@ type pcapProcs struct {
 	setMode      *windows.Proc
 	getEvent     *windows.Proc
 	nextEx       *windows.Proc
-	sendPacket   *windows.Proc
+	sendPacket   func(uintptr, []byte) int32
+	sendQueue    func(uintptr, []byte) uint32
 	close        *windows.Proc
 }
 
@@ -43,6 +45,8 @@ type capture struct {
 	closed        bool
 	guid, hostMAC string
 	promisc       bool
+	queueBuf      []byte
+	queueFailed   bool
 }
 
 var pcapLibrary struct {
@@ -66,6 +70,7 @@ func loadCaptureProcs() (*pcapProcs, error) {
 		return dll.FindProc(name)
 	}
 	p := &pcapProcs{dll: dll}
+	var sendPacket *windows.Proc
 	specs := []struct {
 		name string
 		dst  **windows.Proc
@@ -83,7 +88,7 @@ func loadCaptureProcs() (*pcapProcs, error) {
 		{"pcap_setmode", &p.setMode},
 		{"pcap_getevent", &p.getEvent},
 		{"pcap_next_ex", &p.nextEx},
-		{"pcap_sendpacket", &p.sendPacket},
+		{"pcap_sendpacket", &sendPacket},
 		{"pcap_close", &p.close},
 	}
 	for _, spec := range specs {
@@ -93,6 +98,18 @@ func loadCaptureProcs() (*pcapProcs, error) {
 			return nil, networkmsg.Error("npcap_missing", err)
 		}
 		*spec.dst = proc
+	}
+	p.sendPacket = func(handle uintptr, frame []byte) int32 {
+		status, _, _ := sendPacket.Call(handle, uintptr(unsafe.Pointer(&frame[0])), uintptr(len(frame)))
+		return int32(status)
+	}
+	// Older libraries may only have the single-packet API.
+	if sendQueue, err := find("pcap_sendqueue_transmit"); err == nil {
+		p.sendQueue = func(handle uintptr, buf []byte) uint32 {
+			q := pcapSendQueue{uint32(cap(buf)), uint32(len(buf)), &buf[0]}
+			n, _, _ := sendQueue.Call(handle, uintptr(unsafe.Pointer(&q)), 0)
+			return uint32(n)
+		}
 	}
 	pcapLibrary.procs = p
 	return p, nil
@@ -300,8 +317,66 @@ func (c *capture) read() ([]byte, error) {
 	return append([]byte(nil), unsafe.Slice(data, int(header.Captured))...), nil
 }
 
-func (c *capture) write(frame []byte) error {
-	return c.writeTo(frame, false)
+// Npcap pcap_send_queue; transmission with sync=0 ignores the timestamps.
+type pcapSendQueue struct {
+	maxLen uint32
+	length uint32
+	buffer *byte
+}
+
+// Windows pcap_pkthdr has two 32-bit timeval fields, caplen and len.
+const packetHeaderSize = 16
+
+func encodeSendQueue(buf []byte, packets [][]byte) []byte {
+	buf = buf[:0]
+	for _, frame := range packets {
+		buf = binary.LittleEndian.AppendUint64(buf, 0)
+		buf = binary.LittleEndian.AppendUint32(buf, uint32(len(frame)))
+		buf = binary.LittleEndian.AppendUint32(buf, uint32(len(frame)))
+		buf = append(buf, frame...)
+	}
+	return buf
+}
+
+func (c *capture) writePackets(packets [][]byte) int {
+	if len(packets) > 1 && c.procs.sendQueue != nil {
+		c.mu.Lock()
+		if !c.queueFailed && !c.closed && c.handle != 0 {
+			defer c.mu.Unlock()
+			c.queueBuf = encodeSendQueue(c.queueBuf, packets)
+			n := c.procs.sendQueue(c.handle, c.queueBuf)
+			if n == uint32(len(c.queueBuf)) {
+				return len(packets)
+			}
+			// A short write may have injected a prefix. Never replay this batch.
+			// Fall back for subsequent traffic on this handle only.
+			c.queueFailed = true
+			return completePackets(packets, n)
+		}
+		c.mu.Unlock()
+	}
+	sent := 0
+	for _, frame := range packets {
+		if c.writeTo(frame, false) == nil {
+			sent++
+		}
+	}
+	return sent
+}
+
+func completePackets(packets [][]byte, written uint32) int {
+	for i, frame := range packets {
+		size := uint32(packetHeaderSize + len(frame))
+		if written < size {
+			return i
+		}
+		written -= size
+	}
+	if written == 0 {
+		return len(packets)
+	}
+	// An out-of-range result is not a valid completion count.
+	return 0
 }
 
 func (c *capture) writeHost(frame []byte) error {
@@ -324,8 +399,7 @@ func (c *capture) writeTo(frame []byte, host bool) error {
 	if handle == 0 {
 		return net.ErrClosed
 	}
-	status, _, _ := c.procs.sendPacket.Call(handle, uintptr(unsafe.Pointer(&frame[0])), uintptr(len(frame)))
-	if int32(status) < 0 {
+	if c.procs.sendPacket(handle, frame) < 0 {
 		return networkmsg.Error("pcap_send", nil)
 	}
 	return nil
@@ -383,6 +457,7 @@ func (c *capture) reopen() error {
 	}
 	c.handle = handle
 	c.hostHandle = hostHandle
+	c.queueFailed = false
 	c.event = ev
 	return nil
 }

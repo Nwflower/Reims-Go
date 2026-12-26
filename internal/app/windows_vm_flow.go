@@ -98,7 +98,7 @@ func windowsPEISOPath(cfg config.Config) string {
 // Files are copied once into the VM directory so a running VM never writes the
 // shared system templates, and so a rebuilt deb does not depend on the system
 // ovmf package being present at boot time. Returns (codePath, varsPath, error).
-func windowsInstallFirmware(vmDir string) (string, string, error) {
+func windowsInstallFirmware(vmDir string, installed bool) (string, string, error) {
 	codeSrc := ""
 	varsSrc := ""
 	for _, p := range []string{
@@ -129,10 +129,19 @@ func windowsInstallFirmware(vmDir string) (string, string, error) {
 	if err := copyFileIfChanged(codeSrc, codeDst); err != nil {
 		return "", "", err
 	}
-	// VARS is writable by the guest; always start from a clean template so boot
-	// options are regenerated from bootindex each launch.
-	if err := copyFileForce(varsSrc, varsDst); err != nil {
-		return "", "", err
+	// During installation, always seed VARS from a clean template so boot
+	// options are regenerated from bootindex each launch (FirPE must win).
+	// Once Windows is installed, keep the existing VARS untouched: the guest
+	// wrote its "Windows Boot Manager" option into it, and resetting it would
+	// lose the only boot option that can start Windows.
+	if !installed {
+		if err := copyFileForce(varsSrc, varsDst); err != nil {
+			return "", "", err
+		}
+	} else if _, err := os.Stat(varsDst); os.IsNotExist(err) {
+		if err := copyFileForce(varsSrc, varsDst); err != nil {
+			return "", "", err
+		}
 	}
 	return codeDst, varsDst, nil
 }
@@ -617,19 +626,18 @@ func (a *App) startWindowsVM(vmDir string) error {
 	if conf.MemoryMiB < 2048 {
 		conf.MemoryMiB = 4096
 	}
-	// Firmware selection: the installation phase boots FirPE, whose ISO only has
-	// a legacy-BIOS El Torito entry. Stock OVMF falls back to the ISO's
-	// \EFI\BOOT\BOOTX64.EFI and reaches the PE desktop; the custom reims-vgpu
-	// firmware stalls at TianoCore on that fallback. Once Windows is installed,
-	// switch back to the custom firmware so reims-vgpu can render the desktop.
-	firmwareCode := filepath.Join(vmDir, "OVMF_CODE.fd")
-	firmwareVars := filepath.Join(vmDir, "OVMF_VARS.fd")
-	if !conf.Installed {
-		stdCode, stdVars, err := windowsInstallFirmware(vmDir)
-		if err != nil {
-			return err
-		}
-		firmwareCode, firmwareVars = stdCode, stdVars
+	// Firmware: always use the stock OVMF pair for both install and installed
+	// phases. FirPE only has a legacy-BIOS El Torito entry, which the custom
+	// reims-vgpu firmware cannot fall back from to \EFI\BOOT\BOOTX64.EFI (it
+	// stalls at TianoCore). More importantly, Windows is installed under stock
+	// OVMF, which writes its "Windows Boot Manager" boot option into
+	// OVMF_VARS-std.fd -- booting the installed VM with the custom firmware and
+	// its OVMF_VARS.fd loses that option and loops at "Failed to boot".
+	// The VARS file is only seeded from the clean template on first install;
+	// afterwards it persists so the Windows boot option survives.
+	firmwareCode, firmwareVars, err := windowsInstallFirmware(vmDir, conf.Installed)
+	if err != nil {
+		return err
 	}
 	name := filepath.Base(vmDir)
 	pidFile := filepath.Join(vmDir, "qemu.pid")

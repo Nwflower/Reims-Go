@@ -302,8 +302,16 @@ func (c *MarketClient) browseIndex(idx MarketIndex, source string, stale bool, f
 		if inst, ok := instMap[entry.ID]; ok {
 			item.Installed = true
 			item.InstalledVersion = inst.Version
+			// An update replaces the installed plugin with the market package, so
+			// it is only offered when that package passes the real install gate.
+			// catalogCompatibility may show a locally ported Linux build (+linux)
+			// as compatible over a windows-x64 entry, but the upstream package
+			// itself is still rejected by InstallFromMarket on this host; offering
+			// it as an update would always fail.
 			if isVersionNewer(entry.Version, inst.Version) {
-				item.UpdateAvailable = true
+				if installable, _ := CheckMarketCompatibility(entry, c.hostVersion); installable {
+					item.UpdateAvailable = true
+				}
 			}
 		}
 		res.Items = append(res.Items, item)

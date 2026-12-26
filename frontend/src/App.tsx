@@ -167,7 +167,7 @@ export const App: React.FC = () => {
   const selectedTransition = state?.transitions[selectedVM ? vmRefKey(selectedVM) : '']
   const effectiveState = selectedVM ? (state?.transitions[vmRefKey(selectedVM)] ?? selectedVM.state) : ''
   const { vmInfo, driverSettings: editable, activeSettings, setEditing, logMode } = useDriverDetails(!driverAvailable || selectedIsMacOS || selectedIsLinuxGuest ? undefined : selectedVM, effectiveState, detailRevision)
-  const vmLogMode = selectedIsMacOS ? 'serial' : logMode
+  const vmLogMode = selectedIsMacOS || selectedIsLinuxGuest ? 'serial' : logMode
   const pending = selectedVM ? (state?.pending_changes[vmRefKey(selectedVM)] ?? []) : []
 
   const [themeAppearanceCap, setThemeAppearanceCap] = useState<'light' | 'dark' | 'both'>('both')

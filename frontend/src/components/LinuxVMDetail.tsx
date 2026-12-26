@@ -1,6 +1,6 @@
 import * as Menu from '@radix-ui/react-dropdown-menu'
 import {
-  ArrowLeft, Camera, Cpu, Disc, FileText, FolderOpen, HardDrive, MemoryStick, Monitor,
+  ArrowLeft, Camera, Copy, Cpu, Disc, FileText, FolderOpen, HardDrive, MemoryStick, Monitor,
   Play, Power, RefreshCw, RotateCw, SlidersHorizontal, Square, Trash2,
 } from 'lucide-react'
 import React, { useCallback, useEffect, useState } from 'react'
@@ -36,12 +36,6 @@ const RESOLUTION_PRESETS = [
   '1920x1080', '1920x1200', '2560x1440', '2560x1600', '3840x2160',
 ]
 const DISPLAY_COUNTS = ['1', '2', '3', '4']
-
-function tailLines(text: string, max = 200): string {
-  if (!text) return ''
-  const lines = text.replace(/\s+$/, '').split('\n')
-  return lines.length <= max ? lines.join('\n') : lines.slice(lines.length - max).join('\n')
-}
 
 function memoryLabel(mib: number): string {
   if (mib >= 1024 && mib % 1024 === 0) return `${mib / 1024} GB`
@@ -278,6 +272,17 @@ export const LinuxVMDetail: React.FC<Props> = ({
   useEffect(() => {
     if (tab === 'activity') void loadLog()
   }, [tab, loadLog, vm.running])
+
+  const copyLog = async () => {
+    const text = logText.trimEnd()
+    if (!text) return
+    try {
+      await navigator.clipboard.writeText(text)
+      onToast?.(tr('日志已复制到剪贴板', 'Log copied to clipboard'))
+    } catch (e) {
+      onToast?.((e instanceof Error ? e.message : String(e)).slice(0, 160))
+    }
+  }
 
   // Live metrics (fall back to static config when stats are unavailable).
   const diskUsed = vm.disk_bytes ?? 0
@@ -800,12 +805,15 @@ export const LinuxVMDetail: React.FC<Props> = ({
                     <Button variant="secondary" busy={logBusy} icon={<RefreshCw size={13} aria-hidden="true" />} onClick={() => void loadLog()}>
                       {tr('刷新', 'Refresh')}
                     </Button>
+                    <Button variant="secondary" disabled={!logText.trim()} icon={<Copy size={13} aria-hidden="true" />} onClick={() => void copyLog()}>
+                      {tr('复制完整日志', 'Copy full log')}
+                    </Button>
                   </div>
                 </div>
-                {tailLines(logText)
+                {logText.trim()
                   ? (
                     <pre style={{ maxHeight: 420, overflow: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-all', fontSize: 12, margin: 0 }}>
-                      {tailLines(logText)}
+                      {logText.trimEnd()}
                     </pre>
                   )
                   : (

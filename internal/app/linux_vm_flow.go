@@ -715,17 +715,26 @@ func isLinuxVM(vmDir string) bool {
 	return err == nil
 }
 
-// readLinuxVMLog returns the guest's QEMU or serial console log.
+// readLinuxVMLog returns the guest's QEMU or serial console log in full.
+// Linux guests usually keep their console on tty0, so serial.log may stay
+// empty; an explanatory note is returned instead of a blank panel.
 func readLinuxVMLog(vmDir string, serial bool) string {
 	name := "qemu.log"
 	if serial {
 		name = "serial.log"
 	}
 	data, err := os.ReadFile(filepath.Join(vmDir, "logs", name))
-	if err != nil {
-		return ""
+	text := ""
+	if err == nil {
+		text = strings.TrimRight(string(data), "\n")
 	}
-	return string(data)
+	if strings.TrimSpace(text) == "" {
+		if serial {
+			return "[serial] 客户机尚未向串口 (ttyS0) 输出内容。Linux 客户机默认使用图形控制台；完整 QEMU 日志与启动参数见「QEMU 日志」。"
+		}
+		return "[qemu] 暂无 QEMU 日志；启动虚拟机后会记录完整启动参数与 QEMU 输出。"
+	}
+	return text
 }
 
 // linuxQEMUPaths resolves the host QEMU binaries: prefer the reims-vgpu
@@ -863,6 +872,10 @@ func (a *App) startLinuxVM(vmDir string) error {
 		"-qmp", "unix:"+qmpSock+",server=on,wait=off",
 		"-pidfile", pidFile,
 	)
+	if lf, err := os.OpenFile(filepath.Join(vmDir, "logs", "qemu.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+		_, _ = fmt.Fprintf(lf, "%s linux-vm: starting %s\nQEMU: %s %s\n", time.Now().Format(time.RFC3339), name, qemuPath, strings.Join(args, " "))
+		_ = lf.Close()
+	}
 	cmd := exec.Command(qemuPath, args...)
 	env := removeEnv(os.Environ(), "REIMS_VGPU_WINDOW")
 	env = setEnv(env, "REIMS_VGPU_LOG", "warn")

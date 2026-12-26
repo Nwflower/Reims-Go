@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 0,
+  "authors": ["xiaoshuai0317"],
+  "zh": "修复新建虚拟机向导在关闭并重新打开后无法识别已下载 ARM 恢复镜像（IPSW）的问题。向导会按固定文件名与大小从缓存中识别并只显示文件名，镜像页只展示官方下载的镜像并在识别到后提供「显示本地恢复镜像」与「创建虚拟机」，点创建进入向导时隐藏恢复镜像区域。",
+  "en": "Fix the New VM wizard not recognizing a previously downloaded ARM restore image (IPSW) after the page is closed and reopened. The wizard detects cached images by their expected filename and size and shows only the filename, while the Images page lists only the officially downloaded image, offers Show local restore image and Create VM once found, and hides the restore image section when Create VM opens the wizard."
+}

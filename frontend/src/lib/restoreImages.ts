@@ -39,3 +39,8 @@ export function cachedRestoreImage(cached: CachedInstaller[], version: string, b
 export function restoreImagePathMissing(cached: CachedInstaller[], version: string, build: string): boolean {
   return cached.some((image) => !image.partial && !image.path && matchesRestoreImage(image, version, build))
 }
+
+/** First complete restore image in the installer cache, regardless of its build. */
+export function cachedARMImage(cached: CachedInstaller[] | null | undefined): CachedInstaller | undefined {
+  return (cached ?? []).find((image) => image.kind === 'ipsw' && !image.partial && !!image.path)
+}

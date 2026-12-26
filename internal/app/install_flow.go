@@ -28,11 +28,7 @@ func isRecoveryMarkerActive(vmDir string) bool {
 	return startprep.IsRecoveryMarkerActive(vmDir)
 }
 
-func (a *App) pickCachedRecoveryInstaller() (string, error) {
-	ic, err := a.installerClient()
-	if err != nil {
-		return "", err
-	}
+func pickCachedRecoveryInstaller(ic *installer.Client) (string, error) {
 	items, err := ic.ListCached()
 	if err != nil {
 		return "", err
@@ -102,7 +98,11 @@ func (a *App) AttachInstaller(name, installerPath string) (string, error) {
 	}
 	path := strings.TrimSpace(installerPath)
 	if path == "" {
-		path, err = a.pickCachedRecoveryInstaller()
+		ic, err := a.installerClient()
+		if err != nil {
+			return "", err
+		}
+		path, err = pickCachedRecoveryInstaller(ic)
 		if err != nil {
 			return "", err
 		}

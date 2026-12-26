@@ -106,6 +106,7 @@ export type I18nKey =
   | "armRestoreDownloaded"
   | "armRestoreGroup"
   | "armRestoreMediaHint"
+  | "armRestoreReveal"
   | "armRestoreSlowDiskWarn"
   | "armRestoreVersion"
   | "armRuntimeGet"

@@ -101,6 +101,7 @@
   "armRestoreMediaHint": "从 Apple 下载 macOS 恢复镜像。导入支持从 IPSW 安装的 ARM64 运行时后，可选择该镜像创建虚拟机。",
   "armRestoreDownload": "下载 IPSW",
   "armRestoreDownloaded": "已下载的 IPSW",
+  "armRestoreReveal": "显示本地恢复镜像",
   "armRuntimeMissing": "未安装",
   "armRuntimeHelp": "安装后可创建和运行 ARM 版 macOS 虚拟机。",
   "armRuntimeGet": "下载 ARM64 运行时",

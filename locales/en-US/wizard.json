@@ -101,6 +101,7 @@
   "armRestoreMediaHint": "Download the macOS restore image from Apple. Import an ARM64 runtime with IPSW installation support to create a VM from this image.",
   "armRestoreDownload": "Download IPSW",
   "armRestoreDownloaded": "Downloaded IPSW",
+  "armRestoreReveal": "Show local restore image",
   "armRuntimeMissing": "Not installed",
   "armRuntimeHelp": "Install to create and run ARM macOS VMs.",
   "armRuntimeGet": "Get ARM64 runtime",

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/fetch"
+	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/netproxy"
 )
 
@@ -20,10 +21,40 @@ const (
 	ARMImageSize  = int64(25595954706)
 )
 
+func armImagePath(imagesDir string) string {
+	return filepath.Join(imagesDir, "arm64", ARMImageName)
+}
+
+// CachedARMImagePath returns the path and size of the pinned ARM restore image
+// under imagesDir when it exists as a regular file with the exact expected size.
+func CachedARMImagePath(imagesDir string) (string, int64, error) {
+	path := armImagePath(imagesDir)
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", 0, err
+	}
+	if !info.Mode().IsRegular() || info.Size() != ARMImageSize {
+		return "", 0, errors.New("downloaded ARM restore image is not available")
+	}
+	return path, info.Size(), nil
+}
+
+// RevealARMImage opens the data folder with the downloaded ARM restore image selected.
+func RevealARMImage(dataRoot string) error {
+	if dataRoot == "" {
+		return errors.New("data folder is not usable")
+	}
+	path, _, err := CachedARMImagePath(filepath.Join(dataRoot, "images"))
+	if err != nil {
+		return err
+	}
+	return host.RevealFile(path)
+}
+
 // DownloadARMImage fetches the pinned ARM restore image from Apple into
 // <imagesDir>/arm64/<ARMImageName>, validating redirects, SHA-256, and final size.
 func DownloadARMImage(ctx context.Context, imagesDir string, onProgress func(done, total int64)) (string, error) {
-	final := filepath.Join(imagesDir, "arm64", ARMImageName)
+	final := armImagePath(imagesDir)
 	if err := os.MkdirAll(filepath.Dir(final), 0o755); err != nil {
 		return "", err
 	}

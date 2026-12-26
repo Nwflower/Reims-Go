@@ -1,9 +1,10 @@
-import React, { Suspense, lazy } from 'react'
+import React, { Suspense, lazy, useEffect, useState } from 'react'
 import { I18nKey, locText, parseAppError, t } from '../../i18n'
 import { STAMBHA_DRIVER_ID } from '../../lib/endpoints'
 import { filePickerPattern, hasGuestImagePicker } from '../../lib/guestDrivers'
+import { cachedARMImage } from '../../lib/restoreImages'
 import { ActiveInstallerMatch, taskInstallerPhase } from '../../lib/tasks'
-import type { CreateOpts, Distribution, DriverSummary, HostReport, Locale, Release, Task } from '../../types'
+import type { CachedInstaller, CreateOpts, Distribution, DriverSummary, HostReport, Locale, Release, Task } from '../../types'
 import { Button } from '../../ui/controls'
 import { PopupSelect, Segmented, SetGroup, SetRow } from '../../ui/settings'
 import { api } from '../../wails'
@@ -86,6 +87,29 @@ export const WizardSourceStep: React.FC<Props> = ({
   onPickFile,
 }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
+  // Opening the wizard from a cached IPSW (Images → Create VM) already fixes
+  // restore_ipsw, so the restore image section would only repeat that choice.
+  const armRestoreActive = driverID === STAMBHA_DRIVER_ID && armMode !== 'manual' && !draft?.restoreImage?.path
+  const [armCached, setArmCached] = useState<CachedInstaller | null>()
+  const armTaskPath = armImageTask?.status === 'done' && armImageTask.result ? armImageTask.result : ''
+  const armTaskSig = `${armImageTask?.id ?? ''}:${armImageTask?.status ?? ''}`
+  const armReady = armCached !== undefined || !!armTaskPath
+  const armPath = armCached?.path || armTaskPath
+  const armFileName = armPath.split(/[\\/]/).pop() || armPath
+
+  // Keep detecting an already downloaded IPSW from the installer cache so the
+  // wizard still offers it after reopening or once the finished task expires.
+  useEffect(() => {
+    if (!armRestoreActive) return
+    let live = true
+    api.ListInstallers()
+      .then((items) => { if (live) setArmCached(cachedARMImage(items) ?? null) })
+      .catch((e) => {
+        console.warn('[wizard] ListInstallers failed:', e)
+        if (live) setArmCached((prev) => prev === undefined ? null : prev)
+      })
+    return () => { live = false }
+  }, [armRestoreActive, armTaskSig])
 
   return (
     <div className="v2-wiz-stack">
@@ -203,36 +227,37 @@ export const WizardSourceStep: React.FC<Props> = ({
               </>
             )}
           </SetGroup>
-          {driverID === STAMBHA_DRIVER_ID && armMode !== 'manual' && (
+          {armRestoreActive && armReady && (
             <SetGroup title={tr('armRestoreGroup')} note={
               ['hdd', 'usb', 'removable', 'network'].includes(host.data_root_drive_type ?? '')
                 ? <span className="warn-text">{tr('armRestoreSlowDiskWarn')}</span> : undefined
             }>
-              <SetRow
-                title={tr('armRestoreVersion')}
-                desc={tr('armRestoreMediaHint')}
-                control={
-                  <Button
-                    busy={armImageTask?.status === 'running'}
-                    onClick={() => {
-                      onErr('')
-                      void api.DownloadARMImage().catch((e) => onErr(parseAppError(e).summary))
-                    }}
-                  >
-                    {tr('armRestoreDownload')}
-                  </Button>
-                }
-              />
-              {armImageTask?.status === 'done' && armImageTask.result && (
+              {armPath ? (
                 <SetRow
                   title={tr('armRestoreDownloaded')}
-                  desc={<span className="mono path-text">{armImageTask.result}</span>}
+                  desc={<span className="mono path-text">{armFileName}</span>}
                   control={armMode === 'ipsw' && (
-                    <Button disabled={driverCreating || driverOpts.restore_ipsw === armImageTask.result}
-                      onClick={() => onDriverOpts({ ...driverOpts, restore_ipsw: armImageTask.result })}>
+                    <Button disabled={driverCreating || driverOpts.restore_ipsw === armPath}
+                      onClick={() => onDriverOpts({ ...driverOpts, restore_ipsw: armPath })}>
                       {tr('activate')}
                     </Button>
                   )}
+                />
+              ) : (
+                <SetRow
+                  title={tr('armRestoreVersion')}
+                  desc={tr('armRestoreMediaHint')}
+                  control={
+                    <Button
+                      busy={armImageTask?.status === 'running'}
+                      onClick={() => {
+                        onErr('')
+                        void api.DownloadARMImage().catch((e) => onErr(parseAppError(e).summary))
+                      }}
+                    >
+                      {tr('armRestoreDownload')}
+                    </Button>
+                  }
                 />
               )}
             </SetGroup>

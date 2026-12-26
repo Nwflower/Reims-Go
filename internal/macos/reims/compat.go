@@ -342,11 +342,9 @@ func (c *Client) StartWithCompatOptions(ctx context.Context, name string, opts C
 		return nil
 	}
 	if check := failedICDCheck(combined); check != icdPreflight {
-		updated, repairErr := c.reconcileStaleGPUICD(ctx, name, check, stderr, onNote)
-		if repairErr != nil {
+		if updated, repairErr := c.reconcileStaleGPUICD(ctx, name, check, stderr, onNote); repairErr != nil {
 			return errors.Join(err, repairErr)
-		}
-		if updated {
+		} else if updated {
 			combined, err = start()
 			if err == nil {
 				return nil
@@ -354,7 +352,9 @@ func (c *Client) StartWithCompatOptions(ctx context.Context, name string, opts C
 		}
 	}
 	code := "whpx_no_hypervisor"
-	if !IsWHPXNoAcceleratorError(combined) {
+	if strings.Contains(combined, "an argument with a NUL") {
+		code = "qemu_argument_nul"
+	} else if !IsWHPXNoAcceleratorError(combined) {
 		code, _ = host.DiagnoseGPULog(combined)
 	}
 	if code != "" {

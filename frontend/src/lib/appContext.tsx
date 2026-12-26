@@ -20,6 +20,7 @@ interface AppContextValue {
   effectiveState: string
   detail: VMDetail | null
   fixedModeSupported: boolean
+  fullscreenHotkey?: string
   displayNames: Record<string, string>
   busyActions: Record<string, VMBusyAction>
   tasks: Task[]

@@ -1,0 +1,7 @@
+{
+  "group": "improvements",
+  "order": 0,
+  "authors": ["Nwflower"],
+  "zh": "新建向导、显示设置和运行中的虚拟机页面会提示如何退出无边框全屏，即使未开启全屏快捷键也能找到退出方式。",
+  "en": "The New VM wizard, display settings and running VM page now explain how to exit borderless fullscreen even when the fullscreen shortcut is disabled."
+}

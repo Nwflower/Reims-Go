@@ -44,6 +44,7 @@ import {
   Switch,
 } from '../../ui/settings'
 import { NetworkErrorNotice } from '../NetworkErrorNotice'
+import { FullscreenLaunchHint } from '../FullscreenHints'
 import { hostCapabilities } from '../../lib/hostCapabilities'
 import { PhysicalTarget } from './PhysicalTarget'
 import { NpcapDependency } from '../NpcapDependency'
@@ -282,7 +283,7 @@ export const WizardCustomizeSection: React.FC<Props> = ({
         />
         <SetRow
           title={tr('fullscreenLaunch')}
-          desc={opts.borderless ? tr('fullscreenDecoupledHint') : tr('fullscreenLaunchHint')}
+          desc={opts.borderless ? <FullscreenLaunchHint graphics={opts.graphics} /> : tr('fullscreenLaunchHint')}
           control={
             <Switch
               label={tr('fullscreenLaunch')}

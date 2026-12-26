@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { WizardDraft } from '../components/CreateWizard'
+import type { WizardDraft } from '../components/createWizard/wizardDefaults'
 import { I18nKey, parseAppError, t } from '../i18n'
 import { initialWizardResolution } from './displayResolution'
 import { defaultGuestLang, recommendedMemoryGB } from './format'

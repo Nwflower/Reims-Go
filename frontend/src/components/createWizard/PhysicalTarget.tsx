@@ -8,9 +8,10 @@ import { api } from '../../wails'
 
 type Candidate = Awaited<ReturnType<typeof api.ListPhysicalInstallDisks>>[number]
 
-export function PhysicalTarget({ locale, opts, onChange }: {
+export function PhysicalTarget({ locale, opts, supported, onChange }: {
   locale: Locale
   opts: CreateOpts
+  supported: boolean
   onChange: (patch: Partial<CreateOpts>) => void
 }) {
   const [list, setList] = useState<Candidate[] | null>(null)
@@ -36,6 +37,11 @@ export function PhysicalTarget({ locale, opts, onChange }: {
       control={<Button onClick={() => onChange({ disk: '', disk_mode: 'copy', physical_disk_id: undefined })}>
         {t(locale, 'physicalReset')}
       </Button>} />
+  }
+
+  if (!supported) {
+    return <SetRow title={t(locale, 'physicalTarget')} desc={t(locale, 'physicalRequiresRuntime')}
+      control={<Button disabled>{t(locale, 'physicalList')}</Button>} />
   }
 
   return <>

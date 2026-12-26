@@ -983,6 +983,7 @@ export type I18nKey =
   | "physicalHint"
   | "physicalList"
   | "physicalNone"
+  | "physicalRequiresRuntime"
   | "physicalReset"
   | "physicalTarget"
   | "physicalUse"

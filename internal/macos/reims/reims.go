@@ -295,14 +295,22 @@ func (c *Client) ListRaw(ctx context.Context) ([]map[string]any, error) {
 
 func (c *Client) Show(ctx context.Context, name string) (VMDetail, error) {
 	c.recoverForInspection(name)
+	d, err := c.InspectVM(ctx, name)
+	if err != nil {
+		return VMDetail{}, err
+	}
+	d.CaptureSupported = c.AllowsSetCapture()
+	applyBorderlessResolutionFallback(&d)
+	return d, nil
+}
+
+// InspectVM only runs read-only show, without recovery or feature probes.
+func (c *Client) InspectVM(ctx context.Context, name string) (VMDetail, error) {
 	var out, errBuf bytes.Buffer
 	if err := c.runWithEnv(ctx, "REIMS_CTL_INSPECT_ONLY=1", &out, &errBuf, "show", name); err != nil {
 		return VMDetail{}, fmt.Errorf("reims-ctl show %s: %w (%s)", name, err, strings.TrimSpace(errBuf.String()))
 	}
-	d := ParseShow(name, out.String())
-	d.CaptureSupported = c.AllowsSetCapture()
-	applyBorderlessResolutionFallback(&d)
-	return d, nil
+	return ParseShow(name, out.String()), nil
 }
 
 func (c *Client) ReadLogs(ctx context.Context, name string, serial bool) (string, error) {

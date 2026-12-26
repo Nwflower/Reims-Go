@@ -94,14 +94,14 @@ func dialQMP(ctx context.Context, vmDir, sockPath string) (*qmp.Conn, error) {
 		if vmDir == "" {
 			return nil, fmt.Errorf("either -vm-dir or -socket is required")
 		}
-		target = qmp.SocketPath(vmDir)
+		target = (qmp.SocketLocation{Directory: vmDir}).Resolve()
 	}
 	return qmp.Dial(ctx, "unix", target)
 }
 
 func cmdSnapshot(args []string) error {
 	fs := flag.NewFlagSet("snapshot", flag.ContinueOnError)
-	vmDir := fs.String("vm-dir", "", "VM directory containing qmp.sock")
+	vmDir := fs.String("vm-dir", "", "VM directory for QMP socket discovery")
 	sockPath := fs.String("socket", "", "explicit QMP unix socket path")
 	device := fs.String("device", "disk", "target block device id")
 	outPath := fs.String("out", "", "optional output JSON file path (default stdout)")
@@ -134,7 +134,7 @@ func cmdSnapshot(args []string) error {
 
 func cmdHistogram(args []string) error {
 	fs := flag.NewFlagSet("histogram", flag.ContinueOnError)
-	vmDir := fs.String("vm-dir", "", "VM directory containing qmp.sock")
+	vmDir := fs.String("vm-dir", "", "VM directory for QMP socket discovery")
 	sockPath := fs.String("socket", "", "explicit QMP unix socket path")
 	device := fs.String("device", "disk", "target block device id")
 	clear := fs.Bool("clear", false, "disable/clear latency histograms")

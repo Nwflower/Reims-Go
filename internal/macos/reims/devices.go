@@ -247,6 +247,18 @@ func (c *Client) dataDiskFormat(path string) (string, error) {
 // Recheck on launch, including hard-link aliases and disks serving as CoW
 // parents. Hold the same cross-process locks as disk maintenance until start.
 func (c *Client) PrepareDevices(ctx context.Context, vm VMDetail) (func(), error) {
+	// Check before network/display preparation. Older show output can omit
+	// the disk. LockLaunch checks the actual system disk again under lock.
+	disk := vm.DiskPath()
+	if c.listPhysicalDisks == nil && vm.Disk == "" && c.imagesDir != "" {
+		var err error
+		if disk, err = vmSystemDisk(vm.Directory); err != nil {
+			return nil, err
+		}
+	}
+	if err := c.checkDiskRuntime(disk); err != nil {
+		return nil, err
+	}
 	if !strings.Contains(vm.ExtraArgs, "rgx-") {
 		return func() {}, nil
 	}

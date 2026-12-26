@@ -2,10 +2,19 @@ package builtin
 
 import (
 	"context"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
 	"time"
 
+	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/console"
+	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/plugin"
+	"github.com/Nwflower/reims-go/internal/qmp"
+	rt "github.com/Nwflower/reims-go/internal/runtime"
 )
 
 // ComputerUseService is the host-owned console surface exposed to in-process
@@ -31,7 +40,44 @@ type ComputerUseService interface {
 	ReleaseInputs(ctx context.Context, vmDir string, keys, buttons []string) error
 }
 
-func defComputerUse(ver string, desiredFn func(string, bool) bool) plugin.PluginDef {
+// NewComputerUseManager also serves the desktop fallback when the plugin is disabled.
+func NewComputerUseManager(getConfig func() config.Config) *console.Manager {
+	if getConfig == nil || runtime.GOOS != "windows" {
+		return console.NewManager()
+	}
+	return console.NewManagerWithResolver(func(ctx context.Context, dir string) string {
+		cfg := getConfig()
+		location := qmp.SocketLocation{Directory: dir}
+		if cfg.DataRoot == "" {
+			return location.Resolve()
+		}
+		location.TempDir = cfg.TempDir()
+		vms, err := reims.ListRegisteredVMs(cfg.DataRoot)
+		if err != nil {
+			return location.Resolve()
+		}
+		i := slices.IndexFunc(vms, func(vm driver.VMInfo) bool {
+			return strings.EqualFold(filepath.Clean(dir), vm.Directory)
+		})
+		if i < 0 {
+			return location.Resolve()
+		}
+		location.Name = vms[i].Name
+		active, err := rt.ResolveActive(&cfg)
+		if err != nil {
+			return location.Resolve()
+		}
+		probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		d, err := reims.NewClient(&cfg, *active).InspectVM(probe, location.Name)
+		if err == nil && strings.EqualFold(filepath.Clean(d.Directory), vms[i].Directory) {
+			location.Reported = d.QMPSocket
+		}
+		return location.Resolve()
+	})
+}
+
+func defComputerUse(ver string, cb HostCallbacks, desiredFn func(string, bool) bool) plugin.PluginDef {
 	return plugin.PluginDef{
 		Manifest: plugin.Manifest{
 			Schema:  1,
@@ -53,7 +99,7 @@ func defComputerUse(ver string, desiredFn func(string, bool) bool) plugin.Plugin
 		Trust:   plugin.TrustOfficial,
 		Desired: desiredFn(IDComputerUse, true),
 		Activate: func(_ context.Context, sc *plugin.Scope) error {
-			manager := console.NewManager()
+			manager := NewComputerUseManager(cb.GetConfig)
 			sc.Provide(ServiceComputerUse, "1.0.0", manager)
 			sc.OnDispose(manager.Close)
 			for _, event := range []string{plugin.EventVMBeforeStop, plugin.EventVMDeleted} {

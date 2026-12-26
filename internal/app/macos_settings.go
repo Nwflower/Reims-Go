@@ -543,7 +543,7 @@ func (a *App) switchPacketUplink(ctx context.Context, c networkControlClient, d 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	q, err := qmp.Dial(ctx, "unix", qmp.SocketPath(d.Directory))
+	q, err := qmp.Dial(ctx, "unix", d.ControlSocket(a.tempDir()).Resolve())
 	if err != nil {
 		return networkmsg.Error("link_refresh", err)
 	}
@@ -598,7 +598,7 @@ func (a *App) switchPacketUplink(ctx context.Context, c networkControlClient, d 
 			restoreErr := a.preparePacketNetwork(recoveryCtx, c, d, previous, true)
 			if linkTouched {
 				_ = q.Close()
-				restoreErr = errors.Join(restoreErr, qmp.RestoreLink(recoveryCtx, d.Directory, reims.PacketBridgeID))
+				restoreErr = errors.Join(restoreErr, qmp.RestoreLink(recoveryCtx, d.ControlSocket(a.tempDir()), reims.PacketBridgeID))
 			}
 			return restoreErr
 		}),

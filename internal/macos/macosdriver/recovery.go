@@ -4,12 +4,92 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/macos/installer"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
 	"github.com/Nwflower/reims-go/internal/macos/startprep"
 )
+
+type cachedMacOSPhase struct {
+	pid          int
+	tomlModTime  time.Time
+	tomlSize     int64
+	hasInstaller bool
+}
+
+// resolveRunningPhase avoids spawning `reims-ctl show` on every inventory poll
+// when `reims-ctl list --json` omits phase: recovery markers are checked on
+// every call, and the installer-attachment probe from `show` is cached per
+// running VM directory until its PID or vm.toml stat changes.
+func (d *ReimsMacOSDriver) resolveRunningPhase(ctx context.Context, c *reims.Client, it reims.VMListItem) string {
+	if startprep.IsRecoveryMarkerActive(it.Dir) {
+		return driver.PhaseRecovery
+	}
+	if it.Phase != "" {
+		return it.Phase
+	}
+	pid := 0
+	if it.PID != nil {
+		pid = *it.PID
+	}
+	var tomlInfo os.FileInfo
+	if pid > 0 && it.Dir != "" {
+		if info, err := os.Stat(filepath.Join(it.Dir, "vm.toml")); err == nil && !info.IsDir() {
+			tomlInfo = info
+			d.phaseMu.Lock()
+			entry, ok := d.phaseCache[it.Dir]
+			d.phaseMu.Unlock()
+			if ok && entry.pid == pid && entry.tomlSize == info.Size() && entry.tomlModTime.Equal(info.ModTime()) {
+				if entry.hasInstaller {
+					return driver.PhaseInstaller
+				}
+				return driver.PhaseNormal
+			}
+		}
+	}
+	det, err := c.Show(ctx, it.Name)
+	if err != nil {
+		return ""
+	}
+	if tomlInfo != nil {
+		d.phaseMu.Lock()
+		if d.phaseCache == nil {
+			d.phaseCache = make(map[string]cachedMacOSPhase)
+		}
+		d.phaseCache[it.Dir] = cachedMacOSPhase{
+			pid:          pid,
+			tomlModTime:  tomlInfo.ModTime(),
+			tomlSize:     tomlInfo.Size(),
+			hasInstaller: det.HasInstaller,
+		}
+		d.phaseMu.Unlock()
+	}
+	return macOSPhase(det)
+}
+
+func (d *ReimsMacOSDriver) prunePhaseCache(runningDirs map[string]struct{}) {
+	d.phaseMu.Lock()
+	for dir := range d.phaseCache {
+		if _, ok := runningDirs[dir]; !ok {
+			delete(d.phaseCache, dir)
+		}
+	}
+	d.phaseMu.Unlock()
+}
+
+func (d *ReimsMacOSDriver) invalidatePhaseCache(dir string) {
+	if dir == "" {
+		return
+	}
+	d.phaseMu.Lock()
+	delete(d.phaseCache, dir)
+	d.phaseMu.Unlock()
+}
 
 func (d *ReimsMacOSDriver) enterRecovery(ctx context.Context, name string) (map[string]any, error) {
 	c, active, err := d.startClient()
@@ -119,6 +199,7 @@ func (d *ReimsMacOSDriver) finishInstall(ctx context.Context, name string) (map[
 	if wipeErr != nil {
 		res["provision_wipe_error"] = wipeErr.Error()
 	}
+	d.invalidatePhaseCache(det.Directory)
 	return res, nil
 }
 

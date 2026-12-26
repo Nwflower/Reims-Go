@@ -9,6 +9,7 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
@@ -50,8 +51,10 @@ type Options struct {
 }
 
 type ReimsMacOSDriver struct {
-	getConfig func() config.Config
-	opts      Options
+	getConfig  func() config.Config
+	opts       Options
+	phaseMu    sync.Mutex
+	phaseCache map[string]cachedMacOSPhase
 }
 
 var _ driver.Driver = (*ReimsMacOSDriver)(nil)
@@ -161,22 +164,21 @@ func (d *ReimsMacOSDriver) List(ctx context.Context) ([]driver.VMInfo, error) {
 	}
 	caps := d.vmCapabilities(active, "", false)
 	out := make([]driver.VMInfo, 0, len(items))
+	var runningDirs map[string]struct{}
 	for _, it := range items {
 		state := it.State
 		if state == "stopped" && reims.HasSuspendState(it.Dir) {
 			state = "suspended"
 		}
-		// Older reims-ctl lists omit the boot medium. Use the same detail
-		// as Phase without dropping the whole inventory if a VM exits.
 		phase := it.Phase
 		if state == "running" {
-			if startprep.IsRecoveryMarkerActive(it.Dir) {
-				phase = driver.PhaseRecovery
-			} else if phase == "" {
-				if det, err := c.Show(ctx, it.Name); err == nil {
-					phase = macOSPhase(det)
+			if it.Dir != "" {
+				if runningDirs == nil {
+					runningDirs = make(map[string]struct{})
 				}
+				runningDirs[it.Dir] = struct{}{}
 			}
+			phase = d.resolveRunningPhase(ctx, c, it)
 		}
 		out = append(out, driver.VMInfo{
 			Name:         it.Name,
@@ -191,6 +193,7 @@ func (d *ReimsMacOSDriver) List(ctx context.Context) ([]driver.VMInfo, error) {
 			GuestOS:      macOSGuestOS(),
 		})
 	}
+	d.prunePhaseCache(runningDirs)
 	return out, nil
 }
 

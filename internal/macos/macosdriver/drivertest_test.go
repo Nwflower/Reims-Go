@@ -82,6 +82,12 @@ func runFakeCtl(args []string) int {
 		fmt.Println(string(out))
 		return 0
 	case len(args) == 2 && args[0] == "show":
+		if logPath := os.Getenv("REIMS_TEST_SHOW_LOG"); logPath != "" {
+			if f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+				_, _ = fmt.Fprintln(f, args[1])
+				_ = f.Close()
+			}
+		}
 		if text, ok := data.Show[args[1]]; ok {
 			fmt.Print(text)
 			if path := os.Getenv("REIMS_TEST_VM_CONFIG"); path != "" {

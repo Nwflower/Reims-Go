@@ -5,6 +5,7 @@ import {
   APFS_ID,
   HOST_ID,
   INSTALLERS_ID,
+  LINUXVM_ID,
   OVERVIEW_ID,
   PLUGINS_ID,
   SETTINGS_ID,
@@ -44,6 +45,7 @@ const TroubleshootPage = lazy(() => import('./TroubleshootPage').then((m) => ({ 
 const ImagesPage = lazy(() => import('./ImagesPage').then((m) => ({ default: m.ImagesPage })))
 const ApfsPage = lazy(() => import('./ApfsPage').then((m) => ({ default: m.ApfsPage })))
 const WindowsPage = lazy(() => import('./WindowsPage').then((m) => ({ default: m.WindowsPage })))
+const LinuxVMPage = lazy(() => import('./LinuxVMPage').then((m) => ({ default: m.LinuxVMPage })))
 const PluginsPage = lazy(() => import('./PluginsPage').then((m) => ({ default: m.PluginsPage })))
 const AppSettingsPage = lazy(() => import('./AppSettingsPage').then((m) => ({ default: m.AppSettingsPage })))
 const AboutPage = lazy(() => import('./AboutPage').then((m) => ({ default: m.AboutPage })))
@@ -201,6 +203,12 @@ export const AppMainView: React.FC<AppMainViewProps> = (props) => {
             />
           ) : selected === WINDOWS_ID ? (
             <WindowsPage
+              locale={locale}
+              onError={onError}
+              onToast={(title) => onToast({ kind: 'ok', title })}
+            />
+          ) : selected === LINUXVM_ID ? (
+            <LinuxVMPage
               locale={locale}
               onError={onError}
               onToast={(title) => onToast({ kind: 'ok', title })}

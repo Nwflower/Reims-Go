@@ -419,3 +419,21 @@ export function CreateWindowsVM(arg1:string,arg2:string,arg3:number,arg4:number,
 export function EjectWindowsImage(arg1:string):Promise<void>;
 
 export function ListWindowsVMs():Promise<Array<app.WindowsVMInfo>>;
+
+export function ListLinuxVMImages():Promise<Array<app.LinuxVMImage>>;
+
+export function DownloadLinuxVMImage(arg1:string):Promise<string>;
+
+export function DeleteLinuxVMImage(arg1:string):Promise<void>;
+
+export function CreateLinuxVM(arg1:string,arg2:string,arg3:string,arg4:number,arg5:number,arg6:number):Promise<void>;
+
+export function ListLinuxVMs():Promise<Array<app.LinuxVMInfo>>;
+
+export function StartLinuxVM(arg1:string):Promise<void>;
+
+export function StopLinuxVM(arg1:string):Promise<void>;
+
+export function EjectLinuxISO(arg1:string):Promise<void>;
+
+export function DeleteLinuxVM(arg1:string):Promise<void>;

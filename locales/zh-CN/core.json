@@ -381,5 +381,8 @@
   "troubleshootLogsTitle": "查看应用与设备日志",
   "troubleshootLogsDesc": "打开实时日志面板，查看或复制应用和虚拟机日志",
   "troubleshootDataDirTitle": "打开数据与日志目录",
-  "troubleshootDataDirAction": "打开目录"
+  "troubleshootDataDirAction": "打开目录",
+  "sidebarApfs": "APFS 分区",
+  "sidebarWindows": "Windows 磁盘",
+  "sidebarLinuxVM": "Linux 虚拟机"
 }

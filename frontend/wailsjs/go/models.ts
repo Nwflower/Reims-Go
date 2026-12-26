@@ -1158,6 +1158,62 @@ export namespace app {
 	    }
 	}
 
+	export class LinuxVMImage {
+	    id: string;
+	    name: string;
+	    version: string;
+	    arch: string;
+	    filename: string;
+	    size: string;
+	    url?: string;
+	    cached: boolean;
+	    path?: string;
+
+	    static createFrom(source: any = {}) {
+	        return new LinuxVMImage(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.version = source["version"];
+	        this.arch = source["arch"];
+	        this.filename = source["filename"];
+	        this.size = source["size"];
+	        this.url = source["url"];
+	        this.cached = source["cached"];
+	        this.path = source["path"];
+	    }
+	}
+
+	export class LinuxVMInfo {
+	    name: string;
+	    image: string;
+	    iso?: string;
+	    installed: boolean;
+	    cpus: number;
+	    memory_mib: number;
+	    disk_gib: number;
+	    running: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new LinuxVMInfo(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.image = source["image"];
+	        this.iso = source["iso"];
+	        this.installed = source["installed"];
+	        this.cpus = source["cpus"];
+	        this.memory_mib = source["memory_mib"];
+	        this.disk_gib = source["disk_gib"];
+	        this.running = source["running"];
+	    }
+	}
+
 	export class WindowsImage {
 	    id: string;
 	    name: string;

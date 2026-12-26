@@ -16,6 +16,7 @@ import {
   Power,
   Puzzle,
   RotateCw,
+  Server,
   Settings,
   Square,
   Trash,
@@ -41,6 +42,7 @@ export const TROUBLESHOOT_ID = '__troubleshoot__'
 export const INSTALLERS_ID = '__installers__'
 export const APFS_ID = '__apfs__'
 export const WINDOWS_ID = '__windows__'
+export const LINUXVM_ID = '__linuxvm__'
 export const PLUGINS_ID = '__plugins__'
 export const SETTINGS_ID = '__settings__'
 export const ABOUT_ID = '__about__'
@@ -53,6 +55,7 @@ export const PAGE_IDS: readonly string[] = [
   INSTALLERS_ID,
   APFS_ID,
   WINDOWS_ID,
+  LINUXVM_ID,
   PLUGINS_ID,
   SETTINGS_ID,
   ABOUT_ID,
@@ -406,6 +409,7 @@ export const Sidebar: React.FC<Props> = ({
             })}
             {navBtn(APFS_ID, tr('sidebarApfs'), <HardDrive size={16} aria-hidden="true" />)}
             {navBtn(WINDOWS_ID, tr('sidebarWindows'), <Monitor size={16} aria-hidden="true" />)}
+            {navBtn(LINUXVM_ID, tr('sidebarLinuxVM'), <Server size={16} aria-hidden="true" />)}
             {navBtn(PLUGINS_ID, tr('sidebarPlugins'), <HostIcon name="plugin"><Puzzle size={16} aria-hidden="true" /></HostIcon>, {
               stateLabel: safeMode ? tr('pluginSafeModeShort') : '',
               kind: safeMode ? 'warn' : null,

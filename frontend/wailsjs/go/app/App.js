@@ -809,3 +809,39 @@ export function EjectWindowsImage(arg1) {
 export function ListWindowsVMs() {
   return window['go']['app']['App']['ListWindowsVMs']();
 }
+
+export function ListLinuxVMImages() {
+  return window['go']['app']['App']['ListLinuxVMImages']();
+}
+
+export function DownloadLinuxVMImage(arg1) {
+  return window['go']['app']['App']['DownloadLinuxVMImage'](arg1);
+}
+
+export function DeleteLinuxVMImage(arg1) {
+  return window['go']['app']['App']['DeleteLinuxVMImage'](arg1);
+}
+
+export function CreateLinuxVM(arg1, arg2, arg3, arg4, arg5, arg6) {
+  return window['go']['app']['App']['CreateLinuxVM'](arg1, arg2, arg3, arg4, arg5, arg6);
+}
+
+export function ListLinuxVMs() {
+  return window['go']['app']['App']['ListLinuxVMs']();
+}
+
+export function StartLinuxVM(arg1) {
+  return window['go']['app']['App']['StartLinuxVM'](arg1);
+}
+
+export function StopLinuxVM(arg1) {
+  return window['go']['app']['App']['StopLinuxVM'](arg1);
+}
+
+export function EjectLinuxISO(arg1) {
+  return window['go']['app']['App']['EjectLinuxISO'](arg1);
+}
+
+export function DeleteLinuxVM(arg1) {
+  return window['go']['app']['App']['DeleteLinuxVM'](arg1);
+}

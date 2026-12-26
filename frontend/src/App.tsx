@@ -8,7 +8,7 @@ import { GuestArt, hasGuestArt } from './components/GuestIcon'
 import { CustomVMIconsBadge } from './components/IconCustomizerPopover'
 import { LogPanel } from './components/LogPanel'
 import {
-  ABOUT_ID, APFS_ID, HOST_ID, INSTALLERS_ID, OVERVIEW_ID, PAGE_IDS, PLUGINS_ID, SETTINGS_ID, Sidebar, TROUBLESHOOT_ID, WINDOWS_ID,
+  ABOUT_ID, APFS_ID, HOST_ID, INSTALLERS_ID, LINUXVM_ID, OVERVIEW_ID, PAGE_IDS, PLUGINS_ID, SETTINGS_ID, Sidebar, TROUBLESHOOT_ID, WINDOWS_ID,
 } from './components/Sidebar'
 import { Titlebar } from './components/Titlebar'
 import { UpdateCapsule } from './components/UpdateCapsule'
@@ -358,7 +358,7 @@ export const App: React.FC = () => {
     await refresh()
   }
 
-  const currentView = showSetup ? 'setup' : pv.activePluginRoute?.location === 'sidebar' ? 'plugins' : pv.activePluginRoute?.location === 'settings' ? 'settings' : pv.activePluginRoute?.location === 'vm.tab' ? 'vm' : selected === HOST_ID ? 'host' : selected === APFS_ID ? 'apfs' : selected === WINDOWS_ID ? 'windows' : selected === INSTALLERS_ID ? 'installers' : selected === PLUGINS_ID ? 'plugins' : selected === SETTINGS_ID ? 'settings' : selected === ABOUT_ID ? 'about' : 'vm'
+  const currentView = showSetup ? 'setup' : pv.activePluginRoute?.location === 'sidebar' ? 'plugins' : pv.activePluginRoute?.location === 'settings' ? 'settings' : pv.activePluginRoute?.location === 'vm.tab' ? 'vm' : selected === HOST_ID ? 'host' : selected === APFS_ID ? 'apfs' : selected === WINDOWS_ID ? 'windows' : selected === LINUXVM_ID ? 'linuxvm' : selected === INSTALLERS_ID ? 'installers' : selected === PLUGINS_ID ? 'plugins' : selected === SETTINGS_ID ? 'settings' : selected === ABOUT_ID ? 'about' : 'vm'
   const isBusyAny = Object.keys(vmBusy.busy).length > 0 || streams.runningTasks > 0
   const hasAnyError = streams.unseenErrors > 0 || !!loadError
   const uiStateSnap: UIStateSnapshot = {
@@ -405,7 +405,7 @@ export const App: React.FC = () => {
       setSelected(vmRefKey(vm))
       return
     }
-    const pages: Record<string, string> = { host: HOST_ID, images: INSTALLERS_ID, apfs: APFS_ID, windows: WINDOWS_ID, plugins: PLUGINS_ID, settings: SETTINGS_ID, about: ABOUT_ID }
+    const pages: Record<string, string> = { host: HOST_ID, images: INSTALLERS_ID, apfs: APFS_ID, windows: WINDOWS_ID, linuxvm: LINUXVM_ID, plugins: PLUGINS_ID, settings: SETTINGS_ID, about: ABOUT_ID }
     const page = pages[target.page ?? '']
     if (!page) throw new Error(`Unknown page: ${target.page}`)
     setSelected(page)

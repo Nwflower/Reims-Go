@@ -128,6 +128,9 @@ func (a *App) startVMWithMode(driverID, name string, headless bool, guard *contr
 	if isWindowsVM(vm.Directory) {
 		return a.startWindowsVM(vm.Directory)
 	}
+	if isLinuxVM(vm.Directory) {
+		return a.startLinuxVM(vm.Directory)
+	}
 	if vm.State == "suspended" {
 		return a.resumeVMWithMode(vm.DriverID, vm.Name, headless, guard)
 	}

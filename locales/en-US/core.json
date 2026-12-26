@@ -381,5 +381,8 @@
   "troubleshootLogsTitle": "View app and device logs",
   "troubleshootLogsDesc": "Open the live log drawer to inspect or copy app and VM logs",
   "troubleshootDataDirTitle": "Open data and logs folder",
-  "troubleshootDataDirAction": "Open folder"
+  "troubleshootDataDirAction": "Open folder",
+  "sidebarApfs": "APFS partitions",
+  "sidebarWindows": "Windows disks",
+  "sidebarLinuxVM": "Linux VMs"
 }

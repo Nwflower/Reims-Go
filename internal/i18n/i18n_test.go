@@ -167,7 +167,7 @@ func TestMultiHopFallbackAndFaultIsolation(t *testing.T) {
 			Messages: map[string]string{
 				"doctor.title": "澳門環境檢查",
 				// Deliberately broken ICU brace & unknown variable to test fault isolation
-				"runtime.installed": "已安裝 {brokenUnclosed",
+				"runtime.installed":  "已安裝 {brokenUnclosed",
 				"vm.already_running": "{typoUnknownVar} 運行中",
 			},
 		},
@@ -246,27 +246,81 @@ func TestICUSinglePassPluralsAndPseudoLocale(t *testing.T) {
 	}
 }
 
-func TestFormatGuestTermDualAnnotation(t *testing.T) {
-	// Same language: concise single term with CJK corner brackets
-	if got := FormatGuestTerm(ZhCN, "zh-Hans:0", "macos.diskUtility", true); got != "「磁盘工具」" {
-		t.Fatalf("zh host + zh-Hans guest = %q", got)
+func TestGuestLocaleFromPrevLang(t *testing.T) {
+	SetPluginCatalogs(nil)
+	defer SetPluginCatalogs(nil)
+	for raw, want := range map[string]Locale{
+		"": ZhCN, "zh-Hans:0": ZhCN, "zh-Hant:0": "zh-TW", "zh-HK:0": "zh-HK",
+		"zh-MO:0": "zh-HK", "zh-Hant-MO:0": "zh-HK", "zh_Hant_TW:0": "zh-TW",
+		"ja:0": "ja-JP", "ko:0": "ko-KR", "tr:0": "tr-TR", "tr-TR:0": "tr-TR",
+		"en:0": EnUS, "fr:0": "fr-FR", "de": "de-DE", "pt:0": "pt-BR",
+		" pt_pt:12 ": "pt-PT", "EN_gb:0": "en-GB", "es-419:0": "es-419",
+		"auto:0": EnUS, "ja!:0": EnUS, "tr--TR:0": EnUS, "123:0": EnUS,
+	} {
+		if got := GuestLocaleFromPrevLang(raw); got != want {
+			t.Errorf("GuestLocaleFromPrevLang(%q) = %q, want %q", raw, got, want)
+		}
 	}
-	// Host zh-CN + Guest en-US: dual annotation!
-	if got := FormatGuestTerm(ZhCN, "en-US:0", "macos.diskUtility", true); got != "「磁盘工具 (Disk Utility)」" {
-		t.Fatalf("zh host + en-US guest = %q", got)
+
+	SetPluginCatalogs(map[Locale]PluginCatalog{
+		"pt-PT": {}, "fr-CA": {}, "fr-FR": {}, "de-CH": {}, "de-AT": {}, "es": {}, "es-ES": {},
+	})
+	for raw, want := range map[string]Locale{
+		"pt:0": "pt-PT", "pt-BR:0": "pt-BR", "fr": "fr-FR", "de": "de-AT", "es": "es",
+	} {
+		if got := GuestLocaleFromPrevLang(raw); got != want {
+			t.Errorf("with packs GuestLocaleFromPrevLang(%q) = %q, want %q", raw, got, want)
+		}
 	}
-	// Host zh-CN + Guest ja-JP: dual annotation with official Apple Japanese term!
-	if got := FormatGuestTerm(ZhCN, "ja-JP:0", "macos.diskUtility", true); got != "「磁盘工具 (ディスクユーティリティ)」" {
-		t.Fatalf("zh host + ja-JP guest = %q", got)
+}
+
+func TestFormatGuestTermWithLanguagePacks(t *testing.T) {
+	const key = "macos.diskUtility"
+	SetPluginCatalogs(map[Locale]PluginCatalog{
+		"tr-TR": {Messages: map[string]string{key: "Disk İzlencesi"}},
+		"ja-JP": {Messages: map[string]string{key: "ディスクユーティリティ"}},
+		"zh-TW": {Messages: map[string]string{key: "磁碟工具程式"}},
+		"pt-PT": {Messages: map[string]string{key: "Utilitário de Discos"}},
+		"pt-AO": {Fallback: "pt-PT", Messages: map[string]string{"macos.erase": "Apagar"}},
+	})
+	defer SetPluginCatalogs(nil)
+	for _, tc := range []struct {
+		host              Locale
+		guest, term, want string
+	}{
+		{EnUS, "tr:0", key, "Disk Utility (Disk İzlencesi)"},
+		{EnUS, "tr-TR:0", key, "Disk Utility (Disk İzlencesi)"},
+		{ZhCN, "ja:0", key, "「磁盘工具 (ディスクユーティリティ)」"},
+		{EnUS, "zh-Hant:0", key, "Disk Utility (磁碟工具程式)"},
+		{EnUS, "zh-HK:0", key, "Disk Utility (磁碟工具程式)"},
+		{"ja-JP", "ja:0", key, "「ディスクユーティリティ」"},
+		{EnUS, "pt-AO:0", key, "Disk Utility (Utilitário de Discos)"},
+		{EnUS, "pt-AO:0", "macos.erase", "Erase (Apagar)"},
+		{EnUS, "tr:0", "macos.erase", "Erase"},
+		{EnUS, "zh-Hant:0", "macos.erase", "Erase (抹掉)"},
+	} {
+		if got := FormatGuestTerm(tc.host, tc.guest, tc.term, true); got != tc.want {
+			t.Errorf("FormatGuestTerm(%q, %q, %q) = %q, want %q", tc.host, tc.guest, tc.term, got, tc.want)
+		}
 	}
-	// Host en-US + Guest zh-Hant: English style dual annotation with Apple Traditional Chinese term!
-	if got := FormatGuestTerm(EnUS, "zh-Hant:0", "macos.diskUtility", true); got != "Disk Utility (磁碟工具程式)" {
-		t.Fatalf("en host + zh-Hant guest = %q", got)
+}
+
+func TestFormatGuestTermWithoutLanguagePacks(t *testing.T) {
+	SetPluginCatalogs(nil)
+	for _, guest := range []string{"en-US:0", "tr:0", "tr-TR:0", "ja-JP:0", "ko-KR:0"} {
+		if got := FormatGuestTerm(EnUS, guest, "macos.diskUtility", true); got != "Disk Utility" {
+			t.Errorf("en host + %s = %q", guest, got)
+		}
+		if got := FormatGuestTerm(ZhCN, guest, "macos.diskUtility", true); got != "「磁盘工具 (Disk Utility)」" {
+			t.Errorf("zh host + %s = %q", guest, got)
+		}
 	}
-	// Host en-US + Guest tr-TR (with or without a region): Apple Turkish term.
-	for _, guest := range []string{"tr-TR:0", "tr:0"} {
-		if got := FormatGuestTerm(EnUS, guest, "macos.diskUtility", true); got != "Disk Utility (Disk İzlencesi)" {
-			t.Fatalf("en host + %s guest = %q", guest, got)
+	for _, guest := range []string{"zh-Hans:0", "zh-Hant:0", "zh-TW:0", "zh-HK:0"} {
+		if got := FormatGuestTerm(ZhCN, guest, "macos.diskUtility", true); got != "「磁盘工具」" {
+			t.Errorf("zh host + %s = %q", guest, got)
+		}
+		if got := FormatGuestTerm(EnUS, guest, "macos.diskUtility", true); got != "Disk Utility (磁盘工具)" {
+			t.Errorf("en host + %s = %q", guest, got)
 		}
 	}
 }
@@ -453,4 +507,3 @@ func TestPR10ReviewHardeningRegressions(t *testing.T) {
 		t.Fatalf("PseudoLocalize round-trip failed: pseudo=%q formatted=%q err=%v", pseudo, formatted, err)
 	}
 }
-

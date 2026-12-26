@@ -40,11 +40,18 @@ type LinuxVMImage struct {
 type LinuxVMInfo struct {
 	Name      string `json:"name"`
 	Image     string `json:"image"`
+	ImageName string `json:"image_name,omitempty"`
 	ISO       string `json:"iso,omitempty"`
 	Installed bool   `json:"installed"`
 	CPUs      int    `json:"cpus"`
 	MemoryMiB int    `json:"memory_mib"`
 	DiskGB    int    `json:"disk_gib"`
+	DiskPath  string `json:"disk_path,omitempty"`
+	DiskBytes int64  `json:"disk_bytes,omitempty"`
+	Directory string `json:"directory,omitempty"`
+	CreatedAt string `json:"created_at,omitempty"`
+	PID       int    `json:"pid,omitempty"`
+	Accel     string `json:"accel,omitempty"`
 	Running   bool   `json:"running"`
 }
 
@@ -334,6 +341,10 @@ func (a *App) ListLinuxVMs() []LinuxVMInfo {
 		return nil
 	}
 	out := make([]LinuxVMInfo, 0)
+	accel := "TCG"
+	if host.ProbeKVM() == host.KVMReady {
+		accel = "KVM"
+	}
 	for _, entry := range entries {
 		if !entry.IsDir() || !windowsVMNameRe.MatchString(entry.Name()) {
 			continue
@@ -348,13 +359,54 @@ func (a *App) ListLinuxVMs() []LinuxVMInfo {
 			continue
 		}
 		a.ensureLinuxVMListed(cfg, vmDir, entry.Name(), conf)
-		out = append(out, LinuxVMInfo{
-			Name: entry.Name(), Image: conf.Image, ISO: conf.ISO, Installed: conf.Installed,
+		info := LinuxVMInfo{
+			Name: entry.Name(), Image: conf.Image, ImageName: linuxVMImageName(conf),
+			ISO: conf.ISO, Installed: conf.Installed,
 			CPUs: conf.CPUs, MemoryMiB: conf.MemoryMiB, DiskGB: conf.DiskGB,
-			Running: a.linuxVMRunning(vmDir),
-		})
+			DiskPath:  filepath.Join(vmDir, "disk.qcow2"),
+			Directory: vmDir, CreatedAt: conf.CreatedAt, Accel: accel,
+		}
+		if st, err := os.Stat(info.DiskPath); err == nil {
+			info.DiskBytes = st.Size()
+		}
+		if pid := a.linuxVMPID(vmDir); pid > 0 {
+			info.PID = pid
+			info.Running = true
+		}
+		out = append(out, info)
 	}
 	return out
+}
+
+// linuxVMImageName resolves the human-readable install media name for a VM.
+func linuxVMImageName(conf linuxVMConfig) string {
+	if conf.Image == linuxLocalImageID {
+		if conf.ISO != "" {
+			return filepath.Base(conf.ISO)
+		}
+		return "local ISO"
+	}
+	if image, ok := linuxImageByID(conf.Image); ok {
+		return image.Name
+	}
+	return conf.Image
+}
+
+// linuxVMPID returns the live QEMU process ID of a Linux VM, or 0 when it is
+// not running.
+func (a *App) linuxVMPID(vmDir string) int {
+	data, err := os.ReadFile(filepath.Join(vmDir, "qemu.pid"))
+	if err != nil {
+		return 0
+	}
+	var pid int
+	if _, err := fmt.Sscanf(strings.TrimSpace(string(data)), "%d", &pid); err != nil || pid <= 0 {
+		return 0
+	}
+	if a.checkProcess(pid) != nil {
+		return 0
+	}
+	return pid
 }
 
 // ensureLinuxVMListed writes the reims-ctl vm.toml and registers the VM when
@@ -375,15 +427,7 @@ func (a *App) ensureLinuxVMListed(cfg config.Config, vmDir, name string, conf li
 }
 
 func (a *App) linuxVMRunning(vmDir string) bool {
-	data, err := os.ReadFile(filepath.Join(vmDir, "qemu.pid"))
-	if err != nil {
-		return false
-	}
-	var pid int
-	if _, err := fmt.Sscanf(strings.TrimSpace(string(data)), "%d", &pid); err != nil || pid <= 0 {
-		return false
-	}
-	return a.checkProcess(pid) == nil
+	return a.linuxVMPID(vmDir) > 0
 }
 
 // CreateLinuxVM creates a Linux VM directory, qcow2 system disk and config

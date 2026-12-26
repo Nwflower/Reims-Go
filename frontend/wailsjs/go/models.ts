@@ -1190,11 +1190,18 @@ export namespace app {
 	export class LinuxVMInfo {
 	    name: string;
 	    image: string;
+	    image_name?: string;
 	    iso?: string;
 	    installed: boolean;
 	    cpus: number;
 	    memory_mib: number;
 	    disk_gib: number;
+	    disk_path?: string;
+	    disk_bytes?: number;
+	    directory?: string;
+	    created_at?: string;
+	    pid?: number;
+	    accel?: string;
 	    running: boolean;
 
 	    static createFrom(source: any = {}) {
@@ -1205,11 +1212,18 @@ export namespace app {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
 	        this.image = source["image"];
+	        this.image_name = source["image_name"];
 	        this.iso = source["iso"];
 	        this.installed = source["installed"];
 	        this.cpus = source["cpus"];
 	        this.memory_mib = source["memory_mib"];
 	        this.disk_gib = source["disk_gib"];
+	        this.disk_path = source["disk_path"];
+	        this.disk_bytes = source["disk_bytes"];
+	        this.directory = source["directory"];
+	        this.created_at = source["created_at"];
+	        this.pid = source["pid"];
+	        this.accel = source["accel"];
 	        this.running = source["running"];
 	    }
 	}

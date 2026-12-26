@@ -1,21 +1,45 @@
-import { AlertTriangle, CircleCheck, Download, HardDrive, Monitor, Play, Plus, RefreshCw, Square, Trash2 } from 'lucide-react'
+import { AlertTriangle, CircleCheck, Download, FileText, HardDrive, Monitor, Play, Plus, RefreshCw, Square, Trash2 } from 'lucide-react'
 import React, { useCallback, useEffect, useState } from 'react'
 import '../i18n/domains/settings.gen'
 import type { LinuxVMImage, LinuxVMInfo, Locale } from '../types'
 import { Button } from '../ui/controls'
 import { api } from '../wails'
+import { LINUXVM_ID } from './Sidebar'
 
 interface Props {
   locale: Locale
   onError: (title: string, e: unknown) => void
   onToast?: (title: string) => void
+  /** When set (a Linux VM picked from the main VM list), show its detail page. */
+  selectedName?: string
+  driverID?: string
+  onSelect?: (id: string) => void
+}
+
+function formatBytes(n?: number): string {
+  if (!n || n <= 0) return '—'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  let v = n
+  let i = 0
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024
+    i++
+  }
+  return `${v.toFixed(i > 1 ? 2 : 0)} ${units[i]}`
+}
+
+function tailLines(text: string, max = 200): string {
+  if (!text) return ''
+  const lines = text.replace(/\s+$/, '').split('\n')
+  return lines.length <= max ? lines.join('\n') : lines.slice(lines.length - max).join('\n')
 }
 
 /**
  * Linux VM page: create Linux guests from a built-in distro ISO (China
  * mirrors) or a user-picked local ISO and boot them with host QEMU/KVM.
+ * Selecting a VM (or a VM picked in the main list) shows its detail view.
  */
-export const LinuxVMPage: React.FC<Props> = ({ locale, onError, onToast }) => {
+export const LinuxVMPage: React.FC<Props> = ({ locale, onError, onToast, selectedName, driverID, onSelect }) => {
   const zh = locale === 'zh-CN'
   const tr = (zhText: string, enText: string) => (zh ? zhText : enText)
   const [images, setImages] = useState<LinuxVMImage[]>([])
@@ -29,6 +53,14 @@ export const LinuxVMPage: React.FC<Props> = ({ locale, onError, onToast }) => {
   const [cpus, setCpus] = useState(2)
   const [memoryMiB, setMemoryMiB] = useState(2048)
   const [diskGB, setDiskGB] = useState(20)
+  const [focusName, setFocusName] = useState('')
+  const [logKind, setLogKind] = useState<'qemu' | 'serial'>('qemu')
+  const [logText, setLogText] = useState('')
+  const [logBusy, setLogBusy] = useState(false)
+
+  const focus = selectedName || focusName
+  const focused = focus ? vms.find((v) => v.name === focus) : undefined
+  const focusedName = focused?.name ?? ''
 
   const load = useCallback(async () => {
     try {
@@ -48,6 +80,26 @@ export const LinuxVMPage: React.FC<Props> = ({ locale, onError, onToast }) => {
       setImageID(first.id)
     }
   }, [images, imageID])
+
+  const loadLog = useCallback(async () => {
+    if (!focusedName) {
+      setLogText('')
+      return
+    }
+    setLogBusy(true)
+    try {
+      const text = await api.ReadVMLogs(driverID ?? 'builtin.driver.reims-macos', focusedName, logKind === 'serial')
+      setLogText(text ?? '')
+    } catch (e) {
+      setLogText(e instanceof Error ? e.message : String(e))
+    } finally {
+      setLogBusy(false)
+    }
+  }, [focusedName, driverID, logKind])
+
+  useEffect(() => {
+    if (focusedName) void loadLog()
+  }, [focusedName, loadLog, focused?.running])
 
   const downloadImage = async (image: LinuxVMImage) => {
     setBusy(`download:${image.id}`)
@@ -164,6 +216,7 @@ export const LinuxVMPage: React.FC<Props> = ({ locale, onError, onToast }) => {
     try {
       await api.DeleteLinuxVM(vm.name)
       onToast?.(tr(`已删除 Linux 虚拟机 ${vm.name}`, `Deleted Linux VM ${vm.name}`))
+      if (focusName === vm.name) setFocusName('')
       await load()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -172,7 +225,173 @@ export const LinuxVMPage: React.FC<Props> = ({ locale, onError, onToast }) => {
     }
   }
 
-  return (
+  const rowActions = (vm: LinuxVMInfo) => (
+    <div className="row-right" style={{ display: 'flex', gap: 6 }}>
+      {vm.running
+        ? (
+          <Button variant="secondary" busy={busy === `stop:${vm.name}`} icon={<Square size={13} aria-hidden="true" />} onClick={() => void stopVM(vm)}>
+            {tr('停止', 'Stop')}
+          </Button>
+        )
+        : (
+          <Button variant="primary" busy={busy === `start:${vm.name}`} icon={<Play size={13} aria-hidden="true" />} onClick={() => void startVM(vm)}>
+            {tr('启动', 'Start')}
+          </Button>
+        )}
+      {!vm.installed && (
+        <Button variant="secondary" busy={busy === `eject:${vm.name}`} onClick={() => void ejectVM(vm)}>
+          {tr('弹出镜像', 'Eject ISO')}
+        </Button>
+      )}
+      <Button variant="secondary" busy={busy === `delvm:${vm.name}`} icon={<Trash2 size={13} aria-hidden="true" />} onClick={() => void deleteVM(vm)}>
+        {tr('删除', 'Delete')}
+      </Button>
+    </div>
+  )
+
+  const detailRow = (label: string, value: React.ReactNode) => (
+    <div className="row" key={label}>
+      <div className="row-main">
+        <div className="row-sub">{label}</div>
+        <div className="row-title" style={{ wordBreak: 'break-all' }}>{value}</div>
+      </div>
+    </div>
+  )
+
+  let detailView: React.ReactNode = null
+  if (focused) {
+    const vm = focused
+    const mediaName = vm.image_name || (vm.image === 'local-iso' ? (vm.iso ? vm.iso.split('/').pop() : 'local ISO') : vm.image)
+    const backToList = () => {
+      if (selectedName) onSelect?.(LINUXVM_ID)
+      else setFocusName('')
+    }
+    detailView = (
+      <div className="page">
+        <header className="page-head">
+          <div className="page-title">
+            <h1>{vm.name}</h1>
+            <span className="muted">· {tr('Linux 虚拟机', 'Linux VM')}</span>
+          </div>
+          <div className="actions" style={{ display: 'flex', gap: 6 }}>
+            <Button variant="secondary" onClick={backToList}>{tr('返回列表', 'Back to list')}</Button>
+            {vm.running
+              ? (
+                <Button variant="secondary" busy={busy === `stop:${vm.name}`} icon={<Square size={13} aria-hidden="true" />} onClick={() => void stopVM(vm)}>
+                  {tr('停止', 'Stop')}
+                </Button>
+              )
+              : (
+                <Button variant="primary" busy={busy === `start:${vm.name}`} icon={<Play size={13} aria-hidden="true" />} onClick={() => void startVM(vm)}>
+                  {tr('启动', 'Start')}
+                </Button>
+              )}
+            {!vm.installed && (
+              <Button variant="secondary" busy={busy === `eject:${vm.name}`} onClick={() => void ejectVM(vm)}>
+                {tr('弹出镜像', 'Eject ISO')}
+              </Button>
+            )}
+            <Button variant="secondary" busy={busy === `delvm:${vm.name}`} icon={<Trash2 size={13} aria-hidden="true" />} onClick={() => void deleteVM(vm)}>
+              {tr('删除', 'Delete')}
+            </Button>
+          </div>
+        </header>
+
+        <section className="section">
+          <div className="section-title">{tr('概况', 'Overview')}</div>
+          <div className="list">
+            {detailRow(tr('状态', 'State'), vm.running ? (
+              <span><CircleCheck size={14} aria-hidden="true" /> {tr('运行中', 'Running')}{vm.pid ? ` · PID ${vm.pid}` : ''}</span>
+            ) : tr('已停止', 'Stopped'))}
+            {detailRow(tr('客户机系统', 'Guest OS'), 'Linux (x86_64)')}
+            {detailRow(tr('虚拟化加速', 'Acceleration'), vm.accel || '—')}
+            {detailRow(tr('创建时间', 'Created'), vm.created_at ? new Date(vm.created_at).toLocaleString() : '—')}
+          </div>
+        </section>
+
+        <section className="section">
+          <div className="section-title">{tr('硬件配置', 'Hardware')}</div>
+          <div className="list">
+            {detailRow(tr('vCPU', 'vCPUs'), String(vm.cpus))}
+            {detailRow(tr('内存', 'Memory'), `${vm.memory_mib} MiB`)}
+            {detailRow(tr('系统盘容量', 'Disk size'), `${vm.disk_gib} GB`)}
+            {detailRow(tr('磁盘占用', 'Disk usage'), formatBytes(vm.disk_bytes))}
+          </div>
+        </section>
+
+        <section className="section">
+          <div className="section-title">{tr('安装介质', 'Install media')}</div>
+          <div className="list">
+            <div className="row">
+              <div className="health-advice-left">
+                <span className="health-advice-ic"><Monitor size={14} aria-hidden="true" /></span>
+                <div className="row-main">
+                  <div className="row-title">{mediaName}</div>
+                  <div className="row-sub">
+                    {vm.image === 'local-iso'
+                      ? tr('本地 ISO 镜像', 'Local ISO image')
+                      : tr(`内置镜像 · ${vm.image}`, `Built-in image · ${vm.image}`)}
+                    {' · '}
+                    {vm.installed
+                      ? tr('已安装（安装镜像已弹出，之后从磁盘启动）', 'Installed (installer ejected, boots from disk)')
+                      : tr('尚未安装（启动时从安装镜像引导）', 'Not installed yet (boots the installer)')}
+                  </div>
+                </div>
+              </div>
+            </div>
+            {vm.iso && detailRow(tr('ISO 路径', 'ISO path'), vm.iso)}
+          </div>
+        </section>
+
+        <section className="section">
+          <div className="section-title">{tr('文件位置', 'Files')}</div>
+          <div className="list">
+            {vm.directory && detailRow(tr('虚拟机目录', 'VM directory'), vm.directory)}
+            {detailRow(tr('磁盘文件', 'Disk image'), vm.disk_path || 'disk.qcow2')}
+          </div>
+        </section>
+
+        <section className="section">
+          <div className="section-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span>{tr('日志', 'Logs')}</span>
+            <Button
+              variant={logKind === 'qemu' ? 'primary' : 'secondary'}
+              onClick={() => setLogKind('qemu')}
+            >
+              {tr('QEMU 日志', 'QEMU log')}
+            </Button>
+            <Button
+              variant={logKind === 'serial' ? 'primary' : 'secondary'}
+              onClick={() => setLogKind('serial')}
+            >
+              {tr('串口日志', 'Serial log')}
+            </Button>
+            <Button variant="secondary" busy={logBusy} icon={<RefreshCw size={13} aria-hidden="true" />} onClick={() => void loadLog()}>
+              {tr('刷新', 'Refresh')}
+            </Button>
+          </div>
+          {tailLines(logText)
+            ? (
+              <pre style={{ maxHeight: 320, overflow: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-all', fontSize: 12, margin: 0 }}>
+                {tailLines(logText)}
+              </pre>
+            )
+            : (
+              <div className="row">
+                <div className="row-main" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <FileText size={14} aria-hidden="true" />
+                  <div className="row-sub">{tr('暂无日志输出', 'No log output yet')}</div>
+                </div>
+              </div>
+            )}
+        </section>
+
+        {error && <div className="notice notice-error" role="alert"><span className="notice-main">{error}</span></div>}
+      </div>
+    )
+  }
+
+  return detailView ?? (
     <div className="page">
       <header className="page-head">
         <div className="page-title"><h1>{tr('Linux 虚拟机', 'Linux VMs')}</h1></div>
@@ -311,25 +530,10 @@ export const LinuxVMPage: React.FC<Props> = ({ locale, onError, onToast }) => {
                 </div>
               </div>
               <div className="row-right" style={{ display: 'flex', gap: 6 }}>
-                {vm.running
-                  ? (
-                    <Button variant="secondary" busy={busy === `stop:${vm.name}`} icon={<Square size={13} aria-hidden="true" />} onClick={() => void stopVM(vm)}>
-                      {tr('停止', 'Stop')}
-                    </Button>
-                  )
-                  : (
-                    <Button variant="primary" busy={busy === `start:${vm.name}`} icon={<Play size={13} aria-hidden="true" />} onClick={() => void startVM(vm)}>
-                      {tr('启动', 'Start')}
-                    </Button>
-                  )}
-                {!vm.installed && (
-                  <Button variant="secondary" busy={busy === `eject:${vm.name}`} onClick={() => void ejectVM(vm)}>
-                    {tr('弹出镜像', 'Eject ISO')}
-                  </Button>
-                )}
-                <Button variant="secondary" busy={busy === `delvm:${vm.name}`} icon={<Trash2 size={13} aria-hidden="true" />} onClick={() => void deleteVM(vm)}>
-                  {tr('删除', 'Delete')}
+                <Button variant="secondary" onClick={() => setFocusName(vm.name)}>
+                  {tr('详情', 'Details')}
                 </Button>
+                {rowActions(vm)}
               </div>
             </div>
           ))}

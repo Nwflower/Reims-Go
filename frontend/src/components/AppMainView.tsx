@@ -213,6 +213,7 @@ export const AppMainView: React.FC<AppMainViewProps> = (props) => {
               locale={locale}
               onError={onError}
               onToast={(title) => onToast({ kind: 'ok', title })}
+              onSelect={onSelect}
             />
           ) : selected === INSTALLERS_ID ? (
             <ImagesPage
@@ -285,6 +286,9 @@ export const AppMainView: React.FC<AppMainViewProps> = (props) => {
               locale={locale}
               onError={onError}
               onToast={(title) => onToast({ kind: 'ok', title })}
+              selectedName={selectedVM.name}
+              driverID={selectedVM.driver_id}
+              onSelect={onSelect}
             />
           ) : selectedVM ? (
             <>

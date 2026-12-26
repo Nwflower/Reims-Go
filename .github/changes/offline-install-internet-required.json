@@ -1,0 +1,7 @@
+{
+  "authors": ["Nwflower"],
+  "group": "fixes",
+  "order": 50,
+  "zh": "离线装机向导会提示部分 macOS 版本仍需联网。自动装机检测到安装器报错 Code 207 时会暂停并提示如何启用 NAT，安装器异常退出时也会提示检查恢复终端。",
+  "en": "The offline installation wizard now warns that some macOS versions still require internet access. Auto-install pauses with NAT guidance on error 207 and points to the Recovery terminal if the installer exits unsuccessfully."
+}

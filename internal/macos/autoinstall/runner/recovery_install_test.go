@@ -161,6 +161,70 @@ func TestDualSignalProvisionReadyAndLoginUnlockFlow(t *testing.T) {
 	}
 }
 
+func TestTerminalInstallFailure(t *testing.T) {
+	for _, tc := range []struct{ output, reason string }{
+		{"Error Domain=com.apple.OSInstallerSetup.error Code = 207", "offline_internet_required"},
+		{"需 要 互 联 网 连 接 才 能 安 装 macOS", "offline_internet_required"},
+		{"An Internet connection is required to install macOS.", "offline_internet_required"},
+		{"Prepare for recovery failed with error code: 123\n-bash-3.2#", "startosinstall_failed"},
+		{"REIMS_STARTOSINSTALL_FAILED: exit 1", "startosinstall_failed"},
+		{"Code=2070", ""},
+		{"Passcode 207", ""},
+		{"REIMS_INSTALLPKG_UNSUPPORTED: falling back to plain startosinstall...", ""},
+		{"Code=207\n-bash-3.2# sh /Volumes/REIMSHELP/install.sh\nExtracting...", ""},
+		{"Code=207\nPreparing: 104.9%", ""},
+		{"Preparing: 87.5%\nREIMS_STARTOSINSTALL_FAILED: exit 7", "startosinstall_failed"},
+	} {
+		if got, _ := terminalInstallFailure(tc.output); got != tc.reason {
+			t.Errorf("%q: got %q, want %q", tc.output, got, tc.reason)
+		}
+	}
+}
+
+type cancelOnPauseHost struct {
+	*mockHost
+	cancel context.CancelFunc
+}
+
+func (h cancelOnPauseHost) Notify(context.Context, string, string) error {
+	h.cancel()
+	return nil
+}
+
+func TestCode207PausesBeforeProgressAndDuringInstallWait(t *testing.T) {
+	const output = "Extracting Install macOS app onto /Volumes/Macintosh HD...\n" +
+		"Error Domain=com.apple.OSInstallerSetup.error Code=207\nREIMS_INSTALLPKG_UNSUPPORTED\n" +
+		"Starting Install macOS Tahoe.app\nCode=207\n-bash-3.2#"
+	for _, stage := range []string{StageOfflineTerminal, StageInstallWait} {
+		t.Run(stage, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			mh := &mockHost{screens: []mockScreen{{rois: map[string]vision.ROIScan{
+				"menu_bar": {Text: "Terminal Shell"},
+				"body":     {Text: "Extracting..."},
+				"terminal": {Text: output},
+			}}}}
+			cfg := RunConfig{VM: "builtin.driver.reims-macos:offline", Mode: ModeRecoveryOnly, SLAAccepted: true}
+			r, err := New(cancelOnPauseHost{mh, cancel}, &mockLocator{host: mh}, nil, t.TempDir(), cfg, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wd := NewWatchdog(WatchdogConfig{}, time.Now())
+			if stage == StageOfflineTerminal {
+				_ = r.stepOfflineTerminal(ctx, wd)
+			} else {
+				_ = r.stepInstallWait(ctx, wd)
+			}
+			st := r.Status()
+			if st.Status != StatusPausedForUser || st.PauseReason != "offline_internet_required" ||
+				!strings.Contains(st.Message, "NAT") || !strings.Contains(st.Message, "207") ||
+				mh.screenshotCalls != 1 || len(mh.typedTexts) != 0 || mh.finishInstall != 0 {
+				t.Fatalf("expected immediate actionable pause without input, got %+v", st)
+			}
+		})
+	}
+}
+
 func TestInstallPkgUnsupportedFallbackFlow(t *testing.T) {
 	dataDir := t.TempDir()
 	eng, err := rules.LoadEngine(dataDir)

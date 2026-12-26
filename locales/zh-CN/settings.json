@@ -187,7 +187,7 @@
   "vmDir": "存放目录",
   "sourceInstaller": "本地安装器镜像（.img / .dmg）",
   "sourceDisk": "已有虚拟磁盘（.qcow2）",
-  "networkOfflineHint": "离线安装默认关闭；看到「设置助理」后退出恢复模式并重启即可联网",
+  "networkOfflineHint": "离线安装默认断网。macOS 26.7.5 等版本可能需要联网获取恢复组件，建议选择 NAT，避免安装器报错 Code 207。",
   "macosVersion": "macOS 版本",
   "diskSize": "磁盘上限",
   "diskSizeHint": "按实际占用增长",

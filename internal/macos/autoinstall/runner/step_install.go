@@ -116,18 +116,16 @@ func (r *Runner) stepInstallWait(ctx context.Context, wd *Watchdog) error {
 		titleScan, _ := r.locator.ScanROI(ctx, img, "title_band", nil)
 		bodyScan, _ := r.locator.ScanROI(ctx, img, "body", nil)
 		recovery := isRecoveryOrTerminalScreen(menuScan.Text, titleScan.Text, bodyScan.Text)
-		output := titleScan.Text + "\n" + bodyScan.Text
 		if recovery {
+			output := titleScan.Text + "\n" + bodyScan.Text
 			// The prompt and the last error can be below the body crop.
 			term, _ := r.locator.ScanROI(ctx, img, "terminal", nil)
 			if term.Text != "" {
 				output = term.Text
 			}
-		}
-		if reason, msg := terminalInstallFailure(output); reason != "" {
-			return r.pauseAndWaitResume(ctx, reason, msg, output)
-		}
-		if recovery {
+			if reason, msg := terminalInstallFailure(output); reason != "" {
+				return r.pauseAndWaitResume(ctx, reason, msg, output)
+			}
 			if rules.MatchPhrase(output, "REIMS_INSTALLPKG_UNSUPPORTED", true) {
 				r.markProvisionFallbackNeeded()
 			}

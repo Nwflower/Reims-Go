@@ -225,6 +225,36 @@ func TestCode207PausesBeforeProgressAndDuringInstallWait(t *testing.T) {
 	}
 }
 
+func TestSetupAssistantInternetTextDoesNotPauseAsCode207(t *testing.T) {
+	eng, err := rules.LoadEngine(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mh := &mockHost{screens: []mockScreen{{rois: map[string]vision.ROIScan{
+		"title_band": scanText("选择国家或地区", image.Rect(300, 120, 900, 180)),
+		"body":       scanText("需要互联网连接才能安装 macOS / An internet connection is required to install macOS", image.Rect(200, 200, 1000, 300)),
+	}}}}
+	cfg := RunConfig{VM: "builtin.driver.reims-macos:offline", Mode: ModeRecoveryOnly, SLAAccepted: true}
+	r, err := New(mh, &mockLocator{host: mh}, eng, t.TempDir(), cfg, Options{
+		PollInterval:   time.Millisecond,
+		Stage3Interval: time.Millisecond,
+		PostActionWait: time.Millisecond,
+		SleepFunc:      noDelay,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if err := r.stepInstallWait(ctx, NewWatchdog(WatchdogConfig{}, time.Now())); err != nil {
+		t.Fatalf("stepInstallWait returned error: %v", err)
+	}
+	st := r.Status()
+	if st.Stage != StageFinishInstall || st.PauseReason != "" {
+		t.Fatalf("expected Setup Assistant to advance to StageFinishInstall without Code 207 pause, got %+v", st)
+	}
+}
+
 func TestInstallPkgUnsupportedFallbackFlow(t *testing.T) {
 	dataDir := t.TempDir()
 	eng, err := rules.LoadEngine(dataDir)

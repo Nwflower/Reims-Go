@@ -56,6 +56,28 @@ func TestHandlerErrorKeepsItsCode(t *testing.T) {
 	}
 }
 
+func TestSessionProbeUsesRPCErrorCode(t *testing.T) {
+	host, peer := net.Pipe()
+	defer host.Close()
+	defer peer.Close()
+	client := sidecarproc.NewRPCConn(host, host)
+	server := sidecarproc.NewRPCConn(peer, peer)
+	defer client.Close()
+	defer server.Close()
+
+	inst := &sidecarInstance{rpc: client}
+	sup := &SidecarSupervisor{}
+	if sup.hasActiveDriverSessions(t.Context(), inst) {
+		t.Fatal("an unsupported probe should not keep the sidecar alive")
+	}
+	server.Handle("driver/hasActiveSessions", func(context.Context, json.RawMessage) (any, error) {
+		return nil, &RPCError{Code: -32000, Message: "upstream method not found (-32601)"}
+	})
+	if !sup.hasActiveDriverSessions(t.Context(), inst) || inst.probeFails.Load() != 1 {
+		t.Fatal("an unrelated RPC error must count as a transient failure")
+	}
+}
+
 // TestHostFeaturesAdvertiseEveryStableHostMethod checks that a plugin can
 // feature-detect each stable host method from the handshake.
 func TestHostFeaturesAdvertiseEveryStableHostMethod(t *testing.T) {

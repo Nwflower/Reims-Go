@@ -328,6 +328,10 @@ func CheckLocalePack(dir string) ([]LocaleCheckReport, []DoctorFinding, error) {
 		return nil, []DoctorFinding{{Severity: "error", Check: "manifest", Message: err.Error()}}, nil
 	}
 
+	return checkLocalePack(dir, m)
+}
+
+func checkLocalePack(dir string, m Manifest) ([]LocaleCheckReport, []DoctorFinding, error) {
 	refByDomain, refAll, err := loadEmbeddedReferenceCatalogs()
 	if err != nil {
 		return nil, nil, err

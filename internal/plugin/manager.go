@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/Nwflower/reims-go/internal/i18n"
@@ -157,6 +158,37 @@ func (m *Manager) DesiredFor(id string, defaultEnabled bool) bool {
 	return defaultEnabled
 }
 
+// externalDir is shared by startup and read-only contribution discovery.
+func (l PluginsLayout) externalDir(id string, rec *PluginRecord, developerMode bool) string {
+	if rec == nil || rec.Source == SourceBuiltin || rec.Source == SourceBundled {
+		return ""
+	}
+	if rec.Source == SourceDevLink {
+		if developerMode && strings.TrimSpace(rec.DevPath) != "" {
+			return rec.DevPath
+		}
+		return ""
+	}
+	if _, err := ParseSemVer(rec.Version); err != nil || !reReverseDomainID.MatchString(id) {
+		return ""
+	}
+	dir, err := safeJoin(l.PkgsDir(), id+"/"+rec.Version)
+	if err != nil {
+		return ""
+	}
+	return dir
+}
+
+func (rec *PluginRecord) effectiveTrust() TrustLevel {
+	if rec.Source == SourceDevLink {
+		return TrustDev
+	}
+	if rec.Trust == "" {
+		return TrustCommunity
+	}
+	return rec.Trust
+}
+
 // LoadExternal registers packages and dev links, disabled in safe mode.
 func (m *Manager) LoadExternal() error {
 	m.mu.RLock()
@@ -164,9 +196,10 @@ func (m *Manager) LoadExternal() error {
 		m.mu.RUnlock()
 		return m.stateLoadErr
 	}
+	developerMode := m.state.DeveloperMode
 	entries := make(map[string]PluginRecord)
 	for id, rec := range m.state.Plugins {
-		if rec == nil || rec.Source == SourceBuiltin || rec.Source == SourceBundled || (rec.Source == SourceDevLink && !m.state.DeveloperMode) {
+		if rec == nil {
 			continue
 		}
 		cp := *rec
@@ -178,17 +211,7 @@ func (m *Manager) LoadExternal() error {
 		_ = BeginStartupInit(m.layout.Root)
 	}
 	for id, rec := range entries {
-		dir := rec.DevPath
-		if rec.Source != SourceDevLink {
-			if _, err := ParseSemVer(rec.Version); err != nil || !reReverseDomainID.MatchString(id) {
-				continue
-			}
-			var err error
-			dir, err = safeJoin(m.layout.PkgsDir(), id+"/"+rec.Version)
-			if err != nil {
-				continue
-			}
-		}
+		dir := m.layout.externalDir(id, &rec, developerMode)
 		if dir == "" {
 			continue
 		}
@@ -201,42 +224,54 @@ func (m *Manager) LoadExternal() error {
 }
 
 func (m *Manager) registerExternalDir(dir string, rec *PluginRecord, safeMode bool) error {
-	raw, err := os.ReadFile(filepath.Join(dir, "plugin.json"))
+	pkg, err := m.readExternalPackage(dir)
 	if err != nil {
 		return err
+	}
+	return m.registerExternalPackage(pkg, rec, safeMode)
+}
+
+// Re-read mutable dev links and persisted installations on load and enable.
+// Only fresh archive installs can reuse the staging scan's signature trust.
+func (m *Manager) readExternalPackage(dir string) (*VerifiedPackage, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, "plugin.json"))
+	if err != nil {
+		return nil, fmt.Errorf("read plugin.json: %w", err)
 	}
 	var man Manifest
 	if err := json.Unmarshal(raw, &man); err != nil {
-		return err
+		return nil, fmt.Errorf("parse plugin.json: %w", err)
 	}
 	if err := ValidateManifest(man, m.opts.HostVersion, false); err != nil {
-		return err
+		return nil, err
 	}
 	if err := validateDiskContributions(man, dir); err != nil {
-		return err
+		return nil, err
 	}
+	_, entry, hash, err := resolveManifestEntry(man, dir, false, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &VerifiedPackage{Manifest: man, InstallDir: dir, EntryPath: entry, EntryHash: hash}, nil
+}
+
+func (m *Manager) registerExternalPackage(pkg *VerifiedPackage, rec *PluginRecord, safeMode bool) error {
+	man, dir := pkg.Manifest, pkg.InstallDir
+	entryAbs, entryHash := pkg.EntryPath, pkg.EntryHash
 	if rec.ID != "" && man.ID != rec.ID {
 		return fmt.Errorf("manifest plugin id %q does not match state record %q", man.ID, rec.ID)
 	}
-	trust := rec.Trust
-	if trust == "" {
-		trust = TrustCommunity
-	}
-	if rec.Source == SourceDevLink {
-		trust = TrustDev
-	}
-
-	_, entryAbs, entryHash, err := resolveManifestEntry(man, dir, false)
-	if err != nil {
-		return err
-	}
-
+	trust := rec.effectiveTrust()
 	needsApproval := computeNeedsApproval(man, trust, rec.ApprovedPermissions, rec.ApprovedEntryHash, entryHash)
 	// Offer legacy one-click enable without granting permissions during load.
 	if needsApproval && !rec.Enabled && !safeMode && rec.Source == SourceMarket && trust == TrustOfficial &&
 		rec.ApprovedEntryHash == "" && len(rec.ApprovedPermissions) == 0 && len(rec.InstalledVersions) <= 1 &&
 		rec.Version == man.Version {
-		needsApproval = !m.verifyLegacyOfficial(dir, man.ID, man.Version)
+		if pkg.signatureTrust == "" {
+			needsApproval = !m.verifyLegacyOfficial(dir, man.ID, man.Version)
+		} else {
+			needsApproval = pkg.signatureTrust != TrustOfficial
+		}
 	}
 	desired := rec.Enabled && !safeMode && !needsApproval
 	if desired && m.opts.ExternalFilter != nil && !m.opts.ExternalFilter(man) {
@@ -250,7 +285,7 @@ func (m *Manager) registerExternalDir(dir string, rec *PluginRecord, safeMode bo
 	tier := man.InferTier(false)
 	var activate Activator
 	if tier == TierL3 && entryAbs != "" {
-		activate = m.buildSidecarActivator(man, entryAbs, rec.BlockingGuardOK)
+		activate = m.buildSidecarActivator(man, entryAbs)
 	}
 
 	return m.registry.Register(PluginDef{

@@ -386,7 +386,7 @@ func (s *Server) Serve(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		frame, err := readFrame(s.in)
+		frame, err := pluginproto.ReadFrame(s.in)
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				return nil
@@ -470,39 +470,5 @@ func (s *Server) writeFrame(env envelope) error {
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	if _, err := fmt.Fprintf(s.out, "Content-Length: %d\r\n\r\n", len(b)); err != nil {
-		return err
-	}
-	_, err = s.out.Write(b)
-	return err
-}
-
-func readFrame(r *bufio.Reader) ([]byte, error) {
-	contentLen := -1
-	for {
-		line, err := r.ReadString('\n')
-		if err != nil {
-			return nil, err
-		}
-		line = strings.TrimRight(line, "\r\n")
-		if line == "" {
-			break
-		}
-		k, v, ok := strings.Cut(line, ":")
-		if ok && strings.EqualFold(strings.TrimSpace(k), "Content-Length") {
-			n, err := strconv.Atoi(strings.TrimSpace(v))
-			if err != nil || n < 0 {
-				return nil, fmt.Errorf("invalid Content-Length %q", v)
-			}
-			contentLen = n
-		}
-	}
-	if contentLen < 0 {
-		return nil, errors.New("missing Content-Length")
-	}
-	buf := make([]byte, contentLen)
-	if _, err := io.ReadFull(r, buf); err != nil {
-		return nil, err
-	}
-	return buf, nil
+	return pluginproto.WriteFrame(s.out, b)
 }

@@ -124,24 +124,6 @@ func (m *Manager) ResolvedLocalePacks() ([]ResolvedLocalePack, map[i18n.Locale]i
 		mergeMessages(mp.pack.Messages, lc.Messages)
 		mergeBackendMessages(mp.backend, installDir, lc)
 
-		// Resolve bundled WOFF2 WebFonts via AssetServer.
-		if installDir != "" && m.assets != nil && len(lc.Fonts) > 0 {
-			for _, f := range lc.Fonts {
-				if strings.TrimSpace(f.Family) == "" || !strings.EqualFold(filepath.Ext(strings.TrimSpace(f.File)), ".woff2") {
-					continue
-				}
-				if full, err := safeJoin(installDir, f.File); err == nil && verifyWOFF2Header(full) == nil {
-					mp.pack.Fonts = append(mp.pack.Fonts, ResolvedLocaleFont{
-						Family:       f.Family,
-						URL:          m.assets.AssetURL(lc.PluginID, f.File),
-						Weight:       f.Weight,
-						Style:        f.Style,
-						UnicodeRange: f.UnicodeRange,
-					})
-				}
-			}
-		}
-
 		// Layer cross-plugin message overrides onto PluginMessages[targetID].
 		// Unprivileged community packs may only fill in missing keys, never overwrite
 		// a target plugin's own messages.

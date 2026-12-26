@@ -51,8 +51,6 @@ type Tier string
 const (
 	TierBuiltin Tier = "builtin"
 	TierL1      Tier = "L1"
-	TierRuntime Tier = "runtime"
-	TierL2      Tier = "L2"
 	TierL3      Tier = "L3"
 	TierL4      Tier = "L4"
 )
@@ -84,7 +82,6 @@ type Engines struct {
 // Entry declares executable/script/panel entrypoints. Tier is inferred from this (§6.2).
 type Entry struct {
 	Sidecar  string `json:"sidecar,omitempty"`
-	Script   string `json:"script,omitempty"`
 	PanelDir string `json:"panelDir,omitempty"`
 	UIScript string `json:"uiScript,omitempty"`
 }
@@ -102,7 +99,7 @@ type ServiceProvision struct {
 	Version string `json:"version"`
 }
 
-// Provenance records upstream build and source archive metadata (mandatory for runtime packages).
+// Provenance records upstream build and source archive metadata.
 type Provenance struct {
 	UpstreamRepo  string   `json:"upstreamRepo,omitempty"`
 	Commit        string   `json:"commit,omitempty"`
@@ -144,14 +141,8 @@ func (m Manifest) InferTier(isBuiltin bool) Tier {
 	if strings.TrimSpace(m.Entry.Sidecar) != "" {
 		return TierL3
 	}
-	if strings.TrimSpace(m.Entry.Script) != "" {
-		return TierL2
-	}
 	if strings.TrimSpace(m.Entry.PanelDir) != "" || len(m.Contributes.Panels) > 0 || len(m.Contributes.ImageSources) > 0 {
 		return TierL4
-	}
-	if len(m.Contributes.Runtimes) > 0 {
-		return TierRuntime
 	}
 	return TierL1
 }

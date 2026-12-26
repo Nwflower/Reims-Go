@@ -153,7 +153,7 @@ func TestHostFeaturesAreStableOnly(t *testing.T) {
 	for _, f := range features {
 		has[f] = true
 	}
-	for _, want := range []string{"bridge.hello", "bridge.vm.list", "bridge.file.pick", "contrib.views", "contrib.autoInstallers", "view.sidebar", "event.theme.changed", "event.vm.stateChanged", "event.task.updated", "event.view.visibilityChanged", "event.vm.phaseChanged", "host.ui.confirm", "host.session", "host.console.screenshot.region", "host.vm.finishInstall", "host.vm.restart", "host.vm.telemetry", "slot.sidebar.footer", "slot.settings.plugin.panel", "slot.vm.toolbar.menu", "contrib.themes", "contrib.imageSources", "slot.vm.toolbar", "slot.nav.item.trailing", "layer.overlay", "layer.background", "theme.icons", "theme.layout", "theme.brandMark"} {
+	for _, want := range []string{"bridge.hello", "bridge.vm.list", "bridge.file.pick", "contrib.views", "contrib.diagnostics", "contrib.autoInstallers", "view.sidebar", "event.theme.changed", "event.vm.stateChanged", "event.task.updated", "event.view.visibilityChanged", "event.vm.phaseChanged", "host.ui.confirm", "host.session", "host.console.screenshot.region", "host.vm.finishInstall", "host.vm.restart", "host.vm.telemetry", "slot.sidebar.footer", "slot.settings.plugin.panel", "slot.vm.toolbar.menu", "contrib.themes", "contrib.imageSources", "slot.vm.toolbar", "slot.nav.item.trailing", "layer.overlay", "layer.background", "theme.icons", "theme.layout", "theme.brandMark"} {
 		if !has[want] {
 			t.Errorf("missing stable feature %s", want)
 		}
@@ -269,6 +269,18 @@ func TestValidateUIContract(t *testing.T) {
 				t.Fatalf("err = %v, want %q", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestManifestCompatibilityStillRejectsMalformedInput(t *testing.T) {
+	for _, raw := range []string{
+		`{"id":"vendor.test"} {}`,
+		`{"futureField":true,"id":123}`,
+		`{"contributes":{"vmCards":[],"commands":"invalid"}}`,
+	} {
+		if _, _, err := decodeManifest([]byte(raw)); err == nil {
+			t.Errorf("malformed manifest accepted: %s", raw)
+		}
 	}
 }
 

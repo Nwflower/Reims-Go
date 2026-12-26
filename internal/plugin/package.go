@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -66,17 +65,23 @@ type PackageInstallOptions struct {
 	// caller sets it only after the archive matched that index's SHA-256, so
 	// it stands in for a signature. A valid signature still takes precedence
 	// when it ranks higher, and a bad one still fails the install.
-	IndexTrust TrustLevel
+	IndexTrust         TrustLevel
+	managerHostVersion string
 }
 
-// InstalledPackage describes the verified result of a transactional package install.
-type InstalledPackage struct {
-	Manifest   Manifest   `json:"manifest"`
-	InstallDir string     `json:"install_dir"`
-	Trust      TrustLevel `json:"trust"`
-	EntryPath  string     `json:"entry_path,omitempty"`
-	EntryHash  string     `json:"entry_hash,omitempty"`
+// VerifiedPackage carries a validated manifest and its approval pin from the
+// staging directory to registration. Signature trust is distinct from index trust.
+type VerifiedPackage struct {
+	signatureTrust TrustLevel
+	Manifest       Manifest   `json:"manifest"`
+	InstallDir     string     `json:"install_dir"`
+	Trust          TrustLevel `json:"trust"`
+	EntryPath      string     `json:"entry_path,omitempty"`
+	EntryHash      string     `json:"entry_hash,omitempty"`
 }
+
+// InstalledPackage retains the public name of the installation result.
+type InstalledPackage = VerifiedPackage
 
 // DoctorFinding is one diagnostic item produced by `reims-go plugin doctor`.
 type DoctorFinding struct {
@@ -163,75 +168,12 @@ func InstallArchive(layout PluginsLayout, archivePath string, opts PackageInstal
 	if err := extractPluginZip(archivePath, stageDir); err != nil {
 		return nil, err
 	}
-	if err := checkMarketRedlines(stageDir); err != nil {
-		return nil, err
+	scan := packageScan{
+		dir:            stageDir,
+		opts:           ScanOptions{Keyring: opts.Keyring, RequireChecksums: true},
+		rejectUnsigned: !opts.AllowUnsigned,
 	}
-
-	manifestPath := filepath.Join(stageDir, "plugin.json")
-	rawManifest, err := os.ReadFile(manifestPath)
-	if err != nil {
-		return nil, fmt.Errorf("package missing plugin.json: %w", err)
-	}
-	var m Manifest
-	if err := json.Unmarshal(rawManifest, &m); err != nil {
-		return nil, fmt.Errorf("invalid plugin.json: %w", err)
-	}
-	if opts.ExpectedID != "" && m.ID != opts.ExpectedID {
-		return nil, fmt.Errorf("package id mismatch (anti-swap): expected %q, got %q", opts.ExpectedID, m.ID)
-	}
-	if opts.ExpectedVersion != "" && m.Version != opts.ExpectedVersion {
-		return nil, fmt.Errorf("package version mismatch (anti-swap): expected %q, got %q", opts.ExpectedVersion, m.Version)
-	}
-	if err := ValidateManifest(m, opts.HostVersion, false); err != nil {
-		return nil, err
-	}
-
-	sumsPath := filepath.Join(stageDir, "SHA256SUMS")
-	sumsRaw, err := os.ReadFile(sumsPath)
-	if err != nil {
-		return nil, fmt.Errorf("package missing SHA256SUMS: %w", err)
-	}
-	if err := verifyDirSHA256Sums(stageDir, sumsRaw); err != nil {
-		return nil, err
-	}
-
-	trust := TrustCommunity
-	sigPath := filepath.Join(stageDir, "SHA256SUMS.sig")
-	if sigRaw, sigErr := os.ReadFile(sigPath); sigErr == nil {
-		if len(opts.Keyring) > 0 {
-			t, vErr := verifyEd25519Signature(sumsRaw, sigRaw, opts.Keyring)
-			if vErr != nil {
-				return nil, fmt.Errorf("invalid package signature: %w", vErr)
-			}
-			trust = t
-		} else if !opts.AllowUnsigned {
-			return nil, errors.New("package signature present but no trusted keyring configured")
-		}
-	} else if !errors.Is(sigErr, os.ErrNotExist) {
-		return nil, sigErr
-	} else if !opts.AllowUnsigned && len(opts.Keyring) > 0 {
-		return nil, errors.New("unsigned plugin package rejected by policy")
-	}
-	if (opts.IndexTrust == TrustOfficial || opts.IndexTrust == TrustVerified) &&
-		trustSortRank(opts.IndexTrust) > trustSortRank(trust) {
-		trust = opts.IndexTrust
-	}
-
-	// Validate entry file(s) existence and compute entry hash for high-risk display and approval pinning.
-	entryRel, _, entryHash, err := resolveManifestEntry(m, stageDir, true)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := validateDiskContributions(m, stageDir); err != nil {
-		return nil, err
-	}
-
-	// Enforce unified static security & packaging hard-gate before activation.
-	scanRep := ScanDirectory(stageDir, opts.HostVersion, ScanOptions{
-		Keyring:          opts.Keyring,
-		RequireChecksums: true,
-	})
+	pkg, scanRep := scan.verify(opts.HostVersion)
 	if scanRep.HardBlocked {
 		reasons := make([]string, 0, len(scanRep.HardFindings))
 		for _, f := range scanRep.HardFindings {
@@ -242,6 +184,23 @@ func InstallArchive(layout PluginsLayout, archivePath string, opts PackageInstal
 			}
 		}
 		return nil, fmt.Errorf("plugin package blocked by static security gate: %s", strings.Join(reasons, "; "))
+	}
+	m := pkg.Manifest
+	// A caller-supplied target version cannot waive compatibility with the manager's host.
+	if opts.managerHostVersion != "" && opts.HostVersion != opts.managerHostVersion {
+		if ok, reason := checkHostCompatibility(m.Platforms, m.Engines, opts.managerHostVersion); !ok {
+			return nil, errors.New(reason)
+		}
+	}
+	if opts.ExpectedID != "" && m.ID != opts.ExpectedID {
+		return nil, fmt.Errorf("package id mismatch (anti-swap): expected %q, got %q", opts.ExpectedID, m.ID)
+	}
+	if opts.ExpectedVersion != "" && m.Version != opts.ExpectedVersion {
+		return nil, fmt.Errorf("package version mismatch (anti-swap): expected %q, got %q", opts.ExpectedVersion, m.Version)
+	}
+	if (opts.IndexTrust == TrustOfficial || opts.IndexTrust == TrustVerified) &&
+		trustSortRank(opts.IndexTrust) > trustSortRank(pkg.Trust) {
+		pkg.Trust = opts.IndexTrust
 	}
 
 	// Atomically activate into pkgs/<id>/<version> after path-traversal validation.
@@ -287,17 +246,11 @@ func InstallArchive(layout PluginsLayout, archivePath string, opts PackageInstal
 		_ = removePackageDir(backupDir)
 	}
 
-	entryAbs := ""
-	if entryRel != "" {
-		entryAbs = filepath.Join(finalDir, filepath.FromSlash(entryRel))
+	pkg.InstallDir = finalDir
+	if pkg.EntryPath != "" {
+		pkg.EntryPath = filepath.Join(finalDir, filepath.FromSlash(pkg.EntryPath))
 	}
-	return &InstalledPackage{
-		Manifest:   m,
-		InstallDir: finalDir,
-		Trust:      trust,
-		EntryPath:  entryAbs,
-		EntryHash:  entryHash,
-	}, nil
+	return pkg, nil
 }
 
 // matchesCurrentPlatform reports whether platforms includes the current host
@@ -363,7 +316,6 @@ func collectApprovalEntryPaths(m Manifest) (primary string, all []string) {
 		all = append(all, rel)
 	}
 	add(m.Entry.Sidecar)
-	add(m.Entry.Script)
 	for _, p := range collectUIScriptPaths(m) {
 		add(p)
 	}
@@ -375,7 +327,7 @@ func collectApprovalEntryPaths(m Manifest) (primary string, all []string) {
 // For a single entry file, the digest is the raw file SHA-256 (matching L3
 // sidecar hashes and sha256sum output). For multiple entries, it computes a
 // deterministic composite SHA-256 over sorted "<rel>:<hex>\n" lines.
-func resolveManifestEntry(m Manifest, rootDir string, requireFiles bool) (primaryRel, primaryAbs, entryHash string, err error) {
+func resolveManifestEntry(m Manifest, rootDir string, requireFiles bool, verified map[string]string) (primaryRel, primaryAbs, entryHash string, err error) {
 	primaryRel, allRels := collectApprovalEntryPaths(m)
 	if len(allRels) == 0 {
 		return "", "", "", nil
@@ -384,30 +336,28 @@ func resolveManifestEntry(m Manifest, rootDir string, requireFiles bool) (primar
 	if err != nil {
 		return "", "", "", fmt.Errorf("invalid entry path %q: %w", primaryRel, err)
 	}
-	if len(allRels) == 1 {
-		h, hErr := fileSHA256Hex(primaryAbs)
-		if hErr != nil {
-			if requireFiles {
-				return "", "", "", fmt.Errorf("entry file %q missing: %w", primaryRel, hErr)
-			}
-			return primaryRel, primaryAbs, "", nil
-		}
-		return primaryRel, primaryAbs, h, nil
-	}
-	sorted := append([]string(nil), allRels...)
-	sort.Strings(sorted)
+	sort.Strings(allRels)
 	agg := sha256.New()
-	for _, rel := range sorted {
-		full, jErr := safeJoin(rootDir, rel)
-		if jErr != nil {
-			return "", "", "", fmt.Errorf("invalid entry path %q: %w", rel, jErr)
-		}
-		h, hErr := fileSHA256Hex(full)
-		if hErr != nil {
-			if requireFiles {
-				return "", "", "", fmt.Errorf("entry file %q missing: %w", rel, hErr)
+	for _, rel := range allRels {
+		h := verified[rel]
+		if h == "" {
+			full := primaryAbs
+			if rel != primaryRel {
+				full, err = safeJoin(rootDir, rel)
+				if err != nil {
+					return "", "", "", fmt.Errorf("invalid entry path %q: %w", rel, err)
+				}
 			}
-			return primaryRel, primaryAbs, "", nil
+			h, err = fileSHA256Hex(full)
+			if err != nil {
+				if requireFiles {
+					return "", "", "", fmt.Errorf("entry file %q missing: %w", rel, err)
+				}
+				return primaryRel, primaryAbs, "", nil
+			}
+		}
+		if len(allRels) == 1 {
+			return primaryRel, primaryAbs, h, nil
 		}
 		_, _ = fmt.Fprintf(agg, "%s:%s\n", rel, h)
 	}
@@ -425,31 +375,7 @@ func extractPluginZip(archivePath, destDir string) error {
 	})
 }
 
-func checkMarketRedlines(root string) error {
-	return filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
-		if err != nil || info.IsDir() {
-			return err
-		}
-		lowName := strings.ToLower(info.Name())
-		for _, pat := range ForbiddenMarketPatterns {
-			if strings.Contains(lowName, pat) {
-				return fmt.Errorf("forbidden proprietary file detected (%s)", info.Name())
-			}
-		}
-		// Quick scan of small text/json manifests for Apple OSK patterns.
-		if info.Size() <= 256*1024 && (strings.HasSuffix(lowName, ".json") || strings.HasSuffix(lowName, ".toml") || strings.HasSuffix(lowName, ".txt")) {
-			if b, rErr := os.ReadFile(p); rErr == nil {
-				low := strings.ToLower(string(b))
-				if containsForbiddenSMCKey(low) {
-					return fmt.Errorf("forbidden Apple SMC OSK detected in %s", info.Name())
-				}
-			}
-		}
-		return nil
-	})
-}
-
-func verifyDirSHA256Sums(root string, sumsRaw []byte) error {
+func (s *packageScan) verifyDirSHA256Sums(sumsRaw []byte, files []string) error {
 	expected := make(map[string]string)
 	for _, rawLine := range strings.Split(string(sumsRaw), "\n") {
 		line := strings.TrimRight(rawLine, "\r")
@@ -487,36 +413,32 @@ func verifyDirSHA256Sums(root string, sumsRaw []byte) error {
 	}
 	// Check every declared file matches its hash.
 	for rel, wantHash := range expected {
-		full, err := safeJoin(root, rel)
+		full, err := safeJoin(s.dir, rel)
 		if err != nil {
 			return err
 		}
-		got, err := fileSHA256Hex(full)
-		if err != nil {
-			return fmt.Errorf("SHA256SUMS file missing %s: %w", rel, err)
+		var got string
+		if rel == "plugin.json" {
+			// Authenticate the exact bytes used to select permissions and entries.
+			got = fmt.Sprintf("%x", sha256.Sum256(s.rawManifest))
+		} else {
+			got, err = fileSHA256Hex(full)
+			if err != nil {
+				return fmt.Errorf("SHA256SUMS file missing %s: %w", rel, err)
+			}
 		}
 		if got != wantHash {
 			return fmt.Errorf("SHA256 mismatch for %s: expected %s, got %s", rel, wantHash, got)
 		}
 	}
-	// Ensure no unhashed extra files exist (except SHA256SUMS and SHA256SUMS.sig).
-	return filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
-		if err != nil || info.IsDir() {
-			return err
-		}
-		rel, err := filepath.Rel(root, p)
-		if err != nil {
-			return err
-		}
-		rel = filepath.ToSlash(rel)
-		if rel == "SHA256SUMS" || rel == "SHA256SUMS.sig" {
-			return nil
-		}
-		if _, ok := expected[rel]; !ok {
+	// Share the scanner's inventory. A failed walk is a hard finding.
+	for _, rel := range files {
+		if rel != "SHA256SUMS" && rel != "SHA256SUMS.sig" && expected[rel] == "" {
 			return fmt.Errorf("unverified file in package not listed in SHA256SUMS: %s", rel)
 		}
-		return nil
-	})
+	}
+	s.verifiedHashes = expected
+	return nil
 }
 
 func verifyEd25519Signature(message, sigRaw []byte, keyring []SigningKey) (TrustLevel, error) {

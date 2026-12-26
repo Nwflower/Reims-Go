@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
 // SidecarConfig describes a Sidecar plugin executable that serves one guest
@@ -176,11 +178,7 @@ func (h *sidecarHost) writeFrame(v any) error {
 	}
 	h.wmu.Lock()
 	defer h.wmu.Unlock()
-	if _, err := fmt.Fprintf(h.in, "Content-Length: %d\r\n\r\n", len(raw)); err != nil {
-		return err
-	}
-	_, err = h.in.Write(raw)
-	return err
+	return pluginproto.WriteFrame(h.in, raw)
 }
 
 func (h *sidecarHost) notify(method string) error {
@@ -225,35 +223,10 @@ func (h *sidecarHost) call(ctx context.Context, method string, params any, out a
 	}
 }
 
-func readFrame(r *bufio.Reader) ([]byte, error) {
-	n := -1
-	for {
-		line, err := r.ReadString('\n')
-		if err != nil {
-			return nil, err
-		}
-		line = strings.TrimRight(line, "\r\n")
-		if line == "" {
-			break
-		}
-		if k, v, ok := strings.Cut(line, ":"); ok && strings.EqualFold(strings.TrimSpace(k), "Content-Length") {
-			if n, err = strconv.Atoi(strings.TrimSpace(v)); err != nil {
-				return nil, err
-			}
-		}
-	}
-	if n < 0 {
-		return nil, errors.New("missing Content-Length")
-	}
-	buf := make([]byte, n)
-	_, err := io.ReadFull(r, buf)
-	return buf, err
-}
-
 func (h *sidecarHost) readLoop(r *bufio.Reader) {
 	defer close(h.done)
 	for {
-		frame, err := readFrame(r)
+		frame, err := pluginproto.ReadFrame(r)
 		if err != nil {
 			return
 		}

@@ -57,3 +57,31 @@ func TestStateStoreReportsCorruption(t *testing.T) {
 		t.Fatalf("corrupt JSON loaded as %+v, error: %v", state, err)
 	}
 }
+
+func TestLegacyPluginChoicesSurviveSave(t *testing.T) {
+	store := plugin.NewStateStore(t.TempDir())
+	legacy := `{"schema":1,"plugins":{
+		"test.on":{"id":"test.on","enabled":true,"pinned":true,"approved_entry_hash":"abc"},
+		"test.off":{"id":"test.off","enabled":false,"blocking_guard_ok":true,"app_settings":{"key":"value"}}
+	}}`
+	if err := os.WriteFile(store.Path(), []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(state); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if on := saved.Plugins["test.on"]; on == nil || !on.Enabled || on.ApprovedEntryHash != "abc" {
+		t.Fatalf("lost enabled plugin or approval: %+v", on)
+	}
+	if off := saved.Plugins["test.off"]; off == nil || off.Enabled || off.AppSettings["key"] != "value" {
+		t.Fatalf("lost disabled plugin or settings: %+v", off)
+	}
+}

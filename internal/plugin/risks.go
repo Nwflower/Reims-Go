@@ -34,9 +34,9 @@ func ManifestRisks(m Manifest, tier Tier) []string {
 		addPermissionRisks(set, p)
 	}
 	c := m.Contributes
-	if len(c.Themes) > 0 || len(c.UIScripts) > 0 || len(c.Locales) > 0 || len(c.Panels) > 0 ||
+	if len(c.Themes) > 0 || len(c.Locales) > 0 || len(c.Panels) > 0 ||
 		len(c.Views) > 0 || len(c.ImageSources) > 0 ||
-		len(c.Menus) > 0 || len(c.VMCards) > 0 || len(c.StatusItems) > 0 || len(c.SettingsPages) > 0 ||
+		len(c.Menus) > 0 ||
 		strings.TrimSpace(m.L10n) != "" {
 		set[RiskUI] = true
 	}
@@ -49,7 +49,7 @@ func ManifestRisks(m Manifest, tier Tier) []string {
 	if len(c.GuestDrivers) > 0 || len(c.RuntimeKinds) > 0 {
 		set[RiskVM] = true
 	}
-	if len(c.RuntimeSources) > 0 || len(c.Downloaders) > 0 {
+	if len(c.Downloaders) > 0 {
 		set[RiskNetwork] = true
 	}
 	return orderedRisks(set)
@@ -80,8 +80,6 @@ func addTierRisks(set map[string]bool, tier Tier) {
 		set[RiskBackground] = true
 		set[RiskNetwork] = true
 		set[RiskFiles] = true
-	case TierL2:
-		set[RiskBackground] = true
 	case TierL4:
 		set[RiskUI] = true
 	}

@@ -38,27 +38,12 @@ func scanApprovedStaticPlugins(dataRoot string, accept func(Manifest) bool) []ap
 	}
 	var candidates []candidate
 	for id, rec := range st.Plugins {
-		if rec == nil || !rec.Enabled || rec.Source == SourceBuiltin || rec.Source == SourceBundled {
+		if rec == nil || !rec.Enabled {
 			continue
 		}
-		var dir string
-		if rec.Source == SourceDevLink {
-			if !st.DeveloperMode || strings.TrimSpace(rec.DevPath) == "" {
-				continue
-			}
-			dir = rec.DevPath
-		} else {
-			if rec.Version == "" || !reReverseDomainID.MatchString(id) {
-				continue
-			}
-			if _, err := ParseSemVer(rec.Version); err != nil {
-				continue
-			}
-			safeDir, err := safeJoin(layout.PkgsDir(), id+"/"+rec.Version)
-			if err != nil {
-				continue
-			}
-			dir = safeDir
+		dir := layout.externalDir(id, rec, st.DeveloperMode)
+		if dir == "" {
+			continue
 		}
 		candidates = append(candidates, candidate{
 			id:   id,
@@ -90,14 +75,8 @@ func scanApprovedStaticPlugins(dataRoot string, accept func(Manifest) bool) []ap
 		if accept != nil && !accept(man) {
 			continue
 		}
-		trust := c.rec.Trust
-		if trust == "" {
-			trust = TrustCommunity
-		}
-		if c.rec.Source == SourceDevLink {
-			trust = TrustDev
-		}
-		_, _, entryHash, err := resolveManifestEntry(man, c.dir, false)
+		trust := c.rec.effectiveTrust()
+		_, _, entryHash, err := resolveManifestEntry(man, c.dir, false, nil)
 		if err != nil {
 			continue
 		}

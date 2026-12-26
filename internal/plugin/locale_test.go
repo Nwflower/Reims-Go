@@ -186,12 +186,9 @@ func TestDualTrackLocaleV2FontsAndPluginOverrides(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 2. Create standalone Language Pack `official.lang.ja-jp` with domain files, valid WOFF2 font, and pluginOverrides for `acme.snap`.
+	// 2. Create standalone Language Pack `official.lang.ja-jp` with domain files, legacy font metadata, and pluginOverrides for `acme.snap`.
 	langDir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(langDir, "locales"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(langDir, "fonts"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(langDir, "locales", "core.json"), []byte(`{"sidebarSettings": "設定"}`), 0o644); err != nil {
@@ -200,23 +197,6 @@ func TestDualTrackLocaleV2FontsAndPluginOverrides(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(langDir, "locales", "native.json"), []byte(`{"tray.quit": "Reims-Go を終了"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// Write a minimal dummy file starting with valid WOFF2 4-byte magic ("wOF2").
-	woff2Bytes := append([]byte("wOF2"), make([]byte, 44)...)
-	if err := os.WriteFile(filepath.Join(langDir, "fonts", "noto-jp-ui.woff2"), woff2Bytes, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	// Also test rejecting bad WOFF2 header.
-	badFontPath := filepath.Join(langDir, "fonts", "bad.woff2")
-	if err := os.WriteFile(badFontPath, []byte("OTTO0000"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := ValidateLocaleContribution(LocaleContribution{
-		Locale: "ja-JP",
-		Fonts:  []ThemeFont{{Family: "BadFont", File: "fonts/bad.woff2"}},
-	}, langDir); err == nil {
-		t.Fatal("expected error for non-wOF2 font magic header")
-	}
-
 	langManifest := `{
 		"schema": 1,
 		"id": "official.lang.ja-jp",
@@ -291,9 +271,6 @@ func TestDualTrackLocaleV2FontsAndPluginOverrides(t *testing.T) {
 	}
 	if jaPack.Messages["sidebarSettings"] != "設定" {
 		t.Fatalf("jaPack.Messages[sidebarSettings] = %q, want 設定", jaPack.Messages["sidebarSettings"])
-	}
-	if len(jaPack.Fonts) != 1 || jaPack.Fonts[0].Family != "Reims Noto JP" {
-		t.Fatalf("unexpected jaPack.Fonts: %+v", jaPack.Fonts)
 	}
 	if jaPack.PluginMessages["acme.snap"]["status.ok"] != "{count} 件をバックアップしました" {
 		t.Fatalf("unexpected PluginMessages: %+v", jaPack.PluginMessages)
@@ -398,30 +375,6 @@ func TestSecurityAndGhostLocaleRegressions(t *testing.T) {
 	}
 	if got := mgr.PluginL10nBundle("acme.german-tool", i18n.Locale("de-DE"))["btn.run"]; got != "Ausführen" {
 		t.Fatalf("PluginL10nBundle(de-DE) = %q, want Ausführen", got)
-	}
-
-	// M-2: LinkDev must reject a dev plugin directory with an invalid font magic header.
-	badDevDir := filepath.Join(t.TempDir(), "bad.font.pack")
-	if err := os.MkdirAll(filepath.Join(badDevDir, "fonts"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	badManifest := `{
-		"schema": 1,
-		"id": "bad.font.pack",
-		"version": "1.0.0",
-		"name": {"en-US": "Bad Font"},
-		"contributes": {
-			"locales": [{"locale": "fr-FR", "label": "Français", "fonts": [{"family": "Bad", "file": "fonts/bad.woff2"}]}]
-		}
-	}`
-	if err := os.WriteFile(filepath.Join(badDevDir, "plugin.json"), []byte(badManifest), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(badDevDir, "fonts", "bad.woff2"), []byte("NOT_WOFF2"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := mgr.LinkDev(context.Background(), badDevDir); err == nil {
-		t.Fatal("expected LinkDev to reject invalid WOFF2 magic header")
 	}
 
 	// M-3: Broker.AllowRate enforces 120 req/s per active plugin.

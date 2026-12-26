@@ -2,7 +2,6 @@ package plugin
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -32,19 +31,15 @@ func (m *Manager) InstallArchiveWithSource(ctx context.Context, archivePath stri
 	}
 	opts.AllowUnsigned = true
 
-	// InstallArchive normally folds index trust into Trust. Keep the two
-	// sources separate until we know which authority verified the package.
-	indexTrust := opts.IndexTrust
-	opts.IndexTrust = ""
+	if source != SourceMarket {
+		opts.IndexTrust = ""
+	}
+	opts.managerHostVersion = m.opts.HostVersion
 	installed, err := InstallArchive(m.layout, archivePath, opts)
 	if err != nil {
 		return nil, err
 	}
-	signatureVerified := installed.Trust == TrustOfficial
-	if source == SourceMarket && (indexTrust == TrustOfficial || indexTrust == TrustVerified) &&
-		trustSortRank(indexTrust) > trustSortRank(installed.Trust) {
-		installed.Trust = indexTrust
-	}
+	signatureVerified := installed.signatureTrust == TrustOfficial
 
 	m.mu.Lock()
 	if m.state == nil {
@@ -100,7 +95,7 @@ func (m *Manager) InstallArchiveWithSource(ctx context.Context, archivePath stri
 	recCopy := *rec
 	m.mu.Unlock()
 
-	if err := m.registerExternalDir(installed.InstallDir, &recCopy, m.safeMode); err != nil {
+	if err := m.registerExternalPackage(installed, &recCopy, m.safeMode); err != nil {
 		return nil, err
 	}
 	m.registry.Reconcile(ctx)
@@ -115,20 +110,11 @@ func (m *Manager) LinkDev(ctx context.Context, dir string) (*PluginInfo, error) 
 	if err != nil {
 		return nil, err
 	}
-	raw, err := os.ReadFile(filepath.Join(absDir, "plugin.json"))
+	pkg, err := m.readExternalPackage(absDir)
 	if err != nil {
-		return nil, fmt.Errorf("read plugin.json: %w", err)
-	}
-	var man Manifest
-	if err := json.Unmarshal(raw, &man); err != nil {
-		return nil, fmt.Errorf("parse plugin.json: %w", err)
-	}
-	if err := ValidateManifest(man, m.opts.HostVersion, false); err != nil {
 		return nil, err
 	}
-	if err := validateDiskContributions(man, absDir); err != nil {
-		return nil, err
-	}
+	man := pkg.Manifest
 
 	m.mu.Lock()
 	if m.state == nil {
@@ -156,7 +142,7 @@ func (m *Manager) LinkDev(ctx context.Context, dir string) (*PluginInfo, error) 
 	recCopy := *rec
 	m.mu.Unlock()
 
-	if err := m.registerExternalDir(absDir, &recCopy, m.safeMode); err != nil {
+	if err := m.registerExternalPackage(pkg, &recCopy, m.safeMode); err != nil {
 		return nil, err
 	}
 	m.registry.Reconcile(ctx)

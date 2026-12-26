@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -22,7 +21,7 @@ import (
 	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
-// SidecarOptions configures an L3 (or future L2) supervised child process (§8).
+// SidecarOptions configures an L3 supervised child process (§8).
 type SidecarOptions struct {
 	PluginID       string
 	ExePath        string
@@ -32,7 +31,7 @@ type SidecarOptions struct {
 	Broker         *Broker
 	Registry       *Registry
 	IdleTimeout    time.Duration // 0 = no idle shutdown
-	MemLimitBytes  uintptr       // optional Windows Job Object memory cap (L2)
+	MemLimitBytes  uintptr       // optional Windows Job Object memory cap
 	MaxRestarts    int           // circuit breaker threshold (default 3)
 	ExtraHandlers  map[string]RPCRequestHandler
 	DownloaderHub  *downloaderProgressHub
@@ -312,18 +311,16 @@ func (s *SidecarSupervisor) spawnInstance(ctx context.Context) (*sidecarInstance
 	return inst, initResp.Capabilities, nil
 }
 
-// ReverseHostAPIMethods lists the host/* methods the supervisor serves itself,
-// as opposed to the ones the embedder adds through ExtraHandlers. It is derived
-// from the registration table, so the list cannot drift from what is served.
+// ReverseHostAPIMethods lists the supervisor's host methods, excluding the
+// embedder's ExtraHandlers, in registration order.
 func ReverseHostAPIMethods() []string {
 	return slices.Sorted(maps.Keys((&SidecarSupervisor{}).reverseHostAPIHandlers()))
 }
 
-// reverseHostAPIHandlers builds the methods this supervisor serves itself.
-func (s *SidecarSupervisor) reverseHostAPIHandlers() map[string]func(context.Context, json.RawMessage) (any, error) {
-	pid := s.opts.PluginID
-	broker := s.opts.Broker
-	return map[string]func(context.Context, json.RawMessage) (any, error){
+// brokerHostHandlers serves both in-process plugins and sidecars. The caller
+// authorizes each request against the Host API catalog before dispatch.
+func brokerHostHandlers(pid string, broker *Broker) map[string]RPCRequestHandler {
+	return map[string]RPCRequestHandler{
 		"host/notify": func(_ context.Context, raw json.RawMessage) (any, error) {
 			if broker == nil {
 				return nil, errors.New("broker unavailable")
@@ -344,6 +341,13 @@ func (s *SidecarSupervisor) reverseHostAPIHandlers() map[string]func(context.Con
 			}
 			return pluginproto.OKResult{OK: true}, nil
 		},
+	}
+}
+
+func (s *SidecarSupervisor) reverseHostAPIHandlers() map[string]RPCRequestHandler {
+	pid, broker := s.opts.PluginID, s.opts.Broker
+	handlers := brokerHostHandlers(pid, broker)
+	maps.Copy(handlers, map[string]RPCRequestHandler{
 		"host/downloader.progress": func(ctx context.Context, raw json.RawMessage) (any, error) {
 			if s.opts.DownloaderHub == nil {
 				return nil, fmt.Errorf("plugin %q is not an active downloader", pid)
@@ -420,7 +424,8 @@ func (s *SidecarSupervisor) reverseHostAPIHandlers() map[string]func(context.Con
 			}
 			return pluginproto.OKResult{OK: true}, nil
 		},
-	}
+	})
+	return handlers
 }
 
 func (s *SidecarSupervisor) registerReverseHostAPI(conn *RPCConn) {
@@ -606,7 +611,8 @@ func (s *SidecarSupervisor) hasActiveDriverSessions(ctx context.Context, inst *s
 	}
 	if err := inst.rpc.Call(probeCtx, "driver/hasActiveSessions", nil, &resp); err != nil {
 		// Explicit MethodNotFound means the sidecar does not opt into active-session keepalive.
-		if strings.Contains(err.Error(), "-32601") || strings.Contains(strings.ToLower(err.Error()), "method not found") {
+		var rpcErr *RPCError
+		if errors.As(err, &rpcErr) && rpcErr.Code == RPCMethodNotFound {
 			return false
 		}
 		select {

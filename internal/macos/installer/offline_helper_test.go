@@ -582,4 +582,28 @@ done
 			t.Fatalf("did not run the installer from this helper: %v\n%s", err, out)
 		}
 	})
+	t.Run("only final startosinstall failure is fatal", func(t *testing.T) {
+		for _, dir := range []string{"target", "Volumes/REIMSPROV"} {
+			if err := os.MkdirAll(filepath.Join(tmp, dir), 0755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(tmp, "Volumes", "REIMSPROV", "provision.pkg"), []byte("pkg"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(harnessPath, []byte(isolated), 0755); err != nil {
+			t.Fatal(err)
+		}
+		for _, exit := range []int{0, 9} {
+			writeInstaller(fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *--installpackage*) exit 1 ;; esac\nexit %d\n", exit))
+			cmd := exec.Command(shBin, harnessPath, "./target")
+			cmd.Dir = tmp
+			out, err := cmd.CombinedOutput()
+			if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != exit ||
+				!strings.Contains(string(out), "REIMS_INSTALLPKG_UNSUPPORTED") ||
+				strings.Contains(string(out), "REIMS_STARTOSINSTALL_FAILED") != (exit != 0) {
+				t.Fatalf("expected final exit %d, got %v\n%s", exit, err, out)
+			}
+		}
+	})
 }

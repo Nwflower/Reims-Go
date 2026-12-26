@@ -187,7 +187,7 @@
   "vmDir": "Folder",
   "sourceInstaller": "Local installer image (.img / .dmg)",
   "sourceDisk": "Existing virtual disk (.qcow2)",
-  "networkOfflineHint": "Off by default for offline installs. Exit recovery and restart when Setup Assistant appears to enable networking",
+  "networkOfflineHint": "Networking is off by default. Some versions, including macOS 26.7.5, may need internet access to download recovery components. Choose NAT to avoid installer error 207.",
   "macosVersion": "macOS version",
   "diskSize": "Disk size",
   "diskSizeHint": "Grows as it fills",

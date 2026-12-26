@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"regexp"
 	"strings"
 	"time"
 
@@ -9,6 +10,30 @@ import (
 	"github.com/Nwflower/reims-go/internal/macos/autoinstall/vision"
 	"github.com/Nwflower/reims-go/pkg/pluginsdk"
 )
+
+var installerCode207 = regexp.MustCompile(`(code[=:]|\bcode|errorcode)207([^0-9]|$)`)
+
+// Older helper images only show Apple's error. New ones also mark a nonzero
+// final exit, distinct from retrying without --installpackage.
+func terminalInstallFailure(text string) (string, string) {
+	output := rules.CompactText(text)
+	// A manual retry or a successful fallback can leave an earlier error above
+	// the current attempt in the same Terminal window.
+	for _, progress := range []string{"sh/volumes/reimshelp/install.sh", "preparingtorunmacosinstaller", "preparing:"} {
+		if i := strings.LastIndex(output, progress); i >= 0 {
+			output = output[i+len(progress):]
+		}
+	}
+	if installerCode207.MatchString(output) || strings.Contains(output, "需要互联网连接才能安装") ||
+		strings.Contains(output, "aninternetconnectionisrequiredtoinstall") {
+		return "offline_internet_required", "macOS 安装器需要互联网连接（Code 207）。请停止自动装机并关闭虚拟机，将网络设为 NAT，确认能访问 Apple 服务器后重新启动，在恢复终端重跑 sh /Volumes/REIMSHELP/install.sh。"
+	}
+	if strings.Contains(output, "reims_startosinstall_failed") ||
+		(strings.Contains(output, "prepareforrecoveryfailed") && strings.HasSuffix(output, "#")) {
+		return "startosinstall_failed", "startosinstall 已退出，macOS 安装未完成。请查看恢复终端中的错误，解决后重新运行安装脚本。"
+	}
+	return "", ""
+}
 
 func terminalShowsInstallProgress(text string) bool {
 	for _, okToken := range []string{
@@ -90,7 +115,20 @@ func (r *Runner) stepInstallWait(ctx context.Context, wd *Watchdog) error {
 		menuScan, _ := r.locator.ScanROI(ctx, img, "menu_bar", nil)
 		titleScan, _ := r.locator.ScanROI(ctx, img, "title_band", nil)
 		bodyScan, _ := r.locator.ScanROI(ctx, img, "body", nil)
-		if isRecoveryOrTerminalScreen(menuScan.Text, titleScan.Text, bodyScan.Text) {
+		recovery := isRecoveryOrTerminalScreen(menuScan.Text, titleScan.Text, bodyScan.Text)
+		if recovery {
+			output := titleScan.Text + "\n" + bodyScan.Text
+			// The prompt and the last error can be below the body crop.
+			term, _ := r.locator.ScanROI(ctx, img, "terminal", nil)
+			if term.Text != "" {
+				output = term.Text
+			}
+			if reason, msg := terminalInstallFailure(output); reason != "" {
+				return r.pauseAndWaitResume(ctx, reason, msg, output)
+			}
+			if rules.MatchPhrase(output, "REIMS_INSTALLPKG_UNSUPPORTED", true) {
+				r.markProvisionFallbackNeeded()
+			}
 			sawTerminal = true
 			confirmStreak = 0
 			if err := poll.retry(ctx); err != nil {

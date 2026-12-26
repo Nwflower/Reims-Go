@@ -76,10 +76,14 @@ func TestReimsMacOSDriverKeepsDirOfRunningCreate(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// The fixture has no qemu-img, so the clone stops when it makes the overlay.
+	// Non-empty target directory with a running-create marker is rejected up front
+	// before overlay creation, preserving the existing files untouched.
 	err = d.CloneCoW(ctx, "recovery-vm", "new-mac", &out, &out)
-	if err == nil || !strings.Contains(out.String(), "Creating CoW overlay") {
-		t.Fatalf("CloneCoW = %v, want a failure after the target directory check; output: %s", err, out.String())
+	if err == nil {
+		t.Fatalf("CloneCoW succeeded in a directory another create is using; output: %s", out.String())
+	}
+	if strings.Contains(out.String(), "Creating CoW overlay") {
+		t.Fatalf("CloneCoW reached overlay creation despite non-empty target directory; output: %s", out.String())
 	}
 	if _, err := os.Stat(disk); err != nil {
 		t.Fatalf("CloneCoW removed the directory of a running create: %v", err)

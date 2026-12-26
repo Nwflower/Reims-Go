@@ -301,8 +301,6 @@ export type VMAction =
 export type VMBusyAction = VMAction | 'pluginCommand'
 
 export type Distribution = Model<distro.Distribution>
-export type OfficialAndroidPortal = Model<distro.OfficialAndroidPortal>
-export type AndroidMediaReport = Model<distro.AndroidMediaReport>
 
 export interface CreatePlanRequest {
   driver_id?: string

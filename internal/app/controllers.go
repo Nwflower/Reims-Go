@@ -27,13 +27,12 @@ type taskController struct {
 }
 
 // updateCacheController owns in-app update download state and short-lived
-// network lookup caches (app releases, remote runtimes, QQ group invite auth).
+// network lookup caches (app releases, remote runtimes).
 // Zero-value safe.
 type updateCacheController struct {
 	ready     appUpdateReadyState
 	appUpdate appUpdateCacheState
 	remote    runtimesvc.Service
-	qqGroup   qqGroupAuthCacheState
 }
 
 // vmInventoryController owns per-VM runtime state, polling cache, lifecycle

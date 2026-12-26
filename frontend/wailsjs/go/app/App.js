@@ -134,10 +134,6 @@ export function DownloadAppUpdate() {
   return window['go']['app']['App']['DownloadAppUpdate']();
 }
 
-export function DownloadAutoInstallOCR(arg1, arg2) {
-  return window['go']['app']['App']['DownloadAutoInstallOCR'](arg1, arg2);
-}
-
 export function DownloadDistributionAssets(arg1) {
   return window['go']['app']['App']['DownloadDistributionAssets'](arg1);
 }
@@ -318,10 +314,6 @@ export function GetVMUSB(arg1) {
   return window['go']['app']['App']['GetVMUSB'](arg1);
 }
 
-export function InspectAndroidMedia(arg1) {
-  return window['go']['app']['App']['InspectAndroidMedia'](arg1);
-}
-
 export function InspectPluginArchive(arg1) {
   return window['go']['app']['App']['InspectPluginArchive'](arg1);
 }
@@ -360,10 +352,6 @@ export function InvokePluginCommand(arg1, arg2, arg3) {
 
 export function LinkPluginDev(arg1) {
   return window['go']['app']['App']['LinkPluginDev'](arg1);
-}
-
-export function ListAndroidPortals() {
-  return window['go']['app']['App']['ListAndroidPortals']();
 }
 
 export function ListAutoInstallers(arg1) {

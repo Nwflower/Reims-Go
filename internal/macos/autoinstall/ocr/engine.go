@@ -29,16 +29,13 @@ type Result struct {
 
 // ProbeReport summarizes local OCR backend availability for a target guest language.
 type ProbeReport struct {
-	GuestLang             string   `json:"guest_lang"`
-	RequiredLanguage      string   `json:"required_language"`
-	WinOCRAvailable       bool     `json:"winocr_available"`
-	WinOCRLanguages       []string `json:"winocr_languages,omitempty"`
-	WinOCRMaxDimension    int      `json:"winocr_max_dimension,omitempty"`
-	WinOCRSupportsTarget  bool     `json:"winocr_supports_target"`
-	RapidOCRInstalled     bool     `json:"rapidocr_installed"`
-	ActiveBackend         string   `json:"active_backend"` // "winocr" | "rapidocr" | "missing"
-	NeedsRapidOCRDownload bool     `json:"needs_rapidocr_download"`
-	NeedsRapidOCRImport   bool     `json:"needs_rapidocr_import,omitempty"`
+	GuestLang            string   `json:"guest_lang"`
+	RequiredLanguage     string   `json:"required_language"`
+	WinOCRAvailable      bool     `json:"winocr_available"`
+	WinOCRLanguages      []string `json:"winocr_languages,omitempty"`
+	WinOCRMaxDimension   int      `json:"winocr_max_dimension,omitempty"`
+	WinOCRSupportsTarget bool     `json:"winocr_supports_target"`
+	ActiveBackend        string   `json:"active_backend"` // "winocr" | "missing"
 }
 
 // Engine defines the unified pure-local OCR backend interface.
@@ -144,8 +141,7 @@ func Open(guestLang, dataDir, preferredBackend string) (Engine, ProbeReport, err
 	return eng, rep, nil
 }
 
-// ErrLanguagePackMissing indicates that neither Windows.Media.Ocr nor a local
-// RapidOCR bundle can recognize Required yet.
+// ErrLanguagePackMissing means Windows OCR cannot recognize the requested language.
 type ErrLanguagePackMissing struct {
 	Required  string
 	Available []string

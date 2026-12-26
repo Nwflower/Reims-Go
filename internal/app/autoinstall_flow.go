@@ -727,18 +727,3 @@ func (a *App) GetAutoInstallDiagnosticSummary(pluginID, driverID, vmName string)
 	}, &resp)
 	return resp, err
 }
-
-// DownloadAutoInstallOCR asks the auto-installer plugin to download RapidOCR ONNX fallback assets.
-func (a *App) DownloadAutoInstallOCR(pluginID, customMirror string) (map[string]any, error) {
-	mgr, provider, err := a.resolveAutoInstallerProvider(pluginID, "")
-	if err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	defer cancel()
-	var resp map[string]any
-	err = mgr.CallSidecar(ctx, provider.PluginID, "autoinstall/downloadOCR", map[string]any{
-		"custom_mirror": strings.TrimSpace(customMirror),
-	}, &resp)
-	return resp, err
-}

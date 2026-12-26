@@ -68,16 +68,11 @@ func AutoInstallDefinition(ver string, cb builtin.HostCallbacks, desired bool) p
 				"ui:notify",
 				"task:progress",
 				"fs:plugin_data",
-				"net:https://modelscope.cn",
-				"net:https://hf-mirror.com",
-				"net:https://github.com",
-				"net:https://objects.githubusercontent.com",
-				"net:https://release-assets.githubusercontent.com",
 			},
 			Settings: &plugin.SettingsSchema{
 				Title: plugin.LocalizedText{ZhCN: "macOS 自动装机", EnUS: "macOS Auto-Install"},
 				Scope: "both",
-				Order: []string{"ocr_backend", "custom_ocr_mirror"},
+				Order: []string{"ocr_backend"},
 				Properties: map[string]plugin.SettingProperty{
 					"account_password": {
 						Type:  "string",
@@ -93,25 +88,14 @@ func AutoInstallDefinition(ver string, cb builtin.HostCallbacks, desired bool) p
 						Type:  "string",
 						Title: plugin.LocalizedText{ZhCN: "本地 OCR 后端", EnUS: "Local OCR backend"},
 						Description: plugin.LocalizedText{
-							ZhCN: "默认优先使用系统内置 Windows OCR，缺少语言包时可切换或下载 RapidOCR ONNX",
-							EnUS: "Uses built-in Windows OCR by default, with optional RapidOCR ONNX fallback when a language pack is missing",
+							ZhCN: "使用 Windows 内置 OCR，请在 Windows 设置中安装目标语言的 OCR 语言包。",
+							EnUS: "Uses Windows OCR. Install the OCR language pack for the guest language in Windows Settings.",
 						},
 						Default: "auto",
-						Enum:    []string{"auto", "winocr", "rapidocr"},
+						Enum:    []string{"auto", "winocr"},
 						EnumLabels: []plugin.LocalizedText{
 							{ZhCN: "自动选择", EnUS: "Automatic"},
 							{ZhCN: "Windows 内置 OCR", EnUS: "Windows OCR"},
-							{ZhCN: "RapidOCR ONNX", EnUS: "RapidOCR ONNX"},
-						},
-						Scope:  "app",
-						Effect: "immediate",
-					},
-					"custom_ocr_mirror": {
-						Type:  "string",
-						Title: plugin.LocalizedText{ZhCN: "RapidOCR 自定义 HTTPS 镜像前缀", EnUS: "Custom HTTPS mirror prefix for RapidOCR"},
-						Description: plugin.LocalizedText{
-							ZhCN: "可选，内置镜像不可达时用于下载 RapidOCR 备选模型，需经宿主确认并校验 SHA-256",
-							EnUS: "Optional HTTPS mirror prefix used to download RapidOCR fallback models after host confirmation and SHA-256 verification",
 						},
 						Scope:  "app",
 						Effect: "immediate",

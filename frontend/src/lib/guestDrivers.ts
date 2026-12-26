@@ -95,15 +95,6 @@ export function isAndroidDriver(driver?: Pick<DriverSummary, 'id' | 'capabilitie
   return driver.id.toLowerCase().includes('android')
 }
 
-/** Extracts the user-selected local Android media path from driver form values. */
-export function selectedAndroidMediaPath(driverOpts: Record<string, unknown>): string {
-  for (const key of ['image_path', 'rom_path', 'iso_path', 'media_path', 'payload_path']) {
-    const val = driverOpts[key]
-    if (typeof val === 'string' && val.trim()) return val.trim()
-  }
-  return ''
-}
-
 /** Merges CreatePlan default options into untouched driver form fields. */
 export function mergeDriverPlanOptions(
   current: Record<string, unknown>,

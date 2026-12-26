@@ -39,39 +39,45 @@ func blankPNGBase64() string {
 	return base64.StdEncoding.EncodeToString(buf.Bytes())
 }
 
-func TestServicePreflightUsesSavedOCRSetting(t *testing.T) {
+func TestServicePreflightLegacyOCRBackend(t *testing.T) {
 	var seenBackend string
+	var reads int
 	svc := NewService(ServiceOptions{
 		DataDir: t.TempDir(),
 		GetSetting: func(_, key string) (any, bool) {
-			if key == "ocr_backend" {
-				return "rapidocr", true
+			if key != "ocr_backend" {
+				t.Fatalf("unexpected setting lookup: %s", key)
 			}
-			return nil, false
+			reads++
+			return "rapidocr", true
 		},
-		ProbeOCR: func(guestLang, _ string, preferredBackend string) ocr.ProbeReport {
+		ProbeOCR: func(guestLang, dataDir, preferredBackend string) ocr.ProbeReport {
 			seenBackend = preferredBackend
-			return ocr.ProbeReport{
-				GuestLang:         guestLang,
-				RequiredLanguage:  "zh-hans",
-				RapidOCRInstalled: true,
-				ActiveBackend:     "rapidocr",
-			}
+			return ocr.Probe(guestLang, dataDir, preferredBackend)
 		},
 	})
 
-	var resp map[string]any
-	if err := svc.Call(context.Background(), "autoinstall/preflight", map[string]any{
-		"vm":         "builtin.driver.reims-macos::demo",
-		"guest_lang": "zh-Hans:0",
-	}, &resp); err != nil {
-		t.Fatalf("preflight call failed: %v", err)
+	for _, explicit := range []string{"", " RapidOCR "} {
+		var resp struct {
+			Ready bool            `json:"ready"`
+			OCR   ocr.ProbeReport `json:"ocr"`
+		}
+		if err := svc.Call(context.Background(), "autoinstall/preflight", map[string]any{
+			"guest_lang":  "zh-Hans:0",
+			"ocr_backend": explicit,
+		}, &resp); err != nil {
+			t.Fatal(err)
+		}
+		want := "missing"
+		if resp.OCR.WinOCRSupportsTarget {
+			want = "winocr"
+		}
+		if seenBackend != "winocr" || resp.OCR.ActiveBackend != want || resp.Ready != resp.OCR.WinOCRSupportsTarget {
+			t.Fatalf("backend %q: got %+v, want %s", seenBackend, resp, want)
+		}
 	}
-	if seenBackend != "rapidocr" {
-		t.Fatalf("expected saved ocr_backend=rapidocr, got %q", seenBackend)
-	}
-	if ready, _ := resp["ready"].(bool); !ready {
-		t.Fatalf("expected ready=true, got %+v", resp)
+	if reads != 1 {
+		t.Fatalf("expected only preflight without an explicit backend to read settings, got %d reads", reads)
 	}
 }
 
@@ -268,22 +274,10 @@ func TestServiceSessionStoppedPermissionDeniedPreservesFallbackOutcome(t *testin
 	}
 }
 
-func TestServiceResumeRejectsCompletedAndDownloadValidatesBeforeConfirm(t *testing.T) {
+func TestServiceResumeRejectsCompleted(t *testing.T) {
 	dataDir := t.TempDir()
 	const vmKey = "builtin.driver.reims-macos::done-vm"
-	confirmCalled := false
-	svc := NewService(ServiceOptions{
-		DataDir: dataDir,
-		CallHost: func(_ context.Context, method string, _ any, _ any) error {
-			if method == "host/ui.confirm" {
-				confirmCalled = true
-			}
-			return nil
-		},
-		OpenOCR: func(_, _, _ string) (ocr.Engine, ocr.ProbeReport, error) {
-			return &stubOCREngine{}, ocr.ProbeReport{ActiveBackend: "stub"}, nil
-		},
-	})
+	svc := NewService(ServiceOptions{DataDir: dataDir})
 
 	// Completed checkpoint on disk must not be restarted by autoinstall/resume.
 	if err := os.MkdirAll(dataDir+"/runs", 0o755); err != nil {
@@ -301,22 +295,6 @@ func TestServiceResumeRejectsCompletedAndDownloadValidatesBeforeConfirm(t *testi
 	}
 	if err := svc.Call(context.Background(), "autoinstall/resume", map[string]any{"vm": vmKey}, nil); err == nil {
 		t.Fatal("expected autoinstall/resume to reject already-completed checkpoint")
-	}
-
-	// Default download assets without pinned SHA-256 must fail BEFORE showing confirm dialog.
-	if err := svc.Call(context.Background(), "autoinstall/downloadOCR", map[string]any{}, nil); err == nil {
-		t.Fatal("expected downloadOCR without pinned SHA-256 to fail")
-	}
-	if confirmCalled {
-		t.Fatal("host/ui.confirm must not be shown when asset specs fail validation")
-	}
-
-	var preflight map[string]any
-	if err := svc.Call(context.Background(), "autoinstall/preflight", map[string]any{"vm": vmKey, "guest_lang": "zh-Hans:0"}, &preflight); err != nil {
-		t.Fatalf("autoinstall/preflight: %v", err)
-	}
-	if canDL, ok := preflight["can_download_ocr"].(bool); !ok || canDL {
-		t.Fatalf("expected can_download_ocr=false when default assets lack pinned SHA-256/DLL, got %+v", preflight)
 	}
 }
 

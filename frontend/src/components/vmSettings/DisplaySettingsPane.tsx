@@ -20,6 +20,7 @@ import type { HostReport, Locale, SetOpts, VMDetail } from '../../types'
 import { OptionCards, Segmented, SetGroup, SetRow, Switch } from '../../ui/settings'
 import { buildResolutionCards } from '../vmFormFields'
 import { TargetDisplayRow, useTargetDisplay } from './targetDisplay'
+import { DISPLAY_COUNTS } from './useVMHardwareForm'
 
 type Field = Exclude<keyof SetOpts, 'name' | 'env'>
 
@@ -265,7 +266,7 @@ export const DisplaySettingsPane: React.FC<Props> = ({
               label={tr('displays')}
               value={form.displays ?? 1}
               onChange={(displays) => set({ displays })}
-              options={[1, 2, 3, 4].map((n) => ({ value: n, label: String(n) }))}
+              options={DISPLAY_COUNTS}
             />
           }
         />

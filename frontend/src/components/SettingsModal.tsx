@@ -1,20 +1,15 @@
 import { CircleAlert, Cpu, HardDrive, Info, Keyboard, LucideIcon, Monitor, Wrench } from 'lucide-react'
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import '../i18n/domains/settings.gen'
 import '../i18n/domains/vm.gen'
 import { I18nKey, parseAppError, t } from '../i18n'
 import {
-  buildSettingsSaveDiff,
-  copyField,
   countChangedSettingsFields,
   deriveSettingsResolutionState,
-  expandTouchedSettingsFields,
   isImmediateAspectLockOnlySave,
-  normalizeResolution,
-  reconcileSettingsFormOnBaseChange,
 } from '../lib/displayResolution'
 import { commitSettingsSaveOutcome } from '../lib/vmSettingsFlow'
-import { GUEST_LANG_PRESETS, guestLangOptions, parseMemoryGB } from '../lib/format'
+import { GUEST_LANG_PRESETS, guestLangOptions } from '../lib/format'
 import { shortcut, isShortcut } from '../lib/shortcuts'
 import { hostCapabilities } from '../lib/hostCapabilities'
 import { findOptimization } from '../lib/optimizations'
@@ -25,7 +20,6 @@ import {
   Locale,
   Optimization,
   SetOpts,
-  ValidationIssue,
   VMAffinityStatus,
   VMDetail,
   VMStats,
@@ -46,6 +40,7 @@ import {
   InputAudioSettingsPane,
   StorageSettingsPane,
 } from './vmSettings/StorageInputAdvancedPanes'
+import { normPath, useVMHardwareForm } from './vmSettings/useVMHardwareForm'
 import { useTargetDisplay } from './vmSettings/targetDisplay'
 import { GuestTimezoneRow, useGuestTimezone } from './vmSettings/timezone'
 
@@ -88,22 +83,6 @@ const FIELD_CAT: Record<Field, Cat> = {
 }
 const FIELDS = Object.keys(FIELD_CAT) as Field[]
 const LOG_LEVELS = ['error', 'warn', 'info', 'debug', 'trace'] as const
-
-const normPath = (s: string | undefined) => (s ?? '').replace(/\//g, '\\').toLowerCase()
-
-function same(field: Field, a: SetOpts[Field], b: SetOpts[Field]): boolean {
-  switch (field) {
-    case 'memory': return parseMemoryGB(a as string) === parseMemoryGB(b as string)
-    case 'gpu': return normPath(a as string) === normPath(b as string)
-    case 'resolution': return normalizeResolution(a as string) === normalizeResolution(b as string)
-    case 'log_level':
-    case 'extra_args':
-    case 'audio_backend':
-    case 'disk_cache':
-    case 'guest_lang': return String(a ?? '').trim() === String(b ?? '').trim()
-    default: return a === b
-  }
-}
 
 function baseline(detail: VMDetail, host: HostReport): SetOpts {
   const icd = (host.gpus ?? []).find((g) => normPath(g.vulkan_icd) === normPath(detail.gpu))?.vulkan_icd
@@ -181,10 +160,12 @@ export const SettingsModal: React.FC<Props> = ({
   const base = useMemo(() => baseline(detail, host), [detail, host])
 
   const [cat, setCat] = useState<Cat>('compute')
-  const [busy, setBusy] = useState(false)
-  const [issues, setIssues] = useState<ValidationIssue[]>([])
+  const vmIdentity = `${driverID}:${detail.name}`
+  const {
+    form, set, dirty, changed, changedCount, touchedFieldsRef, issues,
+    busy, setBusy, submit, resetField, resetForm,
+  } = useVMHardwareForm(vmIdentity, base, FIELDS)
   const [err, setErr] = useState('')
-  const [form, setForm] = useState<SetOpts>(base)
   const [affinityStatus, setAffinityStatus] = useState<VMAffinityStatus | null>(null)
   const [openingSched, setOpeningSched] = useState(false)
   const [forceCustomRes, setCustomRes] = useState(false)
@@ -218,66 +199,20 @@ export const SettingsModal: React.FC<Props> = ({
   const resState = deriveSettingsResolutionState({ form, displayProfile, fixedModeSupported, forceCustomRes })
   const { resBad } = resState
 
-  const vmIdentity = `${driverID}:${detail.name}`
-  const vmIdentityRef = useRef(vmIdentity)
-  const touchedFieldsRef = useRef<Set<Field>>(new Set())
+  useEffect(() => { setErr('') }, [vmIdentity])
 
   useEffect(() => {
-    const prevKey = vmIdentityRef.current
-    vmIdentityRef.current = vmIdentity
-    if (prevKey !== vmIdentity) {
-      touchedFieldsRef.current.clear()
-      setIssues([])
-      setErr('')
-      setCustomRes(false)
-      setCustomLog(!!base.log_level && !(LOG_LEVELS as readonly string[]).includes(base.log_level))
-    } else {
-      const touched = touchedFieldsRef.current
-      if (!touched.has('resolution') && !touched.has('auto_resolution')) setCustomRes(false)
-      if (!touched.has('log_level')) setCustomLog(!!base.log_level && !(LOG_LEVELS as readonly string[]).includes(base.log_level))
-    }
-    setForm((cur) => reconcileSettingsFormOnBaseChange({
-      previousVMKey: prevKey,
-      nextVMKey: vmIdentity,
-      form: cur,
-      base,
-      touchedFields: touchedFieldsRef.current,
-    }).form)
-  }, [base, vmIdentity])
-
-  useEffect(() => {
-    setForm((f) => {
-      if (!detail.capture_supported) return f.capture === undefined ? f : { ...f, capture: undefined }
-      return f.capture === undefined ? { ...f, capture: detail.capture } : f
-    })
-  }, [detail.capture_supported, detail.capture])
-
-  const set = (patch: Partial<SetOpts>) => {
-    const touched = expandTouchedSettingsFields(Object.keys(patch)) as Field[]
-    for (const f of touched) touchedFieldsRef.current.add(f)
-    setForm((f) => ({ ...f, ...patch }))
-    setIssues((list) => list.filter((i) => !touched.includes(i.field as Field)))
-  }
-
-  const dirty = (f: Field) => (f === 'capture' && !detail.capture_supported ? false : !same(f, form[f], base[f]))
+    const touched = touchedFieldsRef.current
+    if (!touched.has('resolution') && !touched.has('auto_resolution')) setCustomRes(false)
+    if (!touched.has('log_level')) setCustomLog(!!base.log_level && !(LOG_LEVELS as readonly string[]).includes(base.log_level))
+  }, [base, vmIdentity, touchedFieldsRef])
 
   const reset = (f: Field) => () => {
-    const toClear = expandTouchedSettingsFields([f]) as Field[]
-    for (const field of toClear) touchedFieldsRef.current.delete(field)
-    setForm((cur) => {
-      const next = { ...cur }
-      for (const field of toClear) {
-        copyField(next, base, field)
-      }
-      return next
-    })
-    setIssues((list) => list.filter((i) => !toClear.includes(i.field as Field)))
+    resetField(f)
     if (f === 'resolution' || f === 'auto_resolution' || f === 'borderless') setCustomRes(false)
     if (f === 'log_level') setCustomLog(!!base.log_level && !(LOG_LEVELS as readonly string[]).includes(base.log_level))
   }
 
-  const changed = FIELDS.filter(dirty)
-  const changedCount = countChangedSettingsFields(changed)
   const changedIn = (c: Cat) => countChangedSettingsFields(changed.filter((f) => FIELD_CAT[f] === c))
   const issueOf = (f: Field) => issues.find((i) => i.field === f)?.message
   const issueIn = (c: Cat) => issues.some((i) => FIELD_CAT[i.field as Field] === c) || (c === 'display' && resBad)
@@ -320,51 +255,38 @@ export const SettingsModal: React.FC<Props> = ({
     }
   }
 
-  const saveSessionRef = useRef(0)
-  useLayoutEffect(() => () => { ++saveSessionRef.current }, [vmIdentity])
-
   const handleSave = async () => {
-    const generation = saveSessionRef.current
-    if (busy || display.isBusy() || timezone.isWriting() || changed.length === 0 || localBlock) return
+    if (busy || display.isBusy() || timezone.isWriting() || !changedCount || localBlock) return
     setErr('')
-    setIssues([])
-    setBusy(true)
-    try {
-      const diff = buildSettingsSaveDiff(detail.name, changed, form, base)
-      const iss = await api.ValidateSet(diff)
-      if (generation !== saveSessionRef.current) return
-      if (iss && iss.length > 0) {
-        setIssues(iss)
-        const first = iss.map((i) => FIELD_CAT[i.field as Field]).find(Boolean)
-        if (first) setCat(first)
-        return
-      }
-      const immediate = isImmediateAspectLockOnlySave({
-        changedFields: changed,
-        running,
-        nativeActive: detail.native_window_aspect_lock,
-      })
-      await api.ApplyVMSettings(diff)
-      commitSettingsSaveOutcome({
-        stale: generation !== saveSessionRef.current,
-        running,
-        immediate,
-        toastTitle: tr(running && !immediate ? 'toastSavedNextStart' : 'toastSaved'),
-        onToast,
-        onHostChanged,
-        onSaved,
-      })
-    } catch (e) {
-      if (generation === saveSessionRef.current) setErr(parseAppError(e).summary)
-    } finally {
-      if (generation === saveSessionRef.current) setBusy(false)
+    const result = await submit()
+    if (!result) return
+    if (result.kind === 'invalid') {
+      const first = result.issues.map((i) => FIELD_CAT[i.field as Field]).find(Boolean)
+      if (first) setCat(first)
+      return
     }
+    if (result.kind === 'error') {
+      setErr(parseAppError(result.error).summary)
+      return
+    }
+    const immediate = isImmediateAspectLockOnlySave({
+      changedFields: changed,
+      running,
+      nativeActive: detail.native_window_aspect_lock,
+    })
+    commitSettingsSaveOutcome({
+      stale: result.stale,
+      running,
+      immediate,
+      toastTitle: tr(running && !immediate ? 'toastSavedNextStart' : 'toastSaved'),
+      onToast,
+      onHostChanged,
+      onSaved,
+    })
   }
 
   const resetAll = () => {
-    touchedFieldsRef.current.clear()
-    setForm(base)
-    setIssues([])
+    resetForm()
     setCustomRes(false)
     setCustomLog(!!base.log_level && !(LOG_LEVELS as readonly string[]).includes(base.log_level))
   }

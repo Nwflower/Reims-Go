@@ -2,8 +2,6 @@ package host
 
 import (
 	"encoding/binary"
-	"encoding/json"
-	"strconv"
 	"strings"
 )
 
@@ -73,6 +71,9 @@ type AppleVirtualizationStatus struct {
 }
 
 type Report struct {
+	// Probing marks a report from InspectStartup: display adapters and WSL are
+	// not known yet, so their absence says nothing about the host.
+	Probing                bool                       `json:"probing,omitempty"`
 	Capabilities           Capabilities               `json:"capabilities"`
 	AppleVirtualization    *AppleVirtualizationStatus `json:"apple_virtualization,omitempty"`
 	WSL                    *WSLStatus                 `json:"wsl,omitempty"`
@@ -329,83 +330,16 @@ func parseVolumeDiskExtents(raw []byte) []uint32 {
 	return out
 }
 
-// parsePhysicalDiskMediaTypes decodes JSON output of Get-PhysicalDisk
-// (MSFT_PhysicalDisk DeviceId and MediaType) into "ssd", "hdd", or "unknown".
-func parsePhysicalDiskMediaTypes(raw []byte) map[uint32]string {
-	trimmed := strings.TrimSpace(strings.TrimPrefix(string(raw), "\uFEFF"))
-	if trimmed == "" {
-		return nil
-	}
-	type diskEntry struct {
-		DeviceID  any `json:"DeviceId"`
-		MediaType any `json:"MediaType"`
-	}
-	var entries []diskEntry
-	if strings.HasPrefix(trimmed, "[") {
-		if err := json.Unmarshal([]byte(trimmed), &entries); err != nil {
-			return nil
-		}
-	} else if strings.HasPrefix(trimmed, "{") {
-		var single diskEntry
-		if err := json.Unmarshal([]byte(trimmed), &single); err != nil {
-			return nil
-		}
-		entries = []diskEntry{single}
-	} else {
-		return nil
-	}
-	out := make(map[uint32]string, len(entries))
-	for _, e := range entries {
-		id, ok := parsePhysicalDiskID(e.DeviceID)
-		if !ok {
-			continue
-		}
-		out[id] = normalizePhysicalDiskMediaType(e.MediaType)
-	}
-	return out
-}
-
-func parsePhysicalDiskID(v any) (uint32, bool) {
-	switch x := v.(type) {
-	case string:
-		n, err := strconv.ParseUint(strings.TrimSpace(x), 10, 32)
-		if err != nil {
-			return 0, false
-		}
-		return uint32(n), true
-	case float64:
-		if x < 0 || x > float64(^uint32(0)) || float64(uint32(x)) != x {
-			return 0, false
-		}
-		return uint32(x), true
-	default:
-		return 0, false
-	}
-}
-
-func normalizePhysicalDiskMediaType(v any) string {
-	switch x := v.(type) {
-	case string:
-		switch strings.ToLower(strings.TrimSpace(x)) {
-		case "ssd", "scm", "4", "5":
-			return "ssd"
-		case "hdd", "3":
-			return "hdd"
-		default:
-			return "unknown"
-		}
-	case float64:
-		switch int(x) {
-		case 4, 5:
-			return "ssd"
-		case 3:
-			return "hdd"
-		default:
-			return "unknown"
-		}
-	default:
+// parseSeekPenalty decodes a Win32 DEVICE_SEEK_PENALTY_DESCRIPTOR into "hdd"
+// (seeks cost time) or "ssd". A short reply is "unknown".
+func parseSeekPenalty(raw []byte) string {
+	if len(raw) < 9 || binary.LittleEndian.Uint32(raw[4:8]) < 9 {
 		return "unknown"
 	}
+	if raw[8] != 0 {
+		return "hdd"
+	}
+	return "ssd"
 }
 
 func classifyVolumeDiskMediaType(diskNums []uint32, mediaByDisk map[uint32]string) string {

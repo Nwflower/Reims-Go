@@ -1,0 +1,7 @@
+{
+  "authors": ["Nwflower"],
+  "group": "fixes",
+  "order": 50,
+  "zh": "修复 Windows 上关闭或重载插件控制通道时，若恰有客户端连接或断开，可能一直等待而不结束的问题。",
+  "en": "Fix closing or reloading the plugin control channel on Windows waiting forever when a client connected or left at the same moment."
+}

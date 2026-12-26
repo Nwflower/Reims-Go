@@ -45,10 +45,12 @@ export const AppDialogs: React.FC<AppDialogsProps> = ({
     void refresh(true)
   }
   const closeDownloads = () => streams.setCloseDownloadsOpen(false)
+  // Both dialogs take their defaults from the display adapters and existing VMs.
+  const hostKnown = !!state && !state.host?.probing && !state.vms_loading
 
   return (
     <>
-      {wizard.showWizard && state && (
+      {wizard.showWizard && hostKnown && (
         <Suspense fallback={null}>
           <CreateWizard
             locale={locale}
@@ -78,7 +80,7 @@ export const AppDialogs: React.FC<AppDialogsProps> = ({
         </Suspense>
       )}
 
-      {actions.showSettings && state && selectedIsMacOS && selectedVM && detail?.name === selectedVM.name && (
+      {actions.showSettings && hostKnown && selectedIsMacOS && selectedVM && detail?.name === selectedVM.name && (
         <Suspense fallback={null}>
           <SettingsModal
             key={vmRefKey(selectedVM)}

@@ -10,6 +10,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/qmp"
+	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
@@ -30,7 +31,7 @@ func (a *App) waitForVMProcessExit(ctx context.Context, pid int, timeout time.Du
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	_ = host.WaitProcessExit(waitCtx, uint32(pid), qemuImage)
+	_ = host.WaitProcessExit(waitCtx, uint32(pid), vmsvc.QEMUImage)
 }
 
 func (a *App) waitForCommitMemoryReclaim(ctx context.Context, driverID, name, logPrefix string) {

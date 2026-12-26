@@ -38,6 +38,20 @@ func InspectDoctor(
 	if probeNativeVirt != nil {
 		rep.SetVirtualization(probeNativeVirt(ctx))
 	}
+	return withActiveRuntime(rep, cfg, root)
+}
+
+// InspectDoctorStartup is InspectDoctor on host.InspectStartup's quick report,
+// without the native virtualization probe.
+func InspectDoctorStartup(cfg *config.Config, root dataroot.Status) DoctorSnapshot {
+	dataRoot := ""
+	if cfg != nil {
+		dataRoot = cfg.DataRoot
+	}
+	return withActiveRuntime(host.InspectStartup(dataRoot), cfg, root)
+}
+
+func withActiveRuntime(rep host.Report, cfg *config.Config, root dataroot.Status) DoctorSnapshot {
 	var active *rt.Installed
 	// Keep the selected runtime visible for read-only and migrated folders.
 	// Portable-runtime hosts depend on its readiness for their default driver.
@@ -66,6 +80,9 @@ func InspectDoctor(
 // EvaluateOptimizations merges core host optimizations with any driver-provided
 // OptimizationAdvisor recommendations, keeping the primary core item first.
 func EvaluateOptimizations(ctx context.Context, rep host.Report, drivers []driver.Driver) []host.Optimization {
+	if rep.Probing {
+		return nil // advice on a half-known host would be wrong
+	}
 	core := host.EvaluateCoreOptimizations(rep)
 	var extra []host.Optimization
 	for _, drv := range drivers {

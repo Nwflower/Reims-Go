@@ -1,0 +1,7 @@
+{
+  "group": "improvements",
+  "order": 45,
+  "authors": ["Nwflower"],
+  "zh": "缩短 Windows 客户端启动时的加载等待。磁盘类型改为直接向存储驱动查询，不再启动 PowerShell；主界面先显示，显卡与 WSL 检测及虚拟机列表随后补齐。",
+  "en": "Shorten the loading wait when the Windows client starts. The disk type now comes straight from the storage driver instead of PowerShell, and the main window appears first while graphics and WSL checks and the VM list fill in."
+}

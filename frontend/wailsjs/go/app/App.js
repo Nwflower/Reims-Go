@@ -222,6 +222,10 @@ export function GetPluginUIContributions() {
   return window['go']['app']['App']['GetPluginUIContributions']();
 }
 
+export function GetStartupState() {
+  return window['go']['app']['App']['GetStartupState']();
+}
+
 export function GetState() {
   return window['go']['app']['App']['GetState']();
 }

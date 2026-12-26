@@ -140,6 +140,8 @@ export const AppMainView: React.FC<AppMainViewProps> = (props) => {
               onContinueBackground={() => setSelected(OVERVIEW_ID)}
               onViewLogs={() => streams.openLogs('app')}
             />
+          ) : selected === OVERVIEW_ID && state.vms_loading ? (
+            <div className="page" aria-busy="true"><span className="muted">…</span></div>
           ) : selected === OVERVIEW_ID ? (
             <VMOverviewPage
               host={state.host} locale={locale}

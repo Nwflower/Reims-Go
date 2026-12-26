@@ -10,7 +10,7 @@ import (
 // sub-controller decomposition so App cannot quietly regrow into a god struct.
 const (
 	maxAppStructFields        = 25
-	maxAppProdMethods         = 690
+	maxAppProdMethods         = 693
 	maxGuestToolsServerFields = 35
 	maxPackageProdFiles       = 25
 )

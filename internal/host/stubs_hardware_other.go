@@ -37,10 +37,12 @@ func inspectHardware(dataRoot string) Report {
 		Audio:                 ProbeAudio(),
 	}
 	inspectPlatformResources(&report)
-	gpus := ProbeVulkanGPUs()
-	report.GPUs = gpus
-	report.RecommendedGPU = PickRecommendedGPU(gpus)
 	return report
+}
+
+func inspectGPUs(rep *Report) {
+	rep.GPUs = ProbeVulkanGPUs()
+	rep.RecommendedGPU = PickRecommendedGPU(rep.GPUs)
 }
 
 func ConfigureVulkanDrivers() {}

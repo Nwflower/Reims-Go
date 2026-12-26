@@ -10,7 +10,7 @@ interface HostAdviceFlags {
 
 /** Shared predicate for actionable host recommendations (HostView list + Sidebar/CommandPalette badge). */
 export function getHostAdviceFlags(state: AppState | null | undefined, hostReady: boolean): HostAdviceFlags {
-  if (!state) {
+  if (!state || state.host.probing) {
     return { virtualization: false, processorScheduling: false, defenderExclusion: false, dataRootPath: '' }
   }
   const { host, config } = state

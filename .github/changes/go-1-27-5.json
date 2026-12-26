@@ -1,0 +1,7 @@
+{
+  "group": "improvements",
+  "order": 40,
+  "authors": ["Nwflower"],
+  "zh": "构建工具链由 Go 1.26.0 升级到 Go 1.27.5，纳入其间 Go 标准库的安全与缺陷修复；从源码构建现在需要 Go 1.27.5 或更新版本。",
+  "en": "Upgrade the build toolchain from Go 1.26.0 to Go 1.27.5, picking up the Go standard library security and bug fixes released in between; building from source now requires Go 1.27.5 or newer."
+}

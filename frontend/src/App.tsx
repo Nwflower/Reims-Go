@@ -167,6 +167,13 @@ export const App: React.FC = () => {
     return (latestRefreshRef.current = req)
   }, [])
 
+  // First paint only: any complete state, before or after, wins.
+  useEffect(() => {
+    api.GetStartupState()
+      .then((s) => setState((cur) => cur ?? s))
+      .catch((e) => console.warn('[app] GetStartupState failed:', e))
+  }, [])
+
   const vms = useMemo(() => state?.vms ?? [], [state?.vms])
   const vmsRef = useRef(vms)
   const findVM = useCallback(

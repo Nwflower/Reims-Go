@@ -95,6 +95,7 @@
   "themeLabel": "Appearance",
   "storageVMs": "VM files",
   "storageInstallers": "Images",
+  "storageARMImages": "ARM restore images",
   "storageRuntimes": "Reims-Go",
   "back": "Back",
   "next": "Next",

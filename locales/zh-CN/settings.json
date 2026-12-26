@@ -95,6 +95,7 @@
   "themeLabel": "外观",
   "storageVMs": "虚拟机文件",
   "storageInstallers": "镜像",
+  "storageARMImages": "ARM 恢复镜像",
   "storageRuntimes": "Reims-Go",
   "back": "上一步",
   "next": "下一步",

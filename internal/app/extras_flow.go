@@ -20,11 +20,11 @@ type VMStorageItem struct {
 	Bytes int64  `json:"bytes"`
 }
 
-// StorageBreakdown summarizes how DataRoot space is distributed across VM files,
-// cached macOS installers, and all other Reims-Go data.
+// StorageBreakdown summarizes DataRoot space usage: VM files, installers, ARM images, and other data.
 type StorageBreakdown struct {
 	VMsBytes        int64           `json:"vms_bytes"`
 	InstallersBytes int64           `json:"installers_bytes"`
+	ImagesBytes     int64           `json:"images_bytes"`
 	RuntimesBytes   int64           `json:"runtimes_bytes"`
 	TotalBytes      int64           `json:"total_bytes"`
 	VMs             []VMStorageItem `json:"vms"`
@@ -108,20 +108,20 @@ func computeStorageBreakdown(dataRoot, vmsDir, installersDir, imagesDir string) 
 			out.VMsBytes += sz
 		}
 	}
-	if imgBytes := dirSizeBytes(imagesDir); imgBytes > 0 {
-		out.VMsBytes += imgBytes
-	}
 	sort.Slice(out.VMs, func(i, j int) bool {
 		return out.VMs[i].Bytes > out.VMs[j].Bytes
 	})
 	out.InstallersBytes = dirSizeBytes(installersDir)
-	// Keep the existing JSON field for frontend compatibility, but attribute all
-	// remaining DataRoot usage (runtimes, config, cache, releases, etc.) to Reims-Go.
-	out.RuntimesBytes = dirSizeBytes(dataRoot) - out.VMsBytes - out.InstallersBytes
+	if imagesDir != "" {
+		out.ImagesBytes = dirSizeBytes(filepath.Join(imagesDir, "arm64"))
+		out.VMsBytes += dirSizeBytes(imagesDir) - out.ImagesBytes
+	}
+	// Remaining DataRoot usage (runtimes, config, cache, releases, etc.) is attributed to Reims-Go.
+	out.RuntimesBytes = dirSizeBytes(dataRoot) - out.VMsBytes - out.InstallersBytes - out.ImagesBytes
 	if out.RuntimesBytes < 0 {
 		out.RuntimesBytes = 0
 	}
-	out.TotalBytes = out.VMsBytes + out.InstallersBytes + out.RuntimesBytes
+	out.TotalBytes = out.VMsBytes + out.InstallersBytes + out.ImagesBytes + out.RuntimesBytes
 	return out
 }
 

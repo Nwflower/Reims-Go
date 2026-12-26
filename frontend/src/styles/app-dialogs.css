@@ -234,6 +234,7 @@
 }
 .storage-seg-vms { background: var(--accent); }
 .storage-seg-inst { background: var(--status-running); }
+.storage-seg-img { background: var(--status-busy); }
 .storage-seg-rt { background: #7a78ff; }
 .storage-legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: var(--fs-12); color: var(--text-2); font-variant-numeric: tabular-nums; }
 .storage-legend-item { display: inline-flex; align-items: center; gap: 6px; }

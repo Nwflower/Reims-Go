@@ -437,3 +437,7 @@ export function StopLinuxVM(arg1:string):Promise<void>;
 export function EjectLinuxISO(arg1:string):Promise<void>;
 
 export function DeleteLinuxVM(arg1:string):Promise<void>;
+
+export function GetLinuxVMNetwork(arg1:string):Promise<app.LinuxVMNetworkSettings>;
+
+export function ApplyLinuxVMNetwork(arg1:string,arg2:string,arg3:string):Promise<app.LinuxVMNetworkSettings>;

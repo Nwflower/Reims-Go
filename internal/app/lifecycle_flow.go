@@ -286,6 +286,13 @@ func (a *App) stopVM(ctx context.Context, driverID, name string, force bool) err
 func (a *App) stopVMWithService(ctx context.Context, svc *vmlifecycle.Service, driverID, name string, force bool) error {
 	if (driverID == "" || driver.CanonicalDriverID(driverID) == driver.BuiltinReimsMacOSDriverID) && name != "" {
 		if _, _, err := a.loadLinuxVM(name); err == nil {
+			if force {
+				if err := a.forceStopLinuxVM(name); err != nil {
+					return err
+				}
+				a.afterLinuxVMChange()
+				return nil
+			}
 			return a.StopLinuxVM(name)
 		}
 	}

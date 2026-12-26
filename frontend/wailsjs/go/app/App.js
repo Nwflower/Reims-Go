@@ -845,3 +845,11 @@ export function EjectLinuxISO(arg1) {
 export function DeleteLinuxVM(arg1) {
   return window['go']['app']['App']['DeleteLinuxVM'](arg1);
 }
+
+export function GetLinuxVMNetwork(arg1) {
+  return window['go']['app']['App']['GetLinuxVMNetwork'](arg1);
+}
+
+export function ApplyLinuxVMNetwork(arg1, arg2, arg3) {
+  return window['go']['app']['App']['ApplyLinuxVMNetwork'](arg1, arg2, arg3);
+}

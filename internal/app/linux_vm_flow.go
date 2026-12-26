@@ -38,36 +38,47 @@ type LinuxVMImage struct {
 }
 
 type LinuxVMInfo struct {
-	Name      string `json:"name"`
-	Image     string `json:"image"`
-	ImageName string `json:"image_name,omitempty"`
-	ISO       string `json:"iso,omitempty"`
-	Installed bool   `json:"installed"`
-	CPUs      int    `json:"cpus"`
-	MemoryMiB int    `json:"memory_mib"`
-	DiskGB    int    `json:"disk_gib"`
-	DiskPath  string `json:"disk_path,omitempty"`
-	DiskBytes int64  `json:"disk_bytes,omitempty"`
-	Directory string `json:"directory,omitempty"`
-	CreatedAt string `json:"created_at,omitempty"`
-	PID       int    `json:"pid,omitempty"`
-	Accel     string `json:"accel,omitempty"`
-	Running   bool   `json:"running"`
+	Name        string `json:"name"`
+	Image       string `json:"image"`
+	ImageName   string `json:"image_name,omitempty"`
+	ISO         string `json:"iso,omitempty"`
+	Installed   bool   `json:"installed"`
+	CPUs        int    `json:"cpus"`
+	MemoryMiB   int    `json:"memory_mib"`
+	DiskGB      int    `json:"disk_gib"`
+	DiskPath    string `json:"disk_path,omitempty"`
+	DiskBytes   int64  `json:"disk_bytes,omitempty"`
+	Directory   string `json:"directory,omitempty"`
+	CreatedAt   string `json:"created_at,omitempty"`
+	PID         int    `json:"pid,omitempty"`
+	Accel       string `json:"accel,omitempty"`
+	Resolution  string `json:"resolution,omitempty"`
+	Displays    int    `json:"displays,omitempty"`
+	NetworkMode string `json:"network_mode,omitempty"`
+	Bridge      string `json:"bridge,omitempty"`
+	Running     bool   `json:"running"`
 }
 
 type linuxVMConfig struct {
-	Image     string `json:"image"`
-	ISO       string `json:"iso,omitempty"`
-	Installed bool   `json:"installed"`
-	CPUs      int    `json:"cpus"`
-	MemoryMiB int    `json:"memory_mib"`
-	DiskGB    int    `json:"disk_gib"`
-	CreatedAt string `json:"created_at"`
+	Image       string `json:"image"`
+	ISO         string `json:"iso,omitempty"`
+	Installed   bool   `json:"installed"`
+	CPUs        int    `json:"cpus"`
+	MemoryMiB   int    `json:"memory_mib"`
+	DiskGB      int    `json:"disk_gib"`
+	Resolution  string `json:"resolution,omitempty"`
+	Displays    int    `json:"displays,omitempty"`
+	NetworkMode string `json:"network_mode,omitempty"`
+	Bridge      string `json:"bridge,omitempty"`
+	CreatedAt   string `json:"created_at"`
 }
 
 // linuxLocalImageID marks a VM whose install media is a user-picked local ISO
 // instead of one of the built-in catalog entries.
 const linuxLocalImageID = "local-iso"
+
+// linuxDefaultResolution is the VGA mode used when a VM has no resolution set.
+const linuxDefaultResolution = "1280x720"
 
 func builtinLinuxImages() []LinuxVMImage {
 	return []LinuxVMImage{
@@ -359,12 +370,22 @@ func (a *App) ListLinuxVMs() []LinuxVMInfo {
 			continue
 		}
 		a.ensureLinuxVMListed(cfg, vmDir, entry.Name(), conf)
+		resolution := strings.TrimSpace(conf.Resolution)
+		if resolution == "" {
+			resolution = linuxDefaultResolution
+		}
+		displays := conf.Displays
+		if displays < 1 || displays > 4 {
+			displays = 1
+		}
 		info := LinuxVMInfo{
 			Name: entry.Name(), Image: conf.Image, ImageName: linuxVMImageName(conf),
 			ISO: conf.ISO, Installed: conf.Installed,
 			CPUs: conf.CPUs, MemoryMiB: conf.MemoryMiB, DiskGB: conf.DiskGB,
 			DiskPath:  filepath.Join(vmDir, "disk.qcow2"),
 			Directory: vmDir, CreatedAt: conf.CreatedAt, Accel: accel,
+			Resolution: resolution, Displays: displays,
+			NetworkMode: normalizeLinuxNetworkMode(conf.NetworkMode), Bridge: conf.Bridge,
 		}
 		if st, err := os.Stat(info.DiskPath); err == nil {
 			info.DiskBytes = st.Size()
@@ -421,7 +442,7 @@ func (a *App) ensureLinuxVMListed(cfg config.Config, vmDir, name string, conf li
 		if mem < 256 {
 			mem = 2048
 		}
-		_ = os.WriteFile(filepath.Join(vmDir, "vm.toml"), []byte(linuxVMTOML(name, cpus, mem)), 0o644)
+		_ = os.WriteFile(filepath.Join(vmDir, "vm.toml"), []byte(linuxVMTOML(name, cpus, mem, conf.Resolution)), 0o644)
 	}
 	_, _ = reims.RegisterVMDirectory(cfg.DataRoot, vmDir)
 }
@@ -509,7 +530,11 @@ func (a *App) CreateLinuxVM(name, imageID, isoPath string, cpus, memoryMiB, disk
 	if err := os.MkdirAll(filepath.Join(vmDir, "logs"), 0o755); err != nil {
 		return fail(err)
 	}
-	conf := linuxVMConfig{Image: imageID, ISO: iso, CPUs: cpus, MemoryMiB: memoryMiB, DiskGB: diskGB, CreatedAt: time.Now().UTC().Format(time.RFC3339)}
+	conf := linuxVMConfig{
+		Image: imageID, ISO: iso, CPUs: cpus, MemoryMiB: memoryMiB, DiskGB: diskGB,
+		Resolution: linuxDefaultResolution, Displays: 1, NetworkMode: "nat",
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	}
 	if imageID != linuxLocalImageID {
 		conf.ISO = ""
 	}
@@ -519,7 +544,7 @@ func (a *App) CreateLinuxVM(name, imageID, isoPath string, cpus, memoryMiB, disk
 	}
 	// A minimal reims-ctl vm.toml makes the host's VM list (reims-ctl list)
 	// know this directory as a valid VM instead of reporting it broken.
-	if err := os.WriteFile(filepath.Join(vmDir, "vm.toml"), []byte(linuxVMTOML(name, cpus, memoryMiB)), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(vmDir, "vm.toml"), []byte(linuxVMTOML(name, cpus, memoryMiB, linuxDefaultResolution)), 0o644); err != nil {
 		return fail(err)
 	}
 	if _, err := reims.RegisterVMDirectory(cfg.DataRoot, vmDir); err != nil {
@@ -532,7 +557,10 @@ func (a *App) CreateLinuxVM(name, imageID, isoPath string, cpus, memoryMiB, disk
 // linuxVMTOML is the reims-ctl-compatible VM descriptor for a Linux guest.
 // reims-ctl only parses it to list/show the VM; booting still goes through
 // startLinuxVM, which owns the real QEMU arguments.
-func linuxVMTOML(name string, cpus, memoryMiB int) string {
+func linuxVMTOML(name string, cpus, memoryMiB int, resolution string) string {
+	if strings.TrimSpace(resolution) == "" {
+		resolution = linuxDefaultResolution
+	}
 	return fmt.Sprintf(`name = %q
 profile = "q35-x86_64"
 cpus = %d
@@ -543,7 +571,7 @@ stop_timeout_secs = 90
 graphics = "reims-vgpu"
 
 [display]
-resolution = "1280x720"
+resolution = %q
 borderless = false
 
 [gpu]
@@ -557,7 +585,7 @@ enabled = true
 [logs]
 enabled = true
 level = "info"
-`, name, cpus, memoryMiB)
+`, name, cpus, memoryMiB, resolution)
 }
 
 // EjectLinuxISO marks the VM as installed so later boots no longer attach the
@@ -792,13 +820,41 @@ func (a *App) startLinuxVM(vmDir string) error {
 			"-device", "ide-cd,bus=ide.0,drive=cd0,bootindex=0",
 		)
 	}
+	switch normalizeLinuxNetworkMode(conf.NetworkMode) {
+	case "off":
+		// no NIC
+	case "bridge":
+		bridge := strings.TrimSpace(conf.Bridge)
+		if bridge == "" {
+			return fmt.Errorf("桥接网络未选择宿主机网桥")
+		}
+		args = append(args,
+			"-netdev", "bridge,id=net0,br="+bridge,
+			"-device", "virtio-net-pci,netdev=net0",
+		)
+	default:
+		args = append(args,
+			"-netdev", "user,id=net0,ipv6=off",
+			"-device", "virtio-net-pci,netdev=net0",
+		)
+	}
+	resW, resH := parseLinuxResolution(conf.Resolution)
+	displays := conf.Displays
+	if displays < 1 {
+		displays = 1
+	}
+	if displays > 4 {
+		displays = 4
+	}
 	args = append(args,
-		"-netdev", "user,id=net0,ipv6=off",
-		"-device", "virtio-net-pci,netdev=net0",
 		"-device", "qemu-xhci,id=xhci",
 		"-device", "usb-kbd,id=kbd,bus=xhci.0",
 		"-device", "usb-tablet,id=tablet,bus=xhci.0",
-		"-device", "VGA,xres=1280,yres=720,xmax=1280,ymax=720",
+	)
+	for i := 0; i < displays; i++ {
+		args = append(args, "-device", fmt.Sprintf("VGA,xres=%d,yres=%d,xmax=%d,ymax=%d", resW, resH, resW, resH))
+	}
+	args = append(args,
 		"-k", "en-us",
 		"-display", "gtk",
 		"-serial", "file:"+filepath.Join(vmDir, "logs", "serial.log"),

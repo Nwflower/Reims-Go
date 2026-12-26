@@ -283,6 +283,8 @@ func (d *ReimsMacOSDriver) Show(ctx context.Context, name string) (driver.VMInfo
 		info.GuestOS = linuxGuestOS()
 		info.Phase = ""
 		info.Capabilities = []string{driver.CapQMP}
+		info.DiskSummary = "disk.qcow2 (qcow2)"
+		info.DiskPath = filepath.Join(det.Directory, "disk.qcow2")
 	}
 	driver.SyncSSHEndpoint(&info)
 	return info, nil

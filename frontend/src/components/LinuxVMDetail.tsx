@@ -1,12 +1,18 @@
-import { ArrowLeft, Cpu, Disc, FileText, HardDrive, MemoryStick, Monitor, Play, RefreshCw, SlidersHorizontal, Square, Trash2 } from 'lucide-react'
+import * as Menu from '@radix-ui/react-dropdown-menu'
+import {
+  ArrowLeft, Camera, Cpu, Disc, FileText, FolderOpen, HardDrive, MemoryStick, Monitor,
+  Play, Power, RefreshCw, RotateCw, SlidersHorizontal, Square, Trash2,
+} from 'lucide-react'
 import React, { useCallback, useEffect, useState } from 'react'
-import { formatBytes, memorySafeLimitGB } from '../lib/format'
-import type { HostReport, LinuxVMInfo, Locale, SetOpts } from '../types'
+import { formatBytes, formatUptime, memorySafeLimitGB } from '../lib/format'
+import { useVMStats } from '../lib/vmStats'
+import type { HostReport, LinuxVMInfo, LinuxVMNetworkSettings, Locale, SetOpts } from '../types'
 import { Button, IconButton, StatusShape, statusKind } from '../ui/controls'
-import { Segmented } from '../ui/settings'
+import { ActionMenu } from '../ui/menu'
+import { PopupSelect, Segmented } from '../ui/settings'
 import { api } from '../wails'
 import { GuestArt } from './GuestIcon'
-import { VMScreen } from './vmPage/screen'
+import { useVMThumbnail, VMScreen } from './vmPage/screen'
 
 interface Props {
   locale: Locale
@@ -20,9 +26,16 @@ interface Props {
   onStop: (vm: LinuxVMInfo) => void | Promise<void>
   onEject: (vm: LinuxVMInfo) => void | Promise<void>
   onDelete: (vm: LinuxVMInfo) => void | Promise<void>
+  onToast?: (title: string) => void
 }
 
 type LinuxInspectorTab = 'config' | 'activity' | 'details'
+
+const RESOLUTION_PRESETS = [
+  '1024x768', '1280x720', '1280x800', '1366x768', '1600x900',
+  '1920x1080', '1920x1200', '2560x1440', '2560x1600', '3840x2160',
+]
+const DISPLAY_COUNTS = ['1', '2', '3', '4']
 
 function tailLines(text: string, max = 200): string {
   if (!text) return ''
@@ -36,11 +49,18 @@ function memoryLabel(mib: number): string {
   return `${mib} MB`
 }
 
+function resLabel(raw: string): string {
+  return raw.replace('x', '×')
+}
+
 /**
  * Workbench-style detail page for a Linux VM, matching the macOS VM page:
- * Studio Display preview, four metric cards and the right-side inspector.
+ * Studio Display preview + live screen thumbnails, four live metric cards,
+ * network/media panels and the right-side inspector with editable settings.
  */
-export const LinuxVMDetail: React.FC<Props> = ({ locale, driverID, vm, host, busy, onBack, onRefresh, onStart, onStop, onEject, onDelete }) => {
+export const LinuxVMDetail: React.FC<Props> = ({
+  locale, driverID, vm, host, busy, onBack, onRefresh, onStart, onStop, onEject, onDelete, onToast,
+}) => {
   const zh = locale === 'zh-CN'
   const tr = (zhText: string, enText: string) => (zh ? zhText : enText)
   const [tab, setTab] = useState<LinuxInspectorTab>('config')
@@ -48,10 +68,21 @@ export const LinuxVMDetail: React.FC<Props> = ({ locale, driverID, vm, host, bus
   const [logKind, setLogKind] = useState<'qemu' | 'serial'>('qemu')
   const [logText, setLogText] = useState('')
   const [logBusy, setLogBusy] = useState(false)
+  const [actionBusy, setActionBusy] = useState('')
+
+  // Live telemetry + screen thumbnails (same hooks the macOS page uses).
+  const stats = useVMStats(driverID, vm.name, vm.running)
+  const thumb = useVMThumbnail(driverID, vm.name, vm.running, true)
+
+  // Staged compute/display settings.
   const baseCpus = vm.cpus
   const baseMemGB = Math.max(1, Math.round(vm.memory_mib / 1024))
+  const baseRes = vm.resolution || '1280x720'
+  const baseDisplays = vm.displays && vm.displays >= 1 && vm.displays <= 4 ? vm.displays : 1
   const [cpus, setCpus] = useState(baseCpus)
   const [memGB, setMemGB] = useState(baseMemGB)
+  const [resolution, setResolution] = useState(baseRes)
+  const [displays, setDisplays] = useState(baseDisplays)
   const [saving, setSaving] = useState(false)
   const [cfgError, setCfgError] = useState('')
   const [savedHint, setSavedHint] = useState('')
@@ -68,19 +99,33 @@ export const LinuxVMDetail: React.FC<Props> = ({ locale, driverID, vm, host, bus
   useEffect(() => {
     setCpus(baseCpus)
     setMemGB(baseMemGB)
-  }, [vm.name, baseCpus, baseMemGB])
+    setResolution(baseRes)
+    setDisplays(baseDisplays)
+  }, [vm.name, baseCpus, baseMemGB, baseRes, baseDisplays])
 
   const maxCPUs = Math.max(baseCpus, Math.min(8, host?.logical_cpus || 8))
   const maxMemGB = Math.max(baseMemGB, Math.min(128, Math.max(16, host ? memorySafeLimitGB(host) || 32 : 32)))
   const cpuDirty = cpus !== baseCpus
   const memDirty = memGB !== baseMemGB
-  const dirtyCount = Number(cpuDirty) + Number(memDirty)
+  const resDirty = resolution !== baseRes
+  const dispDirty = displays !== baseDisplays
+  const dirtyCount = Number(cpuDirty) + Number(memDirty) + Number(resDirty) + Number(dispDirty)
   const cpuPct = maxCPUs > 1 ? ((cpus - 1) / (maxCPUs - 1)) * 100 : 100
   const memPct = maxMemGB > 1 ? ((memGB - 1) / (maxMemGB - 1)) * 100 : 100
+
+  const resOptions = (() => {
+    const list = RESOLUTION_PRESETS.map((v) => ({ value: v, label: resLabel(v) }))
+    if (!RESOLUTION_PRESETS.includes(resolution)) {
+      list.unshift({ value: resolution, label: resLabel(resolution) })
+    }
+    return list
+  })()
 
   const resetStaged = () => {
     setCpus(baseCpus)
     setMemGB(baseMemGB)
+    setResolution(baseRes)
+    setDisplays(baseDisplays)
     setCfgError('')
   }
 
@@ -94,6 +139,8 @@ export const LinuxVMDetail: React.FC<Props> = ({ locale, driverID, vm, host, bus
         name: vm.name,
         ...(cpuDirty ? { cpus } : {}),
         ...(memDirty ? { memory: `${memGB}G` } : {}),
+        ...(resDirty ? { resolution } : {}),
+        ...(dispDirty ? { displays } : {}),
       } as SetOpts
       const issues = await api.ValidateSet(opts)
       if (issues && issues.length > 0) {
@@ -115,6 +162,107 @@ export const LinuxVMDetail: React.FC<Props> = ({ locale, driverID, vm, host, bus
     }
   }
 
+  // Network settings (separate transaction, like the macOS inspector).
+  const [netInfo, setNetInfo] = useState<LinuxVMNetworkSettings | null>(null)
+  const [netMode, setNetMode] = useState<'nat' | 'off' | 'bridge'>('nat')
+  const [netBridge, setNetBridge] = useState('')
+  const [netBusy, setNetBusy] = useState(false)
+  const [netError, setNetError] = useState('')
+  const [netHint, setNetHint] = useState('')
+
+  useEffect(() => {
+    let live = true
+    setNetError('')
+    setNetHint('')
+    api.GetLinuxVMNetwork(vm.name)
+      .then((res) => {
+        if (!live || !res) return
+        setNetInfo(res)
+        setNetMode(res.mode === 'bridge' ? 'bridge' : res.mode === 'off' ? 'off' : 'nat')
+        setNetBridge(res.bridge || '')
+      })
+      .catch((e) => {
+        if (live) setNetError(e instanceof Error ? e.message : String(e))
+      })
+    return () => { live = false }
+  }, [vm.name])
+
+  const baseNetMode = netInfo?.mode ?? vm.network_mode ?? 'nat'
+  const baseNetBridge = netInfo?.bridge ?? vm.bridge ?? ''
+  const netDirty = netInfo !== null && (
+    netMode !== baseNetMode || (netMode === 'bridge' && netBridge !== baseNetBridge)
+  )
+  const bridgeOptions = (netInfo?.bridges ?? []).map((b) => ({ value: b, label: b }))
+
+  const resetNet = () => {
+    setNetMode(baseNetMode === 'bridge' ? 'bridge' : baseNetMode === 'off' ? 'off' : 'nat')
+    setNetBridge(baseNetBridge)
+    setNetError('')
+  }
+
+  const applyNetwork = async (restart: boolean) => {
+    if (netBusy || !netDirty) return
+    if (netMode === 'bridge' && !netBridge) {
+      setNetError(tr('请选择宿主机网桥', 'Pick a host bridge'))
+      return
+    }
+    setNetBusy(true)
+    setNetError('')
+    setNetHint('')
+    try {
+      const res = await api.ApplyLinuxVMNetwork(vm.name, netMode, netMode === 'bridge' ? netBridge : '')
+      setNetInfo(res)
+      if (restart && vm.running) {
+        await api.StopLinuxVM(vm.name)
+        await api.StartLinuxVM(vm.name)
+      } else if (vm.running) {
+        setNetHint(tr('网络修改已保存，重启虚拟机后生效', 'Network saved; takes effect after restart'))
+      }
+      await onRefresh()
+    } catch (e) {
+      setNetError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setNetBusy(false)
+    }
+  }
+
+  // Extra actions from the more menu / header.
+  const runAction = async (key: string, fn: () => Promise<void>) => {
+    if (actionBusy || busy) return
+    setActionBusy(key)
+    try {
+      await fn()
+      await onRefresh()
+    } catch (e) {
+      onToast?.((e instanceof Error ? e.message : String(e)).slice(0, 180))
+    } finally {
+      setActionBusy('')
+    }
+  }
+
+  const copyScreenshot = () => runAction('screenshot', async () => {
+    await api.CopyVMScreenshot(driverID, vm.name)
+    onToast?.(tr('虚拟机截图已复制到剪贴板', 'VM screenshot copied to clipboard'))
+  })
+  const openFolder = () => runAction('folder', async () => {
+    await api.OpenVMFolder(vm.name)
+  })
+  const restartVM = () => runAction('restart', async () => {
+    await api.RestartVM(driverID, vm.name)
+    onToast?.(tr(`已重启 ${vm.name}`, `Restarted ${vm.name}`))
+  })
+  const forceStopVM = () => {
+    if (actionBusy || busy) return
+    const ok = typeof window !== 'undefined'
+      ? window.confirm(tr('强制停止将立即终止虚拟机进程，未保存的数据可能丢失。继续？', 'Force stop kills the VM process immediately; unsaved guest data may be lost. Continue?'))
+      : true
+    if (!ok) return
+    void runAction('forceStop', async () => {
+      await api.StopVM(driverID, vm.name, true)
+      onToast?.(tr(`已强制停止 ${vm.name}`, `Force stopped ${vm.name}`))
+    })
+  }
+
   const loadLog = useCallback(async () => {
     setLogBusy(true)
     try {
@@ -131,20 +279,44 @@ export const LinuxVMDetail: React.FC<Props> = ({ locale, driverID, vm, host, bus
     if (tab === 'activity') void loadLog()
   }, [tab, loadLog, vm.running])
 
+  // Live metrics (fall back to static config when stats are unavailable).
   const diskUsed = vm.disk_bytes ?? 0
   const diskTotal = vm.disk_gib * 1024 ** 3
-  const diskPct = diskTotal > 0 ? Math.min(100, (diskUsed / diskTotal) * 100) : 0
+  const live = vm.running && !!stats
+  const cpuPctLive = live ? Math.max(0, Math.min(100, stats!.cpu_percent || 0)) : undefined
+  const rss = live ? stats!.memory_rss_bytes : 0
+  const memPctLive = live && rss > 0 ? Math.min(100, (rss / (vm.memory_mib * 1024 ** 2)) * 100) : undefined
+  const diskActual = stats && stats.disk_actual_bytes > 0 ? stats.disk_actual_bytes : diskUsed
+  const diskVirtual = stats && stats.disk_virtual_bytes > 0 ? stats.disk_virtual_bytes : diskTotal
+  const diskPct = diskVirtual > 0 ? Math.min(100, (diskActual / diskVirtual) * 100) : 0
   const memText = memoryLabel(vm.memory_mib)
+  const uptime = vm.running && stats && stats.uptime_seconds > 0 ? formatUptime(stats.uptime_seconds, locale) : ''
 
-  const cards: Array<{ key: string; icon: React.ReactNode; label: string; value: string; secondary?: string; pct?: number }> = [
-    { key: 'cpu', icon: <Cpu size={13} aria-hidden="true" />, label: tr('处理器', 'CPU'), value: tr(`${vm.cpus} 核`, `${vm.cpus} cores`) },
-    { key: 'mem', icon: <MemoryStick size={13} aria-hidden="true" />, label: tr('内存', 'Memory'), value: memText },
+  const cards: Array<{ key: string; icon: React.ReactNode; label: string; value: string; secondary?: string; pct?: number; idle?: boolean }> = [
+    {
+      key: 'cpu',
+      icon: <Cpu size={13} aria-hidden="true" />,
+      label: tr('处理器', 'CPU'),
+      value: tr(`${vm.cpus} 核`, `${vm.cpus} cores`),
+      secondary: live && cpuPctLive !== undefined ? `${Math.round(cpuPctLive)}%` : undefined,
+      pct: cpuPctLive,
+      idle: !live || !cpuPctLive,
+    },
+    {
+      key: 'mem',
+      icon: <MemoryStick size={13} aria-hidden="true" />,
+      label: tr('内存', 'Memory'),
+      value: memText,
+      secondary: live && memPctLive !== undefined ? `${Math.round(memPctLive)}%` : undefined,
+      pct: memPctLive,
+      idle: !live || !memPctLive,
+    },
     {
       key: 'disk',
       icon: <HardDrive size={13} aria-hidden="true" />,
       label: tr('存储', 'Storage'),
-      value: diskUsed > 0 ? formatBytes(diskUsed, locale) : '—',
-      secondary: `/ ${vm.disk_gib} GB`,
+      value: diskActual > 0 ? formatBytes(diskActual, locale) : '—',
+      secondary: `/ ${formatBytes(diskVirtual, locale)}`,
       pct: diskPct,
     },
     {
@@ -152,7 +324,8 @@ export const LinuxVMDetail: React.FC<Props> = ({ locale, driverID, vm, host, bus
       icon: <Monitor size={13} aria-hidden="true" />,
       label: tr('图形', 'Graphics'),
       value: tr('标准 VGA', 'Standard VGA'),
-      secondary: '1280×720',
+      secondary: resLabel(baseRes),
+      idle: true,
     },
   ]
 
@@ -162,6 +335,16 @@ export const LinuxVMDetail: React.FC<Props> = ({ locale, driverID, vm, host, bus
       <dd>{value}</dd>
     </>
   )
+
+  const stateText = vm.running
+    ? tr(`运行中${vm.pid ? ` (PID ${vm.pid})` : ''}`, `Running${vm.pid ? ` (PID ${vm.pid})` : ''}`)
+    : tr('已停止', 'Stopped')
+  const networkLabel = (() => {
+    const mode = vm.network_mode || 'nat'
+    if (mode === 'off') return tr('关闭', 'Off')
+    if (mode === 'bridge') return tr(`桥接 ${vm.bridge || ''}`.trim(), `Bridge ${vm.bridge || ''}`.trim())
+    return 'NAT'
+  })()
 
   return (
     <div
@@ -180,6 +363,7 @@ export const LinuxVMDetail: React.FC<Props> = ({ locale, driverID, vm, host, bus
             <div className={`vm-stage-pill${vm.running ? ' is-running' : ''}`} role="status">
               <StatusShape kind={statusKind(state)} />
               <span>{vm.running ? tr('运行中', 'Running') : tr('已停止', 'Stopped')}</span>
+              {uptime && <span className="vm-stage-uptime"> · {uptime}</span>}
             </div>
           </div>
           <div className="vm-stage-actions rg-p-vm-actions">
@@ -209,20 +393,47 @@ export const LinuxVMDetail: React.FC<Props> = ({ locale, driverID, vm, host, bus
                   {tr('启动', 'Start')}
                 </Button>
               )}
+            {vm.running && (
+              <Button
+                variant="secondary"
+                icon={<RotateCw size={13} aria-hidden="true" />}
+                busy={actionBusy === 'restart'}
+                disabled={!!busy || !!actionBusy}
+                onClick={() => void restartVM()}
+              >
+                {tr('重启', 'Restart')}
+              </Button>
+            )}
             {!vm.installed && (
-              <Button variant="secondary" busy={busy === `eject:${vm.name}`} disabled={!!busy} onClick={() => void onEject(vm)}>
+              <Button
+                variant="secondary"
+                icon={<Disc size={13} aria-hidden="true" />}
+                busy={busy === `eject:${vm.name}`}
+                disabled={!!busy}
+                onClick={() => void onEject(vm)}
+              >
                 {tr('弹出镜像', 'Eject ISO')}
               </Button>
             )}
-            <Button
-              variant="secondary"
-              icon={<Trash2 size={13} aria-hidden="true" />}
-              busy={busy === `delvm:${vm.name}`}
-              disabled={!!busy}
-              onClick={() => void onDelete(vm)}
-            >
-              {tr('删除', 'Delete')}
-            </Button>
+            <ActionMenu locale={locale} label={tr('更多', 'More')}>
+              <Menu.Item className="menu-item rg-p-menu-item" disabled={!!busy || !!actionBusy} onSelect={() => void openFolder()}>
+                <FolderOpen size={14} aria-hidden="true" /> {tr('打开目录', 'Open folder')}
+              </Menu.Item>
+              {vm.running && (
+                <Menu.Item className="menu-item rg-p-menu-item" disabled={!!busy || !!actionBusy} onSelect={() => void copyScreenshot()}>
+                  <Camera size={14} aria-hidden="true" /> {tr('复制截图', 'Copy screenshot')}
+                </Menu.Item>
+              )}
+              {vm.running && (
+                <Menu.Item className="menu-item rg-p-menu-item" disabled={!!busy || !!actionBusy} onSelect={forceStopVM}>
+                  <Power size={14} aria-hidden="true" /> {tr('强制停止', 'Force stop')}
+                </Menu.Item>
+              )}
+              <Menu.Separator className="menu-sep" />
+              <Menu.Item className="menu-item rg-p-menu-item" disabled={!!busy} onSelect={() => void onDelete(vm)}>
+                <Trash2 size={14} aria-hidden="true" /> {tr('删除虚拟机', 'Delete VM')}
+              </Menu.Item>
+            </ActionMenu>
             <IconButton
               className="vm-insp-toggle-btn"
               label={tr('配置与详情', 'Configuration & details')}
@@ -235,13 +446,14 @@ export const LinuxVMDetail: React.FC<Props> = ({ locale, driverID, vm, host, bus
         <div className="vm-stage-ambient">
           <div className="rg-p-vm-preview vm-stage-preview-wrap">
             <VMScreen
-              thumb={null}
+              thumb={thumb}
               art={<GuestArt family="linux" shape="screen" className="vm-screen-art" />}
               running={vm.running}
               startLabel={tr('启动', 'Start')}
               showLabel={tr('显示窗口', 'Show window')}
-              shotLabel=""
+              shotLabel={tr('复制截图', 'Copy screenshot')}
               onStart={!busy && !vm.running ? () => void onStart(vm) : undefined}
+              onScreenshot={vm.running && !busy ? () => void copyScreenshot() : undefined}
             />
           </div>
         </div>
@@ -263,11 +475,15 @@ export const LinuxVMDetail: React.FC<Props> = ({ locale, driverID, vm, host, bus
                 <span className="vm-metric-val tnum">{card.value}</span>
                 {card.secondary && <span className="vm-metric-sub mono tnum">{card.secondary}</span>}
               </span>
-              <span className="vm-metric-bar" data-idle={card.pct === undefined || undefined} aria-hidden="true">
+              <span
+                className="vm-metric-bar"
+                data-idle={card.pct === undefined || card.idle || undefined}
+                aria-hidden="true"
+              >
                 {card.pct !== undefined && (
                   <span
                     className="vm-metric-fill"
-                    style={{ transform: `scaleX(${Math.max(0.05, card.pct / 100)})` }}
+                    style={{ transform: `scaleX(${card.idle ? 0 : Math.max(0.05, card.pct / 100)})` }}
                   />
                 )}
               </span>
@@ -296,25 +512,14 @@ export const LinuxVMDetail: React.FC<Props> = ({ locale, driverID, vm, host, bus
             )}
             <div className="conn-row">
               <div className="conn-main">
-                <span className="conn-title">{tr('安装状态', 'Installed')}</span>
-                <span className="conn-meta">
-                  {vm.installed
-                    ? tr('安装完成后已弹出安装镜像，之后启动直接从系统盘进入。', 'The installer has been ejected; later boots start from the system disk.')
-                    : tr('系统尚未安装。点「弹出镜像」后，之后启动直接从系统盘进入。', 'Not installed yet. Click "Eject ISO" after installing so later boots use the disk.')}
-                </span>
+                <span className="conn-title">{tr('网络', 'Network')}</span>
+                <span className="conn-meta">{networkLabel}</span>
               </div>
               <div className="conn-ctrl">
-                {!vm.installed && (
-                  <Button
-                    variant="secondary"
-                    icon={<Disc size={13} aria-hidden="true" />}
-                    busy={busy === `eject:${vm.name}`}
-                    disabled={!!busy}
-                    onClick={() => void onEject(vm)}
-                  >
-                    {tr('弹出镜像', 'Eject ISO')}
-                  </Button>
-                )}
+                <span className="conn-status is-idle">
+                  <span className="conn-status-dot" aria-hidden="true" />
+                  {tr('VirtIO 网卡', 'VirtIO NIC')}
+                </span>
               </div>
             </div>
           </div>
@@ -411,9 +616,32 @@ export const LinuxVMDetail: React.FC<Props> = ({ locale, driverID, vm, host, bus
                       />
                     </div>
                   </div>
-                  <div className="insp-row has-sep">
+                  <div className="insp-row has-sep" data-insp-field="gfx">
                     <span className="insp-field-label">{tr('清晰度', 'Resolution')}</span>
-                    <span className="insp-field-val mono">1280×720</span>
+                    <PopupSelect
+                      label={tr('清晰度', 'Resolution')}
+                      value={resolution}
+                      options={resOptions}
+                      disabled={saving}
+                      onChange={(v) => {
+                        setSavedHint('')
+                        setCfgError('')
+                        setResolution(v)
+                      }}
+                    />
+                  </div>
+                  <div className="insp-row has-sep">
+                    <span className="insp-field-label">{tr('显示器数量', 'Displays')}</span>
+                    <Segmented
+                      label={tr('显示器数量', 'Displays')}
+                      value={String(displays)}
+                      options={DISPLAY_COUNTS.map((o) => ({ value: o, label: o, disabled: saving }))}
+                      onChange={(v) => {
+                        setSavedHint('')
+                        setCfgError('')
+                        setDisplays(Math.max(1, Math.min(4, Number(v))))
+                      }}
+                    />
                   </div>
                   <div className="insp-row has-sep">
                     <span className="insp-field-label">{tr('图形设备', 'Graphics device')}</span>
@@ -438,19 +666,88 @@ export const LinuxVMDetail: React.FC<Props> = ({ locale, driverID, vm, host, bus
                 </div>
                 {vm.running && (
                   <div className="insp-field-hint">
-                    {tr('修改 vCPU 或内存需要重启虚拟机后生效。', 'CPU and memory changes take effect after the VM restarts.')}
+                    {tr('修改 vCPU、内存、清晰度或显示器数量需要重启虚拟机后生效。', 'CPU, memory, resolution and display changes take effect after the VM restarts.')}
                   </div>
                 )}
                 {cfgError && <div className="notice notice-error" role="alert"><span className="notice-main">{cfgError}</span></div>}
                 {savedHint && <div className="notice notice-info" role="status"><span className="notice-main">{savedHint}</span></div>}
               </section>
+
+              <section className="insp-group">
+                <div className="insp-group-title">{tr('网络', 'Network')}</div>
+                <div className="insp-card">
+                  <div className="insp-row">
+                    <span className="insp-field-label">{tr('网络模式', 'Network mode')}</span>
+                    <Segmented
+                      label={tr('网络模式', 'Network mode')}
+                      value={netMode}
+                      options={[
+                        { value: 'off', label: tr('关闭', 'Off'), disabled: netBusy },
+                        { value: 'nat', label: 'NAT', disabled: netBusy },
+                        { value: 'bridge', label: tr('桥接', 'Bridge'), disabled: netBusy },
+                      ]}
+                      onChange={(v) => {
+                        setNetHint('')
+                        setNetError('')
+                        setNetMode(v as 'nat' | 'off' | 'bridge')
+                      }}
+                    />
+                  </div>
+                  {netMode === 'bridge' && (
+                    <div className="insp-row has-sep">
+                      <span className="insp-field-label">{tr('宿主机网桥', 'Host bridge')}</span>
+                      {bridgeOptions.length > 0 ? (
+                        <PopupSelect
+                          label={tr('宿主机网桥', 'Host bridge')}
+                          value={netBridge}
+                          options={bridgeOptions}
+                          disabled={netBusy}
+                          onChange={(v) => {
+                            setNetHint('')
+                            setNetError('')
+                            setNetBridge(v)
+                          }}
+                        />
+                      ) : (
+                        <span className="insp-field-hint">{tr('宿主机没有可用网桥（如 br0）', 'No host bridge available (e.g. br0)')}</span>
+                      )}
+                    </div>
+                  )}
+                  {netDirty && (
+                    <div className="insp-net-bar" role="status">
+                      <span className="insp-net-warn">
+                        {vm.running
+                          ? tr('网络修改需要重启虚拟机后生效', 'Network change takes effect after restart')
+                          : tr('网络修改将在下次启动生效', 'Takes effect at next start')}
+                      </span>
+                      <div className="insp-commit-actions">
+                        <Button variant="ghost" disabled={netBusy} onClick={resetNet}>{tr('取消', 'Cancel')}</Button>
+                        <Button variant="primary" busy={netBusy} onClick={() => void applyNetwork(false)}>{tr('应用', 'Apply')}</Button>
+                        {vm.running && (
+                          <Button variant="secondary" busy={netBusy} onClick={() => void applyNetwork(true)}>
+                            {tr('应用并重启', 'Apply & restart')}
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                  {netMode === 'bridge' && (
+                    <div className="insp-field-hint">
+                      {tr('桥接使用 QEMU bridge 网络，需要 qemu-bridge-helper 权限；无法使用时请选择 NAT。', 'Bridge uses QEMU bridge networking and needs qemu-bridge-helper privileges; use NAT if unavailable.')}
+                    </div>
+                  )}
+                  {netError && <div className="notice notice-error" role="alert"><span className="notice-main">{netError}</span></div>}
+                  {netHint && <div className="notice notice-info" role="status"><span className="notice-main">{netHint}</span></div>}
+                </div>
+              </section>
+
               <section className="insp-group">
                 <div className="insp-group-title">{tr('存储与系统', 'Storage & system')}</div>
                 <div className="insp-card">
                   <div className="insp-row">
                     <span className="insp-field-label">{tr('系统盘', 'System disk')}</span>
                     <span className="insp-field-val">
-                      {formatBytes(diskUsed, locale)} / {vm.disk_gib} GB
+                      {formatBytes(diskActual, locale)} / {formatBytes(diskTotal, locale)}
                     </span>
                   </div>
                   <div className="insp-row has-sep">
@@ -467,14 +764,17 @@ export const LinuxVMDetail: React.FC<Props> = ({ locale, driverID, vm, host, bus
                   </div>
                 </div>
               </section>
+
               <section className="insp-group">
                 <div className="insp-group-title">{tr('实时状态', 'Live state')}</div>
                 <div className="insp-card">
                   <div className="insp-row">
                     <span className="insp-field-label">{tr('状态', 'State')}</span>
-                    <span className="insp-field-val">
-                      {vm.running ? tr(`运行中${vm.pid ? ` (PID ${vm.pid})` : ''}`, `Running${vm.pid ? ` (PID ${vm.pid})` : ''}`) : tr('已停止', 'Stopped')}
-                    </span>
+                    <span className="insp-field-val">{stateText}</span>
+                  </div>
+                  <div className="insp-row has-sep">
+                    <span className="insp-field-label">{tr('运行时间', 'Uptime')}</span>
+                    <span className="insp-field-val">{uptime || '—'}</span>
                   </div>
                   <div className="insp-row has-sep">
                     <span className="insp-field-label">{tr('创建时间', 'Created')}</span>
@@ -504,7 +804,7 @@ export const LinuxVMDetail: React.FC<Props> = ({ locale, driverID, vm, host, bus
                 </div>
                 {tailLines(logText)
                   ? (
-                    <pre style={{ maxHeight: 380, overflow: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-all', fontSize: 12, margin: 0 }}>
+                    <pre style={{ maxHeight: 420, overflow: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-all', fontSize: 12, margin: 0 }}>
                       {tailLines(logText)}
                     </pre>
                   )
@@ -533,8 +833,13 @@ export const LinuxVMDetail: React.FC<Props> = ({ locale, driverID, vm, host, bus
                     {kv(tr('安装镜像', 'Install image'), mediaName)}
                     {kv(tr('安装镜像路径', 'ISO path'), <span className="mono">{vm.iso || '—'}</span>)}
                     {kv(tr('系统盘', 'System disk'), <span className="mono">{vm.disk_path || 'disk.qcow2'}</span>)}
-                    {kv(tr('磁盘占用', 'Disk usage'), formatBytes(diskUsed, locale))}
+                    {kv(tr('磁盘占用', 'Disk usage'), `${formatBytes(diskActual, locale)} / ${formatBytes(diskTotal, locale)}`)}
                     {kv(tr('虚拟机目录', 'VM directory'), <span className="mono">{vm.directory || '—'}</span>)}
+                    {kv(tr('处理器', 'CPU'), tr(`${vm.cpus} 核`, `${vm.cpus} cores`))}
+                    {kv(tr('内存', 'Memory'), memText)}
+                    {kv(tr('清晰度', 'Resolution'), resLabel(baseRes))}
+                    {kv(tr('显示器数量', 'Displays'), String(baseDisplays))}
+                    {kv(tr('网络', 'Network'), networkLabel)}
                     {kv(tr('虚拟化加速', 'Acceleration'), vm.accel || '—')}
                     {kv(tr('进程 PID', 'Process PID'), vm.pid ? String(vm.pid) : '—')}
                     {kv(tr('创建时间', 'Created'), vm.created_at || '—')}

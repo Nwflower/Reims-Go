@@ -220,6 +220,7 @@ export const LinuxVMPage: React.FC<Props> = ({ locale, onError, onToast, selecte
         driverID={driverID ?? 'builtin.driver.reims-macos'}
         vm={focused}
         host={host}
+        onToast={onToast}
         busy={busy}
         onBack={backToList}
         onRefresh={load}

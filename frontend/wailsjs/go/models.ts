@@ -1202,6 +1202,10 @@ export namespace app {
 	    created_at?: string;
 	    pid?: number;
 	    accel?: string;
+	    resolution?: string;
+	    displays?: number;
+	    network_mode?: string;
+	    bridge?: string;
 	    running: boolean;
 
 	    static createFrom(source: any = {}) {
@@ -1224,6 +1228,29 @@ export namespace app {
 	        this.created_at = source["created_at"];
 	        this.pid = source["pid"];
 	        this.accel = source["accel"];
+	        this.resolution = source["resolution"];
+	        this.displays = source["displays"];
+	        this.network_mode = source["network_mode"];
+	        this.bridge = source["bridge"];
+	        this.running = source["running"];
+	    }
+	}
+
+	export class LinuxVMNetworkSettings {
+	    mode: string;
+	    bridge?: string;
+	    bridges?: string[];
+	    running: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new LinuxVMNetworkSettings(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.mode = source["mode"];
+	        this.bridge = source["bridge"];
+	        this.bridges = source["bridges"];
 	        this.running = source["running"];
 	    }
 	}

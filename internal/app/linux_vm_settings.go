@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
@@ -74,6 +75,20 @@ func (a *App) validateLinuxVMSet(opts reims.SetOpts) ([]reims.ValidationIssue, b
 			}
 		}
 	}
+	if opts.Resolution != "" && !validLinuxResolution(opts.Resolution) {
+		issues = append(issues, reims.ValidationIssue{
+			Field:   "resolution",
+			Code:    "invalid_resolution",
+			Message: "清晰度格式无效（例如 1280x720，范围 320x200 到 7680x4320）",
+		})
+	}
+	if opts.Displays != 0 && (opts.Displays < 1 || opts.Displays > 4) {
+		issues = append(issues, reims.ValidationIssue{
+			Field:   "displays",
+			Code:    "invalid_displays",
+			Message: "显示器数量需在 1 到 4 之间",
+		})
+	}
 	return issues, true
 }
 
@@ -107,8 +122,41 @@ func (a *App) applyLinuxVMSettings(opts reims.SetOpts) (handled bool, err error)
 			changed = true
 		}
 	}
+	if strings.TrimSpace(opts.Resolution) != "" {
+		res := strings.TrimSpace(opts.Resolution)
+		if conf.Resolution != res {
+			conf.Resolution = res
+			changed = true
+		}
+	}
+	if opts.Displays != 0 && conf.Displays != opts.Displays {
+		conf.Displays = opts.Displays
+		changed = true
+	}
+	if opts.Network != nil {
+		mode := "off"
+		bridge := ""
+		if *opts.Network {
+			mode = "nat"
+			if normalizeLinuxNetworkMode(conf.NetworkMode) == "bridge" {
+				mode = "bridge"
+				bridge = conf.Bridge
+			}
+		}
+		if normalizeLinuxNetworkMode(conf.NetworkMode) != mode || conf.Bridge != bridge {
+			conf.NetworkMode = mode
+			conf.Bridge = bridge
+			changed = true
+		}
+	}
 	if !changed {
 		return true, nil
+	}
+	if strings.TrimSpace(conf.Resolution) == "" {
+		conf.Resolution = linuxDefaultResolution
+	}
+	if conf.Displays < 1 || conf.Displays > 4 {
+		conf.Displays = 1
 	}
 	data, err := json.MarshalIndent(conf, "", "  ")
 	if err != nil {
@@ -118,7 +166,7 @@ func (a *App) applyLinuxVMSettings(opts reims.SetOpts) (handled bool, err error)
 		return true, err
 	}
 	// Keep the reims-ctl descriptor in step (used by the main list / Show).
-	_ = os.WriteFile(filepath.Join(vmDir, "vm.toml"), []byte(linuxVMTOML(opts.Name, conf.CPUs, conf.MemoryMiB)), 0o644)
+	_ = os.WriteFile(filepath.Join(vmDir, "vm.toml"), []byte(linuxVMTOML(opts.Name, conf.CPUs, conf.MemoryMiB, conf.Resolution)), 0o644)
 	a.emitLog("linux-vm", fmt.Sprintf("Updated Linux VM %s: %d vCPU, %d MB RAM", opts.Name, conf.CPUs, conf.MemoryMiB))
 	a.wakePoll()
 	a.emitStateChanged()

@@ -115,7 +115,7 @@ func TestProbeReimsCTLSupportsStartHeadlessConcurrent(t *testing.T) {
 func TestStartWithOptionsHeadless(t *testing.T) {
 	t.Run("supported passes --headless", func(t *testing.T) {
 		c, dir := headlessTestClient(t, "stdout")
-		if err := c.StartWithCompatOptions(t.Context(), "test", StartOpts{Headless: true}, nil, nil, nil); err != nil {
+		if err := c.StartWithCompatOptions(t.Context(), "test", CompatOptions{StartOpts: StartOpts{Headless: true}}, nil, nil, nil); err != nil {
 			t.Fatalf("StartWithCompatOptions headless failed: %v", err)
 		}
 		calls, err := os.ReadFile(filepath.Join(dir, "commands"))
@@ -126,7 +126,7 @@ func TestStartWithOptionsHeadless(t *testing.T) {
 
 	t.Run("unsupported runtime returns coded error without starting", func(t *testing.T) {
 		c, dir := headlessTestClient(t, "absent")
-		err := c.StartWithCompatOptions(t.Context(), "test", StartOpts{Headless: true}, nil, nil, nil)
+		err := c.StartWithCompatOptions(t.Context(), "test", CompatOptions{StartOpts: StartOpts{Headless: true}}, nil, nil, nil)
 		if err == nil {
 			t.Fatal("expected error for runtime without --headless")
 		}

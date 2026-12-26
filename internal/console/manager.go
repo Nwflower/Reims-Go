@@ -500,11 +500,10 @@ func (m *Manager) withConnMode(ctx context.Context, vmDir string, cancelIO bool,
 				}
 				return nil
 			}
-			if tracked.succeeded || ctx.Err() != nil || !isReconnectableErr(err) {
+			if tracked.replayUnsafe || ctx.Err() != nil || !isReconnectableErr(err) {
 				return err
 			}
-			// The cached socket went stale before any command succeeded;
-			// redial once transparently.
+			// Redial once for a failed read-only operation or an unsent input.
 		}
 	}
 	conn, err := dial(ctx, vmDir)
@@ -519,36 +518,46 @@ func (m *Manager) withConnMode(ctx context.Context, vmDir string, cancelIO bool,
 	return err
 }
 
-// trackingSession records whether at least one command succeeded on a borrowed
-// session, so a stale cached connection can be redialed only when retrying is
-// still safe.
+// trackingSession protects the entire operation, including multi-command
+// gestures. Losing the first reply does not mean the input was not delivered.
 type trackingSession struct {
 	qmpSession
-	succeeded bool
+	replayUnsafe bool
 }
 
 func (t *trackingSession) Execute(command string, args any) error {
 	err := t.qmpSession.Execute(command, args)
-	if err == nil {
-		t.succeeded = true
-	}
+	t.record(command, err)
 	return err
 }
 
 func (t *trackingSession) Query(command string, args any) (json.RawMessage, error) {
 	data, err := t.qmpSession.Query(command, args)
-	if err == nil {
-		t.succeeded = true
-	}
+	t.record(command, err)
 	return data, err
 }
 
 func (t *trackingSession) Screendump(path string) (string, error) {
 	format, err := t.qmpSession.Screendump(path)
-	if err == nil {
-		t.succeeded = true
-	}
+	t.record("screendump", err)
 	return format, err
+}
+
+func (t *trackingSession) record(command string, err error) {
+	if err == nil {
+		t.replayUnsafe = true
+		return
+	}
+	if command == "screendump" || command == "query-mice" {
+		return
+	}
+	// QMP's zero-byte write marker is private. Only retry a write to an
+	// already locally closed socket. A read failure or an ambiguous write
+	// failure must never replay a key stroke, click or paste.
+	var op *net.OpError
+	if !errors.As(err, &op) || op.Op != "write" || !errors.Is(op, net.ErrClosed) {
+		t.replayUnsafe = true
+	}
 }
 
 // runSession runs operation on conn and reports whether conn is still healthy

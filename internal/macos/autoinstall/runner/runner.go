@@ -22,7 +22,8 @@ type Options struct {
 	PostActionWait time.Duration
 	Watchdog       WatchdogConfig
 	NowFunc        func() time.Time
-	DisableSleep   bool
+	SleepFunc      func(context.Context, time.Duration) error
+	DisableSleep   bool // Legacy shorthand for a zero-delay SleepFunc.
 }
 
 func defaultOptions() Options {
@@ -95,6 +96,12 @@ func New(host hostclient.HostAPI, locator vision.VisualLocator, ruleEngine *rule
 	}
 	if opts.NowFunc == nil {
 		opts.NowFunc = def.NowFunc
+	}
+	if opts.SleepFunc == nil {
+		opts.SleepFunc = sleepContext
+		if opts.DisableSleep {
+			opts.SleepFunc = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
+		}
 	}
 	now := opts.NowFunc().UTC()
 	cp := Checkpoint{
@@ -266,9 +273,13 @@ func (r *Runner) recordRule(ruleID string) {
 }
 
 func (r *Runner) sleep(ctx context.Context, d time.Duration) error {
-	if r.opts.DisableSleep || d <= 0 {
+	if d <= 0 || ctx.Err() != nil {
 		return ctx.Err()
 	}
+	return r.opts.SleepFunc(ctx, d)
+}
+
+func sleepContext(ctx context.Context, d time.Duration) error {
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {

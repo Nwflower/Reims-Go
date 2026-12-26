@@ -26,6 +26,11 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 		t.Skip("POSIX sh is unavailable")
 	}
 	agent := string(GuestAgentScript())
+	cases, err := os.ReadFile("testdata/clipboard_agent_fixture.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clipboardShellFixture := clipboardShellFixtureHarness + strings.ReplaceAll(string(cases), "\r\n", "\n")
 	start := strings.Index(agent, "read_local_clipboard() {")
 	end := strings.Index(agent, "sync_files() {")
 	if start < 0 || end <= start {
@@ -215,5 +220,3 @@ func TestGuestAgentLocalFileClipboardPaths(t *testing.T) {
 		t.Fatalf("guest file clipboard paths: got %q, want %q, error %v", out, want, err)
 	}
 }
-
-const clipboardShellFixture = clipboardShellFixtureHarness + clipboardShellFixtureFileCases + clipboardShellFixtureSyncCases

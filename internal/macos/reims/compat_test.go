@@ -253,6 +253,47 @@ func TestStartWithCompatStaleGPUICD(t *testing.T) {
 	}
 }
 
+func TestStartWithCompatWHPXFallback(t *testing.T) {
+	const first = "show\ttest\nstart\ttest\n"
+	const applied = first + "show\ttest\nset\ttest\t--extra-args\t-cpu host -machine kernel-irqchip=off\n"
+	for _, tc := range []struct {
+		name                            string
+		enabled, failSave, wantCallback bool
+		wantCalls                       string
+	}{
+		{"disabled", false, false, false, first},
+		{"enabled", true, false, true, applied + "start\ttest\n"},
+		{"ledger failure", true, true, true, applied + "set\ttest\t--extra-args\t-cpu host\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			exe, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			c := Client{Binary: exe, Env: append(os.Environ(), "REIMS_TEST_CTL_DIR="+dir, "REIMS_TEST_CTL_WHPX=1")}
+			saveErr := errors.New("save ledger")
+			calls := 0
+			opts := CompatOptions{WHPXFallbackEnabled: tc.enabled, OnWHPXFallback: func() error {
+				calls++
+				if tc.failSave {
+					return saveErr
+				}
+				return nil
+			}}
+			// The fixture fails both launches. A successful set must still be recorded.
+			err = c.StartWithCompatOptions(t.Context(), "test", opts, nil, nil, nil)
+			if err == nil || errors.Is(err, saveErr) != tc.failSave || (calls == 1) != tc.wantCallback || calls > 1 {
+				t.Fatalf("start error=%v, callback count=%d", err, calls)
+			}
+			got, err := os.ReadFile(filepath.Join(dir, "commands"))
+			if err != nil || string(got) != tc.wantCalls {
+				t.Fatalf("commands=%q, err=%v, want %q", got, err, tc.wantCalls)
+			}
+		})
+	}
+}
+
 func TestMain(m *testing.M) {
 	if os.Getenv("REIMS_TEST_CTL_DIR") != "" {
 		// Client.run invokes the test binary with the original ctl arguments.
@@ -437,6 +478,19 @@ func TestHelperProcess(t *testing.T) {
 	}
 	if os.Getenv("REIMS_TEST_DEVICES") != "" {
 		deviceTestCommand(t, args)
+		return
+	}
+	if os.Getenv("REIMS_TEST_CTL_WHPX") == "1" {
+		switch args[0] {
+		case "show":
+			fmt.Println("test\n  state  stopped\n  extra args  -cpu host")
+		case "start":
+			fmt.Fprintln(os.Stderr, "WHPX: Failed to enable nested virtualization, hr=80370302")
+			os.Exit(1)
+		case "set":
+		default:
+			t.Fatalf("unexpected WHPX command %q", args)
+		}
 		return
 	}
 	if headlessHelpMode != "" {

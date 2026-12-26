@@ -46,10 +46,7 @@ func (r *Runner) stepInstallWait(ctx context.Context, wd *Watchdog) error {
 	sawTerminal := false
 	sawRebootOrProgress := false
 	confirmStreak := 0
-	requiredConfirms := 2
-	if r.opts.DisableSleep {
-		requiredConfirms = 1
-	}
+	const requiredConfirms = 2
 	initialXNU := -1
 	initialColdReboots := -1
 

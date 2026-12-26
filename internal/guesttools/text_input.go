@@ -159,89 +159,22 @@ func (s *Server) InjectText(ctx context.Context, vmName, text string, pasteFn fu
 }
 
 func (s *Server) handleTextInput(w http.ResponseWriter, r *http.Request) {
-	vmSnap := s.authenticate(r)
-	if vmSnap == nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	waitSec := MaxLongPollSec
-	if rawWait := r.URL.Query().Get("wait"); rawWait != "" {
-		if n, err := strconv.Atoi(rawWait); err == nil && n >= 0 {
-			if n > MaxLongPollSec {
-				n = MaxLongPollSec
-			}
-			waitSec = n
+	item := pollGuestInput(s, w, r, func(vm *registeredVM) (*int, *time.Time) {
+		return &vm.textWaiters, &vm.lastTextPoll
+	}, func(vm *registeredVM) (*pendingTextInput, <-chan struct{}) {
+		if len(vm.textQueue) == 0 {
+			return nil, vm.textNotify
 		}
-	}
-
-	s.mu.Lock()
-	vm := s.vms[vmSnap.key]
-	if vm == nil {
-		s.mu.Unlock()
-		http.Error(w, "vm not found", http.StatusNotFound)
-		return
-	}
-	vm.textWaiters++
-	vm.lastTextPoll = time.Now()
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		if cur := s.vms[vmSnap.key]; cur != nil {
-			if cur.textWaiters > 0 {
-				cur.textWaiters--
-			}
-			cur.lastTextPoll = time.Now()
-		}
-		s.mu.Unlock()
-	}()
-
-	deadline := time.Now().Add(time.Duration(waitSec) * time.Second)
-	for {
-		s.mu.Lock()
-		cur := s.vms[vmSnap.key]
-		if cur == nil {
-			s.mu.Unlock()
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		if len(cur.textQueue) > 0 {
-			item := cur.textQueue[0]
-			cur.textQueue = cur.textQueue[1:]
-			cur.textActive[item.id] = item
-			cur.lastSeen = time.Now()
-			cur.lastTextPoll = time.Now()
-			s.mu.Unlock()
-
-			w.Header().Set("X-Input-Id", item.id)
-			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			_, _ = w.Write([]byte(item.text))
-			return
-		}
-		ch := cur.textNotify
-		s.mu.Unlock()
-
-		rem := time.Until(deadline)
-		if waitSec <= 0 || rem <= 0 {
-			s.touchLastSeen(vmSnap.key)
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		timer := time.NewTimer(rem)
-		select {
-		case <-ch:
-			timer.Stop()
-		case <-timer.C:
-			s.touchLastSeen(vmSnap.key)
-			w.WriteHeader(http.StatusNoContent)
-			return
-		case <-r.Context().Done():
-			timer.Stop()
-			return
-		}
+		input := vm.textQueue[0]
+		vm.textQueue[0] = nil
+		vm.textQueue = vm.textQueue[1:]
+		vm.textActive[input.id] = input
+		return input, nil
+	})
+	if item != nil {
+		w.Header().Set("X-Input-Id", item.id)
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = w.Write([]byte(item.text))
 	}
 }
 
@@ -263,18 +196,22 @@ func (s *Server) handleTextInputAck(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	vm := s.vms[vmSnap.key]
 	var item *pendingTextInput
-	if vm != nil {
+	if vm != nil && vm.token == vmSnap.token && vm.regGen == vmSnap.regGen {
 		item = vm.textActive[id]
+		if item != nil {
+			// The closed channel is the acknowledgement flag. Check and
+			// close under the same lock, then let all ACKs await doneCh.
+			select {
+			case <-item.ackCh:
+			default:
+				close(item.ackCh)
+			}
+		}
 	}
 	s.mu.Unlock()
 	if item == nil {
 		w.WriteHeader(http.StatusOK)
 		return
-	}
-	select {
-	case <-item.ackCh:
-	default:
-		close(item.ackCh)
 	}
 	// Block until host finishes QMP Command+V + settle so the guest does not
 	// restore its previous clipboard before macOS reads NSPasteboard.

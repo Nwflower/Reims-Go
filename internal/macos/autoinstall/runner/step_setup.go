@@ -232,7 +232,7 @@ func (r *Runner) waitAfterRuleAction(ctx context.Context, beforeImg image.Image,
 		return err
 	}
 	budget := time.Duration(rule.Verify.WaitChangeMS) * time.Millisecond
-	if r.opts.DisableSleep || beforeImg == nil || budget <= r.opts.PostActionWait {
+	if beforeImg == nil || budget <= r.opts.PostActionWait {
 		return nil
 	}
 	step := r.opts.PostActionWait
@@ -242,7 +242,8 @@ func (r *Runner) waitAfterRuleAction(ctx context.Context, beforeImg image.Image,
 	if step > 2*time.Second {
 		step = 2 * time.Second
 	}
-	deadline := r.opts.NowFunc().Add(budget - r.opts.PostActionWait)
+	remaining := budget - r.opts.PostActionWait
+	deadline := r.opts.NowFunc().Add(remaining)
 	for {
 		if err := r.waitIfPaused(ctx); err != nil {
 			return err
@@ -260,7 +261,7 @@ func (r *Runner) waitAfterRuleAction(ctx context.Context, beforeImg image.Image,
 		if nextMeta.Blank || nextImg == nil || vision.FrameDiffRatio(beforeImg, nextImg) > 0.015 {
 			return nil
 		}
-		rem := deadline.Sub(r.opts.NowFunc())
+		rem := min(remaining, deadline.Sub(r.opts.NowFunc()))
 		if rem <= 0 {
 			return nil
 		}
@@ -270,6 +271,7 @@ func (r *Runner) waitAfterRuleAction(ctx context.Context, beforeImg image.Image,
 		if err := r.sleep(ctx, rem); err != nil {
 			return err
 		}
+		remaining -= rem
 	}
 }
 

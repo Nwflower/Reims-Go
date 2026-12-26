@@ -212,92 +212,94 @@ func (s *Server) EnqueueDropEvent(vmKey string, ev DropEvent) bool {
 	return true
 }
 
-func (s *Server) handleDropEvents(w http.ResponseWriter, r *http.Request) {
-	vmSnap := s.authenticate(r)
-	if vmSnap == nil {
+// pollGuestInput owns the waiter for one authenticated session. Both callbacks
+// run under s.mu. take returns a notification channel while the queue is empty.
+func pollGuestInput[T any](s *Server, w http.ResponseWriter, r *http.Request,
+	stats func(*registeredVM) (*int, *time.Time),
+	take func(*registeredVM) (*T, <-chan struct{}),
+) *T {
+	snap := s.authenticate(r)
+	if snap == nil {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
+		return nil
 	}
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
+		return nil
 	}
 	waitSec := MaxLongPollSec
-	if rawWait := r.URL.Query().Get("wait"); rawWait != "" {
-		if n, err := strconv.Atoi(rawWait); err == nil && n >= 0 {
-			if n > MaxLongPollSec {
-				n = MaxLongPollSec
-			}
-			waitSec = n
-		}
+	if n, err := strconv.Atoi(r.URL.Query().Get("wait")); err == nil && n >= 0 {
+		waitSec = min(n, MaxLongPollSec)
 	}
 
 	s.mu.Lock()
-	vm := s.vms[vmSnap.key]
-	if vm == nil || vm.token != vmSnap.token {
+	vm := s.vms[snap.key]
+	if vm == nil || vm.token != snap.token || vm.regGen != snap.regGen {
 		s.mu.Unlock()
 		http.Error(w, "vm not found", http.StatusNotFound)
-		return
+		return nil
 	}
-	vm.dropWaiters++
-	vm.lastDropPoll = time.Now()
+	waiters, lastPoll := stats(vm)
+	*waiters++
+	*lastPoll = time.Now()
 	s.mu.Unlock()
+	valid := func() bool { return s.vms[snap.key] == vm && vm.token == snap.token }
 	defer func() {
 		s.mu.Lock()
-		if cur := s.vms[vmSnap.key]; cur == vm && cur.token == vmSnap.token {
-			if cur.dropWaiters > 0 {
-				cur.dropWaiters--
+		// A token rotation reuses the object. Always release our waiter,
+		// but never refresh timestamps for a different session.
+		*waiters--
+		if valid() {
+			*lastPoll = time.Now()
+			if r.Context().Err() == nil {
+				vm.lastSeen = *lastPoll
 			}
-			cur.lastDropPoll = time.Now()
 		}
 		s.mu.Unlock()
 	}()
 
-	deadline := time.Now().Add(time.Duration(waitSec) * time.Second)
+	timer := time.NewTimer(time.Duration(waitSec) * time.Second)
+	defer timer.Stop()
 	for {
 		s.mu.Lock()
-		cur := s.vms[vmSnap.key]
-		if cur != vm || cur.token != vmSnap.token {
+		if !valid() {
 			s.mu.Unlock()
 			w.WriteHeader(http.StatusNoContent)
-			return
+			return nil
 		}
-		cur.pruneDropEvents(time.Now())
-		if len(cur.dropQueue) > 0 {
-			item := cur.dropQueue[0]
-			cur.dropQueue[0] = nil
-			cur.dropQueue = cur.dropQueue[1:]
-			cur.dropActive[item.DropID] = item
-			now := time.Now()
-			cur.lastSeen = now
-			cur.lastDropPoll = now
-			s.mu.Unlock()
-
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(item)
-			return
-		}
-		ch := cur.dropNotify
+		item, notify := take(vm)
 		s.mu.Unlock()
-
-		rem := time.Until(deadline)
-		if waitSec <= 0 || rem <= 0 {
-			s.touchLastSeen(vmSnap.key)
-			w.WriteHeader(http.StatusNoContent)
-			return
+		if item != nil {
+			return item
 		}
-		timer := time.NewTimer(rem)
 		select {
-		case <-ch:
-			timer.Stop()
+		case <-notify:
 		case <-timer.C:
-			s.touchLastSeen(vmSnap.key)
 			w.WriteHeader(http.StatusNoContent)
-			return
+			return nil
 		case <-r.Context().Done():
-			timer.Stop()
-			return
+			return nil
 		}
+	}
+}
+
+func (s *Server) handleDropEvents(w http.ResponseWriter, r *http.Request) {
+	item := pollGuestInput(s, w, r, func(vm *registeredVM) (*int, *time.Time) {
+		return &vm.dropWaiters, &vm.lastDropPoll
+	}, func(vm *registeredVM) (*DropEvent, <-chan struct{}) {
+		vm.pruneDropEvents(time.Now())
+		if len(vm.dropQueue) == 0 {
+			return nil, vm.dropNotify
+		}
+		ev := vm.dropQueue[0]
+		vm.dropQueue[0] = nil
+		vm.dropQueue = vm.dropQueue[1:]
+		vm.dropActive[ev.DropID] = ev
+		return ev, nil
+	})
+	if item != nil {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(item)
 	}
 }
 

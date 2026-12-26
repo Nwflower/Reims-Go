@@ -132,9 +132,6 @@ func (r *Runner) waitForTerminalReady(ctx context.Context, maxChecks int) (bool,
 		if tScan, err := r.locator.ScanROI(ctx, wImg, "terminal", nil); err == nil && terminalLooksReady(tScan.Text) {
 			return true, true, nil
 		}
-		if r.opts.DisableSleep {
-			break
-		}
 	}
 	return opened, false, nil
 }
@@ -196,7 +193,7 @@ func (r *Runner) stepOfflineTerminal(ctx context.Context, wd *Watchdog) error {
 			// Terminal is already foreground but shell prompt is not ready yet; wait a
 			// bounded number of polls instead of re-launching Terminal or spinning forever.
 			r.terminalNotReadyPolls++
-			if !r.opts.DisableSleep && r.terminalNotReadyPolls <= 3 {
+			if r.terminalNotReadyPolls <= 3 {
 				return r.sleep(ctx, r.opts.PollInterval)
 			}
 			r.terminalNotReadyPolls = 0
@@ -242,6 +239,7 @@ func (r *Runner) stepOfflineTerminal(ctx context.Context, wd *Watchdog) error {
 		}
 		r.setState(ctx, StageOfflineTerminal, StatusRunning, "已识别恢复界面，使用快捷键打开终端", "")
 		opened, shellReady := false, false
+		var wErr error
 		if err := r.host.KeyPress(ctx, r.cfg.VM, "t", "shift", "meta_l"); err != nil {
 			if errors.Is(err, context.Canceled) || isPermissionDeniedError(err) ||
 				strings.Contains(err.Error(), "session_paused") ||
@@ -250,7 +248,6 @@ func (r *Runner) stepOfflineTerminal(ctx context.Context, wd *Watchdog) error {
 			}
 			// Non-fatal hotkey error: fall through cleanly to Utilities -> Terminal menu click.
 		} else {
-			var wErr error
 			opened, shellReady, wErr = r.waitForTerminalReady(ctx, 3)
 			if wErr != nil {
 				return wErr
@@ -259,16 +256,10 @@ func (r *Runner) stepOfflineTerminal(ctx context.Context, wd *Watchdog) error {
 		if opened || shellReady {
 			r.recordRule("recovery.open_terminal_hotkey")
 			if !shellReady {
-				checks := 3
-				if r.opts.DisableSleep {
-					checks = 1
-				}
-				o2, s2, wErr := r.waitForTerminalReady(ctx, checks)
+				_, shellReady, wErr = r.waitForTerminalReady(ctx, 3)
 				if wErr != nil {
 					return wErr
 				}
-				opened = opened || o2
-				shellReady = shellReady || s2
 			}
 		} else {
 			// 2. Fallback path: open Utilities -> Terminal via OCR menu clicks.
@@ -304,16 +295,10 @@ func (r *Runner) stepOfflineTerminal(ctx context.Context, wd *Watchdog) error {
 				return err
 			}
 			r.recordRule("recovery.open_terminal_menu_fallback")
-			checks := 4
-			if r.opts.DisableSleep {
-				checks = 1
-			}
-			o2, s2, wErr := r.waitForTerminalReady(ctx, checks)
+			_, shellReady, wErr = r.waitForTerminalReady(ctx, 4)
 			if wErr != nil {
 				return wErr
 			}
-			opened = o2
-			shellReady = s2
 		}
 		if !shellReady {
 			return r.pauseAndWaitResume(ctx, "terminal_not_ready", "恢复终端尚未显示命令提示符，请确认焦点在终端窗口后点击继续", menuScan.Text)

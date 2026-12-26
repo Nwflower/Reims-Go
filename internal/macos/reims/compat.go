@@ -191,23 +191,13 @@ func IsWHPXNoAcceleratorError(output string) bool {
 		strings.Contains(output, "failed to initialize whpx: No space left on device")
 }
 
-// IsWHPXNestedVirtError reports whether QEMU exited because WHPX failed to
-// enable nested virtualization (e.g. hr=80370302 WHV_E_UNKNOWN_PROPERTY on
-// Windows 11 builds that advertise Bank1.NestedVirtSupport but reject
-// WHvPartitionPropertyCodeNestedVirtualization; qemu-reims-vgpu 4571bc5
-// target/i386/whpx/whpx-all.c:3471-3484). Non-fatal advisories emitted by
-// nested-virt-nonfatal runtimes ("going on without it" / "continuing without
-// nested virt") are excluded so unrelated start failures do not permanently
-// inject `-machine kernel-irqchip=off`.
+// IsWHPXNestedVirtError excludes nested-virt-nonfatal advisories so an
+// unrelated launch failure cannot permanently disable the kernel irqchip.
 func IsWHPXNestedVirtError(output string) bool {
 	for line := range strings.SplitSeq(output, "\n") {
-		if !strings.Contains(line, "WHPX: Failed to enable nested virtualization") {
-			continue
+		if strings.Contains(line, "WHPX: Failed to enable nested virtualization") && !IsBenignWHPXNestedVirtAdvisory(line) {
+			return true
 		}
-		if IsBenignWHPXNestedVirtAdvisory(line) {
-			continue
-		}
-		return true
 	}
 	return false
 }
@@ -235,11 +225,7 @@ func MergeKernelIrqchipOffArgs(existing string) string {
 	if HasKernelIrqchipArg(trimmed) {
 		return trimmed
 	}
-	const flag = "-machine kernel-irqchip=off"
-	if trimmed == "" {
-		return flag
-	}
-	return trimmed + " " + flag
+	return strings.TrimSpace(trimmed + " -machine kernel-irqchip=off")
 }
 
 type captureWriter struct {
@@ -385,14 +371,22 @@ func failedICDCheck(output string) icdCheck {
 	return icdPreflight
 }
 
+// CompatOptions controls repairs for a single start. OnWHPXFallback records
+// ownership after a successful set, even if the subsequent retry fails.
+type CompatOptions struct {
+	StartOpts
+	WHPXFallbackEnabled bool
+	OnWHPXFallback      func() error
+}
+
 // StartWithCompat recovers from stale Windows Vulkan manifests and the WHPX
 // nested-virtualization property error (hr=80370302).
 func (c *Client) StartWithCompat(ctx context.Context, name string, stdout, stderr io.Writer, onNote func(string)) error {
-	return c.StartWithCompatOptions(ctx, name, StartOpts{}, stdout, stderr, onNote)
+	return c.StartWithCompatOptions(ctx, name, CompatOptions{WHPXFallbackEnabled: true}, stdout, stderr, onNote)
 }
 
 // StartWithCompatOptions runs StartWithCompat with single-start options such as Headless.
-func (c *Client) StartWithCompatOptions(ctx context.Context, name string, opts StartOpts, stdout, stderr io.Writer, onNote func(string)) error {
+func (c *Client) StartWithCompatOptions(ctx context.Context, name string, opts CompatOptions, stdout, stderr io.Writer, onNote func(string)) error {
 	if opts.Headless && !c.SupportsStartHeadless() {
 		return i18n.NewCodedError(c.Locale, "E_HEADLESS_UNSUPPORTED_RUNTIME", "err.headless.unsupported_runtime", nil, nil)
 	}
@@ -402,7 +396,7 @@ func (c *Client) StartWithCompatOptions(ctx context.Context, name string, opts S
 	start := func() (string, error) {
 		outCap := &captureWriter{dst: stdout}
 		errCap := &captureWriter{dst: stderr}
-		err := c.StartWithOptions(ctx, name, opts, outCap, errCap)
+		err := c.StartWithOptions(ctx, name, opts.StartOpts, outCap, errCap)
 		return outCap.String() + "\n" + errCap.String(), err
 	}
 	combined, err := start()
@@ -421,21 +415,18 @@ func (c *Client) StartWithCompatOptions(ctx context.Context, name string, opts S
 			}
 		}
 	}
-	if IsWHPXNoAcceleratorError(combined) {
-		msg := i18n.T(c.Locale, "err.whpx_no_hypervisor")
+	code := "whpx_no_hypervisor"
+	if !IsWHPXNoAcceleratorError(combined) {
+		code, _ = host.DiagnoseGPULog(combined)
+	}
+	if code != "" {
+		msg := i18n.T(c.Locale, "err."+code)
 		if onNote != nil {
 			onNote(msg)
 		}
 		return fmt.Errorf("%s (%w)", msg, err)
 	}
-	if gpuCode, _ := host.DiagnoseGPULog(combined); gpuCode != "" {
-		msg := i18n.T(c.Locale, "err."+gpuCode)
-		if onNote != nil {
-			onNote(msg)
-		}
-		return fmt.Errorf("%s (%w)", msg, err)
-	}
-	if !IsWHPXNestedVirtError(combined) {
+	if !opts.WHPXFallbackEnabled || !IsWHPXNestedVirtError(combined) {
 		return err
 	}
 	cur, serr := c.Show(ctx, name)
@@ -444,10 +435,16 @@ func (c *Client) StartWithCompatOptions(ctx context.Context, name string, opts S
 	}
 	merged := MergeKernelIrqchipOffArgs(cur.ExtraArgs)
 	if setErr := c.Set(ctx, SetOpts{Name: name, ExtraArgs: &merged}, io.Discard, io.Discard); setErr != nil {
-		return err
+		return errors.Join(err, setErr)
+	}
+	if opts.OnWHPXFallback != nil {
+		if saveErr := opts.OnWHPXFallback(); saveErr != nil {
+			restoreErr := c.Set(ctx, SetOpts{Name: name, ExtraArgs: &cur.ExtraArgs}, io.Discard, io.Discard)
+			return errors.Join(err, saveErr, restoreErr)
+		}
 	}
 	if onNote != nil {
 		onNote("WHPX host rejected nested virtualization property (hr=80370302); applied -machine kernel-irqchip=off and retrying start...")
 	}
-	return c.StartWithOptions(ctx, name, opts, stdout, stderr)
+	return c.StartWithOptions(ctx, name, opts.StartOpts, stdout, stderr)
 }

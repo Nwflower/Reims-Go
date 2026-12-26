@@ -128,6 +128,8 @@ func (d *ReimsMacOSDriver) startWithHost(ctx context.Context, req driver.StartRe
 	if err != nil {
 		return driver.StartResult{}, err
 	}
+	compat := d.prepareWHPXFallback(cfg, active, cur.Directory, userExtraArgs, rep, &ownerIntent, ledger)
+	compat.Headless = headless
 	intents := append(append([]plugin.StartIntent(nil), req.Intents...), ownerIntent)
 	reconciled := plugin.ReconcileStartIntentsForDriver(baseArgs, ledger, req.ActivePlugins, d.opts.OwnerID, intents)
 	reconciled.Changed = strings.TrimSpace(cur.ExtraArgs) != reconciled.ExtraArgs
@@ -158,7 +160,7 @@ func (d *ReimsMacOSDriver) startWithHost(ctx context.Context, req driver.StartRe
 			return driver.StartResult{}, fmt.Errorf("clear native aspect lock record: %w", err)
 		}
 	}
-	if err := c.StartWithCompatOptions(ctx, ref.Name, reims.StartOpts{Headless: headless}, stdout, stderr, func(msg string) { startLog(stderr, msg) }); err != nil {
+	if err := c.StartWithCompatOptions(ctx, ref.Name, compat, stdout, stderr, func(msg string) { startLog(stderr, msg) }); err != nil {
 		return driver.StartResult{}, err
 	}
 	if nativeAspectLock {
@@ -278,7 +280,6 @@ func (d *ReimsMacOSDriver) prepareStart(ctx context.Context, cfg config.Config, 
 			return in, false, fmt.Errorf("build Guest Tools disk image: %w", err)
 		}
 	}
-	d.prepareWHPXFallback(cfg, active, cur, rep, &in)
 	if err := d.prepareColdReboot(cfg, name, cur.Directory, rep, &in); err != nil {
 		return in, false, err
 	}
@@ -367,26 +368,33 @@ func (d *ReimsMacOSDriver) prepareGuestLang(ctx context.Context, cfg config.Conf
 	return nil
 }
 
-func (d *ReimsMacOSDriver) prepareWHPXFallback(cfg config.Config, active rt.Installed, cur reims.VMDetail, rep host.Report, in *plugin.StartIntent) {
-	if rep.Capabilities.Provider != "" && rep.Capabilities.Provider != host.ProviderWHPX {
-		in.ClearKeys = append(in.ClearKeys, keyKernelIrqchip)
-		return
+func (d *ReimsMacOSDriver) prepareWHPXFallback(cfg config.Config, active rt.Installed, vmDir, userArgs string, rep host.Report, in *plugin.StartIntent, ledger *plugin.ArgLedger) reims.CompatOptions {
+	in.ClearKeys = append(in.ClearKeys, keyKernelIrqchip)
+	if !optionEnabled(d.opts.WHPXFallbackEnabled) || reims.HasKernelIrqchipArg(userArgs) ||
+		(rep.Capabilities.Provider != "" && rep.Capabilities.Provider != host.ProviderWHPX) ||
+		rep.NeedsColdRebootWorkaround || active.Manifest.HasCapability("nested-virt-nonfatal") {
+		return reims.CompatOptions{}
 	}
-	needed := !rep.NeedsColdRebootWorkaround && rep.WHPXCaps.KernelIrqchipAvailable && !rep.WHPXCaps.NestedVirtProperty
-	if !optionEnabled(d.opts.WHPXFallbackEnabled) || !needed || active.Manifest.HasCapability("nested-virt-nonfatal") {
-		in.ClearKeys = append(in.ClearKeys, keyKernelIrqchip)
-		return
+	frag := plugin.ArgFragment{PluginID: d.opts.OwnerID, Key: keyKernelIrqchip,
+		Tokens: qmp.SplitArgs(reims.MergeKernelIrqchipOffArgs("")), Builtin: true, Priority: 90}
+	if !rep.WHPXCaps.KernelIrqchipAvailable || rep.WHPXCaps.NestedVirtProperty {
+		// A failed launch can contradict the probe. The initial reconciliation
+		// clears our old fragment before this callback can run.
+		return reims.CompatOptions{WHPXFallbackEnabled: true, OnWHPXFallback: func() error {
+			ledger.Owners[frag.PluginID] = append(ledger.Owners[frag.PluginID], frag)
+			if err := plugin.SaveArgLedger(vmDir, ledger); err != nil {
+				return fmt.Errorf("save WHPX fallback argument ledger: %w", err)
+			}
+			return nil
+		}}
 	}
-	if reims.HasKernelIrqchipArg(cur.ExtraArgs) {
-		return
-	}
-	in.Args = append(in.Args, plugin.ArgFragment{PluginID: d.opts.OwnerID, Key: keyKernelIrqchip,
-		Tokens: []string{"-machine", "kernel-irqchip=off"}, Builtin: true, Priority: 90})
+	in.Args = append(in.Args, frag)
 	code := rep.WHPXCaps.NestedVirtProbeError
 	if code == "" {
 		code = "unsupported"
 	}
 	in.Warnings = append(in.Warnings, i18n.M(cfg.Locale, "vmstart.compat.nested_virt", i18n.Vars{"code": code}))
+	return reims.CompatOptions{} // Already applied by the initial reconciliation.
 }
 
 func (d *ReimsMacOSDriver) prepareColdReboot(cfg config.Config, name, vmDir string, rep host.Report, in *plugin.StartIntent) error {

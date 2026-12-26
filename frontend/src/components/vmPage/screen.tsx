@@ -67,7 +67,7 @@ export const VMScreen: React.FC<{
   useEffect(() => { prev.current = shown }, [shown])
 
   const act = onShow ?? onStart
-  const hasHoverDock = running && (onScreenshot || onFullscreen)
+  const hasHoverDock = running && !embed && (onScreenshot || onFullscreen)
 
   return (
     <div
@@ -89,7 +89,7 @@ export const VMScreen: React.FC<{
             </span>
           )}
 
-          {running && onShow && !hasHoverDock && (
+          {running && onShow && !hasHoverDock && !embed && (
             <span className="vm-screen-chip" aria-hidden="true">
               <AppWindow size={13} /> {showLabel}
             </span>

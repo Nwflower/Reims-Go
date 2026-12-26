@@ -524,7 +524,14 @@ export const VMPage: React.FC<Props> = ({
               art={guestArt
                 ? <GuestArt family={guestFamily} shape="screen" className="vm-screen-art" />
                 : <VersionArt shape="screen" className="vm-screen-art" major={macosMajor} name={shownName} />}
-              embed={running && liveFrame ? <VMFrameView locale={locale} frame={liveFrame} running={running} /> : undefined}
+              embed={running ? (
+                <VMFrameView
+                  locale={locale}
+                  frame={liveFrame}
+                  running={running}
+                  onScreenshot={!busy && features.screenshot ? () => onAction('screenshot') : undefined}
+                />
+              ) : undefined}
               running={running}
               startLabel={suspended ? tr('resume') : tr('start')}
               showLabel={tr('showWindow')}

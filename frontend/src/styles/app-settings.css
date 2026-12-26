@@ -299,7 +299,7 @@
 /* Embedded macOS/Windows guest display: high-rate frame stream painted into
    the display glass, with a bottom-right zoom control. */
 .vm-frame-wrap { position: absolute; inset: 0; z-index: 1; background: #0b0c0f; overflow: hidden; }
-.vm-frame-img { display: block; width: 100%; height: 100%; user-select: none; }
+.vm-frame-img { display: block; width: 100%; height: 100%; object-fit: cover; user-select: none; }
 .vm-frame-empty {
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
   color: rgba(245, 245, 247, 0.6); font-size: 12px;
@@ -308,24 +308,16 @@
   position: absolute; right: 12px; bottom: 12px; height: 34px; padding: 0 4px;
   border-radius: 999px; display: flex; align-items: center; gap: 2px;
   background: rgba(26, 27, 32, 0.84); border: 1px solid rgba(255, 255, 255, 0.16);
+  z-index: 2;
 }
-/* Zoomed: the embedded picture expands to fill the preview area. */
+/* Zoomed: the embedded picture is enlarged into a page-level overlay (rendered
+   through a portal so the preview's transforms/clipping cannot crop it). */
+.vm-frame-wrap.is-zoomed {
+  position: fixed; inset: 0; z-index: 90; padding: 28px;
+  background: rgba(8, 9, 12, 0.92); backdrop-filter: blur(10px);
+}
 .vm-frame-wrap.is-zoomed .vm-frame-img { object-fit: contain; }
-/* Embedded macOS/Windows guest display: high-rate frame stream painted into
-   the display glass, with a bottom-right zoom control. */
-.vm-frame-wrap { position: absolute; inset: 0; z-index: 1; background: #0b0c0f; overflow: hidden; }
-.vm-frame-img { display: block; width: 100%; height: 100%; user-select: none; }
-.vm-frame-empty {
-  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-  color: rgba(245, 245, 247, 0.6); font-size: 12px;
-}
-.vm-frame-controls {
-  position: absolute; right: 12px; bottom: 12px; height: 34px; padding: 0 4px;
-  border-radius: 999px; display: flex; align-items: center; gap: 2px;
-  background: rgba(26, 27, 32, 0.84); border: 1px solid rgba(255, 255, 255, 0.16);
-}
-/* Zoomed: the embedded picture expands to fill the preview area. */
-.vm-frame-wrap.is-zoomed .vm-frame-img { object-fit: contain; }
+.vm-frame-wrap.is-zoomed .vm-frame-controls { right: 20px; bottom: 20px; }
 /* A non-macOS guest's picture (GuestArt) in place of the macOS version artwork. */
 .guest-art {
   display: grid; place-items: center; width: 100%; height: 100%; color: #ffffff;

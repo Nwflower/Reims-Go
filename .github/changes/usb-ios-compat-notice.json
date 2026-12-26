@@ -1,0 +1,7 @@
+{
+  "group": "improvements",
+  "order": 0,
+  "authors": ["Nwflower"],
+  "zh": "Windows 的 USB 重定向列表会提示 macOS 可能无法识别分配的 iPhone 或 iPad，并提供已知限制说明。仍可照常分配设备。",
+  "en": "On Windows, the USB redirection list now explains why macOS may not recognize an assigned iPhone or iPad and links to the known limitation. You can still assign the device."
+}

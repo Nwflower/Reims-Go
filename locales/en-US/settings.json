@@ -10,6 +10,8 @@
   "extraSubnet": "Private IPv4 subnet",
   "extraDetach": "Detach",
   "usbDevices": "USB redirection",
+  "usbIOSCompatibility": "The Windows USB backend cannot yet switch between the USB configurations macOS requires for iOS devices. macOS may not recognize this device after assignment. Single-configuration devices such as standard USB drives are unaffected.",
+  "usbIOSKnownIssue": "View known limitation (#31)",
   "usbDeviceHint": "Selected devices may become unavailable to the host. The runtime tries to hotplug them while running. Some changes take effect at the next start.",
   "usbList": "List USB devices",
   "usbEmpty": "No USB devices are available for redirection.",

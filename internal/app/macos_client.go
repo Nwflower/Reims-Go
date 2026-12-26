@@ -185,19 +185,22 @@ func (a *App) ensureNpcap(ctx context.Context, c networkControlClient, heldDirs 
 	if packetbridge.Available() == nil {
 		return nil
 	}
+	var release func()
 	if c != nil {
-		release, _, err := lockNetworkVMs(ctx, c, heldDirs...)
-		if err != nil {
+		var err error
+		if release, _, err = lockNetworkVMs(ctx, c, heldDirs...); err != nil {
 			return err
 		}
-		defer release()
+		defer func() {
+			if release != nil {
+				release()
+			}
+		}()
 	}
 	checkIdle := func(ctx context.Context) error {
-		running, err := a.networkRunningVMs(ctx)
-		if err != nil {
+		if running, err := a.networkRunningVMs(ctx); err != nil {
 			return err
-		}
-		if len(running) > 0 {
+		} else if len(running) > 0 {
 			return networkmsg.Error("all_stop_first", nil, "names", strings.Join(running, ", "))
 		}
 		return nil
@@ -208,7 +211,9 @@ func (a *App) ensureNpcap(ctx context.Context, c networkControlClient, heldDirs 
 	a.mu.Lock()
 	root := a.cfg.DataRoot
 	a.mu.Unlock()
-	return packetbridge.EnsureInstalled(ctx, filepath.Join(root, "cache"), checkIdle, func(key string) { a.emitLog("network", networkmsg.Text(a.locale(), key)) })
+	onDone := release
+	release = nil
+	return packetbridge.EnsureInstalled(ctx, filepath.Join(root, "cache"), checkIdle, func(key string) { a.emitLog("network", networkmsg.Text(a.locale(), key)) }, onDone)
 }
 
 // 恢复挂起虚拟机仅重开已保存的宿主通道，不修改封存的设备参数。

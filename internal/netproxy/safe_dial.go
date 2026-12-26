@@ -291,23 +291,42 @@ func dialValidatedAddrs(
 		fallbackDelay = defaultFallbackDelay
 	}
 	attemptCtx, cancelAll := context.WithCancel(ctx)
-	defer cancelAll()
+	done := make(chan struct{})
+	defer func() {
+		cancelAll()
+		close(done)
+	}()
 
 	type dialResult struct {
 		conn net.Conn
 		err  error
 	}
-	results := make(chan dialResult, len(addrs))
+	results := make(chan dialResult)
 	startAttempt := func(addr netip.Addr) {
 		target := net.JoinHostPort(addr.String(), port)
 		go func() {
 			conn, err := dialStep(attemptCtx, network, target)
 			if err == nil && attemptCtx.Err() != nil {
-				_ = conn.Close()
+				if conn != nil {
+					_ = conn.Close()
+				}
 				err = attemptCtx.Err()
 				conn = nil
 			}
-			results <- dialResult{conn: conn, err: err}
+			if err != nil {
+				select {
+				case results <- dialResult{err: err}:
+				case <-done:
+				}
+				return
+			}
+			select {
+			case results <- dialResult{conn: conn}:
+			case <-done:
+				if conn != nil {
+					_ = conn.Close()
+				}
+			}
 		}()
 	}
 
@@ -328,6 +347,12 @@ func dialValidatedAddrs(
 			case res := <-results:
 				inFlight--
 				if res.err == nil {
+					if ctx.Err() != nil {
+						if res.conn != nil {
+							_ = res.conn.Close()
+						}
+						return nil, ctx.Err()
+					}
 					cancelAll()
 					return res.conn, nil
 				}
@@ -367,6 +392,12 @@ func dialValidatedAddrs(
 		case res := <-results:
 			inFlight--
 			if res.err == nil {
+				if ctx.Err() != nil {
+					if res.conn != nil {
+						_ = res.conn.Close()
+					}
+					return nil, ctx.Err()
+				}
 				cancelAll()
 				return res.conn, nil
 			}

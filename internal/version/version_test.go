@@ -33,6 +33,40 @@ func TestCompare(t *testing.T) {
 	}
 }
 
+func TestCompareAntisymmetryAndLargeNumericPrerelease(t *testing.T) {
+	// Regression: leading-zero numeric prerelease identifiers must satisfy
+	// antisymmetry (Compare(a, b) == -Compare(b, a)), and arbitrarily large
+	// numeric identifiers must not overflow int64.
+	cases := []struct {
+		a, b string
+		want int
+	}{
+		{"v1.0.0-01", "v1.0.0-1", 0},
+		{"1.0.0-01", "1.0.0-1", 0},
+		{"v1.0.0-01.2", "v1.0.0-1.02", 0},
+		{"v1.0.0-01", "v1.0.0-2", -1},
+		{"v1.0.0-99999999999999999999", "v1.0.0-100000000000000000000", -1},
+		{"v1.0.0-2", "v1.0.0-99999999999999999999", -1},
+		{"v1.0.0-99999999999999999999", "v1.0.0-alpha", -1},
+		{"v1.0.0-00099999999999999999999", "v1.0.0-99999999999999999999", 0},
+		{"v0.2", "v0.2.0", 0},
+		{"0.2.1", "v0.2.1", 0},
+		{"v1.0.0+build.1", "v1.0.0+build.2", 0},
+		{"v1", "v0.0.1", -1},
+		{"v1", "", 0},
+	}
+	for _, tc := range cases {
+		got := Compare(tc.a, tc.b)
+		if got != tc.want {
+			t.Errorf("Compare(%q, %q) = %d, want %d", tc.a, tc.b, got, tc.want)
+		}
+		rev := Compare(tc.b, tc.a)
+		if rev != -got {
+			t.Errorf("antisymmetry violated for (%q, %q): Compare(a,b)=%d, Compare(b,a)=%d", tc.a, tc.b, got, rev)
+		}
+	}
+}
+
 func TestCheckUpdateFindsNewerStableOnly(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

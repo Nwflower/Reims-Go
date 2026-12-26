@@ -126,34 +126,14 @@ func fetchChunkOnce(
 		}
 	}
 
-	// Stall watchdog: cancel the request if no bytes arrive within stallTimeout.
-	var lastRead atomic.Int64
-	lastRead.Store(time.Now().UnixNano())
-	watchDone := make(chan struct{})
-	go func() {
-		ticker := time.NewTicker(time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-watchDone:
-				return
-			case <-reqCtx.Done():
-				return
-			case now := <-ticker.C:
-				if now.Sub(time.Unix(0, lastRead.Load())) >= stallTimeout {
-					cancel()
-					return
-				}
-			}
-		}
-	}()
-	defer close(watchDone)
+	touch, stalled, stopWatch := startStallWatchdog(reqCtx, cancel, stallTimeout)
+	defer stopWatch()
 
 	var off int
 	for off < len(dst) {
 		n, rerr := resp.Body.Read(dst[off:])
 		if n > 0 {
-			lastRead.Store(time.Now().UnixNano())
+			touch()
 			off += n
 			onBytes(int64(n))
 		}
@@ -161,7 +141,7 @@ func fetchChunkOnce(
 			if errors.Is(rerr, io.EOF) && off == len(dst) {
 				break
 			}
-			if ctx.Err() == nil && reqCtx.Err() != nil {
+			if stalled() && ctx.Err() == nil {
 				return fmt.Errorf("chunk %d stalled for %v", ch.Index, stallTimeout)
 			}
 			return rerr

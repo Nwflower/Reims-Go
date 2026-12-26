@@ -182,7 +182,7 @@ func (p *ParallelDownloader) Download(ctx context.Context, req Request, onProgre
 			sz = req.ExpectedSize
 		}
 		if !rangeOK || sz <= opts.ChunkSize || opts.Connections <= 1 {
-			return downloadSerial(ctx, client, req, sz, onProgress)
+			return downloadSerial(ctx, client, req, sz, opts.StallTimeout, onProgress)
 		}
 		totalSize = sz
 		chunks = splitEqualChunks(totalSize, opts.ChunkSize)

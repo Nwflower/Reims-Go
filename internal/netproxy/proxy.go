@@ -7,16 +7,132 @@ import (
 	"path"
 	"strings"
 	"time"
+
+	"golang.org/x/net/http/httpproxy"
 )
+
+var systemProxyFunc = systemProxy
 
 // ProxyFromEnvOrSystem resolves a proxy for req, preferring standard
 // HTTP_PROXY/HTTPS_PROXY/NO_PROXY environment variables and falling back to
 // the host OS proxy settings (Windows Internet Settings registry).
+// An explicit NO_PROXY match (or an environment proxy configured for the
+// request scheme that chooses direct) is never overridden by the OS proxy.
 func ProxyFromEnvOrSystem(req *http.Request) (*url.URL, error) {
-	if u, err := http.ProxyFromEnvironment(req); u != nil || err != nil {
-		return u, err
+	return resolveProxy(req, httpproxy.FromEnvironment(), systemProxyFunc)
+}
+
+func resolveProxy(req *http.Request, cfg *httpproxy.Config, sysProxy func(*http.Request) (*url.URL, error)) (*url.URL, error) {
+	if req == nil || req.URL == nil {
+		return nil, nil
 	}
-	return systemProxy(req)
+	if cfg != nil {
+		if u, err := cfg.ProxyFunc()(req.URL); u != nil || err != nil {
+			return u, err
+		}
+		if noProxyMatchesURL(cfg.NoProxy, req.URL) {
+			return nil, nil
+		}
+		if envProxyConfiguredForScheme(cfg, req.URL.Scheme) {
+			return nil, nil
+		}
+	}
+	if sysProxy == nil {
+		return nil, nil
+	}
+	return sysProxy(req)
+}
+
+func envProxyConfiguredForScheme(cfg *httpproxy.Config, scheme string) bool {
+	switch strings.ToLower(strings.TrimSpace(scheme)) {
+	case "https":
+		return strings.TrimSpace(cfg.HTTPSProxy) != ""
+	case "http":
+		return strings.TrimSpace(cfg.HTTPProxy) != ""
+	default:
+		return false
+	}
+}
+
+func noProxyMatchesURL(noProxy string, u *url.URL) bool {
+	if strings.TrimSpace(noProxy) == "" || u == nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" {
+		return false
+	}
+	port := u.Port()
+	if port == "" {
+		switch strings.ToLower(u.Scheme) {
+		case "https":
+			port = "443"
+		case "http":
+			port = "80"
+		case "socks5":
+			port = "1080"
+		}
+	}
+	ip := net.ParseIP(host)
+	if host == "localhost" || (ip != nil && ip.IsLoopback()) {
+		return noProxyMatchesLoopback(noProxy, host, port, ip)
+	}
+	probeURL := *u
+	if probeURL.Scheme != "http" && probeURL.Scheme != "https" {
+		probeURL.Scheme = "http"
+	}
+	probe := &httpproxy.Config{
+		HTTPProxy:  "http://proxy.invalid:1",
+		HTTPSProxy: "http://proxy.invalid:1",
+		NoProxy:    noProxy,
+	}
+	proxyURL, err := probe.ProxyFunc()(&probeURL)
+	return err == nil && proxyURL == nil
+}
+
+func noProxyMatchesLoopback(noProxy, host, port string, ip net.IP) bool {
+	for _, p := range strings.Split(noProxy, ",") {
+		p = strings.ToLower(strings.TrimSpace(p))
+		if p == "" {
+			continue
+		}
+		if p == "*" {
+			return true
+		}
+		if _, cidr, err := net.ParseCIDR(p); err == nil {
+			if ip != nil && cidr.Contains(ip) {
+				return true
+			}
+			continue
+		}
+		phost, pport, err := net.SplitHostPort(p)
+		if err == nil {
+			if phost == "" {
+				continue
+			}
+			if phost[0] == '[' && phost[len(phost)-1] == ']' {
+				phost = phost[1 : len(phost)-1]
+			}
+		} else {
+			phost = p
+		}
+		if pport != "" && pport != port {
+			continue
+		}
+		if pip := net.ParseIP(phost); pip != nil {
+			if ip != nil && pip.Equal(ip) {
+				return true
+			}
+			continue
+		}
+		if ip == nil {
+			phost = strings.TrimPrefix(phost, "*.")
+			if phost == host || (strings.HasPrefix(phost, ".") && strings.HasSuffix(host, phost)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // NewTransport returns an http.Transport configured with env/OS proxy support

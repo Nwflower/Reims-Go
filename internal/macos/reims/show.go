@@ -1,10 +1,19 @@
 package reims
 
 import (
+	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/config"
+)
+
+// Precompiled patterns used inside ParseShow's per-line loop.
+var (
+	reShowCols   = regexp.MustCompile(`\s{2,}`)
+	reShowSSHOn  = regexp.MustCompile(`ssh on [^:]+:(\d+)`)
+	reShowDigits = regexp.MustCompile(`(\d+)`)
+	reShowParen  = regexp.MustCompile(`\(([^)]+)\)`)
 )
 
 // showState keeps the leading word of `reims-ctl show`'s state line. While a

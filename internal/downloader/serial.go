@@ -7,11 +7,58 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
-func downloadSerial(ctx context.Context, client *http.Client, req Request, total int64, onProgress func(Progress)) error {
-	hreq, err := http.NewRequestWithContext(ctx, http.MethodGet, req.URL, nil)
+// startStallWatchdog cancels reqCtx if no bytes arrive within stallTimeout.
+func startStallWatchdog(reqCtx context.Context, cancel context.CancelFunc, stallTimeout time.Duration) (touch func(), stalled func() bool, stop func()) {
+	if stallTimeout <= 0 {
+		return func() {}, func() bool { return false }, func() {}
+	}
+	var (
+		lastRead    atomic.Int64
+		stalledFlag atomic.Bool
+		stopOnce    sync.Once
+	)
+	lastRead.Store(time.Now().UnixNano())
+	watchDone := make(chan struct{})
+	tick := stallTimeout / 4
+	if tick > time.Second {
+		tick = time.Second
+	}
+	if tick < 10*time.Millisecond {
+		tick = 10 * time.Millisecond
+	}
+	go func() {
+		ticker := time.NewTicker(tick)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-watchDone:
+				return
+			case <-reqCtx.Done():
+				return
+			case now := <-ticker.C:
+				if now.Sub(time.Unix(0, lastRead.Load())) >= stallTimeout {
+					stalledFlag.Store(true)
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	return func() { lastRead.Store(time.Now().UnixNano()) },
+		func() bool { return stalledFlag.Load() },
+		func() { stopOnce.Do(func() { close(watchDone) }) }
+}
+
+func downloadSerial(ctx context.Context, client *http.Client, req Request, total int64, stallTimeout time.Duration, onProgress func(Progress)) error {
+	reqCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	hreq, err := http.NewRequestWithContext(reqCtx, http.MethodGet, req.URL, nil)
 	if err != nil {
 		return err
 	}
@@ -52,6 +99,10 @@ func downloadSerial(ctx context.Context, client *http.Client, req Request, total
 			return err
 		}
 	}
+
+	touch, stalled, stopWatch := startStallWatchdog(reqCtx, cancel, stallTimeout)
+	defer stopWatch()
+
 	buf := make([]byte, 256*1024)
 	var done int64
 	last := time.Now()
@@ -59,6 +110,7 @@ func downloadSerial(ctx context.Context, client *http.Client, req Request, total
 	for {
 		n, rerr := body.Read(buf)
 		if n > 0 {
+			touch()
 			if _, werr := f.Write(buf[:n]); werr != nil {
 				return werr
 			}
@@ -76,6 +128,9 @@ func downloadSerial(ctx context.Context, client *http.Client, req Request, total
 			if errors.Is(rerr, io.EOF) {
 				break
 			}
+			if stalled() && ctx.Err() == nil {
+				return fmt.Errorf("serial download stalled for %v", stallTimeout)
+			}
 			return rerr
 		}
 	}
@@ -87,9 +142,13 @@ func downloadSerial(ctx context.Context, client *http.Client, req Request, total
 		if _, err := io.ReadFull(resp.Body, extra[:]); err == nil {
 			return fmt.Errorf("download exceeds %d bytes", total)
 		} else if !errors.Is(err, io.EOF) {
+			if stalled() && ctx.Err() == nil {
+				return fmt.Errorf("serial download stalled for %v", stallTimeout)
+			}
 			return err
 		}
 	}
+	stopWatch()
 	if req.ExpectedSHA256 != "" {
 		if err := verifyRegionSHA256(f, req.DestOffset, done, req.ExpectedSHA256); err != nil {
 			return err

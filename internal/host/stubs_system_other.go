@@ -114,3 +114,22 @@ func DetectHostTimezone() string {
 }
 
 func ProcessCPUTime(pid uint32) (time.Duration, bool) { return 0, false }
+
+// OpenFileSharedRead opens a file for reading.
+func OpenFileSharedRead(path string) (*os.File, error) {
+	return os.Open(path)
+}
+
+func CanCopyFileToClipboard() bool { return false }
+
+func CopyFileToClipboard(_ string) error {
+	return errors.New("copying files to the clipboard is unavailable on this platform")
+}
+
+func probeWSLPlatform() *WSLStatus {
+	return &WSLStatus{
+		State:  Unsupported,
+		Ready:  false,
+		Detail: "WSL is only supported on Windows",
+	}
+}

@@ -22,7 +22,7 @@ Linux 客户端从本仓库构建，目前没有已发布的 Linux 桌面安装�
 sudo pacman -S --needed base-devel gcc pkgconf go nodejs pnpm gtk3 webkit2gtk-4.1 libsecret
 ```
 
-Linux 构建直接使用 Go、pnpm 和 WebKitGTK，不需要 Wails CLI。Go 需 1.26 或更新，Node.js 需 22 或更新，pnpm 需 10 或更新。
+Linux 构建直接使用 Go、pnpm 和 WebKitGTK，不需要 Wails CLI。Go 需 1.27.5 或更新，Node.js 需 22 或更新，pnpm 需 10 或更新。
 
 便携 QEMU 运行时从宿主加载的库：
 

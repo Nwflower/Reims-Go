@@ -117,7 +117,7 @@ reims-go vm start macos-tahoe | Out-Host      # 启动虚拟机
 <details>
 <summary>从源码构建</summary>
 
-需要 Go 1.26+、Node.js 22、pnpm 10 和 [Wails CLI](https://wails.io/docs/gettingstarted/installation) v2.17.1，在仓库根目录运行 `wails build`，产物在 `build\bin\reims-go.exe`。运行时由 [Reims vGPU fork](https://github.com/reims-go/reims-vgpu) 单独构建。
+需要 Go 1.27.5+、Node.js 22、pnpm 10 和 [Wails CLI](https://wails.io/docs/gettingstarted/installation) v2.17.1，在仓库根目录运行 `wails build`，产物在 `build\bin\reims-go.exe`。运行时由 [Reims vGPU fork](https://github.com/reims-go/reims-vgpu) 单独构建。
 
 Apple 芯片 Mac 的实验版使用独立的 Nivfold 运行器，不安装 Windows 的 QEMU 运行时。先在单独检出的 `nivfold` 仓库运行 `sh build.sh`。运行器构建需要带 Swift 6 的 Xcode，运行需要 macOS 13 或更高版本。下例假设两个仓库位于同一个父目录；只构建客户端时可省略 `--runtime`。
 

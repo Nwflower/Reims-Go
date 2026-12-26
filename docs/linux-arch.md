@@ -22,7 +22,7 @@ Build tools and the desktop client:
 sudo pacman -S --needed base-devel gcc pkgconf go nodejs pnpm gtk3 webkit2gtk-4.1 libsecret
 ```
 
-The Linux build uses Go, pnpm, and WebKitGTK directly and does not require the Wails CLI. Use Go 1.26 or newer, Node.js 22 or newer, and pnpm 10 or newer.
+The Linux build uses Go, pnpm, and WebKitGTK directly and does not require the Wails CLI. Use Go 1.27.5 or newer, Node.js 22 or newer, and pnpm 10 or newer.
 
 Libraries the portable QEMU runtime loads from the host:
 

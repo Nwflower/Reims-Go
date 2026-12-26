@@ -170,6 +170,8 @@ export function GetVMStats(arg1:string,arg2:string):Promise<app.VMStats>;
 
 export function GetVMThumbnail(arg1:string,arg2:string):Promise<app.VMThumbnail>;
 
+export function GetVMFrame(arg1:string,arg2:string,arg3:number):Promise<app.VMThumbnail>;
+
 export function GetVMTimezone(arg1:string,arg2:string):Promise<app.VMTimezoneStatus>;
 
 export function GetVMUSB(arg1:string):Promise<reims.USBStatus>;

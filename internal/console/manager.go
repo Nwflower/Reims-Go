@@ -579,7 +579,7 @@ func runSession(ctx context.Context, conn qmpSession, cancelIO, cacheable bool, 
 	}()
 	err = operation(tracked)
 	completed = true
-	return tracked, false, err
+	return tracked, keep, err
 }
 
 func isReconnectableErr(err error) bool {

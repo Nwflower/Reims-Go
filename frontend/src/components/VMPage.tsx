@@ -56,6 +56,8 @@ import { useHostDNS } from './vmPage/hostDNS'
 import { InstallCard } from './vmPage/installCard'
 import { VMNotices } from './vmPage/notices'
 import { useVMThumbnail, VMScreen } from './vmPage/screen'
+import { useVMFrameStream } from '../lib/vmFrameStream'
+import { VMFrameView } from './VMFrameView'
 import { SnapshotSection } from './vmPage/snapshots'
 import { SSHUserDialog, useSSHAccess } from './vmPage/ssh'
 import { type MetricField, VMSummary } from './vmPage/summary'
@@ -248,6 +250,7 @@ export const VMPage: React.FC<Props> = ({
   const stats = useVMStats(driverID, name, running)
   const hostDNS = useHostDNS({ locale, driverID, name, state, detail, available: canUseHostDNS, locked: guestToolsLocked, onToast, onError })
   const thumb = useVMThumbnail(driverID, name, running, features.screenshot)
+  const liveFrame = useVMFrameStream(driverID, name, running, 15)
 
   const shownName = displayName || name
   const [editingName, setEditingName] = useState(false)
@@ -521,6 +524,7 @@ export const VMPage: React.FC<Props> = ({
               art={guestArt
                 ? <GuestArt family={guestFamily} shape="screen" className="vm-screen-art" />
                 : <VersionArt shape="screen" className="vm-screen-art" major={macosMajor} name={shownName} />}
+              embed={running && liveFrame ? <VMFrameView locale={locale} frame={liveFrame} running={running} /> : undefined}
               running={running}
               startLabel={suspended ? tr('resume') : tr('start')}
               showLabel={tr('showWindow')}

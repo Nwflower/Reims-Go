@@ -310,6 +310,10 @@ export function GetVMThumbnail(arg1, arg2) {
   return window['go']['app']['App']['GetVMThumbnail'](arg1, arg2);
 }
 
+export function GetVMFrame(arg1, arg2, arg3) {
+  return window['go']['app']['App']['GetVMFrame'](arg1, arg2, arg3);
+}
+
 export function GetVMTimezone(arg1, arg2) {
   return window['go']['app']['App']['GetVMTimezone'](arg1, arg2);
 }

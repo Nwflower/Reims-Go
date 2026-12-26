@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/appwindow"
@@ -359,4 +360,89 @@ func readThumb(path string, live bool) VMThumbnail {
 		CapturedAt: at,
 		Live:       live,
 	}
+}
+
+// vmDirectoryForName returns a VM's directory from the standard data-root
+// layout without consulting reims-ctl, so high-frequency paths (GetVMFrame)
+// stay in-process. Empty when the VM is not a Linux/macOS VM under the
+// builtin driver's vms directory.
+func (a *App) vmDirectoryForName(name string) string {
+	if strings.TrimSpace(name) == "" {
+		return ""
+	}
+	cfg := a.runtimeConfig()
+	root := filepath.Join(cfg.XDGDataDir(), "reims-ctl", "vms", name)
+	if st, err := os.Stat(root); err == nil && st.IsDir() {
+		return root
+	}
+	return ""
+}
+
+// vmDirRunning reports whether a VM directory's qemu.pid points at a live
+// process, without spawning reims-ctl.
+func vmDirRunning(vmDir string) bool {
+	data, err := os.ReadFile(filepath.Join(vmDir, "qemu.pid"))
+	if err != nil {
+		return false
+	}
+	var pid int
+	if _, err := fmt.Sscanf(strings.TrimSpace(string(data)), "%d", &pid); err != nil || pid <= 0 {
+		return false
+	}
+	return syscall.Kill(pid, 0) == nil
+}
+
+// GetVMFrame captures one guest screen frame on demand for the embedded live
+// view. Unlike GetVMThumbnail it never skips when the VM's own window is
+// foreground (the user is looking at this page), does not shrink below
+// maxWidth, and does not persist a cache file — the frontend polls it a few
+// times a second to paint a live picture, so each frame should be cheap and
+// current. maxWidth<1 defaults to 1280.
+func (a *App) GetVMFrame(driverID, name string, maxWidth int) (VMThumbnail, error) {
+	if maxWidth < 1 {
+		maxWidth = 1280
+	}
+	// Fast path, no reims-ctl at all. This endpoint is polled several times a
+	// second; resolveVMInfo spawns `reims-ctl show`, which contends for QEMU's
+	// single-client QMP socket with the frame capture and stalls ~2s once the
+	// console manager holds a cached connection. The directory is derivable
+	// from the standard data-root layout, and running state from qemu.pid.
+	dir := a.vmDirectoryForName(name)
+	if dir == "" {
+		// Non-standard layout (e.g. a hosted driver VM); fall back once.
+		if info, err := a.resolveVMInfo(driverID, name); err == nil {
+			dir = info.Directory
+		}
+	}
+	if dir == "" {
+		return VMThumbnail{}, fmt.Errorf("VM %s has no directory", name)
+	}
+	if !vmDirRunning(dir) {
+		return VMThumbnail{}, fmt.Errorf("VM %s is not running", name)
+	}
+
+	// Capture via the QMP console directly, bypassing resolveConsoleRoute (which
+	// touches reims-ctl). Every VM under the builtin driver that has a qemu.pid
+	// is a QMP-backed guest here (Linux, macOS, Windows).
+	route := consoleRoute{kind: consoleRouteQMP, vm: driver.VMInfo{Name: name, Directory: dir}}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	raw, format, cleanup, err := a.consoleCaptureInternal(ctx, route, maxWidth)
+	if err != nil {
+		return VMThumbnail{}, err
+	}
+	defer cleanup()
+	img, err := thumb.LoadPreview(raw, format, maxWidth)
+	if err != nil || img == nil {
+		return VMThumbnail{}, fmt.Errorf("decode frame: %w", err)
+	}
+	jpg, err := thumb.JPEG(img, 72)
+	if err != nil {
+		return VMThumbnail{}, err
+	}
+	return VMThumbnail{
+		DataURL:    "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpg),
+		CapturedAt: time.Now().UnixMilli(),
+		Live:       true,
+	}, nil
 }

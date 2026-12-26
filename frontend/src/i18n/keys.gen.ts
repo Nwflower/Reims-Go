@@ -1307,6 +1307,7 @@ export type I18nKey =
   | "stopBeforeDiskOp"
   | "stopTimeout"
   | "stopTimeoutHint"
+  | "storageARMImages"
   | "storageInstallers"
   | "storageRuntimes"
   | "storageVMs"

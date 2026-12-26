@@ -473,6 +473,7 @@ export const HostView: React.FC<Props> = ({
         const tot = Math.max(storage.total_bytes, 1)
         const vmsPct = (storage.vms_bytes / tot) * 100
         const instPct = (storage.installers_bytes / tot) * 100
+        const imgPct = (storage.images_bytes / tot) * 100
         const rtPct = (storage.runtimes_bytes / tot) * 100
         return (
           <section className="card rg-p-card health-storage-card">
@@ -492,6 +493,7 @@ export const HostView: React.FC<Props> = ({
             <div className="storage-bar" aria-hidden="true">
               {vmsPct > 0 && <div className="storage-seg-vms" style={{ width: `${vmsPct}%` }} />}
               {instPct > 0 && <div className="storage-seg-inst" style={{ width: `${instPct}%` }} />}
+              {imgPct > 0 && <div className="storage-seg-img" style={{ width: `${imgPct}%` }} />}
               {rtPct > 0 && <div className="storage-seg-rt" style={{ width: `${rtPct}%` }} />}
             </div>
             <div className="storage-legend">
@@ -503,6 +505,12 @@ export const HostView: React.FC<Props> = ({
                 <span className="storage-dot storage-seg-inst" aria-hidden="true" />
                 {tr('storageInstallers')} · {formatBytes(storage.installers_bytes, locale)}
               </span>
+              {storage.images_bytes > 0 && (
+                <span className="storage-legend-item">
+                  <span className="storage-dot storage-seg-img" aria-hidden="true" />
+                  {tr('storageARMImages')} · {formatBytes(storage.images_bytes, locale)}
+                </span>
+              )}
               <span className="storage-legend-item">
                 <span className="storage-dot storage-seg-rt" aria-hidden="true" />
                 {tr('storageRuntimes')} · {formatBytes(storage.runtimes_bytes, locale)}

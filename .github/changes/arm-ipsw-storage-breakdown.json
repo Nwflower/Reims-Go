@@ -1,0 +1,9 @@
+{
+  "group": "fixes",
+  "order": 0,
+  "authors": [
+    "xiaoshuai0317"
+  ],
+  "zh": "修复数据目录占用统计把 ARM 恢复镜像（IPSW）并入虚拟机文件的问题，现在将 ARM 恢复镜像单独显示在占用分类中。",
+  "en": "Fix the data directory usage breakdown counting cached ARM restore images (IPSW) as VM files. ARM restore images now appear as their own category."
+}

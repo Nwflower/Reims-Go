@@ -163,6 +163,13 @@ func (p *Prep) SuspendSnapshot(ctx context.Context, d reims.VMDetail, progress f
 	if err := p.prepareSuspendArtifacts(ctx, d.Directory, target.Socket, qmp.QueryStatusAt); err != nil {
 		return info, err
 	}
+	hasUSBRedir, err := qmp.HasUSBRedirDevicesAt(ctx, target, "")
+	if err != nil {
+		return info, fmt.Errorf("check usb-redir devices before suspend: %w", err)
+	}
+	if hasUSBRedir {
+		return info, errors.New("cannot suspend VM while a usb-redir device is attached; detach it first")
+	}
 	checkDrives := func(drives map[string]string) error {
 		return p.Client.CheckSuspendGuestTools(d, drives["reimstools"])
 	}

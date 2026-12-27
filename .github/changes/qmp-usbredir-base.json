@@ -1,0 +1,7 @@
+{
+  "group": "new",
+  "order": 10,
+  "authors": ["hinatamaxxx"],
+  "zh": "新增共用的 QMP USB 重定向底座（`internal/qmp/usbredir.go`），提供 `usb-redir` 能力探测、目标 VM 进程校验连接、支持回环 TCP 与 AF_UNIX 的热插拔及失败回滚、忙重试卸载、活动通道状态查询，以及虚拟机挂起前对已连接 `usb-redir` 设备（含匿名与静态设备）的 fail-closed 互锁，供 FIDO2（#395）与摄像头直通（#399）等上层模块复用。",
+  "en": "Add a shared QMP USB redirection base (`internal/qmp/usbredir.go`) providing `usb-redir` capability probing, verified target-VM QMP dialing, TCP loopback and AF_UNIX hot-plug with failure rollback, busy-retry detach, active chardev connection checks, and a fail-closed pre-suspend guard for attached `usb-redir` devices (including anonymous and static devices) shared by FIDO2 (#395) and webcam passthrough (#399)."
+}

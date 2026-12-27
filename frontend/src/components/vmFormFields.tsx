@@ -10,7 +10,7 @@ import {
   recommendedCPUs,
   recommendedMemoryGB,
 } from '../lib/format'
-import type { CreateOpts, HostReport, Locale } from '../types'
+import type { CreateOpts, HostReport, Locale, VMNetworkMode } from '../types'
 import { RangeField, ScreenArt, SetRow } from '../ui/settings'
 
 export interface WizardPatchCallbacks {
@@ -18,7 +18,7 @@ export interface WizardPatchCallbacks {
   onChangeGraphics: (graphics: CreateOpts['graphics']) => void
   onSelectResolution: (value: string) => void
   onToggleBorderless: (borderless: boolean) => void
-  onNetworkMode: (mode: 'off' | 'nat' | 'bridge') => void
+  onNetworkMode: (mode: VMNetworkMode) => void
   onDependencyBusy: (busy: boolean) => void
   onDependencyInstalled: () => void
   onPickDir: () => void

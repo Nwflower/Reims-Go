@@ -46,10 +46,10 @@ func ManifestRisks(m Manifest, tier Tier) []string {
 	if len(c.InputFilters) > 0 {
 		set[RiskInput] = true
 	}
-	if len(c.GuestDrivers) > 0 || len(c.RuntimeKinds) > 0 {
+	if len(c.GuestDrivers) > 0 || len(c.RuntimeKinds) > 0 || len(c.NetworkProviders) > 0 {
 		set[RiskVM] = true
 	}
-	if len(c.Downloaders) > 0 {
+	if len(c.Downloaders) > 0 || len(c.NetworkProviders) > 0 {
 		set[RiskNetwork] = true
 	}
 	return orderedRisks(set)
@@ -96,7 +96,7 @@ func addPermissionRisks(set map[string]bool, perm string) {
 		set[RiskNetwork] = true
 	case "fs:vm_dir", "fs:shared", "fs:pick":
 		set[RiskFiles] = true
-	case "vm:control", "vm:screen", "qmp:write", "driver:vm", "runtime:provider", "process:spawn", "vm:intent":
+	case "vm:control", "vm:screen", "qmp:write", "driver:vm", "runtime:provider", "process:spawn", "vm:intent", "vm:network":
 		set[RiskVM] = true
 	case "host:clipboard":
 		set[RiskClipboard] = true

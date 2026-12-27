@@ -20,12 +20,16 @@ type NetworkRecord struct {
 	PacketPort         int    `json:"packet_port,omitempty"`
 	SocketPath         string `json:"socket_path,omitempty"`
 	UplinkGUID         string `json:"uplink_guid,omitempty"`
+	Provider           string `json:"provider,omitempty"`
 	Pending            bool   `json:"pending,omitempty"`
 	Corrupt            bool   `json:"-"`
 	PreviousMode       string `json:"previous_mode,omitempty"`
 	PreviousNetwork    bool   `json:"previous_network,omitempty"`
 	PreviousExtra      string `json:"previous_extra,omitempty"`
 	PreviousUplinkGUID string `json:"previous_uplink_guid,omitempty"`
+	PreviousProvider   string `json:"previous_provider,omitempty"`
+	// Held keeps a provider VM offline after a failed switch until the user repairs it.
+	Held bool `json:"held,omitempty"`
 }
 
 // ReadNetworkRecord 读取 VM 目录中的网络意图与恢复记录。
@@ -67,22 +71,14 @@ func SaveNetworkRecord(dir string, record NetworkRecord) error {
 	return atomicfile.Write(filepath.Join(dir, NetworkRecordFile), raw, 0o600)
 }
 
-// RemoveNetworkRecord 删除网络记录文件（不存在视为成功）。
-func RemoveNetworkRecord(dir string) error {
-	if strings.TrimSpace(dir) == "" {
-		return nil
-	}
-	err := os.Remove(filepath.Join(dir, NetworkRecordFile))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	return err
-}
-
 // EffectiveNetworkMode 结合 vm.toml 内置网络开关、extra_args 及声明式网络记录判定生效网络模式。
 // 用户在 extra_args 手写的自定义主网络始终识别为 custom；采用账本贡献参数后，关机态未写入 extra_args 也能按意图识别为 bridge。
 func EffectiveNetworkMode(networkEnabled bool, extraArgs string, record NetworkRecord) string {
 	rawMode := NetworkMode(networkEnabled, extraArgs)
+	// A plugin uplink is the only path while the built-in network stays off.
+	if !record.Corrupt && record.Mode == "provider" && (rawMode == "bridge" || rawMode == "off") {
+		return "provider"
+	}
 	if rawMode == "custom" || rawMode == "bridge" {
 		return rawMode
 	}

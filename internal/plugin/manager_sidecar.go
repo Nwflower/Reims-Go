@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/plugin/uplink"
 	"github.com/Nwflower/reims-go/pkg/pluginproto"
 )
 
@@ -362,6 +363,7 @@ func (m *Manager) buildSidecarActivator(man Manifest, exePath string) Activator 
 			}
 		}
 
+		uplink.Wire(&m.registry.Set, sc, man.Contributes.NetworkProviders, sup)
 		// Eagerly start only if activation explicitly includes "onStartup" (§8).
 		for _, act := range man.Activation {
 			if strings.EqualFold(act, "onStartup") {

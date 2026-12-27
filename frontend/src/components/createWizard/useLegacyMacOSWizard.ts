@@ -14,6 +14,7 @@ import { findActiveInstallerTask } from '../../lib/tasks'
 import type {
   AutoInstallerProviderView, AutoInstallStartRequest, CachedInstaller, CreateOpts,
   HostReport, Locale, ProvisionRequest, Release, Task,
+  VMNetworkMode,
 } from '../../types'
 import { api } from '../../wails'
 import type { WizardForm } from './useWizardForm'
@@ -143,9 +144,11 @@ export function useLegacyMacOSWizard({
   const toggleBorderless = (borderless: boolean) => {
     patch(toggleWizardBorderless({ borderless, opts, host, fixedModeSupported, windowPresets, fullscreenPresets }))
   }
-  const handleNetworkMode = (mode: 'off' | 'nat' | 'bridge') => {
+  const handleNetworkMode = (mode: VMNetworkMode) => {
     setNetworkTouched(true)
-    patch({ network_mode: mode, network: mode !== 'off', ssh_port: mode === 'nat' ? opts.ssh_port : 0 })
+    // A plugin network VM is created offline; the manager attaches the plugin afterward.
+    const provider = mode === 'provider' ? (opts.network_provider || network.networkProviders[0]?.ref || '') : opts.network_provider
+    patch({ network_mode: mode, network: mode !== 'off' && mode !== 'provider', ssh_port: mode === 'nat' ? opts.ssh_port : 0, network_provider: provider })
   }
 
   const pickDir = async () => {

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { parseAppError, type ParsedAppError } from '../../i18n'
+import { defaultProvider, managedNetworkMode, networkUplink as applyUplink } from '../../lib/networkMode'
 import { useNetworkPlan } from '../../lib/useNetworkPlan'
 import type { Locale, VMDetail, VMNetworkSettings } from '../../types'
 import { api } from '../../wails'
@@ -16,18 +17,15 @@ interface Options {
   onSaved: () => void
 }
 
-function networkMode(mode: string): Mode {
-  return mode === 'bridge' || mode === 'off' ? mode : 'nat'
-}
-
 // Both callers key the editor by VM. Only the inspector preselects a bridge
-// adapter and preserves uncommitted choices across background refreshes.
+// adapter; both preserve uncommitted choices across the inspector's background refreshes.
 export function useVMNetworkConfig({ name, locale, running, disabled, editor, detail, onBusy, onSaved }: Options) {
   const available = !!name && (editor === 'advanced' || !!detail)
   const quick = editor === 'inspector'
   const [state, setState] = useState<VMNetworkSettings | null>(null)
   const [modeEdit, setModeEdit] = useState<Mode>()
   const [uplinkEdit, setUplinkEdit] = useState<string>()
+  const [providerEdit, setProviderEdit] = useState<string>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<ParsedAppError | null>(null)
   const [refreshKey, setRefreshKey] = useState(0)
@@ -42,6 +40,7 @@ export function useVMNetworkConfig({ name, locale, running, disabled, editor, de
     setModeEdit((cur) => preserveEdits && cur !== next.mode ? cur : undefined)
     const nextUplink = networkUplink(next, quick)
     setUplinkEdit((cur) => preserveEdits && cur !== nextUplink ? cur : undefined)
+    setProviderEdit((cur) => preserveEdits && cur !== defaultProvider(next) ? cur : undefined)
   }
 
   useEffect(() => {
@@ -59,17 +58,19 @@ export function useVMNetworkConfig({ name, locale, running, disabled, editor, de
     return () => { if (seq === request.current) ++request.current }
   }, [name, available, running, locale, quick, detail?.network, detail?.network_mode])
 
-  const baseMode = state ? networkMode(state.mode)
-    : detail?.network_mode === 'bridge' ? 'bridge' : detail && !detail.network ? 'off' : 'nat'
+  const baseMode: Mode = state ? managedNetworkMode(state.mode, 'nat')
+    : detail?.network_mode === 'bridge' || detail?.network_mode === 'provider' ? detail.network_mode : detail && !detail.network ? 'off' : 'nat'
   const baseUplink = networkUplink(state, quick)
   const mode = modeEdit ?? baseMode
   const uplink = uplinkEdit ?? baseUplink
+  const baseProvider = defaultProvider(state)
+  const provider = providerEdit ?? baseProvider
   const custom = state?.mode === 'custom' || detail?.network_mode === 'custom'
   const { plan, planning, planError } = useNetworkPlan(
-    name, mode, uplink, available && !!state && !custom && (!quick || mode === 'bridge'), `${refreshKey}:${locale}`,
+    name, mode, applyUplink(mode, uplink, provider), available && !!state && !custom && (!quick || mode === 'bridge' || mode === 'provider'), `${refreshKey}:${locale}`,
   )
   const controls = networkControls({
-    state, mode, uplink, running, disabled: !available || disabled || busy, custom, quick,
+    state, mode, uplink, provider, running, disabled: !available || disabled || busy, custom, quick,
     planBlocked: planning || !!planError,
   })
 
@@ -85,9 +86,16 @@ export function useVMNetworkConfig({ name, locale, running, disabled, editor, de
     setError(null)
   }
 
+  function changeProvider(next: string) {
+    if (controls.uplinkDisabled) return
+    setProviderEdit(next === baseProvider ? undefined : next)
+    setError(null)
+  }
+
   function cancel() {
     setModeEdit(undefined)
     setUplinkEdit(undefined)
+    setProviderEdit(undefined)
     setError(null)
   }
 
@@ -103,7 +111,7 @@ export function useVMNetworkConfig({ name, locale, running, disabled, editor, de
     changeBusy(true)
     setError(null)
     try {
-      const next = await api.ApplyVMNetwork(name, mode, quick && mode !== 'bridge' ? '' : uplink)
+      const next = await api.ApplyVMNetwork(name, mode, applyUplink(mode, uplink, provider))
       if (seq !== request.current) return
       update(next, false)
       onSaved()
@@ -125,7 +133,7 @@ export function useVMNetworkConfig({ name, locale, running, disabled, editor, de
   }
 
   return {
-    ...controls, state, mode, uplink, busy, error, custom, plan, planning, planError,
-    changeMode, changeUplink, changeBusy, refreshPlan, apply, cancel,
+    ...controls, state, mode, uplink, provider, busy, error, custom, plan, planning, planError,
+    changeMode, changeUplink, changeProvider, changeBusy, refreshPlan, apply, cancel,
   }
 }

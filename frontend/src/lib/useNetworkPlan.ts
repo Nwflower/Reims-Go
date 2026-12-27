@@ -4,6 +4,9 @@ import type { ParsedAppError } from '../i18n'
 import type { VMNetworkPlan } from '../types'
 import { api } from '../wails'
 
+// A bridge needs its adapter and a plugin network its plugin before a plan is meaningful.
+const needsUplink = (mode: string) => mode === 'bridge' || mode === 'provider'
+
 export function useNetworkPlan(name: string, mode: string, uplink: string, enabled: boolean, refreshKey?: unknown) {
   const [plan, setPlan] = useState<VMNetworkPlan | null>(null)
   const [planning, setPlanning] = useState(false)
@@ -14,7 +17,7 @@ export function useNetworkPlan(name: string, mode: string, uplink: string, enabl
   useEffect(() => {
     setPlan(null)
     setPlanError(null)
-    if (!enabled || !name || (mode === 'bridge' && !uplink)) {
+    if (!enabled || !name || (needsUplink(mode) && !uplink)) {
       setPlanning(false)
       return
     }
@@ -59,6 +62,6 @@ export function useNetworkPlan(name: string, mode: string, uplink: string, enabl
   }, [name, mode, uplink, enabled, refreshKey, requestKey])
 
   const current = settledKey === requestKey
-  const pending = !!enabled && !!name && (mode !== 'bridge' || !!uplink) && (!current || planning)
+  const pending = !!enabled && !!name && (!needsUplink(mode) || !!uplink) && (!current || planning)
   return { plan: current ? plan : null, planning: pending, planError: current ? planError : null }
 }

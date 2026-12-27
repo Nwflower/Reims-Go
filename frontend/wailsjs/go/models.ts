@@ -841,6 +841,9 @@ export namespace app {
 	    notes: string[];
 	    mode: string;
 	    running: boolean;
+	    provider: string;
+	    provider_title: string;
+	    providers: netuplink.ProviderInfo[];
 	
 	    static createFrom(source: any = {}) {
 	        return new VMNetworkSettings(source);
@@ -856,6 +859,9 @@ export namespace app {
 	        this.notes = source["notes"];
 	        this.mode = source["mode"];
 	        this.running = source["running"];
+	        this.provider = source["provider"];
+	        this.provider_title = source["provider_title"];
+	        this.providers = this.convertValues(source["providers"], netuplink.ProviderInfo);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -2430,6 +2436,29 @@ export namespace netproxy {
 
 }
 
+export namespace netuplink {
+	
+	export class ProviderInfo {
+	    ref: string;
+	    plugin_id: string;
+	    title: string;
+	    description: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ProviderInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ref = source["ref"];
+	        this.plugin_id = source["plugin_id"];
+	        this.title = source["title"];
+	        this.description = source["description"];
+	    }
+	}
+
+}
+
 export namespace opencore {
 	
 	export class SMBIOSIdentity {
@@ -3611,6 +3640,7 @@ export namespace reims {
 	    logs?: boolean;
 	    guest_lang?: string;
 	    start?: boolean;
+	    network_provider?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new CreateOpts(source);
@@ -3647,6 +3677,7 @@ export namespace reims {
 	        this.logs = source["logs"];
 	        this.guest_lang = source["guest_lang"];
 	        this.start = source["start"];
+	        this.network_provider = source["network_provider"];
 	    }
 	}
 	export class CreatePlan {

@@ -142,6 +142,21 @@ func TestDeviceValidation(t *testing.T) {
 	}
 }
 
+func TestPluginNetworkVMRefusesNATCards(t *testing.T) {
+	c, vm := devicesClient(t)
+	vm.State = "stopped"
+	if err := SaveNetworkRecord(vm.Directory, NetworkRecord{Version: 1, Mode: "provider", Provider: "vendor.proxy/socks"}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := c.ChangeExtraDevice(t.Context(), vm, "nat", "10.0.4.0/24")
+	if err == nil || err.Error() != i18n.T(c.Locale, "devices.provider_only") {
+		t.Fatalf("a VM on a plugin network must not get a NAT card: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(vm.Directory, "saved")); !os.IsNotExist(err) {
+		t.Fatal("changed configuration")
+	}
+}
+
 func TestExtraDiskRejectsAliasAndMissingImage(t *testing.T) {
 	c, vm := devicesClient(t)
 	primary := vm.DiskPath()

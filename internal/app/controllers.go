@@ -10,11 +10,11 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/host/sessionoverlay"
-	"github.com/Nwflower/reims-go/internal/packetbridge"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/market"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	hostsvc "github.com/Nwflower/reims-go/internal/service/host"
+	"github.com/Nwflower/reims-go/internal/service/netuplink"
 	runtimesvc "github.com/Nwflower/reims-go/internal/service/runtime"
 	"github.com/Nwflower/reims-go/internal/tray"
 )
@@ -97,11 +97,9 @@ func (v *vmInventoryController) appendPendingChanges(key string, changes ...Pend
 // serialization locks, host drop publishing lock, and folder volume resolution.
 // Zero-value safe.
 type vmNetworkController struct {
-	packetMu              sync.Mutex
-	packetBridges         map[string]*packetbridge.Bridge
-	packetBridgesStopped  bool
-	vmNetworkLocks        sync.Map
-	vmNetworkLocksMu      sync.Mutex
+	bridges               netuplink.Bridges
+	uplinks               netuplink.Controller
+	locks                 netuplink.KeyedLock
 	guestToolsConfigLocks sync.Map
 	hostDropPublishMu     sync.Mutex
 	resolveFolderVolume   func(string) (host.DirectoryVolume, error)

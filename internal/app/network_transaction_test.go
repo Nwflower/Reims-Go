@@ -1,111 +1,12 @@
 package app
 
 import (
-	"errors"
 	"path/filepath"
-	"strings"
 	"testing"
 
-	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 )
-
-func TestRunNetworkTransactionBranches(t *testing.T) {
-	errPrep := errors.New("prep failed")
-	errCommit := errors.New("commit failed")
-	errRbHost := errors.New("rollback host failed")
-	errRbCfg := errors.New("rollback config failed")
-
-	tests := []struct {
-		name         string
-		tx           networkTransaction
-		wantRestored bool
-		wantErrCode  string
-		wantErrSub   string
-	}{
-		{
-			name: "happy path",
-			tx: networkTransaction{
-				prepareHost:    func() error { return nil },
-				commitConfig:   func() error { return nil },
-				rollbackConfig: func() error { t.Fatal("unexpected rollbackConfig"); return nil },
-				rollbackHost:   func() error { t.Fatal("unexpected rollbackHost"); return nil },
-			},
-		},
-		{
-			name: "prepare fails rollback host succeeds",
-			tx: networkTransaction{
-				prepareHost:    func() error { return errPrep },
-				commitConfig:   func() error { t.Fatal("unexpected commitConfig"); return nil },
-				rollbackConfig: func() error { t.Fatal("unexpected rollbackConfig"); return nil },
-				rollbackHost:   func() error { return nil },
-			},
-			wantRestored: true,
-			wantErrCode:  "E_NETWORK_SWITCH_UNCHANGED",
-		},
-		{
-			name: "prepare fails rollback host fails",
-			tx: networkTransaction{
-				prepareHost:    func() error { return errPrep },
-				commitConfig:   func() error { return nil },
-				rollbackConfig: func() error { return nil },
-				rollbackHost:   func() error { return errRbHost },
-			},
-			wantRestored: false,
-			wantErrCode:  "E_NETWORK_HOST_ROLLBACK",
-		},
-		{
-			name: "commit fails both rollbacks succeed",
-			tx: networkTransaction{
-				prepareHost:    func() error { return nil },
-				commitConfig:   func() error { return errCommit },
-				rollbackConfig: func() error { return nil },
-				rollbackHost:   func() error { return nil },
-			},
-			wantRestored: true,
-			wantErrCode:  "E_NETWORK_SWITCH_ROLLED_BACK",
-		},
-		{
-			name: "commit fails rollback fails",
-			tx: networkTransaction{
-				prepareHost:    func() error { return nil },
-				commitConfig:   func() error { return errCommit },
-				rollbackConfig: func() error { return errRbCfg },
-				rollbackHost:   func() error { return errRbHost },
-			},
-			wantRestored: false,
-			wantErrSub:   "rollback config failed",
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			restored, err := runNetworkTransaction(tc.tx)
-			if restored != tc.wantRestored {
-				t.Fatalf("restored = %v, want %v (err=%v)", restored, tc.wantRestored, err)
-			}
-			if tc.wantErrCode == "" && tc.wantErrSub == "" {
-				if err != nil {
-					t.Fatalf("unexpected err: %v", err)
-				}
-				return
-			}
-			if err == nil {
-				t.Fatal("expected error, got nil")
-			}
-			if tc.wantErrCode != "" {
-				var coded *i18n.CodedError
-				if !errors.As(err, &coded) || coded.Code != tc.wantErrCode {
-					t.Fatalf("err = %v, want code %s", err, tc.wantErrCode)
-				}
-			}
-			if tc.wantErrSub != "" && !strings.Contains(err.Error(), tc.wantErrSub) {
-				t.Fatalf("err = %q, want substring %q", err.Error(), tc.wantErrSub)
-			}
-		})
-	}
-}
 
 func TestClearManagedNetworkLedgerPreservesOtherFragments(t *testing.T) {
 	vmDir := t.TempDir()

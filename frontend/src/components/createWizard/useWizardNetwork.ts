@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { type ParsedAppError, parseAppError } from '../../i18n'
 import { useNetworkPlan } from '../../lib/useNetworkPlan'
-import type { Locale, VMNetworkSettings } from '../../types'
+import type { Locale, NetworkProviderInfo, VMNetworkSettings } from '../../types'
 import { api } from '../../wails'
 import type { WizardForm } from './useWizardForm'
 
@@ -20,7 +20,18 @@ export function useWizardNetwork(form: WizardForm, reviewing: boolean, locale: L
     bridging,
     `${dependencyRefresh}:${locale}`,
   )
-  const networkBlocked = networkMode === 'bridge' && (networkPlanning || !!networkPlanError || !networkPlan || !opts.uplink_guid)
+  const networkBlocked = (networkMode === 'bridge' && (networkPlanning || !!networkPlanError || !networkPlan || !opts.uplink_guid)) ||
+    (networkMode === 'provider' && !opts.network_provider)
+  const [networkProviders, setNetworkProviders] = useState<NetworkProviderInfo[]>([])
+
+  useEffect(() => {
+    if (!reviewing) return
+    let active = true
+    api.ListNetworkProviders()
+      .then((list) => { if (active) setNetworkProviders(list ?? []) })
+      .catch((error) => console.warn('[create] list network plugins failed:', error))
+    return () => { active = false }
+  }, [reviewing, locale])
 
   useEffect(() => {
     if (!bridging) return
@@ -42,7 +53,7 @@ export function useWizardNetwork(form: WizardForm, reviewing: boolean, locale: L
   return {
     networkBlocked, dependencyBusy,
     summary: {
-      networkMode, networkAdapters, networkError, networkPlan, networkPlanning, networkPlanError,
+      networkMode, networkAdapters, networkProviders, networkError, networkPlan, networkPlanning, networkPlanError,
       onDependencyBusy: setDependencyBusy,
       onDependencyInstalled: () => setDependencyRefresh((value) => value + 1),
     },

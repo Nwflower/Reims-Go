@@ -23,7 +23,7 @@ func TestNetworkPlanWithoutIntelRuntime(t *testing.T) {
 func TestPacketBridgeRestoreCleanupCancelsAndWaits(t *testing.T) {
 	a := &App{}
 	started, cancelled, finish := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	stop := a.startPacketBridgeRestore(context.Background(), func(ctx context.Context) {
+	stop := a.net.bridges.StartRestore(context.Background(), func(ctx context.Context) {
 		close(started)
 		<-ctx.Done()
 		close(cancelled)
@@ -55,19 +55,16 @@ func TestStoppedPacketBridgesRejectLateOpenAndActivationReopensGate(t *testing.T
 	root := t.TempDir()
 	installDummyRuntime(t, root)
 	a := &App{cfg: &config.Config{DataRoot: root, ActiveRuntime: "test-rt"}}
-	a.closePacketBridges()
+	a.net.bridges.Close()
 	_, err := a.ensurePacketBridge(reims.VMDetail{Name: "test"}, packetbridge.Adapter{}, "", "", 0)
 	var coded *i18n.CodedError
 	if !errors.As(err, &coded) || coded.Code != "E_NETWORK_PLUGIN_DISABLED" {
 		t.Fatalf("停用后允许晚到的启动任务创建通道: %v", err)
 	}
-	stop := a.startPacketBridgeRestore(context.Background(), func(context.Context) {})
+	stop := a.net.bridges.StartRestore(context.Background(), func(context.Context) {})
 	stop()
-	a.net.packetMu.Lock()
-	stopped := a.net.packetBridgesStopped
-	a.net.packetMu.Unlock()
-	if stopped {
+	if a.net.bridges.Stopped() {
 		t.Fatal("重新激活插件没有开放桥接入口")
 	}
-	a.closePacketBridges()
+	a.net.bridges.Close()
 }

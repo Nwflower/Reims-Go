@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/plugin/uplink"
 )
 
 // ValidateManifest validates plugin.json schema, ID, SemVer, engines, platforms,
@@ -121,7 +122,7 @@ func ValidateManifest(m Manifest, hostVersion string, isBuiltinOrBundled bool) e
 	if err := ValidatePluginIcon(m.Icon, isBuiltinOrBundled); err != nil {
 		return err
 	}
-	if err := validateUIContract(m); err != nil {
+	if err := errors.Join(validateUIContract(m), uplink.Validate(m.Contributes.NetworkProviders, !isBuiltinOrBundled, m.Entry.Sidecar, m.Permissions)); err != nil {
 		return err
 	}
 	if strings.TrimSpace(m.L10n) != "" {

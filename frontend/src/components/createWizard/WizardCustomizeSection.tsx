@@ -29,7 +29,9 @@ import type {
   CreateOpts,
   HostReport,
   Locale,
+  NetworkProviderInfo,
   ValidationIssue,
+  VMNetworkMode,
   VMNetworkPlan,
   VMNetworkSettings,
 } from '../../types'
@@ -58,8 +60,9 @@ interface Props extends WizardPatchCallbacks {
   windowPresets: FullscreenDisplayPreset[]
   activePresets: FullscreenDisplayPreset[]
   autoPreset: FullscreenDisplayPreset
-  networkMode: 'off' | 'nat' | 'bridge'
+  networkMode: VMNetworkMode
   networkAdapters: VMNetworkSettings['adapters'] | null
+  networkProviders: NetworkProviderInfo[]
   networkError: ParsedAppError | null
   networkPlan: VMNetworkPlan | null
   networkPlanning: boolean
@@ -81,6 +84,7 @@ export const WizardCustomizeSection: React.FC<Props> = ({
   autoPreset,
   networkMode,
   networkAdapters,
+  networkProviders,
   networkError,
   networkPlan,
   networkPlanning,
@@ -309,10 +313,37 @@ export const WizardCustomizeSection: React.FC<Props> = ({
                 { value: 'off', label: tr('off') },
                 { value: 'nat', label: tr('networkNAT') },
                 ...(hostCapabilities(host).packet_uplink || networkMode === 'bridge' ? [{ value: 'bridge' as const, label: tr('networkBridge') }] : []),
+                ...(networkProviders.length > 0 || networkMode === 'provider' ? [{ value: 'provider' as const, label: tr('networkProvider') }] : []),
               ]}
             />
           }
         />
+        {networkMode === 'provider' && (
+          <SetRow
+            title={tr('providerTitle')}
+            desc={tr('providerHint')}
+            block={
+              <div className="bridge-adapters" role="radiogroup" aria-label={tr('providerTitle')}>
+                {networkProviders.map((provider) => (
+                  <label key={provider.ref} className="bridge-adapter">
+                    <input
+                      type="radio"
+                      name="create-network-provider"
+                      checked={opts.network_provider === provider.ref}
+                      onChange={() => onPatchOpts({ network_provider: provider.ref })}
+                    />
+                    <span>
+                      <strong>{provider.title || provider.ref}</strong>
+                      {provider.description && <span className="srow-desc">{provider.description}</span>}
+                      <span className="srow-desc mono">{provider.ref}</span>
+                    </span>
+                  </label>
+                ))}
+                {networkProviders.length === 0 && <span className="muted">{tr('providerNone')}</span>}
+              </div>
+            }
+          />
+        )}
         {networkMode === 'bridge' && (
           <SetRow
             title={tr('bridgeUplink')}
@@ -359,7 +390,7 @@ export const WizardCustomizeSection: React.FC<Props> = ({
           title={tr('sshForward')}
           desc={(opts.ssh_port ?? 0) > 0 ? <code className="inline-code">{sshCommand(opts.ssh_port ?? 0)}</code> : tr('sshOffDesc')}
           disabled={networkMode !== 'nat'}
-          reason={tr(networkMode === 'bridge' ? 'sshNeedsNAT' : 'sshNeedsNetwork')}
+          reason={tr(networkMode === 'bridge' ? 'sshNeedsNAT' : networkMode === 'provider' ? 'sshNeedsNATProvider' : 'sshNeedsNetwork')}
           control={
             <div className="hstack">
               {(opts.ssh_port ?? 0) > 0 && (
@@ -409,6 +440,7 @@ export const WizardCustomizeSection: React.FC<Props> = ({
         <div className="review-cmd-body">
           <span className="hint">{tr('commandToggleHint')}</span>
           {opts.network_mode === 'bridge' && <span className="hint">{tr('bridgeCreateCommandHint')}</span>}
+          {opts.network_mode === 'provider' && <span className="hint">{tr('providerCreateCommandHint')}</span>}
           <div className="review-cmd-box">
             <div className="code">{command || '…'}</div>
             <IconButton

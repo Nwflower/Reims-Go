@@ -185,6 +185,8 @@ func ParseShow(name, text string) VMDetail {
 	d.NetworkMode = EffectiveNetworkMode(d.Network, d.ExtraArgs, rec)
 	if d.NetworkMode == "bridge" {
 		d.NetworkSummary = "Npcap"
+	} else if d.NetworkMode == "provider" {
+		d.NetworkSummary = rec.Provider
 	}
 	return d
 }

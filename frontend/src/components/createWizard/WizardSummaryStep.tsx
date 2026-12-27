@@ -16,8 +16,10 @@ import type {
   CreateOpts,
   HostReport,
   Locale,
+  NetworkProviderInfo,
   Release,
   ValidationIssue,
+  VMNetworkMode,
   VMNetworkPlan,
   VMNetworkSettings,
 } from '../../types'
@@ -39,8 +41,9 @@ interface Props extends WizardPatchCallbacks {
   windowPresets: FullscreenDisplayPreset[]
   activePresets: FullscreenDisplayPreset[]
   autoPreset: FullscreenDisplayPreset
-  networkMode: 'off' | 'nat' | 'bridge'
+  networkMode: VMNetworkMode
   networkAdapters: VMNetworkSettings['adapters'] | null
+  networkProviders: NetworkProviderInfo[]
   networkError: ParsedAppError | null
   networkPlan: VMNetworkPlan | null
   networkPlanning: boolean
@@ -69,6 +72,7 @@ export const WizardSummaryStep: React.FC<Props> = ({
   autoPreset,
   networkMode,
   networkAdapters,
+  networkProviders,
   networkError,
   networkPlan,
   networkPlanning,
@@ -124,9 +128,12 @@ export const WizardSummaryStep: React.FC<Props> = ({
     : `${tr(opts.disk_mode === 'in-place' ? 'diskModeInPlace' : 'diskModeCopy')} · ${controllerLabel(opts.disk_controller ?? 'nvme')}`
 
   const uplinkName = networkAdapters?.find((a) => a.guid === opts.uplink_guid)?.name
+  const providerName = networkProviders.find((p) => p.ref === opts.network_provider)?.title
   const netSummary = networkMode === 'bridge'
     ? (uplinkName ? `${tr('networkBridge')} · ${uplinkName}` : tr('networkBridge'))
-    : networkMode === 'nat'
+    : networkMode === 'provider'
+      ? (providerName ? `${tr('networkProvider')} · ${providerName}` : tr('networkProvider'))
+      : networkMode === 'nat'
       ? (opts.ssh_port ? `${tr('networkNAT')} · SSH ${opts.ssh_port}` : tr('networkNAT'))
       : tr('off')
   const langSummary = guestLangLabel(locale, opts.guest_lang)
@@ -244,6 +251,7 @@ export const WizardSummaryStep: React.FC<Props> = ({
             autoPreset={autoPreset}
             networkMode={networkMode}
             networkAdapters={networkAdapters}
+            networkProviders={networkProviders}
             networkError={networkError}
             networkPlan={networkPlan}
             networkPlanning={networkPlanning}

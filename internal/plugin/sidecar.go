@@ -69,6 +69,17 @@ type SidecarSupervisor struct {
 	capabilities map[string]any
 }
 
+func (s *SidecarSupervisor) Hold() (release func()) { // defers idle reclamation until release
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cur == nil {
+		return func() {}
+	}
+	busy := &s.cur.inFlight
+	busy.Add(1)
+	return sync.OnceFunc(func() { busy.Add(-1) })
+}
+
 func NewSidecarSupervisor(opts SidecarOptions) *SidecarSupervisor {
 	if opts.MaxRestarts <= 0 {
 		opts.MaxRestarts = 3

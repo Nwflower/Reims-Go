@@ -100,6 +100,8 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 			// A plugin that held a key or a pointer button in a guest can no
 			// longer release it, so the host lifts what it left down.
 			a.releaseHeldForPlugin(pluginID)
+			// Its network listeners died with it; attach running VMs again.
+			a.net.uplinks.Resync(pluginID, func(ctx context.Context) bool { return a.uplinks().Sync(ctx) })
 		},
 		VMInventories: guest.VMInventories(),
 		Callbacks: builtin.HostCallbacks{
@@ -149,13 +151,13 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 			OpenAppWindow:        a.openAppWindow,
 			PrepareVMNetwork:     a.prepareManagedVMNetwork,
 			RestorePacketBridges: func(ctx context.Context) func() {
-				return a.startPacketBridgeRestore(ctx, func(ctx context.Context) {
+				return a.net.bridges.StartRestore(ctx, func(ctx context.Context) {
 					if a.dataRootUsable() {
 						a.registerExistingPacketBridges(ctx)
 					}
 				})
 			},
-			StopPacketBridges: a.closePacketBridges,
+			StopPacketBridges: a.net.bridges.Close,
 			OnInstallGuidesChanged: func() {
 				a.emitStateChanged()
 			},
@@ -206,6 +208,7 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 		a.syncClipboardPolicies()
 		a.syncLocales()
 		a.stopAgentSessionsForInactivePlugins(mgr)
+		a.net.uplinks.Resync("", func(ctx context.Context) bool { return a.uplinks().Sync(ctx) })
 		a.wakePoll()
 		a.emitStateChanged()
 	})

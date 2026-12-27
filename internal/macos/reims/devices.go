@@ -135,6 +135,9 @@ func (c *Client) ChangeExtraDevice(ctx context.Context, vm VMDetail, action, val
 		var release func()
 		switch action {
 		case "nat":
+			if rec, _ := ReadNetworkRecord(vm.Directory); !rec.Corrupt && rec.Mode == "provider" {
+				return nil, errors.New(i18n.T(c.Locale, "devices.provider_only"))
+			}
 			if !validNATNetwork(d.Value, devices) {
 				return nil, errors.New(i18n.T(c.Locale, "devices.subnet"))
 			}

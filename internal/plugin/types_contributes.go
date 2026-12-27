@@ -4,22 +4,23 @@ import "github.com/Nwflower/reims-go/pkg/pluginproto"
 
 // Contributes enumerates all extension-point declarations in plugin.json (§4.2).
 type Contributes struct {
-	Themes         []ThemeContribution         `json:"themes,omitempty"`
-	Channels       []ChannelContribution       `json:"channels,omitempty"`
-	Locales        []LocaleContribution        `json:"locales,omitempty"`
-	InputFilters   []InputFilterContribution   `json:"inputFilters,omitempty"`
-	RuntimeKinds   []RuntimeKindContribution   `json:"runtimeKinds,omitempty"`
-	GuestDrivers   []GuestDriverContribution   `json:"guestDrivers,omitempty"`
-	Downloaders    []DownloaderContribution    `json:"downloaders,omitempty"`
-	Hooks          []HookContribution          `json:"hooks,omitempty"`
-	RuleHooks      []RuleHook                  `json:"ruleHooks,omitempty"`
-	Commands       []CommandContribution       `json:"commands,omitempty"`
-	Menus          []MenuContribution          `json:"menus,omitempty"`
-	Panels         []PanelContribution         `json:"panels,omitempty"`
-	ImageSources   []ImageSourceContribution   `json:"imageSources,omitempty"`
-	AutoInstallers []AutoInstallerContribution `json:"autoInstallers,omitempty"`
-	Views          []ViewContribution          `json:"views,omitempty"`
-	Diagnostics    []DiagnosticsContribution   `json:"diagnostics,omitempty"`
+	Themes           []ThemeContribution           `json:"themes,omitempty"`
+	Channels         []ChannelContribution         `json:"channels,omitempty"`
+	Locales          []LocaleContribution          `json:"locales,omitempty"`
+	InputFilters     []InputFilterContribution     `json:"inputFilters,omitempty"`
+	RuntimeKinds     []RuntimeKindContribution     `json:"runtimeKinds,omitempty"`
+	GuestDrivers     []GuestDriverContribution     `json:"guestDrivers,omitempty"`
+	Downloaders      []DownloaderContribution      `json:"downloaders,omitempty"`
+	Hooks            []HookContribution            `json:"hooks,omitempty"`
+	RuleHooks        []RuleHook                    `json:"ruleHooks,omitempty"`
+	Commands         []CommandContribution         `json:"commands,omitempty"`
+	Menus            []MenuContribution            `json:"menus,omitempty"`
+	Panels           []PanelContribution           `json:"panels,omitempty"`
+	ImageSources     []ImageSourceContribution     `json:"imageSources,omitempty"`
+	AutoInstallers   []AutoInstallerContribution   `json:"autoInstallers,omitempty"`
+	Views            []ViewContribution            `json:"views,omitempty"`
+	Diagnostics      []DiagnosticsContribution     `json:"diagnostics,omitempty"`
+	NetworkProviders []NetworkProviderContribution `json:"networkProviders,omitempty"`
 }
 
 // ChannelContribution declares a framed message channel exposed through

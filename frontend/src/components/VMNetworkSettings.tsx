@@ -2,6 +2,7 @@ import '../i18n/domains/settings.gen'
 import { t } from '../i18n'
 import type { I18nKey } from '../i18n'
 import type { Locale } from '../types'
+import { offersProviderMode, providerOptions } from '../lib/networkMode'
 import { useVMNetworkConfig } from './vmSettings/useVMNetworkConfig'
 import { NpcapDependency } from './NpcapDependency'
 import { NetworkErrorNotice } from './NetworkErrorNotice'
@@ -20,14 +21,18 @@ export function VMNetworkSettings({ name, locale, running, disabled, stagedDirty
 }) {
   const tr = (key: I18nKey, vars?: Record<string, string | number>) => t(locale, key, vars)
   const {
-    state, mode, uplink, busy, error, active, locked, changed, modeDisabled, uplinkDisabled,
-    plan, planning, planError, canApply, apply, changeMode, changeUplink, changeBusy, refreshPlan,
+    state, mode, uplink, provider, busy, error, active, locked, changed, modeDisabled, uplinkDisabled,
+    plan, planning, planError, canApply, apply, changeMode, changeUplink, changeProvider, changeBusy, refreshPlan,
   } = useVMNetworkConfig({ name, locale, running, disabled: disabled || stagedDirty, editor: 'advanced', onBusy, onSaved })
   const adapters = state?.adapters ?? []
   const status = !state ? tr('bridgeLoading')
     : state.mode === 'bridge'
       ? state.ready ? tr('bridgeReady') : tr('bridgeNeedsRepair')
-      : state.mode === 'nat' ? tr('networkNAT') : state.mode === 'off' ? tr('off') : tr('bridgeCustom')
+      : state.mode === 'provider'
+        ? tr(state.ready ? 'providerReady' : 'providerNeedsRepair', { provider: state.provider_title || state.provider })
+        : state.mode === 'nat' ? tr('networkNAT') : state.mode === 'off' ? tr('off') : tr('bridgeCustom')
+
+  const providers = providerOptions(state?.providers, state?.provider, state?.provider_title)
 
   return (
     <SetGroup title={tr('catNetwork')} note={tr('bridgeApplyHint')}>
@@ -42,6 +47,7 @@ export function VMNetworkSettings({ name, locale, running, disabled, stagedDirty
             { value: 'off', label: tr('off') },
             { value: 'nat', label: tr('networkNAT') },
             ...(packetUplink || mode === 'bridge' || state?.mode === 'bridge' ? [{ value: 'bridge' as const, label: tr('networkBridge') }] : []),
+            ...(offersProviderMode(state) ? [{ value: 'provider' as const, label: tr('networkProvider') }] : []),
           ]} />
         }
       />
@@ -63,6 +69,28 @@ export function VMNetworkSettings({ name, locale, running, disabled, stagedDirty
                 </label>
               ))}
               {adapters.length === 0 && <span className="muted">{tr('bridgeNoAdapters')}</span>}
+            </div>
+          }
+        />
+      )}
+      {mode === 'provider' && (
+        <SetRow
+          title={tr('providerTitle')}
+          desc={tr(active ? 'providerLiveSwitchHint' : 'providerHint')}
+          disabled={uplinkDisabled}
+          block={
+            <div className="bridge-adapters" role="radiogroup" aria-label={tr('providerTitle')}>
+              {providers.map((option) => (
+                <label key={option.value} className="bridge-adapter">
+                  <input type="radio" name={`network-provider-${name}`} value={option.value} checked={option.value === provider} disabled={option.disabled} onChange={() => changeProvider(option.value)} />
+                  <span>
+                    <strong>{option.label}</strong>
+                    {option.detail && <span className="srow-desc">{option.detail}</span>}
+                    <span className="srow-desc mono">{option.value}</span>
+                  </span>
+                </label>
+              ))}
+              {providers.length === 0 && <span className="muted">{tr('providerNone')}</span>}
             </div>
           }
         />

@@ -204,6 +204,8 @@ type CreateOpts struct {
 	Logs           *bool  `json:"logs,omitempty"`
 	GuestLang      string `json:"guest_lang,omitempty"`
 	Start          bool   `json:"start,omitempty"`
+
+	NetworkProvider string `json:"network_provider,omitempty"` // provider mode uplink
 }
 
 type SetOpts struct {

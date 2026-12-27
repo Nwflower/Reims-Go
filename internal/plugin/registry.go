@@ -10,7 +10,10 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/downloader"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/plugin/uplink"
 )
+
+type NetworkProviderContribution = uplink.Contribution
 
 // Activator runs when a plugin transitions to active; all side effects must be
 // attached to scope so they are cleanly rolled back on failure or disable.
@@ -98,6 +101,7 @@ type InProcessEndpoint interface {
 type Registry struct {
 	reconcileMu sync.Mutex // serializes Reconcile passes
 	mu          sync.RWMutex
+	uplink.Set  // networkProviders
 
 	entries      map[string]*pluginEntry
 	services     map[string]serviceRecord // serviceName -> record

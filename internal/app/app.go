@@ -339,7 +339,7 @@ func (a *App) shutdown(ctx context.Context) {
 	a.display.aspectLock.Close()
 	a.shutdownPlugins()
 	a.hostAPI.closeFallbackComputerUse()
-	a.closePacketBridges()
+	a.net.bridges.Close()
 	a.mu.Lock()
 	gt := a.guestTools
 	ib := a.shell.imeBridge

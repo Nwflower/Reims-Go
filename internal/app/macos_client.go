@@ -10,7 +10,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
@@ -19,12 +18,14 @@ import (
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/macos/guest"
 	"github.com/Nwflower/reims-go/internal/macos/reims"
+	"github.com/Nwflower/reims-go/internal/macos/vmuplink"
 	"github.com/Nwflower/reims-go/internal/networkmsg"
 	"github.com/Nwflower/reims-go/internal/packetbridge"
 	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 	"github.com/Nwflower/reims-go/internal/privsock"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
+	"github.com/Nwflower/reims-go/internal/service/netuplink"
 )
 
 // requireMacOSEnabled refuses native macOS flows while the user has disabled
@@ -70,30 +71,7 @@ func (a *App) relocateRegisteredVMs(dataRoot, previousDataRoot string) {
 	}
 }
 
-type vmNetworkLock struct {
-	mu   sync.Mutex
-	refs int
-}
-
-func (a *App) lockVMNetwork(name string) func() {
-	key := strings.ToLower(strings.TrimSpace(name))
-	a.net.vmNetworkLocksMu.Lock()
-	entry, _ := a.net.vmNetworkLocks.LoadOrStore(key, &vmNetworkLock{})
-	lock := entry.(*vmNetworkLock)
-	// 等待者先取得引用，避免当前持有者退出时把同一 VM 拆成两把锁。
-	lock.refs++
-	a.net.vmNetworkLocksMu.Unlock()
-	lock.mu.Lock()
-	return func() {
-		lock.mu.Unlock()
-		a.net.vmNetworkLocksMu.Lock()
-		lock.refs--
-		if lock.refs == 0 {
-			a.net.vmNetworkLocks.Delete(key)
-		}
-		a.net.vmNetworkLocksMu.Unlock()
-	}
-}
+func (a *App) lockVMNetwork(name string) func() { return a.net.locks.Lock(name) }
 
 func (a *App) tempDir() string {
 	a.mu.Lock()
@@ -154,6 +132,17 @@ func (a *App) prepareManagedVMNetwork(ctx context.Context, name string, resume b
 	if err := record.CheckManagedBridge(d.ExtraArgs); err != nil {
 		return nil, err
 	}
+	if record.Mode == "provider" {
+		// The guest must never run on a path other than the provider.
+		if d.NetworkMode != "provider" {
+			return nil, networkmsg.Error("provider_conflict", nil)
+		}
+		sock, mac, err := vmuplink.Channel(d, a.tempDir(), resume)
+		if err != nil {
+			return nil, err
+		}
+		return nil, a.uplinks().AttachForStart(ctx, netuplink.VM{Name: d.Name, Provider: record.Provider, Socket: sock, MAC: mac, Held: record.Held}, resume)
+	}
 	if d.NetworkMode != "bridge" {
 		if !resume {
 			a.stopPacketBridge(d.Name)
@@ -178,6 +167,34 @@ func (a *App) prepareManagedVMNetwork(ctx context.Context, name string, resume b
 	}
 	return releaseGuard, nil
 }
+
+// uplinks is the plugin uplink service of this process.
+func (a *App) uplinks() netuplink.Service {
+	mgr := a.currentPlugins().pluginMgr
+	service := netuplink.Service{C: &a.net.uplinks, Locale: a.locale, Log: a.emitVMLog,
+		Guest: vmuplink.Guest{TmpDir: a.tempDir, Inventory: func() (vmuplink.Inventory, error) {
+			if !a.dataRootUsable() {
+				return nil, errors.New("the data folder is not usable")
+			}
+			return a.client()
+		}},
+		// Without a window the dialog fails, so nothing is approved.
+		Confirm: func(ctx context.Context, p netuplink.Prompt) (bool, error) {
+			res, err := a.requestHostConfirm(ctx, mgr.Broker(), mgr.Registry(), p.PluginID, ConfirmPrompt{
+				Kind: "generic", VMName: p.VM, Title: p.Title, Message: p.Message,
+				ConfirmLabel: p.Confirm, CancelLabel: p.Cancel, Danger: true,
+			})
+			return res.Approved, err
+		},
+	}
+	if mgr != nil {
+		service.Providers = &mgr.Registry().Set
+	}
+	return service
+}
+
+// ListNetworkProviders lists the plugin uplinks a VM can use.
+func (a *App) ListNetworkProviders() []netuplink.ProviderInfo { return a.uplinks().List() }
 
 // ARM-only installations have no reims-ctl. Always check the full driver inventory,
 // and additionally lock reims-ctl VMs whenever that runtime is installed.
@@ -395,11 +412,15 @@ func (a *App) networkRunningVMs(ctx context.Context) ([]string, error) {
 // This preflight queries host resources, not a particular guest runtime.
 func (a *App) GetVMNetworkPlan(name, mode, uplink string) (result VMNetworkPlan, err error) {
 	defer a.localizeNetworkError(&err)
-	if mode != "bridge" && mode != "nat" && mode != "off" {
+	if mode != "bridge" && mode != "nat" && mode != "off" && mode != "provider" {
 		return result, networkmsg.Error("mode_invalid", nil)
 	}
 	if name == "" {
 		return result, networkmsg.Error("vm_name_missing", nil)
+	}
+	if mode == "provider" {
+		_, err = a.uplinks().Require(uplink)
+		return VMNetworkPlan{NpcapInstalled: packetbridge.Available() == nil, RunningVMs: []string{}}, err
 	}
 	ctx, cancel := context.WithTimeout(a.baseCtx(), 30*time.Second)
 	defer cancel()
@@ -431,10 +452,7 @@ func sameSocketPath(a, b string) bool {
 	if a == "" || b == "" {
 		return a == b
 	}
-	if filepath.Separator == '\\' {
-		return strings.EqualFold(normalizeSocketPath(a), normalizeSocketPath(b))
-	}
-	return normalizeSocketPath(a) == normalizeSocketPath(b)
+	return driver.SameSocketPath(a, b)
 }
 
 func normalizeSocketPath(p string) string {
@@ -509,86 +527,27 @@ func (a *App) ensurePacketBridge(d reims.VMDetail, adapter packetbridge.Adapter,
 	if err != nil {
 		return nil, err
 	}
-	name := d.Name
-	a.net.packetMu.Lock()
-	defer a.net.packetMu.Unlock()
-	if a.net.packetBridgesStopped {
-		return nil, networkmsg.Error("plugin_disabled", nil)
-	}
-	if a.net.packetBridges == nil {
-		a.net.packetBridges = map[string]*packetbridge.Bridge{}
-	}
-	socketPath = normalizeSocketPath(socketPath)
-	if existing := a.net.packetBridges[name]; existing != nil {
-		cfg := existing.Config()
-		sameWireless := cfg.Wireless != nil && *cfg.Wireless == adapter.Wireless
-		if adapterGUIDKey(cfg.AdapterGUID) == adapterGUIDKey(adapter.GUID) &&
-			sameWireless &&
-			cfg.GuestMAC == mac &&
-			sameSocketPath(cfg.SocketPath, socketPath) &&
-			cfg.Port == port &&
-			cfg.VMDir == d.Directory &&
-			cfg.QEMUPath == active.QemuPath() {
-			return existing, nil
-		}
-		existing.Close()
-		delete(a.net.packetBridges, name)
-	}
 	wireless := adapter.Wireless
-	bridge, err := packetbridge.Open(packetbridge.Config{
+	return a.net.bridges.Ensure(d.Name, packetbridge.Config{
 		AdapterGUID:  adapter.GUID,
 		AdapterIndex: adapter.Index,
 		GuestMAC:     mac,
 		Port:         port,
-		SocketPath:   socketPath,
+		SocketPath:   normalizeSocketPath(socketPath),
 		VMDir:        d.Directory,
 		QEMUPath:     active.QemuPath(),
 		Wireless:     &wireless,
 	})
-	if err != nil {
-		return nil, err
-	}
-	a.net.packetBridges[name] = bridge
-	return bridge, nil
 }
 
+// stopPacketBridge releases the VM's host-side frame channel, whether the
+// Npcap bridge or a plugin provider serves it.
 func (a *App) stopPacketBridge(name string) {
-	a.net.packetMu.Lock()
-	defer a.net.packetMu.Unlock()
-	bridge := a.net.packetBridges[name]
-	delete(a.net.packetBridges, name)
-	if bridge != nil {
-		bridge.Close()
+	// Stop paths may hold host locks, so only a failure reads host state.
+	if err := a.net.uplinks.Release(context.Background(), name); err != nil {
+		a.emitVMLog(name, networkmsg.Text(a.locale(), "log.provider_detach_failed")+" "+networkmsg.Localize(err, a.locale()).Error())
 	}
-}
-
-func (a *App) closePacketBridges() {
-	a.net.packetMu.Lock()
-	defer a.net.packetMu.Unlock()
-	a.net.packetBridgesStopped = true
-	bridges := a.net.packetBridges
-	a.net.packetBridges = nil
-	for _, bridge := range bridges {
-		bridge.Close()
-	}
-}
-
-// 同步开放本次激活的桥接入口，返回取消并等待恢复任务的清理函数。
-// 停用时先等待恢复任务退出，再在同一把锁下关闭入口并释放全部通道。
-func (a *App) startPacketBridgeRestore(parent context.Context, restore func(context.Context)) func() {
-	ctx, cancel := context.WithCancel(parent)
-	done := make(chan struct{})
-	a.net.packetMu.Lock()
-	a.net.packetBridgesStopped = false
-	a.net.packetMu.Unlock()
-	go func() {
-		defer close(done)
-		restore(ctx)
-	}()
-	return func() {
-		cancel()
-		<-done
-	}
+	a.net.bridges.Stop(name)
 }
 
 func (a *App) preparePacketNetwork(ctx context.Context, c networkControlClient, d reims.VMDetail, record reims.NetworkRecord, preserveExisting bool) error {
@@ -682,7 +641,8 @@ func (a *App) registerExistingPacketBridges(ctx context.Context) {
 		if err == nil {
 			err = record.CheckManagedBridge(d.ExtraArgs)
 		}
-		if err == nil && reims.PacketBridgeSocket(d.ExtraArgs) == "" && reims.PacketBridgePort(d.ExtraArgs) == 0 {
+		// A plugin serves provider channels; the provider sync attaches them.
+		if err == nil && (record.Mode == "provider" || (reims.PacketBridgeSocket(d.ExtraArgs) == "" && reims.PacketBridgePort(d.ExtraArgs) == 0)) {
 			continue
 		}
 		if err == nil {

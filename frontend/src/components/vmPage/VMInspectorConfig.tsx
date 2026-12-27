@@ -13,6 +13,7 @@ import { NpcapDependency } from '../NpcapDependency'
 import { useTargetDisplay } from '../vmSettings/targetDisplay'
 import { DISPLAY_COUNTS, useVMHardwareForm } from '../vmSettings/useVMHardwareForm'
 import { useVMNetworkConfig } from '../vmSettings/useVMNetworkConfig'
+import { offersProviderMode, providerOptions } from '../../lib/networkMode'
 import { HostDNSRows, type useHostDNS } from './hostDNS'
 
 interface Props {
@@ -116,11 +117,11 @@ export const VMInspectorConfig: React.FC<Props> = ({
   })
 
   const {
-    state: netInfo, mode: netMode, uplink: netUplink, error: netError, busy: netApplying,
+    state: netInfo, mode: netMode, uplink: netUplink, provider: netProvider, error: netError, busy: netApplying,
     active: netActive, custom: netIsCustom, changed: netDirty, canSwitchUplink, canRepair: canRepairNet,
     modeDisabled: netModeDisabled, uplinkDisabled: netUplinkDisabled, canApply: canApplyNet,
     plan, planning, planError, apply: applyNetwork, cancel: cancelNetwork,
-    changeMode, changeUplink, changeBusy, refreshPlan,
+    changeMode, changeUplink, changeProvider, changeBusy, refreshPlan,
   } = useVMNetworkConfig({
     name: vmName, locale, running, detail: matchedDetail, editor: 'inspector',
     disabled: !matchedDetail || detailStale || suspended, onSaved,
@@ -176,6 +177,8 @@ export const VMInspectorConfig: React.FC<Props> = ({
 
   const cpuPct = maxCPUs > 1 ? ((cpus - 1) / (maxCPUs - 1)) * 100 : 100
   const memPct = maxMemGB > 4 ? ((memGB - 4) / (maxMemGB - 4)) * 100 : 100
+
+  const providerChoices = providerOptions(netInfo?.providers, netInfo?.provider, netInfo?.provider_title)
 
   const nicOptions = (netInfo?.adapters ?? []).map((a) => ({
     value: a.guid,
@@ -338,6 +341,7 @@ export const VMInspectorConfig: React.FC<Props> = ({
                   { value: 'off', label: tr('netOff'), disabled: netModeDisabled },
                   { value: 'nat', label: 'NAT', disabled: netModeDisabled },
                   { value: 'bridge', label: tr('netBridge'), disabled: netModeDisabled },
+                  ...(offersProviderMode(netInfo) ? [{ value: 'provider' as const, label: tr('netProvider'), disabled: netModeDisabled }] : []),
                 ]}
                 onChange={changeMode}
               />
@@ -363,6 +367,26 @@ export const VMInspectorConfig: React.FC<Props> = ({
                 )}
               </div>
               {netActive && canSwitchUplink && <div className="insp-field-hint">{tr('bridgeLiveSwitchHint')}</div>}
+            </div>
+          )}
+
+          {netMode === 'provider' && !netIsCustom && (
+            <div className="insp-field-block has-sep">
+              <div className="insp-field-top">
+                <span className="insp-field-label">{tr('inspectorFieldNetProvider')}</span>
+                {providerChoices.length > 0 ? (
+                  <PopupSelect
+                    label={tr('inspectorFieldNetProvider')}
+                    value={netProvider}
+                    options={providerChoices}
+                    disabled={netUplinkDisabled}
+                    onChange={changeProvider}
+                  />
+                ) : (
+                  <span className="insp-field-hint">{tr('providerNone')}</span>
+                )}
+              </div>
+              <div className="insp-field-hint">{tr(netActive ? 'providerLiveSwitchHint' : 'providerHint')}</div>
             </div>
           )}
 
@@ -404,7 +428,9 @@ export const VMInspectorConfig: React.FC<Props> = ({
             <div className="insp-net-bar" role="status">
               <span className="insp-net-warn">
                 <Wifi size={13} aria-hidden="true" />
-                <span>{tr(netDirty ? 'inspectorNetworkDisconnectWarn' : 'bridgeRecoveryPending')}</span>
+                <span>{netDirty ? tr('inspectorNetworkDisconnectWarn')
+                  : netInfo?.recovery_pending ? tr('bridgeRecoveryPending')
+                    : tr('providerNeedsRepair', { provider: netInfo?.provider_title || netInfo?.provider || '' })}</span>
               </span>
               <div className="insp-commit-actions">
                 {netDirty && <Button variant="ghost" disabled={netApplying} onClick={cancelNetwork}>{tr('cancel')}</Button>}

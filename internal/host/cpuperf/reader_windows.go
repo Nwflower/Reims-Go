@@ -3,8 +3,9 @@
 package cpuperf
 
 import (
-	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 const (
@@ -15,7 +16,7 @@ const (
 )
 
 var (
-	pdh                  = syscall.NewLazyDLL("pdh.dll")
+	pdh                  = windows.NewLazySystemDLL("pdh.dll")
 	pdhOpenQuery         = pdh.NewProc("PdhOpenQueryW")
 	pdhAddEnglishCounter = pdh.NewProc("PdhAddEnglishCounterW")
 	pdhCollectQueryData  = pdh.NewProc("PdhCollectQueryData")
@@ -34,7 +35,7 @@ type pdhCounterValue struct {
 // average since the previous read, so the first read has none.
 func newReader() func() (float64, bool) {
 	unavailable := func() (float64, bool) { return 0, false }
-	path, err := syscall.UTF16PtrFromString(performanceCounter)
+	path, err := windows.UTF16PtrFromString(performanceCounter)
 	if err != nil || pdhAddEnglishCounter.Find() != nil {
 		return unavailable
 	}

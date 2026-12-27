@@ -85,7 +85,7 @@ func (a *App) GetVMStats(driverID, name string) (VMStats, error) {
 			a.vm.procSamples[ref.Key()] = sample
 			a.mu.Unlock()
 			stats.CPUPercent = host.ComputeCPUPercent(prev, sample, runtime.NumCPU())
-			stats.CPULimitedPercent = cpuperf.Limited(stats.CPUPercent)
+			stats.CPULimitedPercent = cpuperf.Limited(cpuperf.Process{PID: pid, CreatedAt: sample.CreatedAt}, stats.CPUPercent)
 			stats.MemoryRSSBytes = sample.WorkingSet
 			stats.MemoryPrivateBytes = sample.PrivateBytes
 			if sec := int64(time.Since(sample.CreatedAt).Seconds()); sec > 0 && !sample.CreatedAt.IsZero() {

@@ -589,6 +589,7 @@ export namespace app {
 	export class StorageBreakdown {
 	    vms_bytes: number;
 	    installers_bytes: number;
+	    images_bytes: number;
 	    runtimes_bytes: number;
 	    total_bytes: number;
 	    vms: VMStorageItem[];
@@ -601,6 +602,7 @@ export namespace app {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.vms_bytes = source["vms_bytes"];
 	        this.installers_bytes = source["installers_bytes"];
+	        this.images_bytes = source["images_bytes"];
 	        this.runtimes_bytes = source["runtimes_bytes"];
 	        this.total_bytes = source["total_bytes"];
 	        this.vms = this.convertValues(source["vms"], VMStorageItem);

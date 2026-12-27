@@ -70,12 +70,13 @@ type qmpSession interface {
 	Close() error
 }
 
-func NewManager() *Manager {
-	return &Manager{
-		dial: func(ctx context.Context, vmDir string) (qmpSession, error) {
-			return qmp.Dial(ctx, "unix", qmp.SocketPath(vmDir))
-		},
-	}
+func NewManager() *Manager { return &Manager{} }
+
+// NewManagerWithResolver consults the active runtime only on a fresh dial.
+func NewManagerWithResolver(resolve func(context.Context, string) string) *Manager {
+	return &Manager{dial: func(ctx context.Context, dir string) (qmpSession, error) {
+		return qmp.Dial(ctx, "unix", resolve(ctx, dir))
+	}}
 }
 
 // WithVM serializes a lifecycle operation with computer-use requests for the
@@ -488,7 +489,7 @@ func (m *Manager) withConnMode(ctx context.Context, vmDir string, cancelIO bool,
 	dial := m.dial
 	if dial == nil {
 		dial = func(ctx context.Context, vmDir string) (qmpSession, error) {
-			return qmp.Dial(ctx, "unix", qmp.SocketPath(vmDir))
+			return qmp.Dial(ctx, "unix", (qmp.SocketLocation{Directory: vmDir}).Resolve())
 		}
 	}
 	if !nested {

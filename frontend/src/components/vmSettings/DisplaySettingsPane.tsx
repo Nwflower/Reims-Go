@@ -19,6 +19,7 @@ import {
 import type { HostReport, Locale, SetOpts, VMDetail } from '../../types'
 import { OptionCards, Segmented, SetGroup, SetRow, Switch } from '../../ui/settings'
 import { buildResolutionCards } from '../vmFormFields'
+import { FullscreenLaunchHint } from '../FullscreenHints'
 import { TargetDisplayRow, useTargetDisplay } from './targetDisplay'
 import { DISPLAY_COUNTS } from './useVMHardwareForm'
 
@@ -176,7 +177,7 @@ export const DisplaySettingsPane: React.FC<Props> = ({
         <SetRow
           {...rowProps('borderless')}
           title={tr('fullscreenLaunch')}
-          desc={form.borderless ? tr('fullscreenDecoupledHint') : tr('fullscreenLaunchHint')}
+          desc={form.borderless ? <FullscreenLaunchHint graphics={form.graphics} /> : tr('fullscreenLaunchHint')}
           control={<Switch label={tr('fullscreenLaunch')} checked={!!form.borderless} onChange={toggleBorderless} />}
         />
         <SetRow

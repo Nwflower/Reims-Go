@@ -123,7 +123,17 @@ func (r *Runner) waitForTerminalReady(ctx context.Context, maxChecks int) (bool,
 	return opened, false, nil
 }
 
-func terminalPauseForRisk(kw, termText string) (string, string) {
+func (r *Runner) recoveryTerminalPause(termText string) (string, string) {
+	if reason, msg := terminalInstallFailure(termText); reason != "" {
+		return reason, msg
+	}
+	if rules.MatchPhrase(termText, "REIMS_INSTALLPKG_UNSUPPORTED", true) {
+		r.markProvisionFallbackNeeded()
+	}
+	kw, danger := rules.DetectTerminalHighRiskKeyword(termText)
+	if !danger {
+		return "", ""
+	}
 	if kw == "no such file or directory" && strings.Contains(strings.ToLower(termText), "reimshelp") {
 		return "offline_helper_missing", "未找到离线安装辅助盘（/Volumes/REIMSHELP/install.sh）。请确认挂载的是官方离线安装镜像（*-offline-installer.img）；本地 .dmg 或在线恢复镜像请点击「停止」后在恢复界面手动安装。"
 	}
@@ -145,13 +155,9 @@ func (r *Runner) stepOfflineTerminal(ctx context.Context, wd *Watchdog) error {
 		termText := ""
 		if termScan, err := r.locator.ScanROI(ctx, img, "terminal", nil); err == nil {
 			termText = termScan.Text
-			if rules.MatchPhrase(termScan.Text, "REIMS_INSTALLPKG_UNSUPPORTED", true) {
-				r.markProvisionFallbackNeeded()
-			}
-			if kw, danger := rules.DetectTerminalHighRiskKeyword(termScan.Text); danger {
+			if reason, msg := r.recoveryTerminalPause(termText); reason != "" {
 				r.terminalNotReadyPolls = 0
-				reason, msg := terminalPauseForRisk(kw, termScan.Text)
-				return r.pauseAndWaitResume(ctx, reason, msg, termScan.Text)
+				return r.pauseAndWaitResume(ctx, reason, msg, termText)
 			}
 			if terminalShowsInstallProgress(termScan.Text) {
 				r.terminalNotReadyPolls = 0
@@ -311,11 +317,7 @@ func (r *Runner) stepOfflineTerminal(ctx context.Context, wd *Watchdog) error {
 		if err != nil {
 			return err
 		}
-		if rules.MatchPhrase(termScan.Text, "REIMS_INSTALLPKG_UNSUPPORTED", true) {
-			r.markProvisionFallbackNeeded()
-		}
-		if kw, danger := rules.DetectTerminalHighRiskKeyword(termScan.Text); danger {
-			reason, msg := terminalPauseForRisk(kw, termScan.Text)
+		if reason, msg := r.recoveryTerminalPause(termScan.Text); reason != "" {
 			return r.pauseAndWaitResume(ctx, reason, msg, termScan.Text)
 		}
 		if terminalShowsInstallProgress(termScan.Text) {

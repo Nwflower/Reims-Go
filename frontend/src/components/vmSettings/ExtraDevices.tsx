@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { parseAppError, t, type I18nKey } from '../../i18n'
+import { REPO_URL } from '../../lib/titleMenu'
 import type { Locale } from '../../types'
 import { Button } from '../../ui/controls'
 import { NumberField, SetGroup, SetRow } from '../../ui/settings'
@@ -9,6 +10,7 @@ interface Props {
   name: string
   locale: Locale
   running: boolean
+  windowsRuntime: boolean
   disabled: boolean
   stagedDirty: boolean
   onBusy: (busy: boolean) => void
@@ -18,6 +20,40 @@ interface Props {
 type Devices = Awaited<ReturnType<typeof api.GetVMExtraDevices>>
 type USBStatus = Awaited<ReturnType<typeof api.GetVMUSB>>
 
+// Known iPhone/iPad PIDs for generic product names. Other Apple devices share
+// the 12xx range, including Apple TV and iPods. https://usb-ids.gowdy.us/read/UD/05ac
+const mobilePIDs = new Set([
+  '1290', '1292', '1294', '1297', '129a', '129c', '129d', '129f',
+  '12a0', '12a1', '12a2', '12a3', '12a4', '12a5', '12a6', '12a8', '12a9', '12ab', '12ac',
+])
+
+function isAppleMobileDevice(id: string, name: string) {
+  const match = /^05ac:([0-9a-f]{4})$/i.exec(id)
+  if (!match || /keyboard|trackpad|mouse|battery case|键盘|触控板|鼠标/i.test(name)) return false
+  return /iphone|ipad/i.test(name) || mobilePIDs.has(match[1].toLowerCase())
+}
+
+interface USBDescriptionProps {
+  device: USBStatus['devices'][number]
+  locale: Locale
+  windowsRuntime: boolean
+  onError: (message: string) => void
+}
+
+export function USBDescription({ device, locale, windowsRuntime, onError }: USBDescriptionProps) {
+  const { id, name, notes } = device
+  return <>
+    {[id, notes].filter(Boolean).join(' · ')}
+    {windowsRuntime && isAppleMobileDevice(id, name) && <div className="warn-text">
+      {t(locale, 'usbIOSCompatibility')}{' '}
+      <button type="button" className="link-btn"
+        onClick={() => api.OpenURL(`${REPO_URL}/issues/31`).catch((e) => onError(parseAppError(e).summary))}>
+        {t(locale, 'usbIOSKnownIssue')}
+      </button>
+    </div>}
+  </>
+}
+
 function nextSubnet(devices: Devices) {
   for (let n = 3; n <= 255; n++) {
     const subnet = `10.0.${n}.0/24`
@@ -26,7 +62,7 @@ function nextSubnet(devices: Devices) {
   return ''
 }
 
-export function ExtraDevices({ name, locale, running, disabled, stagedDirty, onBusy, onSaved }: Props) {
+export function ExtraDevices({ name, locale, running, windowsRuntime, disabled, stagedDirty, onBusy, onSaved }: Props) {
   const tr = (key: I18nKey) => t(locale, key)
   const [devices, setDevices] = useState<Devices | null>(null)
   const [subnet, setSubnet] = useState('')
@@ -132,7 +168,8 @@ export function ExtraDevices({ name, locale, running, disabled, stagedDirty, onB
         desc={usb && (usb.message || (!usb.devices?.length && tr('usbEmpty')))}
         control={<Button onClick={() => updateUSB()}>{tr(usb ? 'refresh' : 'usbList')}</Button>} />
       {usb?.devices?.map((d, i) => <SetRow key={`${d.id}-${i}`} title={d.name}
-        desc={[d.id, d.notes].filter(Boolean).join(' · ')} disabled={locked || d.ambiguous}
+        desc={<USBDescription device={d} locale={locale} windowsRuntime={windowsRuntime} onError={setUSBError} />}
+        disabled={locked || d.ambiguous}
         reason={d.ambiguous ? tr('usbDuplicate') : undefined}
         control={<Button onClick={() => d.selected ? updateUSB(d.id, false) : setConfirmUSB(d.id)}>
           {tr(d.selected ? 'usbRelease' : 'usbSelect')}

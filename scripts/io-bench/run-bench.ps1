@@ -137,10 +137,6 @@ if (-not (Test-Path $VmDir)) {
     throw "VmDir not found: $VmDir"
 }
 $VmDir = (Resolve-Path $VmDir).Path
-$qmpSock = Join-Path $VmDir 'qmp.sock'
-if (-not (Test-Path $qmpSock)) {
-    throw "QMP socket not found (is the VM running?): $qmpSock"
-}
 
 New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
 $OutDir = (Resolve-Path $OutDir).Path
@@ -174,6 +170,10 @@ try {
 } finally {
     Pop-Location
 }
+
+# Probe the runtime socket before connecting to the guest or uploading tools.
+[void](& $qmpBin snapshot -vm-dir $VmDir -device $Device)
+if ($LASTEXITCODE -ne 0) { throw "QMP unavailable for VM directory: $VmDir" }
 
 Write-Host "[io-bench] Collecting environment metadata..."
 $osInfo = Get-CimInstance Win32_OperatingSystem

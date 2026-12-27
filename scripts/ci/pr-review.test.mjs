@@ -16,6 +16,7 @@ import {
   extractPreviousReview,
   githubRequest,
   hasSkipCIToken,
+  isolatedEnvironment,
   normalizeLLMBaseURL,
   encodeRepoPath,
   parseOCRJSON,
@@ -120,7 +121,7 @@ test("review mode and previous inline findings are tailored for first-round, inc
 
   const rereviewFull = backgroundText({ ...baseArgs, reviewMode: "rereview_full" });
   assert.ok(Array.from(rereviewFull).length <= 8000);
-  assert.match(rereviewFull, /## Review mode: Full-diff re-review after rebase\/force-push/);
+  assert.match(rereviewFull, /## Review mode: Full-diff re-review \(default to zero new findings\)/);
   assert.match(rereviewFull, /does NOT reset review boundaries/);
 });
 
@@ -206,10 +207,51 @@ test("incremental checkpoint accepts linear history and compatible base advancem
   const range = await selectReviewRange({
     previousReview: { headSha: A, baseSha: C }, isManual: false, baseSha: D, headSha: B, mergeBase: C,
     fetchCheckpoint: async (head, base) => calls.push([head, base]),
-    isAncestor: async (from, to) => (from === C && to === D) || (from === A && to === B),
+    isAncestor: async (from, to) => (from === C && (to === D || to === A)) || (from === A && to === B),
   });
   assert.deepEqual(range, { from: A, to: B, incremental: true, lastHeadSha: A });
   assert.deepEqual(calls, [[A, C]]);
+});
+
+test("merging main excludes 200 upstream files and keeps the PR changes before and after the merge", async (t) => {
+  const home = await tempDirectory(t, "review-merge");
+  const cwd = join(home, "repo");
+  const env = isolatedEnvironment(home);
+  await mkdir(cwd);
+  const git = (...args) => {
+    const result = spawnSync("git", [
+      "-c", "user.name=Review Test", "-c", "user.email=review@example.com", ...args,
+    ], { cwd, env, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const commit = (message) => {
+    git("add", ".");
+    git("commit", "-qm", message);
+    return git("rev-parse", "HEAD");
+  };
+  git("init", "-q", "-b", "main", "--template=");
+  await writeFile(join(cwd, "shared.txt"), "base\n");
+  const baseSha = commit("base");
+  git("switch", "-qc", "pr");
+  await writeFile(join(cwd, "before.txt"), "PR work\n");
+  const headSha = commit("reviewed");
+  git("switch", "-q", "main");
+  for (let i = 0; i < 200; i++) await writeFile(join(cwd, `upstream-${i}.txt`), "unrelated\n");
+  const main = commit("advance main");
+  git("switch", "-q", "pr");
+  git("merge", "--no-edit", "main");
+  await writeFile(join(cwd, "after.txt"), "PR follow-up\n");
+  const head = commit("follow-up");
+  const paths = (from, to) => git("diff", "--name-only", from, to).split("\n");
+  assert.equal(paths(headSha, head).length, 201);
+  const range = await selectReviewRange({
+    previousReview: { headSha, baseSha }, isManual: false, baseSha: main, headSha: head,
+    mergeBase: git("merge-base", main, head), fetchCheckpoint: async () => {},
+    isAncestor: (from, to) => git("merge-base", from, to) === from,
+  });
+  assert.deepEqual(paths(range.from, range.to), ["after.txt", "before.txt"]);
+  assert.equal(range.incremental, false);
 });
 
 test("force-push rebase base rewind and manual reruns fall back to the full merge-base range", async () => {

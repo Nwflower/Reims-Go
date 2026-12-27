@@ -6,7 +6,12 @@ import (
 	"strings"
 
 	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/qmp"
 )
+
+func (d VMDetail) ControlSocket(tmp string) qmp.SocketLocation {
+	return qmp.SocketLocation{Directory: d.Directory, Name: d.Name, TempDir: tmp, Reported: d.QMPSocket}
+}
 
 // Precompiled patterns used inside ParseShow's per-line loop.
 var (
@@ -83,7 +88,7 @@ func ParseShow(name, text string) VMDetail {
 		case "directory":
 			d.Directory = config.ExpandHomePath(v)
 		case "qmp socket":
-			d.QMPSocket = v
+			d.QMPSocket = config.ExpandHomePath(v)
 		case "cpus":
 			d.CPUs, _ = strconv.Atoi(v)
 		case "memory":

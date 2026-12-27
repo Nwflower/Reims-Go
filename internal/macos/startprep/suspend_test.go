@@ -34,7 +34,7 @@ func TestCleanStaleSuspendBeforeStartWithDeadSocket(t *testing.T) {
 		t.Fatalf("dead socket entry: %v", err)
 	}
 	log := func(line string) { t.Log(line) }
-	if err := CleanStaleSuspendBeforeStart(t.Context(), ".", "mac", ".", log, log); err != nil {
+	if err := CleanStaleSuspendBeforeStart(t.Context(), qmp.SocketLocation{Directory: ".", Name: "mac", TempDir: "."}, log, log); err != nil {
 		t.Fatalf("cleanup with dead socket: %v", err)
 	}
 	if _, err := os.Lstat(staged); !os.IsNotExist(err) {
@@ -63,7 +63,7 @@ func TestCleanStaleSuspendBeforeStartPreservesStateOnProbeError(t *testing.T) {
 			}
 			probeErr := fmt.Errorf("query QMP: %w", &net.OpError{Op: tt.op, Net: "unix", Err: tt.cause})
 			log := func(line string) { t.Log(line) }
-			err := cleanStaleSuspendBeforeStart(t.Context(), dir, "", "", log, log, func(_ context.Context, got string) (qmp.VMStatus, error) {
+			err := cleanStaleSuspendBeforeStart(t.Context(), qmp.SocketLocation{Directory: dir}, log, log, func(_ context.Context, got string) (qmp.VMStatus, error) {
 				if got != socket {
 					t.Fatalf("socket = %q, want %q", got, socket)
 				}
@@ -89,7 +89,7 @@ func TestCleanStaleSuspendBeforeStartPreservesStateOnUnreadablePID(t *testing.T)
 		t.Fatal(err)
 	}
 	log := func(line string) { t.Log(line) }
-	err := CleanStaleSuspendBeforeStart(t.Context(), dir, "", "", log, log)
+	err := CleanStaleSuspendBeforeStart(t.Context(), qmp.SocketLocation{Directory: dir}, log, log)
 	var pathErr *os.PathError
 	if !errors.As(err, &pathErr) || !strings.Contains(err.Error(), "read QEMU PID") {
 		t.Fatalf("cleanup = %v, want PID read error", err)
@@ -111,7 +111,7 @@ func TestCleanStaleSuspendBeforeStartFindsNewlyCompletedSnapshot(t *testing.T) {
 		t.Fatalf("initial inspection = %t, %v", present, err)
 	}
 	log := func(line string) { t.Log(line) }
-	err := cleanStaleSuspendBeforeStart(t.Context(), dir, "", "", log, log, func(context.Context, string) (qmp.VMStatus, error) {
+	err := cleanStaleSuspendBeforeStart(t.Context(), qmp.SocketLocation{Directory: dir}, log, log, func(context.Context, string) (qmp.VMStatus, error) {
 		if err := os.WriteFile(meta, []byte("metadata"), 0o600); err != nil {
 			t.Fatal(err)
 		}

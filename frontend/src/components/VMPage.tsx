@@ -11,6 +11,7 @@ import {
 } from 'lucide-react'
 import React, { Suspense, lazy, useEffect, useId, useRef, useState } from 'react'
 import { I18nKey, t } from '../i18n'
+import { VMShortcutBar } from './FullscreenHints'
 import { supportsAutoInstallerForVM } from '../lib/autoInstallDraft'
 import { hasVisibleDialog } from '../lib/dialogState'
 import { isWindowsRawDevicePath } from '../lib/diskPaths'
@@ -634,22 +635,9 @@ export const VMPage: React.FC<Props> = ({
           <div className="vm-stage-conn"><EndpointSection locale={locale} endpoints={vmInfo?.endpoints} promotedEndpoint={promotedEndpoint} state={endpoints} /></div>
         )}
 
-        {running && isMacOSDriver && caps.windows_runtime && (
-          <div className="vm-shortcut-foot" aria-hidden="true">
-            <span className="vm-shortcut-item">
-              <kbd className="vm-shortcut-kbd">Ctrl+Alt+Win</kbd>
-              <span>{tr('shortcutBarRelease')}</span>
-            </span>
-            {fullscreenHotkey && features.fullscreen && detail?.graphics !== 'vmware-svga' && (
-              <>
-                <span className="vm-shortcut-sep">·</span>
-                <span className="vm-shortcut-item">
-                  <kbd className="vm-shortcut-kbd">{fullscreenHotkey}</kbd>
-                  <span>{tr('toggleFullscreen')}</span>
-                </span>
-              </>
-            )}
-          </div>
+        {running && !headlessRunning && isMacOSDriver && caps.windows_runtime && (
+          <VMShortcutBar locale={locale} graphics={detail?.graphics} fullscreenHotkey={fullscreenHotkey}
+            supported={features.fullscreen || detail?.graphics === 'vmware-svga'} />
         )}
 
         {showAutoInstaller && matchedAutoInstaller && (

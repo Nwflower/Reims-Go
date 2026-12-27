@@ -4,6 +4,7 @@ import (
 	"sync"
 
 	"github.com/Nwflower/reims-go/internal/console"
+	"github.com/Nwflower/reims-go/internal/plugin/builtin"
 )
 
 // HostAPIService owns the state and RPC handlers for all host-side plugin
@@ -18,8 +19,7 @@ type HostAPIService struct {
 	filesMu     sync.Mutex
 	pluginFiles map[string]pluginFileGrant
 
-	// Computer-use VM ownership, held console inputs, and fallback manager
-	// (computer_use_host.go, computer_use_held.go, computer_use_flow.go).
+	// Computer-use VM ownership, held console inputs, and fallback manager.
 	ownedMu               sync.Mutex
 	computerUseOwnedVMs   map[string]map[string]bool
 	computerUseCloneMu    sync.Mutex
@@ -44,11 +44,11 @@ type HostAPIService struct {
 	elevateRunner   elevationRunner
 }
 
-func (h *HostAPIService) fallbackComputerUseMgr() *console.Manager {
+func (h *HostAPIService) fallbackComputerUseMgr(a *App) *console.Manager {
 	h.fallbackComputerUseMu.Lock()
 	defer h.fallbackComputerUseMu.Unlock()
 	if h.fallbackComputerUse == nil {
-		h.fallbackComputerUse = console.NewManager()
+		h.fallbackComputerUse = builtin.NewComputerUseManager(a.runtimeConfig)
 	}
 	return h.fallbackComputerUse
 }

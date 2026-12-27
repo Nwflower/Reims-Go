@@ -666,6 +666,7 @@ button.status-issue + .status-metric { margin-left: 6px; }
 .health-storage-tot { font-size: 11.5px; color: var(--text-2); }
 .storage-bar .storage-seg-vms, .storage-dot.storage-seg-vms { background: var(--accent); }
 .storage-bar .storage-seg-inst, .storage-dot.storage-seg-inst { background: var(--v2-bar-ok); }
+.storage-bar .storage-seg-img, .storage-dot.storage-seg-img { background: var(--status-busy); }
 .storage-bar .storage-seg-rt, .storage-dot.storage-seg-rt { background: var(--v2-bar-purple); }
 .runtime-import-btn { height: 28px; padding: 0 10px; font-size: var(--fs-12); }
 .runtime-card { container-type: inline-size; background: var(--v2-card); }

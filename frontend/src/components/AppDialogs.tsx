@@ -58,6 +58,7 @@ export const AppDialogs: React.FC<AppDialogsProps> = ({
             drivers={wizard.wizardDrivers}
             fixedModeSupported={fixedModeSupported}
             captureSupported={state.runtime_capture_supported}
+            physicalDiskSupported={diskCacheSupported}
             initialDriverID={!state.active_runtime && hasStambhaRuntime(state.runtimes) ? STAMBHA_DRIVER_ID : undefined}
             tasks={tasks}
             draft={wizard.wizardDraft}

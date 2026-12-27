@@ -102,7 +102,7 @@ func RegisterAll(reg *plugin.Registry, cb HostCallbacks, desiredFn func(id strin
 		defClipboard(ver, desiredFn),
 		defInput(ver, cb, desiredFn),
 		defNpcapBridge(ver, cb, desiredFn),
-		defComputerUse(ver, desiredFn),
+		defComputerUse(ver, cb, desiredFn),
 		defAppWindow(ver, cb, desiredFn),
 		defDownloaderParallel(ver, cb, desiredFn),
 	}

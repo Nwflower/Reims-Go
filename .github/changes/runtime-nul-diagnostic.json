@@ -1,0 +1,7 @@
+{
+  "authors": ["Nwflower"],
+  "group": "fixes",
+  "order": 50,
+  "zh": "当运行时因参数含 NUL 字节而无法启动 QEMU 时，提示检查日志中的 CPU 名称，并说明部分 Steam Deck 需要运行时修复。",
+  "en": "When a NUL byte in a runtime argument prevents QEMU from starting, explain how to check the logged CPU name and when a runtime fix is needed on Steam Deck."
+}

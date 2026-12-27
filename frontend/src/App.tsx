@@ -522,7 +522,7 @@ export const App: React.FC = () => {
     <ThemeVisualsProvider payload={activeThemePayload}>
     <AppContext.Provider value={{
       state, locale, appearance, selected, selectedVM, selectedIsMacOS, effectiveState,
-      detail: matchedDetail, fixedModeSupported, displayNames, busyActions: vmBusy.busy,
+      detail: matchedDetail, fixedModeSupported, fullscreenHotkey, displayNames, busyActions: vmBusy.busy,
       tasks, actions, wizard, streams, plugins: pv, update, channel,
       findVM, setSelected, navigateHost, renderPluginView, refresh, setLang, cancelTask,
       copy, pushToast, fail,

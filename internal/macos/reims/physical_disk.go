@@ -108,8 +108,18 @@ func (c *Client) verifyLockedSystemDisk(vm driver.VMInfo, disk diskMatch) error 
 	return c.checkPhysicalBinding(VMDetail{Directory: vm.Directory, Disk: current})
 }
 
+func (c *Client) checkDiskRuntime(path string) error {
+	if c.listPhysicalDisks == nil && IsWindowsRawDevicePath(path) {
+		return errors.New(i18n.T(c.Locale, "validate.raw_disk_requires_runtime"))
+	}
+	return nil
+}
+
 func (c *Client) checkPhysicalBinding(vm VMDetail) error {
 	path := vm.DiskPath()
+	if err := c.checkDiskRuntime(path); err != nil {
+		return err
+	}
 	raw, err := os.ReadFile(filepath.Join(vm.Directory, physicalBindingFile))
 	if errors.Is(err, os.ErrNotExist) {
 		if host.IsWindowsWholeDiskPath(path) {

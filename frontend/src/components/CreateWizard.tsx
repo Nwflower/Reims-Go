@@ -27,6 +27,7 @@ interface Props {
   drivers: DriverSummary[]
   fixedModeSupported?: boolean
   captureSupported?: boolean
+  physicalDiskSupported?: boolean
   initialDriverID?: string
   tasks?: Task[]
   draft?: WizardDraft | null
@@ -40,7 +41,7 @@ interface Props {
 
 export const CreateWizard: React.FC<Props> = ({
   locale, host, drivers, fixedModeSupported = false, captureSupported = false,
-  initialDriverID, tasks = [], draft, autoInstallers = [],
+  physicalDiskSupported = false, initialDriverID, tasks = [], draft, autoInstallers = [],
   onCancelTask, onClose, onDriverCreated, onSubmit,
 }) => {
   const tr = (k: I18nKey, v?: Record<string, string | number>) => t(locale, k, v)
@@ -108,7 +109,7 @@ export const CreateWizard: React.FC<Props> = ({
                 )}
               </>
             ) : (
-              <WizardSummaryStep {...mac.summary} locale={locale} host={host} onBackToSource={mac.back} />
+              <WizardSummaryStep {...mac.summary} locale={locale} host={host} physicalDiskSupported={physicalDiskSupported} onBackToSource={mac.back} />
             )}
           </div>
         </div>
@@ -146,7 +147,7 @@ export const CreateWizard: React.FC<Props> = ({
             <Button
               variant="primary"
               icon={willStart ? <Play size={13} aria-hidden="true" /> : undefined}
-              disabled={mac.createBlocked}
+              disabled={mac.createBlocked || (!!opts.physical_disk_id && !physicalDiskSupported)}
               title={totalIssues > 0 ? tr('issuesCount', { n: totalIssues }) : tr('createStartedHint')}
               onClick={mac.handleCreate}
             >

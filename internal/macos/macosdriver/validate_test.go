@@ -10,6 +10,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/i18n"
 )
 
 func TestReimsMacOSDriverValidateCreateRejectsLeftoverDir(t *testing.T) {
@@ -112,6 +113,43 @@ func TestReimsMacOSDriverCreateProtectsRegisteredVMInAbortedDir(t *testing.T) {
 	}
 	if _, statErr := os.Stat(vms[0].Directory); statErr != nil {
 		t.Fatalf("registered VM dir %s must not be removed: %v", vms[0].Directory, statErr)
+	}
+}
+
+func TestRuntimeWithoutNativeAIOSkipsDefaultAndPreservesSavedCache(t *testing.T) {
+	d, dir, commands := newColdDisplayDriver(t, "1920x1080", "reims-vgpu")
+	path := filepath.Join(dir, "vm.toml")
+	const saved = "disk = 'system.qcow2'\n[q35]\ndisk_cache = 'none'\n"
+	if err := os.WriteFile(path, []byte(saved), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, changes := range []map[string]any{
+		{"disk_cache": "default"},
+		{"disk_cache": " DEFAULT ", "resolution": "1600x900"},
+		{"resolution": "1920x1080"},
+	} {
+		var log bytes.Buffer
+		if err := d.Set(t.Context(), driver.SetRequest{Name: "normal-vm", Changes: changes}, &log, &log); err != nil {
+			t.Fatalf("set %v: %v (%s)", changes, err, log.String())
+		}
+	}
+	if got := commands(); got != "set normal-vm --resolution 1600x900\nset normal-vm --resolution 1920x1080\n" {
+		t.Fatalf("unexpected settings commands: %q", got)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != saved {
+		t.Fatalf("saved cache changed: %q, %v", got, err)
+	}
+}
+
+func TestRuntimeWithoutNativeAIOBlocksPhysicalVMBeforeStartPreparation(t *testing.T) {
+	d, dir, commands := newColdDisplayDriver(t, "1920x1080", "reims-vgpu")
+	if err := os.WriteFile(filepath.Join(dir, "vm.toml"), []byte(`disk = '\\.\PhysicalDrive3'`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	req := driver.StartRequest{Ref: driver.NewVMRef(d.ID(), "normal-vm")}
+	_, err := d.startWithHost(t.Context(), req, coldDisplayHost)
+	if err == nil || err.Error() != i18n.T(d.getConfig().Locale, "validate.raw_disk_requires_runtime") || commands() != "" {
+		t.Fatalf("start error = %v, commands = %q", err, commands())
 	}
 }
 

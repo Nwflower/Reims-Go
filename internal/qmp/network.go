@@ -28,8 +28,8 @@ func CycleLink(ctx context.Context, q Executor, name string, hold time.Duration)
 }
 
 // RestoreLink 以新连接恢复链路，避免超时后的旧 QMP 会话回复错位。
-func RestoreLink(ctx context.Context, vmDir, name string) error {
-	q, err := Dial(ctx, "unix", SocketPath(vmDir))
+func RestoreLink(ctx context.Context, location SocketLocation, name string) error {
+	q, err := Dial(ctx, "unix", location.Resolve())
 	if err != nil {
 		return err
 	}

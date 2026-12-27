@@ -107,7 +107,7 @@ func TestRestoreLinkOverUnixQMP(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if err := RestoreLink(ctx, vmDir, "reimsbridge0"); err != nil {
+	if err := RestoreLink(ctx, SocketLocation{Directory: vmDir, Reported: sock}, "reimsbridge0"); err != nil {
 		t.Fatalf("RestoreLink: %v", err)
 	}
 	select {

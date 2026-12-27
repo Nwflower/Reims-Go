@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 0,
+  "authors": ["Nwflower"],
+  "zh": "修复 Windows 上切换运行时后控制台和网络操作找不到虚拟机的问题。当前运行时不支持物理系统盘时，向导会说明原因，已有物理盘虚拟机会在启动前提示切换运行时。保存其他设置时保留原有磁盘缓存选择。",
+  "en": "Fix Windows console and network connections after switching runtimes. The creation wizard and startup checks now explain when a physical system disk requires a different runtime. Saving other settings preserves the existing disk cache choice."
+}

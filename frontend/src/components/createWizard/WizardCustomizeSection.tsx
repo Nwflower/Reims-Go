@@ -44,6 +44,7 @@ import {
   Switch,
 } from '../../ui/settings'
 import { NetworkErrorNotice } from '../NetworkErrorNotice'
+import { FullscreenLaunchHint } from '../FullscreenHints'
 import { hostCapabilities } from '../../lib/hostCapabilities'
 import { PhysicalTarget } from './PhysicalTarget'
 import { NpcapDependency } from '../NpcapDependency'
@@ -53,6 +54,7 @@ interface Props extends WizardPatchCallbacks {
   host: HostReport
   opts: CreateOpts
   captureSupported: boolean
+  physicalDiskSupported: boolean
   windowPresets: FullscreenDisplayPreset[]
   activePresets: FullscreenDisplayPreset[]
   autoPreset: FullscreenDisplayPreset
@@ -73,6 +75,7 @@ export const WizardCustomizeSection: React.FC<Props> = ({
   host,
   opts,
   captureSupported,
+  physicalDiskSupported,
   windowPresets,
   activePresets,
   autoPreset,
@@ -132,7 +135,7 @@ export const WizardCustomizeSection: React.FC<Props> = ({
 
       <SetGroup title={tr('step3')}>
         {opts.source_mode !== 'disk' && hostCapabilities(host).raw_disk && (
-          <PhysicalTarget locale={locale} opts={opts} onChange={onPatchOpts} />
+          <PhysicalTarget locale={locale} opts={opts} supported={physicalDiskSupported} onChange={onPatchOpts} />
         )}
         {opts.physical_disk_id ? null : opts.source_mode !== 'disk' ? (
           <SetRow
@@ -282,7 +285,7 @@ export const WizardCustomizeSection: React.FC<Props> = ({
         />
         <SetRow
           title={tr('fullscreenLaunch')}
-          desc={opts.borderless ? tr('fullscreenDecoupledHint') : tr('fullscreenLaunchHint')}
+          desc={opts.borderless ? <FullscreenLaunchHint graphics={opts.graphics} /> : tr('fullscreenLaunchHint')}
           control={
             <Switch
               label={tr('fullscreenLaunch')}

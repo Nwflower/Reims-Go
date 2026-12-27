@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"io"
 	"net"
 	"os"
@@ -26,30 +25,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// ControlSockets also covers earlier ctl releases that used the VM name
-// rather than its canonical directory for long paths.
-func ControlSockets(dir, name, tmp string) []string {
-	own := qmp.SocketPath(dir)
-	hash := fnv.New64a()
-	_, _ = hash.Write([]byte(canonicalSocketDir(dir)))
-	outside := filepath.Join(tmp, "reims-ctl", fmt.Sprintf("%016x.qmp", hash.Sum64()))
-	legacy := qmp.SocketPathForVM(dir, name, tmp)
-	if len(own) >= 100 {
-		return slices.Compact([]string{outside, legacy, own})
-	}
-	return []string{own, outside}
-}
-
 func (c *Client) SnapshotEndpoint(d VMDetail, pid uint32) (qmp.VMEndpoint, error) {
-	if d.QMPSocket != "" {
-		return endpoint(d.QMPSocket, pid)
-	}
-	for _, path := range ControlSockets(d.Directory, d.Name, c.tempDir) {
-		if _, err := os.Lstat(path); err == nil {
-			return endpoint(path, pid)
-		}
-	}
-	return qmp.VMEndpoint{}, fmt.Errorf("QMP socket for %s not found", d.Name)
+	return endpoint(d.ControlSocket(c.tempDir).Resolve(), pid)
 }
 
 type incomingReceipt struct {
@@ -185,20 +162,6 @@ func removeTemporaryConfig(path, expected string) error {
 	// Delete the handle we just verified. A path-based delete can take a replacement.
 	remove := byte(1)
 	return windows.SetFileInformationByHandle(h, windows.FileDispositionInfo, &remove, 1)
-}
-
-func canonicalSocketDir(dir string) string {
-	f, err := os.Open(dir)
-	if err != nil {
-		return dir
-	}
-	defer f.Close()
-	var path [32768]uint16
-	n, err := windows.GetFinalPathNameByHandle(windows.Handle(f.Fd()), &path[0], uint32(len(path)), 0)
-	if err != nil || n >= uint32(len(path)) {
-		return dir
-	}
-	return windows.UTF16ToString(path[:n])
 }
 
 func endpoint(socket string, pid uint32) (qmp.VMEndpoint, error) {

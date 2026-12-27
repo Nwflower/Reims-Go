@@ -1,0 +1,9 @@
+{
+  "group": "improvements",
+  "order": 40,
+  "authors": [
+    "tbsagdic"
+  ],
+  "zh": "安装引导可识别 tr 等客体语言简码。简体中文和英语以外的 macOS 菜单名称由已启用的语言包提供，缺少译名时按语言包设置回退，最终使用简体中文或英语。",
+  "en": "The install guide recognizes guest language codes such as tr. Enabled language packs supply macOS menu names beyond Simplified Chinese and English. Missing terms follow the pack’s fallback settings, ultimately using Simplified Chinese or English."
+}

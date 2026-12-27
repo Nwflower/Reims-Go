@@ -61,12 +61,12 @@ func LockMutableVM(ctx context.Context, c *reims.Client, name string) (reims.VMD
 
 // CleanStaleSuspendBeforeStart checks for a live QEMU before cleaning a stopped VM.
 // The caller holds LockVM and has already checked for a recoverable snapshot.
-func CleanStaleSuspendBeforeStart(ctx context.Context, vmDir, vmName, tmpDir string, log, warn func(string)) error {
-	return cleanStaleSuspendBeforeStart(ctx, vmDir, vmName, tmpDir, log, warn, qmp.QueryStatusAt)
+func CleanStaleSuspendBeforeStart(ctx context.Context, location qmp.SocketLocation, log, warn func(string)) error {
+	return cleanStaleSuspendBeforeStart(ctx, location, log, warn, qmp.QueryStatusAt)
 }
 
-func cleanStaleSuspendBeforeStart(ctx context.Context, vmDir, vmName, tmpDir string, log, warn func(string), queryStatus func(context.Context, string) (qmp.VMStatus, error)) error {
-	pidPath := filepath.Join(vmDir, "qemu.pid")
+func cleanStaleSuspendBeforeStart(ctx context.Context, location qmp.SocketLocation, log, warn func(string), queryStatus func(context.Context, string) (qmp.VMStatus, error)) error {
+	pidPath := filepath.Join(location.Directory, "qemu.pid")
 	if _, err := os.Lstat(pidPath); err == nil {
 		if _, err := os.ReadFile(pidPath); err != nil {
 			return fmt.Errorf("cannot start VM: read QEMU PID: %w", err)
@@ -74,7 +74,7 @@ func cleanStaleSuspendBeforeStart(ctx context.Context, vmDir, vmName, tmpDir str
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("cannot start VM: inspect QEMU PID: %w", err)
 	}
-	sockets := reims.ControlSockets(vmDir, vmName, tmpDir)
+	sockets := location.Candidates()
 	for _, socket := range sockets {
 		if _, err := os.Lstat(socket); os.IsNotExist(err) {
 			continue
@@ -92,7 +92,7 @@ func cleanStaleSuspendBeforeStart(ctx context.Context, vmDir, vmName, tmpDir str
 			return fmt.Errorf("cannot start VM: could not determine QEMU status: %w", err)
 		}
 	}
-	removed, err := reims.CleanStaleSuspendArtifacts(vmDir)
+	removed, err := reims.CleanStaleSuspendArtifacts(location.Directory)
 	if errors.Is(err, reims.ErrSuspendArtifactsUncertain) || errors.Is(err, reims.ErrSuspendStatePresent) {
 		return fmt.Errorf("cannot start VM: %w", err)
 	}

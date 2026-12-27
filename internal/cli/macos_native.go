@@ -379,7 +379,7 @@ func typeMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, args 
 	if err != nil {
 		return err
 	}
-	mgr := console.NewManager()
+	mgr := console.NewManagerWithResolver(func(context.Context, string) string { return detail.ControlSocket(cfg.TempDir()).Resolve() })
 	defer mgr.Close()
 	n, err := mgr.TypeText(ctx, detail.Directory, text, nil)
 	if err != nil {

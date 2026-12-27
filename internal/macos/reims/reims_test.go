@@ -105,7 +105,10 @@ func TestParseShowExpandsHomeRelativePaths(t *testing.T) {
 	vm := filepath.Join("Documents", "MacEmu", "data", "reims-ctl", "vms", "macos-15")
 	image := filepath.Join("Documents", "MacEmu", "data", "reims-ctl", "installers", "macOS-Sequoia-15.7-offline-installer.img")
 	tilde := "~" + string(filepath.Separator)
-	d := ParseShow("macos-15", "  directory  "+tilde+vm+"\n  installer  "+tilde+image+"\n")
+	d := ParseShow("macos-15", "  directory  "+tilde+vm+"\n  installer  "+tilde+image+"\n  qmp socket  "+tilde+"reported.qmp\n")
+	if got := d.ControlSocket(t.TempDir()).Resolve(); got != filepath.Join(home, "reported.qmp") {
+		t.Fatalf("show socket = %q", got)
+	}
 	if want := filepath.Join(home, vm); d.Directory != want {
 		t.Errorf("VM directory = %q, want %q", d.Directory, want)
 	}

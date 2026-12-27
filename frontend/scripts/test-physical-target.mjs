@@ -6,6 +6,27 @@ const { buildCreatePayload } = await loadTestModule(
   `export { buildCreatePayload } from './components/createWizard/wizardDefaults'`,
 )
 
+test('runtime support gates physical disk enumeration but never hides the reset action', async () => {
+  globalThis.window = {}
+  try {
+    const { render } = await loadTestModule(`
+      import { createElement } from 'react'
+      import { renderToStaticMarkup } from 'react-dom/server.edge'
+      import { PhysicalTarget } from './components/createWizard/PhysicalTarget'
+      export function render(supported, opts = {}) {
+        return renderToStaticMarkup(createElement(PhysicalTarget, { locale: 'en-US', opts, supported }))
+      }
+    `)
+    assert.match(render(false), /does not support physical system disks/)
+    assert.match(render(false), /<button[^>]*disabled/)
+    assert.doesNotMatch(render(true), /<button[^>]*disabled/)
+    assert.match(render(true), /Choose an offline disk/)
+    assert.match(render(false, { physical_disk_id: 'bound', disk: 'existing' }), /Use a virtual disk/)
+  } finally {
+    delete globalThis.window
+  }
+})
+
 test('the VM detail and Recovery hide auto-install for a physical system disk', async () => {
   globalThis.window = {}
   try {

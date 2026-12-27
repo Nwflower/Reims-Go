@@ -460,4 +460,8 @@ if [ "$no_provision" -eq 0 ] && [ -f "$prov_pkg" ]; then
     echo "REIMS_INSTALLPKG_UNSUPPORTED: --installpackage returned non-zero; falling back to plain startosinstall..."
 fi
 echo "Starting $app; the VM will restart automatically when ready..."
-exec "$app/Contents/Resources/startosinstall" --agreetolicense --volume "$target"
+"$app/Contents/Resources/startosinstall" --agreetolicense --volume "$target" || {
+    status=$?
+    echo "REIMS_STARTOSINSTALL_FAILED: exit $status" >&2
+    exit "$status"
+}

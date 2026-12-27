@@ -474,7 +474,9 @@ func cmdVMMacOSProvision(ctx context.Context, cfg *config.Config, loc i18n.Local
 			return err
 		}
 		if stripped := reims.StripProvisionArgs(det.ExtraArgs); stripped != det.ExtraArgs {
-			_ = prep.Client.Set(ctx, reims.SetOpts{Name: det.Name, ExtraArgs: &stripped}, io.Discard, io.Discard)
+			if err := prep.Client.Set(ctx, reims.SetOpts{Name: det.Name, ExtraArgs: &stripped}, io.Discard, io.Discard); err != nil {
+				return fmt.Errorf("REIMSPROV image cleared for VM %q, but failed to remove its mount arguments: %w", det.Name, err)
+			}
 		}
 		fmt.Printf("Securely wiped REIMSPROV for %s.\n", det.Name)
 		return nil

@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 0,
+  "authors": ["tamseno"],
+  "zh": "虚拟机缩略图和剪贴板截图完成后立即释放 QMP 连接，避免外部控制工具额外等待两秒。",
+  "en": "Desktop thumbnails and clipboard screenshots now release QMP immediately so external controls no longer wait for the two-second idle timeout."
+}

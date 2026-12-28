@@ -12,11 +12,12 @@ export { PluginAppIcon, resolvePluginVisual, type PluginVisual, type PluginVisua
 
 /** Selects the accurate high-risk warning notice for a plugin (L3 native vs ui:script). */
 export function resolvePluginApprovalNotice(
-  plugin: Pick<PluginInfo, 'tier' | 'permissions'>,
+  plugin: Pick<PluginInfo, 'tier' | 'permissions' | 'sandbox'>,
   report: Pick<ScanReport, 'native_exec_notice'> | null | undefined,
   locale: Locale,
 ): string {
   if (plugin.tier === 'L3') {
+    if (plugin.sandbox === 'appcontainer') return t(locale, 'pluginRiskSandbox')
     return report?.native_exec_notice
       ? locText(report.native_exec_notice, locale, t(locale, 'pluginApproveL3Warn'))
       : t(locale, 'pluginApproveL3Warn')
@@ -72,6 +73,8 @@ export const PluginSearchInput: React.FC<{
 )
 
 const RISKS: Record<string, { key: I18nKey; icon: React.ReactNode; high: boolean }> = {
+  appcontainer: { key: 'pluginRiskSandbox', icon: <ShieldCheck size={15} aria-hidden="true" />, high: false },
+  'raw-args': { key: 'pluginRiskRawArgs', icon: <Code2 size={15} aria-hidden="true" />, high: true },
   native: { key: 'pluginRiskNative', icon: <Binary size={15} aria-hidden="true" />, high: true },
   background: { key: 'pluginRiskBackground', icon: <Activity size={15} aria-hidden="true" />, high: true },
   network: { key: 'pluginRiskNetwork', icon: <Globe size={15} aria-hidden="true" />, high: true },
@@ -132,6 +135,9 @@ export const PluginApprovalBody: React.FC<{
             </div>
           </div>
         )}
+        {plugin.raw_launch_args?.map((args, index) => (
+          <div className="row mono selectable" key={index}>{args}</div>
+        ))}
         {plugin.entry_hash && (
           <div className="row">
             <div className="row-main">

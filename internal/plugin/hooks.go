@@ -36,6 +36,7 @@ type HookRegistration struct {
 	Priority        int
 	Blocking        bool // only honored on vm.beforeStart if BlockingAllowed is true
 	BlockingAllowed bool
+	OnFailure       string
 	Handler         HookHandler
 }
 
@@ -306,8 +307,12 @@ func (b *HookBus) DispatchBeforeStart(ctx context.Context, payload BeforeStartPa
 		if hr.Builtin {
 			res, err = b.invokeBuiltin(ctx, hr, payload)
 		} else {
-			if extChainCtx.Err() != nil {
-				break
+			if err := extChainCtx.Err(); err != nil {
+				b.recordOutcome(hr, err)
+				if hr.blocksFailure() {
+					return intents, fmt.Errorf("blocking hook %s: %w", hr.PluginID, err)
+				}
+				continue
 			}
 			// Never leak raw host paths, raw ExtraArgs (may contain MACs), or
 			// sensitive HostFacts to external plugins.
@@ -318,6 +323,9 @@ func (b *HookBus) DispatchBeforeStart(ctx context.Context, payload BeforeStartPa
 			res, err = b.invokeWithTimeout(extChainCtx, hr, extPayload, 2*time.Second)
 		}
 		if err != nil {
+			if hr.blocksFailure() {
+				return intents, fmt.Errorf("blocking hook %s: %w", hr.PluginID, err)
+			}
 			continue
 		}
 		var intent StartIntent
@@ -334,15 +342,11 @@ func (b *HookBus) DispatchBeforeStart(ctx context.Context, payload BeforeStartPa
 			continue
 		}
 		intent.PluginID = hr.PluginID
-		// Enforce vm:intent permission for external plugins producing start intents.
-		if !hr.Builtin && b.reg != nil && (len(intent.Args) > 0 || len(intent.Env) > 0 || len(intent.PostStart) > 0 || intent.BlockReason != "") {
-			if !b.reg.PluginHasPermission(hr.PluginID, "vm:intent") {
-				continue
-			}
-		}
+
 		if intent.BlockReason != "" && hr.Blocking && hr.BlockingAllowed {
 			return intents, fmt.Errorf("blocked by %s: %s", hr.PluginID, intent.BlockReason)
 		}
+		intent.BlockReason = ""
 		intents = append(intents, intent)
 	}
 	return intents, nil
@@ -461,6 +465,33 @@ func redactBeforeStartPayload(p BeforeStartPayload) BeforeStartPayload {
 	}
 }
 
+func (hr *HookRegistration) blocksFailure() bool {
+	return hr.Blocking && hr.BlockingAllowed && hr.OnFailure == "block"
+}
+
+func (b *HookBus) granted(id, perm string) bool {
+	if b.reg == nil {
+		return false
+	}
+	b.reg.mu.RLock()
+	defer b.reg.mu.RUnlock()
+	e := b.reg.entries[id]
+	return e != nil && !e.def.NeedsApproval && slices.Contains(e.def.Manifest.Permissions, perm) && (e.def.Source == SourceBundled || slices.Contains(e.def.ApprovedPermissions, perm))
+}
+
+func (b *HookBus) recordOutcome(hr *HookRegistration, err error) {
+	if b.reg == nil {
+		return
+	}
+	if err != nil {
+		b.reg.logf("plugin.hook.warning", "plugin=%q event=%q blocking=%t error=%q", hr.PluginID, hr.Event, hr.blocksFailure(), err)
+		if b.reg.hookWarning != nil {
+			b.reg.hookWarning(hr.PluginID, hr.Event, err)
+		}
+	}
+	b.reg.RecordHookOutcome(hr.PluginID, err)
+}
+
 // invokeBuiltin runs a trusted built-in handler synchronously on parent ctx
 // (with panic recovery) so I/O-heavy prep steps never time out or race QEMU.
 func (b *HookBus) invokeBuiltin(ctx context.Context, hr *HookRegistration, payload any) (val any, err error) {
@@ -469,14 +500,22 @@ func (b *HookBus) invokeBuiltin(ctx context.Context, hr *HookRegistration, paylo
 			val = nil
 			err = fmt.Errorf("hook panic: %v", rec)
 		}
-		if b.reg != nil {
-			b.reg.RecordHookOutcome(hr.PluginID, err)
-		}
+		b.recordOutcome(hr, err)
 	}()
 	return hr.Handler(ctx, payload)
 }
 
 func (b *HookBus) invokeWithTimeout(parent context.Context, hr *HookRegistration, payload any, limit time.Duration) (any, error) {
+	if p, ok := payload.(VMEventPayload); ok && !hr.Builtin {
+		p.Extra = nil
+		if !b.granted(hr.PluginID, "fs:vm_dir") {
+			p.VMDir = ""
+		}
+		if !b.granted(hr.PluginID, "qmp:write") {
+			p.QMPAddr = ""
+		}
+		payload = p
+	}
 	callCtx, cancel := context.WithTimeout(parent, limit)
 	defer cancel()
 
@@ -497,15 +536,22 @@ func (b *HookBus) invokeWithTimeout(parent context.Context, hr *HookRegistration
 
 	select {
 	case r := <-done:
-		if b.reg != nil {
-			b.reg.RecordHookOutcome(hr.PluginID, r.err)
+		if r.err == nil && hr.Event == EventVMBeforeStart && !hr.Builtin {
+			switch in := r.val.(type) {
+			case StartIntent:
+				r.err = b.authorizeIntent(hr, &in)
+				r.val = in
+			case *StartIntent:
+				if in != nil {
+					r.err = b.authorizeIntent(hr, in)
+				}
+			}
 		}
+		b.recordOutcome(hr, r.err)
 		return r.val, r.err
 	case <-callCtx.Done():
 		err := fmt.Errorf("hook %s/%s timed out (%v)", hr.PluginID, hr.Event, limit)
-		if b.reg != nil {
-			b.reg.RecordHookOutcome(hr.PluginID, err)
-		}
+		b.recordOutcome(hr, err)
 		return nil, err
 	}
 }

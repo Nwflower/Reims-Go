@@ -32,22 +32,26 @@ const (
 
 // ContributionCatalog lists every `contributes` key (its JSON name).
 var ContributionCatalog = map[string]ContractStatus{
-	"themes":         ContractStable,
-	"channels":       ContractStable,
-	"locales":        ContractStable,
-	"inputFilters":   ContractStable,
-	"runtimeKinds":   ContractStable,
-	"guestDrivers":   ContractStable,
-	"downloaders":    ContractStable,
-	"hooks":          ContractStable,
-	"ruleHooks":      ContractStable,
-	"commands":       ContractStable,
-	"menus":          ContractStable,
-	"panels":         ContractStable,
-	"imageSources":   ContractStable,
-	"autoInstallers": ContractStable,
-	"views":          ContractStable,
-	"diagnostics":    ContractStable,
+	"themes":           ContractStable,
+	"channels":         ContractStable,
+	"locales":          ContractStable,
+	"inputFilters":     ContractExperimental,
+	"hardwareProfiles": ContractExperimental,
+	"deviceBackends":   ContractExperimental,
+	"rawLaunchArgs":    ContractStable,
+	"portForwards":     ContractStable,
+	"runtimeKinds":     ContractStable,
+	"guestDrivers":     ContractStable,
+	"downloaders":      ContractStable,
+	"hooks":            ContractStable,
+	"ruleHooks":        ContractStable,
+	"commands":         ContractStable,
+	"menus":            ContractStable,
+	"panels":           ContractStable,
+	"imageSources":     ContractStable,
+	"autoInstallers":   ContractStable,
+	"views":            ContractStable,
+	"diagnostics":      ContractStable,
 }
 
 // ThemeFieldCatalog lists theme features advertised in the handshake.
@@ -503,6 +507,15 @@ func ContractFindings(m Manifest, raw []byte) []ScanFinding {
 			what+" is experimental: the host does not act on it yet and it carries no compatibility promise")
 	}
 
+	if len(m.Contributes.HardwareProfiles) > 0 {
+		experimental("contributes.hardwareProfiles", "hardwareProfiles")
+	}
+	if len(m.Contributes.DeviceBackends) > 0 {
+		experimental("contributes.deviceBackends", "deviceBackends")
+	}
+	if len(m.Contributes.InputFilters) > 0 {
+		experimental("contributes.inputFilters", "inputFilters")
+	}
 	slotUse := func(what, id, slot, kind string) {
 		if spec, ok := UISlotCatalog[slot]; ok && spec.Accepts[kind] == ContractExperimental {
 			experimental(what+":"+id, fmt.Sprintf("%s in slot %s", what, slot))

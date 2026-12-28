@@ -24,15 +24,16 @@ type InUseChecker func(pluginID string) (inUse bool, reason string, err error)
 // PluginDef defines a compiled-in builtin or external/bundled plugin registered
 // in the unified Registry (§3.1, §4.1).
 type PluginDef struct {
-	Manifest   Manifest
-	Source     SourceKind
-	Trust      TrustLevel
-	InstallDir string
-	EntryPath  string
-	EntryHash  string
-	LogPath    string
-	Removable  bool
-	Activate   Activator
+	ApprovedRawArgsHash string
+	Manifest            Manifest
+	Source              SourceKind
+	Trust               TrustLevel
+	InstallDir          string
+	EntryPath           string
+	EntryHash           string
+	LogPath             string
+	Removable           bool
+	Activate            Activator
 	// Desired controls whether Reconcile wants this plugin active.
 	Desired bool
 	// ApprovedPermissions records permissions explicitly approved by the user.
@@ -105,6 +106,7 @@ type Registry struct {
 	busyChecker  InUseChecker
 	onChange     []func()
 	logger       func(source, line string)
+	hookWarning  func(string, string, error)
 	localeFn     func() i18n.Locale
 	ruleSettings func(pluginID, vmName string, maskSecrets bool) map[string]any
 
@@ -239,7 +241,10 @@ func (r *Registry) Register(def PluginDef) error {
 	if existing, ok := r.entries[def.Manifest.ID]; ok {
 		// If upgrading an already-active plugin, tear down the old scope so
 		// Reconcile activates the new definition cleanly.
-		if existing.scope != nil && (existing.def.Manifest.Version != def.Manifest.Version || existing.def.InstallDir != def.InstallDir || existing.def.EntryHash != def.EntryHash) {
+		prev := existing.def
+		if existing.scope != nil && (prev.Manifest.Version != def.Manifest.Version ||
+			prev.InstallDir != def.InstallDir || prev.EntryHash != def.EntryHash ||
+			prev.Manifest.Sandbox != def.Manifest.Sandbox || prev.Manifest.rawHash() != def.Manifest.rawHash()) {
 			oldScope = existing.scope
 			existing.scope = nil
 			existing.state = StateOff

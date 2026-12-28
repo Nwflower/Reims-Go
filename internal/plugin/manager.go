@@ -101,6 +101,9 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		l10nCache:     make(map[string]map[string]string),
 	}
 	reg.ruleSettings = m.GetSettings
+	reg.hookWarning = func(id, event string, err error) {
+		_ = broker.notifyChecked(id, "⚠ "+event, err.Error())
+	}
 	reg.OnChange(func() {
 		m.mu.Lock()
 		clear(m.l10nCache)
@@ -262,11 +265,11 @@ func (m *Manager) registerExternalPackage(pkg *VerifiedPackage, rec *PluginRecor
 		return fmt.Errorf("manifest plugin id %q does not match state record %q", man.ID, rec.ID)
 	}
 	trust := rec.effectiveTrust()
-	needsApproval := computeNeedsApproval(man, trust, rec.ApprovedPermissions, rec.ApprovedEntryHash, entryHash)
+	needsApproval := rec.needsApproval(man, trust, entryHash)
 	// A pre-upgrade install may never have been enabled. Offer one-click
 	// enable only if its original official signature can still be verified.
 	// Loading it must neither grant permissions nor start it.
-	if needsApproval && !rec.Enabled && !safeMode && rec.Source == SourceMarket && trust == TrustOfficial &&
+	if needsApproval && !slices.Contains(man.Permissions, PermRawLaunchArgs) && rec.ApprovedRawArgsHash == "" && rec.ApprovedSandbox == "" && !rec.Enabled && !safeMode && rec.Source == SourceMarket && trust == TrustOfficial &&
 		rec.ApprovedEntryHash == "" && len(rec.ApprovedPermissions) == 0 && len(rec.InstalledVersions) <= 1 &&
 		rec.Version == man.Version && len(m.opts.Keyring) > 0 {
 		report := ScanDirectory(dir, m.opts.HostVersion, ScanOptions{Keyring: m.opts.Keyring, RequireChecksums: true})
@@ -299,8 +302,16 @@ func (m *Manager) registerExternalPackage(pkg *VerifiedPackage, rec *PluginRecor
 		Desired:             desired,
 		ApprovedPermissions: append([]string(nil), rec.ApprovedPermissions...),
 		NeedsApproval:       needsApproval,
+		ApprovedRawArgsHash: rec.ApprovedRawArgsHash,
 		Activate:            activate,
 	})
+}
+
+// Pin raw data even for dev links and codeless plugins. A sandbox change also
+// changes the authority of an otherwise byte-identical executable.
+func (r *PluginRecord) needsApproval(m Manifest, trust TrustLevel, entryHash string) bool {
+	return r.ApprovedRawArgsHash != m.rawHash() || r.ApprovedSandbox != m.Sandbox ||
+		computeNeedsApproval(m, trust, r.ApprovedPermissions, r.ApprovedEntryHash, entryHash)
 }
 
 // A trust label alone never overrides a changed pin. Only dev links skip pinning.

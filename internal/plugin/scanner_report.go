@@ -260,6 +260,13 @@ func scanScriptContent(text string, htmlMode bool) (hardHits []string, hasNetwor
 	return hardHits, hasNetwork
 }
 
+func nativeBoundary(m Manifest) (LocalizedText, LocalizedText) {
+	if m.Sandbox == SandboxAppContainer {
+		return LocalizedText{ZhCN: "受限沙盒（AppContainer）", EnUS: "Restricted Sandbox (AppContainer)"}, LocalizedText{ZhCN: "Windows AppContainer 限制程序直接访问用户文件及网络。宿主接口仍按已授权权限开放。", EnUS: "Windows AppContainer restricts direct file and network access. Approved host APIs remain available."}
+	}
+	return LocalizedText{ZhCN: "完整用户权限（文件和网络）", EnUS: "Full User Permissions (files & network)"}, LocalizedText{ZhCN: "原生进程拥有当前账户的文件和网络权限，包括 Windows 用户文件。下列权限仅限制宿主接口。", EnUS: "Native code runs with your account’s file and network access. Listed permissions govern only host APIs."}
+}
+
 func buildCapabilityItems(m Manifest, tier Tier, execs []ExecutableFile, netHits []string) []CapabilityItem {
 	var items []CapabilityItem
 
@@ -275,17 +282,11 @@ func buildCapabilityItems(m Manifest, tier Tier, execs []ExecutableFile, netHits
 			}
 		}
 		capped, extra := capExamples(exList, maxCapExamples)
+		title, summary := nativeBoundary(m)
 		items = append(items, CapabilityItem{
 			ID:    "native:sidecar",
 			Level: PermHigh,
-			Title: LocalizedText{
-				ZhCN: "原生可执行程序（完整系统账户权限）",
-				EnUS: "Native executable (full Windows user privileges)",
-			},
-			Summary: LocalizedText{
-				ZhCN: "以独立子进程直接运行原生二进制，拥有当前 Windows 账户的全部本地文件与网络权限。",
-				EnUS: "Runs a native binary process with all local file and network privileges of your Windows user account.",
-			},
+			Title: title, Summary: summary,
 			Examples:   capped,
 			ExtraCount: extra,
 		})
@@ -304,6 +305,8 @@ func buildCapabilityItems(m Manifest, tier Tier, execs []ExecutableFile, netHits
 		title, summary := describePermission(perm)
 		var examples []string
 		switch {
+		case perm == PermRawLaunchArgs:
+			examples = m.rawStrings()
 		case perm == "ui:script":
 			examples = uiScriptPaths
 		case strings.HasPrefix(perm, "net:"):
@@ -319,6 +322,9 @@ func buildCapabilityItems(m Manifest, tier Tier, execs []ExecutableFile, netHits
 			}
 		}
 		capped, extra := capExamples(examples, maxCapExamples)
+		if perm == PermRawLaunchArgs {
+			capped, extra = examples, 0
+		}
 		items = append(items, CapabilityItem{
 			ID:         perm,
 			Level:      lvl,

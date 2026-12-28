@@ -22,6 +22,8 @@ const (
 // PluginRecord persists enablement, installed version, approved permissions, and
 // settings for one plugin in `<DataRoot>/plugins/state.json` (§6.1).
 type PluginRecord struct {
+	ApprovedRawArgsHash string                    `json:"approved_raw_args_hash,omitempty"`
+	ApprovedSandbox     string                    `json:"approved_sandbox,omitempty"`
 	ID                  string                    `json:"id"`
 	Version             string                    `json:"version,omitempty"`
 	Source              SourceKind                `json:"source,omitempty"`

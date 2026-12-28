@@ -1,4 +1,4 @@
-import { AlertTriangle, CircleCheck, Download, HardDrive, Monitor, Play, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { AlertTriangle, CircleCheck, Download, HardDrive, Monitor, Play, Plus, RefreshCw, Save, Trash2 } from 'lucide-react'
 import React, { useCallback, useEffect, useState } from 'react'
 import '../i18n/domains/settings.gen'
 import type { Locale, WindowsDisk, WindowsImage, WindowsVMInfo } from '../types'
@@ -73,6 +73,26 @@ export const WindowsPage: React.FC<Props> = ({ locale, onError, onToast }) => {
     }
   }
 
+  const saveImage = async (image: WindowsImage) => {
+    setBusy(`save:${image.id}`)
+    setError('')
+    setNotice('')
+    try {
+      const dest = await api.SaveFile(tr('另存为本地 ISO', 'Save ISO as…'), image.filename || `${image.id}.iso`, '*.iso')
+      if (!dest) return
+      const saved = await api.SaveLinuxVMImageAs(image.id, dest)
+      if (saved) {
+        const msg = tr(`已另存为 ${saved}`, `Saved to ${saved}`)
+        setNotice(msg)
+        onToast?.(msg)
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy('')
+    }
+  }
+
   const createVM = async () => {
     const image = images.find((i) => i.cached)
     if (!image) {
@@ -138,7 +158,12 @@ export const WindowsPage: React.FC<Props> = ({ locale, onError, onToast }) => {
               </div>
               <div className="row-right" style={{ display: 'flex', gap: 6 }}>
                 {image.cached
-                  ? <span className="health-check-val"><CircleCheck size={13} aria-hidden="true" /> {tr('已下载', 'downloaded')}</span>
+                  ? (
+                    <>
+                      <span className="health-check-val"><CircleCheck size={13} aria-hidden="true" /> {tr('已下载', 'downloaded')}</span>
+                      <Button variant="secondary" busy={busy === `save:${image.id}`} icon={<Save size={13} aria-hidden="true" />} onClick={() => void saveImage(image)}>{tr('另存为…', 'Save as…')}</Button>
+                    </>
+                  )
                   : <Button variant="secondary" busy={busy === `download:${image.id}`} icon={<Download size={13} aria-hidden="true" />} onClick={() => void downloadImage(image)}>{tr('下载镜像', 'Download')}</Button>}
               </div>
             </div>

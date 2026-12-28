@@ -19,6 +19,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/plugin"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 	"github.com/Nwflower/reims-go/internal/version"
+	"github.com/Nwflower/reims-go/internal/xembed"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -211,6 +212,12 @@ func (a *App) startup(ctx context.Context) {
 		}
 	}
 	go a.finishAppUpdate()
+	if a.dataRootUsable() {
+		// Convert any legacy Windows-page VMs into the unified embedded-QEMU
+		// format at startup so they appear in the single VM page immediately.
+		cfg := a.runtimeConfig()
+		linuxMigrateLegacyWindowsVMs(filepath.Join(cfg.XDGDataDir(), "reims-ctl", "vms"))
+	}
 	a.startUIHealthWatchdog(pollCtx)
 	go a.pollVMs(pollCtx)
 	a.afterStartup()
@@ -272,6 +279,9 @@ func (a *App) beforeClose(ctx context.Context) bool {
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	// An embedded VM window is a child of our toplevel X11 window, so it dies
+	// with us unless it is handed back to the window manager first.
+	_ = xembed.Detach()
 	// Step 1: Stop intake, mark shutting down, and cancel any in-flight plugin
 	// initialization BEFORE acquiring pluginLifecycleMu so a stuck driver RPC
 	// during init can never wedge shutdown.
@@ -531,6 +541,20 @@ func (a *App) PickFile(title, pattern string) (string, error) {
 		opts.Filters = []wailsRuntime.FileFilter{{DisplayName: pattern, Pattern: pattern}}
 	}
 	return wailsRuntime.OpenFileDialog(a.ctx, opts)
+}
+
+// SaveFile opens a native "Save as" dialog. An empty path means the user
+// cancelled the dialog and is not an error.
+func (a *App) SaveFile(title, defaultFilename, pattern string) (string, error) {
+	opts := wailsRuntime.SaveDialogOptions{
+		Title:                title,
+		DefaultFilename:      defaultFilename,
+		CanCreateDirectories: true,
+	}
+	if pattern != "" {
+		opts.Filters = []wailsRuntime.FileFilter{{DisplayName: pattern, Pattern: pattern}}
+	}
+	return wailsRuntime.SaveFileDialog(a.ctx, opts)
 }
 
 // Opens Windows Performance Options as administrator (one UAC prompt) for the

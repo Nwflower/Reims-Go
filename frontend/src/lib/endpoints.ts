@@ -13,9 +13,9 @@ export function hasStambhaRuntime(runtimes?: InstalledRuntime[] | null): boolean
   return runtimes?.some((rt) => rt.kind === STAMBHA_RUNTIME_KIND && rt.manifest.runtime_api === '0.1.0') ?? false
 }
 
-export type GuestFamily = 'macos' | 'linux' | 'windows' | 'android' | ''
+export type GuestFamily = 'macos' | 'linux' | 'windows' | 'android' | 'ios' | ''
 
-const GUEST_FAMILIES: readonly string[] = ['macos', 'linux', 'windows', 'android']
+const GUEST_FAMILIES: readonly string[] = ['macos', 'linux', 'windows', 'android', 'ios']
 
 /** The builtin macOS driver (or a legacy VM entry without a driver id). */
 export function isMacOSDriver(driverID?: string | null): boolean {
@@ -43,6 +43,14 @@ export function guestFamilyOf(vm?: GuestRef | null): GuestFamily {
   const family = vm.guest_os?.family
   if (family && GUEST_FAMILIES.includes(family)) return family as GuestFamily
   return isMacOSDriver(vm.driver_id) ? 'macos' : ''
+}
+
+/** A unified embedded-QEMU VM (linux/windows/android/ios guest on the builtin driver). */
+export function isEmbeddedConsoleVM(vm?: GuestRef | null): boolean {
+  if (!vm) return false
+  const family = guestFamilyOf(vm)
+  return isMacOSDriver(vm.driver_id) &&
+    (family === 'linux' || family === 'windows' || family === 'android' || family === 'ios')
 }
 
 export function hasCap(caps: readonly string[] | null | undefined, capability: string): boolean {
@@ -82,14 +90,19 @@ export interface VMFeatures {
  * What the UI may offer for a VM. macOS VMs keep every action they always had;
  * every other VM is gated strictly by its driver capabilities.
  */
-export function vmFeatures(vm?: { driver_id?: string; capabilities?: readonly string[] | null; driver_data?: Record<string, unknown> } | null, host?: HostPlatform): VMFeatures {
+export function vmFeatures(vm?: { driver_id?: string; capabilities?: readonly string[] | null; guest_os?: { family?: string } | null; driver_data?: Record<string, unknown> } | null, host?: HostPlatform): VMFeatures {
   const caps = vm?.capabilities
-  if (isMacOSDriver(vm?.driver_id)) {
+  const family = guestFamilyOf(vm)
+  // Unified embedded-QEMU VMs reuse the builtin macOS driver ID but declare
+  // their real guest family in guest_os. Only genuine macOS guests keep the
+  // macOS capability set; linux/windows guests get the embedded-console path.
+  if (isMacOSDriver(vm?.driver_id) && family === 'macos') {
     return {
       runnerReady: true, macos: true, hosted: false, snapshot: true, clone: true, resize: true, affinity: true,
       fullscreen: true, screenshot: true, sendText: true, suspend: true, window: true,
     }
   }
+  const embeddedConsole = isMacOSDriver(vm?.driver_id) && (family === 'linux' || family === 'windows' || family === 'ios')
   const hosted = isHosted(caps)
   const runnerReady = driverRunnerReady(vm?.driver_id, host)
   const headless = vm?.driver_data?.headless_restore === true
@@ -104,7 +117,7 @@ export function vmFeatures(vm?: { driver_id?: string; capabilities?: readonly st
     screenshot: !headless && (hasCap(caps, 'console') || (hasCap(caps, 'qmp') && !hosted)),
     sendText: hasCap(caps, 'console') || (hasCap(caps, 'qmp') && !hosted),
     suspend: hasCap(caps, 'suspend'),
-    window: runnerReady && !headless && (!hosted || hasCap(caps, 'window')),
+    window: runnerReady && !headless && (embeddedConsole || !hosted || hasCap(caps, 'window')),
   }
 }
 

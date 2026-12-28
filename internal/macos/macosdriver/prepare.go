@@ -144,6 +144,7 @@ func (d *ReimsMacOSDriver) startWithHost(ctx context.Context, req driver.StartRe
 		if d.opts.ManagedByDesktop && active.Manifest.HasCapability("client-window-close") {
 			c.Env = append(c.Env, vmstart.CloseRequestEnv(ref.Name)...)
 		}
+		c.Env = preferX11VGPUWindow(c.Env)
 	}
 	if reconciled.Changed {
 		if err := c.Set(ctx, reims.SetOpts{Name: ref.Name, ExtraArgs: &reconciled.ExtraArgs}, io.Discard, io.Discard); err != nil {
@@ -168,6 +169,22 @@ func (d *ReimsMacOSDriver) startWithHost(ctx context.Context, req driver.StartRe
 		installer.ClearProvisionStagedMarker(cur.Directory)
 	}
 	return driver.StartResult{PostStart: reconciled.PostStart, NativeWindowAspectLock: nativeAspectLock}, nil
+}
+
+// preferX11VGPUWindow makes reims-vgpu open its window through SDL's x11
+// driver on Linux, so the app can reparent that window into its own window
+// (internal/xembed). A Wayland-native SDL window cannot be embedded. A value
+// the user already set wins, and a session without an X display is left alone.
+func preferX11VGPUWindow(env []string) []string {
+	if runtime.GOOS != "linux" || strings.TrimSpace(os.Getenv("DISPLAY")) == "" {
+		return env
+	}
+	for _, kv := range env {
+		if name, _, ok := strings.Cut(kv, "="); ok && strings.EqualFold(name, "SDL_VIDEO_DRIVER") {
+			return env
+		}
+	}
+	return append(env, "SDL_VIDEO_DRIVER=x11")
 }
 
 func recordNativeAspectLock(vmDir string, stderr io.Writer) {

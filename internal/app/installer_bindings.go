@@ -219,3 +219,32 @@ func (a *App) DeleteInstaller(name string) error {
 	a.emitLog("installer", "Deleted "+name)
 	return nil
 }
+
+// SaveInstallerAs saves a downloaded macOS installer or restore image to a
+// user-chosen local path. Only entries registered by ListInstallers can be
+// exported, so an arbitrary host path cannot be read through this API.
+func (a *App) SaveInstallerAs(name, dest string) (string, error) {
+	items, err := a.ListInstallers()
+	if err != nil {
+		return "", err
+	}
+	key := strings.TrimSpace(name)
+	var found *installer.Cached
+	for i := range items {
+		if items[i].Name == key {
+			found = &items[i]
+			break
+		}
+	}
+	if found == nil {
+		return "", fmt.Errorf("未知的 macOS 镜像: %s", name)
+	}
+	if found.Partial || found.Path == "" {
+		return "", fmt.Errorf("镜像尚未下载完成: %s", found.Name)
+	}
+	target := strings.TrimSpace(dest)
+	if target == "" {
+		return "", nil
+	}
+	return a.saveImageAsTask(found.Path, target)
+}

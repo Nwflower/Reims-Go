@@ -94,6 +94,10 @@ export function DeleteInstaller(arg1) {
   return window['go']['app']['App']['DeleteInstaller'](arg1);
 }
 
+export function SaveInstallerAs(arg1, arg2) {
+  return window['go']['app']['App']['SaveInstallerAs'](arg1, arg2);
+}
+
 export function DeleteSnapshot(arg1, arg2, arg3) {
   return window['go']['app']['App']['DeleteSnapshot'](arg1, arg2, arg3);
 }
@@ -314,6 +318,22 @@ export function GetVMFrame(arg1, arg2, arg3) {
   return window['go']['app']['App']['GetVMFrame'](arg1, arg2, arg3);
 }
 
+export function VMEmbedSupported() {
+  return window['go']['app']['App']['VMEmbedSupported']();
+}
+
+export function EmbedVMWindow(arg1, arg2, arg3, arg4, arg5, arg6) {
+  return window['go']['app']['App']['EmbedVMWindow'](arg1, arg2, arg3, arg4, arg5, arg6);
+}
+
+export function MoveVMWindow(arg1, arg2, arg3, arg4) {
+  return window['go']['app']['App']['MoveVMWindow'](arg1, arg2, arg3, arg4);
+}
+
+export function DetachVMWindow() {
+  return window['go']['app']['App']['DetachVMWindow']();
+}
+
 export function GetVMTimezone(arg1, arg2) {
   return window['go']['app']['App']['GetVMTimezone'](arg1, arg2);
 }
@@ -480,6 +500,10 @@ export function PickDirectory(arg1) {
 
 export function PickFile(arg1, arg2) {
   return window['go']['app']['App']['PickFile'](arg1, arg2);
+}
+
+export function SaveFile(arg1, arg2, arg3) {
+  return window['go']['app']['App']['SaveFile'](arg1, arg2, arg3);
 }
 
 export function PluginAssetHandler() {
@@ -826,12 +850,32 @@ export function DeleteLinuxVMImage(arg1) {
   return window['go']['app']['App']['DeleteLinuxVMImage'](arg1);
 }
 
+export function SaveLinuxVMImageAs(arg1, arg2) {
+  return window['go']['app']['App']['SaveLinuxVMImageAs'](arg1, arg2);
+}
+
 export function CreateLinuxVM(arg1, arg2, arg3, arg4, arg5, arg6) {
   return window['go']['app']['App']['CreateLinuxVM'](arg1, arg2, arg3, arg4, arg5, arg6);
 }
 
+export function CreateLinuxVMForFamily(arg1, arg2, arg3, arg4, arg5, arg6, arg7) {
+  return window['go']['app']['App']['CreateLinuxVMForFamily'](arg1, arg2, arg3, arg4, arg5, arg6, arg7);
+}
+
 export function ListLinuxVMs() {
   return window['go']['app']['App']['ListLinuxVMs']();
+}
+
+export function ListLinuxRawDisks() {
+  return window['go']['app']['App']['ListLinuxRawDisks']();
+}
+
+export function IdentifyLinuxDiskOS(arg1) {
+  return window['go']['app']['App']['IdentifyLinuxDiskOS'](arg1);
+}
+
+export function CreateLinuxRawVM(arg1, arg2, arg3, arg4, arg5) {
+  return window['go']['app']['App']['CreateLinuxRawVM'](arg1, arg2, arg3, arg4, arg5);
 }
 
 export function StartLinuxVM(arg1) {
@@ -842,8 +886,16 @@ export function StopLinuxVM(arg1) {
   return window['go']['app']['App']['StopLinuxVM'](arg1);
 }
 
+export function SkipWindowsOOBE(arg1) {
+  return window['go']['app']['App']['SkipWindowsOOBE'](arg1);
+}
+
 export function EjectLinuxISO(arg1) {
   return window['go']['app']['App']['EjectLinuxISO'](arg1);
+}
+
+export function SetLinuxExtraISO(arg1, arg2) {
+  return window['go']['app']['App']['SetLinuxExtraISO'](arg1, arg2);
 }
 
 export function DeleteLinuxVM(arg1) {

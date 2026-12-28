@@ -294,6 +294,13 @@ const EN_HOST_SWAPS: ReadonlyArray<readonly [string, string]> = [
   ['Windows', 'Linux'],
 ]
 
+// Guest-OS labels name the operating system installed inside a VM, not the
+// host OS, so they must never be rewritten by the host-OS text adaptation
+// (which turns "Windows" into "Linux" on a Linux host).
+const HOST_ADAPT_EXEMPT_KEYS: ReadonlySet<I18nKey> = new Set<I18nKey>([
+  'sidebarWindowsVM',
+])
+
 function adaptHostText(text: string, locale: Locale): string {
   if (activeHostOS !== 'linux' || !text) return text
   const swaps = isZhLocale(locale) ? ZH_HOST_SWAPS : EN_HOST_SWAPS
@@ -336,7 +343,9 @@ function tRaw(locale: Locale, key: I18nKey, vars?: ICUVars): string {
 }
 
 export function t(locale: Locale, key: I18nKey, vars?: ICUVars): string {
-  return adaptHostText(tRaw(locale, key, vars), locale)
+  const raw = tRaw(locale, key, vars)
+  if (HOST_ADAPT_EXEMPT_KEYS.has(key)) return raw
+  return adaptHostText(raw, locale)
 }
 
 /** Looks up a message in a specific plugin's private namespace (`plugin:<id>:<key>`). */

@@ -137,6 +137,73 @@
 .row-title { font-size: 13.5px; display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; color: var(--text); font-variant-numeric: tabular-nums; }
 .row-sub { font-size: var(--fs-12); color: var(--text-3); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .row-right { display: flex; align-items: center; gap: var(--sp-2); flex-shrink: 0; }
+
+/* ── Raw disk passthrough cards (Linux VM page) ────────── */
+.rawdisk-grid { display: flex; flex-direction: column; gap: 8px; }
+.rawdisk-card {
+  background: var(--surface-1); border: 1px solid var(--border); border-radius: var(--r-lg);
+  overflow: hidden; box-shadow: var(--shadow-card);
+}
+.rawdisk-card.is-busy { opacity: 0.72; }
+.rawdisk-card.is-selected { outline: 2px solid var(--v2-accent, #7b6ce6); outline-offset: -2px; }
+.rawdisk-card-head {
+  display: flex; align-items: center; gap: 11px; padding: 11px 16px; cursor: pointer;
+}
+.rawdisk-card-head:hover { background: var(--surface-hover); }
+.rawdisk-card-ic {
+  width: 28px; height: 28px; border-radius: 999px; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--warn-soft); color: var(--warn-text);
+}
+.rawdisk-card-main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 4px; }
+.rawdisk-card-title {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  font-size: 13.5px; font-weight: var(--fw-medium); color: var(--text);
+  font-variant-numeric: tabular-nums; line-height: 1.4;
+}
+.rawdisk-check { color: var(--v2-accent, #7b6ce6); font-weight: var(--fw-strong); }
+.rawdisk-dim { color: var(--text-3); font-size: var(--fs-12); font-weight: 400; }
+.rawdisk-tag {
+  padding: 1px 7px; border-radius: 999px; flex-shrink: 0;
+  background: var(--v2-accent-soft, rgba(123, 108, 230, 0.14)); color: var(--v2-accent, #7b6ce6);
+  font-size: 11px; font-weight: var(--fw-medium); line-height: 1.6;
+}
+.rawdisk-card-sub {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  font-size: var(--fs-12); color: var(--text-3); font-variant-numeric: tabular-nums;
+}
+.rawdisk-badge {
+  padding: 1px 8px; border-radius: 999px; flex-shrink: 0;
+  background: var(--surface-hover); color: var(--text-2);
+  font-size: 11px; font-weight: var(--fw-medium); line-height: 1.7; white-space: nowrap;
+}
+.rawdisk-badge.ok { background: var(--ok-soft); color: var(--ok-text); }
+.rawdisk-badge.warn { background: var(--warn-soft); color: var(--warn-text); }
+.rawdisk-hint { color: var(--text-3); }
+.rawdisk-parts {
+  border-top: 1px solid var(--border); padding: 4px 8px 6px;
+  display: flex; flex-direction: column; gap: 2px;
+}
+.rawdisk-part {
+  display: flex; align-items: center; gap: 10px;
+  padding: 6px 8px 6px 12px; border-radius: var(--r-md);
+}
+.rawdisk-part:hover { background: var(--surface-hover); }
+.rawdisk-part.is-selected { background: var(--v2-accent-soft, rgba(123, 108, 230, 0.12)); }
+.rawdisk-part.is-selected .rawdisk-part-name { color: var(--v2-accent, #7b6ce6); }
+.rawdisk-part-main {
+  display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; min-width: 0; flex: 1;
+  cursor: pointer; font-variant-numeric: tabular-nums;
+}
+.rawdisk-part-name { font-size: var(--fs-12); font-weight: var(--fw-medium); color: var(--text); }
+.rawdisk-part-meta { font-size: 11.5px; color: var(--text-3); white-space: nowrap; }
+.rawdisk-part-tags { display: flex; align-items: center; gap: 4px; }
+.rawdisk-create {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 10px 14px; border: 1px dashed var(--border-strong); border-radius: var(--r-lg);
+  background: var(--surface-card-elevated);
+}
+.rawdisk-create-label { font-size: var(--fs-12); color: var(--text-3); }
 .host-dns-extra { display: flex; flex-direction: column; gap: var(--sp-2); }
 .host-dns-custom { display: flex; align-items: center; gap: var(--sp-2); }
 .host-dns-custom > .input { flex: 1; min-width: 0; }

@@ -60,6 +60,7 @@ export function taskTitle(locale: Locale, task: Task): string {
     case 'data-root-migrate': return t(locale, 'taskDataRootMigration')
     case 'app-update': return t(locale, 'taskAppUpdate', { v: task.subject })
     case 'plugin-download': return t(locale, 'taskPluginDownload', { name: task.subject })
+    case 'image-save': return t(locale, 'taskSaveAs', { name: task.subject })
     default: return task.subject
   }
 }
@@ -193,6 +194,16 @@ export function groupUnmatchedInstallerTasks(activeTasks: Task[], matchedTaskIDs
     if (picked) out.push(picked)
   }
   return out
+}
+
+/** The active "save image as" copy task, if any. */
+export function findRunningSaveTask(tasks: Task[]): Task | null {
+  let newest: Task | null = null
+  for (const task of tasks) {
+    if (task.kind !== 'image-save' || task.status !== 'running') continue
+    if (!newest || task.updated_at > newest.updated_at) newest = task
+  }
+  return newest
 }
 
 export function taskStopAction(locale: Locale, task: Task): { kind: 'pause' | 'cancel'; label: string } {

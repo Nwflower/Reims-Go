@@ -657,7 +657,11 @@ func (c *Client) checkCoWBackingUse(vms []driver.VMInfo, excludeVM string, match
 func visitDiskBackings(disk string, visit func(string) bool) error {
 	seen := make(map[string]bool)
 	for disk != "" {
-		if IsWindowsRawDevicePath(disk) {
+		// Raw passthrough devices (Windows \\.\PhysicalDrive or Linux /dev/sdX)
+		// are never qcow2 images, and may be unreadable without disk-group
+		// privileges. Skip them so one VM's passthrough disk cannot block
+		// starting another VM during the cross-VM CoW backing check.
+		if IsRawDevicePath(disk) {
 			return nil
 		}
 		key := diskPathKey(absoluteDiskPath(disk))
@@ -667,7 +671,8 @@ func visitDiskBackings(disk string, visit func(string) bool) error {
 		seen[key] = true
 		parent, linked, err := host.ReadQCOW2BackingPath(disk)
 		if errors.Is(err, os.ErrNotExist) || errors.Is(err, io.EOF) ||
-			errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, os.ErrInvalid) {
+			errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, os.ErrInvalid) ||
+			errors.Is(err, os.ErrPermission) {
 			return nil
 		}
 		if err != nil {

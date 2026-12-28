@@ -1,10 +1,12 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -66,6 +68,72 @@ type LinuxVMNetworkSettings struct {
 	Bridge  string   `json:"bridge,omitempty"`
 	Bridges []string `json:"bridges,omitempty"`
 	Running bool     `json:"running"`
+}
+
+const (
+	linuxSystemBridgeHelper = "/usr/lib/qemu/qemu-bridge-helper"
+	linuxBridgeACLPath      = "/etc/qemu/bridge.conf"
+)
+
+var linuxBridgeNameRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
+// linuxBridgeHelperReady reports whether the system qemu-bridge-helper is
+// usable: setuid root and the bridge whitelisted in /etc/qemu/bridge.conf.
+// QEMU's bundled helper under the user-writable data root is not setuid and
+// has no ACL, so it fails with "failed to parse default acl file" /
+// "bridge helper failed" unless the system helper is selected explicitly.
+func linuxBridgeHelperReady(bridge string) bool {
+	if !linuxBridgeNameRe.MatchString(bridge) {
+		return false
+	}
+	st, err := os.Stat(linuxSystemBridgeHelper)
+	if err != nil || st.Mode()&os.ModeSetuid == 0 {
+		return false
+	}
+	data, err := os.ReadFile(linuxBridgeACLPath)
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) == 2 && fields[0] == "allow" && (fields[1] == bridge || fields[1] == "all") {
+			return true
+		}
+	}
+	return false
+}
+
+// ensureLinuxBridgeHelper configures the system qemu-bridge-helper (setuid
+// root + whitelist the chosen bridge) with a single pkexec call. It is a no-op
+// when already configured, so subsequent starts do not prompt again.
+func ensureLinuxBridgeHelper(bridge string) error {
+	if !linuxBridgeNameRe.MatchString(bridge) {
+		return fmt.Errorf("非法的网桥名称: %s", bridge)
+	}
+	if linuxBridgeHelperReady(bridge) {
+		return nil
+	}
+	const script = `set -eu
+HELPER=/usr/lib/qemu/qemu-bridge-helper
+CONF=/etc/qemu/bridge.conf
+[ -f "$HELPER" ] || { echo "未找到 qemu-bridge-helper" >&2; exit 1; }
+mkdir -p /etc/qemu
+chmod 4755 "$HELPER"
+touch "$CONF"
+grep -qE "^allow[[:space:]]+($1|all)([[:space:]]*)$" "$CONF" || printf 'allow %s\n' "$1" >> "$CONF"
+chmod 644 "$CONF"
+`
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "pkexec", "sh", "-c", script, "sh", bridge)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("配置桥接网络权限超时")
+		}
+		return fmt.Errorf("配置桥接网络权限失败（需授权 qemu-bridge-helper）: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 // listHostBridges returns host network interfaces that are Linux bridges

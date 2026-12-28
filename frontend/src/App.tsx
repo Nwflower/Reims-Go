@@ -8,7 +8,7 @@ import { GuestArt, hasGuestArt } from './components/GuestIcon'
 import { CustomVMIconsBadge } from './components/IconCustomizerPopover'
 import { LogPanel } from './components/LogPanel'
 import {
-  ABOUT_ID, APFS_ID, HOST_ID, INSTALLERS_ID, LINUXVM_ID, OVERVIEW_ID, PAGE_IDS, PLUGINS_ID, SETTINGS_ID, Sidebar, TROUBLESHOOT_ID, WINDOWS_ID,
+  ABOUT_ID, APFS_ID, HOST_ID, INSTALLERS_ID, IOS_ID, LINUXVM_ID, OVERVIEW_ID, PAGE_IDS, PLUGINS_ID, SETTINGS_ID, Sidebar, TROUBLESHOOT_ID, WINDOWS_ID,
 } from './components/Sidebar'
 import { Titlebar } from './components/Titlebar'
 import { UpdateCapsule } from './components/UpdateCapsule'
@@ -19,7 +19,7 @@ import { VersionArt } from './macos/VersionArt'
 import { buildFallbackChain, I18nKey, localeDir, parseAppError, resolveActiveLocale, setHostPlatform, setPluginLocales, t } from './i18n'
 import { hasVisibleDialog } from './lib/dialogState'
 import { editableDriverSettings } from './lib/driverSettings'
-import { guestFamilyOf, hasStambhaRuntime, isMacOSDriver, liveVMInfo, vmFeatures } from './lib/endpoints'
+import { guestFamilyOf, hasStambhaRuntime, isEmbeddedConsoleVM, isMacOSDriver, liveVMInfo, vmFeatures } from './lib/endpoints'
 import { resolveFullscreenHotkey } from './lib/fullscreenHotkey'
 import { needsRuntimeSetup } from './lib/guestDrivers'
 import { hostCapabilities, hostIsReady, needsPortableRuntime } from './lib/hostCapabilities'
@@ -162,12 +162,12 @@ export const App: React.FC = () => {
   const selectedVM = !PAGE_IDS.includes(selected) ? findVM(selected) : undefined
   const driverAvailable = selectedVM?.state !== 'driver_unavailable'
   const selectedGuestFamily = selectedVM ? guestFamilyOf(selectedVM) : ''
-  const selectedIsLinuxGuest = selectedGuestFamily === 'linux'
+  const selectedIsUnifiedGuest = !!selectedVM && isEmbeddedConsoleVM(selectedVM)
   const selectedIsMacOS = !!selectedVM && driverAvailable && isMacOSDriver(selectedVM.driver_id) && selectedGuestFamily === 'macos'
   const selectedTransition = state?.transitions[selectedVM ? vmRefKey(selectedVM) : '']
   const effectiveState = selectedVM ? (state?.transitions[vmRefKey(selectedVM)] ?? selectedVM.state) : ''
-  const { vmInfo, driverSettings: editable, activeSettings, setEditing, logMode } = useDriverDetails(!driverAvailable || selectedIsMacOS || selectedIsLinuxGuest ? undefined : selectedVM, effectiveState, detailRevision)
-  const vmLogMode = selectedIsMacOS || selectedIsLinuxGuest ? 'serial' : logMode
+  const { vmInfo, driverSettings: editable, activeSettings, setEditing, logMode } = useDriverDetails(!driverAvailable || selectedIsMacOS || selectedIsUnifiedGuest ? undefined : selectedVM, effectiveState, detailRevision)
+  const vmLogMode = selectedIsMacOS || selectedIsUnifiedGuest ? 'serial' : logMode
   const pending = selectedVM ? (state?.pending_changes[vmRefKey(selectedVM)] ?? []) : []
 
   const [themeAppearanceCap, setThemeAppearanceCap] = useState<'light' | 'dark' | 'both'>('both')
@@ -360,7 +360,7 @@ export const App: React.FC = () => {
     await refresh()
   }
 
-  const currentView = showSetup ? 'setup' : pv.activePluginRoute?.location === 'sidebar' ? 'plugins' : pv.activePluginRoute?.location === 'settings' ? 'settings' : pv.activePluginRoute?.location === 'vm.tab' ? 'vm' : selected === HOST_ID ? 'host' : selected === APFS_ID ? 'apfs' : selected === WINDOWS_ID ? 'windows' : selected === LINUXVM_ID ? 'linuxvm' : selected === INSTALLERS_ID ? 'installers' : selected === PLUGINS_ID ? 'plugins' : selected === SETTINGS_ID ? 'settings' : selected === ABOUT_ID ? 'about' : 'vm'
+  const currentView = showSetup ? 'setup' : pv.activePluginRoute?.location === 'sidebar' ? 'plugins' : pv.activePluginRoute?.location === 'settings' ? 'settings' : pv.activePluginRoute?.location === 'vm.tab' ? 'vm' : selected === HOST_ID ? 'host' : selected === APFS_ID ? 'apfs' : selected === IOS_ID || selected === WINDOWS_ID || selected === LINUXVM_ID ? 'linuxvm' : selected === INSTALLERS_ID ? 'installers' : selected === PLUGINS_ID ? 'plugins' : selected === SETTINGS_ID ? 'settings' : selected === ABOUT_ID ? 'about' : 'vm'
   const isBusyAny = Object.keys(vmBusy.busy).length > 0 || streams.runningTasks > 0
   const hasAnyError = streams.unseenErrors > 0 || !!loadError
   const uiStateSnap: UIStateSnapshot = {
@@ -407,7 +407,7 @@ export const App: React.FC = () => {
       setSelected(vmRefKey(vm))
       return
     }
-    const pages: Record<string, string> = { host: HOST_ID, images: INSTALLERS_ID, apfs: APFS_ID, windows: WINDOWS_ID, linuxvm: LINUXVM_ID, plugins: PLUGINS_ID, settings: SETTINGS_ID, about: ABOUT_ID }
+    const pages: Record<string, string> = { host: HOST_ID, images: INSTALLERS_ID, apfs: APFS_ID, ios: IOS_ID, windows: WINDOWS_ID, linuxvm: LINUXVM_ID, plugins: PLUGINS_ID, settings: SETTINGS_ID, about: ABOUT_ID }
     const page = pages[target.page ?? '']
     if (!page) throw new Error(`Unknown page: ${target.page}`)
     setSelected(page)
@@ -469,6 +469,7 @@ export const App: React.FC = () => {
   const workspaceReady = !!state && !showSetup && !showReadOnly
   const openVMSettings = () => {
     if (effectiveState === 'suspended') return
+    if (selectedIsUnifiedGuest && selectedVM) { setSelected(vmRefKey(selectedVM)); return }
     if (driverSettings) { setEditing(driverSettings); return }
     if (freshDetail) { actions.setShowSettings(true); return }
     if (detailStale) { setDetailRevision((r) => r + 1); pushToast({ kind: 'error', title: tr('failGeneric') }) }

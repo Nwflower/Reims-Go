@@ -12,16 +12,25 @@ import { Tip } from '../ui/controls'
  *
  * The maximize control enlarges the embedded picture into a page-level
  * overlay (not a separate window and not OS fullscreen); Escape restores it.
+ *
+ * When the VM's own window is embedded natively over the glass (see
+ * useNativeEmbed) the controls inside the glass would be covered by it, so the
+ * page renders them outside and passes hideControls; the zoom state is then
+ * controlled by the page.
  */
 export const VMFrameView: React.FC<{
   locale: Locale
   frame: VMThumbnail | null
   running: boolean
-  /** Copy a screenshot of the current frame. */
-  onScreenshot?: () => void
+  /** Hide the in-glass controls (a native window covers the glass). */
+  hideControls?: boolean
+  /** Controlled zoom state; when omitted the view tracks it itself. */
+  zoomed?: boolean
   /** Toggle the page-local zoom. */
   onZoom?: (zoomed: boolean) => void
-}> = ({ locale, frame, running, onScreenshot, onZoom }) => {
+  /** Copy a screenshot of the current frame. */
+  onScreenshot?: () => void
+}> = ({ locale, frame, running, hideControls, zoomed, onZoom, onScreenshot }) => {
   const zh = locale === 'zh-CN'
   const tr = (z: string, e: string) => (zh ? z : e)
   const [zoom, setZoom] = useState(false)
@@ -33,31 +42,30 @@ export const VMFrameView: React.FC<{
   }, [src])
   const shown = src || lastSrc.current
 
+  const effectiveZoom = zoomed ?? zoom
   const toggle = useCallback(() => {
-    setZoom((z) => {
-      const next = !z
-      onZoom?.(next)
-      return next
-    })
-  }, [onZoom])
+    const next = !effectiveZoom
+    if (zoomed === undefined) setZoom(next)
+    onZoom?.(next)
+  }, [effectiveZoom, zoomed, onZoom])
 
   useEffect(() => {
-    if (!zoom) return
+    if (!effectiveZoom) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setZoom(false)
+        if (zoomed === undefined) setZoom(false)
         onZoom?.(false)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [zoom, onZoom])
+  }, [effectiveZoom, zoomed, onZoom])
 
-  const hasControls = running && !!shown
+  const hasControls = running && !!shown && !hideControls
 
   const body = (
     <div
-      className={`vm-frame-wrap${zoom ? ' is-zoomed' : ''}`}
+      className={`vm-frame-wrap${effectiveZoom ? ' is-zoomed' : ''}`}
       onClick={(e) => e.stopPropagation()}
     >
       {shown ? (
@@ -80,14 +88,14 @@ export const VMFrameView: React.FC<{
               </button>
             </Tip>
           )}
-          <Tip label={zoom ? tr('还原', 'Restore') : tr('放大', 'Zoom')} side="left">
+          <Tip label={effectiveZoom ? tr('还原', 'Restore') : tr('放大', 'Zoom')} side="left">
             <button
               type="button"
               className="vm-canvas-hover-btn"
-              aria-label={zoom ? tr('还原', 'Restore') : tr('放大', 'Zoom')}
+              aria-label={effectiveZoom ? tr('还原', 'Restore') : tr('放大', 'Zoom')}
               onClick={toggle}
             >
-              {zoom ? <Minimize2 size={13} aria-hidden="true" /> : <Maximize2 size={13} aria-hidden="true" />}
+              {effectiveZoom ? <Minimize2 size={13} aria-hidden="true" /> : <Maximize2 size={13} aria-hidden="true" />}
             </button>
           </Tip>
         </div>
@@ -96,6 +104,7 @@ export const VMFrameView: React.FC<{
   )
 
   // Zoomed view lives at the document root so the preview container's clipping
-  // and transforms cannot crop it.
-  return zoom ? createPortal(body, document.body) : body
+  // and transforms cannot crop it. With a native window covering the glass the
+  // page enlarges that window instead, so no HTML overlay is drawn.
+  return effectiveZoom && !hideControls ? createPortal(body, document.body) : body
 }

@@ -18,6 +18,7 @@ import {
   RotateCw,
   Server,
   Settings,
+  Smartphone,
   Square,
   Trash,
 } from 'lucide-react'
@@ -26,7 +27,7 @@ import { I18nKey, localeDir, t } from '../i18n'
 import { hasVisibleDialog } from '../lib/dialogState'
 import { shortcut } from '../lib/shortcuts'
 import type { HostPlatform } from '../lib/hostCapabilities'
-import { guestFamilyOf, vmFeatures, type VMFeatures } from '../lib/endpoints'
+import { guestFamilyOf, isEmbeddedConsoleVM, vmFeatures, type VMFeatures } from '../lib/endpoints'
 import type { VMIconsMap } from '../lib/vmIconPrefs'
 import { vmRefKey } from '../lib/vmRef'
 import { VersionArt } from '../macos/VersionArt'
@@ -42,6 +43,7 @@ export const TROUBLESHOOT_ID = '__troubleshoot__'
 export const INSTALLERS_ID = '__installers__'
 export const APFS_ID = '__apfs__'
 export const WINDOWS_ID = '__windows__'
+export const IOS_ID = '__ios__'
 export const LINUXVM_ID = '__linuxvm__'
 export const PLUGINS_ID = '__plugins__'
 export const SETTINGS_ID = '__settings__'
@@ -55,6 +57,7 @@ export const PAGE_IDS: readonly string[] = [
   INSTALLERS_ID,
   APFS_ID,
   WINDOWS_ID,
+  IOS_ID,
   LINUXVM_ID,
   PLUGINS_ID,
   SETTINGS_ID,
@@ -124,6 +127,7 @@ export const Sidebar: React.FC<Props> = ({
     INSTALLERS_ID,
     APFS_ID,
     WINDOWS_ID,
+    IOS_ID,
     PLUGINS_ID,
     ...pluginViews.map((view) => view.id),
     HOST_ID,
@@ -316,7 +320,7 @@ export const Sidebar: React.FC<Props> = ({
                         <>
                           {features.window && (
                             <Ctx.Item className="menu-item rg-p-menu-item" disabled={vmBusy} onSelect={() => onVMContextAction(key, 'focus')}>
-                              <HostIcon name="window"><AppWindow size={14} /></HostIcon> {tr('showWindow')}
+                              <HostIcon name="window"><AppWindow size={14} /></HostIcon> {isEmbeddedConsoleVM(vm) ? tr('openConsole') : tr('showWindow')}
                             </Ctx.Item>
                           )}
                           {features.fullscreen && (
@@ -408,7 +412,8 @@ export const Sidebar: React.FC<Props> = ({
               kind: downloading ? 'busy' : null,
             })}
             {navBtn(APFS_ID, tr('sidebarApfs'), <HardDrive size={16} aria-hidden="true" />)}
-            {navBtn(WINDOWS_ID, tr('sidebarWindows'), <Monitor size={16} aria-hidden="true" />)}
+            {navBtn(IOS_ID, tr('sidebarIos'), <Smartphone size={16} aria-hidden="true" />)}
+            {navBtn(WINDOWS_ID, tr('sidebarWindowsVM'), <AppWindow size={16} aria-hidden="true" />)}
             {navBtn(LINUXVM_ID, tr('sidebarLinuxVM'), <Server size={16} aria-hidden="true" />)}
             {navBtn(PLUGINS_ID, tr('sidebarPlugins'), <HostIcon name="plugin"><Puzzle size={16} aria-hidden="true" /></HostIcon>, {
               stateLabel: safeMode ? tr('pluginSafeModeShort') : '',

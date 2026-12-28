@@ -42,9 +42,11 @@ export type WindowsDisk = Model<app.WindowsDisk>
 export type WindowsBootResult = Model<app.WindowsBootResult>
 export type WindowsImage = Model<app.WindowsImage>
 export type WindowsVMInfo = Model<app.WindowsVMInfo>
+export type LinuxRawDisk = Model<app.LinuxRawDisk>
 export type LinuxVMImage = Model<app.LinuxVMImage>
 export type LinuxVMNetworkSettings = Model<app.LinuxVMNetworkSettings>
 export type LinuxVMInfo = Model<app.LinuxVMInfo>
+export type LinuxOSInfo = Model<app.LinuxOSInfo>
 
 export type HostReport = Omit<Model<host.Report>, 'gpus' | 'recommended_gpu' | 'capabilities'> & {
   capabilities?: HostCapabilities

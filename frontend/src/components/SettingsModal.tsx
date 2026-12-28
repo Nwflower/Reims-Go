@@ -75,6 +75,7 @@ const FIELD_CAT: Record<Field, Cat> = {
   borderless: 'display',
   lock_aspect_ratio: 'display',
   disk_controller: 'storage',
+  compat_profile: 'storage',
   disk_cache: 'storage',
   network: 'storage',
   ssh_port: 'storage',

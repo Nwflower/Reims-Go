@@ -1168,6 +1168,7 @@ export namespace app {
 	    url?: string;
 	    cached: boolean;
 	    path?: string;
+	    family?: string;
 
 	    static createFrom(source: any = {}) {
 	        return new LinuxVMImage(source);
@@ -1184,14 +1185,79 @@ export namespace app {
 	        this.url = source["url"];
 	        this.cached = source["cached"];
 	        this.path = source["path"];
+	        this.family = source["family"];
 	    }
 	}
 
-	export class LinuxVMInfo {
+	export class LinuxRawDisk {
 	    name: string;
-	    image: string;
-	    image_name?: string;
+	    disk: string;
+	    path: string;
+	    size?: string;
+	    fstype?: string;
+	    label?: string;
+	    mountpoint?: string;
+	    model?: string;
+	    is_disk: boolean;
+	    removable: boolean;
+	    host_used?: string;
+	    mounted: boolean;
+	    readable: boolean;
+	    writable: boolean;
+	    boot_hint?: string;
+	    has_child: boolean;
+	    os_id?: string;
+	    os_name?: string;
+
+	    static createFrom(source: any = {}) {
+	        return new LinuxRawDisk(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.disk = source["disk"];
+	        this.path = source["path"];
+	        this.size = source["size"];
+	        this.fstype = source["fstype"];
+	        this.label = source["label"];
+	        this.mountpoint = source["mountpoint"];
+	        this.model = source["model"];
+	        this.is_disk = source["is_disk"];
+	        this.removable = source["removable"];
+	        this.host_used = source["host_used"];
+	        this.mounted = source["mounted"];
+	        this.readable = source["readable"];
+	        this.writable = source["writable"];
+	        this.boot_hint = source["boot_hint"];
+	        this.has_child = source["has_child"];
+        this.os_id = source["os_id"];
+        this.os_name = source["os_name"];
+    }
+}
+
+export class LinuxOSInfo {
+    os_id?: string;
+    os_name?: string;
+
+    static createFrom(source: any = {}) {
+        return new LinuxOSInfo(source);
+    }
+
+    constructor(source: any = {}) {
+        if ('string' === typeof source) source = JSON.parse(source);
+        this.os_id = source["os_id"];
+        this.os_name = source["os_name"];
+    }
+}
+
+export class LinuxVMInfo {
+    name: string;
+    image: string;
+    image_name?: string;
 	    iso?: string;
+	    extra_iso?: string;
+
 	    installed: boolean;
 	    cpus: number;
 	    memory_mib: number;
@@ -1208,7 +1274,23 @@ export namespace app {
 	    bridge?: string;
 	    vnc_port?: number;
 	    vnc_ws_port?: number;
+	    native_window?: boolean;
 	    running: boolean;
+    raw_disk?: string;
+    raw_disks?: string[];
+    raw_disk_name?: string;
+	    raw_disk_size?: string;
+	    raw_disk_model?: string;
+    firmware?: string;
+    disk_controller?: string;
+    compat_profile?: string;
+    graphics?: string;
+    disk_cache?: string;
+    audio?: boolean;
+    extra_args?: string;
+    os_id?: string;
+    os_name?: string;
+    guest_family?: string;
 
 	    static createFrom(source: any = {}) {
 	        return new LinuxVMInfo(source);
@@ -1219,8 +1301,9 @@ export namespace app {
 	        this.name = source["name"];
 	        this.image = source["image"];
 	        this.image_name = source["image_name"];
-	        this.iso = source["iso"];
-	        this.installed = source["installed"];
+        this.iso = source["iso"];
+        this.extra_iso = source["extra_iso"];
+        this.installed = source["installed"];
 	        this.cpus = source["cpus"];
 	        this.memory_mib = source["memory_mib"];
 	        this.disk_gib = source["disk_gib"];
@@ -1236,7 +1319,23 @@ export namespace app {
 	        this.bridge = source["bridge"];
 	        this.vnc_port = source["vnc_port"];
 	        this.vnc_ws_port = source["vnc_ws_port"];
+	        this.native_window = source["native_window"];
 	        this.running = source["running"];
+        this.raw_disk = source["raw_disk"];
+        this.raw_disks = source["raw_disks"];
+        this.raw_disk_name = source["raw_disk_name"];
+	        this.raw_disk_size = source["raw_disk_size"];
+	        this.raw_disk_model = source["raw_disk_model"];
+        this.firmware = source["firmware"];
+        this.disk_controller = source["disk_controller"];
+        this.compat_profile = source["compat_profile"];
+        this.graphics = source["graphics"];
+        this.disk_cache = source["disk_cache"];
+        this.audio = source["audio"];
+        this.extra_args = source["extra_args"];
+        this.os_id = source["os_id"];
+	        this.os_name = source["os_name"];
+        this.guest_family = source["guest_family"];
 	    }
 	}
 
@@ -4221,6 +4320,7 @@ export namespace reims {
 	    graphics?: string;
 	    displays?: number;
 	    disk_controller?: string;
+	    compat_profile?: string;
 	    disk_cache?: string;
 	    resolution?: string;
 	    auto_resolution?: boolean;
@@ -4252,6 +4352,7 @@ export namespace reims {
 	        this.graphics = source["graphics"];
 	        this.displays = source["displays"];
 	        this.disk_controller = source["disk_controller"];
+	        this.compat_profile = source["compat_profile"];
 	        this.disk_cache = source["disk_cache"];
 	        this.resolution = source["resolution"];
 	        this.auto_resolution = source["auto_resolution"];

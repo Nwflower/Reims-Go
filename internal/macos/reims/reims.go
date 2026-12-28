@@ -82,6 +82,13 @@ func IsWindowsRawDevicePath(path string) bool {
 	return host.IsWindowsRawDevicePath(path)
 }
 
+// IsRawDevicePath reports whether path targets a raw block device on either
+// Windows or Linux. Raw passthrough devices cannot have a qcow2 CoW backing
+// chain and may be unreadable without elevated permissions.
+func IsRawDevicePath(path string) bool {
+	return host.IsWindowsRawDevicePath(path) || host.IsLinuxRawDevicePath(path)
+}
+
 // DiskPath resolves the system disk path returned by reims-ctl show.
 func (d VMDetail) DiskPath() string {
 	raw := strings.TrimSpace(d.Disk)
@@ -213,6 +220,7 @@ type SetOpts struct {
 	Graphics        string   `json:"graphics,omitempty"`
 	Displays        int      `json:"displays,omitempty"`
 	DiskController  string   `json:"disk_controller,omitempty"`
+	CompatProfile   string   `json:"compat_profile,omitempty"` // Linux driver: "winxp" selects i440FX/legacy CPU for old Windows
 	DiskCache       string   `json:"disk_cache,omitempty"`
 	Resolution      string   `json:"resolution,omitempty"`
 	AutoResolution  *bool    `json:"auto_resolution,omitempty"`

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import RFB from '@novnc/novnc'
+import { Camera, Maximize2, Minimize2 } from 'lucide-react'
 import type { Locale } from '../types'
 import { Button } from '../ui/controls'
 
@@ -8,13 +9,23 @@ import { Button } from '../ui/controls'
  * server (loopback only) with noVNC, so the guest screen renders live inside
  * the detail page instead of a separate QEMU window. Mouse and keyboard are
  * forwarded to the guest (usb-tablet + usb-kbd are attached by the launcher).
+ *
+ * Carries the same controls the macOS/Windows VM screens expose: a screenshot
+ * button (calls the parent's copy action) and a fullscreen toggle that expands
+ * the console to a page-level overlay (Esc or the button exits it).
  */
-export const LinuxVNCView: React.FC<{ locale: Locale; wsPort: number; className?: string }> = ({ locale, wsPort, className }) => {
+export const LinuxVNCView: React.FC<{
+  locale: Locale
+  wsPort: number
+  className?: string
+  onScreenshot?: () => void
+}> = ({ locale, wsPort, className, onScreenshot }) => {
   const zh = locale === 'zh-CN'
   const tr = (zhText: string, enText: string) => (zh ? zhText : enText)
   const hostRef = useRef<HTMLDivElement | null>(null)
   const [status, setStatus] = useState<'connecting' | 'connected' | 'failed'>('connecting')
   const [attempt, setAttempt] = useState(0)
+  const [isFullscreen, setIsFullscreen] = useState(false)
 
   useEffect(() => {
     const host = hostRef.current
@@ -57,14 +68,46 @@ export const LinuxVNCView: React.FC<{ locale: Locale; wsPort: number; className?
     }
   }, [wsPort, attempt])
 
+  // Esc exits the fullscreen overlay.
+  useEffect(() => {
+    if (!isFullscreen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsFullscreen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [isFullscreen])
+
   return (
     <div
-      className={`vm-vnc-wrap${className ? ` ${className}` : ''}`}
+      className={`vm-vnc-wrap${isFullscreen ? ' is-fullscreen' : ''}${className ? ` ${className}` : ''}`}
       tabIndex={0}
       aria-label={tr('Linux 虚拟机控制台', 'Linux VM console')}
       onClick={(e) => e.stopPropagation()}
     >
       <div ref={hostRef} className="vm-vnc-host" />
+      <div className="vm-vnc-toolbar">
+        {onScreenshot && (
+          <button
+            type="button"
+            className="vm-vnc-tool-btn"
+            aria-label={tr('复制截图', 'Copy screenshot')}
+            title={tr('复制截图', 'Copy screenshot')}
+            onClick={onScreenshot}
+          >
+            <Camera size={14} aria-hidden="true" />
+          </button>
+        )}
+        <button
+          type="button"
+          className="vm-vnc-tool-btn"
+          aria-label={isFullscreen ? tr('退出全屏', 'Exit fullscreen') : tr('全屏', 'Fullscreen')}
+          title={isFullscreen ? tr('退出全屏', 'Exit fullscreen') : tr('全屏', 'Fullscreen')}
+          onClick={() => setIsFullscreen((f) => !f)}
+        >
+          {isFullscreen ? <Minimize2 size={14} aria-hidden="true" /> : <Maximize2 size={14} aria-hidden="true" />}
+        </button>
+      </div>
       {status !== 'connected' && (
         <div className="vm-vnc-overlay" role="status">
           <span className="vm-vnc-overlay-text">

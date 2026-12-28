@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -79,6 +80,13 @@ func IsWindowsRawDevicePath(path string) bool {
 func IsWindowsWholeDiskPath(path string) bool {
 	p := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(path), "/", `\`))
 	return strings.HasPrefix(p, `\\.\physicaldrive`) || strings.HasPrefix(p, `\\?\physicaldrive`)
+}
+
+// IsLinuxRawDevicePath reports whether path names a Linux block device under
+// /dev (whole disk, partition, mapper/LVM node, or by-id symlink). Such a path
+// is a passthrough raw device, never a qcow2 image with a CoW backing chain.
+func IsLinuxRawDevicePath(path string) bool {
+	return strings.HasPrefix(filepath.ToSlash(strings.TrimSpace(path)), "/dev/")
 }
 
 // RawVolumeObservation captures raw probe fields for a Windows volume or offline disk

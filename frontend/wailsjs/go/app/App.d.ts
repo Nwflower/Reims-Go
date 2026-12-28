@@ -62,6 +62,8 @@ export function DeleteCustomThemeScheme(arg1:string):Promise<void>;
 
 export function DeleteInstaller(arg1:string):Promise<void>;
 
+export function SaveInstallerAs(arg1:string,arg2:string):Promise<string>;
+
 export function DeleteSnapshot(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function DeleteVM(arg1:string,arg2:string,arg3:boolean):Promise<void>;
@@ -171,6 +173,10 @@ export function GetVMStats(arg1:string,arg2:string):Promise<app.VMStats>;
 export function GetVMThumbnail(arg1:string,arg2:string):Promise<app.VMThumbnail>;
 
 export function GetVMFrame(arg1:string,arg2:string,arg3:number):Promise<app.VMThumbnail>;
+export function VMEmbedSupported():Promise<boolean>;
+export function EmbedVMWindow(arg1:string,arg2:string,arg3:number,arg4:number,arg5:number,arg6:number):Promise<void>;
+export function MoveVMWindow(arg1:number,arg2:number,arg3:number,arg4:number):Promise<void>;
+export function DetachVMWindow():Promise<void>;
 
 export function GetVMTimezone(arg1:string,arg2:string):Promise<app.VMTimezoneStatus>;
 
@@ -255,6 +261,8 @@ export function PeekPluginMarket(arg1:string,arg2:string):Promise<market.MarketB
 export function PickDirectory(arg1:string):Promise<string>;
 
 export function PickFile(arg1:string,arg2:string):Promise<string>;
+
+export function SaveFile(arg1:string,arg2:string,arg3:string):Promise<string>;
 
 export function PluginAssetHandler():Promise<http.Handler>;
 
@@ -428,15 +436,25 @@ export function DownloadLinuxVMImage(arg1:string):Promise<string>;
 
 export function DeleteLinuxVMImage(arg1:string):Promise<void>;
 
+export function SaveLinuxVMImageAs(arg1:string,arg2:string):Promise<string>;
+
 export function CreateLinuxVM(arg1:string,arg2:string,arg3:string,arg4:number,arg5:number,arg6:number):Promise<void>;
+export function CreateLinuxVMForFamily(arg1:string,arg2:string,arg3:string,arg4:string,arg5:number,arg6:number,arg7:number):Promise<void>;
 
 export function ListLinuxVMs():Promise<Array<app.LinuxVMInfo>>;
+export function ListLinuxRawDisks():Promise<Array<app.LinuxRawDisk>>;
+export function IdentifyLinuxDiskOS(arg1:string):Promise<app.LinuxOSInfo>;
+export function CreateLinuxRawVM(arg1:string,arg2:Array<string>,arg3:string,arg4:number,arg5:number):Promise<void>;
 
 export function StartLinuxVM(arg1:string):Promise<void>;
 
 export function StopLinuxVM(arg1:string):Promise<void>;
 
+export function SkipWindowsOOBE(arg1:string):Promise<void>;
+
 export function EjectLinuxISO(arg1:string):Promise<void>;
+
+export function SetLinuxExtraISO(arg1:string,arg2:string):Promise<void>;
 
 export function DeleteLinuxVM(arg1:string):Promise<void>;
 

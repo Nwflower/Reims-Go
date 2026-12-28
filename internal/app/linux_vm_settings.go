@@ -89,6 +89,36 @@ func (a *App) validateLinuxVMSet(opts reims.SetOpts) ([]reims.ValidationIssue, b
 			Message: "显示器数量需在 1 到 4 之间",
 		})
 	}
+	if cp := strings.ToLower(strings.TrimSpace(opts.CompatProfile)); cp != "" && cp != "standard" && cp != "winxp" {
+		issues = append(issues, reims.ValidationIssue{
+			Field:   "compat_profile",
+			Code:    "invalid_compat_profile",
+			Message: "硬件兼容档位不合法（仅支持 standard 或 winxp）",
+		})
+	}
+	if g := strings.ToLower(strings.TrimSpace(opts.Graphics)); g != "" {
+		switch g {
+		case "vga", "vmware-svga", "vmware", "svga", "qxl-vga", "qxl",
+			"virtio-vga", "virtio", "cirrus-vga", "cirrus":
+		default:
+			issues = append(issues, reims.ValidationIssue{
+				Field:   "graphics",
+				Code:    "invalid_graphics",
+				Message: "图形设备不合法（仅支持标准 VGA、VMware SVGA、QXL、virtio-vga 或 Cirrus）",
+			})
+		}
+	}
+	if c := strings.ToLower(strings.TrimSpace(opts.DiskCache)); c != "" {
+		switch c {
+		case "default", "none", "writeback", "unsafe":
+		default:
+			issues = append(issues, reims.ValidationIssue{
+				Field:   "disk_cache",
+				Code:    "invalid_disk_cache",
+				Message: "磁盘缓存不合法（仅支持 default、none、writeback 或 unsafe）",
+			})
+		}
+	}
 	return issues, true
 }
 
@@ -132,6 +162,56 @@ func (a *App) applyLinuxVMSettings(opts reims.SetOpts) (handled bool, err error)
 	if opts.Displays != 0 && conf.Displays != opts.Displays {
 		conf.Displays = opts.Displays
 		changed = true
+	}
+	if ctrl := strings.ToLower(strings.TrimSpace(opts.DiskController)); ctrl != "" {
+		if ctrl != "virtio" && ctrl != "ide" {
+			return true, fmt.Errorf("磁盘控制器不合法: %s（仅支持 virtio 或 ide）", opts.DiskController)
+		}
+		if conf.DiskController != ctrl {
+			conf.DiskController = ctrl
+			changed = true
+		}
+	}
+	if cp := strings.ToLower(strings.TrimSpace(opts.CompatProfile)); cp != "" {
+		if cp != "standard" && cp != "winxp" {
+			return true, fmt.Errorf("硬件兼容档位不合法: %s（仅支持 standard 或 winxp）", opts.CompatProfile)
+		}
+		if cp == "standard" {
+			cp = ""
+		}
+		if conf.CompatProfile != cp {
+			conf.CompatProfile = cp
+			changed = true
+		}
+		if cp == "winxp" && conf.DiskController != "ide" {
+			conf.DiskController = "ide"
+			changed = true
+		}
+	}
+	if g := strings.TrimSpace(opts.Graphics); g != "" {
+		norm := linuxNormalizeGraphics(g)
+		if conf.Graphics != norm {
+			conf.Graphics = norm
+			changed = true
+		}
+	}
+	if c := strings.TrimSpace(opts.DiskCache); c != "" {
+		norm := linuxNormalizeDiskCache(c)
+		if conf.DiskCache != norm {
+			conf.DiskCache = norm
+			changed = true
+		}
+	}
+	if opts.Audio != nil && conf.Audio != *opts.Audio {
+		conf.Audio = *opts.Audio
+		changed = true
+	}
+	if opts.ExtraArgs != nil {
+		extra := strings.TrimSpace(*opts.ExtraArgs)
+		if conf.ExtraArgs != extra {
+			conf.ExtraArgs = extra
+			changed = true
+		}
 	}
 	if opts.Network != nil {
 		mode := "off"

@@ -86,6 +86,7 @@
   "updateConfirmWin10": "This Windows 10 host relies on the cold-reboot workaround: the next time macOS in these VMs restarts, start the VM again by hand.",
   "taskAppUpdate": "Downloading Reims-Go {v}",
   "taskPluginDownload": "Downloading {name}",
+  "taskSaveAs": "Saving {name}",
   "closeDownloadsTitle": "Quit Reims-Go?",
   "closeDownloadsDesc": "Quitting stops any downloads or macOS installations in progress.",
   "closeDownloadsConfirm": "Quit",
@@ -384,5 +385,7 @@
   "troubleshootDataDirAction": "Open folder",
   "sidebarApfs": "APFS partitions",
   "sidebarWindows": "Windows disks",
-  "sidebarLinuxVM": "Linux VMs"
+  "sidebarLinuxVM": "Linux VMs",
+  "sidebarIos": "iOS VMs",
+  "sidebarWindowsVM": "Windows VMs"
 }

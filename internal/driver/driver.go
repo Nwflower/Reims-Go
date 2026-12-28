@@ -77,6 +77,7 @@ const (
 	GuestFamilyLinux   = "linux"
 	GuestFamilyWindows = "windows"
 	GuestFamilyAndroid = "android"
+	GuestFamilyIOS     = "ios"
 )
 
 // GuestOSInfo describes the guest operating system of a VM.
@@ -175,18 +176,18 @@ type VMInfo struct {
 
 // DriverSummary exposes metadata and schemas for the creation wizard and UI.
 type DriverSummary struct {
-	ID              string                 `json:"id"`
-	Name            plugin.LocalizedText   `json:"name"`
-	RuntimeKind     string                 `json:"runtime_kind"`
-	RuntimeAPIRange string                 `json:"runtime_api_range,omitempty"`
-	Capabilities    []string               `json:"capabilities,omitempty"`
-	CreateSchema    *plugin.SettingsSchema `json:"create_schema,omitempty"`
+	ID                string                 `json:"id"`
+	Name              plugin.LocalizedText   `json:"name"`
+	RuntimeKind       string                 `json:"runtime_kind"`
+	RuntimeAPIRange   string                 `json:"runtime_api_range,omitempty"`
+	Capabilities      []string               `json:"capabilities,omitempty"`
+	CreateSchema      *plugin.SettingsSchema `json:"create_schema,omitempty"`
 	SettingsSchema    *plugin.SettingsSchema `json:"settings_schema,omitempty"`
 	Builtin           bool                   `json:"builtin,omitempty"`
 	FilePickerAllowed bool                   `json:"file_picker_allowed,omitempty"`
 	ConsoleEndpoint   string                 `json:"console_endpoint,omitempty"`
-	PasteCombo      string                 `json:"paste_combo,omitempty"`
-	Keymap          string                 `json:"keymap,omitempty"`
+	PasteCombo        string                 `json:"paste_combo,omitempty"`
+	Keymap            string                 `json:"keymap,omitempty"`
 }
 
 // CreateRequest is a driver-agnostic VM creation request.

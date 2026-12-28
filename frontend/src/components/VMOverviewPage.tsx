@@ -17,6 +17,7 @@ import {
   defaultEndpointAction,
   type EndpointAction,
   guestFamilyOf,
+  isEmbeddedConsoleVM,
   isMacOSDriver,
   primaryVMAccess,
   vmFeatures,
@@ -102,7 +103,9 @@ const VMOverviewCard: React.FC<CardProps> = ({
     : ''
   const ctaVariant = running ? 'primary' : 'soft'
   const ctaLabel = running
-    ? (promotedEndpoint ? endpointLabel : access?.kind === 'window' ? tr('showWindow') : tr('open'))
+    ? (promotedEndpoint ? endpointLabel : access?.kind === 'window'
+        ? (isEmbeddedConsoleVM(vm) ? tr('openConsole') : tr('showWindow'))
+        : tr('open'))
     : suspended
       ? tr('resume')
       : transitioning
@@ -174,7 +177,7 @@ const VMOverviewCard: React.FC<CardProps> = ({
             <>
               {access?.kind === 'window' && (
                 <Menu.Item className="menu-item rg-p-menu-item" disabled={vmBusy} onSelect={() => onAction('focus')}>
-                  <HostIcon name="window"><AppWindow size={14} /></HostIcon> {tr('showWindow')}
+                  <HostIcon name="window"><AppWindow size={14} /></HostIcon> {isEmbeddedConsoleVM(vm) ? tr('openConsole') : tr('showWindow')}
                 </Menu.Item>
               )}
               {promotedEndpoint && (

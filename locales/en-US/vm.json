@@ -2,6 +2,7 @@
   "bridgeCreateCommandHint": "This command creates the base configuration; the manager applies bridging afterward. Running this command alone does not configure the host uplink.",
   "netBridge": "Bridged network",
   "showWindow": "Show window",
+  "openConsole": "Open embedded console",
   "enterFullscreen": "Enter full screen",
   "exitFullscreen": "Exit full screen",
   "toggleFullscreen": "Toggle full screen",

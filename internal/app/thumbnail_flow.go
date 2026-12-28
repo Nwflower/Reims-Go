@@ -364,18 +364,15 @@ func readThumb(path string, live bool) VMThumbnail {
 
 // vmDirectoryForName returns a VM's directory from the standard data-root
 // layout without consulting reims-ctl, so high-frequency paths (GetVMFrame)
-// stay in-process. Empty when the VM is not a Linux/macOS VM under the
-// builtin driver's vms directory.
+// stay in-process. It searches the legacy flat layout as well as the iOS and
+// Windows family sub-directories. Empty when the VM is not a Linux/macOS VM
+// under the builtin driver's vms directory.
 func (a *App) vmDirectoryForName(name string) string {
 	if strings.TrimSpace(name) == "" {
 		return ""
 	}
 	cfg := a.runtimeConfig()
-	root := filepath.Join(cfg.XDGDataDir(), "reims-ctl", "vms", name)
-	if st, err := os.Stat(root); err == nil && st.IsDir() {
-		return root
-	}
-	return ""
+	return findLinuxVMDir(cfg, name)
 }
 
 // vmDirRunning reports whether a VM directory's qemu.pid points at a live

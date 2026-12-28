@@ -86,6 +86,7 @@
   "updateConfirmWin10": "这台 Windows 10 宿主依赖冷重启补偿：这些虚拟机里的 macOS 下次重启后不会自动开机，需要手动启动一次。",
   "taskAppUpdate": "下载 Reims-Go {v}",
   "taskPluginDownload": "下载 {name}",
+  "taskSaveAs": "另存为 {name}",
   "closeDownloadsTitle": "退出 Reims-Go？",
   "closeDownloadsDesc": "退出会中断正在进行的下载或 macOS 安装。",
   "closeDownloadsConfirm": "退出",
@@ -384,5 +385,7 @@
   "troubleshootDataDirAction": "打开目录",
   "sidebarApfs": "APFS 分区",
   "sidebarWindows": "Windows 磁盘",
-  "sidebarLinuxVM": "Linux 虚拟机"
+  "sidebarLinuxVM": "Linux 虚拟机",
+  "sidebarIos": "iOS 虚拟机",
+  "sidebarWindowsVM": "Windows 虚拟机"
 }

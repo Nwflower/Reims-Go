@@ -5,6 +5,7 @@ import {
   APFS_ID,
   HOST_ID,
   INSTALLERS_ID,
+  IOS_ID,
   LINUXVM_ID,
   OVERVIEW_ID,
   PLUGINS_ID,
@@ -23,7 +24,7 @@ import { Button } from '../ui/controls'
 import { hostCapabilities } from '../lib/hostCapabilities'
 import type { VMIconChoice, VMIconsMap } from '../lib/vmIconPrefs'
 import { vmRefKey } from '../lib/vmRef'
-import { guestFamilyOf } from '../lib/endpoints'
+import { guestFamilyOf, isEmbeddedConsoleVM } from '../lib/endpoints'
 import type {
   AppState,
   AppUpdateInfo,
@@ -45,7 +46,6 @@ const HostView = lazy(() => import('./HostView').then((m) => ({ default: m.HostV
 const TroubleshootPage = lazy(() => import('./TroubleshootPage').then((m) => ({ default: m.TroubleshootPage })))
 const ImagesPage = lazy(() => import('./ImagesPage').then((m) => ({ default: m.ImagesPage })))
 const ApfsPage = lazy(() => import('./ApfsPage').then((m) => ({ default: m.ApfsPage })))
-const WindowsPage = lazy(() => import('./WindowsPage').then((m) => ({ default: m.WindowsPage })))
 const LinuxVMPage = lazy(() => import('./LinuxVMPage').then((m) => ({ default: m.LinuxVMPage })))
 const PluginsPage = lazy(() => import('./PluginsPage').then((m) => ({ default: m.PluginsPage })))
 const AppSettingsPage = lazy(() => import('./AppSettingsPage').then((m) => ({ default: m.AppSettingsPage })))
@@ -202,16 +202,13 @@ export const AppMainView: React.FC<AppMainViewProps> = (props) => {
               onError={onError}
               onToast={(title) => onToast({ kind: 'ok', title })}
             />
-          ) : selected === WINDOWS_ID ? (
-            <WindowsPage
-              locale={locale}
-              onError={onError}
-              onToast={(title) => onToast({ kind: 'ok', title })}
-            />
-          ) : selected === LINUXVM_ID ? (
+          ) : selected === IOS_ID || selected === WINDOWS_ID || selected === LINUXVM_ID ? (
             <LinuxVMPage
               locale={locale}
               host={state.host}
+              tasks={tasks}
+              pageFamily={selected === IOS_ID ? 'ios' : selected === WINDOWS_ID ? 'windows' : 'linux'}
+              pageId={selected}
               onError={onError}
               onToast={(title) => onToast({ kind: 'ok', title })}
               onSelect={onSelect}
@@ -282,10 +279,13 @@ export const AppMainView: React.FC<AppMainViewProps> = (props) => {
                 <Button onClick={() => void onRefresh(true)}>{tr('refresh')}</Button>
               </div>
             </div>
-          ) : selectedVM && guestFamilyOf(selectedVM) === 'linux' ? (
+          ) : selectedVM && isEmbeddedConsoleVM(selectedVM) ? (
             <LinuxVMPage
               locale={locale}
               host={state.host}
+              tasks={tasks}
+              pageFamily={guestFamilyOf(selectedVM) === 'ios' ? 'ios' : guestFamilyOf(selectedVM) === 'windows' ? 'windows' : 'linux'}
+              pageId={guestFamilyOf(selectedVM) === 'ios' ? IOS_ID : guestFamilyOf(selectedVM) === 'windows' ? WINDOWS_ID : LINUXVM_ID}
               onError={onError}
               onToast={(title) => onToast({ kind: 'ok', title })}
               selectedName={selectedVM.name}

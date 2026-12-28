@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { I18nKey, parseAppError, t } from '../i18n'
-import { isMacOSDriver, primaryVMAccess, vmFeatures, type VMFeatures } from './endpoints'
+import { isEmbeddedConsoleVM, isMacOSDriver, primaryVMAccess, vmFeatures, type VMFeatures } from './endpoints'
 import type { useVMBusy } from './useVMBusy'
 import { vmRefKey } from './vmRef'
 import { resolveVMSettingsTarget } from './vmSettingsFlow'
@@ -229,7 +229,16 @@ export function useVMActions(opts: {
       case 'suspend': return runVMAction(key, action, () => api.SuspendVM(actionDriverID, name), tr('toastSuspended', { name }))
       case 'resume': return runVMAction(key, action, () => api.ResumeVM(actionDriverID, name), tr('toastResumed', { name }))
       case 'discardSuspend': return setDiscardSuspendTarget(key)
-      case 'focus': return api.FocusVMWindow(actionDriverID, name).catch((e) => fail(tr('failFocus'), e))
+      case 'focus': {
+        // Unified embedded-QEMU VMs have no host window: their display is the
+        // noVNC canvas in the unified VM detail view. Selecting the VM opens
+        // that page with the embedded console focused on this guest.
+        if (isEmbeddedConsoleVM(actionVM)) {
+          setSelected(key)
+          return
+        }
+        return api.FocusVMWindow(actionDriverID, name).catch((e) => fail(tr('failFocus'), e))
+      }
       case 'fullscreen':
         return runVMAction(key, action, async () => {
           const isFullscreen = await api.ToggleVMFullscreen(actionDriverID, name)
@@ -278,6 +287,11 @@ export function useVMActions(opts: {
       const targetKey = vmRefKey(vm)
       const st = stateRef.current?.transitions[targetKey] ?? vm.state ?? 'stopped'
       if (st === 'suspended' || st === 'suspending' || st === 'resuming') return
+      if (isEmbeddedConsoleVM(vm)) {
+        expectedSettingsVMRef.current = null
+        setSelected(targetKey)
+        return
+      }
       if (!isMacOSDriver(vm.driver_id)) {
         expectedSettingsVMRef.current = null
         setSelected(targetKey)

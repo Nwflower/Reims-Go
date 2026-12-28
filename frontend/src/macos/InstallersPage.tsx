@@ -1,4 +1,4 @@
-import { AlertTriangle, Check, ChevronDown, ChevronUp, Clock, Download, ExternalLink, Info, LoaderCircle, Pause, Plus, Trash, X } from 'lucide-react'
+import { AlertTriangle, Check, ChevronDown, ChevronUp, Clock, Download, ExternalLink, Info, LoaderCircle, Pause, Plus, Save, Trash, X } from 'lucide-react'
 import React, { useEffect, useRef, useState } from 'react'
 import '../i18n/domains/settings.gen'
 import '../i18n/domains/wizard.gen'
@@ -12,6 +12,7 @@ import {
   ActiveInstallerMatch,
   findActiveCachedTask,
   findActiveInstallerTask,
+  findRunningSaveTask,
   groupUnmatchedInstallerTasks,
   isActiveInstallerTask,
   isInstallerTask,
@@ -87,6 +88,8 @@ export const InstallersPage: React.FC<Props> = ({
   const [releases, setReleases] = useState<Release[] | null>(null)
   const [releasesErr, setReleasesErr] = useState('')
   const [confirmDelete, setConfirmDelete] = useState('')
+  const [savingAs, setSavingAs] = useState('')
+  const saveTask = findRunningSaveTask(tasks)
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({})
   const lastRefreshRef = useRef(refreshSignal)
   const onBusyChangeRef = useRef(onBusyChange)
@@ -149,6 +152,21 @@ export const InstallersPage: React.FC<Props> = ({
 
   const cancelTask = (task: Task) => {
     api.CancelTask(task.id).catch((e) => onError(tr('failGeneric'), e))
+  }
+
+  const saveAs = async (c: CachedInstaller) => {
+    setSavingAs(c.name)
+    try {
+      const defaultName = c.path ? c.path.split(/[\\/]/).pop() || c.name : c.name
+      const dest = await api.SaveFile(tr('installersSaveAsTitle'), defaultName, '')
+      if (!dest) return
+      await api.SaveInstallerAs(c.name, dest)
+      onToast(tr('installersSaveAsDone', { path: dest }))
+    } catch (e) {
+      onError(tr('failGeneric'), e)
+    } finally {
+      setSavingAs('')
+    }
   }
 
   const remove = async (name: string) => {
@@ -456,6 +474,10 @@ export const InstallersPage: React.FC<Props> = ({
                       </Button>
                     ) : c ? (
                       <>
+                        {!c.partial && !!c.path && c.kind !== 'other' && (
+                          <IconButton small label={tr('installersSaveAs')} icon={<Save size={14} />} busy={savingAs === c.name} onClick={() => void saveAs(c)} />
+                        )}
+                        {savingAs === c.name && saveTask && <TaskProgressInline task={saveTask} as="span" iconSize={13} />}
                         {confirmDelete === c.name ? (
                           <Button variant="danger" onClick={() => remove(c.name)}>{tr('installersDeleteConfirm')}</Button>
                         ) : (

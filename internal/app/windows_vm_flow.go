@@ -777,6 +777,11 @@ func (a *App) startWindowsVM(vmDir string) error {
 	if os.Getenv("DISPLAY") == "" {
 		env = setEnv(env, "DISPLAY", ":0")
 	}
+	// The installed desktop renders through reims-vgpu; open its window
+	// through SDL's x11 driver so the app can embed it (internal/xembed).
+	if conf.Installed && os.Getenv("SDL_VIDEO_DRIVER") == "" {
+		env = setEnv(env, "SDL_VIDEO_DRIVER", "x11")
+	}
 	cmd.Env = env
 	logFile, err := os.OpenFile(filepath.Join(vmDir, "logs", "qemu.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {

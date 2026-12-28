@@ -1,16 +1,19 @@
 import * as Menu from '@radix-ui/react-dropdown-menu'
 import {
-  ArrowLeft, Camera, Copy, Cpu, Disc, FileText, FolderOpen, HardDrive, MemoryStick, Monitor,
-  Play, Power, RefreshCw, RotateCw, SlidersHorizontal, Square, Trash2,
+  ArrowLeft, Camera, ChevronRight, Copy, Cpu, Disc, FileText, FolderOpen, HardDrive, Maximize2, MemoryStick, Minimize2, Monitor,
+  Play, Plus, Power, RefreshCw, RotateCw, SlidersHorizontal, Square, Trash2, Wand2,
 } from 'lucide-react'
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { formatBytes, formatUptime, memorySafeLimitGB } from '../lib/format'
+import { useNativeEmbed } from '../lib/nativeEmbed'
 import { useVMStats } from '../lib/vmStats'
 import type { HostReport, LinuxVMInfo, LinuxVMNetworkSettings, Locale, SetOpts } from '../types'
-import { Button, IconButton, StatusShape, statusKind } from '../ui/controls'
+import { Button, IconButton, StatusShape, statusKind, Tip } from '../ui/controls'
 import { ActionMenu } from '../ui/menu'
 import { PopupSelect, Segmented } from '../ui/settings'
 import { api } from '../wails'
+import { DistroIcon } from './DistroIcon'
+import { LinuxAdvancedSettingsModal } from './LinuxAdvancedSettingsModal'
 import { GuestArt } from './GuestIcon'
 import { LinuxVNCView } from './LinuxVNCView'
 import { useVMThumbnail, VMScreen } from './vmPage/screen'
@@ -26,6 +29,8 @@ interface Props {
   onStart: (vm: LinuxVMInfo) => void | Promise<void>
   onStop: (vm: LinuxVMInfo) => void | Promise<void>
   onEject: (vm: LinuxVMInfo) => void | Promise<void>
+  onPickExtraISO: (vm: LinuxVMInfo) => void | Promise<void>
+  onSetExtraISO: (vm: LinuxVMInfo, isoPath: string) => void | Promise<void>
   onDelete: (vm: LinuxVMInfo) => void | Promise<void>
   onToast?: (title: string) => void
 }
@@ -37,6 +42,10 @@ const RESOLUTION_PRESETS = [
   '1920x1080', '1920x1200', '2560x1440', '2560x1600', '3840x2160',
 ]
 const DISPLAY_COUNTS = ['1', '2', '3', '4']
+const DISK_CONTROLLER_OPTIONS = [
+  { value: 'virtio' },
+  { value: 'ide' },
+]
 
 function memoryLabel(mib: number): string {
   if (mib >= 1024 && mib % 1024 === 0) return `${mib / 1024} GB`
@@ -54,12 +63,23 @@ function resLabel(raw: string): string {
  * network/media panels and the right-side inspector with editable settings.
  */
 export const LinuxVMDetail: React.FC<Props> = ({
-  locale, driverID, vm, host, busy, onBack, onRefresh, onStart, onStop, onEject, onDelete, onToast,
+  locale, driverID, vm, host, busy, onBack, onRefresh, onStart, onStop, onEject, onPickExtraISO, onSetExtraISO, onDelete, onToast,
 }) => {
   const zh = locale === 'zh-CN'
   const tr = (zhText: string, enText: string) => (zh ? zhText : enText)
+  // Windows guests run on driver-free QEMU hardware (IDE + e1000 + std VGA +
+  // UHCI USB tablet) because Windows install media carries no virtio drivers.
+  const isWindowsGuest = vm.guest_family === 'windows' ||
+    /windows|winxp|win7|win10|win11|firpe/i.test(`${vm.name} ${vm.image} ${vm.iso ?? ''}`)
+  const isIOSGuest = vm.guest_family === 'ios'
+  const guestFamily = isWindowsGuest ? 'windows' : 'linux'
+  const guestOSLabel = isWindowsGuest ? 'Windows (x86_64)' : 'Linux (x86_64)'
+  const driverLabel = isWindowsGuest
+    ? tr('Windows (QEMU/KVM · 免驱硬件)', 'Windows (QEMU/KVM · driver-free hardware)')
+    : 'Linux (QEMU/KVM)'
   const [tab, setTab] = useState<LinuxInspectorTab>('config')
   const [drawerOpen, setDrawerOpen] = useState(false)
+  const [advancedOpen, setAdvancedOpen] = useState(false)
   const [logKind, setLogKind] = useState<'qemu' | 'serial'>('qemu')
   const [logText, setLogText] = useState('')
   const [logBusy, setLogBusy] = useState(false)
@@ -69,16 +89,31 @@ export const LinuxVMDetail: React.FC<Props> = ({
   // Linux VMs sample in-process, so poll at 100ms for smooth live gauges.
   const stats = useVMStats(driverID, vm.name, vm.running, 100)
   const thumb = useVMThumbnail(driverID, vm.name, vm.running, true)
+  // Native window embedding: reparent QEMU's GTK window into the preview glass
+  // (Linux X11). Falls back to the noVNC websocket only when embedding fails.
+  const screenRef = useRef<HTMLDivElement | null>(null)
+  const [frameZoom, setFrameZoom] = useState(false)
+  const nativeEmbed = useNativeEmbed({
+    driverID,
+    name: vm.name,
+    running: vm.running && vm.native_window !== false,
+    zoomed: frameZoom,
+    targetRef: screenRef,
+  })
 
   // Staged compute/display settings.
   const baseCpus = vm.cpus
   const baseMemGB = Math.max(1, Math.round(vm.memory_mib / 1024))
   const baseRes = vm.resolution || '1280x720'
   const baseDisplays = vm.displays && vm.displays >= 1 && vm.displays <= 4 ? vm.displays : 1
+  const baseDiskController = vm.disk_controller === 'ide' ? 'ide' : 'virtio'
+  const baseCompatProfile = vm.compat_profile === 'winxp' ? 'winxp' : 'standard'
   const [cpus, setCpus] = useState(baseCpus)
   const [memGB, setMemGB] = useState(baseMemGB)
   const [resolution, setResolution] = useState(baseRes)
   const [displays, setDisplays] = useState(baseDisplays)
+  const [diskController, setDiskController] = useState(baseDiskController)
+  const [compatProfile, setCompatProfile] = useState(baseCompatProfile)
   const [saving, setSaving] = useState(false)
   const [cfgError, setCfgError] = useState('')
   const [savedHint, setSavedHint] = useState('')
@@ -88,6 +123,7 @@ export const LinuxVMDetail: React.FC<Props> = ({
 
   useEffect(() => {
     setDrawerOpen(false)
+    setAdvancedOpen(false)
     setCfgError('')
     setSavedHint('')
   }, [vm.name])
@@ -97,7 +133,9 @@ export const LinuxVMDetail: React.FC<Props> = ({
     setMemGB(baseMemGB)
     setResolution(baseRes)
     setDisplays(baseDisplays)
-  }, [vm.name, baseCpus, baseMemGB, baseRes, baseDisplays])
+    setDiskController(baseDiskController)
+    setCompatProfile(baseCompatProfile)
+  }, [vm.name, baseCpus, baseMemGB, baseRes, baseDisplays, baseDiskController, baseCompatProfile])
 
   const maxCPUs = Math.max(baseCpus, Math.min(8, host?.logical_cpus || 8))
   const maxMemGB = Math.max(baseMemGB, Math.min(128, Math.max(16, host ? memorySafeLimitGB(host) || 32 : 32)))
@@ -105,7 +143,9 @@ export const LinuxVMDetail: React.FC<Props> = ({
   const memDirty = memGB !== baseMemGB
   const resDirty = resolution !== baseRes
   const dispDirty = displays !== baseDisplays
-  const dirtyCount = Number(cpuDirty) + Number(memDirty) + Number(resDirty) + Number(dispDirty)
+  const ctrlDirty = diskController !== baseDiskController
+  const compatDirty = compatProfile !== baseCompatProfile
+  const dirtyCount = Number(cpuDirty) + Number(memDirty) + Number(resDirty) + Number(dispDirty) + Number(ctrlDirty) + Number(compatDirty)
   const cpuPct = maxCPUs > 1 ? ((cpus - 1) / (maxCPUs - 1)) * 100 : 100
   const memPct = maxMemGB > 1 ? ((memGB - 1) / (maxMemGB - 1)) * 100 : 100
 
@@ -122,6 +162,8 @@ export const LinuxVMDetail: React.FC<Props> = ({
     setMemGB(baseMemGB)
     setResolution(baseRes)
     setDisplays(baseDisplays)
+    setDiskController(baseDiskController)
+    setCompatProfile(baseCompatProfile)
     setCfgError('')
   }
 
@@ -137,6 +179,8 @@ export const LinuxVMDetail: React.FC<Props> = ({
         ...(memDirty ? { memory: `${memGB}G` } : {}),
         ...(resDirty ? { resolution } : {}),
         ...(dispDirty ? { displays } : {}),
+        ...(ctrlDirty ? { disk_controller: diskController } : {}),
+        ...(compatDirty ? { compat_profile: compatProfile } : {}),
       } as SetOpts
       const issues = await api.ValidateSet(opts)
       if (issues && issues.length > 0) {
@@ -247,6 +291,20 @@ export const LinuxVMDetail: React.FC<Props> = ({
     await api.RestartVM(driverID, vm.name)
     onToast?.(tr(`已重启 ${vm.name}`, `Restarted ${vm.name}`))
   })
+  const skipOOBE = () => {
+    if (actionBusy || busy) return
+    const ok = typeof window !== 'undefined'
+      ? window.confirm(tr(
+        '将写入自动应答文件以跳过 Windows 首次启动设置（OOBE），并自动创建本地管理员账户 reims（空密码）。虚拟机会先停止再重启，继续？',
+        'This writes an answer file to skip Windows first-run setup (OOBE) and creates a local administrator reims (empty password). The VM will be stopped and restarted. Continue?',
+      ))
+      : true
+    if (!ok) return
+    void runAction('skipOOBE', async () => {
+      await api.SkipWindowsOOBE(vm.name)
+      onToast?.(tr('已跳过 OOBE，重启后直接进入桌面（本地账户 reims）', 'OOBE skipped; restarting directly to desktop (local account reims)'))
+    })
+  }
   const forceStopVM = () => {
     if (actionBusy || busy) return
     const ok = typeof window !== 'undefined'
@@ -363,13 +421,15 @@ export const LinuxVMDetail: React.FC<Props> = ({
       className="vm-workbench vm-page rg-p-vm-page"
       data-vm-state={state}
       data-driver={driverID}
-      data-guest-family="linux"
+      data-guest-family={guestFamily}
     >
       <div className="vm-stage">
         <header className="vm-stage-header rg-p-vm-header" aria-labelledby="vm-name">
           <div className="vm-stage-title-group">
             <span className="vm-stage-icon-btn" aria-hidden="true">
-              <GuestArt family="linux" shape="tile" />
+              {vm.os_id
+                ? <DistroIcon id={vm.os_id} size={28} title={vm.os_name} />
+                : <GuestArt family={guestFamily} shape="tile" />}
             </span>
             <h1 className="vm-stage-name" id="vm-name"><span>{vm.name}</span></h1>
             <div className={`vm-stage-pill${vm.running ? ' is-running' : ''}`} role="status">
@@ -427,6 +487,30 @@ export const LinuxVMDetail: React.FC<Props> = ({
                 {tr('弹出镜像', 'Eject ISO')}
               </Button>
             )}
+            {!isIOSGuest && (
+              vm.extra_iso
+                ? (
+                  <ActionMenu locale={locale} label={tr('第二镜像', '2nd ISO')}>
+                    <Menu.Item className="menu-item rg-p-menu-item" disabled={!!busy} onSelect={() => void onPickExtraISO(vm)}>
+                      <Disc size={14} aria-hidden="true" /> {tr('更换第二镜像', 'Replace 2nd ISO')}
+                    </Menu.Item>
+                    <Menu.Item className="menu-item rg-p-menu-item" disabled={!!busy} onSelect={() => void onSetExtraISO(vm, '')}>
+                      <Trash2 size={14} aria-hidden="true" /> {tr('弹出第二镜像', 'Eject 2nd ISO')}
+                    </Menu.Item>
+                  </ActionMenu>
+                )
+                : (
+                  <Button
+                    variant="secondary"
+                    icon={<Plus size={13} aria-hidden="true" />}
+                    busy={busy === `extra:${vm.name}`}
+                    disabled={!!busy}
+                    onClick={() => void onPickExtraISO(vm)}
+                  >
+                    {tr('添加第二镜像', 'Add 2nd ISO')}
+                  </Button>
+                )
+            )}
             <ActionMenu locale={locale} label={tr('更多', 'More')}>
               <Menu.Item className="menu-item rg-p-menu-item" disabled={!!busy || !!actionBusy} onSelect={() => void openFolder()}>
                 <FolderOpen size={14} aria-hidden="true" /> {tr('打开目录', 'Open folder')}
@@ -434,6 +518,11 @@ export const LinuxVMDetail: React.FC<Props> = ({
               {vm.running && (
                 <Menu.Item className="menu-item rg-p-menu-item" disabled={!!busy || !!actionBusy} onSelect={() => void copyScreenshot()}>
                   <Camera size={14} aria-hidden="true" /> {tr('复制截图', 'Copy screenshot')}
+                </Menu.Item>
+              )}
+              {isWindowsGuest && (
+                <Menu.Item className="menu-item rg-p-menu-item" disabled={!!busy || !!actionBusy} onSelect={skipOOBE}>
+                  <Wand2 size={14} aria-hidden="true" /> {tr('跳过 OOBE', 'Skip OOBE')}
                 </Menu.Item>
               )}
               {vm.running && (
@@ -459,15 +548,44 @@ export const LinuxVMDetail: React.FC<Props> = ({
           <div className="rg-p-vm-preview vm-stage-preview-wrap">
             <VMScreen
               thumb={thumb}
-              art={<GuestArt family="linux" shape="screen" className="vm-screen-art" />}
-              embed={vm.running && vm.vnc_ws_port ? <LinuxVNCView locale={locale} wsPort={vm.vnc_ws_port} /> : undefined}
+              art={<GuestArt family={guestFamily} shape="screen" className="vm-screen-art" />}
+              screenRef={screenRef}
+              embed={!nativeEmbed && vm.running && vm.vnc_ws_port ? <LinuxVNCView locale={locale} wsPort={vm.vnc_ws_port} onScreenshot={vm.running && !busy ? () => void copyScreenshot() : undefined} /> : undefined}
               running={vm.running}
               startLabel={tr('启动', 'Start')}
               showLabel={tr('显示窗口', 'Show window')}
               shotLabel={tr('复制截图', 'Copy screenshot')}
               onStart={!busy && !vm.running ? () => void onStart(vm) : undefined}
-              onScreenshot={vm.running && !busy ? () => void copyScreenshot() : undefined}
+              onScreenshot={vm.running && !busy && !nativeEmbed ? () => void copyScreenshot() : undefined}
             />
+            {nativeEmbed && vm.running && !frameZoom && (
+              <div className="vm-embed-controls">
+                {!busy && (
+                  <Tip label={tr('复制截图', 'Copy screenshot')} side="top">
+                    <button type="button" className="vm-canvas-hover-btn" aria-label={tr('复制截图', 'Copy screenshot')} onClick={() => void copyScreenshot()}>
+                      <Camera size={13} aria-hidden="true" />
+                    </button>
+                  </Tip>
+                )}
+                <Tip label={tr('放大画面', 'Enlarge display')} side="top">
+                  <button type="button" className="vm-canvas-hover-btn" aria-label={tr('放大画面', 'Enlarge display')} onClick={() => setFrameZoom(true)}>
+                    <Maximize2 size={13} aria-hidden="true" />
+                  </button>
+                </Tip>
+              </div>
+            )}
+            {nativeEmbed && vm.running && frameZoom && (
+              <div className="vm-embed-zoombar">
+                {!busy && (
+                  <button type="button" className="vm-embed-zoombar-btn" onClick={() => void copyScreenshot()}>
+                    <Camera size={15} aria-hidden="true" /> {tr('复制截图', 'Copy screenshot')}
+                  </button>
+                )}
+                <button type="button" className="vm-embed-zoombar-btn" onClick={() => setFrameZoom(false)}>
+                  <Minimize2 size={15} aria-hidden="true" /> {tr('还原', 'Restore')}
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -521,6 +639,25 @@ export const LinuxVMDetail: React.FC<Props> = ({
             {vm.iso && (
               <div className="conn-row conn-sub">
                 <span className="conn-meta mono" title={vm.iso}>{vm.iso}</span>
+              </div>
+            )}
+            <div className="conn-row">
+              <div className="conn-main">
+                <span className="conn-title">{tr('第二镜像', 'Second ISO')}</span>
+                <span className="conn-meta mono" title={vm.extra_iso || ''}>{vm.extra_iso ? vm.extra_iso.split('/').pop() : tr('未挂载', 'None')}</span>
+              </div>
+              <div className="conn-ctrl">
+                <span className={`conn-status is-${vm.extra_iso ? 'ok' : 'idle'}`}>
+                  <span className="conn-status-dot" aria-hidden="true" />
+                  {vm.extra_iso
+                    ? tr('已挂载 · 重启生效', 'Attached · applies on next start')
+                    : tr('PE 内装系统可添加', 'Add one to install inside PE')}
+                </span>
+              </div>
+            </div>
+            {vm.extra_iso && (
+              <div className="conn-row conn-sub">
+                <span className="conn-meta mono" title={vm.extra_iso}>{vm.extra_iso}</span>
               </div>
             )}
             <div className="conn-row">
@@ -660,6 +797,45 @@ export const LinuxVMDetail: React.FC<Props> = ({
                     <span className="insp-field-label">{tr('图形设备', 'Graphics device')}</span>
                     <span className="insp-field-val">{tr('标准 VGA', 'Standard VGA')}</span>
                   </div>
+                  <div className="insp-row has-sep">
+                    <span className="insp-field-label">{tr('磁盘控制器', 'Disk controller')}</span>
+                    <Segmented
+                      label={tr('磁盘控制器', 'Disk controller')}
+                      value={diskController}
+                      options={DISK_CONTROLLER_OPTIONS.map((o) => ({
+                        value: o.value,
+                        label: o.value === 'ide' ? tr('IDE', 'IDE') : tr('Virtio', 'Virtio'),
+                        disabled: saving,
+                      }))}
+                      onChange={(v) => {
+                        setSavedHint('')
+                        setCfgError('')
+                        setDiskController(v)
+                      }}
+                    />
+                  </div>
+                  <div className="insp-row has-sep">
+                    <span className="insp-field-label">{tr('硬件档位', 'Hardware profile')}</span>
+                    <Segmented
+                      label={tr('硬件档位', 'Hardware profile')}
+                      value={compatProfile}
+                      options={[
+                        { value: 'standard', label: tr('标准', 'Standard'), disabled: saving },
+                        { value: 'winxp', label: tr('Windows XP', 'Windows XP'), disabled: saving },
+                      ]}
+                      onChange={(v) => {
+                        setSavedHint('')
+                        setCfgError('')
+                        setCompatProfile(v)
+                        if (v === 'winxp') setDiskController('ide')
+                      }}
+                    />
+                  </div>
+                  {compatProfile === 'winxp' && (
+                    <div className="insp-field-hint">
+                      {tr('XP 档位使用 i440FX 主板、单核 32 位 CPU、IDE 与 e1000 网卡，避开 Windows XP 无法解析的 ACPI 表。', 'XP profile uses i440FX, a single-core 32-bit CPU, IDE and e1000 to avoid ACPI tables Windows XP cannot parse.')}
+                    </div>
+                  )}
                   {dirtyCount > 0 && (
                     <div className="insp-commit-bar" role="status">
                       <span className="insp-commit-summary">{tr(`${dirtyCount} 项未保存`, `${dirtyCount} unsaved`)}</span>
@@ -679,7 +855,7 @@ export const LinuxVMDetail: React.FC<Props> = ({
                 </div>
                 {vm.running && (
                   <div className="insp-field-hint">
-                    {tr('修改 vCPU、内存、清晰度或显示器数量需要重启虚拟机后生效。', 'CPU, memory, resolution and display changes take effect after the VM restarts.')}
+                    {tr('修改硬件配置需要重启虚拟机后生效。', 'Hardware changes take effect after the VM restarts.')}
                   </div>
                 )}
                 {cfgError && <div className="notice notice-error" role="alert"><span className="notice-main">{cfgError}</span></div>}
@@ -769,7 +945,7 @@ export const LinuxVMDetail: React.FC<Props> = ({
                   </div>
                   <div className="insp-row has-sep">
                     <span className="insp-field-label">{tr('客户机系统', 'Guest OS')}</span>
-                    <span className="insp-field-val">Linux (x86_64)</span>
+                    <span className="insp-field-val">{guestOSLabel}</span>
                   </div>
                   <div className="insp-row has-sep">
                     <span className="insp-field-label">{tr('安装介质', 'Install media')}</span>
@@ -795,6 +971,13 @@ export const LinuxVMDetail: React.FC<Props> = ({
                   </div>
                 </div>
               </section>
+              <button type="button" className="insp-advanced-entry" onClick={() => setAdvancedOpen(true)}>
+                <span className="insp-advanced-left">
+                  <SlidersHorizontal size={14} aria-hidden="true" />
+                  <span>{tr('高级设置', 'Advanced settings')}</span>
+                </span>
+                <ChevronRight size={14} aria-hidden="true" />
+              </button>
             </div>
           )}
 
@@ -844,12 +1027,18 @@ export const LinuxVMDetail: React.FC<Props> = ({
                 <div className="tech-body">
                   <dl className="kv-list">
                     {kv(tr('虚拟机名称', 'VM name'), <span className="mono">{vm.name}</span>)}
-                    {kv(tr('驱动', 'Driver'), 'Linux (QEMU/KVM)')}
-                    {kv(tr('客户机系统', 'Guest OS'), 'Linux (x86_64)')}
+                    {kv(tr('驱动', 'Driver'), driverLabel)}
+                    {kv(tr('客户机系统', 'Guest OS'), guestOSLabel)}
                     {kv(tr('安装镜像', 'Install image'), mediaName)}
                     {kv(tr('安装镜像路径', 'ISO path'), <span className="mono">{vm.iso || '—'}</span>)}
-                    {kv(tr('系统盘', 'System disk'), <span className="mono">{vm.disk_path || 'disk.qcow2'}</span>)}
-                    {kv(tr('磁盘占用', 'Disk usage'), `${formatBytes(diskActual, locale)} / ${formatBytes(diskTotal, locale)}`)}
+                    {kv(tr('第二镜像', 'Second ISO'), <span className="mono">{vm.extra_iso || '—'}</span>)}
+                    {vm.raw_disk
+                      ? <>{kv(tr('物理系统盘（直通）', 'Physical system disk (passthrough)'), <span className="mono">{(vm.raw_disks && vm.raw_disks.length > 1 ? vm.raw_disks.join(', ') : vm.raw_disk)}</span>)}
+                          {kv(tr('设备', 'Device'), `${vm.raw_disk_model ? vm.raw_disk_model + ' · ' : ''}${vm.raw_disk_size || '—'}`)}
+                          {kv(tr('固件', 'Firmware'), vm.firmware ? vm.firmware.toUpperCase() : tr('自动', 'Auto'))}
+                          {kv(tr('数据写入', 'Data writes'), tr('永久写入物理盘', 'Persistent, written to the physical disk'))}</>
+                      : <>{kv(tr('系统盘', 'System disk'), <span className="mono">{vm.disk_path || 'disk.qcow2'}</span>)}
+                          {kv(tr('磁盘占用', 'Disk usage'), `${formatBytes(diskActual, locale)} / ${formatBytes(diskTotal, locale)}`)}</>}
                     {kv(tr('虚拟机目录', 'VM directory'), <span className="mono">{vm.directory || '—'}</span>)}
                     {kv(tr('处理器', 'CPU'), tr(`${vm.cpus} 核`, `${vm.cpus} cores`))}
                     {kv(tr('内存', 'Memory'), memText)}
@@ -866,6 +1055,19 @@ export const LinuxVMDetail: React.FC<Props> = ({
           )}
         </div>
       </aside>
+      {advancedOpen && (
+        <LinuxAdvancedSettingsModal
+          locale={locale}
+          vm={vm}
+          host={host}
+          running={vm.running}
+          onClose={() => setAdvancedOpen(false)}
+          onSaved={async () => {
+            setAdvancedOpen(false)
+            await onRefresh()
+          }}
+        />
+      )}
     </div>
   )
 }

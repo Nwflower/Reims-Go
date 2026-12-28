@@ -2,8 +2,11 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -360,12 +363,42 @@ func listVMsWithService(ctx context.Context, svc *vmlifecycle.Service) ([]driver
 	vms, err := svc.List(ctx)
 	out := make([]driver.VMListItem, 0, len(vms))
 	for _, vm := range vms {
-		out = append(out, driver.VMListItem{
+		item := driver.VMListItem{
 			Name: vm.Name, DriverID: vm.DriverID, Dir: vm.Directory, PID: vm.PID, State: vm.State, Headless: vm.Headless,
 			Capabilities: vm.Capabilities, GuestOS: vm.GuestOS, Phase: vm.Phase, Ready: vm.Ready, Endpoints: vm.Endpoints,
-		})
+		}
+		// Unified embedded-QEMU VMs share the builtin macOS driver ID, so
+		// reims-ctl reports them as macOS guests. Read the unified VM marker to
+		// recover the real family, letting the main list show the right guest
+		// icon and route "show window" to the embedded console.
+		if family := unifiedVMGuestFamily(vm.Directory); family != "" {
+			guest := driver.GuestOSInfo{}
+			if item.GuestOS != nil {
+				guest = *item.GuestOS
+			}
+			guest.Family = family
+			item.GuestOS = &guest
+		}
+		out = append(out, item)
 	}
 	return out, err
+}
+
+// unifiedVMGuestFamily returns the guest family of a unified embedded-QEMU VM
+// whose directory holds a linux-vm.json marker, or "" for other VMs.
+func unifiedVMGuestFamily(dir string) string {
+	if strings.TrimSpace(dir) == "" {
+		return ""
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "linux-vm.json"))
+	if err != nil {
+		return ""
+	}
+	var conf linuxVMConfig
+	if err := json.Unmarshal(data, &conf); err != nil {
+		return ""
+	}
+	return linuxVMGuestFamily(filepath.Base(dir), conf)
 }
 
 // qemuImage is the executable reims-ctl reports as a running VM's PID.

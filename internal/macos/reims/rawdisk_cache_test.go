@@ -124,3 +124,23 @@ func TestCheckCoWBackingUseSkipsRawDeviceVMs(t *testing.T) {
 		t.Fatalf("checkCoWBackingUse returned error for raw device VM: %v", err)
 	}
 }
+
+func TestVisitDiskBackingsSkipsRawDevices(t *testing.T) {
+	// Linux passthrough devices (e.g. /dev/sdb used by another VM) must not be
+	// opened as qcow2 images during the cross-VM CoW backing check; otherwise a
+	// permission error on one VM's disk blocks unrelated VMs from starting.
+	for _, disk := range []string{"/dev/sdb", "/dev/nvme1n1p3", "/dev/mapper/vg-lv", "/dev/disk/by-id/usb-foo"} {
+		if !IsRawDevicePath(disk) {
+			t.Fatalf("expected IsRawDevicePath(%q) = true", disk)
+		}
+		if err := visitDiskBackings(disk, func(string) bool {
+			t.Fatalf("visit should not be called for raw device %q", disk)
+			return false
+		}); err != nil {
+			t.Fatalf("visitDiskBackings(%q) returned error: %v", disk, err)
+		}
+	}
+	if IsRawDevicePath(`C:\vm\disk.qcow2`) || IsRawDevicePath("/home/user/vm/disk.qcow2") {
+		t.Fatalf("regular image path should not be treated as raw device")
+	}
+}

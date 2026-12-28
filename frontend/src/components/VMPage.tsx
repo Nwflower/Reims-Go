@@ -1,7 +1,10 @@
 import {
   AppWindow,
   Bot,
+  Camera,
   Check,
+  Maximize2,
+  Minimize2,
   Pencil,
   Play,
   RotateCw,
@@ -57,6 +60,7 @@ import { InstallCard } from './vmPage/installCard'
 import { VMNotices } from './vmPage/notices'
 import { useVMThumbnail, VMScreen } from './vmPage/screen'
 import { useVMFrameStream } from '../lib/vmFrameStream'
+import { useNativeEmbed } from '../lib/nativeEmbed'
 import { VMFrameView } from './VMFrameView'
 import { SnapshotSection } from './vmPage/snapshots'
 import { SSHUserDialog, useSSHAccess } from './vmPage/ssh'
@@ -250,7 +254,14 @@ export const VMPage: React.FC<Props> = ({
   const stats = useVMStats(driverID, name, running)
   const hostDNS = useHostDNS({ locale, driverID, name, state, detail, available: canUseHostDNS, locked: guestToolsLocked, onToast, onError })
   const thumb = useVMThumbnail(driverID, name, running, features.screenshot)
-  const liveFrame = useVMFrameStream(driverID, name, running, 15)
+  // Native window embedding: the VM's own vGPU window is reparented into the
+  // preview glass (Linux X11). While embedded the frame stream is switched off.
+  const screenRef = useRef<HTMLDivElement | null>(null)
+  const [frameZoom, setFrameZoom] = useState(false)
+  const nativeEmbed = useNativeEmbed({ driverID, name, running, zoomed: frameZoom, targetRef: screenRef })
+  const liveFrame = useVMFrameStream(driverID, name, running && !nativeEmbed, 15)
+  const zhLocale = locale.startsWith('zh')
+  const embedText = (z: string, e: string) => (zhLocale ? z : e)
 
   const shownName = displayName || name
   const [editingName, setEditingName] = useState(false)
@@ -521,6 +532,7 @@ export const VMPage: React.FC<Props> = ({
             <span data-rg-slot="vm.preview.br" className="rg-preview-anchor br" />
             <VMScreen
               thumb={thumb}
+              screenRef={screenRef}
               art={guestArt
                 ? <GuestArt family={guestFamily} shape="screen" className="vm-screen-art" />
                 : <VersionArt shape="screen" className="vm-screen-art" major={macosMajor} name={shownName} />}
@@ -529,6 +541,9 @@ export const VMPage: React.FC<Props> = ({
                   locale={locale}
                   frame={liveFrame}
                   running={running}
+                  hideControls={nativeEmbed}
+                  zoomed={frameZoom}
+                  onZoom={setFrameZoom}
                   onScreenshot={!busy && features.screenshot ? () => onAction('screenshot') : undefined}
                 />
               ) : undefined}
@@ -542,6 +557,34 @@ export const VMPage: React.FC<Props> = ({
               onScreenshot={running && !busy && features.screenshot ? () => onAction('screenshot') : undefined}
               onFullscreen={running && !busy && features.fullscreen && detail?.graphics !== 'vmware-svga' ? () => onAction('fullscreen') : undefined}
             />
+            {nativeEmbed && running && !frameZoom && (
+              <div className="vm-embed-controls">
+                {!busy && features.screenshot && (
+                  <Tip label={tr('copyScreenshot')} side="top">
+                    <button type="button" className="vm-canvas-hover-btn" aria-label={tr('copyScreenshot')} onClick={() => onAction('screenshot')}>
+                      <Camera size={13} aria-hidden="true" />
+                    </button>
+                  </Tip>
+                )}
+                <Tip label={embedText('放大画面', 'Enlarge display')} side="top">
+                  <button type="button" className="vm-canvas-hover-btn" aria-label={embedText('放大画面', 'Enlarge display')} onClick={() => setFrameZoom(true)}>
+                    <Maximize2 size={13} aria-hidden="true" />
+                  </button>
+                </Tip>
+              </div>
+            )}
+            {nativeEmbed && running && frameZoom && (
+              <div className="vm-embed-zoombar">
+                {!busy && features.screenshot && (
+                  <button type="button" className="vm-embed-zoombar-btn" onClick={() => onAction('screenshot')}>
+                    <Camera size={15} aria-hidden="true" /> {tr('copyScreenshot')}
+                  </button>
+                )}
+                <button type="button" className="vm-embed-zoombar-btn" onClick={() => setFrameZoom(false)}>
+                  <Minimize2 size={15} aria-hidden="true" /> {embedText('还原', 'Restore')}
+                </button>
+              </div>
+            )}
           </div>
         </div>
 

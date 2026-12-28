@@ -38,6 +38,8 @@ export const VMScreen: React.FC<{
   art: React.ReactNode
   /** Optional live embed (e.g. noVNC console) rendered inside the display glass. */
   embed?: React.ReactNode
+  /** The display glass element, for callers that position a native window over it. */
+  screenRef?: React.Ref<HTMLDivElement>
   running: boolean
   startLabel: string
   showLabel: string
@@ -51,6 +53,7 @@ export const VMScreen: React.FC<{
   thumb,
   art,
   embed,
+  screenRef,
   running,
   startLabel,
   showLabel,
@@ -78,6 +81,7 @@ export const VMScreen: React.FC<{
       <div className="vm-display-chassis">
         <span className="vm-display-camera" aria-hidden="true" />
         <div
+          ref={screenRef}
           className={`vm-screen${running ? ' is-live' : ' is-idle'}`}
           style={shown && under ? { backgroundImage: `url(${under})` } : undefined}
         >

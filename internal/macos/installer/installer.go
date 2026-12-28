@@ -204,7 +204,7 @@ func (c *Client) Busy() bool {
 type Cached struct {
 	Name    string `json:"name"`
 	Path    string `json:"path"`
-	Bytes   int64  `json:`
+	Bytes   int64  `json:"bytes"`
 	Kind    string `json:"kind"` // offline | online | ipsw | other
 	Partial bool   `json:"partial"`
 	Title   string `json:"title,omitempty"`   // "macOS Tahoe"
@@ -325,13 +325,16 @@ func (c *Client) DeleteCached(ctx context.Context, name string, stdout io.Writer
 			return err
 		}
 		var media struct {
-			Disk string
+			Disk string `toml:"disk"`
 			Q35  struct {
-				Installer, OpenCore string
-				Code                string `toml:"firmware_code"`
-				Vars                string `toml:"firmware_vars"`
-			}
-			VMApple   struct{ Aux string }
+				Installer string `toml:"installer"`
+				OpenCore  string `toml:"opencore"`
+				Code      string `toml:"firmware_code"`
+				Vars      string `toml:"firmware_vars"`
+			} `toml:"q35"`
+			VMApple struct {
+				Aux string `toml:"aux"`
+			} `toml:"vmapple"`
 			ExtraArgs []string `toml:"extra_args"`
 		}
 		if err := toml.Unmarshal(raw, &media); err != nil {

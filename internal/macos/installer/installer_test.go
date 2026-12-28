@@ -7,9 +7,11 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -168,6 +170,29 @@ func TestNativeInstallerRoundTrip(t *testing.T) {
 	}
 }
 
+func TestCachedJSONKeys(t *testing.T) {
+	item := Cached{
+		Name: "test.img", Path: "/images/test.img", Bytes: 18388869343,
+		Kind: "offline", Partial: false, Title: "macOS Tahoe", Version: "26.1", Build: "25B1",
+	}
+	raw, err := json.Marshal(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"name": item.Name, "path": item.Path, "bytes": float64(item.Bytes),
+		"kind": item.Kind, "partial": item.Partial, "title": item.Title,
+		"version": item.Version, "build": item.Build,
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("cached installer JSON = %s, want keys and values %v", raw, want)
+	}
+}
+
 func TestNativeDownloadCancelAndDeleteGuard(t *testing.T) {
 	c := fixtureClient(t)
 	if err := os.MkdirAll(c.InstallersDir, 0755); err != nil {
@@ -211,7 +236,32 @@ func TestNativeDownloadCancelAndDeleteGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	meta := filepath.Join(vm, "vm.toml")
-	for _, body := range []string{"[", fmt.Sprintf("[q35]\ninstaller=%q", path), ""} {
+	relative, err := filepath.Rel(vm, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ field, body string }{
+		{"disk", fmt.Sprintf("disk=%q", path)},
+		{"installer", fmt.Sprintf("[q35]\ninstaller=%q", relative)},
+		{"opencore", fmt.Sprintf("[q35]\nopencore=%q", path)},
+		{"firmware_code", fmt.Sprintf("[q35]\nfirmware_code=%q", path)},
+		{"firmware_vars", fmt.Sprintf("[q35]\nfirmware_vars=%q", path)},
+		{"aux", fmt.Sprintf("[vmapple]\naux=%q", path)},
+		{"extra_args", fmt.Sprintf("extra_args=['-drive',%q]", "file="+filepath.ToSlash(path)+",format=raw")},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			if err := os.WriteFile(meta, []byte(tc.body), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.DeleteCached(t.Context(), "test.img", nil); err == nil || !strings.Contains(err.Error(), "in use by test") {
+				t.Fatalf("expected in-use rejection, got %v", err)
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != "a" {
+				t.Fatalf("referenced image changed: %q, %v", got, err)
+			}
+		})
+	}
+	for _, body := range []string{"[", ""} {
 		if err := os.WriteFile(meta, []byte(body), 0600); err != nil {
 			t.Fatal(err)
 		}

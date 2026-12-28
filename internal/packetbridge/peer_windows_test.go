@@ -137,10 +137,11 @@ func TestPeerRejectsTCPEvenWithMatchingProcess(t *testing.T) {
 			}
 			defer l.Close()
 			client, err := net.DialTimeout("tcp", l.Addr().String(), time.Second)
-			// Windows policy may permit an IPv6 bind but deny even a loopback connect.
-			// Keep the real IPv4 peer mandatory and never skip an authorization failure.
 			if addr == "[::1]:0" && errors.Is(err, windows.WSAEACCES) {
-				t.Skipf("IPv6 loopback blocked by host policy: %v", err)
+				// Some Windows hosts allow an IPv6 listener but deny loopback connects.
+				// Still check the TCP transport guard before skipping the live peer check.
+				assertLegacyTransportRejected(t, &net.TCPConn{}, dir, exe)
+				t.Skipf("Windows denied the IPv6 loopback fixture: %v", err)
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -151,11 +152,16 @@ func TestPeerRejectsTCPEvenWithMatchingProcess(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer conn.Close()
-			err = AuthorizeQEMUPeer(context.Background(), conn, dir, exe)
-			coded, ok := err.(*i18n.CodedError)
-			if !ok || coded.Code != "E_NETWORK_LEGACY_TRANSPORT" {
-				t.Fatalf("同一进程的 TCP 连接未被迁移门禁拒绝: %v", err)
-			}
+			assertLegacyTransportRejected(t, conn, dir, exe)
 		})
+	}
+}
+
+func assertLegacyTransportRejected(t *testing.T, conn net.Conn, dir, exe string) {
+	t.Helper()
+	err := AuthorizeQEMUPeer(context.Background(), conn, dir, exe)
+	coded, ok := err.(*i18n.CodedError)
+	if !ok || coded.Code != "E_NETWORK_LEGACY_TRANSPORT" {
+		t.Fatalf("同一进程的 TCP 连接未被迁移门禁拒绝: %v", err)
 	}
 }

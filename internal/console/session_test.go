@@ -95,6 +95,40 @@ func TestManagerIdleSessionExpires(t *testing.T) {
 	}
 }
 
+func TestReleaseAfterUseYieldsBothNewAndReusedSessions(t *testing.T) {
+	m := NewManager()
+	defer m.Close()
+	var missing context.Context
+	if _, err := m.Screendump(ReleaseAfterUse(missing), t.TempDir(), "frame.ppm"); err == nil {
+		t.Fatal("expected a missing context to be rejected")
+	}
+	var sessions []*fakeQMPSession
+	m.dial = func(context.Context, string) (qmpSession, error) {
+		s := &fakeQMPSession{}
+		sessions = append(sessions, s)
+		return s, nil
+	}
+	ctx, dir := t.Context(), t.TempDir()
+	for _, tc := range []struct {
+		ctx    context.Context
+		count  int
+		closed bool
+	}{
+		{ReleaseAfterUse(ctx), 1, true},
+		{ctx, 2, false},
+		{ReleaseAfterUse(ctx), 2, true},
+		{ctx, 3, false},
+		{ctx, 3, false},
+	} {
+		if _, err := m.Screendump(tc.ctx, dir, "frame.ppm"); err != nil {
+			t.Fatal(err)
+		}
+		if len(sessions) != tc.count || sessions[tc.count-1].closed.Load() != tc.closed {
+			t.Fatalf("got %d sessions, want %d with last closed=%v", len(sessions), tc.count, tc.closed)
+		}
+	}
+}
+
 func TestWithVMClosesCachedSessionAndDoesNotCacheNested(t *testing.T) {
 	m := NewManager()
 	defer m.Close()

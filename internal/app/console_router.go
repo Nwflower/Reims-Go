@@ -67,7 +67,7 @@ func (a *App) consoleCapture(ctx context.Context, route consoleRoute, maxEdge in
 // (thumbnails and screenshot copy) using the internal QMP fallback when
 // builtin.computer-use is disabled.
 func (a *App) consoleCaptureInternal(ctx context.Context, route consoleRoute, maxEdge int) (path, format string, cleanup func(), err error) {
-	return a.consoleCaptureWithMode(ctx, route, maxEdge, true)
+	return a.consoleCaptureWithMode(console.ReleaseAfterUse(ctx), route, maxEdge, true)
 }
 
 func (a *App) consoleCaptureWithMode(ctx context.Context, route consoleRoute, maxEdge int, internal bool) (path, format string, cleanup func(), err error) {

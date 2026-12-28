@@ -57,6 +57,18 @@ type idleSession struct {
 
 type lockScopeKey struct{}
 
+type releaseAfterUseKey struct{}
+
+// ReleaseAfterUse lets an infrequent operation use the console's usual locks,
+// retry policy and any open connection, then release QEMU's single client slot.
+func ReleaseAfterUse(ctx context.Context) context.Context {
+	if ctx == nil {
+		// Preserve the manager's normal "console context is unavailable" error.
+		return nil
+	}
+	return context.WithValue(ctx, releaseAfterUseKey{}, true)
+}
+
 type lockScope struct {
 	manager *Manager
 	key     string
@@ -471,6 +483,7 @@ func (m *Manager) withConnMode(ctx context.Context, vmDir string, cancelIO bool,
 		return err
 	}
 	nested := m.hasLockScope(ctx, key)
+	releaseAfterUse, _ := ctx.Value(releaseAfterUseKey{}).(bool)
 	release, err := m.acquire(ctx, vmDir)
 	if err != nil {
 		return err
@@ -494,7 +507,7 @@ func (m *Manager) withConnMode(ctx context.Context, vmDir string, cancelIO bool,
 	}
 	if !nested {
 		if cached, createdAt := m.takeSession(key); cached != nil {
-			tracked, keep, err := runSession(ctx, cached, cancelIO, true, operation)
+			tracked, keep, err := runSession(ctx, cached, cancelIO, !releaseAfterUse, operation)
 			if err == nil {
 				if keep {
 					m.putSession(key, cached, createdAt)
@@ -512,7 +525,7 @@ func (m *Manager) withConnMode(ctx context.Context, vmDir string, cancelIO bool,
 		return err
 	}
 	createdAt := time.Now()
-	_, keep, err := runSession(ctx, conn, cancelIO, !nested, operation)
+	_, keep, err := runSession(ctx, conn, cancelIO, !nested && !releaseAfterUse, operation)
 	if keep {
 		m.putSession(key, conn, createdAt)
 	}

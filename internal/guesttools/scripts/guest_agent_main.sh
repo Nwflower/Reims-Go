@@ -1,5 +1,7 @@
 sync_clipboard() {
     if [ -z "$REIMS_HOST_URL" ] || [ -z "$REIMS_TOKEN" ]; then
+        stop_clip_counter
+        probe_cc=""
         sleep 2
         return 0
     fi
@@ -32,14 +34,30 @@ sync_clipboard() {
         read_cc="$cur_cc"
         local_kind="$synced_local_kind"
         cur_hash="$last_local_hash"
+    elif [ "$input_restored" = 0 ] && [ -n "$cur_cc" ] && [ "$cur_cc" = "$probe_cc" ] &&
+         { [ "$probe_kind" = empty ] ||
+           { [ -z "$last_local_hash" ] && [ "$unreadable_baseline" = 0 ]; }; }; then
+        # Stable metadata from an unanswered initial poll. Never upload a
+        # cached body, or treat the local snapshot as a server confirmation.
+        read_cc="$cur_cc"
+        local_kind="$probe_kind"
+        cur_hash="$probe_hash"
     else
         read_clipboard_for_sync "$cur_cc"
         local_kind="$read_kind"
         cur_hash="$read_hash"
     fi
+    probe_cc=""
     if clipboard_poll_interrupted; then
         release_clip_lock
         return 0
+    fi
+    if [ -n "$read_cc" ] && [ -n "$cur_hash" ] &&
+        { [ "$local_kind" = empty ] ||
+          { [ "$local_kind" = text ] && [ -z "$last_local_hash" ] && [ "$unreadable_baseline" = 0 ]; }; }; then
+        probe_cc="$read_cc"
+        probe_kind="$local_kind"
+        probe_hash="$cur_hash"
     fi
     # Recover the baseline after a successful text or PNG write whose
     # readback failed. A later copy has a different pasteboard change count.
@@ -69,7 +87,7 @@ sync_clipboard() {
             { [ -z "$file_upload_pid" ] || ! kill -0 "$file_upload_pid" 2>/dev/null; }; then
             # Freeze the URL list before returning to the polling loop.
             if clip_selection=$(mktemp "$TMP_DIR/clip_selection.XXXXXX") && cp "$clip_in" "$clip_selection"; then
-                upload_clip_files "$clip_selection" "$archive_bytes" "$read_cc" "$last_server_seq" >/dev/null 2>&1 &
+                upload_clip_files "$clip_selection" "$archive_bytes" "$read_cc" "$last_server_seq" 8>&- 9>&- >/dev/null 2>&1 &
                 file_upload_pid=$!
                 file_upload_cc="$read_cc"
             elif [ -n "${clip_selection:-}" ]; then
@@ -312,11 +330,42 @@ sync_clipboard() {
     esac
 }
 
+release_clip_pipes() {
+    if [ -n "${counter_dir:-}" ]; then
+        rm -f "$counter_dir/ask" "$counter_dir/reply"
+        rmdir "$counter_dir" 2>/dev/null || true
+        counter_dir=""
+    fi
+}
+
+cleanup_clip_worker() {
+    stop_clip_counter
+    release_clip_pipes
+    jobs -p | while IFS= read -r job; do kill "$job" 2>/dev/null || true; done
+}
+
 clipboard_loop() {
     cur_pid=$(sh -c 'echo $PPID')
-    trap 'jobs -p | while IFS= read -r job; do kill "$job" 2>/dev/null || true; done' EXIT
+    counter_dir=""
+    counter_pid=""
+    counter_ready=0
+    trap cleanup_clip_worker EXIT
     trap 'exit 0' INT TERM
-    while :; do
+    # Bash 3.2 as /bin/sh has timed reads. Keep both ends open so a dead
+    # reader cannot block open or raise SIGPIPE. Other shells use one-shots.
+    while [ -n "${BASH_VERSION:-}" ] && counter_dir=$(mktemp -d "$TMP_DIR/count.XXXXXX") &&
+        mkfifo -m 600 "$counter_dir/ask" "$counter_dir/reply" 2>/dev/null; do
+        counter_ready=0
+        clipboard_poll 1 8<>"$counter_dir/ask" 9<>"$counter_dir/reply"
+        release_clip_pipes
+        [ "$counter_ready" = reopen ] || break
+    done
+    clipboard_poll 0
+}
+
+clipboard_poll() {
+    counter_ready=$1
+    while [ "$counter_ready" != reopen ]; do
         load_conf
         clip_enabled=1
         if [ -f "$TMP_DIR/clip_enabled" ]; then
@@ -325,6 +374,8 @@ clipboard_loop() {
         if [ "$clip_enabled" = "1" ]; then
             sync_clipboard
         else
+            stop_clip_counter
+            probe_cc=""
             sleep 3
             if [ -n "$REIMS_HOST_URL" ] && [ -n "$REIMS_TOKEN" ]; then
                 cfg_json=$(curl -fsS -m 3 -H "Authorization: Bearer $REIMS_TOKEN" "$REIMS_HOST_URL/v1/config" 2>/dev/null) || continue

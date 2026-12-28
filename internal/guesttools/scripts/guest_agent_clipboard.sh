@@ -79,8 +79,82 @@ read_local_clipboard() {
     fi
 }
 
+# Only the clipboard worker uses this channel. Ask *after* taking the lock,
+# including at each recheck. Nothing polls while idle, and only counts cross.
+start_clip_counter() {
+    counter_seq=0
+    REIMS_TOKEN= REIMS_HOST_URL= REIMS_VM= REIMS_HOST_PORT= osascript -l JavaScript -e '
+        function run() {
+            try {
+                ObjC.import("Foundation")
+                ObjC.import("AppKit")
+                // Both Darwin ABIs use int for the byte functions and a pointer
+                // for fflush. No NSData or NSString is made for each reply.
+                ObjC.bindFunction("getchar", ["int", []])
+                ObjC.bindFunction("putchar", ["int", ["int"]])
+                ObjC.bindFunction("fflush", ["int", ["void *"]])
+                let seq = 0
+                while ($.getchar() === 63) {
+                    const n = $.NSPasteboard.generalPasteboard.changeCount
+                    const line = String(++seq) + ":" + String(n) + "\n"
+                    for (let i = 0; i < line.length; ++i) {
+                        if ($.putchar(line.charCodeAt(i)) < 0) return
+                    }
+                    if ($.fflush(null) !== 0) return
+                }
+            } catch (_) {
+                // A bridge without these symbols falls back on the first read.
+                return "unavailable"
+            }
+        }' <"$counter_dir/ask" >"$counter_dir/reply" 8>&- 9>&- 2>/dev/null &
+    counter_pid=$!
+}
+
+stop_clip_counter() {
+    [ -n "${counter_pid:-}" ] || return 0
+    # Never reset the reply sequence on a pipe that belonged to another reader.
+    # A failed channel stays disabled for the rest of this worker's lifetime.
+    if [ "$counter_ready" = 1 ]; then counter_ready=reopen; fi
+    # Signal only a child still listed by our shell. Do not wait indefinitely
+    # under the clipboard lock when a service is stuck during shutdown.
+    for child in $(jobs -p); do
+        if [ "$child" = "$counter_pid" ]; then
+            kill "$child" 2>/dev/null || true
+            break
+        fi
+    done
+    for attempt in 1 2 3 4 5; do
+        if ! kill -0 "$counter_pid" 2>/dev/null; then
+            wait "$counter_pid" 2>/dev/null || true
+            counter_pid=""
+            return 0
+        fi
+        command sleep 0.02
+    done
+    # No second reader may share these pipes. EOF also lets the helper exit.
+    counter_ready=0
+    exec 8>&- 9>&-
+    counter_pid=""
+}
+
 read_clipboard_change_count() {
-    clip_cc=$(osascript -l JavaScript -e 'ObjC.import("AppKit"); $.NSPasteboard.generalPasteboard.changeCount' 2>/dev/null) || clip_cc=""
+    # File uploads run concurrently. They must never consume the worker's reply.
+    if [ "${counter_ready:-0}" = 1 ] && [ "${1:-}" != standalone ]; then
+        [ -n "${counter_pid:-}" ] || start_clip_counter
+        counter_seq=$((counter_seq + 1))
+        if kill -0 "$counter_pid" 2>/dev/null && printf '?' >&8 &&
+            IFS= read -r -t 1 counter_line <&9; then
+            case "$counter_line" in
+                "$counter_seq":*)
+                    clip_cc="${counter_line#*:}"
+                    case "$clip_cc" in ""|*[!0-9]*) ;; *) return 0 ;; esac ;;
+            esac
+        fi
+        # Retire the entire channel on a late, duplicate or malformed response.
+        counter_ready=0
+        stop_clip_counter
+    fi
+    clip_cc=$(REIMS_TOKEN= REIMS_HOST_URL= REIMS_VM= REIMS_HOST_PORT= osascript -l JavaScript -e 'ObjC.import("AppKit"); $.NSPasteboard.generalPasteboard.changeCount' 2>/dev/null) || clip_cc=""
     case "$clip_cc" in ""|*[!0-9]*) clip_cc="" ;; esac
 }
 
@@ -218,7 +292,7 @@ upload_clip_files() (
     for attempt in first retry; do
         read_clip_file_config
         [ "$upload_files" = 1 ] && [ "$archive_bytes" = "$2" ] || return 1
-        read_clipboard_change_count
+        read_clipboard_change_count standalone
         [ "$clip_cc" = "$3" ] && ! clipboard_poll_interrupted || return 1
         # Reuse the original base on retry. If the first response was lost
         # after committing, the host comparison will reject the duplicate.
@@ -317,6 +391,9 @@ ack_file_clipboard() (
         "$REIMS_HOST_URL/v1/clipboard/files/applied" >/dev/null 2>&1 || true
 )
 
+probe_cc=""
+probe_hash=""
+probe_kind=""
 last_local_hash=""
 synced_local_cc=""
 synced_local_kind=""

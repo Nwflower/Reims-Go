@@ -1,0 +1,9 @@
+{
+  "group": "fixes",
+  "order": 0,
+  "authors": [
+    "tamseno"
+  ],
+  "zh": "更新客体工具后，macOS 剪贴板同步可复用变更计数进程，减少后台唤醒时重复启动脚本的开销。查询超时或不可用时自动回退。",
+  "en": "After a Guest Tools update, macOS clipboard sync can reuse one process to check for changes. It falls back to individual checks on timeout or when the helper is unavailable."
+}

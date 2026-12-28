@@ -110,6 +110,12 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 		{"failed_download_recheck", []string{
 			"recheck_failure_png", "recheck_failure_tiff_export", "recheck_failure_tiff_sips",
 		}},
+		{"counter", []string{
+			"offline", "stable", "empty", "reconnect", "host", "changed", "retry", "helper_bad",
+			"helper_missing", "helper_stuck", "helper_gone", "disabled", "inject", "foreground", "fallback",
+			"helper_partial", "helper_colon", "helper_ignores_term", "stale", "interrupted", "delayed", "lost_count",
+			"missing_config", "missing_auth", "pause", "pause_leftover", "auth_gap", "auth_leftover",
+		}},
 		{"worker", []string{"clipboard_worker", "clipboard_disabled", "clipboard_reenabled"}},
 		{"input_restore", []string{
 			"input_restores_text", "input_restores_png", "input_restores_empty", "input_restores_tiff",
@@ -143,8 +149,16 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 			lockShellFixture(t)
 			tmp := t.TempDir()
 			script := filepath.Join(tmp, "clipboard-test.sh")
+			fixtureCode := clipboardShellFixture
+			if group.name == "counter" {
+				counter, err := os.ReadFile("testdata/clipboard_counter_fixture.sh")
+				if err != nil {
+					t.Fatal(err)
+				}
+				fixtureCode = clipboardShellFixtureHarness + strings.ReplaceAll(string(counter), "\r\n", "\n")
+			}
 			code := "set -eu\nPATH=\"/usr/bin:/bin:$PATH\"\nnow=$(date +%s)\nrun_case() (\ncd \"$1\"\n" +
-				agent[start:end] + textInput + dropProbe + clipboardShellFixture
+				agent[start:end] + textInput + dropProbe + fixtureCode
 			if group.name == "worker" {
 				code += "\nif [ \"$1\" = clipboard_worker ]; then\ntext_input_loop &" + mainLoop + "\nfi\n"
 			}
@@ -182,6 +196,17 @@ func TestGuestAgentClipboardScript(t *testing.T) {
 				t.Fatalf("clipboard script: %v\n%s", err, out)
 			}
 		})
+	}
+}
+
+func TestGuestAgentClipboardCounterBridge(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is unavailable")
+	}
+	cmd := exec.CommandContext(t.Context(), node, "testdata/clipboard_counter.cjs", "scripts/guest_agent_clipboard.sh")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("clipboard counter bridge: %v\n%s", err, out)
 	}
 }
 

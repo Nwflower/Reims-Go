@@ -7,7 +7,7 @@ update_desktop_link() {
     elif [ -e "$DESKTOP_LINK" ]; then
         return 0
     fi
-    ln -s "$target" "$DESKTOP_LINK" 2>/dev/null || true
+    ln -sfn "$target" "$DESKTOP_LINK" 2>/dev/null || true
 }
 
 mount_mode="sync"

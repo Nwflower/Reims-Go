@@ -1,0 +1,7 @@
+{
+  "group": "fixes",
+  "order": 0,
+  "authors": ["TaVanTuan24"],
+  "zh": "修复 Guest Tools 切换共享目录桌面链接时，若旧链接未能及时移除，会在 ~/ReimsShare 中偶现嵌套的 ReimsShareMount 链接的问题，现在会直接替换旧链接。",
+  "en": "Fix Guest Tools occasionally leaving a nested ReimsShareMount link inside ~/ReimsShare when switching the desktop share link while the old link had not been removed yet. The old link is now replaced in place."
+}

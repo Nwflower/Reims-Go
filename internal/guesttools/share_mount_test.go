@@ -221,6 +221,30 @@ expect "$(cat calls)" ""
 	}
 }
 
+func TestGuestAgentDesktopLinkReplacesSurvivingLinkWithoutNesting(t *testing.T) {
+	agent := string(GuestAgentScript())
+	link := scriptSection(t, agent, "update_desktop_link() {", "\nmount_mode=")
+	// A stub rm leaves the old link in place, as when another writer
+	// recreates it between removal and ln. ln must replace that link instead
+	// of following it and dropping a nested link into the synced folder.
+	check := `
+SHARE_MOUNT="$HOME/ReimsShareMount"
+SHARE_SYNC="$HOME/ReimsShare"
+DESKTOP_LINK="$HOME/Desktop/ReimsShare"
+mkdir "$SHARE_SYNC" "$SHARE_MOUNT"
+ln -s "$SHARE_SYNC" "$DESKTOP_LINK"
+rm() { :; }
+update_desktop_link "$SHARE_MOUNT"
+unset -f rm
+expect "$(readlink "$DESKTOP_LINK")" "$SHARE_MOUNT"
+test ! -e "$SHARE_SYNC/ReimsShareMount"
+test ! -L "$SHARE_SYNC/ReimsShareMount"
+`
+	if out := runShareShell(t, folderShellFixture+link+check, nil); out != "" {
+		t.Fatalf("unexpected output %q", out)
+	}
+}
+
 const defaultShareMountFixture = `
 REIMS_HOST_URL=http://10.0.2.2:19847/
 REIMS_VM="mac test"

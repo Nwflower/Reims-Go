@@ -192,7 +192,7 @@ func (a *App) forceStopRunningVMs(ctx context.Context) error {
 		if errors.Is(err, ErrServiceUnavailable) {
 			// A fresh installation can quit before its first runtime is installed.
 			_, registryErr := os.Stat(filepath.Join(cfg.XDGConfigDir(), "reims-ctl", "vms.toml"))
-			dirs, dirErr := os.ReadDir(filepath.Join(cfg.XDGDataDir(), "reims-ctl", "vms"))
+			dirs, dirErr := os.ReadDir(cfg.VMsRoot())
 			if os.IsNotExist(registryErr) && (os.IsNotExist(dirErr) || (dirErr == nil && len(dirs) == 0)) {
 				return nil, nil
 			}

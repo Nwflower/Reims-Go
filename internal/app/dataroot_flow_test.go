@@ -288,6 +288,7 @@ func TestSetDataRootPreservesAllConfigFields(t *testing.T) {
 		FullscreenHotkeyEnabled: true,
 		FullscreenHotkey:        "Ctrl+Alt+Enter",
 		AgentTakeoverPauseSec:   &pauseSec,
+		VMsDir:                  filepath.Join(t.TempDir(), "custom-vms"),
 	}
 
 	// Ensure the fixture itself populates every non-folder-scoped field to a value

@@ -47,6 +47,11 @@ type Config struct {
 	// physical keyboard/mouse takeover on a VM window. Nil defaults to 3 seconds;
 	// 0 means pause until the user clicks Resume manually.
 	AgentTakeoverPauseSec *int `json:"agent_takeover_pause_sec,omitempty"`
+	// VMsDir overrides where newly created VMs are stored. Empty means the
+	// default <DataRoot>/data/reims-ctl/vms. Both newly created and migrated
+	// VM directories are tracked in the reims-ctl vms.toml registry by absolute
+	// path, so any custom location works across all guest families.
+	VMsDir string `json:"vms_dir,omitempty"`
 }
 
 // EffectiveAgentTakeoverPauseSec returns the active takeover pause duration in
@@ -306,6 +311,20 @@ func (c *Config) XDGCacheDir() string  { return filepath.Join(c.DataRoot, "cache
 func (c *Config) ImagesDir() string    { return filepath.Join(c.DataRoot, "images") }
 func (c *Config) TempDir() string      { return filepath.Join(c.DataRoot, "tmp") }
 func (c *Config) SharedDir() string    { return filepath.Join(c.DataRoot, "shared") }
+
+// DefaultVMsDir is the built-in VM directory root inside the data folder.
+func (c *Config) DefaultVMsDir() string {
+	return filepath.Join(c.XDGDataDir(), "reims-ctl", "vms")
+}
+
+// VMsRoot returns the effective root directory for VM directories: the
+// configured custom location when set, otherwise the managed default.
+func (c *Config) VMsRoot() string {
+	if dir := strings.TrimSpace(ExpandHomePath(c.VMsDir)); dir != "" {
+		return filepath.Clean(dir)
+	}
+	return c.DefaultVMsDir()
+}
 
 func (c *Config) EnsureDirs() error {
 	for _, d := range []string{

@@ -22,6 +22,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/host"
+	"github.com/Nwflower/reims-go/internal/macos/reims"
 )
 
 // WindowsImage is one entry in the built-in image catalog. URLs point at
@@ -388,17 +389,28 @@ func (a *App) DeleteWindowsImage(id string) error {
 // ListWindowsVMs lists VMs created by this Windows flow.
 func (a *App) ListWindowsVMs() []WindowsVMInfo {
 	cfg := a.runtimeConfig()
-	root := filepath.Join(cfg.XDGDataDir(), "reims-ctl", "vms")
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		return nil
-	}
-	out := make([]WindowsVMInfo, 0)
-	for _, entry := range entries {
-		if !entry.IsDir() || !windowsVMNameRe.MatchString(entry.Name()) {
-			continue
+	root := cfg.VMsRoot()
+	vmDirs := make(map[string]string)
+	if entries, err := os.ReadDir(root); err == nil {
+		for _, entry := range entries {
+			if entry.IsDir() && windowsVMNameRe.MatchString(entry.Name()) {
+				vmDirs[entry.Name()] = filepath.Join(root, entry.Name())
+			}
 		}
-		data, err := os.ReadFile(filepath.Join(root, entry.Name(), "windows-vm.json"))
+	}
+	// Include Windows VMs stored in a custom directory or migrated elsewhere.
+	if registered, err := reims.ListRegisteredVMs(cfg.DataRoot); err == nil {
+		for _, vm := range registered {
+			if windowsVMNameRe.MatchString(vm.Name) && vm.Directory != "" {
+				if _, ok := vmDirs[vm.Name]; !ok {
+					vmDirs[vm.Name] = vm.Directory
+				}
+			}
+		}
+	}
+	out := make([]WindowsVMInfo, 0, len(vmDirs))
+	for name, dir := range vmDirs {
+		data, err := os.ReadFile(filepath.Join(dir, "windows-vm.json"))
 		if err != nil {
 			continue
 		}
@@ -407,7 +419,7 @@ func (a *App) ListWindowsVMs() []WindowsVMInfo {
 			continue
 		}
 		out = append(out, WindowsVMInfo{
-			Name: entry.Name(), Image: conf.Image, Installed: conf.Installed,
+			Name: name, Image: conf.Image, Installed: conf.Installed,
 			CPUs: conf.CPUs, MemoryMiB: conf.MemoryMiB, DiskGB: conf.DiskGB,
 		})
 	}
@@ -440,7 +452,7 @@ func (a *App) CreateWindowsVM(name, imageID string, cpus, memoryMiB, diskGB int)
 	if !ok || romPath == "" || sourceVMDir == "" {
 		return fmt.Errorf("找不到含 OVMF / reims-vgpu ROM 的运行时")
 	}
-	vmRoot := filepath.Join(cfg.XDGDataDir(), "reims-ctl", "vms")
+	vmRoot := cfg.VMsRoot()
 	vmDir := filepath.Join(vmRoot, name)
 	if _, err := os.Stat(vmDir); err == nil {
 		return fmt.Errorf("虚拟机已存在: %s", name)
@@ -564,7 +576,20 @@ func (a *App) loadWindowsVM(name string) (string, windowsVMConfig, error) {
 		return "", conf, fmt.Errorf("虚拟机名称不合法: %s", name)
 	}
 	cfg := a.runtimeConfig()
-	vmDir := filepath.Join(cfg.XDGDataDir(), "reims-ctl", "vms", strings.TrimSpace(name))
+	name = strings.TrimSpace(name)
+	vmDir := filepath.Join(cfg.VMsRoot(), name)
+	if _, err := os.Stat(filepath.Join(vmDir, "windows-vm.json")); err != nil {
+		if registered, rerr := reims.ListRegisteredVMs(cfg.DataRoot); rerr == nil {
+			for _, vm := range registered {
+				if strings.EqualFold(vm.Name, name) && vm.Directory != "" {
+					if _, serr := os.Stat(filepath.Join(vm.Directory, "windows-vm.json")); serr == nil {
+						vmDir = vm.Directory
+						break
+					}
+				}
+			}
+		}
+	}
 	data, err := os.ReadFile(filepath.Join(vmDir, "windows-vm.json"))
 	if err != nil {
 		return "", conf, fmt.Errorf("不是 Windows 虚拟机: %s", name)

@@ -157,3 +157,59 @@ func UnregisterVMDirectory(dataRoot, name, dir string) error {
 	}
 	return atomicfile.Write(regPath, out, 0o600)
 }
+
+// UpdateVMRegistrationDir rewrites the absolute directory of a registered VM
+// after its directory has been relocated. Other fields written by other
+// reims-ctl versions are preserved. If the VM is not registered, it registers
+// the new directory instead.
+func UpdateVMRegistrationDir(dataRoot, name, newDir string) error {
+	name = strings.TrimSpace(name)
+	newDir = filepath.Clean(strings.TrimSpace(newDir))
+	if name == "" || newDir == "" {
+		return errors.New("usage: update VM registration <name> <dir>")
+	}
+	regDir := registryDirForDataRoot(dataRoot)
+	if err := os.MkdirAll(regDir, 0o700); err != nil {
+		return err
+	}
+	regPath := filepath.Join(regDir, "vms.toml")
+	raw, err := readVMMetadata(regPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	registry := map[string]any{}
+	if len(raw) > 0 {
+		if err := toml.Unmarshal(raw, &registry); err != nil {
+			return fmt.Errorf("parse %s: %w", regPath, err)
+		}
+	}
+	var entries []any
+	if value, ok := registry["vm"]; ok && value != nil {
+		list, ok := value.([]any)
+		if !ok {
+			return fmt.Errorf("invalid VM entries in %s", regPath)
+		}
+		entries = list
+	}
+	updated := false
+	for _, entry := range entries {
+		fields, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		registeredName, _ := fields["name"].(string)
+		if strings.EqualFold(registeredName, name) {
+			fields["dir"] = newDir
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		registry["vm"] = append(entries, map[string]any{"name": name, "dir": newDir})
+	}
+	out, err := toml.Marshal(registry)
+	if err != nil {
+		return err
+	}
+	return atomicfile.Write(regPath, out, 0o600)
+}

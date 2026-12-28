@@ -71,6 +71,18 @@ export const AppSettingsPage: React.FC<Props> = ({
   const [hotkeyBusy, setHotkeyBusy] = useState(false)
   const [migrationTarget, setMigrationTarget] = useState('')
   const [dataRootAction, setDataRootAction] = useState<'' | 'choose' | 'migrate'>('')
+  const [vmsDir, setVmsDir] = useState<{ root: string; custom: string } | null>(null)
+  const [vmsDirAction, setVmsDirAction] = useState('')
+  const [vmsDirMigrate, setVmsDirMigrate] = useState(true)
+  const [vmsDirTarget, setVmsDirTarget] = useState('')
+
+  useEffect(() => {
+    let alive = true
+    api.GetVMsDir().then((res) => {
+      if (alive && res) setVmsDir({ root: res[0], custom: res[1] })
+    }).catch(() => {})
+    return () => { alive = false }
+  }, [config.data_root])
 
   const caps = hostCapabilities(host)
   const pcoreOpt = findOptimization(optimizations, 'pcore_pin')
@@ -113,6 +125,44 @@ export const AppSettingsPage: React.FC<Props> = ({
       onRefresh()
     }
   }
+
+  const vmsTr = (zh: string, en: string) => (locale === 'zh-CN' ? zh : en)
+  const pickVMsDir = () => guard(async () => {
+    setVmsDirAction('pick')
+    try {
+      const dir = await api.PickDirectory(vmsTr('选择虚拟机存放目录', 'Choose VM folder'))
+      if (dir) setVmsDirTarget(dir)
+    } finally {
+      setVmsDirAction('')
+    }
+  })
+
+  const applyVMsDir = () => guard(async () => {
+    setVmsDirAction('apply')
+    try {
+      await api.SetVMsDir(vmsDirTarget, vmsDirMigrate)
+      const res = await api.GetVMsDir()
+      if (res) setVmsDir({ root: res[0], custom: res[1] })
+      setVmsDirTarget('')
+      onToast?.(vmsTr('虚拟机存放位置已更新', 'VM folder updated'))
+    } finally {
+      setVmsDirAction('')
+      onRefresh()
+    }
+  })
+
+  const resetVMsDir = () => guard(async () => {
+    setVmsDirAction('reset')
+    try {
+      await api.SetVMsDir('', false)
+      const res = await api.GetVMsDir()
+      if (res) setVmsDir({ root: res[0], custom: res[1] })
+      onToast?.(vmsTr('虚拟机存放位置已恢复默认', 'VM folder reset to default'))
+    } finally {
+      setVmsDirAction('')
+      onRefresh()
+    }
+  })
 
   return (
     <div className="page rg-p-settings">
@@ -260,6 +310,49 @@ export const AppSettingsPage: React.FC<Props> = ({
                   </Button>
                 </div>
               </div>
+            </div>
+          </section>
+
+          <section className="section">
+            <div className="section-title">{vmsTr('虚拟机存放位置', 'VM storage location')}</div>
+            <div className="list">
+              <div className="row data-root-row">
+                <div className="row-main">
+                  <div className="row-title">{vmsTr('新建虚拟机目录', 'New VM directory')}</div>
+                  <div className="row-sub mono path-text" title={vmsDir?.root}>{vmsDir?.root || vmsTr('读取中…', 'Loading…')}</div>
+                  <div className="row-sub">{vmsTr('Linux / Windows / Android / iOS 虚拟机都创建在此位置；已创建的虚拟机也可单独迁移。', 'Linux / Windows / Android / iOS VMs are created here; existing VMs can also be moved individually.')}</div>
+                  {vmsDirTarget && (
+                    <div className="row-sub mono path-text" title={vmsDirTarget}>{vmsTr('目标：', 'Target: ')}{vmsDirTarget}</div>
+                  )}
+                </div>
+                <div className="row-right data-root-actions">
+                  <Button busy={vmsDirAction === 'pick'} disabled={!!vmsDirAction} onClick={pickVMsDir}>
+                    {vmsTr('选择目录…', 'Choose…')}
+                  </Button>
+                  {vmsDir?.custom && (
+                    <Button variant="secondary" busy={vmsDirAction === 'reset'} disabled={!!vmsDirAction} onClick={resetVMsDir}>
+                      {vmsTr('恢复默认', 'Reset')}
+                    </Button>
+                  )}
+                </div>
+              </div>
+              {vmsDirTarget && (
+                <div className="row">
+                  <div className="row-main">
+                    <label className="row-title" style={{ display: 'flex', gap: 8, alignItems: 'center', cursor: 'pointer' }}>
+                      <input type="checkbox" checked={vmsDirMigrate} onChange={(e) => setVmsDirMigrate(e.target.checked)} />
+                      {vmsTr('同时迁移所有已创建的虚拟机到新位置', 'Also move all existing VMs to the new location')}
+                    </label>
+                    <div className="row-sub">{vmsTr('迁移前会自动检查虚拟机已关机；运行中的虚拟机需先停止。', 'Running VMs are checked before moving; stop them first.')}</div>
+                  </div>
+                  <div className="row-right data-root-actions">
+                    <Button variant="secondary" disabled={!!vmsDirAction} onClick={() => setVmsDirTarget('')}>{tr('cancel')}</Button>
+                    <Button variant="primary" busy={vmsDirAction === 'apply'} disabled={!!vmsDirAction} onClick={applyVMsDir}>
+                      {vmsTr('应用位置', 'Apply location')}
+                    </Button>
+                  </div>
+                </div>
+              )}
             </div>
           </section>
         </>

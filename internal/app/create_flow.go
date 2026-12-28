@@ -56,6 +56,11 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 		opts.SSHPort = 0
 	}
 	cfgCopy := a.runtimeConfig()
+	// Route new VMs to the configured custom location unless the caller picked
+	// an explicit directory.
+	if strings.TrimSpace(opts.Dir) == "" && strings.TrimSpace(cfgCopy.VMsDir) != "" {
+		opts.Dir = filepath.Join(cfgCopy.VMsRoot(), opts.Name)
+	}
 	active, err := rt.ResolveActive(&cfgCopy)
 	if err != nil {
 		return err
@@ -222,7 +227,7 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 		createdDir = det.Directory
 	}
 	if createdDir == "" {
-		createdDir = filepath.Join(cfgCopy.XDGDataDir(), "reims-ctl", "vms", opts.Name)
+		createdDir = filepath.Join(cfgCopy.VMsRoot(), opts.Name)
 	}
 	if err := driver.WriteOwnerDriver(createdDir, driver.BuiltinReimsMacOSDriverID); err != nil {
 		finishTask(err)
@@ -261,7 +266,7 @@ func (a *App) createVMFlow(opts reims.CreateOpts, connectedDisplays func() []hos
 		if d, serr := c.Show(ctx, opts.Name); serr == nil && d.Directory != "" {
 			vmDir = d.Directory
 		} else if vmDir == "" {
-			vmDir = filepath.Join(cfgCopy.XDGDataDir(), "reims-ctl", "vms", opts.Name)
+			vmDir = filepath.Join(cfgCopy.VMsRoot(), opts.Name)
 		}
 	}
 	if werr := reims.WriteReleaseRecord(vmDir, release); werr != nil {

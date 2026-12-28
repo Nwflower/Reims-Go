@@ -1,7 +1,7 @@
-import { AlertTriangle, CircleCheck, Disc, Download, HardDrive, Monitor, Play, Plus, RefreshCw, Save, ScanSearch, Square, Trash2, Usb } from 'lucide-react'
+import { AlertTriangle, CircleCheck, Disc, Download, FolderInput, HardDrive, Monitor, Play, Plus, RefreshCw, Save, ScanSearch, ShieldCheck, Square, Trash2, Usb, XCircle } from 'lucide-react'
 import React, { useCallback, useEffect, useState } from 'react'
 import '../i18n/domains/settings.gen'
-import type { HostReport, LinuxRawDisk, LinuxVMImage, LinuxVMInfo, Locale, Task } from '../types'
+import type { HostReport, LinuxRawDisk, LinuxVMImage, LinuxVMInfo, Locale, Task, VMCreateCheckReport } from '../types'
 import { findRunningSaveTask } from '../lib/tasks'
 import { Button, IconButton } from '../ui/controls'
 import { api } from '../wails'
@@ -61,6 +61,7 @@ export const LinuxVMPage: React.FC<Props> = ({
   const [downloadTaskIDs, setDownloadTaskIDs] = useState<Record<string, string>>({})
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [checkReport, setCheckReport] = useState<VMCreateCheckReport | null>(null)
   const [vmName, setVmName] = useState('linux')
   const [imageID, setImageID] = useState('')
   const [isoPath, setIsoPath] = useState('')
@@ -255,10 +256,32 @@ export const LinuxVMPage: React.FC<Props> = ({
     }
     setBusy('create-vm')
     try {
+      // Preflight first so any missing prerequisite produces an explicit
+      // reason instead of an unresponsive create button.
+      const report = await api.CheckVMCreate(name, useLocal ? 'local-iso' : imageID, useLocal ? isoPath : '', pageFamily, cpus, memoryMiB, diskGB)
+      setCheckReport(report)
+      const blocking = report?.checks.filter((c) => c.level === 'error') ?? []
+      if (report && !report.can_create) {
+        setError(blocking.map((c) => `${c.label}: ${c.message}`).join('；'))
+        return
+      }
       await api.CreateLinuxVMForFamily(name, useLocal ? 'local-iso' : imageID, useLocal ? isoPath : '', pageFamily, cpus, memoryMiB, diskGB)
       onToast?.(tr(`已创建虚拟机 ${name}`, `Created VM ${name}`))
       await api.StartLinuxVM(name)
       await load()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const runCheck = async () => {
+    setBusy('check-vm')
+    setError('')
+    try {
+      const report = await api.CheckVMCreate(vmName, isoPath ? 'local-iso' : imageID, isoPath, pageFamily, cpus, memoryMiB, diskGB)
+      setCheckReport(report)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -434,6 +457,26 @@ export const LinuxVMPage: React.FC<Props> = ({
     }
   }
 
+  const moveVMFolder = async (vm: LinuxVMInfo) => {
+    if (vm.running) {
+      setError(tr('请先停止虚拟机再迁移位置', 'Stop the VM before moving it'))
+      return
+    }
+    setBusy(`move:${vm.name}`)
+    setError('')
+    try {
+      const dir = await api.PickDirectory(tr('选择虚拟机新位置', 'Choose new VM folder'))
+      if (!dir) return
+      await api.MoveVMDirectory(vm.name, dir)
+      onToast?.(tr(`已迁移虚拟机 ${vm.name}`, `Moved VM ${vm.name}`))
+      await load()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy('')
+    }
+  }
+
   const rowActions = (vm: LinuxVMInfo) => (
     <div className="row-right" style={{ display: 'flex', gap: 6 }}>
       {vm.running
@@ -464,6 +507,16 @@ export const LinuxVMPage: React.FC<Props> = ({
           onClick={() => void (vm.extra_iso ? setExtraISO(vm, '') : pickExtraISO(vm))}
         />
       )}
+      <IconButton
+        small
+        icon={<FolderInput size={14} aria-hidden="true" />}
+        label={vm.directory
+          ? tr(`迁移虚拟机位置（当前：${vm.directory}）`, `Move VM folder (current: ${vm.directory})`)
+          : tr('迁移虚拟机位置', 'Move VM folder')}
+        busy={busy === `move:${vm.name}`}
+        disabled={!!busy || vm.running}
+        onClick={() => void moveVMFolder(vm)}
+      />
       <Button variant="secondary" busy={busy === `delvm:${vm.name}`} icon={<Trash2 size={13} aria-hidden="true" />} onClick={() => void deleteVM(vm)}>
         {tr('删除', 'Delete')}
       </Button>
@@ -633,10 +686,35 @@ export const LinuxVMPage: React.FC<Props> = ({
           <input className="input rg-p-input" type="number" min={1} max={8} style={{ maxWidth: 90 }} value={cpus} aria-label={tr('vCPU', 'vCPU')} title={tr('vCPU 核心数', 'vCPU cores')} onChange={(e) => setCpus(Number(e.target.value) || 2)} />
           <input className="input rg-p-input" type="number" min={256} step={256} style={{ maxWidth: 110 }} value={memoryMiB} aria-label={tr('内存 (MiB)', 'Memory (MiB)')} title={tr('内存 (MiB)', 'Memory (MiB)')} onChange={(e) => setMemoryMiB(Number(e.target.value) || 2048)} />
           <input className="input rg-p-input" type="number" min={8} style={{ maxWidth: 100 }} value={diskGB} aria-label={tr('磁盘 (GB)', 'Disk (GB)')} title={tr('磁盘 (GB)', 'Disk (GB)')} onChange={(e) => setDiskGB(Number(e.target.value) || 20)} />
+          <Button variant="secondary" busy={busy === 'check-vm'} icon={<ShieldCheck size={13} aria-hidden="true" />} onClick={() => void runCheck()}>
+            {tr('创建前检验', 'Check prerequisites')}
+          </Button>
           <Button variant="primary" busy={busy === 'create-vm'} icon={<Plus size={13} aria-hidden="true" />} onClick={() => void createVM()}>
             {tr('创建并启动', 'Create & start')}
           </Button>
         </div>
+        {checkReport && (
+          <div className={`notice ${checkReport.can_create ? 'notice-ok' : 'notice-error'}`} role="status">
+            <span className="notice-main">
+              {checkReport.can_create
+                ? <CircleCheck size={15} className="notice-icon" aria-hidden="true" />
+                : <XCircle size={15} className="notice-icon" aria-hidden="true" />}
+              <span className="check-report">
+                <span className="check-report-title">
+                  {checkReport.can_create
+                    ? tr('创建检验通过，可以创建虚拟机', 'Preflight passed — ready to create')
+                    : tr('创建检验未通过，请先处理以下问题', 'Preflight failed — fix the issues below')}
+                </span>
+                {checkReport.checks.map((item) => (
+                  <span className={`check-report-row ${item.level === 'error' ? 'check-error' : item.level === 'warn' ? 'check-warn' : 'check-ok'}`} key={item.key}>
+                    {item.level === 'error' ? <XCircle size={12} aria-hidden="true" /> : item.level === 'warn' ? <AlertTriangle size={12} aria-hidden="true" /> : <CircleCheck size={12} aria-hidden="true" />}
+                    <span><b>{item.label}</b>：{item.message}</span>
+                  </span>
+                ))}
+              </span>
+            </span>
+          </div>
+        )}
         {!isoPath && !visibleImages.some((i) => i.cached) && (
           <div className="notice notice-warn" role="status">
             <span className="notice-main">

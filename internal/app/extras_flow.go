@@ -91,7 +91,7 @@ func (a *App) GetStorageBreakdown() StorageBreakdown {
 	a.mu.Lock()
 	cfgCopy := *a.cfg
 	a.mu.Unlock()
-	vmsDir := filepath.Join(cfgCopy.XDGDataDir(), "reims-ctl", "vms")
+	vmsDir := cfgCopy.VMsRoot()
 	if guest.UsesAppleVirtualization() {
 		return computeStorageBreakdown(cfgCopy.DataRoot, guest.AppleVMRoot(cfgCopy.DataRoot), installer.RestoreDir(&cfgCopy), "")
 	}

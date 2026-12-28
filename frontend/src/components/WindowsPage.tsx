@@ -1,7 +1,7 @@
-import { AlertTriangle, CircleCheck, Download, HardDrive, Monitor, Play, Plus, RefreshCw, Save, Trash2 } from 'lucide-react'
+import { AlertTriangle, CircleCheck, Download, FolderInput, HardDrive, Monitor, Play, Plus, RefreshCw, Save, ShieldCheck, Trash2, XCircle } from 'lucide-react'
 import React, { useCallback, useEffect, useState } from 'react'
 import '../i18n/domains/settings.gen'
-import type { Locale, WindowsDisk, WindowsImage, WindowsVMInfo } from '../types'
+import type { Locale, VMCreateCheckReport, WindowsDisk, WindowsImage, WindowsVMInfo } from '../types'
 import { Button } from '../ui/controls'
 import { api } from '../wails'
 
@@ -25,6 +25,7 @@ export const WindowsPage: React.FC<Props> = ({ locale, onError, onToast }) => {
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [checkReport, setCheckReport] = useState<VMCreateCheckReport | null>(null)
 
   const load = useCallback(async () => {
     try {
@@ -103,9 +104,46 @@ export const WindowsPage: React.FC<Props> = ({ locale, onError, onToast }) => {
     setError('')
     setNotice('')
     try {
+      const report = await api.CheckVMCreate(vmName, image.id, '', 'windows', 4, 4096, 100)
+      setCheckReport(report)
+      const blocking = report?.checks.filter((c) => c.level === 'error') ?? []
+      if (report && !report.can_create) {
+        setError(blocking.map((c) => `${c.label}: ${c.message}`).join('；'))
+        return
+      }
       await api.CreateWindowsVM(vmName, image.id, 4, 4096, 100)
       onToast?.(tr(`已创建 Windows 虚拟机 ${vmName}`, `Created Windows VM ${vmName}`))
       await api.StartVM('builtin.driver.reims-macos', vmName)
+      await load()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const runCheck = async () => {
+    const image = images.find((i) => i.cached)
+    setBusy('check-vm')
+    setError('')
+    try {
+      const report = await api.CheckVMCreate(vmName, image?.id ?? '', '', 'windows', 4, 4096, 100)
+      setCheckReport(report)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const moveVMFolder = async (vm: WindowsVMInfo) => {
+    setBusy(`move:${vm.name}`)
+    setError('')
+    try {
+      const dir = await api.PickDirectory(tr('选择虚拟机新位置', 'Choose new VM folder'))
+      if (!dir) return
+      await api.MoveVMDirectory(vm.name, dir)
+      onToast?.(tr(`已迁移虚拟机 ${vm.name}`, `Moved VM ${vm.name}`))
       await load()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -184,9 +222,32 @@ export const WindowsPage: React.FC<Props> = ({ locale, onError, onToast }) => {
           </div>
           <div className="row-right" style={{ display: 'flex', gap: 6 }}>
             <input className="input rg-p-input" value={vmName} aria-label={tr('虚拟机名称', 'VM name')} onChange={(e) => setVmName(e.target.value)} />
+            <Button variant="secondary" busy={busy === 'check-vm'} icon={<ShieldCheck size={13} aria-hidden="true" />} onClick={() => void runCheck()}>{tr('创建前检验', 'Check prerequisites')}</Button>
             <Button variant="primary" busy={busy === 'create-vm'} icon={<Plus size={13} aria-hidden="true" />} onClick={() => void createVM()}>{tr('创建并启动', 'Create & start')}</Button>
           </div>
         </div>
+        {checkReport && (
+          <div className={`notice ${checkReport.can_create ? 'notice-ok' : 'notice-error'}`} role="status">
+            <span className="notice-main">
+              {checkReport.can_create
+                ? <CircleCheck size={15} className="notice-icon" aria-hidden="true" />
+                : <XCircle size={15} className="notice-icon" aria-hidden="true" />}
+              <span className="check-report">
+                <span className="check-report-title">
+                  {checkReport.can_create
+                    ? tr('创建检验通过，可以创建虚拟机', 'Preflight passed — ready to create')
+                    : tr('创建检验未通过，请先处理以下问题', 'Preflight failed — fix the issues below')}
+                </span>
+                {checkReport.checks.map((item) => (
+                  <span className={`check-report-row ${item.level === 'error' ? 'check-error' : item.level === 'warn' ? 'check-warn' : 'check-ok'}`} key={item.key}>
+                    {item.level === 'error' ? <XCircle size={12} aria-hidden="true" /> : item.level === 'warn' ? <AlertTriangle size={12} aria-hidden="true" /> : <CircleCheck size={12} aria-hidden="true" />}
+                    <span><b>{item.label}</b>：{item.message}</span>
+                  </span>
+                ))}
+              </span>
+            </span>
+          </div>
+        )}
         {vms.length > 0 && (
           <div className="list">
             {vms.map((vm) => (
@@ -202,6 +263,7 @@ export const WindowsPage: React.FC<Props> = ({ locale, onError, onToast }) => {
                   {!vm.installed && (
                     <Button variant="secondary" busy={busy === `eject:${vm.name}`} icon={<Trash2 size={13} aria-hidden="true" />} onClick={() => void ejectImage(vm)}>{tr('弹出镜像', 'Eject')}</Button>
                   )}
+                  <Button variant="secondary" busy={busy === `move:${vm.name}`} icon={<FolderInput size={13} aria-hidden="true" />} onClick={() => void moveVMFolder(vm)}>{tr('迁移位置', 'Move')}</Button>
                 </div>
               </div>
             ))}

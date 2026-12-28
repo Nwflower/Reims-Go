@@ -330,7 +330,7 @@ func createMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, in 
 		createdDir = det.Directory
 	}
 	if createdDir == "" {
-		createdDir = filepath.Join(cfg.XDGDataDir(), "reims-ctl", "vms", opts.Name)
+		createdDir = filepath.Join(cfg.VMsRoot(), opts.Name)
 	}
 	if err := driver.WriteOwnerDriver(createdDir, driver.BuiltinReimsMacOSDriverID); err != nil {
 		return err
@@ -348,7 +348,7 @@ func createMacOSVM(ctx context.Context, cfg *config.Config, loc i18n.Locale, in 
 		if det, err := client.Show(ctx, in.Name); err == nil && det.Directory != "" {
 			vmDir = det.Directory
 		} else if vmDir == "" {
-			vmDir = filepath.Join(cfg.XDGDataDir(), "reims-ctl", "vms", in.Name)
+			vmDir = filepath.Join(cfg.VMsRoot(), in.Name)
 		}
 		if err := prep.ApplyGuestLang(ctx, vmDir, opts.GuestLang, false); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: could not apply macOS language (%s): %v\n", opts.GuestLang, err)

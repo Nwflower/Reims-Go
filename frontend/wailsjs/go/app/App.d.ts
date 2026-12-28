@@ -440,6 +440,10 @@ export function SaveLinuxVMImageAs(arg1:string,arg2:string):Promise<string>;
 
 export function CreateLinuxVM(arg1:string,arg2:string,arg3:string,arg4:number,arg5:number,arg6:number):Promise<void>;
 export function CreateLinuxVMForFamily(arg1:string,arg2:string,arg3:string,arg4:string,arg5:number,arg6:number,arg7:number):Promise<void>;
+export function CheckVMCreate(arg1:string,arg2:string,arg3:string,arg4:string,arg5:number,arg6:number,arg7:number):Promise<VMCreateCheckReport>;
+export function GetVMsDir():Promise<Array<string>>;
+export function SetVMsDir(arg1:string,arg2:boolean):Promise<void>;
+export function MoveVMDirectory(arg1:string,arg2:string):Promise<void>;
 
 export function ListLinuxVMs():Promise<Array<app.LinuxVMInfo>>;
 export function ListLinuxRawDisks():Promise<Array<app.LinuxRawDisk>>;

@@ -861,6 +861,18 @@ export function CreateLinuxVM(arg1, arg2, arg3, arg4, arg5, arg6) {
 export function CreateLinuxVMForFamily(arg1, arg2, arg3, arg4, arg5, arg6, arg7) {
   return window['go']['app']['App']['CreateLinuxVMForFamily'](arg1, arg2, arg3, arg4, arg5, arg6, arg7);
 }
+export function CheckVMCreate(arg1, arg2, arg3, arg4, arg5, arg6, arg7) {
+  return window['go']['app']['App']['CheckVMCreate'](arg1, arg2, arg3, arg4, arg5, arg6, arg7);
+}
+export function GetVMsDir() {
+  return window['go']['app']['App']['GetVMsDir']();
+}
+export function SetVMsDir(arg1, arg2) {
+  return window['go']['app']['App']['SetVMsDir'](arg1, arg2);
+}
+export function MoveVMDirectory(arg1, arg2) {
+  return window['go']['app']['App']['MoveVMDirectory'](arg1, arg2);
+}
 
 export function ListLinuxVMs() {
   return window['go']['app']['App']['ListLinuxVMs']();

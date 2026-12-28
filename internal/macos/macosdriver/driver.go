@@ -368,7 +368,7 @@ func (d *ReimsMacOSDriver) Create(ctx context.Context, req driver.CreateRequest,
 	}
 	if vmDir == "" {
 		cfg := d.getConfig()
-		vmDir = filepath.Join(cfg.XDGDataDir(), "reims-ctl", "vms", opts.Name)
+		vmDir = filepath.Join(cfg.VMsRoot(), opts.Name)
 	}
 	if err := driver.WriteOwnerDriver(vmDir, d.ID()); err != nil {
 		return err

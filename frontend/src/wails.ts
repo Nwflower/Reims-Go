@@ -18,6 +18,7 @@ import type {
   ActiveThemePayload, AndroidMediaReport, ApfsBootResult, ApfsMountResult, ApfsPartition, AppState, AutoInstallerProviderView, AutoInstallStartRequest, AutoInstallStatus, CachedInstaller, CreatePlan, CreatePlanRequest, DataRootChoice, DiagnosticsExportResult, Distribution, DriverSummary,
   LogEntry, MarketBrowseResult, OfficialAndroidPortal, PluginInfo, PluginUIContributions, ProvisionRequest, RemoteRuntime,
   LinuxRawDisk, LinuxVMImage, LinuxVMInfo, LinuxOSInfo, ScanReport, Task, VMActivityEvent, VMActivityQuery, VMAffinityStatus, VMAffinityUpdate, VMInfo, VMNetworkSettings, VMNetworkPlan,
+  VMCreateCheckReport,
   WindowsBootResult, WindowsDisk, WindowsImage, WindowsVMInfo,
 } from './types'
 
@@ -214,6 +215,10 @@ export const api = {
   DeleteLinuxVMImage: boundGo.DeleteLinuxVMImage as (id: string) => Promise<void>,
   CreateLinuxVM: boundGo.CreateLinuxVM as (name: string, imageID: string, isoPath: string, cpus: number, memoryMiB: number, diskGB: number) => Promise<void>,
   CreateLinuxVMForFamily: boundGo.CreateLinuxVMForFamily as (name: string, imageID: string, isoPath: string, family: string, cpus: number, memoryMiB: number, diskGB: number) => Promise<void>,
+  CheckVMCreate: boundGo.CheckVMCreate as (name: string, imageID: string, isoPath: string, family: string, cpus: number, memoryMiB: number, diskGB: number) => Promise<VMCreateCheckReport | null>,
+  GetVMsDir: boundGo.GetVMsDir as () => Promise<[string, string] | null>,
+  SetVMsDir: boundGo.SetVMsDir as (dir: string, migrateExisting: boolean) => Promise<void>,
+  MoveVMDirectory: boundGo.MoveVMDirectory as (name: string, destRoot: string) => Promise<void>,
   CreateLinuxRawVM: boundGo.CreateLinuxRawVM as (name: string, diskPaths: string[], firmware: string, cpus: number, memoryMiB: number) => Promise<void>,
   ListLinuxVMs: boundGo.ListLinuxVMs as () => Promise<LinuxVMInfo[] | null>,
   StartLinuxVM: boundGo.StartLinuxVM as (name: string) => Promise<void>,

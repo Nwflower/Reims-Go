@@ -216,7 +216,7 @@ func (a *App) startup(ctx context.Context) {
 		// Convert any legacy Windows-page VMs into the unified embedded-QEMU
 		// format at startup so they appear in the single VM page immediately.
 		cfg := a.runtimeConfig()
-		linuxMigrateLegacyWindowsVMs(filepath.Join(cfg.XDGDataDir(), "reims-ctl", "vms"))
+		linuxMigrateLegacyWindowsVMs(cfg.VMsRoot())
 	}
 	a.startUIHealthWatchdog(pollCtx)
 	go a.pollVMs(pollCtx)

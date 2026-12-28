@@ -98,13 +98,28 @@ func (a *App) validateLinuxVMSet(opts reims.SetOpts) ([]reims.ValidationIssue, b
 	}
 	if g := strings.ToLower(strings.TrimSpace(opts.Graphics)); g != "" {
 		switch g {
-		case "vga", "vmware-svga", "vmware", "svga", "qxl-vga", "qxl",
+		case "reims-vgpu", "vgpu", "vga", "vmware-svga", "vmware", "svga", "qxl-vga", "qxl",
 			"virtio-vga", "virtio", "cirrus-vga", "cirrus":
 		default:
 			issues = append(issues, reims.ValidationIssue{
 				Field:   "graphics",
 				Code:    "invalid_graphics",
-				Message: "图形设备不合法（仅支持标准 VGA、VMware SVGA、QXL、virtio-vga 或 Cirrus）",
+				Message: "图形设备不合法（仅支持 Reims vGPU、标准 VGA、VMware SVGA、QXL、virtio-vga 或 Cirrus）",
+			})
+		}
+	}
+	if gpu := strings.TrimSpace(opts.GPU); gpu != "" && !strings.EqualFold(gpu, "auto") {
+		if !strings.HasSuffix(strings.ToLower(gpu), ".json") {
+			issues = append(issues, reims.ValidationIssue{
+				Field:   "gpu",
+				Code:    "invalid_gpu",
+				Message: "显卡选择无效（应为 auto 或 Vulkan ICD 的 .json 路径）",
+			})
+		} else if st, err := os.Stat(gpu); err != nil || st.IsDir() {
+			issues = append(issues, reims.ValidationIssue{
+				Field:   "gpu",
+				Code:    "invalid_gpu",
+				Message: "找不到所选 Vulkan ICD 文件: " + gpu,
 			})
 		}
 	}
@@ -192,6 +207,15 @@ func (a *App) applyLinuxVMSettings(opts reims.SetOpts) (handled bool, err error)
 		norm := linuxNormalizeGraphics(g)
 		if conf.Graphics != norm {
 			conf.Graphics = norm
+			changed = true
+		}
+	}
+	if gpu := strings.TrimSpace(opts.GPU); gpu != "" {
+		if strings.EqualFold(gpu, "auto") {
+			gpu = ""
+		}
+		if conf.GPU != gpu {
+			conf.GPU = gpu
 			changed = true
 		}
 	}

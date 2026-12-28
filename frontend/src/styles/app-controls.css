@@ -85,6 +85,13 @@
 .notice-title { font-weight: var(--fw-medium); }
 .notice-sub { color: var(--text-2); font-variant-numeric: tabular-nums; }
 .notice-info .notice-icon { color: var(--accent-soft-text); }
+.check-report { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 12px; }
+.check-report-title { font-weight: var(--fw-medium); margin-bottom: 2px; }
+.check-report-row { display: flex; align-items: center; gap: 6px; }
+.check-report-row svg { flex-shrink: 0; }
+.check-report-row.check-ok { color: var(--ok-text); }
+.check-report-row.check-warn { color: var(--warn-text); }
+.check-report-row.check-error { color: var(--danger-text); }
 
 /* Numbered visual stepper for Install / Recovery Guide */
 .guide-steps {

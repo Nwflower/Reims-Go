@@ -1,10 +1,10 @@
 import { Cpu, HardDrive, Info, Keyboard, Monitor, Wrench } from 'lucide-react'
 import React, { useEffect, useMemo, useState } from 'react'
-import { memorySafeLimitGB } from '../lib/format'
+import { findGPU, gpuCompatHint, gpuOptionValue, memorySafeLimitGB, shortGPUName } from '../lib/format'
 import type { HostReport, LinuxVMInfo, LinuxVMNetworkSettings, Locale, SetOpts } from '../types'
 import { Button } from '../ui/controls'
 import { Modal } from '../ui/dialog'
-import { PopupSelect, Segmented, Switch } from '../ui/settings'
+import { OptionCards, PopupSelect, Segmented, Switch } from '../ui/settings'
 import { api } from '../wails'
 import { DistroIcon } from './DistroIcon'
 
@@ -16,11 +16,17 @@ const RESOLUTION_PRESETS = [
 ]
 const DISPLAY_COUNTS = ['1', '2', '3', '4']
 const GRAPHICS_OPTIONS = [
-  { value: 'vga', zh: '标准 VGA', en: 'Standard VGA' },
+  { value: 'reims-vgpu', zh: 'Reims vGPU', en: 'Reims vGPU' },
   { value: 'vmware-svga', zh: 'VMware SVGA', en: 'VMware SVGA' },
+  { value: 'vga', zh: '标准 VGA', en: 'Standard VGA' },
   { value: 'qxl-vga', zh: 'QXL', en: 'QXL' },
   { value: 'virtio-vga', zh: 'Virtio VGA', en: 'Virtio VGA' },
   { value: 'cirrus-vga', zh: 'Cirrus VGA', en: 'Cirrus VGA' },
+]
+/** Segmented choice shown at the top of the graphics pane, matching macOS VM settings. */
+const VGPU_BACKEND_OPTIONS = [
+  { value: 'reims-vgpu', zh: 'Reims vGPU', en: 'Reims vGPU' },
+  { value: 'vmware-svga', zh: 'VMware SVGA', en: 'VMware SVGA' },
 ]
 const CACHE_OPTIONS = [
   { value: 'default', zh: '默认', en: 'Default' },
@@ -65,6 +71,7 @@ export const LinuxAdvancedSettingsModal: React.FC<Props> = ({
   const baseDiskController = vm.disk_controller === 'ide' ? 'ide' : 'virtio'
   const baseCompatProfile = vm.compat_profile === 'winxp' ? 'winxp' : 'standard'
   const baseGraphics = GRAPHICS_OPTIONS.some((o) => o.value === vm.graphics) ? vm.graphics! : 'vga'
+  const baseGPU = vm.gpu || 'auto'
   const baseDiskCache = CACHE_OPTIONS.some((o) => o.value === vm.disk_cache) ? vm.disk_cache! : 'default'
   const baseAudio = !!vm.audio
   const baseExtraArgs = vm.extra_args || ''
@@ -78,6 +85,7 @@ export const LinuxAdvancedSettingsModal: React.FC<Props> = ({
   const [diskController, setDiskController] = useState(baseDiskController)
   const [compatProfile, setCompatProfile] = useState(baseCompatProfile)
   const [graphics, setGraphics] = useState(baseGraphics)
+  const [gpu, setGPU] = useState(baseGPU)
   const [diskCache, setDiskCache] = useState(baseDiskCache)
   const [audio, setAudio] = useState(baseAudio)
   const [extraArgs, setExtraArgs] = useState(baseExtraArgs)
@@ -108,6 +116,7 @@ export const LinuxAdvancedSettingsModal: React.FC<Props> = ({
   // XP profile forces standard VGA; don't offer a graphics selection that
   // would be ignored at boot.
   const effectiveGraphics = compatProfile === 'winxp' ? 'vga' : graphics
+  const vgpuActive = effectiveGraphics === 'reims-vgpu'
   const cpuDirty = cpus !== baseCpus
   const memDirty = memGB !== baseMemGB
   const resDirty = resolution !== baseRes
@@ -115,6 +124,7 @@ export const LinuxAdvancedSettingsModal: React.FC<Props> = ({
   const ctrlDirty = diskController !== baseDiskController
   const compatDirty = compatProfile !== baseCompatProfile
   const gfxDirty = effectiveGraphics !== baseGraphics
+  const gpuDirty = gpu !== baseGPU
   const cacheDirty = !isRawDiskVM && diskCache !== baseDiskCache
   const audioDirty = audio !== baseAudio
   const argsDirty = extraArgs.trim() !== baseExtraArgs.trim()
@@ -124,8 +134,33 @@ export const LinuxAdvancedSettingsModal: React.FC<Props> = ({
     netMode !== baseNetMode || (netMode === 'bridge' && netBridge !== baseNetBridge)
   )
   const changedCount = Number(cpuDirty) + Number(memDirty) + Number(resDirty) + Number(dispDirty)
-    + Number(ctrlDirty) + Number(compatDirty) + Number(gfxDirty) + Number(cacheDirty)
+    + Number(ctrlDirty) + Number(compatDirty) + Number(gfxDirty) + Number(gpuDirty) + Number(cacheDirty)
     + Number(audioDirty) + Number(argsDirty) + Number(netDirty)
+
+  const normPath = (s: string | undefined) => (s ?? '').replace(/\//g, '\\').toLowerCase()
+  const realGPUs = (host?.gpus ?? []).filter((g) => g.kind !== 'virtual')
+  const gpuOptions: { value: string; title: string; sub?: string }[] = [
+    {
+      value: 'auto',
+      title: zh ? '自动' : 'Auto',
+      sub: host?.recommended_gpu
+        ? (zh ? `将使用 ${shortGPUName(host.recommended_gpu.name)}` : `will use ${shortGPUName(host.recommended_gpu.name)}`)
+        : undefined,
+    },
+    ...realGPUs.map((g) => ({
+      value: gpuOptionValue(g, realGPUs),
+      title: shortGPUName(g.name),
+      sub: [
+        g.kind === 'discrete' ? (zh ? '独立显卡' : 'Discrete') : g.kind === 'integrated' ? (zh ? '集成显卡' : 'Integrated') : '',
+        g.compat === 'unsupported' ? (zh ? '不支持' : 'Unsupported') : g.compat === 'warn' ? (zh ? '可能有兼容问题' : 'Compatibility warning') : '',
+      ].filter(Boolean).join(' · ') || undefined,
+    })),
+  ]
+  if (gpu && gpu !== 'auto' && !gpuOptions.some((o) => normPath(o.value) === normPath(gpu))) {
+    gpuOptions.push({ value: gpu, title: gpu.split(/[\\/]/).pop() || gpu, sub: zh ? '自定义 ICD' : 'Custom ICD' })
+  }
+  const selectedGPU = host ? findGPU(host, gpu) : undefined
+  const selectedGPUHint = host ? gpuCompatHint(locale, selectedGPU) : ''
 
   const resOptions = useMemo(() => {
     const list = RESOLUTION_PRESETS.map((v) => ({ value: v, label: v.replace('x', '×') }))
@@ -146,6 +181,7 @@ export const LinuxAdvancedSettingsModal: React.FC<Props> = ({
     setDiskController(baseDiskController)
     setCompatProfile(baseCompatProfile)
     setGraphics(baseGraphics)
+    setGPU(baseGPU)
     setDiskCache(baseDiskCache)
     setAudio(baseAudio)
     setExtraArgs(baseExtraArgs)
@@ -167,6 +203,7 @@ export const LinuxAdvancedSettingsModal: React.FC<Props> = ({
       if (ctrlDirty) opts.disk_controller = diskController
       if (compatDirty) opts.compat_profile = compatProfile
       if (gfxDirty) opts.graphics = effectiveGraphics
+      if (gpuDirty) opts.gpu = gpu
       if (cacheDirty) opts.disk_cache = diskCache
       if (audioDirty) opts.audio = audio
       if (argsDirty) opts.extra_args = extraArgs.trim()
@@ -202,7 +239,7 @@ export const LinuxAdvancedSettingsModal: React.FC<Props> = ({
   const catChanged = (id: Cat) => {
     switch (id) {
       case 'compute': return Number(cpuDirty) + Number(memDirty)
-      case 'display': return Number(resDirty) + Number(dispDirty) + Number(gfxDirty)
+      case 'display': return Number(resDirty) + Number(dispDirty) + Number(gfxDirty) + Number(gpuDirty)
       case 'storage': return Number(ctrlDirty) + Number(compatDirty) + Number(cacheDirty) + Number(netDirty)
       case 'input': return Number(audioDirty)
       case 'advanced': return Number(argsDirty)
@@ -282,6 +319,42 @@ export const LinuxAdvancedSettingsModal: React.FC<Props> = ({
     display: (
       <div className="insp-config-stack">
         <section className="insp-group">
+          <div className="insp-group-title">{tr('图形', 'Graphics')}</div>
+          <div className="insp-card">
+            <div className="insp-row">
+              <div className="row-main">
+                <div className="insp-field-label">{tr('虚拟显卡', 'Virtual graphics')}</div>
+                <div className="insp-field-hint">
+                  {vgpuActive
+                    ? tr('用宿主主显卡加速 Metal，推荐', 'Accelerate Metal with the host GPU, recommended')
+                    : tr('VMware SVGA 兼容模式，无 GPU 加速', 'VMware SVGA compatibility mode, no GPU acceleration')}
+                </div>
+              </div>
+              {compatProfile === 'winxp'
+                ? <span className="insp-field-val">{tr('标准 VGA（XP 档位）', 'Standard VGA (XP profile)')}</span>
+                : <Segmented label={tr('虚拟显卡', 'Virtual graphics')} value={VGPU_BACKEND_OPTIONS.some((o) => o.value === graphics) ? graphics : 'vga'}
+                    options={VGPU_BACKEND_OPTIONS.map((o) => ({ value: o.value, label: zh ? o.zh : o.en, disabled: saving }))}
+                    onChange={setGraphics} />}
+            </div>
+            <div className="insp-row has-sep" style={{ display: 'block' }}>
+              <div className="insp-field-label" style={{ marginBottom: 8 }}>{tr('显卡', 'GPU')}</div>
+              <OptionCards
+                label={tr('显卡', 'GPU')}
+                value={gpuOptions.find((o) => normPath(o.value) === normPath(gpu))?.value}
+                onChange={setGPU}
+                options={gpuOptions.map((o) => ({ value: o.value, title: o.title, sub: o.sub, disabled: saving || !vgpuActive }))}
+              />
+              {selectedGPUHint && vgpuActive && (
+                <div className="insp-field-hint" style={{ marginTop: 8 }}>{selectedGPUHint}</div>
+              )}
+            </div>
+          </div>
+          <div className="insp-field-hint">
+            {tr('Linux / Android 客户机没有 ReimsGraphics 驱动，Reims vGPU 模式会保留标准 VGA 显示并把所选显卡 ICD 传给宿主机 Vulkan（下次启动生效）。', 'Linux / Android guests have no ReimsGraphics driver: Reims vGPU keeps standard VGA display and passes the selected GPU ICD to the host Vulkan runtime (takes effect on next start).')}
+          </div>
+        </section>
+        <section className="insp-group">
+          <div className="insp-group-title">{tr('显示器', 'Display')}</div>
           <div className="insp-card">
             <div className="insp-row">
               <span className="insp-field-label">{tr('清晰度', 'Resolution')}</span>
@@ -295,10 +368,10 @@ export const LinuxAdvancedSettingsModal: React.FC<Props> = ({
                 onChange={(v) => setDisplays(Math.max(1, Math.min(4, Number(v))))} />
             </div>
             <div className="insp-row has-sep">
-              <span className="insp-field-label">{tr('图形设备', 'Graphics device')}</span>
+              <span className="insp-field-label">{tr('其他图形设备', 'Other graphics device')}</span>
               {compatProfile === 'winxp'
                 ? <span className="insp-field-val">{tr('标准 VGA（XP 档位）', 'Standard VGA (XP profile)')}</span>
-                : <PopupSelect label={tr('图形设备', 'Graphics device')} value={graphics}
+                : <PopupSelect label={tr('其他图形设备', 'Other graphics device')} value={graphics}
                     options={graphicsOptions} disabled={saving} onChange={setGraphics} />}
             </div>
           </div>

@@ -1285,6 +1285,7 @@ export class LinuxVMInfo {
     disk_controller?: string;
     compat_profile?: string;
     graphics?: string;
+    gpu?: string;
     disk_cache?: string;
     audio?: boolean;
     extra_args?: string;
@@ -1330,6 +1331,7 @@ export class LinuxVMInfo {
         this.disk_controller = source["disk_controller"];
         this.compat_profile = source["compat_profile"];
         this.graphics = source["graphics"];
+        this.gpu = source["gpu"];
         this.disk_cache = source["disk_cache"];
         this.audio = source["audio"];
         this.extra_args = source["extra_args"];
@@ -1410,6 +1412,60 @@ export class LinuxVMInfo {
 	        this.memory_mib = source["memory_mib"];
 	        this.disk_gib = source["disk_gib"];
 	    }
+	}
+
+	export class VMCreateCheckItem {
+	    key: string;
+	    label: string;
+	    ok: boolean;
+	    level?: string;
+	    message: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new VMCreateCheckItem(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.key = source["key"];
+	        this.label = source["label"];
+	        this.ok = source["ok"];
+	        this.level = source["level"];
+	        this.message = source["message"];
+	    }
+	}
+
+	export class VMCreateCheckReport {
+	    can_create: boolean;
+	    checks: VMCreateCheckItem[];
+	
+	    static createFrom(source: any = {}) {
+	        return new VMCreateCheckReport(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.can_create = source["can_create"];
+	        this.checks = this.convertValues(source["checks"], VMCreateCheckItem);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 }
 

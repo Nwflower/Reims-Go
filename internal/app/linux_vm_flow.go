@@ -77,7 +77,8 @@ type LinuxVMInfo struct {
 	Firmware       string   `json:"firmware,omitempty"`
 	DiskController string   `json:"disk_controller,omitempty"` // "virtio" or "ide"; ide is required by Windows/DOS guests
 	CompatProfile  string   `json:"compat_profile,omitempty"`  // "winxp" selects i440FX + legacy CPU + single core for XP-class guests
-	Graphics       string   `json:"graphics,omitempty"`        // "vga" (default), "vmware-svga", "qxl-vga", "virtio-vga" or "cirrus-vga"
+	Graphics       string   `json:"graphics,omitempty"`        // "vga" (default), "reims-vgpu", "vmware-svga", "qxl-vga", "virtio-vga" or "cirrus-vga"
+	GPU            string   `json:"gpu,omitempty"`             // "auto" or a Vulkan ICD .json path for host GPU selection
 	DiskCache      string   `json:"disk_cache,omitempty"`      // "default", "none", "writeback" or "unsafe" for qcow2 disk
 	Audio          bool     `json:"audio,omitempty"`           // expose a PulseAudio-backed sound card (HDA / AC97 on XP)
 	ExtraArgs      string   `json:"extra_args,omitempty"`      // additional raw QEMU arguments
@@ -181,6 +182,8 @@ func linuxResolveCompatProfile(name string, conf linuxVMConfig) string {
 // which every guest (including Windows XP) can display without extra drivers.
 func linuxNormalizeGraphics(g string) string {
 	switch strings.ToLower(strings.TrimSpace(g)) {
+	case "reims-vgpu", "vgpu":
+		return "reims-vgpu"
 	case "vmware-svga", "vmware", "svga":
 		return "vmware-svga"
 	case "qxl-vga", "qxl":
@@ -210,6 +213,12 @@ func linuxNormalizeDiskCache(c string) string {
 // vmware-svga and cirrus-vga take no geometry arguments.
 func linuxGraphicsDevice(backend string, resW, resH int) string {
 	switch linuxNormalizeGraphics(backend) {
+	case "reims-vgpu":
+		// reims-graphics-pci needs the macOS guest kext; Linux/Android/Windows
+		// guests have no driver for it and would boot to a black screen. Keep a
+		// standard VGA display (built into every guest) and pass the selected
+		// Vulkan ICD to the host via VK_ICD_FILENAMES at launch instead.
+		return fmt.Sprintf("VGA,xres=%d,yres=%d,xmax=%d,ymax=%d", resW, resH, resW, resH)
 	case "vmware-svga":
 		return "vmware-svga"
 	case "cirrus-vga":
@@ -281,7 +290,8 @@ type linuxVMConfig struct {
 	BootHint       string   `json:"boot_hint,omitempty"`       // detected "bios"/"uefi" at create time
 	DiskController string   `json:"disk_controller,omitempty"` // "virtio" (default) or "ide"; ide is required by Windows/DOS guests
 	CompatProfile  string   `json:"compat_profile,omitempty"`  // "winxp" selects i440FX + legacy CPU + single core for XP-class guests
-	Graphics       string   `json:"graphics,omitempty"`        // "vga" (default), "vmware-svga", "qxl-vga", "virtio-vga" or "cirrus-vga"
+	Graphics       string   `json:"graphics,omitempty"`        // "vga" (default), "reims-vgpu", "vmware-svga", "qxl-vga", "virtio-vga" or "cirrus-vga"
+	GPU            string   `json:"gpu,omitempty"`             // "auto" or a Vulkan ICD .json path for host GPU selection
 	DiskCache      string   `json:"disk_cache,omitempty"`      // "default", "none", "writeback" or "unsafe" for qcow2 disk
 	Audio          bool     `json:"audio,omitempty"`           // expose a PulseAudio-backed sound card (HDA / AC97 on XP)
 	ExtraArgs      string   `json:"extra_args,omitempty"`      // additional raw QEMU arguments
@@ -295,7 +305,7 @@ type linuxVMConfig struct {
 // <root>/ios/<name>, Windows under <root>/windows/<name>. Linux and Android VMs
 // keep the legacy flat <root>/<name> layout so existing data is untouched.
 func linuxVMRoot(cfg config.Config) string {
-	return filepath.Join(cfg.XDGDataDir(), "reims-ctl", "vms")
+	return cfg.VMsRoot()
 }
 
 // linuxVMDirFor resolves the on-disk directory for a VM in the given family.
@@ -326,10 +336,20 @@ func findLinuxVMDir(cfg config.Config, name string) string {
 	if !windowsVMNameRe.MatchString(name) {
 		return ""
 	}
+	root := linuxVMRoot(cfg)
 	candidates := []string{
-		filepath.Join(linuxVMRoot(cfg), name),
-		filepath.Join(linuxVMRoot(cfg), "ios", name),
-		filepath.Join(linuxVMRoot(cfg), "windows", name),
+		filepath.Join(root, name),
+		filepath.Join(root, "ios", name),
+		filepath.Join(root, "windows", name),
+	}
+	// VMs may live in a custom directory or have been migrated; the reims-ctl
+	// registry tracks their absolute paths across the whole system.
+	if registered, err := reims.ListRegisteredVMs(cfg.DataRoot); err == nil {
+		for _, vm := range registered {
+			if strings.EqualFold(vm.Name, name) && vm.Directory != "" {
+				candidates = append(candidates, vm.Directory)
+			}
+		}
 	}
 	for _, c := range candidates {
 		if linuxVMDirExists(c) {
@@ -956,6 +976,23 @@ func (a *App) ListLinuxVMs() []LinuxVMInfo {
 		}
 	}
 
+	// Include VMs whose directory lives outside the root (custom VMsDir or a
+	// migrated VM), discovered from the reims-ctl registry by absolute path.
+	seenDirs := make(map[string]bool, len(vmDirs))
+	for _, d := range vmDirs {
+		seenDirs[filepath.Clean(d)] = true
+	}
+	if registered, err := reims.ListRegisteredVMs(cfg.DataRoot); err == nil {
+		for _, vm := range registered {
+			dir := filepath.Clean(vm.Directory)
+			if dir == "" || seenDirs[dir] || !linuxVMDirExists(dir) {
+				continue
+			}
+			seenDirs[dir] = true
+			vmDirs = append(vmDirs, dir)
+		}
+	}
+
 	for _, vmDir := range vmDirs {
 		name := filepath.Base(vmDir)
 		data, err := os.ReadFile(filepath.Join(vmDir, "linux-vm.json"))
@@ -988,6 +1025,7 @@ func (a *App) ListLinuxVMs() []LinuxVMInfo {
 			Firmware: conf.Firmware, DiskController: conf.DiskController,
 			CompatProfile: linuxResolveCompatProfile(name, conf),
 			Graphics:      linuxNormalizeGraphics(conf.Graphics),
+			GPU:           conf.GPU,
 			DiskCache:     linuxNormalizeDiskCache(conf.DiskCache),
 			Audio:         conf.Audio, ExtraArgs: conf.ExtraArgs,
 			GuestFamily: linuxVMGuestFamily(name, conf),
@@ -1329,12 +1367,69 @@ level = "info"
 `, name, cpus, memoryMiB, resolution)
 }
 
+// linuxVMDiskHasBootPartition reports whether a VM's system disk has a valid
+// MBR partition table with at least one partition or a GPT header. Installers
+// sometimes write a boot sector + filesystem data before finishing the
+// partition table; ejecting the installer in that state leaves a disk that
+// fails with "This is not a bootable disk" on the next boot.
+func linuxVMDiskHasBootPartition(vmDir, qemuImgPath string) (bool, error) {
+	disk := filepath.Join(vmDir, "disk.qcow2")
+	st, err := os.Stat(disk)
+	if err != nil || st.Size() == 0 {
+		return false, nil
+	}
+	if strings.TrimSpace(qemuImgPath) == "" {
+		qemuImgPath = "qemu-img"
+	}
+	tmp, err := os.CreateTemp("", "reims-mbr-*.bin")
+	if err != nil {
+		return false, err
+	}
+	tmpPath := tmp.Name()
+	_ = tmp.Close()
+	defer os.Remove(tmpPath)
+	code, _ := apfsRun([]string{qemuImgPath, "dd", "-f", "qcow2", "-O", "raw",
+		"bs=512", "count=2", "if=" + disk, "of=" + tmpPath}, 30*time.Second)
+	if code != 0 {
+		return false, nil
+	}
+	raw, err := os.ReadFile(tmpPath)
+	if err != nil || len(raw) < 512 {
+		return false, nil
+	}
+	// GPT header at LBA 1.
+	if len(raw) >= 1024 && string(raw[512:520]) == "EFI PART" {
+		return true, nil
+	}
+	mbr := raw[:512]
+	if mbr[510] != 0x55 || mbr[511] != 0xAA {
+		return false, nil
+	}
+	// Four 16-byte MBR partition entries starting at 0x1BE: a non-zero
+	// partition type (byte 4) with a non-zero start LBA marks a real partition.
+	for off := 0x1BE; off < 0x1FE; off += 16 {
+		entry := mbr[off : off+16]
+		if entry[4] != 0 && (entry[8] != 0 || entry[9] != 0 || entry[10] != 0 || entry[11] != 0) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // EjectLinuxISO marks the VM as installed so later boots no longer attach the
-// install ISO and boot from the system disk instead.
+// install ISO and boot from the system disk instead. It refuses to do so when
+// the system disk has no boot partition yet, preventing a half-finished
+// installation from being mistaken for a completed one.
 func (a *App) EjectLinuxISO(name string) error {
 	vmDir, conf, err := a.loadLinuxVM(name)
 	if err != nil {
 		return err
+	}
+	_, qemuImgPath := linuxQEMUPaths(a)
+	if ok, err := linuxVMDiskHasBootPartition(vmDir, qemuImgPath); err != nil {
+		return err
+	} else if !ok {
+		return fmt.Errorf("系统盘尚未完成分区/引导写入，不能弹出安装镜像；请先在虚拟机内完成系统安装，看到能从硬盘启动后再弹出")
 	}
 	conf.Installed = true
 	data, _ := json.MarshalIndent(conf, "", "  ")
@@ -1623,9 +1718,19 @@ func (a *App) startLinuxVM(vmDir string) error {
 	if err := json.Unmarshal(confData, &conf); err != nil {
 		return err
 	}
-	qemuPath, _ := linuxQEMUPaths(a)
+	qemuPath, qemuImgPath := linuxQEMUPaths(a)
 	if qemuPath == "" {
 		return fmt.Errorf("找不到 qemu-system-x86_64")
+	}
+	// Auto-detect EFI/GPT-installed disks (e.g. Phoenix OS UEFI installs) when
+	// no firmware was explicitly set, so booting from the system disk after
+	// ejecting the installer does not fail with "This is not a bootable disk".
+	if strings.TrimSpace(conf.Firmware) == "" && linuxVMDiskIsEFI(vmDir, qemuImgPath) {
+		conf.Firmware = "uefi"
+		if out, err := json.MarshalIndent(conf, "", "  "); err == nil {
+			_ = os.WriteFile(filepath.Join(vmDir, "linux-vm.json"), out, 0o644)
+		}
+		a.emitLog("linux-vm", "Auto-detected EFI disk for "+filepath.Base(vmDir)+", enabling UEFI (OVMF)")
 	}
 	if conf.CPUs < 1 {
 		conf.CPUs = 2
@@ -2023,6 +2128,14 @@ func (a *App) startLinuxVM(vmDir string) error {
 	cmd := exec.Command(qemuPath, args...)
 	env := removeEnv(os.Environ(), "REIMS_VGPU_WINDOW")
 	env = setEnv(env, "REIMS_VGPU_LOG", "warn")
+	// Pass the selected host Vulkan ICD to QEMU / reims-vgpu so the "显卡"
+	// choice in Advanced settings actually selects the physical GPU.
+	if gpu := strings.TrimSpace(conf.GPU); gpu != "" && !strings.EqualFold(gpu, "auto") {
+		if st, err := os.Stat(gpu); err == nil && !st.IsDir() && strings.HasSuffix(strings.ToLower(gpu), ".json") {
+			env = setEnv(env, "VK_ICD_FILENAMES", gpu)
+			env = setEnv(env, "VK_DRIVER_FILES", gpu)
+		}
+	}
 	if os.Getenv("DISPLAY") == "" {
 		env = setEnv(env, "DISPLAY", ":0")
 	}

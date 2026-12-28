@@ -47,6 +47,8 @@ export type LinuxVMImage = Model<app.LinuxVMImage>
 export type LinuxVMNetworkSettings = Model<app.LinuxVMNetworkSettings>
 export type LinuxVMInfo = Model<app.LinuxVMInfo>
 export type LinuxOSInfo = Model<app.LinuxOSInfo>
+export type VMCreateCheckItem = Model<app.VMCreateCheckItem>
+export type VMCreateCheckReport = Model<app.VMCreateCheckReport>
 
 export type HostReport = Omit<Model<host.Report>, 'gpus' | 'recommended_gpu' | 'capabilities'> & {
   capabilities?: HostCapabilities

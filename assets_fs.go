@@ -144,7 +144,7 @@ type decompressedAssetFile struct {
 func (f *decompressedAssetFile) Stat() (fs.FileInfo, error) {
 	return decompressedAssetInfo{name: f.name, size: f.size, modTime: f.modTime}, nil
 }
-func (f *decompressedAssetFile) Read(p []byte) (int, error)             { return f.r.Read(p) }
+func (f *decompressedAssetFile) Read(p []byte) (int, error)              { return f.r.Read(p) }
 func (f *decompressedAssetFile) ReadAt(p []byte, off int64) (int, error) { return f.r.ReadAt(p, off) }
 func (f *decompressedAssetFile) Seek(off int64, whence int) (int64, error) {
 	return f.r.Seek(off, whence)

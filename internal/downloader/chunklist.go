@@ -18,11 +18,11 @@ const (
 
 // ChunkSpec describes one independently verifiable chunk of a download.
 type ChunkSpec struct {
-	Index    int
-	Offset   int64
-	Size     int64
-	HasHash  bool
-	SHA256   [32]byte
+	Index   int
+	Offset  int64
+	Size    int64
+	HasHash bool
+	SHA256  [32]byte
 }
 
 // Chunklist is a parsed Apple CNKL integrity manifest (.integrityDataV1).

@@ -12,12 +12,12 @@ import (
 )
 
 const (
-	wmLButtonDown  = 0x0201
-	wmRButtonDown  = 0x0204
-	wmMButtonDown  = 0x0207
-	wmXButtonDown  = 0x020B
-	llkhfLowerInj  = 0x00000002
-	llmhfLowerInj  = 0x00000002
+	wmLButtonDown = 0x0201
+	wmRButtonDown = 0x0204
+	wmMButtonDown = 0x0207
+	wmXButtonDown = 0x020B
+	llkhfLowerInj = 0x00000002
+	llmhfLowerInj = 0x00000002
 )
 
 type takeoverHookBinding struct {
@@ -83,7 +83,7 @@ func takeoverKbdLowLevelProc(nCode int32, wParam uintptr, kb *takeoverKbdLLHookS
 
 func takeoverMouseLowLevelProc(nCode int32, wParam uintptr, ms *msLLHookStruct) uintptr {
 	if nCode == hcAction && ms != nil {
-		if (ms.flags&(llmhfInjected|llmhfLowerInj)) == 0 {
+		if (ms.flags & (llmhfInjected | llmhfLowerInj)) == 0 {
 			if b := activeTakeoverBinding.Load(); b != nil && b.mon != nil {
 				mon := b.mon
 				if target, ok := mon.matchVMClientAtPoint(ms.pt); ok {

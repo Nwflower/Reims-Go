@@ -53,4 +53,3 @@ func TestCLILinkEnableActivatesStaticLocalePackWithoutCrashSentinel(t *testing.T
 		t.Fatalf("run(--lang ja-JP --help) = (%q, %v), want (ja-JP, nil)", loc, err)
 	}
 }
-

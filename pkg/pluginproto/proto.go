@@ -61,7 +61,7 @@ var HostMethods = map[string]MethodSpec{
 		Summary: "Show a host notification.",
 	},
 	"host/audit": {
-		Status: StatusStable,
+		Status:  StatusStable,
 		Summary: "Append one line to the plugin's audit log (rate limited).",
 	},
 	"host/vm.spawn": {
@@ -73,7 +73,7 @@ var HostMethods = map[string]MethodSpec{
 		Summary: "Terminate a process this plugin started, by pid or by VM ref.",
 	},
 	"host/vm.isRunning": {
-		Status: StatusStable,
+		Status:  StatusStable,
 		Summary: "Report whether a process this plugin started is still alive.",
 	},
 	"host/vm.reportState": {

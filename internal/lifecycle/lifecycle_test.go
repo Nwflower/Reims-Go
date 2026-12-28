@@ -283,8 +283,8 @@ func TestSuspendResumeDiscardRouting(t *testing.T) {
 
 type testPostDeleteCleanupError struct{ err error }
 
-func (e *testPostDeleteCleanupError) Error() string      { return e.err.Error() }
-func (e *testPostDeleteCleanupError) Unwrap() error      { return e.err }
+func (e *testPostDeleteCleanupError) Error() string        { return e.err.Error() }
+func (e *testPostDeleteCleanupError) Unwrap() error        { return e.err }
 func (e *testPostDeleteCleanupError) VMUnregistered() bool { return true }
 
 func TestDeleteResolvedEmitsDeletedOnPostUnregisterCleanupError(t *testing.T) {

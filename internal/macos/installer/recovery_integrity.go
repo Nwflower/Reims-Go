@@ -73,6 +73,10 @@ func verifyRecoveryImage(ctx context.Context, path string, cl *downloader.Chunkl
 	if info.Size() != cl.TotalSize {
 		return fmt.Errorf("recovery image size %d differs from signed size %d", info.Size(), cl.TotalSize)
 	}
+	return verifyChunks(ctx, f, cl)
+}
+
+func verifyChunks(ctx context.Context, f io.Reader, cl *downloader.Chunklist) error {
 	hash := sha256.New()
 	for _, chunk := range cl.Chunks {
 		if err := ctx.Err(); err != nil {
@@ -80,10 +84,10 @@ func verifyRecoveryImage(ctx context.Context, path string, cl *downloader.Chunkl
 		}
 		hash.Reset()
 		if _, err := io.CopyN(hash, f, chunk.Size); err != nil {
-			return fmt.Errorf("read recovery image chunk %d: %w", chunk.Index, err)
+			return fmt.Errorf("read image chunk %d: %w", chunk.Index, err)
 		}
 		if !bytes.Equal(hash.Sum(nil), chunk.SHA256[:]) {
-			return fmt.Errorf("recovery image chunk %d differs from its signed checksum", chunk.Index)
+			return fmt.Errorf("image chunk %d differs from its checksum", chunk.Index)
 		}
 	}
 	return nil

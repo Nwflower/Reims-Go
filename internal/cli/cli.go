@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/Nwflower/reims-go/internal/android/androiddriver"
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/dataroot"
 	"github.com/Nwflower/reims-go/internal/host"
@@ -59,6 +61,12 @@ func run(args []string) (i18n.Locale, error) {
 	}
 	usage := len(rest) == 0 || *helpFlag || *hFlag
 	loc := i18n.EffectiveLocale(i18n.ParsePreference(*langFlag))
+	if !usage && rest[0] == "adb-shell" {
+		if len(rest) != 2 {
+			return loc, fmt.Errorf("usage: reims-go adb-shell 127.0.0.1:PORT")
+		}
+		return loc, (&androiddriver.ADBClient{}).InteractiveShell(context.Background(), rest[1], os.Stdin, os.Stdout)
+	}
 	safeRead := usage || readOnlySafeCommand(rest[0]) && rest[0] != "doctor"
 	var root dataroot.Status
 	var release func()

@@ -4,6 +4,7 @@ package packetbridge
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -16,6 +17,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/testutil/socketdir"
+	"golang.org/x/sys/windows"
 )
 
 func TestPeerHelperProcess(t *testing.T) {
@@ -135,6 +137,11 @@ func TestPeerRejectsTCPEvenWithMatchingProcess(t *testing.T) {
 			}
 			defer l.Close()
 			client, err := net.DialTimeout("tcp", l.Addr().String(), time.Second)
+			// Windows policy may permit an IPv6 bind but deny even a loopback connect.
+			// Keep the real IPv4 peer mandatory and never skip an authorization failure.
+			if addr == "[::1]:0" && errors.Is(err, windows.WSAEACCES) {
+				t.Skipf("IPv6 loopback blocked by host policy: %v", err)
+			}
 			if err != nil {
 				t.Fatal(err)
 			}

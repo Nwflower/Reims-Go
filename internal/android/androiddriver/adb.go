@@ -1,12 +1,13 @@
 // Package androiddriver implements the Reims-Go Android guest driver backed by
 // the standalone Rust WHP runtime reims-vmm (zero QEMU), supporting UEFI
 // x86_64 Android ISOs (Bliss OS / Android-x86), sparse persistent data disks,
-// virtio-gpu/input ConsoleDriver, and official platform-tools ADB integration.
+// virtio-gpu/input ConsoleDriver, and built-in ADB integration.
 package androiddriver
 
 import (
 	"archive/zip"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -14,22 +15,27 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/executil"
 )
 
-// ADBClient locates or extracts the official Google Android platform-tools
-// adb.exe binary and runs hidden adb commands against a VM's forwarded port.
+// ADBClient defaults to the guest's forwarded loopback adbd port. Only
+// explicit configuration selects an external executable or smart socket.
 type ADBClient struct {
-	DataRoot string
-	ExePath  string
+	DataRoot   string
+	ExePath    string
+	ServerAddr string
 }
 
 // ResolveExecutable locates adb.exe from explicit config, DataRoot tools/images
 // cache (auto-extracting official platform-tools-latest-windows.zip when
 // present), local Android SDK, or PATH.
 func (a *ADBClient) ResolveExecutable() (string, error) {
-	if p := strings.TrimSpace(a.ExePath); p != "" && isFile(p) {
+	if p := strings.TrimSpace(a.ExePath); a.ExePath != "" {
+		if !isFile(p) {
+			return "", fmt.Errorf("configured adb executable %q not found", p)
+		}
 		return p, nil
 	}
 	root := strings.TrimSpace(a.DataRoot)
@@ -78,11 +84,35 @@ func (a *ADBClient) ResolveExecutable() (string, error) {
 
 // Connect runs `adb connect <serial>`.
 func (a *ADBClient) Connect(ctx context.Context, serial string) (string, error) {
-	return a.run(ctx, "connect", strings.TrimSpace(serial))
+	serial = strings.TrimSpace(serial)
+	if a.ExePath != "" {
+		return a.run(ctx, "connect", serial)
+	}
+	s, err := a.open(ctx, serial, "")
+	if err != nil {
+		return "", err
+	}
+	defer s.Close()
+	return "connected to " + serial, nil
 }
 
 // Shell executes a shell command on the specified adb serial target.
 func (a *ADBClient) Shell(ctx context.Context, serial string, args ...string) (string, error) {
+	if a.ExePath == "" {
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		defer cancel()
+		s, err := a.open(ctx, strings.TrimSpace(serial), "shell:"+strings.Join(args, " "))
+		if err != nil {
+			return "", err
+		}
+		defer s.Close()
+		const limit = 16 << 20
+		out, err := io.ReadAll(io.LimitReader(s, limit+1))
+		if len(out) > limit {
+			return "", errors.New("ADB shell output exceeds 16 MiB")
+		}
+		return strings.TrimSpace(string(out)), adbError(ctx, err)
+	}
 	full := append([]string{"-s", strings.TrimSpace(serial), "shell"}, args...)
 	return a.run(ctx, full...)
 }
@@ -92,11 +122,30 @@ func (a *ADBClient) InstallAPK(ctx context.Context, serial, apkPath string) (str
 	if !isFile(apkPath) {
 		return "", fmt.Errorf("APK file %q does not exist", apkPath)
 	}
-	return a.run(ctx, "-s", strings.TrimSpace(serial), "install", "-r", apkPath)
+	if a.ExePath != "" {
+		return a.run(ctx, "-s", strings.TrimSpace(serial), "install", "-r", apkPath)
+	}
+	remote := "/data/local/tmp/reims-" + rand.Text() + ".apk"
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = a.Shell(cleanup, serial, "rm", "-f", remote)
+	}()
+	if err := a.Push(ctx, serial, apkPath, remote); err != nil {
+		return "", err
+	}
+	out, err := a.Shell(ctx, serial, "pm", "install", "-r", remote)
+	if err == nil && !strings.HasSuffix(out, "Success") {
+		err = fmt.Errorf("ADB install: %s", out)
+	}
+	return out, err
 }
 
 // KillServer terminates the host adb daemon so no background process lingers.
 func (a *ADBClient) KillServer(ctx context.Context) error {
+	if a.ExePath == "" {
+		return nil
+	}
 	_, err := a.run(ctx, "kill-server")
 	return err
 }

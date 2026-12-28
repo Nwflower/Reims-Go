@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"net/netip"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -57,6 +58,11 @@ func rdpTarget(ep driver.VMEndpoint) string {
 	return host + ":" + strconv.Itoa(port)
 }
 
+func localADBEndpoint(serial string) bool {
+	addr, err := netip.ParseAddrPort(serial)
+	return err == nil && addr.Addr().IsLoopback() && addr.Port() != 0
+}
+
 // endpointCommandLine is the command a user could paste into a terminal to
 // reach the endpoint. Every field was validated by driver.ValidateEndpoint.
 func endpointCommandLine(ep driver.VMEndpoint) (string, error) {
@@ -65,6 +71,9 @@ func endpointCommandLine(ep driver.VMEndpoint) (string, error) {
 	}
 	switch ep.Kind {
 	case driver.EndpointADB:
+		if localADBEndpoint(ep.Serial) {
+			return "reims-go adb-shell " + ep.Serial, nil
+		}
 		return "adb -s " + ep.Serial, nil
 	case driver.EndpointWSL:
 		return "wsl.exe -d " + ep.Distro, nil
@@ -122,7 +131,14 @@ func buildEndpointLaunch(vmName string, ep driver.VMEndpoint, action string, loo
 	case driver.EndpointADB:
 		switch action {
 		case endpointActionDefault, endpointActionShell:
-			// The host does not bundle adb; it needs the Android SDK tools.
+			if localADBEndpoint(ep.Serial) {
+				exe, err := os.Executable()
+				if err != nil {
+					return launchSpec{}, err
+				}
+				return terminalLaunch(lookPath, vmName, exe, "adb-shell", ep.Serial), nil
+			}
+			// Non-TCP serials belong to an external emulator or USB device.
 			if _, err := lookPath("adb"); err != nil {
 				return launchSpec{}, fmt.Errorf("adb was not found on PATH; install the Android platform tools")
 			}

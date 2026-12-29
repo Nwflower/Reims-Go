@@ -82,6 +82,34 @@ func WindowDriverOf(d Driver) (WindowDriver, bool) {
 	return wd, true
 }
 
+// NativeDisplayDriverOf returns d as a NativeDisplayDriver only when d
+// implements the interface and explicitly declares CapNativeDisplay (D3).
+// Empty capability lists are never treated as supporting native display.
+func NativeDisplayDriverOf(d Driver) (NativeDisplayDriver, bool) {
+	if d == nil {
+		return nil, false
+	}
+	nd, ok := d.(NativeDisplayDriver)
+	if !ok || !HasCapability(d.Capabilities(), CapNativeDisplay) {
+		return nil, false
+	}
+	return nd, true
+}
+
+// GracefulShutdownDriverOf returns d as a GracefulShutdownDriver only when d
+// implements the interface and explicitly declares CapGracefulShutdown (D3).
+// Empty capability lists are never treated as supporting graceful shutdown.
+func GracefulShutdownDriverOf(d Driver) (GracefulShutdownDriver, bool) {
+	if d == nil {
+		return nil, false
+	}
+	gs, ok := d.(GracefulShutdownDriver)
+	if !ok || !HasCapability(d.Capabilities(), CapGracefulShutdown) {
+		return nil, false
+	}
+	return gs, true
+}
+
 // OptimizationAdvisorOf returns d as an OptimizationAdvisor only when d
 // implements the interface and (for sidecar drivers) explicitly declares
 // CapOptimizations.

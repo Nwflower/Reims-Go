@@ -3,11 +3,13 @@ package driver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/plugin"
@@ -42,9 +44,11 @@ const (
 
 	// CapHosted marks VMs the driver runs itself: the host does not spawn,
 	// watch, pin or window-manage a process for them.
-	CapHosted     = "hosted"
-	CapWindow     = "window" // a hosted driver can bring its own viewer forward
-	CapConsole    = "console"
+	CapHosted           = "hosted"
+	CapWindow           = "window" // a hosted driver can bring its own viewer forward
+	CapNativeDisplay    = "native_display"
+	CapGracefulShutdown = "graceful_shutdown"
+	CapConsole          = "console"
 	CapTPM        = "tpm"
 	CapRDP        = "rdp"
 	CapADB        = "adb"
@@ -251,6 +255,45 @@ type OptimizationAdvisor interface {
 // clones, custom actions) (§5.3).
 type ActionDriver interface {
 	InvokeAction(ctx context.Context, vmName, action string, params map[string]any) (any, error)
+}
+
+// Sentinel errors for separated graceful shutdown and generation-checked force stop.
+var (
+	ErrGracefulShutdownTimeout   = errors.New("graceful shutdown timed out without forced termination")
+	ErrSessionGenerationMismatch = errors.New("VM session generation mismatch")
+	ErrVMNotRunning              = errors.New("VM is not running")
+)
+
+// NativeDisplayState describes a driver-managed native display window and its
+// verified host process identity for hotkey, fullscreen, and first-frame gates.
+type NativeDisplayState struct {
+	SessionGen          uint64 `json:"session_gen,omitempty"`
+	WindowGen           uint64 `json:"window_gen,omitempty"`
+	DisplayPID          uint32 `json:"display_pid,omitempty"`
+	ProcessCreateTime   int64  `json:"process_create_time,omitempty"`
+	Active              bool   `json:"active,omitempty"`
+	WindowCreated       bool   `json:"window_created,omitempty"`
+	Fullscreen          bool   `json:"fullscreen,omitempty"`
+	FullscreenPresented bool   `json:"fullscreen_presented,omitempty"`
+	Width               int    `json:"width,omitempty"`
+	Height              int    `json:"height,omitempty"`
+	FrameCount          uint64 `json:"frame_count,omitempty"`
+	HWND                uint64 `json:"hwnd,omitempty"`
+}
+
+// NativeDisplayDriver is an optional interface (gated by CapNativeDisplay, D3)
+// for hosted drivers that own a native host display window.
+type NativeDisplayDriver interface {
+	DisplayState(ctx context.Context, name string) (NativeDisplayState, error)
+	SetFullscreen(ctx context.Context, name string, fullscreen bool) (bool, error)
+	FocusDisplay(ctx context.Context, name string) error
+}
+
+// GracefulShutdownDriver separates non-killing graceful ACPI/guest shutdown
+// requests from explicit user-confirmed, session-generation-bound force stops.
+type GracefulShutdownDriver interface {
+	RequestGracefulShutdown(ctx context.Context, name string, waitTimeout time.Duration) error
+	ForceStop(ctx context.Context, name string, expectedSessionGen uint64) error
 }
 
 // WindowDriver lets a hosted driver bring its own guest viewer forward.

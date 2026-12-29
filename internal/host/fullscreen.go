@@ -9,6 +9,16 @@ import (
 // ErrDisplayWindowNotFound indicates that the process has no matching display window.
 var ErrDisplayWindowNotFound = errors.New("no display window found")
 
+// DisplayWindowFilter customizes candidate window matching for
+// FindProcessDisplayWindow.
+type DisplayWindowFilter struct {
+	MinWidth               int32
+	MinHeight              int32
+	AllowMinimizedRestored bool
+	ExcludeClassPrefixes   []string
+	PreferLargestArea      bool
+}
+
 const (
 	wsCaption     = 0x00C00000
 	wsThickFrame  = 0x00040000

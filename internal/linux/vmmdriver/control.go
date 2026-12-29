@@ -156,13 +156,13 @@ type rpcRequest struct {
 
 type rpcEnvelope struct {
 	ID       uint64          `json:"id,omitempty"`
-	Event    string          `json:"event,omitempty"`
 	Protocol int             `json:"protocol,omitempty"`
 	PID      int             `json:"pid,omitempty"`
 	Forwards []PortForward   `json:"forwards,omitempty"`
-	OK       *bool           `json:"ok,omitempty"`
-	Result   json.RawMessage `json:"result,omitempty"`
-	Error    json.RawMessage `json:"error,omitempty"`
+	ControlEvent
+	OK     *bool           `json:"ok,omitempty"`
+	Result json.RawMessage `json:"result,omitempty"`
+	Error  json.RawMessage `json:"error,omitempty"`
 }
 
 type rpcResponse struct {
@@ -170,15 +170,30 @@ type rpcResponse struct {
 	err    error
 }
 
+const (
+	writeJobQueued   int32 = 0
+	writeJobWriting  int32 = 1
+	writeJobCanceled int32 = 2
+	writeQueueCap          = 32
+)
+
+type writeJob struct {
+	id      uint64
+	ctx     context.Context
+	payload []byte
+	state   atomic.Int32
+	done    chan error
+}
+
 // ControlClient manages a Control Plane v1 JSON-lines session with a single
 // running reims-vmm process.
 type ControlClient struct {
 	proc           Process
-	writeMu        sync.Mutex
 	nextID         atomic.Uint64
 	mu             sync.Mutex
 	pending        map[uint64]chan rpcResponse
 	forwards       []PortForward
+	capabilities   []string
 	pid            int
 	ready          bool
 	exited         bool
@@ -188,6 +203,13 @@ type ControlClient struct {
 	lastPtrX       uint32
 	lastPtrY       uint32
 	hasLastPtr     bool
+
+	events      controlEventBus
+	acpiClaimed atomic.Bool
+	acpiOutcome atomic.Uint32
+	writeQueue  chan *writeJob
+	closedCh    chan struct{}
+	closeOnce   sync.Once
 
 	readyCh    chan ReadyEvent
 	stderrDone chan struct{}
@@ -202,6 +224,8 @@ func StartControlClient(ctx context.Context, proc Process, onExit func(ExitStatu
 		proc:       proc,
 		pending:    make(map[uint64]chan rpcResponse),
 		pid:        proc.PID(),
+		writeQueue: make(chan *writeJob, writeQueueCap),
+		closedCh:   make(chan struct{}),
 		readyCh:    make(chan ReadyEvent, 1),
 		stderrDone: make(chan struct{}),
 		doneCh:     make(chan struct{}),
@@ -209,6 +233,7 @@ func StartControlClient(ctx context.Context, proc Process, onExit func(ExitStatu
 	}
 
 	go c.drainStderr(stderrSink)
+	go c.writeLoop()
 	go c.readStdout()
 	go c.monitorExit()
 
@@ -262,6 +287,7 @@ func (c *ControlClient) readStdout() {
 	defer r.Close()
 	defer func() {
 		c.failPending(errors.New("reims-vmm control stream closed"))
+		c.events.close()
 		c.mu.Lock()
 		alreadyReady := c.ready
 		c.mu.Unlock()
@@ -293,13 +319,16 @@ func (c *ControlClient) readStdout() {
 				}
 				c.mu.Lock()
 				c.ready = true
-				if ev.PID > 0 {
+				// Never let an untrusted ready.pid overwrite a known OS-spawned PID.
+				if c.pid <= 0 && ev.PID > 0 {
 					c.pid = ev.PID
 				}
 				c.forwards = append([]PortForward(nil), ev.Forwards...)
 				c.mu.Unlock()
 				c.readyCh <- ev
+				continue
 			}
+			c.events.record(env.ControlEvent)
 			continue
 		}
 		if env.ID != 0 {
@@ -327,19 +356,23 @@ func parseRPCError(env rpcEnvelope) error {
 	if len(env.Error) > 0 && string(env.Error) != "null" {
 		var msg string
 		if json.Unmarshal(env.Error, &msg) == nil && msg != "" {
-			return fmt.Errorf("reims-vmm rpc error: %s", msg)
+			return &RPCError{Message: msg}
 		}
 		var errObj struct {
 			Code    any    `json:"code"`
 			Message string `json:"message"`
 		}
-		if json.Unmarshal(env.Error, &errObj) == nil && errObj.Message != "" {
-			return fmt.Errorf("reims-vmm rpc error: %s", errObj.Message)
+		if json.Unmarshal(env.Error, &errObj) == nil && (errObj.Message != "" || errObj.Code != nil) {
+			code := ""
+			if errObj.Code != nil {
+				code = fmt.Sprint(errObj.Code)
+			}
+			return &RPCError{Code: code, Message: errObj.Message}
 		}
-		return fmt.Errorf("reims-vmm rpc error: %s", string(env.Error))
+		return &RPCError{Message: string(env.Error)}
 	}
 	if env.OK != nil && !*env.OK {
-		return errors.New("reims-vmm rpc returned ok=false")
+		return &RPCError{Message: "ok=false"}
 	}
 	return nil
 }
@@ -350,8 +383,27 @@ func (c *ControlClient) failPending(err error) {
 	pending := c.pending
 	c.pending = make(map[uint64]chan rpcResponse)
 	c.mu.Unlock()
+	c.closeOnce.Do(func() {
+		close(c.closedCh)
+		// Closing stdin unblocks any writeLoop stuck on a full pipe once the
+		// control stream disconnects (even if the child process stays alive).
+		if stdin := c.proc.Stdin(); stdin != nil {
+			_ = stdin.Close()
+		}
+	})
 	for _, ch := range pending {
 		ch <- rpcResponse{err: err}
+	}
+}
+
+func (c *ControlClient) isStreamClosed() bool {
+	select {
+	case <-c.closedCh:
+		return true
+	case <-c.doneCh:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -378,10 +430,78 @@ func (c *ControlClient) monitorExit() {
 	close(c.doneCh)
 }
 
+func (c *ControlClient) writeLoop() {
+	drainClosed := func() {
+		for {
+			select {
+			case job := <-c.writeQueue:
+				if job.state.CompareAndSwap(writeJobQueued, writeJobCanceled) {
+					job.done <- errors.New("reims-vmm control connection is closed")
+				}
+			default:
+				return
+			}
+		}
+	}
+	for {
+		select {
+		case <-c.closedCh:
+			drainClosed()
+			return
+		case <-c.doneCh:
+			drainClosed()
+			return
+		case job := <-c.writeQueue:
+			if c.isStreamClosed() {
+				if job.state.CompareAndSwap(writeJobQueued, writeJobCanceled) {
+					job.done <- errors.New("reims-vmm control connection is closed")
+				}
+				drainClosed()
+				return
+			}
+			if job.ctx != nil && job.ctx.Err() != nil {
+				if job.state.CompareAndSwap(writeJobQueued, writeJobCanceled) {
+					job.done <- job.ctx.Err()
+				}
+				continue
+			}
+			// Atomically arbitrate write authorization against caller cancellation.
+			if !job.state.CompareAndSwap(writeJobQueued, writeJobWriting) {
+				continue
+			}
+			stdin := c.proc.Stdin()
+			if stdin == nil {
+				job.done <- errors.New("reims-vmm stdin is closed")
+				continue
+			}
+			_, err := stdin.Write(job.payload)
+			job.done <- err
+		}
+	}
+}
+
+// tryCancelQueuedWrite attempts to cancel a queued write before writeLoop
+// authorizes it and reports whether writeLoop had already entered writeJobWriting.
+func tryCancelQueuedWrite(job *writeJob) (attempted bool) {
+	job.state.CompareAndSwap(writeJobQueued, writeJobCanceled)
+	return job.state.Load() == writeJobWriting
+}
+
 // Call executes one Control Plane v1 JSON-lines RPC request.
 func (c *ControlClient) Call(ctx context.Context, method string, params any, out any) error {
+	_, err := c.callTracked(ctx, method, params, out)
+	return err
+}
+
+// callTracked executes an RPC over the single bounded writer and atomically
+// reports whether the write was authorized to touch stdin (distinguishing
+// guaranteed not_sent from indeterminate/sent).
+func (c *ControlClient) callTracked(ctx context.Context, method string, params any, out any) (bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
 	}
 	id := c.nextID.Add(1)
 	respCh := make(chan rpcResponse, 1)
@@ -389,7 +509,7 @@ func (c *ControlClient) Call(ctx context.Context, method string, params any, out
 	c.mu.Lock()
 	if c.closed || c.exited {
 		c.mu.Unlock()
-		return errors.New("reims-vmm control connection is closed")
+		return false, errors.New("reims-vmm control connection is closed")
 	}
 	c.pending[id] = respCh
 	c.mu.Unlock()
@@ -397,54 +517,77 @@ func (c *ControlClient) Call(ctx context.Context, method string, params any, out
 	payload, err := json.Marshal(rpcRequest{ID: id, Method: method, Params: params})
 	if err != nil {
 		c.removePending(id)
-		return err
+		return false, err
 	}
 	payload = append(payload, '\n')
 
-	writeDone := make(chan error, 1)
-	go func() {
-		c.writeMu.Lock()
-		defer c.writeMu.Unlock()
-		if c.isDone() {
-			writeDone <- errors.New("reims-vmm control connection is closed")
-			return
-		}
-		stdin := c.proc.Stdin()
-		if stdin == nil {
-			writeDone <- errors.New("reims-vmm stdin is closed")
-			return
-		}
-		_, err := stdin.Write(payload)
-		writeDone <- err
-	}()
+	job := &writeJob{
+		id:      id,
+		ctx:     ctx,
+		payload: payload,
+		done:    make(chan error, 1),
+	}
 	select {
-	case writeErr := <-writeDone:
-		if writeErr != nil {
-			c.removePending(id)
-			return fmt.Errorf("write control request %s: %w", method, writeErr)
-		}
+	case c.writeQueue <- job:
 	case <-ctx.Done():
 		c.removePending(id)
-		return ctx.Err()
+		return false, ctx.Err()
+	case <-c.closedCh:
+		c.removePending(id)
+		return false, errors.New("reims-vmm control connection is closed")
 	case <-c.doneCh:
 		c.removePending(id)
-		return errors.New("reims-vmm exited while writing control request")
+		return false, errors.New("reims-vmm control connection is closed")
+	}
+
+	select {
+	case writeErr := <-job.done:
+		if writeErr != nil {
+			c.removePending(id)
+			return job.state.Load() == writeJobWriting, fmt.Errorf("write control request %s: %w", method, writeErr)
+		}
+	case <-ctx.Done():
+		// Arbitrate cancellation BEFORE removing pending entry; only writeJobWriting
+		// means the write was authorized (writeLoop may have already set writeJobCanceled).
+		attempted := tryCancelQueuedWrite(job)
+		c.removePending(id)
+		return attempted, ctx.Err()
+	case <-c.closedCh:
+		attempted := tryCancelQueuedWrite(job)
+		c.removePending(id)
+		if !attempted {
+			return false, errors.New("reims-vmm control connection closed while queueing request")
+		}
+		return true, errors.New("reims-vmm control connection closed while writing request")
+	case <-c.doneCh:
+		attempted := tryCancelQueuedWrite(job)
+		c.removePending(id)
+		if !attempted {
+			return false, errors.New("reims-vmm exited while queueing control request")
+		}
+		return true, errors.New("reims-vmm exited while writing control request")
 	}
 
 	select {
 	case resp := <-respCh:
 		if resp.err != nil {
-			return resp.err
+			return true, resp.err
 		}
 		if out != nil && len(resp.result) > 0 && string(resp.result) != "null" {
 			if err := json.Unmarshal(resp.result, out); err != nil {
-				return fmt.Errorf("decode %s response: %w", method, err)
+				return true, fmt.Errorf("decode %s response: %w", method, err)
 			}
 		}
-		return nil
+		return true, nil
 	case <-ctx.Done():
 		c.removePending(id)
-		return ctx.Err()
+		return true, ctx.Err()
+	case <-c.closedCh:
+		c.removePending(id)
+		return true, errors.New("reims-vmm control connection closed before replying to request")
+	case <-c.doneCh:
+		c.removePending(id)
+		return true, errors.New("reims-vmm exited before replying to control request")
 	}
 }
 
@@ -454,10 +597,23 @@ func (c *ControlClient) removePending(id uint64) {
 	c.mu.Unlock()
 }
 
-// Hello performs the `hello` RPC handshake.
+// Hello performs the `hello` RPC handshake and caches any advertised capabilities.
 func (c *ControlClient) Hello(ctx context.Context) (map[string]any, error) {
 	var res map[string]any
 	err := c.Call(ctx, "hello", map[string]any{"protocol": ControlProtocolVersion}, &res)
+	if err == nil && res != nil {
+		if rawCaps, ok := res["capabilities"].([]any); ok {
+			caps := make([]string, 0, len(rawCaps))
+			for _, item := range rawCaps {
+				if s, ok := item.(string); ok && s != "" {
+					caps = append(caps, s)
+				}
+			}
+			c.mu.Lock()
+			c.capabilities = caps
+			c.mu.Unlock()
+		}
+	}
 	return res, err
 }
 
@@ -466,14 +622,6 @@ func (c *ControlClient) Status(ctx context.Context) (StatusResult, error) {
 	var res StatusResult
 	err := c.Call(ctx, "status", nil, &res)
 	return res, err
-}
-
-// Shutdown sends a `shutdown` RPC with mode `"acpi"` or `"force"`.
-func (c *ControlClient) Shutdown(ctx context.Context, mode string) error {
-	if mode != "acpi" && mode != "force" {
-		return fmt.Errorf("invalid shutdown mode %q", mode)
-	}
-	return c.Call(ctx, "shutdown", map[string]any{"mode": mode}, nil)
 }
 
 // SerialWrite injects input bytes into the guest serial console via `serial.write`.
@@ -501,55 +649,6 @@ func (c *ControlClient) ForwardList(ctx context.Context) ([]PortForward, error) 
 	c.forwards = append([]PortForward(nil), forwards...)
 	c.mu.Unlock()
 	return forwards, nil
-}
-
-// ShutdownGraceful attempts an ACPI shutdown first and falls back to `force`
-// (and finally process Kill) if the guest ignores the ACPI power button.
-func (c *ControlClient) ShutdownGraceful(ctx context.Context, acpiTimeout, forceTimeout time.Duration) error {
-	if acpiTimeout <= 0 {
-		acpiTimeout = defaultACPIShutdownTimeout
-	}
-	if forceTimeout <= 0 {
-		forceTimeout = defaultForceShutdownTimeout
-	}
-	if c.isDone() {
-		return nil
-	}
-
-	acpiCtx, cancelACPI := context.WithTimeout(ctx, acpiTimeout)
-	_ = c.Shutdown(acpiCtx, "acpi")
-	cancelACPI()
-
-	if c.waitDone(acpiTimeout) {
-		return nil
-	}
-	return c.ShutdownForce(ctx, forceTimeout)
-}
-
-// ShutdownForce sends `shutdown {"mode":"force"}` and falls back to Kill if the
-// process does not terminate within forceTimeout.
-func (c *ControlClient) ShutdownForce(ctx context.Context, forceTimeout time.Duration) error {
-	if forceTimeout <= 0 {
-		forceTimeout = defaultForceShutdownTimeout
-	}
-	if c.isDone() {
-		return nil
-	}
-	fCtx, cancel := context.WithTimeout(ctx, forceTimeout)
-	_ = c.Shutdown(fCtx, "force")
-	cancel()
-
-	if c.waitDone(forceTimeout) {
-		return nil
-	}
-	killErr := c.Kill()
-	if !c.waitDone(forceTimeout) {
-		if killErr != nil {
-			return fmt.Errorf("force stop reims-vmm: kill failed (%v) and process did not exit within %s", killErr, forceTimeout)
-		}
-		return fmt.Errorf("force stop reims-vmm: process did not exit within %s after kill", forceTimeout)
-	}
-	return nil
 }
 
 func (c *ControlClient) isDone() bool {

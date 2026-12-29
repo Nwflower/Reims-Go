@@ -105,7 +105,7 @@ func TestFullscreenHotkeySyncWithInputPluginDisabled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantTargets := []host.IMETarget{{VMName: "mac", VMDir: dir, PID: uint32(pid)}}
+	wantTargets := []host.IMETarget{{VMName: "mac", VMDir: dir, PID: uint32(pid), DriverID: driverID}}
 	if got, _ := a.fullscreenHotkeyTargets(a.vm.lastVMs, nil); !slices.Equal(got, wantTargets) {
 		t.Fatalf("fullscreen targets = %+v, want %+v", got, wantTargets)
 	}
@@ -174,5 +174,78 @@ func TestFullscreenHotkeySaveFailure(t *testing.T) {
 	}
 	if got := a.GetFullscreenHotkey(); got.Enabled || got.Hotkey != "F8" || got.HookActive {
 		t.Fatalf("failed save changed app settings: %+v", got)
+	}
+}
+
+type hostedNativeDisplayDriver struct {
+	appSecondDriver
+	caps          []string
+	state         driver.NativeDisplayState
+	fullscreenSet []bool
+	focused       int
+}
+
+func (d *hostedNativeDisplayDriver) Capabilities() []string { return d.caps }
+
+func (d *hostedNativeDisplayDriver) DisplayState(context.Context, string) (driver.NativeDisplayState, error) {
+	return d.state, nil
+}
+
+func (d *hostedNativeDisplayDriver) SetFullscreen(_ context.Context, _ string, fullscreen bool) (bool, error) {
+	d.fullscreenSet = append(d.fullscreenSet, fullscreen)
+	d.state.Fullscreen = fullscreen
+	return fullscreen, nil
+}
+
+func (d *hostedNativeDisplayDriver) FocusDisplay(context.Context, string) error {
+	d.focused++
+	return nil
+}
+
+func TestHostedNativeDisplayFullscreenAndHotkeyTargets(t *testing.T) {
+	const drvID = "reims.driver.linux-vmm"
+	dir := t.TempDir()
+	pid := uint32(os.Getpid())
+	ct, _ := host.ProcessCreateTime(pid)
+	drv := &hostedNativeDisplayDriver{
+		appSecondDriver: appSecondDriver{
+			id: drvID,
+			vms: []driver.VMInfo{
+				{Name: "gui", DriverID: drvID, Directory: dir, State: "running", Capabilities: []string{driver.CapHosted, driver.CapNativeDisplay}},
+				{Name: "headless", DriverID: drvID, Directory: dir, State: "running", Capabilities: []string{driver.CapHosted}},
+			},
+		},
+		caps: []string{driver.CapHosted, driver.CapNativeDisplay},
+		state: driver.NativeDisplayState{
+			SessionGen:        7,
+			DisplayPID:        pid,
+			ProcessCreateTime: ct,
+			Active:            true,
+			WindowCreated:     true,
+		},
+	}
+	a := newDisplayTestApp(t, drv)
+	t.Cleanup(a.display.fullscreenHotkey.Close)
+	vms, err := a.listVMsInternal(context.Background())
+	if err != nil {
+		t.Fatalf("listVMsInternal: %v", err)
+	}
+	targets, _ := a.fullscreenHotkeyTargets(vms, nil)
+	if len(targets) != 1 || targets[0].VMName != "gui" || targets[0].PID != pid || targets[0].SessionGen != 7 || targets[0].DriverID != drvID {
+		t.Fatalf("hosted fullscreen targets = %+v, want single gui target with PID=%d SessionGen=7", targets, pid)
+	}
+
+	// ToggleVMFullscreen routes hosted+CapNativeDisplay VM to NativeDisplayDriver.
+	fs, err := a.ToggleVMFullscreen(drvID, "gui")
+	if err != nil || !fs || !slices.Equal(drv.fullscreenSet, []bool{true}) {
+		t.Fatalf("ToggleVMFullscreen(gui) = (%v, %v), calls=%v", fs, err, drv.fullscreenSet)
+	}
+	// FocusVMWindow routes hosted+CapNativeDisplay VM to FocusDisplay.
+	if err := a.FocusVMWindow(drvID, "gui"); err != nil || drv.focused != 1 {
+		t.Fatalf("FocusVMWindow(gui) err=%v focused=%d", err, drv.focused)
+	}
+	// Hosted VM without instance-level CapNativeDisplay is still rejected.
+	if _, err := a.ToggleVMFullscreen(drvID, "headless"); err == nil {
+		t.Fatal("ToggleVMFullscreen(headless) succeeded, want error")
 	}
 }

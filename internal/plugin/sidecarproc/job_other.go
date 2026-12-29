@@ -23,8 +23,8 @@ func ResumeVMProcess(int) error { return nil }
 func IsBreakawayDenied(error) bool { return false }
 
 type SidecarJob struct {
-	pgid      int
-	closeOnce sync.Once
+	mu   sync.Mutex
+	pgid int
 }
 
 func NewSidecarJob(_ uintptr) (*SidecarJob, error) {
@@ -32,20 +32,39 @@ func NewSidecarJob(_ uintptr) (*SidecarJob, error) {
 }
 
 func (j *SidecarJob) Assign(pid int) error {
-	if j != nil {
-		j.pgid = pid
+	if j == nil {
+		return nil
 	}
+	j.mu.Lock()
+	j.pgid = pid
+	j.mu.Unlock()
 	return nil
+}
+
+// ContainsPID reports whether pid belongs to this sidecar process group.
+func (j *SidecarJob) ContainsPID(pid uint32) bool {
+	if j == nil || pid == 0 {
+		return false
+	}
+	j.mu.Lock()
+	pg := j.pgid
+	j.mu.Unlock()
+	if pg <= 0 {
+		return false
+	}
+	pgid, err := syscall.Getpgid(int(pid))
+	return err == nil && pgid == pg
 }
 
 func (j *SidecarJob) Close() {
 	if j == nil {
 		return
 	}
-	j.closeOnce.Do(func() {
-		if j.pgid > 0 {
-			_ = syscall.Kill(-j.pgid, syscall.SIGKILL)
-			j.pgid = 0
-		}
-	})
+	j.mu.Lock()
+	pg := j.pgid
+	j.pgid = 0
+	j.mu.Unlock()
+	if pg > 0 {
+		_ = syscall.Kill(-pg, syscall.SIGKILL)
+	}
 }

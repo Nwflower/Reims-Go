@@ -100,11 +100,11 @@ export function vmFeatures(vm?: { driver_id?: string; capabilities?: readonly st
     clone: hasCap(caps, 'cow_clone'),
     resize: hasCap(caps, 'resize'),
     affinity: hasCap(caps, 'affinity') && !hosted,
-    fullscreen: !headless && !hosted,
+    fullscreen: !headless && (!hosted || hasCap(caps, 'native_display')),
     screenshot: !headless && (hasCap(caps, 'console') || (hasCap(caps, 'qmp') && !hosted)),
     sendText: hasCap(caps, 'console') || (hasCap(caps, 'qmp') && !hosted),
     suspend: hasCap(caps, 'suspend'),
-    window: runnerReady && !headless && (!hosted || hasCap(caps, 'window')),
+    window: runnerReady && !headless && (!hosted || hasCap(caps, 'window') || hasCap(caps, 'native_display')),
   }
 }
 

@@ -2,8 +2,11 @@ package vmmdriver
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -11,15 +14,18 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/linux/driverutil"
 	rt "github.com/Nwflower/reims-go/internal/runtime"
 )
 
 // Session tracks one supervised VMM and the guest port used by its endpoint.
 type Session struct {
-	client    *ControlClient
-	GuestPort int
-	closeLog  func()
+	client            *ControlClient
+	GuestPort         int
+	SessionGen        uint64
+	ProcessCreateTime int64
+	closeLog          func()
 }
 
 func (s *Session) Client() *ControlClient {
@@ -33,8 +39,37 @@ func (s *Session) Running() bool { return s.Client() != nil && !s.client.isDone(
 // Sessions owns the live processes and the corresponding last-exit records.
 type Sessions struct {
 	mu       sync.Mutex
+	epoch    uint64 // non-zero 40-bit random instance prefix shifted <<24
+	seq      uint64
 	active   map[string]*Session
 	lastExit map[string]ExitStatus
+}
+
+func newSessionEpoch() uint64 {
+	var buf [8]byte
+	var raw uint64
+	if _, err := rand.Read(buf[:]); err == nil {
+		raw = binary.LittleEndian.Uint64(buf[:])
+	} else {
+		raw = uint64(time.Now().UnixNano()) ^ (uint64(os.Getpid()) << 16)
+	}
+	prefix := raw & ((uint64(1) << 40) - 1)
+	if prefix == 0 {
+		prefix = 1
+	}
+	return prefix << 24
+}
+
+func (s *Sessions) nextSessionGenLocked() uint64 {
+	if s.epoch == 0 {
+		s.epoch = newSessionEpoch()
+	}
+	s.seq++
+	if s.seq >= (1 << 24) {
+		s.epoch = newSessionEpoch()
+		s.seq = 1
+	}
+	return s.epoch | s.seq
 }
 
 func (s *Sessions) Lookup(name string) (*Session, ExitStatus, bool) {
@@ -107,6 +142,11 @@ func (s *Sessions) supervise(ctx context.Context, name string, port int, proc Pr
 		closeLog()
 		return err
 	}
+	// Populate engine capabilities via bounded hello handshake before publishing.
+	helloCtx, cancelHello := context.WithTimeout(ctx, time.Second)
+	_, _ = client.Hello(helloCtx)
+	cancelHello()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !client.isDone() {
@@ -114,6 +154,12 @@ func (s *Sessions) supervise(ctx context.Context, name string, port int, proc Pr
 			s.active = make(map[string]*Session)
 		}
 		sess.client = client
+		sess.SessionGen = s.nextSessionGenLocked()
+		if pid := client.PID(); pid > 0 {
+			if ct, ok := host.ProcessCreateTime(uint32(pid)); ok {
+				sess.ProcessCreateTime = ct
+			}
+		}
 		s.active[key] = sess
 		delete(s.lastExit, key)
 	}

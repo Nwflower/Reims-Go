@@ -23,6 +23,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/guesttools"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/nativemode/displayctl"
 	"github.com/Nwflower/reims-go/internal/thumb"
 	"github.com/Nwflower/reims-go/pkg/atomicfile"
 )
@@ -111,8 +112,14 @@ func (a *App) FocusVMWindow(driverID, name string) error {
 		return err
 	}
 	if driver.IsHosted(info.Capabilities) {
-		if driver.HasCapability(info.Capabilities, driver.CapWindow) {
-			return a.showHostedVMWindow(info)
+		a.mu.Lock()
+		router := a.driverRouter
+		a.mu.Unlock()
+		if handled, err := displayctl.FocusHostedDisplay(a.baseCtx(), router, info); handled {
+			if errors.Is(err, driver.ErrVMNotRunning) {
+				return fmt.Errorf("VM %s is not running", info.Name)
+			}
+			return err
 		}
 		ep, ok := driver.PrimaryHostedEndpoint(info.Endpoints)
 		if !ok {
@@ -144,26 +151,6 @@ func (a *App) FocusVMWindow(driverID, name string) error {
 	return nil
 }
 
-func (a *App) showHostedVMWindow(info driver.VMInfo) error {
-	if info.State != "running" {
-		return fmt.Errorf("VM %s is not running", info.Name)
-	}
-	a.mu.Lock()
-	router := a.driverRouter
-	a.mu.Unlock()
-	drv, err := router.DriverByID(info.DriverID)
-	if err != nil {
-		return err
-	}
-	window, ok := driver.WindowDriverOf(drv)
-	if !ok {
-		return fmt.Errorf("driver %q does not provide a viewer", info.DriverID)
-	}
-	ctx, cancel := context.WithTimeout(a.baseCtx(), 10*time.Second)
-	defer cancel()
-	return window.ShowWindow(ctx, info.Name)
-}
-
 // ToggleVMFullscreen switches the running VM's display through its owning driver.
 func (a *App) ToggleVMFullscreen(driverID, name string) (bool, error) {
 	a.mu.Lock()
@@ -178,34 +165,48 @@ func (a *App) ToggleVMFullscreen(driverID, name string) (bool, error) {
 	if vm.State != "running" {
 		return false, i18n.NewCodedError(loc, "E_VM_NOT_RUNNING", "err.vm_not_running", vars, nil)
 	}
+	var (
+		fullscreen bool
+		toggleErr  error
+	)
 	if driver.IsHosted(vm.Capabilities) {
-		// The driver owns a hosted VM's display; the host has no window to resize.
-		return false, i18n.NewCodedError(loc, "E_VM_WINDOW_NOT_FOUND", "err.vm_window_not_found", vars, nil)
+		if vm.Headless {
+			return false, i18n.NewCodedError(loc, "E_VM_HEADLESS", "err.vm_headless", vars, nil)
+		}
+		a.mu.Lock()
+		router := a.driverRouter
+		a.mu.Unlock()
+		var handled bool
+		fullscreen, handled, toggleErr = displayctl.ToggleHostedFullscreen(a.baseCtx(), router, vm)
+		if !handled {
+			return false, i18n.NewCodedError(loc, "E_VM_WINDOW_NOT_FOUND", "err.vm_window_not_found", vars, nil)
+		}
+	} else {
+		if graphics, _ := vm.DriverData["graphics"].(string); graphics == "vmware-svga" {
+			return false, i18n.NewCodedError(loc, "E_FULLSCREEN_VMWARE_SVGA", "err.fullscreen_vmware_svga", vars, nil)
+		}
+		listed, ok := a.polledVMForDriver(vm.DriverID, name)
+		if !ok {
+			return false, i18n.NewCodedError(loc, "E_VM_NOT_RUNNING", "err.vm_not_running", vars, nil)
+		}
+		if vm.Headless || listed.Headless {
+			return false, i18n.NewCodedError(loc, "E_VM_HEADLESS", "err.vm_headless", vars, nil)
+		}
+		rootPID := 0
+		if listed.PID != nil {
+			rootPID = *listed.PID
+		}
+		pids := a.vmProcessPIDs(vm.Ref(), rootPID)
+		if len(pids) == 0 {
+			return false, i18n.NewCodedError(loc, "E_VM_NOT_RUNNING", "err.vm_not_running", vars, nil)
+		}
+		fullscreen, toggleErr = host.ToggleProcessTreeWindowFullscreen(pids)
 	}
-	if graphics, _ := vm.DriverData["graphics"].(string); graphics == "vmware-svga" {
-		return false, i18n.NewCodedError(loc, "E_FULLSCREEN_VMWARE_SVGA", "err.fullscreen_vmware_svga", vars, nil)
+	if errors.Is(toggleErr, host.ErrDisplayWindowNotFound) {
+		return false, i18n.NewCodedError(loc, "E_VM_WINDOW_NOT_FOUND", "err.vm_window_not_found", vars, toggleErr)
 	}
-	listed, ok := a.polledVMForDriver(vm.DriverID, name)
-	if !ok {
-		return false, i18n.NewCodedError(loc, "E_VM_NOT_RUNNING", "err.vm_not_running", vars, nil)
-	}
-	if vm.Headless || listed.Headless {
-		return false, i18n.NewCodedError(loc, "E_VM_HEADLESS", "err.vm_headless", vars, nil)
-	}
-	rootPID := 0
-	if listed.PID != nil {
-		rootPID = *listed.PID
-	}
-	pids := a.vmProcessPIDs(vm.Ref(), rootPID)
-	if len(pids) == 0 {
-		return false, i18n.NewCodedError(loc, "E_VM_NOT_RUNNING", "err.vm_not_running", vars, nil)
-	}
-	fullscreen, err := host.ToggleProcessTreeWindowFullscreen(pids)
-	if errors.Is(err, host.ErrDisplayWindowNotFound) {
-		return false, i18n.NewCodedError(loc, "E_VM_WINDOW_NOT_FOUND", "err.vm_window_not_found", vars, err)
-	}
-	if err != nil {
-		return false, i18n.NewCodedError(loc, "E_FULLSCREEN_FAILED", "err.fullscreen_failed", vars, err)
+	if toggleErr != nil {
+		return false, i18n.NewCodedError(loc, "E_FULLSCREEN_FAILED", "err.fullscreen_failed", vars, toggleErr)
 	}
 	a.emitVMLogForDriver(vm.DriverID, name, fmt.Sprintf("VM window full screen: %t", fullscreen))
 	a.emitStateChanged()

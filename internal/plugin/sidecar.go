@@ -623,6 +623,29 @@ func (s *SidecarSupervisor) idleWatchLoop(ctx context.Context) {
 
 const maxIdleProbeFailures = 3
 
+// OwnsProcess reports whether pid is kernel-verified to belong to the currently
+// running sidecar instance (its own PID or a child process inside its job/pgid).
+func (s *SidecarSupervisor) OwnsProcess(pid uint32) bool {
+	if s == nil || pid == 0 {
+		return false
+	}
+	s.mu.Lock()
+	inst := s.cur
+	s.mu.Unlock()
+	if inst == nil {
+		return false
+	}
+	select {
+	case <-inst.exited:
+		return false
+	default:
+	}
+	if inst.cmd != nil && inst.cmd.Process != nil && uint32(inst.cmd.Process.Pid) == pid {
+		return true
+	}
+	return inst.job != nil && inst.job.ContainsPID(pid)
+}
+
 func (s *SidecarSupervisor) hasActiveDriverSessions(ctx context.Context, inst *sidecarInstance) bool {
 	if inst == nil || inst.rpc == nil {
 		return false

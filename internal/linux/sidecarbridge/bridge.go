@@ -316,6 +316,7 @@ func Register(srv *pluginsdk.Server, d driver.Driver) {
 
 	registerStorageHandlers(srv, d)
 	registerConsoleHandlers(srv, d)
+	registerNativeDisplayAndShutdownHandlers(srv, d)
 }
 
 func registerStorageHandlers(srv *pluginsdk.Server, d driver.Driver) {

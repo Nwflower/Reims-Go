@@ -70,16 +70,6 @@ func enumDisplayWindow(hwnd, _ uintptr) uintptr {
 	return 1
 }
 
-// DisplayWindowFilter customizes candidate window matching for
-// FindProcessDisplayWindow.
-type DisplayWindowFilter struct {
-	MinWidth               int32
-	MinHeight              int32
-	AllowMinimizedRestored bool
-	ExcludeClassPrefixes   []string
-	PreferLargestArea      bool
-}
-
 var defaultDisplayWindowFilter = DisplayWindowFilter{
 	MinWidth:               480,
 	MinHeight:              300,
@@ -237,17 +227,26 @@ func liveWindowPID(hwnd uintptr) uint32 {
 	return windowPID(hwnd)
 }
 
-// IsProcessTreeWindowFullscreen is IsProcessWindowFullscreen for a process tree.
-func IsProcessTreeWindowFullscreen(pids []uint32) bool {
-	fullscreenState.prune(liveWindowPID)
-	hwnd := ProcessTreeDisplayWindow(pids)
+func windowIsBorderlessFullscreen(hwnd uintptr, allowIconic bool) bool {
 	if hwnd == 0 {
 		return false
 	}
-	pid := windowPID(hwnd)
+	pid := liveWindowPID(hwnd)
+	if pid == 0 {
+		return false
+	}
 	unlock := fullscreenState.lock(hwnd)
 	defer unlock()
 	if liveWindowPID(hwnd) != pid {
+		return false
+	}
+	if !allowIconic {
+		if visible, _, _ := procIsWindowVisible.Call(hwnd); visible == 0 {
+			return false
+		}
+	}
+	iconic, _, _ := procIsIconic.Call(hwnd)
+	if !allowIconic && iconic != 0 {
 		return false
 	}
 	style, err := getWindowLong(hwnd, gwlStyle)
@@ -258,10 +257,21 @@ func IsProcessTreeWindowFullscreen(pids []uint32) bool {
 	if err != nil {
 		return false
 	}
-	iconic, _, _ := procIsIconic.Call(hwnd)
 	saved, _ := fullscreenState.lookup(hwnd, pid)
 	rect, monitor, err := getFullscreenGeometry(hwnd, exStyle, iconic != 0, saved)
 	return err == nil && isBorderlessFullscreenRect(style, rect, WindowRect(monitor.Monitor))
+}
+
+// IsWindowBorderlessFullscreen reports whether hwnd is currently visible,
+// non-minimized, and covering its monitor in borderless fullscreen layout.
+func IsWindowBorderlessFullscreen(hwnd uintptr) bool {
+	return windowIsBorderlessFullscreen(hwnd, false)
+}
+
+// IsProcessTreeWindowFullscreen is IsProcessWindowFullscreen for a process tree.
+func IsProcessTreeWindowFullscreen(pids []uint32) bool {
+	fullscreenState.prune(liveWindowPID)
+	return windowIsBorderlessFullscreen(ProcessTreeDisplayWindow(pids), true)
 }
 
 // ToggleProcessTreeWindowFullscreen is ToggleProcessWindowFullscreen for a

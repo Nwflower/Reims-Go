@@ -25,10 +25,14 @@ const (
 
 // DisplayInfo is the payload returned by the control plane `display.info` RPC.
 type DisplayInfo struct {
-	Width      int    `json:"width"`
-	Height     int    `json:"height"`
-	Active     bool   `json:"active"`
-	FrameCount uint64 `json:"frame_count"`
+	WindowGen     uint64 `json:"window_gen,omitempty"`
+	Width         int    `json:"width"`
+	Height        int    `json:"height"`
+	Active        bool   `json:"active"`
+	FrameCount    uint64 `json:"frame_count"`
+	WindowCreated bool   `json:"window_created,omitempty"`
+	Fullscreen    bool   `json:"fullscreen,omitempty"`
+	HWND          uint64 `json:"hwnd,omitempty"`
 }
 
 // DisplayInfo queries active virtio-gpu display dimensions and frame count.

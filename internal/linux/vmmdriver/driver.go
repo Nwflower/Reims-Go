@@ -64,6 +64,8 @@ func (d *Driver) RuntimeAPIRange() string { return "^1.0.0" }
 func (d *Driver) Capabilities() []string {
 	return []string{
 		driver.CapHosted,
+		driver.CapNativeDisplay,
+		driver.CapGracefulShutdown,
 		driver.CapConsole,
 		driver.CapSSH,
 		driver.CapCloudInit,
@@ -165,7 +167,8 @@ func (d *Driver) stopLocked(ctx context.Context, name string, force bool, _, _ i
 	if force {
 		return sess.client.ShutdownForce(ctx, d.opts.ForceShutdownTimeout)
 	}
-	return sess.client.ShutdownGraceful(ctx, d.opts.ACPIShutdownTimeout, d.opts.ForceShutdownTimeout)
+	_, err = sess.client.RequestGracefulShutdown(ctx, d.opts.ACPIShutdownTimeout)
+	return err
 }
 
 // Delete stops a running reims-vmm VM and removes its isolated directory under
@@ -224,6 +227,9 @@ func (d *Driver) buildVMInfo(cfg VMConfig, vmDir string) driver.VMInfo {
 	if running {
 		state = "running"
 		ready = true
+		if sess.SessionGen > 0 {
+			data["session_gen"] = sess.SessionGen
+		}
 		if pid := sess.client.PID(); pid > 0 {
 			data["vmm_pid"] = pid
 		}
@@ -272,7 +278,7 @@ func (d *Driver) buildVMInfo(cfg VMConfig, vmDir string) driver.VMInfo {
 		Directory:    vmDir,
 		Network:      cfg.Net.Enabled,
 		SSHPort:      sshPort,
-		Capabilities: d.Capabilities(),
+		Capabilities: d.instanceCapabilities(cfg),
 		DriverData:   data,
 		GuestOS: &driver.GuestOSInfo{
 			Family:  driver.GuestFamilyLinux,

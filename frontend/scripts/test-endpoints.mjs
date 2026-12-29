@@ -140,6 +140,11 @@ test('a hosted native window takes priority over ready endpoints', () => {
   assert.deepEqual(lib.primaryVMAccess(windowed, [ssh]), { kind: 'window' })
   assert.deepEqual(lib.primaryVMAccess(windowed, []), { kind: 'window' })
 
+  const nativeDisplay = lib.vmFeatures({ driver_id: 'example.vmm', capabilities: ['hosted', 'native_display'] })
+  assert.equal(nativeDisplay.window, true)
+  assert.equal(nativeDisplay.fullscreen, true)
+  assert.deepEqual(lib.primaryVMAccess(nativeDisplay, [ssh]), { kind: 'window' })
+
   const endpointOnly = lib.vmFeatures({ driver_id: 'example.wsl', capabilities: ['hosted'] })
   assert.deepEqual(lib.primaryVMAccess(endpointOnly, [ssh]), { kind: 'endpoint', endpoint: ssh })
   assert.equal(lib.primaryVMAccess(endpointOnly, [ep('ssh', false)]), undefined)

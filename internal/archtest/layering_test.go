@@ -36,6 +36,7 @@ func packageTier(dir string) int {
 		isSubtree(dir, "internal/dataroot") ||
 		isSubtree(dir, "internal/linux") ||
 		isSubtree(dir, "internal/android") ||
+		isSubtree(dir, "internal/nativemode/displayctl") ||
 		isMacOSDir(dir):
 		return 2
 	case isSubtree(dir, "internal/config") ||
@@ -49,6 +50,7 @@ func packageTier(dir string) int {
 		isSubtree(dir, "internal/filelock") ||
 		isSubtree(dir, "internal/host") ||
 		isSubtree(dir, "internal/i18n") ||
+		isSubtree(dir, "internal/nativemode/firstframe") ||
 		isSubtree(dir, "internal/netproxy") ||
 		isSubtree(dir, "internal/networkmsg") ||
 		isSubtree(dir, "internal/packetbridge") ||

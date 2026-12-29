@@ -115,7 +115,7 @@ func TestSharedFolderChangesAndVolumeDrift(t *testing.T) {
 
 	guid = "replacement"
 	// Refresh the real registration path used by GetVMDetail.
-	a.populateGuestToolsDetail(&vm, a.vmDeleteEpoch(vm.Name))
+	a.populateGuestToolsDetail(captureGuestRoot(a), &vm, a.vmDeleteEpoch(vm.Name))
 	cfg, _ := guesttools.ReadVMConfig(vm.Directory)
 	settings, _ = a.resolveSharedFolders(cfg, a.folderPolicy())
 	if got := settings.Folders[0]; got.Issue != "volume_mismatch" || got.Available || !got.Enabled ||
@@ -124,7 +124,7 @@ func TestSharedFolderChangesAndVolumeDrift(t *testing.T) {
 	}
 	guid = "original"
 	canonical = second
-	a.populateGuestToolsDetail(&vm, a.vmDeleteEpoch(vm.Name))
+	a.populateGuestToolsDetail(captureGuestRoot(a), &vm, a.vmDeleteEpoch(vm.Name))
 	cfg, _ = guesttools.ReadVMConfig(vm.Directory)
 	settings, _ = a.resolveSharedFolders(cfg, a.folderPolicy())
 	if got := settings.Folders[0]; got.Issue != "path_changed" || got.Available || !got.Enabled ||
@@ -132,7 +132,7 @@ func TestSharedFolderChangesAndVolumeDrift(t *testing.T) {
 		t.Fatalf("same-volume path drift: %+v", got)
 	}
 	canonical = filepath.Join(filepath.Dir(work), "work")
-	a.populateGuestToolsDetail(&vm, a.vmDeleteEpoch(vm.Name))
+	a.populateGuestToolsDetail(captureGuestRoot(a), &vm, a.vmDeleteEpoch(vm.Name))
 	settings, _ = a.resolveSharedFolders(cfg, a.folderPolicy())
 	if got := settings.Folders[0]; got.Issue != "path_changed" || got.Available || strings.Contains(list(), info.ID+"|") {
 		t.Fatalf("case-only path drift: %+v", got)
@@ -250,8 +250,8 @@ func TestSharedFolderConcurrentSaveAndRefresh(t *testing.T) {
 			<-start
 			detail := vm
 			epoch := a.vmDeleteEpoch(vm.Name)
-			a.populateGuestToolsDetail(&detail, epoch)
-			a.registerSavedGuestToolsConfig(srv, port, vm.Name, vm.Directory, epoch)
+			a.populateGuestToolsDetail(captureGuestRoot(a), &detail, epoch)
+			a.registerSavedGuestToolsConfig(captureGuestRoot(a), srv, port, vm.Name, vm.Directory, epoch)
 		})
 	}
 	close(start)
@@ -365,9 +365,9 @@ func TestDeletedVMConfigCannotBeSavedOrRegistered(t *testing.T) {
 			var wg sync.WaitGroup
 			removed, err := a.deleteVMWithGuestTools(vm.Name, func() error {
 				wg.Go(func() {
-					a.registerSavedGuestToolsConfig(srv, port+1, vm.Name, vm.Directory, epoch)
+					a.registerSavedGuestToolsConfig(captureGuestRoot(a), srv, port+1, vm.Name, vm.Directory, epoch)
 					detail := vm
-					a.populateGuestToolsDetail(&detail, epoch)
+					a.populateGuestToolsDetail(captureGuestRoot(a), &detail, epoch)
 					if keepFiles && detail.GuestToolsConfigured {
 						t.Error("stale detail loaded kept Guest Tools config")
 					}

@@ -160,7 +160,7 @@ func TestWindowBindingsMatch(t *testing.T) {
 
 	exported := map[string]bool{}
 	for _, s := range sources(t) {
-		if s.rel == "main.go" {
+		if s.rel == "main.go" || s.rel == "main_desktop_other.go" {
 			ast.Inspect(s.file, func(n ast.Node) bool {
 				if sel, ok := n.(*ast.SelectorExpr); ok {
 					used[sel.Sel.Name] = true

@@ -43,6 +43,9 @@ func IsCommand(args []string) bool {
 }
 
 func run(args []string) (i18n.Locale, error) {
+	if err := config.CheckFirstRunIsolation(); err != nil {
+		return i18n.Detect(), err
+	}
 	fs := flag.NewFlagSet("reims-go", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	langFlag := fs.String("lang", "", "UI/CLI language: auto | zh-CN | en-US | <BCP-47> | en-XA")

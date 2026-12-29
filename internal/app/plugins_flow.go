@@ -112,7 +112,7 @@ func (a *App) initPluginsLocked(expectedRootGen *uint64) {
 				if err == nil && created {
 					// A fresh server knows no VM tokens: at startup and when the
 					// plugin is switched back on, re-register configured VMs.
-					go a.registerVMsWithBridge(initLifeCtx, srv, port)
+					go a.registerVMsWithBridge(initLifeCtx, srv, port, guestRoot{dataRoot, rootGen})
 				}
 				return srv, port, err
 			},

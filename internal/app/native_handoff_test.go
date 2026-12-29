@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -165,7 +166,10 @@ func TestNativeDrainTimeoutAndCancellationAllowRetry(t *testing.T) {
 				start := time.Now()
 				go func() { done <- a.StartVMNativeMode(d.ID(), "linux") }()
 				synctest.Wait()
-				if a.shell.quitMode != nativeHandoff {
+				a.mu.Lock()
+				mode := a.shell.quitMode
+				a.mu.Unlock()
+				if mode != nativeHandoff {
 					t.Fatal("not draining")
 				}
 				if want == context.Canceled {
@@ -341,6 +345,36 @@ func nativeHelperSpawner(t *testing.T, mode string, after func(map[string]string
 			after(flags)
 		}
 		return p, err
+	}
+}
+
+func TestHeadlessNativeHandoffCommitsAfterAgentAck(t *testing.T) {
+	a, d, req := newNativeTestApp(t)
+	a.ui.DetachUI()
+	quit := make(chan struct{})
+	a.shell.core.Quit = func() { close(quit) }
+	req.SpawnAgent = nativeHelperSpawner(t, "ack", func(_ map[string]string) {
+		if runtime.GOOS == "windows" {
+			if release, err := config.AcquireVMMutation(a.cfg.DataRoot, "late writer"); !errors.Is(err, config.ErrVMAdmissionFrozen) {
+				if release != nil {
+					release()
+				}
+				t.Errorf("handoff allowed another writer: %v", err)
+			}
+		}
+		select {
+		case <-quit:
+			t.Error("Core exited before ACK")
+		default:
+		}
+	})
+	if err := a.StartVMNativeMode(d.ID(), "linux"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-quit:
+	default:
+		t.Fatal("headless Core did not commit handoff")
 	}
 }
 

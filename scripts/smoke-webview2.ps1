@@ -31,6 +31,20 @@ $settings = @{
 New-Item -ItemType Directory -Path $settings.APPDATA, $settings.LOCALAPPDATA | Out-Null
 foreach ($name in $settings.Keys) { $start.EnvironmentVariables[$name] = $settings[$name] }
 
+function Get-AppWindowHandle {
+    if ($app.MainWindowHandle -ne [IntPtr]::Zero) { return $app.MainWindowHandle }
+    $children = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($app.Id)"
+    foreach ($child in $children) {
+        if ($child.ParentProcessId -ne $app.Id -or $child.ExecutablePath -ne $start.FileName -or
+            $child.CommandLine -notmatch '\s--desktop-ui\s*$') { continue }
+        $view = Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue
+        if ($view -and !$view.HasExited -and $view.MainWindowHandle -ne [IntPtr]::Zero) {
+            return $view.MainWindowHandle
+        }
+    }
+    return [IntPtr]::Zero
+}
+
 function Wait-Element {
     param([string]$Name, [System.Windows.Automation.ControlType]$Type, [int]$Seconds = 10, [switch]$Enabled)
 
@@ -45,8 +59,9 @@ function Wait-Element {
     while ($watch.Elapsed.TotalSeconds -lt $Seconds) {
         $app.Refresh()
         if ($app.HasExited) { throw "Reims-Go exited before '$Name' (exit $($app.ExitCode))" }
-        if ($app.MainWindowHandle -ne [IntPtr]::Zero) {
-            $window = $ae::FromHandle($app.MainWindowHandle)
+        $handle = Get-AppWindowHandle
+        if ($handle -ne [IntPtr]::Zero) {
+            $window = $ae::FromHandle($handle)
             $element = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
             if ($element) { return $element }
         }
@@ -60,13 +75,14 @@ function Get-SelectedRadioState {
     $sip = [System.Windows.Automation.SelectionItemPattern]
     $app.Refresh()
     if ($app.HasExited) { throw "Reims-Go exited while checking radio selection (exit $($app.ExitCode))" }
-    if ($app.MainWindowHandle -eq [IntPtr]::Zero) { return $null }
+    $handle = Get-AppWindowHandle
+    if ($handle -eq [IntPtr]::Zero) { return $null }
     $cond = [System.Windows.Automation.AndCondition]::new(
         [System.Windows.Automation.PropertyCondition]::new($ae::ControlTypeProperty, [System.Windows.Automation.ControlType]::RadioButton),
         [System.Windows.Automation.PropertyCondition]::new($sip::IsSelectedProperty, $true)
     )
     try {
-        return $null -ne $ae::FromHandle($app.MainWindowHandle).FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
+        return $null -ne $ae::FromHandle($handle).FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
     } catch {
         $cause = if ($_.Exception.InnerException) { $_.Exception.InnerException } else { $_.Exception }
         if ($cause -is [System.Windows.Automation.ElementNotAvailableException]) { return $null }
@@ -153,7 +169,9 @@ try {
     $value = [System.Windows.Automation.ValuePattern]::Pattern
 
     Wait-Element -Name $labels.setupTitle -Seconds 45 | Out-Null
-    Wait-Element -Name $labels.setupContinue -Type $button -Enabled | Out-Null
+    # A suggested drive can be read-only. Invoke-Button checks that Continue
+    # is enabled after selecting the isolated custom folder below.
+    Wait-Element -Name $labels.setupContinue -Type $button | Out-Null
     if (Test-Path -LiteralPath $location) { throw 'Setup persisted a location before confirmation' }
     $hadSelectedRadio = $null
     $radioWatch = [Diagnostics.Stopwatch]::StartNew()

@@ -164,15 +164,21 @@ type AssetProxyServer struct {
 // Start binds a single server instance. Pass the existing plugin asset
 // handler here so browser-facing URL authorization still runs in Core.
 func (s *AssetProxyServer) Start(assets http.Handler) (AssetEndpoint, error) {
-	if assets == nil || s.server != nil {
+	var token Token
+	token.Generate()
+	return s.StartWithToken(assets, token)
+}
+
+// StartWithToken binds the capability inherited by this UI generation.
+func (s *AssetProxyServer) StartWithToken(assets http.Handler, secret Token) (AssetEndpoint, error) {
+	if assets == nil || s.server != nil || secret == (Token{}) {
 		return AssetEndpoint{}, errors.New("coreipc: invalid asset server configuration")
 	}
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return AssetEndpoint{}, errors.New("coreipc: cannot bind asset listener")
 	}
-	ep := AssetEndpoint{Address: l.Addr().String()}
-	ep.Token.Generate()
+	ep := AssetEndpoint{Address: l.Addr().String(), Token: secret}
 	token := hex.EncodeToString(ep.Token[:])
 	s.limits.init()
 	s.server = &http.Server{

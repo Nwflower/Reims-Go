@@ -11,6 +11,7 @@ import (
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/corectl"
+	"github.com/Nwflower/reims-go/internal/dataroot"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/lifecycle"
@@ -21,6 +22,9 @@ import (
 // Only absence permits a legacy handoff. A rejection or ambiguous delivery
 // must never replay the same operation through a second transport.
 func forwardCore(ctx context.Context, call func(*corectl.Client) error, legacy func() (bool, error)) (bool, error) {
+	if os.Getenv("REIMS_GO_FIRST_RUN") == "1" {
+		return false, nil
+	}
 	client, err := corectl.Discover(ctx, InstanceID)
 	if errors.Is(err, corectl.ErrNotRunning) {
 		return legacy()
@@ -33,24 +37,71 @@ func forwardCore(ctx context.Context, call func(*corectl.Client) error, legacy f
 	return true, call(client)
 }
 
-func ForwardVMClose(name string) bool {
+func ForwardVMClose(name string, root ...string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	sent, err := forwardCore(ctx, func(c *corectl.Client) error { return c.CloseVM(ctx, name) }, func() (bool, error) {
-		return legacyHandoff(WindowArgs{CloseVM: name}.Args(), 500)
+	sent, err := forwardCore(ctx, func(c *corectl.Client) error {
+		var dir string
+		if len(root) > 0 {
+			dir = root[0]
+		}
+		if err := dataroot.CheckDesktopRoot(c.Info.DataRoot, dir); err != nil {
+			return err
+		}
+		return c.CloseVM(ctx, name)
+	}, func() (bool, error) {
+		return legacyHandoff(WindowArgs{CloseVM: name}.Args())
 	})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+	}
 	return sent && err == nil
+}
+
+// TakeoverOrForward leaves a live legacy desktop in charge after either
+// refusal or failure. If it vanished, the final Core startup arbitration
+// still has to claim the legacy mutex before opening the data folder.
+func TakeoverOrForward(legacyPID uint32, launch WindowArgs, takeover func(uint32, []string, func() uint32) (bool, error), report func(error)) (bool, error) {
+	if os.Getenv("REIMS_GO_FIRST_RUN") == "1" {
+		return false, nil
+	}
+	relaunch := launch
+	relaunch.TakeoverRelaunch = true
+	taken, err := takeover(legacyPID, relaunch.Args(), DesktopWindowPID)
+	if taken {
+		return true, nil
+	}
+	if err != nil {
+		report(err)
+	}
+	if legacyPID == 0 {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	return ForwardSecondInstance(ctx, launch.Args())
 }
 
 // ForwardSecondInstance reports whether an existing desktop handled args.
 func ForwardSecondInstance(ctx context.Context, args []string) (bool, error) {
-	return forwardSecond(ctx, args, func() (bool, error) { return legacyHandoff(args, 0) })
+	return forwardSecond(ctx, args, func() (bool, error) { return legacyHandoff(args) })
 }
 
 func forwardSecond(ctx context.Context, args []string, legacy func() (bool, error)) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	return forwardCore(ctx, func(c *corectl.Client) error {
+		w, ok := ParseWindowArgs(args)
+		if !ok {
+			return errors.New("invalid desktop launch arguments")
+		}
+		if w.StartVM != "" || w.ResumeVM != "" || w.CloseVM != "" || w.DataRoot != "" {
+			if err := dataroot.CheckDesktopRoot(c.Info.DataRoot, w.DataRoot); err != nil {
+				return err
+			}
+			w.DataRoot = c.Info.DataRoot
+			args = w.Args()
+		}
 		wd, err := os.Getwd()
 		if err != nil {
 			return err
@@ -66,6 +117,9 @@ func DesktopWindowPID() uint32 {
 
 // Only an explicit absence permits a stateful command to run locally.
 func desktopOwner(ctx context.Context) (uint32, error) {
+	if os.Getenv("REIMS_GO_FIRST_RUN") == "1" {
+		return 0, nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	c, err := corectl.Discover(ctx, InstanceID)

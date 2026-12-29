@@ -479,6 +479,9 @@ func startInWindow(ctx context.Context, cfg *config.Config, driverID, name strin
 }
 
 func runInWindow(ctx context.Context, cfg *config.Config, driverID, name string, resume, headless bool) error {
+	if os.Getenv("REIMS_GO_FIRST_RUN") == "1" {
+		return errors.New("isolated CLI cannot use desktop handoff")
+	}
 	prefix := "cli.start."
 	if resume {
 		prefix = "cli.resume."
@@ -493,21 +496,15 @@ func runInWindow(ctx context.Context, cfg *config.Config, driverID, name string,
 		return err
 	}
 	result := filepath.Join(cfg.TempDir(), fmt.Sprintf("cli-start-%d.json", time.Now().UnixNano()))
-	w := WindowArgs{StartVM: name, StartDriver: driverID, StartResult: result, Headless: headless}
+	w := WindowArgs{DataRoot: cfg.DataRoot, StartVM: name, StartDriver: driverID, StartResult: result, Headless: headless}
 	if resume {
 		w.StartVM, w.ResumeVM = "", name
 	}
-	if hwnd := findWindow(); hwnd != 0 {
-		fmt.Fprintln(os.Stderr, i18n.M(cfg.Locale, prefix+"handing_to_window", i18n.Vars{"name": name}))
-		if err := sendToWindow(hwnd, w.Args(), 0); err != nil {
-			return err
-		}
-	} else {
-		w.Background = true
-		fmt.Fprintln(os.Stderr, i18n.M(cfg.Locale, prefix+"spawning_tray", i18n.Vars{"name": name}))
-		if err := spawnWindow(w.Args()); err != nil {
-			return err
-		}
+	w.Background = true
+	fmt.Fprintln(os.Stderr, i18n.M(cfg.Locale, prefix+"spawning_tray", i18n.Vars{"name": name}))
+	if err := spawnWindow(w.Args()); err != nil {
+		_ = os.Remove(result) // A running Core can also return the rejection synchronously.
+		return err
 	}
 
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
@@ -555,6 +552,9 @@ func waitStartResult(ctx context.Context, path string, timeout time.Duration) (S
 }
 
 func canHandoffDataRoot(root string) bool {
+	if os.Getenv("REIMS_GO_FIRST_RUN") == "1" {
+		return false
+	}
 	cfg, err := config.Load("")
 	return err == nil && dataroot.SamePath(root, cfg.DataRoot)
 }

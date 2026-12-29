@@ -110,6 +110,9 @@ func (h *RemoteUIHost) publish(v *view) bool {
 }
 
 func (h *RemoteUIHost) retire(v *view) {
+	v.authority.Lock()
+	v.attached.Store(false)
+	v.authority.Unlock()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	// Only unacknowledged tray actions and warnings may cross UI generations.

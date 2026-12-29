@@ -56,11 +56,12 @@ const (
 // Callbacks wires tray actions back into the Wails application. Each runs
 // on its own goroutine, never on the tray's window thread.
 type Callbacks struct {
-	OnShow      func()
-	OnNewVM     func()
-	OnVMAction  func(driverID, name string, act Action)
-	OnQuit      func()
-	GetSnapshot func() Snapshot
+	OnShow              func()
+	OnNewVM             func()
+	OnVMAction          func(driverID, name string, act Action)
+	OnQuit              func()
+	OnSuspend, OnResume func()
+	GetSnapshot         func() Snapshot
 }
 
 // Menu command IDs. A VM's commands are cmdVMBase + index*vmSlot + Action.

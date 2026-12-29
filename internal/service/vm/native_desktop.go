@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
@@ -29,9 +30,30 @@ func CheckNativeTarget(ref driver.VMRef) error {
 
 // HandoffVM resolves a desktop selection only after the shell has frozen and
 // drained launches. Reject suspended targets even though other VMs may sleep.
-func (s *NativeHandoffService) HandoffVM(ctx context.Context, cfg *config.Config, ref driver.VMRef, resolve NativeRuntimeResolver, commit func() error) error {
+func (s *NativeHandoffService) HandoffVM(ctx context.Context, cfg *config.Config, ref driver.VMRef, resolve NativeRuntimeResolver, commit func() error) (result error) {
 	if err := CheckNativeTarget(ref); err != nil {
 		return err
+	}
+	// App has drained its local operations and holds the location lock.
+	// Drain other processes before resolving even the selected VM. On ACK
+	// the supervisor already owns the session lock, excluding new writers.
+	if runtime.GOOS == "windows" {
+		thaw, err := config.FreezeVMAdmission(ctx, cfg.DataRoot, "desktop native handoff")
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if errors.Is(result, ErrAgentTerminationUnconfirmed) {
+				return
+			}
+			err := thaw()
+			if result != nil {
+				result = errors.Join(result, err)
+			} else if err != nil {
+				// A cleanup failure cannot roll back an acknowledged handoff.
+				fmt.Fprintln(os.Stderr, err)
+			}
+		}()
 	}
 	d, vm, err := s.lc.Resolve(ctx, ref.DriverID, ref.Name)
 	if err != nil {

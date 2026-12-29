@@ -113,22 +113,18 @@ func (a *App) SetVMUSB(name, id string, selected bool) (reims.USBStatus, error) 
 func (a *App) getVMDetail(name string, epoch uint64) (reims.VMDetail, error) {
 	// This adapter only serves the built-in macOS driver, so resolve within it:
 	// a same-named VM in another driver must not make the lookup ambiguous.
+	root := captureGuestRoot(a)
 	sampledAt := time.Now()
 	vm, err := a.GetVMInfo(driver.BuiltinReimsMacOSDriverID, name)
 	if err != nil {
 		return reims.VMDetail{}, err
 	}
-	raw, err := json.Marshal(vm.DriverData)
+	d, err := macOSDetailFromVMInfo(vm)
 	if err != nil {
 		return reims.VMDetail{}, err
 	}
-	var d reims.VMDetail
-	if err := json.Unmarshal(raw, &d); err != nil {
-		return reims.VMDetail{}, err
-	}
-	d.Name, d.Directory, d.State = vm.Name, vm.Directory, vm.State
 	d.RecoveryMode = isRecoveryModeActive(d)
-	a.populateGuestToolsDetail(&d, epoch)
+	a.populateGuestToolsDetail(root, &d, epoch)
 	a.populateGuestLangDetail(&d)
 	populateSuspendDetail(&d)
 	populateNestedVirtDetail(&d)

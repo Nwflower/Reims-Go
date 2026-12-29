@@ -206,6 +206,15 @@ func pipeNameForExecutable(exe string) string {
 
 func executableScope(exe string) (exeHash, userScope string) {
 	identity := filepath.Clean(exe)
+	// Keep both the primary endpoint and all Unix fallback candidates
+	// separate from the installed desktop, even for the same executable.
+	if os.Getenv("REIMS_GO_FIRST_RUN") == "1" {
+		location := os.Getenv("REIMS_GO_LOCATION_FILE")
+		if abs, err := filepath.Abs(location); err == nil {
+			location = abs
+		}
+		identity += "\x00first-run\x00" + location
+	}
 	if runtime.GOOS == "windows" {
 		identity = strings.ToLower(identity)
 	}

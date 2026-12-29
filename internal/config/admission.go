@@ -105,6 +105,40 @@ func checkIntent(root string) error {
 	return reapLease(root)
 }
 
+// CheckRootSwitch also covers a source that has already been relocated.
+func CheckRootSwitch(root string) error {
+	if root == "" {
+		return nil
+	}
+	return checkIntent(root)
+}
+
+// HoldRootSwitch keeps the admission reader on each existing writable root
+// until both the location pointer and the in-memory configuration are visible.
+func HoldRootSwitch(source, target string) (func(), error) {
+	var releases []func()
+	release := func() {
+		for _, f := range releases {
+			f()
+		}
+	}
+	for _, root := range []string{source, target} {
+		if root == "" {
+			continue
+		}
+		if _, err := os.Stat(root); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		leave, err := AcquireVMMutation(root, "data folder switch")
+		if err != nil {
+			release()
+			return nil, err
+		}
+		releases = append(releases, leave)
+	}
+	return release, nil
+}
+
 // Ordinary VM mutations share the journal lock files in the same order as
 // CheckPreflightClean. Holding them through the operation excludes even an
 // older agent that does not know about freeze markers. Recovery itself uses

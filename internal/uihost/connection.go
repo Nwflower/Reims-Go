@@ -8,6 +8,20 @@ import (
 	"sync"
 )
 
+type closeSessionKey struct{}
+
+// WithCloseSession pins the window that originated a remote close request.
+func WithCloseSession(ctx context.Context, s *Session) context.Context {
+	return context.WithValue(ctx, closeSessionKey{}, s)
+}
+
+func (c *Connection) CloseSession(ctx context.Context) *Session {
+	if s, ok := ctx.Value(closeSessionKey{}).(*Session); ok {
+		return s
+	}
+	return c.Current()
+}
+
 // Connection serializes replacement without holding the publication lock
 // across callbacks. Detach drains the old session before the next is visible.
 type Connection struct {

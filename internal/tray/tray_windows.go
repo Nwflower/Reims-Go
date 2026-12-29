@@ -641,6 +641,20 @@ func trayWndProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 	}
 
 	switch msg {
+	case 0x0218: // WM_POWERBROADCAST on the Core's hidden top-level window
+		if m != nil {
+			switch wparam {
+			case 4: // PBT_APMSUSPEND
+				if m.cb.OnSuspend != nil {
+					m.cb.OnSuspend()
+				}
+			case 18: // PBT_APMRESUMEAUTOMATIC
+				if m.cb.OnResume != nil {
+					m.cb.OnResume()
+				}
+			}
+		}
+		return 1
 	case wmTrayIcon:
 		ev := uint32(lparam & 0xFFFF)
 		switch ev {

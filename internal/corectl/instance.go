@@ -97,8 +97,8 @@ func (l *InstanceLock) Start(opts Options) error {
 	if strings.TrimSpace(opts.AppVersion) == "" || opts.DataRoot == nil {
 		return errors.New("missing Core version or data root")
 	}
-	if opts.Drain != nil && opts.Resume == nil {
-		return errors.New("Core update drain requires a resume callback")
+	if (opts.Drain != nil || opts.Resume != nil || opts.Quit != nil) && (opts.Drain == nil || opts.Resume == nil || opts.Quit == nil) {
+		return errors.New("Core update requires drain, resume and quit callbacks")
 	}
 	id, err := processid.Current()
 	if err != nil {

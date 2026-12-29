@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -160,6 +161,73 @@ func TestReadOnlyFolderSkipsCaptureProbe(t *testing.T) {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Errorf("stat %q = %v, want not exist", path, err)
 		}
+	}
+}
+
+func TestCompleteSetupRejectsFrozenOrPublishedRoot(t *testing.T) {
+	for _, mode := range []string{"published", "quit", "migration", "frozen source", "frozen target"} {
+		t.Run(mode, func(t *testing.T) {
+			source, target := t.TempDir(), t.TempDir()
+			location := filepath.Join(t.TempDir(), "location.json")
+			t.Setenv("REIMS_GO_LOCATION_FILE", location)
+			a := &App{cfg: &config.Config{DataRoot: source}, needsSetup: mode != "published"}
+			switch mode {
+			case "quit":
+				a.shell.quitMode = "update"
+			case "migration":
+				a.shell.migratingData = true
+			case "frozen source", "frozen target":
+				root := source
+				if mode == "frozen target" {
+					root = target
+				}
+				thaw, err := config.FreezeVMAdmission(t.Context(), root, "test")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer thaw()
+			}
+			if err := a.CompleteSetup(target); err == nil || a.cfg.DataRoot != source || a.shell.dataRootGen != 0 {
+				t.Fatalf("published forbidden target: %v", err)
+			}
+			if _, err := os.Stat(location); !os.IsNotExist(err) {
+				t.Fatal("changed location")
+			}
+		})
+	}
+}
+
+func TestRelocationHoldsBothRootAdmissions(t *testing.T) {
+	t.Setenv("REIMS_CTL_CONFIG_DIR", "")
+	source, target := t.TempDir(), t.TempDir()
+	t.Setenv("REIMS_GO_LOCATION_FILE", filepath.Join(t.TempDir(), "location.json"))
+	cfg := &config.Config{DataRoot: target}
+	if err := cfg.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	_, want := writeMovedVMRegistry(t, source, target)
+	a := &App{cfg: &config.Config{DataRoot: source}}
+	err := a.publishDataRoot(cfg, dataroot.Open(target, version.Version), func() {
+		for _, root := range []string{source, target} {
+			if thaw, err := config.TryFreezeVMAdmission(root, "during relocation"); !errors.Is(err, config.ErrVMAdmissionFrozen) {
+				if thaw != nil {
+					thaw()
+				}
+				t.Fatal("relocation lost admission", err)
+			}
+		}
+		a.relocateRegisteredVMs(target, source)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRegisteredVMDir(t, target, want)
+	for _, root := range []string{source, target} {
+		thaw, err := config.TryFreezeVMAdmission(root, "after relocation")
+		if err != nil {
+			t.Fatal(err)
+		}
+		thaw()
 	}
 }
 

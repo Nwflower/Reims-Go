@@ -130,13 +130,26 @@ type App struct {
 	shell    desktopShellController
 }
 
-// Lifecycle exposes Wails lifecycle callbacks without exporting them as
-// frontend-bound methods on *App.
+// CoreCallbacks are set once before startup by a split-process desktop.
+type CoreCallbacks struct {
+	EnsureUI            func() error
+	Quit                func()
+	OnSuspend, OnResume func()
+	AcquireVMMutation   func(string, string) (func(), error)
+	Events              uihost.UIHost
+}
+
 type Lifecycle struct {
+	Core                   *CoreCallbacks
+	AttachUI               func(uihost.UIHost) *uihost.Session
+	DataRoot               func() string
+	NativeActive           func() bool
+	DrainForUpdate         func() (<-chan struct{}, error)
+	ResumeAfterUpdate      func()
 	OnStartup              func(context.Context)
 	OnBeforeClose          func(context.Context) bool
 	OnShutdown             func(context.Context)
-	OnSecondInstanceLaunch func(uihost.SecondInstanceEvent)
+	OnSecondInstanceLaunch func(uihost.SecondInstanceEvent) error
 	DetachUI               func()
 	OnSuspend              func()
 	OnResume               func()
@@ -183,15 +196,22 @@ func New(trayIcon []byte, launch appwindow.WindowArgs, hosts ...uihost.UIHost) (
 	a.hostAPI.pluginFiles = make(map[string]pluginFileGrant)
 	a.syncGitHubMirrorLocked()
 	return a, Lifecycle{
+		Core: &a.shell.core, DataRoot: a.currentDataRoot,
+		NativeActive:   func() bool { a.mu.Lock(); defer a.mu.Unlock(); return a.shell.quitMode == nativeHandoff },
+		DrainForUpdate: a.drainForUpdate, ResumeAfterUpdate: a.resumeAfterUpdate,
 		OnStartup: func(ctx context.Context) {
-			var ui uihost.UIHost
 			if len(hosts) > 0 {
-				ui = hosts[0]
+				attachUI(a, ctx, hosts[0])
 			}
-			attachUI(a, ctx, ui)
 			a.startup(ctx)
 		},
-		DetachUI:               func() { a.ui.DetachUI() },
+		AttachUI: func(h uihost.UIHost) *uihost.Session {
+			attachUI(a, a.baseCtx(), h)
+			a.bindGuideEvents()
+			a.startUIHealthWatchdog(a.baseCtx())
+			return a.ui.Current()
+		},
+		DetachUI:               a.ui.DetachUI,
 		OnBeforeClose:          a.beforeClose,
 		OnShutdown:             a.shutdown,
 		OnSecondInstanceLaunch: a.onSecondInstance,
@@ -267,6 +287,10 @@ func (a *App) startIMEBridge() {
 }
 
 func (a *App) beforeClose(ctx context.Context) bool {
+	ui := a.ui.CloseSession(ctx)
+	if ctx.Err() != nil || (ui != nil && !ui.IsAlive()) {
+		return true
+	}
 	a.mu.Lock()
 	allow := a.shell.allowQuit
 	quitting := a.shell.quitMode != "" || a.shell.migratingData
@@ -280,14 +304,15 @@ func (a *App) beforeClose(ctx context.Context) bool {
 		return true
 	}
 	if toTray && hasTray {
-		a.setWindowHidden(true)
-		a.ui.Current().WindowHide()
+		if a.ui.Commit(ui.Generation(), func() { a.setWindowHidden(true) }) == nil {
+			ui.WindowHide()
+		}
 		return true
 	}
 	if a.tasks.mgr.hasRunningDownload() || a.tasks.mgr.hasRunningRestore() {
 		// Closing now would abort a download or restore: ask first. The window's
 		// confirmation calls QuitApp, which lets the next close through.
-		a.emit("reims:confirm-close-downloads", true)
+		emitUI(ui, "reims:confirm-close-downloads", true)
 		return true
 	}
 	return false
@@ -299,6 +324,9 @@ func (a *App) shutdown(ctx context.Context) {
 	// during init can never wedge shutdown.
 	a.mu.Lock()
 	a.shell.shuttingDown = true
+	if release := a.shell.releaseUpdate; release != nil {
+		defer release()
+	}
 	a.display.inputShuttingDown = true
 	stopPoll := a.vm.stopPoll
 	a.vm.stopPoll = nil
@@ -524,15 +552,21 @@ func (a *App) SetAgentTakeoverPauseSec(seconds int) error {
 	return a.setPreference(func(cfg *config.Config) { cfg.AgentTakeoverPauseSec = &v })
 }
 
-// showMainWindow restores and focuses the Wails window from the system tray.
-func (a *App) showMainWindow() { showWindow(a, a.ui.Current()) }
-func showWindow(a *App, ui *uihost.Session) {
-	if !ui.IsAlive() {
-		return
+func (a *App) showMainWindow() error {
+	if ensure := a.shell.core.EnsureUI; ensure != nil {
+		if err := ensure(); err != nil {
+			return err
+		}
+	}
+	return showWindow(a, a.ui.Current())
+}
+func showWindow(a *App, ui *uihost.Session) error {
+	if err := ui.WindowShow(); err != nil {
+		return err
 	}
 	a.setWindowHidden(false)
-	ui.WindowShow()
 	ui.ScheduleProbe(watchdog(a, ui), "window restore", 1500*time.Millisecond)
+	return nil
 }
 
 // RequestClose handles the custom titlebar close button: hides to system tray

@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Nwflower/reims-go/internal/config"
@@ -26,6 +27,7 @@ import (
 
 func TestCoreBeforeLegacyHandoff(t *testing.T) {
 	root := t.TempDir()
+	t.Setenv("REIMS_GO_DATA_ROOT", root)
 	for _, key := range []string{"LOCALAPPDATA", "XDG_CONFIG_HOME", "HOME"} {
 		t.Setenv(key, root)
 	}
@@ -49,7 +51,13 @@ func TestCoreBeforeLegacyHandoff(t *testing.T) {
 	closed := make(chan string, 1)
 	second := make(chan corectl.SecondInstance, 1)
 	err = lock.Start(corectl.Options{AppVersion: "v1", DataRoot: func() string { return root },
-		CloseVM:        func(_ context.Context, name string) error { closed <- name; return nil },
+		CloseVM: func(_ context.Context, name, dir string) error {
+			if dir != root {
+				return errors.New("wrong close root")
+			}
+			closed <- name
+			return nil
+		},
 		SecondInstance: func(_ context.Context, req corectl.SecondInstance) error { second <- req; return nil },
 	})
 	if err != nil {
@@ -66,11 +74,81 @@ func TestCoreBeforeLegacyHandoff(t *testing.T) {
 		t.Fatalf("forward %v %v", ok, err)
 	}
 	wd, _ := os.Getwd()
-	if got := <-second; !slices.Equal(got.Args, args) || got.WorkingDirectory != wd {
+	if got := <-second; !slices.Equal(got.Args, (WindowArgs{DataRoot: root, StartVM: "vm1"}).Args()) || got.WorkingDirectory != wd {
 		t.Fatal(got)
+	}
+	// Exercise both takeover outcomes with a live incumbent. The transport
+	// is independently selected again, since the old process may have exited.
+	for _, failure := range []error{nil, errors.New("takeover failed")} {
+		var reported error
+		handled, err := TakeoverOrForward(uint32(os.Getpid()), WindowArgs{}, func(pid uint32, args []string, owner func() uint32) (bool, error) {
+			w, ok := ParseWindowArgs(args)
+			if !ok || !w.TakeoverRelaunch || pid != owner() {
+				t.Fatal("invalid takeover target")
+			}
+			return false, failure
+		}, func(err error) { reported = err })
+		if err != nil || !handled || reported != failure || len(second) != 1 {
+			t.Fatalf("incumbent bypassed: %v, %v", handled, err)
+		}
+		if got := <-second; len(got.Args) != 0 {
+			t.Fatal("forwarded takeover relaunch", got)
+		}
 	}
 	if DesktopWindowPID() != uint32(os.Getpid()) {
 		t.Fatal("wrong desktop owner")
+	}
+}
+
+func TestIsolatedAndMismatchedDesktopHandoffs(t *testing.T) {
+	installed, isolated := t.TempDir(), t.TempDir()
+	for _, key := range []string{"LOCALAPPDATA", "XDG_CONFIG_HOME", "HOME"} {
+		t.Setenv(key, installed)
+	}
+	t.Setenv("REIMS_GO_DATA_ROOT", isolated)
+	t.Setenv("REIMS_GO_LOCATION_FILE", filepath.Join(isolated, "location.json"))
+	for _, root := range []string{installed, isolated} {
+		if err := os.MkdirAll(filepath.Join(root, "data", "reims-ctl", "vms", "same"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lock, err := corectl.AcquireInstanceLock(InstanceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	var probes, calls atomic.Int32
+	err = lock.Start(corectl.Options{AppVersion: "v1", DataRoot: func() string { probes.Add(1); return installed },
+		SecondInstance: func(context.Context, corectl.SecondInstance) error { calls.Add(1); return nil },
+		CloseVM:        func(context.Context, string, string) error { calls.Add(1); return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{DataRoot: isolated}
+	for _, first := range []bool{false, true} {
+		t.Setenv("REIMS_GO_FIRST_RUN", "0")
+		if first {
+			t.Setenv("REIMS_GO_FIRST_RUN", "1")
+		}
+		before := probes.Load()
+		for _, w := range []WindowArgs{{StartVM: "same"}, {ResumeVM: "same", DataRoot: isolated}} {
+			ok, err := forwardSecond(t.Context(), w.Args(), func() (bool, error) { t.Fatal("legacy fallback"); return false, nil })
+			if first && (ok || err != nil) || !first && err == nil {
+				t.Fatalf("first=%v, sent=%v, err=%v", first, ok, err)
+			}
+			if windowHandoffWorks && runInWindow(t.Context(), cfg, "linux", "same", w.ResumeVM != "", true) == nil {
+				t.Fatal("cross-root launch")
+			}
+		}
+		if ForwardVMClose("same", isolated) || calls.Load() != 0 {
+			t.Fatal("cross-root VM operation")
+		}
+		if first {
+			if ok, err := ForwardSecondInstance(t.Context(), nil); ok || err != nil || DesktopWindowPID() != 0 || WindowForUpdate() != 0 || canHandoffDataRoot(isolated) || probes.Load() != before {
+				t.Fatal("isolated CLI discovered desktop")
+			}
+		}
 	}
 }
 

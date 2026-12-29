@@ -17,7 +17,13 @@ func attachUI(a *App, ctx context.Context, host uihost.UIHost) {
 
 // Pin replies and watchdog probes to their originating window.
 func emitUI(ui *uihost.Session, name string, data ...any) { ui.EventsEmit(name, data...) }
-func (a *App) emit(name string, data ...any)              { emitUI(a.ui.Current(), name, data...) }
+func (a *App) emit(name string, data ...any) {
+	if a.shell.core.Events != nil {
+		a.shell.core.Events.EventsEmit(a.baseCtx(), name, data...)
+		return
+	}
+	emitUI(a.ui.Current(), name, data...)
+}
 
 // emitStateChanged asks the frontend to read the application state again.
 func (a *App) emitStateChanged() { a.emit("reims:state-changed", true) }

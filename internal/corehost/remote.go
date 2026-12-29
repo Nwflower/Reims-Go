@@ -90,10 +90,39 @@ func (h *RemoteUIHost) BrowserOpenURL(ctx context.Context, url string) {
 	_ = h.window(ctx, "BrowserOpenURL", url, nil)
 }
 func (h *RemoteUIHost) WindowHide(ctx context.Context) {
-	if v := h.active.Load(); v != nil {
+	v := h.active.Load()
+	if v != nil && ctx.Err() == nil {
 		v.hidden.Store(true)
+		// A managed view is being destroyed. Do not block the close policy
+		// on a second RPC to a potentially unresponsive window.
+		if v.onClosing != nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		_ = v.call(ctx, "WindowHide", nil, nil)
 	}
-	_ = h.window(ctx, "WindowHide", nil, nil)
+}
+
+// FocusWindow pins both RPCs to one view and returns transport failures
+// to the second instance waiting for a foreground acknowledgement.
+func (h *RemoteUIHost) FocusWindow(ctx context.Context) error {
+	v := h.active.Load()
+	if v == nil || !v.attached.Load() {
+		return uihost.ErrDetached
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := v.call(ctx, "WindowUnminimise", nil, nil); err != nil {
+		return err
+	}
+	if err := v.call(ctx, "WindowShow", nil, nil); err != nil {
+		return err
+	}
+	if !v.attached.Load() {
+		return uihost.ErrDetached
+	}
+	return nil
 }
 func (h *RemoteUIHost) WindowShow(ctx context.Context) { _ = h.window(ctx, "WindowShow", nil, nil) }
 func (h *RemoteUIHost) WindowUnminimise(ctx context.Context) {
@@ -112,10 +141,9 @@ func (h *RemoteUIHost) Quit(ctx context.Context) {
 	if v == nil {
 		return
 	}
-	// RequestClose and QuitApp both use UIHost.Quit. Ask Core's policy once,
-	// then mark the native close as unconditional before calling runtime.Quit.
+	// The process owner handles managed exits, including the timeout.
 	decision := v.closeDecision(ctx)
-	if decision != protocol.KeepOpen {
+	if decision != protocol.KeepOpen && v.onClosing == nil {
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		if err := v.call(ctx, "Quit", decision, nil); err != nil {

@@ -77,9 +77,10 @@ type folderPathPolicy struct {
 }
 
 func (a *App) folderPolicy() folderPathPolicy {
-	a.mu.Lock()
-	dataRoot := a.cfg.DataRoot
-	a.mu.Unlock()
+	return folderPolicyForRoot(a.currentDataRoot())
+}
+
+func folderPolicyForRoot(dataRoot string) folderPathPolicy {
 	profile := os.Getenv("USERPROFILE")
 	systemDrive := os.Getenv("SystemDrive")
 	policy := folderPathPolicy{
@@ -212,8 +213,12 @@ func (a *App) resolveSharedFolders(cfg guesttools.VMConfig, policy folderPathPol
 }
 
 func (a *App) validatedShareConfig(cfg guesttools.VMConfig) (guesttools.VMConfig, SharedFolderSettings) {
+	return captureGuestRoot(a).validatedShareConfig(a, cfg)
+}
+
+func (root guestRoot) validatedShareConfig(a *App, cfg guesttools.VMConfig) (guesttools.VMConfig, SharedFolderSettings) {
 	cfg = validatedDriveConfigForVolumes(cfg, shareableFixedDrives())
-	if sharedDir := a.vmSharedDir(cfg.VMName); sharedDir != "" {
+	if sharedDir := root.sharedDir(cfg.VMName); sharedDir != "" {
 		cfg.SharedDir = sharedDir
 	}
 	if len(cfg.SharedFolders) == 0 {
@@ -223,7 +228,7 @@ func (a *App) validatedShareConfig(cfg guesttools.VMConfig) (guesttools.VMConfig
 			RequiredAgentVersion: guesttools.SharedFolderAgentVersion, Folders: []SharedFolderInfo{},
 		}
 	}
-	policy := a.folderPolicy()
+	policy := folderPolicyForRoot(root.path)
 	settings, resolved := a.resolveSharedFolders(cfg, policy)
 	cfg.ResolvedFolders = resolved
 	cfg.VerifyFolderRoot = func(root *os.Root, folder guesttools.ResolvedSharedFolder) error {

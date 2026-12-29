@@ -3,7 +3,6 @@
 package cli
 
 import (
-	"context"
 	"errors"
 )
 
@@ -15,19 +14,11 @@ func findWindow() uintptr { return 0 }
 
 func allowForeground(uint32) {}
 
-func legacyHandoff([]string, uint32) (bool, error) { return false, nil }
+func legacyHandoff([]string) (bool, error) { return false, nil }
 
 func WindowForUpdate() uint32 { return 0 }
 
 func windowPID(uintptr) uint32 { return 0 }
-
-func sendToWindow(_ uintptr, args []string, _ uint32) error {
-	sent, err := ForwardSecondInstance(context.Background(), args)
-	if !sent && err == nil {
-		return errors.ErrUnsupported
-	}
-	return err
-}
 
 func spawnWindow([]string) error { return errors.ErrUnsupported }
 

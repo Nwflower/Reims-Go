@@ -36,17 +36,23 @@ func decode(raw json.RawMessage, args ...any) error {
 
 // Bridge owns successive authenticated UI generations. AttachUI must install
 // the supplied host into a fresh uihost.Connection session synchronously.
-// D8-5 must expose App.ReattachUI independently of OnStartup for this wiring.
 // Do not run application startup again or pre-attach a disconnected host.
 type Bridge struct {
 	RemoteUIHost
 	AttachUI func(uihost.UIHost)
+	// OnAttached signals that both the App session and remote calls are ready.
+	OnAttached func()
+	// Set before Listen. A process owner can bound graceful shutdown even
+	// if the renderer stops responding after the close decision.
+	OnClosing  func(string)
+	AssetToken coreipc.Token
 	// QuitCore signals the process owner after the departing view closes.
 	// It is never called for tray detach, transport failure or UI replacement.
 	QuitCore func()
 }
 
 type view struct {
+	onClosing  func(string)
 	conn       *coreipc.Conn
 	callbacks  context.Context
 	assets     coreipc.AssetProxyServer
@@ -57,6 +63,7 @@ type view struct {
 	page       uint64                     // protected by RemoteUIHost.mu
 	unresolved map[promptKey]*queuedEvent // ordered by RemoteUIHost.pending
 	closing    sync.Mutex
+	authority  sync.Mutex // serializes the decision commit with retirement, never the policy itself
 	hidden     atomic.Bool
 	quit       atomic.Bool
 	ready      atomic.Bool
@@ -66,6 +73,9 @@ type view struct {
 // Listen returns a private listener. The caller owns Accept, listener shutdown
 // and distribution of token to the child over an inherited handle.
 func (b *Bridge) Listen(token coreipc.Token, expected coreipc.Peer, a *app.App, hooks app.Lifecycle) (*coreipc.Listener, error) {
+	b.mu.Lock()
+	b.taskResync = true
+	b.mu.Unlock()
 	return b.listen(token, expected, a, a.PluginAssetHandler(), hooks)
 }
 
@@ -74,14 +84,19 @@ func (b *Bridge) listen(token coreipc.Token, expected coreipc.Peer, a bindings, 
 		return nil, errors.New("corehost: missing desktop lifecycle")
 	}
 	expected.Role = "ui"
+	secret := b.AssetToken
+	if secret == (coreipc.Token{}) {
+		secret.Generate()
+	}
 	cfg := coreipc.Config{Token: token, Role: "core", Expected: expected}
+	var connecting atomic.Bool
 	cfg.Handle = func(ctx context.Context, c *coreipc.Conn, method string, raw json.RawMessage) (any, error) {
 		if method == protocol.Connect {
 			var challenge coreipc.Token
-			if json.Unmarshal(raw, &challenge) != nil || challenge == (coreipc.Token{}) {
+			if json.Unmarshal(raw, &challenge) != nil || challenge == (coreipc.Token{}) || !connecting.CompareAndSwap(false, true) {
 				return nil, coreipc.ErrAuth
 			}
-			return b.attach(ctx, c, assets, hooks, a.GetTasks, token, challenge)
+			return b.attach(ctx, c, assets, hooks, a.GetTasks, token, challenge, secret)
 		}
 		v := b.active.Load()
 		if v == nil || v.conn != c || !v.attached.Load() {
@@ -97,6 +112,14 @@ func (b *Bridge) listen(token coreipc.Token, expected coreipc.Peer, a bindings, 
 				return nil, coreipc.ErrProtocol
 			}
 			return nil, b.pageChanged(v, page, method == protocol.Ready)
+		case "RequestClose":
+			if v.onClosing != nil {
+				if err := decode(raw); err != nil {
+					return nil, err
+				}
+				v.closeDecision(ctx)
+				return nil, nil
+			}
 		case protocol.CloseRequested:
 			return v.closeDecision(ctx), nil
 		case protocol.FrontendEvent:
@@ -116,14 +139,14 @@ func (b *Bridge) listen(token coreipc.Token, expected coreipc.Peer, a bindings, 
 	return cfg.Listen()
 }
 
-func (b *Bridge) attach(ctx context.Context, c *coreipc.Conn, assets http.Handler, hooks app.Lifecycle, getTasks func() []app.Task, token, challenge coreipc.Token) ([]byte, error) {
+func (b *Bridge) attach(ctx context.Context, c *coreipc.Conn, assets http.Handler, hooks app.Lifecycle, getTasks func() []app.Task, token, challenge, secret coreipc.Token) ([]byte, error) {
 	// The legacy App methods don't accept context. Retain only the authenticated
 	// handler's callback-depth values. Each call supplies its own cancellation.
 	v := &view{
 		conn: c, callbacks: context.WithoutCancel(ctx), hooks: hooks, getTasks: getTasks,
-		done: make(chan struct{}), wake: make(chan struct{}, 1),
+		done: make(chan struct{}), wake: make(chan struct{}, 1), onClosing: b.OnClosing,
 	}
-	ep, err := v.assets.Start(assets)
+	ep, err := v.assets.StartWithToken(assets, secret)
 	if err != nil {
 		return nil, err
 	}
@@ -137,6 +160,9 @@ func (b *Bridge) attach(ctx context.Context, c *coreipc.Conn, assets http.Handle
 	}
 	b.AttachUI(&b.RemoteUIHost)
 	v.attached.Store(true)
+	if b.OnAttached != nil {
+		b.OnAttached()
+	}
 	go func() {
 		b.deliver(v)
 		v.hooks.DetachUI()
@@ -162,18 +188,34 @@ func (b *Bridge) DetachUI() {
 func (v *view) closeDecision(ctx context.Context) string {
 	v.closing.Lock()
 	defer v.closing.Unlock()
-	if v.quit.Load() {
-		return protocol.QuitCore
+	if !v.attached.Load() || ctx.Err() != nil {
+		return protocol.KeepOpen
 	}
 	v.hidden.Store(false)
-	if !v.hooks.OnBeforeClose(ctx) {
+	veto := v.hooks.OnBeforeClose(ctx)
+	v.authority.Lock()
+	defer v.authority.Unlock()
+	if !v.attached.Load() || ctx.Err() != nil {
+		return protocol.KeepOpen
+	}
+	select {
+	case <-v.conn.Closed():
+		return protocol.KeepOpen
+	default:
+	}
+	decision := protocol.QuitCore
+	if veto {
+		// A veto without WindowHide is a pending confirmation or migration.
+		if !v.hidden.Load() {
+			return protocol.KeepOpen
+		}
+		decision = protocol.Detach
+	} else {
 		v.quit.Store(true)
-		return protocol.QuitCore
 	}
-	// The existing tray policy hides the window. A veto without WindowHide
-	// is a pending confirmation, migration or other protected operation.
-	if v.hidden.Load() {
-		return protocol.Detach
+	if v.onClosing != nil {
+		v.attached.Store(false)
+		v.onClosing(decision)
 	}
-	return protocol.KeepOpen
+	return decision
 }

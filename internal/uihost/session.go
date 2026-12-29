@@ -231,11 +231,22 @@ func (s *Session) WindowHide() {
 	}
 }
 
-func (s *Session) WindowShow() {
-	if s.IsAlive() {
+func (s *Session) WindowShow() error {
+	if !s.IsAlive() {
+		return ErrDetached
+	}
+	if remote, ok := s.host.(interface{ FocusWindow(context.Context) error }); ok {
+		if err := remote.FocusWindow(s.ctx); err != nil {
+			return err
+		}
+	} else {
 		s.host.WindowUnminimise(s.ctx)
 		s.host.WindowShow(s.ctx)
 	}
+	if !s.IsAlive() {
+		return ErrDetached
+	}
+	return nil
 }
 
 func (s *Session) WindowIsMinimised() bool {

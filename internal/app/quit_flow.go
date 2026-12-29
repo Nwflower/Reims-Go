@@ -70,6 +70,15 @@ func (a *App) beginVMStartLocked() (func(), error) {
 	if err != nil {
 		return nil, err
 	}
+	if admit := a.shell.core.AcquireVMMutation; admit != nil {
+		leave, err := admit(a.cfg.DataRoot, "desktop")
+		if err != nil {
+			release()
+			return nil, err
+		}
+		unlock := release
+		release = func() { leave(); unlock() }
+	}
 	if a.vm.mutations == 0 {
 		a.vm.drained = make(chan struct{})
 	}
@@ -113,12 +122,16 @@ func (v *vmInventoryController) cancelPendingCreates() {
 	}
 }
 
-// commitQuitLocked consumes the caller's lock before notifying Wails.
+// commitQuitLocked releases App.mu before notifying the process owner.
 func (a *App) commitQuitLocked() error {
 	ui := a.ui.Current()
 	handoff := a.shell.quitMode == nativeHandoff
 	a.shell.allowQuit = true
 	a.mu.Unlock()
+	if quit := a.shell.core.Quit; quit != nil {
+		quit()
+		return nil
+	}
 	err := ui.Quit()
 	if err != nil && handoff {
 		a.mu.Lock()

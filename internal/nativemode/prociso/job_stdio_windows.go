@@ -108,16 +108,31 @@ func SpawnInRuntimeJobWithStdio(job *RuntimeJob, exe string, args []string, work
 		}
 	}
 
-	var si windows.StartupInfo
+	// Another launcher may have inheritable handles open concurrently.
+	// Limit this child to its own stdin and output pipes.
+	attrs, err := windows.NewProcThreadAttributeList(1)
+	if err != nil {
+		closeChildEnds()
+		closeParentEnds()
+		return nil, err
+	}
+	defer attrs.Delete()
+	handles := [...]windows.Handle{stdinChild, stdoutChild, stderrChild}
+	if err := attrs.Update(windows.PROC_THREAD_ATTRIBUTE_HANDLE_LIST, unsafe.Pointer(&handles[0]), unsafe.Sizeof(handles)); err != nil {
+		closeChildEnds()
+		closeParentEnds()
+		return nil, err
+	}
+	si := windows.StartupInfoEx{ProcThreadAttributeList: attrs.List()}
 	si.Cb = uint32(unsafe.Sizeof(si))
 	si.Flags = windows.STARTF_USESTDHANDLES
 	si.StdInput = stdinChild
 	si.StdOutput = stdoutChild
 	si.StdErr = stderrChild
 
-	flags := uint32(windows.CREATE_SUSPENDED | createNewProcessGroup | createNoWindow)
+	flags := uint32(windows.EXTENDED_STARTUPINFO_PRESENT | windows.CREATE_SUSPENDED | createNewProcessGroup | createNoWindow)
 	var pi windows.ProcessInformation
-	if err := windows.CreateProcess(exePtr, cmdLinePtr, nil, nil, true, flags, nil, dirPtr, &si, &pi); err != nil {
+	if err := windows.CreateProcess(exePtr, cmdLinePtr, nil, nil, true, flags, nil, dirPtr, &si.StartupInfo, &pi); err != nil {
 		closeChildEnds()
 		closeParentEnds()
 		return nil, fmt.Errorf("CreateProcess(%s): %w", exe, err)

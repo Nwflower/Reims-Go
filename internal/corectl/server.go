@@ -45,7 +45,7 @@ type Options struct {
 	UIAttached     func() bool
 	NativeActive   func() bool
 	SecondInstance func(context.Context, SecondInstance) error
-	CloseVM        func(context.Context, string) error
+	CloseVM        func(context.Context, string, string) error
 	Drain          func(context.Context) error
 	Resume         func()
 	Quit           func()
@@ -63,6 +63,7 @@ type server struct {
 }
 
 type pendingUpdate struct {
+	root    string
 	conn    *coreipc.Conn
 	nonce   string
 	release func()
@@ -96,7 +97,8 @@ func (s *server) serve() {
 }
 
 type closeRequest struct {
-	Name string `json:"vm_name"`
+	Name     string `json:"vm_name"`
+	DataRoot string `json:"data_root"`
 }
 type updateRequest struct {
 	AppVersion string `json:"app_version"`
@@ -127,6 +129,11 @@ func (s *server) handle(ctx context.Context, c *coreipc.Conn, method string, par
 		if p == nil || p.conn != c || json.Unmarshal(params, &nonce) != nil || nonce != p.nonce || ctx.Err() != nil || !s.pending.CompareAndSwap(p, nil) {
 			return nil, coreipc.ErrProtocol
 		}
+		if s.opts.DataRoot() != p.root || s.opts.NativeActive() {
+			p.release()
+			s.abortUpdate(true)
+			return nil, errors.New("Core changed before update confirmation")
+		}
 		// Receipt of this nonce proves delivery of the prepare response.
 		// Let the client read this last reply before tearing down IPC.
 		s.committedRelease = p.release
@@ -153,11 +160,11 @@ func (s *server) handle(ctx context.Context, c *coreipc.Conn, method string, par
 		}
 	case closeVM:
 		var req closeRequest
-		if json.Unmarshal(params, &req) != nil || req.Name == "" {
+		if json.Unmarshal(params, &req) != nil || req.Name == "" || req.DataRoot == "" {
 			return nil, coreipc.ErrProtocol
 		}
 		if s.opts.CloseVM != nil {
-			return nil, s.opts.CloseVM(ctx, req.Name)
+			return nil, s.opts.CloseVM(ctx, req.Name, req.DataRoot)
 		}
 	case prepareUpdate:
 		var req updateRequest
@@ -183,8 +190,7 @@ func (s *server) prepare(ctx context.Context, c *coreipc.Conn, req updateRequest
 	if req.AppVersion != info.AppVersion || req.DataRoot != info.DataRoot {
 		return UpdateTarget{}, errors.New("Core changed during update")
 	}
-	store := journal.NewStore(info.DataRoot)
-	if info.NativeActive || info.DataRoot == "" || s.opts.NativeActive == nil || store.CheckPreflightClean() != nil {
+	if info.NativeActive || info.DataRoot == "" || s.opts.NativeActive == nil {
 		return UpdateTarget{Blocked: true}, nil
 	}
 	if s.opts.Drain == nil || s.opts.Quit == nil {
@@ -200,6 +206,8 @@ func (s *server) prepare(ctx context.Context, c *coreipc.Conn, req updateRequest
 	if err := ctx.Err(); err != nil {
 		return UpdateTarget{}, err
 	}
+	// Ordinary VM writes hold shared journal locks too. Drain them before
+	// checking both exclusive locks and the WAL in one critical section.
 	release, err := HoldNativeUpdate(info.DataRoot)
 	if err != nil {
 		return UpdateTarget{Blocked: true}, nil
@@ -208,7 +216,7 @@ func (s *server) prepare(ctx context.Context, c *coreipc.Conn, req updateRequest
 		release()
 		return UpdateTarget{Blocked: true}, nil
 	}
-	p := &pendingUpdate{conn: c, nonce: rand.Text(), release: release}
+	p := &pendingUpdate{root: info.DataRoot, conn: c, nonce: rand.Text(), release: release}
 	s.pending.Store(p)
 	committed = true
 	s.wg.Go(func() {
@@ -229,6 +237,24 @@ func (s *server) abortUpdate(drained bool) {
 		s.opts.Resume()
 	}
 	s.updating.Store(false)
+}
+
+// WaitAndHoldUpdate waits without any application locks held. The caller owns
+// the admission reservation and retains the returned locks through shutdown.
+func WaitAndHoldUpdate(ctx context.Context, root string, drained <-chan struct{}) (func(), error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if drained != nil {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-drained:
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return HoldNativeUpdate(root)
 }
 
 // HoldNativeUpdate keeps the final WAL read and the protected action in

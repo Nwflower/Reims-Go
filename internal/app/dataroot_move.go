@@ -233,7 +233,7 @@ func (a *App) activateMigratedDataRoot(ctx context.Context, prev *config.Config,
 	if err != nil {
 		return err
 	}
-	if err := a.publishDataRoot(&next, st); err != nil {
+	if err := a.publishDataRoot(&next, st, nil); err != nil {
 		return errors.Join(err, restore())
 	}
 	a.updates.ready.Lock()

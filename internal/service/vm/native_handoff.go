@@ -22,6 +22,11 @@ import (
 func discoverNativeHost(self string) (string, error) {
 	suffix := ""
 	if runtime.GOOS == "windows" {
+		// Only the running desktop image implements the trusted single-PE
+		// roles. Preserve standalone host discovery for other callers.
+		if exe, err := os.Executable(); err == nil && self == exe && reclaim.ValidateDesktopPath(self) == nil {
+			return self, nil
+		}
 		suffix = ".exe"
 	}
 	for _, name := range []string{"reims-host", "reims-native-agent"} {

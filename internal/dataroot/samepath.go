@@ -1,11 +1,30 @@
 package dataroot
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/Nwflower/reims-go/internal/config"
 )
+
+// CheckDesktopRoot protects VM handoffs against same-named VMs in a
+// different library. An implicit target follows the local location pointer.
+func CheckDesktopRoot(active, requested string) error {
+	if requested == "" {
+		cfg, err := config.Load("")
+		if err != nil {
+			return err
+		}
+		requested = cfg.DataRoot
+	}
+	if !SamePath(active, requested) {
+		return errors.New("desktop is using another data folder")
+	}
+	return nil
+}
 
 // SamePath reports whether a and b refer to the same directory or file path.
 // It normalizes whitespace, relative segments, and Windows case differences,

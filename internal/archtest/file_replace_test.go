@@ -10,7 +10,6 @@ import (
 // several files that must change together.
 var renameOwners = map[string]bool{
 	"internal/android/androiddriver/adb.go":           true, // platform-tools directory atomic publish
-	"internal/app/appupdate_flow.go":                  true, // extracted update executable moved from staging dir
 	"internal/app/guesttools_flow.go":                 true, // file copied into the shared folder
 	"internal/app/ui_health.go":                       true, // log rotation
 	"internal/distro/qcow2.go":                        true, // disk image conversion
@@ -30,6 +29,7 @@ var renameOwners = map[string]bool{
 	"internal/plugin/package_rename_other.go":         true, // plugin directory
 	"internal/plugin/package_rename_windows.go":       true, // plugin directory
 	"internal/runtime/runtime.go":                     true, // runtime directory
+	"internal/selfupdate/download.go":                 true, // extracted update executable moved from staging dir
 	"internal/selfupdate/selfupdate.go":               true, // running executable
 	"pkg/atomicfile/retry_other.go":                   true, // atomicfile replacement implementation (D5)
 	"pkg/atomicfile/retry_windows.go":                 true, // atomicfile replacement implementation (D5)

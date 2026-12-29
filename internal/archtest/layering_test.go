@@ -70,7 +70,7 @@ func packageTier(dir string) int {
 		return 0
 	case dir == "internal/corehost/protocol":
 		return 1
-	case dir == "cmd/gen-uiproxy" || dir == "internal/corehost" || isSubtree(dir, "internal/uishell"):
+	case dir == "cmd/gen-uiproxy" || dir == "internal/corehost" || dir == "internal/desktopcore" || isSubtree(dir, "internal/uishell"):
 		return 4
 	case dir == "." || dir == "internal/uihost/wailsadapter" || isSubtree(dir, "internal/app") || isSubtree(dir, "internal/cli") ||
 		isSubtree(dir, "internal/hostcli") || isSubtree(dir, "cmd/reims-host") || isSubtree(dir, "cmd/reims-native-agent"):

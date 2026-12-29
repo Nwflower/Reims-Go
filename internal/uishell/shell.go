@@ -29,12 +29,15 @@ import (
 
 // Credentials must be inherited privately, never parsed from command-line flags.
 type Credentials struct {
-	Endpoint string
-	Token    coreipc.Token
-	Core     coreipc.Peer
+	Endpoint   string
+	Token      coreipc.Token
+	AssetToken coreipc.Token
+	Core       coreipc.Peer
 }
 
 type Shell struct {
+	Windows      *windows.Options
+	CoreWatchdog bool // The managed Core owns probes and reload decisions.
 	// Supply the existing Wails adapter's EventsEmit method at the desktop
 	// composition root. Only Core chooses application events to relay.
 	Emit                   func(context.Context, string, ...any)
@@ -79,7 +82,7 @@ func (s *Shell) Connect(ctx context.Context, credentials Credentials) (*app.App,
 		return nil, err
 	}
 	ep, err := protocol.Open(credentials.Token, challenge, sealed)
-	if err != nil || s.assets.Update(ep) != nil {
+	if err != nil || credentials.AssetToken != (coreipc.Token{}) && credentials.AssetToken != ep.Token || s.assets.Update(ep) != nil {
 		c.Close()
 		return nil, coreipc.ErrAuth
 	}
@@ -97,7 +100,7 @@ func (s *Shell) Run(ctx context.Context, credentials Credentials, assets fs.FS) 
 }
 
 func (s *Shell) options(assets fs.FS, proxy *app.App) *options.App {
-	return &options.App{
+	opts := &options.App{
 		Title: "Reims-Go", Width: 1280, Height: 820, MinWidth: 960, MinHeight: 640,
 		Frameless:        !host.Platform().NativeTitleBar,
 		Mac:              &mac.Options{TitleBar: mac.TitleBarHidden()},
@@ -131,6 +134,12 @@ func (s *Shell) options(assets fs.FS, proxy *app.App) *options.App {
 		OnBeforeClose: s.BeforeClose,
 		OnShutdown:    func(context.Context) { s.Close() },
 	}
+	if s.Windows != nil {
+		opts.Windows = s.Windows
+		opts.Windows.OnSuspend = func() { s.suspend(true) }
+		opts.Windows.OnResume = func() { s.suspend(false) }
+	}
+	return opts
 }
 
 func (s *Shell) Startup(ctx context.Context) {
@@ -151,7 +160,9 @@ func (s *Shell) Startup(ctx context.Context) {
 		})
 	}
 	close(s.startup)
-	go s.session.Watch(ctx, s.watchdog())
+	if !s.CoreWatchdog {
+		go s.session.Watch(ctx, s.watchdog())
+	}
 	go func() {
 		<-s.conn.Closed()
 		s.exit()
@@ -170,7 +181,7 @@ func (s *Shell) suspend(value bool) {
 	select {
 	case <-s.startup:
 		s.session.SetSuspended(value)
-		if !value {
+		if !value && !s.CoreWatchdog {
 			s.session.ScheduleProbe(s.watchdog(), "system resume", 2*time.Second)
 		}
 	default:

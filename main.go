@@ -17,14 +17,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/host"
 	"github.com/Nwflower/reims-go/internal/selfupdate"
-	"github.com/Nwflower/reims-go/internal/uihost"
-	"github.com/Nwflower/reims-go/internal/uihost/wailsadapter"
 	"github.com/Nwflower/reims-go/internal/vmstart"
-
-	"github.com/wailsapp/wails/v2"
-	"github.com/wailsapp/wails/v2/pkg/options"
-	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
-	"github.com/wailsapp/wails/v2/pkg/options/mac"
 )
 
 //go:embed all:frontend/dist
@@ -59,17 +52,25 @@ func main() {
 		}
 		return
 	}
+	if handled, err := desktopRole(args); handled {
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if cli.IsCommand(args) {
 		cli.AttachConsole()
 		os.Exit(cli.Main(args))
 	}
 	launch, _ := appwindow.ParseWindowArgs(args)
+	firstRun := os.Getenv("REIMS_GO_FIRST_RUN") == "1"
 	facilities := host.Platform()
 	if !facilities.Tray {
 		launch.Background = false
 	}
 	if launch.CloseVM != "" {
-		if !cli.ForwardVMClose(launch.CloseVM) {
+		if !cli.ForwardVMClose(launch.CloseVM, launch.DataRoot) {
 			os.Exit(1)
 		}
 		return
@@ -90,7 +91,6 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	firstRun := os.Getenv("REIMS_GO_FIRST_RUN") == "1"
 	releaseStartup := func() {}
 	if !firstRun && !launch.TakeoverRelaunch && selfupdate.Supported() == nil {
 		release, err := selfupdate.LockDesktopStartup(cli.InstanceID)
@@ -100,72 +100,23 @@ func main() {
 			releaseStartup = release
 			defer release()
 			if !launch.Background && launch.WaitPID == 0 && launch.StartVM == "" && launch.ResumeVM == "" {
-				pid := cli.WindowForUpdate()
-				relaunch := launch
-				relaunch.TakeoverRelaunch = true
-				restarted, err := selfupdate.Takeover(pid, relaunch.Args(), cli.DesktopWindowPID)
-				if restarted {
-					return
-				}
-				if err != nil {
+				handled, err := cli.TakeoverOrForward(cli.WindowForUpdate(), launch, selfupdate.Takeover, func(err error) {
 					release()
 					selfupdate.ReportTakeoverError(err)
+				})
+				if err != nil {
+					fmt.Fprintln(os.Stderr, err)
+					os.Exit(1)
+				}
+				if handled {
+					return
 				}
 			}
 		}
 	}
 	app.RegisterLicenseTexts(licenseText, noticeText)
-	desktopApp, hooks := app.New(trayIconPNG, launch, wailsadapter.New())
-	// A simulated first launch must open its own window even when an installed
-	// instance is already running. The test mode requires a separate location file.
-	instanceLock := &options.SingleInstanceLock{
-		UniqueId: cli.InstanceID,
-		OnSecondInstanceLaunch: func(data options.SecondInstanceData) {
-			hooks.OnSecondInstanceLaunch(uihost.SecondInstanceEvent{Args: data.Args, WorkingDirectory: data.WorkingDirectory})
-		},
-	}
-	if firstRun {
-		instanceLock = nil
-	}
-	err := wails.Run(&options.App{
-		Title:              "Reims-Go",
-		StartHidden:        launch.Background,
-		SingleInstanceLock: instanceLock,
-		Width:              1280,
-		Height:             820,
-		MinWidth:           960,
-		MinHeight:          640,
-		// Hosts with NativeTitleBar (macOS and Linux) keep the platform window frame.
-		Frameless: !facilities.NativeTitleBar,
-		Mac: &mac.Options{
-			TitleBar: mac.TitleBarHidden(),
-		},
-		DragAndDrop: &options.DragAndDrop{
-			EnableFileDrop:     true,
-			DisableWebViewDrop: true,
-			CSSDropProperty:    "--wails-drop-target",
-			CSSDropValue:       "drop",
-		},
-		AssetServer: &assetserver.Options{
-			Assets:  newCompressedAssetsFS(assets),
-			Handler: desktopApp.PluginAssetHandler(),
-		},
-		BackgroundColour: &options.RGBA{R: 28, G: 28, B: 30, A: 255},
-		Windows:          wailsWindowsOptions(hooks),
-		OnStartup: func(ctx context.Context) {
-			if err := host.GuardDialogFocus(); err != nil {
-				fmt.Fprintln(os.Stderr, err)
-			}
-			releaseStartup()
-			hooks.OnStartup(ctx)
-		},
-		OnBeforeClose: hooks.OnBeforeClose,
-		OnShutdown:    hooks.OnShutdown,
-		Bind: []any{
-			desktopApp,
-		},
-	})
-	if err != nil {
-		println("Error:", err.Error())
+	if err := runDesktop(launch, firstRun, releaseStartup); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
 }

@@ -68,7 +68,13 @@ func TestInstanceAndForwarding(t *testing.T) {
 	lock := startTest(t, Options{
 		AppVersion: "v1.0.1", DataRoot: func() string { return root }, UIAttached: func() bool { return true },
 		SecondInstance: func(_ context.Context, req SecondInstance) error { second <- req; return nil },
-		CloseVM:        func(_ context.Context, name string) error { closeVM <- name; return nil },
+		CloseVM: func(_ context.Context, name, dir string) error {
+			if dir != root {
+				return errors.New("wrong close root")
+			}
+			closeVM <- name
+			return nil
+		},
 	})
 	if _, err := AcquireInstanceLock(testID); !errors.Is(err, ErrAlreadyRunning) {
 		t.Fatal(err)
@@ -264,6 +270,30 @@ func TestUpdateRequiresResumeAndRollsBackOnTimeout(t *testing.T) {
 	}
 	if err := c.conn.Call(t.Context(), confirmUpdate, target.Confirmation, nil); err == nil {
 		t.Fatal("expired confirmation accepted")
+	}
+}
+
+func TestUpdateRejectsRootChangeAtConfirmation(t *testing.T) {
+	root, other := sandbox(t), t.TempDir()
+	var changed, resumed, quit atomic.Bool
+	startTest(t, Options{AppVersion: "v1", DataRoot: func() string {
+		if changed.Load() {
+			return other
+		}
+		return root
+	}, NativeActive: func() bool { return false },
+		Drain: func(context.Context) error { return nil }, Resume: func() { resumed.Store(true) }, Quit: func() { quit.Store(true) }})
+	c := connect(t)
+	var target UpdateTarget
+	if err := c.conn.Call(t.Context(), prepareUpdate, updateRequest{"v1", root}, &target); err != nil || target.Confirmation == "" {
+		t.Fatal(err)
+	}
+	changed.Store(true)
+	if err := c.conn.Call(t.Context(), confirmUpdate, target.Confirmation, nil); err == nil || !resumed.Load() || quit.Load() {
+		t.Fatalf("changed root committed: %v", err)
+	}
+	if err := journal.NewStore(root).CheckPreflightClean(); err != nil {
+		t.Fatal(err)
 	}
 }
 

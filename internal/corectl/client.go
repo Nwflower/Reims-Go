@@ -100,7 +100,7 @@ func (c *Client) SecondInstance(ctx context.Context, req SecondInstance) error {
 }
 
 func (c *Client) CloseVM(ctx context.Context, name string) error {
-	return c.conn.Call(ctx, closeVM, closeRequest{Name: name}, nil)
+	return c.conn.Call(ctx, closeVM, closeRequest{Name: name, DataRoot: c.Info.DataRoot}, nil)
 }
 
 // PrepareUpdate consumes the connection on success. A structured denial

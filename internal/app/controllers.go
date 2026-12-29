@@ -224,6 +224,7 @@ func (s *desktopShellController) finishReloadLocked() {
 // bridge, UI health watchdog, theme/close-prompt state, plugin market/control
 // server handles, and host capability probes. Zero-value safe.
 type desktopShellController struct {
+	core               CoreCallbacks
 	pluginLifecycleMu  sync.Mutex
 	shuttingDown       bool
 	startup            *hostsvc.Startup
@@ -237,6 +238,7 @@ type desktopShellController struct {
 	trayMgr            *tray.Manager
 	allowQuit          bool
 	quitMode           string
+	releaseUpdate      func()
 	nativeRuntime      vmsvc.NativeRuntimeResolver
 	imeBridge          *host.IMEBridge
 	uiHealth           uiHealthState

@@ -147,6 +147,19 @@ func (f *fixture) ready(t *testing.T) {
 	}
 }
 
+func TestAttachmentNotificationFollowsPublication(t *testing.T) {
+	f := setup(t)
+	published := make(chan bool, 1)
+	f.OnAttached = func() {
+		v := f.active.Load()
+		published <- v != nil && v.attached.Load() && f.connection.Current().IsAlive()
+	}
+	f.connect(t, &f.testApp, nil, nil)
+	if !take(t, published) {
+		t.Fatal("attachment notification preceded session or remote host publication")
+	}
+}
+
 func TestReadyAndBindings(t *testing.T) {
 	f := setup(t)
 	ctx := t.Context()

@@ -19,9 +19,8 @@ func (a *App) startTray() {
 		return
 	}
 	mgr, err := tray.Start(a.shell.trayIcon, "Reims-Go", tray.Callbacks{
-		OnShow: func() {
-			a.showMainWindow()
-		},
+		OnShow:    func() { a.showMainWindow() },
+		OnSuspend: a.shell.core.OnSuspend, OnResume: a.shell.core.OnResume,
 		OnNewVM: func() {
 			a.showMainWindow()
 			a.emit("reims:tray-new-vm")

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -87,37 +88,18 @@ func (c *pipeConn) beginIO() bool {
 }
 
 func (c *pipeConn) Read(p []byte) (int, error) {
-	if len(p) == 0 {
-		return 0, nil
+	n, err := c.transfer(p, windows.ReadFile)
+	if errors.Is(err, io.ErrClosedPipe) || errors.Is(err, windows.ERROR_BROKEN_PIPE) || errors.Is(err, windows.ERROR_PIPE_NOT_CONNECTED) || errors.Is(err, windows.ERROR_OPERATION_ABORTED) {
+		return n, io.EOF
 	}
-	if !c.beginIO() {
-		return 0, io.EOF
-	}
-	defer c.ioWg.Done()
-
-	ioEv, err := windows.CreateEvent(nil, 1, 0, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer windows.CloseHandle(ioEv)
-
-	var ov windows.Overlapped
-	ov.HEvent = ioEv
-	var n uint32
-	err = windows.ReadFile(c.h, p, &n, &ov)
-	if errors.Is(err, windows.ERROR_IO_PENDING) {
-		n, err = waitOverlapped(c.h, &ov, c.closeEv)
-	}
-	if err != nil {
-		if errors.Is(err, windows.ERROR_BROKEN_PIPE) || errors.Is(err, windows.ERROR_PIPE_NOT_CONNECTED) || errors.Is(err, windows.ERROR_OPERATION_ABORTED) {
-			return int(n), io.EOF
-		}
-		return int(n), err
-	}
-	return int(n), nil
+	return n, err
 }
 
 func (c *pipeConn) Write(p []byte) (int, error) {
+	return c.transfer(p, windows.WriteFile)
+}
+
+func (c *pipeConn) transfer(p []byte, start func(windows.Handle, []byte, *uint32, *windows.Overlapped) error) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
@@ -126,23 +108,27 @@ func (c *pipeConn) Write(p []byte) (int, error) {
 	}
 	defer c.ioWg.Done()
 
-	ioEv, err := windows.CreateEvent(nil, 1, 0, nil)
+	ev, err := windows.CreateEvent(nil, 1, 0, nil)
 	if err != nil {
 		return 0, err
 	}
-	defer windows.CloseHandle(ioEv)
+	defer windows.CloseHandle(ev)
 
-	var ov windows.Overlapped
-	ov.HEvent = ioEv
+	// Windows may still own both addresses after the syscall returns.
+	// A goroutine stack can move before GetOverlappedResult or CancelIoEx,
+	// which both require the original OVERLAPPED address.
+	ov := windows.Overlapped{HEvent: ev}
+	var pin runtime.Pinner
+	pin.Pin(&ov)
+	pin.Pin(&p[0])
+	defer pin.Unpin()
+
 	var n uint32
-	err = windows.WriteFile(c.h, p, &n, &ov)
+	err = start(c.h, p, &n, &ov)
 	if errors.Is(err, windows.ERROR_IO_PENDING) {
 		n, err = waitOverlapped(c.h, &ov, c.closeEv)
 	}
-	if err != nil {
-		return int(n), err
-	}
-	return int(n), nil
+	return int(n), err
 }
 
 func (c *pipeConn) Close() error {

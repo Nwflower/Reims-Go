@@ -1,0 +1,7 @@
+{
+  "group": "improvements",
+  "order": 31,
+  "authors": ["Nwflower"],
+  "zh": "在 Windows 上，通过命令行在已有的虚拟机目录中创建或删除虚拟机后，桌面列表会更快刷新。空闲时，应用也会减少定期检查的次数。",
+  "en": "On Windows, the desktop list refreshes sooner when you create or delete a VM from the command line in an existing VM folder. The app also checks the list less often while idle."
+}

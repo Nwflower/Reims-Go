@@ -131,6 +131,7 @@ func (a *App) publishDataRoot(cfg *config.Config, st dataroot.Status, relocate f
 	}
 	a.shell.migratingData = true
 	a.mu.Unlock()
+	a.vm.dirs.Pause()
 	defer func() { a.mu.Lock(); a.shell.migratingData = moving; a.mu.Unlock() }()
 	release, err := config.HoldRootSwitch(source, cfg.DataRoot)
 	if err != nil {
@@ -356,6 +357,7 @@ func (a *App) setDataRoot(dir string, syncPolicy func(context.Context, string, s
 }
 
 func selectDataRoot(a *App, dir string, syncPolicy func(context.Context, string, string) error, initial bool) error {
+	defer a.vm.dirs.Refresh(a.dataRootUsable, a.currentDataRoot)
 	rootChanged, err := func() (rootChanged bool, err error) {
 		a.selectionMu.Lock()
 		defer a.selectionMu.Unlock()

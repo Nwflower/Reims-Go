@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -44,6 +47,79 @@ func TestSlowVMPollWaitsFullInterval(t *testing.T) {
 			t.Fatalf("idle time after slow tick = %s, want %s", gap, pollSteady)
 		}
 	})
+}
+
+// Run the production loop with no timer tick due. Only a pending wake can
+// refresh subscriptions and publish a new interval.
+func consumePollWake(t *testing.T, a *App) {
+	t.Helper()
+	if len(a.pollWake) == 0 {
+		t.Fatal("missing inventory wake")
+	}
+	a.vm.pollInterval = 0
+	ctx, cancel := context.WithCancel(t.Context())
+	timer := time.NewTimer(time.Hour)
+	defer timer.Stop()
+	p := vmPoller{a: a, guides: a.newGuideTracker()}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		p.run(ctx, timer)
+	}()
+	defer func() { cancel(); <-done }()
+	waitFor(t, "poll after wake", func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.vm.pollInterval > 0
+	})
+}
+
+type countingPollDriver struct {
+	appSecondDriver
+	lists int
+}
+
+func (d *countingPollDriver) List(ctx context.Context) ([]driver.VMInfo, error) {
+	d.lists++
+	return d.appSecondDriver.List(ctx)
+}
+
+func TestIdlePollCacheFollowsInterval(t *testing.T) {
+	d := &countingPollDriver{appSecondDriver: appSecondDriver{id: "test.idle"}}
+	a := newDisplayTestApp(t, d)
+	a.cfg.DataRoot = t.TempDir()
+	a.pollWake = make(chan struct{}, 1)
+	a.vm.dirs.Wake = a.wakePoll
+	t.Cleanup(a.vm.dirs.Close)
+	check := func(age time.Duration, want int) {
+		t.Helper()
+		a.vm.lastVMsAt = time.Now().Add(-age)
+		if _, err := a.polledVMs(t.Context()); err != nil || d.lists != want {
+			t.Fatalf("age %s: %d lists, want %d, err=%v", age, d.lists, want, err)
+		}
+	}
+	a.wakePoll()
+	consumePollWake(t, a)
+	check(12*time.Second, 1)
+	check(14*time.Second, 2)
+	if runtime.GOOS != "windows" {
+		return
+	}
+	for _, dir := range []string{"data/reims-ctl/vms", "data/stambha/vms", "vms", "linux", "android"} {
+		if err := os.MkdirAll(filepath.Join(a.cfg.DataRoot, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.wakePoll()
+	consumePollWake(t, a)
+	check(14*time.Second, 3)
+	check(32*time.Second, 3)
+	check(34*time.Second, 4)
+	a.vm.lastVMsAt = time.Now()
+	a.wakePoll()
+	if _, err := a.polledVMs(t.Context()); err != nil || d.lists != 5 {
+		t.Fatalf("wake failed to invalidate cache: %d lists, err=%v", d.lists, err)
+	}
 }
 
 func TestCompletedOverlaysUseCurrentPollIndex(t *testing.T) {

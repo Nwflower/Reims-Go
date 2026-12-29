@@ -55,8 +55,10 @@ type vmInventoryController struct {
 	cancelCreates              context.CancelFunc
 	lastVMs                    []driver.VMListItem
 	lastVMsAt                  time.Time // when pollVMs last refreshed lastVMs; zero = stale
+	pollInterval               time.Duration
 	lastVMListErr              error
 	stopPoll                   context.CancelFunc
+	dirs                       vmsvc.DirWatcher
 	procSamples                map[string]host.ProcessSample
 	guideRecheckVMs            map[string]bool
 	pendingGuideHandoffs       map[string]string

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"maps"
 	"strings"
@@ -12,18 +13,10 @@ import (
 	vmsvc "github.com/Nwflower/reims-go/internal/service/vm"
 )
 
-// pollVMs refreshes the VM list every pollBusy while a VM is starting or
-// stopping and every pollSteady otherwise; each tick runs one `reims-ctl list`.
-// Start, stop and delete call wakePoll so their result shows up at once.
 const (
 	pollSessionDiscover = 500 * time.Millisecond
-	pollBusy            = 2 * time.Second
-	// Exits are caught at once by vmsvc.WatchExits and GUI actions call wakePoll, so
-	// the steady tick only has to notice VMs started or removed elsewhere (CLI).
-	pollSteady = 10 * time.Second
-	// polledMaxAge is how old lastVMs may be for polledVMs to reuse it. It sits
-	// above pollSteady so a poll that runs a little late still counts.
-	polledMaxAge = pollSteady + 3*time.Second
+	pollBusy            = vmsvc.PollBusy
+	pollSteady          = vmsvc.PollSteady
 )
 
 // vmPoller holds what the poll loop remembers between ticks. Only the loop
@@ -41,12 +34,11 @@ type vmPoller struct {
 func (a *App) pollVMs(ctx context.Context) {
 	timer := time.NewTimer(pollBusy)
 	defer timer.Stop()
-	a.mu.Lock()
-	root := a.cfg.DataRoot
-	a.mu.Unlock()
+	defer a.vm.dirs.Close()
+	a.vm.dirs.Refresh(a.dataRootUsable, a.currentDataRoot)
 	p := &vmPoller{
 		a:           a,
-		host:        host.Inspect(root),
+		host:        host.Inspect(a.currentDataRoot()),
 		pinned:      make(map[int]bool),
 		exitWatched: make(map[int]bool),
 		guides:      a.newGuideTracker(),
@@ -63,22 +55,20 @@ func (p *vmPoller) run(ctx context.Context, timer *time.Timer) {
 		case <-timer.C:
 		case <-a.pollWake:
 		}
-		a.mu.Lock()
-		next := pollSteady
-		if len(a.vm.transitions) > 0 {
-			next = pollBusy
-		}
-		a.mu.Unlock()
-		if a.hasUnboundAgentSession() {
-			next = pollSessionDiscover
-		} else if next > pollBusy && a.hasActiveAgentSessions() {
-			next = pollBusy
-		}
-		// reims-ctl keeps its state in the data folder; leave it alone until
-		// setup has chosen one, and while it is open read-only.
+		a.vm.dirs.Refresh(a.dataRootUsable, a.currentDataRoot)
 		if a.dataRootUsable() {
 			p.tick(ctx)
 		}
+		unbound, active := a.hasUnboundAgentSession(), a.hasActiveAgentSessions()
+		a.mu.Lock()
+		next := vmsvc.InventoryInterval(a.vm.lastVMs, a.vm.lastVMListErr, len(a.vm.transitions) > 0, a.vm.dirs.FullCoverage())
+		if unbound {
+			next = pollSessionDiscover
+		} else if active {
+			next = pollBusy
+		}
+		a.vm.pollInterval = next
+		a.mu.Unlock()
 		// Leave a full interval after slow listings. Explicit wakes still win.
 		timer.Reset(next)
 	}
@@ -407,12 +397,14 @@ func prunePinnedPIDs(pinned map[int]bool, vms []driver.VMListItem) {
 	maps.DeleteFunc(pinned, func(pid int, _ bool) bool { return !running[pid] })
 }
 
-// polledVMs returns the list pollVMs saw last if it is at most polledMaxAge
-// old, so per-VM samplers (stats, thumbnails, heartbeats) don't each spawn
-// their own `reims-ctl list`. A stale or missing poll falls back to one.
+// Allow the next poll three seconds of slack. wakePoll invalidates immediately.
+func (v *vmInventoryController) pollFresh() bool {
+	return !v.lastVMsAt.IsZero() && time.Since(v.lastVMsAt) <= cmp.Or(v.pollInterval, pollSteady)+3*time.Second
+}
+
 func (a *App) polledVMs(ctx context.Context) ([]driver.VMListItem, error) {
 	a.mu.Lock()
-	if !a.vm.lastVMsAt.IsZero() && time.Since(a.vm.lastVMsAt) <= polledMaxAge {
+	if a.vm.pollFresh() {
 		vms := append([]driver.VMListItem(nil), a.vm.lastVMs...)
 		err := a.vm.lastVMListErr
 		a.mu.Unlock()

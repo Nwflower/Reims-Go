@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
 	"github.com/Nwflower/reims-go/internal/driver"
@@ -162,7 +161,7 @@ func (a *App) probeCreatePlanRuntimeCaps(cfg *config.Config) (fixedModeSupported
 
 func (a *App) createPlanExistingVMNames(ctx context.Context, cfg config.Config) []string {
 	a.mu.Lock()
-	if !a.vm.lastVMsAt.IsZero() && time.Since(a.vm.lastVMsAt) <= polledMaxAge {
+	if a.vm.pollFresh() {
 		names := make([]string, 0, len(a.vm.lastVMs))
 		for _, vm := range a.vm.lastVMs {
 			if n := strings.TrimSpace(vm.Name); n != "" {

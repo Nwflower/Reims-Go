@@ -192,6 +192,7 @@ func New(trayIcon []byte, launch appwindow.WindowArgs, hosts ...uihost.UIHost) (
 			uiHealth:           uiHealthState{windowHidden: launch.Background},
 		},
 	}
+	a.vm.dirs.Wake = a.wakePoll
 	a.hostAPI.app = a
 	a.hostAPI.pluginFiles = make(map[string]pluginFileGrant)
 	a.syncGitHubMirrorLocked()
@@ -337,6 +338,7 @@ func (a *App) shutdown(ctx context.Context) {
 	}
 	a.shell.finishReloadLocked()
 	a.mu.Unlock()
+	a.vm.dirs.Close()
 	a.ui.DetachUI()
 	a.shell.appleVZProbe.Invalidate(true)
 	if stopPoll != nil {
@@ -451,8 +453,7 @@ func (a *App) stateWith(inspect hostInspector) AppState {
 	}
 	runtimes, _ := rt.List(&cfgCopy)
 	active := snapshot.ActiveRuntime
-	// The poller's list (at most polledMaxAge old, and invalidated by wakePoll after
-	// start/stop/delete) instead of another `reims-ctl list` per refresh.
+	// Reuse the poller's list instead of running another `reims-ctl list` per refresh.
 	var listError string
 	listable := !needsSetup && !rootStatus.ReadOnly && !migrating
 	vmsLoading := listable && rep.Probing // listing may wait on drivers

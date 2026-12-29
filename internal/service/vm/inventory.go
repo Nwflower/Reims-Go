@@ -4,10 +4,33 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/lifecycle"
 )
+
+const (
+	PollBusy   = 2 * time.Second
+	PollSteady = 10 * time.Second
+)
+
+// InventoryInterval only relaxes reconciliation for a known idle inventory.
+// Hosted drivers may report a running VM without a host PID.
+func InventoryInterval(vms []driver.VMListItem, listErr error, transitioning, fullCoverage bool) time.Duration {
+	if transitioning {
+		return PollBusy
+	}
+	if !fullCoverage || listErr != nil {
+		return PollSteady
+	}
+	for _, vm := range vms {
+		if vm.State != "stopped" && vm.State != "suspended" {
+			return PollSteady
+		}
+	}
+	return 30 * time.Second
+}
 
 // ListItems keeps partial inventory and its enumeration error together.
 func ListItems(ctx context.Context, svc *lifecycle.Service) ([]driver.VMListItem, error) {

@@ -8,8 +8,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/appwindow"
 	"github.com/Nwflower/reims-go/internal/config"
@@ -255,14 +257,35 @@ func TestSetDataRoot_RelocatesMovedVMRegistry(t *testing.T) {
 	_, newVMDir := writeMovedVMRegistry(t, oldRoot, newRoot)
 
 	a := &App{
-		cfg:  &config.Config{DataRoot: oldRoot, Locale: "zh-CN"},
-		root: dataroot.Open(oldRoot, version.Version),
+		cfg:      &config.Config{DataRoot: oldRoot, Locale: "zh-CN"},
+		root:     dataroot.Open(oldRoot, version.Version),
+		pollWake: make(chan struct{}, 1),
 	}
+	a.vm.dirs.Wake = a.wakePoll
+	t.Cleanup(a.vm.dirs.Close)
+	if err := os.MkdirAll(datamigrate.VMRoot(oldRoot), 0700); err != nil {
+		t.Fatal(err)
+	}
+	a.vm.dirs.Refresh(a.dataRootUsable, a.currentDataRoot)
 	noopASLR := func(context.Context, string, string) error { return nil }
 	if err := a.setDataRoot(newRoot, noopASLR); err != nil {
 		t.Fatalf("setDataRoot: %v", err)
 	}
 	assertRegisteredVMDir(t, newRoot, newVMDir)
+	if runtime.GOOS == "windows" {
+		if err := os.Rename(oldRoot, filepath.Join(base, "retired")); err != nil {
+			t.Fatal(err)
+		}
+		drainWake(a.pollWake)
+		if err := os.Mkdir(filepath.Join(datamigrate.VMRoot(newRoot), "external"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-a.pollWake:
+		case <-time.After(3 * time.Second):
+			t.Fatal("new root did not wake the inventory poll")
+		}
+	}
 }
 
 func TestOpenDataRoot_RepairsPreviouslySelectedVMRegistry(t *testing.T) {

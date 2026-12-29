@@ -109,6 +109,7 @@ func (a *App) migrateDataRoot(dir string, syncPolicy func(context.Context, strin
 	if preflightErr != nil {
 		return preflightErr
 	}
+	a.vm.dirs.Pause()
 
 	// Phase 2: Shut down plugins strictly OUTSIDE selectionMu, configMu, and OS
 	// file locks so plugin OnDispose callbacks can never deadlock on them.

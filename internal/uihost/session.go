@@ -14,6 +14,7 @@ var nextGeneration atomic.Uint64
 type Session struct {
 	health        health
 	ctx           context.Context
+	remoteDone    <-chan struct{}
 	host          UIHost
 	gen           uint64
 	mu            sync.Mutex
@@ -34,7 +35,20 @@ func Attach(parent context.Context, host UIHost, onDisconnect func()) *Session {
 	// One reference for detach itself, plus one per subscription from
 	// admission until its host unsubscribe callback finishes.
 	s.drain.Add(1)
+	if remote, ok := host.(interface{ Disconnected() <-chan struct{} }); ok {
+		// Pin this generation's transport even if the host later reconnects.
+		s.remoteDone = remote.Disconnected()
+	}
 	context.AfterFunc(ctx, s.DetachUI)
+	if s.remoteDone != nil {
+		go func() {
+			select {
+			case <-s.remoteDone:
+				s.DetachUI()
+			case <-ctx.Done():
+			}
+		}()
+	}
 	return s
 }
 
@@ -66,7 +80,16 @@ func (s *Session) DetachUI() {
 }
 
 func (s *Session) IsAlive() bool {
-	return s != nil && s.host != nil && s.ctx.Err() == nil
+	if s == nil || s.host == nil || s.ctx.Err() != nil {
+		return false
+	}
+	// Commit and Reply cannot depend on scheduling of the cleanup goroutine.
+	select {
+	case <-s.remoteDone:
+		return false
+	default:
+		return true
+	}
 }
 func (s *Session) Generation() uint64 {
 	if s == nil {
@@ -104,6 +127,7 @@ func (s *Session) request(call func(context.Context, UIHost) (string, error)) (s
 			return r.value, r.err
 		}
 	case <-s.ctx.Done():
+	case <-s.remoteDone:
 	}
 	return "", ErrDetached
 }
@@ -160,7 +184,7 @@ func (s *Session) EventsOn(name string, callback func(...any)) func() {
 	s.mu.Unlock()
 	ctx, cancel := context.WithCancel(s.ctx)
 	off := s.host.EventsOn(ctx, name, func(data ...any) {
-		if ctx.Err() == nil {
+		if ctx.Err() == nil && s.IsAlive() {
 			callback(data...)
 		}
 	})

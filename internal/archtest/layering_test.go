@@ -1,10 +1,56 @@
 package archtest
 
 import (
+	"go/ast"
 	"strconv"
 	"strings"
 	"testing"
 )
+
+// The reviewed Wails contract still exposes native DTOs. Register only its
+// compiler-generated mirrors, with a tighter type-only boundary below.
+var bindingMirrors = map[string]string{
+	"internal/corehost":    "internal/corehost/dispatch_gen.go",
+	"internal/uishell/app": "internal/uishell/app/proxy_gen.go",
+}
+
+func init() {
+	for dir, file := range bindingMirrors {
+		macosSourceFiles[dir] = []string{file}
+	}
+}
+
+func TestNativeBindingTypesOnly(t *testing.T) {
+	allowed := map[string]string{
+		"installer": " Cached Release ",
+		"opencore":  " SMBIOSIdentity ",
+		"reims":     " SetOpts ExtraDevice CreateOpts VMDetail USBStatus ValidationIssue ",
+	}
+	for _, s := range sources(t) {
+		file, ok := bindingMirrors[s.dir()]
+		if !ok {
+			continue
+		}
+		for alias, path := range s.imports() {
+			if !isMacOSDir(path) {
+				continue
+			}
+			if s.rel != file || !isGeneratedGoSource(s) || path != "internal/macos/"+alias || allowed[alias] == "" {
+				t.Errorf("%s: forbidden native import %s", s.rel, path)
+			}
+			ast.Inspect(s.file, func(n ast.Node) bool {
+				sel, ok := n.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				if id, ok := sel.X.(*ast.Ident); ok && id.Name == alias && !strings.Contains(allowed[alias], " "+sel.Sel.Name+" ") {
+					t.Errorf("%s: unexpected native symbol %s.%s", s.rel, alias, sel.Sel.Name)
+				}
+				return true
+			})
+		}
+	}
+}
 
 func isSubtree(dir, root string) bool {
 	return dir == root || strings.HasPrefix(dir, root+"/")
@@ -22,6 +68,10 @@ func packageTier(dir string) int {
 	switch {
 	case isSubtree(dir, "pkg"):
 		return 0
+	case dir == "internal/corehost/protocol":
+		return 1
+	case dir == "cmd/gen-uiproxy" || dir == "internal/corehost" || isSubtree(dir, "internal/uishell"):
+		return 4
 	case dir == "." || dir == "internal/uihost/wailsadapter" || isSubtree(dir, "internal/app") || isSubtree(dir, "internal/cli") ||
 		isSubtree(dir, "internal/hostcli") || isSubtree(dir, "cmd/reims-host") || isSubtree(dir, "cmd/reims-native-agent"):
 		return 4
@@ -115,6 +165,7 @@ func TestUIHostBoundary(t *testing.T) {
 		}
 	}
 	visit("internal/app", "internal/app")
+	visit("internal/corehost", "internal/corehost")
 	for dir := range imports {
 		if isSubtree(dir, "internal/app") || dir == "internal/uihost" {
 			visit(dir, dir)

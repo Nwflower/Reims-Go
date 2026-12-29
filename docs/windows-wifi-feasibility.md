@@ -61,6 +61,7 @@ CoreWLAN 的 `CWWiFiClient` 和 `CWInterface` 用于应用查询和操作系统�
 | 无线控制协议 | 将新编译的 Native Wi-Fi 后端绑定到配置所选的 Windows 无线网卡，用测试程序发送客体无线请求。开机命令报告已关联，扫描命令返回 16 条接入点记录，关闭后收到链路断开，再次开启回到同一接入点。测试未启动 macOS。 |
 | 启动计划 | 在独立配置里运行新构建的 `reims-ctl`。开启虚拟 Wi-Fi 后只生成接入桥接 stream 的 `reims-wlan`，关闭后恢复同一 stream 上的 `virtio-net-pci`。 |
 | 桥接与无线单元测试 | Reims-Go 的桥接、启动、配置及架构相关测试通过，覆盖客体私有 MAC 切换和 ARP 双向转换。Windows 上通过 `reims-ctl` 的 87 项 QEMU 测试及独立工作区中无线和 AWDL 库的 148 项测试。 |
+| 本机 Npcap 数据面 | 所选 WLAN 的 Npcap 1.90 捕获句柄可激活，链路类型为 Ethernet。仓库的 Windows 宿主 UDP 接收测试在桥接改动前后都超时。单独复测时，Npcap 的 SendToRx 注入返回 Windows 错误 1233。Windows 宿主接收需要继续验收。 |
 | 设备实例化 | 在已有 Alpha QEMU 上以无磁盘的暂停虚拟机验证 PCI 设备及 stream netdev。该实验使用 TCP loopback 和空 radio，AF_UNIX 对端认证由 Reims-Go 的独立测试覆盖。 |
 | 现有 macOS 26.7.3 | 驱动源码的 Intel 构建表包含 25G342。新运行时中的扫描、开关、跟随 Windows 热点及真实桥接流量待客体实测。 |
 

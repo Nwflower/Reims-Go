@@ -593,4 +593,17 @@ func TestPhase2BReclaimModeGuardConsumeOneShotAndQEMUArgsGuard(t *testing.T) {
 	if err := run([]string{"run", "--runtime", "qemu", "--data-root", root, "--handoff-proof", proofPath2, "--vmm-exe", "qemu-system-x86_64", "--qmp-addr", "127.0.0.1:4444", "--qemu-args-json", emptyArgsFile}, &out); err == nil || !strings.Contains(err.Error(), "non-empty VM arguments") {
 		t.Fatalf("run --runtime=qemu with empty --qemu-args-json = %v", err)
 	}
+
+	// 4. Cross-module integration: linux-probe runs read-only and WailsLauncher rejects non-Wails exe.
+	out.Reset()
+	if err := run([]string{"linux-probe"}, &out); err != nil {
+		t.Fatalf("linux-probe: %v", err)
+	}
+	if !bytes.Contains(out.Bytes(), []byte(`"read_only": true`)) {
+		t.Fatalf("unexpected linux-probe output: %s", out.String())
+	}
+	hWails := &cliHostOps{wailsExe: filepath.Join(root, "not-reims.exe"), wailsSHA256: strings.Repeat("a", 64)}
+	if err := hWails.RelaunchWails(context.Background()); !errors.Is(err, reclaim.ErrUnauthorizedRelaunch) {
+		t.Fatalf("RelaunchWails(non-reims-go.exe) = %v, want ErrUnauthorizedRelaunch", err)
+	}
 }

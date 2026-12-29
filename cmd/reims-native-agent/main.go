@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -16,6 +17,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/nativemode/budget"
 	"github.com/Nwflower/reims-go/internal/nativemode/cleanlogin"
 	"github.com/Nwflower/reims-go/internal/nativemode/journal"
+	"github.com/Nwflower/reims-go/internal/nativemode/linuxhost"
 	"github.com/Nwflower/reims-go/internal/nativemode/reclaim"
 )
 
@@ -33,7 +35,7 @@ func main() {
 
 func run(args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: reims-native-agent <probe-budget|preflight|recover|rm-probe|cgroup-check|tune-apply|tune-restore|watchdog-takeover|ipc-probe|overlay-check|probe-vmm|validate-corpus|handoff-check|fse-probe|consume-oneshot|reimsos-preflight|reimsos-mount-guard|run>")
+		return errors.New("usage: reims-native-agent <probe-budget|preflight|recover|rm-probe|cgroup-check|linux-probe|tune-apply|tune-restore|watchdog-takeover|ipc-probe|overlay-check|probe-vmm|validate-corpus|handoff-check|fse-probe|consume-oneshot|reimsos-preflight|reimsos-mount-guard|run>")
 	}
 	switch args[0] {
 	case "probe-budget":
@@ -46,6 +48,8 @@ func run(args []string, out io.Writer) error {
 		return cmdRMProbe(args[1:], out)
 	case "cgroup-check":
 		return cmdCgroupCheck(args[1:], out)
+	case "linux-probe":
+		return cmdLinuxProbe(args[1:], out)
 	case "tune-apply":
 		return cmdTuneApply(args[1:], out)
 	case "tune-restore":
@@ -313,6 +317,14 @@ func recoverJournalItems(store *journal.Store, j *journal.SessionJournal, dataRo
 	exec := &reclaim.TierBExecutor{AuthorizedImages: authImages}
 	if err := exec.RecoverApps(store, j, owner); err != nil {
 		errs = append(errs, err)
+	}
+
+	// 4. Idempotently restore Linux 0-reboot cgroup scopes and VT if recorded.
+	if j.Linux != nil {
+		ls := &linuxhost.Session{Store: store, Journal: j}
+		if err := ls.Restore(context.Background()); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	return errors.Join(errs...)
 }

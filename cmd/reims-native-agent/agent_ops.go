@@ -142,13 +142,12 @@ func cmdWatchdogTakeover(args []string, out io.Writer) error {
 			RestoreHostWAL: func(_ context.Context, st *journal.Store, j *journal.SessionJournal) error {
 				return recoverJournalItems(st, j, root, "watchdog", authImages)
 			},
-			RelaunchWails: func(context.Context) error {
+			RelaunchWails: func(ctx context.Context) error {
 				exe := strings.TrimSpace(*wailsExe)
 				if exe == "" {
 					return nil
 				}
-				_, err := reclaim.LaunchAuthorizedImage(exe, *wailsSHA256)
-				return err
+				return reclaim.WailsLauncher{ExePath: exe, ExpectedSHA256: *wailsSHA256}.RelaunchWails(ctx)
 			},
 		},
 	}

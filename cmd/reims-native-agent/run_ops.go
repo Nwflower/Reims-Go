@@ -311,12 +311,12 @@ func (h *cliHostOps) RestoreReclaimedHost(_ context.Context, j *journal.SessionJ
 	return recoverJournalItems(store, j, h.dataRoot, "agent", h.authImages)
 }
 
-func (h *cliHostOps) RelaunchWails(context.Context) error {
-	if strings.TrimSpace(h.wailsExe) == "" {
+func (h *cliHostOps) RelaunchWails(ctx context.Context) error {
+	exe := strings.TrimSpace(h.wailsExe)
+	if exe == "" {
 		return nil
 	}
-	_, err := reclaim.LaunchAuthorizedImage(h.wailsExe, h.wailsSHA256)
-	return err
+	return reclaim.WailsLauncher{ExePath: exe, ExpectedSHA256: h.wailsSHA256}.RelaunchWails(ctx)
 }
 
 func cmdRun(args []string, out io.Writer) error {

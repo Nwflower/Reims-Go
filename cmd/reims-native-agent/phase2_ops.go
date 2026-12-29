@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -8,11 +9,39 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/nativemode/cleanlogin"
 	"github.com/Nwflower/reims-go/internal/nativemode/journal"
+	"github.com/Nwflower/reims-go/internal/nativemode/linuxhost"
 	"github.com/Nwflower/reims-go/internal/nativemode/reimsos"
 )
+
+func cmdLinuxProbe(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("linux-probe", flag.ContinueOnError)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	s := &linuxhost.Session{}
+	comp, compErr := s.ProbeCompositor()
+	vt, vtErr := (linuxhost.SystemSeat{}).ActiveVT(ctx)
+	res := map[string]any{
+		"read_only":            true,
+		"compositor_available": compErr == nil,
+		"compositor_path":      comp.Path,
+		"compositor_license":   comp.License,
+		"active_vt":            vt,
+	}
+	if compErr != nil {
+		res["compositor_error"] = compErr.Error()
+	}
+	if vtErr != nil {
+		res["seat_error"] = vtErr.Error()
+	}
+	return writeJSON(out, res)
+}
 
 func cmdFSEProbe(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("fse-probe", flag.ContinueOnError)

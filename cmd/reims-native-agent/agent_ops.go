@@ -78,8 +78,23 @@ func cmdWatchdogTakeover(args []string, out io.Writer) error {
 				if agentID.CreateTime100ns <= 0 {
 					return false, fmt.Errorf("journal.Agent pid=%d lacks create_time_100ns", agentID.PID)
 				}
-				if ep := strings.TrimSpace(*agentPipe); ep != "" && strings.TrimSpace(*agentTicket) != "" {
-					if c, err := prociso.DialLocalIPCContext(ctx, ep, *agentTicket); err == nil {
+				ep := strings.TrimSpace(*agentPipe)
+				tok := strings.TrimSpace(*agentTicket)
+				if ep == "" || tok == "" {
+					if raw, rErr := os.ReadFile(agentIPCFilePath(root)); rErr == nil {
+						var rec agentIPCRecord
+						if json.Unmarshal(raw, &rec) == nil &&
+							rec.AgentPID == agentID.PID &&
+							rec.AgentCreateTime100ns == agentID.CreateTime100ns &&
+							strings.TrimSpace(rec.Endpoint) != "" &&
+							strings.TrimSpace(rec.Ticket) != "" {
+							ep = rec.Endpoint
+							tok = rec.Ticket
+						}
+					}
+				}
+				if ep != "" && tok != "" {
+					if c, err := prociso.DialLocalIPCContext(ctx, ep, tok); err == nil {
 						_ = c.CallContext(ctx, "soft_exit", nil, nil)
 						_ = c.Close()
 					}

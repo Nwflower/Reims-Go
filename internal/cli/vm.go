@@ -18,7 +18,7 @@ import (
 
 func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: reims-go vm <list|create|import|set|start|watch-install|stop|suspend|resume|discard-suspend|delete|eject|type|resize|compact|provision|autoinstall>")
+		return fmt.Errorf("usage: reims-go vm <list|create|import|set|start|native-handoff|watch-install|stop|suspend|resume|discard-suspend|delete|eject|type|resize|compact|provision|autoinstall>")
 	}
 	ctx := context.Background()
 
@@ -54,6 +54,8 @@ func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) e
 			return err
 		}
 		return startVMWithWait(ctx, cfg, driverID, name, viaWindow, wait, headless)
+	case "native-handoff":
+		return vmNativeHandoff(ctx, cfg, args[1:])
 	case "watch-install":
 		driverID, name, headless, err := parseVMWatchInstallArgs(args)
 		if err != nil {
@@ -493,4 +495,37 @@ func collectStambhaVMFlags(fs *flag.FlagSet, declared map[string]stambhaVMFlag) 
 		}
 	})
 	return options
+}
+
+func vmNativeHandoff(ctx context.Context, cfg *config.Config, args []string) error {
+	fs := flag.NewFlagSet("vm native-handoff", flag.ContinueOnError)
+	agentExe := fs.String("agent-exe", "", "path to reims-native-agent executable")
+	vmmExe := fs.String("vmm-exe", "", "path to reims-vmm executable")
+	vmmSHA := fs.String("vmm-sha256", "", "optional 64-hex SHA-256 of reims-vmm")
+	vmName := fs.String("vm-name", "", "VM name")
+	vmDir := fs.String("vm-dir", "", "VM working directory")
+	configPath := fs.String("config", "", "path to reims-vmm.json")
+	exitHotkey := fs.String("exit-hotkey", "Ctrl+Shift+F12", "native exit menu hotkey")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	svc, closeService, err := openCLILifecycle(cfg)
+	if err != nil {
+		return err
+	}
+	defer closeService()
+	handoffSvc := vmsvc.NewNativeHandoffService(nil, svc)
+	return handoffSvc.HandoffToNativeAgent(ctx, vmsvc.NativeHandoffRequest{
+		DataRoot:   cfg.DataRoot,
+		AgentExe:   *agentExe,
+		VMName:     *vmName,
+		VMDir:      *vmDir,
+		VMMExe:     *vmmExe,
+		VMMSHA256:  *vmmSHA,
+		ConfigPath: *configPath,
+		ExitHotkey: *exitHotkey,
+		CommitShellQuit: func() error {
+			return nil
+		},
+	})
 }

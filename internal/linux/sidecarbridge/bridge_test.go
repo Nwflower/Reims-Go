@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -342,4 +343,48 @@ func readTestFrame(r *bufio.Reader) ([]byte, error) {
 	buf := make([]byte, n)
 	_, err := io.ReadFull(r, buf)
 	return buf, err
+}
+
+type failingListDriver struct{ driver.Driver }
+
+func (*failingListDriver) ID() string                        { return "test.driver.fail" }
+func (*failingListDriver) DisplayName() plugin.LocalizedText { return plugin.LocalizedText{} }
+func (*failingListDriver) RuntimeKind() string               { return "" }
+func (*failingListDriver) RuntimeAPIRange() string           { return "" }
+func (*failingListDriver) Capabilities() []string            { return nil }
+func (*failingListDriver) List(context.Context) ([]driver.VMInfo, error) {
+	return nil, errors.New("backend unreachable")
+}
+
+func TestHasActiveSessionsPropagatesListError(t *testing.T) {
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	srv := pluginsdk.NewWithIO(c2sR, s2cW)
+	Register(srv, &failingListDriver{})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx) }()
+
+	req := `{"jsonrpc":"2.0","id":1,"method":"driver/hasActiveSessions"}`
+	_, _ = fmt.Fprintf(c2sW, "Content-Length: %d\r\n\r\n%s", len(req), req)
+	frame, err := readTestFrame(bufio.NewReader(s2cR))
+	if err != nil {
+		t.Fatalf("readTestFrame: %v", err)
+	}
+	var resp struct {
+		Error *struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(frame, &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if resp.Error == nil || !strings.Contains(resp.Error.Message, "backend unreachable") {
+		t.Fatalf("expected RPC error propagating List failure (never active:false), got: %s", string(frame))
+	}
+	_ = c2sW.Close()
+	<-done
 }

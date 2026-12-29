@@ -51,8 +51,8 @@ type AuthorizedManifest struct {
 	Images map[string]string `json:"images"` // normalized real path -> lowercase sha256 hex
 }
 
-// isValidSHA256Hex reports whether s is a non-empty 64-char hex SHA-256 digest.
-func isValidSHA256Hex(s string) bool {
+// IsValidSHA256Hex reports whether s is a non-empty 64-char hex SHA-256 digest.
+func IsValidSHA256Hex(s string) bool {
 	if len(s) != sha256.Size*2 {
 		return false
 	}
@@ -74,7 +74,7 @@ func LoadAuthorizedManifest(path string) (*AuthorizedManifest, error) {
 	norm := make(map[string]string, len(m.Images))
 	for k, v := range m.Images {
 		digest := strings.ToLower(strings.TrimSpace(v))
-		if !isValidSHA256Hex(digest) {
+		if !IsValidSHA256Hex(digest) {
 			return nil, fmt.Errorf("%w: manifest entry %q lacks valid 64-hex SHA-256 digest", ErrUnauthorizedRelaunch, k)
 		}
 		norm[journal.NormalizePath(k)] = digest
@@ -144,7 +144,7 @@ func validateAuthorizedImagePath(imagePath, expectedSHA256 string) (string, erro
 	if IsDenylistedImage(resolved) {
 		return "", fmt.Errorf("refused to launch denylisted image: %s", resolved)
 	}
-	if !isValidSHA256Hex(strings.TrimSpace(expectedSHA256)) {
+	if !IsValidSHA256Hex(strings.TrimSpace(expectedSHA256)) {
 		return "", fmt.Errorf("%w: missing or invalid expected SHA-256 digest for %s", ErrUnauthorizedRelaunch, resolved)
 	}
 	actual, err := HashFileSHA256(resolved)
@@ -231,7 +231,7 @@ func (e *TierBExecutor) lookupAuthorizedDigest(imagePath string) (string, bool) 
 	}
 	norm := journal.NormalizePath(imagePath)
 	digest, ok := e.AuthorizedImages[norm]
-	if !ok || !isValidSHA256Hex(strings.TrimSpace(digest)) {
+	if !ok || !IsValidSHA256Hex(strings.TrimSpace(digest)) {
 		return "", false
 	}
 	return strings.ToLower(strings.TrimSpace(digest)), true

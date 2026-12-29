@@ -50,6 +50,7 @@ var (
 
 // RuntimeLaunchInfo describes a newly launched VMM process after ready handshake.
 type RuntimeLaunchInfo struct {
+	ProcessSpawned  bool
 	SessionGen      uint64
 	VMMPID          uint32
 	CreateTime100ns int64
@@ -179,6 +180,9 @@ func (s *Supervisor) setState(next journal.SessionState, persist bool) error {
 func (s *Supervisor) showOverlaySync(card overlay.CardState) error {
 	if s.cfg.Overlay == nil {
 		return nil
+	}
+	if card.SessionGen == 0 {
+		card.SessionGen = s.activeSessionGen
 	}
 	return s.cfg.Overlay.UpdateSync(card)
 }
@@ -327,8 +331,9 @@ func (s *Supervisor) runRuntimeCycle(ctx context.Context) (string, error) {
 	}
 
 	// Reset per-launch state strictly on every new LaunchRuntime (including exit code 10 reboot).
+	// Do NOT mark vmmLaunched=true until a child process has actually been spawned (P1-2).
 	s.firstFramePassed = false
-	s.vmmLaunched = true
+	s.vmmLaunched = false
 	s.vmmConfirmedExited = false
 	s.vmmParked = false
 	s.controlLost = false
@@ -336,8 +341,14 @@ func (s *Supervisor) runRuntimeCycle(ctx context.Context) (string, error) {
 
 	info, err := s.cfg.Runtime.LaunchAndWaitReady(ctx)
 	if err != nil {
-		// Pre-ready failure/timeout: ALWAYS persist any spawned VMM identity BEFORE
-		// attempting AbortUnready + WaitExit so recovery never loses track of a live PID!
+		if !info.ProcessSpawned && info.SessionGen == 0 && info.VMMPID == 0 {
+			// Failed before spawning any OS process (e.g. arg validation,
+			// unsupported --load-state, or binary launch failure): no VMM to abort/wait.
+			return "", err
+		}
+		// Pre-ready failure/timeout AFTER process spawn: ALWAYS mark launched
+		// and persist spawned VMM identity BEFORE AbortUnready + WaitExit!
+		s.vmmLaunched = true
 		s.activeSessionGen = info.SessionGen
 		if info.SessionGen > 0 || info.VMMPID > 0 {
 			s.journal.VM.SessionGen = info.SessionGen
@@ -359,6 +370,8 @@ func (s *Supervisor) runRuntimeCycle(ctx context.Context) (string, error) {
 		}
 		return "", err
 	}
+
+	s.vmmLaunched = true
 
 	s.activeSessionGen = info.SessionGen
 	s.suspendOpt = info.SuspendOption

@@ -36,11 +36,34 @@ func (s *Session) Client() *ControlClient {
 }
 func (s *Session) Running() bool { return s.Client() != nil && !s.client.isDone() }
 
+// SessionGenCounter generates monotonically increasing non-zero session
+// generations prefixed with a random 40-bit process-instance epoch so restart
+// cycles can never reuse an earlier generation.
+type SessionGenCounter struct {
+	mu    sync.Mutex
+	epoch uint64
+	seq   uint64
+}
+
+// Next returns the next unique non-zero session generation.
+func (g *SessionGenCounter) Next() uint64 {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.epoch == 0 {
+		g.epoch = newSessionEpoch()
+	}
+	g.seq++
+	if g.seq >= (1 << 24) {
+		g.epoch = newSessionEpoch()
+		g.seq = 1
+	}
+	return g.epoch | g.seq
+}
+
 // Sessions owns the live processes and the corresponding last-exit records.
 type Sessions struct {
 	mu       sync.Mutex
-	epoch    uint64 // non-zero 40-bit random instance prefix shifted <<24
-	seq      uint64
+	gen      SessionGenCounter
 	active   map[string]*Session
 	lastExit map[string]ExitStatus
 }
@@ -58,18 +81,6 @@ func newSessionEpoch() uint64 {
 		prefix = 1
 	}
 	return prefix << 24
-}
-
-func (s *Sessions) nextSessionGenLocked() uint64 {
-	if s.epoch == 0 {
-		s.epoch = newSessionEpoch()
-	}
-	s.seq++
-	if s.seq >= (1 << 24) {
-		s.epoch = newSessionEpoch()
-		s.seq = 1
-	}
-	return s.epoch | s.seq
 }
 
 func (s *Sessions) Lookup(name string) (*Session, ExitStatus, bool) {
@@ -154,7 +165,7 @@ func (s *Sessions) supervise(ctx context.Context, name string, port int, proc Pr
 			s.active = make(map[string]*Session)
 		}
 		sess.client = client
-		sess.SessionGen = s.nextSessionGenLocked()
+		sess.SessionGen = s.gen.Next()
 		if pid := client.PID(); pid > 0 {
 			if ct, ok := host.ProcessCreateTime(uint32(pid)); ok {
 				sess.ProcessCreateTime = ct

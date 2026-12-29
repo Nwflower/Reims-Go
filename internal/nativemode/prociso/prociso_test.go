@@ -230,3 +230,58 @@ func TestLocalIPCServerRecoversAfterMaxConcurrentConnections(t *testing.T) {
 		_ = c.Close()
 	}
 }
+
+func TestSpawnInRuntimeJobWithStdioCapturesIdentityAndKillsOnJobClose(t *testing.T) {
+	job, err := NewRuntimeJob()
+	if err != nil {
+		t.Fatalf("NewRuntimeJob: %v", err)
+	}
+	var exe string
+	var args []string
+	if runtime.GOOS == "windows" {
+		exe = `C:\Windows\System32\cmd.exe`
+		args = []string{"/C", "echo ready-line & ping -n 30 127.0.0.1 >nul"}
+	} else {
+		exe = "/bin/sh"
+		args = []string{"-c", "echo ready-line; sleep 30"}
+	}
+	proc, err := SpawnInRuntimeJobWithStdio(job, exe, args, "")
+	if err != nil {
+		job.Close()
+		t.Fatalf("SpawnInRuntimeJobWithStdio: %v", err)
+	}
+	if proc.PID() <= 0 {
+		job.Close()
+		t.Fatalf("expected positive PID, got %d", proc.PID())
+	}
+	if runtime.GOOS == "windows" {
+		wantCT, ok := journal.ProcessCreateTime100ns(uint32(proc.PID()))
+		if !ok || wantCT <= 0 || proc.CreateTime100ns() != wantCT {
+			job.Close()
+			t.Fatalf("CreateTime100ns = %d, want exact raw FILETIME %d (ok=%v)", proc.CreateTime100ns(), wantCT, ok)
+		}
+	}
+	buf := make([]byte, 64)
+	n, err := proc.Stdout().Read(buf)
+	if err != nil || !strings.Contains(string(buf[:n]), "ready-line") {
+		job.Close()
+		t.Fatalf("stdout read = (%q, %v), want ready-line", string(buf[:n]), err)
+	}
+	// Closing RuntimeJob MUST deterministically kill the child and unblock Wait().
+	job.Close()
+	done := make(chan struct{})
+	go func() {
+		_, _ = proc.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("StdioManagedProcess did not terminate promptly after RuntimeJob.Close()")
+	}
+	// Calling Wait() a second time MUST be idempotent and never panic/fail.
+	_, _ = proc.Wait()
+	_ = proc.Stdin().Close()
+	_ = proc.Stdout().Close()
+	_ = proc.Stderr().Close()
+}

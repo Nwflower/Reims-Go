@@ -139,19 +139,19 @@ type updateReq struct {
 // WindowManager owns the dedicated Win32 UI thread for per-monitor zero-DIB
 // backdrops and the centered DPI-scaled software DirectWrite card (v1.5 §4.1).
 type WindowManager struct {
-	mu         sync.Mutex
-	state      CardState
-	paintState CardState // UI-thread-only snapshot read by WM_PAINT
-	cardHWND   uintptr
-	backdrops  []uintptr
-	pending    []updateReq
-	paintedOK  bool
-	paintCount atomic.Uint64
-	dw         swDWriteRenderer
-	closed     bool
-	onAction   func(Action)
-	ready      chan error
-	done       chan struct{}
+	mu            sync.Mutex
+	state         CardState
+	paintState    CardState // UI-thread-only snapshot read by WM_PAINT
+	cardHWND      uintptr
+	backdrops     []uintptr
+	pending       []updateReq
+	paintedOK     bool
+	paintCount    atomic.Uint64
+	dw            swDWriteRenderer
+	closed        bool
+	onActionEvent func(ActionEvent)
+	ready         chan error
+	done          chan struct{}
 }
 
 // PaintCount reports how many synchronous WM_PAINT passes completed on the card.
@@ -160,6 +160,16 @@ func (wm *WindowManager) PaintCount() uint64 {
 		return 0
 	}
 	return wm.paintCount.Load()
+}
+
+// CardSessionGen returns the SessionGen bound to the currently displayed card.
+func (wm *WindowManager) CardSessionGen() uint64 {
+	if wm == nil {
+		return 0
+	}
+	wm.mu.Lock()
+	defer wm.mu.Unlock()
+	return wm.state.SessionGen
 }
 
 var (
@@ -241,10 +251,21 @@ func ensureClasses() (string, string, uintptr) {
 
 // StartWindowManager spawns the dedicated Win32 overlay UI thread.
 func StartWindowManager(onAction func(Action)) (*WindowManager, error) {
+	var wrapped func(ActionEvent)
+	if onAction != nil {
+		wrapped = func(ev ActionEvent) { onAction(ev.Action) }
+	}
+	return StartWindowManagerWithEvents(wrapped)
+}
+
+// StartWindowManagerWithEvents spawns the dedicated Win32 overlay UI thread
+// and delivers immutable ActionEvents whose SessionGen was captured
+// synchronously on the UI thread at key/click time (P1-3).
+func StartWindowManagerWithEvents(onAction func(ActionEvent)) (*WindowManager, error) {
 	wm := &WindowManager{
-		onAction: onAction,
-		ready:    make(chan error, 1),
-		done:     make(chan struct{}),
+		onActionEvent: onAction,
+		ready:         make(chan error, 1),
+		done:          make(chan struct{}),
 	}
 	go wm.uiLoop()
 	if err := <-wm.ready; err != nil {
@@ -489,15 +510,9 @@ func cardWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 				k = KeyEscape
 			}
 			if k != 0 {
-				wm.mu.Lock()
-				act := wm.state.HandleKey(k)
-				wm.paintState = wm.state
-				cb := wm.onAction
-				wm.mu.Unlock()
-				_, _, _ = procInvalidateRectOvl.Call(hwnd, 0, 1)
-				if act != ActionNone && cb != nil {
-					go cb(act)
-				}
+				wm.dispatchInputAction(hwnd, func() Action {
+					return wm.state.HandleKey(k)
+				})
 			}
 		}
 		return 0
@@ -505,15 +520,9 @@ func cardWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		if wm != nil {
 			x := int32(int16(lParam & 0xFFFF))
 			y := int32(int16((lParam >> 16) & 0xFFFF))
-			wm.mu.Lock()
-			act := wm.hitTestButtonLocked(hwnd, x, y)
-			wm.paintState = wm.state
-			cb := wm.onAction
-			wm.mu.Unlock()
-			_, _, _ = procInvalidateRectOvl.Call(hwnd, 0, 1)
-			if act != ActionNone && cb != nil {
-				go cb(act)
-			}
+			wm.dispatchInputAction(hwnd, func() Action {
+				return wm.hitTestButtonLocked(hwnd, x, y)
+			})
 		}
 		return 0
 	case wmPaint:
@@ -553,6 +562,19 @@ func buttonRectsForCard(rc ovlRect, count int) []ovlRect {
 		rects[i] = ovlRect{Left: left, Top: top, Right: left + btnW, Bottom: top + btnH}
 	}
 	return rects
+}
+
+func (wm *WindowManager) dispatchInputAction(hwnd uintptr, compute func() Action) {
+	wm.mu.Lock()
+	act := compute()
+	gen := wm.state.SessionGen
+	wm.paintState = wm.state
+	cb := wm.onActionEvent
+	wm.mu.Unlock()
+	_, _, _ = procInvalidateRectOvl.Call(hwnd, 0, 1)
+	if act != ActionNone && cb != nil {
+		go cb(ActionEvent{Action: act, SessionGen: gen})
+	}
 }
 
 func (wm *WindowManager) hitTestButtonLocked(hwnd uintptr, x, y int32) Action {

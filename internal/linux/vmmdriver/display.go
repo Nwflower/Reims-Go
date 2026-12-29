@@ -209,20 +209,49 @@ func toFirstFrameEvent(ev ControlEvent) firstframe.Event {
 	}
 }
 
-// WaitFirstFrame blocks until name presents its first real frame for the
-// pinned active session (verified via display.first_frame + display.window_state
-// when advertised by the engine, or explicit heuristic fallback), always
-// verifying host window visibility and fullscreen layout independently.
-func (d *Driver) WaitFirstFrame(ctx context.Context, name string, requireFullscreen bool, timeout time.Duration) (firstframe.Result, error) {
-	cfg, _, err := d.findOwnedVM(name)
-	if err != nil {
-		return firstframe.Result{}, err
+// HostWindowStateProbe reports host-verified window visibility and borderless
+// fullscreen layout for the exact same non-minimized HWND belonging to pid.
+type HostWindowStateProbe func(pid uint32) (hwnd uint64, visible bool, fullscreen bool)
+
+// DefaultHostWindowStateProbe queries the host OS for pid's visible
+// non-minimized display window and checks whether that exact HWND is borderless
+// fullscreen.
+func DefaultHostWindowStateProbe(pid uint32) (uint64, bool, bool) {
+	hwnd := hostVisibleDisplayHWND(pid)
+	if hwnd == 0 {
+		return 0, false, false
 	}
-	sess := d.getSession(cfg.Name)
-	if sess == nil || !sess.Running() {
-		return firstframe.Result{}, fmt.Errorf("reims-vmm VM %q is not running", cfg.Name)
+	return uint64(hwnd), true, host.IsWindowBorderlessFullscreen(hwnd)
+}
+
+// WaitClientFirstFrame runs the canonical v1.5 FirstFrameGate against client
+// with authoritative snapshot resync and independent host window verification.
+func WaitClientFirstFrame(
+	ctx context.Context,
+	client *ControlClient,
+	pid uint32,
+	requireFullscreen bool,
+	timeout time.Duration,
+	stillPinned func() bool,
+	hostProbe HostWindowStateProbe,
+) (firstframe.Result, error) {
+	if client == nil {
+		return firstframe.Result{}, firstframe.ErrDisconnected
 	}
-	rawEvents, initialLatch, initialGen, unsub := sess.client.SubscribeEventsWithSnapshot()
+	if hostProbe == nil {
+		hostProbe = DefaultHostWindowStateProbe
+	}
+	isAlive := func() bool {
+		if client.isDone() {
+			return false
+		}
+		if stillPinned != nil && !stillPinned() {
+			return false
+		}
+		return true
+	}
+
+	rawEvents, initialLatch, initialGen, unsub := client.SubscribeEventsWithSnapshot()
 	defer unsub()
 
 	var ffInitial *firstframe.Event
@@ -256,8 +285,8 @@ func (d *Driver) WaitFirstFrame(ctx context.Context, name string, requireFullscr
 	}()
 	defer close(bridgeDone)
 
-	verifiedCapable := sess.client.HasCapability("display.first_frame") &&
-		sess.client.HasCapability("display.window_state")
+	verifiedCapable := client.HasCapability("display.first_frame") &&
+		client.HasCapability("display.window_state")
 
 	res, err := firstframe.Wait(ctx, firstframe.Config{
 		SupportsFirstFrameEvent: verifiedCapable,
@@ -267,10 +296,10 @@ func (d *Driver) WaitFirstFrame(ctx context.Context, name string, requireFullscr
 		InitialLatch:            ffInitial,
 		Events:                  bridged,
 		AuthoritativeSnapshot: func() (*firstframe.Event, uint64, bool) {
-			if !sess.Running() || d.getSession(cfg.Name) != sess {
+			if !isAlive() {
 				return nil, 0, true
 			}
-			ev, gen, closed := sess.client.AuthoritativeFirstFrameSnapshot()
+			ev, gen, closed := client.AuthoritativeFirstFrameSnapshot()
 			if closed {
 				return nil, gen, true
 			}
@@ -281,34 +310,70 @@ func (d *Driver) WaitFirstFrame(ctx context.Context, name string, requireFullscr
 			return &cp, gen, false
 		},
 		Probe: func(pCtx context.Context) (firstframe.ProbeSnapshot, error) {
-			if !sess.Running() || sess.client.isStreamClosed() || d.getSession(cfg.Name) != sess {
+			if !isAlive() || client.isStreamClosed() {
 				return firstframe.ProbeSnapshot{}, firstframe.ErrDisconnected
 			}
-			st, hostVisible, hostFullscreen, infoErr := displayStateForSession(pCtx, sess)
+			info, infoErr := client.DisplayInfo(pCtx)
 			if infoErr != nil {
-				if !sess.Running() || sess.client.isStreamClosed() {
+				if !isAlive() || client.isStreamClosed() {
 					return firstframe.ProbeSnapshot{}, firstframe.ErrDisconnected
 				}
 				return firstframe.ProbeSnapshot{}, infoErr
 			}
+			hostHWND, hostVisible, hostFullscreen := hostProbe(pid)
+			// Bind host visibility & fullscreen geometry strictly to the engine's
+			// reported HWND whenever info.HWND is non-zero so a second window on the
+			// same PID can never satisfy the guest window's gate (P2-2).
+			if info.HWND != 0 && hostHWND != info.HWND {
+				hostVisible = false
+				hostFullscreen = false
+			}
+			fsPresented := false
+			if ff, winGen, ok := client.FirstFrameSnapshot(); ok && winGen > 0 && info.WindowGen == winGen {
+				fsPresented = ff.FullscreenPresented
+			}
 			return firstframe.ProbeSnapshot{
-				WindowGen:            st.WindowGen,
-				Width:                st.Width,
-				Height:               st.Height,
-				Active:               st.Active,
-				FrameCount:           st.FrameCount,
-				WindowCreated:        st.WindowCreated,
+				WindowGen:            info.WindowGen,
+				Width:                info.Width,
+				Height:               info.Height,
+				Active:               info.Active,
+				FrameCount:           info.FrameCount,
+				WindowCreated:        info.WindowCreated || hostVisible,
 				WindowVisible:        hostVisible,
 				FullscreenLayoutDone: hostFullscreen,
-				FullscreenPresented:  st.FullscreenPresented,
+				FullscreenPresented:  fsPresented,
 			}, nil
 		},
 	})
 	if err != nil {
 		return firstframe.Result{}, err
 	}
-	if !sess.Running() || d.getSession(cfg.Name) != sess {
+	if !isAlive() {
 		return firstframe.Result{}, firstframe.ErrDisconnected
 	}
 	return res, nil
+}
+
+// WaitFirstFrame blocks until name presents its first real frame for the
+// pinned active session (verified via display.first_frame + display.window_state
+// when advertised by the engine, or explicit heuristic fallback), always
+// verifying host window visibility and fullscreen layout independently.
+func (d *Driver) WaitFirstFrame(ctx context.Context, name string, requireFullscreen bool, timeout time.Duration) (firstframe.Result, error) {
+	cfg, _, err := d.findOwnedVM(name)
+	if err != nil {
+		return firstframe.Result{}, err
+	}
+	sess := d.getSession(cfg.Name)
+	if sess == nil || !sess.Running() {
+		return firstframe.Result{}, fmt.Errorf("reims-vmm VM %q is not running", cfg.Name)
+	}
+	return WaitClientFirstFrame(
+		ctx,
+		sess.client,
+		uint32(sess.client.PID()),
+		requireFullscreen,
+		timeout,
+		func() bool { return sess.Running() && d.getSession(cfg.Name) == sess },
+		nil,
+	)
 }

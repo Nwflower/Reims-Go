@@ -1,0 +1,16 @@
+{"schema":"reims.control.v1_5.corpus","version":"1.5.0","engine_contract":"vmm-core/src/control/{events,wire}.rs"}
+{"case":"ready_v1","line":{"event":"ready","protocol":1,"pid":21768,"forwards":[]}}
+{"case":"hello_headless_tahoe","line":{"id":1,"result":{"capabilities":["vm.load_state"],"pid":21768,"protocol":1,"version":"0.4.0-dev"}}}
+{"case":"hello_v1_5","line":{"id":1,"result":{"capabilities":["display.first_frame","display.window_state","input.hotkey","vm.load_state"],"pid":21768,"protocol":1,"version":"0.4.0-dev"}}}
+{"case":"display_info_headless_tahoe","line":{"id":3,"result":{"active":true,"frame_count":1,"height":1080,"width":1920}}}
+{"case":"window_state_gen1_created","line":{"event":"display.window_state","window_gen":1,"window_created":true,"fullscreen":true,"hwnd":197124}}
+{"case":"first_frame_gen1_verified","line":{"event":"display.first_frame","window_gen":1,"width":1920,"height":1080,"frame_count":1,"window_created":true,"fullscreen_presented":true}}
+{"case":"window_state_gen1_destroyed","line":{"event":"display.window_state","window_gen":1,"window_created":false,"fullscreen":false}}
+{"case":"window_state_gen2_recreated","line":{"event":"display.window_state","window_gen":2,"window_created":true,"fullscreen":true,"hwnd":262660}}
+{"case":"first_frame_stale_gen1","line":{"event":"display.first_frame","window_gen":1,"width":1920,"height":1080,"frame_count":2,"window_created":true,"fullscreen_presented":true}}
+{"case":"first_frame_zero_gen","line":{"event":"display.first_frame","width":1920,"height":1080,"frame_count":1,"window_created":true,"fullscreen_presented":true}}
+{"case":"first_frame_gen2_verified","line":{"event":"display.first_frame","window_gen":2,"width":1920,"height":1080,"frame_count":1,"window_created":true,"fullscreen_presented":true}}
+{"case":"input_hotkey_exit_prompt","line":{"event":"input.hotkey","action":"native_exit_menu","hotkey":"Ctrl+Shift+F12"}}
+{"case":"display_info_gen2","line":{"id":3,"result":{"active":true,"frame_count":12,"fullscreen":true,"height":1080,"hwnd":262660,"width":1920,"window_created":true,"window_gen":2}}}
+{"case":"state_stopped_shutdown","line":{"event":"state","state":"stopped","reason":"shutdown"}}
+{"case":"state_stopped_reboot","line":{"event":"state","state":"stopped","reason":"reboot"}}

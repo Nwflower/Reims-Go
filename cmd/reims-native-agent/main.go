@@ -28,7 +28,7 @@ func main() {
 
 func run(args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: reims-native-agent <probe-budget|preflight|recover|rm-probe|cgroup-check|tune-apply|tune-restore|watchdog-takeover|ipc-probe|overlay-check>")
+		return errors.New("usage: reims-native-agent <probe-budget|preflight|recover|rm-probe|cgroup-check|tune-apply|tune-restore|watchdog-takeover|ipc-probe|overlay-check|probe-vmm|validate-corpus|handoff-check|run>")
 	}
 	switch args[0] {
 	case "probe-budget":
@@ -51,6 +51,14 @@ func run(args []string, out io.Writer) error {
 		return cmdIPCProbe(args[1:], out)
 	case "overlay-check":
 		return cmdOverlayCheck(args[1:], out)
+	case "probe-vmm":
+		return cmdProbeVMM(args[1:], out)
+	case "validate-corpus":
+		return cmdValidateCorpus(args[1:], out)
+	case "handoff-check":
+		return cmdHandoffCheck(args[1:], out)
+	case "run":
+		return cmdRun(args[1:], out)
 	default:
 		return fmt.Errorf("unknown subcommand %q", args[0])
 	}

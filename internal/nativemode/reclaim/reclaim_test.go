@@ -120,7 +120,7 @@ func TestTierBLiveInspectionAuthorizedManifestAndFailClosedRecovery(t *testing.T
 				return LiveProcessInfo{}, errors.New("not found")
 			},
 			ValidateImage: func(imagePath, expectedSHA256 string) (string, error) {
-				if !isValidSHA256Hex(expectedSHA256) {
+				if !IsValidSHA256Hex(expectedSHA256) {
 					return "", ErrUnauthorizedRelaunch
 				}
 				return imagePath, nil

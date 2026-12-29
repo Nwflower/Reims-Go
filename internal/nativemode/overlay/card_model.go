@@ -36,6 +36,13 @@ const (
 	KeyEscape
 )
 
+// ActionEvent binds a user-triggered overlay action to the exact immutable
+// SessionGen displayed on the card at the instant the key/click was captured.
+type ActionEvent struct {
+	Action     Action
+	SessionGen uint64
+}
+
 // Button describes one interactive button rendered on the centered card.
 type Button struct {
 	Label   string
@@ -55,6 +62,7 @@ type SuspendOption struct {
 // CardState holds the complete platform-independent state of the overlay card.
 type CardState struct {
 	Mode          Mode
+	SessionGen    uint64
 	Title         string
 	Detail        string
 	ProgressPct   int // 0..100 in ModeProgress

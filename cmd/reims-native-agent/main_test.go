@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -10,7 +11,9 @@ import (
 	"testing"
 
 	"github.com/Nwflower/reims-go/internal/nativemode/budget"
+	"github.com/Nwflower/reims-go/internal/nativemode/handoff"
 	"github.com/Nwflower/reims-go/internal/nativemode/journal"
+	"github.com/Nwflower/reims-go/internal/nativemode/prociso"
 	"github.com/Nwflower/reims-go/internal/nativemode/reclaim"
 )
 
@@ -262,5 +265,95 @@ func TestWatchdogTakeoverCLIEnforcesCanonicalWALAndOneShot(t *testing.T) {
 	reloaded, _, err := store.Load()
 	if err != nil || reloaded.State != journal.StateCompleted || reloaded.HostMutations.IndexAttrs[0].Phase != journal.WALRestored {
 		t.Fatalf("post watchdog-takeover journal = %+v, err=%v", reloaded, err)
+	}
+}
+
+func TestValidateCorpusAndRealVMMProbeCLI(t *testing.T) {
+	corpusPath := filepath.Join("..", "..", "internal", "nativemode", "vmmadapter", "testdata", "v1_5_events.jsonl")
+	var out bytes.Buffer
+	if err := run([]string{"validate-corpus", "--file", corpusPath}, &out); err != nil {
+		t.Fatalf("validate-corpus: %v", err)
+	}
+	var res struct {
+		Schema  string `json:"schema"`
+		Entries int    `json:"entries"`
+		Valid   bool   `json:"valid"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &res); err != nil {
+		t.Fatalf("unmarshal validate-corpus: %v", err)
+	}
+	if !res.Valid || res.Entries < 10 {
+		t.Fatalf("unexpected validate-corpus output: %+v", res)
+	}
+
+	realVMM := os.Getenv("REIMS_TEST_VMM_EXE")
+	if _, err := os.Stat(realVMM); realVMM != "" && err == nil {
+		out.Reset()
+		if err := run([]string{"probe-vmm", "--vmm-exe", realVMM}, &out); err != nil {
+			t.Fatalf("probe-vmm: %v", err)
+		}
+		if !bytes.Contains(out.Bytes(), []byte(`"native_fullscreen": true`)) {
+			t.Fatalf("expected native_fullscreen=true on local reims-vmm.exe, got:\n%s", out.String())
+		}
+	}
+
+	// P0-3: run without --handoff-proof MUST fail closed with ErrUnauthorizedLaunch!
+	tmpCfg := filepath.Join(t.TempDir(), "reims-vmm.json")
+	_ = os.WriteFile(tmpCfg, []byte(`{"schema":1,"name":"unauth"}`), 0o644)
+	out.Reset()
+	if err := run([]string{"run", "--data-root", t.TempDir(), "--vmm-exe", "reims-vmm.exe", "--config", tmpCfg}, &out); !errors.Is(err, handoff.ErrUnauthorizedLaunch) {
+		t.Fatalf("run without handoff proof = %v, want ErrUnauthorizedLaunch", err)
+	}
+}
+
+func TestAgentSoftExitIPCTicketRoundTripAndCleanup(t *testing.T) {
+	root := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	ops := &cliHostOps{
+		dataRoot:  root,
+		cancelRun: cancel,
+	}
+	if err := ops.ArmWatchdogAndBroker(ctx); err != nil {
+		t.Fatalf("ArmWatchdogAndBroker: %v", err)
+	}
+	recPath := agentIPCFilePath(root)
+	raw, err := os.ReadFile(recPath)
+	if err != nil {
+		ops.closeIPC()
+		t.Fatalf("read persisted agent-ipc.json: %v", err)
+	}
+	var rec agentIPCRecord
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		ops.closeIPC()
+		t.Fatalf("unmarshal agent-ipc.json: %v", err)
+	}
+	if rec.Endpoint == "" || len(rec.Ticket) != 64 || rec.AgentPID != uint32(os.Getpid()) {
+		ops.closeIPC()
+		t.Fatalf("invalid agent-ipc record: %+v", rec)
+	}
+
+	// Watchdog dials using persisted endpoint+ticket and delivers real soft_exit!
+	c, err := prociso.DialLocalIPC(rec.Endpoint, rec.Ticket)
+	if err != nil {
+		ops.closeIPC()
+		t.Fatalf("DialLocalIPC(persisted ticket): %v", err)
+	}
+	if err := c.Call("soft_exit", nil, nil); err != nil {
+		_ = c.Close()
+		ops.closeIPC()
+		t.Fatalf("Call(soft_exit): %v", err)
+	}
+	_ = c.Close()
+	if ctx.Err() == nil {
+		ops.closeIPC()
+		t.Fatal("soft_exit RPC did not cancel run context")
+	}
+
+	// closeIPC MUST remove the persisted ticket file cleanly.
+	ops.closeIPC()
+	if _, err := os.Stat(recPath); !os.IsNotExist(err) {
+		t.Fatalf("closeIPC left agent-ipc.json behind: %v", err)
 	}
 }

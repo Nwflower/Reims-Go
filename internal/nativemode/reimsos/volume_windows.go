@@ -6,68 +6,44 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
-	"syscall"
-	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
-var (
-	kernel32ReimsOS                 = windows.NewLazySystemDLL("kernel32.dll")
-	procGetVolumePathNameW          = kernel32ReimsOS.NewProc("GetVolumePathNameW")
-	procGetVolumeNameForVolMountPtW = kernel32ReimsOS.NewProc("GetVolumeNameForVolumeMountPointW")
-)
-
-// ResolveVolumeGUID strictly resolves all symlinks/reparse points on path
-// (failing closed if resolution fails!) and returns the canonical Windows
-// Volume GUID (`\\?\volume{...}\`) hosting the underlying target file.
 func ResolveVolumeGUID(path string) (string, error) {
-	cleaned := filepath.Clean(strings.TrimSpace(path))
-	if cleaned == "" || cleaned == "." {
-		return "", fmt.Errorf("empty path for volume GUID lookup")
-	}
-	realPath, err := filepath.EvalSymlinks(cleaned)
-	if err != nil {
-		return "", fmt.Errorf("resolve symlinks/reparse points for %s: %w", cleaned, err)
-	}
-	abs, err := filepath.Abs(realPath)
-	if err != nil {
-		return "", fmt.Errorf("abs(%s): %w", realPath, err)
-	}
-	inPtr, err := syscall.UTF16PtrFromString(abs)
+	f, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
-	mountBuf := make([]uint16, windows.MAX_PATH+64)
-	r, _, callErr := procGetVolumePathNameW.Call(
-		uintptr(unsafe.Pointer(inPtr)),
-		uintptr(unsafe.Pointer(&mountBuf[0])),
-		uintptr(len(mountBuf)),
-	)
-	if r == 0 {
-		return "", fmt.Errorf("GetVolumePathNameW(%s): %w", abs, callErr)
-	}
-	volBuf := make([]uint16, 128)
-	r2, _, callErr2 := procGetVolumeNameForVolMountPtW.Call(
-		uintptr(unsafe.Pointer(&mountBuf[0])),
-		uintptr(unsafe.Pointer(&volBuf[0])),
-		uintptr(len(volBuf)),
-	)
-	if r2 == 0 {
-		return "", fmt.Errorf("GetVolumeNameForVolumeMountPointW(%s): %w", syscall.UTF16ToString(mountBuf), callErr2)
-	}
-	return strings.ToLower(strings.TrimSpace(syscall.UTF16ToString(volBuf))), nil
+	defer f.Close()
+	return volumeFromHandle(f)
 }
 
-// SystemDriveVolumeGUID returns the Windows Volume GUID of `%SystemDrive%\`.
+func volumeFromHandle(f *os.File) (string, error) {
+	const volumeNameGUID = 1
+	buf := make([]uint16, 32768)
+	n, err := windows.GetFinalPathNameByHandle(windows.Handle(f.Fd()), &buf[0], uint32(len(buf)), volumeNameGUID)
+	runtime.KeepAlive(f)
+	if err != nil {
+		return "", err
+	}
+	if n == 0 || n >= uint32(len(buf)) {
+		return "", fmt.Errorf("invalid final path length %d", n)
+	}
+	name := strings.ToLower(windows.UTF16ToString(buf[:n]))
+	prefix, _, ok := strings.Cut(name, `}\`)
+	if !ok || !strings.HasPrefix(prefix, `\\?\volume{`) {
+		return "", fmt.Errorf("missing volume GUID for %s", f.Name())
+	}
+	return prefix + `}\`, nil
+}
+
 func SystemDriveVolumeGUID() (string, error) {
-	sysDrive := strings.TrimSpace(os.Getenv("SystemDrive"))
-	if sysDrive == "" {
-		sysDrive = "C:"
+	dir, err := windows.GetSystemWindowsDirectory()
+	if err != nil {
+		return "", err
 	}
-	if !strings.HasSuffix(sysDrive, `\`) {
-		sysDrive += `\`
-	}
-	return ResolveVolumeGUID(sysDrive)
+	return ResolveVolumeGUID(filepath.VolumeName(dir) + `\`)
 }

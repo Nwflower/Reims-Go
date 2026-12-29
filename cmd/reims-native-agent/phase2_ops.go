@@ -61,7 +61,8 @@ type reimsOSPreflightSnapshot struct {
 func cmdReimsOSPreflight(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("reimsos-preflight", flag.ContinueOnError)
 	diskList := fs.String("disks", "", "comma-separated VM disk paths to verify off system drive (required)")
-	snapshotPath := fs.String("snapshot", "", "path to read-only Windows UEFI/volume preflight snapshot JSON (required)")
+	snapshotPath := fs.String("snapshot", "", "read-only evidence JSON (with --probe-host only deployment evidence and acknowledgements are used)")
+	probe := fs.Bool("probe-host", false, "read Windows firmware, power and volume evidence without modifying the host")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -74,50 +75,73 @@ func cmdReimsOSPreflight(args []string, out io.Writer) error {
 	if len(diskPaths) == 0 {
 		return errors.New("--disks is required (refusing preflight with zero verified VM disks)")
 	}
-	if strings.TrimSpace(*snapshotPath) == "" {
-		return errors.New("--snapshot is required (refusing preflight without explicit read-only UEFI/volume evidence)")
+	var snap struct {
+		reimsOSPreflightSnapshot
+		Policies map[string]reimsos.VolumePolicyInput `json:"volume_policies"`
 	}
-	raw, err := os.ReadFile(*snapshotPath)
-	if err != nil {
-		return fmt.Errorf("read preflight snapshot: %w", err)
-	}
-	var snap reimsOSPreflightSnapshot
-	if err := json.Unmarshal(raw, &snap); err != nil {
-		return fmt.Errorf("parse preflight snapshot: %w", err)
+	if strings.TrimSpace(*snapshotPath) != "" {
+		raw, err := os.ReadFile(*snapshotPath)
+		if err != nil {
+			return fmt.Errorf("read preflight snapshot: %w", err)
+		}
+		if err := json.Unmarshal(raw, &snap); err != nil {
+			return fmt.Errorf("parse preflight snapshot: %w", err)
+		}
+	} else if !*probe {
+		return errors.New("--snapshot or --probe-host is required")
 	}
 
 	sysVol, err := reimsos.SystemDriveVolumeGUID()
 	if err != nil {
 		return err
 	}
-	chain, err := reimsos.VerifyDiskChainOffSystemDrive(diskPaths, sysVol, reimsos.ResolveVolumeGUID)
+	chain, err := reimsos.VerifyDiskChainOffSystemDrive(diskPaths, sysVol, nil)
 	if err != nil {
 		return err
 	}
-	if err := reimsos.ValidateDataVolumePolicy(snap.Volume); err != nil {
-		return err
-	}
-	uefiRes, err := reimsos.EvaluateUEFIPreflight(snap.UEFI)
-	if err != nil {
-		return err
-	}
-
 	report := map[string]any{
-		"read_only":                true,
-		"preflight_passed":         true,
-		"system_drive_volume":      sysVol,
-		"checked_disk_entries":     len(chain),
-		"needs_boot_entry_rebuild": uefiRes.NeedsBootEntryRebuild,
+		"read_only":            true,
+		"preflight_passed":     false,
+		"system_drive_volume":  sysVol,
+		"checked_disk_entries": len(chain),
 	}
-	if snap.RollbackCheckCurrent != nil {
-		report["rollback_identity_valid"] = reimsos.CanSafelyRollbackBootNext(
-			true,
-			*snap.RollbackCheckCurrent,
-			snap.UEFI.HasReimsOSBootEntry,
-			snap.UEFI.ReimsOSBootEntryID,
-		)
+	var probeErr error
+	if *probe {
+		var host reimsos.HostProbe
+		host, probeErr = reimsos.ProbeHost(sysVol, chain, snap.UEFI)
+		snap.UEFI, snap.Policies = host.UEFI, host.Policies
+		report["host"] = host
+	} else if snap.Policies == nil {
+		// Legacy snapshots attest only the first volume, never its other ancestors.
+		snap.Policies = map[string]reimsos.VolumePolicyInput{chain[0].VolumeGUID: snap.Volume}
+	}
+	for id, policy := range snap.Policies {
+		policy.EnforceSingleDataVolume = true
+		snap.Policies[id] = policy
+	}
+	result, gateErr := reimsos.EvaluatePreflightBundle(chain, snap.Policies, snap.UEFI)
+	if err := errors.Join(probeErr, gateErr); err != nil {
+		if *probe {
+			return errors.Join(err, writeJSON(out, report))
+		}
+		return err
+	}
+	report["preflight_passed"] = true
+	report["needs_boot_entry_rebuild"] = result.NeedsBootEntryRebuild
+	if !*probe {
+		snap.reportRollbackComparison(report)
 	}
 	return writeJSON(out, report)
+}
+
+func (snap reimsOSPreflightSnapshot) reportRollbackComparison(report map[string]any) {
+	if snap.RollbackCheckCurrent == nil {
+		return
+	}
+	report["rollback_authorization_requires_tx_receipt"] = true
+	report["rollback_identity_valid"] = reimsos.CanSafelyRollbackBootNext(
+		true, *snap.RollbackCheckCurrent, snap.UEFI.HasReimsOSBootEntry, snap.UEFI.ReimsOSBootEntryID,
+	)
 }
 
 func cmdReimsOSMountGuard(args []string, out io.Writer) error {
@@ -141,8 +165,10 @@ func cmdReimsOSMountGuard(args []string, out io.Writer) error {
 		return err
 	}
 	return writeJSON(out, map[string]any{
-		"read_only":          true,
-		"rw_upgrade_allowed": true,
-		"handoff_nonce":      guard.HandoffNonce,
+		"read_only":                     true,
+		"eligible_for_nonce_commit":     true,
+		"phase_c_nonce_commit_required": true,
+		"rw_upgrade_allowed":            true,
+		"handoff_nonce":                 guard.HandoffNonce,
 	})
 }

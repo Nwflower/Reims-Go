@@ -14,6 +14,9 @@ func writeFakeQCOW2(t *testing.T, path, backing string, version uint32) {
 	buf := make([]byte, 128+len(backing))
 	binary.BigEndian.PutUint32(buf[0:4], qcow2Magic)
 	binary.BigEndian.PutUint32(buf[4:8], version)
+	if version == 3 {
+		binary.BigEndian.PutUint32(buf[100:104], 104)
+	}
 	if backing != "" {
 		binary.BigEndian.PutUint64(buf[8:16], 128)
 		binary.BigEndian.PutUint32(buf[16:20], uint32(len(backing)))
@@ -35,8 +38,8 @@ func TestVerifyDiskChainSystemDriveCyclesVHDXMalformedQCOW2AndReparseFailClosed(
 	const dataVol = `\\?\volume{data-drive}\`
 
 	// 1. Overlay on dataVol whose QCOW2 backing file is on sysVol MUST be rejected!
-	_, err := VerifyDiskChainOffSystemDrive([]string{overlay}, sysVol, func(p string) (string, error) {
-		if strings.EqualFold(filepath.Clean(p), filepath.Clean(base)) {
+	_, err := VerifyDiskChainOffSystemDrive([]string{overlay}, sysVol, func(f *os.File) (string, error) {
+		if strings.EqualFold(filepath.Clean(f.Name()), filepath.Clean(base)) {
 			return sysVol, nil
 		}
 		return dataVol, nil
@@ -46,7 +49,7 @@ func TestVerifyDiskChainSystemDriveCyclesVHDXMalformedQCOW2AndReparseFailClosed(
 	}
 
 	// 2. Both overlay and base on independent dataVol -> PASS with 2 chain entries!
-	entries, err := VerifyDiskChainOffSystemDrive([]string{overlay}, sysVol, func(string) (string, error) {
+	entries, err := VerifyDiskChainOffSystemDrive([]string{overlay}, sysVol, func(*os.File) (string, error) {
 		return dataVol, nil
 	})
 	if err != nil || len(entries) != 2 {
@@ -58,7 +61,7 @@ func TestVerifyDiskChainSystemDriveCyclesVHDXMalformedQCOW2AndReparseFailClosed(
 	cycB := filepath.Join(dir, "cyc-b.qcow2")
 	writeFakeQCOW2(t, cycA, cycB, 3)
 	writeFakeQCOW2(t, cycB, cycA, 3)
-	if _, err := VerifyDiskChainOffSystemDrive([]string{cycA}, sysVol, func(string) (string, error) {
+	if _, err := VerifyDiskChainOffSystemDrive([]string{cycA}, sysVol, func(*os.File) (string, error) {
 		return dataVol, nil
 	}); !errors.Is(err, ErrBackingChainCycle) {
 		t.Fatalf("cyclic backing chain = %v, want ErrBackingChainCycle", err)
@@ -67,19 +70,19 @@ func TestVerifyDiskChainSystemDriveCyclesVHDXMalformedQCOW2AndReparseFailClosed(
 	// 4. Truncated QCOW2 (<72 bytes) & bad version (v1) MUST fail closed (P2-2)!
 	trunc := filepath.Join(dir, "trunc.qcow2")
 	_ = os.WriteFile(trunc, []byte("QFI\xfb\x00\x00\x00\x03short"), 0o644)
-	if _, err := VerifyDiskChainOffSystemDrive([]string{trunc}, sysVol, func(string) (string, error) { return dataVol, nil }); !errors.Is(err, ErrMalformedDiskImage) {
+	if _, err := VerifyDiskChainOffSystemDrive([]string{trunc}, sysVol, func(*os.File) (string, error) { return dataVol, nil }); !errors.Is(err, ErrMalformedDiskImage) {
 		t.Fatalf("truncated qcow2 = %v, want ErrMalformedDiskImage", err)
 	}
 	badVer := filepath.Join(dir, "v1.qcow2")
 	writeFakeQCOW2(t, badVer, "", 1)
-	if _, err := VerifyDiskChainOffSystemDrive([]string{badVer}, sysVol, func(string) (string, error) { return dataVol, nil }); !errors.Is(err, ErrMalformedDiskImage) {
+	if _, err := VerifyDiskChainOffSystemDrive([]string{badVer}, sysVol, func(*os.File) (string, error) { return dataVol, nil }); !errors.Is(err, ErrMalformedDiskImage) {
 		t.Fatalf("qcow2 v1 = %v, want ErrMalformedDiskImage", err)
 	}
 
 	// 5. VHDX image MUST fail closed (differencing parent chain unverified in v1, P1-6)!
 	vhdx := filepath.Join(dir, "diff.vhdx")
 	_ = os.WriteFile(vhdx, append([]byte("vhdxfile"), make([]byte, 128)...), 0o644)
-	if _, err := VerifyDiskChainOffSystemDrive([]string{vhdx}, sysVol, func(string) (string, error) { return dataVol, nil }); !errors.Is(err, ErrUnsupportedVHDXImage) {
+	if _, err := VerifyDiskChainOffSystemDrive([]string{vhdx}, sysVol, func(*os.File) (string, error) { return dataVol, nil }); !errors.Is(err, ErrUnsupportedVHDXImage) {
 		t.Fatalf("vhdx = %v, want ErrUnsupportedVHDXImage", err)
 	}
 

@@ -17,17 +17,22 @@ func ResolveVolumeGUID(path string) (string, error) {
 	if cleaned == "" || cleaned == "." {
 		return "", fmt.Errorf("empty path for volume lookup")
 	}
-	realPath, err := filepath.EvalSymlinks(cleaned)
+	f, err := os.Open(cleaned)
 	if err != nil {
-		return "", fmt.Errorf("resolve symlinks for %s: %w", cleaned, err)
+		return "", err
 	}
-	fi, err := os.Stat(realPath)
+	defer f.Close()
+	return volumeFromHandle(f)
+}
+
+func volumeFromHandle(f *os.File) (string, error) {
+	fi, err := f.Stat()
 	if err != nil {
 		return "", err
 	}
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok {
-		return "", fmt.Errorf("stat device ID unavailable for %s", realPath)
+		return "", fmt.Errorf("stat device ID unavailable for %s", f.Name())
 	}
 	return fmt.Sprintf("dev:%d", uint64(st.Dev)), nil
 }

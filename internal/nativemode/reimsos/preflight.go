@@ -39,6 +39,7 @@ const (
 )
 
 var (
+	ErrThirdPartyCAUntrusted = errors.New("Secure Boot is enabled but Microsoft 3rd-party UEFI CA trust is missing or unknown")
 	// ErrEvidenceUnknown indicates a required security probe failed or omitted evidence.
 	ErrEvidenceUnknown = errors.New("required ReimsOS security evidence is unknown or unverified")
 	// ErrUnsupportedFilesystem indicates a filesystem explicitly disabled in ReimsOS v1 (LUKS2, exFAT, etc.).
@@ -69,10 +70,11 @@ var (
 // collected during Windows-side ReimsOS Preflight. All tri-state fields default
 // to EvidenceUnknown and fail closed.
 type VolumePolicyInput struct {
-	Filesystem           VolumeFilesystem     `json:"filesystem"`
-	DataVolumeBitLocker  EvidenceState        `json:"data_volume_bitlocker"`
-	BitLockerProtectors  []BitLockerProtector `json:"bitlocker_protectors,omitempty"`
-	SystemDriveEncrypted EvidenceState        `json:"system_drive_encrypted"`
+	Filesystem              VolumeFilesystem     `json:"filesystem"`
+	DataVolumeBitLocker     EvidenceState        `json:"data_volume_bitlocker"`
+	BitLockerProtectors     []BitLockerProtector `json:"bitlocker_protectors,omitempty"`
+	SystemDriveEncrypted    EvidenceState        `json:"system_drive_encrypted"`
+	EnforceSingleDataVolume bool                 `json:"enforce_single_data_volume,omitempty"`
 }
 
 // ValidateDataVolumePolicy enforces v1.5 §2.1, §5.2, and §5.3 filesystem,
@@ -114,6 +116,7 @@ type UEFIPreflightInput struct {
 	HasReimsOSBootEntry               bool          `json:"has_reimsos_boot_entry"`
 	ReimsOSBootEntryID                uint16        `json:"reimsos_boot_entry_id"`
 	ReimsOSBootEntryDevicePathMatches bool          `json:"reimsos_boot_entry_device_path_matches"`
+	ExpectedLoadOptionSHA256          string        `json:"expected_load_option_sha256,omitempty"`
 	ReimsOSShimFingerprintMatches     bool          `json:"reimsos_shim_fingerprint_matches"`
 	ShimVersion                       string        `json:"shim_version"`
 	MokManagerVersion                 string        `json:"mok_manager_version"`
@@ -148,7 +151,7 @@ func EvaluateUEFIPreflight(in UEFIPreflightInput) (UEFIPreflightResult, error) {
 	switch in.SecureBootEnabled {
 	case EvidenceTrue:
 		if in.ThirdPartyUEFICATrusted != EvidenceTrue {
-			return UEFIPreflightResult{}, errors.New("Secure Boot is enabled but Microsoft 3rd-party UEFI CA trust is missing or unknown")
+			return UEFIPreflightResult{}, ErrThirdPartyCAUntrusted
 		}
 		if in.SignatureChainVerified != EvidenceTrue {
 			return UEFIPreflightResult{}, fmt.Errorf("%w: signature chain unverified under Secure Boot", ErrShimTrustChainInvalid)
@@ -200,10 +203,8 @@ func EvaluateUEFIPreflight(in UEFIPreflightInput) (UEFIPreflightResult, error) {
 	}, nil
 }
 
-// CanSafelyRollbackBootNext enforces v1.5 §3 #4: before deleting BootNext on
-// canceled/failed reboot, re-read BootNext and verify it STILL equals the exact
-// ReimsOS Boot#### ID we wrote (supporting valid UEFI ID 0x0000 via explicit
-// presence booleans).
+// CanSafelyRollbackBootNext compares presence and numeric IDs only, including
+// Boot0000. Deletion requires BootNextTransaction.Rollback with a live receipt.
 func CanSafelyRollbackBootNext(hasBootNext bool, currentBootNextID uint16, hasOurEntry bool, ourBootEntryID uint16) bool {
 	return hasBootNext && hasOurEntry && currentBootNextID == ourBootEntryID
 }
@@ -213,18 +214,19 @@ func CanSafelyRollbackBootNext(hasBootNext bool, currentBootNextID uint16, hasOu
 // upgrading the independent NTFS partition to read-write (v1.5 §2.1 & §5.2).
 // Every tri-state field defaults to EvidenceUnknown and fails closed.
 type MountGuardInput struct {
-	HasBootCurrent        bool          `json:"has_boot_current"`
-	BootCurrentID         uint16        `json:"boot_current_id"`
-	HasExpectedBootID     bool          `json:"has_expected_boot_id"`
-	ExpectedReimsOSBootID uint16        `json:"expected_reimsos_boot_id"`
-	HandoffVolumeGUID     string        `json:"handoff_volume_guid"`
-	TargetVolumeGUID      string        `json:"target_volume_guid"`
-	HandoffNonce          uint64        `json:"handoff_nonce"`
-	LastConsumedNonce     uint64        `json:"last_consumed_nonce"`
-	SystemDriveEncrypted  EvidenceState `json:"system_drive_encrypted"`
-	HiberfilActive        EvidenceState `json:"hiberfil_active"`
-	NTFSDirty             EvidenceState `json:"ntfs_dirty"`
-	NTFSLogFileClean      EvidenceState `json:"ntfs_logfile_clean"`
+	HasBootCurrent         bool          `json:"has_boot_current"`
+	BootCurrentID          uint16        `json:"boot_current_id"`
+	HasExpectedBootID      bool          `json:"has_expected_boot_id"`
+	ExpectedReimsOSBootID  uint16        `json:"expected_reimsos_boot_id"`
+	HandoffVolumeGUID      string        `json:"handoff_volume_guid"`
+	TargetVolumeGUID       string        `json:"target_volume_guid"`
+	HandoffNonce           uint64        `json:"handoff_nonce"`
+	LastConsumedNonceKnown EvidenceState `json:"last_consumed_nonce_known"`
+	LastConsumedNonce      uint64        `json:"last_consumed_nonce"`
+	SystemDriveEncrypted   EvidenceState `json:"system_drive_encrypted"`
+	HiberfilActive         EvidenceState `json:"hiberfil_active"`
+	NTFSDirty              EvidenceState `json:"ntfs_dirty"`
+	NTFSLogFileClean       EvidenceState `json:"ntfs_logfile_clean"`
 }
 
 // ValidateReimsOSMountGuard enforces strict separation of the three evidences
@@ -235,10 +237,16 @@ func ValidateReimsOSMountGuard(in MountGuardInput) error {
 		return fmt.Errorf("%w: has_current=%v BootCurrent=%04X has_expected=%v want=%04X",
 			ErrBootIdentityMismatch, in.HasBootCurrent, in.BootCurrentID, in.HasExpectedBootID, in.ExpectedReimsOSBootID)
 	}
-	wantVol := strings.ToLower(strings.TrimSpace(in.TargetVolumeGUID))
-	gotVol := strings.ToLower(strings.TrimSpace(in.HandoffVolumeGUID))
+	wantVol := normalizeVolume(in.TargetVolumeGUID)
+	gotVol := normalizeVolume(in.HandoffVolumeGUID)
 	if wantVol == "" || gotVol != wantVol {
 		return fmt.Errorf("%w: handoff vol=%q target=%q", ErrBootIdentityMismatch, in.HandoffVolumeGUID, in.TargetVolumeGUID)
+	}
+	// Legacy snapshots include the trusted positive counter but no presence bit.
+	// Zero needs explicit attestation, and a negative attestation always wins.
+	if in.LastConsumedNonceKnown != EvidenceTrue &&
+		!(in.LastConsumedNonceKnown == EvidenceUnknown && in.LastConsumedNonce > 0) {
+		return fmt.Errorf("%w: last_consumed_nonce_known=%q", ErrEvidenceUnknown, in.LastConsumedNonceKnown)
 	}
 	if in.HandoffNonce == 0 || in.HandoffNonce <= in.LastConsumedNonce {
 		return fmt.Errorf("%w: nonce=%d <= last_consumed=%d", ErrHandoffReplay, in.HandoffNonce, in.LastConsumedNonce)

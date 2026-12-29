@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/nativemode/budget"
+	"github.com/Nwflower/reims-go/internal/nativemode/cleanlogin"
 	"github.com/Nwflower/reims-go/internal/nativemode/journal"
 	"github.com/Nwflower/reims-go/internal/nativemode/reclaim"
 )
@@ -28,7 +29,7 @@ func main() {
 
 func run(args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: reims-native-agent <probe-budget|preflight|recover|rm-probe|cgroup-check|tune-apply|tune-restore|watchdog-takeover|ipc-probe|overlay-check|probe-vmm|validate-corpus|handoff-check|run>")
+		return errors.New("usage: reims-native-agent <probe-budget|preflight|recover|rm-probe|cgroup-check|tune-apply|tune-restore|watchdog-takeover|ipc-probe|overlay-check|probe-vmm|validate-corpus|handoff-check|fse-probe|reimsos-preflight|reimsos-mount-guard|run>")
 	}
 	switch args[0] {
 	case "probe-budget":
@@ -57,6 +58,12 @@ func run(args []string, out io.Writer) error {
 		return cmdValidateCorpus(args[1:], out)
 	case "handoff-check":
 		return cmdHandoffCheck(args[1:], out)
+	case "fse-probe":
+		return cmdFSEProbe(args[1:], out)
+	case "reimsos-preflight":
+		return cmdReimsOSPreflight(args[1:], out)
+	case "reimsos-mount-guard":
+		return cmdReimsOSMountGuard(args[1:], out)
 	case "run":
 		return cmdRun(args[1:], out)
 	default:
@@ -194,19 +201,54 @@ func cmdRecover(args []string, out io.Writer) error {
 // phase-validated index attribute restore, and SHA-256 authorized Tier B apps).
 func recoverJournalItems(store *journal.Store, j *journal.SessionJournal, dataRoot, owner string, authImages map[string]string) error {
 	var errs []error
-	// 1. Idempotently revoke any pending one-shot login token (including non-empty
-	// token IDs with empty phase).
+	// 1. Idempotently revoke any pending one-shot login token via cleanlogin.OneShotStore
+	// following the exact 5-state WAL lifecycle (persist restore_pending BEFORE deletion).
 	oneShotPending := (j.HostMutations.OneShotPhase != "" && j.HostMutations.OneShotPhase != journal.WALRestored) ||
 		(strings.TrimSpace(j.HostMutations.OneShotTokenID) != "" && j.HostMutations.OneShotPhase != journal.WALRestored)
 	if oneShotPending {
-		if strings.TrimSpace(j.HostMutations.OneShotTokenID) == "" {
+		tokID := strings.TrimSpace(j.HostMutations.OneShotTokenID)
+		if tokID == "" {
 			if err := j.TransitionOneShotPhase(journal.WALRestored); err != nil {
 				errs = append(errs, err)
 			} else if err := store.Save(j); err != nil {
 				return fmt.Errorf("persist one-shot restored: %w", err)
 			}
 		} else {
-			errs = append(errs, fmt.Errorf("one-shot login token %q revocation requires clean-login revoker; keeping journal incomplete", j.HostMutations.OneShotTokenID))
+			tokStore := &cleanlogin.OneShotStore{DataRoot: dataRoot}
+			switch j.HostMutations.OneShotPhase {
+			case journal.WALIntentPending:
+				// P1-1: Unconditionally idempotently revoke any token file that
+				// may have been created before a crash prevented WAL advance.
+				if err := tokStore.Revoke(tokID, true); err != nil {
+					errs = append(errs, fmt.Errorf("revoke one-shot login token %q from intent_pending: %w", tokID, err))
+				} else if err := j.TransitionOneShotPhase(journal.WALRestored); err != nil {
+					errs = append(errs, err)
+				} else if err := store.Save(j); err != nil {
+					return fmt.Errorf("persist one-shot intent->restored: %w", err)
+				}
+			case journal.WALMutating, journal.WALCommitted:
+				if err := j.TransitionOneShotPhase(journal.WALRestorePending); err != nil {
+					errs = append(errs, err)
+				} else if err := store.Save(j); err != nil {
+					return fmt.Errorf("persist one-shot restore_pending: %w", err)
+				} else if err := tokStore.Revoke(tokID, false); err != nil {
+					errs = append(errs, fmt.Errorf("revoke one-shot login token %q: %w", tokID, err))
+				} else if err := j.TransitionOneShotPhase(journal.WALRestored); err != nil {
+					errs = append(errs, err)
+				} else if err := store.Save(j); err != nil {
+					return fmt.Errorf("persist one-shot restored: %w", err)
+				}
+			case journal.WALRestorePending:
+				if err := tokStore.Revoke(tokID, true); err != nil {
+					errs = append(errs, fmt.Errorf("idempotent revoke one-shot login token %q: %w", tokID, err))
+				} else if err := j.TransitionOneShotPhase(journal.WALRestored); err != nil {
+					errs = append(errs, err)
+				} else if err := store.Save(j); err != nil {
+					return fmt.Errorf("persist one-shot restored: %w", err)
+				}
+			default:
+				errs = append(errs, fmt.Errorf("%w: unexpected one-shot WAL phase %q for token %q", journal.ErrInvalidWALTransition, j.HostMutations.OneShotPhase, tokID))
+			}
 		}
 	}
 

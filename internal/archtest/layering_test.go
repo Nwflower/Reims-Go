@@ -54,11 +54,13 @@ func packageTier(dir string) int {
 		isSubtree(dir, "internal/host") ||
 		isSubtree(dir, "internal/i18n") ||
 		isSubtree(dir, "internal/nativemode/budget") ||
+		isSubtree(dir, "internal/nativemode/cleanlogin") ||
 		isSubtree(dir, "internal/nativemode/firstframe") ||
 		isSubtree(dir, "internal/nativemode/journal") ||
 		isSubtree(dir, "internal/nativemode/overlay") ||
 		isSubtree(dir, "internal/nativemode/prociso") ||
 		isSubtree(dir, "internal/nativemode/reclaim") ||
+		isSubtree(dir, "internal/nativemode/reimsos") ||
 		isSubtree(dir, "internal/netproxy") ||
 		isSubtree(dir, "internal/networkmsg") ||
 		isSubtree(dir, "internal/packetbridge") ||

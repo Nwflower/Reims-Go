@@ -9,12 +9,15 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/nativemode/budget"
+	"github.com/Nwflower/reims-go/internal/nativemode/cleanlogin"
 	"github.com/Nwflower/reims-go/internal/nativemode/handoff"
 	"github.com/Nwflower/reims-go/internal/nativemode/journal"
 	"github.com/Nwflower/reims-go/internal/nativemode/prociso"
 	"github.com/Nwflower/reims-go/internal/nativemode/reclaim"
+	"github.com/Nwflower/reims-go/internal/nativemode/reimsos"
 )
 
 func TestRecoverRejectsActiveSessionLiveAgentPendingOneShotAndUnauthorizedApp(t *testing.T) {
@@ -355,5 +358,107 @@ func TestAgentSoftExitIPCTicketRoundTripAndCleanup(t *testing.T) {
 	ops.closeIPC()
 	if _, err := os.Stat(recPath); !os.IsNotExist(err) {
 		t.Fatalf("closeIPC left agent-ipc.json behind: %v", err)
+	}
+}
+
+func TestPhase2CleanLoginRevocationFSEAndReimsOSPreflightCLI(t *testing.T) {
+	// 1a. Real issued OneShotToken in WALCommitted -> recover transitions committed -> restore_pending -> restored!
+	root := t.TempDir()
+	tokStore := &cleanlogin.OneShotStore{DataRoot: root}
+	rec, err := tokStore.Issue(10 * time.Minute)
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	jStore := journal.NewStore(root)
+	j := journal.NewSessionJournal("nm-oneshot-revoke")
+	j.State = journal.StateActiveGuest
+	j.HostMutations.OneShotTokenID = rec.TokenID
+	j.HostMutations.OneShotPhase = journal.WALCommitted
+	if err := jStore.Save(&j); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	var out bytes.Buffer
+	if err := run([]string{"recover", "--data-root", root}, &out); err != nil {
+		t.Fatalf("recover valid one-shot token: %v", err)
+	}
+	reloaded, _, err := jStore.Load()
+	if err != nil || reloaded.State != journal.StateCompleted || reloaded.HostMutations.OneShotPhase != journal.WALRestored {
+		t.Fatalf("post-revoke journal = (%+v, %v), want completed + restored", reloaded, err)
+	}
+	if _, err := os.Stat(tokStore.Path()); !os.IsNotExist(err) {
+		t.Fatalf("oneshot-token.json still exists after recover: %v", err)
+	}
+
+	// 1b. P1-1: WALIntentPending WITH an already-created token file MUST delete the token file!
+	rootIntent := t.TempDir()
+	tokStore2 := &cleanlogin.OneShotStore{DataRoot: rootIntent}
+	rec2, err := tokStore2.Issue(10 * time.Minute)
+	if err != nil {
+		t.Fatalf("Issue(intent): %v", err)
+	}
+	jStore2 := journal.NewStore(rootIntent)
+	j2 := journal.NewSessionJournal("nm-oneshot-intent-file")
+	j2.State = journal.StateActiveGuest
+	j2.HostMutations.OneShotTokenID = rec2.TokenID
+	j2.HostMutations.OneShotPhase = journal.WALIntentPending
+	if err := jStore2.Save(&j2); err != nil {
+		t.Fatalf("Save(intent): %v", err)
+	}
+	out.Reset()
+	if err := run([]string{"recover", "--data-root", rootIntent}, &out); err != nil {
+		t.Fatalf("recover intent_pending with existing token file: %v", err)
+	}
+	if _, err := os.Stat(tokStore2.Path()); !os.IsNotExist(err) {
+		t.Fatalf("intent_pending recovery leaked existing oneshot-token.json: %v", err)
+	}
+
+	// 1c. WALRestorePending with already-deleted token file (crash after delete before commit) succeeds idempotently!
+	rootRP := t.TempDir()
+	jStore3 := journal.NewStore(rootRP)
+	j3 := journal.NewSessionJournal("nm-oneshot-rp-missing")
+	j3.State = journal.StateRestoreHost
+	j3.HostMutations.OneShotTokenID = "already-deleted-token"
+	j3.HostMutations.OneShotPhase = journal.WALRestorePending
+	if err := jStore3.Save(&j3); err != nil {
+		t.Fatalf("Save(rp): %v", err)
+	}
+	out.Reset()
+	if err := run([]string{"recover", "--data-root", rootRP}, &out); err != nil {
+		t.Fatalf("recover restore_pending after file deletion: %v", err)
+	}
+
+	// 2. fse-probe returns honest 5-layer report (never supported on unpackaged test binary).
+	out.Reset()
+	if err := run([]string{"fse-probe"}, &out); err != nil {
+		t.Fatalf("fse-probe: %v", err)
+	}
+	if !bytes.Contains(out.Bytes(), []byte(`"safe_fallback"`)) || bytes.Contains(out.Bytes(), []byte(`"status": "supported"`)) {
+		t.Fatalf("unexpected fse-probe output: %s", out.String())
+	}
+
+	// 3. P0-1: reimsos-preflight MUST reject default/empty invocation (no synthetic pass!).
+	out.Reset()
+	if err := run([]string{"reimsos-preflight"}, &out); err == nil {
+		t.Fatal("reimsos-preflight with no --disks/--snapshot must fail closed")
+	}
+
+	// 4. reimsos-mount-guard rejects missing snapshot & unknown tri-state evidence, passes complete evidence!
+	if err := run([]string{"reimsos-mount-guard"}, &out); err == nil {
+		t.Fatal("reimsos-mount-guard without --snapshot must fail closed")
+	}
+	snapDir := t.TempDir()
+	unknownMountSnap := filepath.Join(snapDir, "mount-unknown.json")
+	_ = os.WriteFile(unknownMountSnap, []byte(`{"has_boot_current":true,"boot_current_id":0,"has_expected_boot_id":true,"expected_reimsos_boot_id":0,"handoff_volume_guid":"vol1","target_volume_guid":"vol1","handoff_nonce":2,"last_consumed_nonce":1}`), 0o600)
+	if err := run([]string{"reimsos-mount-guard", "--snapshot", unknownMountSnap}, &out); !errors.Is(err, reimsos.ErrEncryptedSystemDriveS4Guard) {
+		t.Fatalf("mount-guard with unknown tri-state = %v, want ErrEncryptedSystemDriveS4Guard", err)
+	}
+	validMountSnap := filepath.Join(snapDir, "mount-valid.json")
+	_ = os.WriteFile(validMountSnap, []byte(`{"has_boot_current":true,"boot_current_id":0,"has_expected_boot_id":true,"expected_reimsos_boot_id":0,"handoff_volume_guid":"vol1","target_volume_guid":"vol1","handoff_nonce":2,"last_consumed_nonce":1,"system_drive_encrypted":"false","hiberfil_active":"false","ntfs_dirty":"false","ntfs_logfile_clean":"true"}`), 0o600)
+	out.Reset()
+	if err := run([]string{"reimsos-mount-guard", "--snapshot", validMountSnap}, &out); err != nil {
+		t.Fatalf("mount-guard valid snapshot: %v", err)
+	}
+	if !bytes.Contains(out.Bytes(), []byte(`"rw_upgrade_allowed": true`)) {
+		t.Fatalf("unexpected mount-guard output: %s", out.String())
 	}
 }

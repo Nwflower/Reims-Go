@@ -3,18 +3,12 @@
 package reimsos
 
 import (
-	"context"
-	_ "embed"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
-	"time"
 	"unsafe"
 
-	"github.com/Nwflower/reims-go/internal/executil"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
@@ -41,15 +35,35 @@ func readFirmwareVariable(name string) ([]byte, error) {
 		return nil, err
 	}
 	guid := windows.StringToUTF16Ptr(firmwareNamespace(name))
-	buf := make([]byte, 128<<10)
-	n, _, e := getFirmwareVar.Call(uintptr(unsafe.Pointer(key)), uintptr(unsafe.Pointer(guid)), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
-	if n == 0 {
-		if errors.Is(e, windows.ERROR_ENVVAR_NOT_FOUND) {
+	return readFirmwareBytes(func(buf []byte) (uintptr, error) {
+		n, _, err := getFirmwareVar.Call(uintptr(unsafe.Pointer(key)), uintptr(unsafe.Pointer(guid)), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+		return n, err
+	})
+}
+
+func readFirmwareBytes(read func([]byte) (uintptr, error)) ([]byte, error) {
+	for _, size := range [...]int{4, 16, 64, 128, 256} {
+		buf := make([]byte, size<<10)
+		n, err := read(buf)
+		// GetLastError is meaningful only on a zero return.
+		switch {
+		case n > uintptr(len(buf)):
+			return nil, ErrEvidenceUnknown
+		case n != 0:
+			value := make([]byte, n)
+			copy(value, buf[:n])
+			return value, nil
+		case errors.Is(err, windows.ERROR_ENVVAR_NOT_FOUND):
 			return nil, ErrVarNotFound
+		case errors.Is(err, windows.ERROR_INSUFFICIENT_BUFFER):
+			continue
+		case err == nil || errors.Is(err, windows.ERROR_SUCCESS):
+			return nil, ErrEvidenceUnknown
+		default:
+			return nil, err
 		}
-		return nil, e
 	}
-	return buf[:n], nil
+	return nil, windows.ERROR_INSUFFICIENT_BUFFER
 }
 
 func probeFirmwareType() EvidenceState {
@@ -90,45 +104,11 @@ func (p *HostProbe) readPower(systemID string) {
 	}
 }
 
-//go:embed probe_bitlocker.ps1
-var bitLockerQuery string
-
-//go:embed probe_esp.ps1
-var espQuery string
-
-func systemESP() (GPTPartition, error) {
-	var esp GPTPartition
-	if err := queryHost(espQuery, &esp); err != nil {
-		return GPTPartition{}, err
-	}
-	if !esp.valid() {
-		return GPTPartition{}, ErrEvidenceUnknown
-	}
-	return esp, nil
-}
-
 type encryptionStatus struct {
 	ID         string
 	Protection *uint32
 	Conversion *uint32
 	Types      []int
-}
-
-func queryHost(script string, result any) error {
-	dir, err := windows.GetSystemDirectory()
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	ps := filepath.Join(dir, "WindowsPowerShell", "v1.0", "powershell.exe")
-	cmd := executil.CommandHidden(ctx, ps, "-NoProfile", "-NonInteractive", "-NoLogo", "-Command", "-")
-	cmd.Stdin = strings.NewReader(script + "\n\n")
-	data, err := cmd.Output()
-	if err != nil {
-		return err
-	}
-	return json.Unmarshal(data, result)
 }
 
 func (p *HostProbe) readEncryption(systemID string, rows []encryptionStatus) error {
@@ -142,8 +122,21 @@ func (p *HostProbe) readEncryption(systemID string, rows []encryptionStatus) err
 		}
 		encrypted[id] = evidence(*row.Conversion == 1)
 		active = active || *row.Conversion == 1
+	}
+	if encrypted[systemID] == EvidenceUnknown {
+		return fmt.Errorf("%w: system BitLocker status", ErrEvidenceUnknown)
+	}
+	for id := range p.Policies {
+		if encrypted[id] == EvidenceUnknown {
+			return fmt.Errorf("%w: missing BitLocker volume %s", ErrEvidenceUnknown, id)
+		}
+	}
+	// Publish no partial negatives if another row is missing or ambiguous.
+	for _, row := range rows {
+		id := normalizeVolume(row.ID)
 		if policy, ok := p.Policies[id]; ok {
 			policy.DataVolumeBitLocker = encrypted[id]
+			policy.SystemDriveEncrypted = encrypted[systemID]
 			for _, code := range row.Types {
 				switch code {
 				case 3:
@@ -154,16 +147,6 @@ func (p *HostProbe) readEncryption(systemID string, rows []encryptionStatus) err
 			}
 			p.Policies[id] = policy
 		}
-	}
-	if encrypted[systemID] == EvidenceUnknown {
-		return fmt.Errorf("%w: system BitLocker status", ErrEvidenceUnknown)
-	}
-	for id, policy := range p.Policies {
-		if encrypted[id] == EvidenceUnknown {
-			return fmt.Errorf("%w: missing BitLocker volume %s", ErrEvidenceUnknown, id)
-		}
-		policy.SystemDriveEncrypted = encrypted[systemID]
-		p.Policies[id] = policy
 	}
 	p.UEFI.AnyBitLockerActive = evidence(active)
 	return nil
@@ -179,7 +162,7 @@ func ProbeHost(system string, chain []DiskChainEntry, manifest UEFIPreflightInpu
 	if p.UEFI.UEFIEnabled == EvidenceTrue {
 		esp, err := systemESP()
 		if err != nil {
-			problems = append(problems, fmt.Errorf("%w: system ESP: %w", ErrEvidenceUnknown, err))
+			problems = append(problems, fmt.Errorf("system ESP: %w", err))
 		}
 		if err := p.readFirmware(readFirmwareVariable, manifest, esp); err != nil {
 			problems = append(problems, err)
@@ -195,8 +178,7 @@ func ProbeHost(system string, chain []DiskChainEntry, manifest UEFIPreflightInpu
 			p.Policies[id] = VolumePolicyInput{Filesystem: probeFilesystem(id)}
 		}
 	}
-	var rows []encryptionStatus
-	err := queryHost(bitLockerQuery, &rows)
+	rows, err := queryBitLocker()
 	if err == nil {
 		err = p.readEncryption(systemID, rows)
 	}

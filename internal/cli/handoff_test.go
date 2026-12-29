@@ -1,0 +1,293 @@
+package cli
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/corectl"
+	"github.com/Nwflower/reims-go/internal/driver"
+	"github.com/Nwflower/reims-go/internal/i18n"
+	"github.com/Nwflower/reims-go/internal/plugin"
+	rt "github.com/Nwflower/reims-go/internal/runtime"
+	"github.com/Nwflower/reims-go/pkg/pluginsdk"
+)
+
+func TestCoreBeforeLegacyHandoff(t *testing.T) {
+	root := t.TempDir()
+	for _, key := range []string{"LOCALAPPDATA", "XDG_CONFIG_HOME", "HOME"} {
+		t.Setenv(key, root)
+	}
+	if InstanceID != corectl.DefaultInstanceID && InstanceID != corectl.DefaultInstanceID+"-dev" {
+		t.Fatal("update discovery ID differs from CLI")
+	}
+	calls := 0
+	legacy := func() (bool, error) { calls++; return true, nil }
+	reject := func(*corectl.Client) error { return errors.New("rejected") }
+	if ok, err := forwardCore(t.Context(), reject, legacy); err != nil || !ok || calls != 1 {
+		t.Fatalf("legacy fallback %v %v %d", ok, err, calls)
+	}
+	lock, err := corectl.AcquireInstanceLock(InstanceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if _, err := forwardCore(t.Context(), reject, legacy); err == nil || calls != 1 {
+		t.Fatal("unpublished lock downgraded")
+	}
+	closed := make(chan string, 1)
+	second := make(chan corectl.SecondInstance, 1)
+	err = lock.Start(corectl.Options{AppVersion: "v1", DataRoot: func() string { return root },
+		CloseVM:        func(_ context.Context, name string) error { closed <- name; return nil },
+		SecondInstance: func(_ context.Context, req corectl.SecondInstance) error { second <- req; return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := forwardCore(t.Context(), reject, legacy); err == nil || calls != 1 {
+		t.Fatal("Core rejection downgraded")
+	}
+	if !ForwardVMClose("vm1") || <-closed != "vm1" {
+		t.Fatal("close not forwarded")
+	}
+	args := []string{"--start-vm=vm1"}
+	if ok, err := ForwardSecondInstance(t.Context(), args); err != nil || !ok {
+		t.Fatalf("forward %v %v", ok, err)
+	}
+	wd, _ := os.Getwd()
+	if got := <-second; !slices.Equal(got.Args, args) || got.WorkingDirectory != wd {
+		t.Fatal(got)
+	}
+	if DesktopWindowPID() != uint32(os.Getpid()) {
+		t.Fatal("wrong desktop owner")
+	}
+}
+
+func TestVMCommandsRespectFreeze(t *testing.T) {
+	cfg := &config.Config{DataRoot: t.TempDir()}
+	release, err := config.FreezeVMAdmission(t.Context(), cfg.DataRoot, "native")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	for _, sub := range []string{"create", "import", "set", "start", "native-handoff", "watch-install", "stop", "suspend", "resume", "discard-suspend", "delete", "eject", "type", "resize", "compact", "provision", "autoinstall"} {
+		if err := cmdVM(cfg, i18n.ZhCN, []string{sub, "resume"}, false); !errors.Is(err, config.ErrVMAdmissionFrozen) {
+			t.Errorf("%s: %v", sub, err)
+		}
+	}
+	if vmMutation([]string{"list"}) || vmMutation([]string{"autoinstall", "status"}) {
+		t.Fatal("read-only commands must remain available")
+	}
+}
+
+func TestFrozenListDoesNotModifyLibrary(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "library")
+	t.Setenv("REIMS_GO_DATA_ROOT", root)
+	t.Setenv("REIMS_GO_LOCATION_FILE", filepath.Join(base, "settings", "location.json"))
+	t.Setenv("REIMS_CTL_CONFIG_DIR", "")
+	t.Setenv("REIMS_CTL_DATA_DIR", "")
+	for name, content := range map[string]string{
+		"plugins/state.json": `{"schema":1,"plugins":{"builtin.install-guide":{"enabled":true}}}`,
+		"data/reims-ctl/vms/guest/" + plugin.ArgLedgerFileName: `{"version":1,"owners":{"builtin.install-guide":[]}}`,
+	} {
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	release, err := config.FreezeVMAdmission(t.Context(), root, "native")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	snapshot := librarySnapshot(t, base)
+	before := snapshot()
+	for _, args := range [][]string{{"vm", "list"}, {"--data-root", root, "vm", "list"}, {"vm", "autoinstall", "list"}} {
+		if _, err := run(args); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		if got := snapshot(); !maps.Equal(before, got) {
+			for path, value := range got {
+				if before[path] != value {
+					t.Errorf("%v changed %s: %q -> %q", args, path, before[path], value)
+				}
+			}
+			t.Fatalf("%v changed library (%d -> %d entries)", args, len(before), len(got))
+		}
+	}
+}
+
+func librarySnapshot(t *testing.T, base string) func() map[string]string {
+	return func() map[string]string {
+		files := map[string]string{}
+		err := filepath.WalkDir(base, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			// Windows directory enumeration may cache a parent's write
+			// timestamp from before its last child was created.
+			info, err := os.Stat(path)
+			if err != nil {
+				return err
+			}
+			files[path] = info.ModTime().String()
+			if !d.IsDir() && info.Size() > 0 {
+				raw, err := os.ReadFile(path)
+				if err != nil {
+					return err
+				}
+				files[path] += fmt.Sprintf("%x", sha256.Sum256(raw))
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return files
+	}
+}
+
+// Exercise the actual sidecar handshake and control subprocess without a VM.
+func TestMain(m *testing.M) {
+	root := os.Getenv("REIMS_TEST_INSPECT_ROOT")
+	if root == "" {
+		os.Exit(m.Run())
+	}
+	if filepath.Base(os.Args[0]) == "fixture.exe" {
+		srv := pluginsdk.New()
+		srv.Handle("driver/list", func(context.Context, json.RawMessage) (any, error) {
+			fmt.Fprintln(os.Stderr, "inspection")
+			return map[string]any{"vms": []driver.VMInfo{{Name: "external", State: "running"}}}, nil
+		})
+		_ = srv.Serve(context.Background())
+		return
+	}
+	if len(os.Args) < 2 || os.Getenv("REIMS_CTL_INSPECT_ONLY") != "1" || os.Getenv("REIMS_CTL_QEMU") == "" {
+		os.Exit(3)
+	}
+	switch os.Args[1] {
+	case "list":
+		_ = json.NewEncoder(os.Stdout).Encode([]driver.VMListItem{
+			{Name: "normal", State: "running", Dir: root},
+			{Name: "recovery", State: "running", Dir: filepath.Join(root, "recovery")},
+		})
+	case "show":
+		fmt.Println("State: running")
+	default:
+		os.Exit(4)
+	}
+}
+
+func TestFrozenQueryMatchesDriverInventory(t *testing.T) {
+	useVGPUInstaller(t)
+	root := t.TempDir()
+	cfg := &config.Config{DataRoot: root}
+	t.Setenv("REIMS_TEST_INSPECT_ROOT", root)
+	t.Setenv("REIMS_CTL_CONFIG_DIR", "")
+	t.Setenv("REIMS_CTL_DATA_DIR", "")
+	self, err := os.ReadFile(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(path string, data []byte) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inst := rt.Installed{Dir: filepath.Join(cfg.RuntimesDir(), "test")}
+	write(inst.ControlPath(), self)
+	write(filepath.Join(inst.Dir, "manifest.json"), []byte(`{"commit":"test","capabilities":["vm-suspend"]}`))
+	write(filepath.Join(root, "recovery", ".reims-go-recovery-picker"), []byte("on"))
+	dev := t.TempDir()
+	write(filepath.Join(dev, "fixture.exe"), self)
+	write(filepath.Join(dev, "plugin.json"), []byte(`{
+	"schema":1,"id":"vendor.guest","version":"1.0.0","name":{"en-US":"Guest"},
+	"engines":{"pluginApi":"^1.0.0"},"entry":{"sidecar":"fixture.exe"},"permissions":["driver:vm"],
+	"contributes":{"guestDrivers":[{"id":"vendor.driver.lab","name":{"en-US":"Lab"},"runtimeKind":"external"}]}}`))
+	mgr, router, err := openCLIPluginManager(cfg, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	if _, err := mgr.LinkDev(t.Context(), dev); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.Enable(t.Context(), "vendor.guest", true); err != nil {
+		t.Fatal(err)
+	}
+	want, err := router.ListAllVMs(t.Context())
+	if err != nil || len(want) != 3 {
+		t.Fatalf("full list %+v %v", want, err)
+	}
+	mgr.Close()
+	if err := os.Remove(cfg.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(mgr.Layout().DataDir("vendor.guest")); err != nil {
+		t.Fatal(err)
+	}
+	thaw, err := config.FreezeVMAdmission(t.Context(), root, "native")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer thaw()
+	snapshot := librarySnapshot(t, root)
+	before := snapshot()
+	got, err := listReadOnlyVMs(t.Context(), cfg)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("query %+v %v want %+v", got, err, want)
+	}
+	for _, vm := range got {
+		if vm.Name == "external" && vm.DriverID == "vendor.driver.lab" {
+			continue
+		}
+		phase := map[string]string{"normal": driver.PhaseNormal, "recovery": driver.PhaseRecovery}[vm.Name]
+		if phase == "" || vm.Phase != phase || !slices.Contains(vm.Capabilities, driver.CapSuspend) {
+			t.Fatalf("missing driver details: %+v", vm)
+		}
+	}
+	if _, err := run([]string{"--data-root", root, "vm", "list"}); err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(before, snapshot()) {
+		t.Fatal("read-only driver query modified the library")
+	}
+}
+
+func TestQueryRuntimeEnvironmentParity(t *testing.T) {
+	cfg := &config.Config{DataRoot: t.TempDir()}
+	inst := rt.Installed{Dir: t.TempDir(), BundledWith: "test", Spec: rt.KindSpec{Kind: "custom", ControlQemuEnv: "CUSTOM_QEMU", UtilityExecutable: "custom-util"}}
+	lib := filepath.Join(inst.Dir, "lib")
+	if err := os.Mkdir(lib, 0700); err != nil {
+		t.Fatal(err)
+	}
+	got := rt.BuildChildEnvReadOnly(cfg, inst)
+	if _, err := os.Stat(cfg.TempDir()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("created tmp", err)
+	}
+	if !slices.Equal(got, rt.BuildChildEnv(cfg, inst)) || !slices.Contains(got, "CUSTOM_QEMU="+inst.QemuPath()) || !slices.Contains(got, "REIMS_CTL_UTIL="+inst.UtilityPath()) {
+		t.Fatal("inspection environment differs from runtime")
+	}
+	if os.PathSeparator != '\\' && !slices.ContainsFunc(got, func(v string) bool { return strings.HasPrefix(v, "LD_LIBRARY_PATH="+lib) }) {
+		t.Fatal("missing library directory")
+	}
+}

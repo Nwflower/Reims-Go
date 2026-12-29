@@ -17,6 +17,7 @@ type KernelBootstrapOptions struct {
 	DataRoot          string
 	DataRootFn        func() string
 	SafeMode          bool
+	ReadOnly          bool
 	LocaleFn          func() i18n.Locale
 	Logger            func(source, line string)
 	HostHandlers      func(pluginID string) map[string]plugin.RPCRequestHandler
@@ -43,6 +44,7 @@ func BootstrapKernel(opts KernelBootstrapOptions) (*plugin.Manager, *driver.Rout
 		DataRoot:          opts.DataRoot,
 		HostVersion:       version.Version,
 		SafeMode:          opts.SafeMode,
+		ReadOnly:          opts.ReadOnly,
 		RedactFn:          host.RedactText,
 		LocaleFn:          opts.LocaleFn,
 		Logger:            logf,

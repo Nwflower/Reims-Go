@@ -18,6 +18,7 @@ import (
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/lifecycle"
+	"github.com/Nwflower/reims-go/internal/plugin"
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
@@ -31,6 +32,15 @@ func openCLILifecycle(cfg *config.Config) (*lifecycle.Service, func(), error) {
 		return nil, nil, err
 	}
 	return lifecycle.New(mgr.Registry(), router, nil), mgr.Close, nil
+}
+
+func listReadOnlyVMs(ctx context.Context, cfg *config.Config) ([]driver.VMInfo, error) {
+	mgr, router, err := bootstrapCLI(cfg, false, true)
+	if err != nil {
+		return nil, err
+	}
+	defer mgr.Close()
+	return router.ListAllVMs(plugin.WithReadOnlyQuery(ctx))
 }
 
 var (

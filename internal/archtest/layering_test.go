@@ -98,6 +98,7 @@ func packageTier(dir string) int {
 		isSubtree(dir, "internal/console") ||
 		isSubtree(dir, "internal/control") ||
 		isSubtree(dir, "internal/coreipc") ||
+		isSubtree(dir, "internal/corectl") ||
 		isSubtree(dir, "internal/distro") ||
 		isSubtree(dir, "internal/downloader") ||
 		isSubtree(dir, "internal/envutil") ||

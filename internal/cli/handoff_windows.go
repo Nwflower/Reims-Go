@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -79,9 +80,6 @@ func WindowForUpdate() uint32 {
 	return windowPID(hwnd)
 }
 
-// DesktopWindowPID returns the current Wails single-instance owner, if any.
-func DesktopWindowPID() uint32 { return windowPID(findWindow()) }
-
 func windowPID(hwnd uintptr) uint32 {
 	var pid uint32
 	if hwnd != 0 {
@@ -90,22 +88,32 @@ func windowPID(hwnd uintptr) uint32 {
 	return pid
 }
 
-// ForwardVMClose delegates both the request and the foreground permission
-// inherited from the VM window that launched this helper.
-func ForwardVMClose(name string) bool {
-	hwnd := findWindow()
-	if hwnd == 0 {
-		return false
-	}
-	if pid := windowPID(hwnd); pid != 0 {
+func allowForeground(pid uint32) {
+	if pid != 0 {
 		procAllowSetForeground.Call(uintptr(pid))
 	}
-	return sendToWindow(hwnd, WindowArgs{CloseVM: name}.Args(), 500) == nil
 }
 
-// sendToWindow delivers args to the running window as if a second
-// `reims-go.exe <args>` had been launched.
+func legacyHandoff(args []string, timeoutMS uint32) (bool, error) {
+	hwnd := findWindow()
+	if hwnd == 0 {
+		return false, nil
+	}
+	allowForeground(windowPID(hwnd))
+	return true, sendLegacy(hwnd, args, timeoutMS)
+}
+
 func sendToWindow(hwnd uintptr, args []string, timeoutMS uint32) error {
+	_, err := forwardSecond(context.Background(), args, func() (bool, error) {
+		if hwnd == 0 || findWindow() != hwnd {
+			return false, errors.New("desktop exited during handoff")
+		}
+		return true, sendLegacy(hwnd, args, timeoutMS)
+	})
+	return err
+}
+
+func sendLegacy(hwnd uintptr, args []string, timeoutMS uint32) error {
 	wd, _ := os.Getwd()
 	payload, err := json.Marshal(options.SecondInstanceData{Args: args, WorkingDirectory: wd})
 	if err != nil {
@@ -139,6 +147,10 @@ func sendToWindow(hwnd uintptr, args []string, timeoutMS uint32) error {
 // the caller's console and Ctrl+C, with no handles of the caller's: a pipe an
 // agent reads from must close when this command exits, not when Reims-Go does.
 func spawnWindow(args []string) error {
+	// A windowless Core is invisible to the legacy findWindow probe.
+	if sent, err := ForwardSecondInstance(context.Background(), args); err != nil || sent {
+		return err
+	}
 	return spawnWindowWithDataRoot(args, "")
 }
 

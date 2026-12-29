@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/Nwflower/reims-go/internal/config"
+	"github.com/Nwflower/reims-go/internal/corectl"
 	"github.com/Nwflower/reims-go/internal/driver"
 	"github.com/Nwflower/reims-go/internal/i18n"
 	"github.com/Nwflower/reims-go/internal/lifecycle"
@@ -16,11 +18,96 @@ import (
 	"github.com/Nwflower/reims-go/internal/vmstart"
 )
 
+// Only absence permits a legacy handoff. A rejection or ambiguous delivery
+// must never replay the same operation through a second transport.
+func forwardCore(ctx context.Context, call func(*corectl.Client) error, legacy func() (bool, error)) (bool, error) {
+	client, err := corectl.Discover(ctx, InstanceID)
+	if errors.Is(err, corectl.ErrNotRunning) {
+		return legacy()
+	}
+	if err != nil {
+		return false, err
+	}
+	defer client.Close()
+	allowForeground(client.Info.PID)
+	return true, call(client)
+}
+
+func ForwardVMClose(name string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	sent, err := forwardCore(ctx, func(c *corectl.Client) error { return c.CloseVM(ctx, name) }, func() (bool, error) {
+		return legacyHandoff(WindowArgs{CloseVM: name}.Args(), 500)
+	})
+	return sent && err == nil
+}
+
+// ForwardSecondInstance reports whether an existing desktop handled args.
+func ForwardSecondInstance(ctx context.Context, args []string) (bool, error) {
+	return forwardSecond(ctx, args, func() (bool, error) { return legacyHandoff(args, 0) })
+}
+
+func forwardSecond(ctx context.Context, args []string, legacy func() (bool, error)) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return forwardCore(ctx, func(c *corectl.Client) error {
+		wd, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		return c.SecondInstance(ctx, corectl.SecondInstance{Args: args, WorkingDirectory: wd})
+	}, legacy)
+}
+
+func DesktopWindowPID() uint32 {
+	pid, _ := desktopOwner(context.Background())
+	return pid
+}
+
+// Only an explicit absence permits a stateful command to run locally.
+func desktopOwner(ctx context.Context) (uint32, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	c, err := corectl.Discover(ctx, InstanceID)
+	if errors.Is(err, corectl.ErrNotRunning) {
+		return windowPID(findWindow()), nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer c.Close()
+	return c.Info.PID, nil
+}
+
+func vmQuery(args []string) bool {
+	switch args[0] {
+	case "list":
+		return true
+	case "autoinstall":
+		if len(args) > 1 {
+			return autoInstallQuery(args[1])
+		}
+	}
+	return false
+}
+
+func vmMutation(args []string) bool {
+	// native-handoff owns its shared-to-exclusive transition.
+	return args[0] != "native-handoff" && !vmQuery(args)
+}
+
 func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) error {
 	if len(args) == 0 {
 		return fmt.Errorf("usage: reims-go vm <list|create|import|set|start|native-handoff|watch-install|stop|suspend|resume|discard-suspend|delete|eject|type|resize|compact|provision|autoinstall>")
 	}
 	ctx := context.Background()
+	if vmMutation(args) {
+		release, err := config.AcquireVMMutation(cfg.DataRoot, "cli vm "+args[0])
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
 
 	switch args[0] {
 	case "provision":
@@ -28,12 +115,7 @@ func cmdVM(cfg *config.Config, loc i18n.Locale, args []string, viaWindow bool) e
 	case "autoinstall":
 		return cmdVMAutoInstall(cfg, loc, args[1:])
 	case "list":
-		svc, closeService, err := openCLILifecycle(cfg)
-		if err != nil {
-			return err
-		}
-		defer closeService()
-		vms, err := svc.List(ctx)
+		vms, err := listReadOnlyVMs(ctx, cfg)
 		if len(vms) == 0 {
 			if err != nil {
 				return err
@@ -498,6 +580,12 @@ func collectStambhaVMFlags(fs *flag.FlagSet, declared map[string]stambhaVMFlag) 
 }
 
 func vmNativeHandoff(ctx context.Context, cfg *config.Config, args []string) error {
+	const owner = "cli vm native-handoff"
+	release, err := config.AcquireVMMutation(cfg.DataRoot, owner)
+	if err != nil {
+		return err
+	}
+	defer release()
 	fs := flag.NewFlagSet("vm native-handoff", flag.ContinueOnError)
 	agentExe := fs.String("agent-exe", "", "path to reims-native-agent executable")
 	vmmExe := fs.String("vmm-exe", "", "path to reims-vmm executable")
@@ -515,7 +603,8 @@ func vmNativeHandoff(ctx context.Context, cfg *config.Config, args []string) err
 	}
 	defer closeService()
 	handoffSvc := vmsvc.NewNativeHandoffService(nil, svc)
-	return handoffSvc.HandoffToNativeAgent(ctx, vmsvc.NativeHandoffRequest{
+	var cleanupErr error
+	err = handoffSvc.HandoffToNativeAgent(ctx, vmsvc.NativeHandoffRequest{
 		DataRoot:   cfg.DataRoot,
 		AgentExe:   *agentExe,
 		VMName:     *vmName,
@@ -524,8 +613,21 @@ func vmNativeHandoff(ctx context.Context, cfg *config.Config, args []string) err
 		VMMSHA256:  *vmmSHA,
 		ConfigPath: *configPath,
 		ExitHotkey: *exitHotkey,
+		FreezeNewStarts: func() (func(), error) {
+			// Never drain our own reader. ExecuteHandoff re-enumerates all VMs
+			// under the exclusive freeze before it can issue a proof.
+			release()
+			limit, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			thaw, err := config.FreezeVMAdmission(limit, cfg.DataRoot, owner)
+			if err != nil {
+				return nil, err
+			}
+			return func() { cleanupErr = thaw() }, nil
+		},
 		CommitShellQuit: func() error {
 			return nil
 		},
 	})
+	return errors.Join(err, cleanupErr)
 }

@@ -29,6 +29,7 @@ type SidecarOptions struct {
 	ExePath        string
 	Args           []string
 	DataDir        string
+	QueryWorkDir   string // disposable cwd for read-only host queries
 	AppDataRoot    string
 	Broker         *Broker
 	Registry       *Registry
@@ -182,13 +183,10 @@ func (s *SidecarSupervisor) EnsureStarted(ctx context.Context) error {
 }
 
 func (s *SidecarSupervisor) spawnInstance(ctx context.Context) (*sidecarInstance, map[string]any, error) {
-	if s.opts.DataDir != "" {
-		if err := os.MkdirAll(s.opts.DataDir, 0o755); err != nil {
-			return nil, nil, err
-		}
-	}
 	cmd := exec.Command(s.opts.ExePath, s.opts.Args...)
-	cmd.Dir = s.opts.DataDir
+	if err := s.opts.setWorkingDirectory(cmd); err != nil {
+		return nil, nil, err
+	}
 	sidecarproc.ConfigureSidecarCmd(cmd)
 
 	stdin, err := cmd.StdinPipe()
@@ -464,6 +462,9 @@ func (s *SidecarSupervisor) registerReverseHostAPI(conn *RPCConn) {
 	for _, method := range ReverseHostAPIMethods() {
 		run := handlers[method]
 		conn.Handle(method, func(ctx context.Context, raw json.RawMessage) (any, error) {
+			if s.opts.QueryWorkDir != "" && (method == "host/vm.spawn" || method == "host/vm.stop") {
+				return nil, errors.New("read-only driver query")
+			}
 			spec, ok := pluginproto.Lookup(method)
 			if !ok {
 				return nil, &RPCError{Code: RPCMethodNotFound, Message: "method not found: " + method}

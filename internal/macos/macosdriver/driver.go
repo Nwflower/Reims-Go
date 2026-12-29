@@ -135,6 +135,10 @@ func (d *ReimsMacOSDriver) prefetchPinnedAssets(ctx context.Context, cfg config.
 }
 
 func (d *ReimsMacOSDriver) startClient() (*reims.Client, rt.Installed, error) {
+	return d.runtimeClient(false)
+}
+
+func (d *ReimsMacOSDriver) runtimeClient(inspect bool) (*reims.Client, rt.Installed, error) {
 	cfg := d.getConfig()
 	active, err := rt.ResolveForKind(&cfg, d.RuntimeKind())
 	if err != nil {
@@ -143,11 +147,17 @@ func (d *ReimsMacOSDriver) startClient() (*reims.Client, rt.Installed, error) {
 	if err := rt.CheckCompatibility(d.RuntimeKind(), d.RuntimeAPIRange(), *active); err != nil {
 		return nil, rt.Installed{}, err
 	}
+	if inspect {
+		// A registry-backed client recovers interrupted restores on List and
+		// Show. Leave recovery to a writer while using the same ctl and env.
+		return &reims.Client{Binary: active.ReimsCtlPath(), Locale: cfg.Locale,
+			Env: rt.BuildChildEnvReadOnly(&cfg, *active)}, *active, nil
+	}
 	return reims.NewClient(&cfg, *active), *active, nil
 }
 
 func (d *ReimsMacOSDriver) List(ctx context.Context) ([]driver.VMInfo, error) {
-	c, active, err := d.startClient()
+	c, active, err := d.runtimeClient(plugin.IsReadOnlyQuery(ctx))
 	if err != nil {
 		if errors.Is(err, rt.ErrNoActiveRuntime) {
 			registered, registryErr := reims.ListRegisteredVMs(d.getConfig().DataRoot)

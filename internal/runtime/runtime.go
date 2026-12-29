@@ -363,9 +363,15 @@ func samePath(a, b string) bool {
 
 // BuildChildEnv returns an environment isolated under cfg.DataRoot for invoking runtime tools.
 func BuildChildEnv(cfg *config.Config, rt Installed) []string {
+	_ = os.MkdirAll(cfg.TempDir(), 0o755)
+	return BuildChildEnvReadOnly(cfg, rt)
+}
+
+// BuildChildEnvReadOnly preserves tool lookup and isolation without creating
+// the library's temporary directory for an inspection.
+func BuildChildEnvReadOnly(cfg *config.Config, rt Installed) []string {
 	binDir := filepath.Join(rt.Dir, "bin")
 	tmpDir := cfg.TempDir()
-	_ = os.MkdirAll(tmpDir, 0o755)
 	// Redirect TEMP/TMP/TMPDIR into DataRoot so QEMU's snapshot=on temporary
 	// overlay does not write into C:\Users\<non-ASCII>\AppData\Local\Temp
 	// (MinGW QEMU's open() fails with ENOENT on non-ASCII Windows usernames).

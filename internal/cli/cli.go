@@ -67,7 +67,8 @@ func run(args []string) (i18n.Locale, error) {
 		}
 		return loc, (&androiddriver.ADBClient{}).InteractiveShell(context.Background(), rest[1], os.Stdin, os.Stdout)
 	}
-	safeRead := usage || readOnlySafeCommand(rest[0]) && rest[0] != "doctor"
+	safeRead := usage || readOnlySafeCommand(rest[0]) && rest[0] != "doctor" ||
+		len(rest) > 1 && rest[0] == "vm" && vmQuery(rest[1:])
 	var root dataroot.Status
 	var release func()
 	var err error
@@ -77,7 +78,7 @@ func run(args []string) (i18n.Locale, error) {
 		if !safeRead {
 			root, release, err = dataroot.OpenForUse(*dataRootFlag, version.Version, loc)
 		}
-	} else {
+	} else if !safeRead {
 		// Lock before reading the pointer so the command cannot write to a stale location.
 		release, err = config.LockForUse(loc)
 	}

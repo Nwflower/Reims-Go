@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,12 +27,24 @@ type HostHandlerFactory func(pluginID string) map[string]RPCRequestHandler
 // preventing a stale manager from overwriting a newer generation's state.json.
 var ErrManagerClosed = errors.New("plugin manager is closed")
 
+type readOnlyQueryKey struct{}
+
+// WithReadOnlyQuery tells guest drivers to inspect without recovering files.
+func WithReadOnlyQuery(ctx context.Context) context.Context {
+	return context.WithValue(ctx, readOnlyQueryKey{}, true)
+}
+
+func IsReadOnlyQuery(ctx context.Context) bool {
+	return ctx.Value(readOnlyQueryKey{}) == true
+}
+
 // ManagerOptions configures the high-level Plugin Manager.
 type ManagerOptions struct {
 	Secrets              secretstore.Store
 	DataRoot             string
 	HostVersion          string
 	SafeMode             bool
+	ReadOnly             bool
 	Keyring              []SigningKey
 	RedactFn             func(string) string
 	Logger               func(source, line string)
@@ -87,6 +100,7 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		reg.SetLocaleProvider(opts.LocaleFn)
 	}
 	broker := NewBroker(layout, reg, opts.RedactFn)
+	broker.readOnly = opts.ReadOnly
 
 	m := &Manager{
 		opts:          opts,
@@ -210,7 +224,7 @@ func (m *Manager) LoadExternal() error {
 		entries[id] = cp
 	}
 	m.mu.RUnlock()
-	if !m.safeMode {
+	if !m.safeMode && !m.opts.ReadOnly {
 		_ = BeginStartupInit(m.layout.Root)
 	}
 	for id, rec := range entries {
@@ -334,7 +348,9 @@ func computeNeedsApproval(m Manifest, trust TrustLevel, approvedPerms []string, 
 // has activated plugins cleanly and ensures any persisted active theme is restored.
 func (m *Manager) MarkBootComplete() {
 	m.SyncActiveTheme()
-	EndStartupInit(m.layout.Root)
+	if !m.opts.ReadOnly {
+		EndStartupInit(m.layout.Root)
+	}
 }
 
 func (m *Manager) stateNotLoadedErr() error {
@@ -347,6 +363,9 @@ func (m *Manager) stateNotLoadedErr() error {
 // saveStateLocked persists m.state while caller holds m.mu.Lock(). Once
 // Close() marks m.closed=true, stale managers refuse to touch plugins/state.json.
 func (m *Manager) saveStateLocked() error {
+	if m.opts.ReadOnly {
+		return errors.New("read-only plugin query")
+	}
 	if m.closed {
 		return ErrManagerClosed
 	}

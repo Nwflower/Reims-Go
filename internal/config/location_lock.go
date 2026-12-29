@@ -20,16 +20,21 @@ func MigrationBusy(loc i18n.Locale) error {
 
 // LockForUse holds the selected data folder in place until an operation returns.
 func LockForUse(loc i18n.Locale) (func(), error) {
-	return lockLocation(filelock.TrySharedLock, MigrationBusy(loc))
+	return LockForUseAt(LocationPath(), loc)
+}
+
+// LockForUseAt protects a location pointer selected by another process.
+// Pass the pointer path, not the data directory or the lock file.
+func LockForUseAt(path string, loc i18n.Locale) (func(), error) {
+	return lockLocation(path, filelock.TrySharedLock, MigrationBusy(loc))
 }
 
 // LockForMigration excludes new operations on both sides of the location switch.
 func LockForMigration(loc i18n.Locale) (func(), error) {
-	return lockLocation(filelock.TryLock, i18n.NewCodedError(loc, "E_DATAROOT_BUSY", "err.dataroot.in_use", nil, nil))
+	return lockLocation(LocationPath(), filelock.TryLock, i18n.NewCodedError(loc, "E_DATAROOT_BUSY", "err.dataroot.in_use", nil, nil))
 }
 
-func lockLocation(try func(*os.File) (bool, error), busy error) (func(), error) {
-	path := LocationPath()
+func lockLocation(path string, try func(*os.File) (bool, error), busy error) (func(), error) {
 	if path == "" {
 		return nil, errors.New("no user config directory")
 	}

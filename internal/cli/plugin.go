@@ -21,8 +21,15 @@ import (
 var registerCLIGuest = guest.RegisterForHost
 
 func openCLIPluginManager(cfg *config.Config, safeMode bool) (*plugin.Manager, *driver.Router, error) {
-	if err := guest.MigrateFiles(cfg.DataRoot); err != nil {
-		return nil, nil, err
+	return bootstrapCLI(cfg, safeMode, false)
+}
+
+// Query startup preserves enabled drivers without migrating persisted state.
+func bootstrapCLI(cfg *config.Config, safeMode, query bool) (*plugin.Manager, *driver.Router, error) {
+	if !query {
+		if err := guest.MigrateFiles(cfg.DataRoot); err != nil {
+			return nil, nil, err
+		}
 	}
 	logf := func(source, line string) {
 		fmt.Fprintf(os.Stderr, "[%s] %s\n", source, line)
@@ -30,6 +37,7 @@ func openCLIPluginManager(cfg *config.Config, safeMode bool) (*plugin.Manager, *
 	mgr, router, err := builtin.BootstrapKernel(builtin.KernelBootstrapOptions{
 		DataRoot: cfg.DataRoot,
 		SafeMode: safeMode,
+		ReadOnly: query,
 		LocaleFn: func() i18n.Locale {
 			return i18n.EffectiveLocale(cfg.Locale)
 		},
@@ -49,7 +57,9 @@ func openCLIPluginManager(cfg *config.Config, safeMode bool) (*plugin.Manager, *
 		return nil, nil, err
 	}
 	mgr.Registry().Reconcile(context.Background())
-	mgr.MarkBootComplete()
+	if !query {
+		mgr.MarkBootComplete()
+	}
 
 	return mgr, router, nil
 }

@@ -11,6 +11,7 @@
 | [D5](D5-public-zero-dep-primitives.md) | 零业务依赖基础原语的公开包边界 |  |
 | [D6](D6-host-capabilities.md) | 宿主能力、虚拟机操作与客体行为分层 |  |
 | [D7](D7-windows-multi-backend-virtualization.md) | Windows 多虚拟化后端分层与官方介质策略 |  |
+| [D8](D8-unified-core-ephemeral-ui-and-reims-host.md) | 桌面 Core 与按需 UI 解耦、原生监督独立及 `reims-host` 制品分层 |  |
 
 ## 作废的编号
 

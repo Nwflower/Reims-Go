@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/filelock"
@@ -448,7 +449,8 @@ func (l *LockHandle) Release() {
 // Store manages the native-mode journal directory, dual OS file locks, and
 // atomic WAL persistence under <dataRoot>/native-mode.
 type Store struct {
-	dir string
+	dir      string
+	dirReady atomic.Bool
 }
 
 // NewStore creates a Store rooted at <dataRoot>/native-mode.
@@ -463,18 +465,44 @@ func (s *Store) Dir() string { return s.dir }
 func (s *Store) JournalPath() string { return filepath.Join(s.dir, journalFileName) }
 
 func (s *Store) ensureDir() error {
+	if s.dirReady.Load() {
+		return nil
+	}
 	if strings.TrimSpace(s.dir) == "" {
 		return errors.New("native-mode journal directory is empty")
 	}
-	return os.MkdirAll(s.dir, 0o700)
+	// Cache only success so a transient creation failure remains retryable.
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		return err
+	}
+	s.dirReady.Store(true)
+	return nil
+}
+
+// withDir retries once if an external cleanup removed the cached directory.
+func (s *Store) withDir(op func() error) error {
+	if err := s.ensureDir(); err != nil {
+		return err
+	}
+	err := op()
+	if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	s.dirReady.Store(false)
+	if err := s.ensureDir(); err != nil {
+		return err
+	}
+	return op()
 }
 
 func (s *Store) tryAcquireLock(name string, busyErr error) (*LockHandle, error) {
-	if err := s.ensureDir(); err != nil {
-		return nil, err
-	}
 	path := filepath.Join(s.dir, name)
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	var f *os.File
+	err := s.withDir(func() error {
+		var err error
+		f, err = os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+		return err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", name, err)
 	}
@@ -534,10 +562,9 @@ func (s *Store) Save(j *SessionJournal) error {
 	if j.Schema == 0 {
 		j.Schema = SchemaVersion
 	}
-	if err := s.ensureDir(); err != nil {
-		return err
-	}
-	return atomicfile.WriteJSON(s.JournalPath(), j, 0o600)
+	return s.withDir(func() error {
+		return atomicfile.WriteJSON(s.JournalPath(), j, 0o600)
+	})
 }
 
 // Load reads session-journal.json from disk. When the file does not exist,

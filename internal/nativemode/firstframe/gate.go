@@ -257,19 +257,22 @@ func waitHeuristic(ctx context.Context, cfg Config, pollInterval time.Duration) 
 	if cfg.Probe == nil {
 		return Result{}, errors.New("firstframe heuristic mode requires Probe")
 	}
-	check := func() (Result, bool) {
+	check := func() (Result, bool, error) {
 		snap, err := cfg.Probe(ctx)
+		if errors.Is(err, ErrDisconnected) {
+			return Result{}, false, ErrDisconnected
+		}
 		if err != nil {
-			return Result{}, false
+			return Result{}, false, nil
 		}
 		if !snap.Active || snap.FrameCount < 1 || snap.Width <= 0 || snap.Height <= 0 {
-			return Result{}, false
+			return Result{}, false, nil
 		}
 		if !snap.WindowCreated || !snap.WindowVisible {
-			return Result{}, false
+			return Result{}, false, nil
 		}
 		if cfg.RequireFullscreen && !snap.FullscreenLayoutDone {
-			return Result{}, false
+			return Result{}, false, nil
 		}
 		return Result{
 			Mode:       ModeHeuristicFallback,
@@ -277,11 +280,11 @@ func waitHeuristic(ctx context.Context, cfg Config, pollInterval time.Duration) 
 			Width:      snap.Width,
 			Height:     snap.Height,
 			FrameCount: snap.FrameCount,
-		}, true
+		}, true, nil
 	}
 
-	if res, ok := check(); ok {
-		return res, nil
+	if res, ok, err := check(); ok || err != nil {
+		return res, err
 	}
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
@@ -293,8 +296,8 @@ func waitHeuristic(ctx context.Context, cfg Config, pollInterval time.Duration) 
 				return Result{}, ErrDisconnected
 			}
 		case <-ticker.C:
-			if res, ok := check(); ok {
-				return res, nil
+			if res, ok, err := check(); ok || err != nil {
+				return res, err
 			}
 		case <-ctx.Done():
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {

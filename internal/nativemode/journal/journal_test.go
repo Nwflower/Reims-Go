@@ -9,6 +9,48 @@ import (
 	"time"
 )
 
+func TestStoreRecreatesRemovedDirectory(t *testing.T) {
+	s := NewStore(t.TempDir())
+	j := NewSessionJournal("before")
+	save := func() {
+		t.Helper()
+		if err := s.Save(&j); err != nil {
+			t.Fatal(err)
+		}
+		got, exists, err := s.Load()
+		if err != nil || !exists || got.SessionID != j.SessionID {
+			t.Fatalf("load after save: exists=%v err=%v journal=%+v", exists, err, got)
+		}
+	}
+	lockBoth := func() {
+		t.Helper()
+		session, err := s.TryAcquireSessionLock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer session.Release()
+		recovery, err := s.TryAcquireRecoveryLock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer recovery.Release()
+	}
+	save()
+	lockBoth()
+	if err := os.RemoveAll(s.Dir()); err != nil {
+		t.Fatal(err)
+	}
+	j.SessionID = "after"
+	save()
+	lockBoth()
+	// Exercise lock creation first too, without a preceding Save to repair it.
+	if err := os.RemoveAll(s.Dir()); err != nil {
+		t.Fatal(err)
+	}
+	lockBoth()
+	save()
+}
+
 func TestWALPhaseTransitionsAndImmutableRecoveryTimestamp(t *testing.T) {
 	j := NewSessionJournal("nm-test-001")
 	j.Reclaim.Apps = []AppReclaimEntry{
@@ -102,6 +144,23 @@ func TestRecoveryOwnerAfterRebootStillChecksProcesses(t *testing.T) {
 	j.UserSID += "different"
 	if !errors.Is(VerifyRecoveryOwner(&j, true), ErrJournalOwnerMismatch) {
 		t.Fatal("SID mismatch accepted")
+	}
+}
+
+func TestStoreRetriesDirectoryCreationAfterFailure(t *testing.T) {
+	store := NewStore(t.TempDir())
+	if err := os.WriteFile(store.Dir(), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	j := NewSessionJournal("mkdir-retry")
+	if err := store.Save(&j); err == nil || store.dirReady.Load() {
+		t.Fatalf("failed creation marked ready: %v", err)
+	}
+	if err := os.Remove(store.Dir()); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(&j); err != nil || !store.dirReady.Load() {
+		t.Fatalf("retry failed to cache directory: %v", err)
 	}
 }
 

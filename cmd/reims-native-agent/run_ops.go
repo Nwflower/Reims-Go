@@ -281,22 +281,35 @@ func (h *cliHostOps) ApplyBestEffortTuning(_ context.Context, vmPID uint32, j *j
 	if vmPID > 0 {
 		_ = budget.SetProcessMemoryPriorityNormal(vmPID)
 	}
+	if h.vmDir == "" {
+		return nil
+	}
+	// Guest restarts share the original recovery record until it is restored.
+	path := journal.NormalizePath(h.vmDir)
+	for _, attr := range j.HostMutations.IndexAttrs {
+		if attr.Phase != journal.WALRestored && journal.NormalizePath(attr.Path) == path {
+			return nil
+		}
+	}
 	vmRoot := filepath.Join(h.dataRoot, "vms")
-	if h.vmDir != "" {
-		if origHad, err := budget.ReadDirNotContentIndexed(vmRoot, h.vmDir); err == nil {
-			store := journal.NewStore(h.dataRoot)
-			idx := len(j.HostMutations.IndexAttrs)
-			j.HostMutations.IndexAttrs = append(j.HostMutations.IndexAttrs, journal.IndexAttrEntry{
-				Path:          h.vmDir,
-				HadNotIndexed: origHad,
-				Phase:         journal.WALIntentPending,
-			})
-			if store.Save(j) == nil && j.TransitionIndexAttrPhase(idx, journal.WALMutating) == nil && store.Save(j) == nil {
-				if _, aErr := budget.ApplyDirNotContentIndexed(vmRoot, h.vmDir); aErr == nil {
-					_ = j.TransitionIndexAttrPhase(idx, journal.WALCommitted)
-					_ = store.Save(j)
-				}
-			}
+	origHad, err := budget.ReadDirNotContentIndexed(vmRoot, h.vmDir)
+	if err != nil || origHad {
+		return nil
+	}
+
+	store := journal.NewStore(h.dataRoot)
+	idx := len(j.HostMutations.IndexAttrs)
+	j.HostMutations.IndexAttrs = append(j.HostMutations.IndexAttrs, journal.IndexAttrEntry{
+		Path:          h.vmDir,
+		HadNotIndexed: origHad,
+		Phase:         journal.WALIntentPending,
+	})
+	if store.Save(j) != nil || j.TransitionIndexAttrPhase(idx, journal.WALMutating) != nil || store.Save(j) != nil {
+		return nil
+	}
+	if _, err := budget.ApplyDirNotContentIndexed(vmRoot, h.vmDir); err == nil {
+		if j.TransitionIndexAttrPhase(idx, journal.WALCommitted) == nil {
+			_ = store.Save(j)
 		}
 	}
 	return nil

@@ -3,6 +3,7 @@ package firstframe
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -229,6 +230,28 @@ func TestWaitVerifiedRejectsSameGenFullscreenRevocationDuringProbe(t *testing.T)
 	})
 	if !errors.Is(err, ErrTimeout) {
 		t.Fatalf("same-gen fullscreen revocation during Probe err = %v, want ErrTimeout", err)
+	}
+}
+
+func TestWaitHeuristicDisconnectIsTerminal(t *testing.T) {
+	for _, disconnectAt := range []int{1, 2} {
+		calls := 0
+		start := time.Now()
+		_, err := Wait(context.Background(), Config{
+			Timeout: time.Second, PollInterval: time.Millisecond,
+			Probe: func(context.Context) (ProbeSnapshot, error) {
+				calls++
+				if calls == disconnectAt {
+					return ProbeSnapshot{}, fmt.Errorf("runtime exit: %w", ErrDisconnected)
+				}
+				return ProbeSnapshot{}, errors.New("retryable")
+			},
+		})
+		elapsed := time.Since(start)
+		t.Logf("probe %d: %v in %s", calls, err, elapsed)
+		if err != ErrDisconnected || calls != disconnectAt || elapsed >= 200*time.Millisecond {
+			t.Fatalf("expected immediate disconnect on probe %d", disconnectAt)
+		}
 	}
 }
 

@@ -120,7 +120,11 @@ func (l jobLauncher) Launch(ctx context.Context, exe string, args []string, work
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return prociso.SpawnInRuntimeJobWithStdio(l.job, exe, args, workDir)
+	child, err := prociso.SpawnInRuntimeJobNullIO(l.job, exe, args, workDir)
+	if err != nil {
+		return nil, err
+	}
+	return child, nil
 }
 
 // Config configures one QEMU native-mode RuntimeAdapter.
@@ -152,6 +156,21 @@ type qemuSession struct {
 	*supervisor.RuntimeSession
 	proc        Process
 	acpiClaimed atomic.Bool
+	qmpMu       sync.Mutex // serialize individual commands on QEMU's single-client endpoint
+	qmpConn     *qmp.Conn
+}
+
+func (s *qemuSession) closeQMPLocked() {
+	if s.qmpConn != nil {
+		_ = s.qmpConn.Close()
+		s.qmpConn = nil
+	}
+}
+
+func (s *qemuSession) closeQMP() {
+	s.qmpMu.Lock()
+	defer s.qmpMu.Unlock()
+	s.closeQMPLocked()
 }
 
 // Adapter implements supervisor.RuntimeAdapter for QEMU guests over QMP.
@@ -233,6 +252,32 @@ func (a *Adapter) dialQMP(ctx context.Context, sess *qemuSession) (*qmp.Conn, er
 	return qmp.DialVerified(ctx, a.cfg.QMPNetwork, a.cfg.QMPAddress, a.peerVerifier(sess))
 }
 
+// A probe keeps the verified connection between ticks. Shutdown can borrow it
+// for a command, but releases a connection it opened itself immediately.
+func (a *Adapter) withQMP(ctx context.Context, sess *qemuSession, keep bool, run func(*qmp.Conn) error) error {
+	sess.qmpMu.Lock()
+	defer sess.qmpMu.Unlock()
+	if sess.IsExited() {
+		return firstframe.ErrDisconnected
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	opened := sess.qmpConn == nil
+	if opened {
+		c, err := a.dialQMP(ctx, sess)
+		if err != nil {
+			return err
+		}
+		sess.qmpConn = c
+	}
+	err := run(sess.qmpConn)
+	if err != nil || (opened && !keep) {
+		sess.closeQMPLocked()
+	}
+	return err
+}
+
 func queryQMPStatus(ctx context.Context, c *qmp.Conn) (qmp.VMStatus, error) {
 	raw, err := c.QueryContext(ctx, "query-status", nil, 3*time.Second)
 	if err != nil {
@@ -304,6 +349,7 @@ func (a *Adapter) LaunchAndWaitReady(ctx context.Context) (supervisor.RuntimeLau
 	go func() {
 		code, wErr := proc.Wait()
 		sess.MarkExited(code, wErr)
+		sess.closeQMP()
 		supervisor.EmitPromptReliable(a.cfg.PromptSink, a.closedCh, supervisor.PromptEvent{
 			Kind:       "vmm_exited",
 			SessionGen: gen,
@@ -325,7 +371,7 @@ func (a *Adapter) LaunchAndWaitReady(ctx context.Context) (supervisor.RuntimeLau
 
 	// Poll QMP until handshake succeeds or ReadyTimeout/exit occurs.
 	deadline := time.Now().Add(a.ReadyTimeout)
-	for {
+	for delay := 25 * time.Millisecond; ; delay = min(2*delay, 250*time.Millisecond) {
 		if sess.IsExited() {
 			code, wErr, _ := sess.ExitResult()
 			return info, fmt.Errorf("QEMU exited before QMP ready (code=%d): %v", code, wErr)
@@ -333,7 +379,11 @@ func (a *Adapter) LaunchAndWaitReady(ctx context.Context) (supervisor.RuntimeLau
 		if err := ctx.Err(); err != nil {
 			return info, err
 		}
-		dialCtx, cancel := context.WithTimeout(ctx, 1*time.Second)
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return info, fmt.Errorf("timed out waiting %s for QEMU QMP ready at %s", a.ReadyTimeout, a.cfg.QMPAddress)
+		}
+		dialCtx, cancel := context.WithTimeout(ctx, min(time.Second, remaining))
 		c, dErr := a.dialQMP(dialCtx, sess)
 		if dErr == nil {
 			_, qErr := queryQMPStatus(dialCtx, c)
@@ -345,14 +395,11 @@ func (a *Adapter) LaunchAndWaitReady(ctx context.Context) (supervisor.RuntimeLau
 		} else {
 			cancel()
 		}
-		if time.Now().After(deadline) {
-			return info, fmt.Errorf("timed out waiting %s for QEMU QMP ready at %s", a.ReadyTimeout, a.cfg.QMPAddress)
-		}
 		select {
 		case <-sess.ExitDone:
 		case <-ctx.Done():
 			return info, ctx.Err()
-		case <-time.After(50 * time.Millisecond):
+		case <-time.After(min(delay, time.Until(deadline))):
 		}
 	}
 }
@@ -371,31 +418,40 @@ func (a *Adapter) AbortUnready(_ context.Context) error {
 // WaitFirstFrame runs FirstFrameGate in explicit ModeHeuristicFallback, probing
 // BOTH QMP query-status (running) AND independent host window visibility/fullscreen.
 func (a *Adapter) WaitFirstFrame(ctx context.Context, sessionGen uint64) (firstframe.Result, error) {
+	return a.waitFirstFrame(ctx, sessionGen, 0)
+}
+
+func (a *Adapter) waitFirstFrame(ctx context.Context, sessionGen uint64, pollInterval time.Duration) (firstframe.Result, error) {
 	sess, err := a.sessionForGen(sessionGen)
 	if err != nil {
 		return firstframe.Result{}, err
 	}
+	defer sess.closeQMP()
 	return firstframe.Wait(ctx, firstframe.Config{
 		SupportsFirstFrameEvent: false, // QEMU uses explicit heuristic fallback per v1.5 §8
 		RequireFullscreen:       a.cfg.RequireFullscreen,
 		Timeout:                 a.FirstFrameTimeout,
+		PollInterval:            pollInterval,
 		Probe: func(pCtx context.Context) (firstframe.ProbeSnapshot, error) {
-			if sess.IsExited() {
-				return firstframe.ProbeSnapshot{}, firstframe.ErrDisconnected
-			}
-			c, dErr := a.dialQMP(pCtx, sess)
-			if dErr != nil {
+			var st qmp.VMStatus
+			// Bound even a stalled greeting or query independently of the gate.
+			queryCtx, cancel := context.WithTimeout(pCtx, time.Second)
+			probeErr := a.withQMP(queryCtx, sess, true, func(c *qmp.Conn) error {
+				var err error
+				st, err = queryQMPStatus(queryCtx, c)
+				return err
+			})
+			cancel()
+			if probeErr != nil {
 				if sess.IsExited() {
 					return firstframe.ProbeSnapshot{}, firstframe.ErrDisconnected
 				}
-				return firstframe.ProbeSnapshot{}, dErr
-			}
-			st, qErr := queryQMPStatus(pCtx, c)
-			_ = c.Close()
-			if qErr != nil {
-				return firstframe.ProbeSnapshot{}, qErr
+				return firstframe.ProbeSnapshot{}, probeErr
 			}
 			_, visible, full := a.cfg.ProbeHostWindow(sess.PID)
+			if sess.IsExited() {
+				return firstframe.ProbeSnapshot{}, firstframe.ErrDisconnected
+			}
 			return firstframe.ProbeSnapshot{
 				WindowGen:            1,
 				Width:                1280,
@@ -414,32 +470,41 @@ func (a *Adapter) WaitFirstFrame(ctx context.Context, sessionGen uint64) (firstf
 // RequestGracefulShutdown sends at most ONE QMP system_powerdown per session.
 func (a *Adapter) RequestGracefulShutdown(ctx context.Context, sessionGen uint64) (supervisor.GracefulOutcome, error) {
 	a.opMu.Lock()
-	defer a.opMu.Unlock()
 	sess, err := a.sessionForGen(sessionGen)
 	if err != nil {
+		a.opMu.Unlock()
 		return supervisor.GracefulNotSent, err
 	}
+	outcome, err := a.sendPowerdown(ctx, sess)
+	a.opMu.Unlock()
+	if err != nil || sess.IsExited() {
+		return outcome, err
+	}
+	// ForceStop must be able to escalate while ACPI is awaiting guest exit.
+	_, err = supervisor.WaitGracefulSessionExit(ctx, sess.RuntimeSession, a.ACPIShutdownTimeout)
+	return outcome, err
+}
+
+func (a *Adapter) sendPowerdown(ctx context.Context, sess *qemuSession) (supervisor.GracefulOutcome, error) {
 	if sess.IsExited() {
 		return supervisor.GracefulSentAck, nil
 	}
-	outcome := supervisor.GracefulIndeterminate
-	if sess.acpiClaimed.CompareAndSwap(false, true) {
-		c, dErr := a.dialQMP(ctx, sess)
-		if dErr != nil {
-			sess.acpiClaimed.Store(false)
-			return supervisor.GracefulNotSent, dErr
-		}
-		execErr := c.ExecuteContext(ctx, "system_powerdown", nil, 5*time.Second)
-		_ = c.Close()
-		if execErr == nil {
-			outcome = supervisor.GracefulSentAck
-		} else if !qmp.IsTransportError(execErr) {
-			sess.acpiClaimed.Store(false)
-			return supervisor.GracefulNotSent, execErr
-		}
+	if !sess.acpiClaimed.CompareAndSwap(false, true) {
+		return supervisor.GracefulIndeterminate, nil
 	}
-	_, wErr := supervisor.WaitGracefulSessionExit(ctx, sess.RuntimeSession, a.ACPIShutdownTimeout)
-	return outcome, wErr
+	attempted := false
+	err := a.withQMP(ctx, sess, false, func(c *qmp.Conn) error {
+		attempted = true
+		return c.ExecuteContext(ctx, "system_powerdown", nil, 5*time.Second)
+	})
+	if err == nil {
+		return supervisor.GracefulSentAck, nil
+	}
+	if attempted && qmp.IsTransportError(err) {
+		return supervisor.GracefulIndeterminate, nil
+	}
+	sess.acpiClaimed.Store(false)
+	return supervisor.GracefulNotSent, err
 }
 
 // ForceStop verifies sessionGen under opMu, sends QMP quit, then falls back to Kill.
@@ -453,10 +518,9 @@ func (a *Adapter) ForceStop(ctx context.Context, sessionGen uint64) error {
 	if sess.IsExited() {
 		return nil
 	}
-	if c, dErr := a.dialQMP(ctx, sess); dErr == nil {
-		_ = c.ExecuteContext(ctx, "quit", nil, 3*time.Second)
-		_ = c.Close()
-	}
+	_ = a.withQMP(ctx, sess, false, func(c *qmp.Conn) error {
+		return c.ExecuteContext(ctx, "quit", nil, 3*time.Second)
+	})
 	timer := time.NewTimer(a.ForceShutdownTimeout)
 	defer timer.Stop()
 	select {

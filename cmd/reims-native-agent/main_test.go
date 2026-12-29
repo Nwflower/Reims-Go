@@ -31,6 +31,69 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+func TestBestEffortTuningSkipsRedundantWAL(t *testing.T) {
+	root := t.TempDir()
+	vmRoot := filepath.Join(root, "vms")
+	dir := filepath.Join(vmRoot, "guest")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	h := cliHostOps{dataRoot: root, vmDir: dir}
+	if _, err := budget.ApplyDirNotContentIndexed(vmRoot, dir); err != nil {
+		t.Fatal(err)
+	}
+	j := journal.NewSessionJournal("tuning")
+	// A zero Schema detects even an unsuccessful Save, which fills it first.
+	assertNoSaves := func(wantEntries int) {
+		t.Helper()
+		j.Schema = 0
+		for range 100 {
+			if err := h.ApplyBestEffortTuning(t.Context(), 0, &j); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if j.Schema != 0 || len(j.HostMutations.IndexAttrs) != wantEntries {
+			t.Fatalf("unexpected Save or entry growth: schema=%d attrs=%+v", j.Schema, j.HostMutations.IndexAttrs)
+		}
+		j.Schema = journal.SchemaVersion
+	}
+	assertNoSaves(0)
+	if runtime.GOOS != "windows" {
+		return // Non-Windows platforms always report the attribute as present.
+	}
+	if err := budget.RestoreDirNotContentIndexed(vmRoot, dir, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.ApplyBestEffortTuning(t.Context(), 0, &j); err != nil {
+		t.Fatal(err)
+	}
+	store := journal.NewStore(root)
+	saved, ok, err := store.Load()
+	if err != nil || !ok || len(saved.HostMutations.IndexAttrs) != 1 ||
+		saved.HostMutations.IndexAttrs[0].Phase != journal.WALCommitted || saved.HostMutations.IndexAttrs[0].HadNotIndexed {
+		t.Fatalf("missing committed original attribute: %+v, %v", saved, err)
+	}
+	// Clear the bit externally so only normalized-path deduplication can skip a write.
+	if err := budget.RestoreDirNotContentIndexed(vmRoot, dir, false); err != nil {
+		t.Fatal(err)
+	}
+	h.vmDir = filepath.Join(vmRoot, "GUEST") + string(os.PathSeparator)
+	assertNoSaves(1)
+	if j.HostMutations.IndexAttrs[0] != saved.HostMutations.IndexAttrs[0] {
+		t.Fatal("restarts changed the original recovery record")
+	}
+	if err := h.RestoreReclaimedHost(t.Context(), &j, false); err != nil {
+		t.Fatal(err)
+	}
+	h.vmDir = dir
+	if err := h.ApplyBestEffortTuning(t.Context(), 0, &j); err != nil {
+		t.Fatal(err)
+	}
+	if attrs := j.HostMutations.IndexAttrs; len(attrs) != 2 || attrs[0].Phase != journal.WALRestored || attrs[1].Phase != journal.WALCommitted {
+		t.Fatalf("restored record prevented a new mutation: %+v", attrs)
+	}
+}
+
 func TestRecoverRejectsActiveSessionLiveAgentPendingOneShotAndUnauthorizedApp(t *testing.T) {
 	dataRoot := t.TempDir()
 	store := journal.NewStore(dataRoot)

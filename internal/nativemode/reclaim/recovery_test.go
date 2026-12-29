@@ -12,6 +12,29 @@ import (
 	"github.com/Nwflower/reims-go/internal/nativemode/journal"
 )
 
+func TestRecoverAppsSkipsOnlyEmptyRecoveryHeader(t *testing.T) {
+	store := journal.NewStore(t.TempDir())
+	e := TierBExecutor{}
+	// Save fills a zero Schema before any filesystem operation, even on failure.
+	j := journal.SessionJournal{}
+	if err := e.RecoverApps(store, &j, "agent"); err != nil {
+		t.Fatal(err)
+	}
+	if j.Schema != 0 || j.RecoveryStartedAt != 0 || j.RecoveryOwner != "" {
+		t.Fatalf("empty recovery began or attempted Save: %+v", j)
+	}
+	// Block persistence. Even the intent-only shortcut must wait for the header.
+	if err := os.WriteFile(store.Dir(), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	j.Reclaim.Apps = []journal.AppReclaimEntry{{Phase: journal.WALIntentPending}}
+	err := e.RecoverApps(store, &j, "watchdog")
+	if err == nil || !strings.Contains(err.Error(), "persist recovery header") ||
+		j.Reclaim.Apps[0].Phase != journal.WALIntentPending || j.Schema != journal.SchemaVersion {
+		t.Fatalf("recovery advanced without persisted header: %+v, %v", j, err)
+	}
+}
+
 func TestRecoveryClaimsEachInstanceOnceAcrossRetries(t *testing.T) {
 	j := journal.NewSessionJournal("multi")
 	const image = "editor.exe"

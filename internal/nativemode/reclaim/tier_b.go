@@ -400,6 +400,12 @@ func (e *TierBExecutor) RecoverApps(
 	j *journal.SessionJournal,
 	owner string,
 ) error {
+	if j == nil {
+		return errors.New("session journal is nil")
+	}
+	if len(j.Reclaim.Apps) == 0 {
+		return nil
+	}
 	ops := e.ops()
 	j.BeginRecovery(owner, ops.Now100ns())
 	if store != nil {

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Nwflower/reims-go/internal/nativemode/budget"
+	"github.com/Nwflower/reims-go/internal/nativemode/firstframe"
 	"github.com/Nwflower/reims-go/internal/nativemode/journal"
 	"github.com/Nwflower/reims-go/internal/nativemode/overlay"
 	"github.com/Nwflower/reims-go/internal/nativemode/supervisor"
@@ -22,13 +23,17 @@ import (
 
 type fakeQMPServer struct {
 	ln           net.Listener
+	handshakes   atomic.Int32
+	queries      atomic.Int32
+	dropQuery    atomic.Int32
+	closed       atomic.Int32
 	powerdownCnt atomic.Int32
 	quitCnt      atomic.Int32
 	onPowerdown  func()
 	onQuit       func()
 }
 
-func startFakeQMPServer(t *testing.T, onPowerdown, onQuit func()) *fakeQMPServer {
+func startFakeQMPServer(t testing.TB, onPowerdown, onQuit func()) *fakeQMPServer {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -46,7 +51,9 @@ func (s *fakeQMPServer) serve() {
 		if err != nil {
 			return
 		}
-		go func(c net.Conn) {
+		// A QMP chardev cannot accept a second client until the first closes.
+		func(c net.Conn) {
+			defer s.closed.Add(1)
 			defer c.Close()
 			_, _ = fmt.Fprintln(c, `{"QMP":{"version":{"qemu":{"major":9,"minor":0,"micro":0}},"capabilities":[]}}`)
 			sc := bufio.NewScanner(c)
@@ -59,8 +66,12 @@ func (s *fakeQMPServer) serve() {
 				}
 				switch req.Execute {
 				case "qmp_capabilities":
+					s.handshakes.Add(1)
 					_, _ = fmt.Fprintln(c, `{"return":{}}`)
 				case "query-status":
+					if s.queries.Add(1) == s.dropQuery.Load() {
+						return
+					}
 					_, _ = fmt.Fprintln(c, `{"return":{"running":true,"status":"running"}}`)
 				case "system_powerdown":
 					s.powerdownCnt.Add(1)
@@ -166,6 +177,91 @@ func startFakeQMPServerAt(t *testing.T, addr string, onPowerdown, onQuit func())
 	go s.serve()
 	t.Cleanup(func() { _ = ln.Close() })
 	return s
+}
+
+func TestShutdownSharesSingleClientQMPDuringFirstFrame(t *testing.T) {
+	addr := reserveFreeTCPAddr(t)
+	proc := &fakeQEMUProc{pid: 8888, exitCh: make(chan struct{})}
+	defer proc.finish(1, nil)
+	powerdown := make(chan struct{})
+	probing := make(chan struct{})
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	var srv *fakeQMPServer
+	var verified atomic.Int32
+	a := New(Config{
+		Args: []string{"-machine", "q35"}, QMPNetwork: "tcp", QMPAddress: addr,
+		Launcher: funcLauncher(func(context.Context, string, []string, string) (Process, error) {
+			srv = startFakeQMPServerAt(t, addr, func() { close(powerdown) }, func() { proc.finish(0, nil) })
+			return proc, nil
+		}),
+		VerifyQMPPeer: func(net.Conn) error { verified.Add(1); return nil },
+		ProbeHostWindow: func(uint32) (uint64, bool, bool) {
+			close(probing)
+			<-release // Neither command nor process-exit cleanup may wait on this probe.
+			return 0, false, false
+		},
+	})
+	defer a.Close()
+	info, err := a.LaunchAndWaitReady(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.waitClosed(t, 1) // readiness uses its own short-lived connection
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	frameDone := make(chan error, 1)
+	go func() {
+		_, err := a.WaitFirstFrame(ctx, info.SessionGen)
+		frameDone <- err
+	}()
+	select {
+	case <-probing:
+	case <-ctx.Done():
+		t.Fatal("first frame never reached host probe")
+	}
+	graceful := make(chan error, 1)
+	go func() {
+		out, err := a.RequestGracefulShutdown(ctx, info.SessionGen)
+		if out != supervisor.GracefulSentAck {
+			err = fmt.Errorf("powerdown outcome=%v err=%v", out, err)
+		}
+		graceful <- err
+	}()
+	select {
+	case <-powerdown:
+	case <-ctx.Done():
+		t.Fatal("system_powerdown stalled behind first frame")
+	}
+	forced := make(chan error, 1)
+	go func() { forced <- a.ForceStop(ctx, info.SessionGen) }()
+	for _, done := range []chan error{forced, graceful} {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-ctx.Done():
+			t.Fatal("shutdown stalled behind first frame or ACPI exit wait")
+		}
+	}
+	srv.waitClosed(t, 2)
+	a.current.qmpMu.Lock()
+	cleared := a.current.qmpConn == nil
+	a.current.qmpMu.Unlock()
+	if !cleared {
+		t.Fatal("process exit retained the QMP connection")
+	}
+	if verified.Load() != 2 || srv.handshakes.Load() != 2 || srv.queries.Load() != 2 ||
+		srv.powerdownCnt.Load() != 1 || srv.quitCnt.Load() != 1 {
+		t.Fatalf("verified=%d handshakes=%d queries=%d powerdowns=%d quits=%d",
+			verified.Load(), srv.handshakes.Load(), srv.queries.Load(), srv.powerdownCnt.Load(), srv.quitCnt.Load())
+	}
+	unblock()
+	if err := <-frameDone; !errors.Is(err, firstframe.ErrDisconnected) {
+		t.Fatalf("first frame after shutdown: %v", err)
+	}
 }
 
 func TestQEMUAdapterE2EHeuristicFirstFrameSingleShotPowerdownAndHotkeyGuard(t *testing.T) {

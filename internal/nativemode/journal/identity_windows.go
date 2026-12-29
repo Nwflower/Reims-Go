@@ -164,7 +164,11 @@ func queryHandleImagePath(h windows.Handle) (string, error) {
 	if err := windows.QueryFullProcessImageName(h, 0, &buf[0], &size); err != nil {
 		return "", err
 	}
-	return NormalizePath(windows.UTF16ToString(buf[:size])), nil
+	path := NormalizePath(windows.UTF16ToString(buf[:size]))
+	if !filepath.IsAbs(path) {
+		return "", errors.New("missing full process image path")
+	}
+	return path, nil
 }
 
 // NormalizePath canonicalizes an executable path for case-insensitive matching.
@@ -234,13 +238,40 @@ func FindProcessesSince(targetImagePath string, minCreateTime100ns int64, tsSess
 type openProcessFunc func(uint32, bool, uint32) (windows.Handle, error)
 
 func findProcessesSince(targetImagePath string, minCreateTime100ns int64, tsSessionID uint32, userSID string, open openProcessFunc) ([]ProcessIdentity, error) {
-	wantPath := NormalizePath(targetImagePath)
-	if wantPath == "" || wantPath == "." {
-		return nil, fmt.Errorf("empty target image path for deduplication")
+	index, faults, err := findBatch([]string{targetImagePath}, minCreateTime100ns, tsSessionID, userSID, open, windows.ProcessIdToSessionId)
+	if err == nil {
+		err = faults[NormalizePath(targetImagePath)]
+	}
+	return index[NormalizePath(targetImagePath)], err
+}
+
+func FindProcessesSinceBatch(paths []string, since int64, ts uint32, sid string) (map[string][]ProcessIdentity, map[string]error, error) {
+	return findBatch(paths, since, ts, sid, windows.OpenProcess, windows.ProcessIdToSessionId)
+}
+
+func findBatch(paths []string, since int64, ts uint32, sid string, open openProcessFunc, session func(uint32, *uint32) error) (map[string][]ProcessIdentity, map[string]error, error) {
+	matches := make(map[string][]ProcessIdentity, len(paths))
+	faults := make(map[string]error)
+	var current uint32
+	if err := session(uint32(os.Getpid()), &current); err != nil {
+		return nil, nil, fmt.Errorf("current session: %w", err)
+	}
+	names := make(map[string][]string, len(paths))
+	for _, path := range paths {
+		path = NormalizePath(path)
+		if path == "." {
+			return nil, nil, errors.New("empty target image path for deduplication")
+		}
+		if _, ok := matches[path]; ok {
+			continue
+		}
+		matches[path] = nil
+		base := filepath.Base(path)
+		names[base] = append(names[base], path)
 	}
 	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
-		return nil, fmt.Errorf("CreateToolhelp32Snapshot: %w", err)
+		return nil, nil, fmt.Errorf("CreateToolhelp32Snapshot: %w", err)
 	}
 	defer windows.CloseHandle(snap)
 
@@ -248,83 +279,102 @@ func findProcessesSince(targetImagePath string, minCreateTime100ns int64, tsSess
 	entry.Size = uint32(unsafe.Sizeof(entry))
 	if err := windows.Process32First(snap, &entry); err != nil {
 		if errors.Is(err, windows.ERROR_NO_MORE_FILES) {
-			return nil, nil
+			return nil, nil, nil
 		}
-		return nil, fmt.Errorf("Process32First: %w", err)
+		return nil, nil, fmt.Errorf("Process32First: %w", err)
 	}
-	var matches []ProcessIdentity
-	wantName := filepath.Base(wantPath)
+
 	for {
 		pid := entry.ProcessID
 		// Avoid querying unrelated protected processes. An unreadable
 		// candidate with a matching or unknown name is not a negative match.
 		name := windows.UTF16ToString(entry.ExeFile[:])
-		if pid > 0 && (name == "" || strings.EqualFold(name, wantName)) {
-			id, err := matchProcessCandidate(pid, wantPath, minCreateTime100ns, tsSessionID, userSID, open)
-			if err != nil {
-				return nil, fmt.Errorf("inspect dedup candidate %d: %w", pid, err)
-			}
-			if id.PID != 0 {
-				matches = append(matches, id)
+		targets := names[strings.ToLower(name)]
+		if name == "" {
+			targets = paths
+		}
+		if pid > 0 && len(targets) > 0 {
+			var candidate uint32
+			if err := session(pid, &candidate); err != nil || candidate == current {
+				live, err := inspectProcess(pid, open, true)
+				if err != nil {
+					for _, path := range targets {
+						faults[NormalizePath(path)] = fmt.Errorf("inspect dedup candidate %d: %w", pid, err)
+					}
+				} else if _, wanted := matches[live.ImagePath]; wanted && live.CreateTime100ns >= since && live.TSSessionID == current && (ts == 0 || live.TSSessionID == ts) && (sid == "" || live.UserSID == sid) {
+					matches[live.ImagePath] = append(matches[live.ImagePath], ProcessIdentity{PID: pid, CreateTime100ns: live.CreateTime100ns})
+				}
 			}
 		}
 		if err := windows.Process32Next(snap, &entry); err != nil {
 			if errors.Is(err, windows.ERROR_NO_MORE_FILES) {
 				break
 			}
-			return nil, fmt.Errorf("Process32Next: %w", err)
+			return nil, nil, fmt.Errorf("Process32Next: %w", err)
 		}
 	}
-	return matches, nil
+	return matches, faults, nil
 }
 
-func matchProcessCandidate(pid uint32, wantPath string, minCreateTime100ns int64, tsSessionID uint32, userSID string, open openProcessFunc) (ProcessIdentity, error) {
+type LiveProcessInfo struct {
+	PID             uint32
+	CreateTime100ns int64
+	ImagePath       string
+	TSSessionID     uint32
+	UserSID         string
+	Elevated        bool
+}
+
+func InspectLiveProcess(pid uint32) (LiveProcessInfo, error) {
+	return inspectProcess(pid, windows.OpenProcess, false)
+}
+
+func inspectProcess(pid uint32, open openProcessFunc, allowExited bool) (LiveProcessInfo, error) {
+	var zero LiveProcessInfo
+	if pid == 0 {
+		return zero, errors.New("invalid pid 0")
+	}
 	h, err := open(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
 	if err != nil {
-		if errors.Is(err, windows.ERROR_INVALID_PARAMETER) || errors.Is(err, windows.ERROR_NOT_FOUND) {
-			return ProcessIdentity{}, nil // exited since the snapshot
+		if allowExited && (errors.Is(err, windows.ERROR_INVALID_PARAMETER) || errors.Is(err, windows.ERROR_NOT_FOUND)) {
+			return zero, nil
 		}
-		return ProcessIdentity{}, err
+		return zero, err
 	}
 	defer windows.CloseHandle(h)
-	if tsSessionID != 0 {
-		var session uint32
-		if err := windows.ProcessIdToSessionId(pid, &session); err != nil {
-			return ProcessIdentity{}, err
-		}
-		if session != tsSessionID {
-			return ProcessIdentity{}, nil
-		}
-	}
 	ct, ok := handleCreateTime100ns(h)
 	if !ok || ct <= 0 {
-		return ProcessIdentity{}, errors.New("unable to determine process creation time")
+		return zero, errors.New("unable to determine process creation time")
 	}
-	if ct < minCreateTime100ns {
-		return ProcessIdentity{}, nil
-	}
-	imgPath, err := queryHandleImagePath(h)
+	img, err := queryHandleImagePath(h)
 	if err != nil {
-		return ProcessIdentity{}, err
+		return zero, err
 	}
-	if imgPath != wantPath {
-		return ProcessIdentity{}, nil
+	var session uint32
+	if err := windows.ProcessIdToSessionId(pid, &session); err != nil {
+		return zero, err
 	}
-	if userSID != "" {
-		var tok windows.Token
-		if err := windows.OpenProcessToken(h, windows.TOKEN_QUERY, &tok); err != nil {
-			return ProcessIdentity{}, err
-		}
-		tu, err := tok.GetTokenUser()
-		_ = tok.Close()
-		if err != nil {
-			return ProcessIdentity{}, err
-		}
-		if tu.User.Sid.String() != userSID {
-			return ProcessIdentity{}, nil
-		}
+	if session == 0 {
+		return zero, errors.New("non-interactive process session")
 	}
-	return ProcessIdentity{PID: pid, CreateTime100ns: ct}, nil
+	var tok windows.Token
+	if err := windows.OpenProcessToken(h, windows.TOKEN_QUERY, &tok); err != nil {
+		return zero, err
+	}
+	defer tok.Close()
+	tu, err := tok.GetTokenUser()
+	if err != nil {
+		return zero, err
+	}
+	sid := tu.User.Sid.String()
+	if sid == "" {
+		return zero, errors.New("empty process user SID")
+	}
+	var elev, n uint32
+	if err := windows.GetTokenInformation(tok, windows.TokenElevation, (*byte)(unsafe.Pointer(&elev)), uint32(unsafe.Sizeof(elev)), &n); err != nil {
+		return zero, err
+	}
+	return LiveProcessInfo{PID: pid, CreateTime100ns: ct, ImagePath: img, TSSessionID: session, UserSID: sid, Elevated: elev != 0}, nil
 }
 
 // SameUserPipeSDDL constructs a Windows SDDL granting access exclusively to

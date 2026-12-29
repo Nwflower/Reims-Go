@@ -103,16 +103,21 @@ func NormalizedImagePath(pid uint32) (string, error) {
 	return NormalizePath(target), nil
 }
 
-// ProcessCreateTime100ns returns a coarse non-zero process start marker on Unix.
-func ProcessCreateTime100ns(pid uint32) (int64, bool) {
+// Keep the same /proc directory timestamp used by existing WAL identities.
+func processStart(pid uint32) (int64, error) {
 	if pid == 0 {
-		return 0, false
+		return 0, errors.New("invalid pid 0")
 	}
 	st, err := os.Stat(fmt.Sprintf("/proc/%d", pid))
 	if err != nil {
-		return 0, false
+		return 0, err
 	}
-	return st.ModTime().UnixNano() / 100, true
+	return st.ModTime().UnixNano() / 100, nil
+}
+
+func ProcessCreateTime100ns(pid uint32) (int64, bool) {
+	ct, err := processStart(pid)
+	return ct, err == nil
 }
 
 // ProcessAliveCheck distinguishes confirmed exit (ESRCH -> false, nil) from
@@ -137,15 +142,29 @@ func ProcessAliveCheck(pid uint32, expectedCreateTime100ns int64) (bool, error) 
 // FindProcessesSince scans /proc for processes matching targetImagePath and
 // userSID created on or after minCreateTime100ns. Fails closed on /proc read errors.
 func FindProcessesSince(targetImagePath string, minCreateTime100ns int64, _ uint32, userSID string) ([]ProcessIdentity, error) {
-	want := NormalizePath(targetImagePath)
-	if want == "" || want == "." {
-		return nil, fmt.Errorf("empty target image path for deduplication")
+	index, _, err := FindProcessesSinceBatch([]string{targetImagePath}, minCreateTime100ns, 0, userSID)
+	return index[NormalizePath(targetImagePath)], err
+}
+
+func FindProcessesSinceBatch(paths []string, minCreateTime100ns int64, _ uint32, userSID string) (map[string][]ProcessIdentity, map[string]error, error) {
+	out := make(map[string][]ProcessIdentity, len(paths))
+	for _, path := range paths {
+		path = NormalizePath(path)
+		if path == "." {
+			return nil, nil, errors.New("empty target image path for deduplication")
+		}
+		out[path] = nil
 	}
-	entries, err := os.ReadDir("/proc")
+	dir, err := os.Open("/proc")
 	if err != nil {
-		return nil, fmt.Errorf("read /proc: %w", err)
+		return nil, nil, err
 	}
-	var out []ProcessIdentity
+	defer dir.Close()
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read /proc: %w", err)
+	}
+
 	for _, ent := range entries {
 		if !ent.IsDir() {
 			continue
@@ -155,23 +174,39 @@ func FindProcessesSince(targetImagePath string, minCreateTime100ns int64, _ uint
 			continue
 		}
 		pid := uint32(pid64)
+		sid, err := ProcessUserSID(pid)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, nil, fmt.Errorf("inspect UID %d: %w", pid, err)
+		}
+		if userSID != "" && sid != userSID {
+			continue
+		}
 		img, err := NormalizedImagePath(pid)
-		if err != nil || img != want {
+		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		if userSID != "" {
-			sid, err := ProcessUserSID(pid)
-			if err != nil || sid != userSID {
-				continue
-			}
+		if err != nil {
+			return nil, nil, fmt.Errorf("inspect image %d: %w", pid, err)
 		}
-		ct, ok := ProcessCreateTime100ns(pid)
-		if !ok || (minCreateTime100ns > 0 && ct < minCreateTime100ns) {
+		if _, ok := out[img]; !ok {
 			continue
 		}
-		out = append(out, ProcessIdentity{PID: pid, CreateTime100ns: ct})
+		ct, err := processStart(pid)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, nil, fmt.Errorf("inspect start %d: %w", pid, err)
+		}
+		if ct < minCreateTime100ns {
+			continue
+		}
+		out[img] = append(out[img], ProcessIdentity{PID: pid, CreateTime100ns: ct})
 	}
-	return out, nil
+	return out, nil, nil
 }
 
 // SameUserPipeSDDL is Windows-only and returns an empty string elsewhere.

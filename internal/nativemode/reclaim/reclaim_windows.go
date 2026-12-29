@@ -4,6 +4,7 @@ package reclaim
 
 import (
 	"fmt"
+	"os"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -297,33 +298,21 @@ func IsProcessElevated(pid uint32) (bool, error) {
 
 // InspectLiveProcess queries OS kernel process metadata directly for pid.
 func InspectLiveProcess(pid uint32) (LiveProcessInfo, error) {
-	if pid == 0 {
-		return LiveProcessInfo{}, fmt.Errorf("invalid pid 0")
-	}
-	ct, ok := journal.ProcessCreateTime100ns(pid)
-	if !ok || ct == 0 {
-		return LiveProcessInfo{}, fmt.Errorf("cannot read process creation time for pid %d", pid)
-	}
-	img, err := journal.NormalizedImagePath(pid)
-	if err != nil || img == "" {
-		return LiveProcessInfo{}, fmt.Errorf("cannot read process image path for pid %d: %w", pid, err)
-	}
-	sid, err := journal.ProcessUserSID(pid)
-	if err != nil || sid == "" {
-		return LiveProcessInfo{}, fmt.Errorf("cannot read process user SID for pid %d: %w", pid, err)
-	}
-	elev, err := IsProcessElevated(pid)
+	live, err := journal.InspectLiveProcess(pid)
+	return LiveProcessInfo(live), err
+}
+
+func pinImage(path string) (*os.File, imageKey) {
+	f, err := openLockedImage(path)
 	if err != nil {
-		return LiveProcessInfo{}, fmt.Errorf("cannot read elevation for pid %d: %w", pid, err)
+		return nil, imageKey{}
 	}
-	return LiveProcessInfo{
-		PID:             pid,
-		CreateTime100ns: ct,
-		ImagePath:       img,
-		TSSessionID:     journal.ProcessTSSessionID(pid),
-		UserSID:         sid,
-		Elevated:        elev,
-	}, nil
+	var i windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &i); err != nil {
+		f.Close()
+		return nil, imageKey{}
+	}
+	return f, imageKey{uint64(i.VolumeSerialNumber), uint64(i.FileIndexHigh)<<32 | uint64(i.FileIndexLow)}
 }
 
 func checkNoReparsePoint(path string) error {
@@ -343,15 +332,14 @@ func checkNoReparsePoint(path string) error {
 
 var (
 	enumCloseMu      sync.Mutex
-	enumClosePID     uint32
-	enumCloseWindows []uintptr
+	enumCloseWindows windowIndex
 	enumCloseCB      = sync.OnceValue(func() uintptr {
 		return syscall.NewCallback(func(hwnd, _ uintptr) uintptr {
 			var pid uint32
 			_, _, _ = procGetWindowThreadProcID.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
-			if pid == enumClosePID {
+			if _, wanted := enumCloseWindows[pid]; wanted {
 				if vis, _, _ := procIsWindowVisibleRec.Call(hwnd); vis != 0 {
-					enumCloseWindows = append(enumCloseWindows, hwnd)
+					enumCloseWindows[pid] = append(enumCloseWindows[pid], hwnd)
 				}
 			}
 			return 1
@@ -359,54 +347,69 @@ var (
 	})
 )
 
-// Send WM_CLOSE to all visible windows, rechecking process identity before
-// each dispatch. A partial dispatch error leaves the WAL delivery unknown.
-func sendGracefulClose(pid uint32, createTime100ns int64) (bool, error) {
+func collectWindows(index windowIndex) error {
 	enumCloseMu.Lock()
-	enumClosePID = pid
-	enumCloseWindows = nil
-	_, _, _ = procEnumWindowsReclaim.Call(enumCloseCB(), 0)
-	hwnds := append([]uintptr(nil), enumCloseWindows...)
-	enumCloseWindows = nil
-	enumCloseMu.Unlock()
+	defer enumCloseMu.Unlock()
+	enumCloseWindows = index
+	defer func() { enumCloseWindows = nil }()
+	if ok, _, err := procEnumWindowsReclaim.Call(enumCloseCB(), 0); ok == 0 {
+		return fmt.Errorf("EnumWindows: %w", err)
+	}
+	return nil
+}
 
+func postClose(pid uint32, createTime100ns int64, hwnds []uintptr) (bool, error) {
 	if len(hwnds) == 0 {
 		return false, nil
 	}
-	for _, hwnd := range hwnds {
+	for n, hwnd := range hwnds {
 		if alive, err := journal.ProcessAliveCheck(pid, createTime100ns); err != nil {
-			return false, err
+			return n > 0, err
 		} else if !alive {
 			return true, nil
 		}
+		var owner uint32
+		procGetWindowThreadProcID.Call(hwnd, uintptr(unsafe.Pointer(&owner)))
+		if owner != pid {
+			return n > 0, fmt.Errorf("window owner changed for pid %d", pid)
+		}
 		if ok, _, err := procPostMessageWRec.Call(hwnd, wmClose, 0, 0); ok == 0 {
-			return false, fmt.Errorf("post WM_CLOSE: %w", err)
+			return n > 0, fmt.Errorf("post WM_CLOSE: %w", err)
 		}
 	}
 	return true, nil
 }
 
-// LaunchAuthorizedImage starts a user-authorized, digest-verified executable
-// path with zero untrusted command-line arguments and zero inherited handles.
-func LaunchAuthorizedImage(imagePath, expectedSHA256 string) (uint32, error) {
-	cleaned, err := validateAuthorizedImagePath(imagePath, expectedSHA256)
-	if err != nil {
-		return 0, err
-	}
+func launchVerified(cleaned string) (uint32, error) {
 	return createImage(cleaned, nil)
 }
 
-func launchWails(path, digest string) (uint32, error) {
+func lockImage(path string) (func(), error) {
+	f, err := openLockedImage(path)
+	if err != nil {
+		return nil, err
+	}
+	return func() { f.Close() }, nil
+}
+
+func openLockedImage(path string) (*os.File, error) {
 	ptr, err := windows.UTF16PtrFromString(path)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	// Deny substitution or modification of the image across hashing and CreateProcess.
 	h, err := windows.CreateFile(ptr, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(h), path), nil
+}
+func launchWails(path, digest string) (uint32, error) {
+	unlock, err := lockImage(path)
+	if err != nil {
 		return 0, err
 	}
-	defer windows.CloseHandle(h)
+	defer unlock()
 	cleaned, err := validateExecutable(path, digest, true)
 	if err != nil {
 		return 0, err

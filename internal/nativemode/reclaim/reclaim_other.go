@@ -76,19 +76,18 @@ func InspectLiveProcess(pid uint32) (LiveProcessInfo, error) {
 
 func checkNoReparsePoint(string) error { return nil }
 
-func sendGracefulClose(pid uint32, _ int64) (bool, error) {
+func collectWindows(windowIndex) error { return nil }
+
+func postClose(pid uint32, _ int64, _ []uintptr) (bool, error) {
 	if err := syscall.Kill(int(pid), syscall.SIGTERM); err != nil {
 		return false, err
 	}
 	return true, nil
 }
 
-// LaunchAuthorizedImage starts a validated, digest-checked executable path with no arguments.
-func LaunchAuthorizedImage(imagePath, expectedSHA256 string) (uint32, error) {
-	cleaned, err := validateAuthorizedImagePath(imagePath, expectedSHA256)
-	if err != nil {
-		return 0, err
-	}
+func lockImage(string) (func(), error) { return func() {}, nil }
+
+func launchVerified(cleaned string) (uint32, error) {
 	proc, err := os.StartProcess(cleaned, []string{cleaned}, &os.ProcAttr{
 		Sys: &syscall.SysProcAttr{Setpgid: true},
 	})
@@ -99,3 +98,6 @@ func LaunchAuthorizedImage(imagePath, expectedSHA256 string) (uint32, error) {
 	_ = proc.Release()
 	return pid, nil
 }
+
+// Advisory locks cannot prevent in-place writes. Always read the whole image.
+func pinImage(string) (*os.File, imageKey) { return nil, imageKey{} }

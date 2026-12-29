@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -86,11 +87,58 @@ func LoadAuthorizedManifest(path string) (*AuthorizedManifest, error) {
 
 // HashFileSHA256 returns the lowercase hex SHA-256 digest of a regular file.
 func HashFileSHA256(path string) (string, error) {
+	return (*imageCache)(nil).hash(path)
+}
+
+type imageKey struct{ volume, index uint64 }
+type pinnedImage struct {
+	file   *os.File
+	digest string
+}
+type imageCache struct {
+	pinned map[imageKey]pinnedImage
+	onHash func()
+}
+
+func (c *imageCache) Close() {
+	for _, entry := range c.pinned {
+		entry.file.Close()
+	}
+	c.pinned = nil
+}
+
+func (c *imageCache) hash(path string) (string, error) {
+	// Each lookup opens the path again, even if its parent has been redirected.
+	if c != nil {
+		if f, key := pinImage(path); f != nil {
+			if entry, ok := c.pinned[key]; ok {
+				f.Close()
+				return entry.digest, nil
+			}
+			digest, err := c.readHash(f)
+			if err != nil {
+				f.Close()
+				return "", err
+			}
+			if c.pinned == nil {
+				c.pinned = make(map[imageKey]pinnedImage)
+			}
+			c.pinned[key] = pinnedImage{f, digest}
+			return digest, nil
+		}
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
+	return c.readHash(f)
+}
+
+func (c *imageCache) readHash(f *os.File) (string, error) {
+	if c != nil && c.onHash != nil {
+		c.onHash()
+	}
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
 		return "", err
@@ -145,6 +193,10 @@ func validateAuthorizedImagePath(imagePath, expectedSHA256 string) (string, erro
 }
 
 func validateExecutable(imagePath, expectedSHA256 string, wails bool) (string, error) {
+	return (*imageCache)(nil).validate(imagePath, expectedSHA256, wails)
+}
+
+func (c *imageCache) validate(imagePath, expectedSHA256 string, wails bool) (string, error) {
 	cleaned := filepath.Clean(strings.TrimSpace(imagePath))
 	if cleaned == "" || !filepath.IsAbs(cleaned) {
 		return "", fmt.Errorf("authorized image path must be absolute: %q", imagePath)
@@ -177,7 +229,7 @@ func validateExecutable(imagePath, expectedSHA256 string, wails bool) (string, e
 	if !IsValidSHA256Hex(strings.TrimSpace(expectedSHA256)) {
 		return "", fmt.Errorf("%w: missing or invalid expected SHA-256 digest for %s", ErrUnauthorizedRelaunch, resolved)
 	}
-	actual, err := HashFileSHA256(resolved)
+	actual, err := c.hash(resolved)
 	if err != nil {
 		return "", fmt.Errorf("hash authorized image %s: %w", resolved, err)
 	}
@@ -187,10 +239,47 @@ func validateExecutable(imagePath, expectedSHA256 string, wails bool) (string, e
 	return resolved, nil
 }
 
+func LaunchAuthorizedImage(path, digest string) (uint32, error) {
+	return (*imageCache)(nil).launch(path, digest, launchVerified)
+}
+
+func (c *imageCache) launch(path, digest string, start func(string) (uint32, error)) (uint32, error) {
+	path = filepath.Clean(strings.TrimSpace(path))
+	if !filepath.IsAbs(path) {
+		return 0, fmt.Errorf("authorized image path must be absolute: %q", path)
+	}
+	unlock, err := lockImage(path)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	cleaned, err := c.validate(path, digest, false)
+	if err != nil {
+		return 0, err
+	}
+	return start(cleaned)
+}
+
+type windowIndex map[uint32][]uintptr
+
+func sendGracefulClose(pid uint32, ct int64) (bool, error) {
+	index := windowIndex{pid: nil}
+	if err := collectWindows(index); err != nil {
+		return false, err
+	}
+	return postClose(pid, ct, index[pid])
+}
+
 // TierBOps abstracts OS inspection, validation, close, liveness, deduplication,
 // and authorized image launch so TierBExecutor is deterministic in unit tests
 // while running real Win32 checks + WM_CLOSE + CreateProcess in production.
 type TierBOps struct {
+	FindBatch      func([]string, int64, uint32, string) (map[string][]journal.ProcessIdentity, map[string]error, error)
+	collect        func(windowIndex) error
+	post           func(uint32, int64, []uintptr) (bool, error)
+	save           func(*journal.SessionJournal) error
+	onHash         func()
+	start          func(string) (uint32, error)
 	InspectProcess func(pid uint32) (LiveProcessInfo, error)
 	ValidateImage  func(imagePath, expectedSHA256 string) (string, error)
 	// CloseGraceful calls posted after dispatch and before waiting for exit.
@@ -207,9 +296,9 @@ func DefaultTierBOps() TierBOps {
 		InspectProcess: InspectLiveProcess,
 		ValidateImage:  validateAuthorizedImagePath,
 		CloseGraceful:  CloseProcessGracefully,
-		IsAlive:        journal.ProcessAliveCheck,
 		FindSince:      journal.FindProcessesSince,
 		LaunchImage:    LaunchAuthorizedImage,
+		IsAlive:        journal.ProcessAliveCheck,
 		Now100ns:       journal.NowFileTime100ns,
 	}
 }
@@ -222,31 +311,90 @@ type TierBExecutor struct {
 	AuthorizedImages map[string]string // independent trusted allowlist: normalized path -> sha256
 }
 
-func (e *TierBExecutor) ops() TierBOps {
+func (e *TierBExecutor) ops(single bool) (TierBOps, *imageCache) {
 	def := DefaultTierBOps()
 	ops := e.Ops
 	if ops.InspectProcess == nil {
 		ops.InspectProcess = def.InspectProcess
 	}
-	if ops.ValidateImage == nil {
-		ops.ValidateImage = def.ValidateImage
+	if single {
+		if ops.CloseGraceful == nil && ops.collect == nil && ops.post == nil {
+			ops.CloseGraceful = def.CloseGraceful
+		}
+		if ops.FindBatch == nil && ops.FindSince == nil {
+			ops.FindSince = def.FindSince
+		}
+		if ops.ValidateImage == nil && ops.onHash == nil {
+			ops.ValidateImage = def.ValidateImage
+		}
+		if ops.LaunchImage == nil && ops.start == nil && ops.onHash == nil {
+			ops.LaunchImage = def.LaunchImage
+		}
 	}
-	if ops.CloseGraceful == nil {
-		ops.CloseGraceful = def.CloseGraceful
+	cache := &imageCache{onHash: ops.onHash}
+	if ops.ValidateImage == nil {
+		ops.ValidateImage = func(path, digest string) (string, error) { return cache.validate(path, digest, false) }
+	}
+	if ops.collect == nil {
+		ops.collect = collectWindows
+	}
+	if ops.post == nil {
+		ops.post = postClose
 	}
 	if ops.IsAlive == nil {
 		ops.IsAlive = def.IsAlive
 	}
-	if ops.FindSince == nil {
-		ops.FindSince = def.FindSince
+	if ops.FindSince == nil && ops.FindBatch == nil {
+		ops.FindBatch = journal.FindProcessesSinceBatch
 	}
 	if ops.LaunchImage == nil {
-		ops.LaunchImage = def.LaunchImage
+		start := ops.start
+		if start == nil {
+			start = launchVerified
+		}
+		ops.LaunchImage = func(path, digest string) (uint32, error) { return cache.launch(path, digest, start) }
 	}
 	if ops.Now100ns == nil {
 		ops.Now100ns = def.Now100ns
 	}
-	return ops
+	return ops, cache
+}
+
+// stage keeps the working journal independent of both the caller and each
+// saved snapshot, including when a callback saves midway through dispatch.
+func (ops TierBOps) stage(store *journal.Store, dst *journal.SessionJournal) (*journal.SessionJournal, func() error) {
+	work := cloneJournal(dst)
+	return work, func() error {
+		candidate := cloneJournal(work)
+		if err := ops.persist(store, candidate); err != nil {
+			return err
+		}
+		*dst = *candidate
+		return nil
+	}
+}
+
+func cloneJournal(src *journal.SessionJournal) *journal.SessionJournal {
+	j := *src
+	j.Reclaim.Apps = slices.Clone(src.Reclaim.Apps)
+	j.HostMutations.IndexAttrs = slices.Clone(src.HostMutations.IndexAttrs)
+	if src.Linux != nil {
+		linux := *src.Linux
+		linux.Protected = slices.Clone(linux.Protected)
+		linux.Scopes = slices.Clone(linux.Scopes)
+		j.Linux = &linux
+	}
+	return &j
+}
+
+func (ops TierBOps) persist(store *journal.Store, j *journal.SessionJournal) error {
+	if ops.save != nil {
+		return ops.save(j)
+	}
+	if store != nil {
+		return store.Save(j)
+	}
+	return nil
 }
 
 func (e *TierBExecutor) grace() time.Duration {
@@ -278,8 +426,10 @@ func (e *TierBExecutor) CloseApps(
 	targets []TargetApp,
 	protectedPIDs map[uint32]bool,
 ) ([]SkippedTarget, error) {
-	ops := e.ops()
-	grace := e.grace()
+	ops, cache := e.ops(len(targets) == 1)
+	defer cache.Close()
+	j, save := ops.stage(store, j)
+	seen := map[uint32]bool{}
 	var skipped []SkippedTarget
 
 	j.Reclaim.Tier = "tier_b_wm_close"
@@ -289,14 +439,18 @@ func (e *TierBExecutor) CloseApps(
 			skipped = append(skipped, SkippedTarget{PID: t.PID, ImagePath: t.ImagePath, Reason: "protected_pid"})
 			continue
 		}
+		if seen[t.PID] {
+			skipped = append(skipped, SkippedTarget{PID: t.PID, ImagePath: t.ImagePath, Reason: "duplicate_pid"})
+			continue
+		}
 		live, err := ops.InspectProcess(t.PID)
-		if err != nil {
+		if err != nil || live.PID != t.PID {
 			skipped = append(skipped, SkippedTarget{PID: t.PID, ImagePath: t.ImagePath, Reason: "inspect_failed"})
 			continue
 		}
 		normPath := journal.NormalizePath(live.ImagePath)
 		switch {
-		case live.CreateTime100ns == 0 || (t.CreateTime100ns > 0 && live.CreateTime100ns != t.CreateTime100ns):
+		case live.CreateTime100ns <= 0 || (t.CreateTime100ns > 0 && live.CreateTime100ns != t.CreateTime100ns):
 			skipped = append(skipped, SkippedTarget{PID: t.PID, ImagePath: normPath, Reason: "create_time_mismatch"})
 		case IsDenylistedImage(normPath):
 			skipped = append(skipped, SkippedTarget{PID: t.PID, ImagePath: normPath, Reason: "denylisted"})
@@ -317,6 +471,7 @@ func (e *TierBExecutor) CloseApps(
 				skipped = append(skipped, SkippedTarget{PID: t.PID, ImagePath: normPath, Reason: "image_verification_failed"})
 				continue
 			}
+			seen[t.PID] = true
 			entries = append(entries, journal.AppReclaimEntry{
 				PID:             live.PID,
 				CreateTime100ns: live.CreateTime100ns,
@@ -328,259 +483,155 @@ func (e *TierBExecutor) CloseApps(
 		}
 	}
 	j.Reclaim.Apps = entries
-	if store != nil {
-		if err := store.Save(j); err != nil {
-			return skipped, fmt.Errorf("persist reclaim intent WAL: %w", err)
-		}
-	}
 
-	for i := range j.Reclaim.Apps {
+	if err := save(); err != nil {
+		return skipped, fmt.Errorf("persist reclaim intent WAL: %w", err)
+	}
+	index := make(windowIndex, len(entries))
+	for i, app := range entries {
 		if err := ctx.Err(); err != nil {
 			return skipped, err
 		}
-		app := &j.Reclaim.Apps[i]
 		alive, err := ops.IsAlive(app.PID, app.CreateTime100ns)
 		if err != nil {
 			return skipped, fmt.Errorf("verify before close pid %d: %w", app.PID, err)
 		}
-		if !alive {
-			// Exited independently while the intent was being persisted.
-			if err := j.TransitionAppPhase(i, journal.WALRestored); err != nil {
-				return skipped, err
-			}
-			if store != nil {
-				if err := store.Save(j); err != nil {
-					return skipped, err
-				}
-			}
-			continue
-		}
-		if err := j.TransitionAppPhase(i, journal.WALMutating); err != nil {
+		if alive {
+			index[app.PID] = nil
+		} else if err := j.TransitionAppPhase(i, journal.WALRestored); err != nil {
 			return skipped, err
 		}
-		if store != nil {
-			if err := store.Save(j); err != nil {
-				return skipped, err
-			}
-		}
-		closed, err := ops.CloseGraceful(ctx, app.PID, app.CreateTime100ns, grace, func() error {
-			app.CloseRequestedAtUnixNano = time.Now().UnixNano()
-			if store != nil {
-				return store.Save(j)
-			}
-			return nil
-		})
-		nextPhase := journal.WALCommitted
-		if err != nil {
-			// WM_CLOSE may already be queued. Preserve mutating for a later
-			// positive identity check rather than assuming a dialog or exit.
-			return skipped, fmt.Errorf("close pid %d: %w", app.PID, err)
-		} else if !closed {
-			app.Error = "graceful close timed out (possible unsaved dialog)"
-			nextPhase = journal.WALSkippedUnsaved
-		}
-		if err := j.TransitionAppPhase(i, nextPhase); err != nil {
+	}
+	if len(entries) == 0 {
+		return skipped, nil
+	}
+	if len(index) > 0 && ops.CloseGraceful == nil {
+		if err := ops.collect(index); err != nil {
 			return skipped, err
 		}
-		if store != nil {
-			if err := store.Save(j); err != nil {
+	}
+	for i, app := range entries {
+		if _, ok := index[app.PID]; ok {
+			if err := j.TransitionAppPhase(i, journal.WALMutating); err != nil {
 				return skipped, err
 			}
 		}
 	}
-	return skipped, nil
+	if err := save(); err != nil || len(index) == 0 {
+		return skipped, err
+	}
+	return skipped, ops.dispatch(ctx, j, index, e.grace(), save)
 }
 
-// RecoverApps idempotently restores every Tier B app entry from any crash
-// point in the 5-state WAL lifecycle. Every transition and Save is checked;
-// launch never runs until WALRestorePending is persisted, deduplication scan
-// errors fail closed, and only images verified in AuthorizedImages are launched.
-func (e *TierBExecutor) RecoverApps(
-	store *journal.Store,
-	j *journal.SessionJournal,
-	owner string,
-) error {
-	if j == nil {
-		return errors.New("session journal is nil")
-	}
-	if len(j.Reclaim.Apps) == 0 {
-		return nil
-	}
-	ops := e.ops()
-	j.BeginRecovery(owner, ops.Now100ns())
-	if store != nil {
-		if err := store.Save(j); err != nil {
-			return fmt.Errorf("persist recovery header: %w", err)
-		}
-	}
-
-	save := func() error {
-		if store == nil {
-			return nil
-		}
-		return store.Save(j)
-	}
-
-	ts := j.TSSessionID
-	if j.CrossedBoot() {
-		ts = journal.CurrentTSSessionID()
-	}
-	claimed := make(map[uint32]bool)
-	for _, app := range j.Reclaim.Apps {
-		if app.Phase == journal.WALRestored && app.RestoredPID != 0 {
-			claimed[app.RestoredPID] = true
-		}
-	}
+// All windows receive asynchronous posts before any exit polling. A partial
+// dispatch or unknown liveness leaves the affected entry recoverable.
+func (ops TierBOps) dispatch(ctx context.Context, j *journal.SessionJournal, index windowIndex, grace time.Duration, save func() error) error {
+	var waiting []int
 	var firstErr error
-	recordErr := func(err error) {
-		if err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-
 	for i := range j.Reclaim.Apps {
 		app := &j.Reclaim.Apps[i]
-		switch app.Phase {
-		case journal.WALRestored, journal.WALSkippedUnsaved, journal.WALFailed:
+		hwnds, ok := index[app.PID]
+		if !ok {
 			continue
-		case journal.WALIntentPending:
+		}
+		if err := ctx.Err(); err != nil {
+			firstErr = err
+			// No post was attempted for this entry.
 			if err := j.TransitionAppPhase(i, journal.WALRestored); err != nil {
-				recordErr(err)
-				continue
-			}
-			if err := save(); err != nil {
-				return fmt.Errorf("persist intent_pending->restored for %s: %w", app.ImagePath, err)
+				return err
 			}
 			continue
-		case journal.WALMutating:
+		}
+		if ops.CloseGraceful != nil {
+			// Compatibility for injected synchronous close implementations.
+			closed, err := ops.CloseGraceful(ctx, app.PID, app.CreateTime100ns, grace, func() error {
+				app.CloseRequestedAtUnixNano = time.Now().UnixNano()
+				return save()
+			})
+			if err != nil {
+				return fmt.Errorf("close pid %d: %w", app.PID, err)
+			}
+			if err := finishClose(j, i, closed); err != nil {
+				return err
+			}
+			continue
+		}
+		alive, err := ops.IsAlive(app.PID, app.CreateTime100ns)
+		if err != nil {
+			firstErr = err
+			if err := j.TransitionAppPhase(i, journal.WALRestored); err != nil {
+				return err
+			}
+			continue
+		}
+		if !alive {
+			if err := j.TransitionAppPhase(i, journal.WALRestored); err != nil {
+				return err
+			}
+			continue
+		}
+		sent, err := ops.post(app.PID, app.CreateTime100ns, hwnds)
+		if err != nil {
+			firstErr = errors.Join(firstErr, fmt.Errorf("close pid %d: %w", app.PID, err))
+			app.Error = err.Error()
+			if !sent {
+				if err := j.TransitionAppPhase(i, journal.WALFailed); err != nil {
+					return err
+				}
+			} else {
+				// Some windows were already notified. Recovery must check for exit.
+				app.CloseRequestedAtUnixNano = time.Now().UnixNano()
+			}
+			continue
+		}
+		if !sent {
+			if err := finishClose(j, i, false); err != nil {
+				return err
+			}
+			continue
+		}
+		app.CloseRequestedAtUnixNano = time.Now().UnixNano()
+		waiting = append(waiting, i)
+	}
+	deadline := time.Now().Add(grace)
+	if err := save(); err != nil {
+		return err
+	}
+	if len(waiting) == 0 {
+		return firstErr
+	}
+	for len(waiting) > 0 {
+		remaining := waiting[:0]
+		for _, i := range waiting {
+			app := &j.Reclaim.Apps[i]
 			alive, err := ops.IsAlive(app.PID, app.CreateTime100ns)
 			if err != nil {
-				recordErr(fmt.Errorf("verify pid %d: %w", app.PID, err))
+				return fmt.Errorf("wait pid %d: %w", app.PID, err)
+			}
+			if alive && time.Now().Before(deadline) {
+				remaining = append(remaining, i)
 				continue
 			}
-			if alive {
-				// A crash between posting WM_CLOSE and saving the timestamp
-				// leaves delivery unknown. Grant one full grace period on retry.
-				if app.CloseRequestedAtUnixNano == 0 {
-					app.CloseRequestedAtUnixNano = time.Now().UnixNano()
-					if err := save(); err != nil {
-						return fmt.Errorf("persist close grace for %s: %w", app.ImagePath, err)
-					}
-				}
-				if time.Since(time.Unix(0, app.CloseRequestedAtUnixNano)) < e.grace() {
-					recordErr(fmt.Errorf("%w: pid %d", ErrClosePending, app.PID))
-					continue
-				}
-				if err := j.TransitionAppPhase(i, journal.WALRestored); err != nil {
-					recordErr(err)
-					continue
-				}
-				if err := save(); err != nil {
-					return fmt.Errorf("persist mutating->restored for %s: %w", app.ImagePath, err)
-				}
-				continue
-			}
-			if err := j.TransitionAppPhase(i, journal.WALCommitted); err != nil {
-				recordErr(err)
-				continue
-			}
-			if err := j.TransitionAppPhase(i, journal.WALRestorePending); err != nil {
-				recordErr(err)
-				continue
-			}
-			if err := save(); err != nil {
-				return fmt.Errorf("persist mutating->restore_pending for %s: %w", app.ImagePath, err)
-			}
-		case journal.WALCommitted:
-			if err := j.TransitionAppPhase(i, journal.WALRestorePending); err != nil {
-				recordErr(err)
-				continue
-			}
-			if err := save(); err != nil {
-				return fmt.Errorf("persist committed->restore_pending for %s: %w", app.ImagePath, err)
-			}
-		case journal.WALRestorePending:
-			// Already persisted as restore_pending.
-		default:
-			recordErr(fmt.Errorf("%w: unknown app WAL phase %q for %s", journal.ErrInvalidWALTransition, app.Phase, app.ImagePath))
-			continue
-		}
-
-		// Fail closed on dedup scan error: never relaunch if we cannot check
-		// whether another recovery owner already relaunched this image.
-		matches, err := ops.FindSince(app.ImagePath, j.RecoveryStartedAt, ts, j.UserSID)
-		if err != nil {
-			app.Error = fmt.Sprintf("dedup scan failed: %v", err)
-			recordErr(fmt.Errorf("dedup scan for %s: %w", app.ImagePath, err))
-			if sErr := save(); sErr != nil {
-				return fmt.Errorf("persist dedup scan error for %s: %w", app.ImagePath, sErr)
-			}
-			continue
-		}
-		app.RestoredPID = 0
-		for _, match := range matches {
-			if match.PID != 0 && !claimed[match.PID] {
-				app.RestoredPID = match.PID
-				break
-			}
-		}
-		if app.RestoredPID != 0 {
-			claimed[app.RestoredPID] = true
-			app.Error = ""
-			if err := j.TransitionAppPhase(i, journal.WALRestored); err != nil {
-				recordErr(err)
-				continue
-			}
-			if err := save(); err != nil {
-				return fmt.Errorf("persist dedup restored for %s: %w", app.ImagePath, err)
-			}
-			continue
-		}
-
-		if IsDenylistedImage(app.ImagePath) {
-			app.Error = "refused to relaunch denylisted image"
-			if err := j.TransitionAppPhase(i, journal.WALFailed); err != nil {
-				recordErr(err)
-			}
-			recordErr(fmt.Errorf("refused to relaunch denylisted image %s", app.ImagePath))
-			if err := save(); err != nil {
+			if err := finishClose(j, i, !alive); err != nil {
 				return err
 			}
-			continue
 		}
-
-		expectedDigest, authorized := e.lookupAuthorizedDigest(app.ImagePath)
-		if !authorized {
-			app.Error = ErrUnauthorizedRelaunch.Error()
-			recordErr(fmt.Errorf("%w: %s", ErrUnauthorizedRelaunch, app.ImagePath))
-			// Leave in WALRestorePending so recovery stays incomplete until
-			// the trusted manifest is supplied (or user explicitly resolves).
-			if err := save(); err != nil {
-				return err
+		waiting = remaining
+		if len(waiting) > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(min(50*time.Millisecond, time.Until(deadline))):
 			}
-			continue
-		}
-
-		pid, err := ops.LaunchImage(app.ImagePath, expectedDigest)
-		if err != nil {
-			app.Error = err.Error()
-			if tErr := j.TransitionAppPhase(i, journal.WALFailed); tErr != nil {
-				recordErr(tErr)
-			}
-			recordErr(err)
-		} else if pid == 0 || claimed[pid] {
-			recordErr(fmt.Errorf("unverified or already restored pid %d for %s", pid, app.ImagePath))
-		} else {
-			claimed[pid] = true
-			app.Error = ""
-			app.RestoredPID = pid
-			if tErr := j.TransitionAppPhase(i, journal.WALRestored); tErr != nil {
-				recordErr(tErr)
-			}
-		}
-		if err := save(); err != nil {
-			return fmt.Errorf("persist relaunch outcome for %s: %w", app.ImagePath, err)
 		}
 	}
-	return firstErr
+	return errors.Join(firstErr, save())
+}
+
+func finishClose(j *journal.SessionJournal, i int, closed bool) error {
+	if closed {
+		return j.TransitionAppPhase(i, journal.WALCommitted)
+	}
+	j.Reclaim.Apps[i].Error = "graceful close timed out (possible unsaved dialog)"
+	return j.TransitionAppPhase(i, journal.WALSkippedUnsaved)
 }
